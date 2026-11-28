@@ -9183,8 +9183,10 @@ function askForm(p) {
     c.append(box);
   });
   const left = el('div', 'hint');
-  function check() { const n = groups.filter((g) => !g()).length; send.disabled = n === groups.length; left.textContent = n && n < groups.length ? '還有 ' + n + ' 題沒答：會請 Claude 照它推薦的做' : ''; left.hidden = !left.textContent; }
-  const LEFT_TO_CLAUDE = '（沒有回答：你自己判斷，照你推薦的做）';
+  function check() { const n = groups.filter((g) => !g()).length; send.disabled = n === groups.length; left.textContent = n && n < groups.length ? '還有 ' + n + ' 題沒答：會照實告訴 Claude 你跳過了，不替你選' : ''; left.hidden = !left.textContent; }
+  // (a question left is said to be left and nothing more: you may have answered it already, or not be sure how to -
+  // telling it to go with its own recommendation sent it off in a direction you had not chosen)
+  const LEFT_TO_CLAUDE = '（這題跳過，沒有回答）';
   const row = el('div', 'row'); row.style.marginTop = '12px';
   const done = async (allow) => {
     send.disabled = skip.disabled = true;
