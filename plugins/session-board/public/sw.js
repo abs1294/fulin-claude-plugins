@@ -39,3 +39,21 @@ self.addEventListener('fetch', (e) => {
   // (the board stopped behind Tailscale serve: Tailscale answers 502 itself - the board never does for its page)
   e.respondWith(Promise.race([fetch(e.request), new Promise((resolve) => setTimeout(() => resolve(null), WAIT_MS))]).then((r) => (r && ![502, 503, 504].includes(r.status) ? r : offline()), offline));
 });
+
+// A conversation waiting for you, told by the board while you are away from the computer (lib/push.js): shown as a
+// notification of this app; pressed, the board opens at that conversation - the window already open if there is one.
+self.addEventListener('push', (e) => {
+  let m = {}; try { m = e.data ? e.data.json() : {}; } catch (x) { m = { body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(m.title || 'Session 看板', { body: m.body || '有對話在等你', tag: m.sid || 'board', renotify: true, icon: '/icons/app-192.png', badge: '/icons/app-192.png', data: { sid: m.sid || '' } }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const sid = (e.notification.data && e.notification.data.sid) || '';
+  const url = new URL('/' + (sid ? '#' + encodeURIComponent(sid) : ''), self.location.origin).href;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (list) => {
+    const w = list.find((c) => new URL(c.url).origin === self.location.origin);
+    // (in front first, then to the conversation: a page loading again may outlast the moment a press lets a window come forward)
+    if (w) { try { await w.focus(); } catch (x) {} try { await w.navigate(url); } catch (x) {} return w; }
+    return self.clients.openWindow(url);
+  }));
+});

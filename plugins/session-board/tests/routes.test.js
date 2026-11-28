@@ -2462,6 +2462,59 @@ test('「有新版本，點我更新」 restart: only onto a newer version, neve
   c.s.close();
 });
 
+test('phone notifications: the key to subscribe with, a phone taken on and off, a test sent to it', async () => {
+  for (const x of ['GET /api/push', 'POST /api/push/subscribe', 'POST /api/push/remove', 'POST /api/push/test']) asked.add(x);
+  const Push = require('../lib/push'), crypto = require('crypto');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-push-')), 'push.json'), sent = [];
+  const pusher = new Push.Pusher({ file, send: async (sub, m) => { sent.push([sub.endpoint, m]); return { ok: true, status: 201 }; } });
+  const p2 = await freePort(); const s2 = createServer(TOKEN, p2, { channels, noTimers: true, noSchedules: true, out, pusher });
+  await new Promise((r) => s2.listen(p2, '127.0.0.1', r));
+  const call = (pp, body) => new Promise((resolve) => { const b = body ? Buffer.from(JSON.stringify(body)) : null; const q = http.request({ host: '127.0.0.1', port: p2, path: pp, method: b ? 'POST' : 'GET', headers: Object.assign({ 'x-board-token': TOKEN }, b ? { 'content-type': 'application/json', 'content-length': b.length } : {}) }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => { let j = null; try { j = JSON.parse(d); } catch (e) {} resolve({ status: res.statusCode, json: j }); }); }); if (b) q.write(b); q.end(); });
+  try {
+    const g = await call('/api/push');
+    assert.strictEqual(g.status, 200); assert.strictEqual(Push.unb64u(g.json.publicKey).length, 65); assert.deepStrictEqual(g.json.subs, []);
+    const e = crypto.createECDH('prime256v1'); e.generateKeys();
+    const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/xyz', keys: { p256dh: Push.b64u(e.getPublicKey()), auth: Push.b64u(crypto.randomBytes(16)) } };
+    const bad = await call('/api/push/subscribe', { sub: Object.assign({}, sub, { endpoint: 'https://example.com/x' }), name: 'x' });
+    assert.deepStrictEqual([bad.status, bad.json.ok], [400, false], 'not a push service: refused');
+    const ok = await call('/api/push/subscribe', { sub, name: 'iPhone' });
+    assert.strictEqual(ok.json.ok, true);
+    assert.deepStrictEqual((await call('/api/push')).json.subs.map((x) => x.name), ['iPhone']);
+    const t = await call('/api/push/test', { id: ok.json.id });
+    assert.strictEqual(t.json.ok, true); assert.deepStrictEqual(sent.map((x) => x[0]), [sub.endpoint]); assert.match(sent[0][1].body, /測試通知/);
+    assert.strictEqual((await call('/api/push/remove', { id: ok.json.id })).json.ok, true);
+    assert.deepStrictEqual((await call('/api/push')).json.subs, []);
+  } finally { s2.close(); }
+});
+
+test('the https address for a phone: set up by the board, refused when port 443 passes something else on', async () => {
+  asked.add('POST /api/remote/https');
+  const Remote = require('../lib/remote');
+  const runs = []; let status = {};
+  const run = (exe, args, o, cb) => { runs.push(args.join(' ')); if (args[0] === 'serve' && args[1] === 'status') return cb(null, JSON.stringify(status), ''); if (args[0] === 'serve' && args[1] === '--bg') { status = { TCP: { '443': { HTTPS: true } }, Web: { 'pc.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:' + args[3].split(':').pop() } } } } }; return cb(null, '', ''); } cb(new Error('?'), '', ''); };
+  const r = await Remote.serveHttps(4317, run);
+  assert.deepStrictEqual(r, { ok: true, url: 'https://pc.ts.net/' });
+  assert.ok(runs.includes('serve --bg --https=443 http://127.0.0.1:4317'), runs.join(' | '));
+  assert.ok(!runs.some((x) => /funnel/i.test(x)), 'never Funnel');
+  status = { TCP: { '443': { HTTPS: true } }, Web: { 'pc.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:9000' } } } } }; runs.length = 0;
+  const r2 = await Remote.serveHttps(4317, run);
+  assert.strictEqual(r2.ok, false); assert.match(r2.error, /9000/); assert.ok(!runs.some((x) => x.startsWith('serve --bg')), 'another 443 left alone');
+  // what is set up not known for certain: nothing changed (review: a failed or unreadable status was taken for none)
+  for (const [what, fake] of [['failed', (exe, args, o, cb) => { runs.push(args.join(' ')); cb(new Error('x'), '', 'tailscale is not running'); }], ['not JSON', (exe, args, o, cb) => { runs.push(args.join(' ')); cb(null, 'No serve config', ''); }], ['443 a TCP forward', (exe, args, o, cb) => { runs.push(args.join(' ')); cb(null, JSON.stringify({ TCP: { '443': { TCPForward: '127.0.0.1:22' } } }), ''); }]]) {
+    runs.length = 0; const r3 = await Remote.serveHttps(4317, fake);
+    assert.strictEqual(r3.ok, false, what); assert.ok(!runs.some((x) => x.startsWith('serve --bg')), what + ': nothing set');
+  }
+  // one there already on another https port: that one, no 443 added
+  runs.length = 0; const on8443 = (exe, args, o, cb) => { runs.push(args.join(' ')); cb(null, JSON.stringify({ TCP: { '8443': { HTTPS: true } }, Web: { 'pc.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:4317' } } } } }), ''); };
+  assert.deepStrictEqual(await Remote.serveHttps(4317, on8443), { ok: true, url: 'https://pc.ts.net:8443/' }); assert.ok(!runs.some((x) => x.startsWith('serve --bg')));
+  const p2 = await freePort(); const s2 = createServer(TOKEN, p2, { channels, noTimers: true, noSchedules: true, out, serveHttps: async (port) => ({ ok: true, url: 'https://pc.ts.net/', port }) });
+  await new Promise((res) => s2.listen(p2, '127.0.0.1', res));
+  try {
+    const got = await new Promise((resolve) => { const b = Buffer.from('{}'); const q = http.request({ host: '127.0.0.1', port: p2, path: '/api/remote/https', method: 'POST', headers: { 'x-board-token': TOKEN, 'content-type': 'application/json', 'content-length': b.length } }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(d) })); }); q.write(b); q.end(); });
+    assert.deepStrictEqual([got.status, got.json.url, got.json.port], [200, 'https://pc.ts.net/', p2]);
+  } finally { s2.close(); }
+});
+
 test('no address is left without a test', WIN_ONLY, () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8').split('\n');
   const postFrom = src.findIndex((l) => l.includes("if (req.method !== 'POST') return send(res, 405"));

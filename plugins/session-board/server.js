@@ -71,6 +71,7 @@ const Harness = require('./lib/harness');
 const Remote = require('./lib/remote');
 const TidyLib = require('./lib/tidy');
 const Vocab = require('./lib/vocab');
+const Push = require('./lib/push');
 const Plugins = require('./lib/plugins');
 const PluginFit = require('./lib/pluginfit');
 const CM = require('./lib/claudemd');
@@ -1523,6 +1524,9 @@ function createServer(token, port, deps = {}) {
   });
   if (!deps.noSchedules && !deps.noTimers) { const t = setInterval(() => { auto.tick(); }, 600000); if (t.unref) t.unref(); setTimeout(() => { auto.tick(); }, 90000).unref(); }
   if (dog && !deps.noTimers) { const t = setInterval(() => { dog.tick(); }, 30000); if (t.unref) t.unref(); setTimeout(() => { dog.tick(); }, 15000).unref(); }
+  // A conversation come to wait for you, told to your phones while you are away from this computer (lib/push.js)
+  const pusher = deps.pusher || new Push.Pusher();
+  if (!deps.noTimers) { const t = setInterval(() => { pusher.tick(sessions()).catch(() => {}); }, 30000); if (t.unref) t.unref(); setTimeout(() => { pusher.tick(sessions()).catch(() => {}); }, 20000).unref(); }
   // The ends of every old transcript read once, a little at a time, a minute after starting: the first search (never
   // limited in time) and 「更早的」 then answer from what is remembered instead of reading a thousand files first.
   // everything said in every conversation, for the search (lib/saidindex.js): looked through a minute and a half after starting, then whenever a search finds it a minute old
@@ -1659,7 +1663,7 @@ function createServer(token, port, deps = {}) {
         // opened before the file changed sees a different value and reloads
         // itself; otherwise it keeps running old code until someone presses F5
         // (which is how "the links still are not clickable" happened, 2026-11-13).
-        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: isOn('goal2') && !!goal2.root(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
+        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: isOn('goal2') && !!goal2.root(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -1787,6 +1791,8 @@ function createServer(token, port, deps = {}) {
         // the mic's own words (lib/vocab.js): this person's, on this computer
         // (a project's: ?sid= the conversation, or ?cwd= a folder; neither - the engine only, no words)
         if (p === '/api/vocab') { const vo = vocabOf({ sid: q.get('sid') || '', cwd: q.get('cwd') || '' }); return send(res, 200, Object.assign(Vocab.list(vo.sources, vo.file), { cwd: vo.cwd, folder: vo.cwd ? path.basename(vo.cwd) : '', legacy: vo.file ? Vocab.legacyCount(vo.file) : 0, engine: config.value('voiceEngine', 'browser'), openaiKey: !!openaiKey() })); }
+        // phone notifications: the board's public key (for a phone to subscribe with) and the phones that have
+        if (p === '/api/push') return send(res, 200, { publicKey: pusher.publicKey(), awayMinutes: Push.AWAY_MS / 60000, idleUnknown: !!(pusher.canTell && pusher.lastIdle && pusher.lastIdle.ms === null), subs: pusher.subs().map((x) => ({ id: x.id, name: x.name, at: x.at })), log: pusher.log.slice(0, 5) });
         if (p === '/api/vocab/terms') { const vo = vocabOf({ sid: q.get('sid') || '', cwd: q.get('cwd') || '' }); return send(res, 200, { cwd: vo.cwd, terms: vo.file ? Vocab.terms(vo.sources, 100, vo.file) : [] }); }
         // What the board does by itself on a timer (asked 2026-11-21: "fetching is a schedule too - show the system's own,
         // hidden at first"): each with what it does, how often, whether it is on now, and when it last ran where known.
@@ -2380,6 +2386,10 @@ function createServer(token, port, deps = {}) {
       // The mic's 自動排版 (lib/tidy.js). warm: the mic was just pressed - Claude boots while you speak. tidy: the words
       // heard, cleaned up; answered as lines of JSON as they come ({d: text so far}), the last one {done, text} or {error}.
       // the mic's words: add, take out, forget a correction, or learn from what you changed before sending (lib/vocab.js)
+      // phone notifications: a phone subscribing, taken off, or sent a test (at once: not waiting for you to be away)
+      if (p === '/api/push/subscribe') { const r = pusher.add(body.sub, body.name); return send(res, r.error ? 400 : 200, r.error ? { ok: false, error: r.error } : r); }
+      if (p === '/api/push/remove') return send(res, 200, pusher.remove(String(body.id || '')));
+      if (p === '/api/push/test') { const r = await pusher.sendAll({ title: 'Session 看板', body: '測試通知：收到這則，對話在等你時就會通知到這裡', sid: '' }, body.id ? String(body.id) : null); return send(res, 200, { ok: r.some((x) => x.ok), results: r }); }
       if (p === '/api/vocab') {
         // (the project's: the conversation's folder, sid, or a known folder, cwd)
         const vo = vocabOf({ sid: body.sid, cwd: body.cwd });
@@ -2719,6 +2729,9 @@ function createServer(token, port, deps = {}) {
       }
       if (p === '/api/daily') { const r = daily.make(String(body.date || '')); return send(res, r.ok ? 200 : 409, r); }
       // a link to localhost, pressed on another device: that port of this computer is passed on to it
+      // the board's https address in your tailnet, set up here (lib/remote.js serveHttps): what a phone needs
+      // (failed: looked again next time, what there was kept meanwhile - not hidden for a minute)
+      if (p === '/api/remote/https') { const r = await (deps.serveHttps || Remote.serveHttps)(port); served = r.ok ? { at: Date.now(), url: r.url } : { at: 0, url: served.url }; return send(res, r.ok ? 200 : 409, r); }
       if (p === '/api/localweb') {
         if (isLocal(req)) return send(res, 400, { ok: false, error: '就在這台電腦上，直接開就好' });
         const r = await server.localWeb.open(body.port, body.secure === true);

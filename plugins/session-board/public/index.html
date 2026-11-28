@@ -516,6 +516,44 @@
   .setup-ready { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: var(--r-m); background: color-mix(in srgb, var(--green) 10%, var(--bg)); }
   /* the first page: one sentence of what it is, the first thing to do, the first steps, what else it does */
   .hm-hero { padding: 24px 0 0; } .hm-hero h2 { font-size: var(--fs-2xl); line-height: 1.3; margin: 0 0 8px; text-wrap: balance; } .hm-hero .hm-lead { font-size: var(--fs-lg); color: var(--dim); max-width: 40em; margin: 0; }   /* (not .lead: the page folds those to one line, and this is the one line to read whole) */
+  /* 1. the opening (2026-11-28, after twelve products' first pages): what it is in one line, beside the board doing one
+     thing from start to end - asked, allowed from a phone, done, a line sent back - five beats, played once */
+  .hm-open { display: grid; gap: 24px; align-items: center; }
+  @container (min-width: 820px) { .hm-open { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 40px; } }
+  .hm-pitch h2 { font-size: var(--fs-2xl); line-height: 1.3; margin: 0 0 12px; text-wrap: balance; }
+  .hm-pitch .hm-go { margin-top: 20px; }
+  .hd-stage { position: relative; display: grid; grid-template-columns: minmax(0, 150px) minmax(0, 1fr); min-height: 280px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--bg); box-shadow: var(--sh-pop); overflow: hidden; font-size: var(--fs-sm); line-height: 1.5; }
+  .hd-list { background: var(--side); border-right: 1px solid var(--line); padding: 12px 8px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .hd-row { display: flex; gap: 8px; padding: 6px 8px; border-radius: var(--r-m); transition: background .3s; min-width: 0; } .hd-row.on { background: var(--active); }
+  .hd-row .dot { margin-top: 5px; }
+  .hd-t { display: grid; min-width: 0; } .hd-t b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .hd-s { color: var(--dim); font-size: var(--fs-xs); }
+  .hd-row.wait .hd-s { color: var(--amber); font-weight: 600; } .hd-row.done .hd-s { color: var(--green); font-weight: 600; }
+  .hd-pane { padding: 16px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .hd-u { align-self: flex-end; background: var(--bubble); padding: 6px 12px; border-radius: var(--r-m); max-width: 88%; }
+  .hd-dim { color: var(--dim); }
+  .hd-card { border: 1px solid var(--amber); background: var(--amber-soft); border-radius: var(--r-m); padding: 8px 12px; display: grid; gap: 8px; }
+  .hd-card.ok { border-color: var(--green); background: color-mix(in srgb, var(--green) 10%, var(--bg)); }
+  .hd-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .hd-ok { color: var(--green); font-weight: 600; }
+  .hd-chip { align-self: flex-start; padding: 2px 10px; border-radius: 999px; background: var(--btn); color: var(--btn-ink); }
+  .hd-in { animation: hdIn .35s ease-out both; } @keyframes hdIn { from { opacity: 0; transform: translateY(6px); } }
+  .hd-phone { position: absolute; right: 16px; bottom: 16px; width: 150px; padding: 8px 6px 12px; border-radius: var(--r-l); background: var(--ink); box-shadow: var(--sh-pop); opacity: 0; transform: translateY(16px); transition: opacity .35s, transform .35s; pointer-events: none; }
+  .hd-phone.on { opacity: 1; transform: none; }
+  .hd-note { display: grid; gap: 2px; padding: 6px 8px; border-radius: var(--r-m); background: var(--side); }
+  .hd-phone .scr { background: var(--bg); color: var(--ink); border-radius: var(--r-m); padding: 8px; display: grid; gap: 6px; font-size: var(--fs-xs); }
+  .mk-btn.tap { animation: hdTap .5s .7s both; } @keyframes hdTap { 50% { transform: scale(.88); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 30%, transparent); } }
+  .hd-rail { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 4px; }
+  @container (min-width: 640px) { .hd-rail { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; } .hd-step { height: 100%; align-items: flex-start; padding: 8px; } }
+  .hd-step { display: flex; gap: 8px; align-items: center; width: 100%; padding: 4px 8px; border: 0; border-radius: var(--r-m); background: var(--side); color: var(--dim); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer; }
+  .hd-step:hover { background: var(--hover); }
+  .hd-step .n { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--line); color: var(--ink); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+  .hd-step.past .n { background: var(--green); color: var(--accent-ink); } .hd-step.on { color: var(--ink); font-weight: 600; background: var(--active); } .hd-step.on .n { background: var(--accent); color: var(--accent-ink); }
+  .hd-foot { display: flex; justify-content: flex-end; margin-top: 8px; }
+  @container (max-width: 520px) { .hd-stage { grid-template-columns: minmax(0, 1fr); } .hd-list { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); overflow: hidden; } .hd-row { flex: 1 1 0; } }
+  @media (prefers-reduced-motion: reduce) { .hd-in, .mk-btn.tap { animation: none; } .hd-phone, .hd-row { transition: none; } }
+  .http-note a.btn { text-decoration: none; }
+  .http-note { position: fixed; left: max(8px, env(safe-area-inset-left, 0px)); right: max(8px, env(safe-area-inset-right, 0px)); bottom: calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 60; display: grid; gap: 8px; margin: 0; box-shadow: var(--sh-pop); }
+  .hm-peek { display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
   .hm-try { margin: 0; padding: 16px; border-radius: var(--r-l); background: var(--bubble); }
   .hm-try .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .hm-try select { flex: 1 1 16em; min-width: 0; padding: 8px 12px; border-radius: var(--r-m); border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; }
   .hm-try .ask { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; } .hm-try .ask .btn { white-space: normal; text-align: left; }
@@ -1071,11 +1109,11 @@
   .voice-marks .vm-row.doubt .vm-chip.heard { text-decoration: none; color: var(--ink); background: var(--bg); }
   .voice-marks .vm-chip.meant { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
   /* (quiet buttons: the board's own button colour, as 還原 - a lighter one was lost against the card: 2026-11-27) */
-  .voice-marks .vm-card { position: relative; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 12px 16px 16px; border-radius: var(--r-l); background: var(--bg); border: 1px solid var(--line); box-shadow: var(--sh-pop); max-width: min(520px, 100%); overflow: hidden; }
+  .voice-marks .vm-card { position: relative; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 12px 16px 16px; border-radius: var(--r-l); background: var(--bg); border: 1px solid var(--line); box-shadow: var(--sh-pop); width: min(400px, 100%); box-sizing: border-box; overflow: hidden; }   /* (a width of its own: sized by its words, it grew and shrank every second with the count, and again with 暫停中 - 2026-11-28) */
   .voice-marks .vm-body { display: grid; gap: 4px; flex: 1 1 220px; min-width: 0; }
   .voice-marks .vm-title { font-weight: 600; font-size: var(--fs-md); }
   .voice-marks .vm-list { display: flex; gap: 8px; flex-wrap: wrap; }
-  .voice-marks .vm-cap { font-size: var(--fs-xs); color: var(--dim); }
+  .voice-marks .vm-cap { font-size: var(--fs-xs); color: var(--dim); font-variant-numeric: tabular-nums; }
   .voice-marks .vm-acts { display: flex; gap: 8px; }
   .voice-marks .vm-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--line); }
   .voice-marks .vm-bar i { display: block; height: 100%; width: 100%; background: var(--accent); }
@@ -2420,8 +2458,32 @@ async function openLocal(l) {
 if (REMOTE) for (const kind of ['click', 'auxclick']) document.addEventListener(kind, (e) => {
   if (kind === 'auxclick' && e.button !== 1) return;
   const a = e.target.closest && e.target.closest('a[href]'), l = a && localLink(a.href); if (!l) return;
-  e.preventDefault(); e.stopPropagation(); openLocal(l);
+  e.preventDefault(); e.stopPropagation();
+  // the board's own address on its computer (asked 2026-11-28, a link to 127.0.0.1:4317/#welcome pressed on a phone:
+  // "why not pass me on? how do I look at it?"): the board open here already is the same one - that page of it, here
+  if (l.port === BOARD_PORT() && /^\/(index\.html)?$/.test(l.path.replace(/[?#].*$/, ''))) { const h = (l.path.match(/#.*$/) || [''])[0]; let at = ''; try { at = decodeURIComponent(h.slice(1)); } catch (x) {} if (at && !PLACES.test(at) && !sessions.some((s) => s.sessionId === at)) return say('看板沒有「' + at.slice(0, 40) + '」這一頁', true); goPlace(at); if (!at && view !== 'home') drawHome(); return; }
+  openLocal(l);
 }, true);
+// the board's port on its computer: said by the board (features.port); an older board: the address's, or the usual one
+// the board's own pages by their address (goPlace)
+const PLACES = /^(war|settings|inbox|past|office|sched|collab|collab-\d+|plugins|notices|new|welcome)$/;
+const BOARD_PORT = () => Number(features && features.port) || Number(location.port) || 4317;
+// An app on a phone opened from the http address (asked 2026-11-28: a white page when the VPN is off, "that is your
+// problem"): only an https page keeps the page that says the board cannot be reached, and gets notifications. Said at
+// the bottom of the screen, with the https address to open instead and how to put that one on the home screen.
+async function httpAppNote() {
+  // (a phone only: another computer is told by the settings it may use the http address - review 2026-11-28)
+  if (!REMOTE || location.protocol !== 'http:' || document.querySelector('.http-note') || !matchMedia('(pointer: coarse)').matches) return;
+  try { if (sessionStorage.getItem('sb.httpNote')) return; } catch (e) {}
+  let r; try { r = await api('/api/config'); } catch (e) { return; } if (!r.ok) return;
+  const url = r.data.httpsUrl ? r.data.httpsUrl.replace(/\/?$/, '/') + '?t=' + TOKEN : '';
+  const bar = el('div', 'banner http-note'), acts = el('div', 'hd-btns');
+  bar.append(el('b', '', '這個看板是用 http 網址開的'), el('span', '', 'VPN 沒連上時只會看到白屏，也收不到手機通知。' + (url ? '請改用 https 網址：按「用 https 打開」，在打開的頁面按分享 →「加入主畫面」，再刪掉舊的看板圖示。' : '要先在設定頁建立手機用的 https 網址。')));
+  if (url) { const go = el('a', 'btn primary', '用 https 打開'); go.href = url; go.target = '_blank'; go.rel = 'noopener'; acts.append(go); }
+  else { const go = el('button', 'btn primary', '去設定'); go.type = 'button'; go.addEventListener('click', () => toSetting('remote')); acts.append(go); }
+  const no = el('button', 'btn', '這次先不要'); no.type = 'button'; no.addEventListener('click', () => { try { sessionStorage.setItem('sb.httpNote', '1'); } catch (e) {} bar.remove(); }); acts.append(no);
+  bar.append(acts); document.body.append(bar);
+}
 // Line icons (shapes from Lucide, ISC licence), the size and colour of the text around them. A label that starts with one
 // of these symbols ('← 收件', '✕', '＋ 新增排程') gets the icon in its place - so every button keeps being written as text.
 const ICONS = {
@@ -3046,8 +3108,15 @@ const HM_DID = 'sb.did';   // the first steps this browser has seen done that th
 const hmDid = () => { try { return JSON.parse(localStorage.getItem(HM_DID) || '{}') || {}; } catch (e) { return {}; } };
 const hmMark = (k) => { try { const d = hmDid(); if (!d[k]) { d[k] = Date.now(); localStorage.setItem(HM_DID, JSON.stringify(d)); } } catch (e) {} };
 const hmVeteran = () => sessions.filter((s) => s.lastUser && !s.hidden && !s.headless).length >= 5 || !!hmDid().allDone;
-function drawHome() {
-  view = 'home'; active = null; closeStream(); setPlace('');
+// what the first page is drawn by: redrawn whole only when this changes (sessions to bring back, for whom, steps all done)
+const hmShape = () => keep.restorable.length + '|' + (!hmAsNew && hmVeteran() ? 'v' : 'n') + (hmDid().allDone ? 'a' : '');
+// The first page as a newcomer sees it, whoever you are (asked 2026-11-28: "why can I not look at it myself?"): its own
+// address, #welcome, kept through the page's redraws; left with the page, or with the home button (pressed: an Event)
+let hmAsNew = false;
+function drawHome(x) {
+  hmAsNew = x === true || (view === 'home' && hmAsNew && x !== false && !(x instanceof Event));
+  view = 'home'; active = null; closeStream(); setPlace(hmAsNew ? 'welcome' : '');
+  homeShape = hmShape();   // (what the poll compares with: as drawn now, or the next poll draws it all again - review 2026-11-28)
   $('app').classList.remove('viewing');
   const main = $('main');
   main.textContent = '';
@@ -3058,9 +3127,12 @@ function drawHome() {
   }
   // 3. somebody who already uses it (asked 2026-11-28): no line of what it is, and 開一個新對話 for a heading. Told by
   // the conversations you have talked in, or the first steps all done once
-  const veteran = hmVeteran();
+  const veteran = !hmAsNew && hmVeteran();
   const hero = el('div', 'hm-hero');
-  if (!veteran) hero.append(el('h2', '', '把 Claude Code 搬進一個網頁'), el('p', 'hm-lead', '在這裡跟 Claude 對話、看它改了哪些檔、框幾行請它重改；不在電腦前，手機上也能按「允許」讓它繼續。先叫它做一件事看看。'));
+  if (!veteran) hero.append(hmOpen());
+  else { const r = el('div', 'hm-peek'), b = el('button', 'btn small', '看給新手的首頁 ›'); b.type = 'button'; b.title = '第一次用看板的人看到的首頁：它是什麼，加一段自己播的示範'; b.addEventListener('click', () => drawHome(true)); r.append(b); hero.append(r); }
+  // (somebody who uses it, looking at the newcomers' page: said so, and the way back)
+  if (hmAsNew && hmVeteran()) { const r = el('div', 'hm-peek'), b = el('button', 'btn small', '‹ 回到我的首頁'); b.type = 'button'; b.addEventListener('click', () => drawHome(false)); r.append(el('span', 'hd-dim', '這是給新手看的首頁'), b); hero.prepend(r); }
   const missing = el('div'); hero.append(missing);
   // The right column is never the conversations to carry on with: that is the left column's (asked 2026-11-28, of a
   // 接著做 column there). It is the first steps not tried yet; all tried, what else it does
@@ -3080,6 +3152,79 @@ function drawHome() {
   steps.dataset.fold = allDone ? '1' : '';
   hmSteps(steps, null);
   hmLoad(steps, fix, missing);
+}
+// The opening (asked 2026-11-28: "would somebody talked into the board, with nobody to explain it, get curious?" - and,
+// after twelve products' first pages, what they all do: the product doing one real thing, start to end, in a few beats,
+// with names and numbers, the last beat handed back to you): what it is in a line, and the board at work beside it.
+// The demo is the board's own parts with made-up content (no project of yours shows), played once when it comes into
+// view, stopped while pointed at, then left on its last beat; a step pressed shows that beat. Moving less: not played.
+const HM_BEATS = ['三個對話同時在做事', '有事要問你，它會停下來等', '不在電腦前？手機收到通知，點進去回答', '做完了，你只要驗收', '不滿意？框兩行，請它重改'];
+function hmOpen() {
+  const w = el('div', 'hm-open'), pitch = el('div', 'hm-pitch');
+  pitch.append(el('h2', '', '同時讓好幾個 Claude 做事，你只管回答和驗收'),
+    el('p', 'hm-lead', '不用守在終端機前：誰在等你，左邊一眼看到；它有事要問你時，你不在電腦前，手機會收到通知、點進去就能回答；做完了，它改了哪幾行都列給你看，不滿意就框起來請它重改。'));
+  const go = el('button', 'btn primary hm-go', '開一個對話試試'); go.type = 'button';
+  go.addEventListener('click', () => { const t = document.querySelector('#main .hm-try'); if (!t) return; t.scrollIntoView({ behavior: 'smooth', block: 'center' }); const b = t.querySelector('.ask .btn, select, input'); if (b) b.focus({ preventScroll: true }); });
+  pitch.append(go);
+  w.append(pitch, hmDemo());
+  return w;
+}
+function hmDemo() {
+  const w = el('div', 'hm-demo'), stage = el('div', 'hd-stage'), list = el('div', 'hd-list'), pane = el('div', 'hd-pane'), phone = el('div', 'hd-phone');
+  stage.setAttribute('aria-hidden', 'true');   // (a picture of the board: the steps under it say what it shows)
+  const rows = ['報價系統', '官網改版', '週報整理'].map((n) => { const r = el('div', 'hd-row'), d = el('span', 'dot'), t = el('div', 'hd-t'), s = el('span', 'hd-s'); t.append(el('b', '', n), s); r.append(d, t); list.append(r); return { r, d, s }; });
+  const state = (i, k) => { const x = rows[i], [dot, word] = { run: ['running', '執行中'], wait: ['yours', '等你回應'], done: ['done', '做完了'] }[k]; x.d.className = 'dot ' + dot; x.s.textContent = word; x.r.classList.toggle('wait', k === 'wait'); x.r.classList.toggle('done', k === 'done'); };
+  stage.append(list, pane, phone);
+  const ask = () => el('div', 'hd-u', '把報價單的折扣上限改成 30%，改完跑測試');
+  const card = (title, row) => { const c = el('div', 'hd-card hd-in'); c.append(el('div', '', title)); if (row) c.append(row); return c; };
+  // (a question, not a permission: asked in every permission mode - asked 2026-11-28, "auto" asks hardly any)
+  const q = '折扣上限 30%，要含稅還是未稅？';
+  const opts = (tap) => { const r = el('div', 'hd-btns'); r.append(el('span', 'mk-btn alt', '含稅'), el('span', 'mk-btn' + (tap ? ' tap' : ' alt'), '未稅')); return r; };
+  const said = () => el('div', 'hd-dim', '改好 quote.js 了，有一點要先問你：');
+  const beats = [
+    () => { state(0, 'run'); state(1, 'run'); state(2, 'run'); phone.classList.remove('on'); pane.append(ask(), el('div', 'hd-dim hd-in', '正在改 quote.js…')); },
+    () => { state(0, 'wait'); state(1, 'run'); state(2, 'run'); phone.classList.remove('on'); pane.append(ask(), said(), card('Claude 問你：' + q, opts(false))); },
+    () => {
+      state(0, 'wait'); state(1, 'run'); state(2, 'done');
+      // (the phone: a notification, pressed, and the board with the question - sent only while you are away from the computer)
+      phone.textContent = ''; const scr = el('div', 'scr'), note = el('div', 'hd-note'); note.append(el('b', '', 'Session 看板'), el('span', '', '報價系統在等你回答'));
+      const c2 = el('div', 'hd-card'); c2.append(el('span', '', q), opts(true));
+      scr.append(note, c2); phone.append(scr); phone.classList.add('on');
+      pane.append(ask(), said(), card('Claude 問你：' + q, opts(false)));
+    },
+    () => {
+      state(0, 'done'); state(1, 'run'); state(2, 'done'); phone.classList.remove('on');
+      const c = el('div', 'hd-card ok hd-in'); c.append(el('span', 'hd-ok', '✓ 測試全部通過（42 個）'), el('span', 'hd-dim', '跑了 3 分 12 秒 · 你在手機上選了「未稅」'));
+      pane.append(ask(), c, el('span', 'hd-chip hd-in', '改了 3 個檔　+42 −7　看改了什麼 ›'));
+    },
+    () => {
+      state(0, 'done'); state(1, 'wait'); state(2, 'done'); phone.classList.remove('on');
+      const diff = el('div', 'hd-in'); diff.style.display = 'grid'; diff.style.gap = '2px';
+      diff.append(el('div', 'hd-dim', 'quote.js'), el('div', 'mk-ln mk-del', '-   maxDiscount: 0.5,'), el('div', 'mk-ln mk-add mk-pk', '+   maxDiscount: 0.3,'), el('div', 'mk-ln mk-add mk-pk', '+   retry: 3,'));
+      const box = el('div', 'mk-box hd-in'); box.append(el('span', '', 'retry 拿掉，其他照這樣'), el('span', 'mk-btn tap', '送給這個對話'));
+      pane.append(diff, box);
+    },
+  ];
+  const rail = el('ol', 'hd-rail'), steps = HM_BEATS.map((t, i) => { const li = el('li'), b = el('button', 'hd-step'); b.type = 'button'; b.append(el('span', 'n', String(i + 1)), el('span', '', t)); b.addEventListener('click', () => { stop(); show(i); }); li.append(b); rail.append(li); return b; });
+  const again = el('button', 'btn small', '再播一次'); again.type = 'button'; again.hidden = true; again.addEventListener('click', () => play());
+  const foot = el('div', 'hd-foot'); foot.append(again);
+  w.append(stage, rail, foot);
+  let at = 0, timer = 0, held = false;
+  const show = (i) => { at = i; pane.textContent = ''; for (const x of rows) x.r.classList.remove('on'); rows[0].r.classList.add('on'); beats[i](); steps.forEach((b, k) => { b.classList.toggle('on', k === i); b.classList.toggle('past', k < i); b.setAttribute('aria-current', k === i ? 'step' : 'false'); }); };
+  const stop = () => { clearTimeout(timer); timer = 0; again.hidden = false; };
+  const tick = () => { if (!w.isConnected) return stop(); if (held) { timer = setTimeout(tick, 400); return; } if (at >= beats.length - 1) return stop(); show(at + 1); timer = setTimeout(tick, 3400); };
+  const play = () => { clearTimeout(timer); again.hidden = true; show(0); timer = setTimeout(tick, 3400); };
+  w.addEventListener('pointerenter', () => { held = true; }); w.addEventListener('pointerleave', () => { held = false; });
+  show(0);
+  // once, when it comes into view (not for somebody who asked for less movement: the steps are there to press)
+  const still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (still) again.hidden = true;
+  else {
+    let seen = false;
+    try { const io = new IntersectionObserver((es) => { if (seen || !es.some((e) => e.isIntersecting)) return; seen = true; io.disconnect(); play(); }, { threshold: 0.5 }); io.observe(stage); }
+    catch (e) { play(); }
+  }
+  return w;
 }
 // The first thing to do: a folder (one used before, or one picked) and a question ready to send
 function hmTry() {
@@ -3154,7 +3299,7 @@ function hmCards() {
   card([ln('- max: 100', 'mk-del'), ln('+ max: 30', 'mk-add mk-pk'), ln('+ retry: 3', 'mk-add mk-pk'), box('改回 100，retry 拿掉', '送給這個對話')],
     '框幾行，請它重改', '「改了什麼」列出它改過的每一行；框起來寫一句，直接送回對話。');
   { const c = el('div', 'mk-card'), r = el('div', 'mk-row'); r.append(el('span', 'mk-btn', '允許'), el('span', 'mk-btn alt', '拒絕')); c.append(el('div', '', 'Claude 想執行：npm test'), r);
-    card([el('div', 'mk-dim', '手機 · 下午 3:12'), c], '手機上按「允許」', 'Claude 要你同意它做某件事、或要你回答時，手機上直接按；不用守在電腦前。', '手機怎麼連', () => toSetting('remote')); }
+    card([el('div', 'mk-dim', '手機上的看板 · 報價系統'), c], '手機上按「允許」', 'Claude 要你同意它做某件事、或要你回答時，用手機打開看板就能按；不用守在電腦前。', '手機怎麼連', () => toSetting('remote')); }
   { const c = el('div', 'mk-card'); c.append(el('div', '', '報價單_v3.docx 已改好'), el('div', 'mk-dim', '▸ 點了在旁邊打開：Word、Excel、PDF、圖片'));
     card([c], '檔案直接看', '回覆裡提到的檔案點了就在旁邊預覽，不用自己去資料夾找。'); }
   { const c = el('div', 'mk-card'), r = el('div', 'mk-row'), bar = el('div', 'mk-bar'), f = el('i'); f.style.width = '60%'; bar.append(f); r.append(el('span', '', '第 3 輪'), bar); c.append(el('div', '', '目標：測試全部通過'), r, el('div', 'mk-dim', '做到完成為止 · 或排到 14:00 額度回來'));
@@ -3180,6 +3325,60 @@ async function hmLoad(steps, fix, top) {
   if (top && top.isConnected) { top.textContent = ''; const r = el('div', 'hm-miss'), b = el('button', 'btn', '看缺什麼'); b.type = 'button'; b.addEventListener('click', () => w.scrollIntoView({ behavior: 'smooth', block: 'center' })); r.append(el('span', '', '這台電腦還缺 ' + need.length + ' 樣東西（' + need.map((x) => x.name).join('、') + '），少了會有些地方是空的。'), b); top.append(r); }
 }
 const SETUP_SET = { remote: '從另一台電腦操作', inbox: '收件' };
+// Notifications on a phone (asked 2026-11-28; lib/push.js): switched on from the phone itself - only the phone's own
+// browser can give the board the address to notify it at - and listed here wherever the settings are opened, each with
+// a test and a way to take it off. Sent only while nobody has touched the computer for a while.
+async function drawPushSettings(pane) {
+  const box = el('div'); pane.append(box);
+  const draw = async () => {
+    let r; try { r = await api('/api/push'); } catch (e) { r = { ok: false }; }
+    if (view !== 'settings' || !box.isConnected) return;
+    box.textContent = '';
+    const h = el('h3', '', '手機通知'); h.style.marginTop = '24px'; box.append(h);
+    if (!r.ok) { box.append(el('p', 'hint', r.status === 404 ? '看板還在跑舊的程式，沒有手機通知。重啟看板後就有。' : '讀不到手機通知的設定')); return; }
+    const d = r.data;
+    box.append(el('p', 'lead', '有對話在等你、而這台電腦已經 ' + d.awayMinutes + ' 分鐘沒人碰鍵盤滑鼠時，通知你的手機；你在用電腦時不通知（看板跟 Windows 通知已經在你眼前）。點通知直接打開那個對話。通知經過 Google 或 Apple 的推播服務轉送，內容是加密的，它們看不到。'));
+    if (d.idleUnknown) box.append(el('p', 'hd-dim', '最近一次讀不到這台電腦多久沒人碰：讀不到時一律不通知手機（以免你在電腦前也收到）。'));
+    const subs = d.subs || [];
+    if (subs.length) {
+      const list = el('div', 'setup');
+      for (const x of subs) {
+        const row = el('div', 'setup-row'); row.append(el('span', 'st ok', '已開'), el('div', 'nm', x.name), el('div', 'gv', '開啟於 ' + new Date(x.at).toLocaleString('zh-TW', { hour12: false })));
+        const t = el('button', 'btn', '送測試通知'); t.type = 'button';
+        t.addEventListener('click', async () => { t.disabled = true; let q; try { q = await api('/api/push/test', { id: x.id }); } catch (e) { q = { ok: false, data: {} }; } t.disabled = false; const one = q.ok && q.data.results && q.data.results[0]; say(one && one.ok ? '已送出，手機幾秒內會收到' : '送不出去' + (one && one.status ? '（推播服務回 ' + one.status + (one.status === 410 || one.status === 404 ? '：這支手機的通知已經失效，已從清單移除；在手機上重新開啟' : '') + '）' : ''), !(one && one.ok)); if (one && one.gone) draw(); });
+        const rm = el('button', 'btn', '移除'); rm.type = 'button';
+        rm.addEventListener('click', async () => { rm.disabled = true; try { await api('/api/push/remove', { id: x.id }); } catch (e) {} say('已移除：「' + x.name + '」不會再收到通知'); draw(); });
+        const acts = el('div', 'act hd-btns'); acts.append(t, rm); row.append(acts); list.append(row);   // (one cell, the two side by side: each its own .act, they lay on top of each other)
+      }
+      box.append(list);
+    } else box.append(el('p', 'hint', '還沒有手機開啟通知。'));
+    // this device: can it be notified, and how to switch it on
+    const can = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && window.isSecureContext;
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent), standalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+    const here = el('div', 'hd-dim'); here.style.marginTop = '12px'; box.append(here);   // (not .hint: those are folded to a line, the button with them)
+    if (!REMOTE && !onTouch()) { here.textContent = '在手機上開看板（上面的 Tailscale 網址，iPhone 要先「加入主畫面」再從主畫面打開），到這裡按「在這支手機開啟通知」。'; return; }
+    if (!can) { here.textContent = ios && !standalone ? 'iPhone 要先把看板「加入主畫面」（Safari 的分享選單），再從主畫面的圖示打開看板，回到這裡開啟通知。' : !window.isSecureContext ? '這個網址不是 https，手機瀏覽器不給通知。請用上面 Tailscale 的 https 網址打開看板。' : '這個瀏覽器不支援網頁通知。'; return; }
+    if (Notification.permission === 'denied') { here.textContent = '這支手機已經封鎖了看板的通知，要到手機的設定裡把看板的通知打開。'; return; }
+    const on = el('button', 'btn primary', '在這支手機開啟通知'); on.type = 'button';
+    on.addEventListener('click', async () => {
+      on.disabled = true; on.textContent = '開啟中…';
+      try {
+        if ((await Notification.requestPermission()) !== 'granted') throw new Error('沒有允許通知');
+        const reg = await navigator.serviceWorker.ready;
+        const key = Uint8Array.from(atob(d.publicKey.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+        let sub = await reg.pushManager.getSubscription();
+        if (sub) { const k = sub.options && sub.options.applicationServerKey; if (k && new Uint8Array(k).join() !== key.join()) { await sub.unsubscribe(); sub = null; } }
+        if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+        const name = ios ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android 手機' : '這台裝置';
+        const x = await api('/api/push/subscribe', { sub: sub.toJSON(), name });
+        if (!x.ok) throw new Error((x.data && x.data.error) || '看板沒收下');
+        say('已開啟：離開電腦後，有對話在等你就會通知這支手機'); draw();
+      } catch (e) { on.disabled = false; on.textContent = '在這支手機開啟通知'; say('開不了通知：' + ((e && e.message) || e), true); }
+    });
+    here.append(on);
+  };
+  await draw();
+}
 // to a section of the settings page, by its heading
 async function toSetting(at) {
   await drawSettings();
@@ -4231,16 +4430,29 @@ async function drawSettings() {
       const mine = (t.devices || []).filter((d) => d.mine);
       st.append(el('br'), mine.length ? '同帳號的其他裝置：' + mine.map((d) => d.name + (d.online ? '' : '（離線）')).join('、') : '同帳號的其他裝置：還沒有。另一台裝好 Tailscale、用同一個帳號登入後會出現在這裡。');
       if (m.listening) {
-        const url = 'http://' + m.ip + ':' + m.port + '/?t=' + TOKEN;
-        const row = el('div', 'pathrow'); row.style.marginTop = '10px';
-        const inp = el('input'); inp.type = 'text'; inp.readOnly = true; inp.value = url; inp.setAttribute('aria-label', '另一台電腦要開的網址');
-        const cp = el('button', 'btn', '複製網址'); cp.type = 'button'; cp.addEventListener('click', async () => { try { await copyText(url); say('已複製。在另一台電腦的瀏覽器開一次，之後它會記住'); } catch (e) { inp.select(); say('複製不了，請自己選取', true); } });
-        row.append(inp, cp); st.append(row, el('div', 'hint', '這個網址含有看板的金鑰，只貼給你自己的裝置。'));
+        // the https address first: the one a phone needs (asked 2026-11-28: an app added from the http one shows a white
+        // page when the VPN is off, and gets no notifications); the http one for another computer
+        const urlRow = (label, url, note) => {
+          const row = el('div', 'pathrow'); row.style.marginTop = '10px';
+          const inp = el('input'); inp.type = 'text'; inp.readOnly = true; inp.value = url; inp.setAttribute('aria-label', label);
+          const cp = el('button', 'btn', '複製網址'); cp.type = 'button'; cp.addEventListener('click', async () => { try { await copyText(url); say('已複製。' + note); } catch (e) { inp.select(); say('複製不了，請自己選取', true); } });
+          row.append(inp, cp); st.append(el('div', 'hd-dim', label), row);
+        };
+        if (x.data.httpsUrl) urlRow('手機用這個（https）：用 Safari 或 Chrome 打開，再加入主畫面。連不到時會說明、能收通知、能用麥克風', x.data.httpsUrl.replace(/\/?$/, '/') + '?t=' + TOKEN, '在手機的瀏覽器開一次，之後它會記住；要加入主畫面就從這個網址加');
+        else {
+          const w = el('div', 'hm-miss'), b = el('button', 'btn primary', '建立手機用的 https 網址'); b.type = 'button';
+          w.append(el('span', '', '還沒有 https 網址。手機用下面的 http 網址開的話，VPN 沒連上時會白屏、也收不到手機通知。'), b);
+          b.addEventListener('click', async () => { b.disabled = true; b.textContent = '設定中…'; ld(b); let q; try { q = await api('/api/remote/https', {}); } catch (e) { q = { ok: false, data: {} }; } if (!q.ok) { b.disabled = false; b.textContent = '建立手機用的 https 網址'; return say(q.status === 404 ? '這個看板還是舊的程式，重啟看板後才有這個按鈕的功能' : (q.data && q.data.error) || '設不好', true); } say('好了：手機改用 https 網址打開'); showState(); });
+          st.append(w);
+        }
+        urlRow('另一台電腦也可以用這個（http）', 'http://' + m.ip + ':' + m.port + '/?t=' + TOKEN, '在另一台電腦的瀏覽器開一次，之後它會記住');
+        st.append(el('div', 'hint', '這兩個網址都含有看板的金鑰，只貼給你自己的裝置。'));
       }
     };
-    sw('允許從 Tailscale 連進來', '預設關閉。打開後立刻生效，看板重啟後也會記得。', rm.on === true, (v) => ({ remoteTailscale: v }), (v) => { setTimeout(showState, 300); return v ? '已開啟：只有你 Tailscale 帳號裡的裝置連得進來' : '已關閉：只有這台電腦能開看板'; });
+    sw('允許從 Tailscale 連進來', '預設關閉。打開後立刻生效，看板重啟後也會記得。', rm.on === true, (v) => ({ remoteTailscale: v }), (v) => { if (v) api('/api/remote/https', {}).catch(() => {}).then(() => setTimeout(showState, 300)); else setTimeout(showState, 300); return v ? '已開啟：只有你 Tailscale 帳號裡的裝置連得進來' : '已關閉：只有這台電腦能開看板'; });
     pane.insertBefore(st, null);
     showState();
+    drawPushSettings(pane);
   }
   // (外掛整合 had a switch per plugin here; gone 2026-11-20: what a folder has installed is what its room shows, and the
   // office's 外掛分析 says what it should have)
@@ -10346,6 +10558,7 @@ function left(ts) {
   const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60);
   return d ? d + ' 天 ' + h + ' 時' : h ? h + ' 時 ' + (m % 60) + ' 分' : (m % 60) + ' 分';
 }
+let httpNoted = false;   // (the http app's note: looked at once a page)
 let features = {};      // optional parts of the board that are switched on in the settings ({fork})
 // Settings kept in the board's database (sent with the list as features.prefs; changed through /api/config).
 const prefs = () => features.prefs || {};
@@ -11182,19 +11395,30 @@ function unsavedWork() {
 (function phoneLink() {
   const box = $('sidePhone'); if (!box || REMOTE) return;
   // A small button at the end of the line at the bottom (not a row of its own); copied, it says so and shows nothing more.
-  const b = el('button', 'btn', '手機網址'); b.type = 'button'; b.title = '複製手機要開的網址（手機裝 Tailscale、登入同一個帳號）';
+  const b = el('button', 'btn', '手機網址'); b.type = 'button'; b.title = '複製手機要開的 https 網址（手機裝 Tailscale、登入同一個帳號）；還沒有時會先幫你建立';
   b.addEventListener('click', async () => {
+    if (b.disabled) return; b.disabled = true; try { await copyPhone(); } finally { b.disabled = false; }
+  });
+  const copyPhone = async () => {
     let x; try { x = await api('/api/config'); } catch (e) { x = { ok: false }; }
     const m = (x.ok && x.data.remote) || {};
     if (!m.on || !m.listening) { say(!m.on ? '還沒開「允許從 Tailscale 連進來」，手機連不進來；已打開設定的「從另一台電腦操作」' : 'Tailscale 還沒連上，看板會自己重試；連上後再按一次', true); if (!m.on) toSetting('remote'); return; }
-    const url = 'http://' + m.ip + ':' + m.port + '/?t=' + TOKEN;
-    try { await copyText(url); say('已複製手機網址。這個網址含看板的金鑰，只傳給你自己的裝置'); }
+    // the https address (asked 2026-11-28: "can you give me the https one when copying?"): the only one a phone's app keeps
+    // the page that says the board cannot be reached, and gets notifications with; none yet: the board asked to set it up;
+    // only when that cannot be, the http one - said what it lacks
+    let https = x.data.httpsUrl || '';
+    let why = '';
+    if (!https) { let r; try { r = await api('/api/remote/https', {}); } catch (e) { r = { ok: false, data: {} }; } if (r.ok && r.data.url) https = r.data.url; else why = r.status === 404 ? '這個看板還是舊的程式，重啟看板後才會幫你建立 https 網址' : (r.data && r.data.error) || ''; }
+    const url = https ? https.replace(/\/?$/, '/') + '?t=' + TOKEN : 'http://' + m.ip + ':' + m.port + '/?t=' + TOKEN;
+    const told = https ? '已複製手機網址（https）。在手機的瀏覽器打開，要的話再加入主畫面。這個網址含看板的金鑰，只傳給你自己的裝置'
+      : '已複製手機網址，但這是 http 的：手機 VPN 沒連上時會白屏、也收不到通知。建立不了 https 網址：' + (why || '原因不明') + '。';
+    try { await copyText(url); say(told, !https); }
     catch (e) {   // the browser would not copy: shown, selected, gone once you click elsewhere
       const inp = el('input'); inp.type = 'text'; inp.readOnly = true; inp.value = url; inp.setAttribute('aria-label', '手機要開的網址');
       box.append(inp); inp.select(); inp.addEventListener('blur', () => inp.remove(), { once: true });
       say(keyWord('瀏覽器不讓直接複製，網址已選好在左下角，請按 Ctrl+C'), true);
     }
-  });
+  };
   box.append(b);
 })();
 // 「有新版本，點我更新」 (asked 2026-11-20, a floating button; named 「重啟更新」 before): the plugins brought up to date, then the board started again on its
@@ -11445,6 +11669,7 @@ async function poll() {
     schedNotices = r.data.schedNotices || 0;
     $('schedDot').className = 'dot' + (schedNotices ? ' yours' : ''); $('schedSub').textContent = schedNotices ? schedNotices + ' 則通知等你處理' : '到點自動做一件事';
     features = r.data.features || {};
+    if (!httpNoted) { httpNoted = true; httpAppNote(); }
     PLATFORM = features.platform || '';
     syncTextSize(features[SIZE_KEY()]);
     if (features.prefs) syncSkin(features.prefs[SKIN_KEY()]);
@@ -11490,7 +11715,7 @@ async function poll() {
       // The whole page only when the line above everything changes (sessions to bring back): drawn again, it loses what was
       // opened, a button in the middle of installing and where it was scrolled to.
       // (and when the page is for somebody else now - the fifth conversation talked in, the first steps all done: rare)
-      const shape = keep.restorable.length + '|' + (hmVeteran() ? 'v' : 'n') + (hmDid().allDone ? 'a' : '');
+      const shape = hmShape();
       if (shape !== homeShape || !$('main').firstChild) { homeShape = shape; drawHome(); }
     }
   } catch (e) {
@@ -11546,7 +11771,8 @@ function goPlace(at) {
   else if (at === 'notices') { redrawLists(); drawNotices(); }
   else if (at === 'new') drawNew();
   else if (at && sessions.some((s) => s.sessionId === at)) openChat(at);
-  else if (at === '' && view !== 'home') drawHome();
+  else if (at === 'welcome') drawHome(true);
+  else if (at === '' && (view !== 'home' || hmAsNew)) drawHome(false);
   else redrawLists();
 }
 (TOKEN ? poll() : noKey()).then(() => { goPlace(startAt); placeQuiet = false; });
