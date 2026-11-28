@@ -515,18 +515,31 @@
   .setup-row code { font-size: var(--fs-sm); }
   .setup-ready { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: var(--r-m); background: color-mix(in srgb, var(--green) 10%, var(--bg)); }
   /* the first page: one sentence of what it is, the first thing to do, the first steps, what else it does */
-  .hm-hero { padding: 32px 0 16px; } .hm-hero h2 { font-size: var(--fs-2xl); line-height: 1.3; margin: 0 0 8px; text-wrap: balance; } .hm-hero .hm-lead { font-size: var(--fs-lg); color: var(--dim); max-width: 40em; margin: 0; }   /* (not .lead: the page folds those to one line, and this is the one line to read whole) */
-  .hm-try { margin: 16px 0 8px; padding: 16px; border-radius: var(--r-l); background: var(--bubble); }
+  .hm-hero { padding: 24px 0 0; } .hm-hero h2 { font-size: var(--fs-2xl); line-height: 1.3; margin: 0 0 8px; text-wrap: balance; } .hm-hero .hm-lead { font-size: var(--fs-lg); color: var(--dim); max-width: 40em; margin: 0; }   /* (not .lead: the page folds those to one line, and this is the one line to read whole) */
+  .hm-try { margin: 0; padding: 16px; border-radius: var(--r-l); background: var(--bubble); }
   .hm-try .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .hm-try select { flex: 1 1 16em; min-width: 0; padding: 8px 12px; border-radius: var(--r-m); border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; }
   .hm-try .ask { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; } .hm-try .ask .btn { white-space: normal; text-align: left; }
-  .hm-sec { margin: 32px 0 12px; font-size: var(--fs-lg); font-weight: 700; }
+  .hm-sec { margin: 24px 0 12px; font-size: var(--fs-lg); font-weight: 700; }
+  /* 2. side by side where the page is wide enough: what to do now on the left, the first steps (or what to carry on with)
+     on the right - both seen without scrolling; the cards three across under them */
+  .home-pane { container-type: inline-size; }
+  .hm-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 24px; align-items: start; margin-top: 16px; }
+  .hm-top .hm-sec { margin-top: 0; }
+  @container (min-width: 600px) { .hm-top { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+  .hm-fold > summary { cursor: pointer; } .hm-fold > summary.hm-sec { display: list-item; }
+  .hm-next .of-chips { margin: 0 0 12px; }
+  /* a conversation to carry on with: a card - its state, its name, where and what you last said */
+  .home-pane .hm-next .choice, :root[data-skin] .home-pane .hm-next .choice { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; align-items: center; width: 100%; margin: 0 0 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--bg); text-align: left; }
+  .home-pane .hm-next .choice:hover { background: var(--hover); }   /* (the skins take a list row's border off: put back for a card) */
+  .hm-next .choice .dot { grid-row: 1 / span 2; margin: 0; }
+  .hm-next .choice .t, .hm-next .choice .p { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .hm-next .choice .t { font-weight: 600; } .hm-next .choice .p { color: var(--dim); font-size: var(--fs-sm); }
   .hm-steps { border: 1px solid var(--line); border-radius: var(--r-l); padding: 16px; }
   .hm-bar { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 8px 0 12px; } .hm-bar i { display: block; height: 100%; background: var(--green); border-radius: 999px; }
   .hm-step { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 8px 0; }
   .hm-step .ck { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--line); display: grid; place-items: center; font-size: var(--fs-xs); color: var(--accent-ink); }
   .hm-step.done .ck { background: var(--green); border-color: var(--green); } .hm-step.done .t { color: var(--dim); text-decoration: line-through; }
   .hm-step .s { grid-column: 2; font-size: var(--fs-sm); color: var(--dim); }
-  .hm-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
+  .hm-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
   .hm-card { border: 1px solid var(--line); border-radius: var(--r-l); overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
   .hm-card .pic { height: 128px; background: var(--side); padding: 12px; display: flex; flex-direction: column; gap: 4px; justify-content: center; font-size: var(--fs-xs); overflow: hidden; }
   .hm-card .bd { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 4px; flex: 1; } .hm-card .bd b { font-size: var(--fs-md); } .hm-card .bd span { font-size: var(--fs-sm); color: var(--dim); }
@@ -3036,6 +3049,7 @@ function drawList() {
 const HM_DID = 'sb.did';   // the first steps this browser has seen done that the board does not keep: {changes, ask}
 const hmDid = () => { try { return JSON.parse(localStorage.getItem(HM_DID) || '{}') || {}; } catch (e) { return {}; } };
 const hmMark = (k) => { try { const d = hmDid(); if (!d[k]) { d[k] = Date.now(); localStorage.setItem(HM_DID, JSON.stringify(d)); } } catch (e) {} };
+const hmVeteran = () => sessions.filter((s) => s.lastUser && !s.hidden && !s.headless).length >= 5 || !!hmDid().allDone;
 function drawHome() {
   view = 'home'; active = null; closeStream(); setPlace('');
   $('app').classList.remove('viewing');
@@ -3046,20 +3060,44 @@ function drawHome() {
     const r = el('div', 'setup-ready'), b = el('button', 'btn primary', '到辦公室還原'); b.type = 'button'; b.addEventListener('click', () => drawOffice());
     r.append(el('span', '', '上次看板停止時還開著的終端機 session 有 ' + keep.restorable.length + ' 個，可以開回來。'), b); pane.append(r);
   }
+  // 3. somebody who already uses it (asked 2026-11-28): what to carry on with first; the first steps and what else it
+  // does folded away. Told by the conversations you have talked in, or the first steps all done once
+  const veteran = hmVeteran();
   const hero = el('div', 'hm-hero');
-  hero.append(el('h2', '', '把 Claude Code 搬進一個網頁'), el('p', 'hm-lead', '在這裡跟 Claude 對話、看它改了哪些檔、框幾行請它重改；不在電腦前，手機上也能按「允許」讓它繼續。先叫它做一件事看看。'));
-  const missing = el('div'); hero.append(missing, hmTry());
+  if (!veteran) hero.append(el('h2', '', '把 Claude Code 搬進一個網頁'), el('p', 'hm-lead', '在這裡跟 Claude 對話、看它改了哪些檔、框幾行請它重改；不在電腦前，手機上也能按「允許」讓它繼續。先叫它做一件事看看。'));
+  const missing = el('div'); hero.append(missing);
+  const top = el('div', 'hm-top'), left = el('div'), right = el('div');
+  left.append(el('div', 'hm-sec', veteran ? '開一個新對話' : '叫它做第一件事'), hmTry());
+  top.append(left, right); hero.append(top);
   pane.append(hero);
-  const steps = el('div'); pane.append(steps);
-  pane.append(el('div', 'hm-sec', '它還能做什麼'), hmCards());
+  const steps = veteran ? el('div') : right;
+  if (veteran) { right.append(hmNext()); pane.append(steps); }
+  if (veteran) { const d = el('details', 'hm-fold'); d.append(el('summary', 'hm-sec', '它還能做什麼'), hmCards()); pane.append(d); }
+  else pane.append(el('div', 'hm-sec', '它還能做什麼'), hmCards());
   const fix = el('div'); pane.append(fix);
   const homeScroll = el('div', 'scroll'); homeScroll.style.scrollbarGutter = 'stable';
   homeScroll.append(pane);
   main.append(homeScroll);
   listShape = '';
   drawList();
+  steps.dataset.fold = veteran ? '1' : '';
   hmSteps(steps, null);
   hmLoad(steps, fix, missing);
+}
+// What to carry on with, for somebody who already uses the board: how many wait for you or are working (each a press to
+// the office with that state picked), and the conversations you last talked in, a press back into each
+const hmRecent = () => sessions.filter((s) => s.lastUser && !s.hidden && !s.headless).sort((a, b) => (b.saidAt || b.since || 0) - (a.saidAt || a.since || 0)).slice(0, 5);
+const hmNextShape = () => { const c = officeCounts(); return ['wait', 'stuck', 'run', 'done'].map((k) => c[k]).join(',') + '|' + JSON.stringify(hmRecent().map((s) => [s.sessionId, s.group, s.title, s.folder, s.lastUser])); };
+function hmNext() {
+  const w = el('div', 'hm-next'); w.dataset.shape = hmNextShape();
+  w.append(el('div', 'hm-sec', '接著做'));
+  const c = officeCounts(), chips = el('div', 'of-chips');
+  for (const k of ['wait', 'stuck', 'run', 'done']) { if (!c[k]) continue; const b = el('button', 'of-chip'); b.type = 'button'; b.append(DESK[k] + ' ', el('b', '', String(c[k]))); b.title = '到辦公室，只看「' + DESK[k] + '」的'; b.addEventListener('click', () => { officeFilter = k; drawOffice(); }); chips.append(b); }
+  if (chips.children.length) w.append(chips);
+  const recent = hmRecent();
+  if (!recent.length) w.append(el('p', 'hint', '還沒有你說過話的對話。'));
+  for (const s of recent) { const b = el('button', 'choice'); b.type = 'button'; b.append(el('span', 'dot ' + (s.group || '')), el('span', 't', s.title || s.folder), el('span', 'p', s.folder + ' · 你：' + String(s.lastUser).replace(/\s+/g, ' ').slice(0, 80))); b.dataset.sid = s.sessionId; b.addEventListener('click', () => openChat(s.sessionId)); w.append(b); }
+  return w;
 }
 // The first thing to do: a folder (one used before, or one picked) and a question ready to send
 function hmTry() {
@@ -3108,9 +3146,12 @@ function hmSteps(box, setup) {
     { done: !!(setup && setup.used && setup.used.goals), t: '交辦一件事讓它做到完成', s: '定好「做到什麼程度算完成」，它自己做到完成為止；也能排到額度回來再跑', label: '看排程', act: () => drawSched() },
   ];
   if (steps[0].done && !did.chat) hmMark('chat');
-  const n = steps.filter((x) => x.done).length;
-  if (n === steps.length) { const r = el('div', 'setup-ready'); r.append(el('span', '', '開始使用的五步都做過了 ✓')); box.append(r); return; }
-  box.append(el('div', 'hm-sec', '開始使用'));
+  const n = steps.filter((x) => x.done).length, folded = box.dataset.fold === '1';
+  if (n === steps.length) { hmMark('allDone'); if (!folded) { const r = el('div', 'setup-ready'); r.append(el('span', '', '開始使用的五步都做過了 ✓')); box.append(r); } return; }
+  // (folded: one line saying what is left, the list behind it)
+  let into = box;
+  if (folded) { const d = el('details', 'hm-fold'); d.append(el('summary', 'hm-sec', '開始使用：還有 ' + (steps.length - n) + ' 步沒試過')); box.append(d); into = d; }
+  else box.append(el('div', 'hm-sec', '開始使用'));
   const w = el('div', 'hm-steps'), bar = el('div', 'hm-bar'), fill = el('i'); fill.style.width = Math.round(n / steps.length * 100) + '%'; bar.append(fill);
   bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', String(steps.length)); bar.setAttribute('aria-valuenow', String(n));
   w.append(el('div', 'hint', '做過 ' + n + ' 步，共 ' + steps.length + ' 步（做了會自己打勾）'), bar);
@@ -3120,7 +3161,7 @@ function hmSteps(box, setup) {
     if (x.label && !x.done) { const b = el('button', 'btn', x.label); b.type = 'button'; b.addEventListener('click', x.act); r.append(b); } else r.append(el('span'));
     r.append(el('span', 's', x.s)); w.append(r);
   }
-  box.append(w);
+  into.append(w);
 }
 // What else it does: a small picture of each (the board's own parts with made-up content), a line, where it is
 function hmCards() {
@@ -9141,22 +9182,24 @@ function askForm(p) {
     groups.push(() => inputs.filter((x) => x.inp.checked).map((x) => (x.text ? x.text.value.trim() : x.label)).filter(Boolean).join(', '));
     c.append(box);
   });
-  function check() { send.disabled = !groups.every((g) => g()); }
+  const left = el('div', 'hint');
+  function check() { const n = groups.filter((g) => !g()).length; send.disabled = n === groups.length; left.textContent = n && n < groups.length ? '還有 ' + n + ' 題沒答：會請 Claude 照它推薦的做' : ''; left.hidden = !left.textContent; }
+  const LEFT_TO_CLAUDE = '（沒有回答：你自己判斷，照你推薦的做）';
   const row = el('div', 'row'); row.style.marginTop = '12px';
   const done = async (allow) => {
     send.disabled = skip.disabled = true;
     const answers = {};
-    p.questions.forEach((q, i) => { answers[q.question] = groups[i](); });
+    p.questions.forEach((q, i) => { answers[q.question] = groups[i]() || LEFT_TO_CLAUDE; });
     const sid = active, r = await api('/api/permission', { sessionId: sid, requestId: p.requestId, allow, answers });
     // answered: marked on the questions now, not when the turn is over (it can go on a long while after it: 2026-11-28,
     // 「我有回答啊，回答怎麼沒顯示」); read again from the transcript a moment later, where Claude Code writes it at once
-    if (r.ok && allow) { markAnswered({ answers: p.questions.map((q, i) => ({ question: q.question, answer: String(answers[q.question] || '') })).filter((x) => x.answer) }); setTimeout(() => { if (sid === active) loadHistory(false, true); }, 1200); }
+    if (r.ok && allow) { markAnswered({ answers: p.questions.map((q, i) => ({ question: q.question, answer: groups[i]() || LEFT_TO_CLAUDE })) }); setTimeout(() => { if (sid === active) loadHistory(false, true); }, 1200); }
     if (!r.ok) { say(r.data.error === 'no such request' ? '這個提問已經不在了' : (r.data.error || '送不出去'), true); skip.disabled = false; check(); }
   };
   send.addEventListener('click', () => done(true));
   skip.addEventListener('click', () => done(false));
   row.append(send, skip);
-  c.append(row);
+  c.append(row, left);
   check();
   linkFiles(c, active);
   return c;
@@ -11350,8 +11393,21 @@ async function poll() {
     } else if (view === 'home') {
       // only what the first page shows from the list: how many sessions there are to bring back (who is waiting is the
       // left column's - redrawn for it, the page lost what you had opened and a button in the middle of installing)
-      const shape = String(keep.restorable.length);
+      // The whole page only when the line above everything changes (sessions to bring back): drawn again, it loses what was
+      // opened, a button in the middle of installing and where it was scrolled to. 接著做 - the states, the conversations you
+      // last talked in - is put in again on its own whenever what it shows changes (2026-11-28: a state changing redrew it all).
+      // (and when the page is for somebody else now - the fifth conversation talked in, the first steps all done: rare)
+      const shape = keep.restorable.length + '|' + (hmVeteran() ? 'v' : 'n');
       if (shape !== homeShape || !$('main').firstChild) { homeShape = shape; drawHome(); }
+      else {
+        const nx = $('main').querySelector('.hm-next');
+        if (nx && nx.dataset.shape !== hmNextShape()) {
+          // (the card the keyboard was on keeps it: put in again, the focus would fall to the page)
+          const was = document.activeElement && nx.contains(document.activeElement) && document.activeElement.dataset.sid;
+          const nn = hmNext(); nx.replaceWith(nn);
+          if (was) { const b = nn.querySelector('[data-sid="' + CSS.escape(was) + '"]'); if (b) b.focus({ preventScroll: true }); }
+        }
+      }
     }
   } catch (e) {
     if (!down) { down = true; $('sideFoot').className = 'side-foot down'; $('sideFootText').textContent = '看板程序沒有回應，畫面是舊的。輸入 /session-board 重新啟動'; }
