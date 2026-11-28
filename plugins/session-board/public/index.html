@@ -520,19 +520,13 @@
   .hm-try .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .hm-try select { flex: 1 1 16em; min-width: 0; padding: 8px 12px; border-radius: var(--r-m); border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; }
   .hm-try .ask { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; } .hm-try .ask .btn { white-space: normal; text-align: left; }
   .hm-sec { margin: 24px 0 12px; font-size: var(--fs-lg); font-weight: 700; }
-  /* 2. side by side where the page is wide enough: what to do now on the left, the first steps (or what to carry on with)
+  /* 2. side by side where the page is wide enough: what to do now on the left, the first steps (all done: what else it does)
      on the right - both seen without scrolling; the cards three across under them */
   .home-pane { container-type: inline-size; }
   .hm-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 24px; align-items: start; margin-top: 16px; }
   .hm-top .hm-sec { margin-top: 0; }
   @container (min-width: 600px) { .hm-top { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
   .hm-fold > summary { cursor: pointer; } .hm-fold > summary.hm-sec { display: list-item; }
-  .hm-next .of-chips { margin: 0 0 12px; }
-  /* a conversation to carry on with: a card - its state, its name, where and what you last said */
-  .home-pane .hm-next .choice, :root[data-skin] .home-pane .hm-next .choice { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; align-items: center; width: 100%; margin: 0 0 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--bg); text-align: left; }
-  .home-pane .hm-next .choice:hover { background: var(--hover); }   /* (the skins take a list row's border off: put back for a card) */
-  .hm-next .choice .dot { grid-row: 1 / span 2; margin: 0; }
-  .hm-next .choice .t, .hm-next .choice .p { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .hm-next .choice .t { font-weight: 600; } .hm-next .choice .p { color: var(--dim); font-size: var(--fs-sm); }
   .hm-steps { border: 1px solid var(--line); border-radius: var(--r-l); padding: 16px; }
   .hm-bar { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; margin: 8px 0 12px; } .hm-bar i { display: block; height: 100%; background: var(--green); border-radius: 999px; }
   .hm-step { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 8px 0; }
@@ -1447,6 +1441,8 @@
   .peek-body pre.code .cl::before { content: counter(ln); position: absolute; left: 0; width: calc(var(--gutter, 3ch) + 12px); text-align: right; color: var(--faint); user-select: none; -webkit-user-select: none; }
   .peek-body pre.code .cl:hover { background: var(--hover); }
   .peek-body pre.code .cl.hit { background: var(--active); box-shadow: inset 3px 0 0 var(--accent); }
+  .peek-body pre.code .cl.picked { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+  .peek-body pre.code .peek-ask { font-family: var(--sans); font-size: var(--fs-md); line-height: 1.55; white-space: normal; margin: 4px 8px 8px; }
   /* the colours of VS Code's light and dark themes; comments grey */
   .hl-c { color: #8E8E8E; font-style: italic; } .hl-s { color: #A31515; } .hl-k { color: #0000FF; } .hl-n { color: #098658; } .hl-f { color: #795E26; } .hl-t { color: #267F99; } .hl-p { color: #0451A5; }
   @media (prefers-color-scheme: dark) { .hl-c { color: #7F848E; } .hl-s { color: #CE9178; } .hl-k { color: #569CD6; } .hl-n { color: #B5CEA8; } .hl-f { color: #DCDCAA; } .hl-t { color: #4EC9B0; } .hl-p { color: #9CDCFE; } }
@@ -3060,19 +3056,20 @@ function drawHome() {
     const r = el('div', 'setup-ready'), b = el('button', 'btn primary', '到辦公室還原'); b.type = 'button'; b.addEventListener('click', () => drawOffice());
     r.append(el('span', '', '上次看板停止時還開著的終端機 session 有 ' + keep.restorable.length + ' 個，可以開回來。'), b); pane.append(r);
   }
-  // 3. somebody who already uses it (asked 2026-11-28): what to carry on with first; the first steps and what else it
-  // does folded away. Told by the conversations you have talked in, or the first steps all done once
+  // 3. somebody who already uses it (asked 2026-11-28): no line of what it is, and 開一個新對話 for a heading. Told by
+  // the conversations you have talked in, or the first steps all done once
   const veteran = hmVeteran();
   const hero = el('div', 'hm-hero');
   if (!veteran) hero.append(el('h2', '', '把 Claude Code 搬進一個網頁'), el('p', 'hm-lead', '在這裡跟 Claude 對話、看它改了哪些檔、框幾行請它重改；不在電腦前，手機上也能按「允許」讓它繼續。先叫它做一件事看看。'));
   const missing = el('div'); hero.append(missing);
+  // The right column is never the conversations to carry on with: that is the left column's (asked 2026-11-28, of a
+  // 接著做 column there). It is the first steps not tried yet; all tried, what else it does
   const top = el('div', 'hm-top'), left = el('div'), right = el('div');
   left.append(el('div', 'hm-sec', veteran ? '開一個新對話' : '叫它做第一件事'), hmTry());
   top.append(left, right); hero.append(top);
   pane.append(hero);
-  const steps = veteran ? el('div') : right;
-  if (veteran) { right.append(hmNext()); pane.append(steps); }
-  if (veteran) { const d = el('details', 'hm-fold'); d.append(el('summary', 'hm-sec', '它還能做什麼'), hmCards()); pane.append(d); }
+  const allDone = !!hmDid().allDone, steps = allDone ? el('div') : right;
+  if (allDone) right.append(el('div', 'hm-sec', '它還能做什麼'), hmCards());
   else pane.append(el('div', 'hm-sec', '它還能做什麼'), hmCards());
   const fix = el('div'); pane.append(fix);
   const homeScroll = el('div', 'scroll'); homeScroll.style.scrollbarGutter = 'stable';
@@ -3080,24 +3077,9 @@ function drawHome() {
   main.append(homeScroll);
   listShape = '';
   drawList();
-  steps.dataset.fold = veteran ? '1' : '';
+  steps.dataset.fold = allDone ? '1' : '';
   hmSteps(steps, null);
   hmLoad(steps, fix, missing);
-}
-// What to carry on with, for somebody who already uses the board: how many wait for you or are working (each a press to
-// the office with that state picked), and the conversations you last talked in, a press back into each
-const hmRecent = () => sessions.filter((s) => s.lastUser && !s.hidden && !s.headless).sort((a, b) => (b.saidAt || b.since || 0) - (a.saidAt || a.since || 0)).slice(0, 5);
-const hmNextShape = () => { const c = officeCounts(); return ['wait', 'stuck', 'run', 'done'].map((k) => c[k]).join(',') + '|' + JSON.stringify(hmRecent().map((s) => [s.sessionId, s.group, s.title, s.folder, s.lastUser])); };
-function hmNext() {
-  const w = el('div', 'hm-next'); w.dataset.shape = hmNextShape();
-  w.append(el('div', 'hm-sec', '接著做'));
-  const c = officeCounts(), chips = el('div', 'of-chips');
-  for (const k of ['wait', 'stuck', 'run', 'done']) { if (!c[k]) continue; const b = el('button', 'of-chip'); b.type = 'button'; b.append(DESK[k] + ' ', el('b', '', String(c[k]))); b.title = '到辦公室，只看「' + DESK[k] + '」的'; b.addEventListener('click', () => { officeFilter = k; drawOffice(); }); chips.append(b); }
-  if (chips.children.length) w.append(chips);
-  const recent = hmRecent();
-  if (!recent.length) w.append(el('p', 'hint', '還沒有你說過話的對話。'));
-  for (const s of recent) { const b = el('button', 'choice'); b.type = 'button'; b.append(el('span', 'dot ' + (s.group || '')), el('span', 't', s.title || s.folder), el('span', 'p', s.folder + ' · 你：' + String(s.lastUser).replace(/\s+/g, ' ').slice(0, 80))); b.dataset.sid = s.sessionId; b.addEventListener('click', () => openChat(s.sessionId)); w.append(b); }
-  return w;
 }
 // The first thing to do: a folder (one used before, or one picked) and a question ready to send
 function hmTry() {
@@ -10018,8 +10000,10 @@ async function openChanges(s) {
     // there, or one there already for the same lines)
     const last = span[span.length - 1];
     const fit = (form) => { const r = sel.rangeCount && sel.getRangeAt(0); if (form && r && r.intersectsNode(form)) { const r2 = r.cloneRange(); r2.setEndAfter(last); sel.removeAllRanges(); sel.addRange(r2); } };
-    if (askAt && askAt.abs === abs && askAt.lines.join('\n') === lines.join('\n')) { fit(pre.querySelector('.chg-ask')); return; }
-    askAt = { abs, of: pre.dataset.of || 'mine', lines, text: (askAt && askAt.text) || '' };
+    // (the same lines picked again somewhere else - a `}` in another change - are another passage: where, too - review 2026-11-28)
+    const pos = [...list.querySelectorAll('pre.diff')].indexOf(pre) + ':' + all.indexOf(span[0]);
+    if (askAt && askAt.abs === abs && askAt.pos === pos && askAt.lines.join('\n') === lines.join('\n')) { fit(pre.querySelector('.chg-ask')); return; }
+    askAt = { abs, pos, of: pre.dataset.of || 'mine', lines, text: (askAt && askAt.text) || '' };
     const form = askForm();
     dropAsk(); for (const e of span) e.classList.add('picked'); last.after(form);
     fit(form);
@@ -10035,6 +10019,8 @@ const browsable = (f) => !!f && (f.kind === 'pdf' || f.kind === 'office' || /\.h
 let peekReturn = null;
 async function openPeek(f) {
   closePeek();
+  // the conversation it is opened from, as it is now (not when the file has come: by then another may be open - review 2026-11-28)
+  const from = view === 'chat' ? active : null;
   if (peekReturn) { const r = peekReturn; peekReturn = null; const b = el('button', 'btn', '← ' + r.label); b.type = 'button'; b.addEventListener('click', r.go); $('peekExtra').append(b); }
   peekFile = f;
   $('peek').hidden = false;
@@ -10068,7 +10054,7 @@ async function openPeek(f) {
       if (peekFile !== f) return;
       body.textContent = '';
       if (res.headers.get('X-Truncated') === '1') body.append(el('div', 'peek-note', '檔案很大（' + sizeText(f.size) + '），這裡只顯示前 2 MB。'));
-      if (/\.(md|markdown)$/i.test(f.name)) { const m = el('div', 'msg assistant'); m.innerHTML = md(text); body.append(m); }
+      if (/\.(md|markdown)$/i.test(f.name)) { const m = el('div', 'msg assistant'); m.innerHTML = md(text); body.append(m); peekAsk(m, f, false, from); }
       else if (/\.html?$/i.test(f.name) && !f.line) htmlPeek(body, text, f);
       else {
         // Coloured, with line numbers - up to a size a browser still lays out at once; beyond it, the plain text.
@@ -10078,6 +10064,7 @@ async function openPeek(f) {
           const pre = el('pre', 'code'); pre.innerHTML = HL.lines(text, HL.langOf(f.name)).map((l) => '<span class="cl">' + l + '</span>').join(''); pre.style.setProperty('--gutter', String(n).length + 'ch'); body.append(pre);
           const hit = f.line && pre.children[f.line - 1];
           if (hit) { hit.classList.add('hit'); requestAnimationFrame(() => hit.scrollIntoView({ block: 'center' })); }
+          peekAsk(pre, f, true, from);
         }
         else { body.append(el('div', 'peek-note', '檔案很大，這裡不上色、不標行號。')); body.append(el('pre', '', text)); }
       }
@@ -10099,6 +10086,111 @@ async function openPeek(f) {
   } catch (e) {
     if (peekFile === f) note('沒辦法預覽：' + e.message + '。可以改用上面的按鈕開啟它。');
   }
+}
+
+// A passage of a file in the side panel selected (asked 2026-11-28: "selected in an .md file, nothing happened" - as
+// 改了什麼 and the panel of a project's instructions do): a form right under the last line or paragraph picked, one
+// sentence; it goes to the conversation the file was opened from, the passage quoted (quoteWrap). Only when opened from
+// a conversation: from anywhere else there is nobody to send it to. root: the drawn text (an .md's page, or the lines of code)
+function peekAsk(root, f, code, sid) {
+  if (!sid) return;
+  let at = null, held = false, timer = 0, sending = false;
+  const conv = () => sessions.find((x) => x.sessionId === sid);
+  const drop = () => { for (const x of root.querySelectorAll('.peek-ask')) x.remove(); for (const x of root.querySelectorAll('.picked')) x.classList.remove('picked'); };
+  const el0 = (n) => (n && n.nodeType === 1 ? n : n && n.parentElement);
+  const form = () => {
+    const w = el('div', 'cm-tweak chg-ask peek-ask'), t = growText('', '要怎麼改？例如「這段寫得更清楚」「這裡的上限改成 30」');
+    t.setAttribute('aria-label', '框選的這段要怎麼改'); t.value = at.text; t.addEventListener('input', () => { at.text = t.value; });
+    const no = el('button', 'btn', '取消'); no.type = 'button'; no.addEventListener('click', () => { at = null; getSelection().removeAllRanges(); drop(); });
+    const go = el('button', 'btn primary', '送給這個對話'); go.type = 'button';
+    const why = el('div', 'chg-note');
+    const sync = () => {
+      const x = conv(), term = !x || x.owner === 'terminal';
+      why.textContent = !x ? '開這個檔的對話已經不在清單裡，送不了。' : !term ? '' : x.headless ? '這個 session 在背景執行，沒有自己的視窗，看板不能替它打字，送不了。'
+        : x.parked ? '這個 session 由 Claude Code 的背景服務執行，看板不能替它打字，送不了。'
+        : REMOTE ? '這個 session 開在終端機視窗裡，看板不能替它打字。要先在看板那台電腦上，到對話下方按「搬到這裡對話」。'
+        : '這個 session 開在終端機視窗裡，看板不能替它打字。先到對話下方按「搬到這裡對話」，再回來送。';
+      why.hidden = !why.textContent;
+      if (!sending) go.disabled = term;
+      return term;
+    };
+    go.addEventListener('click', async () => {
+      if (sync()) return say(why.textContent, true);
+      const words = t.value.trim(); if (!words) { t.focus(); return say('寫一句要怎麼改', true); }
+      sending = true; go.disabled = true; no.disabled = true; t.disabled = true; go.textContent = '送出中…';
+      const q = { source: '檔案預覽', title: f.name, text: '檔案：' + f.abs + (at.lines ? '\n第 ' + at.lines + ' 行' : '') + '\n' + at.quote };
+      let r; try { r = await api('/api/send', { sessionId: sid, text: quoteWrap(words, q) }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+      if (!r.ok) { sending = false; no.disabled = false; t.disabled = false; go.textContent = '送給這個對話'; sync(); return say((r.data && r.data.error) || '送不出去', true); }
+      sending = false; at = null; getSelection().removeAllRanges(); drop();
+      say('已送給「' + String((conv() || {}).title || '這個對話').slice(0, 30) + '」' + (r.data && r.data.mid ? '（它正在做事，會在這一輪中途讀到）' : ''));
+    });
+    t.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); no.click(); } else if (e.key === 'Enter' && !e.shiftKey && !onTouch() && !go.disabled) { e.preventDefault(); go.click(); } });
+    const acts = el('div', 'wish-acts'); acts.append(no, go);
+    const shown = at.quote.replace(/\s+/g, ' ');
+    w.append(verbatim('div', 'cm-quote', f.name + (at.lines ? ' 第 ' + at.lines + ' 行' : '') + '：' + shown.slice(0, 160) + (shown.length > 160 ? '…' : '')));
+    const term = sync();
+    w.append(why, t, acts);
+    w.addEventListener('pointerenter', sync); w.addEventListener('focusin', sync);
+    if (!term) requestAnimationFrame(() => { const g2 = getSelection(); if (w.isConnected && (!g2.rangeCount || g2.isCollapsed)) t.focus(); });
+    return w;
+  };
+  const onPick = () => {
+    if (peekFile !== f || !root.isConnected) { for (const [n, fn] of picks) document.removeEventListener(n, fn); return; }
+    if (held) return;
+    const ae = document.activeElement; if (ae && ae.closest && ae.closest('.peek-ask')) return;
+    if (sending) return;   // (a form on its way out: a new one now would be taken away with it)
+    const sel = getSelection();
+    const range = sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+    // (in the form itself - its quote, or a drag ending in it: the form is left as it is, as in 改了什麼)
+    if (range && [range.startContainer, range.endContainer].some((n) => { const e = el0(n); return e && e.closest('.peek-ask'); })) return;
+    // (a selection going right across the form there: its words are not the file's - the form taken away first when
+    // nothing is written in it yet, so that the passage is quoted without them; written in, it is kept and this left: review 2026-11-28)
+    if (range && [...root.querySelectorAll('.peek-ask')].some((w) => range.intersectsNode(w))) { if (at && at.text) return; at = null; drop(); }
+    // the lines or paragraphs the selection really has words of - not one it only touches at an end (three clicks on a
+    // line end the selection at the start of the next: review 2026-11-28)
+    // The quote is made of those alone, each of them as much of it as is selected: whatever else the selection takes in
+    // (a form, the line above the file) is not the file's and stays out (review 2026-11-28, twice: what was quoted went
+    // by the selection's ends, and took in a line only touched and a form gone across)
+    const kids = [...root.children], part = new Map();
+    const hit = range ? kids.filter((e) => { if (e.classList.contains('peek-ask') || !range.intersectsNode(e)) return false; const r = document.createRange(); r.selectNodeContents(e); if (range.compareBoundaryPoints(Range.START_TO_START, r) > 0) r.setStart(range.startContainer, range.startOffset); if (range.compareBoundaryPoints(Range.END_TO_END, r) < 0) r.setEnd(range.endContainer, range.endOffset); if (!r.toString().trim()) return false; part.set(e, r); return true; }) : [];
+    const a = hit[0], b = hit[hit.length - 1];
+    const quote = hit.length ? hit.map((e) => { const r = part.get(e), c = el0(r.commonAncestorContainer); return plainOf(r.cloneContents(), !!(c && c.closest('pre'))); }).filter(Boolean).join('\n\n') : '';
+    // (the same words picked again somewhere else - a `const` two lines down - are another passage: where, too)
+    const real = kids.filter((x) => !x.classList.contains('peek-ask')), key = real.indexOf(a) + '-' + real.indexOf(b) + '|' + quote;
+    if (!a || !b || !quote) { if (at && !at.text) { at = null; drop(); } return; }
+    // (the form sits right after the last line or paragraph picked; a selection going on past it is ended there)
+    const fit = (w) => { if (w && range.intersectsNode(w)) { const r2 = range.cloneRange(); r2.setEndAfter(b); sel.removeAllRanges(); sel.addRange(r2); } };
+    if (at && at.sel === key) { fit(root.querySelector('.peek-ask')); return; }
+    const i = kids.indexOf(a), j = kids.indexOf(b);
+    let lines = '';
+    if (code) { const n = (e) => kids.filter((x) => x.classList.contains('cl')).indexOf(e) + 1; lines = n(a) === n(b) ? String(n(a)) : n(a) + '–' + n(b); }
+    // (code: the whole lines picked, as the lines of 改了什麼 are)
+    at = { quote: code ? kids.slice(i, j + 1).filter((x) => x.classList.contains('cl')).map((x) => x.textContent).join('\n') : quote, lines, sel: key, text: (at && at.text) || '' };
+    drop(); if (code) for (const e of kids.slice(i, j + 1)) if (e.classList.contains('cl')) e.classList.add('picked');
+    const w = form(); b.after(w); fit(w);
+  };
+  const picks = [['selectionchange', () => { clearTimeout(timer); timer = setTimeout(onPick, 350); }], ['pointerdown', (e) => { held = e.pointerType === 'mouse'; }], ['pointerup', () => { held = false; clearTimeout(timer); timer = setTimeout(onPick, 30); }], ['pointercancel', () => { held = false; }]];
+  for (const [n, fn] of picks) document.addEventListener(n, fn);
+  root.parentElement.insertBefore(el('div', 'peek-note', '框選一段，寫一句要怎麼改，就送給「' + String((conv() || {}).title || '這個對話').slice(0, 30) + '」'), root);
+}
+
+// The words of a piece of a drawn page, broken as it shows them: a paragraph, item, heading or row on a line of its own,
+// cells apart by a tab, the lines of code as they are. Worked out from the elements, not by laying them out (review
+// 2026-11-28: laid out apart from the page, lines picked inside a block of code lost their breaks). pre: inside one
+// already (a piece from within a block of code: its <pre> is not in the piece)
+const PLAIN_BLOCK = /^(P|LI|TR|H[1-6]|PRE|BLOCKQUOTE|DIV|UL|OL|TABLE|HR|DL|DT|DD|FIGURE|SECTION|DETAILS|SUMMARY)$/;
+function plainOf(node, pre) {
+  const walk = (n, inPre) => {
+    if (n.nodeType === 3) return inPre ? n.nodeValue : n.nodeValue.replace(/\s+/g, ' ');
+    if (n.nodeType !== 1 && n.nodeType !== 11) return '';
+    const tag = n.nodeName; if (tag === 'BR') return '\n';
+    const p = inPre || tag === 'PRE'; let s = '';
+    // (one break between two items or rows, not two: each says its own)
+    for (const c of n.childNodes) { let t = walk(c, p); if (!p && (!s || s.endsWith('\n'))) t = t.replace(/^ +/, ''); if (!p && c.nodeType === 1 && s.endsWith('\n') && t.startsWith('\n')) t = t.slice(1); s += t; }
+    if (tag === 'TD' || tag === 'TH') return s.trim() + '\t';
+    return PLAIN_BLOCK.test(tag) ? '\n' + s + '\n' : s;
+  };
+  return walk(node, pre).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\s+$/g, '');
 }
 
 // An HTML file, drawn as a page - shut in: an iframe with sandbox (no scripts, no forms, no pop-ups, cannot move this
@@ -11396,20 +11488,10 @@ async function poll() {
       // only what the first page shows from the list: how many sessions there are to bring back (who is waiting is the
       // left column's - redrawn for it, the page lost what you had opened and a button in the middle of installing)
       // The whole page only when the line above everything changes (sessions to bring back): drawn again, it loses what was
-      // opened, a button in the middle of installing and where it was scrolled to. 接著做 - the states, the conversations you
-      // last talked in - is put in again on its own whenever what it shows changes (2026-11-28: a state changing redrew it all).
+      // opened, a button in the middle of installing and where it was scrolled to.
       // (and when the page is for somebody else now - the fifth conversation talked in, the first steps all done: rare)
-      const shape = keep.restorable.length + '|' + (hmVeteran() ? 'v' : 'n');
+      const shape = keep.restorable.length + '|' + (hmVeteran() ? 'v' : 'n') + (hmDid().allDone ? 'a' : '');
       if (shape !== homeShape || !$('main').firstChild) { homeShape = shape; drawHome(); }
-      else {
-        const nx = $('main').querySelector('.hm-next');
-        if (nx && nx.dataset.shape !== hmNextShape()) {
-          // (the card the keyboard was on keeps it: put in again, the focus would fall to the page)
-          const was = document.activeElement && nx.contains(document.activeElement) && document.activeElement.dataset.sid;
-          const nn = hmNext(); nx.replaceWith(nn);
-          if (was) { const b = nn.querySelector('[data-sid="' + CSS.escape(was) + '"]'); if (b) b.focus({ preventScroll: true }); }
-        }
-      }
     }
   } catch (e) {
     if (!down) { down = true; $('sideFoot').className = 'side-foot down'; $('sideFootText').textContent = '看板程序沒有回應，畫面是舊的。輸入 /session-board 重新啟動'; }
