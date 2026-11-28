@@ -7,9 +7,11 @@ const path = require('path');
 const vm = require('vm');
 
 const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8').replace(/\r\n/g, '\n');
-const from = page.indexOf('let atScreenAt = 0'), end = page.indexOf('\n/* ── files mentioned', from);
+const from = page.indexOf('const SEEN_PX'), end = page.indexOf('\n/* ── files mentioned', from);
 const make = () => {
-  const g = { now: 1000000, calls: [], polls: 0, document: { hidden: false }, active: 'A', row: { owner: 'board', group: 'yours', status: 'idle' }, ok: true, Promise };
+  // (sc: the conversation's scroll box - at its end unless a test moves it)
+  const g = { now: 1000000, calls: [], polls: 0, sc: { scrollHeight: 5000, scrollTop: 4600, clientHeight: 400 }, active: 'A', row: { owner: 'board', group: 'yours', status: 'idle' }, ok: true, Promise };
+  g.document = { hidden: false, querySelector: () => g.sc };
   g.Date = { now: () => g.now }; g.cur = () => g.row; g.poll = async () => { g.polls++; };
   g.api = (p, b) => { g.calls.push(b.sessionId); return g.ok ? Promise.resolve({}) : Promise.reject(new Error('x')); };
   vm.createContext(g); vm.runInContext(page.slice(from, end) + '\n;this.sawIt = sawIt; this.sawOpen = sawOpen; this.atScreen = atScreen;', g);
@@ -35,6 +37,15 @@ test('one that came while the page was cut off, and an answer that failed: the l
   assert.deepStrictEqual(g.calls, ['A', 'A']);
   const busy = make(); busy.api = (p, b) => { busy.calls.push(b.sessionId); return new Promise(() => {}); }; for (let i = 0; i < 50; i++) busy.atScreen();
   assert.strictEqual(busy.calls.length, 1, 'one at a time');
+});
+
+test('a reply below what you are reading is not read by a move of the mouse; it is once you are down at it', async () => {
+  // (asked 2026-11-29: "why is it read - my screen stayed where it was")
+  const g = make(); g.sc.scrollTop = 0;
+  g.atScreen(); await settle(); assert.deepStrictEqual(g.calls, [], 'scrolled up reading what came before: not read');
+  g.sc.scrollTop = 4600 - 100; g.atScreen(); await settle(); assert.deepStrictEqual(g.calls, ['A'], 'down at the end (within SEEN_PX): read');
+  const far = make(); far.sc.scrollTop = 4600 - 121; far.atScreen(); await settle(); assert.deepStrictEqual(far.calls, [], 'just short of it: not yet');
+  const none = make(); none.sc = null; none.atScreen(); await settle(); assert.deepStrictEqual(none.calls, ['A'], 'no conversation box drawn (another view): as before');
 });
 
 test('what takes a moment goes along with its conversation; one begun later, in the old one opened again, does not', async () => {

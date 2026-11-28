@@ -536,6 +536,13 @@
   .hd-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .hd-ok { color: var(--green); font-weight: 600; }
   .hd-chip { align-self: flex-start; padding: 2px 10px; border-radius: 999px; background: var(--btn); color: var(--btn-ink); }
+  .hd-pane .hd-pk { background-image: linear-gradient(color-mix(in srgb, var(--accent) 12%, transparent), color-mix(in srgb, var(--accent) 12%, transparent)); box-shadow: inset 3px 0 0 var(--accent); }   /* (as pre.diff .dl.picked) */
+  .hd-selt { background-image: linear-gradient(var(--accent), var(--accent)); background-repeat: no-repeat; background-size: 100% 100%; color: var(--accent-ink); animation: hdSel .8s .2s ease-out both; }   /* (selected as a browser shows it, swept left to right as a drag does) */
+  @keyframes hdSel { from { background-size: 0% 100%; color: inherit; } 99% { color: inherit; } }
+  .hd-pane .hd-form { margin: 4px 0 0; padding: 8px 10px; gap: 6px; font-size: var(--fs-sm); }
+  .hd-pane .hd-form textarea { resize: none; pointer-events: none; }
+  .hd-pane .hd-form .btn { pointer-events: none; }
+  .hd-pane .btn.tap { animation: hdTap .5s both; }
   .hd-in { animation: hdIn .35s ease-out both; } @keyframes hdIn { from { opacity: 0; transform: translateY(6px); } }
   .hd-phone { position: absolute; right: 16px; bottom: 16px; width: 150px; padding: 8px 6px 12px; border-radius: var(--r-l); background: var(--ink); box-shadow: var(--sh-pop); opacity: 0; transform: translateY(16px); transition: opacity .35s, transform .35s; pointer-events: none; }
   .hd-phone.on { opacity: 1; transform: none; }
@@ -550,7 +557,7 @@
   .hd-step.past .n { background: var(--green); color: var(--accent-ink); } .hd-step.on { color: var(--ink); font-weight: 600; background: var(--active); } .hd-step.on .n { background: var(--accent); color: var(--accent-ink); }
   .hd-foot { display: flex; justify-content: flex-end; margin-top: 8px; }
   @container (max-width: 520px) { .hd-stage { grid-template-columns: minmax(0, 1fr); } .hd-list { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); overflow: hidden; } .hd-row { flex: 1 1 0; } }
-  @media (prefers-reduced-motion: reduce) { .hd-in, .mk-btn.tap { animation: none; } .hd-phone, .hd-row { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .hd-in, .mk-btn.tap, .hd-selt, .hd-pane .btn.tap { animation: none; } .hd-phone, .hd-row { transition: none; } }
   .http-note a.btn { text-decoration: none; }
   .http-note { position: fixed; left: max(8px, env(safe-area-inset-left, 0px)); right: max(8px, env(safe-area-inset-right, 0px)); bottom: calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 60; display: grid; gap: 8px; margin: 0; box-shadow: var(--sh-pop); }
   .hm-peek { display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
@@ -1345,7 +1352,8 @@
   @media (pointer: coarse) { .upd-fab { min-height: 44px; } }
   /* only room for a circle: the icon alone (the words in its tooltip) */
   .upd-fab.round { width: 40px; min-height: 40px; height: 40px; padding: 0; justify-content: center; }
-  .upd-fab.round span { display: none; }
+  .upd-fab.round span:not(.ld) { display: none; }   /* (the spinner of 更新中 stays shown: hidden too, the circle was empty while it updated - review 2026-11-29) */
+  .upd-fab.in-head { position: static; flex: none; box-shadow: none; }   /* (in the title bar: in its row, the round's size - that of its ⋯) */
   @media (pointer: coarse) { .upd-fab.round { width: 44px; height: 44px; } }
   .nav-edge { height: 8px; margin: -5px 0 -3px; position: relative; z-index: 2; cursor: row-resize; touch-action: none; flex: none; }
   .nav-edge::after { content: ""; position: absolute; left: 0; right: 0; top: 3px; height: 2px; background: transparent; transition: background .12s; }
@@ -1573,6 +1581,7 @@
     /* a conversation: one row (back, name, ⋯); its actions and figures behind ⋯ */
     .head.chat { flex-wrap: wrap; }
     .head.chat .who { min-width: calc(100% - 112px); }   /* back, the name and ⋯ fill the first row: what ⋯ opens starts on the next */
+    .head.chat.has-upd .who { min-width: calc(100% - 166px); }   /* (「有新版本」 there too: room for one more - a class, not :has, which older iPhones lack) */
     .head.chat .more-acts { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; font-size: var(--fs-xl); flex: none; }
     .head.chat:not(.open) > .btn:not(.back):not(.more-acts), .head.chat:not(.open) > .modes { display: none; }
     .head.chat:not(.open) .who .sline > .s.mode { display: none; }   /* the permission mode: shown with what ⋯ opens */
@@ -3200,9 +3209,22 @@ function hmDemo() {
     () => {
       state(0, 'done'); state(1, 'wait'); state(2, 'done'); phone.classList.remove('on');
       const diff = el('div', 'hd-in'); diff.style.display = 'grid'; diff.style.gap = '2px';
-      diff.append(el('div', 'hd-dim', 'quote.js'), el('div', 'mk-ln mk-del', '-   maxDiscount: 0.5,'), el('div', 'mk-ln mk-add mk-pk', '+   maxDiscount: 0.3,'), el('div', 'mk-ln mk-add mk-pk', '+   retry: 3,'));
-      const box = el('div', 'mk-box hd-in'); box.append(el('span', '', 'retry 拿掉，其他照這樣'), el('span', 'mk-btn tap', '送給這個對話'));
-      pane.append(diff, box);
+      // (two lines selected as a mouse drags over them, and the form that comes under them - the board's own parts, as
+      // a real pick looks: the lines tinted with a bar, the words selected, the quote, a text box written in a letter at a
+      // time, 取消 and 送給這個對話 - asked 2026-11-29, twice: "this does not look like two lines picked")
+      const picked = (t) => { const d = el('div', 'mk-ln mk-add hd-pk'); d.append(el('span', 'hd-selt', t)); return d; };
+      diff.append(el('div', 'hd-dim', 'quote.js'), el('div', 'mk-ln mk-del', '-   maxDiscount: 0.5,'), picked('+   maxDiscount: 0.3,'), picked('+   retry: 3,'));
+      const form = el('div', 'cm-tweak hd-form hd-in'), box = el('textarea'), acts = el('div', 'wish-acts');
+      box.readOnly = true; box.tabIndex = -1; box.rows = 2; box.placeholder = '要怎麼改？例如「這段改回原本的寫法」「這裡的上限改成 30」';
+      const no = el('button', 'btn', '取消'), go = el('button', 'btn primary', '送給這個對話');
+      for (const x of [no, go]) { x.type = 'button'; x.tabIndex = -1; }
+      acts.append(no, go);
+      form.append(el('div', 'cm-quote', 'quote.js：+ maxDiscount: 0.3, + retry: 3,'), box, acts);
+      pane.append(diff, form);
+      // written in a letter at a time once the lines are picked, then sent (moving less: all of it at once)
+      const words = 'retry 拿掉，其他照這樣';
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) { box.value = words; }
+      else { let i = 0; const type = () => { if (!box.isConnected) return; box.value = words.slice(0, ++i); if (i < words.length) setTimeout(type, 75); else setTimeout(() => { if (go.isConnected) go.classList.add('tap'); }, 250); }; setTimeout(type, 1000); }
     },
   ];
   const rail = el('ol', 'hd-rail'), steps = HM_BEATS.map((t, i) => { const li = el('li'), b = el('button', 'hd-step'); b.type = 'button'; b.append(el('span', 'n', String(i + 1)), el('span', '', t)); b.addEventListener('click', () => { stop(); show(i); }); li.append(b); rail.append(li); return b; });
@@ -3328,6 +3350,32 @@ const SETUP_SET = { remote: '從另一台電腦操作', inbox: '收件' };
 // Notifications on a phone (asked 2026-11-28; lib/push.js): switched on from the phone itself - only the phone's own
 // browser can give the board the address to notify it at - and listed here wherever the settings are opened, each with
 // a test and a way to take it off. Sent only while nobody has touched the computer for a while.
+// Whether this device shows 「連不到看板」 when it cannot reach the board (asked 2026-11-29: the phone's app went white with
+// its VPN off - "add a check"): only a page a service worker controls can say so, and only an https one gets a worker;
+// said on the device itself, so what it is can be read there instead of guessed. Not on the board's own computer.
+async function drawOfflineCheck(pane) {
+  if (!REMOTE) return;
+  const line = el('p', 'hd-dim'); line.style.marginTop = '16px'; pane.append(line);
+  const phone = matchMedia('(pointer: coarse)').matches;
+  const app = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+  const where = app ? '（這是主畫面 App 的狀況；瀏覽器裡的看板另外算）' : phone ? '（這是瀏覽器的狀況；加入主畫面後的 App 另外算，要在 App 裡再看一次）' : '';
+  // (the state said first, in so many words: 「已裝好」 only when it is - review 2026-11-29)
+  const put = (state, text, extra) => { line.textContent = ''; line.append(el('b', '', '這支裝置的離線提示：' + state + ' '), text); if (extra) line.append(...extra); if (where) line.append(el('br'), where); };
+  // (http first: on an http page a browser hides serviceWorker altogether, and it would read as "not supported")
+  if (!window.isSecureContext) {
+    let https = ''; try { const r = await api('/api/config'); https = (r.ok && r.data.httpsUrl) || ''; } catch (e) {}
+    let a = null;
+    if (https) { try { const u = new URL(https); u.searchParams.set('t', TOKEN); a = el('a', 'btn primary', '用 https 打開'); a.href = u.href; a.target = '_blank'; a.rel = 'noopener'; a.style.marginLeft = '8px'; a.style.textDecoration = 'none'; } catch (e) {} }
+    if (phone) return put('沒裝', '這是用 http 網址開的。手機不讓 http 網頁裝離線提示，連不到看板時只會看到白屏，也收不到通知。' + (a ? '按「用 https 打開」，在打開的頁面按分享 →「加入主畫面」；主畫面上如果有舊的看板圖示，刪掉它。' : '要先在這台電腦的設定建立 https 網址。'), a ? [a] : null);
+    return put('沒裝', '這台電腦是用 http 網址開的，連不到看板時會是白屏。需要的話可以改用 https 網址。', a ? [a] : null);
+  }
+  if (!('serviceWorker' in navigator)) return put('沒裝', '這個瀏覽器不支援，連不到看板時只會看到白屏。');
+  if (navigator.serviceWorker.controller) return put('已裝好', '斷線、電腦睡眠或看板沒在跑時，會顯示「連不到看板」和重試，不會白屏。');
+  let reg = null; try { reg = await navigator.serviceWorker.getRegistration('/'); } catch (e) {}
+  if (reg && (reg.active || reg.waiting)) return put('剛裝上', '重新整理一次就生效。');
+  if (reg && reg.installing) return put('安裝中', '過幾秒重新整理後再看一次。');
+  put('還沒裝好', '在連得上看板時重新整理一次就會裝上。');
+}
 async function drawPushSettings(pane) {
   const box = el('div'); pane.append(box);
   const draw = async () => {
@@ -4452,6 +4500,7 @@ async function drawSettings() {
     sw('允許從 Tailscale 連進來', '預設關閉。打開後立刻生效，看板重啟後也會記得。', rm.on === true, (v) => ({ remoteTailscale: v }), (v) => { if (v) api('/api/remote/https', {}).catch(() => {}).then(() => setTimeout(showState, 300)); else setTimeout(showState, 300); return v ? '已開啟：只有你 Tailscale 帳號裡的裝置連得進來' : '已關閉：只有這台電腦能開看板'; });
     pane.insertBefore(st, null);
     showState();
+    drawOfflineCheck(pane);
     drawPushSettings(pane);
   }
   // (外掛整合 had a switch per plugin here; gone 2026-11-20: what a folder has installed is what its room shows, and the
@@ -7439,6 +7488,8 @@ async function openChat(sid, at) {
   const AWAY_PX = 400;   // this far from the bottom, "↓" shows (on a phone, the only jump there is)
   const away = () => wrap.classList.toggle('away', scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > AWAY_PX);
   scroll.addEventListener('scroll', away, { passive: true });
+  // (down at the end: what came is seen now - if you are at the page; a scroll the page made by itself is not you: sawIt asks)
+  scroll.addEventListener('scroll', () => { if (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= SEEN_PX) sawOpen(); }, { passive: true });
   const info = el('div', 'info'); info.id = 'info'; info.hidden = true;
   const top = el('div', 'top');
   top.append(head, info);
@@ -7481,13 +7532,16 @@ function titled(s) {
   tl.append(tt);
   return tl;
 }
-function drawHead() {
+// (the title bar drawn anew - every few seconds for a terminal's conversation: 「有新版本」 put back in it at once; left to the
+// next look, it was gone a moment each time, and a tap then landed on the name - review 2026-11-29)
+function drawHead() { drawHeadNow(); if (updateFab.place) updateFab.place(); }
+function drawHeadNow() {
   const s = cur(), head = $('head');
   if (!head) return;
   // the name being typed in the heading: not redrawn under it (a terminal session's news redraws the heading every
   // few seconds, which took the box away before a word was typed); drawn again when the box closes (renameIn)
   if (head.querySelector('.rename-in')) return;
-  head.textContent = '';
+  head.textContent = ''; head.classList.remove('has-upd');   // (「有新版本」 taken out with the rest: its room given back too - put back by updateFab.place if it comes back in)
   const back = el('button', 'btn back', '←'); back.type = 'button'; back.setAttribute('aria-label', '回到清單'); back.addEventListener('click', () => goBack(drawHome));
   const who = el('div', 'who');
   if (!s) { who.append(el('div', 't', moving === active ? '正在移到終端機視窗…' : '這個 session 已經結束了')); head.append(back, who); return; }
@@ -9715,9 +9769,14 @@ function onLive(ev) {
 // that came meanwhile was never shown as new, here or on the phone).
 // What is unread is what the board's list says, not what this page happened to hear: a reply that came while the page was
 // cut off (a phone locked, the board restarted) counts as well.
+// ... and only with the newest of it on screen: the conversation scrolled to its end (asked 2026-11-29: "why is it read -
+// my screen stayed where it was"): scrolled up reading what came before, a touch or a move of the mouse said "seen" of a
+// reply below that was never shown. Read once you are down at it (the scroll there calls sawOpen).
+const SEEN_PX = 120;
+const atNewest = () => { const sc = document.querySelector('#main .scrollwrap .scroll'); return !sc || sc.scrollHeight - sc.scrollTop - sc.clientHeight <= SEEN_PX; };
 let atScreenAt = 0, seeing = false;
 function sawIt(sid) {
-  if (seeing || document.hidden || Date.now() - atScreenAt > 5000) return;
+  if (seeing || document.hidden || Date.now() - atScreenAt > 5000 || !atNewest()) return;
   seeing = true;
   const done = () => { seeing = false; };
   api('/api/seen', { sessionId: sid }).then(() => poll()).then(done, done);
@@ -11471,13 +11530,25 @@ const updateFab = { draw() {} };
   // Worked out again when the window, the page or the jump buttons change (checked twice a second: cheap, and nothing
   // has to tell it what changed).
   const GAP = 16;
+  const pointerCoarse = () => matchMedia('(pointer: coarse)').matches;
   let shape = '';
   const place = () => {
+    // (nothing to update: not left standing in a title bar, hidden, keeping its room)
+    if (b.hidden && b.classList.contains('in-head')) { const h = b.parentElement; if (h) h.classList.remove('has-upd'); b.classList.remove('in-head', 'round'); document.body.append(b); shape = ''; }
     // nothing to update: the version there instead (not over the conversation, where there is no room beside the box)
     const e = b.hidden ? ver : b;
     if (b.hidden && boardVersion) { const t = 'v' + boardVersion; if (ver.textContent !== t) { ver.textContent = t; ver.title = '看板的版本'; } } else if (b.hidden) return;
     if (!b.hidden && !ver.hidden) ver.hidden = true;
     if (b.hidden && ver.hidden) { ver.hidden = false; shape = ''; }
+    // A phone in a conversation (asked 2026-11-29, the circle worked out over the jump button went astray with the keyboard
+    // up): put in the title bar itself, before its ⋯ - in the page's own flow, so nothing moves it and it lies over nothing
+    const more = !b.hidden && pointerCoarse() ? document.querySelector('#main .head.chat .more-acts') : null;
+    if (more && more.offsetParent !== null) {
+      if (b.nextSibling !== more) more.before(b);
+      more.parentElement.classList.add('has-upd'); b.classList.add('round', 'in-head'); e.style.cssText = ''; e.dataset.place = 'head'; shape = 'head';
+      document.body.classList.toggle('upd-on', true); return;
+    }
+    if (b.classList.contains('in-head')) { const h = b.parentElement; if (h) h.classList.remove('has-upd'); b.classList.remove('in-head'); document.body.append(b); shape = ''; }
     const vw = innerWidth, vh = innerHeight;
     const ft = $('foot') && $('foot').offsetParent !== null ? $('foot') : null, box = ft && (ft.querySelector('.composer') || (ft.querySelector('button') ? ft : null));   // (a terminal's conversation: its own buttons there)
     const jump = document.querySelector('.scrollwrap .jump');
@@ -11487,29 +11558,34 @@ const updateFab = { draw() {} };
       b.classList.remove('round'); const whole = e.offsetWidth || 120;
       const mid = vh - (r.top + r.bottom) / 2;
       // against the right edge, in line with the jump buttons above it (centred in the room it looked adrift, 2026-11-20)
-      // no room for its words beside the box: above the box's right end, words and all - never the icon alone (its words
-      // are what it says: 「有新版本，點我更新」, asked 2026-11-20)
+      // no room for its words beside the box (a phone): the icon alone, a circle the size of the jump button, above it -
+      // its words lay over the conversation (asked 2026-11-29: "on a phone just a refresh button, not so many words
+      // blocking the screen"); the words stay its tooltip and what a screen reader says
       if (free >= whole + 22 + GAP) { mode = 'beside'; bottom = Math.round(mid - e.offsetHeight / 2); }
       else {
-        mode = 'above';
+        mode = e === b && pointerCoarse() ? 'round' : 'above';   // (a computer: words and all, as before)
         const shown = jump && [...jump.children].filter((c) => !c.hidden && c.offsetParent !== null);
         const top = shown && shown.length ? Math.min(...shown.map((c) => c.getBoundingClientRect().top)) : r.top;
         bottom = Math.round(vh - top + 8);
+        // (the circle over the jump button's middle: the two stand as one column)
+        const dn = shown && shown.find((c) => c.id === 'jmpNew');   // (the ↓ 最新 one: the others come and go above it)
+        if (mode === 'round' && dn) { b.classList.add('round'); const jr = dn.getBoundingClientRect(), d = b.getBoundingClientRect().width; right = Math.round(vw - jr.right + (jr.width - d) / 2); }
       }
     }
     // the list on a phone: above the limits at its end, not on them
     if (mode === 'corner') { const q = $('sideQuota'), qr = q && q.offsetParent !== null ? q.getBoundingClientRect() : null; if (qr && qr.right > vw - 22 && qr.bottom > vh - bottom - e.offsetHeight) bottom = Math.round(vh - qr.top + 10); }
     document.body.classList.toggle('upd-on', !b.hidden);
-    if (e === ver) ver.style.visibility = mode === 'above' ? 'hidden' : '';
+    if (e === ver) ver.style.visibility = mode === 'above' || mode === 'round' ? 'hidden' : '';
+    // (put back on every look: it is taken off above to measure the words - left off when nothing else changed, 2026-11-29)
+    b.classList.toggle('round', mode === 'round');
     const s = (e === ver ? 'v' : '') + mode + right + ',' + bottom;
     if (s === shape) return; shape = s;
-    b.classList.toggle('round', mode === 'round');
     // measured on the screen; the page's text size (html zoom) multiplies what is set back - so divided by it
     const z = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
     e.style.right = Math.round(right / z) + 'px'; e.style.bottom = Math.round(bottom / z) + 'px';
     e.dataset.place = mode;
   };
-  place(); addEventListener('resize', place); setInterval(place, 500);
+  place(); addEventListener('resize', place); setInterval(place, 500); updateFab.place = place;
   // Shown only when there is something to update (asked 2026-11-20): the board checks once a day by itself (lib/auto.js
   // "check"); the page asks for that result when it opens and every 5 minutes. Said on it: what there is.
   b.hidden = true;
