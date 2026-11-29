@@ -43,9 +43,19 @@ test('a reply below what you are reading is not read by a move of the mouse; it 
   // (asked 2026-11-29: "why is it read - my screen stayed where it was")
   const g = make(); g.sc.scrollTop = 0;
   g.atScreen(); await settle(); assert.deepStrictEqual(g.calls, [], 'scrolled up reading what came before: not read');
-  g.sc.scrollTop = 4600 - 100; g.atScreen(); await settle(); assert.deepStrictEqual(g.calls, ['A'], 'down at the end (within SEEN_PX): read');
-  const far = make(); far.sc.scrollTop = 4600 - 121; far.atScreen(); await settle(); assert.deepStrictEqual(far.calls, [], 'just short of it: not yet');
+  g.sc.scrollTop = 4600 - 20; g.atScreen(); await settle(); assert.deepStrictEqual(g.calls, ['A'], 'down at the end (within SEEN_PX): read');
+  const far = make(); far.sc.scrollTop = 4600 - 25; far.atScreen(); await settle(); assert.deepStrictEqual(far.calls, [], 'just short of it: not yet');
   const none = make(); none.sc = null; none.atScreen(); await settle(); assert.deepStrictEqual(none.calls, ['A'], 'no conversation box drawn (another view): as before');
+});
+
+test('a reply that grows while the page is not looked at is not followed down: on return it is there from its start, not read', () => {
+  // (asked 2026-11-29: "I stood on it, went to another tab, the reply kept growing - and it was taken as read")
+  const line = page.slice(page.indexOf('const nearBottom = '), page.indexOf('\n', page.indexOf('const nearBottom = ')));
+  const g = { sc: { scrollHeight: 5000, scrollTop: 4560, clientHeight: 400 }, document: { hidden: false } };
+  g.$ = () => g.sc; vm.createContext(g); vm.runInContext(line + '\n;this.nearBottom = nearBottom;', g);
+  assert.strictEqual(g.nearBottom(), true, 'at the end, looked at: followed');
+  g.document.hidden = true; assert.strictEqual(g.nearBottom(), false, 'another tab: not followed');
+  g.sc = null; assert.strictEqual(g.nearBottom(), true, 'nothing drawn: as before');
 });
 
 test('what takes a moment goes along with its conversation; one begun later, in the old one opened again, does not', async () => {
