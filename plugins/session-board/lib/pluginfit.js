@@ -1,4 +1,5 @@
 'use strict';
+const { plain, failText } = require('./plainerr');   // (a failure said in words, the line that says so after them - 2026-11-29)
 // 外掛整合分析 (asked 2026-11-20): which plugins suit a folder, judged the way plugin-manager's setup-plugins skill
 // judges it - its own SKILL.md is handed over - from your plugin library (the fulin-plugins marketplace), the profiles
 // (plugin sets: plugin-manager's profiles.json and your ~/.claude/plugin-profiles.json) and the list of others' plugins
@@ -241,27 +242,27 @@ async function copySkill(folder, x, o) {
   // never a sign-in window or a wait for one (a private or missing repository: said at once); what is said when it fails is
   // git's own message, never the list it was writing (review 2026-11-21)
   const env = Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
-  const git = (args) => new Promise((resolve) => (o.run || execFile)('git', args, { cwd: tmp, env, windowsHide: true, timeout: 180000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (e, out, err) => resolve({ ok: !e, stdout: String(out || ''), out: String(err || (e && e.message) || '').trim().slice(-300) })));
+  const git = (args) => new Promise((resolve) => (o.run || execFile)('git', args, { cwd: tmp, env, windowsHide: true, timeout: 180000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (e, out, err) => resolve({ ok: !e, stdout: String(out || ''), out: e ? failText(e, '', err) : String(err || '').trim().slice(-300) })));   // (a failure whole, for plain(): git's stdout is data - refs, files - its errors are on stderr; tests/pluginfit "a failure says git's message, not its output")
   try {
     const repo = path.join(tmp, 'repo');
     const url = 'https://github.com/' + m[1] + '/' + m[2] + '.git';
     // one question for the branches, asked by the whole names the address could mean (the answer holds only those - GitHub
     // still sends the list over, git picks from it); no network, no such repository: said at once, not tried again
     let r = await git(['ls-remote', '--heads', '--tags', url, ...branchNames(m)]);
-    if (!r.ok) return { ok: false, note: '從 GitHub 取不到：' + r.out };
+    if (!r.ok) return { ok: false, note: '從 GitHub 取不到：' + plain(r.out) };
     const at = branchOf(m, r.stdout);
     // no branch or tag of that name, and it looks like a version (a permanent link, tree/<commit>/...): a shallow clone
     // cannot start from a version, said so (a branch named like one is found above first)
     if (!at && /^[0-9a-f]{7,40}$/i.test(m[3])) return { ok: false, note: '在 GitHub 上找不到叫 ' + m[3] + ' 的分支或標籤；如果這是某一個版本（commit）的網址，看板只接受分支或標籤的網址（tree/main/…），沒有複製' };
     if (!at) return { ok: false, note: '在 GitHub 上找不到網址裡的分支（' + m[3] + '…），沒有複製' };
     r = await git(['clone', '--depth', '1', '--filter=blob:none', '--sparse', '--config', 'core.symlinks=false', '--branch', at[0], url, repo]);
-    if (!r.ok) return { ok: false, note: '從 GitHub 取不到：' + r.out };
+    if (!r.ok) return { ok: false, note: '從 GitHub 取不到：' + plain(r.out) };
     // what came is the version that was found (a branch and a tag of one name: git might one day take the other)
     r = await git(['-C', repo, 'rev-parse', 'HEAD']);
     if (!r.ok || r.stdout.trim().toLowerCase() !== at[2].toLowerCase()) return { ok: false, note: '取到的版本跟網址指的 ' + at[0] + ' 對不上（可能剛好有人推了新版本，或同名的分支與標籤都有），沒有複製，可以再試一次' };
     m[4] = at[1];
     r = await git(['-C', repo, 'sparse-checkout', 'set', '--no-cone', '/' + m[4] + '/']);
-    if (!r.ok) return { ok: false, note: '取那個資料夾失敗：' + r.out };
+    if (!r.ok) return { ok: false, note: '取那個資料夾失敗：' + plain(r.out) };
     const from = path.join(repo, ...m[4].split('/'));
     // (the address was checked for . and .. above; this holds whatever it says)
     const rel = path.relative(repo, from);
@@ -269,7 +270,7 @@ async function copySkill(folder, x, o) {
     // a link is told by what the repository records for the folder (mode 120000): git writes none on disk here, each comes
     // as a small file holding its target - the folder on disk is looked at too, as a second check
     r = await git(['-C', repo, 'ls-files', '-s', '-z', '--', m[4]]);
-    if (!r.ok) return { ok: false, note: '讀不到那個資料夾的內容清單：' + r.out };
+    if (!r.ok) return { ok: false, note: '讀不到那個資料夾的內容清單：' + plain(r.out) };
     // nothing recorded under that name (written in other capitals, or not there): a disk that ignores capitals would still
     // give its files, unchecked - not copied
     // (only what is listed under exactly that folder, capitals and all - whatever git's own matching does on this system)
@@ -286,7 +287,7 @@ async function copySkill(folder, x, o) {
 
 // Claude Code's own command, the way setup-plugins step 6 runs it -> {ok, stdout: all it printed, out: the end of it, to be shown}
 const cli = (args, cwd, o) => new Promise((resolve) => (o.run || execFile)(o.bin || 'claude', args, { cwd, windowsHide: true, timeout: 180000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' },
-  (e, out, err) => resolve({ ok: !e, stdout: String(out || ''), out: (String(out || '') + '\n' + String(err || (e && e.message) || '')).trim().slice(-600) })));
+  (e, out, err) => resolve({ ok: !e, stdout: String(out || ''), out: e ? failText(e, out, err) : String(out || '').trim().slice(-600) })));   // (a failure whole, for plain() - not cut to its end first)
 
 // Installs the chosen ones for this folder (project scope). items: entries of an analysis' plugins (never refs from
 // outside it). -> [{ref, ok, note}]
@@ -309,11 +310,11 @@ async function apply(folder, items, o = {}) {
     if (have && !have.has(mk)) {
       if (!x.source || !SOURCE.test(x.source)) { out.push({ ref: x.ref, ok: false, note: '還沒加入 ' + mk + ' 這個 marketplace，推薦清單裡也沒有可用的來源' }); continue; }
       const a = await cli(['plugin', 'marketplace', 'add', x.source], folder, o);
-      if (!a.ok) { out.push({ ref: x.ref, ok: false, note: '加入 marketplace ' + mk + ' 失敗：' + a.out }); continue; }
+      if (!a.ok) { out.push({ ref: x.ref, ok: false, note: '加入 marketplace ' + mk + ' 失敗：' + plain(a.out) }); continue; }
       known.add(mk);
     }
     const r = await cli(['plugin', 'install', x.ref, '--scope', 'project'], folder, o);
-    out.push({ ref: x.ref, ok: r.ok, note: r.ok ? '' : r.out });
+    out.push({ ref: x.ref, ok: r.ok, note: r.ok ? '' : plain(r.out) });
   }
   return out;
 }

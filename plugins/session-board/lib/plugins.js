@@ -46,9 +46,11 @@ function rootOf(name, inst, here = path.join(__dirname, '..')) {
 // per install; result updated / up_to_date / reinstalled / needs-review / still-behind / failed) and restart (the places
 // whose Claude Code sessions need starting again). Its exit: 0 all done, 3 nothing failed but something is still behind
 // or needs a look, 1 something failed. -> {ok, summary, error, restart}
+const { plain, failText } = require('./plainerr');   // (a failure said in words, the line that says so after them - 2026-11-29)
 function updateResult(stdout, status, stderr) {
   let j = null; try { j = JSON.parse(stdout); } catch (e) {}
-  if (!j) return { ok: false, summary: '', error: String(stderr || stdout || '').trim().slice(-400) || 'exit ' + status, restart: [] };
+  // (no JSON: both of what it printed read together - the real error may be on stdout with only progress on stderr: review 2026-11-30)
+  if (!j) return { ok: false, summary: '', error: plain(String(stdout || '') + '\n' + String(stderr || '')) || 'exit ' + status, restart: [] };
   const rows = (j.rows || []).filter((r) => r && r.result);
   const of = (...k) => rows.filter((r) => k.includes(r.result));
   const group = (rs) => { const m = new Map(); for (const r of rs) { const k = r.name + ' ' + (r.oldVersion || '?') + ' → ' + (r.newVersion || r.latest || '?'); m.set(k, (m.get(k) || 0) + 1); } return [...m].map(([k, n]) => k + (n > 1 ? '（' + n + ' 處）' : '')).join('、'); };
@@ -59,12 +61,14 @@ function updateResult(stdout, status, stderr) {
   if (of('failed').length) parts.push('失敗 ' + group(of('failed')));
   const restart = Array.isArray(j.restart) ? j.restart : [];
   const ok = status === 0 || status === 3;
-  return { ok, summary: parts.join('；'), error: ok ? '' : parts.join('；') || String(stderr || '').trim().slice(-400) || 'exit ' + status, restart };
+  return { ok, summary: parts.join('；'), error: ok ? '' : parts.join('；') || plain(stderr) || 'exit ' + status, restart };
 }
 
 const run = (file, args, o = {}) => new Promise((resolve) => {
   (o.run || execFile)(o.exe || process.execPath, [file].concat(args), { cwd: o.cwd, windowsHide: true, timeout: o.timeout || 30000, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', env: o.env || process.env },
-    (err, stdout, stderr) => resolve({ ok: !err, out: String(stdout || ''), err: String(stderr || (err && err.message) || '') }));
+    // (err: what it printed on stderr and, when it failed, what the error itself says - not there, stopped for taking too
+    // long - which it could not print: review 2026-11-30)
+    (err, stdout, stderr) => resolve({ ok: !err, out: String(stdout || ''), err: err ? failText(err, '', stderr) : String(stderr || '') }));
 });
 
 // plugin-manager's view: which installs are behind, and (on the developer's machine) what is changed and not published.
@@ -79,7 +83,7 @@ async function pluginManager(inst, o = {}) {
   const changed = (/改動的 plugin:\s*(.+)/.exec(p.out) || [])[1];
   const ahead = (/本地領先\s*(\d+)/.exec(p.out) || [])[1];
   return {
-    installed: true, checked: !!u, error: u ? '' : (r.err || r.out).trim().slice(-300), latest: (u && u.latest) || {}, upToDate: (u && u.upToDate) || 0,
+    installed: true, checked: !!u, error: u ? '' : plain(String(r.out || '') + '\n' + String(r.err || '')) || '查不到（plugin-manager 的檢查沒有回答）', latest: (u && u.latest) || {}, upToDate: (u && u.upToDate) || 0,
     behind: Object.values(behind).map((b) => ({ name: b.name, from: [...b.from].join('、'), to: b.to, count: b.where.length, where: b.where })),
     unpublished: changed && !/無|none/i.test(changed) ? changed.split(/[,，、]\s*/).map((x) => x.trim()).filter(Boolean) : [], aheadOfRemote: Number(ahead) || 0,
   };

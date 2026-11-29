@@ -1460,7 +1460,7 @@ function createServer(token, port, deps = {}) {
   const updatePlugins = async () => {
     const inst = (deps.pluginsInstalled || Plugins.installed)(); const root = Plugins.rootOf('plugin-manager', inst);
     if (!root) return { ok: false, error: '這台電腦沒有裝 plugin-manager' };
-    const x = await new Promise((resolve) => (deps.pluginsRun || execFile)(process.execPath, [path.join(root, 'scripts', 'update-all.js'), '--apply', '--json'], { windowsHide: true, timeout: 600000, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err, o, e) => resolve({ status: !err ? 0 : typeof err.code === 'number' ? err.code : 1, out: String(o || ''), err: String(e || (err && err.message) || '') })));
+    const x = await new Promise((resolve) => (deps.pluginsRun || execFile)(process.execPath, [path.join(root, 'scripts', 'update-all.js'), '--apply', '--json'], { windowsHide: true, timeout: 600000, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err, o, e) => resolve({ status: !err ? 0 : typeof err.code === 'number' ? err.code : 1, out: String(o || ''), err: err ? require('./lib/plainerr').failText(err, '', e) : String(e || '') })));   // (a failure whole - stopped for taking too long said so: review 2026-11-30)
     pluginsCache.pmAt = 0;
     return Plugins.updateResult(x.out, x.status, x.err);   // its JSON has rows, not a summary: made into one there
   };
@@ -2344,10 +2344,10 @@ function createServer(token, port, deps = {}) {
         if (setupBusy.size) return send(res, 409, { ok: false, error: '正在安裝 ' + [...setupBusy].join('、') + '，裝完再裝下一個' });
         setupBusy.add(name);
         let r;
-        try { r = await new Promise((ok) => (deps.setupRun || execFile)(process.env.SESSION_BOARD_CLAUDE || 'claude', ['plugin', 'install', name + Plugins.MKT, '--scope', 'user'], { cwd: os.homedir(), windowsHide: true, timeout: 180000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (e, out, err) => ok({ ok: !e, out: String((out || '') + (err || '')).trim().slice(-400) }))); }
+        try { r = await new Promise((ok) => (deps.setupRun || execFile)(process.env.SESSION_BOARD_CLAUDE || 'claude', ['plugin', 'install', name + Plugins.MKT, '--scope', 'user'], { cwd: os.homedir(), windowsHide: true, timeout: 180000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }, (e, out, err) => ok({ ok: !e, out: e ? require('./lib/plainerr').failText(e, out, err) : '' }))); }
         catch (e) { r = { ok: false, out: String((e && e.message) || e).slice(0, 400) }; }
         finally { setupBusy.delete(name); instCache.at = 0; integ.at = 0; }
-        return send(res, r.ok ? 200 : 500, r.ok ? { ok: true, note: '裝好了。新開的對話才會用到；開著的對話要重開' } : { ok: false, error: '沒有裝成：' + (r.out || '安裝指令沒有回應') });
+        return send(res, r.ok ? 200 : 500, r.ok ? { ok: true, note: '裝好了。新開的對話才會用到；開著的對話要重開' } : { ok: false, error: '沒有裝成：' + (require('./lib/plainerr').plain(r.out) || '安裝指令沒有回應') });
       }
       if (p === '/api/plugins/update') {
         const inst = (deps.pluginsInstalled || Plugins.installed)(); const root = Plugins.rootOf('plugin-manager', inst);
