@@ -289,14 +289,6 @@
   .side-top h1 button { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
   .side-top h1 button:hover { text-decoration: underline; }
   /* inbox */
-  /* The sources, as a carousel: every card the same size, three in a row (one on a narrow window). When they all fit there is nothing to move, and the arrows and dots are not shown. */
-  .car.fits { grid-template-columns: minmax(0, 1fr); } .car.fits .arrow { display: none; }
-  .car { display: grid; grid-template-columns: 28px minmax(0, 1fr) 28px; gap: 8px; align-items: center; margin: 4px 0 4px; }
-  .car .arrow { width: 28px; height: 28px; border: 1px solid var(--rule, var(--line)); border-radius: 50%; background: var(--bg); color: var(--dim); font-size: var(--fs-lg); line-height: 1; padding: 0; }
-  .car .arrow:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
-  .car .arrow:disabled { opacity: .3; cursor: default; }
-  .srcs { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding: 0 2px; scrollbar-width: none; padding: 2px; }
-  .srcs::-webkit-scrollbar { display: none; }
   /* Always-visible scrollbars: a Mac hides them until you scroll (System Settings, "Show scroll bars: automatically"), so a
      list that goes on looked complete. A styled scrollbar is drawn all the time in Chrome, Edge and Safari on every system.
      (No scrollbar-width / scrollbar-color anywhere it should show: in Chrome either one turns this styling off.) */
@@ -305,16 +297,27 @@
   ::-webkit-scrollbar-thumb { background: var(--sb); border-radius: var(--r-m); border: 2px solid transparent; background-clip: padding-box; min-height: 32px; }
   ::-webkit-scrollbar-thumb:hover { background: var(--sb-hover); border: 2px solid transparent; background-clip: padding-box; }
   ::-webkit-scrollbar-corner { background: transparent; }
-  .src { flex: 0 0 calc((100% - 20px) / 3); box-sizing: border-box; height: 124px; scroll-snap-align: start; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 12px 14px; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
-  .src b { display: block; font-size: var(--fs-md); font-weight: 600; }
-  .src span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--dim); font-size: var(--fs-sm); line-height: 1.5; margin-top: 2px; overflow-wrap: anywhere; }
-  .src.off b { color: var(--dim); } .src.alarm span { color: var(--red); }
-  .src .btn { margin-top: auto; align-self: flex-start; font-size: var(--fs-sm); padding: 4px 10px; }
-  /* A source card is also the filter for the list under it: press it to list only that source, again to list all. */
-  button.src { background: var(--bg); color: inherit; font: inherit; text-align: left; cursor: pointer; }
-  button.src:hover { background: var(--hover); }
-  button.src.sel { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-  button.src.sel b::after { content: "　只看這個"; color: var(--accent); font-weight: 400; font-size: var(--fs-sm); }
+  /* The sources: one row of chips, each its state (a dot and a word) or its count; pressed, only that source is listed. */
+  .src-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
+  .src-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 16px; border: 1px solid var(--rule, var(--line)); border-radius: 999px; background: var(--bg); color: var(--ink); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color .15s ease-out, border-color .15s ease-out; }
+  .src-chip:hover { background: var(--fill, var(--hover)); }
+  .src-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .src-chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }
+  .src-chip.off { color: var(--dim); } .src-chip.off .dot { background: var(--faint); }
+  .src-chip.alarm .dot { background: var(--red); } .src-chip.alarm small { color: var(--red); }
+  .src-chip small { font-size: var(--fs-sm); font-weight: 400; color: var(--dim); }
+  .src-chip b { font-weight: 600; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .src-chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .src-chip.on :is(b, small) { color: var(--accent-ink); } .src-chip.on .dot { background: var(--accent-ink); }
+  /* 抓取設定: a row a source - name and state tag, what it says under them, its one button at the right - then its fields */
+  .src-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 16px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--rule, var(--line)); }
+  .src-row .src-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .src-row .src-name b { font-size: var(--fs-md); font-weight: 600; }
+  .src-row .src-note { grid-column: 1; font-size: var(--fs-sm); color: var(--dim); overflow-wrap: anywhere; }
+  .src-row > .btn { grid-column: 2; grid-row: 1 / span 2; justify-self: end; min-width: 112px; }
+  .src-tag { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border-radius: 999px; font-size: var(--fs-xs); line-height: 20px; background: var(--fill, var(--hover)); color: var(--dim); white-space: nowrap; }
+  .src-tag::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .src-tag.ok { color: var(--green); }
   /* The three pages of the inbox. */
   .ptabs { display: flex; gap: 4px; border-bottom: 1px solid var(--rule, var(--line)); margin: 0 0 16px; }
   .ptabs button { border: 0; background: none; padding: 8px 14px; font-size: var(--fs-md); color: var(--dim); border-bottom: 2px solid transparent; margin-bottom: -1px; }
@@ -334,8 +337,8 @@
     .dots button { width: 44px; height: 44px; }
     .dots button::after { inset: 18.5px; }
     .btn, .of-chip, .seg button, .tabs .btn { min-height: 44px; }
-    .btn, .bell, .car .arrow, .msg .cw .ccopy { min-width: 44px; }
-    .bell, .car .arrow, .msg .cw .ccopy { min-height: 44px; }
+    .btn, .bell, .msg .cw .ccopy { min-width: 44px; }
+    .bell, .msg .cw .ccopy, .src-chip { min-height: 44px; }
     /* outranked by html body: these rules come before the ones they change, further down (measured: still 30 px tall) */
     html body details.tools summary { padding-top: 11px; padding-bottom: 11px; }
     html body .rail-t { width: 44px; height: 44px; }
@@ -349,9 +352,6 @@
     button.modelbtn, #homeBtn { min-height: 44px; }
     html body .head .who .t .tt { padding-top: 8px; padding-bottom: 8px; }   /* the name, pressed to rename it: taller by its padding (a flex box would lose its "…") */
   }
-  @media (max-width: 640px) { .src { flex-basis: 100%; } }
-  /* a touch screen: the card grows with its 44 px button instead of the button covering the card's second line */
-  @media (pointer: coarse) { .src { height: auto; min-height: 124px; } .src .btn { margin-top: 8px; } }
   .tabs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0 8px; }
   .tabs .btn.on { background: var(--active); font-weight: 600; }
   .tabs input { flex: 1 1 160px; min-width: 0; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 5px 10px; background: var(--bg); color: inherit; font: inherit; font-size: var(--fs-md); }
@@ -613,11 +613,11 @@
   .desk .dt { font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .desk .ds { color: var(--dim); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .desk .tag { font-size: var(--fs-xs); padding: 1px 8px; border-radius: var(--r-m); background: var(--hover); white-space: nowrap; }
-  .desk.wait .tag { background: var(--amber-soft); color: var(--amber); font-weight: 600; }
+  .desk.wait .tag { background: color-mix(in srgb, var(--dot-wait) 16%, var(--bg)); color: color-mix(in srgb, var(--dot-wait) 60%, var(--ink)); font-weight: 600; }
   .desk.stuck .tag { background: color-mix(in srgb, var(--red) 14%, var(--bg)); color: var(--red); font-weight: 600; }
   /* the word a shade deeper than the state colour (toward the text colour: darker in a light look, lighter in a dark one),
      on a paler tint: green on its own 16% tint measured 3.8 to 1 (2026-11-20) */
-  .desk.run .tag { background: color-mix(in srgb, var(--green) 10%, var(--bg)); color: color-mix(in srgb, var(--green) 70%, var(--ink)); font-weight: 600; }
+  .desk.run .tag { background: color-mix(in srgb, var(--dot-run) 12%, var(--bg)); color: color-mix(in srgb, var(--dot-run) 75%, var(--ink)); font-weight: 600; }   /* each look's own running colour, as its dots */
   /* ── schedules ── */
   .banner { border: 1px solid var(--amber); background: var(--amber-soft); border-radius: var(--r-m); padding: 9px 12px; font-size: var(--fs-md); margin: 0 0 16px; }
   .sc-h { margin: 22px 0 6px; font-size: var(--fs-md); font-weight: 600; color: var(--dim); }
@@ -821,7 +821,7 @@
   /* one line always: whichever does not fit is cut with an ellipsis (the folder path first); the full text is in the hover */
   .head .who .sline { display: flex; gap: 16px; align-items: baseline; }
   .head .who .sline > .s { min-width: 0; flex: 0 1 auto; } .head .who .sline > .s.mode { flex: 0 1 auto; max-width: 60%; }
-  .head .more-acts { display: none; }
+  .head .more-acts, .head > .head-acts { display: none; }
   .head .who .s b.yours { color: var(--amber); } .head .who .s b.running { color: var(--green); }
 
   .scroll { flex: 1; overflow-y: auto; min-height: 0; }
@@ -1577,17 +1577,34 @@
     /* a page's heading: back and the name on one row (they took a row each) */
     .head { min-height: 0; padding-top: 8px; padding-bottom: 8px; row-gap: 8px; }
     .head .who { flex: 1 1 0; }
-    .head .back { width: 40px; height: 40px; padding: 0; flex: none; }
+    .head .back { width: 44px; height: 44px; padding: 0; flex: none; }
     .head .who .t { font-size: var(--fs-md); }
     .head .who .s, .head .who .sline { font-size: var(--fs-xs); }
     /* a conversation: one row (back, name, ⋯); its actions and figures behind ⋯ */
-    .head.chat { flex-wrap: wrap; }
-    .head.chat .who { min-width: calc(100% - 112px); }   /* back, the name and ⋯ fill the first row: what ⋯ opens starts on the next */
-    .head.chat.has-upd .who { min-width: calc(100% - 166px); }   /* (「有新版本」 there too: room for one more - a class, not :has, which older iPhones lack) */
-    .head.chat .more-acts { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; font-size: var(--fs-xl); flex: none; }
-    .head.chat:not(.open) > .btn:not(.back):not(.more-acts), .head.chat:not(.open) > .modes { display: none; }
-    .head.chat:not(.open) .who .sline > .s.mode { display: none; }   /* the permission mode: shown with what ⋯ opens */
-    .app:not(.acts-open) #info { display: none !important; }
+    /* a conversation: one row - back, the name with its state, ⋯ (its buttons are the items of the menu ⋯ opens) */
+    .head.chat { flex-wrap: nowrap; }
+    .head.chat > .btn:not(.back) { display: none; }
+    .head.chat > .head-acts { display: inline-flex; }
+    .head.chat .head-acts .more-btn { width: 44px; height: 44px; font-size: var(--fs-xl); background: var(--fill); color: var(--ink); }
+    .head.chat .who .s { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* its figures: one line under the heading (cost, model, context); a tap shows them all, and the permission mode */
+    .info { padding: 6px 16px; column-gap: 8px; }
+    .info .chips { cursor: pointer; }
+    .info:not(.open) .chips { flex-wrap: nowrap; overflow: hidden; gap: 0 12px; -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent); mask-image: linear-gradient(90deg, #000 88%, transparent); }
+    .info:not(.open) .chips > :is([data-k], .task-chip:empty) { display: none; }
+    .info:not(.open) .chips > * { flex: none; white-space: nowrap; }
+    .info:not(.open) .chips > .gauge { order: 1; } .info:not(.open) .chips > .modelbtn { order: 2; } .info:not(.open) .chips .gauge small { display: none; }
+    .info::after { content: "\25BE"; grid-column: 2; grid-row: 1; align-self: center; color: var(--faint); transition: transform .2s ease-out; }
+    .info.open::after { transform: rotate(180deg); }
+    .top:not(.info-open) .head.chat .who .sline > .s.mode { display: none; }
+    .head.chat .who .sline { flex-direction: column; align-items: stretch; gap: 0; }
+    .info .more-rows { grid-template-columns: auto minmax(0, 1fr); }
+    .info .more-rows > * { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .info .more-rows .task-rows { white-space: normal; }
+    /* the inbox's sources: three equal chips on one row, the state or count under the name */
+    .src-chips { flex-wrap: nowrap; }
+    .src-chip { flex: 1 1 0; min-width: 0; flex-wrap: wrap; justify-content: center; column-gap: 8px; row-gap: 0; padding: 4px 8px; border-radius: var(--r-l); }
+    .src-chip :is(small, b) { flex-basis: 100%; text-align: center; font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; }
     /* jumping: one round "↓", only when away from the bottom */
     .jump { right: 14px; bottom: 10px; }
     .jump .btn:not(.to-new) { display: none; }
@@ -1770,11 +1787,11 @@
   :root[data-skin] { --fill: color-mix(in srgb, var(--ink) 8%, var(--bg)); --hover: transparent; --tint: color-mix(in srgb, var(--accent) 10%, var(--bg)); --active: var(--tint); --bubble: color-mix(in srgb, var(--accent) 7%, var(--bg));
     }
   :root[data-skin] :is(button, summary, a, .past, .desk, .nrow, .choice, .prop, .popitem, .collab-item, .fp, .chg-row, .opens, .tmsg.pick):not(.primary):not(.upd-fab):not(.danger):not(.on):not([aria-pressed="true"]):not([aria-selected="true"]):not(:disabled):hover { color: var(--accent); }
-  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in) { background-color: var(--bg); border: 1px solid var(--field-line); border-radius: var(--r-m); }
-  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):hover { border-color: var(--field-hover); }
-  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):not(.home-ask *) { background-color: var(--bg); border: 1px solid var(--field-line); border-radius: var(--r-m); }
+  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):not(.home-ask *):hover { border-color: var(--field-hover); }
+  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):not(.home-ask *):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
   /* boxes that were only an outline: the side colour, rounded */
-  :root[data-skin] :is(.src, .fit-card, .card, .pl-card, .hp, .rec-cand, .wish-set, .collab-item, .collab-decide, .skins > button, .loads > button, .load-mine, .stash-row, .room, .sc-form) { background-color: var(--bg); box-shadow: var(--sh-card); }
+  :root[data-skin] :is(.fit-card, .card, .pl-card, .hp, .rec-cand, .wish-set, .collab-item, .collab-decide, .skins > button, .loads > button, .load-mine, .stash-row, .room, .sc-form) { background-color: var(--bg); box-shadow: var(--sh-card); }
   :root[data-skin] :is(.thr .tag, .thr .kind, .rc-tag, .fchip, .task-chip, .vocab-chip, .fit-chip, .pl-tag) { background-color: var(--tint); }
   /* the message box and the version: lifted by a shadow instead */
   :root[data-skin] .composer { box-shadow: var(--sh-card); }
@@ -1885,8 +1902,6 @@
   :root[data-skin] .main > .head.pt-a.scrolled { background: var(--bg); }
   :root[data-skin] .main > .head.pt-a .pt-float { opacity: 0; pointer-events: none; transform: translateY(-4px); transition: opacity .15s, transform .15s; }
   :root[data-skin] .main > .head.pt-a.act-out .pt-float { opacity: 1; pointer-events: auto; transform: none; }
-  :root[data-skin] .sc-top { display: flex; align-items: center; gap: 16px; }
-  :root[data-skin] .sc-top > .btn { margin-left: auto; flex: none; }
   /* not scrolled: the bar shows nothing and lets clicks through to the page under it */
   :root[data-skin] .main > .head.pt-a:not(.scrolled) { pointer-events: none; }
   :root[data-skin] .main > .head.pt-a:not(.scrolled) > .back { visibility: hidden; }
@@ -1899,10 +1914,14 @@
   :root[data-skin] .main > .head.pt-a .who { opacity: 0; pointer-events: none; transition: opacity .15s; }
   :root[data-skin] .main > .head.pt-a .who .s { display: none; }
   :root[data-skin] .main > .head.pt-a.scrolled { box-shadow: var(--sh-card); }
+  /* the small title bar is one height on every page, buttons or not (2026-11-27: 39 on some pages, 50 on others) */
+  :root[data-skin] .main > .head.pt-a { min-height: 56px; box-sizing: border-box; align-items: center; }
+  @media (max-width: 720px) { :root[data-skin] .main > .head.pt-a { min-height: 52px; } }
   :root[data-skin] .main > .head.pt-a.scrolled .who { opacity: 1; pointer-events: auto; }
   :root[data-skin] .pt-head { margin: 0 0 32px; }
   :root[data-skin] .pt-row { display: flex; align-items: center; gap: 16px; }
   :root[data-skin] .pt-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; flex: none; max-width: 60%; }
+  @media (max-width: 720px) { :root[data-skin] .pt-acts { flex-wrap: nowrap; max-width: none; } :root[data-skin] .pt-acts > * { white-space: nowrap; } :root[data-skin] .pt-acts > .btn { font-size: var(--fs-sm); padding-left: 12px; padding-right: 12px; } :root[data-skin] .pt-head .pt-title { white-space: nowrap; flex: 0 1 auto; } :root[data-skin] .pt-row { justify-content: space-between; } }   /* the title on one line; the buttons a size smaller */
   :root[data-skin] .pt-head .pt-title { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-2xl); font-weight: 700; line-height: 1.25; letter-spacing: -.01em; }
   :root[data-skin] .pt-head .pt-sub { margin: 8px 0 0; font-size: var(--fs-md); color: var(--dim); }
   @media (max-width: 600px) { :root[data-skin] .pt-head .pt-title { font-size: var(--fs-2xl); } }
@@ -1916,7 +1935,7 @@
   :root[data-skin] .set-scroll.wide.pt-on > .set-side, :root[data-skin] .cb-scroll.pt-on > .cb-side { padding-top: 0; }
   :root[data-skin] .pt-on > .set-side, :root[data-skin] .pt-on > .cb-side { top: 64px; }
   /* 辦公室's search and filters, held under the bar once scrolled: white like the bar, the one edge under them */
-  :root[data-skin] .pt-on .of-sticky { top: 55px; }
+  :root[data-skin] .pt-on .of-sticky { top: calc(var(--hbar, 56px) - 1px); }   /* right under the small title, whatever its height (a phone's is 39) */
   :root[data-skin] .main:has(.pt-on .of-sticky.stuck) > .head.pt-a { box-shadow: none; }
   /* collaborations, look A: a list on the left (＋ 新增合作 over it), the chosen one or the form on the right; wide, the list is always there, so no ← back to it */
   @media (min-width: 721px) { :root[data-skin] .cb-scroll.wide > .pt-head .pt-back, :root[data-skin] .main:has(> .scroll.cb-scroll.wide) > .head .back { display: none; } }
@@ -1945,6 +1964,7 @@
   @media (max-width: 600px) { :root[data-skin] .cb-scroll .pane.cb-one { margin: 16px; padding: 18px 16px 22px !important; } }
   :root[data-skin] .cb-scroll:not(.wide) .cb-item.on::before { display: none; }
   :root[data-skin] .cb-side > .cb-add { align-self: flex-start; margin: 0 0 8px; }
+  .pt-acts > .cb-add, .main > .head > .cb-add { order: 9; }   /* the main button at the right end of the title row */
   :root[data-skin] .cb-h { margin: 18px 14px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--faint); }
   :root[data-skin] .cb-none { margin: 8px 14px; font-size: var(--fs-sm); color: var(--dim); }
   /* collab form as steps (look A): each member a card coloured by its folder, like a department */
@@ -2037,6 +2057,15 @@
   .more-btn:hover, .more-btn[aria-expanded="true"] { background: var(--btn); color: var(--ink); }
   .more-menu { position: fixed; z-index: 60; min-width: 180px; max-width: min(320px, calc(100vw - 16px)); background: var(--bg); border-radius: var(--r-m); padding: 6px; display: flex; flex-direction: column; gap: 2px; box-shadow: var(--sh-pop); }
   .more-menu[hidden] { display: none; }
+  /* a phone: the menu as a sheet from the bottom */
+  .sheet-scrim { position: fixed; inset: 0; z-index: 59; background: rgba(0, 0, 0, .4); animation: sheet-fade .2s ease-out; }
+  :root .more-menu.sheet { left: 8px; right: 8px; top: auto; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); min-width: 0; max-width: none; max-height: 75vh; overflow-y: auto; overscroll-behavior: contain; padding: 8px; border-radius: var(--r-l); background: var(--sheet, var(--bg)); animation: sheet-up .25s cubic-bezier(.2, .8, .2, 1); }
+  .more-menu.sheet::before { content: ""; display: block; width: 36px; height: 4px; border-radius: 999px; background: var(--line); margin: 0 auto 4px; flex: none; }
+  .more-menu.sheet .sheet-title { padding: 4px 16px 8px; font-size: var(--fs-sm); color: var(--dim); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  :root .more-menu.sheet > .more-item { min-height: 52px; display: flex; align-items: center; padding: 0 16px !important; font-size: var(--fs-lg) !important; white-space: normal; }
+  @keyframes sheet-up { from { transform: translateY(100%); } }
+  @keyframes sheet-fade { from { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .sheet-scrim, .more-menu.sheet { animation: none; } }
   .more-menu .more-item { all: unset; box-sizing: border-box; display: block; width: 100%; padding: 8px 12px; border-radius: var(--r-m); font-size: var(--fs-md); color: var(--ink); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .more-menu .more-item:hover, .more-menu .more-item:focus-visible { background: var(--hover); }
   /* (a button moved in keeps its class, and some places style their buttons strongly: in the menu they are all one kind) */
@@ -2081,11 +2110,13 @@
   @media (pointer: coarse) { :root[data-skin] #ofChips .of-chip { min-height: 44px; } .more-btn.more-face { height: 44px; } }
   .more-menu .more-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .more-menu .more-item:disabled { color: var(--faint); cursor: default; }
+  :root .more-menu > .more-item.sep { margin-top: 4px !important; border-top: 1px solid color-mix(in srgb, var(--ink) 16%, transparent) !important; border-radius: 0 0 var(--r-m) var(--r-m); }
   .more-menu .more-item.danger { color: var(--red); }
   @media (pointer: coarse) { .more-btn, .room-head > button:not(.star):not(.fit) { width: 44px; height: 44px; } :root .more-menu > .more-item { min-height: 44px; display: flex; align-items: center; } }
-  :root[data-skin] .help-fold:not(.open) { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
-  .help-more { border: 0; background: var(--btn); padding: 2px 8px; margin: 4px 0 8px; border-radius: var(--r-m); font-size: var(--fs-xs); font-weight: 600; color: var(--btn-ink); cursor: pointer; display: block; }
-  .help-more:hover { background: var(--btn-h); }
+  :root[data-skin] .help-fold:not(.open) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  /* a quiet link at the end of the text, not a button that outweighs it (2026-11-27: 「不該像其他按鈕一樣那麼強眼」) */
+  .help-more { border: 0; background: none; padding: 0 4px; margin: 4px 0 8px; border-radius: var(--r-s); font-size: var(--fs-sm); font-weight: 600; color: var(--accent); cursor: pointer; display: block; }
+  .help-more:hover { text-decoration: underline; text-underline-offset: 3px; }
   :root[data-skin] .help-fold.cut:not(.open) { padding-right: 4.5em; }
   .help-more.at-end { margin: 0 0 0 auto; position: relative; }   /* on the cut line, at its right end */
   .help-more[hidden] { display: none; }
@@ -2216,7 +2247,7 @@
   }
   /* the choice of look in the settings: a small picture of each */
   /* the four looks on one row (three and one left a card alone on a line); two by two on a phone */
-  .skins { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; max-width: 760px; }
+  .skins { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; max-width: 760px; }
   @media (max-width: 720px) { .skins { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .pane .hint { overflow-wrap: anywhere; }
   .hf-h { display: block; font-weight: 600; margin: 20px 0 4px; } .pane p.hf-p { margin: 0 0 10px; }
@@ -2244,6 +2275,227 @@
   .lm-form { display: flex; flex-wrap: wrap; gap: 8px; } .loads .lm-form .btn:not(.primary) { border-color: transparent; background: var(--btn); color: var(--btn-ink); } .loads .lm-form .btn:not(.primary):hover { background: var(--btn-h); } .lm-form input[type="text"] { flex: 1 1 240px; min-width: 0; } .lm-acts { display: flex; gap: 8px; } .lm-out { display: grid; gap: 8px; } .lm-out:empty { display: none; } .lm-out p { margin: 0; } .loads .lm-out .pics img { width: 56px; height: 56px; } .loads .lm-out .pics { height: 60px; }
   .loads button { min-width: 0; } .loads .pics { display: flex; gap: 6px; height: 40px; min-width: 0; overflow: hidden; align-items: center; } .loads .pics img { width: 36px; height: 36px; } .loads .nm { font-weight: 600; font-size: var(--fs-md); } .loads .ds { font-size: var(--fs-sm); color: var(--dim); } .loads small { font-size: var(--fs-xs); color: var(--faint); }
   .skins .nm { font-weight: 600; font-size: var(--fs-md); } .skins .ds { font-size: var(--fs-sm); color: var(--dim); }
+  /* the inbox's routes and fetch settings: a form, as wide as the other forms, not the whole wide page (2026-11-27) */
+  .inbox-form-page { max-width: 720px; }
+  .inbox-form-page .form > .btn { justify-self: start; }
+  /* a long name in backticks (a path, a branch) breaks instead of running out of its box */
+  :not(pre) > code { overflow-wrap: anywhere; }
+  @media (max-width: 720px) {
+    /* a form on a phone: each label above its field, the button under them at the left */
+    .form { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
+    .form > label { margin-top: 8px; }
+    .form > span:empty { display: none; }
+    .form > .btn { justify-self: start; margin-top: 8px; }
+  }
+  /* the first page, a new conversation (every look) */
+  :root[data-skin] .scroll > .pane.home-pane.home-new { max-width: 720px; margin: 0 auto; min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-5); padding-top: var(--sp-7); padding-bottom: var(--sp-7); }
+  :root[data-skin] .scroll.home-scroll::after { display: none; }
+  .home-cap { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 4px; padding: 4px; border-radius: 999px; background: var(--side); border: 1px solid var(--line); }
+  .home-cap button { display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; padding: 4px 12px; border-radius: 999px; font-size: var(--fs-sm); color: var(--dim); }
+  .home-cap button:hover { background: var(--active); color: var(--ink); }
+  .home-cap b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .home-go-mark { color: var(--accent); font-weight: 600; }
+  .home-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--dot-idle); }
+  .home-dot.wait { background: var(--dot-wait); } .home-dot.stuck { background: var(--dot-stuck); } .home-dot.run { background: var(--dot-run); } .home-dot.done { background: var(--accent); }
+  .home-greet { margin: 0; font-size: var(--fs-2xl); font-weight: 700; text-align: center; text-wrap: balance; }
+  .home-ask { width: 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3) var(--sp-3) var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-l); background: var(--bg); box-shadow: var(--sh-card); transition: box-shadow .25s; }
+  .home-ask { box-shadow: var(--sh-pop); }
+  .home-ask:focus-within { box-shadow: var(--sh-pop), var(--sh-ring); }
+  :root[data-skin] .home-ask textarea { border: 0; outline: 0; box-shadow: none; background: none; resize: none; font: inherit; font-size: var(--fs-lg); line-height: 1.5; color: var(--ink); padding: 4px 8px; min-height: 48px; width: 100%; box-sizing: border-box; }
+  :root[data-skin] .home-ask textarea:focus-visible { outline: 0; }
+  .home-row { display: flex; align-items: center; gap: var(--sp-2); }
+  .home-folder { position: relative; display: inline-flex; align-items: center; gap: 8px; height: 34px; max-width: 60%; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); color: var(--ink); cursor: pointer; }
+  .home-folder:focus-within { box-shadow: var(--sh-ring); }
+  :root[data-skin] .home-folder select { appearance: none; -webkit-appearance: none; border: 0; outline: 0; background: none; box-shadow: none; padding: 0 16px 0 0; margin: 0; height: 32px; min-width: 0; max-width: 100%; font: inherit; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); cursor: pointer; text-overflow: ellipsis; }
+  :root[data-skin] .home-folder input { flex: 1 1 auto; min-width: 0; min-height: 0; height: 32px; margin: 0; padding: 0; border: 0; outline: 0; box-shadow: none; background: none; font: inherit; color: inherit; }
+  .home-caret { position: absolute; right: 12px; font-size: var(--fs-xs); color: var(--faint); pointer-events: none; }
+  :root[data-skin] .btn.home-mode { height: 34px; padding: 0 12px; border-radius: 999px; font-size: var(--fs-md); font-weight: 400; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+  :root[data-skin] .btn.home-mode:hover { border-color: var(--field-hover, var(--line)); background: var(--bg); }
+  :root[data-skin] .btn.home-start { margin-left: auto; width: 34px; height: 34px; min-height: 0; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+  :root[data-skin] .btn.home-start:disabled { opacity: .4; }
+  .home-new > .bad:empty { display: none; }
+  /* (merged with 0.29.1) a newcomer's line under the greeting, the three examples under the box, the first steps last */
+  .home-pitch { margin: 0; text-align: center; font-size: var(--fs-sm); color: var(--dim); text-wrap: balance; }
+  .home-ex { width: 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-2); }
+  :root[data-skin] .home-ex .btn { white-space: normal; text-align: left; font-size: var(--fs-sm); font-weight: 400; border-radius: 999px; }
+  .home-steps, .home-fix { width: 100%; }
+  .home-steps:empty, .home-fix:empty { display: none; }
+  .home-steps .hm-fold > summary { cursor: pointer; }
+  .home-peek { width: 100%; justify-content: center; }
+  @media (max-width: 720px) {
+    /* a phone (2026-11-29, seen with touch sizes): the folder gives way, so 接續 session and the send button never overlap */
+    .home-row .home-folder { flex: 1 1 0; min-width: 0; max-width: none; }
+    :root[data-skin] .home-row .btn.home-mode, :root[data-skin] .home-row .btn.home-start { flex: none; }
+    /* the state chips: four fit on one row; more slide sideways instead of being cut at both ends */
+    .home-cap { max-width: 100%; box-sizing: border-box; flex-wrap: nowrap; justify-content: safe center; overflow-x: auto; scrollbar-width: none; }
+    .home-cap button { flex: none; gap: 4px; padding: 4px 8px; }
+    /* the examples: one row to slide, so 接著做 is not pushed off the screen */
+    .home-ex { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; }
+    :root[data-skin] .home-ex .btn { flex: none; white-space: nowrap; }
+  }
+  .home-sub { width: 100%; display: flex; justify-content: space-between; align-items: baseline; font-size: var(--fs-sm); font-weight: 600; color: var(--faint); margin-bottom: calc(-1 * var(--sp-3)); }
+  .home-sub a { color: var(--accent); text-decoration: none; }
+  .home-cards { width: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--sp-3); }
+  /* the cards are a list to go into: light, no shadow, so the box you type in is the one thing raised (2026-11-27) */
+  .home-card { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: var(--sp-3) var(--sp-4); border: 1px solid var(--line); border-radius: var(--r-l); background: var(--bg); box-shadow: none; transition: border-color .15s ease-out, background-color .15s ease-out; cursor: pointer; }
+  .home-card:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+  .home-tag { flex: none; font-size: var(--fs-xs); line-height: 20px; padding: 0 8px; border-radius: 999px; font-weight: 600; background: var(--fill, var(--hover)); color: var(--dim); white-space: nowrap; }
+  /* the state colours of each look (--dot-*), as the dots in the side list and the line at the top */
+  .home-tag.wait { background: color-mix(in srgb, var(--dot-wait) 16%, var(--bg)); color: color-mix(in srgb, var(--dot-wait) 60%, var(--ink)); }
+  .home-tag.stuck { background: color-mix(in srgb, var(--dot-stuck) 14%, var(--bg)); color: color-mix(in srgb, var(--dot-stuck) 80%, var(--ink)); }
+  .home-tag.run { background: color-mix(in srgb, var(--dot-run) 12%, var(--bg)); color: color-mix(in srgb, var(--dot-run) 75%, var(--ink)); }
+  /* 做完了: green with a tick, never the running colour (in look E both were blue: 2026-11-27 「太像了」) */
+  .home-tag.done { background: color-mix(in srgb, var(--green) 14%, var(--bg)); color: color-mix(in srgb, var(--green) 80%, var(--ink)); }
+  .home-tag.done::before { content: "\2713  "; }
+  /* a card that wants you stands out from the ones that are only running: a fuller ground, its colour as a line at the left */
+  .home-card.need { background: var(--bg); box-shadow: inset 3px 0 0 var(--line-c, var(--accent)); }
+  .home-card.need .t { font-weight: 700; }
+  .home-card.wait { --line-c: var(--dot-wait); } .home-card.stuck { --line-c: var(--dot-stuck); } .home-card.done { --line-c: var(--green); }
+  .home-card .k { display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs); color: var(--faint); min-width: 0; }
+  .home-card .k .f { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .home-card .t { font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .home-new .choice, .home-new > h3, .home-new > .hint { align-self: stretch; }
+  @media (prefers-reduced-motion: reduce) { .home-card { transition: none; } }
+  /* the phone's bar at the bottom (drawn by syncTabbar) */
+  .tabbar { display: none; }
+  /* 更多 (a phone): the sheet's groups and rows - a name, what it holds now, a dot when it has something for you, › */
+  .more-drawer .more-g { padding: 8px 16px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--dim); }
+  .more-drawer .more-g:not(:nth-child(2)) { margin-top: 4px; border-top: 1px solid color-mix(in srgb, var(--ink) 10%, transparent); padding-top: 12px; }
+  :root .more-drawer > .more-row { gap: 12px; text-align: left; }
+  .more-row .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .more-row b { font-size: var(--fs-lg); font-weight: 600; }
+  .more-row small { font-size: var(--fs-sm); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .more-row .more-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot-wait); flex: none; }
+  .more-row.need small { color: color-mix(in srgb, var(--dot-wait) 60%, var(--ink)); }
+  .more-row .chev { color: var(--faint); font-size: var(--fs-xl); line-height: 1; }
+  :root[data-skin] .more-drawer > .more-quota { margin: 8px 0 0; padding: 12px 16px; border-radius: var(--r-m); box-shadow: none; border: 0; background: var(--fill, var(--hover)); }
+  @media (max-width: 720px) {
+    body.tabs-on .app { height: calc((100vh - 80px - env(safe-area-inset-bottom, 0px)) / var(--zv, var(--z, 1))); height: calc((100dvh - 80px - env(safe-area-inset-bottom, 0px)) / var(--zv, var(--z, 1))); }
+    body.tabs-on .tabbar { display: flex; position: fixed; z-index: 50; left: 12px; right: 12px; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); height: 64px; padding: 4px; gap: 4px; border-radius: var(--r-l); background: var(--side); border: 1px solid var(--line); box-shadow: var(--sh-pop); }
+    .tabbar button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 0; background: none; border-radius: var(--r-m); font-size: var(--fs-xs); font-weight: 600; color: var(--dim); }
+    .tabbar button.on { color: var(--accent); background: var(--active); }
+    .tabbar button { position: relative; min-width: 0; }
+    .tabbar .ic { display: grid; place-items: center; }
+    /* 新對話: the middle one, round in the main colour and standing above the bar */
+    .tabbar button.tab-new, .tabbar button.tab-new.on { background: none; color: var(--accent); }
+    .tabbar .tab-new .ic { width: 48px; height: 48px; margin-top: -24px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); box-shadow: var(--sh-pop); transition: transform .15s ease-out; }
+    .tabbar .tab-new:active .ic { transform: scale(.94); }
+    .tabbar .tab-dot { position: absolute; top: 8px; left: calc(50% + 8px); width: 8px; height: 8px; border-radius: 50%; background: var(--dot-wait); }
+    .tabbar .tab-dot[hidden] { display: none; }
+    @media (prefers-reduced-motion: reduce) { .tabbar .tab-new .ic { transition: none; } }
+    .bell.bell-m { width: 44px; height: 44px; display: inline-grid; place-items: center; position: relative; flex: none; }
+    /* the first page on a phone: the box at the foot, above the bar, like a conversation's */
+    :root[data-skin] .scroll > .pane.home-pane.home-new { justify-content: flex-start; padding-top: var(--sp-5); padding-bottom: 0; gap: var(--sp-4); }
+    .home-new > .home-ask { order: 10; position: sticky; bottom: 0; margin-top: auto; margin-bottom: var(--sp-2); }
+    .home-new > .bad { order: 11; }
+    .home-cards { grid-template-columns: minmax(0, 1fr); }
+    /* a page in the bar (or under 更多) has no 「返回」: the bar is the way around */
+    :root[data-skin] body.tabs-on :is(.pt-back, .main > .head .back) { display: none; }
+    .home-cap { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+    .home-cap button { padding: 4px 8px; white-space: nowrap; }
+    .home-folder { flex: 1 1 auto; min-width: 0; max-width: none; }
+    .home-greet { margin-top: var(--sp-5); }
+  }
+  /* E 玻璃 (2026-11-27, a local trial): the same layout as every look. What it changes besides colours: a slow
+     coloured ground behind the app, and frosted glass on what floats above the content (the side, the top bars,
+     menus, dialogs, the box you type in). What is read (lists, cards, forms, messages) stays solid white. */
+  :root[data-skin="e"] {
+    --bg: #FFFFFF; --side: rgba(255, 255, 255, .55); --ink: #15171C; --dim: #535968; --faint: #646A7A;
+    --sb: rgba(20, 30, 60, .22); --sb-hover: rgba(20, 30, 60, .38);
+    --line: rgba(20, 30, 60, .10); --hover: rgba(255, 255, 255, .55); --active: rgba(10, 102, 216, .12); --bubble: #F2F5FA; --code: #F4F6FA;
+    --accent: #0A66D8; --accent-ink: #FFFFFF; --amber: #A65400; --amber-soft: #FFF1DE;
+    --green: #127A3A; --red: #C8282E; --red-soft: #FDECEC;
+    --btn: #DCE8FB; --btn-h: #C9DCF9; --btn-ink: #0A4FA6; --dgr: #FCE1E1; --dgr-h: #F8CFCF; --dgr-ink: #9E2626;
+    --dot-run: #0A66D8; --dot-wait: #E08A1E; --dot-stuck: #DC2626; --dot-idle: #A3A8B4;
+    --me: #0A66D8; --me-ink: #FFFFFF;
+    --ground: #EEF1F6; --blob1: #9CC3FF; --blob2: #B9E6DA; --blob3: #FFD3B8;
+    --glass: rgba(255, 255, 255, .55); --glass-thick: rgba(255, 255, 255, .82); --glass-edge: rgba(255, 255, 255, .85);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root[data-skin="e"] {
+      --bg: #161A22; --side: rgba(28, 32, 42, .55); --ink: #EDEFF4; --dim: #B0B6C3; --faint: #8F96A6;
+      --sb: rgba(255, 255, 255, .18); --sb-hover: rgba(255, 255, 255, .3);
+      --line: rgba(255, 255, 255, .09); --hover: rgba(255, 255, 255, .06); --active: rgba(75, 149, 255, .18); --bubble: #1E2330; --code: #1B1F29;
+      --accent: #4B95FF; --accent-ink: #06101F; --amber: #FFB054; --amber-soft: #3A2A12;
+      --green: #4ED185; --red: #FF7369; --red-soft: #3B2423;
+      --btn: #1B2E4A; --btn-h: #233B5E; --btn-ink: #A9CBFF; --dgr: #4A2826; --dgr-h: #5C322F; --dgr-ink: #FFA59D;
+      --dot-run: #4B95FF; --dot-wait: #FFA53D; --dot-stuck: #F87171; --dot-idle: #6C7282;
+      --me: #2F7BE8; --me-ink: #FFFFFF;
+      --ground: #0B0D12; --blob1: #1F4FA8; --blob2: #0F5C52; --blob3: #6B3A2A;
+      --glass: rgba(28, 32, 42, .55); --glass-thick: rgba(26, 30, 40, .86); --glass-edge: rgba(255, 255, 255, .12);
+      --sh-pop: 0 1px 3px rgba(0, 0, 0, .4), 0 12px 32px -8px rgba(0, 0, 0, .6);
+    }
+  }
+  /* the ground: three blurred lights drifting slowly behind everything */
+  :root[data-skin="e"] body { background: var(--ground); }
+  :root[data-skin="e"] body::before { content: ""; position: fixed; inset: -20%; z-index: 0; pointer-events: none;
+    background: radial-gradient(closest-side, var(--blob1), transparent) 30% 10% / 60% 60% no-repeat,
+      radial-gradient(closest-side, var(--blob2), transparent) 80% 60% / 55% 55% no-repeat,
+      radial-gradient(closest-side, var(--blob3), transparent) 20% 85% / 50% 50% no-repeat;
+    opacity: .8; animation: e-drift 28s ease-in-out infinite alternate; }
+  @keyframes e-drift { to { transform: translate(4%, 3%) rotate(6deg) scale(1.05); } }
+  :root[data-skin="e"] .app { position: relative; z-index: 1; }
+  /* glass, thin: the side and the bars at the top (content scrolls under them) */
+  /* (also the bars that stick while a page scrolls: the office search, the settings jump list. Not the head of a
+     page with its title in the page, pt-a: there it is a see-through layer over that title) */
+  :root[data-skin="e"] :is(.side, .top, .main > .head:not(.pt-a), .set-jump) { background: var(--glass); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); }
+  /* glass, thick: what opens above the page and carries text */
+  :root[data-skin="e"] :is(.pickbox, .tipbox, .bell-pop, .pop, .cmds, .modelpop, .addmenu, .bpop, #machineBar, #peek, #said, .past-tools .past-bar, .cw-dlg, .more-menu, .composer .mic-pop) { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); }
+  /* the box you type in: thick glass, a soft ring when it has the cursor */
+  :root[data-skin="e"] .composer { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); border-radius: var(--r-l); transition: box-shadow .25s; }
+  :root[data-skin="e"] .composer:focus-within { box-shadow: var(--sh-ring); }
+  /* no glass on glass: a menu opened from the side or a bar is already thick, so nothing in it is made glass again */
+  /* cards and fields: frosted white, so the coloured ground shows a little through what is read, the text still dark on
+     near-white (2026-11-27: 「有些沒有 glass」) */
+  :root[data-skin="e"] { --bg: rgba(255, 255, 255, .78); }
+  @media (prefers-color-scheme: dark) { :root[data-skin="e"] { --bg: rgba(22, 26, 34, .8); } }
+  /* the side as in the mock-up: a floating panel with rounded corners (a wide window, not folded) */
+  @media (min-width: 721px) {
+    :root[data-skin="e"] .app:not(.folded) > .side { margin: 12px 0 12px 12px; border: 1px solid var(--glass-edge); border-radius: var(--r-l); box-shadow: var(--sh-card); overflow: hidden; }
+  }
+  /* the handles to reorder the menu only when the row is pointed at */
+  :root[data-skin="e"] .side-nav .item .grip { opacity: 0; }
+  /* the use box at the foot of the side: part of the side panel, not a card on it (no glass on glass) */
+  :root[data-skin="e"] .side-quota { background: rgba(255, 255, 255, .45); box-shadow: none; border: 1px solid var(--glass-edge); }
+  @media (prefers-color-scheme: dark) { :root[data-skin="e"] .side-quota { background: rgba(255, 255, 255, .05); } }
+  /* the list of sessions fades out at its top edge instead of a row cut in half under the menu */
+  :root[data-skin="e"] .side .list { -webkit-mask-image: linear-gradient(transparent, #000 16px); mask-image: linear-gradient(transparent, #000 16px); }
+  /* the first page: the closed sessions' cards without the empty coloured band on top */
+  :root[data-skin="e"] .keep-board > .choice { grid-template-rows: auto auto 1fr; padding-top: 12px; min-height: 0; }
+  :root[data-skin="e"] .keep-board > .choice::before { display: none; }
+  @media (prefers-reduced-transparency: reduce) {
+    :root[data-skin="e"] { --glass: #F4F6FA; --glass-thick: #FFFFFF; --side: #F4F6FA; }
+    :root[data-skin="e"] body::before { display: none; }
+  }
+  /* dark and less transparency together: solid dark surfaces, or the light words sit on white (review 2026-11-29) */
+  @media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) {
+    :root[data-skin="e"] { --glass: #1C202A; --glass-thick: #1A1E28; --side: #1C202A; }
+  }
+  @media (prefers-reduced-motion: reduce) { :root[data-skin="e"] body::before { animation: none; } }
+  /* E: the office's search and filters are a row of the page, not a card; held at the top they and the small title are
+     one band of glass from edge to edge (2026-11-27: a floating card with rooms showing round it was 「超怪」) */
+  :root[data-skin="e"] .of-sticky { padding: 12px 0; margin: -12px 0 12px; background: none; }
+  :root[data-skin="e"] .of-sticky .of-filters { margin-top: 12px; }
+  :root[data-skin="e"] .of-sticky.stuck { background: none; box-shadow: none; }
+  :root[data-skin="e"] .main:has(.pt-on .of-sticky.stuck) > .head.pt-a { border-bottom-color: transparent; }   /* no line between the two: one band */
+  :root[data-skin="e"] .of-sticky.stuck::before { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); box-shadow: 0 1px 0 var(--glass-edge); }
+  /* the page's small title once the page has scrolled: thick glass, or the cards show through the words */
+  :root[data-skin="e"] .main > .head.pt-a.scrolled { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-bottom-color: transparent; box-shadow: 0 1px 0 var(--line); }   /* one thin line under it, none above */
+  @media (max-width: 720px) {   /* the filter row slides sideways: it runs to the panel's edge and fades there, not cut at the padding */
+    :root[data-skin="e"] .of-sticky .of-filters { min-width: 0; }
+    :root[data-skin="e"] .of-sticky .of-filters #ofChips { margin: 0 -16px; padding: 0 16px; scroll-padding-inline: 16px; max-width: calc(100% + 32px); -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); }
+  }
+  /* the settings jump list holds one button: not a panel round it, the button alone is glass (2026-11-27) */
+  :root[data-skin="e"] .set-scroll:not(.wide) > .set-jump, :root[data-skin="e"] .set-scroll:not(.wide).pt-on > .set-jump { padding: 8px 0; margin: 0 0 16px; box-shadow: none; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; border: 0; border-radius: 0; }
+  :root[data-skin="e"] .set-jump .more-btn { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); box-shadow: var(--sh-card); }
+  /* E: the first page's box and state line are glass too */
+  :root[data-skin="e"] { --sheet: rgba(255, 255, 255, .96); }
+  @media (prefers-color-scheme: dark) { :root[data-skin="e"] { --sheet: rgba(26, 30, 40, .97); } }
+  :root[data-skin="e"] .more-menu.sheet { background: var(--sheet) !important; }   /* (the glass list above has #peek in it, which outranks a class) */
+  :root[data-skin="e"] .home-card { background: var(--glass); border-color: var(--glass-edge); }
+  :root[data-skin="e"] .home-card:hover { background: var(--glass-thick); }
+  :root[data-skin="e"] .home-card.need { background: var(--glass-thick); }
+  :root[data-skin="e"] :is(.home-ask, .home-cap, .tabbar) { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); }
 </style>
 </head>
 <body>
@@ -2332,6 +2584,7 @@ const SKINS = [
   ['b', 'B 溫暖柔和', '米色暖調、灰藍色', '#F2EEE6', '#FAF8F4', '#3E5C76'],
   ['c', 'C 深色控制台', '深色底、亮藍色', '#14171C', '#0F1115', '#7AA2F7'],
   ['d', 'D 原生大字', '白底、手機的藍色', '#F2F2F7', '#FFFFFF', '#0066D6'],
+  ['e', 'E 玻璃', '彩色光暈底、毛玻璃', 'linear-gradient(160deg, #CFE0FF, #DDF1EA)', 'linear-gradient(200deg, #FFFFFF, #F4E9E1)', '#0A66D8'],
 ];
 const isPhone = () => /iPhone|iPod|Android.+Mobile|Windows Phone|BlackBerry|Opera Mini|IEMobile/i.test(navigator.userAgent);
 const SKIN_KEY = () => (isPhone() ? 'skinPhone' : 'skin');
@@ -2341,13 +2594,13 @@ const skinNow = () => document.documentElement.getAttribute('data-skin') || SKIN
 // What was built for look A on the way (headings in the page, 「⋯」 menus, the collaboration steps...) is on for all.
 function layoutAll() { return true; }
 function applySkin(v) {
-  const s = /^[abcd]$/.test(v || '') ? v : SKIN_DEFAULT();
+  const s = /^[abcde]$/.test(v || '') ? v : SKIN_DEFAULT();
   try { localStorage.setItem(isPhone() ? 'sb.skinPhone' : 'sb.skin', s); } catch (e) {}
   if (s !== document.documentElement.getAttribute('data-skin')) { document.documentElement.setAttribute('data-skin', s); applyAccent(accentSaved()); fitViewport(); }
 }
 // What the board says, on every round: taken when it differs (chosen on another browser of the same kind).
 function syncSkin(saved) { if (typeof saved !== 'string') return; if ((saved || SKIN_DEFAULT()) !== skinNow()) { applySkin(saved); if (view === 'settings') drawSettings(); } }
-{ let v = ''; try { v = localStorage.getItem(isPhone() ? 'sb.skinPhone' : 'sb.skin') || ''; } catch (e) {} document.documentElement.setAttribute('data-skin', /^[abcd]$/.test(v) ? v : SKIN_DEFAULT()); }
+{ let v = ''; try { v = localStorage.getItem(isPhone() ? 'sb.skinPhone' : 'sb.skin') || ''; } catch (e) {} document.documentElement.setAttribute('data-skin', /^[abcde]$/.test(v) ? v : SKIN_DEFAULT()); }
 // The main colour, picked by the person (asked 2026-11-24: a colour wheel for each to choose). One colour; the board works
 // out the rest of its family from it for the look and the light or dark in use: the button fill, the text on that fill,
 // the text on the main colour, each taken darker or lighter until it reads at 4.5 to 1. Kept in this browser only.
@@ -3120,6 +3373,160 @@ function drawList() {
 }
 
 /* ── main: home ── */
+// The first page is a new conversation (2026-11-27, asked: 「像 Claude 或 ChatGPT，首頁就是新對話」): how many are in
+// which state on one line (a press goes to the office with that state picked), then a box to say what to do and the
+// folder to do it in. Below it the sessions to go on with: the ones waiting for you first, then the latest. The
+// closed ones and the last 30 days are on the office page. What is typed stays when the page is drawn again.
+let homeDraft = '', homeCwd = '', homeMode = 'new', homeSid = '';
+let homeBusy = false;   // a start under way: Enter, the button and the examples all wait for it (review 2026-11-29)
+const phoneWide = () => window.matchMedia('(max-width: 720px)').matches;
+const ICON_FOLDER = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+const ICON_UP = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+function drawHomeDaily() {
+  view = 'home'; active = null; closeStream(); setPlace('');
+  homeShape = homeShapeNow();
+  // a phone: the first page is shown (the list of sessions is under 「更多」 in the bar at the bottom)
+  $('app').classList.toggle('viewing', phoneWide());
+  const main = $('main');
+  main.textContent = '';
+  const pane = el('div', 'pane home-pane home-new');
+  { const c = officeCounts(), cap = el('div', 'home-cap'); cap.id = 'homeChips'; cap.setAttribute('role', 'group'); cap.setAttribute('aria-label', '各狀態有幾個，按了到辦公室看');
+    const shown = ['wait', 'stuck', 'run', 'done', 'idle'].filter((k) => c[k] || k === 'wait' || k === 'run' || k === 'idle');
+    for (const k of shown) {
+      const b = el('button'); b.type = 'button'; b.title = '到辦公室看' + DESK[k] + '的 ' + c[k] + ' 個';
+      b.append(el('span', 'home-dot ' + k), (k === 'wait' ? '等你' : DESK[k]) + ' ', el('b', '', String(c[k])));
+      b.addEventListener('click', () => { officeFilter = k; drawOffice(); });
+      cap.append(b);
+    }
+    cap.lastChild.append(el('span', 'home-go-mark', '›'));
+    pane.append(cap); }
+  pane.append(el('h2', 'home-greet', '今天要做什麼？'));
+  // the box: what to do; where (a folder for a new conversation, or a conversation open on the board to go on in); start
+  const folders = [...new Map(sessions.filter((s) => s.cwd && !s.hidden && !s.headless && !openedWord(s) && !isTempDir(s.cwd)).map((s) => [s.cwd, s.folder])).entries()];
+  const mine = sessions.filter((s) => s.owner === 'board' && !s.hidden);
+  if (!homeCwd && folders[0]) homeCwd = folders[0][0];   // a folder picked by hand stays, listed first
+  if (homeMode === 'resume' && !mine.some((s) => s.sessionId === homeSid)) homeSid = mine[0] ? mine[0].sessionId : '';
+  if (homeMode === 'resume' && !homeSid) homeMode = 'new';
+  const box = el('div', 'home-ask');
+  const ta = el('textarea'); ta.id = 'homeAsk'; ta.rows = 2; ta.value = homeDraft;
+  ta.placeholder = homeMode === 'new' ? '跟 Claude 說要做什麼，按 Enter 開始' : '交代給這個 session 的話，按 Enter 送出'; ta.setAttribute('aria-label', '跟 Claude 說要做什麼');
+  const chip = el('label', 'home-folder'); chip.innerHTML = ICON_FOLDER;
+  const where = el('select'); where.setAttribute('aria-label', homeMode === 'new' ? '在哪個資料夾開新對話' : '交代給哪個 session');
+  if (homeMode === 'new') {
+    for (const [cwd, folder] of folders) { const o = el('option', '', folder); o.value = cwd; o.title = cwd; where.append(o); }
+    if (homeCwd && !folders.some(([c]) => c === homeCwd)) { const o = el('option', '', folderName(homeCwd)); o.value = homeCwd; where.prepend(o); }
+    if (!REMOTE) { const o = el('option', '', '選其他資料夾…'); o.value = '__pick'; where.append(o); }
+    where.value = homeCwd;
+  } else {
+    for (const s of mine) { const o = el('option', '', s.title); o.value = s.sessionId; o.title = s.cwd || ''; where.append(o); }
+    where.value = homeSid;
+  }
+  // no folder to pick (nothing talked in yet, or opened from another device where the picker cannot open): the path typed
+  if (homeMode === 'new' && !folders.length) {   // (stays a field once something is typed: a wrong path can be put right)
+    const inp = folderField(el('input')); inp.type = 'text'; inp.id = 'homeFolderPath'; inp.value = homeCwd; inp.placeholder = '貼上資料夾的完整路徑'; inp.setAttribute('aria-label', '在哪個資料夾開新對話');
+    inp.addEventListener('input', () => { homeCwd = inp.value.trim(); });
+    chip.append(inp);
+    if (!REMOTE) { const pk = el('button', 'btn small', '選擇…'); pk.type = 'button'; pk.addEventListener('click', async () => { let r; try { r = await api('/api/pick-folder', {}); } catch (e) { r = { ok: false, data: {} }; } if (r.ok && r.data.path) { homeCwd = r.data.path; drawHome(); } }); chip.append(pk); }
+  } else chip.append(where, el('span', 'home-caret', '▾'));
+  const mode = el('button', 'btn home-mode', homeMode === 'new' ? '接續 session' : '改開新對話'); mode.type = 'button';
+  mode.title = homeMode === 'new' ? '改成交代給一個在看板上開著的 session' : '改回在資料夾開新對話';
+  mode.addEventListener('click', () => { homeMode = homeMode === 'new' ? 'resume' : 'new'; drawHome(); const t2 = $('homeAsk'); if (t2) t2.focus(); });
+  const go = el('button', 'btn primary home-start'); go.type = 'button'; go.innerHTML = ICON_UP; go.setAttribute('aria-label', homeMode === 'new' ? '開新對話' : '送出'); go.disabled = !homeDraft.trim();
+  const bad = el('div', 'bad');
+  ta.addEventListener('input', () => { homeDraft = ta.value; go.disabled = !ta.value.trim(); });
+  where.addEventListener('change', async () => {
+    if (homeMode === 'resume') { homeSid = where.value; return; }
+    if (where.value !== '__pick') { homeCwd = where.value; return; }
+    where.value = homeCwd || '';
+    try { const r = await api('/api/pick-folder', {}); if (r.data.path) { homeCwd = r.data.path; drawHome(); } } catch (e) { say('看板程序沒有回應', true); }
+  });
+  const start = async () => {
+    if (homeBusy) return;
+    const text = ta.value.trim();
+    if (!text) { ta.focus(); return; }
+    homeBusy = true; go.disabled = true; bad.textContent = '';
+    ta.readOnly = true;   // (what goes is what is in the box now: nothing typed meanwhile is cleared with it)
+    try {
+      if (homeMode === 'resume') {
+        let x; try { x = await api('/api/send', { sessionId: homeSid, text }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
+        if (!x.ok) { go.disabled = false; bad.textContent = (x.data && x.data.error) || '送不出去'; return; }
+        homeDraft = ''; await poll(); openChat(homeSid); return;
+      }
+      if (!homeCwd) { go.disabled = false; bad.textContent = '先選一個資料夾'; return; }
+      let r; try { r = await api('/api/new', { cwd: homeCwd }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+      if (!r.ok) { go.disabled = false; bad.textContent = (r.data && r.data.error) || '開不了新對話'; return; }
+      let x; try { x = await api('/api/send', { sessionId: r.data.sessionId, text }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
+      homeDraft = '';
+      await poll(); openChat(r.data.sessionId);
+      if (!x.ok) {   // the conversation is there but the first message did not go: put in its box, not lost
+        const t2 = $('foot') && $('foot').querySelector('textarea');
+        if (t2 && !t2.value.trim()) { t2.value = text; t2.dispatchEvent(new Event('input')); }
+        say('開了新對話，但第一句沒送出（' + ((x.data && x.data.error) || '看板沒有回應') + '）；那句話放在輸入框，按送出再試', true);
+      }
+    } finally { homeBusy = false; ta.readOnly = false; }
+  };
+  go.addEventListener('click', start);
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); start(); } });
+  const row = el('div', 'home-row'); row.append(chip);
+  if (mine.length) row.append(mode);
+  row.append(go);
+  box.append(ta, row);
+  // to go on with: waiting for you first, then the latest, three at least
+  const yours = sessions.filter((s) => s.group === 'yours');
+  const open = sessions.filter((s) => !s.hidden);
+  const next = [...yours, ...open.filter((s) => s.group !== 'yours')].slice(0, Math.max(3, yours.length));
+  const after = [];
+  if (next.length && phoneWide()) {   // (a computer: the left column is that list already - fulin, 2026-11-28)
+    const sub = el('div', 'home-sub'); const all = el('a', '', '全部在辦公室 ›'); all.href = '#office';
+    all.addEventListener('click', (e) => { e.preventDefault(); drawOffice(); });
+    sub.append(el('span', '', '接著做'), all);
+    const cards = el('div', 'home-cards');
+    for (const s of next) {
+      const need = ['wait', 'stuck', 'done'].includes(deskState(s));   // wants you: raised, a line of its colour at the left
+      const b = el('button', 'home-card' + (need ? ' need ' + deskState(s) : '')); b.type = 'button';
+      // the state as a tag, as in the office (2026-11-27: a dot alone did not tell what wants you); idle is only grey words
+      const st = deskState(s), k = el('span', 'k');
+      if (st === 'idle') k.append(el('span', 'f', (s.folder || '') + ' · ' + DESK.idle)); else k.append(el('span', 'home-tag ' + st, DESK[st]), el('span', 'f', s.folder || ''));
+      b.append(k, el('span', 't', s.title));
+      b.addEventListener('click', () => openChat(s.sessionId));
+      cards.append(b);
+    }
+    after.push(sub, cards);
+  }
+  // the examples (main's three): one pressed is sent at once, where the box says (a folder, or the session picked)
+  const ex = el('div', 'home-ex');
+  for (const text of HM_EXAMPLES) { const b = el('button', 'btn', text); b.type = 'button'; b.addEventListener('click', () => { if (homeBusy) return; ta.value = text; homeDraft = text; start(); }); ex.append(b); }
+  // the first steps: folded to one line for somebody who uses it, open for a newcomer on a phone; gone once all done
+  const newcomer = !hmVeteran(), steps = el('div', 'home-steps'), fix = el('div', 'home-fix');
+  steps.dataset.fold = newcomer ? '' : '1';
+  if (newcomer) pane.querySelector('.home-greet').after(el('p', 'home-pitch', '同時讓好幾個 Claude 做事，你只管回答和驗收'));
+  pane.append(box, bad, ex, ...after, steps, fix);
+  hmSteps(steps, null); hmLoad(steps, fix, null);
+  if (!phoneWide()) { const r = el('div', 'hm-peek home-peek'), b = el('button', 'btn small', '看給新手的首頁 ›'); b.type = 'button'; b.title = '第一次用看板的人看到的首頁：它是什麼，加一段自己播的示範'; b.addEventListener('click', () => drawHome(true)); r.append(b); pane.append(r); }
+  if (keep.restorable.length) {   // after a restart: the terminal sessions to bring back (main's line, at the top)
+    const r = el('div', 'setup-ready'), b = el('button', 'btn primary', '到辦公室還原'); b.type = 'button'; b.addEventListener('click', () => drawOffice());
+    r.append(el('span', '', '上次看板停止時還開著的終端機 session 有 ' + keep.restorable.length + ' 個，可以開回來。'), b); pane.prepend(r);
+  }
+  const homeScroll = el('div', 'scroll home-scroll'); homeScroll.style.scrollbarGutter = 'stable';
+  homeScroll.append(pane);
+  main.append(homeScroll);
+  listShape = '';
+  drawList();
+}
+// Which first page (2026-11-29, the glass look merged with 0.29.1's): a newcomer on a computer, or anybody asking for it
+// (#welcome), gets the introduction; somebody who uses it, and every phone, the new conversation (the bar at the bottom
+// of a phone leads from it)
+const HM_EXAMPLES = ['這個專案在做什麼？用三句話跟我說', '列出這個專案還沒做完的事（TODO、做一半的功能）', '幫我看看這個專案有沒有明顯的問題，先列出來不要改'];
+const homeIntro = () => !phoneWide() && (hmAsNew || !hmVeteran());
+// what the poll compares with: the introduction redraws only for its own shape (it loses what was opened otherwise);
+// the new conversation also for who is waiting (its state chips and, on a phone, 接著做)
+const homeShapeNow = () => hmShape() + (homeIntro() ? '' : '#' + sessions.filter((s) => s.group === 'yours').map((s) => s.sessionId + s.title).join('|') + '#' + JSON.stringify(officeCounts()));
+function drawHome(x) {
+  hmAsNew = x === true || (view === 'home' && hmAsNew && x !== false && !(x instanceof Event));
+  if (homeIntro()) return drawHomeIntro(x);
+  hmAsNew = false;
+  drawHomeDaily();
+}
 // The first page (asked 2026-11-28, of a list of what is installed: "what rubbish of a first page - somebody I talked into
 // using the board, with nobody to explain it to them: does it make them curious, does it lead them anywhere?"): what it
 // is in one sentence; the first thing to do, a press away (a folder and a question ready to send); the first steps, ticked
@@ -3134,10 +3541,12 @@ const hmShape = () => keep.restorable.length + '|' + (!hmAsNew && hmVeteran() ? 
 // The first page as a newcomer sees it, whoever you are (asked 2026-11-28: "why can I not look at it myself?"): its own
 // address, #welcome, kept through the page's redraws; left with the page, or with the home button (pressed: an Event)
 let hmAsNew = false;
-function drawHome(x) {
+// (2026-11-29, merged with the glass look: this page is for newcomers on a computer, and for whoever asks to see it;
+// somebody who already uses it, and every phone, gets drawHomeDaily)
+function drawHomeIntro(x) {
   hmAsNew = x === true || (view === 'home' && hmAsNew && x !== false && !(x instanceof Event));
   view = 'home'; active = null; closeStream(); setPlace(hmAsNew ? 'welcome' : '');
-  homeShape = hmShape();   // (what the poll compares with: as drawn now, or the next poll draws it all again - review 2026-11-28)
+  homeShape = homeShapeNow();   // (what the poll compares with: as drawn now, or the next poll draws it all again - review 2026-11-28)
   $('app').classList.remove('viewing');
   const main = $('main');
   main.textContent = '';
@@ -3480,6 +3889,77 @@ function drawSetup(box, items) {
   for (const x of items) box.append(row(x));
 }
 
+// A phone: a bar at the bottom of the pages reached from the menu (not in a conversation, which has its own box there).
+// Five (asked 2026-11-27): 戰情室, 辦公室, 新對話 in the middle (round, the main colour: the one thing the board is for),
+// 排程, 更多. 更多 is a sheet from the bottom, not a page (asked 2026-11-28: quicker to pick, and more will be added):
+// 收件 and 合作, which are work, then 設定 and 外掛, then the use bars. 辦公室 lists every conversation.
+const TAB_VIEWS = new Set(['home', 'office', 'inbox', 'settings', 'sched', 'collab', 'war', 'plugins']);
+const ICON_TAB = {
+  war: '<path d="M4 19h16"/><path d="M7 16v-5M12 16V6M17 16v-8"/>',
+  office: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  home: '<path d="M12 5v14M5 12h14"/>',
+  sched: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  collab: '<circle cx="9" cy="8" r="3"/><path d="M3 19c0-3.3 2.7-5 6-5s6 1.7 6 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14c2.6.2 4.5 1.9 4.5 4.5"/>',
+  more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+};
+const TAB_OF = { war: 'war', office: 'office', home: 'home', sched: 'sched', collab: 'more', inbox: 'more', settings: 'more', plugins: 'more' };
+const TAB_DOTS = { office: ['officeDot'], sched: ['schedDot'], more: ['inboxDot', 'collabDot'] };   // a dot on a tab while one of these says something wants you
+function syncTabbar() {
+  let bar = $('tabbar');
+  if (!bar) {
+    bar = el('nav', 'tabbar'); bar.id = 'tabbar'; bar.setAttribute('aria-label', '主選單');
+    for (const [k, name] of [['war', '戰情室'], ['office', '辦公室'], ['home', '新對話'], ['sched', '排程'], ['more', '更多']]) {
+      const b = el('button', k === 'home' ? 'tab-new' : ''); b.type = 'button'; b.dataset.tab = k;
+      const ic = el('span', 'ic'); ic.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="' + (k === 'home' ? '2.4' : '1.8') + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON_TAB[k] + '</svg>';
+      b.append(ic, el('span', 'lb', name));
+      if (TAB_DOTS[k]) b.append(el('i', 'tab-dot'));
+      if (k === 'more') { b.setAttribute('aria-haspopup', 'menu'); b.setAttribute('aria-expanded', 'false'); }
+      b.addEventListener('click', (e) => { if (k === 'home') drawHome(); else if (k === 'office') drawOffice(); else if (k === 'war') drawWar(); else if (k === 'sched') drawSched(); else { e.stopPropagation(); openMoreSheet(b); } });
+      bar.append(b);
+    }
+    document.body.append(bar);
+  }
+  const on = TAB_VIEWS.has(view) && !active;
+  document.body.classList.toggle('tabs-on', on);
+  const cur = TAB_OF[view] || '';
+  for (const b of bar.children) { const is = b.dataset.tab === cur; b.classList.toggle('on', is); if (is) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); }
+  // a dot while what is behind a tab has something for you (the side list's dots say so)
+  for (const b of bar.children) { const d = b.querySelector('.tab-dot'); if (d) d.hidden = !TAB_DOTS[b.dataset.tab].some((id) => $(id) && $(id).classList.contains('yours')); }
+  if (on) phoneBell();
+}
+// A phone: the bell is in the side, which is not shown; the same bell, in the title row of 戰情室 and 辦公室
+function phoneBell() {
+  if (!phoneWide() || !['war', 'office'].includes(view)) return;
+  const head = $('main') && $('main').querySelector(':scope > .head'); if (!head || $('main').querySelector('.bell-m')) return;
+  const b = el('button', 'bell bell-m'); b.type = 'button'; b.setAttribute('aria-label', '通知');
+  b.innerHTML = $('bellBtn').innerHTML;
+  b.addEventListener('click', (e) => { e.stopPropagation(); if ($('bellPop').hidden) { bellAnchor = b; drawNotices(); } else closeBell(); });
+  head.prepend(b);
+}
+let bellAnchor = null;   // what the notices box opens under (the side's bell, or a phone's bell in a title row)
+// 更多 (a phone): what the bar at the bottom has no room for, as a sheet from the bottom (the ⋯ menus' sheet): groups of
+// rows, each its name, what it holds now, a dot when it has something for you; the use bars under them
+function openMoreSheet(btn) {
+  if (moreOpen) { const again = moreOpen.btn === btn; moreClose(); if (again) return; }
+  const menu = el('div', 'more-menu sheet more-drawer'); menu.dataset.own = '1'; menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', '更多');
+  const yours = (id) => !!($(id) && $(id).classList.contains('yours'));
+  const row = (label, sub, need, go) => {
+    const b = el('button', 'more-item more-row' + (need ? ' need' : '')); b.type = 'button'; b.setAttribute('role', 'menuitem');
+    const tx = el('span', 'tx'); tx.append(el('b', '', label)); if (sub) tx.append(el('small', '', sub));
+    b.append(tx); if (need) b.append(el('i', 'more-dot')); b.append(el('span', 'chev', '›'));
+    b.addEventListener('click', (e) => { e.stopPropagation(); moreClose(); go(); });
+    return b;
+  };
+  menu.append(el('div', 'sheet-x sheet-title', '更多'));
+  menu.append(el('div', 'sheet-x more-g', '工作'), row('收件', $('inboxSub').textContent, yours('inboxDot'), drawInbox), row('合作', $('collabSub').textContent, yours('collabDot'), () => drawCollab()));
+  menu.append(el('div', 'sheet-x more-g', '設定'), row('設定', '字級、外觀、通知、自動隱藏', false, drawSettings), row('外掛', $('plugSub').textContent, false, drawPlugins));
+  const q = $('sideQuota');
+  if (q && !q.hidden && q.firstChild) { const c = q.cloneNode(true); c.removeAttribute('id'); c.className = 'sheet-x more-quota side-quota'; menu.append(c); }
+  const scrim = el('div', 'sheet-scrim'); scrim.setAttribute('aria-hidden', 'true');
+  document.body.append(scrim, menu);
+  moreOpen = { wrap: btn, btn, menu }; btn.setAttribute('aria-expanded', 'true'); moreGuard();
+}
+
 /* ── main: old conversations ──
    The same lists the first page has, on a page of their own with a fixed way in
    from the sidebar: on a wide window nothing led back to the first page once a
@@ -3528,8 +4008,23 @@ const offMark = (o) => (o.autoHidden ? '已自動隱藏（' + o.autoHidden + ' �
 // a card or a row shows one action; the rest sit behind 「⋯」, the very same buttons moved in, so each does what it did.
 // The menu is placed over the page (fixed), so a room or a list that scrolls does not cut it off.
 let moreOpen = null;
-function moreClose(focus) { if (!moreOpen) return; const { btn, menu } = moreOpen; moreOpen = null; menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); if (focus) btn.focus(); }
-document.addEventListener('click', (e) => { if (moreOpen && !moreOpen.wrap.contains(e.target)) moreClose(); });
+// A sheet (a phone's ⋯, 更多) is moved to the end of the page; it stays only while the button that opened it is on the page.
+// A redraw that takes that button away (a conversation's heading after its state changes, a title row) closes it, so no
+// sheet is left pointing at buttons that are gone (review 2026-11-29)
+let moreWatch = null, headWait = false;   // headWait: a conversation's heading left as it was while its sheet was open
+const moreGuard = () => { if (moreWatch) return; moreWatch = new MutationObserver(() => { if (moreOpen && !moreOpen.btn.isConnected) moreClose(); }); moreWatch.observe(document.body, { childList: true, subtree: true }); };
+// On a phone it is a sheet from the bottom over a dimmed page (asked 2026-11-27: 「app 這種點點點應該都換成 drawer from
+// below」): its name on top, the items a thumb's height each; pressing the dimmed page closes it. It is moved to the end of the page while open,
+// so a bar it was opened from (glass, a containing block for anything fixed in it) does not hold it.
+function moreClose(focus) {
+  if (moreWatch) { moreWatch.disconnect(); moreWatch = null; }
+  if (!moreOpen) return; const { btn, menu, wrap } = moreOpen; moreOpen = null; menu.hidden = true; btn.setAttribute('aria-expanded', 'false');
+  if (menu.dataset.own) { menu.remove(); const sc = document.querySelector('.sheet-scrim'); if (sc) sc.remove(); }
+  else if (menu.classList.contains('sheet')) { menu.classList.remove('sheet'); menu.querySelectorAll(':scope > .sheet-x').forEach((x) => x.remove()); wrap.append(menu); const sc = document.querySelector('.sheet-scrim'); if (sc) sc.remove(); }
+  if (focus) btn.focus();
+  if (headWait) { headWait = false; drawHead(); if (focus) { const nb = document.querySelector('#head .head-acts .more-btn'); if (nb) nb.focus(); } }   // (the heading drawn anew: focus to its new ⋯)
+}
+document.addEventListener('click', (e) => { if (moreOpen && !moreOpen.wrap.contains(e.target) && !moreOpen.menu.contains(e.target)) moreClose(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && moreOpen) { e.stopPropagation(); moreClose(true); } }, true);
 window.addEventListener('resize', () => moreClose());
 document.addEventListener('scroll', (e) => { if (moreOpen && !moreOpen.menu.contains(e.target)) moreClose(); }, true);
@@ -3548,10 +4043,19 @@ function moreMenu(items, label, face) {
     e.stopPropagation(); e.preventDefault();
     if (moreOpen && moreOpen.menu === menu) return moreClose();
     moreClose(); menu.hidden = false; btn.setAttribute('aria-expanded', 'true'); moreOpen = { wrap, btn, menu };
+    if (phoneWide()) {
+      const scrim = el('div', 'sheet-scrim'); scrim.setAttribute('aria-hidden', 'true');
+      // (no 取消: pressing the dimmed page closes it - asked 2026-11-27)
+      const t = el('div', 'sheet-x sheet-title', label);
+      menu.classList.add('sheet'); menu.style.left = menu.style.top = ''; menu.prepend(t);
+      document.body.append(scrim, menu); moreGuard();
+      if (e.detail === 0) { const first = menu.querySelector('button:not([disabled])'); if (first) first.focus(); }
+      return;
+    }
     const k = VP.rectPerCss, b = btn.getBoundingClientRect(), r = { left: b.left / k, right: b.right / k, top: b.top / k, bottom: b.bottom / k }, w = menu.offsetWidth, h = menu.offsetHeight, H = innerHeight / k;
     menu.style.left = Math.max(8, Math.min(VP.widthCss - w - 8, face ? r.left : r.right - w)) + 'px';   // a menu with words on its button opens under its left edge
     menu.style.top = (r.bottom + h + 8 > H ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px';
-    const first = menu.querySelector('button:not([disabled])'); if (first) first.focus();
+    const first = menu.querySelector('button:not([disabled])'); if (first) first.focus({ focusVisible: e.detail === 0 });   // the ring only when opened from the keyboard
   });
   menu.addEventListener('keydown', (e) => {
     const list = [...menu.querySelectorAll('button:not([disabled])')], i = list.indexOf(document.activeElement);
@@ -3683,7 +4187,6 @@ async function createIn(cwd, badEl) {
    Messages fetched from Gmail, Slack and Teams, as threads. A thread is "new"
    until it has a folder (given by a route, or by hand), then "routed", then
    "done" when you close it. The board fetches and sorts; replying is not done here. */
-let inboxCar = 0;   // which source card the carousel stands on
 let inboxPage = 'msgs';   // msgs | routes | settings: which of the inbox's three pages is showing
 let inboxPick = { id: null, set: new Set() };   // the messages ticked in the thread being looked at
 let inboxShape = '';   // what the part above the rows was drawn from
@@ -3828,57 +4331,34 @@ async function fillInbox() {
   const ms = el('div'); ms.hidden = inboxPage !== 'msgs'; box.append(ms);
   // 每天上班統整 (asked 2026-11-23): only where LINE is connected; its time is a schedule's, changed on the schedule page
   { const slot = el('div'); ms.append(slot); drawDigest(slot); }
-  // sources
-  const srcs = el('div', 'srcs');
-  const card = (key, name, on, text, bad, tag) => { const c = el('button', 'src' + (on ? '' : ' off') + (bad ? ' alarm' : '') + (inboxSource === key ? ' sel' : '')); /* 'alarm', not 'bad': .bad is the page's error line, with its own margin and size */ c.type = 'button'; const sp = el('span', '', text); sp.title = text; const n = st.counts.bySource[key] || 0; c.append(el('b', '', name + (tag ? '　' + tag : '') + (n ? '　' + n + ' 串' : '')), sp); c.setAttribute('aria-label', name); c.setAttribute('aria-pressed', String(inboxSource === key)); c.title = inboxSource === key ? '現在只列 ' + name + ' 的訊息。再按一次列出全部來源' : '按一下，下面只列 ' + name + ' 的訊息'; c.addEventListener('click', () => { inboxSource = inboxSource === key ? '' : key; fillInbox(); }); srcs.append(c); return c; };
+  // sources: one row of chips (asked 2026-11-27: a carousel of cards took most of a phone's screen). A chip gives the
+  // source's state in a word, or how many threads it has; pressed, the rows below are only that source's (pressed
+  // again, every source's). One that cannot fetch yet opens 「抓取設定」, where it is connected.
+  const srcs = el('div', 'src-chips'); srcs.setAttribute('role', 'group'); srcs.setAttribute('aria-label', '來源');
   const last = (st.last && st.last.results) || [];
-  const res = (s) => { const x = last.find((y) => y.source === s); return x ? (x.error ? '上次失敗：' + x.error : x.skipped ? x.reason : '上次新增 ' + x.ingested + ' 則') : ''; };
-  // One card per source, in the words the source itself gives. A source that is switched off says so.
+  const lastOf = (id) => last.find((y) => y.source === id);
+  const res = (id) => { const x = lastOf(id); return x ? (x.error ? '上次失敗：' + x.error : x.skipped ? x.reason : '上次新增 ' + x.ingested + ' 則') : ''; };
+  const detail = {};
   for (const x of st.sources) {
-    // A source switched off that is connected by signing in (Gmail): its button is on the card all the same - signing in
-    // switches it on and fetches at once (lib/inbox/index.js), there is no settings page to visit first (asked 2026-11-20)
-    const signIn = !x.on && x.action && !x.ready;
-    const c = card(x.id, x.name, x.on && x.ready, signIn ? '按「' + x.action.label + '」登入，登入後就會開始抓（往回 ' + (x.days || 7) + ' 天，要改到「抓取設定」）'
-      : !x.on ? '已刪除連接，不會抓。要再抓，到「抓取設定」按「連接」' : x.text + (x.ready && res(x.id) ? ' · ' + res(x.id) : ''), x.on && x.alarm, signIn ? '' : !x.on ? '已刪除連接' : !x.ready ? '還沒連接好' : '');
-    if (!x.action || (!x.on && !signIn)) continue;
-    // Not a button inside a button (the card is one): a link-like control that keeps its own click.
-    const act = el('span', 'btn', x.action.label); act.setAttribute('role', 'button'); act.tabIndex = 0;
-    act.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); act.click(); } });
-    act.title = x.action.title || '';
-    act.addEventListener('click', async (e) => {
-      e.stopPropagation();   // the card under it is the source filter
-      const y = await api(x.action.api, {});
-      if (!y.ok) return say(y.data.error || '沒有完成', true);
-      if (y.data.url) window.open(y.data.url, '_blank', 'noopener');
-      say(x.action.said || '已完成');
-    });
-    c.append(act);
+    const ready = x.on && x.ready, failed = ready && !!(lastOf(x.id) || {}).error, n = st.counts.bySource[x.id] || 0;
+    const state = !x.on ? '未連接' : x.alarm ? '要重新連接' : !x.ready ? '未設定' : failed ? '上次失敗' : '';
+    detail[x.id] = !x.on ? '已刪除連接，不會抓' : x.text + (ready && res(x.id) ? ' · ' + res(x.id) : '');
+    const c = el('button', 'src-chip' + (ready ? '' : ' off') + (x.on && x.alarm || failed ? ' alarm' : '') + (inboxSource === x.id ? ' on' : ''));
+    c.type = 'button';
+    c.append(el('i', 'dot'), el('span', 'nm', x.name));
+    if (state) c.append(el('small', '', state)); else if (n) c.append(el('b', '', String(n)));
+    if (ready) {
+      c.setAttribute('aria-pressed', String(inboxSource === x.id));
+      c.title = detail[x.id] + (inboxSource === x.id ? '。再按一次列出全部來源' : '。按一下只看 ' + x.name);
+      c.addEventListener('click', () => { inboxSource = inboxSource === x.id ? '' : x.id; fillInbox(); });
+    } else {
+      c.title = detail[x.id] + '。按一下到「抓取設定」' + (x.on ? '完成設定' : '連接');
+      c.addEventListener('click', () => { inboxPage = 'settings'; fillInbox(); });
+    }
+    srcs.append(c);
   }
-  // carousel: arrows move one card, dots jump to a card; where it stood is kept across the periodic redraw
-  const car = el('div', 'car'), dots = el('div', 'dots');
-  const prev = el('button', 'arrow', '‹'), next = el('button', 'arrow', '›');
-  prev.type = next.type = 'button'; prev.setAttribute('aria-label', '上一個來源'); next.setAttribute('aria-label', '下一個來源');
-  const cards = [...srcs.children];
-  const step = () => (cards[1] ? cards[1].offsetLeft - cards[0].offsetLeft : srcs.clientWidth);
-  const at = () => Math.round(srcs.scrollLeft / (step() || 1));
-  const sync = () => {
-    inboxCar = at();
-    prev.disabled = srcs.scrollLeft <= 1;
-    next.disabled = srcs.scrollLeft + srcs.clientWidth >= srcs.scrollWidth - 1;
-    [...dots.children].forEach((d, i) => d.classList.toggle('on', i === inboxCar));
-  };
-  /* Set outright, not animated: a smooth scroll took 1.5 s to arrive in one browser (measured 2026-11-13), and a button that answers late reads as broken. */ const go = (i) => { srcs.scrollLeft = Math.max(0, i) * step(); sync(); };
-  prev.addEventListener('click', () => go(at() - 1));
-  next.addEventListener('click', () => go(at() + 1));
-  /* One dot per place the carousel can stand, not per card: with two cards in view, three cards have two places. Made once the cards have their size. */ const mkDots = () => { dots.textContent = ''; car.classList.remove('fits'); let places = Math.max(1, Math.round((srcs.scrollWidth - srcs.clientWidth) / (step() || 1)) + 1); if (places === 1) { car.classList.add('fits'); places = Math.max(1, Math.round((srcs.scrollWidth - srcs.clientWidth) / (step() || 1)) + 1); if (places > 1) car.classList.remove('fits'); } for (let i = 0; i < places && places > 1; i++) { const d = el('button'); d.type = 'button'; d.setAttribute('aria-label', '第 ' + (i + 1) + ' 頁，共 ' + places + ' 頁'); d.addEventListener('click', () => go(i)); dots.append(d); } };
-  srcs.addEventListener('scroll', sync, { passive: true });
-  car.append(prev, srcs, next);
-  ms.append(car, dots);
-  setTimeout(() => { mkDots(); srcs.scrollLeft = inboxCar * step(); sync(); }, 0);
-  /* The window changing width changes how many cards are in view, and so how many places there are. */
-  // redrawn on the next frame, not inside the observer: redrawing there resized what it watches ("ResizeObserver loop")
-  if (window.ResizeObserver) new ResizeObserver(() => requestAnimationFrame(() => { if (srcs.isConnected) { mkDots(); sync(); } })).observe(srcs);
-  ms.append(el('div', 'hint', (inboxSource ? '只列 ' + SRC_NAME[inboxSource] + ' 的訊息（再按一次那張卡片列出全部）　·　' : '按上面的卡片可以只看那個來源　·　') + (st.settings.pollMinutes ? '每 ' + st.settings.pollMinutes + ' 分鐘自動抓一次' : '不會自動抓，要按「現在抓取」') + (st.last ? '　·　上次抓取 ' + when(st.last.at) : '　·　看板啟動後還沒抓過')
+  ms.append(srcs);
+  ms.append(el('div', 'hint', (inboxSource ? SRC_NAME[inboxSource] + '：' + (detail[inboxSource] || '') + '　·　' : '') + (st.settings.pollMinutes ? '每 ' + st.settings.pollMinutes + ' 分鐘自動抓一次' : '不會自動抓，要按「現在抓取」') + (st.last ? '　·　上次抓取 ' + when(st.last.at) : '　·　看板啟動後還沒抓過')
     + (!st.settings.triage ? '　·　自動判讀已關閉' : st.last && st.last.triage ? (st.last.triage.error ? '　·　判讀失敗：' + st.last.triage.error : st.last.triage.done ? '　·　剛判讀 ' + st.last.triage.done + ' 串' : '') : '')));
   // filters
   const tabs = el('div', 'tabs');
@@ -3898,7 +4378,7 @@ async function fillInbox() {
   const rows = el('div'); rows.id = 'thrRows'; ms.append(rows);
   drawThreadRows();
   // routes
-  const rb = el('div'); rb.hidden = inboxPage !== 'routes';
+  const rb = el('div', 'inbox-form-page'); rb.hidden = inboxPage !== 'routes';
   rb.append(el('p', 'lead', '路由決定哪個來源的訊息自動分派到哪個資料夾。新抓進來的訊息才會比對；已經抓進來的不會回頭重新分派。'));
   rb.append(el('div', 'hint', '比對值：' + st.sources.map((x) => x.name + ' 填' + x.routeHint).join('；') + '。'));
   if ((r.data.routes || []).length) {
@@ -3921,11 +4401,11 @@ async function fillInbox() {
     if (!x.ok) return say(x.data.error || '加不進去', true);
     say('已加入。下次抓取時生效；已經抓進來的訊息不會回頭重新分派'); for (const k of Object.keys(fields)) if (k !== 'source') fields[k].value = ''; fillInbox();
   });
-  rf.append(el('span'), addR); rb.append(rf);
+  rb.append(rf); addR.id = 'inboxSave';   // the page's own button: in the title row, beside 現在抓取 (like 儲存設定)
   if (!(r.data.routes || []).length) rb.insertBefore(el('div', 'hint', '還沒有任何路由。'), rb.children[2] || null);
   box.append(rb);
   // settings
-  const sb = el('div'); sb.hidden = inboxPage !== 'settings';
+  const sb = el('div', 'inbox-form-page'); sb.hidden = inboxPage !== 'settings';
   sb.append(el('p', 'lead', '多久抓一次、你是誰，以及各來源的連接。連上的來源就會抓；不要抓的，按它的「刪除連接」。'));
   const sf = el('div', 'form'); const sv = {};
   const field = (k, label, ph, type) => { const i = el('input'); i.type = type; i.placeholder = ph || ''; if (type !== 'password') i.value = st.settings[k]; i.autocomplete = 'off'; sv[k] = i; sf.append(el('label', '', label), i); return i; };
@@ -3934,27 +4414,34 @@ async function fillInbox() {
   // each source: its name, whether it is connected, one button - 刪除連接 when it is, 連接 when it is not (asked 2026-11-21:
   // "why tick it - if it is connected, fetch it"); then what it asks for
   for (const x of st.sources) {
-    const h = el('div', 'srchead'); h.style.gridColumn = '1 / -1'; h.style.margin = '14px 0 2px'; h.style.paddingTop = '12px'; h.style.borderTop = '1px solid var(--line)'; h.style.display = 'flex'; h.style.alignItems = 'center'; h.style.gap = '10px'; h.style.flexWrap = 'wrap';
+    // one row a source, the same on every source and every width (asked 2026-11-27: the buttons sat at different places):
+    // its name and a state tag on the left, what it says under them, one button on the right
+    const h = el('div', 'src-row');
     const kept = st.settings[x.id + 'On'] !== false, linked = kept && !!x.configured;
-    const state = el('span', '', !kept ? '已刪除連接，不會抓' : linked ? '已連接，會抓' : '還沒連接' + (x.text && x.text !== '沒有開啟' ? '：' + x.text : ''));
-    state.style.color = linked ? 'var(--green)' : 'var(--dim)'; state.style.fontSize = 'var(--fs-sm)';
-    h.append(el('b', '', x.name), state);
-    const act = (label, cls, fn) => { const b = el('button', 'btn' + (cls ? ' ' + cls : ''), label); b.type = 'button'; b.style.marginLeft = 'auto'; b.addEventListener('click', async () => { b.disabled = true; await fn(b); b.disabled = false; }); h.append(b); };
-    if (linked) act('刪除連接', '', async (b) => {
-      if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = '確定刪除連接？再按一次'; setTimeout(() => { if (b.isConnected) { b.dataset.armed = ''; b.textContent = '刪除連接'; } }, 5000); return; }
+    const tag = el('span', 'src-tag' + (linked ? ' ok' : ''), !kept ? '已刪除連接' : linked ? '已連接' : '未連接');
+    const name = el('div', 'src-name'); name.append(el('b', '', x.name), tag);
+    const note = el('div', 'src-note', !kept ? '不會抓。要再抓，按「連接」' : x.text && x.text !== '沒有開啟' ? x.text : linked ? '會抓' : '');
+    h.append(name, note);
+    const act = (label, cls, fn) => { const b = el('button', 'btn' + (cls ? ' ' + cls : ''), label); b.type = 'button'; b.addEventListener('click', async () => { b.disabled = true; await fn(b); b.disabled = false; }); h.append(b); };
+    // connected but its sign-in no longer works (Gmail's token expired): the source's own sign-in button instead
+    if (linked && x.action && !x.ready) act(x.action.label, '', async () => { let y; try { y = await api(x.action.api, {}); } catch (e) { y = { ok: false, data: { error: '看板沒有回應' } }; } if (!y.ok) return say((y.data && y.data.error) || '沒有完成', true); if (y.data.url) window.open(y.data.url, '_blank', 'noopener'); say(x.action.said || '已完成'); });
+    else if (linked) act('刪除連接', '', async (b) => {
+      if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = '確定刪除？再按一次'; setTimeout(() => { if (b.isConnected) { b.dataset.armed = ''; b.textContent = '刪除連接'; } }, 5000); return; }
       const r = await api('/api/inbox/source', { source: x.id });
       if (!r.ok) return say((r.data && r.data.error) || '刪不掉', true);
       say(x.name + ' 已刪除連接' + (x.id === 'gmail' ? '（看板的 Gmail 權杖已刪除）' : x.id === 'slack' ? '（權杖已清掉）' : '') + '，之後不會再抓'); inboxShape = ''; fillInbox();
     });
-    else if (x.id === 'gmail') act('連接 Gmail', 'primary', async () => { const r = await api('/api/inbox/gmail/connect', {}); if (!r.ok) return say((r.data && r.data.error) || '連不上', true); if (r.data.url) window.open(r.data.url, '_blank', 'noopener'); say('在打開的 Google 頁面登入，完成後回到這裡'); });
-    else if (x.id === 'slack') { if (!st.settings.slackToken) { const how = el('span', '', '在下面填入機器人權杖、按上面的「儲存設定」就會連接'); how.style.cssText = 'margin-left:auto;font-size:var(--fs-sm);color:var(--dim)'; h.append(how); } else if (!kept) act('連接', 'primary', async () => { await api('/api/inbox/source', { source: 'slack', connect: true }); inboxShape = ''; fillInbox(); }); }
-    else act('連接', 'primary', async () => { const r = await api('/api/inbox/source', { source: x.id, connect: true }); if (!r.ok) return say((r.data && r.data.error) || '連不上', true); say(x.name + ' 已連接，下次抓取起會抓'); inboxShape = ''; fillInbox(); });
+    else if (x.id === 'gmail') act('連接 Gmail', '', async () => { const r = await api('/api/inbox/gmail/connect', {}); if (!r.ok) return say((r.data && r.data.error) || '連不上', true); if (r.data.url) window.open(r.data.url, '_blank', 'noopener'); say('在打開的 Google 頁面登入，完成後回到這裡'); });
+    else if (x.id === 'slack' && !st.settings.slackToken) { act('填入權杖', '', async () => { const i = sv.slackToken; if (i) { i.scrollIntoView({ block: 'center' }); i.focus(); } }); note.textContent = '在下面填入機器人權杖，按「儲存設定」就會連接'; }
+    else if (x.id === 'slack') { if (!kept) act('連接', '', async () => { await api('/api/inbox/source', { source: 'slack', connect: true }); inboxShape = ''; fillInbox(); }); }
+    else act('連接', '', async () => { const r = await api('/api/inbox/source', { source: x.id, connect: true }); if (!r.ok) return say((r.data && r.data.error) || '連不上', true); say(x.name + ' 已連接，下次抓取起會抓'); inboxShape = ''; fillInbox(); });
+    if (!note.textContent) note.remove();
     sf.append(h);
     for (const fl of x.fields) field(fl.key, fl.label, fl.secret && st.settings[fl.key] ? st.settings[fl.key] : fl.placeholder, fl.type);
   }
   // who you are: the signed-in Gmail account already counts (lib/inbox/index.js), so this is only for other addresses
   // and names of yours - optional, and last, not the first thing asked (asked 2026-11-20)
-  { const h = el('div', 'srchead'); h.style.gridColumn = '1 / -1'; h.style.margin = '14px 0 2px'; h.style.paddingTop = '12px'; h.style.borderTop = '1px solid var(--line)'; h.append(el('b', '', '其他（選填）')); sf.append(h); }
+  { const h = el('div', 'src-row'); const n = el('div', 'src-name'); n.append(el('b', '', '其他（選填）')); h.append(n); sf.append(h); }
   field('me', '你的其他信箱與名字（選填）', '登入的 Gmail 帳號已自動算進去。還有別的信箱或署名才填，用逗號分開', 'text');
   const saveS = el('button', 'btn primary', '儲存'); saveS.type = 'button';
   saveS.addEventListener('click', async () => {
@@ -3969,8 +4456,8 @@ async function fillInbox() {
   const tgl = el('label', '', '收件後自動判讀'); tgl.htmlFor = 'inboxTriage'; tgl.title = '每次抓取後，用小模型判斷新進來的訊息是不是要你處理。會用到一點額度（實測 12 串約 $0.008）';
   sf.append(tgl, tg);
   sb.append(sf); saveS.id = 'inboxSave'; saveS.textContent = '儲存設定';
-  if (inboxPage === 'settings') $('inboxFetch').before(saveS);
-  $('inboxFetch').classList.toggle('primary', inboxPage !== 'settings');   // one main button a page
+  if (inboxPage === 'settings') $('inboxFetch').before(saveS); else if (inboxPage === 'routes') $('inboxFetch').before(addR);
+  $('inboxFetch').classList.toggle('primary', inboxPage === 'msgs');   // one main button a page
   sb.append(el('div', 'hint', '判讀時認定是你本人的：' + ((st.identities || []).join('、') || '（還沒有。連上 Gmail 後會自動有那個帳號）') + '。由這些寄出或署名的內容算你自己寫的，出現在別人來信的引文裡也不會被當成你的待辦。改了之後，提到你的訊息串會重新判讀一次。'));
   sb.append(el('div', 'hint', '附檔：信件帶進對話時下載到這台電腦，從最後一次帶入起保留 ' + st.settings.attachDays + ' 天，到期自動刪除；之後再把同一封信帶進對話，會重新下載並重新起算。' + (st.lastPurge && st.lastPurge.removed ? '上次清理（' + when(st.lastPurge.at) + '）刪了 ' + st.lastPurge.removed + ' 串的附檔。' : '')));
   sb.append(el('div', 'hint', '這些設定與各來源的權杖存在這台電腦上看板的資料庫裡，不會傳到別的地方。'));
@@ -4331,7 +4818,7 @@ async function drawSettings() {
   const row = el('div', 'pathrow');
   const input = el('input'); input.type = 'text'; input.value = saved; input.placeholder = '例如 C:\\work'; input.setAttribute('aria-label', '新對話的起始資料夾');
   const browse = el('button', 'btn', '選擇資料夾…'); browse.type = 'button'; if (REMOTE) browse.hidden = true;
-  const saveBtn = el('button', 'btn primary', '儲存'); saveBtn.type = 'button';
+  const saveBtn = el('button', 'btn', '儲存'); saveBtn.type = 'button';
   row.append(input, browse, saveBtn);
   const msg = el('div', 'bad'); msg.setAttribute('role', 'status');
   const note = el('div', 'hint');
@@ -4388,7 +4875,7 @@ async function drawSettings() {
   {
     const h2 = el('h2', '', '自動隱藏'); h2.style.marginTop = '40px'; pane.append(h2);
     pane.append(el('p', 'lead', '一個 session 連續這麼多天沒有新動作（沒有人說話、Claude 沒有做事、狀態沒有變），就自動從左欄隱藏。它還開著，清單最下面的「已隱藏」可以再看到；有新動作就會自己回來。正在執行或等你回應的不會被隱藏。填 0 表示不自動隱藏。'));
-    const row = el('div', 'pathrow'), inp = el('input'), btn = el('button', 'btn primary', '儲存'); btn.type = 'button';
+    const row = el('div', 'pathrow'), inp = el('input'), btn = el('button', 'btn', '儲存'); btn.type = 'button';
     inp.type = 'number'; inp.min = '0'; inp.max = '365'; inp.step = '1'; inp.value = String(r.data.autoHideDays == null ? 7 : r.data.autoHideDays); inp.style.maxWidth = '110px'; inp.setAttribute('aria-label', '幾天沒有新動作就自動隱藏');
     row.append(inp, el('span', '', '天'), btn); pane.append(row);
     btn.addEventListener('click', async () => {
@@ -4407,7 +4894,7 @@ async function drawSettings() {
     const P = r.data.prefs, h2 = el('h2', '', '電腦負載示警'); h2.style.marginTop = '40px'; h2.id = 'setMachine'; pane.append(h2);
     sw('記憶體或 CPU 太高時通知我', '看板每 5 秒看一次整台電腦的記憶體和 CPU（每次不到千分之一秒）。記憶體連續 1 分鐘、CPU 連續 2 分鐘超過門檻，就在頁面最上面、鈴鐺和桌面通知你，並查出誰用最多；降下來就自己收掉，半小時內不重複。記憶體到 95% 算快滿了，不管剛才說過沒有都再說一次（十分鐘內一次）。桌面通知要「session 做完或等你時跳通知」也開著。', !!P.machineAlert,
       (v) => ({ machineAlert: v }), (v) => v ? '已開啟：太高時會通知' : '已關閉：不通知');
-    const row = el('div', 'pathrow'), btn = el('button', 'btn primary', '儲存'), box = {}; btn.type = 'button';
+    const row = el('div', 'pathrow'), btn = el('button', 'btn', '儲存'), box = {}; btn.type = 'button';
     for (const [k, t] of [['machineRam', '記憶體'], ['machineCpu', 'CPU']]) { const i = el('input'); i.type = 'number'; i.min = '50'; i.max = '99'; i.step = '1'; i.value = String(P[k]); i.style.maxWidth = '90px'; i.setAttribute('aria-label', t + '超過多少 % 通知'); box[k] = i; row.append(el('span', '', t), i, el('span', '', '%')); }
     const whoBtn = el('button', 'btn', '看現在誰用最多'); whoBtn.type = 'button'; whoBtn.addEventListener('click', openMachine);
     row.style.alignItems = 'center'; row.style.flexWrap = 'wrap'; row.append(btn, whoBtn); pane.append(row);
@@ -4601,9 +5088,9 @@ function drawOffice(goTo) {
   // the CLAUDE.md every folder loads (~/.claude/CLAUDE.md and the rules beside it): like the recommend list, not a room's own
   const gmd = el('button', 'btn', '全域 CLAUDE.md'); gmd.type = 'button'; gmd.style.flex = 'none'; gmd.title = '你在任何資料夾開 Claude Code 都會載入的指令（~/.claude/CLAUDE.md 與 ~/.claude/rules/）：看內容、檢查、請 Claude 評估或微調';
   gmd.addEventListener('click', () => openClaudeMd('', ''));
-  // the two buttons for the whole office, in sight beside the search (2026-11-25: 不要藏起來、要跟 search 同行); look A lets
-  // the row wrap on a phone, the search taking the first line
-  row.append(input, gmd, rec);
+  // the two buttons for the whole office: in the title row, where every page's own buttons are (2026-11-27: in the search
+  // panel they read as a second thing; before that, 2026-11-25, they were not to be hidden - they are not)
+  row.append(input); topBar.append(gmd, rec);
   const chips = el('div', 'of-chips'); chips.id = 'ofChips';
   const sub = el('div', 'past-bar'); sub.id = 'ofSub';
   const note = el('div', 'hint'); note.id = 'ofNote';
@@ -5809,9 +6296,10 @@ const CLOSED_BY = { answered: '你回應了', stopped: '那一輪停止了', see
 // when pressed, the list. (#notices, and whatever still calls this, opens it.)
 function bellPlace() {
   // the page is scaled as a whole: a fixed box is placed in this page's own units, measured (see fitViewport)
-  const pop = $('bellPop'), b = $('bellBtn').getBoundingClientRect(), k = VP.rectPerCss, W = VP.widthCss;
+  const at = bellAnchor && bellAnchor.isConnected && bellAnchor.offsetParent ? bellAnchor : $('bellBtn');
+  const pop = $('bellPop'), b = at.getBoundingClientRect(), k = VP.rectPerCss, W = VP.widthCss;
   const w = Math.min(380, W - 24);
-  pop.style.top = (b.bottom / k + 6) + 'px';
+  pop.style.top = (b.bottom / k + 6) + 'px';   // (b: what it was opened from)
   pop.style.left = Math.max(12, Math.min(b.left / k, W - w - 12)) + 'px';
 }
 function closeBell() { const pop = $('bellPop'); if (pop.hidden) return; pop.hidden = true; $('bellBtn').setAttribute('aria-expanded', 'false'); }
@@ -5821,7 +6309,7 @@ function drawNotices() {
   if (!$('noticeRows').firstChild) $('noticeRows').append(ldBox());
   fillNotices();
 }
-document.addEventListener('click', (e) => { if (!$('bellPop').hidden && !e.target.closest('#bellPop, #bellBtn')) closeBell(); });
+document.addEventListener('click', (e) => { if (!$('bellPop').hidden && !e.target.closest('#bellPop, #bellBtn, .bell-m')) closeBell(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('bellPop').hidden) { closeBell(); $('bellBtn').focus(); } });
 window.addEventListener('resize', () => { if (!$('bellPop').hidden) bellPlace(); });
 async function fillNotices() {
@@ -6195,7 +6683,7 @@ function collabSide(pane, list, current) {
     if (current !== 'new') return drawCollab(undefined, true);
     scroll.classList.add('cb-open'); const t = pane.querySelector('.cw-panel:not([hidden]) :is(textarea, input, select, button)'); if (t) t.focus();
   });
-  nav.append(add);
+  { const hd = $('main').querySelector('.head'); if (hd) hd.append(add); else nav.append(add); }   // in the title row, as every page's own button (2026-11-27)
   // one line each (2026-11-25: 好幾個合作會很長、一個資訊太多): the rest is on the right once it is chosen; 已結束 folds away
   let endedOpen = false; try { endedOpen = localStorage.getItem('sb.cbEnded') === '1'; } catch (e) {}
   for (const [on, label] of [[true, '進行中'], [false, '已結束']]) {
@@ -6347,14 +6835,7 @@ async function drawSched() {
   const add = el('button', 'btn primary', '＋ 新增排程'); add.type = 'button'; add.addEventListener('click', () => { schedEdit = {}; drawSched(); });
   pane.append(top);
   if (schedEdit) { const f = schedForm(schedEdit); pane.append(f); head.append(...f._acts); }   // (the form's 取消 and 儲存 while it is open)
-  else if (layoutAll()) {
-    // look A: 新增 sits with the list, at the right of the line over it; scrolled past, the same button shows in the top
-    // bar (2026-11-25: 新增預設在這區塊，滑動才到上面)
-    const up = el('button', 'btn primary pt-float', '＋ 新增排程'); up.type = 'button'; up.addEventListener('click', () => add.click());
-    top.classList.add('sc-top'); top.append(add); head.append(up);
-    const sc = pane.parentElement, out = () => head.classList.toggle('act-out', add.getBoundingClientRect().bottom < head.getBoundingClientRect().bottom);
-    sc.addEventListener('scroll', out, { passive: true }); requestAnimationFrame(out);   // (measured once it is laid out)
-  } else head.append(add);
+  else head.append(add);   // in the title row, as every page's own button (2026-11-27: 每一頁不一樣)
   const list = el('div');
   for (const s of r.data.schedules) {
     const row = el('div', 'sc-row' + (s.enabled ? '' : ' off'));
@@ -7462,7 +7943,7 @@ async function openChat(sid, at) {
   // another conversation: the file preview belonged to the one left, so it closes
   if (active !== sid && !$('peek').hidden) closePeek();
   chatOn = sid;
-  view = 'chat'; active = sid; items = []; histShape = ''; histMax = 120; histMore = false; histLoading = false; histReadyAt = Date.now() + 1200; confirming = false; actsOpen = false;
+  view = 'chat'; active = sid; items = []; histShape = ''; histMax = 120; histMore = false; histLoading = false; histReadyAt = Date.now() + 1200; confirming = false;
   setPlace(sid);
   $('app').classList.add('viewing');
   const main = $('main');
@@ -7554,6 +8035,9 @@ function drawHeadNow() {
   // the name being typed in the heading: not redrawn under it (a terminal session's news redraws the heading every
   // few seconds, which took the box away before a word was typed); drawn again when the box closes (renameIn)
   if (head.querySelector('.rename-in')) return;
+  // its ⋯ open as a sheet on a phone: not redrawn under it either (the sheet's items press this heading's buttons, and a
+  // two-press 結束 keeps its first press); drawn again as the sheet closes (moreClose)
+  if (moreOpen && moreOpen.menu.classList.contains('sheet') && head.contains(moreOpen.wrap)) { headWait = true; return; }
   head.textContent = ''; head.classList.remove('has-upd');   // (「有新版本」 taken out with the rest: its room given back too - put back by updateFab.place if it comes back in)
   const back = el('button', 'btn back', '←'); back.type = 'button'; back.setAttribute('aria-label', '回到清單'); back.addEventListener('click', () => goBack(drawHome));
   const who = el('div', 'who');
@@ -7576,16 +8060,10 @@ function drawHeadNow() {
   } else
   who.append(titled(s), sub);
   head.append(back, who);
-  // On a phone the heading is one row - back, the name, "⋯" (as the Claude app has it): the buttons below and the figures
-  // of the conversation are behind "⋯". On a wider screen "⋯" is not shown and everything is as it was.
-  {
-    const more = el('button', 'btn more-acts', '⋯'); more.type = 'button';
-    more.setAttribute('aria-label', '這個對話的動作與數字'); more.setAttribute('aria-expanded', String(actsOpen));
-    const show = () => { head.classList.toggle('open', actsOpen); more.setAttribute('aria-expanded', String(actsOpen)); const app = $('app'); if (app) app.classList.toggle('acts-open', actsOpen); };
-    more.addEventListener('click', () => { actsOpen = !actsOpen; show(); });
-    head.classList.add('chat'); head.append(more); show();
-  }
-  const add = (label, cls, fn) => { const x = el('button', 'btn' + (cls ? ' ' + cls : ''), label); x.type = 'button'; x.addEventListener('click', fn); head.append(x); return x; };
+  // On a phone the heading is one row - back, the name, "⋯" (as the Claude app has it): the buttons below go into the
+  // menu "⋯" opens (headActsMenu, at the end). On a wider screen "⋯" is not shown and the buttons are in the row.
+  head.classList.add('chat');
+  const add =(label, cls, fn) => { const x = el('button', 'btn' + (cls ? ' ' + cls : ''), label); x.type = 'button'; x.addEventListener('click', fn); head.append(x); return x; };
   // (the list used to have a "+" beside each folder's name; it is one list now, so the way in is here)
   { const cb = add('改了什麼', '', () => openChanges(s)); cb.title = '這個 session 改過哪些檔案、每個檔案改了什麼；以及它的資料夾裡還沒 commit 的變更'; }
   if (s.cwd) { const nb = add('＋ 同資料夾開新對話', '', () => createIn(s.cwd)); nb.title = '在同一個資料夾開新對話：' + s.cwd; }
@@ -7663,6 +8141,31 @@ function drawHeadNow() {
       else { say('終端機視窗已經開了，但看板還沒看到它。它出現在左欄後就可以點進去', true); drawHome(); }
     });
   }
+  headActsMenu(head);
+}
+// The phone's "⋯" in a conversation's heading: a menu with the heading's buttons as its items (asked 2026-11-27: the
+// buttons took three rows of a phone). An item presses its button, so what a button does stays in one place; one that
+// asks again before it acts (結束 → 確定結束？再按一次) keeps the menu open and shows the question on the item.
+function headActsMenu(head) {
+  // the ones that end something last, under a line, away from the rest
+  const all = [...head.querySelectorAll(':scope > .btn:not(.back)')], acts = all.filter((b) => !b.classList.contains('danger')).concat(all.filter((b) => b.classList.contains('danger')));
+  if (!acts.length) return;
+  const items = acts.map((b) => {
+    const it = el('button', b.classList.contains('danger') ? 'danger' + (b === acts.find((x) => x.classList.contains('danger')) && b !== acts[0] ? ' sep' : '') : '', b.textContent); it.type = 'button';
+    if (b.title) it.title = b.title;
+    it.disabled = b.disabled;
+    it.addEventListener('click', () => {
+      const was = b.textContent; b.dispatchEvent(new MouseEvent('click'));   // (not bubbling: the page's "pressed outside the menu" would close it)
+      if (b.textContent !== was) {   // armed: the question shows here, and the item goes back with the button
+        it.textContent = b.textContent; it.dataset.keep = '1';
+        setTimeout(() => { it.textContent = b.textContent; delete it.dataset.keep; }, 5100);
+      } else delete it.dataset.keep;
+    });
+    return it;
+  });
+  const wrap = moreMenu(items, '這個對話的動作');
+  wrap.classList.add('head-acts');
+  head.append(wrap);
 }
 
 function focusResult(s, r) {
@@ -10785,7 +11288,6 @@ const TAB_ICON = "data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2
 let moving = '';        // the conversation being moved to a terminal window right now (see the 移到終端機 button)
 let infoOpen = false;   // whether "more" is open; kept while the figures refresh and across conversations
 let openMore = null;    // opens or closes it (set when the stats row is drawn)
-let actsOpen = false;   // on a phone: the conversation's actions and figures shown (behind "⋯" in its heading); closed for each conversation opened
 let moreSet = null;     // redraws whether it can open (it has something in it) and whether it is open
 async function loadStats(sid) {
   let r;
@@ -10797,7 +11299,7 @@ async function loadStats(sid) {
   // Figures on the left (they wrap among themselves on a narrow window), "more" pinned to the right of the first line.
   const chips = el('div', 'chips');
   box.append(chips);
-  const chip = (label, value, title) => { const s = el('span'); s.append(label + ' ', el('b', '', value)); if (title) s.title = title; chips.append(s); };
+  const chip = (label, value, title, k) => { const s = el('span'); s.append(label + ' ', el('b', '', value)); if (title) s.title = title; if (k) s.dataset.k = k; chips.append(s); };
   // A share of a limit: label, a bar filled to that share, the percentage, and a note after it. Blue below 70%, amber from 70%, red from 90%.
   const gauge = (label, pct, note, title) => {
     const p = Math.max(0, Math.min(100, Number(pct) || 0));
@@ -10811,7 +11313,7 @@ async function loadStats(sid) {
   if (d.usage) {
     const u = d.usage, upd = u.at ? '。更新時間：' + new Date(u.at).toLocaleString('zh-TW') : '';
     chip('花費', money(u.cost, u.estimated), '這個對話從開始到現在：主對話 ' + money(u.mainCost) + '，子代理 ' + money(u.agentCost) + (u.agentRuns ? '（' + u.agentRuns + ' 次）' : '') + '。照官方牌價換算的等值金額，由 cc-statusline 計算' + upd);
-    chip('用量', big(u.tok) + ' tokens', (u.mainTok != null ? '主對話 ' + big(u.mainTok) + '，子代理 ' + big(u.agentTok) + '。' : '') + '含快取讀寫' + upd);
+    chip('用量', big(u.tok) + ' tokens', (u.mainTok != null ? '主對話 ' + big(u.mainTok) + '，子代理 ' + big(u.agentTok) + '。' : '') + '含快取讀寫' + upd, 'tok');
   }
   // model and effort: of the newest reply. A board conversation's can be changed here; a terminal session's only in its window.
   {
@@ -10835,9 +11337,9 @@ async function loadStats(sid) {
   }
   // compacted at least once: a button - what each compaction left (its handoff letter where harness writes them, else
   // Claude Code's own summary: openCompactions)
-  if (d.compacts && d.compacts.count > 0) { const b = el('button', 'modelbtn', ''); b.type = 'button'; b.append('壓縮 ', el('b', '', sep(d.compacts.count) + ' 次 ›')); b.title = '上次壓縮：' + when(d.compacts.last) + (d.compacts.inherited ? '。其中 ' + sep(d.compacts.inherited) + ' 次是在前一段對話（這段是從那裡接續出來的）' : '') + '。按一下看每次壓縮留下的交接信或摘要'; b.addEventListener('click', (ev) => { ev.stopPropagation(); openCompactions(sid, d.compacts); }); chips.append(b); }
-  else if (d.compacts) chip('壓縮', '0 次', '這個 session 還沒被壓縮過');
-  if (d.messages != null) chip('訊息', sep(d.messages) + ' 則');
+  if (d.compacts && d.compacts.count > 0) { const b = el('button', 'modelbtn', ''); b.type = 'button'; b.append('壓縮 ', el('b', '', sep(d.compacts.count) + ' 次 ›')); b.dataset.k = 'cmp'; b.title = '上次壓縮：' + when(d.compacts.last) + (d.compacts.inherited ? '。其中 ' + sep(d.compacts.inherited) + ' 次是在前一段對話（這段是從那裡接續出來的）' : '') + '。按一下看每次壓縮留下的交接信或摘要'; b.addEventListener('click', (ev) => { ev.stopPropagation(); openCompactions(sid, d.compacts); }); chips.append(b); }
+  else if (d.compacts) chip('壓縮', '0 次', '這個 session 還沒被壓縮過', 'cmp');
+  if (d.messages != null) chip('訊息', sep(d.messages) + ' 則', '', 'msg');
   // subagents and background commands: an item each, shown while one is running; details under "更多" (drawTasks fills both)
   for (const id of ['agentChip', 'bashChip']) { const x = el('span', 'task-chip'); x.id = id; chips.append(x); }
   // (The account-wide limits are not repeated here: they are at the bottom of the left column, the same for every session.)
@@ -10867,17 +11369,19 @@ async function loadStats(sid) {
     // nothing in it (a new conversation: no subagent, command, skill or file yet): the row does not open at all - no
     // pointer, not a button - rather than opening onto an empty box. drawTasks calls set() again as rows come and go.
     const any = () => [...grid.children].some((e) => !e.hidden);
+    // (on a phone the row is cut to one line, so there it always opens: to show the whole of it)
+    const canOpen = () => any() || phoneWide();
     const set = () => {
-      const can = any();
-      grid.hidden = !infoOpen || !can;
-      chips.classList.toggle('opens', can); chips.classList.toggle('open', infoOpen && can);
-      if (can) { chips.setAttribute('role', 'button'); chips.tabIndex = 0; chips.setAttribute('aria-expanded', String(infoOpen)); chips.title = '按一下看更多（背景工作、子代理、常用 skill、最近改過的檔案…）'; }
+      const can = canOpen();
+      grid.hidden = !infoOpen || !any();
+      chips.classList.toggle('opens', can); chips.classList.toggle('open', infoOpen && can); box.classList.toggle('open', infoOpen && can); { const top = box.closest('.top'); if (top) top.classList.toggle('info-open', infoOpen && can); }   // (a class, not :has, which older iPhones lack)
+      if (can) { chips.setAttribute('role', 'button'); chips.tabIndex = 0; chips.setAttribute('aria-expanded', String(infoOpen)); chips.title = any() ? '按一下看更多（背景工作、子代理、常用 skill、最近改過的檔案…）' : '按一下看全部數字'; }
       else { chips.removeAttribute('role'); chips.removeAttribute('tabindex'); chips.removeAttribute('aria-expanded'); chips.title = ''; }
     };
     moreSet = set;
     openMore = (v) => { infoOpen = !!v; set(); };
-    chips.addEventListener('click', (e) => { if (!any() || e.target.closest('button, a, input, select, textarea')) return; infoOpen = !infoOpen; set(); });
-    chips.addEventListener('keydown', (e) => { if (any() && (e.key === 'Enter' || e.key === ' ') && e.target === chips) { e.preventDefault(); infoOpen = !infoOpen; set(); } });
+    chips.addEventListener('click', (e) => { if (!canOpen() || e.target.closest('button, a, input, select, textarea')) return; infoOpen = !infoOpen; set(); });
+    chips.addEventListener('keydown', (e) => { if (canOpen() && (e.key === 'Enter' || e.key === ' ') && e.target === chips) { e.preventDefault(); infoOpen = !infoOpen; set(); } });
     for (const [k, v] of rows) grid.append(el('span', '', k), v instanceof Node ? v : el('span', '', v));
     if (d.edited.length) {
       const files = el('span');
@@ -11588,7 +12092,7 @@ const updateFab = { draw() {} };
     if (b.hidden && ver.hidden) { ver.hidden = false; shape = ''; }
     // A phone in a conversation (asked 2026-11-29, the circle worked out over the jump button went astray with the keyboard
     // up): put in the title bar itself, before its ⋯ - in the page's own flow, so nothing moves it and it lies over nothing
-    const more = !b.hidden && pointerCoarse() ? document.querySelector('#main .head.chat .more-acts') : null;
+    const more = !b.hidden && pointerCoarse() ? document.querySelector('#main .head.chat > .head-acts') : null;
     if (more && more.offsetParent !== null) {
       if (b.nextSibling !== more) more.before(b);
       more.parentElement.classList.add('has-upd'); b.classList.add('round', 'in-head'); e.style.cssText = ''; e.dataset.place = 'head'; shape = 'head';
@@ -11682,7 +12186,7 @@ function newPageAvailable() {
   if (!pageUnsavedOnce && !unsavedWork()) { reloadKeepingDrafts(); return true; }
   if (!pageNewer) { pageNewer = true; updateFab.draw(); }
 }
-const setPlace = (hash) => { let at = location.hash.replace(/^#/, ""); try { at = decodeURIComponent(at); } catch (e) {} if (at !== String(hash || "")) closeBell();   // another page (not a redraw of the same one): the notices box does not stay over it
+const setPlace = (hash) => { setTimeout(syncTabbar, 0); let at = location.hash.replace(/^#/, ""); try { at = decodeURIComponent(at); } catch (e) {} if (at !== String(hash || "")) closeBell();   // another page (not a redraw of the same one): the notices box does not stay over it
  const url = location.pathname + location.search + (hash ? '#' + hash : '');
   // another page: a new entry in the browser's history, so its back button comes back here (a redraw of the same page,
   // the first page drawn, or a page reached through the history itself: the entry is only rewritten)
@@ -11832,13 +12336,11 @@ async function poll() {
       if (s && beats % 2 === 0) loadStats(s.sessionId);   // every 6 seconds: this is also where a terminal session's running subagents come from
       if (!s) { drawHead(); drawFoot(); }
     } else if (view === 'home') {
-      // only what the first page shows from the list: how many sessions there are to bring back (who is waiting is the
-      // left column's - redrawn for it, the page lost what you had opened and a button in the middle of installing)
-      // The whole page only when the line above everything changes (sessions to bring back): drawn again, it loses what was
-      // opened, a button in the middle of installing and where it was scrolled to.
-      // (and when the page is for somebody else now - the fifth conversation talked in, the first steps all done: rare)
-      const shape = hmShape();
-      if (shape !== homeShape || !$('main').firstChild) { homeShape = shape; drawHome(); }
+      // the first page: drawn again only when its shape changes (homeShapeNow): drawn again, it loses what was opened,
+      // a button in the middle of installing and where it was scrolled to. Not while you are typing in it either.
+      const shape = homeShapeNow();
+      const typing = document.activeElement && (document.activeElement.type === 'search' || document.activeElement.id === 'homeAsk' || !!document.activeElement.closest('.home-folder'));
+      if ((shape !== homeShape && !typing) || !$('main').firstChild) { homeShape = shape; drawHome(); }
     }
   } catch (e) {
     if (!down) { down = true; $('sideFoot').className = 'side-foot down'; $('sideFootText').textContent = '看板程序沒有回應，畫面是舊的。輸入 /session-board 重新啟動'; }
@@ -11852,7 +12354,11 @@ $('newBtn').addEventListener('click', drawNew);
 navSetup();
 $('warBtn').addEventListener('click', drawWar);
 $('setBtn').addEventListener('click', drawSettings);
-$('bellBtn').addEventListener('click', () => { if ($('bellPop').hidden) drawNotices(); else closeBell(); });
+$('bellBtn').addEventListener('click', () => { if ($('bellPop').hidden) { bellAnchor = null; drawNotices(); } else closeBell(); });
+// the phone's bells carry the same count as the side's
+new MutationObserver(() => { for (const m of document.querySelectorAll('.bell-m')) m.innerHTML = $('bellBtn').innerHTML; }).observe($('bellBtn'), { childList: true, subtree: true, characterData: true });
+// the dot on 更多 follows 收件's and 排程's
+for (const id of ['officeDot', 'schedDot', 'inboxDot', 'collabDot']) new MutationObserver(() => syncTabbar()).observe($(id), { attributes: true, attributeFilter: ['class'] });
 $('inboxBtn').addEventListener('click', drawInbox);
 $('officeBtn').addEventListener('click', drawOffice);
 $('schedBtn').addEventListener('click', drawSched);
@@ -11890,6 +12396,7 @@ function goPlace(at) {
   else if (at === 'collab') drawCollab();
   else if (/^collab-\d+$/.test(at)) drawCollabOne(Number(at.slice(7)));
   else if (at === 'plugins') drawPlugins();
+  else if (at === 'more') drawHome();   // (更多 was a page for a day; it is a sheet now)
   else if (at === 'notices') { redrawLists(); drawNotices(); }
   else if (at === 'new') drawNew();
   else if (at && sessions.some((s) => s.sessionId === at)) openChat(at);

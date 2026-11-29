@@ -865,7 +865,7 @@ test('a session with nothing new for the set number of days leaves the list by i
   assert.strictEqual((await post('/api/config', { skin: 'c' })).status, 200);
   assert.strictEqual((await post('/api/config', { skinPhone: 'a' })).status, 200);
   assert.deepStrictEqual(await look(), ['c', 'a']);
-  for (const bad of ['e', 'B', 1, null]) assert.strictEqual((await post('/api/config', { skin: bad })).status, 400, String(bad));
+  for (const bad of ['f', 'B', 1, null]) assert.strictEqual((await post('/api/config', { skin: bad })).status, 400, String(bad));
   assert.deepStrictEqual(await look(), ['c', 'a'], 'unchanged by a refused one');
   assert.strictEqual((await post('/api/config', { skin: '', skinPhone: '' })).status, 200, 'back to the default');
   assert.deepStrictEqual(await look(), ['', '']);

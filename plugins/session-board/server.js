@@ -544,10 +544,10 @@ function createServer(token, port, deps = {}) {
     // the one in collab/config.json), and whether board conversations are switched to bypass when they join
     collabNamePattern: { def: '', ok: (v) => typeof v === 'string' && v.length <= 60 && !/[\r\n]/.test(v) && (v === '' || v.includes('{id}')), why: '要包含 {id}，60 字以內、一行' },
     collabBypass: { def: true, ok: isBool, why: '只能是開或關' },
-    // the look (外觀 A-D), one for a phone and one for everything else; '' = not chosen: a phone D, the rest B
+    // the look (外觀 A-E), one for a phone and one for everything else; '' = not chosen: a phone D, the rest B
     loadIcon: { def: 'animals', ok: (v) => ['animals', 'fox', 'blob', 'mine'].includes(v), why: '沒有這套圖示' },   // what moves while something is awaited (public/load; 'mine': drawn by Claude for you, lib/loaddraw.js)
-    skin: { def: '', ok: (v) => ['', 'a', 'b', 'c', 'd'].includes(v), why: '只能是 a、b、c、d 或空白（用預設）' },
-    skinPhone: { def: '', ok: (v) => ['', 'a', 'b', 'c', 'd'].includes(v), why: '只能是 a、b、c、d 或空白（用預設）' },
+    skin: { def: '', ok: (v) => ['', 'a', 'b', 'c', 'd', 'e'].includes(v), why: '只能是 a、b、c、d、e 或空白（用預設）' },
+    skinPhone: { def: '', ok: (v) => ['', 'a', 'b', 'c', 'd', 'e'].includes(v), why: '只能是 a、b、c、d、e 或空白（用預設）' },
     // what is said into the microphone is tidied by Claude before it stays in the box (lib/tidy.js); off = the words as heard
     voiceTidy: { def: true, ok: isBool, why: '只能是開或關' },
     // whose calendar the schedules' working days go by (lib/workdays.js): a country code, '' = none (Monday to Friday)
