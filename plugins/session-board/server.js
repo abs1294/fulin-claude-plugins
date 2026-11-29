@@ -1708,6 +1708,14 @@ function createServer(token, port, deps = {}) {
           notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered(), notifyOwnChain: Notify.ownChainPresent(), showFork: config.value('showFork', false) === true, autoHideDays: autoHideDays(), prefs: prefs(), integrations: integrationsNow(),
           httpsUrl: config.value('remoteTailscale', false) === true ? await httpsUrl() : '',
           remote: Object.assign({ on: config.value('remoteTailscale', false) === true }, server.remoteState(), q.get('devices') === '1' ? { tailscale: await (deps.remoteInfo || Remote.info)() } : {}) });
+        // The lines of 「一律不列出的資料夾」 that leave this folder out, matched the way the list is used (a name, ~/…, quoted,
+        // 桌面 …): asked by the page's 「列出這個資料夾的對話」, not matched again there (review 2026-11-29: it knew only
+        // whole paths, and said a line that is there was not). The whole list too: what it takes them out of is this, not
+        // the page's own copy, which can be out of date (another tab) or not there yet.
+        if (p === '/api/folders/hiding') {
+          const cwd = String(q.get('cwd') || ''), list = pref('hideProgramFolders');
+          return send(res, 200, { lines: cwd && Array.isArray(list) ? list.filter((x) => Folders.within(cwd, x)) : [], list: Array.isArray(list) ? list : [] });
+        }
         // The folders conversations ran in, for a field one is typed in: found, with q in their name (n: how many conversations).
         // typed: what q itself would cover; entries: what each entry of hideProgramFolders covers.
         if (p === '/api/folders') {

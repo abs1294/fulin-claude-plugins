@@ -803,6 +803,13 @@ test('settings kept in the board: the left column, the office, sessions a progra
   const t2b = (await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T2);
   reg.entrypoint = was; fs.writeFileSync(regFile, JSON.stringify(reg));
   assert.deepStrictEqual([t2b.byProgram, t2b.programHidden], [true, true], 'in a folder named: hidden');
+  // which lines leave a folder out, matched as the list is used - a whole path, a name alone, another folder (2026-11-29)
+  asked.add('GET /api/folders/hiding');
+  await post('/api/config', { hideProgramFolders: [WORK, 'work', path.join(HOME, 'elsewhere')] });
+  assert.deepStrictEqual((await get('/api/folders/hiding?cwd=' + encodeURIComponent(path.join(WORK, 'sub')))).json.lines, [WORK, 'work']);
+  assert.deepStrictEqual((await get('/api/folders/hiding?cwd=' + encodeURIComponent(path.join(HOME, 'workshop')))).json.lines, []);
+  assert.deepStrictEqual((await get('/api/folders/hiding')).json.lines, []);
+  assert.deepStrictEqual((await get('/api/folders/hiding?cwd=x')).json.list, [WORK, 'work', path.join(HOME, 'elsewhere')], 'the whole list as it is now, to take lines out of');
   await post('/api/config', { sidebarCollapsed: false, officeFavorites: [], officeOrder: [], hideProgramSessions: false, hideProgramFolders: [] });
   config.setValue('boardStarted', []);
 });
@@ -2507,6 +2514,20 @@ test('the https address for a phone: set up by the board, refused when port 443 
   // one there already on another https port: that one, no 443 added
   runs.length = 0; const on8443 = (exe, args, o, cb) => { runs.push(args.join(' ')); cb(null, JSON.stringify({ TCP: { '8443': { HTTPS: true } }, Web: { 'pc.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:4317' } } } } }), ''); };
   assert.deepStrictEqual(await Remote.serveHttps(4317, on8443), { ok: true, url: 'https://pc.ts.net:8443/' }); assert.ok(!runs.some((x) => x.startsWith('serve --bg')));
+  // the tailnet has not let Serve on yet: Tailscale's own link handed on to press, not its words in a red line (2026-11-29)
+  const notOn = (said) => (exe, args, o, cb) => (args[1] === 'status' ? cb(null, '{}', '') : cb(new Error('exit 1'), '', said));
+  const e1 = await Remote.serveHttps(4317, notOn('Serve is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=nUiNa6fSg921CNTRL\n'));
+  assert.strictEqual(e1.ok, false); assert.strictEqual(e1.enableUrl, 'https://login.tailscale.com/f/serve?node=nUiNa6fSg921CNTRL');
+  assert.match(e1.error, /到 Tailscale 開啟/); assert.ok(!e1.error.includes('://'), 'no bare address in the words');
+  // only Tailscale's sign-in host is made a link; anything else stays words
+  const e2 = await Remote.serveHttps(4317, notOn('see https://evil.example/f/serve?x=1'));
+  assert.strictEqual(e2.enableUrl, undefined); assert.match(e2.error, /^Tailscale 沒有設好：/);
+  // not signed in (/a/…): said as that; a full stop after the address is not part of it; look-alike hosts are words
+  const e3 = await Remote.serveHttps(4317, notOn('To authenticate, visit:\n\n\thttps://login.tailscale.com/a/abc123.\n'));
+  assert.deepStrictEqual([e3.enableUrl, e3.enableWord], ['https://login.tailscale.com/a/abc123', '到 Tailscale 登入']); assert.match(e3.error, /沒有登入/);
+  const e4 = await Remote.serveHttps(4317, notOn('visit https://login.tailscale.com/admin/dns'));
+  assert.deepStrictEqual([e4.enableWord, /沒有登入/.test(e4.error)], ['到 Tailscale 開啟', false], '/admin/ is a setting to switch on, not signing in');
+  for (const bad of ['https://login.tailscale.com.evil.example/f/serve', 'https://login.tailscale.com@evil.example/f/serve']) assert.strictEqual((await Remote.serveHttps(4317, notOn('visit ' + bad))).enableUrl, undefined, bad);
   const p2 = await freePort(); const s2 = createServer(TOKEN, p2, { channels, noTimers: true, noSchedules: true, out, serveHttps: async (port) => ({ ok: true, url: 'https://pc.ts.net/', port }) });
   await new Promise((res) => s2.listen(p2, '127.0.0.1', res));
   try {

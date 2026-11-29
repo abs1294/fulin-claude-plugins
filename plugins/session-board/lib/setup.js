@@ -74,7 +74,7 @@ function check(f) {
 
   const r = f.remote || {}, ib = f.inbox || {};
   const connect = [
-    item({ key: 'phone', name: '手機（Tailscale）', state: !r.on ? 'off' : r.listening ? 'ok' : 'stale', gives: '在手機上看對話、核准、回答，不在電腦前也能放行', detail: !r.on ? '' : r.listening ? '' : '設定已開，但 Tailscale 還沒連上（電腦要開著、Tailscale 要登入）', action: r.on && r.listening ? null : { kind: 'settings', at: 'remote' } }),
+    item({ key: 'phone', name: '手機（Tailscale）', state: !r.on ? 'off' : r.listening ? 'ok' : 'stale', gives: '在手機上看對話、核准、回答，不在電腦前也能放行', detail: !r.on ? '' : r.listening ? '' : '設定已開，但 Tailscale 還沒連上（電腦要開著、Tailscale 要登入）', action: !r.on ? { kind: 'phone' } : null }),   // (switched on and its address copied right there - the page's 手機網址; on but not up yet: nothing to press, Tailscale has to come up - 2026-11-29)
     item({ key: 'inbox', name: '收件（Gmail、Slack、Teams）', state: ib.gmail || ib.slack || ib.teams ? 'ok' : 'off', gives: '信和訊息判讀成「要你處理的」，帶著附檔派進對的專案', detail: ['Gmail', 'Slack', 'Teams'].filter((k) => ib[k.toLowerCase()]).join('、') ? '已接：' + ['Gmail', 'Slack', 'Teams'].filter((k) => ib[k.toLowerCase()]).join('、') : '', action: ib.gmail || ib.slack || ib.teams ? null : { kind: 'settings', at: 'inbox' } }),
     item({ key: 'line', name: 'LINE 小秘書', state: f.line ? 'ok' : 'off', gives: '上班日早上用 LINE 告訴你今天要做什麼、還有什麼沒做', action: f.line ? null : { kind: 'command', cmd: '/session-board:line', note: '在任何一個對話打這個指令，照它的步驟接上' } }),
   ];

@@ -234,6 +234,9 @@
      2026-11-23: 你的按紐給點顏色; 11-24: mixed from the accent it came out grey). One filled with the accent is the main
      one; what throws away or turns down is red (--dgr). Round icon buttons, tabs, the row of icons and the jumps over a conversation stay plain
      (2026-11-24: filled, then as one card - 不如原本的). */
+  /* (a link made a button - 用 https 打開, 到 Tailscale 開啟: laid out as one, not as a line of text - on a phone the
+     44px of a button did not reach it and its words sat high beside the buttons next to it; 2026-11-29) */
+  a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
   .btn { border: 1px solid transparent; background: var(--btn); color: var(--btn-ink); border-radius: var(--r-m); padding: 5px 10px; font-size: var(--fs-md); font-weight: 500; white-space: nowrap; transition: background-color .15s; }
   .btn:hover { background: var(--btn-h); } .btn:active { filter: brightness(.95); }
   :where(.side-rail, .composer, .tabs, .jump) .btn, .btn:is(.back, .more-acts, #peekClose) { border-color: var(--edge, var(--ctl)); background: var(--bg); color: var(--ink); font-weight: 400; } :where(.side-rail, .composer, .tabs, .jump) .btn:hover, .btn:is(.back, .more-acts, #peekClose):hover { background: var(--hover); }
@@ -559,6 +562,7 @@
   @container (max-width: 520px) { .hd-stage { grid-template-columns: minmax(0, 1fr); } .hd-list { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); overflow: hidden; } .hd-row { flex: 1 1 0; } }
   @media (prefers-reduced-motion: reduce) { .hd-in, .mk-btn.tap, .hd-selt, .hd-pane .btn.tap { animation: none; } .hd-phone, .hd-row { transition: none; } }
   .http-note a.btn { text-decoration: none; }
+  .https-act { display: inline-flex; gap: 8px; flex-wrap: wrap; vertical-align: middle; }
   .http-note { position: fixed; left: max(8px, env(safe-area-inset-left, 0px)); right: max(8px, env(safe-area-inset-right, 0px)); bottom: calc(8px + env(safe-area-inset-bottom, 0px)); z-index: 60; display: grid; gap: 8px; margin: 0; box-shadow: var(--sh-pop); }
   .hm-peek { display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
   .hm-try { margin: 0; padding: 16px; border-radius: var(--r-l); background: var(--bubble); }
@@ -2737,16 +2741,78 @@ const BOARD_PORT = () => Number(features && features.port) || Number(location.po
 // An app on a phone opened from the http address (asked 2026-11-28: a white page when the VPN is off, "that is your
 // problem"): only an https page keeps the page that says the board cannot be reached, and gets notifications. Said at
 // the bottom of the screen, with the https address to open instead and how to put that one on the home screen.
-async function httpAppNote() {
+// The https address set up from where you are, the same way everywhere (the settings, the bottom banner, 手機網址) - not
+// sent to another page to press another button (asked 2026-11-29: "去設定, then 建立 there: why the extra step?").
+// btn: the button pressed; it says it is working. When the tailnet has not let Serve on yet, a link to where Tailscale
+// switches it on is put after the button, and on coming back to the page it is tried again by itself.
+// -> the https address, or '' (what went wrong said)
+async function httpsSetup(btn) {
+  if (!btn.dataset.label) btn.dataset.label = btn.textContent;   // (its own words, back once made - not 「開好了，再建立一次」)
+  const label = btn.textContent;
+  const link = () => btn.parentNode && btn.parentNode.querySelector('.ts-enable');
+  const back = (primary) => { const a = link(); if (a) a.remove(); btn.textContent = btn.dataset.label; if (primary && btn.dataset.wasPrimary) btn.classList.add('primary'); };
+  httpsSetup.why = '';
+  btn.disabled = true; btn.textContent = '建立中…'; ld(btn);
+  // (api answers a failure rather than throwing; held anyway - a button left 「建立中…」 for good is the one thing not to
+  // leave: review 2026-11-29)
+  let q; try { q = await api('/api/remote/https', {}); } catch (e) { q = { ok: false, status: 0, data: { error: '看板沒有回應' } }; }
+  btn.disabled = false; btn.textContent = label;
+  if (q.ok && q.data && q.data.url) { back(true); return q.data.url; }
+  const d = q.data || {};
+  if (d.enableUrl && btn.parentNode) {
+    let a = link();
+    if (!a) { a = el('a', 'btn primary ts-enable', ''); a.target = '_blank'; a.rel = 'noopener'; btn.before(a); }   // (first: the one thing to do now)
+    a.textContent = d.enableWord || '到 Tailscale 開啟';
+    a.href = d.enableUrl;
+    btn.textContent = '好了，再建立一次';
+    if (btn.classList.contains('primary')) { btn.dataset.wasPrimary = '1'; btn.classList.remove('primary'); }
+    httpsSetup.why = d.error || '';
+    // back from Tailscale's page: tried again once by itself (the button stays, for a second try by hand)
+    const again = () => { if (document.visibilityState !== 'visible') return; document.removeEventListener('visibilitychange', again); if (btn.isConnected && !btn.disabled) btn.click(); };
+    a.addEventListener('click', () => document.addEventListener('visibilitychange', again), { once: true });
+    say(d.error || 'Tailscale 還沒設好', true);
+    return '';
+  }
+  // another failure: a link left from an earlier one goes (it is not what is wrong now), the button its own again
+  back(false);
+  httpsSetup.why = q.status === 404 ? '這個看板還是舊的程式，重啟看板後才能建立 https 網址' : d.error || '建立不了 https 網址';
+  say(httpsSetup.why, true);
+  return '';
+}
+// What to press where an https page is needed: 用 https 打開 when there is an address, else 建立 https 網址 - made right
+// there and turned into 用 https 打開 (asked 2026-11-29: places only said "set it up in the settings first")
+function httpsAction(url) {
+  const open = (u) => { const a = el('a', 'btn primary', '用 https 打開'); a.href = u.replace(/\/?$/, '/') + '?t=' + TOKEN; a.target = '_blank'; a.rel = 'noopener'; return a; };
+  if (url) return open(url);
+  const w = el('span', 'https-act'), mk = el('button', 'btn primary', '建立 https 網址'); mk.type = 'button';
+  mk.addEventListener('click', async () => { const u = await httpsSetup(mk); if (u) w.replaceChildren(open(u)); });
+  w.append(mk); return w;
+}
+// The phone's way in switched on where it is asked for (the same switch as 設定 → 從另一台電腦操作, not a trip there to
+// press it - asked 2026-11-29). -> true when on
+async function remoteOnHere() {
+  const s = await api('/api/config', { remoteTailscale: true });
+  if (!s.ok) { say((s.data && s.data.error) || '打不開手機連線', true); return false; }
+  return true;
+}
+async function httpAppNote(force) {
   // (a phone only: another computer is told by the settings it may use the http address - review 2026-11-28)
   if (!REMOTE || location.protocol !== 'http:' || document.querySelector('.http-note') || !matchMedia('(pointer: coarse)').matches) return;
-  try { if (sessionStorage.getItem('sb.httpNote')) return; } catch (e) {}
+  try { if (!force && sessionStorage.getItem('sb.httpNote')) return; } catch (e) {}
   let r; try { r = await api('/api/config'); } catch (e) { return; } if (!r.ok) return;
   const url = r.data.httpsUrl ? r.data.httpsUrl.replace(/\/?$/, '/') + '?t=' + TOKEN : '';
   const bar = el('div', 'banner http-note'), acts = el('div', 'hd-btns');
-  bar.append(el('b', '', '這個看板是用 http 網址開的'), el('span', '', 'VPN 沒連上時只會看到白屏，也收不到手機通知。' + (url ? '請改用 https 網址：按「用 https 打開」，在打開的頁面按分享 →「加入主畫面」，再刪掉舊的看板圖示。' : '要先在設定頁建立手機用的 https 網址。')));
-  if (url) { const go = el('a', 'btn primary', '用 https 打開'); go.href = url; go.target = '_blank'; go.rel = 'noopener'; acts.append(go); }
-  else { const go = el('button', 'btn primary', '去設定'); go.type = 'button'; go.addEventListener('click', () => toSetting('remote')); acts.append(go); }
+  const OPEN_HOW = '請改用 https 網址：按「用 https 打開」，在打開的頁面按分享 →「加入主畫面」，再刪掉舊的看板圖示。';
+  const say1 = el('span', '', 'VPN 沒連上時只會看到白屏，也收不到手機通知。' + (url ? OPEN_HOW : '按「建立 https 網址」，看板會幫你建好。')), first = say1.textContent;   // (first: what it says until something else is to be said - back to it when a later try fails some other way)
+  bar.append(el('b', '', '這個看板是用 http 網址開的'), say1);
+  const openBtn = (u) => { const go = el('a', 'btn primary', '用 https 打開'); go.href = u; go.target = '_blank'; go.rel = 'noopener'; return go; };
+  if (url) acts.append(openBtn(url));
+  else {
+    // made here, not on the settings page (asked 2026-11-29); made, the same banner offers to open it
+    const mk = el('button', 'btn primary', '建立 https 網址'); mk.type = 'button';
+    mk.addEventListener('click', async () => { const u = await httpsSetup(mk); if (!u) { say1.textContent = acts.querySelector('.ts-enable') ? (httpsSetup.why || 'Tailscale 還要先設好一件事：按旁邊的連結，弄好回到這裡會自動接著建立') + '。' : first; return; } const t = acts.querySelector('.ts-enable'); if (t) t.remove(); mk.replaceWith(openBtn(u.replace(/\/?$/, '/') + '?t=' + TOKEN)); say1.textContent = '建好了。' + OPEN_HOW; });
+    acts.append(mk);
+  }
   const no = el('button', 'btn', '這次先不要'); no.type = 'button'; no.addEventListener('click', () => { try { sessionStorage.setItem('sb.httpNote', '1'); } catch (e) {} bar.remove(); }); acts.append(no);
   bar.append(acts); document.body.append(bar);
 }
@@ -3697,8 +3763,9 @@ function hmTry() {
     let r; try { r = await api('/api/new', { cwd }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
     if (!r.ok) { for (const x of ask.querySelectorAll('button')) x.disabled = false; bad.textContent = r.data.error || '開不了新對話'; return; }
     let x2; try { x2 = await api('/api/send', { sessionId: r.data.sessionId, text }); } catch (e) { x2 = { ok: false, data: {} }; }
-    await poll(); openChat(r.data.sessionId);
-    if (!x2.ok) say((x2.data && x2.data.error) || '開好了，但第一句沒送出去，請自己打一次', true);
+    await poll(); const shown = await openChat(r.data.sessionId);
+    // not sent: the words put back in its box, to press send (it was 「請自己打一次」 - asked 2026-11-29)
+    if (!x2.ok) { const s1 = shown && cur(); if (s1) giveBack(s1, text); say((x2.data && x2.data.error ? x2.data.error + '。' : '開好了，但第一句沒送出去。') + (s1 ? '已經放回輸入框，按送出就好' : ''), true); }
   };
   for (const text of ['這個專案在做什麼？用三句話跟我說', '列出這個專案還沒做完的事（TODO、做一半的功能）', '幫我看看這個專案有沒有明顯的問題，先列出來不要改']) {
     const b = el('button', 'btn', text); b.type = 'button'; b.addEventListener('click', () => go(b, text)); ask.append(b);
@@ -3712,7 +3779,8 @@ function hmSteps(box, setup) {
   box.textContent = '';
   const did = hmDid(), find = (k) => setup && setup.groups.flatMap((g) => g.items).find((x) => x.key === k);
   const phone = find('phone');
-  const toPhone = () => { if (phone && !phone.ok) return toSetting('remote'); const b = $('sidePhone') && $('sidePhone').querySelector('button'); if (b) b.click(); else toSetting('remote'); };
+  // (手機網址 does it all: switches it on, waits for Tailscale, makes the https address, copies it - 2026-11-29)
+  const toPhone = () => { const b = $('sidePhone') && $('sidePhone').querySelector('button'); if (b) b.click(); else toSetting('remote'); };
   const steps = [
     { done: sessions.some((s) => s.owner !== 'terminal') || !!did.chat, t: '開第一個對話', s: '上面點一句就開始；回覆裡提到的檔案，點了就在旁邊打開' },
     { done: !!did.changes, t: '按對話上方的「改了什麼」', s: '它改過的每個檔、每一行都列出來', act: null },
@@ -3772,7 +3840,7 @@ async function hmLoad(steps, fix, top) {
   drawSetup(sub, need);
   if (top && top.isConnected) { top.textContent = ''; const r = el('div', 'hm-miss'), b = el('button', 'btn', '看缺什麼'); b.type = 'button'; b.addEventListener('click', () => w.scrollIntoView({ behavior: 'smooth', block: 'center' })); r.append(el('span', '', '這台電腦還缺 ' + need.length + ' 樣東西（' + need.map((x) => x.name).join('、') + '），少了會有些地方是空的。'), b); top.append(r); }
 }
-const SETUP_SET = { remote: '從另一台電腦操作', inbox: '收件' };
+const SETUP_SET = { remote: '從另一台電腦操作', inbox: '收件', auto: '外掛自動處理', watchdog: '停住的 session 自動處理', machine: '電腦負載示警', keepalive: '選用功能' };
 // Notifications on a phone (asked 2026-11-28; lib/push.js): switched on from the phone itself - only the phone's own
 // browser can give the board the address to notify it at - and listed here wherever the settings are opened, each with
 // a test and a way to take it off. Sent only while nobody has touched the computer for a while.
@@ -3792,15 +3860,17 @@ async function drawOfflineCheck(pane) {
     let https = ''; try { const r = await api('/api/config'); https = (r.ok && r.data.httpsUrl) || ''; } catch (e) {}
     let a = null;
     if (https) { try { const u = new URL(https); u.searchParams.set('t', TOKEN); a = el('a', 'btn primary', '用 https 打開'); a.href = u.href; a.target = '_blank'; a.rel = 'noopener'; a.style.marginLeft = '8px'; a.style.textDecoration = 'none'; } catch (e) {} }
-    if (phone) return put('沒裝', '這是用 http 網址開的。手機不讓 http 網頁裝離線提示，連不到看板時只會看到白屏，也收不到通知。' + (a ? '按「用 https 打開」，在打開的頁面按分享 →「加入主畫面」；主畫面上如果有舊的看板圖示，刪掉它。' : '要先在這台電腦的設定建立 https 網址。'), a ? [a] : null);
+    if (phone) { const act = httpsAction(https); act.style.marginLeft = '8px'; return put('沒裝', '這是用 http 網址開的。手機不讓 http 網頁裝離線提示，連不到看板時只會看到白屏，也收不到通知。' + (https ? '按「用 https 打開」，' : '按「建立 https 網址」，建好後按「用 https 打開」，') + '在打開的頁面按分享 →「加入主畫面」；主畫面上如果有舊的看板圖示，刪掉它。', [act]); }
     return put('沒裝', '這台電腦是用 http 網址開的，連不到看板時會是白屏。需要的話可以改用 https 網址。', a ? [a] : null);
   }
   if (!('serviceWorker' in navigator)) return put('沒裝', '這個瀏覽器不支援，連不到看板時只會看到白屏。');
   if (navigator.serviceWorker.controller) return put('已裝好', '斷線、電腦睡眠或看板沒在跑時，會顯示「連不到看板」和重試，不會白屏。');
   let reg = null; try { reg = await navigator.serviceWorker.getRegistration('/'); } catch (e) {}
-  if (reg && (reg.active || reg.waiting)) return put('剛裝上', '重新整理一次就生效。');
-  if (reg && reg.installing) return put('安裝中', '過幾秒重新整理後再看一次。');
-  put('還沒裝好', '在連得上看板時重新整理一次就會裝上。');
+  // (with the button to do it - asked 2026-11-29: 「重新整理一次」 said, nothing to press; drafts kept, as on 有新版本)
+  const again = () => { const b = el('button', 'btn', '重新整理'); b.type = 'button'; b.style.marginLeft = '8px'; b.addEventListener('click', () => reloadKeepingDrafts(true)); return [b]; };
+  if (reg && (reg.active || reg.waiting)) return put('剛裝上', '重新整理一次就生效。', again());
+  if (reg && reg.installing) return put('安裝中', '過幾秒重新整理後再看一次。', again());
+  put('還沒裝好', '在連得上看板時重新整理一次就會裝上。', again());
 }
 async function drawPushSettings(pane) {
   const box = el('div'); pane.append(box);
@@ -3831,7 +3901,7 @@ async function drawPushSettings(pane) {
     const ios = /iPhone|iPad|iPod/.test(navigator.userAgent), standalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
     const here = el('div', 'hd-dim'); here.style.marginTop = '12px'; box.append(here);   // (not .hint: those are folded to a line, the button with them)
     if (!REMOTE && !onTouch()) { here.textContent = '在手機上開看板（上面的 Tailscale 網址，iPhone 要先「加入主畫面」再從主畫面打開），到這裡按「在這支手機開啟通知」。'; return; }
-    if (!can) { here.textContent = ios && !standalone ? 'iPhone 要先把看板「加入主畫面」（Safari 的分享選單），再從主畫面的圖示打開看板，回到這裡開啟通知。' : !window.isSecureContext ? '這個網址不是 https，手機瀏覽器不給通知。請用上面 Tailscale 的 https 網址打開看板。' : '這個瀏覽器不支援網頁通知。'; return; }
+    if (!can) { here.textContent = ios && !standalone ? 'iPhone 要先把看板「加入主畫面」（Safari 的分享選單），再從主畫面的圖示打開看板，回到這裡開啟通知。' : !window.isSecureContext ? '這個網址不是 https，手機瀏覽器不給通知。改用 https 網址打開看板，再到這裡開啟通知。' : '這個瀏覽器不支援網頁通知。'; if (!window.isSecureContext && !(ios && !standalone)) api('/api/config').then((c) => { if (here.isConnected) { const act = httpsAction((c.ok && c.data.httpsUrl) || ''); act.style.marginLeft = '8px'; here.append(act); } }); return; }
     if (Notification.permission === 'denied') { here.textContent = '這支手機已經封鎖了看板的通知，要到手機的設定裡把看板的通知打開。'; return; }
     const on = el('button', 'btn primary', '在這支手機開啟通知'); on.type = 'button';
     on.addEventListener('click', async () => {
@@ -3875,11 +3945,12 @@ function drawSetup(box, items) {
       const b = el('button', 'btn act', '複製指令'); b.type = 'button'; b.addEventListener('click', async () => { try { await copyText(a.cmd); say('已複製 ' + a.cmd); } catch (e) { say('複製不了，請自己打：' + a.cmd, true); } }); w.append(b);
     } else if (a) {
       // (an update is plugin-manager's: every plugin of this computer at once - said on the button)
-      const label = { install: '安裝', update: '全部更新', settings: '去設定' }[a.kind];
+      const label = { install: '安裝', update: '全部更新', settings: '去設定', phone: '打開並複製手機網址' }[a.kind];
       const b = el('button', 'btn act' + (a.kind === 'install' ? ' primary' : ''), label); b.type = 'button';
       if (a.kind === 'update') b.title = '用 plugin-manager 把這台電腦所有的 fulin plugin 更新到最新（不只這一個）';
       b.addEventListener('click', async () => {
         if (a.kind === 'settings') return toSetting(a.at);
+        if (a.kind === 'phone') { const p = $('sidePhone') && $('sidePhone').querySelector('button'); return p ? p.click() : toSetting('remote'); }
         for (const o of box.querySelectorAll('.setup-row .act')) o.disabled = true;
         b.textContent = a.kind === 'install' ? '安裝中…（約一分鐘）' : '更新中…（約一兩分鐘）'; ld(b);
         let x2; try { x2 = a.kind === 'install' ? await api('/api/setup/install', { plugin: a.plugin }) : await api('/api/plugins/update', {}); } catch (e) { x2 = { ok: false, data: { error: '看板沒有回應' } }; }
@@ -4281,7 +4352,7 @@ function drawInbox() {
     let r; try { r = await api('/api/inbox/poll', {}); } catch (e) { r = { ok: false, data: {} }; }
     fetchBtn.disabled = false; fetchBtn.textContent = '現在抓取';
     if (!r.ok) return say('抓取沒有完成，看板程序沒有回應', true);
-    if (r.data.off) return say('收件沒有開啟，沒有抓任何東西。到「設定」打開', true);
+    if (r.data.off) { inboxShape = ''; fillInbox(); return say('收件沒有開啟，沒有抓任何東西。這頁可以直接按「打開收件」', true); }
     if (!(r.data.results || []).length) return say('沒有連上的來源。到「抓取設定」連接 Gmail、填 Slack 權杖，或連接 Teams', true);
     const parts = (r.data.results || []).map((x) => SRC_NAME[x.source] + '：' + (x.error ? '失敗（' + x.error + '）' : x.skipped ? '略過（' + x.reason + '）' : '新增 ' + x.ingested + ' 則'));
     const tg = r.data.triage;
@@ -4311,8 +4382,11 @@ async function fillInbox() {
   learnSources(r.data.status);
   if (!r.data.status.enabled) {
     inboxShape = ''; gone(); box.textContent = '';
-    box.append(el('p', 'lead', '收件沒有開啟：看板不會抓任何信件或訊息，也不會判讀。要用的話到「設定」→「收件」打開；連上的來源（Gmail、Slack、Teams）就會開始抓，不要的在「抓取設定」刪除連接。'));
-    const go = el('button', 'btn primary', '到設定'); go.type = 'button'; go.addEventListener('click', drawSettings); box.append(go);
+    box.append(el('p', 'lead', '收件沒有開啟：看板不會抓任何信件或訊息，也不會判讀。打開之後，連上的來源（Gmail、Slack、Teams）就會開始抓，不要的在「抓取設定」刪除連接。'));
+    // switched on here - the same switch as 設定 → 收件 (it was a button to the settings, to press it there: 2026-11-29)
+    const go = el('button', 'btn primary', '打開收件'); go.type = 'button';
+    go.addEventListener('click', async () => { go.disabled = true; go.textContent = '打開中…'; ld(go); const q = await api('/api/inbox/settings', { enabled: true }); if (!q.ok) { go.disabled = false; go.textContent = '打開收件'; return say((q.data && q.data.error) || '打不開收件', true); } say('已開啟收件：連上的來源會開始抓'); poll(); inboxShape = ''; fillInbox(); });
+    box.append(go);
     return;
   }
   const typing = document.activeElement && box.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName);
@@ -4928,7 +5002,9 @@ async function drawSettings() {
     const P = r.data.prefs || {};
     sw('自動排版', '說完後交給 Claude（sonnet）去掉贅字、補標點，約 1 秒；整理不成就保留原話。關掉就是聽到什麼留什麼。', P.voiceTidy !== false,
       (v) => ({ voiceTidy: v }), (v) => { features.prefs = Object.assign({}, prefs(), { voiceTidy: v }); return v ? '已開啟自動排版' : '已關閉自動排版'; });
-    if (r.data.httpsUrl) pane.append(el('p', 'hint', '手機的瀏覽器只讓 https 網頁用麥克風。手機請改開：' + r.data.httpsUrl));
+    // (on an http page - a phone that came in by it - what to press; on the board's own computer, the address to give the phone)
+    if (!window.isSecureContext && REMOTE) { const w = el('div', 'hd-dim'); w.append('手機的瀏覽器只讓 https 網頁用麥克風。', httpsAction(r.data.httpsUrl || '')); pane.append(w); }
+    else if (r.data.httpsUrl) pane.append(el('p', 'hint', '手機的瀏覽器只讓 https 網頁用麥克風。手機請改開：' + r.data.httpsUrl));
     voiceSettings(pane);
   }
   {
@@ -4994,7 +5070,7 @@ async function drawSettings() {
         else {
           const w = el('div', 'hm-miss'), b = el('button', 'btn primary', '建立手機用的 https 網址'); b.type = 'button';
           w.append(el('span', '', '還沒有 https 網址。手機用下面的 http 網址開的話，VPN 沒連上時會白屏、也收不到手機通知。'), b);
-          b.addEventListener('click', async () => { b.disabled = true; b.textContent = '設定中…'; ld(b); let q; try { q = await api('/api/remote/https', {}); } catch (e) { q = { ok: false, data: {} }; } if (!q.ok) { b.disabled = false; b.textContent = '建立手機用的 https 網址'; return say(q.status === 404 ? '這個看板還是舊的程式，重啟看板後才有這個按鈕的功能' : (q.data && q.data.error) || '設不好', true); } say('好了：手機改用 https 網址打開'); showState(); });
+          b.addEventListener('click', async () => { if (!(await httpsSetup(b))) return; say('好了：手機改用 https 網址打開'); showState(); });
           st.append(w);
         }
         urlRow('另一台電腦也可以用這個（http）', 'http://' + m.ip + ':' + m.port + '/?t=' + TOKEN, '在另一台電腦的瀏覽器開一次，之後它會記住');
@@ -6920,7 +6996,10 @@ async function drawSystemJobs(pane) {
     const t = el('div'); t.style.minWidth = '0';
     t.append(el('b', '', x.name), el('span', 'tag', x.on ? '開著' : '關著'), el('div', 'sj-what', x.what), el('div', 'sj-when', x.every + (x.last ? ' · 上次 ' + when(x.last) : '')));
     row.append(t);
-    if (x.where) { const b = el('button', 'btn', x.where === 'inbox' ? '到收件設定' : '到設定'); b.type = 'button'; b.addEventListener('click', () => { if (x.where === 'inbox') { inboxPage = 'settings'; drawInbox(); } else drawSettings(); }); row.append(b); }
+    // (to the part of the settings that switches it, not the top of a long page - asked 2026-11-29; the budget is set in
+    // the war room, its form opened)
+    const SCHED_AT = { check: 'auto', update: 'auto', cbm: 'auto', harness: 'auto', watchdog: 'watchdog', machine: 'machine', keepalive: 'keepalive' };
+    if (x.where) { const b = el('button', 'btn', x.where === 'inbox' ? '到收件設定' : x.key === 'budget' ? '到戰情室設預算' : '到設定'); b.type = 'button'; b.addEventListener('click', () => { if (x.where === 'inbox') { inboxPage = 'settings'; drawInbox(); } else if (x.key === 'budget') { budgetOpen = true; drawWar(); } else if (SCHED_AT[x.key]) toSetting(SCHED_AT[x.key]); else drawSettings(); }); row.append(b); }
     d.append(row);
   }
   pane.append(d);
@@ -7081,7 +7160,8 @@ async function drawPlugins(refresh) {
     // on the card's title row, at its right (a row below of its own was a button alone on a line)
     const acts = c.querySelector('.pl-h');
     const again = btn('向 marketplace 重新查', () => drawPlugins(true)); again.classList.add('pl-hb'); acts.append(again);
-    if (d.pm.behind.length) { let armed = 0; const up = btn('全部更新', async () => { if (Date.now() - armed > 5000) { armed = Date.now(); up.textContent = '確定？再按一次'; return; } up.disabled = true; up.textContent = '更新中…'; ld(up); const x = await api('/api/plugins/update', {}); if (!x.ok) { up.disabled = false; up.textContent = '全部更新'; return say((x.data && x.data.error) || '更新失敗', true); } say('已更新。要重開那些專案的 Claude Code 才會載入新版'); drawPlugins(); }, 'primary'); acts.append(up); }
+    // (one press, as 全部更新 on the home page and 有新版本: the second press asked nothing new - 2026-11-29; how many is on the button)
+    if (d.pm.behind.length) { const word = '全部更新（' + d.pm.behind.length + ' 個）'; const up = btn(word, async () => { if (up.disabled) return; up.disabled = true; up.textContent = '更新中…'; ld(up); const x = await api('/api/plugins/update', {}); if (!x.ok) { up.disabled = false; up.textContent = word; return say((x.data && x.data.error) || '更新失敗', true); } say('已更新。要重開那些專案的 Claude Code 才會載入新版'); drawPlugins(); }, 'primary'); up.title = '更新：' + d.pm.behind.map((x) => (x && x.name) || x).join('、'); acts.append(up); }
     c.append(el('div', 'pl-note', '更新用 plugin-manager 自己的工具；更新後那些專案的 Claude Code 要重開才會用到新版。'));
   }
   // git
@@ -8084,7 +8164,25 @@ function drawHeadNow() {
   // list by itself. What is left here is the way back.
   // Left out by a rule in the settings (started by a program, or in a folder listed there): the way back is the
   // setting, not this session's hide flag - pressing 「放回清單」 would change nothing and say it had.
-  if (s.hidden && s.hiddenWhy === 'program') add('為什麼沒列出', '', () => say(s.secretary ? '這是 LINE 小秘書替你開的，做完會在 LINE 告訴你。在這裡說一句話，它就會列在左邊' : s.folderHidden ? '這個資料夾在設定的「一律不列出的資料夾」裡；要列出，到設定把它拿掉' : '它是其他程式開的，設定裡開了「隱藏其他程式開的 session」；要列出，到設定把它關掉'));
+  // (the setting changed right here, with what it does in its name - it was "到設定把它拿掉／關掉": 2026-11-29)
+  if (s.hidden && s.hiddenWhy === 'program' && s.secretary) add('為什麼沒列出', '', () => say('這是 LINE 小秘書替你開的，做完會在 LINE 告訴你。在這裡說一句話，它就會列在左邊'));
+  else if (s.hidden && s.hiddenWhy === 'program' && s.folderHidden) add('列出這個資料夾的對話', '', async () => {
+    // (the folder is in 設定's 「一律不列出的資料夾」: the lines that leave it out - as the board matches them: a name, ~/…,
+    // a folder above it - asked of the board, and taken out; what else they covered is said)
+    const r = await api('/api/folders/hiding?cwd=' + encodeURIComponent(s.cwd || ''));
+    const lines = (r.ok && Array.isArray(r.data.lines) && r.data.lines) || [];
+    if (!r.ok) return say(r.status === 404 ? '這個看板還是舊的程式，重啟看板後才能從這裡改' : '讀不到設定，看板沒有回應', true);
+    if (!lines.length) return say('設定的「一律不列出的資料夾」裡已經沒有蓋到這個資料夾的那一行，重新整理一下清單', true);
+    // (out of the board's list as it is now, given with the answer - not this page's copy, which may be older or not there:
+    // written back whole, it would have put back or wiped what another tab changed - review 2026-11-29)
+    if (!Array.isArray(r.data.list)) return say('這個看板還是舊的程式，重啟看板後才能從這裡改', true);
+    if (!(await savePref({ hideProgramFolders: r.data.list.filter((f) => !lines.includes(f)) }))) return;
+    // (a line that is not this folder's own path - a name, a folder above - covered others too: said, not worked out here)
+    const same = (f) => String(f).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === String(s.cwd || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    say('已從「一律不列出的資料夾」拿掉：' + lines.join('、') + (lines.some((f) => !same(f)) ? '。這不只是這個資料夾的那一行，它蓋到的其他資料夾（同名的、在它底下的）也會一起列出' : ''));
+  });
+  // (started by another program, and 設定's 「隱藏其他程式開的 session」 is on: that setting switched off - all of them listed)
+  else if (s.hidden && s.hiddenWhy === 'program') add('列出其他程式開的對話', '', async () => { if (await savePref({ hideProgramSessions: false })) say('已關掉「隱藏其他程式開的 session」：其他程式開的對話都會列出'); });
   else if (s.hidden) add('放回清單', '', async () => {
     const r = await api('/api/hide', { sessionId: s.sessionId, hidden: false });
     if (!r.ok) return say(r.data.error || '改不了', true);
@@ -8561,7 +8659,7 @@ const phrasesOff = () => { try { return localStorage.getItem('sb.voiceNoPhrases'
 function voiceStart(s, again) {
   if (voice.state) return;
   if (prefs().voiceEngine === 'openai') return voiceRecord(s);
-  if (!SpeechRec) return say(window.isSecureContext ? '這個瀏覽器不支援語音輸入。請用 Chrome、Edge 或 Safari' : '手機要用 https 開看板才能用麥克風。請改開設定裡「語音輸入」那一段給的 https 網址', true);
+  if (!SpeechRec) return say(window.isSecureContext ? '這個瀏覽器不支援語音輸入。請用 Chrome、Edge 或 Safari' : (REMOTE && matchMedia('(pointer: coarse)').matches ? (httpAppNote(true), '手機要用 https 開看板才能用麥克風：下面可以直接建立或打開 https 網址') : '要用 https 網址開看板才能用麥克風（設定 →「語音輸入」那一段可以建立或打開）'), true);
   const ta = $('foot') && $('foot').querySelector('.composer textarea');
   const rec = new SpeechRec();
   rec.lang = 'zh-TW'; rec.continuous = true; rec.interimResults = true;
@@ -12079,20 +12177,31 @@ function unsavedWork() {
 (function phoneLink() {
   const box = $('sidePhone'); if (!box || REMOTE) return;
   // A small button at the end of the line at the bottom (not a row of its own); copied, it says so and shows nothing more.
-  const b = el('button', 'btn', '手機網址'); b.type = 'button'; b.title = '複製手機要開的 https 網址（手機裝 Tailscale、登入同一個帳號）；還沒有時會先幫你建立';
+  const b = el('button', 'btn', '手機網址'); b.type = 'button'; b.title = '複製手機要開的 https 網址（手機裝 Tailscale、登入同一個帳號）。還沒打開手機連線時，會先打開「允許從 Tailscale 連進來」（只有你 Tailscale 帳號裡的裝置連得進來）；還沒有 https 網址時會先幫你建立';
   b.addEventListener('click', async () => {
     if (b.disabled) return; b.disabled = true; try { await copyPhone(); } finally { b.disabled = false; }
   });
   const copyPhone = async () => {
     let x; try { x = await api('/api/config'); } catch (e) { x = { ok: false }; }
-    const m = (x.ok && x.data.remote) || {};
-    if (!m.on || !m.listening) { say(!m.on ? '還沒開「允許從 Tailscale 連進來」，手機連不進來；已打開設定的「從另一台電腦操作」' : 'Tailscale 還沒連上，看板會自己重試；連上後再按一次', true); if (!m.on) toSetting('remote'); return; }
+    let m = (x.ok && x.data.remote) || {};
+    // off: switched on here, by this press (it was: "not on yet - the settings opened", to press the switch there);
+    // not up yet: waited for, a while, rather than "press again once it is" (asked 2026-11-29)
+    if (!m.on) { if (!(await remoteOnHere())) return; say('已打開「允許從 Tailscale 連進來」：只有你 Tailscale 帳號裡的裝置連得進來'); }
+    for (let i = 0; i < 16 && !(m.on && m.listening); i++) {
+      if (i) { b.textContent = '等 Tailscale 連上…'; await new Promise((res) => setTimeout(res, 1000)); }
+      try { x = await api('/api/config'); } catch (e) { x = { ok: false }; }
+      m = (x.ok && x.data.remote) || {};
+    }
+    b.textContent = b.dataset.label || '手機網址';
+    if (!m.on || !m.listening) return say('Tailscale 還沒連上：這台電腦的 Tailscale 要開著、登入。連上後看板會自己接上，再按一次「手機網址」就好', true);
     // the https address (asked 2026-11-28: "can you give me the https one when copying?"): the only one a phone's app keeps
     // the page that says the board cannot be reached, and gets notifications with; none yet: the board asked to set it up;
     // only when that cannot be, the http one - said what it lacks
     let https = x.data.httpsUrl || '';
     let why = '';
-    if (!https) { let r; try { r = await api('/api/remote/https', {}); } catch (e) { r = { ok: false, data: {} }; } if (r.ok && r.data.url) https = r.data.url; else why = r.status === 404 ? '這個看板還是舊的程式，重啟看板後才會幫你建立 https 網址' : (r.data && r.data.error) || ''; }
+    // (made the same way as everywhere - httpsSetup: when Tailscale has to let Serve on first, its link is put beside this
+    // button and nothing is copied yet - an http address copied then would only be swapped again)
+    if (!https) { https = await httpsSetup(b); if (!https) { if (b.parentNode && b.parentNode.querySelector('.ts-enable')) return; why = httpsSetup.why; } }
     const url = https ? https.replace(/\/?$/, '/') + '?t=' + TOKEN : 'http://' + m.ip + ':' + m.port + '/?t=' + TOKEN;
     const told = https ? '已複製手機網址（https）。在手機的瀏覽器打開，要的話再加入主畫面。這個網址含看板的金鑰，只傳給你自己的裝置'
       : '已複製手機網址，但這是 http 的：手機 VPN 沒連上時會白屏、也收不到通知。建立不了 https 網址：' + (why || '原因不明') + '。';

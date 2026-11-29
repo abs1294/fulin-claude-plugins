@@ -52,7 +52,8 @@ test('what is needed to run: Node too old, no claude, no terminal', () => {
 test('the phone: off, on and listening, on but not reached', () => {
   assert.strictEqual(find(S.check(Object.assign({}, base, { remote: { on: true, listening: true } })), 'phone').state, 'ok');
   const p = find(S.check(Object.assign({}, base, { remote: { on: true, listening: false } })), 'phone');
-  assert.deepStrictEqual([p.state, p.action], ['stale', { kind: 'settings', at: 'remote' }]);
+  assert.deepStrictEqual([p.state, p.action], ['stale', null]);
+  assert.deepStrictEqual(find(S.check(Object.assign({}, base, { remote: { on: false } })), 'phone').action, { kind: 'phone' });
   assert.match(find(S.check(Object.assign({}, base, { inbox: { gmail: true, teams: true } })), 'inbox').detail, /Gmail、Teams/);
 });
 

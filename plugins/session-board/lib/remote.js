@@ -106,9 +106,22 @@ function serveHttps(port, run) {
     }
     if (tcp && !tcp.HTTPS) return { ok: false, error: '這台電腦的 Tailscale 443 已經用在別的轉送上，看板不動它' };
     const r = await go(['serve', '--bg', '--https=443', 'http://127.0.0.1:' + port]);
-    if (r.err) return { ok: false, error: 'Tailscale 沒有設好：' + (r.errText + r.out).trim().split(/\r?\n/).pop().slice(0, 160) };
+    if (r.err) {
+      const said = (r.errText + '\n' + r.out).trim();
+      // The tailnet has not let Serve on yet (asked 2026-11-29: shown as "Tailscale 沒有設好：https://login.tailscale.com/
+      // f/serve?node=…", a bare address in a red line): Tailscale prints where to switch it on - once per tailnet, by
+      // signing in and allowing it. That address is handed on as a link (Tailscale's own sign-in host only), not as words.
+      // (the address without a full stop or bracket after it; /a/… is this computer not signed in to Tailscale, said as
+      // that - review 2026-11-29)
+      const m = /https:\/\/login\.tailscale\.com\/[^\s"'<>]*[^\s"'<>.,;:!?)\]]/.exec(said);
+      // (signing in is /a/…; anything else there - /f/…, /admin/… - is a setting of the account to switch on)
+      if (m && !/^https:\/\/login\.tailscale\.com\/a\//.test(m[0])) return { ok: false, enableUrl: m[0], enableWord: '到 Tailscale 開啟', error: '這個 Tailscale 帳號還沒開啟' + (/\/f\/serve/.test(m[0]) ? ' Serve' : '需要的功能') + '（https 網址要用）。按「到 Tailscale 開啟」，登入這個帳號、按允許；一個帳號只要開一次，開好回到看板會自動接著建立' };
+      if (m) return { ok: false, enableUrl: m[0], enableWord: '到 Tailscale 登入', error: '這台電腦的 Tailscale 沒有登入。按「到 Tailscale 登入」登入你的帳號，登入好回到看板會自動接著建立' };
+      return { ok: false, error: 'Tailscale 沒有設好：' + said.split(/\r?\n/).pop().slice(0, 160) };
+    }
     const url = await servedUrl(port, run);
-    return url ? { ok: true, url } : { ok: false, error: 'Tailscale 說設好了，但查不到 https 網址（這個帳號可能還沒開 HTTPS 憑證：Tailscale 管理頁 DNS → HTTPS Certificates）' };
+    // (the page where it is switched on handed on as a link, as for Serve above - not words to go and find it by)
+    return url ? { ok: true, url } : { ok: false, enableUrl: 'https://login.tailscale.com/admin/dns', enableWord: '到 Tailscale 開啟', error: 'Tailscale 說設好了，但查不到 https 網址：這個帳號可能還沒開 HTTPS 憑證。按「到 Tailscale 開啟」，在 DNS 頁的 HTTPS Certificates 按 Enable；開好回到看板會自動接著建立' };
   })();
 }
 
