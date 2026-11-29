@@ -3209,6 +3209,9 @@ let liveStatus = '';      // status of the active board conversation, from its s
 let stream = null;
 let histShape = '';
 let histMore = false, histLoading = false, histReadyAt = 0;   // older items exist; a load of them is under way; when scrolling may start asking for them
+// chatGen: one more each time a conversation is opened - what comes back from before (A, then B, then A again while A's
+// load was out) is told from what this opening asked for; the conversation id alone cannot (review 2026-11-29)
+let chatGen = 0;
 let histMax = 120, histLimit = 3000;   // how many items of the conversation are asked for; grows with "load earlier"
 let down = false;
 let confirming = false;   // the takeover confirmation is showing
@@ -4614,7 +4617,7 @@ async function drawThread(id) {
     const d = x.data;
     carry.set(d.sessionId, { mail, source: SRC_NAME[t.source] || t.source, title: t.subject || t.sender || '', text: d.text,
       sub: [String(t.sender || '').replace(/^"?([^"<]*?)"?\s*<([^>]+)>$/, (all, n, a) => (n.trim() && n.trim().toLowerCase() !== a.toLowerCase() ? n.trim() + ' <' + a + '>' : a)), (mail ? d.count + ' 封' : d.count + ' 則訊息'), d.attachments ? '附檔 ' + d.attachments + ' 個' : '', d.images ? '圖片 ' + d.images + ' 張' : '', d.signatures ? '簽名檔已移除' : ''].filter(Boolean).join(' · ') });
-    inboxOpen = null; await poll(); await openChat(d.sessionId);
+    inboxOpen = null; await poll(); if (!(await openChat(d.sessionId))) return;   // (another opened meanwhile: not drawn over, nor told of)
     drawFoot();
     say('已開新對話，' + (mail ? '信件' : d.count + ' 則訊息') + '引用在輸入框上方' + (d.attachError ? '（附檔沒有抓到：' + d.attachError + '）' : '') + '。寫下你要它做的事再送出');
   }
@@ -7937,13 +7940,17 @@ addEventListener('scroll', (e) => { if (pick.box && !(e.target instanceof Node &
 // </pick>
 
 // at: id of one of your messages to open the conversation at (from the war room).
+// Resolves true when it is still this opening that is on screen once its messages are in - what a caller does next in it
+// waits for that answer, not for the conversation id, which the same conversation opened again also has (review
+// 2026-11-29: A, then B, then A again while the first was still loading)
 async function openChat(sid, at) {
   api('/api/notices/seen-session', { sessionId: sid }).catch(() => {});   // looked at: "finished, have a look" is over
   closeStream(sid);
   // another conversation: the file preview belonged to the one left, so it closes
   if (active !== sid && !$('peek').hidden) closePeek();
   chatOn = sid;
-  view = 'chat'; active = sid; items = []; histShape = ''; histMax = 120; histMore = false; histLoading = false; histReadyAt = Date.now() + 1200; confirming = false;
+  chatGen++; const gen = chatGen;
+  view = 'chat'; active = sid; items = []; histShape = ''; histMax = 120; histMore = false; histLoading = false; histLoadP = null; histReadyAt = Date.now() + 1200; confirming = false;
   setPlace(sid);
   $('app').classList.add('viewing');
   const main = $('main');
@@ -7965,7 +7972,7 @@ async function openChat(sid, at) {
   // set that off - it goes to the oldest that is here, and stays there. Scrolling up from there loads more, as always.)
   const first = el('button', 'btn', '↑ 最舊'); first.type = 'button'; first.title = '跳到目前載入的最上面；已經在最上面時再按一次，載入更早的對話'; first.addEventListener('click', async () => {
     // already at the top (the second press): the part before it is loaded, and you are taken to its top
-    if (scroll.scrollTop < 40 && histMore) { say('往前載入更早的對話…'); if (await loadEarlier()) { histReadyAt = Date.now() + 1500; scroll.scrollTop = 0; } return; }
+    if (scroll.scrollTop < 40 && histMore) { const gen = chatGen; say('往前載入更早的對話…'); const ok = await loadEarlier(); if (gen !== chatGen || view !== 'chat') return; if (ok) { histReadyAt = Date.now() + 1500; scroll.scrollTop = 0; } else if (histMore && histMax < histLimit) say(LOAD_FAILED, true); return; }
     if (scroll.scrollTop < 40 && !histMore) { say('已經是這段對話最早的地方了'); return; }
     histReadyAt = Date.now() + 1500; scroll.scrollTop = 0;
   });
@@ -7997,7 +8004,8 @@ async function openChat(sid, at) {
   const wait = ldBox('讀取對話中…'); col.append(wait);   // (a long conversation takes a moment; what is drawn clears it)
   await loadHistory(true);
   wait.remove();
-  if (active !== sid) return;   // another was opened meanwhile: its stream and messages are not taken over
+  // another was opened meanwhile - or this one again (A, B, A): its stream and messages are not taken over, nor a second stream opened
+  if (gen !== chatGen) return false;
   if (active === sid) {
     const target = typeof at === 'string' && at ? col.querySelector('.msg.user[data-id="' + CSS.escape(at) + '"]') : null;
     if (target) { const mine = myMessages().find((x) => x.e === target); scroll.scrollTop = mine ? mine.top : 0; flash(target); }
@@ -8011,6 +8019,7 @@ async function openChat(sid, at) {
     const mine = stream;
     stream.onmessage = (ev) => { if (stream === mine) onLive(JSON.parse(ev.data)); };
   }
+  return gen === chatGen && active === sid && view === 'chat';
 }
 
 function liveOrListed() { const s = cur(); return s ? (s.owner === 'board' && liveStatus ? liveStatus : s.status) : ''; }
@@ -9368,11 +9377,17 @@ function flash(e) { e.classList.remove('flash'); void e.offsetWidth; e.classList
 // to where it last spoke of this"). id: the reply as lib/history.js names it; needle: the words to mark in it. The
 // earlier part of the conversation is loaded until the reply is there.
 async function jumpToReply(sid, id, needle) {
-  if (active !== sid || view !== 'chat' || !$('col')) await openChat(sid);
-  if (active !== sid) return;
+  if (active !== sid || view !== 'chat' || !$('col')) { if (!(await openChat(sid))) return; }
+  const gen = chatGen;
   const find = () => document.querySelector('#col [data-id="' + CSS.escape(id) + '"]');
   let target = find();
-  for (let i = 0; !target && histMore && i < 8; i++) { say('往前載入更早的對話…'); if (!(await loadEarlier())) break; target = find(); }
+  for (let i = 0; !target && histMore && i < 8; i++) {
+    say('往前載入更早的對話…');
+    const ok = await loadEarlier();
+    if (gen !== chatGen || view !== 'chat') return;   // another conversation (or this one again) was opened meanwhile: not jumped about in
+    if (!ok) { if (histMore && histMax < histLimit) return say(LOAD_FAILED, true); break; }
+    target = find();
+  }
   if (!target) { say('找不到那一則回覆：可能太早，超出看板能載入的範圍了', true); return; }
   if (matchMedia('(max-width: 900px)').matches) closePeek();   // a narrow window: the panel stands over the conversation
   histReadyAt = Date.now() + 1500;   // the jump itself must not set off loading what came before
@@ -9398,6 +9413,14 @@ async function jumpToReply(sid, id, needle) {
   (hit || target).scrollIntoView({ block: 'center' });
   flash(target);
 }
+// The part before what is loaded, then go on (with the same conversation still open); a failed load is said, not
+// passed over in silence - review 2026-11-29.
+const LOAD_FAILED = '載入更早的對話失敗，再按一次試試';
+function earlierThen(go) {
+  const gen = chatGen;
+  say('往前載入更早的對話…');
+  loadEarlier().then((ok) => { if (gen !== chatGen || view !== 'chat') return; if (ok) go(); else say(LOAD_FAILED, true); });
+}
 // Each press goes one of your messages further up from where the view is now.
 function jumpToMine() {
   const sc = $('scroll'), list = myMessages();
@@ -9405,14 +9428,14 @@ function jumpToMine() {
   // None of yours in what is loaded (the newest 120 can all be its tool calls - asked 2026-11-29): load earlier first,
   // and say there are none only when the whole conversation is in
   if (!list.length) {
-    if (histMore && histMax < histLimit) { say('往前載入更早的對話…'); loadEarlier().then((ok) => { if (ok) jumpToMine(); }); return; }
+    if (histMore && histMax < histLimit) { earlierThen(jumpToMine); return; }
     return say(histMore ? '這一頁能載入的範圍裡沒有你說的話' : '這段對話裡還沒有你說的話');
   }
   let target = null;
   for (const x of list) if (x.top < sc.scrollTop - 4) target = x;
   if (!target) {
     // Nothing of yours above here in what is loaded: fetch what came before, then go on from the same place.
-    if (histMore && histMax < histLimit) { say('往前載入更早的對話…'); loadEarlier().then((ok) => { if (ok) jumpToMine(); }); return; }
+    if (histMore && histMax < histLimit) { earlierThen(jumpToMine); return; }
     flash(list[0].e); return say(histMore ? '這已經是這一頁能載入的最早一則' : '這是這段對話裡你最早的一則');
   }
   sc.scrollTop = target.top;
@@ -10126,17 +10149,35 @@ function drawNext() {
 // guard: only replace what is drawn if the saved conversation has caught up with
 // it. Right after a reply the transcript can be a moment behind the stream, and
 // redrawing from it then would make the newest message vanish.
-// Asks for the part of the conversation before what is loaded. Resolves true when more was asked for.
-async function loadEarlier() {
-  if (histLoading || !histMore || histMax >= histLimit || view !== 'chat') return false;
+// Asks for the part of the conversation before what is loaded. Resolves true when more came; false when there was
+// nothing to ask for, or the asking failed (then the next press asks again for the same). A load already under way (set
+// off by scrolling up) is waited for, not taken as nothing done (review 2026-11-29: 「我上一則」 pressed meanwhile said
+// 「往前載入…」 and then nothing).
+let histLoadP = null;
+function loadEarlier() {
+  if (histLoading && histLoadP) return histLoadP;
+  if (histLoading || !histMore || histMax >= histLimit || view !== 'chat') return Promise.resolve(false);
+  const gen = chatGen, was = histMax;
   histLoading = true;
   const b = document.querySelector('#col .more button');
   if (b) { b.disabled = true; b.textContent = '載入中…'; ld(b); }
   histMax = Math.min(histMax * 3, histLimit);
-  try { await loadHistory(false, false, true); } finally { histLoading = false; }
-  const again = document.querySelector('#col .more button');
-  if (again) { again.disabled = false; again.textContent = '載入更早的對話'; }
-  return true;
+  const mine = (async () => {
+    let ok = false;
+    try { ok = await loadHistory(false, false, true); } catch (e) { ok = false; }
+    // (another conversation opened meanwhile: its own loading and counts are its own, not put back from this one)
+    // (only this load's own: not one of a later opening, nor a later load of the same opening)
+    if (gen !== chatGen || histLoadP !== mine) return false;
+    histLoading = false; histLoadP = null;
+    // (back to what is on the page, not below it: a read of the same conversation meanwhile may have drawn the bigger
+    // part already, and asking for less on the next read would take it away again - review 2026-11-29)
+    if (!ok) histMax = Math.min(histMax, Math.max(was, items.length));
+    const again = document.querySelector('#col .more button');
+    if (again) { again.disabled = false; again.textContent = '載入更早的對話'; }
+    return ok;
+  })();
+  histLoadP = mine;
+  return mine;
 }
 // keepPlace: earlier items were asked for - what you were reading stays where it is on the screen.
 // What you sent stays on the page until the transcript has it (2026-11-19: "what I type takes a while to show"). The
@@ -10149,17 +10190,18 @@ const localSent = new WeakSet();   // the messages on the page that came from he
 const sameText = (a) => String(a || '').replace(/\s+/g, ' ').trim();
 // the transcript's copy may carry more around it (after a "!" command, what it printed comes first)
 const saysSame = (recorded, sent) => { const u = sameText(recorded); return u === sent || (!!sent && u.endsWith(sent)); };
+// Resolves false when nothing came (the board did not answer, or another conversation was opened meanwhile), else true.
 async function loadHistory(jump, guard, keepPlace) {
-  const sid = active;
-  if (!sid) return;
+  const sid = active, gen = chatGen;
+  if (!sid) return false;
   let r;
-  try { r = await api('/api/messages?sid=' + encodeURIComponent(sid) + '&max=' + histMax); } catch (e) { return; }
-  if (sid !== active || !r.ok) return;
+  try { r = await api('/api/messages?sid=' + encodeURIComponent(sid) + '&max=' + histMax); } catch (e) { return false; }
+  if (sid !== active || gen !== chatGen || !r.ok) return false;
   const got = r.data.items || [];
   histMore = !!r.data.more;
-  if (guard && !r.data.more && got.length < items.filter((i) => i.role !== 'error').length) return;
+  if (guard && !r.data.more && got.length < items.filter((i) => i.role !== 'error').length) return true;   // (the transcript a moment behind: what is drawn stays)
   const shape = got.length + ':' + (got.length ? got[got.length - 1].id : '') + ':' + r.data.more;
-  if (shape === histShape) return;
+  if (shape === histShape) return true;
   histShape = shape;
   if (r.data.limit) histLimit = r.data.limit;
   const sc = $('scroll');
@@ -10203,6 +10245,7 @@ async function loadHistory(jump, guard, keepPlace) {
     // were and never the end - review 2026-11-29; the earlier part comes back from there as on any scroll to the top)
     if (!put) sc.scrollTop = 0;
   }
+  return true;
 }
 
 // The reply while it is being written, laid out as it comes (asked 2026-11-20: the tables and bold showed as | and **
