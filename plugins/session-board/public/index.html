@@ -349,7 +349,7 @@
     /* (the boxes in a row of settings, of rooms and of options have their own size further down: outranked here, not by order) */
     html body .switch input, html body .choice input[type=checkbox], html body .opt input[type=checkbox], html body .opt input[type=radio] { width: 26px; height: 26px; }
     select, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=color]):not([type=hidden]) { min-height: 44px; }
-    button.modelbtn, #homeBtn { min-height: 44px; }
+    button.modelbtn, button.idbtn, #homeBtn { min-height: 44px; }
     html body .head .who .t .tt { padding-top: 8px; padding-bottom: 8px; }   /* the name, pressed to rename it: taller by its padding (a flex box would lose its "…") */
   }
   .tabs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0 8px; }
@@ -922,8 +922,8 @@
   .autonote details summary { cursor: pointer; color: var(--dim); font-size: var(--fs-sm); } .autonote .an-raw { white-space: pre-wrap; font-size: var(--fs-sm); color: var(--dim); margin-top: 4px; }
   /* the model / effort button in a conversation's heading, and its window */
   .cmp .cmp-note { color: var(--dim); font-size: var(--fs-sm); margin: 0 0 12px; padding: 0 12px; line-height: 1.6; } .cmp .cmp-item { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); margin: 0 0 12px; padding: 8px 12px; } .cmp .cmp-item > summary { cursor: pointer; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; } .cmp .cmp-kind { margin-left: auto; font-size: var(--fs-xs); color: var(--dim); border: 1px solid var(--rule, var(--line)); border-radius: 999px; padding: 0 8px; } .cmp .cmp-kind.has { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); } .cmp .seg { margin: 8px 0; } .cmp .cmp-text { max-width: none; }
-  button.modelbtn { border: 1px solid transparent; background: var(--btn); border-radius: var(--r-m); padding: 1px 8px; cursor: pointer; font: inherit; color: inherit; }
-  button.modelbtn:hover { border-color: var(--accent); }
+  button.modelbtn, button.idbtn { border: 1px solid transparent; background: var(--btn); border-radius: var(--r-m); padding: 1px 8px; cursor: pointer; font: inherit; color: inherit; }
+  button.modelbtn:hover, button.idbtn:hover { border-color: var(--accent); }
   .modelpop { position: fixed; z-index: 70; width: min(380px, calc((100vw - 24px) / var(--zv, var(--z, 1)))); background: var(--bg); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); box-shadow: var(--sh-pop); padding: 12px 14px; display: grid; gap: 8px; }
   .modelpop .mp-t { font-weight: 600; font-size: var(--fs-md); margin-bottom: 4px; } .modelpop .mp-tip { color: var(--dim); font-size: var(--fs-xs); margin-top: 4px; } .modelpop .seg { flex-wrap: wrap; } .modelpop .mp-a { display: flex; gap: 8px; flex-wrap: wrap; } .modelpop .mp-ask { border-top: 1px solid var(--rule, var(--line)); padding-top: 8px; display: grid; gap: 6px; }
   /* the 外掛 page */
@@ -1121,7 +1121,9 @@
   .voice-marks .vm-card { position: relative; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 12px 16px 16px; border-radius: var(--r-l); background: var(--bg); border: 1px solid var(--line); box-shadow: var(--sh-pop); width: min(400px, 100%); box-sizing: border-box; overflow: hidden; }   /* (a width of its own: sized by its words, it grew and shrank every second with the count, and again with 暫停中 - 2026-11-28) */
   .voice-marks .vm-body { display: grid; gap: 4px; flex: 1 1 220px; min-width: 0; }
   .voice-marks .vm-title { font-weight: 600; font-size: var(--fs-md); }
-  .voice-marks .vm-list { display: flex; gap: 8px; flex-wrap: wrap; }
+  .voice-marks .vm-list { display: grid; gap: 8px; margin: 4px 0 2px; }
+  .voice-marks .vm-lrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .voice-marks .vm-lrow .vm-pair { min-width: 0; flex-wrap: wrap; }
   .voice-marks .vm-cap { font-size: var(--fs-xs); color: var(--dim); font-variant-numeric: tabular-nums; }
   .voice-marks .vm-acts { display: flex; gap: 8px; }
   .voice-marks .vm-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--line); }
@@ -8482,29 +8484,50 @@ function drawVoiceNotes() {
     // A card that goes by itself (asked 2026-11-27: "on screen a minute with no answer: cancelled, not kept"): the minute
     // counts only while it is on screen - not while another conversation is open or the page is in the background - and
     // stops while the pointer is on it or a button of it has the keyboard (an answer being given)
-    const card = el('div', 'vm-card'); card.setAttribute('role', 'group'); card.setAttribute('aria-label', '要不要記住這個更正');
+    const card = el('div', 'vm-card'); card.setAttribute('role', 'group'); card.setAttribute('aria-label', learn.length > 1 ? '要不要記住這幾個更正' : '要不要記住這個更正');
     const body = el('div', 'vm-body'); body.append(el('div', 'vm-title', learn.length > 1 ? '記住這幾個更正？' : '記住這個更正？'));
+    // One answer per correction (asked 2026-11-29: two corrections under one 記住 - "ask me about each"): each its own
+    // 記住 / 略過; the card goes once every one is answered, and the minute runs on for the ones left.
     const list = el('div', 'vm-list');
-    for (const x of learn) list.append(x.heard ? pair(x.heard, x.meant) : (() => { const w = el('span', 'vm-pair'); w.append(el('span', 'vm-note', '多聽'), el('span', 'vm-chip meant', x.meant)); return w; })());
-    body.append(list);
     const left = Math.ceil((n.learnLeft == null ? VOICE_ASK_MS : n.learnLeft) / 1000);
-    const cap = el('div', 'vm-cap', '以後語音聽到會自動照改 · ' + left + ' 秒後自動略過'); body.append(cap);
-    const acts = el('div', 'vm-acts');
-    acts.append(btn('記住', 'primary', async (e) => {
-      const b = e.currentTarget; if (b.disabled) return; b.disabled = true;   // one answer: a second click while it is sent does not count the correction twice
-      clearInterval(voiceAskTimer); cap.textContent = '記下中…';   // (answered: the minute stops - it does not run out while this is sent)
-      const r = await api('/api/vocab', { sid: s.sessionId, cwd: (n && n.cwd) || s.cwd || '', remember: learn });
-      // not kept (the network to the board gone, the board stopped or refused): the card stays, to press again or 略過
-      if (!r.ok) { b.disabled = false; cap.textContent = '沒有記成，可以再按一次記住，或略過'; return say('沒有記成：' + ((r.data && r.data.error) || '看板沒有回應'), true); }
-      n.learn = null; drawVoiceNotes();
-      if (r.ok && r.data.learned && r.data.learned.length) { say('記住了（這個專案的詞庫；輸入框左邊的 ＋ → 語音對照表 可以看、可以刪）'); voiceTermsLoad(s.sessionId); } else say('沒有記成：' + ((r.data && r.data.error) || '看板沒有回應'), true);
-    }), btn('略過', 'quiet', () => { n.learn = null; drawVoiceNotes(); }));
+    const cap = el('div', 'vm-cap', '以後語音聽到會自動照改 · ' + left + ' 秒後自動略過');
+    // (from what is left now, not from when this card was drawn: another row may have been answered while this was sent)
+    const answered = (x) => { const rest = (n.learn || []).filter((y) => y !== x); n.learn = rest.length ? rest : null; drawVoiceNotes(); };
+    // Sent and not answered yet: kept on the notes, not on a button - answering another row draws the card again, and
+    // the new buttons must not send it a second time (the board counts each one), nor the minute run out on it (review
+    // 2026-11-29: pressed again on the redrawn card it went twice; run out, 「不記」 was said and then 「記住了」)
+    if (!n.sending) n.sending = new Set();
+    const sending = n.sending;
+    for (const x of learn) {
+      const row = el('div', 'vm-lrow'), busy = sending.has(x);
+      row.append(x.heard ? pair(x.heard, x.meant) : (() => { const w = el('span', 'vm-pair'); w.append(el('span', 'vm-note', '多聽'), el('span', 'vm-chip meant', x.meant)); return w; })());
+      const acts = el('span', 'vm-acts');
+      const keep = btn(busy ? '記下中…' : '記住', 'primary', async () => {
+        if (sending.has(x)) return;   // one answer: a second click while it is sent does not count the correction twice
+        sending.add(x); drawVoiceNotes();
+        const r = await api('/api/vocab', { sid: s.sessionId, cwd: (n && n.cwd) || s.cwd || '', remember: [x] });
+        sending.delete(x);
+        // not kept (the network to the board gone, the board stopped or refused it - or said nothing of keeping it): the
+        // row stays, to press again or 略過, and the minute runs again for it
+        if (!r.ok || !r.data || !Array.isArray(r.data.learned) || !r.data.learned.length) {
+          drawVoiceNotes();
+          return say('沒有記成「' + x.meant + '」：' + ((r.data && r.data.error) || (r.ok ? '看板沒有把它記進詞庫' : '看板沒有回應')) + '。可以再按一次記住，或略過', true);
+        }
+        answered(x);
+        say('記住了「' + x.meant + '」（這個專案的詞庫；輸入框左邊的 ＋ → 語音對照表 可以看、可以刪）'); voiceTermsLoad(s.sessionId);
+      });
+      const skip = btn('略過', 'quiet', () => { if (!sending.has(x)) answered(x); });
+      if (busy) { keep.disabled = true; skip.disabled = true; ld(keep); }
+      acts.append(keep, skip); row.append(acts); list.append(row);
+    }
+    body.append(list, cap);
     const bar = el('div', 'vm-bar'); const fill = el('i'); bar.append(fill);
-    card.append(body, acts, bar); box.append(card);
-    // the pointer and the keyboard hold it each on its own: the pointer leaving does not undo a button that has the keyboard
-    let hover = false; const held = () => hover || card.contains(document.activeElement);
+    card.append(body, bar); box.append(card);
+    // the pointer and the keyboard hold it each on its own: the pointer leaving does not undo a button that has the keyboard;
+    // one being sent holds it too
+    let hover = false; const held = () => hover || card.contains(document.activeElement) || learn.some((x) => sending.has(x));
     card.addEventListener('pointerenter', () => { hover = true; }); card.addEventListener('pointerleave', () => { hover = false; });
-    const show = () => { const ms = n.learnLeft == null ? VOICE_ASK_MS : n.learnLeft; fill.style.width = Math.max(0, ms / VOICE_ASK_MS * 100) + '%'; cap.textContent = '以後語音聽到會自動照改 · ' + (held() ? '暫停中' : Math.ceil(ms / 1000) + ' 秒後自動略過'); };
+    const show = () => { const ms = n.learnLeft == null ? VOICE_ASK_MS : n.learnLeft; fill.style.width = Math.max(0, ms / VOICE_ASK_MS * 100) + '%'; cap.textContent = learn.some((x) => sending.has(x)) ? '記下中…' : '以後語音聽到會自動照改 · ' + (held() ? '暫停中' : Math.ceil(ms / 1000) + ' 秒後自動略過'); };
     show();
     clearInterval(voiceAskTimer);
     let last = Date.now();
@@ -11383,6 +11406,15 @@ async function loadStats(sid) {
   if (d.compacts && d.compacts.count > 0) { const b = el('button', 'modelbtn', ''); b.type = 'button'; b.append('壓縮 ', el('b', '', sep(d.compacts.count) + ' 次 ›')); b.dataset.k = 'cmp'; b.title = '上次壓縮：' + when(d.compacts.last) + (d.compacts.inherited ? '。其中 ' + sep(d.compacts.inherited) + ' 次是在前一段對話（這段是從那裡接續出來的）' : '') + '。按一下看每次壓縮留下的交接信或摘要'; b.addEventListener('click', (ev) => { ev.stopPropagation(); openCompactions(sid, d.compacts); }); chips.append(b); }
   else if (d.compacts) chip('壓縮', '0 次', '這個 session 還沒被壓縮過', 'cmp');
   if (d.messages != null) chip('訊息', sep(d.messages) + ' 則', '', 'msg');
+  // its session id (asked 2026-11-29: to tell one session to send a message to another, it has to be named): the first
+  // 8 shown, the whole copied
+  {
+    const b = el('button', 'idbtn', ''); b.type = 'button'; b.dataset.k = 'id'; b.append('ID ', el('b', '', sid.slice(0, 8)));
+    b.title = 'session ID：' + sid + '。按一下複製完整的 ID，貼給另一個對話，就能請它傳訊息給這個 session';
+    b.setAttribute('aria-label', '複製 session ID ' + sid);
+    b.addEventListener('click', async (ev) => { ev.stopPropagation(); try { await copyText(sid); say('已複製 session ID：' + sid); } catch (e) { say('複製不了，請自己選取：' + sid, true); } });
+    chips.append(b);
+  }
   // subagents and background commands: an item each, shown while one is running; details under "更多" (drawTasks fills both)
   for (const id of ['agentChip', 'bashChip']) { const x = el('span', 'task-chip'); x.id = id; chips.append(x); }
   // (The account-wide limits are not repeated here: they are at the bottom of the left column, the same for every session.)
