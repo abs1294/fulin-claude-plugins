@@ -887,6 +887,8 @@
   .msg.assistant th { background: var(--side); font-weight: 600; }
   .msg.assistant a { color: var(--accent); }
   .msg.assistant hr { border: 0; border-top: 1px solid var(--rule, var(--line)); margin: 14px 0; }
+  .msg.assistant blockquote { margin: 0 0 10px; padding: 2px 0 2px 12px; border-left: 3px solid color-mix(in srgb, var(--dim) 40%, transparent); }   /* (not --rule: the skins make it transparent) */
+  .msg.assistant blockquote > :last-child { margin-bottom: 0; }
   details.tools { margin: 0 0 14px; font-size: var(--fs-md); color: var(--dim); }
   details.tools summary { cursor: pointer; list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: var(--r-s); padding: 2px 4px; margin-left: -4px; }
   details.tools summary::-webkit-details-marker { display: none; }
@@ -2871,7 +2873,7 @@ const SVG_ATTR = 'viewBox="0 0 24 24" class="ico" aria-hidden="true" fill="none"
 const COPY_ICO = '<svg ' + SVG_ATTR + '><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
 const DONE_ICO = '<svg ' + SVG_ATTR + '><path d="M20 6 9 17l-5-5"/></svg>';
 const COPY_BTN = '<button type="button" class="ccopy" title="複製這段" aria-label="複製這段">' + COPY_ICO + '</button>';
-function md(src) {
+function md(src, depth = 0) {
   // the language named after each opening fence (```sql), in order: the odd parts below are the code blocks
   const fences = [...String(src).matchAll(/^```([^\n]*)$/mg)].map((m) => m[1].trim().toLowerCase());
   const unesc = (x) => x.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
@@ -2895,7 +2897,15 @@ function md(src) {
       const h = /^(#{1,4})\s+(.*)$/.exec(l);
       const ul = /^(\s*)[-*]\s+(.*)$/.exec(l);
       const ol = /^(\s*)(\d+)[.)]\s+(.*)$/.exec(l);
-      if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1]) && lines[i + 1].includes('-')) {
+      // a quote (> at the start of each line; asked 2026-11-29: the >s showed as they were): the lines without their >,
+      // formatted the same as the rest - its own lists, and a quote in it (>>)
+      // (20 deep at most: past that the >s are words - a line of 2000 >s ran out of stack and the conversation drew nothing)
+      if (depth < 20 && /^ {0,3}&gt;/.test(l)) {
+        flushP(); flushL(); const q = [];
+        for (; i < lines.length && /^ {0,3}&gt;/.test(lines[i]); i++) q.push(lines[i].replace(/^ {0,3}&gt; ?/, ''));
+        i--;
+        html += '<blockquote>' + md(unesc(q.join('\n')), depth + 1) + '</blockquote>';
+      } else if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1]) && lines[i + 1].includes('-')) {
         flushP(); flushL();
         let t = '<div class="tw"><table><thead><tr>' + cells(l).map((c) => '<th>' + inline(c) + '</th>').join('') + '</tr></thead><tbody>';
         i += 2;
@@ -5476,18 +5486,19 @@ const cmdShown = new Map();   // per panel: the changes drafted from a selection
 // A file's text in the pieces md() makes of it: [{from, to}] (lines, 0-based, end exclusive), so a selection on the page
 // is told back to the lines it is in. A fence, a table, a run of numbered items and a paragraph are one each; a bullet is one.
 function cmBlocks(lines) {
-  const out = [], ul = (l) => /^\s*[-*]\s+/.test(l), ol = (l) => /^\s*\d+[.)]\s+/.test(l), hr = (l) => /^\s*(-{3,}|\*{3,})\s*$/.test(l), head = (l) => /^#{1,4}\s+/.test(l), fence = (l) => /^```/.test(l), row = (l) => /^\s*\|.*\|\s*$/.test(l);
+  const out = [], quote = (l) => /^ {0,3}>/.test(l), ul = (l) => /^\s*[-*]\s+/.test(l), ol = (l) => /^\s*\d+[.)]\s+/.test(l), hr = (l) => /^\s*(-{3,}|\*{3,})\s*$/.test(l), head = (l) => /^#{1,4}\s+/.test(l), fence = (l) => /^```/.test(l), row = (l) => /^\s*\|.*\|\s*$/.test(l);
   const table = (i) => row(lines[i]) && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1]) && lines[i + 1].includes('-');
-  const more = (i) => i < lines.length && /^\s+\S/.test(lines[i]) && !ul(lines[i]) && !ol(lines[i]) && !hr(lines[i]) && !table(i);   // a bullet's next line
+  const more = (i) => i < lines.length && /^\s+\S/.test(lines[i]) && !quote(lines[i]) && !ul(lines[i]) && !ol(lines[i]) && !hr(lines[i]) && !table(i);   // a bullet's next line (a quote under it is one of its own, as md() draws it)
   for (let i = 0; i < lines.length;) {
     const from = i, l = lines[i];
     if (!l.trim()) { i++; continue; }
     if (fence(l)) { i++; while (i < lines.length && !fence(lines[i])) i++; i = Math.min(lines.length, i + 1); }
     else if (table(i)) { i += 2; while (i < lines.length && row(lines[i])) i++; }
     else if (head(l) || hr(l)) i++;
+    else if (quote(l)) { i++; while (i < lines.length && quote(lines[i])) i++; }
     else if (ul(l)) { i++; while (more(i)) i++; }
     else if (ol(l)) { i++; while (i < lines.length && (ol(lines[i]) || more(i))) i++; }
-    else { i++; while (i < lines.length && lines[i].trim() && !fence(lines[i]) && !table(i) && !head(lines[i]) && !hr(lines[i]) && !ul(lines[i]) && !ol(lines[i])) i++; }
+    else { i++; while (i < lines.length && lines[i].trim() && !fence(lines[i]) && !table(i) && !head(lines[i]) && !hr(lines[i]) && !quote(lines[i]) && !ul(lines[i]) && !ol(lines[i])) i++; }
     out.push({ from, to: i });
   }
   return out;
@@ -8887,7 +8898,13 @@ async function jumpToReply(sid, id, needle) {
 // Each press goes one of your messages further up from where the view is now.
 function jumpToMine() {
   const sc = $('scroll'), list = myMessages();
-  if (!sc || !list.length) return say('這段對話裡還沒有你說的話');
+  if (!sc) return;
+  // None of yours in what is loaded (the newest 120 can all be its tool calls - asked 2026-11-29): load earlier first,
+  // and say there are none only when the whole conversation is in
+  if (!list.length) {
+    if (histMore && histMax < histLimit) { say('往前載入更早的對話…'); loadEarlier().then((ok) => { if (ok) jumpToMine(); }); return; }
+    return say(histMore ? '這一頁能載入的範圍裡沒有你說的話' : '這段對話裡還沒有你說的話');
+  }
   let target = null;
   for (const x of list) if (x.top < sc.scrollTop - 4) target = x;
   if (!target) {

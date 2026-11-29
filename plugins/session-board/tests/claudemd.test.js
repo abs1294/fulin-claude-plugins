@@ -23,6 +23,23 @@ test('the page\'s pieces of a file: every line with words in exactly one, the sa
   assert.deepStrictEqual(B.map((b) => [b.from, b.to]), [[0, 1], [1, 2], [2, 3], [3, 4], [4, 6], [7, 9], [9, 10], [10, 11], [11, 14], [15, 20], [20, 23], [23, 24], [24, 25], [25, 28]]);
   assert.deepStrictEqual(cmBlocks(['', ' ']), []);
 });
+test('a quote (> at the start of its lines) is one piece, and md() draws it as a quote with its own list, not the >s', () => {
+  const assert = require('node:assert'), src = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const a = src.indexOf('function cmBlocks('), z = src.indexOf('\n}\n', a) + 3, cmBlocks = new Function(src.slice(a, z) + '; return cmBlocks;')();
+  assert.deepStrictEqual(cmBlocks(['before', '> 1. a', '> 2. b', '>> c', '', 'after']).map((b) => [b.from, b.to]), [[0, 1], [1, 4], [5, 6]]);
+  const m0 = src.indexOf('const esc = (s)'), m1 = src.indexOf('/* ── state ── */'), md = new Function(src.slice(m0, m1) + '; return md;')();
+  assert.strictEqual(md('before\n> 1. a\n> 2. **b** <x>\n>> c\n\nafter'), '<p>before</p><blockquote><ol><li>a</li><li><strong>b</strong> &lt;x&gt;</li></ol><blockquote><p>c</p></blockquote></blockquote><p>after</p>');
+  assert.ok(!md('```\n> in code\n```').includes('<blockquote>'));
+  // a quote indented under a list item: md() draws the list, then the quote - two pieces, not one
+  for (const l of [['1. item', '  > q'], ['- item', '   > q']]) {
+    assert.deepStrictEqual(cmBlocks(l).map((b) => [b.from, b.to]), [[0, 1], [1, 2]], l.join('|'));
+    assert.match(md(l.join('\n')), /^<[ou]l><li>item<\/li><\/[ou]l><blockquote><p>q<\/p><\/blockquote>$/);
+  }
+  // thousands of >s on one line: no running out of stack, 20 quotes deep and the rest as words
+  const deep = md('>'.repeat(3000) + ' x');
+  assert.strictEqual(deep.split('<blockquote>').length - 1, 20);
+  assert.ok(deep.includes('&gt;'.repeat(2980) + ' x'));
+});
 const assert = require('node:assert');
 const C = require('../lib/claudemd');
 
