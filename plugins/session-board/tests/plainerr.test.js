@@ -44,6 +44,15 @@ test('the cause behind "fetch failed", in a [cause]: line or a code field; a ful
   assert.match(plain('ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.'), /^跑太久/);
   // whoever refused is not guessed to be GitHub (review 2026-11-30: the marketplace or the claude service say these too)
   for (const t of ['Error: Authentication failed for the marketplace', 'Error: rate limit exceeded, retry later']) assert.doesNotMatch(plain(t), /GitHub/, t);
+  // too many requests and no right to it: each its own way out
+  assert.match(plain('Error: rate limit exceeded, retry later'), /^對方說要求太頻繁：過一陣子再試/);
+  assert.match(plain("fatal: unable to access 'https://x/': The requested URL returned error: 429"), /^對方說要求太頻繁/);
+  assert.match(plain("fatal: unable to access 'https://x/': The requested URL returned error: 403"), /^對方拒絕了：多半是沒有權限/);
+  // the status however it is written
+  for (const [t, re] of [['Error: Request failed with status 429', /^對方說要求太頻繁/], ['Error: statusCode: 429', /^對方說要求太頻繁/], ['Error: status code 429', /^對方說要求太頻繁/],
+    ['Error: HTTP error 403 Forbidden', /^對方拒絕了/], ['Error: status code 403', /^對方拒絕了/], ['Error: statusCode 401', /^對方不給拿/], ['Error: Request failed with status 4290 bytes', /^Error: Request failed/]]) {
+    assert.match(plain(t), re, t);
+  }
   // a local service it could not reach is not GitHub
   assert.doesNotMatch(plain('Error: Failed to connect to the agent socket'), /GitHub/);
   // "fetch failed" shows its own [cause], not one of an earlier error
@@ -74,10 +83,12 @@ test('the cause behind "fetch failed", in a [cause]: line or a code field; a ful
     "fatal: unable to access 'https://github.com/localhost/x.git/': Failed to connect to github.com:443 over proxy example.com after 21292 ms: Could not connect to server",
     'fatal: unable to access x: Failed to connect to my.sock.example.com port 443 after 9 ms: Could not connect to server',
     'fatal: unable to access x: Failed to connect to 127.0.0.1-tools.example.com port 443 after 9 ms: Could not connect to server',
-    'request to https://auth.example.com?next=localhost failed, reason: connect ECONNREFUSED 10.0.0.1:443', 'connect ECONNREFUSED http://localhost@example.com/x']) {
+    'request to https://auth.example.com?next=localhost failed, reason: connect ECONNREFUSED 10.0.0.1:443', 'connect ECONNREFUSED http://localhost@example.com/x',
+    'connect ECONNREFUSED https://example.com?x=a@localhost']) {
     assert.match(plain(t), /^連不上要連的地方/, t);
   }
-  for (const t of ['request to http://localhost:3000/ failed, reason: connect ECONNREFUSED 127.0.0.1:3000', 'Error: connect ECONNREFUSED http://127.0.0.1:7890', 'Error: ECONNREFUSED ws://localhost:9222/devtools', "fatal: unable to access 'http://localhost:3000/me/r.git/': Failed to connect to localhost port 3000 after 2 ms: Could not connect to server"]) {
+  for (const t of ['request to http://localhost:3000/ failed, reason: connect ECONNREFUSED 127.0.0.1:3000', 'Error: connect ECONNREFUSED http://127.0.0.1:7890', 'Error: ECONNREFUSED ws://localhost:9222/devtools',
+    'Error: connect ECONNREFUSED unix:///var/run/docker.sock', 'Error: connect ENOENT file:///tmp/agent.sock', "fatal: unable to access 'http://localhost:3000/me/r.git/': Failed to connect to localhost port 3000 after 2 ms: Could not connect to server"]) {
     assert.match(plain(t), /^連不上這台電腦上的某個服務/, t);
   }
   assert.match(plain('Error: EBUSY: resource busy or locked (handle \\\\.\\pipe\\foo)'), /^檔案被占用/);

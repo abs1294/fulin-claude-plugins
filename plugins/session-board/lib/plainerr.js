@@ -23,13 +23,21 @@ const LOCAL = /(^|[^\w.-])127\.\d+\.\d+\.\d+(?![\w.-])|(^|[^\w.-])localhost(?![\
 // review 2026-11-30. A socket only as a path - "/run/agent.sock" - not ".sock" inside a host name.)
 // (an address outside quotes keeps its host - "connect ECONNREFUSED http://127.0.0.1:7890" is going to this computer -
 // only its path goes; the host is the host alone - not a user@ before it, not a ?query or #part after it)
-const outsideAddresses = (l) => l.replace(/'[^']*'/g, "''").replace(/\b[a-z][a-z0-9+.-]*:\/\/(?:[^@/\s'"]*@)?([^/?#\s'"]*)\S*/gi, ' $1 ');
+// (an address with no host - unix:///run/x.sock, file:///… - is left as it is: its path is where it goes)
+const outsideAddresses = (l) => l.replace(/'[^']*'/g, "''").replace(/\b[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#\s'"]*@)?([^/?#\s'"]+)\S*/gi, ' $1 ');
 const localConn = { test: (l) => CONN_FAIL.test(l) && LOCAL.test(outsideAddresses(l)) };
 
+// An HTTP status, however a tool writes it: "HTTP 403", "HTTP error 403", "returned error: 403", "status 403",
+// "statusCode: 403", "status code 403" (review 2026-11-30: only some of these had been taken)
+const status = (n) => new RegExp('(HTTP( error)?|returned error:?|status( ?code)?:?|statusCode:?)\\s*' + n + '\\b', 'i');
+const anyOf = (...res) => ({ test: (l) => res.some((re) => re.test(l)) });
+
 const RULES = [
-  [/HTTP (error )?401|returned error: 401|Authentication failed|could not read Username|Permission denied \(publickey[,)]|Repository not found|repository '[^']*' not found/i,
+  [anyOf(status(401), /Authentication failed|could not read Username|Permission denied \(publickey[,)]|Repository not found|repository '[^']*' not found/i),
     '對方不給拿：要登入，或這個庫是私有的、已經不在了'],   // (not said to be GitHub's: a marketplace or the claude service says it too - review 2026-11-30),
-  [/HTTP (error )?403|returned error: 403|status(Code)? 403|rate limit/i, '對方拒絕了（要求太頻繁，或沒有權限）。過一陣子再試'],
+  // (too many requests and no right to it are two things to do: each said on its own - review 2026-11-30)
+  [anyOf(status(429), /rate limit|too many requests/i), '對方說要求太頻繁：過一陣子再試'],
+  [status(403), '對方拒絕了：多半是沒有權限，要換一個有權限的帳號；也可能是要求太頻繁，過一陣子再試'],
   [/SSL certificate|certificate verify|self[- ]signed certificate|UNABLE_TO_VERIFY_LEAF_SIGNATURE|unable to get local issuer certificate/i,
     '連線的憑證驗證不過：公司網路的代理或防火牆常會這樣。換個網路，或請網管看一下'],
   // (a timeout before a lost network: "Connect Timeout" is not a host that is not there - review 2026-11-30)

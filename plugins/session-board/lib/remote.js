@@ -102,9 +102,9 @@ function serveHttps(port, run) {
       if (!/:443$/.test(hp)) continue;
       const h = w && w.Handlers && w.Handlers['/'];
       const m = h && /^https?:\/\/(127\.0\.0\.1|localhost):(\d+)\/?$/.exec(String(h.Proxy || ''));
-      if (!(m && Number(m[2]) === Number(port))) return { ok: false, error: '這台電腦的 Tailscale 443 已經轉給別的東西（' + String((h && h.Proxy) || '其他設定') + '），看板不動它' };
+      if (!(m && Number(m[2]) === Number(port))) return { ok: false, error: '這台電腦的 Tailscale 已經有別的設定佔用了新網址要用的位置，看板不去動它；要用的話，先把那個設定拿掉（目前轉給：' + String((h && h.Proxy) || '其他設定') + '）' };
     }
-    if (tcp && !tcp.HTTPS) return { ok: false, error: '這台電腦的 Tailscale 443 已經用在別的轉送上，看板不動它' };
+    if (tcp && !tcp.HTTPS) return { ok: false, error: '這台電腦的 Tailscale 已經有別的設定佔用了新網址要用的位置，看板不去動它；要用的話，先把那個設定拿掉' };
     const r = await go(['serve', '--bg', '--https=443', 'http://127.0.0.1:' + port]);
     if (r.err) {
       const said = (r.errText + '\n' + r.out).trim();
@@ -115,13 +115,13 @@ function serveHttps(port, run) {
       // that - review 2026-11-29)
       const m = /https:\/\/login\.tailscale\.com\/[^\s"'<>]*[^\s"'<>.,;:!?)\]]/.exec(said);
       // (signing in is /a/…; anything else there - /f/…, /admin/… - is a setting of the account to switch on)
-      if (m && !/^https:\/\/login\.tailscale\.com\/a\//.test(m[0])) return { ok: false, enableUrl: m[0], enableWord: '到 Tailscale 開啟', error: '這個 Tailscale 帳號還沒開啟' + (/\/f\/serve/.test(m[0]) ? ' Serve' : '需要的功能') + '（https 網址要用）。按「到 Tailscale 開啟」，登入這個帳號、按允許；一個帳號只要開一次，開好回到看板會自動接著建立' };
-      if (m) return { ok: false, enableUrl: m[0], enableWord: '到 Tailscale 登入', error: '這台電腦的 Tailscale 沒有登入。按「到 Tailscale 登入」登入你的帳號，登入好回到看板會自動接著建立' };
+      if (m && !/^https:\/\/login\.tailscale\.com\/a\//.test(m[0])) return { ok: false, enableUrl: m[0], enableWord: '到 Tailscale 開啟', error: '要先在 Tailscale 網站按一次「允許」：按「到 Tailscale 開啟」，登入你的 Tailscale 帳號、按允許，回到這裡會自動接著設定（一個帳號只要做一次）' };   // (in words anybody uses: not "Serve", not "https" - 2026-11-30)
+      if (m) return { ok: false, enableUrl: m[0], enableWord: '到 Tailscale 登入', error: '這台電腦的 Tailscale 沒有登入：按「到 Tailscale 登入」，登入後回到這裡會自動接著設定' };
       return { ok: false, error: 'Tailscale 沒有設好：' + said.split(/\r?\n/).pop().slice(0, 160) };
     }
     const url = await servedUrl(port, run);
     // (the page where it is switched on handed on as a link, as for Serve above - not words to go and find it by)
-    return url ? { ok: true, url } : { ok: false, enableUrl: 'https://login.tailscale.com/admin/dns', enableWord: '到 Tailscale 開啟', error: 'Tailscale 說設好了，但查不到 https 網址：這個帳號可能還沒開 HTTPS 憑證。按「到 Tailscale 開啟」，在 DNS 頁的 HTTPS Certificates 按 Enable；開好回到看板會自動接著建立' };
+    return url ? { ok: true, url } : { ok: false, enableUrl: 'https://login.tailscale.com/admin/dns', enableWord: '到 Tailscale 開啟', error: '還差 Tailscale 網站上的一個設定：按「到 Tailscale 開啟」，在打開的頁面找到 HTTPS Certificates、按 Enable，回到這裡會自動接著設定' };
   })();
 }
 
