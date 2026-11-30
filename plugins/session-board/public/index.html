@@ -249,7 +249,7 @@
   .btn.primary:hover { filter: brightness(1.06); background: var(--accent); }
   .btn.danger { background: var(--dgr); color: var(--dgr-ink); } .btn.danger:hover { background: var(--dgr-h); }
   .btn:disabled { opacity: .45; cursor: default; }
-  .list { flex: 1; overflow-y: auto; padding: 0 6px 16px; min-height: 0; }
+  .list { flex: 1; overflow-y: auto; overflow-anchor: none; padding: 0 6px 16px; min-height: 0; }   /* (no anchoring: a row above the view growing as it is filled in pushed the view down a step at each change - review 2026-11-30) */
   .group { margin-top: 12px; }
   .group-head { display: flex; align-items: center; padding: 2px 4px 2px 8px; color: var(--dim); font-size: var(--fs-sm); font-weight: 600; }
   .group-head span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2379,9 +2379,31 @@
     .tabbar .tab-dot[hidden] { display: none; }
     @media (prefers-reduced-motion: reduce) { .tabbar .tab-new .ic { transition: none; } }
     .bell.bell-m { width: 44px; height: 44px; display: inline-grid; place-items: center; position: relative; flex: none; }
-    /* the first page on a phone: the chips, the greeting and the box together in the middle, as on a computer (asked
-       2026-11-30: in the middle before anything is said; a conversation's box is at its foot) */
-    :root[data-skin] .scroll > .pane.home-pane.home-new { justify-content: center; padding-top: var(--sp-4); padding-bottom: var(--sp-4); gap: var(--sp-4); }
+    /* the first page on a phone: the box at the foot, above the bar, like a conversation's */
+    :root[data-skin] .scroll > .pane.home-pane.home-new { justify-content: flex-start; padding-top: var(--sp-5); padding-bottom: 0; gap: var(--sp-4); }
+    .home-new > .home-ask { order: 10; position: sticky; bottom: 0; margin-top: auto; margin-bottom: var(--sp-2); }
+    .home-new > .bad { order: 11; }
+    /* (asked 2026-11-30) the counts at the top, the box at the foot, and between them the left column's list of sessions,
+       all of it, scrolled on its own: the page itself does not move */
+    .scroll.home-scroll-phone { overflow-y: auto; display: flex; flex-direction: column; }
+    :root[data-skin] .scroll > .pane.home-pane.home-new.home-phone { flex: 1 0 auto; min-height: 100%; width: 100%; max-width: none; margin: 0; position: relative; align-items: stretch; gap: var(--sp-3); padding-top: var(--sp-3); }
+    .home-phone > :is(.home-cap, .home-fix, .setup-ready, .bad) { flex: none; }
+    :root[data-skin] .home-phone > .home-list { flex: 1 1 0; min-height: 96px; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; margin: 0 -8px; padding: 0 0 var(--sp-2); }
+    .home-phone > .home-ask { position: relative; flex: none; margin-top: 0; }
+    .home-phone > .home-ask[hidden] { display: none; }
+    /* folding the box: a button at its top right (the words wrap before it), and the round one it leaves behind at the
+       bottom right; the list's last row can be scrolled clear of that one */
+    :root[data-skin] .home-ask .btn.home-fold { position: absolute; top: 6px; right: 6px; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+    :root[data-skin] .home-phone .home-ask textarea { padding-right: 52px; }
+    .home-fab { position: absolute; right: 0; bottom: var(--sp-2); z-index: 2; }
+    /* (on the screen always, just above the tab bar - review 2026-11-30: turned sideways, it was under the bar) */
+    body.tabs-on .home-fab { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(var(--tabbar-room) + var(--note-room, 0px) + env(safe-area-inset-bottom, 0px)); z-index: 52; }
+    .home-fab { width: 56px; height: 56px; border: 0; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); box-shadow: var(--sh-pop); transition: transform .15s ease-out; }
+    .home-fab[hidden] { display: none; }
+    .home-fab:active { transform: scale(.94); }
+    .home-fab:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    :root[data-skin] .home-phone.ask-folded > .home-list { padding-bottom: calc(56px + var(--sp-2) * 2); }
+    @media (prefers-reduced-motion: reduce) { .home-fab { transition: none; } }
     /* a page in the bar (or under 更多) has no 「返回」: the bar is the way around */
     :root[data-skin] body.tabs-on :is(.pt-back, .main > .head .back) { display: none; }
     /* (the state chips' phone rules are with the first page's, above) */
@@ -3369,11 +3391,28 @@ function drawList() {
   for (const b of document.querySelectorAll('.side-nav > .item')) { const t = b.querySelector('.t'), m = b.querySelector('.m'), tip = (t ? t.textContent : '') + (m && m.textContent ? '：' + m.textContent : ''); if (b.title !== tip) b.title = tip; }
   // A name being typed into one of the list's items: the list itself is not redrawn under it (a refresh would take the
   // box away, and what was typed with it); the counts above still are. It is drawn again as soon as the box is closed.
-  if (document.querySelector('.side .rename-in')) return;
+  if (document.querySelector('.side .rename-in, #homeList .rename-in')) { tickList(); return; }   // (the times and 可能卡住 still move on)
   const shape = JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.group, s.status, s.owner, s.cwd, s.kept, s.hidden, s.lastUser, s.saidAt, s.openedBy, s.saidByBoard, s.saidAt || s.owner !== 'board' ? 0 : s.since])) + active + showHidden;
   if (shape !== listShape) {
     listShape = shape;
-    const list = $('list');
+    listRows($('list'));
+    // (those the list shows: one hidden - by you, or left off by the settings, a program's own - counted, the tab said
+    // (1) with nothing waiting in sight - asked 2026-11-29)
+    const n = sessions.filter((s) => s.group === 'yours' && !s.hidden).length;
+    document.title = (n ? '(' + n + ') ' : '') + 'Session 看板';
+    // the tab's icon says the same thing at a glance: an amber dot while something waits for you
+    { const ic = $('tabIcon'), want = n ? TAB_ICON_WAIT : TAB_ICON; if (ic && ic.getAttribute('href') !== want) ic.setAttribute('href', want); }
+  }
+  // the same list on a phone's new-conversation page (asked 2026-11-30: "show the left column there, all of it, to scroll"):
+  // drawn by the same rows, whenever it has not been drawn for what the list is now
+  { const hl = $('homeList'); if (hl && hl.dataset.shape !== shape) { hl.dataset.shape = shape; listRows(hl); } }
+  tickList();
+}
+// The rows of the list of sessions, into the left column's #list or the phone's first page's #homeList: one list, ordered
+// by when you last said something in each; the hidden ones at the end, behind 已隱藏 N 個
+function listRows(list) {
+  {
+    const top = list.scrollTop;
     const keep = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.sid : null;
     list.textContent = '';
     const groups = new Map();
@@ -3421,18 +3460,16 @@ function drawList() {
       list.append(more);
     }
     if (keep) { const again = list.querySelector('[data-sid="' + CSS.escape(keep) + '"]'); if (again) again.focus(); }
-    // (those the list shows: one hidden - by you, or left off by the settings, a program's own - counted, the tab said
-    // (1) with nothing waiting in sight - asked 2026-11-29)
-    const n = sessions.filter((s) => s.group === 'yours' && !s.hidden).length;
-    document.title = (n ? '(' + n + ') ' : '') + 'Session 看板';
-    // the tab's icon says the same thing at a glance: an amber dot while something waits for you
-    { const ic = $('tabIcon'), want = n ? TAB_ICON_WAIT : TAB_ICON; if (ic && ic.getAttribute('href') !== want) ic.setAttribute('href', want); }
+    if (top) list.scrollTop = top;   // (drawn again where it was scrolled to)
   }
+}
+// what changes with the clock on the list's rows (each round, also when the rows were not drawn again); the rail; the counts
+function tickList() {
   const now = Date.now();
   drawRail(sessions);   // every round: "maybe stuck" comes with the clock, not with a change in the list
   // The line under each name, and whether it may be stuck: both change with the clock, so they are set on every round, also when the list itself was not rebuilt.
   { const c = officeCounts(), box = $('sideChips'); if (box) { const shape = JSON.stringify(c); if (box.dataset.shape !== shape) { box.dataset.shape = shape; box.textContent = ''; for (const k of ['wait', 'stuck', 'run', 'done', 'idle']) { if (!c[k]) continue; const b = el('button', 'of-chip'); b.type = 'button'; b.append(DESK[k] + ' ', el('b', '', String(c[k]))); b.addEventListener('click', () => { officeFilter = k; drawOffice(); }); box.append(b); } } } }
-  for (const b of document.querySelectorAll('#list .item[data-sid]')) {
+  for (const b of document.querySelectorAll('#list .item[data-sid], #homeList .item[data-sid]')) {
     const m = b.querySelector('.m'); if (!m) continue;
     const s = sessions.find((x) => x.sessionId === b.dataset.sid);
     const stuck = !!s && deskState(s, now) === 'stuck';
@@ -3555,13 +3592,15 @@ function homePick(btn) {
   if (cur && cur.getBoundingClientRect().bottom > menu.getBoundingClientRect().bottom) cur.scrollIntoView({ block: 'nearest' });
 }
 function drawHomeDaily() {
+  const again = view === 'home';   // drawn again where it is (a poll): the list stays where it was scrolled to
   view = 'home'; active = null; closeStream(); setPlace('');
   homeShape = homeShapeNow();
-  // a phone: the first page is shown (the list of sessions is 對話, in the bar at the bottom)
-  $('app').classList.toggle('viewing', phoneWide());
+  // a phone: the first page is shown (the list of sessions is also 對話, in the bar at the bottom)
+  const phone = phoneWide();
+  $('app').classList.toggle('viewing', phone);
   const main = $('main');
   main.textContent = '';
-  const pane = el('div', 'pane home-pane home-new');
+  const pane = el('div', 'pane home-pane home-new' + (phone ? ' home-phone' : ''));
   { const c = officeCounts(), cap = el('div', 'home-cap'); cap.id = 'homeChips'; cap.setAttribute('role', 'group'); cap.setAttribute('aria-label', '各狀態有幾個，按了到辦公室看');
     const shown = homeChipKinds(c);
     for (const k of shown) {
@@ -3572,7 +3611,8 @@ function drawHomeDaily() {
     }
     cap.lastChild.append(el('span', 'home-go-mark', '›'));
     pane.append(cap); }
-  pane.append(el('h2', 'home-greet', '今天要做什麼？'));
+  // (a phone: no greeting, no examples - asked 2026-11-30: "nobody presses the choices you give me"; the list instead)
+  if (!phone) pane.append(el('h2', 'home-greet', '今天要做什麼？'));
   // the box: what to do; where (a folder for a new conversation, or a conversation open on the board to go on in); start
   const folders = homeFolders(), mine = homeMine();
   if (!homeCwd && folders[0]) homeCwd = folders[0][0];   // a folder picked by hand stays, listed first
@@ -3626,19 +3666,51 @@ function drawHomeDaily() {
   box.append(ta, row);
   // what this computer still lacks to run it (lib/setup.js), only when something is missing
   const fix = el('div', 'home-fix');
-  if (!hmVeteran()) pane.querySelector('.home-greet').after(el('p', 'home-pitch', '同時讓好幾個 Claude 做事，你只管回答和驗收'));
-  pane.append(box, bad, fix);
+  let lst = null;
+  if (phone) {
+    // A phone (asked 2026-11-30): between the counts and the box, the left column's list of sessions - all of them, the
+    // same rows (drawList draws it, listRows), scrolled on its own; the counts and the box stay where they are
+    lst = el('nav', 'list home-list'); lst.id = 'homeList'; lst.setAttribute('aria-label', '所有 session');
+    lst.addEventListener('scroll', () => { homeListTop = lst.scrollTop; }, { passive: true });
+    // the box can be folded away to a round button at the bottom right (kept by this browser); what was typed stays in it
+    box.id = 'homeAskBox';
+    const fold = el('button', 'btn home-fold'); fold.type = 'button'; fold.innerHTML = ICON_DOWN;
+    fold.setAttribute('aria-label', '收起輸入框'); fold.title = '收起輸入框（右下角的圓鈕可以再打開）'; fold.setAttribute('aria-controls', 'homeAskBox');
+    const fab = el('button', 'home-fab'); fab.type = 'button'; fab.id = 'homeFab'; fab.innerHTML = ICON_CHAT;
+    fab.setAttribute('aria-label', '打開輸入框'); fab.title = '打開輸入框，跟 Claude 說要做什麼'; fab.setAttribute('aria-controls', 'homeAskBox');
+    const setFold = (v) => {
+      pane.classList.toggle('ask-folded', v); box.hidden = v; fab.hidden = !v;
+      fold.setAttribute('aria-expanded', String(!v)); fab.setAttribute('aria-expanded', String(!v));
+    };
+    fold.addEventListener('click', () => { homeFoldSet(true); setFold(true); fab.focus({ preventScroll: true }); });
+    fab.addEventListener('click', () => { homeFoldSet(false); setFold(false); ta.focus(); const n = ta.value.length; try { ta.setSelectionRange(n, n); } catch (e) {} });
+    box.prepend(fold);
+    setFold(homeFolded() && !homeDraft.trim());   // (words in it - typed before, or back from a conversation not taken: shown)
+    pane.append(fix, lst, box, bad, fab);   // (no 「開始使用」 here: asked 2026-11-30 - the list is what the page is for)
+  } else {
+    if (!hmVeteran()) pane.querySelector('.home-greet').after(el('p', 'home-pitch', '同時讓好幾個 Claude 做事，你只管回答和驗收'));
+    pane.append(box, bad, fix);
+  }
   hmLoad(fix);
   if (keep.restorable.length) {   // after a restart: the terminal sessions to bring back (main's line, at the top)
     const r = el('div', 'setup-ready'), b = el('button', 'btn primary', '到辦公室還原'); b.type = 'button'; b.addEventListener('click', () => drawOffice());
     r.append(el('span', '', '上次看板停止時還開著的終端機 session 有 ' + keep.restorable.length + ' 個，可以開回來。'), b); pane.prepend(r);
   }
-  const homeScroll = el('div', 'scroll home-scroll'); homeScroll.style.scrollbarGutter = 'stable';
+  const homeScroll = el('div', 'scroll home-scroll' + (phone ? ' home-scroll-phone' : '')); homeScroll.style.scrollbarGutter = 'stable';
   homeScroll.append(pane);
   main.append(homeScroll);
   listShape = '';
   drawList();
+  if (lst) lst.scrollTop = again ? homeListTop : 0;
 }
+// the phone's first page: where its list was scrolled to (kept while the page is drawn again), and whether its box is folded
+let homeListTop = 0;
+const HOME_FOLD = 'sb.homeAskFold';
+const homeShort = () => innerHeight / (VP.rectPerCss || 1) < 620;
+const homeFolded = () => { let v = null; try { v = localStorage.getItem(HOME_FOLD); } catch (e) {} return v === '1' || (v !== '0' && homeShort()); };
+const homeFoldSet = (v) => { try { localStorage.setItem(HOME_FOLD, v ? '1' : '0'); } catch (e) {} };   // ('0': opened by you - kept open on a small screen too)
+const ICON_DOWN = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+const ICON_CHAT = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/><path d="M12 8.5v7M8.5 12h7"/></svg>';
 // The first page is the new conversation, for everybody (2026-11-30: the newcomers' page and its demo are gone; a newcomer
 // is shown the board itself, a part at a time: startTour, below). drawHome(true) (#welcome, 新手導覽 in 更多 and the side) shows the tour again.
 // what the poll compares with. Only what changes how it is laid out (review 2026-11-30: any session changing state drew it
@@ -3646,7 +3718,7 @@ function drawHomeDaily() {
 // session to go on in, and whether there is a folder to start in. A count that changes is put in its chip
 // where it is (homeNumbers).
 const homeChipKinds = (c) => ['wait', 'stuck', 'run', 'done', 'idle'].filter((k) => c[k] || k === 'wait' || k === 'run' || k === 'idle');
-const homeShapeNow = () => hmShape() + '#' + homeChipKinds(officeCounts()).join() + '#' + (homeMine().length > 0) + '#' + (homeFolders().length > 0);
+const homeShapeNow = () => hmShape() + '#' + homeChipKinds(officeCounts()).join() + '#' + (homeMine().length > 0) + '#' + (homeFolders().length > 0) + '#' + (phoneWide() ? 'p' : '');   // (a phone's page and a computer's are laid out apart)
 function homeNumbers() {
   const c = officeCounts();
   for (const b of document.querySelectorAll('#homeChips button[data-k]')) { const k = b.dataset.k, n = b.querySelector('b'); if (n && n.textContent !== String(c[k])) n.textContent = String(c[k]); b.title = '到辦公室看' + DESK[k] + '的 ' + c[k] + ' 個'; }
@@ -3665,7 +3737,7 @@ const TOUR_SEEN = 'sb.tour';
 let tour = null, tourWait = 0, tourDone = false;   // the tour open: { place, end }; a start waiting for the page to be laid out; ended on this page
 function tourSteps() {
   const tab = (k) => document.querySelector('#tabbar [data-tab="' + k + '"]');
-  const ask = { at: () => $('homeAsk'), t: '從這裡開始', s: '打一句要它做的事，按 Enter，就在選好的資料夾開一個新對話。' };
+  const ask = { at: () => { const a = $('homeAsk'); return a && a.getClientRects().length ? a : $('homeFab'); }, t: '從這裡開始', s: '打一句要它做的事，按 Enter，就在選好的資料夾開一個新對話。' };
   const all = phoneWide() ? [ask,
     { at: () => tab('list'), t: '你所有的對話', s: '每個對話一行，看得到它在做事、做完了，還是在等你回應。點一下就打開。' },
     { at: () => tab('office'), t: '辦公室', s: '每個資料夾一間。關掉的舊對話也在這裡，搜得到、接得回來。' },
@@ -12123,11 +12195,24 @@ function unsavedWork() {
 // that is off or not up yet, it says so and offers the setting.
 (function phoneLink() {
   const box = $('sidePhone'); if (!box || REMOTE) return;
+  // Shown only while Tailscale is up on this computer (asked 2026-11-30): no Tailscale, no way for a phone to reach the
+  // board - a button that can only say so is not shown. Asked again every minute (Tailscale comes up after sign-in).
+  box.hidden = true;
+  const tsUp = async () => {
+    let x; try { x = await api('/api/config?devices=1'); } catch (e) { x = { ok: false }; }
+    if (!x.ok || !x.data || !x.data.remote) return;   // (not known this time: left as it was)
+    const m = x.data.remote;
+    box.hidden = !(m.listening || (m.tailscale && m.tailscale.ok));
+  };
+  tsUp(); setInterval(tsUp, 60000);
   // A small button at the end of the line at the bottom (not a row of its own); copied, it says so and shows nothing more.
   const b = el('button', 'btn', '手機網址'); b.type = 'button'; b.title = '複製手機要開的網址（手機裝 Tailscale、登入同一個帳號）。還沒打開手機連線時，會先打開「允許從 Tailscale 連進來」（只有你 Tailscale 帳號裡的裝置連得進來）；還沒有新網址時會先幫你設定';
   b.addEventListener('click', async () => {
-    if (b.disabled) return; b.disabled = true; try { await copyPhone(); } finally { b.disabled = false; }
+    if (b.disabled) return; b.disabled = true; try { await copyPhone(); } finally { b.disabled = false; face(); }
   });
+  // a copy icon before its words (asked 2026-11-30); put back after anything wrote words over it (設定中…, 等 Tailscale 連上…)
+  const face = () => { b.innerHTML = COPY_ICO; b.append('手機網址'); b.dataset.label = '手機網址'; };
+  face();
   const copyPhone = async () => {
     let x; try { x = await api('/api/config'); } catch (e) { x = { ok: false }; }
     let m = (x.ok && x.data.remote) || {};
@@ -12139,7 +12224,7 @@ function unsavedWork() {
       try { x = await api('/api/config'); } catch (e) { x = { ok: false }; }
       m = (x.ok && x.data.remote) || {};
     }
-    b.textContent = b.dataset.label || '手機網址';
+    face();
     if (!m.on || !m.listening) return say('Tailscale 還沒連上：這台電腦的 Tailscale 要開著、登入。連上後看板會自己接上，再按一次「手機網址」就好', true);
     // the https address (asked 2026-11-28: "can you give me the https one when copying?"): the only one a phone's app keeps
     // the page that says the board cannot be reached, and gets notifications with; none yet: the board asked to set it up;
@@ -12483,7 +12568,7 @@ async function poll() {
       // the first page: drawn again only when its shape changes (homeShapeNow): drawn again, it loses what was opened,
       // a button in the middle of installing and where it was scrolled to. Not while you are typing in it either.
       const shape = homeShapeNow();
-      const typing = document.activeElement && (document.activeElement.type === 'search' || document.activeElement.id === 'homeAsk' || !!document.activeElement.closest('.home-folder') || !!(moreOpen && moreOpen.menu.classList.contains('home-pick')));
+      const typing = document.activeElement && (document.activeElement.type === 'search' || document.activeElement.id === 'homeAsk' || !!document.activeElement.closest('.home-folder') || !!(moreOpen && moreOpen.menu.classList.contains('home-pick')) || document.activeElement.classList.contains('rename-in'));
       if ((shape !== homeShape && !typing) || !$('main').firstChild) { homeShape = shape; drawHome(); } else homeNumbers();
     }
   } catch (e) {
