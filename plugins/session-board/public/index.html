@@ -2,7 +2,8 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- (viewport-fit=cover: without it an iPhone reports its home-bar room as 0, and the bottom bar sat on the home bar - asked 2026-11-30) -->
 <title>Session 看板</title>
 <!-- added to a phone's home screen it opens as an app of its own, not a tab (the manifest link is put in by the script: it carries a ticket - lib/appticket.js) -->
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -152,6 +153,8 @@
   .tipbox .tip-time { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
   @media (prefers-reduced-motion: reduce) { .tipbox { transition: none; } }
 
+  /* (viewport-fit=cover: a phone on its side puts the notch at a side - the frame keeps clear of it; 0 everywhere else) */
+  .app { box-sizing: border-box; padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
   .app { display: grid; grid-template-columns: var(--side-w, 324px) minmax(0, 1fr); height: calc(100vh / var(--zv, var(--z, 1))); height: calc(100dvh / var(--zv, var(--z, 1))); }
   /* a touch screen: as tall as what is visible (with the keyboard up, the part above it; measured in fitViewport) */
   @media (pointer: coarse) { .app { height: var(--app-h, calc(100dvh / var(--zv, var(--z, 1)))); } }
@@ -2519,6 +2522,46 @@
   :root[data-skin="e"] .lgroup { background: var(--glass-thick); border-color: var(--glass-edge); }
   :root[data-skin="e"] .lrow:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
   :root[data-skin="e"] :is(.home-ask, .home-cap, .tabbar) { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); }
+  /* A phone's conversation heading, tighter (asked 2026-11-30: "the buttons up here have too much padding"): the back,
+     ⋯, ID and model buttons drawn smaller, each still pressed anywhere in a 44px square (the ::after reaches out to it), and less
+     room above and below the two lines */
+  @media (max-width: 720px) {
+    html body .head.chat { padding-top: 4px; padding-bottom: 4px; }
+    html body .head.chat .back, html body .head.chat .head-acts .more-btn { width: 34px; height: 34px; min-width: 0; min-height: 0; position: relative; }
+    html body .head.chat .back::after, html body .head.chat .head-acts .more-btn::after { content: ''; position: absolute; inset: -5px; }
+    html body .head.chat .who .t .tt { padding-top: 3px; padding-bottom: 3px; }   /* (the name, pressed to rename it) */
+    html body .info { padding-top: 3px; padding-bottom: 3px; }
+    html body .info :is(button.idbtn, button.modelbtn) { min-height: 28px; position: relative; }
+    html body .info .chips { padding-top: 8px; padding-bottom: 8px; margin-top: -8px; margin-bottom: -8px; }   /* (room for the 44px reach below: the line clips what is outside it) */
+    html body .info :is(button.idbtn, button.modelbtn)::after { content: ''; position: absolute; left: 0; right: 0; top: -8px; bottom: -8px; }
+    /* every page's big title (asked 2026-11-30: "I really dislike this huge spacing"): about half the room around it, and
+       around the first things under it */
+    /* (!important: each look sets these per page, more precisely than one rule for all can) */
+    html body .scroll .pt-head { padding-top: 8px !important; margin-bottom: 12px !important; }
+    html body .scroll .pt-head .pt-sub { margin-top: 2px !important; }
+    html body .set-scroll > .set-jump { padding-top: 6px !important; padding-bottom: 6px !important; margin-bottom: 8px !important; }
+    html body .pane > p.lead { margin-bottom: 12px; }
+    /* 戰情室 on a phone: no line under its name or heading over the month (the page says what it is), the budget's own
+       button is in the month's ⋯, and the ⋯ at the end of the month's row */
+    html body .war .pt-head .pt-sub, html body .war > h3:first-of-type { display: none !important; }
+    html body .war .mbudget .bl > .btn { display: none; }
+    html body .war .mhead .mhead-more { margin-left: auto; }
+    html body.tabs-on .tabbar { left: max(12px, env(safe-area-inset-left, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); }   /* (a phone on its side: clear of the notch) */
+    html body .war .mnote-ph { display: block; margin: 0 0 4px; text-align: left; font-size: var(--fs-xs); color: var(--faint); }
+    /* (asked 2026-11-30: "the sizes are not even, and a lot of text below") the ⋯ as round as ‹ and ›; the cost card's
+       +% under its amount, the four cards as tall as each other; the figures under them folded; the models
+       table filling its card (a wider screen's six columns had outranked the phone's three); the long notes under the
+       models and roles tables left out (why a table is missing is still said) */
+    html body .war .mhead .mhead-more .more-btn { width: 34px; height: 34px; min-width: 0; min-height: 0; padding: 0; border-radius: 50%; background: var(--fill); color: var(--ink); font-size: var(--fs-lg); line-height: 1; }
+    html body .war .pulse { align-items: stretch !important; }
+    html body .war .kdelta.under { align-self: flex-start; padding: 1px 8px; }
+    html body .war .mparts-ph { margin: 0 0 14px; font-size: var(--fs-sm); color: var(--dim); }
+    html body .war .mparts-ph > summary { cursor: pointer; padding: 6px 0; min-height: 32px; box-sizing: border-box; }
+    html body .war .mparts-ph .mparts { padding: 4px 0 8px !important; }
+    html body .war .mtable.models .trow { grid-template-columns: minmax(0, 1fr) 96px 64px !important; }
+    html body .war .mtable.models .trow > :nth-child(n+4) { display: none !important; }   /* (the three columns up to 720 wide: hidden past 520 only, the rest fell onto a second line - review 2026-11-30) */
+    html body .war .mexplain.long, html body .war .mexplain.long + .help-more { display: none !important; }
+  }
 </style>
 </head>
 <body>
@@ -4026,6 +4069,9 @@ function drawSessions() {
   listShape = ''; drawList();
 }
 matchMedia('(max-width: 720px)').addEventListener('change', () => { if (view === 'list' && !phoneWide()) drawHome(); });
+// 戰情室 is drawn one way on a phone and another on a wider screen (its ⋯, 用量細項, the +% under the amount): crossing
+// the line draws it again (review 2026-11-30)
+matchMedia('(max-width: 720px)').addEventListener('change', () => { if ($('month')) { moreClose(); drawMonth(); } });
 // A phone: the bell is in the side, which is not shown; the same bell, in the title row of 戰情室 and 辦公室
 function phoneBell() {
   if (!phoneWide() || !['war', 'office'].includes(view)) return;
@@ -11979,6 +12025,7 @@ function sliceUsage(d, a, b) {
   return { total, unpricedTok, approxTok, records: total.n, sessionCount: X.size, models: list(M), projects: list(P), sessions: list(X, 500), days: d.days.filter((x) => x.day >= a && x.day <= b),
     roles: list(R).map((v) => { const o = Object.assign({}, v, { runs: v.seen.size, models: most(v.M, 'model', 3), projects: most(v.P, 'name', 5) }); delete o.seen; delete o.M; delete o.P; return o; }) };
 }
+let warPartsOpen = false;   // a phone's 用量細項 open
 let warRange = null, monthDrag = false;   // the days picked on the bars: {ym, a, b}; one being dragged now
 function drawMonth() {
   const box = $('month');
@@ -11998,12 +12045,24 @@ function drawMonth() {
   const side = el('span', 'mnote');
   if (d.loading) { if (d.ok) { side.textContent = '重新計算中…'; ld(side); } }
   else if (d.ok) side.textContent = '計算於 ' + when(d.computedAt) + (d.dataAt ? '，資料更新到 ' + when(d.dataAt) : '');
-  head.append(side);
+  // a phone (asked 2026-11-30: "戰情室 is awful, too many buttons"): 重新計算 / 匯出 CSV / 設定預算 go into a ⋯ beside the
+  // month, and when it was worked out goes under the figures, so the four figures are on the first screen
+  const PH = phoneWide(), phoneActs = [];
+  if (!PH) head.append(side);
   const again = el('button', 'btn', '重新計算'); again.type = 'button'; again.disabled = !!d.loading; again.addEventListener('click', () => loadUsage(true));
-  head.append(again);
-  if (d.ok && !d.loading) { const csv = el('button', 'btn', R ? '匯出 CSV（' + span + '）' : '匯出 CSV'); csv.type = 'button'; csv.title = '把' + (R ? span : '這個月') + '的每日、各模型、各專案、各角色、各 session 的數字存成一個 CSV 檔，可以用 Excel 開'; csv.addEventListener('click', () => exportUsage(Object.assign({}, d, f), ym, R ? R.a + '-' + R.b : '')); head.append(csv); }
+  if (PH) phoneActs.push(again); else head.append(again);
+  if (d.ok && !d.loading) { const csv = el('button', 'btn', R ? '匯出 CSV（' + span + '）' : '匯出 CSV'); csv.type = 'button'; csv.title = '把' + (R ? span : '這個月') + '的每日、各模型、各專案、各角色、各 session 的數字存成一個 CSV 檔，可以用 Excel 開'; csv.addEventListener('click', () => exportUsage(Object.assign({}, d, f), ym, R ? R.a + '-' + R.b : '')); if (PH) phoneActs.push(csv); else head.append(csv); }
+  const budgetHere = cur && d.ok && d.priced, hasBudget = !!(budget && budget.monthly);
+  if (PH) {
+    if (budgetHere) { const bt = el('button', 'btn', hasBudget ? '改預算' : '設定預算'); bt.type = 'button'; bt.addEventListener('click', () => { budgetOpen = !budgetOpen; drawMonth(); }); phoneActs.push(bt); }
+    // (not while there is nothing to press in it: the first working out)
+    if (phoneActs.some((b) => !b.disabled)) { const mm = moreMenu(phoneActs, '這個月的用量'); mm.classList.add('mhead-more'); head.append(mm); }
+  }
   box.append(head);
-  if (cur && d.ok && d.priced) box.append(budgetLine(d));
+  // (a phone: being worked out again is said right under the month, not inside the folded 用量細項)
+  if (PH && d.loading && side.textContent) { side.classList.add('mnote-ph'); box.append(side); }
+  // (a phone: the budget line only once there is a budget, or its form is open - 設定預算 itself is in the ⋯)
+  if (budgetHere && (!PH || hasBudget || budgetOpen)) box.append(budgetLine(d));
 
   if (!d.ok) { box.append(d.loading ? ldBox('計算中…第一次算一個月大約要幾秒到二十秒') : el('div', 'quiet', '算不出來：' + (d.error || '未知的原因'))); return; }
   if (d.stale) box.append(el('div', 'bad', '這次重新計算失敗（' + (d.error || '') + '），下面是上一次算出的數字。'));
@@ -12023,7 +12082,12 @@ function drawMonth() {
     const s = el('span'); s.append(label + ' ', el('b', '', bigNum(v))); s.title = tip + '：' + sep(v) + ' tokens'; parts.append(s);
   }
   parts.append(el('span', '', sep(d.sessionCount) + ' 個 session、' + sep(d.records) + ' 次模型呼叫'));
-  box.append(parts);
+  // a phone: the token kinds, the counts and when it was worked out folded into one line under the figures
+  if (PH) {
+    const det = el('details', 'mparts-ph'); det.open = warPartsOpen; det.addEventListener('toggle', () => { warPartsOpen = det.open; });
+    det.append(el('summary', '', '用量細項'), parts); if (side.textContent && !d.loading) { side.classList.add('mnote-ph'); det.append(side); }
+    box.append(det);
+  } else box.append(parts);
 
   // One bar per day of the month.
   const max = Math.max(1e-9, ...d.days.map((x) => (d.priced ? x.cost : x.tok)));
@@ -12102,7 +12166,7 @@ function drawMonth() {
   mt.classList.add('models');
   const tabFrom = box.children.length;   // from here on the tables, put into tabs at the end (warTabs)
   box.append(mt);
-  box.append(el('div', 'mexplain', '用量佔比＝這個模型的 tokens 佔' + W + '全部 tokens 的比例。每百萬 tokens＝費用 ÷ tokens，是它實際跑出來的平均單價（讀取快取很便宜，佔比高會把均價拉低）。費用佔比遠高於用量佔比的是「貴但少用」，兩個都高的是「貴而且多用」。' + (f.models.some((m) => m.n == null) ? '呼叫次數顯示「—」是因為這個月是舊版算的，按「重新計算」就有。' : '')));
+  box.append(el('div', 'mexplain long', '用量佔比＝這個模型的 tokens 佔' + W + '全部 tokens 的比例。每百萬 tokens＝費用 ÷ tokens，是它實際跑出來的平均單價（讀取快取很便宜，佔比高會把均價拉低）。費用佔比遠高於用量佔比的是「貴但少用」，兩個都高的是「貴而且多用」。' + (f.models.some((m) => m.n == null) ? '呼叫次數顯示「—」是因為這個月是舊版算的，按「重新計算」就有。' : '')));
   // sorted another way, every folder is listed (a row of "the rest" would hide the ones the new order brings up)
   const nP = warSort.projects ? f.projects.length : 12, topP = f.projects.slice(0, nP), restP = f.projects.slice(nP);
   const pRows = topP.map((p) => line([p.name, d.priced ? '$' + sep(p.cost, 2) : '—', share(p.cost), bigNum(p.tok)], p.path || p.id, null, [p.name, d.priced ? p.cost : null, d.priced ? p.cost : null, p.tok]));
@@ -12120,7 +12184,7 @@ function drawMonth() {
     rt.classList.add('roles');
     box.append(rt);
     if (d.rolesCover && !R) box.append(el('div', 'bad', '這張表只涵蓋 $' + sep(d.rolesCover, 2) + '，本月總額是 $' + sep(f.total.cost, 2) + '：這個月有一部分對話在 cc-statusline 開始記用量之前就被 Claude Code 清掉了，那一部分分不出是誰做的。'));
-    box.append(el('div', 'mexplain', '主對話是你直接對話的 session 自己用掉的；其他每一列是從對話派出去的子代理或團隊成員，依它的角色加總。次數＝' + W + '有用量的對話數或派工次數，每次平均＝費用 ÷ 次數。各列加起來等於' + W + '總額。滑鼠停在一列上看它花在哪些專案。'));
+    box.append(el('div', 'mexplain long', '主對話是你直接對話的 session 自己用掉的；其他每一列是從對話派出去的子代理或團隊成員，依它的角色加總。次數＝' + W + '有用量的對話數或派工次數，每次平均＝費用 ÷ 次數。各列加起來等於' + W + '總額。滑鼠停在一列上看它花在哪些專案。'));
   } else if (Array.isArray(f.roles) && d.rolesCover === 0) box.append(el('div', 'mexplain', '這個月的對話在 cc-statusline 開始記用量之前就被 Claude Code 清掉了，算不出各角色各花多少。上面的總額是當時記下的。'));
   else if (!Array.isArray(f.roles) && d.files) box.append(el('div', 'mexplain', '這個月是舊版算的，沒有分角色。按「重新計算」就有（已經被 Claude Code 清掉紀錄的部分算不回來）。'));
   // One table of sessions: what each cost this month, joined with what is known
@@ -12178,7 +12242,9 @@ function warFlair(box, d, ym, cur, R) {
         const pct = Math.round((d.total.cost / then - 1) * 100);
         const chip = el('span', 'kdelta' + (pct > 0 ? ' up' : pct < 0 ? ' down' : ''), (pct > 0 ? '+' : pct < 0 ? '−' : '') + Math.abs(pct) + '%');
         chip.title = (cur ? '上個月同期（1 到 ' + upto + ' 號）' : '上個月整月') + '是 $' + sep(then, 2) + '，這' + (cur ? '期' : '個月') + (pct > 0 ? '多了 ' : pct < 0 ? '少了 ' : '差不多，') + (pct ? Math.abs(pct) + '%' : '');
-        const lab = k0.querySelector('.l'); if (lab) lab.append(chip);
+        // (a phone: under the amount - beside the name it ran out of the card on a narrow one, 2026-11-30; the card is a
+        // reversed column, so first is last)
+        const lab = k0.querySelector('.l'); if (phoneWide()) { chip.classList.add('under'); k0.prepend(chip); } else if (lab) lab.append(chip);
       }
     } else if (!p && !warPrevAsked.has(prevYm)) {
       // asked once, quietly: a month already counted comes straight from the board's store
