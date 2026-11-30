@@ -3460,7 +3460,7 @@ function drawList() {
 // which state on one line (a press goes to the office with that state picked), then a box to say what to do and the
 // folder to do it in. Below it the sessions to go on with: the ones waiting for you first, then the latest. The
 // closed ones and the last 30 days are on the office page. What is typed stays when the page is drawn again.
-let homeDraft = '', homeCwd = '', homeMode = 'new', homeSid = '';
+let homeDraft = '', homeCwd = '';
 let homeBusy = false;   // a start under way: Enter, the button and the examples all wait for it (review 2026-11-29)
 const phoneWide = () => window.matchMedia('(max-width: 720px)').matches;
 const ICON_FOLDER = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
@@ -3489,33 +3489,51 @@ function lgroup(rows) {
 const PICK_RANK = { wait: 0, stuck: 1, done: 2, run: 3, idle: 4 };
 // (what it lists: the sessions as they are when it opens, not as the page was drawn - review 2026-11-30)
 const homeFolders = () => [...new Map(sessions.filter((s) => s.cwd && !s.hidden && !s.headless && !openedWord(s) && !isTempDir(s.cwd)).map((s) => [s.cwd, s.folder])).entries()];
-const homeMine = () => sessions.filter((s) => s.owner === 'board' && !s.hidden);
+const homeMine = () => sessions.filter((s) => !s.hidden && !s.headless);
+// a conversation picked: opened, with what was typed on the first page put in its own box (sent from there)
+function homeGoOn(sid) {
+  const text = homeDraft.trim(); homeTypePath = false; moreClose();
+  openChat(sid);
+  if (!text) return;
+  const t = $('foot') && $('foot').querySelector('textarea');
+  // (words already waiting in that box stay, the new ones under them)
+  if (t) { homeDraft = ''; homeCarryInto(t, text); t.focus(); return; }
+  // no box for it here (one open in a terminal window): the words wait for it. Moved here with 搬到這裡對話, they go into
+  // its box; back on the first page instead, they are in the box there again
+  homeCarry = { sid, text }; homeDraft = '';
+  say('你打的字先留著，按「搬到這裡對話」就放進輸入框');
+}
+let homeCarry = null;   // words from the first page waiting for a conversation's box: { sid, text }
+function homeCarryInto(t, text) { const had = t.value.replace(/\s+$/, ''); t.value = had ? had + '\n' + text : text; t.dispatchEvent(new Event('input')); }
 let homeTypePath = false;   // 輸入資料夾路徑… picked: the box shows the path field instead of 要交給誰
 function homePick(btn) {
   if (moreOpen) { const again = moreOpen.btn === btn; moreClose(); if (again) return; }
-  const folders = homeFolders(), mine = homeMine();
+  const folders = homeFolders();
   const phone = phoneWide(), menu = el('div', 'more-menu home-pick' + (phone ? ' sheet' : '')); menu.dataset.own = '1'; menu.setAttribute('role', 'dialog'); menu.setAttribute('aria-label', '要交給誰');
   const done = () => { homeTypePath = false; moreClose(); drawHome(); const t2 = $('homeAsk'); if (t2) t2.focus({ preventScroll: true }); };
   if (phone) menu.append(el('div', 'sheet-x sheet-title', '要交給誰'));
   // a new one first (what the box does unless told otherwise), then the conversations: six, waiting for you first, and the
-  // rest a press away (the one picked now is always shown)
-  const typing = homeMode === 'new' && homeTypePath, fl = [...folders];
+  // rest a press away
+  const typing = homeTypePath, fl = [...folders];
   if (homeCwd && !typing && !fl.some(([c]) => c === homeCwd)) fl.unshift([homeCwd, folderName(homeCwd)]);
-  const rows = fl.map(([cwd, name]) => ({ kind: 'folder', title: name, where: cwd, on: homeMode === 'new' && !typing && cwd === homeCwd, go: () => { homeMode = 'new'; homeCwd = cwd; done(); } }));
-  rows.push({ kind: 'folder', title: '輸入資料夾路徑…', on: typing, go: () => { homeMode = 'new'; homeTypePath = true; moreClose(); drawHome(); const f = $('homeFolderPath'); if (f) f.focus(); } });
-  if (!REMOTE) rows.push({ kind: 'folder', title: '選其他資料夾…', go: async () => { moreClose(); try { const r = await api('/api/pick-folder', {}); if (r.data.path) { homeMode = 'new'; homeCwd = r.data.path; homeTypePath = false; drawHome(); } } catch (e) { say('看板程序沒有回應', true); } } });
+  const rows = fl.map(([cwd, name]) => ({ kind: 'folder', title: name, where: cwd, on: !typing && cwd === homeCwd, go: () => { homeCwd = cwd; done(); } }));
+  rows.push({ kind: 'folder', title: '輸入資料夾路徑…', on: typing, go: () => { homeTypePath = true; moreClose(); drawHome(); const f = $('homeFolderPath'); if (f) f.focus(); } });
+  if (!REMOTE) rows.push({ kind: 'folder', title: '選其他資料夾…', go: async () => { moreClose(); try { const r = await api('/api/pick-folder', {}); if (r.data.path) { homeCwd = r.data.path; homeTypePath = false; drawHome(); } } catch (e) { say('看板程序沒有回應', true); } } });
   if (rows.length) menu.append(el('div', 'more-g', '開新對話在'), lgroup(rows));
-  if (mine.length) {
-    const list = [...mine].sort((a, b) => PICK_RANK[deskState(a)] - PICK_RANK[deskState(b)] || (b.activeAt || 0) - (a.activeAt || 0));
-    const row = (s) => { const st = deskState(s); return { kind: st, title: s.title, state: DESK[st], where: s.folder || '', on: homeMode === 'resume' && s.sessionId === homeSid, go: () => { homeMode = 'resume'; homeSid = s.sessionId; done(); } }; };
-    const FEW = 6, at = list.findIndex((s) => homeMode === 'resume' && s.sessionId === homeSid), few = at >= FEW ? list.length : FEW;
+  // the conversations: pressed, it is opened (asked 2026-11-30: "I pressed it, why does it not open"), and what was typed
+  // in the box goes into that conversation's own box, not lost. Every one open on the board, a terminal's too
+  const open = sessions.filter((s) => !s.hidden && !s.headless);
+  if (open.length) {
+    const list = [...open].sort((a, b) => PICK_RANK[deskState(a)] - PICK_RANK[deskState(b)] || (b.activeAt || 0) - (a.activeAt || 0));
+    const row = (s) => { const st = deskState(s); return { kind: st, title: s.title, state: DESK[st], where: s.folder || '', go: () => homeGoOn(s.sessionId) }; };
+    const FEW = 6, few = FEW;
     const g = lgroup(list.slice(0, few).map(row));
     if (list.length > few) {
       const more = el('button', 'lrow lmore'); more.type = 'button'; more.append(el('span', 'ldot'), el('span', 'tx', '再顯示 ' + (list.length - few) + ' 個對話'));
       more.addEventListener('click', (e) => { e.stopPropagation(); const rest = lgroup(list.slice(few).map(row)); const first = rest.firstChild; more.replaceWith(...rest.childNodes); if (first) first.focus(); });
       g.append(more);
     }
-    menu.append(el('div', 'more-g', '接著哪個對話'), g);
+    menu.append(el('div', 'more-g', '打開對話接著做'), g);
   }
   menu.addEventListener('keydown', (e) => {
     const list = [...menu.querySelectorAll('.lrow')], i = list.indexOf(document.activeElement);
@@ -3558,15 +3576,13 @@ function drawHomeDaily() {
   // the box: what to do; where (a folder for a new conversation, or a conversation open on the board to go on in); start
   const folders = homeFolders(), mine = homeMine();
   if (!homeCwd && folders[0]) homeCwd = folders[0][0];   // a folder picked by hand stays, listed first
-  if (homeMode === 'resume' && !mine.some((s) => s.sessionId === homeSid)) homeSid = mine[0] ? mine[0].sessionId : '';
-  if (homeMode === 'resume' && !homeSid) homeMode = 'new';
   const box = el('div', 'home-ask');
   const ta = el('textarea'); ta.id = 'homeAsk'; ta.rows = 2; ta.value = homeDraft;
-  ta.placeholder = homeMode === 'new' ? '跟 Claude 說要做什麼，按 Enter 開始' : '交代給這個 session 的話，按 Enter 送出'; ta.setAttribute('aria-label', '跟 Claude 說要做什麼');
+  ta.placeholder = '跟 Claude 說要做什麼，按 Enter 開始'; ta.setAttribute('aria-label', '跟 Claude 說要做什麼');
   // where it goes, one control (asked 2026-11-30: 接著做 and 接續 session were two lists of the same thing): a new
   // conversation in a folder, or a conversation open on the board. Pressed, a sheet from the bottom (a computer: under it)
   const chip = el('div', 'home-folder');
-  if (homeMode === 'new' && (homeTypePath || (!folders.length && !mine.length))) {   // the folder's path typed (nothing to pick from yet, or asked for)
+  if (homeTypePath || (!folders.length && !mine.length)) {   // the folder's path typed (nothing to pick from yet, or asked for)
     chip.innerHTML = ICON_FOLDER;
     const inp = folderField(el('input')); inp.type = 'text'; inp.id = 'homeFolderPath'; inp.value = homeCwd; inp.placeholder = '貼上資料夾的完整路徑'; inp.setAttribute('aria-label', '在哪個資料夾開新對話');
     inp.addEventListener('input', () => { homeCwd = inp.value.trim(); });
@@ -3576,14 +3592,12 @@ function drawHomeDaily() {
   } else {
     chip.classList.add('home-target');
     const t = el('button', 'home-to'); t.type = 'button'; t.setAttribute('aria-haspopup', 'dialog'); t.setAttribute('aria-expanded', 'false');
-    const s0 = homeMode === 'resume' && mine.find((s) => s.sessionId === homeSid);
-    if (s0) { const d = el('span', 'ldot'); d.dataset.k = deskState(s0); t.append(d, el('span', 'lbl', '交給 · ' + s0.title)); t.setAttribute('aria-label', '要交給誰：' + s0.title + '（按了換）'); }
-    else { const ic = el('span', 'ic'); ic.innerHTML = ICON_FOLDER; t.append(ic, el('span', 'lbl', '新對話 · ' + (homeCwd ? folderName(homeCwd) : '選資料夾'))); t.setAttribute('aria-label', '要交給誰：在 ' + (folderName(homeCwd) || '資料夾') + ' 開新對話（按了換）'); }
+    { const ic = el('span', 'ic'); ic.innerHTML = ICON_FOLDER; t.append(ic, el('span', 'lbl', '新對話 · ' + (homeCwd ? folderName(homeCwd) : '選資料夾'))); t.setAttribute('aria-label', '要交給誰：在 ' + (folderName(homeCwd) || '資料夾') + ' 開新對話（按了換）'); }
     t.append(el('span', 'home-caret', '▾'));
     t.addEventListener('click', (e) => { e.stopPropagation(); homePick(t); });
     chip.append(t);
   }
-  const go = el('button', 'btn primary home-start'); go.type = 'button'; go.innerHTML = ICON_UP; go.setAttribute('aria-label', homeMode === 'new' ? '開新對話' : '送出'); go.disabled = !homeDraft.trim();
+  const go = el('button', 'btn primary home-start'); go.type = 'button'; go.innerHTML = ICON_UP; go.setAttribute('aria-label', '開新對話'); go.disabled = !homeDraft.trim();
   const bad = el('div', 'bad');
   ta.addEventListener('input', () => { homeDraft = ta.value; go.disabled = !ta.value.trim(); });
   const start = async () => {
@@ -3593,11 +3607,6 @@ function drawHomeDaily() {
     homeBusy = true; go.disabled = true; bad.textContent = '';
     ta.readOnly = true;   // (what goes is what is in the box now: nothing typed meanwhile is cleared with it)
     try {
-      if (homeMode === 'resume') {
-        let x; try { x = await api('/api/send', { sessionId: homeSid, text }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
-        if (!x.ok) { go.disabled = false; bad.textContent = (x.data && x.data.error) || '送不出去'; return; }
-        homeDraft = ''; await poll(); openChat(homeSid); return;
-      }
       if (!homeCwd) { go.disabled = false; bad.textContent = '先選一個資料夾'; return; }
       let r; try { r = await api('/api/new', { cwd: homeCwd }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
       if (!r.ok) { go.disabled = false; bad.textContent = (r.data && r.data.error) || '開不了新對話'; return; }
@@ -3634,15 +3643,16 @@ function drawHomeDaily() {
 // is shown the board itself, a part at a time: startTour, below). drawHome(true) (#welcome, 新手導覽 in 更多 and the side) shows the tour again.
 // what the poll compares with. Only what changes how it is laid out (review 2026-11-30: any session changing state drew it
 // all again, closing what was opened and scrolling it back to the top): which state chips there are, whether there is a
-// session to go on in, and whether the one picked in 要交給誰 is still there. A count that changes is put in its chip
+// session to go on in, and whether there is a folder to start in. A count that changes is put in its chip
 // where it is (homeNumbers).
 const homeChipKinds = (c) => ['wait', 'stuck', 'run', 'done', 'idle'].filter((k) => c[k] || k === 'wait' || k === 'run' || k === 'idle');
-const homeShapeNow = () => hmShape() + '#' + homeChipKinds(officeCounts()).join() + '#' + sessions.some((s) => s.owner === 'board' && !s.hidden) + '#' + (homeFolders().length > 0) + '#' + (homeMode === 'resume' ? homeSid + (sessions.filter((s) => s.sessionId === homeSid && !s.hidden).map(deskState)[0] || '-') : '');
+const homeShapeNow = () => hmShape() + '#' + homeChipKinds(officeCounts()).join() + '#' + (homeMine().length > 0) + '#' + (homeFolders().length > 0);
 function homeNumbers() {
   const c = officeCounts();
   for (const b of document.querySelectorAll('#homeChips button[data-k]')) { const k = b.dataset.k, n = b.querySelector('b'); if (n && n.textContent !== String(c[k])) n.textContent = String(c[k]); b.title = '到辦公室看' + DESK[k] + '的 ' + c[k] + ' 個'; }
 }
 function drawHome(x) {
+  if (homeCarry) { homeDraft = homeDraft.trim() ? homeDraft.replace(/\s+$/, '') + '\n' + homeCarry.text : homeCarry.text; homeCarry = null; }   // (not taken: back in this box)
   drawHomeDaily();
   if (tour) tour.place();   // (redrawn under the tour: what it lights is a new element)
   else if (x === true) setTimeout(() => startTour(), 0);   // (after the bar at the bottom of a phone is drawn)
@@ -8936,6 +8946,7 @@ function drawFoot() {
     // nothing behind it), and one added with nothing typed is not writing - leaving still closes it
     ta.addEventListener('input', () => { const t = ta.value.replace(/［[檔圖]\d+］/g, ''), sid = s.sessionId; draftNow.set(sid, t); clearTimeout(draftTimers.get(sid)); draftTimers.set(sid, setTimeout(() => { draftTimers.delete(sid); saveDraft(sid, t); }, 800)); });   /* one after another: an older save cannot land after a newer one */
   }
+  if (homeCarry && homeCarry.sid === s.sessionId) { const w = homeCarry.text; homeCarry = null; homeCarryInto(ta, w); }   // words from the first page waiting for this box
   const sendBtn = el('button', 'btn primary sendbtn'); sendBtn.type = 'button'; sendBtn.setAttribute('aria-label', '送出');
   sendBtn.innerHTML = '<span class="lbl">送出</span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
   // Never blocked: a message sent while Claude is working or waiting for a card is handed to it at once (lib/chat.js).
