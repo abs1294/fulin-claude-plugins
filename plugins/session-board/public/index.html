@@ -110,15 +110,17 @@
 
   /* ── what opens from a choice list, a date, a time, a suggested field: the board's, not the browser's (the pick code) ── */
   .pickbox { position: fixed; z-index: 9998; background: var(--bg); color: var(--ink); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m);
-    box-shadow: var(--sh-pop); font-size: var(--fs-md); padding: 4px; max-width: calc(100vw - 16px); }
+    box-shadow: var(--sh-pop); font-size: var(--fs-md); padding: 4px; max-width: var(--pick-max, calc((100vw - 16px) / var(--zv, var(--z, 1)))); }
   @media (prefers-color-scheme: dark) { .pickbox { box-shadow: var(--sh-pop); border-color: #3A3A3A; } }
   .pickbox .pick-opt { display: block; width: 100%; text-align: left; border: 0; background: none; color: inherit; font: inherit; padding: 6px 10px; border-radius: var(--r-s);
     cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pickbox .pick-opt.at, .pickbox .pick-opt:hover { background: var(--bubble); }
   .pickbox .pick-opt.on { color: var(--accent); font-weight: 600; }
   .pickbox .pick-opt.off { color: var(--faint); cursor: default; background: none; }
-  .pick-list { max-height: min(320px, 50vh); overflow-y: auto; max-width: min(520px, calc(100vw - 16px)); }
+  .pick-list { max-height: min(320px, calc(50vh / var(--zv, var(--z, 1)))); overflow-y: auto; max-width: min(520px, var(--pick-max, calc((100vw - 16px) / var(--zv, var(--z, 1))))); }
   .pick-sugg .pick-opt { font-size: var(--fs-sm); }
+  /* a suggested folder's path: all of it, wrapped - its end is what tells the folders apart (2026-11-30: cut with … on a phone) */
+  .pickbox.pick-sugg .pick-opt.two > span { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
   .pick-date { padding: 10px; width: 264px; }
   .pick-date .pd-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
   .pick-date .pd-head b { font-size: var(--fs-md); }
@@ -139,7 +141,7 @@
   @media (pointer: coarse) { .pickbox .pick-opt, .pick-date .pd-d { min-height: 44px; } }
 
   /* ── the board's own tooltip, in place of the browser's (asked 2026-11-20: "ugly - make a tooltip") ── */
-  .tipbox { position: fixed; z-index: 9999; max-width: min(460px, calc(100vw - 24px)); padding: 8px 12px; pointer-events: none;
+  .tipbox { position: fixed; z-index: 9999; max-width: min(460px, calc((100vw - 24px) / var(--zv, var(--z, 1)))); padding: 8px 12px; pointer-events: none;
     background: var(--bg); color: var(--ink); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m);
     box-shadow: var(--sh-pop);
     font-size: var(--fs-sm); line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; opacity: 0; transform: translateY(-2px); transition: opacity .1s, transform .1s; }
@@ -2022,11 +2024,11 @@
   .more-wrap { position: relative; display: inline-flex; flex: none; }
   .more-btn { border: 0; background: var(--fill); color: var(--dim); width: 32px; height: 32px; border-radius: var(--r-m); font-size: var(--fs-lg); line-height: 1; display: inline-grid; place-items: center; padding: 0; cursor: pointer; }
   .more-btn:hover, .more-btn[aria-expanded="true"] { background: var(--btn); color: var(--ink); }
-  .more-menu { position: fixed; z-index: 60; min-width: 180px; max-width: min(320px, calc(100vw - 16px)); background: var(--bg); border-radius: var(--r-m); padding: 6px; display: flex; flex-direction: column; gap: 2px; box-shadow: var(--sh-pop); }
+  .more-menu { position: fixed; z-index: 60; min-width: 180px; max-width: min(320px, calc((100vw - 16px) / var(--zv, var(--z, 1)))); background: var(--bg); border-radius: var(--r-m); padding: 6px; display: flex; flex-direction: column; gap: 2px; box-shadow: var(--sh-pop); }
   .more-menu[hidden] { display: none; }
   /* a phone: the menu as a sheet from the bottom */
   .sheet-scrim { position: fixed; inset: 0; z-index: 59; background: rgba(0, 0, 0, .4); animation: sheet-fade .2s ease-out; }
-  :root .more-menu.sheet { left: 8px; right: 8px; top: auto; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); min-width: 0; max-width: none; max-height: 75vh; overflow-y: auto; overscroll-behavior: contain; padding: 8px; border-radius: var(--r-l); background: var(--sheet, var(--bg)); animation: sheet-up .25s cubic-bezier(.2, .8, .2, 1); }
+  :root .more-menu.sheet { left: 8px; right: 8px; top: auto; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); min-width: 0; max-width: none; max-height: calc(75vh / var(--zv, var(--z, 1))); overflow-y: auto; overscroll-behavior: contain; padding: 8px; border-radius: var(--r-l); background: var(--sheet, var(--bg)); animation: sheet-up .25s cubic-bezier(.2, .8, .2, 1); }
   .more-menu.sheet::before { content: ""; display: block; width: 36px; height: 4px; border-radius: 999px; background: var(--line); margin: 0 auto 4px; flex: none; }
   .more-menu.sheet .sheet-title { padding: 4px 16px 8px; font-size: var(--fs-sm); color: var(--dim); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   :root .more-menu.sheet > .more-item { min-height: 52px; display: flex; align-items: center; padding: 0 16px !important; font-size: var(--fs-lg) !important; white-space: normal; }
@@ -2283,11 +2285,24 @@
   .home-to .ldot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--dot-idle); }
   .home-to .ldot[data-k="wait"] { background: var(--dot-wait); } .home-to .ldot[data-k="stuck"] { background: var(--dot-stuck); } .home-to .ldot[data-k="run"] { background: var(--dot-run); } .home-to .ldot[data-k="done"] { background: var(--dot-done, var(--green)); }
   /* its picker: the list groups without their own box (the sheet, or the pop-up, is the box) */
-  .more-menu.home-pick:not(.sheet) { width: 380px; max-width: calc(100vw - 16px); overflow-y: auto; overscroll-behavior: contain; padding: 4px 4px 8px; }
+  .more-menu.home-pick:not(.sheet) { width: 380px; max-width: calc((100vw - 16px) / var(--zv, var(--z, 1))); overflow-y: auto; overscroll-behavior: contain; padding: 4px 4px 8px; }
   .home-pick > * { flex-shrink: 0; }   /* (a long list scrolls; its title and groups are not squeezed) */
   .home-pick .more-g { padding: 12px 12px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--dim); }
   .home-pick .lgroup { border: 0; border-radius: 0; background: none !important; overflow: visible; }
   .home-pick .lrow { border-radius: var(--r-m); }
+  /* 輸入資料夾路徑…, a level in (homePathLevel): the field at the top, the folders scrolling under it */
+  .home-pick .hp-top { position: sticky; top: -8px; z-index: 1; margin: -8px -8px 0; padding: 8px 8px 8px; background: inherit; display: grid; gap: 8px; }
+  .more-menu.home-pick:not(.sheet) .hp-top { top: -4px; margin: -4px -4px 0; padding: 4px 4px 8px; }
+  .home-pick .hp-head { display: flex; align-items: center; gap: 8px; }
+  .home-pick .hp-back { min-height: 36px; padding: 0 12px; }
+  .home-pick .hp-title { font-size: var(--fs-sm); font-weight: 600; color: var(--dim); }
+  .home-pick .hp-row { display: flex; gap: 8px; align-items: center; }
+  :root[data-skin] .home-pick .hp-in { flex: 1 1 auto; min-width: 0; height: 40px; margin: 0; }
+  .home-pick .hp-use { flex: none; min-height: 40px; }
+  .home-pick .hp-note { padding: 4px 12px; font-size: var(--fs-sm); color: var(--dim); }
+  .home-pick .hp-note:empty { display: none; }
+  .home-pick .hp-list .lrow .tx small { white-space: normal; overflow-wrap: anywhere; }   /* (a path whole: its end tells the folders apart) */
+  @media (max-width: 720px) { .home-pick .hp-back, :root[data-skin] .home-pick .hp-in, .home-pick .hp-use { min-height: 44px; height: 44px; } }
   .lrow.folder .ldot { width: 16px; height: 16px; background: none; color: var(--dim); display: grid; place-items: center; }
   .lrow.folder .ldot svg { width: 16px; height: 16px; }
   .lrow.lmore .tx { color: var(--accent); font-weight: 600; } .lrow.lmore .ldot { background: none; }
@@ -2376,7 +2391,7 @@
     /* 更多 open: the bar stays above the dimmed page, so 更多 pressed again closes the sheet (the sheet ends above the bar) */
     body.tabs-on:has(.more-drawer) .tabbar { z-index: 61; }
     /* (above the bar and the round 新對話 button that rises 24px out of it - review 2026-11-30: it covered 8px of the sheet) */
-    body.tabs-on .more-menu.sheet.more-drawer { bottom: calc(100px + env(safe-area-inset-bottom, 0px)); max-height: calc(100dvh - 140px - env(safe-area-inset-bottom, 0px)); }
+    body.tabs-on .more-menu.sheet.more-drawer { bottom: calc(100px + env(safe-area-inset-bottom, 0px)); max-height: calc(100dvh / var(--zv, var(--z, 1)) - 140px - env(safe-area-inset-bottom, 0px)); }
     .tabbar button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 0; background: none; border-radius: var(--r-m); font-size: var(--fs-xs); font-weight: 600; color: var(--dim); }
     /* the picked one: its words in the text colour on the picked ground (the main colour on it measured 4.2 to 4.4:1 -
        review 2026-11-30), its icon in the main colour */
@@ -2393,31 +2408,9 @@
     .tabbar .tab-dot[hidden] { display: none; }
     @media (prefers-reduced-motion: reduce) { .tabbar .tab-new .ic { transition: none; } }
     .bell.bell-m { width: 44px; height: 44px; display: inline-grid; place-items: center; position: relative; flex: none; }
-    /* the first page on a phone: the box at the foot, above the bar, like a conversation's */
-    :root[data-skin] .scroll > .pane.home-pane.home-new { justify-content: flex-start; padding-top: var(--sp-5); padding-bottom: 0; gap: var(--sp-4); }
-    .home-new > .home-ask { order: 10; position: sticky; bottom: 0; margin-top: auto; margin-bottom: var(--sp-2); }
-    .home-new > .bad { order: 11; }
-    /* (asked 2026-11-30) the counts at the top, the box at the foot, and between them the left column's list of sessions,
-       all of it, scrolled on its own: the page itself does not move */
-    .scroll.home-scroll-phone { overflow-y: auto; display: flex; flex-direction: column; }
-    :root[data-skin] .scroll > .pane.home-pane.home-new.home-phone { flex: 1 0 auto; min-height: 100%; width: 100%; max-width: none; margin: 0; position: relative; align-items: stretch; gap: var(--sp-3); padding-top: var(--sp-3); }
-    .home-phone > :is(.home-cap, .home-fix, .setup-ready, .bad) { flex: none; }
-    :root[data-skin] .home-phone > .home-list { flex: 1 1 0; min-height: 96px; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; margin: 0 -8px; padding: 0 0 var(--sp-2); }
-    .home-phone > .home-ask { position: relative; flex: none; margin-top: 0; }
-    .home-phone > .home-ask[hidden] { display: none; }
-    /* folding the box: a button at its top right (the words wrap before it), and the round one it leaves behind at the
-       bottom right; the list's last row can be scrolled clear of that one */
-    :root[data-skin] .home-ask .btn.home-fold { position: absolute; top: 6px; right: 6px; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
-    :root[data-skin] .home-phone .home-ask textarea { padding-right: 52px; }
-    .home-fab { position: absolute; right: 0; bottom: var(--sp-2); z-index: 2; }
-    /* (on the screen always, just above the tab bar - review 2026-11-30: turned sideways, it was under the bar) */
-    body.tabs-on .home-fab { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: calc(var(--tabbar-room) + var(--note-room, 0px) + env(safe-area-inset-bottom, 0px)); z-index: 52; }
-    .home-fab { width: 56px; height: 56px; border: 0; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); box-shadow: var(--sh-pop); transition: transform .15s ease-out; }
-    .home-fab[hidden] { display: none; }
-    .home-fab:active { transform: scale(.94); }
-    .home-fab:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-    :root[data-skin] .home-phone.ask-folded > .home-list { padding-bottom: calc(56px + var(--sp-2) * 2); }
-    @media (prefers-reduced-motion: reduce) { .home-fab { transition: none; } }
+    /* the first page on a phone: the chips, the greeting and the box together in the middle, as on a computer (asked
+       2026-11-30: in the middle before anything is said; a conversation's box is at its foot) */
+    :root[data-skin] .scroll > .pane.home-pane.home-new { justify-content: center; padding-top: var(--sp-4); padding-bottom: var(--sp-4); gap: var(--sp-4); }
     /* a page in the bar (or under 更多) has no 「返回」: the bar is the way around */
     :root[data-skin] body.tabs-on :is(.pt-back, .main > .head .back) { display: none; }
     /* (the state chips' phone rules are with the first page's, above) */
@@ -3599,6 +3592,55 @@ function homeGoOn(sid) {
 let homeCarry = null;   // words from the first page waiting for a conversation's box: { sid, text }
 function homeCarryInto(t, text) { const had = t.value.replace(/\s+$/, ''); t.value = had ? had + '\n' + text : text; t.dispatchEvent(new Event('input')); }
 let homeTypePath = false;   // 輸入資料夾路徑… picked: the box shows the path field instead of 要交給誰
+// 輸入資料夾路徑… (asked 2026-11-30: not a list dropped under a field - on a phone it scrolled with the page behind it):
+// 要交給誰 goes a level in - its own sheet or menu - with a field at the top and the folders the board finds for it under
+// it, scrolled inside. A folder pressed, or what is typed and Enter (用這個), is where the new conversation starts.
+function homePathLevel(menu) {
+  // (held at the height it has: narrowed to a few folders, a sheet from the bottom would sink its field under the keyboard,
+  // and a menu above its button would come away from it - review 2026-11-30)
+  const was = [...menu.childNodes], wasTop = menu.scrollTop; menu.style.height = menu.offsetHeight + 'px'; menu.textContent = ''; menu.classList.add('hp-on');
+  const top = el('div', 'hp-top'), head = el('div', 'hp-head'), back = el('button', 'btn hp-back', '‹ 返回'); back.type = 'button'; back.setAttribute('aria-label', '回到要交給誰');
+  head.append(back, el('span', 'hp-title', '輸入資料夾路徑'));
+  const inp = el('input', 'hp-in'); inp.type = 'text'; inp.value = homeCwd; inp.placeholder = '貼上或打資料夾的路徑'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.setAttribute('aria-label', '資料夾的路徑');
+  const use = el('button', 'btn primary hp-use', '用這個'); use.type = 'button';
+  const row = el('div', 'hp-row'); row.append(inp, use);
+  const note = el('div', 'hp-note'); note.setAttribute('role', 'status'); note.id = 'hpNote'; inp.setAttribute('aria-describedby', 'hpNote');
+  const list = el('div', 'hp-list');
+  top.append(head, row); menu.append(top, note, list);
+  const choose = (v) => {
+    v = String(v || '').trim().replace(/^["']+|["']+$/g, '');
+    if (!v) { note.textContent = '先打一個資料夾的路徑，或從下面選一個'; inp.focus(); return; }
+    homeCwd = v; homeTypePath = false; moreClose(); drawHome(); const t = $('homeAsk'); if (t) t.focus({ preventScroll: true });
+  };
+  let asked = 0, timer = 0;
+  const fill = async (all) => {
+    const n = ++asked, v = all ? '' : inp.value.trim();   // (all: every folder - the field holds the one now, selected, until typed over)
+    let r; try { r = await api('/api/folders?q=' + encodeURIComponent(v)); } catch (e) { r = { ok: false }; }
+    if (n !== asked || !menu.isConnected) return;
+    // what the board finds for it (its best 12, with how many conversations each), then every folder of the conversations
+    // here that has the words in it - all of them, not only the board's 12 (review 2026-11-30)
+    const low = v.toLowerCase(), seen = new Set(), found = [];
+    const add = (x) => { const k = String(x.path || '').replace(/[\\/]+$/, '').toLowerCase(); if (!k || seen.has(k)) return; seen.add(k); found.push(x); };
+    for (const x of (r.ok && r.data && Array.isArray(r.data.found) ? r.data.found : [])) add(x);
+    for (const [c, name] of homeFolders()) if (!low || c.toLowerCase().includes(low)) add({ path: c, name });
+    list.textContent = '';
+    note.textContent = found.length ? '' : v ? '沒有找到這樣的資料夾。路徑對的話，按「用這個」就用它' : '';
+    if (found.length) list.append(lgroup(found.map((x) => ({ kind: 'folder', title: (x.name || x.path) + (x.n ? '（' + x.n + ' 個對話）' : ''), where: x.path, on: x.path === homeCwd, go: () => choose(x.path) }))));
+  };
+  inp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(fill, 150); });
+  inp.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') { e.preventDefault(); choose(inp.value); }
+    else if (e.key === 'ArrowDown') { const f = list.querySelector('.lrow'); if (f) { e.preventDefault(); f.focus(); } }
+    e.stopPropagation();   // (the menu's own keys - Tab closes it - are for its rows, not this field)
+  });
+  use.addEventListener('click', () => choose(inp.value));
+  back.addEventListener('click', () => { clearTimeout(timer); asked++; menu.textContent = ''; menu.classList.remove('hp-on'); menu.style.height = ''; menu.append(...was); menu.scrollTop = wasTop; const c = [...menu.querySelectorAll('.lrow')].find((x) => /輸入資料夾路徑/.test(x.textContent)) || menu.querySelector('.lrow'); if (c) c.focus({ preventScroll: true }); /* (back where it was, on the row it was left by) */ });
+  menu.scrollTop = 0; fill(true);
+  // a computer: straight into the field. A touch screen: not - its keyboard would come up over the folders (asked
+  // 2026-12-01: "the keyboard opens by itself, nothing can be seen"); the field is pressed to type
+  if (!onTouch()) { inp.focus({ preventScroll: true }); try { inp.setSelectionRange(0, inp.value.length); } catch (e) {} } else back.focus({ preventScroll: true });   /* (a button: no keyboard) */
+}
 function homePick(btn) {
   if (moreOpen) { const again = moreOpen.btn === btn; moreClose(); if (again) return; }
   const folders = homeFolders();
@@ -3610,7 +3652,7 @@ function homePick(btn) {
   const typing = homeTypePath, fl = [...folders];
   if (homeCwd && !typing && !fl.some(([c]) => c === homeCwd)) fl.unshift([homeCwd, folderName(homeCwd)]);
   const rows = fl.map(([cwd, name]) => ({ kind: 'folder', title: name, where: cwd, on: !typing && cwd === homeCwd, go: () => { homeCwd = cwd; done(); } }));
-  rows.push({ kind: 'folder', title: '輸入資料夾路徑…', on: typing, go: () => { homeTypePath = true; moreClose(); drawHome(); const f = $('homeFolderPath'); if (f) f.focus(); } });
+  rows.push({ kind: 'folder', title: '輸入資料夾路徑…', on: typing, go: () => homePathLevel(menu) });
   if (!REMOTE) rows.push({ kind: 'folder', title: '選其他資料夾…', go: async () => { moreClose(); try { const r = await api('/api/pick-folder', {}); if (r.data.path) { homeCwd = r.data.path; homeTypePath = false; drawHome(); } } catch (e) { say('看板程序沒有回應', true); } } });
   if (rows.length) menu.append(el('div', 'more-g', '開新對話在'), lgroup(rows));
   // the conversations: pressed, it is opened (asked 2026-11-30: "I pressed it, why does it not open"), and what was typed
@@ -3648,15 +3690,13 @@ function homePick(btn) {
   if (cur && cur.getBoundingClientRect().bottom > menu.getBoundingClientRect().bottom) cur.scrollIntoView({ block: 'nearest' });
 }
 function drawHomeDaily() {
-  const again = view === 'home';   // drawn again where it is (a poll): the list stays where it was scrolled to
   view = 'home'; active = null; closeStream(); setPlace('');
   homeShape = homeShapeNow();
-  // a phone: the first page is shown (the list of sessions is also 對話, in the bar at the bottom)
-  const phone = phoneWide();
-  $('app').classList.toggle('viewing', phone);
+  // a phone: the first page is shown (the list of sessions is 對話, in the bar at the bottom)
+  $('app').classList.toggle('viewing', phoneWide());
   const main = $('main');
   main.textContent = '';
-  const pane = el('div', 'pane home-pane home-new' + (phone ? ' home-phone' : ''));
+  const pane = el('div', 'pane home-pane home-new');
   { const c = officeCounts(), cap = el('div', 'home-cap'); cap.id = 'homeChips'; cap.setAttribute('role', 'group'); cap.setAttribute('aria-label', '各狀態有幾個，按了到辦公室看');
     const shown = homeChipKinds(c);
     for (const k of shown) {
@@ -3667,8 +3707,7 @@ function drawHomeDaily() {
     }
     cap.lastChild.append(el('span', 'home-go-mark', '›'));
     pane.append(cap); }
-  // (a phone: no greeting, no examples - asked 2026-11-30: "nobody presses the choices you give me"; the list instead)
-  if (!phone) pane.append(el('h2', 'home-greet', '今天要做什麼？'));
+  pane.append(el('h2', 'home-greet', '今天要做什麼？'));
   // the box: what to do; where (a folder for a new conversation, or a conversation open on the board to go on in); start
   const folders = homeFolders(), mine = homeMine();
   if (!homeCwd && folders[0]) homeCwd = folders[0][0];   // a folder picked by hand stays, listed first
@@ -3722,51 +3761,19 @@ function drawHomeDaily() {
   box.append(ta, row);
   // what this computer still lacks to run it (lib/setup.js), only when something is missing
   const fix = el('div', 'home-fix');
-  let lst = null;
-  if (phone) {
-    // A phone (asked 2026-11-30): between the counts and the box, the left column's list of sessions - all of them, the
-    // same rows (drawList draws it, listRows), scrolled on its own; the counts and the box stay where they are
-    lst = el('nav', 'list home-list'); lst.id = 'homeList'; lst.setAttribute('aria-label', '所有 session');
-    lst.addEventListener('scroll', () => { homeListTop = lst.scrollTop; }, { passive: true });
-    // the box can be folded away to a round button at the bottom right (kept by this browser); what was typed stays in it
-    box.id = 'homeAskBox';
-    const fold = el('button', 'btn home-fold'); fold.type = 'button'; fold.innerHTML = ICON_DOWN;
-    fold.setAttribute('aria-label', '收起輸入框'); fold.title = '收起輸入框（右下角的圓鈕可以再打開）'; fold.setAttribute('aria-controls', 'homeAskBox');
-    const fab = el('button', 'home-fab'); fab.type = 'button'; fab.id = 'homeFab'; fab.innerHTML = ICON_CHAT;
-    fab.setAttribute('aria-label', '打開輸入框'); fab.title = '打開輸入框，跟 Claude 說要做什麼'; fab.setAttribute('aria-controls', 'homeAskBox');
-    const setFold = (v) => {
-      pane.classList.toggle('ask-folded', v); box.hidden = v; fab.hidden = !v;
-      fold.setAttribute('aria-expanded', String(!v)); fab.setAttribute('aria-expanded', String(!v));
-    };
-    fold.addEventListener('click', () => { homeFoldSet(true); setFold(true); fab.focus({ preventScroll: true }); });
-    fab.addEventListener('click', () => { homeFoldSet(false); setFold(false); ta.focus(); const n = ta.value.length; try { ta.setSelectionRange(n, n); } catch (e) {} });
-    box.prepend(fold);
-    setFold(homeFolded() && !homeShowAsk); homeShowAsk = false;   // (words back from a conversation not taken: shown)
-    pane.append(fix, lst, box, bad, fab);   // (no 「開始使用」 here: asked 2026-11-30 - the list is what the page is for)
-  } else {
-    if (!hmVeteran()) pane.querySelector('.home-greet').after(el('p', 'home-pitch', '同時讓好幾個 Claude 做事，你只管回答和驗收'));
-    pane.append(box, bad, fix);
-  }
+  if (!hmVeteran()) pane.querySelector('.home-greet').after(el('p', 'home-pitch', '同時讓好幾個 Claude 做事，你只管回答和驗收'));
+  pane.append(box, bad, fix);
   hmLoad(fix);
   if (keep.restorable.length) {   // after a restart: the terminal sessions to bring back (main's line, at the top)
     const r = el('div', 'setup-ready'), b = el('button', 'btn primary', '到辦公室還原'); b.type = 'button'; b.addEventListener('click', () => drawOffice());
     r.append(el('span', '', '上次看板停止時還開著的終端機 session 有 ' + keep.restorable.length + ' 個，可以開回來。'), b); pane.prepend(r);
   }
-  const homeScroll = el('div', 'scroll home-scroll' + (phone ? ' home-scroll-phone' : '')); homeScroll.style.scrollbarGutter = 'stable';
+  const homeScroll = el('div', 'scroll home-scroll'); homeScroll.style.scrollbarGutter = 'stable';
   homeScroll.append(pane);
   main.append(homeScroll);
   listShape = '';
   drawList();
-  if (lst) lst.scrollTop = again ? homeListTop : 0;
 }
-// the phone's first page: where its list was scrolled to (kept while the page is drawn again), and whether its box is folded
-let homeListTop = 0, homeShowAsk = false;
-const HOME_FOLD = 'sb.homeAskFold';
-const homeShort = () => innerHeight / (VP.rectPerCss || 1) < 620;
-const homeFolded = () => { let v = null; try { v = localStorage.getItem(HOME_FOLD); } catch (e) {} return v === '1' || (v !== '0' && homeShort()); };
-const homeFoldSet = (v) => { try { localStorage.setItem(HOME_FOLD, v ? '1' : '0'); } catch (e) {} };   // ('0': opened by you - kept open on a small screen too)
-const ICON_DOWN = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
-const ICON_CHAT = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/><path d="M12 8.5v7M8.5 12h7"/></svg>';
 // The first page is the new conversation, for everybody (2026-11-30: the newcomers' page and its demo are gone; a newcomer
 // is shown the board itself, a part at a time: startTour, below). drawHome(true) (#welcome, 新手導覽 in 更多 and the side) shows the tour again.
 // what the poll compares with. Only what changes how it is laid out (review 2026-11-30: any session changing state drew it
@@ -3774,14 +3781,14 @@ const ICON_CHAT = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" s
 // session to go on in, and whether there is a folder to start in. A count that changes is put in its chip
 // where it is (homeNumbers).
 const homeChipKinds = (c) => ['wait', 'stuck', 'run', 'done', 'idle'].filter((k) => c[k] || k === 'wait' || k === 'run' || k === 'idle');
-const homeShapeNow = () => hmShape() + '#' + homeChipKinds(officeCounts()).join() + '#' + (homeMine().length > 0) + '#' + (homeFolders().length > 0) + '#' + (phoneWide() ? 'p' : '');   // (a phone's page and a computer's are laid out apart)
+const homeShapeNow = () => hmShape() + '#' + homeChipKinds(officeCounts()).join() + '#' + (homeMine().length > 0) + '#' + (homeFolders().length > 0);
 function homeNumbers() {
   const c = officeCounts();
   for (const b of document.querySelectorAll('#homeChips button[data-k]')) { const k = b.dataset.k, n = b.querySelector('b'); if (n && n.textContent !== String(c[k])) n.textContent = String(c[k]); b.title = '到辦公室看' + DESK[k] + '的 ' + c[k] + ' 個'; }
 }
 function drawHome(x) {
-  if (homeCarry) { homeDraft = homeDraft.trim() ? homeDraft.replace(/\s+$/, '') + '\n' + homeCarry.text : homeCarry.text; homeCarry = null; homeShowAsk = true; if (phoneWide()) homeFoldSet(false); }   // (not taken: back in this box, shown)
-  drawHomeDaily(); homeShowAsk = false;
+  if (homeCarry) { homeDraft = homeDraft.trim() ? homeDraft.replace(/\s+$/, '') + '\n' + homeCarry.text : homeCarry.text; homeCarry = null; }   // (not taken: back in this box, shown)
+  drawHomeDaily();
   if (tour) tour.place();   // (redrawn under the tour: what it lights is a new element)
   else if (x === true) setTimeout(() => startTour(), 0);   // (after the bar at the bottom of a phone is drawn)
   else tourMaybe();
@@ -3793,7 +3800,7 @@ const TOUR_SEEN = 'sb.tour';
 let tour = null, tourWait = 0, tourDone = false;   // the tour open: { place, end }; a start waiting for the page to be laid out; ended on this page
 function tourSteps() {
   const tab = (k) => document.querySelector('#tabbar [data-tab="' + k + '"]');
-  const ask = { at: () => { const a = $('homeAsk'); return a && a.getClientRects().length ? a : $('homeFab'); }, t: '從這裡開始', s: '打一句要它做的事，按 Enter，就在選好的資料夾開一個新對話。' };
+  const ask = { at: () => $('homeAsk'), t: '從這裡開始', s: '打一句要它做的事，按 Enter，就在選好的資料夾開一個新對話。' };
   const all = phoneWide() ? [ask,
     { at: () => tab('list'), t: '你所有的對話', s: '每個對話一行，看得到它在做事、做完了，還是在等你回應。點一下就打開。' },
     { at: () => tab('office'), t: '辦公室', s: '每個資料夾一間。關掉的舊對話也在這裡，搜得到、接得回來。' },
@@ -4170,11 +4177,16 @@ function moreClose(focus) {
   if (focus) btn.focus();
   if (headWait) { headWait = false; drawHead(); if (focus) { const nb = document.querySelector('#head .head-acts .more-btn'); if (nb) nb.focus(); } }   // (the heading drawn anew: focus to its new ⋯)
 }
-document.addEventListener('click', (e) => { if (moreOpen && !moreOpen.wrap.contains(e.target) && !moreOpen.menu.contains(e.target)) moreClose(); });
+// (where the press was, by the path it took when it was made: the menu may change under it - 要交給誰 going a level in takes
+// the row pressed away - and something outside may take itself away too; neither is judged by where the node is now)
+document.addEventListener('click', (e) => { if (!moreOpen) return; const path = e.composedPath ? e.composedPath() : [e.target]; if (!path.includes(moreOpen.wrap) && !path.includes(moreOpen.menu)) moreClose(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && moreOpen) { e.stopPropagation(); moreClose(true); } }, true);
-window.addEventListener('resize', () => moreClose());
+// typing in a field of the open menu (輸入資料夾路徑…): the keyboard coming up changes the height and may move the page
+const moreTyping = () => !!(moreOpen && onTouch() && document.activeElement && moreOpen.menu.contains(document.activeElement) && document.activeElement.matches('input, textarea'));   /* (a touch screen: where a keyboard comes up - a computer's menu goes on closing when its window changes) */
+let moreW = innerWidth;
+window.addEventListener('resize', () => { const w = innerWidth !== moreW; moreW = innerWidth; if (w || !moreTyping()) moreClose(); });   // (the keyboard coming up changes only the height: a menu with a field in it stays - review 2026-11-30)
 // (not a field's own text scrolling: a path field scrolls back to its start when it loses focus to the menu - review 2026-11-30)
-document.addEventListener('scroll', (e) => { if (moreOpen && !moreOpen.menu.contains(e.target) && !(e.target.matches && e.target.matches('input, textarea'))) moreClose(); }, true);
+document.addEventListener('scroll', (e) => { if (moreOpen && !moreOpen.menu.contains(e.target) && !(e.target.matches && e.target.matches('input, textarea')) && !moreTyping()) moreClose(); }, true);   // (typing in the menu: the page may be moved to show the field)
 function moreMenu(items, label, face) {
   const wrap = el('span', 'more-wrap'), btn = el('button', 'more-btn' + (face ? ' more-face' : ''), face || '⋯'), menu = el('div', 'more-menu');
   btn.type = 'button'; btn.title = label; btn.setAttribute('aria-label', label); btn.setAttribute('aria-haspopup', 'menu'); btn.setAttribute('aria-expanded', 'false');
@@ -7842,13 +7854,16 @@ function pickClose(back) {
 function pickPlace() {
   if (!pick.box || !pick.for) return;
   if (!pick.for.isConnected) return pickClose();
-  // measured on the screen and set back divided by the page's text size, as the tooltip (tipPlace)
-  const z = pickZ(), r = pick.for.getBoundingClientRect(), m = 8, gap = 4;
-  pick.box.style.minWidth = Math.min(r.width, innerWidth - 2 * m) / z + 'px';
-  const b = pick.box.getBoundingClientRect();
-  const below = r.bottom + gap, above = r.top - gap - b.height;
-  const top = below + b.height > innerHeight - m && above > m ? above : Math.max(m, Math.min(below, innerHeight - b.height - m));
-  pick.box.style.top = top / z + 'px'; pick.box.style.left = Math.max(m, Math.min(r.left, innerWidth - b.width - m)) / z + 'px';
+  // measured on the screen and set in the page's own px (the text size: VP.rectPerCss, as 要交給誰's menu - 2026-11-30, a
+  // phone at a larger text size: the list ran past the right edge)
+  const vp = typeof VP === 'object' && VP ? VP : {}, k = vp.rectPerCss || pickZ(), W = vp.widthCss || innerWidth / k, H = innerHeight / k, m = 8, gap = 4;   // (VP: fitViewport; this part runs on its own in tests/pick.test.js)
+  const q = pick.for.getBoundingClientRect(), r = { left: q.left / k, top: q.top / k, bottom: q.bottom / k, width: q.width / k };
+  pick.box.style.setProperty('--pick-max', Math.max(120, W - 2 * m) + 'px');
+  pick.box.style.minWidth = Math.min(r.width, W - 2 * m) + 'px';
+  const c = pick.box.getBoundingClientRect(), bw = c.width / k, bh = c.height / k;
+  const below = r.bottom + gap, above = r.top - gap - bh;
+  const top = below + bh > H - m && above > m ? above : Math.max(m, Math.min(below, H - bh - m));
+  pick.box.style.top = top + 'px'; pick.box.style.left = Math.max(m, Math.min(r.left, W - bw - m)) + 'px';
 }
 function pickOpen(field, cls, build) {
   pickClose();
@@ -7991,6 +8006,7 @@ function timeOpen(f) {
   box.append(el('div', 'pt-head', '時　　分'), el('div', 'pt-cols'));
   box.lastChild.append(hc, mc);
   for (const c of [hc, mc]) { const on = c.querySelector('.on'); if (on) c.scrollTop = on.offsetTop - c.clientHeight / 2 + on.offsetHeight / 2; }
+  pickPlace();   // (placed again with its columns in: it was placed empty - review 2026-11-30)
   pick.key = (e) => {
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { h = (h + (e.key === 'ArrowUp' ? 23 : 1)) % 24; set(); pickClose(); timeOpen(f); return true; }
     if (e.key === 'Enter') { set(); pickClose(true); return true; }
