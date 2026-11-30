@@ -860,6 +860,8 @@
   .cmp .cmp-note { color: var(--dim); font-size: var(--fs-sm); margin: 0 0 12px; padding: 0 12px; line-height: 1.6; } .cmp .cmp-item { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); margin: 0 0 12px; padding: 8px 12px; } .cmp .cmp-item > summary { cursor: pointer; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; } .cmp .cmp-kind { margin-left: auto; font-size: var(--fs-xs); color: var(--dim); border: 1px solid var(--rule, var(--line)); border-radius: 999px; padding: 0 8px; } .cmp .cmp-kind.has { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); } .cmp .seg { margin: 8px 0; } .cmp .cmp-text { max-width: none; }
   button.modelbtn, button.idbtn { border: 1px solid transparent; background: var(--btn); border-radius: var(--r-m); padding: 1px 8px; cursor: pointer; font: inherit; color: inherit; }
   button.modelbtn:hover, button.idbtn:hover { border-color: var(--accent); }
+  button.idbtn { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; font-size: var(--fs-xs); }
+  button.idbtn .ico { width: 13px; height: 13px; margin: 0; flex: none; }
   .modelpop { position: fixed; z-index: 70; width: min(380px, calc((100vw - 24px) / var(--zv, var(--z, 1)))); background: var(--bg); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); box-shadow: var(--sh-pop); padding: 12px 14px; display: grid; gap: 8px; }
   .modelpop .mp-t { font-weight: 600; font-size: var(--fs-md); margin-bottom: 4px; } .modelpop .mp-tip { color: var(--dim); font-size: var(--fs-xs); margin-top: 4px; } .modelpop .seg { flex-wrap: wrap; } .modelpop .mp-a { display: flex; gap: 8px; flex-wrap: wrap; } .modelpop .mp-ask { border-top: 1px solid var(--rule, var(--line)); padding-top: 8px; display: grid; gap: 6px; }
   /* the 外掛 page */
@@ -1121,7 +1123,12 @@
   .top .head { border-bottom: 0; }
   .info { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; align-items: start; padding: 7px 20px; border-top: 1px solid var(--rule, var(--line)); font-size: var(--fs-sm); color: var(--dim); }
   .info[hidden] { display: none; }
-  .info .chips { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; min-height: 24px; }
+  .info .chips { display: flex; flex-wrap: nowrap; gap: 4px 16px; align-items: center; min-height: 24px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .info .chips::-webkit-scrollbar { display: none; }
+  .info .chips > * { flex: none; white-space: nowrap; }
+  .info .chips.sw-r { -webkit-mask-image: linear-gradient(90deg, #000 90%, transparent); mask-image: linear-gradient(90deg, #000 90%, transparent); }
+  .info .chips.sw-l { -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%); mask-image: linear-gradient(90deg, transparent, #000 10%); }
+  .info .chips.sw-l.sw-r { -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent); }
   /* a figure that is a share of a limit: a bar that fills, the number after it */
   .info .chips .gauge { display: inline-flex; align-items: center; gap: 8px; }
   .info .chips .bar { display: inline-block; width: 72px; height: 6px; border-radius: var(--r-s); background: var(--line); overflow: hidden; flex: none; }
@@ -1539,6 +1546,8 @@
     :is(.info:not(.open) .chips, .head.chat .who .t .tt).sw-l.sw-r { -webkit-mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); }
     .info:not(.open) .chips > :is([data-k]:not([data-k="id"]), .task-chip:empty) { display: none; }   /* (the ID stays: the first of the line, easy to find - asked 2026-11-30) */
     .info:not(.open) .chips > * { flex: none; white-space: nowrap; }
+    .info.open .chips { flex-wrap: wrap; overflow-x: visible; -webkit-mask-image: none; mask-image: none; }   /* (unfolded on a phone: all of them, wrapped) */
+    .info.open .chips > * { flex: 0 1 auto; white-space: normal; }
     /* (folded on a narrow phone the ID, the cost and the context are what fits; the model is in the unfolded row, one tap
        away - with the ID first it was a stub cut at the edge: review 2026-11-30) */
     @media (max-width: 420px) { .info:not(.open) .chips > .modelbtn { display: none; } .info:not(.open) .chips .gauge .bar { display: none; } }
@@ -3132,6 +3141,7 @@ function swipeRow(e, key) {
   let placed = !key || !swipeAt.has(key);
   e.addEventListener('scroll', () => { if (placed && key) swipeAt.set(key, e.scrollLeft); mark(); }, { passive: true });
   if (window.ResizeObserver) new ResizeObserver(mark).observe(e);
+  if (window.MutationObserver) new MutationObserver(() => requestAnimationFrame(mark)).observe(e, { childList: true, subtree: true, characterData: true });   // (a figure filled in later - the running helpers - makes it longer)
   // (after what goes in it is in: the caller fills it in the same moment)
   requestAnimationFrame(() => { if (!placed) { e.scrollLeft = swipeAt.get(key); placed = true; } mark(); });
   return e;
@@ -3685,7 +3695,7 @@ function drawHomeDaily() {
     fold.addEventListener('click', () => { homeFoldSet(true); setFold(true); fab.focus({ preventScroll: true }); });
     fab.addEventListener('click', () => { homeFoldSet(false); setFold(false); ta.focus(); const n = ta.value.length; try { ta.setSelectionRange(n, n); } catch (e) {} });
     box.prepend(fold);
-    setFold(homeFolded() && !homeDraft.trim());   // (words in it - typed before, or back from a conversation not taken: shown)
+    setFold(homeFolded() && !homeShowAsk); homeShowAsk = false;   // (words back from a conversation not taken: shown)
     pane.append(fix, lst, box, bad, fab);   // (no 「開始使用」 here: asked 2026-11-30 - the list is what the page is for)
   } else {
     if (!hmVeteran()) pane.querySelector('.home-greet').after(el('p', 'home-pitch', '同時讓好幾個 Claude 做事，你只管回答和驗收'));
@@ -3704,7 +3714,7 @@ function drawHomeDaily() {
   if (lst) lst.scrollTop = again ? homeListTop : 0;
 }
 // the phone's first page: where its list was scrolled to (kept while the page is drawn again), and whether its box is folded
-let homeListTop = 0;
+let homeListTop = 0, homeShowAsk = false;
 const HOME_FOLD = 'sb.homeAskFold';
 const homeShort = () => innerHeight / (VP.rectPerCss || 1) < 620;
 const homeFolded = () => { let v = null; try { v = localStorage.getItem(HOME_FOLD); } catch (e) {} return v === '1' || (v !== '0' && homeShort()); };
@@ -3724,7 +3734,7 @@ function homeNumbers() {
   for (const b of document.querySelectorAll('#homeChips button[data-k]')) { const k = b.dataset.k, n = b.querySelector('b'); if (n && n.textContent !== String(c[k])) n.textContent = String(c[k]); b.title = '到辦公室看' + DESK[k] + '的 ' + c[k] + ' 個'; }
 }
 function drawHome(x) {
-  if (homeCarry) { homeDraft = homeDraft.trim() ? homeDraft.replace(/\s+$/, '') + '\n' + homeCarry.text : homeCarry.text; homeCarry = null; }   // (not taken: back in this box)
+  if (homeCarry) { homeDraft = homeDraft.trim() ? homeDraft.replace(/\s+$/, '') + '\n' + homeCarry.text : homeCarry.text; homeCarry = null; homeShowAsk = true; }   // (not taken: back in this box, shown)
   drawHomeDaily();
   if (tour) tour.place();   // (redrawn under the tour: what it lights is a new element)
   else if (x === true) setTimeout(() => startTour(), 0);   // (after the bar at the bottom of a phone is drawn)
@@ -11480,7 +11490,9 @@ async function loadStats(sid) {
   box.textContent = '';
   // Figures on the left (they wrap among themselves on a narrow window), "more" pinned to the right of the first line.
   const chips = el('div', 'chips');
-  box.append(chips); swipeRow(chips, 'figures:' + sid);   // (folded on a phone: what does not fit slides into view under a finger)
+  box.append(chips); swipeRow(chips, 'figures:' + sid);
+  // (a mouse: its wheel moves the line sideways when there is more of it)
+  chips.addEventListener('wheel', (e) => { const max = chips.scrollWidth - chips.clientWidth; if (max < 2 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; const to = Math.max(0, Math.min(max, chips.scrollLeft + e.deltaY)); if (to === chips.scrollLeft) return; e.preventDefault(); chips.scrollLeft = to; }, { passive: false });   // (folded on a phone: what does not fit slides into view under a finger)
   const chip = (label, value, title, k) => { const s = el('span'); s.append(label + ' ', el('b', '', value)); if (title) s.title = title; if (k) s.dataset.k = k; chips.append(s); };
   // A share of a limit: label, a bar filled to that share, the percentage, and a note after it. Blue below 70%, amber from 70%, red from 90%.
   const gauge = (label, pct, note, title) => {
@@ -11496,7 +11508,7 @@ async function loadStats(sid) {
   // 8 shown, the whole copied. The first of the line, before 花費, and shown on a phone with the line folded too (asked
   // 2026-11-30: easy to find)
   {
-    const b = el('button', 'idbtn', ''); b.type = 'button'; b.dataset.k = 'id'; b.append('ID ', el('b', '', sid.slice(0, 8)));
+    const b = el('button', 'idbtn', ''); b.type = 'button'; b.dataset.k = 'id'; b.innerHTML = COPY_ICO; b.append('ID');   // (small: a copy button, not the ID itself - asked 2026-11-30)
     b.title = 'session ID：' + sid + '。按一下複製完整的 ID，貼給另一個對話，就能請它傳訊息給這個 session';
     b.setAttribute('aria-label', '複製 session ID ' + sid);
     b.addEventListener('click', async (ev) => { ev.stopPropagation(); try { await copyText(sid); say('已複製 session ID：' + sid); } catch (e) { say('複製不了，請自己選取：' + sid, true); } });
