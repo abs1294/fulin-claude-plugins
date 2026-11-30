@@ -993,6 +993,8 @@
   .card.ask .opt.not-chosen { opacity: .45; }
   .card.ask .own-ans { margin-top: 4px; padding: 4px 8px; border-left: 3px solid var(--green); font-size: var(--fs-md); overflow-wrap: anywhere; }
   .card.ask .own-ans span { color: var(--dim); }
+  /* a question skipped: a small grey label (a state, not an answer), its choices all dimmed as not taken */
+  :is(.card.ask, .answered) .skip-ans { display: inline-flex; justify-self: start; align-self: start; align-items: center; margin-top: 6px; padding: 2px 10px; border-radius: 999px; background: var(--fill, var(--hover)); color: var(--dim); font-size: var(--fs-sm); }
   .answered { margin: 0 0 14px; padding: 8px 12px; border-left: 3px solid var(--rule, var(--line)); font-size: var(--fs-md); overflow-wrap: anywhere; }
   .answered .ah { font-size: var(--fs-sm); color: var(--dim); margin-bottom: 2px; }
   .answered .ar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; padding: 3px 0; }
@@ -3141,7 +3143,8 @@ function swipeRow(e, key) {
   let placed = !key || !swipeAt.has(key);
   e.addEventListener('scroll', () => { if (placed && key) swipeAt.set(key, e.scrollLeft); mark(); }, { passive: true });
   if (window.ResizeObserver) new ResizeObserver(mark).observe(e);
-  if (window.MutationObserver) new MutationObserver(() => requestAnimationFrame(mark)).observe(e, { childList: true, subtree: true, characterData: true });   // (a figure filled in later - the running helpers - makes it longer)
+  let due = 0;
+  if (window.MutationObserver) new MutationObserver(() => { if (!due) due = requestAnimationFrame(() => { due = 0; mark(); }); }).observe(e, { childList: true, subtree: true, characterData: true });   // (a figure filled in later - the running helpers - makes it longer)
   // (after what goes in it is in: the caller fills it in the same moment)
   requestAnimationFrame(() => { if (!placed) { e.scrollLeft = swipeAt.get(key); placed = true; } mark(); });
   return e;
@@ -3734,8 +3737,8 @@ function homeNumbers() {
   for (const b of document.querySelectorAll('#homeChips button[data-k]')) { const k = b.dataset.k, n = b.querySelector('b'); if (n && n.textContent !== String(c[k])) n.textContent = String(c[k]); b.title = '到辦公室看' + DESK[k] + '的 ' + c[k] + ' 個'; }
 }
 function drawHome(x) {
-  if (homeCarry) { homeDraft = homeDraft.trim() ? homeDraft.replace(/\s+$/, '') + '\n' + homeCarry.text : homeCarry.text; homeCarry = null; homeShowAsk = true; }   // (not taken: back in this box, shown)
-  drawHomeDaily();
+  if (homeCarry) { homeDraft = homeDraft.trim() ? homeDraft.replace(/\s+$/, '') + '\n' + homeCarry.text : homeCarry.text; homeCarry = null; homeShowAsk = true; if (phoneWide()) homeFoldSet(false); }   // (not taken: back in this box, shown)
+  drawHomeDaily(); homeShowAsk = false;
   if (tour) tour.place();   // (redrawn under the tour: what it lights is a new element)
   else if (x === true) setTimeout(() => startTour(), 0);   // (after the bar at the bottom of a phone is drawn)
   else tourMaybe();
@@ -9790,7 +9793,7 @@ function node(it) {
     if (markAnswered(it)) return null;
     const a = el('div', 'answered');
     a.append(el('div', 'ah', '你的回答'));
-    for (const p of it.answers) { const row = el('div', 'ar'); row.append(el('span', 'aq2', p.question), el('b', '', p.answer)); a.append(row); }
+    for (const p of it.answers) { const row = el('div', 'ar'), ans = String(p.answer || ''), skip = SKIPPED_WORDS.has(ans) || !ans.trim(); row.append(el('span', 'aq2', p.question), skip ? el('span', 'skip-ans', '已跳過，沒有回答') : el('b', '', p.answer)); a.append(row); }   // (a question skipped: the same label as on the form)
     return a;
   }
   if (it.role === 'error') { const c = el('div', 'card err'); c.append(el('div', 'q', '出錯了'), el('div', '', it.text)); return c; }
@@ -10052,6 +10055,9 @@ function askCard(it) {
 // The answers to a form, marked on the form above them (the last copy of those questions on the page): the choices
 // taken lit and ticked, the others dimmed; an answer that is not one of the choices (written in, or 「Other」) under
 // its question. false when the form is not there.
+// what the form sends for a question not answered, word for word (now, and in 0.28.12): only these are shown as skipped -
+// words of your own that begin the same way are your answer (review 2026-11-30)
+const SKIPPED_WORDS = new Set(['（這題跳過，沒有回答）', '（沒有回答：你自己判斷，照你推薦的做）']);
 function markAnswered(it) {
   const col = $('col'); if (!col || !Array.isArray(it.answers) || !it.answers.length) return false;
   const key = it.answers.map((p) => String(p.question || '')).join('\u0001');
@@ -10066,6 +10072,8 @@ function markAnswered(it) {
       row.classList.add(on ? 'chosen' : 'not-chosen'); if (on) { hit++; row.querySelector('.ob').textContent = '✓'; }
     }
     // words of your own (or more than the choices say): written under the question, as you gave them
+    if (!hit && (SKIPPED_WORDS.has(ans) || !ans.trim())) {   // (word for word: words of your own round it are yours; nothing at all is skipped too)
+    box.append(el('div', 'skip-ans', '已跳過，沒有回答')); continue; }
     if (!hit || parts.length > hit) { const own = el('div', 'own-ans'); own.append(el('span', '', '你的回答：'), el('b', '', ans)); box.append(own); }
   }
   c.classList.add('done');
@@ -11492,7 +11500,7 @@ async function loadStats(sid) {
   const chips = el('div', 'chips');
   box.append(chips); swipeRow(chips, 'figures:' + sid);
   // (a mouse: its wheel moves the line sideways when there is more of it)
-  chips.addEventListener('wheel', (e) => { const max = chips.scrollWidth - chips.clientWidth; if (max < 2 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; const to = Math.max(0, Math.min(max, chips.scrollLeft + e.deltaY)); if (to === chips.scrollLeft) return; e.preventDefault(); chips.scrollLeft = to; }, { passive: false });   // (folded on a phone: what does not fit slides into view under a finger)
+  chips.addEventListener('wheel', (e) => { const max = chips.scrollWidth - chips.clientWidth; if (max < 2 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * chips.clientWidth : e.deltaY; const to = Math.max(0, Math.min(max, chips.scrollLeft + dy)); if (Math.abs(to - chips.scrollLeft) < 1) return; e.preventDefault(); chips.scrollLeft = to; }, { passive: false });   // (folded on a phone: what does not fit slides into view under a finger)
   const chip = (label, value, title, k) => { const s = el('span'); s.append(label + ' ', el('b', '', value)); if (title) s.title = title; if (k) s.dataset.k = k; chips.append(s); };
   // A share of a limit: label, a bar filled to that share, the percentage, and a note after it. Blue below 70%, amber from 70%, red from 90%.
   const gauge = (label, pct, note, title) => {
