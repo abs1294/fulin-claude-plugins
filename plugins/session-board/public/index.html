@@ -7484,6 +7484,7 @@ const stashBox = (sid) => (active === sid && $('foot') ? $('foot').querySelector
 function stashPut(sid, x) {
   const b = stashBox(sid); if (!b) return false;
   pendingImgs.set(sid, x.imgs.slice()); pendingFiles.set(sid, x.files.slice());
+  if (Array.isArray(x.gone) && x.gone.length) marksGone.set(sid, x.gone.slice()); else marksGone.delete(sid);   // (its own, put aside with it)
   // its marks without their pictures (put aside on another page, or before a reload) would point at nothing
   b.value = x.imgs.length || x.files.length ? x.text : noMarks(x.text); b.dispatchEvent(new Event('input', { bubbles: true })); drawFoot();
   const n = stashBox(sid); if (n) { n.focus(); const at = Math.min(x.caret, n.value.length); try { n.setSelectionRange(at, at); } catch (e) {} }
@@ -7496,7 +7497,7 @@ function stashKey(sid) {
   const imgs = pendingImgs.get(sid) || [], files = pendingFiles.get(sid) || [], has = !!(b.value.trim() || imgs.length || files.length), kept = stashOf(sid);
   if (!has && !kept) return say('輸入框是空的，也沒有暫存的內容');
   if (!has) { stashSave(sid, null); stashPut(sid, kept); return say('已還原暫存的內容'); }
-  const now = { text: b.value, imgs: imgs.slice(), files: files.slice(), caret: b.selectionStart || 0 };
+  const now = { text: b.value, imgs: imgs.slice(), files: files.slice(), gone: (marksGone.get(sid) || []).slice(), caret: b.selectionStart || 0 };
   stashSave(sid, now);
   stashPut(sid, kept || { text: '', imgs: [], files: [], caret: 0 });
   say(kept ? '已對調：框裡的收起來，暫存的拿出來' : keyWord('已暫存。再按一次 Ctrl+S 還原，送出別的訊息後也會自動還原'));
@@ -7563,7 +7564,7 @@ async function moveHeld(was, to) {
   const ta = active === was && $('foot') && $('foot').querySelector('textarea'), kept = [...sessions, ...unstarted].find((y) => y.sessionId === was);
   const typed = ta ? ta.value.replace(/［[檔圖]\d+］/g, '') : draftNow.get(was) !== undefined ? draftNow.get(was) : kept ? kept.draft : undefined;
   draftNow.delete(was); clearTimeout(draftTimers.get(was)); draftTimers.delete(was);
-  for (const held of [pendingImgs, pendingFiles, carry, stashMem, stashSaid, uploading]) if (held.has(was)) { const x = held.get(was); held.delete(was); held.set(to, Array.isArray(x) ? x.slice() : x); }
+  for (const held of [pendingImgs, pendingFiles, marksGone, carry, stashMem, stashSaid, uploading]) if (held.has(was)) { const x = held.get(was); held.delete(was); held.set(to, Array.isArray(x) ? x.slice() : x); }
   toldHeld.delete(was);
   if (typed && typed.trim()) { draftShown.delete(to); await saveDraft(to, typed); }
 }
@@ -8383,6 +8384,46 @@ const pendingImgs = new Map();
 // (asked 2026-11-19: files to look like pictures - a small card and a mark - not a path pasted into the box).
 const pendingFiles = new Map();
 const uploading = new Map();   // sessionId -> files still going up for its next message
+// Pictures and files taken off because their mark went out of the words: sessionId -> [{kind, x}]. Put back when the mark
+// comes back (undo, the words cut and pasted back), so moving a mark round loses nothing.
+const marksGone = new Map();
+const markOf = (kind, tag) => (kind === 'img' ? '［圖' : '［檔') + tag + '］';
+// The words of a box against its pictures and files: one whose mark has been in these words and is not any more is taken
+// off; one taken off whose mark is back is put back. (One whose mark was never in this box - the box drawn again with the
+// words kept without their marks - is left alone.) -> whether anything changed
+function syncMarks(sid, text) {
+  const imgs = pendingImgs.get(sid) || [], files = pendingFiles.get(sid) || [], gone = marksGone.get(sid) || [];
+  let changed = false;
+  for (const [list, kind] of [[imgs, 'img'], [files, 'file']]) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const x = list[i]; if (!x.tag) continue;
+      if (text.includes(markOf(kind, x.tag))) { x.markSeen = true; continue; }
+      if (!x.markSeen) continue;
+      list.splice(i, 1); gone.push({ kind, x }); if (gone.length > GONE_MAX) gone.splice(0, gone.length - GONE_MAX); changed = true;
+    }
+  }
+  for (let i = gone.length - 1; i >= 0; i--) {
+    const g = gone[i], list = g.kind === 'img' ? imgs : files;
+    if (!text.includes(markOf(g.kind, g.x.tag)) || (g.kind === 'img' && imgs.length >= 8)) continue;
+    g.x.markSeen = true; list.push(g.x); list.sort((a, b) => (a.tag || 0) - (b.tag || 0)); gone.splice(i, 1); changed = true;   // (its mark is in the words: out again, off again)
+  }
+  pendingImgs.set(sid, imgs); pendingFiles.set(sid, files);
+  if (gone.length) marksGone.set(sid, gone); else marksGone.delete(sid);
+  return changed;
+}
+// the next number for a picture or a file: the least not in use, by those waiting or those taken off that can come back
+// (each mark stays its own). Kept small: the board reads a mark of up to two figures (lib/chat.js PIC_MARK) - with at most
+// 8 pictures and GONE_MAX taken off, never past 25 (review 2026-11-30: one after another, the numbers grew without end)
+const GONE_MAX = 16;
+// (and past every mark of its kind still written in the box: one whose picture is no longer kept is not given to another -
+// review 2026-11-30)
+const nextTag = (sid, kind, list) => {
+  const box = active === sid && $('foot') ? $('foot').querySelector('textarea') : null, re = kind === 'img' ? /［圖(\d+)］/g : /［檔(\d+)］/g;
+  const used = new Set([...list.map((x) => x.tag || 0), ...(marksGone.get(sid) || []).filter((g) => g.kind === kind).map((g) => g.x.tag || 0), ...[...String(box ? box.value : '').matchAll(re)].map((m) => Number(m[1]))]);
+  let n = 1; while (used.has(n)) n++; return n;
+};
+// one more taken off: the oldest of them let go past GONE_MAX
+const goneAdd = (sid, kind, x) => { const g = [...(marksGone.get(sid) || []), { kind, x }]; marksGone.set(sid, g.slice(-GONE_MAX)); };
 const FILE_LINES = /(?:^|\n\n)((?:［檔\d+］ [^\n]+(?:\n|$))+)$/;   // at the end, or the whole message (files sent with no words)
 const fileKind = (name) => { const m = /\.([a-z0-9]{1,5})$/i.exec(name || ''); return m ? m[1].toUpperCase() : '檔案'; };
 const fileBase = (p) => String(p || '').split(/[\\/]/).pop();
@@ -9133,7 +9174,7 @@ function drawFoot() {
     if (!r.ok) myEchoes.delete(echo);   // not sent: no event will come for it
     sendingNow.delete(s.sessionId);
     if (r.ok) afterSent(s, sentAt, settled);   // words typed while it went stay the draft; the words sent do not
-    if (r.ok) { pendingImgs.delete(s.sessionId); pendingFiles.delete(s.sessionId); files.length = 0; for (const x of document.querySelectorAll('#main .imgstrip')) { x.textContent = ''; x.hidden = true; }
+    if (r.ok) { pendingImgs.delete(s.sessionId); pendingFiles.delete(s.sessionId); marksGone.delete(s.sessionId); files.length = 0; for (const x of document.querySelectorAll('#main .imgstrip')) { x.textContent = ''; x.hidden = true; }
     }
     if (r.ok) { setTimeout(async () => { await poll(); if (active === s.sessionId) drawHead(); }, 600); sentOnce.add(s.sessionId); for (const x of document.querySelectorAll('#main .rolerow')) x.remove(); for (const x of document.querySelectorAll('#main .more')) if (x.textContent === '在下面輸入第一則訊息') x.remove(); }
     if (!r.ok) {
@@ -9220,6 +9261,8 @@ function drawFoot() {
   const imgs = pendingImgs.get(s.sessionId) || [];
   const files = pendingFiles.get(s.sessionId) || [];
   const strip = el('div', 'imgstrip');
+  for (const x of [...imgs, ...files]) if (x.tag) x.markSeen = ta.value.includes(markOf(imgs.includes(x) ? 'img' : 'file', x.tag));   // (drawn again: only marks in this box count)
+  ta.addEventListener('input', () => { if (syncMarks(s.sessionId, ta.value)) drawImgs(); });
   const drawImgs = () => {
     const up = uploading.get(s.sessionId) || 0;
     strip.textContent = ''; strip.hidden = !imgs.length && !files.length && !up;
@@ -9228,7 +9271,8 @@ function drawFoot() {
       const w = el('span', 'thumb'); const im = el('img'); im.src = x.url; im.alt = '要送出的圖片 ' + (i + 1); im.title = x.name + '（' + Math.round(x.data.length * 0.75 / 1024) + ' KB）' + (x.tag ? '。它在文字裡的位置是「［圖' + x.tag + '］」那個記號' : '。沒有指定位置，會排在文字前面');
       const rm = el('button', '', '×'); rm.type = 'button'; rm.setAttribute('aria-label', '拿掉第 ' + (i + 1) + ' 張圖');
       rm.addEventListener('click', () => {
-        imgs.splice(i, 1); pendingImgs.set(s.sessionId, imgs);
+        { const k = imgs.indexOf(x); if (k < 0) return; imgs.splice(k, 1); } pendingImgs.set(s.sessionId, imgs);   // (by the picture, not where it stood: once only)
+        if (x.tag) goneAdd(s.sessionId, 'img', x);   // (taken off with ×: its mark put back brings it back too, as one taken off by its mark)
         if (x.tag) { const t = $('foot') && $('foot').querySelector('textarea'); if (t && t.value.includes('［圖' + x.tag + '］')) { t.value = t.value.split('［圖' + x.tag + '］').join(''); t.dispatchEvent(new Event('input', { bubbles: true })); } }   // its mark goes with it
         drawImgs();
       });
@@ -9238,7 +9282,8 @@ function drawFoot() {
       const w = el('span', 'thumb file'); w.title = x.path + '\n它在文字裡的位置是「［檔' + x.tag + '］」那個記號';
       const rm = el('button', '', '×'); rm.type = 'button'; rm.setAttribute('aria-label', '拿掉「' + x.name + '」');
       rm.addEventListener('click', () => {
-        files.splice(i, 1); pendingFiles.set(s.sessionId, files);
+        { const k = files.indexOf(x); if (k < 0) return; files.splice(k, 1); } pendingFiles.set(s.sessionId, files);
+        goneAdd(s.sessionId, 'file', x);   // (the same)
         const t = $('foot') && $('foot').querySelector('textarea'); if (t && t.value.includes('［檔' + x.tag + '］')) { t.value = t.value.split('［檔' + x.tag + '］').join(''); t.dispatchEvent(new Event('input', { bubbles: true })); }   // its mark goes with it
         drawImgs();
       });
@@ -9267,7 +9312,8 @@ function drawFoot() {
     const had = list.find((x) => x.path === r.data.path);   // the same file twice in one message is one card, one mark
     const box2 = active === sid && $('foot') ? $('foot').querySelector('textarea') : null;
     if (!had) {
-      const tag = Math.max(0, ...list.map((x) => x.tag)) + 1;
+      { const g = marksGone.get(sid); if (g) { const k = g.findIndex((y) => y.kind === 'file' && y.x.path === r.data.path); if (k >= 0) g.splice(k, 1); if (!g.length) marksGone.delete(sid); } }   // (the same file again: a new card, not the old one back as well)
+      const tag = nextTag(sid, 'file', list);
       list.push({ tag, name: f.name, path: r.data.path });
       if (box2) { const a = box2.selectionStart, b = box2.selectionEnd; box2.setRangeText('［檔' + tag + '］', a, b, 'end'); box2.dispatchEvent(new Event('input', { bubbles: true })); box2.focus(); }
     }
@@ -9280,7 +9326,7 @@ function drawFoot() {
       tags.push(0);
       if (!/^image\/(png|jpeg|gif|webp|bmp)$/.test(f.type)) { await uploadFile(f); continue; }   // not a picture: sent as a file, by its path
       if (imgs.length >= 8) { say('一則訊息最多 8 張圖', true); break; }
-      try { const x = await readImage(f); if (tagged) { x.tag = Math.max(0, ...imgs.map((y) => y.tag || 0)) + 1; tags[tags.length - 1] = x.tag; } imgs.push(x); } catch (e) { say('這張圖讀不進來：' + String(e.message || e).slice(0, 60), true); }
+      try { const x = await readImage(f); if (tagged) { const n = nextTag(at.sid, 'img', imgs); if (n <= 99) { x.tag = n; tags[tags.length - 1] = n; } } /* (a mark of up to two figures is what the board reads: past that, put first, without one) */ imgs.push(x); } catch (e) { say('這張圖讀不進來：' + String(e.message || e).slice(0, 60), true); }
     }
     pendingImgs.set(at.sid, imgs);
     // a file among them drew the box again (uploadFile): this box is gone, so the one on the page is drawn with the pictures
@@ -9296,7 +9342,8 @@ function drawFoot() {
     e.preventDefault();
     // Where the caret is now is where it goes: pictures take a moment to read, and the box may be redrawn meanwhile.
     const from = ta.selectionStart, to = ta.selectionEnd;
-    const put = (t) => { const box2 = ta.isConnected ? ta : ($('foot') && $('foot').querySelector('textarea')); if (!box2 || !t) return; const a = Math.min(from, box2.value.length), b = Math.min(to, box2.value.length); box2.setRangeText(t, a, b, 'end'); box2.dispatchEvent(new Event('input', { bubbles: true })); box2.focus(); };
+    const put = (t) => { const box2 = ta.isConnected ? ta : (active === s.sessionId && $('foot') && $('foot').querySelector('textarea')); if (!box2 || !t) return;   // (another conversation open meanwhile: not into its box)
+     const a = Math.min(from, box2.value.length), b = Math.min(to, box2.value.length); box2.setRangeText(t, a, b, 'end'); box2.dispatchEvent(new Event('input', { bubbles: true })); box2.focus(); };
     const mark = (n) => '［圖' + n + '］';
     if (!hasText) {
       // Pictures alone (a screenshot; or something copied that was only pictures): each leaves its mark where the caret was.
@@ -9821,18 +9868,31 @@ function editMsg(m, it) {
   cancel.type = 'button'; go.type = 'button';
   row.append(cancel, go);
   // its pictures, each can be taken off (its mark in the words with it)
-  const keep = Array.isArray(it.imgAt) ? it.imgAt.slice() : [], strip = el('div', 'imgstrip');
+  const keep = Array.isArray(it.imgAt) ? it.imgAt.slice() : [], strip = el('div', 'imgstrip'), offByMark = new Set();
   const drawPics = () => {
     strip.textContent = ''; strip.hidden = !keep.length;
     const marks = [...String(it.text || '').matchAll(/［圖(\d{1,2})］/g)].map((x) => x[1]);
     keep.forEach((at) => {
       const n = it.imgAt.indexOf(at), tag = Array.isArray(it.imgTag) ? it.imgTag[n] || '' : marks.length === it.imgAt.length ? marks[n] : '', w = el('span', 'thumb'), im = el('img'); im.alt = '這則的第 ' + (n + 1) + ' 張圖'; loadPic(active, it.id, at).then((u) => { if (u) im.src = u; });
       const rm = el('button', '', '×'); rm.type = 'button'; rm.setAttribute('aria-label', '不帶第 ' + (n + 1) + ' 張圖'); rm.title = '這張不一起送';
-      rm.addEventListener('click', () => { keep.splice(keep.indexOf(at), 1); if (tag) ta.value = ta.value.split('［圖' + tag + '］').join(''); drawPics(); ta.focus(); });
+      rm.addEventListener('click', () => { if (!keep.includes(at)) return; keep.splice(keep.indexOf(at), 1); if (tag) offByMark.add(at); if (tag) ta.value = ta.value.split('［圖' + tag + '］').join(''); drawPics(); ta.focus(); });
       w.append(im, rm); if (tag) w.append(el('span', 'tag', '圖' + tag)); strip.append(w);
     });
   };
   drawPics();
+  // a picture's mark taken out of the words takes it off; back, it is back (as in the message box)
+  const tagOf = (at) => { const n = it.imgAt.indexOf(at), marks = [...String(it.text || '').matchAll(/［圖(\d{1,2})］/g)].map((x) => x[1]); return Array.isArray(it.imgTag) ? it.imgTag[n] || '' : marks.length === it.imgAt.length ? marks[n] : ''; };
+  ta.addEventListener('input', () => {
+    if (!Array.isArray(it.imgAt)) return;   // (a message without pictures)
+    let changed = false;
+    for (const at of it.imgAt) {
+      const tag = tagOf(at); if (!tag) continue;
+      const there = ta.value.includes('［圖' + tag + '］');
+      if (!there && keep.includes(at)) { keep.splice(keep.indexOf(at), 1); offByMark.add(at); changed = true; }
+      else if (there && offByMark.has(at)) { offByMark.delete(at); keep.push(at); keep.sort((a, b) => it.imgAt.indexOf(a) - it.imgAt.indexOf(b)); changed = true; }
+    }
+    if (changed) drawPics();
+  });
   box.append(strip, ta, el('div', 'hint', '送出後，正在進行的回覆會停下，對話從這則之前接著跑。之後的內容不再顯示，紀錄裡還在。' + (onTouch() ? '' : 'Enter 送出、Shift+Enter 換行、Esc 取消。')), row);
   m.textContent = ''; m.append(box); m.classList.add('editing');
   ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
