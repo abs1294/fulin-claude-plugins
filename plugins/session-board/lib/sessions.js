@@ -128,6 +128,9 @@ function setCodes(list) {
   codes = next;
   if (gone) titleCache.clear(); else for (const [f, c] of titleCache) if (c.res && codes.has(c.res.custom)) titleCache.delete(f);
 }
+// What the scan kept (lib/saidindex.js pastHeads), for a board just started. The scan does not know the board's names
+// (setCodes): a title that is one of them is left to be read here.
+function primeTitles(rows) { for (const r of rows || []) if (r && r.file && r.titles && typeof r.titles === 'object' && !titleCache.has(r.file) && !(r.titles.custom && codes.has(r.titles.custom))) titleCache.set(r.file, { size: r.size, mtimeMs: r.mtime, res: r.titles }); }
 function cachedTitles(file) {
   let st;
   try { st = fs.statSync(file); } catch (e) { return { custom: null, ai: null, scanned: 0 }; }
@@ -392,6 +395,6 @@ function buildSessions(opts = {}, now = Date.now()) {
 }
 
 module.exports = {
-  DEFAULTS, STALE_MS, sidKey, encodeCwd, pidAlive, readRegistry, lastTitles, cachedTitles, setCodes, lastTurnAt, clearedAt,
+  DEFAULTS, STALE_MS, sidKey, encodeCwd, pidAlive, readRegistry, lastTitles, cachedTitles, primeTitles, setCodes, lastTurnAt, clearedAt,
   findTranscript, readSummary, lastMessages, gitBranch, groupOf, groupUnknown, WRITING_MS, compareSessions, buildSessions,
 };

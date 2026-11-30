@@ -145,6 +145,9 @@ function saidOf(file) {
 const saidAtOf = (file) => saidOf(file).at;
 
 const cache = new Map();   // file -> {size, mtimeMs, ends}
+// What the scan kept of each transcript (lib/saidindex.js pastHeads), for a board just started: used only while the
+// transcript has the size and time it had then (ends checks them), not over what has been read here since.
+function prime(rows) { for (const r of rows || []) if (r && r.file && r.ends && typeof r.ends === 'object' && !cache.has(r.file)) cache.set(r.file, { size: r.size, mtimeMs: r.mtime, ends: r.ends }); }
 function ends(file, st) {
   if (!st) { try { st = fs.statSync(file); } catch (e) { return { cwd: '', first: '', last: '', lastAt: 0 }; } }
   const c = cache.get(file);
@@ -314,4 +317,4 @@ function which(projectsDir, keys, now = Date.now()) {
   return out;
 }
 
-module.exports = { interrupted, list, listAsync, dirKey, files, find, which, lastSaid, said, ends, saidAtOf, saidOf, saidLine, DAYS };
+module.exports = { prime, interrupted, list, listAsync, dirKey, files, find, which, lastSaid, said, ends, saidAtOf, saidOf, saidLine, DAYS };

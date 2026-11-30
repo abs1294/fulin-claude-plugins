@@ -32,6 +32,23 @@ function openDb(file) {
   return db;
 }
 
+// The changes made to the database since VERSION 2: one SQL file each (lib/said-sql/NNN-*.sql), run in order by the scan
+// (a process of its own: the first ones take a minute), how far it has got kept in said_meta 'sql'. Not VERSION: a board of
+// an older version takes another version for a database to empty and make again (asked 2026-11-30: an update that changes
+// the database must not break anybody's) - so every step only adds, and can be run again from the start (001's head).
+const SQL_DIR = path.join(__dirname, 'said-sql');
+const sqlSteps = () => { try { return fs.readdirSync(SQL_DIR).filter((n) => /^\d{3}-[\w-]+\.sql$/.test(n)).sort().map((n) => ({ n: Number(n.slice(0, 3)), file: path.join(SQL_DIR, n) })); } catch (e) { return []; } };
+const sqlAt = (db) => { try { const r = db.prepare("SELECT value FROM said_meta WHERE key = 'sql'").get(); return r ? Number(r.value) : 0; } catch (e) { return 0; } };
+function migrate(db) {
+  for (const s of sqlSteps()) {
+    if (s.n <= sqlAt(db)) continue;
+    const text = fs.readFileSync(s.file, 'utf8');
+    db.exec('BEGIN IMMEDIATE');
+    try { if (s.n > sqlAt(db)) { db.exec(text); db.prepare("INSERT OR REPLACE INTO said_meta (key, value) VALUES ('sql', ?)").run(s.n); } db.exec('COMMIT'); }   // (another scan may have done it meanwhile)
+    catch (e) { try { db.exec('ROLLBACK'); } catch (x) {} throw e; }
+  }
+}
+
 // What a line of a transcript has for the search -> [{who, at, text}]
 const ASSISTANT = Buffer.from('"type":"assistant"');
 function wordsOf(line) {
@@ -88,21 +105,73 @@ function scanFile(db, f) {
 
 // All of them. -> {files, read, failed}
 function scan(dbFile, projectsDir) {
+  // (another board's scan on the same database may hold it a while - the first index takes a minute: this one, in a process
+  // of its own, waits for it rather than give up - from its first write on; what still fails is done again by the next scan)
+  Db.open(dbFile, { busyMs: 120000 });
   const db = openDb(dbFile), list = require('./past').files(projectsDir, 0);
-  db.exec('CREATE INDEX IF NOT EXISTS said_by_at ON said (at)');   // (here, in a process of its own: it takes a while the first time)
+  try { migrate(db); } catch (e) {}
+  try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch (e) {}   // (a step can leave hundreds of MB in the -wal file - review 2026-11-30: 481 MB here)
+  try { db.exec('CREATE INDEX IF NOT EXISTS said_by_at ON said (at)'); } catch (e) {}   // (here, in a process of its own: it takes a while the first time)
   const known = new Map(db.prepare('SELECT file, size FROM said_file').all().map((r) => [r.file, Number(r.size)]));
   let failed = 0, read = 0;
   for (const f of list) { const k = known.get(f.file); known.delete(f.file); if (k === f.size) continue; try { scanFile(db, f); read++; } catch (e) { failed++; } }
   for (const file of known.keys()) { if (fs.existsSync(file)) continue; db.prepare('DELETE FROM said WHERE file = ?').run(file); db.prepare('DELETE FROM said_file WHERE file = ?').run(file); }
   if (!failed) db.prepare("INSERT OR REPLACE INTO said_meta (key, value) VALUES ('done', ?)").run(Date.now());
+  try { heads(db, list); } catch (e) {}
   return { files: list.length, read, failed };
+}
+
+// The ends of each transcript changed since the last scan, kept for a board just started (002; lib/past.js prime).
+function heads(db, list) {
+  if (sqlAt(db) < 2) return;
+  const Past = require('./past'), S = require('./sessions');
+  const known = new Map(db.prepare('SELECT file, size, mtime FROM past_head').all().map((r) => [r.file, r]));
+  const put = db.prepare('INSERT OR REPLACE INTO past_head (file, size, mtime, ends, titles) VALUES (?, ?, ?, ?, ?)'), drop = db.prepare('DELETE FROM past_head WHERE file = ?');
+  let n = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const f of list) {
+      const k = known.get(f.file); known.delete(f.file);
+      if (k && Number(k.size) === f.size && Number(k.mtime) === f.mtimeMs) continue;
+      put.run(f.file, f.size, f.mtimeMs, JSON.stringify(Past.ends(f.file, f)), JSON.stringify(S.cachedTitles(f.file)));
+      if (++n % 200 === 0) { db.exec('COMMIT'); db.exec('BEGIN IMMEDIATE'); }   // (not one long hold on the database)
+    }
+    for (const file of known.keys()) drop.run(file);   // (transcripts gone)
+    db.exec('COMMIT');
+  } catch (e) { try { db.exec('ROLLBACK'); } catch (x) {} throw e; }
+}
+// What 002 keeps, for the board to start with -> [{file, size, mtime, ends, titles}] (nothing kept yet: [])
+function pastHeads(dbFile) {
+  if (!fs.existsSync(dbFile)) return [];
+  try { return Db.open(dbFile).prepare('SELECT file, size, mtime, ends, titles FROM past_head').all().map((r) => ({ file: r.file, size: Number(r.size), mtime: Number(r.mtime), ends: JSON.parse(r.ends), titles: JSON.parse(r.titles) })); } catch (e) { return []; }
 }
 
 // -> [[session id, {who, text}]]: for each conversation the latest place, yours before Claude's before what Claude did
 function look(dbFile, want) {
-  const like = '%' + want.replace(/[\\%_]/g, (c) => '\\' + c) + '%', low = want.toLowerCase(), out = new Map();
-  for (const r of openDb(dbFile).prepare("SELECT file, who, text, MIN(who * 100000000000000 - at) AS best FROM said WHERE text LIKE ? ESCAPE '\\' GROUP BY file").all(like)) {
-    const f = openDb(dbFile).prepare('SELECT sid FROM said_file WHERE file = ?').get(r.file); if (!f) continue;
+  const db = openDb(dbFile), like = '%' + want.replace(/[\\%_]/g, (c) => '\\' + c) + '%', low = want.toLowerCase(), out = new Map();
+  // Through the index (001) when it is there and the words are 3 characters or more with no % or _ in them (its LIKE with
+  // an ESCAPE is not looked up through it), and they are in no more than FEW lines: then only those lines are read (2026-11-30,
+  // this computer: KMS, 7 681 lines, 50 ms against 440). Words in very many lines are faster read line by line (Supplier,
+  // 123 387 lines: 700 ms through the index, 490 without), as are the shorter ones - as before.
+  const FEW = 20000;
+  let rows = null;
+  if (sqlAt(db) >= 1 && [...want].length >= 3 && !/[\\%_]/.test(want)) {
+    const ids = db.prepare('SELECT rowid AS id FROM said_fts WHERE text LIKE ? LIMIT ' + (FEW + 1)).all('%' + want + '%').map((r) => r.id);
+    if (ids.length <= FEW) {
+      // the best line of each conversation from who and when alone, then only those lines' words
+      const best = new Map();
+      for (const r of db.prepare('SELECT rowid AS id, file, who, at FROM said WHERE rowid IN (SELECT value FROM json_each(?)) ORDER BY rowid').all(JSON.stringify(ids))) {
+        const k = Number(r.who) * 100000000000000 - Number(r.at), h = best.get(r.file);
+        if (!h || k < h.best) best.set(r.file, { best: k, id: r.id, who: Number(r.who) });
+      }
+      const text = db.prepare('SELECT text FROM said WHERE rowid = ?'), sid = db.prepare('SELECT sid FROM said_file WHERE file = ?');
+      rows = [];
+      for (const [file, x] of best) { const f = sid.get(file), t = text.get(x.id); if (f && t) rows.push({ sid: f.sid, who: x.who, best: x.best, text: t.text }); }
+    }
+  }
+  if (!rows) rows = db.prepare("SELECT f.sid AS sid, s.who AS who, s.text AS text, MIN(s.who * 100000000000000 - s.at) AS best FROM said s JOIN said_file f ON f.file = s.file WHERE s.text LIKE ? ESCAPE '\\' GROUP BY s.file").all(like);
+  for (const r of rows) {
+    const f = r; if (!f.sid) continue;
     const i = r.text.toLowerCase().indexOf(low), a = Math.max(0, i - 24), had = out.get(f.sid);
     if (!had || r.best < had.best) out.set(f.sid, { best: r.best, who: ['you', 'claude', 'did'][r.who], text: (a ? '…' : '') + r.text.slice(a, a + 90) + (a + 90 < r.text.length ? '…' : '') });
   }
@@ -165,4 +234,4 @@ if (!isMainThread && workerData && workerData.saidDb) {
   });
 }
 
-module.exports = { SaidIndex, scan };
+module.exports = { SaidIndex, scan, look, pastHeads, migrate };

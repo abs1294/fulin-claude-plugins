@@ -1531,6 +1531,9 @@ function createServer(token, port, deps = {}) {
   // limited in time) and 「更早的」 then answer from what is remembered instead of reading a thousand files first.
   // everything said in every conversation, for the search (lib/saidindex.js): looked through a minute and a half after starting, then whenever a search finds it a minute old
   const saidIndex = deps.saidIndex || new SaidIndex({ dbFile: path.join(path.dirname(config.CONFIG_FILE), 'said.db'), projectsDir: S.DEFAULTS.projectsDir });
+  // what the last scan kept of each transcript (lib/said-sql/002): the conversations not open listed and searched at once
+  // after a start, not after reading the ends of every transcript again
+  if (!deps.saidIndex && !deps.noTimers) { try { const h = require('./lib/saidindex').pastHeads(saidIndex.dbFile); Past.prime(h); S.primeTitles(h); } catch (e) {} }
   if (!deps.noTimers) { const t = setTimeout(() => { saidIndex.refresh(); }, 90000); if (t.unref) t.unref(); const h = setInterval(() => { saidIndex.refresh(); }, 15 * 60000); if (h.unref) h.unref(); }
   if (!deps.noTimers) setTimeout(() => { Past.listAsync({ projectsDir: S.DEFAULTS.projectsDir, days: 0, limit: 5000 }).catch(() => {}); }, 60000).unref();
 

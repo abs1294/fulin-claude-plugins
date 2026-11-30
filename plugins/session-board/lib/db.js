@@ -31,12 +31,14 @@ function engine() {
 
 const opened = new Map();   // file -> database
 
-function open(file = DB_FILE) {
+// o.busyMs: how long a write waits for another process holding the database (default 3 s; the said index's scan, a
+// process of its own, waits longer - lib/saidindex.js scan)
+function open(file = DB_FILE, o = {}) {
   const key = path.resolve(file);
-  if (opened.has(key)) return opened.get(key);
+  if (opened.has(key)) { const d = opened.get(key); if (o.busyMs) d.exec('PRAGMA busy_timeout = ' + Number(o.busyMs)); return d; }
   fs.mkdirSync(path.dirname(key), { recursive: true });
   const db = new (engine())(key);
-  db.exec('PRAGMA busy_timeout = 3000');
+  db.exec('PRAGMA busy_timeout = ' + (Number(o.busyMs) || 3000));
   db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)');
   db.exec('CREATE TABLE IF NOT EXISTS usage_month (month TEXT PRIMARY KEY, computed_at INTEGER NOT NULL, cost REAL NOT NULL, tokens INTEGER NOT NULL, data TEXT NOT NULL)');
   db.exec('CREATE TABLE IF NOT EXISTS imported (what TEXT PRIMARY KEY, at INTEGER NOT NULL)');
