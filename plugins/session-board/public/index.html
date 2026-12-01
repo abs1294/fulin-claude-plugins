@@ -6471,7 +6471,7 @@ async function tickSched() {
   let r; try { r = await api('/api/schedules'); } catch (e) { return; }
   if (view !== 'sched' || schedEdit || !r.ok) return;
   const shape = JSON.stringify([r.data.notices, r.data.log.map((x) => [x.id, x.status]), r.data.schedules.map((x) => [x.id, x.next, x.enabled])]);
-  let g = null; try { g = await api('/api/goals'); } catch (e) {}
+  const g = await goalsAsk();
   const gs = g && g.ok ? JSON.stringify((g.data.runs || []).filter((x) => x.alive).map((x) => x.runId)) + (g.data.runs || []).length : '';
   if (view !== 'sched' || schedEdit) return;
   if (shape !== schedShape || (goalShape && gs !== goalShape)) drawSched();
@@ -7146,7 +7146,7 @@ function capRows(list, n = 5) {
 async function drawGoals(pane) {
   const inSide = pane.classList.contains('sc-side');
   const box = el(inSide ? 'section' : 'div', inSide ? 'sc-card' : ''); box.id = 'goalBox'; pane.append(box); const gw = ldAdd(el('div', 'hint', '讀取 goal 執行紀錄中…')); box.append(gw);
-  let r; try { r = await api('/api/goals'); } catch (e) { r = { ok: false, data: {} }; }
+  const r = (await goalsAsk(true)) || { ok: false, data: {} };
   gw.remove();
   if (!box.isConnected) return;
   const d = r.data || {};
@@ -7176,7 +7176,7 @@ async function drawGoals(pane) {
     const see = el('button', 'btn', '詳情'); see.type = 'button'; see.addEventListener('click', () => openGoal(x)); acts.append(see);
     if (x.alive) { const sch = x.status === 'scheduled', stop = el('button', 'btn danger', sch ? '取消排程' : '停止'); stop.type = 'button'; let armed = 0;
       stop.addEventListener('click', async () => { if (Date.now() - armed > 4000) { armed = Date.now(); stop.textContent = sch ? '再按一次取消' : '再按一次停止'; return say(sch ? '取消這個排程，它不會開始。確定的話 4 秒內再按一次' : '它會在目前的動作結束後停下。確定的話 4 秒內再按一次', true); }
-        stop.disabled = true; const s = await api('/api/goals/stop', { id: x.runId }); if (!s.ok) { stop.disabled = false; stop.textContent = sch ? '取消排程' : '停止'; return say((s.data && s.data.error) || (sch ? '沒有取消' : '沒有停下來'), true); } say(sch ? '已取消排程，它不會開始' : '已要求它停止'); setTimeout(() => goalRunsMaybe(active, true), 5000); if (view === 'sched') drawSched(); }); acts.append(stop); }
+        stop.disabled = true; const s = await api('/api/goals/stop', { id: x.runId }); if (!s.ok) { stop.disabled = false; stop.textContent = sch ? '取消排程' : '停止'; return say((s.data && s.data.error) || (sch ? '沒有取消' : '沒有停下來'), true); } say(sch ? '已取消排程，它不會開始' : '已要求它停止'); setTimeout(() => goalRunsMaybe(true), 5000); if (view === 'sched') drawSched(); }); acts.append(stop); }
     row.append(acts); gList.append(row);
   }
   capRows(gList);
@@ -7209,7 +7209,7 @@ async function openGoal(x) {
   if (d.alive) {
     const sch = d.status === 'scheduled', stop = el('button', 'btn danger', sch ? '取消這個排程' : '停止這個 goal'); stop.type = 'button'; let armed = 0;
     stop.addEventListener('click', async () => { if (Date.now() - armed > 4000) { armed = Date.now(); stop.textContent = sch ? '再按一次取消' : '再按一次停止'; return say(sch ? '取消這個排程，它不會開始。確定的話 4 秒內再按一次' : '它會在目前的動作結束後停下。確定的話 4 秒內再按一次', true); }
-      stop.disabled = true; const s = await api('/api/goals/stop', { id: x.runId }); if (!s.ok) { stop.disabled = false; stop.textContent = sch ? '取消這個排程' : '停止這個 goal'; return say((s.data && s.data.error) || (sch ? '沒有取消' : '沒有停下來'), true); } say(sch ? '已取消排程，它不會開始' : '已要求它停止'); setTimeout(() => goalRunsMaybe(active, true), 5000); if (view === 'sched') drawSched(); });
+      stop.disabled = true; const s = await api('/api/goals/stop', { id: x.runId }); if (!s.ok) { stop.disabled = false; stop.textContent = sch ? '取消這個排程' : '停止這個 goal'; return say((s.data && s.data.error) || (sch ? '沒有取消' : '沒有停下來'), true); } say(sch ? '已取消排程，它不會開始' : '已要求它停止'); setTimeout(() => goalRunsMaybe(true), 5000); if (view === 'sched') drawSched(); });
     const sb = el('div'); sb.style.margin = '12px 0'; sb.append(stop); body.append(sb);
   }
   if (d.goal_error) body.append(el('div', 'chg-note bad', d.goal_error));
@@ -11655,13 +11655,33 @@ let openMore = null;    // opens or closes it (set when the stats row is drawn)
 let moreSet = null;     // redraws whether it can open (it has something in it) and whether it is open
 // goal2's runs (/api/goals: goal2's own --list - each says which conversation started it, parentSessionId): kept for the
 // open conversation's background work, asked again at most every 30 s while one is open
-let goalRuns = [], goalRunsAt = 0, goalRunsAsking = false, goalRunsAgain = false;
+let goalRuns = [], goalRunsAt = 0, goalAsk = null, goalRunsAgain = false, goalSeq = 0, goalTaken = 0, goalLast = null;
+// Asks goal2's list - the one way the page does (the conversation's rows, the schedule page's tick, the goal page): one
+// on its way is shared by who asks meanwhile; fresh: not shared - asked anew (the goal page, drawn right after a stop:
+// an answer asked before it would show it still running). Every answer updates the open conversation's rows. Whoever
+// asked is handed the newest answer taken - not an older one left out (review 2026-12-01: the schedule page judged by it).
+function goalsAsk(fresh) {
+  if (goalAsk && !fresh) return goalAsk;
+  const n = ++goalSeq;
+  const p = (async () => {
+    let r = null; try { r = await api('/api/goals'); } catch (e) {}
+    // (an error while it is taken - drawn - does not leave this ask unsettled: nothing would ever be asked again)
+    try { goalsTake(r, n); } catch (e) { console.error(e); }
+    return goalLast;
+  })();
+  if (!goalAsk) { goalAsk = p; p.then(() => { goalAsk = null; if (goalRunsAgain) { goalRunsAgain = false; goalsAsk(); } }); }
+  return p;
+}
 // force: asked now, not after the 30-second wait (after a stop); one already on its way: asked again when it is back
-async function goalRunsMaybe(sid, force) {
-  if (goalRunsAsking) { if (force) goalRunsAgain = true; return; }
+function goalRunsMaybe(force) {
+  if (goalAsk) { if (force) goalRunsAgain = true; return; }
   if (!force && Date.now() - goalRunsAt < 30000) return;
-  goalRunsAsking = true;
-  let r = null; try { r = await api('/api/goals'); } catch (e) {} finally { goalRunsAsking = false; goalRunsAt = Date.now(); }
+  goalsAsk();
+}
+// n: the order it was asked in - an answer older than one already taken is not taken (it would bring back what was)
+function goalsTake(r, n) {
+  if (n < goalTaken) return;
+  goalTaken = n; goalLast = r; goalRunsAt = Date.now();
   // not answered, or goal2 not here: nothing is shown - not the last answer kept as if it were still so (a run that ended
   // meanwhile would go on showing as running - review 2026-12-01)
   const fresh = r && r.ok && r.data && r.data.installed !== false && Array.isArray(r.data.runs) ? r.data.runs : [];
@@ -11669,12 +11689,11 @@ async function goalRunsMaybe(sid, force) {
   // next ask (review 2026-12-01)
   const now = active, before = JSON.stringify(goalRunsOf(now)); goalRuns = fresh;
   if (now && JSON.stringify(goalRunsOf(now)) !== before) drawTasks();
-  if (goalRunsAgain) { goalRunsAgain = false; goalRunsMaybe(active, true); }
 }
 // a conversation's: still going, or ended in the last half hour
 const goalRunsOf = (sid) => goalRuns.filter((g) => g && g.parentSessionId === sid && (g.alive || Date.now() - (Date.parse(g.endedAt) || 0) < 1800000));
 async function loadStats(sid) {
-  goalRunsMaybe(sid);
+  goalRunsMaybe();
   let r;
   try { r = await api('/api/stats?sid=' + encodeURIComponent(sid)); } catch (e) { return; }
   const box = $('info');

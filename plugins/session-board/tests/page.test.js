@@ -87,3 +87,62 @@ test('what takes a moment goes along with its conversation; one begun later, in 
   await g.holdOn('OLD', async (at) => { g.pendingFiles.set(at.sid, ['g']); });
   assert.deepStrictEqual([...g.pendingFiles.keys()], ['NEW', 'OLD'], 'its own');
 });
+
+// goal2's runs in a conversation's background work (public/index.html goalsAsk, goalRunsMaybe, goalsTake)
+const goalPart = () => {
+  const a = page.indexOf('let goalRuns = ['), b = page.indexOf('async function loadStats', a);
+  const g = { now: 5000000, active: 'A', draws: 0, asked: [], Promise, JSON, Array };
+  g.Date = { now: () => g.now, parse: Date.parse };
+  g.drawTasks = () => { g.draws++; };
+  g.api = () => new Promise((ok) => g.asked.push(ok));
+  vm.createContext(g); vm.runInContext(page.slice(a, b) + ';this.goalsAsk = goalsAsk; this.goalRunsMaybe = goalRunsMaybe; this.goalRunsOf = goalRunsOf; this.runs = () => goalRuns;', g);
+  return g;
+};
+const runOf = (sid, extra) => Object.assign({ runId: 'r-' + sid, status: 'running', alive: true, parentSessionId: sid }, extra);
+const answer = (runs) => ({ ok: true, data: { installed: true, runs } });
+
+test('goal2 rows: switched while goal2 is asked - drawn for the conversation open when it answers', async () => {
+  const g = goalPart();
+  g.goalRunsMaybe(); g.active = 'B'; g.goalRunsMaybe();
+  assert.strictEqual(g.asked.length, 1, 'one on its way: not asked twice');
+  g.asked[0](answer([runOf('B')])); await settle();
+  assert.deepStrictEqual([g.goalRunsOf('B').length, g.draws], [1, 1]);
+});
+test('goal2 rows: asked at most every 30 seconds; forced (after a stop) at once, and again after one on its way', async () => {
+  const g = goalPart();
+  g.goalRunsMaybe(); g.asked[0](answer([])); await settle();
+  g.now += 10000; g.goalRunsMaybe(); assert.strictEqual(g.asked.length, 1, 'inside the 30 seconds');
+  g.goalRunsMaybe(true); assert.strictEqual(g.asked.length, 2, 'forced');
+  for (let i = 0; i < 10; i++) g.goalRunsMaybe(true);
+  assert.strictEqual(g.asked.length, 2, 'one on its way: not asked over it');
+  g.asked[1](answer([runOf('A')])); await settle();
+  assert.strictEqual(g.asked.length, 3, 'asked once more after it - the stop may have come after it was asked');
+  g.asked[2](answer([runOf('A', { alive: false, status: 'stopped', endedAt: new Date(g.now).toISOString() })])); await settle();
+  assert.strictEqual(g.asked.length, 3, 'and no more');
+  assert.deepStrictEqual(g.goalRunsOf('A').map((x) => x.status), ['stopped']);
+});
+test('goal2 rows: not answered, or goal2 not here - none shown, not the last answer kept', async () => {
+  for (const bad of [null, { ok: false, data: {} }, { ok: true, data: { installed: false, runs: [] } }]) {
+    const g = goalPart();
+    g.goalRunsMaybe(); g.asked[0](answer([runOf('A')])); await settle();
+    g.goalRunsMaybe(true); g.asked[1](bad); await settle();
+    assert.deepStrictEqual([g.goalRunsOf('A').length, g.draws], [0, 2], JSON.stringify(bad));
+  }
+});
+test('goal2 rows: the pages that ask share one on its way; a fresh ask is its own, and an older answer never overwrites it', async () => {
+  const g = goalPart();
+  const one = g.goalsAsk(), two = g.goalsAsk();
+  assert.strictEqual(one, two); assert.strictEqual(g.asked.length, 1);
+  const fresh = g.goalsAsk(true); assert.strictEqual(g.asked.length, 2);
+  g.asked[1](answer([runOf('A', { alive: false, status: 'stopped', endedAt: new Date(g.now).toISOString() })])); await fresh;
+  g.asked[0](answer([runOf('A')])); await one;
+  assert.deepStrictEqual(g.runs().map((x) => x.status), ['stopped'], 'asked before the fresh one: not taken');
+  assert.deepStrictEqual((await one).data.runs.map((x) => x.status), ['stopped'], 'who shared the older ask is handed the newer answer');
+});
+test('goal2 rows: an error while an answer is drawn does not leave the asking stuck', async () => {
+  const g = goalPart(); g.console = { error() {} };
+  let once = true; g.drawTasks = () => { if (once) { once = false; throw new Error('drawn wrong'); } g.draws++; };
+  const p = g.goalsAsk(); g.asked[0](answer([runOf('A')])); await p; await settle();
+  g.goalRunsMaybe(true); assert.strictEqual(g.asked.length, 2, 'asked again');
+  g.asked[1](answer([])); await settle(); assert.strictEqual(g.draws, 1);
+});
