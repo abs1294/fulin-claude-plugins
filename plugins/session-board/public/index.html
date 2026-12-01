@@ -5250,6 +5250,10 @@ const DESK = { wait: '等你回應', stuck: '可能卡住', run: '執行中', do
 function officeCounts() { const c = { wait: 0, stuck: 0, run: 0, done: 0, idle: 0 }; for (const s of sessions) if (!s.hidden) c[deskState(s)]++; return c; }
 let officeFilter = '', officeShape = '';
 function drawOffice(goTo) {
+  // come in from another page: the search starts empty (asked 2026-12-01: what was searched before stayed in the box,
+  // and while something is in it the rooms are not drawn again by themselves) - back from a conversation too; drawn again
+  // while in it (a filter, the list redrawn): kept
+  if (view !== 'office') { officeQ = ''; clearTimeout(officeTimer); }
   view = 'office'; active = null; closeStream(); setPlace('office');
   if (goTo === 'past') officeFilter = 'closed';
   const { head: topBar, pane } = inboxShell('辦公室', '每個資料夾一間：開著的對話在忙什麼、要你做什麼，沒開著的可以接回來', drawHome);
