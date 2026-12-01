@@ -2353,6 +2353,16 @@
   .tabbar { display: none; }
   /* 對話 (a phone): the side column's list as a page; what the bar at the bottom already leads to is not shown twice */
   @media (max-width: 720px) { body.list-tab :is(.side-nav, .nav-edge, .side-quota, .side-foot, #newBtn) { display: none; } }
+  /* its head tight (asked 2026-12-01: "the spacing here is too big") */
+  @media (max-width: 720px) {
+    /* the same two rows as a conversation's heading (asked 2026-12-01: "this is two rows too - the same spacing?"; .head.chat,
+       0.35.1): 4 above and below the title row (its button 44 high: no ground of its own, so it looks the same as a 34 one); the chips 28 high like the ID button, 3 above them -
+       the ::after reaches out as there, but the row slides sideways and cuts it: about 35 to be pressed, as the ID button */
+    html body.list-tab .side-top { padding: 4px 12px; }
+    html body.list-tab #sideChips { padding: 3px 8px 4px; }
+    html body.list-tab #sideChips .of-chip { min-height: 28px; padding-top: 2px; padding-bottom: 2px; position: relative; }
+    html body.list-tab #sideChips .of-chip::after { content: ''; position: absolute; left: 0; right: 0; top: -8px; bottom: -8px; }
+  }
   /* the tour (startTour): the screen dimmed around one part, lit; a card beside it with a line and the way on */
   .tour { position: fixed; inset: 0; z-index: 9000; }
   .tour-hole { position: fixed; border-radius: var(--r-m); box-shadow: 0 0 0 2px var(--accent), 0 0 0 200vmax rgba(8, 10, 16, .55); pointer-events: none; transition: left .25s ease-out, top .25s ease-out, width .25s ease-out, height .25s ease-out; }
