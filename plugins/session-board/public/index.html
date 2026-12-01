@@ -2401,7 +2401,7 @@
     /* 更多 open: the bar stays above the dimmed page, so 更多 pressed again closes the sheet (the sheet ends above the bar) */
     body.tabs-on:has(.more-drawer) .tabbar { z-index: 61; }
     /* (above the bar and the round 新對話 button that rises 24px out of it - review 2026-11-30: it covered 8px of the sheet) */
-    body.tabs-on .more-menu.sheet.more-drawer { bottom: calc(100px + env(safe-area-inset-bottom, 0px)); max-height: calc(100dvh / var(--zv, var(--z, 1)) - 140px - env(safe-area-inset-bottom, 0px)); }
+    body.tabs-on .more-menu.sheet.more-drawer { bottom: calc(100px + env(safe-area-inset-bottom, 0px)); max-height: calc(100dvh / var(--zv, var(--z, 1)) - 140px - env(safe-area-inset-bottom, 0px) - env(safe-area-inset-top, 0px)); }
     .tabbar button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 0; background: none; border-radius: var(--r-m); font-size: var(--fs-xs); font-weight: 600; color: var(--dim); }
     /* the picked one: its words in the text colour on the picked ground (the main colour on it measured 4.2 to 4.4:1 -
        review 2026-11-30), its icon in the main colour */
@@ -3186,13 +3186,18 @@ function swipeRow(e, key) {
     e.classList.toggle('sw-l', max > 1 && e.scrollLeft > 1);
     e.classList.toggle('sw-r', max > 1 && e.scrollLeft < max - 1);
   };
-  let placed = !key || !swipeAt.has(key);
-  e.addEventListener('scroll', () => { if (placed && key) swipeAt.set(key, e.scrollLeft); mark(); }, { passive: true });
-  if (window.ResizeObserver) new ResizeObserver(mark).observe(e);
+  // the place it was left at, put back - again as what fills it later makes it long enough, until it is there or a finger,
+  // the wheel or a key moves it (review 2026-11-30: put back once, it was cut to what the row then had)
+  let want = key && swipeAt.has(key) ? swipeAt.get(key) : null;
+  const place = () => { if (want === null || !e.isConnected) return; e.scrollLeft = want; if (Math.abs(e.scrollLeft - want) <= 1) want = null; };
+  for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) e.addEventListener(t, () => { want = null; }, { passive: true });
+  // (kept only while it is on the page and not being put back: a row taken away scrolls to 0 as it goes)
+  e.addEventListener('scroll', () => { if (key && want === null && e.isConnected) swipeAt.set(key, e.scrollLeft); mark(); }, { passive: true });
+  if (window.ResizeObserver) new ResizeObserver(() => { place(); mark(); }).observe(e);
   let due = 0;
-  if (window.MutationObserver) new MutationObserver(() => { if (!due) due = requestAnimationFrame(() => { due = 0; mark(); }); }).observe(e, { childList: true, subtree: true, characterData: true });   // (a figure filled in later - the running helpers - makes it longer)
+  if (window.MutationObserver) new MutationObserver(() => { if (!due) due = requestAnimationFrame(() => { due = 0; place(); mark(); }); }).observe(e, { childList: true, subtree: true, characterData: true });   // (a figure filled in later - the running helpers - makes it longer)
   // (after what goes in it is in: the caller fills it in the same moment)
-  requestAnimationFrame(() => { if (!placed) { e.scrollLeft = swipeAt.get(key); placed = true; } mark(); });
+  requestAnimationFrame(() => { place(); mark(); });
   return e;
 }
 let saidTimer = 0;
@@ -5354,8 +5359,10 @@ function fillOffice(yours) {
   const allOld = base.filter((x) => inWhen(x.at));
   const shape = JSON.stringify([allOpen.map((x) => [x.s.sessionId, x.st, x.s.title, x.s.lastUser, x.s.cwd]), officeFilter, officeQ, officeWhen, officeTemp, officePast ? officePast.stamp : 0, pending, keep.restorable.length, keep.closed.length]);
   const pshape = shape + '|' + JSON.stringify([prefs().officeFavorites, prefs().officeOrder, prefs().officeCollapseOthers]);
-  const held = !yours && (officePressing || !!officeDrag || officeTyping());   // (a room being dragged: nor while it is moved)
-  if (pshape === officeShape || held) { if (held && pshape !== officeShape) officeLater = true; for (const m of grid.querySelectorAll('.ds[data-since]')) m.textContent = m.dataset.text + ago(now - Number(m.dataset.since)); return; }
+  // yours: true - your own doing, drawn now; 'search' - wanted even while something is searched for (a room's facts the first
+  // time), but not under a press or a drag (a pressed button drawn away loses its click - review 2026-12-01)
+  const held = yours !== true && (officePressing || !!officeDrag || (yours !== 'search' && officeTyping()));   // (a room being dragged: nor while it is moved)
+  if (pshape === officeShape || held) { if (held && pshape !== officeShape) { officeLater = true; if (yours === 'search') officeMine = true; } for (const m of grid.querySelectorAll('.ds[data-since]')) m.textContent = m.dataset.text + ago(now - Number(m.dataset.since)); return; }
   officeLater = false; officeMine = false;   // (drawn: what was held, yours too, is in it now - review 2026-12-01: left set, a later press drew the background)
   officeShape = pshape;
   const c = { wait: 0, stuck: 0, run: 0, done: 0, idle: 0 }; for (const x of allOpen) c[x.st]++;
@@ -5606,9 +5613,17 @@ async function loadRoomFacts(cwds) {
   let r; try { r = await api('/api/rooms?cwd=' + encodeURIComponent(need.join('\n'))); } catch (e) { r = { ok: false }; }
   roomAsking = false;
   if (!r.ok) { for (const c of need) roomFacts.set(c, { at: Date.now(), facts: null }); return; }
-  let changed = false;
-  for (const c of need) { const v = r.data.facts[c] || null; if (JSON.stringify(roomFactsOf(c)) !== JSON.stringify(v)) changed = true; roomFacts.set(c, { at: Date.now(), facts: v }); }
-  if (changed && view === 'office') { officeShape = ''; fillOffice(); }   // the rooms filled again, not the whole page drawn again (it jumped: 2026-11-27)
+  let changed = false, first = false;
+  for (const c of need) {
+    const was = roomFacts.get(c), old = was && was.facts, v = r.data.facts[c] || null;
+    if (JSON.stringify(roomFactsOf(c)) !== JSON.stringify(v)) {
+      changed = true;
+      // first: none before and some now; or the index check you started, its own progress moved on (not any other fact)
+      if ((!old && v) || (old && old.cbm && old.cbm.checking && JSON.stringify(old.cbm) !== JSON.stringify(v && v.cbm))) first = true;
+    }
+    roomFacts.set(c, { at: Date.now(), facts: v });
+  }
+  if (changed && view === 'office') { officeShape = ''; fillOffice(first ? 'search' : undefined); }   // (first: a room's facts for the first time, or an index check moving on - drawn even while something is searched for)   // the rooms filled again, not the whole page drawn again (it jumped: 2026-11-27)
 }
 
 // ── the harness plugin's state per folder (read by the board from the files harness keeps; nothing is run) ──
@@ -5622,9 +5637,9 @@ async function loadHarness(cwds) {
   let r; try { r = await api('/api/harness?cwd=' + encodeURIComponent(need.join('\n'))); } catch (e) { r = { ok: false }; }
   harnessAsking = false;
   if (!r.ok) { for (const c of need) harnessStates.set(c, { at: Date.now(), state: null }); return; }
-  let changed = false;
-  for (const c of need) { const st = r.data.states[c] || null, was = harnessOf(c); if (JSON.stringify(was) !== JSON.stringify(st)) changed = true; harnessStates.set(c, { at: Date.now(), state: st }); }
-  if (changed && view === 'office') { officeShape = ''; fillOffice(); }
+  let changed = false, first = false;
+  for (const c of need) { const st = r.data.states[c] || null, was = harnessOf(c); if (JSON.stringify(was) !== JSON.stringify(st)) { changed = true; if (!was && st) first = true; } harnessStates.set(c, { at: Date.now(), state: st }); }   // (first: none before - not asked, or asked and none - and some now)
+  if (changed && view === 'office') { officeShape = ''; fillOffice(first ? 'search' : undefined); }   // (first: as the room facts above)
 }
 // A warning in a room comes with its fix: a new conversation in that folder, its first message saying what to do.
 function fixButton(label, tip, cwd, text) {
@@ -12670,6 +12685,8 @@ async function askSideQuota() {
   drawSideQuota();
   if (!r.ok || d.ok === false) say('額度沒有重查到：' + (d.error || '看板沒有回應'), true);
   else if (d.asked === false) say('30 秒內剛查過，顯示的就是那次查到的數字');
+  // (the first page's 「這台電腦還缺一點東西」 says to press this: asked again, so it goes once the limits are in - review 2026-12-01)
+  if (r.ok && d.ok !== false && view === 'home') { const fix = document.querySelector('.home-fix'); if (fix) hmLoad(fix); }
 }
 async function loadSideQuota() {
   try { const r = await api('/api/quota'); if (r.ok) { sideQuotaData = r.data; drawSideQuota(); } } catch (e) {}
