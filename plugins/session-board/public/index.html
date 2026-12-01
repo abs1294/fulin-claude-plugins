@@ -5285,6 +5285,7 @@ async function loadOfficePast() {
   officePast = r.ok ? Object.assign({ stamp: Date.now(), asked }, r.data) : { failed: true, items: [], stamp: Date.now(), asked };
   const atPress = officePressing;   // (come back while something is being pressed: drawn once that click is done)
   if (r.ok && !officeQ) pastCount = r.data.total ? '沒開著的 ' + r.data.total + ' 個' : '';
+  if (atPress) officeMine = true;   // (yours, though held for the press: drawn when it ends, even while something is searched for - review 2026-12-01)
   officeShape = ''; fillOffice(!atPress);
 }
 // The rooms are drawn again whenever a conversation in them changes - every few seconds while some are working - and
@@ -5305,8 +5306,11 @@ let officeLater = false;   // something changed while the rooms were held (below
 // and the click was lost (review 2026-11-27). A finger's mousedown, the search box losing focus and the click all come
 // after its pointerup, so the press ends with the click - or half a second after it is let go, when no click comes
 let officePressing = false, officePressEnd = 0;
-const officeTyping = () => !!document.activeElement && document.activeElement.id === 'ofSearch';
-function officeCatchUp() { if (officeLater && !officePressing && !officeTyping()) { officeLater = false; fillOffice(); } }
+// in the search box, or something searched for and still there: the rooms are not drawn again by themselves (asked
+// 2026-12-01: left to scroll down the results, they were drawn again under the mouse); what came meanwhile once it is cleared
+const officeTyping = () => !!officeQ || (!!document.activeElement && document.activeElement.id === 'ofSearch');
+let officeMine = false;   // what is held is something you asked for (a search's results come in during a press), not only what came by itself
+function officeCatchUp() { if (officeLater && !officePressing && (officeMine || !officeTyping())) { const mine = officeMine; officeLater = false; officeMine = false; fillOffice(mine); } }
 const officePressDone = (ms) => { clearTimeout(officePressEnd); officePressEnd = setTimeout(() => { officePressing = false; officeCatchUp(); }, ms); };
 document.addEventListener('pointerdown', () => { clearTimeout(officePressEnd); officePressing = true; }, true);
 document.addEventListener('pointerup', () => officePressDone(500), true);
@@ -5342,7 +5346,7 @@ function fillOffice(yours) {
   const pshape = shape + '|' + JSON.stringify([prefs().officeFavorites, prefs().officeOrder, prefs().officeCollapseOthers]);
   const held = !yours && (officePressing || !!officeDrag || officeTyping());   // (a room being dragged: nor while it is moved)
   if (pshape === officeShape || held) { if (held && pshape !== officeShape) officeLater = true; for (const m of grid.querySelectorAll('.ds[data-since]')) m.textContent = m.dataset.text + ago(now - Number(m.dataset.since)); return; }
-  officeLater = false;
+  officeLater = false; officeMine = false;   // (drawn: what was held, yours too, is in it now - review 2026-12-01: left set, a later press drew the background)
   officeShape = pshape;
   const c = { wait: 0, stuck: 0, run: 0, done: 0, idle: 0 }; for (const x of allOpen) c[x.st]++;
   chips.textContent = '';
@@ -5350,7 +5354,7 @@ function fillOffice(yours) {
     const b = el('button', 'of-chip' + (officeFilter === k ? ' on' : '')); b.type = 'button'; b.append(label + ' ', el('b', '', officePast || k !== 'closed' ? String(n) : '…'));
     b.disabled = !!k && !n && officeFilter !== k;
     b.setAttribute('aria-pressed', String(officeFilter === k));
-    b.addEventListener('click', () => { officeFilter = k; fillOffice(); });
+    b.addEventListener('click', () => { officeFilter = k; fillOffice(true); });
     if (layoutAll() && b.disabled) continue;   // look A: a kind with none is not offered (it could not be pressed)
     chips.append(b);
   }
@@ -5358,8 +5362,8 @@ function fillOffice(yours) {
   sub.textContent = ''; sub.hidden = officeFilter !== 'closed';
   if (officeFilter === 'closed') {
     const chip = (label, on, fn, tip) => { const b = el('button', 'of-chip' + (on ? ' on' : ''), label); b.type = 'button'; b.setAttribute('aria-pressed', String(on)); if (tip) b.title = tip; b.addEventListener('click', fn); sub.append(b); return b; };
-    for (const [k, label, test] of WHEN) { const n = base.filter((x) => test(x.at)).length; const b = chip(label + ' ' + n, officeWhen === k, () => { officeWhen = k; fillOffice(); }); if (!n && officeWhen !== k) b.disabled = true; }
-    if (tempN && !officeQ) { sub.append(el('span', 'sep')); chip(officeTemp ? '暫存資料夾的 ' + tempN + ' 個：列出中' : '另有暫存資料夾的 ' + tempN + ' 個', officeTemp, () => { officeTemp = !officeTemp; fillOffice(); }, '在暫存資料夾（Temp）裡跑的對話，多半是測試。平常不列出'); }
+    for (const [k, label, test] of WHEN) { const n = base.filter((x) => test(x.at)).length; const b = chip(label + ' ' + n, officeWhen === k, () => { officeWhen = k; fillOffice(true); }); if (!n && officeWhen !== k) b.disabled = true; }
+    if (tempN && !officeQ) { sub.append(el('span', 'sep')); chip(officeTemp ? '暫存資料夾的 ' + tempN + ' 個：列出中' : '另有暫存資料夾的 ' + tempN + ' 個', officeTemp, () => { officeTemp = !officeTemp; fillOffice(true); }, '在暫存資料夾（Temp）裡跑的對話，多半是測試。平常不列出'); }
     // look A: the same choices in one menu, 「時間：本週 ▾」 (a period with none is left out unless it is the one picked)
     if (layoutAll()) {
       const items = [...sub.querySelectorAll('.of-chip')].filter((b) => !b.disabled);
@@ -5374,7 +5378,7 @@ function fillOffice(yours) {
   // (asked 2026-11-27: one idle conversation not in its room, 做完了 picked earlier)
   if (officeFilter) {
     const f = el('div', 'of-filtered'); f.append(el('span', '', '只看「' + (officeFilter === 'closed' ? '沒開著' : DESK[officeFilter]) + '」的對話，其他的沒有列出'));
-    const all = el('button', 'btn small', '顯示全部'); all.type = 'button'; all.addEventListener('click', () => { officeFilter = ''; fillOffice(); });
+    const all = el('button', 'btn small', '顯示全部'); all.type = 'button'; all.addEventListener('click', () => { officeFilter = ''; fillOffice(true); });
     f.append(all); note.append(f);
   }
   note.hidden = !note.textContent;
@@ -5402,7 +5406,7 @@ function fillOffice(yours) {
   const pos = (r) => { const i = order.indexOf(low(r.cwd)); return i >= 0 ? i : r.open.length ? -1 : 1e9; };
   const sorted = [...rooms.values()].sort((a, b) => (isFav(b) - isFav(a)) || (pos(a) - pos(b)) || worst(a) - worst(b) || latest(b) - latest(a));
   const nFav = sorted.filter(isFav).length, folded = !!P.officeCollapseOthers && !officeQ;
-  const saveOrder = (list) => { const shown = new Set(list.map(low)); savePref({ officeOrder: list.concat((P.officeOrder || []).filter((x) => !shown.has(low(x)))) }).then(() => { officeShape = ''; fillOffice(); }); };
+  const saveOrder = (list) => { const shown = new Set(list.map(low)); savePref({ officeOrder: list.concat((P.officeOrder || []).filter((x) => !shown.has(low(x)))) }).then(() => { officeShape = ''; fillOffice(true); }); };
   if (nFav) grid.append(el('div', 'of-sec', '我的最愛'));
   let othersHead = false;
   for (const r of sorted) {
@@ -5410,7 +5414,7 @@ function fillOffice(yours) {
       othersHead = true;
       const sec = el('div', 'of-sec', '其他 ' + (sorted.length - nFav) + ' 間');
       const t = el('button', '', folded ? '展開' : '收起'); t.type = 'button';
-      t.addEventListener('click', () => savePref({ officeCollapseOthers: !folded }).then(() => { officeShape = ''; fillOffice(); }));
+      t.addEventListener('click', () => savePref({ officeCollapseOthers: !folded }).then(() => { officeShape = ''; fillOffice(true); }));
       sec.append(t); grid.append(sec);
     }
     if (nFav && folded && !isFav(r)) continue;
@@ -5423,7 +5427,7 @@ function fillOffice(yours) {
     if (cwd) {
       const fav = isFav(r), star = el('button', 'star' + (fav ? ' on' : ''), fav ? '★' : '☆'); star.type = 'button';
       star.title = fav ? '從我的最愛拿掉' : '加到我的最愛（排在最上面）'; star.setAttribute('aria-label', star.title); star.setAttribute('aria-pressed', String(fav));
-      star.addEventListener('click', () => { const cur = P.officeFavorites || []; savePref({ officeFavorites: fav ? cur.filter((x) => low(x) !== low(cwd)) : cur.concat([cwd]) }).then(() => { officeShape = ''; fillOffice(); }); });
+      star.addEventListener('click', () => { const cur = P.officeFavorites || []; savePref({ officeFavorites: fav ? cur.filter((x) => low(x) !== low(cwd)) : cur.concat([cwd]) }).then(() => { officeShape = ''; fillOffice(true); }); });
       head.append(star);
     }
     head.append(name, el('span', '', [r.open.length ? r.open.length + (officeFilter && DESK[officeFilter] ? ' 個' + DESK[officeFilter] : ' 個開著') : '', r.old.length ? r.old.length + ' 個沒開著' : ''].filter(Boolean).join(' · ')));
