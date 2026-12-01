@@ -802,3 +802,30 @@ test('a command of the board\'s own (quietly) leaves your draft, what you ran an
   ch._reap(); assert.deepStrictEqual([log.length, c.proc], [n, null]); gone(); assert.strictEqual(log.length, n + 1);
   ch.shutdown();
 });
+
+test('a step the auto mode classifier stopped: told to the page live and in the history; a board conversation is told where it runs', () => {
+  const d = tmp();
+  const log = [];
+  const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null });
+  const c = ch.create(d);
+  const res = listener();
+  ch.subscribe(c.sessionId, res);
+  ch.send(c.sessionId, '跑 callback');
+  const a = log[0].args, at = a.indexOf('--append-system-prompt');
+  assert.ok(at > 0 && /Shift\+Tab/.test(a[at + 1]) && /具體授權/.test(a[at + 1]), 'told it runs in the board');
+  const p = log[0].p;
+  const DEN = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted Actions]. If you have other tasks that don\'t depend on this action, continue working on those.';
+  p.out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_9', name: 'Bash', input: { command: 'bash closure_callback.sh', description: 'Simulate BPM callbacks' } }] } });
+  p.out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_9', is_error: true, content: DEN }] } });
+  p.out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_8', content: 'the word denied in a file is not it' }] } });
+  p.out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_7', content: DEN }] } });   // a file that holds the words, read fine
+  p.out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_6', is_error: true, content: 'exit 1\n+ ' + DEN }] } });   // an error whose output quotes them
+  const ev = res.events.filter((x) => x.type === 'tool' || x.type === 'denied').map((x) => [x.type, x.useId, x.reason]);
+  assert.deepStrictEqual(ev, [['tool', 'toolu_9', undefined], ['denied', 'toolu_9', 'Destructive or Unwanted Actions']]);
+  const f = path.join(d, 't.jsonl');
+  fs.writeFileSync(f, [asst([{ type: 'tool_use', id: 'toolu_9', name: 'Bash', input: { command: 'bash closure_callback.sh' } }], 'a9'),
+    JSON.stringify({ type: 'user', uuid: 'u9', timestamp: '2026-12-01T07:04:47.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_9', is_error: true, content: [{ type: 'text', text: DEN.replace(' Reason: [Destructive or Unwanted Actions]', '') }] }] } }),
+    JSON.stringify({ type: 'user', uuid: 'u8', timestamp: '2026-12-01T07:05:00.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_8', content: 'diff --git\n+ ' + DEN }, { type: 'tool_result', tool_use_id: 'toolu_7', content: DEN }] } })].join('\n') + '\n');
+  const r = H.readHistory(f).items.map((x) => [x.role, x.useId, x.reason]);
+  assert.deepStrictEqual(r, [['tool', 'toolu_9', undefined], ['denied', 'toolu_9', '']], 'no reason given: still shown');
+});

@@ -955,6 +955,9 @@
   .card.shell.failed { border-color: var(--red); }
   .card.perm { border-color: var(--amber); background: var(--amber-soft); }
   .card.err { border-color: var(--red); background: var(--red-soft); }
+  .card.denied { border-color: var(--amber); background: var(--amber-soft); }
+  .card.denied .dn-step { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin: 4px 0 6px; }
+  .card.denied .hint { margin-bottom: 8px; }
   .card .q { font-weight: 600; margin-bottom: 2px; }
   .card .d { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin-bottom: 10px; }
   .card .row { display: flex; gap: 8px; }
@@ -1758,6 +1761,10 @@
   :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):not(.home-ask *):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
   /* boxes that were only an outline: the side colour, rounded */
   :root[data-skin] :is(.fit-card, .card, .pl-card, .hp, .rec-cand, .wish-set, .collab-item, .collab-decide, .skins > button, .loads > button, .load-mine, .stash-row, .room, .sc-form) { background-color: var(--bg); box-shadow: var(--sh-card); }
+  /* the cards that ask something of you or warn keep their colour under a look (2026-12-01: the line above made an approval,
+     an error, a stopped step and a question waiting for you as white as any other card) */
+  :root[data-skin] .card:is(.perm, .denied, .ask.pending) { background-color: var(--amber-soft); }
+  :root[data-skin] .card.err { background-color: var(--red-soft); }
   :root[data-skin] :is(.thr .tag, .thr .kind, .rc-tag, .fchip, .task-chip, .vocab-chip, .fit-chip, .pl-tag) { background-color: var(--tint); }
   /* the message box and the version: lifted by a shadow instead */
   :root[data-skin] .composer { box-shadow: var(--sh-card); }
@@ -9952,7 +9959,33 @@ function node(it) {
     return a;
   }
   if (it.role === 'error') { const c = el('div', 'card err'); c.append(el('div', 'q', '出錯了'), el('div', '', it.text)); return c; }
+  if (it.role === 'denied') return deniedCard(it);
   return null;
+}
+// A step the auto mode classifier stopped (asked 2026-12-01: "I want to say I authorize it and have it done, not be stuck").
+// The permission mode stays as it is - this computer's own, the same for conversations working together; what clears the
+// classifier is an authorization that names the step and whom it touches (measured 2026-12-01). The button puts one in
+// the box, naming the step as Claude described it; you add who gets the mail or what is changed, and send.
+const DENY_WORD = { 'Destructive or Unwanted Actions': '可能有破壞性或不是你要的', 'Unauthorized Access': '沒有授權的存取' };
+function deniedCard(it) {
+  const c = el('div', 'card denied'); if (it.id) c.dataset.id = it.id;
+  const step = items.find((x) => x && x.role === 'tool' && it.useId && x.useId === it.useId);
+  const what = step ? ((step.tool || '') + ' ' + (step.text || '')).trim() : '';
+  c.append(el('div', 'q', 'auto 模式擋下了這一步' + (it.reason ? '（' + (DENY_WORD[it.reason] || '理由：' + it.reason) + '）' : '')));
+  if (what) c.append(verbatim('div', 'dn-step', what));
+  // a terminal session's messages from here go through another session: there, what you say yourself is what counts
+  const term = !!(cur() && cur().owner !== 'board');
+  c.append(el('div', 'hint', term ? '不用切換模式。到它的終端機視窗用一句話授權，講出要做的事和對象（例如會寄信給誰、會改哪裡）。按鈕會複製這句話給你貼上。' : '不用切換模式。用一句話授權，講出要做的事和對象（例如會寄信給誰、會改哪裡），它就會照做。'));
+  const b = el('button', 'btn primary', '授權這一步'); b.type = 'button';
+  b.title = '把一句授權放進輸入框：你可以補上對象，再按送出';
+  b.addEventListener('click', async () => {
+    const text = '我授權你執行剛才被 auto 模式擋下的這一步' + (what ? '：' + what.slice(0, 300) : '') + '。這是我要的，照原本的做法執行。';
+    const ta = $('foot') ? $('foot').querySelector('textarea') : null;
+    if (ta && !ta.value.trim()) { ta.value = text; ta.dispatchEvent(new Event('input')); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); say('已放進輸入框。要寄信或改資料的話，補上寄給誰、改哪裡，再按送出'); return; }
+    try { await copyText(text); say(ta ? '輸入框裡有你打到一半的字，沒有蓋掉：授權的句子已複製' : '已複製授權的句子'); } catch (e) { say('複製不了：' + text, true); }
+  });
+  c.append(b);
+  return c;
 }
 
 // Edit a message you sent and send it again (a board conversation): it turns into a box in place; sent, the
@@ -10658,7 +10691,8 @@ function onLive(ev) {
   if (ev.type === 'shell') { liveShell = Array.isArray(ev.notes) ? ev.notes : []; const stick = nearBottom(); drawShell(); drawExtras(); if (stick) toBottom(); return; }
   if (ev.type === 'thinking') { const t = $('col') && $('col').querySelector('.typing'); if (t) { const sp = t.querySelector('.ld'); t.textContent = 'Claude 正在思考…'; t.prepend(sp || ldIcon()); } return; }
   if (ev.type === 'assistant') { liveDone(); append({ role: 'assistant', text: ev.text }); }
-  else if (ev.type === 'tool') { append({ role: 'tool', tool: ev.tool, text: ev.text, detail: ev.detail }); drawExtras(); }
+  else if (ev.type === 'tool') { append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail }); drawExtras(); }
+  else if (ev.type === 'denied') append({ role: 'denied', useId: ev.useId, reason: ev.reason });
   else if (ev.type === 'error') append({ role: 'error', text: ev.text });
   else if (ev.type === 'permission') { pending.set(ev.requestId, ev); const stick = nearBottom(); drawExtras(); if (stick) toBottom(); }
   else if (ev.type === 'permission-done') { pending.delete(ev.requestId); drawExtras(); }

@@ -78,6 +78,15 @@ function claudeEnv(env = process.env) {
   return out;
 }
 
+// What a board conversation is told about where it runs (passed with --append-system-prompt; see _start).
+const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是終端機。使用者沒有終端機，不能按 Shift+Tab，也不能用 /permissions 或 /config 切換權限模式；'
+  + '權限模式是這台電腦的全域設定（幾個對話合作時要一致），不要請使用者切換模式或改設定。'
+  + '某個動作被 auto 模式的判斷器擋下時：不要換寫法或換工具繞過；用一兩句話告訴使用者被擋的是哪個動作、會影響到什麼'
+  + '（例如會寄信給誰、會改哪個系統），請他用一句話具體授權：講出要做的動作和對象。看板會在被擋的地方顯示「授權這一步」按鈕，'
+  + '幫他把這句話放進輸入框。使用者具體授權之後，照原本的做法再執行一次。';
+// (a call the auto mode classifier refused: told by lib/history.js DENIED)
+const { DENIED } = require('./history');
+
 class Channels {
   constructor(file, opts = {}) {
     this.file = file;
@@ -426,13 +435,18 @@ class Channels {
   }
 
   _start(c) {
+    // A board conversation is told where it runs (asked 2026-12-01: one told the user to press Shift+Tab, which the page
+    // has no way to do, and so stayed stuck): no terminal, the permission mode is this computer's own (kept the same for
+    // conversations working together) - a step the auto mode classifier stopped is authorized in words, naming what and
+    // whom (measured 2026-12-01: "I authorize you to run closure_callback.sh and the other script, mailing me and the
+    // fixed list of colleagues" was let through where the step had been stopped).
     // --include-partial-messages: the reply arrives a few characters at a time
     // (stream_event), so the page can show it being written instead of waiting
     // for each whole block.
     // --chrome: Claude in Chrome, as a session in a terminal has it. Without it a -p session has none of its tools
     // (measured 2026-11-21: claude -p 0 tools, no claude-in-chrome server; with --chrome 20 tools, connected) - a
     // conversation on the board said it could not open a page in Chrome.
-    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--chrome'];
+    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--chrome', '--append-system-prompt', BOARD_NOTE];
     // A session with a transcript is resumed; a new one is created under the id
     // the channel already has, so the page knows the id before the first reply.
     // A copy of another session (forkOf) starts from that session's conversation under its own id, the first
@@ -520,6 +534,9 @@ class Channels {
           (c.artAsked = c.artAsked || new Set()).add(b.id);
         } else if (e.type === 'user' && b && b.type === 'tool_result') {
           const text = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && x.text) || '').join('\n') : '';
+          // a step the auto mode classifier stopped: the page shows it, with a way to authorize it in words
+          const den = b.is_error === true && DENIED.exec(text);
+          if (den) this._emit(c, { type: 'denied', useId: String(b.tool_use_id || ''), reason: den[1] || '' });
           // a page of claude.ai put up by this conversation: opened as soon as it is there (asked 2026-11-23) - once, not at
           // every new version of it (the page open already shows those)
           if (c.artAsked && c.artAsked.delete(b.tool_use_id) && !b.is_error) {
@@ -567,7 +584,7 @@ class Channels {
       for (const b of e.message.content) {
         if (b && b.type === 'text' && typeof b.text === 'string' && b.text.trim()) this._emit(c, { type: 'assistant', text: b.text });
         // A question form shows up as its own card when the request to answer it arrives, not as a tool line.
-        else if (b && b.type === 'tool_use' && b.name !== 'AskUserQuestion') this._emit(c, { type: 'tool', tool: String(b.name || ''), text: toolSummary(b.input), detail: toolDetail(b.name, b.input) });
+        else if (b && b.type === 'tool_use' && b.name !== 'AskUserQuestion') this._emit(c, { type: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), detail: toolDetail(b.name, b.input) });
       }
     } else if (e.type === 'control_request' && e.request && e.request.subtype === 'can_use_tool') {
       c.pending.set(e.request_id, e);
@@ -977,4 +994,4 @@ class Channels {
   }
 }
 
-module.exports = { Channels, IDLE_MS, contentOf, claudeEnv };
+module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, contentOf, claudeEnv };

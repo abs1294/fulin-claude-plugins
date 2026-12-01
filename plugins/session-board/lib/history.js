@@ -198,6 +198,13 @@ function itemsOf(e, unasked) {
   // marker instead, so the page can draw a line where the compaction happened.
   if (e.type === 'user' && e.isCompactSummary) return [{ id, role: 'compact', ts }];
   if (e.type === 'user') {
+    // a step the auto mode classifier stopped (its tool result says so): shown, with a way to authorize it in words
+    blocks.forEach((b, i) => {
+      if (!b || b.type !== 'tool_result' || b.is_error !== true) return;
+      const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join(' ') : '';
+      const den = DENIED.exec(t);
+      if (den) out.push({ id: id + ':d' + i, role: 'denied', useId: String(b.tool_use_id || ''), reason: den[1] || '', ts });
+    });
     // A slash command you ran (typed, or a 「下一步」 button such as 寫交付訊息) is written by Claude Code as its tags,
     // <command-message>x</command-message><command-name>/x</command-name>[<command-args>…</command-args>], not as what
     // was sent. Dropped with the other tags, the message was missing from the conversation altogether (asked
@@ -242,7 +249,7 @@ function itemsOf(e, unasked) {
       // files are where Claude wrote them, usually its scratch folder. So they are shown as what they are: files, with
       // their place, to open from here.
       else if (b.type === 'tool_use' && b.name === 'SendUserFile' && handedFiles(b.input).length) out.push({ id: id + ':' + i, role: 'files', files: handedFiles(b.input), caption: typeof b.input.caption === 'string' ? b.input.caption.slice(0, 600) : '', ts });
-      else if (b.type === 'tool_use') out.push({ id: id + ':' + i, role: 'tool', tool: String(b.name || ''), text: toolSummary(b.input), ts });
+      else if (b.type === 'tool_use') out.push({ id: id + ':' + i, role: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), ts });
     });
   }
   return out;
@@ -302,4 +309,10 @@ function cachedHistory(file, o) {
   return res;
 }
 
-module.exports = { handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory };
+// The words Claude Code gives a tool call the auto mode classifier refused, at the start of an error result (2.1.333:
+// "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted
+// Actions]. ..."). Only there: a file, a diff or a log that merely holds the words is not a refusal (review 2026-12-01).
+// lib/chat.js uses this one.
+const DENIED = /^\s*Permission for this action was denied by the Claude Code auto mode classifier\.(?:\s*Reason:\s*\[([^\]\n]{1,80})\])?/;
+
+module.exports = { DENIED, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory };
