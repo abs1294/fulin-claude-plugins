@@ -1168,6 +1168,8 @@ function createServer(token, port, deps = {}) {
     let f = null; try { f = S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir); } catch (e) {}
     if (!f) return [];
     const st = Crons.readOn(f, cronState.get(sid)); cronState.set(sid, st);
+    // (those of conversations no longer on the board let go, so this does not grow for ever - review 2026-12-02)
+    if (cronState.size > 64) for (const k of cronState.keys()) if (!channels.get(k)) cronState.delete(k);
     return Crons.pending(st);
   };
   const keptForCrons = (sid) => {

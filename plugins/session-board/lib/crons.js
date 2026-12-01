@@ -39,7 +39,7 @@ function readOn(file, state) {
       for (let nl = piece.indexOf(10); nl >= 0; nl = piece.indexOf(10, start)) {
         const part = piece.subarray(start, nl);
         if (state.rest.length + part.length > LONG_LINE) state.skip = true;   // (one too long as a whole is not joined first)
-        if (!state.skip) take((state.rest.length ? Buffer.concat([state.rest, part]) : part).toString('utf8'), state);
+        if (!state.skip) { const line = state.rest.length ? Buffer.concat([state.rest, part]) : part; if (mayMatter(line, state)) take(line.toString('utf8'), state); }
         state.rest = Buffer.alloc(0); state.skip = false; start = nl + 1;
       }
       if (start < n && !state.skip) {
@@ -52,6 +52,24 @@ function readOn(file, state) {
   return state;
 }
 
+// (looked for in the bytes, before a line is made a string: most lines are not ours - a first read of 300 MB took 1.3 s
+// with every line made a string - review 2026-12-02)
+const B_CRON = Buffer.from('Cron'), B_CARRY = Buffer.from('session_cron_carry'), B_RESULT = Buffer.from('tool_result');
+const mayMatter = (buf, state) => buf.indexOf(B_CRON) >= 0 || buf.indexOf(B_CARRY) >= 0 || (state.ask.size > 0 && buf.indexOf(B_RESULT) >= 0);
+
+// A number read from the transcript: a time or a length of time, finite and above 0 - or 0, none (not "Infinity", kept
+// for ever - review 2026-12-02)
+const pos = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; };
+// When a schedule was made, for counting its days from: the earliest of what is known of it - the time Claude Code wrote
+// for it, the one taken from an earlier line, and the time of the line it is in (it was made by then). So a carry that
+// is written again (each time the conversation is resumed) never moves it later: a missing time taken from the line each
+// time would have kept a recurring one for ever - review 2026-12-02. (A time Claude Code wrote that is after its own
+// line cannot be: not taken.)
+function startOf(written, before, lineAt) {
+  const ok = [written && (!lineAt || written <= lineAt) ? written : 0, before || 0, lineAt || 0].filter((x) => x > 0);
+  return ok.length ? Math.min(...ok) : 0;
+}
+
 function take(line, state) {
   // (only lines that can matter are parsed: a carry, a call of CronCreate / CronDelete, and - while one waits for its
   // answer - a tool result, whose line need not name the tool)
@@ -60,9 +78,13 @@ function take(line, state) {
   if (!e || e.isSidechain) return;
   if (e.type === 'attachment' && e.attachment && e.attachment.type === 'session_cron_carry') {
     // what the conversation holds now, as Claude Code wrote it: the whole of it
-    const a = e.attachment;
+    const a = e.attachment, was = state.tasks, lineAt = pos(Date.parse(e.timestamp));
     state.tasks = new Map();
-    for (const t of Array.isArray(a.tasks) ? a.tasks : []) if (t && t.id && t.cron) state.tasks.set(String(t.id), { id: String(t.id), cron: String(t.cron), prompt: String(t.prompt || '').slice(0, 2000), createdAt: Number(t.createdAt) || 0, recurring: t.recurring === true });
+    for (const t of Array.isArray(a.tasks) ? a.tasks : []) {
+      if (!t || !t.id || !t.cron) continue;
+      const id = String(t.id), before = was.get(id) || {};
+      state.tasks.set(id, { id, cron: String(t.cron), prompt: String(t.prompt || '').slice(0, 2000), createdAt: startOf(pos(t.createdAt), before.createdAt, lineAt), recurring: t.recurring === true, maxAgeMs: pos(t.maxAgeMs) || before.maxAgeMs || 0, nextAt: before.nextAt || 0 });
+    }
     for (const id of Array.isArray(a.ended) ? a.ended : []) state.tasks.delete(String(id));
     return;
   }
@@ -81,7 +103,7 @@ function take(line, state) {
         // (what Claude Code says of it, when the line has it - {id, recurring, nextFireAt}: its own time, not one worked out
         // from when the line was written - review 2026-12-02)
         const said = e.toolUseResult && typeof e.toolUseResult === 'object' && String(e.toolUseResult.id) === m[1] ? e.toolUseResult : {};
-        state.tasks.set(m[1], { id: m[1], cron: String(ask.input.cron || ''), prompt: String(ask.input.prompt || '').slice(0, 2000), createdAt: at, recurring: typeof said.recurring === 'boolean' ? said.recurring : ask.input.recurring !== false, nextAt: Number(said.nextFireAt) > 0 ? Number(said.nextFireAt) : 0 });
+        state.tasks.set(m[1], { id: m[1], cron: String(ask.input.cron || ''), prompt: String(ask.input.prompt || '').slice(0, 2000), createdAt: at, recurring: typeof said.recurring === 'boolean' ? said.recurring : ask.input.recurring !== false, nextAt: pos(said.nextFireAt), maxAgeMs: pos(said.maxAgeMs) });
       } else {
         const m = /\bCancelled\b[^\n]*?\b(?:job|task)\s+([0-9a-z]{4,40})\b/i.exec(text); if (m) state.tasks.delete(m[1]);
       }
@@ -90,13 +112,17 @@ function take(line, state) {
 }
 
 // Those still to come: [{id, cron, prompt, recurring, next}] by time. A one-shot one: its time after it was made, not yet
-// past (or only just: it waits for the conversation to be idle). A recurring one: within its 30 days.
+// past (or only just: it waits for the conversation to be idle). A recurring one: within its days - those Claude Code gave
+// it (maxAgeMs, in what it said of it), or its 30.
 function pending(state, now = Date.now()) {
   if (!state) return [];
   const out = [];
   for (const t of state.tasks.values()) {
+    // (made more than a day after now: the clock was wrong when it was written - no time to count from, not kept)
+    if (t.createdAt > now + 86400000) continue;
     if (t.recurring) {
-      if (t.createdAt && now - t.createdAt > DAYS_30) continue;
+      // (one with no time to count from is not kept: its days would never end - review 2026-12-02)
+      if (!t.createdAt || now - t.createdAt > (t.maxAgeMs || DAYS_30)) continue;
       // (its next time from now: it always has one within its days, so it is listed throughout - and a time just past is
       // not shown as the next - review 2026-12-02)
       const next = Cron.next(t.cron, now); if (!next) continue;
@@ -104,7 +130,10 @@ function pending(state, now = Date.now()) {
     } else {
       // (from the moment it was made: the minute it was made in is not its time - made at 09:00:30, "0 9 * * *" is tomorrow's
       // 09:00, as Claude Code has it - review 2026-12-01)
-      const next = t.nextAt || Cron.next(t.cron, t.createdAt || now); if (!next || next < now - LATE_MS) continue;
+      // (neither its time as Claude Code gave it nor when it was made: not kept - counted from now, "7 * * * *" would always
+      // have a time to come - review 2026-12-02)
+      if (!t.nextAt && !t.createdAt) continue;
+      const next = t.nextAt || Cron.next(t.cron, t.createdAt); if (!next || next < now - LATE_MS) continue;
       out.push({ id: t.id, cron: t.cron, prompt: t.prompt, recurring: false, next });
     }
   }

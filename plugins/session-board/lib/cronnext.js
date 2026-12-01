@@ -36,13 +36,25 @@ function parse(expr) {
 const SPAN = (8 * 366 + 2) * 86400000;
 function next(expr, after = Date.now()) {
   const c = parse(expr); if (!c) return 0;
-  const d = new Date(after); d.setSeconds(0, 0); d.setMinutes(d.getMinutes() + 1);
+  // (the next whole minute counted in ms, not by setting the clock fields: in the hour that comes twice when summer time
+  // ends, setting them gave a time in the first of the two - before `after` - review 2026-12-02)
+  const d = new Date(Math.floor(after / 60000) * 60000 + 60000);
   const end = after + SPAN;
+  // Every step goes on, never back: a jump to the next day or hour set by the clock fields can land in the earlier of a
+  // twice-come time (Chatham's clocks go back from 03:45 to 02:45: the next "03:00" from the second 02:50 is the first one,
+  // before it) - such a step is a minute instead (review 2026-12-02: going back and forth there never ended).
+  const on = (was) => { if (d.getTime() <= was) d.setTime(was + 60000); };
   while (d.getTime() <= end) {
     const dayOk = c.mon.has(d.getMonth() + 1) && (c.domAny && c.dowAny ? true : c.domAny ? c.dow.has(d.getDay()) : c.dowAny ? c.dom.has(d.getDate()) : c.dom.has(d.getDate()) || c.dow.has(d.getDay()));
-    if (!dayOk) { d.setDate(d.getDate() + 1); d.setHours(0, 0, 0, 0); continue; }
-    if (!c.hour.has(d.getHours())) { d.setHours(d.getHours() + 1, 0, 0, 0); continue; }
-    if (!c.min.has(d.getMinutes())) { d.setMinutes(d.getMinutes() + 1); continue; }
+    if (!dayOk) { const was = d.getTime(); d.setDate(d.getDate() + 1); d.setHours(0, 0, 0, 0); on(was); continue; }
+    // (to the next o'clock in ms, not by the clock fields - and a minute at a time when the clocks change on the way: a time
+    // that comes twice is gone through both times. Chatham's go back at 03:45 to 02:45: by the fields, or an hour at once,
+    // the second 02:45 was passed over)
+    if (!c.hour.has(d.getHours())) {
+      const was = d.getTime(), to = was + (60 - d.getMinutes()) * 60000;
+      d.setTime(new Date(to).getTimezoneOffset() === d.getTimezoneOffset() ? to : was + 60000); on(was); continue;
+    }
+    if (!c.min.has(d.getMinutes())) { d.setTime(d.getTime() + 60000); continue; }   // (in ms: see above)
     return d.getTime();
   }
   return 0;
