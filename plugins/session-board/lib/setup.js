@@ -26,6 +26,13 @@ const MORE = [
 // the figures of every conversation
 const EVERYWHERE = new Set(['cc-statusline']);
 const STALE_MS = 30 * 60 * 1000;   // the limits are read again at least every few minutes while a conversation runs
+// cc-statusline asks for them after a conversation answers, at most every 5 minutes (hooks/account-limits.js), and keeps
+// when it last asked (tried) beside when it was last answered (at): asked this long after the last answer and still not
+// answered, the asking failed. One under way is not (tried is written before it asks, at after it is answered - 2
+// seconds, some 25 when it gives up): an asking within ASKING_MS is let finish. (cc-statusline not asking at all - its
+// hook not running - cannot be told from quiet hours by this file, and is not said: guessing it from when conversations
+// last wrote said it of conversations waiting for an approval - review 2026-12-01)
+const ASKING_MS = 60 * 1000;
 
 function vcmp(a, b) {
   const pa = String(a || '').split('.').map((x) => parseInt(x, 10) || 0), pb = String(b || '').split('.').map((x) => parseInt(x, 10) || 0);
@@ -35,7 +42,7 @@ function vcmp(a, b) {
 const ago = (ms) => (ms < 3600e3 ? Math.max(1, Math.round(ms / 60e3)) + ' 分鐘' : ms < 86400e3 ? Math.round(ms / 3600e3) + ' 小時' : Math.round(ms / 86400e3) + ' 天');
 
 // f: {platform, node, claude (version or ''), terminal (bool), installed ({name: {newest}}), latest ({name: version} of
-// the marketplace, may be empty), limitsAt (ms, 0 none), now, remote ({on, listening}), inbox ({gmail, slack, teams}),
+// the marketplace, may be empty), limitsAt (ms, 0 none), limitsTried (ms, the last asking), limitsNone (the account has no limits), now, remote ({on, listening}), inbox ({gmail, slack, teams}),
 // line (bool)}
 function check(f) {
   const now = f.now || Date.now(), inst = f.installed || {}, latest = f.latest || {};
@@ -67,8 +74,12 @@ function check(f) {
   // cc-statusline there but its figures not coming in: as good as missing for what it gives
   const cs = core.find((x) => x.key === 'cc-statusline');
   if (cs && cs.state === 'ok') {
-    if (!f.limitsAt) Object.assign(cs, { state: 'stale', ok: false, detail: '裝了，但還沒有額度資料：跟任何一個對話說一句話，它回完就會出現' });
-    else if (now - f.limitsAt > STALE_MS) Object.assign(cs, { state: 'stale', ok: false, detail: '額度資料 ' + ago(now - f.limitsAt) + '前更新的：沒有對話在跑時不會更新；按左下的 ↻ 可以馬上重查' });
+    if (f.limitsNone) Object.assign(cs, { detail: [cs.detail, '這個帳號沒有額度限制'].filter(Boolean).join('，') });   // (an API key: nothing to read, nothing missing)
+    else if (!f.limitsAt) Object.assign(cs, { state: 'stale', ok: false, detail: '裝了，但還沒有額度資料：跟任何一個對話說一句話，它回完就會出現' });
+    // old because nothing has answered since is how it should be (asked 2026-12-01: three quiet hours said this computer
+    // lacked something). Not coming in is cc-statusline asking and not being answered: its last asking (f.limitsTried)
+    // well after its last answer
+    else if (Number(f.limitsTried) - f.limitsAt > STALE_MS && now - Number(f.limitsTried) > ASKING_MS) Object.assign(cs, { state: 'stale', ok: false, detail: '額度查不到：最後一次去查（' + ago(now - Number(f.limitsTried)) + '前）沒有查到，查到的停在 ' + ago(now - f.limitsAt) + '前；按左下的 ↻ 可以馬上重查' });
   }
   const more = MORE.map(plug);
 
@@ -88,4 +99,4 @@ function check(f) {
   return { ready: need.every((x) => x.ok) && core.every((x) => x.ok), groups };
 }
 
-module.exports = { check, vcmp, CORE, MORE, NODE_MIN, STALE_MS };
+module.exports = { check, vcmp, CORE, MORE, NODE_MIN, STALE_MS, ASKING_MS };

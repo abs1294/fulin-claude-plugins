@@ -38,8 +38,26 @@ test('cc-statusline older than the board needs, or a newer one out: an update', 
 test('cc-statusline installed but its figures not coming in: not ok, and says why', () => {
   let r = S.check(Object.assign({}, base, { limitsAt: 0 }));
   assert.deepStrictEqual([find(r, 'cc-statusline').state, r.ready], ['stale', false]);
+  // old, with nothing answered since: as it should be, not a fault (2026-12-01)
   r = S.check(Object.assign({}, base, { limitsAt: NOW - 3 * 3600e3 }));
-  assert.match(find(r, 'cc-statusline').detail, /3 小時前更新/);
+  assert.strictEqual(find(r, 'cc-statusline').state, 'ok', 'quiet hours: nothing missing');
+  r = S.check(Object.assign({}, base, { limitsAt: NOW - 3 * 3600e3, limitsTried: NOW - 3 * 3600e3 }));
+  assert.strictEqual(find(r, 'cc-statusline').state, 'ok', 'last asked and answered at the same time, long ago: just quiet');
+  r = S.check(Object.assign({}, base, { limitsAt: NOW - 3 * 3600e3, limitsTried: NOW - 3 * 3600e3 + 20 * 60e3 }));
+  assert.strictEqual(find(r, 'cc-statusline').state, 'ok', 'asked again within the half hour: not yet failing');
+  // asked an hour after its last answer, and not answered: the asking is failing
+  r = S.check(Object.assign({}, base, { limitsAt: NOW - 3 * 3600e3, limitsTried: NOW - 2 * 3600e3 }));
+  assert.deepStrictEqual([find(r, 'cc-statusline').state, r.ready], ['stale', false]);
+  assert.match(find(r, 'cc-statusline').detail, /查不到.*2 小時前.*沒有查到.*3 小時前/);
+  // an asking under way (tried written before it asks, at after): let finish, not a failure
+  r = S.check(Object.assign({}, base, { limitsAt: NOW - 3 * 3600e3, limitsTried: NOW - 1000 }));
+  assert.strictEqual(find(r, 'cc-statusline').state, 'ok', 'asking now');
+  // an old cc-statusline without tried: as quiet
+  r = S.check(Object.assign({}, base, { limitsAt: NOW - 3 * 3600e3 }));
+  assert.strictEqual(find(r, 'cc-statusline').state, 'ok');
+  // an account with no limits (an API key): nothing to read, not missing
+  r = S.check(Object.assign({}, base, { limitsAt: 0, limitsNone: true }));
+  assert.strictEqual(find(r, 'cc-statusline').state, 'ok'); assert.match(find(r, 'cc-statusline').detail, /沒有額度限制/);
 });
 
 test('what is needed to run: Node too old, no claude, no terminal', () => {

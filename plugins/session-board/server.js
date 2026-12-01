@@ -691,14 +691,16 @@ function createServer(token, port, deps = {}) {
   const setupFacts = async () => {
     const inst = (deps.pluginsInstalled || Plugins.installed)();
     if (isOn('versions') && !pluginsCache.pm && !setupAsking) { setupAsking = true; pluginsView(false).catch(() => {}).finally(() => { setupAsking = false; }); }
-    let limitsAt = 0; try { const j = JSON.parse(fs.readFileSync(deps.limitsFile || require('./lib/quota').FILE, 'utf8')); limitsAt = Number(j.at) || 0; } catch (e) {}
+    // cc-statusline's limits file (its public face, docs/data-boundary.md): when last answered (at), when last asked
+    // (tried), and whether the account has none (an API key) - lib/setup.js judges from these
+    let limitsAt = 0, limitsTried = 0, limitsNone = false; try { const j = JSON.parse(fs.readFileSync(deps.limitsFile || require('./lib/quota').FILE, 'utf8')); limitsAt = Number(j.at) || 0; limitsTried = Number(j.tried) || 0; limitsNone = j.none === true; } catch (e) {}   // (none only: none_at is its own, written also when nobody is signed in)
     let src = []; try { src = inbox ? inbox.status().sources : []; } catch (e) {}
     const has = (id) => src.some((x) => x.id === id && x.on && x.configured);
     let line = false; try { line = !!(deps.lineConnected || require('./lib/line').connected)(); } catch (e) {}
     // (wt.exe there is an app alias, a link of no size that existsSync follows and does not find: the entry itself is looked at)
     const there = (p) => { try { fs.lstatSync(p); return true; } catch (e) { return false; } };
     const wt = process.platform !== 'win32' || there(path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Microsoft', 'WindowsApps', 'wt.exe')) || String(process.env.PATH || '').split(path.delimiter).some((d) => d && there(path.join(d, 'wt.exe')));
-    return { platform: process.platform, node: process.versions.node, claude: await claudeVersion(), terminal: wt, installed: inst, latest: (pluginsCache.pm && pluginsCache.pm.latest) || {}, limitsAt, now: Date.now(),
+    return { platform: process.platform, node: process.versions.node, claude: await claudeVersion(), terminal: wt, installed: inst, latest: (pluginsCache.pm && pluginsCache.pm.latest) || {}, limitsAt, limitsTried, limitsNone, now: Date.now(),
       remote: Object.assign({ on: config.value('remoteTailscale', false) === true }, server.remoteState()), inbox: { gmail: has('gmail'), slack: has('slack'), teams: has('teams') }, line };
   };
   const setupBusy = new Set();
