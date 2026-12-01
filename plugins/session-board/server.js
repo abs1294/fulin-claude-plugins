@@ -896,6 +896,8 @@ function createServer(token, port, deps = {}) {
   const asideBusy = new Set();   // sessions with a side question being answered right now
   const explainBusy = new Set(); // harness suggestions (folder + id) being explained right now
   const setHidden = deps.hidden ? deps.hidden.set : (v) => config.setValue('hiddenSessions', v);
+  // pinned conversations (first in the list): kept by the board, the same wherever the page is opened
+  const pinnedList = () => { const v = config.value('pinnedSessions', []); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; };
 
   // Several tabs polling at once share one scan.
   let cache = { at: 0, list: [] };
@@ -930,7 +932,7 @@ function createServer(token, port, deps = {}) {
       }
       if (keeper) for (const s of list) if (keepable(s)) s.kept = keeper.isKept(s.sessionId);
       for (const s of list) if (s.cwd) s.next = nextFor(s.cwd);
-      const hidden = new Set(hiddenList());
+      const hidden = new Set(hiddenList()), pinned = new Set(pinnedList());
       const quietDays = autoHideDays(), shownAt = config.value('shownAt', {}) || {};
       for (const s of list) {
         // When anything was last written to its transcript: what "busy, but nothing has happened for a while" is told by.
@@ -941,6 +943,7 @@ function createServer(token, port, deps = {}) {
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.bypasses(c) ? 'bypassPermissions' : c.mode || ''; if (!s.mode) s.modeDefault = defaultMode(); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }
         if (hidden.has(s.sessionId)) s.hidden = true;
+        if (pinned.has(s.sessionId)) s.pinned = true;
         // its fixed name, when the board gives it one (the ID button copies it)
         // (only one written down - the one it runs or will run under; one worked out here could still change when written
         // down, a clash made its own - review 2026-12-01)
@@ -2862,6 +2865,18 @@ function createServer(token, port, deps = {}) {
         setHidden(cur.slice(-500));
         fresh();
         return send(res, 200, { ok: true, hidden: cur.length });
+      }
+      if (p === '/api/pin') {
+        // one conversation pinned (first in the list) or not; at most 200 kept, the newest
+        if (!/^[0-9a-f-]{8,64}$/i.test(sid)) return send(res, 400, { ok: false, error: '沒有指定 session' });
+        // (only one the board has: an id of the right look that is no session would take one of the 200 places)
+        if (body.pinned === true && !cache.list.some((x) => x.sessionId === sid) && !channels.get(sid)) return send(res, 404, { ok: false, error: '找不到這個對話' });
+        if (typeof body.pinned !== 'boolean') return send(res, 400, { ok: false, error: '要說釘選還是取消（pinned: true / false）' });   // (left out is not taken as off)
+        const cur = pinnedList().filter((x) => x !== sid);
+        if (body.pinned === true) cur.push(sid);
+        config.setValue('pinnedSessions', cur.slice(-200));
+        fresh();
+        return send(res, 200, { ok: true, pinned: body.pinned === true, count: Math.min(cur.length, 200) });
       }
       // Which ids written in a page are conversations on this computer (for the "carry on" buttons beside them).
       if (p === '/api/past/which') {

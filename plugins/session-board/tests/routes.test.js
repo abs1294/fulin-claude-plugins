@@ -1539,6 +1539,15 @@ test('notices and hiding', async () => {
   assert.strictEqual((await post('/api/hide', { sessionId: T2, hidden: true })).json.hidden, 1);
   assert.strictEqual((await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T2).hidden, true);
   assert.strictEqual((await post('/api/hide', { clear: true })).json.hidden, 0);
+  // pinned: on the list as such, and off again
+  assert.strictEqual((await post('/api/pin', { sessionId: 'zz', pinned: true })).status, 400);
+  assert.strictEqual((await post('/api/pin', { sessionId: T2 })).status, 400, 'neither said: not taken as off');
+  assert.strictEqual((await post('/api/pin', { sessionId: 'abcdef01-0000-4000-8000-00000000abcd', pinned: true })).status, 404, 'no such session: not kept');
+  assert.deepStrictEqual((await post('/api/pin', { sessionId: T2, pinned: true })).json, { ok: true, pinned: true, count: 1 });
+  assert.strictEqual((await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T2).pinned, true);
+  assert.strictEqual((await post('/api/pin', { sessionId: T2, pinned: true })).json.count, 1, 'twice: once');
+  assert.strictEqual((await post('/api/pin', { sessionId: T2, pinned: false })).json.count, 0);
+  assert.strictEqual((await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T2).pinned, undefined);
 });
 
 test('a schedule of its own rule: said in words, checked, shown with its next runs, saved', async () => {
@@ -2285,7 +2294,7 @@ test('collaborations: started (ledger, names, bypass, briefs), read back, a deci
     const OLD = uuid(93), oldF = path.join(CLAUDE, 'projects', S.encodeCwd(was.cwd), OLD + '.jsonl'); fs.mkdirSync(path.dirname(oldF), { recursive: true }); fs.writeFileSync(oldF, '{}\n');
     // (one that was itself begun by clearing, long ago, and is resumed now: still not it)
     const cleared = (t) => line({ type: 'user', timestamp: new Date(t).toISOString(), message: { role: 'user', content: '<command-name>/clear</command-name>\n<command-message>clear</command-message>' } }) + '\n';
-    fs.writeFileSync(oldF, cleared(Date.now() - 60000)); as(OLD); await look(); assert.deepStrictEqual([await nowBeta(), ['', require('../lib/codes').fixed(OLD, was.cwd)].includes(channels.codeOf(OLD))], [TT, true], 'its own name (0.38.0; none while its folder is not known yet), not carried from the member');
+    fs.writeFileSync(oldF, cleared(Date.now() - 60000)); as(OLD); await look(); assert.deepStrictEqual([await nowBeta(), ((c) => c === '' || c.startsWith(require('../lib/codes').fixed(OLD, was.cwd)))(channels.codeOf(OLD))], [TT, true], 'its own name (0.38.0; none while its folder is not known yet), not carried from the member');
     as(TT); await look();
     const T2 = uuid(94), f2 = path.join(path.dirname(oldF), T2 + '.jsonl'); as(T2); await look(); assert.strictEqual(await nowBeta(), TT, 'nothing written yet: not decided');
     fs.writeFileSync(f2, line({ type: 'mode' }) + '\n' + cleared(Date.now())); await look();

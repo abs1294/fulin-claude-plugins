@@ -288,6 +288,12 @@
   .item .m:has(.by) { line-height: 20px; }
   .item .m .fold { font-weight: 600; color: var(--ink); opacity: .75; }
   .group.flat { margin-top: 6px; }
+  /* the pin: under the dot (asked 2026-12-01) - shown when pinned; an empty place that shows it while the pointer is on the row */
+  .item .pinmark { grid-column: 1; grid-row: 2; justify-self: center; align-self: center; width: 14px; height: 14px; color: var(--dim); visibility: hidden; cursor: pointer; display: grid; place-items: center; }
+  .item .pinmark .ico { width: 12px; height: 12px; }
+  .item.pinned .pinmark { visibility: visible; color: var(--accent); }
+  .item.pinned .pinmark .ico { fill: currentColor; }
+  @media (hover: hover) { .item:hover .pinmark { visibility: visible; } .item .pinmark:hover { color: var(--accent); } }
   .item .m { grid-column: 2; font-size: var(--fs-sm); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .item.yours .m { color: var(--amber); }
   /* Third line: the latest thing you said there, to tell apart sessions of one project. */
@@ -963,6 +969,8 @@
   .card.perm { border-color: var(--amber); background: var(--amber-soft); }
   .card.err { border-color: var(--red); background: var(--red-soft); }
   .card.denied { border-color: var(--amber); background: var(--amber-soft); }
+  .selbar { position: fixed; z-index: 60; display: flex; gap: 6px; padding: 6px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); background: var(--bg); box-shadow: var(--sh-pop); }
+  .selbar .btn { min-height: 32px; padding: 4px 12px; }
   .card.denied .dn-step { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin: 4px 0 6px; }
   .card.denied .hint { margin-bottom: 8px; }
   .card .q { font-weight: 600; margin-bottom: 2px; }
@@ -3303,6 +3311,7 @@ const HL = makeHL((x) => esc(x));
 const approveChats = new Map();   // project folder -> the board conversation its harness approvals were sent in
 // The copy button in the top right corner of every code block of a reply (clicks handled once, on the document).
 const SVG_ATTR = 'viewBox="0 0 24 24" class="ico" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"';
+const PIN_ICO = '<svg ' + SVG_ATTR + '><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
 const COPY_ICO = '<svg ' + SVG_ATTR + '><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
 const DONE_ICO = '<svg ' + SVG_ATTR + '><path d="M20 6 9 17l-5-5"/></svg>';
 const COPY_BTN = '<button type="button" class="ccopy" title="複製這段" aria-label="複製這段">' + COPY_ICO + '</button>';
@@ -3470,7 +3479,7 @@ function drawList() {
   // A name being typed into one of the list's items: the list itself is not redrawn under it (a refresh would take the
   // box away, and what was typed with it); the counts above still are. It is drawn again as soon as the box is closed.
   if (document.querySelector('.side .rename-in, #homeList .rename-in')) { tickList(); return; }   // (the times and 可能卡住 still move on)
-  const shape = JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.group, s.status, s.owner, s.cwd, s.kept, s.hidden, s.lastUser, s.saidAt, s.openedBy, s.saidByBoard, s.saidAt || s.owner !== 'board' ? 0 : s.since])) + active + showHidden;
+  const shape = JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.group, s.status, s.owner, s.cwd, s.kept, s.hidden, s.lastUser, s.saidAt, s.openedBy, s.saidByBoard, s.saidAt || s.owner !== 'board' ? 0 : s.since, !!s.pinned])) + active + showHidden;   // (pinned: its place and its pin - review 2026-12-01)
   if (shape !== listShape) {
     listShape = shape;
     listRows($('list'));
@@ -3500,7 +3509,8 @@ function listRows(list) {
     // nothing said in it yet that its record has: by when its state last changed (opened, or the first words sent just now) - it
   // stood at the very end of the list, and the way back to what you were writing could not be found (2026-11-25)
   const mine = (s) => s.saidAt || (s.owner === 'board' ? s.since || s.startedAt || 0 : 0);
-    const ordered = sessions.slice().sort((a, b) => mine(b) - mine(a) || (b.since || 0) - (a.since || 0));
+    // pinned first (asked 2026-12-01), each part by the same order
+    const ordered = sessions.slice().sort((a, b) => (!!b.pinned - !!a.pinned) || mine(b) - mine(a) || (b.since || 0) - (a.since || 0));
     groups.set('', ordered.filter((s) => !(s.hidden && !showHidden && s.sessionId !== active)));
     for (const [, rows] of groups) {
       if (!rows.length) continue;
@@ -3515,6 +3525,12 @@ function listRows(list) {
         // which folder it is in: on the row itself, since the list is no longer set out by folder
         m.dataset.folder = s.folder || '(沒有資料夾)'; m.dataset.cwd = s.cwd || ''; m.dataset.said = s.saidAt || '';
         b.append(el('span', 'dot ' + s.group), el('span', 't', s.title), m);
+        // pinned: a pin under the dot; not pinned: the same place shows an empty one while the pointer is on the row - pressed,
+        // pinned or not (the row itself opens the conversation; on a phone, in the conversation's 「⋯」)
+        // (a hidden row: no pin offered - one pinned keeps its pin, the way to take it off)
+        if (!s.hidden || s.pinned) { const pn = el('span', 'pinmark'); pn.innerHTML = PIN_ICO; pn.title = s.pinned ? '已釘選，排在最上面。按一下取消釘選' : '釘選，排在清單最上面';
+          pn.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); pinIt(s, !s.pinned); });
+          b.append(pn); if (s.pinned) b.classList.add('pinned'); }
         if (s.hidden) b.classList.add('hid');
         // Kept or not (comes back after the computer restarts) is switched in the conversation's heading, not here: a box on
         // some rows only (terminal windows; board conversations are always there) read as "the others cannot be ticked".
@@ -7495,6 +7511,42 @@ function schedForm(s) {
   return box;
 }
 
+// Pins a conversation (first in the left list) or takes the pin off: kept by the board, so a phone shows it too.
+const pinning = new Set();   // (a press while one is on its way is not sent again)
+async function pinIt(s, on) {
+  if (pinning.has(s.sessionId)) return; pinning.add(s.sessionId);
+  try { await pinSend(s, on); } finally { pinning.delete(s.sessionId); }
+}
+async function pinSend(s, on) {
+  let r; try { r = await api('/api/pin', { sessionId: s.sessionId, pinned: on }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+  if (!r.ok) return say((r.data && r.data.error) || '改不了', true);
+  s.pinned = on || undefined; await poll(); if (view === 'chat' && active === s.sessionId) drawHead();
+  say(on ? '已釘選，排在清單最上面' : '已取消釘選');
+}
+
+/* ── what you said before, back in the box (↑ / ↓) ── */
+// Asked 2026-12-01: "pressing ↑ brings back my last message; again, the one before". As in a terminal: ↑ when the caret is
+// at the very start of the box (or the box is empty) - else ↑ moves the caret as ever; ↓ goes back toward newer, past the
+// newest to what you were typing before. What you said: your messages in this conversation as shown (its quotation left
+// out; the board's own notes not). Typing in a message brought back starts over from there.
+const recalls = new Map();   // sessionId -> { i: how far back (0 the newest), draft: what was in the box, put: what was put in }
+function recallKey(ta, sid, up) {
+  const mine = items.filter((x) => x && x.role === 'user' && typeof x.text === 'string').map((x) => { const q = quoteParse(x.text); return (q ? q.words : x.text).trim(); }).filter((t) => t && !/^（看板自動送出）/.test(t));
+  let r = recalls.get(sid);
+  if (r && ta.value !== r.put) { recalls.delete(sid); r = null; }   // changed since it was put in: what is there now is yours
+  const put = (t, atStart) => { ta.value = t; ta.dispatchEvent(new Event('input')); const at = atStart ? 0 : t.length; ta.setSelectionRange(at, at); };
+  if (up) {
+    if (ta.selectionStart !== 0 || ta.selectionEnd !== 0) { if (ta.value || !mine.length) return false; }
+    const i = r ? r.i + 1 : 0; if (i >= mine.length) { if (r) say(mine.length ? '這已經是你在這段對話裡最早的一則（已載入的範圍）' : ''); return !!r; }
+    const t = mine[mine.length - 1 - i]; recalls.set(sid, { i, draft: r ? r.draft : ta.value, put: t }); put(t, true); return true;
+  }
+  // (from the last line: a message brought back has the caret at its start - one press goes on, not two - review 2026-12-01)
+  // (text picked in it: the arrow moves as ever - the box is not written over - review 2026-12-01)
+  if (!r || ta.selectionStart !== ta.selectionEnd || ta.value.slice(ta.selectionEnd).includes('\n')) return false;
+  if (r.i === 0) { recalls.delete(sid); put(r.draft, false); return true; }
+  const t = mine[mine.length - r.i]; recalls.set(sid, { i: r.i - 1, draft: r.draft, put: t }); put(t, false); return true;
+}
+
 /* ── quoting ── */
 // Something brought into a conversation from elsewhere (a mail thread, picked chat messages) is kept apart from
 // what you write: it waits above the box while you type, and goes out behind your words between two marks, so
@@ -8341,6 +8393,9 @@ function drawHeadNow() {
     if (!r.ok) return say(r.data.error || '改不了', true);
     await poll(); drawHead(); say('已放回清單。從現在起重新計算沒有動作的天數');
   }).title = (s.autoHidden ? '它已經 ' + s.autoHidden + ' 天沒有新動作，所以自動從清單隱藏了。' : '') + '按一下放回左邊的清單';
+  // pinned first in the list, or not (on a phone this is where it is done: the row's pin shows only once pinned). On its own:
+  // not a link of the chain above, which shows one way back for a hidden one (review 2026-12-01). A hidden one: only the way off.
+  if (!s.hidden || s.pinned) add(s.pinned ? '取消釘選' : '釘選', '', () => pinIt(s, !s.pinned)).title = s.pinned ? '不再排在左邊清單的最上面' : '排在左邊清單的最上面（手機與電腦一樣）';
   // (off unless switched on in the settings: then there is no button)
   (features.fork ? add : () => ({}))('開分身', '', async () => {
     const r = await api('/api/fork', { sessionId: s.sessionId });
@@ -8727,7 +8782,7 @@ function voicePut(text, done) {
 // when it has none) for a word that makes no sense in the sentence; here: the box gets the changed word, or the heard one
 // for a doubt, and the list above the box says each - a change can be undone, a doubt replaced, picked out or let be.
 // After sending, what you changed in the mic's words is offered to be remembered, and kept only if you say so.
-const VOICE_ASK_MS = 60000;   // how long the 記住 card waits on screen before it goes, not kept
+const VOICE_ASK_MS = 5000;   // how long the 記住 card waits on screen before it goes, not kept (asked 2026-12-01: 5 seconds, not 60)
 let voiceAskTimer = 0;
 const voiceNotes = new Map();   // sessionId -> {marks: [{kind: 'change' | 'doubt', from, to, done}], learn: [{heard, meant}] | null, cwd}
 const MARK_RE = /⟦([^⟦⟧｜→]*?)(→|｜)([^⟦⟧]*?)⟧/g;
@@ -9373,6 +9428,8 @@ function drawFoot() {
       if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) { e.preventDefault(); return pick(shown[sel]); }   // (Shift+Enter is a new line)
     }
     if (e.key === 'Escape' && !pop.hidden) { e.stopPropagation(); pop.hidden = true; return; }
+    // (not while the command list is open - also when it says nothing matches: the arrows are its own - review 2026-12-01)
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && pop.hidden && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && recallKey(ta, s.sessionId, e.key === 'ArrowUp')) { e.preventDefault(); pop.hidden = true; return; }   // (one brought back that begins with "/": no command list - the next ↑ goes on back)
     // put aside / put back, as in a terminal (Ctrl+S; on a Mac Command+S too - the page is not for saving)
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); if (!e.repeat && s.owner === 'board') stashKey(s.sessionId); return; }
     // On a phone the keyboard's return key starts a new line (as in the Claude app); the round arrow sends
@@ -10111,6 +10168,85 @@ function plainHtml(node) {
   }
   return out;
 }
+// Text picked in a conversation (asked 2026-12-01: as the panel of instruction files has it - reply to it, or copy it): a small bar by
+// it. 「引用回覆」 puts it above the box as a quotation (the one the inbox uses: sent behind your words, marked as not
+// yours); a second pick is added to it. Copying: a right click on what is picked copies it (as a terminal does - asked
+// 2026-12-01), as the copy below makes it (tables and links kept); with nothing picked the browser's menu as ever.
+// A pick that reaches into what is not the conversation read (a typing box, the quotation strip, an unsent card, the bar):
+// each such part is checked against the pick itself - their common ancestor is the conversation when a pick runs from a
+// message into one of them (review 2026-12-01)
+function outOfReading(range) {
+  const anc = range.commonAncestorContainer, host = anc.nodeType === 1 ? anc : anc.parentElement;
+  if (host && host.closest('textarea, input, .reply, .unsent, .selbar')) return true;
+  for (const x of document.querySelectorAll('#col textarea, #col input, #col .reply, #col .unsent, .selbar')) { try { if (range.intersectsNode(x)) return true; } catch (e) {} }
+  return false;
+}
+// The words of what is picked as read: buttons and the folded steps' lines left out; line breaks as shown.
+function pickedText(range) {
+  const box = el('div'); box.style.cssText = 'position:fixed;left:-9999px;top:0;white-space:pre-wrap'; box.append(range.cloneContents());
+  for (const x of box.querySelectorAll('button, summary, details.tools, .tl, .tk-open')) x.remove();
+  document.body.append(box); const t = box.innerText.trim(); box.remove();
+  return t;
+}
+(() => {
+  let bar = null, timer = 0, held = false;
+  const hide = () => { if (bar) { bar.remove(); bar = null; } };
+  const elOf = (n) => (n && n.nodeType === 1 ? n : n && n.parentElement);
+  const show = () => {
+    if (held) return;
+    const sel = getSelection(); if (view !== 'chat' || !active || !sel || sel.isCollapsed || !sel.rangeCount) return hide();
+    const range = sel.getRangeAt(0), host = elOf(range.commonAncestorContainer);
+    if (!host || !host.closest('#col') || outOfReading(range)) return hide();
+    // what is quoted: the words read, not the page's own (a message's 「編輯」, a row of steps' summary - review 2026-12-01)
+    const text = pickedText(range); if (!text) return hide();
+    const one = host.closest('.msg'), who = one ? (one.classList.contains('user') ? '我說的' : 'Claude 的回覆') : '對話內容', sid = active;
+    hide();
+    bar = el('div', 'selbar'); bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', '選取的文字');
+    bar.addEventListener('mousedown', (e) => e.preventDefault());   // pressing a button keeps the selection
+    const b = (label, cls, fn) => { const x = el('button', 'btn' + (cls ? ' ' + cls : ''), label); x.type = 'button'; x.addEventListener('click', fn); bar.append(x); return x; };
+    b('引用回覆', 'primary', () => {
+      const q = carry.get(sid);
+      if (q && q.source === '這段對話') { q.text += '\n\n' + text; if (q.title !== who) q.title = '對話內容'; }
+      else carry.set(sid, { source: '這段對話', title: who, sub: '', text });
+      getSelection().removeAllRanges(); hide(); drawFoot();
+      const ta = $('foot') && $('foot').querySelector('textarea'); if (ta) ta.focus();
+      say(q && q.source !== '這段對話' ? '原本的引用換成這段了；打你要說的話再送出' : '已引用在輸入框上方；打你要說的話再送出');
+    }).title = '把這段放在輸入框上方當引用，送出時附在你的話後面';
+    document.body.append(bar);
+    // under what is picked, or over it when there is no room below; kept on the screen
+    // (the text size zooms the whole page: positions on screen are that many times what the bar is placed in - divided back,
+    // as myMessages does; a pick taller than the screen: the bar at the screen's bottom edge)
+    const z = parseFloat(getComputedStyle(document.documentElement).zoom) || 1, r0 = range.getBoundingClientRect();
+    const r = { top: r0.top / z, bottom: r0.bottom / z, right: r0.right / z }, w = bar.offsetWidth, h = bar.offsetHeight, vw = document.documentElement.clientWidth / z, vh = document.documentElement.clientHeight / z;
+    const top = r.bottom + 8 + h < vh ? r.bottom + 8 : r.top - h - 8 >= 8 ? r.top - h - 8 : vh - h - 8;
+    bar.style.top = top + 'px'; bar.style.left = Math.min(Math.max(8, r.right - w), vw - w - 8) + 'px';
+  };
+  document.addEventListener('selectionchange', () => { clearTimeout(timer); timer = setTimeout(show, 250); });
+  // a press anywhere else puts it away (shown again when what is picked after it is let go - review 2026-12-01: a press that
+  // did not clear the pick left it)
+  document.addEventListener('pointerdown', (e) => { if (bar && bar.contains(e.target)) return; hide(); held = e.pointerType === 'mouse'; });
+  document.addEventListener('pointerup', () => { if (!held) return; held = false; clearTimeout(timer); timer = setTimeout(show, 30); });
+  document.addEventListener('scroll', (e) => { if (bar && !(e.target && e.target.closest && e.target.closest('.selbar'))) hide(); }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && bar) hide(); });
+  // a pick in the conversation, to copy: the words of it (where the bar shows, and nowhere else), else ''
+  const copyable = () => {
+    const sel = getSelection(); if (onTouch() || view !== 'chat' || !sel || sel.isCollapsed || !sel.rangeCount) return '';
+    const host = elOf(sel.getRangeAt(0).commonAncestorContainer), text = sel.toString().trim();
+    return text && host && host.closest('#col') && !outOfReading(sel.getRangeAt(0)) ? text : '';
+  };
+  // (a typing box keeps its own menu - paste is wanted there; a touch screen's long press keeps its own too)
+  const inBox = (t) => !!(t && t.closest && t.closest('textarea, input, [contenteditable="true"]'));
+  // the right press: the browser clears a pick when it is pressed outside it - kept, so the menu below still has it
+  document.addEventListener('mousedown', (e) => { if (e.button === 2 && !inBox(e.target) && copyable()) e.preventDefault(); }, true);
+  document.addEventListener('contextmenu', async (e) => {
+    if (inBox(e.target)) return;
+    const text = copyable(); if (!text) return;
+    e.preventDefault();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (x) {}
+    if (!ok) { try { await copyText(text); ok = true; } catch (x) {} }
+    say(ok ? '已複製' : '複製不了，請按 Ctrl+C', !ok);
+  });
+})();
 // A table as lines of text with tabs between the cells: what a spreadsheet, or a box that takes only text, makes of it.
 const tableText = (t) => [...t.rows].map((r) => [...r.cells].map((c) => c.innerText.replace(/\s*\n\s*/g, ' ').trim()).join('\t')).join('\n');
 document.addEventListener('copy', (e) => {
