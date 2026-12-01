@@ -257,3 +257,20 @@ test('lastTurnAt: when a model last replied - not when the file was last written
   fs.appendFileSync(f, a(5000000, 'claude-x') + '\n'); assert.strictEqual(S.lastTurnAt(f), 5000000);
   assert.deepStrictEqual([S.lastTurnAt(path.join(d, 'none')), (fs.writeFileSync(f, ''), S.lastTurnAt(f))], [0, 0]);
 });
+
+test('a fixed name the board gave (Claude Code writes it as a title) is never taken for the title; one of yours is', () => {
+  const d = tmp();
+  const f = path.join(d, SID + '.jsonl');
+  fs.writeFileSync(f, [
+    title('ai-title', 'aiTitle', '真的標題'),
+    title('custom-title', 'customTitle', '我取的名字'),
+    title('custom-title', 'customTitle', 'fulin-claude-plugins-11111111'),
+    title('ai-title', 'aiTitle', 'HQ-11111111'),
+  ].join('\n') + '\n');
+  const r = S.lastTitles(f, { ignore: new Set(['fulin-claude-plugins-11111111', 'HQ-11111111']) });   // (what the board wrote down)
+  assert.deepStrictEqual([r.custom, r.ai], ['我取的名字', '真的標題']);
+  // a name of yours that looks just like one of the board's - its own first 8 at the end even - is a title as any other
+  const g = path.join(d, '22222222-0000-4000-8000-000000000000.jsonl');
+  fs.writeFileSync(g, [title('ai-title', 'aiTitle', 'AI 的標題'), title('custom-title', 'customTitle', 'release-22222222')].join('\n') + '\n');
+  assert.strictEqual(S.lastTitles(g, { ignore: new Set(['proj-22222222']) }).custom, 'release-22222222', 'not written down as the board\'s: kept');
+});

@@ -65,6 +65,9 @@ function readRegistry(dir) {
 // is JSON-escaped (\"type\":\"ai-title\") and so never matches.
 const MARKS = { custom: Buffer.from('"type":"custom-title"'), ai: Buffer.from('"type":"ai-title"') };
 const PROPS = { custom: 'customTitle', ai: 'aiTitle' };
+// (Claude Code writes the name a session runs under into its transcript as a title: the board's names are left out by
+// o.ignore / codes - every name the board gives is written down before it is used, lib/codes.js remember - and nothing
+// is told by how it looks: a name of yours that looks like one is a title as any other. Review 2026-12-01.)
 function lastTitles(file, o = {}) {
   const CHUNK = o.chunk || 2 * 1024 * 1024;
   const OVERLAP = o.overlap === undefined ? 16 * 1024 : o.overlap;
@@ -126,11 +129,11 @@ function setCodes(list) {
   if (next.size === codes.size && [...next].every((x) => codes.has(x))) return;
   const gone = [...codes].some((x) => !next.has(x));   // a name that is one no more: what was passed over may be a title again
   codes = next;
-  if (gone) titleCache.clear(); else for (const [f, c] of titleCache) if (c.res && codes.has(c.res.custom)) titleCache.delete(f);
+  if (gone) titleCache.clear(); else for (const [f, c] of titleCache) if (c.res && (codes.has(c.res.custom) || codes.has(c.res.ai))) titleCache.delete(f);   // (either kind: as primeTitles)
 }
 // What the scan kept (lib/saidindex.js pastHeads), for a board just started. The scan does not know the board's names
 // (setCodes): a title that is one of them is left to be read here.
-function primeTitles(rows) { for (const r of rows || []) if (r && r.file && r.titles && typeof r.titles === 'object' && !titleCache.has(r.file) && !(r.titles.custom && codes.has(r.titles.custom))) titleCache.set(r.file, { size: r.size, mtimeMs: r.mtime, res: r.titles }); }
+function primeTitles(rows) { for (const r of rows || []) if (r && r.file && r.titles && typeof r.titles === 'object' && !titleCache.has(r.file) && !(r.titles.custom && codes.has(r.titles.custom)) && !(r.titles.ai && codes.has(r.titles.ai))) titleCache.set(r.file, { size: r.size, mtimeMs: r.mtime, res: r.titles }); }
 function cachedTitles(file) {
   let st;
   try { st = fs.statSync(file); } catch (e) { return { custom: null, ai: null, scanned: 0 }; }

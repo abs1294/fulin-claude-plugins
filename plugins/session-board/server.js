@@ -941,6 +941,10 @@ function createServer(token, port, deps = {}) {
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.bypasses(c) ? 'bypassPermissions' : c.mode || ''; if (!s.mode) s.modeDefault = defaultMode(); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }
         if (hidden.has(s.sessionId)) s.hidden = true;
+        // its fixed name, when the board gives it one (the ID button copies it)
+        // (only one written down - the one it runs or will run under; one worked out here could still change when written
+        // down, a clash made its own - review 2026-12-01)
+        { let code = ''; try { code = Codes.kept(config.value, s.sessionId, config.setValue); } catch (e) {} if (code) s.code = code; }
         // When you last said something in it: what the left list is ordered by (lib/past.js saidAtOf; after the first look only what was added to the transcript is read).
         try { const f = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir); if (f) { const d = Past.saidOf(f); s.saidAt = d.at; if (d.text) s.lastUser = d.text; } } catch (e) {}
         // opened by the board itself; nothing said in it since but what it was opened with: those words are not yours
@@ -1120,18 +1124,21 @@ function createServer(token, port, deps = {}) {
   // One going on in another's place (/api/rewind) is that one, until everything has gone along: its name, whether it runs
   // without asking - whatever is asked of it meanwhile.
   const inPlaceOf = (sid) => { const c = channels.get(sid); return (c && c.nameOf) || sid; };
-  // a copy of one that has a name gets its own as it starts: the transcript it takes over names it like the first, and they
-  // would share it. (One that has a transcript of its own already was started before the first had a name.)
-  const codeOf = (sid0) => {
-    const sid = inPlaceOf(sid0);
-    if (Object.prototype.hasOwnProperty.call(codes(), sid)) return codes()[sid];
-    const c = channels.get(sid);
-    return c && c.forkOf && codes()[c.forkOf] && !S.findTranscript(sid, c.cwd, S.DEFAULTS.projectsDir) ? giveCode(sid, path.basename(c.cwd || '').slice(0, 20), namePattern()) : '';
-  };
+  // Every conversation's fixed name: its folder and the first 8 of its id (lib/codes.js fixed; asked 2026-12-01 - sessions
+  // reach each other only by name, and the board's had none fixed). Those named before 0.38.0 take it too (asked: all to the
+  // new form); the names they had stay known (allCodes), so a command line that carries one is cleaned of it.
+  const cwdOf = (sid) => { const c = channels.get(sid); if (c && c.cwd) return c.cwd; const s = cache.list.find((x) => x.sessionId === sid); return (s && s.cwd) || ''; };
+  // (worked out the first time it is asked for - it is asked for only where it is used: a process started with it, a
+  // terminal opened with it, a /rename, a collaboration - and written down then: see lib/codes.js remember)
+  const codeOf = (sid0) => { const sid = inPlaceOf(sid0), kept = Codes.kept(config.value, sid, config.setValue); if (kept) return kept; const f = Codes.fixed(sid, cwdOf(sid)); return f ? Codes.remember(config.value, config.setValue, sid, f) : ''; };
+  // known by its name to others - a member of a collaboration under way, or one whose name was written down (one that went on
+  // under another id): what tells a terminal session's /clear (trackCollabNames). Not every session has a name of its own
+  // now: this is who must be followed when its process turns to another id.
+  const hadCode = (sid0) => { const sid = inPlaceOf(sid0); return Object.prototype.hasOwnProperty.call(codes(), sid) || collabList().some((c) => c.state === 'active' && c.members.some((m) => m.sessionId === sid)); };
   const allCodes = () => Codes.cached(config.value, config.setValue).known;
   const naming = (sid) => ({ code: codeOf(sid), known: allCodes() });
   const namePattern = () => pref('collabNamePattern') || Collab.settings().namePattern;
-  const giveCode = (sid, short, pattern) => { const n = Codes.give(config.value, config.setValue, sid, short, pattern, S.readRegistry(S.DEFAULTS.sessionsDir).filter((r) => r.sessionId !== sid).map((r) => r.name)); return n; };
+  const giveCode = (sid, short, pattern) => { const f = codeOf(sid); if (f) return f; const n = Codes.give(config.value, config.setValue, sid, short, pattern, S.readRegistry(S.DEFAULTS.sessionsDir).filter((r) => r.sessionId !== sid).map((r) => r.name)); return n; };
   // Kept running: the board's members of a collaboration under way, while any of them - in a terminal too - was at work
   // within keepHours (Claude said something in it) - not one that also runs somewhere else now (opened by hand in a
   // terminal): the same session in two places spoils its record. Nor one being carried on as another one.
@@ -1150,10 +1157,16 @@ function createServer(token, port, deps = {}) {
   // A conversation that goes on as another one (/api/rewind): its name and its place in the collaborations under way go
   // along - to the other members nothing changed.
   const moveMember = (from, to) => {
-    const moved = Codes.move(config.value, config.setValue, from, to);
     const all = collabList(), mine = all.filter((c) => c.state === 'active' && c.members.some((m) => m.sessionId === from));
+    // (a terminal session that went on under another id is off the list by now - its folder, and so its name, not known: the
+    // name its collaboration has it under)
+    // (its folder no longer known that way - a terminal session that went on under another id is off the list by now: the
+    // folder its collaboration has for it gives the name - not the name it had there, which can be of an old form - review
+    // 2026-12-01; that one only when nothing else is known)
+    const asMember = mine.length ? mine[0].members.find((m) => m.sessionId === from) || {} : {};
+    const name = codeOf(from) || (asMember.cwd ? Codes.remember(config.value, config.setValue, from, Codes.fixed(from, asMember.cwd)) : '') || asMember.name || '';
+    const moved = Codes.carry(config.value, config.setValue, from, to, name);
     for (const c of mine) for (const m of c.members) if (m.sessionId === from) m.sessionId = to;
-    if (moved) giveCode(from, path.basename((mine[0] && mine[0].folder) || '').slice(0, 20), namePattern());   // the one left behind can be opened again: under a name of its own
     if (!mine.length) return moved;
     saveCollabs(all);
     const st = Collab.settings();
@@ -1198,18 +1211,29 @@ function createServer(token, port, deps = {}) {
   // message wakes the others, whose own processes start again under another name, and so on (2026-11-24: two members
   // woke each other at every change of a title). They are reached by the name they were given, which does not change.
   let lastPids = new Map(); const turned = new Map(), healed = new Map();   // sessionId -> the other name it was called back from: once for each
+  const renamedTo = new Map();
   const trackCollabNames = (list) => {
     // /clear in a terminal: the same process (its start time stays - measured 2026-11-25; a process id used again has
     // another) under another session id, whose transcript begins with that very command, given after the old id was last
     // seen there - the member follows. /resume changes the id too, to a conversation that was there before: not followed.
     const seenAt = Date.now(), begun = new Map(S.readRegistry(S.DEFAULTS.sessionsDir).map((r) => [r.pid, r.startedAt])), pids = new Map(list.filter((s) => s.owner === 'terminal' && s.pid).map((s) => [s.pid + ':' + begun.get(s.pid), { sid: s.sessionId, at: seenAt }]));
-    for (const [k, x] of pids) { const was = lastPids.get(k); if (was && was.sid !== x.sid && codeOf(was.sid) && !codeOf(x.sid)) turned.set(k, { was: was.sid, at: was.at, sid: x.sid, since: seenAt }); }
+    for (const [k, x] of pids) { const was = lastPids.get(k); if (was && was.sid !== x.sid && hadCode(was.sid) && !hadCode(x.sid)) turned.set(k, { was: was.sid, at: was.at, sid: x.sid, since: seenAt }); }
     lastPids = pids;
     for (const [k, t] of turned) {
       const x = pids.get(k);
       if (!x || x.sid !== t.sid || channels.has(t.was) || list.some((s) => s.sessionId === t.was) || seenAt - t.since > 120000) { turned.delete(k); continue; }
       const f = S.findTranscript(t.sid, (list.find((s) => s.sessionId === t.sid) || {}).cwd || '', S.DEFAULTS.projectsDir);
       if (f && S.clearedAt(f) >= t.at - 5000) { turned.delete(k); carryOn(t.was, t.sid); }   // (not written yet: looked at again the next time)
+    }
+    // A board conversation running under another name (started before it had its fixed one, or renamed by hand): told its
+    // own once it is idle - a member of a collaboration is left to the part below (its own way of naming members)
+    for (const c of channels.list()) {
+      if (!c.proc || rewinding.has(c.sessionId) || channels.status(c) !== 'idle') continue;
+      const code = codeOf(c.sessionId); if (!code || c.startedAs === code) continue;
+      if (collabList().some((x) => x.state === 'active' && x.members.some((m) => m.sessionId === c.sessionId))) continue;
+      if (renamedTo.get(c.sessionId) === code) continue;   // (asked once: a process that will not take it is not asked again and again)
+      renamedTo.set(c.sessionId, code);
+      if (channels.quietly(c.sessionId, '/rename ' + code)) c.startedAs = code;
     }
     const all = collabList(); const moved = new Set(), later = [], heal = []; let changed = false;
     for (const c of all) {

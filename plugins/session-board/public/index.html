@@ -769,6 +769,13 @@
   .scrollwrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .jump { position: absolute; right: 22px; bottom: 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
   .jump .btn { border-radius: var(--r-l); box-shadow: var(--sh-pop); }
+  /* a jump that would go nowhere from here keeps its place, unseen and not pressable: the others stay where they were
+     (asked 2026-12-01: pressing 「我上一則」, 「我下一則」 and 「最新」 came in under it and pushed it up - the next press hit
+     another one). On a phone only "↓" is shown: nothing to keep there. */
+  @media (min-width: 721px) { .jump .btn[hidden] { display: inline-flex !important; visibility: hidden; pointer-events: none; } }
+  /* the frame itself takes no clicks - with its unseen places kept it covers the corner of the conversation (review
+     2026-12-01: links and text under it could not be pressed or picked) - only a jump that is shown does */
+  .jump { pointer-events: none; } .jump .btn:not([hidden]) { pointer-events: auto; }
   .msg.user.flash > div { animation: flash 1.2s ease-out; }
   /* a reply jumped to from 「改了什麼」: a soft band that fades, and what it named marked */
   .msg.assistant.flash { animation: flashbg 2.4s ease-out; border-radius: var(--r-m); }
@@ -9977,7 +9984,7 @@ function deniedCard(it) {
   const term = !!(cur() && cur().owner !== 'board');
   c.append(el('div', 'hint', term ? '不用切換模式。到它的終端機視窗用一句話授權，講出要做的事和對象（例如會寄信給誰、會改哪裡）。按鈕會複製這句話給你貼上。' : '不用切換模式。用一句話授權，講出要做的事和對象（例如會寄信給誰、會改哪裡），它就會照做。'));
   const b = el('button', 'btn primary', '授權這一步'); b.type = 'button';
-  b.title = '把一句授權放進輸入框：你可以補上對象，再按送出';
+  b.title = term ? '複製一句授權，貼到它的終端機視窗：你可以補上對象' : '把一句授權放進輸入框：你可以補上對象，再按送出';
   b.addEventListener('click', async () => {
     const text = '我授權你執行剛才被 auto 模式擋下的這一步' + (what ? '：' + what.slice(0, 300) : '') + '。這是我要的，照原本的做法執行。';
     const ta = $('foot') ? $('foot').querySelector('textarea') : null;
@@ -11759,9 +11766,17 @@ async function loadStats(sid) {
   // 2026-11-30: easy to find)
   {
     const b = el('button', 'idbtn', ''); b.type = 'button'; b.dataset.k = 'id'; b.innerHTML = COPY_ICO; b.append('ID');   // (small: a copy button, not the ID itself - asked 2026-11-30)
-    b.title = 'session ID：' + sid + '。按一下複製完整的 ID，貼給另一個對話，就能請它傳訊息給這個 session';
-    b.setAttribute('aria-label', '複製 session ID ' + sid);
-    b.addEventListener('click', async (ev) => { ev.stopPropagation(); try { await copyText(sid); say('已複製 session ID：' + sid); } catch (e) { say('複製不了，請自己選取：' + sid, true); } });
+    // what is copied: its name - the only thing another session reaches it by (measured 2026-12-01: neither the whole id
+    // nor its first 8 reaches one): the one it answers to now (Claude Code's, while it runs) - not the board's fixed one
+    // before it has taken it (review 2026-12-01: copied then, it reached nobody); not running: the fixed one it will start
+    // under, said to be unreachable until then. With the first 8 of its id when the name does not carry them (to find its
+    // transcript); no name at all: the whole id
+    const ss = sessions.find((x) => x.sessionId === sid) || {}, id8 = String(sid).slice(0, 8).toLowerCase(), nm = ss.addr || ss.code || '';
+    const tag = nm ? 'Session：' + nm + (nm.toLowerCase().includes(id8) ? '' : '（id ' + id8 + '）') : 'Session-id:' + sid;
+    const note = !nm ? '（這個 session 沒有開著，也沒有名字：傳不了訊息）' : !ss.addr ? '（這個對話現在沒在跑：在看板打開它、送一則訊息之後，別的對話才傳得到）' : ss.code && ss.code !== ss.addr ? '（閒下來後會改名為「' + ss.code + '」）' : '';
+    b.title = 'session ID：' + sid + (nm ? '\n名字：' + nm : '') + '\n按一下複製「' + tag + '」，貼到另一個對話的輸入框，' + (nm ? '它就能用名字傳訊息給這個 session、用 ID 找它的對話紀錄' : '它就能用 ID 找這個 session 的對話紀錄') + note;
+    b.setAttribute('aria-label', '複製這個 session 的名字與 ID：' + tag);
+    b.addEventListener('click', async (ev) => { ev.stopPropagation(); try { await copyText(tag); say('已複製 ' + tag); } catch (e) { say('複製不了，請自己選取：' + tag, true); } });
     chips.append(b);
   }
   if (d.usage) {

@@ -29,6 +29,57 @@ function freeze(value, put) {
   put('sessionCodes', Object.assign(b, { old: [...known(value)] }));
   return true;
 }
+// The fixed name of a conversation: its folder's name and the first 8 of its id (asked 2026-12-01). Worked out, not kept:
+// the same every time, unique by the id, and whoever has the name can also find its transcript by those 8.
+// '' when its folder is not known.
+function fixed(sid, cwd) {
+  const id = String(sid || ''), dir = String(cwd || '').replace(/[\\/]+$/, '');
+  if (!/^[0-9a-f]{8}/i.test(id) || !String(cwd || '').trim()) return '';
+  const base = dir.split(/[\\/]/).pop() || '';
+  return (Collab.safeName(base).slice(0, 40).replace(/-+$/, '') || 'x') + '-' + id.slice(0, 8).toLowerCase();
+}
+// A name of this form (what fixed gives, or one left behind: "-old"): those written down are used; older forms are not
+// (only of what the board itself wrote down; every form own() below makes: "-<8 hex>", then more of its id, "-old-<8 hex>",
+// or a number)
+const isFixed = (name) => typeof name === 'string' && /-[0-9a-f]{8}(?:-(?:[0-9a-f]{8}|[0-9a-f]{16}|[0-9a-f]{24}|old-[0-9a-f]{8}|n\d+))*$/.test(name);
+// The name for sid, its own: as it is when no other session has it; else with more of its id (8 more each try, up to all
+// of it), then with a number - always ending on one that is free (review 2026-12-01: the tries could run out on one taken)
+function own(b, sid, name) {
+  const taken = new Set(Object.entries(b.codes).filter(([k]) => k !== sid).map(([, v]) => v));
+  if (!taken.has(name)) return name;
+  const rest = String(sid).replace(/-/g, '').slice(8).toLowerCase();
+  // (24 at most - the rest of a usual id; an id of another form, longer, goes on to numbers: every name made stays of the
+  // form isFixed knows - review 2026-12-01)
+  for (let k = 8; k <= Math.min(rest.length, 24); k += 8) { const n = name + '-' + rest.slice(0, k); if (!/^[0-9a-f]+$/.test(rest.slice(0, k))) break; if (!taken.has(n)) return n; }
+  for (let i = 2; ; i++) { const n = name + '-n' + i; if (!taken.has(n)) return n; }
+}
+// The name written down for a session, when it is of this form ('' none): one that went along with a conversation
+// (read through cached: asked for every conversation at every refresh, and every conversation of the board has a name
+// written down now - book() itself, read anew each time, took most of a second with some thousands - review 2026-12-01)
+// put: given, a store from before 0.22.0 is written down first whoever asks first (as cached itself does - review 2026-12-01)
+function kept(value, sid, put) { const n = cached(value, put).codes[sid]; return isFixed(n) ? n : ''; }
+// A conversation goes on under another id: its name goes along; the one left behind gets "<name>-old-<its own 8>" (it can
+// be opened again, and two of one name would reach either; its own 8 keep one left behind each time apart - review
+// 2026-12-01: A to B, then B to C, left A and B both "-old")
+function carry(value, put, from, to, name) {
+  if (!name || from === to) return '';
+  const b = book(value);
+  if (b.codes[to] && b.codes[to] !== name) b.old = [...new Set([...b.old, b.codes[to]])];   // (one the new id had: still known - review 2026-12-01)
+  b.codes[to] = name; b.codes[from] = own(b, from, name + '-old-' + String(from).slice(0, 8).toLowerCase()); put('sessionCodes', b);
+  return name;
+}
+// A name the board is about to use for a session, written down first: what tells a name of the board's from one of yours
+// is only what is written here (titles, command lines) - never how it looks. One written down before in another form
+// is kept among the old ones (still known as the board's).
+function remember(value, put, sid, name) {
+  const b = book(value); if (!name || b.codes[sid] === name) return name;
+  // another session has it already (the same folder and the same first 8 of an id): made its own now (own) - never changed
+  // afterwards (book's own clash rule would rename one of them later, and whoever had the name would lose it)
+  const n = own(b, sid, name); if (b.codes[sid] === n) return n;
+  if (b.codes[sid]) b.old = [...new Set([...b.old, b.codes[sid]])];
+  b.codes[sid] = n; put('sessionCodes', b);
+  return n;
+}
 // The session's name, given now if it has none. put: (key, value) -> saves it; live: names in use now (a settings store
 // that was lost starts its numbers over, while sessions still carry the old ones)
 function give(value, put, sid, short, pattern, live = []) {
@@ -57,4 +108,4 @@ function cached(value, put) {
   return seen;
 }
 const changed = (f) => (...a) => { try { return f(...a); } finally { seen.at = 0; } };
-module.exports = { book, known, cached, freeze: changed(freeze), give: changed(give), move: changed(move) };
+module.exports = { fixed, isFixed, kept, carry: changed(carry), remember: changed(remember), book, known, cached, freeze: changed(freeze), give: changed(give), move: changed(move) };

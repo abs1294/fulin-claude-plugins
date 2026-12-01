@@ -2124,7 +2124,9 @@ test('collaborations: started (ledger, names, bypass, briefs), read back, a deci
   assert.strictEqual(ledger, path.join(WORK, '.claude', 'collab', id + '.md'));
   const text = fs.readFileSync(ledger, 'utf8');
   const codeA = r.json.results.find((x) => x.role === 'ALPHA').name, codeB = r.json.results.find((x) => x.role === 'BETA').name;
-  assert.ok(/^S\d+-ALPHA$/.test(codeA) && /^S\d+-BETA$/.test(codeB) && codeA.split('-')[0] !== codeB.split('-')[0], codeA + ' ' + codeB);
+  // each member's fixed name: its folder and the first 8 of its id (0.38.0)
+  // (the test's ids all begin 00000000: the second to take one name gets more of its id - lib/codes.js remember)
+  assert.ok(codeA === require('../lib/codes').fixed(B, WORK) && codeB.startsWith('work-' + TT.slice(0, 8)) && codeA !== codeB, codeA + ' ' + codeB);
   for (const want of ['## 目標', '對齊增量同步規格', '## 成員與分工', codeA, codeB, '| 介面 | 提供方 | 版本／最後改動 | ALPHA | BETA |', '## 承諾清單', '## 待你裁定', '## 使用者裁定', '## 合作規則']) assert.ok(text.includes(want), 'ledger has ' + want);
   const byRole = Object.fromEntries(r.json.results.map((x) => [x.role, x]));
   assert.deepStrictEqual([byRole.ALPHA.rename, byRole.ALPHA.brief, byRole.BETA.rename], ['start', 'sent', 'by-you'], JSON.stringify(r.json.results));
@@ -2223,7 +2225,7 @@ test('collaborations: started (ledger, names, bypass, briefs), read back, a deci
   const codeF = channels.codeOf(F.sessionId); assert.ok(codeF && codeF !== codeA && channels.codeOf(F.sessionId) === codeF, codeF);
   channels.remove(F.sessionId);
   const G = channels.create(WORK); G.forkOf = B; const trG = path.join(CLAUDE, 'projects', S.encodeCwd(WORK), G.sessionId + '.jsonl'); fs.writeFileSync(trG, '{}\n');
-  assert.strictEqual(channels.codeOf(G.sessionId), '', 'a copy that has long been going its own way: left as it is'); channels.remove(G.sessionId); fs.rmSync(trG);
+  assert.strictEqual(channels.codeOf(G.sessionId), require('../lib/codes').fixed(G.sessionId, WORK), 'a copy that has long been going its own way: its own name, as every conversation of the board (0.38.0)'); channels.remove(G.sessionId); fs.rmSync(trG);
   // running under another name when it joins another collaboration: told its own once, not at every one
   const renames = () => procs.flatMap((x) => x.p.stdin.written || []).filter((w) => JSON.stringify(w).includes('/rename ' + codeA)).length;
   cb.startedAs = 'x'; cb.state = 'idle';
@@ -2266,9 +2268,11 @@ test('collaborations: started (ledger, names, bypass, briefs), read back, a deci
   const g = busy.json.results.find((x) => x.role === 'GAMMA');
   assert.deepStrictEqual([g.rename, g.brief], ['after-turn', 'after-turn'], JSON.stringify(busy.json.results));
   const written = () => procs.filter((x) => x.args.includes(C2) || (x.p.stdin.written || []).some((w) => JSON.stringify(w).includes('busy'))).flatMap((x) => x.p.stdin.written).map((w) => JSON.stringify(w)).join('\n');
-  assert.ok(/^S\d+-GAMMA$/.test(g.name) && !written().includes('/rename ' + g.name), 'not sent while it is busy');
+  assert.ok(g.name === require('../lib/codes').fixed(C2, WORK) && !written().includes('/rename ' + g.name), 'not sent while it is busy');
   ch2.state = 'idle'; await get('/api/sessions'); await new Promise((r) => setTimeout(r, 1100)); await get('/api/sessions'); await new Promise((r) => setTimeout(r, 300));
-  assert.ok(written().includes('/rename ' + g.name) && written().includes('【合作 #' + busy.json.id + '】'), 'sent once it is idle');
+  // (it runs under its fixed name from its start - 0.38.0 - so no /rename is needed: only the brief)
+  const startedC2 = procs.filter((x) => x.args.includes(C2)).pop();
+  assert.ok(startedC2.args[startedC2.args.indexOf('--name') + 1] === g.name && written().includes('【合作 #' + busy.json.id + '】'), 'sent once it is idle');
   const left = (await get('/api/collab?id=' + busy.json.id)).json.members.find((m) => m.role === 'GAMMA');
   assert.ok(!left.pending, 'and not again');
   // /clear typed in a member's terminal: the same process, another session id just begun - the member follows; /resume, to
@@ -2281,7 +2285,7 @@ test('collaborations: started (ledger, names, bypass, briefs), read back, a deci
     const OLD = uuid(93), oldF = path.join(CLAUDE, 'projects', S.encodeCwd(was.cwd), OLD + '.jsonl'); fs.mkdirSync(path.dirname(oldF), { recursive: true }); fs.writeFileSync(oldF, '{}\n');
     // (one that was itself begun by clearing, long ago, and is resumed now: still not it)
     const cleared = (t) => line({ type: 'user', timestamp: new Date(t).toISOString(), message: { role: 'user', content: '<command-name>/clear</command-name>\n<command-message>clear</command-message>' } }) + '\n';
-    fs.writeFileSync(oldF, cleared(Date.now() - 60000)); as(OLD); await look(); assert.deepStrictEqual([await nowBeta(), channels.codeOf(OLD)], [TT, '']);
+    fs.writeFileSync(oldF, cleared(Date.now() - 60000)); as(OLD); await look(); assert.deepStrictEqual([await nowBeta(), ['', require('../lib/codes').fixed(OLD, was.cwd)].includes(channels.codeOf(OLD))], [TT, true], 'its own name (0.38.0; none while its folder is not known yet), not carried from the member');
     as(TT); await look();
     const T2 = uuid(94), f2 = path.join(path.dirname(oldF), T2 + '.jsonl'); as(T2); await look(); assert.strictEqual(await nowBeta(), TT, 'nothing written yet: not decided');
     fs.writeFileSync(f2, line({ type: 'mode' }) + '\n' + cleared(Date.now())); await look();

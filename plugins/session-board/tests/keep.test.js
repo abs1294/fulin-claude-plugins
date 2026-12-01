@@ -150,3 +150,11 @@ test('config keeps autoRestore as a strict on/off', () => {
   require('../lib/db').close(file);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('a command line that already carries a fixed name of the board: it is taken out, not given a second one', () => {
+  const K = require('../lib/keep'), assert = require('node:assert');
+  assert.strictEqual(K.withName('claude --name proj-20e5fceb --model opus', 'proj-20e5fceb'), 'claude --model opus --name proj-20e5fceb');
+  assert.strictEqual(K.withName('claude --name=proj-20e5fceb-old-1a2b3c4d', 'proj-9f8e7d6c', new Set(['proj-20e5fceb-old-1a2b3c4d'])), 'claude --name proj-9f8e7d6c', 'one written down: taken out');
+  assert.strictEqual(K.withName('claude --name release-1a2b3c4d', 'proj-9f8e7d6c'), 'claude --name release-1a2b3c4d --name proj-9f8e7d6c', 'one of yours that only looks like it: left (as any name of yours)');
+  assert.strictEqual(K.withName('claude -n "my own name"', 'proj-20e5fceb'), 'claude -n "my own name" --name proj-20e5fceb', 'a name of your own is left (as before)');
+});

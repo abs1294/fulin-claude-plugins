@@ -64,10 +64,13 @@ function launchCommand(cmd) {
 // and the fixed one, coming last, is what counts (measured 2026-11-24: of two --name, the last). known: the fixed names.
 const bareWord = (x) => String(x || '').replace(/^["']|["']$/g, '');
 function withName(cmd, name, known = new Set()) {
+  // the board's own names: those written down (known), and the one it gives now - a name of the same look that is yours
+  // stays (review 2026-12-01)
+  const given = (v) => known.has(v) || (!!name && v === name);
   const t = tokens(cmd), out = [];
   for (let i = 0; i < t.length; i++) {
-    if ((t[i] === '-n' || t[i] === '--name') && known.has(bareWord(t[i + 1]))) { i++; continue; }
-    if (/^--name=/.test(t[i]) && known.has(bareWord(t[i].slice(7)))) continue;
+    if ((t[i] === '-n' || t[i] === '--name') && given(bareWord(t[i + 1]))) { i++; continue; }
+    if (/^--name=/.test(t[i]) && given(bareWord(t[i].slice(7)))) continue;
     out.push(t[i]);
   }
   // (nothing to take out: the command is left exactly as it is)

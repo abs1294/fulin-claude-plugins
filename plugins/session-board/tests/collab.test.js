@@ -188,3 +188,101 @@ test('setBypass: an idle conversation\'s next process runs in bypass; a busy one
   assert.ok(!log[2].args.includes('--dangerously-skip-permissions'));
   assert.strictEqual(ch.setBypass('nope', true).ok, false);
 });
+
+test('a conversation\'s fixed name: its folder and the first 8 of its id - the same every time, on Windows and on a Mac', () => {
+  const Codes = require('../lib/codes'), assert = require('node:assert');
+  const cases = [
+    ['20e5fceb-13be-4994-ada6-434e92bfd5b7', 'C:\\Users\\User\\Claude\\fulin-claude-plugins', 'fulin-claude-plugins-20e5fceb'],
+    ['24D45C77-3486-4b80-92c1-0413c43b6aaa', 'C:\\Users\\User\\Claude\\新光\\HQ\\', 'HQ-24d45c77'],
+    ['402a55bd-b16b-4ff2-8a43-effd8dcf6d5d', '/Users/j/My Folder (2)', 'My-Folder-2-402a55bd'],
+    ['402a55bd-b16b-4ff2-8a43-effd8dcf6d5d', '/Users/j/' + 'a'.repeat(60), 'a'.repeat(40) + '-402a55bd'],
+    ['402a55bd-b16b-4ff2-8a43-effd8dcf6d5d', '/Users/j/$(rm)', 'rm-402a55bd'],
+    ['402a55bd-b16b-4ff2-8a43-effd8dcf6d5d', '/', 'x-402a55bd'],
+    ['not-an-id', 'C:\\x', ''],
+    ['402a55bd-b16b-4ff2-8a43-effd8dcf6d5d', '', ''],
+  ];
+  for (const [sid, cwd, want] of cases) assert.strictEqual(Codes.fixed(sid, cwd), want, cwd);
+  assert.strictEqual(Codes.fixed(cases[0][0], cases[0][1]), Codes.fixed(cases[0][0], cases[0][1] + '\\'), 'a trailing separator is the same folder');
+});
+
+test('a name goes along with a conversation that goes on under another id; each one left behind has a name of its own', () => {
+  const Codes = require('../lib/codes'), assert = require('node:assert');
+  let st = {}; const value = (k, d) => (k in st ? st[k] : d), put = (k, v) => { st = Object.assign({}, st, { [k]: JSON.parse(JSON.stringify(v)) }); };
+  const A = 'aaaaaaaa-0000-4000-8000-000000000001', B = 'bbbbbbbb-0000-4000-8000-000000000002', C = 'cccccccc-0000-4000-8000-000000000003';
+  const name = Codes.fixed(A, 'C:\\w\\proj');
+  assert.strictEqual(Codes.carry(value, put, A, B, name), name);
+  assert.strictEqual(Codes.carry(value, put, B, C, Codes.kept(value, B)), name);
+  const left = [Codes.kept(value, A), Codes.kept(value, B), Codes.kept(value, C)];
+  assert.deepStrictEqual(left, [name + '-old-aaaaaaaa', name + '-old-bbbbbbbb', name]);
+  assert.strictEqual(new Set(left).size, 3, 'no two alike');
+  assert.strictEqual(Codes.kept(value, 'dddddddd-x'), '', 'none written down');
+  // (written straight into the settings here, past the functions that refresh the cache: read through a new reader)
+  put('sessionCodes', { n: 1, codes: { [A]: 'S1-A' }, old: [] }); assert.strictEqual(Codes.kept((k, d) => value(k, d), A), '', 'one of the old forms: not used');
+});
+
+test('a name the board uses is written down first: known as the board\'s from then on; one taken already gets more of its id', () => {
+  const Codes = require('../lib/codes'), assert = require('node:assert');
+  let st = {}; const value = (k, d) => (k in st ? st[k] : d), put = (k, v) => { st = Object.assign({}, st, { [k]: JSON.parse(JSON.stringify(v)) }); };
+  const A = 'abcdef01-1111-4000-8000-000000000001', B = 'abcdef01-2222-4000-8000-000000000002';
+  assert.strictEqual(Codes.remember(value, put, A, 'proj-abcdef01'), 'proj-abcdef01');
+  assert.strictEqual(Codes.remember(value, put, B, 'proj-abcdef01'), 'proj-abcdef01-22224000', 'the same name for another: its own, at once');
+  assert.strictEqual(Codes.remember(value, put, A, 'proj-abcdef01'), 'proj-abcdef01', 'asked again: the same');
+  assert.ok(['proj-abcdef01', 'proj-abcdef01-22224000'].every((n) => Codes.known(value).has(n)), 'both known as the board\'s');
+  put('sessionCodes', Object.assign(Codes.book(value), { codes: Object.assign(Codes.book(value).codes, { [A]: 'S1-A' }) }));
+  Codes.remember(value, put, A, 'proj-abcdef01');
+  assert.ok(Codes.known(value).has('S1-A') && Codes.known(value).has('proj-abcdef01'), 'the one it had before: still known');
+});
+
+test('a copy of a conversation (its transcript begins with the original\'s name as a title): that name is not its title', () => {
+  const Codes = require('../lib/codes'), S = require('../lib/sessions'), assert = require('node:assert'), fs = require('fs'), os = require('os'), path = require('path');
+  let st = {}; const value = (k, d) => (k in st ? st[k] : d), put = (k, v) => { st = Object.assign({}, st, { [k]: JSON.parse(JSON.stringify(v)) }); };
+  const ORIG = 'a1b2c3d4-1111-4000-8000-000000000001', COPY = 'c9d8e7f6-2222-4000-8000-000000000002';
+  Codes.remember(value, put, ORIG, 'proj-a1b2c3d4'); Codes.remember(value, put, COPY, 'proj-c9d8e7f6');   // (each written down when it was started)
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fork-')), f = path.join(d, COPY + '.jsonl'), t = (prop, v) => JSON.stringify({ type: prop === 'customTitle' ? 'custom-title' : 'ai-title', [prop]: v, sessionId: COPY });
+  fs.writeFileSync(f, [t('customTitle', 'proj-a1b2c3d4'), '{"type":"user","message":"x"}', t('aiTitle', '分身自己的標題'), t('customTitle', 'proj-c9d8e7f6')].join('\n') + '\n');
+  const r = S.lastTitles(f, { ignore: Codes.known(value) });
+  assert.deepStrictEqual([r.custom, r.ai], [null, '分身自己的標題']);
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('the tries at a name of its own cannot run out on one taken: the last carries the whole of its id', () => {
+  const Codes = require('../lib/codes'), assert = require('node:assert');
+  let st = {}; const value = (k, d) => (k in st ? st[k] : d), put = (k, v) => { st = Object.assign({}, st, { [k]: JSON.parse(JSON.stringify(v)) }); };
+  const X = 'abcdef01-1111-2222-3333-444455556666', rest = '111122223333444455556666';
+  const others = ['abcdef01-9999-4000-8000-000000000001', 'abcdef01-9999-4000-8000-000000000002', 'abcdef01-9999-4000-8000-000000000003', 'abcdef01-9999-4000-8000-000000000004'];
+  ['base', 'base-' + rest.slice(0, 8), 'base-' + rest.slice(0, 16), 'base-' + rest].forEach((n, i) => { const b = Codes.book(value); b.codes[others[i]] = n; put('sessionCodes', b); });
+  const got = Codes.remember(value, put, X, 'base');
+  assert.ok(!['base', 'base-' + rest.slice(0, 8), 'base-' + rest.slice(0, 16), 'base-' + rest].includes(got), got);
+  assert.strictEqual(new Set(Object.values(Codes.book(value).codes)).size, 5, 'five sessions, five names');
+});
+
+test('every name of its own is of the form the board knows as its own (read back the same, not written again); one left behind never clashes', () => {
+  const Codes = require('../lib/codes'), assert = require('node:assert');
+  let st = {}, writes = 0; const value = (k, d) => (k in st ? st[k] : d), put = (k, v) => { writes++; st = Object.assign({}, st, { [k]: JSON.parse(JSON.stringify(v)) }); };
+  const ids = ['abcdef01-1111-2222-3333-444455556666', 'abcdef01-1111-2222-3333-777788889999', 'abcdef01-1111-2222-aaaa-bbbbccccdddd', 'abcdef01-1111-2222-3333-444455550000', 'abcdef01-zz'];
+  const got = ids.map((id) => Codes.remember(value, put, id, 'base-abcdef01'));
+  assert.strictEqual(new Set(got).size, ids.length, got.join(' '));
+  for (const [i, id] of ids.entries()) assert.strictEqual(Codes.kept((k, d) => value(k, d), id), got[i], 'read back as its own: ' + got[i]);
+  const w = writes; ids.forEach((id) => Codes.remember(value, put, id, 'base-abcdef01')); assert.strictEqual(writes, w, 'asked again: nothing written');
+  // A to B, then B to C, A and B alike in their first 8: the two left behind are told apart
+  const A = 'aaaaaaaa-0000-4000-8000-000000000001', B = 'aaaaaaaa-0000-4000-8000-000000000002', C = 'cccccccc-0000-4000-8000-000000000003';
+  Codes.carry(value, put, A, B, 'p-aaaaaaaa'); Codes.carry(value, put, B, C, 'p-aaaaaaaa');
+  const left = [A, B, C].map((id) => Codes.kept((k, d) => value(k, d), id));
+  assert.strictEqual(new Set(left).size, 3, left.join(' '));
+  assert.strictEqual(left[2], 'p-aaaaaaaa');
+});
+
+test('an id of another form, longer: the tries end on numbers, every name made read back as the board\'s; carry keeps the name the new id had', () => {
+  const Codes = require('../lib/codes'), assert = require('node:assert');
+  let st = {}; const value = (k, d) => (k in st ? st[k] : d), put = (k, v) => { st = Object.assign({}, st, { [k]: JSON.parse(JSON.stringify(v)) }); };
+  const long = 'abcdef01' + 'a'.repeat(40), other = 'abcdef01-1111-4000-8000-000000000001';
+  Codes.remember(value, put, other, 'p-abcdef01');
+  for (const k of [8, 16, 24]) { const b = Codes.book(value); b.codes['x' + k] = 'p-abcdef01-' + 'a'.repeat(k); put('sessionCodes', b); }
+  const got = Codes.remember(value, put, long, 'p-abcdef01');
+  assert.strictEqual(got, 'p-abcdef01-n2');
+  assert.strictEqual(Codes.kept((k, d) => value(k, d), long), got);
+  const T = 'eeeeeeee-0000-4000-8000-000000000009'; Codes.remember(value, put, T, 'p-eeeeeeee');
+  Codes.carry(value, put, other, T, 'p-abcdef01');
+  assert.ok(Codes.known((k, d) => value(k, d)).has('p-eeeeeeee'), 'the name T had before: still known');
+  assert.strictEqual(Codes.kept((k, d) => value(k, d), T), 'p-abcdef01');
+});
