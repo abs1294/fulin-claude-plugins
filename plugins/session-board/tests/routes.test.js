@@ -965,7 +965,7 @@ test('goal2 runs: listed, one in detail, a running one stopped - only runs goal2
   const { Goal2, findGoal2 } = require('../lib/goal2');
   const calls = [];
   const DIR = (id) => path.join(HOME, 'g2runs', id);
-  const runs = [{ runId: '20261116090000-goal-aaaa', runDir: DIR('20261116090000-goal-aaaa'), skill: 'goal', status: 'done', alive: false, cwd: WORK, condition: '測試全過' }, { runId: '20261117090000-goal-bbbb', runDir: DIR('20261117090000-goal-bbbb'), skill: 'delaylocal', status: 'running', alive: true, cwd: WORK, condition: '報表產出' }];
+  const runs = [{ runId: '20261116090000-goal-aaaa', runDir: DIR('20261116090000-goal-aaaa'), skill: 'goal', status: 'done', alive: false, cwd: WORK, condition: '測試全過' }, { runId: '20261117090000-goal-bbbb', runDir: DIR('20261117090000-goal-bbbb'), skill: 'delaylocal', status: 'running', alive: true, cwd: WORK, condition: '報表產出', parentSessionId: 'sess-1' }];
   const run = (exe, args, opts, cb) => { calls.push(args.slice(1).join(' ')); const a = args[1]; if (a === '--list') return cb(null, JSON.stringify({ ok: true, plugin_version: '0.5.8', runs })); if (a === '--status') return cb(null, JSON.stringify({ ok: true, status: 'done', goal_verdict: 'met', total_cost_usd: 0.4, progress_md: '# 進度', run_dir: args[2], secret_extra: 'x' })); if (a === '--stop') return cb(null, JSON.stringify({ ok: true })); cb(new Error('unexpected')); };
   const g = new Goal2({ root: path.join(HOME, 'goal2-plugin'), run });
   const judgeAsked = [];
@@ -975,7 +975,7 @@ test('goal2 runs: listed, one in detail, a running one stopped - only runs goal2
   const via = (pp, body) => new Promise((resolve) => { const b = body ? Buffer.from(JSON.stringify(body)) : null; const q2 = http.request({ host: '127.0.0.1', port: p2, path: pp, method: b ? 'POST' : 'GET', headers: Object.assign({ 'x-board-token': TOKEN }, b ? { 'content-type': 'application/json' } : {}) }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(d) })); }); if (b) q2.write(b); q2.end(); });
   asked.add('GET /api/goals'); asked.add('GET /api/goals/status'); asked.add('POST /api/goals/stop');
   const l = await via('/api/goals');
-  assert.deepStrictEqual([l.status, l.json.installed, l.json.runs.map((x) => [x.runId, x.status, x.alive])], [200, true, [['20261117090000-goal-bbbb', 'running', true], ['20261116090000-goal-aaaa', 'done', false]]], 'newest first');
+  assert.deepStrictEqual([l.status, l.json.installed, l.json.runs.map((x) => [x.runId, x.status, x.alive, x.parentSessionId])], [200, true, [['20261117090000-goal-bbbb', 'running', true, 'sess-1'], ['20261116090000-goal-aaaa', 'done', false, null]]], 'newest first; the conversation that started each, when goal2 knows it');
   assert.ok(!JSON.stringify(l.json).includes('g2runs'), 'the folders are not handed to the page');
   const st = await via('/api/goals/status?id=20261116090000-goal-aaaa');
   assert.deepStrictEqual([st.status, st.json.goal_verdict, st.json.secret_extra], [200, 'met', undefined], 'only the fields the page shows');
