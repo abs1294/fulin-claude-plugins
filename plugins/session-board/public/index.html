@@ -8763,19 +8763,32 @@ let composerDrop = null;   // set by the composer of the conversation on screen
    是 disabled 的，不可送出不可編輯」). Kept outside drawFoot: the footer is drawn again often (every status change), the
    listening goes on across that. */
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-const voice = { sid: '', state: '', rec: null, base: '', heard: '', ctl: null };   // state: '' | 'listening' | 'tidying'
+const voice = { sid: '', state: '', rec: null, base: '', heard: '', tail: '', ctl: null };   // state: '' | 'listening' | 'tidying'
+// Where the mic's words go: the caret's place when it was pressed (asked 2026-12-01: they went to the end) - base is what
+// was before it, tail what was after it; a piece picked is replaced, as typing does
+// (caretAt: where the caret goes when the box is unlocked - none yet for a new start; an earlier one's is not used)
+const voiceAt = (ta) => (ta ? { base: ta.value.slice(0, ta.selectionStart), tail: ta.value.slice(ta.selectionEnd), caretAt: null } : { base: '', tail: '', caretAt: null });
+// the box's words with what follows the caret put back after the mic's (a space between two words of letters, as voiceJoin)
+const voiceFull = (t) => { const tl = voice.tail || ''; return !tl ? t : t + (/[A-Za-z0-9]$/.test(t) && /^[A-Za-z0-9]/.test(tl) ? ' ' : '') + tl; };
 const voiceBusy = (sid) => !!voice.state && voice.sid === sid;
-const voiceJoin = (base, said) => { const b = String(base || '').replace(/\s+$/, ''); return !b ? said : !said ? b : b + (/[⺀-鿿　-〿＀-￯]$/.test(b) || /^[⺀-鿿　-〿＀-￯]/.test(said) ? '' : ' ') + said; };
+// (only spaces are trimmed: the words put at the start of a line stay on that line - review 2026-12-01: the line break before
+// the caret went, and the line was joined to the one above)
+const voiceJoin = (base, said) => { const b = String(base || '').replace(/[ \t]+$/, ''); return !b ? said : !said ? b : b + (/[\n⺀-鿿　-〿＀-￯]$/.test(b) || /^[⺀-鿿　-〿＀-￯]/.test(said) ? '' : ' ') + said; };
 // the box's words now: into the box when that conversation is on screen, otherwise into its draft
 function voicePut(text, done) {
   const s = cur(), ta = $('foot') && $('foot').querySelector('textarea');
   if (s && s.sessionId === voice.sid && ta) {
-    ta.value = text; ta.style.height = 'auto'; ta.style.height = Math.min(200, ta.scrollHeight) + 'px'; ta.scrollTop = ta.scrollHeight;
+    // (the caret right after the mic's words, where typing would go on)
+    const full = voiceFull(text), at = full.length - (voice.tail || '').length; voice.caretAt = at;   // (kept for when the box is unlocked: voiceLockNow)
+    ta.value = full; ta.style.height = 'auto'; ta.style.height = Math.min(200, ta.scrollHeight) + 'px';
+    if (document.activeElement === ta) ta.setSelectionRange(at, at);
+    if (!(voice.tail || '').trim()) ta.scrollTop = ta.scrollHeight;
     if (done) ta.dispatchEvent(new Event('input', { bubbles: true }));   // kept as the draft, as typing is
     return;
   }
   if (!done) return;
-  draftNow.set(voice.sid, text); const x = sessions.find((y) => y.sessionId === voice.sid); if (x && x.owner === 'board') saveDraft(voice.sid, text);
+  const full = voiceFull(text);
+  draftNow.set(voice.sid, full); const x = sessions.find((y) => y.sessionId === voice.sid); if (x && x.owner === 'board') saveDraft(voice.sid, full);
 }
 // What the tidying changed and what it doubts (asked 2026-11-27: not a word that makes no sense let in, not a word changed
 // unseen - "不" was once made "補"). lib/tidy.js writes ⟦heard→changed⟧ for a change it made and ⟦heard｜guess⟧ (guess ?
@@ -8899,7 +8912,8 @@ function voiceLockNow() {
     const t = busy && voice.state === 'listening' ? '結束語音輸入' : busy ? '自動排版中' : '語音輸入'; if (busy) mic.title = t; else mic.removeAttribute('title'); mic.setAttribute('aria-label', t); mic.setAttribute('aria-pressed', String(busy && voice.state === 'listening'));   // (idle: the 自動排版 pill is its hover, no tooltip over it)
   }
   if (st) { st.hidden = !busy; st.textContent = voice.state === 'listening' ? (voice.mode === 'record' ? '錄音中（OpenAI 轉錄）…說完再按一次麥克風，字會在說完後出現' : '聽寫中…說完再按一次麥克風。這段期間不能打字或送出') : voice.state === 'tidying' ? (voice.mode === 'record' && !voice.heard ? '轉錄中…' : '自動排版中…排好之前不能編輯或送出') : ''; if (voice.state === 'tidying') ld(st); }
-  if (!busy && ta && voice.unlockFocus) { voice.unlockFocus = false; ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+  // (the caret after the mic's words, where they were put - not at the end of the box: review 2026-12-01)
+  if (!busy && ta && voice.unlockFocus) { voice.unlockFocus = false; ta.focus(); const at = voice.caretAt != null ? Math.min(voice.caretAt, ta.value.length) : ta.value.length; ta.setSelectionRange(at, at); }
 }
 // Phrases (the browser's own hints of the words to expect) are a new part of the Web Speech API: a recognizer that does
 // not take them says so once (error phrases-not-supported) - remembered in this browser, and not given again
@@ -8917,7 +8931,7 @@ function voiceStart(s, again) {
     try { rec.phrases = voiceTerms.slice(0, 100).map((t) => new window.SpeechRecognitionPhrase(t, 2)); } catch (e) {}
   }
   voiceNotes.delete(s.sessionId); drawVoiceNotes();
-  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec, mode: 'browser', base: again ? voice.base : ta ? ta.value : '', heard: '', alts: [], failed: '', retry: false });
+  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec, mode: 'browser' }, again ? {} : voiceAt(ta), { heard: '', alts: [], failed: '', retry: false });
   rec.onresult = (e) => {
     if (voice.rec !== rec) return;
     let fin = '', mid = ''; const alts = [];
@@ -9057,7 +9071,7 @@ function voiceContext(sid) {
 async function voiceRecord(s) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return say(window.isSecureContext ? '這個瀏覽器不能錄音' : '現在的開法，手機的麥克風不能用：換新網址開看板就可以（設定 →「語音輸入」那一段）', true);
   const ta = $('foot') && $('foot').querySelector('.composer textarea');
-  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec: null, mode: 'record', recorded: null, base: ta ? ta.value : '', heard: '', alts: [], failed: '' });
+  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec: null, mode: 'record', recorded: null }, voiceAt(ta), { heard: '', alts: [], failed: '' });
   voiceLockNow();
   let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
   catch (e) { voice.state = ''; voiceLockNow(); return say('瀏覽器沒有允許這個網頁用麥克風。請在網址列左邊的設定允許麥克風', true); }
@@ -9122,7 +9136,7 @@ async function voiceFinish() {
   else { const um = voiceUnmark(text); text = um.text; voiceNotes.set(voice.sid, { marks: um.marks, learn: null }); }
   voicePut(voiceJoin(base, text), true); drawVoiceNotes();
   // what the mic gave you: if you change it before sending, those changes are learned (lib/vocab.js)
-  voice.given = { sid: voice.sid, text: voiceJoin(base, text) };
+  voice.given = { sid: voice.sid, text: voiceFull(voiceJoin(base, text)) };
   voice.state = ''; voice.unlockFocus = true; voiceLockNow();
 }
 // a drag that carries files (or may: a Mac screenshot dragged from its thumbnail can say so only by its items)
@@ -11915,6 +11929,10 @@ async function loadStats(sid) {
     b.addEventListener('click', async (ev) => { ev.stopPropagation(); try { await copyText(tag); say('已複製 ' + tag); } catch (e) { say('複製不了，請自己選取：' + tag, true); } });
     chips.append(b);
   }
+  // the schedules this conversation made (its process kept running for them - server.js keptForCrons): how many, when the next one runs
+  { const cr = ((sessions.find((x) => x.sessionId === sid) || {}).crons || []).filter((x) => x.next); if (cr.length) { const nx = Math.min(...cr.map((x) => x.next)), t = new Date(nx);
+    chip('排程', cr.length + ' 個 · 下次 ' + (t.toDateString() === new Date().toDateString() ? '' : (t.getMonth() + 1) + '/' + t.getDate() + ' ') + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'),
+      '這個對話用 Claude Code 排的排程。看板會讓它在排程時間前一直開著（程序被關掉會自動叫醒），時間到由 Claude Code 自己執行。看板要開著才會跑：時間到時看板沒開，那一次就不會跑。\n' + cr.map((x) => new Date(x.next).toLocaleString('zh-TW') + (x.recurring ? '（重複）' : '')).join('\n')); } }
   if (d.usage) {
     const u = d.usage, upd = u.at ? '。更新時間：' + new Date(u.at).toLocaleString('zh-TW') : '';
     chip('花費', money(u.cost, u.estimated), '這個對話從開始到現在：主對話 ' + money(u.mainCost) + '，子代理 ' + money(u.agentCost) + (u.agentRuns ? '（' + u.agentRuns + ' 次）' : '') + '。照官方牌價換算的等值金額，由 cc-statusline 計算' + upd);

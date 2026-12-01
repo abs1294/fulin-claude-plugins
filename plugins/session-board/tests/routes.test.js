@@ -2588,3 +2588,28 @@ test('a newer board is the one on GitHub (the marketplace just fetched), not the
   assert.deepStrictEqual([off.board.newest, off.board.from, off.ok], ['99.0.0', 'installed', false]);
   require('../lib/config').setValue('autoState', null);
 });
+
+test('a board conversation with a schedule still to come (its CronCreate, in its transcript): kept running, the schedule listed; past it, not', async () => {
+  const sid = (await post('/api/new', { cwd: WORK })).json.sessionId;
+  await post('/api/send', { sessionId: sid, text: '排一個明天的' });
+  const dir = path.join(CLAUDE, 'projects', S.encodeCwd(WORK)); fs.mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, sid + '.jsonl'), now = Date.now(), soon = new Date(now + 3 * 3600000), ts = new Date(now).toISOString();
+  const cron = soon.getMinutes() + ' ' + soon.getHours() + ' ' + soon.getDate() + ' ' + (soon.getMonth() + 1) + ' *';
+  const lines = [
+    JSON.stringify({ type: 'user', timestamp: ts, sessionId: sid, cwd: WORK, message: { role: 'user', content: '排一個明天的' } }),
+    JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: sid, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tc1', name: 'CronCreate', input: { cron, prompt: '查信', recurring: false } }] } }),
+    JSON.stringify({ type: 'user', timestamp: ts, sessionId: sid, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc1', content: 'Scheduled one-shot task abcd1234 (' + cron + '). Next run: later.' }] } }),
+  ];
+  fs.writeFileSync(f, lines.join('\n') + '\n');
+  assert.strictEqual(channels.keepAlive(sid), true, 'kept for it');
+  const row = (await get('/api/sessions')).json.sessions.find((x) => x.sessionId === sid);
+  assert.deepStrictEqual(row.crons.map((x) => [x.id, x.recurring, Math.abs(x.next - soon.setSeconds(0, 0)) < 1000]), [['abcd1234', false, true]]);
+  // cancelled: no longer kept for it
+  fs.appendFileSync(f, [
+    JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: sid, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tc2', name: 'CronDelete', input: { id: 'abcd1234' } }] } }),
+    JSON.stringify({ type: 'user', timestamp: ts, sessionId: sid, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc2', content: 'Cancelled job abcd1234.' }] } }),
+  ].join('\n') + '\n');
+  assert.strictEqual(channels.keepAlive(sid), false);
+  await new Promise((r) => setTimeout(r, 1100));   // (the list is made at most once a second)
+  assert.strictEqual((await get('/api/sessions')).json.sessions.find((x) => x.sessionId === sid).crons, undefined);
+});

@@ -83,7 +83,9 @@ const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是
   + '權限模式是這台電腦的全域設定（幾個對話合作時要一致），不要請使用者切換模式或改設定。'
   + '某個動作被 auto 模式的判斷器擋下時：不要換寫法或換工具繞過；用一兩句話告訴使用者被擋的是哪個動作、會影響到什麼'
   + '（例如會寄信給誰、會改哪個系統），請他用一句話具體授權：講出要做的動作和對象。看板會在被擋的地方顯示「授權這一步」按鈕，'
-  + '幫他把這句話放進輸入框。使用者具體授權之後，照原本的做法再執行一次。';
+  + '幫他把這句話放進輸入框。使用者具體授權之後，照原本的做法再執行一次。'
+  + '用 CronCreate 排的排程：看板會讓這個對話在排程時間前一直開著（程序被關掉也會自動叫醒），排程照常由你自己在時間到時執行。'
+  + '只要看板開著就會跑，不用叫使用者別關 Claude Code；時間到時看板沒開，那一次就不會跑。排程每次執行都是一輪對話，會用到 token。';
 // (a call the auto mode classifier refused: told by lib/history.js DENIED)
 const { DENIED } = require('./history');
 
@@ -406,7 +408,7 @@ class Channels {
   _setState(c, state) {
     // a change of permission mode asked for while it was busy (setBypass): the process is ended once the turn is over
     if (state === 'idle' && c.restartWhenIdle && c.proc && !c.pending.size) {
-      c.restartWhenIdle = false; const p = c.proc; c.proc = null; try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} state = 'off';
+      c.restartWhenIdle = false; const p = c.proc; c.proc = null; this._endedByHand(c); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} state = 'off';
     }
     if (c.state !== state) { c.state = state; c.changedAt = Date.now(); }
     this._emit(c, { type: 'state', status: this.status(c) });
@@ -723,7 +725,8 @@ class Channels {
     if (c.proc && (c.state === 'busy' || c.pending.size)) return { ok: false, error: '它還在執行' };
     if (model !== undefined) c.model = String(model || '');
     if (effort !== undefined) c.effort = EFFORTS.includes(effort) ? effort : '';
-    if (c.proc) { const p = c.proc; c.proc = null; this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} this._setState(c, 'off'); }
+    if (c.proc) { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} this._setState(c, 'off'); }
+    else this._endedByHand(c);   // (not running - waiting to be woken again, after it kept ending: changed to put that right, tried at once)
     this._save();
     return { ok: true };
   }
@@ -740,8 +743,8 @@ class Channels {
     let now = true;
     if (c.proc) {
       if (c.state === 'busy' || c.pending.size) { c.restartWhenIdle = true; now = false; }
-      else { const p = c.proc; c.proc = null; this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} this._setState(c, 'off'); }
-    }
+      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} this._setState(c, 'off'); }
+    } else this._endedByHand(c);   // (as in setModel)
     this._save();
     return { ok: true, now };
   }
@@ -749,7 +752,7 @@ class Channels {
   stop(sid) {
     const c = this.map.get(sid);
     if (!c || !c.proc) return false;
-    c.wakeFails = 0;   // ended by hand, not by itself
+    this._endedByHand(c);
     const p = c.proc;
     c.proc = null;
     c.pending.clear();
@@ -974,6 +977,11 @@ class Channels {
     this._emit(c, { type: 'moved', sessionId: to });
   }
 
+  // Ended by hand (stopped, another model, another permission mode), not by itself: not one that keeps ending, and one
+  // kept running (a collaboration, a schedule to come) is started again at once, not minutes later - a schedule due
+  // meanwhile would be missed (a one-shot one is not run when its time has passed by the time the process is back).
+  _endedByHand(c) { c.wakeFails = 0; c.wokenAt = 0; }
+
   // Starts the process without sending anything. At most once every few minutes, and less and less often when nothing was
   // done in it since the last time (one that keeps ending).
   wake(sid, now = Date.now()) {
@@ -981,7 +989,7 @@ class Channels {
     if (!c || c.proc || this.isEmpty(c) || !fs.existsSync(c.cwd)) return false;
     if (c.lastResultAt > (c.wokenAt || 0)) c.wakeFails = 0;   // worked since: not one that keeps ending
     if (now - (c.wokenAt || 0) < WAKE_MS * 2 ** (c.wakeFails || 0)) return false;
-    c.wakeFails = c.wokenAt && !(c.lastResultAt > c.wokenAt) ? Math.min((c.wakeFails || 0) + 1, 7) : 0;
+    c.wakeFails = c.wokenAt && !(c.lastResultAt > c.wokenAt) ? Math.min((c.wakeFails || 0) + 1, 4) : 0;   // (at most 80 minutes: a schedule waits on it - review 2026-12-02)
     c.wokenAt = now;
     try { this._start(c); } catch (e) { return false; }
     c.lastActivity = now;

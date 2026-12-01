@@ -505,15 +505,29 @@ test('a conversation with a fixed name is started under it every time; a kept on
   ch.stop(a.sessionId);
   ch._reap();
   assert.deepStrictEqual([log.length, nameOf(log[2]), log[2].p.stdin.written.length, ch.status(a)], [3, 'S1-A', 0, 'idle'], 'started again under its name, nothing sent, no turn');
+  // ended by hand (stopped, another model, another permission mode): started again at once, not minutes later - a
+  // schedule due meanwhile would be missed (review 2026-12-02)
   ch.stop(a.sessionId); ch._reap();
-  assert.strictEqual(log.length, 3, 'not again within a few minutes');
-  { const n = log.length; ch.wake(a.sessionId); }   // (nothing: woken a moment ago)
+  assert.strictEqual(log.length, 4, 'stopped: at once');
+  assert.ok(ch.setModel(a.sessionId, 'sonnet').ok); ch._reap();
+  assert.strictEqual(log.length, 5, 'another model: at once');
+  assert.ok(ch.setBypass(a.sessionId, true).now); ch._reap();
+  assert.strictEqual(log.length, 6, 'another permission mode: at once');
+  // ended by itself: not again within a few minutes, and less and less often
+  a.proc = null; ch._reap();
+  assert.strictEqual(log.length, 6, 'not again within a few minutes');
+  ch.wake(a.sessionId);   // (nothing: woken a moment ago)
   a.lastResultAt = 1;   // (the clock below is moved by hand)
   a.wokenAt -= 6 * 60000; ch._reap(); a.proc = null;   // ended by itself
   a.wokenAt -= 6 * 60000; ch._reap();
-  assert.strictEqual(log.length, 4, 'woken in vain twice: the wait grows');
+  assert.strictEqual(log.length, 7, 'woken in vain twice: the wait grows');
+  // waiting to be woken, and changed meanwhile (to put it right): tried at once
+  a.proc = null; ch._reap();
+  assert.strictEqual(log.length, 7, 'still waiting');
+  assert.ok(ch.setModel(a.sessionId, 'opus').ok); ch._reap();
+  assert.strictEqual(log.length, 8, 'another model while it was not running: at once');
   a.wokenAt -= 60 * 60000; keep = false; ch._reap();
-  assert.strictEqual(log.length, 4, 'nor once it is not kept');
+  assert.strictEqual(log.length, 8, 'nor once it is not kept');
   ch.shutdown();
 });
 

@@ -66,6 +66,7 @@ const Aside = require('./lib/aside');
 const { Goal2 } = require('./lib/goal2');
 const { Decider } = require('./lib/decide');
 const Codes = require('./lib/codes');
+const Crons = require('./lib/crons');
 const Agents = require('./lib/agents');
 const Harness = require('./lib/harness');
 const Remote = require('./lib/remote');
@@ -940,6 +941,8 @@ function createServer(token, port, deps = {}) {
         // Opened but nothing sent yet: the page keeps it out of every list (it is shown only to the one typing in it).
         if (s.owner === 'board' && channels.isEmpty) { const c = channels.get(s.sessionId); if (c && channels.isEmpty(c)) s.notStarted = true; if (c && c.draft) { s.draft = c.draft; if (!c.title) s.title = '草稿：' + c.draft.replace(/\s+/g, ' ').trim().slice(0, 40); } if (c && c.stash) { s.stash = c.stash; if (!c.title && !c.draft) s.title = '暫存：' + c.stash.replace(/\s+/g, ' ').trim().slice(0, 40); } const hn = c && channels.held ? channels.held(c) : 0; if (hn) { s.held = hn; if (!c.title && !c.draft && !c.stash) s.title = '還沒送出：' + hn + ' 個附件'; } }
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
+        // the schedules it made that are still to come (kept running for them - keptForCrons)
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { const cr = cronsOf(s.sessionId, c.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring })); } }
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.bypasses(c) ? 'bypassPermissions' : c.mode || ''; if (!s.mode) s.modeDefault = defaultMode(); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }
         if (hidden.has(s.sessionId)) s.hidden = true;
@@ -1156,7 +1159,24 @@ function createServer(token, port, deps = {}) {
   };
   // A collaboration that runs without asking: so does each of its conversations on the board, however it came here.
   const mustBypass = (sid0) => { const sid = inPlaceOf(sid0); return collabList().some((c) => c.state === 'active' && c.bypass && c.members.some((m) => m.sessionId === sid)); };
-  channels.codeOf = codeOf; channels.keepAlive = kept; channels.mustBypass = mustBypass;
+  // A board conversation with a schedule still to come (its own CronCreate, read from its transcript - lib/crons.js): its
+  // process kept, and woken when it ended - Claude Code takes the schedules up again as it resumes and runs them itself
+  // (asked 2026-12-01: "make scheduling work" - the board ended a quiet conversation's process after 15 minutes, and its
+  // schedules with it). Not one that runs somewhere else now (a terminal), as for the collaborations.
+  const cronState = new Map();   // sessionId -> where its transcript was read to, and what it holds
+  const cronsOf = (sid, cwd) => {
+    let f = null; try { f = S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir); } catch (e) {}
+    if (!f) return [];
+    const st = Crons.readOn(f, cronState.get(sid)); cronState.set(sid, st);
+    return Crons.pending(st);
+  };
+  const keptForCrons = (sid) => {
+    const own = channels.get(sid); if (!own || rewinding.has(sid)) return false;
+    if (!cronsOf(sid, own.cwd).length) return false;
+    const pid = own.proc ? own.proc.pid : 0;
+    return !S.readRegistry(S.DEFAULTS.sessionsDir).some((r) => r.sessionId === sid && r.pid !== pid && !channels.deadPids.has(r.pid) && S.pidAlive(r.pid));
+  };
+  channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid); channels.mustBypass = mustBypass;
   // A conversation that goes on as another one (/api/rewind): its name and its place in the collaborations under way go
   // along - to the other members nothing changed.
   const moveMember = (from, to) => {
