@@ -53,8 +53,9 @@ function migrate(db) {
     skip_permissions INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
   // last_due: the latest due time that has been dealt with (run, or written down as missed).
   if (!db.prepare("SELECT 1 FROM pragma_table_info('schedule') WHERE name = 'last_due'").get()) db.exec('ALTER TABLE schedule ADD COLUMN last_due INTEGER NOT NULL DEFAULT 0');
-  // agent: the role the new conversation is started as (target 'folder' only); '' = an ordinary conversation.
+  // goal: a "goal" one's finish condition - what done is and how it is checked (target 'goal' only); '' otherwise.
   if (!db.prepare("SELECT 1 FROM pragma_table_info('schedule') WHERE name = 'goal'").get()) db.exec("ALTER TABLE schedule ADD COLUMN goal TEXT NOT NULL DEFAULT ''");
+  // agent: the role the new conversation is started as (target 'folder' only); '' = an ordinary conversation.
   if (!db.prepare("SELECT 1 FROM pragma_table_info('schedule') WHERE name = 'agent'").get()) db.exec("ALTER TABLE schedule ADD COLUMN agent TEXT NOT NULL DEFAULT ''");
   // rule: a custom one's rule, as JSON (lib/rule.js)
   if (!db.prepare("SELECT 1 FROM pragma_table_info('schedule') WHERE name = 'rule'").get()) db.exec("ALTER TABLE schedule ADD COLUMN rule TEXT NOT NULL DEFAULT ''");

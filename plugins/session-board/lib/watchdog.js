@@ -1,7 +1,7 @@
 'use strict';
 // Sessions that stopped moving, and what the board does about it without being asked.
 //
-// Three things are looked for, once every round (the server calls tick() every 30 seconds):
+// Four things are looked for, once every round (the server calls tick() every 30 seconds):
 //
 //   stuck    a session that says it is working, while nothing has been written to its transcript for
 //            stuckMinutes. Only told to you (a notification, once per standstill): a long build looks the same,
@@ -13,6 +13,9 @@
 //            a 5xx, a tool call that could not be parsed, no connection). Two minutes later it is asked to carry
 //            on (setting errorRetry) - at most MAX_ERROR_RETRIES times an hour per session, so a server that
 //            stays down is not hammered.
+//   model    a board conversation whose last line is one model's own limit ("You've hit your Fable limit · resets …
+//            Switch to another model"): it is switched to another model (switchTo, 'opus') and asked to carry on at
+//            once, and you are told. ON unless you turn it off (setting modelSwitch); off, you are only told.
 //
 // What these lines look like was read off real transcripts (2026-11-15): an assistant entry with
 // isApiErrorMessage: true, error: "rate_limit" (or another word), model "<synthetic>", and the text shown to you.

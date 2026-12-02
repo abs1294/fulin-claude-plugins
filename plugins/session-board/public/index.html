@@ -1747,27 +1747,29 @@
     /* the narrowest column (240) leaves a tile about 48px: the gaps and side room shrink with it so a four-character name
        (新手導覽) still fits on its line */
     /* One row that turns like a carousel (asked 2026-12-02: "這邊做輪盤" - one row, sliding left and right): five seen at a
-       time, the rest a swipe, a turn of the wheel or an arrow away; each stop starts on a whole tile. */
-    :root[data-skin] .side-nav { --room: calc(var(--side-w, 324px) - 240px); --gap: clamp(1px, calc(var(--room) / 12), 4px); --pad: clamp(2px, calc(var(--room) / 8 + 2px), 8px); display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 4 * var(--gap)) / 5); gap: var(--gap); padding: 4px var(--pad) 8px; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scroll-padding-inline: var(--pad); overscroll-behavior-x: contain; scrollbar-width: none; }
+       time where five names fit whole, else four (or three); the rest a swipe, a turn of the wheel or an arrow away; each
+       stop starts on a whole tile. The count is the page's (--per, navArrows): it is what fits the longest name. */
+    :root[data-skin] .side-nav { --room: calc(var(--side-w, 324px) - 240px); --gap: clamp(1px, calc(var(--room) / 12), 4px); --pad: clamp(2px, calc(var(--room) / 8 + 2px), 8px); display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - (var(--per, 5) - 1) * var(--gap)) / var(--per, 5)); gap: var(--gap); padding: 4px var(--pad) 8px; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scroll-padding-inline: var(--pad); overscroll-behavior-x: contain; scrollbar-width: none; }
     :root[data-skin] .side-nav::-webkit-scrollbar { display: none; }
     :root[data-skin] .side-nav .item { scroll-snap-align: start; }
     :root.nav-moving[data-skin] .side-nav { scroll-snap-type: none; }   /* (while one is dragged it rolls by itself at the ends) */
     :root[data-skin] .side-nav.sized { max-height: none; overflow-y: hidden; }   /* one row: its height is no longer yours to set */
     :root[data-skin] .nav-edge { display: none; }
-    :root[data-skin] .nav-arrow:not([hidden]) { display: flex; position: absolute; top: 4px; bottom: 8px; width: 16px; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--nav-arrow-bg); color: var(--ink); box-shadow: var(--sh-card); cursor: pointer; z-index: 2; opacity: 0; pointer-events: none; transition: opacity .15s; }
-    /* A slim strip at either end, shown only while the pointer is over the row or the keyboard is in it: five tiles fill the
-       row, so whatever sits at an end covers the end tile's edge - a strip 16px wide leaves its middle (and so a click on it)
-       to the tile. A swipe, the wheel, Tab and a drag held at either end all roll it as well. Its fill is opaque in every
-       look (a look's own background may be see-through, and its hover is). */
-    :root[data-skin] { --nav-arrow-bg: var(--bg); --nav-arrow-hover: color-mix(in srgb, var(--ink) 10%, var(--nav-arrow-bg)); }
+    /* The arrows (asked 2026-12-02, after one that showed only under the pointer: "hover才出現的設計不會有人知道那邊有東西"):
+       a round button at either end, always there while the row holds more than it shows, each in a place of its own beside
+       the row - nothing covers a tile. At the end the row is rolled to, that arrow stays, paler, and does nothing. With no
+       more than fit, there are none, and the row has the width. */
+    :root[data-skin] .nav-wrap { --aw: 22px; --rp: 2px; display: flex; align-items: center; }
+    :root[data-skin] .nav-wrap > .side-nav { flex: 1 1 auto; min-width: 0; }
+    /* (with the arrows there, they keep the row off the column's edges: its own side padding goes, a tile more fits) */
+    :root[data-skin] .nav-wrap.rolling > .side-nav { padding-left: var(--rp); padding-right: var(--rp); scroll-padding-inline: var(--rp); }
+    :root[data-skin] { --nav-arrow-bg: var(--bg); --nav-arrow-fill: color-mix(in srgb, var(--ink) 7%, var(--nav-arrow-bg)); --nav-arrow-hover: color-mix(in srgb, var(--ink) 14%, var(--nav-arrow-bg)); }
     :root[data-skin="e"] { --nav-arrow-bg: #FFFFFF; }   /* (look E's own background is see-through: its solid colour) */
     @media (prefers-color-scheme: dark) { :root[data-skin="e"] { --nav-arrow-bg: #161A22; } }
+    :root[data-skin] .nav-arrow:not([hidden]) { display: flex; flex: none; width: var(--aw); height: var(--aw); margin: 0 1px 4px; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--nav-arrow-fill); color: var(--ink); cursor: pointer; }
     :root[data-skin] .nav-arrow svg { width: 14px; height: 14px; }
-    :root[data-skin] .nav-wrap:hover .nav-arrow:not([hidden]), :root[data-skin] .nav-wrap:has(:focus-visible) .nav-arrow:not([hidden]) { opacity: 1; pointer-events: auto; }
-    :root.nav-moving[data-skin] .nav-wrap .nav-arrow:not([hidden]) { opacity: 0; pointer-events: none; }   /* (as weighty as the two above, and after them) */
-    @media (prefers-reduced-motion: reduce) { :root[data-skin] .nav-arrow { transition: none; } }
-    :root[data-skin] .nav-arrow:hover { background: var(--nav-arrow-hover); }
-    :root[data-skin] .nav-arrow.prev { left: 0; } :root[data-skin] .nav-arrow.next { right: 0; }
+    :root[data-skin] .nav-arrow:hover:not(:disabled) { background: var(--nav-arrow-hover); }
+    :root[data-skin] .nav-arrow:disabled { opacity: .35; cursor: default; }
     :root[data-skin] .side-nav .item { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; min-height: 58px; padding: 8px 0; position: relative; text-align: center; }
     :root[data-skin] .side-nav .item::before { width: 22px; height: 22px; flex: none; }
     :root[data-skin] .side-nav .item .t { max-width: 100%; font-size: clamp(11px, calc(11px + var(--room) / 16), var(--fs-xs)); font-weight: 500; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2654,6 +2656,7 @@
       <button class="btn primary" id="newBtn" type="button" aria-label="新對話" title="新對話"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg><span class="nb-t">新對話</span></button>
     </div>
     <div class="nav-wrap">
+    <button class="nav-arrow prev" id="navPrev" type="button" aria-label="往左看其他項目" title="往左看其他項目" hidden><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
     <div class="side-nav">
       <button class="item" id="warBtn" type="button"><span class="dot" id="warDot"></span><span class="t">戰情室</span><span class="m" id="warSub">每月用量與費用</span></button>
       <button class="item" id="officeBtn" type="button"><span class="dot" id="officeDot"></span><span class="t">辦公室</span><span class="m" id="officeSub">每個資料夾一間：開著的、沒開著的</span></button>
@@ -2666,7 +2669,6 @@
       <button class="item" id="setBtn" type="button"><span class="dot" style="visibility:hidden"></span><span class="t">設定</span></button>
       <button class="item" id="tourBtn" type="button"><span class="dot" style="visibility:hidden"></span><span class="t">新手導覽</span><span class="m">一次亮一個地方，說它是做什麼的</span></button>
     </div>
-    <button class="nav-arrow prev" id="navPrev" type="button" aria-label="往左看其他項目" title="往左看其他項目" hidden><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
     <button class="nav-arrow next" id="navNext" type="button" aria-label="往右看其他項目" title="往右看其他項目" hidden><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button>
     </div>
     <div class="nav-edge" id="navEdge" role="separator" aria-orientation="horizontal" aria-label="上面這塊的高度" tabindex="0" title="拖曳調整上面這塊的高度（短於內容時可捲動）；雙擊恢復"></div>
@@ -3500,15 +3502,43 @@ function navShowActive(again) {
 function navRoller() {
   const nav = document.querySelector('.side-nav'), prev = $('navPrev'), next = $('navNext');
   if (!nav || !prev || !next) return;
-  navArrows = () => {
-    const on = getComputedStyle(nav).display === 'grid', max = nav.scrollWidth - nav.clientWidth;
-    const p = !on || nav.scrollLeft <= 1, q = !on || nav.scrollLeft >= max - 1, had = document.activeElement;
-    if (prev.hidden !== p) prev.hidden = p; if (next.hidden !== q) next.hidden = q;
-    if ((had === prev && p) || (had === next && q)) {
+  const wrap = nav.parentElement;
+  // the most tiles (5, 4, 3) a width holds with the longest name whole
+  const perFor = (inner, w, gap) => { let p = 5; while (p > 3 && (inner - (p - 1) * gap) / p < w + 4) p--; return p; };
+  // how many fit, and whether arrows are wanted: only on a change of size, look, text size or items. The row's own side
+  // padding (without the arrows' narrower one: whether arrows are wanted is judged on the whole width) is read off a
+  // hidden probe inside the row - the row's own style is never changed to measure it (review 2026-12-02: taking the
+  // arrows' padding off and on again cut a scroll at the right end short, and WebKit scrolled on and on)
+  const navFit = () => {
+    const shown = [...nav.querySelectorAll(':scope > .item:not([hidden])')];
+    const on = getComputedStyle(nav).display === 'grid' && wrap.clientWidth > 0;
+    let arrows = false;
+    if (on) {
+      const k = VP.rectPerCss || 1, cs = getComputedStyle(nav), gap = parseFloat(cs.columnGap) || 0, ws = getComputedStyle(wrap);
+      const pr = document.createElement('i'); pr.setAttribute('aria-hidden', 'true');
+      pr.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;padding:0 0 0 var(--pad);visibility:hidden;pointer-events:none';
+      nav.appendChild(pr); const pad = parseFloat(getComputedStyle(pr).paddingLeft) || 0; pr.remove();
+      const aw = (parseFloat(ws.getPropertyValue('--aw')) || 22) + 2, rp = parseFloat(ws.getPropertyValue('--rp')) || 2;
+      let w = 0; for (const t of shown) { const n = t.querySelector('.t'); if (!n) continue; const g = document.createRange(); g.selectNodeContents(n); w = Math.max(w, g.getBoundingClientRect().width / k); }
+      let per = perFor(wrap.clientWidth - 2 * pad, w, gap);
+      arrows = shown.length > per;
+      if (arrows) per = perFor(wrap.clientWidth - 2 * aw - 2 * rp, w, gap);
+      if (nav.style.getPropertyValue('--per') !== String(per)) nav.style.setProperty('--per', String(per));
+    }
+    if (wrap.classList.contains('rolling') !== arrows) wrap.classList.toggle('rolling', arrows);
+    if (prev.hidden === arrows) prev.hidden = !arrows; if (next.hidden === arrows) next.hidden = !arrows;
+  };
+  // which end can be pressed (a scroll changes only this), and the focus handed on from an arrow that can no longer be
+  const navEnds = () => {
+    const had = document.activeElement, arrows = !next.hidden;
+    const max = nav.scrollWidth - nav.clientWidth, p = !arrows || nav.scrollLeft <= 1, q = !arrows || nav.scrollLeft >= max - 1;
+    if (prev.disabled !== p) prev.disabled = p; if (next.disabled !== q) next.disabled = q;
+    if ((had === prev && (p || prev.hidden)) || (had === next && (q || next.hidden))) {
       const to = had === prev ? (q ? null : next) : (p ? null : prev), t = to || nav.querySelector(':scope > .item:not([hidden])');
       if (t) t.focus({ preventScroll: true });
     }
   };
+  navArrows = () => { navFit(); navEnds(); };
   const how = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
   const tile = () => { const t = nav.querySelector(':scope > .item:not([hidden])'); return t ? t.getBoundingClientRect().width / (VP.rectPerCss || 1) + parseFloat(getComputedStyle(nav).columnGap || 0) : 60; };
   prev.addEventListener('click', () => nav.scrollBy({ left: -nav.clientWidth, behavior: how() }));
@@ -3521,10 +3551,17 @@ function navRoller() {
     e.preventDefault(); acc += e.deltaY;
     if (Math.abs(acc) >= 40) { nav.scrollBy({ left: Math.sign(acc) * tile(), behavior: how() }); acc = 0; }
   }, { passive: false });
-  nav.addEventListener('scroll', () => navArrows(), { passive: true });
+  nav.addEventListener('scroll', () => navEnds(), { passive: true });
   // (a change of size - unfolded, wider, a look with other spacing - looks again for the page you are on)
-  if (window.ResizeObserver) new ResizeObserver(() => { navArrows(); navShowActive(true); }).observe(nav);
+  // (watched on the frame round the row, not the row: showing the arrows or narrowing its padding changes the row's own
+  // size, and watching that would be told again in the same moment - WebKit reports a ResizeObserver loop)
+  if (window.ResizeObserver) new ResizeObserver(() => { navArrows(); navShowActive(true); }).observe(wrap);
   window.addEventListener('resize', () => { navArrows(); navShowActive(true); });
+  // (another look, or another text size: names of another width - how many fit is worked out again; any other change
+  // to the page's style - it carries other settings too - is let be)
+  const look = () => document.documentElement.dataset.skin + '|' + document.documentElement.style.getPropertyValue('--z') + '|' + VP.rectPerCss;
+  let seen = look();
+  if (window.MutationObserver) new MutationObserver(() => { const now = look(); if (now === seen) return; seen = now; navArrows(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-skin', 'style'] });
   navArrows();
 }
 function navSetup() {

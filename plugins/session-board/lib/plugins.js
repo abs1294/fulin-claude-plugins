@@ -3,7 +3,10 @@
 // what can be done from here. For the board's "外掛" page.
 //
 // Everything is read from what Claude Code and the plugins themselves keep on disk, or asked of the plugins' own
-// tools; nothing of theirs is written by the board, except through those tools when you press a button:
+// tools; nothing of theirs is written by the board, except through those tools when you press a button - and two files
+// the board writes itself, also only on a button of yours: <project>/.claude/daily-report.json (switching the daily
+// report on for a project, enableDaily; never over one that is there) and ~/.claude/self-heal.off (switching self-heal
+// off, setSelfHeal; switching it on removes the file). What is read:
 //   installed and where          ~/.claude/plugins/installed_plugins.json (Claude Code's own record)
 //   out of date                  plugin-manager: scripts/update-all.js --json --no-refresh (read only, 1 s, no network)
 //   changed and not published    plugin-manager: scripts/publish-status.js (read only; only where the monorepo is set up)
