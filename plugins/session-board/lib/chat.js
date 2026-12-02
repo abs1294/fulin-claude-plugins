@@ -627,6 +627,22 @@ class Channels {
     this._shellChanged(c);
     return c.shellSeq;
   }
+  // What you ran before and is not yet with Claude (server.js /api/shell sends it along at once) -> a copy, nothing changed
+  peekShell(sid) { const c = this.map.get(sid); return c && Array.isArray(c.shellNotes) ? c.shellNotes.slice() : []; }
+  // the id a command sent at once has (the next one), as one kept would have had
+  // Those kept from before went with a command sent at once (server.js /api/shell): none kept now, and every page is told
+  // which cards went (took) - the message shows them now; a page that did not send it had them drawn twice (review
+  // 2026-12-02: another tab, or the phone). (A message you send takes them along too, but its words do not show them: there
+  // they stay, marked as gone with it.)
+  sentShell(sid, took) {
+    const c = this.map.get(sid); if (!c) return;
+    // (only those that went: one kept meanwhile by something else stays - review 2026-12-02; today nothing can come between
+    // the peek and this, all of it runs at once, but it is not left to that)
+    const went = new Set(Array.isArray(took) ? took : []);
+    c.shellNotes = (Array.isArray(c.shellNotes) ? c.shellNotes : []).filter((x) => !went.has(x.id));
+    this._emit(c, { type: 'shell', notes: c.shellNotes, took: [...went] }); this._save();
+  }
+  shellId(sid) { const c = this.map.get(sid); if (!c) return null; c.shellSeq = (c.shellSeq || 0) + 1; return c.shellSeq; }
   // id null: all of them. -> whether anything was thrown away
   dropShell(sid, id) {
     const c = this.map.get(sid);
@@ -651,7 +667,10 @@ class Channels {
     const said = String(text || '');   // what is shown: not the notes of commands run, put in front below
     if (pre) text = pre + said;
     c.fromHere = c.fromHereNext === true; c.fromHereNext = false;   // asked for at this computer: this message, not the one a schedule sends after it
-    if (o.yours && Array.isArray(c.shellNotes) && c.shellNotes.length) { text = require('./shell').noteText(c.shellNotes) + '\n' + String(text || ''); c.shellNotes = []; this._shellChanged(c); }
+    // (what you ran with "!" and kept goes in front - and is let go only once the message went: not sent (the conversation
+    // could not be started), it stays kept for the next - review 2026-12-02: it was cleared first, and marked as gone)
+    const notesWith = o.yours && Array.isArray(c.shellNotes) && c.shellNotes.length ? c.shellNotes : null;
+    if (notesWith) text = require('./shell').noteText(notesWith) + '\n' + String(text || '');
     const imgs = Array.isArray(images) && images.length ? images : null;
     // A message can be sent at any time, and it is handed to Claude Code at once - also while Claude is working, and
     // while an approval or a question is open. Claude Code takes it in as soon as the action in hand is done, in the
@@ -663,6 +682,7 @@ class Channels {
     // -> {ok, queued: false, mid}   mid: it went in while a turn was running
     const mid = !!c.proc && (c.state === 'busy' || c.pending.size > 0);
     const r = this._deliver(c, text, imgs, !!o.yours);
+    if (r.ok && notesWith) { const went = new Set(notesWith.map((x) => x.id)); const left = (Array.isArray(c.shellNotes) ? c.shellNotes : []).filter((x) => !went.has(x.id)); if (left.length !== (c.shellNotes || []).length) { c.shellNotes = left; this._shellChanged(c); } }   // (only those that went)
     if (r.ok) this._track(c, said, String(text || ''), imgs, mid);
     // Every page showing this conversation is told what was said, whoever said it: a message sent by the board itself (a
     // room's 處理, an approval, a schedule, a message from another session) was not shown until the transcript was read
@@ -676,7 +696,9 @@ class Channels {
       try { this._start(c); } catch (e) { return { ok: false, error: String(e.message || e) }; }
     }
     // (what you ran yourself with "!" stands in front of the message - see send() - and is not what the conversation is about)
-    if (!c.title) c.title = text.replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60) || '（圖片）';
+    // (only a command run with "!", nothing said and no picture: no title - its first words will be one; it stood as
+    // 「（圖片）」 for good - review 2026-12-02)
+    if (!c.title) { const t = text.replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t || (images && images.length)) c.title = t || '（圖片）'; }
     c.lastActivity = Date.now();   // (not seen by that: most of what is sent here is the board's own - seen() is said where you send it, server.js)
     c.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: contentOf(text, images) } }) + '\n');
     if (yours) c.draft = '';   // sent: what was in the box is a message now (the board's own messages leave your box alone)

@@ -153,3 +153,20 @@ test('on a phone, 對話 hides the side\'s limits but not their copy in 更多 (
   assert.ok(rules.length >= 1, 'the rule is there');
   for (const l of rules) assert.match(l, /\.side-quota:not\(\.more-quota\)/, l.trim());
 });
+
+test('waiting on you and done for you to look at are told apart: amber and blue, and their words', () => {
+  // (asked 2026-12-02: 「等我回應」跟「做完了等我看」 drawn the same - one amber dot for both)
+  const from = page.indexOf('const reviewOf = '), end = page.indexOf('\n', page.indexOf('const statusText = ', from));
+  assert.ok(from > 0 && end > from, 'the two rules are there, side by side');
+  const g = { STATUS: { waiting: '等你回應', busy: '執行中', background: '背景工作中', idle: '做完了', unknown: '狀態不明' } };
+  vm.createContext(g); vm.runInContext(page.slice(from, end) + '\n;this.reviewOf = reviewOf; this.statusText = statusText;', g);
+  const s = (status, owner, group = 'yours') => ({ status, owner, group });
+  assert.deepStrictEqual([g.reviewOf(s('waiting', 'board')), g.statusText(s('waiting', 'board'))], ['', '等你回應'], 'waiting: amber');
+  assert.deepStrictEqual([g.reviewOf(s('idle', 'board')), g.statusText(s('idle', 'board'))], [' review', '做完了，等你看'], 'done: blue');
+  assert.deepStrictEqual([g.reviewOf(s('idle', 'terminal')), g.statusText(s('idle', 'terminal'))], [' review', '做完了，等你指示']);
+  assert.strictEqual(g.reviewOf(s('idle', 'board', 'quiet')), '', 'not yours: neither');
+  for (const st of ['busy', 'background', 'unknown', undefined]) assert.strictEqual(g.reviewOf(s(st, 'terminal')), '', 'not done: not blue - ' + st);
+  assert.match(page, /\.dot\.yours\.review \{ background: var\(--dot-done\)/, 'its dot in the done colour');
+  assert.match(page, /\.item\.yours\.review \.m \{ color:/, 'and its words');
+  assert.match(page, /reviewOf\(s\) && k !== 'wait' \? 'done' : 'wait'/, 'the rail too');
+});

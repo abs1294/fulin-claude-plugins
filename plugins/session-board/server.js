@@ -2150,7 +2150,9 @@ function createServer(token, port, deps = {}) {
         return send(res, r.ok ? 200 : 404, r);
       }
       // A command you typed yourself (a line beginning with "!"), run in the conversation's folder as you; what it printed
-      // is kept and handed to Claude with your next message, as a terminal session does (lib/shell.js).
+      // is sent to the conversation at once, as a message of its own (asked 2026-12-02: "run, then it should go to the
+      // conversation, not with my next message") - with anything run before that had not gone yet. Not sent (the
+      // conversation could not be started): kept, and it goes with your next message as before (lib/shell.js).
       if (p === '/api/shell') {
         const c = channels.get(sid);
         if (!c) return send(res, 404, { ok: false, error: '這不是看板裡的對話。終端機裡的 session 請直接在它的視窗打指令' });
@@ -2160,8 +2162,17 @@ function createServer(token, port, deps = {}) {
         if (!isDir(c.cwd)) return send(res, 400, { ok: false, error: '這個對話的資料夾已經不存在：' + c.cwd });
         if (channels.setDraft) channels.setDraft(sid, '');   // run: what was in the box is done, not a draft to keep
         const r = await runShell(command, c.cwd);
-        const id = channels.noteShell(sid, { command, stdout: r.stdout, stderr: r.stderr, code: r.code });
-        return send(res, 200, Object.assign({}, r, { ok: true, ran: r.ok, id, cwd: c.cwd }));
+        // (sent as it is, with what was kept from before; kept only when it could not be sent - the page is told once, not
+        // "kept", "gone", "said" one after another: that drew two cards, and one 「已經交給 Claude」 that was not - review
+        // 2026-12-02. Not { yours }: words typed while it ran stay the draft.)
+        const note = { command, stdout: r.stdout, stderr: r.stderr, code: r.code };
+        const before = channels.peekShell(sid);
+        const s = channels.send(sid, Shell.noteText(before.concat([note])));
+        let id;
+        if (s.ok) { id = channels.shellId(sid); channels.sentShell(sid, before.map((x) => x.id).concat([id])); channels.seen(sid); } else id = channels.noteShell(sid, note);
+        fresh();
+        // took: the ids of those kept from before that went with it - their cards on the page go (the message shows them)
+        return send(res, 200, Object.assign({}, r, { ok: true, ran: r.ok, id, cwd: c.cwd, sent: !!s.ok }, s.ok ? { took: before.map((x) => x.id) } : { sendError: String(s.error || '') }));
       }
       // Not for Claude after all (a password was in it): what was kept is thrown away.
       // a message Claude never took in (it was still queued when its turn was stopped): sent again, changed first or not, or thrown away

@@ -266,6 +266,8 @@
   .dot { width: 11px; height: 11px; border-radius: 50%; margin-top: 6px; background: var(--dot-idle); flex: none; }
   /* waiting for you: a halo around it, so it is the first thing seen */
   .dot.yours { background: var(--dot-wait); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot-wait) 28%, transparent); }
+  /* done, for you to look at - not waiting on an answer: blue, the office's 做完了 (asked 2026-12-02: the two told apart at a glance) */
+  .dot.yours.review { background: var(--dot-done); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot-done) 28%, transparent); }
   /* working, but nothing has happened for ten minutes (the same test as the office page's red desk) */
   .item.stuck .dot { background: var(--dot-stuck); animation: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot-stuck) 28%, transparent); } .item.stuck .m { color: var(--red); }
   .dot.done { background: var(--dot-done); }
@@ -295,7 +297,7 @@
   .item.pinned .pinmark .ico { fill: currentColor; }
   @media (hover: hover) { .item:hover .pinmark { visibility: visible; } .item .pinmark:hover { color: var(--accent); } }
   .item .m { grid-column: 2; font-size: var(--fs-sm); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .item.yours .m { color: var(--amber); }
+  .item.yours .m { color: var(--amber); } .item.yours.review .m { color: color-mix(in srgb, var(--dot-done) 82%, var(--ink)); }
   /* Third line: the latest thing you said there, to tell apart sessions of one project. */
   /* "Kept": comes back after a restart. A tick on the row itself, on the right; pressing it does not open the session. */
   button.item { grid-template-columns: 14px minmax(0, 1fr) auto; }
@@ -769,7 +771,7 @@
   .head .who .sline { display: flex; gap: 16px; align-items: baseline; }
   .head .who .sline > .s { min-width: 0; flex: 0 1 auto; } .head .who .sline > .s.mode { flex: 0 1 auto; max-width: 60%; }
   .head .more-acts, .head > .head-acts { display: none; }
-  .head .who .s b.yours { color: var(--amber); } .head .who .s b.running { color: var(--green); }
+  .head .who .s b.yours { color: var(--amber); } .head .who .s b.running { color: var(--green); } .head .who .s b.review { color: color-mix(in srgb, var(--dot-done) 82%, var(--ink)); }   /* 做完了, as blue as in the list */
 
   .scroll { flex: 1; overflow-y: auto; min-height: 0; }
   .scrollwrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -3160,7 +3162,9 @@ function folderButton(input, then) {
 }
 
 const STATUS = { waiting: '等你回應', busy: '執行中', background: '背景工作中', idle: '做完了', unknown: '狀態不明' };
-const statusText = (s) => s.group === 'stale' ? '閒置' : s.group === 'quiet' ? '閒置' : s.status === 'idle' ? (s.owner === 'board' ? '有新回覆' : '做完了，等你指示') : (STATUS[s.status] || STATUS.unknown);
+// (yours, and not waiting on an answer: done, for you to look at - drawn blue, not amber: review)
+const reviewOf = (s) => (s && s.group === 'yours' && s.status === 'idle' ? ' review' : '');   // (idle only: working, in the background or not known is not done - review 2026-12-02)
+const statusText = (s) => s.group === 'stale' ? '閒置' : s.group === 'quiet' ? '閒置' : s.status === 'idle' ? (s.owner === 'board' ? '做完了，等你看' : '做完了，等你指示') : (STATUS[s.status] || STATUS.unknown);
 
 // how long something has been going on ('已經 剛剛' reads wrong: 2026-11-23)
 const waited = (ms) => { const a = ago(ms); return a === '剛剛' ? '剛開始' : '已經 ' + a; };
@@ -3490,7 +3494,8 @@ function drawList() {
     const n = sessions.filter((s) => s.group === 'yours' && !s.hidden).length;
     document.title = (n ? '(' + n + ') ' : '') + 'Session 看板';
     // the tab's icon says the same thing at a glance: an amber dot while something waits for you
-    { const ic = $('tabIcon'), want = n ? TAB_ICON_WAIT : TAB_ICON; if (ic && ic.getAttribute('href') !== want) ic.setAttribute('href', want); }
+    // (only for one that waits on an answer: done for you to look at is blue in the list, not this amber - asked 2026-12-02)
+    { const w = sessions.some((s) => s.group === 'yours' && !s.hidden && s.status === 'waiting'); const ic = $('tabIcon'), want = w ? TAB_ICON_WAIT : TAB_ICON; if (ic && ic.getAttribute('href') !== want) ic.setAttribute('href', want); }
   }
   // the same list on a phone's new-conversation page (asked 2026-11-30: "show the left column there, all of it, to scroll"):
   // drawn by the same rows, whenever it has not been drawn for what the list is now
@@ -3518,7 +3523,7 @@ function listRows(list) {
       if (!rows.length) continue;
       const g = el('div', 'group flat');
       for (const s of rows) {
-        const b = el('button', 'item ' + s.group + (s.sessionId === active ? ' active' : ''));
+        const b = el('button', 'item ' + s.group + reviewOf(s) + (s.sessionId === active ? ' active' : ''));
         b.type = 'button';
         b.dataset.sid = s.sessionId;
         const m = el('span', 'm');
@@ -3526,7 +3531,7 @@ function listRows(list) {
         m.dataset.label = statusText(s);
         // which folder it is in: on the row itself, since the list is no longer set out by folder
         m.dataset.folder = s.folder || '(沒有資料夾)'; m.dataset.cwd = s.cwd || ''; m.dataset.said = s.saidAt || '';
-        b.append(el('span', 'dot ' + s.group), el('span', 't', s.title), m);
+        b.append(el('span', 'dot ' + s.group + reviewOf(s)), el('span', 't', s.title), m);
         // pinned: a pin under the dot; not pinned: the same place shows an empty one while the pointer is on the row - pressed,
         // pinned or not (the row itself opens the conversation; on a phone, in the conversation's 「⋯」)
         // (a hidden row: no pin offered - one pinned keeps its pin, the way to take it off)
@@ -8343,8 +8348,8 @@ function drawHeadNow() {
   const st = liveOrListed();
   const sub = el('div', 's');
   // "background": this turn is over, but work it started is still running and it will report by itself when that is done.
-  const b = el('b', st === 'busy' || st === 'background' ? 'running' : st === 'waiting' ? 'yours' : '',
-    st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : st === 'waiting' ? '等你回應' : '閒置');
+  const b = el('b', st === 'busy' || st === 'background' ? 'running' : st === 'waiting' ? 'yours' : s.group === 'yours' && st === 'idle' ? 'review' : '',
+    st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : st === 'waiting' ? '等你回應' : s.group === 'yours' && st === 'idle' ? '做完了' : '閒置');
   sub.append(b, ' · ' + (s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
@@ -8797,7 +8802,7 @@ function voicePut(text, done) {
 // when it has none) for a word that makes no sense in the sentence; here: the box gets the changed word, or the heard one
 // for a doubt, and the list above the box says each - a change can be undone, a doubt replaced, picked out or let be.
 // After sending, what you changed in the mic's words is offered to be remembered, and kept only if you say so.
-const VOICE_ASK_MS = 5000;   // how long the 記住 card waits on screen before it goes, not kept (asked 2026-12-01: 5 seconds, not 60)
+const VOICE_ASK_MS = 3000;   // how long the 記住 card waits on screen before it goes, not kept (asked 2026-12-02: 3 seconds)
 let voiceAskTimer = 0;
 const voiceNotes = new Map();   // sessionId -> {marks: [{kind: 'change' | 'doubt', from, to, done}], learn: [{heard, meant}] | null, cwd}
 const MARK_RE = /⟦([^⟦⟧｜→]*?)(→|｜)([^⟦⟧]*?)⟧/g;
@@ -9339,6 +9344,11 @@ function drawFoot() {
       sendBtn.disabled = false;
       const d = r.data || {};
       if (!r.ok) { wait.remove(); giveBack(s, text); return say(r.status === 404 && !d.error ? '這個看板還是舊的程式，不認得這個功能。重啟看板後才能用' : (d.error || '沒有執行'), true); }
+      // sent to the conversation at once (0.41.0 on): it comes back over the stream as your message, drawn as a command card
+      // there - this one, 「執行中…」, goes
+      // (its own waiting card, and those of the ones kept from before that went with it: the message shows them all, once -
+      // review 2026-12-02: one kept before was drawn twice)
+      if (d.sent) { wait.remove(); for (const k of [d.id].concat(Array.isArray(d.took) ? d.took : [])) { const kept = col && col.querySelector('.card.shell[data-shell="' + CSS.escape(String(k)) + '"]'); if (kept) kept.remove(); } if (stick) toBottom(); stashBack(s.sessionId); return; }
       // (the board also tells of it over the stream, and that may have come first: then its card is there already)
       const have = col && col.querySelector('.card.shell[data-shell="' + CSS.escape(String(d.id)) + '"]');
       if (have) wait.remove(); else wait.replaceWith(pendingShell(s.sessionId, Object.assign({ command }, d)));
@@ -9687,7 +9697,7 @@ function drawRail(all) {
   if (!box) return;
   const now = Date.now();
   const rows = all.filter((s) => !s.hidden).sort((a, b) => (b.saidAt || 0) - (a.saidAt || 0) || (b.since || 0) - (a.since || 0)).map((s) => [s, deskState(s, now)]).filter(([s, k]) => s.group === 'yours' || k === 'wait' || k === 'stuck')   // the list's "waiting for you" (the tab's count), and maybe stuck
-    .map(([s, k]) => [s, k === 'stuck' ? 'stuck' : 'wait']);   // in the list's colours: amber waits for you, red may be stuck
+    .map(([s, k]) => [s, k === 'stuck' ? 'stuck' : reviewOf(s) && k !== 'wait' ? 'done' : 'wait']);   // in the list's colours: amber waits for you, blue is done for you to look at, red may be stuck
   // the state is in the shape too: it moves with the clock (a quiet session turns "maybe stuck"), not only with the list
   const shape = rows.map(([s, k]) => s.sessionId + k + s.title).join('|') + '#' + active;
   if (box.dataset.shape === shape) return;
@@ -10847,7 +10857,12 @@ function onLive(ev) {
   }
   // /clear: the conversation goes on under another id (the one before is under 沒開著)
   if (ev.type === 'moved' && ev.sessionId) { const was = active; poll().then(async () => { await moveHeld(was, ev.sessionId); if (active === was) openChat(ev.sessionId); }); return; }
-  if (ev.type === 'shell') { liveShell = Array.isArray(ev.notes) ? ev.notes : []; const stick = nearBottom(); drawShell(); drawExtras(); if (stick) toBottom(); return; }
+  if (ev.type === 'shell') {
+    liveShell = Array.isArray(ev.notes) ? ev.notes : []; const stick = nearBottom();
+    // went with a command sent at once: shown by that message now - their cards go, on every page that has them
+    const col = $('col'); if (col && Array.isArray(ev.took)) for (const k of ev.took) { const c = col.querySelector('.card.shell[data-shell="' + CSS.escape(String(k)) + '"]'); if (c) c.remove(); }
+    drawShell(); drawExtras(); if (stick) toBottom(); return;
+  }
   if (ev.type === 'thinking') { const t = $('col') && $('col').querySelector('.typing'); if (t) { const sp = t.querySelector('.ld'); t.textContent = 'Claude 正在思考…'; t.prepend(sp || ldIcon()); } return; }
   if (ev.type === 'assistant') { liveDone(); append({ role: 'assistant', text: ev.text }); }
   else if (ev.type === 'tool') { append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail }); drawExtras(); }
@@ -12510,7 +12525,7 @@ function drawMonth() {
   const st = table('各 session（' + (warSort.sessions ? '依「' + sCols[warSort.sessions[0]] + '」' + (warSort.sessions[1] > 0 ? '由小到大' : '由大到小') : W + '費用由高到低') + '，共 ' + sep(rows.length) + ' 個；有圓點的是還開著的）', sCols, shownRows.map((r) => {
     const s = liveBy.get(r.id), u = statBy.get(r.id);
     const name = el('span', 't');
-    if (s) name.append(el('span', 'dot ' + s.group));
+    if (s) name.append(el('span', 'dot ' + s.group + reviewOf(s)));
     name.append((s ? s.title : r.title || 'session ' + r.id.slice(0, 8)) + '　·　' + (r.project || ''));
     const tip = (r.days ? r.days + ' 有用量。' : r.first ? '本月 ' + when(r.first) + ' 到 ' + when(r.last) + '。' : '這個編號在本月沒有算到用量（可能這個月還沒用，或用量記在它被搬動前的編號下）。')
       + (s ? '還開著，點了打開對話' : '已經關閉');

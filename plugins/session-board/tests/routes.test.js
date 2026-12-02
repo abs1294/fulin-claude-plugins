@@ -1203,18 +1203,64 @@ test('a board conversation: new, role, send, stream, approval, stop, commands, s
   assert.strictEqual((await post('/api/role', { sessionId: B, agent: 'nobody-by-that-name' })).status, 400);
   assert.strictEqual((await post('/api/role', { sessionId: B, agent: '' })).status, 200);
 
-  // "!" commands: run here, kept for the next message
+  // "!" commands: run here, and sent to the conversation at once as a message of their own (asked 2026-12-02) - in a
+  // conversation of their own here (SH), so B's first message below is its first
   assert.strictEqual((await post('/api/shell', { sessionId: uuid(99), command: 'ls' })).status, 404);
   assert.strictEqual((await post('/api/shell', { sessionId: T1, command: 'ls' })).status, 404, 'not for a terminal session');
   assert.strictEqual((await post('/api/shell', { sessionId: B, command: '   ' })).status, 400);
   assert.strictEqual((await post('/api/shell', { sessionId: B, command: 'x'.repeat(8001) })).status, 400);
-  const sh1 = await post('/api/shell', { sessionId: B, command: 'echo secret' }); assert.strictEqual(sh1.json.ran, true); assert.strictEqual(sh1.json.stdout, 'out of echo secret\n');
-  const sh2 = await post('/api/shell', { sessionId: B, command: 'git status' });
-  const sh3 = await post('/api/shell', { sessionId: B, command: 'boom' }); assert.strictEqual(sh3.status, 200); assert.strictEqual(sh3.json.ran, false);
-  assert.strictEqual((await post('/api/shell/drop', { sessionId: B, id: sh1.json.id })).json.ok, true, 'the one with the secret is not for Claude');
+  {
+    const SH = (await post('/api/new', { cwd: WORK })).json.sessionId;
+    const n0 = procs.length, send0 = channels.send, told = [], emit0 = channels._emit;
+    channels._emit = function (c, e) { if (c.sessionId === SH) told.push(e.type + (e.type === 'shell' ? ':' + e.notes.length + (e.took ? ':took' + e.took.join('/') : '') : '')); return emit0.call(this, c, e); };
+    // (typed while it ran: in the box just before what it printed is sent)
+    channels.send = function (...a) { if (a[0] === SH && !this.get(SH).draft) this.setDraft(SH, '指令跑的時候打的字'); return send0.apply(this, a); };
+    let sh1; try { sh1 = await post('/api/shell', { sessionId: SH, command: 'echo hello' }); } finally { channels.send = send0; } assert.strictEqual(sh1.json.ran, true); assert.strictEqual(sh1.json.stdout, 'out of echo hello\n');
+    channels._emit = emit0;
+    assert.strictEqual(sh1.json.sent, true, 'sent at once');
+    // every page told: your message, then which cards it took (no "kept" first - two cards); a page that did not send it
+    // takes them off by that too (review 2026-12-02: another tab drew them twice)
+    const shells = told.filter((x) => x.startsWith('shell'));
+    assert.deepStrictEqual(shells, ['shell:0:took' + sh1.json.id], told.join(','));
+    assert.ok(told.indexOf('user') >= 0 && told.indexOf('user') < told.indexOf(shells[0]), 'the message first: ' + told.join(','));
+    assert.strictEqual(channels.get(SH).title || '', '', 'only a command run: no title yet (its first words will be one), not 「（圖片）」');
+    assert.strictEqual(channels.get(SH).draft, '指令跑的時候打的字', 'what you typed while it ran stays your draft');
+    assert.strictEqual(procs.length, n0 + 1, 'the conversation started for it');
+    const p1 = procs[procs.length - 1], users = () => p1.p.stdin.written.filter((x) => x && x.type === 'user').map((x) => x.message.content.filter((b) => b.type === 'text').map((b) => b.text).join(''));
+    assert.strictEqual(users().length, 1);
+    assert.ok(users()[0].startsWith('<bash-input>echo hello</bash-input>\n<bash-stdout>out of echo hello'), 'a message of its own: the command and what it printed - ' + users()[0].slice(0, 80));
+    const sh3 = await post('/api/shell', { sessionId: SH, command: 'boom' }); assert.strictEqual(sh3.status, 200); assert.strictEqual(sh3.json.ran, false);
+    assert.strictEqual(sh3.json.sent, true, 'one that failed too: what it said is what Claude is to know');
+    assert.ok(users()[1].startsWith('<bash-input>boom</bash-input>'), users()[1]);
+    assert.strictEqual((await post('/api/shell/drop', { sessionId: SH })).json.ok, false, 'nothing kept: all of it went');
+    // the conversation could not be started: kept, and it goes with your next message (as before)
+    const S2 = (await post('/api/new', { cwd: WORK })).json.sessionId, start = channels._start;
+    channels._start = () => { throw new Error('no claude'); };
+    let sh4; try { sh4 = await post('/api/shell', { sessionId: S2, command: 'echo later' }); } finally { channels._start = start; }
+    assert.deepStrictEqual([sh4.json.ran, sh4.json.sent, channels.get(S2).shellNotes.length], [true, false, 1]);
+    // a message that could not be sent either: what was kept stays kept (not let go, not marked as gone with it)
+    { const told2 = []; channels._start = () => { throw new Error('no claude'); }; channels._emit = function (c, e) { if (c.sessionId === S2 && e.type === 'shell') told2.push(e.notes.length); return emit0.call(this, c, e); };
+      let bad; try { bad = await post('/api/send', { sessionId: S2, text: '送不出去' }); } finally { channels._start = start; channels._emit = emit0; }
+      assert.notStrictEqual(bad.status, 200, bad.text);
+      assert.deepStrictEqual([channels.get(S2).shellNotes.length, told2], [1, []], 'still kept, and no page told it went'); }
+    assert.strictEqual((await post('/api/send', { sessionId: S2, text: '然後呢' })).status, 200);
+    const p2 = procs[procs.length - 1], t2 = p2.p.stdin.written.find((x) => x && x.type === 'user').message.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+    assert.ok(t2.startsWith('<bash-input>echo later</bash-input>') && t2.endsWith('然後呢'), t2.slice(0, 80));
+    // one kept from before, then another "!" that goes: both in that message, and the page is told which kept ones went with
+    // it (their cards go - review 2026-12-02: one kept before was drawn twice)
+    const S3 = (await post('/api/new', { cwd: WORK })).json.sessionId;
+    channels._start = () => { throw new Error('no claude'); };
+    let k1; try { k1 = await post('/api/shell', { sessionId: S3, command: 'echo kept' }); } finally { channels._start = start; }
+    const told3 = []; channels._emit = function (c, e) { if (c.sessionId === S3 && e.type === 'shell') told3.push(e.took || null); return emit0.call(this, c, e); };
+    let k2; try { k2 = await post('/api/shell', { sessionId: S3, command: 'echo now' }); } finally { channels._emit = emit0; }
+    assert.deepStrictEqual(told3, [[k1.json.id, k2.json.id]], 'every page told which cards went: the kept one and this one');
+    assert.deepStrictEqual([k1.json.sent, k2.json.sent, k2.json.took, channels.get(S3).shellNotes.length], [false, true, [k1.json.id], 0]);
+    const p3 = procs[procs.length - 1], t3 = p3.p.stdin.written.find((x) => x && x.type === 'user').message.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+    assert.ok(/^<bash-input>echo kept<\/bash-input>[\s\S]*<bash-input>echo now<\/bash-input>/.test(t3), t3.slice(0, 120));
+    assert.deepStrictEqual(t3.match(/<bash-input>[^<]*<\/bash-input>/g), ['<bash-input>echo kept</bash-input>', '<bash-input>echo now</bash-input>'], 'each once (send() puts kept ones in front only for { yours }, not given here)');
+    await post('/api/close', { sessionId: SH }); await post('/api/close', { sessionId: S2 }); await post('/api/close', { sessionId: S3 });
+  }
   assert.strictEqual((await post('/api/unsent', { sessionId: B, id: 'no-such', action: 'resend' })).status, 409, 'nothing of that id waits to be sent again');
-  assert.strictEqual((await post('/api/shell/drop', { sessionId: B, id: sh1.json.id })).json.ok, false);
-  await post('/api/shell/drop', { sessionId: B, id: sh3.json.id });
 
   assert.strictEqual((await post('/api/send', { sessionId: B, text: '   ' })).status, 400);
   assert.strictEqual((await post('/api/send', { sessionId: uuid(99), text: 'hi' })).status, 409);
@@ -1226,8 +1272,7 @@ test('a board conversation: new, role, send, stream, approval, stop, commands, s
   const proc = procs[procs.length - 1];
   const first = proc.p.stdin.written.find((x) => x && x.type === 'user');
   const texts = first.message.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  assert.ok(texts.startsWith('<bash-input>git status</bash-input>'), 'what was run is in front of the message: ' + texts.slice(0, 80));
-  assert.ok(!texts.includes('echo secret') && !texts.includes('boom'), 'what was dropped is not');
+  assert.ok(!texts.includes('<bash-input>'), 'nothing run waits in front of it: what is run goes at once - ' + texts.slice(0, 80));
   assert.ok(first.message.content.some((b) => b.type === 'image'));
   assert.strictEqual((await post('/api/shell/drop', { sessionId: B })).json.ok, false, 'nothing kept after it went');
   { const c = channels.get(B); c.lastSeenAt = 1000; c.lastResultAt = 2000; channels.send(B, '（看板自動送出）額度回來了'); assert.strictEqual(channels.unread(c), true, 'what the board sends by itself is not you reading');

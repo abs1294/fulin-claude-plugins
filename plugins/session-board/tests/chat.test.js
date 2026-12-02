@@ -843,3 +843,18 @@ test('a step the auto mode classifier stopped: told to the page live and in the 
   const r = H.readHistory(f).items.map((x) => [x.role, x.useId, x.reason]);
   assert.deepStrictEqual(r, [['tool', 'toolu_9', undefined], ['denied', 'toolu_9', '']], 'no reason given: still shown');
 });
+
+test('what you ran with "!" and kept is let go only for those that went: one kept meanwhile stays', () => {
+  // (review 2026-12-02: the kept ones were all cleared, not only those sent)
+  const d = tmp();
+  const ch = new Channels(path.join(d, 'channels.json'), { spawn: fakeSpawn([]), transcriptOf: () => null });
+  const a = ch.create(d);
+  ch.noteShell(a.sessionId, { command: 'echo one', stdout: '1' });
+  ch.noteShell(a.sessionId, { command: 'echo two', stdout: '2' });
+  const told = []; const emit = ch._emit; ch._emit = function (x, e) { if (e.type === 'shell') told.push([e.notes.map((n) => n.command), e.took || null]); return emit.call(this, x, e); };
+  ch.sentShell(a.sessionId, [1]);
+  assert.deepStrictEqual([a.shellNotes.map((n) => n.command), told], [['echo two'], [[['echo two'], [1]]]]);
+  ch.send(a.sessionId, 'hi', null, '', undefined, { yours: true });
+  assert.deepStrictEqual(a.shellNotes, [], 'sent with a message of yours: gone');
+  ch.shutdown();
+});
