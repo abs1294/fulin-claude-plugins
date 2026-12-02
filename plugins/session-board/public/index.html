@@ -1307,6 +1307,7 @@
   .nav-moving, .nav-moving * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
   .side-nav .item.nav-drag { opacity: .45; } .side-nav .item.nav-before { box-shadow: inset 0 2px 0 var(--accent); } .side-nav .item.nav-after { box-shadow: inset 0 -2px 0 var(--accent); }
   /* its height, dragged at the line under it (a small screen: the list of sessions gets the room); scrolls when shorter */
+  .nav-wrap { position: relative; } .nav-arrow { display: none; }
   .side-nav.sized { max-height: var(--nav-h); overflow-y: auto; }   /* no scrollbar-width: in Chrome it turns off the board's own scrollbar (above) and the plain grey one with arrows came back */
   /* 「有新版本，點我更新」: a floating button at the right of the screen (where exactly: updateFab) */
   /* the mic's words on the settings page */
@@ -1745,7 +1746,28 @@
        dragged to another place (the grip is not drawn - the tile itself is held). */
     /* the narrowest column (240) leaves a tile about 48px: the gaps and side room shrink with it so a four-character name
        (新手導覽) still fits on its line */
-    :root[data-skin] .side-nav { --room: calc(var(--side-w, 324px) - 240px); display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: clamp(1px, calc(var(--room) / 12), 4px); padding: 4px clamp(2px, calc(var(--room) / 8 + 2px), 8px) 8px; }
+    /* One row that turns like a carousel (asked 2026-12-02: "這邊做輪盤" - one row, sliding left and right): five seen at a
+       time, the rest a swipe, a turn of the wheel or an arrow away; each stop starts on a whole tile. */
+    :root[data-skin] .side-nav { --room: calc(var(--side-w, 324px) - 240px); --gap: clamp(1px, calc(var(--room) / 12), 4px); --pad: clamp(2px, calc(var(--room) / 8 + 2px), 8px); display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - 4 * var(--gap)) / 5); gap: var(--gap); padding: 4px var(--pad) 8px; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scroll-padding-inline: var(--pad); overscroll-behavior-x: contain; scrollbar-width: none; }
+    :root[data-skin] .side-nav::-webkit-scrollbar { display: none; }
+    :root[data-skin] .side-nav .item { scroll-snap-align: start; }
+    :root.nav-moving[data-skin] .side-nav { scroll-snap-type: none; }   /* (while one is dragged it rolls by itself at the ends) */
+    :root[data-skin] .side-nav.sized { max-height: none; overflow-y: hidden; }   /* one row: its height is no longer yours to set */
+    :root[data-skin] .nav-edge { display: none; }
+    :root[data-skin] .nav-arrow:not([hidden]) { display: flex; position: absolute; top: 4px; bottom: 8px; width: 16px; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--nav-arrow-bg); color: var(--ink); box-shadow: var(--sh-card); cursor: pointer; z-index: 2; opacity: 0; pointer-events: none; transition: opacity .15s; }
+    /* A slim strip at either end, shown only while the pointer is over the row or the keyboard is in it: five tiles fill the
+       row, so whatever sits at an end covers the end tile's edge - a strip 16px wide leaves its middle (and so a click on it)
+       to the tile. A swipe, the wheel, Tab and a drag held at either end all roll it as well. Its fill is opaque in every
+       look (a look's own background may be see-through, and its hover is). */
+    :root[data-skin] { --nav-arrow-bg: var(--bg); --nav-arrow-hover: color-mix(in srgb, var(--ink) 10%, var(--nav-arrow-bg)); }
+    :root[data-skin="e"] { --nav-arrow-bg: #FFFFFF; }   /* (look E's own background is see-through: its solid colour) */
+    @media (prefers-color-scheme: dark) { :root[data-skin="e"] { --nav-arrow-bg: #161A22; } }
+    :root[data-skin] .nav-arrow svg { width: 14px; height: 14px; }
+    :root[data-skin] .nav-wrap:hover .nav-arrow:not([hidden]), :root[data-skin] .nav-wrap:has(:focus-visible) .nav-arrow:not([hidden]) { opacity: 1; pointer-events: auto; }
+    :root.nav-moving[data-skin] .nav-wrap .nav-arrow:not([hidden]) { opacity: 0; pointer-events: none; }   /* (as weighty as the two above, and after them) */
+    @media (prefers-reduced-motion: reduce) { :root[data-skin] .nav-arrow { transition: none; } }
+    :root[data-skin] .nav-arrow:hover { background: var(--nav-arrow-hover); }
+    :root[data-skin] .nav-arrow.prev { left: 0; } :root[data-skin] .nav-arrow.next { right: 0; }
     :root[data-skin] .side-nav .item { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; min-height: 58px; padding: 8px 0; position: relative; text-align: center; }
     :root[data-skin] .side-nav .item::before { width: 22px; height: 22px; flex: none; }
     :root[data-skin] .side-nav .item .t { max-width: 100%; font-size: clamp(11px, calc(11px + var(--room) / 16), var(--fs-xs)); font-weight: 500; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2631,6 +2653,7 @@
       <button class="bell" id="bellBtn" type="button" aria-label="通知" aria-haspopup="dialog" aria-expanded="false" title="通知：現在還沒處理的事"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v3.6L4.3 16a1 1 0 0 0 .9 1.5h13.6a1 1 0 0 0 .9-1.5L18 12.6V9a6 6 0 0 0-6-6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9.8 20a2.3 2.3 0 0 0 4.4 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span class="badge" id="bellN" hidden></span></button>
       <button class="btn primary" id="newBtn" type="button" aria-label="新對話" title="新對話"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg><span class="nb-t">新對話</span></button>
     </div>
+    <div class="nav-wrap">
     <div class="side-nav">
       <button class="item" id="warBtn" type="button"><span class="dot" id="warDot"></span><span class="t">戰情室</span><span class="m" id="warSub">每月用量與費用</span></button>
       <button class="item" id="officeBtn" type="button"><span class="dot" id="officeDot"></span><span class="t">辦公室</span><span class="m" id="officeSub">每個資料夾一間：開著的、沒開著的</span></button>
@@ -2642,6 +2665,9 @@
 
       <button class="item" id="setBtn" type="button"><span class="dot" style="visibility:hidden"></span><span class="t">設定</span></button>
       <button class="item" id="tourBtn" type="button"><span class="dot" style="visibility:hidden"></span><span class="t">新手導覽</span><span class="m">一次亮一個地方，說它是做什麼的</span></button>
+    </div>
+    <button class="nav-arrow prev" id="navPrev" type="button" aria-label="往左看其他項目" title="往左看其他項目" hidden><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
+    <button class="nav-arrow next" id="navNext" type="button" aria-label="往右看其他項目" title="往右看其他項目" hidden><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button>
     </div>
     <div class="nav-edge" id="navEdge" role="separator" aria-orientation="horizontal" aria-label="上面這塊的高度" tabindex="0" title="拖曳調整上面這塊的高度（短於內容時可捲動）；雙擊恢復"></div>
     <div class="of-chips" id="sideChips" aria-label="各狀態的 session 數"></div>
@@ -3460,6 +3486,47 @@ function navMoved(k, dir) {
   const list = all.filter((x) => x !== k); list.splice(list.indexOf(shown[j]) + (dir > 0 ? 1 : 0), 0, k); return list;
 }
 async function navSave(list) { if (!list) return; const ok = await savePref({ navOrder: list }); navApply(); return ok; }
+// The row of places as a carousel (tiles in one row, the computer's width): an arrow at either end while there is more that
+// way; a turn of the mouse wheel over it rolls it a tile; the page you are on is brought into sight when you go to it.
+let navArrows = () => {}, navShown = '';
+function navShowActive(again) {
+  const nav = document.querySelector('.side-nav'), a = nav && nav.querySelector(':scope > .item.active');
+  if (!a || (a.id === navShown && !again) || getComputedStyle(nav).display !== 'grid') return;
+  const k = VP.rectPerCss || 1, n = nav.getBoundingClientRect(), r = a.getBoundingClientRect();
+  if (!n.width || !r.width) return;   // not laid out (the folded rail, say): looked at again once it is
+  navShown = a.id;
+  if (r.left < n.left) nav.scrollLeft -= (n.left - r.left) / k + 8; else if (r.right > n.right) nav.scrollLeft += (r.right - n.right) / k + 8;
+}
+function navRoller() {
+  const nav = document.querySelector('.side-nav'), prev = $('navPrev'), next = $('navNext');
+  if (!nav || !prev || !next) return;
+  navArrows = () => {
+    const on = getComputedStyle(nav).display === 'grid', max = nav.scrollWidth - nav.clientWidth;
+    const p = !on || nav.scrollLeft <= 1, q = !on || nav.scrollLeft >= max - 1, had = document.activeElement;
+    if (prev.hidden !== p) prev.hidden = p; if (next.hidden !== q) next.hidden = q;
+    if ((had === prev && p) || (had === next && q)) {
+      const to = had === prev ? (q ? null : next) : (p ? null : prev), t = to || nav.querySelector(':scope > .item:not([hidden])');
+      if (t) t.focus({ preventScroll: true });
+    }
+  };
+  const how = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+  const tile = () => { const t = nav.querySelector(':scope > .item:not([hidden])'); return t ? t.getBoundingClientRect().width / (VP.rectPerCss || 1) + parseFloat(getComputedStyle(nav).columnGap || 0) : 60; };
+  prev.addEventListener('click', () => nav.scrollBy({ left: -nav.clientWidth, behavior: how() }));
+  next.addEventListener('click', () => nav.scrollBy({ left: nav.clientWidth, behavior: how() }));
+  // (a wheel that turns up and down: a tile a notch; a sideways swipe on a touchpad is the browser's own)
+  let acc = 0;
+  nav.addEventListener('wheel', (e) => {
+    if (e.ctrlKey) { acc = 0; return; }   // (Ctrl + wheel, and a pinch, zoom as everywhere else)
+    if (getComputedStyle(nav).display !== 'grid' || Math.abs(e.deltaY) <= Math.abs(e.deltaX) || nav.scrollWidth <= nav.clientWidth + 1) return;
+    e.preventDefault(); acc += e.deltaY;
+    if (Math.abs(acc) >= 40) { nav.scrollBy({ left: Math.sign(acc) * tile(), behavior: how() }); acc = 0; }
+  }, { passive: false });
+  nav.addEventListener('scroll', () => navArrows(), { passive: true });
+  // (a change of size - unfolded, wider, a look with other spacing - looks again for the page you are on)
+  if (window.ResizeObserver) new ResizeObserver(() => { navArrows(); navShowActive(true); }).observe(nav);
+  window.addEventListener('resize', () => { navArrows(); navShowActive(true); });
+  navArrows();
+}
 function navSetup() {
   const nav = document.querySelector('.side-nav'), clear = () => { for (const x of nav.querySelectorAll('.nav-before, .nav-after')) x.classList.remove('nav-before', 'nav-after'); };
   // where it would go -> [the place, after it?]. One per line (a phone, a look without tiles): by the height alone - between
@@ -3491,14 +3558,24 @@ function navSetup() {
     const b = $(id); b.append(grip('拖曳調整順序（或按 Alt+↑、Alt+↓；Mac 是 Option）'));
     b.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
     // With the pointer's own events, not the browser's dragging: a button is not dragged by every browser (Firefox, Safari)
-    let from = null, over = null;
-    const end = (save) => { const was = navDrag, at = over; from = over = null; navDrag = ''; clear(); b.classList.remove('nav-drag'); document.documentElement.classList.remove('nav-moving'); if (was && save && at) { const list = navSorted().filter((x) => x !== was); list.splice(list.indexOf(at[0]) + (at[1] ? 1 : 0), 0, was); navSave(list); } else if (was) navApply(); };
+    let from = null, over = null, raf = 0, pt = null;
+    const mark = () => { clear(); over = pt && beside(pt.x) ? spot(pt.x, pt.y) : null; if (over) $(NAV.find((n) => n[0] === over[0])[1]).classList.add(over[1] ? 'nav-after' : 'nav-before'); };
+    // held within 28px of either end of the row (and on its height): the row rolls that way, and where it would go follows
+    const roll = () => {
+      raf = 0; if (!navDrag || !pt) return;
+      const r = nav.getBoundingClientRect(), dir = pt.y >= r.top && pt.y <= r.bottom ? (pt.x < r.left + 28 ? -1 : pt.x > r.right - 28 ? 1 : 0) : 0;
+      if (!dir) return;
+      const was = nav.scrollLeft; nav.scrollLeft += dir * 8; if (nav.scrollLeft === was) return;
+      mark(); raf = requestAnimationFrame(roll);
+    };
+    const end = (save) => { if (raf) { cancelAnimationFrame(raf); raf = 0; } pt = null; const was = navDrag, at = over; from = over = null; navDrag = ''; clear(); b.classList.remove('nav-drag'); document.documentElement.classList.remove('nav-moving'); if (was && save && at) { const list = navSorted().filter((x) => x !== was); list.splice(list.indexOf(at[0]) + (at[1] ? 1 : 0), 0, was); navSave(list); } else if (was) navApply(); };
     b.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse' || e.button !== 0) return; from = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
     b.addEventListener('pointermove', (e) => {
       if (!from || e.pointerId !== from.id) return;
       if (!(e.buttons & 1)) return end(false);
       if (!navDrag) { if (Math.abs(e.clientX - from.x) + Math.abs(e.clientY - from.y) < 6) return; navDrag = k; try { b.setPointerCapture(from.id); } catch (x) {} b.classList.add('nav-drag'); document.documentElement.classList.add('nav-moving'); }
-      clear(); over = beside(e.clientX) ? spot(e.clientX, e.clientY) : null; if (over) $(NAV.find((n) => n[0] === over[0])[1]).classList.add(over[1] ? 'nav-after' : 'nav-before');
+      pt = { x: e.clientX, y: e.clientY }; mark();
+      if (!raf && getComputedStyle(nav).display === 'grid') raf = requestAnimationFrame(roll);
     });
     b.addEventListener('pointerup', (e) => { if (!from) return; const moved = !!navDrag; end(true); if (moved) { const stop = (c) => { c.preventDefault(); c.stopPropagation(); }; b.addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => b.removeEventListener('click', stop, true), 60); } });   // (letting go is not a press)
     b.addEventListener('pointercancel', () => end(false));
@@ -3522,6 +3599,7 @@ function drawList() {
   $('plugBtn').classList.toggle('active', view === 'plugins');
   $('plugBtn').hidden = true;   // 2026-11-17: no longer in the left column - a page to look at sped nothing up; reached from the settings
   drawRailNav();   // the folded rail's page icons follow the page you are on
+  navArrows(); navShowActive();
   if (pluginsData) { const n = pluginsData.harness.reduce((k, h) => k + (h.pendingCount ? 1 : 0) + (h.due.length ? 1 : 0), 0) + (pluginsData.pm && pluginsData.pm.behind ? pluginsData.pm.behind.length : 0); $('plugSub').textContent = n ? n + ' 件要你處理' : 'goal2、harness、版本、git…'; $('plugDot').className = 'dot' + (n ? ' yours' : ''); }
   { const c = officeCounts(); $('officeDot').className = 'dot' + (c.wait || c.stuck ? ' yours' : c.run ? ' running' : ''); $('officeSub').textContent = [c.wait ? c.wait + ' 個等你回應' : '', c.stuck ? c.stuck + ' 個可能卡住' : '', c.run ? c.run + ' 個執行中' : ''].concat(pastCount ? [pastCount] : []).filter(Boolean).join('、') || '每個資料夾一間：開著的、沒開著的'; }
   // Look A shows each place on one line, without the line under its name: that line is then its hover text
@@ -13171,6 +13249,7 @@ async function poll() {
 
 $('newBtn').addEventListener('click', drawNew);
 navSetup();
+navRoller();
 $('warBtn').addEventListener('click', drawWar);
 $('setBtn').addEventListener('click', drawSettings);
 $('tourBtn').addEventListener('click', () => drawHome(true));
