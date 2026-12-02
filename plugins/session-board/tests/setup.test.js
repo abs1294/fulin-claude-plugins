@@ -26,6 +26,28 @@ test('a plugin everybody should have missing: not ready, with what it gives, wha
   assert.match(cs.gives, /額度/); assert.match(cs.without, /空的/);
 });
 
+test('對外連線 off for plugins: still listed as missing, but no install button (it would only be refused) - and says where to switch it on', () => {
+  const inst = Object.assign({}, all); delete inst['plugin-manager'];
+  const r = S.check(Object.assign({}, base, { installed: inst, outPlugins: false }));
+  const pm = find(r, 'plugin-manager');
+  assert.deepStrictEqual([pm.state, pm.action], ['missing', null]);
+  assert.match(pm.detail, /對外連線.*外掛搜尋與推薦/);
+  assert.deepStrictEqual(find(S.check(Object.assign({}, base, { installed: inst })), 'plugin-manager').action, { kind: 'install', plugin: 'plugin-manager' }, 'on: the button');
+  // the switch for all of it off: that one named (the kind's is greyed then, not off - review 2026-12-02)
+  const whole = find(S.check(Object.assign({}, base, { installed: inst, outPlugins: false, outAll: false })), 'plugin-manager');
+  assert.match(whole.detail, /打開「對外連線」$/);
+  const upd = find(S.check(Object.assign({}, base, { installed: Object.assign({}, all, { 'cc-statusline': { newest: '1.9.0' } }), outUpdates: false, outAll: false })), 'cc-statusline');
+  assert.match(upd.detail, /（對外連線關著，不在這裡更新）/);
+});
+
+test('對外連線 off for versions: a newer one asked of GitHub before is not said to be new, and no update button', () => {
+  let r = S.check(Object.assign({}, base, { latest: { goal2: '0.9.2' }, outUpdates: false }));
+  assert.deepStrictEqual([find(r, 'goal2').state, find(r, 'goal2').action], ['ok', null]);
+  r = S.check(Object.assign({}, base, { installed: Object.assign({}, all, { 'cc-statusline': { newest: '1.9.0' } }), outUpdates: false }));
+  assert.deepStrictEqual([find(r, 'cc-statusline').state, find(r, 'cc-statusline').action], ['old', null], 'too old for the board (known here): still said, no button');
+  assert.match(find(r, 'cc-statusline').detail, /版本與更新/);
+});
+
 test('cc-statusline older than the board needs, or a newer one out: an update', () => {
   let r = S.check(Object.assign({}, base, { installed: Object.assign({}, all, { 'cc-statusline': { newest: '1.9.0' } }) }));
   assert.deepStrictEqual([find(r, 'cc-statusline').state, find(r, 'cc-statusline').action.kind], ['old', 'update']);

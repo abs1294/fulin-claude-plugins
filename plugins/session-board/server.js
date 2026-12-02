@@ -560,10 +560,23 @@ function createServer(token, port, deps = {}) {
     machineAlert: { def: MachineLib.DEFAULTS.on, ok: isBool, why: '只能是開或關' },
     machineRam: { def: MachineLib.DEFAULTS.ram, ok: MachineLib.okPct, why: '要是 50 到 99 的整數（%）' },
     machineCpu: { def: MachineLib.DEFAULTS.cpu, ok: MachineLib.okPct, why: '要是 50 到 99 的整數（%）' },
+    // 對外連線 (asked 2026-11-26, set out 2026-12-02 - option B): the board's own reaching out - not inbox, LINE, speech to text
+    // or Claude - one switch for all of it and one for each kind under it; all on unless switched off
+    outbound: { def: true, ok: isBool, why: '只能是開或關' },
+    outboundUpdates: { def: true, ok: isBool, why: '只能是開或關' },    // new versions: asked of GitHub, plugins brought up to date
+    outboundPlugins: { def: true, ok: isBool, why: '只能是開或關' },    // plugins installed from here, 找外掛, the recommendations filled from GitHub
+    outboundHolidays: { def: true, ok: isBool, why: '只能是開或關' },   // the working-day calendars fetched
     decideModel: { def: 'haiku', ok: (v) => typeof v === 'string' && /^(haiku|sonnet|opus|fable|claude-[a-z0-9.-]{1,40})$/.test(v), why: '模型只能是 haiku、sonnet、opus、fable 或 claude- 開頭的名稱' },
   };
   const pref = (k) => { const v = config.value(k, PREFS[k].def); return PREFS[k].ok(v) ? v : PREFS[k].def; };
   const prefs = () => { const o = {}; for (const k of Object.keys(PREFS)) o[k] = pref(k); return o; };
+  // may the board reach out for this kind of thing (outboundUpdates / outboundPlugins / outboundHolidays): the switch for all
+  // of it on, and its own
+  const outOn = (kind) => pref('outbound') === true && pref(kind) === true;
+  const OUT_OFF = '對外連線已關閉：設定 → 對外連線';
+  // which switch is off, as it is said (the page's outWho): the one for all of it when that is off - its kind's is then greyed, not off
+  const OUT_NAMES = { outboundUpdates: '版本與更新', outboundPlugins: '外掛搜尋與推薦', outboundHolidays: '假日行事曆' };
+  const outWho = (kind) => (pref('outbound') !== true ? '對外連線' : '對外連線的「' + OUT_NAMES[kind] + '」');
   Workdays.setCountry(pref('workdayCountry'));
   // Names given on the board (sessionId -> name): above every other title (lib/sessions.js).
   const customTitles = () => { const v = config.value('customTitles', {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; };
@@ -701,13 +714,14 @@ function createServer(token, port, deps = {}) {
     // (wt.exe there is an app alias, a link of no size that existsSync follows and does not find: the entry itself is looked at)
     const there = (p) => { try { fs.lstatSync(p); return true; } catch (e) { return false; } };
     const wt = process.platform !== 'win32' || there(path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Microsoft', 'WindowsApps', 'wt.exe')) || String(process.env.PATH || '').split(path.delimiter).some((d) => d && there(path.join(d, 'wt.exe')));
-    return { platform: process.platform, node: process.versions.node, claude: await claudeVersion(), terminal: wt, installed: inst, latest: (pluginsCache.pm && pluginsCache.pm.latest) || {}, limitsAt, limitsTried, limitsNone, now: Date.now(),
+    return { platform: process.platform, node: process.versions.node, claude: await claudeVersion(), terminal: wt, installed: inst, latest: (pluginsCache.pm && pluginsCache.pm.latest) || {}, outUpdates: outOn('outboundUpdates'), outPlugins: outOn('outboundPlugins'), outAll: pref('outbound') === true, limitsAt, limitsTried, limitsNone, now: Date.now(),
       remote: Object.assign({ on: config.value('remoteTailscale', false) === true }, server.remoteState()), inbox: { gmail: has('gmail'), slack: has('slack'), teams: has('teams') }, line };
   };
   const setupBusy = new Set();
   const pluginsView = async (refresh) => {
     const inst = (deps.pluginsInstalled || Plugins.installed)();
     const on = integrationsNow();
+    refresh = !!refresh && outOn('outboundUpdates');   // (its versions asked of GitHub only while that may be done; else what is here)
     if (on.versions.on && (refresh || !pluginsCache.pm || Date.now() - pluginsCache.pmAt > 300000)) { pluginsCache.pm = await Plugins.pluginManager(inst, { refresh, run: deps.pluginsRun }); pluginsCache.pmAt = Date.now(); }
     if (on.git.on && (!pluginsCache.git || Date.now() - pluginsCache.gitAt > 60000)) {
       const folders = new Set(sessions().map((s) => s.cwd).filter(Boolean));
@@ -719,6 +733,7 @@ function createServer(token, port, deps = {}) {
     return {
       integrations: on,
       installed: Object.values(inst).map((x) => ({ name: x.name, version: x.newest, description: x.description, projects: x.installs.filter((i) => i.project).length, user: x.installs.some((i) => i.scope === 'user') })),
+      outUpdates: outOn('outboundUpdates'),   // (off: no 全部更新, no 向 marketplace 重新查 - they would only be refused)
       pm: on.versions.on ? pluginsCache.pm : null, git: on.git.on ? pluginsCache.git : null, harness: harnessProjects, harnessOn: on.harness.on, daily: on.daily.on ? Plugins.dailyReport(inst) : { installed: false },
       selfHeal: on.selfHeal.on ? { installed: true, on: !fs.existsSync(Plugins.selfHealOff()) } : { installed: false },
       goal2: { installed: g.installed, runs: (g.runs || []).slice(0, 6), running: (g.runs || []).filter((x) => x.alive && x.status !== 'scheduled').length, total: (g.runs || []).length },   // (running: not one scheduled, waiting for its time)
@@ -825,6 +840,7 @@ function createServer(token, port, deps = {}) {
   };
   const startWish = (k, cwd, text, gen) => {
     const at = fits.get(k); if (!at || at.gen !== gen) return false;
+    if (!outOn('outboundPlugins')) return false;   // (looked for outside: 對外連線 off - said in the answer)
     if (wishNow.has(k)) { const q = wishQueue.get(k) || []; if (q.length >= 3) return false; q.push({ id: wishId(), cwd, text }); wishQueue.set(k, q); wishSave(); return true; }
     return runWish(k, cwd, text, wishId());
   };
@@ -843,6 +859,12 @@ function createServer(token, port, deps = {}) {
         wishNow.delete(k); fitWishing.delete(k);
         const q = wishQueue.get(k) || []; wishQueue.delete(k);
         wishSave();
+        // waiting, and 外掛搜尋與推薦 switched off meanwhile: not looked for - each said so where its answer would go (review
+        // 2026-12-02: they went on looking outside)
+        if (q.length && !outOn('outboundPlugins')) {
+          for (const w of q) { const off = { ok: false, error: outWho('outboundPlugins') + '關著，沒有去外面找' }; const at2 = fits.get(k); let put = false; if (at2 && at2.state === 'done' && at2.result) { try { writeWish(k, at2, w.cwd, w.text, off, w.id || wishId()); put = true; } catch (e) {} } if (!put) lateWish.set(k, (lateWish.get(k) || []).concat([{ id: w.id || wishId(), cwd: w.cwd, text: w.text, r: off }]).slice(-LATE_MAX)); }
+          wishSave(); return;
+        }
         // the next one waiting, in the analysis there now; the rest wait behind it
         for (let i = 0; i < q.length; i++) {
           if (!runWish(k, q[i].cwd, q[i].text, q[i].id || wishId())) continue;
@@ -1502,7 +1524,7 @@ function createServer(token, port, deps = {}) {
   // for once a day, fetched only when
   // one of them needs a year not on this computer yet (or this year's or next year's is a day old)
   // (refresh() itself fetches only the years missing or a day old: asking it once a day is all that is needed)
-  const calCheck = () => { try { if (schedules.list().some((s) => s.enabled && s.kind === 'custom' && s.rule && (s.rule.workday || /LW|FW/.test(s.rule.cron)))) Workdays.refresh().catch(() => {}); } catch (e) {} };
+  const calCheck = () => { try { if (outOn('outboundHolidays') && schedules.list().some((s) => s.enabled && s.kind === 'custom' && s.rule && (s.rule.workday || /LW|FW/.test(s.rule.cron)))) Workdays.refresh().catch(() => {}); } catch (e) {} };
   if (!deps.noSchedules && !deps.noTimers) { const t = setInterval(calCheck, 86400000); if (t.unref) t.unref(); setTimeout(calCheck, 60000).unref(); }
   // Sessions that stopped moving - stuck, out of quota, cut off by an error on the server's side (lib/watchdog.js):
   // told to you, and where the settings say so, asked to carry on when the cause is gone.
@@ -1550,7 +1572,8 @@ function createServer(token, port, deps = {}) {
     cbmCheck: (folder) => (deps.cbmCheck || Rooms.cbmCheck)(folder, cbmScript()),
     rebuild: (fix) => (deps.rebuildIndex || Rooms.rebuildIndex)(fix),
     forget: (folder) => cbmCache.delete(folder),
-    update: () => (isOn('versions') ? updatePlugins() : Promise.resolve({ ok: true, summary: '' })),
+    update: () => (isOn('versions') && outOn('outboundUpdates') ? updatePlugins() : Promise.resolve({ ok: true, summary: '' })),
+    canUpdate: () => outOn('outboundUpdates'),   // (off: the day's update not done, and not marked done - on again later that day, it is done)
     version: () => VERSION,
     // once a day: what there is to update (read only - the marketplace asked for its newest versions), and whether the
     // board installed is newer than this one running; the page shows 「有新版本，點我更新」 only then
@@ -1563,7 +1586,7 @@ function createServer(token, port, deps = {}) {
       let installed = VERSION;
       const root = deps.boardRoot || (inst['session-board'] && inst['session-board'].root);
       if (root) { try { installed = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8')).version || VERSION; } catch (e) {} }
-      if (!isOn('versions')) return { ok: true, behind: [], board: { running: VERSION, newest: installed, from: 'installed' } };
+      if (!isOn('versions') || !outOn('outboundUpdates')) return { ok: true, behind: [], board: { running: VERSION, newest: installed, from: 'installed' }, offline: !outOn('outboundUpdates') };   // (not asked of GitHub: 對外連線 off - asked again once it is on)
       const pm = await (deps.pluginManager || Plugins.pluginManager)(inst, { refresh: true, run: deps.pluginsRun });
       const published = pm && pm.checked && pm.latest && pm.latest['session-board'];
       const board = { running: VERSION, newest: published || installed, from: published ? 'github' : 'installed' };
@@ -1865,8 +1888,8 @@ function createServer(token, port, deps = {}) {
           const connected = inbox ? inbox.status().sources.filter((x) => x.on && x.configured).map((x) => x.name) : [];
           const jobs = [
             { key: 'inbox', name: '收件抓取', what: '從連上的來源抓新訊息（' + (connected.join('、') || '沒有連上的來源') + '），抓完自動判讀', every: ib && ib.enabled && ib.pollMinutes ? '每 ' + ib.pollMinutes + ' 分鐘' : '只在按「現在抓取」時', on: !!(ib && ib.enabled && ib.pollMinutes && connected.length), last: inbox && inbox.last ? inbox.last.at : null, where: 'inbox' },
-            { key: 'check', name: '檢查更新', what: '向你的 GitHub（marketplace）問 plugin 與看板有沒有新版，有就顯示「有新版本」', every: '每天一次（失敗一小時後再試）', on: !!auto, last: st.check ? st.check.at : null, where: 'settings' },
-            { key: 'update', name: '自動更新 plugin', what: '把這台電腦裝的 plugin 更新到 GitHub 上的最新版', every: '每天 ' + (cfg.updateAt || '09:00') + ' 之後一次', on: !!(auto && cfg.update), last: dayAt(st.updateDay), where: 'settings' },
+            { key: 'check', name: '檢查更新', what: '向你的 GitHub（marketplace）問 plugin 與看板有沒有新版，有就顯示「有新版本」', every: '每天一次（失敗一小時後再試）', on: !!auto && outOn('outboundUpdates'), last: st.check ? st.check.at : null, where: 'settings' },
+            { key: 'update', name: '自動更新 plugin', what: '把這台電腦裝的 plugin 更新到 GitHub 上的最新版', every: '每天 ' + (cfg.updateAt || '09:00') + ' 之後一次', on: !!(auto && cfg.update) && outOn('outboundUpdates'), last: dayAt(st.updateDay), where: 'settings' },
             { key: 'cbm', name: '程式碼索引重建', what: '裝了 cbm-guard 的專案，索引落後最新 commit 就重建', every: '每個專案每 6 小時看一次', on: !!(auto && cfg.cbm && isOn('cbm')), last: lastOf(...Object.values(st.cbmAt || {})), where: 'settings' },
             { key: 'harness', name: 'harness 健檢', what: '該健檢的專案開一個對話跑 /harness:review', every: '每天 10:00 之後最多一個專案', on: !!(auto && cfg.harness), last: dayAt(st.harnessDay), where: 'settings' },
             { key: 'watchdog', name: '停住的對話', what: '對話卡住、撞到用量上限或伺服器錯誤時通知你，必要時叫它繼續', every: '每 30 秒', on: !!dog, last: null, where: 'settings' },
@@ -1874,7 +1897,7 @@ function createServer(token, port, deps = {}) {
             { key: 'budget', name: '額度預算', what: '這個月用量接近或超過你設的預算時通知', every: '每 10 分鐘', on: !deps.noSchedules, last: null, where: 'settings' },
             { key: 'goal2tell', name: 'goal2 做完回報', what: '交給 goal2 的事做完、起它的那個對話已經沒在等時，把結果送回那個對話（需要 goal2 0.8.0 以上）', every: '每 60 秒', on: !deps.noSchedules && !deps.noTimers, last: goalToldAt, where: '' },
             { key: 'monthly', name: '月用量存檔', what: '把上個月的用量算好存起來，用量頁不用每次重算', every: '每 6 小時看一次', on: true, last: null, where: '' },
-            { key: 'workdays', name: '假日行事曆', what: '有「工作天」排程時，抓今年與明年的國定假日', every: '每天一次', on: schedules.list().some((s) => s.enabled && s.kind === 'custom' && s.rule && (s.rule.workday || /LW|FW/.test(s.rule.cron))), last: null, where: '' },
+            { key: 'workdays', name: '假日行事曆', what: '有「工作天」排程時，抓今年與明年的國定假日', every: '每天一次', on: outOn('outboundHolidays') && schedules.list().some((s) => s.enabled && s.kind === 'custom' && s.rule && (s.rule.workday || /LW|FW/.test(s.rule.cron))), last: null, where: '' },
             { key: 'keepalive', name: '看板守護', what: '看板沒在跑時自動把它開回來（Windows 工作排程 SessionBoardKeepAlive）', every: '每 ' + Keepalive.EVERY_MIN + ' 分鐘', on: !!Keepalive.isOn(), last: null, where: 'settings' },
           ];
           return send(res, 200, { jobs });
@@ -1883,6 +1906,9 @@ function createServer(token, port, deps = {}) {
           // a check made by another board than this one (it was restarted, by /session-board or the button): stale - not shown
           let check = auto ? auto.checked() : null;
           if (check && check.board && check.board.running && check.board.running !== VERSION) check = null;   // (asked again on the next round: lib/auto.js)
+          // 對外連線's 版本與更新 switched off since it was asked: nothing said to be new - one asked earlier today stood till tomorrow
+          // (still new: a board installed here newer than this one - a restart, nothing asked outside - review 2026-12-02)
+          if (check && !outOn('outboundUpdates')) check = Object.assign({}, check, { need: !!(check.board && check.board.from === 'installed' && newer(check.board.newest, check.board.running)), behind: [], outbound: false });
           return send(res, 200, { on: !!auto, settings: auto ? auto.settings() : {}, log: auto ? auto.log() : [], check });
         }
         // goal2's runs (lib/goal2.js): the list, and one in detail. The run is named by its id; its folder is only ever
@@ -1915,10 +1941,10 @@ function createServer(token, port, deps = {}) {
         }
         if (p === '/api/recommends') return send(res, 200, PluginFit.recommends());
         // 找外掛 (lib/skillwish.js): on or off, skill-fetch there or not, which keys are set (never a key itself)
-        if (p === '/api/skillwish') return send(res, 200, Wish.status(String(q.get('cwd') || '')));
+        if (p === '/api/skillwish') return send(res, 200, Object.assign(Wish.status(String(q.get('cwd') || '')), { outbound: outOn('outboundPlugins') }));
         // CLAUDE.md 面板 (lib/claudemd.js): the files Claude Code loads for a folder (none given: for every folder), checked
         if (p === '/api/claudemd') { const w = String(q.get('cwd') || ''); if (w && !knownFolder(w)) return send(res, 400, { ok: false, error: '這不是看板知道的專案資料夾' }); return send(res, 200, await cmdView(w)); }
-        if (p === '/api/pluginfit') { const w = String(q.get('cwd') || ''); return send(res, 200, Object.assign({ state: 'none' }, fits.get(fitKey(w)) || {}, { installing: fitBusy.has(fitKey(w)), asking: fitAsking.has(fitKey(w)), wishing: fitWishing.has(fitKey(w)), wish: Wish.status(w), canRun: !!Plugins.rootOf('plugin-manager', instNow()) })); }
+        if (p === '/api/pluginfit') { const w = String(q.get('cwd') || ''); return send(res, 200, Object.assign({ state: 'none' }, fits.get(fitKey(w)) || {}, { outPlugins: outOn('outboundPlugins'), installing: fitBusy.has(fitKey(w)), asking: fitAsking.has(fitKey(w)), wishing: fitWishing.has(fitKey(w)), wish: Object.assign(Wish.status(w), { outbound: outOn('outboundPlugins') }), canRun: !!Plugins.rootOf('plugin-manager', instNow()) })); }
         if ((p === '/api/goals' || p === '/api/goals/status') && !isOn('goal2')) return send(res, p === '/api/goals' ? 200 : 404, p === '/api/goals' ? { installed: false, runs: [] } : { ok: false, error: '這台電腦沒有裝 goal2' });
         if (p === '/api/goals') { const l = await goal2.list(); return send(res, 200, { installed: l.installed, version: l.version || '', error: l.error || '', runs: l.runs || [] }); }
         if (p === '/api/model/default') { const r = ModelDefault.get({ seen: String(q.get('seen') || '') }); return send(res, r.ok ? 200 : 409, r); }
@@ -2199,6 +2225,8 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/skillwish') {
         if (body.choice !== 'on' && body.choice !== 'off') return send(res, 400, { ok: false, error: '要啟用還是不要？' });
         const wcwd = typeof body.cwd === 'string' ? body.cwd : '';
+        // (on, with skill-fetch to fetch from GitHub: not while 外掛搜尋與推薦 is off - nothing chosen either - review 2026-12-02)
+        if (body.choice === 'on' && Wish.status(wcwd).where !== 'global' && !outOn('outboundPlugins')) return send(res, 409, Object.assign({ ok: false, error: OUT_OFF + '（外掛搜尋與推薦）', outbound: false }, Wish.status(wcwd)));
         Wish.setChoice(body.choice === 'on', wcwd);
         let inst = null;
         if (body.choice === 'on' && Wish.status(wcwd).where !== 'global') { try { inst = await Wish.install({ run: deps.pluginsRun }); } catch (e) { inst = { ok: false, note: String((e && e.message) || e).slice(0, 200) }; } }
@@ -2207,6 +2235,7 @@ function createServer(token, port, deps = {}) {
       // the registries' keys, written where skill-fetch reads them; the answer says which are set, never what they are
       if (p === '/api/skillwish/keys') { const r = Wish.saveKeys(body && body.keys, typeof body.cwd === 'string' ? body.cwd : ''); return send(res, r.ok ? 200 : 400, r); }
       // an entry (or several) filled in from an address only; nothing is written
+      if (p === '/api/recommends/draft' && !outOn('outboundPlugins')) return send(res, 409, { ok: false, error: OUT_OFF + '（外掛搜尋與推薦）', outbound: false });
       if (p === '/api/recommends/draft') { const r = await RecFill.draft(String(body.url || '').slice(0, 400), { fetch: deps.recFetch, ask: deps.recAsk || (deps.claudeAsk || LineLib._claudeAsk)({ model: pref('decideModel') }) }); return send(res, r.ok ? 200 : 400, r); }
       if (p === '/api/recommends') { const r = await (deps.saveRecommend || PluginFit.saveRecommend)(body || {}); return send(res, r.ok ? 200 : 400, r); }
       // 外掛整合分析 (lib/pluginfit.js): started here, run in the background (minutes), read with GET /api/pluginfit.
@@ -2246,7 +2275,7 @@ function createServer(token, port, deps = {}) {
         const now = fits.get(k);
         if (!now || now.gen !== had.gen || now.state !== 'done') return send(res, 409, { ok: false, error: '回答回來時已經重新分析了，這個回答沒有存' });
         const taken = !!r.wish && startWish(k, cwd, r.wish, had.gen);
-        const entry = Object.assign({ q: question, a: r.answer + (r.wish && !taken ? '\n\n（這個願望沒有去找：已經有三個在排隊；等前面的找完再許一次）' : ''), at: Date.now(), changed: !!r.result }, r.recommend ? { recommend: r.recommend } : {}, taken ? { wish: r.wish } : {});
+        const entry = Object.assign({ q: question, a: r.answer + (r.wish && !taken ? (outOn('outboundPlugins') ? '\n\n（這個願望沒有去找：已經有三個在排隊；等前面的找完再許一次）' : '\n\n（這個願望沒有去找：' + outWho('outboundPlugins') + '關著）') : ''), at: Date.now(), changed: !!r.result }, r.recommend ? { recommend: r.recommend } : {}, taken ? { wish: r.wish } : {});
         let result = r.result;
         if (result) {
           const before = new Set((had.result.plugins || []).map((x) => x.ref));
@@ -2267,6 +2296,7 @@ function createServer(token, port, deps = {}) {
         const want = new Set(Array.isArray(body.refs) ? body.refs.filter((x) => typeof x === 'string') : []);
         const items = had.result.plugins.filter((x) => want.has(x.ref));
         if (!items.length) return send(res, 400, { ok: false, error: '沒有選要裝的 plugin' });
+        if (!outOn('outboundPlugins')) return send(res, 409, { ok: false, error: OUT_OFF + '（外掛搜尋與推薦）', outbound: false });
         if (fitBusy.has(k)) return send(res, 409, { ok: false, error: '這個資料夾正在安裝，等它裝完' });
         fitBusy.add(k);
         let done; try { done = await pluginInstall(cwd, items); } catch (e) { done = items.map((x) => ({ ref: x.ref, ok: false, note: String((e && e.message) || e).slice(0, 200) })); } finally { fitBusy.delete(k); }
@@ -2392,6 +2422,7 @@ function createServer(token, port, deps = {}) {
       // (plugin-manager's update-all.js --apply: what /plugin-manager-update does after you approve its list), self-heal on/off.
       if ((p === '/api/goals/start' || p === '/api/goals/stop') && !isOn('goal2')) return send(res, 409, { ok: false, error: '這台電腦沒有裝 goal2' });
       if (p === '/api/plugins/update' && !isOn('versions')) return send(res, 409, { ok: false, error: '這台電腦沒有裝 plugin-manager' });
+      if (p === '/api/plugins/update' && !outOn('outboundUpdates')) return send(res, 409, { ok: false, error: OUT_OFF + '（版本與更新）', outbound: false });
       if (p === '/api/plugins/self-heal' && !isOn('selfHeal')) return send(res, 409, { ok: false, error: '這台電腦沒有裝 self-heal' });
       // the daily report switched on for one project (lib/plugins.js enableDaily): only a project deliver-report is installed for
       if (p === '/api/daily/enable') {
@@ -2406,6 +2437,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/setup/install') {
         const name = typeof body.plugin === 'string' ? body.plugin : '';
         if (!Setup.CORE.concat(Setup.MORE).some((x) => x.plugin === name)) return send(res, 400, { ok: false, error: '不是建議安裝的 plugin' });
+        if (!outOn('outboundPlugins')) return send(res, 409, { ok: false, error: OUT_OFF + '（外掛搜尋與推薦）', outbound: false });
         if (setupBusy.size) return send(res, 409, { ok: false, error: '正在安裝 ' + [...setupBusy].join('、') + '，裝完再裝下一個' });
         setupBusy.add(name);
         let r;
@@ -2740,9 +2772,12 @@ function createServer(token, port, deps = {}) {
         }
         // (the values below were checked at the top of this handler)
         for (const k of ['textSize', 'textSizeTouch']) if (r.ok && body[k] !== undefined) config.setValue(k, Number(body[k]));
+        // (對外連線's 版本與更新 switched either way: what was asked of GitHub - or not asked - is asked again on the next round:
+        // switched off and on the same day, the check from before stood - review 2026-12-02)
+        if (r.ok && auto && given.some((k) => (k === 'outbound' || k === 'outboundUpdates') && config.value(k, true) !== body[k])) { auto.recheck(); if (!deps.noTimers) setTimeout(() => { auto.tick().catch(() => {}); }, 300); }
         if (r.ok && given.length) { for (const k of given) config.setValue(k, body[k]); fresh(); if (given.includes('machineAlert')) { try { machine.tick(); } catch (e) {} } }   // (off and on again within five seconds counts as both)
         // another country's calendar: gone by from now on, and fetched now (not waited for)
-        if (r.ok && given.includes('workdayCountry')) { Workdays.setCountry(body.workdayCountry); if (!deps.calFetch) Workdays.refresh().catch(() => {}); }
+        if (r.ok && given.includes('workdayCountry')) { Workdays.setCountry(body.workdayCountry); if (!deps.calFetch && outOn('outboundHolidays')) Workdays.refresh().catch(() => {}); }
         if (r.ok && body.autoHideDays !== undefined) { config.setValue('autoHideDays', Number(body.autoHideDays)); fresh(); }
         // Notifications: the setting, and the address scheme a click on one goes through.
         if (r.ok && typeof body.notify === 'boolean') {
@@ -2839,7 +2874,8 @@ function createServer(token, port, deps = {}) {
         return send(res, 200, { ok: true, id: schedules.save(c.value, body.id) });
       }
       // the countries there are working-day calendars for (lib/workdays.js), for the settings
-      if (p === '/api/workdays/countries') return send(res, 200, { countries: await Workdays.countries(deps.calFetch ? { fetch: deps.calFetch } : {}), country: Workdays.country() });
+      // (假日行事曆 off: the list kept here, not asked for - review 2026-12-02: opening the settings asked date.nager.at)
+      if (p === '/api/workdays/countries') return send(res, 200, { countries: await Workdays.countries(!outOn('outboundHolidays') ? { fetch: async () => { throw new Error('對外連線關著'); } } : deps.calFetch ? { fetch: deps.calFetch } : {}), country: Workdays.country() });
       // A schedule's own rule (lib/rule.js): said in words and turned into a rule by Claude (lib/ruleparse.js), or typed;
       // either way checked here, with its next runs - what you look at before saving it. Working days go by the calendar
       // of the country chosen in the settings (lib/workdays.js): fetched now if this year's or next year's is missing.
@@ -2853,7 +2889,7 @@ function createServer(token, port, deps = {}) {
         if (!raw) return send(res, 400, { ok: false, error: '請用一句話描述，或填規則' });
         const c = Rule.check(raw);
         if (!c.ok) return send(res, 200, { ok: false, error: c.error, rule: raw });
-        if (Rule.guessedYears(c.rule).length) { try { await Workdays.refresh(deps.calFetch ? { fetch: deps.calFetch } : {}); } catch (e) {} }
+        if (Rule.guessedYears(c.rule).length && outOn('outboundHolidays')) { try { await Workdays.refresh(deps.calFetch ? { fetch: deps.calFetch } : {}); } catch (e) {} }
         // counted as its runs will be once saved (lib/schedule.js save and nextRun): the weeks and months from when the
         // schedule was made (review 2026-11-20: "every 2 weeks" previewed from now differed when edited), and a count from
         // this save when the rule changes, where it was when it does not (lib/rule.js stamp)

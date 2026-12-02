@@ -112,3 +112,19 @@ test('a check made while another board version ran is asked again on the next ro
   await r.auto.tick(T('2026-11-20T08:20:00'));
   assert.deepStrictEqual([n, r.auto.checked().need], [2, false], 'restarted onto it: nothing left to do');
 });
+
+test('對外連線 (版本與更新) off: the day\'s update not done nor marked done, the check not asked of GitHub - both done once it is on again that day', async () => {
+  let online = false, calls = 0;
+  const r = rig({ cbm: false, update: true, updateAt: '09:00' });
+  r.auto.ops.canUpdate = () => online;
+  r.auto.ops.check = async () => { calls++; return online ? { ok: true, behind: [{ name: 'goal2', from: '1', to: '2' }], board: { running: '1', newest: '1' } } : { ok: true, behind: [], board: { running: '1', newest: '1' }, offline: true }; };
+  await r.auto.tick(T('2026-12-02T10:00:00'));
+  assert.deepStrictEqual([r.updates, calls, r.auto.checked().need, !!r.auto.checked().offline], [0, 1, false, true], 'off: no update; a check made from what is here');
+  await r.auto.tick(T('2026-12-02T10:10:00'));
+  assert.deepStrictEqual([r.updates, calls], [0, 1], 'still off: nothing more');
+  online = true;
+  await r.auto.tick(T('2026-12-02T10:20:00'));
+  assert.deepStrictEqual([r.updates, calls, r.auto.checked().need, !!r.auto.checked().offline], [1, 2, true, false], 'on again the same day: updated, and asked again');
+  await r.auto.tick(T('2026-12-02T10:30:00'));
+  assert.deepStrictEqual([r.updates, calls], [1, 2], 'once');
+});

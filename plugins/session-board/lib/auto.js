@@ -68,7 +68,7 @@ class Auto {
       }
       const today = dayOf(now);
       // ── plugin versions ── (before the check below: what it updated is not then shown as still to update)
-      if (cfg.update && this.ops.update && st.updateDay !== today && minutesOf(now) >= hhmm(cfg.updateAt)) {
+      if (cfg.update && this.ops.update && (!this.ops.canUpdate || this.ops.canUpdate()) && st.updateDay !== today && minutesOf(now) >= hhmm(cfg.updateAt)) {
         st.updateDay = today;
         st.check = null;   // asked again just below, after this update
         const r = await this.ops.update();
@@ -79,10 +79,12 @@ class Auto {
       // ── is there something to update (read only) ── once a day; a check that failed (offline) is tried again after an hour
       // a check made while another board version ran (restarted since: by /session-board or the button) is old as well
       const otherBoard = !!(st.check && this.ops.version && st.check.board && st.check.board.running && st.check.board.running !== this.ops.version());
-      if (this.ops.check && (!st.check || st.check.day !== today || otherBoard || (!st.check.ok && now - st.check.at > CHECK_RETRY))) {
+      // (one made while 對外連線 was off asked nothing: asked again once it may be)
+      const nowOnline = !!(st.check && st.check.offline && this.ops.canUpdate && this.ops.canUpdate());
+      if (this.ops.check && (!st.check || st.check.day !== today || otherBoard || nowOnline || (!st.check.ok && now - st.check.at > CHECK_RETRY))) {
         let c; try { c = await this.ops.check(); } catch (e) { c = { ok: false, error: String((e && e.message) || e).slice(0, 200) }; }
         const behind = Array.isArray(c && c.behind) ? c.behind : [], board = (c && c.board) || {};
-        st.check = { day: today, at: now, ok: !!(c && c.ok), error: (c && c.error) || '', behind, board, need: behind.length > 0 || newer(board.newest, board.running) };
+        st.check = Object.assign({ day: today, at: now, ok: !!(c && c.ok), error: (c && c.error) || '', behind, board, need: behind.length > 0 || newer(board.newest, board.running) }, c && c.offline ? { offline: true } : {});
       }
       // ── harness health check ──
       if (cfg.harness && this.ops.harnessDue && st.harnessDay !== today && minutesOf(now) >= 10 * 60) {

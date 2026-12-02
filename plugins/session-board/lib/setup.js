@@ -45,7 +45,11 @@ const ago = (ms) => (ms < 3600e3 ? Math.max(1, Math.round(ms / 60e3)) + ' 分鐘
 // the marketplace, may be empty), limitsAt (ms, 0 none), limitsTried (ms, the last asking), limitsNone (the account has no limits), now, remote ({on, listening}), inbox ({gmail, slack, teams}),
 // line (bool)}
 function check(f) {
-  const now = f.now || Date.now(), inst = f.installed || {}, latest = f.latest || {};
+  // 對外連線 (the board's settings): versions not asked of GitHub - what was asked before is not said to be new; plugins not
+  // installed from here - no button that would only be refused
+  const outUpdates = f.outUpdates !== false, outPlugins = f.outPlugins !== false;
+  const now = f.now || Date.now(), inst = f.installed || {}, latest = outUpdates ? f.latest || {} : {};
+  const install = (x) => (outPlugins ? { kind: 'install', plugin: x.plugin } : null), noInstall = outPlugins ? '' : f.outAll === false ? '要在這裡安裝，先到設定打開「對外連線」' : '要在這裡安裝，先到設定打開「對外連線」的「外掛搜尋與推薦」';
   const item = (o) => Object.assign({ detail: '', action: null, without: '' }, o, { ok: o.state === 'ok' });
 
   const need = [
@@ -55,17 +59,17 @@ function check(f) {
   ];
   // updated through plugin-manager (all of them at once): without it there is no update button, it says so
   const pm = !!inst['plugin-manager'];
-  const upd = (x) => (pm ? { kind: 'update', plugin: x.plugin } : null), viaPm = pm ? '' : '（先裝 plugin-manager 才能在這裡更新）';
+  const upd = (x) => (pm && outUpdates ? { kind: 'update', plugin: x.plugin } : null), viaPm = !pm ? '（先裝 plugin-manager 才能在這裡更新）' : outUpdates ? '' : (f.outAll === false ? '（對外連線關著，不在這裡更新）' : '（對外連線的「版本與更新」關著，不在這裡更新）');
   const plug = (x) => {
     const have = inst[x.plugin], newest = latest[x.plugin] || '';
     const base = { key: x.plugin, name: x.plugin, gives: x.gives, without: x.without };
-    if (!have) return item(Object.assign(base, { state: 'missing', action: { kind: 'install', plugin: x.plugin } }));
+    if (!have) return item(Object.assign(base, { state: 'missing', detail: noInstall, action: install(x) }));
     // where it is: for you (every project), or for some projects only
     const ins = Array.isArray(have.installs) ? have.installs : [], mine = ins.some((i) => i.scope === 'user'), projects = ins.filter((i) => i.project).length;
     const where = mine || !ins.length ? '' : '只裝在 ' + projects + ' 個專案';
     // where it is first: one that works for every conversation only when it is yours, not yours - installed for you, whatever
     // its version (an update would leave it where it was)
-    if (where && EVERYWHERE.has(x.plugin)) return item(Object.assign(base, { state: 'stale', detail: where + '：其他專案的對話不會有這些數字', action: { kind: 'install', plugin: x.plugin } }));
+    if (where && EVERYWHERE.has(x.plugin)) return item(Object.assign(base, { state: 'stale', detail: [where + '：其他專案的對話不會有這些數字', noInstall].filter(Boolean).join('。'), action: install(x) }));
     if (x.min && vcmp(have.newest, x.min) < 0) return item(Object.assign(base, { state: 'old', detail: '目前 ' + have.newest + '，要 ' + x.min + ' 以上' + viaPm, action: upd(x) }));
     if (newest && vcmp(have.newest, newest) < 0) return item(Object.assign(base, { state: 'old', detail: '目前 ' + have.newest + '，有新版 ' + newest + viaPm, action: upd(x) }));
     return item(Object.assign(base, { state: 'ok', detail: [have.newest ? '目前 ' + have.newest : '', where].filter(Boolean).join('，') }));

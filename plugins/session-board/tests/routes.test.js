@@ -112,7 +112,8 @@ const setupRuns = [];   // what the first page asked claude to do (its version, 
 // a schedule said in words (lib/ruleparse.js) without Claude, and no calendar fetched from the net
 const ruleAsked = [];
 const ruleAsk = async (text) => { ruleAsked.push(text); return /看不懂/.test(text) ? { ok: false, error: '看不懂這句排程：不是時間' } : { ok: true, rule: { cron: '0 15 LW * *', workday: undefined, explain: '每月最後一個工作天 15:00' } }; };
-const calFetch = async () => ({ ok: false, status: 503 });
+let calAsks = 0;   // (how often the working-day calendars were asked for outside)
+const calFetch = async () => { calAsks++; return { ok: false, status: 503 }; };
 let quotaAsks = 0;   // times the 額度 card's ↻ reached cc-statusline (deps.refreshQuota)
 const freePort = () => new Promise((r) => { const s = require('net').createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 test.before(async () => {
@@ -573,6 +574,13 @@ test('找外掛: switched on once (skill-fetch put in), keys saved, a wish from 
     await call('/api/pluginfit/analyze', { cwd: WORK }); await new Promise((r) => setTimeout(r, 50));
     const q0 = await call('/api/pluginfit/ask', { cwd: WORK, question: '我想要做簡報的 skill' });
     assert.deepStrictEqual([q0.status, q0.json.wishing], [200, false], 'switched off: not looked for');
+    // 對外連線's 外掛搜尋與推薦 off: skill-fetch not fetched, nothing chosen - and the page is told (no 啟用 that would be refused)
+    assert.strictEqual((await call('/api/config', { outboundPlugins: false })).status, 200);
+    assert.strictEqual((await call('/api/skillwish')).json.outbound, false);
+    { const pf = (await call('/api/pluginfit?cwd=' + enc(WORK))).json; assert.deepStrictEqual([pf.outPlugins, pf.wish.outbound], [false, false], 'what the 外掛分析 panel reads: told too (no 啟用 / 套用 offered)'); }
+    const blocked = await call('/api/skillwish', { choice: 'on' }); assert.deepStrictEqual([blocked.status, blocked.json.outbound, blocked.json.choice, calls.length], [409, false, 'off', 0]);
+    assert.strictEqual((await call('/api/config', { outboundPlugins: true })).status, 200);
+    assert.strictEqual((await call('/api/skillwish')).json.outbound, true);
     const on = await call('/api/skillwish', { choice: 'on' }); assert.deepStrictEqual([on.status, on.json.choice, on.json.installed, calls], [200, 'on', true, ['install']]);
     assert.strictEqual((await call('/api/skillwish/keys', { keys: {} })).status, 400);
     const k = await call('/api/skillwish/keys', { keys: { SKILLSMP_API_KEY: 'sk_x' } }); assert.deepStrictEqual([k.status, k.json.keys[0].set], [200, true]);
@@ -1144,6 +1152,38 @@ test('外掛 page: one view of the plugins, and its buttons', async () => {
   assert.strictEqual((await via('/api/plugins/refresh', {})).status, 200);
   const n0 = ran.length; assert.strictEqual((await via('/api/plugins/update', {})).status, 200);
   assert.ok(ran.slice(n0).some((x) => /update-all.js --apply --json/.test(x)), 'brought up to date through plugin-manager itself: ' + JSON.stringify(ran.slice(n0)));
+  // 對外連線 (asked 2026-11-26, option B 2026-12-02): the switch for all of it, and one for each kind - off, the board does not
+  // reach out for it: not brought up to date, its versions read from what is here, nothing installed, nothing filled in
+  {
+    const off = async (o) => assert.strictEqual((await via('/api/config', o)).status, 200);
+    await off({ outbound: false });
+    assert.strictEqual((await via('/api/plugins')).json.outUpdates, false, 'the 外掛 page told: no 全部更新 / 重新查 offered');
+    const n1 = ran.length;
+    const u = await via('/api/plugins/update', {}); assert.deepStrictEqual([u.status, u.json.outbound, /對外連線/.test(u.json.error)], [409, false, true]);
+    assert.strictEqual((await via('/api/plugins/refresh', {})).status, 200);
+    assert.ok(!ran.slice(n1).some((x) => /update-all\.js/.test(x) && !/--no-refresh/.test(x)), 'nothing asked of GitHub: ' + JSON.stringify(ran.slice(n1)));
+    const i = await via('/api/setup/install', { plugin: 'harness' }); assert.deepStrictEqual([i.status, i.json.outbound], [409, false]);
+    const d = await via('/api/recommends/draft', { url: 'https://github.com/a/b' }); assert.deepStrictEqual([d.status, d.json.outbound], [409, false]);
+    // the whole on, one kind off: that kind only
+    await off({ outbound: true, outboundUpdates: false });
+    assert.strictEqual((await via('/api/plugins/update', {})).status, 409);
+    assert.strictEqual((await via('/api/recommends/draft', { url: 'nonsense' })).status, 400, 'the other kinds go on (here: told the address is not understood)');
+    assert.strictEqual((await via('/api/config', { outboundPlugins: 'no' })).status, 400, 'on or off only');
+    await off({ outboundUpdates: true });
+    const n2 = ran.length; assert.strictEqual((await via('/api/plugins/update', {})).status, 200, 'on again');
+    assert.ok(ran.slice(n2).some((x) => /update-all.js --apply --json/.test(x)));
+    // switched off and on again the same day: what was asked of GitHub before is asked again on the next round, not stood
+    // on (review 2026-12-02); a value given as it already is changes nothing
+    const C = require('../lib/config'), st = () => C.value('autoState', null) || {};
+    C.setValue('autoState', Object.assign({}, st(), { check: { day: 'today', at: 1, ok: true, behind: [{ name: 'goal2' }], need: true, board: {} } }));
+    await off({ outboundUpdates: true });
+    assert.ok(st().check, 'the same value: kept');
+    await off({ outboundUpdates: false });
+    assert.strictEqual(st().check, null, 'switched: asked again');
+    C.setValue('autoState', Object.assign({}, st(), { check: { day: 'today', at: 1, ok: true, behind: [], need: false, board: {} } }));
+    await off({ outboundUpdates: true });
+    assert.strictEqual(st().check, null, 'and back');
+  }
   assert.strictEqual((await via('/api/plugins/self-heal', { on: 'yes' })).status, 400);
   assert.deepStrictEqual((await via('/api/plugins/self-heal', { on: false })).json, { ok: true, on: false }); P.setSelfHeal(true);
   assert.strictEqual((await via('/api/goals/start', { cwd: path.join(HOME, 'no-such'), task: 'x', condition: 'y' })).status, 400);
@@ -1646,8 +1686,13 @@ test('a schedule of its own rule: said in words, checked, shown with its next ru
     assert.strictEqual((await post('/api/config', { workdayCountry: '' })).status, 200);
     const n = (await post('/api/schedule/rule', { rule: { cron: '0 9 * * *', workday: 'only' } })).json;
     assert.deepStrictEqual([n.country, n.guessed], ['', []], 'none chosen: Monday to Friday, nothing guessed');
-    const c = await post('/api/workdays/countries', {}); assert.strictEqual(c.status, 200, c.text);
+    const a0 = calAsks; const c = await post('/api/workdays/countries', {}); assert.strictEqual(c.status, 200, c.text);
     assert.ok(c.json.countries.some((x) => x.code === 'TW'), 'Taiwan is there even when the list cannot be fetched');
+    assert.ok(calAsks > a0, 'asked for (none kept here)');
+    // 對外連線's 假日行事曆 off: not asked for - what is kept here, or Taiwan alone (review 2026-12-02: opening the settings asked)
+    assert.strictEqual((await post('/api/config', { outboundHolidays: false })).status, 200);
+    try { const a1 = calAsks; const c2 = await post('/api/workdays/countries', {}); assert.deepStrictEqual([c2.status, calAsks - a1, c2.json.countries.some((x) => x.code === 'TW')], [200, 0, true]); }
+    finally { await post('/api/config', { outboundHolidays: true }); }
   } finally { await post('/api/config', { workdayCountry: before }); }
 });
 
@@ -2631,6 +2676,13 @@ test('a newer board is the one on GitHub (the marketplace just fetched), not the
   // GitHub could not be asked: the installed one, and said where it came from
   const off = await run({ checked: false, error: 'offline', latest: {}, behind: [] });
   assert.deepStrictEqual([off.board.newest, off.board.from, off.ok], ['99.0.0', 'installed', false]);
+  // 對外連線's 版本與更新 off: GitHub not asked (its newer 98 not said); the board installed here newer than this one still is
+  // something to do - a restart, nothing asked outside (review 2026-12-02: it was hidden with the rest)
+  require('../lib/config').setValue('outboundUpdates', false);
+  try {
+    const local = await run({ checked: true, latest: { 'session-board': '98.0.0' }, behind: [{ name: 'goal2', from: '1', to: '2' }] });
+    assert.deepStrictEqual([local.board.newest, local.board.from, local.need, local.behind], ['99.0.0', 'installed', true, []]);
+  } finally { require('../lib/config').setValue('outboundUpdates', true); }
   require('../lib/config').setValue('autoState', null);
 });
 

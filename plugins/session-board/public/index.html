@@ -1526,6 +1526,8 @@
   .switch { display: flex; align-items: flex-start; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--rule, var(--line)); cursor: pointer; }
   .switch input { width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--accent); flex: none; }
   .switch b { display: block; font-weight: 600; }
+  /* a switch under another (對外連線's kinds): set in, and greyed while the one above is off - it would do nothing */
+  .switch.sub { margin-left: 26px; } .switch.sub.dim { opacity: .5; cursor: not-allowed; } .switch.sub.dim input { cursor: not-allowed; }
   .switch span { display: block; color: var(--dim); font-size: var(--fs-md); overflow-wrap: anywhere; }
   .pathrow { display: flex; gap: 8px; margin-top: 8px; }
   .pathrow input { flex: 1; min-width: 0; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 6px 10px; background: var(--bg); color: inherit; font: inherit; font-family: var(--mono); font-size: var(--fs-md); }
@@ -5077,6 +5079,7 @@ async function drawSettings() {
       say(done(cb.checked));
     });
     l.append(cb, t); pane.append(l);
+    return l;   // (its row: a switch under another is greyed while that one is off)
   };
   const MAC_NOTE = PLATFORM === 'darwin';   // a Mac: Notification Center; clicking a notice does not lead to the session there
   sw('session 做完或等你時跳通知', MAC_NOTE ? ((r.data.notifyOwnChain ? '你的 Claude Code 設定裡已經有自己的通知腳本，「做完」與「等你」的通知由它負責，看板不會再跳一次。這個開關現在管的是排程與「停住的 session 自動處理」的通知。' : '終端機開的 session 與看板裡的對話，做完一輪或需要你核准時，由 Mac 的通知中心跳通知。') + ' Mac 上點通知不會跳到那個 session（只有 Windows 有）。第一次跳通知時，到「系統設定 → 通知」允許「指令碼編寫程式」。') : (r.data.notifyOwnChain ? '你的 Claude Code 設定裡已經有自己的通知腳本，「做完」與「等你」的通知由它負責，看板不會再跳一次。這個開關現在管的是另外兩樣：排程與「停住的 session 自動處理」的通知，以及點通知跳到那個 session 用的登錄。' : '終端機開的 session 與看板裡的對話，做完一輪或需要你核准時跳 Windows 通知；點通知會切到那個 session 的視窗（看板裡的對話則開到這一頁）。') + ' 開著的時候看板會登錄一個只給目前使用者用的網址類型 sessionboard:，關掉就移除。', !!r.data.notify,
@@ -5181,6 +5184,25 @@ async function drawSettings() {
     sel.addEventListener('change', async () => { if (await savePref({ decideModel: sel.value })) say('已儲存：判斷用 ' + sel.value); });
     row.append(sel); pane.append(row);
     pane.append(el('div', 'hint', '不照這個設定的：排程的一句話、語音整理、每天上班統整、戰情室的每日摘要、LINE 秘書固定用 sonnet；載入動畫由 sonnet 看、opus 畫；轉送訊息給終端機 session 固定用 haiku；解釋、旁問、外掛分析與追問、找外掛、CLAUDE.md 面板用 Claude Code 的預設模型。「下一步」的題目可以改：放一份 unfinished.json 到 ~/.claude/session-board/questions/。'));
+  }
+  {
+    // 對外連線 (asked 2026-11-26; option B, 2026-12-02): one switch for the board's own reaching out, one for each kind under it
+    const ho = el('h2', '', '對外連線'); ho.style.marginTop = '40px'; ho.id = 'setOutbound'; pane.append(ho);
+    pane.append(el('p', 'lead', '看板自己主動連到網路上的事。關掉的部分看板不會為它連外。收件、LINE、語音轉文字和 Claude 本身不受這裡影響。'));
+    const PO = r.data.prefs || {}, subs = [];
+    const setSubs = (on) => { for (const l of subs) { l.classList.toggle('dim', !on); const cb = l.querySelector('input'); if (cb) cb.disabled = !on; l.title = on ? '' : '先打開上面的「允許看板對外連線」'; } };
+    const keep = (k, v) => { features.prefs = Object.assign({}, prefs(), { [k]: v }); if ((k === 'outbound' || k === 'outboundUpdates') && updateFab.want) { updateFab.want(); setTimeout(() => updateFab.want(), 8000); } };
+    sw('允許看板對外連線', '總開關。關掉就是下面三類全部不連。', PO.outbound !== false, (v) => ({ outbound: v }),
+      (v) => { keep('outbound', v); setSubs(v); return v ? '已允許看板對外連線' : '已關閉看板對外連線：下面三類都不會連'; });
+    for (const [k, name, what] of [
+      ['outboundUpdates', '版本與更新', '每天向 GitHub 問 plugin 和看板有沒有新版（有就顯示「有新版本」）、每天自動更新 plugin、按鈕一鍵更新。關掉就不檢查、不提示、不更新。'],
+      ['outboundPlugins', '外掛搜尋與推薦', '在看板上安裝 plugin（首頁、外掛分析）、找外掛、推薦清單從 GitHub 補資料。關掉後這些按鈕不能用。'],
+      ['outboundHolidays', '假日行事曆', '下載國定假日，讓「每個工作天」的排程跳過假日。關掉就只用已經下載的；沒有的年份當週一到週五都上班。'],
+    ]) {
+      const l = sw(name, what, PO[k] !== false, (v) => ({ [k]: v }), (v) => { keep(k, v); return (v ? '已打開：' : '已關閉：') + name; });
+      l.classList.add('sub'); subs.push(l);
+    }
+    setSubs(PO.outbound !== false);
   }
   {
     const h2 = el('h2', '', '從另一台電腦操作'); h2.style.marginTop = '40px'; pane.append(h2);
@@ -5914,7 +5936,9 @@ async function drawRecommends(card, btn) {
     }, 'primary');
     url.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go.click(); } });
     url.addEventListener('paste', () => setTimeout(() => { if (/github\.com\/[^/]+\/[^/]+/i.test(url.value) && !go.disabled) go.click(); }, 0));
-    f.append(url, go, bad, out); addBox.append(f);
+    if (outOK('outboundPlugins')) f.append(url, go, bad, out);
+    else f.append(el('div', 'pl-note', '' + outWho('outboundPlugins') + '關著：不能從 GitHub 帶入。要用的話到 設定 → 對外連線 打開。'));
+    addBox.append(f);
   }
   c.append(addBox);
   c.append(el('div', 'pl-note', '存在 ' + d.file + '，由 plugin-manager 的 register-external.js 寫入。改完要執行 /plugin-manager-publish 才會推上 GitHub。'));
@@ -5994,6 +6018,9 @@ async function openPluginFit(folder, cwd) {
     };
     // asked once, in one row (asked 2026-11-22: "ui 有夠醜" - three paragraphs and buttons under them): what it is in a
     // sentence, the two buttons beside it, the details folded
+    // (外掛搜尋與推薦 off and skill-fetch to be fetched: said, not a 啟用 that would only be refused - review 2026-12-02)
+    const wishOff = !outOK('outboundPlugins');
+    if (!w.choice && wishOff && w.where !== 'global') { const row = el('div', 'wish-row'), txt = el('div', 'wish-txt'); txt.append(el('b', '', '找外掛'), el('span', '', '' + outWho('outboundPlugins') + '關著，不能到外面找。要用的話到 設定 → 對外連線 打開。')); row.append(txt); b.append(row); return b; }
     if (!w.choice) {
       const row = el('div', 'wish-row'), txt = el('div', 'wish-txt');
       txt.append(el('b', '', '找外掛'), el('span', '', '在追問裡許願，Claude 到外面的 skill 庫幫你找'));
@@ -6017,12 +6044,12 @@ async function openPluginFit(folder, cwd) {
       row.append(txt, acts); return row;
     };
     const button = (label, primary, fn) => { const x = el('button', 'btn' + (primary ? ' primary' : ''), label); x.type = 'button'; x.addEventListener('click', () => fn(x)); return x; };
-    if (w.choice === 'off') { b.append(line('已關閉：許願只在既有的清單裡找', false, [button('啟用', false, (x) => choose('on', [x]))])); return b; }
-    if (!w.installed) { b.append(line('已啟用，但 skill-fetch 還沒裝好', true, [button('再裝一次', true, (x) => choose('on', [x]))])); return b; }
+    if (w.choice === 'off') { b.append(line('已關閉：許願只在既有的清單裡找' + (wishOff && w.where !== 'global' ? '（' + outWho('outboundPlugins') + '關著，要啟用先到 設定 → 對外連線 打開）' : ''), false, wishOff && w.where !== 'global' ? [] : [button('啟用', false, (x) => choose('on', [x]))])); return b; }
+    if (!w.installed) { b.append(line('已啟用，但 skill-fetch 還沒裝好' + (wishOff ? '（' + outWho('outboundPlugins') + '關著，要重裝先到 設定 → 對外連線 打開）' : ''), true, wishOff ? [] : [button('再裝一次', true, (x) => choose('on', [x]))])); return b; }
     const nSet = w.keys.filter((k) => k.set).length;
     const why = w.implied ? (w.where === 'project' ? '本專案已裝 skill-fetch' : '已裝 skill-fetch') : '';
     const keysB = button('金鑰 ' + nSet + '/' + w.keys.length, false, () => { form.hidden = !form.hidden; if (form.hidden) wishKeysSeen.add('x'); });
-    b.append(line('已啟用' + (why ? '・' + why : ''), false, [keysB, button('關閉', false, (x) => choose('off', [x]))]));
+    b.append(line('已啟用' + (why ? '・' + why : '') + (wishOff ? '（' + outWho('outboundPlugins') + '關著：許願不會去外面找）' : ''), false, [keysB, button('關閉', false, (x) => choose('off', [x]))]));
     // the registries' keys: shown by themselves only until filled once (or closed)
     const form = el('div', 'pl-form wish-keys'), inputs = {};
     form.hidden = !!nSet || wishKeysSeen.has('x');
@@ -6087,7 +6114,7 @@ async function openPluginFit(folder, cwd) {
     box.append(el('div', 'fit-sec', '建議裝' + (res.plugins.length ? '（' + res.plugins.length + '）' : '')));
     if (!res.plugins.length) {
       const e = el('div', 'fit-empty');
-      e.append(el('b', '', '該有的都有了'), el('span', '', d.wish && d.wish.choice === 'on' && d.wish.installed ? '想要清單外的？在下面的追問裡許願，會到外面的 skill 庫找。' : '你的 plugin 庫、profile 和推薦清單裡，沒有這個資料夾還缺的。'));
+      e.append(el('b', '', '該有的都有了'), el('span', '', d.wish && d.wish.choice === 'on' && d.wish.installed && outOK('outboundPlugins') ? '想要清單外的？在下面的追問裡許願，會到外面的 skill 庫找。' : '你的 plugin 庫、profile 和推薦清單裡，沒有這個資料夾還缺的。'));
       box.append(e);
     } else {
       const list = el('div', 'fit-list'), picks = [];
@@ -6104,7 +6131,8 @@ async function openPluginFit(folder, cwd) {
         row.append(cb, t); list.append(row); if (!cb.disabled) picks.push(cb);
       }
       box.append(list);
-      if (picks.length) {
+      if (picks.length && !outOK('outboundPlugins')) box.append(el('div', 'pl-note', '' + outWho('outboundPlugins') + '關著：不能在這裡安裝。要裝的話到 設定 → 對外連線 打開。'));
+      else if (picks.length) {
         const bar = el('div', 'fit-bar'), count = el('span', '');
         const apply = el('button', 'btn primary', d.installing ? '安裝中…' : '套用'); ld(apply); apply.type = 'button'; apply.disabled = d.installing;
         const recount = () => { const n = picks.filter((c) => c.checked).length; count.textContent = n ? '已選 ' + n + ' 個 · 裝在這個專案' : '沒有選要裝的'; if (!d.installing) apply.disabled = !n; };
@@ -7310,16 +7338,22 @@ async function drawPlugins(refresh) {
   }
   // versions
   if (d.pm && d.pm.installed) {
-    const c = card('版本', d.pm.checked ? (d.pm.behind.length ? d.pm.behind.length + ' 個有新版' : '全部是最新版') : '查不到');
-    if (!d.pm.checked) c.append(el('div', 'pl-note bad', d.pm.error || 'plugin-manager 沒有回應'));
-    for (const b of d.pm.behind) { const x = row(b.name + '：' + b.from + ' → ' + b.to, b.count + ' 處'); x.title = b.where.join('\n'); c.append(x); }
+    // (對外連線's 版本與更新 off: what an earlier asking left here is not said to be new - as on the first page)
+    const behindShown = d.outUpdates === false ? [] : d.pm.behind;
+    const c = card('版本', d.outUpdates === false ? '不檢查新版' : d.pm.checked ? (behindShown.length ? behindShown.length + ' 個有新版' : '全部是最新版') : '查不到');
+    if (!d.pm.checked && d.outUpdates !== false) c.append(el('div', 'pl-note bad', d.pm.error || 'plugin-manager 沒有回應'));
+    for (const b of behindShown) { const x = row(b.name + '：' + b.from + ' → ' + b.to, b.count + ' 處'); x.title = b.where.join('\n'); c.append(x); }
     if (d.pm.unpublished.length) c.append(row('改了還沒發布：' + d.pm.unpublished.join('、'), d.pm.aheadOfRemote ? '本地領先 ' + d.pm.aheadOfRemote + ' 個 commit' : ''));
     // on the card's title row, at its right (a row below of its own was a button alone on a line)
     const acts = c.querySelector('.pl-h');
-    const again = btn('向 marketplace 重新查', () => drawPlugins(true)); again.classList.add('pl-hb'); acts.append(again);
+    // (對外連線's 版本與更新 off: nothing asked of the marketplace, nothing brought up to date here - said instead of buttons
+    // that would only be refused - review 2026-12-02)
+    const offline = d.outUpdates === false;
+    if (offline) c.append(el('div', 'pl-note', '' + outWho('outboundUpdates') + '關著：這裡只看這台電腦上的版本，不向 marketplace 查、不更新。要打開到 設定 → 對外連線。'));
+    if (!offline) { const again = btn('向 marketplace 重新查', () => drawPlugins(true)); again.classList.add('pl-hb'); acts.append(again); }
     // (one press, as 全部更新 on the home page and 有新版本: the second press asked nothing new - 2026-11-29; how many is on the button)
-    if (d.pm.behind.length) { const word = '全部更新（' + d.pm.behind.length + ' 個）'; const up = btn(word, async () => { if (up.disabled) return; up.disabled = true; up.textContent = '更新中…'; ld(up); const x = await api('/api/plugins/update', {}); if (!x.ok) { up.disabled = false; up.textContent = word; return say((x.data && x.data.error) || '更新失敗', true); } say('已更新。要重開那些專案的 Claude Code 才會載入新版'); drawPlugins(); }, 'primary'); up.title = '更新：' + d.pm.behind.map((x) => (x && x.name) || x).join('、'); acts.append(up); }
-    c.append(el('div', 'pl-note', '更新用 plugin-manager 自己的工具；更新後那些專案的 Claude Code 要重開才會用到新版。'));
+    if (d.pm.behind.length && !offline) { const word = '全部更新（' + d.pm.behind.length + ' 個）'; const up = btn(word, async () => { if (up.disabled) return; up.disabled = true; up.textContent = '更新中…'; ld(up); const x = await api('/api/plugins/update', {}); if (!x.ok) { up.disabled = false; up.textContent = word; return say((x.data && x.data.error) || '更新失敗', true); } say('已更新。要重開那些專案的 Claude Code 才會載入新版'); drawPlugins(); }, 'primary'); up.title = '更新：' + d.pm.behind.map((x) => (x && x.name) || x).join('、'); acts.append(up); }
+    if (!offline) c.append(el('div', 'pl-note', '更新用 plugin-manager 自己的工具；更新後那些專案的 Claude Code 要重開才會用到新版。'));
   }
   // git
   if (d.git) { const c = card('git', '看板知道的資料夾裡，還沒 push 或還沒 commit 的');
@@ -10578,7 +10612,7 @@ async function drawAutoSettings(pane, sw) {
   const h = el('h2', '', '外掛自動處理'); h.style.marginTop = '40px'; h.id = 'setAuto'; pane.append(h);
   pane.append(el('p', 'lead', '這些事看板會自己做，不用你去按。每一項都可以關掉；做過什麼記在下面。'));
   sw('程式碼索引過期就自動重建', '裝了 cbm-guard 的專案，每 6 小時檢查一次；索引比最新 commit 舊，就用 cbm-guard 自己的指令重建（很快，十萬行約 9 秒）。', a.cbm, (v) => ({ cbm: v }), (v) => v ? '已開啟：過期的索引會自動重建' : '已關閉：索引過期只顯示在辦公室', '/api/auto');
-  sw('每天自動更新 plugin', '每天 ' + a.updateAt + ' 之後，用 plugin-manager 把這台所有專案的 plugin 更新到最新版；有更新會通知你，用到的專案 Claude Code 要重開才會用新版。預設關閉：它會直接改各專案的安裝，不經過 /plugin-manager-update 先列出、你核可才套用的步驟。', a.update, (v) => ({ update: v }), (v) => v ? '已開啟：每天自動更新 plugin' : '已關閉：plugin 不會自動更新', '/api/auto');
+  sw('每天自動更新 plugin', '每天 ' + a.updateAt + ' 之後，用 plugin-manager 把這台所有專案的 plugin 更新到最新版；有更新會通知你，用到的專案 Claude Code 要重開才會用新版。預設關閉：它會直接改各專案的安裝，不經過 /plugin-manager-update 先列出、你核可才套用的步驟。' + (outOK('outboundUpdates') ? '' : '（目前' + outWho('outboundUpdates') + '關著：開著也不會更新，要到上面的「對外連線」打開）'), a.update, (v) => ({ update: v }), (v) => v ? '已開啟：每天自動更新 plugin' : '已關閉：plugin 不會自動更新', '/api/auto');
   const tr = el('div', 'set-row'); const ti = el('input'); ti.type = 'time'; ti.value = a.updateAt; const tb = el('button', 'btn', '改更新時間'); tb.type = 'button';
   tb.addEventListener('click', async () => { const r = await api('/api/auto', { updateAt: ti.value }); say(r.ok ? '已改成每天 ' + ti.value + ' 之後更新' : (r.data.error || '存不進去'), !r.ok); });
   tr.append(el('span', '', '更新時間'), ti, tb); pane.append(tr);
@@ -11746,6 +11780,13 @@ let httpNoted = false;   // (the http app's note: looked at once a page)
 let features = {};      // optional parts of the board that are switched on in the settings ({fork})
 // Settings kept in the board's database (sent with the list as features.prefs; changed through /api/config).
 const prefs = () => features.prefs || {};
+// 對外連線 (settings): may the board reach out for this kind - outboundUpdates / outboundPlugins / outboundHolidays. Every
+// button whose request would be refused while it is off asks this, so it is not offered then (review 2026-12-02: buttons
+// shown that only said 「對外連線已關閉」 when pressed)
+const outOK = (kind) => prefs().outbound !== false && prefs()[kind] !== false;
+// which switch is off, as it is said: the switch for all of it when that is off (its kind's was greyed, not off - review 2026-12-02)
+const OUT_NAMES = { outboundUpdates: '版本與更新', outboundPlugins: '外掛搜尋與推薦', outboundHolidays: '假日行事曆' };
+const outWho = (kind) => (prefs().outbound === false ? '對外連線' : '對外連線的「' + OUT_NAMES[kind] + '」');
 async function savePref(patch) {
   features.prefs = Object.assign({}, prefs(), patch);   // shown at once; the board's answer then settles it
   let r; try { r = await api('/api/config', patch); } catch (e) { r = { ok: false, data: { error: '看板程序沒有回應' } }; }
@@ -12722,7 +12763,7 @@ function unsavedWork() {
 let boardVersion = '';   // the board's own, as it last said
 const updateFab = { draw() {} };
 (function () {
-  let words = '有新版本，點我更新', need = false, tip = '', items = 0;
+  let words = '有新版本，點我更新', need = false, tip = '', items = 0, parts = [], boardNew = '';
   const b = el('button', 'upd-fab'); b.type = 'button'; b.title = '有新版本：按一下把 plugin 更新到最新，看板有新版就重開'; b.setAttribute('aria-label', '有新版本，點我更新');
   b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/></svg><span>有新版本，點我更新</span>';
   let busy = false;
@@ -12733,8 +12774,9 @@ const updateFab = { draw() {} };
     const lbl = b.querySelector('span:not(.ld)'); if (lbl) lbl.textContent = '更新中…'; ldAdd(b);   // in place of its own icon
     const done = () => { busy = false; b.classList.remove('busy'); b.removeAttribute('aria-busy'); for (const x of b.querySelectorAll('.ld')) x.remove(); updateFab.draw(); };
     try {
-      say('更新中：把 plugin 更新到最新（可能要一兩分鐘）…');
-      const u = await api('/api/plugins/update', {});
+      const online = outOK('outboundUpdates');
+      if (online) say('更新中：把 plugin 更新到最新（可能要一兩分鐘）…');
+      const u = online ? await api('/api/plugins/update', {}) : { ok: true, data: { summary: '沒有更新（' + outWho('outboundUpdates') + '關著）' } };
       if (!u.ok) { say('plugin 沒有更新成功：' + (u.data.error || u.status), true); return done(); }
       const sum = u.data.summary || '都已是最新版';
       const r = await api('/api/restart', { onlyIfNewer: true });
@@ -12824,8 +12866,17 @@ const updateFab = { draw() {} };
   // Shown only when there is something to update (asked 2026-11-20): the board checks once a day by itself (lib/auto.js
   // "check"); the page asks for that result when it opens and every 5 minutes. Said on it: what there is.
   b.hidden = true;
+  // its words from the switches as they are when drawn (review 2026-12-02: worked out when asked, before the page had the
+  // switches, it said 「更新 plugin」 with 版本與更新 off): off, it only restarts the board
+  const wordsNow = () => {
+    if (!need) return;
+    const online = outOK('outboundUpdates');
+    tip = '有更新：' + parts.join('、') + (online ? '。按一下：更新 plugin' + (boardNew ? '，並重開看板' : '') : '。按一下：重開看板（' + outWho('outboundUpdates') + '關著，不更新 plugin）');
+    words = '有新版本' + (boardNew ? ' v' + boardNew : '') + (online ? '，點我更新' : '，點我重開');
+  };
   updateFab.draw = () => {
     if (busy) return;
+    wordsNow();
     const say1 = pageNewer ? '看板有新版，點我重新整理' : words, lb = b.querySelector('span:not(.ld)'), show = pageNewer || need;
     if (lb.textContent !== say1) { lb.textContent = say1; shape = ''; }
     b.title = pageNewer ? '你有卡片還沒回覆、有填到一半的欄位，或有只留在這一頁的東西（還沒送出的附件、暫存、收件引用），所以沒有自動重新整理' : tip;
@@ -12839,13 +12890,14 @@ const updateFab = { draw() {} };
     const c = r && r.ok && r.data.check;
     need = !!(c && c.need);
     if (need) {
-      const parts = (c.behind || []).map((x) => x.name + ' ' + (x.from || '?') + ' → ' + (x.to || '?'));
-      if (c.board && c.board.newest && c.board.newest !== c.board.running) parts.push('看板 ' + c.board.running + ' → ' + c.board.newest + '（要重開）');
-      items = parts.length; tip = '有更新：' + parts.join('、') + '。按一下：更新 plugin' + (c.board && c.board.newest !== c.board.running ? '，並重開看板' : '');
-      words = '有新版本' + (c.board && c.board.newest && c.board.newest !== c.board.running ? ' v' + c.board.newest : '') + '，點我更新';
+      parts = (c.behind || []).map((x) => x.name + ' ' + (x.from || '?') + ' → ' + (x.to || '?'));
+      boardNew = c.board && c.board.newest && c.board.newest !== c.board.running ? c.board.newest : '';
+      if (boardNew) parts.push('看板 ' + c.board.running + ' → ' + boardNew + '（要重開）');
+      items = parts.length;
     }
     updateFab.draw();
   };
+  updateFab.want = want;   // (asked again at once when 對外連線 is switched on the settings page)
   want(); setInterval(want, 300000);
 })();
 // The words in the board conversations' boxes, saved as their drafts (they come back after the reload); then reloaded.
@@ -12996,6 +13048,7 @@ async function poll() {
     schedNotices = r.data.schedNotices || 0;
     $('schedDot').className = 'dot' + (schedNotices ? ' yours' : ''); $('schedSub').textContent = schedNotices ? schedNotices + ' 則通知等你處理' : '到點自動做一件事';
     features = r.data.features || {};
+    updateFab.draw();   // (its words by the switches, now they are known)
     if (!httpNoted) { httpNoted = true; httpAppNote(); }
     PLATFORM = features.platform || '';
     syncTextSize(features[SIZE_KEY()]);
