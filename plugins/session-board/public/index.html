@@ -1740,6 +1740,20 @@
     :root[data-skin] .side-nav .item .dot[class="dot"], :root[data-skin] .side-nav .item .dot[style] { display: none; }
     :root[data-skin] .side-nav .item .grip { grid-column: 4; grid-row: 1; height: 18px; }
     :root[data-skin] .side-nav .item .m { display: none; }
+    /* The places as tiles, five to a row: a bigger icon with its name under it, on one line (asked 2026-12-01: "左上方 menu
+       bar 的部分我想改成 Icon"). The line under each name stays its hover text; its dot sits at the icon's corner; it is still
+       dragged to another place (the grip is not drawn - the tile itself is held). */
+    /* the narrowest column (240) leaves a tile about 48px: the gaps and side room shrink with it so a four-character name
+       (新手導覽) still fits on its line */
+    :root[data-skin] .side-nav { --room: calc(var(--side-w, 324px) - 240px); display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: clamp(1px, calc(var(--room) / 12), 4px); padding: 4px clamp(2px, calc(var(--room) / 8 + 2px), 8px) 8px; }
+    :root[data-skin] .side-nav .item { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; min-height: 58px; padding: 8px 0; position: relative; text-align: center; }
+    :root[data-skin] .side-nav .item::before { width: 22px; height: 22px; flex: none; }
+    :root[data-skin] .side-nav .item .t { max-width: 100%; font-size: clamp(11px, calc(11px + var(--room) / 16), var(--fs-xs)); font-weight: 500; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    :root[data-skin] .side-nav .item .dot { position: absolute; top: 6px; left: calc(50% + 8px); }
+    :root[data-skin] .side-nav .item .grip { display: none; }
+    :root[data-skin] .side-nav .item:focus-visible { outline-offset: -2px; }
+    :root[data-skin] .side-nav .item.nav-before { box-shadow: inset 2px 0 0 var(--accent); }
+    :root[data-skin] .side-nav .item.nav-after { box-shadow: inset -2px 0 0 var(--accent); }
   }
   :root[data-skin] .side-top h1 { font-size: var(--fs-lg); font-weight: 650; letter-spacing: -.01em; }
   :root[data-skin] .side-top h1 button { padding: 2px 6px; margin-left: -6px; border-radius: var(--r-m); }
@@ -2516,6 +2530,7 @@
   /* the side as in the mock-up: a floating panel with rounded corners (a wide window, not folded) */
   @media (min-width: 721px) {
     :root[data-skin="e"] .app:not(.folded) > .side { margin: 12px 0 12px 12px; border: 1px solid var(--glass-edge); border-radius: var(--r-l); box-shadow: var(--sh-card); overflow: hidden; }
+    :root[data-skin="e"] .app:not(.folded) > .side .side-nav { --room: calc(var(--side-w, 324px) - 254px); }   /* (the 12px in and the line: the tiles have 14px less) */
   }
   /* the handles to reorder the menu only when the row is pointed at */
   :root[data-skin="e"] .side-nav .item .grip { opacity: 0; }
@@ -3447,9 +3462,30 @@ function navMoved(k, dir) {
 async function navSave(list) { if (!list) return; const ok = await savePref({ navOrder: list }); navApply(); return ok; }
 function navSetup() {
   const nav = document.querySelector('.side-nav'), clear = () => { for (const x of nav.querySelectorAll('.nav-before, .nav-after')) x.classList.remove('nav-before', 'nav-after'); };
-  // where it would go is told by the height alone: between two of them, above the first, below the last (the lower half of
-  // the last one, or anywhere under it) -> [the place, after it?]
-  const spot = (y) => { const all = NAV.map((n) => [n[0], $(n[1])]).filter((n) => !n[1].hidden && n[0] !== navDrag).map((n) => [n[0], n[1].getBoundingClientRect()]).sort((a, b) => a[1].top - b[1].top); const at = all.find((n) => y <= n[1].top + n[1].height / 2); return at ? [at[0], false] : all.length ? [all[all.length - 1][0], true] : null; };
+  // where it would go -> [the place, after it?]. One per line (a phone, a look without tiles): by the height alone - between
+  // two, above the first, below the last. Tiles in rows: by the one nearest the pointer, before or after it by which half
+  // of it the pointer is on (the left half: before).
+  const spot = (x, y) => {
+    const all = NAV.map((n) => [n[0], $(n[1])]).filter((n) => !n[1].hidden && n[0] !== navDrag).map((n) => [n[0], n[1].getBoundingClientRect()]);
+    if (!all.length) return null;
+    if (getComputedStyle(nav).display === 'grid') {
+      const d = (r) => Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+      const held = navDrag && $(NAV.find((n) => n[0] === navDrag)[1]).getBoundingClientRect();
+      const later = (p, q) => p.top > q.top + 1 || (Math.abs(p.top - q.top) <= 1 && p.left > q.left);   // p after q, reading order
+      const last = all.reduce((a, b) => (later(b[1], a[1]) ? b : a));
+      // past the last of them all (the empty cells after it on its row, or under it): to the end - nothing moves when the
+      // one held is that last one already. Asked first: an empty cell can be nearer to where the held one was than to any.
+      const tail = held && later(held, last[1]) ? held : last[1];
+      if (y > tail.bottom || (y >= tail.top && x > tail.right)) return tail === held ? null : [last[0], true];
+      // the one held counts as a place to drop on too: nearest to it (or on it) is where it was - nothing moves. Without it
+      // the nearest is often one on the row above or below, and putting one back where it was would move it.
+      if (held && all.every((n) => d(held) <= d(n[1]))) return null;
+      const at = all.reduce((a, b) => (d(b[1]) < d(a[1]) ? b : a));
+      return [at[0], x > at[1].left + at[1].width / 2];
+    }
+    all.sort((a, b) => a[1].top - b[1].top);
+    const at = all.find((n) => y <= n[1].top + n[1].height / 2); return at ? [at[0], false] : [all[all.length - 1][0], true];
+  };
   const beside = (x) => { const r = (document.querySelector('.side') || nav).getBoundingClientRect(); return x >= r.left && x <= r.right; };
   for (const [k, id] of NAV) {
     const b = $(id); b.append(grip('拖曳調整順序（或按 Alt+↑、Alt+↓；Mac 是 Option）'));
@@ -3462,7 +3498,7 @@ function navSetup() {
       if (!from || e.pointerId !== from.id) return;
       if (!(e.buttons & 1)) return end(false);
       if (!navDrag) { if (Math.abs(e.clientX - from.x) + Math.abs(e.clientY - from.y) < 6) return; navDrag = k; try { b.setPointerCapture(from.id); } catch (x) {} b.classList.add('nav-drag'); document.documentElement.classList.add('nav-moving'); }
-      clear(); over = beside(e.clientX) ? spot(e.clientY) : null; if (over) $(NAV.find((n) => n[0] === over[0])[1]).classList.add(over[1] ? 'nav-after' : 'nav-before');
+      clear(); over = beside(e.clientX) ? spot(e.clientX, e.clientY) : null; if (over) $(NAV.find((n) => n[0] === over[0])[1]).classList.add(over[1] ? 'nav-after' : 'nav-before');
     });
     b.addEventListener('pointerup', (e) => { if (!from) return; const moved = !!navDrag; end(true); if (moved) { const stop = (c) => { c.preventDefault(); c.stopPropagation(); }; b.addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => b.removeEventListener('click', stop, true), 60); } });   // (letting go is not a press)
     b.addEventListener('pointercancel', () => end(false));
@@ -3489,7 +3525,8 @@ function drawList() {
   if (pluginsData) { const n = pluginsData.harness.reduce((k, h) => k + (h.pendingCount ? 1 : 0) + (h.due.length ? 1 : 0), 0) + (pluginsData.pm && pluginsData.pm.behind ? pluginsData.pm.behind.length : 0); $('plugSub').textContent = n ? n + ' 件要你處理' : 'goal2、harness、版本、git…'; $('plugDot').className = 'dot' + (n ? ' yours' : ''); }
   { const c = officeCounts(); $('officeDot').className = 'dot' + (c.wait || c.stuck ? ' yours' : c.run ? ' running' : ''); $('officeSub').textContent = [c.wait ? c.wait + ' 個等你回應' : '', c.stuck ? c.stuck + ' 個可能卡住' : '', c.run ? c.run + ' 個執行中' : ''].concat(pastCount ? [pastCount] : []).filter(Boolean).join('、') || '每個資料夾一間：開著的、沒開著的'; }
   // Look A shows each place on one line, without the line under its name: that line is then its hover text
-  for (const b of document.querySelectorAll('.side-nav > .item')) { const t = b.querySelector('.t'), m = b.querySelector('.m'), tip = (t ? t.textContent : '') + (m && m.textContent ? '：' + m.textContent : ''); if (b.title !== tip) b.title = tip; }
+  const tiles = getComputedStyle(document.querySelector('.side-nav')).display === 'grid';   // (tiles draw no handle: how to move one is in its hover text)
+  for (const b of document.querySelectorAll('.side-nav > .item')) { const t = b.querySelector('.t'), m = b.querySelector('.m'), tip = (t ? t.textContent : '') + (m && m.textContent ? '：' + m.textContent : '') + (tiles ? '\n（拖曳或按 Alt+↑↓ 調整順序；Mac 是 Option）' : ''); if (b.title !== tip) b.title = tip; }
   // A name being typed into one of the list's items: the list itself is not redrawn under it (a refresh would take the
   // box away, and what was typed with it); the counts above still are. It is drawn again as soon as the box is closed.
   if (document.querySelector('.side .rename-in, #homeList .rename-in')) { tickList(); return; }   // (the times and 可能卡住 still move on)
