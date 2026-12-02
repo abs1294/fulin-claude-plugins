@@ -975,6 +975,11 @@
   .selbar .btn { min-height: 32px; padding: 4px 12px; }
   .card.denied .dn-step { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin: 4px 0 6px; }
   .card.denied .hint { margin-bottom: 8px; }
+  /* answered: a message of yours came after it (the authorization, anything else, or a "!" command that went to Claude - marked by-you; another session's message is not yours) - kept as a record, no longer asking (asked 2026-12-02: "I sent it, why is it still like this?") */
+  .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) { border-color: var(--line); background: transparent; }
+  .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .q { font-weight: 500; }
+  .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .q::after { content: ' · 之後你已回覆'; color: var(--faint); font-weight: 400; }
+  .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .hint, .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .btn { display: none; }
   .card .q { font-weight: 600; margin-bottom: 2px; }
   .card .d { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin-bottom: 10px; }
   .card .row { display: flex; gap: 8px; }
@@ -1783,6 +1788,7 @@
   /* the cards that ask something of you or warn keep their colour under a look (2026-12-01: the line above made an approval,
      an error, a stopped step and a question waiting for you as white as any other card) */
   :root[data-skin] .card:is(.perm, .denied, .ask.pending) { background-color: var(--amber-soft); }
+  :root[data-skin] .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) { background-color: transparent; }   /* (answered: as without a skin) */
   :root[data-skin] .card.err { background-color: var(--red-soft); }
   :root[data-skin] :is(.thr .tag, .thr .kind, .rc-tag, .fchip, .task-chip, .vocab-chip, .fit-chip, .pl-tag) { background-color: var(--tint); }
   /* the message box and the version: lifted by a shadow instead */
@@ -10033,7 +10039,8 @@ function node(it) {
   }
   if (it.role === 'user' && /^\s*<bash-(input|stdout)>/.test(it.text || '')) {
     // what you ran yourself, then (if anything) what you said after it
-    const sp = splitShell(it.text), wrap = el('div'); if (it.id) wrap.dataset.id = it.id;
+    // (by-you: a "!" of yours that went to Claude - it answers a blocked step's card; one running or not yet sent does not)
+    const sp = splitShell(it.text), wrap = el('div', 'by-you'); if (it.id) wrap.dataset.id = it.id;
     for (const x of sp.cmds) wrap.append(shellCard(x));
     // (images is a count everywhere - the transcript's, what this page draws, what the stream tells - not a list; review 2026-11-21)
     if (sp.rest.trim() || it.images > 0) wrap.append(node(Object.assign({}, it, { text: sp.rest.replace(/^\s+/, '') })));
@@ -10053,6 +10060,9 @@ function node(it) {
   }
   if (it.role === 'user') {
     const m = el('div', 'msg user'); if (it.id) m.dataset.id = it.id;
+    // (another session's message, put in this one - often after Claude Code's own line saying so, as lib/collab.js reads
+    // it - and the line Claude Code writes when you press stop: drawn as they were, but not your answer to a blocked step's card)
+    if (/^\s*(Another Claude session sent a message:\s*)?<(cross-session|agent-message)\b|^\s*\[Request interrupted/.test(it.text || '')) m.classList.add('from-other');
     // the files it carried (the "［檔N］ <path>" lines put at its end on sending) shown as cards, not as text
     const sf = splitFiles(it.text), fchips = sf.files.length ? fileChips(sf.files) : null;
     const q = quoteParse(sf.text);
@@ -11034,8 +11044,9 @@ async function resumeButtons(root) {
       if (sessions.some((s) => s.sessionId === d.sessionId)) return openChat(d.sessionId);   // already open: just go to it
       b.disabled = true; await openPast({ sessionId: d.sessionId, title: d.title || '對話 ' + d.sessionId.slice(0, 8) }, to); b.disabled = false;
     };
-    // the main way in looks like one (filled, with an arrow): plain grey buttons beside the text read as decoration
-    const opts = d.open ? [['→ 打開這個對話', 'board', '它開著：切過去', true]] : [['→ 看板接續', 'board', '在看板裡接續：' + where, true]].concat(REMOTE ? [] : [['終端機接續', 'terminal', '開一個終端機視窗接續：' + where, false]]);
+    // the main way in looks like one (filled, with an arrow): plain grey buttons beside the text read as decoration.
+    // Only the board's (asked 2026-12-02: "只顯示看板接續"); a terminal is still offered in the office's list of old ones.
+    const opts = d.open ? [['→ 打開這個對話', 'board', '它開著：切過去', true]] : [['→ 看板接續', 'board', '在看板裡接續：' + where, true]];
     for (const [label, to, tip, main] of opts) { const b = el('button', 'btn' + (main ? ' primary' : ''), label); b.type = 'button'; b.title = tip; b.addEventListener('click', () => go(to, b)); box.append(b); }
     if (code) code.after(box);   // right beside the command it belongs to
     else if ((block.classList && block.classList.contains('cw')) || block.tagName === 'PRE') block.after(box); else block.append(box);   // below a block of code or output, not inside it
