@@ -127,7 +127,7 @@ test.before(async () => {
   inbox = new InboxService({ fetch: async () => ({ ok: false, status: 500, json: async () => ({}) , text: async () => '' }), triageRun: async () => ({ ok: true, items: [] }) });
   const monthly = new Monthly({ run: (exe, args, opts, cb) => cb(null, JSON.stringify({ ok: true, month: args[1], computedAt: Date.now(), daysInMonth: 30, total: { cost: 12.5, tok: 1000 }, files: 1, sessions: [], roles: [], days: [], models: [], projects: [] })) });
   port = await freePort();
-  server = createServer(TOKEN, port, { refreshQuota: async () => { quotaAsks++; return { ok: true, asked: quotaAsks === 1, at: 1795803261984, tried: 1795803259666 }; }, recFetch: async () => ({ ok: false, status: 404 }), recAsk: async () => ({ ok: false }), drawLook: async () => ({ ok: true, text: '橘色', turns: 2, tokens: 5 }), drawAsk: async () => ({ ok: true, tokens: 9, text: [1, 2].map((r) => '<svg viewBox="0 0 96 96"><circle cx="48" cy="48" r="' + r + '" fill="#f90"/></svg>').join('') }), lineConnected: () => lineOn, linePush: async (t) => { pushed.push(t); return pushed.length > 1 ? { ok: false, error: 'LINE 沒有收下（429）' } : { ok: true }; }, digestAsk: async () => ({ ok: true, text: '{"items":[]}' }), channels, keeper, inbox, monthly, ruleAsk, calFetch, pluginsInstalled: () => ({ harness: { name: 'harness', installs: [{ scope: 'user', project: '' }] }, goal2: { name: 'goal2', installs: [] } }), goal2: new (require('../lib/goal2').Goal2)({ root: null }), remoteInfo: async () => ({ ok: false, why: 'test' }), setupRun: (bin, args, o, cb) => { setupRuns.push(args.join(' ')); cb(null, args[0] === '--version' ? '2.1.330 (Claude Code)' : 'installed', ''); }, noTimers: true, out, tell: (t, x) => did.push('tell ' + t), peer: async () => ({ ok: true }), peerCheck: async () => true });
+  server = createServer(TOKEN, port, { refreshQuota: async () => { quotaAsks++; return { ok: true, asked: quotaAsks === 1, at: 1795803261984, tried: 1795803259666 }; }, recFetch: async () => ({ ok: false, status: 404 }), recAsk: async () => ({ ok: false }), drawLook: async () => ({ ok: true, text: '橘色', turns: 2, tokens: 5 }), drawAsk: async () => ({ ok: true, tokens: 9, text: [1, 2].map((r) => '<svg viewBox="0 0 96 96"><circle cx="48" cy="48" r="' + r + '" fill="#f90"/></svg>').join('') }), lineConnected: () => lineOn, linePush: async (t) => { pushed.push(t); return pushed.length > 1 ? { ok: false, error: 'LINE 沒有收下（429）' } : { ok: true }; }, digestAsk: async () => ({ ok: true, text: '{"items":[]}' }), channels, keeper, inbox, monthly, ruleAsk, calFetch, pluginsInstalled: () => ({ harness: { name: 'harness', installs: [{ scope: 'user', project: '' }] }, goal2: { name: 'goal2', installs: [] } }), goal2: new (require('../lib/goal2').Goal2)({ root: null }), remoteInfo: async () => ({ ok: false, why: 'test' }), setupRun: (bin, args, o, cb) => { setupRuns.push(args.join(' ')); cb(null, args[0] === '--version' ? '2.1.330 (Claude Code)' : 'installed', ''); }, noTimers: true, out, tell: (t, x) => did.push('tell ' + t), peer: async () => ({ ok: true }), peerCheck: async () => true, locateRoots: async () => [path.join(HOME, 'Videos'), path.join(HOME, 'Desktop')] });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
 });
 test.after(() => {
@@ -2041,6 +2041,20 @@ test('a file uploaded for a message: kept under the board\'s folder, never over 
   await post('/api/upload', { name: 'y.txt', data: Buffer.from('y').toString('base64') });
   assert.ok(!fs.existsSync(path.join(up, '2020-01-01')), 'the old day is gone'); assert.ok(fs.existsSync(a.json.path), 'today\'s are kept');
   assert.strictEqual((await post('/api/upload', { name: 'big.bin', data: Buffer.alloc(31 * 1024 * 1024).toString('base64') })).json.error, '檔案太大（上限 30 MB）');
+});
+
+test('a file too big to upload: found on this computer by its name, size and time, and its path handed back', async () => {
+  const dir = path.join(HOME, 'Videos', '錄影'); fs.mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, '錄製 01.mp4'); fs.writeFileSync(f, Buffer.alloc(4096)); const st = fs.statSync(f);
+  const r = await post('/api/locate', { name: '錄製 01.mp4', size: 4096, mtime: st.mtimeMs });
+  assert.deepStrictEqual([r.status, r.json.ok, r.json.path], [200, true, f]);
+  assert.strictEqual((await post('/api/locate', { name: '錄製 01.mp4', size: 4097, mtime: st.mtimeMs })).json.ok, false, 'another size: not that file');
+  assert.strictEqual((await post('/api/locate', { name: '錄製 01.mp4', size: 4096, mtime: st.mtimeMs - 60000 })).json.ok, false, 'another time: not that file');
+  assert.strictEqual((await post('/api/locate', { name: '..\\錄製 01.mp4', size: 4096 })).json.ok, false, 'a name only, never a path');
+  // from another device (a phone through tailscale serve): the file is on that device - refused
+  const far = await ask('/api/locate', { body: { name: '錄製 01.mp4', size: 4096 }, headers: { host: 'me.tail.ts.net', 'x-forwarded-for': '100.70.0.2', 'tailscale-user-login': 'me@x' } });
+  assert.notStrictEqual(far.status, 200);
+  assert.ok(!JSON.stringify(far.json || {}).includes(dir), 'nothing of where it is');
 });
 
 test('old conversations: listed, opened on the board or in a terminal', WIN_ONLY, async () => {

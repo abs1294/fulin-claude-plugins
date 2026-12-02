@@ -36,6 +36,7 @@ const { cachedHistory } = require('./lib/history');
 const { Channels } = require('./lib/chat');
 const W = require('./lib/warroom');
 const F = require('./lib/files');
+const Locate = require('./lib/locate');
 const { sessionStats } = require('./lib/stats');
 const { limitFor } = require('./lib/ctxlimit');
 const config = require('./lib/config');
@@ -348,6 +349,18 @@ function powershell(script, args, timeout) {
       { timeout, windowsHide: true },
       (err, stdout) => resolve({ err, line: String(stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '' }));
   });
+}
+
+// where to look for a file too big to upload: the user's own folders, also where Windows has them moved (another drive)
+// (only where Windows has them is kept a while - PowerShell takes a second; which of them are there is looked at each time)
+let knownAt = null;
+async function locateRoots() {
+  if (!knownAt || Date.now() - knownAt.t > 10 * 60000) {
+    let extra = [];
+    if (!MAC && process.platform === 'win32') { const r = await powershell('known-folders.ps1', [], 10000); try { const j = JSON.parse(r.line); if (Array.isArray(j)) extra = j.filter((x) => typeof x === 'string'); } catch (e) {} }
+    knownAt = { t: Date.now(), extra };
+  }
+  return Locate.roots(knownAt.extra);
 }
 
 const HELD_MS = 10 * 60000;   // a page still holding pictures says so every minute (one in the background: every few)
@@ -2087,6 +2100,14 @@ function createServer(token, port, deps = {}) {
       // A file of any kind for a message (the composer's + → 上傳檔案, or one dropped in that is not a picture): kept on
       // this computer, and its path goes into the message for Claude to read - from the phone too, where the file is not
       // on this computer otherwise. Kept under the board's own folder, not the project's (nothing of it gets committed).
+      // A file over the 30 MB an upload takes, picked on this computer: looked for by its name, size and time in the folders
+      // files are kept in (lib/locate.js), and its path handed back - it goes into the message the way an upload's does.
+      // Only for this computer's own page: from a phone the file is on the phone.
+      if (p === '/api/locate') {
+        if (!isLocal(req)) return send(res, 403, { ok: false, error: '檔案在別台裝置上，看板這台電腦找不到它' });
+        const r = await Locate.find({ name: body.name, size: body.size, mtime: body.mtime }, await (deps.locateRoots || locateRoots)());
+        return send(res, 200, { ok: !!r.path, path: r.path || null, why: r.why || null });
+      }
       if (p === '/api/upload') {
         // cut to length first, then the dots and spaces Windows drops from the end (cut after, one could be left there and
         // the path handed back would not be the file's)

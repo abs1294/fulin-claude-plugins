@@ -7691,7 +7691,7 @@ function stashPut(sid, x) {
 function stashKey(sid) {
   const b = stashBox(sid); if (!b || b.disabled) return;
   if (voiceBusy(sid)) return say('語音輸入完成後再暫存', true);
-  if (uploading.get(sid)) return say('檔案還在上傳，傳完再暫存', true);
+  if (uploading.get(sid)) return say('檔案還在上傳或找位置，好了再暫存', true);
   const imgs = pendingImgs.get(sid) || [], files = pendingFiles.get(sid) || [], has = !!(b.value.trim() || imgs.length || files.length), kept = stashOf(sid);
   if (!has && !kept) return say('輸入框是空的，也沒有暫存的內容');
   if (!has) { stashSave(sid, null); stashPut(sid, kept); return say('已還原暫存的內容'); }
@@ -9322,7 +9322,7 @@ function drawFoot() {
     const q = carry.get(s.sessionId);
     if (q && !text.trim()) return say('先寫下你要它對這' + (q.mail || q.source === 'Gmail' ? '封信' : '些訊息') + '做什麼，再送出');
     // a file still going up would miss this message and land in the next one: sent when it is there
-    if (uploading.get(s.sessionId)) return say('檔案還在上傳，傳完再送（上方會說「已上傳」）', true);
+    if (uploading.get(s.sessionId)) return say('檔案還在上傳或找位置，好了再送（上方會說結果）', true);
     if ((!text.trim() && !imgs.length && !files.length) || sendBtn.disabled) return;
     // the words the mic gave, changed before sending: what was changed is learned ("哥特" -> "git"; lib/vocab.js) - for every
     // way of sending (it once sat in the /btw branch only, and a plain send learned nothing - review 2026-11-20)
@@ -9505,7 +9505,7 @@ function drawFoot() {
   const drawImgs = () => {
     const up = uploading.get(s.sessionId) || 0;
     strip.textContent = ''; strip.hidden = !imgs.length && !files.length && !up;
-    if (up) { const w = ldAdd(el('span', 'thumb file up-now', '上傳 ' + up + ' 個檔案中…')); w.style.display = 'inline-flex'; w.style.alignItems = 'center'; strip.append(w); }
+    if (up) { const w = ldAdd(el('span', 'thumb file up-now', '處理 ' + up + ' 個檔案中…')); w.style.display = 'inline-flex'; w.style.alignItems = 'center'; strip.append(w); }
     imgs.forEach((x, i) => {
       const w = el('span', 'thumb'); const im = el('img'); im.src = x.url; im.alt = '要送出的圖片 ' + (i + 1); im.title = x.name + '（' + Math.round(x.data.length * 0.75 / 1024) + ' KB）' + (x.tag ? '。它在文字裡的位置是「［圖' + x.tag + '］」那個記號' : '。沒有指定位置，會排在文字前面');
       const rm = el('button', '', '×'); rm.type = 'button'; rm.setAttribute('aria-label', '拿掉第 ' + (i + 1) + ' 張圖');
@@ -9533,7 +9533,20 @@ function drawFoot() {
   // A file that is not a picture: kept on this computer by the board (/api/upload), and its path put into the message
   // for Claude to read - from the phone as well, where the file would not be on this computer otherwise.
   const uploadFile = (f) => holdOn(s.sessionId, async (at) => {
-    if (f.size > 30 * 1024 * 1024) return say('「' + f.name + '」太大（上限 30 MB）', true);
+    // too big to upload: on this computer, the file is looked for where it is kept and its path goes in instead
+    if (f.size > 30 * 1024 * 1024) {
+      const paste = '，可以把它在這台電腦上的完整路徑直接貼進訊息';
+      if (REMOTE) return say('「' + f.name + '」太大（上限 30 MB），從這台裝置傳不了；檔案若在看板那台電腦上' + paste, true);
+      say('「' + f.name + '」超過 30 MB，在這台電腦上找它的位置…');
+      // looked for like an upload is waited for: 送出 waits until it is found (or not), so the message does not go without it
+      uploading.set(s.sessionId, (uploading.get(s.sessionId) || 0) + 1); drawImgs();
+      let r;
+      // (not waited for past 15 seconds - the board answers within a few - so 送出 is not held for ever)
+      try { r = await Promise.race([api('/api/locate', { name: f.name, size: f.size, mtime: f.lastModified }), new Promise((ok) => setTimeout(() => ok({ ok: false, data: { why: 'cut' } }), 15000))]); } catch (e) { r = { ok: false, data: {} }; }
+      finally { const sid = at.sid, n = (uploading.get(sid) || 1) - 1; if (n > 0) uploading.set(sid, n); else uploading.delete(sid); drawImgs(); if (sid !== s.sessionId && active === sid) drawFoot(); if (!uploading.get(sid)) for (const x of document.querySelectorAll('#foot .up-now')) x.remove(); }
+      if (!r.ok || !r.data || !r.data.path) return say('「' + f.name + '」超過 30 MB，' + (r.data && r.data.why === 'cut' ? '在桌面、文件、下載、影片、圖片、OneDrive 裡沒找完（資料太多）' : '也沒在桌面、文件、下載、影片、圖片、OneDrive 裡找到它') + paste, true);
+      return addPath(f.name, r.data.path, at, '「' + f.name + '」超過 30 MB，不上傳，改給 Claude 它在這台電腦上的路徑');
+    }
     say('上傳「' + f.name + '」中…');
     uploading.set(s.sessionId, (uploading.get(s.sessionId) || 0) + 1); drawImgs();
     try { return await uploadOne(f, at); } finally { const sid = at.sid, n = (uploading.get(sid) || 1) - 1; if (n > 0) uploading.set(sid, n); else uploading.delete(sid); drawImgs(); if (sid !== s.sessionId && active === sid) drawFoot(); if (!uploading.get(sid)) for (const x of document.querySelectorAll('#foot .up-now')) x.remove(); }   // (the strip on the page now may not be the one drawn here)
@@ -9544,20 +9557,24 @@ function drawFoot() {
     catch (e) { return say('讀不到「' + f.name + '」', true); }
     let r; try { r = await api('/api/upload', { name: f.name, data }); } catch (e) { r = { ok: false, data: {} }; }
     if (!r.ok) return say('「' + f.name + '」沒有上傳成功：' + ((r.data && r.data.error) || '看板沒有回應'), true);
+    addPath(f.name, r.data.path, at, r.data.reused ? '「' + f.name + '」之前傳過，沿用同一份（沒有多存一份）' : '已上傳「' + f.name + '」（存在看板那台電腦，30 天後自動刪掉）');
+  };
+  // a file's path into the message: a card in the strip and its ［檔N］ mark where the cursor is (an upload, or a file found)
+  const addPath = (name, fpath, at, done) => {
     // The upload takes a moment, and the box may be drawn again meanwhile (a poll, the stream): what is changed is the
     // list kept for the conversation and the box on the page NOW - not the ones this box was drawn with - and then the
     // strip is drawn again, so the card shows (seen 2026-11-19: the card was added to a box no longer on the page).
     const sid = at.sid, list = pendingFiles.get(sid) || []; pendingFiles.set(sid, list);
-    const had = list.find((x) => x.path === r.data.path);   // the same file twice in one message is one card, one mark
+    const had = list.find((x) => x.path === fpath);   // the same file twice in one message is one card, one mark
     const box2 = active === sid && $('foot') ? $('foot').querySelector('textarea') : null;
     if (!had) {
-      { const g = marksGone.get(sid); if (g) { const k = g.findIndex((y) => y.kind === 'file' && y.x.path === r.data.path); if (k >= 0) g.splice(k, 1); if (!g.length) marksGone.delete(sid); } }   // (the same file again: a new card, not the old one back as well)
+      { const g = marksGone.get(sid); if (g) { const k = g.findIndex((y) => y.kind === 'file' && y.x.path === fpath); if (k >= 0) g.splice(k, 1); if (!g.length) marksGone.delete(sid); } }   // (the same file again: a new card, not the old one back as well)
       const tag = nextTag(sid, 'file', list);
-      list.push({ tag, name: f.name, path: r.data.path });
+      list.push({ tag, name, path: fpath });
       if (box2) { const a = box2.selectionStart, b = box2.selectionEnd; box2.setRangeText('［檔' + tag + '］', a, b, 'end'); box2.dispatchEvent(new Event('input', { bubbles: true })); box2.focus(); }
     }
     if (active === sid) drawFoot();   // the box drawn again from the list: its cards, and the words in it kept
-    say(had ? '「' + f.name + '」已經在這則訊息裡了' : r.data.reused ? '「' + f.name + '」之前傳過，沿用同一份（沒有多存一份）' : '已上傳「' + f.name + '」（存在看板那台電腦，30 天後自動刪掉）');
+    say(had ? '「' + name + '」已經在這則訊息裡了' : done);
   };
   const addFiles = (files, tagged) => holdOn(s.sessionId, async (at) => {
     const tags = [];
@@ -10172,7 +10189,7 @@ function editMsg(m, it) {
     const text = ta.value;
     if (!text.trim() && !keep.length) return say('改好的訊息是空的', true);
     // a file still going up below would land in the conversation put away: wait for it, as sending does
-    if (uploading.get(active)) return say('下方還有檔案在上傳，傳完再重來', true);
+    if (uploading.get(active)) return say('下方還有檔案在上傳或找位置，好了再重來', true);
     go.disabled = cancel.disabled = ta.disabled = true; go.textContent = '重來中…'; ld(go);
     // the conversation this is in, taken now (another may be on screen by the time the board answers)
     const was = active;
