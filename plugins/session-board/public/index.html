@@ -2374,7 +2374,9 @@
   /* the phone's bar at the bottom (drawn by syncTabbar) */
   .tabbar { display: none; }
   /* 對話 (a phone): the side column's list as a page; what the bar at the bottom already leads to is not shown twice */
-  @media (max-width: 720px) { body.list-tab :is(.side-nav, .nav-edge, .side-quota, .side-foot, #newBtn) { display: none; } }
+  /* (the side's limits only: the copy of them in 更多 is a .side-quota too - hidden with it, 更多 opened from 對話 had no
+     limits in it, asked 2026-12-02) */
+  @media (max-width: 720px) { body.list-tab :is(.side-nav, .nav-edge, .side-quota:not(.more-quota), .side-foot, #newBtn) { display: none; } }
   /* its head tight (asked 2026-12-01: "the spacing here is too big") */
   @media (max-width: 720px) {
     /* the same two rows as a conversation's heading (asked 2026-12-01: "this is two rows too - the same spacing?"; .head.chat,
@@ -12918,7 +12920,8 @@ function drawSideQuota() {
 // 2026-11-30: ↻ there did nothing)
 function moreQuota() {
   const q = $('sideQuota'); if (!q || q.hidden || !q.firstChild) return null;
-  const c = q.cloneNode(true); c.removeAttribute('id'); c.className = 'sheet-x more-quota side-quota';
+  // (its own classes kept - 'one', when only one limit is reported, gives it the whole row; set over, the one bar took half - review 2026-12-02)
+  const c = q.cloneNode(true); c.removeAttribute('id'); c.classList.add('sheet-x', 'more-quota');
   for (const b of c.querySelectorAll('.sq-ask')) b.replaceWith(quotaAskBtn());
   return c;
 }

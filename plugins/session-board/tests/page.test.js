@@ -146,3 +146,10 @@ test('goal2 rows: an error while an answer is drawn does not leave the asking st
   g.goalRunsMaybe(true); assert.strictEqual(g.asked.length, 2, 'asked again');
   g.asked[1](answer([])); await settle(); assert.strictEqual(g.draws, 1);
 });
+
+test('on a phone, 對話 hides the side\'s limits but not their copy in 更多 (a .side-quota too)', () => {
+  // (asked 2026-12-02: 更多 opened from 對話 had no limits in it - the rule that hides the side's hid the copy with it)
+  const rules = page.split('\n').filter((l) => l.includes('list-tab') && l.includes('.side-quota') && /display:\s*none/.test(l));
+  assert.ok(rules.length >= 1, 'the rule is there');
+  for (const l of rules) assert.match(l, /\.side-quota:not\(\.more-quota\)/, l.trim());
+});
