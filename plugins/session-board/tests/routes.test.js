@@ -437,12 +437,33 @@ test('外掛分析: analysed in the background, kept in a file, only its own ans
     assert.strictEqual((await call('/api/pluginfit/apply', { cwd: WORK, refs: ['harness@fulin-plugins'] })).status, 200);
     slowGo(); assert.strictEqual((await slow).status, 200, 'not told the analysis was redone: it was not');
     const both = await st(); assert.deepStrictEqual([both.thread.map((x) => x.q), !!both.applied['harness@fulin-plugins']], [['只留 harness', '慢慢回答'], true]);
+    // switched off in the folder after the analysis: not shown as recommended, and 套用 refuses it (review 2026-12-03)
+    const sl = path.join(WORK, '.claude', 'settings.local.json'), hadSl = fs.existsSync(sl) ? fs.readFileSync(sl) : null;
+    fs.mkdirSync(path.dirname(sl), { recursive: true }); fs.writeFileSync(sl, JSON.stringify({ enabledPlugins: { 'harness@fulin-plugins': false } }));
+    try {
+      assert.deepStrictEqual((await st()).result.plugins.map((x) => x.ref), []);
+      const n = installed.length, r = await call('/api/pluginfit/apply', { cwd: WORK, refs: ['harness@fulin-plugins'] });
+      assert.deepStrictEqual([r.status, installed.length], [409, n], 'not installed back');
+      // analysed again (both recommended), one of the two switched off: the other installed, that one said to be left out
+      fs.writeFileSync(sl, JSON.stringify({ enabledPlugins: { 'codex@openai-codex': false } }));
+      assert.strictEqual((await call('/api/pluginfit/analyze', { cwd: WORK })).status, 202); await new Promise((r) => setTimeout(r, 100));
+      const r2 = await call('/api/pluginfit/apply', { cwd: WORK, refs: ['harness@fulin-plugins', 'codex@openai-codex'] });
+      assert.deepStrictEqual([r2.status, installed[installed.length - 1][1], r2.json.skipped], [200, ['harness@fulin-plugins'], ['codex@openai-codex']]);
+    } finally { if (hadSl) fs.writeFileSync(sl, hadSl); else fs.rmSync(sl, { force: true }); }
   } finally { s2.close(); if (s2.closeAllConnections) s2.closeAllConnections(); }
   // a board started again finds the answer there
   const p3 = await freePort(); const s3 = createServer(TOKEN, p3, { channels, noTimers: true, noSchedules: true, out, pluginfitFile: file });
   await new Promise((r) => s3.listen(p3, '127.0.0.1', r));
   const again = await new Promise((resolve) => http.get({ host: '127.0.0.1', port: p3, path: '/api/pluginfit?cwd=' + enc(WORK), headers: { 'x-board-token': TOKEN } }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve(JSON.parse(d))); }));
   assert.strictEqual(again.state, 'done'); s3.close(); if (s3.closeAllConnections) s3.closeAllConnections();
+  // the kept analysis is read with where each one is as of now (lib/pluginfit.js annotate); that failing: as it was kept
+  for (const [annotate, want] of [[(r) => Object.assign({}, r, { plugins: r.plugins.map((x) => Object.assign({}, x, { needs: [{ cmd: 'x-ls', ok: false }] })) }), [{ cmd: 'x-ls', ok: false }]], [() => { throw new Error('boom'); }, undefined]]) {
+    const p4 = await freePort(); const s4 = createServer(TOKEN, p4, { channels, noTimers: true, noSchedules: true, out, pluginfitFile: file, pluginfitAnnotate: annotate });
+    await new Promise((r) => s4.listen(p4, '127.0.0.1', r));
+    const g = await new Promise((resolve) => http.get({ host: '127.0.0.1', port: p4, path: '/api/pluginfit?cwd=' + enc(WORK), headers: { 'x-board-token': TOKEN } }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve(JSON.parse(d))); }));
+    assert.deepStrictEqual([g.state, g.result.plugins[0].needs], ['done', want]);
+    s4.close(); if (s4.closeAllConnections) s4.closeAllConnections();
+  }
 });
 
 test('CLAUDE.md 面板: the files listed and checked, an evaluation, a tweak applied, taken back, and a stale one refused (lib/claudemd.js)', async () => {
@@ -711,6 +732,24 @@ test('系統排程: what the board does by itself on a timer, each with how ofte
   const r = await get('/api/system-jobs'); assert.strictEqual(r.status, 200);
   assert.deepStrictEqual(r.json.jobs.map((x) => x.key), ['inbox', 'check', 'update', 'cbm', 'harness', 'watchdog', 'machine', 'budget', 'goal2tell', 'monthly', 'workdays', 'keepalive']);
   for (const x of r.json.jobs) assert.ok(x.name && x.what && x.every && typeof x.on === 'boolean', x.key);
+  // no plugin-manager on this board: the daily update, switched on, is not on - and has no 上次 (review 2026-12-03)
+  assert.strictEqual((await get('/api/auto')).json.pm, false);
+  assert.strictEqual((await post('/api/auto', { update: true })).status, 200);
+  try { const up = (await get('/api/system-jobs')).json.jobs.find((x) => x.key === 'update'); assert.deepStrictEqual([up.on, up.last], [false, null]); }
+  finally { await post('/api/auto', { update: false }); }
+  // 開著 only when it would do something (asked 2026-12-03: "沒設怎麼會開著?" - 額度預算 with no budget)
+  const job = async (k) => (await get('/api/system-jobs')).json.jobs.find((x) => x.key === k);
+  assert.deepStrictEqual(await job('budget').then((b) => [b.on, b.missing]), [false, '還沒設預算']);
+  assert.deepStrictEqual(await job('goal2tell').then((b) => [b.on, b.missing]), [false, '這台電腦沒有裝 goal2'], 'goal2 not here: nothing to tell');
+  // harness installed at the user level only (this server's plugins): no project to check - off, and said why
+  assert.deepStrictEqual(await job('harness').then((b) => [b.on, b.missing]), [false, 'harness 沒有裝在任何專案（只裝在使用者層的不會健檢）']);
+  assert.deepStrictEqual(await job('cbm').then((b) => [b.on, b.missing]), [false, '這台電腦沒有裝 cbm-guard']);
+  assert.strictEqual((await job('check')).on, true, '檢查更新 runs every day whatever it may ask');
+  assert.ok(/不會向 GitHub 查/.test((await job('check')).what), 'plugin-manager not here: 檢查更新 does not say it asks GitHub');
+  try {
+    assert.strictEqual((await post('/api/budget', { monthly: 1200 })).status, 200);
+    const b = await job('budget'); assert.deepStrictEqual([b.on, b.missing, b.what], [true, '', '這個月用量到預算 $1,200 的 80% 和 100% 時通知']);
+  } finally { await post('/api/budget', { monthly: 0 }); }
 });
 
 test('the recommend list: read, and changed through plugin-manager (its script stood in for)', async () => {
@@ -948,8 +987,12 @@ test('a goal2 run that ended with nobody waiting is told to the conversation tha
   const sent = [], claims = [], releases = [];
   const R = (id, sid, cwd) => ({ runDir: path.join(HOME, 'g2runs', id), runId: id, status: 'done', parentSessionId: sid, parentCwd: cwd, message: '【goal2 跑完了】run ' + id });
   let pending = [R('20261126090000-goal-aaaa', 'a1a1a1a1-0000-4000-8000-000000000a01', WORK), R('20261126090000-goal-bbbb', 'b2b2b2b2-0000-4000-8000-000000000b02', path.join(HOME, 'no-such-folder')), R('20261126090000-goal-cccc', 'c3c3c3c3-0000-4000-8000-000000000c03', WORK)];
-  const g = { list: async () => ({ installed: true, runs: [] }), pending: async () => pending, claim: async (d) => { claims.push(d); return { ok: !/cccc/.test(d) }; }, release: async (d) => { releases.push(d); return { ok: true }; } };
-  const p3 = await freePort(); const s3 = createServer(TOKEN, p3, { channels, noTimers: true, noSchedules: true, out, goal2: g });
+  const g = { root: () => path.join(HOME, 'g2'), list: async () => ({ installed: true, runs: [] }), pending: async () => pending, claim: async (d) => { claims.push(d); return { ok: !/cccc/.test(d) }; }, release: async (d) => { releases.push(d); return { ok: true }; } };
+  const g2here = { goal2: { name: 'goal2', installs: [{ scope: 'user', project: '' }] } };
+  // goal2 not installed here (only found): nothing told, nothing even claimed - what 系統排程 says of it too (review 2026-12-03)
+  { const p4 = await freePort(); const s4 = createServer(TOKEN, p4, { channels, noTimers: true, noSchedules: true, out, goal2: g, pluginsInstalled: () => ({}) });
+    try { assert.deepStrictEqual(await s4.tellGoalRuns(), []); assert.deepStrictEqual(claims, [], 'not claimed: goal2 is not here'); } finally { s4.close(); if (s4.closeAllConnections) s4.closeAllConnections(); } }
+  const p3 = await freePort(); const s3 = createServer(TOKEN, p3, { channels, noTimers: true, noSchedules: true, out, goal2: g, pluginsInstalled: () => g2here });
   const realSend = channels.send;
   channels.send = function (sid, text) { sent.push([sid, text]); return realSend.call(channels, sid, text); };
   try {
@@ -2178,6 +2221,7 @@ test('辦公室房間：git、最近的測試、程式碼索引（qa-webwright�
   // the automation's switches (lib/auto.js); the timers are not running in tests
   for (const r of ['GET /api/auto', 'POST /api/auto']) asked.add(r);
   assert.deepStrictEqual((await via('/api/auto')).json.settings, { cbm: true, update: false, updateAt: '09:00', harness: false });
+  assert.strictEqual(typeof (await via('/api/auto')).json.pm, 'boolean', 'whether plugin-manager is here: said with the check');
   assert.strictEqual((await via('/api/auto', { updateAt: '9am' })).status, 400);
   assert.deepStrictEqual((await via('/api/auto', { harness: true, updateAt: '07:30' })).json.settings, { cbm: true, update: false, updateAt: '07:30', harness: true });
   await via('/api/auto', { harness: false, updateAt: '09:00' });
@@ -2708,13 +2752,15 @@ test('a board conversation with a schedule still to come (its CronCreate, in its
   const cron = soon.getMinutes() + ' ' + soon.getHours() + ' ' + soon.getDate() + ' ' + (soon.getMonth() + 1) + ' *';
   const lines = [
     JSON.stringify({ type: 'user', timestamp: ts, sessionId: sid, cwd: WORK, message: { role: 'user', content: '排一個明天的' } }),
-    JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: sid, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tc1', name: 'CronCreate', input: { cron, prompt: '查信', recurring: false } }] } }),
+    JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: sid, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tc1', name: 'CronCreate', input: { cron, prompt: '查信\n  再整理 ' + 'x'.repeat(300), recurring: false } }] } }),
     JSON.stringify({ type: 'user', timestamp: ts, sessionId: sid, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tc1', content: 'Scheduled one-shot task abcd1234 (' + cron + '). Next run: later.' }] } }),
   ];
   fs.writeFileSync(f, lines.join('\n') + '\n');
   assert.strictEqual(channels.keepAlive(sid), true, 'kept for it');
   const row = (await get('/api/sessions')).json.sessions.find((x) => x.sessionId === sid);
   assert.deepStrictEqual(row.crons.map((x) => [x.id, x.recurring, Math.abs(x.next - soon.setSeconds(0, 0)) < 1000]), [['abcd1234', false, true]]);
+  // what it does, for the chip's list: white space squeezed, cut at 160 (review 2026-12-03)
+  assert.strictEqual(row.crons[0].prompt, ('查信 再整理 ' + 'x'.repeat(300)).slice(0, 160));
   // cancelled: no longer kept for it
   fs.appendFileSync(f, [
     JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: sid, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tc2', name: 'CronDelete', input: { id: 'abcd1234' } }] } }),

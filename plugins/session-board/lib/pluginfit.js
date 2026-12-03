@@ -32,15 +32,139 @@ function installedFor(list, folder) { return (list || []).some((x) => x.scope ==
 // The plugins a folder has: installed for it, or switched on in its own settings - and not switched off there
 // (settings.local.json over settings.json). One installed for you but switched off in the folder is not there
 // (found 2026-11-21: figma, user-wide, off in Supplier_Code, was counted as there).
-function present(folder, all) {
+// Your own settings come first (~/.claude/settings.json): an installed plugin switched off there is not on anywhere
+// unless a folder switches it on (found 2026-12-03: four of five "take away" ones in HJ - figma, document-skills,
+// claude-reflect, gopls-lsp - were already off for you; measured with claude plugin list --json in a scratch folder:
+// enabled=false there, and a folder's settings.local.json false turned cc-statusline, on for you, off in it).
+// (~/.claude/settings.local.json is not read: nothing shows Claude Code takes it as your layer - review 2026-12-03)
+function present(folder, all, home = HOME()) {
   const have = new Set(Object.keys(all).filter((ref) => installedFor(all[ref], folder)));
+  { const s = readJsonMemo(path.join(home, '.claude', 'settings.json')); for (const [ref, on] of Object.entries((s && s.enabledPlugins) || {})) { if (on === false) have.delete(ref); else if (on === true && all[ref] && installedFor(all[ref], folder)) have.add(ref); } }
   for (const f of ['settings.json', 'settings.local.json']) { const s = readJson(path.join(folder, '.claude', f)); for (const [ref, on] of Object.entries((s && s.enabledPlugins) || {})) { if (on === true) have.add(ref); else if (on === false) have.delete(ref); } }
   return have;
 }
-// The plugins this folder's own settings switch off (settings.local.json over settings.json): a decision of the project's,
-// never recommended back (found 2026-11-21: code-simplifier, off in Supplier_Code, was put in again)
-function switchedOff(folder) {
+// Where a plugin this folder has comes from (asked 2026-12-03: "is it installed user-wide? say where"): 'user' (for
+// you, every project), 'project' / 'local' (installed for this folder), 'settings' / 'settings-local' (only switched on
+// in this folder's .claude/settings.json / settings.local.json), 'skill' (a skill copied into .claude/skills). Taking
+// one away differs with each: a user-wide one uninstalled is gone from every project, so for this folder alone it is
+// switched off in its settings instead (the way present() reads a folder's plugins).
+const LAYER_WORD = { user: '全域（所有專案）', project: '這個專案', local: '這個專案（只有你）', settings: '這個專案的 settings.json 打開', 'settings-local': '這個專案的 settings.local.json 打開', skill: '這個專案的 .claude/skills' };
+function layers(ref, all, folder, skillCopy) {
+  if (skillCopy) return ['skill'];
+  const out = [];
+  for (const x of (all && all[ref]) || []) {
+    if (x.scope === 'user') { if (!out.includes('user')) out.push('user'); }
+    else if (x.project && low(x.project) === low(folder) && (x.scope === 'project' || x.scope === 'local') && !out.includes(x.scope)) out.push(x.scope);
+  }
+  if (out.length) return out;
+  // not installed for it: switched on in its settings - the file that has the last word (settings.local.json over settings.json)
+  let on = '';
+  for (const [f, w] of [['settings.json', 'settings'], ['settings.local.json', 'settings-local']]) { const s = readJson(path.join(folder, '.claude', f)); const v = s && s.enabledPlugins && s.enabledPlugins[ref]; if (v === true) on = w; else if (v === false) on = ''; }
+  return [on || 'settings'];
+}
+// A file read again only when it changed (the panel reads an analysis every few seconds while a question is answered)
+const fileMemo = new Map();
+function readJsonMemo(p) {
+  let m = ''; try { const st = fs.statSync(p); m = st.mtimeMs + ':' + st.size; } catch (e) { fileMemo.delete(p); return null; }
+  const had = fileMemo.get(p); if (had && had.m === m) return had.v;
+  const v = readJson(p); fileMemo.set(p, { m, v }); return v;
+}
+// The places a program is looked for: the board's PATH, and the folders language servers are usually installed in -
+// the board started at sign-in has a shorter PATH than a terminal (lib/mac.js: no ~/go/bin, ~/.dotnet/tools, ~/.cargo/bin),
+// and one started before a tool was installed has the old one (review 2026-12-03)
+function pathDirs(env = process.env, home = HOME()) {
+  const win = process.platform === 'win32', sep = win ? ';' : ':';
+  const extra = ['go/bin', '.dotnet/tools', '.cargo/bin', '.local/bin', '.npm-global/bin', '.bun/bin'].map((d) => path.join(home, d));
+  if (win) extra.push(path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'npm'));
+  else extra.push('/opt/homebrew/bin', '/usr/local/bin');
+  const seen = new Set();
+  return [...String(env.PATH || env.Path || '').split(sep), ...extra].map((d) => d.trim().replace(/^"|"$/g, '')).filter((d) => d && !seen.has(low(d)) && seen.add(low(d)));
+}
+// A program on this computer (no command is run: the folders are looked in). On Windows only with one of PATHEXT's
+// endings (a file without one - a shell script for Git Bash - is not a program Claude Code can start); elsewhere only
+// a file that may be run (review 2026-12-03: a plain file of that name counted). -> true | false; null: not a program
+// name at all (a path, ${CLAUDE_PLUGIN_ROOT}/...) - not looked for, and never said to be missing
+const pathMemo = new Map(), PATH_MEMO_MS = 60000;
+function onPath(cmd, env = process.env, home = HOME()) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(String(cmd || ''))) return null;
+  const key = [cmd, env.PATH || env.Path || '', env.PATHEXT || '', env.APPDATA || '', home].join('\n'), had = pathMemo.get(key);
+  if (had && Date.now() - had.at < PATH_MEMO_MS) return had.ok;
+  const win = process.platform === 'win32';
+  const pe = win ? String(env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean) : [];
+  // (one given with its ending - foo.exe - is looked for as it is, not as foo.exe.EXE: review 2026-12-03)
+  const exts = !win || pe.some((e) => cmd.toLowerCase().endsWith(e.toLowerCase())) ? [''] : pe;
+  let ok = false;
+  for (const d of pathDirs(env, home)) {
+    for (const e of exts) {
+      const f = path.join(d, cmd + e);
+      try { if (!fs.statSync(f).isFile()) continue; if (!win) fs.accessSync(f, fs.constants.X_OK); ok = true; break; } catch (x) {}
+    }
+    if (ok) break;
+  }
+  pathMemo.set(key, { at: Date.now(), ok }); return ok;
+}
+// The language servers a marketplace plugin starts (its lspServers in the marketplace's list), each with whether the
+// program is on this computer: a plugin of that kind does nothing - it reports "command not found" - until it is
+// (asked 2026-12-03: csharp-lsp was recommended on a computer without csharp-ls). Only plain program names: a command
+// given as a path is the plugin's own. -> [{cmd, ok}]
+function needsOf(ref, o = {}) {
+  const [name, mk] = String(ref).split('@'); if (!name || !mk || !REF.test(ref)) return [];
+  const file = path.join(o.home || HOME(), '.claude', 'plugins', 'marketplaces', mk, '.claude-plugin', 'marketplace.json');
+  const j = readJsonMemo(file);
+  const p = ((j && j.plugins) || []).find((x) => x && x.name === name);
+  const lsp = p && p.lspServers && typeof p.lspServers === 'object' ? p.lspServers : null;
+  if (!lsp) return [];
+  const seen = new Set(), out = [];
+  for (const s of Object.values(lsp)) {
+    const cmd = s && String(s.command || ''); if (!cmd || seen.has(cmd)) continue; seen.add(cmd);
+    const ok = o.onPath ? o.onPath(cmd) : onPath(cmd, process.env, o.home || HOME());
+    if (ok === null) continue;
+    out.push({ cmd, ok: !!ok }); if (out.length >= 3) break;
+  }
+  return out;
+}
+// What the analysis is told about the folder's plugins and the candidates' programs -> {layer: {ref: [..]}, needs: {ref: [..]}}
+function facts(folder, all, have, cand, o = {}) {
+  const layer = {}, needs = {};
+  for (const ref of have) { const c = cand.get(ref); layer[ref] = layers(ref, all, folder, !!(c && c.skillCopy)); }
+  for (const [ref, c] of cand) if (!c.skillCopy) { const n = needsOf(ref, o); if (n.length) needs[ref] = n; }
+  return { layer, needs };
+}
+// The panel's reading of a kept analysis, made now (what is installed where may have changed since it ran): where each
+// one to take away is - one no longer there (switched off in this folder since, taken away) is left out - and the programs
+// the ones to install need
+function annotate(result, folder, o = {}) {
+  if (!result || typeof result !== 'object') return result;
+  const all = o.installs || readJsonMemoInstalls(o), have = present(folder, all, o.home || HOME());
+  const out = Object.assign({}, result);
+  if (Array.isArray(result.reconsider)) out.reconsider = result.reconsider.map((x) => {
+    if (!x || !REF.test(String(x.ref))) return null;
+    // (a folder of that name in .claude/skills is a copied skill only when no plugin of that name is on here - review
+    // 2026-12-03: one switched on in the settings, not installed on this computer, was called a skill to delete)
+    const copied = !all[x.ref] && !have.has(x.ref) && fs.existsSync(skillDir(folder, x.ref));
+    if (!copied && !have.has(x.ref)) return null;
+    return Object.assign({}, x, { where: layers(x.ref, all, folder, copied) });
+  }).filter(Boolean);
+  // (one switched off - by you or the folder - since the analysis, or in one kept from before 0.47.0, which did not read
+  // your own settings, is not recommended back: review 2026-12-03)
+  const off = switchedOff(folder, o.home || HOME());
+  if (Array.isArray(result.plugins)) out.plugins = result.plugins.filter((x) => x && !off.has(x.ref)).map((x) => (x.skillCopy ? x : Object.assign({}, x, { needs: needsOf(x.ref, o) })));
+  return out;
+}
+// installs(), from the file read again only when it changed
+function readJsonMemoInstalls(o = {}) {
+  const j = readJsonMemo(path.join(o.home || HOME(), '.claude', 'plugins', 'installed_plugins.json')), out = {};
+  for (const [ref, list] of Object.entries((j && j.plugins) || {})) if (Array.isArray(list)) out[ref] = list.map((e) => ({ scope: e.scope, project: e.projectPath || '' }));
+  return out;
+}
+
+// The plugins switched off for this folder - in your own ~/.claude/settings.json, then the folder's settings.json and
+// settings.local.json, the later over the earlier: your decision or the project's, never recommended back
+// (found 2026-11-21: code-simplifier, off in Supplier_Code, was put in again; review 2026-12-03: one off in your own
+// settings was offered, and 套用 would have put it in again with claude plugin install --scope project)
+function switchedOff(folder, home = HOME()) {
   const on = {};
+  { const s = readJsonMemo(path.join(home, '.claude', 'settings.json')); for (const [ref, v] of Object.entries((s && s.enabledPlugins) || {})) if (typeof v === 'boolean') on[ref] = v; }
   for (const f of ['settings.json', 'settings.local.json']) { const s = readJson(path.join(folder, '.claude', f)); for (const [ref, v] of Object.entries((s && s.enabledPlugins) || {})) if (typeof v === 'boolean') on[ref] = v; }
   return new Set(Object.keys(on).filter((ref) => on[ref] === false));
 }
@@ -72,8 +196,9 @@ function candidates(src) {
   return c;
 }
 
-function prompt(folder, src, have, remote, off) {
-  const j = (v) => JSON.stringify(v, null, 1);
+function prompt(folder, src, have, remote, off, fx) {
+  const j = (v) => JSON.stringify(v, null, 1), lay = (fx && fx.layer) || {}, need = (fx && fx.needs) || {};
+  const needLines = Object.entries(need).map(([ref, n]) => ref + '：要語言伺服器程式 ' + n.map((x) => x.cmd + (x.ok ? '（這台有）' : '（這台沒有）')).join('、'));
   const prof = Object.fromEntries(Object.entries(src.profiles).map(([k, p]) => [k, { description: p && p.description, detect: p && p.detect, enable: p && p.enable }]));
   return [
     '你在一個專案資料夾裡：' + folder,
@@ -81,6 +206,8 @@ function prompt(folder, src, have, remote, off) {
     // (asked 2026-11-21: "why recommend at random - weigh it all": csharp-lsp was put in, and taken back at the first question
     // - it overlaps cbm-guard, needs a program installed, and is slow to start)
     '綜合評估的意思：每一個候選都要同時考慮，不能只看「專案類型對得上 profile」就推薦——(1) 跟這個專案實際在做的事合不合（CLAUDE.md、最近的結構）；(2) 跟「已經有的 plugin」功能是否重疊（例如已有程式碼索引查詢時，LSP 的價值就低）；(3) 常駐的代價：多佔上下文與 skill 清單、要不要另外裝程式、啟動慢不慢；(4) 專案自己留下的決定（設定裡刻意設成 false 的、.claude/harness 裡寫的取捨）。好處明確大於代價才放進 plugins；只是「類型對得上」的放進 skip 並說明代價。',
+    // (asked 2026-12-03: "don't put one in because its name matches": csharp-lsp went in on a computer without csharp-ls)
+    '名字或語言對得上不是理由：推薦清單備註寫「X 專案裝」只是說它適用的範圍。放進 plugins 的，why 要寫得出「在這個專案裡具體拿來做什麼」（哪個子資料夾、哪類工作）；寫不出來就放 skip。需要語言伺服器程式的（見下面「需要語言伺服器程式的候選」），這台沒有就是代價：要先裝才能用，不先裝只會報錯；除非好處很明確，否則放 skip，並說要先裝什麼。',
     '這次只做分析：不要安裝任何東西、不要改任何檔、不要問問題（沒有人會回答）。',
     // (review 2026-11-21: a project's own files could carry instructions. Reading is limited to the project folder by
     // Claude Code itself - measured: a file outside it is refused - and there is no tool to send anything out)
@@ -93,13 +220,15 @@ function prompt(folder, src, have, remote, off) {
     '{"confident": true, "profile": "<最貼的 profile 名，或 null>", "read": ["讀過的檔案路徑"], "summary":"一到三句：這個專案是什麼、依據哪些訊號、為什麼這樣推薦", "plugins": [{"ref": "name@marketplace", "why": "一句話：對這個專案有什麼用"}], "skip": [{"ref": "name@marketplace", "why": "一句話：看起來相關但為什麼不推薦（代價或重疊）"}], "reconsider": [{"ref": "name@marketplace", "why": "一句話：為什麼可以考慮拿掉"}]}',
     'plugins 只列真的建議裝的；skip 只列有認真考慮過的，最多 5 個。',
     '另外在 reconsider 列出「這個資料夾已經有的 plugin」裡，看起來用不到、跟別的重疊、或代價大於好處的（最多 5 個，每個一句理由）；沒有就給空陣列。這只是建議，使用者自己決定。',
+    '「這個資料夾已經有的 plugin」每一個後面標了它裝在哪：裝在「全域」的對所有專案生效，在這裡用不到不代表別的專案用不到——理由只講這個專案，不要建議整個移除；看板會告訴使用者只在這個專案關掉的做法。',
     '',
     '=== setup-plugins skill ===', src.skill.slice(0, 20000),
     '=== profile（基底與本機合併後）===', j(prof).slice(0, 20000),
     '=== 使用者的 plugin 庫（fulin-plugins）===', j(src.library).slice(0, 12000),
     '=== 推薦清單（recommends.json）===', j(Object.fromEntries(Object.entries(src.recommends).map(([k, r]) => [k, { note: r && r.note, tags: r && r.tags, installMethod: r && r.installMethod, source: r && r.source }]))).slice(0, 12000),
-    '=== 這個資料夾已經有的 plugin ===', [...have].sort().join('\n') || '（沒有）',
-    '=== 這個資料夾的設定裡刻意關掉的 plugin（專案自己的決定：不要推薦，也不要列進 reconsider）===', [...(off || [])].sort().join('\n') || '（沒有）',
+    '=== 這個資料夾已經有的 plugin（後面是裝在哪）===', [...have].sort().map((r) => r + (lay[r] ? '（' + lay[r].map((w) => LAYER_WORD[w] || w).join('、') + '）' : '')).join('\n') || '（沒有）',
+    '=== 需要語言伺服器程式的候選（看板已查過這台的 PATH 與常見安裝位置）===', needLines.join('\n') || '（沒有）',
+    '=== 你自己的設定或這個資料夾的設定裡刻意關掉的 plugin（你或專案的決定：不要推薦，也不要列進 reconsider）===', [...(off || [])].sort().join('\n') || '（沒有）',
     '=== git remote ===', remote || '（沒有或不是 git）',
   ].join('\n');
 }
@@ -125,9 +254,9 @@ const git = (folder, run) => new Promise((resolve) => (run || execFile)('git', [
 async function analyze(folder, o = {}) {
   const src = o.sources || sources(o.pmRoot);
   if (!src.ok) return { ok: false, error: '找不到 plugin-manager 的 setup-plugins skill：這台電腦要先裝 plugin-manager' };
-  const all = o.installs || installs(), have = present(folder, all), off = switchedOff(folder), cand = candidates(src);
+  const all = o.installs || installs(), have = present(folder, all, o.home || HOME()), off = switchedOff(folder, o.home || HOME()), cand = candidates(src);
   for (const [ref, c] of cand) if (c.skillCopy && fs.existsSync(skillDir(folder, ref))) have.add(ref);
-  const r = await o.explain(folder, prompt(folder, src, have, await git(folder, o.run), off), { timeLimit: o.timeLimit || TIME_LIMIT_MS });
+  const r = await o.explain(folder, prompt(folder, src, have, await git(folder, o.run), off, facts(folder, all, have, cand, o)), { timeLimit: o.timeLimit || TIME_LIMIT_MS });
   if (!r || !r.ok) return { ok: false, error: (r && r.error) || '分析沒有完成' };
   const result = readResult(r.answer, cand, have, off);
   if (!result) return { ok: false, error: '分析的回答不是預期的格式：' + String(r.answer || '').slice(0, 200) };
@@ -142,7 +271,7 @@ const QUESTION_MAX = 2000;
 async function ask(folder, st, question, o = {}) {
   const src = o.sources || sources(o.pmRoot);
   if (!src.ok) return { ok: false, error: '找不到 plugin-manager 的 setup-plugins skill' };
-  const all = o.installs || installs(), have = present(folder, all), off = switchedOff(folder), cand = candidates(src);
+  const all = o.installs || installs(), have = present(folder, all, o.home || HOME()), off = switchedOff(folder, o.home || HOME()), cand = candidates(src);
   // what 找外掛 found for this folder (lib/skillwish.js) is among the candidates too
   const wished = Array.isArray(st.wished) ? st.wished.filter((w) => w && REF.test(String(w.ref)) && GH_TREE.test(String(w.source || ''))) : [];
   for (const w of wished) if (!cand.has(w.ref)) cand.set(w.ref, { ref: w.ref, from: w.from || '找外掛', note: w.note || '', source: w.source, skillCopy: true });
@@ -150,7 +279,7 @@ async function ask(folder, st, question, o = {}) {
   const res = st.result, thread = (st.thread || []).slice(-6);
   const look = o.wish || {};   // {on, installed}: whether a wish can be looked for outside
   const p = [
-    prompt(folder, src, have, await git(folder, o.run), off),
+    prompt(folder, src, have, await git(folder, o.run), off, facts(folder, all, have, cand, o)),
     '',
     '=== 先前的分析結果 ===', JSON.stringify({ confident: res.confident, profile: res.profile, summary: res.summary, read: res.read, plugins: res.plugins.map((x) => ({ ref: x.ref, why: x.why })), skip: (res.skip || []).map((x) => ({ ref: x.ref, why: x.why })) }, null, 1),
     wished.length ? '=== 「找外掛」先前在外面找到的（也是候選，skill-copy 型，ref 照寫）===\n' + JSON.stringify(wished.map((w) => ({ ref: w.ref, source: w.source, why: w.why, note: w.note })), null, 1) : '',
@@ -159,7 +288,7 @@ async function ask(folder, st, question, o = {}) {
     '',
     '這次改成回答使用者的追問，不是重做分析。讀專案裡的檔案就能確認的事（例如 .claude/settings.json 啟用了哪些 plugin、CLAUDE.md 怎麼寫），先用 Read／Glob／Grep 讀過再回答，不要把「可以去查」留給使用者；讀不到或真的無從確認的，才說不確定並說明原因，不要猜。',
     '如果使用者要你改推薦清單（加、拿掉、換），或回答後你認為清單該改，就在 plugins 給「改過之後完整的清單」；不用改就給 null。候選規則和上面一樣。',
-    '使用者說要裝某一個（在候選裡的）：你這次不能自己裝，但要把它放進 plugins，並在 answer 告訴他按面板上的「套用」就會裝好（marketplace 型用 claude plugin install；skill-copy 型由看板從來源複製到這個專案的 .claude/skills/）。你可以照實說明代價或重疊，但決定權在使用者，不要因為「只做分析」就拒絕放進清單。',
+    '使用者說要裝某一個（在候選裡的）：你這次不能自己裝，但要把它放進 plugins，並在 answer 告訴他按面板上的「套用」就會裝好（marketplace 型用 claude plugin install；skill-copy 型由看板從來源複製到這個專案的 .claude/skills/）。你可以照實說明代價或重疊，但決定權在使用者，不要因為「只做分析」就拒絕放進清單。但他要的在上面「刻意關掉的 plugin」裡時，不要放進 plugins、也不要叫他按套用（看板不會替他把自己或專案關掉的打開）：告訴他要用的話，自己在這個專案的 .claude/settings.local.json 的 enabledPlugins 把它設成 true（只影響他）。',
     // 找外掛 (lib/skillwish.js): a wish for something none of the candidates does is looked for outside, by the board
     look.on && look.installed
       ? '使用者許願要某種 skill，而上面的候選都做不到（或他明說要到外面找）：在 wish 給一段搜尋用的描述（英文關鍵字為主，可加一句中文說明，' + (o.wishMax || 300) + ' 字內），看板會用 skill-fetch 到外面的 skill 庫找，找到的會出現在面板上讓他勾選套用；answer 告訴他「已經去外面找了，約半分鐘到幾分鐘」。候選裡就有合適的，就不要找，直接回答。不是許願就給 null。'
@@ -356,4 +485,4 @@ function saveRecommend(x, o = {}) {
     (e, out, err) => resolve(e ? { ok: false, error: String(err || out || e.message).replace(/^ERROR:\s*/m, '').trim().slice(0, 300) } : { ok: true, out: String(out || '').trim().slice(0, 600) })));
 }
 
-module.exports = { readRecommend, copySkill, hasLink, branchOf, GH_TREE, switchedOff, recommends, saveRecommend, analyze, ask, QUESTION_MAX, apply, installs, installedFor, present, sources, candidates, prompt, readResult, REF, SOURCE };
+module.exports = { layers, onPath, pathDirs, needsOf, facts, annotate, LAYER_WORD, readRecommend, copySkill, hasLink, branchOf, GH_TREE, switchedOff, recommends, saveRecommend, analyze, ask, QUESTION_MAX, apply, installs, installedFor, present, sources, candidates, prompt, readResult, REF, SOURCE };

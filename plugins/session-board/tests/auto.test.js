@@ -11,7 +11,7 @@ function rig(settings, o = {}) {
     cbmFolders: () => ['C:\proj'],
     cbmCheck: async () => { r.checks++; return { repos: [{ repo: 'api', state: 'fresh' }, { repo: 'web', state: 'stale', hours: 12 }], fixes: ['"x/codebase-memory-mcp.exe" cli --quiet index_repository \'{"repo_path":"C:/proj/web"}\''] }; },
     rebuild: async (fix) => { r.rebuilt.push(fix); return o.rebuildFails ? { ok: false, error: 'boom' } : { ok: true }; },
-    update: async () => { r.updates++; return { ok: true, summary: o.summary || '' }; },
+    update: async () => { r.updates++; return o.skipped ? { ok: true, summary: '', skipped: true } : { ok: true, summary: o.summary || '' }; },
     harnessDue: () => (o.due || []), startReview: async (folder) => { r.reviews.push(folder); return { ok: true }; },
     tell: (t, x) => r.told.push(t + '｜' + x),
   });
@@ -44,6 +44,13 @@ test('plugins: updated once a day after the time set; you are told only when som
   const off = rig({ cbm: false }, { summary: 'x' }); await off.auto.tick(T('2026-11-17T10:00:00'));
   assert.strictEqual(off.updates, 0, 'off by default: it changes every project\'s plugins without asking');
   assert.deepStrictEqual([quiet.updates, quiet.told.length], [1, 0], 'nothing new: no notice');
+  // plugin-manager not here: not begun, the day not marked done - here later that day, made that day (review 2026-12-03)
+  { let here = false; const later = rig({ cbm: false, update: true }, {}); later.auto.ops.updater = () => here;
+    await later.auto.tick(T('2026-11-17T10:00:00')); assert.strictEqual(later.updates, 0);
+    here = true; await later.auto.tick(T('2026-11-17T15:00:00')); assert.strictEqual(later.updates, 1, 'installed that day: updated that day'); }
+  // nothing to update with (plugin-manager not here): not noted as done (review 2026-12-03)
+  const none = rig({ cbm: false, update: true }, { skipped: true }); await none.auto.tick(T('2026-11-17T10:00:00'));
+  assert.deepStrictEqual([none.told.length, none.auto.log().filter((x) => /plugin 更新/.test(JSON.stringify(x))).length], [0, 0]);
   assert.deepStrictEqual([hhmm('7:05'), hhmm('bad'), hhmm('25:00')], [425, 540, 540]);
 });
 

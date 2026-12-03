@@ -76,7 +76,7 @@ let boardRoot = path.join(__dirname, '..');
     //    running: the board is then not restarted, so it does not start from a folder being written.
     const Plugins = require('../lib/plugins');
     const pm = Plugins.rootOf('plugin-manager', Plugins.installed());
-    if (!pm) console.log('plugins: not updated - plugin-manager is not installed on this computer');
+    if (!pm) console.log('plugins: not updated - plugin-manager is not installed on this computer (it is optional: update a fulin plugin with claude plugin update <name>@fulin-plugins)');
     else {
       const u = spawnSync(process.execPath, [path.join(pm, 'scripts', 'update-all.js'), '--apply', '--json'], { encoding: 'utf8', timeout: 110000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
       const timedOut = !!(u.error && u.error.code === 'ETIMEDOUT');

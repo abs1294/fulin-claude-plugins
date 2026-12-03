@@ -977,7 +977,7 @@ function createServer(token, port, deps = {}) {
         if (s.owner === 'board' && channels.isEmpty) { const c = channels.get(s.sessionId); if (c && channels.isEmpty(c)) s.notStarted = true; if (c && c.draft) { s.draft = c.draft; if (!c.title) s.title = '草稿：' + c.draft.replace(/\s+/g, ' ').trim().slice(0, 40); } if (c && c.stash) { s.stash = c.stash; if (!c.title && !c.draft) s.title = '暫存：' + c.stash.replace(/\s+/g, ' ').trim().slice(0, 40); } const hn = c && channels.held ? channels.held(c) : 0; if (hn) { s.held = hn; if (!c.title && !c.draft && !c.stash) s.title = '還沒送出：' + hn + ' 個附件'; } }
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
         // the schedules it made that are still to come (kept running for them - keptForCrons)
-        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { const cr = cronsOf(s.sessionId, c.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring })); } }
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { const cr = cronsOf(s.sessionId, c.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160) })); } }
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.bypasses(c) ? 'bypassPermissions' : c.mode || ''; if (!s.mode) s.modeDefault = defaultMode(); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }
         if (hidden.has(s.sessionId)) s.hidden = true;
@@ -1521,8 +1521,15 @@ function createServer(token, port, deps = {}) {
   // Not delivered: tried again after 30 minutes, three times at most, then left to goal2's hook - a terminal
   // conversation the message cannot reach would otherwise start a small Claude to pass it on every minute for 7 days.
   const goalMissed = new Map();   // runId -> {n, at}
+  // goal2 here (installed, and found): what the telling below runs on, and what 系統排程 says of it (review 2026-12-03:
+  // the loop told runs of a goal2 found beside the board but not installed, while the row said 關著)
+  const goal2Live = () => isOn('goal2') && !!goal2.root();
+  // the projects harness is installed in (a user-level install names none: it is not checked anywhere) - what the day's
+  // health check looks through, and what 系統排程 says of it
+  const harnessFolders = () => { if (!isOn('harness')) return []; const x = instNow().harness; return x ? [...new Set(x.installs.map((i) => i.project).filter(Boolean))].filter(isDir) : []; };
   const tellGoalRuns = () => goalTelling || (goalTelling = (async () => {
     const done = [];
+    if (!goal2Live()) return done;
     for (const r of await goal2.pending()) {
       const miss = goalMissed.get(r.runId); if (miss && (miss.n >= 3 || Date.now() - miss.at < 30 * 60000)) continue;
       const c = await goal2.claim(r.runDir); if (!c.ok) continue;
@@ -1585,7 +1592,8 @@ function createServer(token, port, deps = {}) {
     cbmCheck: (folder) => (deps.cbmCheck || Rooms.cbmCheck)(folder, cbmScript()),
     rebuild: (fix) => (deps.rebuildIndex || Rooms.rebuildIndex)(fix),
     forget: (folder) => cbmCache.delete(folder),
-    update: () => (isOn('versions') && outOn('outboundUpdates') ? updatePlugins() : Promise.resolve({ ok: true, summary: '' })),
+    update: () => (!isOn('versions') ? Promise.resolve({ ok: true, summary: '', skipped: true }) : outOn('outboundUpdates') ? updatePlugins() : Promise.resolve({ ok: true, summary: '' })),
+    updater: () => isOn('versions'),   // plugin-manager here: what the day's update is made with
     canUpdate: () => outOn('outboundUpdates'),   // (off: the day's update not done, and not marked done - on again later that day, it is done)
     version: () => VERSION,
     // once a day: what there is to update (read only - the marketplace asked for its newest versions), and whether the
@@ -1599,13 +1607,13 @@ function createServer(token, port, deps = {}) {
       let installed = VERSION;
       const root = deps.boardRoot || (inst['session-board'] && inst['session-board'].root);
       if (root) { try { installed = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8')).version || VERSION; } catch (e) {} }
-      if (!isOn('versions') || !outOn('outboundUpdates')) return { ok: true, behind: [], board: { running: VERSION, newest: installed, from: 'installed' }, offline: !outOn('outboundUpdates') };   // (not asked of GitHub: 對外連線 off - asked again once it is on)
+      if (!isOn('versions') || !outOn('outboundUpdates')) return { ok: true, behind: [], board: { running: VERSION, newest: installed, from: 'installed', installed }, offline: !outOn('outboundUpdates') };   // (not asked of GitHub: 對外連線 off - asked again once it is on)
       const pm = await (deps.pluginManager || Plugins.pluginManager)(inst, { refresh: true, run: deps.pluginsRun });
       const published = pm && pm.checked && pm.latest && pm.latest['session-board'];
-      const board = { running: VERSION, newest: published || installed, from: published ? 'github' : 'installed' };
+      const board = { running: VERSION, newest: published || installed, from: published ? 'github' : 'installed', installed };
       return { ok: !!(pm && pm.checked), error: (pm && pm.error) || '', behind: ((pm && pm.behind) || []).map((b) => ({ name: b.name, from: b.from, to: b.to })), board };
     },
-    harnessDue: () => { if (!isOn('harness')) return []; const x = instNow().harness; return x ? [...new Set(x.installs.map((i) => i.project).filter(Boolean))].filter(isDir).map((p) => ({ folder: p, name: path.basename(p), st: Harness.stateOf(p) })).filter((p) => p.st.installed && p.st.due && p.st.due.length) : []; },
+    harnessDue: () => harnessFolders().map((p) => ({ folder: p, name: path.basename(p), st: Harness.stateOf(p) })).filter((p) => p.st.installed && p.st.due && p.st.due.length),
     startReview: async (folder) => { try { const c = channels.create(path.resolve(folder)); noteOpened(c.sessionId, 'health', path.basename(folder)); const r = channels.send(c.sessionId, '/harness:review'); fresh(); return r && r.ok === false ? r : { ok: true }; } catch (e) { return { ok: false, error: String(e.message || e) }; } },
     tell: (t, x) => (deps.tell || tell)(t, x),
   });
@@ -1899,17 +1907,24 @@ function createServer(token, port, deps = {}) {
           const lastOf = (...xs) => { const t = xs.filter((x) => Number.isFinite(x) && x > 0); return t.length ? Math.max(...t) : null; };
           const dayAt = (d) => (d ? new Date(d + 'T00:00:00').getTime() : null);
           const connected = inbox ? inbox.status().sources.filter((x) => x.on && x.configured).map((x) => x.name) : [];
+          // 開著 only when it would do something: not without what it needs (asked 2026-12-03: 額度預算 開著 with no budget set
+          // - budgetCheck returns at once; harnessDue is [] without harness; goal2.pending() is [] without goal2)
+          // (each from what its job runs on: budgetCheck's Budget.clean, harnessFolders, auto's cbmFolders, goal2Live - review
+          // 2026-12-03. deps.noTimers is the tests' own and not looked at here, so the rows can be tested)
+          const budgetSet = Budget.clean(config.value('budget', {})), harnessIn = harnessFolders(), cbmIn = auto ? auto.ops.cbmFolders() : [], goal2Here = goal2Live();
+          const asksGitHub = outOn('outboundUpdates') && isOn('versions');
+          const usd = (x) => '$' + Math.round(x).toLocaleString('en-US');
           const jobs = [
             { key: 'inbox', name: '收件抓取', what: '從連上的來源抓新訊息（' + (connected.join('、') || '沒有連上的來源') + '），抓完自動判讀', every: ib && ib.enabled && ib.pollMinutes ? '每 ' + ib.pollMinutes + ' 分鐘' : '只在按「現在抓取」時', on: !!(ib && ib.enabled && ib.pollMinutes && connected.length), last: inbox && inbox.last ? inbox.last.at : null, where: 'inbox' },
-            { key: 'check', name: '檢查更新', what: '向你的 GitHub（marketplace）問 plugin 與看板有沒有新版，有就顯示「有新版本」', every: '每天一次（失敗一小時後再試）', on: !!auto && outOn('outboundUpdates'), last: st.check ? st.check.at : null, where: 'settings' },
-            { key: 'update', name: '自動更新 plugin', what: '把這台電腦裝的 plugin 更新到 GitHub 上的最新版', every: '每天 ' + (cfg.updateAt || '09:00') + ' 之後一次', on: !!(auto && cfg.update) && outOn('outboundUpdates'), last: dayAt(st.updateDay), where: 'settings' },
-            { key: 'cbm', name: '程式碼索引重建', what: '裝了 cbm-guard 的專案，索引落後最新 commit 就重建', every: '每個專案每 6 小時看一次', on: !!(auto && cfg.cbm && isOn('cbm')), last: lastOf(...Object.values(st.cbmAt || {})), where: 'settings' },
-            { key: 'harness', name: 'harness 健檢', what: '該健檢的專案開一個對話跑 /harness:review', every: '每天 10:00 之後最多一個專案', on: !!(auto && cfg.harness), last: dayAt(st.harnessDay), where: 'settings' },
+            { key: 'check', name: '檢查更新', what: asksGitHub ? '向你的 GitHub（marketplace）問 plugin 與看板有沒有新版，有就顯示「有新版本」' : '比對這台電腦裝好的看板和正在跑的版本，裝了新的就顯示「有新版本」（' + (!isOn('versions') ? '這台沒有 plugin-manager' : '對外連線的「版本與更新」關著') + '：不會向 GitHub 查 plugin 與看板的新版）', every: '每天一次（失敗一小時後再試）', on: !!auto, last: st.check ? st.check.at : null, where: 'settings' },
+            { key: 'update', name: '自動更新 plugin', what: '把這台電腦裝的 plugin 更新到 GitHub 上的最新版', every: '每天 ' + (cfg.updateAt || '09:00') + ' 之後一次', on: !!(auto && cfg.update) && outOn('outboundUpdates') && isOn('versions'), last: isOn('versions') ? dayAt(st.updateDay) : null, where: 'settings' },
+            { key: 'cbm', name: '程式碼索引重建', what: '裝了 cbm-guard 的專案，索引落後最新 commit 就重建', every: '每個專案每 6 小時看一次', on: !!(auto && cfg.cbm) && cbmIn.length > 0, last: lastOf(...Object.values(st.cbmAt || {})), where: 'settings', missing: cbmIn.length ? '' : !isOn('cbm') ? '這台電腦沒有裝 cbm-guard' : !cbmScript() ? '找不到 cbm-guard 的索引檢查程式' : 'cbm-guard 沒有裝在任何專案（只裝在使用者層的不會檢查）' },
+            { key: 'harness', name: 'harness 健檢', what: '該健檢的專案開一個對話跑 /harness:review', every: '每天 10:00 之後最多一個專案', on: !!(auto && cfg.harness) && harnessIn.length > 0, last: dayAt(st.harnessDay), where: 'settings', missing: harnessIn.length ? '' : !isOn('harness') ? '這台電腦沒有裝 harness' : 'harness 沒有裝在任何專案（只裝在使用者層的不會健檢）' },
             { key: 'watchdog', name: '停住的對話', what: '對話卡住、撞到用量上限或伺服器錯誤時通知你，必要時叫它繼續', every: '每 30 秒', on: !!dog, last: null, where: 'settings' },
             { key: 'machine', name: '電腦負載', what: '看整台電腦的記憶體和 CPU，連續超過門檻就通知', every: '每 ' + MachineLib.EVERY / 1000 + ' 秒', on: !deps.noSchedules && pref('machineAlert'), last: null, where: 'settings' },
-            { key: 'budget', name: '額度預算', what: '這個月用量接近或超過你設的預算時通知', every: '每 10 分鐘', on: !deps.noSchedules, last: null, where: 'settings' },
-            { key: 'goal2tell', name: 'goal2 做完回報', what: '交給 goal2 的事做完、起它的那個對話已經沒在等時，把結果送回那個對話（需要 goal2 0.8.0 以上）', every: '每 60 秒', on: !deps.noSchedules && !deps.noTimers, last: goalToldAt, where: '' },
-            { key: 'monthly', name: '月用量存檔', what: '把上個月的用量算好存起來，用量頁不用每次重算', every: '每 6 小時看一次', on: true, last: null, where: '' },
+            { key: 'budget', name: '額度預算', what: budgetSet.monthly ? '這個月用量到預算 ' + usd(budgetSet.monthly) + ' 的 ' + budgetSet.warnPct + '% 和 100% 時通知' : '這個月用量接近或超過你設的預算時通知', every: '每 10 分鐘', on: !deps.noSchedules && budgetSet.monthly > 0, last: null, where: 'settings', missing: budgetSet.monthly ? '' : '還沒設預算' },
+            { key: 'goal2tell', name: 'goal2 做完回報', what: '交給 goal2 的事做完、起它的那個對話已經沒在等時，把結果送回那個對話（需要 goal2 0.8.0 以上）', every: '每 60 秒', on: !deps.noSchedules && goal2Here, last: goalToldAt, where: '', missing: goal2Here ? '' : '這台電腦沒有裝 goal2' },
+            { key: 'monthly', name: '月用量存檔', what: '把上個月的用量算好存起來，用量頁不用每次重算', every: '每 6 小時看一次', on: !!keeper, last: null, where: '' },
             { key: 'workdays', name: '假日行事曆', what: '有「工作天」排程時，抓今年與明年的國定假日', every: '每天一次', on: outOn('outboundHolidays') && schedules.list().some((s) => s.enabled && s.kind === 'custom' && s.rule && (s.rule.workday || /LW|FW/.test(s.rule.cron))), last: null, where: '' },
             { key: 'keepalive', name: '看板守護', what: '看板沒在跑時自動把它開回來（Windows 工作排程 SessionBoardKeepAlive）', every: '每 ' + Keepalive.EVERY_MIN + ' 分鐘', on: !!Keepalive.isOn(), last: null, where: 'settings' },
           ];
@@ -1922,7 +1937,14 @@ function createServer(token, port, deps = {}) {
           // 對外連線's 版本與更新 switched off since it was asked: nothing said to be new - one asked earlier today stood till tomorrow
           // (still new: a board installed here newer than this one - a restart, nothing asked outside - review 2026-12-02)
           if (check && !outOn('outboundUpdates')) check = Object.assign({}, check, { need: !!(check.board && check.board.from === 'installed' && newer(check.board.newest, check.board.running)), behind: [], outbound: false });
-          return send(res, 200, { on: !!auto, settings: auto ? auto.settings() : {}, log: auto ? auto.log() : [], check });
+          // without plugin-manager (never installed, or taken away since the check): no plugin is updated from here - only a
+          // newer board installed is news, and pressing it restarts the board (2026-12-03: on a colleague's computer it said
+          // 「有新版本，點我更新」 and, pressed, 「這台電腦沒有裝 plugin-manager」)
+          const pm = isOn('versions');
+          // (the board installed here, from the check - one asked of GitHub carries it as installed; an older check without
+          // it counts only when it was the installed one - review 2026-12-03)
+          if (check && !pm) { const b = check.board || {}, here = b.installed || (b.from === 'installed' ? b.newest : ''); check = Object.assign({}, check, { need: !!(here && newer(here, b.running)), behind: [], board: Object.assign({}, b, { newest: here || b.running, from: 'installed' }) }); }
+          return send(res, 200, { on: !!auto, settings: auto ? auto.settings() : {}, log: auto ? auto.log() : [], check, pm });
         }
         // goal2's runs (lib/goal2.js): the list, and one in detail. The run is named by its id; its folder is only ever
         // the one goal2 itself listed.
@@ -1957,7 +1979,7 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/skillwish') return send(res, 200, Object.assign(Wish.status(String(q.get('cwd') || '')), { outbound: outOn('outboundPlugins') }));
         // CLAUDE.md 面板 (lib/claudemd.js): the files Claude Code loads for a folder (none given: for every folder), checked
         if (p === '/api/claudemd') { const w = String(q.get('cwd') || ''); if (w && !knownFolder(w)) return send(res, 400, { ok: false, error: '這不是看板知道的專案資料夾' }); return send(res, 200, await cmdView(w)); }
-        if (p === '/api/pluginfit') { const w = String(q.get('cwd') || ''); return send(res, 200, Object.assign({ state: 'none' }, fits.get(fitKey(w)) || {}, { outPlugins: outOn('outboundPlugins'), installing: fitBusy.has(fitKey(w)), asking: fitAsking.has(fitKey(w)), wishing: fitWishing.has(fitKey(w)), wish: Object.assign(Wish.status(w), { outbound: outOn('outboundPlugins') }), canRun: !!Plugins.rootOf('plugin-manager', instNow()) })); }
+        if (p === '/api/pluginfit') { const w = String(q.get('cwd') || ''), had = fits.get(fitKey(w)) || {}; let rd = had.result; if (rd && w) { try { rd = (deps.pluginfitAnnotate || PluginFit.annotate)(rd, w); } catch (e) { rd = had.result; } } return send(res, 200, Object.assign({ state: 'none' }, had, rd ? { result: rd } : {}, { outPlugins: outOn('outboundPlugins'), installing: fitBusy.has(fitKey(w)), asking: fitAsking.has(fitKey(w)), wishing: fitWishing.has(fitKey(w)), wish: Object.assign(Wish.status(w), { outbound: outOn('outboundPlugins') }), canRun: !!Plugins.rootOf('plugin-manager', instNow()) })); }
         if ((p === '/api/goals' || p === '/api/goals/status') && !isOn('goal2')) return send(res, p === '/api/goals' ? 200 : 404, p === '/api/goals' ? { installed: false, runs: [] } : { ok: false, error: '這台電腦沒有裝 goal2' });
         if (p === '/api/goals') { const l = await goal2.list(); return send(res, 200, { installed: l.installed, version: l.version || '', error: l.error || '', runs: l.runs || [] }); }
         if (p === '/api/model/default') { const r = ModelDefault.get({ seen: String(q.get('seen') || '') }); return send(res, r.ok ? 200 : 409, r); }
@@ -2315,7 +2337,11 @@ function createServer(token, port, deps = {}) {
         const k = fitKey(cwd), had = fits.get(k);
         if (!had || had.state !== 'done') return send(res, 409, { ok: false, error: '先做一次分析' });
         const want = new Set(Array.isArray(body.refs) ? body.refs.filter((x) => typeof x === 'string') : []);
-        const items = had.result.plugins.filter((x) => want.has(x.ref));
+        // (switched off - in your own settings or the folder's - since the analysis: not installed back, whatever the page
+        // sent; review 2026-12-03)
+        const off = PluginFit.switchedOff(cwd);
+        const items = had.result.plugins.filter((x) => want.has(x.ref) && !off.has(x.ref)), skipped = had.result.plugins.filter((x) => want.has(x.ref) && off.has(x.ref)).map((x) => x.ref);
+        if (!items.length && had.result.plugins.some((x) => want.has(x.ref))) return send(res, 409, { ok: false, error: '選的外掛在你自己或這個專案的設定裡是關掉的，看板不會替你打開；要用的話，在這個專案的 .claude/settings.local.json 把它設成 true' });
         if (!items.length) return send(res, 400, { ok: false, error: '沒有選要裝的 plugin' });
         if (!outOn('outboundPlugins')) return send(res, 409, { ok: false, error: OUT_OFF + '（外掛搜尋與推薦）', outbound: false });
         if (fitBusy.has(k)) return send(res, 409, { ok: false, error: '這個資料夾正在安裝，等它裝完' });
@@ -2329,7 +2355,7 @@ function createServer(token, port, deps = {}) {
           const applied = Object.assign({}, now.applied || {}); for (const d of done) applied[d.ref] = { ok: d.ok, note: d.note, at: Date.now() };
           fits.set(k, Object.assign({}, now, { applied })); fitSave();
         }
-        return send(res, 200, { ok: done.every((d) => d.ok), results: done });
+        return send(res, 200, { ok: done.every((d) => d.ok), results: done, skipped });
       }
       // CLAUDE.md 面板 (lib/claudemd.js). cwd '' is the office's 全域 one (the files every folder loads); a folder must be
       // one the board knows. The model's runs are read-only (lib/aside.js explain); only 套用 and 復原 write, and only a
@@ -2469,7 +2495,7 @@ function createServer(token, port, deps = {}) {
       }
       if (p === '/api/plugins/update') {
         const inst = (deps.pluginsInstalled || Plugins.installed)(); const root = Plugins.rootOf('plugin-manager', inst);
-        if (!root) return send(res, 400, { ok: false, error: '這台電腦沒有裝 plugin-manager' });
+        if (!root) return send(res, 409, { ok: false, error: '這台電腦沒有裝 plugin-manager' });
         const u = await updatePlugins();
         if (u.ok && auto) auto.recheck();   // what is still to update is asked again on the next round, not assumed
         return send(res, u.ok ? 200 : 500, u);

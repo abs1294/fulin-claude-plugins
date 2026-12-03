@@ -68,13 +68,16 @@ class Auto {
       }
       const today = dayOf(now);
       // ── plugin versions ── (before the check below: what it updated is not then shown as still to update)
-      if (cfg.update && this.ops.update && (!this.ops.canUpdate || this.ops.canUpdate()) && st.updateDay !== today && minutesOf(now) >= hhmm(cfg.updateAt)) {
+      // (nothing to update with - plugin-manager not here: not begun, so the day is not marked done - installed later that
+      // day, the update is made that day; review 2026-12-03)
+      if (cfg.update && this.ops.update && (!this.ops.canUpdate || this.ops.canUpdate()) && (!this.ops.updater || this.ops.updater()) && st.updateDay !== today && minutesOf(now) >= hhmm(cfg.updateAt)) {
         st.updateDay = today;
         st.check = null;   // asked again just below, after this update
         const r = await this.ops.update();
+        // (nothing to update with - plugin-manager not here: not noted as 「都已是最新版」, nothing was asked - review 2026-12-03)
         const what = r.ok ? (r.summary || '都已是最新版') : '沒有更新成：' + (r.error || '').slice(0, 200);
-        note('update', 'plugin 更新：' + what, r.ok);
-        if (!r.ok || /更新|updated|→/.test(r.summary || '')) tell(r.ok ? 'plugin 已更新' : 'plugin 沒有更新成', what + (r.ok ? '。用到它們的專案，Claude Code 要重開才會用新版。' : ''));
+        if (!r.skipped) note('update', 'plugin 更新：' + what, r.ok);
+        if (!r.skipped && (!r.ok || /更新|updated|→/.test(r.summary || ''))) tell(r.ok ? 'plugin 已更新' : 'plugin 沒有更新成', what + (r.ok ? '。用到它們的專案，Claude Code 要重開才會用新版。' : ''));
       }
       // ── is there something to update (read only) ── once a day; a check that failed (offline) is tried again after an hour
       // a check made while another board version ran (restarted since: by /session-board or the button) is old as well

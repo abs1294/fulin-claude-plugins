@@ -12,10 +12,12 @@ const NODE_MIN = '22.5.0';
 // Every one of these is worth having for anybody using the board; the second set is for some kinds of work.
 const CORE = [
   { plugin: 'cc-statusline', min: '1.11.0', gives: '左下的額度、每個對話的花費與 context、壓縮次數、戰情室的每月用量', without: '這些地方全是空的：看板不自己算用量' },
-  { plugin: 'plugin-manager', min: '', gives: '哪些 plugin 有新版、一鍵全部更新；/session-board 每次開也靠它把 plugin 更新到最新', without: '看不到有沒有新版，/session-board 也不會順便更新' },
-  { plugin: 'goal2', min: '', gives: '交辦一件事讓它做到完成為止、排到額度回來再跑，做完把結果送回起它的對話（排程頁）', without: '排程頁沒有 goal 的紀錄，外掛頁沒有交辦' },
 ];
+// (goal2 and plugin-manager: optional - asked 2026-12-03, goal2 the same day after plugin-manager; plugin-manager: for those who use many of these plugins - asked 2026-12-03: "it should not be a must like cc-statusline";
+// without it the board still says a newer board is installed and restarts to it)
 const MORE = [
+  { plugin: 'goal2', min: '', gives: '交辦一件事讓它做到完成為止、排到額度回來再跑，做完把結果送回起它的對話（排程頁）', without: '排程頁沒有 goal 的紀錄，外掛頁沒有交辦' },
+  { plugin: 'plugin-manager', min: '', gives: '用了很多 fulin plugin 的人：哪些有新版、一鍵全部更新；/session-board 每次開也順便更新', without: 'fulin plugin 要更新時自己跑 claude plugin update；看板有新版時照樣會提示重開' },
   { plugin: 'harness', min: '', gives: '專案健檢、流程圖、待核可項目（辦公室房間）', without: '辦公室房間沒有 harness 狀態，外掛頁沒有健檢' },
   { plugin: 'qa-webwright', min: '', gives: '辦公室房間顯示那個專案最近幾次瀏覽器測試的結果', without: '房間裡看不到測試結果' },
   { plugin: 'cbm-guard', min: '', gives: '程式碼索引過期時提醒、一鍵重建', without: '房間裡不會提醒索引過期' },
@@ -59,7 +61,7 @@ function check(f) {
   ];
   // updated through plugin-manager (all of them at once): without it there is no update button, it says so
   const pm = !!inst['plugin-manager'];
-  const upd = (x) => (pm && outUpdates ? { kind: 'update', plugin: x.plugin } : null), viaPm = !pm ? '（先裝 plugin-manager 才能在這裡更新）' : outUpdates ? '' : (f.outAll === false ? '（對外連線關著，不在這裡更新）' : '（對外連線的「版本與更新」關著，不在這裡更新）');
+  const upd = (x) => (pm && outUpdates ? { kind: 'update', plugin: x.plugin } : null), viaPm = !pm ? '' : outUpdates ? '' : (f.outAll === false ? '（對外連線關著，不在這裡更新）' : '（對外連線的「版本與更新」關著，不在這裡更新）');
   const plug = (x) => {
     const have = inst[x.plugin], newest = latest[x.plugin] || '';
     const base = { key: x.plugin, name: x.plugin, gives: x.gives, without: x.without };
@@ -70,8 +72,10 @@ function check(f) {
     // where it is first: one that works for every conversation only when it is yours, not yours - installed for you, whatever
     // its version (an update would leave it where it was)
     if (where && EVERYWHERE.has(x.plugin)) return item(Object.assign(base, { state: 'stale', detail: [where + '：其他專案的對話不會有這些數字', noInstall].filter(Boolean).join('。'), action: install(x) }));
-    if (x.min && vcmp(have.newest, x.min) < 0) return item(Object.assign(base, { state: 'old', detail: '目前 ' + have.newest + '，要 ' + x.min + ' 以上' + viaPm, action: upd(x) }));
-    if (newest && vcmp(have.newest, newest) < 0) return item(Object.assign(base, { state: 'old', detail: '目前 ' + have.newest + '，有新版 ' + newest + viaPm, action: upd(x) }));
+    // (without plugin-manager - optional, for those who use many of these: the command to run, and it as the other way - review 2026-12-03)
+    const by = pm ? viaPm : '。在終端機跑 claude plugin update ' + x.plugin + '@fulin-plugins（裝在專案的加 --scope project，在那個專案資料夾跑），或裝 plugin-manager 在這裡一鍵更新';
+    if (x.min && vcmp(have.newest, x.min) < 0) return item(Object.assign(base, { state: 'old', detail: '目前 ' + have.newest + '，要 ' + x.min + ' 以上' + by, action: upd(x) }));
+    if (newest && vcmp(have.newest, newest) < 0) return item(Object.assign(base, { state: 'old', detail: '目前 ' + have.newest + '，有新版 ' + newest + by, action: upd(x) }));
     return item(Object.assign(base, { state: 'ok', detail: [have.newest ? '目前 ' + have.newest : '', where].filter(Boolean).join('，') }));
   };
   const core = CORE.map(plug);

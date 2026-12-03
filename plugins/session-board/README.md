@@ -110,7 +110,7 @@ node plugins/session-board/scripts/start.js --stop     # 停止
 - 接著**叫它做第一件事**：選一個資料夾（用過的列在下拉選單；一個都沒有時貼路徑或按「選擇資料夾…」），點一句現成的問題（「這個專案在做什麼？」等三句），就開一個新對話、直接送出。
 - **開始使用**五步，做了會自己打勾、上面有進度條：開第一個對話、按「改了什麼」、在「改了什麼」框選幾行請它重改、讓手機連得進來、交辦一件事讓它做到完成。「改了什麼」與框選送出記在這個瀏覽器裡；手機與交辦由看板判斷。五步都做過就不再出現。
 - **它還能做什麼**：六張卡片，每張一個看板畫面的小樣（用看板自己的樣式畫、內容是範例，不是截圖，所以不會帶到你的專案名稱）、一句好處，需要時一個去那裡的按鈕。
-- **這台電腦還缺一點東西**：只在必要的（Node.js、Claude Code、終端機）或每個人都該裝的 plugin（cc-statusline、plugin-manager、goal2）有缺時才出現在最下面，每項寫少了它會怎樣，附「安裝」（裝在使用者層）、「全部更新」（plugin-manager 一次更新全部）或「去設定」。cc-statusline 只裝在專案層、或裝了但額度資料沒在更新，也算缺。重開機後有可以開回來的終端機 session 時，最上面多一行，按了到辦公室還原。
+- **這台電腦還缺一點東西**：只在必要的（Node.js、Claude Code、終端機）或每個人都該裝的 plugin（cc-statusline；goal2 和 plugin-manager 是選配，列在「看工作需要的」，plugin-manager 是用了很多 fulin plugin 的人才要裝）有缺時才出現在最下面，每項寫少了它會怎樣，附「安裝」（裝在使用者層）、「全部更新」（plugin-manager 一次更新全部）或「去設定」。cc-statusline 只裝在專案層、或裝了但額度資料沒在更新，也算缺。重開機後有可以開回來的終端機 session 時，最上面多一行，按了到辦公室還原。
 - 夠寬時左右兩欄：左邊是開新對話，右邊是開始使用還沒做完的步驟；五步都做過，右邊改放「它還能做什麼」。首頁不列對話：誰在等你、接著做哪個，看左邊清單。已經在用的人（你說過話的對話有 5 個以上，或五步都做過）不再顯示開場，左邊標題改成「開一個新對話」，右上角有「看給新手的首頁 ›」；網址 `#welcome` 也直接打開新手版（把看板介紹給別人前，自己先看看對方會看到什麼），按「‹ 回到我的首頁」或左上的首頁回來。
 - 誰在等你看左邊清單，對話與沒開著的對話看辦公室。手機上第一頁是清單，看不到這一頁。
 
@@ -276,7 +276,7 @@ node lib/decide.js --question 路徑/我的題目.json --model haiku < 一段文
 
 ## 外掛分析與找外掛
 
-辦公室每個房間的「外掛分析」：照 plugin-manager 的 setup-plugins，讀那個資料夾的 CLAUDE.md、README 和檔案類型，從你的 plugin 庫、profile 和推薦清單（plugin-manager 的 `recommends.json`）挑適合的，也列出已經裝的、可以考慮拿掉的。分析只讀不改，約 1 到 3 分鐘；勾選後按「套用」才裝，一律裝在那個資料夾（marketplace 型用 `claude plugin install --scope project`，skill 合集型只抓那個 skill 的資料夾，複製到 `.claude/skills/`）。下面可以追問，回答可能改上面的清單。
+辦公室每個房間的「外掛分析」：照 plugin-manager 的 setup-plugins，讀那個資料夾的 CLAUDE.md、README 和檔案類型，從你的 plugin 庫、profile 和推薦清單（plugin-manager 的 `recommends.json`）挑適合的，也列出已經裝的、可以考慮拿掉的，每一個標出裝在哪一層（全域，或只有這個專案）；全域的會說明只在這個專案關掉的做法，不叫你整個移除。需要語言伺服器程式的（例如 csharp-lsp 要 csharp-ls），看板會先查這台電腦的 PATH 和常見安裝位置有沒有，交給分析判斷，也標在建議卡上。可以考慮拿掉的，每一項底下寫怎麼拿掉：全域的建議寫在這個專案的 settings.local.json（只影響你）。「這個資料夾有哪些外掛」照 Claude Code 的順序算：你的 ~/.claude/settings.json 關掉的不算，專案的 settings.json、settings.local.json 可以再打開或關掉。照這個順序算下來是關掉的，當成你或專案的決定，不會被推薦回來。名稱或語言對得上不算理由，建議要寫得出在這個專案具體拿來做什麼。分析只讀不改，約 1 到 3 分鐘；勾選後按「套用」才裝，一律裝在那個資料夾（marketplace 型用 `claude plugin install --scope project`，skill 合集型只抓那個 skill 的資料夾，複製到 `.claude/skills/`）。下面可以追問，回答可能改上面的清單。
 
 **找外掛**：在追問裡許願（「我想要一個做簡報的 skill」），Claude 照 [skill-fetch](https://github.com/girofu/skill-fetch) 的方法到 SkillsMP、GitHub、skills.sh 等 skill 庫找、評分；找到、而且有 GitHub 資料夾網址的，列進清單讓你勾選套用。實測一次約半分鐘、約 0.2 美元。
 

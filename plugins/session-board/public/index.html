@@ -271,6 +271,7 @@
   /* working, but nothing has happened for ten minutes (the same test as the office page's red desk) */
   .item.stuck .dot { background: var(--dot-stuck); animation: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot-stuck) 28%, transparent); } .item.stuck .m { color: var(--red); }
   .dot.done { background: var(--dot-done); }
+  .dot.sched { background: transparent; box-shadow: inset 0 0 0 2.5px var(--dot-run); }   /* a schedule to come: alive, not working now */
   /* working: a ring that keeps spreading out from it (the dot itself stays full, never fades) */
   .dot.running { background: var(--dot-run); position: relative; }
   /* only the ring moves (a dot that grows and shrinks looked bad): a copy of the dot behind it that grows to 9px around it
@@ -443,6 +444,7 @@
   .sysjob.off .tag { color: var(--dim); }
   .sysjob .sj-what { color: var(--ink); font-size: var(--fs-md); margin-top: 2px; }
   .sysjob .sj-when { color: var(--dim); font-size: var(--fs-sm); margin-top: 2px; }
+  .sysjob .sj-miss { color: var(--ink); font-size: var(--fs-sm); margin-top: 2px; }
   .fit-thread { padding: 0 16px; display: flex; flex-direction: column; gap: 8px; }
   .fit-thread .msg.user { align-self: flex-end; max-width: 85%; background: var(--bubble); border-radius: var(--r-l); padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .fit-thread .msg.assistant { min-width: 0; overflow-wrap: anywhere; }
@@ -483,6 +485,10 @@
   details.fit-fold > summary { cursor: pointer; padding: 10px 12px; font-size: var(--fs-sm); font-weight: 600; color: var(--dim); }
   .fit-item { padding: 6px 12px; display: grid; gap: 2px; font-size: var(--fs-sm); border-top: 1px solid var(--rule, var(--line)); }
   .fit-item span { color: var(--dim); }
+  .fit-item-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .fit-item .fit-chip.wide { border-color: var(--amber); background: var(--amber-soft); color: var(--ink); }
+  .fit-item .fit-how { font-size: var(--fs-xs); overflow-wrap: anywhere; }
+  .pf-need { font-size: var(--fs-xs); } .pf-need.ok { color: var(--green); } .pf-need.no { color: var(--red); }
   .fit-foot { padding: 8px 12px 10px; font-size: var(--fs-xs); color: var(--dim); border-top: 1px solid var(--rule, var(--line)); }
   .fit-ask { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--rule, var(--line)); margin-top: 8px; }
   .fit-ask textarea.grow { max-height: 40vh; }
@@ -557,6 +563,8 @@
   .desk.wait .face, .rail-t.wait .face { background: var(--amber); } .desk.wait .face i, .rail-t.wait .face i { background: var(--amber); }
   .desk.stuck .face, .rail-t.stuck .face { background: var(--red); } .desk.stuck .face i, .rail-t.stuck .face i { background: var(--red); }
   .desk.run .face, .rail-t.run .face { background: var(--dot-run); } .desk.run .face i, .rail-t.run .face i { background: var(--dot-run); }
+  .desk.sched .face i { background: var(--bg); box-shadow: inset 0 0 0 2.5px var(--dot-run); }   /* 排程中: alive, not working now - as the list's hollow dot */
+  .desk.sched .tag { color: color-mix(in srgb, var(--dot-run) 60%, var(--ink)); }
   .desk.done .face, .rail-t.done .face { background: var(--dot-done); } .desk.done .face i, .rail-t.done .face i { background: var(--dot-done); }
   @media (prefers-reduced-motion: reduce) { .desk.run .face i::after, .rail-t.run .face i::after { animation: none; } }
   .desk .dt { font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -771,7 +779,7 @@
   .head .who .sline { display: flex; gap: 16px; align-items: baseline; }
   .head .who .sline > .s { min-width: 0; flex: 0 1 auto; } .head .who .sline > .s.mode { flex: 0 1 auto; max-width: 60%; }
   .head .more-acts, .head > .head-acts { display: none; }
-  .head .who .s b.yours { color: var(--amber); } .head .who .s b.running { color: var(--green); } .head .who .s b.review { color: color-mix(in srgb, var(--dot-done) 82%, var(--ink)); }   /* 做完了, as blue as in the list */
+  .head .who .s b.yours { color: var(--amber); } .head .who .s b.running { color: var(--green); } .head .who .s b.sched { color: color-mix(in srgb, var(--dot-run) 75%, var(--ink)); } .head .who .s b.review { color: color-mix(in srgb, var(--dot-done) 82%, var(--ink)); }   /* 做完了, as blue as in the list */
 
   .scroll { flex: 1; overflow-y: auto; min-height: 0; }
   .scrollwrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -1196,6 +1204,7 @@
   .task-chip .dot { margin-top: 0; }
   .task-chip { white-space: nowrap; }
   .task-chip .chip-time { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .task-chip .cron-ic { width: 14px; height: 14px; flex: none; color: var(--dim); }
   .task-rows { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .tasks[hidden] { display: none; }
   .tk { display: flex; align-items: center; gap: 8px; padding: 2px 0; min-width: 0; }
@@ -1543,6 +1552,7 @@
      Clicks go through it to what is under it. */
   #said { position: fixed; left: 50%; top: calc(12px + env(safe-area-inset-top, 0px)); transform: translate(-50%, calc(-100% - 40px)); opacity: 0; pointer-events: none; background: var(--ink); color: var(--bg); border-radius: var(--r-m); padding: 8px 14px; font-size: var(--fs-md); max-width: min(calc(92vw / var(--zv, var(--z, 1))), 640px); transition: transform .15s ease-out, opacity .15s ease-out; z-index: 5; box-shadow: var(--sh-pop); }
   #said.on { transform: translate(-50%, 0); opacity: 1; }
+  #said.long { pointer-events: auto; max-height: 50vh; overflow-y: auto; cursor: pointer; }
   /* the board not answering: a band over the top of every page, on a phone too */
   #downBar { position: fixed; left: 0; right: 0; top: 0; z-index: 80; padding: 8px 14px; padding-top: calc(8px + env(safe-area-inset-top, 0px)); background: var(--red); color: var(--bg); font-size: var(--fs-md); text-align: center; overflow-wrap: anywhere; }
   #said.bad { background: var(--red); color: var(--bg); }
@@ -1761,6 +1771,9 @@
        more than fit, there are none, and the row has the width. */
     :root[data-skin] .nav-wrap { --aw: 22px; --rp: 2px; display: flex; align-items: center; }
     :root[data-skin] .nav-wrap > .side-nav { flex: 1 1 auto; min-width: 0; }
+    /* a line under the row, between it and the list (asked 2026-12-03): drawn over the row's own bottom padding, so nothing
+       moves and as many tiles fit as before; the looks' --rule is see-through, so it is the ink, faint */
+    :root[data-skin] .nav-wrap::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 1px; background: color-mix(in srgb, var(--ink) 12%, transparent); pointer-events: none; }
     /* (with the arrows there, they keep the row off the column's edges: its own side padding goes, a tile more fits) */
     :root[data-skin] .nav-wrap.rolling > .side-nav { padding-left: var(--rp); padding-right: var(--rp); scroll-padding-inline: var(--rp); }
     :root[data-skin] { --nav-arrow-bg: var(--bg); --nav-arrow-fill: color-mix(in srgb, var(--ink) 7%, var(--nav-arrow-bg)); --nav-arrow-hover: color-mix(in srgb, var(--ink) 14%, var(--nav-arrow-bg)); }
@@ -2415,6 +2428,7 @@
   /* the state colours of each look (--dot-*), as the dots in the side list; 做完了 its own colour, never the running one */
   .lrow.wait .ldot { background: var(--dot-wait); } .lrow.wait em { color: color-mix(in srgb, var(--dot-wait) 70%, var(--ink)); }
   .lrow.stuck .ldot { background: var(--dot-stuck); } .lrow.stuck em { color: color-mix(in srgb, var(--dot-stuck) 80%, var(--ink)); }
+  .lrow.sched .ldot { background: transparent; box-shadow: inset 0 0 0 2px var(--dot-run); } .lrow.sched em { color: color-mix(in srgb, var(--dot-run) 75%, var(--ink)); }
   .lrow.run .ldot { background: var(--dot-run); } .lrow.run em { color: color-mix(in srgb, var(--dot-run) 75%, var(--ink)); }
   .lrow.done .ldot { background: var(--dot-done, var(--green)); } .lrow.done em { color: color-mix(in srgb, var(--dot-done, var(--green)) 80%, var(--ink)); }
   .home-new .choice, .home-new > h3, .home-new > .hint { align-self: stretch; }
@@ -3215,7 +3229,12 @@ function folderButton(input, then) {
 const STATUS = { waiting: '等你回應', busy: '執行中', background: '背景工作中', idle: '做完了', unknown: '狀態不明' };
 // (yours, and not waiting on an answer: done, for you to look at - drawn blue, not amber: review)
 const reviewOf = (s) => (s && s.group === 'yours' && s.status === 'idle' ? ' review' : '');   // (idle only: working, in the background or not known is not done - review 2026-12-02)
-const statusText = (s) => s.group === 'stale' ? '閒置' : s.group === 'quiet' ? '閒置' : s.status === 'idle' ? (s.owner === 'board' ? '做完了，等你看' : '做完了，等你指示') : (STATUS[s.status] || STATUS.unknown);
+// a schedule of its own still to come (server.js keptForCrons) and nothing else going on in it - not working, not waiting
+// for you: 排程中 and when, a hollow dot in the running colour - not 閒置 and grey (asked 2026-12-03: "有排程在跑，不應該是灰點點")
+const cronNext = (s) => { const n = ((s && s.crons) || []).map((x) => x.next).filter(Boolean); return n.length ? Math.min(...n) : 0; };
+const onSchedule = (s) => !!cronNext(s) && s.status !== 'busy' && s.status !== 'waiting' && s.status !== 'background' && s.group !== 'yours';
+const cronWhen = (n) => { const t = new Date(n); return (t.toDateString() === new Date().toDateString() ? '' : (t.getMonth() + 1) + '/' + t.getDate() + ' ') + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
+const statusText = (s) => onSchedule(s) ? '排程中 · 下次 ' + cronWhen(cronNext(s)) : s.group === 'stale' ? '閒置' : s.group === 'quiet' ? '閒置' : s.status === 'idle' ? (s.owner === 'board' ? '做完了，等你看' : '做完了，等你指示') : (STATUS[s.status] || STATUS.unknown);
 
 // how long something has been going on ('已經 剛剛' reads wrong: 2026-11-23)
 const waited = (ms) => { const a = ago(ms); return a === '剛剛' ? '剛開始' : '已經 ' + a; };
@@ -3280,12 +3299,14 @@ function swipeRow(e, key) {
   return e;
 }
 let saidTimer = 0;
-function say(text, bad) {
+// ms: how long it stays (a long list said on a press, read on a phone: longer - review 2026-12-03)
+function say(text, bad, ms) {
   const s = $('said');
   s.textContent = osWord(text); if (!bad) ld(s);   // on a Mac, in its words (Finder, Terminal …) like the rest of the page
-  s.className = 'on' + (bad ? ' bad' : '');
+  s.className = 'on' + (bad ? ' bad' : '') + (ms ? ' long' : '');
+  s.onclick = ms ? () => { clearTimeout(saidTimer); s.className = ''; } : null;
   clearTimeout(saidTimer);
-  saidTimer = setTimeout(() => { s.className = ''; }, bad ? 9000 : 3500);
+  saidTimer = setTimeout(() => { s.className = ''; }, ms || (bad ? 9000 : 3500));
 }
 
 /* ── markdown: escape everything first, then add a fixed set of tags ── */
@@ -3619,6 +3640,24 @@ function navSetup() {
     b.addEventListener('keydown', (e) => { if (e.key === 'Escape' && navDrag === k) { e.preventDefault(); return end(false); } if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return; e.preventDefault(); navSave(navMoved(k, e.key === 'ArrowUp' ? -1 : 1)); });
   }
 }
+// 外掛分析: where an installed plugin is, and how to take it away for that kind (asked 2026-12-03: all five on the list
+// were user-wide, and "claude plugin uninstall" would have taken them from every project)
+const FIT_LAYER = { user: '全域', project: '這個專案', local: '這個專案・只有你', settings: '這個專案的設定', 'settings-local': '這個專案的設定・只有你', skill: '這個專案的 skill' };
+// one line for one item, for the layers it is in (review 2026-12-03: one note for all of them told an item that is both
+// user-wide and this project's to uninstall the project's copy - and it stayed on, through the user-wide one)
+function fitHow(x) {
+  if (!x || typeof x.ref !== 'string') return '';
+  const w = x.where || [], name = x.ref.split('@')[0], ref = x.ref;
+  const here = w.includes('project') || w.includes('local'), mine = '在這個資料夾跑 claude plugin uninstall ' + ref + ' --scope ' + (w.includes('project') ? 'project' : 'local') + (w.includes('project') && w.includes('local') ? '，再用 --scope local 拿掉只有你的那份' : '') + (w.includes('project') ? '（--scope project 改的是這個專案的 .claude/settings.json，通常跟著專案進 git，會影響一起用這個專案的人）' : '');
+  // (in both: each copy told how to take it away - review 2026-12-03: the project's one was only mentioned)
+  if (w.includes('user')) return '裝在全域，所有專案都在用；uninstall 會從每個專案拿掉。只想在這個專案不用：在這個專案的 .claude/settings.local.json 的 enabledPlugins 加上 "' + ref + '": false（只影響你；寫進 settings.json 會連一起用這個專案的人也關掉）'
+    + (here ? '。這個專案另外也裝了一份：上面那樣設了它在這裡就不開；要連這份一起拿掉，' + mine + '。只拿掉這份的話，全域那份還是會讓它開著。' : '。');
+  if (here) return '裝在這個專案：' + mine + '。';
+  if (w.includes('settings-local')) return '是這個專案的 .claude/settings.local.json 把它打開：把 enabledPlugins 裡 "' + ref + '" 那一筆改成 false 或拿掉。';
+  if (w.includes('settings')) return '是這個專案的 .claude/settings.json 把它打開：把 enabledPlugins 裡 "' + ref + '" 那一筆改成 false 或拿掉（這個檔通常跟著專案進 git，會影響一起用這個專案的人）。';
+  if (w.includes('skill')) return '從 skill 合集複製進來的：刪掉這個專案的 .claude/skills/' + name + ' 資料夾。';
+  return '';
+}
 // Opened by the board itself (the server's openedBy): what the row says, and whose its first words are.
 const OPENED = { schedule: ['排程開的', '排程'], health: ['健檢開的', '健檢'], line: ['小秘書開的', '小秘書'] };
 const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.openedBy.by][0] : '');
@@ -3691,7 +3730,7 @@ function listRows(list) {
         m.dataset.label = statusText(s);
         // which folder it is in: on the row itself, since the list is no longer set out by folder
         m.dataset.folder = s.folder || '(沒有資料夾)'; m.dataset.cwd = s.cwd || ''; m.dataset.said = s.saidAt || '';
-        b.append(el('span', 'dot ' + s.group + reviewOf(s)), el('span', 't', s.title), m);
+        b.append(el('span', 'dot ' + s.group + reviewOf(s) + (onSchedule(s) ? ' sched' : '')), el('span', 't', s.title), m);
         // pinned: a pin under the dot; not pinned: the same place shows an empty one while the pointer is on the row - pressed,
         // pinned or not (the row itself opens the conversation; on a phone, in the conversation's 「⋯」)
         // (a hidden row: no pin offered - one pinned keeps its pin, the way to take it off)
@@ -3872,7 +3911,7 @@ function homePick(btn) {
   const open = sessions.filter((s) => !s.hidden && !s.headless);
   if (open.length) {
     const list = [...open].sort((a, b) => PICK_RANK[deskState(a)] - PICK_RANK[deskState(b)] || (b.activeAt || 0) - (a.activeAt || 0));
-    const row = (s) => { const st = deskState(s); return { kind: st, title: s.title, state: DESK[st], where: s.folder || '', go: () => homeGoOn(s.sessionId) }; };
+    const row = (s) => { const st = deskState(s), sch = st === 'idle' && onSchedule(s); return { kind: st + (sch ? ' sched' : ''), title: s.title, state: sch ? statusText(s) : DESK[st], where: s.folder || '', go: () => homeGoOn(s.sessionId) }; };
     const FEW = 6, few = FEW;
     const g = lgroup(list.slice(0, few).map(row));
     if (list.length > few) {
@@ -5699,14 +5738,15 @@ function fillOffice(yours) {
     if (cwd && layoutAll()) { const fx = [...head.querySelectorAll(':scope > .fit')]; if (fx.length) head.insertBefore(moreMenu(fx, '「' + r.folder + '」的更多操作'), head.lastElementChild); }
     const desks = el('div', 'desks');
     for (const { s: o, st } of r.open) {
-      const d = el('button', 'desk ' + st); d.type = 'button'; d.dataset.sid = o.sessionId;
+      const sch = st === 'idle' && onSchedule(o);   // (排程中, as on the left - asked 2026-12-03; counted and filtered as 閒置: nothing for you to do)
+      const d = el('button', 'desk ' + st + (sch ? ' sched' : '')); d.type = 'button'; d.dataset.sid = o.sessionId;
       const face = el('span', 'face', initials(o.title)); face.append(el('i')); face.setAttribute('aria-hidden', 'true');
       const mid = el('span');
       const since = st === 'stuck' ? Math.max(o.activeAt, o.since || 0) : o.since;
       const line = el('span', 'ds'); line.dataset.since = String(since || now); line.dataset.text = (q ? offMark(o) : '') + (q && saidIn[o.sessionId] ? hitText(saidIn[o.sessionId]) + ' · ' : '') + (o.owner === 'board' ? '看板 · ' : '終端機 · ') + (st === 'stuck' ? '沒有動靜已 ' : ''); line.textContent = line.dataset.text + ago(now - Number(line.dataset.since));
       const t = el('span', 'dt', o.title || '(沒有標題)'); t.style.display = 'block'; line.style.display = 'block';
       mid.append(t, line); mid.style.minWidth = '0';
-      d.append(face, mid, el('span', 'tag', DESK[st]));
+      d.append(face, mid, el('span', 'tag', sch ? statusText(o) : DESK[st]));
       d.title = (o.title || '') + (o.lastUser ? '\n你：' + o.lastUser : '');
       d.addEventListener('click', () => openChat(o.sessionId));
       desks.append(d);
@@ -6283,6 +6323,8 @@ async function openPluginFit(folder, cwd) {
         const name = el('div', 'pf-name'); name.append(el('b', '', x.ref.split('@')[0]), el('span', 'pf-src', x.ref.split('@')[1] || ''), el('span', 'fit-chip small', x.skillCopy ? 'skill' : 'plugin'));
         t.append(name);
         if (x.why) t.append(el('div', 'pf-why', x.why));
+        // (a language server the plugin starts: whether it is on this computer - without it the plugin only reports "not found")
+        for (const n of x.needs || []) t.append(el('div', n.ok ? 'pf-need ok' : 'pf-need no', n.ok ? '要用到 ' + n.cmd + '：這台電腦已經有' : '這台電腦找不到 ' + n.cmd + '（看板查了 PATH 和常見的安裝位置）：要先裝好它，這個外掛才起得來，否則只會報找不到指令。剛裝好的，約一分鐘後重開這個面板才會更新'));
         const sub = [x.from + (x.note ? '：' + x.note : ''), x.skillCopy ? '只抓這個資料夾，複製到這個專案的 .claude/skills/' : ''].filter(Boolean).join('　');
         if (sub) t.append(el('div', 'pf-sub', sub));
         if (a) t.append(el('div', a.ok ? 'pf-ok' : 'pf-no', a.ok ? '已裝好' + (a.note ? '：' + a.note : '') : '沒裝成：' + (a.note || '')));
@@ -6300,7 +6342,11 @@ async function openPluginFit(folder, cwd) {
           if (!refs.length) return say('沒有勾要裝的', true);
           apply.disabled = true; apply.textContent = '安裝中…（' + refs.length + ' 個）'; ld(apply);
           let x; try { x = await api('/api/pluginfit/apply', { cwd, refs }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
-          if (x.data && x.data.results) { const bad = x.data.results.filter((y) => !y.ok); say(bad.length ? bad.length + ' 個沒裝成，原因列在上面' : '裝好了。這個資料夾的 Claude Code 要重開（或執行 /reload-plugins）才會用到', !!bad.length); }
+          if (x.data && x.data.results) {
+            const bad = x.data.results.filter((y) => !y.ok), sk = x.data.skipped || [];
+            const skw = sk.length ? '；' + sk.join('、') + ' 沒有裝：你自己或這個專案的設定把它關掉了，要用的話在這個專案的 .claude/settings.local.json 把它設成 true' : '';
+            say((bad.length ? bad.length + ' 個沒裝成，原因列在上面' : '裝好了。這個資料夾的 Claude Code 要重開（或執行 /reload-plugins）才會用到') + skw, !!bad.length || !!sk.length);
+          }
           else say((x.data && x.data.error) || '裝不了', true);
           instNotice(); draw();
         });
@@ -6310,11 +6356,17 @@ async function openPluginFit(folder, cwd) {
     // the two lists one may want to read, folded with their counts
     const fold = (title, items, note) => {
       const dt = el('details', 'fit-fold'); dt.append(el('summary', '', title + '（' + items.length + '）'));
-      for (const x of items) { const r = el('div', 'fit-item'); r.append(el('b', '', x.ref.split('@')[0]), el('span', '', x.why || '')); dt.append(r); }
+      for (const x of items) {
+        const r = el('div', 'fit-item'), h = el('div', 'fit-item-h'); h.append(el('b', '', x.ref.split('@')[0]));
+        for (const w of x.where || []) h.append(el('span', 'fit-chip small' + (w === 'user' ? ' wide' : ''), FIT_LAYER[w] || w));
+        r.append(h, el('span', '', x.why || ''));
+        const how = fitHow(x); if (how) r.append(el('span', 'fit-how', '怎麼拿掉：' + how));
+        dt.append(r);
+      }
       if (note) dt.append(el('div', 'fit-foot', note));
       return dt;
     };
-    if (res.reconsider && res.reconsider.length) box.append(fold('已經裝的，可以考慮拿掉', res.reconsider, '只是建議，看板不會替你移除。plugin 用 claude plugin uninstall（或在那個專案的對話裡說）；從 skill 合集複製來的，刪掉專案的 .claude/skills/<名稱> 資料夾。'));
+    if (res.reconsider && res.reconsider.length) box.append(fold('已經裝的，可以考慮拿掉', res.reconsider, '只是建議，看板不會替你移除。'));
     if (res.skip && res.skip.length) box.append(fold('考慮過但不建議', res.skip));
     // 找外掛, beside the questions it works through
     if (d.wish) box.append(wishBlock(d.wish));
@@ -7338,6 +7390,7 @@ async function drawSystemJobs(pane) {
     const row = el('div', 'sysjob' + (x.on ? '' : ' off'));
     const t = el('div'); t.style.minWidth = '0';
     t.append(el('b', '', x.name), el('span', 'tag', x.on ? '開著' : '關著'), el('div', 'sj-what', x.what), el('div', 'sj-when', x.every + (x.last ? ' · 上次 ' + when(x.last) : '')));
+    if (!x.on && x.missing) t.append(el('div', 'sj-miss', '沒在做：' + x.missing));   // (why it is off, when something is missing - review 2026-12-03)
     row.append(t);
     // (to the part of the settings that switches it, not the top of a long page - asked 2026-11-29; the budget is set in
     // the war room, its form opened)
@@ -8540,8 +8593,9 @@ function drawHeadNow() {
   const st = liveOrListed();
   const sub = el('div', 's');
   // "background": this turn is over, but work it started is still running and it will report by itself when that is done.
-  const b = el('b', st === 'busy' || st === 'background' ? 'running' : st === 'waiting' ? 'yours' : s.group === 'yours' && st === 'idle' ? 'review' : '',
-    st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : st === 'waiting' ? '等你回應' : s.group === 'yours' && st === 'idle' ? '做完了' : '閒置');
+  const sch = st !== 'busy' && st !== 'background' && st !== 'waiting' && onSchedule(s);   // (排程中, as on the left - asked 2026-12-03)
+  const b = el('b', st === 'busy' || st === 'background' ? 'running' : st === 'waiting' ? 'yours' : s.group === 'yours' && st === 'idle' ? 'review' : sch ? 'sched' : '',
+    st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : st === 'waiting' ? '等你回應' : s.group === 'yours' && st === 'idle' ? '做完了' : sch ? statusText(s) : '閒置');
   sub.append(b, ' · ' + (s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
@@ -10791,7 +10845,7 @@ async function drawAutoSettings(pane, sw) {
   const h = el('h2', '', '外掛自動處理'); h.style.marginTop = '40px'; h.id = 'setAuto'; pane.append(h);
   pane.append(el('p', 'lead', '這些事看板會自己做，不用你去按。每一項都可以關掉；做過什麼記在下面。'));
   sw('程式碼索引過期就自動重建', '裝了 cbm-guard 的專案，每 6 小時檢查一次；索引比最新 commit 舊，就用 cbm-guard 自己的指令重建（很快，十萬行約 9 秒）。', a.cbm, (v) => ({ cbm: v }), (v) => v ? '已開啟：過期的索引會自動重建' : '已關閉：索引過期只顯示在辦公室', '/api/auto');
-  sw('每天自動更新 plugin', '每天 ' + a.updateAt + ' 之後，用 plugin-manager 把這台所有專案的 plugin 更新到最新版；有更新會通知你，用到的專案 Claude Code 要重開才會用新版。預設關閉：它會直接改各專案的安裝，不經過 /plugin-manager-update 先列出、你核可才套用的步驟。' + (outOK('outboundUpdates') ? '' : '（目前' + outWho('outboundUpdates') + '關著：開著也不會更新，要到上面的「對外連線」打開）'), a.update, (v) => ({ update: v }), (v) => v ? '已開啟：每天自動更新 plugin' : '已關閉：plugin 不會自動更新', '/api/auto');
+  sw('每天自動更新 plugin', '每天 ' + a.updateAt + ' 之後，用 plugin-manager 把這台所有專案的 plugin 更新到最新版；有更新會通知你，用到的專案 Claude Code 要重開才會用新版。預設關閉：它會直接改各專案的安裝，不經過 /plugin-manager-update 先列出、你核可才套用的步驟。' + (au.data.pm === false ? '（這台電腦沒有裝 plugin-manager：開著也不會更新）' : '') + (outOK('outboundUpdates') ? '' : '（目前' + outWho('outboundUpdates') + '關著：開著也不會更新，要到上面的「對外連線」打開）'), a.update, (v) => ({ update: v }), (v) => v ? '已開啟：每天自動更新 plugin' : '已關閉：plugin 不會自動更新', '/api/auto');
   const tr = el('div', 'set-row'); const ti = el('input'); ti.type = 'time'; ti.value = a.updateAt; const tb = el('button', 'btn', '改更新時間'); tb.type = 'button';
   tb.addEventListener('click', async () => { const r = await api('/api/auto', { updateAt: ti.value }); say(r.ok ? '已改成每天 ' + ti.value + ' 之後更新' : (r.data.error || '存不進去'), !r.ok); });
   tr.append(el('span', '', '更新時間'), ti, tb); pane.append(tr);
@@ -12168,9 +12222,28 @@ async function loadStats(sid) {
     chips.append(b);
   }
   // the schedules this conversation made (its process kept running for them - server.js keptForCrons): how many, when the next one runs
-  { const cr = ((sessions.find((x) => x.sessionId === sid) || {}).crons || []).filter((x) => x.next); if (cr.length) { const nx = Math.min(...cr.map((x) => x.next)), t = new Date(nx);
-    chip('排程', cr.length + ' 個 · 下次 ' + (t.toDateString() === new Date().toDateString() ? '' : (t.getMonth() + 1) + '/' + t.getDate() + ' ') + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'),
-      '這個對話用 Claude Code 排的排程。看板會讓它在排程時間前一直開著（程序被關掉會自動叫醒），時間到由 Claude Code 自己執行。看板要開著才會跑：時間到時看板沒開，那一次就不會跑。\n' + cr.map((x) => new Date(x.next).toLocaleString('zh-TW') + (x.recurring ? '（重複）' : '')).join('\n')); } }
+  // (a chip like 背景指令's - asked 2026-12-03: the plain figure, its word in the link colour, read as a link and was
+  // not one): a clock, 排程 and how many, when the next runs; its list on hover, and on a press (touch has no hover)
+  { const cr = ((sessions.find((x) => x.sessionId === sid) || {}).crons || []).filter((x) => x.next); if (cr.length) {
+    const hm = (n) => { const t = new Date(n); return (t.toDateString() === new Date().toDateString() ? '' : (t.getMonth() + 1) + '/' + t.getDate() + ' ') + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
+    const nx = Math.min(...cr.map((x) => x.next)), head = '這個對話排了 ' + cr.length + ' 個排程，下次 ' + hm(nx);
+    const foot = '看板會讓這個對話在排程時間前一直開著（程序被關掉會自動叫醒），時間到由 Claude Code 自己執行。看板要開著才會跑。';
+    const c = el('button', 'task-chip cron-chip'); c.type = 'button';   // (no data-k: seen with the line folded on a phone, as 背景指令's)
+    c.innerHTML = '<svg class="cron-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+    c.append('排程 ', el('b', '', String(cr.length)), el('span', 'chip-time', '· 下次 ' + hm(nx)));
+    c.setAttribute('aria-label', head + '。按一下看每一個');
+    // each schedule in the same words on hover and on a press (touch has no hover): made once, here (review 2026-12-03)
+    const list = () => cr.slice().sort((x, y) => x.next - y.next).map((x) => [x.recurring ? '重複' : '單次', x.prompt || '（沒有內容）', hm(x.next)]);
+    c._tip = () => {
+      const out = document.createDocumentFragment(), grid = el('div', 'tip-rows');
+      out.append(el('div', 'tip-head', head));
+      for (const [kind, what, when] of list()) grid.append(el('span', 'tip-kind', kind), el('span', 'tip-what', what), el('span', 'tip-time', when));
+      out.append(grid, el('div', 'tip-foot', foot));
+      return out;
+    };
+    c.addEventListener('click', () => { const t = head + '：' + list().map((r) => r.join(' ')).join('；'); say(t, false, Math.min(20000, Math.max(3500, t.length * 120))); });
+    chips.append(c);
+  } }
   if (d.usage) {
     const u = d.usage, upd = u.at ? '。更新時間：' + new Date(u.at).toLocaleString('zh-TW') : '';
     chip('花費', money(u.cost, u.estimated), '這個對話從開始到現在：主對話 ' + money(u.mainCost) + '，子代理 ' + money(u.agentCost) + (u.agentRuns ? '（' + u.agentRuns + ' 次）' : '') + '。照官方牌價換算的等值金額，由 cc-statusline 計算' + upd);
@@ -12943,7 +13016,7 @@ function unsavedWork() {
 let boardVersion = '';   // the board's own, as it last said
 const updateFab = { draw() {} };
 (function () {
-  let words = '有新版本，點我更新', need = false, tip = '', items = 0, parts = [], boardNew = '';
+  let words = '有新版本，點我更新', need = false, tip = '', items = 0, parts = [], boardNew = '', pmHere = true;
   const b = el('button', 'upd-fab'); b.type = 'button'; b.title = '有新版本：按一下把 plugin 更新到最新，看板有新版就重開'; b.setAttribute('aria-label', '有新版本，點我更新');
   b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/></svg><span>有新版本，點我更新</span>';
   let busy = false;
@@ -12954,9 +13027,11 @@ const updateFab = { draw() {} };
     const lbl = b.querySelector('span:not(.ld)'); if (lbl) lbl.textContent = '更新中…'; ldAdd(b);   // in place of its own icon
     const done = () => { busy = false; b.classList.remove('busy'); b.removeAttribute('aria-busy'); for (const x of b.querySelectorAll('.ld')) x.remove(); updateFab.draw(); };
     try {
-      const online = outOK('outboundUpdates');
+      const online = outOK('outboundUpdates') && pmHere;   // (without plugin-manager: the board restarted, no plugin updated)
       if (online) say('更新中：把 plugin 更新到最新（可能要一兩分鐘）…');
-      const u = online ? await api('/api/plugins/update', {}) : { ok: true, data: { summary: '沒有更新（' + outWho('outboundUpdates') + '關著）' } };
+      const u = online ? await api('/api/plugins/update', {}) : { ok: true, data: { summary: pmHere ? '沒有更新（' + outWho('outboundUpdates') + '關著）' : '沒有更新（這台電腦沒有裝 plugin-manager）' } };
+      // (plugin-manager taken away since the page last asked: the board restarted all the same - review 2026-12-03)
+      if (!u.ok && u.status === 409 && /plugin-manager/.test(String(u.data.error || ''))) { pmHere = false; u.ok = true; u.data = { summary: '沒有更新（這台電腦沒有裝 plugin-manager）' }; }
       if (!u.ok) { say('plugin 沒有更新成功：' + (u.data.error || u.status), true); return done(); }
       const sum = u.data.summary || '都已是最新版';
       const r = await api('/api/restart', { onlyIfNewer: true });
@@ -13050,8 +13125,8 @@ const updateFab = { draw() {} };
   // switches, it said 「更新 plugin」 with 版本與更新 off): off, it only restarts the board
   const wordsNow = () => {
     if (!need) return;
-    const online = outOK('outboundUpdates');
-    tip = '有更新：' + parts.join('、') + (online ? '。按一下：更新 plugin' + (boardNew ? '，並重開看板' : '') : '。按一下：重開看板（' + outWho('outboundUpdates') + '關著，不更新 plugin）');
+    const online = outOK('outboundUpdates') && pmHere;
+    tip = '有更新：' + parts.join('、') + (online ? '。按一下：更新 plugin' + (boardNew ? '，並重開看板' : '') : '。按一下：重開看板（' + (pmHere ? outWho('outboundUpdates') + '關著' : '這台電腦沒有裝 plugin-manager') + '，不更新 plugin）');
     words = '有新版本' + (boardNew ? ' v' + boardNew : '') + (online ? '，點我更新' : '，點我重開');
   };
   updateFab.draw = () => {
@@ -13068,7 +13143,7 @@ const updateFab = { draw() {} };
     if (busy) return;
     let r; try { r = await api('/api/auto'); } catch (e) { return; }
     const c = r && r.ok && r.data.check;
-    need = !!(c && c.need);
+    need = !!(c && c.need); pmHere = r.data.pm !== false;
     if (need) {
       parts = (c.behind || []).map((x) => x.name + ' ' + (x.from || '?') + ' → ' + (x.to || '?'));
       boardNew = c.board && c.board.newest && c.board.newest !== c.board.running ? c.board.newest : '';

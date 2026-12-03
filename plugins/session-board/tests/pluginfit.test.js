@@ -6,6 +6,8 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+// a made-up home: what this computer's own ~/.claude/settings.json switches off must not change the results
+{ const h = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-home0-')); process.env.USERPROFILE = h; process.env.HOME = h; }
 const F = require('../lib/pluginfit');
 
 const SRC = {
@@ -36,6 +38,76 @@ test('what a folder has: installed for you, for it, or switched on in its settin
   fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'p@m': true } }));
   assert.deepStrictEqual([...F.present(dir, all)].sort(), ['p@m']);
   assert.ok(F.installedFor(all['p@m'], dir) && !F.installedFor(all['q@m'], dir));
+});
+
+test('where an installed one is: user-wide, this project, only its settings, a copied skill', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const all = { 'u@m': [{ scope: 'user', project: '' }, { scope: 'project', project: path.join(dir, 'other') }], 'p@m': [{ scope: 'project', project: dir.toUpperCase() + path.sep }], 'l@m': [{ scope: 'local', project: dir }], 'b@m': [{ scope: 'user', project: '' }, { scope: 'project', project: dir }] };
+  assert.deepStrictEqual(F.layers('u@m', all, dir), ['user']);          // another folder's project install is not this one's
+  assert.deepStrictEqual(F.layers('p@m', all, dir), ['project']);
+  assert.deepStrictEqual(F.layers('l@m', all, dir), ['local']);
+  assert.deepStrictEqual(F.layers('b@m', all, dir), ['user', 'project']);
+  assert.deepStrictEqual(F.layers('s@m', all, dir), ['settings']);      // not installed: switched on in the folder's settings
+  fs.mkdirSync(path.join(dir, '.claude')); fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 's@m': true } }));
+  assert.deepStrictEqual(F.layers('s@m', all, dir), ['settings-local']); // the file that switches it on is said
+  assert.deepStrictEqual(F.layers('k@lib', all, dir, true), ['skill']);
+  // the panel's reading of a kept analysis: made now
+  const r = F.annotate({ plugins: [], reconsider: [{ ref: 'u@m', why: 'x' }, { ref: 'p@m', why: 'y' }] }, dir, { installs: all });
+  assert.deepStrictEqual(r.reconsider.map((x) => x.where), [['user'], ['project']]);
+  // a folder of that name in .claude/skills, but a plugin switched on in the settings: not a skill to delete
+  fs.mkdirSync(path.join(dir, '.claude', 'skills', 's'), { recursive: true });
+  assert.deepStrictEqual(F.annotate({ plugins: [], reconsider: [{ ref: 's@m', why: 'z' }, { ref: 'bad', why: '' }] }, dir, { installs: all }).reconsider.map((x) => x.where), [['settings-local']]);
+  // switched off in this folder since it was analysed: no longer listed to take away
+  fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'u@m': false } }));
+  assert.deepStrictEqual(F.annotate({ plugins: [], reconsider: [{ ref: 'u@m', why: 'x' }, { ref: 'p@m', why: 'y' }] }, dir, { installs: all }).reconsider.map((x) => x.ref), ['p@m']);
+});
+
+test('a language server a plugin needs: read from its marketplace, looked for on PATH, told to the analysis', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-home-')), mk = path.join(home, '.claude', 'plugins', 'marketplaces', 'off', '.claude-plugin');
+  fs.mkdirSync(mk, { recursive: true });
+  fs.writeFileSync(path.join(mk, 'marketplace.json'), JSON.stringify({ plugins: [{ name: 'cs-lsp', lspServers: { a: { command: 'csharp-ls' }, b: { command: 'csharp-ls' } } }, { name: 'go-lsp', lspServers: { g: { command: 'gopls' } } }, { name: 'plain' }] }));
+  const has = (c) => c === 'gopls';
+  assert.deepStrictEqual(F.needsOf('cs-lsp@off', { home, onPath: has }), [{ cmd: 'csharp-ls', ok: false }]);
+  assert.deepStrictEqual(F.needsOf('go-lsp@off', { home, onPath: has }), [{ cmd: 'gopls', ok: true }]);
+  assert.deepStrictEqual(F.needsOf('plain@off', { home, onPath: has }), []);
+  assert.deepStrictEqual(F.needsOf('cs-lsp@nowhere', { home, onPath: has }), []);
+  // a command given as a path (the plugin's own program): not looked for, never said to be missing
+  const mk2 = path.join(home, '.claude', 'plugins', 'marketplaces', 'off2', '.claude-plugin'); fs.mkdirSync(mk2, { recursive: true });
+  fs.writeFileSync(path.join(mk2, 'marketplace.json'), JSON.stringify({ plugins: [{ name: 'own', lspServers: { a: { command: '${CLAUDE_PLUGIN_ROOT}/bin/ls' }, b: { command: 'gopls' } } }] }));
+  assert.deepStrictEqual(F.needsOf('own@off2', { home }).map((x) => x.cmd), ['gopls']);
+  // on PATH: looked for in the folders, never run; a name that is not a plain program name is not looked for
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-bin-')), win = process.platform === 'win32';
+  fs.writeFileSync(path.join(bin, win ? 'tool-x.cmd' : 'tool-x'), ''); if (!win) fs.chmodSync(path.join(bin, 'tool-x'), 0o755);
+  // not a program: on Windows a file without one of PATHEXT's endings, elsewhere a file that may not be run
+  fs.writeFileSync(path.join(bin, 'tool-z'), ''); if (!win) fs.chmodSync(path.join(bin, 'tool-z'), 0o644);
+  const env = win ? { PATH: bin, PATHEXT: '.EXE;.CMD' } : { PATH: bin };
+  assert.strictEqual(F.onPath('tool-x', env), true); assert.strictEqual(F.onPath('tool-z', env), false); assert.strictEqual(F.onPath('tool-y', env), false);
+  assert.strictEqual(F.onPath('../tool-x', env), null); assert.strictEqual(F.onPath('-x', env), null);
+  // the folders tools are usually installed in are looked in too (the board's own PATH may be short)
+  const home2 = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-h2-')); fs.mkdirSync(path.join(home2, 'go', 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(home2, 'go', 'bin', win ? 'tool-g.exe' : 'tool-g'), ''); if (!win) fs.chmodSync(path.join(home2, 'go', 'bin', 'tool-g'), 0o755);
+  assert.strictEqual(F.onPath('tool-g', env, home2), true);
+  if (win) { assert.strictEqual(F.onPath('tool-x.cmd', env), true, 'given with its ending: looked for as it is'); assert.strictEqual(F.onPath('tool-x.exe', env), false); }
+  else { fs.chmodSync(path.join(bin, 'tool-z'), 0o755); assert.strictEqual(F.onPath('tool-z', env), false, 'remembered for a minute'); }
+  // the analysis is told where each is and what this computer lacks
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  let asked = '';
+  const src = { ok: true, skill: 'SKILL', profiles: {}, library: {}, recommends: { 'cs-lsp@off': { note: '.NET 專案裝' } } };
+  await F.analyze(dir, { sources: src, home, onPath: has, installs: { 'go-lsp@off': [{ scope: 'user', project: '' }] }, explain: async (c, p) => { asked = p; return { ok: true, answer: '{"plugins":[],"skip":[],"reconsider":[]}' }; }, run: (b, a, o, cb) => cb(new Error('no')) });
+  assert.match(asked, /go-lsp@off（全域（所有專案））/);
+  assert.match(asked, /cs-lsp@off：要語言伺服器程式 csharp-ls（這台沒有）/);
+  assert.match(asked, /名字或語言對得上不是理由/);
+});
+
+test('switched off in your own settings: not there, unless the folder switches it on again', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-home-')), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  fs.mkdirSync(path.join(home, '.claude')); fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'off@m': false, 'on@m': true, 'gone@m': true } }));
+  const all = { 'off@m': [{ scope: 'user', project: '' }], 'on@m': [{ scope: 'user', project: '' }], 'back@m': [{ scope: 'user', project: '' }] };
+  assert.deepStrictEqual([...F.present(dir, all, home)].sort(), ['back@m', 'on@m'], 'off for you: not there; on for you but not installed: not there');
+  fs.mkdirSync(path.join(dir, '.claude')); fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'off@m': true, 'on@m': false } }));
+  assert.deepStrictEqual([...F.present(dir, all, home)].sort(), ['back@m', 'off@m'], "the folder's own settings have the last word");
+  const r = F.annotate({ plugins: [], reconsider: [{ ref: 'on@m', why: '' }, { ref: 'off@m', why: '' }] }, dir, { installs: all, home });
+  assert.deepStrictEqual(r.reconsider.map((x) => x.ref), ['off@m']);
 });
 
 test('the analysis: handed the skill, the lists and what is there; asked to only read', async () => {
@@ -125,11 +197,29 @@ test('a plugin the folder\'s own settings switch off is never recommended back',
   fs.mkdirSync(path.join(dir, '.claude'));
   fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'harness@fulin-plugins': false, 'codex@openai-codex': false } }));
   fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'codex@openai-codex': true } }));
-  const off = F.switchedOff(dir);
+  const off = F.switchedOff(dir, fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-home-')));
   assert.deepStrictEqual([...off], ['harness@fulin-plugins'], 'the local file has the last word');
   const r = F.readResult('{"plugins":[{"ref":"harness@fulin-plugins","why":"x"},{"ref":"codex@openai-codex","why":"y"}],"skip":[{"ref":"harness@fulin-plugins","why":"刻意關掉"}]}', F.candidates(SRC), new Set(), off);
   assert.deepStrictEqual([r.plugins.map((x) => x.ref), r.skip.map((x) => x.ref)], [['codex@openai-codex'], ['harness@fulin-plugins']], 'not recommended; may still be said why not');
   assert.ok(F.prompt(dir, SRC, new Set(), '', off).includes('harness@fulin-plugins'), 'the analysis is told');
+});
+
+test('one switched off in your own settings is your decision: never recommended back, unless this folder switches it on', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-home-')), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  fs.mkdirSync(path.join(home, '.claude')); fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'harness@fulin-plugins': false, 'codex@openai-codex': false } }));
+  fs.writeFileSync(path.join(home, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'harness@fulin-plugins': true } }));
+  assert.deepStrictEqual([...F.switchedOff(dir, home)].sort(), ['codex@openai-codex', 'harness@fulin-plugins'], 'your own settings.json counts; ~/.claude/settings.local.json is not read');
+  const all = { 'harness@fulin-plugins': [{ scope: 'user', project: '' }] };
+  assert.deepStrictEqual([...F.present(dir, all, home)], [], 'not there either');
+  const off = F.switchedOff(dir, home);
+  const r = F.readResult('{"plugins":[{"ref":"harness@fulin-plugins","why":"x"},{"ref":"codex@openai-codex","why":"y"}]}', F.candidates(SRC), new Set(), off);
+  assert.deepStrictEqual(r.plugins, [], 'neither is recommended back');
+  fs.mkdirSync(path.join(dir, '.claude')); fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'codex@openai-codex': true } }));
+  assert.deepStrictEqual([...F.switchedOff(dir, home)], ['harness@fulin-plugins'], 'the folder has the last word');
+  // a kept analysis: one switched off since is taken out of its recommendations when the panel opens
+  const kept = { plugins: [{ ref: 'harness@fulin-plugins', why: 'x' }, { ref: 'codex@openai-codex', why: 'y' }], reconsider: [] };
+  assert.deepStrictEqual(F.annotate(kept, dir, { installs: {}, home }).plugins.map((x) => x.ref), ['codex@openai-codex']);
+  assert.ok(F.prompt(dir, SRC, new Set(), '', off).includes('刻意關掉的 plugin'), 'the analysis is told which');
 });
 
 test('a skill-copy entry is installed by copying its one folder from GitHub into the project (git stood in for)', async () => {

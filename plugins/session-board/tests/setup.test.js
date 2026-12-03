@@ -15,6 +15,14 @@ test('everything everybody needs there: ready; the rest are a choice and do not 
   assert.deepStrictEqual(r.groups.map((g) => g.key), ['need', 'core', 'more', 'connect']);
   assert.strictEqual(find(r, 'harness').state, 'missing');
   assert.strictEqual(find(r, 'phone').state, 'off');
+  // plugin-manager is for those who use many of the plugins: missing, still ready (asked 2026-12-03)
+  const inst = Object.assign({}, all); delete inst['plugin-manager'];
+  const n = S.check(Object.assign({}, base, { installed: inst }));
+  assert.deepStrictEqual([n.ready, n.groups.find((g) => g.items.some((x) => x.key === 'plugin-manager')).key], [true, 'more']);
+  // goal2 optional too (asked 2026-12-03): not installed at all, still ready
+  const ng = Object.assign({}, all); delete ng.goal2;
+  const g = S.check(Object.assign({}, base, { installed: ng }));
+  assert.deepStrictEqual([g.ready, find(g, 'goal2').state, g.groups.find((x) => x.items.some((y) => y.key === 'goal2')).key], [true, 'missing', 'more']);
 });
 
 test('a plugin everybody should have missing: not ready, with what it gives, what is missing without it, and an install', () => {
@@ -52,9 +60,12 @@ test('cc-statusline older than the board needs, or a newer one out: an update', 
   let r = S.check(Object.assign({}, base, { installed: Object.assign({}, all, { 'cc-statusline': { newest: '1.9.0' } }) }));
   assert.deepStrictEqual([find(r, 'cc-statusline').state, find(r, 'cc-statusline').action.kind], ['old', 'update']);
   assert.match(find(r, 'cc-statusline').detail, /1\.11\.0 以上/);
+  assert.strictEqual(r.ready, false, 'cc-statusline is needed: an old one is something missing');
   r = S.check(Object.assign({}, base, { latest: { goal2: '0.9.2' } }));
   assert.deepStrictEqual([find(r, 'goal2').state, find(r, 'goal2').action.kind], ['old', 'update']);
-  assert.strictEqual(r.ready, false);
+  // goal2 optional (2026-12-03): its update still offered, but nothing missing on this computer
+  assert.strictEqual(r.ready, true);
+  assert.ok(r.groups.find((g) => g.key === 'more').items.some((x) => x.key === 'goal2'), 'goal2 among the optional');
 });
 
 test('cc-statusline installed but its figures not coming in: not ok, and says why', () => {
@@ -111,7 +122,7 @@ test('a newer one out but no plugin-manager to update it with: no update button,
   const inst = Object.assign({}, all); delete inst['plugin-manager'];
   const g = find(S.check(Object.assign({}, base, { installed: inst, latest: { goal2: '0.9.2' } })), 'goal2');
   assert.deepStrictEqual([g.state, g.action], ['old', null]);
-  assert.match(g.detail, /先裝 plugin-manager/);
+  assert.match(g.detail, /claude plugin update goal2@fulin-plugins.*或裝 plugin-manager/);
   assert.ok(S.MORE.every((x) => x.without), 'every one says what is missing without it');
 });
 
