@@ -168,9 +168,14 @@ function questionsOf(input) {
 // type "queued_command", its `prompt` a string or a list of blocks (text, pictures). The same record is used for
 // things nobody typed - a background task reporting, a message from another session or from an agent - which are
 // told apart by commandMode and by how the text begins. -> {text, blocks} or null
+// A line that is not the main conversation's own: a subagent's (isSidechain), one the harness put in (isMeta), a
+// compaction's summary, one shown in the transcript only. One test for every reader - what you said mid-turn
+// (queuedSaid), the refusal and "Claude went on" (deniedOpen), the watchdog's ending (review 2026-12-04, Codex: the
+// same exclusions had been written out at each reader, and one of them was missed)
+const offMain = (e) => !!e && (e.isSidechain === true || e.isMeta === true || e.isCompactSummary === true || e.isVisibleInTranscriptOnly === true);
 const NOT_SAID_MID = /^\s*<(task-notification|agent-message|cross-session|system-reminder|local-command-|command-name|command-message|command-args|user-prompt-submit-hook)/;
 function queuedSaid(e) {
-  const a = e && e.type === 'attachment' && !e.isSidechain && e.attachment && e.attachment.type === 'queued_command' ? e.attachment : null;
+  const a = e && e.type === 'attachment' && !offMain(e) && e.attachment && e.attachment.type === 'queued_command' ? e.attachment : null;
   if (!a || (a.commandMode && a.commandMode !== 'prompt')) return null;
   const blocks = typeof a.prompt === 'string' ? [{ type: 'text', text: a.prompt }] : Array.isArray(a.prompt) ? a.prompt : [];
   const text = blocks.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).reduce((a, t) => a + (a && !/［圖\d{1,2}］$/.test(a) ? '\n' : '') + t, '').trim();
@@ -315,4 +320,55 @@ function cachedHistory(file, o) {
 // lib/chat.js uses this one.
 const DENIED = /^\s*Permission for this action was denied by the Claude Code auto mode classifier\.(?:\s*Reason:\s*\[([^\]\n]{1,80})\])?/;
 
-module.exports = { DENIED, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory };
+// Whether a conversation's last turn stopped on a refused step you have not answered yet: the end of its transcript holds
+// a refusal (the main thread's, not a subagent's) with no message of yours after it - what you typed, or one you sent
+// while it worked - and no step after it that went through (Claude found another way). -> '' | the refusal's reason ('?' when it gave none). Read from the last 256 KB, kept by size and time.
+const deniedCache = new Map();
+function deniedOpen(file) {
+  let st; try { st = fs.statSync(file); } catch (e) { return ''; }
+  const c = deniedCache.get(file); if (c && c.size === st.size && c.mtimeMs === st.mtimeMs) return c.v;
+  let v = '', fd;
+  try {
+    const len = Math.min(st.size, 256 * 1024); if (!len) return '';
+    fd = fs.openSync(file, 'r'); const b = Buffer.allocUnsafe(len);
+    let got = 0; while (got < len) { const n = fs.readSync(fd, b, got, len - got, st.size - len + got); if (n <= 0) break; got += n; }
+    const lines = b.subarray(0, got).toString('utf8').split('\n'); if (st.size > len) lines.shift();
+    // after: Claude has written since the refusal - a step that went through counts only then (one run beside it, in the
+    // same turn, does not: review 2026-12-03)
+    let after = false, deniedMsg = null;
+    // tool_use id -> the id of the response that asked for it (parallel steps share it, on separate lines). The refused
+    // step's own line out of the part read (or no id on it): deniedMsg null, any later assistant line counts as before
+    const msgOf = new Map();
+    const yours = (t) => !!t.trim() && !NOT_SAID_MID.test(t) && !/^\s*Stop hook feedback\b/.test(t);
+    for (const line of lines) {
+      if (line.indexOf('"type":"user"') < 0 && line.indexOf('"type":"queued_command"') < 0 && line.indexOf('"type":"assistant"') < 0) continue;
+      let e; try { e = JSON.parse(line); } catch (x) { continue; }
+      // the main conversation's own lines only (offMain), the same ones lib/watchdog.js ending() reads - for what you said
+      // mid-turn, the refusal and "Claude went on" alike (review 2026-12-04, Codex)
+      if (offMain(e)) continue;
+      if (queuedSaid(e)) { v = ''; continue; }
+      if (!e.message) continue;
+      if (e.type === 'assistant') {
+        const mid = e.message && e.message.id;
+        if (mid && Array.isArray(e.message.content)) for (const x of e.message.content) if (x && x.type === 'tool_use' && x.id) { msgOf.set(x.id, mid); if (msgOf.size > 2000) msgOf.delete(msgOf.keys().next().value); }
+        // a later line of the same response (its next parallel step, written after the refusal) is not Claude going on
+        if (v && !(mid && deniedMsg && mid === deniedMsg)) after = true;
+        continue;
+      }
+      if (e.type !== 'user') continue;
+      const m = e.message.content;
+      if (typeof m === 'string') { if (yours(m)) v = ''; continue; }
+      if (!Array.isArray(m)) continue;
+      for (const x of m) {
+        if (x && x.type === 'tool_result' && x.is_error === true) { const t = typeof x.content === 'string' ? x.content : Array.isArray(x.content) ? x.content.map((y) => (y && y.text) || '').join('\n') : ''; const d = DENIED.exec(t); if (d) { v = d[1] || '?'; after = false; deniedMsg = msgOf.get(x.tool_use_id) || null; } }
+        // a step after it went through: Claude went on another way, it is not waiting on you (review 2026-12-03)
+        else if (x && x.type === 'tool_result' && x.is_error !== true) { if (after) v = ''; }
+        else if (x && ((x.type === 'text' && typeof x.text === 'string' && yours(x.text)) || x.type === 'image')) v = '';
+      }
+    }
+  } catch (e) { v = ''; } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} } }
+  deniedCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, v }); if (deniedCache.size > 300) deniedCache.delete(deniedCache.keys().next().value);
+  return v;
+}
+
+module.exports = { DENIED, offMain, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory };

@@ -195,3 +195,31 @@ test('a correction written or changed by you (setFix): added, changed in place w
   assert.strictEqual(V.setFix('a', 'a', f).ok, false);
   assert.strictEqual(V.setFix('a', 'b', f, { heard: 'nope', meant: 'none' }).ok, false, 'the one to change is not there');
 });
+
+test('a correction remembers the recognizer it was learned with; the tidying is given the current one\'s and yours (asked 2026-12-03)', () => {
+  const f = tmpFile();
+  // one kept before this was known: the browser's
+  fs.writeFileSync(f, JSON.stringify({ words: [], fixes: [{ heard: '哥特', meant: 'git', n: 3, at: 1 }], hidden: [] }));
+  assert.deepStrictEqual(V.load(f).fixes.map((x) => [x.heard, x.by, x.mine]), [['哥特', ['browser'], false]]);
+  // learned with Whisper (said yes to, and on its sending)
+  V.remember([{ heard: 'Crown', meant: 'cron' }], f, 'local');
+  V.learn('幫我跑庫伯', '幫我跑 kube', f, { by: 'local' });
+  // the same learned with another too: both
+  V.remember([{ heard: '哥特', meant: 'git' }], f, 'local');
+  // written by you: yours, for every one
+  assert.strictEqual(V.setFix('賴', 'LINE', f).ok, true);
+  const by = Object.fromEntries(V.load(f).fixes.map((x) => [x.heard, [x.by.join('+'), x.mine]]));
+  assert.deepStrictEqual(by, { '哥特': ['browser+local', false], Crown: ['local', false], '庫伯': ['local', false], '賴': ['', true] });
+  const pairs = (e) => V.fixes(40, f, e).map((x) => x.heard).sort();
+  assert.deepStrictEqual(pairs('browser'), ['哥特', '賴'].sort(), 'the browser: its own and yours - not Whisper\'s');
+  assert.deepStrictEqual(pairs('local'), ['Crown', '哥特', '庫伯', '賴'].sort());
+  assert.deepStrictEqual(pairs('openai'), ['賴'], 'nothing learned with it yet: yours only');
+  assert.strictEqual(pairs(undefined).length, 4, 'none named: all');
+  // nothing deleted, and what each was put right to is a word to listen for whichever recognizer
+  assert.deepStrictEqual(V.terms([], 100, f).filter((t) => ['git', 'cron', 'kube', 'LINE'].includes(t)).sort(), ['LINE', 'cron', 'git', 'kube']);
+  // a learned one changed by you becomes yours (what it was learned with kept)
+  assert.strictEqual(V.setFix('Crown', 'crontab', f, { heard: 'Crown', meant: 'cron' }).ok, true);
+  const c = V.load(f).fixes.find((x) => x.heard === 'Crown');
+  assert.deepStrictEqual([c.meant, c.by, c.mine], ['crontab', ['local'], true]);
+  assert.ok(V.fixes(40, f, 'browser').some((x) => x.heard === 'Crown'), 'yours now: given to every recognizer');
+});

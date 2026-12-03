@@ -199,6 +199,22 @@ test('reading: sessions, one conversation, its figures', async () => {
   assert.strictEqual((await get('/api/task?sid=' + T1 + '&id=1')).status, 404);
 });
 
+test('stopped on a refused step: a terminal session waits for you to authorize it, until you say something (asked 2026-12-03)', async () => {
+  const f = S.findTranscript(T1, WORK, S.DEFAULTS.projectsDir); const was = fs.readFileSync(f, 'utf8');
+  const den = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted Actions]. If you believe';
+  try {
+    fs.appendFileSync(f, line({ type: 'user', uuid: 'den-1', sessionId: T1, cwd: WORK, timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x9', is_error: true, content: den }] } }) + '\n'
+      + line({ type: 'assistant', uuid: 'den-2', sessionId: T1, cwd: WORK, timestamp: new Date().toISOString(), message: { id: 'm9', role: 'assistant', content: [{ type: 'text', text: '被擋下了，請授權' }] } }) + '\n');
+    await new Promise((r) => setTimeout(r, 1100));
+    const a = (await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T1);
+    assert.deepStrictEqual([a.status, a.blocked, a.group], ['idle', true, 'yours']);
+    fs.appendFileSync(f, line({ type: 'user', uuid: 'den-3', sessionId: T1, cwd: WORK, timestamp: new Date().toISOString(), message: { role: 'user', content: '我授權你照做' } }) + '\n');
+    await new Promise((r) => setTimeout(r, 1100));
+    const b = (await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T1);
+    assert.strictEqual(!!b.blocked, false, 'you spoke after it');
+  } finally { fs.writeFileSync(f, was); }
+});
+
 test('when you last spoke: told with each session, and what the board sent in your place does not count', async () => {
   const Past = require('../lib/past');
   const t1 = (await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T1);
@@ -2479,7 +2495,12 @@ test('the mic: what was heard is tidied as it comes; through tailscale serve the
     run: async (text, onDelta, context) => { tidyCalls.push(text); if (context) tidyCtx.push(context); if (text === 'bad') return { ok: false, error: '整理失敗' }; onDelta('我想'); onDelta('我想看。'); return { ok: true, text: '我想看。', ms: 900 }; },
   };
   const gate = { info: { ok: true, name: 'me.tail.ts.net' }, allows: async (a) => { seen.push(a); return a === '127.0.0.1' || a === '100.70.0.2'; }, refresh: async () => {} };
-  const p2 = await freePort(); const s2 = createServer(TOKEN, p2, { channels, noTimers: true, noSchedules: true, out, gate, tidy, servedUrl: async () => 'https://me.tail.ts.net/', fetch: fakeOpenAI });
+  // a stand-in for this computer's Whisper (lib/whisper.js): what it was asked
+  const wh = { warm: 0, stop: 0, touch: 0, probes: [], tx: [], fail: false };
+  const whisper = { probe: async (again) => { wh.probes.push(!!again); return { ok: true, version: '1.2.1', cuda: 1, models: ['large-v3'], python: 'C:/Python/python.exe', bin: 'python', args: [] }; },
+    warm: async () => { wh.warm++; }, stop: () => { wh.stop++; }, touch: () => { wh.touch++; }, status: () => ({ state: wh.warm ? 'ready' : 'off', error: '', info: null }),
+    transcribe: async (audio, ext, words) => { wh.tx.push({ bytes: audio.length, ext, words }); return wh.fail ? { ok: false, error: '轉文字失敗：CUDA out of memory' } : { ok: true, text: '請幫我跑 unit test', ms: 900 }; } };
+  const p2 = await freePort(); const s2 = createServer(TOKEN, p2, { channels, noTimers: true, noSchedules: true, out, gate, tidy, whisper, servedUrl: async () => 'https://me.tail.ts.net/', fetch: fakeOpenAI });
   await new Promise((r) => s2.listen(p2, '127.0.0.1', r));
   const raw = (pp, body, headers = {}) => new Promise((resolve) => {
     const b = body === undefined ? null : Buffer.from(JSON.stringify(body));
@@ -2523,6 +2544,15 @@ test('the mic: what was heard is tidied as it comes; through tailscale serve the
   for (const bad of [{ fix: { heard: {}, meant: 'git' } }, { fix: 'x' }, { fix: { heard: 'a', meant: 'b', was: { heard: 1 } } }, { fix: { heard: 'a', meant: 'b', was: null } }, { unlearn: { heard: [], meant: 'x' } }, { learn: { given: {}, sent: 'x' } }]) assert.strictEqual((await raw('/api/vocab', Object.assign({ cwd: WORK }, bad))).status, 400, JSON.stringify(bad));
   assert.deepStrictEqual(JSON.parse((await raw('/api/vocab?cwd=' + enc(WORK))).text).fixes.map((f) => f.heard + '>' + f.meant).sort(), ['哥特>git', '普許>git push']);
   assert.strictEqual((await raw('/api/vocab', { cwd: WORK, unlearn: { heard: '普許', meant: 'git push' } })).status, 200);
+  // each correction says the recognizer it was learned with (the one chosen: the browser here); the tidying is given the
+  // one listening now's and yours - not one learned with Whisper (asked 2026-12-03)
+  assert.deepStrictEqual(JSON.parse((await raw('/api/vocab?cwd=' + enc(WORK))).text).fixes.map((f) => [f.heard, f.by, f.mine]), [['哥特', ['browser'], false]]);
+  Vocab.remember([{ heard: 'Crown', meant: 'cron' }], Vocab.fileFor(WORK), 'local');
+  await raw('/api/tidy', { text: '跑 Crown', context: { cwd: WORK, title: 'by-engine' } });
+  const byEngine = tidyCtx.find((c) => c.title === 'by-engine');
+  assert.deepStrictEqual(byEngine.fixes.map((f) => f.heard), ['哥特'], "the browser listening: Whisper's Crown not given");
+  assert.ok(byEngine.words.includes('cron'), 'what it was put right to: still a word to listen for');
+  Vocab.unlearn('Crown', 'cron', Vocab.fileFor(WORK));
   // the OpenAI key: checked, kept, never answered back
   assert.strictEqual((await raw('/api/transcribe', { audio: 'AAAA', mime: 'audio/webm' })).status, 409, 'no key yet');
   assert.strictEqual((await raw('/api/voice/key', { key: 'not-a-key' })).status, 400);
@@ -2542,6 +2572,35 @@ test('the mic: what was heard is tidied as it comes; through tailscale serve the
   assert.strictEqual(sentForm.get('prompt'), '對話：發版 / repo');
   assert.strictEqual(sentForm.get('file').name, 'speech.webm');
   assert.deepStrictEqual(JSON.parse((await raw('/api/voice/key', { key: '' })).text), { ok: true, set: false }, 'taken away');
+  // ── 這台電腦的 Whisper (voiceEngine local; asked 2026-12-03) ──
+  for (const a of ['GET /api/voice/local', 'POST /api/voice/warm']) asked.add(a);
+  const lw = JSON.parse((await raw('/api/voice/local')).text);
+  assert.deepStrictEqual([lw.available, lw.cuda, lw.models, lw.choices.precisions, lw.choices.idle], [true, 1, ['large-v3'], ['int8', 'float16', 'cpu'], [1, 5, 15, 30, 60, 0]]);
+  await raw('/api/voice/local?again=1'); assert.deepStrictEqual(wh.probes, [false, true], 'again=1: Python asked anew');
+  assert.deepStrictEqual(JSON.parse((await raw('/api/voice/warm', {})).text), { ok: true, skipped: true }, 'not the one that hears: nothing loaded');
+  assert.strictEqual(wh.warm, 0);
+  assert.strictEqual((await raw('/api/transcribe', { audio: 'AAAA', mime: 'audio/webm' })).status, 409, 'still the browser, and no OpenAI key: refused as before');
+  for (const bad of [{ whisperModel: 'huge' }, { whisperPrecision: 'fp32' }, { whisperIdleMin: 7 }, { whisperIdleMin: '5' }, { voiceEngine: 'whisper' }]) assert.strictEqual((await raw('/api/config', bad)).status, 400, JSON.stringify(bad));
+  try {
+    assert.strictEqual((await raw('/api/config', { voiceEngine: 'local', whisperPrecision: 'float16', whisperIdleMin: 15 })).status, 200);
+    assert.strictEqual(wh.stop, 1, 'the precision changed: the loaded model let go');
+    assert.deepStrictEqual(JSON.parse((await raw('/api/vocab?cwd=' + enc(WORK))).text).whisper, { model: 'large-v3', precision: 'float16', idleMin: 15, status: { state: 'off', error: '', info: null } });
+    assert.deepStrictEqual(JSON.parse((await raw('/api/voice/warm', {})).text).ok, true); assert.strictEqual(wh.warm, 1, 'pressed: loading while you speak');
+    // written out here: no OpenAI key needed, the project's words given, nothing sent to OpenAI
+    const before = openaiCalls.length;
+    const lt = await raw('/api/transcribe', { audio: Buffer.from('fake audio').toString('base64'), mime: 'audio/mp4', context: { sid: T1, cwd: WORK } });
+    assert.deepStrictEqual(JSON.parse(lt.text), { ok: true, text: '請幫我跑 unit test', ms: 900 });
+    assert.deepStrictEqual([wh.tx[0].bytes, wh.tx[0].ext, wh.tx[0].words.includes('dapfe'), openaiCalls.length], [10, 'mp4', true, before]);
+    wh.fail = true;
+    const lf = await raw('/api/transcribe', { audio: 'AAAA', mime: 'audio/webm' });
+    assert.deepStrictEqual([lf.status, JSON.parse(lf.text).error], [502, '轉文字失敗：CUDA out of memory']);
+    assert.strictEqual((await raw('/api/transcribe', { audio: 'AAAA', mime: 'video/x-evil' })).status, 400, 'its format checked the same');
+    assert.strictEqual((await raw('/api/config', { whisperIdleMin: 0 })).status, 200);
+    assert.deepStrictEqual([wh.stop, wh.touch], [1, 1], 'the idle time changed while loaded: counted anew, not let go');
+  } finally {
+    await raw('/api/config', { voiceEngine: 'browser', whisperPrecision: 'int8', whisperIdleMin: 5 });
+  }
+  assert.strictEqual(wh.stop, 2, 'switched away from it: let go');
   assert.deepStrictEqual([withTitle.title.length, withTitle.folder, withTitle.recent.length, withTitle.recent[5].length], [200, 'repo', 6, 600]);
   // through tailscale serve: from 127.0.0.1, the device in x-forwarded-for - that device is what the gate is asked about
   const serveH = (ip) => ({ host: 'me.tail.ts.net', 'x-forwarded-for': ip, 'tailscale-user-login': 'me@x' });
@@ -2769,4 +2828,20 @@ test('a board conversation with a schedule still to come (its CronCreate, in its
   assert.strictEqual(channels.keepAlive(sid), false);
   await new Promise((r) => setTimeout(r, 1100));   // (the list is made at most once a second)
   assert.strictEqual((await get('/api/sessions')).json.sessions.find((x) => x.sessionId === sid).crons, undefined);
+  // a conversation in a terminal window: its schedules listed too (asked 2026-12-03: on the 排程 page) - not kept by the board
+  const tsid = uuid(4801), reg = path.join(CLAUDE, 'sessions', '480001.json'), tf = path.join(dir, tsid + '.jsonl');
+  fs.writeFileSync(reg, JSON.stringify({ pid: process.pid, sessionId: tsid, cwd: WORK, startedAt: now, kind: 'interactive', entrypoint: 'cli', status: 'idle', name: 'term-480' }));
+  fs.writeFileSync(tf, [
+    JSON.stringify({ type: 'user', timestamp: ts, sessionId: tsid, cwd: WORK, message: { role: 'user', content: '每天提醒我' } }),
+    JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: tsid, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tt1', name: 'CronCreate', input: { cron: '0 9 * * *', prompt: '整理收件匣', recurring: true } }] } }),
+    JSON.stringify({ type: 'user', timestamp: ts, sessionId: tsid, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tt1', content: 'Scheduled recurring job ef015678 (0 9 * * *).' }] } }),
+  ].join('\n') + '\n');
+  try {
+    await new Promise((r) => setTimeout(r, 1100));
+    const trow = (await get('/api/sessions')).json.sessions.find((x) => x.sessionId === tsid);
+    assert.ok(trow && trow.owner !== 'board', 'listed, as a terminal\'s');
+    assert.deepStrictEqual(trow.crons.map((x) => [x.id, x.recurring, x.prompt, new Date(x.next).getHours(), new Date(x.next).getMinutes()]), [['ef015678', true, '整理收件匣', 9, 0]]);
+    assert.strictEqual(channels.keepAlive(tsid), false, 'not the board\'s to keep');
+  } finally { fs.rmSync(reg, { force: true }); fs.rmSync(tf, { force: true }); }
 });
+

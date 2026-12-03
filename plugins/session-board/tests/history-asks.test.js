@@ -44,3 +44,46 @@ test('a question still waiting for you (no result yet) is drawn', () => {
   fs.writeFileSync(f, ask(1, 'w1', '還在等你回答的'));
   try { assert.strictEqual(H.readHistory(f, { max: 100 }).items.filter((x) => x.role === 'ask').length, 1); } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
+
+test('stopped on a refused step: waits for you until you say something after it (asked 2026-12-03)', () => {
+  const { deniedOpen } = require('../lib/history');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'den-')), f = path.join(d, 't.jsonl');
+  const L = (o) => JSON.stringify(o);
+  const said = (t) => L({ type: 'user', message: { role: 'user', content: t } });
+  const res = (text, err, extra) => L(Object.assign({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: err, content: text }] } }, extra || {}));
+  const ans = L({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '被擋下了，請授權' }] } });
+  const den = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted Actions]. If you believe';
+  const w = (lines) => { fs.writeFileSync(f, lines.join('\n') + '\n'); const t = new Date(Date.now() + Math.random() * 1e6); fs.utimesSync(f, t, t); return deniedOpen(f); };
+  assert.strictEqual(w([said('寄信'), res(den, true), ans]), 'Destructive or Unwanted Actions', 'refused, answered by Claude only');
+  assert.strictEqual(w([said('寄信'), res(den, true), ans, said('我授權你寄給 A')]), '', 'you spoke after it');
+  assert.strictEqual(w([said('寄信'), res(den, false), ans]), '', 'not an error result: a file holding the words');
+  assert.strictEqual(w([said('x'), res('其中一行：' + den, true), ans]), '', 'the words not at the start');
+  assert.strictEqual(w([said('x'), res(den, true, { isSidechain: true }), ans]), '', "a subagent's");
+  assert.strictEqual(w([said('x'), res(den, true), ans, said('<command-name>/model</command-name>')]), 'Destructive or Unwanted Actions', 'a command typed in Claude Code is not an answer');
+  assert.strictEqual(w([said('x'), res(den, true), ans, L({ type: 'attachment', attachment: { type: 'queued_command', prompt: '照做' } })]), '', 'said while it worked');
+  assert.strictEqual(w([said('x')]), '');
+  assert.strictEqual(w([said('寄信'), res(den, true), ans, res('done', false)]), '', 'a later step went through: it went on another way');
+  assert.strictEqual(w([said('寄信'), res(den, true), res('done', false), ans]), 'Destructive or Unwanted Actions', 'one that ran beside it in the same turn: still waiting');
+  assert.strictEqual(w([said('寄信'), res(den, true), ans, said('Stop hook feedback:\n[x]: 還沒跑 QA')]), 'Destructive or Unwanted Actions', "a Stop hook's words are not yours");
+  assert.strictEqual(w([said('寄信'), res(den, true), ans, res('Exit code 1', true)]), 'Destructive or Unwanted Actions', 'a later step that failed: still waiting');
+  // parallel steps of one response written one by one (step, its result, next step, its result): the next step's line
+  // carries the same response id, so it is not Claude going on another way (review 2026-12-03, round 3)
+  const use = (id, mid) => L({ type: 'assistant', message: { id: mid, role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: {} }] } });
+  const r2 = (id, text, err) => L({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: err, content: text }] } });
+  const ans2 = (mid) => L({ type: 'assistant', message: { id: mid, role: 'assistant', content: [{ type: 'text', text: '被擋下了' }] } });
+  assert.strictEqual(w([said('寄信'), use('a', 'm1'), r2('a', den, true), use('b', 'm1'), r2('b', 'done', false), ans2('m2')]), 'Destructive or Unwanted Actions', 'interleaved parallel steps: still waiting');
+  assert.strictEqual(w([said('寄信'), use('a', 'm1'), r2('a', den, true), ans2('m2'), use('c', 'm3'), r2('c', 'done', false)]), '', 'a step of a later response went through: went on');
+  // lines that are not the main conversation's own (review 2026-12-04, Codex): a refusal shown in the transcript only is
+  // none; a harness line, a summary or a transcript-only line in Claude's place is not Claude going on
+  assert.strictEqual(w([said('寄信'), res(den, true, { isVisibleInTranscriptOnly: true }), ans]), '', 'a transcript-only refusal');
+  for (const extra of [{ isMeta: true }, { isCompactSummary: true }, { isVisibleInTranscriptOnly: true }]) {
+    const odd = L(Object.assign({ type: 'assistant', message: { id: 'm9', role: 'assistant', content: [{ type: 'text', text: 'x' }] } }, extra));
+    assert.strictEqual(w([said('寄信'), use('a', 'm1'), r2('a', den, true), odd, r2('b', 'done', false)]), 'Destructive or Unwanted Actions', JSON.stringify(extra));
+  }
+  // something "said mid-turn" that is not the main conversation's own is not your answer either (review 2026-12-04, Codex)
+  for (const extra of [{ isSidechain: true }, { isMeta: true }, { isCompactSummary: true }, { isVisibleInTranscriptOnly: true }]) {
+    const q = L(Object.assign({ type: 'attachment', attachment: { type: 'queued_command', prompt: '照做' } }, extra));
+    assert.strictEqual(w([said('寄信'), res(den, true), ans, q]), 'Destructive or Unwanted Actions', 'queued ' + JSON.stringify(extra));
+  }
+  assert.strictEqual(w([said('寄信'), use('a', 'm1'), r2('a', den, true), L({ type: 'assistant' }), r2('b', 'done', false)]), 'Destructive or Unwanted Actions', 'an assistant line with no message');
+});

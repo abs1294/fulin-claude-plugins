@@ -26,6 +26,11 @@ const keyOf = (cwd) => path.normalize(String(cwd || '')).replace(/[\\/]+$/, '').
 function fileFor(cwd) { return cwd ? path.join(DIR(), crypto.createHash('sha256').update(keyOf(cwd)).digest('hex').slice(0, 16) + '.json') : ''; }
 const FILE = fileFor;
 const MAX_WORDS = 500, MAX_FIXES = 300, MAX_TERM = 60;
+// the recognizers a correction can be learned with (the board's voiceEngine); one kept before this was known: the browser's,
+// the only one there was until 0.13. mine: written or changed by you - given whichever is listening.
+const ENGINES = ['browser', 'local', 'openai'];
+const byOf = (f) => { const b = (Array.isArray(f.by) ? f.by : []).filter((x) => ENGINES.includes(x)); return b.length || f.mine ? [...new Set(b)] : ['browser']; };
+const addBy = (f, by) => { if (ENGINES.includes(by) && !f.by.includes(by)) f.by.push(by); };
 // one line, no < > (the OpenAI transcription refuses a whole request with them in a keyword)
 const clean = (t) => String(t == null ? '' : t).replace(/[\r\n<>]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_TERM);
 
@@ -34,7 +39,7 @@ function load(file) {
   const arr = (v) => (Array.isArray(v) ? v : []);
   return {
     words: arr(j.words).filter((w) => w && typeof w.term === 'string' && w.term).map((w) => ({ term: clean(w.term), at: Number(w.at) || 0, learned: !!w.learned })),
-    fixes: arr(j.fixes).filter((f) => f && typeof f.heard === 'string' && typeof f.meant === 'string').map((f) => ({ heard: clean(f.heard), meant: clean(f.meant), n: Number(f.n) || 1, at: Number(f.at) || 0 })),
+    fixes: arr(j.fixes).filter((f) => f && typeof f.heard === 'string' && typeof f.meant === 'string').map((f) => ({ heard: clean(f.heard), meant: clean(f.meant), n: Number(f.n) || 1, at: Number(f.at) || 0, by: byOf(f), mine: !!f.mine })),
     hidden: arr(j.hidden).filter((h) => typeof h === 'string').map(clean),
   };
 }
@@ -67,8 +72,8 @@ function terms(sources, max = 100, file) {
   for (const t of v.words.map((w) => w.term).concat(v.fixes.map((f) => f.meant), v.auto)) { const k = t.toLowerCase(); if (t && !seen.has(k)) { seen.add(k); out.push(t); } }
   return out.slice(0, max);
 }
-// The corrections learned, most used first
-function fixes(max = 60, file) { return load(file).fixes.sort((a, b) => b.n - a.n || b.at - a.at).slice(0, max).map((f) => ({ heard: f.heard, meant: f.meant })); }
+// The corrections learned, most used first; engine: only the ones learned with it and the ones you wrote (none: all)
+function fixes(max = 60, file, engine) { return load(file).fixes.filter((f) => !engine || f.mine || f.by.includes(engine)).sort((a, b) => b.n - a.n || b.at - a.at).slice(0, max).map((f) => ({ heard: f.heard, meant: f.meant })); }
 
 // -> {ok, error?}
 function add(term, file) {
@@ -98,9 +103,10 @@ function setFix(heard, meant, file, was) {
   const old = was ? v.fixes.find((f) => f.heard === clean(was.heard) && f.meant === clean(was.meant)) : null;
   if (was && !old) return { ok: false, error: '找不到要改的那一筆（可能剛被刪掉了）' };
   const same = v.fixes.find((f) => f.heard === h && f.meant === m);
-  if (same && same !== old) { if (old) { v.fixes = v.fixes.filter((f) => f !== old); same.n = (same.n || 1) + (old.n || 1); } same.at = now; }
-  else if (old) { old.heard = h; old.meant = m; old.at = now; }
-  else { if (v.fixes.length >= MAX_FIXES) return { ok: false, error: '修正最多 ' + MAX_FIXES + ' 組' }; v.fixes.push({ heard: h, meant: m, n: 1, at: now }); }
+  // (written or changed by you: yours, used whichever recognizer is listening; what it was learned with is kept)
+  if (same && same !== old) { if (old) { v.fixes = v.fixes.filter((f) => f !== old); same.n = (same.n || 1) + (old.n || 1); for (const b of old.by) addBy(same, b); } same.at = now; same.mine = true; }
+  else if (old) { old.heard = h; old.meant = m; old.at = now; old.mine = true; }
+  else { if (v.fixes.length >= MAX_FIXES) return { ok: false, error: '修正最多 ' + MAX_FIXES + ' 組' }; v.fixes.push({ heard: h, meant: m, n: 1, at: now, by: [], mine: true }); }
   if (/[A-Za-z]/.test(m) && !v.words.some((w) => w.term.toLowerCase() === m.toLowerCase()) && v.words.length < MAX_WORDS) v.words.push({ term: m, at: now, learned: true });
   save(v, file); return { ok: true };
 }
@@ -192,7 +198,7 @@ function learn(given, sent, file, o = {}) {
   const v = load(file), now = Date.now();
   for (const x of got) {
     const f = v.fixes.find((y) => y.heard === clean(x.heard) && y.meant === clean(x.meant));
-    if (f) { f.n++; f.at = now; } else v.fixes.push({ heard: clean(x.heard), meant: clean(x.meant), n: 1, at: now });
+    if (f) { f.n++; f.at = now; addBy(f, o.by); } else v.fixes.push({ heard: clean(x.heard), meant: clean(x.meant), n: 1, at: now, by: ENGINES.includes(o.by) ? [o.by] : ['browser'], mine: false });
     // what you meant, when written with letters, is a word to listen for too
     if (/[A-Za-z]/.test(x.meant) && !v.words.some((w) => w.term.toLowerCase() === x.meant.toLowerCase()) && v.words.length < MAX_WORDS) v.words.push({ term: clean(x.meant), at: now, learned: true });
   }
@@ -230,7 +236,8 @@ function importLegacy(file, from = LEGACY()) {
 function legacyCount(file, from = LEGACY()) { if (!fs.existsSync(from)) return 0; const p = plan(load(file), load(from)); return p.words.length + p.fixes.length + p.hidden.length; }
 
 // What you said yes to (the page's 記住): [{heard, meant}] a correction, [{heard: '', meant}] a word -> what was kept
-function remember(items, file) {
+// by: the recognizer the words came from (the board's voiceEngine)
+function remember(items, file, by) {
   // (only words: an item whose heard or meant is something else is left out - not made into a word, nor a correction)
   const list = (Array.isArray(items) ? items : []).slice(0, 20).filter((x) => x && typeof x.meant === 'string' && (x.heard === undefined || typeof x.heard === 'string')).map((x) => ({ heard: clean(x.heard || ''), meant: clean(x.meant) })).filter((x) => x.meant && x.heard !== x.meant);
   if (!list.length) return [];
@@ -240,11 +247,11 @@ function remember(items, file) {
     if (!x.heard) { if (v.words.some((w) => w.term.toLowerCase() === x.meant.toLowerCase())) kept.push(x); else if (v.words.length < MAX_WORDS) { v.words.push({ term: x.meant, at: now, learned: true }); kept.push(x); } continue; }
     kept.push(x);
     const f = v.fixes.find((y) => y.heard === x.heard && y.meant === x.meant);
-    if (f) { f.n++; f.at = now; } else v.fixes.push({ heard: x.heard, meant: x.meant, n: 1, at: now });
+    if (f) { f.n++; f.at = now; addBy(f, by); } else v.fixes.push({ heard: x.heard, meant: x.meant, n: 1, at: now, by: ENGINES.includes(by) ? [by] : ['browser'], mine: false });
     if (/[A-Za-z]/.test(x.meant) && !v.words.some((w) => w.term.toLowerCase() === x.meant.toLowerCase()) && v.words.length < MAX_WORDS) v.words.push({ term: x.meant, at: now, learned: true });
   }
   v.fixes = v.fixes.sort((a, b) => b.at - a.at).slice(0, MAX_FIXES);
   if (kept.length) save(v, file); return kept;
 }
 
-module.exports = { remember, FILE, fileFor, DIR, LEGACY, importLegacy, legacyCount, load, save, list, terms, fixes, add, remove, unlearn, setFix, edits, learn, newNames, rewritten, autoTerms, clean, MAX_WORDS };
+module.exports = { ENGINES, remember, FILE, fileFor, DIR, LEGACY, importLegacy, legacyCount, load, save, list, terms, fixes, add, remove, unlearn, setFix, edits, learn, newNames, rewritten, autoTerms, clean, MAX_WORDS };

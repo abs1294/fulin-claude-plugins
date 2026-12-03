@@ -72,6 +72,7 @@ const Agents = require('./lib/agents');
 const Harness = require('./lib/harness');
 const Remote = require('./lib/remote');
 const TidyLib = require('./lib/tidy');
+const WhisperLib = require('./lib/whisper');
 const Vocab = require('./lib/vocab');
 const Push = require('./lib/push');
 const Plugins = require('./lib/plugins');
@@ -489,6 +490,8 @@ function createServer(token, port, deps = {}) {
   const gate = deps.gate || new Remote.Gate();
   // the mic's 自動排版: one Claude kept running while it is used (lib/tidy.js)
   const tidy = deps.tidy || new TidyLib.Tidy();
+  // (settings read when used: PREFS is defined below)
+  const whisper = deps.whisper || new WhisperLib.LocalWhisper({ settings: () => ({ model: pref('whisperModel'), precision: pref('whisperPrecision'), idleMin: pref('whisperIdleMin') }) });
   // where the mic's own words come from besides you: this board's conversations' titles and folders (lib/vocab.js autoTerms)
   // The mic's words are a project's (lib/vocab.js; asked 2026-11-22, not one set for every folder): the folder of the
   // conversation (sid), or a folder given that the board knows. Its own words come from that folder's conversations only.
@@ -568,7 +571,11 @@ function createServer(token, port, deps = {}) {
     workdayCountry: { def: Workdays.guessCountry(), ok: Workdays.okCountry, why: '只能是兩個大寫字母的國家代碼，或空白（不扣假日）' },
     // who hears what is said: the browser's own recognizer (free, Google's servers in Chrome) or OpenAI's transcription
     // (gpt-transcribe, with your words as keywords; your own API key and cost - set on the settings page)
-    voiceEngine: { def: 'browser', ok: (v) => v === 'browser' || v === 'openai', why: '只能是 browser 或 openai' },
+    voiceEngine: { def: 'browser', ok: (v) => v === 'browser' || v === 'openai' || v === 'local', why: '只能是 browser、openai 或 local' },
+    // 這台電腦的 Whisper (lib/whisper.js): which model, how it is run, and how long it stays loaded after use
+    whisperModel: { def: 'large-v3', ok: (v) => WhisperLib.MODELS.includes(v), why: '只能是 ' + WhisperLib.MODELS.join('、') },
+    whisperPrecision: { def: 'int8', ok: (v) => WhisperLib.PRECISIONS.includes(v), why: '只能是 int8、float16 或 cpu' },
+    whisperIdleMin: { def: 5, ok: (v) => WhisperLib.IDLE_MINUTES.includes(v), why: '只能是 1、5、15、30、60 分鐘或 0（一直留著）' },
     // told when this computer's memory or processor stays over these percents (lib/machine.js)
     machineAlert: { def: MachineLib.DEFAULTS.on, ok: isBool, why: '只能是開或關' },
     machineRam: { def: MachineLib.DEFAULTS.ram, ok: MachineLib.okPct, why: '要是 50 到 99 的整數（%）' },
@@ -670,12 +677,16 @@ function createServer(token, port, deps = {}) {
   let integ = { at: 0, v: null };
   const integrationsNow = () => { if (!integ.v || Date.now() - integ.at > 5000) integ = { at: Date.now(), v: Plugins.integrations((deps.pluginsInstalled || Plugins.installed)()) }; return integ.v; };
   const isOn = (k) => { const x = integrationsNow()[k]; return !!(x && x.on); };
+  // goal2 here (installed, and found): what is offered, what a schedule may hand it, what the page is told, the telling of
+  // its runs and what 系統排程 says of it - one test (review 2026-12-03: a goal2 found beside the board but not installed
+  // was told of and handed work, while the row said 關著)
+  const goal2Live = () => isOn('goal2') && !!goal2.root();
   // The office's rooms: git, the last tests (qa-webwright), the code index (cbm-guard) of each folder.
   // git and the tests are read when asked (kept a minute); the index check takes about 20 s, so it runs in the
   // background, one folder at a time, and its answer is kept half an hour.
   let instCache = { at: 0, v: {} };
   const instNow = () => { if (Date.now() - instCache.at > 10000) instCache = { at: Date.now(), v: (deps.pluginsInstalled || Plugins.installed)() }; return instCache.v; };
-  const nextFor = (folder) => nextSteps(instNow(), folder).filter((n) => n.key !== 'goal' || isOn('goal2'));   // goal2 switched off in the settings: not offered
+  const nextFor = (folder) => nextSteps(instNow(), folder).filter((n) => n.key !== 'goal' || goal2Live());   // goal2 not installed here (or not found): not offered
   const roomCache = new Map();   // folder -> {at, git, qa}
   const cbmCache = new Map();    // folder -> {at, result} | {checking: true}
   let cbmBusy = false;
@@ -970,14 +981,18 @@ function createServer(token, port, deps = {}) {
       for (const s of list) if (s.cwd) s.next = nextFor(s.cwd);
       const hidden = new Set(hiddenList()), pinned = new Set(pinnedList());
       const quietDays = autoHideDays(), shownAt = config.value('shownAt', {}) || {};
+      cronListed = new Set(list.map((s) => s.sessionId));
       for (const s of list) {
         // When anything was last written to its transcript: what "busy, but nothing has happened for a while" is told by.
-        try { const f = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir); if (f) s.activeAt = Math.round(fs.statSync(f).mtimeMs); } catch (e) {}
+        try { const f = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir); if (f) s.activeAt = Math.round(fs.statSync(f).mtimeMs);
+          // stopped on a step the auto mode refused, not answered yet: it waits for you to authorize it (asked 2026-12-03)
+          if (f && s.status === 'idle' && s.group !== 'stale' && require('./lib/history').deniedOpen(f)) { s.blocked = true; s.group = 'yours'; } } catch (e) {}
         // Opened but nothing sent yet: the page keeps it out of every list (it is shown only to the one typing in it).
         if (s.owner === 'board' && channels.isEmpty) { const c = channels.get(s.sessionId); if (c && channels.isEmpty(c)) s.notStarted = true; if (c && c.draft) { s.draft = c.draft; if (!c.title) s.title = '草稿：' + c.draft.replace(/\s+/g, ' ').trim().slice(0, 40); } if (c && c.stash) { s.stash = c.stash; if (!c.title && !c.draft) s.title = '暫存：' + c.stash.replace(/\s+/g, ' ').trim().slice(0, 40); } const hn = c && channels.held ? channels.held(c) : 0; if (hn) { s.held = hn; if (!c.title && !c.draft && !c.stash) s.title = '還沒送出：' + hn + ' 個附件'; } }
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
-        // the schedules it made that are still to come (kept running for them - keptForCrons)
-        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { const cr = cronsOf(s.sessionId, c.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160) })); } }
+        // the schedules it made that are still to come (kept running for them - keptForCrons); a terminal's conversation's
+        // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
+        { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160) })); } }
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.bypasses(c) ? 'bypassPermissions' : c.mode || ''; if (!s.mode) s.modeDefault = defaultMode(); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }
         if (hidden.has(s.sessionId)) s.hidden = true;
@@ -1199,12 +1214,14 @@ function createServer(token, port, deps = {}) {
   // (asked 2026-12-01: "make scheduling work" - the board ended a quiet conversation's process after 15 minutes, and its
   // schedules with it). Not one that runs somewhere else now (a terminal), as for the collaborations.
   const cronState = new Map();   // sessionId -> where its transcript was read to, and what it holds
+  let cronListed = new Set();    // the conversations in the list now (a terminal's among them): their place in their transcripts kept
   const cronsOf = (sid, cwd) => {
     let f = null; try { f = S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir); } catch (e) {}
     if (!f) return [];
     const st = Crons.readOn(f, cronState.get(sid)); cronState.set(sid, st);
     // (those of conversations no longer on the board let go, so this does not grow for ever - review 2026-12-02)
-    if (cronState.size > 64) for (const k of cronState.keys()) if (!channels.get(k)) cronState.delete(k);
+    // (not one listed now: a terminal's conversation let go each time would be read from its start again - hundreds of MB)
+    if (cronState.size > 64) for (const k of cronState.keys()) if (!channels.get(k) && !cronListed.has(k)) cronState.delete(k);
     return Crons.pending(st);
   };
   const keptForCrons = (sid) => {
@@ -1492,7 +1509,7 @@ function createServer(token, port, deps = {}) {
     return p.ok ? { ok: true, note: '已用 LINE 送出：今天 ' + c.today + '、還沒做 ' + c.rest + '、看起來做完 ' + (c.done + c.answered) + '、對話在等你 ' + c.waiting } : { ok: false, error: p.error };
   })().finally(() => { digestJob = null; }));
   if (schedules && schedules.endStale) { try { schedules.endStale(); } catch (e) {} }
-  runner = deps.noSchedules ? null : new Runner(schedules, { digest: deps.digest || runDigest, goal: goal2, sessions, channels, isDir, peer, peerCheck: deps.peerCheck || peerSeen, takeOver, tell: deps.tell || tell, newId: () => crypto.randomUUID(), opened: noteOpened });
+  runner = deps.noSchedules ? null : new Runner(schedules, { digest: deps.digest || runDigest, goal: goal2, goalLive: goal2Live, sessions, channels, isDir, peer, peerCheck: deps.peerCheck || peerSeen, takeOver, tell: deps.tell || tell, newId: () => crypto.randomUUID(), opened: noteOpened });
   // those opened before the board kept this (0.20.0): the schedules' own record of their runs says which
   try { const v = openedBy(), add = schedules.runs(2000).filter((r) => (r.how === 'new' || r.how === 'fork') && r.sessionId && !v[r.sessionId]); if (add.length) config.setValue('openedBy', Object.assign({}, ...add.map((r) => ({ [r.sessionId]: { by: 'schedule', name: String(r.name || '').slice(0, 80), at: r.startedAt } })), v)); } catch (e) {}
   if (runner && !deps.noTimers) { const t = setInterval(() => { runner.tick(); }, 20000); if (t.unref) t.unref(); setTimeout(() => { runner.tick(); }, 4000).unref(); }
@@ -1521,9 +1538,6 @@ function createServer(token, port, deps = {}) {
   // Not delivered: tried again after 30 minutes, three times at most, then left to goal2's hook - a terminal
   // conversation the message cannot reach would otherwise start a small Claude to pass it on every minute for 7 days.
   const goalMissed = new Map();   // runId -> {n, at}
-  // goal2 here (installed, and found): what the telling below runs on, and what 系統排程 says of it (review 2026-12-03:
-  // the loop told runs of a goal2 found beside the board but not installed, while the row said 關著)
-  const goal2Live = () => isOn('goal2') && !!goal2.root();
   // the projects harness is installed in (a user-level install names none: it is not checked anywhere) - what the day's
   // health check looks through, and what 系統排程 says of it
   const harnessFolders = () => { if (!isOn('harness')) return []; const x = instNow().harness; return x ? [...new Set(x.installs.map((i) => i.project).filter(Boolean))].filter(isDir) : []; };
@@ -1558,7 +1572,26 @@ function createServer(token, port, deps = {}) {
     return Plugins.updateResult(x.out, x.status, x.err);   // its JSON has rows, not a summary: made into one there
   };
   const watchSettings = () => { const v = config.value('watchdog', {}); return Object.assign({}, WATCH_DEFAULTS, v && typeof v === 'object' ? v : {}); };
-  const dog = deps.noSchedules ? null : new Watchdog({ open: (n) => notices.open(n), resolve: (kind, sid, by) => notices.close(kind + ':' + sid, by), sessions, channels, peer, peerCheck: deps.peerCheck || peerSeen, tell: deps.tell || tell, settings: watchSettings, quota,
+  // Can the API be reached - asked with no model and no key (a HEAD to its address: any answer, even 404, means the line
+  // is up; nothing is billed), kept 20 s. Behind a proxy (HTTPS_PROXY set) a direct request says nothing about the way
+  // Claude Code goes: taken as reachable, as before this was looked at.
+  let onlineAt = 0, onlineWas = true, ue = { at: 0, v: null };
+  const userEnv = () => { if (Date.now() - ue.at > 60000) { let v = null; try { const j = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8')); v = j && typeof j.env === 'object' ? j.env : null; } catch (e) {} ue = { at: Date.now(), v }; } return ue.v; };
+  const apiOnline = deps.apiOnline || (() => {
+    // (Claude Code going elsewhere or through a proxy - here or in ~/.claude/settings.json's env: no look, as before)
+    if (require('./lib/watchdog').routedElsewhere(process.env, userEnv())) return Promise.resolve(true);
+    if (Date.now() - onlineAt < 20000) return Promise.resolve(onlineWas);
+    // (8 s over the whole of it: the request's own timeout is the socket's idle time only - a name lookup that does not
+    // return is not under it; review 2026-12-03)
+    return new Promise((resolve) => {
+      let done = false, rq = null, all = null;
+      const end = (v) => { if (done) return; done = true; clearTimeout(all); onlineAt = Date.now(); onlineWas = v; resolve(v); };
+      all = setTimeout(() => { try { if (rq) rq.destroy(); } catch (e) {} end(false); }, 8000); if (all.unref) all.unref();
+      try { rq = require('https').request({ host: 'api.anthropic.com', path: '/', method: 'HEAD', timeout: 8000 }, (res) => { res.resume(); end(true); });
+        rq.on('timeout', () => { rq.destroy(); end(false); }); rq.on('error', () => end(false)); rq.on('close', () => end(false)); rq.end(); } catch (e) { end(false); }
+    });
+  });
+  const dog = deps.noSchedules ? null : new Watchdog({ online: apiOnline, routed: () => require('./lib/watchdog').routedElsewhere(process.env, userEnv()), open: (n) => notices.open(n), resolve: (kind, sid, by) => notices.close(kind + ':' + sid, by), sessions, channels, peer, peerCheck: deps.peerCheck || peerSeen, tell: deps.tell || tell, settings: watchSettings, quota,
     transcript: (s) => { try { return S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir) || ''; } catch (e) { return ''; } },
     recall: () => config.value('watchdogState', null), remember: (st) => config.setValue('watchdogState', st) });
   // How hard this computer works (lib/machine.js)
@@ -1761,7 +1794,7 @@ function createServer(token, port, deps = {}) {
         // opened before the file changed sees a different value and reloads
         // itself; otherwise it keeps running old code until someone presses F5
         // (which is how "the links still are not clickable" happened, 2026-11-13).
-        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: isOn('goal2') && !!goal2.root(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
+        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -1896,7 +1929,8 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/watchdog') return send(res, 200, { on: !!dog, settings: watchSettings(), log: dog ? dog.log() : [] });
         // the mic's own words (lib/vocab.js): this person's, on this computer
         // (a project's: ?sid= the conversation, or ?cwd= a folder; neither - the engine only, no words)
-        if (p === '/api/vocab') { const vo = vocabOf({ sid: q.get('sid') || '', cwd: q.get('cwd') || '' }); return send(res, 200, Object.assign(Vocab.list(vo.sources, vo.file), { cwd: vo.cwd, folder: vo.cwd ? path.basename(vo.cwd) : '', legacy: vo.file ? Vocab.legacyCount(vo.file) : 0, engine: config.value('voiceEngine', 'browser'), openaiKey: !!openaiKey() })); }
+        if (p === '/api/voice/local') { const pr = await whisper.probe(q.get('again') === '1'); return send(res, 200, { ok: true, available: !!pr.ok, why: pr.ok ? '' : String(pr.error || ''), version: pr.version || '', cuda: pr.cuda || 0, models: pr.models || [], python: pr.python || '', status: whisper.status(), choices: { models: WhisperLib.MODELS, precisions: WhisperLib.PRECISIONS, idle: WhisperLib.IDLE_MINUTES } }); }
+        if (p === '/api/vocab') { const vo = vocabOf({ sid: q.get('sid') || '', cwd: q.get('cwd') || '' }); return send(res, 200, Object.assign(Vocab.list(vo.sources, vo.file), { cwd: vo.cwd, folder: vo.cwd ? path.basename(vo.cwd) : '', legacy: vo.file ? Vocab.legacyCount(vo.file) : 0, engine: config.value('voiceEngine', 'browser'), openaiKey: !!openaiKey(), whisper: { model: pref('whisperModel'), precision: pref('whisperPrecision'), idleMin: pref('whisperIdleMin'), status: whisper.status() } })); }
         // phone notifications: the board's public key (for a phone to subscribe with) and the phones that have
         if (p === '/api/push') return send(res, 200, { publicKey: pusher.publicKey(), awayMinutes: Push.AWAY_MS / 60000, idleUnknown: !!(pusher.canTell && pusher.lastIdle && pusher.lastIdle.ms === null), subs: pusher.subs().map((x) => ({ id: x.id, name: x.name, at: x.at })), log: pusher.log.slice(0, 5) });
         if (p === '/api/vocab/terms') { const vo = vocabOf({ sid: q.get('sid') || '', cwd: q.get('cwd') || '' }); return send(res, 200, { cwd: vo.cwd, terms: vo.file ? Vocab.terms(vo.sources, 100, vo.file) : [] }); }
@@ -2556,8 +2590,8 @@ function createServer(token, port, deps = {}) {
         if ('unlearn' in body) { const u = pair(body.unlearn); if (!u) return send(res, 400, { ok: false, error: 'unlearn 要是 {heard, meant}（文字）' }); return send(res, 200, Vocab.unlearn(u.heard, u.meant, vo.file)); }
         // preview: what would be learned, nothing kept - the page asks you first; remember: what you said yes to
         if (body.learn && typeof body.learn === 'object' && (typeof body.learn.given !== 'string' || typeof body.learn.sent !== 'string')) return send(res, 400, { ok: false, error: 'learn 要是 {given, sent}（文字）' });
-        if (body.learn && typeof body.learn === 'object') return send(res, 200, { ok: true, learned: Vocab.learn(String(body.learn.given || '').slice(0, 4000), String(body.learn.sent || '').slice(0, 4000), vo.file, { dry: body.preview === true }) });
-        if (Array.isArray(body.remember)) { const kept = Vocab.remember(body.remember, vo.file); return send(res, 200, kept.length || !body.remember.length ? { ok: true, learned: kept } : { ok: true, learned: [], error: Vocab.load(vo.file).words.length >= Vocab.MAX_WORDS ? '詞庫已滿（最多 ' + Vocab.MAX_WORDS + ' 個詞），這次沒有記' : '沒有可以記的更正' }); }
+        if (body.learn && typeof body.learn === 'object') return send(res, 200, { ok: true, learned: Vocab.learn(String(body.learn.given || '').slice(0, 4000), String(body.learn.sent || '').slice(0, 4000), vo.file, { dry: body.preview === true, by: pref('voiceEngine') }) });
+        if (Array.isArray(body.remember)) { const kept = Vocab.remember(body.remember, vo.file, pref('voiceEngine')); return send(res, 200, kept.length || !body.remember.length ? { ok: true, learned: kept } : { ok: true, learned: [], error: Vocab.load(vo.file).words.length >= Vocab.MAX_WORDS ? '詞庫已滿（最多 ' + Vocab.MAX_WORDS + ' 個詞），這次沒有記' : '沒有可以記的更正' }); }
         if (body.importLegacy === true) { const r = Vocab.importLegacy(vo.file); return send(res, r.ok ? 200 : 400, r); }
         return send(res, 400, { ok: false, error: '要給 add、remove、fix、unlearn、learn、remember 或 importLegacy' });
       }
@@ -2568,14 +2602,27 @@ function createServer(token, port, deps = {}) {
         try { if (k) { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(OPENAI_FILE, JSON.stringify({ apiKey: k })); } else fs.rmSync(OPENAI_FILE, { force: true }); } catch (e) { return send(res, 500, { ok: false, error: String(e.message || e).slice(0, 200) }); }
         return send(res, 200, { ok: true, set: !!k });
       }
+      // the mic pressed with 這台電腦的 Whisper: its model loads while you speak (answered at once; the load goes on)
+      if (p === '/api/voice/warm') {
+        if (config.value('voiceEngine', 'browser') !== 'local') return send(res, 200, { ok: true, skipped: true });
+        whisper.warm().catch(() => {});
+        return send(res, 200, { ok: true, status: whisper.status() });
+      }
       // What was said, heard by OpenAI's transcription instead of the browser (the setting voiceEngine): the recording,
       // your words as keywords, the conversation's name as the prompt. -> {ok, text} | {ok:false, error}
+      // Or by 這台電腦的 Whisper (voiceEngine local): the same recording, with the conversation's project's words
       if (p === '/api/transcribe') {
-        const key = openaiKey(); if (!key) return send(res, 409, { ok: false, error: '還沒有設定 OpenAI 的 API 金鑰（設定 → 語音輸入）' });
+        const local = config.value('voiceEngine', 'browser') === 'local';
+        const key = local ? '' : openaiKey(); if (!local && !key) return send(res, 409, { ok: false, error: '還沒有設定 OpenAI 的 API 金鑰（設定 → 語音輸入）' });
         const mime = String(body.mime || '').split(';')[0];
         if (!/^audio\/(webm|ogg|mp4|mpeg|wav|x-m4a|m4a)$/.test(mime) || typeof body.audio !== 'string') return send(res, 400, { ok: false, error: '錄音的格式不支援' });
         const audio = Buffer.from(body.audio, 'base64'); if (!audio.length || audio.length > 25 * 1024 * 1024) return send(res, 400, { ok: false, error: '錄音是空的或超過 25 MB' });
         const ext = { webm: 'webm', ogg: 'ogg', mp4: 'mp4', mpeg: 'mp3', wav: 'wav', 'x-m4a': 'm4a', m4a: 'm4a' }[mime.split('/')[1]];
+        if (local) {
+          const vo = vocabOf({ sid: body.context && body.context.sid, cwd: body.context && body.context.cwd });
+          const r = await whisper.transcribe(audio, ext, vo.file ? Vocab.terms(vo.sources, 60, vo.file) : []);
+          return send(res, r.ok ? 200 : 502, r.ok ? { ok: true, text: r.text, ms: r.ms } : { ok: false, error: r.error });
+        }
         const fd = new FormData();
         fd.append('file', new Blob([audio], { type: mime }), 'speech.' + ext);
         fd.append('model', 'gpt-transcribe');
@@ -2605,7 +2652,7 @@ function createServer(token, port, deps = {}) {
         // and this person's words and the corrections learned from them (lib/vocab.js)
         // (of the conversation's project only: another project's names are noise to it)
         const vo = vocabOf({ sid: context && context.sid, cwd: cx && cx.cwd });
-        const vocab = vo.file ? { words: Vocab.terms(vo.sources, 80, vo.file), fixes: Vocab.fixes(40, vo.file) } : { words: [], fixes: [] };
+        const vocab = vo.file ? { words: Vocab.terms(vo.sources, 80, vo.file), fixes: Vocab.fixes(40, vo.file, pref('voiceEngine')) } : { words: [], fixes: [] };   // (the recognizer listening now: its mishearings, and yours)
         const r = await tidy.run(text, (sofar) => { try { res.write(JSON.stringify({ d: sofar }) + '\n'); } catch (e) {} }, context ? Object.assign(context, vocab) : vocab);
         return res.end(JSON.stringify(r.ok ? { done: true, text: r.text, ms: r.ms } : { error: r.error }) + '\n');
       }
@@ -2824,6 +2871,8 @@ function createServer(token, port, deps = {}) {
         if (r.ok && auto && given.some((k) => (k === 'outbound' || k === 'outboundUpdates') && config.value(k, true) !== body[k])) { auto.recheck(); if (!deps.noTimers) setTimeout(() => { auto.tick().catch(() => {}); }, 300); }
         if (r.ok && given.length) { for (const k of given) config.setValue(k, body[k]); fresh(); if (given.includes('machineAlert')) { try { machine.tick(); } catch (e) {} } }   // (off and on again within five seconds counts as both)
         // another country's calendar: gone by from now on, and fetched now (not waited for)
+        if (r.ok && (given.includes('whisperModel') || given.includes('whisperPrecision') || (given.includes('voiceEngine') && body.voiceEngine !== 'local'))) whisper.stop();
+        else if (r.ok && given.includes('whisperIdleMin') && whisper.status().state === 'ready') whisper.touch();
         if (r.ok && given.includes('workdayCountry')) { Workdays.setCountry(body.workdayCountry); if (!deps.calFetch && outOn('outboundHolidays')) Workdays.refresh().catch(() => {}); }
         if (r.ok && body.autoHideDays !== undefined) { config.setValue('autoHideDays', Number(body.autoHideDays)); fresh(); }
         // Notifications: the setting, and the address scheme a click on one goes through.

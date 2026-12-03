@@ -1205,6 +1205,11 @@
   .task-chip { white-space: nowrap; }
   .task-chip .chip-time { color: var(--dim); font-variant-numeric: tabular-nums; }
   .task-chip .cron-ic { width: 14px; height: 14px; flex: none; color: var(--dim); }
+  /* 排程 page: the schedules conversations made - a clock where the board's own have their switch */
+  .cc-sec { margin-top: 24px; }
+  .cc-sec .cc-h { margin: 0 0 2px; font-size: var(--fs-md, 15px); }
+  .cc-row .cc-ic { width: 36px; display: grid; place-items: center; flex: none; color: var(--dim); }
+  .cc-row .cc-ic svg { width: 18px; height: 18px; }
   .task-rows { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .tasks[hidden] { display: none; }
   .tk { display: flex; align-items: center; gap: 8px; padding: 2px 0; min-width: 0; }
@@ -1545,6 +1550,12 @@
   .switch.sub { margin-left: 26px; } .switch.sub.dim { opacity: .5; cursor: not-allowed; } .switch.sub.dim input { cursor: not-allowed; }
   .switch span { display: block; color: var(--dim); font-size: var(--fs-md); overflow-wrap: anywhere; }
   .pathrow { display: flex; gap: 8px; margin-top: 8px; }
+  /* 這台電腦的 Whisper's settings: a visible label before each choice, wrapping under it when narrow */
+  .wh-box { margin-top: 8px; padding: 12px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m, 8px); }
+  .wh-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+  .wh-row .wh-l { min-width: 9em; font-weight: 600; }
+  .wh-row select { flex: 1 1 16em; min-width: 0; max-width: 100%; }
+  .wh-box .wh-help { margin-top: 4px; }
   .pathrow input { flex: 1; min-width: 0; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 6px 10px; background: var(--bg); color: inherit; font: inherit; font-family: var(--mono); font-size: var(--fs-md); }
   .bad { color: var(--red); font-size: var(--fs-md); margin-top: 8px; }
 
@@ -3228,13 +3239,15 @@ function folderButton(input, then) {
 
 const STATUS = { waiting: '等你回應', busy: '執行中', background: '背景工作中', idle: '做完了', unknown: '狀態不明' };
 // (yours, and not waiting on an answer: done, for you to look at - drawn blue, not amber: review)
-const reviewOf = (s) => (s && s.group === 'yours' && s.status === 'idle' ? ' review' : '');   // (idle only: working, in the background or not known is not done - review 2026-12-02)
+const reviewOf = (s) => (s && s.group === 'yours' && s.status === 'idle' && !s.blocked ? ' review' : '');   // (stopped on a refused step: not done, it waits for you - amber)   // (idle only: working, in the background or not known is not done - review 2026-12-02)
 // a schedule of its own still to come (server.js keptForCrons) and nothing else going on in it - not working, not waiting
 // for you: 排程中 and when, a hollow dot in the running colour - not 閒置 and grey (asked 2026-12-03: "有排程在跑，不應該是灰點點")
 const cronNext = (s) => { const n = ((s && s.crons) || []).map((x) => x.next).filter(Boolean); return n.length ? Math.min(...n) : 0; };
-const onSchedule = (s) => !!cronNext(s) && s.status !== 'busy' && s.status !== 'waiting' && s.status !== 'background' && s.group !== 'yours';
+const onSchedule = (s) => !!cronNext(s) && !s.blocked && s.status !== 'busy' && s.status !== 'waiting' && s.status !== 'background' && s.group !== 'yours';
+// who keeps a conversation's schedules running: the board (its own conversation) or the terminal window it is in
+const cronKeeper = (s) => s && s.owner === 'board' ? '看板會讓這個對話在排程時間前一直開著（程序被關掉會自動叫醒），時間到由 Claude Code 自己執行。看板要開著才會跑。' : '這個對話在終端機視窗裡：時間到由 Claude Code 自己執行，那個視窗要一直開著才會跑（看板沒辦法替它開著）。';
 const cronWhen = (n) => { const t = new Date(n); return (t.toDateString() === new Date().toDateString() ? '' : (t.getMonth() + 1) + '/' + t.getDate() + ' ') + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
-const statusText = (s) => onSchedule(s) ? '排程中 · 下次 ' + cronWhen(cronNext(s)) : s.group === 'stale' ? '閒置' : s.group === 'quiet' ? '閒置' : s.status === 'idle' ? (s.owner === 'board' ? '做完了，等你看' : '做完了，等你指示') : (STATUS[s.status] || STATUS.unknown);
+const statusText = (s) => s.blocked ? '等你授權' : onSchedule(s) ? '排程中 · 下次 ' + cronWhen(cronNext(s)) : s.group === 'stale' ? '閒置' : s.group === 'quiet' ? '閒置' : s.status === 'idle' ? (s.owner === 'board' ? '做完了，等你看' : '做完了，等你指示') : (STATUS[s.status] || STATUS.unknown);
 
 // how long something has been going on ('已經 剛剛' reads wrong: 2026-11-23)
 const waited = (ms) => { const a = ago(ms); return a === '剛剛' ? '剛開始' : '已經 ' + a; };
@@ -3684,7 +3697,7 @@ function drawList() {
   // A name being typed into one of the list's items: the list itself is not redrawn under it (a refresh would take the
   // box away, and what was typed with it); the counts above still are. It is drawn again as soon as the box is closed.
   if (document.querySelector('.side .rename-in, #homeList .rename-in')) { tickList(); return; }   // (the times and 可能卡住 still move on)
-  const shape = JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.group, s.status, s.owner, s.cwd, s.kept, s.hidden, s.lastUser, s.saidAt, s.openedBy, s.saidByBoard, s.saidAt || s.owner !== 'board' ? 0 : s.since, !!s.pinned])) + active + showHidden;   // (pinned: its place and its pin - review 2026-12-01)
+  const shape = JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.group, s.status, s.owner, s.cwd, s.kept, s.hidden, s.lastUser, s.saidAt, s.openedBy, s.saidByBoard, s.saidAt || s.owner !== 'board' ? 0 : s.since, !!s.pinned, !!s.blocked, cronNext(s)])) + active + showHidden;   // (pinned: its place and its pin - review 2026-12-01)
   if (shape !== listShape) {
     listShape = shape;
     listRows($('list'));
@@ -3694,7 +3707,7 @@ function drawList() {
     document.title = (n ? '(' + n + ') ' : '') + 'Session 看板';
     // the tab's icon says the same thing at a glance: an amber dot while something waits for you
     // (only for one that waits on an answer: done for you to look at is blue in the list, not this amber - asked 2026-12-02)
-    { const w = sessions.some((s) => s.group === 'yours' && !s.hidden && s.status === 'waiting'); const ic = $('tabIcon'), want = w ? TAB_ICON_WAIT : TAB_ICON; if (ic && ic.getAttribute('href') !== want) ic.setAttribute('href', want); }
+    { const w = sessions.some((s) => s.group === 'yours' && !s.hidden && (s.status === 'waiting' || s.blocked)); const ic = $('tabIcon'), want = w ? TAB_ICON_WAIT : TAB_ICON; if (ic && ic.getAttribute('href') !== want) ic.setAttribute('href', want); }
   }
   // the same list on a phone's new-conversation page (asked 2026-11-30: "show the left column there, all of it, to scroll"):
   // drawn by the same rows, whenever it has not been drawn for what the list is now
@@ -3741,7 +3754,7 @@ function listRows(list) {
         // Kept or not (comes back after the computer restarts) is switched in the conversation's heading, not here: a box on
         // some rows only (terminal windows; board conversations are always there) read as "the others cannot be ticked".
         // Nothing about it is written on the row.
-        if (s.lastUser) { const byBoard = /^s*（看板自動送出）/.test(s.lastUser); const said = el('span', 'said', byBoard ? '看板：' + autoNotice(s.lastUser).title : (s.saidByBoard ? OPENED[s.openedBy.by][1] : '你') + '：' + s.lastUser); said.title = s.lastUser; b.append(said); }
+        if (s.lastUser) { const byBoard = /^\s*（看板自動送出）/.test(s.lastUser); const said = el('span', 'said', byBoard ? '看板：' + autoNotice(s.lastUser).title : (s.saidByBoard ? OPENED[s.openedBy.by][1] : '你') + '：' + s.lastUser); said.title = s.lastUser; b.append(said); }
         b.addEventListener('click', () => openChat(s.sessionId));
         b.addEventListener('contextmenu', (e) => { e.preventDefault(); const t = b.querySelector('.t'); if (t) renameIn(t, s); });
         // why it is faded (asked 2026-11-20): kept on the row, the once-a-second update of the row's hover text (tickList)
@@ -5335,7 +5348,7 @@ async function drawSettings() {
   }
   {
     const h2 = el('h2', '', '語音輸入'); h2.style.marginTop = '40px'; pane.append(h2);
-    pane.append(el('p', 'lead', '輸入框旁的麥克風：按一下開始說，瀏覽器邊聽邊把字寫進框裡，說完再按一次。聽寫與排版的過程中輸入框會鎖住，不能打字也不能送出。辨識由瀏覽器做（Chrome、Edge 會把聲音送到 Google 的辨識服務）。'));
+    pane.append(el('p', 'lead', '輸入框旁的麥克風：按一下開始說，說完再按一次。聽寫與排版的過程中輸入框會鎖住，不能打字也不能送出。誰來聽在下面選：瀏覽器內建（邊聽邊出字；Chrome、Edge 會把聲音送到 Google 的辨識服務）、這台電腦的 Whisper（聲音不離開這台電腦，中英夾雜也聽得懂）或 OpenAI 轉錄。'));
     const P = r.data.prefs || {};
     sw('自動排版', '說完後交給 Claude（sonnet）去掉贅字、補標點，約 1 秒；整理不成就保留原話。關掉就是聽到什麼留什麼。', P.voiceTidy !== false,
       (v) => ({ voiceTidy: v }), (v) => { features.prefs = Object.assign({}, prefs(), { voiceTidy: v }); return v ? '已開啟自動排版' : '已關閉自動排版'; });
@@ -5498,7 +5511,7 @@ async function drawSettings() {
    nothing has happened for ten minutes". That last one is a hint, not a verdict: a long build looks the same. */
 const STUCK_MS = 10 * 60 * 1000;
 function deskState(s, now = Date.now()) {
-  if (s.status === 'waiting') return 'wait';
+  if (s.status === 'waiting' || s.blocked) return 'wait';
   if (s.status === 'busy' || s.status === 'background') return s.status === 'busy' && s.activeAt && now - Math.max(s.activeAt, s.since || 0) > STUCK_MS ? 'stuck' : 'run';
   return s.group === 'yours' ? 'done' : 'idle';
 }
@@ -7348,6 +7361,7 @@ async function drawSched() {
     cols.append(mainCol, logTo); pane.append(cols);
   }
   mainCol.append(list);
+  drawConvCrons(mainCol);
   // What has run.
   if (r.data.log.length) {
     const card = logTo === pane ? pane : el('section', 'sc-card'); if (card !== pane) logTo.append(card);
@@ -7374,6 +7388,32 @@ async function drawSched() {
   if ((features.integrations || {}).goal2 !== false) await drawGoals(logTo);
   if (logTo !== pane && !logTo.children.length) logTo.remove();
   if (view === 'sched') await drawSystemJobs(mainCol);
+}
+// The schedules conversations made themselves (Claude Code's CronCreate; asked 2026-12-03: listed here too): read from
+// their transcripts (server.js s.crons), soonest first. Not changed here - they live in that conversation, so it is
+// told to change or cancel them; a press opens it.
+function drawConvCrons(pane) {
+  const rows = [];
+  for (const s of sessions) if (!s.hidden) for (const c of (s.crons || [])) if (c.next) rows.push({ s, c });
+  if (!rows.length) return;
+  rows.sort((a, b) => a.c.next - b.c.next);
+  const sec = el('section', 'cc-sec');
+  sec.append(el('h3', 'cc-h', '對話自己排的排程（' + rows.length + ' 個）'), el('p', 'hint', '在對話裡請 Claude 排的（例如「14:11 再跑一次審查」）。要改或取消，打開那個對話跟它說。'));
+  const stamp = (t) => new Date(t).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+  for (const { s, c } of rows) {
+    const row = el('div', 'sc-row cc-row');
+    const ic = el('span', 'cc-ic'); ic.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+    const main = el('div', 'sc-main'); main.style.minWidth = '0';
+    const title = String(s.title || '').trim() || '(沒有標題)';
+    main.append(el('div', 'sc-name', c.prompt || '（沒有內容）'),
+      el('div', 'sc-when', (c.recurring ? '重複' : '單次') + ' · 下次 ' + stamp(c.next) + ' · 「' + title + '」' + (s.owner === 'board' ? '（看板）' : '（終端機，視窗要開著）')));
+    main.lastChild.title = cronKeeper(s);
+    const acts = el('div', 'sc-acts'), go = el('button', 'btn', '開啟對話'); go.type = 'button';
+    go.setAttribute('aria-label', '開啟排了這個排程的對話「' + title + '」');
+    go.addEventListener('click', () => openChat(s.sessionId));
+    acts.append(go); row.append(ic, main, acts); sec.append(row);
+  }
+  pane.append(sec);
 }
 // The board's own timed work (asked 2026-11-21: fetching the inbox is a schedule too): listed under the schedules, folded
 // away at first; where it is switched or set, a button goes there.
@@ -8594,8 +8634,8 @@ function drawHeadNow() {
   const sub = el('div', 's');
   // "background": this turn is over, but work it started is still running and it will report by itself when that is done.
   const sch = st !== 'busy' && st !== 'background' && st !== 'waiting' && onSchedule(s);   // (排程中, as on the left - asked 2026-12-03)
-  const b = el('b', st === 'busy' || st === 'background' ? 'running' : st === 'waiting' ? 'yours' : s.group === 'yours' && st === 'idle' ? 'review' : sch ? 'sched' : '',
-    st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : st === 'waiting' ? '等你回應' : s.group === 'yours' && st === 'idle' ? '做完了' : sch ? statusText(s) : '閒置');
+  const b = el('b', st === 'busy' || st === 'background' ? 'running' : st === 'waiting' || s.blocked ? 'yours' : s.group === 'yours' && st === 'idle' ? 'review' : sch ? 'sched' : '',
+    st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : st === 'waiting' ? '等你回應' : s.blocked ? '等你授權' : s.group === 'yours' && st === 'idle' ? '做完了' : sch ? statusText(s) : '閒置');
   sub.append(b, ' · ' + (s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
@@ -9164,7 +9204,7 @@ function voiceLockNow() {
     mic.disabled = busy && voice.state === 'tidying';
     const t = busy && voice.state === 'listening' ? '結束語音輸入' : busy ? '自動排版中' : '語音輸入'; if (busy) mic.title = t; else mic.removeAttribute('title'); mic.setAttribute('aria-label', t); mic.setAttribute('aria-pressed', String(busy && voice.state === 'listening'));   // (idle: the 自動排版 pill is its hover, no tooltip over it)
   }
-  if (st) { st.hidden = !busy; st.textContent = voice.state === 'listening' ? (voice.mode === 'record' ? '錄音中（OpenAI 轉錄）…說完再按一次麥克風，字會在說完後出現' : '聽寫中…說完再按一次麥克風。這段期間不能打字或送出') : voice.state === 'tidying' ? (voice.mode === 'record' && !voice.heard ? '轉錄中…' : '自動排版中…排好之前不能編輯或送出') : ''; if (voice.state === 'tidying') ld(st); }
+  if (st) { st.hidden = !busy; st.textContent = voice.state === 'listening' ? (voice.mode === 'record' ? '錄音中（' + (voice.engine === 'local' ? '這台電腦的 Whisper' : 'OpenAI 轉錄') + '）…說完再按一次麥克風，字會在說完後出現' : '聽寫中…說完再按一次麥克風。這段期間不能打字或送出') : voice.state === 'tidying' ? (voice.mode === 'record' && !voice.heard ? '轉錄中…' : '自動排版中…排好之前不能編輯或送出') : ''; if (voice.state === 'tidying') ld(st); }
   // (the caret after the mic's words, where they were put - not at the end of the box: review 2026-12-01)
   if (!busy && ta && voice.unlockFocus) { voice.unlockFocus = false; ta.focus(); const at = voice.caretAt != null ? Math.min(voice.caretAt, ta.value.length) : ta.value.length; ta.setSelectionRange(at, at); }
 }
@@ -9173,7 +9213,7 @@ function voiceLockNow() {
 const phrasesOff = () => { try { return localStorage.getItem('sb.voiceNoPhrases') === '1'; } catch (e) { return false; } };
 function voiceStart(s, again) {
   if (voice.state) return;
-  if (prefs().voiceEngine === 'openai') return voiceRecord(s);
+  if (prefs().voiceEngine === 'openai' || prefs().voiceEngine === 'local') return voiceRecord(s);
   if (!SpeechRec) return say(window.isSecureContext ? '這個瀏覽器不支援語音輸入。請用 Chrome、Edge 或 Safari' : (REMOTE && matchMedia('(pointer: coarse)').matches ? (httpAppNote(true), '現在的開法，手機的麥克風不能用：換新網址開看板就可以，下面可以直接設定') : '現在的開法不能用麥克風：換新網址開看板就可以（設定 →「語音輸入」那一段可以直接設定）'), true);
   const ta = $('foot') && $('foot').querySelector('.composer textarea');
   const rec = new SpeechRec();
@@ -9223,6 +9263,11 @@ function openVocab(s) {
   const pane = el('div', 'vocab-peek'); body.append(pane);
   voiceSettings(pane, s);
 }
+// what this computer has for its own Whisper (server.js /api/voice/local); again=true asks Python anew (after installing)
+async function localWhisperInfo(again) {
+  try { const r = await api('/api/voice/local' + (again ? '?again=1' : '')); return r.ok ? Object.assign({ ok: true }, r.data) : { ok: false, available: false, why: r.status === 404 ? '看板還是舊的程式' : '問不到看板' }; }
+  catch (e) { return { ok: false, available: false, why: '看板程序沒有回應' }; }
+}
 async function voiceSettings(pane, s) {
   const box = el('div'); pane.append(box);
   const sid = s && s.sessionId ? s.sessionId : '', cwd = s && s.cwd ? s.cwd : '';   // (the folder too: a conversation ended while its page is open)
@@ -9236,12 +9281,41 @@ async function voiceSettings(pane, s) {
     // who hears
     const h3 = el('h3', '', '誰來聽'); box.append(h3);
     const row = el('div', 'pathrow'), sel = el('select'); sel.setAttribute('aria-label', '語音辨識');
-    for (const [k, t] of [['browser', '瀏覽器內建（免費；Chrome 會把聲音送到 Google）'], ['openai', 'OpenAI 轉錄（gpt-transcribe，帶你的詞庫；用你自己的 API 金鑰、自己付費）']]) { const o = el('option', '', t); o.value = k; if (v.engine === k) o.selected = true; sel.append(o); }
+    for (const [k, t] of [['browser', '瀏覽器內建（免費；Chrome 會把聲音送到 Google）'], ['local', '這台電腦的 Whisper（免費、聲音不離開這台電腦；中英夾雜也聽得懂，說完才出字）'], ['openai', 'OpenAI 轉錄（gpt-transcribe，帶你的詞庫；用你自己的 API 金鑰、自己付費）']]) { const o = el('option', '', t); o.value = k; if (v.engine === k) o.selected = true; sel.append(o); }
     sel.addEventListener('change', async () => {
-      if (sel.value === 'openai' && !v.openaiKey) { say('先在下面填 OpenAI 的 API 金鑰', true); sel.value = 'browser'; return; }
-      if (await savePref({ voiceEngine: sel.value })) { features.prefs = Object.assign({}, prefs(), { voiceEngine: sel.value }); say(sel.value === 'openai' ? '改用 OpenAI 轉錄：說完才出字（不會邊說邊出現）' : '改用瀏覽器內建的辨識'); }
+      if (sel.value === 'openai' && !v.openaiKey) { say('先在下面填 OpenAI 的 API 金鑰', true); sel.value = v.engine || 'browser'; return; }
+      if (sel.value === 'local') { const lw = await localWhisperInfo(true); if (!lw.available) { say('這台電腦還不能用 Whisper：' + lw.why + '。照下面的說明裝好再選', true); sel.value = v.engine || 'browser'; whisperBox.hidden = false; drawWhisper(lw); return; } }
+      if (await savePref({ voiceEngine: sel.value })) { features.prefs = Object.assign({}, prefs(), { voiceEngine: sel.value }); v.engine = sel.value; say(sel.value === 'openai' ? '改用 OpenAI 轉錄：說完才出字（不會邊說邊出現）' : sel.value === 'local' ? '改用這台電腦的 Whisper：說完才出字；第一次按麥克風時要載入模型，約 10 秒' : '改用瀏覽器內建的辨識'); whisperBox.hidden = sel.value !== 'local'; if (sel.value === 'local') drawWhisper(); }
     });
     row.append(sel); box.append(row);
+    // this computer's Whisper: what it has, and its settings (asked 2026-12-03: 「設定那邊記得開放讓人調」)
+    const whisperBox = el('div', 'wh-box'); whisperBox.hidden = v.engine !== 'local'; box.append(whisperBox);
+    const drawWhisper = async (known) => {
+      const lw = known || await localWhisperInfo();
+      const w = v.whisper || {};
+      whisperBox.textContent = '';
+      if (!lw.ok) { whisperBox.append(el('p', 'hint', '看板還是舊的程式，重開後才有這台電腦的 Whisper。')); return; }
+      if (!lw.available) {
+        const p = el('p', 'hint'); p.append('這台電腦還不能用：' + lw.why + '。要用的話，先在終端機跑 ', el('code', '', PLATFORM === 'darwin' ? 'pip3 install faster-whisper' : 'pip install faster-whisper'), '，裝好後回來再選一次。沒有 NVIDIA 顯示卡的電腦（含 Mac）會用 CPU 跑，一句要等 10 秒左右，建議選小一點的模型。');
+        whisperBox.append(p); return;
+      }
+      const st = lw.status || {}, info = st.info || {};
+      const now = st.state === 'ready' ? '已載入（' + (info.device === 'cuda' ? '顯示卡' : 'CPU') + '，' + (info.model || '') + '）' : st.state === 'loading' ? '載入中…' : '沒有載入（按麥克風時才載入）';
+      whisperBox.append(el('p', 'hint', '這台電腦：' + (lw.cuda ? '有可用的 NVIDIA 顯示卡' : '沒有可用的 NVIDIA 顯示卡，會用 CPU 跑（一句約 10 秒）') + ' · 現在：' + now + (st.error ? ' · 上次的問題：' + st.error : '')));
+      const field = (label, help, opts, cur, key, done) => {
+        const lab = el('label', 'wh-row'), s2 = el('select'), id = 'wh-' + key; s2.id = id;
+        for (const [val, text] of opts) { const o = el('option', '', text); o.value = String(val); if (String(cur) === String(val)) o.selected = true; s2.append(o); }
+        lab.append(el('span', 'wh-l', label), s2); lab.htmlFor = id;
+        s2.addEventListener('change', async () => { const val = key === 'whisperIdleMin' ? Number(s2.value) : s2.value; if (await savePref({ [key]: val })) { v.whisper = Object.assign({}, v.whisper, { [key.replace(/^whisper(.)/, (m, c) => c.toLowerCase())]: val }); say(done(val, s2.selectedOptions[0].textContent)); drawWhisper(); } });
+        whisperBox.append(lab); if (help) whisperBox.append(el('p', 'hint wh-help', help));
+      };
+      const have = new Set(lw.models || []);
+      const SIZE = { 'large-v3': '最準，約 3 GB', 'large-v3-turbo': '快一些、準度略低，約 1.6 GB', medium: '約 1.5 GB', small: '最快、中英夾雜較差，約 0.5 GB' };
+      field('模型', '沒下載過的模型，第一次用時會自動下載（大小如上），下載完才會出字。', (lw.choices.models || []).map((m) => [m, m + '（' + SIZE[m] + (have.has(m) ? '，已下載' : '，還沒下載') + '）']), w.model || 'large-v3', 'whisperModel', (x, t) => '模型改成 ' + t + '：下次按麥克風時載入');
+      field('跑法', '顯示卡記憶體是模型載入時才佔用，停用一段時間後放掉（見下一項）。', [['int8', '顯示卡，省記憶體（建議；large-v3 約 2 GB）'], ['float16', '顯示卡，原始精度（large-v3 約 4 GB，準度差不多）'], ['cpu', '只用 CPU（不佔顯示卡；一句約 10 秒）']], w.precision || 'int8', 'whisperPrecision', (x, t) => '跑法改成「' + t + '」：下次按麥克風時載入');
+      field('停用多久後放掉模型', '放掉後佔用的記憶體會全部還回來；下次按麥克風要重新載入（約 10 秒，一邊說話一邊載入）。', [[1, '1 分鐘'], [5, '5 分鐘（建議）'], [15, '15 分鐘'], [30, '30 分鐘'], [60, '1 小時'], [0, '一直留著（看板關掉才放掉）']], w.idleMin === undefined ? 5 : w.idleMin, 'whisperIdleMin', (x, t) => x === 0 ? '模型載入後會一直留著，直到看板關掉' : '停用 ' + t + '後放掉模型');
+    };
+    if (v.engine === 'local') drawWhisper();
     const krow = el('div', 'pathrow'), key = el('input'); key.type = 'password'; key.autocomplete = 'off'; key.placeholder = v.openaiKey ? '已設定（要換才填新的；清空後按儲存＝刪掉）' : 'OpenAI API 金鑰（sk- 開頭），只存在這台電腦';
     key.setAttribute('aria-label', 'OpenAI API 金鑰');
     const kb = el('button', 'btn', '儲存金鑰'); kb.type = 'button';
@@ -9293,8 +9367,10 @@ async function voiceSettings(pane, s) {
     };
     box.append(chips('要聽得出來的詞', v.words, (w) => w.term + (w.learned ? '（學到的）' : ''), (w) => vapi({ remove: w.term }), '還沒有。上面加，或改過幾次聽錯它會自己記'));
     box.append(el('p', 'hint', '標「學到的」的，是從「聽錯 → 改成」帶出來的。'));
-    { const fs0 = chips('聽錯 → 改成', v.fixes, (f) => f.heard + ' → ' + f.meant + (f.n > 1 ? ' ×' + f.n : ''), (f) => vapi({ unlearn: { heard: f.heard, meant: f.meant } }), '還沒有。下面自己加，或麥克風排好的字你改過再送出、按「記住」，就會記在這裡', true);
-      fs0.append(el('p', 'hint', '聽成左邊就換成右邊；按一組可改，也可自己加：'), fixRow(null, draw)); box.append(fs0); }
+    const ENGINE_NAME = { browser: '瀏覽器', local: 'Whisper', openai: 'OpenAI' };
+    const fixFrom = (f) => (f.mine ? '自己寫的' : (f.by || []).map((b) => ENGINE_NAME[b] || b).join('、'));
+    { const fs0 = chips('聽錯 → 改成', v.fixes, (f) => f.heard + ' → ' + f.meant + (f.n > 1 ? ' ×' + f.n : '') + (fixFrom(f) ? ' · ' + fixFrom(f) : ''), (f) => vapi({ unlearn: { heard: f.heard, meant: f.meant } }), '還沒有。下面自己加，或麥克風排好的字你改過再送出、按「記住」，就會記在這裡', true);
+      fs0.append(el('p', 'hint', '每組後面是在哪種辨識方式學到的。整理字時只用現在這種（' + (ENGINE_NAME[v.engine] || '瀏覽器') + '）學到的和你自己寫的；換回別種，它學到的就會再用。改成的那邊不分哪種，都當成要聽得出來的詞。'), el('p', 'hint', '聽成左邊就換成右邊；按一組可改，也可自己加：'), fixRow(null, draw)); box.append(fs0); }
     const d = el('details'); d.append(el('summary', '', '看板自動收集的詞（' + v.auto.length + '）：這個專案的資料夾與對話標題裡的英文名稱；按 × 不再收這個'));
     d.append(chips('', v.auto, (t) => t, (t) => vapi({ remove: t }), '沒有'));
     box.append(d);
@@ -9324,7 +9400,9 @@ function voiceContext(sid) {
 async function voiceRecord(s) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return say(window.isSecureContext ? '這個瀏覽器不能錄音' : '現在的開法，手機的麥克風不能用：換新網址開看板就可以（設定 →「語音輸入」那一段）', true);
   const ta = $('foot') && $('foot').querySelector('.composer textarea');
-  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec: null, mode: 'record', recorded: null }, voiceAt(ta), { heard: '', alts: [], failed: '' });
+  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec: null, mode: 'record', engine: prefs().voiceEngine, recorded: null }, voiceAt(ta), { heard: '', alts: [], failed: '' });
+  // (this computer's Whisper: its model loads while you speak - lib/whisper.js)
+  if (voice.engine === 'local') api('/api/voice/warm', {}).catch(() => {});
   voiceLockNow();
   let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
   catch (e) { voice.state = ''; voiceLockNow(); return say('瀏覽器沒有允許這個網頁用麥克風。請在網址列左邊的設定允許麥克風', true); }
@@ -12227,7 +12305,7 @@ async function loadStats(sid) {
   { const cr = ((sessions.find((x) => x.sessionId === sid) || {}).crons || []).filter((x) => x.next); if (cr.length) {
     const hm = (n) => { const t = new Date(n); return (t.toDateString() === new Date().toDateString() ? '' : (t.getMonth() + 1) + '/' + t.getDate() + ' ') + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
     const nx = Math.min(...cr.map((x) => x.next)), head = '這個對話排了 ' + cr.length + ' 個排程，下次 ' + hm(nx);
-    const foot = '看板會讓這個對話在排程時間前一直開著（程序被關掉會自動叫醒），時間到由 Claude Code 自己執行。看板要開著才會跑。';
+    const foot = cronKeeper(sessions.find((x) => x.sessionId === sid));
     const c = el('button', 'task-chip cron-chip'); c.type = 'button';   // (no data-k: seen with the line folded on a phone, as 背景指令's)
     c.innerHTML = '<svg class="cron-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
     c.append('排程 ', el('b', '', String(cr.length)), el('span', 'chip-time', '· 下次 ' + hm(nx)));

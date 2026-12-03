@@ -180,6 +180,12 @@ test('a schedule that hands a goal to goal2: started through goal2, followed unt
   states.set('r2', { status: 'impossible', alive: false }); await R.settle(at(2026, 11, 14, 10, 30));
   assert.strictEqual(S.runs(1)[0].status, 'failed');
   assert.ok(S.notices().some((n) => n.scheduleId === id2 && /判定做不到/.test(n.text)));
+  // goal2 removed after the schedule was saved: not started, the run says why
+  b.ops.goalLive = () => false;
+  const id3 = S.save(clean({ kind: 'daily', at: '10:30', target: 'goal', cwd: d, prompt: 'x', goal: 'z' }, () => true).value, null, at(2026, 11, 14, 8, 0));
+  const before = started.length; await R.tick(at(2026, 11, 14, 10, 30) + 5000);
+  assert.deepStrictEqual([started.length - before, S.runs(1)[0].scheduleId === id3, S.runs(1)[0].status, /沒有裝 goal2/.test(S.runs(1)[0].note)], [0, true, 'failed', true]);
+  b.ops.goalLive = () => true;
   // goal2 refuses the task itself
   S.save(clean({ kind: 'daily', at: '11:00', target: 'goal', cwd: d, prompt: 'x', goal: 'refused' }, () => true).value, null, at(2026, 11, 14, 8, 0));
   await R.tick(at(2026, 11, 14, 11, 0) + 5000);

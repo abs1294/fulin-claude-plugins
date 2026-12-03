@@ -151,7 +151,7 @@ class Pusher {
       if (idle !== null && idle < AWAY_MS) return { sent: 0, why: 'just stepped away', idle };
       const all = weighed.filter((k) => this.due.has(k)).map((k) => this.due.get(k)); for (const k of weighed) this.due.delete(k);
       // (a few at once: one each; more: one saying how many, to the board's list)
-      const msgs = all.length <= 3 ? all.map((s) => ({ title: s.title || s.folder || 'Session 看板', body: (s.status === 'waiting' ? '在等你回應' : '做完了，等你看') + (s.folder ? ' · ' + s.folder : ''), sid: s.sessionId }))
+      const msgs = all.length <= 3 ? all.map((s) => ({ title: s.title || s.folder || 'Session 看板', body: (s.status === 'waiting' ? '在等你回應' : s.blocked ? '有一步被擋下，等你授權' : '做完了，等你看') + (s.folder ? ' · ' + s.folder : ''), sid: s.sessionId }))
         : [{ title: 'Session 看板', body: all.length + ' 個對話在等你', sid: '' }];
       let sent = 0; for (const m of msgs) { const r = await this.sendAll(m); sent += r.filter((x) => x.ok).length; this.log.unshift({ at: now, title: m.title, results: r.map((x) => ({ name: x.name, ok: x.ok, status: x.status })) }); }
       this.log.length = Math.min(this.log.length, 20);

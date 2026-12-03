@@ -33,7 +33,7 @@
 //      settings() -> {stuck, stuckMinutes, limitResume, errorRetry}, recall() -> state | null, remember(state),
 //      quota() -> {fiveHour: {pct, resetsAt} | null, sevenDay: …} (optional)
 const fs = require('fs');
-const { queuedSaid } = require('./history');
+const { queuedSaid, offMain } = require('./history');
 
 const DEFAULTS = { stuck: true, stuckMinutes: 10, limitResume: false, errorRetry: false, modelSwitch: true, switchTo: 'opus' };
 const TAIL = 256 * 1024;
@@ -49,6 +49,24 @@ const LIMIT_PROMPT = '（看板自動送出）這個 session 剛才因為用量�
 const MODEL_PROMPT = (from, to) => '（看板自動送出）剛才 ' + from + ' 的用量額度用完而停下，這個對話已經改用 ' + to + '。請先確認剛才做到哪裡，再接著把沒做完的工作做完；如果剛才是在回覆我最後那一則，請直接重新回覆它。';
 const ERROR_PROMPT = '（看板自動送出）這個 session 剛才被 API 那一端的暫時性錯誤中斷了。請先確認剛才做到哪裡，再接著把沒做完的工作做完；如果其實已經做完了，回一句「已完成」就好。';
 
+// the connection, not the API: dropped, refused, not found, no network (Claude Code tried ten times by itself first)
+const NET = /Connection (dropped|error|refused|reset|closed)|ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed|network error/i;
+// Whether the API can be reached (ops.online), waited for at most ops.onlineWaitMs (15 s): a look that does not answer
+// in that time, or throws, is taken as yes - as before there was a look - so a round is never held up by it (review
+// 2026-12-03: a look that never settled held tick, and every round after it was skipped)
+// Whether a look at api.anthropic.com says anything about the way Claude Code goes: not when it goes elsewhere (its own
+// address, Bedrock, Vertex, Foundry) or through a proxy - in the board's environment or in ~/.claude/settings.json's env.
+const ROUTED = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
+const routedElsewhere = (...envs) => envs.some((e) => e && typeof e === 'object' && ROUTED.some((k) => typeof e[k] === 'string' && e[k].trim() !== '' && e[k] !== '0'));
+// holding back for the line is for so long after the stop; then it is tried as before (a look that is wrong for this
+// machine does not hold every retry back for good)
+const OFFLINE_MAX_MS = 6 * 3600 * 1000;
+function reachable(ops) {
+  return new Promise((done) => {
+    const t = setTimeout(() => done(true), ops.onlineWaitMs || 15000);   // (not unref: it must fire)
+    Promise.resolve().then(() => ops.online()).then((v) => { clearTimeout(t); done(v !== false); }, () => { clearTimeout(t); done(true); });
+  });
+}
 // What kind of stop an error line is. -> 'limit' | 'error' | 'other'
 function classify(text) {
   const t = String(text || '');
@@ -56,6 +74,8 @@ function classify(text) {
   // one model's own limit ("You've hit your Fable limit · resets … Switch to another model …"): another model goes on at once
   if (/hit your [A-Za-z][\w .-]{0,30} limit/i.test(t) && /switch to another model/i.test(t)) return 'model';
   if (/Overloaded|temporarily limiting requests|Internal server error|could not be parsed|Unable to connect|API Error: 5\d\d|Bad gateway|Service unavailable|timed? ?out/i.test(t)) return 'error';
+  // the connection itself (asked 2026-12-03: "API Error: Connection dropped (ECONNRESET)" was left alone)
+  if (NET.test(t)) return 'error';
   return 'other';
 }
 
@@ -111,11 +131,12 @@ function ending(file) {
     for (const line of lines) {
       if (line.indexOf('"type":"user"') < 0 && line.indexOf('"type":"assistant"') < 0 && line.indexOf('"type":"queued_command"') < 0) continue;
       let e; try { e = JSON.parse(line); } catch (x) { continue; }
+      if (offMain(e)) continue;   // (the main conversation's own lines only: lib/history.js offMain)
       if (queuedSaid(e)) { last = { type: 'user', message: { content: '' } }; continue; }   // you said something after it (while a turn ran)
-      if ((e.type !== 'user' && e.type !== 'assistant') || e.isSidechain || e.isMeta || e.isCompactSummary === true || e.isVisibleInTranscriptOnly === true || !e.message) continue;
+      if ((e.type !== 'user' && e.type !== 'assistant') || !e.message) continue;
       // a command typed in Claude Code itself (/model, /usage …) and what it printed: not something said to Claude, so not
       // "you spoke after the stop" (seen 2026-11-17: /model typed after a Fable limit hid the stop)
-      if (e.type === 'user') { const c = e.message.content, t = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (x && x.text) || '').join('') : ''; if (/^s*<(command-name|command-message|command-args|local-command-)/.test(t)) continue; }
+      if (e.type === 'user') { const c = e.message.content, t = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (x && x.text) || '').join('') : ''; if (/^\s*<(command-name|command-message|command-args|local-command-)/.test(t)) continue; }
       last = e;
     }
   } catch (e) { return null; } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} } }
@@ -135,7 +156,7 @@ class Watchdog {
   constructor(ops) { this.ops = ops; this.busy = false; this.ends = new Map(); /* session -> {key, value}: a transcript is read again only when it has changed */ }
 
   settings() { const s = Object.assign({}, DEFAULTS, this.ops.settings ? this.ops.settings() : {}); s.stuckMinutes = Math.min(240, Math.max(2, Number(s.stuckMinutes) || DEFAULTS.stuckMinutes)); return s; }
-  state() { const st = (this.ops.recall && this.ops.recall()) || {}; return { stuck: st.stuck || {}, seen: st.seen || {}, acted: st.acted || {}, retries: st.retries || {}, log: Array.isArray(st.log) ? st.log : [] }; }
+  state() { const st = (this.ops.recall && this.ops.recall()) || {}; return { stuck: st.stuck || {}, seen: st.seen || {}, acted: st.acted || {}, retries: st.retries || {}, offline: st.offline || {}, log: Array.isArray(st.log) ? st.log : [] }; }
   log() { return this.state().log; }
 
   endingOf(s) {
@@ -162,7 +183,7 @@ class Watchdog {
       const tell = (title, text) => { if (this.ops.tell) { try { this.ops.tell(title, text, about); } catch (e) {} } };
       const open = this.ops.sessions().filter((s) => !s.notStarted);
       const ids = new Set(open.map((s) => s.sessionId));
-      for (const k of ['stuck', 'seen', 'acted', 'retries']) for (const id of Object.keys(st[k])) if (!ids.has(id)) delete st[k][id];   // closed: forgotten
+      for (const k of ['stuck', 'seen', 'acted', 'retries', 'offline']) for (const id of Object.keys(st[k])) if (!ids.has(id)) delete st[k][id];   // closed: forgotten
 
       const openNotice = (n) => { if (this.ops.open) { try { this.ops.open(n); } catch (e) {} } };
       for (const s of open) {
@@ -235,14 +256,33 @@ class Watchdog {
             note(s, 'limit', (e.weekly ? '每週額度用完而停下。' : '額度用完而停下。') + plan);
             openNotice({ kind: 'limit', sessionId: s.sessionId, title: (e.weekly ? '每週額度用完：' : '額度用完：') + nameOf(s), text: plan });
             tell((e.weekly ? '每週額度用完：' : '額度用完：') + nameOf(s), plan);
-          } else if (!limit && fresh) { openNotice({ kind: 'error', sessionId: s.sessionId, title: '被錯誤中斷：' + nameOf(s), text: e.text.slice(0, 120) + (auto ? '。兩分鐘後看板會請它再試一次。' : '。自動再試是關著的，要你自己請它繼續。') }); note(s, 'error', '被 API 的錯誤中斷：' + e.text.slice(0, 80) + (auto ? '。兩分鐘後看板會請它再試一次。' : '。自動再試是關著的。')); }
+          } else if (!limit && fresh) { const looks = NET.test(e.text) && this.ops.online && !(this.ops.routed && this.ops.routed()); openNotice({ kind: 'error', sessionId: s.sessionId, title: '被錯誤中斷：' + nameOf(s), text: e.text.slice(0, 120) + (auto ? (looks ? '。連得上 API 之後看板會請它再試一次。' : '。兩分鐘後看板會請它再試一次。') : '。自動再試是關著的，要你自己請它繼續。') }); note(s, 'error', '被 API 的錯誤中斷：' + e.text.slice(0, 80) + (auto ? (looks ? '。連得上 API 之後看板會請它再試一次。' : '。兩分鐘後看板會請它再試一次。') : '。自動再試是關著的。')); }
         }
         if (!due || !auto || now < due) continue;
-        if (now - due > (limit ? LIMIT_STALE_MS : ERROR_STALE_MS)) { st.acted[id] = { at: e.at, state: 'stale' }; continue; }
+        // too old to act on - for a stop that waited for the line to come back, only past the time it is held back for (the
+        // wait may have run through a sleep of the machine: the time is the stop's, not the last round's - review 2026-12-03)
+        const held = !limit && st.offline && st.offline[id] && st.offline[id].at === e.at;
+        if (now - (held ? e.at + OFFLINE_MAX_MS : due) > (limit ? LIMIT_STALE_MS : ERROR_STALE_MS)) { st.acted[id] = { at: e.at, state: 'stale' }; continue; }
         if (limit && this.ops.quota) {
           // still used up (the other window, or the figure has not turned over yet): wait for the next round
           const q = this.ops.quota() || {}, w = e.weekly ? q.sevenDay : q.fiveHour;
           if (w && w.pct >= 100 && w.resetsAt > now) continue;
+        }
+        // the API out of reach (the network down, a VPN, the line cut): no try spent and nothing sent - looked at again next
+        // round, without a model (ops.online: a plain request to the API's address, nothing billed); said once
+        if (!limit && this.ops.online && now - e.at < OFFLINE_MAX_MS) {
+          const stood = s.status;   // (as it stood before the look: the listed object may be the same one, changed meanwhile)
+          if (!(await reachable(this.ops))) {
+            const was = st.offline && st.offline[id] && st.offline[id].at === e.at;
+            st.offline = Object.assign({}, st.offline, { [id]: { at: e.at, last: now } });
+            if (!was) note(s, 'error', '連不上 API，等連得上再請它再試');
+            continue;
+          }
+          // the look took up to seconds: you may have gone on in it meanwhile - sent only if it still stands at this stop
+          // (review 2026-12-03)
+          const again = (this.ops.sessions() || []).find((x) => x.sessionId === id);
+          const e2 = again && again.status === stood ? this.endingOf(again) : null;
+          if (!e2 || e2.at !== e.at) continue;
         }
         if (!limit) {
           const r = st.retries[id] && now - st.retries[id].since < ERROR_WINDOW_MS ? st.retries[id] : { n: 0, since: now };
@@ -274,4 +314,4 @@ class Watchdog {
   }
 }
 
-module.exports = { Watchdog, DEFAULTS, classify, resetTime, ending, LIMIT_PROMPT, ERROR_PROMPT, AFTER_RESET_MS, AFTER_ERROR_MS };
+module.exports = { Watchdog, DEFAULTS, NET, ROUTED, routedElsewhere, OFFLINE_MAX_MS, classify, resetTime, ending, LIMIT_PROMPT, ERROR_PROMPT, AFTER_RESET_MS, AFTER_ERROR_MS };

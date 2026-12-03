@@ -82,8 +82,9 @@ class Goal2 {
   // restart of the board does not end it. -> {ok, runId} or {ok: false, error}
   async start(task, condition, cwd) {
     const root = this.root(); if (!root) return { ok: false, error: '這台電腦沒有裝 goal2' };
-    const pf = path.join(os.tmpdir(), 'sb-goal-' + process.pid + '-' + Date.now() + '.txt');
-    fs.writeFileSync(pf, String(task) + '\n');
+    // (a name nobody can guess, made new, readable by you only - see lib/whisper.js transcribe)
+    const pf = path.join(os.tmpdir(), 'sb-goal-' + require('crypto').randomBytes(12).toString('hex') + '.txt');
+    try { fs.writeFileSync(pf, String(task) + '\n', { flag: 'wx', mode: 0o600 }); } catch (e) { return { ok: false, error: '暫存檔寫不了：' + String(e.message || e).slice(0, 200) }; }
     const p = await tool(root, ['--prompt-file', pf, '--goal', String(condition), '--cwd', cwd], this.o.run, 60000, this.o.env);
     try { fs.unlinkSync(pf); } catch (e) {}
     if (!p.ok || !p.run_dir) return { ok: false, error: 'goal2 沒有接下這件事：' + String(p.error || '沒有回應').slice(0, 300) };

@@ -28,6 +28,7 @@
 //   ops.takeOver(session)         -> Promise<{ok, error}>   ends the terminal one, so the board may carry it on
 //   ops.newId()                   -> a fresh session id (for a copy)
 //   ops.goal                      -> lib/goal2.js: start(task, condition, cwd), state(runId)   (schedules of target 'goal')
+//   ops.goalLive                  -> whether goal2 is installed here and found (optional; absent: taken as yes)
 //   ops.digest()                  -> Promise<{ok, note, error}>   每天上班統整 put together and sent (schedules of target 'digest')
 //   ops.tell(title, text)         -> shows a notification outside the page (optional)
 
@@ -105,7 +106,7 @@ class Runner {
       if (s.target === 'folder') return onBoard('new', s.cwd, undefined, '⏰ ' + s.name);
       // Handed to goal2, which runs it on its own until the condition holds. The run is followed by its goal2 id.
       if (s.target === 'goal') {
-        if (!this.ops.goal) return fail('這台電腦沒有裝 goal2');
+        if (!this.ops.goal || (this.ops.goalLive && !this.ops.goalLive())) return fail('這台電腦沒有裝 goal2');   // saved while it was, removed since
         const g = await this.ops.goal.start(s.prompt, s.goal, s.cwd);
         if (!g.ok) return fail(g.error);
         return done('running', 'goal', 'goal:' + g.runId, 'goal ' + g.runId);
