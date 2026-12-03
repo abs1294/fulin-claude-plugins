@@ -85,5 +85,9 @@ test('stopped on a refused step: waits for you until you say something after it 
     const q = L(Object.assign({ type: 'attachment', attachment: { type: 'queued_command', prompt: '照做' } }, extra));
     assert.strictEqual(w([said('寄信'), res(den, true), ans, q]), 'Destructive or Unwanted Actions', 'queued ' + JSON.stringify(extra));
   }
+  // compacted after the refusal: the summary Claude Code writes (filed as a user entry) is nobody's answer - still waiting
+  const summary = L({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued from a previous conversation...' } });
+  assert.strictEqual(w([said('寄信'), res(den, true), ans, summary]), 'Destructive or Unwanted Actions', 'a compaction after it');
+  assert.strictEqual(w([said('寄信'), res(den, true), ans, summary, said('我授權你寄')]), '', 'you spoke after the compaction');
   assert.strictEqual(w([said('寄信'), use('a', 'm1'), r2('a', den, true), L({ type: 'assistant' }), r2('b', 'done', false)]), 'Destructive or Unwanted Actions', 'an assistant line with no message');
 });

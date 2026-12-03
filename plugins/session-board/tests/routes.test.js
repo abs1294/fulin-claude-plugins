@@ -577,6 +577,56 @@ test('CLAUDE.md 面板: the files listed and checked, an evaluation, a tweak app
   assert.deepStrictEqual([kept[WORK.toLowerCase()].eval.state, kept[WORK.toLowerCase()].thread.length], ['done', 4]);
 });
 
+test('Claude 怎麼做事: the output style and the reminder - shown, your own style a file of the set, changed in ~/.claude/settings.json (asked 2026-12-03)', async () => {
+  for (const x of ['POST /api/claudemd/style', 'POST /api/claudemd/reminder']) asked.add(x);
+  const SET = path.join(CLAUDE, 'settings.json'), SD = path.join(CLAUDE, 'output-styles'), SF = path.join(SD, 'mine.md');
+  const was = fs.existsSync(SET) ? fs.readFileSync(SET, 'utf8') : null;
+  fs.mkdirSync(SD, { recursive: true }); fs.writeFileSync(SF, '---\nname: Mine\ndescription: 我的口吻\n---\n\n先講結論。\n');
+  fs.writeFileSync(SET, JSON.stringify({ model: 'opus', env: { KEEP: '1' } }, null, 2));
+  const p3 = await freePort(); const s3 = createServer(TOKEN, p3, { channels, noTimers: true, noSchedules: true, claudemdFile: path.join(HOME, 'claudemd3.json'), claudemdBak: path.join(HOME, 'claudemd3-bak'), out });
+  await new Promise((r) => s3.listen(p3, '127.0.0.1', r));
+  const call = (pp, body) => new Promise((resolve) => { const b = body ? Buffer.from(JSON.stringify(body)) : null; const q = http.request({ host: '127.0.0.1', port: p3, path: pp, method: b ? 'POST' : 'GET', headers: Object.assign({ 'x-board-token': TOKEN }, b ? { 'content-type': 'application/json', 'content-length': b.length } : {}) }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => { let j = null; try { j = JSON.parse(d); } catch (e) {} resolve({ status: res.statusCode, json: j }); }); }); if (b) q.write(b); q.end(); });
+  const view = async (w) => (await call('/api/claudemd?cwd=' + enc(w || ''))).json;
+  const set = () => JSON.parse(fs.readFileSync(SET, 'utf8'));
+  try {
+    let g = await view('');
+    assert.deepStrictEqual([g.how.style.value, g.how.style.from, g.how.style.options.map((o) => o.value), g.how.reminder.on, g.how.reminder.text], ['default', '', ['default', 'Concise', 'Proactive', 'Explanatory', 'Learning', 'Mine'], true, '']);
+    assert.ok(!g.files.some((f) => f.kind === 'style'), 'a built-in style is no file');
+    // your own style chosen: written, and its file listed last, changeable like the others
+    const r1 = await call('/api/claudemd/style', { value: 'Mine' });
+    assert.deepStrictEqual([r1.status, set().outputStyle, set().model, !!r1.json.backup], [200, 'Mine', 'opus', true], 'only outputStyle changed, a copy kept first');
+    g = await view('');
+    const sf = g.files.find((f) => f.kind === 'style');
+    assert.deepStrictEqual([sf && sf.abs, sf && sf.editable, sf && sf.label, g.how.style.from], [SF, true, '口吻（output style）：Mine', 'user']);
+    assert.strictEqual((await call('/api/claudemd/style', { value: 'Nope' })).status, 400, 'only one that is there');
+    assert.strictEqual((await call('/api/claudemd/style', { value: 'default' })).status, 200);
+    assert.ok(!('outputStyle' in set()), 'default: the key taken out');
+    // a folder whose own settings choose another: said, and from where
+    fs.mkdirSync(path.join(WORK, '.claude'), { recursive: true }); fs.writeFileSync(path.join(WORK, '.claude', 'settings.local.json'), JSON.stringify({ outputStyle: 'Explanatory' }));
+    const v = await view(WORK);
+    assert.deepStrictEqual([v.how.style.value, v.how.style.from, v.how.style.yours], ['Explanatory', 'local', 'default']);
+    // the reminder: off is "0"; words of your own; both taken out again, other env kept
+    assert.strictEqual((await call('/api/claudemd/reminder', { on: false })).status, 200);
+    assert.deepStrictEqual(set().env, { KEEP: '1', CLAUDE_CODE_SILENT_TURN_REMINDER: '0' });
+    assert.strictEqual((await view('')).how.reminder.on, false);
+    assert.strictEqual((await call('/api/claudemd/reminder', { on: true, text: '  用繁體中文說一聲\r\n' })).status, 200);
+    assert.deepStrictEqual(set().env, { KEEP: '1', CLAUDE_CODE_SILENT_TURN_REMINDER_TEXT: '用繁體中文說一聲' });
+    assert.strictEqual((await call('/api/claudemd/reminder', { text: 'x'.repeat(601) })).status, 400, 'too long');
+    assert.strictEqual((await call('/api/claudemd/reminder', { on: 'no' })).status, 400);
+    assert.strictEqual((await call('/api/claudemd/reminder', {})).status, 400, 'nothing to change');
+    assert.strictEqual((await call('/api/claudemd/reminder', { text: '' })).status, 200);
+    assert.deepStrictEqual(set().env, { KEEP: '1' });
+    // a settings file that is not JSON: left alone
+    fs.writeFileSync(SET, '{ broken');
+    assert.strictEqual((await call('/api/claudemd/reminder', { on: false })).status, 400);
+    assert.strictEqual(fs.readFileSync(SET, 'utf8'), '{ broken');
+  } finally {
+    s3.close(); if (s3.closeAllConnections) s3.closeAllConnections();
+    if (was === null) fs.rmSync(SET, { force: true }); else fs.writeFileSync(SET, was);
+    fs.rmSync(SD, { recursive: true, force: true }); fs.rmSync(path.join(WORK, '.claude', 'settings.local.json'), { force: true });
+  }
+});
+
 test('找外掛: switched on once (skill-fetch put in), keys saved, a wish from a question looked for and its finds installable', async () => {
   for (const x of ['GET /api/skillwish', 'POST /api/skillwish', 'POST /api/skillwish/keys']) asked.add(x);
   const calls = [];
@@ -2818,8 +2868,10 @@ test('a board conversation with a schedule still to come (its CronCreate, in its
   assert.strictEqual(channels.keepAlive(sid), true, 'kept for it');
   const row = (await get('/api/sessions')).json.sessions.find((x) => x.sessionId === sid);
   assert.deepStrictEqual(row.crons.map((x) => [x.id, x.recurring, Math.abs(x.next - soon.setSeconds(0, 0)) < 1000]), [['abcd1234', false, true]]);
-  // what it does, for the chip's list: white space squeezed, cut at 160 (review 2026-12-03)
-  assert.strictEqual(row.crons[0].prompt, ('查信 再整理 ' + 'x'.repeat(300)).slice(0, 160));
+  // what it does, whole for its rows under 更多 (asked 2026-12-04: cut at 160 it said too little): white space squeezed,
+  // as much as lib/crons.js keeps; its cron with it
+  assert.strictEqual(row.crons[0].prompt, '查信 再整理 ' + 'x'.repeat(300));
+  assert.strictEqual(typeof row.crons[0].cron, 'string');
   // cancelled: no longer kept for it
   fs.appendFileSync(f, [
     JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: sid, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tc2', name: 'CronDelete', input: { id: 'abcd1234' } }] } }),

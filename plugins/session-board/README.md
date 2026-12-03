@@ -270,11 +270,12 @@ node lib/decide.js --question 路徑/我的題目.json --model haiku < 一段文
 
 規則文字、帳本與說明的範本、帳本的節名都在 plugin 的 `collab/`（`config.json`、`ledger.md`、`brief.md`、`rules.md`、`decision.md`）；要改，放一份同名檔到 `~/.claude/session-board/collab/`（`config.json` 只要寫你要改的欄位）。
 
-## CLAUDE.md 面板
+## Claude 怎麼做事
 
-辦公室每個房間的「CLAUDE.md」，和頂端工具列的「全域 CLAUDE.md」：看 Claude Code 在那個資料夾會載入哪些指令檔、各有多長、有什麼問題，需要時請 Claude 評估或微調。
+辦公室每個房間的「怎麼做事」（房間的「更多操作」裡），和頂端工具列的「Claude 怎麼做事」：看 Claude Code 在那個資料夾會載入哪些指令檔、各有多長、有什麼問題，用什麼口吻說話，需要時請 Claude 評估或微調。
 
-- **列哪些**：照 Claude Code 官方文件（code.claude.com/docs/en/memory）的載入規則與順序——組織管理的那份（有才列，唯讀）、`~/.claude/CLAUDE.md` 與 `~/.claude/rules/`、上層資料夾的 `CLAUDE.md`／`CLAUDE.local.md`、專案的 `CLAUDE.md`、`.claude/CLAUDE.md`、`.claude/rules/`、`CLAUDE.local.md`、用 `@` 引用的檔（最多四層）；沒有任何 CLAUDE.md 的資料夾列 `AGENTS.md`。子資料夾的 CLAUDE.md 是 Claude 進去工作才載入，不列。「全域 CLAUDE.md」只列每個專案都會載入的。
+- **列哪些**：照 Claude Code 官方文件（code.claude.com/docs/en/memory）的載入規則與順序——組織管理的那份（有才列，唯讀）、`~/.claude/CLAUDE.md` 與 `~/.claude/rules/`、上層資料夾的 `CLAUDE.md`／`CLAUDE.local.md`、專案的 `CLAUDE.md`、`.claude/CLAUDE.md`、`.claude/rules/`、`CLAUDE.local.md`、用 `@` 引用的檔（最多四層）；沒有任何 CLAUDE.md 的資料夾列 `AGENTS.md`。子資料夾的 CLAUDE.md 是 Claude 進去工作才載入，不列。頂端工具列那個只列每個專案都會載入的。
+- **口吻與提醒**：口吻是 Claude Code 的 output style，新開的對話用哪一種：內建的預設、精簡（Concise）、主動（Proactive）、解說（Explanatory）、教學（Learning），或你放在 `~/.claude/output-styles/` 的口吻檔。照 Claude Code 的順序算：你的 `~/.claude/settings.json`，再來專案的 `.claude/settings.json`、`.claude/settings.local.json`，後面的蓋前面的。用你自己寫的口吻時，它的檔排在「載入的檔」最後，可以看、檢查、框選後請 Claude 改，跟其他檔一樣。提醒是 Claude 連續做事一段時間都沒跟你說話時，Claude Code 插給它的一句話；可以關掉，也可以換成你寫的字（有一句建議的繁體中文可以直接套用；空白就是 Claude Code 原本的英文）。口吻與提醒只在頂端工具列那個面板改，寫在 `~/.claude/settings.json`（`outputStyle`，和 `env` 的 `CLAUDE_CODE_SILENT_TURN_REMINDER`、`CLAUDE_CODE_SILENT_TURN_REMINDER_TEXT`），只動這幾個欄位，寫入前先備份到 `~/.claude/session-board/backups/`（留最新 10 份）；新開的對話會用。房間的那個只顯示這個資料夾的對話會用哪一種、設定在哪裡。
 - **每一份**：行數、估算的 tokens（中文約一字一個、英文約四個字母一個）、git 狀態、看板自己做的檢查（太長、壞掉的引用、寫在行內反引號裡卻找不到的路徑或指令、重複的句子、疑似金鑰或個資——金鑰只說第幾行，不顯示內容）。展開看內容（目錄收在上面，按了跳到那一段）；內容提到的檔案可以點開預覽，標題列有回來的按鈕。
 - **綜合評估**：按了才跑（`claude -p`，只讀不改，不載入你的設定與 hook，約 1 到 3 分鐘）。全域那個另外比對各專案的 CLAUDE.md。
 - **微調**：在內容上框選一段文字，下面就出現輸入框，寫一句要怎麼改（也可以「微調整份」，或在下面追問裡說要改哪裡）。Claude 只改框選的地方，擬好後在那裡顯示差異，按「套用」才寫入；寫入前備份到 `~/.claude/session-board/claudemd-bak/`，可以「復原」上一次。提案之後檔案被改過就不能套用；全域與上層資料夾那份套用前要再確認一次。改完的檔在 git 裡時記得 commit。

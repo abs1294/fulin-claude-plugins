@@ -78,6 +78,7 @@ const Push = require('./lib/push');
 const Plugins = require('./lib/plugins');
 const PluginFit = require('./lib/pluginfit');
 const CM = require('./lib/claudemd');
+const Style = require('./lib/claudestyle');
 const SkillWish = require('./lib/skillwish');
 const ModelDefault = require('./lib/modeldefault');   // new conversations' model and effort, in Claude Code's settings
 const AppTicket = require('./lib/appticket');   // the board as an app on a phone's home screen
@@ -796,7 +797,7 @@ function createServer(token, port, deps = {}) {
     return out;
   };
   const cmdView = async (w) => {
-    const list = CM.layers(w), findings = CM.check(list, w), k = cmdKey(w), st = cmds.get(k) || {};
+    const list = CM.layers(w, { home: deps.home }), findings = CM.check(list, w), k = cmdKey(w), st = cmds.get(k) || {};
     const git = await Promise.all(list.map((f) => CM.gitState(f.abs, { run: gitRun })));
     const proposals = {};
     for (const [id, x] of Object.entries(st.proposals || {})) proposals[id] = { id, abs: x.abs, why: x.why, title: x.title, at: x.at, applied: x.applied || 0, undone: x.undone || 0, stale: !x.applied && cmdRaw(x.abs) !== x.hash, hunks: CM.diff(x.before, x.after).map((h) => Object.assign(h, { oldStart: h.oldStart + (x.line0 || 0), newStart: h.newStart + (x.line0 || 0) })) };
@@ -804,8 +805,8 @@ function createServer(token, port, deps = {}) {
     const undoAt = (abs) => { const b = CM.backups(abs, cmdBak), last = b[b.length - 1]; return last && cmdRaw(abs) === last.wrote ? last.at : 0; };
     // wide: a file more than this folder loads (yours, your rules, a folder above, an import outside it) - 套用 asks once more
     const outside = (abs) => { if (!w) return true; const r = path.relative(w, abs); return !r || r.startsWith('..') || path.isAbsolute(r); };
-    return { global: !w, cwd: w, files: list.map((f, i) => ({ id: f.id, abs: f.abs, kind: f.kind, label: f.label, editable: f.editable && !f.cut, utf8: f.utf8, skipped: f.skipped, away: !!f.away, wide: f.kind === 'user' || f.kind === 'user-rule' || f.kind === 'parent' || (f.kind === 'import' && outside(f.abs)), text: f.text, bytes: f.bytes, lines: f.lines, tokens: f.tokens, cut: f.cut, scoped: f.scoped || null, from: f.from || null, hops: f.hops || 0, git: git[i], sections: CM.sections(f.text), undoAt: undoAt(f.abs) })),
-      findings, eval: st.eval || { state: 'none' }, thread: st.thread || [], proposals, busy: cmdBusy.get(k) || '' };
+    return { global: !w, cwd: w, files: list.map((f, i) => ({ id: f.id, abs: f.abs, kind: f.kind, label: f.label, editable: f.editable && !f.cut, utf8: f.utf8, skipped: f.skipped, away: !!f.away, wide: f.kind === 'user' || f.kind === 'user-rule' || f.kind === 'parent' || ((f.kind === 'import' || f.kind === 'style') && outside(f.abs)), text: f.text, bytes: f.bytes, lines: f.lines, tokens: f.tokens, cut: f.cut, scoped: f.scoped || null, from: f.from || null, hops: f.hops || 0, git: git[i], sections: CM.sections(f.text), undoAt: undoAt(f.abs) })),
+      findings, eval: st.eval || { state: 'none' }, thread: st.thread || [], proposals, busy: cmdBusy.get(k) || '', how: Style.view(w, { home: deps.home }) };
   };
   // a change Claude proposed, kept until it is applied or dropped (only its id comes from the page)
   const cmdPropose = (k, e, title, from) => {
@@ -992,7 +993,7 @@ function createServer(token, port, deps = {}) {
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
         // the schedules it made that are still to come (kept running for them - keptForCrons); a terminal's conversation's
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
-        { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 160) })); } }
+        { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.bypasses(c) ? 'bypassPermissions' : c.mode || ''; if (!s.mode) s.modeDefault = defaultMode(); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }
         if (hidden.has(s.sessionId)) s.hidden = true;
@@ -1573,8 +1574,9 @@ function createServer(token, port, deps = {}) {
   };
   const watchSettings = () => { const v = config.value('watchdog', {}); return Object.assign({}, WATCH_DEFAULTS, v && typeof v === 'object' ? v : {}); };
   // Can the API be reached - asked with no model and no key (a HEAD to its address: any answer, even 404, means the line
-  // is up; nothing is billed), kept 20 s. Behind a proxy (HTTPS_PROXY set) a direct request says nothing about the way
-  // Claude Code goes: taken as reachable, as before this was looked at.
+  // is up; nothing is billed), kept 20 s. Where Claude Code goes another way - a proxy, ANTHROPIC_BASE_URL, Bedrock,
+  // Vertex, Foundry, in the environment or your settings' env (lib/watchdog.js routedElsewhere) - a direct request says
+  // nothing about it: taken as reachable, as before this was looked at.
   let onlineAt = 0, onlineWas = true, ue = { at: 0, v: null };
   const userEnv = () => { if (Date.now() - ue.at > 60000) { let v = null; try { const j = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8')); v = j && typeof j.env === 'object' ? j.env : null; } catch (e) {} ue = { at: Date.now(), v }; } return ue.v; };
   const apiOnline = deps.apiOnline || (() => {
@@ -2394,13 +2396,22 @@ function createServer(token, port, deps = {}) {
       // CLAUDE.md 面板 (lib/claudemd.js). cwd '' is the office's 全域 one (the files every folder loads); a folder must be
       // one the board knows. The model's runs are read-only (lib/aside.js explain); only 套用 and 復原 write, and only a
       // file of the folder's set, a change proposed by the board itself (its id), the file unchanged since.
+      // 口吻與提醒 (lib/claudestyle.js): yours, in ~/.claude/settings.json - new conversations start with it
+      if (p === '/api/claudemd/style') {
+        const r = Style.setStyle(body.value, { home: deps.home });
+        return send(res, r.ok ? 200 : 400, r.ok ? { ok: true, backup: r.backup || '', how: Style.view('', { home: deps.home }) } : r);
+      }
+      if (p === '/api/claudemd/reminder') {
+        const r = Style.setReminder({ on: body.on, text: body.text }, { home: deps.home });
+        return send(res, r.ok ? 200 : 400, r.ok ? { ok: true, backup: r.backup || '', how: Style.view('', { home: deps.home }) } : r);
+      }
       if (p.startsWith('/api/claudemd/')) {
         const w = typeof body.cwd === 'string' ? body.cwd : '';
         if (w && !knownFolder(w)) return send(res, 400, { ok: false, error: '這不是看板知道的專案資料夾' });
         // (the global one runs in ~/.claude; a computer without it, in the home folder - a missing folder made the start fail
         // as "claude not found")
         const k = cmdKey(w), runCwd = w || (isDir(path.join(os.homedir(), '.claude')) ? path.join(os.homedir(), '.claude') : os.homedir());
-        const list = CM.layers(w);
+        const list = CM.layers(w, { home: deps.home });
         const st = () => cmds.get(k) || {};
         const failed = (r, what) => (r && r.error) || what;
         if (p === '/api/claudemd/evaluate') {

@@ -31,7 +31,7 @@ function said(content, max = 200) {
 
 const USER = Buffer.from('"type":"user"');
 const QUEUED = Buffer.from('"type":"queued_command"');
-const { queuedSaid } = require('./history');
+const { queuedSaid, offMain } = require('./history');
 function scanPiece(buf, skipFirst, out) {
   let start = 0;
   if (skipFirst) { const i = buf.indexOf(10); if (i < 0) return; start = i + 1; }
@@ -50,7 +50,7 @@ function scanPiece(buf, skipFirst, out) {
     if (!out.cwd && typeof j.cwd === 'string' && j.cwd) out.cwd = j.cwd;
     // how it was started: 'cli' (a terminal window) anywhere wins - a program's conversation resumed in a terminal is yours
     if (typeof j.entrypoint === 'string' && j.entrypoint && out.entry !== 'cli') out.entry = j.entrypoint;
-    if (isUser && j.type === 'user' && j.isMeta !== true && !j.isSidechain && !notSaid(j) && j.message) {
+    if (isUser && j.type === 'user' && !offMain(j) && j.message) {
       // the first message's form: the board sends what you type as content blocks (stream-json); a program running
       // `claude -p "..."` is recorded with a plain string. Tells the board's own conversations from programs' runs.
       if (out.blocks === null) { out.blocks = Array.isArray(j.message.content); if (typeof j.promptSource === 'string') out.src = j.promptSource; }   // (promptSource: typed | queued by you, sdk by a program - Claude Code 2.1.18x and later)
@@ -103,7 +103,7 @@ function saidLine(line, max) {
   let j; try { j = JSON.parse(line.toString('utf8')); } catch (e) { return null; }
   let text = null, pic = false;
   if (isMid) { const q = queuedSaid(j); if (q) { text = said(q.text, max); pic = q.blocks.some((b) => b && b.type === 'image'); } }
-  if (text === null && j.type === 'user' && j.isMeta !== true && !j.isSidechain && !notSaid(j) && j.message) {
+  if (text === null && j.type === 'user' && !offMain(j) && j.message) {
     text = said(j.message.content, max);
     pic = Array.isArray(j.message.content) && j.message.content.some((b) => b && b.type === 'image');
   }
@@ -160,10 +160,10 @@ function ends(file, st) {
 }
 
 // An entry filed as "user" that nobody said: the summary Claude Code writes when it compacts a conversation
-// (isCompactSummary), and anything else it marks as there for the record only. A compaction is often the last
-// thing in the transcript of a session that was sitting idle - taking it for "your message, still unanswered"
-// made four idle sessions get the "carry on" sentence after the restart of 2026-11-15.
-const notSaid = (e) => e.isCompactSummary === true || e.isVisibleInTranscriptOnly === true;
+// (isCompactSummary), and anything else it marks as there for the record only - left out with the rest of what is not
+// the main conversation's own (lib/history.js offMain). A compaction is often the last thing in the transcript of a
+// session that was sitting idle - taking it for "your message, still unanswered" made four idle sessions get the
+// "carry on" sentence after the restart of 2026-11-15.
 
 // Was this conversation cut off in the middle of a turn? Read from the end of its transcript: the last thing
 // in it is either Claude finishing a reply (not cut off), or something Claude still owed an answer to - your
@@ -183,7 +183,7 @@ function interrupted(file) {
       let e; try { e = JSON.parse(line); } catch (x) { continue; }
       // something you said while a turn was running counts as a message of yours still owed an answer
       { const q = queuedSaid(e); if (q) { last = { type: 'user', message: { content: q.text || '（圖片）' } }; continue; } }
-      if ((e.type !== 'user' && e.type !== 'assistant') || e.isSidechain || e.isMeta || notSaid(e) || !e.message) continue;
+      if ((e.type !== 'user' && e.type !== 'assistant') || offMain(e) || !e.message) continue;
       last = e;
     }
   } catch (e) { return false; } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} } }

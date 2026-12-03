@@ -849,7 +849,7 @@ class Channels {
   }
   // what a piece of a transcript has of what was said to Claude: [{text (no spaces), pics, at: where in the file}]
   _heard(buf, base) {
-    const { queuedSaid } = require('./history'), out = [];
+    const { queuedSaid, offMain } = require('./history'), out = [];
     for (let start = 0; start < buf.length;) {
       let end = buf.indexOf(10, start); if (end < 0) end = buf.length;
       const line = buf.subarray(start, end), at = base + start; start = end + 1;
@@ -857,7 +857,7 @@ class Channels {
       let e; try { e = JSON.parse(line.toString('utf8')); } catch (x) { continue; }
       const q = queuedSaid(e);
       if (q) { out.push({ text: tight(q.text), pics: q.blocks.filter((b) => b && b.type === 'image').length, at }); continue; }
-      if (e.type !== 'user' || e.isMeta || e.isSidechain || !e.message) continue;
+      if (e.type !== 'user' || offMain(e) || !e.message) continue;   // (the main conversation's own only: lib/history.js offMain)
       const m = e.message.content, blocks = typeof m === 'string' ? [{ type: 'text', text: m }] : Array.isArray(m) ? m : [];
       if (blocks.some((b) => b && b.type === 'tool_result')) continue;
       out.push({ text: tight(blocks.filter((b) => b && b.type === 'text').map((b) => b.text).join('')), pics: blocks.filter((b) => b && b.type === 'image').length, at });

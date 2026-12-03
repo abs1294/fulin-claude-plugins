@@ -127,19 +127,21 @@ test('a recording it still holds after its time: not left in the temp folder - d
     // never let go: given up after ten tries, not kept for ever
     const file3 = path.join(TMP, 'session-board-voice-' + 'c'.repeat(24) + '.webm'); fs.writeFileSync(file3, 'x'); held.add(file3);
     w.drop(file3); for (let i = 0; i < 12; i++) w.sweep();
+    assert.strictEqual(w.left.get(file3), 0, 'tries on an answer or an exit do not count toward the ten');
+    for (let i = 0; i < 12; i++) w.sweep(true);
     assert.strictEqual(w.left.has(file3), false); held.delete(file3); rm(file3, { force: true });
     clearTimeout(w.sweepT); w.sweepT = null;
   } finally { fs.rmSync = rm; clearInterval(keep); }
 });
 
-test('the recordings a board that ended mid-way left: cleared once, ours only, old ones only', () => {
+test('the recordings a board that ended mid-way left: cleared once, ours only, old ones only', async () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-whisper-old-'));
   try {
     const old = path.join(d, 'session-board-voice-' + 'a'.repeat(24) + '.webm'), fresh = path.join(d, 'session-board-voice-' + 'd'.repeat(24) + '.webm'), other = path.join(d, 'session-board-voice-notours.webm');
     for (const p of [old, fresh, other]) fs.writeFileSync(p, 'x');
     const t = new Date(Date.now() - 3 * 3600000); fs.utimesSync(old, t, t); fs.utimesSync(other, t, t);
     const w = new W.LocalWhisper({ spawn: () => { throw new Error('no'); }, platform: 'win32', tmp: d });
-    w.sweepOld();
+    await w.sweepOld();
     assert.deepStrictEqual([old, fresh, other].map((p) => fs.existsSync(p)), [false, true, true]);
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });

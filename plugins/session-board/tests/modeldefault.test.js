@@ -64,6 +64,17 @@ test('the same model as now: what is written stays (opus[1m], a version kept on 
   if (linked) { MD.set({ home: h2, model: 'opus' }); assert.ok(fs.lstatSync(file(h2)).isSymbolicLink(), 'still a link'); assert.strictEqual(JSON.parse(fs.readFileSync(real, 'utf8')).model, 'opus'); }
 });
 
+test('modelSettings, or the entry for the model, that is not a set of names: left as it is, nothing written (review 2026-12-04)', () => {
+  for (const bad of [{ modelSettings: ['x'] }, { modelSettings: 'x' }, { modelSettings: null }, { modelSettings: { opus: 'high' } }, { modelSettings: { opus: null } }]) {
+    const h = home(), t = JSON.stringify(Object.assign({ model: 'opus' }, bad)); fs.writeFileSync(file(h), t);
+    const r = MD.set({ home: h, effort: 'high' });
+    assert.deepStrictEqual([r.ok, fs.readFileSync(file(h), 'utf8')], [false, t], JSON.stringify(bad));
+  }
+  const h = home(); fs.writeFileSync(file(h), JSON.stringify({ model: 'opus', modelSettings: { sonnet: 'odd' } }));
+  assert.strictEqual(MD.set({ home: h, effort: 'high' }).ok, true, 'another model\'s odd entry: not touched, not in the way');
+  assert.deepStrictEqual(readJ(h).modelSettings, { sonnet: 'odd', opus: { effortLevel: 'high' } });
+});
+
 test('only the newest ten copies are kept', () => {
   const h = home(); fs.writeFileSync(file(h), '{}');
   for (let i = 0; i < 13; i++) MD.set({ home: h, model: i % 2 ? 'opus' : 'sonnet', now: Date.UTC(2026, 10, 26, 0, 0, i) });

@@ -65,38 +65,52 @@ function set(o = {}) {
   const j = r.json;
   const alias = o.model || familyOf(j.model);
   if (o.effort !== undefined && !alias) return { ok: false, error: '現在的預設模型看不出是哪一個，effort 沒有地方放；請一起選模型' };
-  // the file as it was, first
+  // the same model as now: what is written stays ("opus[1m]", "claude-opus-4-7", "opusplan" are opus too - turning them
+  // into "opus" would lose the 1M window or the version kept on purpose: review 2026-11-26)
+  if (o.model !== undefined && familyOf(j.model) !== o.model) j.model = o.model;
+  if (o.effort !== undefined) {
+    // a value there that is not a set of names (a list, a word, null) is not replaced - the same as the reminder's env
+    // (lib/claudestyle.js setReminder; review 2026-12-04)
+    const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    const bad = '~/.claude/settings.json 的 modelSettings 不是「名稱: 值」的格式，看板不改它；請先手動修正';
+    if (Object.prototype.hasOwnProperty.call(j, 'modelSettings') && !plain(j.modelSettings)) return { ok: false, error: bad, file: r.file };
+    if (!j.modelSettings) j.modelSettings = {};
+    const keys = keysFor(j.modelSettings, alias, o.seen);
+    if (keys.some((k) => Object.prototype.hasOwnProperty.call(j.modelSettings, k) && !plain(j.modelSettings[k]))) return { ok: false, error: bad, file: r.file };
+    for (const k of keys) {
+      const cur = j.modelSettings[k] || {};
+      j.modelSettings[k] = Object.assign({}, cur, { effortLevel: o.effort });
+    }
+  }
+  const w = save(r, j, o.now);
+  if (!w.ok) return w;
+  const now = get({ home: o.home, seen: o.seen });
+  return { ok: true, model: now.model, effort: now.effort, backup: w.backup, file: r.file };
+}
+
+// Writes j (the settings as read by read(), changed) back: a copy of the file as it was first (the newest ten kept),
+// then the file itself where it really is (a settings.json that is a link - dotfiles - stays a link), whole or not at
+// all. -> {ok, backup, file} | {ok:false, error, file, backup?}   (also lib/claudestyle.js)
+function save(r, j, now) {
   let backup = '';
   if (!r.missing) {
     const dir = path.join(path.dirname(r.file), 'session-board', 'backups');
     try {
       fs.mkdirSync(dir, { recursive: true });
-      backup = path.join(dir, 'settings-' + new Date(o.now || Date.now()).toISOString().replace(/[:.]/g, '-') + '.json');
+      backup = path.join(dir, 'settings-' + new Date(now || Date.now()).toISOString().replace(/[:.]/g, '-') + '.json');
       fs.copyFileSync(r.file, backup);
       const old = fs.readdirSync(dir).filter((n) => /^settings-.*\.json$/.test(n)).sort();
       for (const n of old.slice(0, Math.max(0, old.length - KEEP))) { try { fs.unlinkSync(path.join(dir, n)); } catch (e) {} }
     } catch (e) { return { ok: false, error: '沒辦法先備份設定檔，所以沒有改：' + e.message, file: r.file }; }
   }
-  // the same model as now: what is written stays ("opus[1m]", "claude-opus-4-7", "opusplan" are opus too - turning them
-  // into "opus" would lose the 1M window or the version kept on purpose: review 2026-11-26)
-  if (o.model !== undefined && familyOf(j.model) !== o.model) j.model = o.model;
-  if (o.effort !== undefined) {
-    if (!j.modelSettings || typeof j.modelSettings !== 'object' || Array.isArray(j.modelSettings)) j.modelSettings = {};
-    for (const k of keysFor(j.modelSettings, alias, o.seen)) {
-      const cur = j.modelSettings[k] && typeof j.modelSettings[k] === 'object' ? j.modelSettings[k] : {};
-      j.modelSettings[k] = Object.assign({}, cur, { effortLevel: o.effort });
-    }
-  }
-  // written where the file really is: a settings.json that is a link (dotfiles) stays a link
   let real = r.file; try { real = fs.realpathSync(r.file); } catch (e) {}
-  const tmp = real + '.' + process.pid + '.tmp';
+  const tmp = real + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
   try {
     fs.mkdirSync(path.dirname(real), { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify(j, null, 2) + '\n');
     fs.renameSync(tmp, real);
   } catch (e) { try { fs.unlinkSync(tmp); } catch (x) {} return { ok: false, error: '寫不進設定檔：' + e.message, file: r.file, backup }; }
-  const now = get({ home: o.home, seen: o.seen });
-  return { ok: true, model: now.model, effort: now.effort, backup, file: r.file };
+  return { ok: true, backup, file: r.file };
 }
 
-module.exports = { get, set, familyOf, ALIASES, EFFORTS };
+module.exports = { get, set, read, save, familyOf, ALIASES, EFFORTS };

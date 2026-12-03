@@ -70,7 +70,7 @@ class LocalWhisper {
   key(s = this.settings()) { return (MODELS.includes(s.model) ? s.model : 'large-v3') + '|' + (PRECISIONS.includes(s.precision) ? s.precision : 'int8'); }
   // Started (the model loading) if it is not already, for these settings; resolves once it can take a recording
   async warm() {
-    this.sweepOld();
+    this.sweepOld().catch(() => {});
     const key = this.key();
     if (this.p && this.p.key === key) { this.touch(); return this.ready; }
     if (this.p) this.stop();
@@ -135,22 +135,24 @@ class LocalWhisper {
   }
   // A recording written out is deleted when it is done with. One that cannot be (on Windows a file the Whisper process
   // still has open: a recording that ran past its time - review 2026-12-04, Codex) is kept to be tried again when the
-  // process answers or ends, and once a minute, ten times at most - not left in the temp folder for good.
+  // process answers or ends, and once a minute, ten minutes at most - not left in the temp folder for good. (Only the
+  // once-a-minute try counts toward the ten: answers come often and would use them up in seconds - review 2026-12-04.)
   drop(file) {
     try { fs.rmSync(file, { force: true }); return; } catch (e) {}
     this.left = this.left || new Map(); this.left.set(file, 0); this.retry();
   }
-  sweep() {
+  sweep(counted) {
     if (!this.left || !this.left.size) return;
-    for (const [file, n] of this.left) { try { fs.rmSync(file, { force: true }); this.left.delete(file); } catch (e) { if (n + 1 >= 10) this.left.delete(file); else this.left.set(file, n + 1); } }
+    for (const [file, n] of this.left) { try { fs.rmSync(file, { force: true }); this.left.delete(file); } catch (e) { if (!counted) continue; if (n + 1 >= 10) this.left.delete(file); else this.left.set(file, n + 1); } }
     if (this.left.size) this.retry();
   }
-  retry() { if (this.sweepT) return; this.sweepT = setTimeout(() => { this.sweepT = null; this.sweep(); }, 60000); if (this.sweepT.unref) this.sweepT.unref(); }
-  // the ones a board that ended mid-way left (once, when Whisper is first started): ours by name, older than a run could be
-  sweepOld(now = Date.now()) {
+  retry() { if (this.sweepT) return; this.sweepT = setTimeout(() => { this.sweepT = null; this.sweep(true); }, 60000); if (this.sweepT.unref) this.sweepT.unref(); }
+  // the ones a board that ended mid-way left (once, when Whisper is first started): ours by name, older than a run could be.
+  // Read without holding the board up: a temp folder can hold a great many files (review 2026-12-04). -> Promise
+  async sweepOld(now = Date.now()) {
     if (this.sweptOld) return; this.sweptOld = true;
-    let names = []; try { names = fs.readdirSync(this.tmp).filter((n) => /^session-board-voice-[0-9a-f]{24}\.[a-z0-9]+$/i.test(n)); } catch (e) { return; }
-    for (const n of names) { const p = path.join(this.tmp, n); try { if (now - fs.statSync(p).mtimeMs > Math.max(this.runMs * 2, 3600000)) fs.rmSync(p, { force: true }); } catch (e) {} }
+    let names = []; try { names = (await fs.promises.readdir(this.tmp)).filter((n) => /^session-board-voice-[0-9a-f]{24}\.[a-z0-9]+$/i.test(n)); } catch (e) { return; }
+    for (const n of names) { const p = path.join(this.tmp, n); try { if (now - (await fs.promises.stat(p)).mtimeMs > Math.max(this.runMs * 2, 3600000)) await fs.promises.rm(p, { force: true }); } catch (e) {} }
   }
   // the idle time from the last use (0: kept)
   touch() {

@@ -190,13 +190,16 @@ function layers(cwd, o = {}) {
     for (const f of wave) for (const im of importsOf(f.text, f.abs, home)) { const x = add(im.abs, 'import', '被引用（@）', { from: f.id, hops: hop }); if (x) next.push(x); }
     wave = next;
   }
+  // the output style new conversations start with (lib/claudestyle.js), when it is one of your own: a file of how Claude
+  // works too, read and changed here like the others (asked 2026-12-03). Not looked into for @ (Claude Code does not)
+  if (o.style !== false) { const st = require('./claudestyle').effective(cwd, { home }); if (st.abs) add(st.abs, 'style', '口吻（output style）：' + st.label, { styleFrom: st.from }); }
   // An import, or a rule (the docs: a rule linked to outside the folder is an external import), is changed here only
   // where it really is inside the project or your ~/.claude - by where it leads, not by how its path reads (review
   // 2026-11-22: a link inside the project to a file outside it was taken as inside, and 套用 wrote through it). One
   // elsewhere is shown, never changed.
   const real = (p) => { try { return fs.realpathSync.native(p); } catch (e) { return path.resolve(p); } };
   const homes = [real(path.join(home, '.claude'))].concat(cwd ? [real(cwd)] : []);
-  for (const x of out) if (x.kind === 'import' || x.kind === 'rule' || x.kind === 'user-rule') {
+  for (const x of out) if (x.kind === 'import' || x.kind === 'rule' || x.kind === 'user-rule' || x.kind === 'style') {
     const r = real(x.abs);
     if (!homes.some((h) => under(r, h))) { x.editable = false; x.away = true; }
   }

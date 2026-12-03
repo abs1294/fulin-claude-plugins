@@ -242,7 +242,7 @@ test('a command typed in Claude Code after the stop (/model) does not hide it', 
   assert.strictEqual(W.ending(f), null, 'something you really said: no longer stopped');
   // said mid-turn, but not on the main conversation (a subagent's, the harness's): still stopped (review 2026-12-04, Codex)
   const top = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).slice(0, -1).join('\n') + '\n';
-  for (const extra of [{ isSidechain: true }, { isMeta: true }, { isVisibleInTranscriptOnly: true }]) {
+  for (const extra of [{ isSidechain: true }, { isMeta: true }, { isCompactSummary: true }, { isVisibleInTranscriptOnly: true }]) {
     fs.writeFileSync(f, top + JSON.stringify(Object.assign({ type: 'attachment', timestamp: '2026-11-17T05:32:00Z', attachment: { type: 'queued_command', prompt: '那就先這樣' } }, extra)) + '\n');
     assert.strictEqual(W.ending(f).kind, 'model', JSON.stringify(extra));
   }

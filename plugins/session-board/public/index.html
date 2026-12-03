@@ -497,6 +497,14 @@
   .btn.warn { background: var(--amber-soft); border-color: var(--amber); color: var(--ink); }
   .cm-item { cursor: default; } .fit-list .cm-item:hover { background: none; }
   .cm-item .fit-link { margin-top: 2px; }
+  .cm-talk .fit-sec-in { font-weight: 600; }
+  .cm-talk-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cm-talk-row select { max-width: 100%; }
+  .cm-talk-val { overflow-wrap: anywhere; }
+  .cm-talk .switch { border-bottom: 0; padding: 4px 0; }
+  .cm-talk-text { display: grid; gap: 8px; }
+  .cm-talk-text textarea { width: 100%; box-sizing: border-box; }
+  .cm-talk-acts { display: flex; gap: 8px; flex-wrap: wrap; }
   details.cm-file { margin: 8px 16px 0; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); }
   details.cm-file[open] { border-color: var(--edge, var(--ctl)); }
   .cm-head { cursor: pointer; padding: 10px 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; list-style: none; }
@@ -1217,6 +1225,9 @@
   .tk-l { font-weight: 600; white-space: nowrap; }
   .tk-d { flex: 1; min-width: 0; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tk-e { color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .tk.cron-tk { align-items: flex-start; }
+  .tk.cron-tk .tk-d { white-space: normal; overflow-wrap: anywhere; overflow: visible; }
+  .tk.cron-tk .dot.sched { background: transparent; box-shadow: inset 0 0 0 2px var(--dot-run); margin-top: 4px; }
   .meter { display: grid; grid-template-columns: 56px minmax(80px, 320px) 48px auto; align-items: center; gap: 12px; padding: 4px 8px; font-size: var(--fs-md); }
   .meter .ml, .meter .mr { color: var(--dim); }
   .meter b { text-align: right; font-variant-numeric: tabular-nums; }
@@ -5393,7 +5404,7 @@ async function drawSettings() {
     { const v = (r.data.prefs || {}).decideModel || 'haiku'; if (![...sel.options].some((o) => o.value === v)) { const o = el('option', '', v); o.value = v; sel.append(o); } sel.value = v; }
     sel.addEventListener('change', async () => { if (await savePref({ decideModel: sel.value })) say('已儲存：判斷用 ' + sel.value); });
     row.append(sel); pane.append(row);
-    pane.append(el('div', 'hint', '不照這個設定的：排程的一句話、語音整理、每天上班統整、戰情室的每日摘要、LINE 秘書固定用 sonnet；載入動畫由 sonnet 看、opus 畫；轉送訊息給終端機 session 固定用 haiku；解釋、旁問、外掛分析與追問、找外掛、CLAUDE.md 面板用 Claude Code 的預設模型。「下一步」的題目可以改：放一份 unfinished.json 到 ~/.claude/session-board/questions/。'));
+    pane.append(el('div', 'hint', '不照這個設定的：排程的一句話、語音整理、每天上班統整、戰情室的每日摘要、LINE 秘書固定用 sonnet；載入動畫由 sonnet 看、opus 畫；轉送訊息給終端機 session 固定用 haiku；解釋、旁問、外掛分析與追問、找外掛、「Claude 怎麼做事」面板用 Claude Code 的預設模型。「下一步」的題目可以改：放一份 unfinished.json 到 ~/.claude/session-board/questions/。'));
   }
   {
     // 對外連線 (asked 2026-11-26; option B, 2026-12-02): one switch for the board's own reaching out, one for each kind under it
@@ -5542,7 +5553,7 @@ function drawOffice(goTo) {
   const rec = el('button', 'btn', '推薦'); rec.append(el('span', 'pt-long', '清單')); rec.type = 'button'; rec.title = '所有資料夾共用的推薦清單（別人做的 plugin）：各房間的「外掛分析」從這裡和你的 plugin 庫挑。在這裡新增、修改、刪除';
   rec.addEventListener('click', () => openRecommends());
   // the CLAUDE.md every folder loads (~/.claude/CLAUDE.md and the rules beside it): like the recommend list, not a room's own
-  const gmd = el('button', 'btn', ''); gmd.append(el('span', 'pt-long', '全域 '), 'CLAUDE.md'); gmd.type = 'button'; gmd.title = '你在任何資料夾開 Claude Code 都會載入的指令（~/.claude/CLAUDE.md 與 ~/.claude/rules/）：看內容、檢查、請 Claude 評估或微調';
+  const gmd = el('button', 'btn', ''); gmd.append(el('span', 'pt-long', 'Claude '), '怎麼做事'); gmd.type = 'button'; gmd.title = '你在任何資料夾開 Claude Code 都會用的：載入的指令（~/.claude/CLAUDE.md 與 ~/.claude/rules/）、說話的口吻（output style）、做很久沒說話時的提醒。看內容、檢查、請 Claude 評估或微調、換口吻';
   gmd.addEventListener('click', () => openClaudeMd('', ''));
   // the two buttons for the whole office: in the title row, where every page's own buttons are (2026-11-27: in the search
   // panel they read as a second thing; before that, 2026-11-25, they were not to be hidden - they are not)
@@ -5745,7 +5756,7 @@ function fillOffice(yours) {
     // 外掛分析 (asked 2026-11-20): which plugins suit this folder, judged by plugin-manager's setup-plugins in the background
     if (cwd) { const fit = el('button', 'fit' + (fitSeen.has(low(cwd)) ? ' has' : ''), '外掛分析'); fit.type = 'button'; fit.title = '分析「' + r.folder + '」適合裝哪些 plugin（照 plugin-manager 的 setup-plugins，從你的 plugin 庫、profile 與推薦清單挑），結果看完再決定要不要裝'; fit.addEventListener('click', (e) => { e.stopPropagation(); openPluginFit(r.folder, cwd); }); head.append(fit); }
     // CLAUDE.md (asked 2026-11-22): what Claude Code loads in this folder, read, checked, tweaked
-    if (cwd) { const cm = el('button', 'fit', 'CLAUDE.md'); cm.type = 'button'; cm.title = '「' + r.folder + '」的 Claude Code 會載入哪些指令檔（全域、上層、專案、規則、@ 引用）：看內容、檢查、請 Claude 評估或微調'; cm.addEventListener('click', (e) => { e.stopPropagation(); openClaudeMd(r.folder, cwd); }); head.append(cm); }
+    if (cwd) { const cm = el('button', 'fit', '怎麼做事'); cm.type = 'button'; cm.title = '「' + r.folder + '」的 Claude Code 會載入哪些指令檔（全域、上層、專案、規則、@ 引用）和用什麼口吻：看內容、檢查、請 Claude 評估或微調'; cm.addEventListener('click', (e) => { e.stopPropagation(); openClaudeMd(r.folder, cwd); }); head.append(cm); }
     if (cwd) { const add = el('button', '', '＋'); add.type = 'button'; add.title = '在「' + r.folder + '」開一個新對話'; add.setAttribute('aria-label', add.title); add.addEventListener('click', async () => { const x = await api('/api/new', { cwd }); if (!x.ok) return say(x.data.error || '開不了', true); await poll(); openChat(x.data.sessionId); }); head.append(add); }
     // the room shows ＋ (a new conversation here); the plugin analysis and the global memory file sit behind 「⋯」
     if (cwd && layoutAll()) { const fx = [...head.querySelectorAll(':scope > .fit')]; if (fx.length) head.insertBefore(moreMenu(fx, '「' + r.folder + '」的更多操作'), head.lastElementChild); }
@@ -6483,14 +6494,14 @@ async function openClaudeMd(folder, cwd) {
   closePeek();
   const global = !cwd;
   $('peek').hidden = false;
-  $('peekName').textContent = global ? '全域 CLAUDE.md' : 'CLAUDE.md：' + folder;
+  $('peekName').textContent = global ? 'Claude 怎麼做事' : 'Claude 怎麼做事：' + folder;
   $('peekPath').textContent = '‎' + (global ? '每個專案都會載入' : cwd); $('peekPath').title = global ? '' : cwd;
   $('peekOpen').hidden = true; $('peekReveal').hidden = true; $('peekCopy').hidden = true;
   const body = $('peekBody'); body.textContent = '';
   const box = el('div', 'cm'); body.append(box);
   const here = () => !$('peek').hidden && body.contains(box);
   // a file it names, opened in this panel: the way back is in the title row
-  const back = { label: global ? '回到全域 CLAUDE.md' : '回到 CLAUDE.md', go: () => openClaudeMd(folder, cwd) };
+  const back = { label: global ? '回到 Claude 怎麼做事' : '回到 Claude 怎麼做事：' + folder, go: () => openClaudeMd(folder, cwd) };
   const mark = (e) => { if (e.target.closest && e.target.closest('.cm-doc .fp, .cm-thread .fp')) peekReturn = back; };
   box.addEventListener('click', mark, true); box.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') mark(e); }, true);
   const opened = cmdOpenFiles.get(cwd) || new Set(), shown = cmdShown.get(cwd) || new Map(); cmdOpenFiles.set(cwd, opened); cmdShown.set(cwd, shown);
@@ -6502,6 +6513,61 @@ async function openClaudeMd(folder, cwd) {
   const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
   const button = (label, cls, fn) => { const b = el('button', 'btn' + (cls ? ' ' + cls : ''), label); b.type = 'button'; b.addEventListener('click', () => fn(b)); return b; };
   let qBox = null, evWait = null, asking = '';
+  // ── how it talks (lib/claudestyle.js; asked 2026-12-03): the output style new conversations start with, and the reminder
+  // Claude Code gives it when it has worked a while without a word to you. Changed only in the global view (they are
+  // yours, in ~/.claude/settings.json); a folder's view says what a conversation there gets, and from where.
+  const TALK_FROM = { user: '你的設定', project: '這個專案的 .claude/settings.json', local: '這個專案的 .claude/settings.local.json' };
+  let remDraft = null;   // the reminder's words being typed, across redraws
+  const talkCard = (h) => {
+    const st = h.style || {}, rm = h.reminder || {};
+    const c = el('div', 'fit-card cm-talk');
+    c.append(el('div', 'fit-sec-in', '口吻與提醒'));
+    // the style
+    const row = el('div', 'cm-talk-row'); row.append(el('b', '', '口吻'));
+    const nameOf = (v) => { const o = (st.options || []).find((x) => x.value === v) || (st.options || []).find((x) => String(x.value).toLowerCase() === String(v).toLowerCase()); return o ? o.label : v; };
+    if (global) {
+      const sel = el('select'); sel.setAttribute('aria-label', '新對話用的口吻');
+      for (const o of st.options || []) { const op = el('option', '', o.custom ? o.label + '（你寫的）' : o.label + '（' + o.value + '）'); op.value = o.value; op.selected = o.value === st.yours; sel.append(op); }
+      sel.addEventListener('change', async () => {
+        sel.disabled = true; const x = await call('/api/claudemd/style', { value: sel.value }); sel.disabled = false;
+        if (!x.ok) { sel.value = st.yours; return say((x.data && x.data.error) || '改不了', true); }
+        say('口吻改成「' + nameOf(sel.value) + '」，新開的對話會用它'); draw();
+      });
+      row.append(sel);
+    } else row.append(el('span', 'cm-talk-val', (st.label || nameOf(st.value)) + '（' + (st.from ? TALK_FROM[st.from] : '沒有設定，用預設') + '）'));
+    c.append(row);
+    if (st.description) c.append(el('div', 'fit-basis', st.description));
+    if (st.missing) c.append(el('div', 'fit-basis', '找不到「' + st.value + '」這個口吻的檔：可能是外掛帶的，或檔已經刪了。'));
+    if (!global && st.from && st.from !== 'user' && String(st.value).toLowerCase() !== String(st.yours).toLowerCase()) c.append(el('div', 'fit-basis', '這個專案自己指定了口吻，蓋過你的設定（你的是「' + nameOf(st.yours) + '」）。'));
+    if (st.abs) c.append(el('div', 'fit-basis', '這個口吻是你自己寫的，內容在下面「載入的檔」最後一份，可以看、框選後請 Claude 改。'));
+    if (global) c.append(el('div', 'fit-basis', '寫在 ~/.claude/settings.json 的 outputStyle。新開的對話會用；已經開著的對話不一定會換。'));
+    // the reminder
+    if (!rm.readable) { c.append(el('div', 'fit-alert', rm.error || '讀不到 Claude Code 的設定檔')); return c; }
+    const words = rm.text || '';
+    if (!global) { c.append(el('div', 'fit-basis', '做很久沒說話時的提醒：' + (rm.on ? (words ? '開著，用你寫的字' : '開著，用 Claude Code 原本的英文') : '關著') + '。要改到全域的「Claude 怎麼做事」。')); return c; }
+    const save = async (data, done) => {
+      const x = await call('/api/claudemd/reminder', data);
+      if (!x.ok) { say((x.data && x.data.error) || '存不進去', true); return false; }
+      say(done); return true;
+    };
+    const lab = el('label', 'switch'), cb = el('input'); cb.type = 'checkbox'; cb.checked = !!rm.on;
+    const t = el('div'); t.append(el('b', '', '做很久沒說話時提醒它跟你說一聲'), el('span', '', 'Claude 連續做事一段時間都沒跟你說話，Claude Code 會插一句提醒它簡短報告在做什麼。關掉就不提醒。'));
+    lab.append(cb, t); c.append(lab);
+    cb.addEventListener('change', async () => { cb.disabled = true; const ok = await save({ on: cb.checked }, cb.checked ? '提醒打開了，新開的對話會用' : '提醒關掉了，新開的對話不會再提醒'); cb.disabled = false; if (!ok) cb.checked = !cb.checked; else draw(); });
+    if (rm.on) {
+      const box2 = el('div', 'cm-talk-text');
+      const ta = growText('', rm.defaultText || ''); ta.value = remDraft != null ? remDraft : words; ta.setAttribute('aria-label', '提醒的字');
+      ta.addEventListener('input', () => { remDraft = ta.value; keep.disabled = ta.value.trim() === words.trim(); });
+      const keep = button('儲存', 'primary', async (b) => { b.disabled = true; const ok = await save({ text: ta.value }, ta.value.trim() ? '提醒的字存好了，新開的對話會用' : '改回 Claude Code 原本的提醒'); if (ok) { remDraft = null; draw(); } else b.disabled = false; });
+      keep.disabled = ta.value.trim() === words.trim();
+      const preset = button('用建議的中文', '', () => { ta.value = rm.preset || ''; remDraft = ta.value; ta.fit && ta.fit(); keep.disabled = ta.value.trim() === words.trim(); ta.focus(); });
+      const acts = el('div', 'cm-talk-acts'); acts.append(preset, keep);
+      box2.append(ta, acts, el('div', 'fit-basis', words ? '用你寫的字。清空後儲存就改回 Claude Code 原本的英文提醒。' : '空白＝Claude Code 原本的英文提醒（輸入框裡的灰字）。'));
+      c.append(box2);
+    }
+    c.append(el('div', 'fit-basis', '寫在 ~/.claude/settings.json 的 env（CLAUDE_CODE_SILENT_TURN_REMINDER 與 _TEXT）。新開的對話會用。'));
+    return c;
+  };
   const waitText = (at) => '評估中…Claude 正在讀每一份（約 1 到 3 分鐘，' + waited(Date.now() - at) + '）';
   // what decides whether the panel has to be drawn again (review 2026-11-22: redrawn every 4 seconds, the box being
   // typed in lost its focus and its IME composition)
@@ -6540,10 +6606,11 @@ async function openClaudeMd(folder, cwd) {
     const extra = $('peekExtra'); extra.textContent = ''; extra.append(go);
     const how = el('details', 'fit-how'); how.append(el('summary', '', '這裡列的是什麼'));
     how.append(el('p', '', global
-      ? '你在任何資料夾開 Claude Code 都會載入的指令檔：~/.claude/CLAUDE.md、~/.claude/rules/ 裡的規則，以及它們用 @ 引用的檔（組織管理的那份有才列，唯讀）。改這裡會影響你所有的專案。'
-      : 'Claude Code 在這個資料夾開對話時會載入的指令檔，照它串接的順序：全域的、上層資料夾的、專案的 CLAUDE.md 與 .claude/rules/、只給你的 CLAUDE.local.md，以及它們用 @ 引用的檔。後面的不會蓋掉前面的，互相矛盾時 Claude 可能任選一個。'));
+      ? '你在任何資料夾開 Claude Code 都會用的：載入的指令檔（~/.claude/CLAUDE.md、~/.claude/rules/ 裡的規則，以及它們用 @ 引用的檔；組織管理的那份有才列，唯讀），說話的口吻（output style，用你自己寫的口吻時它的檔也列在載入的檔裡），和做很久沒說話時 Claude Code 給它的提醒。改這裡會影響你所有的專案。'
+      : 'Claude Code 在這個資料夾開對話時會載入的指令檔，照它串接的順序：全域的、上層資料夾的、專案的 CLAUDE.md 與 .claude/rules/、只給你的 CLAUDE.local.md，以及它們用 @ 引用的檔。後面的不會蓋掉前面的，互相矛盾時 Claude 可能任選一個。用你自己寫的口吻時，口吻的檔排在最後。'));
     how.append(el('p', '', '每一份的檢查是看板自己看的（行數、壞掉的引用、找不到的路徑或指令、重複的句子、疑似金鑰），不花用量。「綜合評估」請 Claude 讀過再提建議。在內容上框選一段文字，下面會出現輸入框，寫一句要怎麼改，Claude 擬好改法直接顯示在那裡，看過差異按「套用」才寫入；寫入前先備份，可以「復原」。'));
     box.append(how);
+    if (d.how) box.append(talkCard(d.how));
     if (!files.length) {
       const e = el('div', 'fit-empty'); e.append(el('b', '', '這裡沒有 Claude Code 會載入的 CLAUDE.md'), el('span', '', global ? '可以自己建 ~/.claude/CLAUDE.md，寫你希望每個專案都遵守的事。' : '在這個資料夾的對話裡執行 /init，Claude 會讀過專案後寫一份。'));
       box.append(e); return;
@@ -6653,7 +6720,7 @@ async function openClaudeMd(folder, cwd) {
     box.append(thread);
     if (!(d.thread || []).length && !asking) box.append(el('div', 'cm-note pad', '例如「哪幾條互相矛盾？」「這份太長，怎麼拆成 .claude/rules？」。要改哪裡也可以直接說，Claude 會擬好改法讓你看過再套用。'));
     const ideas = ['哪幾條規則互相矛盾？各在哪裡？', '哪些寫成「必須／禁止」的，其實該做成 hook 才擋得住？', '這份太長了，建議怎麼拆成 .claude/rules 或刪掉哪些？', global ? '全域這份跟各專案的 CLAUDE.md 有哪些重複，可以只留一處？' : '這個專案的 CLAUDE.md 跟全域那份有哪些重複或講法相反？', '有哪些寫得太模糊，Claude 照著做可能會做錯？'];
-    const form = el('div', 'fit-ask'), q = growText('', '問問題，或說要改哪裡'); q.setAttribute('aria-label', '追問 CLAUDE.md'); q.title = '按 Tab 帶入範例問題'; q.value = draft; qBox = q;
+    const form = el('div', 'fit-ask'), q = growText('', '問問題，或說要改哪裡'); q.setAttribute('aria-label', '追問 Claude 怎麼做事'); q.title = '按 Tab 帶入範例問題'; q.value = draft; qBox = q;
     q.addEventListener('keydown', () => requestAnimationFrame(() => q.fit && q.fit()));
     q.addEventListener('keydown', (e) => {
       if (e.key !== 'Tab' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
@@ -12299,29 +12366,6 @@ async function loadStats(sid) {
     b.addEventListener('click', async (ev) => { ev.stopPropagation(); try { await copyText(tag); say('已複製 ' + tag); } catch (e) { say('複製不了，請自己選取：' + tag, true); } });
     chips.append(b);
   }
-  // the schedules this conversation made (its process kept running for them - server.js keptForCrons): how many, when the next one runs
-  // (a chip like 背景指令's - asked 2026-12-03: the plain figure, its word in the link colour, read as a link and was
-  // not one): a clock, 排程 and how many, when the next runs; its list on hover, and on a press (touch has no hover)
-  { const cr = ((sessions.find((x) => x.sessionId === sid) || {}).crons || []).filter((x) => x.next); if (cr.length) {
-    const hm = (n) => { const t = new Date(n); return (t.toDateString() === new Date().toDateString() ? '' : (t.getMonth() + 1) + '/' + t.getDate() + ' ') + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
-    const nx = Math.min(...cr.map((x) => x.next)), head = '這個對話排了 ' + cr.length + ' 個排程，下次 ' + hm(nx);
-    const foot = cronKeeper(sessions.find((x) => x.sessionId === sid));
-    const c = el('button', 'task-chip cron-chip'); c.type = 'button';   // (no data-k: seen with the line folded on a phone, as 背景指令's)
-    c.innerHTML = '<svg class="cron-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
-    c.append('排程 ', el('b', '', String(cr.length)), el('span', 'chip-time', '· 下次 ' + hm(nx)));
-    c.setAttribute('aria-label', head + '。按一下看每一個');
-    // each schedule in the same words on hover and on a press (touch has no hover): made once, here (review 2026-12-03)
-    const list = () => cr.slice().sort((x, y) => x.next - y.next).map((x) => [x.recurring ? '重複' : '單次', x.prompt || '（沒有內容）', hm(x.next)]);
-    c._tip = () => {
-      const out = document.createDocumentFragment(), grid = el('div', 'tip-rows');
-      out.append(el('div', 'tip-head', head));
-      for (const [kind, what, when] of list()) grid.append(el('span', 'tip-kind', kind), el('span', 'tip-what', what), el('span', 'tip-time', when));
-      out.append(grid, el('div', 'tip-foot', foot));
-      return out;
-    };
-    c.addEventListener('click', () => { const t = head + '：' + list().map((r) => r.join(' ')).join('；'); say(t, false, Math.min(20000, Math.max(3500, t.length * 120))); });
-    chips.append(c);
-  } }
   if (d.usage) {
     const u = d.usage, upd = u.at ? '。更新時間：' + new Date(u.at).toLocaleString('zh-TW') : '';
     chip('花費', money(u.cost, u.estimated), '這個對話從開始到現在：主對話 ' + money(u.mainCost) + '，子代理 ' + money(u.agentCost) + (u.agentRuns ? '（' + u.agentRuns + ' 次）' : '') + '。照官方牌價換算的等值金額，由 cc-statusline 計算' + upd);
@@ -12354,6 +12398,38 @@ async function loadStats(sid) {
   if (d.messages != null) chip('訊息', sep(d.messages) + ' 則', '', 'msg');
   // subagents and background commands: an item each, shown while one is running; details under "更多" (drawTasks fills both)
   for (const id of ['agentChip', 'bashChip']) { const x = el('span', 'task-chip'); x.id = id; chips.append(x); }
+  // the schedules this conversation made (its process kept running for them - server.js keptForCrons), after the work
+  // running now (asked 2026-12-04: it sat before 花費, away from 背景指令, and a press only flashed a line): a clock, 排程
+  // and how many, when the next runs; a press opens 更多 at its rows - each schedule's whole text (what Claude wrote it
+  // is to do), once or again, and when
+  const cronList = ((sessions.find((x) => x.sessionId === sid) || {}).crons || []).filter((x) => x.next).sort((x, y) => x.next - y.next);
+  let cronRows = null;
+  if (cronList.length) {
+    const hm = (n) => { const t = new Date(n); return (t.toDateString() === new Date().toDateString() ? '' : (t.getMonth() + 1) + '/' + t.getDate() + ' ') + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
+    const head = '這個對話排了 ' + cronList.length + ' 個排程，下次 ' + hm(cronList[0].next);
+    const foot = cronKeeper(sessions.find((x) => x.sessionId === sid));
+    const c = el('button', 'task-chip cron-chip'); c.type = 'button';   // (no data-k: seen with the line folded on a phone, as 背景指令's)
+    c.innerHTML = '<svg class="cron-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+    c.append('排程 ', el('b', '', String(cronList.length)), el('span', 'chip-time', '· 下次 ' + hm(cronList[0].next)));
+    c.setAttribute('aria-label', head + '。按一下看每一個要做什麼');
+    c._tip = () => {
+      const out = document.createDocumentFragment(), grid = el('div', 'tip-rows');
+      out.append(el('div', 'tip-head', head));
+      for (const x of cronList) grid.append(el('span', 'tip-kind', x.recurring ? '重複' : '單次'), el('span', 'tip-what', x.prompt || '（沒有內容）'), el('span', 'tip-time', hm(x.next)));
+      out.append(grid, el('div', 'tip-foot', '按一下看完整內容'));
+      return out;
+    };
+    // its rows: the whole of what each is to do, wrapped, not cut to one line
+    cronRows = el('div', 'task-rows'); cronRows.id = 'cronRows';
+    for (const x of cronList) {
+      const row = el('div', 'tk cron-tk'); row.dataset.kind = 'cron';
+      row.append(el('span', 'dot sched'), el('span', 'tk-l', (x.recurring ? '重複' : '單次') + ' · 下次 ' + hm(x.next)), el('span', 'tk-d', (x.prompt || '（沒有內容）') + (x.recurring && x.cron ? '（' + x.cron + '）' : '')));
+      cronRows.append(row);
+    }
+    cronRows.append(el('div', 'fit-basis', foot));
+    c.addEventListener('click', (ev) => { ev.stopPropagation(); if (openMore) openMore(true); if (cronRows.isConnected) cronRows.scrollIntoView({ block: 'nearest' }); });
+    chips.append(c);
+  }
   // (The account-wide limits are not repeated here: they are at the bottom of the left column, the same for every session.)
   const q = d.quota || {};
   const stale = q.seenAt && Date.now() - q.seenAt > 10 * 60000 ? '。這是 ' + ago(Date.now() - q.seenAt) + '前看到的數字，之後沒有 session 回報新的' : '';
@@ -12376,6 +12452,7 @@ async function loadStats(sid) {
     const bashRows = el('div', 'task-rows'); bashRows.id = 'bashRows';
     const goalRowsBox = el('div', 'task-rows'); goalRowsBox.id = 'goalRows';
     rows.unshift(['子代理', agentRows], ['背景指令', bashRows], ['goal2', goalRowsBox]);
+    if (cronRows) rows.splice(3, 0, ['排程', cronRows]);
     // "More" sits at the right end of the same row; what it opens goes underneath, full width.
     // the whole row of figures opens and closes it (what is a control of its own in the row - the model - keeps its own click)
     const grid = el('div', 'more-rows');

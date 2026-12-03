@@ -191,7 +191,10 @@ function itemsOf(e, unasked) {
     const it = { id: typeof e.uuid === 'string' ? e.uuid : '', role: 'user', text: q.text, mid: true, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 };
     return [imgAt.length ? Object.assign(it, { images: imgAt.length, imgAt, imgTag }) : it];
   }
-  if (!e || e.isSidechain || e.isMeta || !e.message) return [];
+  if (!e || !e.message) return [];
+  // not the main conversation's own (offMain): not drawn - except a compaction's summary, which becomes the marker below
+  // (Claude Code also marks it transcript-only)
+  if (offMain(e) && !(e.type === 'user' && e.isCompactSummary === true && e.isSidechain !== true && e.isMeta !== true)) return [];
   const ts = typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0;
   const id = typeof e.uuid === 'string' ? e.uuid : '';
   const c = e.message.content;

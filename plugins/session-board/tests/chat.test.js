@@ -649,6 +649,21 @@ test('a slash command you ran is shown as you said it (it was dropped with the h
   // what a command printed, the skill's own text (isMeta) and the other harness tags stay out
   assert.deepStrictEqual(H.itemsOf(u('<local-command-stdout>✓ Installed</local-command-stdout>')), []);
   assert.deepStrictEqual(H.itemsOf(Object.assign(u([{ type: 'text', text: 'Base directory for this skill: …' }]), { isMeta: true })), []);
+  // shown in the transcript only: nobody said it, not drawn; a compaction's summary (also transcript-only) is still the marker
+  assert.deepStrictEqual(H.itemsOf(Object.assign(u('只給紀錄看的'), { isVisibleInTranscriptOnly: true })), []);
+  assert.deepStrictEqual(H.itemsOf(Object.assign(u('This session is being continued'), { isCompactSummary: true, isVisibleInTranscriptOnly: true })).map((i) => i.role), ['compact']);
+  assert.deepStrictEqual(H.itemsOf(Object.assign(u('This session is being continued'), { isCompactSummary: true, isSidechain: true })), [], "a subagent's compaction: not this conversation's marker");
+  // what was said to Claude (Channels._heard): a compaction's summary or a transcript-only line is not
+  const heard = (o) => require('../lib/chat').Channels.prototype._heard.call({}, Buffer.from(JSON.stringify(o) + '\n'), 0).map((x) => x.text);
+  assert.deepStrictEqual(heard(u('我說的')), ['我說的']);
+  assert.deepStrictEqual(heard(Object.assign(u('摘要'), { isCompactSummary: true })), []);
+  assert.deepStrictEqual(heard(Object.assign(u('只給紀錄看的'), { isVisibleInTranscriptOnly: true })), []);
+  // said mid-turn, but not on the main conversation: not drawn, not heard (queuedSaid applies offMain itself)
+  for (const extra of [{ isSidechain: true }, { isMeta: true }, { isCompactSummary: true }, { isVisibleInTranscriptOnly: true }]) {
+    const q = Object.assign({ type: 'attachment', uuid: 'q1', attachment: { type: 'queued_command', prompt: '照做' } }, extra);
+    assert.deepStrictEqual([H.queuedSaid(q), H.itemsOf(q), heard(q)], [null, [], []], JSON.stringify(extra));
+  }
+  assert.deepStrictEqual(heard({ type: 'attachment', attachment: { type: 'queued_command', prompt: '照做' } }), ['照做'], 'the main conversation\'s own: heard');
   // the name mentioned in the middle of what you typed is just text
   assert.deepStrictEqual(H.itemsOf(u('請看 <command-name>/x</command-name> 這段')).map((i) => i.text), ['請看 <command-name>/x</command-name> 這段']);
 });
