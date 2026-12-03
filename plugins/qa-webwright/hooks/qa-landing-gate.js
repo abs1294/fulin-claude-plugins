@@ -11,6 +11,9 @@
  *   (B) 沒觸發 qa-webwright、但用 browser MCP + 無落地 → 只警告
  *   其他 / 任何不確定 / 失敗                        → 放行
  *
+ * 啟動條件：參數檔 tests/e2e/qa-webwright.json 的 landing_gate.enabled === true 才啟動；
+ *   沒有參數檔、段不存在、hook.enabled=false → 一律放行（scaffold 產生的範例參數檔會開啟本段）。
+ *
  * ★ 最高原則：FAIL-OPEN。這 hook 影響所有裝此 plugin 的 session 能不能結束，
  *   故「任何讀寫失敗 / 判斷不確定 / 例外」一律放行，絕不因 hook 自身問題卡死 session。
  *   落地判定回三態：true=確定有落地 / false=確定沒落地 / null=不確定→放行。
@@ -20,6 +23,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const G = require('./lib/qa-gate-common');
 
 let stdinData = '';
 process.stdin.on('data', (c) => (stdinData += c));
@@ -86,6 +90,10 @@ function main(raw) {
   const cwd = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
   const tp = input.transcript_path;
   const sid = (input.session_id || 'default').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+
+  // 明確開啟才啟動：從落點基準 cwd 往上找參數檔，要有 landing_gate.enabled=true。
+  // 沒有參數檔、hook.enabled=false、段不存在或沒開 → 放行（qa-flow.sh scaffold 產生的範例參數檔會開啟本段）。
+  if (!G.loadOptIn({ cwd }, 'landing_gate')) return allow();
 
   // transcript 讀不到 → 無從判斷 → 放行
   if (!tp || fileState(tp) !== 'yes') return allow();

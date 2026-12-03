@@ -1,0 +1,47 @@
+# 本機目標站台（預設）。<前綴>TARGET 未設時就是這一份（前綴＝qa-webwright.json 的 env_prefix，預設 QA_）。
+# 每個站台一份 targets/<名稱>.toml；個別環境變數（QA_BASE_URL、QA_API_URL…）永遠壓過這裡的值。
+#
+# 【待填】以下的值由 QA 從 repo 推回後改寫（出處寫進 tests/Project_Detail/environment.md）：
+#   [urls]        前端 dev server 設定（vite.config.*、package.json scripts、.env.*）、後端啟動設定
+#                 （launchSettings.json、appsettings.<本機環境>.json、application-local.yml、.env）裡的 port 與 scheme
+#   [identity]    前端有沒有內建測試 token／dev 模式自動登入；token 怎麼交給前端（localStorage／cookie／header）
+#   [capabilities] 這個站台測試端能做什麼——沒宣告的能力一律當 false
+
+name = "localhost"
+
+[urls]
+web_base_url = "http://localhost:5173"
+api_base_url = "http://localhost:8080"
+
+[identity]
+# none＝前端自己登入（或測試走登入畫面）；token_file＝遠端站台的真人 token（檔案放 repo 外，見 helpers/env.py）
+auth_mode = "none"
+# authed_page 怎麼把 token 交給前端：none／local_storage／cookie／header
+inject = "none"
+storage_key = "token"
+header_name = "Authorization"
+header_format = "Bearer {token}"
+
+[capabilities]
+# 測試端能不能直連 DB（helpers/db.py；needs_db 標記與 env.db_readback 依此判斷）
+db_access = false
+# 服務是不是本機起的（port 歸屬檢查才有意義）
+local_services = true
+
+[browser]
+# 本機 dev server 常是自簽 HTTPS。不寫時只對本機網址略過憑證錯誤（Chromium 用 --allow-insecure-localhost，
+# 頁面載入的遠端資源照常驗；Firefox／WebKit 沒有這種旗標，前端是本機站時整個瀏覽器放寬）——用 QA_BASE_URL 等
+# 環境變數把這份改指到遠端站時，遠端照常驗憑證；所以這裡不寫 true。寫 true＝整個瀏覽器連遠端都不驗，
+# 遠端站的 targets/<站>.toml 也不要寫 true，除非確定是自簽測試站
+# ignore_https_errors = true
+
+[i18n]
+default_locale = "en-US"
+
+[source]
+# 前端譯文檔目錄（相對 repo 根；選了 <前綴>TARGET 時回填成 <前綴>I18N_DIR）
+# i18n_dir = "frontend/src/locales"
+
+[data]
+# 自種資料的命名前綴（共用測試站是真 DB，要能一眼認出哪些是測試造的）
+seed_prefix = "E2E-"

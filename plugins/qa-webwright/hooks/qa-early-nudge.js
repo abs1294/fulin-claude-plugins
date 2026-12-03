@@ -10,6 +10,8 @@
  *   {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"..."}}
  *   會被當 system reminder 餵給模型讀。
  *
+ * 啟動條件：參數檔 early_nudge.enabled === true 才啟動（從 cwd 往上找）；沒有參數檔、段不存在、hook.enabled=false → 靜默。
+ *
  * ★ 設計原則：
  *   - remind-once：以 session_id 為鍵在 tmpdir 放 marker，已提醒過即刻退出（避免每次瀏覽器呼叫的延遲稅）。
  *   - FAIL-OPEN / 零干擾：任何失敗、已提醒、已 scaffold → 靜默 exit 0（無輸出，不影響工具流程）。
@@ -18,6 +20,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const G = require('./lib/qa-gate-common');
 
 let stdinData = '';
 process.stdin.on('data', (c) => (stdinData += c));
@@ -43,6 +46,11 @@ function main(raw) {
 
   const cwd = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
   const sid = (input.session_id || 'default').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+
+  // 明確開啟才啟動：從 cwd 往上找參數檔，要有 early_nudge.enabled=true；hook.enabled=false 一併關閉。
+  // 參數檔放在 tests/e2e 底下，所以「本目錄還沒有 tests/e2e」的 scaffold 提醒只會在上層專案的參數檔開啟本段時出現；
+  // 知識層提醒（PROJECT.md 存在）在本目錄自己的參數檔開啟時就會出現。
+  if (!G.loadOptIn({ cwd }, 'early_nudge')) return silent();
 
   // remind-once：這個 session 已提醒過就退。marker 檢查/建立任何失敗 → 靜默退（寧可少提醒）。
   let marker;

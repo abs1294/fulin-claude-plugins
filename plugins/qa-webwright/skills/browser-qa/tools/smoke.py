@@ -513,6 +513,25 @@ def listeners(port):
         return ([("?", "")] if port_open(port) else []), note
 
 
+def cmd_who(ports):
+    """各 port 的 listener：PID 與遮罩後的命令列（密碼、token、連線字串遮掉，家目錄換成 ~，其餘路徑完整保留）。
+    給派工前驗 port 歸屬、跑測前重驗用——不要自己跑 Get-CimInstance／ps 看完整命令列，那會把祕密印進對話與紀錄。"""
+    nums = []
+    for p in ports:
+        if not (p.isdigit() and 0 < int(p) < 65536):
+            err("[smoke] port 要是 1～65535 的數字：%r" % p)
+            return 2
+        nums.append(int(p))
+    for p in nums:
+        owners, note = listeners(p)
+        print("port %d：%s%s" % (p, "沒有程序在聽" if not owners else "%d 個 listener" % len(owners), note))
+        for pid, cmd in owners:
+            # 路徑不縮短（要看得出是哪個 checkout／分支）；只遮祕密、家目錄換成 ~（不印使用者名稱）
+            shown = env_gates._HOME_PREFIX.sub("~", env_gates.mask_command_line(cmd)) if cmd else "（命令列讀不到）"
+            print("    PID %s：%s" % (pid, shown))
+    return 0
+
+
 def describe_owners(owners):
     lines = []
     for pid, cmd in owners:
@@ -521,13 +540,9 @@ def describe_owners(owners):
 
 
 def http_check(url, expect_status, expect_text=None, timeout=10):
-    """回 (ok, 說明)。不走系統 proxy；本機開發憑證不驗。"""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    # 本程序只做健康檢查：直接裝成全域 opener（不走 proxy、不驗本機憑證）
-    urllib.request.install_opener(urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx)))
+    """回 (ok, 說明)。不走系統 proxy；只有本機的開發憑證不驗，遠端照常驗（判準與 env_gates 探測同一個）。"""
+    # 本程序只做健康檢查：每次呼叫重裝全域 opener（不走 proxy；憑證驗不驗逐跳看連的主機，被導向遠端時遠端照常驗）
+    urllib.request.install_opener(env_gates.scoped_opener(urllib.request.ProxyHandler({})))
     req = urllib.request.Request(url, headers={"User-Agent": "qa-webwright-smoke"})
     try:
         resp = urllib.request.urlopen(req, timeout=timeout)
@@ -542,7 +557,7 @@ def http_check(url, expect_status, expect_text=None, timeout=10):
         reason = getattr(exc, "reason", exc)
         return False, "連線失敗：%s（服務沒起來？scheme 是否打錯 http／https？）" % reason
     text = body.decode("utf-8", "replace")
-    moved = "" if final.rstrip("/") == url.rstrip("/") else "（被導向 %s）" % final
+    moved = "" if final.rstrip("/") == url.rstrip("/") else "（被導向 %s）" % env_gates.shown_url(final)
     if status != expect_status:
         return False, "HTTP %s，期望 %s%s" % (status, expect_status, moved)
     if expect_text and expect_text not in text:
@@ -1109,13 +1124,23 @@ def cmd_report(ctx):
     return 0
 
 
-def cmd_stop(ctx):
+def cmd_stop(ctx, services=None):
     st = ctx.load_state()
     if not st["started"]:
-        out("[smoke-stop] 狀態檔沒有本腳本起的程序，什麼都不做。")
+        out("[smoke-stop] 狀態檔沒有本腳本起的程序，不停任何程序。")
+        report_occupants(ctx, set(services or []))
         return 0
+    wanted = set(services or [])
+    if wanted:
+        known = set(rec.get("service") for rec in st["started"])
+        for name in sorted(wanted - known):
+            out("[smoke-stop] %s：狀態檔沒有本腳本起的這個服務（未執行，或不是本腳本起的），不碰。" % name)
     keep = []
+    failed = []
     for rec in st["started"]:
+        if wanted and rec.get("service") not in wanted:
+            keep.append(rec)
+            continue
         out("--- %s（port %s）---" % (rec.get("service"), rec.get("port")))
         for p in rec.get("pids") or []:
             ident = proc_identity(p["pid"])
@@ -1127,11 +1152,29 @@ def cmd_stop(ctx):
                 continue
             ok, msg = kill_tree(p["pid"])
             out("  停止 PID %s（%s）：%s %s" % (p["pid"], p.get("role"), "成功" if ok else "失敗", msg))
-            if not ok:
+            if not ok and rec not in failed:
+                failed.append(rec)
                 keep.append(rec)
     st["started"] = keep
     ctx.save_state(st)
-    return 0 if not keep else 1
+    report_occupants(ctx, wanted)
+    return 0 if not failed else 1
+
+
+def report_occupants(ctx, wanted=None):
+    """停完之後列出 SMOKE.json 各服務 port 上還在聽的程序（命令列經 env_gates 遮罩，密碼、token 不外露）。
+    別人起的不碰，只列給使用者決定；不要另外跑 Get-CimInstance／ps 看完整命令列。"""
+    out("--- 各服務 port 目前的佔用者（命令列已遮罩；別人起的不處理，回報使用者決定）---")
+    for svc in ctx.ordered():
+        if wanted and svc["name"] not in wanted:
+            continue
+        owners, note = listeners(svc["port"])
+        if not owners:
+            out("  %s（port %s）：沒有程序在聽 %s" % (svc["name"], svc["port"], note))
+            continue
+        out("  %s（port %s）：%s" % (svc["name"], svc["port"], note))
+        for ln in describe_owners(owners):
+            out(ln)
 
 
 def main(argv=None):
@@ -1148,8 +1191,12 @@ def main(argv=None):
     sub.add_parser("preflight")
     sub.add_parser("run").add_argument("level")
     sub.add_parser("report")
-    sub.add_parser("stop")
+    sub.add_parser("who").add_argument("ports", nargs="+")
+    sub.add_parser("stop").add_argument("--service", action="append", default=[],
+                                        help="只停這個服務（可重複）；不給＝停全部本腳本起的")
     a = ap.parse_args(argv)
+    if a.cmd == "who":
+        return cmd_who(a.ports)
     try:
         ctx = Ctx(a.workspace)
         if a.cmd == "try":
@@ -1160,7 +1207,7 @@ def main(argv=None):
             return cmd_run(ctx, a.level)
         if a.cmd == "report":
             return cmd_report(ctx)
-        return cmd_stop(ctx)
+        return cmd_stop(ctx, a.service)
     except SmokeError as exc:
         err("[smoke] %s" % exc)
         return exc.code

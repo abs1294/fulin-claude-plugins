@@ -170,7 +170,8 @@ def test_node_hooks_no_windows_only_commands(path):
 
 
 def _open_calls(text):
-    for m in re.finditer(r"\bopen\(|(?<!cm)\.read_text\(|(?<!cm)\.write_text\(|subprocess\.(?:run|Popen)\(", text):
+    # os.open 是低階檔案代號 API（不收 encoding，鎖檔用），不算文字模式 open
+    for m in re.finditer(r"(?<!os\.)\bopen\(|(?<!cm)\.read_text\(|(?<!cm)\.write_text\(|subprocess\.(?:run|Popen)\(", text):
         depth, j = 0, m.end() - 1
         while j < len(text):
             if text[j] == "(":
@@ -193,7 +194,8 @@ def test_shipped_python_explicit_encoding(path):
             if "text=True" in call and "encoding=" not in call:
                 bad.append((line, call[:80]))
             continue
-        if re.search(r"""["'][rwa]b\+?["']|["']rb["']|["']wb["']""", call):
+        # 模式字串含 b 就是二進位（rb、wb、ab、xb、r+b、br…），不需要 encoding
+        if re.search(r"""["'][rwax+]*b[rwax+]*["']""", call):
             continue
         if kind == "open(" and re.match(r"open\(\s*0\s*[,)]", call):
             continue

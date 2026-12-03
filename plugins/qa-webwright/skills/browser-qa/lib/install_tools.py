@@ -5,6 +5,10 @@
     python install_tools.py sync    <tests/e2e 目錄> [--force] # tools-sync
     python install_tools.py status  <tests/e2e 目錄>          # 列出各工具版本與狀態
     python install_tools.py check   <tests/e2e 目錄>          # 只檢查工具落點（tools 不得連到外面）；migrate 預檢用
+    python install_tools.py skeleton <tests/e2e 目錄> [<feature_id>] [--no-conftest]
+                                                               # scaffold：pytest.ini／helpers／targets／README／conftest 骨架／
+                                                               #   <feature>/__init__.py＋page.py／tests/Project_Detail 知識層（缺檔才建）
+    python install_tools.py knowledge <專案根>                 # init-knowledge：只建 tests/Project_Detail 知識層骨架（缺檔才建）
 
 每支複製出去的工具第一行帶版本標記：
     # qa-webwright-tool: v<版本> sha256=<本體雜湊> — ...
@@ -20,6 +24,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from datetime import date
@@ -226,6 +231,265 @@ def ensure_config(e2e):
     return True
 
 
+# ---------------------------------------------------------------------------
+# 骨架（scaffold 建；一律「缺檔才建、既有檔不覆寫」）
+#   tests/e2e/pytest.ini、helpers/*.py、targets/localhost.toml、README.md、conftest.py（骨架＋掛點）、
+#   <feature>/__init__.py＋page.py；tests/Project_Detail/ 知識層（init-knowledge）
+# 骨架檔建好後就是專案的檔：之後不同步、不比對版本（與 tools/ 不同）。
+# ---------------------------------------------------------------------------
+SKELETON_SIG = "qa-flow.sh scaffold 骨架"          # 骨架 helper 的辨識字樣：conftest 骨架只接自己認得的 helpers
+CONFTEST_HELPERS = ("env.py", "identity.py", "api.py", "i18n.py", "console_gate.py")
+BASE_MARKERS = [
+    ("P0", "上線必測核心功能"), ("P1", "大版本更新加測"), ("P2", "完整回歸測試"),
+]
+REQUIRED_MARKERS = ["P0", "P1", "P2", "needs_db", "requires_capability", "expect_console_errors"]
+PY_NAMING = {"python_files": "test_*.py", "python_classes": "Test*", "python_functions": "test_*"}
+KNOWLEDGE_FILES = ("PROJECT.md", "CHANGELOG.md", "environment.md", "test-pitfalls.md",
+                   "ui-operation-rules.md", "test-design-knowledge.md")
+
+
+def _read_template(*parts):
+    with open(os.path.join(TEMPLATES, *parts), "rb") as fh:
+        return fh.read().replace(b"\r\n", b"\n").decode("utf-8")
+
+
+class LinkedTarget(SystemExit):
+    """要寫入的位置經 symlink／junction 解析後落在指定目錄外。"""
+
+
+def _check_under(path, under):
+    """path 實際解析後（沿途的 symlink／junction 都展開）必須仍在 under 底下，否則拒絕寫入。"""
+    real = os.path.normcase(os.path.realpath(os.path.dirname(path)))
+    base = os.path.normcase(os.path.realpath(under))
+    if real != base and not real.startswith(base.rstrip(os.sep) + os.sep):
+        raise LinkedTarget("ERROR: %s 所在資料夾是連到 %s 的連結，拒絕寫入（骨架只寫進 %s 本身）"
+                           % (path, real, under))
+
+
+def _write_new(path, text, created, kept, under):
+    """缺檔才寫（LF、UTF-8）；已存在記進 kept。回傳是否寫入。
+    under：寫入邊界——任何一層資料夾是連到外面的連結，就不寫（不只 tools，feature／helpers／targets 同理）。"""
+    if os.path.lexists(path):
+        kept.append(path)
+        return False
+    _check_under(path, under)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # 獨占建立：檢查之後才出現的檔（另一個 scaffold 或使用者剛寫的）不得被覆寫
+    try:
+        fh = open(path, "xb")
+    except FileExistsError:
+        kept.append(path)
+        return False
+    # 寫到一半失敗（磁碟滿、權限）：刪掉自己剛建的半截檔，否則重跑時會被當成「已存在」而永遠不補
+    try:
+        with fh:
+            fh.write(text.encode("utf-8"))
+    except BaseException:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise
+    created.append(path)
+    return True
+
+
+def _smoke_markers(workspace):
+    """SMOKE.json 的 levels 篩選式裡出現的 marker 名（去掉 and／or／not 與括號）。"""
+    path = os.path.join(workspace, "tests", "Project_Detail", "SMOKE.json")
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            levels = json.load(fh).get("levels") or {}
+    except (OSError, ValueError, AttributeError):
+        return []
+    out = []
+    for expr in levels.values() if isinstance(levels, dict) else []:
+        for tok in str(expr).replace("(", " ").replace(")", " ").split():
+            if tok not in ("and", "or", "not") and tok.isidentifier() and tok not in out:
+                out.append(tok)
+    return out
+
+
+def _root_pytest_config(workspace):
+    """專案根已有 pytest 設定時回該檔名（在 tests/e2e 另建 pytest.ini 會蓋掉它在 tests/e2e 底下的效力）。"""
+    checks = (("pytest.ini", None), ("pyproject.toml", "[tool.pytest.ini_options]"),
+              ("tox.ini", "[pytest]"), ("setup.cfg", "[tool:pytest]"))
+    for name, needle in checks:
+        p = os.path.join(workspace, name)
+        if not os.path.isfile(p):
+            continue
+        if needle is None:
+            return name
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            if needle in fh.read():
+                return name
+    return None
+
+
+def _ini_markers(text):
+    names, in_markers = set(), False
+    for line in text.splitlines():
+        if re.match(r"^\s*markers\s*=", line):
+            in_markers = True
+            rest = line.split("=", 1)[1].strip()
+            if rest:
+                names.add(rest.split(":")[0].split("(")[0].strip())
+            continue
+        if in_markers:
+            if line[:1] in (" ", "\t") and line.strip():
+                names.add(line.strip().split(":")[0].split("(")[0].strip())
+            elif line.strip():
+                in_markers = False
+    return names
+
+
+def ensure_pytest_ini(e2e, workspace, created, kept, notes):
+    path = os.path.join(e2e, "pytest.ini")
+    extra = [m for m in _smoke_markers(workspace) if m not in REQUIRED_MARKERS]
+    if not os.path.exists(path):
+        root_cfg = _root_pytest_config(workspace)
+        if root_cfg:
+            notes.append("專案根已有 pytest 設定（%s），不另建 tests/e2e/pytest.ini（會蓋掉它在 tests/e2e 底下的效力）；"
+                         "請確認該檔註冊了 markers：%s，且 python_files = test_*.py" % (root_cfg, "、".join(REQUIRED_MARKERS + extra)))
+            return
+        text = _read_template("pytest.example.ini")
+        if extra:
+            text = text.rstrip("\n") + "\n" + "".join("    %s: SMOKE.json levels 用到的等級\n" % m for m in extra)
+        _write_new(path, text, created, kept, e2e)
+        return
+    kept.append(path)
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    missing = [m for m in REQUIRED_MARKERS + extra if m not in _ini_markers(text)]
+    if missing:
+        notes.append("既有 %s 沒註冊 markers：%s（smoke 等級與站台能力標記會變成未註冊標記；--strict-markers 時直接失敗）"
+                     % (path, "、".join(missing)))
+    for key, want in PY_NAMING.items():
+        m = re.search(r"^\s*%s\s*=\s*(.+)$" % key, text, re.M)
+        if not m or m.group(1).strip() != want:
+            notes.append("既有 %s 的 %s 不是 %s（三層登記只認 test_*.py 的模組層 test_ 函式，其他命名會漏出漂移稽核）"
+                         % (path, key, want))
+
+
+def _camel(feature_id):
+    name = "".join(p[:1].upper() + p[1:] for p in re.split(r"[_\W]+", feature_id) if p) + "Page"
+    # 類別名不能以數字開頭（feature 名稱可以是 2fa、123 這類）
+    return "Feature" + name if name[:1].isdigit() else name
+
+
+def _module_collides(name):
+    """資料夾名若與已安裝的頂層模組同名，加 __init__.py 會讓它遮蔽那個模組（tests/e2e 在 sys.path 最前面）。"""
+    names = getattr(sys, "stdlib_module_names", ())
+    if name in names or name in sys.builtin_module_names:
+        return True
+    try:
+        import importlib.util
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return True
+
+
+def check_feature_id(feature_id):
+    """直接呼叫本工具時的 feature 名稱判準：不能把檔案寫到 tests/e2e 外，也不能含 . 或 -——
+    資料夾會建成套件（__init__.py），名稱有 . 時 pytest 會把它拆成兩層套件，有 - 時不是合法的套件名，
+    骨架測試的 Page Object 相對匯入都會失敗（qa-flow.sh 先把 . 與 - 換成 _ 再呼叫本工具，結果與這裡一致）。"""
+    if not re.match(r"^[A-Za-z0-9_]*[A-Za-z0-9][A-Za-z0-9_]*$", feature_id or ""):
+        raise SystemExit("ERROR: feature 只能含 英數字 / _、且至少一個英數字（不得含 .、- 或路徑；"
+                         "qa-flow.sh scaffold 會自動換成 _；只有底線時 Page Object 類別名是空的）：%s" % feature_id)
+
+
+def ensure_feature(e2e, feature_id, created, kept, notes):
+    check_feature_id(feature_id)
+    fdir = os.path.join(e2e, feature_id)
+    if os.path.isdir(fdir) and any(n.endswith(".py") for n in os.listdir(fdir)):
+        notes.append("%s 已有 .py 檔，不補 __init__.py／page.py（加 __init__.py 會改變既有測試的 import 名稱）" % fdir)
+        return
+    if _module_collides(feature_id):
+        notes.append("資料夾名 %s 與已安裝的 Python 模組同名：不建 __init__.py／page.py（會遮蔽該模組）；"
+                     "Page Object 請另取不撞名的資料夾" % feature_id)
+        return
+    cls = _camel(feature_id)
+    for tpl, name in (("page.example.py", "page.py"), ("__init__.example.py", "__init__.py")):
+        text = _read_template("feature", tpl).replace("__FEATURE__", feature_id).replace("__CLASS__", cls)
+        _write_new(os.path.join(fdir, name), text, created, kept, e2e)
+
+
+def skeleton_helpers_ok(e2e):
+    """conftest 骨架 import 的 helpers 都是骨架版（或還不存在）才接全套 fixtures；專案自有同名 helper → 只放掛點。"""
+    for name in CONFTEST_HELPERS:
+        p = os.path.join(e2e, "helpers", name)
+        if not os.path.exists(p):
+            return False
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            if SKELETON_SIG not in fh.read():
+                return False
+    return True
+
+
+def ensure_conftest(e2e, created, kept, notes):
+    path = os.path.join(e2e, "conftest.py")
+    snippet = _read_template("conftest_snippet.py")
+    if os.path.exists(path):
+        kept.append(path)
+        return
+    if skeleton_helpers_ok(e2e):
+        text = _read_template("conftest.example.py").rstrip("\n") + "\n\n\n" + snippet
+    else:
+        notes.append("tests/e2e/helpers/ 有專案自有的同名 helper，conftest.py 只放 qa-webwright 掛點；"
+                     "共用 fixtures 骨架見 %s，依專案 helper 改寫後再貼" % os.path.join(TEMPLATES, "conftest.example.py"))
+        text = snippet
+    _write_new(path, text, created, kept, e2e)
+
+
+def skeleton(e2e, feature_id, with_conftest=True):
+    if feature_id:
+        check_feature_id(feature_id)   # 先驗再建：不合法就一個檔都不寫
+    workspace = os.path.dirname(os.path.dirname(e2e))
+    created, kept, notes = [], [], []
+    ensure_pytest_ini(e2e, workspace, created, kept, notes)
+    hdir = os.path.join(TEMPLATES, "helpers")
+    for name in sorted(os.listdir(hdir)):
+        if name.endswith(".py"):
+            _write_new(os.path.join(e2e, "helpers", name), _read_template("helpers", name), created, kept, e2e)
+    tdir = os.path.join(e2e, "targets")
+    if os.path.isdir(tdir) and any(n.endswith(".toml") for n in os.listdir(tdir)) \
+            and not os.path.exists(os.path.join(tdir, "localhost.toml")):
+        notes.append("targets/ 已有站台設定但沒有 localhost.toml：helpers/env.py 預設站台是 localhost，請補一份或設 QA_TARGET")
+    else:
+        _write_new(os.path.join(tdir, "localhost.toml"), _read_template("targets", "localhost.example.toml"), created, kept, e2e)
+    _write_new(os.path.join(e2e, "README.md"), _read_template("README.e2e.example.md"), created, kept, e2e)
+    if with_conftest:
+        ensure_conftest(e2e, created, kept, notes)
+    if feature_id:
+        ensure_feature(e2e, feature_id, created, kept, notes)
+    knowledge(workspace, created, kept, notes)
+    return created, kept, notes
+
+
+def knowledge(workspace, created, kept, notes):
+    kdir = os.path.join(workspace, "tests", "Project_Detail")
+    if os.path.exists(os.path.join(kdir, "PROJECT.md")):
+        notes.append("已有 %s：專案自有知識層，不補骨架檔" % os.path.join(kdir, "PROJECT.md"))
+        return
+    for name in KNOWLEDGE_FILES:
+        text = _read_template("Project_Detail", name[:-3] + ".example.md").replace("<建立日期>", date.today().isoformat())
+        _write_new(os.path.join(kdir, name), text, created, kept, workspace)
+
+
+def _print_skeleton(tag, root, created, kept, notes):
+    rel = lambda p: os.path.relpath(p, root).replace(os.sep, "/")  # noqa: E731
+    for p in created:
+        print("[%s] 已建立：%s" % (tag, rel(p)))
+    if kept:
+        print("[%s] 已存在、不覆寫：%d 個（%s）" % (tag, len(kept), "、".join(rel(p) for p in kept[:8]) + ("…" if len(kept) > 8 else "")))
+    for n in notes:
+        print("[%s] ⚠️ %s" % (tag, n))
+    if any(p.endswith(("environment.md", "localhost.toml", "identity.py", "db.py")) for p in created):
+        print("[%s] ACTION-REQUIRED: fill-env —— 骨架標 <待填>／【待填】的值（前後端網址與 port、DB 連線、測試 token 來源、業務碼）"
+              "要從 repo 推回後填進 tests/e2e/targets/localhost.toml、qa-webwright.json 的 db／api 段、helpers/identity.py，"
+              "出處寫進 tests/Project_Detail/environment.md" % tag)
+
+
 def status(e2e):
     version = plugin_version()
     dst_dir = os.path.join(e2e, "tools")
@@ -246,16 +510,29 @@ def status(e2e):
         if ver is None:
             print("  %-26s 無版本標記（專案自有檔）" % name)
         else:
-            state = "本地修改" if rec != sha(body) else ("最新" if ver == version else "可更新")
+            # 「最新」要版號與內容都跟 plugin 本體一致：同版號但內容不同（例如發版前先裝過）也算可更新
+            with open(os.path.join(SRC_TOOLS, name), "rb") as fh:
+                src_body = fh.read().replace(b"\r\n", b"\n")
+            state = "本地修改" if rec != sha(body) else ("最新" if ver == version and body == src_body else "可更新")
             print("  %-26s v%s（%s）" % (name, ver, state))
 
 
 def main(argv):
-    if len(argv) < 3 or argv[1] not in ("install", "sync", "status", "check"):
+    if len(argv) < 3 or argv[1] not in ("install", "sync", "status", "check", "skeleton", "knowledge"):
         print(__doc__)
         return 2
     cmd, e2e = argv[1], os.path.abspath(argv[2])
     force = "--force" in argv[3:]
+    if cmd == "knowledge":              # 這裡的參數是專案根，不是 tests/e2e
+        created, kept, notes = [], [], []
+        knowledge(e2e, created, kept, notes)
+        _print_skeleton("init-knowledge", e2e, created, kept, notes)
+        return 0
+    if cmd == "skeleton":
+        rest = [a for a in argv[3:] if not a.startswith("--")]
+        created, kept, notes = skeleton(e2e, rest[0] if rest else "", with_conftest="--no-conftest" not in argv[3:])
+        _print_skeleton("scaffold", os.path.dirname(os.path.dirname(e2e)), created, kept, notes)
+        return 0
     if cmd == "status":
         status(e2e)
         return 0

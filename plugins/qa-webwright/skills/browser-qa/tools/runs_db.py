@@ -94,9 +94,45 @@ def record_run(run_id, started_at, batch, results, path=None):
     return len(rows)
 
 
-def last_run_by_folder(path=None):
-    """每個資料夾最後一次執行的摘要：{folder: {date, batch, run_id, passed, failed, other}}。"""
+DEFAULT_EXCLUDE_BATCH_LIKE = ["%@%"]
+
+
+def exclude_patterns(cfg=None):
+    """「最後執行」不採計的批次名樣式（SQL LIKE）：參數檔 runs.exclude_batch_like；讀不到參數檔用內建預設。"""
+    if cfg is None:
+        try:
+            cfg = qa_config.load()
+        except qa_config.ConfigError:
+            return list(DEFAULT_EXCLUDE_BATCH_LIKE)
+    pats = (cfg.get("runs") or {}).get("exclude_batch_like")
+    return list(DEFAULT_EXCLUDE_BATCH_LIKE) if pats is None else [p for p in pats if p]
+
+
+def batch_name(cfg=None, env=None):
+    """本輪批次名：QA_BATCH（相容 E2E_BATCH），未帶記 adhoc；runs.batch_suffix_env 指的變數有值且不在
+    batch_suffix_skip_values 時加 `@<值>`（目標站台輪，CATALOG「最後執行」預設不採計）。"""
+    env = os.environ if env is None else env
+    batch = env.get("QA_BATCH") or env.get("E2E_BATCH") or "adhoc"
+    runs = (cfg or {}).get("runs") or {}
+    var = runs.get("batch_suffix_env")
+    if var:
+        val = str(env.get(var, "") or "").strip()
+        skip = runs.get("batch_suffix_skip_values")
+        skip = ["", "localhost"] if skip is None else skip
+        if val and val not in skip:
+            batch = "%s@%s" % (batch, val)
+    return batch
+
+
+def last_run_by_folder(path=None, exclude_like=None):
+    """每個資料夾最後一次執行的摘要：{folder: {date, batch, run_id, passed, failed, other}}。
+
+    exclude_like（SQL LIKE 樣式清單；None＝讀參數檔 runs.exclude_batch_like，預設 `%@%`）：這些批次名的執行
+    不採計——目標站台那輪多半整批撞 DB 守門的 error，混進來會蓋掉本機最近一次的真結果（紀錄仍留在資料庫可查）。
+    """
     path = path or db_path()
+    if exclude_like is None:
+        exclude_like = exclude_patterns()
     if not os.path.exists(path):
         return {}
     try:
@@ -105,15 +141,17 @@ def last_run_by_folder(path=None):
         return {}   # 連到別處的資料庫不讀（不得把別的專案的執行紀錄匯進本專案 CATALOG）
     out = {}
     with closing(connect(path)) as conn:
+        where = " AND ".join("batch NOT LIKE ?" for _ in exclude_like)
         latest = conn.execute(
-            "SELECT folder, MAX(started_at) FROM runs GROUP BY folder"
+            "SELECT folder, MAX(started_at) FROM runs" + (" WHERE " + where if where else "") + " GROUP BY folder",
+            tuple(exclude_like),
         ).fetchall()
         for folder, started_at in latest:
             # MAX(started_at) 與同列其他欄未必同筆，重新取該時間點的 run_id
             row = conn.execute(
-                "SELECT run_id FROM runs WHERE folder = ? AND started_at = ?"
-                " ORDER BY id DESC LIMIT 1",
-                (folder, started_at),
+                "SELECT run_id FROM runs WHERE folder = ? AND started_at = ?" + (" AND " + where if where else "")
+                + " ORDER BY id DESC LIMIT 1",
+                (folder, started_at) + tuple(exclude_like),
             ).fetchone()
             rid = row[0] if row else ""
             counts = dict(conn.execute(

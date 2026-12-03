@@ -3,6 +3,8 @@ import json
 import sqlite3
 import sys
 
+import pytest
+
 from conftest import SKILL
 
 
@@ -107,6 +109,30 @@ def test_run_by_folder_counts_from_junit(installed, tmp_path):
     assert lines[1]["passed"] == 1 and lines[1]["rc"] == 0
     assert (out / "orders.xml").exists() and (out / "orders.json").exists() and (out / "orders.log").exists()
     assert r.returncode == 1
+
+
+@pytest.mark.parametrize("val", ["0", "-1"])
+def test_run_batch_rejects_non_positive_max_parallel(installed, val):
+    # 原本 max(1, …) 靜默夾成 1
+    installed.write("plan.txt", "orders seq\n")
+    r = installed.tool("run_batch.py", "plan.txt", "--max-parallel", val)
+    assert r.returncode == 2 and "--max-parallel" in r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("batch", [{"par_xdist": -2}, {"dir_timeout_s": -1}])
+def test_config_numeric_fields_reject_negative(installed, batch):
+    # 參數檔的數值欄位一律不得為負（原本只擋 _s 結尾的秒數，負的 par_xdist 被 runner 靜默改成序列執行）
+    installed.config(batch=batch)
+    installed.write("plan.txt", "orders par\n")
+    r = installed.tool("run_batch.py", "plan.txt")
+    assert r.returncode == 2 and "不得為負" in (r.stdout + r.stderr), r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("args", [["--timeout", "-1"], ["--xdist", "-2"]])
+def test_run_by_folder_rejects_negative_numbers(installed, args):
+    # 負的逾時秒數原本直接丟進 subprocess.run 炸 ValueError；負的 worker 數原本照傳給 pytest
+    r = installed.tool("run_by_folder.py", "orders", *args)
+    assert r.returncode == 2 and "不得為負" in r.stderr, r.stdout + r.stderr
 
 
 def test_i18n_locator_vs_assert(installed):

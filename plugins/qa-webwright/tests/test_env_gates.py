@@ -13,6 +13,72 @@ import env_gates  # noqa: E402
 import qa_config  # noqa: E402
 
 
+# ---------------- HTTP 探測：只對本機略過憑證驗證 ----------------
+
+@pytest.mark.parametrize("url,local", [
+    ("https://localhost:5173/", True), ("https://127.0.0.1:8080", True), ("https://[::1]:5182/x", True),
+    ("https://app.localhost/", True), ("https://localhost./", True),
+    ("https://qa.example.com/", False), ("https://localhost.example.com/", False), ("https://10.0.0.5/", False),
+    ("not a url", False),
+])
+def test_probe_local_host_judgement(url, local):
+    assert env_gates._is_local_host(url) is local
+
+
+def _spy_https(monkeypatch):
+    """攔下 HTTPS 那一跳：記下每台主機用的 TLS context，不真的連線。"""
+    import urllib.error
+    import urllib.request
+    seen = {}
+
+    def fake_do_open(self, conn_cls, req, **kw):
+        seen[req.host.split(":")[0]] = kw.get("context")
+        raise urllib.error.URLError("stop")
+    monkeypatch.setattr(urllib.request.HTTPSHandler, "do_open", fake_do_open)
+    return seen
+
+
+def _strict(ctx):
+    import ssl
+    return ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
+
+
+@pytest.mark.parametrize("url,verify", [("https://localhost:5173/", False), ("https://qa.example.com/", True)])
+def test_probe_verifies_tls_except_local(monkeypatch, url, verify):
+    seen = _spy_https(monkeypatch)
+    env_gates._PROBE_CACHE.clear()
+    ok, _ = env_gates.http_probe({"url": url}, {})
+    assert ok is False
+    host = url.split("//")[1].split(":")[0].split("/")[0]
+    assert _strict(seen[host]) is verify
+
+
+def test_probe_redirect_to_remote_still_verifies_tls(monkeypatch):
+    """本機服務 302 導到遠端：遠端那一跳要照常驗憑證，不沿用本機的寬鬆 context。"""
+    import http.server
+    import threading
+
+    class Redir(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "https://remote.example.com/login")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Redir)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        seen = _spy_https(monkeypatch)
+        env_gates._PROBE_CACHE.clear()
+        ok, _ = env_gates.http_probe({"url": "http://127.0.0.1:%d/" % srv.server_address[1]}, {})
+    finally:
+        srv.shutdown()
+    assert ok is False
+    assert "remote.example.com" in seen and _strict(seen["remote.example.com"])
+
+
 # ---------------- (c) QA_<NAME>_AVAILABLE 三態 ----------------
 
 @pytest.mark.parametrize("raw,expected,source", [
@@ -172,3 +238,35 @@ def test_fixture_env_present_or_unused(installed):
     assert installed.pytest(env={"QA_ADMIN_URL": "http://admin.local"}).returncode == 0
     installed.write("orders/test_o.py", "def test_plain():\n    assert True\n")
     assert installed.pytest().returncode == 0
+
+
+def test_probe_failure_not_carried_to_next_check():
+    """服務在兩次檢查之間起來：第二次 fixture_env_problems 要重探，不沿用上一次的失敗。"""
+    import http.server
+    import threading
+
+    class Ok(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *a):
+            pass
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+
+    class Item(object):
+        nodeid, fixturenames = "t.py::t", ["svc"]
+
+    cfg = {"env_requirements": [{"fixtures": ["svc"], "probe": {"url": "http://127.0.0.1:%d/" % port}}]}
+    assert env_gates.fixture_env_problems([Item()], cfg=cfg, env={})      # 還沒起：探測失敗
+    srv = http.server.HTTPServer(("127.0.0.1", port), Ok)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert env_gates.fixture_env_problems([Item()], cfg=cfg, env={}) == []
+    finally:
+        srv.shutdown()

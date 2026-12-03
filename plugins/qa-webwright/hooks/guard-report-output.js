@@ -28,7 +28,7 @@
  *   · Out-File／Set-Content／Add-Content／Export-Csv／New-Item 的 -FilePath／-Path（或第一個位置參數）；
  *     Copy-Item／Move-Item 的 -Destination（或第二個位置參數）
  *   ls、cat、rm 等讀取／刪除指令就算帶 2>/dev/null、2>&1 也不算寫入。
- * FAIL-OPEN：hook 自身錯誤、設定型別壞 → 放行。
+ * FAIL-OPEN：設定型別壞 → 靜默放行；hook 自身例外 → 放行但出聲。message_extra 附在拒絕訊息尾。
  */
 'use strict';
 
@@ -36,7 +36,9 @@ const fs = require('fs');
 const path = require('path');
 const G = require('./lib/qa-gate-common.js');
 
-const DEFAULT_PROCESS_EXT = '\\.(xml|png|jpe?g|gif|bmp|webp|log|webm|mp4|har|trace|zip|tmp|bak|dump)$';
+// 預設只列「幾乎不可能是最終交付物」的過程檔格式；zip／mp4／webp 常常本身就是交付物（打包的報告、操作錄影），
+// 預設不擋——專案確定它們是過程檔時，在 report_hygiene.process_ext_regex 自己加
+const DEFAULT_PROCESS_EXT = '\\.(xml|png|jpe?g|gif|bmp|log|webm|har|trace|tmp|bak|dump)$';
 const NOT_A_FILE = /^(?:\/dev\/(?:null|stdout|stderr|tty)|nul|\$null|&\d*-?)$/i;
 const CI = process.platform === 'win32' || process.platform === 'darwin';
 
@@ -426,16 +428,16 @@ function main() {
     if (why && hits.indexOf(why) < 0) hits.push(why);
   }
   if (!hits.length) return;
-  G.deny(G.listMessage('[report-output] 交付資料夾紀律', hits,
+  G.deny(G.withExtra(G.listMessage('[report-output] 交付資料夾紀律', hits,
     '交付結構（納管交付根：' + roots.join('、') + '）：\n'
     + '  〈交付根〉/〈主題〉_〈YYYYMMDD〉/〈最終交付檔〉   ← 第一層只放最終交付檔\n'
     + '  〈交付根〉/〈主題〉_〈YYYYMMDD〉/' + workDir + '/          ← 其餘一切過程產物全收這裡\n'
     + '改寫到正確位置後重發。qa-flow.sh run 的 junit（tests/e2e/reports/）是回歸資產，不受本閘管。\n'
-    + '規則來源：專案 tests/e2e/qa-webwright.json 的 report_hygiene；特殊情況需破例先向使用者確認。'));
+    + '規則來源：專案 tests/e2e/qa-webwright.json 的 report_hygiene；特殊情況需破例先向使用者確認。'), sec));
 }
 
 try {
   main();
-} catch (_) {
-  process.exitCode = 0; // FAIL-OPEN
+} catch (e) {
+  G.failOpen('report-output', e, 'PreToolUse');
 }

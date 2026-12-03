@@ -153,8 +153,8 @@ _BUILTIN = {
         r"(?:帳號|資料|單據|訂單|使用者|共用\S{0,4})\S{0,4}被佔用", r"已存在",
     ],
     "D_exclude": [
-        # 「已存在」不放這裡：「資料已存在（前次殘留）」正是 D 類；放進排除會讓中文理由變成未分類、
-        # 繞過 A/D 閘，而英文 already exists 卻判 D——中英口徑不一致
+        # 「已存在」由參數檔 skip_audit.existing_excludes_d 決定（預設 true＝排除，與既有專案判準一致）；
+        # 設 false 時「資料已存在（前次殘留）」判 D、與英文 already exists 同口徑
         r"可能", r"未找到", r"無法驗證", r"第一列", r"沒有處於", r"前提已不成立",
         # 「無已存在的 X」「沒有已送出的 X」「已存在的 X 不足」講的是資料缺席（A），不是狀態被佔
         r"(?:無|沒有)\s*已(?:存在|送出)", r"已存在的\S{0,10}(?:不足|太少)",
@@ -170,6 +170,10 @@ _QTY = r"(?:筆|列|項|個|數量?|樣本|rows?|records?|items?|results?|entrie
 _A_STRUCTURAL_ZH = (r"%s\s*(?:[<>!]=?|==?)\s*\d|(?:[<>]=?|==)\s*\d+\s*%s|(?<![\w.])0(?![\w.])"
                     r"|筆|列|項|樣本|種子|(?:無|沒有|缺|未|不足|找不到|抓不到|取不到)" % (_QTY, _QTY))
 _A_STRUCTURAL_EN = r"\b(?:no|none|zero|empty|lack(?:s|ing)?|count)\b"
+# skip_audit.legacy_structural=true：寬鬆結構判準（任何 0、任何 <>= 字元、筆／列／項／個…都算 A）
+_A_STRUCTURAL_LEGACY = r"[<>=]|0|筆|列|項|個(?:數)?|樣本|種子|(?:無|沒有|缺|未|不足|找不到|抓不到|取不到)"
+# skip_audit.existing_excludes_d=true（預設）：理由含「已存在」不判 D；「回應可能改變」是推測語氣，同理
+_EXISTING_EXCLUDES = [r"已存在", r"回應可能改變"]
 
 LABELS = {
     "A": "A 資料不存在（應改為 fixture 自造，造不出來才 fail）",
@@ -190,11 +194,17 @@ def _compile(cfg):
     if hit is not None and hit[0] is cfg:
         return hit[1]
     extra = cfg.get("skip_classify") or {}
+    rules = cfg.get("skip_audit") or {}
     pats = {}
     for k in ("A", "B", "B_weak", "C", "D", "D_exclude"):
         parts = list(_BUILTIN[k]) + [p for p in (extra.get(k) or []) if p]
+        if k == "D_exclude" and rules.get("existing_excludes_d", True):
+            parts += _EXISTING_EXCLUDES
         pats[k] = re.compile("|".join("(?:%s)" % p for p in parts), re.I)
-    pats["A_struct"] = re.compile("%s|%s" % (_A_STRUCTURAL_ZH, _A_STRUCTURAL_EN), re.I)
+    if rules.get("legacy_structural", False):
+        pats["A_struct"] = re.compile(_A_STRUCTURAL_LEGACY, re.I)
+    else:
+        pats["A_struct"] = re.compile("%s|%s" % (_A_STRUCTURAL_ZH, _A_STRUCTURAL_EN), re.I)
     _PATS[key] = (cfg, pats)
     return pats
 
@@ -351,8 +361,22 @@ def scan(cfg, subdir=None, errors=None):
 
 
 def fingerprint(key, rel, reason):
+    """指紋＝檔案|理由（空白正規化、前 90 字）。不含行號（行號隨無關編輯漂移），也不含類別：
+    判準調整讓同一處換了類別，不得因此變成「新增」。key 參數保留給呼叫端相容。"""
     norm = re.sub(r"\s+", " ", reason or "").strip()[:90]
-    return "%s|%s|%s" % (key, rel, norm)
+    return "%s|%s" % (rel, norm)
+
+
+def legacy_map(hits):
+    """{0.10 版指紋: 本版指紋 set}：0.10 的指紋是「類別|檔案|理由」。同一處在 0.10 可能被分到別的類別，
+    所以每一處 A/D 命中都對五種類別各算一個舊版指紋（見 baseline.upgrade）。"""
+    out = {}
+    for k in ("A", "D"):
+        for rel, _l, reason in hits[k]:
+            norm = re.sub(r"\s+", " ", reason or "").strip()[:90]
+            for old_key in ("A", "B", "C", "D", "?"):
+                bl.add_legacy(out, "%s|%s|%s" % (old_key, rel, norm), fingerprint(k, rel, reason))
+    return out
 
 
 def main(argv=None):
@@ -382,7 +406,8 @@ def main(argv=None):
     if args.write_baseline:
         # skip_audit 的 baseline 與其他工具同等保護（理由必填／集合差拒寫／部分掃描拒寫）
         rc, msgs = bl.write(args.write_baseline, ad_fps, args.why, args.allow_raise,
-                            full_scan=(args.folder == "all"), tool="skip_audit", unit="處 A/D 類 skip")
+                            full_scan=(args.folder == "all"), tool="skip_audit", unit="處 A/D 類 skip",
+                            legacy=legacy_map(hits))
         print("\n".join(msgs))
         return rc
 
@@ -390,6 +415,7 @@ def main(argv=None):
         base = bl.load_for_gate(args.baseline)
         if base is None:
             print("[警告] 找不到 baseline：%s（本次以全量計）" % args.baseline)
+        base, _n_up = bl.upgrade(base, legacy_map(hits))
         new, old = bl.split(ad_fps, base)
         rows = [(k, rel, line, reason) for k in ("A", "D") for rel, line, reason in hits[k]
                 if fingerprint(k, rel, reason) in new]

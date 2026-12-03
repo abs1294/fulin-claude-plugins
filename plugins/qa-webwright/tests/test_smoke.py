@@ -17,6 +17,83 @@ def _cfg():
         return json.load(fh)
 
 
+def test_stop_service_filter_only_stops_named(tmp_path, capsys):
+    """smoke-stop --service：只停指定服務，其餘本腳本起的保持運行並留在狀態檔；不認得的名字只回報。"""
+    import subprocess
+    import time
+    ws = tmp_path / "ws"
+    (ws / "tests" / "Project_Detail").mkdir(parents=True)
+    (ws / "tests" / "Project_Detail" / "SMOKE.json").write_text(json.dumps(_cfg(), ensure_ascii=False), encoding="utf-8")
+    procs = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]) for _ in range(2)]
+    try:
+        time.sleep(0.5)
+        ctx = smoke.Ctx(str(ws))
+        started = []
+        for name, p in zip(("backend", "frontend"), procs):
+            started.append({"service": name, "port": 0,
+                            "pids": [{"pid": p.pid, "role": "server", "identity": smoke.proc_identity(p.pid)}]})
+        ctx.save_state({"started": started})
+        assert smoke.cmd_stop(ctx, ["frontend", "nosuch"]) == 0
+        out = capsys.readouterr().out
+        assert "nosuch" in out and "不碰" in out
+        procs[1].wait(timeout=15)
+        assert procs[1].poll() is not None                      # frontend 停了
+        assert procs[0].poll() is None                          # backend 還活著
+        assert [r["service"] for r in ctx.load_state()["started"]] == ["backend"]
+        assert smoke.cmd_stop(ctx, None) == 0                   # 不帶 --service＝停全部
+        procs[0].wait(timeout=15)
+        assert ctx.load_state()["started"] == []
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+
+
+def test_stop_drops_dead_record_and_lists_occupants_masked(tmp_path, capsys, monkeypatch):
+    """紀錄裡的程序已不在：略過、從狀態檔移除、回 0；停完列出各 port 佔用者，命令列裡的密碼遮罩。
+    狀態檔為空時同樣列佔用者。"""
+    import subprocess
+    ws = tmp_path / "ws"
+    (ws / "tests" / "Project_Detail").mkdir(parents=True)
+    (ws / "tests" / "Project_Detail" / "SMOKE.json").write_text(json.dumps(_cfg(), ensure_ascii=False), encoding="utf-8")
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait(timeout=15)
+    secret = "hunter2-s3cr3t"
+    monkeypatch.setattr(smoke, "listeners",
+                        lambda port: ([(4321, "node server.js --password=%s" % secret)], ""))
+    ctx = smoke.Ctx(str(ws))
+    ctx.save_state({"started": [{"service": "backend", "port": 0,
+                                 "pids": [{"pid": dead.pid, "role": "server", "identity": "gone"}]}]})
+    assert smoke.cmd_stop(ctx, None) == 0
+    out = capsys.readouterr().out
+    assert ctx.load_state()["started"] == []
+    assert "PID 4321" in out and secret not in out, out
+    assert smoke.cmd_stop(ctx, None) == 0                       # 狀態檔已空：仍列佔用者
+    out = capsys.readouterr().out
+    assert "不停任何程序" in out and "PID 4321" in out and secret not in out, out
+
+
+def test_who_lists_listeners_masked_full_path(capsys, monkeypatch):
+    """smoke-who：不需要 SMOKE.json；印 PID 與遮罩後的命令列，路徑完整保留（看得出是哪個 checkout），家目錄換成 ~。"""
+    secret = "hunter2-s3cr3t"
+    seen = {}
+
+    def fake(port):
+        seen.setdefault("ports", []).append(port)
+        if port == 7001:
+            return [(4321, "/home/alice/work/wt/feat-x/api/bin/app --password=%s --token %s" % (secret, secret))], ""
+        return [], ""
+    monkeypatch.setattr(smoke, "listeners", fake)
+    assert smoke.main(["--workspace", "nowhere-without-config", "who", "7001", "7002"]) == 0
+    out = capsys.readouterr().out
+    assert seen["ports"] == [7001, 7002]
+    assert "PID 4321" in out and "work/wt/feat-x/api/bin/app" in out, out
+    assert secret not in out and "alice" not in out, out
+    assert "port 7002：沒有程序在聽" in out, out
+    for bad in ("abc", "0", "70000"):
+        assert smoke.main(["--workspace", "x", "who", bad]) == 2
+
+
 def test_example_config_is_valid():
     c = smoke.validate(_cfg())
     assert [s["name"] for s in c["services"]] == ["backend", "frontend"]

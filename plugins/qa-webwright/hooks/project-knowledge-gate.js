@@ -12,6 +12,10 @@
  *    "permissionDecisionReason":"..."}}
  *   會擋下該次工具呼叫，reason 餵給模型（模型讀完 PROJECT.md 再呼叫即放行）。
  *
+ * 啟動條件：參數檔 knowledge_gate.enabled === true 才啟動（從 cwd 往上找）；沒有參數檔、段不存在、
+ *   hook.enabled=false → 放行。入口檔預設 tests/Project_Detail/PROJECT.md，knowledge_gate.file 可改（相對參數檔所在的專案根——
+ *   與啟動判定同一個根：從子目錄啟動時參數檔在上層被找到，入口也要在上層找，不能改看 cwd 而找不到就永久放行）。
+ *
  * ★ 設計原則（對齊 qa-landing-gate）：
  *   - FAIL-OPEN：任何讀寫失敗 / 解析失敗 / 不確定 → 放行，絕不因 hook 自身問題卡死工具流程。
  *   - 硬擋計數上限 2：讀取偵測若失效（transcript 格式變動等），最多 deny 2 次即永久放行，
@@ -22,6 +26,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const G = require('./lib/qa-gate-common');
 
 const MAX_DENIES = 2;
 
@@ -56,13 +61,17 @@ function main(raw) {
   const cwd = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
   const sid = (input.session_id || 'default').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
 
-  // 參數檔 hook.enabled=false＝本 plugin 的閘全部關閉（與六支 PreToolUse 閘、寫入衛生閘同一個總開關）；
-  // 參數檔不存在或讀不到 → 照常（本閘不依賴參數檔）
-  // 參數檔與 PROJECT.md 同以 cwd 為根判定：cwd 不是專案根時兩者都找不到，本閘整支不啟動，不會出現「開關關不掉」
-  try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tests', 'e2e', 'qa-webwright.json'), 'utf8').replace(/^﻿/, ''));
-    if (cfg && typeof cfg.hook === 'object' && cfg.hook && cfg.hook.enabled === false) return allow();
-  } catch (_) {}
+  // 明確開啟才啟動：從 cwd 往上找參數檔，要有 knowledge_gate.enabled=true；
+  // 沒有參數檔、hook.enabled=false、段不存在或沒開 → 放行。
+  // 知識層入口檔預設 tests/Project_Detail/PROJECT.md，可用 knowledge_gate.file 改（相對參數檔所在的專案根，不得跳出）。
+  const got = G.loadOptIn({ cwd }, 'knowledge_gate');
+  if (!got) return allow();
+  const root = got.loc.root;
+  let pkRel = ['tests', 'Project_Detail', 'PROJECT.md'];
+  if (typeof got.sec.file === 'string' && got.sec.file.trim()) {
+    const parts = got.sec.file.trim().split(/[\\/]+/).filter((s) => s !== '' && s !== '.');
+    if (parts.length && !parts.includes('..') && !path.isAbsolute(got.sec.file.trim())) pkRel = parts;
+  }
 
   let marker;
   try {
@@ -81,7 +90,18 @@ function main(raw) {
   if (state === 'pass') return allow();
 
   // 專案沒有知識層入口 → 本 session 永久放行（missing 的建檔建議由 bootstrap 訊號負責）
-  const projectMd = path.join(cwd, 'tests', 'Project_Detail', 'PROJECT.md');
+  const projectMd = path.join(root, ...pkRel);
+  const pkBase = pkRel[pkRel.length - 1];
+  const pkShow = pkRel.join('/');
+  // 讀的是不是「這一份」入口：入口相對專案根的整段路徑（tests/Project_Detail/PROJECT.md）要相連出現，
+  // 前面接專案根資料夾名（絕對路徑）、./、或是相對寫法的開頭（前面不是路徑字元）。transcript 是 JSON，反斜線會被跳脫成 2～4 個。
+  // 只比末段會把別處同名的 Project_Detail/PROJECT.md 也算進來；cd 進子目錄後用更短的相對路徑讀，不算（只會多提示一次）。
+  const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const SEP = '(?:/|\\\\{1,4})';
+  const rel = pkRel.map(esc).join(SEP) + '(?![\\w.-])';
+  // 專案根資料夾名前面也要是邊界：old-<專案名>/tests/... 是別的資料夾
+  const entryRe = new RegExp('(?:(?<![\\w.\\-])' + esc(path.basename(path.resolve(root))) + SEP + '|(?<![\\w.\\-/\\\\])\\.' + SEP
+    + '|(?<![\\w.\\-/\\\\]))' + rel);
   try {
     if (!fs.existsSync(projectMd)) {
       markPass(marker);
@@ -117,7 +137,7 @@ function main(raw) {
         continue; // 這個來源讀不到，試下一個
       }
       for (const line of content.split('\n')) {
-        if (!line.includes('PROJECT.md') || !line.includes('Project_Detail')) continue;
+        if (!line.includes(pkBase) || !entryRe.test(line)) continue;
         if (line.includes('"name":"Read"') || line.includes('"name":"Bash"')) {
           read = true;
           break outer;
@@ -151,7 +171,7 @@ function main(raw) {
   }
 
   const reason =
-    '本專案有 QA 知識層：tests/Project_Detail/PROJECT.md（路由中心）。' +
+    '本專案有 QA 知識層：' + pkShow + '（路由中心）。' +
     '操作瀏覽器測試前必須先用 Read 完整讀它，再依其路由表按需讀分層檔（環境啟動、UI 操作鐵則、測試設計知識）。' +
     '讀完後重新呼叫本工具即放行。';
 

@@ -40,12 +40,29 @@ TOOL = "drift"
 _ALL_FUNCS_CACHE = {}
 
 
-def functions_elsewhere(exclude_folder, root):
-    key = root
-    if key not in _ALL_FUNCS_CACHE:
-        _ALL_FUNCS_CACHE[key] = {f: cm.actual_functions(f, root) for f in cm.test_folders(root)}
+def _all_test_dirs(root):
+    """交叉引用用的資料夾清單：根資料夾與第一層每個含 test 檔的實體資料夾。
+
+    不套稽核範圍（coverage.include_root、coverage.skip_dirs）：不稽核只是不檢查那裡的 COVERAGE，
+    那裡的測試函式仍然存在，別的資料夾引用它不是幽靈。隱藏、雙底線開頭與連到 tests/e2e 外的資料夾照樣不算。
+    """
+    out = [""] if cm._has_tests(root) else []
+    for name in sorted(os.listdir(root)):
+        path = os.path.join(root, name)
+        if name.startswith((".", "__")) or not os.path.isdir(path) or cm._linked_out(root, name):
+            continue
+        if cm._has_tests(path):
+            out.append(name)
+    return out
+
+
+def functions_elsewhere(exclude_folder, root, cfg=None):
+    cfg = cfg or qa_config.load(root)
+    key = (root, id(cfg))
+    if key not in _ALL_FUNCS_CACHE or _ALL_FUNCS_CACHE[key][0] is not cfg:
+        _ALL_FUNCS_CACHE[key] = (cfg, {f: cm.actual_functions(f, root) for f in _all_test_dirs(root)})
     out = set()
-    for folder, funcs in _ALL_FUNCS_CACHE[key].items():
+    for folder, funcs in _ALL_FUNCS_CACHE[key][1].items():
         if folder != exclude_folder:
             out |= funcs
     return out
@@ -79,7 +96,7 @@ def registered_functions(folder, cfg, root):
                 # 或裸名續寫（和前一個引用之間只隔 、, 空白 反引號）。完整式 `檔.py::函式` 交給下方 REF_RE（含跨資料夾豁免）
                 bare_cont = not m.group(2) and gap is not None and re.match(r"^[\s`,、，;／/]*$", gap)
                 if last_file and ((m.group(2) and m.start() != last_file_end) or bare_cont) \
-                        and (last_file, func) not in functions_elsewhere(folder, root):
+                        and (last_file, func) not in functions_elsewhere(folder, root, cfg):
                     reg.add((last_file, func))
                 continue
             bare_cont = not m.group(2) and gap is not None and re.match(r"^[\s`,、，;／/]*$", gap)
@@ -88,31 +105,45 @@ def registered_functions(folder, cfg, root):
             elif bare_cont and last_file:
                 # 裸名續寫綁在前一個檔名上（`test_a.py::test_x、test_y`）：不得退回別的檔的同名函式——
                 # test_a.py 沒有 test_y ＝幽靈；test_b.py 的 test_y 照報孤兒
-                if (last_file, func) not in functions_elsewhere(folder, root):
+                if (last_file, func) not in functions_elsewhere(folder, root, cfg):
                     reg.add((last_file, func))
                 continue
             elif m.group(2) and last_file:
                 # `檔.py::函式` 明確綁了檔名卻對不上：不得退回別的檔的同名函式（那是幽靈＋孤兒）。
                 # 完整式交給下方 REF_RE；真正的續行式（`, ::test_y`）REF_RE 抓不到，在這裡記成幽靈
-                if m.start() != last_file_end and (last_file, func) not in functions_elsewhere(folder, root):
+                if m.start() != last_file_end and (last_file, func) not in functions_elsewhere(folder, root, cfg):
                     reg.add((last_file, func))
                 continue
             elif len(owners) == 1:
                 reg.add((next(iter(owners)), func))
             # 同名函式在多個檔、又沒有檔名可綁：無法判斷登記的是哪一支 → 都不算登記（照報孤兒，請改寫完整式）
-    elsewhere = functions_elsewhere(folder, root)
+    elsewhere = functions_elsewhere(folder, root, cfg)
     for fname, func in cm.REF_RE.findall(text):
         if (fname, func) not in actual and (fname, func) not in elsewhere:
             reg.add((fname, func))
-    # 情境表「測試函式」欄只寫引用（沒有「交叉指路／參見」這類說明字）＝本資料夾的登記：本資料夾沒有這支＝幽靈，
-    # 不因別的資料夾剛好有同名檔與函式而豁免；帶說明字的是刻意的跨資料夾指路，照舊豁免
-    for row in cm.scenario_rows(text, cfg):
+    # coverage.cell_ref_cross_folder_exempt=false 時：情境表「測試函式」欄只寫引用（沒有「交叉指路／參見」這類
+    # 說明字）＝本資料夾的登記，本資料夾沒有這支＝幽靈，不因別的資料夾剛好有同名檔與函式而豁免。
+    # 預設 true：別的資料夾真的有這支就當跨資料夾指路（與既有專案判準一致）
+    strict_cells = not cfg["coverage"].get("cell_ref_cross_folder_exempt", True)
+    for row in (cm.scenario_rows(text, cfg) if strict_cells else ()):
         c = cm.cells(row)
         rest = re.sub(r"(?:test_[A-Za-z0-9_]+\.py)?(?:::)?test_[A-Za-z0-9_]+|[`\s,、，;／/]", "", c[1]) if len(c) > 1 else "x"
         if len(c) > 1 and not rest:
             for fname, func in cm.REF_RE.findall(c[1]):
                 if (fname, func) not in actual:
                     reg.add((fname, func))
+    # 情境表「測試函式」欄只寫裸函式名（整格沒有檔名）、而整個 e2e 樹都沒有同名函式＝幽靈：
+    # 文件宣稱有測試、實際沒有（拼錯或從沒寫過）。檔名無從得知，記成「?」。
+    # 只看情境表那一欄、且整格只有函式名與分隔符；格內有說明文字（「舊名 test_x」、省略路徑）不算
+    known = {fn for _f, fn in actual} | {fn for _f, fn in elsewhere}
+    for row in cm.scenario_rows(text, cfg):
+        c = cm.cells(row)
+        if len(c) < 2 or re.search(r"test_[A-Za-z0-9_]+\.py", c[1]) \
+                or re.sub(r"(?:::)?test_[A-Za-z0-9_]+|[`\s,、，;／/]", "", c[1]):
+            continue
+        for func in re.findall(r"(?<![\w.])test_[A-Za-z0-9_]+(?![\w.])", c[1]):
+            if func not in known:
+                reg.add(("?", func))
     return reg
 
 
@@ -150,7 +181,8 @@ def check(folder, cfg=None, root=None):
 
 
 def fingerprint(folder, kind, ref):
-    return "%s|%s|%s" % (cm.display_name(folder), kind, ref)
+    """資料夾|類型|檔案::函式（資料夾名不帶尾斜線；根資料夾記為 .）。不含行號：行號隨無關編輯漂移。"""
+    return "%s|%s|%s" % (folder or ".", kind, ref)
 
 
 def collect_fingerprints(r):
@@ -163,6 +195,17 @@ def collect_fingerprints(r):
     for ref in r["placeholders"]:
         fps.append(fingerprint(folder, "placeholder", ref))
     return fps
+
+
+def legacy_map(results):
+    """{0.10 版指紋: 本版指紋 set}：0.10 的資料夾段帶尾斜線（根資料夾記為 ./），見 baseline.upgrade。"""
+    out = {}
+    for r in results:
+        old_prefix = cm.display_name(r["folder"]) + "|"
+        new_prefix = fingerprint(r["folder"], "", "").split("|", 1)[0] + "|"
+        for fp in collect_fingerprints(r):
+            bl.add_legacy(out, old_prefix + fp[len(new_prefix):], fp)
+    return out
 
 
 def _norm_target(target):
@@ -196,11 +239,13 @@ def main(argv=None):
 
     if args.write_baseline:
         rc, msgs = bl.write(args.write_baseline, all_fps, args.why, args.allow_raise,
-                            full_scan=(args.target == "all"), tool="drift_check", unit="處漂移")
+                            full_scan=(args.target == "all"), tool="drift_check", unit="處漂移",
+                            legacy=legacy_map(results))
         print("\n".join(msgs))
         return rc
 
     base = bl.load_for_gate(args.baseline) if args.baseline else None
+    base, _n_up = bl.upgrade(base, legacy_map(results))
     if args.baseline and base is None:
         print("[警告] 找不到 baseline：%s（本次以全量計）" % args.baseline)
 

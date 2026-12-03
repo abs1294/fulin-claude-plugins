@@ -2,8 +2,12 @@
 
 涵蓋每個子命令的實跑，以及 APFS／NTFS 大小寫不敏感的情況。
 """
+import hashlib
+import json
 import os
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -268,3 +272,41 @@ def test_run_guards(project):
 def test_every_subcommand_documented(sub):
     src = QAFLOW.read_text(encoding="utf-8")
     assert "  %s)" % sub in src or "  %s) " % sub in src
+
+
+@needs_bash
+def test_placeholder_deny_hosts_warns_until_replaced(project):
+    """參數檔還留著範例的正式站佔位網域時，scaffold／bootstrap 要印 WARN；改成專案自己的值後不再印。"""
+    r = project.flow("scaffold", "orders", "pytest")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "deny_hosts_regex 還是範例的佔位值" in r.stdout
+    cfg = json.loads(project.read("qa-webwright.json"))
+    cfg["browser_guard"]["deny_hosts_regex"] = r"(^|\.)real-prod\.invalid$"
+    project.write("qa-webwright.json", json.dumps(cfg, ensure_ascii=False))
+    r = project.flow("bootstrap")
+    assert "deny_hosts_regex 還是範例的佔位值" not in r.stdout, r.stdout
+
+
+@needs_bash
+def test_tools_status_same_version_different_body_is_updatable(project):
+    """status 的「最新」要版號與內容都跟 plugin 本體一致：同版號、雜湊自洽但內容不同 → 可更新，不是最新。"""
+    r = project.flow("scaffold", "orders", "pytest")
+    assert r.returncode == 0, r.stdout + r.stderr
+    lib = QAFLOW.parent / "lib" / "install_tools.py"
+
+    def status():
+        out = subprocess.run([sys.executable, str(lib), "status", str(project.e2e)],
+                             capture_output=True, text=True, encoding="utf-8")
+        line = [ln for ln in out.stdout.splitlines() if "runs_db.py" in ln]
+        assert line, out.stdout + out.stderr
+        return line[0]
+
+    assert "（最新）" in status()
+    p = project.e2e / "tools" / "runs_db.py"
+    first, rest = p.read_bytes().replace(b"\r\n", b"\n").split(b"\n", 1)
+    body = rest + b"\n# older build of the same version\n"
+    header = re.sub(rb"sha256=[0-9a-f]{64}", b"sha256=" + hashlib.sha256(body).hexdigest().encode(), first)
+    p.write_bytes(header + b"\n" + body)
+    assert "（可更新）" in status()
+    p.write_bytes(header + b"\n" + body + b"# local tweak\n")
+    assert "（本地修改）" in status()

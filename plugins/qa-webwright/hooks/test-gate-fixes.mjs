@@ -43,7 +43,24 @@ function runPre(file, payload, env) {
 }
 
 let sid = 0;
+// 落地閘要參數檔 landing_gate.enabled=true 才啟動：已有 tests/e2e 的夾具補開這一段（原有參數檔照留）
+function enableLanding(cwd) {
+  try {
+    const e2e = path.join(cwd, 'tests', 'e2e');
+    if (!fs.existsSync(e2e)) return;
+    const f = path.join(e2e, 'qa-webwright.json');
+    let cfg = {};
+    if (fs.existsSync(f)) cfg = JSON.parse(fs.readFileSync(f, 'utf8'));
+    if (cfg && typeof cfg === 'object' && cfg.landing_gate === undefined) {
+      cfg.landing_gate = { enabled: true };
+      fs.writeFileSync(f, JSON.stringify(cfg));
+    }
+  } catch (_) {
+    /* 參數檔壞掉的夾具保持原樣 */
+  }
+}
 function runStop(cwd, transcript, env) {
+  enableLanding(cwd);
   const s = 'fix' + (sid++) + 'x' + process.pid;
   const r = spawnSync(process.execPath, [path.join(HERE, 'qa-landing-gate.js')], {
     input: JSON.stringify({ session_id: s, cwd, transcript_path: transcript }), encoding: 'utf8', env: cleanEnv(env),
@@ -380,6 +397,9 @@ export function runFixCases(TMP, filters) {
     writeJson(path.join(bl, '_reports', 'drift-baseline.json'), { fingerprints: [] });
     add('H9', 'hyg 直接 Write baseline JSON→提示（不得手改存量豁免）', () => post(bl, '_reports/drift-baseline.json', null), 'NOTE',
       (m) => /baseline/.test(m) && /--write-baseline/.test(m));
+    // drift_check 本來就不稽核 helpers/ 等略過資料夾：改那裡的檔不跑它，不再提示「drift_check 沒驗到」
+    const hlp = mkHyg();
+    add('H10', 'hyg 改 helpers/ 的檔→不跑 drift_check、不提示沒驗到', () => post(hlp, 'helpers/util.py', 'def add(a, b):\n    return a + b\n'), 'SILENT');
     // 最後一輪退步審查：專案自有工具的 baseline（沒有對應的本 plugin 工具）→不提示不存在的指令
     writeJson(path.join(bl, '_reports', 'route-match-baseline.json'), { fingerprints: [] });
     add('FR-H6', 'hyg 專案自有工具的 baseline JSON→靜默（不給不存在的指令）', () => post(bl, '_reports/route-match-baseline.json', null), 'SILENT');
@@ -468,8 +488,8 @@ export function runFixCases(TMP, filters) {
   add('K1-15', 'report cd tests/reports && touch debug.log→擋（根層放檔）', () => runPre(RO, sh(ro, 'cd tests/reports && touch debug.log')), 'DENY', (m) => /debug\.log/.test(m));
   add('K1-15', 'report cd 到專案外再寫相對路徑→放行（對照）', () => runPre(RO, sh(ro, 'cd .. && touch tests/reports/x.log')), 'ALLOW');
   add('K1-16', 'report tar --list --file=交付檔（讀取）→放行', () => runPre(RO, sh(ro, 'tar --list --file=tests/reports/topic_20260924/a.zip')), 'ALLOW');
-  add('K1-16', 'report tar -cf 過程檔到交付資料夾→擋（對照）', () => runPre(RO, sh(ro, 'tar -cf tests/reports/topic_20260924/a.zip src')), 'DENY');
-  add('K1-16', 'report tar --create --file=… →擋（對照）', () => runPre(RO, sh(ro, 'tar --create --file=tests/reports/topic_20260924/a.zip src')), 'DENY');
+  add('K1-16', 'report tar -cf 過程檔到交付資料夾→擋（對照）', () => runPre(RO, sh(ro, 'tar -cf tests/reports/topic_20260924/a.dump src')), 'DENY');
+  add('K1-16', 'report tar --create --file=… →擋（對照）', () => runPre(RO, sh(ro, 'tar --create --file=tests/reports/topic_20260924/a.dump src')), 'DENY');
   add('K1-17', 'report PowerShell Set-Content -Force <路徑> <值>→擋', () => runPre(RO, sh(ro, 'Set-Content -Force tests/reports/debug.log hello', 'PowerShell')), 'DENY', (m) => /debug\.log/.test(m)); // portable-ok: 合成 payload 字串，非呼叫系統指令
   add('K1-17', 'report PowerShell Set-Content -Path <路徑> -Value x→擋（對照）', () => runPre(RO, sh(ro, 'Set-Content -Path tests/reports/debug.log -Value hello', 'PowerShell')), 'DENY'); // portable-ok: 合成 payload 字串，非呼叫系統指令
   {
@@ -884,7 +904,23 @@ export function runFixCases(TMP, filters) {
       return r;
     }, 'ALLOW');
   }
-  add('S1-08', 'commit git -P commit（--no-pager 短寫）→擋', () => runPre(QC, sh(cBeh, 'git -P commit -m fix')), 'DENY');
+  {
+    // 從子目錄啟動：參數檔在上層被找到而啟動，入口也要在上層找（原本看 cwd 找不到入口就永久放行）
+    const pk = mkProj({ knowledge_gate: { enabled: true } });
+    fs.mkdirSync(path.join(pk, 'tests', 'Project_Detail'), { recursive: true });
+    fs.writeFileSync(path.join(pk, 'tests', 'Project_Detail', 'PROJECT.md'), '# 專案\n');
+    const sub = path.join(pk, 'packages', 'web');
+    fs.mkdirSync(sub, { recursive: true });
+    const tp = path.join(pk, 't2.jsonl');
+    fs.writeFileSync(tp, '{"type":"user","message":{"content":"hi"}}\n');
+    const s = 'r22pk' + process.pid;
+    add('R22-02', 'project-knowledge 從子目錄啟動、參數檔在上層→入口在上層找，未讀就擋', () => {
+      const r = runPre('project-knowledge-gate.js', { session_id: s, cwd: sub, transcript_path: tp, tool_name: 'mcp__playwright__browser_navigate', tool_input: { url: 'http://localhost' } });
+      try { fs.unlinkSync(path.join(os.tmpdir(), 'qa-pk-gate-' + s)); } catch (_) {}
+      return r;
+    }, 'DENY', (m) => /PROJECT\.md/.test(m));
+  }
+  add('S1-08', 'commit git -P commit（--no-pager 短寫）→擋',() => runPre(QC, sh(cBeh, 'git -P commit -m fix')), 'DENY');
   add('S1-09', 'report >| 強制覆寫重導到交付根→擋', () => runPre(RO, sh(ro, 'echo x >| tests/reports/a.xml')), 'DENY');
   add('S1-09', 'report curl -o 過程檔到交付資料夾→擋', () => runPre(RO, sh(ro, 'curl -o tests/reports/topic_20260924/a.png http://x')), 'DENY');
   add('S1-09', 'report wget -O 過程檔到交付資料夾→擋', () => runPre(RO, sh(ro, 'wget -O tests/reports/topic_20260924/a.png http://x')), 'DENY');

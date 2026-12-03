@@ -19,12 +19,17 @@
  *   已QA：<QA 報告或 pytest 路徑＋實跑綠的輸出行>  ／  分流例外：<為何正確性只靠讀 code 就能確定>
  *   （--qa "已QA：…"、QA已驗：… 同樣認得）；Skill 呼叫寫在 args。
  * require_sediment=true：另要求「新 QA 坑：<已補到哪個檔>／無」（新踩的 QA 操作坑要沉澱到專案 QA 知識層）。
+ * qa_answer_regex_skill：Skill 路徑另用的放行語法（沒設沿用 qa_answer_regex）。
+ * extra_commands[].base="project_root"：repo 參數相對專案根解析（預設 "cwd"＝相對同指令 cd 累積後的目錄）。
+ * repos_missing="skip"：repos 列了但沒有 .git 的子目錄略過（預設 "ask"＝要求表態）。
+ * staged_deny {globs, allow_regex, message}：要 commit 的檔命中 globs（本機覆寫檔等）→ 擋，除非同一段帶 allow_regex 表態。
+ * message_extra：附在拒絕訊息尾端的專案說明。git 檔名一律 -z 讀（含引號／tab 的檔名不漏擋）。
  * 註解、引號內、heredoc 本文裡「提到」git commit 不算呼叫。
  * 讀不到時（shell 與 Skill 兩條路徑同一套規則）：
  *   · git 無法啟動或逾時（沒裝 git、PATH 找不到）＝hook 自身環境問題 → 放行（FAIL-OPEN）
  *   · git 跑了但讀不到 staged（不是 git repo、repo 壞掉、目錄不存在）→ 要求表態（寧可多問一次）
  *   · repo 指向解析不出（變數、cd ~、cd -）→ 要求表態
- * FAIL-OPEN：hook 自身錯誤放行。
+ * FAIL-OPEN：hook 自身錯誤放行，但出聲（systemMessage＋additionalContext）。
  */
 'use strict';
 
@@ -57,12 +62,16 @@ function gitNames(dir, args) {
   if (!fs.existsSync(dir)) return { fail: 'status' };
   const left = GIT_BUDGET_MS - (Date.now() - STARTED);
   if (left < 500) return { fail: 'spawn' };
-  const r = spawnSync('git', ['-c', 'core.quotepath=off'].concat(args), {
+  // 檔名清單一律 -z（NUL 分隔、不加引號）：檔名含引號／tab 時，換行分隔的輸出會被 git 包上引號，副檔名比對就漏擋
+  const z = args[0] === 'diff' || args[0] === 'ls-files';
+  const full = z ? [args[0], '-z'].concat(args.slice(1)) : args;
+  const r = spawnSync('git', ['-c', 'core.quotepath=off'].concat(full), {
     cwd: dir, encoding: 'utf8', timeout: Math.min(GIT_CALL_MS, left), windowsHide: true,
   });
   if (r.error) return { fail: 'spawn' };
   if (r.status !== 0) return { fail: 'status' };
-  return { names: String(r.stdout || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean) };
+  const raw = String(r.stdout || '');
+  return { names: (z ? raw.split('\0') : raw.split(/\r?\n/).map((x) => x.trim())).filter(Boolean) };
 }
 
 // 這次會進 commit 的行為類檔。o.all＝-a／--all；o.pathspecs＝git commit <path>；o.include＝-i／--include；
@@ -105,7 +114,21 @@ function behaviorFiles(dir, o, sec) {
   }
   const inc = (opt(sec, 'behavior_globs') || []).map(G.globToRegex);
   const exc = (opt(sec, 'exclude_globs') || []).map(G.globToRegex);
-  return { files: files.filter((f) => inc.some((r) => r.test(f)) && !exc.some((r) => r.test(f))) };
+  return { files: files.filter((f) => inc.some((r) => r.test(f)) && !exc.some((r) => r.test(f))), all: files };
+}
+
+// commit_gate.staged_deny {globs:[…], allow_regex, message}：這次要 commit 的檔含不該進版控的檔（本機覆寫檔等）→ 擋，
+// 除非該次呼叫帶 allow_regex 的表態。回傳命中的檔（[] ＝沒命中或沒設）。
+function stagedDenied(all, sec) {
+  const sd = sec.staged_deny;
+  if (!G.isObj(sd) || !G.strList(sd.globs) || !sd.globs.length) return [];
+  const rx = sd.globs.map(G.globToRegex);
+  return (all || []).filter((f) => rx.some((r) => r.test(f)));
+}
+function stagedAllowed(text, sec) {
+  const sd = sec.staged_deny;
+  const rx = G.isObj(sd) ? G.re(typeof sd.allow_regex === 'string' ? sd.allow_regex : '覆寫檔已確認|--allow-overrides') : null;
+  return !!(rx && rx.test(text));
 }
 
 // git 全域選項裡的 -C 逐個累積（git -C a -C b ＝ a/b）
@@ -339,7 +362,9 @@ function checkShell(input, cmd, sec, root) {
       if (!G.atCommandPosition(sh, G.wordStart(sh, em.index))) continue;
       const start = em.index + em[0].length;
       const end = G.segmentEnd(sh, start);
-      let dir = G.cdChain(sh, em.index, cwd);
+      // base="project_root"：repo 參數相對專案根解析（流程腳本自己以專案根為基準組路徑時，session 已 cd 進子目錄也不受影響）；
+      // 預設 "cwd"：相對同指令 cd 累積後的工作目錄
+      let dir = ec.base === 'project_root' ? root : G.cdChain(sh, em.index, cwd);
       if (g > 0 && em[g] !== undefined && dir && !dir.unknown) {
         const d = G.unquote(em[g]);
         dir = /[$`]/.test(d) ? { unknown: d } : path.resolve(dir, G.nativePath(d));
@@ -356,19 +381,27 @@ function checkShell(input, cmd, sec, root) {
       const body = readMsgFile(c.msgDir, f);
       if (body !== null) text += '\n' + body;
     }
-    const needQa = qaRe && !qaRe.test(text);
-    const needSed = sedRe && !sedRe.test(text);
-    if (!needQa && !needSed) continue;
+    let needQa = !!(qaRe && !qaRe.test(text));
+    let needSed = !!(sedRe && !sedRe.test(text));
+    const wantDeny = G.isObj(sec.staged_deny) && !stagedAllowed(text, sec);
+    if (!needQa && !needSed && !wantDeny) continue;
     let files = null;
+    let denied = [];
+    // 讀不到 staged（repo 目錄算不出、或 git 讀不到）：查不了 staged_deny，不能因為有 QA 表態就放過
+    let denyUnknown = wantDeny;
     if (c.dir && !c.dir.unknown) {
       const r = behaviorFiles(c.dir, c, sec);
       if (r.fail === 'spawn') continue; // git 無法啟動／逾時：hook 自身環境問題 → fail-open
       if (!r.fail) {
-        if (r.files.length === 0) continue;
+        denyUnknown = false;
+        denied = wantDeny ? stagedDenied(r.all, sec) : [];
+        if (r.files.length === 0) needQa = needSed = false;
+        if (!needQa && !needSed && !denied.length) continue;
         files = r.files;
       }
     }
-    blocked.push({ c, files, needQa, needSed });
+    if (!needQa && !needSed && !denied.length && !denyUnknown) continue;
+    blocked.push({ c, files, needQa, needSed, denied, denyUnknown });
   }
   return blocked;
 }
@@ -378,17 +411,23 @@ function checkSkill(ti, sec, root) {
   const skill = String(ti.skill || ti.command || '');
   if (!nameRe || !nameRe.test(skill)) return [];
   const args = String(ti.args || '');
-  const qaRe = G.re(opt(sec, 'qa_answer_regex'));
+  // Skill 路徑的放行語法可另設（qa_answer_regex_skill；例：旗標 --qa-verified／--no-qa 不需內容），沒設沿用 qa_answer_regex
+  const qaRe = G.re(typeof sec.qa_answer_regex_skill === 'string' ? sec.qa_answer_regex_skill : opt(sec, 'qa_answer_regex'));
   const sedRe = sec.require_sediment === true ? G.re(opt(sec, 'sediment_regex')) : null;
-  const needQa = qaRe && !qaRe.test(args);
-  const needSed = sedRe && !sedRe.test(args);
-  if (!needQa && !needSed) return [];
+  let needQa = !!(qaRe && !qaRe.test(args));
+  let needSed = !!(sedRe && !sedRe.test(args));
+  const wantDeny = G.isObj(sec.staged_deny) && !stagedAllowed(args, sec);
+  if (!needQa && !needSed && !wantDeny) return [];
   const configured = G.strList(sec.repos);
   const repos = configured ? sec.repos : DEFAULTS.repos;
+  // repos_missing="skip"：列了但不是 git repo（沒有 .git）的子目錄略過；預設 "ask"＝要求表態
+  const skipMissing = sec.repos_missing === 'skip';
   let files = [];
+  let denied = [];
   const unknown = [];
   for (const r of repos) {
     const dir = path.resolve(root, r);
+    if (skipMissing && configured && !fs.existsSync(path.join(dir, '.git'))) continue;
     const f = behaviorFiles(dir, {}, sec);
     if (f.fail === 'spawn') continue; // git 無法啟動／逾時：hook 自身環境問題 → 該 repo fail-open
     // repos 沒設定、只用預設的專案根：根本身不是 repo（多 repo workspace）是正常結構，不是「讀不到」
@@ -397,13 +436,17 @@ function checkSkill(ti, sec, root) {
       unknown.push(r); // git 讀不到 staged（不是 repo、壞掉）→ 與 shell 路徑一致：要求表態
       continue;
     }
-    files = files.concat(f.files.map((x) => (r === '.' ? x : G.toPosix(path.join(r, x)))));
+    const rel = (x) => (r === '.' ? x : G.toPosix(path.join(r, x)));
+    files = files.concat(f.files.map(rel));
+    if (wantDeny) denied = denied.concat(stagedDenied(f.all, sec).map(rel));
   }
-  if (unknown.length) {
-    return [{ c: { label: 'Skill ' + skill, dir: { unknown: unknown.join('、') } }, files: null, needQa, needSed, skill: true }];
+  if (unknown.length && (needQa || needSed || wantDeny)) {
+    return [{ c: { label: 'Skill ' + skill, dir: { unknown: unknown.join('、') } }, files: null, needQa, needSed, denied,
+      denyUnknown: wantDeny, skill: true }];
   }
-  if (files.length === 0) return [];
-  return [{ c: { label: 'Skill ' + skill }, files, needQa, needSed, skill: true }];
+  if (!files.length) needQa = needSed = false;
+  if (!needQa && !needSed && !denied.length) return [];
+  return [{ c: { label: 'Skill ' + skill }, files, needQa, needSed, denied, skill: true }];
 }
 
 function main() {
@@ -420,6 +463,22 @@ function main() {
 
   const problems = [];
   for (const b of blocked) {
+    if (b.denied && b.denied.length) {
+      const sd = sec.staged_deny;
+      problems.push(b.c.label + ' 要 commit 的內容夾帶不該進版控的檔（commit_gate.staged_deny）：\n'
+        + b.denied.slice(0, 20).map((f) => '     - ' + f).join('\n') + (b.denied.length > 20 ? '\n     …共 ' + b.denied.length + ' 檔' : '')
+        + '\n   先把這些檔從 staged 移出（git restore --staged <檔>）再 commit；確定要一起提交就在同一段帶「'
+        + (typeof sd.allow_regex === 'string' ? sd.allow_regex : '覆寫檔已確認') + '」表態。'
+        + (typeof sd.message === 'string' && sd.message ? '\n   ' + sd.message : ''));
+    }
+    if (b.denyUnknown) {
+      const sd = sec.staged_deny;
+      const d = b.c.dir && b.c.dir.unknown ? b.c.dir.unknown : '（未知）';
+      problems.push(b.c.label + ' 無法檢查要 commit 的內容有沒有夾帶不該進版控的檔（commit_gate.staged_deny；repo 指向 '
+        + d + ' 解析不出、或讀不到 staged）。改用算得出的路徑（不用 $變數）重下；確認沒有夾帶就在同一段帶「'
+        + (typeof sd.allow_regex === 'string' ? sd.allow_regex : '覆寫檔已確認') + '」表態。');
+    }
+    if (!b.needQa && !b.needSed) continue;
     const what = [];
     if (b.needQa) what.push('QA 表態');
     if (b.needSed) what.push('「新 QA 坑」表態');
@@ -442,17 +501,23 @@ function main() {
     ? 'Skill 呼叫：寫在 args（如 args: "--qa \\"已QA：tests/e2e/cart/test_cart.py 3 passed\\""）。'
     : 'shell：寫在該次呼叫自己那一段的 commit 訊息裡（git commit -m "…" -m "已QA：…"；git commit 沒有 --qa 選項）；'
       + '同一條指令裡別次呼叫的表態不算數。';
-  G.deny(G.listMessage('[qa-before-commit] 行為類改動 commit 前必須先表態 QA 狀態', problems,
+  if (!problems.length) return;
+  const onlyDeny = !blocked.some((b) => b.needQa || b.needSed);
+  if (onlyDeny) {
+    G.deny(G.withExtra(G.listMessage('[qa-before-commit] commit 內容檢查', problems), sec));
+    return;
+  }
+  G.deny(G.withExtra(G.listMessage('[qa-before-commit] 行為類改動 commit 前必須先表態 QA 狀態', problems,
     '三選一：\n'
     + '  (a) 已QA：<QA 報告或 codify 的 pytest 檔路徑＋實跑綠的輸出行>\n'
     + '  (b) 分流例外：<為何正確性只靠讀 code 就能確定（純結構／文案／死碼等靜態可確定等價）>\n'
     + '  (c) 還沒 QA：**不得 commit**——先派 qa-engineer 實測（派工範本見 browser-qa SKILL.md），回來再 commit。\n'
     + where + sed
-    + '\n本閘由專案 tests/e2e/qa-webwright.json 的 commit_gate 段啟用（enabled=true）；行為類判準見 behavior_globs／exclude_globs。'));
+    + '\n本閘由專案 tests/e2e/qa-webwright.json 的 commit_gate 段啟用（enabled=true）；行為類判準見 behavior_globs／exclude_globs。'), sec));
 }
 
 try {
   main();
-} catch (_) {
-  process.exitCode = 0; // FAIL-OPEN
+} catch (e) {
+  G.failOpen('qa-before-commit', e, 'PreToolUse');
 }

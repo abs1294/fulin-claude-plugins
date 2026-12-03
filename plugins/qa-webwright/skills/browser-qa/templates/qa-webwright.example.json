@@ -2,90 +2,372 @@
   "_doc": "qa-webwright 專案參數檔（放 tests/e2e/qa-webwright.json）。所有 tests/e2e/tools/ 下的工具一律讀這份，不寫死專案值。以底線開頭的 key 是註解、工具忽略。缺的 key 走內建預設。欄位說明見 plugin README「專案參數檔」節。",
   "schema_version": 1,
   "test_data_prefix": "E2E-",
-  "intentional_prefixes": ["NONEXISTENT", "PLACEHOLDER", "MISSING", "NOT_FOUND", "INVALID", "FAKE", "DUMMY", "BAD"],
-  "fake_identity_prefixes": ["QA", "E2E", "ZZ", "MOCK", "DUMMY", "FAKE", "TEST"],
-  "fake_email_domains": ["example.com", "example.org", "example.net", "test", "invalid", "localhost"],
-  "_biz_tables": "業務主體表：測試直接 INSERT/UPDATE 這些＝繞過產品入口（hardcode_check E 類，阻擋）；也是 H 類「借一筆現成的」的判定範圍",
-  "biz_tables": ["orders", "order_items", "invoices"],
+  "_env_prefix": "helpers/env.py 讀的環境變數前綴（例：QA_BASE_URL、QA_BATCH）與 targets/ 目錄名",
+  "env_prefix": "QA_",
+  "targets_dir": "targets",
+  "intentional_prefixes": [
+    "NONEXISTENT",
+    "PLACEHOLDER",
+    "MISSING",
+    "NOT_FOUND",
+    "INVALID",
+    "FAKE",
+    "DUMMY",
+    "BAD"
+  ],
+  "fake_identity_prefixes": [
+    "QA",
+    "E2E",
+    "ZZ",
+    "MOCK",
+    "DUMMY",
+    "FAKE",
+    "TEST"
+  ],
+  "fake_email_domains": [
+    "example.com",
+    "example.org",
+    "example.net",
+    "test",
+    "invalid",
+    "localhost"
+  ],
+  "_biz_tables": "業務主體表：hardcode.write_scope 設為 \"listed\" 時，E 類（測試直接 INSERT/UPDATE＝繞過產品入口）只看這些表；預設 E／H 兩類對所有表 fail-closed（沒列也照判）",
+  "biz_tables": [
+    "orders",
+    "order_items",
+    "invoices"
+  ],
   "_skeleton_tables": "骨架／字典表：直接寫入風險較低（E' 類，參考）",
-  "skeleton_tables": ["users", "roles", "permissions"],
+  "skeleton_tables": [
+    "users",
+    "roles",
+    "permissions"
+  ],
   "_ports": "port 歸屬閘：設了 QA_EXPECT_WORKTREE 才檢查。port 可寫死或用 url_env 從環境變數的網址解析",
   "ports": [
-    {"label": "前端", "port": 5173},
-    {"label": "後端", "url_env": "QA_API_URL"}
+    {
+      "label": "前端",
+      "port": 5173
+    },
+    {
+      "label": "後端",
+      "url_env": "QA_API_URL"
+    }
   ],
   "residue": {
-    "_doc": "殘留清掃登錄表：只收查得到測試確實會寫入的表。children 先刪（fk 指向本表 pk）",
+    "_doc": "殘留清掃登錄表：只收查得到測試確實會寫入的表。children 先刪（fk 指向本表 pk）；多態子表（同一張子表掛多種主表、靠類型欄區分）加 where_equals：{\"類型欄\": \"值\"}，只刪屬於本主表的列",
     "targets": [
-      {"table": "orders", "marker_column": "title", "pk_column": "id", "created_column": "created_at",
-       "children": [{"table": "order_items", "fk_column": "order_id"}]}
+      {
+        "table": "orders",
+        "marker_column": "title",
+        "pk_column": "id",
+        "created_column": "created_at",
+        "children": [
+          {
+            "table": "order_items",
+            "fk_column": "order_id"
+          }
+        ]
+      }
     ]
   },
   "db": {
     "_doc": "可插拔 DB 連線：\"sqlite:<相對 tests/e2e 路徑>\" 或 \"<module>:<factory>\"（factory() 回傳帶 query/execute 的物件）；null＝未設定",
-    "connector": null
+    "connector": null,
+    "_db_params": "helpers/db.py 的 sqlcmd／pyodbc connector 另讀 server、database、user、password_env（密碼放環境變數，預設 QA_DB_PASSWORD）、cli、extra_args、timeout_s、trust_server_certificate（沒寫＝只信任本機 DB 的自簽憑證；遠端測試庫確定是自簽才寫 true）；值從 repo 的連線設定推回並在 tests/Project_Detail/environment.md 寫出處"
+  },
+  "api": {
+    "_doc": "helpers/api.py 的 assert_business_ok：業務成功碼與欄位名從後端統一回應包裝推回；ok_code=null＝只驗 HTTP 狀態",
+    "ok_code": null,
+    "code_field": "code",
+    "message_field": "message"
   },
   "coverage": {
     "file": "COVERAGE.md",
-    "header": ["使用情境（白話）", "測試函式", "覆蓋"],
+    "header": [
+      "使用情境（白話）",
+      "測試函式",
+      "覆蓋"
+    ],
     "placeholder": "待補",
     "locked_section": "🔒 鎖定",
-    "xfail_section": "xfail"
+    "xfail_section": "xfail",
+    "_count_mode": "情境數口徑：all_rows＝COVERAGE.md 所有表格資料列（略過情境表頭與 xfail 表頭）、✅／❌／⚠️ 看整列；scenario_table＝只數情境表、只看「覆蓋」欄",
+    "count_mode": "all_rows",
+    "_xfail_collect": "CATALOG 的 xfail 彙集：until_next_h2＝含 xfail 的 ## 節直到下一個 ##（含 ### 子表）；titled_tables＝只收標題含 xfail 的那層表",
+    "xfail_collect": "until_next_h2",
+    "_cell_ref_cross_folder_exempt": "情境表「測試函式」欄只寫引用、本資料夾沒有而別的資料夾有：true＝算跨資料夾指路；false＝算幽靈",
+    "cell_ref_cross_folder_exempt": true,
+    "_skip_dirs": "稽核略過的第一層資料夾名（不分大小寫；. 與 __ 開頭一律略過）；include_root＝直接放在 tests/e2e 根的測試檔要不要當根資料夾稽核",
+    "skip_dirs": [
+      "tools",
+      "reports",
+      "_reports",
+      "outputs",
+      "node_modules",
+      "helpers"
+    ],
+    "include_root": true
   },
-  "catalog": {"file": "CATALOG.md"},
-  "_external_system_keywords": "E 類整檔豁免的第三條：【測試資料來源】理由段必須落在其中一類（產品端根本沒有入口的外部系統邊界）。依專案實際外部系統改寫",
+  "catalog": {
+    "file": "CATALOG.md",
+    "_columns": "資料夾索引欄位（依序）。可用：folder title scen funcs ok partial missing last_date batch orphans passed failed other drift",
+    "columns": [
+      "folder",
+      "title",
+      "scen",
+      "funcs",
+      "ok",
+      "partial",
+      "missing",
+      "last_date",
+      "batch",
+      "orphans"
+    ],
+    "_folder_column": "xfail／鎖定 bug 兩張彙集表最前面要不要加「資料夾」欄",
+    "folder_column": false,
+    "_static_sections": "專案自訂靜態段落（例：分批跑法）：[{\"title\": \"跑法\", \"file\": \"catalog-run-section.md\", \"position\": \"before_locked\"}]；file 相對 tests/e2e，或用 text 直接寫內文",
+    "static_sections": [],
+    "_locked_source": "鎖定 bug 節來源：coverage＝各 COVERAGE.md 的鎖定節匯集；file:<相對 tests/e2e 的 md>＝原樣嵌入該檔",
+    "locked_source": "coverage"
+  },
+  "runs": {
+    "_doc": "執行紀錄：exclude_batch_like＝CATALOG「最後執行」不採計的批次（SQL LIKE）；batch_suffix_env 指的環境變數有值且不在 skip 清單時，批次名記成 <批次>@<值>（目標站台輪）",
+    "exclude_batch_like": [
+      "%@%"
+    ],
+    "batch_suffix_env": null,
+    "batch_suffix_skip_values": [
+      "",
+      "localhost"
+    ]
+  },
+  "hygiene_gate": {
+    "_doc": "pytest 啟動衛生閘：開跑前跑一次全庫檢查，有新增阻擋類違規整輪中止（exit_code）。檢查器崩潰或逾時同樣中止。逃生門：skip_env 任一設為 1",
+    "enabled": true,
+    "command": [
+      "tools/hardcode_check.py",
+      "all",
+      "--baseline"
+    ],
+    "timeout_s": 600,
+    "skip_env": [
+      "QA_SKIP_HYGIENE_GATE",
+      "E2E_SKIP_HYGIENE_GATE"
+    ],
+    "exit_code": 4
+  },
+  "_external_system_keywords": "【測試資料來源】選 b 時理由要落在其中一類（產品端根本沒有入口的外部系統邊界），派工閘與報告用；hardcode_check 不讀這兩鍵、不再整檔豁免。依專案實際外部系統改寫",
   "external_system_keywords": {
-    "workflow_callback": ["簽核系統", "送審鏈", "approval workflow", "workflow callback", "callback_"],
-    "upstream_push": ["webhook", "上游推送", "upstream push"],
-    "external_master_data": ["外部主檔", "external master data", "mock master"],
-    "directory_service": ["ldap", "目錄服務", "directory service"]
+    "workflow_callback": [
+      "簽核系統",
+      "送審鏈",
+      "approval workflow",
+      "workflow callback",
+      "callback_"
+    ],
+    "upstream_push": [
+      "webhook",
+      "上游推送",
+      "upstream push"
+    ],
+    "external_master_data": [
+      "外部主檔",
+      "external master data",
+      "mock master"
+    ],
+    "directory_service": [
+      "ldap",
+      "目錄服務",
+      "directory service"
+    ]
   },
-  "data_source_tags": ["【測試資料來源】", "[test-data-source]"],
+  "data_source_tags": [
+    "【測試資料來源】",
+    "[test-data-source]"
+  ],
   "_skip_classify": "skip 四分類的專案擴充關鍵字（regex 片段，與內建中英文預設合併）",
-  "skip_classify": {"A": [], "B": ["\\bsandbox (?:is )?down\\b"], "C": [], "D": [], "D_exclude": []},
+  "skip_classify": {
+    "A": [],
+    "B": [
+      "\\bsandbox (?:is )?down\\b"
+    ],
+    "C": [],
+    "D": [],
+    "D_exclude": []
+  },
   "skip_gate": true,
+  "skip_audit": {
+    "_doc": "legacy_structural=true：寬鬆 A 類結構判準（任何 0、<>= 字元都算資料缺席）；existing_excludes_d=true：理由含「已存在」不判 D",
+    "legacy_structural": false,
+    "existing_excludes_d": true
+  },
+  "batch": {
+    "_doc": "run_batch.py：probe_command 每個目錄開跑前跑（exit 0＝通過；空＝不探），不通每 probe_wait_s 秒重探、最多 probe_max_wait_s 秒；輸出命中 gate_markers（regex）任一＝被環境閘中止，停止後續目錄",
+    "probe_command": [],
+    "probe_wait_s": 60,
+    "probe_max_wait_s": 21600,
+    "gate_markers": [
+      "環境不完備",
+      "port 歸屬檢查失敗",
+      "hygiene-gate[\\s\\S]*整輪中止"
+    ],
+    "dir_timeout_s": 7200,
+    "par_xdist": 3,
+    "pytest_args": []
+  },
   "_env_requirements": "fixture → 必要環境變數：本輪收集到的測試用到這些 fixture（item.fixturenames，含遞移依賴）才檢查。只放該環境件獨有的 fixture，別放 page/base_url",
   "env_requirements": [
-    {"fixtures": ["admin_page"], "env": ["QA_ADMIN_URL"], "desc": "後台畫面（admin_page fixture）"}
+    {
+      "fixtures": [
+        "admin_page"
+      ],
+      "env": [
+        "QA_ADMIN_URL"
+      ],
+      "desc": "後台畫面（admin_page fixture）"
+    }
   ],
   "i18n": {
     "enabled": true,
     "hook_gate": false,
     "script_class": "一-鿿",
-    "locale_switch_hints": ["switch_locale", "en-US", "en_US", "setLocale", "locale\\s*="]
+    "locale_switch_hints": [
+      "switch_locale",
+      "en-US",
+      "en_US",
+      "setLocale",
+      "locale\\s*=",
+      "語系"
+    ],
+    "_fingerprint": "baseline 指紋：line＝檔|寫法|該行文字；call＝檔|寫法|整個呼叫（跨行也收）",
+    "fingerprint": "line",
+    "_key_dirs": "i18n_key_check／i18n_migrate：測試碼 t_function_names(\"key\") 的 key 要在哪些譯文目錄找：[{\"path_regex\": \"^dap_\", \"dirs\": [\"../../frontend/src/i18n/language\"]}]（第一條命中者生效；多個目錄任一有即過）",
+    "t_function_names": [
+      "i18n_t"
+    ],
+    "key_dirs": [],
+    "key_locale": "zh-TW",
+    "_sites": "i18n_migrate：站別 → {lang_dir（譯文目錄）, src_dir（前端原始碼，取「該站實際用到的 key」）}；site_rules 依序比對 path_regex／content_regex 決定站別，都不中用 default_site",
+    "sites": {},
+    "site_rules": [],
+    "default_site": null,
+    "module_hints": {},
+    "generic_prefixes": [],
+    "helper_import": null
   },
   "hardcode": {
-    "id_name_suffixes": ["_ID", "_IDS", "HEADER_ID", "_PK"],
-    "dict_hints": ["CATEGORY", "TYPE", "ROLE", "STATUS", "KIND", "LEVEL", "LOCALE", "LANG", "TIMEOUT", "PORT", "RETRY", "PAGE", "LIMIT"],
+    "_doc": "硬編稽核（hardcode_check.py）。例外類別正本看 `hardcode_check.py --list-categories`；標籤格式 `# SCAN-REVIEWED: safe[<類別>] — <理由> — 證據 <產品端檔>:<行>`；其餘鍵（review_categories、dict_tables、code_patterns、account_rule、global_singletons、cross_identity_helper、forbidden_helpers、forbidden_write_tables、fix_hint_lines、write_scope、g_reviewed_strict）見 plugin README「專案參數檔」節",
+    "id_name_suffixes": [
+      "_ID",
+      "_IDS",
+      "HEADER_ID",
+      "_PK"
+    ],
+    "dict_hints": [
+      "CATEGORY",
+      "TYPE",
+      "ROLE",
+      "STATUS",
+      "KIND",
+      "LEVEL",
+      "LOCALE",
+      "LANG",
+      "TIMEOUT",
+      "PORT",
+      "RETRY",
+      "PAGE",
+      "LIMIT"
+    ],
     "extra_blocking": [],
-    "account_context": ["alias", "owner", "employee", "account", "username", "user_id", "login", "assignee", "created_by", "帳號", "員工", "負責人", "承辦"],
-    "identity_lookup_patterns": ["identity\\.", "current_\\w+\\(", "resolve_\\w+\\(", "lookup_\\w+\\("],
-    "self_seed_patterns": ["_chain\\b", "\\bensure_\\w+\\(", "\\bcreate_\\w+\\(", "\\bseed_\\w+\\(", "\\b_seed\\w*\\(", "factory"],
-    "shared_helper_dirs": ["helpers"]
+    "account_context": [
+      "alias",
+      "owner",
+      "employee",
+      "account",
+      "username",
+      "user_id",
+      "login",
+      "assignee",
+      "created_by",
+      "帳號",
+      "員工",
+      "負責人",
+      "承辦"
+    ],
+    "identity_lookup_patterns": [
+      "identity\\.",
+      "current_\\w+\\(",
+      "resolve_\\w+\\(",
+      "lookup_\\w+\\("
+    ],
+    "self_seed_patterns": [
+      "_chain\\b",
+      "\\bensure_\\w+\\(",
+      "\\bcreate_\\w+\\(",
+      "\\bseed_\\w+\\(",
+      "\\b_seed\\w*\\(",
+      "factory"
+    ],
+    "shared_helper_dirs": [
+      "helpers"
+    ]
   },
-  "_hook": "hook.enabled=false 一鍵關掉本 plugin 所有 hook 閘（寫入衛生閘＋下列六支 PreToolUse 閘）",
-  "hook": {"enabled": true},
+  "_hook": "hook.enabled=false 一鍵關掉本 plugin 所有 hook（寫入衛生閘、PreToolUse 閘、落地閘、早期提示、知識閘、回報閘、服務登記簿）",
+  "hook": {
+    "enabled": true
+  },
   "_gates": "以下六段是 PreToolUse 機械閘的規則（hooks/guard-*.js 讀這份）。某段不存在、或 enabled=false → 該閘完全靜默。放行語法總表見 plugin README「PreToolUse 閘」節",
   "dispatch_gate": {
     "_doc": "派 qa-engineer 的派工單表態閘（guard-qa-dispatch.js）。checks 預設八項：triage 增量分流／target_env 目標環境／data_source 測試資料來源 a,b,c（b 只限外部系統邊界，理由點名類別並附產品端 檔名:行號 證據）／out_of_scope 範圍外發現必報／no_relay 親自執行不得轉派／alignment 開工前對齊／scope_expansion 範圍展開四格／field_verification 欄位級驗證對 DB 實值。required_reading 列的路徑必須出現在派工單（預設只要求專案裡真的存在的檔）。範本見 browser-qa SKILL.md「派工範本」",
     "enabled": true,
     "agent_regex": "qa-engineer$",
-    "checks": ["triage", "target_env", "data_source", "out_of_scope", "no_relay", "alignment", "scope_expansion", "field_verification"],
-    "required_reading": ["tests/Project_Detail/PROJECT.md"],
+    "checks": [
+      "triage",
+      "target_env",
+      "data_source",
+      "out_of_scope",
+      "no_relay",
+      "alignment",
+      "scope_expansion",
+      "field_verification"
+    ],
+    "required_reading": [
+      "tests/Project_Detail/PROJECT.md",
+      "tests/e2e/README.md"
+    ],
     "required_reading_existing_only": true,
-    "custom_checks": []
+    "custom_checks": [
+      {
+        "label": "派工禁句",
+        "regex": "^(?![\\s\\S]*(不得寫入\\s*DB|不准寫\\s*DB|先貼\\s*SQL))",
+        "message": "測試庫專用時授權 QA 自種自清；不要寫「不得寫入 DB」「先貼 SQL 等核可」（見 methodology/test-discipline.md §1）"
+      }
+    ]
   },
   "commit_gate": {
     "_doc": "行為類改動 commit 前的 QA 表態閘（guard-qa-before-commit.js）。預設關閉（沒設 enabled 或 false＝靜默）；本範例開啟。放行：該次 commit 的訊息或 --qa 帶「已QA：…」或「分流例外：…」；require_sediment=true 時另要「新 QA 坑：…／無」。extra_commands 可列專案的 commit 流程指令（regex，repo_group＝repo 參數的擷取群組）",
     "enabled": true,
-    "behavior_globs": ["**/*.{js,jsx,ts,tsx,mjs,cjs,vue,svelte,py,rb,php,java,kt,go,rs,cs,swift,c,cc,cpp,h,hpp,sh,ps1,sql}"],
-    "exclude_globs": ["tests/**", "**/*.{md,txt,json,yml,yaml,xml}"],
-    "repos": ["."],
+    "behavior_globs": [
+      "**/*.{js,jsx,ts,tsx,mjs,cjs,vue,svelte,py,rb,php,java,kt,go,rs,cs,swift,c,cc,cpp,h,hpp,sh,ps1,sql}"
+    ],
+    "exclude_globs": [
+      "tests/**",
+      "**/*.{md,txt,json,yml,yaml,xml}"
+    ],
+    "repos": [
+      "."
+    ],
     "skill_name_regex": "(?:^|:)git-commit$",
     "require_sediment": false,
     "extra_commands": [],
     "_extra_commands_example": [
-      {"name": "review-record", "regex": "flow\\.sh[\"']?\\s+review-record\\s+(\"[^\"]*\"|'[^']*'|[^\\s;&|]+)", "repo_group": 1}
+      {
+        "name": "review-record",
+        "regex": "flow\\.sh[\"']?\\s+review-record\\s+(\"[^\"]*\"|'[^']*'|[^\\s;&|]+)",
+        "repo_group": 1
+      }
     ]
   },
   "pretest": {
@@ -94,23 +376,83 @@
     "alignment": [],
     "side_effect_guards": [],
     "_alignment_example": [
-      {"env": "APP_TENANT_ID", "equals_file": "backend/config/app.local.json", "regex": "\"TenantId\"\\s*:\\s*\"([^\"]+)\"", "message": "測試身分必須等於後端寫死的租戶，否則種資料與查資料落在不同租戶"},
-      {"env": "QA_BASE_URL", "required": true},
-      {"env": "QA_I18N_DIR", "must_be_under": "QA_FRONTEND_ROOT"},
-      {"env": "APP_TENANT_ID", "port_env": "QA_API_URL", "port": 8080, "equals_process_file": "appsettings.Local.json", "regex": "\"TenantId\"\\s*:\\s*\"([^\"]+)\"", "message": "比對的是該 port 上正在跑的後端實際讀的設定檔（從它的工作目錄／執行檔目錄往上找），不是原始碼那份"},
-      {"env": "QA_I18N_DIR", "port_env": "QA_WEB_URL", "port": 5173, "under_process_root": "package.json", "message": "譯文目錄必須屬於正在跑的那套前端"}
+      {
+        "env": "APP_TENANT_ID",
+        "equals_file": "backend/config/app.local.json",
+        "regex": "\"TenantId\"\\s*:\\s*\"([^\"]+)\"",
+        "message": "測試身分必須等於後端寫死的租戶，否則種資料與查資料落在不同租戶"
+      },
+      {
+        "env": "QA_BASE_URL",
+        "required": true
+      },
+      {
+        "env": "QA_I18N_DIR",
+        "must_be_under": "QA_FRONTEND_ROOT"
+      },
+      {
+        "env": "APP_TENANT_ID",
+        "port_env": "QA_API_URL",
+        "port": 8080,
+        "equals_process_file": "appsettings.Local.json",
+        "regex": "\"TenantId\"\\s*:\\s*\"([^\"]+)\"",
+        "message": "比對的是該 port 上正在跑的後端實際讀的設定檔（從它的工作目錄／執行檔目錄往上找），不是原始碼那份"
+      },
+      {
+        "env": "QA_I18N_DIR",
+        "port_env": "QA_WEB_URL",
+        "port": 5173,
+        "under_process_root": "package.json",
+        "message": "譯文目錄必須屬於正在跑的那套前端"
+      }
     ],
     "_side_effect_guards_example": [
-      {"name": "mail-recipients", "file": "src/Notify/MailService.cs", "block_regex": "if \\(!env\\.IsProduction\\(\\)\\)[\\s\\S]*?\\n\\s*\\}", "require_regex": ["MailTo\\s*=\\s*new\\[\\]\\s*\\{\\s*\"qa@example\\.com\"\\s*\\}", "MailCc\\s*=\\s*Array\\.Empty"], "forbid_regex": ["\\.Concat\\("], "message": "非正式環境的收件人必須收斂到測試信箱；改完記得重啟跑中的後端"}
+      {
+        "name": "mail-recipients",
+        "file": "src/Notify/MailService.cs",
+        "block_regex": "if \\(!env\\.IsProduction\\(\\)\\)[\\s\\S]*?\\n\\s*\\}",
+        "require_regex": [
+          "ToAddresses\\s*=\\s*new\\[\\]\\s*\\{\\s*\"qa@example\\.com\"\\s*\\}",
+          "CcAddresses\\s*=\\s*Array\\.Empty"
+        ],
+        "forbid_regex": [
+          "\\.Concat\\("
+        ],
+        "message": "非正式環境的收件人必須收斂到測試信箱；改完記得重啟跑中的後端"
+      }
     ]
   },
   "command_guards": [
-    {"name": "db-superuser", "enabled": true, "when_regex": "\\b(sqlcmd|psql|mysql|mongosh)\\b", "deny_regex": ["(^|\\s)-U\\s*(sa|root|postgres)\\b", "(^|\\s)-u\\s*root\\b", "(user\\s*id|uid|user)\\s*=\\s*(sa|root|postgres)\\b"], "message": "測試 DB 一律用專案指定的測試帳號（見專案 QA 知識層）；禁止高權限帳號、禁止憑印象試密碼——連續登入失敗會觸發鎖定"},
-    {"name": "service-env", "enabled": false, "when_regex": "\\bdotnet\\s+(run\\b|\\S+\\.dll\\b)", "deny_regex": ["--no-launch-profile\\b", "--launch-profile\\s*(=|\\s)\\s*(\"\"|''|(?=--)|$)"], "require_env": ["ASPNETCORE_ENVIRONMENT"], "message": "ASPNETCORE_ENVIRONMENT=<本機環境名> dotnet run --project <API 專案>（不設會靜默跑成正式環境設定；確認後把 enabled 改 true）"}
+    {
+      "name": "db-superuser",
+      "enabled": true,
+      "when_regex": "\\b(sqlcmd|psql|mysql|mongosh)\\b",
+      "deny_regex": [
+        "(^|\\s)-U\\s*(sa|root|postgres)\\b",
+        "(^|\\s)-u\\s*root\\b",
+        "(user\\s*id|uid|user)\\s*=\\s*(sa|root|postgres)\\b"
+      ],
+      "message": "測試 DB 一律用專案指定的測試帳號（見專案 QA 知識層）；禁止高權限帳號、禁止憑印象試密碼——連續登入失敗會觸發鎖定"
+    },
+    {
+      "name": "service-env",
+      "enabled": false,
+      "when_regex": "\\bdotnet\\s+(run\\b|\\S+\\.dll\\b)",
+      "deny_regex": [
+        "--no-launch-profile\\b",
+        "--launch-profile\\s*(=|\\s)\\s*(\"\"|''|(?=--)|$)"
+      ],
+      "require_env": [
+        "ASPNETCORE_ENVIRONMENT"
+      ],
+      "message": "ASPNETCORE_ENVIRONMENT=<本機環境名> dotnet run --project <API 專案>（不設會靜默跑成正式環境設定；確認後把 enabled 改 true）"
+    }
   ],
   "report_hygiene": {
     "_doc": "交付資料夾紀律（guard-report-output.js）：roots 根層只准開交付資料夾；交付資料夾內過程格式檔（process_ext_regex）必須在 work_dir 底下。qa-flow.sh run 的 junit（tests/e2e/reports/）是回歸資產，不受本閘管",
-    "roots": ["tests/reports"],
+    "roots": [
+      "tests/reports"
+    ],
     "process_ext_regex": "\\.(xml|png|jpe?g|gif|bmp|webp|log|webm|mp4|har|trace|zip|tmp|bak|dump)$",
     "work_dir": "_work"
   },
@@ -118,7 +460,40 @@
     "_doc": "瀏覽器導向守門（guard-browser-nav.js）：deny_hosts_regex 禁止導向正式站；rate_limits 對符合的 host 在 window_s 秒內最多 max 次導向。localhost 永遠放行。依專案把正式站網域填進 deny_hosts_regex",
     "deny_hosts_regex": "(^|\\.)prod\\.example\\.com$",
     "rate_limits": [
-      {"host_regex": ".*", "max": 30, "window_s": 10}
+      {
+        "host_regex": ".*",
+        "max": 30,
+        "window_s": 10
+      }
     ]
+  },
+  "_opt_in_gates": "以下幾段是「明確開啟才啟動」的 hook（沒有該段或 enabled 不是 true＝不啟動）。scaffold 建的參數檔預設開啟，與既有專案的 QA 行為一致",
+  "landing_gate": {
+    "enabled": true
+  },
+  "early_nudge": {
+    "enabled": true
+  },
+  "knowledge_gate": {
+    "enabled": true,
+    "file": "tests/Project_Detail/PROJECT.md"
+  },
+  "report_gate": {
+    "_doc": "SubagentStop：qa-engineer 回報缺反向分支逐條、讀碼代替實跑等 → 擋回補報（guard-qa-report.js）",
+    "enabled": true
+  },
+  "service_registry": {
+    "_doc": "服務登記簿（guard-service-registry.js）：記錄本 session 起的服務；殺／借別人登記的 port 要放行標記。start_regex（選填）：起服務指令的判準，從每段指令的執行檔開始、開頭對齊比（cat start.sh 這類讀檔不算起服務）",
+    "enabled": true
+  },
+  "overview": {
+    "_doc": "qa-flow.sh overview 測試情境總覽報告。groups：{資料夾名或前綴: 分組名}（精確名優先、再最長前綴；鍵尾 * 只當前綴；空的＝依資料夾名第一段自動分組）；site_rules：[{label, regex}] 由 COVERAGE.md 的「站別」行判站別（空的＝直接取「站別：」開頭那一行寫的站名（去掉反引號片段、括號內容與埠號，依 ＋、/、逗號、and 等切開（「與」「及」不切，含這兩字的整行當說明文字）；行首的 Markdown 清單、核取方塊、引言、標題符號與粗體照認，程式碼區塊裡的範例行不看（圍欄照 CommonMark 判；到檔尾沒關的圍欄分不出範例與真站別，標「未標」並點名）；只收最多 4 個、每個英數 20 字元或含中日韓字 8 字內的乾淨站名，寫成說明文字的整行不認、標「未標」並點名））；sites：{資料夾: 站別} 退路；artifact_url：發佈後寫回",
+    "title": null,
+    "groups": {},
+    "site_rules": [],
+    "sites": {},
+    "site_both_label": null,
+    "out": null,
+    "artifact_url": null
   }
 }

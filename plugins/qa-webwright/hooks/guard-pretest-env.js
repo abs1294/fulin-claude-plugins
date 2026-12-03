@@ -35,8 +35,19 @@
  * pretest.side_effect_guards 每條：{name, file, require_regex[], forbid_regex[], block_regex?, message}
  *   file（相對專案根）**讀不到＝擋**（防線不在就不准跑）；block_regex 有給就只檢查第一個命中的區塊
  *   （**找不到區塊＝擋**：防線所在的函式被改名／刪掉，不得退回全檔讓別處的同名樣式頂替）。
+ *   file_from_port {port|port_env, search_up, source_map, module_name_like, fallback:"all_running", fallback_ports}：
+ *   檔案改從正在被測的 port 上的 process 往上找（服務實際跑的那一份）；對不回時退回專案根那份（all_running＝另加
+ *   fallback_ports 上每個在跑的服務那份）；找到的檔在專案目錄外 → 只提醒不擋。
+ * alignment 的 process 類規則另可加：
+ *   module_name_like（Windows）：命令列沒有路徑線索時（build 目錄裡直接 `dotnet App.dll`），改查載入模組路徑
+ *   source_map [{from_regex, to}]：process 目錄 → 原始碼樹（to 相對專案根、可用 $1；目標不存在時在上一層找去掉 -_. 同名的目錄）
+ * 「是否在跑測試」另追蹤腳本鏈（pretest.follow_scripts，預設 true）：python x.py／bash x.sh／source／& x.ps1 讀檔判斷、
+ *   bash -c／find -exec／env／xargs 包裝遞迴（lib/runs-pytest.js；深度 4、單檔 512 KB）。
+ * 工具自測豁免（pretest.exempt_dirs，預設 ["tests/e2e/tools"]；[]＝不豁免）：目標全在這些目錄底下、且以 --confcutdir 指到
+ *   該目錄或 --noconftest 截斷 conftest 的 pytest 不檢查（不載入碰服務的 conftest，不需要環境對齊）。
+ * 沒驗到要出聲：查 port 上的 process 超過時間預算的規則，放行但以 additionalContext 列出「這幾條沒驗到」。
  * 擋下：permissionDecision=deny，一次列完所有未過項。沒有豁免註解——要跑就先對齊；驗證本 hook 直接餵 payload 即可。
- * FAIL-OPEN：hook 自身錯誤、規則型別壞、regex 編不起來 → 該條（或整支）放行。
+ * FAIL-OPEN：規則型別壞、regex 編不起來 → 該條（或整支）靜默放行；hook 自身例外 → 放行但出聲。
  */
 'use strict';
 
@@ -44,6 +55,7 @@ const fs = require('fs');
 const path = require('path');
 const G = require('./lib/qa-gate-common.js');
 const PP = require('./lib/port-process.js');
+const RP = require('./lib/runs-pytest.js');
 
 // 執行檔可帶路徑（.venv/bin/pytest、.venv/Scripts/python.exe -m pytest、/usr/bin/python3 -m pytest）
 const EXE_PATH = '(?:[^\\s"\';&|()<>]*[\\\\/])?';
@@ -149,8 +161,10 @@ function samePathUnder(child, parent) {
 function ruleOk(r) {
   if (!G.isObj(r) || typeof r.env !== 'string' || !r.env) return false;
   const str = ['equals_file', 'regex', 'must_be_under', 'matches', 'when_regex', 'message',
-    'port_env', 'equals_process_file', 'under_process_root'];
+    'port_env', 'equals_process_file', 'under_process_root', 'module_name_like'];
   for (const k of str) if (r[k] !== undefined && typeof r[k] !== 'string') return false;
+  if (r.source_map !== undefined && !(Array.isArray(r.source_map) && r.source_map.every((m) => G.isObj(m)
+    && typeof m.from_regex === 'string' && typeof m.to === 'string' && G.re(m.from_regex)))) return false;
   if (r.required !== undefined && typeof r.required !== 'boolean') return false;
   for (const k of ['port', 'search_up']) {
     if (r[k] !== undefined && !(Number.isInteger(r[k]) && r[k] >= 0 && r[k] <= 65535)) return false;
@@ -177,7 +191,7 @@ function checkAlignment(rules, sh, run, ctx) {
       const w = G.re(r.when_regex);
       if (!w || !w.test(sh.code)) continue;
     }
-    const eo = { beforeIdx: run.idx, bases, dirAt, cwd: runDir };
+    const eo = { beforeIdx: run.idx, bases, dirAt, cwd: runDir, root: ctx.root };
     // 值本身引用別的變數（X="$Y"，可多層）：展開後再比；單引號是字面值不展開；
     // 展開不了（Y 沒值、命令替換）＝無從判斷 → 本條略過
     const got = G.resolvedEnv(sh, r.env, eo);
@@ -250,16 +264,30 @@ function portOf(r, sh, eo) {
   return Number.isInteger(r.port) ? String(r.port) : null;
 }
 
+// 「沒驗到」的條目（port 查詢預算用完）：不擋，但要出聲——沒驗不能被讀成「對齊了」
+const UNVERIFIED = [];
+
+// port 上的 process → 候選目錄（含 module_name_like 的模組目錄、source_map 對回的原始碼樹）；查不到回 null
+function procDirs(r, port, root) {
+  const proc = PP.lookup(port, { moduleLike: typeof r.module_name_like === 'string' ? r.module_name_like : '' });
+  if (!proc || !proc.dirs.length) {
+    if (PP.exhausted()) UNVERIFIED.push((r.env || r.name || r.file || '規則') + '（port ' + port + '）');
+    return null;
+  }
+  return { proc, dirs: PP.mapDirs(proc.dirs, r.source_map, root) };
+}
+
 function checkProcessRule(r, sh, eo, val, got, shown, src, extra, runDir) {
   const port = portOf(r, sh, eo);
   if (!port) return [];
-  const proc = PP.lookup(port);
-  if (!proc || !proc.dirs.length) return []; // 查不到 process（沒在跑／權限不足／沒有 lsof）→ 無從判斷
+  const pd = procDirs(r, port, eo.root);
+  if (!pd) return []; // 查不到 process（沒在跑／權限不足／沒有 lsof）→ 無從判斷
+  const proc = pd.proc;
   const up = Number.isInteger(r.search_up) ? r.search_up : 6;
   const who = 'port ' + port + ' 上此刻在跑的 process（pid ' + proc.pid + '）';
   const out = [];
   if (typeof r.equals_process_file === 'string') {
-    const file = PP.findUp(proc.dirs, r.equals_process_file, up);
+    const file = PP.findUp(pd.dirs, r.equals_process_file, up);
     const rx = G.re(r.regex, 'm');
     let expected = null;
     if (file && rx) {
@@ -281,7 +309,7 @@ function checkProcessRule(r, sh, eo, val, got, shown, src, extra, runDir) {
     }
   }
   if (typeof r.under_process_root === 'string' && val) {
-    const marker = PP.findUp(proc.dirs, r.under_process_root, up);
+    const marker = PP.findUp(pd.dirs, r.under_process_root, up);
     const v0 = G.valuePath(val, got && got.literal);
     if (marker && v0 !== null) {
       const root = path.dirname(marker);
@@ -295,39 +323,93 @@ function checkProcessRule(r, sh, eo, val, got, shown, src, extra, runDir) {
   return out;
 }
 
-function checkSideEffects(guards, ctx) {
+// 副作用防線要檢查的那幾份檔：
+//   沒設 file_from_port → 專案根下的 file（固定一份）。
+//   設了 file_from_port {port|port_env, search_up, source_map, module_name_like, fallback, fallback_ports}
+//     → 從「正在被測的那個 port 上的 process」往上找 file（服務實際跑的那份原始碼／建置），找到就只檢查那一份；
+//       對不回時：fallback="all_running" 再看 fallback_ports 上每個在跑的 process 各自那份＋專案根那份；否則退回專案根那份。
+//   檔案在專案根以外（服務從專案外的目錄跑）→ 只提醒不擋（不是這個專案能修的防線）。
+function guardFiles(g, ctx, sh, run) {
+  const rootFile = { abs: path.resolve(ctx.root, g.file), shown: g.file, outside: false };
+  const ffp = g.file_from_port;
+  if (!G.isObj(ffp)) return [rootFile];
+  const up = Number.isInteger(ffp.search_up) ? ffp.search_up : 6;
+  const eo = { beforeIdx: run ? run.idx : undefined, bases: [ctx.cwd, ctx.root], cwd: ctx.cwd, root: ctx.root };
+  const fromPort = (port) => {
+    const pd = procDirs(Object.assign({ name: g.name || g.file }, ffp), port, ctx.root);
+    if (!pd) return null;
+    const f = PP.findUp(pd.dirs, g.file, up);
+    if (!f) return null;
+    const rel = path.relative(ctx.root, f);
+    const outside = rel.startsWith('..') || path.isAbsolute(rel);
+    return { abs: f, shown: f + '（port ' + port + ' 上 pid ' + pd.proc.pid + ' 那份）', outside };
+  };
+  const port = portOf(ffp, sh, eo);
+  const hit = port ? fromPort(port) : null;
+  if (hit) return [hit];
+  if (ffp.fallback === 'all_running' && Array.isArray(ffp.fallback_ports)) {
+    const out = [rootFile];
+    for (const p of ffp.fallback_ports) {
+      if (!/^\d{1,5}$/.test(String(p))) continue;
+      const f = fromPort(String(p));
+      if (f && !out.some((x) => path.resolve(x.abs) === path.resolve(f.abs))) out.push(f);
+    }
+    return out;
+  }
+  return [rootFile];
+}
+
+const NOTES = [];
+
+function checkSideEffects(guards, ctx, sh, run) {
   const problems = [];
   for (const g of guards) {
     if (!G.isObj(g) || typeof g.file !== 'string' || !g.file || g.enabled === false) continue;
-    const name = g.name || g.file;
+    const guardName = g.name || g.file;
     // 規則欄位型別錯（regex 清單寫成字串、block_regex 不是字串）＝規則壞 → 整條 fail-open，不因檔不在而擋
     if ((g.require_regex !== undefined && !G.strList(g.require_regex))
       || (g.forbid_regex !== undefined && !G.strList(g.forbid_regex))
       || (g.block_regex !== undefined && typeof g.block_regex !== 'string')
       || (g.message !== undefined && typeof g.message !== 'string')
-      || (g.name !== undefined && typeof g.name !== 'string')) continue;
+      || (g.name !== undefined && typeof g.name !== 'string')
+      || (g.file_from_port !== undefined && !G.isObj(g.file_from_port))) continue;
     const req = G.strList(g.require_regex) ? g.require_regex : [];
     const forb = G.strList(g.forbid_regex) ? g.forbid_regex : [];
     const compiled = req.map((s) => G.re(s, 'm')).concat(forb.map((s) => G.re(s, 'm')));
     const br = typeof g.block_regex === 'string' && g.block_regex ? G.re(g.block_regex, 'm') : undefined;
     if (compiled.some((x) => x === null) || br === null) continue; // 規則本身壞 → 該條 fail-open（先驗規則、再讀檔）
-    const abs = path.resolve(ctx.root, g.file);
+    for (const tf of guardFiles(g, ctx, sh, run)) {
+      const before = problems.length;
+      checkOneGuardFile(g, guardName, tf, req, forb, compiled, br, problems);
+      if (tf.outside && problems.length > before) {
+        // 專案外的那份：只提醒不擋
+        NOTES.push(...problems.splice(before).map((p) => p + '\n     （這份在專案目錄外，本閘只提醒不擋——確認那套服務是否真的會被這輪測試打到）'));
+      }
+    }
+  }
+  return problems;
+}
+
+function checkOneGuardFile(g, guardName, tf, req, forb, compiled, br, problems) {
+  {
+    const abs = tf.abs;
+    const shownFile = tf.shown;
     let src;
     try {
       src = fs.readFileSync(abs, 'utf8');
     } catch (_) {
-      problems.push('[' + name + '] 讀不到 ' + g.file + '——無法確認防線還在，先確認該檔存在再跑測試。'
+      problems.push('[' + guardName + '] 讀不到 ' + shownFile + '——無法確認防線還在，先確認該檔存在再跑測試。'
         + (g.message ? '\n     ' + g.message : ''));
-      continue;
+      return;
     }
     let text = src;
     if (br) {
       const bm = br.exec(src);
       if (!bm) {
         // 找不到防線所在的區塊（函式被改名、刪掉、搬走）＝防線不在了：不得退回全檔讓別處的同名樣式頂替
-        problems.push('[' + name + '] ' + g.file + ' 找不到防線所在的區塊（block_regex：' + g.block_regex + '）——'
+        problems.push('[' + guardName + '] ' + shownFile + ' 找不到防線所在的區塊（block_regex：' + g.block_regex + '）——'
           + '被改名、刪除或搬走了，無法確認防線還在。' + (g.message ? '\n     ' + g.message : ''));
-        continue;
+        return;
       }
       text = bm[0];
     }
@@ -339,12 +421,41 @@ function checkSideEffects(guards, ctx) {
       if (compiled[req.length + i].test(text)) miss.push('命中禁止樣式：' + s);
     });
     if (miss.length) {
-      problems.push('[' + name + '] ' + g.file + (g.block_regex ? '（檢查區塊：' + g.block_regex + '）' : '')
+      problems.push('[' + guardName + '] ' + shownFile + (g.block_regex ? '（檢查區塊：' + g.block_regex + '）' : '')
         + ' 的防線不合格：\n     - ' + miss.join('\n     - ')
         + (g.message ? '\n     ' + g.message : ''));
     }
   }
-  return problems;
+}
+
+// 指令每一段（; && || | 換行切開）若「實際會執行 pytest」而正則沒抓到（啟動腳本、bash -c、find -exec、env／xargs 包裝），
+// 補成一次測試執行：idx 取該段第一個非賦值字詞（inline 前綴 X=1 才算在這次執行之前）
+function scriptRuns(sh, runs, ctx, input, sec) {
+  const out = [];
+  const roots = [ctx.root, ctx.e2e];
+  let start = 0;
+  for (let guard = 0; guard < 400 && start < sh.code.length; guard++) {
+    const end = G.segmentEnd(sh, start);
+    const seg = sh.code.slice(start, end);
+    if (seg.trim() && !runs.some((r) => r.idx >= start && r.idx < end) && !EXCLUDE_RE.test(sh.bare.slice(start, end))) {
+      const dir = G.cdChain(sh, start, ctx.cwd);
+      // 原文（含該段開出去的 heredoc 與結束行）交給判讀模組：heredoc 是資料還是餵給直譯器的程式碼由它分辨
+      let rawEnd = end;
+      for (const h of sh.heredocs) {
+        if (h.openAt >= start && h.openAt < end) {
+          const t = sh.raw.indexOf('\n', h.bodyEnd);
+          rawEnd = Math.max(rawEnd, t < 0 ? sh.raw.length : t);
+        }
+      }
+      const segText = sh.raw.slice(start, rawEnd);
+      if (RP.runsPytest(segText, { cwd: typeof dir === 'string' ? dir : ctx.cwd, shell: input.tool_name === 'PowerShell' ? 'ps' : 'bash', roots })) {  // portable-ok: 只比對指令字面（辨識 shell 種類），不執行
+        const lead = /^(?:\s*[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|"']*)\s+)*\s*/.exec(seg);
+        out.push({ idx: start + (lead ? lead[0].length : 0), end, what: 'pytest（經腳本／包裝呼叫）' });
+      }
+    }
+    start = end + 1;
+  }
+  return out;
 }
 
 function main() {
@@ -362,9 +473,16 @@ function main() {
     .map((s) => G.re(s, 'gi')).filter(Boolean);
 
   const sh = G.scanShell(ti.command, G.shellOpts(input));
-  const runs = findTestRuns(sh, extras);
-  if (!runs.length) return;
   const ctx = { root: got.loc.root, e2e: got.loc.e2e, cwd: input.cwd || got.loc.root };
+  const runs = findTestRuns(sh, extras);
+  // 追蹤腳本鏈（預設開；pretest.follow_scripts=false 關掉）
+  if (sec.follow_scripts !== false) runs.push(...scriptRuns(sh, runs, ctx, input, sec));
+  if (!runs.length) return;
+  // 不碰服務的工具自測（目標全在 exempt_dirs 底下＋截斷 conftest）放行；預設 exempt_dirs＝tests/e2e/tools，[]＝不豁免
+  const exempt = G.strList(sec.exempt_dirs) ? sec.exempt_dirs.map((d) => path.resolve(ctx.root, d)) : [path.join(ctx.e2e, 'tools')];
+  try {
+    if (RP.isToolsOnlyPytest(ti.command, ctx.cwd, input.tool_name === 'PowerShell' ? 'ps' : 'bash', exempt)) return;  // portable-ok: 只比對指令字面（辨識 shell 種類），不執行
+  } catch (_) { /* 判不出來就照常檢查 */ }
 
   const problems = [];
   const seen = new Set();
@@ -376,18 +494,39 @@ function main() {
       }
     }
   }
-  for (const p of checkSideEffects(guards, ctx)) problems.push('[副作用防護] ' + p);
-  if (!problems.length) return;
-  G.deny(G.listMessage('[pretest] 跑測試前的檢查（' + runs.map((r) => r.what).join('、') + '）', problems,
+  // 同一條指令裡每一次執行都各查一次（各自的 port／環境可能不同），訊息去重
+  for (const run of runs) {
+    for (const p of checkSideEffects(guards, ctx, sh, run)) {
+      const msg = '[副作用防護] ' + p;
+      if (!seen.has(msg)) {
+        seen.add(msg);
+        problems.push(msg);
+      }
+    }
+  }
+  const unverified = UNVERIFIED.length
+    ? '[pretest] 本次有規則沒驗到（查 port 上的 process 超過時間預算）：' + Array.from(new Set(UNVERIFIED)).join('、')
+      + '——不代表已對齊，請手動確認那個 port 上跑的是哪一份。'
+    : '';
+  const notes = NOTES.length ? '[pretest] 提醒（不擋）：\n' + NOTES.join('\n') : '';
+  if (!problems.length) {
+    const ctxText = [unverified, notes].filter(Boolean).join('\n');
+    if (ctxText) {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: G.capText(ctxText) } }));
+    }
+    return;
+  }
+  G.deny(G.capText(G.withExtra(G.listMessage('[pretest] 跑測試前的檢查（' + runs.map((r) => r.what).join('、') + '）', problems,
     '正解：自己起的一套服務就配一份自己的環境檔（落檔，不要只在當下 shell export），'
     + '跑測試時 `source <你的環境檔> && python -m pytest …` 或 inline `X=值 python -m pytest …`；'
     + '副作用防線不合格就先修好那支檔（並重啟跑中的服務）再跑。\n'
     + '本閘沒有豁免註解——要跑就先對齊；驗證本 hook 請直接餵 PreToolUse payload，不必真的跑測試。\n'
-    + '規則來源：專案 tests/e2e/qa-webwright.json 的 pretest 段（alignment／side_effect_guards）。'));
+    + '規則來源：專案 tests/e2e/qa-webwright.json 的 pretest 段（alignment／side_effect_guards）。'
+    + (unverified ? '\n' + unverified : '') + (notes ? '\n' + notes : '')), sec)));
 }
 
 try {
   main();
-} catch (_) {
-  process.exitCode = 0; // FAIL-OPEN
+} catch (e) {
+  G.failOpen('pretest', e, 'PreToolUse');
 }

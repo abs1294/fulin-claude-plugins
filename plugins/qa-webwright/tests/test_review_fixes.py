@@ -134,13 +134,14 @@ def test_B09_earlier_safe_note_does_not_exempt_later_hit(installed):
     assert counts(r).get("E") == 1 and r.returncode == 1, r.stdout
 
 
-def test_B09_docstring_note_still_exempts(installed):
+def test_B09_docstring_note_no_longer_exempts(installed):
+    """docstring 裡的自由文字覆核註記已廢除（與專案正本同步）：E 照列。"""
     body = ('def seed(db):\n    """造一筆上游推送才有的訂單。\n\n'
             '    # SCAN-REVIEWED: safe — 該狀態只由上游 webhook 產生，產品端沒有入口\n    """\n'
             '    x = 1\n    y = 2\n    z = 3\n    w = 4\n    v = 5\n'
             '    db.execute("INSERT INTO orders (title) VALUES (\'E2E-x\')")\n')
     r = scan(installed, body)
-    assert r.returncode == 0 and "E" not in counts(r), r.stdout
+    assert counts(r).get("E") == 1 and r.returncode == 1, r.stdout
 
 
 def test_B10_module_constant_after_function_does_not_inherit_docstring_note(installed):
@@ -165,7 +166,7 @@ def test_B12_intentional_variable_name_exempts_account_literal(installed):
 def test_B13_review_db_keeps_real_status_and_note(installed):
     body = ("from helpers import identity\n\ndef make_order(api, owner=None):\n"
             "    # G-REVIEWED: real — 後端沒有補 owner，已開單追蹤（2026-09-20）\n"
-            "    if owner is None:\n        owner = identity.current_alias()\n"
+            "    if owner is None:\n        owner = identity.current_user_code()\n"
             "    return api.post('/orders', json={\"owner\": owner})\n")
     scan(installed, body)
     r = installed.tool("hardcode_check.py", "all", "--review-db")
@@ -394,6 +395,79 @@ def test_B15_nested_config_type_errors_exit_2(installed, key, value, script):
     assert "型別" in r.stderr, r.stderr
 
 
+@pytest.mark.parametrize("value", [
+    {"alias_context": 5}, {"alias_context": [5]}, {"alias_context": True},
+    {"alias_min_len": "x"}, {"alias_min_len": [5]}, {"alias_min_len": True}, {"alias_min_len": 0},
+])
+def test_B15_hardcode_alias_settings_type_errors_exit_2(installed, value):
+    installed.write("orders/test_o.py", "def test_a():\n    pass\n")
+    installed.coverage("orders", ["| 建立訂單 | `test_o.py::test_a` | ✅ |"])
+    installed.config(hardcode=value)
+    r = installed.tool("hardcode_check.py", "all")
+    assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
+    assert "Traceback" not in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+_CAT = {"code": "FLOW", "name": "流程"}
+
+
+@pytest.mark.parametrize("value", [
+    {"review_categories": [dict(_CAT, aliases=1)]}, {"review_categories": [dict(_CAT, aliases=[1])]},
+    {"review_categories": [dict(_CAT, release={"verbs": 1})]},
+    {"review_categories": [dict(_CAT, release={"exclude_verbs": [None]})]},
+    {"review_categories": [dict(_CAT, release={"tables": [1]})]},
+    {"review_categories": [dict(_CAT, release={"forbidden_tables": [[]]})]},
+    {"global_singletons": [{"table": "T", "keys": {"k": 1}, "evidence": "a.md:1"}]},
+    {"global_singletons": [{"table": "T", "keys": {"k": [True]}, "evidence": "a.md:1"}]},
+])
+def test_B15_hardcode_nested_settings_type_errors_exit_2(installed, value):
+    # 巢狀欄位（審查類別的別名與放行條件、全域單例的鍵值）寫錯型別也要 exit 2 指出欄位
+    installed.write("orders/test_o.py", "def test_a():\n    pass\n")
+    installed.coverage("orders", ["| 建立訂單 | `test_o.py::test_a` | ✅ |"])
+    installed.config(hardcode=value)
+    r = installed.tool("hardcode_check.py", "all")
+    assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
+    assert "Traceback" not in r.stdout + r.stderr and "hardcode." in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+def test_B15_hardcode_configure_wraps_unchecked_type_errors(monkeypatch):
+    # 沒逐一檢查到的欄位：設定階段丟出的 TypeError 之類一律轉成設定錯誤（exit 2），不丟 Traceback
+    import sys
+    from conftest import SKILL
+    sys.path.insert(0, str(SKILL / "tools"))
+    import hardcode_check as hc
+
+    def boom(cfg):
+        raise TypeError("'int' object is not iterable")
+    monkeypatch.setattr(hc, "_configure", boom)
+    with pytest.raises(hc.HardcodeConfigError, match="型別不對") as ei:
+        hc.configure({})
+    # 參數檔沒寫錯、是工具本身的錯時，要看得出錯在哪一行
+    assert "出錯位置 test_review_fixes.py:%d" % (boom.__code__.co_firstlineno + 1) in str(ei.value), str(ei.value)
+
+    # 錯誤在標準函式庫內部丟出時，位置指回呼叫它的那一行，不是 re 模組裡的行
+    import re
+
+    def boom_in_stdlib(cfg):
+        re.compile(5)
+    monkeypatch.setattr(hc, "_configure", boom_in_stdlib)
+    with pytest.raises(hc.HardcodeConfigError) as ei:
+        hc.configure({})
+    assert "出錯位置 test_review_fixes.py:%d" % (boom_in_stdlib.__code__.co_firstlineno + 1) in str(ei.value), \
+        str(ei.value)
+
+
+@pytest.mark.parametrize("section, value", [("coverage", ""), ("coverage", "."), ("catalog", "dir/")])
+def test_B15_coverage_catalog_file_must_be_a_file_name(installed, section, value):
+    installed.write("orders/test_o.py", "def test_a():\n    pass\n")
+    installed.coverage("orders", ["| 建立訂單 | `test_o.py::test_a` | ✅ |"])
+    installed.config(**{section: {"file": value}})
+    for tool, args in (("gen_catalog.py", ()), ("drift_check.py", ("all",))):
+        r = installed.tool(tool, *args)
+        assert r.returncode == 2 and "%s.file" % section in r.stdout + r.stderr, (tool, r.stdout, r.stderr)
+        assert "Traceback" not in r.stdout + r.stderr
+
+
 # =====================================================================
 # B20：同日多次 --force 更新不得覆蓋同名備份
 # =====================================================================
@@ -446,6 +520,7 @@ def test_B22_folder_with_coverage_but_no_tests_still_audited(installed):
 def test_B23_status_counted_from_state_column_only(installed):
     installed.write("orders/test_o.py", "def test_a():\n    pass\n")
     installed.coverage("orders", ["| 使用者看到 ✅ 勾勾後送出 | `test_o.py::test_a` | ❌ |"])
+    installed.config(coverage={"count_mode": "scenario_table"})
     cm = _import_tool("coverage_md")
     qc = _import_tool("qa_config")
     cfg = qc.load(str(installed.e2e), use_cache=False)
@@ -480,6 +555,42 @@ def test_B24_register_refuses_symlinked_folder(installed, tmp_path):
     r = installed.tool("coverage_register.py", "情境", "test_x.py::test_a", "完整", "linked")
     assert r.returncode == 2, r.stdout
     assert not (outside / "COVERAGE.md").exists()
+
+
+def test_B24_overview_never_opens_linked_outside_coverage(installed, tmp_path):
+    # 資料夾在 e2e 裡、COVERAGE.md 卻是指到外面的檔案連結：collect() 略過它，沒設 site_rules 時的站別說明檢查
+    # 也不能再打開它（外部檔非 UTF-8 或讀不到會讓整份報告失敗）
+    if not _can_symlink_file(tmp_path):
+        pytest.skip("此平台不能建立檔案 symlink（Windows 需開發人員模式／系統管理員）")
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(b"# x\n\xff\xfe\n| a | b | c |\n|---|---|---|\n| d | e | \xe2\x9c\x85 |\n")
+    (installed.e2e / "linked").mkdir()
+    os.symlink(str(outside), str(installed.e2e / "linked" / "COVERAGE.md"))
+    installed.write("orders/COVERAGE.md", "# orders/ 情境覆蓋\n\n站別：前台\n\n| 使用情境（白話） | 測試函式 | 覆蓋 |\n"
+                                          "|---|---|---|\n| 建立訂單 | t.py::a | ✅ |\n")
+    r = installed.tool("coverage_overview.py")
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.stdout, r.stderr)
+    assert "略過指到 e2e 根目錄以外的資料夾：linked" in r.stderr, r.stderr
+
+
+def test_B24_overview_site_check_only_reads_collected_files(installed, tmp_path, monkeypatch, capsys):
+    # 同上，不靠檔案連結（多數 Windows 不能建）：清單裡混一份實體在 e2e 外的檔，collect() 略過後不得再被打開
+    import sys
+    from conftest import SKILL
+    sys.path.insert(0, str(SKILL / "tools"))
+    import coverage_overview as co
+    import qa_config
+    outside = tmp_path / "outside.md"
+    outside.write_bytes(b"# x\n\xff\xfe\n")
+    installed.write("orders/COVERAGE.md", "# orders/ 情境覆蓋\n\n站別：前台\n\n| 使用情境（白話） | 測試函式 | 覆蓋 |\n"
+                                          "|---|---|---|\n| 建立訂單 | t.py::a | ✅ |\n")
+    real = co.coverage_files
+    monkeypatch.setattr(co, "coverage_files", lambda e2e, cfg: real(e2e, cfg) + [("linked", str(outside))])
+    monkeypatch.setattr(qa_config, "force_utf8_stdio", lambda: None)
+    monkeypatch.setenv("QA_E2E_ROOT", str(installed.e2e))
+    monkeypatch.chdir(installed.e2e)
+    assert co.main(["--out", str(tmp_path / "o.html")]) == 0
+    assert "略過指到 e2e 根目錄以外的資料夾：linked" in capsys.readouterr().err
 
 
 def test_B26_fill_orphans_refuses_dotdot(installed):
@@ -522,6 +633,17 @@ def test_B25_explicit_wrong_file_is_ghost_not_registered(installed):
     assert r.returncode == 1, r.stdout
     assert "orphan (code has, doc missing): test_b.py::test_x" in r.stdout, r.stdout
     assert "ghost  (doc has, code missing): test_a.py::test_x" in r.stdout, r.stdout
+
+
+def test_B25_bare_name_that_exists_nowhere_is_ghost(installed):
+    # 情境表函式欄只寫裸函式名、整個 e2e 都沒有這支＝幽靈（預設跨資料夾豁免也一樣）；格內有說明文字的不算
+    installed.write("orders/test_a.py", "def test_1():\n    pass\n")
+    installed.coverage("orders", ["| 一 | `test_1` | ✅ |", "| 二 | `test_never_written` | ✅ |",
+                                  "| 三 | `test_1`（舊名 `test_old_name`） | ✅ |"])
+    r = installed.tool("drift_check.py", "orders")
+    assert r.returncode == 1, r.stdout
+    assert "ghost  (doc has, code missing): ?::test_never_written" in r.stdout, r.stdout
+    assert "test_old_name" not in r.stdout and "ghosts=1" in r.stdout, r.stdout
 
 
 # =====================================================================
@@ -714,6 +836,31 @@ H3_BANNED = [
     r"\bB" + r"PM\b", r"\bHM" + r"S2\b", r"\bAP" + r"IM\b", r"\bS" + r"AP\b", "政府" + "資料", r"\bCA" + r"IS\b",
     # 來源專案的類別名片段（真實檔名加行號外洩過一次，專案詞清單看不到）
     "Callback" + "Boss", "Submit" + "Supp" + "lier", "Main" + "VendorCode", "Invite" + "Link", "Partner" + "Auth",
+    # 來源專案的資料表、欄位、單據代碼、模組名（測試範例照抄真實 SQL 外洩過一次，上面兩組都看不到）
+    "Partners" + "[A-Z]", "car" + "bon", "Improvement" + "(?:Notice|Type)", "Rating" + "Distrib",
+    "Public" + "EmailDomain", "Owner" + "DeptAlias", "Supply" + "Status", "Data" + "TypeEnum", "Buyer" + "Code",
+    "Permission" + "Depts", "History" + "Json",
+    "rating" + "_chain", "Doc" + "Sname", "Doc" + "_Sname", r"\bV" + r"P(?:Partner|Improvement|Rating|Permission|Role)",
+    "Case" + "Info", r"\bDoc" + r"Info\b", "Message" + "Boards", "First" + "Downloaded", "Temp" + "AuthToken",
+    "Supply" + "Name", "Primary" + "VendorCode", "Invitation" + "Links", "D" + "APQA", r"\bk" + r"ms_", r"\bA" + r"PL\b",
+    # 寫死值檢查自測照抄的資料表、欄位、單據代碼（上一組逐字列舉漏掉，改以來源專案識別字交集掃出後補齊）
+    r"dbo\.(?:Bak)?" + "Headers", "Flow" + "Status", r"\bForm" + r"Id\b", r"\bData" + r"Id\b", r"\bDoc" + r"(?:No|Code|Ver)\b",
+    "System" + "Setting", "Snapshot" + "Json", "Signed" + "Document", "VPUser" + "Role", "FMDept" + "Grant", "Owner" + "Alias",
+    "ChainType" + "Enum", "Vee" + "Upload", "Manufacturer" + "Name", "Histories" + "ReadService",
+    # 來源專案的回呼路由、helper 函式名與鏈路模組名
+    "callback_" + "user_role", "callback_" + "boss", r"\bdoc_" + r"(?:delete|transfer)\b", r"\bpermission_" + r"add\b",
+    "submitted_" + "header", r"\bdoc_?" + r"no\b", r"\b(?:file|block|dept|user_role)" + r"_chain\b",
+    # 寫死值檢查自測照抄的身分／邀請 helper 名、設定表欄位、資料夾名與畫面用語（交集掃描第二輪補齊）
+    "partner_" + "identity", "query_other_" + "vendor", "current_company_" + "id", "current_dept_" + "code",
+    "pick_real_" + "vendor", "promote_to_" + "vendor", "registration_" + "token", "create_invite_" + "link",
+    r"\bwebhook_" + r"create\b", "Setting" + r"(?:Key|Value)\b", "owner_" + "alias", "announcement_" + "management",
+    "invite_link_" + "ids", "採購" + "負責人", "邀請" + "連結",
+    # 交集掃描第三輪（紅方 F14-3）：身分 helper、取樣 helper、鏈路函式、測試檔名、服務名與畫面用語
+    "current_" + "alias", "_REAL_" + "VENDOR", "latest_" + "file_id", r"helpers/" + r"shipping\b",
+    "role_" + "chain", "unlock_" + "pending", "test_edit_" + "publish", r"\binternal_" + r"api\b",
+    r"\bsubmit_" + r"delete\b", r"\badd_" + r"roles\b", "通知" + "財務", "CreatedBy=" + "'System'",
+    # 交集掃描第四輪（紅方 F15-2）：寄信欄位名、用法範例資料夾名、註解裡的測試檔名、種子資料夾名
+    "Mail" + "Cc", r"role[_-]" + r"permission", "multi_reject_" + "cycle", "fixtures_" + "sql",
 ]
 # 真實站名：只允許「不是測試標的」的文件參考連結（格式規範、工具來源、安裝說明）與 example.* 保留網域
 H3_ALLOWED_HOSTS = {"keepachangelog.com", "github.com", "python.org", "localhost", "127.0.0.1"}
@@ -1308,7 +1455,7 @@ def test_L2_14_catalog_escapes_pipes_in_title_and_batch(installed):
     installed.pytest("orders", env={"QA_BATCH": "a|b"})
     assert installed.tool("gen_catalog.py").returncode == 0
     row = [ln for ln in installed.read("CATALOG.md").splitlines() if ln.startswith("| `orders/`")][0]
-    assert row.count(" | ") + 2 == 14 and "訂單\\|退款" in row and "a\\|b" in row, row
+    assert row.count(" | ") + 2 == 11 and "訂單\\|退款" in row and "a\\|b" in row, row
 
 
 # ---- env_gates ----
@@ -1387,6 +1534,7 @@ def test_L3_08_alt_text_and_chained_text_selector(installed):
 
 
 def test_L3_09_multiline_fingerprint_covers_whole_call(installed):
+    installed.config(i18n={"fingerprint": "call"})
     installed.write("orders/test_o.py", 'def test_x(page):\n    page.get_by_role(\n        "button",\n        name="送出",\n    ).click()\n')
     assert installed.tool("i18n_locator_check.py", "all", "--write-baseline", "--why", "初始").returncode == 0
     installed.write("orders/test_o.py", 'def test_x(page):\n    page.get_by_role(\n        "button",\n        name="取消",\n    ).click()\n')
@@ -1488,6 +1636,14 @@ def test_M2_01_scaffold_dotted_feature_suggests_registrable_file(project):
     r = project.flow("scaffold", "foo.bar", "pytest")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "test_foo_bar.py" in r.stdout and "test_foo.bar.py" not in r.stdout, r.stdout
+
+
+@needs_bash
+def test_M2_01_scaffold_hyphen_feature_from_help_example(project):
+    # 說明範例 qa-flow.sh scaffold order-export：- 先換成 _ 再交給骨架工具（工具本身只收英數字與 _）
+    r = project.flow("scaffold", "order-export", "pytest")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "test_order_export.py" in r.stdout, r.stdout
 
 
 def test_M2_01_register_dotted_test_file_no_traceback(installed):
@@ -2508,6 +2664,7 @@ def test_P3_09_allow_module_level_inside_function_still_runtime(installed):
 # =====================================================================
 
 def test_Q2_01_scenario_table_ref_not_exempted_by_other_folder(installed):
+    installed.config(coverage={"cell_ref_cross_folder_exempt": False})
     installed.write("orders/test_o.py", "def test_a():\n    pass\n")
     installed.write("billing/test_x.py", "def test_y():\n    pass\n")
     installed.coverage("billing", ["| 帳務 | `test_x.py::test_y` | ✅ |"])
@@ -2907,14 +3064,15 @@ def test_CR19_02_find_and_not_enough_need_a_data_noun(installed, reason, cls):
         assert got == cls, (reason, got)
 
 
-def test_CR19_03_upfront_seed_covers_following_queries(installed):
+def test_CR19_03_upfront_seed_does_not_release_following_queries(installed):
+    """只認「查無分支」裡的自種；函式開頭無條件造資料不放行後面的 LIMIT 1（與專案正本同步）。"""
     body = ("def test_pick(db):\n"
             "    create_order(db)\n"
             "    a = db.execute(\"SELECT id FROM orders ORDER BY id LIMIT 1\").fetchone()\n"
             "    b = db.execute(\"SELECT id FROM orders ORDER BY id DESC LIMIT 1\").fetchone()\n"
             "    assert a and b\n")
     r = scan(installed, body)
-    assert "H" not in counts(r), r.stdout
+    assert counts(r).get("H", 0) >= 1, r.stdout
 
 
 def test_CR19_08_role_word_with_password_argument_is_still_account(installed):
@@ -2991,7 +3149,7 @@ def test_FR_04_bare_account_is_not_login_account(installed, body, want):
 # =====================================================================
 
 @pytest.mark.parametrize("reason,want", [
-    ("資料已存在，略過", "D"), ("前次殘留資料已存在", "D"), ("共用帳號被佔用", "D"), ("訂單被別的測試佔用", "D"),
+    ("資料已存在，略過", "?"), ("前次殘留資料已存在", "?"), ("共用帳號被佔用", "D"), ("訂單被別的測試佔用", "D"),
     ("already exists", "D"),
     ("port 8080 被佔用", "B"), ("埠 5173 已被佔用", "B"), ("Windows 上檔案被佔用（PermissionError）", "B"),
     ("Port 8080 already in use", "B"), ("address already in use", "B"), ("account already in use", "D"),
@@ -3005,6 +3163,14 @@ def test_FR_05_skip_exists_and_occupied_classification(reason, want):
     assert sa.classify(reason) == want
 
 
+@pytest.mark.parametrize("reason", ["資料已存在，略過", "前次殘留資料已存在"])
+def test_FR_05b_existing_is_d_when_switch_off(reason):
+    sa = _import_tool("skip_audit")
+    qc = _import_tool("qa_config")
+    cfg = qc.Config(qc._merge(qc.DEFAULTS, {"skip_audit": {"existing_excludes_d": False}}))
+    assert sa.classify(reason, cfg) == "D"
+
+
 @pytest.mark.parametrize("cmd,secret", [
     ("curl -u admin:S3cret http://x", "S3cret"), ("curl -uadmin:S3cret x", "S3cret"),
     ('curl -u "admin:s3 cret" x', "s3 cret"), ("curl -u 'admin:s3 cret' x", "s3 cret"),
@@ -3016,7 +3182,28 @@ def test_FR_06_user_colon_password_masked(cmd, secret):
     assert secret not in out and "***" in out, out
 
 
-@pytest.mark.parametrize("cmd", ["git log -u", "psql -U postgres db"])
+@pytest.mark.parametrize("cmd,secret,kept", [
+    ("node server.js --redis redis://:s3cretA@cache:6379", "s3cretA", "cache:6379"),          # URL 帳號空白
+    ("app --cs 'Server=x;Pwd=ab cdZ;Database=y'", "cdZ", "Database=y"),                     # 連線字串值含空白
+    ('app "Password=p q rZ;Server=x"', "rZ", "Server=x"),
+    ("x --key abc123secret", "abc123secret", "--key"), ("x --jwt eyJabc", "eyJabc", "--jwt"),
+    ("x --cookie sessionid=abcZ", "abcZ", "--cookie"), ("x --pin 1234", "1234", "--pin"),
+    ("x --otp 123456", "123456", "--otp"), ("curl --header 'Cookie: sid=zzz' http://h/x", "zzz", "http://h/x"),
+    ("DB_KEY=k3yZ app", "k3yZ", "app"), ("export LICENSE_KEY=lic9Z", "lic9Z", "LICENSE_KEY"),
+    ("SESSION_COOKIE=ckZ run", "ckZ", "run"), ("MY_JWT=eyJZ run", "eyJZ", "run"), ("ADMIN_PIN=4321 run", "4321", "run"),
+])
+def test_mask_covers_empty_user_url_conn_string_and_more_secret_args(cmd, secret, kept):
+    eg = _import_tool("env_gates")
+    out = eg.mask_command_line(cmd)
+    assert secret not in out and "***" in out and kept in out, out
+
+
+@pytest.mark.parametrize("cmd", ["git log -u", "psql -U postgres db",
+                                 "x --monkey 3 --spinner on --pinned 1 --keyboard us",
+                                 "x --key-file /a/b.pem --pin-memory true --cookie-jar c.txt",
+                                 "pytest -k key tests/e2e", 'pytest -k "pin or otp" tests/e2e',
+                                 "MONKEY=1 TURKEY=2 app", "pytest -k my_key tests",
+                                 "dotnet run --urls http://localhost:8080"])
 def test_FR_06_user_flag_without_password_untouched(cmd):
     eg = _import_tool("env_gates")
     assert eg.mask_command_line(cmd) == cmd
@@ -3144,3 +3331,473 @@ def test_FR_03_root_folder_output_name(installed, tmp_path):
     installed.tool("run_by_folder.py", ".", "--out-dir", str(out))
     names = sorted(f.name for f in out.glob("*.xml"))
     assert names == ["%2E.xml"], names
+
+
+def test_example_test_assets_per_process_dir(monkeypatch):
+    # 平行跑（xdist worker）各寫自己的檔：同名不同內容不互相覆寫
+    import importlib.util
+    import os
+    path = os.path.join(os.path.dirname(__file__), "..", "skills", "browser-qa", "templates", "examples",
+                        "test_assets.example.py")
+    spec = importlib.util.spec_from_file_location("assets_example", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    monkeypatch.setattr(os, "getpid", lambda: 900001)
+    a = m.text_file("same.txt", "A\n")
+    monkeypatch.setattr(os, "getpid", lambda: 900002)
+    b = m.text_file("same.txt", "B\n")
+    assert a != b and os.path.basename(a) == os.path.basename(b) == "same.txt"
+    assert open(a, encoding="utf-8").read() == "A\n" and open(b, encoding="utf-8").read() == "B\n"
+    assert open(m.png(), "rb").read(4) == b"\x89PNG"
+    # 只收檔名：含路徑分隔、..、磁碟代號的寫到資產目錄外，一律拒絕
+    import pytest as _pt
+    drive = "C" + ":"
+    for bad in ("../x.png", "a/b.png", "a\\b.png", drive + "/x.png", drive + "x.png", "..", ".", ""):
+        with _pt.raises(ValueError):
+            m.png(bad)
+        with _pt.raises(ValueError):
+            m.text_file(bad)
+
+
+def test_conftest_header_inject_only_same_origin_under_api_root():
+    # header 注入只給 API 根網址底下的請求：同前綴的別的網域、別的 port／scheme、/v10 之於 /v1 都不給
+    import ast
+    import os
+    path = os.path.join(os.path.dirname(__file__), "..", "skills", "browser-qa", "templates", "conftest.example.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    fn = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_same_origin", "_under_api_root")]
+    assert len(fn) == 2, "conftest 範本要有 _same_origin 與 _under_api_root"
+    ns = {}
+    exec(compile(ast.Module(body=fn, type_ignores=[]), path, "exec"), ns)
+    f = ns["_under_api_root"]
+    cases = [
+        ("https://api.example.test/v1/x", "https://api.example.test", True),
+        ("https://API.example.test/x", "https://api.example.test", True),
+        ("https://api.example.test/v1/x", "https://api.example.test/v1", True),
+        ("https://api.example.test/v1", "https://api.example.test/v1/", True),
+        ("https://api.example.test.evil.test/x", "https://api.example.test", False),
+        ("https://user@api.example.test.evil.test/x", "https://api.example.test", False),
+        ("https://api.example.test/v10/x", "https://api.example.test/v1", False),
+        ("http://api.example.test/x", "https://api.example.test", False),
+        ("https://api.example.test:8443/x", "https://api.example.test", False),
+        ("https://api.example.test:443/x", "https://api.example.test", True),
+        ("https://api.example.test/x", "https://api.example.test:443", True),
+        ("http://api.example.test:80/x", "http://api.example.test", True),
+        ("https://api.example.test:80/x", "https://api.example.test", False),
+        ("http://api.example.test:443/x", "http://api.example.test", False),
+    ]
+    assert [(u, f(u, r)) for u, r, _ in cases] == [(u, w) for u, _, w in cases]
+
+
+def test_coverage_md_atomic_write_keeps_original_mode(tmp_path, monkeypatch):
+    # 覆寫既有檔時沿用原檔權限（POSIX）；新檔不必；Windows 只有唯讀旗標、帶了反而刪不掉失敗的暫存檔，不做
+    import importlib.util
+    import os
+    monkeypatch.syspath_prepend(str(TOOLS))
+    spec = importlib.util.spec_from_file_location("_cm_mode", str(TOOLS / "coverage_md.py"))
+    cm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cm)
+    calls = []
+    monkeypatch.setattr(cm.shutil, "copymode", lambda src, dst: calls.append((src, os.path.basename(dst))))
+    old = tmp_path / "COVERAGE.md"
+    old.write_text("old\n", encoding="utf-8")
+    new = tmp_path / "NEW.md"
+    monkeypatch.setattr(cm.os, "name", "posix")
+    cm.atomic_write(str(old), "x\n")
+    cm.atomic_write(str(new), "y\n")
+    monkeypatch.setattr(cm.os, "name", "nt")
+    cm.atomic_write(str(old), "z\n")
+    monkeypatch.undo()
+    assert calls == [(str(old), ".COVERAGE.md.tmp-%d" % os.getpid())]
+    assert old.read_text(encoding="utf-8") == "z\n" and new.read_text(encoding="utf-8") == "y\n"
+
+
+def test_conftest_header_inject_not_carried_across_redirect():
+    # header 注入不得跟著轉址送到別的網域：範本要自己送（max_redirects=0）再交回，不用 continue_(headers=…)
+    import os
+    path = os.path.join(os.path.dirname(__file__), "..", "skills", "browser-qa", "templates", "conftest.example.py")
+    src = "\n".join(ln for ln in open(path, encoding="utf-8").read().splitlines() if not ln.lstrip().startswith("#"))
+    assert "continue_(headers=" not in src
+    assert "route.fulfill(response=route.fetch(headers=dict(route.request.headers, **extra), max_redirects=0))" in src
+
+
+def test_playwright_redirect_header_semantics():
+    # 上面那條寫法的依據：continue_(headers=…) 的 header 會沿用到轉址後的別網域請求；fetch(max_redirects=0)＋fulfill 不會
+    import http.server
+    import socketserver
+    import threading
+    import pytest as _pt
+    sp = _pt.importorskip("playwright.sync_api")
+    seen = []
+
+    class Other(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(("other", self.headers.get("X-Test-Token")))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    class Api(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(("api", self.headers.get("X-Test-Token")))
+            self.send_response(302)
+            self.send_header("Location", "http://localhost:%d/x" % other.server_address[1])
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    other = socketserver.TCPServer(("127.0.0.1", 0), Other)
+    api = socketserver.TCPServer(("127.0.0.1", 0), Api)
+    for s in (other, api):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    root = "http://127.0.0.1:%d/api" % api.server_address[1]
+    try:
+        with sp.sync_playwright() as p:
+            try:
+                br = p.chromium.launch()
+            except Exception as exc:
+                _pt.skip("chromium 不可用：%s" % type(exc).__name__)
+            results = {}
+            for mode in ("continue", "fetch"):
+                del seen[:]
+                page = br.new_page()
+
+                def _make(mode):
+                    # 處理函式只能收 route（收兩個參數時 Playwright 會把第二個換成 request）
+                    def _route(route):
+                        if route.request.url.startswith(root):
+                            h = dict(route.request.headers, **{"X-Test-Token": "SECRET"})
+                            if mode == "continue":
+                                route.continue_(headers=h)
+                            else:
+                                route.fulfill(response=route.fetch(headers=h, max_redirects=0))
+                        else:
+                            route.continue_()
+                    return _route
+                page.route("**/*", _make(mode))
+                page.goto(root + "/away")
+                page.close()
+                results[mode] = list(seen)
+            br.close()
+    finally:
+        for s in (other, api):
+            s.shutdown()
+            s.server_close()
+    assert results["continue"] == [("api", "SECRET"), ("other", "SECRET")], results
+    assert results["fetch"] == [("api", "SECRET"), ("other", None)], results
+
+
+def test_baseline_upgrade_one_legacy_fingerprint_to_many():
+    # 舊版把同一呼叫的多處算成一筆；升級要把那筆換成本版的每一處，不能只留最後一處（其餘被當成新增）
+    import sys
+    sys.path.insert(0, str(TOOLS))
+    import baseline as bl
+    import i18n_locator_check as ilc
+    rows = [{"file": "a.py", "kind": "get_by_text", "sig": 'get_by_text("x")', "text": "x",
+             "line_text": t, "is_assert": False}
+            for t in ('page.get_by_text("x").click()', 'loc = page.get_by_text("x")')]
+    legacy = ilc.legacy_map(rows, "line")
+    new, n = bl.upgrade({ilc.fingerprint(rows[0], "call")}, legacy)
+    added, _kept = bl.split({ilc.fingerprint(r, "line") for r in rows}, new)
+    assert n == 1 and added == set(), (new, added)
+    # 已是本版指紋的不換；沒有對應的照留
+    cur = ilc.fingerprint(rows[0], "line")
+    assert bl.upgrade({cur, "other|x"}, legacy) == ({cur, "other|x"}, 0)
+
+
+def test_identity_swap_restore_drops_swapped_keys(monkeypatch):
+    # 還原不得從測試行程繼承切換用的身分變數（測試行程剛好設了同名變數時會還原不回預設身分）
+    import importlib.util
+    import os
+    path = os.path.join(os.path.dirname(__file__), "..", "skills", "browser-qa", "templates", "examples",
+                        "identity_swap.example.py")
+    spec = importlib.util.spec_from_file_location("identity_swap_example", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    envs = []
+
+    terminated = []
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            terminated.append(self)
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    def fake_popen(cmd, env=None, **kw):
+        envs.append(dict(env))
+        return FakeProc()
+    monkeypatch.setattr(m, "SERVICE_CMD", [__file__])
+    monkeypatch.setattr(m.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(m, "_port_open", lambda port: False)
+    monkeypatch.setattr(m, "_verify", lambda want: None)
+    monkeypatch.setattr(m, "STARTUP_TIMEOUT_S", 0)
+    monkeypatch.setenv("QA_TENANT_ID", "from-runner")
+    import pytest as _pt
+    with _pt.raises(RuntimeError):     # 健康檢查逾時（0 秒）：仍要走還原
+        with m.swap_identity({"QA_TENANT_ID": "other"}, expected_identity="other"):
+            pass
+    assert envs[0]["QA_TENANT_ID"] == "other"
+    assert "QA_TENANT_ID" not in envs[-1], envs[-1].get("QA_TENANT_ID")
+    # 切換與還原兩次都健康檢查逾時：兩個程序都要收掉，不留著佔 port
+    assert len(terminated) == len(envs) == 2 and m._proc is None, (terminated, m._proc)
+    # 有給 default_env 的鍵照 default_env
+    envs.clear()
+    with _pt.raises(RuntimeError):
+        with m.swap_identity({"QA_TENANT_ID": "other"}, "other", default_env={"QA_TENANT_ID": "base"}):
+            pass
+    assert envs[-1]["QA_TENANT_ID"] == "base"
+
+
+
+def _conftest_func(name, ns):
+    import ast
+    import os
+    path = os.path.join(os.path.dirname(__file__), "..", "skills", "browser-qa", "templates", "conftest.example.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    fn = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name]
+    assert fn, "conftest 範本要有 %s" % name
+    exec(compile(ast.Module(body=fn, type_ignores=[]), path, "exec"), ns)
+    return ns[name], open(path, encoding="utf-8").read()
+
+
+def test_conftest_tls_plan_scopes_relaxation_to_localhost():
+    # ignore_https_errors 是整個 context 的設定：沒明寫時 Chromium 改用只放寬本機的啟動旗標，不開整個 context
+    import types
+    env = types.SimpleNamespace(is_local_host=lambda u: "localhost" in u or "127.0.0.1" in u)
+    plan, src = _conftest_func("_tls_plan", {"_env": env})
+    assert plan(None, "https://localhost:5173/", "chromium") == (False, ["--allow-insecure-localhost"])
+    assert plan(None, "https://qa.example.com/", "chromium") == (False, ["--allow-insecure-localhost"])
+    assert plan(None, "https://localhost:5173/", "firefox") == (True, [])
+    assert plan(None, "https://qa.example.com/", "webkit") == (False, [])
+    assert plan(True, "https://qa.example.com/", "chromium") == (True, [])
+    assert plan(False, "https://localhost:5173/", "chromium") == (False, [])
+    # 兩個 fixture 都用同一份判斷
+    assert "def browser_type_launch_args(browser_type_launch_args, browser_name)" in src
+    assert src.count("_tls_plan(_env.BROWSER.get(\"ignore_https_errors\"), _env.WEB_BASE_URL, browser_name)") == 2
+
+
+def test_chromium_allow_insecure_localhost_only_relaxes_local_hosts(tmp_path):
+    # _tls_plan 的依據：--allow-insecure-localhost 讓本機自簽憑證過，非本機網域照驗；ignore_https_errors 連遠端都不驗
+    import datetime
+    import http.server
+    import ipaddress
+    import ssl
+    import threading
+    import pytest as _pt
+    sp = _pt.importorskip("playwright.sync_api")
+    _pt.importorskip("cryptography")
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=2))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost"), x509.DNSName("far.example.test"),
+                                                        x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), False)
+            .sign(key, hashes.SHA256()))
+    cp, kp = tmp_path / "c.pem", tmp_path / "k.pem"
+    cp.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    kp.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                     serialization.NoEncryption()))
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(cp), str(kp))
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    urls = {"local": "https://localhost:%d/" % port, "far": "https://far.example.test:%d/" % port}
+    got = {}
+    try:
+        with sp.sync_playwright() as p:
+            for label, args, kw in (("flag", ["--allow-insecure-localhost"], {}), ("ctx", [], {"ignore_https_errors": True})):
+                try:
+                    br = p.chromium.launch(args=args + ["--host-resolver-rules=MAP far.example.test 127.0.0.1"])
+                except Exception as exc:
+                    _pt.skip("chromium 不可用：%s" % type(exc).__name__)
+                page = br.new_context(**kw).new_page()
+                for n, u in urls.items():
+                    try:
+                        page.goto(u, timeout=10000)
+                        got[(label, n)] = "ok"
+                    except Exception as exc:
+                        got[(label, n)] = "CERT" if "CERT" in str(exc) else str(exc)[:60]
+                br.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert got == {("flag", "local"): "ok", ("flag", "far"): "CERT", ("ctx", "local"): "ok", ("ctx", "far"): "ok"}, got
+
+
+def test_conftest_api_context_only_sends_to_api_origin():
+    # 身分 header 是整個 request context 的設定：手寫別台的絕對網址（或 //主機/）會把 token 送過去（實測），
+    # 範本的 api_context 外層在送出前就擋
+    import ast
+    import http.server
+    import os
+    import threading
+    import pytest as _pt
+    sp = _pt.importorskip("playwright.sync_api")
+    path = os.path.join(os.path.dirname(__file__), "..", "skills", "browser-qa", "templates", "conftest.example.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    keep = ("_same_origin", "_api_url_ok", "_ApiOnlyContext")
+    nodes = [n for n in tree.body if getattr(n, "name", None) in keep
+             or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in ("_REL_URL", "_ABS_URL"))]
+    assert len(nodes) == 5
+    ns = {}
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), path, "exec"), ns)
+    src = open(path, encoding="utf-8").read()
+    assert "yield _ApiOnlyContext(ctx, _env.API_BASE_URL)" in src.split("def api_context(playwright):", 1)[1]
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.server.server_address[1], self.headers.get("Authorization")))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    api = http.server.HTTPServer(("127.0.0.1", 0), H)
+    other = http.server.HTTPServer(("127.0.0.1", 0), H)
+    for s in (api, other):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    a, o = api.server_address[1], other.server_address[1]
+    root = "http://127.0.0.1:%d/api" % a
+    blocked = []
+    try:
+        with sp.sync_playwright() as p:
+            ctx = p.request.new_context(base_url=root, extra_http_headers={"Authorization": "Bearer probe"})
+            wrapped = ns["_ApiOnlyContext"](ctx, root)
+            assert wrapped.get("/api/x").status == 200
+            assert wrapped.get("http://127.0.0.1:%d/api/y" % a).status == 200
+            assert wrapped.get(url="/api/kw").status == 200          # 關鍵字傳網址也行
+            # 反斜線寫法：Playwright 照 WHATWG 解析成別台，Python urljoin 卻當同台相對路徑——一律擋
+            bs = chr(92)
+            # 三斜線：Playwright 略過多餘斜線、把第一段當主機，Python 的 urlsplit 卻判成沒有主機的同台路徑
+            tgt = "localhost:%d/x" % o
+            for url in ("http://" + tgt, "//" + tgt, "http://127.0.0.1:%d/x" % o,
+                        bs + bs + tgt, "/" + bs + tgt, "///" + tgt, "http:///" + tgt, "hTtP:///" + tgt,
+                        "http:////" + tgt, " //" + tgt, "http://127.0.0.1:%d@" % a + tgt):
+                try:
+                    wrapped.get(url)
+                except ValueError as exc:
+                    blocked.append("API_BASE_URL" in str(exc))
+            # 沒有外層時，同一個 context 打別台會把 token 送過去（擋的理由）
+            ctx.get("http://localhost:%d/raw" % o)
+            ctx.dispose()
+    finally:
+        for s in (api, other):
+            s.shutdown()
+            s.server_close()
+    assert blocked == [True] * 11, blocked
+    assert [x for x in seen if x[0] == o] == [(o, "Bearer probe")], seen
+    assert [x for x in seen if x[0] == a] == [(a, "Bearer probe")] * 3, seen
+
+
+def test_api_recorder_wait_for_returns_first_and_count_returns_latest():
+    # wait_for 說的是「第一筆」：已攔到多筆時要回最早那筆；要最新那筆用 wait_for_count
+    import ast
+    import os
+    import time as _time
+    path = os.path.join(os.path.dirname(__file__), "..", "skills", "browser-qa", "templates", "helpers", "api.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    nodes = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ApiRecorder"]
+    ns = {"time": _time}
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), path, "exec"), ns)
+
+    class Page:
+        def on(self, *_a):
+            pass
+
+        def wait_for_timeout(self, _ms):
+            pass
+
+    class Resp:
+        def __init__(self, v):
+            self.v = v
+
+        def json(self):
+            return {"n": self.v}
+
+    rec = ns["ApiRecorder"](Page())
+    rec._calls[:] = [{"url": "/api/list?p=%d" % i, "status": 200, "method": "GET", "request_body": None,
+                      "_resp": Resp(i)} for i in (1, 2)]
+    assert rec.wait_for(Page(), "/api/list")["json"] == {"n": 1}
+    assert rec.wait_for_count(Page(), "/api/list", 2)["json"] == {"n": 2}
+    assert rec.wait_for(Page(), "/api/none", timeout=0) is None
+
+
+def test_conftest_api_context_does_not_follow_redirects():
+    # api_context 帶身分 header：跟著轉址會把 token 送到別的主機（實測如下），範本要 max_redirects=0
+    import http.server
+    import threading
+    import pytest as _pt
+    sp = _pt.importorskip("playwright.sync_api")
+    _f, src = _conftest_func("_api_headers", {})
+    body = src.split("def api_context(playwright):", 1)[1].split("\ndef ", 1)[0]
+    assert "max_redirects=0" in body and "extra_http_headers=_api_headers()" in body
+    seen = []
+
+    class Other(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    other = http.server.HTTPServer(("127.0.0.1", 0), Other)
+
+    class Api(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "http://localhost:%d/x" % other.server_address[1])
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    api = http.server.HTTPServer(("127.0.0.1", 0), Api)
+    for s in (other, api):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    status = {}
+    try:
+        with sp.sync_playwright() as p:
+            for label, kw in (("follow", {}), ("no_follow", {"max_redirects": 0})):
+                del seen[:]
+                ctx = p.request.new_context(base_url="http://127.0.0.1:%d" % api.server_address[1],
+                                            extra_http_headers={"Authorization": "Bearer probe"}, **kw)
+                status[label] = (ctx.get("/api/x").status, list(seen))
+                ctx.dispose()
+    finally:
+        for s in (other, api):
+            s.shutdown()
+            s.server_close()
+    assert status == {"follow": (200, ["Bearer probe"]), "no_follow": (302, [])}, status

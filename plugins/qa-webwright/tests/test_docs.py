@@ -8,7 +8,7 @@ import pytest
 
 from conftest import PLUGIN, SKILL
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 # 來源專案禁字：與 test_review_fixes.H3_BANNED 同一份（不分大小寫、ASCII 縮寫用字界；拆開寫免得本檔自己命中）
 from test_review_fixes import H3_BANNED  # noqa: E402
 
@@ -211,3 +211,45 @@ def test_readme_pretool_gate_section():
                  "guard-report-output", "guard-browser-nav"):
         assert "| %s |" % gate in grammar, gate
 
+
+def test_example_tests_carry_level_marker():
+    """範例裡的 test 函式一律帶 P0／P1／P2 marker（照抄改名後才不會被分級 smoke 靜默漏掉）。"""
+    import ast
+    assert _missing_level_markers(SKILL / "templates" / "examples") == []
+    # 判讀本身：同檔有標與沒標混雜、async def、class 內的 test、前一個函式本體裡剛好有 marker 字樣
+    sample = ("import pytest\n\n\n@pytest.mark.P1\ndef test_a():\n    x = 'pytest.mark.P1'\ndef test_b():\n    pass\n\n\n"
+              "async def test_c():\n    pass\n\n\n@pytest.mark.P2\nclass TestK:\n    def test_k(self):\n        pass\n\n\n"
+              "class TestT:\n    @pytest.mark.parametrize('x', [\n        1,\n    ])\n    def test_d(self, x):\n        pass\n")
+    assert _missing_level_markers_in(ast.parse(sample)) == ["test_b", "test_c", "test_d"]
+
+
+def _missing_level_markers_in(tree):
+    """沒帶 P0／P1／P2 的 test 函式名：函式自己的裝飾器、所在 class 的裝飾器、模組層 pytestmark 任一有即算。"""
+    import ast
+
+    def has_level(nodes):
+        return any(ast.unparse(n).split("(")[0].rsplit(".", 1)[-1] in ("P0", "P1", "P2") for n in nodes)
+
+    if any(isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "pytestmark" for t in n.targets)
+           and has_level([n.value] if not isinstance(n.value, (ast.List, ast.Tuple)) else n.value.elts)
+           for n in tree.body):
+        return []
+    missing = []
+
+    def visit(body, inherited):
+        for n in body:
+            if isinstance(n, ast.ClassDef):
+                visit(n.body, inherited or has_level(n.decorator_list))
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_"):
+                if not (inherited or has_level(n.decorator_list)):
+                    missing.append(n.name)
+    visit(tree.body, False)
+    return missing
+
+
+def _missing_level_markers(folder):
+    import ast
+    out = []
+    for p in sorted(folder.glob("*.py")):
+        out += ["%s:%s" % (p.name, n) for n in _missing_level_markers_in(ast.parse(p.read_text(encoding="utf-8")))]
+    return out

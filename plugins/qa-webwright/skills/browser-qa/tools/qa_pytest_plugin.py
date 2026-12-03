@@ -7,6 +7,11 @@
      收集期 skip（@pytest.mark.skip/skipif 裝飾器）不計——開跑前就知道不適用是誠實的形式。
   3. 總結區：印 COVERAGE 漂移狀態（drift 0/0/0 才算 codify 完成）與 skip 分類。
   4. 環境閘：port 歸屬（QA_EXPECT_WORKTREE）、依 fixture 圖檢查必要環境變數（見 env_gates.py）。
+  5. 衛生閘（參數檔 hygiene_gate.enabled=true 才啟動）：pytest 啟動時跑一次全庫檢查
+     （預設 `tools/hardcode_check.py all --baseline`），有新增阻擋類違規 → 整輪中止（exit 4）。
+     寫檔時的 hook 只看得到「這次寫的那支檔」，helpers/ 改一行可能讓全庫幾十支測試開始借資料——這裡補全庫視角。
+     檢查器崩潰或逾時同樣中止（fail-closed）；逃生門 QA_SKIP_HYGIENE_GATE=1（相容 E2E_SKIP_HYGIENE_GATE），
+     跳過時明示「已跳過」。xdist worker 不重跑。
 
 ⚠ 兩個踩過的坑：
   - `pytest_terminal_summary` 跑在 `pytest_sessionfinish` **之後**。exit code 閘若靠 summary
@@ -109,6 +114,49 @@ def pytest_configure(config):
     config._qa_static_skips = 0
     config._qa_started_at = runs_db.utc_now_iso()
     _STATE["config"] = config
+    try:
+        _register_smoke_markers(config)
+        _STATE["ini_notes"] = _python_files_notes(config)
+    except Exception:  # noqa: BLE001 — 標記註冊與設定提醒是輔助，不得讓整輪炸掉
+        _STATE["ini_notes"] = []
+
+
+def _smoke_marker_names(path):
+    """SMOKE.json 的 levels 篩選式裡出現的標記名（and／or／not 與括號除外）。"""
+    import json
+    import re
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            levels = (json.load(fh) or {}).get("levels") or {}
+    except (OSError, ValueError, AttributeError):
+        return []
+    names = []
+    for expr in levels.values() if isinstance(levels, dict) else ():
+        for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", expr if isinstance(expr, str) else ""):
+            if tok not in ("and", "or", "not") and tok not in names:
+                names.append(tok)
+    return names
+
+
+def _register_smoke_markers(config):
+    """上線前健檢以 `-m P0` 這類標記挑測試：專案的 pytest 設定沒註冊時由這裡補註冊
+    （否則是未註冊標記警告，遇 --strict-markers 直接失敗）。已註冊的不動。"""
+    # <專案根>/tests/Project_Detail/SMOKE.json（tests/e2e 的上一層就是 tests/）
+    path = os.path.join(os.path.dirname(qa_config.e2e_root()), "Project_Detail", "SMOKE.json")
+    known = {str(m).split(":", 1)[0].split("(", 1)[0].strip() for m in config.getini("markers")}
+    for name in _smoke_marker_names(path):
+        if name not in known:
+            config.addinivalue_line("markers", "%s: 上線前健檢等級標記（SMOKE.json levels）" % name)
+
+
+def _python_files_notes(config):
+    """三層登記只認 `test_*.py` 的模組層函式：pytest 設定若另收其他檔名樣式，那些測試會跑但不在漂移稽核裡——明講。"""
+    pats = [p for p in config.getini("python_files") or [] if p]
+    extra = [p for p in pats if p != "test_*.py"]
+    if not extra:
+        return []
+    return ["[qa-webwright] pytest 設定的 python_files 另收 %s：符合這些樣式的測試檔會被執行，但三層登記（COVERAGE／drift）"
+            "只認 test_*.py——建議在 pytest.ini 設 python_files = test_*.py" % "、".join(extra)]
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -207,15 +255,73 @@ def pytest_testnodedown(node, error):
 
 
 def pytest_sessionstart(session):
-    """port 歸屬閘：QA_EXPECT_WORKTREE 未設不檢查；不符 pytest.exit(3)。"""
+    """port 歸屬閘：QA_EXPECT_WORKTREE 未設不檢查；不符 pytest.exit(3)。之後跑衛生閘（見檔頭第 5 點）。"""
     try:
         ok, lines = env_gates.port_guard_check()
     except Exception:  # noqa: BLE001 — 閘本身故障不擋跑
-        return
+        ok, lines = True, []
     if not ok:
         pytest.exit("\n" + "\n".join(lines), returncode=3)
     # 通過但有說明（查不到歸屬、參數檔沒設 port 而略過）：總結區照印，不得無聲略過
     _STATE["port_notes"] = list(lines or [])
+    _hygiene_gate(session)
+
+
+def _hygiene_gate(session):
+    if hasattr(session.config, "workerinput"):
+        return   # xdist worker：控制端已檢查過
+    try:
+        cfg = qa_config.load()
+    except qa_config.ConfigError as exc:
+        pytest.exit("[hygiene-gate] 參數檔錯誤，無法判斷衛生閘設定，整輪中止：%s" % exc, returncode=4)
+    gate = cfg.get("hygiene_gate") or {}
+    if not gate.get("enabled"):
+        return
+    import subprocess
+    import sys
+    tr = session.config.pluginmanager.get_plugin("terminalreporter")
+
+    def say(msg, **markup):
+        if tr is not None:
+            tr.write_line(msg, **markup)
+        else:
+            sys.stderr.write(msg + "\n")
+
+    code = int(gate.get("exit_code") or 4)
+    skip_env = [e for e in gate.get("skip_env") or [] if e]
+    hit = next((e for e in skip_env if os.environ.get(e, "").strip() == "1"), None)
+    if hit:
+        say("[hygiene-gate] ⚠ 已跳過測試資產衛生檢查（%s=1）——本輪未驗證有無新增硬編／直寫 DB 違規" % hit,
+            yellow=True, bold=True)
+        return
+    cmd = list(gate.get("command") or [])
+    escape = "緊急要先跑可設 %s=1" % skip_env[0] if skip_env else "不需要此閘就把 hygiene_gate.enabled 改 false"
+    if not cmd:
+        pytest.exit("[hygiene-gate] hygiene_gate.command 是空的，整輪中止（不設定請把 enabled 改 false）", returncode=code)
+    if cmd[0].endswith(".py"):
+        cmd = [sys.executable] + cmd
+    # 印進 pytest 輸出（常被存成紀錄檔）的都先遮罩：重跑指令、例外、檢查器的輸出
+    # （寫死值檢查會原樣列出命中的那一行，可能就是一段帳密或 token）
+    mask = env_gates.mask_command_line
+    shown = mask(" ".join(cmd[1:] if cmd[0] == sys.executable else cmd))
+    try:
+        proc = subprocess.run(cmd, cwd=cfg.root, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+                              timeout=float(gate.get("timeout_s") or 600))
+    except Exception as exc:  # noqa: BLE001 — 檢查器跑不起來也要擋，不可默默放行
+        pytest.exit("[hygiene-gate] 測試資產衛生檢查無法執行，整輪中止：%s（%s）" % (mask(repr(exc)), escape), returncode=code)
+    if proc.returncode == 0:
+        say("[hygiene-gate] 測試資產衛生檢查通過（無新增阻擋類違規）", green=True)
+        return
+    # 清單只印一次；pytest.exit 的訊息會在開頭與結尾各印一遍，只放一行原因
+    for ln in ((proc.stdout or "") + (proc.stderr or "")).rstrip().splitlines():
+        say(mask(ln))
+    if proc.returncode == 1:
+        reason = "有新增阻擋類違規（未登錄 baseline），清單見上"
+    else:
+        reason = "檢查器異常結束（exit %s），輸出見上" % proc.returncode
+    pytest.exit("[hygiene-gate] 測試資產衛生檢查未通過，整輪中止：%s。重跑：cd tests/e2e && python %s"
+                "（修掉違規或掛就地 SCAN-REVIEWED 標籤；%s）" % (reason, shown, escape), returncode=code)
 
 
 def _will_skip(item):
@@ -240,7 +346,13 @@ def pytest_collection_modifyitems(session, config, items):
     trylast：排在 pytest 自己的 -k／-m 篩選之後——被排除、或收集期就標了 skip 的測試不會跑，不得因它們缺環境件擋整輪。
     """
     try:
-        problems = env_gates.fixture_env_problems([it for it in items if not _will_skip(it)])
+        live = [it for it in items if not _will_skip(it)]
+        for it in live:
+            try:
+                it._qa_e2e_nodeid = _e2e_nodeid(it)
+            except Exception:  # noqa: BLE001
+                pass
+        problems = env_gates.fixture_env_problems(live, option=config.getoption)
     except Exception:  # noqa: BLE001
         return
     if problems:
@@ -252,7 +364,11 @@ def pytest_sessionfinish(session, exitstatus):
     try:
         reports = getattr(config, "_qa_reports", [])
         if reports:
-            batch = os.environ.get("QA_BATCH") or os.environ.get("E2E_BATCH") or "adhoc"
+            try:
+                bcfg = qa_config.load()
+            except qa_config.ConfigError:
+                bcfg = None
+            batch = runs_db.batch_name(bcfg)
             # pytest-xdist：每個 worker 各自 sessionfinish；共用控制端發的 testrunuid 當 run_id，
             # 資料夾摘要才會把所有 worker 的結果算進同一次執行（否則只取到其中一個 worker）
             winput = getattr(config, "workerinput", None)
@@ -286,7 +402,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     else:
         # 只印相對 tests/e2e 的路徑：完整本機路徑會跟著 pytest 輸出進日誌
         tr.write_line("qa-webwright: recorded %d result(s) → tests/e2e/.runs/results.sqlite" % _STATE["recorded"])
-    for note in _STATE.get("port_notes") or []:
+    for note in (_STATE.get("port_notes") or []) + (_STATE.get("ini_notes") or []):
         tr.write_line(note)
 
     # COVERAGE 漂移：只在三層模式（有參數檔或已有 COVERAGE）時印

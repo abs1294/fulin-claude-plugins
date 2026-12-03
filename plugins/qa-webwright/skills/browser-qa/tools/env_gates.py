@@ -198,8 +198,14 @@ def _process_cwd(pid, run):
 # 值不吃引號：-H "X-Api-Key: abc" 遮成 "X-Api-Key: ***"（收尾引號保留）
 _SECRET_ARG = re.compile(
     r"((?:--?|/)?(?:[\w-]*(?:password|passwd|pwd|pass(?![a-z])|token|secret|api[-_]?key|apikey"
-    r"|(?:private|session|access|signing|client)[-_]?key|auth|credential)[\w-]*)"
+    r"|(?:private|session|access|signing|client)[-_]?key|auth|credential"
+    # 這幾個只認「名稱就是這個字」且確定是參數名：前面接 -（--key、--ssh-key）或後面接 = :（key=…、Cookie: …）。
+    # 後面接 = : 時前面可接底線（DB_KEY=…、SESSION_COOKIE=…），不可接英數字（MONKEY=1 不是祕密）。
+    # --key-file 路徑、--pin-memory、--cookie-jar 檔名不是祕密；pytest -k key 的 key 是值、後面的路徑也不是祕密
+    r"|(?<=-)(?:jwt|cookie|otp|key|pin)(?![\w-])|(?<![A-Za-z0-9-])(?:jwt|cookie|otp|key|pin)(?=\s*[=:]))[\w-]*)"
     r"(?:\s*[=:]\s*|\s+))(\"[^\"]*\"|'[^']*'|[^\s\"']+)", re.I)
+# 連線字串（引號內以 ; 分段）裡的密碼：值可含空白，遮到下一個 ; 或收尾引號為止
+_CONN_PASS = re.compile(r"((?:^|(?<=[;\"']))\s*(?:password|pwd)\s*=\s*)([^;\"']*)", re.I)
 # -u／-U／--user 後的「帳號:密碼」：可黏寫（-uadmin:pw）、可用引號包（含空白的密碼整段遮）
 _USER_PASS = re.compile(r"((?:\s|^)(?:-[uU]|--user)(?:\s+|=)?)"
                         r"(?:(\"[^\":]*:)[^\"]*(\")|('[^':]*:)[^']*(')|([^\s:\"']+:)\S+)")
@@ -223,9 +229,10 @@ def mask_command_line(cmd):
     # scheme 後的祕密先遮（否則 Authorization: 的遮罩只吃掉 "Bearer" 這個字，後面的 token 照樣露出）
     s = _AUTH_SCHEME.sub(lambda m: m.group(1) + m.group(2) + "***", cmd or "")
     s = _SECRET_ARG.sub(lambda m: m.group(1) + "***", s)
+    s = _CONN_PASS.sub(lambda m: m.group(1) + "***", s)     # 上一步只遮到空白前；連線字串的值遮到下一個 ; 為止
     s = _SHORT_P.sub(lambda m: m.group(1) + "***", s)
     s = _USER_PASS.sub(_mask_user_pass, s)                  # curl -u user:pass、--user user:pass
-    return re.sub(r"(://[^/\s:@]+:)[^@\s]+@", r"\1***@", s)   # URL 內嵌的帳密
+    return re.sub(r"(://[^/\s:@]*:)[^@\s]+@", r"\1***@", s)   # URL 內嵌的帳密（帳號可空：redis://:pw@host）
 
 
 # 家目錄前綴（/Users/<名>、/home/<名>、C:\Users\<名>）：使用者名稱不得印出（名稱可含空白）。
@@ -349,14 +356,141 @@ def port_guard_check(expect=None, cfg=None, env=None, owner_fn=None, backend=Non
 
 # ---------------- (b) fixture 圖 → 必要環境變數 ----------------
 
-def fixture_env_problems(items, cfg=None, env=None):
-    """回傳 [(requirement, 缺的變數 list, 觸發的 nodeid, 觸發的 fixture list)]。"""
+_PROBE_CACHE = {}
+
+
+def _nodeid_hit(nodeid, globs):
+    import fnmatch
+    nid = (nodeid or "").replace("\\", "/")
+    for g in globs:
+        if fnmatch.fnmatchcase(nid, g) or fnmatch.fnmatchcase(nid.split("::", 1)[0], g):
+            return g
+    return None
+
+
+def _value_of(source, env, option):
+    """require_equal 的值來源：`option:<pytest 選項名>`（例 option:base_url）或環境變數名。"""
+    if source.startswith("option:"):
+        try:
+            v = option(source[7:]) if option else None
+        except Exception:  # noqa: BLE001 — 選項不存在（外掛沒裝）視為沒帶
+            v = None
+        return "" if v is None else str(v)
+    return str(env.get(source, "") or "")
+
+
+def _norm_url(v):
+    """require_equal 的比對值：網址忽略尾斜線（https://h/ 與 https://h 視為同一站）；其他值（token、密碼）原樣比，只去前後空白。"""
+    s = v.strip()
+    return s.rstrip("/") if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", s) else s
+
+
+def _shown(v):
+    """require_equal 不符時印出的值：網址照印（內嵌帳密與 token 類參數遮掉），其他值只印長度——
+    比對對象可能是 token、密碼這類環境變數，原值不得進終端或報告。"""
+    if not v:
+        return "（未帶）"
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", v.strip()):
+        return mask_command_line(v.strip())
+    return "***（長度 %d）" % len(v)
+
+
+def shown_url(url):
+    """訊息裡要印網址時一律經這裡：內嵌帳密與 token 類參數遮掉（探測失敗、導向目的地等）。"""
+    return mask_command_line(str(url or ""))
+
+
+_LOCAL_HOST = re.compile(r"^(localhost|127(?:\.\d{1,3}){3}|::1|0\.0\.0\.0|(?:[a-z0-9-]+\.)+localhost)$", re.I)
+
+
+def _is_local_host(url):
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(url).hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    return bool(_LOCAL_HOST.match(host))
+
+
+def scoped_opener(*extra_handlers):
+    """HTTP(S) opener：憑證驗不驗看「這一跳」連的主機——本機開發站（自簽憑證）不驗，其餘照常驗憑證與主機名。
+    逐跳判斷：本機服務 302 導到遠端時，遠端那一跳照樣驗，不沿用本機的寬鬆設定。"""
+    import http.client
+    import ssl
+    import urllib.request
+
+    strict = ssl.create_default_context()
+    relaxed = ssl.create_default_context()
+    relaxed.check_hostname = False
+    relaxed.verify_mode = ssl.CERT_NONE
+
+    class _PerHostHTTPS(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            ctx = relaxed if _is_local_host("https://" + req.host) else strict
+            return self.do_open(http.client.HTTPSConnection, req, context=ctx)
+
+    return urllib.request.build_opener(*(list(extra_handlers) + [_PerHostHTTPS()]))
+
+
+def http_probe(probe, env):
+    """行為探測：對真實服務 GET 一次，回 (ok, 說明)。同一次 fixture_env_problems 檢查內同一網址只探一次（每次檢查開頭清快取）。"""
+    import ssl
+    import urllib.error
+    import urllib.request
+    base = env.get(probe["url_env"], "") if probe.get("url_env") else probe.get("url", "")
+    if not str(base).strip():
+        return False, "探測網址沒設（%s）" % (probe.get("url_env") or "probe.url")
+    url = str(base).rstrip("/") + "/" + str(probe.get("path") or "").lstrip("/") if probe.get("path") else str(base)
+    key = (url, probe.get("expect_status"), probe.get("expect_regex"))
+    if key in _PROBE_CACHE:
+        return _PROBE_CACHE[key]
+    want = int(probe.get("expect_status") or 200)
+    # 本機開發站常是自簽憑證，只對本機略過驗證；遠端站（含被導向過去的那一跳）照常驗憑證與主機名
+    fetch = scoped_opener().open   # 發 HTTP 請求，不是開檔
+    try:
+        with fetch(url, timeout=float(probe.get("timeout_s") or 10)) as resp:
+            status, body = resp.status, resp.read(2_000_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        # 4xx／5xx 也可能正是預期回應（expect_status＝401 配 expect_regex）：本文照讀，不丟
+        try:
+            body = exc.read(2_000_000).decode("utf-8", "replace") if exc.fp else ""
+        except Exception:  # noqa: BLE001 — 本文讀不到就當空字串，狀態碼仍照比
+            body = ""
+        status = exc.code
+    except Exception as exc:  # noqa: BLE001 — 連不上、逾時都是「探測失敗」
+        res = (False, "探測 %s 失敗：%s" % (shown_url(url), type(exc).__name__))
+        _PROBE_CACHE[key] = res
+        return res
+    if status != want:
+        res = (False, "探測 %s 回 %s（預期 %s）" % (shown_url(url), status, want))
+    elif probe.get("expect_regex") and not re.search(probe["expect_regex"], body):
+        res = (False, "探測 %s 的回應不含預期內容（%s）" % (shown_url(url), probe["expect_regex"]))
+    else:
+        res = (True, "")
+    _PROBE_CACHE[key] = res
+    return res
+
+
+def fixture_env_problems(items, cfg=None, env=None, option=None):
+    """回傳 [(requirement, 問題 list, 觸發的 nodeid, 觸發的 fixture／nodeid 樣式 list)]。
+
+    觸發條件（任一）：本輪收集到的測試用到 fixtures 之一，或 nodeid 符合 nodeid_globs 之一（fnmatch；
+    沒有專屬 fixture 的環境件，例如某資料夾一律要另一組服務）。觸發後依序檢查：
+      env           這些環境變數要有值
+      require_equal 這些值來源要彼此相等（`option:<pytest 選項名>` 或環境變數名；網址比對忽略尾斜線）
+      probe         對真實服務做一次行為探測（kind=http_get：url_env／url＋path，expect_status 預設 200、expect_regex）
+    option：取 pytest 選項值的函式（config.getoption）；沒給時 option: 來源視為沒帶。
+    """
     cfg = cfg or qa_config.load()
     env = os.environ if env is None else env
+    # 探測快取只在這一次檢查內有效（同一網址被多條需求共用時只探一次）；下一次呼叫一律重探，
+    # 服務在兩次檢查之間起來了就會看到（不把上一次的失敗帶過來）
+    _PROBE_CACHE.clear()
     problems = []
     for req in cfg.get("env_requirements") or []:
         fixtures = set(req.get("fixtures") or [])
-        if not fixtures:
+        globs = [g for g in req.get("nodeid_globs") or [] if g]
+        if not fixtures and not globs:
             continue
         trigger = None
         for it in items:
@@ -364,9 +498,26 @@ def fixture_env_problems(items, cfg=None, env=None):
             if hit:
                 trigger = (getattr(it, "nodeid", "?"), sorted(hit))
                 break
+            g = _nodeid_hit(getattr(it, "_qa_e2e_nodeid", None) or getattr(it, "nodeid", ""), globs) if globs else None
+            if g:
+                trigger = (getattr(it, "nodeid", "?"), ["nodeid 符合 %s" % g])
+                break
         if trigger is None:
             continue
         missing = [v for v in req.get("env") or [] if not str(env.get(v, "")).strip()]
+        eq = [s for s in req.get("require_equal") or [] if s]
+        if len(eq) >= 2 and not missing:
+            vals = [(s, _value_of(s, env, option)) for s in eq]
+            if len({_norm_url(v) for _s, v in vals}) > 1:
+                missing.append("以下值必須相同：" + "、".join("%s=%s" % (s, _shown(v)) for s, v in vals))
+        if isinstance(req.get("probe"), dict) and not missing:
+            kind = req["probe"].get("kind") or "http_get"
+            if kind != "http_get":
+                missing.append("probe.kind 只支援 http_get（實際 %s）" % kind)
+            else:
+                ok, why = http_probe(req["probe"], env)
+                if not ok:
+                    missing.append(why)
         if missing:
             problems.append((req, missing, trigger[0], trigger[1]))
     return problems
@@ -378,5 +529,6 @@ def format_fixture_env_report(problems):
         lines.append("  - %s" % (req.get("desc") or "、".join(req.get("fixtures") or [])))
         lines.append("      缺：%s" % "、".join(missing))
         lines.append("      觸發：%s（fixture：%s）" % (nodeid, "、".join(fx)))
-    lines.append("判準＝item.fixturenames（執行期事實、已展開遞移依賴），宣告在 tests/e2e/qa-webwright.json 的 env_requirements。")
+    lines.append("判準＝item.fixturenames（執行期事實、已展開遞移依賴）或 nodeid_globs，宣告在 "
+                 "tests/e2e/qa-webwright.json 的 env_requirements（env／require_equal／probe）。")
     return "\n".join(lines)

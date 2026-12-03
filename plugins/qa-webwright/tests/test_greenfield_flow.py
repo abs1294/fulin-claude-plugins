@@ -96,10 +96,10 @@ def test_greenfield_end_to_end(project):
     cells = [c.strip() for c in line.strip("|").split("|")]
     assert re.match(r"\d{4}-\d{2}-\d{2}", cells[7]), cells
     assert cells[8] == "legacy-batch"
-    assert (cells[9], cells[10], cells[11]) == ("1", "0", "0"), cells
-    assert cells[2] == "5" and cells[3] == "5"  # 情境列 5、函式 5
-    assert cells[4] == "3" and cells[5] == "2"  # ✅ 3、⚠️ 2
-    assert cells[12] == "3"  # 漂移 3
+    assert len(cells) == 10, cells                 # 預設 10 欄（含「未登記⚠️」）
+    assert cells[2] == "8" and cells[3] == "5"     # all_rows 口徑：情境 5＋鎖定表頭 1＋鎖定 1＋xfail 1；函式 5
+    assert cells[4] == "3" and cells[5] == "2"     # ✅ 3、⚠️ 2
+    assert cells[9] == "1"                         # 未登記（孤兒）1
     assert "取消後退款金額未歸零" in cat  # 🔒 鎖定節來自 COVERAGE，不是寫死在生成器
     assert "xfail(strict)" in cat
     assert len(last) == 6
@@ -202,6 +202,32 @@ def test_cross_folder_reference_is_not_ghost(installed):
     installed.coverage("billing", ["| 帳務 | `test_b.py::test_b` | ✅ |"])
     r = installed.tool("drift_check.py", "all")
     assert r.returncode == 0, r.stdout
+
+
+def test_cross_folder_reference_to_root_when_root_not_audited(installed):
+    # coverage.include_root=false 只是不稽核根資料夾，那裡的測試函式仍存在：子資料夾交叉引用不算幽靈
+    installed.config(coverage={"include_root": False})
+    installed.write("test_root.py", "def test_root_case():\n    pass\n")
+    installed.write("orders/test_o.py", "def test_o():\n    pass\n")
+    installed.coverage("orders", ["| 訂單 | `test_o.py::test_o` | ✅ |",
+                                  "| 參見根目錄 | 交叉指路 `test_root.py::test_root_case` | ✅ |"])
+    r = installed.tool("drift_check.py", "all")
+    assert r.returncode == 0 and "ghosts=0" in r.stdout, r.stdout + r.stderr
+
+
+def test_cross_folder_reference_to_skipped_dir(installed):
+    # coverage.skip_dirs 列的資料夾同理：不稽核，但裡面的測試存在，交叉引用不算幽靈；真的不存在的照樣是幽靈
+    installed.config(coverage={"skip_dirs": ["legacy"]})
+    installed.write("legacy/test_old.py", "def test_old_case():\n    pass\n")
+    installed.write("orders/test_o.py", "def test_o():\n    pass\n")
+    installed.coverage("orders", ["| 訂單 | `test_o.py::test_o` | ✅ |",
+                                  "| 參見舊資料夾 | 交叉指路 `test_old.py::test_old_case` | ✅ |"])
+    r = installed.tool("drift_check.py", "all")
+    assert r.returncode == 0 and "ghosts=0" in r.stdout, r.stdout + r.stderr
+    installed.coverage("orders", ["| 訂單 | `test_o.py::test_o` | ✅ |",
+                                  "| 參見舊資料夾 | 交叉指路 `test_old.py::test_gone` | ✅ |"])
+    r = installed.tool("drift_check.py", "all")
+    assert "ghosts=0" not in r.stdout, r.stdout + r.stderr
 
 
 def test_make_skeleton_and_fill_orphans(installed):

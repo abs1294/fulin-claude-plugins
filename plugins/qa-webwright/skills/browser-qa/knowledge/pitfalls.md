@@ -28,6 +28,11 @@
   - **正確做法**：context 層級的共用 headers 只放跨請求通用的欄位（如 `Authorization`、`Accept`），
     `Content-Type` 交給 HTTP 客戶端依 `data=`（JSON）或 `form=`（表單）自動決定；需要固定時逐次在呼叫處指定。
     懷疑綁定問題時，把「送出去的參數值」與後端 log 中「實際收到的請求內容」逐字比對，不一致就是綁定層的事。
+- **DB 命令列用戶端在非 UTF-8 主控台下，中文讀回會被打壞**（2026-11-30）
+  - **現象**：DB 讀回的中文欄位與畫面值比對失敗，同一查詢有時對有時錯；用「|」切欄的讀法偶爾整列錯位。
+  - **原因**：命令列用戶端寫 stdout 的編碼跟著主控台 code page 走，非 UTF-8 主控台下中文變亂碼；部分雙位元組編碼的第二位元組恰好是 `|`。
+  - **正確做法**：讓用戶端把結果寫到檔案並指定 UTF-8 輸出（SQL Server 的 sqlcmd：`-f o:65001 -o <檔>`，`templates/helpers/db.py` 的 sqlcmd connector 已這樣做），
+    或以十六進位／二進位取回再比對；切欄用不會出現在資料裡的分隔字元。錯誤判斷不要依賴中文錯誤訊息字面，改認錯誤行固定的數字骨架。
 
 ## B. 日期 / 時區：跨 UI → 送出 → 來源 → 顯示 的一致性驗證
 
@@ -73,8 +78,8 @@ UTC 當天和本地當天同日，**踩不到偏移**。所以 curl 全綠 ≠ �
   - 正確：`Start-Process 'npm.cmd' ...` 或 `Start-Process 'cmd.exe' '/c','npm.cmd',...`；`dotnet.exe` 則正常。
 - 啟動後用 `Get-NetTCPConnection -State Listen -LocalPort <port>` 確認真的 LISTEN，
   別只靠回傳的 PID 當作起來了。
-- 某些 dev server 對 `npm run dev -- --port 5182` 的 `--` token 處理會吃掉 flag（PowerShell 5.1）→
-  改用底層工具直接帶參數（如 `npx vite --port 5182`）繞過 npm script 包裝。
+- 某些 dev server 對 `npm run dev -- --port 5174` 的 `--` token 處理會吃掉 flag（PowerShell 5.1）→
+  改用底層工具直接帶參數（如 `npx vite --port 5174`）繞過 npm script 包裝。
 - **啟動設定檔（launch profile）名稱打錯不會報錯**（2026-10-08，.NET 類）
   - **現象**：`dotnet run --launch-profile <名>` 起來了、程序也活著，但預期的 port 上沒有任何 listener。
   - **原因**：名稱不存在時靜默回退預設 profile，改聽預設 port（log 的 `Now listening on:` 行才看得出）。環境名與 profile 名常被混用。
@@ -89,6 +94,10 @@ UTC 當天和本地當天同日，**踩不到偏移**。所以 curl 全綠 ≠ �
     反過來，帶對 mode 但環境檔裡的 API base URL 指向遠端環境時，本機前端會打到遠端後端。
   - **正確做法**：直接呼叫時照抄 npm script 的 mode；API base URL 要指本機時用環境變數覆寫，起完 grep 前端 log 確認沒有遠端主機名（`post_start_checks` 的 `log_absent`）。
 - **背景起服務交給 `qa-flow.sh smoke-try／smoke-preflight`**：腳本已處理 `.cmd` 解析、脫離外層 shell 存活、等 LISTEN 與健康檢查、只記錄與停止自己起的程序（`methodology/smoke-run.md`）。
+- **測試期間不要用有 hot reload／file watcher 的啟動方式**（2026-11-30）
+  - **現象**：測試跑到一半某幾支請求斷線或回 502，重跑又好，看起來像 flaky。
+  - **原因**：`dotnet watch run`、帶 watch 的 dev server 等偵測到檔案變動（包含測試自己寫出的檔、別的 session 改的碼）就重載，進行中的請求被中斷。
+  - **正確做法**：被測服務一律用不帶 watch 的起法（`dotnet run`／預編輸出、前端 dev server 本身的熱更新只影響前端資產可保留）；起法寫進 `SMOKE.json`。
 
 ## D2. Windows 跑 pytest 的兩個雷（2026-07-02）
 
@@ -120,6 +129,9 @@ UTC 當天和本地當天同日，**踩不到偏移**。所以 curl 全綠 ≠ �
   框架的 `v-on:click` 等需 **trusted event**；`evaluate` 內 `element.click()` 是 untrusted，handler **時跑時不跑** →
   不可重現的**假性 FAIL**。正確：用探索工具的 trusted click（MCP `browser_click` + ref / runner `locator.click()`）；
   ref/locator 失效時換 selector 重定位，`evaluate.click()` 只作最後手段並於報告註明。
+- **元件庫的雷封成 helper，只記一次**（2026-11-30）：上面幾條（portal 下拉、最上層 modal、隱藏上傳 input、tab 用穩定屬性定位）
+  每支測試各寫一次就會各錯一次。封進 `tests/e2e/helpers/ui_lib.py`（範例 `templates/examples/ui_lib.example.py`），
+  helper 裡**找不到就 raise、不靜默跳過**，要數元素**先 `wait_for(state="attached")` 再數**（渲染前數到的是 0）。
 
 ## F. 受控元件 / 富文本 state 同步雷
 
@@ -192,7 +204,7 @@ UTC 當天和本地當天同日，**踩不到偏移**。所以 curl 全綠 ≠ �
   - **正確做法**：頁載入錨點一律 `h1:text-is('…')` 或 `get_by_role("heading", name=…, exact=True)`。
     改頁標題文案屬行為類變更：必掃全部測試的錨點同步（用寬鬆 pattern 掃，帶字母後綴的案例編號曾漏網）。
 - **選項名稱互為前綴時 `has_text` 會選錯**
-  - **現象**：要指派「負責人」卻選中清單較前面的「採購負責人」；目標使用者本來就持有該角色，於是「變更」等於沒發生、
+  - **現象**：要指派「負責人」卻選中清單較前面的「專案負責人」；目標使用者本來就持有該角色，於是「變更」等於沒發生、
     送出鈕維持 disabled，測試以「無可指派的選項」收尾——訊息完全指錯方向。
   - **原因**：`.filter(has_text="負責人")` 是包含比對，`.first` 拿到誰取決於 DOM 順序。實例中 helper 的說明文字寫著「用精確比對避免子字串誤中」，
     實作卻是裸字串——**註解與程式碼不符，且註解那句才是對的**。
@@ -320,7 +332,7 @@ UTC 當天和本地當天同日，**踩不到偏移**。所以 curl 全綠 ≠ �
 - **agent 顯示 idle ≠ 它的背景任務死了**
   - **現象**：看到某 QA agent idle 就自己前景重跑同一批測試，撞上它還在跑的任務，資料庫唯一鍵衝突。
   - **原因**：idle 只代表它當下那一輪沒動作，它以背景方式啟動的 process 可能還在跑。
-  - **正確做法**：看實際 process 與其命令列（Windows：`Get-CimInstance Win32_Process -Filter "Name='python.exe'"`）。
+  - **正確做法**：看實際 process 與其命令列（Windows：`Get-CimInstance Win32_Process -Filter "Name='python.exe'"`；命令列可能帶密碼、token，貼進對話或報告前遮掉）。
     同一台機器上可能還有**第三方 session** 打同一個資料庫——看到權限 / 種子相關的偶發錯誤，先考慮併行干擾，不要當成產品缺陷。
 - **驗「前端改動有沒有生效」：看 dev server 實際吐出的內容，數命中用 `grep -o | wc -l`**
   - 檔案 mtime、熱更新有沒有跳訊息都不算數，唯一算數的是 `curl` dev server 該原始檔路徑實際吐出什麼。
@@ -330,7 +342,7 @@ UTC 當天和本地當天同日，**踩不到偏移**。所以 curl 全綠 ≠ �
 - **開畫面測之前，先驗「本次改動的產物在不在那台後端上」**
   - **現象**：整輪測起來全過，但測到的是幾天前的程式碼。
   - **原因**：主線建置輸出目錄被別的 session 的 process 鎖住，於是本輪建置導到別處；前端指向的那台後端跑的仍是舊產物。**重啟解不掉**——重啟後載入的還是同一份舊產物。
-  - **正確做法**（兩步都要）：① 查前端**實際**打哪台後端（看前端真正生效的環境設定檔與該後端 process 的命令列，
+  - **正確做法**（兩步都要）：① 查前端**實際**打哪台後端（看前端真正生效的環境設定檔與該後端 port 的 `qa-flow.sh smoke-who <port>` 輸出，
     不要看註解或別的設定檔）；② 對那台載入的產物直接 grep / `strings` 本次新增的類別名，命中 0 就是舊版。
     解法是用本輪的產出另起一個 port、前端另建一份環境設定指過去，**不要改共用的本機設定檔、不要殺別人的 process**；
     起完用瀏覽器網路紀錄實測畫面真的打到新 port。
@@ -341,7 +353,7 @@ UTC 當天和本地當天同日，**踩不到偏移**。所以 curl 全綠 ≠ �
   - **正確做法**：健康檢查除了狀態碼，再比對一段只有正常頁才有的字樣（`SMOKE.json` 的 `health.expect_text`），並看最終網址有沒有被導走；
     scheme 以服務實際聽的為準，`SMOKE.json` 的 `scheme` 欄與 `health.url` 不一致時 `smoke-try` 會警告。
 - **port 歸屬以實測為準，不信註解**：環境腳本裡「某 port = 某服務」的註解會隨其他 session 起停而過期；
-  跑之前用 `netstat -ano` ＋查 process 命令列確認歸屬——驗錯工作目錄的碼全程不會報錯。
+  跑之前用 `qa-flow.sh smoke-who <port>` 確認歸屬（命令列已遮罩）——驗錯工作目錄的碼全程不會報錯。
 - **單一 process 連跑全套會讓寫入型測試 flaky**：連跑數十支後 dev server 尾段降速，寫入型互動偶發逾時。
   **分兩批**：讀取型可並行（如 `-n3`），寫入型序列。上傳 / 送出型大量並行也可能撞後端並發限制，一律序列。
 - **後端跑著時要再起一個實例：用預編輸出跑，不要重編共用輸出目錄**
@@ -361,6 +373,20 @@ UTC 當天和本地當天同日，**踩不到偏移**。所以 curl 全綠 ≠ �
     `finally` 裡關瀏覽器；原本 function-scoped fixture 會套的登入 / 路由改寫要自己再套一次。
     ⚠ 連帶：module-scoped fixture 跑在 function-scoped autouse fixture（例如授權）之外，要自己呼叫一次（冪等），
     否則頁面被路由守衛擋成無權限頁，整批斷言拿到的是錯誤頁的文字。
+- **背景起的服務被外層連坐殺掉，外層回報的 exit code 是假象**（2026-11-30）
+  - **現象**：背景啟動指令回報成功（exit 0），幾秒後 port 上卻沒有 listener；或測試跑到一半服務消失。
+  - **原因**：外層 shell／工具結束時清理整個程序樹，背景子程序（尤其經 `run` 類指令間接起的編譯＋執行）跟著被殺。
+  - **正確做法**：改用預編輸出＋脫離外層的啟動方式（`qa-flow.sh smoke-try／smoke-preflight` 已處理）；
+    外層工具回報的 exit code 一律不信，以「目標 port 有 LISTEN ＋ `qa-flow.sh smoke-who <port>` 列出的 listener ＋ 健康檢查」為準。
+- **停跑測前先確認要停的是哪個程序；不憑父子關係判孤兒**（2026-11-30）
+  - **現象**：為了停一輪測試，依父子關係砍了一串程序，結果砍到別的 session 起的服務或測試；驅動腳本本身卻還活著、又起下一批。
+  - **正確做法**：用工具提供的停止指令（`qa-flow.sh smoke-stop` 只停自己記錄的程序）；停之前看命令列確認身分（印出前遮掉密碼、token），停之後再確認驅動腳本真的停了。
+    只有確定屬於已停測試的無頭瀏覽器孤兒才可清掉。
+- **測試身分取決於被測服務「啟動時」讀的參數時，測試端改環境變數沒用**（2026-11-30）
+  - **現象**：測試端把身分環境變數改成 B，畫面與 API 仍以 A 的身分回應；或 DB 有 N 筆、畫面 0 筆。
+  - **原因**：被測服務只在啟動當下讀一次身分設定（環境變數、設定檔），測試端的 `os.environ` 傳不過去。
+  - **正確做法**：要切身分就提供「以指定身分重啟服務、用完還原」的測試工具；找不到服務執行檔時直接 **fail，不要 skip**（skip 會讓「沒驗」看起來像「驗過」）。
+    跑之前對帳一次：向服務查它「實際」的身分，與測試端宣告的身分比對，對不上整輪不跑。範例見 `templates/examples/identity_swap.example.py`。
 
 ---
 

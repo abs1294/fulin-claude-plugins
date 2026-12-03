@@ -79,21 +79,22 @@ export function runPreToolCases(TMP) {
   const EXAMPLE = extractBlock(md, 'qa-dispatch-example');
   const tags = (s) => (String(s).match(/【[^】]+】/g) || []).join('');
   const QD = 'guard-qa-dispatch.js';
-  const dp = mkProj({ dispatch_gate: {} });
-  const dpRead = mkProj({ dispatch_gate: { required_reading: ['tests/Project_Detail/PROJECT.md', 'docs/never-exists.md'] } });
+  const dp = mkProj({ dispatch_gate: { enabled: true } });
+  const dpEmpty = mkProj({ dispatch_gate: {} });
+  const dpRead = mkProj({ dispatch_gate: { enabled: true, required_reading: ['tests/Project_Detail/PROJECT.md', 'docs/never-exists.md'] } });
   fs.mkdirSync(path.join(dpRead, 'tests', 'Project_Detail'), { recursive: true });
   fs.writeFileSync(path.join(dpRead, 'tests', 'Project_Detail', 'PROJECT.md'), '# x\n');
   const dpNoCfg = mkProj();
   const dpNoSec = mkProj({ hook: { enabled: true } });
   const dpOff = mkProj({ dispatch_gate: { enabled: false } });
-  const dpHookOff = mkProj({ dispatch_gate: {}, hook: { enabled: false } });
+  const dpHookOff = mkProj({ dispatch_gate: { enabled: true }, hook: { enabled: false } });
   const dpBroken = mkProj('{ not json');
   const dpCustom = mkProj({ dispatch_gate: { checks: ['no_relay'], custom_checks: [{ label: '回報兩次', regex: '回報主對話[\\s\\S]*回報主對話', message: '回報指示頭尾各寫一次' }] } });
   const dpAlign = mkProj({ dispatch_gate: { checks: ['alignment', 'scope_expansion'] } });
-  const dpUp = mkProj({ dispatch_gate: { params: { data_source: {
+  const dpUp = mkProj({ dispatch_gate: { enabled: true, params: { data_source: {
     option_words: { A: '走|真實', B: '例外|自種', C: '依賴|字典' }, reason_required_for: ['B', 'C'] } } } });
-  const dpOldReason = mkProj({ dispatch_gate: { params: { data_source: { reason_regex: '字典' } } } });
-  const dpKw = mkProj({ dispatch_gate: {}, external_system_keywords: { vendor_callback: ['ACME 回傳'] } });
+  const dpOldReason = mkProj({ dispatch_gate: { enabled: true, params: { data_source: { reason_regex: '字典' } } } });
+  const dpKw = mkProj({ dispatch_gate: { enabled: true }, external_system_keywords: { vendor_callback: ['ACME 回傳'] } });
   const disp = (cwd, prompt, type) => ({ cwd, tool_name: 'Agent', tool_input: { subagent_type: type || 'qa-webwright:qa-engineer', prompt } });
   const ex = (from, to) => String(EXAMPLE).replace(from, to);
   const DS_LINE = /【測試資料來源】[^\n]*/;
@@ -101,6 +102,7 @@ export function runPreToolCases(TMP) {
   add('dispatch 範本與範例的格子一致（照範本填＝範例）', null, null, 'CHECK', () => TEMPLATE && EXAMPLE && tags(TEMPLATE) === tags(EXAMPLE) && tags(TEMPLATE).length > 0);
   add('dispatch 無參數檔→靜默', QD, disp(dpNoCfg, 'hi'), 'ALLOW');
   add('dispatch 參數檔沒有 dispatch_gate 段→靜默', QD, disp(dpNoSec, 'hi'), 'ALLOW');
+  add('dispatch dispatch_gate 空物件（沒有 enabled、沒有 checks）→靜默，不套八項預設', QD, disp(dpEmpty, '請測購物車'), 'ALLOW');
   add('dispatch 非 qa-engineer→靜默', QD, disp(dp, 'hi', 'general-purpose'), 'ALLOW');
   add('dispatch 缺多項→一次全列 8 項', QD, disp(dp, '請測購物車'), 'DENY',
     (m) => /8 項未過/.test(m) && ['[增量分流]', '[目標環境]', '[測試資料來源]', '[範圍外發現必報]', '[親自執行]',
@@ -372,6 +374,81 @@ export function runPreToolCases(TMP) {
   add('pretest --collect-only→放行', PT, sh(pA, 'APP_TENANT=globex python -m pytest --collect-only -q'), 'ALLOW');
   add('pretest --fixtures／-h→放行', PT, sh(pA, 'pytest --fixtures; pytest -h'), 'ALLOW');
   add('pretest heredoc 本文提到 pytest→放行', PT, sh(pA, "cat > progress.md <<'EOF'\npython -m pytest tests/e2e\nEOF"), 'ALLOW');
+  add('pretest env 前綴的 python heredoc 跑 pytest→擋', PT, sh(pA, "env FOO=1 python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest env -u VAR 前綴的 python heredoc 跑 pytest→擋', PT, sh(pA, "env -u HOME python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest exec -a 名稱 前綴的 python heredoc 跑 pytest→擋', PT, sh(pA, "exec -a runner python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest exec -- 前綴的 bash heredoc 跑 pytest→擋', PT, sh(pA, "exec -- bash <<'EOF'\npython -m pytest tests/e2e\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  // bash 的引號只影響字怎麼拼：引號包住的 python／env 一樣是在跑那支程式
+  add('pretest 引號包住的 python heredoc 跑 pytest→擋', PT, sh(pA, "\"python\" - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest 部分引號拼成的 python heredoc 跑 pytest→擋', PT, sh(pA, "py'thon' - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest 引號包住的 env -S python heredoc 跑 pytest→擋', PT, sh(pA, "\"env\" -S 'python -' <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  // then／do／else／xargs 本身要在指令位置：echo 的參數只是在印字
+  for (const w of ['then', 'do', 'else', 'xargs']) {
+    add('pretest echo ' + w + ' python heredoc 不是在跑 python→放行', PT,
+      sh(pA, 'echo ' + w + " python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'ALLOW');
+  }
+  add('pretest 分號後的 then python heredoc 跑 pytest→擋', PT,
+    sh(pA, "if true; then python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF\nfi"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest exec -a 名稱 前綴的 python heredoc 不跑 pytest→放行', PT, sh(pA, "exec -a runner python - <<'EOF'\nprint(1)\nEOF"), 'ALLOW');
+  // 指令位置的前置：else／elif、case 分支的 )、!、coproc、xargs 之後接的 heredoc 也是指令
+  for (const [label, cmd] of [
+    ['else 之後', "if x; then y; else python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF\nfi"],
+    ['case 分支 ) 之後的 exec', "case $1 in a) exec python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF\n;; esac"],
+    ['! 之後', "! python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"],
+    ['coproc 之後', "coproc bash <<'EOF'\npython -m pytest tests/e2e\nEOF"],
+    ['xargs -I 之後', "echo x | xargs -I {} python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"],
+    ['行首縮排', "  python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"],
+    ['if 條件位置', "if python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF\nthen :; fi"],
+    ['while 條件位置的 bash', "while bash <<'EOF'\npython -m pytest tests/e2e\nEOF\ndo break; done"],
+    ['then 之後的 if 條件位置', "if a; then if python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF\nthen :; fi; fi"],
+    ['do 之後的 while 條件位置', "for i in 1; do while python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF\ndo break; done; done"],
+    ['xargs 小寫 -p 之後（不吃值）', "echo a | xargs -p python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"],
+    ['xargs 小寫 -i 之後的 bash', "echo a | xargs -i bash <<'EOF'\npython -m pytest tests/e2e\nEOF"],
+  ]) {
+    add('pretest ' + label + '的 heredoc 跑 pytest→擋', PT, sh(pA, cmd), 'DENY', (m) => /未設 APP_TENANT/.test(m));
+  }
+  add('pretest else 之後的 python heredoc 不跑 pytest→放行', PT, sh(pA, "if x; then y; else python - <<'EOF'\nprint(1)\nEOF\nfi"), 'ALLOW');
+  add('pretest echo 文字裡的 if python 不是指令→放行', PT, sh(pA, "echo if python <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'ALLOW');
+  // xargs 選項的寫法規則彼此不重疊：重複 30 個選項也要立即判完（重疊的舊寫法要一分鐘以上，會讓 hook 逾時）
+  add('pretest 大量 xargs 選項不得回溯卡住→放行', PT, sh(pA, "echo a | xargs" + ' -Ia'.repeat(30) + " python - <<'EOF'\nprint(1)\nEOF"), 'ALLOW');
+  add('pretest sudo -u user 前綴的 bash heredoc 跑 pytest→擋', PT, sh(pA, "sudo -u qa bash <<'EOF'\npython -m pytest tests/e2e\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest sudo --user qa（長選項帶獨立值）直接跑 pytest→擋', PT, sh(pA, 'sudo --user qa python -m pytest tests/e2e'), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest time -p 直接跑 pytest→擋', PT, sh(pA, 'time -p python -m pytest tests/e2e'), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest env -S 黏寫值內跑 pytest→擋', PT, sh(pA, 'env -S"python -m pytest tests/e2e"'), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest doas -u qa 直接跑 pytest→擋', PT, sh(pA, 'doas -u qa python -m pytest tests/e2e'), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest sudo -nu user（合併短選項）前綴的 bash heredoc 跑 pytest→擋', PT, sh(pA, "sudo -nu qa bash <<'EOF'\npython -m pytest tests/e2e\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest VAR= 前綴的 bash heredoc 跑 pytest→擋', PT, sh(pA, "FOO=1 bash <<'EOF'\npython -m pytest tests/e2e\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest env -- 前綴的 python heredoc 跑 pytest→擋', PT, sh(pA, "env -- python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest sudo -- 前綴的 bash heredoc 跑 pytest→擋', PT, sh(pA, "sudo -- bash <<'EOF'\npython -m pytest tests/e2e\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest env -S 引號包直譯器的 python heredoc 跑 pytest→擋', PT, sh(pA, "env -S 'python -' <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest env -C 帶引號含空白的值後接 python heredoc 跑 pytest→擋', PT, sh(pA, "env -C \"dir name\" python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest sudo -u 帶引號含空白的值後接 bash heredoc 跑 pytest→擋', PT, sh(pA, "sudo -u 'qa user' bash <<'EOF'\npython -m pytest tests/e2e\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest xargs -0I 併寫短旗標的 python heredoc 跑 pytest→擋', PT, sh(pA, "xargs -0I X python - <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest env -iS 併寫短旗標的 python heredoc 跑 pytest→擋', PT, sh(pA, "env -iS 'python -' <<'EOF'\nimport pytest\npytest.main(['tests/e2e'])\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
+  add('pretest env --split-string= 的 bash heredoc 跑 pytest→擋', PT, sh(pA, "env --split-string=\"bash -e\" <<'EOF'\npython -m pytest tests/e2e\nEOF"), 'DENY',
+    (m) => /未設 APP_TENANT/.test(m));
   add('pretest echo／grep 提及 pytest→放行', PT, sh(pA, 'grep -n testpaths pytest.ini; echo "python -m pytest"'), 'ALLOW');
   add('pretest must_be_under：不在底下→擋', PT, sh(pA, 'APP_TENANT=acme FRONT_ROOT=/srv/front-a I18N_DIR=/srv/front-b/i18n python -m pytest'), 'DENY',
     (m) => /I18N_DIR/.test(m) && /FRONT_ROOT/.test(m));
@@ -442,7 +519,7 @@ export function runPreToolCases(TMP) {
   // 7. guard-browser-nav.js
   // =====================================================================
   const BN = 'guard-browser-nav.js';
-  const bn = mkProj({ browser_guard: { deny_hosts_regex: '(^|\\.)prod\\.example\\.com$', rate_limits: [{ host_regex: 'shop\\.example\\.test$', max: 2, window_s: 1 }] } });
+  const bn = mkProj({ browser_guard: { deny_hosts_regex: '(^|\\.)prod\\.example\\.com$', rate_limits: [{ host_regex: 'shop\\.example\\.test$', max: 2, window_s: 4 }] } }); // 視窗 4 秒：機器忙時三次 node 啟動可能超過 1 秒，1 秒視窗會偶發假紅
   const bnAll = mkProj({ browser_guard: { deny_hosts_regex: '.*' } });
   const state = path.join(root, 'nav-state.json');
   const nenv = { QA_WEBWRIGHT_NAV_STATE: state };
@@ -452,7 +529,7 @@ export function runPreToolCases(TMP) {
   add('nav 限速第 1 次→放行', BN, nav(bn, 'https://shop.example.test/'), 'ALLOW', null, nenv);
   add('nav 限速第 2 次（tabs_create）→放行', BN, nav(bn, 'https://shop.example.test/cart', 'mcp__claude-in-chrome__tabs_create_mcp'), 'ALLOW', null, nenv);
   add('nav 限速第 3 次（N+1）→擋', BN, nav(bn, 'https://shop.example.test/inventory'), 'DENY', (m) => /達上限 2 次/.test(m), nenv);
-  add('nav 視窗過後→放行', BN, nav(bn, 'https://shop.example.test/'), 'ALLOW', null, Object.assign({ SLEEP_BEFORE_MS: '1300' }, nenv));
+  add('nav 視窗過後→放行', BN, nav(bn, 'https://shop.example.test/'), 'ALLOW', null, Object.assign({ SLEEP_BEFORE_MS: '4300' }, nenv));
   add('nav 其他 host 不受限速→放行', BN, nav(bn, 'https://docs.example.test/'), 'ALLOW', null, nenv);
   add('nav localhost 永遠放行（即使 deny 全部）', BN, nav(bnAll, 'http://localhost:5173/'), 'ALLOW', null, nenv);
   add('nav 127.0.0.1 永遠放行', BN, nav(bnAll, 'http://127.0.0.1:8080/x'), 'ALLOW', null, nenv);

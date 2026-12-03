@@ -39,7 +39,25 @@ function mkProj(kind) {
   const header = '| 白話業務情境 | 對應測試函式 | 覆蓋狀態 | 業務模組分類 |\n|------|------|------|------|\n';
   const row = kind === 'landed' ? '| 登入 | test_x | ✅完整 | 帳號 |\n' : '';
   fs.writeFileSync(path.join(e2e, 'catalog.md'), header + row);
+  writeLandingCfg(dir, { landing_gate: { enabled: true } });
   return dir;
+}
+
+// 落地閘要參數檔 landing_gate.enabled=true 才啟動（scaffold 的範例參數檔會開）
+function writeLandingCfg(dir, cfg) {
+  const e2e = path.join(dir, 'tests', 'e2e');
+  fs.mkdirSync(e2e, { recursive: true });
+  fs.writeFileSync(path.join(e2e, 'qa-webwright.json'), JSON.stringify(cfg));
+  return dir;
+}
+
+// 上層專案有參數檔（開啟落地閘）、session cwd 是底下一個還沒有 tests/e2e 的子目錄
+function mkParentWithChild() {
+  const parent = fs.mkdtempSync(path.join(TMP, 'parent-'));
+  writeLandingCfg(parent, { landing_gate: { enabled: true } });
+  const child = path.join(parent, 'sub');
+  fs.mkdirSync(child);
+  return child;
 }
 
 // 寫一個 JSONL transcript；lines = 陣列，每項是要序列化的物件
@@ -106,7 +124,11 @@ const cases = [
   ['跑qa-flow+browser+無落地', nocat, mkTranscript('t3', [QAFLOW_RUN, BROWSER]), 'BLOCK'],
   ['有落地→放行', landed, mkTranscript('t4', [QAFLOW_RUN, BROWSER]), 'ALLOW'],
   ['browser但沒觸發qa→警告', nocat, mkTranscript('t5', [BROWSER]), 'WARN'],
-  ['整個沒tests/e2e+觸發qa+browser', noe2e, mkTranscript('t6', [READ_SKILL, BROWSER]), 'BLOCK'],
+  ['整個沒tests/e2e(也就沒有參數檔)+觸發qa+browser→不啟動', noe2e, mkTranscript('t6', [READ_SKILL, BROWSER]), 'ALLOW'],
+  ['參數檔沒有 landing_gate 段→不啟動', writeLandingCfg(mkProj('nocat'), { hook: {} }), mkTranscript('t6b', [READ_SKILL, BROWSER]), 'ALLOW'],
+  ['landing_gate 空物件（沒 enabled）→不啟動', writeLandingCfg(mkProj('nocat'), { landing_gate: {} }), mkTranscript('t6c', [READ_SKILL, BROWSER]), 'ALLOW'],
+  ['hook.enabled=false→全關', writeLandingCfg(mkProj('nocat'), { hook: { enabled: false }, landing_gate: { enabled: true } }), mkTranscript('t6d', [READ_SKILL, BROWSER]), 'ALLOW'],
+  ['上層參數檔開啟+子目錄沒tests/e2e+觸發qa+browser→擋', mkParentWithChild(), mkTranscript('t6e', [READ_SKILL, BROWSER]), 'BLOCK'],
   ['純文字提工具名/SKILL→放行(不誤判)', nocat, mkTranscript('t7', [text('用了 mcp__playwright__browser_click 讀了 browser-qa/SKILL.md 跑了 qa-flow.sh run')]), 'ALLOW'],
   ['沒用browser→放行', nocat, mkTranscript('t8', [QAFLOW_RUN]), 'ALLOW'],
   ['echo提及qa-flow→WARN(非觸發)', nocat, mkTranscript('t9', [tool('Bash', { command: 'echo qa-flow.sh run' }), BROWSER]), 'WARN'],
@@ -140,6 +162,7 @@ function mkThreeLayer(kind) {
   const e2e = path.join(dir, 'tests', 'e2e');
   fs.mkdirSync(path.join(e2e, 'reports'), { recursive: true });
   fs.writeFileSync(path.join(e2e, 'reports', 'x.xml'), '<testsuite/>\n');
+  writeLandingCfg(dir, { landing_gate: { enabled: true } });
   if (kind === 'upper') {
     fs.writeFileSync(path.join(e2e, 'test_x.py'), 'def test_x():\n    assert True\n');
     fs.writeFileSync(path.join(e2e, 'CATALOG.md'),

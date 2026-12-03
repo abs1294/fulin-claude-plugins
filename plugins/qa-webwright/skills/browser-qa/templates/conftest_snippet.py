@@ -4,6 +4,9 @@
 #   - 執行期 A/D 類 skip 讓整輪 exit 非 0；收集期 @pytest.mark.skipif 不計
 #   - 總結區印 COVERAGE drift 與 skip 分類
 #   - port 歸屬閘（QA_EXPECT_WORKTREE）與 fixture 圖環境檢查（qa-webwright.json env_requirements）
+#   - 衛生閘（qa-webwright.json hygiene_gate.enabled=true）：開跑前跑一次全庫 hardcode_check --baseline，
+#     有新增阻擋類違規整輪中止（exit 4）；逃生門 QA_SKIP_HYGIENE_GATE=1
+#   - 批次名後綴（runs.batch_suffix_env）與上線前健檢標記（SMOKE.json levels）自動註冊
 # 工具本體在 tests/e2e/tools/（qa-flow.sh tools-sync 更新）；專案值在 tests/e2e/qa-webwright.json。
 #
 # 兩個設計（避免貼進既有 conftest.py 時互相干擾）：

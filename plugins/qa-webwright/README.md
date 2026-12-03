@@ -14,11 +14,13 @@
   「測試寫了沒登記／登記了測試卻沒了／情境欄還是待補」三種漂移每次 pytest 結束都印出來，codify 完成判準是 drift 0/0/0。
 - **測試資產衛生閘**：寫測試碼的當下就擋「寫死業務 Id、直接 INSERT 業務表、寫死帳號、借一筆現成資料、沒資料就 skip」——
   這些寫法換一個庫、換一顆 token、清空業務資料就全垮，而且平常都是綠的。
-- **內建 hook 他律強制**：光靠 SKILL 裡寫「必須落地」擋不住 AI 用通用 Playwright MCP 手動測完就口頭回報。本 plugin 用 hook 兜底（裝即生效，不需改 settings.json），見下方「hook 一覽」。
+- **內建 hook 他律強制**：光靠 SKILL 裡寫「必須落地」擋不住 AI 用通用 Playwright MCP 手動測完就口頭回報。本 plugin 用 hook 兜底（不需改 settings.json；專案參數檔該段開啟即生效，scaffold 建立的參數檔預設開啟），見下方「hook 一覽」。
 - **驗真證據**：用 API 回傳碼 / 頁面讀回值 / 資料來源比對來判定通過，不靠人眼看截圖。
 - **覆蓋容易漏的細節**：內建必測 checklist、測試資料規範，特別處理日期欄位的「畫面 / 送出 payload / 資料來源 / 重新整理後」四點一致性。
 - **上線前健檢（0.10.0 起）**：`/qa-webwright:smoke P0` 照專案設定起服務（先試起、通過才 codify；port 被別人佔著且不健康一律不殺）、
   依等級跑自動套件＋手動 TC，全部跑完、全部填完才出報告；FAIL 記進 issues、由你決定修不修。見下方「上線前健檢」節。
+- **只有原始碼也能長出整套測試資產（0.11.0 起）**：`qa-flow.sh scaffold` 建出 conftest、pytest.ini、helpers（登入身分、DB、API 業務碼、譯文、console 閘）、targets、README 與 `tests/Project_Detail/` 知識層；環境值由 QA 從 repo 推回並記出處。見下方「第一次在專案跑」。
+- **測試情境總覽（0.11.0 起）**：`qa-flow.sh overview` 把各 `<模組>/COVERAGE.md` 彙整成單一自包含 HTML（KPI、搜尋、狀態篩選、分組摺疊、深淺色），分組與站別讀參數檔 `overview` 段；產完由主對話發佈成 Artifact。
 - **跨專案、跨平台**：方法論不綁特定網站或技術棧；腳本與工具同時支援 Windows（Git Bash）與 macOS（內建 bash 3.2＋BSD 工具＋python3），Linux 順帶。
 
 > **載體中立**：本 plugin 的價值在「測試設計方法論」，**不綁特定執行工具**。沉澱端用專案既有的 runner
@@ -54,12 +56,13 @@ qa-webwright/
 ├─ commands/
 │   ├─ qa-plan.md               /qa-webwright:qa-plan — 設計測試計畫
 │   ├─ qa-run.md                /qa-webwright:qa-run — 派 qa-engineer agent：預擬草稿 → 首跑 → 定向探索補值 → 驗證
-│   └─ smoke.md                 /qa-webwright:smoke — 上線前健檢：試起 → preflight → 分級跑 → 手動 TC 派工 → 報告 → 停服務
+│   ├─ smoke.md                 /qa-webwright:smoke — 上線前健檢：試起 → preflight → 分級跑 → 手動 TC 派工 → 報告 → 停服務
+│   └─ stop.md                  /qa-webwright:stop — 關閉本 session 起的開發服務（port 讀 SMOKE.json；別人起的只列不關）
 ├─ tests/                       plugin 自測（pytest；在暫存目錄建假專案實跑）
 └─ skills/
     └─ browser-qa/
         ├─ SKILL.md             方法論：兩階段流程、critical-point 對映、報告格式
-        ├─ qa-flow.sh           流程腳本：bootstrap / scaffold / run / catalog / audit / tools-sync / migrate / smoke-*
+        ├─ qa-flow.sh           流程腳本：bootstrap / scaffold / init-knowledge / run / catalog / audit / overview / tools-sync / migrate / smoke-*
         ├─ tools/               測試資產工具（scaffold 時複製進專案 tests/e2e/tools/，第一行帶版本標記）
         │   ├─ qa_config.py          讀專案參數檔 tests/e2e/qa-webwright.json（缺檔走預設、壞檔明確報錯）
         │   ├─ baseline.py           所有稽核工具共用的存量豁免（--baseline / --write-baseline --why）
@@ -134,22 +137,33 @@ qa-webwright/
 | `test_data_prefix` | 測試造的資料名稱前綴（殘留清掃依此定位） | `E2E-` |
 | `intentional_prefixes` | 刻意值命名慣例（測 not-found／佔位），hardcode_check 不列 | NONEXISTENT／PLACEHOLDER／MISSING／NOT_FOUND／INVALID／FAKE／DUMMY／BAD |
 | `fake_identity_prefixes`／`fake_email_domains` | 測試自己捏的假帳號／信箱網域 | QA／E2E／ZZ／MOCK／DUMMY／FAKE／TEST；example.com 等 |
-| `biz_tables`／`skeleton_tables` | 業務主體表（E/H 類）／骨架字典表（E' 類） | 空 |
+| `biz_tables`／`skeleton_tables` | 業務主體表／骨架字典表（E' 類）；`hardcode.write_scope:"listed"` 時 E 類只看這兩份 | 空 |
 | `ports` | port 歸屬閘要查的 port（`port` 或 `url_env`） | 空 |
 | `residue.targets`／`db.connector` | 殘留清掃登錄表／可插拔 DB 連線（`sqlite:<路徑>` 或 `module:factory`） | 空／null |
 | `coverage.*`／`catalog.file` | COVERAGE 檔名、表頭字面值、佔位字面值「待補」、鎖定節與 xfail 節關鍵字／CATALOG 檔名 | 見範例 |
-| `external_system_keywords` | E 類整檔豁免時，理由必須落在的四類「產品端沒有入口」外部系統邊界 | 簽核回呼／上游推送／外部主檔／目錄服務 |
+| `external_system_keywords` | 【測試資料來源】選 b 時理由必須落在的四類「產品端沒有入口」外部系統邊界（派工閘與報告用；hardcode_check 不讀） | 簽核回呼／上游推送／外部主檔／目錄服務 |
 | `data_source_tags` | 【測試資料來源】理由段標記 | `【測試資料來源】`、`[test-data-source]` |
 | `skip_classify.{A,B,C,D,D_exclude}` | skip 分類的專案擴充關鍵字（與內建中英文預設合併） | 空 |
 | `skip_gate` | 執行期 A/D 類 skip 讓整輪 exit 非 0 | true |
 | `env_requirements` | fixture → 必要環境變數（依 fixture 圖判定） | 空 |
 | `i18n.*` | 定位器檢查開關、是否當 hook 閘、字元類、切語系關鍵字 | enabled、不當閘、CJK |
 | `hardcode.*` | Id 常數後綴、字典類排除、參考類升阻擋、帳號語境、身分反查樣式、自種樣式、共用層目錄 | 見範例 |
-| `hook.enabled` | 本 plugin 參數檔驅動之閘的總開關（寫入衛生閘＋六支 PreToolUse 閘＋專案知識閘；false＝全部靜默）。Stop 落地閘與早期提示不受此開關（落地閘是「測試要落地」的強制機制，不能由專案參數檔關掉） | true |
+| `hardcode.{write_scope,dict_tables,review_categories,code_patterns,account_rule,alias_*,g_reviewed_strict,retire_categories,reference_only,marker_regex,identity_columns,other_identity_funcs,global_singletons,cross_identity_helper,forbidden_helpers,forbidden_write_tables,forbidden_release_category,fix_hint_lines,evidence_root,evidence_exts,evidence_forbidden_dirs,max_plus_one,h_loose_promote,helper_scan}` | 0.11.0 起：E／H 預設對所有表 fail-closed（`write_scope:"listed"` 才只看 biz_tables）；例外類別正本 `review_categories`（`hardcode_check.py --list-categories` 列出）；D 類代碼樣式、F 類判準（structural／uppercase_alias）、全域單例表、跨身分 helper、I 類禁用函式與禁寫表、修法文案 | 未設＝plugin 通用預設 7 類例外類別、structural |
+| `env_prefix`／`targets_dir` | 骨架 `helpers/env.py` 讀的環境變數前綴（`QA_BASE_URL`、`QA_BATCH`…）與站台設定目錄 | `QA_`／`targets` |
+| `api.{ok_code,code_field,message_field}` | 骨架 `helpers/api.py` 的業務成功碼判定（從後端統一回應包裝推回） | null＝只驗 HTTP 狀態 |
+| `coverage.{count_mode,xfail_collect,cell_ref_cross_folder_exempt,skip_dirs,include_root}`／`catalog.{columns,folder_column,static_sections,locked_source}` | 0.11.0 起情境數口徑（all_rows）、CATALOG 預設 10 欄（含「未登記⚠️」）、靜態段落與鎖定節來源 | 見範例 |
+| `runs.{exclude_batch_like,batch_suffix_env,batch_suffix_skip_values}` | 「最後執行」不採計的批次、批次名後綴 | `%@%`／無 |
+| `hygiene_gate.*` | 每輪 pytest 開跑前跑 `hardcode_check.py all --baseline`，有新增阻擋類整輪中止 | 未設＝關（範例：開啟） |
+| `skip_audit.*`／`batch.*` | skip 分類細節；`tools/run_batch.py` 批次 runner（探針、續跑、環境閘中止字樣、逾時、xdist） | 見範例 |
+| `i18n.{locale_switch_hints,fingerprint,t_function_names,key_dirs,key_locale,sites,site_rules,…}` | 定位器檢查細節、`i18n_key_check.py`（譯文 key 存在性）與 `i18n_migrate.py`（顯示文字定位器改寫成 key）用 | 見範例 |
+| `overview.{title,groups,site_rules,sites,site_both_label,out,artifact_url}` | `qa-flow.sh overview`：分組（精確名優先、再最長前綴；鍵尾 `*` 只當前綴）、站別判定規則、輸出路徑、已發佈的 Artifact 網址 | 未設＝依資料夾名第一段自動分組；站別直接取「站別：」開頭那一行寫的站名（去掉反引號片段、括號內容與埠號，依 ＋、/ 等切開；只收最多 4 個、每個英數 20 字元或含中日韓字 8 字內的乾淨站名，寫成說明文字的整行不認、標「未標」並點名），沒寫就「未標」 |
+| 環境變數 `QA_WEBWRIGHT_CONFIG` | 工具改讀另一份參數檔（比對用；hook 不吃） | 未設 |
+| `hook.enabled`／`hook.quiet_failopen` | 本 plugin 所有 hook 的總開關（false＝全部靜默）／內部故障改回靜默（預設會出聲提示「這次沒檢查到」） | true／false |
+| `landing_gate`／`early_nudge`／`knowledge_gate`／`report_gate`／`service_registry` | 明確開啟才啟動（`enabled:true`）：Stop 落地閘、瀏覽器早期提示、未讀知識層入口擋瀏覽器、QA 回報閘（SubagentStop）、服務登記簿 | 未設＝關（範例：全部開啟） |
 | `dispatch_gate` | 派 qa-engineer 的派工單表態閘（見下方「PreToolUse 閘」） | 未設＝靜默（範例：開啟） |
 | `commit_gate` | 行為類改動 commit 前的 QA 表態閘 | `enabled:false`（範例：開啟） |
-| `pretest.{alignment,side_effect_guards,test_command_regex}` | 跑測試前的環境對齊／副作用防護 | 空＝靜默（範例規則放在 `_…_example` 註解欄） |
-| `command_guards` | 參數化指令守門（when／deny／require／require_env） | 空＝靜默（範例：高權限 DB 帳號禁止生效、服務啟動環境名示範 `enabled:false`） |
+| `pretest.{alignment,side_effect_guards,test_command_regex,follow_scripts,exempt_dirs}` | 跑測試前的環境對齊／副作用防護（0.11.0 起追蹤啟動腳本鏈、`tests/e2e/tools` 自測豁免、`module_name_like`／`source_map`／`file_from_port` 由被測 port 反查原始碼與防線檔）；遠端副作用預算範例見 `templates/examples/side_effect_budget.example.py` | 空＝靜默（範例規則放在 `_…_example` 註解欄） |
+| `command_guards` | 參數化指令守門（when／deny／require／require_env；0.11.0 起 `allow_values`、`allow_hosts`、`allow_marker`、`require_cwd_under`、`message_extra`） | 空＝靜默（範例：高權限 DB 帳號禁止生效、服務啟動環境名示範 `enabled:false`） |
 | `report_hygiene.{roots,process_ext_regex,work_dir}` | 交付資料夾紀律 | roots 空＝靜默（範例：`tests/reports`） |
 | `browser_guard.{deny_hosts_regex,rate_limits}` | 瀏覽器導向守門：禁止導向正式站、對 host 限速 | 未設＝靜默（範例：佔位正式站網域＋每 host 10 秒 30 次） |
 
@@ -163,10 +177,8 @@ qa-webwright/
 | 刻意值命名 | 名稱含 `intentional_prefixes`（如 `BAD_ORDER_ID`、`NONEXISTENT_USER`） | A、F | 命名即宣告；hook 提示與工具實作讀同一份清單 |
 | 假身分前綴 | `QAUSER1`、`bob@example.com` | F | 前綴／網域在參數檔清單內 |
 | 註解與 docstring | 說明文字裡提到違規寫法 | A、B、E、F、H | 一律不計（C 類除外：它本來就靠註解字樣） |
-| `# SCAN-REVIEWED: safe — <理由>` | 命中行上方最多 4 行連續註解，或所屬函式 docstring | 全部類別 | 結論 safe 且理由至少 4 字；`real` 照列（附註記）；缺理由／結論錯列入「覆核註記格式錯誤」 |
-| `# G-REVIEWED: safe — <產品端證據>（YYYY-MM-DD）` | 同上 | G | 需證據與日期；缺一不放行 |
-| 【測試資料來源】理由段 | 檔頭 docstring 寫明為何只能 SQL 自種 | E（整檔） | 三條全中：可辨識自種（取回自動 Id／前綴／marker／條件式精準刪）＋對稱清理＋理由落在外部系統邊界 |
-| `finally:` 內寫入 | teardown 還原 | E | 結構上即還原 |
+| `# SCAN-REVIEWED: safe[<類別>] — <理由> — 證據 <產品端檔>:<行>` | 命中行上方的連續註解 | 依類別 | 類別須在例外類別正本內（`hardcode_check.py --list-categories`），證據檔:行要真的存在且不在 tests／.claude／node_modules；寫錯或不生效的標籤列在 R 類、不放行。0.11.0 起 docstring 內的自由文字註記、整檔豁免、`finally:` 豁免已移除 |
+| `# G-REVIEWED: safe — <產品端證據>（YYYY-MM-DD）` | 同上 | G | 預設寬鬆；`hardcode.g_reviewed_strict:true` 時缺證據或日期不放行並列入「覆核註記格式錯誤」 |
 | 收集期 skip | `@pytest.mark.skipif(<具名條件>, reason=…)` | skip 閘 | 開跑前就決定的 skip 不計入 A/D 閘 |
 | `# portable-ok: <理由>` | `.sh` 行內 | 可攜性掃描 | 理由至少 4 字 |
 
@@ -191,10 +203,12 @@ python3 tools/hardcode_check.py all --write-baseline --why "判準改了，指�
 
 | hook | 事件 | 做什麼 | 失敗時 |
 |---|---|---|---|
-| `qa-landing-gate.js` | Stop | 觸發 QA 後用了瀏覽器、卻沒在 `tests/e2e/` 留下測試＋報告＋情境登記 → 擋下要求補落地（上限 2 次、落地即重置；掃 subagent transcripts） | fail-open |
-| `qa-early-nudge.js` | PostToolUse（瀏覽器工具） | 第一次用瀏覽器且尚未 scaffold → 提示先走落地流程（remind-once） | 靜默 |
-| `project-knowledge-gate.js` | PreToolUse（瀏覽器工具） | 專案有 `tests/Project_Detail/PROJECT.md` 而未讀 → deny 瀏覽器呼叫（上限 2 次） | fail-open |
-| `guard-test-asset-hygiene.js` | PostToolUse（Write／Edit／MultiEdit／NotebookEdit） | 寫 `tests/e2e/**/*.py`（`tools/` 除外）當下對該資料夾跑 hardcode_check／drift_check／skip_audit（i18n 依參數檔）皆帶 `--baseline`；有新增、或 baseline 檔壞掉 → exit 2 回饋給模型；直接改 `_reports/*-baseline.json` → 提示改用 `--write-baseline`。**只有專案存在 `tests/e2e/qa-webwright.json` 才啟動，否則完全靜默**；只代跑本 plugin 版本的工具（缺哪支略過哪支）；全部子程序共用 150 秒預算（低於 hooks.json 的 180 秒）；參考類提示每 session 最多 3 次 | fail-open（工具崩潰、逾時、找不到 python、預算用完一律放行） |
+| `qa-landing-gate.js` | Stop | 觸發 QA 後用了瀏覽器、卻沒在 `tests/e2e/` 留下測試＋報告＋情境登記 → 擋下要求補落地（上限 2 次、落地即重置；掃 subagent transcripts）。`landing_gate.enabled:true` 才啟動 | fail-open |
+| `qa-early-nudge.js` | PostToolUse（瀏覽器工具） | 第一次用瀏覽器且尚未 scaffold → 提示先走落地流程（remind-once）。`early_nudge.enabled:true` 才啟動 | 靜默 |
+| `project-knowledge-gate.js` | PreToolUse（瀏覽器工具） | 專案有 `tests/Project_Detail/PROJECT.md` 而未讀 → deny 瀏覽器呼叫（上限 2 次）。`knowledge_gate.enabled:true` 才啟動 | fail-open |
+| `guard-qa-report.js` | SubagentStop | qa-engineer 收工時檢查回報：七種反向分支逐條、讀碼推論代替實跑、對照表逐項、已讀清單末行；缺項擋回補報（第二次失敗給出口）。`report_gate.enabled:true` 才啟動 | fail-open（內部故障出聲） |
+| `guard-service-registry.js` | PostToolUse／PreToolUse（Bash／PowerShell） | 記錄本 session 起的服務（port、PID、命令列）；殺或借用別的 session 登記的 port → deny，需在指令帶 `# kill-ok:<理由>`／`# port-ok:<理由>` 放行並留稽核。`service_registry.enabled:true` 才啟動 | fail-open（內部故障出聲） |
+| `guard-test-asset-hygiene.js` | PostToolUse（Write／Edit／MultiEdit／NotebookEdit） | 寫 `tests/e2e/**/*.py`（`tools/` 除外）當下對該資料夾跑 hardcode_check／drift_check／skip_audit（i18n 依參數檔）皆帶 `--baseline`；有新增、或 baseline 檔壞掉 → exit 2 回饋給模型；直接改 `_reports/*-baseline.json` → 提示改用 `--write-baseline`。**只有專案存在 `tests/e2e/qa-webwright.json` 才啟動，否則完全靜默**；只代跑本 plugin 版本的工具（缺哪支略過哪支），或照 `hygiene.tools` 跑專案自有稽核工具；全部子程序共用 150 秒預算（低於 hooks.json 的 180 秒）；參考類提示每 session 最多 3 次；輸出上限 `hygiene.max_output_chars` | fail-open（工具崩潰、逾時、找不到 python、預算用完一律放行，但會出聲說「這次沒驗到」） |
 | `guard-qa-dispatch.js` | PreToolUse（Agent／Task） | 派 `qa-engineer`（subagent_type 以 qa-engineer 結尾）時驗派工單表態：【增量分流】【目標環境】【測試資料來源】第一行開頭「選 a／b／c」（理由與證據只讀作答段：到空行或 a./b./c.／（／⛔ 說明行為止）（b 只限外部系統邊界，且附產品端「檔名:行號」證據）、【範圍外發現】、親自執行不得轉派、【開工前對齊】、【範圍展開】四格、【欄位級驗證】、必讀清單；缺項一次列完 deny。參數檔 `dispatch_gate` | fail-open |
 | `guard-qa-before-commit.js` | PreToolUse（Bash／PowerShell／Skill） | 真的在執行的 `git commit`（`commit-tree` 等底層子命令不算；`cd a && cd b`、`git -C a -C b` 逐段累積；`-a`、`git commit <path>`、同指令先前的 `git add <path>`／`-A` 都算進要 commit 的內容）、`commit_gate.extra_commands`、`git-commit` Skill：要 commit 的內容含行為類檔 → 必須帶 QA 表態（`require_sediment` 時另要「新 QA 坑」表態）。註解／引號內／heredoc 本文提到不算。參數檔 `commit_gate`（**未設＝關閉**；但 scaffold 建立的參數檔（範例）是開啟的，見下方「PreToolUse 閘」） | fail-open（git 無法啟動或逾時也放行）；git 讀不到 staged（非 repo）或 repo 指向解析不出（變數、`cd ~`）時要求表態——shell 與 Skill 兩條路徑同一套 |
 | `guard-pretest-env.js` | PreToolUse（Bash／PowerShell） | 指令真的在跑 pytest（引號包住的 `"pytest"` 也算）／在指令位置的 `qa-flow.sh run`／`test_command_regex` 時：環境變數對齊（inline → source 檔 → process env 三來源；`must_be_under` 的路徑先展開 `$PWD`／`${VAR}`／`~`、Git Bash 的 `/c/…` 轉原生；`equals_process_file`／`under_process_root` 對照**該 port 上此刻在跑的 process** 實際讀的檔與專案根：Windows 用 netstat＋CIM、macOS／Linux 用 lsof／ps，查不到就略過）與副作用防線檔檢查；`--collect-only`／`--fixtures`／`-h`、heredoc、echo/grep 提及放行；拒絕訊息裡的值一律遮罩（只露長度與前後 2 字元）。參數檔 `pretest` | fail-open；**防線檔讀不到＝擋** |
@@ -202,11 +216,11 @@ python3 tools/hardcode_check.py all --write-baseline --why "判準改了，指�
 | `guard-report-output.js` | PreToolUse（Write／Edit／MultiEdit／NotebookEdit、Bash／PowerShell） | 交付根層直接放檔、交付資料夾內過程檔不在 `_work/` → deny。Bash 逐段分詞，只看寫入目標：重導目標（`/dev/null`、`2>&1` 不算）、tee／touch 參數、`--junitxml`、cp／mv 的**目的地**（目的地是目錄時以「目錄/來源檔名」判定；搬到交付根外放行）、PowerShell 寫檔 cmdlet；路徑以 cwd 解析並消解 `..`。讀取與刪除（ls、cat、rm…）放行；`tests/e2e/reports/`（qa-flow.sh run 的 junit）一律不管。參數檔 `report_hygiene` | fail-open |
 | `guard-browser-nav.js` | PreToolUse（browser_navigate／browser_tabs／claude-in-chrome navigate／tabs_create_mcp） | 導向符合 `deny_hosts_regex` 的正式站 → deny（host 尾端句點 `prod.example.com.` 視同無句點）；對符合 `rate_limits` 的 host 在滾動視窗內超過 max 次 → deny（狀態在 os.tmpdir()，計數鍵含專案根，不同專案各算各的）；localhost 永遠放行。參數檔 `browser_guard` | fail-open（狀態檔寫不進去也放行） |
 
-六支 PreToolUse 閘共用 `hooks/lib/qa-gate-common.js`（找參數檔、shell 指令解析、deny 輸出），回歸測試 `node hooks/test-gate.mjs`（案例在 `hooks/test-gate-pretool.mjs`）。
+各閘共用 `hooks/lib/qa-gate-common.js`（另有 `lib/runs-pytest.js` 判讀腳本鏈、`lib/dispatch-judge.js` 派工品質判準、`lib/service-registry.js` 登記簿）（找參數檔、shell 指令解析、deny 輸出），回歸測試 `node hooks/test-gate.mjs`（案例在 `hooks/test-gate-pretool.mjs`）。
 
 ## PreToolUse 閘（參數檔各段與放行語法）
 
-⚠ **scaffold 建立的參數檔（從範例複製）會直接開啟**：`dispatch_gate`、`commit_gate`、`command_guards`（高權限 DB 帳號禁止）、`report_hygiene`（`tests/reports`）、`browser_guard`（佔位正式站網域＋每 host 10 秒 30 次限速）；scaffold／migrate 會把目前開啟的閘列出來。不要的段設 `enabled:false` 或刪掉該段。下表的「預設」指參數檔沒寫該段時的行為。
+⚠ **scaffold 建立的參數檔（從範例複製）會直接開啟**：`dispatch_gate`、`commit_gate`、`command_guards`（高權限 DB 帳號禁止）、`report_hygiene`（`tests/reports`）、`browser_guard`（佔位正式站網域＋每 host 10 秒 30 次限速），以及 `landing_gate`／`early_nudge`／`knowledge_gate`／`report_gate`／`service_registry`／`hygiene_gate`；scaffold／migrate 會把目前開啟的閘列出來。不要的段設 `enabled:false` 或刪掉該段。下表的「預設」指參數檔沒寫該段時的行為。
 
 共同契約：**只有專案 `tests/e2e/qa-webwright.json` 存在且該閘的規則段有設定才啟動，否則完全靜默**；
 hook 自身任何錯誤、設定壞掉 → fail-open；擋下一律 `permissionDecision=deny`，**一次列完所有未過項**並附正解；
@@ -318,7 +332,7 @@ python3 -m pytest qa-webwright/tests -q        # plugin 自測（暫存目錄建
 
 ```text
 # 設計測試計畫
-/qa-webwright:qa-plan 訂單新增頁的「通知財務」流程
+/qa-webwright:qa-plan 訂單新增頁的「申請退款」流程
 
 # 依計畫探索 → 沉澱成 runner assert + 結構化證據驗證 + 出報告
 /qa-webwright:qa-run <貼上計畫，或直接給功能描述>
@@ -328,6 +342,10 @@ python3 -m pytest qa-webwright/tests -q        # plugin 自測（暫存目錄建
 ```
 
 或直接用自然語言（skill / agent 會依描述自動觸發）：「請 QA 測試這個新增流程」。
+
+### 第一次在專案跑（只有原始碼、沒有 tests/）
+
+`qa-flow.sh bootstrap` 盤點後印 `ACTION-REQUIRED: ask-user-install`（使用者同意才裝 pytest-playwright）與 `ACTION-REQUIRED: init-knowledge`；接著 `qa-flow.sh scaffold <模組> pytest` 建 `tests/e2e/{conftest.py,pytest.ini,helpers/,targets/,README.md,qa-webwright.json,tools/,<模組>/}` 與 `tests/Project_Detail/` 知識層（只要知識層時跑 `qa-flow.sh init-knowledge`）。骨架標 `<待填>` 的值（網址與 port、DB 連線、測試身分、業務碼、譯文目錄）由 QA 從 repo 推回、出處寫進 `tests/Project_Detail/environment.md`。關閉本 session 起的服務：`/qa-webwright:stop`。
 
 已有測試專案接上三層：`qa-flow.sh scaffold <feature> pytest`（只補缺的、不覆寫既有檔；既有 conftest 會提示貼上掛點片段），
 舊版單一 catalog 專案：`qa-flow.sh migrate`。工具更新：`qa-flow.sh tools-sync`（專案端改過的工具只警告不覆蓋，參數檔永不覆寫）。
@@ -346,6 +364,7 @@ python3 -m pytest qa-webwright/tests -q        # plugin 自測（暫存目錄建
 | `smoke-run <等級>` | 健康檢查全過才跑；`levels` 的 `-m` 篩選式跑 `test_paths`（排除 `always_run`），再另跑 `always_run`；junit 與本輪手動結果檔落 `report_dir`，本輪紀錄寫狀態檔 | 等級不在 `levels` → exit 2；服務不健康 → exit 3；沒產出 junit → exit 1 |
 | `smoke-report` | junit 逐筆計數（`run_by_folder.counts_from_junit`）＋本輪手動結果出報告 `report_dir/smoke-report-<本輪>.md`；FAIL 依日期區段追加到 `issues_log`（同日接表尾、同一輪不重複追加） | junit 不存在、自動案例 0 筆、手動 TC 有一列沒填結果或證據、結果值不合法 → 逐條列出、exit 3 |
 | `smoke-stop` | 只停狀態檔記錄的、本腳本起的 PID（含其子程序）；建立時間對不上（PID 被重用）、沿用的、別人起的一律不碰 | 有停不掉的 → exit 1 |
+| `smoke-who <port>...` | 列各 port 的 listener：PID 與遮罩後的命令列（密碼、token、連線字串遮掉；家目錄換成 ~，路徑完整保留），驗 port 歸屬用，不需要 SMOKE.json | port 不是數字 → exit 2 |
 
 exit 碼總表：0 完成／1 服務起不來、健康檢查失敗、沒產出 junit／2 設定或參數錯（含等級不存在）／3 前置條件不符而拒絕／4 port 被別的程序佔且不健康（不殺）。
 

@@ -152,20 +152,83 @@ function findUp(dirs, rel, up) {
   return null;
 }
 
+// Windows：命令列沒有路徑線索時（`dotnet App.dll` 在 build 目錄裡直接啟動、命令列只有相對檔名，CIM 也不給工作目錄），
+// 改查該 process 已載入的模組路徑：ModuleName 符合 like（PowerShell -like 樣式，如 MyApp*）的第一個模組所在目錄。
+// 其他平台已有工作目錄（/proc 或 lsof -d cwd），不需要這條。查不到回 null。
+function moduleDirOfPid(pid, like) {
+  if (process.platform !== 'win32' || !/^[\w.*?-]{1,80}$/.test(String(like || ''))) return null;
+  const ps = '(Get-Process -Id ' + Number(pid) + ').Modules | Where-Object { $_.ModuleName -like \'' + like + '\' } | '
+    + 'Select-Object -First 1 -ExpandProperty FileName';
+  const out = run('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps]); // portable-ok: 只在 win32 分支執行
+  const f = out ? out.trim() : '';
+  return f ? path.dirname(f) : null;
+}
+
+// 預算是否已用完（呼叫端拿來判斷「查不到」是真的沒有，還是沒時間查——後者要出聲說這條沒驗到）
+function exhausted() {
+  return LOOKUP_BUDGET_MS - (Date.now() - started) < 500;
+}
+
 const cache = new Map();
 
-// 回 { pid, dirs, cmd, exe } 或 null（查不到）
-function lookup(port) {
-  const key = String(port);
+// 回 { pid, dirs, cmd, exe } 或 null（查不到）。opts.moduleLike：見 moduleDirOfPid
+function lookup(port, opts) {
+  const like = opts && typeof opts.moduleLike === 'string' ? opts.moduleLike : '';
+  const key = String(port) + '|' + like;
   if (cache.has(key)) return cache.get(key);
   let res = null;
   const pid = pidOfPort(port);
   if (pid) {
     const info = infoOfPid(pid);
-    if (info) res = { pid, dirs: candidateDirs(info), cmd: info.cmd, exe: info.exe, cwd: info.cwd };
+    if (info) {
+      res = { pid, dirs: candidateDirs(info), cmd: info.cmd, exe: info.exe, cwd: info.cwd };
+      if (like) {
+        const md = moduleDirOfPid(pid, like);
+        if (md) for (const e of expand(md)) if (!res.dirs.some((x) => path.resolve(x) === path.resolve(e))) res.dirs.unshift(e);
+      }
+    }
   }
   cache.set(key, res);
   return res;
+}
+
+// process 目錄 → 原始碼樹：source_map=[{from_regex, to}]。from_regex 比對正斜線絕對路徑，to 是相對專案根的目標
+// （可用 $1…$9 帶入擷取群組）。目標不存在時，在目標的上一層找「去掉 -_. 後、不分大小寫」同名的目錄
+// （build-feature-x 對回 wt/featurex 這類命名差異）。對應出的目錄排在原目錄之前（先找原始碼，再找建置產出）。
+function mapDirs(dirs, map, root) {
+  if (!Array.isArray(map) || !map.length) return dirs;
+  const out = [];
+  const norm = (s) => String(s).toLowerCase().replace(/[-_.]/g, '');
+  for (const d of dirs) {
+    const posix = path.resolve(d).replace(/\\/g, '/');
+    for (const m of map) {
+      if (!m || typeof m.from_regex !== 'string' || typeof m.to !== 'string') continue;
+      let rx;
+      try {
+        rx = new RegExp(m.from_regex, 'i');
+      } catch (_) {
+        continue;
+      }
+      const hit = rx.exec(posix);
+      if (!hit) continue;
+      const target = path.resolve(root || '.', m.to.replace(/\$(\d)/g, (_a, n) => hit[Number(n)] || ''));
+      let found = null;
+      if (fs.existsSync(target)) found = target;
+      else {
+        try {
+          const parent = path.dirname(target);
+          const want = norm(path.basename(target));
+          const name = fs.readdirSync(parent).find((x) => norm(x) === want);
+          if (name) found = path.join(parent, name);
+        } catch (_) {
+          /* 上一層讀不到：這條對應不成立 */
+        }
+      }
+      if (found && !out.some((x) => path.resolve(x) === path.resolve(found))) out.push(found);
+    }
+  }
+  for (const d of dirs) if (!out.some((x) => path.resolve(x) === path.resolve(d))) out.push(d);
+  return out;
 }
 
 function reset() {
@@ -174,4 +237,4 @@ function reset() {
   cache.clear();
 }
 
-module.exports = { lookup, findUp, pathsInCommand, pidOfPort, candidateDirs, reset, expandDir: expand };
+module.exports = { lookup, findUp, pathsInCommand, pidOfPort, candidateDirs, reset, expandDir: expand, mapDirs, exhausted, moduleDirOfPid };

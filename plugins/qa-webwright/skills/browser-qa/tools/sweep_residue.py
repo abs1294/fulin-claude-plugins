@@ -106,7 +106,7 @@ def target_problems(targets):
         if t.get("created_column"):
             names.append(t.get("created_column"))
         for c in t.get("children") or []:
-            names += [c.get("table"), c.get("fk_column")]
+            names += [c.get("table"), c.get("fk_column")] + list((c.get("where_equals") or {}).keys())
         for n in names:
             if not n or not isinstance(n, str) or any(ch not in IDENT_OK for ch in n):
                 bad.append("%s：%r" % (t.get("table"), n))
@@ -196,10 +196,13 @@ def apply_delete(db, target, prefix, ids):
         part = list(ids[k:k + CHUNK])
         marks = ",".join("?" for _ in part)
         for child in target.get("children") or []:
-            # 子表刪除時再比對一次主表 marker（子查詢）：複查後主表那列若被改掉前綴，就不動它的子表
-            db.execute("DELETE FROM %s WHERE %s IN (SELECT %s FROM %s WHERE %s IN (%s) AND %s LIKE ? ESCAPE '%s')"
-                       % (_ident(child["table"]), _ident(child["fk_column"]), pk, table, pk, marks, marker, ESC),
-                       tuple(part) + (like_prefix(prefix),))
+            # 子表刪除時再比對一次主表 marker（子查詢）：複查後主表那列若被改掉前綴，就不動它的子表。
+            # where_equals：多態子表（同一張子表掛多種主表，靠類型欄區分）只刪屬於本主表的列；值一律走參數
+            eq = sorted((child.get("where_equals") or {}).items())
+            extra = "".join(" AND %s = ?" % _ident(col) for col, _v in eq)
+            db.execute("DELETE FROM %s WHERE %s IN (SELECT %s FROM %s WHERE %s IN (%s) AND %s LIKE ? ESCAPE '%s')%s"
+                       % (_ident(child["table"]), _ident(child["fk_column"]), pk, table, pk, marks, marker, ESC, extra),
+                       tuple(part) + (like_prefix(prefix),) + tuple(v for _c, v in eq))
         # 雙重保險：id 清單之外仍要求 marker 帶前綴（字面值比對）
         db.execute("DELETE FROM %s WHERE %s IN (%s) AND %s LIKE ? ESCAPE '%s'" % (table, pk, marks, marker, ESC),
                    tuple(part) + (like_prefix(prefix),))

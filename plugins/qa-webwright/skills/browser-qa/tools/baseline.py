@@ -32,6 +32,18 @@ baseline 把「當下存量」記成指紋清單，`--baseline` 模式只擋**�
 的直接寫入會提示改用 --write-baseline；刪檔與手改請在 code review 時看 git diff。
 
 JSON 欄位：tool / generated_at / count / prev_count / why / fingerprints。
+
+兩種格式（讀取端兩種都認）：
+  清單格式：fingerprints＝[指紋…]（drift／skip／i18n_locator 用 write()／load()）
+  計數式（format 2）：fingerprints＝{指紋: 登記處數}，另有 format=2、total（hardcode 用
+    write_counts()／load_counts()）。同一指紋超出登記處數的部分算新增——解決「同檔同表多寫一處
+    被摺疊成存量」。load_counts() 讀到清單格式時每個指紋以 1 處計並回報 legacy；
+    write_counts() 轉換舊檔時以當下實際處數登記。load() 讀計數式檔只取指紋集合（向下相容）。
+
+指紋組成改版時（例：0.10 的 skip_audit 指紋含類別、0.11 拿掉），舊 baseline 裡的存量會全部對不上而被當成新增。
+各工具對**當下每一處命中**算出它在舊版的指紋，組成 {舊版指紋: 本版指紋} 交給 upgrade()：
+閘端把 baseline 裡的舊版指紋換成本版再比；write() 收到同一份對照時，舊版指紋換成本版不算新增。
+只換得到「這次還掃得到」的命中——已清掉的舊指紋留原樣，重產時自然消失。
 """
 import json
 import os
@@ -66,7 +78,15 @@ def add_args(parser, default_path_value):
 
 
 def load(path):
-    """回傳指紋 set；檔案不存在回 None（＝沒有 baseline，走全量）；存在但壞掉丟 BaselineError。"""
+    """回傳指紋 set；檔案不存在回 None（＝沒有 baseline，走全量）；存在但壞掉丟 BaselineError。
+
+    計數式（format 2，fingerprints 為 {指紋: 處數}）的檔也讀得動：只取指紋集合。"""
+    counts, _legacy = load_counts(path)
+    return None if counts is None else set(counts)
+
+
+def _read_json(path):
+    """讀 baseline JSON；不存在回 None，讀不到丟 BaselineUnreadable，壞掉丟 BaselineError。"""
     if not path:
         return None
     try:
@@ -86,16 +106,38 @@ def load(path):
         raise BaselineError("%s 不是合法 JSON（%s）" % (path, exc))
     if not isinstance(data, dict):
         raise BaselineError("%s 頂層不是 JSON 物件" % path)
+    return data
+
+
+def load_counts(path):
+    """回傳 ({指紋: 登記處數}, 是否舊清單格式)；檔案不存在回 (None, False)；存在但壞掉丟 BaselineError。
+
+    format 2（計數式）：fingerprints 為 {指紋: 非負整數}。
+    舊清單格式：fingerprints 為字串清單，每個指紋以 1 處計（legacy=True）。"""
+    data = _read_json(path)
+    if data is None:
+        return None, False
     fps = data.get("fingerprints")
+    if isinstance(fps, dict):
+        if not all(isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                   for k, v in fps.items()):
+            raise BaselineError("%s 的 fingerprints 不是「指紋: 處數（非負整數）」對照表" % path)
+        return dict(fps), False
     if not isinstance(fps, list) or not all(isinstance(x, str) for x in fps):
-        raise BaselineError("%s 的 fingerprints 不是字串清單" % path)
-    return set(fps)
+        raise BaselineError("%s 的 fingerprints 不是字串清單，也不是「指紋: 處數」對照表" % path)
+    return {k: 1 for k in fps}, True
 
 
 def load_for_gate(path):
     """`--baseline` 用：壞檔明確報錯並 exit 2（印 QA-TOOL-RESULT: baseline-error，hook 據此擋下）。"""
+    counts, _legacy = load_counts_for_gate(path)
+    return None if counts is None else set(counts)
+
+
+def load_counts_for_gate(path):
+    """計數式 `--baseline` 用：回傳 ({指紋: 處數}|None, 是否舊格式)；壞檔處理同 load_for_gate。"""
     try:
-        return load(path)
+        return load_counts(path)
     except BaselineUnreadable as exc:
         print("[錯誤] baseline 檔讀不到：%s——本次無從判斷新增與存量，不當成「沒有 baseline」，也不當成違規。" % exc)
         print("QA-TOOL-RESULT: scan-error")
@@ -106,6 +148,32 @@ def load_for_gate(path):
         print("       修法：從版控還原該檔；確定要重建就跑 `--write-baseline --why \"<原因>\" --allow-raise`。")
         print(RESULT_ERROR)
         sys.exit(EXIT_REFUSED)
+
+
+def add_legacy(legacy, old, new):
+    """legacy_map 用：記下「舊版指紋 old 對應本版指紋 new」。同一個舊指紋可對到多處本版指紋
+    （舊版把同一呼叫的多處算成一筆，本版逐處分開），全部都要收，不能後寫的蓋掉先寫的。"""
+    legacy.setdefault(old, set()).add(new)
+
+
+def upgrade(baseline, legacy):
+    """把 baseline 裡的舊版指紋換成本版。legacy＝{舊版指紋: 本版指紋 set}（由當下命中算出，見 add_legacy）。
+    回傳 (換過的指紋 set, 換了幾筆)；baseline 為 None 時原樣回傳。
+    舊版指紋剛好也是某處命中的本版指紋時不換（它本來就對得上）。"""
+    if baseline is None or not legacy:
+        return baseline, 0
+    current = set()
+    for news in legacy.values():
+        current |= news
+    out, n = set(), 0
+    for fp in baseline:
+        news = legacy.get(fp)
+        if news and news != {fp} and fp not in current:
+            out |= news
+            n += 1
+        else:
+            out.add(fp)
+    return out, n
 
 
 def split(fingerprints, baseline):
@@ -125,8 +193,9 @@ def _atomic_write_json(path, payload):
     os.replace(tmp, path)
 
 
-def write(path, fingerprints, why, allow_raise=False, full_scan=True, tool="", unit="處"):
-    """依四道保護決定是否寫入。回傳 (exit_code, 訊息行 list)。exit 0＝已寫；2＝拒絕。"""
+def write(path, fingerprints, why, allow_raise=False, full_scan=True, tool="", unit="處", legacy=None):
+    """依四道保護決定是否寫入。回傳 (exit_code, 訊息行 list)。exit 0＝已寫；2＝拒絕。
+    legacy＝{舊版指紋: 本版指紋}：舊 baseline 裡的舊版指紋先換成本版再做集合差（見 upgrade）。"""
     msgs = []
     if not full_scan:
         msgs.append("[拒絕] --write-baseline 只能對全範圍（all）跑。")
@@ -145,6 +214,9 @@ def write(path, fingerprints, why, allow_raise=False, full_scan=True, tool="", u
             msgs.append("       先從版控還原；確定要整份重建，加 --allow-raise 並在 --why 說明。")
             return EXIT_REFUSED, msgs
         old = None
+    old, n_up = upgrade(old, legacy)
+    if n_up:
+        msgs.append("[轉換] %s 有 %d 筆舊版指紋，已換成本版格式後再比對。" % (path, n_up))
     old_n = len(old) if old is not None else None
     added = sorted(new_fps - old) if old is not None else []
     if added and not allow_raise:
@@ -173,4 +245,85 @@ def write(path, fingerprints, why, allow_raise=False, full_scan=True, tool="", u
     msgs.append("baseline 已寫入 %s：%d 筆存量指紋%s" % (path, len(fps), delta))
     msgs.append("理由：%s" % why)
     msgs.append("往後 --baseline 只報 baseline 以外的**新增**。")
+    return 0, msgs
+
+
+def split_counts(rows, baseline):
+    """計數式比對：rows＝[(指紋, 原資料)…]（依掃描順序）；baseline＝{指紋: 登記處數}|None。
+
+    同一指紋依順序取前 N 處當存量、其餘算新增（不看行號，行號漂移不影響；多寫一處就多一處新增）。
+    回傳 (新增 list, 存量 list)，元素為原資料。"""
+    new, old, used = [], [], {}
+    for fp, item in rows:
+        if baseline is not None and used.get(fp, 0) < baseline.get(fp, 0):
+            used[fp] = used.get(fp, 0) + 1
+            old.append(item)
+        else:
+            new.append(item)
+    return new, old
+
+
+def write_counts(path, counts, why, allow_raise=False, full_scan=True, tool="", unit="處"):
+    """計數式（format 2）baseline 的寫入：保護同 write()，集合差改比「處數」。
+
+    counts＝{指紋: 當下處數}。夾帶進來的新增＝處數超過舊登記的指紋（總數可能同時因清理而下降）。
+    舊檔是清單格式時，以「當下實際處數」當既有指紋的登記數（只在這次轉換時用一次）：
+    若當成 1 處，現有同檔同表的摺疊存量會一次全變新增而被拒寫。回傳 (exit_code, 訊息行 list)。"""
+    msgs = []
+    if not full_scan:
+        msgs.append("[拒絕] --write-baseline 只能對全範圍（all）跑。")
+        msgs.append("       部分掃描寫回去會抹掉其他範圍的存量指紋，讓水位假性歸零。")
+        return EXIT_REFUSED, msgs
+    if not why or not str(why).strip():
+        msgs.append('[拒絕] --write-baseline 必須帶 --why "<這批清掉了什麼>"。')
+        msgs.append("       baseline 是這道閘的失效開關，改動要留給下一個人稽核的理由。")
+        return EXIT_REFUSED, msgs
+    counts = dict(counts)
+    try:
+        old, legacy = load_counts(path)
+    except BaselineError as exc:
+        if not allow_raise:
+            msgs.append("[拒絕] 舊 baseline 檔壞掉，無法做「不得夾帶新增」的處數比對：%s" % exc)
+            msgs.append("       先從版控還原；確定要整份重建，加 --allow-raise 並在 --why 說明。")
+            return EXIT_REFUSED, msgs
+        old, legacy = None, False
+    if old is not None and legacy:
+        folded = {fp: n for fp, n in counts.items() if fp in old and n > 1}
+        old = {fp: counts.get(fp, 1) for fp in old}
+        msgs.append("[轉換] %s 是舊格式（無處數）：%d 個既有指紋以當下實際處數登記，"
+                    "其中 %d 個指紋共 %d 處是同檔同類摺疊的存量。"
+                    % (path, len(old), len(folded), sum(folded.values())))
+        msgs.append("       轉換後改記處數，往後同一指紋多寫一處即算新增。")
+    old_n = len(old) if old is not None else None
+    added = sorted((fp, old.get(fp, 0), n) for fp, n in counts.items() if n > old.get(fp, 0)) \
+        if old is not None else []
+    if added and not allow_raise:
+        n_added = sum(n - o for _, o, n in added)
+        msgs.append("[拒絕] 這次重產會把 %d %s**新增**蓋章成合法存量"
+                    "（指紋 %s → %d，總數下降不代表沒有新增）：" % (n_added, unit, old_n, len(counts)))
+        for fp, o, n in added[:15]:
+            msgs.append("         %s（登記 %d 處 → 現在 %d 處）" % (fp, o, n))
+        if len(added) > 15:
+            msgs.append("         …另有 %d 個指紋" % (len(added) - 15))
+        msgs.append("       這表示本輪新寫了違規——修掉再重產，而不是把它蓋章成合法存量。")
+        msgs.append("       真的要收（判準本身改了導致指紋重算）：加 --allow-raise 並在 --why 說明。")
+        return EXIT_REFUSED, msgs
+    total = sum(counts.values())
+    _atomic_write_json(path, {
+        "_comment": ("存量豁免清單（%s --write-baseline 產生）。指紋＝類別|檔案|違規內容，不含行號；"
+                     "值＝該指紋登記的處數，超過即算新增。清掉一批後重產，讓水位跟著降——只降不升。"
+                     "⚠ 這不是水位：看真實水位跑不帶 --baseline 的那次。" % (tool or "qa-webwright")),
+        "tool": tool,
+        "format": 2,
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "count": len(counts),
+        "total": total,
+        "prev_count": old_n,
+        "why": why,
+        "fingerprints": dict(sorted(counts.items())),
+    })
+    delta = "" if old_n is None else "（指紋 %d → %d，%+d）" % (old_n, len(counts), len(counts) - old_n)
+    msgs.append("baseline 已寫入 %s：%d 筆存量指紋、共 %d 處%s" % (path, len(counts), total, delta))
+    msgs.append("理由：%s" % why)
+    msgs.append("往後 --baseline 只報 baseline 以外的**新增**（含同一指紋超過登記處數的部分）。")
     return 0, msgs

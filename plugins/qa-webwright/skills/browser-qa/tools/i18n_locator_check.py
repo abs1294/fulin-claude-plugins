@@ -28,6 +28,7 @@ get_by_*()／filter(has_text=) 一律是定位器；text=／:has-text()／:text-
 測試端執行時 setAttribute 打標記。⛔ 不得為了測試在產品碼埋 data-testid／data-qa 類屬性。
 """
 import argparse
+import ast
 import os
 import re
 import sys
@@ -254,22 +255,89 @@ def scan(cfg, target="all", errors=None):
             # 對整份（已去掉註解／docstring 的）原始碼比對：跨行寫的 get_by_text(\n "送出"\n) 也抓得到
             for kind, pat in pats:
                 for m in pat.finditer(code):
+                    span = _call_span(code, m, mask)
+                    if _bilingual_regex(span, i18n.get("script_class") or "一-鿿"):
+                        continue
                     lineno = code.count("\n", 0, m.start()) + 1
-                    by_line.setdefault(lineno, []).append((kind, m.start(), _call_span(code, m, mask)))
+                    by_line.setdefault(lineno, []).append((kind, m.start(), span))
             for lineno in sorted(by_line):
                 found = by_line[lineno]
                 # 每一處命中都在「期望值那一側」才算斷言；任一處是定位器（含套在 expect()／assert 裡的）就算定位器
-                values = [is_value_side(code, mask, kind, pos) for kind, pos, _s in found]
+                values = [is_value_side(code, mask, k, pos) for k, pos, _s in found]
                 is_assert = all(values)
-                kind = next((k for (k, _c, _s), v in zip(found, values) if not v), found[0][0])
+                # 這一列的寫法：每列各自算（不沿用上面比對迴圈的變數）
+                row_kind = next((k for (k, _c, _s), v in zip(found, values) if not v), found[0][0])
                 text = src_lines[lineno - 1] if lineno - 1 < len(src_lines) else ""
                 # 指紋用整個呼叫（跨行也收），不只首行：改了第二行的文字就是新的定位器，不得沿用舊 baseline
                 sig = " | ".join(sorted(set(s for _k, _c, s in found)))
-                rows.append({"file": rel, "line": lineno, "kind": kind,
+                rows.append({"file": rel, "line": lineno, "kind": row_kind,
                              "is_assert": is_assert, "text": mask_display(text.strip())[:100], "sig": sig})
     for r in rows:
         r["switches_locale"] = r["file"] in locale_files
     return rows
+
+
+_RE_LITERAL = re.compile(r"""re\.compile\(\s*([rRuU]*(["'])(?:\\.|(?!\2).)*\2)""")
+
+
+def _regex_alternatives(pattern):
+    """正規表示式的頂層 | 選項：跳脫的 \\| 與字元類 [...] 裡的 | 是字面字元，不是「或」。"""
+    alts, cur, i, in_class = [], [], 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\" and i + 1 < len(pattern):
+            cur.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "|":
+            alts.append("".join(cur))
+            cur = []
+            i += 1
+            continue
+        cur.append(c)
+        i += 1
+    alts.append("".join(cur))
+    return alts
+
+
+def _bilingual_regex(span, script_class):
+    """re.compile("中文|English") 這種每個語系都列了替代寫法的正規表示式：切語系後仍找得到元素，不是語系陷阱。
+    判準：re.compile 的字串以 | 分成多個選項，且至少一個選項不含顯示文字字元類（＝另一語系的寫法）。
+    字串先還原成 Python 的值再切（非 raw 字串的 "\\\\|" 才是正規表示式的 \\|）。
+    豁免只及於那個 re.compile：同一個呼叫裡拿掉雙語 re.compile 之後還有顯示文字字元
+    （例 page.locator("text=中文", has_text=re.compile("中文|English"))），仍算寫死的定位器。"""
+    script = re.compile("[%s]" % script_class)
+    span = span or ""
+    rest, found = [], False
+    last = 0
+    for m in _RE_LITERAL.finditer(span):
+        if _bilingual_pattern(m.group(1), script):
+            rest.append(span[last:m.start(1)])
+            last = m.end(1)
+            found = True
+    rest.append(span[last:])
+    return found and not script.search("".join(rest))
+
+
+def _bilingual_pattern(literal, script):
+    try:
+        pattern = ast.literal_eval(literal)
+    except (ValueError, SyntaxError):
+        return False
+    if not isinstance(pattern, str):
+        return False
+    alts = [a.strip("^$() ") for a in _regex_alternatives(pattern)]
+    if len(alts) < 2:
+        return False
+    # 英文替代項要有真的字母：\d、\w、\s 這類跳脫與 [a-z] 這類字元集合不是字（中文|\d+ 不是雙語寫法）
+    def letters(a):
+        return re.search(r"[A-Za-z]", re.sub(r"\[(?:\\.|[^\]])*\]|\\.", "", a))
+    return any(a and not script.search(a) and letters(a) for a in alts) and \
+        any(script.search(a) for a in alts)
 
 
 def _call_span(code, m, mask=None):
@@ -321,8 +389,25 @@ def mask_display(text):
     return _SECRET_KV_RE.sub(lambda m: m.group(1) + m.group(2) + "***" + m.group(2), text)
 
 
-def fingerprint(r):
-    return "%s|%s|%s" % (r["file"], r["kind"], r.get("sig") or r["text"])
+def fingerprint(r, mode="line"):
+    """指紋（不含行號）。mode＝參數檔 i18n.fingerprint：
+    line（預設）＝檔|寫法|該行文字（遮罩過、前 100 字：baseline 要提交，同一行的 token、密碼、填入值不能寫進去）；
+    call＝檔|寫法|整個呼叫（跨行也收，改了第二行也算新的）。"""
+    if mode == "call":
+        return "%s|%s|%s" % (r["file"], r["kind"], r.get("sig") or r["text"])
+    return "%s|%s|%s" % (r["file"], r["kind"], r["text"])
+
+
+def legacy_map(rows, mode):
+    """{0.10 版指紋: 本版指紋 set}：0.10 的指紋就是本版的 call 寫法（見 baseline.upgrade）。
+    同一呼叫寫在多處、各行文字不同時，一個舊指紋對到多個本版指紋。"""
+    out = {}
+    if mode == "call":
+        return out
+    for r in rows:
+        if not r["is_assert"]:
+            bl.add_legacy(out, fingerprint(r, "call"), fingerprint(r, mode))
+    return out
 
 
 def main(argv=None):
@@ -343,6 +428,7 @@ def main(argv=None):
     if target not in ("all", "") and not os.path.isdir(os.path.join(cfg.root, target)):
         print("找不到資料夾：%s" % os.path.join(cfg.root, target))
         return 2
+    fp_mode = (cfg.get("i18n") or {}).get("fingerprint") or "line"
     errors = []
     rows = scan(cfg, target, errors)
     if errors:
@@ -353,9 +439,10 @@ def main(argv=None):
 
     if args.write_baseline:
         # 只收定位器（斷言是正確意圖，不進閘）
-        fps = [fingerprint(r) for r in rows if not r["is_assert"]]
+        fps = [fingerprint(r, fp_mode) for r in rows if not r["is_assert"]]
         rc, msgs = bl.write(args.write_baseline, fps, args.why, args.allow_raise,
-                            full_scan=(args.target == "all"), tool="i18n_locator_check", unit="處定位器")
+                            full_scan=(args.target == "all"), tool="i18n_locator_check", unit="處定位器",
+                            legacy=legacy_map(rows, fp_mode))
         print("\n".join(msgs))
         return rc
 
@@ -364,8 +451,9 @@ def main(argv=None):
         if base is None:
             print("[警告] 找不到 baseline：%s（本次以全量計）" % args.baseline)
         else:
+            base, _n_up = bl.upgrade(base, legacy_map(rows, fp_mode))
             n_all = len(rows)
-            rows = [r for r in rows if r["is_assert"] or fingerprint(r) not in base]
+            rows = [r for r in rows if r["is_assert"] or fingerprint(r, fp_mode) not in base]
             print("[baseline] 存量豁免 %d 處" % (n_all - len(rows)))
 
     locators = [r for r in rows if not r["is_assert"]]
@@ -375,6 +463,18 @@ def main(argv=None):
     print("  定位器（切語系會找不到元素）：%d 處；其中位於「會切語系的檔」：%d 處  ← 最高風險"
           % (len(locators), len(high)))
     print("  斷言（驗顯示文字內容）：%d 處" % len(asserts))
+    if locators:
+        by_kind, by_file = {}, {}
+        for r in locators:
+            by_kind[r["kind"]] = by_kind.get(r["kind"], 0) + 1
+            by_file[r["file"]] = by_file.get(r["file"], 0) + 1
+        print("  定位器寫法分佈：")
+        for k, v in sorted(by_kind.items(), key=lambda kv: (-kv[1], kv[0])):
+            print("    %-24s %d" % (k, v))
+        high_files = {r["file"] for r in high}
+        print("  定位器最集中的檔（前 10）：")
+        for f, n in sorted(by_file.items(), key=lambda kv: (-kv[1], kv[0]))[:10]:
+            print("    %-58s %d%s" % (f, n, "  [會切語系]" if f in high_files else ""))
     if args.list or args.baseline:
         show = locators if (args.only_locator or args.baseline) else rows
         for r in sorted(show, key=lambda r: (r["file"], r["line"])):

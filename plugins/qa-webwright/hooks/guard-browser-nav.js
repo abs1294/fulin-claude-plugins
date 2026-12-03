@@ -15,7 +15,7 @@
  *   · 限速：符合 host_regex 的 host，在 window_s 秒滾動視窗內已放行 max 次 → 第 max+1 次起擋（被擋的那次不計數），
  *     視窗滑過去就恢復。狀態檔在 os.tmpdir()（可用環境變數 QA_WEBWRIGHT_NAV_STATE 指定），寫入用 tmp＋rename；
  *     計數以「專案根＋規則＋host」為鍵（不同專案各算各的）。host 尾端句點（prod.example.com.）視同無句點。
- *     已知限制：讀改寫沒有跨程序鎖，並行導向可能各自讀到舊值而略超上限（節流閘，不是精確配額）。
+ *     讀改寫在 lib/file-lock.js 的跨程序鎖內做，並行導向不會各自讀到舊值而超過上限；拿不到鎖就放行（FAIL-OPEN）。
  * FAIL-OPEN：hook 自身錯誤、設定型別壞、狀態檔讀寫失敗 → 放行。
  */
 'use strict';
@@ -24,6 +24,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const G = require('./lib/qa-gate-common.js');
+const { withLock } = require('./lib/file-lock.js');
 
 const LOCAL_RE = /^(localhost|127(?:\.\d{1,3}){3}|::1|\[::1\]|0\.0\.0\.0|(?:[a-z0-9-]+\.)+localhost)$/i;
 
@@ -86,12 +87,28 @@ function main() {
   if (LOCAL_RE.test(host)) return;
 
   if (denyRe && denyRe.test(host)) {
-    G.deny('[browser-guard] 禁止導向 ' + host + '（符合參數檔 browser_guard.deny_hosts_regex：' + sec.deny_hosts_regex + '）。'
+    G.deny(G.withExtra('[browser-guard] 禁止導向 ' + host + '（符合參數檔 browser_guard.deny_hosts_regex：' + sec.deny_hosts_regex + '）。'
       + '這是正式站／受保護站——QA 一律打本機或測試站。改用測試環境網址後重發；'
-      + '確有必要連這個站，先向使用者確認並由使用者調整 tests/e2e/qa-webwright.json。');
+      + '確有必要連這個站，先向使用者確認並由使用者調整 tests/e2e/qa-webwright.json。', sec));
     return;
   }
   if (!limits.length) return;
+  let denials;
+  try {
+    denials = withLock(statePath(), () => tally(limits, host, got));
+  } catch (_) {
+    return; // 拿不到鎖（別的 session 卡住）＝計數不可靠 → 放行（FAIL-OPEN），不憑舊狀態擋人
+  }
+  if (!denials) return;
+  if (denials.length) {
+    G.deny(G.withExtra(G.listMessage('[browser-guard] 限速', denials,
+      '這是防止暴打單一站的節流閘，正常低頻瀏覽不受影響：放慢對同一 host 的導向（批次探索、用 snapshot／evaluate 讀值而不是反覆重新導向），'
+      + '或改打本機環境（localhost 不計數）。確有正當高頻需求，請使用者調整 tests/e2e/qa-webwright.json 的 browser_guard.rate_limits。'), sec));
+  }
+}
+
+// 鎖內：重讀計數→判定→記這一次→寫回。回 denials（空陣列＝放行）；狀態寫不進去回 null（呼叫端放行）
+function tally(limits, host, got) {
   const now = Date.now();
   const state = readState();
   const denials = [];
@@ -123,16 +140,11 @@ function main() {
     if (arr.length === 0 || now - Math.max(...arr) > keep) delete state[k];
   }
   // 狀態寫不進去（唯讀、磁碟滿）＝計數不可靠 → 放行（FAIL-OPEN），不憑舊狀態擋人
-  if (!writeState(state)) return;
-  if (denials.length) {
-    G.deny(G.listMessage('[browser-guard] 限速', denials,
-      '這是防止暴打單一站的節流閘，正常低頻瀏覽不受影響：放慢對同一 host 的導向（批次探索、用 snapshot／evaluate 讀值而不是反覆重新導向），'
-      + '或改打本機環境（localhost 不計數）。確有正當高頻需求，請使用者調整 tests/e2e/qa-webwright.json 的 browser_guard.rate_limits。'));
-  }
+  return writeState(state) ? denials : null;
 }
 
 try {
   main();
-} catch (_) {
-  process.exitCode = 0; // FAIL-OPEN
+} catch (e) {
+  G.failOpen('browser-guard', e, 'PreToolUse'); // FAIL-OPEN，但出聲
 }

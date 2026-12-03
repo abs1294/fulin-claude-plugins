@@ -22,17 +22,30 @@
  *   alignment          【開工前對齊】對齊結論或「無分岔＋理由」
  *   scope_expansion    【範圍展開】正向／反向（終止分支）／狀態序列／共用元件四格都要寫到
  *   field_verification 【欄位級驗證】逐欄比對寫入或顯示的值與 DB（或資料來源）實值
+ * 進階檢查（checks 明列才跑；判準在 lib/dispatch-judge.js，與 QA 回報閘共用）：
+ *   acceptance         【驗收條件】逐條可驗證（指令、數字門檻、檔名、識別字、判語、貼輸出；純形容詞擋）
+ *   compare_table      任務目標是對齊類（比照／照搬／對齊 X／跟 X 一致）時要有【對照表】五列
+ *   report_back        派工單寫明完成後回報（SendMessage(to: main)／回報主對話）
+ *   params.scope_expansion.quality=true：四格內容品質（錨點、七種反向分支逐條、狀態序列 ≥3 步、共用元件真實存在
+ *     於 params.scope_expansion.anchor_repos、寫「無」時對照 shared_dirs_regex 的工作區改動、四格不得重複）
+ *   params.data_source.category_source=true：選 b 時要有固定格式「例外類別：<代碼或別名>」，類別正本固定由專案的
+ *     tests/e2e/tools/hardcode_check.py --list-categories --json 讀（讀不到＝擋並明講），否定句不算宣告。
+ *     只跑這一支專案工具、不收設定檔給的任意指令：hook 在派工時自動執行，設定檔裡的指令不該在使用者沒下指令時被執行
+ * 多 agent：dispatch_gate.profiles[]＝{agent_regex, checks, required_reading, params, custom_checks…}，第一個命中的生效。
+ * 啟動：段存在且（enabled=true 或 checks／profiles 非空）；空物件 {} 不啟動。message_extra 附在拒絕訊息尾。
  * custom_checks 自訂 regex。
  * 必讀清單：dispatch_gate.required_reading 列的路徑必須出現在派工單（斜線方向、大小寫不拘）；
  *   required_reading_existing_only=true（預設）時只要求專案裡真的存在的檔。
  * 擋下：permissionDecision=deny，一次列完所有未過項並附範本（skills/browser-qa/SKILL.md「派工範本」）。
- * FAIL-OPEN：自身任何錯誤、設定壞掉 → 放行。
+ * FAIL-OPEN：設定壞掉 → 靜默放行；hook 自身例外 → 放行但出聲（systemMessage）。
  */
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const G = require('./lib/qa-gate-common.js');
+const J = require('./lib/dispatch-judge.js');
 
 const DEFAULT_CHECKS = ['triage', 'target_env', 'data_source', 'out_of_scope', 'no_relay',
   'alignment', 'scope_expansion', 'field_verification'];
@@ -70,6 +83,9 @@ const DEFAULT_PARAMS = {
   alignment: { tag: '【開工前對齊】', regex: '對齊結論|無分岔|已對齊|分流例外' },
   scope_expansion: { tag: '【範圍展開】', required_parts: ['正向', '反向', '狀態序列', '共用元件'] },
   field_verification: { tag: '【欄位級驗證】', db_regex: '讀回|readback|DB|資料庫|查回|三方|落庫|實值' },
+  acceptance: { tag: '【驗收條件】' },
+  compare_table: {},
+  report_back: { regex: 'SendMessage\\(\\s*to:\\s*["\']?main|回報(?:給)?主對話|回報給?\\s*main' },
 };
 
 const TEMPLATE_HINT = '範本見 qa-webwright plugin 的 skills/browser-qa/SKILL.md「派工範本（主 Agent 派 qa-engineer 用）」'
@@ -352,22 +368,105 @@ function checkRequiredReading(prompt, sec, root) {
     + '把路徑（絕對或相對皆可，斜線方向不拘）列進【開工前必讀】後重發。'];
 }
 
-function main() {
-  const input = G.readInput();
-  if (!input) return;
-  const ti = G.isObj(input.tool_input) ? input.tool_input : {};
-  const type = String(ti.subagent_type || '');
-  if (!type) return;
-  const got = G.loadSection(input, 'dispatch_gate', (s) => G.isObj(s));
-  if (!got) return;
-  const sec = got.sec;
-  if (sec.agent_regex !== undefined && typeof sec.agent_regex !== 'string') return; // 型別錯＝設定壞 → 靜默
-  const agentRe = G.re(typeof sec.agent_regex === 'string' ? sec.agent_regex : 'qa-engineer$');
-  if (!agentRe || !agentRe.test(type)) return;
-  const prompt = String(ti.prompt || '');
+// ---- 進階檢查（dispatch-judge 判準；checks 明列才跑）----
 
-  // checks 有寫但型別錯＝設定壞 → 整支靜默（不得退回預設檢查項把人擋下）
-  if (sec.checks !== undefined && !G.strList(sec.checks)) return;
+// 【驗收條件】逐條可驗證：每條要答得出「用什麼指令或什麼觀察判 PASS/FAIL」
+function checkAcceptance(prompt, p) {
+  const tag = p.tag || '【驗收條件】';
+  const name = tag.replace(/^【|】$/g, '');
+  const filled = J.sectionsOf(prompt, name).filter((s) => J.hasRealText(s.head + '\n' + s.body.join('\n')));
+  if (!filled.length) {
+    return ['[驗收條件] 缺行首的 ' + tag + '（或只留標題／佔位）：逐條列出可機械判定的 PASS/FAIL 條件，'
+      + '每條寫出指令（`pytest <檔>`）、exit code 或數字門檻（0 error、≥3 筆）、檔名／路徑、欄位期望值、或「貼輸出／snapshot」。'];
+  }
+  const { v } = J.accGate(prompt.split(tag).join('【驗收條件】'));
+  if (!v.length) return [];
+  return ['[驗收條件·不可驗證] ' + tag + ' 有 ' + v.length + ' 條沒有可對帳的證據：'
+    + v.slice(0, 6).map((x) => '「' + x + '」').join('、') + (v.length > 6 ? '…另 ' + (v.length - 6) + ' 條' : '')
+    + '——「確認正常」「功能完整」這類純形容詞不算；每條寫出指令、數字門檻、檔名、欄位期望值或「貼輸出」。'];
+}
+
+// 對齊類任務（任務目標是「比照／照搬／對齊 X／跟 X 一致」）要有【對照表】五列
+function checkCompareTable(prompt) {
+  const cg = J.compareGate(prompt);
+  if (!cg || cg.ok) return [];
+  return ['[對照表] 任務目標是對齊類（命中：「' + cg.hits.slice(0, 2).map((h) => h.match).join('」「') + '」），'
+    + '要有行首的【對照表】五列：來源（A＝…；B＝…，兩側各附路由／檔:行／識別字）、欄位／元素（兩邊的項目清單怎麼程式化抓，窮舉不抽樣）、'
+    + '順序（無順序可言寫「不適用＋理由」）、值／行為、差異結論（每個差異標「已消除」或「刻意保留＋理由」）。本次：'
+    + (cg.bad ? cg.bad.join('；') : '找不到行首的【對照表】標題')
+    + '。命中的其實是一般用語、不是對齊類任務時：向使用者說明並請示，不得為了過閘改寫任務措辭。'];
+}
+
+// 回報鏈：派工單要寫明完成後回報給誰（不寫的話子代理常做完就結束、結論沒送回來）
+function checkReportBack(prompt, p) {
+  const rx = G.re(p.regex);
+  if (rx && !rx.test(prompt)) {
+    return ['[回報指示] 派工單要寫明回報指示：完成後用 SendMessage(to: main) 回報結論（或「完成後回報主對話」），'
+      + '結論送出前不要結束 turn。'];
+  }
+  return [];
+}
+
+// 【範圍展開】內容品質（params.scope_expansion.quality=true 才跑）
+function checkScopeQuality(prompt, p, root) {
+  J.configure({
+    root,
+    anchorRepos: G.strList(p.anchor_repos) ? p.anchor_repos : [],
+    glossary: typeof p.glossary === 'string' ? p.glossary : null,
+    sharedDirsRegex: typeof p.shared_dirs_regex === 'string' ? p.shared_dirs_regex : null,
+    excludeFiles: G.strList(p.exclude_files) ? p.exclude_files : [],
+    componentNameRegex: typeof p.component_name_regex === 'string' ? p.component_name_regex : null,
+  });
+  const r = J.scopeGate(prompt.split(p.tag || '【範圍展開】').join('【範圍展開】'), J.scopeTemplateHints(), {});
+  if (!r || !r.bad.length) return [];
+  return ['[範圍展開·品質] ' + (p.tag || '【範圍展開】') + ' 的內容不夠具體：'
+    + r.bad.map((b) => '「' + J.SCOPE_CELLS[b.slot].name + '」' + b.why).join('；')
+    + '。各格要求：' + J.SCOPE_CELLS.map((c) => c.name + '＝' + c.need).join('；') + '。'];
+}
+
+// 【測試資料來源】選 b 的固定宣告「例外類別：<代碼或別名>」，類別正本由專案的 hardcode_check.py 讀（讀不到＝fail-closed：擋並明講）
+const CATS_TOOL = ['tools', 'hardcode_check.py'];
+function loadCategories(p, root, e2e) {
+  if (p.category_source !== true) return null;
+  try {
+    const tool = path.join(e2e || path.join(root, 'tests', 'e2e'), ...CATS_TOOL);
+    // 直譯器：QA_PYTHON 優先，其次 python／py（Windows）或 python3（macOS 沒有 python）；找不到執行檔才換下一個
+    const cands = (process.env.QA_PYTHON ? [process.env.QA_PYTHON] : [])
+      .concat(process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python']);
+    let r = null;
+    for (const py of cands) {
+      r = spawnSync(py, [tool, '--list-categories', '--json'], { cwd: root, encoding: 'utf8', timeout: 15000, windowsHide: true,
+        env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8' }) });
+      if (!(r.error && r.error.code === 'ENOENT')) break;
+    }
+    if (r.error || r.status !== 0) throw new Error(r.error ? r.error.message : 'exit ' + r.status);
+    const cats = (JSON.parse(String(r.stdout || '')) || {}).categories;
+    if (!Array.isArray(cats) || !cats.length || cats.some((c) => !c || !c.code)) throw new Error('categories 為空或缺 code');
+    return { cats };
+  } catch (e) {
+    return { error: String((e && e.message) || e).split('\n')[0] };
+  }
+}
+function checkDeclaredCategory(prompt, p, root, e2e) {
+  const loaded = loadCategories(p, root, e2e);
+  if (!loaded) return [];
+  const seg = segmentAfter(prompt, p.tag);
+  if (seg === null) return []; // 缺格由 checkDataSource 報
+  const words = G.isObj(p.option_words) ? p.option_words : DEFAULT_PARAMS.data_source.option_words;
+  const picked = pickedOptions(seg, words).map((x) => String(x).toLowerCase());
+  if (!picked.includes('b')) return [];
+  if (loaded.error) {
+    return ['[測試資料來源·類別正本讀不到] 選了 b，但例外類別正本（tests/e2e/tools/hardcode_check.py --list-categories --json）'
+      + '執行失敗：' + loaded.error + '——讀不到正本就無法判定類別，一律不放行（修好工具或改選 a）。'];
+  }
+  if (J.declaredExceptionCategory(loaded.cats, answerBlock(seg, Object.keys(words)))) return [];
+  const names = loaded.cats.map((c) => c.code + ((c.aliases || []).length ? '（' + c.aliases.join('／') + '）' : '')).join('、');
+  return ['[測試資料來源·未宣告類別] 選了 b，但作答段沒有固定格式的「例外類別：<代碼或別名>」（全形或半形冒號；'
+    + '否定句如「不屬於例外類別：X」不算宣告）。可用類別：' + names + '。'];
+}
+
+// 一份檢查設定（頂層或 profiles 的一項）→ problems
+function runChecks(prompt, sec, got) {
   const checks = G.strList(sec.checks) ? sec.checks : DEFAULT_CHECKS;
   const problems = [];
   for (const id of checks) {
@@ -375,7 +474,12 @@ function main() {
     if (!paramsOk(p)) continue; // 覆寫參數壞（型別錯、regex 編不起來）→ 該項 fail-open
     if (id === 'triage') problems.push(...checkTriage(prompt, p));
     else if (id === 'target_env') problems.push(...checkTargetEnv(prompt, p));
-    else if (id === 'data_source') problems.push(...checkDataSource(prompt, p, got.cfg));
+    else if (id === 'data_source') {
+      problems.push(...checkDataSource(prompt, p, got.cfg));
+      problems.push(...checkDeclaredCategory(prompt, p, got.loc.root, got.loc.e2e));
+    } else if (id === 'acceptance') problems.push(...checkAcceptance(prompt, p));
+    else if (id === 'compare_table') problems.push(...checkCompareTable(prompt));
+    else if (id === 'report_back') problems.push(...checkReportBack(prompt, p));
     else if (id === 'out_of_scope') {
       problems.push(...checkRegex(prompt, p, '[範圍外發現必報]',
         '派工單必須要求 QA 回報範圍外看到的問題：加一格【範圍外發現】範圍外看到的異常一律列在報告「範圍外發現」節回報，不自行擴大修改、也不當作沒看到。'));
@@ -386,7 +490,9 @@ function main() {
       problems.push(...checkTagFilled(prompt, p, '[開工前對齊]',
         '寫法：【開工前對齊】對齊結論：<一句話>，或「無分岔：<一句理由>」。有決策型分岔（做成什麼樣／範圍／行為／交付給誰）要先跟使用者對齊到清零。'));
     } else if (id === 'scope_expansion') {
-      problems.push(...checkScopeExpansion(prompt, p));
+      const base = checkScopeExpansion(prompt, p);
+      problems.push(...base);
+      if (!base.length && p.quality === true) problems.push(...checkScopeQuality(prompt, p, got.loc.root));
     } else if (id === 'field_verification') {
       problems.push(...checkFieldVerification(prompt, p));
     }
@@ -402,14 +508,59 @@ function main() {
     }
   }
   problems.push(...checkRequiredReading(prompt, sec, got.loc.root));
+  return problems;
+}
+
+// 啟動條件：enabled===true，或 checks／profiles 至少有一項（空物件 {} 不算開啟，不套預設八項）
+function gateOn(sec) {
+  if (sec.enabled === true) return true;
+  if (G.strList(sec.checks) && sec.checks.length) return true;
+  return Array.isArray(sec.profiles) && sec.profiles.some((p) => G.isObj(p));
+}
+
+// 多 agent profile：dispatch_gate.profiles 每項 {agent_regex, checks, required_reading, params, custom_checks…}，
+// 依序找第一個 agent_regex 命中的 profile（未列的欄位沿用頂層）；都不命中才看頂層 agent_regex（預設 qa-engineer$）。
+function pickProfile(sec, type) {
+  if (Array.isArray(sec.profiles)) {
+    for (const p of sec.profiles) {
+      if (!G.isObj(p) || typeof p.agent_regex !== 'string') continue;
+      const rx = G.re(p.agent_regex);
+      if (!rx || !rx.test(type)) continue;
+      if (p.checks !== undefined && !G.strList(p.checks)) return null; // 型別錯＝設定壞 → 靜默
+      const out = Object.assign({}, sec, p);
+      out.params = Object.assign({}, G.isObj(sec.params) ? sec.params : {}, G.isObj(p.params) ? p.params : {});
+      delete out.profiles;
+      return out;
+    }
+  }
+  if (sec.agent_regex !== undefined && typeof sec.agent_regex !== 'string') return null; // 型別錯＝設定壞 → 靜默
+  const agentRe = G.re(typeof sec.agent_regex === 'string' ? sec.agent_regex : 'qa-engineer$');
+  if (!agentRe || !agentRe.test(type)) return null;
+  // checks 有寫但型別錯＝設定壞 → 整支靜默（不得退回預設檢查項把人擋下）
+  if (sec.checks !== undefined && !G.strList(sec.checks)) return null;
+  return sec;
+}
+
+function main() {
+  const input = G.readInput();
+  if (!input) return;
+  const ti = G.isObj(input.tool_input) ? input.tool_input : {};
+  const type = String(ti.subagent_type || '');
+  if (!type) return;
+  const got = G.loadSection(input, 'dispatch_gate', (s) => G.isObj(s));
+  if (!got || !gateOn(got.sec)) return;
+  const sec = pickProfile(got.sec, type);
+  if (!sec) return;
+  const prompt = String(ti.prompt || '');
+  const problems = runChecks(prompt, sec, got);
   if (!problems.length) return;
-  G.deny(G.listMessage('[qa-dispatch] 派 ' + type + ' 的派工單', problems,
+  G.deny(G.withExtra(G.listMessage('[qa-dispatch] 派 ' + type + ' 的派工單', problems,
     '補齊後重發**同一個** agent（不要改派其他 agent type 繞過）。' + TEMPLATE_HINT
-    + '\n本閘由專案 tests/e2e/qa-webwright.json 的 dispatch_gate 段啟用；檢查項可用 dispatch_gate.checks 調整。'));
+    + '\n本閘由專案 tests/e2e/qa-webwright.json 的 dispatch_gate 段啟用；檢查項可用 dispatch_gate.checks（或 profiles[].checks）調整。'), sec));
 }
 
 try {
   main();
-} catch (_) {
-  process.exitCode = 0; // FAIL-OPEN
+} catch (e) {
+  G.failOpen('qa-dispatch', e, 'PreToolUse');
 }

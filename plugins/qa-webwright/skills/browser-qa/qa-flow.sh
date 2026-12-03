@@ -26,6 +26,8 @@
 #   qa-flow.sh audit      [--fix]
 #   qa-flow.sh tools-sync [--force]
 #   qa-flow.sh migrate    [--dry-run]
+#   qa-flow.sh overview   [--out <路徑>]   （測試情境總覽 HTML；邏輯在 tools/coverage_overview.py）
+#   qa-flow.sh init-knowledge             （tests/Project_Detail 專案 QA 知識層骨架；缺檔才建）
 #   qa-flow.sh smoke-try <服務名> | smoke-preflight | smoke-run <等級> | smoke-report | smoke-stop
 #              （上線前健檢；設定 tests/Project_Detail/SMOKE.json，邏輯在 tools/smoke.py）
 #
@@ -248,6 +250,21 @@ p = c.get("pretest")
 if isinstance(p, dict) and p.get("enabled", True) is not False and (p.get("alignment") or p.get("side_effect_guards")): on.append("pretest（測試前環境對齊／副作用防線）")
 print("  " + ("\n  ".join(on) if on else "（沒有開啟任何 PreToolUse 閘）"))' "$(native_path "$CONFIG_FILE")" \
     || echo "  （參數檔無法解析或欄位型別不對，無法列出開啟的閘；請檢查 $CONFIG_FILE）"
+  warn_config_placeholders
+}
+
+# 參數檔還留著範例的佔位值（正式站網域）：守門等於沒設，要讓使用者看見
+warn_config_placeholders() {
+  [ -f "$CONFIG_FILE" ] || return 0
+  require_python
+  PYTHONIOENCODING=utf-8 "$PY_CMD" -c 'import json, sys
+c = json.load(open(sys.argv[1], encoding="utf-8-sig"))
+t = json.load(open(sys.argv[2], encoding="utf-8-sig"))
+cb, tb = c.get("browser_guard"), t.get("browser_guard") or {}
+if isinstance(cb, dict) and cb.get("deny_hosts_regex") and cb.get("deny_hosts_regex") == tb.get("deny_hosts_regex"):
+    print("WARN: browser_guard.deny_hosts_regex 還是範例的佔位值（%s），比不到任何真實主機＝沒有守門。"
+          "請改成本專案的正式站網域；客戶測試站（dev／staging）不要列進來。" % cb["deny_hosts_regex"])' \
+    "$(native_path "$CONFIG_FILE")" "$(native_path "$SKILL_DIR/templates/qa-webwright.example.json")" || true
 }
 
 # 專案自有的 CATALOG.md（不是本 plugin 的舊版骨架、也不是 gen_catalog 生成的）→ 回 0。
@@ -420,7 +437,7 @@ cmd_bootstrap() {
     echo "pytest： $PYTEST_CMD（可用）"
   else
     echo "pytest： ⚠️ 找不到——run 階段會報錯。" >&2
-    echo "       greenfield 請於 scaffold 後執行：python3 -m pip install pytest-playwright && python3 -m playwright install chromium" >&2
+    echo "       greenfield 請於 scaffold 後執行：python3 -m pip install pytest-playwright && python3 -m playwright install chromium（Windows 把 python3 換成 python）" >&2
   fi
   echo ""
 
@@ -509,8 +526,13 @@ cmd_bootstrap() {
     echo "PROJECT-KNOWLEDGE: found $WORKSPACE_DIR/tests/Project_Detail/PROJECT.md"
     echo "NEXT: 先完整讀該檔（專案 QA 知識路由中心），再依其路由按需讀分層檔。"
   else
-    echo "PROJECT-KNOWLEDGE: missing（無 tests/Project_Detail/PROJECT.md；若該專案有專屬 QA 知識，建議建立此路由入口）"
+    echo "PROJECT-KNOWLEDGE: missing（無 tests/Project_Detail/PROJECT.md）"
+    echo "ACTION-REQUIRED: init-knowledge"
+    echo "NEXT: scaffold pytest 會一併建立知識層骨架；只要知識層時跑 qa-flow.sh init-knowledge。"
+    echo "      建好後從 repo 推回環境知識（服務起法、port、DB 連線、測試 token 來源）寫進 tests/Project_Detail/environment.md。"
   fi
+
+  warn_config_placeholders
 
   # 每次 QA 起點自動核對登記漂移（只警告不改）。audit 的 exit 3 = 有漂移（預期內、不算 bootstrap 失敗）。
   echo ""
@@ -600,6 +622,13 @@ EOF
     exit "$rc"
   fi
 
+  # 骨架（缺檔才建、既有檔不覆寫）：pytest.ini、helpers/、targets/、README.md、conftest.py（共用 fixtures 骨架＋掛點）、
+  # <feature>/__init__.py＋page.py、tests/Project_Detail/ 知識層。撞名工具存在時不建 conftest（掛點會 import 到不相容的模組）。
+  check_hook_tools
+  local skel_flag=""
+  [ -n "$HOOK_TOOL_CONFLICTS" ] && skel_flag="--no-conftest"
+  "$PY_CMD" "$(native_path "$INSTALLER")" skeleton "$(native_path "$TESTS_DIR")" "$feature_id" $skel_flag \
+    || echo "[scaffold] ⚠️ 骨架建立未完成（見上方訊息）；已存在的檔沒有被改動。" >&2
   ensure_conftest_hook scaffold
   echo "[scaffold] 參數檔 $CONFIG_FILE 目前開啟的閘（範例預設開啟；不要的段設 enabled:false 或刪掉該段）："
   print_enabled_gates
@@ -622,10 +651,23 @@ EOF
   echo "  Windows：python -m pip install pytest-playwright && python -m playwright install chromium"
   echo "  macOS／Linux：python3 -m pip install pytest-playwright && python3 -m playwright install chromium"
   echo ""
-  echo "NEXT: 把每個 CP 沉澱成 $fdir/test_${feature_id}.py 的 assert"
+  echo "NEXT: 先把骨架的 <待填>／【待填】從 repo 推回填好（網址與 port、DB 連線、測試 token、業務碼；出處寫進 tests/Project_Detail/environment.md）"
+  echo "      → 導航與操作封進 $fdir/page.py，把每個 CP 沉澱成 $fdir/test_${feature_id}.py 的 assert"
   echo "      → qa-flow.sh run $feature $feature_id/test_${feature_id}.py"
   echo "      → qa-flow.sh catalog <白話情境> test_${feature_id}.py::<函式> <完整|部分|未覆蓋> $feature_id"
-  echo "      codify 完成判準：drift_check 0/0/0（孤兒／幽靈／佔位）"
+  echo "      codify 完成判準：drift_check 0/0/0（孤兒／幽靈／佔位）＋衛生工具（hardcode_check／i18n_locator_check／skip_audit）通過"
+  echo "      收尾：qa-flow.sh overview 產測試情境總覽"
+}
+
+# ------------------------------------------------------------
+# Command: init-knowledge
+#   建 tests/Project_Detail/ 專案 QA 知識層骨架（PROJECT.md 路由中心＋CHANGELOG.md＋分層檔）。
+#   已有 PROJECT.md＝專案自有知識層，什麼都不建；其餘一律缺檔才建、不覆寫。scaffold pytest 也會順手做。
+# ------------------------------------------------------------
+
+cmd_init_knowledge() {
+  require_python
+  "$PY_CMD" "$(native_path "$INSTALLER")" knowledge "$(native_path "$WORKSPACE_DIR")"
 }
 
 # ------------------------------------------------------------
@@ -703,7 +745,7 @@ cmd_run() {
   detect_pytest
   if [ -z "$PYTEST_CMD" ]; then
     echo "ERROR: 找不到可用的 pytest（試過 pytest / python3 -m pytest / python -m pytest / py -m pytest）。" >&2
-    echo "       請先安裝：python3 -m pip install pytest-playwright && python3 -m playwright install chromium" >&2
+    echo "       請先安裝：python3 -m pip install pytest-playwright && python3 -m playwright install chromium（Windows 把 python3 換成 python）" >&2
     exit 1
   fi
   export PYTHONIOENCODING="${PYTHONIOENCODING:-utf-8}"
@@ -1001,6 +1043,21 @@ cmd_migrate() {
 }
 
 # ------------------------------------------------------------
+# Command: overview [--out <路徑>] [--json]
+#   彙整 tests/e2e/*/COVERAGE.md 成單一自包含 HTML（測試情境總覽）。直接跑 plugin 本體的
+#   tools/coverage_overview.py（不經專案 tests/e2e/tools/：專案自有同名工具或還沒 scaffold 也能產）。
+#   分組／站別退路／標題／輸出路徑／發佈網址讀 qa-webwright.json 的 overview 段；--out 相對 tests/e2e。
+# ------------------------------------------------------------
+
+cmd_overview() {
+  if [ ! -d "$TESTS_DIR" ]; then
+    echo "ERROR: $TESTS_DIR 不存在——沒有可彙整的 COVERAGE.md。" >&2
+    exit 1
+  fi
+  run_plugin_tool coverage_overview.py "$@"
+}
+
+# ------------------------------------------------------------
 # Command: smoke-try / smoke-preflight / smoke-run / smoke-report / smoke-stop
 #   上線前健檢。設定讀 WORKSPACE_DIR/tests/Project_Detail/SMOKE.json；邏輯在 plugin 本體的
 #   tools/smoke.py（直接跑本體，不經專案 tests/e2e/tools/，專案還沒 scaffold 也能用）。
@@ -1015,7 +1072,7 @@ run_smoke() {
     detect_pytest
     if [ -z "$PYTEST_CMD" ]; then
       echo "ERROR: 找不到可用的 pytest（試過 pytest / python3 -m pytest / python -m pytest / py -m pytest）。" >&2
-      echo "       請先安裝：python3 -m pip install pytest-playwright && python3 -m playwright install chromium" >&2
+      echo "       請先安裝：python3 -m pip install pytest-playwright && python3 -m playwright install chromium（Windows 把 python3 換成 python）" >&2
       exit 1
     fi
     extra="$PYTEST_CMD"
@@ -1039,7 +1096,13 @@ cmd_smoke() {
         exit 2
       fi
       run_smoke run "$1" ;;
-    *) run_smoke "$sub" ;;
+    who)
+      if [ -z "${1:-}" ]; then
+        echo "Usage: qa-flow.sh smoke-who <port>..." >&2
+        exit 2
+      fi
+      run_smoke who "$@" ;;
+    *) run_smoke "$sub" "$@" ;;
   esac
 }
 
@@ -1055,40 +1118,47 @@ case "${1:-}" in
   audit)      shift; cmd_audit "$@" ;;
   tools-sync) shift; cmd_tools_sync "$@" ;;
   migrate)    shift; cmd_migrate "$@" ;;
-  smoke-try)       shift; cmd_smoke try "$@" ;;
+  overview)   shift; cmd_overview "$@" ;;
+  init-knowledge) shift; cmd_init_knowledge ;;
+  smoke-try)     shift; cmd_smoke try "$@" ;;
   smoke-preflight) shift; cmd_smoke preflight ;;
   smoke-run)       shift; cmd_smoke run "$@" ;;
   smoke-report)    shift; cmd_smoke report ;;
-  smoke-stop)      shift; cmd_smoke stop ;;
+  smoke-stop)      shift; cmd_smoke stop "$@" ;;
+  smoke-who)       shift; cmd_smoke who "$@" ;;
   -h|--help|"")
     cat <<USAGE
 Usage: qa-flow.sh <command> [args]
 
 Commands:
   bootstrap                              盤點既有測試資產、偵測登記模式（MODE）、發安裝/runner 決策訊號
-  scaffold <feature> <runner>            pytest：三層骨架（工具＋參數檔＋conftest 掛點＋<feature>/COVERAGE.md）
+  scaffold <feature> <runner>            pytest：三層骨架（工具＋參數檔＋pytest.ini＋helpers/＋targets/＋README＋conftest
+                                         〔共用 fixtures＋掛點〕＋<feature>/COVERAGE.md・page.py＋tests/Project_Detail 知識層；缺檔才建）
                                          playwright-js：單一 catalog；安裝指令只印出讓使用者跑
   run      <feature> <test-file> [date]  grep 驗證 test 函式存在（防假綠燈）→ pytest --junitxml 出報告
   catalog  <情境> <函式> <狀態> <模組>   三層：寫 <模組>/COVERAGE.md 並重生 CATALOG；legacy：回填單一 catalog
   audit    [--fix]                       三層：drift_check（孤兒/幽靈/佔位）；legacy：catalog 孤兒列
   tools-sync [--force]                   以 plugin 新版更新 tests/e2e/tools/（本地修改只警告不覆蓋）
   migrate  [--dry-run]                   舊版單一 catalog → 三層（列數對帳、舊檔改名保留）
+  overview [--out <路徑>]                測試情境總覽 HTML（彙整各 COVERAGE.md；預設 tests/e2e/reports/coverage-overview.html）
+  init-knowledge                         只建 tests/Project_Detail 知識層骨架（已有 PROJECT.md 就不動）
 
 上線前健檢（設定：tests/Project_Detail/SMOKE.json；port 被別人佔且不健康一律不殺、印佔用者後停止）：
   smoke-try <服務名>                     照設定試起＋等 LISTEN＋健康檢查；通過才寫回該服務的 verified
   smoke-preflight                        依 order 逐一：port 空→用 verified 設定代起；有人用→健康檢查，過了沿用
   smoke-run <等級>                       levels 的 -m 篩選式＋always_run 跑 pytest，junit 落 report_dir；等級不存在 exit 2
   smoke-report                           junit 逐筆計數＋手動 TC 結果出報告；junit 缺／0 筆／手動沒填完一律拒絕
-  smoke-stop                             只停狀態檔記錄、且身分相符的本腳本起的 PID
+  smoke-stop [--service <名>]...         只停狀態檔記錄、且身分相符的本腳本起的 PID（--service 只停指定服務）
+  smoke-who <port>...                    各 port 的 listener：PID 與遮罩後的命令列（驗 port 歸屬用；不需要 SMOKE.json）
 
 落點：一律鎖 CLAUDE_PROJECT_DIR（session 起始目錄）底下的 tests/e2e/，不接受絕對路徑 / '..'。
 覆蓋狀態合法值：完整 / 部分 / 未覆蓋（自動加 ✅/⚠️/❌）
 
 Examples:
   qa-flow.sh bootstrap
-  qa-flow.sh scaffold role-permission pytest
-  qa-flow.sh run role-permission role_permission/test_role_permission.py
-  qa-flow.sh catalog "管理員可編輯角色權限" test_role_permission.py::test_admin_edit_role 完整 role_permission
+  qa-flow.sh scaffold order-export pytest
+  qa-flow.sh run order-export order_export/test_order_export.py
+  qa-flow.sh catalog "管理員可匯出訂單清單" test_order_export.py::test_admin_export_orders 完整 order_export
 USAGE
     ;;
   *)

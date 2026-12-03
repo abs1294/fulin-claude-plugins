@@ -4,7 +4,10 @@
  * 共同契約（每支閘都照這個走）：
  *   · 啟動條件：往上找得到 <專案>/tests/e2e/qa-webwright.json，且該閘的規則段有設定；否則完全靜默。
  *   · 參數檔讀不到／JSON 壞掉／規則段型別不對 → 靜默（fail-open；型別錯由 python 工具端 exit 2 明講）。
- *   · 全域關閉：參數檔 hook.enabled=false → 六支 PreToolUse 閘、寫入衛生閘、專案知識閘都靜默（Stop 落地閘不受此開關）。
+ *   · 全域關閉：參數檔 hook.enabled=false → 本 plugin 的每一支 hook 都靜默（PreToolUse 閘、寫入衛生閘、專案知識閘、
+ *     早期提醒、Stop 落地閘、SubagentStop 回報閘、服務登記簿）。
+ *   · 「明確開啟才啟動」的段（loadOptIn）：段要是物件且 enabled === true；空物件 {} 不算開啟。
+ *   · 內部故障（hook 丟例外）：放行但出聲（failOpen：systemMessage＋additionalContext）；hook.quiet_failopen=true 改回靜默。
  *   · 擋下一律用 PreToolUse 的 permissionDecision=deny（stdout JSON，exit 0），訊息一次列完所有未過項。
  *   · 路徑一律 path 模組；不呼叫任何作業系統專屬指令（Windows 與 macOS 同一份碼）。
  */
@@ -365,7 +368,7 @@ function expandValue(sh, value, opts) {
     const name = c || a || b;
     // $PWD：hook 程序自己的 PWD 不是 Bash 工具的工作目錄，只認同指令賦值，否則用 session cwd
     const isPwd = name === 'PWD';
-    const got = envValue(sh, name, { beforeIdx: o.beforeIdx, bases: o.bases, dirAt: o.dirAt, useProcessEnv: !isPwd,
+    const got = envValue(sh, name, { beforeIdx: o.beforeIdx, bases: o.bases, dirAt: o.dirAt, cwd: o.cwd, useProcessEnv: !isPwd,
       depth: depth + 1 });
     if (got && got.value === null) {
       failed = true; // 值未知（來自展開不了路徑的 source）
@@ -554,8 +557,10 @@ function envValue(sh, name, opts) {
   for (const sm of loads) {
     // 相對路徑只以「source 當下的目錄」解析（同指令前面 cd 過就以那裡為準，否則第一個基準＝session cwd）：
     // shell 找不到就是 source 失敗，不得改拿別的目錄底下同名檔的值
-    const here = typeof o.dirAt === 'function' ? o.dirAt(sm.index) : null;
-    const bases = [typeof here === 'string' ? here : (o.bases || [])[0]].filter(Boolean);
+    // 呼叫端沒給 dirAt 時，有 cwd 就自己沿 cd 鏈算（所有呼叫端同一套，不靠各自記得傳）
+    const here = typeof o.dirAt === 'function' ? o.dirAt(sm.index)
+      : typeof o.cwd === 'string' && o.cwd ? cdChain(sh, sm.index, o.cwd) : null;
+    const bases = [typeof here === 'string' ? here : (o.bases || [o.cwd])[0]].filter(Boolean);
     // 路徑裡的 ~、$VAR 先展開（單引號是字面值）；展開不了＝無從判斷
     let rel = unquote(sm[1]);
     if (sm[1][0] !== "'" && (/^~(?=\/|\\|$)/.test(rel) || rel.indexOf('$') >= 0) && (o.depth || 0) < EXPAND_DEPTH) {
@@ -681,7 +686,89 @@ function toPosix(p) {
   return String(p).replace(/\\/g, '/');
 }
 
+// ---------------------------------------------------------------------------
+// 內部故障要出聲（fail-open loud）：hook 自己丟例外時照樣放行，但要讓模型與使用者看得到
+// 「這次沒檢查」——PreToolUse／PostToolUse 的 exit 0 純文字只進除錯紀錄，沒人看得到，
+// 閘整段失效也不會有人發現。走 stdout JSON：systemMessage（給使用者）＋ additionalContext（給模型）。
+// 參數檔 hook.quiet_failopen=true 時改回完全靜默（給不想看到這類訊息的專案）。
+// 壞設定（型別錯、regex 編不起來）不算故障：那是工具端 exit 2 明講的事，hook 端照舊靜默。
+// ---------------------------------------------------------------------------
+function quietFailopen(input) {
+  try {
+    const loc = findConfig(input || {});
+    if (!loc) return false;
+    const cfg = JSON.parse(fs.readFileSync(loc.file, 'utf8').replace(/^﻿/, ''));
+    return !!(isObj(cfg) && isObj(cfg.hook) && cfg.hook.quiet_failopen === true);
+  } catch (_) {
+    return false;
+  }
+}
+
+function failOpen(tag, err, event, input) {
+  try {
+    if (quietFailopen(input)) {
+      process.exitCode = 0;
+      return;
+    }
+    const why = String((err && err.message) || err || '未知錯誤').split('\n')[0].slice(0, 200);
+    const msg = '[' + tag + '] hook 內部錯誤，本次放行（沒有做這道檢查）：' + why
+      + '。不代表檢查通過——請自行確認這一步，並回報 hook 需要修。';
+    const out = { systemMessage: msg };
+    if (event === 'PreToolUse' || event === 'PostToolUse') {
+      out.hookSpecificOutput = { hookEventName: event, additionalContext: msg };
+    }
+    process.stdout.write(JSON.stringify(out));
+  } catch (_) {
+    /* 連輸出都失敗就只剩放行 */
+  }
+  process.exitCode = 0;
+}
+
+// 平台對 hook 注入的文字有約 10,000 字元上限，超過只剩開頭一小段預覽——修法與「哪幾項沒驗」會被切掉。
+// 一律截在 max（預設 9,400）以內，截斷處明講去哪裡看完整內容。
+const MAX_OUTPUT_CHARS = 9400;
+function capText(text, max, tail) {
+  const s = String(text);
+  const lim = Number.isInteger(max) && max >= 200 ? max : MAX_OUTPUT_CHARS;
+  if (s.length <= lim) return s;
+  const t = '\n…（訊息過長已截斷；' + (tail || '完整清單請手動重跑訊息裡列出的指令') + '）';
+  return s.slice(0, lim - t.length) + t;
+}
+
+// 各閘段的 message_extra（字串或字串陣列）：附在拒絕訊息尾端，讓專案補上自己的規範出處與事故紀錄。
+function withExtra(text, sec) {
+  if (!isObj(sec)) return text;
+  const x = sec.message_extra;
+  if (typeof x === 'string' && x.trim()) return text + '\n' + x;
+  if (strList(x) && x.length) return text + '\n' + x.join('\n');
+  return text;
+}
+
+// 「明確開啟才啟動」的段（landing_gate、early_nudge、knowledge_gate、report_gate、service_registry…）：
+// 參數檔找不到、hook.enabled=false、段不存在、段不是物件、段的 enabled 不是 true → 回 null（＝靜默）。
+// 與 commit_gate 同一個語意：空物件 {} 不等於開啟。
+function loadOptIn(input, key) {
+  const got = loadSection(input, key, (s) => isObj(s));
+  if (!got || got.sec.enabled !== true) return null;
+  return got;
+}
+
+// 放行標記 `# <name>-ok:<理由>`：回理由字串；有標記但理由（去掉空白與標點）不足 4 字回 ''；沒有標記回 null。
+function okMarker(cmd, name) {
+  const safe = String(name).replace(/[^\w-]/g, '');
+  if (!safe) return null;
+  const m = new RegExp('#\\s*' + safe + '-ok\\s*[:：]\\s*([^\\n]*)').exec(String(cmd || ''));
+  if (!m) return null;
+  return m[1].replace(/[\s\p{P}\p{S}]/gu, '').length >= 4 ? m[1].trim() : '';
+}
+
 module.exports = {
+  okMarker,
+  failOpen,
+  capText,
+  withExtra,
+  loadOptIn,
+  MAX_OUTPUT_CHARS,
   readInput,
   isObj,
   findConfig,
