@@ -1681,6 +1681,9 @@
     .sq .mbar { height: 6px; }
     .sq .sr { font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sq .sr:has(.sq-ask) { overflow: visible; }   /* (cut there, the ↻ chip lost its top and bottom and could only be pressed on itself; the row wraps instead) */
+    /* when it runs out at this pace: a line of its own, wrapping - two side by side, each line has room for about 10 characters, and cut it was lost (2026-12-04);
+       flex-basis too: with the ↻ in the same line (one limit only) that line is a flex row, where a block alone does not start a new line */
+    .sq .sq-out { display: block; flex-basis: 100%; white-space: normal; } .sq .sq-sep { display: none; }
     /* the version, at the end of the limits' last line: floating, it stood on them (2026-11-24) */
     .side-quota .sr:has(.sq-ver) { display: flex; flex-wrap: wrap; column-gap: 8px; } .sq-ver { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
     .ver-fab { display: none; }
@@ -8538,8 +8541,8 @@ function tipLost() {
   tipRelease(); tipTakeHost(host);
   tipFill(); if (!tipBox.textContent.trim()) return tipHide(); tipPlace();
 }
-// Only the pointer moving points at something anew. Put away by anything else - resting 4 seconds, a key, a press, a scroll
-// of what it is over, the window left behind - it is not shown again by a redraw under the still pointer (the list, the
+// Only the pointer moving points at something anew. Put away by anything else - resting 4 seconds, a key, a press, a turn
+// of the wheel (anywhere, scrolling or not), the window left behind - it is not shown again by a redraw under the still pointer (the list, the
 // quota row and a reply coming in do that every second or so: it went off and on, the eyes hurt - asked 2026-12-04), only
 // once the pointer moves. Its titles stay held meanwhile, and those of what a redraw puts there - put back, the browser
 // would show its own tooltip instead; they go back when the pointer moves, or leaves the window (tipHide).
@@ -13715,22 +13718,33 @@ function quotaHeat(pct, timePct) {
   const ahead = !quotaPaced(timePct) ? 0 : pct - timePct >= QUOTA_AHEAD_HOT ? 2 : pct > timePct ? 1 : 0;
   return ['', 'warm', 'hot'][Math.max(by, ahead)];
 }
+// When it runs out if used on as fast as so far (asked 2026-12-04: 「照這個速度約兩天後用完」, not "N points faster"):
+// the use so far over the time gone, carried on. Said only when that is before the reset - the same as used faster than
+// the time (pct > timePct). One unit, rounded down, so never later than it would be (nor than the reset): 2.9 days is
+// 「約 2 天」, under a day hours, under an hour minutes, under a minute 「不到 1 分鐘」. (Used up: said by the caller, at
+// any time - review 2026-12-04: in the first tenth it was not said.)
+function quotaRunOut(pct, timePct, span) {
+  const min = Math.floor((timePct / 100) * span * (100 - pct) / pct / 60e3), d = Math.floor(min / 1440), h = Math.floor(min / 60);
+  return '照這個速度' + (d ? '約 ' + d + ' 天' : h ? '約 ' + h + ' 小時' : min ? '約 ' + min + ' 分鐘' : '不到 1 分鐘') + '後用完';
+}
 function drawSideQuota() {
   const box = $('sideQuota'), q = sideQuotaData || {};
   box.textContent = '';
   const row = (label, w) => {
     const r = el('div', 'sq');
     const tp = quotaTimePct(w, QUOTA_SPAN[label]), heat = quotaHeat(w.pct, tp);
-    // (shown rounded down - the time and how far ahead (never 0): review 2026-12-04, 19.67 ahead and yellow was written 20,
-    // 9.6% gone and still in the grace was written 10%, 29.6% gone beside 30% used and ahead was written 30%)
-    const paced = quotaPaced(tp), fast = paced && w.pct > tp, tpShown = tp == null ? 0 : Math.floor(tp), ahead = fast ? Math.max(1, Math.floor(w.pct - tp)) : 0;
+    // (the time shown rounded down: review 2026-12-04, 9.6% gone and still in the grace was written 10%, 29.6% gone beside
+    // 30% used and ahead was written 30%)
+    const paced = quotaPaced(tp), fast = paced && w.pct > tp, tpShown = tp == null ? 0 : Math.floor(tp), out = w.pct >= 100 ? '已經用完' : fast ? quotaRunOut(w.pct, tp, QUOTA_SPAN[label]) : '';
     const bar = el('div', 'mbar'); const fill = el('div', 'mfill' + (heat ? ' ' + heat : '')); fill.style.width = Math.min(100, w.pct) + '%'; bar.append(fill);
     if (tp != null) { const mk = el('div', 'mtime'); mk.style.left = tp + '%'; mk.setAttribute('aria-hidden', 'true'); bar.append(mk); }
     const sl = el('span', 'sl', label); sl.append(el('span', 'sx', '額度'));   // "額度" left out on a phone, where the two stand side by side
     // (said in words as well, not by its color alone - and on a phone, where there is no hovering for the title)
-    r.append(sl, bar, el('b', '', w.pct + '%'), el('span', 'sr', left(w.resetsAt) + '後重置' + (fast ? ' · 比時間快 ' + ahead + ' 點' : '')));
+    const sr = el('span', 'sr', left(w.resetsAt) + '後重置');
+    if (out) sr.append(el('span', 'sq-sep', ' · '), el('span', 'sq-out', out));   // (a line of its own on a phone: see .sq-out)
+    r.append(sl, bar, el('b', '', w.pct + '%'), sr);
     // (the color said in words too: not by color alone)
-    const pace = tp == null ? '' : !paced ? '，週期剛開始（時間過了 ' + tpShown + '%），先只看用量' : fast ? '，時間才過 ' + tpShown + '%，用得比時間快' + (w.pct - tp >= QUOTA_AHEAD_HOT ? '很多，放慢一點' : '') : '，時間過了 ' + tpShown + '%，用量沒有超前';
+    const pace = w.pct >= 100 ? '，已經用完' : tp == null ? '' : !paced ? '，週期剛開始（時間過了 ' + tpShown + '%），先只看用量' : fast ? '，時間才過 ' + tpShown + '%，用得比時間快' + (w.pct - tp >= QUOTA_AHEAD_HOT ? '很多' : '') + '，' + out + (w.pct - tp >= QUOTA_AHEAD_HOT ? '，放慢一點' : '') : '，時間過了 ' + tpShown + '%，用量沒有超前';
     r.title = label + '額度已用 ' + w.pct + '%' + pace + '；' + left(w.resetsAt) + '後重置。直線是時間走到的位置，整個帳號所有 session 共用';
     box.append(r);
   };
@@ -13744,7 +13758,8 @@ function drawSideQuota() {
   if (box.firstChild && q.seenAt) {
     const lines = [...box.querySelectorAll('.sq .sr')];
     const at = phoneMq.matches && lines.length > 1 ? box.appendChild(el('div', 'sr')) : lines.pop();
-    if (at.textContent) at.append(' · ');
+    // (after when it runs out - a line of its own on a phone - the dot is hidden there with it: the next line began with it)
+    if (at.textContent) at.append(at.lastChild && at.lastChild.classList && at.lastChild.classList.contains('sq-out') ? el('span', 'sq-sep', ' · ') : ' · ');
     at.append(age(), quotaAskBtn());
   } else if (q.from === 'asked' && q.seenAt) {
     // an answer with no window to show (none running, just reset, or one not understood): said so, and it can be asked again
