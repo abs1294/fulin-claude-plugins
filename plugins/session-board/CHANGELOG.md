@@ -2,6 +2,10 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.49.1] - 2026-12-04
+### Fixed
+- 在對話的模型選單把模型和 effort 一起設成新對話的預設，卻因為設定檔的 modelSettings 格式不對而沒改成時，「預設沒改成」後面原本只說 modelSettings 不改，看不出模型也沒換；現在寫「模型和 effort 都沒有改」。只改 effort 時寫「effort 沒有改」。
+
 ## [0.49.0] - 2026-12-04
 ### Changed
 - 「CLAUDE.md」面板改名「Claude 怎麼做事」：頂端工具列是「Claude 怎麼做事」，每個房間是「怎麼做事」。裡面多了「口吻與提醒」。

@@ -70,6 +70,14 @@ test('modelSettings, or the entry for the model, that is not a set of names: lef
     const r = MD.set({ home: h, effort: 'high' });
     assert.deepStrictEqual([r.ok, fs.readFileSync(file(h), 'utf8')], [false, t], JSON.stringify(bad));
   }
+  // asked to change the model with it: neither is changed, and the words say so
+  { const h = home(), t = JSON.stringify({ model: 'opus', modelSettings: 'x' }); fs.writeFileSync(file(h), t);
+    const r = MD.set({ home: h, model: 'sonnet', effort: 'high' });
+    assert.deepStrictEqual([r.ok, /模型和 effort 都沒有改/.test(r.error), fs.readFileSync(file(h), 'utf8')], [false, true, t]);
+    const r2 = MD.set({ home: h, effort: 'high' });
+    assert.deepStrictEqual([/effort 沒有改/.test(r2.error), /模型/.test(r2.error)], [true, false], 'effort only: the model is not mentioned');
+    const r3 = MD.set({ home: h, model: 'opus', effort: 'high' });
+    assert.deepStrictEqual([/effort 沒有改/.test(r3.error), /模型/.test(r3.error)], [true, false], 'the same model sent with it (the default the page read was stale): not a change of model, not said'); }
   const h = home(); fs.writeFileSync(file(h), JSON.stringify({ model: 'opus', modelSettings: { sonnet: 'odd' } }));
   assert.strictEqual(MD.set({ home: h, effort: 'high' }).ok, true, 'another model\'s odd entry: not touched, not in the way');
   assert.deepStrictEqual(readJ(h).modelSettings, { sonnet: 'odd', opus: { effortLevel: 'high' } });

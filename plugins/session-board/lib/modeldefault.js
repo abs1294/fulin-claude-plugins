@@ -67,12 +67,14 @@ function set(o = {}) {
   if (o.effort !== undefined && !alias) return { ok: false, error: '現在的預設模型看不出是哪一個，effort 沒有地方放；請一起選模型' };
   // the same model as now: what is written stays ("opus[1m]", "claude-opus-4-7", "opusplan" are opus too - turning them
   // into "opus" would lose the 1M window or the version kept on purpose: review 2026-11-26)
-  if (o.model !== undefined && familyOf(j.model) !== o.model) j.model = o.model;
+  // asked to change the model too: refused as a whole, so the words say the model stays as well (review 2026-12-04)
+  const alsoModel = o.model !== undefined && familyOf(j.model) !== o.model;
+  if (alsoModel) j.model = o.model;
   if (o.effort !== undefined) {
     // a value there that is not a set of names (a list, a word, null) is not replaced - the same as the reminder's env
     // (lib/claudestyle.js setReminder; review 2026-12-04)
     const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-    const bad = '~/.claude/settings.json 的 modelSettings 不是「名稱: 值」的格式，看板不改它；請先手動修正';
+    const bad = '~/.claude/settings.json 的 modelSettings 不是「名稱: 值」的格式，看板不改它' + (alsoModel ? '，模型和 effort 都沒有改' : '，effort 沒有改') + '；請先手動修正';
     if (Object.prototype.hasOwnProperty.call(j, 'modelSettings') && !plain(j.modelSettings)) return { ok: false, error: bad, file: r.file };
     if (!j.modelSettings) j.modelSettings = {};
     const keys = keysFor(j.modelSettings, alias, o.seen);
