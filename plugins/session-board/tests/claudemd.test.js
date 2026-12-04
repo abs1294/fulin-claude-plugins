@@ -210,6 +210,48 @@ test('apply keeps CRLF and a BOM, backs up first, refuses a file changed since; 
   assert.ok(!C.undo(p, dir).ok, 'nothing more');
 });
 
+test('saveWhole (直接編輯): the whole text written, BOM and CRLF kept, backed up, refused when changed since; undo says it was by hand', () => {
+  const dir = path.join(ROOT, 'bak-hand');
+  const p = w(path.join(ROOT, 'h', 'fulin.md'), '\uFEFF---\r\nname: X\r\n---\r\nold\r\n');
+  const raw = fs.readFileSync(p), h0 = C.sha(raw);
+  assert.ok(!C.saveWhole(p, 'stale', 'x', dir).ok, 'changed since the box was opened');
+  assert.ok(fs.readFileSync(p).equals(raw), 'nothing written when refused');
+  assert.deepStrictEqual(C.saveWhole(p, h0, '---\nname: X\n---\nold\n', dir), { ok: true, same: true }, 'the same words: nothing written');
+  assert.ok(!fs.existsSync(dir), 'and nothing backed up');
+  const r = C.saveWhole(p, h0, '---\nname: X\n---\nnew\nsecond\n', dir);
+  assert.ok(r.ok && r.backup);
+  assert.strictEqual(fs.readFileSync(p, 'utf8'), '\uFEFF---\r\nname: X\r\n---\r\nnew\r\nsecond\r\n');
+  assert.ok(fs.readFileSync(r.backup).equals(raw));
+  assert.strictEqual(C.backups(p, dir).slice(-1)[0].hand, true);
+  // the page's box gives back \r\n as it was pasted: written once, not as \r\r\n
+  const r2 = C.saveWhole(p, C.sha(fs.readFileSync(p)), 'a\r\nb\r\n', dir);
+  assert.ok(r2.ok); assert.strictEqual(fs.readFileSync(p, 'utf8'), '\uFEFFa\r\nb\r\n');
+  const u = C.undo(p, dir); assert.ok(u.ok && u.hand === true);
+  assert.ok(C.undo(p, dir).ok); assert.ok(fs.readFileSync(p).equals(raw), 'back to the start');
+  // not UTF-8, and too big: refused, nothing written
+  const u16 = path.join(ROOT, 'h', 'u16.md'); fs.writeFileSync(u16, Buffer.concat([Buffer.from([0xFF, 0xFE]), Buffer.from('x', 'utf16le')]));
+  const b16 = fs.readFileSync(u16), s16 = C.saveWhole(u16, C.sha(b16), 'y', dir);
+  assert.ok(!s16.ok && /UTF-8/.test(s16.error)); assert.ok(fs.readFileSync(u16).equals(b16));
+  const lf = w(path.join(ROOT, 'h', 'lf.md'), 'a\n'), big = C.saveWhole(lf, C.sha('a\n'), 'x'.repeat(4 * 1024 * 1024 + 1), dir);
+  assert.ok(!big.ok && /4 MB/.test(big.error)); assert.strictEqual(fs.readFileSync(lf, 'utf8'), 'a\n');
+  // over 4 MB only once its line ends become CRLF: refused too
+  const cr = w(path.join(ROOT, 'h', 'cr.md'), 'a\r\n'), near = 'x\n'.repeat(1.5 * 1024 * 1024);
+  const big2 = C.saveWhole(cr, C.sha('a\r\n'), near, dir);
+  assert.ok(!big2.ok && /4 MB/.test(big2.error)); assert.strictEqual(fs.readFileSync(cr, 'utf8'), 'a\r\n');
+  assert.ok(!C.saveWhole(path.join(ROOT, 'h', 'gone.md'), 'x', 'y', dir).ok, 'a file not there');
+  assert.ok(!C.saveWhole(lf, C.sha('a\n'), null, dir).ok, 'no text');
+});
+
+test('layers: each file\'s sha is of the very bytes its text was read from (直接編輯 sends it back)', () => {
+  const home = path.join(ROOT, 'shahome'); const g = w(path.join(home, '.claude', 'CLAUDE.md'), '\uFEFFtop\r\nline\r\n');
+  const reads = []; const x = C.layers('', { home, managed: '', style: false, read: (abs) => { reads.push(abs); const f = require('fs'); const b = f.readFileSync(abs); f.appendFileSync(abs, 'written after the read\n'); return { text: b.toString('utf8').replace(/^\uFEFF/, ''), bytes: b.length, cut: false, skipped: false, utf8: true, sha: C.sha(b) }; } });
+  const f = x.find((y) => y.abs === path.normalize(g));
+  assert.strictEqual(f.sha, C.sha(Buffer.from('\uFEFFtop\r\nline\r\n', 'utf8')), 'the version read, not the file as it is after');
+  assert.notStrictEqual(f.sha, C.fileSha(g));
+  const real = C.layers('', { home, managed: '', style: false }).find((y) => y.abs === path.normalize(g));
+  assert.strictEqual(real.sha, C.fileSha(g), 'the real reader too');
+});
+
 test('apply writes through a link: the link stays a link', { skip: process.platform === 'win32' && 'symlinks need rights on Windows' }, () => {
   const real = w(path.join(ROOT, 'g', 'real.md'), 'x\n'), link = path.join(ROOT, 'g', 'CLAUDE.md');
   fs.symlinkSync(real, link);

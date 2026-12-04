@@ -45,7 +45,9 @@ function readFile(abs) {
     const skipped = st.size > SKIP_BYTES;
     const fd = fs.openSync(abs, 'r'); const n = skipped ? SHOW_BYTES : st.size; const buf = Buffer.alloc(n);
     try { fs.readSync(fd, buf, 0, n, 0); } finally { fs.closeSync(fd); }
-    return { text: buf.toString('utf8').replace(/^\uFEFF/, ''), bytes: st.size, mtime: st.mtimeMs, cut: skipped, skipped, utf8: skipped ? null : isUtf8(buf) };
+    // sha: of the very bytes the text is of - what \u76F4\u63A5\u7DE8\u8F2F sends back to say which version it changed (review 2026-12-04:
+    // read again later, another conversation's write in between was taken as the version shown, and saving went over it)
+    return { text: buf.toString('utf8').replace(/^\uFEFF/, ''), bytes: st.size, mtime: st.mtimeMs, cut: skipped, skipped, utf8: skipped ? null : isUtf8(buf), sha: skipped ? '' : sha(buf) };
   } catch (e) { return null; }
 }
 // UTF-8 that reads back to the same bytes (no UTF-16 mark: that decodes too, as other characters)
@@ -163,7 +165,7 @@ function layers(cwd, o = {}) {
     if (!abs || seen.has(low(abs)) || out.length >= MAX_FILES) return null;
     const f = (o.read || readFile)(abs); if (!f) return null;
     seen.add(low(abs));
-    const x = Object.assign({ id: 'f' + out.length, abs: path.normalize(abs), kind, label, editable: kind !== 'managed' && f.utf8 !== false && !f.cut, utf8: f.utf8 !== false, text: f.text, loaded: f.skipped ? '' : loaded(f.text), bytes: f.bytes, mtime: f.mtime, cut: f.cut, skipped: !!f.skipped, lines: f.text ? f.text.split(/\r?\n/).length : 0 }, extra || {});
+    const x = Object.assign({ id: 'f' + out.length, abs: path.normalize(abs), kind, label, editable: kind !== 'managed' && f.utf8 !== false && !f.cut, utf8: f.utf8 !== false, text: f.text, sha: f.sha || '', loaded: f.skipped ? '' : loaded(f.text), bytes: f.bytes, mtime: f.mtime, cut: f.cut, skipped: !!f.skipped, lines: f.text ? f.text.split(/\r?\n/).length : 0 }, extra || {});
     // loaded: what Claude Code receives of it (nothing of one over 4 MB, a block HTML comment taken out) - the one text
     // its tokens are counted from and the model is handed (review 2026-11-22: each took the file's text its own way)
     x.tokens = tokens(x.loaded);
@@ -488,19 +490,38 @@ function apply(p, dir) {
   const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '', crlf = /\r\n/.test(raw), text = raw.slice(bom.length).replace(/\r\n/g, '\n');
   const at = text.indexOf(p.before);
   if (at < 0 || text.indexOf(p.before, at + 1) >= 0) return { ok: false, error: '要換掉的原文對不上，沒有寫入' };
-  let next = text.slice(0, at) + p.after + text.slice(at + p.before.length);
+  return writeOver(p.abs, real, buf, bom, crlf, text.slice(0, at) + p.after + text.slice(at + p.before.length), dir, {});
+}
+// the new text (lines ending in \n) written over the file as it was: its BOM and its line ends kept, the old bytes backed up
+function writeOver(abs, real, buf, bom, crlf, next, dir, extra) {
   if (crlf) next = next.replace(/\n/g, '\r\n');
   const out = Buffer.from(bom + next, 'utf8');
-  const bd = backupDir(p.abs, dir), stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const bd = backupDir(abs, dir), stamp = new Date().toISOString().replace(/[:.]/g, '-');
   try {
     fs.mkdirSync(bd, { recursive: true });
     const file = path.join(bd, stamp + '.md');
     fs.writeFileSync(file, buf);
     fs.writeFileSync(real, out);   // in place: a link stays a link
-    const idx = backups(p.abs, dir).concat([{ at: Date.now(), abs: p.abs, file, wrote: sha(out) }]).slice(-20);
+    const idx = backups(abs, dir).concat([Object.assign({ at: Date.now(), abs, file, wrote: sha(out) }, extra)]).slice(-20);
     fs.writeFileSync(path.join(bd, 'index.json'), JSON.stringify(idx, null, 1));
     return { ok: true, backup: file };
   } catch (e) { return { ok: false, error: '寫不進去：' + e.message }; }
+}
+// the whole file as the person wrote it on the page. hash: the file's sha when the page showed it (changed since: refused)
+function saveWhole(abs, hash, text, dir) {
+  if (typeof text !== 'string') return { ok: false, error: '沒有內容' };
+  const big = { ok: false, error: '超過 4 MB：Claude Code 會整份跳過不讀，沒有寫入' };
+  if (text.length > SKIP_BYTES) return big;
+  let real; try { real = fs.realpathSync.native(abs); } catch (e) { return { ok: false, error: '檔案不在了：' + abs }; }
+  let buf; try { buf = fs.readFileSync(real); } catch (e) { return { ok: false, error: '讀不到檔案：' + e.message }; }
+  if (sha(buf) !== hash) return { ok: false, stale: true, error: '你打開編輯之後，這個檔被改過了（可能是別的對話），沒有寫入。你改的字還在框裡，先複製起來，重新整理後再貼上' };
+  if (!isUtf8(buf)) return { ok: false, error: '這個檔不是 UTF-8 編碼（可能是 UTF-16 或 Big5），看板不改它，以免弄壞其他內容' };
+  const raw = buf.toString('utf8');
+  const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '', crlf = /\r\n/.test(raw), next = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  if (next === raw.slice(bom.length).replace(/\r\n/g, '\n')) return { ok: true, same: true };
+  // as written (its BOM, its line ends): what Claude Code skips is over 4 MB of the file itself
+  if (Buffer.byteLength(bom + (crlf ? next.replace(/\n/g, '\r\n') : next), 'utf8') > SKIP_BYTES) return big;
+  return writeOver(abs, real, buf, bom, crlf, next, dir, { hand: true });
 }
 // the last change the board wrote, taken back - only while the file is still as the board left it
 function undo(abs, dir) {
@@ -512,9 +533,9 @@ function undo(abs, dir) {
   try { fs.writeFileSync(real, old); } catch (e) { return { ok: false, error: '寫不進去：' + e.message }; }
   const rest = idx.slice(0, -1);
   try { fs.writeFileSync(path.join(backupDir(abs, dir), 'index.json'), JSON.stringify(rest, null, 1)); } catch (e) {}
-  return { ok: true, backup: last.file };
+  return { ok: true, backup: last.file, hand: !!last.hand };
 }
 // the sha of a file's bytes as they are now, or null
 function fileSha(abs) { try { return sha(fs.readFileSync(fs.realpathSync.native(abs))); } catch (e) { return null; } }
 
-module.exports = { piece, loadedFile, layers, check, sections, sectionText, importsOf, prose, scopeOf, tokens, pathLike, commandNames, gitState, diff, evalPrompt, askPrompt, tweakPrompt, readEval, readEdit, jsonIn, apply, undo, backups, sha, fileSha, isUtf8, low, LONG_LINES, QUESTION_MAX, TIME_LIMIT_MS, MANAGED, BUILTIN };
+module.exports = { piece, loadedFile, layers, check, sections, sectionText, importsOf, prose, scopeOf, tokens, pathLike, commandNames, gitState, diff, evalPrompt, askPrompt, tweakPrompt, readEval, readEdit, jsonIn, apply, saveWhole, undo, backups, sha, fileSha, isUtf8, low, LONG_LINES, QUESTION_MAX, TIME_LIMIT_MS, MANAGED, BUILTIN };

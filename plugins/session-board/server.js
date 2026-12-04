@@ -802,10 +802,11 @@ function createServer(token, port, deps = {}) {
     const proposals = {};
     for (const [id, x] of Object.entries(st.proposals || {})) proposals[id] = { id, abs: x.abs, why: x.why, title: x.title, at: x.at, applied: x.applied || 0, undone: x.undone || 0, stale: !x.applied && cmdRaw(x.abs) !== x.hash, hunks: CM.diff(x.before, x.after).map((h) => Object.assign(h, { oldStart: h.oldStart + (x.line0 || 0), newStart: h.newStart + (x.line0 || 0) })) };
     // 復原 is offered while the file is as the board left it
-    const undoAt = (abs) => { const b = CM.backups(abs, cmdBak), last = b[b.length - 1]; return last && cmdRaw(abs) === last.wrote ? last.at : 0; };
+    const undoAt = (abs) => { const b = CM.backups(abs, cmdBak), last = b[b.length - 1]; return last && cmdRaw(abs) === last.wrote ? last : null; };   // (hand: written with 直接編輯)
     // wide: a file more than this folder loads (yours, your rules, a folder above, an import outside it) - 套用 asks once more
+    const u = list.map((f) => undoAt(f.abs));
     const outside = (abs) => { if (!w) return true; const r = path.relative(w, abs); return !r || r.startsWith('..') || path.isAbsolute(r); };
-    return { global: !w, cwd: w, files: list.map((f, i) => ({ id: f.id, abs: f.abs, kind: f.kind, label: f.label, editable: f.editable && !f.cut, utf8: f.utf8, skipped: f.skipped, away: !!f.away, wide: f.kind === 'user' || f.kind === 'user-rule' || f.kind === 'parent' || ((f.kind === 'import' || f.kind === 'style') && outside(f.abs)), text: f.text, bytes: f.bytes, lines: f.lines, tokens: f.tokens, cut: f.cut, scoped: f.scoped || null, from: f.from || null, hops: f.hops || 0, git: git[i], sections: CM.sections(f.text), undoAt: undoAt(f.abs) })),
+    return { global: !w, cwd: w, files: list.map((f, i) => ({ id: f.id, abs: f.abs, kind: f.kind, label: f.label, editable: f.editable && !f.cut, utf8: f.utf8, skipped: f.skipped, away: !!f.away, wide: f.kind === 'user' || f.kind === 'user-rule' || f.kind === 'parent' || ((f.kind === 'import' || f.kind === 'style') && outside(f.abs)), text: f.text, bytes: f.bytes, lines: f.lines, tokens: f.tokens, cut: f.cut, scoped: f.scoped || null, from: f.from || null, hops: f.hops || 0, git: git[i], sections: CM.sections(f.text), undoAt: (u[i] && u[i].at) || 0, undoHand: !!(u[i] && u[i].hand), hash: f.editable && !f.cut ? f.sha : '' })),
       findings, eval: st.eval || { state: 'none' }, thread: st.thread || [], proposals, busy: cmdBusy.get(k) || '', how: Style.view(w, { home: deps.home }) };
   };
   // a change Claude proposed, kept until it is applied or dropped (only its id comes from the page)
@@ -2135,7 +2136,7 @@ function createServer(token, port, deps = {}) {
 
       if (req.method !== 'POST') return send(res, 405, { error: 'method not allowed' });
       if (!/^application\/json/.test(String(req.headers['content-type'] || ''))) return send(res, 415, { error: 'json only' });
-      let body = await readBody(req, p === '/api/send' || p === '/api/upload' ? 48 * 1024 * 1024 : p === '/api/transcribe' ? 36 * 1024 * 1024 : undefined);   // a message may carry pictures; an upload, a file
+      let body = await readBody(req, p === '/api/send' || p === '/api/upload' ? 48 * 1024 * 1024 : p === '/api/transcribe' ? 36 * 1024 * 1024 : p === '/api/claudemd/save' ? 26 * 1024 * 1024 : undefined);   // a message may carry pictures; an upload, a file; a save (直接編輯), a whole file up to 4 MB as JSON - escaped, up to 6 bytes a character
       const sid = typeof body.sessionId === 'string' ? body.sessionId : '';
 
       // What happens on this computer's screen is not done for a request from another computer: nobody is there to see it.
@@ -2485,11 +2486,22 @@ function createServer(token, port, deps = {}) {
           x.applied = Date.now(); cmds.set(k, now); cmdSave();
           return send(res, 200, { ok: true, backup: r.backup, git: await CM.gitState(x.abs, { run: gitRun }) });
         }
+        // 直接編輯: the whole file as the person wrote it (backed up first, so 復原 takes it back as with a proposal)
+        if (p === '/api/claudemd/save') {
+          const f = list.find((x) => CM.low(x.abs) === CM.low(body.abs));
+          if (!f) return send(res, 400, { ok: false, error: '這個檔不在這組裡' });
+          if (!f.editable || f.cut) return send(res, 400, { ok: false, error: f.kind === 'managed' ? '組織管理的那份看板不改' : f.cut ? '這個檔超過 4 MB，Claude Code 不會讀它，看板也不改它' : f.away ? '這個檔實際位置在專案外（被引用，或是捷徑指到外面），看板不改它' : !f.utf8 ? '這個檔不是 UTF-8 編碼，看板不改它' : '看板不改這個檔' });
+          if (typeof body.text !== 'string' || typeof body.hash !== 'string' || !body.hash) return send(res, 400, { ok: false, error: '沒有內容' });
+          const r = CM.saveWhole(f.abs, body.hash, body.text, cmdBak);
+          if (!r.ok) return send(res, r.stale ? 409 : 400, r);   // 409: changed since the box was opened; 400: what was written can not go in
+          return send(res, 200, { ok: true, same: !!r.same, backup: r.backup || '', git: r.same ? null : await CM.gitState(f.abs, { run: gitRun }) });
+        }
         if (p === '/api/claudemd/undo') {
           const f = list.find((x) => CM.low(x.abs) === CM.low(body.abs));
           if (!f) return send(res, 400, { ok: false, error: '這個檔不在這組裡' });
           const r = CM.undo(f.abs, cmdBak);
           if (!r.ok) return send(res, 409, r);
+          if (r.hand) return send(res, 200, r);   // what was taken back was written by hand (直接編輯), not a proposal
           const now = st(), last = Object.values(now.proposals || {}).filter((x) => x.applied && !x.undone && CM.low(x.abs) === CM.low(f.abs)).sort((a, b) => b.applied - a.applied)[0];
           if (last) { last.undone = Date.now(); cmds.set(k, now); cmdSave(); }
           return send(res, 200, r);

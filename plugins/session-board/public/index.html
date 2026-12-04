@@ -532,6 +532,9 @@
   .cm-tweak { margin: 4px 8px 8px; padding: 10px; border: 1px solid var(--accent); border-radius: var(--r-s, 6px); display: grid; gap: 8px; background: var(--bg); }
   .cm-tweak textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-s, 6px); background: var(--bg); color: var(--ink); max-height: 30vh; }
   .cm-doc { margin: 0; padding: 4px 0 8px; min-width: 0; overflow-wrap: anywhere; }
+  .cm-edit { margin: 4px 0 8px; } .cm-edit-h { font-size: var(--fs-sm); font-weight: 600; }
+  .cm-edit textarea { font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.55; min-height: 40vh; max-height: 70vh; resize: vertical; tab-size: 2; }
+  .cm-edit .cm-note.warn:empty { display: none; }
   .cm-prop { margin: 4px 0 12px; border: 1px solid var(--rule, var(--line)); border-left: 3px solid var(--accent); border-radius: var(--r-s, 6px); padding: 10px 12px; display: grid; gap: 8px; min-width: 0; }
   .cm-prop-h { display: grid; gap: 2px; font-size: var(--fs-sm); } .cm-prop-h span { color: var(--dim); }
   .cm-prop pre.diff { max-height: 50vh; overflow: auto; margin: 0; }
@@ -6552,6 +6555,10 @@ async function openClaudeMd(folder, cwd) {
   box.addEventListener('click', mark, true); box.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') mark(e); }, true);
   const opened = cmdOpenFiles.get(cwd) || new Set(), shown = cmdShown.get(cwd) || new Map(); cmdOpenFiles.set(cwd, opened); cmdShown.set(cwd, shown);
   let timer = 0, draft = '', tweakAt = null, filesNow = [];   // the question box's words and the open tweak form, across redraws; the files as drawn
+  // 直接編輯 (asked 2026-12-04: 「你應該開放讓我調整啊」): the file being written by hand - {abs, hash: its sha when opened,
+  // text: the words in the box, error}, kept across redraws
+  let editAt = null;
+  const startEdit = (f) => { editAt = { abs: f.abs, hash: f.hash, text: String(f.text || '').replace(/\r\n/g, '\n'), orig: String(f.text || '').replace(/\r\n/g, '\n'), error: '' }; tweakAt = null; opened.add(f.abs); };
   const call = async (url, data) => { try { return await api(url, Object.assign({ cwd }, data || {})); } catch (e) { return { ok: false, data: { error: '看板沒有回應' } }; } };
   const when = (t) => new Date(t).toLocaleString('zh-TW', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   const name = (abs) => String(abs || '').split(/[\\/]/).pop();
@@ -6585,7 +6592,12 @@ async function openClaudeMd(folder, cwd) {
     if (st.description) c.append(el('div', 'fit-basis', st.description));
     if (st.missing) c.append(el('div', 'fit-basis', '找不到「' + st.value + '」這個口吻的檔：可能是外掛帶的，或檔已經刪了。'));
     if (!global && st.from && st.from !== 'user' && String(st.value).toLowerCase() !== String(st.yours).toLowerCase()) c.append(el('div', 'fit-basis', '這個專案自己指定了口吻，蓋過你的設定（你的是「' + nameOf(st.yours) + '」）。'));
-    if (st.abs) c.append(el('div', 'fit-basis', '這個口吻是你自己寫的，內容在下面「載入的檔」最後一份，可以看、框選後請 Claude 改。'));
+    if (st.abs) {
+      const sf = filesNow.find((f) => same(f.abs, st.abs)), can = !!(sf && sf.editable && sf.hash);
+      const r2 = el('div', 'cm-tip'); r2.append(el('span', '', '這個口吻是你自己寫的，內容在下面「載入的檔」最後一份' + (can ? '：可以直接編輯，或框選一段請 Claude 改。' : '，可以看。')));
+      if (can) r2.append(button('編輯這個口吻', 'small', () => { startEdit(sf); draw().then(() => { const e = box.querySelector('.cm-edit textarea'); if (e) { e.scrollIntoView({ block: 'center' }); e.focus(); } }); }));
+      c.append(r2);
+    }
     if (global) c.append(el('div', 'fit-basis', '寫在 ~/.claude/settings.json 的 outputStyle。新開的對話會用；已經開著的對話不一定會換。'));
     // the reminder
     if (!rm.readable) { c.append(el('div', 'fit-alert', rm.error || '讀不到 Claude Code 的設定檔')); return c; }
@@ -6654,7 +6666,7 @@ async function openClaudeMd(folder, cwd) {
     how.append(el('p', '', global
       ? '你在任何資料夾開 Claude Code 都會用的：載入的指令檔（~/.claude/CLAUDE.md、~/.claude/rules/ 裡的規則，以及它們用 @ 引用的檔；組織管理的那份有才列，唯讀），說話的口吻（output style，用你自己寫的口吻時它的檔也列在載入的檔裡），和做很久沒說話時 Claude Code 給它的提醒。改這裡會影響你所有的專案。'
       : 'Claude Code 在這個資料夾開對話時會載入的指令檔，照它串接的順序：全域的、上層資料夾的、專案的 CLAUDE.md 與 .claude/rules/、只給你的 CLAUDE.local.md，以及它們用 @ 引用的檔。後面的不會蓋掉前面的，互相矛盾時 Claude 可能任選一個。用你自己寫的口吻時，口吻的檔排在最後。'));
-    how.append(el('p', '', '每一份的檢查是看板自己看的（行數、壞掉的引用、找不到的路徑或指令、重複的句子、疑似金鑰），不花用量。「綜合評估」請 Claude 讀過再提建議。在內容上框選一段文字，下面會出現輸入框，寫一句要怎麼改，Claude 擬好改法直接顯示在那裡，看過差異按「套用」才寫入；寫入前先備份，可以「復原」。'));
+    how.append(el('p', '', '每一份的檢查是看板自己看的（行數、壞掉的引用、找不到的路徑或指令、重複的句子、疑似金鑰），不花用量。「綜合評估」請 Claude 讀過再提建議。在內容上框選一段文字，下面會出現輸入框，寫一句要怎麼改，Claude 擬好改法直接顯示在那裡，看過差異按「套用」才寫入。也可以按「直接編輯」自己改整份再儲存。不管哪一種，寫入前都先備份，可以「復原」。'));
     box.append(how);
     if (d.how) box.append(talkCard(d.how));
     if (!files.length) {
@@ -6727,11 +6739,11 @@ async function openClaudeMd(folder, cwd) {
         if (f.scoped) inner.append(el('div', 'cm-note', '只在 Claude 讀到符合 ' + f.scoped.join('、') + ' 的檔案時才載入'));
         if (f.skipped) inner.append(el('div', 'cm-note warn', '超過 4 MB：Claude Code 整份跳過，一個字都不讀。這裡只顯示開頭 512 KB'));
         if (!f.editable) inner.append(el('div', 'cm-note', f.kind === 'managed' ? '組織管理的那份：唯讀，看板不改' : f.skipped ? '超過 4 MB，看板不改它' : f.away ? '實際位置在專案外（被引用，或是捷徑指到外面）：可以看，看板不改' : !f.utf8 ? '這個檔不是 UTF-8 編碼：可以看，看板不改（以免弄壞其他內容）' : '看板不改這個檔'));
-        if (f.undoAt) { const u = el('div', 'cm-undo'); u.append(el('span', '', '看板在 ' + when(f.undoAt) + ' 改過這份'), button('復原', '', async (b) => { b.disabled = true; const x = await call('/api/claudemd/undo', { abs: f.abs }); say(x.ok ? '已復原 ' + name(f.abs) : (x.data && x.data.error) || '復原不了', !x.ok); draw(); })); inner.append(u); }
+        if (f.undoAt) { const u = el('div', 'cm-undo'); u.append(el('span', '', f.undoHand ? '你在 ' + when(f.undoAt) + ' 用「直接編輯」存過這份' : '看板在 ' + when(f.undoAt) + ' 套用改法改過這份'), button('復原', '', async (b) => { b.disabled = true; const x = await call('/api/claudemd/undo', { abs: f.abs }); say(x.ok ? '已復原 ' + name(f.abs) : (x.data && x.data.error) || '復原不了', !x.ok); draw(); })); inner.append(u); }
         if (fd.length) { const ul = el('ul', 'cm-finds'); for (const x of fd) ul.append(el('li', x.level, (x.line ? '第 ' + x.line + ' 行：' : '') + x.text)); inner.append(ul); }
         // where its sections are (to go to), and the text itself: what is selected in it can be changed (onPick)
         const doc = el('div', 'msg assistant cm-doc'), lines = f.text.replace(/\r\n/g, '\n').split('\n');
-        if (f.sections.length > 1) {
+        if (f.sections.length > 1 && !(editAt && same(editAt.abs, f.abs))) {
           const toc = el('details', 'cm-toc'); toc.append(el('summary', 'cm-toc-head', '目錄（' + f.sections.length + ' 段）'));
           for (const s of f.sections) {
             const row = el('div', 'cm-sec'); row.style.paddingLeft = (Math.max(0, s.level - 1) * 14 + 8) + 'px';
@@ -6741,7 +6753,13 @@ async function openClaudeMd(folder, cwd) {
           }
           inner.append(toc);
         }
-        if (f.editable) { const tip = el('div', 'cm-tip'); tip.append(el('span', '', '框選下面的一段文字，就能請 Claude 微調那一段'), button('微調整份', 'small', () => { tweakAt = { abs: f.abs, section: 'all', text: '' }; draw(); })); inner.append(tip); doc.dataset.abs = f.abs; }
+        if (editAt && same(editAt.abs, f.abs)) { inner.append(editor(f)); return; }
+        if (f.editable) {
+          const tip = el('div', 'cm-tip'), acts = el('div', 'cm-talk-acts');
+          if (f.hash) acts.append(button('直接編輯', 'small', () => { startEdit(f); draw(); }));
+          acts.append(button('微調整份', 'small', () => { tweakAt = { abs: f.abs, section: 'all', text: '' }; draw(); }));
+          tip.append(el('span', '', '框選下面的一段文字，就能請 Claude 微調那一段；也可以直接編輯整份'), acts); inner.append(tip); doc.dataset.abs = f.abs;
+        }
         for (const b of cmBlocks(lines)) { const e = el('div', 'cm-blk'); e.dataset.from = b.from; e.dataset.to = b.to; e.innerHTML = md(lines.slice(b.from, b.to).join('\n')); doc.append(e); }
         linkFiles(doc, null, dirOf(f.abs));
         const blkAt = (x) => (lines.slice(x.from, x.to).join('\n') === x.orig ? [...doc.querySelectorAll('.cm-blk')].find((e) => Number(e.dataset.to) === x.to) : null);
@@ -6863,6 +6881,36 @@ async function openClaudeMd(folder, cwd) {
       acts.append(button('不要', 'danger', async () => { await call('/api/claudemd/discard', { id: p.id }); draw(); }), ok);
     }
     w.append(acts);
+    return w;
+  };
+  // 直接編輯: the whole file in a box, written back as it is when 儲存 is pressed (lib/claudemd.js saveWhole: backed up
+  // first; refused when the file changed since the box was opened)
+  const editor = (f) => {
+    const w = el('div', 'cm-tweak cm-edit');
+    const id = 'cmEdit' + Math.random().toString(36).slice(2, 8);
+    const lab = el('label', 'cm-edit-h', '直接編輯 ' + name(f.abs)); lab.htmlFor = id; w.append(lab);
+    if (f.wide) w.append(el('div', 'cm-note', f.kind === 'parent' ? '這份會影響「' + dirOf(f.abs) + '」底下所有專案' : f.kind === 'style' ? '這個口吻是你所有專案新開的對話都會用的' : '這份會影響你所有的專案'));
+    const ta = el('textarea'); ta.id = id; ta.value = editAt.text; ta.spellcheck = false;
+    const err = el('div', 'cm-note warn'); err.setAttribute('role', 'alert'); err.id = id + 'e'; ta.setAttribute('aria-describedby', err.id);
+    if (editAt.error) err.textContent = editAt.error;
+    const changed = () => editAt.text !== editAt.orig;
+    const keep = button('儲存', 'primary', async (b) => {
+      b.disabled = true; editAt.text = ta.value;
+      const x = await call('/api/claudemd/save', { abs: f.abs, hash: editAt.hash, text: ta.value });
+      if (!x.ok) { editAt.error = (x.data && x.data.error) || '沒有寫入'; err.textContent = editAt.error; b.disabled = !changed(); return say(editAt.error, true); }
+      editAt = null;
+      say(x.data.same ? name(f.abs) + ' 沒有改動，沒有寫入' : '已存好 ' + name(f.abs) + '，改之前的版本有備份，可以按「復原」' + (f.kind === 'style' ? '。新開的對話會用新的口吻' : '') + (x.data.git === 'modified' || x.data.git === 'added' ? '。這個檔在 git 裡，記得 commit' : ''));
+      draw();
+    });
+    const drop = button('取消', '', (b) => {
+      // the words typed in are not thrown away on one click
+      if (changed() && !b.dataset.sure) { b.dataset.sure = '1'; b.textContent = '確定不存？改的字會丟掉'; b.classList.add('warn'); return; }
+      editAt = null; draw();
+    });
+    keep.disabled = !changed();
+    ta.addEventListener('input', () => { editAt.text = ta.value; keep.disabled = !changed(); if (drop.dataset.sure) { delete drop.dataset.sure; drop.textContent = '取消'; drop.classList.remove('warn'); } });
+    const acts = el('div', 'cm-talk-acts'); acts.append(drop, keep);
+    w.append(ta, err, acts, el('div', 'fit-basis', '存之前會先備份，存了之後上面會出現「復原」。檔案原本的換行方式和編碼照舊，不會被改掉。'));
     return w;
   };
   await draw();
