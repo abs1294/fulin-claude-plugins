@@ -12,7 +12,8 @@
  * 寫完立刻回饋最早也最便宜。人（含 AI）不會為印出來的警告停手，只有閘會。
  *
  * 啟動條件：**只有 <tests/e2e>/qa-webwright.json 存在才啟動**，且只代跑 tools/ 裡本 plugin 複製進去的工具
- *   （缺哪一支就略過哪一支，其餘照跑）；否則完全靜默——沒有參數檔的專案不得有任何輸出或延遲以外的影響。
+ *   （缺哪一支就略過哪一支，其餘照跑）。沒有參數檔：不跑任何檢查、不擋，只在 session 第一次寫測試檔時提示
+ *   「這個專案還沒建參數檔、這些檢查沒有作用」，請 Claude 問使用者要不要建立（見 qa-gate-common 的 configMissingNotice）。
  * 阻擋：任一閘回報新增違規、或 baseline 檔壞掉（QA-TOOL-RESULT: baseline-error）→ exit 2
  *   （stderr 回饋給模型；已發生的寫入擋不掉，但模型會看到並修正）。
  * 直接寫 tests/e2e/_reports/*-baseline.json（手改存量豁免）→ 不擋，additionalContext 提示改用 --write-baseline。
@@ -228,7 +229,13 @@ function main() {
   if (loc.rest[0].toLowerCase() === 'tools') return quiet();
 
   const configPath = path.join(loc.e2eRoot, 'qa-webwright.json');
-  if (!fs.existsSync(configPath)) return quiet(); // 沒有參數檔 → 完全靜默
+  if (!fs.existsSync(configPath)) {
+    // 沒有參數檔：檢查不跑，但不能默默略過——提示 Claude 問使用者要不要建立（每 session 一次）
+    const note = G.configMissingNotice({ cwd: path.dirname(loc.e2eRoot), session_id: input.session_id });
+    if (!note) return quiet();
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: note } }));
+    return undefined;
+  }
   let cfg = {};
   try {
     cfg = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '')); // 部分編輯器寫檔帶 BOM（portable-ok: 只去 BOM、不呼叫任何指令）

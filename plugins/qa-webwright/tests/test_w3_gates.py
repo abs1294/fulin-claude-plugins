@@ -119,7 +119,7 @@ def test_knowledge_gate_custom_file(tmp_path):
 
 
 @pytest.mark.parametrize("cfg,expect", [
-    (None, "SILENT"),
+    (None, "NOTE"),          # 沒有參數檔：改提示建立（見下方 config_missing 測試）
     ({"early_nudge": {}}, "SILENT"),
     ({"early_nudge": {"enabled": True}}, "NOTE"),
     ({"hook": {"enabled": False}, "early_nudge": {"enabled": True}}, "SILENT"),
@@ -132,8 +132,38 @@ def test_early_nudge_opt_in(tmp_path, cfg, expect):
     r = run_hook("qa-early-nudge.js", {"session_id": sid, "cwd": str(root), "tool_name": "mcp__playwright__browser_click"})
     tag, msg = verdict(r)
     assert tag == expect, msg
-    if expect == "NOTE":
+    if expect == "NOTE" and cfg is not None:
         assert "PROJECT.md" in msg
+
+
+def test_config_missing_notice_once_per_session_across_hooks(tmp_path):
+    """plugin 裝了、專案卻沒有參數檔：不能默默不檢查——第一個碰到的 hook 提示 Claude 問使用者要不要建立，
+    同一 session 其他 hook 不再重複；換 session 再提示一次。"""
+    root = mk_project(tmp_path, None)
+    sid = "w3cm" + uuid.uuid4().hex[:12]
+    test_file = root / "tests" / "e2e" / "orders" / "test_x.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_x():\n    assert True\n", encoding="utf-8")
+    write = {"session_id": sid, "cwd": str(root), "tool_name": "Write",
+             "tool_input": {"file_path": str(test_file), "content": "x"}}
+    r = run_hook("guard-test-asset-hygiene.js", write)
+    tag, msg = verdict(r)
+    assert r.returncode == 0 and tag == "NOTE", (tag, msg, r.stderr)
+    assert "qa-webwright.json" in msg and "init-config" in msg and "migrate" in msg and "bootstrap" in msg, msg
+    assert "問他要不要現在建立" in msg, msg
+    # 同一 session：同一支與另一支 hook 都不再提示
+    assert verdict(run_hook("guard-test-asset-hygiene.js", write))[0] == "SILENT"
+    nudge = {"session_id": sid, "cwd": str(root), "tool_name": "mcp__playwright__browser_click"}
+    assert verdict(run_hook("qa-early-nudge.js", nudge))[0] == "SILENT"
+    # 新 session：瀏覽器那支先碰到 → 提示一次
+    nudge2 = dict(nudge, session_id="w3cn" + uuid.uuid4().hex[:12])
+    tag, msg = verdict(run_hook("qa-early-nudge.js", nudge2))
+    assert tag == "NOTE" and "qa-webwright.json" in msg, msg
+    # 有參數檔：不提示（照各 hook 原本的行為）
+    root2 = mk_project(tmp_path, {}, name="proj2")
+    w2 = dict(write, session_id="w3co" + uuid.uuid4().hex[:12], cwd=str(root2),
+              tool_input={"file_path": str(root2 / "tests" / "e2e" / "orders" / "test_x.py"), "content": "x"})
+    assert "qa-webwright.json" not in verdict(run_hook("guard-test-asset-hygiene.js", w2))[1]
 
 
 def test_early_nudge_scaffold_hint_from_parent_config(tmp_path):

@@ -21,6 +21,7 @@
   依等級跑自動套件＋手動 TC，全部跑完、全部填完才出報告；FAIL 記進 issues、由你決定修不修。見下方「上線前健檢」節。
 - **只有原始碼也能長出整套測試資產（0.11.0 起）**：`qa-flow.sh scaffold` 建出 conftest、pytest.ini、helpers（登入身分、DB、API 業務碼、譯文、console 閘）、targets、README 與 `tests/Project_Detail/` 知識層；環境值由 QA 從 repo 推回並記出處。見下方「第一次在專案跑」。
 - **測試情境總覽（0.11.0 起）**：`qa-flow.sh overview` 把各 `<模組>/COVERAGE.md` 彙整成單一自包含 HTML（KPI、搜尋、狀態篩選、分組摺疊、深淺色），分組與站別讀參數檔 `overview` 段；產完由主對話發佈成 Artifact。
+- **缺參數檔會主動提示（0.12.0 起）**：專案還沒有 `tests/e2e/qa-webwright.json` 時，`bootstrap`、寫測試檔、第一次用瀏覽器測試都會偵測到，由 Claude 告訴你哪些檢查因此沒作用、問你要不要建；同意後代跑 `qa-flow.sh init-config`（既有 pytest 專案只補參數檔、工具與掛點，不動既有測試）或 `migrate`（舊版單一 catalog）。不需要自己記指令。
 - **跨專案、跨平台**：方法論不綁特定網站或技術棧；腳本與工具同時支援 Windows（Git Bash）與 macOS（內建 bash 3.2＋BSD 工具＋python3），Linux 順帶。
 
 > **載體中立**：本 plugin 的價值在「測試設計方法論」，**不綁特定執行工具**。沉澱端用專案既有的 runner

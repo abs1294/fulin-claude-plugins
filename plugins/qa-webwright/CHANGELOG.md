@@ -2,6 +2,10 @@
 
 本檔記錄 qa-webwright 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [0.12.0] - 2026-12-04
+### Changed
+- 缺參數檔時在使用當下偵測並提示建立：bootstrap 印 ACTION-REQUIRED: ask-user-create-config（說明缺檔時哪些檢查沒作用、建完預設開哪些閘），新增 qa-flow.sh init-config（既有 pytest 專案只補參數檔、tools/ 與 conftest 掛點，不建 feature、不動既有測試；舊版單一 catalog 改走 migrate）；瀏覽器早期提醒與寫測試資產 hook 在沒有參數檔時改為每 session 提示一次（原本早期提醒要參數檔才會啟動、資產 hook 完全靜默），各 hook 共用同一記號不重複提示；hook 提示改為先跑 bootstrap、只有印出 ask-user-create-config 才問使用者。只有 JS、沒有任何 pytest 資產的專案（與 bootstrap 決策訊號 js-existing 同一判準）不需參數檔，bootstrap 不另問、init-config 拒絕建立；有 pytest 資產的（含 tests/e2e 只有 JS 的混合專案）照 pytest-existing 問建立
+
 ## [0.11.0] - 2026-11-30
 
 本版以一個長期使用本 plugin 的專案現行 QA 流程為正本逐項對齊：同名工具、hook、agent 與文件的行為改成與該專案一致；專案專屬的值（路徑、port、DB、模組名、分組規則、例外類別內容）一律改讀 `tests/e2e/qa-webwright.json`。目標是「只有 repo 原始碼的專案，裝上本 plugin 跑一次 QA，就長出同結構、可持續重用的測試資產」——一致的是結構、契約與閘；helper 名稱、連線寫法等專案程式碼各自長，長出的測試碼不保證能在兩個專案間直接互搬。

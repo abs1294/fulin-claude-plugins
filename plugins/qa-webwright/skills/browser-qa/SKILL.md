@@ -270,6 +270,7 @@ QA Agent（qa-engineer，接續 Phase 1 由自己執行）嚴格按測試計畫�
 |------|------|---------|
 | `qa-flow.sh bootstrap` | 盤點既有測試資產（pytest/JS/空）、偵測登記模式 `MODE`（three-layer／legacy-catalog／three-layer-no-config／none）、發安裝/runner 決策訊號（不擅自安裝）、順手 audit | Phase2-0 |
 | `qa-flow.sh scaffold <feature> <pytest\|playwright-js>` | pytest：三層骨架（複製工具進 `tests/e2e/tools/`＋參數檔 `qa-webwright.json`＋`pytest.ini`＋`helpers/`＋`targets/`＋`README.md`＋conftest〔共用 fixtures＋掛點〕＋`<feature>/COVERAGE.md`・`page.py`＋`tests/Project_Detail/` 知識層；缺檔才建，見上方「第一次在專案跑」）；安裝指令只印出讓使用者跑 | Phase2-0b（使用者同意後）|
+| `qa-flow.sh init-config` | 既有 pytest 專案只補參數檔 `qa-webwright.json`、`tests/e2e/tools/` 與 conftest 掛點（不建 feature、不動既有測試；已有參數檔就不動；舊版單一 catalog 改用 `migrate`） | bootstrap 印 `ACTION-REQUIRED: ask-user-create-config`、使用者同意後 |
 | `qa-flow.sh init-knowledge` | 只建 `tests/Project_Detail/` 知識層骨架（已有 `PROJECT.md` 就不動）；bootstrap 印 `ACTION-REQUIRED: init-knowledge` 時用 | 知識層缺入口時 |
 | `qa-flow.sh run <feature> <test-file> [date]` | grep 驗證 test 函式存在（防假綠燈）→ `pytest --junitxml` 出報告（sqlite 自動記錄；三層模式跑完重生 CATALOG）| Phase2-3（首跑收失敗清單＋每輪修完重跑）|
 | `qa-flow.sh catalog <情境> <函式> <狀態> <模組>` | 三層：寫進 `<模組>/COVERAGE.md`（函式可寫 `test_x.py::test_y`，以函式為主鍵 update/append）再重生 CATALOG；舊版：回填單一 catalog.md。寫入一律同目錄 tmp＋原子 rename | Phase2-6 |
@@ -302,6 +303,7 @@ QA Agent（qa-engineer，接續 Phase 1 由自己執行）嚴格按測試計畫�
 - `ASSET: pytest-existing` → 直接復用既有、對齊風格，進 Phase2-1。
 - `ASSET: js-existing` + `ACTION-REQUIRED: ask-user-runner` → **問使用者**：在既有 JS 旁另起 pytest，或沿用 JS。
 - `ASSET: none` + `ACTION-REQUIRED: ask-user-install` → **問使用者**是否同意裝 pytest-playwright：同意→`scaffold <feature> pytest`；不同意→`scaffold <feature> playwright-js`。
+- `CONFIG: missing` + `ACTION-REQUIRED: ask-user-create-config` → **主動告訴使用者**這個專案還沒建參數檔、哪些檢查因此沒有作用（照輸出那段講），問要不要現在建立：同意→照 `NEXT` 跑（舊版單一 catalog 用 `migrate`，其他用 `init-config`），建完把專案值照 qa-engineer agent「從 repo 推回」填入；不要→照常進行、本 session 不再問。**不得自己略過不提**——使用者不會知道要跑什麼指令；hook 在缺參數檔時也會提示一次，見到就照同一套處理。
 
 > **腳本不代裝任何東西**：安裝指令一律印出來由使用者執行（依決策：安裝需經同意）。
 
@@ -396,7 +398,7 @@ BUG-{編號}｜嚴重度：Critical/Major/Minor｜對應 TC-{編號}
 
 ## 文件地圖
 
-- `qa-flow.sh` — 流程輔助腳本（bootstrap / scaffold / run / catalog / audit / tools-sync / migrate / overview / init-knowledge / smoke-try / smoke-preflight / smoke-run / smoke-report / smoke-stop）；把落地動作鎖進腳本，落點鎖 `CLAUDE_PROJECT_DIR`
+- `qa-flow.sh` — 流程輔助腳本（bootstrap / scaffold / run / catalog / audit / tools-sync / migrate / overview / init-config / init-knowledge / smoke-try / smoke-preflight / smoke-run / smoke-report / smoke-stop）；把落地動作鎖進腳本，落點鎖 `CLAUDE_PROJECT_DIR`
 - `tools/` — 測試資產工具（scaffold 複製進專案 `tests/e2e/tools/`）：`qa_config.py`、`baseline.py`、`qa_pytest_plugin.py`、`runs_db.py`、`coverage_md.py`、`gen_catalog.py`、`drift_check.py`、`make_skeleton.py`、`fill_orphans.py`、`coverage_register.py`、`migrate_catalog.py`、`skip_audit.py`、`hardcode_check.py`、`i18n_locator_check.py`、`i18n_key_check.py`、`i18n_migrate.py`、`env_gates.py`、`sweep_residue.py`、`run_by_folder.py`、`run_batch.py`、`smoke.py`、`coverage_overview.py`
 - `lib/install_tools.py` — 工具複製與版本比對（scaffold / tools-sync 用）
 - `templates/qa-webwright.example.json` — 專案參數檔範例（欄位說明見 plugin README「專案參數檔」）

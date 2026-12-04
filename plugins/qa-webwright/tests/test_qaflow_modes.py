@@ -45,6 +45,78 @@ def _is_case_insensitive(path):
 
 
 @needs_bash
+def test_bootstrap_flags_missing_config_and_init_config_fills_it(project):
+    # 既有 pytest 專案、沒有參數檔：bootstrap 要求問使用者；init-config 只補參數檔／工具／掛點，不動既有測試
+    project.write("conftest.py", "import pytest\n# 專案自己的 fixture\n")
+    project.write("test_quote.py", "def test_save():\n    assert True\n")
+    r = project.flow("bootstrap")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "CONFIG: missing" in r.stdout and "ACTION-REQUIRED: ask-user-create-config" in r.stdout, r.stdout
+    assert "qa-flow.sh init-config" in r.stdout and "資產衛生檢查" in r.stdout, r.stdout
+    r = project.flow("init-config")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (project.e2e / "qa-webwright.json").is_file() and (project.e2e / "tools" / "hardcode_check.py").is_file()
+    assert "# 專案自己的 fixture" in project.read("conftest.py")
+    assert project.read("test_quote.py") == "def test_save():\n    assert True\n"
+    r = project.flow("bootstrap")
+    assert "CONFIG: present" in r.stdout and "ask-user-create-config" not in r.stdout, r.stdout
+    before = (project.e2e / "qa-webwright.json").read_bytes()
+    r = project.flow("init-config")
+    assert r.returncode == 0 and "已存在" in r.stdout and (project.e2e / "qa-webwright.json").read_bytes() == before
+
+
+@needs_bash
+def test_bootstrap_missing_config_legacy_points_to_migrate(project):
+    _legacy_project(project)
+    r = project.flow("bootstrap")
+    assert "ACTION-REQUIRED: ask-user-create-config" in r.stdout and "qa-flow.sh migrate" in r.stdout, r.stdout
+    r = project.flow("init-config")
+    assert r.returncode == 2 and "migrate" in r.stderr and not (project.e2e / "qa-webwright.json").exists()
+
+
+@needs_bash
+def test_bootstrap_greenfield_does_not_double_ask(project):
+    # 沒有任何測試：走 ask-user-install（scaffold 會一併建參數檔），不另外再問建參數檔
+    r = project.flow("bootstrap")
+    assert "ask-user-install" in r.stdout and "CONFIG: missing（greenfield" in r.stdout, r.stdout
+    assert "ask-user-create-config" not in r.stdout, r.stdout
+
+
+@needs_bash
+def test_js_project_outside_e2e_not_asked_to_create_config(project):
+    # JS 測試放在 tests/e2e 以外（根目錄 playwright.config.ts＋e2e/*.spec.ts）：參數檔不適用，
+    # bootstrap 只走 ask-user-runner、不另外問建參數檔；init-config 拒絕且不建任何檔
+    project.root.mkdir(parents=True)
+    (project.root / "playwright.config.ts").write_text("export default {}\n", encoding="utf-8")
+    (project.root / "e2e").mkdir()
+    (project.root / "e2e" / "a.spec.ts").write_text("test('x', async () => {})\n", encoding="utf-8")
+    r = project.flow("bootstrap")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ask-user-runner" in r.stdout and "CONFIG: missing（JS 專案" in r.stdout, r.stdout
+    assert "ask-user-create-config" not in r.stdout, r.stdout
+    r = project.flow("init-config")
+    assert r.returncode == 2 and "JS" in r.stderr, r.stdout + r.stderr
+    assert not project.e2e.exists(), list(project.e2e.rglob("*"))
+
+
+@needs_bash
+def test_mixed_project_config_follows_asset_signal(project):
+    # 根目錄有 pytest、tests/e2e 只有 JS spec：決策訊號是 pytest-existing，參數檔段要跟它一致（問建立），
+    # init-config 也要能補（不能一邊說沿用 pytest、一邊說 JS 專案不需建）
+    project.root.mkdir(parents=True)
+    (project.root / "conftest.py").write_text("import pytest\n", encoding="utf-8")
+    project.write("a.spec.ts", "test('x', async () => {})\n")
+    r = project.flow("bootstrap")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ASSET: pytest-existing" in r.stdout and "ACTION-REQUIRED: ask-user-create-config" in r.stdout, r.stdout
+    assert "CONFIG: missing（JS 專案" not in r.stdout, r.stdout
+    r = project.flow("init-config")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (project.e2e / "qa-webwright.json").is_file()
+    assert project.read("a.spec.ts") == "test('x', async () => {})\n"
+
+
+@needs_bash
 def test_help_and_unknown(project):
     r = project.flow("--help")
     assert r.returncode == 0

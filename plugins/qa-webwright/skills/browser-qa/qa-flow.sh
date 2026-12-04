@@ -28,6 +28,7 @@
 #   qa-flow.sh migrate    [--dry-run]
 #   qa-flow.sh overview   [--out <路徑>]   （測試情境總覽 HTML；邏輯在 tools/coverage_overview.py）
 #   qa-flow.sh init-knowledge             （tests/Project_Detail 專案 QA 知識層骨架；缺檔才建）
+#   qa-flow.sh init-config                （既有 pytest 專案只補參數檔、工具與 conftest 掛點；不建 feature、不動既有測試）
 #   qa-flow.sh smoke-try <服務名> | smoke-preflight | smoke-run <等級> | smoke-report | smoke-stop
 #              （上線前健檢；設定 tests/Project_Detail/SMOKE.json，邏輯在 tools/smoke.py）
 #
@@ -414,6 +415,30 @@ resolve_test_file() {
 # Command: bootstrap
 # ------------------------------------------------------------
 
+# ------------------------------------------------------------
+# 專案層級的既有測試資產（bootstrap 與 init-config 共用同一套判準）：
+#   呼叫端先宣告 local has_pytest=0 has_js=0 py_hits=() js_hits=()，本函式填值（bash 動態作用域）。
+#   要不要參數檔一律跟 bootstrap 的決策訊號同一判準：有 pytest 資產＝pytest-existing（要參數檔）；
+#   只有 JS、沒有 pytest＝js-existing（不需要）。不另用 tests/e2e 內容判斷，免得兩段輸出互相矛盾。
+# ------------------------------------------------------------
+detect_test_assets() {
+  local marker
+  for marker in conftest.py pytest.ini pyproject.toml setup.cfg; do
+    [ -f "$WORKSPACE_DIR/$marker" ] && { has_pytest=1; py_hits+=("$marker"); }
+  done
+  [ -f "$TESTS_DIR/conftest.py" ] && { has_pytest=1; py_hits+=("tests/e2e/conftest.py"); }
+  if has_output find "$WORKSPACE_DIR" -maxdepth 4 -type f -name 'test_*.py' -not -path '*/node_modules/*'; then
+    has_pytest=1
+    py_hits+=("test_*.py（已存在）")
+  fi
+  [ -f "$WORKSPACE_DIR/playwright.config.ts" ] && { has_js=1; js_hits+=("playwright.config.ts"); }
+  [ -f "$WORKSPACE_DIR/playwright.config.js" ] && { has_js=1; js_hits+=("playwright.config.js"); }
+  if has_output find "$WORKSPACE_DIR" -maxdepth 4 -type f \( -name '*.spec.js' -o -name '*.spec.ts' \) -not -path '*/node_modules/*'; then
+    has_js=1
+    js_hits+=("*.spec.js/ts（已存在）")
+  fi
+}
+
 cmd_bootstrap() {
   echo "=== qa-flow bootstrap ==="
   echo "WORKSPACE_DIR: $WORKSPACE_DIR"
@@ -444,22 +469,9 @@ cmd_bootstrap() {
   migrate_legacy_catalog
   detect_mode
 
-  local has_pytest=0 has_js=0 marker
+  local has_pytest=0 has_js=0
   local py_hits=() js_hits=()
-  for marker in conftest.py pytest.ini pyproject.toml setup.cfg; do
-    [ -f "$WORKSPACE_DIR/$marker" ] && { has_pytest=1; py_hits+=("$marker"); }
-  done
-  [ -f "$TESTS_DIR/conftest.py" ] && { has_pytest=1; py_hits+=("tests/e2e/conftest.py"); }
-  if has_output find "$WORKSPACE_DIR" -maxdepth 4 -type f -name 'test_*.py' -not -path '*/node_modules/*'; then
-    has_pytest=1
-    py_hits+=("test_*.py（已存在）")
-  fi
-  [ -f "$WORKSPACE_DIR/playwright.config.ts" ] && { has_js=1; js_hits+=("playwright.config.ts"); }
-  [ -f "$WORKSPACE_DIR/playwright.config.js" ] && { has_js=1; js_hits+=("playwright.config.js"); }
-  if has_output find "$WORKSPACE_DIR" -maxdepth 4 -type f \( -name '*.spec.js' -o -name '*.spec.ts' \) -not -path '*/node_modules/*'; then
-    has_js=1
-    js_hits+=("*.spec.js/ts（已存在）")
-  fi
+  detect_test_assets
 
   echo "--- 既有測試資產 ---"
   [ $has_pytest -eq 1 ] && echo "Python/pytest： ${py_hits[*]}"
@@ -509,12 +521,36 @@ cmd_bootstrap() {
       ;;
     three-layer-no-config)
       echo "  偵測到 <模組>/COVERAGE.md 但沒有 $CONFIG_FILE（專案自有三層？）"
-      echo "  NEXT：要接本 plugin 工具 → qa-flow.sh scaffold <feature> pytest（只補缺的，不覆寫既有檔）"
+      echo "  NEXT：要接本 plugin 工具 → qa-flow.sh init-config（只補缺的，不覆寫既有檔）"
       ;;
     none)
       echo "  尚無登記。scaffold pytest 會建立三層架構（新專案預設）。"
       ;;
   esac
+
+  # 參數檔：缺了不能讓 Claude 默默往下做——要告訴使用者少了哪些檢查、徵求同意後才建
+  echo ""
+  echo "--- 參數檔 ---"
+  if [ -f "$CONFIG_FILE" ]; then
+    echo "CONFIG: present（$CONFIG_FILE）"
+  elif [ $has_pytest -eq 0 ] && [ $has_js -eq 0 ]; then
+    echo "CONFIG: missing（greenfield：照上方 ask-user-install 走，scaffold pytest 會一併建立參數檔）"
+  elif [ $has_pytest -eq 0 ]; then
+    echo "CONFIG: missing（JS 專案：參數檔管的三層工具與 pytest 閘不適用，不需建立；另起 pytest 時 scaffold pytest 會一併建立參數檔）"
+  else
+    echo "CONFIG: missing"
+    echo "ACTION-REQUIRED: ask-user-create-config"
+    echo "  沒有參數檔時這些檢查沒有作用：寫測試當下的資產衛生檢查（寫死值、漂移、skip、i18n 定位器）、"
+    echo "  派工單檢查、瀏覽器測試的早期提醒；寫死值等工具改用通用預設，專案自己的例外與代碼格式不生效。"
+    echo "  建立後範例預設會開啟幾道閘（派工單檢查、commit 前 QA 表態、正式站瀏覽限制等，建完會列出），不要的可設 enabled:false。"
+    if [ "$MODE" = "legacy-catalog" ]; then
+      echo "NEXT: 把上面這段用一兩句話告訴使用者，問要不要建立。同意 → qa-flow.sh migrate --dry-run 看對帳，"
+      echo "      沒問題再 qa-flow.sh migrate（舊 catalog 轉三層、舊檔改名保留，並建立參數檔）；不要 → 照常進行，本 session 不再問。"
+    else
+      echo "NEXT: 把上面這段用一兩句話告訴使用者，問要不要建立。同意 → qa-flow.sh init-config"
+      echo "      （只補參數檔、工具與 conftest 掛點，既有測試與 conftest 內容不動）；不要 → 照常進行，本 session 不再問。"
+    fi
+  fi
   if is_project_catalog; then
     echo "PROJECT-CATALOG: $CATALOG_FILE 是專案自有格式（不是本 plugin 骨架、也不是 gen_catalog 生成的）"
     echo "  本工具**不會覆寫**它：三層模式的 CATALOG 重生會拒絕寫入並提示。"
@@ -664,6 +700,48 @@ EOF
 #   建 tests/Project_Detail/ 專案 QA 知識層骨架（PROJECT.md 路由中心＋CHANGELOG.md＋分層檔）。
 #   已有 PROJECT.md＝專案自有知識層，什麼都不建；其餘一律缺檔才建、不覆寫。scaffold pytest 也會順手做。
 # ------------------------------------------------------------
+
+# ------------------------------------------------------------
+# Command: init-config
+#   既有 pytest 專案（沒有參數檔、不是舊版單一 catalog）只補參數檔、tools/ 與 conftest 掛點；
+#   不建 feature 骨架、不覆寫既有檔。bootstrap 印 ACTION-REQUIRED: ask-user-create-config、使用者同意後用。
+# ------------------------------------------------------------
+
+cmd_init_config() {
+  detect_mode
+  if [ -f "$CONFIG_FILE" ]; then
+    echo "[qa-flow init-config] 參數檔已存在：$CONFIG_FILE（不覆寫）。要更新工具用 qa-flow.sh tools-sync。"
+    return 0
+  fi
+  if [ "$MODE" = "legacy-catalog" ]; then
+    echo "ERROR: 這是舊版單一 catalog 專案：請用 qa-flow.sh migrate（轉三層並建立參數檔），init-config 會讓舊 catalog 失去登記入口。" >&2
+    exit 2
+  fi
+  local has_pytest=0 has_js=0
+  local py_hits=() js_hits=()
+  detect_test_assets
+  if [ $has_js -eq 1 ] && [ $has_pytest -eq 0 ]; then
+    echo "ERROR: 這是 JS（playwright-js）專案：參數檔管的三層工具與 pytest 閘不適用，不需建立。" >&2
+    exit 2
+  fi
+  require_python
+  mkdir -p "$TESTS_DIR"
+  if ! "$PY_CMD" "$(native_path "$INSTALLER")" check "$(native_path "$TESTS_DIR")"; then
+    echo "ERROR: 工具落點不能用（見上方訊息），沒有建立參數檔。" >&2
+    exit 2
+  fi
+  local rc=0
+  "$PY_CMD" "$(native_path "$INSTALLER")" install "$(native_path "$TESTS_DIR")" || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
+    echo "ERROR: 參數檔／工具安裝失敗（exit $rc）。" >&2
+    exit "$rc"
+  fi
+  ensure_conftest_hook "qa-flow init-config"
+  echo "[qa-flow init-config] 已建立參數檔 $CONFIG_FILE；目前開啟的閘（範例預設開啟；不要的段設 enabled:false 或刪掉該段）："
+  print_enabled_gates
+  echo "NEXT: 參數檔裡的專案值（API 業務成功碼、DB 連線、代碼格式等）照 tests/e2e/README.md 與 qa-engineer agent 的「從 repo 推回」填入；"
+  echo "      填不出來的先留預設，回報時列給使用者。"
+}
 
 cmd_init_knowledge() {
   require_python
@@ -1120,6 +1198,7 @@ case "${1:-}" in
   migrate)    shift; cmd_migrate "$@" ;;
   overview)   shift; cmd_overview "$@" ;;
   init-knowledge) shift; cmd_init_knowledge ;;
+  init-config)    shift; cmd_init_config ;;
   smoke-try)     shift; cmd_smoke try "$@" ;;
   smoke-preflight) shift; cmd_smoke preflight ;;
   smoke-run)       shift; cmd_smoke run "$@" ;;
@@ -1142,6 +1221,7 @@ Commands:
   migrate  [--dry-run]                   舊版單一 catalog → 三層（列數對帳、舊檔改名保留）
   overview [--out <路徑>]                測試情境總覽 HTML（彙整各 COVERAGE.md；預設 tests/e2e/reports/coverage-overview.html）
   init-knowledge                         只建 tests/Project_Detail 知識層骨架（已有 PROJECT.md 就不動）
+  init-config                            既有 pytest 專案只補參數檔、tools/ 與 conftest 掛點（不建 feature、不動既有測試）
 
 上線前健檢（設定：tests/Project_Detail/SMOKE.json；port 被別人佔且不健康一律不殺、印佔用者後停止）：
   smoke-try <服務名>                     照設定試起＋等 LISTEN＋健康檢查；通過才寫回該服務的 verified

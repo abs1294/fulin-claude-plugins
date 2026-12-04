@@ -14,6 +14,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const CONFIG_REL = ['tests', 'e2e', 'qa-webwright.json'];
@@ -753,6 +754,34 @@ function loadOptIn(input, key) {
   return got;
 }
 
+// 專案沒有參數檔時給 Claude 的提示：plugin 裝在這個專案＝要用它，缺檔不得默默降級成「什麼都不檢查」。
+// 每個 session 只提示一次（各 hook 共用同一個記號，先觸發的那支提示、其他支不再重複）；
+// 只提示、不建檔——由 Claude 告訴使用者並徵求同意後才跑建立指令。任何錯誤一律不提示（fail-open）。
+const FLOW_SH = path.resolve(__dirname, '..', '..', 'skills', 'browser-qa', 'qa-flow.sh');
+function configMissingNotice(input) {
+  try {
+    if (findConfig(input)) return null;
+    const sid = String((input && input.session_id) || 'default').replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+    const marker = path.join(os.tmpdir(), 'qa-webwright-config-missing-' + sid + '.done');
+    if (fs.existsSync(marker)) return null;
+    try {
+      fs.writeFileSync(marker, '1');
+    } catch (_) {
+      /* 記號寫不進去：這次照樣提示，下次可能再提示一次，無害 */
+    }
+    return '[qa-webwright] 這個專案還沒有參數檔 tests/e2e/qa-webwright.json，所以這些檢查目前沒有作用：'
+      + '寫測試當下的資產衛生檢查（寫死值、漂移、skip、i18n 定位器）、派工單檢查、瀏覽器測試的早期提醒；'
+      + '寫死值等工具改用通用預設，專案自己的例外與代碼格式不生效。\n'
+      + '先跑 bash "' + FLOW_SH + '" bootstrap 看輸出的「--- 參數檔 ---」段：'
+      + '出現 ACTION-REQUIRED: ask-user-create-config 才用一兩句話告訴使用者缺了什麼、少了哪些檢查，問他要不要現在建立'
+      + '（同意 → 照該段 NEXT：舊版單一 catalog 的專案用 migrate，其他用 init-config，兩者都不動既有測試；'
+      + '不要 → 照常進行，本 session 不再提醒）；該段寫不需建立（JS 專案）或 greenfield 就照該段走，不必另外問。'
+      + '這次若只是瀏覽網頁、不是做測試，可忽略。';
+  } catch (_) {
+    return null;
+  }
+}
+
 // 放行標記 `# <name>-ok:<理由>`：回理由字串；有標記但理由（去掉空白與標點）不足 4 字回 ''；沒有標記回 null。
 function okMarker(cmd, name) {
   const safe = String(name).replace(/[^\w-]/g, '');
@@ -763,6 +792,7 @@ function okMarker(cmd, name) {
 }
 
 module.exports = {
+  configMissingNotice,
   okMarker,
   failOpen,
   capText,
