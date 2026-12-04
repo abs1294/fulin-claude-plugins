@@ -10099,6 +10099,12 @@ function drawFoot() {
     if (ta.isConnected) drawImgs(); else if (active === at.sid) drawFoot();
     return tags;
   });
+  // text put where the caret was (from, to: kept before the pictures were read - the box may be drawn again meanwhile)
+  const putAt = (t, from, to) => { const box2 = ta.isConnected ? ta : (active === s.sessionId && $('foot') && $('foot').querySelector('textarea')); if (!box2 || !t) return;   // (another conversation open meanwhile: not into its box)
+    const a = Math.min(from, box2.value.length), b = Math.min(to, box2.value.length); box2.setRangeText(t, a, b, 'end'); box2.dispatchEvent(new Event('input', { bubbles: true })); box2.focus(); };
+  // pictures dragged in or picked with +: each leaves its ［圖N］ mark at the caret, as a pasted one does (asked 2026-12-04:
+  // 「拖曳的拉圖進去，沒有在輸入框顯示［圖1］」 - only pasting did); a file among them puts its own ［檔N］ (addPath)
+  const addMarked = async (files) => { const from = ta.selectionStart, to = ta.selectionEnd, tags = await addFiles(files, true); putAt(tags.filter(Boolean).map((n) => '［圖' + n + '］').join(''), from, to); };
   ta.addEventListener('paste', async (e) => {
     const files = [...((e.clipboardData && e.clipboardData.items) || [])].filter((it) => it.kind === 'file' && /^image\//.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
     const html = (e.clipboardData && e.clipboardData.getData('text/html')) || '';
@@ -10108,8 +10114,7 @@ function drawFoot() {
     e.preventDefault();
     // Where the caret is now is where it goes: pictures take a moment to read, and the box may be redrawn meanwhile.
     const from = ta.selectionStart, to = ta.selectionEnd;
-    const put = (t) => { const box2 = ta.isConnected ? ta : (active === s.sessionId && $('foot') && $('foot').querySelector('textarea')); if (!box2 || !t) return;   // (another conversation open meanwhile: not into its box)
-     const a = Math.min(from, box2.value.length), b = Math.min(to, box2.value.length); box2.setRangeText(t, a, b, 'end'); box2.dispatchEvent(new Event('input', { bubbles: true })); box2.focus(); };
+    const put = (t) => putAt(t, from, to);
     const mark = (n) => '［圖' + n + '］';
     if (!hasText) {
       // Pictures alone (a screenshot; or something copied that was only pictures): each leaves its mark where the caret was.
@@ -10123,9 +10128,9 @@ function drawFoot() {
   });
   box.addEventListener('dragover', (e) => { if (draggingFiles(e)) box.classList.add('drop'); });
   box.addEventListener('dragleave', () => box.classList.remove('drop'));
-  composerDrop = (files) => { box.classList.remove('drop'); if (voiceBusy(s.sessionId)) return say('語音輸入完成後再加檔案', true); return addFiles(files); };   // the page-wide drop hands files here
+  composerDrop = (files) => { box.classList.remove('drop'); if (voiceBusy(s.sessionId)) return say('語音輸入完成後再加檔案', true); return addMarked(files); };   // the page-wide drop hands files here
   const imgPick = el('input'); imgPick.type = 'file'; imgPick.accept = 'image/png,image/jpeg,image/gif,image/webp'; imgPick.multiple = true; imgPick.hidden = true;
-  imgPick.addEventListener('change', () => { addFiles([...imgPick.files]); imgPick.value = ''; });
+  imgPick.addEventListener('change', () => { const fs2 = [...imgPick.files]; imgPick.value = ''; addMarked(fs2); });
   const filePick = el('input'); filePick.type = 'file'; filePick.multiple = true; filePick.hidden = true;
   filePick.addEventListener('change', async () => { const fs = [...filePick.files]; filePick.value = ''; for (const f of fs) await uploadFile(f); });
   const pickBtn = el('button', 'btn imgbtn'); pickBtn.type = 'button';
