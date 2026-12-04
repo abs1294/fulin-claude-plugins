@@ -2674,6 +2674,48 @@
     html body .war .mtable.models .trow > :nth-child(n+4) { display: none !important; }   /* (the three columns up to 720 wide: hidden past 520 only, the rest fell onto a second line - review 2026-11-30) */
     html body .war .mexplain.long, html body .war .mexplain.long + .help-more { display: none !important; }
   }
+  /* A touch screen zooms the whole page in when a box you type in shows its text under 16px, and does not zoom back
+     out: the page stays cut off on the right on every page after (2026-12-03, at the text size 小, where 14px stayed 14).
+     So on a touch screen a box you type in is at least 16px on screen whatever the text size: the size it is given
+     here is multiplied by the text size (--z) when drawn. */
+  @media (pointer: coarse) {
+    html body :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden], [type=button], [type=submit]), textarea, select):not(.home-ask textarea) { font-size: max(var(--fs-md), calc(16px / var(--z, 1))) !important; }
+  }
+  /* Nothing cut on a phone (2026-12-04, checked page by page at each text size). Apple's guidance followed: text in a
+     place that scrolls is not truncated, it takes the lines it needs, and a row with less room drops to fewer columns. */
+  @media (max-width: 720px) {
+    /* the figures under a conversation's name: on as many lines as they need, not a strip cut at the right */
+    html body .info:not(.open) .chips { flex-wrap: wrap; overflow: visible; gap: 2px 12px; -webkit-mask-image: none !important; mask-image: none !important; }
+    /* the office's filters: onto a second line, not sliding off the right */
+    :root[data-skin] body #ofChips, :root[data-skin] body .of-sticky .of-filters #ofChips { flex-wrap: wrap; overflow: visible; width: auto; margin: 0; padding: 0; max-width: 100%; -webkit-mask-image: none; mask-image: none; }
+    /* the inbox: the search box on a line of its own, under the tabs */
+    html body .tabs input[type=search] { flex: 1 1 100%; }
+    /* a schedule: its name and time whole; 現在跑一次 and ⋯ on the line under them */
+    html body .sc-row { grid-template-columns: auto minmax(0, 1fr); row-gap: 8px; }
+    html body .sc-row > .sc-acts { grid-column: 2; justify-self: start; }
+    html body :is(.sc-name, .sc-when, .sc-what) { white-space: normal; overflow-wrap: anywhere; }
+    /* the plugins page: a row's text wraps, so what is at its right (達成, 失敗) stays on screen */
+    html body .pl-m { white-space: normal; overflow-wrap: anywhere; }
+    html body .pl-row { flex-wrap: wrap; }
+    html body .pl-h .pl-hb { margin-left: 0; }
+    /* a table in a reply: columns no narrower than a few words, the table slides sideways in its own box instead of
+       standing one character a line */
+    html body .msg.assistant .tw td, html body .msg.assistant .tw th { min-width: 6em; }
+    /* a page's buttons beside its title: whole words, onto a second line when they do not fit */
+    :root[data-skin] body .pt-acts { flex-wrap: wrap; row-gap: 8px; }
+    :root[data-skin] body .pt-acts .more-menu .pt-long { display: inline; }   /* (in the 「⋯」 there is room for the longer names) */
+    :root[data-skin] body .pt-acts > .btn { flex: none; overflow: visible; text-overflow: clip; }
+    /* the tab bar: a name on one line (戰情室, not 戰情 / 室) */
+    html body .tabbar button { white-space: nowrap; }
+  }
+  /* a row slid left on a touch screen (swipePin): its content moves, 釘選 shows in the room it leaves at the right */
+  @media (pointer: coarse) { #list button.item { position: relative; overflow: hidden; touch-action: pan-y; } }
+  #list button.item.swiping > :not(.swipe-act) { transform: translateX(var(--sx, 0px)); }
+  #list button.item.sw-anim > :not(.swipe-act), #list button.item.sw-anim > .swipe-act { transition: transform .2s ease-out, width .2s ease-out; }
+  #list button.item .swipe-act { display: none; }
+  #list button.item.swiping .swipe-act { display: flex; position: absolute; top: 0; bottom: 0; right: 0; width: calc(-1 * var(--sx, 0px)); min-width: 0; overflow: hidden;
+    flex-direction: column; align-items: center; justify-content: center; gap: 2px; background: var(--accent); color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; border-radius: 0 var(--r-m) var(--r-m) 0; }
+  #list button.item .swipe-act .ico, #list button.item .swipe-act svg { width: 18px; height: 18px; }
 </style>
 </head>
 <body>
@@ -3689,6 +3731,7 @@ const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.o
 const rowTag = (s) => (!s ? ['', ''] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);
 const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
 function drawList() {
+  if (swipeHold) { swipeDirty = true; return; }   // (a row being slid, or held open: drawn again once it is let go)
   navApply();
   $('warBtn').classList.toggle('active', view === 'war');
   $('setBtn').classList.toggle('active', view === 'settings');
@@ -3768,6 +3811,7 @@ function listRows(list) {
         if (s.lastUser) { const byBoard = /^\s*（看板自動送出）/.test(s.lastUser); const said = el('span', 'said', byBoard ? '看板：' + autoNotice(s.lastUser).title : (s.saidByBoard ? OPENED[s.openedBy.by][1] : '你') + '：' + s.lastUser); said.title = s.lastUser; b.append(said); }
         b.addEventListener('click', () => openChat(s.sessionId));
         b.addEventListener('contextmenu', (e) => { e.preventDefault(); const t = b.querySelector('.t'); if (t) renameIn(t, s); });
+        if (isTouchScreen() && (!s.hidden || s.pinned)) swipePin(b, s);   // (a phone: slide the row left for 釘選, as in Messages or Gmail)
         // why it is faded (asked 2026-11-20): kept on the row, the once-a-second update of the row's hover text (tickList)
         // puts it in each time - set here as a title, it was wiped within the second
         b.dataset.hidWhy = s.hiddenWhy === 'program' ? (s.secretary ? '隱藏原因：LINE 小秘書替你開的，做完會在 LINE 告訴你。在裡面說話就變成你的' : s.folderHidden ? '隱藏原因：在「一律不列出的資料夾」裡' : '隱藏原因：其他程式開的 session（設定裡選了不列出）')
@@ -4589,7 +4633,7 @@ function drawNew() {
   // the picker on the same row as the path and 開始 (a row of its own above them was a button alone on a line)
   const row = el('div', 'pathrow');
   if (!REMOTE) row.append(pick);
-  const input = folderField(el('input')); input.type = 'text'; input.placeholder = (REMOTE ? '' : '或') + '輸入資料夾的名字，或貼上完整路徑'; input.setAttribute('aria-label', '資料夾的名字或完整路徑');
+  const input = folderField(el('input')); input.type = 'text'; input.placeholder = phoneWide() ? '資料夾名字或路徑' : (REMOTE ? '' : '或') + '輸入資料夾的名字，或貼上完整路徑';   /* (a phone: short, it was cut - 2026-12-04) */ input.setAttribute('aria-label', '資料夾的名字或完整路徑');
   const go = el('button', 'btn', '開始'); go.type = 'button';
   const start = () => { if (input.value.trim()) createIn(input.value.trim(), bad); };
   go.addEventListener('click', start);
@@ -4810,7 +4854,7 @@ async function fillInbox() {
   tab('valid', '有效 ' + c.valid); tab('invalid', '無效 ' + c.invalid);
   if (c.pending || inboxTab === 'pending') tab('pending', '還沒判讀 ' + c.pending);
   tab('done', '已完成 ' + c.done);
-  const find = el('input'); find.type = 'search'; find.value = inboxQ; find.placeholder = '搜尋主旨、對方、內容'; find.setAttribute('aria-label', '搜尋收件');
+  const find = el('input'); find.type = 'search'; find.value = inboxQ; find.placeholder = phoneWide() ? '搜尋收件' : '搜尋主旨、對方、內容'; find.setAttribute('aria-label', '搜尋收件');
   find.addEventListener('input', () => { inboxQ = find.value.trim(); markTabs(); clearTimeout(inboxTimer); inboxTimer = setTimeout(fillInbox, 300); });
   tabs.append(find); markTabs();
   ms.append(tabs);
@@ -5542,7 +5586,7 @@ function drawOffice(goTo) {
   // comes before everything else - and is not there at all when there is nothing to bring back.
   if (keep.restorable.length) { const box = el('div', 'of-restore'); drawKeep(box); pane.append(box); }
   const row = el('div', 'pathrow');
-  const input = el('input'); input.type = 'search'; input.value = officeQ; input.placeholder = '搜尋對話：標題、資料夾、對話裡說過的任何一句（開著的、沒開著的、隱藏的一起找）'; input.setAttribute('aria-label', '搜尋對話'); input.style.fontFamily = 'inherit';
+  const input = el('input'); input.type = 'search'; input.value = officeQ; input.placeholder = phoneWide() ? '搜尋標題、資料夾、說過的話' : '搜尋對話：標題、資料夾、對話裡說過的任何一句（開著的、沒開著的、隱藏的一起找）'; input.setAttribute('aria-label', '搜尋對話'); input.style.fontFamily = 'inherit';
   input.id = 'ofSearch';
   input.addEventListener('input', () => { officeQ = input.value.trim(); officeShape = ''; fillOffice(true); clearTimeout(officeTimer); officeTimer = setTimeout(loadOfficePast, 300); });
   // while you are in the search box the rooms are not drawn again by themselves (asked 2026-11-27: they kept jumping under
@@ -5557,7 +5601,9 @@ function drawOffice(goTo) {
   gmd.addEventListener('click', () => openClaudeMd('', ''));
   // the two buttons for the whole office: in the title row, where every page's own buttons are (2026-11-27: in the search
   // panel they read as a second thing; before that, 2026-11-25, they were not to be hidden - they are not)
-  row.append(input); topBar.append(gmd, rec);
+  // (a phone: in a 「⋯」 beside the bell, as an iPhone toolbar keeps what does not fit - side by side they were cut to
+  // half words or pushed the bell onto a line of its own, 2026-12-04)
+  row.append(input); if (phoneWide()) topBar.append(moreMenu([gmd, rec], '辦公室的其他動作')); else topBar.append(gmd, rec);
   const chips = el('div', 'of-chips'); chips.id = 'ofChips';
   const sub = el('div', 'past-bar'); sub.id = 'ofSub';
   const note = el('div', 'hint'); note.id = 'ofNote';
@@ -7872,6 +7918,65 @@ function schedForm(s) {
 
 // Pins a conversation (first in the left list) or takes the pin off: kept by the board, so a phone shows it too.
 const pinning = new Set();   // (a press while one is on its way is not sent again)
+// Slide a row of the conversation list to the left on a touch screen: 釘選 (or 取消釘選) shows at its right, as a row in
+// Messages or Gmail does (asked 2026-12-04). Let go past half the row: done at once; past the button's width: the row stays
+// open on it until it, or anywhere else, is touched. The same is in the conversation's 「⋯」, and on a computer the pin
+// beside the row, so nothing needs the gesture (Apple: a shortcut gesture adds to the usual way, it does not replace it).
+let swipeHold = false, swipeDirty = false, swipeOpen = null, swipeDragging = null, swipeTouch = null;   // (swipeTouch: a row a finger is on)   // (swipeDragging: the row under a sliding finger)
+const SWIPE_W = 88;
+// (a row put back where it was, without waiting for the list to be drawn again: a redraw is skipped when nothing changed)
+const swipeReset = (b) => { b.classList.remove('swiping', 'sw-anim'); b.style.removeProperty('--sx'); };
+// after 釘選 is asked: the row put back, the hold let go, the list drawn again (pinned or not, failed or not)
+// (only this row's part: when another row is being slid or held open by then, the list waits for that one to be let go)
+const swipeDone = (b) => { b._pinning = false; if (swipeDragging === b || swipeOpen === b) { swipeDirty = true; return; } swipeReset(b); if (swipeOpen === b) swipeOpen = null; if (swipeDragging || swipeOpen) { swipeDirty = true; return; } swipeHold = false; swipeDirty = false; drawList(); };
+function swipeClose(redraw) {
+  if (swipeOpen) { const r = swipeOpen; swipeOpen = null; r.classList.add('sw-anim'); r.style.setProperty('--sx', '0px'); clearTimeout(r._swipeT); r._swipeT = setTimeout(() => { if (swipeOpen !== r && swipeDragging !== r) r.classList.remove('swiping', 'sw-anim'); }, 200); }   // (not if it was slid again meanwhile)
+  if (swipeDragging) return;   // (another row is under a finger: the list waits for it)
+  swipeHold = false; if (redraw && swipeDirty) { swipeDirty = false; drawList(); }
+}
+// a touch elsewhere closes the open row; the list is drawn again a moment later, not under that finger (it may be starting to
+// slide another row, whose handlers must stay on the page)
+document.addEventListener('touchstart', (e) => { if (swipeOpen && swipeOpen !== swipeDragging && !swipeOpen.contains(e.target)) { swipeClose(false); setTimeout(function later() { if (swipeHold || !swipeDirty) return; if (swipeTouch) return void setTimeout(later, 300); swipeDirty = false; drawList(); }, 450);   /* (not while a finger is still on a row: it may be about to slide it) */ } }, { capture: true, passive: true });
+function swipePin(b, s) {
+  const act = el('span', 'swipe-act'); act.setAttribute('role', 'button'); act.setAttribute('aria-hidden', 'true');
+  act.innerHTML = PIN_ICO; act.append(el('span', '', s.pinned ? '取消釘選' : '釘選'));
+  act.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); if (b._pinning) return; swipeOpen = null; b._pinning = true; pinIt(s, !s.pinned).finally(() => swipeDone(b)); });
+  b.append(act);
+  // a tap that ends a slide, or lands on a row held open, does not open the conversation: it closes the row
+  b.addEventListener('click', (c) => { if (c.target.closest('.swipe-act')) return; if (Date.now() - (b._swipedAt || 0) < 500 || swipeOpen === b) { c.preventDefault(); c.stopImmediatePropagation(); if (swipeOpen === b) swipeClose(true); } }, { capture: true });
+  // one finger is followed, by its identifier: another finger landing on the row neither restarts nor ends the slide
+  let x0 = 0, y0 = 0, dx = 0, mode = '', base = 0, tid = null;
+  const mine = (list) => { for (const t of list) if (t.identifier === tid) return t; return null; };
+  b.addEventListener('touchstart', (e) => { if (tid !== null) return; const t = e.changedTouches[0]; tid = t.identifier; swipeTouch = b; x0 = t.clientX; y0 = t.clientY; dx = 0; mode = ''; base = swipeOpen === b ? -SWIPE_W : 0; }, { passive: true });
+  b.addEventListener('touchmove', (e) => {
+    const t = mine(e.touches); if (!t) return;
+    const mx = t.clientX - x0, my = t.clientY - y0;
+    if (!mode) { if (Math.abs(mx) < 10 && Math.abs(my) < 10) return; mode = Math.abs(mx) > Math.abs(my) && !(swipeDragging && swipeDragging !== b) && !b._pinning ? 'x' : 'y'; if (mode === 'x') {   /* (one row slides at a time, as in Messages) */ if (swipeOpen && swipeOpen !== b) swipeClose(false); swipeHold = true; swipeDragging = b; clearTimeout(b._swipeT); b.classList.add('swiping'); b.classList.remove('sw-anim'); } }
+    if (mode !== 'x') return;
+    if (e.cancelable) e.preventDefault();
+    dx = Math.min(0, Math.max(-b.offsetWidth * 0.9, base + mx / (VP.rectPerCss || 1)));   // (the finger's travel in the row's own units: the text size zooms the page)
+    b.style.setProperty('--sx', dx + 'px');
+  }, { passive: false });
+  b.addEventListener('touchend', (e) => {
+    if (tid === null || !mine(e.changedTouches)) return;
+    tid = null; if (swipeTouch === b) swipeTouch = null; const was = mode; mode = '';
+    if (was !== 'x') return;
+    if (swipeDragging === b) swipeDragging = null;
+    b._swipedAt = Date.now();
+    b.classList.add('sw-anim');
+    if (dx < -b.offsetWidth * 0.5) { b.style.setProperty('--sx', -b.offsetWidth + 'px'); swipeOpen = null; b._pinning = true; pinIt(s, !s.pinned).finally(() => swipeDone(b)); return; }
+    if (dx < -SWIPE_W / 2) { b.style.setProperty('--sx', -SWIPE_W + 'px'); swipeOpen = b; return; }
+    swipeOpen = b; swipeClose(true);
+  });
+  // the system took the touch away (a call, a notification pulled down): the row back, the list free to be drawn again
+  b.addEventListener('touchcancel', (e) => {
+    if (tid === null || !mine(e.changedTouches)) return;
+    tid = null; if (swipeTouch === b) swipeTouch = null; const was = mode; mode = '';
+    if (was !== 'x') return;
+    if (swipeDragging === b) swipeDragging = null; if (swipeOpen === b) swipeOpen = null; swipeReset(b);
+    if (swipeOpen || swipeDragging) return; swipeHold = false; if (swipeDirty) { swipeDirty = false; drawList(); }
+  });
+}
 async function pinIt(s, on) {
   if (pinning.has(s.sessionId)) return; pinning.add(s.sessionId);
   try { await pinSend(s, on); } finally { pinning.delete(s.sessionId); }
