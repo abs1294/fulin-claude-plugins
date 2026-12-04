@@ -1247,6 +1247,9 @@
   .meter .ml, .meter .mr { color: var(--dim); }
   .meter b { text-align: right; font-variant-numeric: tabular-nums; }
   .mbar { height: 8px; border-radius: var(--r-s); background: var(--hover); overflow: hidden; }
+  /* how much of the limit's period has gone by: a mark on its bar (the fill past it is used faster than time) */
+  .sq .mbar { position: relative; }
+  .sq .mtime { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); opacity: .55; }
   .mfill { height: 100%; background: var(--green); border-radius: var(--r-s); }
   .mfill.warm { background: var(--amber); } .mfill.hot { background: var(--red); }
 
@@ -13575,15 +13578,38 @@ window.addEventListener('popstate', (e) => {
 
 /* ── account limits in the sidebar ── */
 let sideQuotaData = null;
+// Used faster than time goes (a coworker's idea, asked 2026-12-04: two days of seven gone and 88% used should be red):
+// how much of the period has gone by, from when it resets and how long it is; null when it is not counting down.
+const QUOTA_SPAN = { '5 小時': 5 * 3600e3, '7 天': 7 * 86400e3 };
+// (not rounded: what is judged is the share as it is, the same as the status line's; rounded only where it is shown)
+const quotaTimePct = (w, span) => { if (!w || !span || !Number.isFinite(w.resetsAt)) return null; const left = w.resetsAt - Date.now(); return left <= 0 ? null : left >= span ? 0 : (1 - left / span) * 100; };
+// green / warm / hot: 70% and 90% used as before, or used past the time gone (warm), 20 points past it or more (hot) - the worse one.
+// (pct: whole numbers - lib/quota.js rounds it, as the status line rounds its own; the time is not rounded on either side)
+// Not while under a tenth of the period has gone (asked 2026-12-04, 「加寬限」): any use at its start is ahead of the time.
+const QUOTA_AHEAD_HOT = 20, QUOTA_GRACE = 10;
+const quotaPaced = (timePct) => timePct != null && timePct >= QUOTA_GRACE;
+function quotaHeat(pct, timePct) {
+  const by = pct >= 90 ? 2 : pct >= 70 ? 1 : 0;
+  const ahead = !quotaPaced(timePct) ? 0 : pct - timePct >= QUOTA_AHEAD_HOT ? 2 : pct > timePct ? 1 : 0;
+  return ['', 'warm', 'hot'][Math.max(by, ahead)];
+}
 function drawSideQuota() {
   const box = $('sideQuota'), q = sideQuotaData || {};
   box.textContent = '';
   const row = (label, w) => {
     const r = el('div', 'sq');
-    const bar = el('div', 'mbar'); const fill = el('div', 'mfill' + (w.pct >= 90 ? ' hot' : w.pct >= 70 ? ' warm' : '')); fill.style.width = Math.min(100, w.pct) + '%'; bar.append(fill);
+    const tp = quotaTimePct(w, QUOTA_SPAN[label]), heat = quotaHeat(w.pct, tp);
+    // (shown rounded down - the time and how far ahead (never 0): review 2026-12-04, 19.67 ahead and yellow was written 20,
+    // 9.6% gone and still in the grace was written 10%, 29.6% gone beside 30% used and ahead was written 30%)
+    const paced = quotaPaced(tp), fast = paced && w.pct > tp, tpShown = tp == null ? 0 : Math.floor(tp), ahead = fast ? Math.max(1, Math.floor(w.pct - tp)) : 0;
+    const bar = el('div', 'mbar'); const fill = el('div', 'mfill' + (heat ? ' ' + heat : '')); fill.style.width = Math.min(100, w.pct) + '%'; bar.append(fill);
+    if (tp != null) { const mk = el('div', 'mtime'); mk.style.left = tp + '%'; mk.setAttribute('aria-hidden', 'true'); bar.append(mk); }
     const sl = el('span', 'sl', label); sl.append(el('span', 'sx', '額度'));   // "額度" left out on a phone, where the two stand side by side
-    r.append(sl, bar, el('b', '', w.pct + '%'), el('span', 'sr', left(w.resetsAt) + '後重置'));
-    r.title = label + '額度已用 ' + w.pct + '%，' + left(w.resetsAt) + '後重置；整個帳號所有 session 共用';
+    // (said in words as well, not by its color alone - and on a phone, where there is no hovering for the title)
+    r.append(sl, bar, el('b', '', w.pct + '%'), el('span', 'sr', left(w.resetsAt) + '後重置' + (fast ? ' · 比時間快 ' + ahead + ' 點' : '')));
+    // (the color said in words too: not by color alone)
+    const pace = tp == null ? '' : !paced ? '，週期剛開始（時間過了 ' + tpShown + '%），先只看用量' : fast ? '，時間才過 ' + tpShown + '%，用得比時間快' + (w.pct - tp >= QUOTA_AHEAD_HOT ? '很多，放慢一點' : '') : '，時間過了 ' + tpShown + '%，用量沒有超前';
+    r.title = label + '額度已用 ' + w.pct + '%' + pace + '；' + left(w.resetsAt) + '後重置。直線是時間走到的位置，整個帳號所有 session 共用';
     box.append(r);
   };
   if (q.fiveHour) row('5 小時', q.fiveHour);

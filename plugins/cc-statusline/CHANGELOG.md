@@ -2,6 +2,10 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.12.0] - 2026-12-04
+### Changed
+- 5h-quota 與 7d-quota 的顏色也看時間：用量比這個週期已經過去的時間比例高就變黃，高出 20 個百分點以上變紅（例如 7 天過了 2 天、時間 29%，用到 45% 黃、60% 紅）；原本只看用量的 50% 黃、80% 紅照舊，兩者取較嚴的那個。週期剛開始、時間還沒過 10% 時（7 天約前 17 小時、5 小時前 30 分鐘）也只看用量，免得一開始用一點就變黃；額度沒有在計時（沒有重置時間）時同樣只看用量。兩種排版都適用。新增 hooks/tests/quota-pace.test.js。
+
 ## [1.11.1] - 2026-11-28
 ### Changed
 - docs/data-boundary.md：碰用量資料的名單拿掉 goal2/skills/delaylocal/delaylocal.js（goal2 0.9.0 起它不再在說明文字裡提到 run 的花費欄位）。macOS 上 data-boundary 測試因此報「登記了但不再碰」。
