@@ -1041,7 +1041,7 @@
   .opt .micbtn:hover { background: var(--hover); color: var(--ink); }
   .opt .micbtn.on { background: var(--red); color: var(--bg); animation: micpulse 1.4s ease-in-out infinite; }
   .opt .micbtn.wait { color: var(--accent); opacity: .7; }
-  .opt .micbtn .ico { width: 18px; height: 18px; }
+  .opt .micbtn .ico { display: block; width: 18px; height: 18px; margin: 0; }   /* no gap for words after it (svg.ico has one): it sat 2.1px left of the middle - 2026-12-04 */
   .opt textarea.other.voice-lock { opacity: .75; cursor: not-allowed; }
   .opt .voice-st { padding: 4px 0 0; }
   @media (prefers-reduced-motion: reduce) { .opt .micbtn.on { animation: none; } }
@@ -2010,9 +2010,10 @@
   :root[data-skin] .pt-head { margin: 0 0 32px; }
   :root[data-skin] .pt-row { display: flex; align-items: center; gap: 16px; }
   :root[data-skin] .pt-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; flex: none; max-width: 60%; }
-  /* one row, never a second line of buttons (asked 2026-11-30: a second row took the room the page is for): the title never
-     squeezed - it keeps its width - and the buttons give way, a size smaller and with their extra words left out (.pt-long:
-     「全域」, 「清單」); the bell the last at the right (DESIGN) */
+  /* the title never squeezed - it keeps its width - and the buttons a size smaller, with their extra words left out (.pt-long:
+     「全域」, 「清單」); the bell the last at the right (DESIGN). (2026-11-30 asked for one row of buttons; since 2026-12-04
+     a button is not cut to 「…」 - the rule further down lets the buttons take a second line when they do not fit; 辦公室,
+     made so, puts its two in a 「⋯」 on a phone - nothing does that by itself) */
   @media (max-width: 720px) { :root[data-skin] .pt-acts { flex-wrap: nowrap; max-width: none; min-width: 0; flex: 0 1 auto; } :root[data-skin] .pt-acts > * { white-space: nowrap; } :root[data-skin] .pt-acts > .btn { font-size: var(--fs-sm); padding-left: 10px; padding-right: 10px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; } :root[data-skin] .pt-acts > .bell-m { flex: none; } :root[data-skin] :is(.pt-acts, .main > .head) .pt-long { display: none; } :root[data-skin] .pt-head .pt-row > .pt-title { white-space: nowrap; flex: none; } :root[data-skin] .pt-row { justify-content: space-between; flex-wrap: nowrap; } :root[data-skin] :is(.pt-acts, .main > .head) > .bell-m { order: 10; } }
   :root[data-skin] .pt-head .pt-title { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-2xl); font-weight: 700; line-height: 1.25; letter-spacing: -.01em; }
   :root[data-skin] .pt-head .pt-sub { margin: 8px 0 0; font-size: var(--fs-md); color: var(--dim); }
@@ -2711,7 +2712,7 @@
     /* a schedule: its name and time whole; 現在跑一次 and ⋯ on the line under them */
     html body .sc-row { grid-template-columns: auto minmax(0, 1fr); row-gap: 8px; }
     html body .sc-row > .sc-acts { grid-column: 2; justify-self: start; }
-    html body :is(.sc-name, .sc-when, .sc-what) { white-space: normal; overflow-wrap: anywhere; }
+    html body .sc-row:not(.cc-row) :is(.sc-name, .sc-when, .sc-what) { white-space: normal; overflow-wrap: anywhere; }   /* (a conversation's own schedule: its name is the whole prompt - kept to a line) */
     /* the plugins page: a row's text wraps, so what is at its right (達成, 失敗) stays on screen */
     html body .pl-m { white-space: normal; overflow-wrap: anywhere; }
     html body .pl-row { flex-wrap: wrap; }
@@ -2721,7 +2722,6 @@
     html body .msg.assistant .tw td, html body .msg.assistant .tw th { min-width: 6em; }
     /* a page's buttons beside its title: whole words, onto a second line when they do not fit */
     :root[data-skin] body .pt-acts { flex-wrap: wrap; row-gap: 8px; }
-    :root[data-skin] body .pt-acts .more-menu .pt-long { display: inline; }   /* (in the 「⋯」 there is room for the longer names) */
     :root[data-skin] body .pt-acts > .btn { flex: none; overflow: visible; text-overflow: clip; }
     /* the tab bar: a name on one line (戰情室, not 戰情 / 室) */
     html body .tabbar button { white-space: nowrap; }
@@ -3331,12 +3331,13 @@ function ago(ms) {
   return Math.floor(h / 24) + ' 天';
 }
 
-async function api(path, body) {
+async function api(path, body, signal) {
   const opt = { headers: { 'x-board-token': TOKEN } };
   if (body !== undefined) { opt.method = 'POST'; opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  if (signal) opt.signal = signal;   // (an action its caller may cancel: the pin)
   // A read not answered within 30 seconds (the board stopped, or the network to it went away): given up, so a page says
   // it could not read instead of staying empty for ever. Not an action (POST): some take long on purpose (an update).
-  const stop = body === undefined && typeof AbortController === 'function' ? new AbortController() : null;
+  const stop = !signal && body === undefined && typeof AbortController === 'function' ? new AbortController() : null;
   if (stop) opt.signal = stop.signal;
   const timer = stop ? setTimeout(() => stop.abort(), 30000) : 0;
   // The network to the board gone (a phone between networks, the board stopped): answered as a failure with a reason,
@@ -4416,6 +4417,19 @@ matchMedia('(max-width: 720px)').addEventListener('change', () => { if (view ===
 // 戰情室 is drawn one way on a phone and another on a wider screen (its ⋯, 用量細項, the +% under the amount): crossing
 // the line draws it again (review 2026-11-30)
 matchMedia('(max-width: 720px)').addEventListener('change', () => { if ($('month')) { moreClose(); drawMonth(); } });
+// 辦公室: its two buttons for the whole office are in a 「⋯」 on a phone. Crossing the line (a phone turned) moves them in
+// or out where they are - the page is not drawn again, so what is typed in its search box, the place it is scrolled to and
+// a press under way are all left as they were (review 2026-12-04)
+let officeBar = null;   // { pair: the two buttons in the title row, wrap: the 「⋯」 with two of its own, input: the search box }
+const OF_PH = ['搜尋標題、資料夾、說過的話', '搜尋對話：標題、資料夾、對話裡說過的任何一句（開著的、沒開著的、隱藏的一起找）'];   /* (a phone: short, it was cut - 2026-12-04) */
+function officeFitBar() {
+  const o = officeBar; if (!o) return;
+  const phone = phoneWide(); o.input.placeholder = OF_PH[phone ? 0 : 1];
+  if (!phone && moreOpen && moreOpen.wrap === o.wrap) moreClose();
+  for (const x of o.pair) x.hidden = phone;
+  o.wrap.hidden = !phone;
+}
+matchMedia('(max-width: 720px)').addEventListener('change', () => { if (view === 'office') officeFitBar(); });
 // A phone: the bell is in the side, which is not shown; the same bell, in the title row of 戰情室 and 辦公室
 function phoneBell() {
   if (!phoneWide() || !['war', 'office'].includes(view)) return;
@@ -4425,6 +4439,9 @@ function phoneBell() {
   b.addEventListener('click', (e) => { e.stopPropagation(); if ($('bellPop').hidden) { bellAnchor = b; drawNotices(); } else closeBell(); });
   head.prepend(b);
 }
+// turned: a phone's bell in the title row of 戰情室 and 辦公室 when it becomes a phone, gone when it becomes a computer (the side's
+// bell is shown again - not two)
+matchMedia('(max-width: 720px)').addEventListener('change', () => { if (phoneWide()) phoneBell(); else for (const b of document.querySelectorAll('#main .bell-m')) { if (bellAnchor === b) closeBell(); b.remove(); } });
 let bellAnchor = null;   // what the notices box opens under (the side's bell, or a phone's bell in a title row)
 // 更多 (a phone): what the bar at the bottom has no room for, as a sheet from the bottom (the ⋯ menus' sheet): groups of
 // rows, each its name, what it holds now, a dot when it has something for you; the use bars under them
@@ -5604,7 +5621,7 @@ function drawOffice(goTo) {
   // comes before everything else - and is not there at all when there is nothing to bring back.
   if (keep.restorable.length) { const box = el('div', 'of-restore'); drawKeep(box); pane.append(box); }
   const row = el('div', 'pathrow');
-  const input = el('input'); input.type = 'search'; input.value = officeQ; input.placeholder = phoneWide() ? '搜尋標題、資料夾、說過的話' : '搜尋對話：標題、資料夾、對話裡說過的任何一句（開著的、沒開著的、隱藏的一起找）'; input.setAttribute('aria-label', '搜尋對話'); input.style.fontFamily = 'inherit';
+  const input = el('input'); input.type = 'search'; input.value = officeQ; input.setAttribute('aria-label', '搜尋對話'); input.style.fontFamily = 'inherit';
   input.id = 'ofSearch';
   input.addEventListener('input', () => { officeQ = input.value.trim(); officeShape = ''; fillOffice(true); clearTimeout(officeTimer); officeTimer = setTimeout(loadOfficePast, 300); });
   // while you are in the search box the rooms are not drawn again by themselves (asked 2026-11-27: they kept jumping under
@@ -5612,16 +5629,18 @@ function drawOffice(goTo) {
   input.addEventListener('blur', () => { if (!officePressing) officeCatchUp(); });
   // the recommend list is one for all the folders (plugin-manager's recommends.json): its way in is on the office's own
   // bar, not inside a room (asked 2026-11-21: "it is global, not a folder's own")
-  const rec = el('button', 'btn', '推薦'); rec.append(el('span', 'pt-long', '清單')); rec.type = 'button'; rec.title = '所有資料夾共用的推薦清單（別人做的 plugin）：各房間的「外掛分析」從這裡和你的 plugin 庫挑。在這裡新增、修改、刪除';
-  rec.addEventListener('click', () => openRecommends());
+  // (two of each: the pair in the title row, and the pair in the 「⋯」 a phone has - each kept where it is, one shown)
+  const recBtn = () => { const rec = el('button', 'btn', '推薦'); rec.append(el('span', 'pt-long', '清單')); rec.type = 'button'; rec.title = '所有資料夾共用的推薦清單（別人做的 plugin）：各房間的「外掛分析」從這裡和你的 plugin 庫挑。在這裡新增、修改、刪除';
+    rec.addEventListener('click', () => openRecommends()); return rec; };
   // the CLAUDE.md every folder loads (~/.claude/CLAUDE.md and the rules beside it): like the recommend list, not a room's own
-  const gmd = el('button', 'btn', ''); gmd.append(el('span', 'pt-long', 'Claude '), '怎麼做事'); gmd.type = 'button'; gmd.title = '你在任何資料夾開 Claude Code 都會用的：載入的指令（~/.claude/CLAUDE.md 與 ~/.claude/rules/）、說話的口吻（output style）、做很久沒說話時的提醒。看內容、檢查、請 Claude 評估或微調、換口吻';
-  gmd.addEventListener('click', () => openClaudeMd('', ''));
+  const gmdBtn = () => { const gmd = el('button', 'btn', ''); gmd.append(el('span', 'pt-long', 'Claude '), '怎麼做事'); gmd.type = 'button'; gmd.title = '你在任何資料夾開 Claude Code 都會用的：載入的指令（~/.claude/CLAUDE.md 與 ~/.claude/rules/）、說話的口吻（output style）、做很久沒說話時的提醒。看內容、檢查、請 Claude 評估或微調、換口吻';
+    gmd.addEventListener('click', () => openClaudeMd('', '')); return gmd; };
   // the two buttons for the whole office: in the title row, where every page's own buttons are (2026-11-27: in the search
   // panel they read as a second thing; before that, 2026-11-25, they were not to be hidden - they are not)
   // (a phone: in a 「⋯」 beside the bell, as an iPhone toolbar keeps what does not fit - side by side they were cut to
   // half words or pushed the bell onto a line of its own, 2026-12-04)
-  row.append(input); if (phoneWide()) topBar.append(moreMenu([gmd, rec], '辦公室的其他動作')); else topBar.append(gmd, rec);
+  const pair = [gmdBtn(), recBtn()], wrap = moreMenu([gmdBtn(), recBtn()], '辦公室的其他動作');
+  row.append(input); topBar.append(...pair, wrap); officeBar = { pair, wrap, input }; officeFitBar();
   const chips = el('div', 'of-chips'); chips.id = 'ofChips';
   const sub = el('div', 'past-bar'); sub.id = 'ofSub';
   const note = el('div', 'hint'); note.id = 'ofNote';
@@ -7989,9 +8008,26 @@ let swipeHold = false, swipeDirty = false, swipeOpen = null, swipeDragging = nul
 const SWIPE_W = 88;
 // (a row put back where it was, without waiting for the list to be drawn again: a redraw is skipped when nothing changed)
 const swipeReset = (b) => { b.classList.remove('swiping', 'sw-anim'); b.style.removeProperty('--sx'); };
-// after 釘選 is asked: the row put back, the hold let go, the list drawn again (pinned or not, failed or not)
+// after 釘選 is asked: the row put back, the hold let go, the list drawn again - a moment after, not when the board answers
+// (a phone on a bad connection: the answer may take long, and the whole list was held still until then - review 2026-12-04)
 // (only this row's part: when another row is being slid or held open by then, the list waits for that one to be let go)
-const swipeDone = (b) => { b._pinning = false; if (swipeDragging === b || swipeOpen === b) { swipeDirty = true; return; } swipeReset(b); if (swipeOpen === b) swipeOpen = null; if (swipeDragging || swipeOpen) { swipeDirty = true; return; } swipeHold = false; swipeDirty = false; drawList(); };
+const swipeDone = (b) => { if (swipeDragging === b || swipeOpen === b) { swipeDirty = true; return; } swipeReset(b); if (swipeDragging || swipeOpen) { swipeDirty = true; return; } swipeHold = false; swipeDirty = false; drawList(); };
+const PIN_BUSY = '上一個釘選還在處理，等看板回應';
+// 釘選 from the row: sent; the row back after its slide; a word if the board is slow to answer (the row is back by then)
+function swipeSend(b, s) {
+  if (pinning.has(s.sessionId)) { pinIt(s, !s.pinned); setTimeout(() => swipeDone(b), 250); return; }   // (it says so)
+  const on = !s.pinned;
+  const slow = setTimeout(() => say(on ? '正在釘選，看板還沒回應…' : '正在取消釘選，看板還沒回應…'), 1500);
+  pinIt(s, on).finally(() => clearTimeout(slow));
+  setTimeout(() => swipeDone(b), 250);
+}
+// a tap that lands on another row while one is held open closes that one only, as in Mail: the touch that closed it is
+// followed, and its own click stopped where it ends (a touchend whose default is prevented sends no click) - the next tap
+// opens as usual; a touch that became a scroll or was taken by the system simply has no click to stop
+let swipeShutTouch = null;
+document.addEventListener('touchstart', (e) => { if (e.touches.length === 1) swipeShutTouch = null; }, { capture: true, passive: true });   // (before the one below: added first)
+document.addEventListener('touchend', (e) => { if (swipeShutTouch === null) return; for (const t of e.changedTouches) if (t.identifier === swipeShutTouch) { swipeShutTouch = null; if (e.cancelable) e.preventDefault(); } }, { capture: true, passive: false });
+document.addEventListener('touchcancel', (e) => { for (const t of e.changedTouches) if (t.identifier === swipeShutTouch) swipeShutTouch = null; }, { capture: true, passive: true });
 function swipeClose(redraw) {
   if (swipeOpen) { const r = swipeOpen; swipeOpen = null; r.classList.add('sw-anim'); r.style.setProperty('--sx', '0px'); clearTimeout(r._swipeT); r._swipeT = setTimeout(() => { if (swipeOpen !== r && swipeDragging !== r) r.classList.remove('swiping', 'sw-anim'); }, 200); }   // (not if it was slid again meanwhile)
   if (swipeDragging) return;   // (another row is under a finger: the list waits for it)
@@ -7999,11 +8035,11 @@ function swipeClose(redraw) {
 }
 // a touch elsewhere closes the open row; the list is drawn again a moment later, not under that finger (it may be starting to
 // slide another row, whose handlers must stay on the page)
-document.addEventListener('touchstart', (e) => { if (swipeOpen && swipeOpen !== swipeDragging && !swipeOpen.contains(e.target)) { swipeClose(false); setTimeout(function later() { if (swipeHold || !swipeDirty) return; if (swipeTouch) return void setTimeout(later, 300); swipeDirty = false; drawList(); }, 450);   /* (not while a finger is still on a row: it may be about to slide it) */ } }, { capture: true, passive: true });
+document.addEventListener('touchstart', (e) => { if (swipeOpen && swipeOpen !== swipeDragging && !swipeOpen.contains(e.target)) { swipeShutTouch = e.target.closest && e.target.closest('#list button.item') && e.changedTouches[0] ? e.changedTouches[0].identifier : null; swipeClose(false); setTimeout(function later() { if (swipeHold || !swipeDirty) return; if (swipeTouch) return void setTimeout(later, 300); swipeDirty = false; drawList(); }, 450);   /* (not while a finger is still on a row: it may be about to slide it) */ } }, { capture: true, passive: true });
 function swipePin(b, s) {
-  const act = el('span', 'swipe-act'); act.setAttribute('role', 'button'); act.setAttribute('aria-hidden', 'true');
+  const act = el('span', 'swipe-act'); act.setAttribute('aria-hidden', 'true');
   act.innerHTML = PIN_ICO; act.append(el('span', '', s.pinned ? '取消釘選' : '釘選'));
-  act.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); if (b._pinning) return; swipeOpen = null; b._pinning = true; pinIt(s, !s.pinned).finally(() => swipeDone(b)); });
+  act.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); swipeOpen = null; swipeSend(b, s); });
   b.append(act);
   // a tap that ends a slide, or lands on a row held open, does not open the conversation: it closes the row
   b.addEventListener('click', (c) => { if (c.target.closest('.swipe-act')) return; if (Date.now() - (b._swipedAt || 0) < 500 || swipeOpen === b) { c.preventDefault(); c.stopImmediatePropagation(); if (swipeOpen === b) swipeClose(true); } }, { capture: true });
@@ -8014,7 +8050,7 @@ function swipePin(b, s) {
   b.addEventListener('touchmove', (e) => {
     const t = mine(e.touches); if (!t) return;
     const mx = t.clientX - x0, my = t.clientY - y0;
-    if (!mode) { if (Math.abs(mx) < 10 && Math.abs(my) < 10) return; mode = Math.abs(mx) > Math.abs(my) && !(swipeDragging && swipeDragging !== b) && !b._pinning ? 'x' : 'y'; if (mode === 'x') {   /* (one row slides at a time, as in Messages) */ if (swipeOpen && swipeOpen !== b) swipeClose(false); swipeHold = true; swipeDragging = b; clearTimeout(b._swipeT); b.classList.add('swiping'); b.classList.remove('sw-anim'); } }
+    if (!mode) { if (Math.abs(mx) < 10 && Math.abs(my) < 10) return; mode = Math.abs(mx) > Math.abs(my) && !(swipeDragging && swipeDragging !== b) ? (pinning.has(s.sessionId) ? (say(PIN_BUSY, true), 'y') : 'x') : 'y';   /* (its 釘選 on its way: the row stays, and says why) */ if (mode === 'x') {   /* (one row slides at a time, as in Messages) */ if (swipeOpen && swipeOpen !== b) swipeClose(false); swipeHold = true; swipeDragging = b; clearTimeout(b._swipeT); b.classList.add('swiping'); b.classList.remove('sw-anim'); } }
     if (mode !== 'x') return;
     if (e.cancelable) e.preventDefault();
     dx = Math.min(0, Math.max(-b.offsetWidth * 0.9, base + mx / (VP.rectPerCss || 1)));   // (the finger's travel in the row's own units: the text size zooms the page)
@@ -8027,7 +8063,7 @@ function swipePin(b, s) {
     if (swipeDragging === b) swipeDragging = null;
     b._swipedAt = Date.now();
     b.classList.add('sw-anim');
-    if (dx < -b.offsetWidth * 0.5) { b.style.setProperty('--sx', -b.offsetWidth + 'px'); swipeOpen = null; b._pinning = true; pinIt(s, !s.pinned).finally(() => swipeDone(b)); return; }
+    if (dx < -b.offsetWidth * 0.5) { b.style.setProperty('--sx', -b.offsetWidth + 'px'); swipeOpen = null; swipeSend(b, s); return; }
     if (dx < -SWIPE_W / 2) { b.style.setProperty('--sx', -SWIPE_W + 'px'); swipeOpen = b; return; }
     swipeOpen = b; swipeClose(true);
   });
@@ -8041,11 +8077,22 @@ function swipePin(b, s) {
   });
 }
 async function pinIt(s, on) {
-  if (pinning.has(s.sessionId)) return; pinning.add(s.sessionId);
+  if (pinning.has(s.sessionId)) return void say(PIN_BUSY, true); pinning.add(s.sessionId);
   try { await pinSend(s, on); } finally { pinning.delete(s.sessionId); }
 }
+// Each pin this page sends has a number, one more each time; the board keeps the last it took from this page for that
+// conversation and skips an older one. So a pin not answered can be given up (30 s: cancelled, so one not yet sent is
+// never sent) and tried again: if the first still lands, after the newer one, it does not undo it (review 2026-12-04).
+// (An older board takes them as before.)
+const PIN_PAGE = Math.random().toString(36).slice(2, 12) || 'p';
+let pinN = 0;
 async function pinSend(s, on) {
-  let r; try { r = await api('/api/pin', { sessionId: s.sessionId, pinned: on }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+  const stop = typeof AbortController === 'function' ? new AbortController() : null;
+  const late = stop ? setTimeout(() => stop.abort(), 30000) : 0;
+  let r; try { r = await api('/api/pin', { sessionId: s.sessionId, pinned: on, page: PIN_PAGE, n: ++pinN }, stop && stop.signal); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+  clearTimeout(late);
+  if (stop && stop.signal.aborted) r = { ok: false, data: { error: '看板 30 秒沒有回應，釘選可能沒有改到，可以再試一次' } };
+  if (r.ok && r.data && r.data.stale) return;   // (a newer one from this page is in: nothing to say for this one)
   if (!r.ok) return say((r.data && r.data.error) || '改不了', true);
   s.pinned = on || undefined; await poll(); if (view === 'chat' && active === s.sessionId) drawHead();
   say(on ? '已釘選，排在清單最上面' : '已取消釘選');
@@ -8397,6 +8444,7 @@ function tickTasks() {
 }
 
 // ── the board's tooltip, for every element with a title (asked 2026-11-20: the browser's own is ugly) ──
+// <tip> (tests/tooltip.test.js runs this part in a browser)
 // The title is taken off while it shows (else the browser shows its own too) and put back after. An element may give
 // a function in `_tip` drawing richer content instead. Not on a touch screen (no hover there; a press does the thing).
 let tipFor = null, tipTimer = 0, tipBox = null, tipWatch = 0;
@@ -8406,7 +8454,7 @@ let tipFor = null, tipTimer = 0, tipBox = null, tipWatch = 0;
 // frame, or simply read and left resting.
 const tipStillOn = (x) => { try { return x.isConnected && x.matches(':hover'); } catch (e) { return true; } };
 let tipMovedAt = Date.now();
-document.addEventListener('pointermove', () => { tipMovedAt = Date.now(); }, { capture: true, passive: true });
+document.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch') tipMovedAt = Date.now(); }, { capture: true, passive: true });   // (a finger moving elsewhere is not the pointer)
 let tipPtr = { x: 0, y: 0 };
 function tipPlace() {
   if (!tipFor || !tipBox) return;
@@ -8421,14 +8469,16 @@ function tipPlace() {
   const left = Math.max(m, Math.min(tall ? tipPtr.x - 12 : r.left, innerWidth - b.width - m));
   tipBox.style.top = top / z + 'px'; tipBox.style.left = left / z + 'px';
 }
-document.addEventListener('pointermove', (e) => { tipPtr = { x: e.clientX, y: e.clientY }; }, { passive: true, capture: true });
+document.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch') tipPtr = { x: e.clientX, y: e.clientY }; }, { passive: true, capture: true });   // (the pointer's, not a finger's: a laptop with a touch screen has both)
+// (and where it comes over something: the pointer may be on the page from the start, not moved yet - a redraw's comes at the same place)
+document.addEventListener('pointerover', (e) => { if (e.pointerType !== 'touch') tipPtr = { x: e.clientX, y: e.clientY }; }, { passive: true, capture: true });
 function tipFill() {
   if (!tipFor || !tipBox) return;
   tipBox.textContent = '';
   if (typeof tipFor._tip === 'function') tipBox.append(tipFor._tip()); else tipBox.textContent = tipFor.dataset.tipText || '';
 }
 const tipRefreshPlace = () => { if (tipFor && tipBox && tipBox.classList.contains('on')) tipPlace(); };   // (a picture in it came in: its size is known now)
-function tipRefresh() { if (tipFor && tipBox && tipBox.classList.contains('on') && typeof tipFor._tip === 'function') { if (!tipFor.isConnected || tipFor.hidden) return tipHide(); tipFill(); tipPlace(); } }
+function tipRefresh() { if (tipFor && tipBox && tipBox.classList.contains('on') && typeof tipFor._tip === 'function') { if (!tipFor.isConnected || tipFor.hidden) return tipLost(); tipFill(); tipPlace(); } }
 // A title set again while the tooltip shows (a row whose hover text is updated every second): taken into the tooltip,
 // or the browser showed its own beside it (2026-11-20, two tooltips at once)
 // The elements around it that have a title of their own are held too: with the one pointed at bare, the browser shows
@@ -8436,43 +8486,115 @@ function tipRefresh() { if (tipFor && tipBox && tipBox.classList.contains('on') 
 let tipHeld = [];
 const tipTake = (x) => { if (x.hasAttribute('title')) { x.dataset.tipText = x.getAttribute('title'); x.removeAttribute('title'); if (!tipHeld.includes(x)) tipHeld.push(x); } };
 const tipObs = new MutationObserver((recs) => {
-  if (!tipFor) return;
+  if (!tipFor && !tipRestHid) return;
   let mine = false;
-  for (const r of recs) if (r.target.hasAttribute('title')) { tipTake(r.target); if (r.target === tipFor) mine = true; }
+  for (const r of recs) if (r.target.isConnected && r.target.hasAttribute('title')) { tipTake(r.target);   // (one off the page: its title was put back on purpose)
+    if (r.target === tipFor) mine = true; }
   if (mine && tipBox && tipBox.classList.contains('on')) { tipFill(); if (!tipBox.textContent.trim()) tipBox.classList.remove('on'); else tipPlace(); }
 });
-function tipHide() {
-  clearTimeout(tipTimer); clearInterval(tipWatch); tipWatch = 0; tipObs.disconnect();
+// the titles taken off put back (the one pointed at and the ones around it)
+// (data-tip-text is only a title held while a tooltip shows - nothing else writes it; so it goes back to a title, on a
+// copy made while it was held too, as a redraw of the row makes)
+function tipRelease() {
+  tipObs.disconnect();
   for (const x of tipHeld) if (x !== tipFor) { if (x.dataset.tipText != null && !x.hasAttribute('title')) x.setAttribute('title', x.dataset.tipText); delete x.dataset.tipText; }
   tipHeld = [];
   if (tipFor) { if (tipFor.dataset.tipText != null && !tipFor.hasAttribute('title')) tipFor.setAttribute('title', tipFor.dataset.tipText); delete tipFor.dataset.tipText; }
-  tipFor = null; if (tipBox) tipBox.classList.remove('on');
+  // and any copy of a held one never pointed at (copied while held - the 更多 sheet's quota row, a list drawn from the side -
+  // and the pointer gone before it came over it): held all the same, so put back too
+  for (const x of document.querySelectorAll('[data-tip-text]')) { if (!x.hasAttribute('title')) x.setAttribute('title', x.dataset.tipText); delete x.dataset.tipText; }
 }
-document.addEventListener('pointerover', (e) => {
-  if (e.pointerType === 'touch') return;
-  const t = e.target.closest && e.target.closest('[title], [data-tip-text]');
-  const rich = e.target.closest && e.target.closest('.task-chip, .has-tip');
-  const host = rich && typeof rich._tip === 'function' && (!t || rich.contains(t) || t.contains(rich)) ? rich : t;
-  if (host === tipFor) return;
-  tipHide();
-  if (!host || host.closest('.tipbox')) return;
-  // a frame showing a file (the preview of a PDF, a page): its title is its name for a screen reader, not something to
-  // float over what is being read (asked 2026-11-21: the file name sat over the slides being looked at)
-  if (/^(IFRAME|EMBED|OBJECT)$/.test(host.tagName)) return;
-  if (host.hasAttribute('title')) { const txt = host.getAttribute('title'); if (!txt && typeof host._tip !== 'function') return; host.dataset.tipText = txt; host.removeAttribute('title'); }
+function tipHide() {
+  clearTimeout(tipTimer); clearInterval(tipWatch); tipWatch = 0; tipRelease();
+  tipFor = null; tipRestHid = null; if (tipBox) tipBox.classList.remove('on');
+}
+// what shows the tooltip for an element pointed at: the nearest with a title, or a richer one around it
+function tipHostOf(target) {
+  const t = target.closest && target.closest('[title], [data-tip-text]');
+  const rich = target.closest && target.closest('.task-chip, .has-tip');
+  return rich && typeof rich._tip === 'function' && (!t || rich.contains(t) || t.contains(rich)) ? rich : t;
+}
+// what can show one: something to say (a title, one held while it shows, or richer content), not a frame showing a file
+// (a PDF's or a page's preview: its title is its name for a screen reader, not something to float over what is read -
+// asked 2026-11-21), not the tooltip itself
+function tipCanShow(host) {
+  if (!host || host.closest('.tipbox') || /^(IFRAME|EMBED|OBJECT)$/.test(host.tagName)) return false;
+  return !!(host.getAttribute('title') || host.dataset.tipText || typeof host._tip === 'function');
+}
+// the element taken as the tooltip's: its title (and those around it) off while it shows, watched for a new one
+function tipTakeHost(host) {
+  if (host.hasAttribute('title')) { host.dataset.tipText = host.getAttribute('title'); host.removeAttribute('title'); }
   tipFor = host; tipHeld = [host];
   for (let x = host; x && x !== document.body; x = x.parentElement) { if (x !== host) tipTake(x); tipObs.observe(x, { attributes: true, attributeFilter: ['title'] }); }
+}
+// The element under a resting pointer drawn again (the quota row and the list are, every few seconds): the shown tooltip
+// moves to its new copy, still shown, with what it says now - it went off and came back each time, the eyes hurt
+// (asked 2026-12-04). Whatever is under the pointer now: its tooltip, still shown (another row there after the list moved:
+// that row's); nothing there with one: it goes.
+function tipLost() {
+  const on = tipBox && tipBox.classList.contains('on');
+  const at = on && document.elementFromPoint(tipPtr.x, tipPtr.y), host = at && tipHostOf(at);
+  if (!tipCanShow(host)) return tipHide();
+  tipRelease(); tipTakeHost(host);
+  tipFill(); if (!tipBox.textContent.trim()) return tipHide(); tipPlace();
+}
+// Only the pointer moving points at something anew. Put away by anything else - resting 4 seconds, a key, a press, a scroll
+// of what it is over, the window left behind - it is not shown again by a redraw under the still pointer (the list, the
+// quota row and a reply coming in do that every second or so: it went off and on, the eyes hurt - asked 2026-12-04), only
+// once the pointer moves. Its titles stay held meanwhile, and those of what a redraw puts there - put back, the browser
+// would show its own tooltip instead; they go back when the pointer moves, or leaves the window (tipHide).
+let tipRestHid = null;   // (where the pointer was then: a pointerover from a redraw comes at the same place; one that moves, not - its pointermove comes after it)
+function tipRest() {
+  tipRestHid = { x: tipPtr.x, y: tipPtr.y };
+  clearTimeout(tipTimer); clearInterval(tipWatch); tipWatch = 0;
+  tipFor = null; if (tipBox) tipBox.classList.remove('on');
+}
+function tipHoldAt(target) {
+  // (the ones drawn away: let go, their titles put back - one may be put on the page again, as a row kept for reuse is)
+  tipHeld = tipHeld.filter((x) => { if (x.isConnected) return true; if (x.dataset.tipText != null && !x.hasAttribute('title')) x.setAttribute('title', x.dataset.tipText); delete x.dataset.tipText; return false; });
+  for (let x = target; x && x !== document.body; x = x.parentElement) {
+    tipTake(x);
+    if (x.dataset.tipText != null && !tipHeld.includes(x)) tipHeld.push(x);   // (a copy of one held: held already, put back with the rest)
+    tipObs.observe(x, { attributes: true, attributeFilter: ['title'] });
+  }
+}
+function tipOver(e) {
+  if (e.pointerType === 'touch') return;
+  const host = tipHostOf(e.target);
+  if (host === tipFor) return;
+  if (tipFor && !tipFor.isConnected && tipBox && tipBox.classList.contains('on')) return tipLost();   // the same place drawn again
+  if (tipRestHid && (e.buttons || Math.abs(e.clientX - tipRestHid.x) < 2 && Math.abs(e.clientY - tipRestHid.y) < 2)) return void tipHoldAt(e.target);   // not moved since it was put away (a redraw, not the pointer), or a button held down (a drag): its titles held, not shown
+  tipHide();
+  if (!tipCanShow(host)) return;
+  tipTakeHost(host);
   tipTimer = setTimeout(() => {
-    if (tipFor !== host || !host.isConnected) return;
+    if (tipFor !== host) return;
+    if (!host.isConnected) return tipHide();   // (drawn away before it showed: the next pointerover there starts again)
     if (!tipStillOn(host)) return tipHide();
     if (!tipBox) { tipBox = el('div', 'tipbox'); tipBox.setAttribute('role', 'tooltip'); document.body.append(tipBox); }
     tipFill(); if (!tipBox.textContent.trim()) return;
     tipBox.style.top = '-999px'; tipBox.style.left = '0px'; tipBox.classList.add('on'); tipPlace();
-    clearInterval(tipWatch); tipWatch = setInterval(() => { if (!tipFor || !tipStillOn(tipFor) || (!tipFor._tipStay && Date.now() - tipMovedAt > 4000)) tipHide(); }, 300);
+    clearInterval(tipWatch); tipWatch = setInterval(() => {
+      if (tipFor && !tipFor.isConnected) return tipLost();
+      if (tipFor && !tipFor._tipStay && Date.now() - tipMovedAt > 4000) return tipRest();
+      if (!tipFor || !tipStillOn(tipFor)) tipHide();
+    }, 300);
   }, 350);
-}, true);
-document.addEventListener('pointerout', (e) => { if (tipFor && !(e.relatedTarget && tipFor.contains(e.relatedTarget))) tipHide(); }, true);
-for (const ev of ['pointerdown', 'keydown', 'scroll', 'blur']) window.addEventListener(ev, () => tipHide(), true);
+}
+document.addEventListener('pointerover', tipOver, true);
+// put away, then the pointer moves on the same element (no pointerover for that): shown again, as on coming in - not while a
+// button is held down (dragging the side's edge: the move comes to the edge, which holds the pointer)
+document.addEventListener('pointermove', (e) => { if (tipRestHid && !tipFor && !e.buttons && (Math.abs(e.clientX - tipRestHid.x) >= 2 || Math.abs(e.clientY - tipRestHid.y) >= 2)) { tipHide(); tipOver(e); } }, { passive: true });   // (tipHide first: what was held goes back even where there is nothing to show)
+// the pointer out of the window while put away: what was held put back
+document.addEventListener('pointerout', (e) => { if (tipRestHid && !e.relatedTarget && e.pointerType !== 'touch') tipHide(); }, true);   // (a finger lifted has none either: not the pointer leaving)
+document.addEventListener('pointerout', (e) => { if (tipFor && tipFor.isConnected && !(e.relatedTarget && tipFor.contains(e.relatedTarget))) tipHide(); }, true);
+for (const ev of ['pointerdown', 'keydown', 'blur']) window.addEventListener(ev, () => tipRest(), true);
+// Scrolled by you - the wheel (a key, a press on the bar or a finger are above) - puts it away. Scrolled by the page itself
+// (a reply coming in, scrolled to its foot; a room drawn again, put back where it was scrolled to) does not: if what it is
+// for is no longer under the pointer, the watch (:hover) puts it away, else it stays (else it went off and on with each
+// redraw of a scrolled list - review 2026-12-04)
+window.addEventListener('wheel', () => tipRest(), { capture: true, passive: true });
+// </tip>
 
 // ── the board's own pop-ups for a choice list, a date, a time and suggestions (asked 2026-11-20: "why is there still
 // a raw html element" - the browser's time wheel opened over the schedule form) ──

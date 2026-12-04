@@ -1775,6 +1775,31 @@ test('notices and hiding', async () => {
   assert.strictEqual((await post('/api/pin', { sessionId: T2, pinned: true })).json.count, 1, 'twice: once');
   assert.strictEqual((await post('/api/pin', { sessionId: T2, pinned: false })).json.count, 0);
   assert.strictEqual((await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T2).pinned, undefined);
+  // numbered by the page: an older number landing after a newer one is skipped (the newer choice stays); another page's is not
+  assert.strictEqual((await post('/api/pin', { sessionId: T2, pinned: true, page: 'pg1', n: 2 })).json.pinned, true);
+  assert.deepStrictEqual((await post('/api/pin', { sessionId: T2, pinned: false, page: 'pg1', n: 1 })).json, { ok: true, stale: true, pinned: true }, 'older, late: skipped');
+  assert.strictEqual((await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T2).pinned, true, 'the newer choice stays');
+  assert.strictEqual((await post('/api/pin', { sessionId: T2, pinned: false, page: 'pg1', n: 2 })).json.stale, true, 'the same number again: skipped');
+  assert.strictEqual((await post('/api/pin', { sessionId: T2, pinned: false, page: 'pg2', n: 1 })).json.count, 0, 'another page counts its own');
+  assert.strictEqual((await post('/api/pin', { sessionId: T2, pinned: true, page: 'pg1', n: 3 })).json.count, 1, 'newer from the first page: taken');
+  for (let i = 1; i <= 520; i++) await post('/api/pin', { sessionId: T2, pinned: true, page: 'many' + i, n: 1 });
+  assert.strictEqual((await post('/api/pin', { sessionId: T2, pinned: false, page: 'pg1', n: 2 })).json.stale, true, 'after 520 other pages: the first page\'s number still kept (by time, not by count)');
+  assert.strictEqual((await post('/api/pin', { sessionId: T2, pinned: false, page: 'bad page!', n: 1 })).json.count, 0, 'a number not of the right look: taken as an unnumbered pin');
+  assert.strictEqual((await get('/api/sessions')).json.sessions.find((x) => x.sessionId === T2).pinned, undefined);
+});
+
+test('a pin number kept a while, then let go: an old one after that is taken (the page cancelled it long before)', async () => {
+  const p2 = await freePort(); const s2 = createServer(TOKEN, p2, { channels, noTimers: true, noSchedules: true, out, pinKeepMs: 300 });
+  await new Promise((r) => s2.listen(p2, '127.0.0.1', r));
+  const pin = (body) => new Promise((resolve) => { const q = http.request({ host: '127.0.0.1', port: p2, path: '/api/pin', method: 'POST', headers: { 'x-board-token': TOKEN, 'content-type': 'application/json' } }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve(JSON.parse(d))); }); q.end(JSON.stringify(body)); });
+  const sid = 'abcdef01-0000-4000-8000-0000000000ee';
+  try {
+    assert.strictEqual((await pin({ sessionId: sid, pinned: false, page: 'kp', n: 5 })).ok, true);
+    assert.strictEqual((await pin({ sessionId: sid, pinned: false, page: 'kp', n: 4 })).stale, true, 'within the time: an older one skipped');
+    await new Promise((r) => setTimeout(r, 450));
+    const late = await pin({ sessionId: sid, pinned: false, page: 'kp', n: 4 });
+    assert.deepStrictEqual([late.ok, late.stale], [true, undefined], 'after it: let go before the look-up, so taken');
+  } finally { s2.close(); if (s2.closeAllConnections) s2.closeAllConnections(); }
 });
 
 test('a schedule of its own rule: said in words, checked, shown with its next runs, saved', async () => {

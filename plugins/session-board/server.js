@@ -946,6 +946,11 @@ function createServer(token, port, deps = {}) {
   const explainBusy = new Set(); // harness suggestions (folder + id) being explained right now
   const setHidden = deps.hidden ? deps.hidden.set : (v) => config.setValue('hiddenSessions', v);
   // pinned conversations (first in the list): kept by the board, the same wherever the page is opened
+  // the last pin number taken from each page for each conversation ("<page> <session>" -> { n, at }), kept 30 minutes from
+  // its last use - by time, not by count. The page cancels a pin it gives up (30 s): one not yet sent is never sent, and
+  // one being sent is taken whole within 5 minutes or dropped (Node's requestTimeout) - so none lands after its number
+  // is let go
+  const pinSeen = new Map(), PIN_KEEP = deps.pinKeepMs || 30 * 60e3;
   const pinnedList = () => { const v = config.value('pinnedSessions', []); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; };
 
   // Several tabs polling at once share one scan.
@@ -3060,6 +3065,15 @@ function createServer(token, port, deps = {}) {
         // (only one the board has: an id of the right look that is no session would take one of the 200 places)
         if (body.pinned === true && !cache.list.some((x) => x.sessionId === sid) && !channels.get(sid)) return send(res, 404, { ok: false, error: '找不到這個對話' });
         if (typeof body.pinned !== 'boolean') return send(res, 400, { ok: false, error: '要說釘選還是取消（pinned: true / false）' });   // (left out is not taken as off)
+        // numbered by the page (page, n): one older than the last taken from that page for this conversation came late - a
+        // newer choice is in, so it is skipped (the page gave it up and asked again)
+        if (typeof body.page === 'string' && /^[0-9a-z]{1,16}$/i.test(body.page) && Number.isSafeInteger(body.n) && body.n > 0) {
+          const k = body.page + ' ' + sid, now = Date.now();
+          for (const [key, v] of pinSeen) { if (now - v.at < PIN_KEEP) break; pinSeen.delete(key); }   // (in order of last use: the oldest first)
+          const last = pinSeen.get(k);
+          if (last && body.n <= last.n) return send(res, 200, { ok: true, stale: true, pinned: pinnedList().includes(sid) });
+          pinSeen.delete(k); pinSeen.set(k, { n: body.n, at: now });
+        }
         const cur = pinnedList().filter((x) => x !== sid);
         if (body.pinned === true) cur.push(sid);
         config.setValue('pinnedSessions', cur.slice(-200));
