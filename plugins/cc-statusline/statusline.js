@@ -669,6 +669,24 @@ process.stdin.on('end', () => {
     const agg5h = aggMax('five_hour'), agg7d = aggMax('seven_day');
     const r5h = Math.round(agg5h?.pct ?? 0);
     const r7d = Math.round(agg7d?.pct ?? 0);
+    // A limit used faster than its time goes (asked 2026-12-04, a coworker's idea: two days of seven gone and 88% used
+    // should be red): yellow once the share used passes the share of the period gone, red 20 points past it or more -
+    // or by the share used alone as before (cc), whichever is worse. Only while it counts down (resets_at ahead), and
+    // not while under a tenth of the period has gone (asked 2026-12-04, 「加寬限」: any use at its start is ahead of the time).
+    // (pct is the rounded figure, as session-board's lib/quota.js rounds it; the time is not rounded on either side)
+    // (in milliseconds, as session-board's page: resets_at is in seconds)
+    const timePct = (resetAt, periodSec) => {
+      if (!Number.isFinite(resetAt) || resetAt <= 0) return null;
+      const left = resetAt * 1000 - Date.now(), span = periodSec * 1000;
+      return left <= 0 ? null : left >= span ? 0 : (1 - left / span) * 100;
+    };
+    const ccQuota = (pct, resetAt, periodSec) => {
+      const rank = (c) => (c === RED ? 2 : c === YELLOW ? 1 : 0);
+      const t = timePct(resetAt, periodSec);
+      const ahead = t == null || t < 10 ? 0 : pct - t >= 20 ? 2 : pct > t ? 1 : 0;
+      return [GREEN, YELLOW, RED][Math.max(rank(cc(pct)), ahead)];
+    };
+    const cc5h = ccQuota(r5h, agg5h?.resets_at, 5 * 3600), cc7d = ccQuota(r7d, agg7d?.resets_at, 7 * 86400);
     const added = cum.add.settled + cum.add.peak;
     const removed = cum.rm.settled + cum.rm.peak;
     const tokTotal = cum.tok.settled + cum.tok.peak;
@@ -1067,8 +1085,8 @@ process.stdin.on('end', () => {
     // figure. The 7d one is left out only when the answer is that the account
     // does not have it.
     const has5h = !!agg5h, has7d = !!agg7d || !asked || !!asked.seven_day;
-    const quota5h = `${DIM}5h-quota${R} ${cc(r5h)}${bar(r5h)} ${r5h}%${R} ${reset5hCompact}`;
-    const quota7d = `${DIM}7d-quota${R} ${cc(r7d)}${bar(r7d)} ${r7d}%${R} ${reset7dCompact}`;
+    const quota5h = `${DIM}5h-quota${R} ${cc5h}${bar(r5h)} ${r5h}%${R} ${reset5hCompact}`;
+    const quota7d = `${DIM}7d-quota${R} ${cc7d}${bar(r7d)} ${r7d}%${R} ${reset7dCompact}`;
     const quotaLine = [has5h && quota5h, has7d && quota7d].filter(Boolean).join('     ');
     const fullLeftRows = [];
     if (showRow('usage')) fullLeftRows.push(ctxLine);
@@ -1447,15 +1465,15 @@ process.stdin.on('end', () => {
       const THIRD_STEPS = [];
       for (const withAll of [true, false]) for (let len = 10; len >= 5; len--) THIRD_STEPS.push({ withAll, barLen: len });
       const thirdCell = ({ withAll, barLen }) => {
-        const quotaPart = (label, pct, reset) => `${DIM}${label}${R} ${cc(pct)}${bar(pct, barLen)} ${pct}%${R} ${reset}`;
+        const quotaPart = (label, pct, reset, color) => `${DIM}${label}${R} ${color}${bar(pct, barLen)} ${pct}%${R} ${reset}`;
         const tokensPart = withAll
           ? `${DIM}tokens${R} ${fmtTok(tokTotal)} ${DIM}(all${R} ${allTok === null ? '--' : fmtTok(allTok)}${DIM})${R}`
           : `${DIM}tokens${R} ${fmtTok(tokTotal)}`;
         // "context" is padded to the width of "7d-quota" so the two bars start
         // in the same cell when they sit one above the other.
         const contextPart = `${fit(`${DIM}context${R}`, 8)} ${cc(ctx)}${bar(ctx, barLen)} ${ctx}%${R}`;
-        const q5 = showRow('quota') && has5h ? quotaPart('5h-quota', r5h, reset5hCompact) : '';
-        const q7 = showRow('quota') && has7d ? quotaPart('7d-quota', r7d, reset7dCompact) : '';
+        const q5 = showRow('quota') && has5h ? quotaPart('5h-quota', r5h, reset5hCompact, cc5h) : '';
+        const q7 = showRow('quota') && has7d ? quotaPart('7d-quota', r7d, reset7dCompact, cc7d) : '';
         const subCols = [];
         if (q5) {
           if (showRow('usage') && cfgTokensWith5h) subCols.push([tokensPart, compactPart], [q5, q7], [contextPart, '']);

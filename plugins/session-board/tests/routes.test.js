@@ -536,7 +536,7 @@ test('CLAUDE.md 面板: the files listed and checked, an evaluation, a tweak app
     const ap = await call('/api/claudemd/apply', { cwd: WORK, id: t.json.edit });
     assert.deepStrictEqual([ap.status, fs.readFileSync(P, 'utf8').includes('- 先跑測試，全部通過才 commit'), fs.readFileSync(ap.json.backup, 'utf8')], [200, true, before]);
     assert.strictEqual((await call('/api/claudemd/apply', { cwd: WORK, id: t.json.edit })).status, 409, 'once');
-    assert.ok((await view(WORK)).files.find((f) => f.abs === P).undoAt > 0);
+    assert.deepStrictEqual([(await view(WORK)).files.find((f) => f.abs === P).undoAt > 0, (await view(WORK)).files.find((f) => f.abs === P).undoHand], [true, false]);
     assert.strictEqual((await call('/api/claudemd/undo', { cwd: WORK, abs: P })).status, 200);
     assert.strictEqual(fs.readFileSync(P, 'utf8'), before, 'taken back');
     assert.strictEqual((await call('/api/claudemd/undo', { cwd: WORK, abs: P })).status, 409, 'nothing more to take back');
@@ -563,6 +563,39 @@ test('CLAUDE.md 面板: the files listed and checked, an evaluation, a tweak app
     assert.strictEqual((await call('/api/claudemd/tweak', { cwd: WORK, abs: away.abs, section: 'all', instruction: 'x' })).status, 400);
     // words selected before the file changed: those lines are no longer what the page showed, refused; nor lines that are not there
     for (const x of [{ from: 0, to: 1, orig: '別的內容' }, { from: 0, to: 9999, orig }, { from: 3, to: 3, orig: '' }, { from: -1, to: 1, orig }, { from: '0', to: 1, orig }, {}]) assert.strictEqual((await call('/api/claudemd/tweak', Object.assign({ cwd: WORK, abs: P, instruction: 'x' }, x))).status, 409, JSON.stringify(x));
+    // 直接編輯 (POST /api/claudemd/save): the whole file as written on the page, with the hash the view gave
+    asked.add('POST /api/claudemd/save');
+    const pv = (await view(WORK)).files.find((f) => f.abs === P), was = fs.readFileSync(P, 'utf8');
+    assert.ok(pv.hash && !away.hash, 'a hash only for a file the board may change');
+    assert.strictEqual(pv.hash, require('crypto').createHash('sha256').update(Buffer.from(pv.text, 'utf8')).digest('hex'), 'the hash is of the very text shown (this file: no BOM, LF)');
+    assert.strictEqual((await call('/api/claudemd/save', { cwd: WORK, abs: away.abs, hash: 'x', text: 'y' })).status, 400, 'not one the board changes');
+    assert.strictEqual((await call('/api/claudemd/save', { cwd: WORK, abs: path.join(WORK, 'other.md'), hash: pv.hash, text: 'y' })).status, 400, 'only a file of the set');
+    assert.strictEqual((await call('/api/claudemd/save', { cwd: WORK, abs: P, hash: pv.hash })).status, 400, 'no text');
+    assert.strictEqual((await call('/api/claudemd/save', { cwd: WORK, abs: P, hash: 'old', text: 'y' })).status, 409, 'changed since the box was opened');
+    assert.strictEqual(fs.readFileSync(P, 'utf8'), was);
+    // a proposal applied, then the file written by hand on top: 復原 takes back the hand-written change only, and the
+    // proposal stays applied (not marked taken back)
+    // (a tweak of the 規則 section: the ask's answers here are picked by words of the prompt, which carries the thread)
+    const secTweak = async () => { const f9 = (await view(WORK)).files.find((f) => f.abs === P), L = f9.text.replace(/\r\n/g, '\n').split('\n'), s = f9.sections[1], o = L.slice(s.start, s.end).join('\n').replace(/\n+$/, ''); return call('/api/claudemd/tweak', { cwd: WORK, abs: P, from: s.start, to: s.start + o.split('\n').length, orig: o, instruction: '寫具體一點' }); };
+    const q3 = await secTweak();
+    assert.ok(q3.json.edit, 'proposed');
+    assert.strictEqual((await call('/api/claudemd/apply', { cwd: WORK, id: q3.json.edit })).status, 200);
+    const mid = fs.readFileSync(P, 'utf8'), h3 = (await view(WORK)).files.find((f) => f.abs === P).hash;
+    const sv = await call('/api/claudemd/save', { cwd: WORK, abs: P, hash: h3, text: mid + '\n- 我自己加的\n' });
+    assert.deepStrictEqual([sv.status, sv.json.same, fs.readFileSync(P, 'utf8').endsWith('- 我自己加的\n'), fs.readFileSync(sv.json.backup, 'utf8')], [200, false, true, mid]);
+    const v3 = await view(WORK);
+    assert.deepStrictEqual([v3.files.find((f) => f.abs === P).undoAt > 0, v3.files.find((f) => f.abs === P).undoHand], [true, true], '復原 offered, said to be yours');
+    // a file too big once written: 400 (not 409, which says it changed since), nothing written
+    const big = await call('/api/claudemd/save', { cwd: WORK, abs: P, hash: v3.files.find((f) => f.abs === P).hash, text: 'x'.repeat(4 * 1024 * 1024 + 1) });
+    assert.deepStrictEqual([big.status, /4 MB/.test(big.json.error), fs.readFileSync(P, 'utf8').endsWith('- 我自己加的\n')], [400, true, true]);
+    const same2 = await call('/api/claudemd/save', { cwd: WORK, abs: P, hash: v3.files.find((f) => f.abs === P).hash, text: fs.readFileSync(P, 'utf8') });
+    assert.deepStrictEqual([same2.status, same2.json.same], [200, true]);
+    const un = await call('/api/claudemd/undo', { cwd: WORK, abs: P });
+    assert.deepStrictEqual([un.status, un.json.hand, fs.readFileSync(P, 'utf8')], [200, true, mid]);
+    assert.deepStrictEqual([(await view(WORK)).proposals[q3.json.edit].applied > 0, (await view(WORK)).proposals[q3.json.edit].undone], [true, 0], 'undoing a hand-written change marks no proposal');
+    // and the next 復原 is the proposal's: marked then
+    assert.strictEqual((await call('/api/claudemd/undo', { cwd: WORK, abs: P })).status, 200);
+    assert.deepStrictEqual([fs.readFileSync(P, 'utf8'), (await view(WORK)).proposals[q3.json.edit].undone > 0], [was, true]);
     // the global one's evaluation runs in ~/.claude, and reads other projects' CLAUDE.md to compare
     assert.strictEqual((await call('/api/claudemd/evaluate', { cwd: '' })).status, 202);
     await new Promise((r) => setTimeout(r, 50));
@@ -574,7 +607,7 @@ test('CLAUDE.md 面板: the files listed and checked, an evaluation, a tweak app
   } finally { s2.close(); if (s2.closeAllConnections) s2.closeAllConnections(); fs.rmSync(P, { force: true }); fs.rmSync(G, { force: true }); fs.rmSync(path.join(HOME, 'outside.md'), { force: true }); }
   // kept in a file: a board started again finds the evaluation and the questions
   const kept = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.deepStrictEqual([kept[WORK.toLowerCase()].eval.state, kept[WORK.toLowerCase()].thread.length], ['done', 4]);
+  assert.deepStrictEqual([kept[WORK.toLowerCase()].eval.state, kept[WORK.toLowerCase()].thread.length], ['done', 5]);   // (the four questions and tweaks above, and the tweak 直接編輯 is tried on)
 });
 
 test('Claude 怎麼做事: the output style and the reminder - shown, your own style a file of the set, changed in ~/.claude/settings.json (asked 2026-12-03)', async () => {

@@ -532,6 +532,9 @@
   .cm-tweak { margin: 4px 8px 8px; padding: 10px; border: 1px solid var(--accent); border-radius: var(--r-s, 6px); display: grid; gap: 8px; background: var(--bg); }
   .cm-tweak textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-s, 6px); background: var(--bg); color: var(--ink); max-height: 30vh; }
   .cm-doc { margin: 0; padding: 4px 0 8px; min-width: 0; overflow-wrap: anywhere; }
+  .cm-edit { margin: 4px 0 8px; } .cm-edit-h { font-size: var(--fs-sm); font-weight: 600; }
+  .cm-edit textarea { font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.55; min-height: 40vh; max-height: 70vh; resize: vertical; tab-size: 2; }
+  .cm-edit .cm-note.warn:empty { display: none; }
   .cm-prop { margin: 4px 0 12px; border: 1px solid var(--rule, var(--line)); border-left: 3px solid var(--accent); border-radius: var(--r-s, 6px); padding: 10px 12px; display: grid; gap: 8px; min-width: 0; }
   .cm-prop-h { display: grid; gap: 2px; font-size: var(--fs-sm); } .cm-prop-h span { color: var(--dim); }
   .cm-prop pre.diff { max-height: 50vh; overflow: auto; margin: 0; }
@@ -1031,6 +1034,18 @@
   .rec-draft .btn { margin-top: 6px; }
   textarea.grow, .pl-form textarea.grow { resize: none; overflow: hidden; min-height: 0; line-height: 1.45; }
   .opt textarea.other { display: block; }
+  /* the mic beside the question card's 其他 box (asked 2026-12-04): the composer's mic, the same look */
+  .opt .otrow { display: flex; gap: 8px; align-items: flex-start; }
+  .opt .otrow textarea.other { flex: 1; min-width: 0; }
+  .opt .micbtn { width: 36px; height: 36px; min-height: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex: none; border-color: transparent; background: none; color: var(--dim); }
+  .opt .micbtn:hover { background: var(--hover); color: var(--ink); }
+  .opt .micbtn.on { background: var(--red); color: var(--bg); animation: micpulse 1.4s ease-in-out infinite; }
+  .opt .micbtn.wait { color: var(--accent); opacity: .7; }
+  .opt .micbtn .ico { width: 18px; height: 18px; }
+  .opt textarea.other.voice-lock { opacity: .75; cursor: not-allowed; }
+  .opt .voice-st { padding: 4px 0 0; }
+  @media (prefers-reduced-motion: reduce) { .opt .micbtn.on { animation: none; } }
+  @media (pointer: coarse) { .opt .micbtn { width: 38px; height: 38px; min-width: 38px; min-height: 38px; } }
   .opt input.other, .opt textarea.other { width: 100%; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 4px 8px; background: var(--bg); color: inherit; font: inherit; }
   .asknote { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule, var(--line)); font-size: var(--fs-md); }
   .asknote > span { flex: 1; min-width: 200px; }
@@ -1232,6 +1247,9 @@
   .meter .ml, .meter .mr { color: var(--dim); }
   .meter b { text-align: right; font-variant-numeric: tabular-nums; }
   .mbar { height: 8px; border-radius: var(--r-s); background: var(--hover); overflow: hidden; }
+  /* how much of the limit's period has gone by: a mark on its bar (the fill past it is used faster than time) */
+  .sq .mbar { position: relative; }
+  .sq .mtime { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); opacity: .55; }
   .mfill { height: 100%; background: var(--green); border-radius: var(--r-s); }
   .mfill.warm { background: var(--amber); } .mfill.hot { background: var(--red); }
 
@@ -2674,6 +2692,48 @@
     html body .war .mtable.models .trow > :nth-child(n+4) { display: none !important; }   /* (the three columns up to 720 wide: hidden past 520 only, the rest fell onto a second line - review 2026-11-30) */
     html body .war .mexplain.long, html body .war .mexplain.long + .help-more { display: none !important; }
   }
+  /* A touch screen zooms the whole page in when a box you type in shows its text under 16px, and does not zoom back
+     out: the page stays cut off on the right on every page after (2026-12-03, at the text size 小, where 14px stayed 14).
+     So on a touch screen a box you type in is at least 16px on screen whatever the text size: the size it is given
+     here is multiplied by the text size (--z) when drawn. */
+  @media (pointer: coarse) {
+    html body :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden], [type=button], [type=submit]), textarea, select):not(.home-ask textarea) { font-size: max(var(--fs-md), calc(16px / var(--z, 1))) !important; }
+  }
+  /* Nothing cut on a phone (2026-12-04, checked page by page at each text size). Apple's guidance followed: text in a
+     place that scrolls is not truncated, it takes the lines it needs, and a row with less room drops to fewer columns. */
+  @media (max-width: 720px) {
+    /* the figures under a conversation's name: on as many lines as they need, not a strip cut at the right */
+    html body .info:not(.open) .chips { flex-wrap: wrap; overflow: visible; gap: 2px 12px; -webkit-mask-image: none !important; mask-image: none !important; }
+    /* the office's filters: onto a second line, not sliding off the right */
+    :root[data-skin] body #ofChips, :root[data-skin] body .of-sticky .of-filters #ofChips { flex-wrap: wrap; overflow: visible; width: auto; margin: 0; padding: 0; max-width: 100%; -webkit-mask-image: none; mask-image: none; }
+    /* the inbox: the search box on a line of its own, under the tabs */
+    html body .tabs input[type=search] { flex: 1 1 100%; }
+    /* a schedule: its name and time whole; 現在跑一次 and ⋯ on the line under them */
+    html body .sc-row { grid-template-columns: auto minmax(0, 1fr); row-gap: 8px; }
+    html body .sc-row > .sc-acts { grid-column: 2; justify-self: start; }
+    html body :is(.sc-name, .sc-when, .sc-what) { white-space: normal; overflow-wrap: anywhere; }
+    /* the plugins page: a row's text wraps, so what is at its right (達成, 失敗) stays on screen */
+    html body .pl-m { white-space: normal; overflow-wrap: anywhere; }
+    html body .pl-row { flex-wrap: wrap; }
+    html body .pl-h .pl-hb { margin-left: 0; }
+    /* a table in a reply: columns no narrower than a few words, the table slides sideways in its own box instead of
+       standing one character a line */
+    html body .msg.assistant .tw td, html body .msg.assistant .tw th { min-width: 6em; }
+    /* a page's buttons beside its title: whole words, onto a second line when they do not fit */
+    :root[data-skin] body .pt-acts { flex-wrap: wrap; row-gap: 8px; }
+    :root[data-skin] body .pt-acts .more-menu .pt-long { display: inline; }   /* (in the 「⋯」 there is room for the longer names) */
+    :root[data-skin] body .pt-acts > .btn { flex: none; overflow: visible; text-overflow: clip; }
+    /* the tab bar: a name on one line (戰情室, not 戰情 / 室) */
+    html body .tabbar button { white-space: nowrap; }
+  }
+  /* a row slid left on a touch screen (swipePin): its content moves, 釘選 shows in the room it leaves at the right */
+  @media (pointer: coarse) { #list button.item { position: relative; overflow: hidden; touch-action: pan-y; } }
+  #list button.item.swiping > :not(.swipe-act) { transform: translateX(var(--sx, 0px)); }
+  #list button.item.sw-anim > :not(.swipe-act), #list button.item.sw-anim > .swipe-act { transition: transform .2s ease-out, width .2s ease-out; }
+  #list button.item .swipe-act { display: none; }
+  #list button.item.swiping .swipe-act { display: flex; position: absolute; top: 0; bottom: 0; right: 0; width: calc(-1 * var(--sx, 0px)); min-width: 0; overflow: hidden;
+    flex-direction: column; align-items: center; justify-content: center; gap: 2px; background: var(--accent); color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; border-radius: 0 var(--r-m) var(--r-m) 0; }
+  #list button.item .swipe-act .ico, #list button.item .swipe-act svg { width: 18px; height: 18px; }
 </style>
 </head>
 <body>
@@ -3689,6 +3749,7 @@ const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.o
 const rowTag = (s) => (!s ? ['', ''] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);
 const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
 function drawList() {
+  if (swipeHold) { swipeDirty = true; return; }   // (a row being slid, or held open: drawn again once it is let go)
   navApply();
   $('warBtn').classList.toggle('active', view === 'war');
   $('setBtn').classList.toggle('active', view === 'settings');
@@ -3768,6 +3829,7 @@ function listRows(list) {
         if (s.lastUser) { const byBoard = /^\s*（看板自動送出）/.test(s.lastUser); const said = el('span', 'said', byBoard ? '看板：' + autoNotice(s.lastUser).title : (s.saidByBoard ? OPENED[s.openedBy.by][1] : '你') + '：' + s.lastUser); said.title = s.lastUser; b.append(said); }
         b.addEventListener('click', () => openChat(s.sessionId));
         b.addEventListener('contextmenu', (e) => { e.preventDefault(); const t = b.querySelector('.t'); if (t) renameIn(t, s); });
+        if (isTouchScreen() && (!s.hidden || s.pinned)) swipePin(b, s);   // (a phone: slide the row left for 釘選, as in Messages or Gmail)
         // why it is faded (asked 2026-11-20): kept on the row, the once-a-second update of the row's hover text (tickList)
         // puts it in each time - set here as a title, it was wiped within the second
         b.dataset.hidWhy = s.hiddenWhy === 'program' ? (s.secretary ? '隱藏原因：LINE 小秘書替你開的，做完會在 LINE 告訴你。在裡面說話就變成你的' : s.folderHidden ? '隱藏原因：在「一律不列出的資料夾」裡' : '隱藏原因：其他程式開的 session（設定裡選了不列出）')
@@ -4589,7 +4651,7 @@ function drawNew() {
   // the picker on the same row as the path and 開始 (a row of its own above them was a button alone on a line)
   const row = el('div', 'pathrow');
   if (!REMOTE) row.append(pick);
-  const input = folderField(el('input')); input.type = 'text'; input.placeholder = (REMOTE ? '' : '或') + '輸入資料夾的名字，或貼上完整路徑'; input.setAttribute('aria-label', '資料夾的名字或完整路徑');
+  const input = folderField(el('input')); input.type = 'text'; input.placeholder = phoneWide() ? '資料夾名字或路徑' : (REMOTE ? '' : '或') + '輸入資料夾的名字，或貼上完整路徑';   /* (a phone: short, it was cut - 2026-12-04) */ input.setAttribute('aria-label', '資料夾的名字或完整路徑');
   const go = el('button', 'btn', '開始'); go.type = 'button';
   const start = () => { if (input.value.trim()) createIn(input.value.trim(), bad); };
   go.addEventListener('click', start);
@@ -4810,7 +4872,7 @@ async function fillInbox() {
   tab('valid', '有效 ' + c.valid); tab('invalid', '無效 ' + c.invalid);
   if (c.pending || inboxTab === 'pending') tab('pending', '還沒判讀 ' + c.pending);
   tab('done', '已完成 ' + c.done);
-  const find = el('input'); find.type = 'search'; find.value = inboxQ; find.placeholder = '搜尋主旨、對方、內容'; find.setAttribute('aria-label', '搜尋收件');
+  const find = el('input'); find.type = 'search'; find.value = inboxQ; find.placeholder = phoneWide() ? '搜尋收件' : '搜尋主旨、對方、內容'; find.setAttribute('aria-label', '搜尋收件');
   find.addEventListener('input', () => { inboxQ = find.value.trim(); markTabs(); clearTimeout(inboxTimer); inboxTimer = setTimeout(fillInbox, 300); });
   tabs.append(find); markTabs();
   ms.append(tabs);
@@ -5542,7 +5604,7 @@ function drawOffice(goTo) {
   // comes before everything else - and is not there at all when there is nothing to bring back.
   if (keep.restorable.length) { const box = el('div', 'of-restore'); drawKeep(box); pane.append(box); }
   const row = el('div', 'pathrow');
-  const input = el('input'); input.type = 'search'; input.value = officeQ; input.placeholder = '搜尋對話：標題、資料夾、對話裡說過的任何一句（開著的、沒開著的、隱藏的一起找）'; input.setAttribute('aria-label', '搜尋對話'); input.style.fontFamily = 'inherit';
+  const input = el('input'); input.type = 'search'; input.value = officeQ; input.placeholder = phoneWide() ? '搜尋標題、資料夾、說過的話' : '搜尋對話：標題、資料夾、對話裡說過的任何一句（開著的、沒開著的、隱藏的一起找）'; input.setAttribute('aria-label', '搜尋對話'); input.style.fontFamily = 'inherit';
   input.id = 'ofSearch';
   input.addEventListener('input', () => { officeQ = input.value.trim(); officeShape = ''; fillOffice(true); clearTimeout(officeTimer); officeTimer = setTimeout(loadOfficePast, 300); });
   // while you are in the search box the rooms are not drawn again by themselves (asked 2026-11-27: they kept jumping under
@@ -5557,7 +5619,9 @@ function drawOffice(goTo) {
   gmd.addEventListener('click', () => openClaudeMd('', ''));
   // the two buttons for the whole office: in the title row, where every page's own buttons are (2026-11-27: in the search
   // panel they read as a second thing; before that, 2026-11-25, they were not to be hidden - they are not)
-  row.append(input); topBar.append(gmd, rec);
+  // (a phone: in a 「⋯」 beside the bell, as an iPhone toolbar keeps what does not fit - side by side they were cut to
+  // half words or pushed the bell onto a line of its own, 2026-12-04)
+  row.append(input); if (phoneWide()) topBar.append(moreMenu([gmd, rec], '辦公室的其他動作')); else topBar.append(gmd, rec);
   const chips = el('div', 'of-chips'); chips.id = 'ofChips';
   const sub = el('div', 'past-bar'); sub.id = 'ofSub';
   const note = el('div', 'hint'); note.id = 'ofNote';
@@ -6506,6 +6570,10 @@ async function openClaudeMd(folder, cwd) {
   box.addEventListener('click', mark, true); box.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') mark(e); }, true);
   const opened = cmdOpenFiles.get(cwd) || new Set(), shown = cmdShown.get(cwd) || new Map(); cmdOpenFiles.set(cwd, opened); cmdShown.set(cwd, shown);
   let timer = 0, draft = '', tweakAt = null, filesNow = [];   // the question box's words and the open tweak form, across redraws; the files as drawn
+  // 直接編輯 (asked 2026-12-04: 「你應該開放讓我調整啊」): the file being written by hand - {abs, hash: its sha when opened,
+  // text: the words in the box, error}, kept across redraws
+  let editAt = null;
+  const startEdit = (f) => { editAt = { abs: f.abs, hash: f.hash, text: String(f.text || '').replace(/\r\n/g, '\n'), orig: String(f.text || '').replace(/\r\n/g, '\n'), error: '' }; tweakAt = null; opened.add(f.abs); };
   const call = async (url, data) => { try { return await api(url, Object.assign({ cwd }, data || {})); } catch (e) { return { ok: false, data: { error: '看板沒有回應' } }; } };
   const when = (t) => new Date(t).toLocaleString('zh-TW', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   const name = (abs) => String(abs || '').split(/[\\/]/).pop();
@@ -6539,7 +6607,12 @@ async function openClaudeMd(folder, cwd) {
     if (st.description) c.append(el('div', 'fit-basis', st.description));
     if (st.missing) c.append(el('div', 'fit-basis', '找不到「' + st.value + '」這個口吻的檔：可能是外掛帶的，或檔已經刪了。'));
     if (!global && st.from && st.from !== 'user' && String(st.value).toLowerCase() !== String(st.yours).toLowerCase()) c.append(el('div', 'fit-basis', '這個專案自己指定了口吻，蓋過你的設定（你的是「' + nameOf(st.yours) + '」）。'));
-    if (st.abs) c.append(el('div', 'fit-basis', '這個口吻是你自己寫的，內容在下面「載入的檔」最後一份，可以看、框選後請 Claude 改。'));
+    if (st.abs) {
+      const sf = filesNow.find((f) => same(f.abs, st.abs)), can = !!(sf && sf.editable && sf.hash);
+      const r2 = el('div', 'cm-tip'); r2.append(el('span', '', '這個口吻是你自己寫的，內容在下面「載入的檔」最後一份' + (can ? '：可以直接編輯，或框選一段請 Claude 改。' : '，可以看。')));
+      if (can) r2.append(button('編輯這個口吻', 'small', () => { startEdit(sf); draw().then(() => { const e = box.querySelector('.cm-edit textarea'); if (e) { e.scrollIntoView({ block: 'center' }); e.focus(); } }); }));
+      c.append(r2);
+    }
     if (global) c.append(el('div', 'fit-basis', '寫在 ~/.claude/settings.json 的 outputStyle。新開的對話會用；已經開著的對話不一定會換。'));
     // the reminder
     if (!rm.readable) { c.append(el('div', 'fit-alert', rm.error || '讀不到 Claude Code 的設定檔')); return c; }
@@ -6608,7 +6681,7 @@ async function openClaudeMd(folder, cwd) {
     how.append(el('p', '', global
       ? '你在任何資料夾開 Claude Code 都會用的：載入的指令檔（~/.claude/CLAUDE.md、~/.claude/rules/ 裡的規則，以及它們用 @ 引用的檔；組織管理的那份有才列，唯讀），說話的口吻（output style，用你自己寫的口吻時它的檔也列在載入的檔裡），和做很久沒說話時 Claude Code 給它的提醒。改這裡會影響你所有的專案。'
       : 'Claude Code 在這個資料夾開對話時會載入的指令檔，照它串接的順序：全域的、上層資料夾的、專案的 CLAUDE.md 與 .claude/rules/、只給你的 CLAUDE.local.md，以及它們用 @ 引用的檔。後面的不會蓋掉前面的，互相矛盾時 Claude 可能任選一個。用你自己寫的口吻時，口吻的檔排在最後。'));
-    how.append(el('p', '', '每一份的檢查是看板自己看的（行數、壞掉的引用、找不到的路徑或指令、重複的句子、疑似金鑰），不花用量。「綜合評估」請 Claude 讀過再提建議。在內容上框選一段文字，下面會出現輸入框，寫一句要怎麼改，Claude 擬好改法直接顯示在那裡，看過差異按「套用」才寫入；寫入前先備份，可以「復原」。'));
+    how.append(el('p', '', '每一份的檢查是看板自己看的（行數、壞掉的引用、找不到的路徑或指令、重複的句子、疑似金鑰），不花用量。「綜合評估」請 Claude 讀過再提建議。在內容上框選一段文字，下面會出現輸入框，寫一句要怎麼改，Claude 擬好改法直接顯示在那裡，看過差異按「套用」才寫入。也可以按「直接編輯」自己改整份再儲存。不管哪一種，寫入前都先備份，可以「復原」。'));
     box.append(how);
     if (d.how) box.append(talkCard(d.how));
     if (!files.length) {
@@ -6681,11 +6754,11 @@ async function openClaudeMd(folder, cwd) {
         if (f.scoped) inner.append(el('div', 'cm-note', '只在 Claude 讀到符合 ' + f.scoped.join('、') + ' 的檔案時才載入'));
         if (f.skipped) inner.append(el('div', 'cm-note warn', '超過 4 MB：Claude Code 整份跳過，一個字都不讀。這裡只顯示開頭 512 KB'));
         if (!f.editable) inner.append(el('div', 'cm-note', f.kind === 'managed' ? '組織管理的那份：唯讀，看板不改' : f.skipped ? '超過 4 MB，看板不改它' : f.away ? '實際位置在專案外（被引用，或是捷徑指到外面）：可以看，看板不改' : !f.utf8 ? '這個檔不是 UTF-8 編碼：可以看，看板不改（以免弄壞其他內容）' : '看板不改這個檔'));
-        if (f.undoAt) { const u = el('div', 'cm-undo'); u.append(el('span', '', '看板在 ' + when(f.undoAt) + ' 改過這份'), button('復原', '', async (b) => { b.disabled = true; const x = await call('/api/claudemd/undo', { abs: f.abs }); say(x.ok ? '已復原 ' + name(f.abs) : (x.data && x.data.error) || '復原不了', !x.ok); draw(); })); inner.append(u); }
+        if (f.undoAt) { const u = el('div', 'cm-undo'); u.append(el('span', '', f.undoHand ? '你在 ' + when(f.undoAt) + ' 用「直接編輯」存過這份' : '看板在 ' + when(f.undoAt) + ' 套用改法改過這份'), button('復原', '', async (b) => { b.disabled = true; const x = await call('/api/claudemd/undo', { abs: f.abs }); say(x.ok ? '已復原 ' + name(f.abs) : (x.data && x.data.error) || '復原不了', !x.ok); draw(); })); inner.append(u); }
         if (fd.length) { const ul = el('ul', 'cm-finds'); for (const x of fd) ul.append(el('li', x.level, (x.line ? '第 ' + x.line + ' 行：' : '') + x.text)); inner.append(ul); }
         // where its sections are (to go to), and the text itself: what is selected in it can be changed (onPick)
         const doc = el('div', 'msg assistant cm-doc'), lines = f.text.replace(/\r\n/g, '\n').split('\n');
-        if (f.sections.length > 1) {
+        if (f.sections.length > 1 && !(editAt && same(editAt.abs, f.abs))) {
           const toc = el('details', 'cm-toc'); toc.append(el('summary', 'cm-toc-head', '目錄（' + f.sections.length + ' 段）'));
           for (const s of f.sections) {
             const row = el('div', 'cm-sec'); row.style.paddingLeft = (Math.max(0, s.level - 1) * 14 + 8) + 'px';
@@ -6695,7 +6768,13 @@ async function openClaudeMd(folder, cwd) {
           }
           inner.append(toc);
         }
-        if (f.editable) { const tip = el('div', 'cm-tip'); tip.append(el('span', '', '框選下面的一段文字，就能請 Claude 微調那一段'), button('微調整份', 'small', () => { tweakAt = { abs: f.abs, section: 'all', text: '' }; draw(); })); inner.append(tip); doc.dataset.abs = f.abs; }
+        if (editAt && same(editAt.abs, f.abs)) { inner.append(editor(f)); return; }
+        if (f.editable) {
+          const tip = el('div', 'cm-tip'), acts = el('div', 'cm-talk-acts');
+          if (f.hash) acts.append(button('直接編輯', 'small', () => { startEdit(f); draw(); }));
+          acts.append(button('微調整份', 'small', () => { tweakAt = { abs: f.abs, section: 'all', text: '' }; draw(); }));
+          tip.append(el('span', '', '框選下面的一段文字，就能請 Claude 微調那一段；也可以直接編輯整份'), acts); inner.append(tip); doc.dataset.abs = f.abs;
+        }
         for (const b of cmBlocks(lines)) { const e = el('div', 'cm-blk'); e.dataset.from = b.from; e.dataset.to = b.to; e.innerHTML = md(lines.slice(b.from, b.to).join('\n')); doc.append(e); }
         linkFiles(doc, null, dirOf(f.abs));
         const blkAt = (x) => (lines.slice(x.from, x.to).join('\n') === x.orig ? [...doc.querySelectorAll('.cm-blk')].find((e) => Number(e.dataset.to) === x.to) : null);
@@ -6817,6 +6896,36 @@ async function openClaudeMd(folder, cwd) {
       acts.append(button('不要', 'danger', async () => { await call('/api/claudemd/discard', { id: p.id }); draw(); }), ok);
     }
     w.append(acts);
+    return w;
+  };
+  // 直接編輯: the whole file in a box, written back as it is when 儲存 is pressed (lib/claudemd.js saveWhole: backed up
+  // first; refused when the file changed since the box was opened)
+  const editor = (f) => {
+    const w = el('div', 'cm-tweak cm-edit');
+    const id = 'cmEdit' + Math.random().toString(36).slice(2, 8);
+    const lab = el('label', 'cm-edit-h', '直接編輯 ' + name(f.abs)); lab.htmlFor = id; w.append(lab);
+    if (f.wide) w.append(el('div', 'cm-note', f.kind === 'parent' ? '這份會影響「' + dirOf(f.abs) + '」底下所有專案' : f.kind === 'style' ? '這個口吻是你所有專案新開的對話都會用的' : '這份會影響你所有的專案'));
+    const ta = el('textarea'); ta.id = id; ta.value = editAt.text; ta.spellcheck = false;
+    const err = el('div', 'cm-note warn'); err.setAttribute('role', 'alert'); err.id = id + 'e'; ta.setAttribute('aria-describedby', err.id);
+    if (editAt.error) err.textContent = editAt.error;
+    const changed = () => editAt.text !== editAt.orig;
+    const keep = button('儲存', 'primary', async (b) => {
+      b.disabled = true; editAt.text = ta.value;
+      const x = await call('/api/claudemd/save', { abs: f.abs, hash: editAt.hash, text: ta.value });
+      if (!x.ok) { editAt.error = (x.data && x.data.error) || '沒有寫入'; err.textContent = editAt.error; b.disabled = !changed(); return say(editAt.error, true); }
+      editAt = null;
+      say(x.data.same ? name(f.abs) + ' 沒有改動，沒有寫入' : '已存好 ' + name(f.abs) + '，改之前的版本有備份，可以按「復原」' + (f.kind === 'style' ? '。新開的對話會用新的口吻' : '') + (x.data.git === 'modified' || x.data.git === 'added' ? '。這個檔在 git 裡，記得 commit' : ''));
+      draw();
+    });
+    const drop = button('取消', '', (b) => {
+      // the words typed in are not thrown away on one click
+      if (changed() && !b.dataset.sure) { b.dataset.sure = '1'; b.textContent = '確定不存？改的字會丟掉'; b.classList.add('warn'); return; }
+      editAt = null; draw();
+    });
+    keep.disabled = !changed();
+    ta.addEventListener('input', () => { editAt.text = ta.value; keep.disabled = !changed(); if (drop.dataset.sure) { delete drop.dataset.sure; drop.textContent = '取消'; drop.classList.remove('warn'); } });
+    const acts = el('div', 'cm-talk-acts'); acts.append(drop, keep);
+    w.append(ta, err, acts, el('div', 'fit-basis', '存之前會先備份，存了之後上面會出現「復原」。檔案原本的換行方式和編碼照舊，不會被改掉。'));
     return w;
   };
   await draw();
@@ -7872,6 +7981,65 @@ function schedForm(s) {
 
 // Pins a conversation (first in the left list) or takes the pin off: kept by the board, so a phone shows it too.
 const pinning = new Set();   // (a press while one is on its way is not sent again)
+// Slide a row of the conversation list to the left on a touch screen: 釘選 (or 取消釘選) shows at its right, as a row in
+// Messages or Gmail does (asked 2026-12-04). Let go past half the row: done at once; past the button's width: the row stays
+// open on it until it, or anywhere else, is touched. The same is in the conversation's 「⋯」, and on a computer the pin
+// beside the row, so nothing needs the gesture (Apple: a shortcut gesture adds to the usual way, it does not replace it).
+let swipeHold = false, swipeDirty = false, swipeOpen = null, swipeDragging = null, swipeTouch = null;   // (swipeTouch: a row a finger is on)   // (swipeDragging: the row under a sliding finger)
+const SWIPE_W = 88;
+// (a row put back where it was, without waiting for the list to be drawn again: a redraw is skipped when nothing changed)
+const swipeReset = (b) => { b.classList.remove('swiping', 'sw-anim'); b.style.removeProperty('--sx'); };
+// after 釘選 is asked: the row put back, the hold let go, the list drawn again (pinned or not, failed or not)
+// (only this row's part: when another row is being slid or held open by then, the list waits for that one to be let go)
+const swipeDone = (b) => { b._pinning = false; if (swipeDragging === b || swipeOpen === b) { swipeDirty = true; return; } swipeReset(b); if (swipeOpen === b) swipeOpen = null; if (swipeDragging || swipeOpen) { swipeDirty = true; return; } swipeHold = false; swipeDirty = false; drawList(); };
+function swipeClose(redraw) {
+  if (swipeOpen) { const r = swipeOpen; swipeOpen = null; r.classList.add('sw-anim'); r.style.setProperty('--sx', '0px'); clearTimeout(r._swipeT); r._swipeT = setTimeout(() => { if (swipeOpen !== r && swipeDragging !== r) r.classList.remove('swiping', 'sw-anim'); }, 200); }   // (not if it was slid again meanwhile)
+  if (swipeDragging) return;   // (another row is under a finger: the list waits for it)
+  swipeHold = false; if (redraw && swipeDirty) { swipeDirty = false; drawList(); }
+}
+// a touch elsewhere closes the open row; the list is drawn again a moment later, not under that finger (it may be starting to
+// slide another row, whose handlers must stay on the page)
+document.addEventListener('touchstart', (e) => { if (swipeOpen && swipeOpen !== swipeDragging && !swipeOpen.contains(e.target)) { swipeClose(false); setTimeout(function later() { if (swipeHold || !swipeDirty) return; if (swipeTouch) return void setTimeout(later, 300); swipeDirty = false; drawList(); }, 450);   /* (not while a finger is still on a row: it may be about to slide it) */ } }, { capture: true, passive: true });
+function swipePin(b, s) {
+  const act = el('span', 'swipe-act'); act.setAttribute('role', 'button'); act.setAttribute('aria-hidden', 'true');
+  act.innerHTML = PIN_ICO; act.append(el('span', '', s.pinned ? '取消釘選' : '釘選'));
+  act.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); if (b._pinning) return; swipeOpen = null; b._pinning = true; pinIt(s, !s.pinned).finally(() => swipeDone(b)); });
+  b.append(act);
+  // a tap that ends a slide, or lands on a row held open, does not open the conversation: it closes the row
+  b.addEventListener('click', (c) => { if (c.target.closest('.swipe-act')) return; if (Date.now() - (b._swipedAt || 0) < 500 || swipeOpen === b) { c.preventDefault(); c.stopImmediatePropagation(); if (swipeOpen === b) swipeClose(true); } }, { capture: true });
+  // one finger is followed, by its identifier: another finger landing on the row neither restarts nor ends the slide
+  let x0 = 0, y0 = 0, dx = 0, mode = '', base = 0, tid = null;
+  const mine = (list) => { for (const t of list) if (t.identifier === tid) return t; return null; };
+  b.addEventListener('touchstart', (e) => { if (tid !== null) return; const t = e.changedTouches[0]; tid = t.identifier; swipeTouch = b; x0 = t.clientX; y0 = t.clientY; dx = 0; mode = ''; base = swipeOpen === b ? -SWIPE_W : 0; }, { passive: true });
+  b.addEventListener('touchmove', (e) => {
+    const t = mine(e.touches); if (!t) return;
+    const mx = t.clientX - x0, my = t.clientY - y0;
+    if (!mode) { if (Math.abs(mx) < 10 && Math.abs(my) < 10) return; mode = Math.abs(mx) > Math.abs(my) && !(swipeDragging && swipeDragging !== b) && !b._pinning ? 'x' : 'y'; if (mode === 'x') {   /* (one row slides at a time, as in Messages) */ if (swipeOpen && swipeOpen !== b) swipeClose(false); swipeHold = true; swipeDragging = b; clearTimeout(b._swipeT); b.classList.add('swiping'); b.classList.remove('sw-anim'); } }
+    if (mode !== 'x') return;
+    if (e.cancelable) e.preventDefault();
+    dx = Math.min(0, Math.max(-b.offsetWidth * 0.9, base + mx / (VP.rectPerCss || 1)));   // (the finger's travel in the row's own units: the text size zooms the page)
+    b.style.setProperty('--sx', dx + 'px');
+  }, { passive: false });
+  b.addEventListener('touchend', (e) => {
+    if (tid === null || !mine(e.changedTouches)) return;
+    tid = null; if (swipeTouch === b) swipeTouch = null; const was = mode; mode = '';
+    if (was !== 'x') return;
+    if (swipeDragging === b) swipeDragging = null;
+    b._swipedAt = Date.now();
+    b.classList.add('sw-anim');
+    if (dx < -b.offsetWidth * 0.5) { b.style.setProperty('--sx', -b.offsetWidth + 'px'); swipeOpen = null; b._pinning = true; pinIt(s, !s.pinned).finally(() => swipeDone(b)); return; }
+    if (dx < -SWIPE_W / 2) { b.style.setProperty('--sx', -SWIPE_W + 'px'); swipeOpen = b; return; }
+    swipeOpen = b; swipeClose(true);
+  });
+  // the system took the touch away (a call, a notification pulled down): the row back, the list free to be drawn again
+  b.addEventListener('touchcancel', (e) => {
+    if (tid === null || !mine(e.changedTouches)) return;
+    tid = null; if (swipeTouch === b) swipeTouch = null; const was = mode; mode = '';
+    if (was !== 'x') return;
+    if (swipeDragging === b) swipeDragging = null; if (swipeOpen === b) swipeOpen = null; swipeReset(b);
+    if (swipeOpen || swipeDragging) return; swipeHold = false; if (swipeDirty) { swipeDirty = false; drawList(); }
+  });
+}
 async function pinIt(s, on) {
   if (pinning.has(s.sessionId)) return; pinning.add(s.sessionId);
   try { await pinSend(s, on); } finally { pinning.delete(s.sessionId); }
@@ -9130,12 +9298,22 @@ const voice = { sid: '', state: '', rec: null, base: '', heard: '', tail: '', ct
 const voiceAt = (ta) => (ta ? { base: ta.value.slice(0, ta.selectionStart), tail: ta.value.slice(ta.selectionEnd), caretAt: null } : { base: '', tail: '', caretAt: null });
 // the box's words with what follows the caret put back after the mic's (a space between two words of letters, as voiceJoin)
 const voiceFull = (t) => { const tl = voice.tail || ''; return !tl ? t : t + (/[A-Za-z0-9]$/.test(t) && /^[A-Za-z0-9]/.test(tl) ? ' ' : '') + tl; };
-const voiceBusy = (sid) => !!voice.state && voice.sid === sid;
+// (the conversation's box only: the mic speaking into a question card's 其他 box (voice.target) leaves it free)
+const voiceBusy = (sid) => !!voice.state && voice.sid === sid && !voice.target;
+// the line that says what the mic is doing (the conversation's box and a question card's say the same)
+const voiceStText = () => voice.state === 'listening' ? (voice.mode === 'record' ? '錄音中（' + (voice.engine === 'local' ? '這台電腦的 Whisper' : 'OpenAI 轉錄') + '）…說完再按一次麥克風，字會在說完後出現' : '聽寫中…說完再按一次麥克風。這段期間不能打字或送出') : voice.state === 'tidying' ? (voice.mode === 'record' && !voice.heard ? '轉錄中…' : '自動排版中…排好之前不能編輯或送出') : '';
 // (only spaces are trimmed: the words put at the start of a line stay on that line - review 2026-12-01: the line break before
 // the caret went, and the line was joined to the one above)
 const voiceJoin = (base, said) => { const b = String(base || '').replace(/[ \t]+$/, ''); return !b ? said : !said ? b : b + (/[\n⺀-鿿　-〿＀-￯]$/.test(b) || /^[⺀-鿿　-〿＀-￯]/.test(said) ? '' : ' ') + said; };
 // the box's words now: into the box when that conversation is on screen, otherwise into its draft
 function voicePut(text, done) {
+  // a question card's box: into it while it is on screen (its own input listener checks 其他 and grows the box)
+  if (voice.target) {
+    const t = voice.target, full = voiceFull(text);
+    if (t.isConnected) { voice.caretAt = full.length - (voice.tail || '').length; t.value = full; t.dispatchEvent(new Event('input')); }
+    else if (done && full.trim()) say('問題卡已經不在畫面上，這段語音沒有填進去。聽到的是：' + full, true);
+    return;
+  }
   const s = cur(), ta = $('foot') && $('foot').querySelector('textarea');
   if (s && s.sessionId === voice.sid && ta) {
     // (the caret right after the mic's words, where typing would go on)
@@ -9262,6 +9440,7 @@ function drawVoiceNotes() {
 }
 // the box, its buttons and the line above it, as the mic's state says
 function voiceLockNow() {
+  voiceLockCard();
   const s = cur(), foot = $('foot'); if (!s || !foot) return;
   const busy = voiceBusy(s.sessionId), ta = foot.querySelector('.composer textarea'), mic = foot.querySelector('.micbtn'), st = foot.querySelector('.voice-st');
   if (ta) { ta.disabled = busy; ta.classList.toggle('voice-lock', busy); }
@@ -9271,18 +9450,41 @@ function voiceLockNow() {
     mic.disabled = busy && voice.state === 'tidying';
     const t = busy && voice.state === 'listening' ? '結束語音輸入' : busy ? '自動排版中' : '語音輸入'; if (busy) mic.title = t; else mic.removeAttribute('title'); mic.setAttribute('aria-label', t); mic.setAttribute('aria-pressed', String(busy && voice.state === 'listening'));   // (idle: the 自動排版 pill is its hover, no tooltip over it)
   }
-  if (st) { st.hidden = !busy; st.textContent = voice.state === 'listening' ? (voice.mode === 'record' ? '錄音中（' + (voice.engine === 'local' ? '這台電腦的 Whisper' : 'OpenAI 轉錄') + '）…說完再按一次麥克風，字會在說完後出現' : '聽寫中…說完再按一次麥克風。這段期間不能打字或送出') : voice.state === 'tidying' ? (voice.mode === 'record' && !voice.heard ? '轉錄中…' : '自動排版中…排好之前不能編輯或送出') : ''; if (voice.state === 'tidying') ld(st); }
+  if (st) { st.hidden = !busy; st.textContent = busy ? voiceStText() : ''; if (busy && voice.state === 'tidying') ld(st); }
   // (the caret after the mic's words, where they were put - not at the end of the box: review 2026-12-01)
   if (!busy && ta && voice.unlockFocus) { voice.unlockFocus = false; ta.focus(); const at = voice.caretAt != null ? Math.min(voice.caretAt, ta.value.length) : ta.value.length; ta.setSelectionRange(at, at); }
+}
+// A question card's 其他 box while the mic speaks into it: the box, its mic and the line under the box. The card's two
+// buttons are its own check's (askForm: off while the mic speaks into one of its boxes, or while it is being sent) - here
+// it is only asked to check again when the mic starts or stops (review 2026-12-04: the buttons remembered here and given
+// back after were lost on a restart, and a failed send turned them on while it listened)
+function voiceLockCard() {
+  const t = voice.target; if (!t) return;
+  const busy = !!voice.state, mic = t.voiceMic, st = t.voiceSt;
+  t.disabled = busy; t.classList.toggle('voice-lock', busy);
+  if (mic) {
+    mic.classList.toggle('on', busy && voice.state === 'listening'); mic.classList.toggle('wait', busy && voice.state === 'tidying');
+    mic.disabled = busy && voice.state === 'tidying';
+    const label = busy && voice.state === 'listening' ? '結束語音輸入' : busy ? '自動排版中' : '用說的回答'; mic.title = label; mic.setAttribute('aria-label', label); mic.setAttribute('aria-pressed', String(busy && voice.state === 'listening'));
+  }
+  if (st) { st.hidden = !busy; st.textContent = busy ? voiceStText() : ''; if (busy && voice.state === 'tidying') ld(st); }
+  if (t.voiceWas !== busy) { t.voiceWas = busy; if (t.voiceCheck) t.voiceCheck(); }
+  // (the card gone: nothing to put the caret in - and not the conversation's box at this box's place either: review 2026-12-04)
+  if (!busy && voice.unlockFocus) { voice.unlockFocus = false; if (t.isConnected) { t.focus(); const at = voice.caretAt != null ? Math.min(voice.caretAt, t.value.length) : t.value.length; t.setSelectionRange(at, at); } }
 }
 // Phrases (the browser's own hints of the words to expect) are a new part of the Web Speech API: a recognizer that does
 // not take them says so once (error phrases-not-supported) - remembered in this browser, and not given again
 const phrasesOff = () => { try { return localStorage.getItem('sb.voiceNoPhrases') === '1'; } catch (e) { return false; } };
-function voiceStart(s, again) {
-  if (voice.state) return;
-  if (prefs().voiceEngine === 'openai' || prefs().voiceEngine === 'local') return voiceRecord(s);
+// target: a question card's 其他 box to speak into (none: the conversation's box)
+function voiceStart(s, again, target) {
+  if (voice.state) {
+    if (voice.sid === s.sessionId && voice.target === (target || null)) return;
+    if (voice.target && !voice.target.isConnected) { if (voice.state === 'listening') voiceFinish(); return say('先前那段語音的問題卡已經不在畫面上，那一段已經結束；再按一次麥克風重新開始', true); }
+    return say(voice.target ? '問題卡的語音輸入還沒結束，先在那裡再按一次麥克風' : '輸入框的語音輸入還沒結束，先在那裡再按一次麥克風', true);
+  }
+  if (prefs().voiceEngine === 'openai' || prefs().voiceEngine === 'local') return voiceRecord(s, target);
   if (!SpeechRec) return say(window.isSecureContext ? '這個瀏覽器不支援語音輸入。請用 Chrome、Edge 或 Safari' : (REMOTE && matchMedia('(pointer: coarse)').matches ? (httpAppNote(true), '現在的開法，手機的麥克風不能用：換新網址開看板就可以，下面可以直接設定') : '現在的開法不能用麥克風：換新網址開看板就可以（設定 →「語音輸入」那一段可以直接設定）'), true);
-  const ta = $('foot') && $('foot').querySelector('.composer textarea');
+  const ta = target || ($('foot') && $('foot').querySelector('.composer textarea'));
   const rec = new SpeechRec();
   rec.lang = 'zh-TW'; rec.continuous = true; rec.interimResults = true;
   // its other guesses too (handed to the tidying, which picks the one that makes sense), and your words as hints
@@ -9290,8 +9492,8 @@ function voiceStart(s, again) {
   if (!phrasesOff() && voiceTermsSid === s.sessionId && voiceTerms.length && 'phrases' in rec && typeof window.SpeechRecognitionPhrase === 'function') {
     try { rec.phrases = voiceTerms.slice(0, 100).map((t) => new window.SpeechRecognitionPhrase(t, 2)); } catch (e) {}
   }
-  voiceNotes.delete(s.sessionId); drawVoiceNotes();
-  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec, mode: 'browser' }, again ? {} : voiceAt(ta), { heard: '', alts: [], failed: '', retry: false });
+  if (!target) { voiceNotes.delete(s.sessionId); drawVoiceNotes(); }
+  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec, mode: 'browser', target: target || null }, again ? {} : voiceAt(ta), { heard: '', alts: [], failed: '', retry: false });
   rec.onresult = (e) => {
     if (voice.rec !== rec) return;
     let fin = '', mid = ''; const alts = [];
@@ -9308,7 +9510,7 @@ function voiceStart(s, again) {
     voice.failed =e.error === 'not-allowed' || e.error === 'service-not-allowed' ? '瀏覽器沒有允許這個網頁用麥克風。請在網址列左邊的設定允許麥克風' : e.error === 'no-speech' ? '' : e.error === 'audio-capture' ? '找不到麥克風' : e.error === 'network' ? '語音辨識要連網路（瀏覽器把聲音送到它的辨識服務），現在連不上' : e.error === 'aborted' ? '' : '語音辨識停了：' + e.error; };
   rec.onend = () => {
     if (voice.rec !== rec || voice.state !== 'listening') return;
-    if (voice.retry && !voice.heard) { voice.state = ''; voice.rec = null; voiceStart(s, true); return; }
+    if (voice.retry && !voice.heard) { voice.state = ''; voice.rec = null; voiceStart(s, true, voice.target); return; }
     voiceFinish();
   };
   try { rec.start(); } catch (e) { voice.state = ''; voice.rec = null; voiceLockNow(); return say('開不了麥克風：' + (e.message || e), true); }
@@ -9464,10 +9666,10 @@ function voiceContext(sid) {
 // The other way to hear (the setting 「誰來聽」: OpenAI 轉錄): the browser records, and what was said is written out by
 // OpenAI's transcription once you finish, with your words as keywords (server.js /api/transcribe). No words as you
 // speak - the box says it is recording.
-async function voiceRecord(s) {
+async function voiceRecord(s, target) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return say(window.isSecureContext ? '這個瀏覽器不能錄音' : '現在的開法，手機的麥克風不能用：換新網址開看板就可以（設定 →「語音輸入」那一段）', true);
-  const ta = $('foot') && $('foot').querySelector('.composer textarea');
-  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec: null, mode: 'record', engine: prefs().voiceEngine, recorded: null }, voiceAt(ta), { heard: '', alts: [], failed: '' });
+  const ta = target || ($('foot') && $('foot').querySelector('.composer textarea'));
+  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec: null, mode: 'record', engine: prefs().voiceEngine, recorded: null, target: target || null }, voiceAt(ta), { heard: '', alts: [], failed: '' });
   // (this computer's Whisper: its model loads while you speak - lib/whisper.js)
   if (voice.engine === 'local') api('/api/voice/warm', {}).catch(() => {});
   voiceLockNow();
@@ -9531,10 +9733,11 @@ async function voiceFinish() {
   clearTimeout(timer);
   // not tidied: the words as heard stay, so nothing said is lost
   if (!text) { text = heard; say('沒有排版，保留聽到的原話：' + (why || '沒有結果'), true); }
-  else { const um = voiceUnmark(text); text = um.text; voiceNotes.set(voice.sid, { marks: um.marks, learn: null }); }
-  voicePut(voiceJoin(base, text), true); drawVoiceNotes();
-  // what the mic gave you: if you change it before sending, those changes are learned (lib/vocab.js)
-  voice.given = { sid: voice.sid, text: voiceFull(voiceJoin(base, text)) };
+  else { const um = voiceUnmark(text); text = um.text; if (!voice.target) voiceNotes.set(voice.sid, { marks: um.marks, learn: null }); }
+  voicePut(voiceJoin(base, text), true);
+  // what the mic gave you: if you change it before sending, those changes are learned (lib/vocab.js) - the conversation's
+  // box only (a question card's answer has no 提醒 list, and is not sent from that box)
+  if (!voice.target) { drawVoiceNotes(); voice.given = { sid: voice.sid, text: voiceFull(voiceJoin(base, text)) }; }
   voice.state = ''; voice.unlockFocus = true; voiceLockNow();
 }
 // a drag that carries files (or may: a Mac screenshot dragged from its thumbnail can say so only by its items)
@@ -9946,6 +10149,12 @@ function drawFoot() {
     if (ta.isConnected) drawImgs(); else if (active === at.sid) drawFoot();
     return tags;
   });
+  // text put where the caret was (from, to: kept before the pictures were read - the box may be drawn again meanwhile)
+  const putAt = (t, from, to) => { const box2 = ta.isConnected ? ta : (active === s.sessionId && $('foot') && $('foot').querySelector('textarea')); if (!box2 || !t) return;   // (another conversation open meanwhile: not into its box)
+    const a = Math.min(from, box2.value.length), b = Math.min(to, box2.value.length); box2.setRangeText(t, a, b, 'end'); box2.dispatchEvent(new Event('input', { bubbles: true })); box2.focus(); };
+  // pictures dragged in or picked with +: each leaves its ［圖N］ mark at the caret, as a pasted one does (asked 2026-12-04:
+  // 「拖曳的拉圖進去，沒有在輸入框顯示［圖1］」 - only pasting did); a file among them puts its own ［檔N］ (addPath)
+  const addMarked = async (files) => { const from = ta.selectionStart, to = ta.selectionEnd, tags = await addFiles(files, true); putAt(tags.filter(Boolean).map((n) => '［圖' + n + '］').join(''), from, to); };
   ta.addEventListener('paste', async (e) => {
     const files = [...((e.clipboardData && e.clipboardData.items) || [])].filter((it) => it.kind === 'file' && /^image\//.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
     const html = (e.clipboardData && e.clipboardData.getData('text/html')) || '';
@@ -9955,8 +10164,7 @@ function drawFoot() {
     e.preventDefault();
     // Where the caret is now is where it goes: pictures take a moment to read, and the box may be redrawn meanwhile.
     const from = ta.selectionStart, to = ta.selectionEnd;
-    const put = (t) => { const box2 = ta.isConnected ? ta : (active === s.sessionId && $('foot') && $('foot').querySelector('textarea')); if (!box2 || !t) return;   // (another conversation open meanwhile: not into its box)
-     const a = Math.min(from, box2.value.length), b = Math.min(to, box2.value.length); box2.setRangeText(t, a, b, 'end'); box2.dispatchEvent(new Event('input', { bubbles: true })); box2.focus(); };
+    const put = (t) => putAt(t, from, to);
     const mark = (n) => '［圖' + n + '］';
     if (!hasText) {
       // Pictures alone (a screenshot; or something copied that was only pictures): each leaves its mark where the caret was.
@@ -9970,9 +10178,9 @@ function drawFoot() {
   });
   box.addEventListener('dragover', (e) => { if (draggingFiles(e)) box.classList.add('drop'); });
   box.addEventListener('dragleave', () => box.classList.remove('drop'));
-  composerDrop = (files) => { box.classList.remove('drop'); if (voiceBusy(s.sessionId)) return say('語音輸入完成後再加檔案', true); return addFiles(files); };   // the page-wide drop hands files here
+  composerDrop = (files) => { box.classList.remove('drop'); if (voiceBusy(s.sessionId)) return say('語音輸入完成後再加檔案', true); return addMarked(files); };   // the page-wide drop hands files here
   const imgPick = el('input'); imgPick.type = 'file'; imgPick.accept = 'image/png,image/jpeg,image/gif,image/webp'; imgPick.multiple = true; imgPick.hidden = true;
-  imgPick.addEventListener('change', () => { addFiles([...imgPick.files]); imgPick.value = ''; });
+  imgPick.addEventListener('change', () => { const fs2 = [...imgPick.files]; imgPick.value = ''; addMarked(fs2); });
   const filePick = el('input'); filePick.type = 'file'; filePick.multiple = true; filePick.hidden = true;
   filePick.addEventListener('change', async () => { const fs = [...filePick.files]; filePick.value = ''; for (const f of fs) await uploadFile(f); });
   const pickBtn = el('button', 'btn imgbtn'); pickBtn.type = 'button';
@@ -10014,7 +10222,7 @@ function drawFoot() {
   micBtn.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
   // (no tooltip of its own: on hover the 自動排版 pill shows, and two at once covered each other - 2026-11-22)
   micBtn.setAttribute('aria-label', '語音輸入'); micBtn.setAttribute('aria-pressed', 'false');
-  micBtn.addEventListener('click', () => { if (voice.state === 'listening' && voice.sid === s.sessionId) voiceFinish(); else voiceStart(s); });
+  micBtn.addEventListener('click', () => { if (voice.state === 'listening' && voice.sid === s.sessionId && !voice.target) voiceFinish(); else voiceStart(s); });
   // this conversation's project's words, ready before the mic is pressed
   if (voiceTermsSid !== s.sessionId) voiceTermsLoad(s.sessionId);
   // 自動排版 on or off, from the mic itself (asked 2026-11-22: shown on hover, and small): the settings page's same switch
@@ -10903,7 +11111,22 @@ function askForm(p) {
       if (isOther) {
         text = growText('other', '其他（自己寫）'); text.setAttribute('aria-label', '其他回答');
         text.addEventListener('input', () => { if (text.value.trim()) inp.checked = true; check(); });
-        t.append(text);
+        // the mic, as the conversation's box has (asked 2026-12-04: 「這個為什麼沒有麥克風點選的功能？」)
+        const mic = el('button', 'btn micbtn'); mic.type = 'button';
+        mic.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
+        mic.title = '用說的回答'; mic.setAttribute('aria-label', '用說的回答'); mic.setAttribute('aria-pressed', 'false');
+        const vst = el('div', 'voice-st'); vst.hidden = true; vst.setAttribute('role', 'status'); vst.id = 'vst-' + qi + '-' + p.requestId;
+        text.setAttribute('aria-describedby', vst.id); text.voiceMic = mic; text.voiceSt = vst; text.voiceCheck = () => check(); text.dataset.vkey = p.requestId + '-' + qi;
+        mic.addEventListener('click', (e) => {
+          e.preventDefault();   // (inside the option's label: not a click on its radio)
+          const s = cur(); if (!s) return;
+          if (voice.state === 'listening' && voice.target === text) voiceFinish(); else voiceStart(s, false, text);
+        });
+        const otrow = el('div', 'otrow'); otrow.append(text, mic);
+        t.append(otrow, vst);
+        // drawn again while the mic speaks into this same box (the history read again redraws the card): it goes on into this one
+        const was = voice.target;
+        if (voice.state && was && was !== text && !was.isConnected && was.dataset.vkey === text.dataset.vkey) { text.value = was.value; if (text.value.trim()) inp.checked = true; voice.target = text; setTimeout(voiceLockCard, 0); }
       } else { t.append(el('b', '', label)); if (description) t.append(rich('div', 'od', description)); }
       inp.addEventListener('change', check);
       row.append(inp, t);
@@ -10917,20 +11140,21 @@ function askForm(p) {
     c.append(box);
   });
   const left = el('div', 'hint');
-  function check() { const n = groups.filter((g) => !g()).length; send.disabled = n === groups.length; left.textContent = n && n < groups.length ? '還有 ' + n + ' 題沒答：會照實告訴 Claude 你跳過了，不替你選' : ''; left.hidden = !left.textContent; }
+  // (both off while the mic speaks into one of its boxes, or while it is being sent)
+  function check() { const n = groups.filter((g) => !g()).length, held = !!c.dataset.sending || (!!voice.state && !!voice.target && c.contains(voice.target)); send.disabled = held || n === groups.length; skip.disabled = held; left.textContent = n && n < groups.length ? '還有 ' + n + ' 題沒答：會照實告訴 Claude 你跳過了，不替你選' : ''; left.hidden = !left.textContent; }
   // (a question left is said to be left and nothing more: you may have answered it already, or not be sure how to -
   // telling it to go with its own recommendation sent it off in a direction you had not chosen)
   const LEFT_TO_CLAUDE = '（這題跳過，沒有回答）';
   const row = el('div', 'row'); row.style.marginTop = '12px';
   const done = async (allow) => {
-    send.disabled = skip.disabled = true;
+    c.dataset.sending = '1'; send.disabled = skip.disabled = true;
     const answers = {};
     p.questions.forEach((q, i) => { answers[q.question] = groups[i]() || LEFT_TO_CLAUDE; });
     const sid = active, r = await api('/api/permission', { sessionId: sid, requestId: p.requestId, allow, answers });
     // answered: marked on the questions now, not when the turn is over (it can go on a long while after it: 2026-11-28,
     // 「我有回答啊，回答怎麼沒顯示」); read again from the transcript a moment later, where Claude Code writes it at once
     if (r.ok && allow) { markAnswered({ answers: p.questions.map((q, i) => ({ question: q.question, answer: groups[i]() || LEFT_TO_CLAUDE })) }); setTimeout(() => { if (sid === active) loadHistory(false, true); }, 1200); }
-    if (!r.ok) { say(r.data.error === 'no such request' ? '這個提問已經不在了' : (r.data.error || '送不出去'), true); skip.disabled = false; check(); }
+    if (!r.ok) { say(r.data.error === 'no such request' ? '這個提問已經不在了' : (r.data.error || '送不出去'), true); delete c.dataset.sending; check(); }
   };
   send.addEventListener('click', () => done(true));
   skip.addEventListener('click', () => done(false));
@@ -13354,15 +13578,38 @@ window.addEventListener('popstate', (e) => {
 
 /* ── account limits in the sidebar ── */
 let sideQuotaData = null;
+// Used faster than time goes (a coworker's idea, asked 2026-12-04: two days of seven gone and 88% used should be red):
+// how much of the period has gone by, from when it resets and how long it is; null when it is not counting down.
+const QUOTA_SPAN = { '5 小時': 5 * 3600e3, '7 天': 7 * 86400e3 };
+// (not rounded: what is judged is the share as it is, the same as the status line's; rounded only where it is shown)
+const quotaTimePct = (w, span) => { if (!w || !span || !Number.isFinite(w.resetsAt)) return null; const left = w.resetsAt - Date.now(); return left <= 0 ? null : left >= span ? 0 : (1 - left / span) * 100; };
+// green / warm / hot: 70% and 90% used as before, or used past the time gone (warm), 20 points past it or more (hot) - the worse one.
+// (pct: whole numbers - lib/quota.js rounds it, as the status line rounds its own; the time is not rounded on either side)
+// Not while under a tenth of the period has gone (asked 2026-12-04, 「加寬限」): any use at its start is ahead of the time.
+const QUOTA_AHEAD_HOT = 20, QUOTA_GRACE = 10;
+const quotaPaced = (timePct) => timePct != null && timePct >= QUOTA_GRACE;
+function quotaHeat(pct, timePct) {
+  const by = pct >= 90 ? 2 : pct >= 70 ? 1 : 0;
+  const ahead = !quotaPaced(timePct) ? 0 : pct - timePct >= QUOTA_AHEAD_HOT ? 2 : pct > timePct ? 1 : 0;
+  return ['', 'warm', 'hot'][Math.max(by, ahead)];
+}
 function drawSideQuota() {
   const box = $('sideQuota'), q = sideQuotaData || {};
   box.textContent = '';
   const row = (label, w) => {
     const r = el('div', 'sq');
-    const bar = el('div', 'mbar'); const fill = el('div', 'mfill' + (w.pct >= 90 ? ' hot' : w.pct >= 70 ? ' warm' : '')); fill.style.width = Math.min(100, w.pct) + '%'; bar.append(fill);
+    const tp = quotaTimePct(w, QUOTA_SPAN[label]), heat = quotaHeat(w.pct, tp);
+    // (shown rounded down - the time and how far ahead (never 0): review 2026-12-04, 19.67 ahead and yellow was written 20,
+    // 9.6% gone and still in the grace was written 10%, 29.6% gone beside 30% used and ahead was written 30%)
+    const paced = quotaPaced(tp), fast = paced && w.pct > tp, tpShown = tp == null ? 0 : Math.floor(tp), ahead = fast ? Math.max(1, Math.floor(w.pct - tp)) : 0;
+    const bar = el('div', 'mbar'); const fill = el('div', 'mfill' + (heat ? ' ' + heat : '')); fill.style.width = Math.min(100, w.pct) + '%'; bar.append(fill);
+    if (tp != null) { const mk = el('div', 'mtime'); mk.style.left = tp + '%'; mk.setAttribute('aria-hidden', 'true'); bar.append(mk); }
     const sl = el('span', 'sl', label); sl.append(el('span', 'sx', '額度'));   // "額度" left out on a phone, where the two stand side by side
-    r.append(sl, bar, el('b', '', w.pct + '%'), el('span', 'sr', left(w.resetsAt) + '後重置'));
-    r.title = label + '額度已用 ' + w.pct + '%，' + left(w.resetsAt) + '後重置；整個帳號所有 session 共用';
+    // (said in words as well, not by its color alone - and on a phone, where there is no hovering for the title)
+    r.append(sl, bar, el('b', '', w.pct + '%'), el('span', 'sr', left(w.resetsAt) + '後重置' + (fast ? ' · 比時間快 ' + ahead + ' 點' : '')));
+    // (the color said in words too: not by color alone)
+    const pace = tp == null ? '' : !paced ? '，週期剛開始（時間過了 ' + tpShown + '%），先只看用量' : fast ? '，時間才過 ' + tpShown + '%，用得比時間快' + (w.pct - tp >= QUOTA_AHEAD_HOT ? '很多，放慢一點' : '') : '，時間過了 ' + tpShown + '%，用量沒有超前';
+    r.title = label + '額度已用 ' + w.pct + '%' + pace + '；' + left(w.resetsAt) + '後重置。直線是時間走到的位置，整個帳號所有 session 共用';
     box.append(r);
   };
   if (q.fiveHour) row('5 小時', q.fiveHour);
