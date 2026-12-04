@@ -1034,6 +1034,18 @@
   .rec-draft .btn { margin-top: 6px; }
   textarea.grow, .pl-form textarea.grow { resize: none; overflow: hidden; min-height: 0; line-height: 1.45; }
   .opt textarea.other { display: block; }
+  /* the mic beside the question card's 其他 box (asked 2026-12-04): the composer's mic, the same look */
+  .opt .otrow { display: flex; gap: 8px; align-items: flex-start; }
+  .opt .otrow textarea.other { flex: 1; min-width: 0; }
+  .opt .micbtn { width: 36px; height: 36px; min-height: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex: none; border-color: transparent; background: none; color: var(--dim); }
+  .opt .micbtn:hover { background: var(--hover); color: var(--ink); }
+  .opt .micbtn.on { background: var(--red); color: var(--bg); animation: micpulse 1.4s ease-in-out infinite; }
+  .opt .micbtn.wait { color: var(--accent); opacity: .7; }
+  .opt .micbtn .ico { width: 18px; height: 18px; }
+  .opt textarea.other.voice-lock { opacity: .75; cursor: not-allowed; }
+  .opt .voice-st { padding: 4px 0 0; }
+  @media (prefers-reduced-motion: reduce) { .opt .micbtn.on { animation: none; } }
+  @media (pointer: coarse) { .opt .micbtn { width: 38px; height: 38px; min-width: 38px; min-height: 38px; } }
   .opt input.other, .opt textarea.other { width: 100%; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 4px 8px; background: var(--bg); color: inherit; font: inherit; }
   .asknote { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule, var(--line)); font-size: var(--fs-md); }
   .asknote > span { flex: 1; min-width: 200px; }
@@ -9283,12 +9295,22 @@ const voice = { sid: '', state: '', rec: null, base: '', heard: '', tail: '', ct
 const voiceAt = (ta) => (ta ? { base: ta.value.slice(0, ta.selectionStart), tail: ta.value.slice(ta.selectionEnd), caretAt: null } : { base: '', tail: '', caretAt: null });
 // the box's words with what follows the caret put back after the mic's (a space between two words of letters, as voiceJoin)
 const voiceFull = (t) => { const tl = voice.tail || ''; return !tl ? t : t + (/[A-Za-z0-9]$/.test(t) && /^[A-Za-z0-9]/.test(tl) ? ' ' : '') + tl; };
-const voiceBusy = (sid) => !!voice.state && voice.sid === sid;
+// (the conversation's box only: the mic speaking into a question card's 其他 box (voice.target) leaves it free)
+const voiceBusy = (sid) => !!voice.state && voice.sid === sid && !voice.target;
+// the line that says what the mic is doing (the conversation's box and a question card's say the same)
+const voiceStText = () => voice.state === 'listening' ? (voice.mode === 'record' ? '錄音中（' + (voice.engine === 'local' ? '這台電腦的 Whisper' : 'OpenAI 轉錄') + '）…說完再按一次麥克風，字會在說完後出現' : '聽寫中…說完再按一次麥克風。這段期間不能打字或送出') : voice.state === 'tidying' ? (voice.mode === 'record' && !voice.heard ? '轉錄中…' : '自動排版中…排好之前不能編輯或送出') : '';
 // (only spaces are trimmed: the words put at the start of a line stay on that line - review 2026-12-01: the line break before
 // the caret went, and the line was joined to the one above)
 const voiceJoin = (base, said) => { const b = String(base || '').replace(/[ \t]+$/, ''); return !b ? said : !said ? b : b + (/[\n⺀-鿿　-〿＀-￯]$/.test(b) || /^[⺀-鿿　-〿＀-￯]/.test(said) ? '' : ' ') + said; };
 // the box's words now: into the box when that conversation is on screen, otherwise into its draft
 function voicePut(text, done) {
+  // a question card's box: into it while it is on screen (its own input listener checks 其他 and grows the box)
+  if (voice.target) {
+    const t = voice.target, full = voiceFull(text);
+    if (t.isConnected) { voice.caretAt = full.length - (voice.tail || '').length; t.value = full; t.dispatchEvent(new Event('input')); }
+    else if (done && full.trim()) say('問題卡已經不在畫面上，這段語音沒有填進去。聽到的是：' + full, true);
+    return;
+  }
   const s = cur(), ta = $('foot') && $('foot').querySelector('textarea');
   if (s && s.sessionId === voice.sid && ta) {
     // (the caret right after the mic's words, where typing would go on)
@@ -9415,6 +9437,7 @@ function drawVoiceNotes() {
 }
 // the box, its buttons and the line above it, as the mic's state says
 function voiceLockNow() {
+  voiceLockCard();
   const s = cur(), foot = $('foot'); if (!s || !foot) return;
   const busy = voiceBusy(s.sessionId), ta = foot.querySelector('.composer textarea'), mic = foot.querySelector('.micbtn'), st = foot.querySelector('.voice-st');
   if (ta) { ta.disabled = busy; ta.classList.toggle('voice-lock', busy); }
@@ -9424,18 +9447,41 @@ function voiceLockNow() {
     mic.disabled = busy && voice.state === 'tidying';
     const t = busy && voice.state === 'listening' ? '結束語音輸入' : busy ? '自動排版中' : '語音輸入'; if (busy) mic.title = t; else mic.removeAttribute('title'); mic.setAttribute('aria-label', t); mic.setAttribute('aria-pressed', String(busy && voice.state === 'listening'));   // (idle: the 自動排版 pill is its hover, no tooltip over it)
   }
-  if (st) { st.hidden = !busy; st.textContent = voice.state === 'listening' ? (voice.mode === 'record' ? '錄音中（' + (voice.engine === 'local' ? '這台電腦的 Whisper' : 'OpenAI 轉錄') + '）…說完再按一次麥克風，字會在說完後出現' : '聽寫中…說完再按一次麥克風。這段期間不能打字或送出') : voice.state === 'tidying' ? (voice.mode === 'record' && !voice.heard ? '轉錄中…' : '自動排版中…排好之前不能編輯或送出') : ''; if (voice.state === 'tidying') ld(st); }
+  if (st) { st.hidden = !busy; st.textContent = busy ? voiceStText() : ''; if (busy && voice.state === 'tidying') ld(st); }
   // (the caret after the mic's words, where they were put - not at the end of the box: review 2026-12-01)
   if (!busy && ta && voice.unlockFocus) { voice.unlockFocus = false; ta.focus(); const at = voice.caretAt != null ? Math.min(voice.caretAt, ta.value.length) : ta.value.length; ta.setSelectionRange(at, at); }
+}
+// A question card's 其他 box while the mic speaks into it: the box, its mic and the line under the box. The card's two
+// buttons are its own check's (askForm: off while the mic speaks into one of its boxes, or while it is being sent) - here
+// it is only asked to check again when the mic starts or stops (review 2026-12-04: the buttons remembered here and given
+// back after were lost on a restart, and a failed send turned them on while it listened)
+function voiceLockCard() {
+  const t = voice.target; if (!t) return;
+  const busy = !!voice.state, mic = t.voiceMic, st = t.voiceSt;
+  t.disabled = busy; t.classList.toggle('voice-lock', busy);
+  if (mic) {
+    mic.classList.toggle('on', busy && voice.state === 'listening'); mic.classList.toggle('wait', busy && voice.state === 'tidying');
+    mic.disabled = busy && voice.state === 'tidying';
+    const label = busy && voice.state === 'listening' ? '結束語音輸入' : busy ? '自動排版中' : '用說的回答'; mic.title = label; mic.setAttribute('aria-label', label); mic.setAttribute('aria-pressed', String(busy && voice.state === 'listening'));
+  }
+  if (st) { st.hidden = !busy; st.textContent = busy ? voiceStText() : ''; if (busy && voice.state === 'tidying') ld(st); }
+  if (t.voiceWas !== busy) { t.voiceWas = busy; if (t.voiceCheck) t.voiceCheck(); }
+  // (the card gone: nothing to put the caret in - and not the conversation's box at this box's place either: review 2026-12-04)
+  if (!busy && voice.unlockFocus) { voice.unlockFocus = false; if (t.isConnected) { t.focus(); const at = voice.caretAt != null ? Math.min(voice.caretAt, t.value.length) : t.value.length; t.setSelectionRange(at, at); } }
 }
 // Phrases (the browser's own hints of the words to expect) are a new part of the Web Speech API: a recognizer that does
 // not take them says so once (error phrases-not-supported) - remembered in this browser, and not given again
 const phrasesOff = () => { try { return localStorage.getItem('sb.voiceNoPhrases') === '1'; } catch (e) { return false; } };
-function voiceStart(s, again) {
-  if (voice.state) return;
-  if (prefs().voiceEngine === 'openai' || prefs().voiceEngine === 'local') return voiceRecord(s);
+// target: a question card's 其他 box to speak into (none: the conversation's box)
+function voiceStart(s, again, target) {
+  if (voice.state) {
+    if (voice.sid === s.sessionId && voice.target === (target || null)) return;
+    if (voice.target && !voice.target.isConnected) { if (voice.state === 'listening') voiceFinish(); return say('先前那段語音的問題卡已經不在畫面上，那一段已經結束；再按一次麥克風重新開始', true); }
+    return say(voice.target ? '問題卡的語音輸入還沒結束，先在那裡再按一次麥克風' : '輸入框的語音輸入還沒結束，先在那裡再按一次麥克風', true);
+  }
+  if (prefs().voiceEngine === 'openai' || prefs().voiceEngine === 'local') return voiceRecord(s, target);
   if (!SpeechRec) return say(window.isSecureContext ? '這個瀏覽器不支援語音輸入。請用 Chrome、Edge 或 Safari' : (REMOTE && matchMedia('(pointer: coarse)').matches ? (httpAppNote(true), '現在的開法，手機的麥克風不能用：換新網址開看板就可以，下面可以直接設定') : '現在的開法不能用麥克風：換新網址開看板就可以（設定 →「語音輸入」那一段可以直接設定）'), true);
-  const ta = $('foot') && $('foot').querySelector('.composer textarea');
+  const ta = target || ($('foot') && $('foot').querySelector('.composer textarea'));
   const rec = new SpeechRec();
   rec.lang = 'zh-TW'; rec.continuous = true; rec.interimResults = true;
   // its other guesses too (handed to the tidying, which picks the one that makes sense), and your words as hints
@@ -9443,8 +9489,8 @@ function voiceStart(s, again) {
   if (!phrasesOff() && voiceTermsSid === s.sessionId && voiceTerms.length && 'phrases' in rec && typeof window.SpeechRecognitionPhrase === 'function') {
     try { rec.phrases = voiceTerms.slice(0, 100).map((t) => new window.SpeechRecognitionPhrase(t, 2)); } catch (e) {}
   }
-  voiceNotes.delete(s.sessionId); drawVoiceNotes();
-  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec, mode: 'browser' }, again ? {} : voiceAt(ta), { heard: '', alts: [], failed: '', retry: false });
+  if (!target) { voiceNotes.delete(s.sessionId); drawVoiceNotes(); }
+  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec, mode: 'browser', target: target || null }, again ? {} : voiceAt(ta), { heard: '', alts: [], failed: '', retry: false });
   rec.onresult = (e) => {
     if (voice.rec !== rec) return;
     let fin = '', mid = ''; const alts = [];
@@ -9461,7 +9507,7 @@ function voiceStart(s, again) {
     voice.failed =e.error === 'not-allowed' || e.error === 'service-not-allowed' ? '瀏覽器沒有允許這個網頁用麥克風。請在網址列左邊的設定允許麥克風' : e.error === 'no-speech' ? '' : e.error === 'audio-capture' ? '找不到麥克風' : e.error === 'network' ? '語音辨識要連網路（瀏覽器把聲音送到它的辨識服務），現在連不上' : e.error === 'aborted' ? '' : '語音辨識停了：' + e.error; };
   rec.onend = () => {
     if (voice.rec !== rec || voice.state !== 'listening') return;
-    if (voice.retry && !voice.heard) { voice.state = ''; voice.rec = null; voiceStart(s, true); return; }
+    if (voice.retry && !voice.heard) { voice.state = ''; voice.rec = null; voiceStart(s, true, voice.target); return; }
     voiceFinish();
   };
   try { rec.start(); } catch (e) { voice.state = ''; voice.rec = null; voiceLockNow(); return say('開不了麥克風：' + (e.message || e), true); }
@@ -9617,10 +9663,10 @@ function voiceContext(sid) {
 // The other way to hear (the setting 「誰來聽」: OpenAI 轉錄): the browser records, and what was said is written out by
 // OpenAI's transcription once you finish, with your words as keywords (server.js /api/transcribe). No words as you
 // speak - the box says it is recording.
-async function voiceRecord(s) {
+async function voiceRecord(s, target) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return say(window.isSecureContext ? '這個瀏覽器不能錄音' : '現在的開法，手機的麥克風不能用：換新網址開看板就可以（設定 →「語音輸入」那一段）', true);
-  const ta = $('foot') && $('foot').querySelector('.composer textarea');
-  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec: null, mode: 'record', engine: prefs().voiceEngine, recorded: null }, voiceAt(ta), { heard: '', alts: [], failed: '' });
+  const ta = target || ($('foot') && $('foot').querySelector('.composer textarea'));
+  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec: null, mode: 'record', engine: prefs().voiceEngine, recorded: null, target: target || null }, voiceAt(ta), { heard: '', alts: [], failed: '' });
   // (this computer's Whisper: its model loads while you speak - lib/whisper.js)
   if (voice.engine === 'local') api('/api/voice/warm', {}).catch(() => {});
   voiceLockNow();
@@ -9684,10 +9730,11 @@ async function voiceFinish() {
   clearTimeout(timer);
   // not tidied: the words as heard stay, so nothing said is lost
   if (!text) { text = heard; say('沒有排版，保留聽到的原話：' + (why || '沒有結果'), true); }
-  else { const um = voiceUnmark(text); text = um.text; voiceNotes.set(voice.sid, { marks: um.marks, learn: null }); }
-  voicePut(voiceJoin(base, text), true); drawVoiceNotes();
-  // what the mic gave you: if you change it before sending, those changes are learned (lib/vocab.js)
-  voice.given = { sid: voice.sid, text: voiceFull(voiceJoin(base, text)) };
+  else { const um = voiceUnmark(text); text = um.text; if (!voice.target) voiceNotes.set(voice.sid, { marks: um.marks, learn: null }); }
+  voicePut(voiceJoin(base, text), true);
+  // what the mic gave you: if you change it before sending, those changes are learned (lib/vocab.js) - the conversation's
+  // box only (a question card's answer has no 提醒 list, and is not sent from that box)
+  if (!voice.target) { drawVoiceNotes(); voice.given = { sid: voice.sid, text: voiceFull(voiceJoin(base, text)) }; }
   voice.state = ''; voice.unlockFocus = true; voiceLockNow();
 }
 // a drag that carries files (or may: a Mac screenshot dragged from its thumbnail can say so only by its items)
@@ -10172,7 +10219,7 @@ function drawFoot() {
   micBtn.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
   // (no tooltip of its own: on hover the 自動排版 pill shows, and two at once covered each other - 2026-11-22)
   micBtn.setAttribute('aria-label', '語音輸入'); micBtn.setAttribute('aria-pressed', 'false');
-  micBtn.addEventListener('click', () => { if (voice.state === 'listening' && voice.sid === s.sessionId) voiceFinish(); else voiceStart(s); });
+  micBtn.addEventListener('click', () => { if (voice.state === 'listening' && voice.sid === s.sessionId && !voice.target) voiceFinish(); else voiceStart(s); });
   // this conversation's project's words, ready before the mic is pressed
   if (voiceTermsSid !== s.sessionId) voiceTermsLoad(s.sessionId);
   // 自動排版 on or off, from the mic itself (asked 2026-11-22: shown on hover, and small): the settings page's same switch
@@ -11061,7 +11108,22 @@ function askForm(p) {
       if (isOther) {
         text = growText('other', '其他（自己寫）'); text.setAttribute('aria-label', '其他回答');
         text.addEventListener('input', () => { if (text.value.trim()) inp.checked = true; check(); });
-        t.append(text);
+        // the mic, as the conversation's box has (asked 2026-12-04: 「這個為什麼沒有麥克風點選的功能？」)
+        const mic = el('button', 'btn micbtn'); mic.type = 'button';
+        mic.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
+        mic.title = '用說的回答'; mic.setAttribute('aria-label', '用說的回答'); mic.setAttribute('aria-pressed', 'false');
+        const vst = el('div', 'voice-st'); vst.hidden = true; vst.setAttribute('role', 'status'); vst.id = 'vst-' + qi + '-' + p.requestId;
+        text.setAttribute('aria-describedby', vst.id); text.voiceMic = mic; text.voiceSt = vst; text.voiceCheck = () => check(); text.dataset.vkey = p.requestId + '-' + qi;
+        mic.addEventListener('click', (e) => {
+          e.preventDefault();   // (inside the option's label: not a click on its radio)
+          const s = cur(); if (!s) return;
+          if (voice.state === 'listening' && voice.target === text) voiceFinish(); else voiceStart(s, false, text);
+        });
+        const otrow = el('div', 'otrow'); otrow.append(text, mic);
+        t.append(otrow, vst);
+        // drawn again while the mic speaks into this same box (the history read again redraws the card): it goes on into this one
+        const was = voice.target;
+        if (voice.state && was && was !== text && !was.isConnected && was.dataset.vkey === text.dataset.vkey) { text.value = was.value; if (text.value.trim()) inp.checked = true; voice.target = text; setTimeout(voiceLockCard, 0); }
       } else { t.append(el('b', '', label)); if (description) t.append(rich('div', 'od', description)); }
       inp.addEventListener('change', check);
       row.append(inp, t);
@@ -11075,20 +11137,21 @@ function askForm(p) {
     c.append(box);
   });
   const left = el('div', 'hint');
-  function check() { const n = groups.filter((g) => !g()).length; send.disabled = n === groups.length; left.textContent = n && n < groups.length ? '還有 ' + n + ' 題沒答：會照實告訴 Claude 你跳過了，不替你選' : ''; left.hidden = !left.textContent; }
+  // (both off while the mic speaks into one of its boxes, or while it is being sent)
+  function check() { const n = groups.filter((g) => !g()).length, held = !!c.dataset.sending || (!!voice.state && !!voice.target && c.contains(voice.target)); send.disabled = held || n === groups.length; skip.disabled = held; left.textContent = n && n < groups.length ? '還有 ' + n + ' 題沒答：會照實告訴 Claude 你跳過了，不替你選' : ''; left.hidden = !left.textContent; }
   // (a question left is said to be left and nothing more: you may have answered it already, or not be sure how to -
   // telling it to go with its own recommendation sent it off in a direction you had not chosen)
   const LEFT_TO_CLAUDE = '（這題跳過，沒有回答）';
   const row = el('div', 'row'); row.style.marginTop = '12px';
   const done = async (allow) => {
-    send.disabled = skip.disabled = true;
+    c.dataset.sending = '1'; send.disabled = skip.disabled = true;
     const answers = {};
     p.questions.forEach((q, i) => { answers[q.question] = groups[i]() || LEFT_TO_CLAUDE; });
     const sid = active, r = await api('/api/permission', { sessionId: sid, requestId: p.requestId, allow, answers });
     // answered: marked on the questions now, not when the turn is over (it can go on a long while after it: 2026-11-28,
     // 「我有回答啊，回答怎麼沒顯示」); read again from the transcript a moment later, where Claude Code writes it at once
     if (r.ok && allow) { markAnswered({ answers: p.questions.map((q, i) => ({ question: q.question, answer: groups[i]() || LEFT_TO_CLAUDE })) }); setTimeout(() => { if (sid === active) loadHistory(false, true); }, 1200); }
-    if (!r.ok) { say(r.data.error === 'no such request' ? '這個提問已經不在了' : (r.data.error || '送不出去'), true); skip.disabled = false; check(); }
+    if (!r.ok) { say(r.data.error === 'no such request' ? '這個提問已經不在了' : (r.data.error || '送不出去'), true); delete c.dataset.sending; check(); }
   };
   send.addEventListener('click', () => done(true));
   skip.addEventListener('click', () => done(false));
