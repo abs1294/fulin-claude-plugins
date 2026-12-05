@@ -9,8 +9,8 @@ allowed-tools: Bash(node:*), Bash(echo:*)
 這個 skill 一載入就已經執行了 `scripts/start.js --refresh --open`，依序做三件事：
 
 1. **更新 plugin**（有裝 plugin-manager 時；它是選配，沒裝就跳過這步，輸出會寫 not updated，要更新某個 fulin plugin 就跑 `claude plugin update <名稱>@fulin-plugins`）：用 plugin-manager 的 `update-all.js --apply` 把這台電腦已裝的 fulin plugin 全部更新到 marketplace 最新版——所有專案層與使用者層的安裝都算，不先列清單問、也不看看板設定裡「plugin 自動更新」開了沒。這是使用者明定的（2026-11-19：「指令除了啟動看板以外，要包含更新 plugin 與重啟網站、Tailscale」）；想先看清單再決定的時候用 `/plugin-manager-update`。最多跑 110 秒，超過就停下來回報、這次不重開看板（它起的安裝可能還在跑）；過一兩分鐘再打一次，會重新比對版本，已經更新好的不會重做（中途被切斷的那一筆會不會被當成落後重做：HYPOTHESIS，沒實測）。
-2. **重開看板**：在跑就先停（不強制）再啟動，跑的就是磁碟上現在的程式；沒在跑就直接啟動。看板上有對話正在做事時不會停，舊版照跑。
-3. **Tailscale**：看板設定有開「從其他裝置連」時，確認它又在 Tailscale 位址上聽了。
+2. **重開看板**：在跑就請看板自己重開，跑的就是磁碟上現在的程式；沒在跑就直接啟動。看板上有對話正在做事（包括正在跑這個指令的對話自己、這一輪還沒講完）時不會馬上重開，而是排定「做完就重開」：看板自己等，最多 30 分鐘，這個指令馬上結束、不留東西在背景等。正在跑這個指令的對話，這一輪講完後它的背景工作不會擋住重開——它所有的背景工作（例如還在跑的測試）都會跟著看板一起結束，輸出裡不會列出來。
+3. **Tailscale**：看板設定有開「從其他裝置連」時，確認它又在 Tailscale 位址上聽了。排定「做完就重開」時這步不檢查（輸出寫 `tailscale: not checked now`），看板重開後會自己再聽。
 
 結果如下：
 
@@ -22,8 +22,12 @@ allowed-tools: Bash(node:*), Bash(echo:*)
 
 - `plugins:` 那行：更新了哪些（版本從幾到幾、幾處）、仍落後或失敗的照原文給；有 `sessions to start again` 時列出要重開 Claude Code 的地方（新版 plugin 要重開 session 才生效，這步要使用者自己做）。
 - `board:` 那幾行與 `session-board <版本> (pid …)`、網址：網址原樣給使用者（可以加到書籤）。
-- `board: NOT restarted`（exit 2），兩種原因，照它印的寫：
-  - 看板上有對話在做事：看板沒有重開、還是舊版在跑。把它列的對話告訴使用者，等它們做完再打一次 /session-board；**不要自己加 `--force`**。
+- `board: restart queued`：看板還沒重開，等它列的對話做完就會自己重開（`this conversation` 就是你現在這個對話，這一輪講完就不擋）。照列的告訴使用者，並提醒：這個對話如果還有背景工作在跑，重開時會一起結束。不用再打一次，也**不要自己開背景指令去等或去查**。背景指令不會擋重開，但重開時會被結束，什麼也等不到。
+  - `a conversation began working just as it was restarting`：正要重開時有對話剛開始做事，所以取消、改成排定做完再重開，一樣照上面回報。
+- `board: restarted A -> B`：已經重開。
+- `board: NOT restarted`（exit 2），三種原因，照它印的寫：
+  - 看板上有對話在做事（舊版看板才會這樣回）：看板沒有重開、還是舊版在跑。把它列的對話告訴使用者，等它們做完再打一次 /session-board；**不要自己加 `--force`**。
+  - 裝好的看板比正在跑的舊：照原文給，不會換回舊版。
   - `plugins:` 那行寫更新超過 110 秒被停下：它起的安裝可能還在跑，所以這次沒重開。請使用者過一兩分鐘再打一次。
 - `board: NOT started (it was not running)`（exit 2）：看板原本就沒在跑，更新又超過 110 秒被停下，所以這次沒有啟動，現在沒有看板可開。請使用者過一兩分鐘再打一次 /session-board。
 - `tailscale:` 那行：照原文給（在聽就給位址；`not listening yet` 代表 Tailscale 還沒起來，看板會自己定時重試；`off` 代表看板設定沒開從其他裝置連）。

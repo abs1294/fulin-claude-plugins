@@ -964,6 +964,67 @@ function createServer(token, port, deps = {}) {
     let t = new Map(); try { t = new Map(sessions().map((s) => [s.sessionId, s.title])); } catch (e) {}
     return a.map((x) => Object.assign({}, x, { title: t.get(x.sessionId) || x.title }));
   };
+  // What stands in the way of a restart asked for by conversations (asked 2026-12-05: 「不要被你自己卡住」 - a conversation
+  // asking for it, then waiting for it with a background command, kept it from ever happening: 'background' was itself).
+  // Those conversations, their reply over, are not in the way: their background work ends with the board - they asked for
+  // that. Still in the way while the reply is going (cut, the reply would be lost) or one waits for you. froms: the
+  // conversations that asked (process.env.CLAUDE_CODE_SESSION_ID), as the caller says - not checked: whoever has the token
+  // can stop the board with /api/shutdown force anyway, so this lets nobody do more than they already could. It keeps a
+  // restart from cutting work by mistake; it is no lock.
+  const restartBlockers = (froms) => working().filter((a) => !(a.status === 'background' && froms.has(a.sessionId)));
+  // A restart asked for with whenIdle while something was in the way: the board waits for them itself, so nothing has to
+  // keep asking (a script asking every 30 s, run from a conversation, is that conversation's background work) -
+  // {froms, sameToo, until, whenIdle, timer}; up to RESTART_WAIT_MS, looked at every RESTART_POLL_MS. Another one asked
+  // while it waits joins it (its conversation added, the earlier time limit kept); any other request leaves it as it is
+  // (one refused, or with nothing to do, takes nothing back). It goes once the board restarts, the time is up, there is
+  // no version left to go to, or the board is stopped (/api/shutdown).
+  const RESTART_WAIT_MS = deps.restartWaitMs || 30 * 60000, RESTART_POLL_MS = deps.restartPollMs || 5000;
+  let restartQueue = null, restartGoing = null, stopping = false;
+  const restartCancel = () => { if (restartQueue) clearTimeout(restartQueue.timer); restartQueue = null; };
+  const restartWait = (q) => { restartQueue = q; q.timer = setTimeout(restartTick, RESTART_POLL_MS); if (q.timer.unref) q.timer.unref(); };
+  const restartJoin = (q) => {
+    const w = restartQueue; if (!w) return restartWait(q);
+    for (const f of q.froms) w.froms.add(f);
+    w.sameToo = w.sameToo || q.sameToo; w.until = Math.min(w.until, q.until);
+  };
+  // where the new one starts from, and its version
+  const restartPlan = () => {
+    const inst = (deps.pluginsInstalled || Plugins.installed)();
+    const root = deps.boardRoot || Plugins.rootOf('session-board', inst, __dirname) || __dirname;
+    let newest = VERSION; try { newest = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8')).version || VERSION; } catch (e) {}
+    return { root, newest };
+  };
+  // q: {froms, sameToo, until, whenIdle}. Marked as restarting: for a short while the keep-alive task does not start the
+  // old one in the moment between (the helper's start takes the mark away; one that never comes up is started by the
+  // keep-alive task once the mark is old, lib/keepalive.js RESTARTING_MS). Looked at once more 300 ms later - a
+  // conversation that began working since is not cut: called off (the page, seeing this version still answer, says so in
+  // about 5 s; asked with whenIdle: waited for again). Only then a small helper, detached so it outlives this process,
+  // waits for it to end and starts the new one (scripts/start.js --after): one called off leaves none behind, waiting for
+  // this process to end to start it again. Asked again in those 300 ms: the one restart, its conversations added.
+  const restartNow = (plan, q) => {
+    if (restartGoing) { for (const f of q.froms) restartGoing.froms.add(f); restartGoing.whenIdle = restartGoing.whenIdle || q.whenIdle; return; }
+    restartGoing = q;
+    try { fs.mkdirSync(path.dirname(RESTARTING), { recursive: true }); fs.writeFileSync(RESTARTING, String(Date.now())); } catch (e) {}
+    setTimeout(() => {
+      restartGoing = null;
+      if (stopping) return;   // stopped meanwhile (/api/shutdown): it stays stopped
+      const off = () => { try { fs.unlinkSync(RESTARTING); } catch (e) {} };
+      if (restartBlockers(q.froms).length) { off(); if (q.whenIdle && Date.now() <= q.until) restartJoin(q); return; }
+      try {
+        spawn(process.execPath, [path.join(plan.root, 'scripts', 'start.js'), '--after', String(process.pid), '--port', String(port)],
+          { detached: true, stdio: 'ignore', windowsHide: true, cwd: plan.root }).on('error', () => {}).unref();
+      } catch (e) { off(); console.error('session-board: restart helper did not start: ' + String(e.message || e).slice(0, 200)); return; }
+      channels.shutdown(); osExit(0);
+    }, 300);
+  };
+  // the queued one: looked at again until nothing is in the way, the time is up, or there is no longer a version to go to
+  const restartTick = () => {
+    const q = restartQueue; if (!q) return;
+    const plan = restartPlan();
+    if (Date.now() > q.until || !(newer(plan.newest, VERSION) || (q.sameToo && plan.newest === VERSION))) { restartQueue = null; return; }
+    if (restartBlockers(q.froms).length) return restartWait(q);
+    restartQueue = null; restartNow(plan, q);
+  };
   const sessions = () => {
     const now = Date.now();
     if (now - cache.at > 1000) {
@@ -1707,7 +1768,7 @@ function createServer(token, port, deps = {}) {
         let body = {}; try { body = (await readBody(req, 4096)) || {}; } catch (e) {}
         return appTickets.use(body && body.ticket) ? send(res, 200, { ok: true, token }) : send(res, 403, { ok: false, error: '這張登入碼已經用過或過期了' });
       }
-      if (req.method === 'GET' && p === '/api/ping') return send(res, 200, { app: 'session-board', version: VERSION, pid: process.pid });
+      if (req.method === 'GET' && p === '/api/ping') return send(res, 200, Object.assign({ app: 'session-board', version: VERSION, pid: process.pid }, restartQueue ? { restartQueued: true } : {}));
       if (!p.startsWith('/api/')) return send(res, 404, { error: 'not found' });
 
       // A PDF in the preview (also an Office file turned into one): the browser's PDF viewer saves what it shows under
@@ -3237,33 +3298,29 @@ function createServer(token, port, deps = {}) {
       // starts again on the newest installed version of itself. Typed in a conversation on the board, /session-board could
       // never do this - that conversation is busy with it, and stopping the board ends it before it could start the new
       // one (asked 2026-11-20). From the page, no conversation is in the way: refused only while one is working (the same
-      // rule as /api/shutdown). A small helper, detached so it outlives this process, waits for it to end and starts the
-      // new one (scripts/start.js --after).
+      // rule as /api/shutdown). Asked from a conversation (/session-board, 0.55.0): its own background work, its reply
+      // over, is not in the way, and with whenIdle the board waits for the rest itself (restartBlockers, restartJoin). A
+      // small helper, detached so it outlives this process, waits for it to end and starts the new one (restartNow).
       if (p === '/api/restart') {
-        const inst = (deps.pluginsInstalled || Plugins.installed)();
-        const root = deps.boardRoot || Plugins.rootOf('session-board', inst, __dirname) || __dirname;
-        let newest = VERSION; try { newest = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8')).version || VERSION; } catch (e) {}
-        if (!newer(newest, VERSION)) {
+        // body: onlyIfNewer (the page's button), sameToo (start again on the same version: /session-board, so the board
+        // runs what is on disk now), from (the conversation asking: process.env.CLAUDE_CODE_SESSION_ID - its background
+        // work does not hold it back), whenIdle (something in the way: 202, and the board restarts by itself once it is not)
+        const plan = restartPlan();
+        if (!newer(plan.newest, VERSION) && !(body.sameToo === true && plan.newest === VERSION)) {
           // the same version, or an older one installed (its start.js would not know --after: nothing would come back up)
-          if (body.onlyIfNewer === true || newest === VERSION) return send(res, 200, { ok: true, restarted: false, version: VERSION });
-          return send(res, 409, { ok: false, error: '裝好的看板 ' + newest + ' 比正在跑的 ' + VERSION + ' 舊，不換回去', version: VERSION, newest });
+          if (body.onlyIfNewer === true || plan.newest === VERSION) return send(res, 200, { ok: true, restarted: false, version: VERSION });
+          return send(res, 409, { ok: false, error: '裝好的看板 ' + plan.newest + ' 比正在跑的 ' + VERSION + ' 舊，不換回去', version: VERSION, newest: plan.newest });
         }
-        const active = working();
-        if (active.length) return send(res, 409, { ok: false, active, version: VERSION, newest });
-        try {
-          spawn(process.execPath, [path.join(root, 'scripts', 'start.js'), '--after', String(process.pid), '--port', String(port)],
-            { detached: true, stdio: 'ignore', windowsHide: true, cwd: root }).on('error', () => {}).unref();
-        } catch (e) { return send(res, 500, { ok: false, error: '重開的小程式起不來：' + String(e.message || e).slice(0, 200) }); }
-        send(res, 200, { ok: true, restarted: true, from: VERSION, to: newest });
-        // marked as restarting: for a short while the keep-alive task does not start the old one in the moment between (the
-        // helper's start takes the mark away; one that never comes up is started by the keep-alive task once the mark is old,
-        // lib/keepalive.js RESTARTING_MS); and looked at once more - a conversation that began working since is not cut
-        try { fs.mkdirSync(path.dirname(RESTARTING), { recursive: true }); fs.writeFileSync(RESTARTING, String(Date.now())); } catch (e) {}
-        setTimeout(() => {
-          if (channels.active().length) { try { fs.unlinkSync(RESTARTING); } catch (e) {} return; }   // called off: the page, seeing this version still answer, says so (about 5 s)
-          channels.shutdown(); osExit(0);
-        }, 300);
-        return;
+        const from = typeof body.from === 'string' ? body.from.slice(0, 80) : '';
+        const q = { froms: new Set(from ? [from] : []), sameToo: body.sameToo === true, until: Date.now() + RESTART_WAIT_MS, whenIdle: body.whenIdle === true, timer: null };
+        if (restartBlockers(q.froms).length) {
+          if (!q.whenIdle) return send(res, 409, { ok: false, active: restartBlockers(q.froms), version: VERSION, newest: plan.newest });
+          restartJoin(q);
+          const w = restartQueue;
+          return send(res, 202, { ok: true, restarted: false, queued: true, active: restartBlockers(w.froms), waitMinutes: Math.max(1, Math.round((w.until - Date.now()) / 60000)), version: VERSION, newest: plan.newest });
+        }
+        restartNow(plan, q);
+        return send(res, 200, { ok: true, restarted: true, from: VERSION, to: plan.newest });
       }
       if (p === '/api/shutdown') {
         // Stopping the board ends every conversation process it runs, and with
@@ -3272,6 +3329,7 @@ function createServer(token, port, deps = {}) {
         // refused while anything is active, unless explicitly forced.
         const active = working();
         if (active.length && body.force !== true) return send(res, 409, { ok: false, active });
+        stopping = true; restartCancel();   // a restart waiting, or in its last 300 ms, does not start it again
         send(res, 200, { ok: true });
         channels.shutdown();
         setTimeout(() => osExit(0), 100);

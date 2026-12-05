@@ -7,8 +7,9 @@
 //   node start.js --after <pid>   wait for that board process to end, then start (what the board's 「有新版本，點我更新」 runs)
 //   node start.js --refresh  bring the installed plugins of this marketplace up to date (plugin-manager's update-all.js,
 //                            the same as the board's own "update plugins"), restart the board so it runs what is on
-//                            disk now, and say whether it is reachable on Tailscale again. Restarting is refused - and
-//                            nothing is restarted - while a conversation on the board would lose work (like --stop).
+//                            disk now, and say whether it is reachable on Tailscale again. While a conversation on the
+//                            board would lose work, the board is not restarted now: it waits for them by itself (up to
+//                            30 minutes) and restarts then, and this ends at once saying so ("restart queued").
 // The server is started detached, so it outlives the session that started it.
 const http = require('http');
 const fs = require('fs');
@@ -67,6 +68,7 @@ let boardRoot = path.join(__dirname, '..');
     console.log(running ? `running  version=${running.version} pid=${running.pid}  ${url}` : 'not running');
     process.exit(running ? 0 : 1);
   }
+  let queued = false;   // --refresh: the board restarts by itself once what is in the way is done
   if (args.has('--refresh')) {
     // 1. the plugins. Given 110 s: this runs inside a skill's "!" command, whose own time limit is not known here
     //    (HYPOTHESIS: about two minutes) - cut off by that, it would say nothing; cut off by this, it says so. Seen
@@ -89,22 +91,49 @@ let boardRoot = path.join(__dirname, '..');
       // newest one (on the developer's machine, the monorepo copy - the same as here)
       boardRoot = Plugins.rootOf('session-board', Plugins.installed(), path.join(__dirname, '..')) || boardRoot;
     }
-    // 2. the board: stopped (never forced), so the start below runs the code on disk now. Asked a few times: right after
-    //    the update the board can be slow to answer (seen 2026-11-19: no answer within the 1.5 s the request waits).
+    // 2. the board started again, so it runs the code on disk now - asked of the board itself (server.js /api/restart
+    //    sameToo), as the conversation this runs in (asked 2026-12-05: 「不要被你自己卡住」 - typed in a conversation on the
+    //    board, /session-board was always refused: that conversation was working, running it). Anything in the way,
+    //    this conversation's own reply too, the board waits for by itself (whenIdle) and then restarts; this ends at once,
+    //    so nothing is left waiting here. Asked a few times: right after the update the board can be slow to answer
+    //    (seen 2026-11-19: no answer within the 1.5 s the request waits).
     if (running) {
-      let r = null;
-      for (let i = 0; i < 4 && !r; i++) { r = await request('POST', '/api/shutdown', token, { force: false }); if (!r) await sleep(1000); }
-      if (!r) { console.error('board: no answer to the request to stop; it keeps running ' + running.version); process.exit(1); }
-      if (r && r.status === 409 && r.body && Array.isArray(r.body.active)) {
-        console.log('board: NOT restarted - ' + r.body.active.length + ' conversation(s) on it would lose work:');
-        for (const a of r.body.active) console.log('  - ' + a.status + ': ' + String(a.title || a.sessionId).slice(0, 60));
-        console.log('It keeps running ' + running.version + '. Run /session-board again once they are done (an assistant must not add --force on its own).');
-        process.exit(2);
+      const me = process.env.CLAUDE_CODE_SESSION_ID || '';
+      let q = null;
+      for (let i = 0; i < 4 && !q; i++) { q = await request('POST', '/api/restart', token, { sameToo: true, whenIdle: true, from: me }); if (!q) await sleep(1000); }
+      if (q && q.status === 202 && q.body && q.body.queued) {
+        console.log('board: restart queued - it keeps running ' + running.version + ' until these are done, then restarts by itself (it waits up to ' + q.body.waitMinutes + ' minutes):');
+        for (const a of q.body.active || []) console.log('  - ' + a.status + ': ' + (me && a.sessionId === me ? 'this conversation (once this reply is over)' : String(a.title || a.sessionId).slice(0, 60)));
+        queued = true;
+      } else if (q && q.status === 200 && q.body && q.body.restarted) {
+        // the board's own helper starts the new one: waited for here, up to 30 s
+        // (a conversation that began working in its last moment: called off and waited for again - it says restartQueued)
+        let back = null, later = false;
+        for (let i = 0; i < 60 && !back && !later; i++) { await sleep(500); const b = await ping(); if (b && b.pid !== running.pid) back = b; else if (b && b.restartQueued) later = true; }
+        if (later) {
+          console.log('board: restart queued - a conversation began working just as it was restarting; it keeps running ' + running.version + ' until that is done, then restarts by itself');
+          queued = true;
+        } else if (!back) { console.error('board: asked to restart (' + q.body.from + ' -> ' + q.body.to + ') but no new one answered within 30 s. See ' + LOG); process.exit(1); }
+        else { console.log('board: restarted ' + running.version + ' -> ' + back.version); running = back; }
+      } else if (q && q.status === 409 && q.body && q.body.error) {
+        console.log('board: NOT restarted - ' + q.body.error); process.exit(2);
+      } else {
+        // a board from before 0.55.0 (it knows neither sameToo nor whenIdle), or one that gave no usable answer to 4 asks:
+        // stopped as before 0.55.0 - never forced (anything working: refused, said, nothing stopped) - and started below
+        let r = null;
+        for (let i = 0; i < 4 && !r; i++) { r = await request('POST', '/api/shutdown', token, { force: false }); if (!r) await sleep(1000); }
+        if (!r) { console.error('board: no answer to the request to stop; it keeps running ' + running.version); process.exit(1); }
+        if (r && r.status === 409 && r.body && Array.isArray(r.body.active)) {
+          console.log('board: NOT restarted - ' + r.body.active.length + ' conversation(s) on it would lose work:');
+          for (const a of r.body.active) console.log('  - ' + a.status + ': ' + String(a.title || a.sessionId).slice(0, 60));
+          console.log('It keeps running ' + running.version + '. Run /session-board again once they are done (an assistant must not add --force on its own).');
+          process.exit(2);
+        }
+        for (let i = 0; i < 60 && await ping(); i++) await sleep(150);
+        if (await ping()) { console.error('board: asked to stop (answer ' + r.status + ') but still running after 9 s'); process.exit(1); }
+        console.log('board: stopped ' + running.version + ', starting again');
+        running = null;
       }
-      for (let i = 0; i < 60 && await ping(); i++) await sleep(150);
-      if (await ping()) { console.error('board: asked to stop (answer ' + r.status + ') but still running after 9 s'); process.exit(1); }
-      console.log('board: stopped ' + running.version + ', starting again');
-      running = null;
     }
   }
   if (args.has('--stop')) {
@@ -150,10 +179,11 @@ let boardRoot = path.join(__dirname, '..');
   console.log(`session-board ${running.version} (pid ${running.pid})`);
   // A server started before a plugin update keeps serving the old code.
   const mine = require(path.join(boardRoot, '.claude-plugin', 'plugin.json')).version;
-  if (running.version !== mine) console.log(`NOTE: the running server is ${running.version}, this plugin is ${mine}. Run with --stop, then start again, to switch.`);
+  if (running.version !== mine && !queued) console.log(`NOTE: the running server is ${running.version}, this plugin is ${mine}. Run with --stop, then start again, to switch.`);
   console.log(url);
   // 3. Tailscale: the board listens there again by itself when the setting is on (server.js keepRemote); wait for it a little
-  if (args.has('--refresh')) {
+  if (args.has('--refresh') && queued) console.log('tailscale: not checked now - the board listens there again by itself once it has restarted');
+  else if (args.has('--refresh')) {
     let rm = null;
     for (let i = 0; i < 20; i++) {
       const c = await request('GET', '/api/config', token);

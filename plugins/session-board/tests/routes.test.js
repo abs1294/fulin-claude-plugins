@@ -2776,20 +2776,22 @@ test('「有新版本，點我更新」 restart: only onto a newer version, neve
   busy = [];
   const r2 = await b.call({ onlyIfNewer: true });
   assert.deepStrictEqual(r2.json, { ok: true, restarted: true, from: VERSION, to: '99.0.0' });
+  const MARK = require('../lib/keepalive').RESTARTING;
+  assert.ok(fs.existsSync(MARK), 'marked restarting: the keep-alive task does not start the old one in between (for a while only)');
+  assert.strictEqual(spawned.length, 0, 'the helper not yet: first looked at once more');
+  await new Promise((r) => setTimeout(r, 400));
   assert.strictEqual(spawned.length, 1);
   assert.strictEqual(spawned[0].args[0], path.join(newer, 'scripts', 'start.js'));
   assert.deepStrictEqual(spawned[0].args.slice(1, 3), ['--after', String(process.pid)]);
   assert.ok(spawned[0].opts.detached === true && spawned[0].opts.stdio === 'ignore', 'detached: it outlives the board');
-  const MARK = require('../lib/keepalive').RESTARTING;
-  assert.ok(fs.existsSync(MARK), 'marked restarting: the keep-alive task does not start the old one in between (for a while only)');
-  await new Promise((r) => setTimeout(r, 400));
   assert.deepStrictEqual([shut, exited], [1, [0]], 'then the board ends');
-  // a conversation that began working in the moment before it ends: called off, the mark taken away
+  // a conversation that began working in the moment before it ends: called off, the mark taken away, and no helper left
+  // behind waiting for this process to end (it would start the board again after any later stop - review 2026-12-05)
   const r3 = await b.call({ onlyIfNewer: true });
   assert.strictEqual(r3.json.restarted, true);
   busy = [{ sessionId: 'y', title: '剛開始做', status: 'busy', tasks: 0 }];
   await new Promise((r) => setTimeout(r, 400));
-  assert.deepStrictEqual([shut, exited.length, fs.existsSync(MARK)], [1, 1, false], 'not cut, not ended');
+  assert.deepStrictEqual([spawned.length, shut, exited.length, fs.existsSync(MARK)], [1, 1, 1, false], 'not cut, not ended, nothing started');
   busy = [];
   b.s.close();
   // an older board installed than the one running: never gone back to (its start.js would not know --after)
@@ -2798,7 +2800,7 @@ test('「有新版本，點我更新」 restart: only onto a newer version, neve
   assert.deepStrictEqual((await c.call({ onlyIfNewer: true })).json, { ok: true, restarted: false, version: VERSION });
   const r4 = await c.call({});
   assert.deepStrictEqual([r4.status, r4.json.newest], [409, '0.0.1']);
-  assert.strictEqual(spawned.length, 2, 'nothing more started');
+  assert.strictEqual(spawned.length, 1, 'nothing more started');
   // a check made while another board version was running: not shown, asked again
   const cfg = require('../lib/config');
   cfg.setValue('autoState', { check: { day: '2026-11-20', at: 1, ok: true, behind: [{ name: 'x' }], board: { running: '0.0.1', newest: '0.0.2' }, need: true } });
@@ -2806,6 +2808,103 @@ test('「有新版本，點我更新」 restart: only onto a newer version, neve
   assert.strictEqual(au.check, null, 'not shown');
   assert.ok((cfg.value('autoState', {}) || {}).check, 'a read changes nothing (the next round asks again: lib/auto.js)');
   c.s.close();
+});
+
+test('restart asked from a conversation (asked 2026-12-05: 「不要被你自己卡住」): its own background work is not in the way; whenIdle waits on the board, not on a script', async () => {
+  const VERSION = require('../.claude-plugin/plugin.json').version;
+  const spawned = [], exited = []; let shut = 0, busy = [];
+  const ch = Object.create(channels); ch.active = () => busy; ch.shutdown = () => { shut++; };
+  const root = (v) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-rs-')); fs.mkdirSync(path.join(d, '.claude-plugin')); fs.writeFileSync(path.join(d, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: v })); return d; };
+  const mk = async (boardRoot, extra) => {
+    const o = Object.assign({}, out, { spawn: (bin, args, opts) => { spawned.push({ bin, args, opts }); const e = new (require('events'))(); e.unref = () => {}; return e; }, exit: (c) => exited.push(c) });
+    const pp = await freePort(); const s = createServer(TOKEN, pp, Object.assign({ channels: ch, noTimers: true, noSchedules: true, out: o, boardRoot, restartPollMs: 40, restartWaitMs: 2000 }, extra || {}));
+    await new Promise((r) => s.listen(pp, '127.0.0.1', r));
+    const post = (p, body) => new Promise((resolve) => { const b = Buffer.from(JSON.stringify(body)); const q = http.request({ host: '127.0.0.1', port: pp, path: p, method: 'POST', headers: { 'x-board-token': TOKEN, 'content-type': 'application/json', 'content-length': b.length } }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(d) })); }); q.end(b); });
+    const call = (body) => post('/api/restart', body);
+    const ping = () => new Promise((resolve) => http.get({ host: '127.0.0.1', port: pp, path: '/api/ping' }, (res) => { let d = ''; res.on('data', (x) => { d += x; }); res.on('end', () => resolve(JSON.parse(d))); }));
+    return { s, call, post, ping };
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const MARK = require('../lib/keepalive').RESTARTING;
+  const b = await mk(root('99.0.0'));
+  try {
+    // the asking conversation, its reply over, with background work (what held the restart back for 12 minutes): not in the way
+    busy = [{ sessionId: 'me', title: '我自己', status: 'background', tasks: 1 }];
+    assert.strictEqual((await b.call({ onlyIfNewer: true })).status, 409, 'not named as the one asking: in the way, as before');
+    const r1 = await b.call({ onlyIfNewer: true, from: 'me' });
+    assert.deepStrictEqual([r1.status, r1.json.restarted], [200, true]);
+    await wait(400);
+    assert.deepStrictEqual([spawned.length, shut, exited], [1, 1, [0]], 'restarted, though its background work was still going');
+    // still in its reply (cut, the reply is lost), or another one working: in the way; with whenIdle the board waits itself
+    busy = [{ sessionId: 'me', title: '我自己', status: 'busy', tasks: 0 }, { sessionId: 'other', title: '別人', status: 'background', tasks: 2 }];
+    const r2 = await b.call({ sameToo: true, whenIdle: true, from: 'me' });
+    assert.deepStrictEqual([r2.status, r2.json.queued, r2.json.active.map((a) => a.sessionId)], [202, true, ['me', 'other']]);
+    assert.strictEqual((await b.ping()).restartQueued, true, 'said by the ping, nothing about who');
+    await wait(200);
+    assert.strictEqual(spawned.length, 1, 'nothing started while they work');
+    busy = [{ sessionId: 'me', title: '我自己', status: 'background', tasks: 1 }, { sessionId: 'other', title: '別人', status: 'background', tasks: 2 }];
+    await wait(200);
+    assert.strictEqual(spawned.length, 1, 'the other one still has work going: waited for');
+    busy = [{ sessionId: 'me', title: '我自己', status: 'background', tasks: 1 }];   // its reply over, the other done
+    await wait(700);
+    assert.deepStrictEqual([spawned.length, shut, exited.length], [2, 2, 2], 'then restarted by the board itself');
+    assert.strictEqual((await b.ping()).restartQueued, undefined);
+    assert.ok(fs.existsSync(MARK));
+    // asked again while it waits: joins it (both conversations, their replies over, are not in the way - review
+    // 2026-12-05: the later one took the place of the first); a request refused takes nothing back
+    busy = [{ sessionId: 'me', title: '我自己', status: 'busy', tasks: 0 }, { sessionId: 'you', title: '另一個', status: 'busy', tasks: 0 }];
+    assert.strictEqual((await b.call({ whenIdle: true, from: 'me' })).status, 202);
+    const j2 = await b.call({ whenIdle: true, from: 'you' });
+    assert.deepStrictEqual([j2.status, j2.json.active.map((a) => a.sessionId)], [202, ['me', 'you']]);
+    assert.strictEqual((await b.call({ onlyIfNewer: true })).status, 409);
+    assert.strictEqual((await b.ping()).restartQueued, true, 'a refused request takes nothing back');
+    busy = [{ sessionId: 'me', title: '我自己', status: 'background', tasks: 1 }, { sessionId: 'you', title: '另一個', status: 'background', tasks: 1 }];
+    await wait(700);
+    assert.deepStrictEqual([spawned.length, exited.length], [3, 3], 'neither one\'s background work in the way');
+    // called off in its last moment (one began working): no helper started, and waited for again - not dropped (review
+    // 2026-12-05: /session-board had said it restarts by itself)
+    busy = [{ sessionId: 'other', title: '別人', status: 'busy', tasks: 0 }];
+    assert.strictEqual((await b.call({ whenIdle: true, from: 'me' })).status, 202);
+    busy = [];
+    await wait(150);
+    busy = [{ sessionId: 'other', title: '別人', status: 'busy', tasks: 0 }];
+    await wait(450);
+    assert.deepStrictEqual([spawned.length, exited.length, (await b.ping()).restartQueued, fs.existsSync(MARK)], [3, 3, true, false], 'called off, waiting again');
+    busy = [];
+    await wait(700);
+    assert.deepStrictEqual([spawned.length, exited.length, (await b.ping()).restartQueued], [4, 4, undefined], 'restarted once it was done');
+    // given up after its time
+    busy = [{ sessionId: 'other', title: '別人', status: 'busy', tasks: 0 }];
+    assert.strictEqual((await b.call({ whenIdle: true, from: 'me' })).status, 202);
+    await wait(2300);
+    assert.deepStrictEqual([spawned.length, (await b.ping()).restartQueued], [4, undefined], 'not restarted, no longer waiting');
+    // without whenIdle: refused as before, nothing waits
+    const r3 = await b.call({ from: 'me' });
+    assert.deepStrictEqual([r3.status, (await b.ping()).restartQueued], [409, undefined]);
+  } finally { busy = []; b.s.close(); }
+  // sameToo: started again on the same version (/session-board: the code on disk now); never onto an older one
+  const c = await mk(root(VERSION));
+  try {
+    assert.deepStrictEqual((await c.call({})).json, { ok: true, restarted: false, version: VERSION }, 'not asked: the same version is not restarted');
+    const r4 = await c.call({ sameToo: true, from: 'me' });
+    assert.deepStrictEqual([r4.status, r4.json.restarted, r4.json.to], [200, true, VERSION]);
+  } finally { c.s.close(); }
+  const d = await mk(root('0.0.1'));
+  try { assert.strictEqual((await d.call({ sameToo: true, whenIdle: true })).status, 409, 'an older one: never'); } finally { d.s.close(); }
+  // the board stopped (/api/shutdown) while a restart waits: it stays stopped (review 2026-12-05: the queued one could
+  // start the helper in the stop's last 100 ms, and the helper would start the board again)
+  await wait(400);   // the sameToo restart above ends its last 300 ms first (it counts in spawned / exited too)
+  const e = await mk(root('99.0.0'));
+  try {
+    busy = [{ sessionId: 'other', title: '別人', status: 'busy', tasks: 0 }];
+    assert.strictEqual((await e.call({ whenIdle: true, from: 'me' })).status, 202);
+    const n = spawned.length, x = exited.length;
+    assert.strictEqual((await e.post('/api/shutdown', { force: true })).status, 200);
+    busy = [];
+    await wait(500);
+    assert.deepStrictEqual([spawned.length, exited.length, (await e.ping()).restartQueued], [n, x + 1, undefined], 'only the stop: no helper to start it again');
+  } finally { busy = []; e.s.close(); }
+  await wait(400);
 });
 
 test('phone notifications: the key to subscribe with, a phone taken on and off, a test sent to it', async () => {
