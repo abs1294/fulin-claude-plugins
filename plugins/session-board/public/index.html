@@ -1794,14 +1794,15 @@
     :root[data-skin] .side-nav .item .dot[class="dot"], :root[data-skin] .side-nav .item .dot[style] { display: none; }
     :root[data-skin] .side-nav .item .grip { grid-column: 4; grid-row: 1; height: 18px; }
     :root[data-skin] .side-nav .item .m { display: none; }
-    /* The places as tiles, five to a row: a bigger icon with its name under it, on one line (asked 2026-12-01: "左上方 menu
+    /* The places as tiles, in one row: a bigger icon with its name under it, on one line (asked 2026-12-01: "左上方 menu
        bar 的部分我想改成 Icon"). The line under each name stays its hover text; its dot sits at the icon's corner; it is still
        dragged to another place (the grip is not drawn - the tile itself is held). */
     /* the narrowest column (240) leaves a tile about 48px: the gaps and side room shrink with it so a four-character name
        (新手導覽) still fits on its line */
-    /* One row that turns like a carousel (asked 2026-12-02: "這邊做輪盤" - one row, sliding left and right): five seen at a
-       time where five names fit whole, else four (or three); the rest a swipe, a turn of the wheel or an arrow away; each
-       stop starts on a whole tile. The count is the page's (--per, navArrows): it is what fits the longest name. */
+    /* One row that turns like a carousel (asked 2026-12-02: "這邊做輪盤" - one row, sliding left and right): all of them
+       where the column is wide enough for all with the longest name whole (asked 2026-12-05: "都拉這麼寬了，為什麼不把全部
+       的圖示一次顯示出來" - it stopped at five however wide), and no arrows; else as many as fit (three at least), the rest a
+       swipe, a turn of the wheel or an arrow away; each stop starts on a whole tile. The count is the page's (--per, navArrows). */
     :root[data-skin] .side-nav { --room: calc(var(--side-w, 324px) - 240px); --gap: clamp(1px, calc(var(--room) / 12), 4px); --pad: clamp(2px, calc(var(--room) / 8 + 2px), 8px); display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - (var(--per, 5) - 1) * var(--gap)) / var(--per, 5)); gap: var(--gap); padding: 4px var(--pad) 8px; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scroll-padding-inline: var(--pad); overscroll-behavior-x: contain; scrollbar-width: none; }
     :root[data-skin] .side-nav::-webkit-scrollbar { display: none; }
     :root[data-skin] .side-nav .item { scroll-snap-align: start; }
@@ -3612,14 +3613,18 @@ function navRoller() {
   const nav = document.querySelector('.side-nav'), prev = $('navPrev'), next = $('navNext');
   if (!nav || !prev || !next) return;
   const wrap = nav.parentElement;
-  // the most tiles (5, 4, 3) a width holds with the longest name whole
-  const perFor = (inner, w, gap) => { let p = 5; while (p > 3 && (inner - (p - 1) * gap) / p < w + 4) p--; return p; };
+  // the most tiles a width holds with the longest name whole: all there are at most, three at least (not five at most -
+  // asked 2026-12-05: a column dragged wide still showed five and arrows)
+  const perFor = (inner, w, gap, all) => { let p = Math.max(1, all); while (p > 3 && (inner - (p - 1) * gap) / p < w + 4) p--; return p; };
   // how many fit, and whether arrows are wanted: only on a change of size, look, text size or items. The row's own side
   // padding (without the arrows' narrower one: whether arrows are wanted is judged on the whole width) is read off a
   // hidden probe inside the row - the row's own style is never changed to measure it (review 2026-12-02: taking the
   // arrows' padding off and on again cut a scroll at the right end short, and WebKit scrolled on and on)
+  // (says whether which places are shown, how many are seen, or the arrows changed - one more shown with the count and
+  // arrows as they were still pushes those after it on: review 2026-12-05. Which, not in what order: one moved with
+  // Alt+arrow or dragged stays where you put it, the row not rolled back to the page you are on)
   const navFit = () => {
-    const shown = [...nav.querySelectorAll(':scope > .item:not([hidden])')];
+    const shown = [...nav.querySelectorAll(':scope > .item:not([hidden])')], sig = () => nav.style.getPropertyValue('--per') + ' ' + wrap.classList.contains('rolling'), was = sig();
     const on = getComputedStyle(nav).display === 'grid' && wrap.clientWidth > 0;
     let arrows = false;
     if (on) {
@@ -3629,17 +3634,19 @@ function navRoller() {
       nav.appendChild(pr); const pad = parseFloat(getComputedStyle(pr).paddingLeft) || 0; pr.remove();
       const aw = (parseFloat(ws.getPropertyValue('--aw')) || 22) + 2, rp = parseFloat(ws.getPropertyValue('--rp')) || 2;
       let w = 0; for (const t of shown) { const n = t.querySelector('.t'); if (!n) continue; const g = document.createRange(); g.selectNodeContents(n); w = Math.max(w, g.getBoundingClientRect().width / k); }
-      let per = perFor(wrap.clientWidth - 2 * pad, w, gap);
+      let per = perFor(wrap.clientWidth - 2 * pad, w, gap, shown.length);
       arrows = shown.length > per;
-      if (arrows) per = perFor(wrap.clientWidth - 2 * aw - 2 * rp, w, gap);
+      if (arrows) per = perFor(wrap.clientWidth - 2 * aw - 2 * rp, w, gap, shown.length);
       if (nav.style.getPropertyValue('--per') !== String(per)) nav.style.setProperty('--per', String(per));
     }
     if (wrap.classList.contains('rolling') !== arrows) wrap.classList.toggle('rolling', arrows);
     if (prev.hidden === arrows) prev.hidden = !arrows; if (next.hidden === arrows) next.hidden = !arrows;
+    const ids = shown.map((t) => t.id).sort().join(), had = nav._navShown; nav._navShown = ids;   // (the places shown the last time)
+    return was !== sig() || had !== ids;
   };
   // which end can be pressed (a scroll changes only this), and the focus handed on from an arrow that can no longer be
-  const navEnds = () => {
-    const had = document.activeElement, arrows = !next.hidden;
+  const navEnds = (had = document.activeElement) => {
+    const arrows = !next.hidden;
     const max = nav.scrollWidth - nav.clientWidth, p = !arrows || nav.scrollLeft <= 1, q = !arrows || nav.scrollLeft >= max - 1;
     if (prev.disabled !== p) prev.disabled = p; if (next.disabled !== q) next.disabled = q;
     if ((had === prev && (p || prev.hidden)) || (had === next && (q || next.hidden))) {
@@ -3647,7 +3654,9 @@ function navRoller() {
       if (t) t.focus({ preventScroll: true });
     }
   };
-  navArrows = () => { navFit(); navEnds(); };
+  // (the focus read before: an arrow hidden by navFit has already lost it in Edge - review 2026-12-05; and the page you
+  // are on brought back into sight when the count changed: the tile shown when 收件 came in pushed it out - review 2026-12-05)
+  navArrows = () => { const had = document.activeElement, changed = navFit(); navEnds(had); if (changed) navShowActive(true); };
   const how = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
   const tile = () => { const t = nav.querySelector(':scope > .item:not([hidden])'); return t ? t.getBoundingClientRect().width / (VP.rectPerCss || 1) + parseFloat(getComputedStyle(nav).columnGap || 0) : 60; };
   prev.addEventListener('click', () => nav.scrollBy({ left: -nav.clientWidth, behavior: how() }));
@@ -13863,7 +13872,9 @@ async function poll() {
     if (beats % 5 === 0 || !sideQuotaData) loadSideQuota(); else drawSideQuota();   // asked every 15 seconds; the countdown is redrawn every poll
     if (beats % 5 === 0) await loadKeep();
     inboxCounts = r.data.inbox;
-    $('inboxBtn').hidden = !inboxCounts;
+    // (shown or hidden: the row of places counted again now - drawList above counted it before; all shown, the one more
+    // could not be reached for a poll - review 2026-12-05)
+    if ($('inboxBtn').hidden !== !inboxCounts) { $('inboxBtn').hidden = !inboxCounts; navArrows(); }
     if (inboxCounts) {
       $('inboxDot').className = 'dot' + (inboxCounts.unread ? ' yours' : '');
       $('inboxSub').textContent = inboxCounts.valid ? inboxCounts.valid + ' 件要你處理' : inboxCounts.pending ? inboxCounts.pending + ' 串還沒判讀' : '沒有要你處理的';
