@@ -51,16 +51,17 @@ test('under a tenth of the period gone: by the share used alone (asked 2026-12-0
   assert.strictEqual(quotaHeat(15, 10), 'warm');
 });
 
-test('when it runs out at this pace (asked 2026-12-04: 照這個速度約兩天後用完): one unit, rounded down', () => {
+test('when it runs out at this pace (asked 2026-12-04, shortened 2026-12-05: 約 2 天後用完): one unit, rounded down', () => {
   const W7 = QUOTA_SPAN['7 天'], H5 = QUOTA_SPAN['5 小時'];
-  assert.strictEqual(quotaRunOut(45, 200 / 7, W7), '照這個速度約 2 天後用完');      // 2 days gone, 45% used: 2.4 more
-  assert.strictEqual(quotaRunOut(88, 200 / 7, W7), '照這個速度約 6 小時後用完');    // the coworker's case: 6.5 hours
-  assert.strictEqual(quotaRunOut(40, 20, H5), '照這個速度約 1 小時後用完');         // 1 hour gone, 40%: 1.5 more
-  assert.strictEqual(quotaRunOut(90, 10, H5), '照這個速度約 3 分鐘後用完');         // 30 minutes, 90%: 3.3 more
-  assert.strictEqual(quotaRunOut(99, 10, H5), '照這個速度不到 1 分鐘後用完');      // 18 seconds: not said as a minute
+  assert.strictEqual(quotaRunOut(45, 200 / 7, W7), '約 2 天後用完');      // 2 days gone, 45% used: 2.4 more
+  assert.strictEqual(quotaRunOut(88, 200 / 7, W7), '約 6 小時後用完');    // the coworker's case: 6.5 hours
+  assert.strictEqual(quotaRunOut(40, 20, H5), '約 1 小時後用完');         // 1 hour gone, 40%: 1.5 more
+  assert.strictEqual(quotaRunOut(90, 10, H5), '約 3 分鐘後用完');         // 30 minutes, 90%: 3.3 more
+  assert.strictEqual(quotaRunOut(99, 10, H5), '不到 1 分鐘就用完');      // 18 seconds: not said as a minute
   // never said later than it would run out (nor so than the reset), wherever it is said (used past the time gone)
   for (const span of [W7, H5]) for (let tp = 10; tp < 100; tp += 0.7) for (let pct = Math.floor(tp) + 1; pct < 100; pct++) {
     const t = quotaRunOut(pct, tp, span), m = t.match(/約 (\d+) (天|小時|分鐘)/), real = (tp / 100) * span * (100 - pct) / pct;
+    assert.ok(/^(約 \d+ (天|小時|分鐘)後用完|不到 1 分鐘就用完)$/.test(t), t);   // the short form only (no 照這個速度)
     if (!m) { assert.ok(/不到 1 分鐘/.test(t) && real < 60e3, t + ' for ' + real); continue; }
     const said = m[1] * { 天: 86400e3, 小時: 3600e3, 分鐘: 60e3 }[m[2]];
     assert.ok(said <= real && real < span * (1 - tp / 100), pct + '% at ' + tp + '%: ' + m[0] + ' is past ' + real);

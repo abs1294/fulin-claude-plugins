@@ -58,7 +58,7 @@ function waitFor(file = FILE, now = Date.now()) {
   return { error: '額度資料太舊，不知道現在的額度（有問答結束時 cc-statusline 才會再查）。請直接選一個時間' };
 }
 
-// Asked for by hand (the ↻ beside 「N 分鐘前的數字」, asked 2026-11-28): cc-statusline asks Claude Code now - the board does
+// Asked for by hand (the ↻ beside 「N 分鐘前」, asked 2026-11-28): cc-statusline asks Claude Code now - the board does
 // not ask itself (usage is gathered only by cc-statusline: its `hooks/account-limits.js --refresh`, 1.11.0 on). That one
 // does not ask again within 30 seconds of the last asking, and waits for one under way; here, presses while one is under
 // way are that one.

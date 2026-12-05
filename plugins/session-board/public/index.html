@@ -751,7 +751,7 @@
   .sq .sl { color: var(--dim); white-space: nowrap; }
   .sq b { font-variant-numeric: tabular-nums; }
   .sq .sr { grid-column: 1 / -1; color: var(--faint); margin-top: -1px; }
-  /* ↻ beside 「N 分鐘前的數字」: a small grey chip in the card's own colours (the blue of the other buttons stood out and,
+  /* ↻ beside 「N 分鐘前」: a small grey chip in the card's own colours (the blue of the other buttons stood out and,
      44 px tall on a phone, made the line twice its height - 2026-11-28); turning while it asks */
   .side-quota .sr:has(.sq-ask), .sq-t:has(.sq-ask) { display: flex; align-items: center; flex-wrap: wrap; column-gap: 6px; }
   .btn.sq-ask { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; min-width: 0; min-height: 0; padding: 0; margin: -4px 0; border-radius: var(--r-s); background: color-mix(in srgb, var(--ink) 8%, var(--bg)); color: var(--dim); vertical-align: middle; flex: none; }
@@ -13730,11 +13730,12 @@ function quotaHeat(pct, timePct) {
 // When it runs out if used on as fast as so far (asked 2026-12-04: 「照這個速度約兩天後用完」, not "N points faster"):
 // the use so far over the time gone, carried on. Said only when that is before the reset - the same as used faster than
 // the time (pct > timePct). One unit, rounded down, so never later than it would be (nor than the reset): 2.9 days is
-// 「約 2 天」, under a day hours, under an hour minutes, under a minute 「不到 1 分鐘」. (Used up: said by the caller, at
-// any time - review 2026-12-04: in the first tenth it was not said.)
+// 「約 2 天」, under a day hours, under an hour minutes, under a minute 「不到 1 分鐘就用完」. (Used up: said by the caller, at
+// any time - review 2026-12-04: in the first tenth it was not said.) Shorter on the card (asked 2026-12-05: 「約 2 天後用完·27 分鐘前」,
+// no 「照這個速度」 nor 「的數字」): the title keeps 「照這個速度」.
 function quotaRunOut(pct, timePct, span) {
   const min = Math.floor((timePct / 100) * span * (100 - pct) / pct / 60e3), d = Math.floor(min / 1440), h = Math.floor(min / 60);
-  return '照這個速度' + (d ? '約 ' + d + ' 天' : h ? '約 ' + h + ' 小時' : min ? '約 ' + min + ' 分鐘' : '不到 1 分鐘') + '後用完';
+  return d ? '約 ' + d + ' 天後用完' : h ? '約 ' + h + ' 小時後用完' : min ? '約 ' + min + ' 分鐘後用完' : '不到 1 分鐘就用完';
 }
 function drawSideQuota() {
   const box = $('sideQuota'), q = sideQuotaData || {};
@@ -13753,7 +13754,7 @@ function drawSideQuota() {
     if (out) sr.append(el('span', 'sq-sep', ' · '), el('span', 'sq-out', out));   // (a line of its own on a phone: see .sq-out)
     r.append(sl, bar, el('b', '', w.pct + '%'), sr);
     // (the color said in words too: not by color alone)
-    const pace = w.pct >= 100 ? '，已經用完' : tp == null ? '' : !paced ? '，週期剛開始（時間過了 ' + tpShown + '%），先只看用量' : fast ? '，時間才過 ' + tpShown + '%，用得比時間快' + (w.pct - tp >= QUOTA_AHEAD_HOT ? '很多' : '') + '，' + out + (w.pct - tp >= QUOTA_AHEAD_HOT ? '，放慢一點' : '') : '，時間過了 ' + tpShown + '%，用量沒有超前';
+    const pace = w.pct >= 100 ? '，已經用完' : tp == null ? '' : !paced ? '，週期剛開始（時間過了 ' + tpShown + '%），先只看用量' : fast ? '，時間才過 ' + tpShown + '%，用得比時間快' + (w.pct - tp >= QUOTA_AHEAD_HOT ? '很多' : '') + '，照這個速度' + out + (w.pct - tp >= QUOTA_AHEAD_HOT ? '，放慢一點' : '') : '，時間過了 ' + tpShown + '%，用量沒有超前';
     r.title = label + '額度已用 ' + w.pct + '%' + pace + '；' + left(w.resetsAt) + '後重置。直線是時間走到的位置，整個帳號所有 session 共用';
     box.append(r);
   };
@@ -13763,7 +13764,8 @@ function drawSideQuota() {
   // how old it is, and what is missing for it to be kept up to date (cc-statusline gathers it, the board only reads)
   // - after the last limit's own line, not a line of its own (asked 2026-11-25); two side by side on a phone have no room for it.
   // Always said, with ↻ beside it (asked 2026-11-28): cc-statusline asks Claude Code again at once, not after its 5 minutes.
-  const age = () => el('span', 'sq-age', Date.now() - q.seenAt < 60000 ? '剛剛查到的數字' : ago(Date.now() - q.seenAt) + '前的數字');
+  // (just 「剛剛」 / 「27 分鐘前」 on the card - asked 2026-12-05; the title says what it is)
+  const age = () => { const a = ago(Date.now() - q.seenAt), t = a === '剛剛' ? a : a + '前', e = el('span', 'sq-age', t); e.title = '額度是' + (a === '剛剛' ? '' : ' ') + t + '查到的數字'; return e; };
   if (box.firstChild && q.seenAt) {
     const lines = [...box.querySelectorAll('.sq .sr')];
     const at = phoneMq.matches && lines.length > 1 ? box.appendChild(el('div', 'sr')) : lines.pop();
