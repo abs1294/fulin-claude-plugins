@@ -1,11 +1,12 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/server.test.js
 // The server itself, started for real on a free port, with a made-up home folder (set before anything is loaded,
 // because the modules work out their folders when they are loaded).
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'session-board-test-'));
+const HOME = tmpDir('session-board-test-');
 process.env.USERPROFILE = HOME; process.env.HOME = HOME;
 fs.mkdirSync(path.join(HOME, '.claude', 'session-board'), { recursive: true });
 
@@ -155,7 +156,7 @@ test('Channels: a process that cannot be started says so and leaves the conversa
 
 test('endedReader: the notes of ended sessions kept in memory, only what was added or rewritten read again', async () => {
   const fs = require('fs'), path = require('path'), os = require('os');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ended-'));
+  const d = tmpDir('ended-');
   const w = (id, at, reason) => fs.writeFileSync(path.join(d, id + '.json'), JSON.stringify({ sessionId: id, reason, at }));
   w('aaaaaaaa-1', Date.now(), 'exit'); w('bbbbbbbb-2', Date.now() - 40 * 86400000, 'old');
   const read = endedReader(d);

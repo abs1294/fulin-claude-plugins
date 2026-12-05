@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // lib/collab.js: the ledger (written from the templates, read back), names, the messages between members; and the
 // switch of a board conversation to bypass (lib/chat.js setBypass) that collaborations rely on.
 const test = require('node:test');
@@ -11,7 +12,7 @@ const C = require('../lib/collab');
 const { Channels } = require('../lib/chat');
 
 const made = [];
-const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-collab-')); made.push(d); return d; };
+const tmp = () => { const d = tmpDir('sb-collab-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 const NO_USER = { userDir: path.join(os.tmpdir(), 'sb-collab-no-user-dir') };
 const collab = () => ({ id: 3, goal: '對齊規格', createdAt: Date.UTC(2026, 10, 18, 2, 0), ledger: 'C:\\w\\.claude\\collab\\3.md', members: [
@@ -238,7 +239,7 @@ test('a copy of a conversation (its transcript begins with the original\'s name 
   let st = {}; const value = (k, d) => (k in st ? st[k] : d), put = (k, v) => { st = Object.assign({}, st, { [k]: JSON.parse(JSON.stringify(v)) }); };
   const ORIG = 'a1b2c3d4-1111-4000-8000-000000000001', COPY = 'c9d8e7f6-2222-4000-8000-000000000002';
   Codes.remember(value, put, ORIG, 'proj-a1b2c3d4'); Codes.remember(value, put, COPY, 'proj-c9d8e7f6');   // (each written down when it was started)
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fork-')), f = path.join(d, COPY + '.jsonl'), t = (prop, v) => JSON.stringify({ type: prop === 'customTitle' ? 'custom-title' : 'ai-title', [prop]: v, sessionId: COPY });
+  const d = tmpDir('sb-fork-'), f = path.join(d, COPY + '.jsonl'), t = (prop, v) => JSON.stringify({ type: prop === 'customTitle' ? 'custom-title' : 'ai-title', [prop]: v, sessionId: COPY });
   fs.writeFileSync(f, [t('customTitle', 'proj-a1b2c3d4'), '{"type":"user","message":"x"}', t('aiTitle', '分身自己的標題'), t('customTitle', 'proj-c9d8e7f6')].join('\n') + '\n');
   const r = S.lastTitles(f, { ignore: Codes.known(value) });
   assert.deepStrictEqual([r.custom, r.ai], [null, '分身自己的標題']);

@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // 外掛整合分析 (lib/pluginfit.js, server.js /api/pluginfit): what the analysis is handed and may answer, what is
 // installed and how, through the board's addresses (tests/routes.test.js) - no real Claude Code run, no real install.
 const test = require('node:test');
@@ -7,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 // a made-up home: what this computer's own ~/.claude/settings.json switches off must not change the results
-{ const h = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-home0-')); process.env.USERPROFILE = h; process.env.HOME = h; }
+{ const h = tmpDir('sb-fit-home0-'); process.env.USERPROFILE = h; process.env.HOME = h; }
 const F = require('../lib/pluginfit');
 
 const SRC = {
@@ -29,7 +30,7 @@ test('the candidates: profile (switched on only), library, kept list; the answer
 });
 
 test('what a folder has: installed for you, for it, or switched on in its settings', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const dir = tmpDir('sb-fit-');
   fs.mkdirSync(path.join(dir, '.claude')); fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'a@m': true, 'b@m': false } }));
   const all = { 'u@m': [{ scope: 'user', project: '' }], 'p@m': [{ scope: 'project', project: dir.toUpperCase() + path.sep }], 'q@m': [{ scope: 'project', project: path.join(dir, 'other') }] };
   assert.deepStrictEqual([...F.present(dir, all)].sort(), ['a@m', 'p@m', 'u@m']);
@@ -41,7 +42,7 @@ test('what a folder has: installed for you, for it, or switched on in its settin
 });
 
 test('where an installed one is: user-wide, this project, only its settings, a copied skill', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const dir = tmpDir('sb-fit-');
   const all = { 'u@m': [{ scope: 'user', project: '' }, { scope: 'project', project: path.join(dir, 'other') }], 'p@m': [{ scope: 'project', project: dir.toUpperCase() + path.sep }], 'l@m': [{ scope: 'local', project: dir }], 'b@m': [{ scope: 'user', project: '' }, { scope: 'project', project: dir }] };
   assert.deepStrictEqual(F.layers('u@m', all, dir), ['user']);          // another folder's project install is not this one's
   assert.deepStrictEqual(F.layers('p@m', all, dir), ['project']);
@@ -63,7 +64,7 @@ test('where an installed one is: user-wide, this project, only its settings, a c
 });
 
 test('a language server a plugin needs: read from its marketplace, looked for on PATH, told to the analysis', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-home-')), mk = path.join(home, '.claude', 'plugins', 'marketplaces', 'off', '.claude-plugin');
+  const home = tmpDir('sb-fit-home-'), mk = path.join(home, '.claude', 'plugins', 'marketplaces', 'off', '.claude-plugin');
   fs.mkdirSync(mk, { recursive: true });
   fs.writeFileSync(path.join(mk, 'marketplace.json'), JSON.stringify({ plugins: [{ name: 'cs-lsp', lspServers: { a: { command: 'csharp-ls' }, b: { command: 'csharp-ls' } } }, { name: 'go-lsp', lspServers: { g: { command: 'gopls' } } }, { name: 'plain' }] }));
   const has = (c) => c === 'gopls';
@@ -76,7 +77,7 @@ test('a language server a plugin needs: read from its marketplace, looked for on
   fs.writeFileSync(path.join(mk2, 'marketplace.json'), JSON.stringify({ plugins: [{ name: 'own', lspServers: { a: { command: '${CLAUDE_PLUGIN_ROOT}/bin/ls' }, b: { command: 'gopls' } } }] }));
   assert.deepStrictEqual(F.needsOf('own@off2', { home }).map((x) => x.cmd), ['gopls']);
   // on PATH: looked for in the folders, never run; a name that is not a plain program name is not looked for
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-bin-')), win = process.platform === 'win32';
+  const bin = tmpDir('sb-fit-bin-'), win = process.platform === 'win32';
   fs.writeFileSync(path.join(bin, win ? 'tool-x.cmd' : 'tool-x'), ''); if (!win) fs.chmodSync(path.join(bin, 'tool-x'), 0o755);
   // not a program: on Windows a file without one of PATHEXT's endings, elsewhere a file that may not be run
   fs.writeFileSync(path.join(bin, 'tool-z'), ''); if (!win) fs.chmodSync(path.join(bin, 'tool-z'), 0o644);
@@ -84,13 +85,13 @@ test('a language server a plugin needs: read from its marketplace, looked for on
   assert.strictEqual(F.onPath('tool-x', env), true); assert.strictEqual(F.onPath('tool-z', env), false); assert.strictEqual(F.onPath('tool-y', env), false);
   assert.strictEqual(F.onPath('../tool-x', env), null); assert.strictEqual(F.onPath('-x', env), null);
   // the folders tools are usually installed in are looked in too (the board's own PATH may be short)
-  const home2 = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-h2-')); fs.mkdirSync(path.join(home2, 'go', 'bin'), { recursive: true });
+  const home2 = tmpDir('sb-fit-h2-'); fs.mkdirSync(path.join(home2, 'go', 'bin'), { recursive: true });
   fs.writeFileSync(path.join(home2, 'go', 'bin', win ? 'tool-g.exe' : 'tool-g'), ''); if (!win) fs.chmodSync(path.join(home2, 'go', 'bin', 'tool-g'), 0o755);
   assert.strictEqual(F.onPath('tool-g', env, home2), true);
   if (win) { assert.strictEqual(F.onPath('tool-x.cmd', env), true, 'given with its ending: looked for as it is'); assert.strictEqual(F.onPath('tool-x.exe', env), false); }
   else { fs.chmodSync(path.join(bin, 'tool-z'), 0o755); assert.strictEqual(F.onPath('tool-z', env), false, 'remembered for a minute'); }
   // the analysis is told where each is and what this computer lacks
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const dir = tmpDir('sb-fit-');
   let asked = '';
   const src = { ok: true, skill: 'SKILL', profiles: {}, library: {}, recommends: { 'cs-lsp@off': { note: '.NET 專案裝' } } };
   await F.analyze(dir, { sources: src, home, onPath: has, installs: { 'go-lsp@off': [{ scope: 'user', project: '' }] }, explain: async (c, p) => { asked = p; return { ok: true, answer: '{"plugins":[],"skip":[],"reconsider":[]}' }; }, run: (b, a, o, cb) => cb(new Error('no')) });
@@ -100,7 +101,7 @@ test('a language server a plugin needs: read from its marketplace, looked for on
 });
 
 test('switched off in your own settings: not there, unless the folder switches it on again', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-home-')), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const home = tmpDir('sb-fit-home-'), dir = tmpDir('sb-fit-');
   fs.mkdirSync(path.join(home, '.claude')); fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'off@m': false, 'on@m': true, 'gone@m': true } }));
   const all = { 'off@m': [{ scope: 'user', project: '' }], 'on@m': [{ scope: 'user', project: '' }], 'back@m': [{ scope: 'user', project: '' }] };
   assert.deepStrictEqual([...F.present(dir, all, home)].sort(), ['back@m', 'on@m'], 'off for you: not there; on for you but not installed: not there');
@@ -111,7 +112,7 @@ test('switched off in your own settings: not there, unless the folder switches i
 });
 
 test('the analysis: handed the skill, the lists and what is there; asked to only read', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const dir = tmpDir('sb-fit-');
   let asked = null;
   const explain = async (cwd, prompt, o) => { asked = { cwd, prompt, o }; return { ok: true, answer: '{"confident":false,"profile":null,"summary":"看不出來","plugins":[{"ref":"harness@fulin-plugins","why":"規則"}],"skip":[]}', cost: 0.2 }; };
   const r = await F.analyze(dir, { sources: SRC, installs: { 'git-commit@fulin-plugins': [{ scope: 'user' }] }, explain, run: (b, a, o, cb) => cb(new Error('not git')) });
@@ -150,7 +151,7 @@ test('installing: a missing marketplace added from its source, project scope, a 
 });
 
 test('a question about the analysis: the analysis and earlier questions handed along; the list changed only from the candidates', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const dir = tmpDir('sb-fit-');
   const st = { result: { confident: true, profile: 'dotnet', read: ['CLAUDE.md'], summary: 'C# 專案', plugins: [{ ref: 'csharp-lsp@official', from: 'profile dotnet', note: '', why: 'C#' }], skip: [{ ref: 'codex@openai-codex', from: '推薦清單', note: '', why: '沒有 Codex' }] }, thread: [{ q: '第一個問題', a: '第一個回答' }] };
   let asked = '';
   const run = (b, a, o, cb) => cb(new Error('not git'));
@@ -193,11 +194,11 @@ test('an overall weighing: what to take away is only ever something this folder 
 });
 
 test('a plugin the folder\'s own settings switch off is never recommended back', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const dir = tmpDir('sb-fit-');
   fs.mkdirSync(path.join(dir, '.claude'));
   fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'harness@fulin-plugins': false, 'codex@openai-codex': false } }));
   fs.writeFileSync(path.join(dir, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'codex@openai-codex': true } }));
-  const off = F.switchedOff(dir, fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-home-')));
+  const off = F.switchedOff(dir, tmpDir('sb-fit-home-'));
   assert.deepStrictEqual([...off], ['harness@fulin-plugins'], 'the local file has the last word');
   const r = F.readResult('{"plugins":[{"ref":"harness@fulin-plugins","why":"x"},{"ref":"codex@openai-codex","why":"y"}],"skip":[{"ref":"harness@fulin-plugins","why":"刻意關掉"}]}', F.candidates(SRC), new Set(), off);
   assert.deepStrictEqual([r.plugins.map((x) => x.ref), r.skip.map((x) => x.ref)], [['codex@openai-codex'], ['harness@fulin-plugins']], 'not recommended; may still be said why not');
@@ -205,7 +206,7 @@ test('a plugin the folder\'s own settings switch off is never recommended back',
 });
 
 test('one switched off in your own settings is your decision: never recommended back, unless this folder switches it on', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-home-')), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const home = tmpDir('sb-fit-home-'), dir = tmpDir('sb-fit-');
   fs.mkdirSync(path.join(home, '.claude')); fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'harness@fulin-plugins': false, 'codex@openai-codex': false } }));
   fs.writeFileSync(path.join(home, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'harness@fulin-plugins': true } }));
   assert.deepStrictEqual([...F.switchedOff(dir, home)].sort(), ['codex@openai-codex', 'harness@fulin-plugins'], 'your own settings.json counts; ~/.claude/settings.local.json is not read');
@@ -223,7 +224,7 @@ test('one switched off in your own settings is your decision: never recommended 
 });
 
 test('a skill-copy entry is installed by copying its one folder from GitHub into the project (git stood in for)', async () => {
-  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const proj = tmpDir('sb-fit-');
   const ran = [];
   // a stand-in git: the clone makes the folder with a SKILL.md in it
   const run = (exe, args, o, cb) => { if (args[0] === 'ls-remote') return cb(null, 'abc\trefs/heads/master\n', ''); if (args.includes('ls-files')) return cb(null, '100644 a 0\t' + args[args.length - 1] + '/SKILL.md\n', ''); if (args.includes('rev-parse')) return cb(null, 'abc\n', ''); ran.push(args.join(' ')); if (args[0] === 'clone') { const repo = args[args.length - 1]; fs.mkdirSync(path.join(repo, 'huashu-slides', 'scripts'), { recursive: true }); fs.writeFileSync(path.join(repo, 'huashu-slides', 'SKILL.md'), '# x'); fs.mkdirSync(path.join(repo, '.git')); } cb(null, '', ''); };
@@ -244,7 +245,7 @@ test('a skill-copy entry is installed by copying its one folder from GitHub into
 });
 
 test('a branch with slashes in it: the longest of the repository branches and tags the address starts with', async () => {
-  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const proj = tmpDir('sb-fit-');
   const ran = [];
   // a tag "feature" and a branch "feature/x" both there: feature/x is meant
   const listed = 'a\trefs/heads/main\nb\trefs/tags/feature\nb2\trefs/tags/feature^{}\nc\trefs/heads/feature/x\n';
@@ -275,7 +276,7 @@ test('a branch with slashes in it: the longest of the repository branches and ta
 });
 
 test('a permanent link (a commit, long or short) is said in words, nothing cloned; a branch named like one is still a branch', async () => {
-  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const proj = tmpDir('sb-fit-');
   const sha = 'a1'.repeat(20);
   let clones = 0; let listed = '';
   const run = (exe, args, o, cb) => {
@@ -290,7 +291,7 @@ test('a permanent link (a commit, long or short) is said in words, nothing clone
 });
 
 test('git is never left to ask for a sign-in, and a failure says git\'s message, not its output', async () => {
-  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const proj = tmpDir('sb-fit-');
   let seen = null;
   const run = (exe, args, o, cb) => { seen = o; cb(new Error('maxBuffer length exceeded'), 'abc\trefs/tags/v1\n'.repeat(50), ''); };
   const out = await F.apply(proj, [{ ref: 'deck@coll', skillCopy: true, source: 'https://github.com/o/r/tree/main/skills/deck' }], { run });
@@ -301,7 +302,7 @@ test('git is never left to ask for a sign-in, and a failure says git\'s message,
 });
 
 test('what was cloned is not the version found: said, nothing copied', async () => {
-  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const proj = tmpDir('sb-fit-');
   const run = (exe, args, o, cb) => {
     if (args[0] === 'ls-remote') return cb(null, 'h1\trefs/heads/release\nt1\trefs/tags/release\n', '');
     if (args.includes('ls-files')) return cb(null, '100644 a 0\t' + args[args.length - 1] + '/SKILL.md\n', ''); if (args.includes('rev-parse')) return cb(null, 't1\n', '');
@@ -314,8 +315,8 @@ test('what was cloned is not the version found: said, nothing copied', async () 
 });
 
 test('a folder with a link in it is not copied; git is told to write no links; a folder named ..foo is fine', async () => {
-  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
-  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-out-'));
+  const proj = tmpDir('sb-fit-');
+  const outside = tmpDir('sb-out-');
   let cloneArgs = null;
   const make = (sub, link) => (exe, args, o, cb) => {
     if (args[0] === 'ls-remote') return cb(null, 'h\trefs/heads/main\n', '');
@@ -354,7 +355,7 @@ test('a folder with a link in it is not copied; git is told to write no links; a
 });
 
 test('a folder the repository records nothing under (other capitals): not copied', async () => {
-  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const proj = tmpDir('sb-fit-');
   const run = (exe, args, o, cb) => {
     if (args[0] === 'ls-remote') return cb(null, 'h\trefs/heads/main\n', '');
     if (args.includes('rev-parse')) return cb(null, 'h\n', '');
@@ -372,7 +373,7 @@ test('a folder the repository records nothing under (other capitals): not copied
 });
 
 test('no network, or no such branch: said at once, nothing cloned', async () => {
-  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fit-'));
+  const proj = tmpDir('sb-fit-');
   let calls = 0;
   const off = (exe, args, o, cb) => { calls++; cb(new Error('x'), '', 'fatal: unable to access: Could not resolve host: github.com'); };
   const x = { ref: 'deck@coll', skillCopy: true, source: 'https://github.com/o/r/tree/main/skills/deck' };

@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -9,7 +10,7 @@ const Past = require('../lib/past');
 const K = require('../lib/keep');
 
 const made = [];
-const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-past-')); made.push(d); return d; };
+const tmp = () => { const d = tmpDir('sb-past-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
 const user = (text, extra) => JSON.stringify(Object.assign({ type: 'user', cwd: 'C:\\w\\proj', timestamp: '2026-11-10T03:00:00.000Z', message: { role: 'user', content: text } }, extra));
@@ -128,7 +129,7 @@ test('the launcher can open a conversation with something to say, as one quoted 
 });
 
 test('a compaction summary at the end of a transcript is not a message left unanswered', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-past-'));
+  const d = tmpDir('sb-past-');
   const line = (o) => JSON.stringify(Object.assign({ sessionId: 's', timestamp: '2026-11-13T12:00:00.000Z', isSidechain: false }, o));
   const reply = line({ type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: '做完了' }] } });
   const summary = (flags) => line(Object.assign({ type: 'user', message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context.' } }, flags));
@@ -151,7 +152,7 @@ test('what a tool call did: the command, the content written, the change made; f
   assert.strictEqual(H.toolDetail('Grep', { pattern: 'foo', path: 'src', '-n': true, extra: { nested: 1 } }), 'pattern: foo\npath: src\n-n: true');
   assert.ok(H.toolDetail('Write', { file_path: 'a', content: 'x'.repeat(9000) }).includes('個字沒有顯示'));          // a large file is cut, and says so
   assert.strictEqual(H.toolDetail('Bash', null), '');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-tool-')), f = path.join(d, 't.jsonl');
+  const d = tmpDir('sb-tool-'), f = path.join(d, 't.jsonl');
   const uuid = '11111111-2222-3333-4444-555555555555';
   fs.writeFileSync(f, [JSON.stringify({ type: 'user', uuid: 'aaaaaaaa-0000-0000-0000-000000000000', message: { content: 'do it' } }),
     JSON.stringify({ type: 'assistant', uuid, message: { content: [{ type: 'text', text: 'ok' }, { type: 'tool_use', name: 'Bash', input: { command: 'dir' } }] } })].join('\n') + '\n');
@@ -161,7 +162,7 @@ test('what a tool call did: the command, the content written, the change made; f
 
 test('the pictures of a message: the transcript says which blocks they are, and one is read back by the entry and the block', () => {
   const H = require('../lib/history');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-pic-')), f = path.join(d, 't.jsonl');
+  const d = tmpDir('sb-pic-'), f = path.join(d, 't.jsonl');
   const uuid = '22222222-3333-4444-5555-666666666666', png = Buffer.from([137, 80, 78, 71, 1, 2, 3]);
   const entry = { type: 'user', uuid, timestamp: '2026-11-16T03:00:00Z', message: { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }, { type: 'text', text: '這張圖是什麼' }, { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'AAAA' } }] } };
   const items = H.itemsOf(entry);
@@ -179,7 +180,7 @@ test('the pictures of a message: the transcript says which blocks they are, and 
 
 test('what you said while a turn was running is read as yours: shown, counted as the latest thing you said, and its pictures found', () => {
   const H = require('../lib/history'), Past = require('../lib/past'), W = require('../lib/watchdog');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-mid-')), f = path.join(d, 't.jsonl');
+  const d = tmpDir('sb-mid-'), f = path.join(d, 't.jsonl');
   const att = (uuid, prompt, extra) => ({ type: 'attachment', uuid, timestamp: '2026-11-16T04:00:00Z', attachment: Object.assign({ type: 'queued_command', prompt, commandMode: 'prompt' }, extra || {}) });
   const said = att('33333333-0000-0000-0000-000000000001', [{ type: 'text', text: '剩下的不要跑了' }]);
   assert.deepStrictEqual(H.itemsOf(said), [{ id: '33333333-0000-0000-0000-000000000001', role: 'user', text: '剩下的不要跑了', mid: true, ts: Date.parse('2026-11-16T04:00:00Z') }]);

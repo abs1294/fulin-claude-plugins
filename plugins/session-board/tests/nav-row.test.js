@@ -1,10 +1,11 @@
 'use strict';
+const { tmpDir, inTmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // The row of places at the top of the left column, in the real page (public/index.html) served by the real board: when
 // 收件 comes in, the place you are on stays in sight - also when the row already had arrows and shows as many as before
 // (review 2026-12-05: it was pushed out of sight one tile to the right and left there). Run in a real browser - headless
 // Chromium (or this computer's Chrome or Edge), no window opened.
 const fs = require('fs'), os = require('os'), path = require('path');
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'session-board-navrow-'));
+const HOME = tmpDir('session-board-navrow-');
 const REAL = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };   // (the browser keeps the real ones: Edge does not start in a made-up home)
 process.env.USERPROFILE = HOME; process.env.HOME = HOME;
 const CLAUDE = path.join(HOME, '.claude');
@@ -22,7 +23,7 @@ function playwright() {
 }
 let why = '';
 async function browser(pw) {
-  for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { return await pw.chromium.launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o)); } catch (e) { why = String(e.message || e).split('\n')[0]; } }
+  for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { return await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); } catch (e) { why = String(e.message || e).split('\n')[0]; } }
   return null;
 }
 const TOKEN = 'ef'.repeat(24);

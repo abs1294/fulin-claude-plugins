@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -14,7 +15,7 @@ test('sizes as they can be written', () => {
 });
 
 test('what is set for a folder and a model: the environment first, then the nearer file, in it the model\'s own before the file\'s', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-')), cwd = path.join(home, 'proj'); let t = 1e9; fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true }); fs.mkdirSync(path.join(home, '.claude'));
+  const home = tmpDir('ctx-'), cwd = path.join(home, 'proj'); let t = 1e9; fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true }); fs.mkdirSync(path.join(home, '.claude'));
   const put = (f, j) => { const p = f === 'user' ? path.join(home, '.claude', 'settings.json') : path.join(cwd, '.claude', f); if (j === null) fs.rmSync(p, { force: true }); else { fs.writeFileSync(p, typeof j === 'string' ? j : JSON.stringify(j)); t += 60; fs.utimesSync(p, t, t); } };
   const of = (model = 'claude-opus-5-5', w = cwd) => limitFor(w, model, { home, managed: path.join(home, 'managed.json') });
   assert.strictEqual(of(), 0, 'nothing set');
@@ -30,7 +31,7 @@ test('what is set for a folder and a model: the environment first, then the near
 });
 
 test('the share of the context is of the window it really has', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ctx-')), of = (x) => sessionStats('s', d, x).context, W = { windows: { 'claude-opus-5-5': 1000000 } };
+  const d = tmpDir('ctx-'), of = (x) => sessionStats('s', d, x).context, W = { windows: { 'claude-opus-5-5': 1000000 } };
   fs.writeFileSync(path.join(d, 'claude-toksum2-s.json'), JSON.stringify({ v: 1, at: 1, total: {}, context: { tokens: 270000, model: 'claude-opus-5-5', effort: 'high', at: 1 } }));
   assert.deepStrictEqual([of(W).window, of(W).pct, of(W).limited], [1000000, 27, undefined]);
   let c;

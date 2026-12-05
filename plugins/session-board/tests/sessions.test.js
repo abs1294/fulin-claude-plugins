@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests
 const test = require('node:test');
 const assert = require('node:assert');
@@ -9,7 +10,7 @@ const S = require('../lib/sessions');
 
 // Every temp dir made here is removed when the run ends; nothing else is touched.
 const made = [];
-const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'session-board-test-')); made.push(d); return d; };
+const tmp = () => { const d = tmpDir('session-board-test-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 const SID = '11111111-2222-3333-4444-555555555555';
 const title = (type, prop, v) => JSON.stringify({ type, [prop]: v, sessionId: SID });

@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -16,7 +17,7 @@ test('a schedule that hands work to goal2 marks it unattended: nobody is there t
 });
 
 const made = [];
-const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-run-')); made.push(d); return d; };
+const tmp = () => { const d = tmpDir('sb-run-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 const at = (y, m, d, h, n) => new Date(y, m - 1, d, h, n, 0, 0).getTime();
 

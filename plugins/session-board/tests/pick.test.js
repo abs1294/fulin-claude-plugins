@@ -1,4 +1,5 @@
 'use strict';
+const { inTmpDir } = require('./_tmp');   // the browser's own temporary folders, taken away when this file's tests end
 // The board's own pop-ups in place of the browser's (public/index.html, the part marked <pick>): a choice list, a date,
 // a time and suggestions, pressed, typed into and touched in a real browser - headless Chromium, no window opened.
 // Needs Playwright with its Chromium (here: installed globally); where there is none, said as skipped, not passed.
@@ -34,7 +35,7 @@ test('the board\'s own pop-ups: a choice list, a date, a time and suggestions, b
   // its own Chromium, else this computer's Chrome or Edge (Playwright's download may be of another version) - headless
   let browser, why = '';
   for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) {
-    try { browser = await pw.chromium.launch(Object.assign({ headless: true }, o)); break; } catch (e) { why = String(e.message || e).split('\n')[0]; }
+    try { browser = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true }, o))); break; } catch (e) { why = String(e.message || e).split('\n')[0]; }
   }
   if (!browser) { t.skip('開不起瀏覽器（Playwright 的 Chromium、Chrome、Edge 都試過）：' + why); return; }
   try {

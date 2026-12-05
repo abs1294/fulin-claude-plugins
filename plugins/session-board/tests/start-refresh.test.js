@@ -1,7 +1,9 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // start.js --refresh (what /session-board runs) asks the board to restart itself as the conversation it runs in (asked
 // 2026-12-05: 「不要被你自己卡住」): never refused for being that conversation; anything in the way, the board waits for.
-// Run against a stand-in board on a free port, with a made-up home (no plugin-manager there: no plugin is updated).
+// Run against a stand-in board on a free port, with a made-up home, from a copy of this plugin with no plugin-manager beside
+// it (in the repo, the real plugin-manager beside it would update plugins with that made-up home - review 2026-12-06).
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -10,20 +12,40 @@ const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
 
-const START = path.join(__dirname, '..', 'scripts', 'start.js');
+let START = null;
+function startJs() {   // this plugin, copied once (tests and node_modules left out) into a folder of its own
+  if (START) return START;
+  const from = path.join(__dirname, '..'), to = path.join(tmpDir('sb-refresh-root-'), 'session-board');
+  fs.cpSync(from, to, { recursive: true, filter: (p) => !/[\\/](tests|node_modules)([\\/]|$)/.test(path.relative(from, p) ? '/' + path.relative(from, p) : '') });
+  return (START = path.join(to, 'scripts', 'start.js'));
+}
 const freePort = () => new Promise((r) => { const s = http.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
 // a stand-in board: answers ping, restart and config as told; what it was asked is kept
-async function board(onRestart, pingExtra) {
-  const seen = []; let pid = 111;
+async function board(onRestart, pingExtra, opts) {
+  opts = opts || {};   // stopBlip: /api/shutdown answers ok, but it keeps running and misses one ping just after (busy for a moment)
+  const seen = []; let pid = 111, gone = false, hung = false, queued = false, blip = 0;   // gone: between the old board and the new one (no board answers); hung: takes the connection, never answers; queued: its ping says a restart is queued
   const s = http.createServer((req, res) => {
     let d = ''; req.on('data', (c) => { d += c; });
     req.on('end', () => {
       const json = (st, o) => { res.writeHead(st, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
-      if (req.url === '/api/ping') return json(200, Object.assign({ app: 'session-board', version: '9.9.9', pid }, pingExtra || {}));
+      if (hung) { if (req.url !== '/api/ping') seen.push({ url: req.url, body: d ? JSON.parse(d) : null }); return; }   // (an ask after it still counted)
+      if (req.url === '/api/ping' && blip > 0) { blip--; return json(503, {}); }
+      if (req.url === '/api/ping') return gone ? json(503, {}) : json(200, Object.assign({ app: 'session-board', version: '9.9.9', pid }, queued ? { restartQueued: true } : {}, pingExtra || {}));
       if (req.url === '/api/config') return json(200, { remote: { on: false } });
       seen.push({ url: req.url, body: d ? JSON.parse(d) : null });
-      if (req.url === '/api/restart') { const [st, o, newPid] = onRestart(JSON.parse(d)); if (newPid) setTimeout(() => { pid = newPid; }, 300); return json(st, o); }
+      if (req.url === '/api/restart') {
+        const a = onRestart(JSON.parse(d));
+        // never answered: restarted (the old one gone, the new one up after 6 s - past the 5 s the ask waits), never got
+        // there (nothing changes), or no telling (no board answers again)
+        if (a === 'restarted, answer lost') { gone = true; setTimeout(() => { gone = false; pid = 333; }, 6000); return; }
+        if (a === 'never got there') return;
+        if (a === 'no telling') { gone = true; return; }
+        if (a === 'hung') { hung = true; return; }
+        if (a === 'queued, answer lost') { queued = true; return; }
+        const [st, o, newPid] = a; if (newPid) setTimeout(() => { pid = newPid; }, 300); return json(st, o);
+      }
+      if (req.url === '/api/shutdown' && opts.stopBlip) { blip = 1; return json(200, { ok: true }); }
       if (req.url === '/api/shutdown') return json(409, { ok: false, active: [{ sessionId: 'x', status: 'busy', title: '舊版擋住' }] });
       json(404, {});
     });
@@ -31,10 +53,10 @@ async function board(onRestart, pingExtra) {
   const port = await freePort(); await new Promise((r) => s.listen(port, '127.0.0.1', r));
   return { s, port, seen };
 }
-function run(port, env) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-refresh-'));
+function run(port, env, args) {
+  const home = tmpDir('sb-refresh-');
   return new Promise((resolve) => {
-    const p = spawn(process.execPath, [START, '--refresh', '--port', String(port)], { env: Object.assign({}, process.env, { USERPROFILE: home, HOME: home, CLAUDE_CODE_SESSION_ID: '' }, env), windowsHide: true });
+    const p = spawn(process.execPath, [startJs(), ...(args || ['--refresh']), '--port', String(port)], { env: Object.assign({}, process.env, { USERPROFILE: home, HOME: home, CLAUDE_CODE_SESSION_ID: '' }, env), windowsHide: true });
     let out = ''; p.stdout.on('data', (c) => { out += c; }); p.stderr.on('data', (c) => { out += c; });
     p.on('exit', (code) => { fs.rmSync(home, { recursive: true, force: true }); resolve({ code, out }); });
   });
@@ -77,6 +99,49 @@ test('restarting, then called off in its last moment (a conversation began worki
   } finally { b.s.close(); }
 });
 
+test('restarted, but its answer never came, and for a while no board answers: watched until the new one, not asked again (review 2026-12-05/06: asked again, it restarted again)', async () => {
+  const b = await board(() => 'restarted, answer lost');
+  try {
+    const r = await run(b.port);
+    assert.strictEqual(r.code, 0, r.out);
+    assert.deepStrictEqual(b.seen.map((x) => x.url), ['/api/restart'], 'asked once');
+    assert.match(r.out, /board: restarted 9\.9\.9 -> 9\.9\.9/);
+    assert.match(r.out, /\(pid 333\)/);
+  } finally { b.s.closeAllConnections(); b.s.close(); }
+});
+
+test('an ask that never got there (the same board, nothing going on): asked again', async () => {
+  let n = 0;
+  const b = await board(() => (++n === 1 ? 'never got there' : [200, { ok: true, restarted: true, from: '9.9.9', to: '9.9.9' }, 222]));
+  try {
+    const r = await run(b.port);
+    assert.strictEqual(r.code, 0, r.out);
+    assert.deepStrictEqual(b.seen.map((x) => x.url), ['/api/restart', '/api/restart']);
+    assert.match(r.out, /board: restarted 9\.9\.9 -> 9\.9\.9/);
+  } finally { b.s.closeAllConnections(); b.s.close(); }
+});
+
+test('no answer, and no telling what became of it: said, never stopped on a guess', async () => {
+  const b = await board(() => 'no telling');
+  try {
+    const r = await run(b.port);
+    assert.strictEqual(r.code, 1, r.out);
+    assert.deepStrictEqual(b.seen.map((x) => x.url), ['/api/restart'], 'asked once, no /api/shutdown');
+    assert.match(r.out, /board: no answer to the request to restart \(gave it 35 s\)/);
+  } finally { b.s.closeAllConnections(); b.s.close(); }
+});
+
+test('no answer, and the board takes every ask after it and never answers: still given up after 35 s in all (review 2026-12-06: each ask could wait 5 s, 60 of them; then asks and watches added up)', async () => {
+  const b = await board(() => 'hung');
+  try {
+    const t0 = Date.now(), r = await run(b.port);
+    assert.strictEqual(r.code, 1, r.out);
+    assert.match(r.out, /board: no answer to the request to restart \(gave it 35 s\)/);
+    assert.ok(Date.now() - t0 < 45000, '35 s in all, not minutes: ' + (Date.now() - t0) + ' ms');
+    assert.deepStrictEqual(b.seen.map((x) => x.url), ['/api/restart']);
+  } finally { b.s.closeAllConnections(); b.s.close(); }
+});
+
 test('a board from before (no sameToo / whenIdle: it says restarted false): stopped as before, and refused as before', async () => {
   const b = await board(() => [200, { ok: true, restarted: false, version: '9.9.9' }]);
   try {
@@ -94,5 +159,45 @@ test('an older version installed: refused, said, not stopped', async () => {
     assert.strictEqual(r.code, 2, r.out);
     assert.deepStrictEqual(b.seen.map((x) => x.url), ['/api/restart']);
     assert.match(r.out, /board: NOT restarted - 裝好的看板 0\.0\.1/);
+  } finally { b.s.close(); }
+});
+
+test('restarted? its answer never came, and the board then says a restart is queued: said so, not a failure', async () => {
+  const b = await board(() => 'queued, answer lost');
+  try {
+    const r = await run(b.port);
+    assert.strictEqual(r.code, 0, r.out);
+    assert.deepStrictEqual(b.seen.map((x) => x.url), ['/api/restart'], 'asked once');
+    assert.match(r.out, /board: restart queued - it keeps running 9\.9\.9 until the conversations working on it are done/);
+  } finally { b.s.closeAllConnections(); b.s.close(); }
+});
+
+test('the copy it runs from has no plugin-manager beside it: no plugin updated from here', async () => {
+  const b = await board(() => [200, { ok: true, restarted: true, from: '9.9.9', to: '9.9.9' }, 222]);
+  try {
+    const r = await run(b.port);
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /plugins: not updated - plugin-manager is not installed/);
+  } finally { b.s.close(); }
+});
+
+// a stop that seemed to work: one ping missed just after is not taken as stopped (review 2026-12-06: it was, after the
+// change to watch - the old loops asked once more before saying so)
+test('--stop: said it would stop, missed one ping, still running: said still running, not stopped', async () => {
+  const b = await board(() => [500, {}], null, { stopBlip: true });
+  try {
+    const r = await run(b.port, {}, ['--stop']);
+    assert.match(r.out, /still running/);
+    assert.doesNotMatch(r.out, /^stopped/m);
+  } finally { b.s.close(); }
+});
+
+test('a board from before, said it would stop, missed one ping, still running: said so, not started over it', async () => {
+  const b = await board(() => [200, { ok: true, restarted: false, version: '9.9.9' }], null, { stopBlip: true });
+  try {
+    const r = await run(b.port);
+    assert.strictEqual(r.code, 1, r.out);
+    assert.match(r.out, /board: asked to stop \(answer 200\) but still running after 9 s/);
+    assert.doesNotMatch(r.out, /starting again/);
   } finally { b.s.close(); }
 });

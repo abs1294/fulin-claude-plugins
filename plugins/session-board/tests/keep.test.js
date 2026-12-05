@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -8,7 +9,7 @@ const K = require('../lib/keep');
 const autostart = require('../lib/autostart');
 const config = require('../lib/config');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sb-keep-'));
+const tmp = () => tmpDir('sb-keep-');
 const A = { sessionId: 'aaaaaaaa-0000-0000-0000-000000000001', cwd: 'C:\\w\\a', title: 'A', pid: 11 };
 const B = { sessionId: 'bbbbbbbb-0000-0000-0000-000000000002', cwd: 'C:\\w\\b', title: 'B', pid: 22 };
 const GRACE = 90000;

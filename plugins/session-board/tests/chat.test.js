@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/chat.test.js
 // History reading and the conversation manager, with a fake claude process.
 const test = require('node:test');
@@ -13,7 +14,7 @@ const { Channels } = require('../lib/chat');
 const S = require('../lib/sessions');
 
 const made = [];
-const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'session-board-test-')); made.push(d); return d; };
+const tmp = () => { const d = tmpDir('session-board-test-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
 const user = (text, extra) => JSON.stringify(Object.assign({ type: 'user', uuid: 'u-' + text.slice(0, 6), timestamp: '2026-11-12T06:00:00.000Z', message: { role: 'user', content: [{ type: 'text', text }] } }, extra));
@@ -367,7 +368,7 @@ test('commandsFor asks Claude Code about the folder itself, once, and keeps the 
 
 test('terminalArgs resumes a conversation that has history and starts one that has none', WIN_ONLY, () => {
   const { terminalArgs } = require('../server');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-launch-'));
+  const dir = tmpDir('sb-launch-');
   const sid = '11111111-2222-3333-4444-555555555555';
   const a = terminalArgs(sid, 'C:\\w', true, 'claude --flag "a b"', dir);
   assert.deepStrictEqual(a.slice(0, 6), ['-w', 'new', '-d', 'C:\\w', 'cmd', '/k']);
@@ -614,7 +615,7 @@ test('a picture stands where its mark is in the text: the text up to the mark, t
 });
 
 test('Channels: a conversation switched to another model runs on it from its next message, and remembers it', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-model-')); const file = path.join(d, 'c.json'); const log = [];
+  const d = tmpDir('sb-model-'); const file = path.join(d, 'c.json'); const log = [];
   const ch = new Channels(file, { spawn: fakeSpawn(log), transcriptOf: () => 'x' });
   const c = ch.create(d);
   ch.send(c.sessionId, '第一句');

@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -12,7 +13,7 @@ const TeamsDb = require('../lib/inbox/teams-localdb');
 const { InboxService } = require('../lib/inbox');
 
 const made = [];
-const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-inbox-')); made.push(d); return d; };
+const tmp = () => { const d = tmpDir('sb-inbox-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { DB.close(path.join(d, 'b.db')); fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 const fresh = () => { const d = tmp(); return { d, inbox: new Inbox(path.join(d, 'b.db')) }; };
 const json = (o, ok = true) => ({ ok, status: ok ? 200 : 400, json: async () => o });

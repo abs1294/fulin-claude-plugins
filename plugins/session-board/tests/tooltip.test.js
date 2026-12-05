@@ -1,4 +1,5 @@
 'use strict';
+const { inTmpDir } = require('./_tmp');   // the browser's own temporary folders, taken away when this file's tests end
 // The board's tooltip (public/index.html, the part marked <tip>) over something drawn again every few seconds, as the quota
 // row and the list are: with the pointer resting on it, it stays on and follows the new words - it went off and came back
 // every time (asked 2026-12-04: "the eyes hurt"). Left resting, it goes once and a redraw does not bring it back; a move
@@ -45,7 +46,7 @@ test('the tooltip over something drawn again under a resting pointer: kept on, n
   if (!pw) { t.skip('這台電腦沒有 Playwright，提示的瀏覽器測試沒跑'); return; }
   let browser, why = '';
   for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) {
-    try { browser = await pw.chromium.launch(Object.assign({ headless: true }, o)); break; } catch (e) { why = String(e.message || e).split('\n')[0]; }
+    try { browser = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true }, o))); break; } catch (e) { why = String(e.message || e).split('\n')[0]; }
   }
   if (!browser) { t.skip('開不起瀏覽器（Playwright 的 Chromium、Chrome、Edge 都試過）：' + why); return; }
   try {

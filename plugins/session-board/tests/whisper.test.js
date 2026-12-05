@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/whisper.test.js - 這台電腦的 Whisper (lib/whisper.js), with a made-up Python
 const test = require('node:test');
 const assert = require('node:assert');
@@ -6,7 +7,7 @@ const fs = require('fs'), os = require('os'), path = require('path');
 const { EventEmitter } = require('events');
 const W = require('../lib/whisper');
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-whisper-test-'));
+const TMP = tmpDir('sb-whisper-test-');
 // a made-up Python: answers probe as told, and in serve mode says ready (or not) and writes out what it is sent
 function fakePython(o = {}) {
   const runs = [];
@@ -135,7 +136,7 @@ test('a recording it still holds after its time: not left in the temp folder - d
 });
 
 test('the recordings a board that ended mid-way left: cleared once, ours only, old ones only', async () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-whisper-old-'));
+  const d = tmpDir('sb-whisper-old-');
   try {
     const old = path.join(d, 'session-board-voice-' + 'a'.repeat(24) + '.webm'), fresh = path.join(d, 'session-board-voice-' + 'd'.repeat(24) + '.webm'), other = path.join(d, 'session-board-voice-notours.webm');
     for (const p of [old, fresh, other]) fs.writeFileSync(p, 'x');

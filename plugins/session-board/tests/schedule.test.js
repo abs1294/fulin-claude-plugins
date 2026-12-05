@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -7,7 +8,7 @@ const path = require('path');
 const { Schedules, clean, nextRun } = require('../lib/schedule');
 
 const made = [];
-const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-sched-')); made.push(d); return d; };
+const tmp = () => { const d = tmpDir('sb-sched-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 const at = (y, m, d, h, n) => new Date(y, m - 1, d, h, n, 0, 0).getTime();
 
@@ -96,7 +97,7 @@ test('monthly: on the days of the month chosen, the last day, and a day a month 
 });
 
 test('a conversation that goes on under another id: its schedules follow, and keep their time', () => {
-  const os2 = require('os'), fs2 = require('fs'), path2 = require('path'), d = fs2.mkdtempSync(path2.join(os2.tmpdir(), 'session-board-test-'));
+  const os2 = require('os'), fs2 = require('fs'), path2 = require('path'), d = tmpDir('session-board-test-');
   try {
     const s = new Schedules(path2.join(d, 'b.db')), A = '00000000-0000-4000-8000-000000000001', B = '00000000-0000-4000-8000-000000000002', t0 = Date.now() - 3.9 * 3600000;
     const v = clean({ name: 'n', kind: 'every', everyHours: 4, target: 'session', cwd: d, sessionId: A, prompt: 'p' }, () => true); assert.ok(v.ok, JSON.stringify(v));

@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // lib/decide.js: one fixed question (a JSON file) to a small model about a text, answered as one JSON line.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -7,7 +8,7 @@ const os = require('os');
 const path = require('path');
 const { Decider, loadQuestion, systemFor, readAnswer, FAIL_KEEP_MS, OWN_DIR } = require('../lib/decide');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-decide-'));
+const tmp = tmpDir('sb-decide-');
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 test('a question is a file: the built-in one, a user file of the same name in front of it, or a path', () => {

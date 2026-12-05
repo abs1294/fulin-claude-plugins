@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -6,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const W = require('../lib/watchdog');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sb-watch-'));
+const tmp = () => tmpDir('sb-watch-');
 const errLine = (text, ts, extra) => JSON.stringify(Object.assign({ type: 'assistant', timestamp: ts, isApiErrorMessage: true, error: 'rate_limit', message: { model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text }] } }, extra || {}));
 const T = (iso) => Date.parse(iso);
 

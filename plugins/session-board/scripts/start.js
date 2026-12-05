@@ -26,11 +26,11 @@ const LOG = path.join(DATA_DIR, 'server.log');
 const { STOPPED_MARK, RESTARTING, RESTARTING_MS } = require('../lib/keepalive');
 const markStopped = () => { try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.writeFileSync(STOPPED_MARK, String(Date.now())); } catch (e) {} };
 
-function request(method, p, token, body) {
+function request(method, p, token, body, waitMs) {
   return new Promise((resolve) => {
     // 5 s: a board just started, or busy with a moment's work, answers late; given up on, it is taken for not running,
     // and a second one is started that cannot get the port (seen 2026-11-19 with 1.5 s)
-    const req = http.request({ host: HOST, port, path: p, method, timeout: 5000,
+    const req = http.request({ host: HOST, port, path: p, method, timeout: waitMs === undefined ? 5000 : Math.min(5000, Math.max(100, waitMs)),   // (time all but up: 100 ms, not 5 s or a throw - review 2026-12-06)
       headers: token ? { 'x-board-token': token, 'content-type': 'application/json' } : {} }, (res) => {
       let d = '';
       res.on('data', (c) => d += c);
@@ -42,12 +42,26 @@ function request(method, p, token, body) {
   });
 }
 
-async function ping() {
-  const r = await request('GET', '/api/ping');
+async function ping(waitMs) {
+  const r = await request('GET', '/api/ping', null, null, waitMs);
   return r && r.body && r.body.app === 'session-board' ? r.body : null;
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Asks the board again every stepMs until want(its answer) - null when none answers - or ms have passed, each ask given no
+// longer than the time left: a board taking the connection and never answering cannot stretch the wait (review
+// 2026-12-06: 60 asks of up to 5 s each were 'up to 30 s'). -> the last answer
+// Watched until it stops: one ask that got no answer is not taken as stopped - asked once more, as before 0.55.1 (review
+// 2026-12-06: a board slow for a moment was taken as stopped). -> null once stopped, else its last answer
+async function stopsWithin(ms, stepMs) { return (await watch(ms, stepMs, (x) => !x)) || await ping(); }
+async function watch(ms, stepMs, want) {
+  const until = Date.now() + ms;
+  for (;;) {
+    const b = await ping(Math.max(100, until - Date.now()));
+    if (want(b) || Date.now() >= until) return b;
+    await sleep(Math.min(stepMs, Math.max(0, until - Date.now())));
+  }
+}
 // Where the server is started from: this plugin's folder, or after --refresh the newest installed version's
 let boardRoot = path.join(__dirname, '..');
 
@@ -60,7 +74,7 @@ let boardRoot = path.join(__dirname, '..');
   if (Number.isInteger(after) && after > 0) {
     const alive = () => { try { process.kill(after, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
     for (let i = 0; i < 150 && alive(); i++) await sleep(200);
-    for (let i = 0; i < 25 && await ping(); i++) await sleep(200);   // its port let go too
+    await watch(5000, 200, (b) => !b);   // its port let go too
   }
   let running = await ping();
 
@@ -100,25 +114,45 @@ let boardRoot = path.join(__dirname, '..');
     if (running) {
       const me = process.env.CLAUDE_CODE_SESSION_ID || '';
       let q = null;
-      for (let i = 0; i < 4 && !q; i++) { q = await request('POST', '/api/restart', token, { sameToo: true, whenIdle: true, from: me }); if (!q) await sleep(1000); }
+      // An ask with no answer may have been done, its answer lost: asked again, a new board already up would restart again
+      // (review 2026-12-05). So after one, the board is watched, not asked: a new one answering - it was done; the same one
+      // saying it waits to restart (restartQueued) - it was queued; the same one restarting (restarting: its last 300 ms) or
+      // none answering (between the old one and the new) - watched on; the same one with nothing going on - it
+      // never got there, and it is asked again (up to 4 asks).
+      // All of it within 35 s (review 2026-12-06: 4 asks each with its own 30 s could take over two minutes, and this runs
+      // after the plugins' update, inside a skill's "!" command whose time limit is not known here)
+      const until = Date.now() + 35000, left = () => until - Date.now();
+      const ask = () => request('POST', '/api/restart', token, { sameToo: true, whenIdle: true, from: me }, left());
+      for (let i = 0; i < 4 && !q && left() > 0; i++) {
+        q = await ask(); if (q || left() <= 0) break;
+        const b = await watch(left(), 500, (x) => !!x && (x.pid !== running.pid || !!x.restartQueued || !x.restarting));
+        if (!b || (b.pid === running.pid && !b.restartQueued && b.restarting)) break;   // the time up and no telling what became of it: said below, not asked again
+        if (b.pid !== running.pid) q = { status: 200, body: { ok: true, restarted: true, from: running.version, to: b.version } };
+        else if (b.restartQueued) q = { status: 202, body: { ok: true, queued: true, active: [] } };
+        // else: the same one, nothing going on - it never got there: asked again
+      }
       if (q && q.status === 202 && q.body && q.body.queued) {
-        console.log('board: restart queued - it keeps running ' + running.version + ' until these are done, then restarts by itself (it waits up to ' + q.body.waitMinutes + ' minutes):');
-        for (const a of q.body.active || []) console.log('  - ' + a.status + ': ' + (me && a.sessionId === me ? 'this conversation (once this reply is over)' : String(a.title || a.sessionId).slice(0, 60)));
+        const act = q.body.active || [];
+        console.log('board: restart queued - it keeps running ' + running.version + ' until ' + (act.length ? 'these are' : 'the conversations working on it are') + ' done, then restarts by itself' + (q.body.waitMinutes ? ' (it waits up to ' + q.body.waitMinutes + ' minutes)' : '') + (act.length ? ':' : ''));
+        for (const a of act) console.log('  - ' + a.status + ': ' + (me && a.sessionId === me ? 'this conversation (once this reply is over)' : String(a.title || a.sessionId).slice(0, 60)));
         queued = true;
       } else if (q && q.status === 200 && q.body && q.body.restarted) {
         // the board's own helper starts the new one: waited for here, up to 30 s
         // (a conversation that began working in its last moment: called off and waited for again - it says restartQueued)
-        let back = null, later = false;
-        for (let i = 0; i < 60 && !back && !later; i++) { await sleep(500); const b = await ping(); if (b && b.pid !== running.pid) back = b; else if (b && b.restartQueued) later = true; }
+        const w = await watch(30000, 500, (x) => !!x && (x.pid !== running.pid || !!x.restartQueued));
+        const back = w && w.pid !== running.pid ? w : null, later = !!(w && !back && w.restartQueued);
         if (later) {
           console.log('board: restart queued - a conversation began working just as it was restarting; it keeps running ' + running.version + ' until that is done, then restarts by itself');
           queued = true;
         } else if (!back) { console.error('board: asked to restart (' + q.body.from + ' -> ' + q.body.to + ') but no new one answered within 30 s. See ' + LOG); process.exit(1); }
         else { console.log('board: restarted ' + running.version + ' -> ' + back.version); running = back; }
-      } else if (q && q.status === 409 && q.body && q.body.error) {
+      } else if (!q) {
+        // never stopped on a guess: it may have restarted, or be about to
+        console.error('board: no answer to the request to restart (gave it 35 s) - it may still restart by itself. See whether it did with: node start.js --status. See ' + LOG); process.exit(1);
+      } else if (q.status === 409 && q.body && q.body.error) {
         console.log('board: NOT restarted - ' + q.body.error); process.exit(2);
       } else {
-        // a board from before 0.55.0 (it knows neither sameToo nor whenIdle), or one that gave no usable answer to 4 asks:
+        // a board from before 0.55.0 (it knows neither sameToo nor whenIdle: it answers something else) -
         // stopped as before 0.55.0 - never forced (anything working: refused, said, nothing stopped) - and started below
         let r = null;
         for (let i = 0; i < 4 && !r; i++) { r = await request('POST', '/api/shutdown', token, { force: false }); if (!r) await sleep(1000); }
@@ -129,8 +163,7 @@ let boardRoot = path.join(__dirname, '..');
           console.log('It keeps running ' + running.version + '. Run /session-board again once they are done (an assistant must not add --force on its own).');
           process.exit(2);
         }
-        for (let i = 0; i < 60 && await ping(); i++) await sleep(150);
-        if (await ping()) { console.error('board: asked to stop (answer ' + r.status + ') but still running after 9 s'); process.exit(1); }
+        if (await stopsWithin(9000, 150)) { console.error('board: asked to stop (answer ' + r.status + ') but still running after 9 s'); process.exit(1); }
         console.log('board: stopped ' + running.version + ', starting again');
         running = null;
       }
@@ -149,8 +182,7 @@ let boardRoot = path.join(__dirname, '..');
       console.log('Wait for them to finish. --force stops anyway and ends that work; add it only when the user has said to stop regardless (an assistant must not add it on its own - tell the user this list instead).');
       process.exit(2);
     }
-    for (let i = 0; i < 20 && await ping(); i++) await sleep(150);
-    const still = await ping();
+    const still = await stopsWithin(3000, 150);
     if (!still) markStopped();
     console.log(still ? 'still running' : 'stopped');
     return;
@@ -170,7 +202,7 @@ let boardRoot = path.join(__dirname, '..');
     const child = spawn(process.execPath, [path.join(boardRoot, 'server.js'), '--port', String(port)],
       { detached: true, stdio: ['ignore', out, out], windowsHide: true });
     child.unref();
-    for (let i = 0; i < 40 && !(running = await ping()); i++) await sleep(150);
+    running = await watch(6000, 150, (x) => !!x);
     if (!running) {
       console.error(`session-board did not start. See ${LOG}`);
       process.exit(1);

@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/warroom-files.test.js
 const test = require('node:test');
 const assert = require('node:assert');
@@ -11,7 +12,7 @@ const F = require('../lib/files');
 const S = require('../lib/sessions');
 
 const made = [];
-const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'session-board-test-')); made.push(d); return d; };
+const tmp = () => { const d = tmpDir('session-board-test-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
 const T0 = Date.parse('2026-11-12T06:00:00.000Z');

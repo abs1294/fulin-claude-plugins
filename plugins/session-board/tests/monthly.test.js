@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/monthly.test.js
 // The month is added up for real, against a made-up home folder, from the records cc-statusline really makes of it.
 const test = require('node:test');
@@ -10,7 +11,7 @@ const { execFileSync } = require('child_process');
 const { Monthly } = require('../lib/monthly');
 
 const made = [];
-const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'session-board-test-')); made.push(d); return d; };
+const tmp = () => { const d = tmpDir('session-board-test-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
 const SCAN = path.join(__dirname, '..', 'scripts', 'usage-scan.js');

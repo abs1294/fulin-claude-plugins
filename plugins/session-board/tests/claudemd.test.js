@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/claudemd.test.js
 // The CLAUDE.md panel's own part (lib/claudemd.js): which files, in what order, the mechanical check, and writing a
 // change and taking it back. A made-up home and project in a temporary folder; nothing of this computer's is read.
@@ -43,7 +44,7 @@ test('a quote (> at the start of its lines) is one piece, and md() draws it as a
 const assert = require('node:assert');
 const C = require('../lib/claudemd');
 
-const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'claudemd-test-'));
+const ROOT = tmpDir('claudemd-test-');
 const HOME = path.join(ROOT, 'home'), TOP = path.join(ROOT, 'top'), PROJ = path.join(TOP, 'proj');
 const w = (p, t) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, t); return p; };
 const o = { home: HOME, managed: path.join(ROOT, 'managed', 'CLAUDE.md'), commandNames: () => new Set(['my-skill', 'plug:thing']) };

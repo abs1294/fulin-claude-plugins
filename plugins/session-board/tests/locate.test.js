@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -6,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { roots, find } = require('../lib/locate');
 
-const T = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-locate-'));
+const T = tmpDir('sb-locate-');
 test.after(() => fs.rmSync(T, { recursive: true, force: true }));
 const put = (rel, n, ms) => { const f = path.join(T, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, Buffer.alloc(n)); if (ms) fs.utimesSync(f, ms / 1000, ms / 1000); return f; };
 

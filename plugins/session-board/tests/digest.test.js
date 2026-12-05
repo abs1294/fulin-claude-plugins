@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/digest.test.js
 // 每天上班統整 (lib/digest.js): nothing open is left out, a reply in Gmail is said as a fact, what Claude reads as done is
 // said as a reading, and what could not be looked at is said. Gmail, Claude and LINE are stand-ins.
@@ -80,7 +81,7 @@ test('LINE: all of a long message goes out, by whole lines; not connected or ref
 test('its schedule: needs no folder, is put together without holding the round up, and one cut short is not left running', async () => {
   const v = clean({ target: 'digest', kind: 'weekly', days: [1, 2, 3, 4, 5], at: '09:30' }, () => false);
   assert.deepStrictEqual([v.ok, v.value.name, v.value.cwd], [true, '每天上班統整', '']);
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'digest-')), S = new Schedules(path.join(d, 'b.db'));
+  const d = tmpDir('digest-'), S = new Schedules(path.join(d, 'b.db'));
   const id = S.save(v.value, null, 1); let end; const told = [];
   const R = new Runner(S, { digest: () => new Promise((r) => { end = r; }), isDir: () => false, sessions: () => [], channels: {}, tell: (a, b) => told.push(b), newId: () => 'x' });
   await R.fire(S.get(id), NOW, NOW);

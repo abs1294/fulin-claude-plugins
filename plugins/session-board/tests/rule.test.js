@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/rule.test.js - a schedule's own rule (lib/rule.js) and working days by the
 // country chosen (lib/workdays.js), on a Taiwan calendar made up for the test: 2027 with New Year's Day off, a bridge holiday on Monday 2027-03-01
 // made up on Saturday 2027-02-20, and the last days of April off
@@ -8,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'rule-'));
+const HOME = tmpDir('rule-');
 process.env.USERPROFILE = HOME; process.env.HOME = HOME;
 const Cal = require('../lib/workdays');
 const R = require('../lib/rule');

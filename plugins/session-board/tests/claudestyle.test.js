@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -9,7 +10,7 @@ const S = require('../lib/claudestyle');
 test('a style file is named by its front matter, else by its file name', () => {
   assert.deepStrictEqual(S.front('﻿---\r\nname: "Fulin"\r\ndescription: 結論前置\r\n---\r\n內容'), { name: 'Fulin', description: '結論前置' });
   assert.deepStrictEqual(S.front('沒有 front matter'), {});
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-style-'));
+  const home = tmpDir('sb-style-');
   try {
     const d = path.join(home, '.claude', 'output-styles'); fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(d, 'plain.md'), '只有內容');
@@ -19,7 +20,7 @@ test('a style file is named by its front matter, else by its file name', () => {
 });
 
 test('the style a conversation gets: yours, then the folder\'s settings, then its local ones; the folder\'s own file first', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-style-')), cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-style-w-'));
+  const home = tmpDir('sb-style-'), cwd = tmpDir('sb-style-w-');
   try {
     fs.mkdirSync(path.join(home, '.claude', 'output-styles'), { recursive: true });
     fs.mkdirSync(path.join(cwd, '.claude', 'output-styles'), { recursive: true });
@@ -49,7 +50,7 @@ test('the style a conversation gets: yours, then the folder\'s settings, then it
 });
 
 test('the reminder as the settings have it; the switch read as Claude Code reads it', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-style-'));
+  const home = tmpDir('sb-style-');
   try {
     assert.deepStrictEqual([S.reminder({ home }).on, S.reminder({ home }).text], [true, ''], 'no settings file: on, its own words');
     fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
@@ -73,7 +74,7 @@ test('the reminder as the settings have it; the switch read as Claude Code reads
 });
 
 test('the language (asked 2026-12-05): yours, then the folder\'s; one set that is not offered is shown too; written alone', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-style-')), cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-style-w-'));
+  const home = tmpDir('sb-style-'), cwd = tmpDir('sb-style-w-');
   try {
     assert.deepStrictEqual([S.language('', { home }).value, S.language('', { home }).from], ['', ''], 'no settings: none');
     fs.mkdirSync(path.join(home, '.claude'), { recursive: true }); fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true });

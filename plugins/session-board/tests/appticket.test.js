@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // Tickets for the home-screen app (lib/appticket.js): once, within a day, only their hash on disk.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -8,7 +9,7 @@ const path = require('path');
 const { AppTickets, manifest, TTL } = require('../lib/appticket');
 
 test('a ticket works once, within a day; the file keeps only hashes; at most a hundred', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-at-')), f = path.join(d, 'app-tickets.json');
+  const d = tmpDir('sb-at-'), f = path.join(d, 'app-tickets.json');
   let now = 1000000; const t = new AppTickets(f, { now: () => now });
   const a = t.make(), b = t.make();
   assert.ok(!fs.readFileSync(f, 'utf8').includes(a), 'the ticket itself is not kept');

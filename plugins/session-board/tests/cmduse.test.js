@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // lib/cmduse.js: how often each slash command was used, counted from the conversation records.
 const test = require('node:test');
 const assert = require('assert');
@@ -23,7 +24,7 @@ test('commandOf: a command you ran, in either order of its tags; nothing else co
 });
 
 test('counting: only what was added is read, a replaced file is counted again, odd names are only names', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmduse-'));
+  const dir = tmpDir('cmduse-');
   const proj = path.join(dir, 'C--work'); fs.mkdirSync(proj);
   const f = path.join(proj, 'a.jsonl');
   fs.writeFileSync(f, [rec(cmd('model')), rec('hello'), rec(cmd('constructor')), rec(cmd('__proto__'))].join('\n') + '\n');
@@ -48,7 +49,7 @@ test('counting: only what was added is read, a replaced file is counted again, o
 });
 
 test('counting: only the most recent files, and none older than the limit', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmduse-'));
+  const dir = tmpDir('cmduse-');
   const proj = path.join(dir, 'C--work'); fs.mkdirSync(proj);
   const now = Date.now() / 1000;
   for (const [n, ageDays] of [['new1', 0], ['new2', 1], ['older', 2], ['old', 90]]) {

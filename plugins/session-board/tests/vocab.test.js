@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/vocab.test.js - the mic's own words (lib/vocab.js)
 const test = require('node:test');
 const assert = require('node:assert');
@@ -7,7 +8,7 @@ const os = require('os');
 const path = require('path');
 const V = require('../lib/vocab');
 
-const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vocab-')), 'vocab.json');
+const tmpFile = () => path.join(tmpDir('vocab-'), 'vocab.json');
 
 test('what you changed in the words the mic gave: each short replaced piece; a rewrite or added words teach nothing', () => {
   assert.deepStrictEqual(V.edits('你幫我哥特 commit 一下然後普許上去', '你幫我 git commit 一下然後 push 上去'), [{ heard: '哥特', meant: 'git' }, { heard: '普許', meant: 'push' }]);
@@ -48,7 +49,7 @@ test('one per project, in this person\'s own board folder; no folder, nothing ke
   assert.strictEqual(V.fileFor('C:\\WORK\\Proj-A\\'), a, 'the same folder however written');
   assert.strictEqual(V.fileFor(''), '');
   // one project's words are not another's
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v-')), fa = path.join(dir, 'a.json'), fb = path.join(dir, 'b.json');
+  const dir = tmpDir('v-'), fa = path.join(dir, 'a.json'), fb = path.join(dir, 'b.json');
   V.add('alpha', fa); V.learn('哥特 push', 'git push', fa);
   assert.deepStrictEqual([V.terms([], 10, fa), V.terms([], 10, fb), V.fixes(10, fb)], [['alpha', 'git'], [], []]);
   assert.throws(() => V.add('x', ''), /專案/);
@@ -82,7 +83,7 @@ test('one per project, in this person\'s own board folder; no folder, nothing ke
 test('learning at the moment: a name put right in a sentence said again is a word to listen for; a pasted address is not', () => {
   // (asked 2026-11-21: the tidying is to be right when it is done - no correcting later, no weekly tidy)
   const V = require('../lib/vocab');
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'v-')), 'v.json');
+  const file = path.join(tmpDir('v-'), 'v.json');
   assert.deepStrictEqual(V.learn('我想要哥特那個分支先合併然後再推上去給大家看', '請把 git 分支合併後推上去，讓大家都能看到這次的改動', file), [{ heard: '', meant: 'git' }]);
   assert.deepStrictEqual(V.learn('打開網頁', '打開 https://example.com/a 看看', file), []);
   assert.deepStrictEqual(V.learn('哥特 push 一下', 'git push 一下', file), [{ heard: '哥特', meant: 'git' }]);
@@ -92,7 +93,7 @@ test('learning at the moment: a name put right in a sentence said again is a wor
 
 test('words typed on after what the mic gave are not learned; nor the pieces of a path (review 2026-11-21)', () => {
   const V = require('../lib/vocab');
-  const f = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'v-')), 'v.json');
+  const f = () => path.join(tmpDir('v-'), 'v.json');
   assert.deepStrictEqual(V.learn('請把它改好', '請把它改好，順便跑 npm test', f()), []);
   assert.deepStrictEqual(V.learn('我想要看那個檔案然後再推上去給大家看看吧', String.raw`請打開 C:\work\notes.md 和 src/app.js 再推上去給大家看看吧`, f()), []);
   assert.deepStrictEqual(V.learn('我想要看那個檔案然後再推上去給大家看看吧', String.raw`請打開 C:\work\notes.md 再跟 vitest 一起推上去給大家看看吧`, f()), [{ heard: '', meant: 'vitest' }]);

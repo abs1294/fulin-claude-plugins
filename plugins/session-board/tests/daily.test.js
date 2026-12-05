@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/daily.test.js
 // A day's summary (lib/daily.js): what goes to Claude, what is kept, the content check. Claude and Python are stand-ins.
 const test = require('node:test');
@@ -12,8 +13,8 @@ const rows = [
   { file: 'p', sid: 'P', who: 0, at: at(9, 0), text: 'Condense the tool payload' }, { file: 'c', sid: 'C', who: 1, at: at(9, 0), text: '只有 Claude' },
 ];
 const about = (sid) => (sid === 'P' ? null : { title: '合約', cwd: 'C:\\w', folder: 'w' });
-const skill = () => { const r = fs.mkdtempSync(path.join(os.tmpdir(), 'dr-')); fs.mkdirSync(path.join(r, 'skills', 'daily-report', 'scripts'), { recursive: true }); fs.writeFileSync(path.join(r, 'skills', 'daily-report', 'SKILL.md'), '# x\n\n### 2. 萃取\n舊的\n\n### 3. 生成日報\n寫作要點：說結果\n\n### 4. 閘\n後面\n'); fs.writeFileSync(path.join(r, 'skills', 'daily-report', 'scripts', 'content_guard.py'), ''); return r; };
-const rig = (o = {}) => { const prompts = []; const d = new Daily(Object.assign({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'daily-')), root: skill, day: async () => rows, about, python: ['py'], run: (bin, a, opt, cb) => cb(null, '{"passed":true,"hits":[],"advisory":[]}', ''), ask: async (s, p) => { prompts.push([s, p]); return { ok: true, text: '好的：\n# 2026-11-03 工作日報\n\n## 合約\n- 完成合約修改\n' }; } }, o)); return { d, prompts }; };
+const skill = () => { const r = tmpDir('dr-'); fs.mkdirSync(path.join(r, 'skills', 'daily-report', 'scripts'), { recursive: true }); fs.writeFileSync(path.join(r, 'skills', 'daily-report', 'SKILL.md'), '# x\n\n### 2. 萃取\n舊的\n\n### 3. 生成日報\n寫作要點：說結果\n\n### 4. 閘\n後面\n'); fs.writeFileSync(path.join(r, 'skills', 'daily-report', 'scripts', 'content_guard.py'), ''); return r; };
+const rig = (o = {}) => { const prompts = []; const d = new Daily(Object.assign({ dir: tmpDir('daily-'), root: skill, day: async () => rows, about, python: ['py'], run: (bin, a, opt, cb) => cb(null, '{"passed":true,"hits":[],"advisory":[]}', ''), ask: async (s, p) => { prompts.push([s, p]); return { ok: true, text: '好的：\n# 2026-11-03 工作日報\n\n## 合約\n- 完成合約修改\n' }; } }, o)); return { d, prompts }; };
 const done = async (d, date) => { for (let i = 0; i < 200 && d.busy.has(date); i++) await new Promise((r) => setTimeout(r, 5)); };
 
 test('what was said that day, yours and what came of it; a program and a conversation you said nothing in are left out', () => {

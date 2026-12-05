@@ -1007,8 +1007,8 @@ function createServer(token, port, deps = {}) {
     try { fs.mkdirSync(path.dirname(RESTARTING), { recursive: true }); fs.writeFileSync(RESTARTING, String(Date.now())); } catch (e) {}
     setTimeout(() => {
       restartGoing = null;
-      if (stopping) return;   // stopped meanwhile (/api/shutdown): it stays stopped
       const off = () => { try { fs.unlinkSync(RESTARTING); } catch (e) {} };
+      if (stopping) return off();   // stopped meanwhile (/api/shutdown): it stays stopped, and is not said to be restarting
       if (restartBlockers(q.froms).length) { off(); if (q.whenIdle && Date.now() <= q.until) restartJoin(q); return; }
       try {
         spawn(process.execPath, [path.join(plan.root, 'scripts', 'start.js'), '--after', String(process.pid), '--port', String(port)],
@@ -1768,7 +1768,7 @@ function createServer(token, port, deps = {}) {
         let body = {}; try { body = (await readBody(req, 4096)) || {}; } catch (e) {}
         return appTickets.use(body && body.ticket) ? send(res, 200, { ok: true, token }) : send(res, 403, { ok: false, error: '這張登入碼已經用過或過期了' });
       }
-      if (req.method === 'GET' && p === '/api/ping') return send(res, 200, Object.assign({ app: 'session-board', version: VERSION, pid: process.pid }, restartQueue ? { restartQueued: true } : {}));
+      if (req.method === 'GET' && p === '/api/ping') return send(res, 200, Object.assign({ app: 'session-board', version: VERSION, pid: process.pid }, restartQueue ? { restartQueued: true } : {}, restartGoing ? { restarting: true } : {}));   // (start.js --refresh: an ask whose answer was lost is watched, not asked again)
       if (!p.startsWith('/api/')) return send(res, 404, { error: 'not found' });
 
       // A PDF in the preview (also an Office file turned into one): the browser's PDF viewer saves what it shows under
@@ -3313,6 +3313,10 @@ function createServer(token, port, deps = {}) {
         }
         const from = typeof body.from === 'string' ? body.from.slice(0, 80) : '';
         const q = { froms: new Set(from ? [from] : []), sameToo: body.sameToo === true, until: Date.now() + RESTART_WAIT_MS, whenIdle: body.whenIdle === true, timer: null };
+        // a restart in its last 300 ms: what is in the way is told as it will see it (the background work of those that
+        // asked for it is not; review 2026-12-05: it was listed, then the board restarted all the same). In the way of
+        // this one, it is in the way of that one too: that one is called off, and waited for again if it may be.
+        if (restartGoing) for (const f of restartGoing.froms) q.froms.add(f);
         if (restartBlockers(q.froms).length) {
           if (!q.whenIdle) return send(res, 409, { ok: false, active: restartBlockers(q.froms), version: VERSION, newest: plan.newest });
           restartJoin(q);

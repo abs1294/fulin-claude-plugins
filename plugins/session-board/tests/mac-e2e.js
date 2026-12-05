@@ -9,6 +9,7 @@ const path = require('path');
 const http = require('http');
 const { execFileSync, spawn } = require('child_process');
 const Mac = require('../lib/mac');
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this ends
 
 const ROOT = path.join(__dirname, '..');
 const MARK = process.env.FAKE_CLAUDE_MARK || path.join(os.tmpdir(), 'fake-claude.log');
@@ -25,7 +26,7 @@ const post = (port, p, token, body) => new Promise((resolve) => { const b = Buff
 
 (async () => {
   console.log('platform ' + process.platform + ' ' + os.release() + ' | node ' + process.version);
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'sb mac e2e '));   // a space in the path, on purpose
+  const work = tmpDir('sb mac e2e ');   // a space in the path, on purpose
   const SID = '11111111-2222-4333-8444-555555555555';
   try { fs.unlinkSync(MARK); } catch (e) {}
 

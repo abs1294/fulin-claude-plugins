@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // 找外掛 (lib/skillwish.js): switched on once, skill-fetch put in your skills, keys kept where skill-fetch reads them,
 // a wish looked for by Claude following skill-fetch - read back to what can be installed.
 const test = require('node:test');
@@ -7,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-wishhome-'));
+const HOME = tmpDir('sb-wishhome-');
 process.env.USERPROFILE = HOME; process.env.HOME = HOME;
 const W = require('../lib/skillwish');
 const PF = require('../lib/pluginfit');
@@ -91,7 +92,7 @@ test('the search: no settings, only what skill-fetch does, the key where it cann
   await W.wish('C:/work/p', 'x', new Set(), { run, fetch: fetchFake, env: { A: '1' } });
   assert.deepStrictEqual(seen.opts.env, { A: '1' });
   // a key folder a search left behind is swept
-  const left = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-wishk-')), fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-wishk-'));
+  const left = tmpDir('sb-wishk-'), fresh = tmpDir('sb-wishk-');
   const long = (Date.now() - 60 * 60 * 1000) / 1000; fs.utimesSync(left, long, long);
   assert.ok(W.sweep() >= 1); assert.ok(!fs.existsSync(left));
   assert.ok(fs.existsSync(fresh), 'one that a search may still be using is left alone'); fs.rmSync(fresh, { recursive: true, force: true });
@@ -135,7 +136,7 @@ test('a home folder with a mark the shell reads: the registry scripts are neithe
 
 test('not asked where skill-fetch is there: in your skills every folder is on; in a folder\'s own, that folder only; a choice made stands', async () => {
   const was = [process.env.USERPROFILE, process.env.HOME];
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-wherehome-')), a = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-wherea-')), b = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-whereb-'));
+  const home = tmpDir('sb-wherehome-'), a = tmpDir('sb-wherea-'), b = tmpDir('sb-whereb-');
   const put = (dir) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'SKILL.md'), '# x'); };
   try {
     process.env.USERPROFILE = process.env.HOME = home;
@@ -171,12 +172,12 @@ test('a recommend entry drafted in a question: the list form rules; a GitHub fol
 });
 
 test('a question may ask for a wish to be looked for (only when it can be), and found ones are candidates for it', async () => {
-  const pm = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-wishpm-'));
+  const pm = tmpDir('sb-wishpm-');
   const src = { ok: true, skill: 'x', profiles: {}, recommends: {}, library: {} };
   const st = { result: { confident: true, profile: null, summary: 's', read: [], plugins: [], skip: [] }, wished: [{ ref: 'frontend-slides@r', source: 'https://github.com/o/r/tree/main/skills/frontend-slides', why: '做簡報', note: '' }] };
   let told = '';
   const explain = async (cwd, p) => { told = p; return { ok: true, answer: JSON.stringify({ answer: '去找了', plugins: [{ ref: 'frontend-slides@r', why: '要裝' }], wish: '  slide   deck  ', recommend: { key: 'frontend-slides@r', source: 'https://github.com/o/r/tree/main/skills/frontend-slides', note: '做簡報' } }) }; };
-  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-wishproj-'));
+  const proj = tmpDir('sb-wishproj-');
   const on = await PF.ask(proj, st, '我想要做簡報的', { sources: src, installs: [], explain, run: (c, a, o, cb) => cb(null, '', ''), wish: { on: true, installed: true } });
   assert.strictEqual(on.wish, 'slide deck');
   assert.deepStrictEqual(on.result.plugins.map((x) => [x.ref, x.skillCopy, x.source]), [['frontend-slides@r', true, 'https://github.com/o/r/tree/main/skills/frontend-slides']], 'a found one may be put on the list');

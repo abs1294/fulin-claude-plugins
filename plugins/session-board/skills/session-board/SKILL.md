@@ -31,5 +31,10 @@ allowed-tools: Bash(node:*), Bash(echo:*)
   - `plugins:` 那行寫更新超過 110 秒被停下：它起的安裝可能還在跑，所以這次沒重開。請使用者過一兩分鐘再打一次。
 - `board: NOT started (it was not running)`（exit 2）：看板原本就沒在跑，更新又超過 110 秒被停下，所以這次沒有啟動，現在沒有看板可開。請使用者過一兩分鐘再打一次 /session-board。
 - `tailscale:` 那行：照原文給（在聽就給位址；`not listening yet` 代表 Tailscale 還沒起來，看板會自己定時重試；`off` 代表看板設定沒開從其他裝置連）。
+- 重開或停止沒有完成（exit 1，上面會有 `START-FAILED exit 1`），照它印的寫，再照下一條讀 server.log 找原因：
+  - `board: asked to restart (A -> B) but no new one answered within 30 s`：舊的看板已經結束，新的 30 秒內沒起來。看板設定「選用功能」裡有開「看板沒在跑時自動把它開回來」時，那個排程每 10 分鐘檢查一次，看板不在就啟動（重開時寫的「正在重開」標記 2 分鐘後才失效，失效前不會啟動），所以大約 12 分鐘內會回來；沒開這個設定、或不想等，就請使用者再打一次 /session-board。
+  - `board: no answer to the request to restart (gave it 35 s)`：重開的請求沒有回應，前後 35 秒內都看不出有沒有重開。它可能還是會自己重開，所以這個指令沒有去停它。請使用者過一下再打一次 /session-board，或用 `node "${CLAUDE_PLUGIN_ROOT}/scripts/start.js" --status` 看現在跑的是哪一版。
+  - `board: no answer to the request to stop; it keeps running …`：出現在 0.55.0 以前的看板（或看板對重開的請求回了錯誤、改走先停再啟動時）：它沒回應停止的請求，還是舊版在跑。
+  - `board: asked to stop (answer …) but still running after 9 s`：出現在 0.55.0 以前的看板（或看板對重開的請求回了錯誤、改走先停再啟動時）：它答應停止，但 9 秒後還在跑。
 - **失敗**（上面有 `START-FAILED`，且不是 exit 2）：讀 `~/.claude/session-board/server.log` 的最後幾行找原因，把錯誤原文給使用者。最常見是 4317 埠被別的程式佔用：可以用 `node "${CLAUDE_PLUGIN_ROOT}/scripts/start.js" --open --port <其他埠號>` 改用別的埠。
 - 不要替使用者解讀看板上的內容（那是他自己看的畫面）。

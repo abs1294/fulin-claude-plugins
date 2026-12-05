@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // The default model and effort of new conversations, in Claude Code's own settings (lib/modeldefault.js).
 const test = require('node:test');
 const assert = require('node:assert');
@@ -7,7 +8,7 @@ const os = require('os');
 const path = require('path');
 const MD = require('../lib/modeldefault');
 
-const home = () => { const h = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-md-')); fs.mkdirSync(path.join(h, '.claude')); return h; };
+const home = () => { const h = tmpDir('sb-md-'); fs.mkdirSync(path.join(h, '.claude')); return h; };
 const file = (h) => path.join(h, '.claude', 'settings.json');
 const readJ = (h) => JSON.parse(fs.readFileSync(file(h), 'utf8'));
 

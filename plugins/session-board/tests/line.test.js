@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/line.test.js - the LINE secretary (lib/line.js) with stand-ins for LINE,
 // the board and the model
 const test = require('node:test');
@@ -33,7 +34,7 @@ function rig(answers, o = {}) {
   };
   const ask = async (system, prompt, images) => { prompts.push(prompt); imagesAsked.push(images || []); const a = answers.shift(); return a === undefined ? { ok: false, error: 'no more' } : { ok: true, text: typeof a === 'string' ? a : JSON.stringify(a) }; };
   const line = async (p, b) => { sent.push({ p, b }); return { status: 200, json: {} }; };
-  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'line-test-')), 'state.json');
+  const stateFile = path.join(tmpDir('line-test-'), 'state.json');
   const imageDir = path.join(path.dirname(stateFile), 'imgs');
   const sec = new L.Secretary({ config: { secret: SECRET, token: 't', userId: ME }, board, ask, line, stateFile, imageDir, fetchImage: o.fetchImage, ackMs: 30 });
   const said = () => sent.filter((x) => /message\/(reply|push)/.test(x.p)).map((x) => x.b.messages.map((m) => m.text).join(''));
@@ -200,7 +201,7 @@ test('no user id yet: only the claim code, before it expires, binds its sender; 
 });
 
 test('claimFor writes the user id into line.json and removes the code, keeping the rest', () => {
-  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'line-claim-')), 'line.json');
+  const f = path.join(tmpDir('line-claim-'), 'line.json');
   fs.writeFileSync(f, JSON.stringify({ channelSecret: 's', channelToken: 't', claimCode: '1', claimUntil: 9 }));
   L.claimFor(f, ME);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(f, 'utf8')), { channelSecret: 's', channelToken: 't', userId: ME });
@@ -208,7 +209,7 @@ test('claimFor writes the user id into line.json and removes the code, keeping t
 });
 
 test("goal2's LINE settings are found beside it in the monorepo and in the plugin cache, newest version first", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'line-goal2-'));
+  const root = tmpDir('line-goal2-');
   const rel = path.join('skills', 'delaylocal', 'notify-line.config.json');
   // installed: <market>/session-board/0.12.0/lib beside <market>/goal2/<versions>
   const here = path.join(root, 'market', 'session-board', '0.12.0', 'lib');

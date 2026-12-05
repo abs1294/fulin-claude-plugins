@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // lib/agents.js: a terminal session's running subagents, with what each is doing, from its transcript.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -8,7 +9,7 @@ const path = require('path');
 const A = require('../lib/agents');
 
 test('running from the Agent call until its result (foreground) or a notice that it stopped (background)', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-agents-')), f = path.join(d, 't.jsonl');
+  const d = tmpDir('sb-agents-'), f = path.join(d, 't.jsonl');
   const L = (o) => JSON.stringify(o);
   const use = (t, id, kind, desc, bg) => L({ type: 'assistant', timestamp: t, message: { content: [{ type: 'tool_use', id, name: 'Agent', input: { subagent_type: kind, description: desc, run_in_background: bg } }] } });
   const result = (id, text) => L({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }] }] } });

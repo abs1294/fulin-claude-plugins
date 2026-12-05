@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -10,7 +11,7 @@ const T = require('../lib/inbox/triage');
 const { InboxService } = require('../lib/inbox');
 
 const made = [];
-const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-triage-')); made.push(d); return d; };
+const tmp = () => { const d = tmpDir('sb-triage-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { DB.close(path.join(d, 'b.db')); fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 const seed = (inbox, n) => { for (let i = 1; i <= n; i++) inbox.ingest({ source: 'teams', threadId: 'teams:k' + i, sourceMsgId: 'teams:k' + i + ':1', sourceRef: 'k' + i, from: '王' + i, subject: 'Teams · 王' + i, bodyText: '訊息 ' + i, ts: 1000 + i }); };
 

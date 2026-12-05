@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // lib/mac.js on any computer: what is written, and what is handed to osascript / open / ps / launchctl (stand-ins).
 const test = require('node:test');
 const assert = require('node:assert');
@@ -27,7 +28,7 @@ test('Terminal: the .command file goes to the folder, resumes the conversation, 
   assert.ok(/--session-id /.test(M.launcherText('/x', 'claude', SID, false, '')), 'nothing said yet: started fresh under that id');
   assert.ok(/^claude --resume /m.test(M.launcherText('/x', 'rm -rf ~', SID, true, '')), 'only claude itself is run');
   assert.ok(/^'claude' --resume /m.test(M.launcherText('/x', 'claude', SID, true, '')), 'claude alone, quoted, still runs claude');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-mac-'));
+  const d = tmpDir('sb-mac-');
   const f = M.writeLauncher(d, '/Users/amy/p', SID, 'claude', true, '');
   assert.strictEqual(path.basename(f), SID + '.command');
   assert.strictEqual(fs.readFileSync(f, 'utf8').includes('\r'), false, 'no CR: zsh would take it as part of the command');
@@ -83,7 +84,7 @@ test('Office preview: without LibreOffice a clear answer, not a hang', async () 
 test('LaunchAgents: at login, and every 10 minutes for keep-alive; launchctl asked to load and unload', () => {
   const p = M.plist('com.fulin.session-board.keepalive', ['/usr/local/bin/node', '/p/start.js', '--keepalive'], '<key>StartInterval</key><integer>600</integer>');
   assert.ok(p.includes('<string>/p/start.js</string><string>--keepalive</string>') && p.includes('<integer>600</integer>') && p.includes('/opt/homebrew/bin'));
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-home-'));
+  const home = tmpDir('sb-home-');
   const was = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   process.env.HOME = home; process.env.USERPROFILE = home;
   try {

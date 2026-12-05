@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // lib/history.js: Claude's questions as they are drawn from a transcript - one that never reached you is not drawn.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -13,7 +14,7 @@ const ask = (n, id, q) => L({ type: 'assistant', uuid: 'a' + n, message: { conte
 const result = (n, id, content, isError) => L({ type: 'user', uuid: 'u' + n, message: { role: 'user', content: [Object.assign({ type: 'tool_result', tool_use_id: id, content }, isError ? { is_error: true } : {})] } });
 
 test('a question stopped before it was shown (a hook, input not taken) is not drawn; one you saw - declined, answered, or with a hook failing after - is', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-asks-')), f = path.join(d, 't.jsonl');
+  const d = tmpDir('sb-asks-'), f = path.join(d, 't.jsonl');
   fs.writeFileSync(f, [
     // stopped by a hook (seen 2026-11-28: [提問自省] wants a recommended option), then asked again
     ask(1, 'h1', '哪兩個 session？'),
@@ -40,14 +41,14 @@ test('a question stopped before it was shown (a hook, input not taken) is not dr
 });
 
 test('a question still waiting for you (no result yet) is drawn', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-asks-')), f = path.join(d, 't.jsonl');
+  const d = tmpDir('sb-asks-'), f = path.join(d, 't.jsonl');
   fs.writeFileSync(f, ask(1, 'w1', '還在等你回答的'));
   try { assert.strictEqual(H.readHistory(f, { max: 100 }).items.filter((x) => x.role === 'ask').length, 1); } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
 test('stopped on a refused step: waits for you until you say something after it (asked 2026-12-03)', () => {
   const { deniedOpen } = require('../lib/history');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'den-')), f = path.join(d, 't.jsonl');
+  const d = tmpDir('den-'), f = path.join(d, 't.jsonl');
   const L = (o) => JSON.stringify(o);
   const said = (t) => L({ type: 'user', message: { role: 'user', content: t } });
   const res = (text, err, extra) => L(Object.assign({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: err, content: text }] } }, extra || {}));

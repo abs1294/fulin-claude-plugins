@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // lib/rewind.js: where a board conversation is carried on from when a message of it is edited and sent again.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -12,7 +13,7 @@ const L = (o) => JSON.stringify(o);
 const P = (r) => ({ ok: r.ok, at: r.at });   // (where, as before; after is tested on its own)
 
 test('the newest reply before the message; none for the first; refused before a compaction, for a tool result or an unknown id', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-rewind-')), f = path.join(d, 't.jsonl');
+  const d = tmpDir('sb-rewind-'), f = path.join(d, 't.jsonl');
   fs.writeFileSync(f, [
     L({ type: 'user', uuid: U(1), parentUuid: null, message: { role: 'user', content: '第一句' } }),
     L({ type: 'assistant', uuid: U(2), parentUuid: U(1), message: { content: [{ type: 'text', text: '好' }] } }),
@@ -66,7 +67,7 @@ test('the newest reply before the message; none for the first; refused before a 
 });
 
 test('what the board told it of in a part of the transcript: its own messages - also said while it worked, or through another session; not a mention', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-rewind-')), f = path.join(d, 't.jsonl'), tag = '【合作 #7】', brief = '（看板自動送出）' + tag + '你加入了一個合作';
+  const d = tmpDir('sb-rewind-'), f = path.join(d, 't.jsonl'), tag = '【合作 #7】', brief = '（看板自動送出）' + tag + '你加入了一個合作';
   const had = (mid) => {
     fs.writeFileSync(f, [
       L({ type: 'user', uuid: U(1), parentUuid: null, message: { role: 'user', content: '第一句' } }), L({ type: 'assistant', uuid: U(2), parentUuid: U(1), message: { content: [{ type: 'text', text: '好' }] } }),
@@ -85,7 +86,7 @@ test('what the board told it of in a part of the transcript: its own messages - 
 
 test('carried on in place: after is where the way gone back from starts, and the history leaves it out (2026-11-28)', () => {
   const H = require('../lib/history');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-rewind-')), f = path.join(d, 't.jsonl');
+  const d = tmpDir('sb-rewind-'), f = path.join(d, 't.jsonl');
   const head = [
     L({ type: 'user', uuid: U(1), parentUuid: null, message: { role: 'user', content: '一' } }),
     L({ type: 'assistant', uuid: U(2), parentUuid: U(1), message: { content: [{ type: 'text', text: '回一' }] } }),
@@ -116,7 +117,7 @@ test('carried on in place: after is where the way gone back from starts, and the
 
 test('a conversation cleared (/clear: a new session id) leaves the ranges of its old transcript behind (review 2026-11-28)', () => {
   const { Channels } = require('../lib/chat');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-rewind-'));
+  const d = tmpDir('sb-rewind-');
   const ch = new Channels(path.join(d, 'channels.json'), { spawn: () => { throw new Error('not started'); } });
   const c = ch.create(d, U(1)); c.rewinds = [[10, 100000]]; c.rewindAt = U(2); c.rewindTo = 5;
   ch._moveTo(c, U(3));
@@ -127,7 +128,7 @@ test('a conversation cleared (/clear: a new session id) leaves the ranges of its
 test('what it is started with: a copy made before (forkOf, resumeAt) with a transcript of its own goes on from its end; in place only until the edited message is written (review 2026-11-28)', () => {
   const { Channels } = require('../lib/chat');
   const { EventEmitter } = require('events');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-rewind-')), f = path.join(d, 't.jsonl');
+  const d = tmpDir('sb-rewind-'), f = path.join(d, 't.jsonl');
   fs.writeFileSync(f, 'x'.repeat(100));
   const seen = [];
   const spawn = (bin, args) => { seen.push(args); const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.stdin = { write() {}, end() {}, on() {} }; p.kill = () => {}; p.pid = 1; return p; };
@@ -155,7 +156,7 @@ test('the parts gone back from are kept whole (no cap; overlapping ones as one),
   assert.deepStrictEqual(R.addRange([[10, 20], [40, 50]], [15, 45]), [[10, 50]], 'overlapping: one');
   assert.deepStrictEqual(R.addRange([[10, 20]], [20, 30]), [[10, 30]], 'touching: one');
   assert.deepStrictEqual(R.addRange([[10, 20]], [5, 5]), [[10, 20]], 'an empty part: nothing added');
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-rewind-')), f = path.join(d, 't.jsonl'), tag = '【合作 #3】';
+  const d = tmpDir('sb-rewind-'), f = path.join(d, 't.jsonl'), tag = '【合作 #3】';
   const filler = L({ type: 'assistant', uuid: U(1), parentUuid: null, message: { content: [{ type: 'text', text: 'x'.repeat(2000) }] } });
   const notice = L({ type: 'user', uuid: U(2), parentUuid: U(1), message: { role: 'user', content: '（看板自動送出）' + tag + '你加入了一個合作' } });
   const escaped = JSON.stringify({ type: 'user', uuid: U(3), parentUuid: U(2), message: { role: 'user', content: '（看板自動送出）【合作 #4】說明' } }).replace(/[^\x00-\x7f]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -168,7 +169,7 @@ test('the parts gone back from are kept whole (no cap; overlapping ones as one),
 });
 
 test('a line megabytes long (a picture) is skipped, not gathered; a damaged saved range is left out (review 2026-11-28)', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-rewind-')), f = path.join(d, 't.jsonl'), tag = '【合作 #6】';
+  const d = tmpDir('sb-rewind-'), f = path.join(d, 't.jsonl'), tag = '【合作 #6】';
   const big = L({ type: 'user', uuid: U(1), parentUuid: null, message: { role: 'user', content: [{ type: 'image', source: { type: 'base64', data: 'A'.repeat(3 * 1024 * 1024) } }] } });
   const notice = L({ type: 'user', uuid: U(2), parentUuid: U(1), message: { role: 'user', content: '（看板自動送出）' + tag + '說明' } });
   fs.writeFileSync(f, big + '\n' + notice + '\n');

@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/touched.test.js - files a command made or changed (lib/changes.js touched):
 // the folder's files written while the session was at work, beside what its transcript says it edited
 const test = require('node:test');
@@ -12,7 +13,7 @@ const T = (s) => Date.parse(s);
 const setTime = (f, t) => fs.utimesSync(f, t / 1000, t / 1000);
 
 test('files written while the session was at work are found; ones from between its stretches of work, edited ones and helpers\' clutter are not', async () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'touched-'));
+  const d = tmpDir('touched-');
   const cwd = path.join(d, 'work'); fs.mkdirSync(cwd); fs.mkdirSync(path.join(cwd, 'sub')); fs.mkdirSync(path.join(cwd, 'node_modules')); fs.mkdirSync(path.join(cwd, '.git'));
   // the session worked 10:00-10:20 on the 19th and 15:00-15:05 on the 20th
   const tr = path.join(d, 'sess.jsonl');

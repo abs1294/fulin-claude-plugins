@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/saidindex.test.js
 // Everything said, searched (lib/saidindex.js): the middle of a conversation too; only what was added is read again.
 const test = require('node:test');
@@ -11,7 +12,7 @@ const uuid = (n) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const who = async (ix, q) => [...await ix.search(q)].map(([sid, x]) => [sid, x.who, x.text]);
 const you = (text, more) => JSON.stringify(Object.assign({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: text } }, more));
 const made = () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'said-')), projects = path.join(d, 'projects', 'C--w'); fs.mkdirSync(projects, { recursive: true });
+  const d = tmpDir('said-'), projects = path.join(d, 'projects', 'C--w'); fs.mkdirSync(projects, { recursive: true });
   const ix = new SaidIndex({ dbFile: path.join(d, 'said.db'), projectsDir: path.join(d, 'projects') });
   return { ix, put: (n, lines) => fs.writeFileSync(path.join(projects, uuid(n) + '.jsonl'), lines.join('\n') + '\n'), file: (n) => path.join(projects, uuid(n) + '.jsonl'), scan: () => scan(ix.dbFile, ix.projectsDir), done: async () => { await ix.close(); Db.close(ix.dbFile); } };
 };

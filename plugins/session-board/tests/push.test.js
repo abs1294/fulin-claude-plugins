@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('crypto');
@@ -21,7 +22,7 @@ function decrypt(body, uaEcdh, auth) {
   return plain.subarray(0, plain.length - 1).toString();
 }
 const phone = () => { const e = crypto.createECDH('prime256v1'); e.generateKeys(); const auth = crypto.randomBytes(16); return { e, auth, sub: { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: P.b64u(e.getPublicKey()), auth: P.b64u(auth) } } }; };
-const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sbpush-')), 'push.json');
+const tmp = () => path.join(tmpDir('sbpush-'), 'push.json');
 
 test('what is sent is read back by the phone, in Chinese too; nobody else can', () => {
   const a = phone(), msg = JSON.stringify({ title: '報價系統', body: '在等你回應', sid: 'x' });

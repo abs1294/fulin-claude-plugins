@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/routes.test.js
 // Every address the server answers, asked for real over HTTP - and, at the end, a check that none was left out:
 // the list is read out of server.js itself, so a route added later without a test here fails this file.
@@ -10,7 +11,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'session-board-test-'));
+const HOME = tmpDir('session-board-test-');
 process.env.USERPROFILE = HOME; process.env.HOME = HOME;
 const CLAUDE = path.join(HOME, '.claude');
 for (const d of ['session-board', 'sessions', 'projects']) fs.mkdirSync(path.join(CLAUDE, d), { recursive: true });
@@ -395,13 +396,17 @@ test('說明 of a harness suggestion: in no conversation, read-only, told anothe
     await post('/api/harness/explain', { cwd: WORK, id: 'p-9', before: ['說明 1'] });
     assert.ok(explained[explained.length - 1].includes('--- 第 1 版（看不懂）---\n說明 1'), 'pressed again: the first explanation goes with it');
     assert.strictEqual((await post('/api/harness/explain', { cwd: WORK, id: 'p-old' })).status, 404, 'one already decided is not explained');
-    const [a, b] = await Promise.all([post('/api/harness/explain', { cwd: WORK, id: 'p-slow' }), new Promise((res) => setTimeout(res, 60)).then(() => post('/api/harness/explain', { cwd: WORK, id: 'p-slow' }))]);
+    // the second asked once the first is being explained (not after a fixed 60 ms: on a busy machine the first had not
+    // got there yet, and both were explained - seen 2026-12-06)
+    const n0 = explained.length, first = post('/api/harness/explain', { cwd: WORK, id: 'p-slow' });
+    for (let i = 0; i < 500 && explained.length === n0; i++) await new Promise((res) => setTimeout(res, 10));
+    const [a, b] = await Promise.all([first, post('/api/harness/explain', { cwd: WORK, id: 'p-slow' })]);
     assert.deepStrictEqual([a.status, b.status], [200, 409], 'one at a time per suggestion');
   } finally { fs.rmSync(path.join(WORK, '.claude', 'harness'), { recursive: true, force: true }); }
 });
 
 test('a plugin shows where it is installed: no switch of its own, a room by its folder', async () => {
-  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-other-'));
+  const other = tmpDir('sb-other-');
   const p2 = await freePort(); const s2 = createServer(TOKEN, p2, { channels, noTimers: true, noSchedules: true, out, pluginsInstalled: () => ({ harness: { name: 'harness', installs: [{ scope: 'project', project: other }] } }), goal2: new (require('../lib/goal2').Goal2)({ root: null }) });
   await new Promise((r) => s2.listen(p2, '127.0.0.1', r));
   const via = (pp) => new Promise((resolve) => http.get({ host: '127.0.0.1', port: p2, path: pp, headers: { 'x-board-token': TOKEN } }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve(JSON.parse(d))); }));
@@ -1931,7 +1936,7 @@ test('an Office file is converted once for what is in it; opened again it is not
 });
 
 test('harness: the chart drawn for a project, the page before the table; artifacts are on for the board unless you said', () => {
-  const H = require('../lib/harness'), { claudeEnv } = require('../lib/chat'), d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-flow-')), h = path.join(d, '.claude', 'harness');
+  const H = require('../lib/harness'), { claudeEnv } = require('../lib/chat'), d = tmpDir('sb-flow-'), h = path.join(d, '.claude', 'harness');
   fs.mkdirSync(h, { recursive: true }); fs.writeFileSync(path.join(h, 'README.md'), 'x');
   assert.deepStrictEqual([H.stateOf(d).installed, H.stateOf(d).flowFile], [true, '']);
   fs.writeFileSync(path.join(h, 'flow.md'), '# x'); assert.strictEqual(H.stateOf(d).flowFile, path.join(h, 'flow.md'));
@@ -2326,7 +2331,7 @@ test('stopping the board: refused while something is working, done when asked wi
 
 test('辦公室房間：git、最近的測試、程式碼索引（qa-webwright、cbm-guard 的整合）', async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const proj = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-room-'));
+  const proj = tmpDir('sb-room-');
   fs.mkdirSync(path.join(proj, 'tests', 'e2e', 'reports'), { recursive: true });
   fs.writeFileSync(path.join(proj, 'tests', 'e2e', 'reports', 'login-2026-11-17.xml'), '<?xml version="1.0"?><testsuites><testsuite name="pytest" errors="0" failures="2" skipped="1" tests="9" time="3" timestamp="2026-11-17T10:00:00+08:00"></testsuite></testsuites>');
   const fix = `"C:/x/codebase-memory-mcp.exe" cli --quiet index_repository '{"repo_path":"${proj.split(path.sep).join('/')}/web"}'`;
@@ -2344,7 +2349,7 @@ test('辦公室房間：git、最近的測試、程式碼索引（qa-webwright�
   assert.deepStrictEqual([first.qa.name, first.qa.tests, first.qa.failed, first.qa.skipped, first.qa.source], ['login', 9, 2, 1, 'junit'], 'the newest JUnit report');
   assert.strictEqual(first.git, undefined, 'not a git repository: nothing said');
   // the same test reports in a folder qa-webwright is not installed for: no test line there (2026-11-20: by each folder)
-  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-room-')); fs.cpSync(path.join(proj, 'tests'), path.join(bare, 'tests'), { recursive: true });
+  const bare = tmpDir('sb-room-'); fs.cpSync(path.join(proj, 'tests'), path.join(bare, 'tests'), { recursive: true });
   assert.strictEqual((await via('/api/rooms?cwd=' + encodeURIComponent(bare))).json.facts[bare].qa, undefined);
   assert.deepStrictEqual(first.cbm, { checking: true }, 'the index check runs in the background');
   for (let i = 0; i < 50 && !checks.length; i++) await sleep(20);
@@ -2753,7 +2758,7 @@ test('「有新版本，點我更新」 restart: only onto a newer version, neve
   const VERSION = require('../.claude-plugin/plugin.json').version;
   const spawned = [], exited = []; let shut = 0, busy = [];
   const ch = Object.create(channels); ch.active = () => busy; ch.shutdown = () => { shut++; };
-  const newer = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-newer-')); fs.mkdirSync(path.join(newer, '.claude-plugin')); fs.writeFileSync(path.join(newer, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '99.0.0' }));
+  const newer = tmpDir('sb-newer-'); fs.mkdirSync(path.join(newer, '.claude-plugin')); fs.writeFileSync(path.join(newer, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '99.0.0' }));
   const mk = async (boardRoot) => {
     const o = Object.assign({}, out, { spawn: (bin, args, opts) => { spawned.push({ bin, args, opts }); const e = new (require('events'))(); e.unref = () => {}; return e; }, exit: (c) => exited.push(c) });
     const pp = await freePort(); const s = createServer(TOKEN, pp, { channels: ch, noTimers: true, noSchedules: true, out: o, boardRoot });
@@ -2795,7 +2800,7 @@ test('「有新版本，點我更新」 restart: only onto a newer version, neve
   busy = [];
   b.s.close();
   // an older board installed than the one running: never gone back to (its start.js would not know --after)
-  const older = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-older-')); fs.mkdirSync(path.join(older, '.claude-plugin')); fs.writeFileSync(path.join(older, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '0.0.1' }));
+  const older = tmpDir('sb-older-'); fs.mkdirSync(path.join(older, '.claude-plugin')); fs.writeFileSync(path.join(older, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '0.0.1' }));
   const c = await mk(older);
   assert.deepStrictEqual((await c.call({ onlyIfNewer: true })).json, { ok: true, restarted: false, version: VERSION });
   const r4 = await c.call({});
@@ -2814,7 +2819,7 @@ test('restart asked from a conversation (asked 2026-12-05: 「不要被你自己
   const VERSION = require('../.claude-plugin/plugin.json').version;
   const spawned = [], exited = []; let shut = 0, busy = [];
   const ch = Object.create(channels); ch.active = () => busy; ch.shutdown = () => { shut++; };
-  const root = (v) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-rs-')); fs.mkdirSync(path.join(d, '.claude-plugin')); fs.writeFileSync(path.join(d, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: v })); return d; };
+  const root = (v) => { const d = tmpDir('sb-rs-'); fs.mkdirSync(path.join(d, '.claude-plugin')); fs.writeFileSync(path.join(d, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: v })); return d; };
   const mk = async (boardRoot, extra) => {
     const o = Object.assign({}, out, { spawn: (bin, args, opts) => { spawned.push({ bin, args, opts }); const e = new (require('events'))(); e.unref = () => {}; return e; }, exit: (c) => exited.push(c) });
     const pp = await freePort(); const s = createServer(TOKEN, pp, Object.assign({ channels: ch, noTimers: true, noSchedules: true, out: o, boardRoot, restartPollMs: 40, restartWaitMs: 2000 }, extra || {}));
@@ -2904,13 +2909,46 @@ test('restart asked from a conversation (asked 2026-12-05: 「不要被你自己
     await wait(500);
     assert.deepStrictEqual([spawned.length, exited.length, (await e.ping()).restartQueued], [n, x + 1, undefined], 'only the stop: no helper to start it again');
   } finally { busy = []; e.s.close(); }
+  // stopped in a restart's last 300 ms: not left marked as restarting (review 2026-12-05)
+  const g = await mk(root('99.0.0'));
+  try {
+    const n = spawned.length;
+    assert.strictEqual((await g.call({ from: 'me' })).json.restarted, true);
+    assert.ok(fs.existsSync(MARK));
+    assert.strictEqual((await g.ping()).restarting, true, 'said by the ping in its last 300 ms (start.js watches it)');
+    assert.strictEqual((await g.post('/api/shutdown', { force: true })).status, 200);
+    await wait(500);
+    assert.deepStrictEqual([spawned.length, fs.existsSync(MARK)], [n, false], 'no helper, no mark');
+  } finally { g.s.close(); }
+  // asked in another restart's last 300 ms: that one's background work is not named as in the way (review 2026-12-05: it
+  // was, and the board restarted all the same)
+  const h = await mk(root('99.0.0'));
+  try {
+    busy = [{ sessionId: 'me', title: '我自己', status: 'background', tasks: 1 }];
+    const n = spawned.length;
+    assert.strictEqual((await h.call({ from: 'me' })).json.restarted, true);
+    const r = await h.call({ whenIdle: true, from: 'you' });
+    assert.deepStrictEqual([r.status, r.json.restarted], [200, true], 'the same restart');
+    await wait(500);
+    assert.strictEqual(spawned.length, n + 1, 'one restart');
+    // and one working, in the way of both: told so, that one called off, this one waited for
+    assert.strictEqual((await h.call({ from: 'me' })).json.restarted, true);
+    busy = [{ sessionId: 'me', title: '我自己', status: 'background', tasks: 1 }, { sessionId: 'you', title: '你', status: 'busy', tasks: 0 }];
+    const r2 = await h.call({ whenIdle: true, from: 'you' });
+    assert.deepStrictEqual([r2.status, r2.json.active.map((a) => a.sessionId)], [202, ['you']]);
+    await wait(500);
+    assert.deepStrictEqual([spawned.length, (await h.ping()).restartQueued], [n + 1, true], 'called off, waiting');
+    busy = [{ sessionId: 'me', title: '我自己', status: 'background', tasks: 1 }, { sessionId: 'you', title: '你', status: 'background', tasks: 1 }];
+    await wait(700);
+    assert.deepStrictEqual([spawned.length, (await h.ping()).restartQueued], [n + 2, undefined], 'then restarted');
+  } finally { busy = []; h.s.close(); }
   await wait(400);
 });
 
 test('phone notifications: the key to subscribe with, a phone taken on and off, a test sent to it', async () => {
   for (const x of ['GET /api/push', 'POST /api/push/subscribe', 'POST /api/push/remove', 'POST /api/push/test']) asked.add(x);
   const Push = require('../lib/push'), crypto = require('crypto');
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-push-')), 'push.json'), sent = [];
+  const file = path.join(tmpDir('sb-push-'), 'push.json'), sent = [];
   const pusher = new Push.Pusher({ file, send: async (sub, m) => { sent.push([sub.endpoint, m]); return { ok: true, status: 201 }; } });
   const p2 = await freePort(); const s2 = createServer(TOKEN, p2, { channels, noTimers: true, noSchedules: true, out, pusher });
   await new Promise((r) => s2.listen(p2, '127.0.0.1', r));
@@ -2989,7 +3027,7 @@ test('no address is left without a test', WIN_ONLY, () => {
 
 test('a newer board is the one on GitHub (the marketplace just fetched), not the copy on this computer', async () => {
   // (asked 2026-11-21: "it is to check my GitHub repo, not only what is here")
-  const here = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-boardroot-'));
+  const here = tmpDir('sb-boardroot-');
   fs.mkdirSync(path.join(here, '.claude-plugin')); fs.writeFileSync(path.join(here, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '99.0.0' }));
   const VERSION = require('../.claude-plugin/plugin.json').version;
   const run = async (pm) => {

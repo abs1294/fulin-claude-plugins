@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/crons.test.js
 // The schedules a conversation made (Claude Code's CronCreate), read from its transcript (lib/crons.js), and when a cron
 // expression next matches (lib/cronnext.js).
@@ -11,7 +12,7 @@ const C = require('../lib/crons');
 const N = require('../lib/cronnext');
 
 const made = [];
-const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-crons-')); made.push(d); return d; };
+const tmp = () => { const d = tmpDir('sb-crons-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
 const at = (y, mo, d, h, mi) => new Date(y, mo - 1, d, h, mi).getTime();

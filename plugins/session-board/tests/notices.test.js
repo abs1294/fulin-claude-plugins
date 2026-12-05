@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -7,7 +8,7 @@ const path = require('path');
 const { Notices } = require('../lib/notices');
 const { Watchdog } = require('../lib/watchdog');
 
-const fresh = (o = { statusNotices: true }) => new Notices(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-notice-')), 'b.db'), o);
+const fresh = (o = { statusNotices: true }) => new Notices(path.join(tmpDir('sb-notice-'), 'b.db'), o);
 const open = (N) => N.openList().map((x) => x.kind + ':' + x.sessionId).sort();
 const closed = (N) => N.closedList().map((x) => x.kind + ':' + x.sessionId + '/' + x.closedBy).sort();
 const S = (id, title) => ({ sessionId: id, title: title || id });
@@ -103,7 +104,7 @@ test('the watching of stopped sessions opens a notice for what it finds and clea
 });
 
 test('by default a turn that ends or asks you writes nothing (the left column shows those); stuck, limits and errors still do; old ones are retired', () => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-notice-')), 'b.db');
+  const file = path.join(tmpDir('sb-notice-'), 'b.db');
   const before = new Notices(file, { statusNotices: true });
   before.status(S('a', '甲'), 'busy', 'idle', 1000); before.status(S('b', '乙'), 'busy', 'waiting', 1000);
   before.open({ kind: 'stuck', sessionId: 'c', title: '卡住' }, 1000);

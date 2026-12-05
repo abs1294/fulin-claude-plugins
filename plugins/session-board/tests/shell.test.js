@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/shell.test.js
 // Commands are run for real, in a folder made for the test.
 const test = require('node:test');
@@ -11,7 +12,7 @@ const Shell = require('../lib/shell');
 const { Channels } = require('../lib/chat');
 const { EventEmitter } = require('events');
 
-const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'session-board-test-'));
+const DIR = tmpDir('session-board-test-');
 test.after(() => { try { fs.rmSync(DIR, { recursive: true, force: true }); } catch (e) {} });
 const sh = Shell.findShell();
 const posix = sh.kind !== 'powershell';   // bash here, sh elsewhere

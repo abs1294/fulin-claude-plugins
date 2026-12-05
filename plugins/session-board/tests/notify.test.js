@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -27,7 +28,7 @@ test('decide: who gets a notification, and what it says', () => {
 });
 
 test('ownChainPresent: a notify script of your own in settings.json, but not this plugin\'s hook', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-notify-'));
+  const d = tmpDir('sb-notify-');
   const f = path.join(d, 'settings.json');
   const hooks = (cmd) => JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: cmd }] }] } });
   assert.strictEqual(N.ownChainPresent(f), false);                                                       // no file
@@ -53,7 +54,7 @@ test('the hook script itself: reads stdin, never fails, says what it decided', (
 });
 
 test('the hook script: the title is what the conversation is about, not its fixed name', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'session-board-test-')), cl = path.join(home, '.claude'), sid = '11111111-2222-4333-8444-555555555555', cwd = path.join(home, 'w');
+  const home = tmpDir('session-board-test-'), cl = path.join(home, '.claude'), sid = '11111111-2222-4333-8444-555555555555', cwd = path.join(home, 'w');
   try {
     const pr = path.join(cl, 'projects', require('../lib/sessions').encodeCwd(cwd)); for (const d of [pr, path.join(cl, 'sessions'), path.join(cl, 'session-board')]) fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(pr, sid + '.jsonl'), JSON.stringify({ type: 'custom-title', customTitle: '談什麼', sessionId: sid }) + '\n' + JSON.stringify({ type: 'custom-title', customTitle: 'S9-w', sessionId: sid }) + '\n');

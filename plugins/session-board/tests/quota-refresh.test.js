@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // The 額度 card's ↻ (lib/quota.js refreshQuota): the asking is cc-statusline's (hooks/account-limits.js --refresh); the
 // board only finds it, starts it, and makes presses while one is under way that one.
 const test = require('node:test');
@@ -9,7 +10,7 @@ const path = require('path');
 const Q = require('../lib/quota');
 
 test('finds the cc-statusline that has --refresh: beside it, else the newest installed', () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-qr-'));
+  const d = tmpDir('sb-qr-');
   try {
     const here = path.join(d, 'plugins', 'session-board'), beside = path.join(d, 'plugins', 'cc-statusline');
     const old = path.join(d, 'cache', '1.10.1'), neu = path.join(d, 'cache', '1.11.0');

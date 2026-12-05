@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 // node --test plugins/session-board/tests/saidsql.test.js
 // The changes to said.db as SQL files (lib/said-sql): only added, so a board of an older version on the same database goes
 // on; the search through the index finds what it found line by line; the ends of the transcripts kept for a board just started.
@@ -13,7 +14,7 @@ const Db = require('../lib/db');
 const uuid = (n) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const you = (text, cwd) => JSON.stringify({ type: 'user', cwd: cwd || 'C:\\w', timestamp: new Date().toISOString(), message: { role: 'user', content: text } });
 const made = () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'saidsql-')), projects = path.join(d, 'projects', 'C--w'); fs.mkdirSync(projects, { recursive: true });
+  const d = tmpDir('saidsql-'), projects = path.join(d, 'projects', 'C--w'); fs.mkdirSync(projects, { recursive: true });
   const dbFile = path.join(d, 'said.db'), projectsDir = path.join(d, 'projects');
   return { dbFile, put: (n, lines) => fs.writeFileSync(path.join(projects, uuid(n) + '.jsonl'), lines.join('\n') + '\n'), file: (n) => path.join(projects, uuid(n) + '.jsonl'), scan: () => SI.scan(dbFile, projectsDir), db: () => Db.open(dbFile), done: () => Db.close(dbFile) };
 };

@@ -1,4 +1,5 @@
 'use strict';
+const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -6,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { LoadDraw, clean, picturesIn, noteIn, SYSTEM, LOOK } = require('../lib/loaddraw');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'loaddraw-'));
+const tmp = () => tmpDir('loaddraw-');
 const SVG = (body, head = '') => '<svg viewBox="0 0 96 96"' + head + '>' + body + '</svg>';
 const CAT = (x) => SVG('<defs><linearGradient id="g1"><stop offset="0" stop-color="#fa0"/></linearGradient></defs><g transform="translate(0 ' + x + ')"><circle cx="48" cy="48" r="30" fill="url(#g1)" stroke="#744" stroke-width="3"/><animateTransform attributeName="transform" type="rotate" values="-5 48 48;5 48 48;-5 48 48" dur="1.2s" repeatCount="indefinite"/></g>');
 const waitFor = async (f) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 10)); };
