@@ -611,7 +611,7 @@ test('CLAUDE.md 面板: the files listed and checked, an evaluation, a tweak app
 });
 
 test('Claude 怎麼做事: the output style and the reminder - shown, your own style a file of the set, changed in ~/.claude/settings.json (asked 2026-12-03)', async () => {
-  for (const x of ['POST /api/claudemd/style', 'POST /api/claudemd/reminder']) asked.add(x);
+  for (const x of ['POST /api/claudemd/style', 'POST /api/claudemd/reminder', 'POST /api/claudemd/language']) asked.add(x);
   const SET = path.join(CLAUDE, 'settings.json'), SD = path.join(CLAUDE, 'output-styles'), SF = path.join(SD, 'mine.md');
   const was = fs.existsSync(SET) ? fs.readFileSync(SET, 'utf8') : null;
   fs.mkdirSync(SD, { recursive: true }); fs.writeFileSync(SF, '---\nname: Mine\ndescription: 我的口吻\n---\n\n先講結論。\n');
@@ -649,6 +649,17 @@ test('Claude 怎麼做事: the output style and the reminder - shown, your own s
     assert.strictEqual((await call('/api/claudemd/reminder', {})).status, 400, 'nothing to change');
     assert.strictEqual((await call('/api/claudemd/reminder', { text: '' })).status, 200);
     assert.deepStrictEqual(set().env, { KEEP: '1' });
+    // the language (asked 2026-12-05): written as "language", shown, a folder's own said; '' takes it out
+    assert.deepStrictEqual([(await view('')).how.language.value, (await view('')).how.language.from], ['', '']);
+    const l1 = await call('/api/claudemd/language', { value: ' 繁體中文 ' });
+    assert.deepStrictEqual([l1.status, set().language, set().model, set().env, l1.json.how.language.yours], [200, '繁體中文', 'opus', { KEEP: '1' }, '繁體中文']);
+    fs.writeFileSync(path.join(WORK, '.claude', 'settings.local.json'), JSON.stringify({ language: 'English' }));
+    const lv = (await view(WORK)).how.language;
+    assert.deepStrictEqual([lv.value, lv.from, lv.yours], ['English', 'local', '繁體中文']);
+    for (const bad of [3, 'x'.repeat(41), 'a<b', '兩\n行', '\nEnglish', '\t', '\n', '\u2028English', '  ']) assert.strictEqual((await call('/api/claudemd/language', { value: bad })).status, 400, JSON.stringify(bad));
+    assert.strictEqual(set().language, '繁體中文', 'a refused one changes nothing');
+    assert.strictEqual((await call('/api/claudemd/language', { value: '' })).status, 200);
+    assert.ok(!('language' in set()), 'not set: the key taken out');
     // a settings file that is not JSON: left alone
     fs.writeFileSync(SET, '{ broken');
     assert.strictEqual((await call('/api/claudemd/reminder', { on: false })).status, 400);

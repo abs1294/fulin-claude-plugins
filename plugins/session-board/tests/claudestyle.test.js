@@ -71,3 +71,36 @@ test('the reminder as the settings have it; the switch read as Claude Code reads
     }
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test('the language (asked 2026-12-05): yours, then the folder\'s; one set that is not offered is shown too; written alone', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-style-')), cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-style-w-'));
+  try {
+    assert.deepStrictEqual([S.language('', { home }).value, S.language('', { home }).from], ['', ''], 'no settings: none');
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true }); fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ language: 'Deutsch', model: 'opus' }));
+    let l = S.language('', { home });
+    assert.deepStrictEqual([l.value, l.from, l.yours, l.options.map((x) => x.value)], ['Deutsch', 'user', 'Deutsch', ['', '繁體中文', '简体中文', 'English', '日本語', 'Deutsch']]);
+    fs.writeFileSync(path.join(cwd, '.claude', 'settings.json'), JSON.stringify({ language: '  ' }));
+    assert.deepStrictEqual([S.language(cwd, { home }).value, S.language(cwd, { home }).from], ['  ', 'project'], 'spaces only: still a setting (Claude Code does not trim it)');
+    fs.writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), JSON.stringify({ language: 'English' }));
+    l = S.view(cwd, { home }).language;
+    assert.deepStrictEqual([l.value, l.from, l.yours], ['English', 'local', 'Deutsch']);
+    const r = S.setLanguage('繁體中文', { home });
+    assert.deepStrictEqual([r.ok, JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'))], [true, { language: '繁體中文', model: 'opus' }]);
+    assert.strictEqual(S.setLanguage('繁體中文', { home }).same, true, 'nothing changed: not written again');
+    for (const bad of [null, 3, 'x'.repeat(S.LANG_MAX + 1), '<x>', 'a\nb', 'a\u007fb', 'a\u0085b', 'a\u202eb', 'a\u200bb', '\nEnglish', 'English\t', '\n', '\t', '\u2028', '\u2028English', 'Eng\u2029lish', '   ']) assert.strictEqual(S.setLanguage(bad, { home }).ok, false, JSON.stringify(bad));
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')).language, '繁體中文', 'a refused one, a line break alone too, changes nothing (review 2026-12-05, Codex)');
+    // one there already that the board would not write: choosing it again is no change, not refused (review 2026-12-05, Codex);
+    // and it is not offered
+    const long = 'y'.repeat(S.LANG_MAX + 5);
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ language: long, model: 'opus' }));
+    assert.deepStrictEqual([S.setLanguage(long, { home }).ok, S.setLanguage(long, { home }).same], [true, true]);
+    assert.ok(!S.language('', { home }).options.some((x) => x.value === long));
+    // spaces only in the folder's: a setting, as Claude Code reads it (review 2026-12-05)
+    fs.writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), JSON.stringify({ language: '  ' }));
+    assert.deepStrictEqual([S.language(cwd, { home }).value, S.language(cwd, { home }).from], ['  ', 'local']);
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ language: '繁體中文', model: 'opus' }));
+    assert.strictEqual(S.setLanguage('', { home }).ok, true);
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')), { model: 'opus' });
+  } finally { fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(cwd, { recursive: true, force: true }); }
+});

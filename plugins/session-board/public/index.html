@@ -6645,6 +6645,25 @@ async function openClaudeMd(folder, cwd) {
       c.append(r2);
     }
     if (global) c.append(el('div', 'fit-basis', '寫在 ~/.claude/settings.json 的 outputStyle。新開的對話會用；已經開著的對話不一定會換。'));
+    // the language (asked 2026-12-05): "language" in the settings - Claude Code makes it an instruction to answer in it
+    // always (no 'unless you write in another'), and writes the titles it makes in it (lib/claudestyle.js)
+    const lg = h.language || {}, lgYours = lg.yours || '', lgName = (v) => !v ? '不指定' : v === v.trim() ? v : '「' + v + '」（前後有空白）';   // (the value as it is: review 2026-12-05, Codex)
+    const lrow = el('div', 'cm-talk-row'); lrow.append(el('b', '', '回答語言'));
+    if (global) {
+      const ls = el('select'); ls.setAttribute('aria-label', '一律用這個語言回答');
+      for (const o of lg.options || []) { const op = el('option', '', o.value ? o.label : '不指定（跟著你說的語言）'); op.value = o.value; op.selected = o.value === lgYours; ls.append(op); }
+      // set to one the board does not write (spaces, too long): shown as it is, not mistaken for 不指定
+      if (lgYours && !(lg.options || []).some((o) => o.value === lgYours)) { const op = el('option', '', lgName(lgYours) + '（看板不能寫這個值）'); op.value = lgYours; op.disabled = true; op.selected = true; ls.prepend(op); }
+      ls.addEventListener('change', async () => {
+        ls.disabled = true; const x = await call('/api/claudemd/language', { value: ls.value }); ls.disabled = false;
+        if (!x.ok) { ls.value = lgYours; return say((x.data && x.data.error) || '改不了', true); }
+        say(ls.value ? '回答語言改成「' + ls.value + '」' : '回答語言改回不指定：跟著你說的語言'); draw();
+      });
+      lrow.append(ls);
+    } else lrow.append(el('span', 'cm-talk-val', lgName(lg.value) + '（' + (lg.from ? TALK_FROM[lg.from] : '沒有設定，跟著你說的語言') + '）'));
+    c.append(lrow);
+    if (!global && lg.from && lg.from !== 'user' && lg.value !== lgYours) c.append(el('div', 'fit-basis', '這個專案自己指定了回答語言，蓋過你的設定（你的是「' + lgName(lgYours) + '」）。'));
+    if (global) c.append(el('div', 'fit-basis', '寫在 ~/.claude/settings.json 的 language。設了之後，Claude Code 會給 Claude 一條「一律用這個語言回答」的指令，沒有「除非你用別的語言」的例外；它自動產生的對話標題也用這個語言。新開的對話會用，開著的對話下一輪也會換。Claude Code 自己的語音輸入（/voice）不支援中文，設成中文時那裡會改用英文聽寫。'));
     // the reminder
     if (!rm.readable) { c.append(el('div', 'fit-alert', rm.error || '讀不到 Claude Code 的設定檔')); return c; }
     const words = rm.text || '';

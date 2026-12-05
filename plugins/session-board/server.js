@@ -2411,6 +2411,11 @@ function createServer(token, port, deps = {}) {
         const r = Style.setReminder({ on: body.on, text: body.text }, { home: deps.home });
         return send(res, r.ok ? 200 : 400, r.ok ? { ok: true, backup: r.backup || '', how: Style.view('', { home: deps.home }) } : r);
       }
+      // 回答語言 (asked 2026-12-05): "language" in ~/.claude/settings.json; '' takes it out
+      if (p === '/api/claudemd/language') {
+        const r = Style.setLanguage(body.value, { home: deps.home });
+        return send(res, r.ok ? 200 : 400, r.ok ? { ok: true, backup: r.backup || '', how: Style.view('', { home: deps.home }) } : r);
+      }
       if (p.startsWith('/api/claudemd/')) {
         const w = typeof body.cwd === 'string' ? body.cwd : '';
         if (w && !knownFolder(w)) return send(res, 400, { ok: false, error: '這不是看板知道的專案資料夾' });

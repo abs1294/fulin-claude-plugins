@@ -12,6 +12,12 @@
 // as a three-way switch: unset = its own default); CLAUDE_CODE_SILENT_TURN_REMINDER_TEXT is the words used instead of
 // its own (English) ones. Unset when the board turns it back on or the words are emptied.
 //
+// The language (asked 2026-12-05): "language" in the same settings, yours then the folder's, the later winning (as
+// outputStyle). Read from the installed program, 2.1.334: set, it becomes the instruction "# Language / Always respond in
+// <it>. ..." with no 'unless the user writes in another' - and the titles Claude Code makes are written in it ("Write the
+// title in <it>"). It is also the language of Claude Code's own dictation (/voice), which knows en es fr ja de pt it ko
+// hi id ru pl tr nl uk el cs da sv no only: any other falls back to English there. Unset = the user's own language.
+//
 // Written the way lib/modeldefault.js writes that file: a copy first, only the keys changed, a link kept a link.
 const fs = require('fs');
 const os = require('os');
@@ -30,6 +36,15 @@ const ON = 'CLAUDE_CODE_SILENT_TURN_REMINDER', TEXT = 'CLAUDE_CODE_SILENT_TURN_R
 const DEFAULT_TEXT = "The user hasn't heard from you in a while. As you continue, keep them updated when there's something to tell — a finding, a change of plan.";
 const PRESET = '使用者一段時間沒收到你的訊息了。用繁體中文簡短說明你正在做什麼，然後繼續。';
 const TEXT_MAX = 600;
+// the languages offered (any other one already set is shown too); '' = not set
+const LANGS = [
+  { value: '', label: '不指定', description: '跟著你說的語言回答' },
+  { value: '繁體中文', label: '繁體中文', description: '' },
+  { value: '简体中文', label: '简体中文', description: '' },
+  { value: 'English', label: 'English', description: '' },
+  { value: '日本語', label: '日本語', description: '' },
+];
+const LANG_MAX = 40;
 const STYLE_MAX = 64 * 1024;   // a style file read for its name is read this far
 
 const HOME = () => os.homedir();
@@ -89,6 +104,31 @@ function reminder(o = {}) {
   return { on: !['0', 'false', 'no', 'off'].includes(v), text: typeof env[TEXT] === 'string' ? env[TEXT] : '', preset: PRESET, defaultText: DEFAULT_TEXT, readable: r.ok, error: r.ok ? '' : r.error };
 }
 
+// a name the board writes: not too long, nor < >, and nothing that is no plain space yet is taken away by trimming or
+// unseen - control characters (C0, DEL, C1), format ones (direction marks, zero-width) and the line and paragraph
+// separators (review 2026-12-05, Codex: each kind let a refused name through as trimmed). Only spaces are trimmed.
+const LANG_BAD = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>]/u;
+const langOk = (v) => typeof v === 'string' && v === v.trim() && v.length <= LANG_MAX && !LANG_BAD.test(v);
+// the language a conversation in cwd ('' = anywhere: yours) is told to answer in -> {value ('' = none), from}
+function langChosen(cwd, o = {}) {
+  const home = o.home || HOME();
+  const chain = [[path.join(home, '.claude', 'settings.json'), 'user']].concat(cwd ? [[path.join(cwd, '.claude', 'settings.json'), 'project'], [path.join(cwd, '.claude', 'settings.local.json'), 'local']] : []);
+  let value = '', from = '';
+  // any string there is a setting, as Claude Code reads it (`language || null`, not trimmed - review 2026-12-05): spaces
+  // only are a setting of no name, said as such. (A later '' over an earlier one: taken as clearing it - HYPOTHESIS, from
+  // the settings being merged later-wins.)
+  for (const [f, where] of chain) { const j = readJson(f); if (j && typeof j.language === 'string') { value = j.language; from = where; } }
+  return { value, from };
+}
+function language(cwd, o = {}) {
+  const c = langChosen(cwd, o), yours = langChosen('', o).value;
+  const options = LANGS.map((x) => Object.assign({}, x));
+  // one already set and not offered: shown, if it is one the board would write (else choosing it again would be refused -
+  // review 2026-12-05, Codex)
+  for (const v of [yours, c.value]) if (v && langOk(v) && !options.some((x) => x.value === v)) options.push({ value: v, label: v, description: '' });
+  return Object.assign({ yours, options }, c);
+}
+
 // everything the panel shows for a folder ('' = the global view)
 function view(cwd, o = {}) {
   const eff = effective(cwd, o);
@@ -101,7 +141,7 @@ function view(cwd, o = {}) {
   // yours: what ~/.claude/settings.json says, which is what the select changes
   const yours = canon(chosen('', o).value);
   // value and yours both in the options' own spelling, so the page compares them as they are
-  return { style: Object.assign({ yours, options }, eff, { value: canon(eff.value) }), reminder: reminder(o) };
+  return { style: Object.assign({ yours, options }, eff, { value: canon(eff.value) }), reminder: reminder(o), language: language(cwd, o) };
 }
 
 // change yours. value: a built-in one, or one of your own (in ~/.claude/output-styles) -> {ok, backup} | {ok:false, error}
@@ -113,6 +153,25 @@ function setStyle(value, o = {}) {
   const j = r.json;
   if (v === 'default') { if (!('outputStyle' in j)) return { ok: true, backup: '', same: true }; delete j.outputStyle; }
   else { if (j.outputStyle === v) return { ok: true, backup: '', same: true }; j.outputStyle = v; }
+  return MD.save(r, j, o.now);
+}
+
+// change yours: a language's name ('' = not set: the key taken out) -> {ok, backup} | {ok:false, error}
+function setLanguage(value, o = {}) {
+  if (typeof value !== 'string') return { ok: false, error: 'value 要是文字' };
+  const r = MD.read(o.home); if (!r.ok) return { ok: false, error: r.error };
+  const j = r.json;
+  // the one there already, as it is: nothing to write, whatever it is (review 2026-12-05, Codex)
+  if (value !== '' && j.language === value) return { ok: true, backup: '', same: true };
+  // checked before the spaces are trimmed: a line break or tab at an end is refused, not trimmed away - nor, alone, taken for
+  // 不指定 (review 2026-12-05, Codex)
+  const bad = { ok: false, error: '語言要是一個名稱（例如 繁體中文、English），' + LANG_MAX + ' 字以內' };
+  if (LANG_BAD.test(value)) return bad;
+  const v = value.trim();
+  // 不指定 is '' only: spaces alone are refused, as a line break alone is (review 2026-12-05)
+  if (!v && value !== '') return bad;
+  if (!v) { if (!('language' in j)) return { ok: true, backup: '', same: true }; delete j.language; }
+  else { if (j.language === v) return { ok: true, backup: '', same: true }; if (!langOk(v)) return bad; j.language = v; }
   return MD.save(r, j, o.now);
 }
 
@@ -137,4 +196,4 @@ function setReminder(x = {}, o = {}) {
   return MD.save(r, j, o.now);
 }
 
-module.exports = { BUILTIN, ON, TEXT, DEFAULT_TEXT, PRESET, TEXT_MAX, front, customs, chosen, effective, reminder, view, setStyle, setReminder };
+module.exports = { BUILTIN, ON, TEXT, DEFAULT_TEXT, PRESET, TEXT_MAX, LANGS, LANG_MAX, langOk, front, customs, chosen, effective, reminder, langChosen, language, view, setStyle, setReminder, setLanguage };
