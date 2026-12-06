@@ -1874,7 +1874,7 @@
      normal one: white, a light line all round, the main colour while typing in it. ── */
   :root[data-skin] { --fill: color-mix(in srgb, var(--ink) 8%, var(--bg)); --hover: transparent; --tint: color-mix(in srgb, var(--accent) 10%, var(--bg)); --active: var(--tint); --bubble: color-mix(in srgb, var(--accent) 7%, var(--bg));
     }
-  :root[data-skin] :is(button, summary, a, .past, .desk, .nrow, .choice, .prop, .popitem, .collab-item, .fp, .chg-row, .opens, .tmsg.pick):not(.primary):not(.upd-fab):not(.danger):not(.on):not([aria-pressed="true"]):not([aria-selected="true"]):not(:disabled):hover { color: var(--accent); }
+  :root[data-skin] :is(button, summary, a, .past, .desk, .nrow, .choice, .prop, .popitem, .collab-item, .fp, .chg-row, .opens, .tmsg.pick):not(.primary):not(.upd-fab):not(.danger):not(.btn):not(.more-face):not(.on):not([aria-pressed="true"]):not([aria-selected="true"]):not(:disabled):hover { color: var(--accent); }
   :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):not(.home-ask *) { background-color: var(--bg); border: 1px solid var(--field-line); border-radius: var(--r-m); }
   :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):not(.home-ask *):hover { border-color: var(--field-hover); }
   :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):not(.home-ask *):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
@@ -2738,6 +2738,83 @@
   #list button.item.swiping .swipe-act { display: flex; position: absolute; top: 0; bottom: 0; right: 0; width: calc(-1 * var(--sx, 0px)); min-width: 0; overflow: hidden;
     flex-direction: column; align-items: center; justify-content: center; gap: 2px; background: var(--accent); color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; border-radius: 0 var(--r-m) var(--r-m) 0; }
   #list button.item .swipe-act .ico, #list button.item .swipe-act svg { width: 18px; height: 18px; }
+  /* ── Notices at AAA (7:1): the top notice, the red bars and chips, 「有新版本」. Each look keeps its own red and blue,
+     only made deep (light) or light (dark) enough; the text on them is solid, never look E's see-through background
+     (it read white on white there: 1.02:1, measured 2026-12-05). --note-fill/--note-ink follow a colour picked in settings. ── */
+  :root { --bad-fill: #A02C2C; --bad-ink: #FFFFFF; --note-fill: #185899; --note-ink: #FFFFFF; }
+  :root[data-skin="b"] { --bad-fill: #8C3825; --bad-ink: #FAF8F4; --note-fill: #3C5973; --note-ink: #FFFFFF; }
+  :root[data-skin="c"] { --bad-fill: #FF7575; --bad-ink: #0F1115; --note-fill: #7AA2F7; --note-ink: #0F1115; }
+  :root[data-skin="d"] { --bad-fill: #B10011; --bad-ink: #FFFFFF; --note-fill: #0054B0; --note-ink: #FFFFFF; }
+  :root[data-skin="e"] { --bad-fill: #A62126; --bad-ink: #FFFFFF; --note-fill: #0854B1; --note-ink: #FFFFFF; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bad-fill: #FF8178; --bad-ink: #191919; --note-fill: #79B2D6; --note-ink: #10202B; }
+    :root[data-skin="b"] { --bad-fill: #EC9079; --bad-ink: #1C1A17; --note-fill: #8FB0CC; --note-ink: #14202B; }
+    :root[data-skin="c"] { --bad-fill: #FF7575; --bad-ink: #0F1115; --note-fill: #7AA2F7; --note-ink: #0F1115; }
+    :root[data-skin="d"] { --bad-fill: #FF867F; --bad-ink: #1C1C1E; --note-fill: #51A8FF; --note-ink: #00172E; }
+    :root[data-skin="e"] { --bad-fill: #FF847B; --bad-ink: #161A22; --note-fill: #5DA0FF; --note-ink: #06101F; }
+  }
+  html body #said.bad, html body #downBar, :root[data-skin] body #machineBar.full, html body .chip.bad { background: var(--bad-fill); border-color: var(--bad-fill); color: var(--bad-ink); }
+  html body .upd-fab { background: var(--note-fill); border-color: var(--note-fill); color: var(--note-ink); }
+  /* hover: only the fill moves, away from its text, so it never drops under 7:1 (deeper under white, lighter under dark;
+     a brightness filter would dim the text with it) */
+  html body .upd-fab:hover { filter: none; background: color-mix(in srgb, var(--note-fill) 88%, #000); }
+  @media (prefers-color-scheme: dark) { html body .upd-fab:hover { background: color-mix(in srgb, var(--note-fill) 88%, #fff); } }
+  :root[data-skin="c"] body .upd-fab:hover { background: color-mix(in srgb, var(--note-fill) 88%, #fff); }
+  /* the same for every other hover or press that used a brightness filter on something with text: the fill moves, or a
+     ring shows, the text stays at its 7:1 */
+  html body .btn.primary:hover { filter: none; background: color-mix(in srgb, var(--accent) 88%, #000); }
+  @media (prefers-color-scheme: dark) { html body .btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #fff); } }
+  :root[data-skin="c"] body .btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #fff); }
+  html body .btn:active { filter: none; transform: scale(.98); }
+  html body .tmsg.chat .body:hover { filter: none; } html body .tmsg.chat:not(.on) .body:hover { box-shadow: 0 0 0 1px var(--rule, var(--line)); }
+  html body .rail-t:hover .face { filter: none; box-shadow: 0 0 0 2px var(--rule, var(--line)); }
+  /* look E's top notice is glass: its text is the look's ink (at least 9:1 over anything behind it); a wrong one is red */
+  :root[data-skin="e"] body #said { color: var(--ink); }
+  :root[data-skin="e"] body #said.bad { background: var(--bad-fill); border-color: var(--bad-fill); color: var(--bad-ink); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  /* ── AAA text (7:1) on every look, 2026-12-05: the second greys, the accent, green, amber, red and the button inks of
+     each look, deepened (light) or lightened (dark) along their own hue until they read at 7:1 on every surface they
+     sit on (the page, the side, a selected row, a button). Measured per look in a browser; the hues stay each look's. ── */
+  :root[data-skin="a"] { --dim: #4D4C4B; --faint: #4E4D49; --accent: #154E87; --green: #0B574C; --amber: #763E07; --red: #8E2727; --btn-ink: #10487B; --dgr-ink: #7B1E1E; }
+  :root[data-skin="b"] { --dim: #4D4740; --faint: #4D4740; --accent: #324A5F; --green: #294F31; --amber: #6C3C0B; --red: #793021; --btn-ink: #21435C; --dgr-ink: #6A2618; }
+  :root[data-skin="d"] { --dim: #4A4A4E; --faint: #4A4A4D; --accent: #004897; --green: #155524; --amber: #793700; --red: #9A000F; --btn-ink: #004087; --dgr-ink: #85000D; }
+  :root[data-skin="e"] { --dim: #41444F; --faint: #41444F; --accent: #074796; --green: #0C5528; --amber: #733A00; --red: #8E1C21; --btn-ink: #083F85; --dgr-ink: #7B1E1E; }
+  :root[data-skin="c"] { --dim: #B5BDC5; --faint: #B6BCC4; --accent: #9FBCF9; --green: #3FD98A; --amber: #FFB54D; --red: #FFA2A2; --btn-ink: #B8CEFF; --dgr-ink: #FFB5B5; }   /* (dark in either setting) */
+  @media (prefers-color-scheme: dark) {
+    :root[data-skin="a"] { --dim: #C4C3C2; --faint: #C4C4C1; --accent: #A2CAE2; --green: #95CFC5; --amber: #FFB467; --red: #FFB0AA; --btn-ink: #BFDFF6; --dgr-ink: #FFC7C2; }
+    :root[data-skin="b"] { --dim: #D3CEC6; --faint: #D2CEC8; --accent: #BFD2E2; --green: #B1D8B8; --amber: #F2C69D; --red: #F5C4B7; --btn-ink: #DAE9F7; --dgr-ink: #FAD1C7; }
+    :root[data-skin="c"] { --dim: #B5BDC5; --faint: #B6BCC4; --accent: #9FBCF9; --green: #3FD98A; --amber: #FFB54D; --red: #FFA2A2; --btn-ink: #B8CEFF; --dgr-ink: #FFB5B5; }
+    :root[data-skin="d"] { --dim: #C1C1C5; --faint: #C0C0C4; --accent: #8DC6FF; --green: #55D976; --amber: #FFB137; --red: #FFABA6; --btn-ink: #B7D9FF; --dgr-ink: #FFB8B2; }
+    :root[data-skin="e"] { --dim: #BEC2CD; --faint: #BFC2CC; --accent: #A0C7FF; --green: #56D38B; --amber: #FFB054; --red: #FFA59E; --btn-ink: #B3D1FF; --dgr-ink: #FFC7C2; }
+  }
+  /* the rest that set their own colours: each now from the look's AAA colours (measured 2026-12-05) */
+  :root[data-skin="d"] { --me: #0054AF; } :root[data-skin="e"] { --me: #0853AF; }
+  @media (prefers-color-scheme: dark) { :root[data-skin="d"] { --me: #0855AB; } :root[data-skin="e"] { --me: #1353AE; } }
+  html body .item .m .fold { opacity: 1; color: var(--dim); }
+  html body .trow.cols .sorth .arr { opacity: 1; color: var(--dim); } html body .trow.cols .sorth.on .arr { color: inherit; }   /* (the sort arrow: no see-through grey) */
+  html body .item.yours.review .m { color: color-mix(in srgb, var(--dot-done) 50%, var(--ink)); }   /* (done, for you to look at: the look's done colour, deep enough) */
+  html body .item .m .by.auto { background: #5B3C99; color: #FFFFFF; }
+  @media (prefers-color-scheme: dark) { html body .item .m .by.auto { background: #C9B6F0; color: var(--bad-ink); } }
+  :root[data-skin="c"] body .item .m .by.auto { background: #C9B6F0; color: var(--bad-ink); }
+  html body .bell .badge { color: var(--bad-ink); }
+  html body .desk.run .tag, html body .desk.sched .tag { color: var(--green); } html body .desk.wait .tag { color: var(--amber); } html body .desk.stuck .tag { color: var(--red); }
+  /* the first figure of the war room: its gradient runs away from its text (darker under white, lighter under dark) */
+  :root[data-skin] body .war .kpi:first-child { background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 78%, #000)); }
+  @media (prefers-color-scheme: dark) { :root[data-skin] body .war .kpi:first-child { background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 78%, #fff)); } }
+  :root[data-skin="c"] body .war .kpi:first-child { background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 78%, #fff)); }
+  :root[data-skin] body .war .kpi:first-child .l { color: var(--accent-ink); }
+  :root[data-skin] body .war .kpi:first-child .kdelta { background: transparent; box-shadow: inset 0 0 0 1px var(--accent-ink); color: var(--accent-ink); }
+  /* look E at AAA (2026-12-06, as Apple's guidelines put it: glass for what floats, not for the content layer): what is read
+     sits on a solid surface, the glows show round its edges and through the floating side, whose glass is thick enough
+     that its words keep 7:1 over the brightest glow. Measured from the rendered pixels. */
+  :root[data-skin="e"] { --bg: #FFFFFF; --side: rgba(255, 255, 255, .82); --glass: rgba(255, 255, 255, .82); }
+  @media (prefers-color-scheme: dark) { :root[data-skin="e"] { --bg: #161A22; --side: rgba(22, 26, 34, .84); --glass: rgba(22, 26, 34, .84); } }
+  :root[data-skin="e"] body .main { background: var(--bg); }
+  @media (min-width: 721px) {
+    :root[data-skin="e"] body .app > .main { margin: 12px; border: 1px solid var(--glass-edge); border-radius: var(--r-l); box-shadow: var(--sh-card); }
+  }
+  /* (less transparency still wins: solid side and bars, as before) */
+  @media (prefers-reduced-transparency: reduce) { :root[data-skin="e"] { --glass: #F4F6FA; --side: #F4F6FA; } }
+  @media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) { :root[data-skin="e"] { --glass: #1C202A; --side: #1C202A; } }
 </style>
 </head>
 <body>
@@ -2850,8 +2927,8 @@ function syncSkin(saved) { if (typeof saved !== 'string') return; if ((saved || 
 { let v = ''; try { v = localStorage.getItem(isPhone() ? 'sb.skinPhone' : 'sb.skin') || ''; } catch (e) {} document.documentElement.setAttribute('data-skin', /^[abcde]$/.test(v) ? v : SKIN_DEFAULT()); }
 // The main colour, picked by the person (asked 2026-11-24: a colour wheel for each to choose). One colour; the board works
 // out the rest of its family from it for the look and the light or dark in use: the button fill, the text on that fill,
-// the text on the main colour, each taken darker or lighter until it reads at 4.5 to 1. Kept in this browser only.
-const ACCENT_PROPS = ['--accent', '--accent-ink', '--btn', '--btn-h', '--btn-ink', '--me', '--me-ink'];
+// the text on the main colour, each taken darker or lighter until it reads at 7.2 to 1. Kept in this browser only.
+const ACCENT_PROPS = ['--accent', '--accent-ink', '--btn', '--btn-h', '--btn-ink', '--me', '--me-ink', '--note-fill', '--note-ink'];
 const accentSaved = () => { try { return localStorage.getItem('sb.accent') || ''; } catch (e) { return ''; } };
 const hexRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || '').trim()); if (!m) return null; const n = parseInt(m[1], 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
 const rgbHex = (c) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
@@ -2859,16 +2936,25 @@ const lumOf = (c) => { const f = (x) => { x /= 255; return x <= 0.03928 ? x / 12
 const contrastOf = (a, b) => { const x = lumOf(a), y = lumOf(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
 const mixRgb = (a, b, k) => a.map((v, i) => Math.round(v * (1 - k) + b[i] * k));   // k of b into a
 // toward black on a light page, toward white on a dark one, until it reads against `on`
-const readable = (c, on, dark) => { let k = 0, x = c; while (contrastOf(x, on) < 4.5 && k < 1) { k += 0.04; x = mixRgb(c, dark ? [255, 255, 255] : [0, 0, 0], Math.min(1, k)); } return x; };
+// on: one colour or a list of every surface the text can land on (a button and its hover, the page, the side, a selected row)
+const readable = (c, on, dark) => { const all = Array.isArray(on[0]) ? on : [on], worst = (x) => Math.min(...all.map((o) => contrastOf(x, o))); let k = 0, x = c; while (worst(x) < 7.2 && k < 1) { k += 0.04; x = mixRgb(c, dark ? [255, 255, 255] : [0, 0, 0], Math.min(1, k)); } return x; };
 function applyAccent(v) {
   const root = document.documentElement;
   for (const p of ACCENT_PROPS) root.style.removeProperty(p);
   const pick = hexRgb(v); if (!pick) return;
-  const bg = hexRgb(getComputedStyle(root).getPropertyValue('--bg')) || [255, 255, 255], dark = lumOf(bg) < 0.2;
-  const accent = readable(pick, bg, dark);
+  // (look E's --bg is see-through rgba, not hex: its solid colour then, light or dark, so a dark E is not taken for white)
+  const bg = hexRgb(getComputedStyle(root).getPropertyValue('--bg')) || (matchMedia('(prefers-color-scheme: dark)').matches ? [22, 26, 34] : [255, 255, 255]), dark = lumOf(bg) < 0.2;
+  const cs = getComputedStyle(root), side = hexRgb(cs.getPropertyValue('--side')) || bg;
+  // look E: the side is see-through glass over coloured glows; the worst it can be is the glass laid straight on a glow
+  const rgba = /rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)[ ,\/]+([\d.]+)/.exec(cs.getPropertyValue('--side')), glass = [];
+  if (rgba) { const a = Number(rgba[4]), c = [1, 2, 3].map((i) => Number(rgba[i])); for (const b of ['--blob1', '--blob2', '--blob3']) { const g = hexRgb(cs.getPropertyValue(b)); if (g) glass.push(c.map((v, i) => Math.round(v * a + g[i] * (1 - a)))); } }
+  // the selected row is 10% of the accent as adjusted (--tint), so it is worked out again from each try
+  let accent = pick; for (let i = 0; i < 4; i++) accent = readable(pick, [bg, side, mixRgb(bg, accent, 0.1)].concat(glass), dark);
   const ink = contrastOf([255, 255, 255], accent) >= contrastOf([16, 19, 26], accent) ? [255, 255, 255] : [16, 19, 26];
   const btn = mixRgb(bg, pick, dark ? 0.3 : 0.14), btnH = mixRgb(bg, pick, dark ? 0.4 : 0.22);
-  const set = { '--accent': accent, '--accent-ink': ink, '--btn': btn, '--btn-h': btnH, '--btn-ink': readable(pick, btn, dark), '--me': accent, '--me-ink': ink };
+  // a filled notice (「有新版本」) at 7:1: the picked colour deepened or lightened away from its text
+  let fill = accent; for (let k = 0.04; contrastOf(fill, ink) < 7 && k <= 1; k += 0.04) fill = mixRgb(accent, ink[0] > 128 ? [0, 0, 0] : [255, 255, 255], k);
+  const set = { '--accent': accent, '--accent-ink': ink, '--btn': btn, '--btn-h': btnH, '--btn-ink': readable(pick, [btn, btnH], dark), '--me': accent, '--me-ink': ink, '--note-fill': fill, '--note-ink': ink };
   for (const k in set) root.style.setProperty(k, rgbHex(set[k]));
 }
 applyAccent(accentSaved());
