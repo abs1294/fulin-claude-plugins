@@ -1708,8 +1708,10 @@
     .info-more { padding: 8px 12px; }
   }
 
-  /* ── the look (外觀), chosen in the settings: A 清爽 is the colours at the top of this sheet; B, C, D change the
-     colours only (2026-11-25; they used to change a few shapes too). Every colour is a token, so each look also has its dark version (C is dark only). ── */
+  /* ── the look (外觀), chosen in the settings: B, C, E change the colours of the top of this sheet (2026-11-25: colours
+     only). Every colour is a token, so each look also has its dark version (C is dark only). A and D were taken into B
+     (2026-12-06: 「A B D 長得太像」 - measured, they differed in the main colour only): a board that has a or d saved
+     shows B (skinOf). ── */
   :root[data-skin="b"] {   /* B 溫暖柔和: warm paper, slate blue, round */
     --bg: #FAF8F4; --side: #F2EEE6; --ink: #2F2B26; --dim: #675F55; --faint: #736A5F;
     --sb: #D6CDBF; --sb-hover: #B5AC9F;
@@ -1729,16 +1731,6 @@
     --btn: #1E2C4A; --btn-h: #273960; --btn-ink: #B0C8FF; --dgr: #42202A; --dgr-h: #532934; --dgr-ink: #FFA3A3;
     --dot-run: #3FD98A; --dot-wait: #FFB54D; --dot-stuck: #FF6B6B; --dot-idle: #4A5260;
   }
-  :root[data-skin="d"] {   /* D 原生大字: like the phone's own apps - grouped white rows on grey, blue, bigger text */
-    --bg: #FFFFFF; --side: #F2F2F7; --ink: #1C1C1E; --dim: #4A4A4E; --faint: #6C6C70;
-    --sb: #C7C7CC; --sb-hover: #AEAEB2;
-    --line: #E5E5EA; --hover: #EAEAEF; --active: #E1ECFB; --bubble: #F2F2F7; --code: #F2F2F7;
-    --accent: #0066D6; --accent-ink: #FFFFFF; --amber: #A64B00; --amber-soft: #FFF2E0; --dot-done: #0066D6;
-    --green: #1E7B34; --red: #D70015; --red-soft: #FFEBEA;
-    --btn: #DBEAFC; --btn-h: #C6DEFA; --btn-ink: #004FA6; --dgr: #FFDFDC; --dgr-h: #FFCBC6; --dgr-ink: #AE0011;
-    --dot-run: #1E9A44; --dot-wait: #D96D00; --dot-stuck: #E5262F; --dot-idle: #C7C7CC;
-    --me: #0066D6; --me-ink: #FFFFFF;
-  }
   @media (prefers-color-scheme: dark) {
     :root[data-skin="b"] {
       --bg: #1C1A17; --side: #23201C; --ink: #ECE6DC; --dim: #B8AFA2; --faint: #A0978A;
@@ -1749,16 +1741,6 @@
     --btn: #2C3C4B; --btn-h: #384B5D; --btn-ink: #C6DDF2; --dgr: #4C2D25; --dgr-h: #5D382E; --dgr-ink: #F6B2A2;
       --dot-run: #6FCF85; --dot-wait: #F0A35E; --dot-stuck: #F07B62; --dot-idle: #6B655C;
     }
-    :root[data-skin="d"] {
-      --bg: #1C1C1E; --side: #000000; --ink: #F2F2F7; --dim: #B4B4B9; --faint: #98989E;
-      --sb: #48484A; --sb-hover: #636366;
-      --line: #38383A; --hover: #2C2C2E; --active: #1D3A5F; --bubble: #2C2C2E; --code: #2C2C2E;
-      --accent: #0A84FF; --accent-ink: #00172E; --amber: #FF9F0A; --amber-soft: #3A2A10; --dot-done: #0A84FF;
-      --green: #30D158; --red: #FF453A; --red-soft: #3A1A18;
-    --btn: #17324F; --btn-h: #1E4066; --btn-ink: #8CC3FF; --dgr: #4A1F1C; --dgr-h: #5C2723; --dgr-ink: #FFA59E;
-      --dot-run: #30D158; --dot-wait: #FF9F0A; --dot-stuck: #FF453A; --dot-idle: #636366;
-      --me: #0A6FE0; --me-ink: #FFFFFF;
-    }
   }
   /* B: round buttons, soft shadows */
   /* C: the figures and the group names in a monospace face, the group names in capitals */
@@ -1766,15 +1748,13 @@
   :root[data-skin="c"] { --field-line: #333B46; --field-hover: #4A5361; }
   :root[data-skin="c"] .cw-ava { color: hsl(var(--hue, 220) 75% 74%); background: hsl(var(--hue, 220) 60% 55% / .22); }
   :root[data-skin="c"] .hl-c { color: #7F848E; } :root[data-skin="c"] .hl-s { color: #CE9178; } :root[data-skin="c"] .hl-k { color: #569CD6; } :root[data-skin="c"] .hl-n { color: #B5CEA8; } :root[data-skin="c"] .hl-f { color: #DCDCAA; } :root[data-skin="c"] .hl-t { color: #4EC9B0; } :root[data-skin="c"] .hl-p { color: #9CDCFE; }
-  /* D: bigger text, the list as grouped white rows, your messages in blue, a round box to type in */
-  :root[data-skin="d"] .msg.user > div, :root[data-skin="d"] .tmsg.out .body { background: var(--me); color: var(--me-ink); }
   /* the round buttons of the box you type in stay round, with nothing pushing their icon aside, in every look */
   :root[data-skin] .composer .imgbtn, :root[data-skin] .composer .sendbtn, :root[data-skin] .composer .stopbtn, :root[data-skin] .composer .micbtn { padding: 0; border-radius: 50%; }
 
   /* ── look A, laid out afresh (2026-11-24): the same colours, the same places and buttons; nothing drawn as an outline.
      Each place in the left column is one line (an icon and its name; the line under the name is its hover text), the
      list and the first page sit on fills instead of lines, the closed sessions are a row of cards, and the choices over
-     the old conversations fold into a 「篩選」 menu. The other looks are not touched: every rule here starts with [data-skin="a"]. ── */
+     the old conversations fold into a 「篩選」 menu. Built for look A, now every look's (2026-11-25): the rules here start with :root[data-skin]. ── */
   @media (min-width: 721px) {
     :root[data-skin] #warBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 12h-4l-3 9L9 3l-3 9H2'/%3E%3C/svg%3E"); }
     :root[data-skin] #officeBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z'/%3E%3Cpath d='M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M10 6h4M10 10h4M10 14h4M10 18h4'/%3E%3C/svg%3E"); }
@@ -2744,13 +2724,11 @@
   :root { --bad-fill: #A02C2C; --bad-ink: #FFFFFF; --note-fill: #185899; --note-ink: #FFFFFF; }
   :root[data-skin="b"] { --bad-fill: #8C3825; --bad-ink: #FAF8F4; --note-fill: #3C5973; --note-ink: #FFFFFF; }
   :root[data-skin="c"] { --bad-fill: #FF7575; --bad-ink: #0F1115; --note-fill: #7AA2F7; --note-ink: #0F1115; }
-  :root[data-skin="d"] { --bad-fill: #B10011; --bad-ink: #FFFFFF; --note-fill: #0054B0; --note-ink: #FFFFFF; }
   :root[data-skin="e"] { --bad-fill: #A62126; --bad-ink: #FFFFFF; --note-fill: #0854B1; --note-ink: #FFFFFF; }
   @media (prefers-color-scheme: dark) {
     :root { --bad-fill: #FF8178; --bad-ink: #191919; --note-fill: #79B2D6; --note-ink: #10202B; }
     :root[data-skin="b"] { --bad-fill: #EC9079; --bad-ink: #1C1A17; --note-fill: #8FB0CC; --note-ink: #14202B; }
     :root[data-skin="c"] { --bad-fill: #FF7575; --bad-ink: #0F1115; --note-fill: #7AA2F7; --note-ink: #0F1115; }
-    :root[data-skin="d"] { --bad-fill: #FF867F; --bad-ink: #1C1C1E; --note-fill: #51A8FF; --note-ink: #00172E; }
     :root[data-skin="e"] { --bad-fill: #FF847B; --bad-ink: #161A22; --note-fill: #5DA0FF; --note-ink: #06101F; }
   }
   html body #said.bad, html body #downBar, :root[data-skin] body #machineBar.full, html body .chip.bad { background: var(--bad-fill); border-color: var(--bad-fill); color: var(--bad-ink); }
@@ -2774,21 +2752,17 @@
   /* ── AAA text (7:1) on every look, 2026-12-05: the second greys, the accent, green, amber, red and the button inks of
      each look, deepened (light) or lightened (dark) along their own hue until they read at 7:1 on every surface they
      sit on (the page, the side, a selected row, a button). Measured per look in a browser; the hues stay each look's. ── */
-  :root[data-skin="a"] { --dim: #4D4C4B; --faint: #4E4D49; --accent: #154E87; --green: #0B574C; --amber: #763E07; --red: #8E2727; --btn-ink: #10487B; --dgr-ink: #7B1E1E; }
   :root[data-skin="b"] { --dim: #4D4740; --faint: #4D4740; --accent: #324A5F; --green: #294F31; --amber: #6C3C0B; --red: #793021; --btn-ink: #21435C; --dgr-ink: #6A2618; }
-  :root[data-skin="d"] { --dim: #4A4A4E; --faint: #4A4A4D; --accent: #004897; --green: #155524; --amber: #793700; --red: #9A000F; --btn-ink: #004087; --dgr-ink: #85000D; }
   :root[data-skin="e"] { --dim: #41444F; --faint: #41444F; --accent: #074796; --green: #0C5528; --amber: #733A00; --red: #8E1C21; --btn-ink: #083F85; --dgr-ink: #7B1E1E; }
   :root[data-skin="c"] { --dim: #B5BDC5; --faint: #B6BCC4; --accent: #9FBCF9; --green: #3FD98A; --amber: #FFB54D; --red: #FFA2A2; --btn-ink: #B8CEFF; --dgr-ink: #FFB5B5; }   /* (dark in either setting) */
   @media (prefers-color-scheme: dark) {
-    :root[data-skin="a"] { --dim: #C4C3C2; --faint: #C4C4C1; --accent: #A2CAE2; --green: #95CFC5; --amber: #FFB467; --red: #FFB0AA; --btn-ink: #BFDFF6; --dgr-ink: #FFC7C2; }
     :root[data-skin="b"] { --dim: #D3CEC6; --faint: #D2CEC8; --accent: #BFD2E2; --green: #B1D8B8; --amber: #F2C69D; --red: #F5C4B7; --btn-ink: #DAE9F7; --dgr-ink: #FAD1C7; }
     :root[data-skin="c"] { --dim: #B5BDC5; --faint: #B6BCC4; --accent: #9FBCF9; --green: #3FD98A; --amber: #FFB54D; --red: #FFA2A2; --btn-ink: #B8CEFF; --dgr-ink: #FFB5B5; }
-    :root[data-skin="d"] { --dim: #C1C1C5; --faint: #C0C0C4; --accent: #8DC6FF; --green: #55D976; --amber: #FFB137; --red: #FFABA6; --btn-ink: #B7D9FF; --dgr-ink: #FFB8B2; }
     :root[data-skin="e"] { --dim: #BEC2CD; --faint: #BFC2CC; --accent: #A0C7FF; --green: #56D38B; --amber: #FFB054; --red: #FFA59E; --btn-ink: #B3D1FF; --dgr-ink: #FFC7C2; }
   }
   /* the rest that set their own colours: each now from the look's AAA colours (measured 2026-12-05) */
-  :root[data-skin="d"] { --me: #0054AF; } :root[data-skin="e"] { --me: #0853AF; }
-  @media (prefers-color-scheme: dark) { :root[data-skin="d"] { --me: #0855AB; } :root[data-skin="e"] { --me: #1353AE; } }
+  :root[data-skin="e"] { --me: #0853AF; }
+  @media (prefers-color-scheme: dark) { :root[data-skin="e"] { --me: #1353AE; } }
   html body .item .m .fold { opacity: 1; color: var(--dim); }
   html body .trow.cols .sorth .arr { opacity: 1; color: var(--dim); } html body .trow.cols .sorth.on .arr { color: inherit; }   /* (the sort arrow: no see-through grey) */
   html body .item.yours.review .m { color: color-mix(in srgb, var(--dot-done) 50%, var(--ink)); }   /* (done, for you to look at: the look's done colour, deep enough) */
@@ -2900,31 +2874,31 @@ function syncTextSize(saved) {
   if (saved !== textSize()) { applyTextSize(saved); if (view === 'settings') drawSettings(); }
 }
 document.documentElement.style.setProperty('--z', String(textSize()));
-// The look (外觀): four to choose from, one kept for a phone (skinPhone) and one for everything else (skin), in the board's
-// settings. Not chosen: a phone D, everything else B. A phone is told by its user agent (an iPad, which says it is a Mac,
+// The look (外觀): three to choose from (A and D were taken into B, 2026-12-06), one kept for a phone (skinPhone) and one
+// for everything else (skin), in the board's settings. Not chosen: B. A phone is told by its user agent (an iPad, which says it is a Mac,
 // counts as a computer). This browser keeps a copy, so the page opens in its look before the board has answered.
 const SKINS = [
-  ['a', 'A 清爽', '白底、藍色', '#F7F7F5', '#FFFFFF', '#E9E9E7'],
-  ['b', 'B 溫暖柔和', '米色暖調、灰藍色', '#F2EEE6', '#FAF8F4', '#3E5C76'],
-  ['c', 'C 深色控制台', '深色底、亮藍色', '#14171C', '#0F1115', '#7AA2F7'],
-  ['d', 'D 原生大字', '白底、手機的藍色', '#F2F2F7', '#FFFFFF', '#0066D6'],
-  ['e', 'E 玻璃', '彩色光暈底、毛玻璃', 'linear-gradient(160deg, #CFE0FF, #DDF1EA)', 'linear-gradient(200deg, #FFFFFF, #F4E9E1)', '#0A66D8'],
+  ['b', '溫暖柔和', '米色暖調、灰藍色', '#F2EEE6', '#FAF8F4', '#3E5C76'],
+  ['c', '深色控制台', '深色底、亮藍色', '#14171C', '#0F1115', '#7AA2F7'],
+  ['e', '玻璃', '彩色光暈底、毛玻璃', 'linear-gradient(160deg, #CFE0FF, #DDF1EA)', 'linear-gradient(200deg, #FFFFFF, #F4E9E1)', '#0A66D8'],
 ];
 const isPhone = () => /iPhone|iPod|Android.+Mobile|Windows Phone|BlackBerry|Opera Mini|IEMobile/i.test(navigator.userAgent);
 const SKIN_KEY = () => (isPhone() ? 'skinPhone' : 'skin');
-const SKIN_DEFAULT = () => (isPhone() ? 'd' : 'b');
+const SKIN_DEFAULT = () => 'b';
+// a saved look -> the one shown: A and D are B now (2026-12-06), anything else unknown is the default
+const skinOf = (v) => (/^[ad]$/.test(v || '') ? 'b' : /^[bce]$/.test(v || '') ? v : SKIN_DEFAULT());
 const skinNow = () => document.documentElement.getAttribute('data-skin') || SKIN_DEFAULT();
 // Every look has the same layout and behaviour; a look is its colours only (2026-11-25: ux 和功能共用，套版只差色系).
 // What was built for look A on the way (headings in the page, 「⋯」 menus, the collaboration steps...) is on for all.
 function layoutAll() { return true; }
 function applySkin(v) {
-  const s = /^[abcde]$/.test(v || '') ? v : SKIN_DEFAULT();
+  const s = skinOf(v);
   try { localStorage.setItem(isPhone() ? 'sb.skinPhone' : 'sb.skin', s); } catch (e) {}
   if (s !== document.documentElement.getAttribute('data-skin')) { document.documentElement.setAttribute('data-skin', s); applyAccent(accentSaved()); fitViewport(); }
 }
 // What the board says, on every round: taken when it differs (chosen on another browser of the same kind).
-function syncSkin(saved) { if (typeof saved !== 'string') return; if ((saved || SKIN_DEFAULT()) !== skinNow()) { applySkin(saved); if (view === 'settings') drawSettings(); } }
-{ let v = ''; try { v = localStorage.getItem(isPhone() ? 'sb.skinPhone' : 'sb.skin') || ''; } catch (e) {} document.documentElement.setAttribute('data-skin', /^[abcde]$/.test(v) ? v : SKIN_DEFAULT()); }
+function syncSkin(saved) { if (typeof saved !== 'string') return; if (skinOf(saved) !== skinNow()) { applySkin(saved); if (view === 'settings') drawSettings(); } }
+{ let v = ''; try { v = localStorage.getItem(isPhone() ? 'sb.skinPhone' : 'sb.skin') || ''; } catch (e) {} document.documentElement.setAttribute('data-skin', skinOf(v)); }
 // The main colour, picked by the person (asked 2026-11-24: a colour wheel for each to choose). One colour; the board works
 // out the rest of its family from it for the look and the light or dark in use: the button fill, the text on that fill,
 // the text on the main colour, each taken darker or lighter until it reads at 7.2 to 1. Kept in this browser only.
@@ -5391,7 +5365,7 @@ async function drawSettings() {
   {
     pane.append(el('h2', '', '外觀'));
     const def = SKINS.find((x) => x[0] === SKIN_DEFAULT());
-    pane.append(el('p', 'lead', (isPhone() ? '手機用的外觀，跟電腦分開設定，這裡改了不影響電腦。' : '電腦用的外觀，跟手機分開設定，這裡改了不影響手機。') + '沒選過的話用' + def[1] + '。顏色跟著系統的淺色／深色切換（C 一律深色）。'));
+    pane.append(el('p', 'lead', (isPhone() ? '手機用的外觀，跟電腦分開設定，這裡改了不影響電腦。' : '電腦用的外觀，跟手機分開設定，這裡改了不影響手機。') + '沒選過的話用' + def[1] + '。顏色跟著系統的淺色／深色切換（深色控制台一律深色）。'));
     const box = el('div', 'skins'); box.setAttribute('role', 'group'); box.setAttribute('aria-label', '外觀');
     const paint = () => { for (const b of box.children) { const on = b.dataset.v === skinNow(); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); } };
     for (const [v, name, desc, side, mainBg, me] of SKINS) {
