@@ -5,7 +5,9 @@
 // everything else goes to the board as it would without this.
 const PAGE = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>連不到看板</title><style>
 :root { --bg: #FFFFFF; --ink: #37352F; --dim: #676664; --btn: #E1EFFB; --btn-ink: #124F88; --line: #E9E9E7; color-scheme: light }
-@media (prefers-color-scheme: dark) { :root { --bg: #191919; --ink: #E3E2E0; --dim: #9D9C99; --btn: #1E3A54; --btn-ink: #CFE6FF; --line: #2F2F2F; color-scheme: dark } }
+/* (before its script has run, or with none run: a dark system gets the dark page at once - never again once it has) */
+@media (prefers-color-scheme: dark) { :root:not([data-scheme]) { --bg: #191919; --ink: #E3E2E0; --dim: #9D9C99; --btn: #1E3A54; --btn-ink: #CFE6FF; --line: #2F2F2F; color-scheme: dark } }
+:root[data-scheme="dark"] { --bg: #191919; --ink: #E3E2E0; --dim: #9D9C99; --btn: #1E3A54; --btn-ink: #CFE6FF; --line: #2F2F2F; color-scheme: dark }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif; }
 main { max-width: 420px; margin: 0 auto; padding: max(48px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) 32px max(24px, env(safe-area-inset-left)); }
 h1 { font-size: 22px; margin: 0 0 12px; }
@@ -14,7 +16,24 @@ ul { margin: 0 0 24px; padding-left: 20px; }
 li { margin-bottom: 8px; }
 a.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 20px; border-radius: 8px; background: var(--btn); color: var(--btn-ink); font-weight: 600; text-decoration: none; }
 small { display: block; margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 13px; }
-</style></head><body><main>
+</style><script>
+// 明暗 as the board's page has it (its copy of the look in this browser: sb.look, a phone's sb.lookPhone; before 0.58.0
+// sb.skin, c the dark one), the system's only for 跟系統 - dark rules by the root's data-scheme, as on the board's page
+(function () {
+  var root = document.documentElement, q = null;
+  try { q = matchMedia('(prefers-color-scheme: dark)'); } catch (e) {}
+  var phone = /iPhone|iPod|Android.+Mobile|Windows Phone|BlackBerry|Opera Mini|IEMobile/i.test(navigator.userAgent), mode = 'system';
+  try {
+    var v = JSON.parse(localStorage.getItem(phone ? 'sb.lookPhone' : 'sb.look') || 'null');
+    // (an old skin read only where the look since 0.58.0 has no 明暗 of its own: as the board's page does, lookHasNew)
+    var has = v && typeof v === 'object' && typeof v.mode === 'string' && v.mode !== '';
+    var old = has ? '' : v && typeof v === 'object' ? String(v.skin || '') : (localStorage.getItem(phone ? 'sb.skinPhone' : 'sb.skin') || '');
+    mode = v && (v.mode === 'light' || v.mode === 'dark' || v.mode === 'system') ? v.mode : old === 'c' ? 'dark' : 'system';
+  } catch (e) {}
+  var put = function () { root.setAttribute('data-scheme', mode === 'dark' || (mode !== 'light' && q && q.matches) ? 'dark' : 'light'); };
+  put(); try { if (q) q.addEventListener('change', put); } catch (e) {}
+})();
+</script></head><body><main>
 <h1>連不到看板</h1>
 <p>這個裝置現在跟執行看板的電腦之間沒有連線。</p>
 <ul>

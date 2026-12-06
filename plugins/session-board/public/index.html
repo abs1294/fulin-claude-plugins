@@ -13,6 +13,10 @@
 <link rel="apple-touch-icon" href="/icons/app-180.png">
 <link rel="icon" id="tabIcon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'24%2040%20208%20176'%20preserveAspectRatio%3D'none'%20fill%3D'%23EA580C'%3E%3Cpath%20d%3D'M216%2C40H40A16%2C16%2C0%2C0%2C0%2C24%2C56V200a16%2C16%2C0%2C0%2C0%2C16%2C16H216a16%2C16%2C0%2C0%2C0%2C16-16V56A16%2C16%2C0%2C0%2C0%2C216%2C40Zm-8%2C96H188.64L159%2C188a8%2C8%2C0%2C0%2C1-6.95%2C4h-.46a8%2C8%2C0%2C0%2C1-6.89-4.84L103%2C89.92%2C79%2C132a8%2C8%2C0%2C0%2C1-7%2C4H48a8%2C8%2C0%2C0%2C1%2C0-16H67.36L97.05%2C68a8%2C8%2C0%2C0%2C1%2C14.3.82L153%2C166.08l24-42.05a8%2C8%2C0%2C0%2C1%2C6.95-4h24a8%2C8%2C0%2C0%2C1%2C0%2C16Z'%2F%3E%3C%2Fsvg%3E">
 <style>
+  /* Before the script has run (it puts data-scheme on the root, always, and then this never matches again): a dark system
+     gets a dark page at once, not a white flash while the rest of the page comes in - what 0.57.0 had from its media rules.
+     The one place the system's media is in the sheet; 淺色／深色 are the script's and nothing here can turn them. */
+  @media (prefers-color-scheme: dark) { :root:not([data-scheme]) { color-scheme: dark; background: #191919; color: #E3E2E0; } :root:not([data-scheme]) body { background: #191919; color: #E3E2E0; } }
   /* The hidden attribute always hides: a class that sets display (grid, flex) otherwise wins over it, and an entry meant to be gone stays on the page (the inbox's, with the inbox off: seen 2026-11-15). */
   [hidden] { display: none !important; }
   :root {
@@ -39,24 +43,26 @@
        running colour - where running is the main colour (E) it is green. Review 2026-11-30: patched look by look, B and D
        came out green on green. */
     --dot-done: #1F72C5;
+    /* what carries no text (a bar, a dot, the mark at an edge): bright, 3 to 1 against what is round it - apart from the
+       text colours, which are deep enough to read at 7 to 1 (0.58.0: the bars had taken those, and came out ink green).
+       The look works its own out (themeOf); these are for the moment before. */
+    --fill-ok: #209431; --fill-warn: #B3731B; --fill-bad: #E34C3E; --fill-accent: #6584A0;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif;
     --mono: "Cascadia Mono", "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #191919; --side: #202020; --ink: #E3E2E0; --dim: #9D9C99; --faint: #898984;
-      --sb: #4A4A4A; --sb-hover: #6B6B6B;
-      --line: #2F2F2F; --hover: #2A2A2A; --active: #333333; --bubble: #2A2A2A; --code: #252525;
-      --accent: #529CCA; --accent-ink: #10202B; --amber: #FFA344; --amber-soft: #3A2E1A; --dot-done: #529CCA;
-      --green: #4DAB9A; --red: #FF7369; --red-soft: #3B2423;
-    --btn: #1F3547; --btn-h: #28455C; --btn-ink: #B3D9F4; --dgr: #4A2826; --dgr-h: #5C322F; --dgr-ink: #FFA59D;
-      --dot-run: #4ADE80; --dot-wait: #FB923C; --dot-stuck: #F87171; --dot-idle: #6B6A66;
-    }
+  :root:where([data-scheme="dark"]) {
+    --bg: #191919; --side: #202020; --ink: #E3E2E0; --dim: #9D9C99; --faint: #898984;
+    --sb: #4A4A4A; --sb-hover: #6B6B6B;
+    --line: #2F2F2F; --hover: #2A2A2A; --active: #333333; --bubble: #2A2A2A; --code: #252525;
+    --accent: #529CCA; --accent-ink: #10202B; --amber: #FFA344; --amber-soft: #3A2E1A; --dot-done: #529CCA;
+    --green: #4DAB9A; --red: #FF7369; --red-soft: #3B2423;
+  --btn: #1F3547; --btn-h: #28455C; --btn-ink: #B3D9F4; --dgr: #4A2826; --dgr-h: #5C322F; --dgr-ink: #FFA59D;
+    --dot-run: #4ADE80; --dot-wait: #FB923C; --dot-stuck: #F87171; --dot-idle: #6B6A66;
+    --fill-ok: #54BF5C; --fill-warn: #E09025; --fill-bad: #F97868; --fill-accent: #88A9C6;
   }
   /* (after the values they change) */
   @media (max-width: 600px) { :root { --fs-2xl: 24px; } }
-  @media (prefers-color-scheme: dark) { :root { --sh-pop: 0 1px 3px rgba(0, 0, 0, .4), 0 12px 32px -8px rgba(0, 0, 0, .6); } }
-  :root[data-skin="c"] { --sh-pop: 0 1px 3px rgba(0, 0, 0, .4), 0 12px 32px -8px rgba(0, 0, 0, .6); }
+  :root:where([data-scheme="dark"]) { --sh-pop: 0 1px 3px rgba(0, 0, 0, .4), 0 12px 32px -8px rgba(0, 0, 0, .6); }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   /* text size: everything is scaled together (--z, set from the settings page and kept in this browser) */
@@ -69,7 +75,7 @@
      In :where(), so weighing nothing: a place that styles its own field (the message box, the chat-pick circles, a
      compact field in a row) keeps what it sets, and a field nobody styled gets this instead of the browser's. */
   :root { --field-line: #D8D7D3; --field-hover: #B9B8B4; --field-bg: var(--bg); }
-  @media (prefers-color-scheme: dark) { :root { --field-line: #3A3A3A; --field-hover: #555; } }
+  :root:where([data-scheme="dark"]) { --field-line: #3A3A3A; --field-hover: #555; }
   :where(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden], [type=submit], [type=button], [type=reset], [type=image]), textarea, select) {
     font: inherit; font-size: var(--fs-md); line-height: 1.5; color: var(--ink); background: var(--field-bg);
     border: 1px solid var(--field-line); border-radius: var(--r-m); padding: 6px 10px; min-height: 34px; max-width: 100%;
@@ -90,10 +96,10 @@
   :where(input[type=radio]) { border-radius: 50%; }
   :where(input[type=checkbox], input[type=radio]):hover { border-color: var(--accent); }
   :where(input[type=checkbox]):checked { background-color: var(--accent); border-color: var(--accent);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+    background-image: var(--mark-check, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")); }   /* (--mark-check: the look's, in --accent-ink) */
   :where(input[type=checkbox]):indeterminate { background-color: var(--accent); border-color: var(--accent);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 6h6' stroke='white' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E"); }
-  :where(input[type=radio]):checked { border-color: var(--accent); background-image: radial-gradient(circle, var(--accent) 0 4px, transparent 4.5px); background-size: auto; }
+    background-image: var(--mark-mixed, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 6h6' stroke='white' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E")); }
+  :where(input[type=radio]):checked { border-color: var(--fill-accent); background-image: radial-gradient(circle, var(--fill-accent) 0 4px, transparent 4.5px); background-size: auto; }
   :where(input[type=checkbox], input[type=radio]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   :where(input[type=checkbox], input[type=radio]):disabled { opacity: .45; cursor: not-allowed; }
   :where(input[type=range]) { accent-color: var(--accent); }
@@ -111,7 +117,7 @@
   /* ── what opens from a choice list, a date, a time, a suggested field: the board's, not the browser's (the pick code) ── */
   .pickbox { position: fixed; z-index: 9998; background: var(--bg); color: var(--ink); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m);
     box-shadow: var(--sh-pop); font-size: var(--fs-md); padding: 4px; max-width: var(--pick-max, calc((100vw - 16px) / var(--zv, var(--z, 1)))); }
-  @media (prefers-color-scheme: dark) { .pickbox { box-shadow: var(--sh-pop); border-color: #3A3A3A; } }
+  :where(:root[data-scheme="dark"]) .pickbox { box-shadow: var(--sh-pop); border-color: #3A3A3A; }
   .pickbox .pick-opt { display: block; width: 100%; text-align: left; border: 0; background: none; color: inherit; font: inherit; padding: 6px 10px; border-radius: var(--r-s);
     cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pickbox .pick-opt.at, .pickbox .pick-opt:hover { background: var(--bubble); }
@@ -146,7 +152,7 @@
     box-shadow: var(--sh-pop);
     font-size: var(--fs-sm); line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; opacity: 0; transform: translateY(-2px); transition: opacity .1s, transform .1s; }
   .tipbox.on { opacity: 1; transform: none; }
-  @media (prefers-color-scheme: dark) { .tipbox { box-shadow: var(--sh-pop); border-color: #3A3A3A; } }
+  :where(:root[data-scheme="dark"]) .tipbox { box-shadow: var(--sh-pop); border-color: #3A3A3A; }
   .tipbox .tip-head { font-weight: 600; margin-bottom: 4px; }
   .tipbox .tip-foot { color: var(--faint); font-size: var(--fs-xs); margin-top: 6px; }
   .tipbox .tip-rows { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px 10px; align-items: baseline; white-space: normal; }
@@ -166,7 +172,7 @@
   /* the left column's edge: dragged to make it wider or narrower (kept in the settings), a double click puts it back */
   .side-edge { position: absolute; top: 0; right: -4px; width: 8px; height: 100%; cursor: col-resize; z-index: 6; touch-action: none; }
   .side-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background .12s; }
-  .side-edge:hover::after, .side-edge.on::after, .side-edge:focus-visible::after { background: var(--accent); }
+  .side-edge:hover::after, .side-edge.on::after, .side-edge:focus-visible::after { background: var(--fill-accent); }
   .side-edge:focus-visible { outline: none; }
   body.side-dragging, body.side-dragging * { cursor: col-resize !important; user-select: none !important; }
   .app.folded .side-edge { display: none; }
@@ -223,8 +229,8 @@
   .bell-pop .bn { display: flex; align-items: flex-start; border-top: 1px solid var(--rule, var(--line)); }
   .bell-pop .bn:hover { background: var(--hover); }
   .bell-pop .bn-main { flex: 1 1 auto; min-width: 0; display: flex; gap: 8px; align-items: flex-start; text-align: left; border: 0; background: none; padding: 10px 4px 10px 14px; font: inherit; color: inherit; }
-  .bell-pop .bn-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; background: var(--faint); }
-  .bell-pop .bn-dot.done { background: var(--green); } .bell-pop .bn-dot.waiting, .bell-pop .bn-dot.limit, .bell-pop .bn-dot.budget, .bell-pop .bn-dot.machine, .bell-pop .bn-dot.schedule { background: var(--amber); } .bell-pop .bn-dot.stuck, .bell-pop .bn-dot.error { background: var(--red); }
+  .bell-pop .bn-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; background: var(--dot-idle); }
+  .bell-pop .bn-dot.done { background: var(--fill-ok); } .bell-pop .bn-dot.waiting, .bell-pop .bn-dot.limit, .bell-pop .bn-dot.budget, .bell-pop .bn-dot.machine, .bell-pop .bn-dot.schedule { background: var(--fill-warn); } .bell-pop .bn-dot.stuck, .bell-pop .bn-dot.error { background: var(--fill-bad); }
   .bell-pop .bn-body { min-width: 0; display: grid; gap: 1px; }
   .bell-pop .bn-t { font-weight: 600; font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bell-pop .bn-m { font-size: var(--fs-sm); color: var(--dim); }
@@ -298,7 +304,7 @@
   .item.pinned .pinmark .ico { fill: currentColor; }
   @media (hover: hover) { .item:hover .pinmark { visibility: visible; } .item .pinmark:hover { color: var(--accent); } }
   .item .m { grid-column: 2; font-size: var(--fs-sm); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .item.yours .m { color: var(--amber); } .item.yours.review .m { color: color-mix(in srgb, var(--dot-done) 82%, var(--ink)); }
+  .item.yours .m { color: var(--amber); } .item.yours.review .m { color: var(--blue); }
   /* Third line: the latest thing you said there, to tell apart sessions of one project. */
   /* "Kept": comes back after a restart. A tick on the row itself, on the right; pressing it does not open the session. */
   button.item { grid-template-columns: 14px minmax(0, 1fr) auto; }
@@ -324,9 +330,9 @@
   .src-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 16px; border: 1px solid var(--rule, var(--line)); border-radius: 999px; background: var(--bg); color: var(--ink); font: inherit; font-size: var(--fs-md); font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color .15s ease-out, border-color .15s ease-out; }
   .src-chip:hover { background: var(--fill, var(--hover)); }
   .src-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .src-chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; }
-  .src-chip.off { color: var(--dim); } .src-chip.off .dot { background: var(--faint); }
-  .src-chip.alarm .dot { background: var(--red); } .src-chip.alarm small { color: var(--red); }
+  .src-chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fill-ok); flex: none; }
+  .src-chip.off { color: var(--dim); } .src-chip.off .dot { background: var(--dot-idle); }
+  .src-chip.alarm .dot { background: var(--fill-bad); } .src-chip.alarm small { color: var(--red); }
   .src-chip small { font-size: var(--fs-sm); font-weight: 400; color: var(--dim); }
   .src-chip b { font-weight: 600; color: var(--dim); font-variant-numeric: tabular-nums; }
   .src-chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
@@ -351,7 +357,7 @@
   .dots { gap: 0; }
   .dots button { width: 24px; height: 24px; padding: 0; border: 0; background: none; position: relative; border-radius: 0; }
   .dots button::after { content: ""; position: absolute; inset: 8.5px; border-radius: 50%; background: var(--line); }
-  .dots button.on::after { background: var(--accent); }
+  .dots button.on::after { background: var(--fill-accent); }
   /* a touch screen: everything pressed at least 44 px tall (Apple's 44 pt; measured 2026-11-20 at 25 to 38 px) */
   @media (pointer: coarse) {
     .room-head .star, .room-head button { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
@@ -419,7 +425,7 @@
   .room-head b { font-size: var(--fs-lg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 4em; }   /* the name keeps room: the counts give way first */
   .room-head span { margin-left: auto; color: var(--dim); font-size: var(--fs-sm); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .room-head button { border: 0; background: var(--fill); color: var(--dim); border-radius: var(--r-s); padding: 0 6px; font-size: var(--fs-lg); line-height: 20px; }
-  .room-head button:hover { background: var(--btn); color: var(--ink); }
+  .room-head button:hover { background: var(--btn-h); color: var(--ink); }   /* (grey at rest: its hover the deeper wash, the plain one is as near the page as the grey) */
   /* a word button among the icon ones: framed, so it reads as one that can be pressed */
   /* the look of the board's other buttons (處理, 重建 …): the page's ground, a step lighter than the row, and the 3:1 edge.
      Transparent it took the row's colour and read as a label; a tint mixed from the accent was a colour no look defines
@@ -570,22 +576,22 @@
   /* maybe stuck, in the folded rail: a "!" in its corner, so it is not told from "waiting for you" by its colour alone */
   .rail-t.stuck .face i { width: 15px; height: 15px; right: -4px; bottom: -4px; display: grid; place-items: center; }
   .rail-t.stuck .face i::before { content: "!"; font-size: var(--fs-xs); font-weight: 800; line-height: 1; color: var(--bg); }
-  .desk .face i, .rail-t .face i { position: absolute; right: -3px; bottom: -3px; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--bg); background: var(--faint); }
-  .desk.wait .face, .rail-t.wait .face { background: var(--amber); } .desk.wait .face i, .rail-t.wait .face i { background: var(--amber); }
-  .desk.stuck .face, .rail-t.stuck .face { background: var(--red); } .desk.stuck .face i, .rail-t.stuck .face i { background: var(--red); }
-  .desk.run .face, .rail-t.run .face { background: var(--dot-run); } .desk.run .face i, .rail-t.run .face i { background: var(--dot-run); }
+  .desk .face i, .rail-t .face i { position: absolute; right: -3px; bottom: -3px; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--bg); background: var(--dot-idle); }
+  .desk.wait .face, .rail-t.wait .face { background: var(--amber); } .desk.wait .face i, .rail-t.wait .face i { background: var(--fill-warn); }
+  .desk.stuck .face, .rail-t.stuck .face { background: var(--red); } .desk.stuck .face i { background: var(--fill-bad); } .rail-t.stuck .face i { background: var(--red); }
+  .desk.run .face, .rail-t.run .face { background: var(--green); } .desk.run .face i, .rail-t.run .face i { background: var(--dot-run); }
   .desk.sched .face i { background: var(--bg); box-shadow: inset 0 0 0 2.5px var(--dot-run); }   /* 排程中: alive, not working now - as the list's hollow dot */
-  .desk.sched .tag { color: color-mix(in srgb, var(--dot-run) 60%, var(--ink)); }
-  .desk.done .face, .rail-t.done .face { background: var(--dot-done); } .desk.done .face i, .rail-t.done .face i { background: var(--dot-done); }
+  .desk.sched .tag { color: var(--green); }
+  .desk.done .face, .rail-t.done .face { background: var(--blue); } .desk.done .face i, .rail-t.done .face i { background: var(--dot-done); }
   @media (prefers-reduced-motion: reduce) { .desk.run .face i::after, .rail-t.run .face i::after { animation: none; } }
   .desk .dt { font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .desk .ds { color: var(--dim); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .desk .tag { font-size: var(--fs-xs); padding: 1px 8px; border-radius: var(--r-m); background: var(--hover); white-space: nowrap; }
-  .desk.wait .tag { background: color-mix(in srgb, var(--dot-wait) 16%, var(--bg)); color: color-mix(in srgb, var(--dot-wait) 60%, var(--ink)); font-weight: 600; }
-  .desk.stuck .tag { background: color-mix(in srgb, var(--dot-stuck) 14%, var(--bg)); color: color-mix(in srgb, var(--dot-stuck) 70%, var(--ink)); font-weight: 600; }
+  .desk.wait .tag { background: color-mix(in srgb, var(--dot-wait) 16%, var(--bg)); color: var(--amber); font-weight: 600; }
+  .desk.stuck .tag { background: color-mix(in srgb, var(--dot-stuck) 14%, var(--bg)); color: var(--red); font-weight: 600; }
   /* the word a shade deeper than the state colour (toward the text colour: darker in a light look, lighter in a dark one),
      on a paler tint: green on its own 16% tint measured 3.8 to 1 (2026-11-20) */
-  .desk.run .tag { background: color-mix(in srgb, var(--dot-run) 12%, var(--bg)); color: color-mix(in srgb, var(--dot-run) 60%, var(--ink)); font-weight: 600; }   /* each look's own running colour, as its dots */
+  .desk.run .tag { background: color-mix(in srgb, var(--dot-run) 12%, var(--bg)); color: var(--green); font-weight: 600; }   /* each look's own running colour, as its dots */
   /* ── schedules ── */
   .banner { border: 1px solid var(--amber); background: var(--amber-soft); border-radius: var(--r-m); padding: 9px 12px; font-size: var(--fs-md); margin: 0 0 16px; }
   .sc-h { margin: 22px 0 6px; font-size: var(--fs-md); font-weight: 600; color: var(--dim); }
@@ -608,8 +614,8 @@
   .sc-when { font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sc-what { color: var(--dim); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sc-acts { display: flex; gap: 8px; }
-  .sw { position: relative; width: 34px; height: 20px; border-radius: var(--r-m); border: 0; background: var(--line); padding: 0; flex: none; }
-  .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .12s; box-shadow: var(--sh-card); }
+  .sw { position: relative; width: 34px; height: 20px; border-radius: var(--r-m); border: 0; background: var(--sw-off, #8A877F); padding: 0; flex: none; }
+  .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--bg); transition: left .12s; box-shadow: var(--sh-card); }   /* (the knob the page colour: 3:1 on the off track, 7:1 on the 輔色) */
   .sw.on { background: var(--accent); } .sw.on::after { left: 16px; }
   .sc-form { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 16px; margin: 0 0 18px; background: var(--side); }
   /* the form's own heading: at its top, the form's size - over .pane h3 (a section heading's 24 px above, 13 px grey),
@@ -713,7 +719,7 @@
   .tc-row { display: flex; align-items: center; gap: 8px; max-width: 100%; }
   .tmsg.chat.out .tc-row { flex-direction: row-reverse; }
   .tmsg.chat .body { background: var(--bubble); border-radius: var(--r-m); padding: 7px 12px; max-width: 100%; min-width: 0; cursor: pointer; }
-  .tmsg.chat.out .body { background: color-mix(in srgb, var(--accent) 16%, var(--bg)); border-radius: var(--r-m); }
+  .tmsg.chat.out .body { border-radius: var(--r-m); }   /* (its colour: your messages', at the end of the sheet) */
   .tmsg.chat .body:hover { filter: brightness(.97); }
   .tmsg.chat.on .body { box-shadow: var(--sh-ring); }
   .tmsg.chat input { position: static; flex: none; width: 16px; height: 16px; margin: 0; border-radius: 50%; accent-color: var(--accent); opacity: 0; cursor: pointer; }
@@ -790,7 +796,7 @@
   .head .who .sline { display: flex; gap: 16px; align-items: baseline; }
   .head .who .sline > .s { min-width: 0; flex: 0 1 auto; } .head .who .sline > .s.mode { flex: 0 1 auto; max-width: 60%; }
   .head .more-acts, .head > .head-acts { display: none; }
-  .head .who .s b.yours { color: var(--amber); } .head .who .s b.running { color: var(--green); } .head .who .s b.sched { color: color-mix(in srgb, var(--dot-run) 75%, var(--ink)); } .head .who .s b.review { color: color-mix(in srgb, var(--dot-done) 82%, var(--ink)); }   /* 做完了, as blue as in the list */
+  .head .who .s b.yours { color: var(--amber); } .head .who .s b.running { color: var(--green); } .head .who .s b.sched { color: var(--green); } .head .who .s b.review { color: var(--blue); }   /* 做完了, as blue as in the list */
 
   .scroll { flex: 1; overflow-y: auto; min-height: 0; }
   .scrollwrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -1128,7 +1134,7 @@
   .voice-marks .vm-cap { font-size: var(--fs-xs); color: var(--dim); font-variant-numeric: tabular-nums; }
   .voice-marks .vm-acts { display: flex; gap: 8px; }
   .voice-marks .vm-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--line); }
-  .voice-marks .vm-bar i { display: block; height: 100%; width: 100%; background: var(--accent); }
+  .voice-marks .vm-bar i { display: block; height: 100%; width: 100%; background: var(--fill-accent); }
   .composer .stopbtn:hover { background: var(--hover); }
   /* what + opens: above the box, one row per way to add something */
   .addmenu { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 4; min-width: 260px; max-width: 100%; background: var(--bg); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-l); box-shadow: var(--sh-pop); padding: 6px; }
@@ -1195,9 +1201,9 @@
   /* a figure that is a share of a limit: a bar that fills, the number after it */
   .info .chips .gauge { display: inline-flex; align-items: center; gap: 8px; }
   .info .chips .bar { display: inline-block; width: 72px; height: 6px; border-radius: var(--r-s); background: var(--line); overflow: hidden; flex: none; }
-  .info .chips .bar i { display: block; height: 100%; border-radius: var(--r-s); background: var(--accent); }
-  .info .chips .gauge.warn .bar i { background: var(--amber); } .info .chips .gauge.warn b { color: var(--amber); }
-  .info .chips .gauge.full .bar i { background: var(--red); } .info .chips .gauge.full b { color: var(--red); }
+  .info .chips .bar i { display: block; height: 100%; border-radius: var(--r-s); background: var(--fill-accent); }
+  .info .chips .gauge.warn .bar i { background: var(--fill-warn); } .info .chips .gauge.warn b { color: var(--amber); }
+  .info .chips .gauge.full .bar i { background: var(--fill-bad); } .info .chips .gauge.full b { color: var(--red); }
   .info .chips .gauge small { color: var(--dim); font-size: inherit; }
   .info b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
   .info-more { border: 0; background: none; padding: 0 2px; color: var(--accent); font: inherit; white-space: nowrap; }
@@ -1250,14 +1256,14 @@
   /* how much of the limit's period has gone by: a mark on its bar (the fill past it is used faster than time) */
   .sq .mbar { position: relative; }
   .sq .mtime { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); opacity: .55; }
-  .mfill { height: 100%; background: var(--green); border-radius: var(--r-s); }
-  .mfill.warm { background: var(--amber); } .mfill.hot { background: var(--red); }
+  .mfill { height: 100%; background: var(--fill-ok); border-radius: var(--r-s); }
+  .mfill.warm { background: var(--fill-warn); } .mfill.hot { background: var(--fill-bad); }
 
   /* ── war room: the month ── */
   .mbudget { margin: 2px 8px 12px; font-size: var(--fs-md); color: var(--dim); } .mbudget .bl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .mbudget b.warn { color: var(--amber); } .mbudget b.over { color: var(--red); }
-  .mbudget .bbar { flex: 1 1 140px; max-width: 260px; height: 6px; border-radius: var(--r-s); background: var(--line); overflow: hidden; } .mbudget .bbar i { display: block; height: 100%; background: var(--green); }
-  .mbudget .bbar.warn i { background: var(--amber); } .mbudget .bbar.over i { background: var(--red); }
+  .mbudget .bbar { flex: 1 1 140px; max-width: 260px; height: 6px; border-radius: var(--r-s); background: var(--line); overflow: hidden; } .mbudget .bbar i { display: block; height: 100%; background: var(--fill-ok); }
+  .mbudget .bbar.warn i { background: var(--fill-warn); } .mbudget .bbar.over i { background: var(--fill-bad); }
   .mbudget .bform { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; } .mbudget .bform input { width: 90px; font: inherit; padding: 3px 6px; }
   .mhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 2px 8px 6px; }
   .mhead .mname { font-size: var(--fs-lg); min-width: 104px; text-align: center; }
@@ -1273,11 +1279,11 @@
   .bpop { position: absolute; z-index: 12; display: grid; justify-items: center; gap: 6px; white-space: nowrap; padding: 8px 12px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); background: var(--bg); box-shadow: var(--sh-pop); font-size: var(--fs-md); }
   .bpop[hidden] { display: none; } .bpop::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 12px; }
   @media (max-width: 600px) { .bpop { position: fixed; left: 16px !important; right: 16px; bottom: calc(24px + env(safe-area-inset-bottom, 0px)) !important; white-space: normal; } }
-  .axis .kept { position: relative; } .axis .kept::after { content: ''; position: absolute; left: 50%; bottom: -7px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--green); }
+  .axis .kept { position: relative; } .axis .kept::after { content: ''; position: absolute; left: 50%; bottom: -7px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--fill-ok); }
   .bars { touch-action: pan-y; user-select: none; -webkit-user-select: none; } .bcol { cursor: pointer; } .bars.picking, .bars.picking .bcol { cursor: ew-resize; } .bars.picking .bpop { display: none; } .bcol.off .b { opacity: .28; }
   .mrange { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 8px 4px; font-size: var(--fs-sm); color: var(--dim); } .mrange[hidden] { display: none; } .mrange-sum { color: var(--ink); } .mrange .hint { margin: 0; }
-  .bars .b { width: 100%; background: var(--accent); border-radius: var(--r-s) 0 0; }
-  .bars .b.today { background: var(--amber); }
+  .bars .b { width: 100%; background: var(--fill-accent); border-radius: var(--r-s) 0 0; }
+  .bars .b.today { background: var(--fill-warn); }
   .bars .b.zero { background: var(--line); border-radius: 0; }
   .axis { display: flex; gap: 4px; padding: 3px 8px 0; font-size: var(--fs-xs); color: var(--faint); font-variant-numeric: tabular-nums; }
   .axis span { flex: 1; text-align: center; min-width: 0; }
@@ -1328,7 +1334,7 @@
   .mc-top { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px 32px; padding: 0 16px 24px; }
   .mc-h { font-size: var(--fs-sm); font-weight: 600; color: var(--dim); padding-bottom: 4px; }
   .mc-p { display: flex; gap: 12px; align-items: baseline; width: calc(100% + 16px); min-height: 32px; padding: 4px 8px; margin: 0 -8px; border: 0; border-radius: var(--r-m); background: none; color: inherit; font: inherit; font-size: var(--fs-md); text-align: left; }
-  .mc-p.go { cursor: pointer; background: var(--fill, var(--hover)); margin-bottom: 4px; } .mc-p.go:hover { background: var(--btn); }
+  .mc-p.go { cursor: pointer; background: var(--fill, var(--hover)); margin-bottom: 4px; } .mc-p.go:hover { background: var(--btn-h); }
   .mc-p .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mc-p .v { font-variant-numeric: tabular-nums; color: var(--dim); flex: none; }
   @media (pointer: coarse) { .mc-p.go { min-height: 44px; align-items: center; } }
   .war .quiet { color: var(--dim); font-size: var(--fs-md); padding: 8px 0; }
@@ -1380,7 +1386,7 @@
   @media (pointer: coarse) { .upd-fab.round { width: 44px; height: 44px; } }
   .nav-edge { height: 8px; margin: -5px 0 -3px; position: relative; z-index: 2; cursor: row-resize; touch-action: none; flex: none; }
   .nav-edge::after { content: ""; position: absolute; left: 0; right: 0; top: 3px; height: 2px; background: transparent; transition: background .12s; }
-  .nav-edge:hover::after, .nav-edge.on::after, .nav-edge:focus-visible::after { background: var(--accent); }
+  .nav-edge:hover::after, .nav-edge.on::after, .nav-edge:focus-visible::after { background: var(--fill-accent); }
   .nav-edge:focus-visible { outline: none; }
   .pulse { display: flex; align-items: flex-end; gap: 32px; padding: 16px 20px; border-bottom: 1px solid var(--rule, var(--line)); flex-wrap: wrap; }
   .kpi .n { font-size: var(--fs-2xl); font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
@@ -1391,7 +1397,7 @@
   .liverow { display: flex; align-items: center; gap: 8px; padding: 8px 20px; border-bottom: 1px solid var(--rule, var(--line)); min-width: 0; }
   .liverow.stuck { background: var(--red-soft); }
   .liverow .dot { margin-top: 0; flex: none; }
-  .liverow.stuck .dot { background: var(--red); }
+  .liverow.stuck .dot { background: var(--fill-bad); }
   .liverow .lt { font-weight: 600; flex: 0 1 auto; min-width: 60px; max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip { flex: none; font-size: var(--fs-sm); padding: 1px 8px; border-radius: var(--r-m); background: var(--hover); white-space: nowrap; }
   .chip.bad { background: var(--red); color: var(--bg); }
@@ -1465,7 +1471,7 @@
   .banner.warn { border-color: var(--dot-wait, #d97706); }
   .cmd-line { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
   .collab-open { padding: 6px 10px; border-left: 3px solid var(--rule, var(--line)); margin: 4px 0; }
-  .collab-open.behind { border-left-color: var(--dot-stuck, #dc2626); color: var(--dot-stuck, #dc2626); }
+  .collab-open.behind { border-left-color: var(--dot-stuck, #dc2626); color: var(--red, #c63737); }
   .collab-decide { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 10px; margin: 8px 0; } .collab-decide .q { font-weight: 600; margin-bottom: 6px; }
   .collab-msg { border-left: 3px solid var(--rule, var(--line)); padding: 4px 10px; margin: 6px 0; } .collab-msg.in { border-left-color: var(--dot-run, #16a34a); }
   .collab-msg .cmh { font-size: var(--fs-xs); color: var(--dim); } .collab-msg .cmt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-md); }
@@ -1491,7 +1497,7 @@
   /* The left edge is a handle: drag it to make the preview wider or narrower. */
   #peekGrip { position: absolute; left: -5px; top: 0; bottom: 0; width: 10px; cursor: ew-resize; z-index: 1; touch-action: none; }
   #peekGrip::after { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 2px; background: transparent; transition: background .12s; }
-  #peekGrip:hover::after, #peekGrip:focus-visible::after, #peek.dragging #peekGrip::after { background: var(--accent); }
+  #peekGrip:hover::after, #peekGrip:focus-visible::after, #peek.dragging #peekGrip::after { background: var(--fill-accent); }
   #peekGrip:focus-visible { outline: none; }
   /* While dragging, the document inside must not swallow the mouse, and nothing should get selected. */
   #peek.dragging .peek-body { pointer-events: none; }
@@ -1513,8 +1519,8 @@
   .peek-body pre.code .cl.picked { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
   .peek-body pre.code .peek-ask { font-family: var(--sans); font-size: var(--fs-md); line-height: 1.55; white-space: normal; margin: 4px 8px 8px; }
   /* the colours of VS Code's light and dark themes; comments grey */
-  .hl-c { color: #8E8E8E; font-style: italic; } .hl-s { color: #A31515; } .hl-k { color: #0000FF; } .hl-n { color: #098658; } .hl-f { color: #795E26; } .hl-t { color: #267F99; } .hl-p { color: #0451A5; }
-  @media (prefers-color-scheme: dark) { .hl-c { color: #7F848E; } .hl-s { color: #CE9178; } .hl-k { color: #569CD6; } .hl-n { color: #B5CEA8; } .hl-f { color: #DCDCAA; } .hl-t { color: #4EC9B0; } .hl-p { color: #9CDCFE; } }
+  .hl-c { color: var(--hl-c, #6E6E6E); font-style: italic; } .hl-s { color: var(--hl-s, #A31515); } .hl-k { color: var(--hl-k, #0000FF); } .hl-n { color: var(--hl-n, #076A45); } .hl-f { color: var(--hl-f, #6A5221); } .hl-t { color: var(--hl-t, #1D6378); } .hl-p { color: var(--hl-p, #0451A5); }   /* (worked out by the look from these: 7:1 on code and the page) */
+  :where(:root[data-scheme="dark"]) .hl-c { color: var(--hl-c, #A9ADB5); } :where(:root[data-scheme="dark"]) .hl-s { color: var(--hl-s, #DDB09D); } :where(:root[data-scheme="dark"]) .hl-k { color: var(--hl-k, #9CC4E8); } :where(:root[data-scheme="dark"]) .hl-n { color: var(--hl-n, #B5CEA8); } :where(:root[data-scheme="dark"]) .hl-f { color: var(--hl-f, #DCDCAA); } :where(:root[data-scheme="dark"]) .hl-t { color: var(--hl-t, #4EC9B0); } :where(:root[data-scheme="dark"]) .hl-p { color: var(--hl-p, #9CDCFE); }
   .peek-note { padding: 8px 16px; font-size: var(--fs-sm); color: var(--dim); border-bottom: 1px solid var(--rule, var(--line)); }
   /* what a session changed */
   .chg-top { padding: 12px 16px 8px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; position: sticky; top: 0; background: var(--bg); z-index: 1; border-bottom: 1px solid var(--rule, var(--line)); }
@@ -1708,10 +1714,9 @@
     .info-more { padding: 8px 12px; }
   }
 
-  /* ── the look (外觀), chosen in the settings: B, C, E change the colours of the top of this sheet (2026-11-25: colours
-     only). Every colour is a token, so each look also has its dark version (C is dark only). A and D were taken into B
-     (2026-12-06: 「A B D 長得太像」 - measured, they differed in the main colour only): a board that has a or d saved
-     shows B (skinOf). ── */
+  /* ── the look (外觀): one since 0.58.0. Its colours are worked out by the page (themeOf) from the 主題色 and 輔色 and
+     put on the root, where they outrank these. These are the warm ones the board had by default (B), for the moment
+     before. The dark rules are written for :root[data-scheme="dark"], put on by the 明暗 setting (applyScheme). ── */
   :root[data-skin="b"] {   /* B 溫暖柔和: warm paper, slate blue, round */
     --bg: #FAF8F4; --side: #F2EEE6; --ink: #2F2B26; --dim: #675F55; --faint: #736A5F;
     --sb: #D6CDBF; --sb-hover: #B5AC9F;
@@ -1721,33 +1726,15 @@
     --btn: #DAE6F2; --btn-h: #C8D9EA; --btn-ink: #22455F; --dgr: #F8DACF; --dgr-h: #F2C8B9; --dgr-ink: #86301E;
     --dot-run: #4F8A5B; --dot-wait: #C9752E; --dot-stuck: #C0472F; --dot-idle: #B5AC9F;
   }
-  :root[data-skin="c"] {   /* C 深色控制台: dark always, monospace figures */
-    color-scheme: dark;
-    --bg: #0F1115; --side: #14171C; --ink: #DDE1E7; --dim: #A3ACB7; --faint: #8A93A0;
-    --sb: #2A313B; --sb-hover: #3A4350;
-    --line: #232A33; --hover: #1A1F27; --active: #1C2433; --bubble: #1E2633; --code: #161A20;
-    --accent: #7AA2F7; --accent-ink: #0F1115; --amber: #FFB54D; --amber-soft: #2A2213; --dot-done: #7AA2F7;
-    --green: #3FD98A; --red: #FF6B6B; --red-soft: #2E1719;
-    --btn: #1E2C4A; --btn-h: #273960; --btn-ink: #B0C8FF; --dgr: #42202A; --dgr-h: #532934; --dgr-ink: #FFA3A3;
-    --dot-run: #3FD98A; --dot-wait: #FFB54D; --dot-stuck: #FF6B6B; --dot-idle: #4A5260;
+  :root[data-skin="b"]:where([data-scheme="dark"]) {
+    --bg: #1C1A17; --side: #23201C; --ink: #ECE6DC; --dim: #B8AFA2; --faint: #A0978A;
+    --sb: #4A443B; --sb-hover: #655D52;
+    --line: #36312A; --hover: #2C2823; --active: #37322B; --bubble: #2E2A24; --code: #26231F;
+    --accent: #8FB0CC; --accent-ink: #14202B; --amber: #E9A15C; --amber-soft: #3A2C1B; --dot-done: #8FB0CC;
+    --green: #82C08D; --red: #EC8E77; --red-soft: #3B2520;
+  --btn: #2C3C4B; --btn-h: #384B5D; --btn-ink: #C6DDF2; --dgr: #4C2D25; --dgr-h: #5D382E; --dgr-ink: #F6B2A2;
+    --dot-run: #6FCF85; --dot-wait: #F0A35E; --dot-stuck: #F07B62; --dot-idle: #6B655C;
   }
-  @media (prefers-color-scheme: dark) {
-    :root[data-skin="b"] {
-      --bg: #1C1A17; --side: #23201C; --ink: #ECE6DC; --dim: #B8AFA2; --faint: #A0978A;
-      --sb: #4A443B; --sb-hover: #655D52;
-      --line: #36312A; --hover: #2C2823; --active: #37322B; --bubble: #2E2A24; --code: #26231F;
-      --accent: #8FB0CC; --accent-ink: #14202B; --amber: #E9A15C; --amber-soft: #3A2C1B; --dot-done: #8FB0CC;
-      --green: #82C08D; --red: #EC8E77; --red-soft: #3B2520;
-    --btn: #2C3C4B; --btn-h: #384B5D; --btn-ink: #C6DDF2; --dgr: #4C2D25; --dgr-h: #5D382E; --dgr-ink: #F6B2A2;
-      --dot-run: #6FCF85; --dot-wait: #F0A35E; --dot-stuck: #F07B62; --dot-idle: #6B655C;
-    }
-  }
-  /* B: round buttons, soft shadows */
-  /* C: the figures and the group names in a monospace face, the group names in capitals */
-  /* C is dark whatever the system says: the fields' lines and the faces' letters in their dark colours too */
-  :root[data-skin="c"] { --field-line: #333B46; --field-hover: #4A5361; }
-  :root[data-skin="c"] .cw-ava { color: hsl(var(--hue, 220) 75% 74%); background: hsl(var(--hue, 220) 60% 55% / .22); }
-  :root[data-skin="c"] .hl-c { color: #7F848E; } :root[data-skin="c"] .hl-s { color: #CE9178; } :root[data-skin="c"] .hl-k { color: #569CD6; } :root[data-skin="c"] .hl-n { color: #B5CEA8; } :root[data-skin="c"] .hl-f { color: #DCDCAA; } :root[data-skin="c"] .hl-t { color: #4EC9B0; } :root[data-skin="c"] .hl-p { color: #9CDCFE; }
   /* the round buttons of the box you type in stay round, with nothing pushing their icon aside, in every look */
   :root[data-skin] .composer .imgbtn, :root[data-skin] .composer .sendbtn, :root[data-skin] .composer .stopbtn, :root[data-skin] .composer .micbtn { padding: 0; border-radius: 50%; }
 
@@ -1797,12 +1784,10 @@
     :root[data-skin] .nav-wrap > .side-nav { flex: 1 1 auto; min-width: 0; }
     /* a line under the row, between it and the list (asked 2026-12-03): drawn over the row's own bottom padding, so nothing
        moves and as many tiles fit as before; the looks' --rule is see-through, so it is the ink, faint */
-    :root[data-skin] .nav-wrap::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 1px; background: color-mix(in srgb, var(--ink) 12%, transparent); pointer-events: none; }
+    :root[data-skin] .nav-wrap::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 1px; background: var(--line); pointer-events: none; }   /* (a dividing line, no words: the lines' colour) */
     /* (with the arrows there, they keep the row off the column's edges: its own side padding goes, a tile more fits) */
     :root[data-skin] .nav-wrap.rolling > .side-nav { padding-left: var(--rp); padding-right: var(--rp); scroll-padding-inline: var(--rp); }
     :root[data-skin] { --nav-arrow-bg: var(--bg); --nav-arrow-fill: color-mix(in srgb, var(--ink) 7%, var(--nav-arrow-bg)); --nav-arrow-hover: color-mix(in srgb, var(--ink) 14%, var(--nav-arrow-bg)); }
-    :root[data-skin="e"] { --nav-arrow-bg: #FFFFFF; }   /* (look E's own background is see-through: its solid colour) */
-    @media (prefers-color-scheme: dark) { :root[data-skin="e"] { --nav-arrow-bg: #161A22; } }
     :root[data-skin] .nav-arrow:not([hidden]) { display: flex; flex: none; width: var(--aw); height: var(--aw); margin: 0 1px 4px; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--nav-arrow-fill); color: var(--ink); cursor: pointer; }
     :root[data-skin] .nav-arrow svg { width: 14px; height: 14px; }
     :root[data-skin] .nav-arrow:hover:not(:disabled) { background: var(--nav-arrow-hover); }
@@ -1822,7 +1807,7 @@
   :root[data-skin] .btn.primary { transition: filter .15s, transform .2s cubic-bezier(.34, 1.4, .64, 1); }
   :root[data-skin] .btn.primary:active { transform: scale(.96); }
   :root[data-skin] .nav-edge::after { left: 40%; right: 40%; border-radius: var(--r-s); height: 3px; }
-  :root[data-skin] .nav-edge:hover::after, :root[data-skin] .nav-edge.on::after { background: var(--faint); }
+  :root[data-skin] .nav-edge:hover::after, :root[data-skin] .nav-edge.on::after { background: var(--dot-idle); }
   :root[data-skin] .list { padding: 2px 8px 16px; }
   :root[data-skin] .list button.item { padding: 7px 10px; border-radius: var(--r-m); transition: background-color .15s; }
   :root[data-skin] .list button.item .said { font-size: var(--fs-xs); }
@@ -1903,7 +1888,7 @@
   :root[data-skin] .war .mcap::after { content: "?"; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--tint); color: var(--dim); font-size: var(--fs-xs); font-weight: 600; }
   :root[data-skin] .war .bars { height: 180px; gap: 6px; padding: 0; }
   :root[data-skin] .war .bars .b { border-radius: var(--r-s); }
-  :root[data-skin] .war .bars .b.zero { background: color-mix(in srgb, var(--ink) 10%, var(--bg)); }
+  :root[data-skin] .war .bars .b.zero { background: var(--fill); }   /* (a day with none: the grey of a bar's track, not a text colour) */
   :root[data-skin] .war .axis { padding: 6px 0 0; }
   :root[data-skin] .war .mrange { padding: 10px 0 0; }
   :root[data-skin] .war .mtable { background: var(--bg); border-radius: var(--r-l); padding: 14px 10px 10px; margin-top: 20px; box-shadow: var(--sh-card); }
@@ -1966,9 +1951,9 @@
   :root[data-skin] .rail-nav { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; padding: 10px 0 14px; }
   :root[data-skin] .rail-p { position: relative; width: 36px; height: 36px; border: 0; border-radius: var(--r-m); background: none; cursor: pointer; }
   :root[data-skin] .rail-p::before { content: ""; position: absolute; inset: 9px; background: var(--dim); -webkit-mask: var(--ic) center / contain no-repeat; mask: var(--ic) center / contain no-repeat; }
-  :root[data-skin] .rail-p:hover::before { background: var(--accent); }
+  :root[data-skin] .rail-p:hover::before { background: var(--fill-accent); }
   :root[data-skin] .rail-p.on { background: var(--tint); }
-  :root[data-skin] .rail-p.on::before { background: var(--accent); }
+  :root[data-skin] .rail-p.on::before { background: var(--fill-accent); }
   /* the page's name in the page (look A, pageTitleA) */
   :root[data-skin] .main:has(> .head.pt-a) { position: relative; }
   :root[data-skin] .main > .head.pt-a { position: absolute; top: 0; left: 0; right: 0; background: transparent; box-shadow: none; border-bottom-color: transparent; transition: box-shadow .2s, background-color .2s; }
@@ -2025,7 +2010,7 @@
   :root[data-skin] .cb-scroll:not(.wide).cb-open > .cb-side { display: none; }
   :root[data-skin] .cb-scroll .collab-new.cw { margin-top: 0; }
   :root[data-skin] .cb-item.on { color: var(--accent); }
-  :root[data-skin] .cb-item.on::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: var(--r-s); background: var(--accent); }
+  :root[data-skin] .cb-item.on::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: var(--r-s); background: var(--fill-accent); }
   :root[data-skin] .cb-item { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; box-sizing: border-box; padding: 8px 12px 8px 14px; border: 0; border-radius: var(--r-m); background: none; font: inherit; font-size: var(--fs-md); color: var(--ink); text-align: left; cursor: pointer; }
   :root[data-skin] .cb-item .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--dot-run); }
   :root[data-skin] .cb-item.ended .dot { background: var(--dot-idle); }
@@ -2064,8 +2049,8 @@
   :root[data-skin] .cw-head h3 { margin: 0; font-size: var(--fs-lg); font-weight: 650; }
   :root[data-skin] .cw-sub { margin: 3px 0 0; font-size: var(--fs-sm); color: var(--dim); }
   :root[data-skin] .cw textarea:not(.grow) { min-height: 104px; box-sizing: border-box; }
-  :root[data-skin] .cw-ava { flex: none; width: 38px; height: 38px; border-radius: var(--r-m); display: grid; place-items: center; font-size: var(--fs-md); font-weight: 700; letter-spacing: .02em; background: hsl(var(--hue, 220) 75% 55% / .16); color: hsl(var(--hue, 220) 60% 32%); }
-  @media (prefers-color-scheme: dark) { :root[data-skin] .cw-ava { color: hsl(var(--hue, 220) 75% 74%); background: hsl(var(--hue, 220) 60% 55% / .22); } }
+  :root[data-skin] .cw-ava { flex: none; width: 38px; height: 38px; border-radius: var(--r-m); display: grid; place-items: center; font-size: var(--fs-md); font-weight: 700; letter-spacing: .02em; background: oklch(0.7 0.1 var(--hue, 220) / .16); color: oklch(var(--ava-l, 0.36) 0.09 var(--hue, 220)); }   /* (--ava-l: the look's, 7:1 at every hue) */
+  :root[data-skin]:where([data-scheme="dark"]) .cw-ava { color: oklch(var(--ava-l, 0.9) 0.09 var(--hue, 220)); background: oklch(0.6 0.1 var(--hue, 220) / .22); }
   :root[data-skin] .cw-who { flex: 1; min-width: 0; display: flex; flex-direction: column; text-align: left; }
   :root[data-skin] .cw-who .t, :root[data-skin] .cw-who .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   :root[data-skin] .cw-who .t { font-weight: 600; } :root[data-skin] .cw-who .m { font-size: var(--fs-xs); color: var(--dim); }
@@ -2074,7 +2059,7 @@
   :root[data-skin] .cw-add { flex: none; }
   :root[data-skin] .cw-team { display: flex; flex-direction: column; }
   :root[data-skin] .cw-team { gap: 10px; }
-  :root[data-skin] .cw-sect { padding: 4px 0 6px; border-radius: var(--r-m); background: hsl(var(--hue) 70% 55% / .07); }
+  :root[data-skin] .cw-sect { padding: 4px 0 6px; border-radius: var(--r-m); background: oklch(0.65 0.1 var(--hue) / .07); }
   :root[data-skin] .cw-grp { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: var(--fs-sm); font-weight: 650; }
   :root[data-skin] .cw-sect > .cw-row { margin: 0 6px 0 30px; }
   :root[data-skin] .cw-grp .dot { width: 9px; height: 9px; border-radius: 50%; background: hsl(var(--hue) 62% 52%); }
@@ -2131,7 +2116,7 @@
   /* ── look A, every page: 「⋯」 menus, explanations folded to a line, buttons in three weights ── */
   .more-wrap { position: relative; display: inline-flex; flex: none; }
   .more-btn { border: 0; background: var(--fill); color: var(--dim); width: 32px; height: 32px; border-radius: var(--r-m); font-size: var(--fs-lg); line-height: 1; display: inline-grid; place-items: center; padding: 0; cursor: pointer; }
-  .more-btn:hover, .more-btn[aria-expanded="true"] { background: var(--btn); color: var(--ink); }
+  .more-btn:hover, .more-btn[aria-expanded="true"] { background: var(--btn-h); color: var(--ink); }
   .more-menu { position: fixed; z-index: 60; min-width: 180px; max-width: min(320px, calc((100vw - 16px) / var(--zv, var(--z, 1)))); background: var(--bg); border-radius: var(--r-m); padding: 6px; display: flex; flex-direction: column; gap: 2px; box-shadow: var(--sh-pop); }
   .more-menu[hidden] { display: none; }
   /* a phone: the menu as a sheet from the bottom */
@@ -2210,7 +2195,7 @@
   /* pointed at: the words darken, no fill (asked 2026-11-24); the section in view: the main colour and its bar */
   .set-side button:hover { color: var(--ink); }
   .set-side button.on { color: var(--accent); font-weight: 600; }
-  .set-side button.on::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: var(--r-s); background: var(--accent); }
+  .set-side button.on::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: var(--r-s); background: var(--fill-accent); }
   .set-scroll:not(.wide) > .set-jump { display: block; position: sticky; top: var(--hbar, 0px); z-index: 1; background: var(--bg); padding: 10px 16px; box-shadow: 0 1px 0 var(--hover); }
   /* the column's top row never spills out: the name gives way first, then 新對話 keeps only its ＋ (a narrow column or big text) */
   .side-top { container-type: inline-size; }
@@ -2301,7 +2286,7 @@
   :root[data-skin] .war .kpi:first-child .kdelta { background: color-mix(in srgb, var(--accent-ink) 20%, transparent); color: var(--accent-ink); }
   :root[data-skin] .war .kpi:hover { box-shadow: 0 10px 24px -14px var(--glow); }
   :root[data-skin] .war .bars .b.today { background: var(--dot-wait); }
-  :root[data-skin] .war .bars .b.zero { background: color-mix(in srgb, var(--ink) 10%, var(--bg)); }
+  :root[data-skin] .war .bars .b.zero { background: var(--fill); }   /* (a day with none: the grey of a bar's track, not a text colour) */
   :root[data-skin] .war .mcap { flex-wrap: wrap; }
   /* the first time a month is shown: the cards rise in one after another, the bars grow */
   @keyframes sb-rise { from { opacity: 0; transform: translateY(10px); } }
@@ -2336,7 +2321,11 @@
   .hf-ask:not(:empty) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 14px 12px; background: var(--side); color: var(--red); }
   .pick-opt.two { display: flex; flex-direction: column; } .pick-opt.two > span { color: var(--dim); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .auto-log-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; } .auto-log-h .btn { margin-left: auto; font-size: var(--fs-sm); padding: 2px 10px; }
-  .skins button { display: grid; gap: 6px; text-align: left; border: 1px solid var(--edge, var(--ctl)); border-radius: var(--r-m); background: var(--bg); padding: 8px; }
+  .skins > label.own { position: relative; display: grid; gap: var(--sp-2); text-align: left; border: 1px solid var(--edge, var(--ctl)); border-radius: var(--r-m); background: var(--bg); padding: 8px; cursor: pointer; box-shadow: var(--sh-card); }
+  .skins > label.own.on { border-color: var(--accent); box-shadow: var(--sh-ring); }
+  .skins > label.own:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .skins > label.own input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; margin: 0; }
+  .skins button { display: grid; gap: var(--sp-2); text-align: left; border: 1px solid var(--edge, var(--ctl)); border-radius: var(--r-m); background: var(--bg); padding: 8px; }
   .skins button.on { border-color: var(--accent); box-shadow: var(--sh-ring); }
   .skins .pv { display: grid; grid-template-columns: 34% 1fr; height: 54px; border-radius: var(--r-s); overflow: hidden; border: 1px solid rgba(128, 128, 128, .25); }
   .skins .pv i { display: block; } .skins .pv b { display: block; position: relative; }
@@ -2391,7 +2380,7 @@
   .home-to .ic { display: grid; flex: none; color: var(--dim); }
   .home-to .lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .home-to .ldot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--dot-idle); }
-  .home-to .ldot[data-k="wait"] { background: var(--dot-wait); } .home-to .ldot[data-k="stuck"] { background: var(--dot-stuck); } .home-to .ldot[data-k="run"] { background: var(--dot-run); } .home-to .ldot[data-k="done"] { background: var(--dot-done, var(--green)); }
+  .home-to .ldot[data-k="wait"] { background: var(--dot-wait); } .home-to .ldot[data-k="stuck"] { background: var(--dot-stuck); } .home-to .ldot[data-k="run"] { background: var(--dot-run); } .home-to .ldot[data-k="done"] { background: var(--dot-done); }
   /* its picker: the list groups without their own box (the sheet, or the pop-up, is the box) */
   .more-menu.home-pick:not(.sheet) { width: 380px; max-width: calc((100vw - 16px) / var(--zv, var(--z, 1))); overflow-y: auto; overscroll-behavior: contain; padding: 4px 4px 8px; }
   .home-pick > * { flex-shrink: 0; }   /* (a long list scrolls; its title and groups are not squeezed) */
@@ -2451,11 +2440,11 @@
   .lrow .tx small em { font-style: normal; font-weight: 600; color: var(--dim); }
   .lrow .chev { flex: none; color: var(--faint); font-size: var(--fs-xl); line-height: 1; }
   /* the state colours of each look (--dot-*), as the dots in the side list; 做完了 its own colour, never the running one */
-  .lrow.wait .ldot { background: var(--dot-wait); } .lrow.wait em { color: color-mix(in srgb, var(--dot-wait) 70%, var(--ink)); }
-  .lrow.stuck .ldot { background: var(--dot-stuck); } .lrow.stuck em { color: color-mix(in srgb, var(--dot-stuck) 80%, var(--ink)); }
-  .lrow.sched .ldot { background: transparent; box-shadow: inset 0 0 0 2px var(--dot-run); } .lrow.sched em { color: color-mix(in srgb, var(--dot-run) 75%, var(--ink)); }
-  .lrow.run .ldot { background: var(--dot-run); } .lrow.run em { color: color-mix(in srgb, var(--dot-run) 75%, var(--ink)); }
-  .lrow.done .ldot { background: var(--dot-done, var(--green)); } .lrow.done em { color: color-mix(in srgb, var(--dot-done, var(--green)) 80%, var(--ink)); }
+  .lrow.wait .ldot { background: var(--dot-wait); } .lrow.wait em { color: var(--amber); }
+  .lrow.stuck .ldot { background: var(--dot-stuck); } .lrow.stuck em { color: var(--red); }
+  .lrow.sched .ldot { background: transparent; box-shadow: inset 0 0 0 2px var(--dot-run); } .lrow.sched em { color: var(--green); }
+  .lrow.run .ldot { background: var(--dot-run); } .lrow.run em { color: var(--green); }
+  .lrow.done .ldot { background: var(--dot-done); } .lrow.done em { color: var(--blue, var(--green)); }
   .home-new .choice, .home-new > h3, .home-new > .hint { align-self: stretch; }
   @media (prefers-reduced-motion: reduce) { .lrow { transition: none; } }
   /* the phone's bar at the bottom (drawn by syncTabbar) */
@@ -2494,7 +2483,7 @@
   .more-row b { font-size: var(--fs-lg); font-weight: 600; }
   .more-row small { font-size: var(--fs-sm); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .more-row .more-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot-wait); flex: none; }
-  .more-row.need small { color: color-mix(in srgb, var(--dot-wait) 60%, var(--ink)); }
+  .more-row.need small { color: var(--amber); }
   .more-row .chev { color: var(--faint); font-size: var(--fs-xl); line-height: 1; }
   :root[data-skin] .more-drawer > .more-quota { margin: 8px 0 0; padding: 12px 16px; border-radius: var(--r-m); box-shadow: none; border: 0; background: var(--fill, var(--hover)); }
   @media (max-width: 720px) {
@@ -2537,106 +2526,71 @@
     /* (the state chips' phone rules are with the first page's, above) */
     .home-folder { flex: 1 1 auto; min-width: 0; max-width: none; }
   }
-  /* E 玻璃 (2026-11-27, a local trial): the same layout as every look. What it changes besides colours: a slow
-     coloured ground behind the app, and frosted glass on what floats above the content (the side, the top bars,
-     menus, dialogs, the box you type in). What is read (lists, cards, forms, messages) stays solid white. */
-  :root[data-skin="e"] {
-    --bg: #FFFFFF; --side: rgba(255, 255, 255, .55); --ink: #15171C; --dim: #535968; --faint: #646A7A;
-    --sb: rgba(20, 30, 60, .22); --sb-hover: rgba(20, 30, 60, .38);
-    --line: rgba(20, 30, 60, .10); --hover: rgba(255, 255, 255, .55); --active: rgba(10, 102, 216, .12); --bubble: #F2F5FA; --code: #F4F6FA;
-    --accent: #0A66D8; --accent-ink: #FFFFFF; --amber: #A65400; --amber-soft: #FFF1DE;
-    --green: #127A3A; --red: #C8282E; --red-soft: #FDECEC;
-    --btn: #DCE8FB; --btn-h: #C9DCF9; --btn-ink: #0A4FA6; --dgr: #FCE1E1; --dgr-h: #F8CFCF; --dgr-ink: #9E2626;
-    --dot-run: #0A66D8; --dot-wait: #E08A1E; --dot-stuck: #DC2626; --dot-idle: #A3A8B4; --dot-done: #16A34A;   /* (running is the main colour here: 做完了 green) */
-    --me: #0A66D8; --me-ink: #FFFFFF;
-    --ground: #EEF1F6; --blob1: #9CC3FF; --blob2: #B9E6DA; --blob3: #FFD3B8;
-    --glass: rgba(255, 255, 255, .55); --glass-thick: rgba(255, 255, 255, .82); --glass-edge: rgba(255, 255, 255, .85);
-  }
-  @media (prefers-color-scheme: dark) {
-    :root[data-skin="e"] {
-      --bg: #161A22; --side: rgba(28, 32, 42, .55); --ink: #EDEFF4; --dim: #B0B6C3; --faint: #8F96A6;
-      --sb: rgba(255, 255, 255, .18); --sb-hover: rgba(255, 255, 255, .3);
-      --line: rgba(255, 255, 255, .09); --hover: rgba(255, 255, 255, .06); --active: rgba(75, 149, 255, .18); --bubble: #1E2330; --code: #1B1F29;
-      --accent: #4B95FF; --accent-ink: #06101F; --amber: #FFB054; --amber-soft: #3A2A12;
-      --green: #4ED185; --red: #FF7369; --red-soft: #3B2423;
-      --btn: #1B2E4A; --btn-h: #233B5E; --btn-ink: #A9CBFF; --dgr: #4A2826; --dgr-h: #5C322F; --dgr-ink: #FFA59D;
-      --dot-run: #4B95FF; --dot-wait: #FFA53D; --dot-stuck: #F87171; --dot-idle: #6C7282; --dot-done: #4ADE80;
-      --me: #2F7BE8; --me-ink: #FFFFFF;
-      --ground: #0B0D12; --blob1: #1F4FA8; --blob2: #0F5C52; --blob3: #6B3A2A;
-      --glass: rgba(28, 32, 42, .55); --glass-thick: rgba(26, 30, 40, .86); --glass-edge: rgba(255, 255, 255, .12);
-      --sh-pop: 0 1px 3px rgba(0, 0, 0, .4), 0 12px 32px -8px rgba(0, 0, 0, .6);
-    }
-  }
+  /* 毛玻璃 (the look E 玻璃 of 2026-11-27, a switch since 0.58.0): the same layout. What it changes: a slow coloured ground
+     behind the app, and frosted glass on what floats above the content (the side, the top bars, menus, dialogs, the box
+     you type in). What is read (lists, cards, forms, messages) stays solid. Its colours - the glass, the ground, the three
+     lights - are the look's, from the 主題色 and 輔色 (themeOf: --glass, --glass-thick, --glass-edge, --ground, --blob1-3,
+     --sheet, --glass-wash). */
   /* the ground: three blurred lights drifting slowly behind everything */
-  :root[data-skin="e"] body { background: var(--ground); }
-  :root[data-skin="e"] body::before { content: ""; position: fixed; inset: -20%; z-index: 0; pointer-events: none;
+  :root[data-glass] body { background: var(--ground); }
+  :root[data-glass] body::before { content: ""; position: fixed; inset: -20%; z-index: 0; pointer-events: none;
     background: radial-gradient(closest-side, var(--blob1), transparent) 30% 10% / 60% 60% no-repeat,
       radial-gradient(closest-side, var(--blob2), transparent) 80% 60% / 55% 55% no-repeat,
       radial-gradient(closest-side, var(--blob3), transparent) 20% 85% / 50% 50% no-repeat;
     opacity: .8; animation: e-drift 28s ease-in-out infinite alternate; }
   @keyframes e-drift { to { transform: translate(4%, 3%) rotate(6deg) scale(1.05); } }
-  :root[data-skin="e"] .app { position: relative; z-index: 1; }
+  :root[data-glass] .app { position: relative; z-index: 1; }
   /* glass, thin: the side and the bars at the top (content scrolls under them) */
   /* (also the bars that stick while a page scrolls: the office search, the settings jump list. Not the head of a
      page with its title in the page, pt-a: there it is a see-through layer over that title) */
-  :root[data-skin="e"] :is(.side, .top, .main > .head:not(.pt-a), .set-jump) { background: var(--glass); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); }
+  :root[data-glass] :is(.side, .top, .main > .head:not(.pt-a), .set-jump) { background: var(--glass); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); }
   /* glass, thick: what opens above the page and carries text */
-  :root[data-skin="e"] :is(.pickbox, .tipbox, .bell-pop, .pop, .cmds, .modelpop, .addmenu, .bpop, #machineBar, #peek, #said, .past-tools .past-bar, .cw-dlg, .more-menu, .composer .mic-pop) { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); }
+  :root[data-glass] :is(.pickbox, .tipbox, .bell-pop, .pop, .cmds, .modelpop, .addmenu, .bpop, #machineBar, #peek, #said, .past-tools .past-bar, .cw-dlg, .more-menu, .composer .mic-pop) { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); }
   /* the box you type in: thick glass, a soft ring when it has the cursor */
-  :root[data-skin="e"] .composer { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); border-radius: var(--r-l); transition: box-shadow .25s; }
-  :root[data-skin="e"] .composer:focus-within { box-shadow: var(--sh-ring); }
+  :root[data-glass] .composer { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); border-radius: var(--r-l); transition: box-shadow .25s; }
+  :root[data-glass] .composer:focus-within { box-shadow: var(--sh-ring); }
   /* no glass on glass: a menu opened from the side or a bar is already thick, so nothing in it is made glass again */
-  /* cards and fields: frosted white, so the coloured ground shows a little through what is read, the text still dark on
-     near-white (2026-11-27: 「有些沒有 glass」) */
-  :root[data-skin="e"] { --bg: rgba(255, 255, 255, .78); }
-  @media (prefers-color-scheme: dark) { :root[data-skin="e"] { --bg: rgba(22, 26, 34, .8); } }
   /* the side as in the mock-up: a floating panel with rounded corners (a wide window, not folded) */
   @media (min-width: 721px) {
-    :root[data-skin="e"] .app:not(.folded) > .side { margin: 12px 0 12px 12px; border: 1px solid var(--glass-edge); border-radius: var(--r-l); box-shadow: var(--sh-card); overflow: hidden; }
-    :root[data-skin="e"] .app:not(.folded) > .side .side-nav { --room: calc(var(--side-w, 324px) - 254px); }   /* (the 12px in and the line: the tiles have 14px less) */
+    :root[data-glass] .app:not(.folded) > .side { margin: 12px 0 12px 12px; border: 1px solid var(--glass-edge); border-radius: var(--r-l); box-shadow: var(--sh-card); overflow: hidden; }
+    :root[data-glass] .app:not(.folded) > .side .side-nav { --room: calc(var(--side-w, 324px) - 254px); }   /* (the 12px in and the line: the tiles have 14px less) */
   }
   /* the handles to reorder the menu only when the row is pointed at */
-  :root[data-skin="e"] .side-nav .item .grip { opacity: 0; }
+  :root[data-glass] .side-nav .item .grip { opacity: 0; }
   /* the use box at the foot of the side: part of the side panel, not a card on it (no glass on glass) */
-  :root[data-skin="e"] .side-quota { background: rgba(255, 255, 255, .45); box-shadow: none; border: 1px solid var(--glass-edge); }
-  @media (prefers-color-scheme: dark) { :root[data-skin="e"] .side-quota { background: rgba(255, 255, 255, .05); } }
+  :root[data-glass] .side-quota { background: var(--glass-wash); box-shadow: none; border: 1px solid var(--glass-edge); }
   /* the list of sessions fades out at its top edge instead of a row cut in half under the menu */
-  :root[data-skin="e"] .side .list { -webkit-mask-image: linear-gradient(transparent, #000 16px); mask-image: linear-gradient(transparent, #000 16px); }
+  :root[data-glass] .side .list { -webkit-mask-image: linear-gradient(transparent, #000 16px); mask-image: linear-gradient(transparent, #000 16px); }
   /* the first page: the closed sessions' cards without the empty coloured band on top */
-  :root[data-skin="e"] .keep-board > .choice { grid-template-rows: auto auto 1fr; padding-top: 12px; min-height: 0; }
-  :root[data-skin="e"] .keep-board > .choice::before { display: none; }
+  :root[data-glass] .keep-board > .choice { grid-template-rows: auto auto 1fr; padding-top: 12px; min-height: 0; }
+  :root[data-glass] .keep-board > .choice::before { display: none; }
   @media (prefers-reduced-transparency: reduce) {
-    :root[data-skin="e"] { --glass: #F4F6FA; --glass-thick: #FFFFFF; --side: #F4F6FA; }
-    :root[data-skin="e"] body::before { display: none; }
+    :root[data-glass] body::before { display: none; }
   }
-  /* dark and less transparency together: solid dark surfaces, or the light words sit on white (review 2026-11-29) */
-  @media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) {
-    :root[data-skin="e"] { --glass: #1C202A; --glass-thick: #1A1E28; --side: #1C202A; }
-  }
-  @media (prefers-reduced-motion: reduce) { :root[data-skin="e"] body::before { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { :root[data-glass] body::before { animation: none; } }
   /* E: the office's search and filters are a row of the page, not a card; held at the top they and the small title are
      one band of glass from edge to edge (2026-11-27: a floating card with rooms showing round it was 「超怪」) */
-  :root[data-skin="e"] .of-sticky { padding: 12px 0; margin: -12px 0 12px; background: none; }
-  :root[data-skin="e"] .of-sticky .of-filters { margin-top: 12px; }
-  :root[data-skin="e"] .of-sticky.stuck { background: none; box-shadow: none; }
-  :root[data-skin="e"] .main:has(.pt-on .of-sticky.stuck) > .head.pt-a { border-bottom-color: transparent; }   /* no line between the two: one band */
-  :root[data-skin="e"] .of-sticky.stuck::before { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); box-shadow: 0 1px 0 var(--glass-edge); }
+  :root[data-glass] .of-sticky { padding: 12px 0; margin: -12px 0 12px; background: none; }
+  :root[data-glass] .of-sticky .of-filters { margin-top: 12px; }
+  :root[data-glass] .of-sticky.stuck { background: none; box-shadow: none; }
+  :root[data-glass] .main:has(.pt-on .of-sticky.stuck) > .head.pt-a { border-bottom-color: transparent; }   /* no line between the two: one band */
+  :root[data-glass] .of-sticky.stuck::before { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); box-shadow: 0 1px 0 var(--glass-edge); }
   /* the page's small title once the page has scrolled: thick glass, or the cards show through the words */
-  :root[data-skin="e"] .main > .head.pt-a.scrolled { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-bottom-color: transparent; box-shadow: 0 1px 0 var(--line); }   /* one thin line under it, none above */
+  :root[data-glass] .main > .head.pt-a.scrolled { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-bottom-color: transparent; box-shadow: 0 1px 0 var(--line); }   /* one thin line under it, none above */
   @media (max-width: 720px) {   /* the filter row slides sideways: it runs to the panel's edge and fades there, not cut at the padding */
-    :root[data-skin="e"] .of-sticky .of-filters { min-width: 0; }
-    :root[data-skin="e"] .of-sticky .of-filters #ofChips { margin: 0 -16px; padding: 0 16px; scroll-padding-inline: 16px; max-width: calc(100% + 32px); -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); }
+    :root[data-glass] .of-sticky .of-filters { min-width: 0; }
+    :root[data-glass] .of-sticky .of-filters #ofChips { margin: 0 -16px; padding: 0 16px; scroll-padding-inline: 16px; max-width: calc(100% + 32px); -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); }
   }
   /* the settings jump list holds one button: not a panel round it, the button alone is glass (2026-11-27) */
-  :root[data-skin="e"] .set-scroll:not(.wide) > .set-jump, :root[data-skin="e"] .set-scroll:not(.wide).pt-on > .set-jump { padding: 8px 0; margin: 0 0 16px; box-shadow: none; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; border: 0; border-radius: 0; }
-  :root[data-skin="e"] .set-jump .more-btn { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); box-shadow: var(--sh-card); }
-  /* E: the first page's box and state line are glass too */
-  :root[data-skin="e"] { --sheet: rgba(255, 255, 255, .96); }
-  @media (prefers-color-scheme: dark) { :root[data-skin="e"] { --sheet: rgba(26, 30, 40, .97); } }
-  :root[data-skin="e"] .more-menu.sheet { background: var(--sheet) !important; }   /* (the glass list above has #peek in it, which outranks a class) */
-  :root[data-skin="e"] .lgroup { background: var(--glass-thick); border-color: var(--glass-edge); }
-  :root[data-skin="e"] .lrow:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
-  :root[data-skin="e"] :is(.home-ask, .home-cap, .tabbar) { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); }
+  :root[data-glass] .set-scroll:not(.wide) > .set-jump, :root[data-glass] .set-scroll:not(.wide).pt-on > .set-jump { padding: 8px 0; margin: 0 0 16px; box-shadow: none; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; border: 0; border-radius: 0; }
+  :root[data-glass] .set-jump .more-btn { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); box-shadow: var(--sh-card); }
+  /* the first page's box and state line are glass too */
+  :root[data-glass] .more-menu.sheet { background: var(--sheet) !important; }   /* (the glass list above has #peek in it, which outranks a class) */
+  :root[data-glass] .lgroup { background: var(--glass-thick); border-color: var(--glass-edge); }
+  :root[data-glass] .lrow:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+  /* less transparency asked: the same tint laid on the thick glass it sits in (solid then, themeOf), not see-through */
+  @media (prefers-reduced-transparency: reduce) { :root[data-glass] .lrow:hover { background: color-mix(in srgb, var(--ink) 5%, var(--glass-thick)); } }
+  :root[data-glass] :is(.home-ask, .home-cap, .tabbar) { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); }
   /* A phone's conversation heading, tighter (asked 2026-11-30: "the buttons up here have too much padding"): the back,
      ⋯, ID and model buttons drawn smaller, each still pressed anywhere in a 44px square (the ::after reaches out to it), and less
      room above and below the two lines */
@@ -2723,72 +2677,55 @@
      (it read white on white there: 1.02:1, measured 2026-12-05). --note-fill/--note-ink follow a colour picked in settings. ── */
   :root { --bad-fill: #A02C2C; --bad-ink: #FFFFFF; --note-fill: #185899; --note-ink: #FFFFFF; }
   :root[data-skin="b"] { --bad-fill: #8C3825; --bad-ink: #FAF8F4; --note-fill: #3C5973; --note-ink: #FFFFFF; }
-  :root[data-skin="c"] { --bad-fill: #FF7575; --bad-ink: #0F1115; --note-fill: #7AA2F7; --note-ink: #0F1115; }
-  :root[data-skin="e"] { --bad-fill: #A62126; --bad-ink: #FFFFFF; --note-fill: #0854B1; --note-ink: #FFFFFF; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bad-fill: #FF8178; --bad-ink: #191919; --note-fill: #79B2D6; --note-ink: #10202B; }
-    :root[data-skin="b"] { --bad-fill: #EC9079; --bad-ink: #1C1A17; --note-fill: #8FB0CC; --note-ink: #14202B; }
-    :root[data-skin="c"] { --bad-fill: #FF7575; --bad-ink: #0F1115; --note-fill: #7AA2F7; --note-ink: #0F1115; }
-    :root[data-skin="e"] { --bad-fill: #FF847B; --bad-ink: #161A22; --note-fill: #5DA0FF; --note-ink: #06101F; }
-  }
+  :root:where([data-scheme="dark"]) { --bad-fill: #FF8178; --bad-ink: #191919; --note-fill: #79B2D6; --note-ink: #10202B; }
+  :root[data-skin="b"]:where([data-scheme="dark"]) { --bad-fill: #EC9079; --bad-ink: #1C1A17; --note-fill: #8FB0CC; --note-ink: #14202B; }
   html body #said.bad, html body #downBar, :root[data-skin] body #machineBar.full, html body .chip.bad { background: var(--bad-fill); border-color: var(--bad-fill); color: var(--bad-ink); }
   html body .upd-fab { background: var(--note-fill); border-color: var(--note-fill); color: var(--note-ink); }
   /* hover: only the fill moves, away from its text, so it never drops under 7:1 (deeper under white, lighter under dark;
      a brightness filter would dim the text with it) */
   html body .upd-fab:hover { filter: none; background: color-mix(in srgb, var(--note-fill) 88%, #000); }
-  @media (prefers-color-scheme: dark) { html body .upd-fab:hover { background: color-mix(in srgb, var(--note-fill) 88%, #fff); } }
-  :root[data-skin="c"] body .upd-fab:hover { background: color-mix(in srgb, var(--note-fill) 88%, #fff); }
+  html:where([data-scheme="dark"]) body .upd-fab:hover { background: color-mix(in srgb, var(--note-fill) 88%, #fff); }
   /* the same for every other hover or press that used a brightness filter on something with text: the fill moves, or a
      ring shows, the text stays at its 7:1 */
   html body .btn.primary:hover { filter: none; background: color-mix(in srgb, var(--accent) 88%, #000); }
-  @media (prefers-color-scheme: dark) { html body .btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #fff); } }
-  :root[data-skin="c"] body .btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #fff); }
+  html:where([data-scheme="dark"]) body .btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #fff); }
   html body .btn:active { filter: none; transform: scale(.98); }
   html body .tmsg.chat .body:hover { filter: none; } html body .tmsg.chat:not(.on) .body:hover { box-shadow: 0 0 0 1px var(--rule, var(--line)); }
   html body .rail-t:hover .face { filter: none; box-shadow: 0 0 0 2px var(--rule, var(--line)); }
-  /* look E's top notice is glass: its text is the look's ink (at least 9:1 over anything behind it); a wrong one is red */
-  :root[data-skin="e"] body #said { color: var(--ink); }
-  :root[data-skin="e"] body #said.bad { background: var(--bad-fill); border-color: var(--bad-fill); color: var(--bad-ink); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  /* with 毛玻璃 the top notice is glass: its text is the look's ink (at least 9:1 over anything behind it); a wrong one is red */
+  :root[data-glass] body #said { color: var(--ink); }
+  :root[data-glass] body #said.bad { background: var(--bad-fill); border-color: var(--bad-fill); color: var(--bad-ink); -webkit-backdrop-filter: none; backdrop-filter: none; }
   /* ── AAA text (7:1) on every look, 2026-12-05: the second greys, the accent, green, amber, red and the button inks of
      each look, deepened (light) or lightened (dark) along their own hue until they read at 7:1 on every surface they
      sit on (the page, the side, a selected row, a button). Measured per look in a browser; the hues stay each look's. ── */
-  :root[data-skin="b"] { --dim: #4D4740; --faint: #4D4740; --accent: #324A5F; --green: #294F31; --amber: #6C3C0B; --red: #793021; --btn-ink: #21435C; --dgr-ink: #6A2618; }
-  :root[data-skin="e"] { --dim: #41444F; --faint: #41444F; --accent: #074796; --green: #0C5528; --amber: #733A00; --red: #8E1C21; --btn-ink: #083F85; --dgr-ink: #7B1E1E; }
-  :root[data-skin="c"] { --dim: #B5BDC5; --faint: #B6BCC4; --accent: #9FBCF9; --green: #3FD98A; --amber: #FFB54D; --red: #FFA2A2; --btn-ink: #B8CEFF; --dgr-ink: #FFB5B5; }   /* (dark in either setting) */
-  @media (prefers-color-scheme: dark) {
-    :root[data-skin="b"] { --dim: #D3CEC6; --faint: #D2CEC8; --accent: #BFD2E2; --green: #B1D8B8; --amber: #F2C69D; --red: #F5C4B7; --btn-ink: #DAE9F7; --dgr-ink: #FAD1C7; }
-    :root[data-skin="c"] { --dim: #B5BDC5; --faint: #B6BCC4; --accent: #9FBCF9; --green: #3FD98A; --amber: #FFB54D; --red: #FFA2A2; --btn-ink: #B8CEFF; --dgr-ink: #FFB5B5; }
-    :root[data-skin="e"] { --dim: #BEC2CD; --faint: #BFC2CC; --accent: #A0C7FF; --green: #56D38B; --amber: #FFB054; --red: #FFA59E; --btn-ink: #B3D1FF; --dgr-ink: #FFC7C2; }
-  }
+  :root[data-skin="b"] { --dim: #4D4740; --faint: #4D4740; --accent: #324A5F; --blue: #24476B; --green: #294F31; --amber: #6C3C0B; --red: #793021; --btn-ink: #21435C; --dgr-ink: #6A2618; }
+  :root[data-skin="b"]:where([data-scheme="dark"]) { --dim: #D3CEC6; --faint: #D2CEC8; --accent: #BFD2E2; --blue: #BDD3EE; --green: #B1D8B8; --amber: #F2C69D; --red: #F5C4B7; --btn-ink: #DAE9F7; --dgr-ink: #FAD1C7; }
   /* the rest that set their own colours: each now from the look's AAA colours (measured 2026-12-05) */
-  :root[data-skin="e"] { --me: #0853AF; }
-  @media (prefers-color-scheme: dark) { :root[data-skin="e"] { --me: #1353AE; } }
+  /* your messages (asked 2026-12-06: 實心底): the 輔色, solid, its text dark or white, whichever reads at 7:1 with the
+     colour moved less (--me, --me-ink: worked out by the look). What sits in one keeps its own card (a quoted mail, a
+     file) and a link takes the bubble's text colour. Another session's message put in this one is not yours: plain. */
+  html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) { background: var(--me, var(--accent)); color: var(--me-ink, var(--accent-ink)); }
+  html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) :is(a, .fp) { color: inherit; }
+  html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) :is(.quoted, .fchip) { background: var(--bg); color: var(--ink); }
   html body .item .m .fold { opacity: 1; color: var(--dim); }
   html body .trow.cols .sorth .arr { opacity: 1; color: var(--dim); } html body .trow.cols .sorth.on .arr { color: inherit; }   /* (the sort arrow: no see-through grey) */
-  html body .item.yours.review .m { color: color-mix(in srgb, var(--dot-done) 50%, var(--ink)); }   /* (done, for you to look at: the look's done colour, deep enough) */
+  html body .item.yours.review .m { color: var(--blue); }   /* (done, for you to look at: the 做完了 blue made for text) */
   html body .item .m .by.auto { background: #5B3C99; color: #FFFFFF; }
-  @media (prefers-color-scheme: dark) { html body .item .m .by.auto { background: #C9B6F0; color: var(--bad-ink); } }
-  :root[data-skin="c"] body .item .m .by.auto { background: #C9B6F0; color: var(--bad-ink); }
+  html:where([data-scheme="dark"]) body .item .m .by.auto { background: #C9B6F0; color: var(--bad-ink); }
   html body .bell .badge { color: var(--bad-ink); }
   html body .desk.run .tag, html body .desk.sched .tag { color: var(--green); } html body .desk.wait .tag { color: var(--amber); } html body .desk.stuck .tag { color: var(--red); }
   /* the first figure of the war room: its gradient runs away from its text (darker under white, lighter under dark) */
   :root[data-skin] body .war .kpi:first-child { background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 78%, #000)); }
-  @media (prefers-color-scheme: dark) { :root[data-skin] body .war .kpi:first-child { background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 78%, #fff)); } }
-  :root[data-skin="c"] body .war .kpi:first-child { background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 78%, #fff)); }
+  :root[data-skin]:where([data-scheme="dark"]) body .war .kpi:first-child { background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 78%, #fff)); }
   :root[data-skin] body .war .kpi:first-child .l { color: var(--accent-ink); }
   :root[data-skin] body .war .kpi:first-child .kdelta { background: transparent; box-shadow: inset 0 0 0 1px var(--accent-ink); color: var(--accent-ink); }
-  /* look E at AAA (2026-12-06, as Apple's guidelines put it: glass for what floats, not for the content layer): what is read
-     sits on a solid surface, the glows show round its edges and through the floating side, whose glass is thick enough
-     that its words keep 7:1 over the brightest glow. Measured from the rendered pixels. */
-  :root[data-skin="e"] { --bg: #FFFFFF; --side: rgba(255, 255, 255, .82); --glass: rgba(255, 255, 255, .82); }
-  @media (prefers-color-scheme: dark) { :root[data-skin="e"] { --bg: #161A22; --side: rgba(22, 26, 34, .84); --glass: rgba(22, 26, 34, .84); } }
-  :root[data-skin="e"] body .main { background: var(--bg); }
+  /* glass at AAA (2026-12-06, as Apple's guidelines put it: glass for what floats, not for the content layer): what is read
+     sits on a solid surface, the lights show round its edges and through the floating side, whose glass is thick enough
+     that its words keep 7:1 over the brightest light (themeOf measures them so). */
+  :root[data-glass] body .main { background: var(--bg); }
   @media (min-width: 721px) {
-    :root[data-skin="e"] body .app > .main { margin: 12px; border: 1px solid var(--glass-edge); border-radius: var(--r-l); box-shadow: var(--sh-card); }
+    :root[data-glass] body .app > .main { margin: 12px; border: 1px solid var(--glass-edge); border-radius: var(--r-l); box-shadow: var(--sh-card); }
   }
-  /* (less transparency still wins: solid side and bars, as before) */
-  @media (prefers-reduced-transparency: reduce) { :root[data-skin="e"] { --glass: #F4F6FA; --side: #F4F6FA; } }
-  @media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) { :root[data-skin="e"] { --glass: #1C202A; --side: #1C202A; } }
 </style>
 </head>
 <body>
@@ -2874,65 +2811,371 @@ function syncTextSize(saved) {
   if (saved !== textSize()) { applyTextSize(saved); if (view === 'settings') drawSettings(); }
 }
 document.documentElement.style.setProperty('--z', String(textSize()));
-// The look (外觀): three to choose from (A and D were taken into B, 2026-12-06), one kept for a phone (skinPhone) and one
-// for everything else (skin), in the board's settings. Not chosen: B. A phone is told by its user agent (an iPad, which says it is a Mac,
-// counts as a computer). This browser keeps a copy, so the page opens in its look before the board has answered.
-const SKINS = [
-  ['b', '溫暖柔和', '米色暖調、灰藍色', '#F2EEE6', '#FAF8F4', '#3E5C76'],
-  ['c', '深色控制台', '深色底、亮藍色', '#14171C', '#0F1115', '#7AA2F7'],
-  ['e', '玻璃', '彩色光暈底、毛玻璃', 'linear-gradient(160deg, #CFE0FF, #DDF1EA)', 'linear-gradient(200deg, #FFFFFF, #F4E9E1)', '#0A66D8'],
-];
+// The look (外觀), one since 0.58.0 (asked 2026-12-06: 「外觀改成一種，自選主題色與輔色」). What is chosen: 明暗 (follow
+// the system, light or dark), 主題色 (the ground: every surface - the page, the side, the lines, the code, the buttons'
+// fill - is worked out from its hue, a light set and a dark set), 輔色 (the accent, kept in this browser only) and
+// 毛玻璃 (frosted glass on what floats, lights behind; its colours from the 主題色 and 輔色 too). The text colours are
+// worked out from the surfaces they land on, at 7.2 to 1 on every one (AAA, 0.56.0); the colours of things without text
+// (bars, dots, the edge marks: --fill-*) are bright, at 3 to 1 against what is round them (WCAG 1.4.11), apart from the text.
+// 明暗, 主題色 and 毛玻璃 are settings of the board (mode / ground / glass, a phone's apart: modePhone / groundPhone /
+// glassPhone); this browser keeps a copy, so the page opens in its look before the board has answered. The looks before
+// 0.58.0 (skin, skinPhone) carry over: c was dark, e was glass, a b d the plain one.
 const isPhone = () => /iPhone|iPod|Android.+Mobile|Windows Phone|BlackBerry|Opera Mini|IEMobile/i.test(navigator.userAgent);
 const SKIN_KEY = () => (isPhone() ? 'skinPhone' : 'skin');
-const SKIN_DEFAULT = () => 'b';
-// a saved look -> the one shown: A and D are B now (2026-12-06), anything else unknown is the default
-const skinOf = (v) => (/^[ad]$/.test(v || '') ? 'b' : /^[bce]$/.test(v || '') ? v : SKIN_DEFAULT());
-const skinNow = () => document.documentElement.getAttribute('data-skin') || SKIN_DEFAULT();
-// Every look has the same layout and behaviour; a look is its colours only (2026-11-25: ux 和功能共用，套版只差色系).
-// What was built for look A on the way (headings in the page, 「⋯」 menus, the collaboration steps...) is on for all.
+const LOOK_KEYS = () => (isPhone() ? { mode: 'modePhone', ground: 'groundPhone', glass: 'glassPhone' } : { mode: 'mode', ground: 'ground', glass: 'glass' });
+const LOOK_LOCAL = () => (isPhone() ? 'sb.lookPhone' : 'sb.look');
+// the grounds offered (the colour is the side's: what the swatch shows), the first the default
+const GROUNDS = [['#F7F1E4', '奶白'], ['#FBF3D3', '奶黃'], ['#EEF4E2', '奶綠'], ['#F7F7F5', '純白'], ['#EEF1F5', '灰']];
+const GROUND_DEFAULT = GROUNDS[0][0];
+// 輔色 not picked: the slate blue of the warm look the board had by default before (B) - kept apart from the state colours
+// (green running, amber waiting, red stuck), which a caramel would have sat next to
+const ACCENT_DEFAULT = '#3E5C76';
+const MODES = [['system', '跟系統'], ['light', '淺色'], ['dark', '深色']];
+// Every look has the same layout and behaviour (2026-11-25); what was built for look A on the way is on for all.
 function layoutAll() { return true; }
-function applySkin(v) {
-  const s = skinOf(v);
-  try { localStorage.setItem(isPhone() ? 'sb.skinPhone' : 'sb.skin', s); } catch (e) {}
-  if (s !== document.documentElement.getAttribute('data-skin')) { document.documentElement.setAttribute('data-skin', s); applyAccent(accentSaved()); fitViewport(); }
+// (the look kept since 0.58.0: its 明暗 set - 'system', 'light' or 'dark', never '' once anything is saved (each save of the
+// look sends one while the board has none) - and then an old skin beside it is not read at all (review 2026-12-07: a tab of
+// 0.57.0 still open wrote skin e back, and the page turned 毛玻璃 on). Not 主題色 or 毛玻璃: the board answers every setting,
+// those two too, with its default ('' and false) when none is kept - only an empty 明暗 says the look was never saved)
+const lookHasNew = (p) => !!p && typeof p.mode === 'string' && p.mode !== '';
+// saved settings (the board's, or this browser's copy) -> the look shown (a look from before 0.58.0 carried over only when
+// there is none of the new fields)
+function lookOf(p) {
+  p = p || {}; const old = lookHasNew(p) ? '' : String(p.skin || '');
+  return {
+    mode: MODES.some((m) => m[0] === p.mode) ? p.mode : old === 'c' ? 'dark' : 'system',
+    ground: /^#[0-9a-f]{6}$/i.test(p.ground || '') ? p.ground.toUpperCase() : GROUND_DEFAULT,
+    glass: p.glass === true || old === 'e',
+  };
 }
-// What the board says, on every round: taken when it differs (chosen on another browser of the same kind).
-function syncSkin(saved) { if (typeof saved !== 'string') return; if (skinOf(saved) !== skinNow()) { applySkin(saved); if (view === 'settings') drawSettings(); } }
-{ let v = ''; try { v = localStorage.getItem(isPhone() ? 'sb.skinPhone' : 'sb.skin') || ''; } catch (e) {} document.documentElement.setAttribute('data-skin', skinOf(v)); }
-// The main colour, picked by the person (asked 2026-11-24: a colour wheel for each to choose). One colour; the board works
-// out the rest of its family from it for the look and the light or dark in use: the button fill, the text on that fill,
-// the text on the main colour, each taken darker or lighter until it reads at 7.2 to 1. Kept in this browser only.
-const ACCENT_PROPS = ['--accent', '--accent-ink', '--btn', '--btn-h', '--btn-ink', '--me', '--me-ink', '--note-fill', '--note-ink'];
-const accentSaved = () => { try { return localStorage.getItem('sb.accent') || ''; } catch (e) { return ''; } };
+const lookLocal = () => { try { const v = JSON.parse(localStorage.getItem(LOOK_LOCAL()) || 'null'); if (v && typeof v === 'object') return lookOf(v); } catch (e) {} let s = ''; try { s = localStorage.getItem(isPhone() ? 'sb.skinPhone' : 'sb.skin') || ''; } catch (e) {} return lookOf({ skin: s }); };
+let LOOK = lookLocal();
+// 明暗: the sheet's dark rules are written for the root's data-scheme ("dark" or "light"), not for the system's media
+// (round 7 of 0.58.0): the setting alone puts it on, and nothing else in the page can turn it - no sheet's media rewritten,
+// nothing watched. The system is asked here only, for 跟系統 (and listened to: when it changes, below).
+const SYS_DARK = (() => { try { return matchMedia('(prefers-color-scheme: dark)'); } catch (e) { return null; } })();
+const sysDark = () => !!(SYS_DARK && SYS_DARK.matches);
+// dark or not, as the page is put (data-scheme): what JS asks, never the system
+const isDark = () => document.documentElement.getAttribute('data-scheme') === 'dark';
+const lessGlass = () => { try { return matchMedia('(prefers-reduced-transparency: reduce)').matches; } catch (e) { return false; } };
+function applyScheme() {
+  const dark = LOOK.mode === 'dark' || (LOOK.mode !== 'light' && sysDark()), root = document.documentElement;
+  root.setAttribute('data-scheme', dark ? 'dark' : 'light');
+  root.style.colorScheme = dark ? 'dark' : 'light';
+}
+// at once, from this browser's copy of the look: before the page is first drawn (this script runs before that - the one
+// script the page may have, so the earliest there is)
+applyScheme();
+// colours: [r, g, b] 0-255
 const hexRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || '').trim()); if (!m) return null; const n = parseInt(m[1], 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
-const rgbHex = (c) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
+const rgbHex = (c) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
 const lumOf = (c) => { const f = (x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
 const contrastOf = (a, b) => { const x = lumOf(a), y = lumOf(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
 const mixRgb = (a, b, k) => a.map((v, i) => Math.round(v * (1 - k) + b[i] * k));   // k of b into a
-// toward black on a light page, toward white on a dark one, until it reads against `on`
-// on: one colour or a list of every surface the text can land on (a button and its hover, the page, the side, a selected row)
-const readable = (c, on, dark) => { const all = Array.isArray(on[0]) ? on : [on], worst = (x) => Math.min(...all.map((o) => contrastOf(x, o))); let k = 0, x = c; while (worst(x) < 7.2 && k < 1) { k += 0.04; x = mixRgb(c, dark ? [255, 255, 255] : [0, 0, 0], Math.min(1, k)); } return x; };
-function applyAccent(v) {
-  const root = document.documentElement;
-  for (const p of ACCENT_PROPS) root.style.removeProperty(p);
-  const pick = hexRgb(v); if (!pick) return;
-  // (look E's --bg is see-through rgba, not hex: its solid colour then, light or dark, so a dark E is not taken for white)
-  const bg = hexRgb(getComputedStyle(root).getPropertyValue('--bg')) || (matchMedia('(prefers-color-scheme: dark)').matches ? [22, 26, 34] : [255, 255, 255]), dark = lumOf(bg) < 0.2;
-  const cs = getComputedStyle(root), side = hexRgb(cs.getPropertyValue('--side')) || bg;
-  // look E: the side is see-through glass over coloured glows; the worst it can be is the glass laid straight on a glow
-  const rgba = /rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)[ ,\/]+([\d.]+)/.exec(cs.getPropertyValue('--side')), glass = [];
-  if (rgba) { const a = Number(rgba[4]), c = [1, 2, 3].map((i) => Number(rgba[i])); for (const b of ['--blob1', '--blob2', '--blob3']) { const g = hexRgb(cs.getPropertyValue(b)); if (g) glass.push(c.map((v, i) => Math.round(v * a + g[i] * (1 - a)))); } }
-  // the selected row is 10% of the accent as adjusted (--tint), so it is worked out again from each try
-  let accent = pick; for (let i = 0; i < 4; i++) accent = readable(pick, [bg, side, mixRgb(bg, accent, 0.1)].concat(glass), dark);
-  const ink = contrastOf([255, 255, 255], accent) >= contrastOf([16, 19, 26], accent) ? [255, 255, 255] : [16, 19, 26];
-  const btn = mixRgb(bg, pick, dark ? 0.3 : 0.14), btnH = mixRgb(bg, pick, dark ? 0.4 : 0.22);
-  // a filled notice (「有新版本」) at 7:1: the picked colour deepened or lightened away from its text
-  let fill = accent; for (let k = 0.04; contrastOf(fill, ink) < 7 && k <= 1; k += 0.04) fill = mixRgb(accent, ink[0] > 128 ? [0, 0, 0] : [255, 255, 255], k);
-  const set = { '--accent': accent, '--accent-ink': ink, '--btn': btn, '--btn-h': btnH, '--btn-ink': readable(pick, [btn, btnH], dark), '--me': accent, '--me-ink': ink, '--note-fill': fill, '--note-ink': ink };
-  for (const k in set) root.style.setProperty(k, rgbHex(set[k]));
+// OKLCH (lightness 0-1, chroma, hue in degrees): a colour made lighter or deeper along it keeps its hue and its
+// colourfulness (mixed with black, a green turns to the ink green of 0.56.0)
+const toOk = (c) => {
+  const [r, g, b] = c.map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); });
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720453 * s, A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+  return [L, Math.hypot(A, B), (Math.atan2(B, A) * 180 / Math.PI + 360) % 360];
+};
+// back to a colour; out of what a screen shows, the colourfulness is let go of until it is in
+const ok = (L, C, H) => {
+  L = Math.max(0, Math.min(1, L));
+  for (let c = Math.max(0, C); ; c = c < 1e-4 ? 0 : c * 0.92) {
+    const a = c * Math.cos(H * Math.PI / 180), b = c * Math.sin(H * Math.PI / 180);
+    const l = Math.pow(L + 0.3963377774 * a + 0.2158037573 * b, 3), m = Math.pow(L - 0.1055613458 * a - 0.0638541728 * b, 3), s = Math.pow(L - 0.0894841775 * a - 1.2914855480 * b, 3);
+    const lin = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s];
+    if (c === 0 || lin.every((v) => v >= -1e-4 && v <= 1.0001)) return lin.map((v) => { v = Math.max(0, Math.min(1, v)); return Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055)); });
+  }
+};
+// the colour nearest to c, along its own lightness, that reads at `ratio` against every surface in `on` (one or a list):
+// deeper on a light page, lighter on a dark one
+const fit = (c, on, ratio, dark) => fitOk(toOk(c), on, ratio, dark);
+// two colours' distance in OKLab (lightness, and the two colour axes): how unlike they look
+const labDist = (a, b) => { const [L1, C1, H1] = toOk(a), [L2, C2, H2] = toOk(b), r = Math.PI / 180; return Math.hypot(L1 - L2, C1 * Math.cos(H1 * r) - C2 * Math.cos(H2 * r), C1 * Math.sin(H1 * r) - C2 * Math.sin(H2 * r)); };
+// (the chosen item's bar and the idle dot, at least this far apart: the default 輔色 is 0.049 from the grey at its nearest
+// on the five grounds offered - on a 主題色 picked on the wheel it may be nearer, and is moved too)
+const APART_IDLE = 0.045;
+// (the same from a lightness, colour and hue: the colour is asked again at each step, so one too strong for a light
+// shade is let go of there only, not carried down to the deep one)
+const fitOr = ([L, C, H], on, ratio, dark) => {
+  const all = Array.isArray(on[0]) ? on : [on], worst = (x) => Math.min(...all.map((o) => contrastOf(x, o)));
+  for (let i = 0; i <= 200; i++) { const x = ok(dark ? L + i * 0.005 : L - i * 0.005, C, H); if (worst(x) >= ratio) return x; }
+  return null;
+};
+const fitOk = (c, on, ratio, dark) => fitOr(c, on, ratio, dark) || (dark ? [255, 255, 255] : [0, 0, 0]);
+// (0.56.0's name for it, toward black or white: kept for what still calls it)
+const readable = (c, on, dark) => fit(c, on, 7.2, dark);
+// a 主題色 -> the surfaces: its hue, its colour held low (a cream, not a paint), its lightness kept for the side when it is
+// a light one (the grounds offered come out as chosen); dark: the same hue, deep
+function surfacesOf(seed, dark) {
+  const [Ls, Cs, H] = toOk(seed), C = Math.min(Cs, 0.045);
+  if (!dark) {
+    const s = Math.min(0.985, Math.max(0.95, Ls));
+    return { bg: ok(s + 0.031, C * 0.5, H), side: ok(s, C, H), line: ok(s - 0.047, C * 1.45, H), code: ok(s + 0.012, C * 0.75, H),
+      bubble: ok(s - 0.015, C * 1.1, H), sb: ok(s - 0.17, C * 1.3, H), sbH: ok(s - 0.29, C * 1.3, H), ground: ok(s - 0.03, C * 1.3, H), H, C };
+  }
+  return { bg: ok(0.215, C * 0.4, H), side: ok(0.245, C * 0.5, H), line: ok(0.315, C * 0.7, H), code: ok(0.255, C * 0.45, H),
+    bubble: ok(0.285, C * 0.6, H), sb: ok(0.40, C * 0.8, H), sbH: ok(0.50, C * 0.8, H), ground: ok(0.17, C * 0.6, H), H, C };
 }
-applyAccent(accentSaved());
-try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyAccent(accentSaved())); } catch (e) {}
+// Everything the look sets, as colours: the light or dark set of one 主題色 and one 輔色, with or without glass.
+function themeOf(ground, accentPick, dark, glass, solid) {
+  const s = surfacesOf(hexRgb(ground) || hexRgb(GROUND_DEFAULT), dark), bg = s.bg, side = s.side;
+  const pick = hexRgb(accentPick) || hexRgb(ACCENT_DEFAULT), [, pC, pH] = toOk(pick);
+  const t = { '--bg': bg, '--side': side, '--line': s.line, '--code': s.code, '--bubble': s.bubble, '--sb': s.sb, '--sb-hover': s.sbH };
+  // glass: the side and the bars are see-through over three slow lights (the 輔色's hue, the ground's and one beside it);
+  // the text on them is measured against the glass laid straight on each light. Less transparency asked: solid, no lights.
+  const glassOn = [];
+  if (glass) {
+    const a = dark ? 0.84 : 0.82, thick = dark ? 0.88 : 0.86, gc = Math.max(s.C, 0.02);
+    const blobs = dark ? [ok(0.38, 0.09, pH), ok(0.36, Math.max(gc, 0.06), s.H + 40), ok(0.36, 0.07, s.H - 60)] : [ok(0.84, Math.min(0.09, Math.max(pC, 0.04)), pH), ok(0.88, Math.max(gc * 1.6, 0.06), s.H + 40), ok(0.86, 0.07, s.H - 60)];
+    t['--ground'] = s.ground; t['--blob1'] = blobs[0]; t['--blob2'] = blobs[1]; t['--blob3'] = blobs[2];
+    if (!solid) for (const b of blobs) glassOn.push(mixRgb(b, side, a), mixRgb(b, bg, thick));
+    // less transparency asked (the system's setting): every one of them solid - the colour it comes out as over the side or
+    // the page, with nothing showing through (the glass, the thick glass, the sheet, the quota's wash, the edge)
+    const wash = dark ? 0.06 : 0.45, edge = dark ? [255, 255, 255, 0.12] : [255, 255, 255, 0.85];
+    t['--glass'] = solid ? side : side.concat(a); t['--side'] = t['--glass']; t['--glass-thick'] = solid ? bg : bg.concat(thick);
+    t['--sheet'] = solid ? bg : bg.concat(0.96); t['--glass-wash'] = solid ? mixRgb(side, bg, wash) : bg.concat(wash);
+    t['--glass-edge'] = solid ? mixRgb(side, edge.slice(0, 3), edge[3]) : edge;
+  }
+  // A filled control (a button and its hover, a selected row, a chip, your message, the grey of the light buttons) is told
+  // from what it is on - the page, the side, with glass the glass over each light: at least 1.15 to 1 against each, a
+  // hover 1.3 (and 1.1 from the button itself). A colour too near them is taken away from them - deeper on a light page,
+  // lighter on a dark one - not further toward the 輔色 (2026-12-06: a white 輔色 on the white ground made the buttons
+  // the page's own colour, and their hover too).
+  const SET = 1.15, SET_H = 1.3, onTo = [bg, side].concat(glassOn);
+  const apart = (c, from) => { const away = dark ? [255, 255, 255] : [0, 0, 0]; for (let k = 0; k <= 1.0001; k += 0.01) { const x = mixRgb(c, away, k); if (from.every(([o, r]) => contrastOf(x, o) >= r)) return x; } return mixRgb(c, away, 1); };
+  const apartOf = (c, r, more) => apart(c, onTo.map((o) => [o, r]).concat(more || []));
+  // the 輔色 for text: the selected row is a wash of it (--tint), so worked out again from each try
+  const fill = apartOf(mixRgb(bg, dark ? [255, 255, 255] : [0, 0, 0], dark ? 0.1 : 0.06), SET);
+  // the secondary buttons, a wash of the 輔色 on the page: as much of it as still lets their words (the 輔色 made deeper, or
+  // lighter on a dark page) read at 7.2 on the button and on its hover. A bright one on a dark page is laid on thinner
+  // (#FFFF00 at the full wash: no colour of its hue reached 7 to 1 - 6.42, and 4.55 on the hover).
+  let btn = bg, btnH = bg, btnInk = null;
+  for (let k = 1; k > -0.001 && !btnInk; k -= 0.05) {
+    btn = apartOf(mixRgb(bg, pick, (dark ? 0.3 : 0.14) * k), SET); btnH = apartOf(mixRgb(bg, pick, (dark ? 0.4 : 0.22) * k), SET_H, [[btn, 1.1], [fill, 1.1]]);   // (also the hover of the grey buttons)
+    btnInk = fitOr(toOk(pick), [btn, btnH], 7.2, dark);
+  }
+  if (!btnInk) btnInk = fitOk(toOk(pick), [btn, btnH], 7.2, dark);
+  let accent = pick, tint = bg;
+  for (let i = 0; i < 4; i++) { tint = apartOf(mixRgb(bg, accent, 0.1), SET); accent = fit(pick, [bg, side, tint, s.bubble, s.code, fill, btn, btnH].concat(glassOn), 7.2, dark); }
+  tint = apartOf(mixRgb(bg, accent, 0.1), SET);
+  // the state colours' hues (green, amber, red), and the 做完了 blue - never the 輔色, which may be any of them
+  const HUE = { ok: 145, warn: 68, bad: 29, done: 250 };
+  // what carries no text - bars, dots, the marks at an edge: bright, 3 to 1 against what is round them (the page, the side,
+  // a bar's track (the grey fill, or a line), a selected row; with glass, the glass over the lights)
+  const round = [bg, side, fill, s.line, tint, s.bubble, s.code].concat(glassOn);
+  const fillOf = (C, H) => fitOk([dark ? 0.72 : 0.82, C, H], round, 3.1, dark);
+  // (a session at rest, the line to drag a panel by: a grey in the 主題色's hue, measured the same way - 0.58.0's mix of
+  // the page and the dim text came out at 1.8 to 2.4 to 1 against what is round it)
+  const fIdle = fillOf(Math.min(s.C, 0.02), s.H);
+  // (a 輔色 with no colour of its own - black, a grey, white, a slate - gave the chosen item's bar the idle grey: taken
+  // further from the page along its lightness until the two are APART_IDLE apart in OKLab, as the default 輔色 is on the grounds offered)
+  const apartIdle = (c) => { const [L, C, H] = toOk(c); let x = c; for (let i = 1; i <= 100 && labDist(x, fIdle) < APART_IDLE; i++) x = ok(dark ? L + i * 0.005 : L - i * 0.005, C, H); return x; };
+  const fOk = fillOf(0.17, HUE.ok), fWarn = fillOf(0.16, HUE.warn), fBad = fillOf(0.19, HUE.bad), fAcc = apartIdle(fillOf(Math.max(pC, 0.02), pH)), fDone = fillOf(0.13, HUE.done);
+  const amberSoft = mixRgb(bg, ok(0.75, 0.14, HUE.warn), dark ? 0.2 : 0.16), redSoft = mixRgb(bg, ok(0.65, 0.17, HUE.bad), dark ? 0.2 : 0.13);
+  const dgr = mixRgb(bg, ok(0.65, 0.17, HUE.bad), dark ? 0.26 : 0.16), dgrH = mixRgb(bg, ok(0.65, 0.17, HUE.bad), dark ? 0.36 : 0.24);
+  // every surface text lands on: the page, the side, a selected row, a bubble, a button and its hover, code, a grey fill,
+  // the amber and red washes (and, with glass, the glass over each light)
+  // (and a state's own wash under its word: a row's 等你／卡住／執行中 tag, the state's colour laid thin on the page)
+  // (and the 輔色's thin washes with words on them: a reply, a quote, a picked line - 9 to 12% on the page, the side, code)
+  const under = [bg, side, tint, s.bubble, btn, btnH, s.code, fill, amberSoft, redSoft, mixRgb(bg, fWarn, 0.16), mixRgb(bg, fBad, 0.14), mixRgb(bg, fOk, 0.12),
+    mixRgb(bg, accent, 0.12), mixRgb(side, accent, 0.12), mixRgb(s.code, accent, 0.12)].concat(glassOn);
+  const textOf = (L, C, H) => fitOk([L, C, H], under, 7.2, dark);
+  const ink = textOf(dark ? 0.94 : 0.27, s.C * 0.6, s.H), dim = textOf(dark ? 0.82 : 0.45, s.C * 0.9, s.H);
+  Object.assign(t, {
+    '--ink': ink, '--dim': dim, '--faint': dim, '--accent': accent, '--tint': tint, '--active': tint, '--fill': fill,
+    '--green': textOf(dark ? 0.8 : 0.5, 0.13, HUE.ok), '--amber': textOf(dark ? 0.82 : 0.55, 0.13, HUE.warn), '--red': textOf(dark ? 0.78 : 0.5, 0.15, HUE.bad), '--blue': textOf(dark ? 0.8 : 0.5, 0.11, HUE.done),
+    '--btn': btn, '--btn-h': btnH, '--btn-ink': btnInk, '--dgr': dgr, '--dgr-h': dgrH, '--dgr-ink': fitOk([dark ? 0.8 : 0.45, 0.15, HUE.bad], [dgr, dgrH], 7.2, dark),
+    '--amber-soft': amberSoft, '--red-soft': redSoft, '--field-line': mixRgb(bg, ink, dark ? 0.2 : 0.16), '--field-hover': mixRgb(bg, ink, dark ? 0.34 : 0.3),
+  });
+  // (the fills, worked out above: on the page as the bars and dots)
+  Object.assign(t, { '--fill-ok': fOk, '--fill-warn': fWarn, '--fill-bad': fBad, '--fill-accent': fAcc, '--dot-run': fOk, '--dot-wait': fWarn, '--dot-stuck': fBad, '--dot-done': fDone, '--dot-idle': fIdle });
+  // code (VS Code's light and dark colours): each moved along its own lightness until it reads at 7:1 on code, the page and
+  // the side - the hues as told apart as before
+  const HL = dark ? { c: '#7F848E', s: '#CE9178', k: '#569CD6', n: '#B5CEA8', f: '#DCDCAA', t: '#4EC9B0', p: '#9CDCFE' } : { c: '#8E8E8E', s: '#A31515', k: '#0000FF', n: '#098658', f: '#795E26', t: '#267F99', p: '#0451A5' };
+  for (const k in HL) t['--hl-' + k] = fit(hexRgb(HL[k]), [s.code, bg, side], 7.2, dark);
+  // a folder's face in 協作 (any hue, oklch(L 0.09 hue) on a 16% / 22% wash of its hue, maybe in its group's 7% one): the one
+  // lightness of its letters that reads at 7:1 at every hue, on the page, the side and a bubble (with glass, the glass)
+  t['--ava-l'] = (() => {
+    const bases = [bg, side, s.bubble].concat(glassOn), wa = dark ? 0.22 : 0.16;
+    for (let i = 0; i <= 150; i++) {
+      const L = dark ? 0.8 + i * 0.002 : 0.45 - i * 0.002; let good = true;
+      for (let h = 0; h < 360 && good; h += 5) {
+        const txt = ok(L, 0.09, h), w = ok(dark ? 0.6 : 0.7, 0.1, h), g = ok(0.65, 0.1, h);
+        for (const b of bases) { if (contrastOf(txt, mixRgb(b, w, wa)) < 7.2 || contrastOf(txt, mixRgb(mixRgb(b, g, 0.07), w, wa)) < 7.2) { good = false; break; } }
+      }
+      if (good) return Math.round(L * 1000) / 1000;
+    }
+    return dark ? 1 : 0;
+  })();
+  // filled things with text on them: the 輔色's button text, your messages (the 輔色's fill, its text dark or white -
+  // whichever needs it moved less to read at 7.2), 「有新版本」, a failure
+  const aInk = contrastOf([255, 255, 255], accent) >= contrastOf([16, 19, 26], accent) ? [255, 255, 255] : [16, 19, 26];
+  let me = null, meInk = null;
+  for (const k of [[16, 19, 26], [255, 255, 255]]) { const x = apartOf(fit(fAcc, [k], 7.2, k[0] < 128), SET, [[s.bubble, SET]]), d = Math.abs(toOk(x)[0] - toOk(fAcc)[0]); if (contrastOf(x, k) < 7.2) continue; if (!me || d < me[1]) { me = [x, d]; meInk = k; } }
+  if (!me) { meInk = dark ? [16, 19, 26] : [255, 255, 255]; me = [fit(fAcc, [meInk], 7.2, dark)]; }
+  let note = accent; for (let k = 0.04; contrastOf(note, aInk) < 7.2 && k <= 1; k += 0.04) note = mixRgb(accent, aInk[0] > 128 ? [0, 0, 0] : [255, 255, 255], k);
+  const badInk = dark ? bg : [255, 255, 255];
+  // the check box's tick and line, drawn in that text colour (an svg of it: a picture cannot take a colour from the sheet)
+  const mark = (d, extra) => 'url("data:image/svg+xml,' + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'><path d='" + d + "' fill='none' stroke='" + rgbHex(aInk) + "' stroke-width='1.8' stroke-linecap='round'" + (extra || '') + "/></svg>") + '")';
+  t['--mark-check'] = mark('M2.5 6.2l2.4 2.4 4.6-5', " stroke-linejoin='round'"); t['--mark-mixed'] = mark('M3 6h6');
+  // the switch, off: a grey of the ground's hue, 3:1 against what is round it (its knob, the page colour, on it the same)
+  t['--sw-off'] = fillOf(s.C * 0.6, s.H);
+  Object.assign(t, { '--accent-ink': aInk, '--me': me[0], '--me-ink': meInk, '--note-fill': note, '--note-ink': aInk, '--bad-fill': fitOk([dark ? 0.75 : 0.5, 0.16, HUE.bad], [badInk], 7.2, dark), '--bad-ink': badInk });
+  return t;
+}
+const accentSaved = () => { try { return localStorage.getItem('sb.accent') || ''; } catch (e) { return ''; } };
+const THEME_PROPS = [];
+// put the look on the page: its colours on the root (they outrank the sheet's), the dark rules to the setting, the glass
+function applyTheme() {
+  const root = document.documentElement, glass = !!LOOK.glass;
+  applyScheme();
+  root.setAttribute('data-skin', 'b');   // (the rules that are every look's start with :root[data-skin])
+  if (glass) root.setAttribute('data-glass', ''); else root.removeAttribute('data-glass');
+  const t = themeOf(LOOK.ground, accentSaved(), isDark(), glass, lessGlass());
+  for (const p of THEME_PROPS.splice(0)) if (!(p in t)) root.style.removeProperty(p);
+  for (const k in t) { const v = t[k]; root.style.setProperty(k, typeof v === 'number' || typeof v === 'string' ? String(v) : v.length === 4 ? 'rgba(' + v.join(', ') + ')' : rgbHex(v)); THEME_PROPS.push(k); }
+}
+// (0.56.0's name: the 輔色 changed - the same as the look changed)
+const applyAccent = () => applyTheme();
+function applyLook(look) {
+  LOOK = lookOf(look);
+  try { localStorage.setItem(LOOK_LOCAL(), JSON.stringify(LOOK)); } catch (e) {}
+  applyTheme(); if (typeof fitViewport === 'function') fitViewport();
+}
+// the board's settings -> the look (chosen on another browser of the same kind): taken when it differs
+const lookFromPrefs = (p) => { const K = LOOK_KEYS(); return lookOf({ mode: p[K.mode], ground: p[K.ground], glass: p[K.glass], skin: p[SKIN_KEY()] }); };
+// the board's look from before 0.58.0 still to be carried over and cleared: its skin (a phone's skinPhone), only while it
+// keeps no 明暗 of its own (a computer's mode, a phone's modePhone: lookHasNew)
+const oldSkinOf = (p) => { if (!p) return ''; const K = LOOK_KEYS(); return lookHasNew({ mode: p[K.mode], ground: p[K.ground], glass: p[K.glass] }) ? '' : String(p[SKIN_KEY()] || ''); };
+// The look's saves to the board: one queue, every way there is to change it (明暗, a 主題色, the wheel, 毛玻璃, and the
+// 輔色 clearing a look from before 0.58.0 all come through saveLook; nothing else sends mode / ground / glass / skin, or
+// their phone's). One request in flight at a time; a change made meanwhile waits, and a newer one is put together with it
+// (review 2026-12-06: sent each on its own, an early one failing late took a later kept one back, and one finishing late
+// was kept over a newer one). Only the fields changed are sent (and skin '': the board merges what it is sent, field by
+// field), so a change made in another tab of this browser is not written over (review 2026-12-07: the whole look sent, 深色
+// in one tab and 奶黃 in another a few seconds apart kept only one of them) - all three only while the board still keeps a
+// look from before 0.58.0, carried over with them. A failure goes back only when it was the newest change and none came
+// after it, and then to what the board last said it keeps, with what other tabs changed since (not to the look before that
+// request: that may never have been kept); one that failed with a newer change waiting is sent again with it. A request not answered in
+// LOOK_SAVE_MS is given up and taken as failed (review 2026-12-07: one that never answered held the queue, the board's
+// rounds and the 毛玻璃 switch for good).
+let LOOK_SAVE_MS = 10000;
+let lookHold = false, lookHoldTill = 0, lookSaves = 0;
+let lookVer = 0, lookPending = null, lookFlying = false, lookFlyingFields = {}, lookKept = null, lookWaiting = [];
+let lookOldSkin = '';   // (the board's look from before 0.58.0, while it still keeps one)
+let lookBoardNew = false;   // (the board keeps a look since 0.58.0: a 明暗 of its own - until then all three are sent)
+// Before the board has first said what it keeps (its settings come with the first round), a change is shown and kept in
+// this browser only, and what was changed noted (lookEarly): the board may keep a look from before 0.58.0 (skin c: dark)
+// that this browser does not know of, and the whole look sent with skin '' would put 跟系統 over it. Once the board has
+// said: its look (carried over) with the changes made meanwhile laid on it, sent once through the queue; what it said is
+// what a failure goes back to. A board that never says (an older one): the changes stay in this browser, nothing sent.
+let lookBoardSaid = false, lookEarly = {};
+// (the 輔色 changed before the board said, for a computer's look and a phone's apart - SKIN_KEY: if the board then turns out
+// to keep a look from before 0.58.0, it is cleared, sent with the changes noted in lookEarly as one - review 2026-12-07)
+let lookEarlyAccent = {};
+// (the board's first round come while the wheel is being turned: what was changed before it, kept to go with the wheel's
+// change when it is let go - or on its own, once nothing is held, if the wheel is left without one; review 2026-12-07)
+let lookEarlyHeld = null;
+const lookQueued = () => lookFlying || lookPending !== null;
+// (lookHeld: the wheel turned and not let go, or a change queued or on its way - what the board says until then is the look
+// before it, and is not put back; once all are kept, a few seconds more for an answer that was already on its way)
+const lookHeld = () => lookHold || lookQueued() || Date.now() < lookHoldTill;
+let lookHoldT = 0;
+const holdLook = () => { lookHold = true; clearTimeout(lookHoldT); lookHoldT = setTimeout(() => { lookHold = false; }, 60000); };
+function syncLook(p) {
+  if (!p) return;
+  if (!lookBoardSaid) {
+    lookBoardSaid = true; lookKept = lookFromPrefs(p); lookOldSkin = oldSkinOf(p); lookBoardNew = lookHasNew({ mode: p[LOOK_KEYS().mode] });
+    const early = lookEarly, accent = !!(lookEarlyAccent[SKIN_KEY()] && lookOldSkin); lookEarly = {}; lookEarlyAccent = {};
+    // the wheel being turned: the board's look (carried over) under it now, the 主題色 being turned shown on it
+    if (lookHold) { lookEarlyHeld = { fields: early, accent }; LOOK = lookOf(Object.assign({}, lookKept, early, { ground: LOOK.ground })); applyTheme(); return; }
+    if (Object.keys(early).length || accent) { applyLook(lookKept); saveLook(early); if (view === 'settings') drawSettings(); return; }
+  }
+  if (lookHeld()) return;
+  const want = lookFromPrefs(p); lookKept = want; lookOldSkin = oldSkinOf(p); lookBoardNew = lookHasNew({ mode: p[LOOK_KEYS().mode] });   // (what the board keeps: where a failed change goes back to)
+  if (lookEarlyHeld) {   // (the wheel left without a change: what was changed before the board said, sent on its own)
+    const e = lookEarlyHeld; lookEarlyHeld = null;
+    if (Object.keys(e.fields).length || (e.accent && lookOldSkin)) { applyLook(want); saveLook(e.fields); if (view === 'settings') drawSettings(); return; }
+  }
+  if (JSON.stringify(want) !== JSON.stringify(LOOK)) { applyLook(want); if (view === 'settings') drawSettings(); }
+}
+// a change made here: shown at once (and in this browser's copy), then kept by the board - all three, and the old look
+// cleared (it no longer says anything). was: the look before it, when the change began earlier (the wheel's drag) - what
+// counts as kept if the board has not said yet. -> whether the board kept it (or a newer change sent with it)
+function saveLook(patch, was = LOOK) {
+  lookHold = false; clearTimeout(lookHoldT);   // (a drag let go: the queue holds the board's answers off now)
+  lookSaves++;
+  if (!lookBoardSaid) {   // (the board not heard from yet: shown, noted, not sent - see lookEarly)
+    for (const k of ['mode', 'ground', 'glass']) if (patch && k in patch) lookEarly[k] = patch[k];
+    applyLook(Object.assign({}, LOOK, patch));
+    return Promise.resolve(true);
+  }
+  if (!lookKept) lookKept = lookOf(was);
+  if (lookEarlyHeld) { patch = Object.assign({}, lookEarlyHeld.fields, patch); lookEarlyHeld = null; }   // (with what was changed before the board said)
+  const ver = ++lookVer;
+  applyLook(Object.assign({}, LOOK, patch));
+  const fields = {}; for (const k of ['mode', 'ground', 'glass']) if (patch && k in patch) fields[k] = LOOK[k];
+  lookPending = { fields: Object.assign(lookPending ? lookPending.fields : {}, fields), ver };   // (with one not yet sent)
+  const kept = new Promise((r) => lookWaiting.push([ver, r]));
+  lookSend();
+  return kept;
+}
+// the 輔色 changed (kept in this browser only): a look from before 0.58.0 the board still keeps is cleared with it - now, or
+// once the board has said (see lookEarlyAccent)
+function lookAccentChanged() {
+  if (!lookBoardSaid) { lookEarlyAccent[SKIN_KEY()] = true; return; }
+  if (lookOldSkin || oldSkinOf(prefs())) saveLook({});
+}
+// fields of the look -> what is sent (the board's keys, a phone's apart; all three while an old look is carried over)
+function lookPayload(fields) {
+  const K = LOOK_KEYS(), f = lookOldSkin || !lookBoardNew ? Object.assign({ mode: LOOK.mode, ground: LOOK.ground, glass: LOOK.glass }, fields) : fields, out = { [SKIN_KEY()]: '' };
+  for (const k of ['mode', 'ground', 'glass']) if (k in f) out[K[k]] = f[k];
+  return [out, f];
+}
+async function lookSend() {
+  if (lookFlying || !lookPending) return;
+  const { fields, ver } = lookPending; lookPending = null; lookFlying = true;
+  const [body, sent] = lookPayload(fields); lookFlyingFields = sent;
+  const stop = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = stop ? setTimeout(() => stop.abort(), LOOK_SAVE_MS) : 0;
+  let ok = false, why = '';
+  try { ok = await savePref(body, stop ? stop.signal : undefined, (m) => { why = m; }); } catch (e) {}
+  clearTimeout(timer);
+  lookFlying = false; lookFlyingFields = {};
+  // (failed with a newer change waiting: handed on to it - sent again with it, and its waiting answered by how that one ends,
+  // nothing said meanwhile; review 2026-12-07: said 存不進去 and answered false though the newer one then kept it)
+  const handed = !ok && !!lookPending;
+  if (ok) { lookOldSkin = ''; if (sent.mode) lookBoardNew = true; lookKept = Object.assign({}, lookKept || LOOK, sent); }
+  else if (handed) lookPending.fields = Object.assign({}, sent, lookPending.fields);   // (sent again, with the newer one)
+  else if (ver === lookVer && lookKept) applyLook(lookKept);
+  if (!ok && !handed && why) say(why, true);
+  // (each change waiting is answered by the request that carried it, or a newer one)
+  if (!handed) lookWaiting = lookWaiting.filter(([v, r]) => { if (v <= ver) { r(ok); return false; } return true; });
+  if (lookPending) lookSend(); else lookHoldTill = Date.now() + 5000;
+}
+applyTheme();
+// Another tab of this browser changed the look (its copy, sb.look, written): taken here at once - all of it but the fields
+// this tab is changing itself (waiting, on their way, not yet sent for the board not having said, the wheel being turned).
+// Written back only if that makes it differ, so the two settle on the same.
+window.addEventListener('storage', (e) => {
+  if (e.key !== LOOK_LOCAL() || !e.newValue) return;
+  let other; try { other = lookOf(JSON.parse(e.newValue)); } catch (x) { return; }
+  const mine = Object.assign({}, lookBoardSaid ? {} : lookEarly, lookFlyingFields, lookPending ? lookPending.fields : {});
+  if (lookHold) mine.ground = LOOK.ground;
+  const next = lookOf(Object.assign({}, other, ...Object.keys(mine).map((k) => ({ [k]: LOOK[k] }))));
+  // (what the other tab changed counts as what this one goes back to on a failure: it is that tab's to keep or take back)
+  if (lookKept) { const k2 = lookOf(lookKept); for (const k of ['mode', 'ground', 'glass']) if (!(k in mine)) k2[k] = other[k]; lookKept = k2; }
+  if (JSON.stringify(next) === JSON.stringify(LOOK)) return;
+  LOOK = next; applyTheme();
+  if (JSON.stringify(next) !== JSON.stringify(other)) { try { localStorage.setItem(LOOK_LOCAL(), JSON.stringify(LOOK)); } catch (x) {} }
+  if (view === 'settings') drawSettings();
+});
+try { if (SYS_DARK) SYS_DARK.addEventListener('change', () => { if (LOOK.mode === 'system') applyTheme(); }); } catch (e) {}
+try { matchMedia('(prefers-reduced-transparency: reduce)').addEventListener('change', () => { if (LOOK.glass) applyTheme(); }); } catch (e) {}
 // A touch screen (a phone, a tablet): the keyboard's return key starts a new line there, and the hints say no keys.
 function onTouch() { return isTouchScreen(); }
 // What fitViewport measured: a position read from the page (getBoundingClientRect) per CSS px of this page, and the
@@ -3737,9 +3980,9 @@ function navRoller() {
   window.addEventListener('resize', () => { navArrows(); navShowActive(true); });
   // (another look, or another text size: names of another width - how many fit is worked out again; any other change
   // to the page's style - it carries other settings too - is let be)
-  const look = () => document.documentElement.dataset.skin + '|' + document.documentElement.style.getPropertyValue('--z') + '|' + VP.rectPerCss;
+  const look = () => document.documentElement.dataset.skin + '|' + document.documentElement.hasAttribute('data-glass') + '|' + document.documentElement.style.getPropertyValue('--z') + '|' + VP.rectPerCss;
   let seen = look();
-  if (window.MutationObserver) new MutationObserver(() => { const now = look(); if (now === seen) return; seen = now; navArrows(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-skin', 'style'] });
+  if (window.MutationObserver) new MutationObserver(() => { const now = look(); if (now === seen) return; seen = now; navArrows(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-skin', 'data-glass', 'style'] });
   navArrows();
 }
 function navSetup() {
@@ -5248,7 +5491,7 @@ async function drawThread(id) {
     const d = el('div', 'tmsg pick chat ' + m.direction + (first ? ' first' : ''));
     if (m.direction !== 'out') {
       const av = el('div', 'tc-av' + (first ? '' : ' sp'), first ? initials(who) : '');
-      if (first) { av.style.background = 'hsl(' + hue(who) + ' 45% 45%)'; av.title = who; av.setAttribute('aria-hidden', 'true'); }
+      if (first) { av.style.background = 'oklch(0.42 0.09 ' + hue(who) + ')'; av.title = who; av.setAttribute('aria-hidden', 'true'); }
       d.append(av);
     }
     const col = el('div', 'tc-main');
@@ -5364,28 +5607,58 @@ async function drawSettings() {
   }
   {
     pane.append(el('h2', '', '外觀'));
-    const def = SKINS.find((x) => x[0] === SKIN_DEFAULT());
-    pane.append(el('p', 'lead', (isPhone() ? '手機用的外觀，跟電腦分開設定，這裡改了不影響電腦。' : '電腦用的外觀，跟手機分開設定，這裡改了不影響手機。') + '沒選過的話用' + def[1] + '。顏色跟著系統的淺色／深色切換（深色控制台一律深色）。'));
-    const box = el('div', 'skins'); box.setAttribute('role', 'group'); box.setAttribute('aria-label', '外觀');
-    const paint = () => { for (const b of box.children) { const on = b.dataset.v === skinNow(); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); } };
-    for (const [v, name, desc, side, mainBg, me] of SKINS) {
-      const b = el('button'); b.type = 'button'; b.dataset.v = v;
-      const pv = el('span', 'pv'); const i = el('i'), m = el('b'); i.style.background = side; m.style.background = mainBg; m.style.setProperty('--pv-me', me); pv.append(i, m);
-      b.append(pv, el('span', 'nm', name + (v === SKIN_DEFAULT() ? '（預設）' : '')), el('span', 'ds', desc));
-      b.addEventListener('click', async () => { const was = skinNow(); applySkin(v); paint(); if (!(await savePref({ [SKIN_KEY()]: v }))) { applySkin(was); paint(); } });
+    pane.append(el('p', 'lead', (isPhone() ? '手機用的明暗、主題色和毛玻璃，跟電腦分開設定，這裡改了不影響電腦。' : '電腦用的明暗、主題色和毛玻璃，跟手機分開設定，這裡改了不影響手機。') + '字的顏色由看板自動調，選什麼顏色都看得清楚。'));
+    // each tile's picture: the side, the page and one of your messages, in that 主題色 with the 輔色 and 明暗 in use
+    const pvs = [];
+    const drawPv = (pv, g) => { const t = themeOf(g, accentSaved(), isDark(), false, false); pv.i.style.background = rgbHex(t['--side']); pv.b.style.background = rgbHex(t['--bg']); pv.b.style.setProperty('--pv-me', rgbHex(t['--me'])); };
+    const newPv = (g) => { const p = el('span', 'pv'), i = el('i'), b = el('b'); p.append(i, b); const pv = { el: p, i, b, g }; pvs.push(pv); drawPv(pv, g); return pv; };
+    const repaintPvs = () => { for (const pv of pvs) if (pv.g) drawPv(pv, pv.g); };
+    // 明暗
+    pane.append(el('h3', '', '明暗'), el('p', 'hint', '跟系統：電腦或手機切換淺色／深色時，看板跟著換。選淺色或深色就固定不換。沒選過的話跟系統。'));
+    const seg = el('div', 'seg'); seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', '明暗');
+    const paintMode = () => { for (const b of seg.children) { const on = b.dataset.v === LOOK.mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); } };
+    for (const [v, nm] of MODES) { const b = el('button', '', nm); b.type = 'button'; b.dataset.v = v; b.addEventListener('click', async () => { await saveLook({ mode: v }); paintMode(); repaintPvs(); paintGround(); }); seg.append(b); }
+    paintMode(); pane.append(seg);
+    // 主題色: the five offered, and the wheel for any other
+    pane.append(el('h3', '', '主題色'), el('p', 'hint', '整個看板的底色：頁面、左欄、線條、程式碼和按鈕的底都從這個顏色調出來，淺色和深色各一套。顏色會自動調淡，看起來像紙不像油漆。沒選過的話用奶白。'));
+    const box = el('div', 'skins'); box.setAttribute('role', 'group'); box.setAttribute('aria-label', '主題色');
+    const own = el('label', 'own'); own.title = '自己選（色圈）';
+    const ownPv = newPv(''), pickG = el('input'); pickG.type = 'color'; pickG.setAttribute('aria-label', '主題色：自己選顏色（色圈）');
+    const paintGround = () => {
+      for (const b of box.querySelectorAll('button[data-g]')) { const on = b.dataset.g === LOOK.ground; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+      const mine = !GROUNDS.some((x) => x[0] === LOOK.ground); own.classList.toggle('on', mine); pickG.value = LOOK.ground.toLowerCase();
+      if (mine) drawPv(ownPv, LOOK.ground); else { ownPv.i.style.background = 'conic-gradient(#EF4444, #EAB308, #22C55E, #06B6D4, #3B82F6, #A855F7, #EF4444)'; ownPv.b.style.background = 'var(--bg)'; ownPv.b.style.setProperty('--pv-me', 'transparent'); }
+    };
+    for (const [g, nm] of GROUNDS) {
+      const b = el('button'); b.type = 'button'; b.dataset.g = g;
+      b.append(newPv(g).el, el('span', 'nm', nm + (g === GROUND_DEFAULT ? '（預設）' : '')));
+      b.addEventListener('click', async () => { await saveLook({ ground: g }); paintGround(); });
       box.append(b);
     }
-    paint(); pane.append(box);
-    // the main colour: ten to pick from, the wheel for any other, and the look's own
-    pane.append(el('h3', '', '主色'), el('p', 'hint', '按鈕、選取和圖表的顏色。每種外觀都套用，只存在這個瀏覽器。看板會自動把它調深或調淺，讓上面的字一定看得清楚。'));
-    const row = el('div', 'accents'); row.setAttribute('role', 'group'); row.setAttribute('aria-label', '主色');
-    const PRESETS = [['', '外觀原本的'], ['#2563EB', '藍'], ['#4F46E5', '靛'], ['#7C3AED', '紫'], ['#DB2777', '桃紅'], ['#DC2626', '紅'], ['#EA580C', '橘'], ['#CA8A04', '金'], ['#16A34A', '綠'], ['#0D9488', '青'], ['#475569', '石板灰']];
+    // the wheel: shown as it is turned, kept when let go (the look before it, if the board does not take it)
+    let before = null, beforeAt = -1;
+    pickG.addEventListener('input', () => { holdLook(); if (!before || beforeAt !== lookSaves) { before = LOOK; beforeAt = lookSaves; } LOOK = lookOf(Object.assign({}, LOOK, { ground: pickG.value })); applyTheme(); paintGround(); });
+    pickG.addEventListener('change', async () => { const was = before || LOOK; before = null; clearTimeout(lookHoldT); await saveLook({ ground: pickG.value.toUpperCase() }, was); paintGround(); });
+    own.append(ownPv.el, el('span', 'nm', '自己選'), pickG); box.append(own);
+    paintGround(); pane.append(box);
+    // 輔色 (the main colour of 0.57.0, renamed): ten to pick from, the wheel for any other, and the default
+    pane.append(el('h3', '', '輔色'), el('p', 'hint', '按鈕、選取、你送出的訊息和圖表的顏色，只存在這個瀏覽器。看板會自動把它調深或調淺，讓上面的字一定看得清楚。沒選過的話用灰藍。'));
+    const row = el('div', 'accents'); row.setAttribute('role', 'group'); row.setAttribute('aria-label', '輔色');
+    const PRESETS = [['', '灰藍（預設）'], ['#2563EB', '藍'], ['#4F46E5', '靛'], ['#7C3AED', '紫'], ['#DB2777', '桃紅'], ['#DC2626', '紅'], ['#EA580C', '橘'], ['#CA8A04', '金'], ['#16A34A', '綠'], ['#0D9488', '青'], ['#475569', '石板灰']];
     const wheel = el('label', 'acc wheel'); wheel.title = '自己選（色圈）';
     const mark = () => { const cur = accentSaved().toLowerCase(); for (const b of row.querySelectorAll('button[data-c]')) { const on = b.dataset.c.toLowerCase() === cur; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); } wheel.classList.toggle('on', !!cur && !PRESETS.some((x) => x[0].toLowerCase() === cur)); };
-    const choose = (c) => { try { if (c) localStorage.setItem('sb.accent', c); else localStorage.removeItem('sb.accent'); } catch (e) {} applyAccent(c); mark(); };
-    for (const [c, nm] of PRESETS) { const b = el('button', 'acc' + (c ? '' : ' none')); b.type = 'button'; b.dataset.c = c; b.title = nm; b.setAttribute('aria-label', nm); if (c) b.style.setProperty('--c', c); b.addEventListener('click', () => choose(c)); row.append(b); }
-    const pickIn = el('input'); pickIn.type = 'color'; pickIn.value = accentSaved() || '#2563EB'; pickIn.setAttribute('aria-label', '自己選顏色（色圈）'); pickIn.addEventListener('input', () => choose(pickIn.value));
+    // (the board still keeping a look from before 0.58.0 - skin, or skinPhone on a phone: it is written over with what it
+    // was carried over to, 明暗 and 毛玻璃 too, so it is not carried over again and again - review 2026-12-06)
+    const choose = (c) => { try { if (c) localStorage.setItem('sb.accent', c); else localStorage.removeItem('sb.accent'); } catch (e) {} applyAccent(c); mark(); repaintPvs(); paintGround(); lookAccentChanged(); };
+    for (const [c, nm] of PRESETS) { const b = el('button', 'acc'); b.type = 'button'; b.dataset.c = c; b.title = nm; b.setAttribute('aria-label', nm); b.style.setProperty('--c', c || ACCENT_DEFAULT); b.addEventListener('click', () => choose(c)); row.append(b); }
+    const pickIn = el('input'); pickIn.type = 'color'; pickIn.value = accentSaved() || ACCENT_DEFAULT.toLowerCase(); pickIn.setAttribute('aria-label', '輔色：自己選顏色（色圈）'); pickIn.addEventListener('input', () => choose(pickIn.value));
     wheel.append(pickIn); row.append(wheel); mark(); pane.append(row);
+    // 毛玻璃
+    pane.append(el('h3', '', '毛玻璃'));
+    const gl = el('label', 'switch'), gcb = el('input'), gtx = el('div'); gcb.type = 'checkbox'; gcb.checked = LOOK.glass;
+    gtx.append(el('b', '', '毛玻璃效果'), el('span', '', '左欄、頂列、選單變成半透明的毛玻璃，後面有三團慢慢飄的光，顏色跟著主題色和輔色。要讀的內容仍放在實色上。系統開了「減少透明度」時改成實色。'));
+    gcb.addEventListener('change', async () => { gcb.disabled = true; await saveLook({ glass: gcb.checked }); gcb.disabled = false; gcb.checked = LOOK.glass; });
+    gl.append(gcb, gtx); pane.append(gl);
   // what moves while something is awaited (asked 2026-11-23: 放到外觀設定去給大家選)
   {
     const old = el('p', 'hint', '看板還是舊的程式，圖示要重啟看板後才看得到；現在等待時只顯示文字。'); old.hidden = true;   // (the page is newer than the board: no broken pictures)
@@ -12603,13 +12876,15 @@ const outOK = (kind) => prefs().outbound !== false && prefs()[kind] !== false;
 // which switch is off, as it is said: the switch for all of it when that is off (its kind's was greyed, not off - review 2026-12-02)
 const OUT_NAMES = { outboundUpdates: '版本與更新', outboundPlugins: '外掛搜尋與推薦', outboundHolidays: '假日行事曆' };
 const outWho = (kind) => (prefs().outbound === false ? '對外連線' : '對外連線的「' + OUT_NAMES[kind] + '」');
-async function savePref(patch) {
+// (tell: what to do with what went wrong, instead of saying it at once - the look's queue says it only when nothing newer
+// carries the change on)
+async function savePref(patch, signal, tell = (m) => say(m, true)) {
   features.prefs = Object.assign({}, prefs(), patch);   // shown at once; the board's answer then settles it
-  let r; try { r = await api('/api/config', patch); } catch (e) { r = { ok: false, data: { error: '看板程序沒有回應' } }; }
-  if (!r.ok) { say(r.data.error || '存不進去', true); poll(); return false; }
+  let r; try { r = await api('/api/config', patch, signal); } catch (e) { r = { ok: false, data: { error: '看板程序沒有回應' } }; }
+  if (!r.ok) { tell(r.data.error || '存不進去'); poll(); return false; }
   // An older board program takes the request (200) but does not know these settings and keeps none of them: its answer
   // has no prefs. Said so, and the page goes back to what is really stored - not shown as saved and then undone.
-  if (!r.data.prefs || Object.keys(patch).some((k) => !(k in r.data.prefs))) { say('這個看板還是舊的程式，不認得這個設定，沒有存下來。重啟看板後才能用', true); features.prefs = undefined; poll(); return false; }
+  if (!r.data.prefs || Object.keys(patch).some((k) => !(k in r.data.prefs))) { tell('這個看板還是舊的程式，不認得這個設定，沒有存下來。重啟看板後才能用'); features.prefs = undefined; poll(); return false; }
   features.prefs = r.data.prefs;
   return true;
 }
@@ -13936,7 +14211,7 @@ async function poll() {
     if (!httpNoted) { httpNoted = true; httpAppNote(); }
     PLATFORM = features.platform || '';
     syncTextSize(features[SIZE_KEY()]);
-    if (features.prefs) syncSkin(features.prefs[SKIN_KEY()]);
+    if (features.prefs) syncLook(features.prefs);
   if ('loadMine' in features) syncMine(features.loadMine);
   if (features.prefs && features.prefs.loadIcon) syncLoad(features.prefs.loadIcon);
     applyFold();

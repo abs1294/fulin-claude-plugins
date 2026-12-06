@@ -1038,6 +1038,22 @@ test('a session with nothing new for the set number of days leaves the list by i
   assert.deepStrictEqual(await look(), ['c', 'a'], 'unchanged by a refused one');
   assert.strictEqual((await post('/api/config', { skin: '', skinPhone: '' })).status, 200, 'back to the default');
   assert.deepStrictEqual(await look(), ['', '']);
+  // the look since 0.58.0: 明暗, 主題色, 毛玻璃, a phone's apart; only what the page offers is kept
+  const look2 = async () => { const p = (await get('/api/sessions')).json.features.prefs; return [p.mode, p.modePhone, p.ground, p.groundPhone, p.glass, p.glassPhone]; };
+  assert.deepStrictEqual(await look2(), ['', '', '', '', false, false], 'not chosen: follow the system, 奶白, no glass');
+  assert.strictEqual((await post('/api/config', { mode: 'dark', ground: '#EEF4E2', glass: true, skin: '' })).status, 200);
+  assert.strictEqual((await post('/api/config', { modePhone: 'light', groundPhone: '#fbf3d3' })).status, 200);
+  assert.deepStrictEqual(await look2(), ['dark', 'light', '#EEF4E2', '#fbf3d3', true, false]);
+  for (const [k, bad] of [['mode', 'Dark'], ['mode', 'auto'], ['mode', 1], ['modePhone', null], ['ground', 'EEF4E2'], ['ground', '#EEF4E'], ['ground', '#EEF4E2 '], ['ground', 'red'], ['groundPhone', 0], ['glass', 'true'], ['glass', 1], ['glassPhone', null]]) {
+    assert.strictEqual((await post('/api/config', { [k]: bad })).status, 400, k + ' ' + JSON.stringify(bad));
+  }
+  assert.deepStrictEqual(await look2(), ['dark', 'light', '#EEF4E2', '#fbf3d3', true, false], 'unchanged by refused ones');
+  // one field at a time, as the page sends them (two tabs, each its own change): each kept, the others left as they were
+  assert.strictEqual((await post('/api/config', { mode: 'light', skin: '' })).status, 200);
+  assert.strictEqual((await post('/api/config', { ground: '#FBF3D3', skin: '' })).status, 200);
+  assert.deepStrictEqual(await look2(), ['light', 'light', '#FBF3D3', '#fbf3d3', true, false], 'merged, field by field - not the whole look replaced');
+  assert.strictEqual((await post('/api/config', { mode: '', modePhone: 'system', ground: '', groundPhone: '', glass: false })).status, 200);
+  assert.deepStrictEqual(await look2(), ['', 'system', '', '', false, false]);
 });
 
 test('files Claude hands over are listed as files, with where they are', () => {

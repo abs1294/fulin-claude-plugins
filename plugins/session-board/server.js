@@ -562,11 +562,20 @@ function createServer(token, port, deps = {}) {
     // the one in collab/config.json), and whether board conversations are switched to bypass when they join
     collabNamePattern: { def: '', ok: (v) => typeof v === 'string' && v.length <= 60 && !/[\r\n]/.test(v) && (v === '' || v.includes('{id}')), why: '要包含 {id}，60 字以內、一行' },
     collabBypass: { def: true, ok: isBool, why: '只能是開或關' },
-    // the look (外觀), one for a phone and one for everything else; '' = not chosen: B. a and d are still taken (a page from
-    // before 0.57.0 may send them) and shown as B (public/index.html skinOf: A and D were taken into B, 2026-12-06)
+    // the look (外觀) before 0.58.0, one for a phone and one for everything else: still taken and kept, so a page from before
+    // can send it; the page now reads it only to carry it over (c -> 深色, e -> 毛玻璃; public/index.html lookOf). Each
+    // change of the look made by the page now clears it.
     loadIcon: { def: 'animals', ok: (v) => ['animals', 'fox', 'blob', 'mine'].includes(v), why: '沒有這套圖示' },   // what moves while something is awaited (public/load; 'mine': drawn by Claude for you, lib/loaddraw.js)
     skin: { def: '', ok: (v) => ['', 'a', 'b', 'c', 'd', 'e'].includes(v), why: '只能是 a、b、c、d、e 或空白（用預設）' },
     skinPhone: { def: '', ok: (v) => ['', 'a', 'b', 'c', 'd', 'e'].includes(v), why: '只能是 a、b、c、d、e 或空白（用預設）' },
+    // the look since 0.58.0 (public/index.html lookOf), a phone's apart: 明暗 ('' = not chosen: follow the system), 主題色
+    // (the ground every surface is worked out from: #RRGGBB, '' = 奶白) and 毛玻璃. The 輔色 stays in each browser.
+    mode: { def: '', ok: (v) => ['', 'system', 'light', 'dark'].includes(v), why: '只能是 system、light、dark 或空白（跟系統）' },
+    modePhone: { def: '', ok: (v) => ['', 'system', 'light', 'dark'].includes(v), why: '只能是 system、light、dark 或空白（跟系統）' },
+    ground: { def: '', ok: (v) => v === '' || (typeof v === 'string' && /^#[0-9A-Fa-f]{6}$/.test(v)), why: '要是 #RRGGBB 的顏色，或空白（用預設）' },
+    groundPhone: { def: '', ok: (v) => v === '' || (typeof v === 'string' && /^#[0-9A-Fa-f]{6}$/.test(v)), why: '要是 #RRGGBB 的顏色，或空白（用預設）' },
+    glass: { def: false, ok: isBool, why: '只能是開或關' },
+    glassPhone: { def: false, ok: isBool, why: '只能是開或關' },
     // what is said into the microphone is tidied by Claude before it stays in the box (lib/tidy.js); off = the words as heard
     voiceTidy: { def: true, ok: isBool, why: '只能是開或關' },
     // whose calendar the schedules' working days go by (lib/workdays.js): a country code, '' = none (Monday to Friday)
