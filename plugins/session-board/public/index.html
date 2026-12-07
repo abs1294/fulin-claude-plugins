@@ -14091,6 +14091,14 @@ function quotaRunOut(pct, timePct, span) {
   const min = Math.floor((timePct / 100) * span * (100 - pct) / pct / 60e3), d = Math.floor(min / 1440), h = Math.floor(min / 60);
   return d ? '約 ' + d + ' 天後用完' : h ? '約 ' + h + ' 小時後用完' : min ? '約 ' + min + ' 分鐘後用完' : '不到 1 分鐘就用完';
 }
+// How long it stays used up before the reset at this pace (asked 2026-12-07: 「我想要知道的是我有多久的空窗，幾天幾小時」):
+// the time to the reset less the time to run out - the card says this one, the title both. Written as the time to the
+// reset is (left()): days and hours, under a day hours and minutes, under an hour minutes; rounded down.
+function quotaGap(pct, timePct, span) {
+  const toReset = span * (1 - timePct / 100), toOut = (timePct / 100) * span * (100 - pct) / pct;
+  const m = Math.max(0, Math.floor((toReset - toOut) / 60e3)), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60);
+  return !m ? '空窗不到 1 分' : '空窗約 ' + (d ? d + ' 天 ' + h + ' 時' : h ? h + ' 時 ' + (m % 60) + ' 分' : m + ' 分');
+}
 function drawSideQuota() {
   const box = $('sideQuota'), q = sideQuotaData || {};
   box.textContent = '';
@@ -14099,16 +14107,16 @@ function drawSideQuota() {
     const tp = quotaTimePct(w, QUOTA_SPAN[label]), heat = quotaHeat(w.pct, tp);
     // (the time shown rounded down: review 2026-12-04, 9.6% gone and still in the grace was written 10%, 29.6% gone beside
     // 30% used and ahead was written 30%)
-    const paced = quotaPaced(tp), fast = paced && w.pct > tp, tpShown = tp == null ? 0 : Math.floor(tp), out = w.pct >= 100 ? '已經用完' : fast ? quotaRunOut(w.pct, tp, QUOTA_SPAN[label]) : '';
+    const paced = quotaPaced(tp), fast = paced && w.pct > tp, tpShown = tp == null ? 0 : Math.floor(tp), out = w.pct >= 100 ? '已經用完' : fast ? quotaRunOut(w.pct, tp, QUOTA_SPAN[label]) : '', gap = w.pct < 100 && fast ? quotaGap(w.pct, tp, QUOTA_SPAN[label]) : '';
     const bar = el('div', 'mbar'); const fill = el('div', 'mfill' + (heat ? ' ' + heat : '')); fill.style.width = Math.min(100, w.pct) + '%'; bar.append(fill);
     if (tp != null) { const mk = el('div', 'mtime'); mk.style.left = tp + '%'; mk.setAttribute('aria-hidden', 'true'); bar.append(mk); }
     const sl = el('span', 'sl', label); sl.append(el('span', 'sx', '額度'));   // "額度" left out on a phone, where the two stand side by side
     // (said in words as well, not by its color alone - and on a phone, where there is no hovering for the title)
     const sr = el('span', 'sr', left(w.resetsAt) + '後重置');
-    if (out) sr.append(el('span', 'sq-sep', ' · '), el('span', 'sq-out', out));   // (a line of its own on a phone: see .sq-out)
+    if (out) sr.append(el('span', 'sq-sep', ' · '), el('span', 'sq-out', gap || out));   // (a line of its own on a phone: see .sq-out; the gap before the reset, or 已經用完)
     r.append(sl, bar, el('b', '', w.pct + '%'), sr);
     // (the color said in words too: not by color alone)
-    const pace = w.pct >= 100 ? '，已經用完' : tp == null ? '' : !paced ? '，週期剛開始（時間過了 ' + tpShown + '%），先只看用量' : fast ? '，時間才過 ' + tpShown + '%，用得比時間快' + (w.pct - tp >= QUOTA_AHEAD_HOT ? '很多' : '') + '，照這個速度' + out + (w.pct - tp >= QUOTA_AHEAD_HOT ? '，放慢一點' : '') : '，時間過了 ' + tpShown + '%，用量沒有超前';
+    const pace = w.pct >= 100 ? '，已經用完' : tp == null ? '' : !paced ? '，週期剛開始（時間過了 ' + tpShown + '%），先只看用量' : fast ? '，時間才過 ' + tpShown + '%，用得比時間快' + (w.pct - tp >= QUOTA_AHEAD_HOT ? '很多' : '') + '，照這個速度' + out + '，到重置前' + gap.replace('空窗約', '會空窗約') + (w.pct - tp >= QUOTA_AHEAD_HOT ? '，放慢一點' : '') : '，時間過了 ' + tpShown + '%，用量沒有超前';
     r.title = label + '額度已用 ' + w.pct + '%' + pace + '；' + left(w.resetsAt) + '後重置。直線是時間走到的位置，整個帳號所有 session 共用';
     box.append(r);
   };

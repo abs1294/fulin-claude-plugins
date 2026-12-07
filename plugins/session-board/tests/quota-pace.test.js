@@ -11,8 +11,9 @@ const grab = (re) => { const m = page.match(re); assert.ok(m, 'not found in the 
 const src = [
   grab(/const QUOTA_SPAN = [^\n]+/), grab(/const quotaTimePct = [^\n]+/), grab(/const QUOTA_AHEAD_HOT = [^\n]+/), grab(/const quotaPaced = [^\n]+/),
   grab(/function quotaHeat\(pct, timePct\) \{[\s\S]*?\n\}/), grab(/function quotaRunOut\(pct, timePct, span\) \{[\s\S]*?\n\}/),
+  grab(/function quotaGap\(pct, timePct, span\) \{[\s\S]*?\n\}/),
 ].join('\n');
-const { QUOTA_SPAN, quotaTimePct, quotaHeat, quotaRunOut } = new Function(src + '\nreturn { QUOTA_SPAN, quotaTimePct, quotaHeat, quotaRunOut };')();
+const { QUOTA_SPAN, quotaTimePct, quotaHeat, quotaRunOut, quotaGap } = new Function(src + '\nreturn { QUOTA_SPAN, quotaTimePct, quotaHeat, quotaRunOut, quotaGap };')();
 const DAY = 86400e3, H = 3600e3;
 
 test('the share of the period gone, from when it resets', () => {
@@ -65,5 +66,27 @@ test('when it runs out at this pace (asked 2026-12-04, shortened 2026-12-05: 約
     if (!m) { assert.ok(/不到 1 分鐘/.test(t) && real < 60e3, t + ' for ' + real); continue; }
     const said = m[1] * { 天: 86400e3, 小時: 3600e3, 分鐘: 60e3 }[m[2]];
     assert.ok(said <= real && real < span * (1 - tp / 100), pct + '% at ' + tp + '%: ' + m[0] + ' is past ' + real);
+  }
+});
+
+test('how long it stays used up before the reset (asked 2026-12-07: 空窗幾天幾小時): days and hours, rounded down', () => {
+  const W7 = QUOTA_SPAN['7 天'], H5 = QUOTA_SPAN['5 小時'];
+  // 2 days gone, 45% used: out in 2.44 days, reset in 5: 2.56 days without (2 天 13 時)
+  assert.strictEqual(quotaGap(45, 200 / 7, W7), '空窗約 2 天 13 時');
+  // the coworker's case, 88% at 2 days: out in 6.5 hours, reset in 5 days: 4 天 17 時 (and a half)
+  assert.strictEqual(quotaGap(88, 200 / 7, W7), '空窗約 4 天 17 時');
+  assert.strictEqual(quotaGap(40, 20, H5), '空窗約 2 時 30 分');       // out in 1.5 hours, reset in 4
+  assert.strictEqual(quotaGap(25, 20, H5), '空窗約 1 時 0 分');        // out in 3 hours, reset in 4
+  assert.strictEqual(quotaGap(21, 20, H5), '空窗約 14 分');            // out in 225.7 minutes, reset in 240: 14.3
+  assert.strictEqual(quotaGap(20, 19.99, H5), '空窗不到 1 分');        // level with the time, all but: seconds
+  // the gap and the time to run out add up to the time to the reset, wherever it is said (used past the time gone)
+  for (const span of [W7, H5]) for (let tp = 10; tp < 100; tp += 0.7) for (let pct = Math.floor(tp) + 1; pct < 100; pct++) {
+    const t = quotaGap(pct, tp, span), real = span * (1 - tp / 100) - (tp / 100) * span * (100 - pct) / pct;
+    if (t === '空窗不到 1 分') { assert.ok(real < 60e3, t + ' for ' + real); continue; }
+    const m = t.match(/^空窗約 (?:(\d+) 天 (\d+) 時|(\d+) 時 (\d+) 分|(\d+) 分)$/);
+    assert.ok(m, t);
+    const said = m[1] ? m[1] * 86400e3 + m[2] * 3600e3 : m[3] ? m[3] * 3600e3 + m[4] * 60e3 : m[5] * 60e3;
+    const unit = m[1] ? 3600e3 : 60e3;   // rounded down to its last unit
+    assert.ok(said >= 60e3 && said <= real && real - said < unit, pct + '% at ' + tp + '%: ' + t + ' for ' + real);
   }
 });
