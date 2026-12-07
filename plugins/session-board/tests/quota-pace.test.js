@@ -75,18 +75,24 @@ test('how long it stays used up before the reset (asked 2026-12-07: 空窗幾天
   assert.strictEqual(quotaGap(45, 200 / 7, W7), '空窗約 2 天 13 時');
   // the coworker's case, 88% at 2 days: out in 6.5 hours, reset in 5 days: 4 天 17 時 (and a half)
   assert.strictEqual(quotaGap(88, 200 / 7, W7), '空窗約 4 天 17 時');
-  assert.strictEqual(quotaGap(40, 20, H5), '空窗約 2 時 30 分');       // out in 1.5 hours, reset in 4
-  assert.strictEqual(quotaGap(25, 20, H5), '空窗約 1 時 0 分');        // out in 3 hours, reset in 4
-  assert.strictEqual(quotaGap(21, 20, H5), '空窗約 14 分');            // out in 225.7 minutes, reset in 240: 14.3
-  assert.strictEqual(quotaGap(20, 19.99, H5), '空窗不到 1 分');        // level with the time, all but: seconds
-  // the gap and the time to run out add up to the time to the reset, wherever it is said (used past the time gone)
+  assert.strictEqual(quotaGap(40, 20, H5), '空窗約 2 時');             // out in 1.5 hours, reset in 4: 2.5 (asked: no minutes)
+  assert.strictEqual(quotaGap(25, 20, H5), '空窗約 1 時');             // out in 3 hours, reset in 4
+  assert.strictEqual(quotaGap(21, 20, H5), '空窗不到 1 時');           // out in 225.7 minutes, reset in 240: 14.3 minutes
+  assert.strictEqual(quotaGap(20, 19.99, H5), '空窗不到 1 時');        // level with the time, all but: seconds
+  assert.strictEqual(quotaGap(2, 1.75, W7), '空窗約 21 時');           // exactly 21 hours, worked out as 75,599,999.99 ms
+  assert.strictEqual(quotaGap(70, 50, W7), '空窗約 2 天 0 時');        // out in 1.5 days, reset in 3.5
+  // the gap and the time to run out add up to the time to the reset, wherever it is said (used past the time gone);
+  // days and hours only, never minutes
   for (const span of [W7, H5]) for (let tp = 10; tp < 100; tp += 0.7) for (let pct = Math.floor(tp) + 1; pct < 100; pct++) {
-    const t = quotaGap(pct, tp, span), real = span * (1 - tp / 100) - (tp / 100) * span * (100 - pct) / pct;
-    if (t === '空窗不到 1 分') { assert.ok(real < 60e3, t + ' for ' + real); continue; }
-    const m = t.match(/^空窗約 (?:(\d+) 天 (\d+) 時|(\d+) 時 (\d+) 分|(\d+) 分)$/);
+    // (the gap to the millisecond, as the page works it out: the times are no finer)
+    const t = quotaGap(pct, tp, span), real = Math.round(span * (1 - tp / 100) - (tp / 100) * span * (100 - pct) / pct);
+    assert.ok(!/分/.test(t), t);
+    if (t === '空窗不到 1 時') { assert.ok(real < 3600e3, t + ' for ' + real); continue; }
+    const m = t.match(/^空窗約 (?:(\d+) 天 (\d+) 時|(\d+) 時)$/);
     assert.ok(m, t);
-    const said = m[1] ? m[1] * 86400e3 + m[2] * 3600e3 : m[3] ? m[3] * 3600e3 + m[4] * 60e3 : m[5] * 60e3;
-    const unit = m[1] ? 3600e3 : 60e3;   // rounded down to its last unit
-    assert.ok(said >= 60e3 && said <= real && real - said < unit, pct + '% at ' + tp + '%: ' + t + ' for ' + real);
+    if (m[3] !== undefined) assert.ok(+m[3] >= 1 && +m[3] < 24, t);
+    if (m[2] !== undefined) assert.ok(+m[2] < 24, t);
+    const said = m[1] ? m[1] * 86400e3 + m[2] * 3600e3 : m[3] * 3600e3;
+    assert.ok(said <= real && real - said < 3600e3, pct + '% at ' + tp + '%: ' + t + ' for ' + real);   // rounded down to the hour
   }
 });

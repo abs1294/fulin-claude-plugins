@@ -14092,12 +14092,14 @@ function quotaRunOut(pct, timePct, span) {
   return d ? '約 ' + d + ' 天後用完' : h ? '約 ' + h + ' 小時後用完' : min ? '約 ' + min + ' 分鐘後用完' : '不到 1 分鐘就用完';
 }
 // How long it stays used up before the reset at this pace (asked 2026-12-07: 「我想要知道的是我有多久的空窗，幾天幾小時」):
-// the time to the reset less the time to run out - the card says this one, the title both. Written as the time to the
-// reset is (left()): days and hours, under a day hours and minutes, under an hour minutes; rounded down.
+// the time to the reset less the time to run out - the card says this one, the title both. Days and hours only (asked
+// 2026-12-07: 「空窗顯示天跟時就好不要分」): under a day hours, under an hour 「空窗不到 1 時」; rounded down.
 function quotaGap(pct, timePct, span) {
   const toReset = span * (1 - timePct / 100), toOut = (timePct / 100) * span * (100 - pct) / pct;
-  const m = Math.max(0, Math.floor((toReset - toOut) / 60e3)), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60);
-  return !m ? '空窗不到 1 分' : '空窗約 ' + (d ? d + ' 天 ' + h + ' 時' : h ? h + ' 時 ' + (m % 60) + ' 分' : m + ' 分');
+  // (to the millisecond first - the times it comes from are no finer: a gap of exactly N hours worked out a hair under,
+  // 75,599,999.99 ms for 21 hours, is N, not N-1 - review 2026-12-07; then down to the hour)
+  const hrs = Math.max(0, Math.floor(Math.round(toReset - toOut) / 3600e3)), d = Math.floor(hrs / 24), h = hrs % 24;
+  return !hrs ? '空窗不到 1 時' : '空窗約 ' + (d ? d + ' 天 ' + h + ' 時' : h + ' 時');
 }
 function drawSideQuota() {
   const box = $('sideQuota'), q = sideQuotaData || {};
