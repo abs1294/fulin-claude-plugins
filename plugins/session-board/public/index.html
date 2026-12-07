@@ -2673,8 +2673,8 @@
     flex-direction: column; align-items: center; justify-content: center; gap: 2px; background: var(--accent); color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; border-radius: 0 var(--r-m) var(--r-m) 0; }
   #list button.item .swipe-act .ico, #list button.item .swipe-act svg { width: 18px; height: 18px; }
   /* ── Notices at AAA (7:1): the top notice, the red bars and chips, 「有新版本」. Each look keeps its own red and blue,
-     only made deep (light) or light (dark) enough; the text on them is solid, never look E's see-through background
-     (it read white on white there: 1.02:1, measured 2026-12-05). --note-fill/--note-ink follow a colour picked in settings. ── */
+     only made deep (light) or light (dark) enough; the text on them is solid, never the see-through glass
+     (it read white on white over it: 1.02:1, measured 2026-12-05). --note-fill/--note-ink follow a colour picked in settings. ── */
   :root { --bad-fill: #A02C2C; --bad-ink: #FFFFFF; --note-fill: #185899; --note-ink: #FFFFFF; }
   :root[data-skin="b"] { --bad-fill: #8C3825; --bad-ink: #FAF8F4; --note-fill: #3C5973; --note-ink: #FFFFFF; }
   :root:where([data-scheme="dark"]) { --bad-fill: #FF8178; --bad-ink: #191919; --note-fill: #79B2D6; --note-ink: #10202B; }
@@ -2724,7 +2724,7 @@
      that its words keep 7:1 over the brightest light (themeOf measures them so). */
   :root[data-glass] body .main { background: var(--bg); }
   @media (min-width: 721px) {
-    :root[data-glass] body .app > .main { margin: 12px; border: 1px solid var(--glass-edge); border-radius: var(--r-l); box-shadow: var(--sh-card); }
+    :root[data-glass] body .app > .main { margin: 12px; border: 1px solid var(--glass-edge); border-radius: var(--r-l); box-shadow: var(--sh-card); overflow: clip; }   /* clip: the bars and scrollbars inside keep to its round corners */
   }
 </style>
 </head>
