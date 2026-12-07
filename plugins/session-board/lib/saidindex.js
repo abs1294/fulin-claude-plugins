@@ -125,15 +125,17 @@ function scan(dbFile, projectsDir) {
 function heads(db, list) {
   if (sqlAt(db) < 2) return;
   const Past = require('./past'), S = require('./sessions');
-  const known = new Map(db.prepare('SELECT file, size, mtime FROM past_head').all().map((r) => [r.file, r]));
+  // (read by the rules of another version - an older board's scan on the same database: read again, lib/past.js ENDS_V)
+  const ruled = (s) => { try { return JSON.parse(s).v === Past.ENDS_V; } catch (e) { return false; } };
+  const known = new Map(db.prepare('SELECT file, size, mtime, ends FROM past_head').all().map((r) => [r.file, r]));
   const put = db.prepare('INSERT OR REPLACE INTO past_head (file, size, mtime, ends, titles) VALUES (?, ?, ?, ?, ?)'), drop = db.prepare('DELETE FROM past_head WHERE file = ?');
   let n = 0;
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const f of list) {
       const k = known.get(f.file); known.delete(f.file);
-      if (k && Number(k.size) === f.size && Number(k.mtime) === f.mtimeMs) continue;
-      put.run(f.file, f.size, f.mtimeMs, JSON.stringify(Past.ends(f.file, f)), JSON.stringify(S.cachedTitles(f.file)));
+      if (k && Number(k.size) === f.size && Number(k.mtime) === f.mtimeMs && ruled(k.ends)) continue;
+      put.run(f.file, f.size, f.mtimeMs, JSON.stringify(Object.assign({}, Past.ends(f.file, f), { v: Past.ENDS_V })), JSON.stringify(S.cachedTitles(f.file)));
       if (++n % 200 === 0) { db.exec('COMMIT'); db.exec('BEGIN IMMEDIATE'); }   // (not one long hold on the database)
     }
     for (const file of known.keys()) drop.run(file);   // (transcripts gone)

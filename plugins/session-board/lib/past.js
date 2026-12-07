@@ -20,11 +20,29 @@ const HEAD = 256 * 1024;
 const TAIL = 512 * 1024;
 
 // What you typed, on one line; '' for the things Claude Code puts in the user's
-// place (<command-name>…, <task-notification>…, tool results).
-function said(content, max = 200) {
+// place (<task-notification>…, tool results).
+// A slash command you ran is written as its tags (<command-message>x</command-message><command-name>/x</command-name>
+// [<command-args>…</command-args>], in either order): said as "/x args", as the conversation shows it (lib/history.js).
+// Taken for nothing before, the line under the name was the message before it, and the time two days old (asked
+// 2026-12-07: 「左邊 menu bar 上一則講的話不對」 - the last thing said was /deliver-report:deliver-report 交付 HTML).
+// Only one that started a turn of Claude's - a skill's or a plugin's - which the transcript's entry for it marks with
+// turnOrigin (human, sdk, scheduled); Claude Code's own commands run here (/model, /plugin, /login, /mcp, /compact,
+// /reload-plugins, /rename, /clear) have none, and are not something said (300 transcripts of this computer,
+// 2026-12-07, Claude Code 2.1.30x-2.1.334: no exception either way; before turnOrigin, 2.1.251 and earlier, none
+// is counted, as before). Not the /rename the board sends, nor the /clear, /reset or /new a fresh one starts with, either.
+// `entry`: the transcript's entry the content is from (none: not a command one said).
+const CMD_LEAD = /^\s*<command-(?:name|message|args)>/;
+const CMD_NOT_SAID = /^\/(rename|clear|reset|new)$/;
+function said(content, max = 200, entry) {
   let t = '';
   if (typeof content === 'string') t = content;
   else if (Array.isArray(content)) t = content.map((b) => (b && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join(' ');
+  if (CMD_LEAD.test(t)) {
+    const n = /<command-name>(\/[^<\s]+)<\/command-name>/.exec(t);
+    if (!n || CMD_NOT_SAID.test(n[1]) || !entry || typeof entry.turnOrigin !== 'string' || !entry.turnOrigin) return '';
+    const a = /<command-args>([\s\S]*?)<\/command-args>/.exec(t);
+    t = n[1] + (a && a[1].trim() ? ' ' + a[1] : '');
+  }
   t = t.replace(/\[Image #\d+\]/g, ' ').replace(/\s+/g, ' ').trim();
   return t.startsWith('<') ? '' : t.slice(0, max);
 }
@@ -54,7 +72,7 @@ function scanPiece(buf, skipFirst, out) {
       // the first message's form: the board sends what you type as content blocks (stream-json); a program running
       // `claude -p "..."` is recorded with a plain string. Tells the board's own conversations from programs' runs.
       if (out.blocks === null) { out.blocks = Array.isArray(j.message.content); if (typeof j.promptSource === 'string') out.src = j.promptSource; }   // (promptSource: typed | queued by you, sdk by a program - Claude Code 2.1.18x and later)
-      const t = said(j.message.content);
+      const t = said(j.message.content, 200, j);
       if (t) { if (!out.first) out.first = t; out.last = t; out.lastAt = Date.parse(j.timestamp) || out.lastAt; }
     }
   }
@@ -104,7 +122,7 @@ function saidLine(line, max) {
   let text = null, pic = false;
   if (isMid) { const q = queuedSaid(j); if (q) { text = said(q.text, max); pic = q.blocks.some((b) => b && b.type === 'image'); } }
   if (text === null && j.type === 'user' && !offMain(j) && j.message) {
-    text = said(j.message.content, max);
+    text = said(j.message.content, max, j);
     pic = Array.isArray(j.message.content) && j.message.content.some((b) => b && b.type === 'image');
   }
   if (text === null || (!text && !pic)) return null;
@@ -147,7 +165,18 @@ const saidAtOf = (file) => saidOf(file).at;
 const cache = new Map();   // file -> {size, mtimeMs, ends}
 // What the scan kept of each transcript (lib/saidindex.js pastHeads), for a board just started: used only while the
 // transcript has the size and time it had then (ends checks them), not over what has been read here since.
-function prime(rows) { for (const r of rows || []) if (r && r.file && r.ends && typeof r.ends === 'object' && !cache.has(r.file)) cache.set(r.file, { size: r.size, mtimeMs: r.mtime, ends: r.ends }); }
+// Only those read by the rules of this version (ENDS_V, written beside them by the scan): a board of an older version on
+// the same database writes them by its own rules, and the transcript unchanged since, the size and time match (review
+// 2026-12-07: a one-time clearing of the kept ones was undone so for good). The scan reads those again (saidindex heads).
+// 2: a slash command that started a turn counts as said (said above).
+const ENDS_V = 2;
+function prime(rows) {
+  for (const r of rows || []) {
+    if (!r || !r.file || !r.ends || typeof r.ends !== 'object' || r.ends.v !== ENDS_V || cache.has(r.file)) continue;
+    const e = Object.assign({}, r.ends); delete e.v;
+    cache.set(r.file, { size: r.size, mtimeMs: r.mtime, ends: e });
+  }
+}
 function ends(file, st) {
   if (!st) { try { st = fs.statSync(file); } catch (e) { return { cwd: '', first: '', last: '', lastAt: 0 }; } }
   const c = cache.get(file);
@@ -317,4 +346,4 @@ function which(projectsDir, keys, now = Date.now()) {
   return out;
 }
 
-module.exports = { prime, interrupted, list, listAsync, dirKey, files, find, which, lastSaid, said, ends, saidAtOf, saidOf, saidLine, DAYS };
+module.exports = { ENDS_V, prime, interrupted, list, listAsync, dirKey, files, find, which, lastSaid, said, ends, saidAtOf, saidOf, saidLine, DAYS };

@@ -203,3 +203,55 @@ test('what you said while a turn was running is read as yours: shown, counted as
   fs.appendFileSync(g, JSON.stringify(said) + '\n');
   assert.deepStrictEqual([W.ending(g), Past.interrupted(g)], [null, true]);
 });
+
+test('a slash command that started a turn is the latest thing you said, as the conversation shows it: "/x args" (asked 2026-12-07)', () => {
+  const d = tmp(), proj = path.join(d, 'C--w-proj'); fs.mkdirSync(proj, { recursive: true });
+  const f = path.join(proj, SID(7) + '.jsonl');
+  const at = (t, ts, extra) => user(t, Object.assign({ timestamp: ts }, extra));
+  const SKILL = '<command-message>deliver-report:deliver-report</command-message>\n<command-name>/deliver-report:deliver-report</command-name>\n<command-args>交付 HTML</command-args>';
+  fs.writeFileSync(f, [
+    at('<command-name>/clear</command-name>\n<command-message>clear</command-message>', '2026-12-05T01:00:00.000Z'),   // a fresh one starts with it
+    at('我不是指那個i', '2026-12-05T02:00:00.000Z'),
+    at(SKILL, '2026-12-07T08:00:04.121Z', { turnOrigin: 'sdk' }),
+  ].join('\n') + '\n');
+  assert.deepStrictEqual([Past.lastSaid(f), Past.saidAtOf(f)], ['/deliver-report:deliver-report 交付 HTML', Date.parse('2026-12-07T08:00:04.121Z')]);
+  assert.deepStrictEqual([Past.ends(f).first, Past.ends(f).last], ['我不是指那個i', '/deliver-report:deliver-report 交付 HTML']);
+  // Claude Code's own commands start no turn (no turnOrigin): not said - the latest stays the one before
+  fs.appendFileSync(f, [at('<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>', '2026-12-07T09:00:00.000Z'),
+    at('<local-command-stdout>Set model to opus</local-command-stdout>', '2026-12-07T09:00:00.500Z'),
+    at('<command-name>/exit</command-name>\n<command-message>exit</command-message>', '2026-12-07T09:01:00.000Z')].join('\n') + '\n');
+  assert.deepStrictEqual([Past.lastSaid(f), Past.saidAtOf(f)], ['/deliver-report:deliver-report 交付 HTML', Date.parse('2026-12-07T08:00:04.121Z')]);
+  // a conversation of Claude Code's commands only: nothing said, not listed; one begun with a skill: titled by it
+  fs.writeFileSync(path.join(proj, SID(8) + '.jsonl'), [at('<command-name>/usage</command-name>\n<command-message>usage</command-message>', '2026-12-07T09:00:00.000Z'),
+    at('<command-name>/exit</command-name>', '2026-12-07T09:00:05.000Z')].join('\n') + '\n');
+  const sk = path.join(proj, SID(9) + '.jsonl');
+  fs.writeFileSync(sk, [at('<command-name>/model</command-name><command-args>opus</command-args>', '2026-12-07T09:00:00.000Z'), at(SKILL, '2026-12-07T09:00:10.000Z', { turnOrigin: 'human' })].join('\n') + '\n');
+  const listed = Past.list({ projectsDir: d }).items.map((x) => [x.sessionId, x.title]);
+  assert.ok(!listed.some(([s]) => s === SID(8)), 'commands of its own only: ' + JSON.stringify(listed));
+  assert.deepStrictEqual(listed.find(([s]) => s === SID(9)), [SID(9), '/deliver-report:deliver-report 交付 HTML']);
+  // the form: either order, no args, args over lines; the board's /rename and the fresh starts not, even with a turn
+  const turn = { turnOrigin: 'human' };
+  assert.strictEqual(Past.said('<command-name>/goal2:goal</command-name><command-message>goal2:goal</command-message><command-args></command-args>', 200, turn), '/goal2:goal');
+  assert.strictEqual(Past.said('<command-args>只看\n  A 檔</command-args><command-name>/harness:review</command-name>', 200, turn), '/harness:review 只看 A 檔');
+  assert.strictEqual(Past.said([{ type: 'text', text: '<command-message>x</command-message>\n<command-name>/x</command-name>' }], 200, turn), '/x');
+  assert.strictEqual(Past.said('<command-name>/x</command-name>'), '', 'no entry given: not one');
+  for (const n of ['rename', 'clear', 'reset', 'new']) assert.strictEqual(Past.said('<command-name>/' + n + '</command-name><command-args>合作3</command-args>', 200, turn), '', n);
+  assert.strictEqual(Past.said('<command-message>x</command-message>', 200, turn), '', 'no name: not a command');
+  assert.strictEqual(Past.said('<local-command-stdout>Set model</local-command-stdout>', 200, turn), '');
+  assert.strictEqual(Past.said('<task-notification>x</task-notification>', 200, turn), '');
+  assert.strictEqual(Past.said('請看 <command-name>/x</command-name> 這段'), '請看 <command-name>/x</command-name> 這段');   // mentioned in a sentence
+  // what you say after it is the latest again (read as the transcript grows)
+  fs.appendFileSync(f, at('再說一句', '2026-12-07T10:00:00.000Z') + '\n');
+  assert.deepStrictEqual([Past.lastSaid(f), Past.saidAtOf(f)], ['再說一句', Date.parse('2026-12-07T10:00:00.000Z')]);
+});
+
+test('a slash command sent while a turn runs is recorded as typed, "/x args": said, as any message then (review 2026-12-07)', () => {
+  const d = tmp(), f = path.join(d, SID(5) + '.jsonl');
+  // as Claude Code 2.1.307 wrote one (the only one in 2 242 messages sent mid-turn on this computer): plain text, no tags, no turnOrigin
+  const mid = (prompt, ts) => JSON.stringify({ type: 'attachment', timestamp: ts, attachment: { type: 'queued_command', prompt, commandMode: 'prompt' } });
+  fs.writeFileSync(f, [user('先做這個', { timestamp: '2026-12-07T01:00:00.000Z' }), mid('/deliver-report:test-report-docx 完成之後幫我製作', '2026-12-07T01:05:00.000Z')].join('\n') + '\n');
+  assert.deepStrictEqual([Past.lastSaid(f), Past.saidAtOf(f), Past.ends(f).last], ['/deliver-report:test-report-docx 完成之後幫我製作', Date.parse('2026-12-07T01:05:00.000Z'), '/deliver-report:test-report-docx 完成之後幫我製作']);
+  // the tags never come this way as yours (lib/history.js NOT_SAID_MID): left out, as before
+  fs.appendFileSync(f, mid('<command-name>/model</command-name>', '2026-12-07T01:06:00.000Z') + '\n');
+  assert.strictEqual(Past.lastSaid(f), '/deliver-report:test-report-docx 完成之後幫我製作');
+});

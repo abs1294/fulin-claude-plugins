@@ -115,3 +115,25 @@ test('another scan holding the database: this one waits for it, and does all of 
   assert.ok(sids(m.dbFile, 'KMS').has(uuid(1)), 'and its index made');
   m.done();
 });
+
+test('the ends kept are taken only when read by the rules of this version; ones of another, read again by the next scan (review 2026-12-07)', () => {
+  const m = made(); m.put(1, [you('前一句', 'C:\\proj\\a')]); m.scan();
+  const db = m.db(), row = () => SI.pastHeads(m.dbFile).find((r) => r.file === m.file(1));
+  assert.strictEqual(row().ends.v, Past.ENDS_V);
+  // as an older board's scan writes it (its rules, no v), the transcript unchanged since - and again after a scan of ours
+  for (let i = 0; i < 2; i++) {
+    db.prepare('UPDATE past_head SET ends = ? WHERE file = ?').run(JSON.stringify({ cwd: 'C:\\old', first: '舊的', last: '舊的', lastAt: 0 }), m.file(1));
+    const st = fs.statSync(m.file(1));
+    assert.strictEqual(Number(db.prepare('SELECT size FROM past_head WHERE file = ?').get(m.file(1)).size), st.size, 'size and time as they were');
+    Past.prime([row()]);
+    assert.notStrictEqual(Past.ends(m.file(1)).first, '舊的', 'not taken by a board just started');
+    m.scan();
+    assert.deepStrictEqual([row().ends.v, row().ends.last], [Past.ENDS_V, '前一句'], 'read again by the scan');
+  }
+  // a board just started (transcripts not read by it yet): of the kept ones, those of this version only
+  const kept = (n, v) => { m.put(n, [you('真的第' + n + '句', 'C:\\proj\\a')]); const st = fs.statSync(m.file(n)); return { file: m.file(n), size: st.size, mtime: st.mtimeMs, ends: Object.assign({ cwd: 'C:\\kept', first: '留著的', last: '留著的', lastAt: 0 }, v === undefined ? {} : { v }), titles: {} }; };
+  Past.prime([kept(2), kept(3, Past.ENDS_V - 1), kept(4, Past.ENDS_V)]);
+  assert.deepStrictEqual([2, 3, 4].map((n) => Past.ends(m.file(n)).first), ['真的第2句', '真的第3句', '留著的']);
+  assert.ok(!('v' in Past.ends(m.file(4))), 'given out as they were read');
+  m.done();
+});
