@@ -3871,7 +3871,15 @@ let histMore = false, histLoading = false, histReadyAt = 0;   // older items exi
 // chatGen: one more each time a conversation is opened - what comes back from before (A, then B, then A again while A's
 // load was out) is told from what this opening asked for; the conversation id alone cannot (review 2026-11-29)
 let chatGen = 0;
-let histMax = 120, histLimit = 3000;   // how many items of the conversation are asked for; grows with "load earlier"
+// One page of the conversation at a time (asked 2026-12-08: 「只從上一頁停下的位置往前讀」): the newest part is read again
+// as it grows, and each "load earlier" asks for the page before the place the last one stopped - not for more and more
+// of it from the end (3 000 items of an 815 MB conversation held the board 5.9 s, again every 3 s while watched).
+// histOlder: the earlier pages loaded, oldest first; histFrom: where in the transcript the next earlier page is read back
+// from (null: not known - a board not restarted since, which gives no place); histEdge: where the earlier pages end and
+// the newest part begins (null: no earlier page loaded)
+// histCut: the board's word for which file and which parts gone back from these were read under (server.js cut)
+let histOlder = [], histFrom = null, histEdge = null, histCut = null;
+const canEarlier = () => histMore && histFrom != null;   // what loadEarlier itself needs before it fetches anything
 let down = false;
 let confirming = false;   // the takeover confirmation is showing
 let homeShape = '';
@@ -9249,7 +9257,7 @@ async function openChat(sid, at) {
   if (active !== sid && !$('peek').hidden) closePeek();
   chatOn = sid;
   chatGen++; const gen = chatGen;
-  view = 'chat'; active = sid; items = []; histShape = ''; histMax = 120; histMore = false; histLoading = false; histLoadP = null; histReadyAt = Date.now() + 1200; confirming = false;
+  view = 'chat'; active = sid; items = []; histShape = ''; histOlder = []; histFrom = null; histEdge = null; histCut = null; histMore = false; histLoading = false; histLoadP = null; histReadyAt = Date.now() + 1200; confirming = false;
   setPlace(sid);
   $('app').classList.add('viewing');
   const main = $('main');
@@ -9271,7 +9279,7 @@ async function openChat(sid, at) {
   // set that off - it goes to the oldest that is here, and stays there. Scrolling up from there loads more, as always.)
   const first = el('button', 'btn', '↑ 最舊'); first.type = 'button'; first.title = '跳到目前載入的最上面；已經在最上面時再按一次，載入更早的對話'; first.addEventListener('click', async () => {
     // already at the top (the second press): the part before it is loaded, and you are taken to its top
-    if (scroll.scrollTop < 40 && histMore) { const gen = chatGen; say('往前載入更早的對話…'); const ok = await loadEarlier(); if (gen !== chatGen || view !== 'chat') return; if (ok) { histReadyAt = Date.now() + 1500; scroll.scrollTop = 0; } else if (histMore && histMax < histLimit) say(LOAD_FAILED, true); return; }
+    if (scroll.scrollTop < 40 && histMore) { const gen = chatGen; say('往前載入更早的對話…'); const ok = await loadEarlier(); if (gen !== chatGen || view !== 'chat') return; if (ok) { histReadyAt = Date.now() + 1500; scroll.scrollTop = 0; } else if (canEarlier()) say(LOAD_FAILED, true); return; }
     if (scroll.scrollTop < 40 && !histMore) { say('已經是這段對話最早的地方了'); return; }
     histReadyAt = Date.now() + 1500; scroll.scrollTop = 0;
   });
@@ -9824,42 +9832,166 @@ let voiceAskTimer = 0;
 const voiceNotes = new Map();   // sessionId -> {marks: [{kind: 'change' | 'doubt', from, to, done}], learn: [{heard, meant}] | null, cwd}
 const MARK_RE = /⟦([^⟦⟧｜→]*?)(→|｜)([^⟦⟧]*?)⟧/g;
 // -> {text, marks}; partial: a mark still being written at the end (while it streams) shows as the heard word
+// each mark with where in the text its word went (at) and the word (put): a button swaps that place, not the first one
+// with the same word (review 2026-12-08: 「篩選完，你看一下⟦誰選→篩選⟧」 swapped the 篩選 you said yourself)
 function voiceUnmark(t, partial) {
-  const marks = [];
-  let out = String(t || '').replace(MARK_RE, (m, a, k, b) => {
-    a = a.trim(); b = b.trim();
-    if (k === '→') { if (a && b && a.toLowerCase() !== b.toLowerCase()) marks.push({ kind: 'change', from: a, to: b }); return b || a; }   // (a change of case alone, dap→DAP: not listed)
-    if (a) marks.push({ kind: 'doubt', from: a, to: /^[?？]*$/.test(b) ? '' : b }); return a;
-  });
+  const marks = [], src = String(t || '');
+  let out = '', last = 0, x;
+  MARK_RE.lastIndex = 0;
+  while ((x = MARK_RE.exec(src))) {
+    out += src.slice(last, x.index); last = x.index + x[0].length;
+    const a = x[1].trim(), k = x[2], b = x[3].trim();
+    let put;
+    if (k === '→') {
+      put = b || a;
+      if (a && b && a.toLowerCase() !== b.toLowerCase()) marks.push({ kind: 'change', from: a, to: b, at: out.length, put });   // (a change of case alone, dap→DAP: not listed)
+      // (a change to nothing: the word left as heard - no row of its own, only its place, for the 教過 row it may be)
+      else if (a && !b) marks.push({ kind: 'blank', from: a, at: out.length, put });
+    }
+    else { put = a; if (a) marks.push({ kind: 'doubt', from: a, to: /^[?？]*$/.test(b) ? '' : b, at: out.length, put }); }
+    out += put;
+  }
+  out += src.slice(last);
   if (partial) { const i = out.lastIndexOf('⟦'); if (i >= 0 && out.indexOf('⟧', i) < 0) out = out.slice(0, i) + out.slice(i + 1).split(/→|｜/)[0]; }
+  // (a stray bracket taken out moves the places after it back by one)
+  for (const m of marks) m.at -= (out.slice(0, m.at).match(/[⟦⟧]/g) || []).length;
   return { text: out.replace(/[⟦⟧]/g, ''), marks };
+}
+// The corrections taught that the tidying did not keep to (asked 2026-12-08: taught 誰選 → session, it made 篩選 of it -
+// and not put in blindly either, a word taught can mean something else; the board finds them, lib/vocab.js notKept): each a
+// row of its own, what was taught beside what it made; the change or doubt it marked on the same word is that row now.
+// inBox: the word in the box to swap - what it changed it to, or the word as heard (doubted, or left)
+// The row takes the place of the mark it is about only - the change it made of that word to what it got, or its doubt
+// with that guess; another mark of the same word (one kept to as taught, with its 還原) stays its own row (review
+// 2026-12-08: every mark of the word went, and with a doubt its guess could no longer be put in at a press).
+function voiceTaught(marks, taught) {
+  const used = new Set();
+  const rows = (Array.isArray(taught) ? taught : []).filter((t) => t && typeof t.heard === 'string' && typeof t.meant === 'string' && t.heard && t.meant).map((t) => {
+    const how = t.kind, got = String(t.got || '');
+    // (left: one marked as changed to nothing comes first, as lib/vocab.js notKept looks at the marks first)
+    const mk = marks.find((m) => !used.has(m) && m.from === t.heard && (how === 'left' ? m.kind === 'blank' : m.kind === (how === 'changed' ? 'change' : 'doubt') && m.to === got));
+    if (mk) used.add(mk);
+    return { kind: 'taught', from: t.heard, to: t.meant, got, how, inBox: how === 'changed' && got ? got : t.heard, at: mk ? mk.at : undefined };
+  });
+  return marks.filter((m) => !used.has(m) && m.kind !== 'blank').concat(rows);
+}
+// Every place w is in s the way notKept finds it (lib/vocab.js swapWord): a whole word where its edge is a letter or a
+// digit, and not inside a `keep` already there - taught 設定 → 設定檔, the 設定 of 設定檔 is not one (review 2026-12-08:
+// the first place it was swapped made 設定檔檔, and get → git made "getting" gitting)
+function voiceWordAll(s, w, keep) {
+  const A = /[A-Za-z0-9]/, head = A.test(w[0]), tail = A.test(w[w.length - 1]), kept = [], out = [];
+  if (!w) return out;
+  if (keep && keep !== w && keep.includes(w)) for (let k = s.indexOf(keep); k >= 0; k = s.indexOf(keep, k + keep.length)) kept.push([k, k + keep.length]);
+  for (let i = s.indexOf(w); i >= 0; i = s.indexOf(w, i + 1)) {
+    const b = i > 0 ? s[i - 1] : '', a = s[i + w.length] || '';
+    if ((head && b && A.test(b)) || (tail && a && A.test(a))) continue;
+    if (kept.some(([x, y]) => i >= x && i + w.length <= y)) continue;
+    out.push(i);
+  }
+  return out;
+}
+// the word a row swaps in the box, and the word kept aside when looking for it
+const voiceWordOf = (m) => (m.kind === 'taught' ? m.inBox : m.kind === 'change' ? m.to : m.from);
+const voiceKeepOf = (m) => (m.kind === 'taught' ? m.to : undefined);
+// Where in the box each row's word is (pos), from where its mark's word went (off: where the mic's words start in the box);
+// a word left as heard: the first place that is not another mark's. Kept as a place, not as which of the word's places it
+// is: deleting or typing the same word before it changed which one that was, and the row swapped another (review
+// 2026-12-08: the later 篩選 deleted, 換成 session made 篩選完 session完)
+function voicePlace(marks, full, off) {
+  const taken = marks.filter((m) => m.at != null).map((m) => off + m.at);
+  for (const m of marks) {
+    const all = voiceWordAll(full, voiceWordOf(m), voiceKeepOf(m));
+    const i = m.at != null ? all.indexOf(off + m.at) : all.findIndex((p) => p >= off && !taken.includes(p));
+    m.pos = i >= 0 ? all[i] : undefined;
+    m.gpos = m.pos;   // (the same place in what the mic gave - voice.given is the box as filled: its own, moved only by swaps)
+  }
+}
+// The box changed since the places were taken (n.seen: the box then): every place moved by what was typed or deleted
+// before it; one whose word was typed over or into is gone. Followed on every edit (the box's input), where the caret
+// says where the edit ended: what you type or delete ends there, so the same word next to it is not taken for it (review
+// 2026-12-08: 篩選篩選 with the first deleted, the row of the first swapped the second). Without a caret that fits (the box
+// changed by the page, or several edits seen at once): what the two have the same at the start and the end - several edits
+// apart count as one stretch across them, a row inside it gone, never moved to the wrong word.
+function voiceFollow(n, now, caret) {
+  const was = n.seen;
+  if (typeof was !== 'string' || was === now) { n.seen = now; return; }
+  const d = now.length - was.length;
+  let p = 0, end;
+  if (Number.isInteger(caret) && caret <= now.length && caret - d >= 0 && caret - d <= was.length && now.slice(caret) === was.slice(caret - d)) {
+    end = caret - d; const lim = Math.min(end, caret); while (p < lim && was[p] === now[p]) p++;
+  } else {
+    while (p < was.length && p < now.length && was[p] === now[p]) p++;
+    let e = 0; while (e < was.length - p && e < now.length - p && was[was.length - 1 - e] === now[now.length - 1 - e]) e++;
+    end = was.length - e;
+  }
+  for (const m of n.marks) {
+    if (m.done || m.pos == null) continue;
+    const w = voiceWordOf(m).length;
+    if (m.pos + w <= p) continue;
+    m.pos = m.pos >= end ? m.pos + d : undefined;
+  }
+  n.seen = now;
 }
 function drawVoiceNotes() {
   const s = cur(), foot = $('foot'), box = foot && foot.querySelector('.voice-marks'); if (!s || !box) return;
   const n = voiceNotes.get(s.sessionId), marks = n ? n.marks.filter((m) => !m.done) : [], learn = n && n.learn && n.learn.length ? n.learn : null;
   box.textContent = ''; box.hidden = !marks.length && !learn; if (box.hidden) return;
   const ta = foot.querySelector('.composer textarea');
-  // a word in the box swapped (the first place it is), kept as the draft as typing is; the mic's words remembered as given
-  // with it, so an undo is not later offered as a correction to learn
-  const swap = (from, to) => {
-    if (!ta) return false; const i = ta.value.indexOf(from); if (i < 0) { say('輸入框裡已經找不到「' + from + '」', true); return false; }
-    ta.value = ta.value.slice(0, i) + to + ta.value.slice(i + from.length); ta.dispatchEvent(new Event('input', { bubbles: true }));
-    if (voice.given && voice.given.sid === s.sessionId) voice.given.text = String(voice.given.text).replace(from, () => to);
+  // a word in the box swapped (the row's own place among that word's places as words - voiceWordAll, voicePlace; a taught
+  // row's meant already around it not taken for it), kept as the draft as typing is; the mic's words remembered as given with it, so an undo is not later
+  // offered as a correction to learn
+  // (the row's own place - voicePlace, followed through what you typed since - while its word is still there; gone, it
+  // is said so and nothing is changed: not the first place of the word, which is another one)
+  // (still a whole word there, as the row's word is found: "get" made "gets" is not one - review 2026-12-08)
+  const placeOf = (m, w) => { if (!ta || !n) return -1; voiceFollow(n, ta.value); const i = m.pos; return i != null && voiceWordAll(ta.value, w, voiceKeepOf(m)).includes(i) ? i : -1; };
+  // every edit of the box followed as it is made (voiceFollow, with the caret), once per box
+  // (the caret only for an edit of yours - a beforeinput comes first; the page setting the box leaves the caret at its end,
+  // which says nothing of where it changed - review 2026-12-08: a ［圖1］ taken away made every row after it gone)
+  if (ta && !ta.__voiceFollow) {
+    ta.__voiceFollow = true;
+    ta.addEventListener('beforeinput', () => { ta.__voiceYours = true; });
+    ta.addEventListener('input', () => { const yours = ta.__voiceYours; ta.__voiceYours = false; const c = cur(), nn = c && voiceNotes.get(c.sessionId); if (nn && nn.marks && nn.marks.length) voiceFollow(nn, ta.value, yours && ta.selectionStart === ta.selectionEnd ? ta.selectionEnd : undefined); });
+  }
+  const gone = (w) => say('輸入框裡已經找不到那一處「' + w + '」（你改過那裡）：請自己改', true);
+  const swap = (m, from, to) => {
+    const keep = voiceKeepOf(m);
+    if (!ta) return false; const i = placeOf(m, from);
+    if (i < 0) { gone(from); return false; }
+    // (the other rows' words after it move by what the swap changed - before the box's own input is told, which then finds
+    // nothing changed)
+    const dl = to.length - from.length, v = ta.value.slice(0, i) + to + ta.value.slice(i + from.length);
+    for (const x of n.marks) if (x !== m && !x.done && x.pos != null && x.pos > i) x.pos += dl;
+    m.pos = undefined; n.seen = v;
+    // what the mic gave, swapped at the row's own place in it (not found again by count: you may have changed the box -
+    // review 2026-12-08, a given of 「session完，篩選」 offered 篩選 → session to learn)
+    if (voice.given && voice.given.sid === s.sessionId) {
+      const g = String(voice.given.text), j = m.gpos;
+      if (j != null && g.slice(j, j + from.length) === from) { voice.given.text = g.slice(0, j) + to + g.slice(j + from.length); for (const x of n.marks) if (x !== m && x.gpos != null && x.gpos > j) x.gpos += dl; }
+    }
+    m.gpos = undefined;
+    ta.value = v; ta.dispatchEvent(new Event('input', { bubbles: true }));
     return true;
   };
   const btn = (label, cls, fn) => { const b = el('button', 'btn small' + (cls ? ' ' + cls : ''), label); b.type = 'button'; b.addEventListener('click', fn); return b; };
   const done = (m) => { m.done = true; drawVoiceNotes(); };
   const pair = (a, b) => { const w = el('span', 'vm-pair'); w.append(el('span', 'vm-chip heard', a), el('span', 'vm-arrow', '→'), el('span', 'vm-chip meant', b)); return w; };
   for (const m of marks) {
-    const row = el('div', 'vm-row' + (m.kind === 'doubt' ? ' doubt' : ''));
-    if (m.kind === 'change') {
+    const row = el('div', 'vm-row' + (m.kind === 'change' ? '' : ' doubt'));
+    if (m.kind === 'taught') {
+      // a correction taught that it did not keep to (voiceTaught): what was taught beside what it made, yours to pick
+      const t = el('span', 'vm-txt'); t.append(el('span', 'vm-lbl', '教過'), pair(m.from, m.to), el('span', 'vm-note', m.how === 'changed' ? '這句改成了「' + m.got + '」' : m.how === 'doubt' ? (m.got ? '這句覺得可能是「' + m.got + '」' : '這句覺得說不通') : '這句沒照改'));
+      row.append(t, btn('換成「' + m.to + '」', 'primary', () => { if (swap(m, m.inBox, m.to)) done(m); }));
+      // (a doubt with a guess: the guess can still be put in at a press, as on its own row)
+      if (m.how === 'doubt' && m.got && m.got.toLowerCase() !== m.to.toLowerCase()) row.append(btn('換成「' + m.got + '」', '', () => { if (swap(m, m.inBox, m.got)) done(m); }));
+      row.append(btn('沒錯', 'quiet', () => done(m)));
+    } else if (m.kind === 'change') {
       const t = el('span', 'vm-txt'); t.append(el('span', 'vm-lbl', '已改'), pair(m.from, m.to));
-      row.append(t, btn('還原', '', () => { if (swap(m.to, m.from)) done(m); }), btn('沒問題', 'quiet', () => done(m)));
+      row.append(t, btn('還原', '', () => { if (swap(m, m.to, m.from)) done(m); }), btn('沒問題', 'quiet', () => done(m)));
     } else {
       const t = el('span', 'vm-txt'); t.append(el('span', 'vm-lbl', '可能聽錯'), el('span', 'vm-chip heard', m.from), el('span', 'vm-note', m.to ? '說不通，猜是「' + m.to + '」' : '在這句裡說不通'));
       row.append(t);
-      if (m.to) row.append(btn('換成「' + m.to + '」', 'primary', () => { if (swap(m.from, m.to)) done(m); }));
-      row.append(btn('選取自己改', 'quiet', () => { if (!ta) return; const i = ta.value.indexOf(m.from); if (i < 0) return say('輸入框裡已經找不到「' + m.from + '」', true); ta.focus(); ta.setSelectionRange(i, i + m.from.length); done(m); }), btn('沒錯', 'quiet', () => done(m)));
+      if (m.to) row.append(btn('換成「' + m.to + '」', 'primary', () => { if (swap(m, m.from, m.to)) done(m); }));
+      row.append(btn('選取自己改', 'quiet', () => { if (!ta) return; const i = placeOf(m, m.from); if (i < 0) return gone(m.from); ta.focus(); ta.setSelectionRange(i, i + m.from.length); done(m); }), btn('沒錯', 'quiet', () => done(m)));
     }
     box.append(row);
   }
@@ -10197,7 +10329,7 @@ async function voiceFinish() {
   if (failed) say(failed, true);
   if (!heard || prefs().voiceTidy === false) { voice.state = ''; voice.unlockFocus = true; if (heard) voicePut(voiceJoin(base, heard), true); voiceLockNow(); return; }
   voice.state = 'tidying'; voiceLockNow();
-  let text = '', why = '';
+  let text = '', why = '', taught = [];
   const ctl = typeof AbortController === 'function' ? new AbortController() : null, timer = ctl ? setTimeout(() => ctl.abort(), 40000) : 0;
   try {
     const res = await fetch('/api/tidy', { method: 'POST', headers: { 'x-board-token': TOKEN, 'content-type': 'application/json' }, body: JSON.stringify({ text: heard, context: Object.assign(voiceContext(voice.sid), { alts: voice.alts || [] }) }), signal: ctl ? ctl.signal : undefined });
@@ -10210,7 +10342,7 @@ async function voiceFinish() {
         while ((i = buf.indexOf('\n')) >= 0) {
           const line = buf.slice(0, i); buf = buf.slice(i + 1); let j; try { j = JSON.parse(line); } catch (e) { continue; }
           if (typeof j.d === 'string') voicePut(voiceJoin(base, voiceUnmark(j.d, true).text), false);
-          else if (j.done) text = String(j.text || '');
+          else if (j.done) { text = String(j.text || ''); taught = Array.isArray(j.taught) ? j.taught : []; }
           else if (j.error) why = j.error;
         }
       }
@@ -10219,11 +10351,21 @@ async function voiceFinish() {
   clearTimeout(timer);
   // not tidied: the words as heard stay, so nothing said is lost
   if (!text) { text = heard; say('沒有排版，保留聽到的原話：' + (why || '沒有結果'), true); }
-  else { const um = voiceUnmark(text); text = um.text; if (!voice.target) voiceNotes.set(voice.sid, { marks: um.marks, learn: null }); }
+  else {
+    const um = voiceUnmark(text); text = um.text;
+    // (each row's place among the same words in the box: the mic's words start where what was in the box before ends)
+    if (!voice.target) { const marks = voiceTaught(um.marks, taught), j = voiceJoin(base, text); voicePlace(marks, voiceFull(j), j.length - text.length); voiceNotes.set(voice.sid, { marks, learn: null, seen: voiceFull(j) }); }
+  }
   voicePut(voiceJoin(base, text), true);
   // what the mic gave you: if you change it before sending, those changes are learned (lib/vocab.js) - the conversation's
   // box only (a question card's answer has no 提醒 list, and is not sent from that box)
-  if (!voice.target) { drawVoiceNotes(); voice.given = { sid: voice.sid, text: voiceFull(voiceJoin(base, text)) }; }
+  if (!voice.target) {
+    drawVoiceNotes(); voice.given = { sid: voice.sid, text: voiceFull(voiceJoin(base, text)) };
+    // (rows kept from before - the tidying did not make new ones: their places in what the mic gave are where they are in
+    // the box now, the box being what it gave - review 2026-12-08)
+    const nn = voiceNotes.get(voice.sid), c = cur(), ta = c && c.sessionId === voice.sid && $('foot') && $('foot').querySelector('.composer textarea');
+    if (nn && nn.marks) { if (ta) voiceFollow(nn, ta.value); for (const m of nn.marks) m.gpos = ta && ta.value === voice.given.text ? m.pos : undefined; }
+  }
   voice.state = ''; voice.unlockFocus = true; voiceLockNow();
 }
 // a drag that carries files (or may: a Mac screenshot dragged from its thumbnail can say so only by its items)
@@ -10887,14 +11029,19 @@ async function jumpToReply(sid, id, needle) {
   const gen = chatGen;
   const find = () => document.querySelector('#col [data-id="' + CSS.escape(id) + '"]');
   let target = find();
-  for (let i = 0; !target && histMore && i < 8; i++) {
-    say('往前載入更早的對話…');
+  // (page by page until it is there or the start is reached - not 8 presses: those were sized for "load earlier" asking
+  // three times as many each time, up to 3 000; a page is 120 now, and 8 reached 1 080 only - review 2026-12-08)
+  // (no count either - 5 000 pages was a limit still: each page taken starts before the last, so the start is reached;
+  // one not taken ends it below - review 2026-12-08)
+  while (!target && histMore) {
+    say('往前載入更早的對話…（已載入 ' + sep(items.length) + ' 則）');
     const ok = await loadEarlier();
     if (gen !== chatGen || view !== 'chat') return;   // another conversation (or this one again) was opened meanwhile: not jumped about in
-    if (!ok) { if (histMore && histMax < histLimit) return say(LOAD_FAILED, true); break; }
+    if (!ok) { if (canEarlier()) return say(LOAD_FAILED, true); break; }
     target = find();
   }
-  if (!target) { say('找不到那一則回覆：可能太早，超出看板能載入的範圍了', true); return; }
+  // (read back page by page to the start now - review 2026-12-08: "too early to load" no longer is a reason)
+  if (!target) { say(histMore ? '找不到那一則回覆：已往前載入 ' + sep(items.length) + ' 則還沒找到，再按一次會接著往前找' : '找不到那一則回覆：載到這個對話的最前面都沒有，可能已經不在對話裡（例如「編輯重送」放棄掉的那段）', true); return; }
   if (matchMedia('(max-width: 900px)').matches) closePeek();   // a narrow window: the panel stands over the conversation
   histReadyAt = Date.now() + 1500;   // the jump itself must not set off loading what came before
   for (const old of document.querySelectorAll('#col mark.hit')) old.replaceWith(...old.childNodes);
@@ -10934,14 +11081,14 @@ function jumpToMine() {
   // None of yours in what is loaded (the newest 120 can all be its tool calls - asked 2026-11-29): load earlier first,
   // and say there are none only when the whole conversation is in
   if (!list.length) {
-    if (histMore && histMax < histLimit) { earlierThen(jumpToMine); return; }
+    if (canEarlier()) { earlierThen(jumpToMine); return; }
     return say(histMore ? '這一頁能載入的範圍裡沒有你說的話' : '這段對話裡還沒有你說的話');
   }
   let target = null;
   for (const x of list) if (x.top < sc.scrollTop - 4) target = x;
   if (!target) {
     // Nothing of yours above here in what is loaded: fetch what came before, then go on from the same place.
-    if (histMore && histMax < histLimit) { earlierThen(jumpToMine); return; }
+    if (canEarlier()) { earlierThen(jumpToMine); return; }
     flash(list[0].e); return say(histMore ? '這已經是這一頁能載入的最早一則' : '這是這段對話裡你最早的一則');
   }
   sc.scrollTop = target.top;
@@ -10964,7 +11111,7 @@ function jumpShow() {
   const atEnd = sc.scrollTop >= sc.scrollHeight - sc.clientHeight - 4;
   const atTop = sc.scrollTop < 40;
   const list = myMessages();
-  const canLoad = histMore && histMax < histLimit;   // what loadEarlier itself needs before it fetches anything
+  const canLoad = canEarlier();   // what loadEarlier itself needs before it fetches anything
   const set = (id, show) => { const b = $(id); if (b && b.hidden === show) b.hidden = !show; };
   set('jmpNew', !atEnd);
   set('jmpNext', !atEnd && list.some((x) => x.top > sc.scrollTop + 4));
@@ -11475,13 +11622,13 @@ function redraw(more) {
   // Only the recent end of a conversation is loaded (a transcript can be hundreds of megabytes). Earlier parts on request.
   if (more) {
     const box = el('div', 'more');
-    if (histMax < histLimit) {
+    if (histFrom != null) {
       // Normally not needed: scrolling up here loads them. It is what shows that more exist, and the way when the page is too short to scroll.
       const b = ld(el('button', 'btn', histLoading ? '載入中…' : '載入更早的對話')); b.type = 'button'; b.disabled = histLoading;
       b.title = '目前載入最近 ' + sep(items.length) + ' 則。往上捲到這裡會自己往前載入';
       b.addEventListener('click', loadEarlier);
       box.append(b);
-    } else box.append('已載入最近 ' + sep(items.length) + ' 則，這是這一頁的上限。更早的請在終端機用 claude --resume 開這個對話來看');
+    } else box.append('已載入最近 ' + sep(items.length) + ' 則。看板程式更新過、還沒重啟，重啟看板後才能載入更早的對話');
     col.append(box);
   }
   if (!items.length && !more) col.append(el('div', 'more', cur() && cur().owner === 'board' ? '在下面輸入第一則訊息' : '這個 session 還沒有對話'));
@@ -11805,22 +11952,41 @@ function drawNext() {
 let histLoadP = null;
 function loadEarlier() {
   if (histLoading && histLoadP) return histLoadP;
-  if (histLoading || !histMore || histMax >= histLimit || view !== 'chat') return Promise.resolve(false);
-  const gen = chatGen, was = histMax;
+  if (histLoading || !canEarlier() || view !== 'chat') return Promise.resolve(false);
+  const gen = chatGen, sid = active, at = histFrom, edge0 = histEdge, cut0 = histCut;
   histLoading = true;
   const b = document.querySelector('#col .more button');
   if (b) { b.disabled = true; b.textContent = '載入中…'; ld(b); }
-  histMax = Math.min(histMax * 3, histLimit);
   const mine = (async () => {
     let ok = false;
-    try { ok = await loadHistory(false, false, true); } catch (e) { ok = false; }
-    // (another conversation opened meanwhile: its own loading and counts are its own, not put back from this one)
+    try {
+      // the page before the place the last one stopped (lib/history.js readHistory before)
+      const r = await api('/api/messages?sid=' + encodeURIComponent(sid) + '&before=' + at);
+      // (taken only if nothing moved meanwhile: another conversation opened, or the newest part read again from another
+      // place - the next press asks again)
+      // (nor if it was read under another cut: gone back from meanwhile - the next reading of the newest part lets the pages go)
+      // (the first earlier page, while a conversation in a terminal grows: the newest page read again meanwhile starts later
+      // now - this page is still the one before `at`, and the newest part is read from `at` on (after=), so it is taken;
+      // review 2026-12-08: it was said not to have loaded, 「載入更早的對話失敗」)
+      // (and the cut the page shows still the one when it was asked: a reading meanwhile that met another file - its cut
+      // taken as it is while no earlier pages are on the page - leaves `at` a place in the old one; review 2026-12-08)
+      const still = histEdge === edge0 && (histFrom === at || edge0 == null) && histCut === cut0;
+      if (r.ok && typeof r.data.from === 'number' && r.data.from < at && sid === active && gen === chatGen && still && r.data.cut === histCut) {
+        if (histEdge == null) histEdge = at;   // the newest part is read from here on, from now
+        histOlder = (r.data.items || []).concat(histOlder); histFrom = r.data.from; histMore = !!r.data.more;
+        ok = await loadHistory(false, false, true);
+      }
+      // (read under another cut: gone back from meanwhile - the pages on the page let go and the newest read again now, not
+      // left for the next reading, which a conversation not working does not have; review 2026-12-08)
+      else if (r.ok && typeof r.data.cut === 'string' && r.data.cut !== histCut && sid === active && gen === chatGen && still) {
+        histOlder = []; histEdge = null; histFrom = null; histCut = r.data.cut; histShape = '';
+        ok = await loadHistory(false, false, false);
+      }
+    } catch (e) { ok = false; }
+    // (another conversation opened meanwhile: its own loading is its own, not put back from this one)
     // (only this load's own: not one of a later opening, nor a later load of the same opening)
     if (gen !== chatGen || histLoadP !== mine) return false;
     histLoading = false; histLoadP = null;
-    // (back to what is on the page, not below it: a read of the same conversation meanwhile may have drawn the bigger
-    // part already, and asking for less on the next read would take it away again - review 2026-11-29)
-    if (!ok) histMax = Math.min(histMax, Math.max(was, items.length));
     const again = document.querySelector('#col .more button');
     if (again) { again.disabled = false; again.textContent = '載入更早的對話'; }
     return ok;
@@ -11839,20 +12005,62 @@ const localSent = new WeakSet();   // the messages on the page that came from he
 const sameText = (a) => String(a || '').replace(/\s+/g, ' ').trim();
 // the transcript's copy may carry more around it (after a "!" command, what it printed comes first)
 const saysSame = (recorded, sent) => { const u = sameText(recorded); return u === sent || (!!sent && u.endsWith(sent)); };
+// The part between where the earlier pages end (edge) and where the newest part was read back to (from), a page at a time
+// (before and after together: lib/history.js readHistory); null when it could not be had whole - the board did not
+// answer, something moved, or more than 25 pages (3 000 messages) of it
+let histFilling = null;   // that reading while it goes on, {sid, gen, p}: one at a time, for the conversation it is of
+// (only a reading of the same conversation, opened the same time, waits for it: another one opened meanwhile reads at once,
+// not held by the first one's requests - review 2026-12-08, Codex)
+const histFillOf = (sid, gen) => (histFilling && histFilling.sid === sid && histFilling.gen === gen ? histFilling.p : null);
+async function histGap(sid, gen, edge, from) {
+  const parts = []; let at = from;
+  for (let k = 0; k < 25 && at > edge; k++) {
+    let r; try { r = await api('/api/messages?sid=' + encodeURIComponent(sid) + '&before=' + at + '&after=' + edge); } catch (e) { return null; }
+    if (!r.ok || sid !== active || gen !== chatGen || r.data.cut !== histCut || typeof r.data.from !== 'number' || !(r.data.from < at) || r.data.from < edge) return null;
+    parts.unshift(r.data.items || []); at = r.data.from;
+    if (!r.data.more) break;
+  }
+  return at === edge ? [].concat(...parts) : null;
+}
 // Resolves false when nothing came (the board did not answer, or another conversation was opened meanwhile), else true.
 async function loadHistory(jump, guard, keepPlace) {
   const sid = active, gen = chatGen;
   if (!sid) return false;
+  // (the part between being read: this reading comes after it, from where it put the edge)
+  { const f = histFillOf(sid, gen); if (f) { await f; if (sid !== active || gen !== chatGen) return false; } }
   let r;
-  try { r = await api('/api/messages?sid=' + encodeURIComponent(sid) + '&max=' + histMax); } catch (e) { return false; }
-  if (sid !== active || gen !== chatGen || !r.ok) return false;
-  const got = r.data.items || [];
-  histMore = !!r.data.more;
-  if (guard && !r.data.more && got.length < items.filter((i) => i.role !== 'error').length) return true;   // (the transcript a moment behind: what is drawn stays)
-  const shape = got.length + ':' + (got.length ? got[got.length - 1].id : '') + ':' + r.data.more;
+  // the newest part: the newest page, or - earlier pages on the page - all from where they end (lib/history.js after)
+  const edge = histEdge;
+  try { r = await api('/api/messages?sid=' + encodeURIComponent(sid) + (edge != null ? '&after=' + edge : '')); } catch (e) { return false; }
+  if (sid !== active || gen !== chatGen || !r.ok || edge !== histEdge) return false;
+  // gone back from since the earlier pages were read (編輯重送, here or in another tab), or another file: those pages show
+  // the way gone back from - let go, and the newest page read again (review 2026-12-08)
+  if (edge != null && r.data.cut !== histCut) { histOlder = []; histEdge = null; histFrom = null; histCut = r.data.cut; return loadHistory(jump, guard, keepPlace); }
+  histCut = r.data.cut;
+  let got = r.data.items || [];
+  const from = typeof r.data.from === 'number' ? r.data.from : null;
+  if (edge == null) { histFrom = from; histMore = !!r.data.more; }
+  else if (from === edge) got = histOlder.concat(got);
+  // (not read back to where the earlier pages end in one go, the messages fewer than it reads at once: too many megabytes
+  // between - the newest part reads 32 MB at most, a few long replies (review 2026-12-08: 2 of 600 KB let the pages go).
+  // The part between is read page by page and put after them, and the newest part is read from where it starts now.)
+  else if (from != null && from > edge && got.length < (r.data.max || 1000)) {
+    // (another reading began on it first: this one waits for it and reads again from where it put the edge - not "nothing
+    // came", which a "load earlier" waiting on it said as a failure; review 2026-12-08)
+    { const f = histFillOf(sid, gen); if (f) { await f; return sid === active && gen === chatGen ? loadHistory(jump, guard, keepPlace) : false; } }
+    const p = histGap(sid, gen, edge, from), mine = { sid, gen, p }; histFilling = mine;
+    let gap = null; try { gap = await p; } finally { if (histFilling === mine) histFilling = null; }
+    if (sid !== active || gen !== chatGen || edge !== histEdge) return false;
+    if (gap) { histOlder = histOlder.concat(gap); histEdge = from; got = histOlder.concat(got); }
+    else { histOlder = []; histEdge = from; histFrom = from; histMore = !!r.data.more; }
+  }
+  // (more came since they were loaded than it reads at once, 1 000: they are let go, and what it read is the newest part
+  // from now on, read from where it starts - not the newest 120 again (review 2026-12-08) - with "load earlier" from there)
+  else { histOlder = []; histEdge = from; histFrom = from; histMore = !!r.data.more; }
+  if (guard && !histMore && got.length < items.filter((i) => i.role !== 'error').length) return true;   // (the transcript a moment behind: what is drawn stays)
+  const shape = got.length + ':' + (got.length ? got[0].id + ':' + got[got.length - 1].id : '') + ':' + histMore;
   if (shape === histShape) return true;
   histShape = shape;
-  if (r.data.limit) histLimit = r.data.limit;
   const sc = $('scroll');
   const fromBottom = sc ? sc.scrollHeight - sc.scrollTop : 0;
   const stick = !keepPlace && (jump || nearBottom());
@@ -11878,7 +12086,7 @@ async function loadHistory(jump, guard, keepPlace) {
     const i = all.findIndex((x) => x.getBoundingClientRect().bottom > top);
     if (i >= 0) anchors = all.slice(i, i + 5).map((e) => ({ id: e.dataset.id, off: e.getBoundingClientRect().top - top }));
   }
-  redraw(r.data.more);
+  redraw(histMore);
   if (stick) toBottom();
   else if (keepPlace && sc) sc.scrollTop = sc.scrollHeight - fromBottom;
   else if (anchors.length && sc) {

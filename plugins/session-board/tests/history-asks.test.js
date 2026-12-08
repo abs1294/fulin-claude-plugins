@@ -40,6 +40,26 @@ test('a question stopped before it was shown (a hook, input not taken) is not dr
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
 
+test('an earlier page whose last question was stopped, the refusal on the page already loaded: still not drawn (review 2026-12-08)', () => {
+  const d = tmpDir('sb-asks-'), f = path.join(d, 't.jsonl');
+  const said = (i) => L({ type: 'user', uuid: 's' + i, message: { role: 'user', content: '問' + i } });
+  // (the page stops at 問500, said while the question was out: the refusal after it is on the page already loaded)
+  const lines = [said(0), ask(1, 'h1', '被擋下的'), said(500), result(1, 'h1', 'PreToolUse:AskUserQuestion hook error: [提問自省]', true)];
+  for (let i = 1; i <= 120; i++) lines.push(said(i));
+  fs.writeFileSync(f, lines.join('\n') + '\n');
+  try {
+    const p1 = H.readHistory(f, { max: 120 });
+    assert.strictEqual(p1.items.length, 120); assert.ok(p1.more);
+    const p2 = H.readHistory(f, { max: 120, before: p1.from });
+    assert.deepStrictEqual(p2.items.map((x) => x.role === 'ask' ? 'ask' : x.text), ['問0', '問500']);
+    // one that was answered, its result on the later page: drawn
+    lines[3] = result(1, 'h1', 'User has answered your questions: "被擋下的"="甲"');
+    fs.writeFileSync(f, lines.join('\n') + '\n');
+    const q1 = H.readHistory(f, { max: 120 });
+    assert.strictEqual(H.readHistory(f, { max: 120, before: q1.from }).items.filter((x) => x.role === 'ask').length, 1);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
 test('a question still waiting for you (no result yet) is drawn', () => {
   const d = tmpDir('sb-asks-'), f = path.join(d, 't.jsonl');
   fs.writeFileSync(f, ask(1, 'w1', '還在等你回答的'));
@@ -91,4 +111,22 @@ test('stopped on a refused step: waits for you until you say something after it 
   assert.strictEqual(w([said('寄信'), res(den, true), ans, summary]), 'Destructive or Unwanted Actions', 'a compaction after it');
   assert.strictEqual(w([said('寄信'), res(den, true), ans, summary, said('我授權你寄')]), '', 'you spoke after the compaction');
   assert.strictEqual(w([said('寄信'), use('a', 'm1'), r2('a', den, true), L({ type: 'assistant' }), r2('b', 'done', false)]), 'Destructive or Unwanted Actions', 'an assistant line with no message');
+});
+
+test('the refusal of an earlier page\'s question on a line that runs past the megabyte looked through after it: read whole, the question still not drawn (review 2026-12-08)', () => {
+  const d = tmpDir('sb-asks-'), f = path.join(d, 't.jsonl');
+  const said = (i) => L({ type: 'user', uuid: 's' + i, message: { role: 'user', content: '問' + i } });
+  const filler = L({ type: 'assistant', uuid: 'f1', message: { content: [{ type: 'text', text: 'x'.repeat(1000 * 1000) }] } });
+  const refusal = result(1, 'h1', 'PreToolUse:AskUserQuestion hook error: [提問自省] ' + 'y'.repeat(200 * 1000), true);
+  const head = [said(0), ask(1, 'h1', '被擋下的'), said(500)].join('\n') + '\n';
+  const lines = [said(0), ask(1, 'h1', '被擋下的'), said(500), filler, refusal];
+  for (let i = 1; i <= 5; i++) lines.push(said(i));
+  fs.writeFileSync(f, lines.join('\n') + '\n');
+  try {
+    const before = Buffer.byteLength(head);
+    const at = before + Buffer.byteLength(filler) + 1;
+    assert.ok(at < before + 1024 * 1024 && at + Buffer.byteLength(refusal) > before + 1024 * 1024, 'the refusal starts within the megabyte and ends past it');
+    const p = H.readHistory(f, { max: 120, before });
+    assert.deepStrictEqual(p.items.map((x) => x.role === 'ask' ? 'ask' : x.text), ['問0', '問500']);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });

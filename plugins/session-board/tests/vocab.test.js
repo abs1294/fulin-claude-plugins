@@ -224,3 +224,47 @@ test('a correction remembers the recognizer it was learned with; the tidying is 
   assert.deepStrictEqual([c.meant, c.by, c.mine], ['crontab', ['local'], true]);
   assert.ok(V.fixes(40, f, 'browser').some((x) => x.heard === 'Crown'), 'yours now: given to every recognizer');
 });
+
+test('the corrections taught that the tidying did not keep to are found, not put in for it (asked 2026-12-08: 誰選 → session; then 「還是要根據語意來做分析套用」)', () => {
+  const fx = [{ heard: '誰選', meant: 'session' }, { heard: '哥特', meant: 'git' }];
+  const K = (t, f = fx) => V.notKept(t, f).map((x) => [x.heard, x.meant, x.got, x.kind]);
+  // changed to something else (as it did), doubted with another guess or none, left as heard
+  assert.deepStrictEqual(K('你看一下應收保證票的⟦誰選→篩選⟧'), [['誰選', 'session', '篩選', 'changed']]);
+  assert.deepStrictEqual(K('這個⟦誰選｜篩選⟧'), [['誰選', 'session', '篩選', 'doubt']]);
+  assert.deepStrictEqual(K('這個⟦誰選｜?⟧怪怪的'), [['誰選', 'session', '', 'doubt']]);
+  assert.deepStrictEqual(K('這個誰選怪怪的，哥特 push，哥特 pull'), [['誰選', 'session', '誰選', 'left'], ['哥特', 'git', '哥特', 'left']]);
+  // kept to (changed, or a doubt whose guess is what was taught), other marks, words not taught: nothing
+  assert.deepStrictEqual(K('這個⟦誰選→session⟧和⟦單原→單元⟧，⟦哥特｜git⟧'), []);
+  assert.deepStrictEqual(K('沒有要改的'), []);
+  // longest first; one character heard is not looked for
+  assert.deepStrictEqual(K('誰選擇', [{ heard: '誰選', meant: 'session' }, { heard: '誰選擇', meant: '篩選' }]), [['誰選擇', '篩選', '誰選擇', 'left']]);
+  assert.deepStrictEqual(K('不要動', [{ heard: '不', meant: '補' }]), []);
+  // nothing taught or given; a text holding the stand-ins' characters is not looked into outside its marks
+  assert.deepStrictEqual([K('誰選', []), V.notKept('誰選'), K('誰選' + String.fromCharCode(0xE001)), K('⟦誰選→篩選⟧' + String.fromCharCode(0xE001))], [[], [], [], [['誰選', 'session', '篩選', 'changed']]]);
+  // a word written with letters: whole words only (review 2026-12-08: get → git found "getting"); the case as taught
+  const en = [{ heard: 'get', meant: 'git' }, { heard: 'Crown', meant: 'cron' }];
+  assert.deepStrictEqual(K('getting together, Crowned, crown', en), []);
+  assert.deepStrictEqual(K('跑get指令、Crown 一下、get2', en), [['get', 'git', 'get', 'left'], ['Crown', 'cron', 'Crown', 'left']]);
+  // a meant already there that holds a word heard is not that word left (cron → crontab: "crontab" is not cron left)
+  assert.deepStrictEqual(K('crontab 跑一下', [{ heard: 'cron', meant: 'crontab' }]), []);
+  assert.deepStrictEqual(K('設定檔開一下', [{ heard: '設定', meant: '設定檔' }]), []);
+  assert.deepStrictEqual(K('設定檔開一下，設定也是', [{ heard: '設定', meant: '設定檔' }]), [['設定', '設定檔', '設定', 'left']]);
+  assert.deepStrictEqual(K('session-board 的誰選'), [['誰選', 'session', '誰選', 'left']]);
+  // longest first holds for one kept aside as well (review 2026-12-08: a meant kept first hid a longer word heard)
+  assert.deepStrictEqual(K('crontab job 跑', [{ heard: 'cron', meant: 'crontab' }, { heard: 'crontab job', meant: 'cronjob' }]), [['crontab job', 'cronjob', 'crontab job', 'left']]);
+  assert.deepStrictEqual(K('設定檔', [{ heard: '設定', meant: '設定檔' }, { heard: '設定檔', meant: '組態檔' }]), [['設定檔', '組態檔', '設定檔', 'left']]);
+  // each word and what it became once
+  assert.deepStrictEqual(K('⟦誰選→篩選⟧和⟦誰選→篩選⟧，⟦誰選→選擇⟧'), [['誰選', 'session', '篩選', 'changed'], ['誰選', 'session', '選擇', 'changed']]);
+  // the case the only difference: kept to, as the page reads it (review 2026-12-08); a mark with nothing after the arrow: left
+  assert.deepStrictEqual(K('⟦誰選→Session⟧、⟦哥特｜GIT⟧'), []);
+  assert.deepStrictEqual(K('這個⟦誰選→⟧'), [['誰選', 'session', '誰選', 'left']]);
+  // more than 128 taught: the first 128 as given (the newest), not the longest 128
+  const many = Array.from({ length: 128 }, (_, i) => ({ heard: '詞' + String(i).padStart(3, '0'), meant: 'w' + i }));
+  many.push({ heard: '很長很長的一個詞', meant: 'long' });
+  assert.deepStrictEqual(K('詞000 和很長很長的一個詞', many), [['詞000', 'w0', '詞000', 'left']]);
+});
+
+
+test('a text holding a stand-in anywhere is not looked into outside the marks, not only the part holding it (review 2026-12-08)', () => {
+  assert.deepStrictEqual(V.notKept('誰選⟦別詞→x⟧\uE001', [{ heard: '誰選', meant: 'session' }]), []);
+});

@@ -59,7 +59,7 @@ test('the conversation it is said in goes before the words, marked as background
   // no context: the words alone, as before
   await t.run('再一句', null, null); assert.strictEqual(got[1], '再一句');
   assert.strictEqual(withContext('x', { recent: [] }), 'x', 'nothing in it: nothing added');
-  assert.match(SYSTEM, /只拿來把語音辨識聽錯的英文單字、指令、檔名、專案名改回正確寫法/);
+  assert.match(SYSTEM, /只拿來把語音辨識聽錯的詞（英文單字、指令、檔名、專案名，以及他教過的更正）改回正確寫法/);
   t.stop();
 });
 
@@ -144,5 +144,5 @@ test('your words, the corrections learned and the recognizer\'s other guesses go
   const out = withContext('哥特 commit', { words: ['git', 'x'.repeat(100)], fixes: [{ heard: '哥特', meant: 'git' }, { heard: '', meant: 'y' }], alts: [['哥特 commit', 'git commit'], ['只有一個']] });
   const bg = JSON.parse(out.split('\n')[1]);
   assert.deepStrictEqual([bg.words[0], bg.words[1].length, bg.fixes, bg.alternatives], ['git', 60, [{ heard: '哥特', meant: 'git' }], [['哥特 commit', 'git commit']]]);
-  assert.match(SYSTEM, /fixes＝他以前親手改過的聽錯/);
+  assert.match(SYSTEM, /fixes＝他以前親手教過的聽錯更正.*優先照教的改成 meant.*顯然是別的意思.*⟦原詞｜你的判斷⟧ 讓他自己選/);
 });

@@ -67,9 +67,9 @@ test('readHistory stops at max and says more exist; survives lines larger than a
 
 test('readHistory on a missing or empty file', () => {
   const d = tmp();
-  assert.deepStrictEqual(H.readHistory(path.join(d, 'nope.jsonl')), { items: [], more: false });
+  assert.deepStrictEqual(H.readHistory(path.join(d, 'nope.jsonl')), { items: [], more: false, from: 0 });
   fs.writeFileSync(path.join(d, 'empty.jsonl'), '');
-  assert.deepStrictEqual(H.readHistory(path.join(d, 'empty.jsonl')), { items: [], more: false });
+  assert.deepStrictEqual(H.readHistory(path.join(d, 'empty.jsonl')), { items: [], more: false, from: 0 });
 });
 
 // A stand-in for the claude process: records what is written to stdin, lets the test emit stdout lines.
@@ -873,4 +873,125 @@ test('what you ran with "!" and kept is let go only for those that went: one kep
   ch.send(a.sessionId, 'hi', null, '', undefined, { yours: true });
   assert.deepStrictEqual(a.shellNotes, [], 'sent with a message of yours: gone');
   ch.shutdown();
+});
+
+test('readHistory stopped by its byte cap with more of the file before: says more exist (asked 2026-12-08: the start of a 204 MB one never offered)', () => {
+  const f = path.join(tmp(), 't.jsonl');
+  const big = JSON.stringify({ type: 'api-request-blob', pad: 'x'.repeat(1.5 * 1024 * 1024) });
+  const lines = [];
+  for (let i = 0; i < 6; i++) { lines.push(user('問' + i, { uuid: 'u' + i }), big, asst([{ type: 'text', text: '答' + i }], 'a' + i)); }
+  fs.writeFileSync(f, lines.join('\n') + '\n');   // some 9 MB: two messages in each 1.5 MB
+  const cut = H.readHistory(f, { max: 1000, cap: 4 * 1024 * 1024 });
+  assert.ok(cut.items.length < 12 && cut.items.length > 0, String(cut.items.length));
+  assert.strictEqual(cut.more, true, 'fewer than asked for, and the file goes on before');
+  const all = H.readHistory(f, { max: 1000, cap: 64 * 1024 * 1024 });
+  assert.deepStrictEqual([all.items.length, all.items[0].text, all.more], [12, '問0', false]);
+  // why the reading ended
+  assert.strictEqual(H.eachLineBackward(f, 4 * 1024 * 1024, () => true), 'cap');
+  assert.strictEqual(H.eachLineBackward(f, 64 * 1024 * 1024, () => true), 'start');
+  assert.strictEqual(H.eachLineBackward(f, 64 * 1024 * 1024, () => false), 'stopped');
+  assert.strictEqual(H.eachLineBackward(path.join(path.dirname(f), 'none.jsonl'), 1024, () => true), 'error');
+  // a file without a newline at its end, read to its first line, and told to stop there
+  const g = path.join(path.dirname(f), 'g.jsonl'); fs.writeFileSync(g, user('唯一'));
+  assert.deepStrictEqual([H.eachLineBackward(g, 1024, () => true), H.eachLineBackward(g, 1024, () => false)], ['start', 'stopped']);
+});
+
+test('reading back stops at the cap, one that is not a whole MB too (review 2026-12-08)', () => {
+  const f = path.join(tmp(), 'long.jsonl');
+  const line = 'x'.repeat(999) + '\n';   // 1 000 bytes a line, 3 000 lines
+  fs.writeFileSync(f, line.repeat(3000));
+  for (const cap of [1500 * 1000, 1024 * 1024 + 1, 2 * 1024 * 1024 - 7]) {
+    let bytes = 0;
+    assert.strictEqual(H.eachLineBackward(f, cap, (buf) => { bytes += buf.length + 1; return true; }), 'cap');
+    assert.ok(bytes <= cap, cap + ': read ' + bytes);
+  }
+});
+test('one page at a time: each read back from where the last stopped, never from the end again (asked 2026-12-08)', () => {
+  const f = path.join(tmp(), 'pages.jsonl');
+  const lines = [];
+  for (let i = 0; i < 200; i++) lines.push(user('問' + i, { uuid: 'u' + i }), JSON.stringify({ type: 'system', subtype: 'turn_duration', pad: i }), asst([{ type: 'text', text: '答' + i }], 'a' + i));
+  fs.writeFileSync(f, lines.join('\n') + '\n');
+  const whole = H.readHistory(f, { max: 100000 }).items.map((x) => x.text);
+  assert.strictEqual(whole.length, 400);
+  // the newest page, then each page before the place the last one stopped
+  let r = H.readHistory(f), got = r.items.map((x) => x.text), asked = 1;
+  assert.deepStrictEqual([r.items.length, r.more, got[got.length - 1]], [120, true, '答199']);
+  const seen = new Set([r.from]);
+  while (r.more) {
+    const next = H.readHistory(f, { before: r.from });
+    assert.ok(next.from < r.from, 'a page always goes further back: ' + next.from + ' < ' + r.from);
+    assert.ok(!seen.has(next.from)); seen.add(next.from);
+    got = next.items.map((x) => x.text).concat(got); r = next; asked++;
+  }
+  assert.deepStrictEqual([got, r.from, asked], [whole, 0, 4], 'every item once, in order, the first at the start of the file');
+  // the newest part from a place on (earlier pages on the page): all from there, and it says it got there
+  const first = H.readHistory(f);
+  const tail = H.readHistory(f, { after: first.from });
+  assert.deepStrictEqual([tail.items.map((x) => x.text), tail.from], [first.items.map((x) => x.text), first.from]);
+  fs.appendFileSync(f, user('新的', { uuid: 'u-new' }) + '\n');
+  const grown = H.readHistory(f, { after: first.from });
+  assert.deepStrictEqual([grown.items.length, grown.items[grown.items.length - 1].text, grown.from], [121, '新的', first.from]);
+  // a place that is a line with nothing to show (a system line): still where it stops, so the page keeps its earlier pages
+  const sysAt = fs.readFileSync(f).lastIndexOf('{"type":"system"');
+  assert.strictEqual(H.readHistory(f, { after: sysAt }).from, sysAt);
+  // and one of the conversation's own lines with nothing to show (a reply of thinking only)
+  const g0 = path.join(tmp(), 'think.jsonl');
+  fs.writeFileSync(g0, [user('甲'), asst([{ type: 'thinking', thinking: '想一下' }], 't-only'), user('乙')].join('\n') + '\n');
+  const thinkAt = Buffer.byteLength(user('甲') + '\n');
+  assert.deepStrictEqual([H.readHistory(g0, { after: thinkAt }).items.map((x) => x.text), H.readHistory(g0, { after: thinkAt }).from], [['乙'], thinkAt]);
+  // nothing after it yet: the place itself
+  const size = fs.statSync(f).size;
+  assert.deepStrictEqual([H.readHistory(f, { after: size }).items, H.readHistory(f, { after: size }).from], [[], size]);
+  // more came since than it may read: it says where it stopped, short of the place (the page lets the earlier pages go)
+  const short = H.readHistory(f, { after: 0, max: 50 });
+  assert.ok(short.from > 0 && short.items.length <= 50, String(short.from));
+  // a line longer than the cap: the next page still starts further back, the line left out
+  const g = path.join(tmp(), 'huge.jsonl');
+  fs.writeFileSync(g, [user('前面'), JSON.stringify({ type: 'user', pad: 'x'.repeat(3 * 1024 * 1024) }), user('後面')].join('\n') + '\n');
+  const p1 = H.readHistory(g, { max: 1, cap: 1024 * 1024 });
+  assert.deepStrictEqual(p1.items.map((x) => x.text), ['後面']);
+  const p2 = H.readHistory(g, { before: p1.from, cap: 1024 * 1024 });
+  assert.ok(p2.from < p1.from && p2.more, 'past part of it: ' + p2.from);
+  let p = p2; for (let n = 0; p.more && n < 10; n++) p = H.readHistory(g, { before: p.from, cap: 1024 * 1024 });
+  assert.deepStrictEqual([p.items.map((x) => x.text), p.more, p.from], [['前面'], false, 0], 'and on to the start');
+});
+test('the page cache is bounded by bytes, not only by count: long replies read back to the start are not all kept (review 2026-12-08)', () => {
+  const d = tmp(), f = path.join(d, 'long.jsonl');
+  const big = 'x'.repeat(600 * 1024);
+  const fd = fs.openSync(f, 'w');
+  for (let i = 0; i < 300; i++) { fs.writeSync(fd, user('問' + i) + '\n'); fs.writeSync(fd, JSON.stringify({ type: 'assistant', uuid: 'a' + i, timestamp: '2026-11-12T06:00:00.000Z', message: { id: 'm' + i, role: 'assistant', content: [{ type: 'text', text: '答' + i + ' ' + big }], stop_reason: 'end_turn' } }) + '\n'); }
+  fs.closeSync(fd);
+  let r = H.cachedHistory(f, { max: 120 }), pages = 1, n = r.items.length;
+  const ids0 = r.items.map((x) => x.id);
+  while (r.more) { r = H.cachedHistory(f, { max: 120, before: r.from }); pages++; n += r.items.length; }
+  assert.ok(pages >= 6, 'read in several pages: ' + pages);
+  assert.strictEqual(n, 600, 'every item read once, to the start');
+  const held = H.cachedHistory.held();
+  assert.ok(held.bytes <= 64 * 1024 * 1024, 'at most 64 MB kept: ' + held.bytes);
+  assert.ok(held.entries >= 1, 'pages are still kept, within the budget');
+  // a page kept is given again as it was; one read again (let go) is the same too
+  assert.deepStrictEqual(H.cachedHistory(f, { max: 120 }).items.map((x) => x.id), ids0);
+});
+test('the page cache counts what a page keeps, not what was read for it: the war room looking through 20 conversations of long tool results finds them all kept (review 2026-12-08)', () => {
+  const d = tmp(), pad = 'y'.repeat(100 * 1024), files = [];
+  for (let s = 0; s < 20; s++) {
+    const f = path.join(d, 's' + s + '.jsonl'); files.push(f);
+    const fd = fs.openSync(f, 'w');
+    for (let i = 0; i < 60; i++) {
+      fs.writeSync(fd, user('q' + i) + '\n');
+      fs.writeSync(fd, JSON.stringify({ type: 'assistant', uuid: 'a' + i, timestamp: '2026-11-12T06:00:00.000Z', message: { id: 'm' + i, role: 'assistant', content: [{ type: 'text', text: 'ok' + i }, { type: 'tool_use', id: 't' + i, name: 'Read', input: { file_path: 'x' } }] } }) + '\n');
+      fs.writeSync(fd, JSON.stringify({ type: 'user', uuid: 'r' + i, timestamp: '2026-11-12T06:00:00.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't' + i, content: pad }] } }) + '\n');
+    }
+    fs.closeSync(fd);
+  }
+  assert.ok(fs.statSync(files[0]).size * 20 > 64 * 1024 * 1024, 'together more than the budget read');
+  const first = files.map((f) => H.cachedHistory(f, { max: 120 }));
+  const again = files.map((f) => H.cachedHistory(f, { max: 120 }));
+  assert.strictEqual(again.filter((r, i) => r === first[i]).length, 20, 'every one given from the cache the second time round');
+  assert.ok(H.cachedHistory.held().entries >= 20, 'all twenty kept');
+});test('the page cache counts a page of Chinese at two bytes a character, as it is held (review 2026-12-08: counted as characters, 44.5 MB counted held 88 MB)', () => {
+  const zh = [{ id: 'a', role: 'assistant', text: '中'.repeat(1000), ts: '' }], en = [{ id: 'a', role: 'assistant', text: 'x'.repeat(1000), ts: '' }];
+  assert.ok(H.heapOf(zh) >= 2000, 'Chinese: two bytes each: ' + H.heapOf(zh));
+  assert.ok(H.heapOf(en) >= 1000 && H.heapOf(en) < 2000, 'Latin: one byte each: ' + H.heapOf(en));
+  assert.ok(H.heapOf(zh.concat(en)) < H.heapOf(zh) * 2, 'each item counted on its own, not the whole page at the widest');
 });

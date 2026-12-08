@@ -174,6 +174,13 @@ test('reading: sessions, one conversation, its figures', async () => {
   const m = await get('/api/messages?sid=' + T1 + '&max=50');
   assert.strictEqual(m.status, 200);
   assert.ok(m.json.items.some((x) => x.role === 'user' && /請看這張圖/.test(x.text)));
+  // a page asks for 120 (max= no longer widens it); from where to the end: up to 1 000, and says so (review 2026-12-08)
+  assert.deepStrictEqual([m.json.max, typeof m.json.from], [120, 'number']);
+  const ma = await get('/api/messages?sid=' + T1 + '&after=0');
+  assert.deepStrictEqual([ma.status, ma.json.max, ma.json.items.length], [200, 1000, m.json.items.length]);
+  // both: a page before a place, no further back than another (the part between, read page by page) - a page of 120
+  const mb = await get('/api/messages?sid=' + T1 + '&before=' + 1e9 + '&after=0');
+  assert.deepStrictEqual([mb.status, mb.json.max, mb.json.items.length], [200, 120, m.json.items.length]);
   assert.strictEqual((await get('/api/messages?sid=' + uuid(99))).status, 404);
 
   const u = m.json.items.find((x) => x.role === 'user');
@@ -1553,8 +1560,12 @@ test('a board conversation: new, role, send, stream, approval, stop, commands, s
   assert.strictEqual((await post('/api/rewind', { sessionId: RW, at: uuid(99), text: 'x' })).status, 400, 'not in its transcript');
   assert.strictEqual((await post('/api/rewind', { sessionId: RW, at: uuid(82), text: 'x' })).status, 400, 'a reply is not yours to edit');
   const procsAt = procs.length;
+  const cut0 = (await get('/api/messages?sid=' + RW)).json.cut;
+  assert.strictEqual(cut0, (await get('/api/messages?sid=' + RW + '&before=100')).json.cut, 'the same cut for every page while nothing is gone back from');
   const rw = await post('/api/rewind', { sessionId: RW, at: uuid(83), text: '改過的第二句' });
   assert.strictEqual(rw.status, 200); assert.deepStrictEqual([rw.json.fromStart, rw.json.inPlace, rw.json.sessionId], [undefined, true, RW], 'the same conversation');
+  // pages read before it no longer fit: another cut, the page lets them go (review 2026-12-08)
+  assert.ok(/^[0-9a-f]{16}$/.test(cut0) && (await get('/api/messages?sid=' + RW)).json.cut !== cut0, 'gone back from: another cut');
   const rwc = channels.get(RW), rwFile = path.join(CLAUDE, 'projects', S.encodeCwd(WORK), RW + '.jsonl');
   {
     const lines = fs.readFileSync(rwFile, 'utf8').split('\n'), after = Buffer.byteLength(lines.slice(0, 2).join('\n') + '\n');
@@ -2632,7 +2643,9 @@ test('the mic: what was heard is tidied as it comes; through tailscale serve the
   const fakeOpenAI = async (url, o) => { openaiCalls.push({ url, auth: o.headers.authorization, form: o.body }); return { ok: true, status: 200, json: async () => ({ text: 'git commit 一下', languages: [{ code: 'zh' }] }) }; };
   const tidy = {
     warm: () => tidyCalls.push('warm'),
-    run: async (text, onDelta, context) => { tidyCalls.push(text); if (context) tidyCtx.push(context); if (text === 'bad') return { ok: false, error: '整理失敗' }; onDelta('我想'); onDelta('我想看。'); return { ok: true, text: '我想看。', ms: 900 }; },
+    run: async (text, onDelta, context) => { tidyCalls.push(text); if (context) tidyCtx.push(context); if (text === 'bad') return { ok: false, error: '整理失敗' };
+      if (text === '不照教的') return { ok: true, text: '幫我⟦哥特→哥德⟧ commit，哥特 push', ms: 800 };   // (given 哥特 → git, and not keeping to it)
+      onDelta('我想'); onDelta('我想看。'); return { ok: true, text: '我想看。', ms: 900 }; },
   };
   const gate = { info: { ok: true, name: 'me.tail.ts.net' }, allows: async (a) => { seen.push(a); return a === '127.0.0.1' || a === '100.70.0.2'; }, refresh: async () => {} };
   // a stand-in for this computer's Whisper (lib/whisper.js): what it was asked
@@ -2692,6 +2705,19 @@ test('the mic: what was heard is tidied as it comes; through tailscale serve the
   const byEngine = tidyCtx.find((c) => c.title === 'by-engine');
   assert.deepStrictEqual(byEngine.fixes.map((f) => f.heard), ['哥特'], "the browser listening: Whisper's Crown not given");
   assert.ok(byEngine.words.includes('cron'), 'what it was put right to: still a word to listen for');
+  // the corrections taught that it did not keep to go with the result, for the page to offer (lib/vocab.js notKept): its
+  // words as it made them - not put in blindly (asked 2026-12-08: 「還是要根據語意來做分析套用」)
+  const told = (await raw('/api/tidy', { text: '不照教的', context: { cwd: WORK } })).text.trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepStrictEqual(told[told.length - 1], { done: true, text: '幫我⟦哥特→哥德⟧ commit，哥特 push', ms: 800, taught: [{ heard: '哥特', meant: 'git', got: '哥德', kind: 'changed' }, { heard: '哥特', meant: 'git', got: '哥特', kind: 'left' }] });
+  // one taught that is not among the 40 Claude is given as a hint is looked for all the same (review 2026-12-08)
+  const many = Array.from({ length: 45 }, (_, n) => ({ heard: '詞' + n + '號', meant: 'w' + n }));
+  for (let i = 0; i < 6 && Vocab.fixes(40, Vocab.fileFor(WORK), 'browser').some((f) => f.heard === '哥特'); i++) for (let k = 0; k < many.length; k += 20) Vocab.remember(many.slice(k, k + 20), Vocab.fileFor(WORK), 'browser');   // (20 at a time: remember takes no more)
+  assert.ok(!Vocab.fixes(40, Vocab.fileFor(WORK), 'browser').some((f) => f.heard === '哥特'), 'not among the 40 given as a hint');
+  const past40 = (await raw('/api/tidy', { text: '不照教的', context: { cwd: WORK } })).text.trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepStrictEqual(past40[past40.length - 1].taught.map((t) => t.heard + '>' + t.got), ['哥特>哥德', '哥特>哥特']);
+  for (const f of many) Vocab.unlearn(f.heard, f.meant, Vocab.fileFor(WORK));
+  const loose = (await raw('/api/tidy', { text: '不照教的' })).text.trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepStrictEqual(loose[loose.length - 1], { done: true, text: '幫我⟦哥特→哥德⟧ commit，哥特 push', ms: 800 }, "no conversation, no project: no corrections of anybody's");
   Vocab.unlearn('Crown', 'cron', Vocab.fileFor(WORK));
   // the OpenAI key: checked, kept, never answered back
   assert.strictEqual((await raw('/api/transcribe', { audio: 'AAAA', mime: 'audio/webm' })).status, 409, 'no key yet');

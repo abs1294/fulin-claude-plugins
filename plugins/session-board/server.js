@@ -97,7 +97,6 @@ const { Auto, newer } = require('./lib/auto');
 
 const SOURCES_OK = require('./lib/inbox/sources').ids;
 const TASK_TAIL = 256 * 1024;   // how much of the end of a background command's output is shown
-const HISTORY_MAX = 3000;   // the most items of one conversation the page will be given
 // What goes from a thread into a conversation. Two kinds of source, two rules
 // (the user's, 2026-11-13):
 //   mail (gmail)        the whole thread, every message in full, plus Gmail's own
@@ -1888,14 +1887,21 @@ function createServer(token, port, deps = {}) {
           const s = find(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
           const file = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
-          // max: how many items back. The page starts with the last 120 and asks for more when told to
-          // ("load earlier"); never the whole file - a transcript can be hundreds of megabytes, and it is
-          // read backward in pieces only as far as needed.
-          const want = Number(q.get('max'));
-          const max = Number.isInteger(want) ? Math.max(W.TURN_ITEMS, Math.min(want, HISTORY_MAX)) : W.TURN_ITEMS;
+          // One page of 120 at a time, never the whole file - a transcript can be hundreds of megabytes (lib/history.js
+          // readHistory): the newest; before=<offset> - the page before that place ("load earlier", read back from there,
+          // not from the end again); after=<offset> - all from that place on (the newest part while earlier pages are on
+          // the page). A `max` of an older page is not taken: it asked for 3 000, read back from the end each time.
+          const off = (k) => { const v = q.get(k); if (v == null || !/^\d{1,15}$/.test(v)) return undefined; return Number(v); };
+          // (both: a page before a place, read back no further than another - the part between the earlier pages and the
+          // newest part, when the newest part could not be read back to them in one go)
+          const before = off('before'), after = off('after'), page = after === undefined || before !== undefined;
           const ch = channels.get(s.sessionId), hide = ch && Array.isArray(ch.rewinds) && ch.rewinds.length ? ch.rewinds : undefined;   // (the ways gone back from)
-          const h = file ? cachedHistory(file, { max, cap: max > W.TURN_ITEMS ? 160 * 1024 * 1024 : undefined, hide }) : { items: [], more: false };
-          return send(res, 200, Object.assign({}, h, { max, limit: HISTORY_MAX }));
+          const h = file ? cachedHistory(file, { max: page ? W.TURN_ITEMS : undefined, before, after, hide }) : { items: [], more: false, from: 0 };
+          // cut: which file and which parts gone back from the places were read with - pages read under another (gone back
+          // from since, here or in another tab) no longer fit with these, and the page lets them go (review 2026-12-08: the
+          // way gone back from stayed on the earlier pages)
+          const cut = require('crypto').createHash('sha1').update(String(file || '') + '\n' + JSON.stringify(hide || [])).digest('hex').slice(0, 16);
+          return send(res, 200, Object.assign({}, h, { cut, max: page ? W.TURN_ITEMS : require('./lib/history').AFTER_MAX }));   // (how many it may give: the newest part from a place, up to 1 000)
         }
         // A background command of a board conversation: what it is and the end of what it has printed so far.
         if (p === '/api/task') {
@@ -2758,7 +2764,10 @@ function createServer(token, port, deps = {}) {
         const vo = vocabOf({ sid: context && context.sid, cwd: cx && cx.cwd });
         const vocab = vo.file ? { words: Vocab.terms(vo.sources, 80, vo.file), fixes: Vocab.fixes(40, vo.file, pref('voiceEngine')) } : { words: [], fixes: [] };   // (the recognizer listening now: its mishearings, and yours)
         const r = await tidy.run(text, (sofar) => { try { res.write(JSON.stringify({ d: sofar }) + '\n'); } catch (e) {} }, context ? Object.assign(context, vocab) : vocab);
-        return res.end(JSON.stringify(r.ok ? { done: true, text: r.text, ms: r.ms } : { error: r.error }) + '\n');
+        // the corrections taught that it did not keep to, for the page to offer beside what it made (lib/vocab.js notKept) -
+        // looked for in the end result only; all taught for this recognizer, up to 128, not only the 40 given it as a hint
+        const taught = r.ok && vo.file ? Vocab.notKept(r.text, Vocab.fixes(128, vo.file, pref('voiceEngine'))) : [];
+        return res.end(JSON.stringify(r.ok ? Object.assign({ done: true, text: r.text, ms: r.ms }, taught.length ? { taught } : {}) : { error: r.error }) + '\n');
       }
       // A board conversation's model and effort, from its next message on (lib/chat.js setModel).
       if (p === '/api/model') {

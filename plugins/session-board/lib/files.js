@@ -202,7 +202,11 @@ function cachePathFor(abs) {
 const byContent = new Map();   // the first key -> the second (so a file is read once for it)
 function contentPathFor(abs) {
   const first = cachePathFor(abs); if (byContent.has(first)) return byContent.get(first);
-  const out = path.join(CACHE_DIR, 'c-' + crypto.createHash('sha1').update(path.extname(abs).toLowerCase() + '|').update(fs.readFileSync(abs)).digest('hex') + '.pdf');
+  // (a piece at a time, not the whole file in memory at once: an Office file can be hundreds of megabytes)
+  const h = crypto.createHash('sha1').update(path.extname(abs).toLowerCase() + '|');
+  const fd = fs.openSync(abs, 'r');
+  try { const b = Buffer.allocUnsafe(4 * 1024 * 1024); for (let pos = 0, n; (n = fs.readSync(fd, b, 0, b.length, pos)) > 0; pos += n) h.update(b.subarray(0, n)); } finally { fs.closeSync(fd); }
+  const out = path.join(CACHE_DIR, 'c-' + h.digest('hex') + '.pdf');
   if (byContent.size > 500) byContent.clear();
   byContent.set(first, out); return out;
 }

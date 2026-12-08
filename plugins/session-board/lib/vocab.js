@@ -75,6 +75,71 @@ function terms(sources, max = 100, file) {
 // The corrections learned, most used first; engine: only the ones learned with it and the ones you wrote (none: all)
 function fixes(max = 60, file, engine) { return load(file).fixes.filter((f) => !engine || f.mine || f.by.includes(engine)).sort((a, b) => b.n - a.n || b.at - a.at).slice(0, max).map((f) => ({ heard: f.heard, meant: f.meant })); }
 
+// The corrections taught that the tidying did not keep to: shown, not put in for it (asked 2026-12-08: 「明明教你誰選就是
+// session了啊」 - taught 誰選 → session, it made 篩選 of it; and then 「強制的做法可能不一定好，還是要根據語意來做分析套用」:
+// a word taught can mean something else in another sentence). Claude tidying the words is told to keep to them unless the
+// sentence plainly means something else, and then to mark it a doubt (lib/tidy.js); here, on what it gave back - marks
+// ⟦heard→x⟧ ⟦heard｜x⟧ (lib/tidy.js) included - each word heard that was taught and is not what it was taught to be is
+// found, for the page to offer what was taught beside it (public/index.html voiceNotes): one it changed to something else
+// ('changed', got: what it made of it), one it doubted with another guess ('doubt'), one it left as heard ('left').
+// One character heard is not looked for (對, 不: a word of almost every sentence); a word with letters or digits at its edge
+// is found as a whole word only (get → git: not in "getting"); a meant already there that holds a word heard is not taken
+// for it (設定 → 設定檔: "設定檔" is not 設定 left); longest first, a word heard before a meant as long.
+// -> [{heard, meant, got, kind}], each heard and what it became once
+const MARK_ANY = /⟦([^⟦⟧｜→]*?)(→|｜)([^⟦⟧]*?)⟧/g;
+// stand-ins while words are looked for: characters of Unicode's private use (never in a word taught), from STAND; a word
+// heard from STAND, a meant already there from STAND + 128
+const STAND = 0xE000, STAND_N = 256;
+const isStand = (c) => { const x = c.charCodeAt(0); return x >= STAND && x < STAND + STAND_N; };
+const ALNUM = /[A-Za-z0-9]/;
+// every place w is in s - a whole word where its edge is a letter or a digit - put `put()` in
+function swapWord(s, w, put) {
+  const head = ALNUM.test(w[0]), tail = ALNUM.test(w[w.length - 1]);
+  let out = '', from = 0, i;
+  while ((i = s.indexOf(w, from)) >= 0) {
+    const before = i > 0 ? s[i - 1] : '', after = s[i + w.length] || '';
+    if ((head && before && ALNUM.test(before)) || (tail && after && ALNUM.test(after))) { out += s.slice(from, i + 1); from = i + 1; continue; }
+    out += s.slice(from, i) + put(); from = i + w.length;
+  }
+  return out + s.slice(from);
+}
+function notKept(text, fixes) {
+  const list = (Array.isArray(fixes) ? fixes : []).filter((f) => f && typeof f.heard === 'string' && typeof f.meant === 'string')
+    .map((f) => ({ heard: f.heard.trim(), meant: f.meant.trim() })).filter((f) => [...f.heard].length >= 2 && f.meant && f.heard !== f.meant && !/[⟦⟧｜→]/.test(f.heard))
+    .slice(0, 128)   // (the first 128 as given - the most used first, Vocab.fixes - then longest first)
+    .sort((a, b) => b.heard.length - a.heard.length);
+  const t = String(text == null ? '' : text);
+  const out = [], had = new Set();
+  const note = (f, got, kind) => { const k = f.heard + '\n' + got; if (had.has(k)) return; had.add(k); out.push({ heard: f.heard, meant: f.meant, got, kind }); };
+  if (!list.length) return out;
+  const fixOf = (w) => list.find((x) => x.heard === w.trim()) || null;
+  // the marks: a word taught it changed, or doubted, to something other than what was taught
+  const parts = t.split(/(⟦[^⟦⟧]*⟧)/);
+  for (let i = 1; i < parts.length; i += 2) {
+    MARK_ANY.lastIndex = 0;
+    const m = MARK_ANY.exec(parts[i]); if (!m) continue;
+    const f = fixOf(m[1]); if (!f) continue;
+    // (as the page reads the marks, voiceUnmark: a change of case alone is what was taught; a change to nothing leaves
+    // the word as heard - review 2026-12-08)
+    const got = m[3].trim();
+    if (got.toLowerCase() === f.meant.toLowerCase()) continue;
+    if (m[2] === '→') note(f, got || f.heard, got ? 'changed' : 'left');
+    else note(f, /^[?？]*$/.test(got) ? '' : got, 'doubt');
+  }
+  // the words outside any mark: one taught, left as it was heard (a text holding one of the stand-ins is not looked into)
+  const steps = list.map((f, n) => ({ w: f.heard, c: STAND + n }))
+    .concat(list.map((f, n) => ({ w: f.meant, c: STAND + 128 + n })).filter((m) => list.some((f) => m.w.includes(f.heard))))
+    .sort((a, b) => b.w.length - a.w.length || a.c - b.c);
+  // (the whole text, not each part: what was said holding one, none of it is looked into - review 2026-12-08)
+  if ([...text].some(isStand)) return out;
+  for (let i = 0; i < parts.length; i += 2) {
+    let s = parts[i];
+    for (const m of steps) s = swapWord(s, m.w, () => String.fromCharCode(m.c));
+    for (const c of s) { if (!isStand(c)) continue; const x = c.charCodeAt(0) - STAND; if (x < 128) note(list[x], list[x].heard, 'left'); }
+  }
+  return out;
+}
+
 // -> {ok, error?}
 function add(term, file) {
   const t = clean(term); if (!t) return { ok: false, error: '是空的' };
@@ -254,4 +319,4 @@ function remember(items, file, by) {
   if (kept.length) save(v, file); return kept;
 }
 
-module.exports = { ENGINES, remember, FILE, fileFor, DIR, LEGACY, importLegacy, legacyCount, load, save, list, terms, fixes, add, remove, unlearn, setFix, edits, learn, newNames, rewritten, autoTerms, clean, MAX_WORDS };
+module.exports = { ENGINES, remember, FILE, fileFor, DIR, LEGACY, importLegacy, legacyCount, load, save, list, terms, fixes, notKept, add, remove, unlearn, setFix, edits, learn, newNames, rewritten, autoTerms, clean, MAX_WORDS };

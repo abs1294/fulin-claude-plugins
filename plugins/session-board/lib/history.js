@@ -12,16 +12,24 @@ const CHUNK = 1024 * 1024;
 
 // Calls onLine(buffer, offset) for each complete line, last line first (offset: where the line starts in the file).
 // onLine returns false to stop. Reads at most `cap` bytes.
-function eachLineBackward(file, cap, onLine) {
+// opt.end: read back from there, not from the end of the file (a line starts there: the place an earlier page stopped);
+// opt.out: .start set to where it began, .pos to where in the file it read back to
+// -> why it ended: 'stopped' (onLine said so), 'start' (the whole file read), 'cap' (more of it before, not read), 'error'
+function eachLineBackward(file, cap, onLine, opt) {
   let fd;
+  const out = (opt && opt.out) || {};
+  let pos = 0;
   try {
     fd = fs.openSync(file, 'r');
-    let pos = fs.fstatSync(fd).size;
+    pos = fs.fstatSync(fd).size;
+    if (opt && Number.isSafeInteger(opt.end) && opt.end >= 0 && opt.end < pos) pos = opt.end;
+    out.pos = out.start = pos;
     let carry = Buffer.alloc(0);   // the start of a line whose beginning is in an earlier chunk
     let read = 0;
-    while (pos > 0 && read < cap) {
-      const len = Math.min(CHUNK, pos);
-      pos -= len;
+    while (pos > 0) {
+      if (read >= cap) return 'cap';
+      const len = Math.min(CHUNK, pos, cap - read);   // (never past the cap: one that is not a whole MB is kept too)
+      pos -= len; out.pos = pos;
       const buf = Buffer.allocUnsafe(len);
       let got = 0;
       while (got < len) {
@@ -34,13 +42,15 @@ function eachLineBackward(file, cap, onLine) {
       let end = data.length;
       for (let i = data.length - 1; i >= 0; i--) {
         if (data[i] !== 10) continue;
-        if (end > i + 1 && onLine(data.subarray(i + 1, end), pos + i + 1) === false) return;
+        if (end > i + 1 && onLine(data.subarray(i + 1, end), pos + i + 1) === false) return 'stopped';
         end = i;
       }
       carry = Buffer.from(data.subarray(0, end));
-      if (pos === 0 && carry.length) onLine(carry, 0);
+      if (pos === 0 && carry.length && onLine(carry, 0) === false) return 'stopped';
     }
+    return 'start';
   } catch (e) {
+    return 'error';
   } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} }
   }
@@ -263,59 +273,147 @@ function itemsOf(e, unasked) {
   return out;
 }
 
-// Last `max` display items, oldest first. `more` says older ones exist.
+// Last `max` display items, oldest first. `more` says older ones exist; `from`: the byte offset of the oldest line read
+// (the page asks for the part before it next, o.before).
 // o.hide: [[from, to], ...] byte ranges left out - a message edited and sent again carries the conversation on in place
 // (Claude Code's --resume-session-at), and what had come after the place it went back to stays in the transcript as a
 // branch nobody is on any more (the board keeps where it was: lib/chat.js rewinds). Not told by parentUuid: an ordinary
 // transcript has entries with two children too (measured 2026-11-28: 5 to 20 in each of five large ones).
+// One page at a time (asked 2026-12-08: 「只從上一頁停下的位置往前讀」): o.before - the items before that offset (an earlier
+// page: read back from there, not from the end again); o.after - every item from that offset to the end (the newest part
+// while earlier pages are on the page: up to `max` AFTER_MAX and `cap`; reached short of it, `from` says where it stopped).
+// Before, "load earlier" asked for 360, 1 080, 3 000 items and each was read back from the end of the file: 815 MB read
+// for 3 000 held the board 5.9 s, again every 3 s while a terminal conversation was watched, and still not its start.
+const AFTER_MAX = 1000;
+const LOOK_AFTER = 1024 * 1024;
+// Just past the end of the line that holds `pos` (its newline; the end of the file if there is none), read forward at most
+// `max` bytes; a line longer than that: where the one before it ends, so no part of a line is read as a line - or `pos`
+// when that is not known either
+function lineEndFrom(file, pos, max) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    if (pos >= size) return size;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    for (let at = pos; at - pos < max;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, at);
+      if (n <= 0) return at;
+      const i = buf.subarray(0, n).indexOf(10);
+      if (i >= 0) return at + i + 1;
+      at += n;
+    }
+    // (too long to reach its end: back to where it starts)
+    for (let at = pos; at > 0;) {
+      const len = Math.min(buf.length, at); at -= len;
+      const n = fs.readSync(fd, buf, 0, len, at);
+      const i = buf.subarray(0, n).lastIndexOf(10);
+      if (i >= 0) return at + i + 1;
+      if (pos - at > max) return pos;
+    }
+    return 0;
+  } catch (e) {
+    return pos;
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} }
+  }
+}
+const ERROR_MARK = Buffer.from('"is_error":true');
+// (a hook that runs after it was shown - PostToolUse - is not one of these: those questions you saw)
+const NEVER_SHOWN = /PreToolUse:[A-Za-z]+ hook error|InputValidationError|<tool_use_error>/;
+// the calls whose failure came before anything was shown (see readHistory), from one entry
+function noteUnasked(e, unasked) {
+  if (!e || e.type !== 'user' || !e.message || !Array.isArray(e.message.content)) return;
+  for (const b of e.message.content) {
+    if (!b || b.type !== 'tool_result' || b.is_error !== true || typeof b.tool_use_id !== 'string') continue;
+    const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join(' ') : '';
+    if (NEVER_SHOWN.test(t)) unasked.add(b.tool_use_id);
+  }
+}
 function readHistory(file, o = {}) {
   const hide = Array.isArray(o.hide) ? o.hide.filter((r) => Array.isArray(r) && r[1] > r[0]) : [];
-  const max = o.max || 120;
+  const after = Number.isSafeInteger(o.after) && o.after >= 0 ? o.after : -1;
+  const max = o.max || (after >= 0 ? AFTER_MAX : 120);
   const cap = o.cap || 32 * 1024 * 1024;
+  const out = {};
+  let from = -1;   // the oldest line read and done with (taken, or passed over)
   const groups = [];   // newest first; each group is one entry's items in order
   // A call's result comes after it in the file, so read backward it is met first: the failures that happen before anything
   // is shown (a hook's refusal, input Claude Code would not take) are noted, and the calls they belong to left out.
   // Your own 不回答 is a refusal too, but after you saw the questions: not one of these.
   const unasked = new Set();
-  // (a hook that runs after it was shown - PostToolUse - is not one of these: those questions you saw)
-  const NEVER_SHOWN = /PreToolUse:[A-Za-z]+ hook error|InputValidationError|<tool_use_error>/;
+  const before = Number.isSafeInteger(o.before) && o.before >= 0 ? o.before : undefined;
+  // (an earlier page: the result of a call at its end can be just after it, on the page already loaded - the part right
+  // after it is looked through for those too, up to a megabyte; review 2026-12-08: read alone, the page showed questions
+  // that never reached you)
+  // (to the end of the line a megabyte on, not into it: cut there, that line was not read whole and a refusal in it was
+  // missed - review 2026-12-08)
+  // (at most 4 MB past it: a refusal is a short line; a longer one ending there is left out, not read again for every page -
+  // review 2026-12-08: a 31 MB line there cost 0.5-0.8 s a page)
+  const look = before === undefined ? 0 : lineEndFrom(file, before + LOOK_AFTER, 4 * 1024 * 1024);
+  if (before !== undefined) eachLineBackward(file, Math.max(0, look - before) + 1, (line, at) => {   // (+1: the newline before `before`, so the line starting there is read as one)
+    if (at < before) return false;
+    if (line.indexOf(ERROR_MARK) >= 0 && line.indexOf(USER_MARK) >= 0) { try { noteUnasked(JSON.parse(line.toString('utf8')), unasked); } catch (x) {} }
+    return true;
+  }, { end: look });
   let count = 0;
   let more = false;
-  eachLineBackward(file, cap, (line, at) => {
-    if (hide.some((r) => at >= r[0] && at < r[1])) return true;
-    if (line.indexOf(USER_MARK) < 0 && line.indexOf(ASSISTANT_MARK) < 0 && line.indexOf(QUEUED_MARK) < 0) return true;
+  const why = eachLineBackward(file, cap, (line, at) => {
+    if (at < after) return false;   // (where the earlier pages on the page end)
+    if (hide.some((r) => at >= r[0] && at < r[1])) { from = at; return true; }
+    if (line.indexOf(USER_MARK) < 0 && line.indexOf(ASSISTANT_MARK) < 0 && line.indexOf(QUEUED_MARK) < 0) { from = at; return true; }
     let e;
-    try { e = JSON.parse(line.toString('utf8')); } catch (x) { return true; }
-    if (e.type !== 'user' && e.type !== 'assistant' && e.type !== 'attachment') return true;
-    if (e.type === 'user' && e.message && Array.isArray(e.message.content)) for (const b of e.message.content) {
-      if (!b || b.type !== 'tool_result' || b.is_error !== true || typeof b.tool_use_id !== 'string') continue;
-      const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join(' ') : '';
-      if (NEVER_SHOWN.test(t)) unasked.add(b.tool_use_id);
-    }
+    try { e = JSON.parse(line.toString('utf8')); } catch (x) { from = at; return true; }
+    if (e.type !== 'user' && e.type !== 'assistant' && e.type !== 'attachment') { from = at; return true; }
+    noteUnasked(e, unasked);
     const items = itemsOf(e, unasked);
-    if (!items.length) return true;
+    if (!items.length) { from = at; return true; }
     if (count >= max) { more = true; return false; }
     groups.push(items);
     count += items.length;
+    from = at;
     return true;
-  });
-  return { items: groups.reverse().flat(), more };
+  }, { end: before, out });
+  // (stopped at `cap` bytes with more of the file before them: there is more too - said as none, the page offered no
+  // 「載入更早的對話」, asked 2026-12-08: 「為什麼我選不到最一開始的那一則留言」)
+  if (why === 'cap') more = true;
+  // (no whole line within `cap` - one longer than it: the next page starts where the reading stopped, that line left out,
+  // so a page never asks for the same place again)
+  // (none read at all: from where it began - nothing after o.after yet - or the start of the file)
+  if (from < 0) from = why === 'cap' ? out.pos : why === 'stopped' ? out.start : 0;
+  return { items: groups.reverse().flat(), more, from };
 }
 
 const cache = new Map();
+// Bounded by bytes too, not only by count: a page of a conversation of very long replies holds up to the 32 MB read for
+// it, and the pages read back to the start were all kept - measured 2026-12-08, 8 pages of 600 KB replies held 234 MB of
+// the heap, 40 such would hold over 1.2 GB (review 2026-12-08). The size of an entry is what it holds - its items written
+// out - not the part of the file read for it: a page of tool results reads megabytes and keeps little, and counted as
+// read, the war room's twenty conversations pushed each other out and every look read them all again (review
+// 2026-12-08: 0 of 20 found, 300 ms each time). A page of 32 MB of Chinese takes the whole budget and more: not kept, read
+// again when asked for - what it really takes, not counted as less to keep it.
+const CACHE_BYTES = 64 * 1024 * 1024;
+// What the items take in memory, near enough: a string with any character past Latin-1 is kept at two bytes a character,
+// one at one byte (review 2026-12-08: counted as characters, a page of Chinese replies held twice its count - 44.5 MB
+// counted, 88 MB of heap); each item's own fields - its id, role, time - counted with it.
+const heapOf = (items) => { let n = 0; for (const it of items) { const s = JSON.stringify(it); n += s.length * (/[^\x00-\xff]/.test(s) ? 2 : 1) + 64; } return n; };
+let cacheBytes = 0;
+const cacheDrop = (k) => { const c = cache.get(k); if (c) { cacheBytes -= c.bytes; cache.delete(k); } };
 function cachedHistory(file, o) {
   let st;
-  try { st = fs.statSync(file); } catch (e) { return { items: [], more: false }; }
-  const key = file + '|' + ((o && o.max) || '') + '|' + JSON.stringify((o && o.hide) || []);
+  try { st = fs.statSync(file); } catch (e) { return { items: [], more: false, from: 0 }; }
+  const key = file + '|' + ((o && o.max) || '') + '|' + ((o && o.before) ?? '') + '|' + ((o && o.after) ?? '') + '|' + JSON.stringify((o && o.hide) || []);
   const c = cache.get(key);
   if (c && c.size === st.size && c.mtimeMs === st.mtimeMs) return c.res;
   const res = readHistory(file, o);
-  cache.delete(key);
-  cache.set(key, { size: st.size, mtimeMs: st.mtimeMs, res });
-  // One entry per session being looked at or listed in the war room; drop the oldest beyond that.
-  if (cache.size > 40) cache.delete(cache.keys().next().value);
+  cacheDrop(key);
+  const bytes = heapOf(res.items);
+  cache.set(key, { size: st.size, mtimeMs: st.mtimeMs, res, bytes }); cacheBytes += bytes;
+  // One entry per session being looked at or listed in the war room; drop the oldest beyond that, or beyond the bytes.
+  while (cache.size > 40 || cacheBytes > CACHE_BYTES) cacheDrop(cache.keys().next().value);
   return res;
 }
+cachedHistory.held = () => ({ entries: cache.size, bytes: cacheBytes });
 
 // The words Claude Code gives a tool call the auto mode classifier refused, at the start of an error result (2.1.333:
 // "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted
@@ -374,4 +472,4 @@ function deniedOpen(file) {
   return v;
 }
 
-module.exports = { DENIED, offMain, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory };
+module.exports = { AFTER_MAX, DENIED, offMain, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };

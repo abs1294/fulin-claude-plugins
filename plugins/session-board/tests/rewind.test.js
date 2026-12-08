@@ -177,3 +177,18 @@ test('a line megabytes long (a picture) is skipped, not gathered; a damaged save
   assert.deepStrictEqual(R.addRange([[1, 5], 'x', [9], null, [20, 10]], [6, 8]), [[1, 5], [6, 8]]);
   fs.rmSync(d, { recursive: true, force: true });
 });
+
+test('read a piece at a time, not whole: a line longer than a piece, and a file with no newline at its end, give the same place (2026-12-08)', () => {
+  const d = tmpDir('sb-rewind-'), f = path.join(d, 'long.jsonl');
+  const lines = [
+    L({ type: 'user', uuid: U(1), parentUuid: null, message: { role: 'user', content: '第一句' + 'x'.repeat(2.5 * 1024 * 1024) } }),
+    L({ type: 'assistant', uuid: U(2), parentUuid: U(1), message: { content: [{ type: 'text', text: '好' }] } }),
+    L({ type: 'user', uuid: U(3), parentUuid: U(2), message: { role: 'user', content: '第二句' } }),
+  ];
+  fs.writeFileSync(f, lines.join('\n'));   // (no newline at its end)
+  const end2 = Buffer.byteLength(lines[0] + '\n' + lines[1] + '\n');
+  assert.deepStrictEqual(R.resumePoint(f, U(3)), { ok: true, at: U(2), after: end2 });
+  assert.deepStrictEqual(P(R.resumePoint(f, U(1))), { ok: true, at: null });
+  fs.writeFileSync(f, lines.join('\n') + '\n');
+  assert.deepStrictEqual(R.resumePoint(f, U(3)), { ok: true, at: U(2), after: end2 });
+});

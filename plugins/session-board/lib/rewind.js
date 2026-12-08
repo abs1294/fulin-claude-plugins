@@ -22,25 +22,24 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // (after: carried on in place, what the transcript holds from there on is the way gone back from - see lib/history.js hide)
 function resumePoint(file, uuid) {
   if (!UUID.test(String(uuid || ''))) return { ok: false, error: '缺少要編輯的那則訊息' };
-  let buf;
-  try { buf = fs.readFileSync(file); } catch (e) { return { ok: false, error: '讀不到這個對話的紀錄' }; }
   const by = new Map(), calling = new Set();   // calling: the replies (message ids) that call a tool in any of their entries
   let lastCompact = -1, line = 0, at = -1;
   const ends = new Map();   // uuid -> byte offset just past its line
-  for (let s = 0; s < buf.length;) {
-    let k = buf.indexOf(10, s); if (k < 0) k = buf.length;
-    const raw = buf.toString('utf8', s, k), next = k + 1; s = next;
+  // Read a piece at a time, not the whole file into memory at once (measured 2026-12-08: an 815 MB transcript read whole
+  // grew the board by 878 MB); a line is held whole only while it is looked at.
+  const ok = eachLine(file, (buf, s, k, abs, size) => {
+    const next = abs + 1;
     line++;
-    if (!raw.trim()) continue;
-    let e; try { e = JSON.parse(raw); } catch (x) { continue; }
-    if (!e || typeof e.uuid !== 'string') continue;
+    let e; try { e = JSON.parse(buf.toString('utf8', s, k)); } catch (x) { return; }
+    if (!e || typeof e.uuid !== 'string') return;
     const mid = e.type === 'assistant' && e.message && typeof e.message.id === 'string' ? e.message.id : '';
     if (mid && Array.isArray(e.message.content) && e.message.content.some((b) => b && b.type === 'tool_use')) calling.add(mid);
-    ends.set(e.uuid, Math.min(next, buf.length));
+    ends.set(e.uuid, Math.min(next, size));
     by.set(e.uuid, { type: e.type, parent: typeof e.parentUuid === 'string' ? e.parentUuid : null, line, said: said(e), whole: whole(e), mid });
     if ((e.type === 'system' && e.subtype === 'compact_boundary') || (e.type === 'user' && e.isCompactSummary)) lastCompact = line;
     if (e.uuid === uuid) at = line;
-  }
+  });
+  if (!ok) return { ok: false, error: '讀不到這個對話的紀錄' };
   const me = by.get(uuid);
   if (!me) return { ok: false, error: '這則訊息在對話紀錄裡找不到（可能還沒寫進去，等一下再試）' };
   if (!me.said) return { ok: false, error: '只有你自己打的訊息可以編輯' };
@@ -53,6 +52,37 @@ function resumePoint(file, uuid) {
   }
   return { ok: true, at: null };
 }
+// Each line of a file, first to last, read a megabyte at a time: onLine(buf, start, end, at, size) - the line is
+// buf[start, end), `at` where it ends in the file (its newline, or the end of the file). A line longer than a piece is
+// gathered whole from its pieces. -> false when the file could not be read
+function eachLine(file, onLine) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size, b = Buffer.allocUnsafe(PIECE);
+    let pos = 0, parts = [];
+    while (pos < size) {
+      const n = fs.readSync(fd, b, 0, Math.min(PIECE, size - pos), pos);
+      if (n <= 0) break;
+      let s = 0;
+      for (let k; (k = b.indexOf(10, s)) >= 0 && k < n; s = k + 1) {
+        if (!parts.length) { onLine(b, s, k, pos + k, size); continue; }
+        parts.push(b.subarray(s, k)); const whole = Buffer.concat(parts); parts = [];
+        onLine(whole, 0, whole.length, pos + k, size);
+      }
+      if (s < n) parts.push(Buffer.from(b.subarray(s, n)));
+      pos += n;
+    }
+    if (parts.length) { const whole = Buffer.concat(parts); if (whole.length) onLine(whole, 0, whole.length, pos, size); }
+    return true;
+  } catch (e) {
+    return false;
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} }
+  }
+}
+const PIECE = 1024 * 1024;
+
 // Which of these the board itself told it of (a message of its own that begins with it - not merely mentioned, not quoted
 // by Claude) between two places of the transcript: carried on in place, the part gone back from - a collaboration's
 // notice there is no longer known to it and is told again. -> [words]
