@@ -11,6 +11,7 @@ import { P, WEB, FFMPEG, chromium, langOf, ttsLang } from '../project.mjs'
 import { audioDuration } from '../recorder.mjs'
 import { synth, VOICE, VOICE_SIG } from '../tts.mjs'
 import { gainFor, bedGain, onsets, autoHands } from '../audio.mjs'
+import { BUMPERS, STYLE } from '../timeline.mjs'
 
 const which = process.argv[2] || 'all'
 const BL = langOf(process.argv[3])
@@ -218,7 +219,8 @@ for (const mode of which === 'all' ? ['intro', 'outro'] : [which]) {
   const ev = (list) => list.map(([b, m, d]) => [toT(b), m, (d || 0.5) * BEAT])
   let voice = null, env = null, dur
   const instrument = typeof P.music.instrument === 'object' ? P.music.instrument[mode] : P.music.instrument
-  const data = { theme: P.theme || null, instrument: instrument || 'piano', hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, outfit: P.brand.outfit, outfitColor: P.brand.outfitColor, mode, bpm: BPM, keys: s.keys, rh: ev(s.rh), lh: ev(s.lh), finalAt }
+  const BM = BUMPERS[mode].meta || {} // 這一支用的場景宣告的時間參數
+  const data = { style: STYLE, texts: BT, theme: P.theme || null, instrument: instrument || 'piano', hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, outfit: P.brand.outfit, outfitColor: P.brand.outfitColor, mode, bpm: BPM, keys: s.keys, rh: ev(s.rh), lh: ev(s.lh), finalAt }
   if (s.recording) {
     const sh = (l) => l.map(([t, m, d]) => [t + START, m, d])
     let tr, stop
@@ -240,10 +242,9 @@ for (const mode of which === 'all' ? ['intro', 'outro'] : [which]) {
   }
   if (mode === 'intro') {
     // 彈完停一秒，鏡頭推近相框 1.6 秒，最後一格是整張的大樓背景，接集數標題
-    data.zoomAt = s.recording ? finalAt : finalAt + 1.0; data.zoomDur = 1.6
+    data.zoomAt = s.recording ? finalAt : finalAt + 1.0; data.zoomDur = BM.handoff ?? 1.6
     dur = data.zoomAt + data.zoomDur + 0.08
-    // 集數標題是辦公室開場時，最後換成的是辦公室而不是整張大樓背景
-    data.carry = P.brand.introAct !== 'wave'
+    data.handoffAt = data.zoomAt; data.handoffDur = data.zoomDur // 給自己寫的片頭場景用的名稱：第幾秒開始交接給集數標題、交接幾秒
     // 舞台：0.3 秒起布幕花 1.9 秒拉開，標題繡在上方的帷幔上
     Object.assign(data, { kicker: '', title: '', tag: '', titleAt: 99, stage: true, curtainAt: 0.3, curtainDur: 1.9, curtain: BT.curtain || null })
     if (LOOP) {
@@ -263,7 +264,8 @@ for (const mode of which === 'all' ? ['intro', 'outro'] : [which]) {
     voice = { file: f, at }
     const vd = audioDuration(f)
     data.napAt = (at - finalAt) + vd + 0.5
-    dur = finalAt + data.napAt + 1.6
+    data.voiceAt = at; data.voiceDur = vd // 片尾台詞第幾秒開始、講幾秒
+    dur = finalAt + data.napAt + (BM.tail ?? 1.6)
     env = envelope(f, at, dur)
     Object.assign(data, { kicker: BT.kicker || '', title: BT.title || '', tag: '', titleAt: 1.0, night: true, env })
   }
@@ -290,10 +292,11 @@ for (const mode of which === 'all' ? ['intro', 'outro'] : [which]) {
   const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } })
   await page.goto(pathToFileURL(path.join(WEB, 'bumper.html')).href)
   for (const f of P.brand.scripts) await page.addScriptTag({ path: path.resolve(P.root, f) })
+  for (const f of P.scenes || []) await page.addScriptTag({ path: path.resolve(P.root, f) }) // 專案自己的場景
   await page.evaluate((d) => window.setup(d), data)
   if (data.loop) await page.evaluate(() => window.loopReady)
   if (process.argv.includes('--preview')) {
-    for (const t of [1, 2.5, finalAt + 0.6, dur - 1.2]) { await page.evaluate((x) => window.render(x), t); await page.screenshot({ path: path.join(work, `${mode}_${t.toFixed(1)}.jpg`), type: 'jpeg', quality: 80 }) }
+    /* 最後一張是最後一格：片頭要和集數標題的第一格一樣 */ for (const t of [1, 2.5, finalAt + 0.6, dur - 1.2, dur - 0.04]) { await page.evaluate((x) => window.render(x), t); await page.screenshot({ path: path.join(work, `${mode}_${t.toFixed(1)}.jpg`), type: 'jpeg', quality: 80 }) }
     console.log(mode, '預覽圖在', work); await page.close(); continue
   }
   const file = path.join(outDir, `${mode}_${BL}.mp4`), tmp = file.replace('.mp4', '.tmp.mp4')
@@ -303,6 +306,7 @@ for (const mode of which === 'all' ? ['intro', 'outro'] : [which]) {
   args.push('-filter_complex', fc, '-map', '0:v', '-map', '[m]', '-t', dur.toFixed(2), '-c:v', 'libx264', '-crf', '19', '-preset', 'medium', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-movflags', '+faststart', tmp)
   const ff = spawn(FFMPEG, args, { stdio: ['pipe', 'inherit', 'inherit'] })
   const done = new Promise((r) => ff.on('close', r))
+  ff.on('close', (code) => { if (code !== 0) { console.log(mode, '合成失敗'); process.exit(1) } }) // 合成程式中途停掉就直接結束，不要停在那裡等
   for (let k = 0; k < Math.round(dur * 25); k++) {
     await page.evaluate((x) => window.render(x), k / 25)
     if (!ff.stdin.write(await page.screenshot({ type: 'jpeg', quality: 92 }))) await new Promise((r) => ff.stdin.once('drain', r))
