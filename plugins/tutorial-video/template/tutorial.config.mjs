@@ -50,7 +50,7 @@ export default {
 
   brand: {
     hat: 'A', // 大橘帽子上的字母
-    hatStyle: 'cap', // 帽子款式：cap 紅色棒球帽（字母印在帽身）、conductor 列車長／機長帽（金框徽章、白色字母）
+    hatStyle: 'cap', // 帽子款式：cap 紅色棒球帽、conductor 列車長／機長帽、beanie 毛帽、bucket 漁夫帽、flatcap 鴨舌帽、beret 貝雷帽、straw 草帽
     // hatColor: '#E6290F', // 列車長帽的顏色，用專案的品牌色；不寫是深藍色
     // outfit: 'shirt', // 衣服：none 不穿（預設）、shirt 襯衫、tux 燕尾服、coat 外套、vest 背心、tee T 恤、scarf 圍巾、bowtie 領結
     // outfitColor: '#2F5C9E', // 衣服的顏色，不寫用各款預設的顏色

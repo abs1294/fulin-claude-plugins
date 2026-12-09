@@ -3,13 +3,13 @@
 ;(function () {
   const M = window.Mascot2, C = M.COLORS
 
-  // ── 帽子：加一個新款式，設定檔的 brand.hatStyle 寫成 'beret' 就會戴上 ──
+  // ── 帽子：加一個新款式，設定檔的 brand.hatStyle 寫成 'sample' 就會戴上（內建已有七款，見客製指南；這裡示範自己加的寫法） ──
   // 座標是大橘頭部的 300×330 畫布，頭頂大約在 (150, 40)。六個零件：
   //   crown  帽身的外框路徑（轉身時用來裁切）    base()  帽身
   //   front(字母)  正面才看得到的東西（字、徽章）  back()  背面才看得到的東西
   //   rim()  帽身下緣的收邊                        brim(k)  帽簷，k 是 0~1 的顯示程度
   // 顏色用 window.HAT_COLOR（設定檔的 brand.hatColor）
-  M.HATS.beret = {
+  M.HATS.sample = {
     crown: 'M82 62 C70 14 230 10 222 60 Q150 84 82 62Z',
     base: () => `<path d="M82 62 C70 14 230 10 222 60 Q150 84 82 62Z" fill="${window.HAT_COLOR || '#2F5C9E'}"/><path d="M150 12 q4 -12 10 -8" stroke="${M.shade(window.HAT_COLOR || '#2F5C9E', -0.3)}" stroke-width="5" fill="none" stroke-linecap="round"/>`,
     front: (L) => `<text x="150" y="56" font-size="30" font-weight="900" fill="#fff" text-anchor="middle" font-family="'Arial Black',Arial,sans-serif">${L}</text>`,

@@ -88,7 +88,7 @@
     {
       "name": "tutorial-video",
       "source": "./plugins/tutorial-video",
-      "description": "系統操作教學影片：錄網頁畫面、配音、角色大橘帶著走的包裝、大橘演奏的片頭片尾、多語版本、YouTube 章節；可客製配色、帽子、衣服、七種樂器、片尾場景與段落開關；配樂與語音金鑰自備，Windows 與 Mac 都能用。"
+      "description": "系統操作教學影片：錄網頁畫面、配音、角色大橘帶著走的包裝、大橘演奏的片頭片尾、多語版本、YouTube 章節；可客製配色、七款帽子、衣服、七種樂器、片尾場景與段落開關；配樂與語音金鑰自備，Windows 與 Mac 都能用。"
     }
   ]
 }

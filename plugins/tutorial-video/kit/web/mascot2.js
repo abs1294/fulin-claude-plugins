@@ -105,6 +105,8 @@
   const GOLD = '#E8BE4F', GOLD_D = '#B8892A', VISOR = '#10151F'
   const shade = (hex, f) => '#' + [1, 3, 5].map((i) => { const v = parseInt(hex.slice(i, i + 2), 16); return Math.round(f < 0 ? v * (1 + f) : v + (255 - v) * f).toString(16).padStart(2, '0') }).join('')
   const HC = () => (typeof window !== 'undefined' && window.HAT_COLOR) || '#22355E'
+  // 其他款式：有設 window.HAT_COLOR 就用它，沒有就用那一款自己的預設色
+  const HX = (d) => (typeof window !== 'undefined' && window.HAT_COLOR) || d
   const HATS = {
     cap: {
       crown: 'M86 64 C82 4 218 4 214 64 Q150 82 86 64Z',
@@ -130,6 +132,63 @@
       back: () => `<path d="M96 62 Q150 78 204 62" stroke="${GOLD}" stroke-width="3" fill="none" opacity=".7"/>`,
       rim: () => '',
       brim: (k = 1) => `<path d="M84 68 Q150 88 216 68 Q226 82 210 92 Q150 108 90 92 Q74 82 84 68Z" fill="${VISOR}"/><path d="M96 80 Q150 96 204 80" stroke="#4A5570" stroke-width="3" fill="none" stroke-linecap="round" opacity="${(0.8 * k).toFixed(2)}"/>`,
+    },
+    // 以下五款是平塗的畫法：色塊加少量同色系的線條，不加外框線和高光
+    // 毛帽：冬天戴的毛帽，往下拉到蓋住耳朵。淺藍綠的帽身配珊瑚紅的直條紋與毛球，帽緣是深一階的藍綠；字母放在一塊深色的布標上
+    beanie: {
+      crown: 'M70 86 C52 -22 248 -22 230 86 Q150 108 70 86Z',
+      base: () => { const c = HX('#8FD0C9'), r = '#E8677B'; return `<circle cx="150" cy="-8" r="19" fill="${r}"/>
+     <path d="M70 86 C52 -22 248 -22 230 86 Q150 108 70 86Z" fill="${c}"/>
+     <path d="M98 20 Q84 46 84 76 M124 8 Q116 42 116 82 M150 4 V86 M176 8 Q184 42 184 82 M202 20 Q216 46 216 76" stroke="${r}" stroke-width="6" fill="none" stroke-linecap="round"/>` },
+      front: (L) => `<rect x="126" y="26" width="48" height="34" rx="8" fill="${shade(HX('#8FD0C9'), -0.3)}"/><text x="150" y="53" font-size="27" font-weight="900" fill="#fff" text-anchor="middle" font-family="'Arial Black','Segoe UI Black',Arial,sans-serif">${L}</text>`,
+      back: () => '',
+      rim: () => `<path d="M64 62 Q150 86 236 62 L236 92 Q150 118 64 92Z" fill="${shade(HX('#8FD0C9'), -0.3)}"/>`,
+      brim: () => '',
+    },
+    // 漁夫帽：圓筒帽身，一圈往下斜的帽簷
+    bucket: {
+      ring: true,
+      crown: 'M94 66 C90 12 210 12 206 66 Q150 82 94 66Z',
+      base: () => { const c = HX('#D8C49A'); return `<path d="M94 66 C90 12 210 12 206 66 Q150 82 94 66Z" fill="${c}"/>
+     <path d="M94 52 Q150 68 206 52 L206 66 Q150 82 94 66Z" fill="${shade(c, -0.3)}"/>` },
+      front: (L) => `<text x="150" y="47" font-size="27" font-weight="900" fill="#fff" text-anchor="middle" font-family="'Arial Black','Segoe UI Black',Arial,sans-serif">${L}</text>`,
+      back: () => '',
+      rim: () => '',
+      brim: (k = 1) => { const c = HX('#D8C49A'); return `<path d="M92 62 Q150 80 208 62 Q240 78 234 102 Q150 128 66 102 Q60 78 92 62Z" fill="${shade(c, -0.14)}"/>
+     <path d="M80 92 Q150 114 220 92" stroke="${shade(c, -0.3)}" stroke-width="3" fill="none" stroke-linecap="round" opacity="${(0.8 * k).toFixed(2)}"/>` },
+    },
+    // 鴨舌帽（報童帽）：扁扁的帽身往前鼓，前面一片短帽舌
+    flatcap: {
+      crown: 'M82 68 C76 30 124 10 158 10 C200 10 226 36 218 68 Q150 86 82 68Z',
+      base: () => { const c = HX('#8A7460'); return `<path d="M82 68 C76 30 124 10 158 10 C200 10 226 36 218 68 Q150 86 82 68Z" fill="${c}"/>
+     <path d="M152 16 Q120 34 104 66 M152 16 Q150 44 150 76 M152 16 Q184 34 198 66" stroke="${shade(c, -0.28)}" stroke-width="3" fill="none" stroke-linecap="round"/>
+     <circle cx="152" cy="15" r="6" fill="${shade(c, -0.35)}"/>` },
+      front: (L) => `<text x="150" y="61" font-size="22" font-weight="900" fill="#fff" text-anchor="middle" font-family="'Arial Black','Segoe UI Black',Arial,sans-serif">${L}</text>`,
+      back: () => '',
+      rim: () => '',
+      brim: () => `<path d="M90 70 Q150 90 210 70 Q222 84 206 94 Q150 110 94 94 Q78 84 90 70Z" fill="${shade(HX('#8A7460'), -0.35)}"/>`,
+    },
+    // 貝雷帽：軟軟的一片往一邊垂，頂上一小截蒂頭
+    beret: {
+      crown: 'M84 64 C64 18 236 6 224 58 Q150 86 84 64Z',
+      base: () => { const c = HX('#B5525E'); return `<path d="M150 12 q3 -13 11 -9" stroke="${shade(c, -0.3)}" stroke-width="6" fill="none" stroke-linecap="round"/>
+     <path d="M84 64 C64 18 236 6 224 58 Q150 86 84 64Z" fill="${c}"/>` },
+      front: (L) => `<text x="150" y="56" font-size="28" font-weight="900" fill="#fff" text-anchor="middle" font-family="'Arial Black','Segoe UI Black',Arial,sans-serif">${L}</text>`,
+      back: () => '',
+      rim: () => `<path d="M84 64 Q150 86 224 58" stroke="${shade(HX('#B5525E'), -0.3)}" stroke-width="8" fill="none" stroke-linecap="round"/>`,
+      brim: () => '',
+    },
+    // 草帽：平頂、寬帽簷、一圈緞帶（緞帶用品牌色）
+    straw: {
+      ring: true,
+      crown: 'M100 64 C98 20 202 20 200 64 Q150 78 100 64Z',
+      base: () => { const c = '#F0D896', r = HX('#E8677B'); return `<path d="M100 64 C98 20 202 20 200 64 Q150 78 100 64Z" fill="${c}"/>
+     <path d="M100 48 Q150 62 200 48 L200 64 Q150 78 100 64Z" fill="${r}"/>` },
+      front: (L) => `<text x="150" y="44" font-size="21" font-weight="900" fill="${shade('#F0D896', -0.5)}" text-anchor="middle" font-family="'Arial Black','Segoe UI Black',Arial,sans-serif">${L}</text>`,
+      back: () => '',
+      rim: () => '',
+      brim: (k = 1) => { const c = '#F0D896'; return `<path d="M100 62 Q150 78 200 62 L248 72 Q266 92 230 106 Q150 130 70 106 Q34 92 52 72Z" fill="${shade(c, -0.12)}"/>
+     <path d="M74 94 Q150 118 226 94" stroke="${shade(c, -0.3)}" stroke-width="3" fill="none" stroke-linecap="round" opacity="${(0.8 * k).toFixed(2)}"/>` },
     },
   }
   // ── 衣服：貼著身體畫（被身體的輪廓裁切），從臉頰下面（y 204）到大腿（y 282），下面露出一截毛和腳；袖子跟著手臂走 ──
@@ -291,7 +350,8 @@
     const arms = arm(74, 200, Lh[0], Lh[1], Lh[2] || 'out', Lh[3]) + arm(226, 200, Rh[0], Rh[1], Rh[2] || 'out', Rh[3]) + (o.scissors ? scissors(Rh[0], Rh[1], o.scissors.ang, o.scissors.open) : '')
     const H = HAT(), CROWN = H.crown
     const brimK = 0.4 + 0.6 * Math.abs(c)
-    const brim = `<g transform="translate(${f3(150 + 70 * sn)} 0) scale(${f3(brimK)} 1) translate(-150 0)">${H.brim(op(c * 3))}</g>`
+    // 一整圈的帽簷（漁夫帽、草帽，款式寫 ring: true）轉身時不會像帽舌那樣甩到旁邊，正面背面都看得到
+    const brim = H.ring ? H.brim(op(Math.abs(c) * 3)) : `<g transform="translate(${f3(150 + 70 * sn)} 0) scale(${f3(brimK)} 1) translate(-150 0)">${H.brim(op(c * 3))}</g>`
     const hatSvg = `<g transform="rotate(-4 150 62)">
      ${H.base()}
      <g clip-path="url(#${id}h)">
@@ -299,7 +359,7 @@
       ${c < -0.02 ? `<g transform="translate(${f3(150 - 62 * sn)} 0) scale(${f3(-c)} 1) translate(-150 0)">${H.back()}</g>` : ''}
      </g>
      ${H.rim()}
-     ${front ? brim : ''}
+     ${front || H.ring ? brim : ''}
     </g>`
     const face = c > 0.02 ? `<g transform="${faceT}">
       <path d="M84 100 Q150 122 216 100 Q214 110 150 124 Q86 110 84 100Z" fill="rgba(120,50,0,.16)"/>
@@ -317,7 +377,7 @@
   ${front ? tail : arms}
   ${ear(earL, 'M66 96 C62 62 62 30 76 20 C88 14 116 36 128 52 Z', 'M76 84 C74 62 74 42 81 34 C90 34 106 46 114 56 Z')}
   ${ear(earR, 'M234 96 C238 62 238 30 224 20 C212 14 184 36 172 52 Z', 'M224 84 C226 62 226 42 219 34 C210 34 194 46 186 56 Z')}
-  ${front ? '' : `<g transform="translate(0 ${(o.nod || 0).toFixed(2)}) rotate(-4 150 62)">${brim}</g>`}
+  ${front || H.ring ? '' : `<g transform="translate(0 ${(o.nod || 0).toFixed(2)}) rotate(-4 150 62)">${brim}</g>`}
   <path d="${BODY}" fill="${C.fur}"/>
   <path d="M96 304 Q84 268 108 248 M204 304 Q216 268 192 248" stroke="${C.crease}" stroke-width="4" fill="none" stroke-linecap="round" opacity="${op(Math.abs(c) * 1.5)}"/>
   <g clip-path="url(#${id}b)">${OUTFIT().all()}${c > 0.02 ? `<g transform="${faceT}">${OUTFIT().front()}</g>` : ''}${c < -0.02 ? `<g transform="${backT}">${OUTFIT().back()}</g>` : ''}</g>${c > 0.02 && OUTFIT().collar ? `<g transform="${faceT}">${OUTFIT().collar()}</g>` : ''}
