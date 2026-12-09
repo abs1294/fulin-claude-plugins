@@ -23,6 +23,24 @@ export function audioDuration(file) {
 
 // 在頁面上畫一個跟著滑鼠走的游標，點擊時有一圈提示
 const CURSOR_JS = () => {
+  // 系統用 iframe 開彈出視窗時，每個 frame 都會跑到這段。只在最外層畫游標，iframe 裡不畫，
+  // 把滑鼠位置一層一層往上轉（用 postMessage，跨網域的 iframe 也可以），畫面上永遠只有一個游標
+  const fromChild = (e) => {
+    const d = e.data
+    if (!d || !d.__cur) return null
+    const f = Array.from(document.querySelectorAll('iframe')).find((x) => x.contentWindow === e.source)
+    if (!f) return null
+    // 鏡頭放大時 iframe 跟著縮放，裡面的座標要乘上倍率
+    const r = f.getBoundingClientRect(), k = f.offsetWidth ? r.width / f.offsetWidth : 1
+    return { type: d.__cur, x: r.left + (f.clientLeft + d.x) * k, y: r.top + (f.clientTop + d.y) * k }
+  }
+  if (window !== window.top) {
+    const up = (type, x, y) => window.parent.postMessage({ __cur: type, x, y }, '*')
+    window.addEventListener('mousemove', (e) => up('move', e.clientX, e.clientY), true)
+    window.addEventListener('mousedown', (e) => up('down', e.clientX, e.clientY), true)
+    window.addEventListener('message', (e) => { const p = fromChild(e); if (p) up(p.type, p.x, p.y) })
+    return
+  }
   const make = () => {
     if (document.getElementById('__cur')) return
     const c = document.createElement('div')
@@ -34,19 +52,22 @@ const CURSOR_JS = () => {
     document.documentElement.appendChild(c)
     const pos = JSON.parse(sessionStorage.getItem('__curpos') || 'null')
     if (pos) c.style.transform = `translate(${pos.x}px,${pos.y}px)`
-    window.addEventListener('mousemove', (e) => {
-      c.style.transform = `translate(${e.clientX}px,${e.clientY}px)`
-      sessionStorage.setItem('__curpos', JSON.stringify({ x: e.clientX, y: e.clientY }))
-    }, true)
-    window.addEventListener('mousedown', (e) => {
+    const move = (x, y) => {
+      c.style.transform = `translate(${x}px,${y}px)`
+      sessionStorage.setItem('__curpos', JSON.stringify({ x, y }))
+    }
+    const press = (x, y) => {
       const halo = document.getElementById('__halo')
       if (halo) { halo.style.transform = 'scale(.6)'; halo.style.background = 'rgba(255,120,0,.9)'; setTimeout(() => { halo.style.transform = 'scale(1)'; halo.style.background = 'rgba(255,160,0,.13)' }, 240) }
       for (const delay of [0, 160]) {
         const r = document.createElement('div')
-        Object.assign(r.style, { position: 'fixed', left: e.clientX - 36 + 'px', top: e.clientY - 36 + 'px', width: '72px', height: '72px', borderRadius: '50%', border: '6px solid #FF8A00', boxShadow: '0 0 0 2px #12355B', background: 'rgba(255,160,0,.22)', zIndex: 2147483646, pointerEvents: 'none', opacity: '1', transition: 'transform .7s ease-out, opacity .7s ease-out' })
+        Object.assign(r.style, { position: 'fixed', left: x - 36 + 'px', top: y - 36 + 'px', width: '72px', height: '72px', borderRadius: '50%', border: '6px solid #FF8A00', boxShadow: '0 0 0 2px #12355B', background: 'rgba(255,160,0,.22)', zIndex: 2147483646, pointerEvents: 'none', opacity: '1', transition: 'transform .7s ease-out, opacity .7s ease-out' })
         setTimeout(() => { document.documentElement.appendChild(r); requestAnimationFrame(() => requestAnimationFrame(() => { r.style.transform = 'scale(2.6)'; r.style.opacity = '0' })); setTimeout(() => r.remove(), 800) }, delay)
       }
-    }, true)
+    }
+    window.addEventListener('mousemove', (e) => move(e.clientX, e.clientY), true)
+    window.addEventListener('mousedown', (e) => press(e.clientX, e.clientY), true)
+    window.addEventListener('message', (e) => { const p = fromChild(e); if (!p) return; if (p.type === 'move') move(p.x, p.y); else press(p.x, p.y) })
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', make); else make()
 }
