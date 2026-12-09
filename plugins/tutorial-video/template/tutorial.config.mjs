@@ -67,7 +67,8 @@ export default {
   // intro 片頭（concert 演奏）、cover 集數標題（office 辦公室修盆栽、wave 原地揮手）、flow 流程圖卡（cards）、
   // transition 幕與幕之間的轉場（none 不加、wipe 色塊掃過）、recap 本集重點（checklist）、night 結尾（moonrise）、outro 片尾（concert）
   // 自己寫的場景檔列在 scenes，範例見 scene-example.js，規格見工具的「客製指南.md」
-  // style: { cover: 'wave', transition: 'wipe' },
+  // 轉場是選用的，一般的短影片不建議加；長影片要分段落時才用，樣子可以自己寫（見 scene-example.js）
+  // style: { cover: 'wave' },
   // scenes: ['scene-example.js'],
   // 段落開關（選填）：opening 片頭、flow 流程圖卡、recap 本集重點、ending 片尾，寫 false 就不放；沒寫的都是開。
   // 這裡是整個專案的預設，某一集想不一樣時，在 packaging 那一集寫 segments 蓋掉
