@@ -1,4 +1,4 @@
-// 片頭片尾可以換的樂器。設定檔的 music.instrument 寫名稱（不寫是鋼琴，鋼琴畫在 bumper.html 裡）。
+// 片頭片尾可以換的樂器。設定檔的 music.instrument 寫名稱（不寫是鋼琴，鋼琴畫在 scenes\concert.js 裡）。
 // 專案要用自己的樂器時，在品牌檔加 Instruments.<名稱> = {...}，介面如下：
 //   cat      大橘在畫面上的位置與大小 { left, top, size }（size 是寬度，角色座標 300×348 會放大到這個寬度）
 //   stage(c) 回傳舞台上的東西（1920×1080 的 SVG 內容），畫在大橘前面一層。一定要包含 c.sideTables()：

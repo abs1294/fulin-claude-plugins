@@ -10,7 +10,7 @@ import { P, WEB, FFMPEG, chromium, langOf, ttsLang } from '../project.mjs'
 import { audioDuration } from '../recorder.mjs'
 import { bedGain } from '../audio.mjs'
 import { synth, VOICE, VOICE_SIG } from '../tts.mjs'
-import { loadEpisode, timeline, FPS, LEAD, ACT } from '../timeline.mjs'
+import { loadEpisode, timeline, FPS, LEAD, ACT, SCENES, STYLE } from '../timeline.mjs'
 
 const argv = process.argv.slice(2)
 const clip = argv[0]
@@ -62,13 +62,13 @@ function splitLinesEn(text, a, d) {
 const scenes = cues.map((c, i) => {
   const start = c.start - off
   const end = i + 1 < cues.length ? cues[i + 1].start - off : dur.main
-  return { start, end, voiceEnd: start + c.dur, tag: meta.scenes[i].tag, bubble: meta.scenes[i].bubble, pose: meta.scenes[i].pose, lines: splitLines(c.text, start, c.dur) }
+  return { start, end, voiceEnd: start + c.dur, tag: meta.scenes[i].tag, bubble: meta.scenes[i].bubble, pose: meta.scenes[i].pose, cut: !!meta.scenes[i].cut, lines: splitLines(c.text, start, c.dur) }
 })
 // 本集重點：旁白講到第幾步，就在那個時間點把那一步打勾
 const rs = seg.recap ? meta.recap.say : ''
 const recapItems = !seg.recap ? [] : meta.recap.items.map((x) => ({ text: x.text, at: LEAD.recap + extra.recap.dur * Math.max(0, rs.indexOf(x.cue)) / rs.length }))
 const data = {
-  dur, lang, theme: P.theme || null, hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, outfit: P.brand.outfit, outfitColor: P.brand.outfitColor, act: ACT, introLead: LEAD.intro, kicker: meta.kicker, title: meta.title, tag: meta.tag, url: meta.url,
+  dur, lang, style: STYLE, theme: P.theme || null, hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, outfit: P.brand.outfit, outfitColor: P.brand.outfitColor, act: ACT, introLead: LEAD.intro, kicker: meta.kicker, title: meta.title, tag: meta.tag, url: meta.url,
   flow: { heading: '', here: '', ...(common.flow || {}), cards: (seg.flow || seg.recap) && common.flow ? common.flow.cards : [], active: meta.stage ?? 0 },
   bubble: { intro: meta.intro.bubble, flow: seg.flow ? meta.flowScene.bubble : '' },
   scenes,
@@ -120,9 +120,12 @@ const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } })
 await page.goto(pathToFileURL(path.join(WEB, 'stage.html')).href)
 // 專案的品牌圖（相框與標題背景的插畫等），在 setup 之前載入
 for (const f of P.brand.scripts) await page.addScriptTag({ path: path.resolve(P.root, f) })
+// 專案自己寫的場景
+for (const f of P.scenes || []) await page.addScriptTag({ path: path.resolve(P.root, f) })
 await page.evaluate((d) => window.setup(d), data)
 
 if (previewTimes) {
+  console.log('各幕開始的秒數（內容段，不含片頭）：', scenes.map((x) => (T0 + x.start).toFixed(1)).join(' '))
   const pdir = path.join(dir, 'preview'); await mkdir(pdir, { recursive: true })
   for (const t of previewTimes) { await page.evaluate((x) => window.render(x), t); await page.screenshot({ path: path.join(pdir, `t${t}.jpg`), type: 'jpeg', quality: 80 }) }
   await browser.close()
@@ -205,13 +208,14 @@ function soundtrack(file) {
   const ding = (t) => { add(fx, tone(1318.5, 1.0, 4), t, 0.12); add(fx, tone(1760, 1.0, 4), t + 0.09, 0.09) }
   // 開場小戲修剪盆栽的喀嚓聲
   const snip = (t) => { const n = Math.round(0.07 * SR); const s = new Float32Array(n); for (let k = 0; k < n; k++) { const u = k / SR; s[k] = Math.exp(-u * 80) * ((Math.random() * 2 - 1) * 0.55 + 0.45 * Math.sin(2 * Math.PI * 3800 * u)) } add(fx, s, t, 0.09) }
-  if (ACT) ACT.snips.forEach((t) => snip(t - 0.04))
+  // 集數標題的場景自己列出要哪些音效（目前有 snip：剪刀的喀嚓聲）
+  for (const x of SCENES.cover.meta.sfx || []) if (x.kind === 'snip') snip(x.at)
   whoosh(dur.intro - 0.8)
   if (seg.flow) whoosh(T0 - 0.8, 0.22)
   scenes.forEach((s, i) => { if (i === scenes.length - 1) ding(T0 + s.start); else if (i > 0) tick(T0 + s.start) })
   if (seg.recap) whoosh(T1, 0.22)
   recapItems.forEach((x) => tick(T1 + x.at + 0.4, 0.11))
-  const nightAt = T2 + 0.4
+  const nightAt = T2 + (SCENES.night.meta.chimeAt ?? 0.4)
   // 星星的叮噹聲用片尾曲子的調（片尾設定寫在 outro.json；〈月光〉是升 c 小調的 G♯ C♯ E），預告接下來的音樂
   const stars = (moon && moon.chime) || [2093, 2637, 3136, 2637]
   ;[0, 0.35, 0.7, 1.05].forEach((d, i) => add(fx, tone(stars[i], 1.2, 3), nightAt + 0.4 + d, 0.035))
@@ -256,6 +260,8 @@ const ff = spawn(FFMPEG, args, { stdio: ['pipe', 'inherit', 'inherit'] })
 const done = new Promise((resolve) => ff.on('close', resolve))
 const frames = Math.round(DUR * FPS)
 const t0 = Date.now()
+// 合成程式中途停掉（例如找不到某個輸入檔）就直接結束，不要停在那裡等
+ff.on('close', (code) => { if (code !== 0) { console.log('內容段合成失敗'); process.exit(1) } })
 for (let k = 0; k < frames; k++) {
   await page.evaluate((x) => window.render(x), k / FPS)
   const shot = await page.screenshot({ type: 'jpeg', quality: 92 })
