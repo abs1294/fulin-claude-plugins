@@ -220,7 +220,7 @@ for (const mode of which === 'all' ? ['intro', 'outro'] : [which]) {
   let voice = null, env = null, dur
   const instrument = typeof P.music.instrument === 'object' ? P.music.instrument[mode] : P.music.instrument
   const BM = BUMPERS[mode].meta || {} // 這一支用的場景宣告的時間參數
-  const data = { style: STYLE, texts: BT, theme: P.theme || null, instrument: instrument || 'piano', hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, outfit: P.brand.outfit, outfitColor: P.brand.outfitColor, mode, bpm: BPM, keys: s.keys, rh: ev(s.rh), lh: ev(s.lh), finalAt }
+  const data = { style: STYLE, noCover: (P.segments || {}).cover === false, texts: BT, theme: P.theme || null, instrument: instrument || 'piano', hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, outfit: P.brand.outfit, outfitColor: P.brand.outfitColor, mode, bpm: BPM, keys: s.keys, rh: ev(s.rh), lh: ev(s.lh), finalAt }
   if (s.recording) {
     const sh = (l) => l.map(([t, m, d]) => [t + START, m, d])
     let tr, stop

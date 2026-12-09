@@ -36,6 +36,8 @@ window.setup=function(d){
   const pick=TV.pick(d.style,[d.mode,'cover']); BM=pick[d.mode];
   // 片頭最後一段要畫出集數標題的第一格，兩邊才接得起來：集數標題的場景有 first(t) 就交給片頭的場景用（t 是負的秒數，0 是集數標題開始）
   if(d.mode==='intro'&&pick.cover.first)D.coverFirst=pick.cover.first;
+  // 整個專案都不要集數標題時（segments.cover 是 false），片頭最後換成素色的背景，接流程圖卡或實拍
+  if(d.mode==='intro'&&d.noCover)D.coverFirst=()=>'<div style="position:absolute;inset:0;background:var(--t-bg)"></div>';
   const st=document.createElement('style');st.textContent=BM.css||'';document.head.appendChild(st);
   document.body.insertAdjacentHTML('afterbegin',BM.html||'');
   if(BM.setup)BM.setup(D);

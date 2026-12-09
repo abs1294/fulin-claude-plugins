@@ -8,6 +8,7 @@ function trWipe(lt, i) {
   const a = io(seg(p, 0, 0.44)), b = io(seg(p, 0.56, 1)) // a 是色塊右緣掃到哪裡、b 是左緣跟到哪裡
   $('tw-band').style.cssText = `left:${WIN[0] + WIN[2] * b}px;top:${WIN[1]}px;width:${WIN[2] * (a - b)}px;height:${WIN[3]}px`
   const tag = $('tw-tag'); tag.textContent = D.scenes[i].tag
+  tag.style.left = WIN[0] + 'px'; tag.style.top = WIN[1] + 'px'; tag.style.width = WIN[2] + 'px'; tag.style.height = WIN[3] + 'px'
   tag.style.opacity = seg(p, 0.3, 0.44) * (1 - seg(p, 0.56, 0.7))
 }
 TV.register('transition', 'none', { meta: { before: 0, after: 0 }, css: '', html: '', render: null })
@@ -15,7 +16,7 @@ TV.register('transition', 'wipe', {
   // before：換幕前幾秒開始；after：換幕後幾秒結束
   meta: { before: 0.4, after: 0.5 },
   css: `#tw-band{position:absolute;background:var(--t-primary);border-radius:18px}
-#tw-tag{position:absolute;left:28px;top:20px;width:1536px;height:904px;display:flex;align-items:center;justify-content:center;color:#fff;font-size:72px;font-weight:900;letter-spacing:6px;opacity:0}`,
+#tw-tag{position:absolute;display:flex;align-items:center;justify-content:center;color:#fff;font-size:72px;font-weight:900;letter-spacing:6px;opacity:0}`,
   html: `<div id="tw-band"></div><div id="tw-tag"></div>`,
   render: (lt, i) => trWipe(lt, i),
 })

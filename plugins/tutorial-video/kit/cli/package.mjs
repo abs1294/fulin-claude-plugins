@@ -28,7 +28,9 @@ const { meta, common, dir, raws, cues, zooms, total, seg } = ep
 const exists = (p) => access(p).then(() => true, () => false)
 // 集數標題、流程、本集重點的旁白（文字沒變就沿用上次的檔）
 const extra = { flow: { dur: 0 }, recap: { dur: 0 } }
-for (const [k, text] of [['intro', meta.intro.say], seg.flow && ['flow', meta.flowScene.say], seg.recap && ['recap', meta.recap.say]].filter(Boolean)) {
+const XSAY = (meta.extras || []).map((x, i) => x.say && [`extra${i}`, x.say]) // 新段落的旁白
+extra.intro = { dur: 0 }
+for (const [k, text] of [seg.cover && ['intro', meta.intro.say], seg.flow && ['flow', meta.flowScene.say], seg.recap && ['recap', meta.recap.say], ...XSAY].filter(Boolean)) {
   const f = path.join(dir, 'audio', `x_${k}.mp3`)
   const note = f + '.txt'
   // 文字和聲音設定都沒變才沿用；改用自己錄的音檔（engine: files）時直接用放好的檔
@@ -38,7 +40,11 @@ for (const [k, text] of [['intro', meta.intro.say], seg.flow && ['flow', meta.fl
 }
 
 // 時間軸（秒，從集數標題開始算；片頭片尾另外接在前後）
-const { off, dur, T0, T1, T2, DUR } = timeline(ep, { intro: extra.intro.dur, flow: extra.flow.dur, recap: extra.recap.dur })
+let TL
+try { TL = timeline(ep, { intro: extra.intro.dur, flow: extra.flow.dur, recap: extra.recap.dur, x: (meta.extras || []).map((_, i) => (extra[`extra${i}`] || { dur: 0 }).dur) }) } catch (e) { console.log(e.message); process.exit(1) }
+const { off, dur, at, extras, T0, T1, T2, DUR } = TL
+// F0、F1：流程圖卡的開始與結束；RS：本集重點開始（中間插了新段落時，不一定緊接在前一段後面）
+const F0 = at.flow, F1 = at.flow + dur.flow, RS = at.recap
 
 // 一幕的旁白依標點切成一行放得下的短句，照字數比例分配時間
 function splitLines(text, a, d) {
@@ -68,12 +74,12 @@ const scenes = cues.map((c, i) => {
 const rs = seg.recap ? meta.recap.say : ''
 const recapItems = !seg.recap ? [] : meta.recap.items.map((x) => ({ text: x.text, at: LEAD.recap + extra.recap.dur * Math.max(0, rs.indexOf(x.cue)) / rs.length }))
 const data = {
-  dur, lang, style: STYLE, theme: P.theme || null, hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, outfit: P.brand.outfit, outfitColor: P.brand.outfitColor, act: ACT, introLead: LEAD.intro, kicker: meta.kicker, title: meta.title, tag: meta.tag, url: meta.url,
+  dur, at, extras, lang, style: STYLE, layout: P.layout || {}, theme: P.theme || null, hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, outfit: P.brand.outfit, outfitColor: P.brand.outfitColor, act: ACT, introLead: LEAD.intro, kicker: meta.kicker, title: meta.title, tag: meta.tag, url: meta.url,
   flow: { heading: '', here: '', ...(common.flow || {}), cards: (seg.flow || seg.recap) && common.flow ? common.flow.cards : [], active: meta.stage ?? 0 },
-  bubble: { intro: meta.intro.bubble, flow: seg.flow ? meta.flowScene.bubble : '' },
+  bubble: { intro: seg.cover ? meta.intro.bubble : '', flow: seg.flow ? meta.flowScene.bubble : '' },
   scenes,
   // 集數標題、流程圖卡、本集重點這三段也有旁白，一樣要上字幕（時間從各段開頭算）
-  caps: { intro: splitLines(meta.intro.say, LEAD.intro, extra.intro.dur), ...(seg.flow ? { flow: splitLines(meta.flowScene.say, LEAD.flow, extra.flow.dur) } : {}), ...(seg.recap ? { recap: splitLines(meta.recap.say, LEAD.recap, extra.recap.dur) } : {}) },
+  caps: { ...Object.fromEntries(extras.filter((x) => x.say).map((x) => ['x' + x.i, splitLines(x.say, x.lead, x.voice)])), ...(seg.cover ? { intro: splitLines(meta.intro.say, LEAD.intro, extra.intro.dur) } : {}), ...(seg.flow ? { flow: splitLines(meta.flowScene.say, LEAD.flow, extra.flow.dur) } : {}), ...(seg.recap ? { recap: splitLines(meta.recap.say, LEAD.recap, extra.recap.dur) } : {}) },
   recap: seg.recap ? { heading: meta.recap.heading, bubble: meta.recap.bubble, items: recapItems, chipsAt: recapItems[recapItems.length - 1].at + 0.8 } : null,
   // 下集預告：天黑之後在夜空上放「下一集」和標題
   next: meta.next ? { label: common.nextLabel || { zh: '下一集', en: 'Next episode', ja: '次回' }[lang] || '下一集', title: meta.next } : null,
@@ -81,10 +87,11 @@ const data = {
 
 // 每一段配音放在哪個時間點
 const voices = [
-  { file: extra.intro.file, at: LEAD.intro },
-  ...(seg.flow ? [{ file: extra.flow.file, at: dur.intro + LEAD.flow }] : []),
+  ...(seg.cover ? [{ file: extra.intro.file, at: at.cover + LEAD.intro }] : []),
+  ...(seg.flow ? [{ file: extra.flow.file, at: F0 + LEAD.flow }] : []),
+  ...extras.filter((x) => x.say).map((x) => ({ file: extra[`extra${x.i}`].file, at: x.start + x.lead })),
   ...cues.filter((c) => c.audio).map((c) => ({ file: c.audio, at: T0 + c.start - off })),
-  ...(seg.recap ? [{ file: extra.recap.file, at: T1 + LEAD.recap }] : []),
+  ...(seg.recap ? [{ file: extra.recap.file, at: RS + LEAD.recap }] : []),
 ]
 
 // 嘴型：把每一段配音解成波形，算出每一格的音量，大橘的嘴照音量開合
@@ -129,7 +136,8 @@ if (previewTimes) {
   const pdir = path.join(dir, 'preview'); await mkdir(pdir, { recursive: true })
   for (const t of previewTimes) { await page.evaluate((x) => window.render(x), t); await page.screenshot({ path: path.join(pdir, `t${t}.jpg`), type: 'jpeg', quality: 80 }) }
   await browser.close()
-  console.log(`時間軸 標題 0 / 流程 ${dur.intro.toFixed(1)} / 實拍 ${T0.toFixed(1)} / 重點 ${T1.toFixed(1)} / 天黑 ${T2.toFixed(1)} / 結束 ${DUR.toFixed(1)}`)
+  console.log(`時間軸 標題 ${at.cover.toFixed(0)} / 流程 ${F0.toFixed(1)} / 實拍 ${T0.toFixed(1)} / 重點 ${RS.toFixed(1)} / 天黑 ${T2.toFixed(1)} / 結束 ${DUR.toFixed(1)}`)
+  if (extras.length) console.log('新段落：', extras.map((x) => `${x.scene} ${x.start.toFixed(1)}～${(x.start + x.dur).toFixed(1)}`).join('、'))
   console.log('預覽圖在', pdir)
   process.exit(0)
 }
@@ -172,8 +180,8 @@ function soundtrack(file) {
     }
   }
   if (RECORDING) {
-    place(introCut, 0, seg.recap ? T1 + 0.3 : DUR, seg.opening ? 0.001 : 0.8) // 接著片頭停下的位置直接放，不淡入
-    if (seg.recap) place(0, T1 - 0.4, DUR, 1.0)
+    place(introCut, 0, seg.recap ? RS + 0.3 : DUR, seg.opening ? 0.001 : 0.8) // 接著片頭停下的位置直接放，不淡入
+    if (seg.recap) place(0, RS - 0.4, DUR, 1.0)
   }
   // 各段的音量與旁白時的避讓
   const ramp = (t, a, b) => Math.max(0, Math.min(1, (t - a) / (b - a)))
@@ -190,9 +198,11 @@ function soundtrack(file) {
     let g = 1
     if (t >= T0 - 0.3 && t < T1 + 0.3) g = 1 - 0.68 * ramp(t, T0 - 0.3, T0 + 0.7) * (1 - ramp(t, T1 - 0.4, T1 + 0.3))
     // 流程圖卡與本集重點這兩段，配樂整段再降約 4 dB（這兩段的鋼琴比較大聲，聽起來會蓋過旁白）
-    if (seg.flow && t >= dur.intro - 0.4 && t < T0 + 0.7) g *= 1 - 0.37 * ramp(t, dur.intro - 0.4, dur.intro + 0.3) * (1 - ramp(t, T0 - 0.3, T0 + 0.7))
+    if (seg.flow && t >= F0 - 0.4 && t < F1 + 0.7) g *= 1 - 0.37 * ramp(t, F0 - 0.4, F0 + 0.3) * (1 - ramp(t, F1 - 0.3, F1 + 0.7))
+    // 新段落比照流程圖卡
+    for (const x of extras) if (t >= x.start - 0.4 && t < x.start + x.dur + 0.7) g *= 1 - 0.37 * ramp(t, x.start - 0.4, x.start + 0.3) * (1 - ramp(t, x.start + x.dur - 0.3, x.start + x.dur + 0.7))
     // 本集重點降了之後一路帶到天黑淡出
-    if (seg.recap && t >= T1 - 0.4) g *= 1 - 0.37 * ramp(t, T1 - 0.4, T1 + 0.3)
+    if (seg.recap && t >= RS - 0.4) g *= 1 - 0.37 * ramp(t, RS - 0.4, RS + 0.3)
     if (t >= T2) g *= 1 - ramp(t, DUR - 2.4, DUR - 0.2)
     const speaking = env[Math.min(env.length - 1, Math.floor(t * FPS))] > 0.05
     // 講話時配樂再壓低：實拍段壓到四分之一（約 -12 dB）；集數標題、流程圖卡、本集重點的鋼琴比較大聲，壓到七分之一（約 -17 dB）
@@ -209,12 +219,12 @@ function soundtrack(file) {
   // 開場小戲修剪盆栽的喀嚓聲
   const snip = (t) => { const n = Math.round(0.07 * SR); const s = new Float32Array(n); for (let k = 0; k < n; k++) { const u = k / SR; s[k] = Math.exp(-u * 80) * ((Math.random() * 2 - 1) * 0.55 + 0.45 * Math.sin(2 * Math.PI * 3800 * u)) } add(fx, s, t, 0.09) }
   // 集數標題的場景自己列出要哪些音效（目前有 snip：剪刀的喀嚓聲）
-  for (const x of SCENES.cover.meta.sfx || []) if (x.kind === 'snip') snip(x.at)
-  whoosh(dur.intro - 0.8)
-  if (seg.flow) whoosh(T0 - 0.8, 0.22)
+  if (seg.cover) { for (const x of SCENES.cover.meta.sfx || []) if (x.kind === 'snip') snip(at.cover + x.at); whoosh(at.cover + dur.intro - 0.8) }
+  if (seg.flow) whoosh(F1 - 0.8, 0.22)
+  for (const x of extras) whoosh(x.start, 0.22)
   scenes.forEach((s, i) => { if (i === scenes.length - 1) ding(T0 + s.start); else if (i > 0) tick(T0 + s.start) })
-  if (seg.recap) whoosh(T1, 0.22)
-  recapItems.forEach((x) => tick(T1 + x.at + 0.4, 0.11))
+  if (seg.recap) whoosh(RS, 0.22)
+  recapItems.forEach((x) => tick(RS + x.at + 0.4, 0.11))
   const nightAt = T2 + (SCENES.night.meta.chimeAt ?? 0.4)
   // 星星的叮噹聲用片尾曲子的調（片尾設定寫在 outro.json；〈月光〉是升 c 小調的 G♯ C♯ E），預告接下來的音樂
   const stars = (moon && moon.chime) || [2093, 2637, 3136, 2637]
@@ -229,7 +239,7 @@ const bed = path.join(dir, 'pack_bed.wav')
 await soundtrack(bed)
 
 // 合成內容段：逐格畫面當底，實拍畫面縮放後疊進外框，再混入旁白與配樂
-const VIEW = { x: 28, y: 60, w: 1536, h: 864 }
+const VIEW = SCENES.main.meta.geom(P.layout || {}).view // 錄好的畫面疊在哪裡，由實拍那一段的場景依版面設定算
 // 後製放大：錄影時記下的時間、中心點與倍率。先把畫面放大兩倍再取景，推近時才不會糊、也不會抖
 const SRC = { w: 3200, h: 1800 }, ZT = 0.8
 const clampN = (v, lo, hi) => Math.min(hi, Math.max(lo, v))

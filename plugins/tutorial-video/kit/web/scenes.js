@@ -13,8 +13,8 @@
   if (g.TV) return
   g.TV = {
     scenes: {},
-    DEFAULTS: { cover: 'office', flow: 'cards', recap: 'checklist', night: 'moonrise', transition: 'none', intro: 'concert', outro: 'concert' },
-    CONTENT: ['cover', 'flow', 'recap', 'night', 'transition'],
+    DEFAULTS: { cover: 'office', flow: 'cards', recap: 'checklist', main: 'window', night: 'moonrise', transition: 'none', intro: 'concert', outro: 'concert' },
+    CONTENT: ['cover', 'flow', 'main', 'recap', 'night', 'transition'],
     register(slot, name, mod) { (this.scenes[slot] = this.scenes[slot] || {})[name] = mod },
     // 依設定挑出各個位置用哪一個場景（slots 沒給就是內容段的五個）；名稱不存在就報錯，不默默換成預設
     pick(style, slots) {

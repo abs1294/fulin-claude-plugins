@@ -27,22 +27,6 @@ html.tronly,html.tronly body{background:transparent!important}
 html.tronly body *{visibility:hidden}
 html.tronly #s3tr,html.tronly #s3tr *{visibility:visible}
 .morph{position:absolute;background:#fff;box-shadow:0 24px 60px rgba(18,53,91,.18);opacity:0}
-/* 實拍 */
-#win{left:28px;top:20px;width:1536px;height:904px;background:#fff;border-radius:18px;box-shadow:0 24px 60px rgba(18,53,91,.18);overflow:hidden}
-#wbar{height:40px;background:#E8EDF0;display:flex;align-items:center;padding:0 20px;gap:10px}
-#wbar i{width:14px;height:14px;border-radius:50%;display:block}
-#wbar .url{margin-left:24px;background:#fff;border-radius:8px;padding:3px 20px;font-size:19px;color:var(--t-muted);width:640px;white-space:nowrap}
-#view{position:absolute;top:40px;left:0;width:1536px;height:864px;background:#fff}
-#cap{position:absolute;left:28px;top:940px;width:1536px;height:88px;background:var(--t-primary);border-radius:18px;color:#fff;font-size:36px;font-weight:700;display:flex;align-items:center;padding:0 30px;white-space:nowrap}
-#cap b{background:var(--t-accent);border-radius:10px;padding:4px 18px;margin-right:24px;font-size:30px;flex:none}
-#head{left:1588px;top:26px;width:312px}
-#head .r{font-size:24px;font-weight:700;color:var(--t-ok);letter-spacing:2px}
-#head .e{font-size:37px;font-weight:900;color:var(--t-primary);line-height:1.2;margin-top:6px}
-#head .n{display:inline-block;margin-top:12px;font-size:22px;font-weight:700;color:#fff;background:var(--t-accent);padding:4px 16px;border-radius:10px}
-#steps{left:1588px;top:196px;width:304px;display:flex;gap:5px;flex-wrap:wrap}
-#steps i{display:block;height:10px;flex:1;min-width:8px;border-radius:5px;background:#D5DDE2}
-#steps i.d{background:var(--t-ok)}
-#steps i.c{background:var(--t-accent)}
 </style></head><body>
 
 <div class="scene" id="s1"></div>
@@ -50,10 +34,7 @@ html.tronly #s3tr,html.tronly #s3tr *{visibility:visible}
 <div class="scene" id="s2"></div>
 
 <div class="scene" id="s3">
-  <div id="win" class="abs">
-    <div id="wbar"><i style="background:#F2726B"></i><i style="background:#F5C04F"></i><i style="background:#5FC676"></i><div class="url" id="url"></div></div>
-    <div id="view"></div>
-  </div>
+  <div id="s3in"></div>
   <div id="s3tr" style="position:absolute;inset:0;pointer-events:none;display:none"></div>
   <div id="s3ui">
     <div id="cap"><b id="capb"></b><span id="capt"></span></div>
@@ -65,6 +46,8 @@ html.tronly #s3tr,html.tronly #s3tr *{visibility:visible}
 </div>
 
 <div class="scene" id="s5"></div>
+
+<div class="scene" id="sx"></div>
 
 <div class="scene" id="s4"></div>
 
@@ -78,8 +61,10 @@ html.tronly #s3tr,html.tronly #s3tr *{visibility:visible}
 <script src="scenes/cover.js"></script>
 <script src="scenes/flow.js"></script>
 <script src="scenes/recap.js"></script>
+<script src="scenes/main.js"></script>
 <script src="scenes/night.js"></script>
 <script src="scenes/transition.js"></script>
+<script src="scenes/extra.js"></script>
 <!-- 專案的品牌圖（window.Frame：相框照片與集數標題背景）由包裝程式在 setup 之前載入，沒有就用預設的插畫 -->
 <script>
 // 主題：設定檔的 theme 可以覆蓋配色（primary 主色、accent 強調色、ok 完成色、okDark、okLight、ink 文字、muted 次要文字、bg 背景）與字型 font
@@ -115,64 +100,46 @@ const ICONS={
  send:'<path d="M10 38 L68 12 L52 68 L38 46 Z" fill="none" stroke="C" stroke-width="6" stroke-linejoin="round"/><path d="M38 46 L68 12" stroke="C" stroke-width="6" stroke-linecap="round"/>',
  approve:'<path d="M40 6 L66 16 V38 C66 54 54 66 40 72 C26 66 14 54 14 38 V16 Z" fill="none" stroke="C" stroke-width="6" stroke-linejoin="round"/><path d="M28 39 l9 9 16 -18" stroke="C" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'};
 const TONE=[['#E2EEFB','#2463A8'],['#FFF1DC','#C77A12'],['#DFF3E8','#23845A'],['#FBE3E6','#D7263D']];
-const WIN=[28,20,1536,904], RC=[160,120,1180,820];
+let WIN=[28,20,1536,904]; const RC=[160,120,1180,820]; /* WIN：系統視窗的位置（左、上、寬、高），由實拍那一段的場景依版面設定算出來 */
 // 流程圖卡：卡片寬 300、間距 100，依張數置中（四張時第一張在 210）
 let NC=4, X0=210;
 const FR=()=>window.Frame||window.DefaultFrame;
 const OF=()=>({...window.DefaultOffice,...(window.Office||{})}); /* 專案的 Office 只寫要換的部分（例如只換盆栽）也可以 */
 
-let D=null, ST=null, SC=null; /* SC：這一集各個位置用哪個場景 */
+let D=null, ST=null, SC=null, G=null; /* G：實拍那一段的版面（視窗、字幕條、大橘欄的位置） */ /* SC：這一集各個位置用哪個場景 */
 window.setup=function(data){
   window.HAT_LETTER=data.hat||'W'; window.HAT_STYLE=data.hatStyle||'cap'; window.HAT_COLOR=data.hatColor||''; window.OUTFIT_STYLE=data.outfit||'none'; window.OUTFIT_COLOR=data.outfitColor||''; /* 帽子與衣服，由專案設定 */
   D=data;
-  const a=D.dur; ST={intro:0,flow:a.intro,main:a.intro+a.flow,recap:a.intro+a.flow+a.main,outro:a.intro+a.flow+a.main+a.recap};
+  const a=D.dur, A=D.at; ST={intro:A.cover,flow:A.flow,main:A.main,recap:A.recap,outro:A.night}; XCUR=-1; /* 各段開始的秒數由產生影片的程式排好（中間可能插了新段落） */
   ST.end=ST.outro+a.outro; window.DUR=ST.end;
   if(D.lang==='ja')document.body.style.fontFamily="'Yu Gothic UI','Meiryo','Hiragino Sans','Hiragino Kaku Gothic ProN','Microsoft JhengHei','PingFang TC',sans-serif";
   applyTheme(D.theme); if(D.theme&&Array.isArray(D.theme.cards))D.theme.cards.forEach((c,i)=>{if(c)TONE[i]=c}); /* 主題配色；cards 是流程圖卡每張的 [底色, 主色] */
-  $('url').textContent=D.url;
-  const h=$('head'); h.querySelector('.r').textContent=D.kicker; h.querySelector('.e').textContent=D.title;if(wlen(D.title)!==D.title.length&&wlen(D.title)>9){h.querySelector('.e').style.fontSize='27px';h.querySelector('.e').style.whiteSpace='normal'}else{h.querySelector('.e').style.fontSize=Math.min(37,Math.floor(310/wlen(D.title)))+'px';h.querySelector('.e').style.whiteSpace='nowrap'} h.querySelector('.n').textContent=D.tag;
-  $('steps').innerHTML=D.scenes.map(()=>'<i></i>').join('');
   /* 可以換的位置各用哪一種場景（設定檔的 style），把它的樣式和版面放進來 */
-  SC=TV.pick(D.style); const SLOT={cover:'s1',flow:'s2',recap:'s5',night:'s4',transition:'s3tr'};
+  SC=TV.pick(D.style); const SLOT={cover:'s1',flow:'s2',main:'s3in',recap:'s5',night:'s4',transition:'s3tr'};
+  G=SC.main.meta.geom(D.layout||{}); WIN=G.win;
   for(const [slot,m] of Object.entries(SC)){const st=document.createElement('style');st.textContent=m.css||'';document.head.appendChild(st);$(SLOT[slot]).innerHTML=m.html||'';}
   for(const m of Object.values(SC))if(m.setup)m.setup(D);
+  /* 新段落用到的場景：樣式先放進來，版面等輪到它的時候才換上 */
+  for(const n of new Set((D.extras||[]).map(x=>x.scene))){const m=TV.scenes.extra[n];const st=document.createElement('style');st.textContent=m.css||'';document.head.appendChild(st)}
   render(0);
 };
 
-function s3(t){
-  const d=D.dur.main;
-  $('win').style.opacity=D.dur.flow?1:seg(t,0,0.45);$('win').style.transform='none'; /* 沒有流程圖卡時，視窗自己淡入 */
-  const ui=seg(t,0.2,0.7)*(1-seg(t,d-0.5,d-0.1));
-  $('s3ui').style.opacity=ui;
-  let k=0; for(let i=0;i<D.scenes.length;i++) if(t>=D.scenes[i].start) k=i;
-  const sc=D.scenes[k];
-  /* 幕與幕之間的轉場：離哪一幕的開頭夠近，就交給轉場的場景畫（lt 是離換幕那一格的秒數，換幕前是負的） */
-  const TR=SC.transition; let tri=-1;
-  if(TR.render){const any=D.scenes.some(s=>s.cut);for(let i=1;i<D.scenes.length;i++){if(any&&!D.scenes[i].cut)continue;const lt=t-D.scenes[i].start;if(lt>=-TR.meta.before&&lt<TR.meta.after)tri=i}}
-  $('s3tr').style.display=tri>0&&window.TRMODE!=='off'?'block':'none'; /* 正式輸出時轉場另外截成透明圖、疊在實拍畫面上面（TRMODE 是 off 時這裡不畫），預覽時直接畫 */ if(tri>0)TR.render(t-D.scenes[tri].start,tri);
-  [...$('steps').children].forEach((el,i)=>el.className=i<k?'d':i===k?'c':'');
-  let line=null; for(const c of sc.lines) if(t>=c.a&&t<c.b) line=c;
-  if(!line&&t>=sc.start) line=sc.lines.filter(c=>t>=c.b).pop()||null;
-  if(t<D.scenes[0].start){$('capb').textContent=D.scenes[0].tag;$('capt').textContent='';}
-  else{$('capb').textContent=sc.tag;$('capt').textContent=line?line.text:'';$('capt').style.opacity=line?seg(t,line.a,line.a+0.2):0;}
-  const mp=ob(seg(t,0.3,1.0));
-  $('m3').style.cssText=`left:1592px;top:${650+(1-mp)*520}px;transform:scale(.88);transform-origin:50% 0`;
-  const before=t<D.scenes[0].start;
-  cat('m3',before?'wave':(sc.pose||'point'),t,before?t:t-sc.start);
-  const bs=seg(t,sc.start,sc.start+0.3)*(1-seg(t,sc.end-0.5,sc.end-0.15));
-  bub('b3',before?0:(k===D.scenes.length-1?seg(t,sc.start,sc.start+0.3):bs),sc.bubble,seg(t,sc.start+0.1,sc.start+0.1+Math.max(0.8,sc.bubble.length*0.09)));
-}
+// 新段落：同一個容器輪流給各個新段落用，換到另一個時才把它的版面放進來、呼叫它的 setup(D, X)
+let XCUR=-1;
+function sx(i,t){const X=D.extras[i],m=TV.scenes.extra[X.scene];if(XCUR!==i){$('sx').innerHTML=m.html||'';if(m.setup)m.setup(D,X);XCUR=i}m.render(t,X)}
 window.render=function(g){
   if(!D) return;
   window.__g=g;
-  const S=[[ST.intro,ST.flow,SC.cover.render,'s1'],[ST.flow,ST.main,SC.flow.render,'s2'],[ST.main,ST.recap,s3,'s3'],[ST.recap,ST.outro,SC.recap.render,'s5'],[ST.outro,ST.end,SC.night.render,'s4']];
+  const a=D.dur,XS=D.extras||[];
+  const S=[[ST.intro,ST.intro+a.intro,SC.cover.render,'s1'],[ST.flow,ST.flow+a.flow,SC.flow.render,'s2'],[ST.main,ST.main+a.main,SC.main.render,'s3'],[ST.recap,ST.recap+a.recap,SC.recap.render,'s5'],[ST.outro,ST.end,SC.night.render,'s4']];
+  const xi=XS.findIndex(x=>g>=x.start&&g<x.start+x.dur); $('sx').style.display=xi>=0?'block':'none'; if(xi>=0)sx(xi,g-XS[xi].start);
   for(const [a,b,f,id] of S){if(b<=a){$(id).style.display='none';continue} /* 關掉的段落長度是 0 */
-    const hold=id==='s3'&&!D.dur.recap&&g>=b&&g<b+0.5; /* 沒有本集重點時，實拍的視窗多留半秒墊在天黑的淡入底下 */
+    const hold=id==='s3'&&!D.dur.recap&&b===ST.outro&&g>=b&&g<b+0.5; /* 沒有本集重點時，實拍的視窗多留半秒墊在天黑的淡入底下 */
     const on=g>=a&&g<b||(id==='s4'&&g>=b)||hold;$(id).style.display=on?'block':'none';if(on)f(hold?b-a-0.001:g-a)}
   // 字幕條：旁白講到哪一句就顯示哪一句，講完多留一下，段落結束前淡出
   let cap=null,op=0;
-  for(const [k,a,b] of [['intro',ST.intro,ST.flow],['flow',ST.flow,ST.main],['recap',ST.recap,ST.outro]]){
-    if(g<a||g>=b||!D.caps) continue;
+  for(const [k,a,b] of [['intro',ST.intro,ST.intro+D.dur.intro],['flow',ST.flow,ST.flow+D.dur.flow],['recap',ST.recap,ST.recap+D.dur.recap],...XS.map(x=>['x'+x.i,x.start,x.start+x.dur])]){
+    if(g<a||g>=b||!D.caps||!D.caps[k]) continue;
     const t=g-a,L=D.caps[k],last=L[L.length-1];
     cap=L.find(c=>t>=c.a&&t<c.b)||(t>=last.b&&t<last.b+0.6?last:null);
     if(cap) op=Math.min(seg(t,cap.a,cap.a+0.15),1-seg(t,last.b+0.3,last.b+0.6),1-seg(g,b-0.8,b-0.5));
