@@ -119,6 +119,11 @@ function photoFrame(x,y){
   </g>`;
 }
 
+// 片尾的場景：預設是夜晚的海邊。專案可以在品牌檔用 Brand.outro 換掉，三個都可以只寫其中幾個：
+//   ground(t)  只換地面（海和沙灘那一塊），夜空、星星、月亮照舊。回傳 1920×1080 座標的 SVG，t 是秒數（要動的東西用它算）
+//   scene(t,c) 整個場景自己畫（連夜空、星星、月亮都不要預設的）。c 有 stars（預設的星星）、moon（預設的月亮）可以拿來用
+//   sky        夜空的底色（CSS 的 background 寫法）
+const OUT=()=>(window.Brand&&Brand.outro)||{};
 // 片尾的夜晚海邊：鋼琴擺在沙灘上，後面是月光照著的海，浪一波一波打上岸
 function beach(t){
   const H=600; // 海平線
@@ -170,7 +175,7 @@ window.setup=function(d){
   else $('piano').innerHTML=piano();
   if(d.stage){$('floor').innerHTML=stageFloor();$('title').style.display='none';$('glows').style.display='none'}
   if(d.night){
-    document.body.classList.add('night');
+    document.body.classList.add('night'); if(OUT().sky)$('bg').style.background=OUT().sky;
     // 星星：位置固定（用簡單的亂數表），避開標題和月亮
     let seed=7;const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647};
     D.stars=[];for(let i=0;i<70;i++){const x=rnd()*1920,y=rnd()*560;if(x>620&&x<1300&&y<230)continue;if(Math.hypot(x-1560,y-210)<170)continue;D.stars.push([x,y,0.8+rnd()*2.2,rnd()*6.28,0.6+rnd()*1.6])}
@@ -312,14 +317,13 @@ window.render=function(t){
   if(D.night){
     const stars=D.stars.map(([x,y,r,ph,sp])=>`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(2)}" fill="#FFF8E1" opacity="${(0.35+0.55*Math.abs(Math.sin(t*sp+ph))).toFixed(2)}"/>`).join('');
     // 滿月加一圈光暈，大橘背後一圈淡淡的月光
-    $('sky').innerHTML=`<defs><radialGradient id="mg"><stop offset="0" stop-color="#FFF6D8" stop-opacity=".55"/><stop offset="1" stop-color="#FFF6D8" stop-opacity="0"/></radialGradient>
+    const defs=`<defs><radialGradient id="mg"><stop offset="0" stop-color="#FFF6D8" stop-opacity=".55"/><stop offset="1" stop-color="#FFF6D8" stop-opacity="0"/></radialGradient>
       <radialGradient id="cg" cx=".5" cy=".5"><stop offset="0" stop-color="#FFE9B8" stop-opacity=".22"/><stop offset="1" stop-color="#FFE9B8" stop-opacity="0"/></radialGradient>
-      <linearGradient id="beam" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFF6D8" stop-opacity=".16"/><stop offset="1" stop-color="#FFF6D8" stop-opacity="0"/></linearGradient></defs>
-      ${stars}
-      <circle cx="1560" cy="210" r="${(150+6*Math.sin(t*1.2)).toFixed(1)}" fill="url(#mg)"/>
+      <linearGradient id="beam" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFF6D8" stop-opacity=".16"/><stop offset="1" stop-color="#FFF6D8" stop-opacity="0"/></linearGradient></defs>`, moonSvg=`<circle cx="1560" cy="210" r="${(150+6*Math.sin(t*1.2)).toFixed(1)}" fill="url(#mg)"/>
       <circle cx="1560" cy="210" r="78" fill="#FFF3CF"/>
-      <circle cx="1536" cy="190" r="14" fill="#EFDDAA" opacity=".7"/><circle cx="1585" cy="232" r="10" fill="#EFDDAA" opacity=".6"/><circle cx="1572" cy="176" r="7" fill="#EFDDAA" opacity=".6"/>
-      <ellipse cx="960" cy="470" rx="330" ry="300" fill="url(#cg)"/>${beach(t)}`;
+      <circle cx="1536" cy="190" r="14" fill="#EFDDAA" opacity=".7"/><circle cx="1585" cy="232" r="10" fill="#EFDDAA" opacity=".6"/><circle cx="1572" cy="176" r="7" fill="#EFDDAA" opacity=".6"/>`;
+    $('sky').innerHTML=OUT().scene?defs+OUT().scene(t,{stars,moon:moonSvg,seg,io,cl,lerp}):`${defs}${stars}${moonSvg}
+      <ellipse cx="960" cy="470" rx="330" ry="300" fill="url(#cg)"/>${OUT().ground?OUT().ground(t):beach(t)}`;
   }
 };
 </script></body></html>

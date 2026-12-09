@@ -23,18 +23,19 @@ if (!which) { console.log('用法: node chapters.mjs <名稱|all> [語言]'); pr
 const { common, clips } = await packaging(lang)
 const L = { ...(LABELS[lang] || LABELS.zh), ...(common.chapterLabels || {}) }
 const introFile = path.join(P.bumperDir, `intro_${lang}.mp4`)
-if (!existsSync(introFile)) { console.log('找不到片頭，章節時間要加上片頭長度：', introFile); process.exit(1) }
-const introLen = probe(introFile)
 
 for (const clip of which === 'all' ? Object.keys(clips) : [which]) {
   const ep = await loadEpisode(clip, lang)
+  // 有片頭的集數，章節時間要加上片頭長度
+  if (ep.seg.opening && !existsSync(introFile)) { console.log('找不到片頭，章節時間要加上片頭長度：', introFile); process.exit(1) }
+  const introLen = ep.seg.opening ? probe(introFile) : 0
   const x = (k) => probe(path.join(ep.dir, 'audio', `x_${k}.mp3`))
-  const tl = timeline(ep, { intro: x('intro'), flow: x('flow'), recap: x('recap') })
+  const tl = timeline(ep, { intro: x('intro'), flow: ep.seg.flow ? x('flow') : 0, recap: ep.seg.recap ? x('recap') : 0 })
   const at = (t) => introLen + t
   const groups = ep.meta.chapters || tl.scenes.map((s, i) => [i, s.tag])
-  let list = [[0, L.intro], [at(tl.dur.intro), L.flow], ...groups.map(([i, title]) => [at(tl.T0 + tl.scenes[i].start), title]), [at(tl.T1), L.recap]]
+  let list = [[0, L.intro], ...(ep.seg.flow ? [[at(tl.dur.intro), L.flow]] : []), ...groups.map(([i, title]) => [at(tl.T0 + tl.scenes[i].start), title]), ...(ep.seg.recap ? [[at(tl.T1), L.recap]] : [])]
   const finalFile = path.join(P.videoDir(lang), ep.meta.file + '.mp4')
-  const end = existsSync(finalFile) ? probe(finalFile) : at(tl.DUR) + 18
+  const end = existsSync(finalFile) ? probe(finalFile) : at(tl.DUR) + (ep.seg.ending ? 18 : 0)
   // 不到 10 秒的章節併進前一個
   const merged = []
   list.forEach(([t, title], i) => {

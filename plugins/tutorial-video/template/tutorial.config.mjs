@@ -63,6 +63,9 @@ export default {
       zh: { loopTitle: ['系統名稱', '操作教學'], curtain: ['系統名稱', '操作教學'], kicker: '系統名稱', title: '謝謝收看', bye: '謝謝收看，我們下次見！' },
     },
   },
+  // 段落開關（選填）：opening 片頭、flow 流程圖卡、recap 本集重點、ending 片尾，寫 false 就不放；沒寫的都是開。
+  // 這裡是整個專案的預設，某一集想不一樣時，在 packaging 那一集寫 segments 蓋掉
+  // segments: { flow: false },
   // 主題配色與字型（選填，只寫要換的）。全部的項目見工具的「客製指南.md」
   // theme: { primary: '#12355B', accent: '#D7263D', ok: '#2E9E6A' },
   // 配樂：工具不附音樂，自己準備（例如 YouTube 音樂庫的免費音樂），路徑相對於這個資料夾。

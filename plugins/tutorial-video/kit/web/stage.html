@@ -123,6 +123,7 @@ html,body{width:1920px;height:1080px;overflow:hidden;background:var(--t-bg);font
 <div class="scene" id="s4">
   <div id="s4day"></div>
   <svg id="s4sky" width="1920" height="1080"></svg>
+  <div id="nx" style="position:absolute;left:0;right:0;top:400px;text-align:center;opacity:0"><div id="nxk" style="font-size:40px;font-weight:700;letter-spacing:8px;color:#9FD9B8"></div><div id="nxt" style="font-size:84px;font-weight:900;color:#F3F0E4;margin-top:14px;text-shadow:0 0 24px rgba(255,244,214,.25)"></div></div>
     <div class="fade" id="f4"></div>
 </div>
 
@@ -194,8 +195,9 @@ window.setup=function(data){
   $('url').textContent=D.url;
   const h=$('head'); h.querySelector('.r').textContent=D.kicker; h.querySelector('.e').textContent=D.title;if(wlen(D.title)!==D.title.length&&wlen(D.title)>9){h.querySelector('.e').style.fontSize='27px';h.querySelector('.e').style.whiteSpace='normal'}else{h.querySelector('.e').style.fontSize=Math.min(37,Math.floor(310/wlen(D.title)))+'px';h.querySelector('.e').style.whiteSpace='nowrap'} h.querySelector('.n').textContent=D.tag;
   $('steps').innerHTML=D.scenes.map(()=>'<i></i>').join('');
-  $('rch').innerHTML=D.recap.heading;
-  $('rcl').innerHTML=D.recap.items.map((x,i)=>`<li id="ri${i}"><b>${i+1}</b>${x.text}</li>`).join('');
+  if(D.next){$('nxk').textContent=D.next.label;$('nxt').textContent=D.next.title;$('nxt').style.fontSize=Math.min(84,Math.floor(1500/wlen(D.next.title)))+'px'}
+  if(D.recap)$('rch').innerHTML=D.recap.heading;
+  if(D.recap)$('rcl').innerHTML=D.recap.items.map((x,i)=>`<li id="ri${i}"><b>${i+1}</b>${x.text}</li>`).join('');
   $('chips').innerHTML=D.flow.cards.map((c,i)=>`<span id="ch${i}">${[].concat(D.flow.active).includes(i)?'✓ ':''}${c.label}</span>`).join('');
   render(0);
 };
@@ -287,7 +289,7 @@ function s2(t){
 }
 function s3(t){
   const d=D.dur.main;
-  $('win').style.opacity=1;$('win').style.transform='none';
+  $('win').style.opacity=D.dur.flow?1:seg(t,0,0.45);$('win').style.transform='none'; /* 沒有流程圖卡時，視窗自己淡入 */
   const ui=seg(t,0.2,0.7)*(1-seg(t,d-0.5,d-0.1));
   $('s3ui').style.opacity=ui;
   let k=0; for(let i=0;i<D.scenes.length;i++) if(t>=D.scenes[i].start) k=i;
@@ -330,13 +332,17 @@ function s4(t){
   const mq=io(seg(t,nightAt+0.2,nightAt+2.0)),mx=lerp(1840,1560,mq),my=lerp(420,210,mq);
   sky.innerHTML=`<defs><linearGradient id="ng" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0B1A3A"/><stop offset=".55" stop-color="#14284F"/><stop offset="1" stop-color="#1E3560"/></linearGradient><radialGradient id="mg"><stop offset="0" stop-color="#FFF6D8" stop-opacity=".55"/><stop offset="1" stop-color="#FFF6D8" stop-opacity="0"/></radialGradient></defs>
     <rect width="1920" height="1080" fill="url(#ng)"/>${stars}<circle cx="${mx}" cy="${my}" r="150" fill="url(#mg)"/><circle cx="${mx}" cy="${my}" r="78" fill="#FFF3CF"/>`;
+  $('s4').style.opacity=D.dur.recap?1:seg(t,0,0.5); /* 沒有本集重點時，從實拍的畫面淡進天黑 */
+  $('nx').style.opacity=D.next?seg(t,1.5,2.0)*(1-seg(t,d-0.7,d-0.4)):0; $('nx').style.transform=`translateY(${(1-oc(seg(t,1.5,2.1)))*24}px)`;
   const f=$('f4');f.style.background='#0B1A3A';f.style.opacity=seg(t,d-0.4,d);
 }
 window.render=function(g){
   if(!D) return;
   window.__g=g;
   const S=[[ST.intro,ST.flow,s1,'s1'],[ST.flow,ST.main,s2,'s2'],[ST.main,ST.recap,s3,'s3'],[ST.recap,ST.outro,s5,'s5'],[ST.outro,ST.end,s4,'s4']];
-  for(const [a,b,f,id] of S){const on=g>=a&&g<b||(id==='s4'&&g>=b);$(id).style.display=on?'block':'none';if(on)f(g-a)}
+  for(const [a,b,f,id] of S){if(b<=a){$(id).style.display='none';continue} /* 關掉的段落長度是 0 */
+    const hold=id==='s3'&&!D.dur.recap&&g>=b&&g<b+0.5; /* 沒有本集重點時，實拍的視窗多留半秒墊在天黑的淡入底下 */
+    const on=g>=a&&g<b||(id==='s4'&&g>=b)||hold;$(id).style.display=on?'block':'none';if(on)f(hold?b-a-0.001:g-a)}
   // 字幕條：旁白講到哪一句就顯示哪一句，講完多留一下，段落結束前淡出
   let cap=null,op=0;
   for(const [k,a,b] of [['intro',ST.intro,ST.flow],['flow',ST.flow,ST.main],['recap',ST.recap,ST.outro]]){

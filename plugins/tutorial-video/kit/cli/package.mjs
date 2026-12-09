@@ -1,4 +1,5 @@
 // 把錄好的實拍畫面包裝成完整的教學影片：片頭 → 集數標題 → 流程圖卡 → 實拍操作 → 本集重點 →（天色變暗）→ 片尾
+// 片頭、流程圖卡、本集重點、片尾可以關掉（設定檔或 packaging 那一集的 segments）；packaging 那一集寫 next 會在天黑時放下集預告
 // 不用重錄：直接取用 out\video\<名稱>_<語言> 底下的 raw.webm、cues.json 與 audio；片頭片尾用 bumper.mjs 先產好
 // 用法（在專案的工具資料夾）: node <工具>/kit/cli/package.mjs <名稱> [語言] [--preview 秒數 秒數 ...] [--out 輸出資料夾] [--intro 另一版片頭.mp4]
 import path from 'path'
@@ -22,12 +23,12 @@ const outDir = oi >= 0 ? path.resolve(argv[oi + 1]) : P.videoDir(lang)
 const bumperDir = P.bumperDir
 let ep
 try { ep = await loadEpisode(clip, lang) } catch (e) { console.log(e.message); process.exit(1) }
-const { meta, common, dir, raws, cues, zooms, total } = ep
+const { meta, common, dir, raws, cues, zooms, total, seg } = ep
 
 const exists = (p) => access(p).then(() => true, () => false)
 // 集數標題、流程、本集重點的旁白（文字沒變就沿用上次的檔）
-const extra = {}
-for (const [k, text] of [['intro', meta.intro.say], ['flow', meta.flowScene.say], ['recap', meta.recap.say]]) {
+const extra = { flow: { dur: 0 }, recap: { dur: 0 } }
+for (const [k, text] of [['intro', meta.intro.say], seg.flow && ['flow', meta.flowScene.say], seg.recap && ['recap', meta.recap.say]].filter(Boolean)) {
   const f = path.join(dir, 'audio', `x_${k}.mp3`)
   const note = f + '.txt'
   // 文字和聲音設定都沒變才沿用；改用自己錄的音檔（engine: files）時直接用放好的檔
@@ -64,24 +65,26 @@ const scenes = cues.map((c, i) => {
   return { start, end, voiceEnd: start + c.dur, tag: meta.scenes[i].tag, bubble: meta.scenes[i].bubble, pose: meta.scenes[i].pose, lines: splitLines(c.text, start, c.dur) }
 })
 // 本集重點：旁白講到第幾步，就在那個時間點把那一步打勾
-const rs = meta.recap.say
-const recapItems = meta.recap.items.map((x) => ({ text: x.text, at: LEAD.recap + extra.recap.dur * Math.max(0, rs.indexOf(x.cue)) / rs.length }))
+const rs = seg.recap ? meta.recap.say : ''
+const recapItems = !seg.recap ? [] : meta.recap.items.map((x) => ({ text: x.text, at: LEAD.recap + extra.recap.dur * Math.max(0, rs.indexOf(x.cue)) / rs.length }))
 const data = {
   dur, lang, theme: P.theme || null, hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, outfit: P.brand.outfit, outfitColor: P.brand.outfitColor, act: ACT, introLead: LEAD.intro, kicker: meta.kicker, title: meta.title, tag: meta.tag, url: meta.url,
-  flow: { ...common.flow, active: meta.stage },
-  bubble: { intro: meta.intro.bubble, flow: meta.flowScene.bubble },
+  flow: { heading: '', here: '', ...(common.flow || {}), cards: (seg.flow || seg.recap) && common.flow ? common.flow.cards : [], active: meta.stage ?? 0 },
+  bubble: { intro: meta.intro.bubble, flow: seg.flow ? meta.flowScene.bubble : '' },
   scenes,
   // 集數標題、流程圖卡、本集重點這三段也有旁白，一樣要上字幕（時間從各段開頭算）
-  caps: { intro: splitLines(meta.intro.say, LEAD.intro, extra.intro.dur), flow: splitLines(meta.flowScene.say, LEAD.flow, extra.flow.dur), recap: splitLines(meta.recap.say, LEAD.recap, extra.recap.dur) },
-  recap: { heading: meta.recap.heading, bubble: meta.recap.bubble, items: recapItems, chipsAt: recapItems[recapItems.length - 1].at + 0.8 },
+  caps: { intro: splitLines(meta.intro.say, LEAD.intro, extra.intro.dur), ...(seg.flow ? { flow: splitLines(meta.flowScene.say, LEAD.flow, extra.flow.dur) } : {}), ...(seg.recap ? { recap: splitLines(meta.recap.say, LEAD.recap, extra.recap.dur) } : {}) },
+  recap: seg.recap ? { heading: meta.recap.heading, bubble: meta.recap.bubble, items: recapItems, chipsAt: recapItems[recapItems.length - 1].at + 0.8 } : null,
+  // 下集預告：天黑之後在夜空上放「下一集」和標題
+  next: meta.next ? { label: common.nextLabel || { zh: '下一集', en: 'Next episode', ja: '次回' }[lang] || '下一集', title: meta.next } : null,
 }
 
 // 每一段配音放在哪個時間點
 const voices = [
   { file: extra.intro.file, at: LEAD.intro },
-  { file: extra.flow.file, at: dur.intro + LEAD.flow },
+  ...(seg.flow ? [{ file: extra.flow.file, at: dur.intro + LEAD.flow }] : []),
   ...cues.filter((c) => c.audio).map((c) => ({ file: c.audio, at: T0 + c.start - off })),
-  { file: extra.recap.file, at: T1 + LEAD.recap },
+  ...(seg.recap ? [{ file: extra.recap.file, at: T1 + LEAD.recap }] : []),
 ]
 
 // 嘴型：把每一段配音解成波形，算出每一格的音量，大橘的嘴照音量開合
@@ -131,9 +134,10 @@ if (previewTimes) {
 // 配樂：用片頭同一段錄音（設定檔 music.bed）當鋪底，從片頭停下的位置接著放；沒有設定就沒有鋪底音樂
 const RECORDING = P.music.bed
 const BED_GAIN = RECORDING ? bedGain() : 0
-const introCut = await readFile(path.join(P.work, 'bumper', 'intro.json'), 'utf-8').then((x) => JSON.parse(x).recordingCut, () => 6.8)
+// 沒有片頭時，鋪底音樂從錄音的開頭淡入
+const introCut = !seg.opening ? 0 : await readFile(path.join(P.work, 'bumper', 'intro.json'), 'utf-8').then((x) => JSON.parse(x).recordingCut, () => 6.8)
 // 片尾的錄音（預設〈月光〉）：天色變暗時先在內容段淡入，片尾從同一個位置接著放（bumper.mjs 產片尾時寫下 lead 秒數、音量與星星的音）
-const moon = await readFile(path.join(P.work, 'bumper', 'outro.json'), 'utf-8').then((x) => JSON.parse(x), () => null)
+const moon = !seg.ending ? null : await readFile(path.join(P.work, 'bumper', 'outro.json'), 'utf-8').then((x) => JSON.parse(x), () => null)
 // 標題與流程正常音量；實拍講解時壓得很低，旁白一開口再壓低一些；重點回顧拉回來；最後隨天色變暗淡出，接月光的片尾
 const SR = 44100
 function soundtrack(file) {
@@ -165,8 +169,8 @@ function soundtrack(file) {
     }
   }
   if (RECORDING) {
-    place(introCut, 0, T1 + 0.3, 0.001) // 接著片頭停下的位置直接放，不淡入
-    place(0, T1 - 0.4, DUR, 1.0)
+    place(introCut, 0, seg.recap ? T1 + 0.3 : DUR, seg.opening ? 0.001 : 0.8) // 接著片頭停下的位置直接放，不淡入
+    if (seg.recap) place(0, T1 - 0.4, DUR, 1.0)
   }
   // 各段的音量與旁白時的避讓
   const ramp = (t, a, b) => Math.max(0, Math.min(1, (t - a) / (b - a)))
@@ -183,9 +187,9 @@ function soundtrack(file) {
     let g = 1
     if (t >= T0 - 0.3 && t < T1 + 0.3) g = 1 - 0.68 * ramp(t, T0 - 0.3, T0 + 0.7) * (1 - ramp(t, T1 - 0.4, T1 + 0.3))
     // 流程圖卡與本集重點這兩段，配樂整段再降約 4 dB（這兩段的鋼琴比較大聲，聽起來會蓋過旁白）
-    if (t >= dur.intro - 0.4 && t < T0 + 0.7) g *= 1 - 0.37 * ramp(t, dur.intro - 0.4, dur.intro + 0.3) * (1 - ramp(t, T0 - 0.3, T0 + 0.7))
+    if (seg.flow && t >= dur.intro - 0.4 && t < T0 + 0.7) g *= 1 - 0.37 * ramp(t, dur.intro - 0.4, dur.intro + 0.3) * (1 - ramp(t, T0 - 0.3, T0 + 0.7))
     // 本集重點降了之後一路帶到天黑淡出
-    if (t >= T1 - 0.4) g *= 1 - 0.37 * ramp(t, T1 - 0.4, T1 + 0.3)
+    if (seg.recap && t >= T1 - 0.4) g *= 1 - 0.37 * ramp(t, T1 - 0.4, T1 + 0.3)
     if (t >= T2) g *= 1 - ramp(t, DUR - 2.4, DUR - 0.2)
     const speaking = env[Math.min(env.length - 1, Math.floor(t * FPS))] > 0.05
     // 講話時配樂再壓低：實拍段壓到四分之一（約 -12 dB）；集數標題、流程圖卡、本集重點的鋼琴比較大聲，壓到七分之一（約 -17 dB）
@@ -203,11 +207,11 @@ function soundtrack(file) {
   const snip = (t) => { const n = Math.round(0.07 * SR); const s = new Float32Array(n); for (let k = 0; k < n; k++) { const u = k / SR; s[k] = Math.exp(-u * 80) * ((Math.random() * 2 - 1) * 0.55 + 0.45 * Math.sin(2 * Math.PI * 3800 * u)) } add(fx, s, t, 0.09) }
   if (ACT) ACT.snips.forEach((t) => snip(t - 0.04))
   whoosh(dur.intro - 0.8)
-  whoosh(T0 - 0.8, 0.22)
+  if (seg.flow) whoosh(T0 - 0.8, 0.22)
   scenes.forEach((s, i) => { if (i === scenes.length - 1) ding(T0 + s.start); else if (i > 0) tick(T0 + s.start) })
-  whoosh(T1, 0.22)
+  if (seg.recap) whoosh(T1, 0.22)
   recapItems.forEach((x) => tick(T1 + x.at + 0.4, 0.11))
-  const nightAt = T2 + dur.outro - 2.2
+  const nightAt = T2 + 0.4
   // 星星的叮噹聲用片尾曲子的調（片尾設定寫在 outro.json；〈月光〉是升 c 小調的 G♯ C♯ E），預告接下來的音樂
   const stars = (moon && moon.chime) || [2093, 2637, 3136, 2637]
   ;[0, 0.35, 0.7, 1.05].forEach((d, i) => add(fx, tone(stars[i], 1.2, 3), nightAt + 0.4 + d, 0.035))
@@ -266,9 +270,9 @@ if ((await done) !== 0) { console.log('內容段合成失敗'); process.exit(1) 
 // 要換另一版片頭時用 --intro 指定
 const ii = argv.indexOf('--intro')
 const intro = ii >= 0 ? path.resolve(argv[ii + 1]) : path.join(bumperDir, `intro_${lang}.mp4`), outro = path.join(bumperDir, `outro_${lang}.mp4`)
-for (const f of [intro, outro]) if (!(await exists(f))) { console.log('找不到片頭或片尾，先用 bumper.mjs 產生：', f); process.exit(1) }
+for (const f of [seg.opening && intro, seg.ending && outro].filter(Boolean)) if (!(await exists(f))) { console.log('找不到片頭或片尾，先用 bumper.mjs 產生：', f); process.exit(1) }
 const outFile = path.join(outDir, meta.file + '.mp4'), tmp = outFile.replace(/\.mp4$/, '.tmp.mp4')
-const parts = [intro, bodyFile, outro]
+const parts = [seg.opening && intro, bodyFile, seg.ending && outro].filter(Boolean)
 const cargs = ['-y', '-loglevel', 'error']
 parts.forEach((p) => cargs.push('-i', p))
 const cfc = parts.map((_, i) => `[${i}:v]fps=${FPS},format=yuv420p,setsar=1[v${i}];[${i}:a]aresample=44100,aformat=channel_layouts=stereo[a${i}]`).join(';') +

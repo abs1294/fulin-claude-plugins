@@ -30,6 +30,10 @@ export const clips = {
       say: '複習一下：先開新申請，再填欄位，最後送出。',
       items: [{ text: '開新申請', cue: '先開' }, { text: '填欄位', cue: '再填' }, { text: '送出', cue: '最後' }],
     },
+    // 下集預告（選填）：寫了就在這一集最後天黑時，夜空上放「下一集」和這個標題。「下一集」三個字可以用 common.nextLabel 改
+    // next: '送出申請',
+    // 這一集的段落開關（選填）：蓋掉設定檔的 segments，例如這一集不要流程圖卡。關掉流程圖卡就不用寫 flowScene，關掉本集重點就不用寫 recap
+    // segments: { flow: false },
     // YouTube 章節：[從第幾幕開始, 標題]（選填，沒寫就一幕一個章節）
     chapters: [[0, '開新申請'], [1, '填寫欄位'], [2, '送出']],
     // 每一幕：tag 是字幕條上的紅色標籤、bubble 是大橘的泡泡（16 字內）、pose 是動作（名稱見 kit\web\mascot2.js 的 POSES）
