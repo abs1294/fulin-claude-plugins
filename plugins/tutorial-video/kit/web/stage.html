@@ -22,6 +22,10 @@ html,body{width:1920px;height:1080px;overflow:hidden;background:var(--t-bg);font
 #gcap{position:absolute;left:0;right:0;top:964px;display:flex;justify-content:center;pointer-events:none;opacity:0;z-index:50}
 #gcap span{background:var(--t-primary);color:#fff;font-size:34px;font-weight:700;border-radius:16px;padding:14px 34px;white-space:nowrap;box-shadow:0 10px 24px rgba(18,53,91,.18)}
 /* 白色圓角框：流程圖卡放大成視窗、視窗縮成重點卡時用 */
+/* 只截轉場那一層：其他東西都藏起來、背景透明 */
+html.tronly,html.tronly body{background:transparent!important}
+html.tronly body *{visibility:hidden}
+html.tronly #s3tr,html.tronly #s3tr *{visibility:visible}
 .morph{position:absolute;background:#fff;box-shadow:0 24px 60px rgba(18,53,91,.18);opacity:0}
 /* 實拍 */
 #win{left:28px;top:20px;width:1536px;height:904px;background:#fff;border-radius:18px;box-shadow:0 24px 60px rgba(18,53,91,.18);overflow:hidden}
@@ -145,7 +149,7 @@ function s3(t){
   /* 幕與幕之間的轉場：離哪一幕的開頭夠近，就交給轉場的場景畫（lt 是離換幕那一格的秒數，換幕前是負的） */
   const TR=SC.transition; let tri=-1;
   if(TR.render){const any=D.scenes.some(s=>s.cut);for(let i=1;i<D.scenes.length;i++){if(any&&!D.scenes[i].cut)continue;const lt=t-D.scenes[i].start;if(lt>=-TR.meta.before&&lt<TR.meta.after)tri=i}}
-  $('s3tr').style.display=tri>0?'block':'none'; if(tri>0)TR.render(t-D.scenes[tri].start,tri);
+  $('s3tr').style.display=tri>0&&window.TRMODE!=='off'?'block':'none'; /* 正式輸出時轉場另外截成透明圖、疊在實拍畫面上面（TRMODE 是 off 時這裡不畫），預覽時直接畫 */ if(tri>0)TR.render(t-D.scenes[tri].start,tri);
   [...$('steps').children].forEach((el,i)=>el.className=i<k?'d':i===k?'c':'');
   let line=null; for(const c of sc.lines) if(t>=c.a&&t<c.b) line=c;
   if(!line&&t>=sc.start) line=sc.lines.filter(c=>t>=c.b).pop()||null;

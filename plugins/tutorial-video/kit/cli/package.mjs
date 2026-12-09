@@ -5,7 +5,7 @@
 import path from 'path'
 import { spawn, spawnSync } from 'child_process'
 import { pathToFileURL } from 'url'
-import { readFile, writeFile, mkdir, rename, access } from 'fs/promises'
+import { readFile, writeFile, mkdir, rename, access, rm } from 'fs/promises'
 import { P, WEB, FFMPEG, chromium, langOf, ttsLang } from '../project.mjs'
 import { audioDuration } from '../recorder.mjs'
 import { bedGain } from '../audio.mjs'
@@ -245,14 +245,31 @@ const zoomFilter = zs.length
   : `scale=${VIEW.w}:${VIEW.h}:flags=lanczos`
 await mkdir(outDir, { recursive: true })
 const bodyFile = path.join(dir, 'pack_body.mp4')
+// 幕與幕之間的轉場要蓋在實拍畫面上面，所以先把有轉場的那幾段各截成一串透明圖，合成時疊在最上層
+const TRM = SCENES.transition.render ? SCENES.transition.meta : null, trs = []
+if (TRM) {
+  const tdir = path.join(dir, 'tr'); await rm(tdir, { recursive: true, force: true }); await mkdir(tdir, { recursive: true })
+  await page.evaluate(() => document.documentElement.classList.add('tronly'))
+  const any = scenes.some((x) => x.cut)
+  for (let i = 1; i < scenes.length; i++) {
+    if (any && !scenes[i].cut) continue
+    const k0 = Math.ceil((T0 + scenes[i].start - TRM.before) * FPS), k1 = Math.ceil((T0 + scenes[i].start + TRM.after) * FPS)
+    for (let k = k0; k < k1; k++) { await page.evaluate((x) => window.render(x), k / FPS); await page.screenshot({ path: path.join(tdir, `w${i}_${String(k - k0).padStart(4, '0')}.png`), omitBackground: true }) }
+    trs.push({ pat: path.join(tdir, `w${i}_%04d.png`), a: k0 / FPS, b: k1 / FPS })
+  }
+  await page.evaluate(() => { document.documentElement.classList.remove('tronly'); window.TRMODE = 'off' })
+}
 const args = ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'mjpeg', '-i', '-', '-i', bed]
 for (const r of raws) args.push('-i', r.file)
 for (const v of voices) args.push('-i', v.file)
+for (const x of trs) args.push('-framerate', String(FPS), '-i', x.pat)
 const V0 = 2 + raws.length // 配音從第幾個輸入開始
 let fc = raws.map((r, i) => `[${i + 2}:v]trim=start=${r.cut.toFixed(3)}:duration=${r.len.toFixed(3)},setpts=PTS-STARTPTS,fps=${FPS},setsar=1[p${i}]`).join(';') +
   `;${raws.map((_, i) => `[p${i}]`).join('')}concat=n=${raws.length}:v=1:a=0,trim=start=${off.toFixed(3)},setpts=PTS-STARTPTS,${zoomFilter},format=yuva420p,` +
   `fade=t=in:st=0.3:d=0.4:alpha=1,fade=t=out:st=${(dur.main - 0.6).toFixed(3)}:d=0.4:alpha=1,setpts=PTS+${T0.toFixed(3)}/TB[fg];` +
-  `[0:v][fg]overlay=${VIEW.x}:${VIEW.y}:enable='between(t,${(T0 + 0.3).toFixed(3)},${(T1 - 0.15).toFixed(3)})':eof_action=pass,format=yuv420p[v];`
+  `[0:v][fg]overlay=${VIEW.x}:${VIEW.y}:enable='between(t,${(T0 + 0.3).toFixed(3)},${(T1 - 0.15).toFixed(3)})':eof_action=pass[v0];` +
+  trs.map((x, j) => `[${2 + raws.length + voices.length + j}:v]format=rgba,setpts=PTS+${x.a.toFixed(3)}/TB[t${j}];[v${j}][t${j}]overlay=0:0:enable='between(t,${x.a.toFixed(3)},${(x.b - 0.001).toFixed(3)})':eof_action=pass[v${j + 1}];`).join('') +
+  `[v${trs.length}]format=yuv420p[v];`
 fc += voices.map((v, i) => `[${i + V0}:a]aresample=44100,adelay=${Math.round(v.at * 1000)}:all=1[a${i}]`).join(';')
 fc += `;[1:a]${voices.map((_, i) => `[a${i}]`).join('')}amix=inputs=${voices.length + 1}:normalize=0[a]`
 args.push('-filter_complex', fc, '-map', '[v]', '-map', '[a]', '-t', DUR.toFixed(2), '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-r', String(FPS), '-c:a', 'aac', '-b:a', '160k', '-ar', '44100', '-ac', '2', bodyFile)

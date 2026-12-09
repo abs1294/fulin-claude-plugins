@@ -48,6 +48,21 @@ TV.register('cover', 'plain', {
   },
 })
 
+// ── 幕與幕之間的轉場（選用） ──
+// 預設不加，一般的短影片不建議加；長影片要把幾個大段落分開時才用。
+// 用法：style: { transition: 'flash' }，並在 packaging 裡要加轉場的那幾幕寫 cut: true（都沒寫就每一幕前面都加）。
+// 這個範例是最簡單的一種：系統視窗閃一下白。想要別的樣子就改 css、html、render，顏色與速度都自己決定。
+TV.register('transition', 'flash', {
+  // before：換幕前幾秒開始；after：換幕後幾秒結束。兩個都短一點，旁白不會為轉場停下來
+  meta: { before: 0.25, after: 0.35 },
+  css: `#fx-white{position:absolute;left:28px;top:20px;width:1536px;height:904px;border-radius:18px;background:#fff;opacity:0}`,
+  html: `<div id="fx-white"></div>`,
+  // lt 是離換幕那一格的秒數（換幕前是負的），i 是下一幕的編號（D.scenes[i].tag 是它的標籤）。最滿的那一刻要對在 lt = 0
+  render(lt, i) {
+    $('fx-white').style.opacity = lt < 0 ? io(seg(lt, -0.25, 0)) : 1 - io(seg(lt, 0, 0.35))
+  },
+})
+
 // ── 片頭與片尾也可以整段換掉 ──
 // 用法：style: { intro: 'card', outro: 'card' }，改完用 node bumper.mjs all zh 重產片頭片尾。
 // 這兩個場景在片頭片尾的頁面執行，沒有 cat()、bub() 這些內容段的工具，大橘直接用 Mascot2.draw(Mascot2.pose(動作, t, t, 嘴巴)) 畫。
