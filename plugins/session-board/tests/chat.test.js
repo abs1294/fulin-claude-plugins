@@ -48,6 +48,133 @@ test('readHistory keeps what was typed and said, in order, and drops the rest', 
   ]);
 });
 
+test('lastPeerAt: when it last sent or was sent a message by another conversation; setKeep is kept', () => {
+  const d = tmp(), f = path.join(d, 't.jsonl');
+  const at = (t, o) => JSON.stringify(Object.assign({ timestamp: t }, o));
+  fs.writeFileSync(f, [
+    at('2026-12-08T01:00:00.000Z', { type: 'user', isMeta: true, uuid: 'p1', origin: { kind: 'peer', name: 'x', body: '在嗎' }, message: { role: 'user', content: 'x' } }),
+    at('2026-12-08T02:00:00.000Z', { type: 'assistant', uuid: 'a1', message: { role: 'assistant', content: [{ type: 'tool_use', id: 's1', name: 'SendMessage', input: { to: 'x', message: '在' } }] } }),
+    at('2026-12-08T03:00:00.000Z', { type: 'user', isMeta: true, uuid: 'p2', origin: { kind: 'peer', handback: true, name: 'Explore', body: 'report' }, message: { role: 'user', content: 'x' } }),
+    at('2026-12-08T04:00:00.000Z', { type: 'assistant', uuid: 'a2', isSidechain: true, message: { role: 'assistant', content: [{ type: 'tool_use', id: 's2', name: 'SendMessage', input: { to: 'x', message: '子代理的' } }] } }),
+    at('2026-12-08T05:00:00.000Z', { type: 'assistant', uuid: 'a3', message: { role: 'assistant', content: [{ type: 'text', text: '"name":"SendMessage" 只是字' }] } }),
+    // a subagent's, known only by the tool use it is inside: not this conversation's either (history.js subLine)
+    at('2026-12-08T06:00:00.000Z', { type: 'user', isMeta: true, uuid: 'p3', parent_tool_use_id: 't9', origin: { kind: 'peer', name: 'x', body: '給子代理的' }, message: { role: 'user', content: 'x' } }),
+    // nothing but blanks: not a message (as peerIn)
+    at('2026-12-08T08:00:00.000Z', { type: 'assistant', uuid: 'a5', message: { role: 'assistant', content: [{ type: 'tool_use', id: 's4', name: 'SendMessage', input: { to: 'x', message: '  \n ' } }] } }),
+    at('2026-12-08T07:00:00.000Z', { type: 'assistant', uuid: 'a4', parent_tool_use_id: 't9', message: { role: 'assistant', content: [{ type: 'tool_use', id: 's3', name: 'SendMessage', input: { to: 'x', message: '子代理的' } }] } }),
+  ].join('\n') + '\n');
+  assert.strictEqual(H.lastPeerAt(f), Date.parse('2026-12-08T02:00:00.000Z'));
+  const drawn = H.readHistory(f).items.filter((i) => i.role === 'peer').map((i) => i.text);
+  assert.deepStrictEqual(drawn, ['在嗎', '在'], 'a subagent\'s drawn as a message of this conversation');
+  assert.strictEqual(H.lastPeerAt(path.join(d, 'none.jsonl')), 0);
+  const file = path.join(d, 'channels.json');
+  const ch = new Channels(file, { spawn: () => { throw new Error('no'); } });
+  ch.create(d, '11111111-2222-4333-8444-555555555555');
+  assert.deepStrictEqual(ch.setKeep('11111111-2222-4333-8444-555555555555', true), { ok: true, keepOn: true });
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8'))[0].keepOn, true);
+  assert.strictEqual(new Channels(file, { spawn: () => { throw new Error('no'); } }).get('11111111-2222-4333-8444-555555555555').keepOn, true);
+  assert.deepStrictEqual(ch.setKeep('11111111-2222-4333-8444-555555555555', false), { ok: true, keepOn: false });
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8'))[0].keepOn, undefined);
+  assert.strictEqual(ch.setKeep('nope', true).ok, false);
+  ch.shutdown && ch.shutdown();
+});
+
+test('lastPeerAt: read back to where it read before, not by the times; then only what was written after (review 2026-12-08)', () => {
+  const d = tmp(), f = path.join(d, 't.jsonl');
+  const now = Date.now(), iso = (ms) => new Date(ms).toISOString();
+  const peer = (t) => JSON.stringify({ timestamp: iso(t), type: 'user', isMeta: true, uuid: 'p' + t, origin: { kind: 'peer', name: 'x', body: '在嗎' }, message: { role: 'user', content: 'x' } });
+  const filler = (t, n, size) => { const big = 'x'.repeat(size || 4000), l = []; for (let i = 0; i < n; i++) l.push(JSON.stringify({ timestamp: iso(t + i), type: 'assistant', uuid: 'f' + t + i, message: { role: 'assistant', content: [{ type: 'text', text: big }] } })); return l.join('\n') + '\n'; };
+  // a message an hour ago, then more than 2 MB written after it (a busy hour): still found
+  const p1 = now - 3600000;
+  fs.writeFileSync(f, peer(p1) + '\n' + filler(p1 + 1000, 800));
+  assert.ok(fs.statSync(f).size > 3 * 1024 * 1024);
+  const o = {};
+  assert.strictEqual(H.lastPeerAt(f, null, o), Date.parse(iso(p1)), 'a message of an hour ago missed for what was written after it');
+  // the first read has a cap: what is further back is not read
+  assert.strictEqual(H.lastPeerAt(f, null, null, 1024 * 1024), 0);
+  // the times do not only go forward - a stretch of old lines written again, the summary after a compaction, a message
+  // said while a turn ran: none of them ends the reading (review 2026-12-08: 53 to 2055 such lines seen in one file)
+  const g = path.join(d, 'g.jsonl'), p3 = now - 30 * 60000;
+  fs.writeFileSync(g, peer(p3) + '\n' + filler(now - 40 * 3600000, 120, 200) + [
+    JSON.stringify({ type: 'user', isCompactSummary: true, message: { role: 'user', content: '摘要' }, timestamp: iso(now - 31 * 3600000) }),
+    JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: '排隊的' }, timestamp: iso(now - 10 * 3600000) }),
+    JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u1', name: 'Bash', input: { timestamp: '2020-01-01T00:00:00Z' } }] }, timestamp: iso(now - 20 * 60000) }),
+  ].join('\n') + '\n');
+  assert.strictEqual(H.lastPeerAt(g), Date.parse(iso(p3)), 'a message of half an hour ago missed for lines written with an earlier time');
+  // only what was written after the last read: a message added is found - old lines written again after it too
+  const p2 = now - 60000;
+  fs.appendFileSync(f, filler(p2 - 30000, 3) + peer(p2) + '\n' + filler(now - 40 * 3600000, 80, 200));
+  const o2 = {};
+  assert.strictEqual(H.lastPeerAt(f, o.size, o2), Date.parse(iso(p2)));
+  assert.ok(o2.size > o.size);
+  fs.appendFileSync(f, filler(now, 2));
+  assert.strictEqual(H.lastPeerAt(f, o2.size), 0, 'read again from before where the last read ended');
+  // more written after the last read than the first read's cap: all of it read still (capped, the part before was passed
+  // over for good - review 2026-12-08)
+  const big = path.join(d, 'big.jsonl'), ob = {};
+  fs.writeFileSync(big, filler(now - 7200000, 3));
+  H.lastPeerAt(big, null, ob);
+  fs.appendFileSync(big, peer(now - 3600000) + '\n' + filler(now - 3500000, 600));
+  assert.ok(fs.statSync(big).size - ob.size > 2 * 1024 * 1024);
+  assert.strictEqual(H.lastPeerAt(big, ob.size, null, 1024 * 1024), Date.parse(iso(now - 3600000)), 'a message in what was added missed for the cap');
+  // read before to 0 (a transcript of one line: its last line starts at 0) - what is added is read whole still, not as a
+  // first read (review 2026-12-09)
+  const one = path.join(d, 'one.jsonl'), o1 = {};
+  fs.writeFileSync(one, filler(now - 7200000, 1));
+  H.lastPeerAt(one, null, o1);
+  assert.strictEqual(o1.size, 0);
+  fs.appendFileSync(one, peer(now - 3600000) + '\n' + filler(now - 3500000, 600));
+  assert.strictEqual(H.lastPeerAt(one, o1.size, null, 1024 * 1024), Date.parse(iso(now - 3600000)), 'a message after a read to 0 missed for the cap');
+  // the file not read through (an error part way): where to read from is not moved on (review 2026-12-09)
+  const rs = fs.readSync; let calls = 0, oe = {};
+  fs.readSync = function () { if (++calls === 2) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return rs.apply(this, arguments); };
+  try { H.lastPeerAt(big, ob.size, oe); } finally { fs.readSync = rs; }
+  assert.ok(calls >= 2 && oe.failed === true && oe.size === ob.size, 'moved on past what was not read: ' + JSON.stringify(oe));
+  const ok = {};
+  assert.strictEqual(H.lastPeerAt(big, oe.size, ok), Date.parse(iso(now - 3600000)));
+  assert.strictEqual(ok.failed, false);
+  // a last line still being written when read: read again the next time, once it is whole
+  const o3 = {};
+  H.lastPeerAt(f, o2.size, o3);
+  const half = peer(now + 5000);
+  fs.appendFileSync(f, half.slice(0, 40));
+  const o4 = {};
+  assert.strictEqual(H.lastPeerAt(f, o3.size, o4), 0, 'a half-written line is not a message yet');
+  fs.appendFileSync(f, half.slice(40) + '\n');
+  assert.strictEqual(H.lastPeerAt(f, o4.size), Date.parse(iso(now + 5000)), 'a line half written at the last read missed');
+  // how far it was read is kept with the conversation: a board started again goes on from there
+  const file = path.join(d, 'channels.json'), sid = '11111111-2222-4333-8444-666666666666';
+  const ch = new Channels(file, { spawn: () => { throw new Error('no'); } });
+  ch.create(d, sid);
+  ch.setPeerScan(sid, { file: f, stat: '1:2', size: 10, mark: 'm', at: 5 });
+  assert.deepStrictEqual(new Channels(file, { spawn: () => { throw new Error('no'); } }).get(sid).peerScan, { file: f, stat: '1:2', size: 10, mark: 'm', at: 5 });
+  ch.shutdown && ch.shutdown();
+});
+
+test('messages between conversations are drawn as messages, from and to whom; a subagent hand-back is not one', () => {
+  // (the shapes Claude Code writes, seen 2026-12-08)
+  const peer = (body, extra) => JSON.stringify({ type: 'user', isMeta: true, uuid: 'p-' + body.slice(0, 4), timestamp: '2026-12-08T06:00:00.000Z',
+    origin: Object.assign({ kind: 'peer', from: 'uds:\\\\.\\pipe\\LOCAL\\cc-msg-ab', msg_id: 'm1', name: 'Supplier_Code-fdae55e7', fromMode: 'prompting', body, verifiedLocal: true }, extra),
+    message: { role: 'user', content: 'Another Claude session sent a message:\n<cross-session-message from="uds:x" from-name="Supplier_Code-fdae55e7" from-mode="prompting">\n' + body + '\n</cross-session-message>' } });
+  const f = path.join(tmp(), 't.jsonl');
+  fs.writeFileSync(f, [
+    peer('BPM 說明'),
+    peer('[Subagent hand-back] report', { handback: true, name: 'Explore' }),
+    peer('', { body: undefined }),
+    asst([{ type: 'tool_use', id: 'sm1', name: 'SendMessage', input: { to: '合作1-x', message: '收到，謝謝' } }], 'a1'),
+    asst([{ type: 'tool_use', id: 'sm2', name: 'SendMessage', input: { to: 'uds:\\\\.\\pipe\\LOCAL\\cc-msg-cd', message: '回覆' } }], 'a2'),
+    JSON.stringify({ type: 'user', uuid: 'tr', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'sm1', content: '{"success":false,"message":"No agent named \'合作1-x\' is reachable."}' }] } }),
+    JSON.stringify({ type: 'user', uuid: 'tr2', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'zz', content: '{"success":false,"message":"disk full"}' }] } }),
+  ].join('\n') + '\n');
+  const r = H.readHistory(f);
+  assert.deepStrictEqual(r.items.map((i) => [i.role, i.dir || '', i.name || i.to || '', i.role === 'peer' ? i.text : i.reason, i.useId || '']), [
+    ['peer', 'in', 'Supplier_Code-fdae55e7', 'BPM 說明', ''],
+    ['peer', 'out', '合作1-x', '收到，謝謝', 'sm1'],
+    ['peer', 'out', '', '回覆', 'sm2'],
+    ['peerfail', '', '', "No agent named '合作1-x' is reachable.", 'sm1'],
+  ]);
+});
+
 test('readHistory stops at max and says more exist; survives lines larger than a chunk', () => {
   const f = path.join(tmp(), 't.jsonl');
   const big = JSON.stringify({ type: 'api-request-blob', pad: 'x'.repeat(2.5 * 1024 * 1024) });
@@ -364,6 +491,150 @@ test('commandsFor asks Claude Code about the folder itself, once, and keeps the 
   assert.deepStrictEqual(r.commands, []);
   assert.ok(r.error);
   ch.shutdown();
+});
+
+test('forgetCommands lets a request in flight go: asked after, the list is asked again and the old answer is not kept', async () => {
+  const d = tmp(), log = [];
+  const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null });
+  const answer = (p, names) => p.out({ type: 'control_response', response: { subtype: 'success', request_id: 'commands', response: { commands: names.map((name) => ({ name })) } } });
+  const before = ch.commandsFor('C:\\W\\Proj');        // begun before the install
+  ch.forgetCommands('c:/w/proj/');                     // the install, the folder written another way
+  const after = ch.commandsFor('C:\\W\\Proj');
+  assert.strictEqual(log.length, 2, 'not handed the request begun before');
+  answer(log[1].p, ['harness:init']);
+  answer(log[0].p, ['old']);                           // the old one answers last
+  assert.deepStrictEqual([(await before).commands.map((x) => x.name), (await after).commands.map((x) => x.name)], [['old'], ['harness:init']]);
+  assert.deepStrictEqual((await ch.commandsFor('C:\\W\\Proj')).commands.map((x) => x.name), ['harness:init'], 'the old answer was not put back');
+  assert.strictEqual(log.length, 2);
+  ch.shutdown();
+});
+
+test('a message from another conversation is drawn as it comes in', () => {
+  const d = tmp(), log = [];
+  const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null });
+  const c = ch.create(d), res = listener();
+  ch.subscribe(c.sessionId, res);
+  ch.send(c.sessionId, 'x');
+  const p = log[0].p;
+  p.out({ type: 'user', isMeta: true, origin: { kind: 'peer', name: 'Supplier_Code-fdae55e7', body: 'BPM 說明' }, message: { role: 'user', content: 'x' } });
+  p.out({ type: 'user', isMeta: true, origin: { kind: 'peer', handback: true, name: 'Explore', body: 'report' }, message: { role: 'user', content: 'x' } });
+  p.out({ type: 'user', parent_tool_use_id: 't1', origin: { kind: 'peer', name: 'sub', body: 'inside a subagent' }, message: { role: 'user', content: 'x' } });
+  // a subagent's SendMessage (isSidechain) is not one of this conversation's: not drawn, not kept running for (review 2026-12-08)
+  const at0 = c.peerAt;
+  p.out({ type: 'assistant', isSidechain: true, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'sc1', name: 'SendMessage', input: { to: 'x', message: '子代理的' } }] } });
+  assert.strictEqual(c.peerAt, at0, 'a subagent\'s message kept it running');
+  assert.ok(!res.events.some((e) => e.type === 'tool' && e.useId === 'sc1'), 'drawn as a tool line: the transcript leaves the whole line out');
+  p.out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'bl1', name: 'SendMessage', input: { to: 'x', message: ' \n' } }] } });
+  assert.strictEqual(c.peerAt, at0, 'a blank message kept it running');
+  // a subagent's tool result marked only isSidechain: not drawn either (history.js subLine, as itemsOf)
+  const n1 = res.events.length;
+  p.out({ type: 'user', isSidechain: true, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'zz', content: '{"success":false,"message":"No agent named \'q\' is reachable."}' }] } });
+  assert.ok(!res.events.slice(n1).some((e) => e.type === 'peerfail'), 'a subagent\'s failed send drawn');
+  p.out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'mm1', name: 'SendMessage', input: { to: 'x', message: '主對話的' } }] } });
+  const got = res.events.filter((e) => e.type === 'peer');
+  assert.deepStrictEqual(got.map((e) => [e.dir, e.name || e.to, e.text, typeof e.ts]), [['in', 'Supplier_Code-fdae55e7', 'BPM 說明', 'number'], ['out', 'x', '主對話的', 'number']]);
+  assert.ok(c.peerAt > 0, 'kept running for it (server.js keptForPeers)');
+  ch.shutdown();
+});
+
+test('restartQuiet: not one whose message waits to be taken in; one ended is woken at once', () => {
+  const d = tmp(), log = [];
+  const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null });
+  const c = ch.create(d);
+  ch.send(c.sessionId, 'x');
+  log[0].p.out({ type: 'result', subtype: 'success', result: 'ok' });
+  assert.strictEqual(ch.status(c), 'idle');
+  c.said = [{ at: Date.now(), text: 'y' }];
+  assert.strictEqual(ch.restartQuiet(d), 0, 'a message still in Claude Code\'s queue would be lost');
+  c.said = [];
+  c.wokenAt = Date.now(); c.wakeFails = 3;
+  assert.strictEqual(ch.restartQuiet(d), 1);
+  assert.deepStrictEqual([c.wokenAt, c.wakeFails], [0, 0], 'not waited on as one that keeps ending');
+  ch.shutdown();
+});
+
+test('restartQuiet lets the process go at once: a message sent before it has exited starts a new one', () => {
+  const d = tmp(), log = [];
+  // a process that takes its time to exit (a real one does): end() closes its input, no exit yet
+  const spawn = (bin, args) => { const p = new EventEmitter(); p.pid = 1000 + log.length; p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.written = []; p.stdin = Object.assign(new EventEmitter(), { write(s) { if (p.closed) throw new Error('write after end'); p.written.push(s); return true; }, end() { p.closed = true; } }); p.kill = () => { p.killed = true; }; log.push({ args, p }); return p; };
+  const ch = new Channels(path.join(d, 'c.json'), { spawn, transcriptOf: () => null });
+  const c = ch.create(d);
+  ch.send(c.sessionId, '一');
+  log[0].p.stdout.emit('data', JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' }) + '\n');
+  assert.strictEqual(ch.restartQuiet(d), 1);
+  assert.deepStrictEqual([c.proc, c.state, log[0].p.closed, log[0].p.killed], [null, 'off', true, true]);
+  assert.strictEqual(ch.send(c.sessionId, '二').ok, true);
+  assert.strictEqual(log.length, 2, 'a new process, not the closing one');
+  assert.ok(log[1].p.written.some((s) => s.includes('二')) && !log[0].p.written.some((s) => s.includes('二')));
+  log[0].p.emit('exit', 0);   // the old one gone now: the new one is still the conversation's
+  assert.strictEqual(c.proc, log[1].p);
+  ch.shutdown();
+});
+
+test('what a process let go of still says is not read: not joined to the new one, not changing its state', () => {
+  const d = tmp(), log = [];
+  const spawn = (bin, args) => { const p = new EventEmitter(); p.pid = 2000 + log.length; p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.stdin = Object.assign(new EventEmitter(), { write() { return true; }, end() {} }); p.kill = () => {}; log.push({ args, p }); return p; };
+  const ch = new Channels(path.join(d, 'c.json'), { spawn, transcriptOf: () => null });
+  const c = ch.create(d), J = (o) => JSON.stringify(o) + '\n';
+  ch.send(c.sessionId, '一');
+  log[0].p.stdout.emit('data', J({ type: 'result', subtype: 'success', result: 'ok' }) + '{"type":"assis');   // half a line when it is let go
+  assert.strictEqual(ch.restartQuiet(d), 1);
+  // ended by hand, none other yet: a late line does not show the ended one at work
+  log[0].p.stdout.emit('data', 'tant","message":{"content":[]}}\n' + J({ type: 'stream_event', event: { type: 'message_start' } }));
+  assert.strictEqual(c.state, 'off');
+  ch.send(c.sessionId, '二'); assert.strictEqual(c.state, 'busy');
+  const ev = listener(); ch.subscribe(c.sessionId, ev);
+  // the new one at work: the old one's last words do not end its turn, nor join its first line
+  log[0].p.stdout.emit('data', J({ type: 'result', subtype: 'success', result: 'late' }) + '{"type":"res');
+  log[0].p.stderr.emit('data', 'old trouble');
+  assert.strictEqual(c.state, 'busy', 'a late result of the old one set the new one idle');
+  log[1].p.stdout.emit('data', J({ type: 'result', subtype: 'success', result: 'new' }));
+  assert.strictEqual(c.state, 'idle', 'the new one\'s own first line read whole');
+  assert.ok(!c.stderr.includes('old trouble'));
+  // one that ended by itself is read to its end: its exit can come before its last lines
+  ch.send(c.sessionId, '三'); log[1].p.emit('exit', 0);
+  log[1].p.stdout.emit('data', J({ type: 'result', subtype: 'error', is_error: true, result: 'after exit' }));
+  assert.ok(ev.events.some((e) => JSON.stringify(e).includes('after exit')), 'the last line after its exit was lost');
+  // ...but only until another takes over: a message sent at once after it ended starts one, still at work
+  ch.send(c.sessionId, '四'); assert.strictEqual(c.proc, log[2].p); assert.strictEqual(c.state, 'busy');
+  log[1].p.stdout.emit('data', J({ type: 'result', subtype: 'success', result: 'later still' }));
+  log[1].p.stderr.emit('data', 'ended trouble');
+  assert.strictEqual(c.state, 'busy', 'the ended one\'s late result set the new one idle');
+  assert.ok(!c.stderr.includes('ended trouble'));
+  // ...and not again when that one has ended too (stopped): let go once, let go for good
+  ch.stop(c.sessionId); assert.strictEqual(c.proc, null);
+  const n0 = ev.events.length;
+  log[1].p.stdout.emit('data', J({ type: 'result', subtype: 'error', is_error: true, result: 'from long ago' }));
+  log[1].p.stderr.emit('data', 'long ago trouble');
+  assert.ok(!ev.events.slice(n0).some((e) => JSON.stringify(e).includes('from long ago')), 'read again once the one after it ended');
+  assert.ok(!c.stderr.includes('long ago trouble'));
+  ch.shutdown();
+});
+
+test('one that ended by itself and said nothing while another worked is not read when that one ends too', () => {
+  const d = tmp(), log = [];
+  const spawn = (bin, args) => { const p = new EventEmitter(); p.pid = 3000 + log.length; p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.stdin = Object.assign(new EventEmitter(), { write() { return true; }, end() {} }); p.kill = () => {}; log.push({ args, p }); return p; };
+  const ch = new Channels(path.join(d, 'c.json'), { spawn, transcriptOf: () => null });
+  const c = ch.create(d), J = (o) => JSON.stringify(o) + '\n', ev = listener(); ch.subscribe(c.sessionId, ev);
+  ch.send(c.sessionId, '一'); log[0].p.emit('exit', 0);
+  ch.send(c.sessionId, '二'); assert.strictEqual(c.proc, log[1].p);
+  ch.stop(c.sessionId); assert.strictEqual(c.proc, null);   // (p1 said nothing all the while p2 was there)
+  const n0 = ev.events.length;
+  log[0].p.stdout.emit('data', J({ type: 'result', subtype: 'error', is_error: true, result: 'from p1' }));
+  log[0].p.stderr.emit('data', 'p1 trouble');
+  assert.ok(!ev.events.slice(n0).some((e) => JSON.stringify(e).includes('from p1')), 'read again once the one after it ended');
+  assert.ok(!c.stderr.includes('p1 trouble')); assert.strictEqual(c.state, 'off');
+  ch.shutdown();
+});
+
+test('peerFailed: success:false wherever it is in the reply', () => {
+  const H = require('../lib/history');
+  const r = (content) => H.peerFailed({ type: 'tool_result', tool_use_id: 'x', content });
+  assert.strictEqual(r('{"message":"No agent named \'a\' is reachable.","success":false}'), "No agent named 'a' is reachable.");
+  assert.strictEqual(r('{"success":false,"message":"No agent named \'a\' is reachable."}'), "No agent named 'a' is reachable.");
+  assert.strictEqual(r('{"message":"sent","success":true}'), null);
+  assert.strictEqual(r('{"message":"disk full","success":false}'), null, 'not about reaching another conversation');
+  assert.strictEqual(r('not json "success":false agent'), null);
 });
 
 test('terminalArgs resumes a conversation that has history and starts one that has none', WIN_ONLY, () => {

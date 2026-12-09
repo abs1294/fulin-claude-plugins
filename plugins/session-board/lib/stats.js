@@ -104,7 +104,15 @@ function sessionStats(sid, stateDir, extra = {}) {
     // what is set for it, where that is less than the model's own size (autoCompactWindow, read from the settings files)
     const own = context.window, set = extra.limit ? extra.limit(context.model) : 0;
     if (set && (!own || set < own)) { context.window = set; context.limited = true; if (own) context.own = own; }
-    if (context.window) context.pct = Math.min(100, Math.round((context.tokens / context.window) * 100));
+    // nothing set, or 'auto': Claude Code decides where it compacts - said as "auto" (asked 2026-12-08: 不用寫「Claude Code
+    // 自動決定」寫auto就好), with where this conversation was last compacted by itself, as cc-statusline read it (1.13.0:
+    // autoPre, autoAt) - the percentage is of that, where it is known
+    else if (!set && extra.limit) {   // (only where the settings were read: not told is not auto)
+      context.auto = true;
+      if (compacts && num(compacts.autoPre) > 0) { context.autoPre = num(compacts.autoPre); context.autoAt = num(compacts.autoAt); }
+    }
+    if (context.autoPre) context.pct = Math.min(100, Math.round((context.tokens / context.autoPre) * 100));
+    else if (context.window) context.pct = Math.min(100, Math.round((context.tokens / context.window) * 100));
   }
 
   const use = usage(sid, stateDir);

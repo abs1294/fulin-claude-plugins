@@ -40,3 +40,17 @@ test('the share of the context is of the window it really has', () => {
   c = of(Object.assign({ limit: () => 2000000 }, W)); assert.deepStrictEqual([c.window, c.limited], [1000000, undefined], 'never more than the model has');
   c = of({ limit: () => 500000 }); assert.deepStrictEqual([c.window, c.pct, c.limited, c.own], [500000, 54, true, 1000000]);
 });
+
+test('auto (nothing set): said so, and the share is of where it last compacted by itself (cc-statusline autoPre)', () => {
+  const d = tmpDir('ctx-'), W = { windows: { 'claude-opus-5-5': 1000000 }, limit: () => 0 };
+  fs.writeFileSync(path.join(d, 'claude-toksum2-s.json'), JSON.stringify({ v: 1, at: 1, total: {}, context: { tokens: 185000, model: 'claude-opus-5-5', effort: 'high', at: 1 } }));
+  let c = sessionStats('s', d, W).context;
+  assert.deepStrictEqual([c.auto, c.autoPre, c.window, c.pct], [true, undefined, 1000000, 19], 'not compacted by itself yet: of the model\'s own');
+  fs.writeFileSync(path.join(d, 'claude-compacts-s.json'), JSON.stringify({ v: 1, count: 2, last: 9, autoPre: 370000, autoAt: 1796702400000 }));
+  c = sessionStats('s', d, W).context;
+  assert.deepStrictEqual([c.auto, c.autoPre, c.autoAt, c.window, c.pct], [true, 370000, 1796702400000, 1000000, 50]);
+  c = sessionStats('s', d, { windows: W.windows, limit: () => 500000 }).context;
+  assert.deepStrictEqual([c.auto, c.autoPre, c.limited, c.window, c.pct], [undefined, undefined, true, 500000, 37], 'set: what is set, not auto');
+  c = sessionStats('s', d, { windows: W.windows }).context;
+  assert.deepStrictEqual([c.auto, c.pct], [undefined, 19], 'the settings not read: not said to be auto');
+});

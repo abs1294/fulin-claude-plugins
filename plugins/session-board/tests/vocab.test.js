@@ -268,3 +268,10 @@ test('the corrections taught that the tidying did not keep to are found, not put
 test('a text holding a stand-in anywhere is not looked into outside the marks, not only the part holding it (review 2026-12-08)', () => {
   assert.deepStrictEqual(V.notKept('誰選⟦別詞→x⟧\uE001', [{ heard: '誰選', meant: 'session' }]), []);
 });
+
+test('a correction of one character on either side is not offered (asked 2026-12-08: 一個字的不要顯示更正)', () => {
+  assert.deepStrictEqual(V.edits('我的書', '我得書'), []);
+  assert.deepStrictEqual(V.edits('a b', 'x b'), []);
+  assert.deepStrictEqual(V.edits('打給賴好嗎', '打給LINE好嗎'), [{ heard: '賴', meant: 'LINE' }], 'one heard for a name in letters: still offered');
+  assert.deepStrictEqual(V.edits('哥特 push', 'git push'), [{ heard: '哥特', meant: 'git' }]);
+});

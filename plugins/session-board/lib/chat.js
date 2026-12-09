@@ -112,6 +112,7 @@ class Channels {
     // Slash commands per folder, asked from Claude Code itself (see commandsFor).
     this.commandCache = new Map();   // folder (lower-cased) -> {at, commands}
     this.commandJobs = new Map();    // folder -> the request in flight, so two askers share one process
+    this.commandGen = new Map();     // folder -> how many times its list was forgotten (forgetCommands)
     for (const c of this._load()) { for (const x of Object.values(c.held || {})) if (x) x.at = Date.now(); this.map.set(c.sessionId, this._wrap(c)); }   // (what pages hold counts from now: they say so again, or go)
     // a board that ended while a conversation worked: what was sent and had not been taken in is told as such
     for (const c of this.map.values()) if (Array.isArray(c.said) && c.said.length) this._settle(c, new Set(c.said.map((x) => x.id)));
@@ -119,6 +120,8 @@ class Channels {
     // running (keepAlive) - lib/collab.js: what the other members of a collaboration reach it by.
     this.codeOf = opts.codeOf || (() => '');
     this.keepAlive = opts.keepAlive || (() => false);
+    // the authorizations remembered for a folder (lib/authrules.js forCwd): given to its auto mode classifier
+    this.authFor = opts.authFor || (() => []);
     // ... whether it is to run without asking (a member of a collaboration that does, as long as that is under way): asked
     // at every start, wherever it came onto the board from; and told when one goes on under another id (onMoved).
     this.mustBypass = opts.mustBypass || (() => false);
@@ -146,6 +149,9 @@ class Channels {
       agent: c.agent || undefined,
       model: c.model || undefined, effort: c.effort || undefined, modelSeen: c.modelSeen || undefined,   // the model it was switched to (setModel); none = Claude Code's default
       mode: c.mode || undefined,   // the permission mode its process last said it runs in
+      // kept running for you (setKeep: 保持連線), and when it last sent another conversation a message (seen here)
+      keepOn: c.keepOn || undefined, peerAt: c.peerAt || undefined,
+      peerScan: c.peerScan || undefined,   // how far its transcript was read for that, by the board (server.js keptForPeers)
       draft: c.draft || undefined, stash: c.stash || undefined, held: c.held && Object.keys(c.held).length ? c.held : undefined,   // what you typed in its box and have not sent (setDraft)
       // what was sent and is not in the transcript yet, and what Claude never took in (_track, _settle); no pictures
       said: c.said && c.said.length ? c.said.map(bare) : undefined, unsent: c.unsent && c.unsent.length ? c.unsent.map(bare) : undefined,
@@ -158,9 +164,37 @@ class Channels {
     } catch (e) {}
   }
 
+  // Authorizations remembered changed: a quiet conversation's process (in that folder, or any) is ended, so its next
+  // message starts it with them; one kept running is started again by _reap - at once, ended by hand (_endedByHand), not
+  // after the wait for one that keeps ending. One at work takes them at its next start, and so does one whose last message
+  // Claude has not taken in yet (as active(): it would be lost with the process - review 2026-12-08).
+  // -> how many were ended
+  restartQuiet(cwd) {
+    const { norm } = require('./authrules'), at = cwd ? norm(cwd) : '';
+    let n = 0;
+    for (const c of this.map.values()) {
+      if (!c.proc || this.status(c) !== 'idle' || c.pending.size || c.tasks.size || (at && norm(c.cwd) !== at)) continue;
+      if ((c.said || []).some((x) => Date.now() - x.at < 120000)) continue;
+      // let go of at once, as setModel does: a message sent before the old process is gone starts a new one with the
+      // rules, not written into the one that is closing (review 2026-12-08: it could be lost, or answered without them)
+      const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p);
+      try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {}
+      this._setState(c, 'off'); n++;
+    }
+    return n;
+  }
+
+  // 保持連線 (asked 2026-12-08): its process not ended when it has been quiet, and started again when it is gone - so another
+  // conversation can still send it messages. (decided with the rest in keepAlive: server.js)
+  setKeep(sid, on) {
+    const c = this.map.get(sid); if (!c) return { ok: false, error: 'no such channel' };
+    c.keepOn = on === true ? true : undefined; this._save();
+    return { ok: true, keepOn: !!c.keepOn };
+  }
+
   _wrap(c) {
     return Object.assign({ title: '', createdAt: Date.now(), lastResultAt: 0, lastSeenAt: 0, changedAt: Date.now() }, c,
-      { proc: null, state: 'off', pending: new Map(), tasks: new Map(), listeners: new Set(), lastActivity: Date.now(), stderr: '', buf: '' });
+      { proc: null, state: 'off', pending: new Map(), tasks: new Map(), listeners: new Set(), lastActivity: Date.now(), stderr: '' });
   }
 
   _saveWindows() { try { fs.mkdirSync(path.dirname(this.windowsFile), { recursive: true }); fs.writeFileSync(this.windowsFile, JSON.stringify(this.modelWindows, null, 2)); } catch (e) {} }
@@ -230,6 +264,11 @@ class Channels {
     if (c.title || c.draft || c.stash || this.held(c) || (c.unsent && c.unsent.length) || c.proc || c.lastResultAt || c.pending.size || c.tasks.size || (c.shellNotes && c.shellNotes.length)) return false;
     return !this.transcriptOf(c.sessionId, c.cwd);
   }
+
+  // How far the board read its transcript for messages between conversations (server.js keptForPeers): kept with it,
+  // so a board started again goes on from there instead of reading the transcript back once more.
+  // (written to disk when what it found changed; how far it read goes along with the next write - lost, it is read again from there)
+  setPeerScan(sid, v) { const c = this.map.get(sid); if (!c) return; const was = c.peerScan; c.peerScan = v; if (!was || was.at !== v.at || was.file !== v.file) this._save(); }
 
   // What is in its box and not sent, kept by the board (the page sends it as you type). '' = nothing. -> boolean
   setDraft(sid, text) {
@@ -475,26 +514,49 @@ class Channels {
     // The model it runs on, when one was chosen for it (setModel); otherwise Claude Code's own default.
     if (c.model && /^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,60}$/.test(c.model)) args.push('--model', c.model);
     if (c.effort && EFFORTS.includes(c.effort)) args.push('--effort', c.effort);
+    // Authorizations remembered (lib/authrules.js): rules for its auto mode classifier, the only way a board conversation
+    // is given them - a project's settings files are not read for this. (none for one that asks for nothing)
+    let rules = []; try { rules = this.authFor(c.cwd) || []; } catch (e) {}
+    const AR = require('./authrules'), st = AR.settingsArg(rules);
+    if (!this.bypasses(c)) {
+      if (st) args.push('--settings', st);
+      // More than the command line takes (written into the settings by hand): told once in the conversation, not at every
+      // start - and 設定 →「記住的授權」 says it where it stays (overLimit). Also when not one fits (st '').
+      const { dropped } = AR.fitRules(rules), cut = dropped ? dropped + '/' + rules.length : '';
+      if (cut && c.authCut !== cut) this._emit(c, { type: 'error', text: '記住的授權加起來太長，這次' + (rules.length - dropped ? '只帶了最新的 ' + (rules.length - dropped) + ' 條，較舊的 ' + dropped + ' 條沒帶' : '一條都沒帶到') + '：到 設定 →「記住的授權」刪掉用不到的' });
+      c.authCut = cut || undefined;
+    }
     const p = this.spawn(CLAUDE_BIN, args, { cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: claudeEnv() });
     c.proc = p;
-    c.buf = '';
     c.stderr = '';
+    // Each process its own buffer, and what one let go of still says once another has taken over is not this
+    // conversation's any more (review 2026-12-08: ended to start again - restartQuiet, setModel - its last half line was
+    // joined to the new one's first, and a late result set the new one, at work, idle; ended by hand, a late line showed the
+    // ended one at work). One that ended by itself is still read to its end - its exit can come before its last lines - but
+    // only until another has taken over (review 2026-12-08: a message sent at once after it ended started one, and the ended
+    // one's late result set that one idle) - and not again once that one has ended too: each process started is counted,
+    // and one started after it lets it go for good, whether it has said anything since or not (review 2026-12-08).
+    let buf = '', own = false;
+    const gen = c.procGen = (c.procGen || 0) + 1;
+    const stale = () => c.procGen !== gen || (c.proc !== p && !(own && !c.proc));
     p.stdout.on('data', (d) => {
-      c.buf += d;
+      if (stale()) return;
+      buf += d;
       let k;
-      while ((k = c.buf.indexOf('\n')) >= 0) {
-        const line = c.buf.slice(0, k);
-        c.buf = c.buf.slice(k + 1);
+      while ((k = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, k);
+        buf = buf.slice(k + 1);
         if (line.trim()) this._onLine(c, line);
+        if (stale()) return;
       }
     });
-    p.stderr.on('data', (d) => { c.stderr = (c.stderr + d).slice(-2000); });
+    p.stderr.on('data', (d) => { if (!stale()) c.stderr = (c.stderr + d).slice(-2000); });
     // The process could not be started at all (claude is not installed, or not found from here), or broke off in a way
     // that gives no exit: without this the conversation kept its "working" look for ever and took no further message.
     p.on('error', (e) => {
-      c.stderr = String((e && e.message) || e);
       if (c.proc !== p) return;
-      c.proc = null; c.pending.clear(); this._settleSoon(c, null);
+      c.stderr = String((e && e.message) || e);
+      own = true; c.proc = null; c.pending.clear(); this._settleSoon(c, null);
       if (c.tasks.size) { c.tasks.clear(); this._emit(c, { type: 'tasks', tasks: [] }); }
       this._emit(c, { type: 'error', text: (e && e.code === 'ENOENT' ? '啟動不了 Claude Code：找不到 claude 這個程式。請開一個終端機確認打 claude 能執行（還沒安裝，或看板啟動時的 PATH 裡沒有它），再把訊息送一次。' : '啟動不了 Claude Code：' + c.stderr.slice(0, 300)) });
       this._setState(c, 'off');
@@ -504,7 +566,7 @@ class Channels {
       if (Number.isInteger(p.pid)) this.deadPids.add(p.pid);
       if (c.proc !== p) return;
       const wasBusy = c.state === 'busy' || c.pending.size > 0 || c.tasks.size > 0;
-      c.proc = null; this._settleSoon(c, null);
+      own = true; c.proc = null; this._settleSoon(c, null);
       c.pending.clear();
       if (c.tasks.size) { c.tasks.clear(); this._emit(c, { type: 'tasks', tasks: [] }); }
       if (wasBusy) this._emit(c, { type: 'error', text: `對話程序中途結束了（結束碼 ${code}）。${c.stderr ? '最後的錯誤輸出：' + c.stderr.trim().slice(-400) : ''}` });
@@ -527,7 +589,7 @@ class Channels {
     // started it. Its chatter is not this conversation's reply: only the main
     // thread is shown (the subagent's result comes back as a tool result).
     // What a background command is and where its output goes, learned from the tool call that starts it and from that call's result.
-    if (!e.parent_tool_use_id && e.message && Array.isArray(e.message.content)) {
+    if (!require('./history').subLine(e) && e.message && Array.isArray(e.message.content)) {   // (not a subagent's: history.js subLine)
       for (const b of e.message.content) {
         if (e.type === 'assistant' && b && b.type === 'tool_use' && b.input && b.input.run_in_background && typeof b.input.command === 'string') {
           (c.bgCmd = c.bgCmd || new Map()).set(b.id, b.input.command.slice(0, 4000));
@@ -539,6 +601,8 @@ class Channels {
           // a step the auto mode classifier stopped: the page shows it, with a way to authorize it in words
           const den = b.is_error === true && DENIED.exec(text);
           if (den) this._emit(c, { type: 'denied', useId: String(b.tool_use_id || ''), reason: den[1] || '' });
+          const pf = require('./history').peerFailed(b);   // a message to another conversation that did not get there
+          if (pf) this._emit(c, { type: 'peerfail', useId: String(b.tool_use_id || ''), reason: pf });
           // a page of claude.ai put up by this conversation: opened as soon as it is there (asked 2026-11-23) - once, not at
           // every new version of it (the page open already shows those)
           if (c.artAsked && c.artAsked.delete(b.tool_use_id) && !b.is_error) {
@@ -554,7 +618,13 @@ class Channels {
         }
       }
     }
-    if ((e.type === 'stream_event' || e.type === 'assistant') && e.parent_tool_use_id) return;
+    // a message from another conversation, as it comes in: drawn as the transcript's is (lib/history.js peerIn), not only
+    // once the transcript is read again (review 2026-12-08)
+    if (e.type === 'user') {   // (a subagent's is left out by peerIn itself: history.js subLine)
+      const pin = require('./history').peerIn(e);
+      if (pin) { c.peerAt = Date.now(); this._save(); this._emit(c, Object.assign({ type: 'peer', dir: 'in', ts: c.peerAt }, pin)); }
+    }
+    if ((e.type === 'stream_event' || e.type === 'assistant') && require('./history').subLine(e)) return;   // (a subagent's: as itemsOf leaves it out)
     if (e.type === 'system' && /^(task_started|task_progress|task_updated|task_notification|background_tasks_changed)$/.test(e.subtype || '')) return this._onTask(c, e);
     // A turn can begin without a message from you: when background work
     // finishes, Claude Code starts one itself. Anything from the main thread
@@ -582,9 +652,11 @@ class Channels {
     // the first reply after carrying on in place: from now on it is resumed from its end like any other
     if (e.type === 'assistant' && c.rewindAt) { c.rewindAt = c.rewindTo = undefined; this._save(); }
     if (e.type === 'assistant' && e.message && Array.isArray(e.message.content)) {
-      const { toolSummary, toolDetail } = require('./history');
+      const { toolSummary, toolDetail, peerOut } = require('./history');
       for (const b of e.message.content) {
         if (b && b.type === 'text' && typeof b.text === 'string' && b.text.trim()) this._emit(c, { type: 'assistant', text: b.text });
+        // a message to another conversation: drawn as a message, as the transcript's is (lib/history.js peerOut)
+        else if (peerOut(b)) { c.peerAt = Date.now(); this._save(); this._emit(c, Object.assign({ type: 'peer', dir: 'out', useId: String(b.id || ''), ts: c.peerAt }, peerOut(b))); }
         // A question form shows up as its own card when the request to answer it arrives, not as a tool line.
         else if (b && b.type === 'tool_use' && b.name !== 'AskUserQuestion') this._emit(c, { type: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), detail: toolDetail(b.name, b.input) });
       }
@@ -900,10 +972,29 @@ class Channels {
   // request. It answers in a second or two without any message being sent, so
   // no turn runs, nothing is billed and no transcript is written; then the
   // process is ended. The answer is kept for COMMANDS_TTL_MS.
+  // Kept until the settings that decide them change, not only for COMMANDS_TTL_MS (asked 2026-12-08: 透過外掛分析裝好了套件，
+  // 你應該要及時刷新啊，不要讓我再等10分鐘): the user's and the folder's settings files and Claude Code's list of installed
+  // plugins - what an install, an uninstall or a plugin switched on or off writes - each its size and time.
+  commandStamp(cwd) {
+    const home = this.home || os.homedir();
+    return [path.join(home, '.claude', 'settings.json'), path.join(home, '.claude', 'plugins', 'installed_plugins.json'), ...(cwd ? [path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')] : [])]
+      .map((f) => { try { const st = fs.statSync(f); return st.size + ':' + st.mtimeMs; } catch (e) { return '-'; } }).join('|');
+  }
+  // (the folder however it is written - a slash at its end, / or \: an install from 外掛分析 names it as the page has it)
+  // A request already in flight when it is forgotten is let go too, and its answer not kept: begun before the install, it
+  // would be handed to whoever asks after it and put back as the folder's list (review 2026-12-08). (Its case folded on a
+  // Mac as well: at worst a list asked for again.)
+  forgetCommands(cwd) {
+    const k = (x) => path.normalize(String(x || '')).replace(/[\\/]+$/, '').toLowerCase(), at = k(cwd);
+    this.commandGen.set(at, (this.commandGen.get(at) || 0) + 1);
+    for (const key of [...this.commandCache.keys()]) if (k(key) === at) this.commandCache.delete(key);
+    for (const key of [...this.commandJobs.keys()]) if (k(key) === at) this.commandJobs.delete(key);
+  }
   commandsFor(cwd) {
-    const key = String(cwd || '').toLowerCase();
+    const key = String(cwd || '').toLowerCase(), stamp = this.commandStamp(cwd);
+    const genKey = path.normalize(String(cwd || '')).replace(/[\\/]+$/, '').toLowerCase(), gen = this.commandGen.get(genKey) || 0;
     const hit = this.commandCache.get(key);
-    if (hit && Date.now() - hit.at < COMMANDS_TTL_MS) return Promise.resolve({ commands: hit.commands });
+    if (hit && hit.stamp === stamp && Date.now() - hit.at < COMMANDS_TTL_MS) return Promise.resolve({ commands: hit.commands });
     if (this.commandJobs.has(key)) return this.commandJobs.get(key);
     const job = new Promise((resolve) => {
       let p, buf = '', done = false;
@@ -913,7 +1004,7 @@ class Channels {
         clearTimeout(timer);
         try { if (p) p.kill(); } catch (e) {}
         if (p && Number.isInteger(p.pid)) this.deadPids.add(p.pid);
-        if (r.commands) this.commandCache.set(key, { at: Date.now(), commands: r.commands });
+        if (r.commands && (this.commandGen.get(genKey) || 0) === gen) this.commandCache.set(key, { at: Date.now(), commands: r.commands, stamp });
         // A failed ask falls back to the last answer for this folder, however old.
         resolve(r.commands ? r : { commands: hit ? hit.commands : [], error: r.error });
       };
@@ -944,7 +1035,7 @@ class Channels {
       p.on('exit', () => finish({ error: 'Claude Code 還沒回答就結束了' }));
       p.stdin.on('error', () => {});
       p.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'commands', request: { subtype: 'initialize' } }) + '\n');
-    }).finally(() => this.commandJobs.delete(key));
+    }).finally(() => { if (this.commandJobs.get(key) === job) this.commandJobs.delete(key); });   // (not a newer one asked after forgetCommands)
     this.commandJobs.set(key, job);
     return job;
   }

@@ -2,6 +2,11 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.13.0] - 2026-12-08
+### Added
+- 壓縮次數的記錄檔（`claude-compacts-<session>.json`）多記兩個欄位：`autoPre` 是這個對話上次「自動」壓縮前的 context 量，`autoAt` 是那次壓縮的時間。資料來自紀錄檔裡壓縮邊界的 `compactMetadata`（`trigger: auto`、`preTokens`），手動 `/compact` 不算。沒設 `autoCompactWindow` 時，session-board 0.60.0 用它把 context 上限寫成「auto（約 N 萬）」。
+- 記錄檔版本升到 3，舊檔會整份重掃一次，補上這兩個欄位。docs/data-boundary.md 的壓縮次數那一列同步補上。新增測試在 hooks/tests/compacts.test.js。
+
 ## [1.12.0] - 2026-12-04
 ### Changed
 - 5h-quota 與 7d-quota 的顏色也看時間：用量比這個週期已經過去的時間比例高就變黃，高出 20 個百分點以上變紅（例如 7 天過了 2 天、時間 29%，用到 45% 黃、60% 紅）；原本只看用量的 50% 黃、80% 紅照舊，兩者取較嚴的那個。週期剛開始、時間還沒過 10% 時（7 天約前 17 小時、5 小時前 30 分鐘）也只看用量，免得一開始用一點就變黃；額度沒有在計時（沒有重置時間）時同樣只看用量。兩種排版都適用。新增 hooks/tests/quota-pace.test.js。

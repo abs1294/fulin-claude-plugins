@@ -17,22 +17,26 @@
 //   n        its own boundaries       ts    their times (ms), the newest 200
 //   head     uuid of the boundary it was copied from (written before any message of its own), else ''
 //   headAt   that boundary's time (ms) from  the conversation it was copied from ('' not told)   look  still looking for it
+//   autos    its own automatic compactions, the newest AUTOS: {at, pre} - pre: how much context there was when Claude Code
+//            compacted (compactMetadata.preTokens). Where autoCompactWindow is auto (or not set) Claude Code decides where
+//            to compact, and nothing written says where; this is where it did (asked 2026-12-08: session-board shows
+//            "auto（約 N 萬）")
 'use strict';
 const fs = require('fs');
 const path = require('path');
 
 const BOUNDARY = Buffer.from('"compact_boundary"'), RSID = Buffer.from('"requestSessionId"'), NL = 10;
 const CHUNK = 1 << 20;
-const KEEP_TS = 200;
+const KEEP_TS = 200, AUTOS = 20;
 const LOOK_LINES = 3000;   // the copied part is near the head; past this many lines it is not looked for any more
 const SID = /^[0-9a-zA-Z-]{8,80}$/;
 
-const fresh = () => ({ off: 0, conv: 0, n: 0, ts: [], head: '', headAt: 0, from: '', look: 0 });
+const fresh = () => ({ off: 0, conv: 0, n: 0, ts: [], head: '', headAt: 0, from: '', look: 0, autos: [] });
 const parse = (b) => { try { const o = JSON.parse(b.toString('utf8')); return o && typeof o === 'object' ? o : null; } catch (e) { return null; } };
 
 // Reads t (a conversation's own transcript, {p, size}) on from st.off, whole lines only. -> the new st, or null: could not be read.
 function scan(t, st0, sid) {
-  const st = st0 && typeof st0 === 'object' && Number.isFinite(st0.off) && st0.off <= t.size ? Object.assign(fresh(), st0, { ts: Array.isArray(st0.ts) ? st0.ts.slice() : [] }) : fresh();
+  const st = st0 && typeof st0 === 'object' && Number.isFinite(st0.off) && st0.off <= t.size ? Object.assign(fresh(), st0, { ts: Array.isArray(st0.ts) ? st0.ts.slice() : [], autos: Array.isArray(st0.autos) ? st0.autos.slice() : [] }) : fresh();
   if (st.off === t.size) return st;
   let fd; try { fd = fs.openSync(t.p, 'r'); } catch (e) { return null; }
   const buf = Buffer.allocUnsafe(CHUNK);
@@ -51,6 +55,8 @@ function scan(t, st0, sid) {
       const at = Date.parse(o.timestamp || '') || 0;
       if (!st.conv && !st.head) { st.head = String(o.uuid || '?').slice(0, 64); st.headAt = at; st.conv = 1; st.look = LOOK_LINES; return; }
       st.conv = 1; st.n++; st.ts.push(at); if (st.ts.length > KEEP_TS) st.ts.splice(0, st.ts.length - KEEP_TS);
+      const m = o.compactMetadata, pre = m && typeof m === 'object' ? Number(m.preTokens) : NaN;
+      if (m && m.trigger === 'auto' && Number.isFinite(pre) && pre > 0) { st.autos.push({ at, pre: Math.round(pre) }); if (st.autos.length > AUTOS) st.autos.splice(0, st.autos.length - AUTOS); }
       return;
     }
     if (o.type === 'user' || o.type === 'assistant') st.conv = 1;
@@ -75,7 +81,8 @@ function scan(t, st0, sid) {
 }
 
 // Everything known of one conversation: cps = {'<project>/<sid>.jsonl': st}, hook(sid) = its public file or null.
-// -> { count, inherited, from, inheritedAt } ; count: its own (the hook's, at least the boundaries seen);
+// -> { count, inherited, from, inheritedAt, autoPre, autoAt } ; count: its own (the hook's, at least the boundaries seen);
+//    autoPre / autoAt: its own last automatic compaction - how much context there was then, and when (0: none seen);
 //    inherited: what the conversation it was copied from had had by then (0: not a copy of a compacted one)
 // A conversation's: in its own project folder first, else in any (a copy may be made in another folder than its original's)
 function stOf(cps, project, sid) {
@@ -91,7 +98,8 @@ function figures(cps, project, sid, hook, depth = 0) {
     from = st.from || ''; inheritedAt = st.headAt || 0;
     inherited = Math.max(1, from && depth < 8 ? at(cps, project, from, st.headAt, hook, depth + 1) : 1);   // the copied boundary is one at least
   }
-  return { count, inherited, from, inheritedAt };
+  const au = st && Array.isArray(st.autos) && st.autos.length ? st.autos[st.autos.length - 1] : null;
+  return { count, inherited, from, inheritedAt, autoPre: au ? au.pre : 0, autoAt: au ? au.at : 0 };
 }
 // How many compactions conversation sid had had by time t (in all, with those it had carried over itself).
 function at(cps, project, sid, t, hook, depth) {

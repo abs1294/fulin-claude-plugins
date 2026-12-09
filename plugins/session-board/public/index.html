@@ -480,7 +480,11 @@
   .fit-list .pf { padding: 10px 12px; cursor: pointer; }
   .fit-list .pf:last-child { border-bottom: 0; }
   .fit-list .pf:hover { background: var(--side); }
-  .fit-list .pf.done { cursor: default; opacity: .75; }
+  .fit-list .pf.done { cursor: default; }
+/* installed here: said in a badge where the checkbox was (asked 2026-12-08: 已裝好三個字太不明顯) */
+.pf-badge { flex: none; display: inline-flex; align-items: center; gap: 4px; margin-top: 1px; padding: 2px 8px; border-radius: 999px; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); border: 1px solid color-mix(in srgb, var(--green) 45%, transparent); }
+.fit-next { margin: 8px 16px 0; padding: 8px 12px; border-radius: var(--r-m); font-size: var(--fs-sm); background: color-mix(in srgb, var(--green) 10%, transparent); border: 1px solid color-mix(in srgb, var(--green) 35%, transparent); }
+.fit-next code { font-family: var(--mono, monospace); }
   .pf-body { min-width: 0; display: grid; gap: 3px; }
   .pf-name { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
   .pf-name b { font-size: var(--fs-md); } .pf-src { font-size: var(--fs-xs); color: var(--faint); }
@@ -1474,7 +1478,26 @@
   .collab-open.behind { border-left-color: var(--dot-stuck, #dc2626); color: var(--red, #c63737); }
   .collab-decide { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 10px; margin: 8px 0; } .collab-decide .q { font-weight: 600; margin-bottom: 6px; }
   .collab-msg { border-left: 3px solid var(--rule, var(--line)); padding: 4px 10px; margin: 6px 0; } .collab-msg.in { border-left-color: var(--dot-run, #16a34a); }
-  .collab-msg .cmh { font-size: var(--fs-xs); color: var(--dim); } .collab-msg .cmt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-md); }
+  .keepbtn[aria-pressed="true"] b { color: var(--green); }
+  /* the mic shared by every other box (fmic): over the box's end, where fmic-pad left room */
+  textarea.fmic-pad, input.fmic-pad { padding-right: 32px !important; }
+  .btn.fmic { position: fixed; z-index: 2147483000; width: 28px; height: 28px; min-width: 0; min-height: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--btn); color: var(--ink); box-shadow: var(--sh-card); }
+  .btn.fmic:hover { background: var(--btn-h); }
+  .btn.fmic.on { background: var(--red); border-color: var(--red); color: var(--bg); animation: micpulse 1.4s ease-in-out infinite; }
+  .btn.fmic.wait { color: var(--accent); opacity: .8; }
+  .btn.fmic .ico { display: block; width: 16px; height: 16px; margin: 0; }
+  .fmic-st { position: fixed; z-index: 2147483000; max-width: min(420px, 90vw); padding: 4px 12px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--bg); box-shadow: var(--sh-pop); }
+  .fmic-pad.voice-lock { opacity: .75; cursor: not-allowed; }
+  @media (prefers-reduced-motion: reduce) { .btn.fmic.on { animation: none; } }
+  @media (pointer: coarse) { .btn.fmic { width: 38px; height: 38px; min-width: 38px; min-height: 38px; } textarea.fmic-pad, input.fmic-pad { padding-right: 48px !important; } }   /* (as the conversation's mic on a touch screen) */
+.cw-fresh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; } .cw-fresh select { min-width: 0; max-width: 100%; flex: 1 1 200px; }
+.card.denied > .btn:not(.primary) { margin-left: 8px; }
+.remember-auth { margin-top: 12px; display: grid; gap: 8px; } .remember-auth textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.remember-auth .ra-l { display: grid; gap: 4px; font-size: var(--fs-sm); color: var(--dim); } .remember-auth .ra-w { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: var(--fs-sm); }
+.remember-auth .ra-b { display: flex; gap: 8px; justify-content: flex-end; }
+.auth-list { display: grid; gap: 8px; } .auth-row { display: flex; gap: 12px; align-items: flex-start; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-m, 8px); }
+.auth-row .ar-t { flex: 1; min-width: 0; } .auth-row .ar-x { overflow-wrap: anywhere; }
+.collab-msg .cmh { font-size: var(--fs-xs); color: var(--dim); } .collab-msg .cm-more { margin-top: 4px; } .collab-msg .cmf, .collab-msg.fail { color: var(--red, #dc2626); font-size: var(--fs-sm); } .collab-msg .cmt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-md); }
   .collab-ledger { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code); border-radius: var(--r-m); padding: 12px; font-size: var(--fs-sm); max-height: calc(60vh / var(--zv, var(--z, 1))); overflow: auto; }
   @media (max-width: 700px) and (pointer: coarse) { html body .cp-row, html body .cp-row:not(.on) { grid-template-columns: 44px minmax(0, 1fr); } }
   @media (max-width: 700px) { .cp-row { grid-template-columns: 24px minmax(0, 1fr); } .cp-row > :nth-child(n+3) { grid-column: 2; } .cm-row { grid-template-columns: 14px minmax(0, 1fr); } .cm-row > :nth-child(n+3) { grid-column: 2; } .cm-row > .btn { justify-self: start; } .cm-name { white-space: normal; overflow-wrap: anywhere; } }
@@ -4262,7 +4285,7 @@ function homePathLevel(menu) {
   const was = [...menu.childNodes], wasTop = menu.scrollTop; menu.style.height = menu.offsetHeight + 'px'; menu.textContent = ''; menu.classList.add('hp-on');
   const top = el('div', 'hp-top'), head = el('div', 'hp-head'), back = el('button', 'btn hp-back', '‹ 返回'); back.type = 'button'; back.setAttribute('aria-label', '回到要交給誰');
   head.append(back, el('span', 'hp-title', '輸入資料夾路徑'));
-  const inp = el('input', 'hp-in'); inp.type = 'text'; inp.value = homeCwd; inp.placeholder = '貼上或打資料夾的路徑'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.setAttribute('aria-label', '資料夾的路徑');
+  const inp = noMic(el('input', 'hp-in')); inp.type = 'text'; inp.value = homeCwd; inp.placeholder = '貼上或打資料夾的路徑'; inp.autocomplete = 'off'; inp.spellcheck = false; inp.setAttribute('aria-label', '資料夾的路徑');
   const use = el('button', 'btn primary hp-use', '用這個'); use.type = 'button';
   const row = el('div', 'hp-row'); row.append(inp, use);
   const note = el('div', 'hp-note'); note.setAttribute('role', 'status'); note.id = 'hpNote'; inp.setAttribute('aria-describedby', 'hpNote');
@@ -5283,7 +5306,7 @@ async function fillInbox() {
   // who you are: the signed-in Gmail account already counts (lib/inbox/index.js), so this is only for other addresses
   // and names of yours - optional, and last, not the first thing asked (asked 2026-11-20)
   { const h = el('div', 'src-row'); const n = el('div', 'src-name'); n.append(el('b', '', '其他（選填）')); h.append(n); sf.append(h); }
-  field('me', '你的其他信箱與名字（選填）', '登入的 Gmail 帳號已自動算進去。還有別的信箱或署名才填，用逗號分開', 'text');
+  noMic(field('me', '你的其他信箱與名字（選填）', '登入的 Gmail 帳號已自動算進去。還有別的信箱或署名才填，用逗號分開', 'text'));
   const saveS = el('button', 'btn primary', '儲存'); saveS.type = 'button';
   saveS.addEventListener('click', async () => {
     const body = { triage: $('inboxTriage').checked };
@@ -5687,7 +5710,7 @@ async function drawSettings() {
   pane.append(el('h2', '', '新對話的起始資料夾'));
   pane.append(el('p', 'lead', '開新對話按「選擇資料夾…」時，那個視窗一開始停在這個資料夾。留空的話由 Windows 決定（通常是上次用的位置）。'));
   const row = el('div', 'pathrow');
-  const input = el('input'); input.type = 'text'; input.value = saved; input.placeholder = '例如 C:\\work'; input.setAttribute('aria-label', '新對話的起始資料夾');
+  const input = noMic(el('input')); input.type = 'text'; input.value = saved; input.placeholder = '例如 C:\\work'; input.setAttribute('aria-label', '新對話的起始資料夾');
   const browse = el('button', 'btn', '選擇資料夾…'); browse.type = 'button'; if (REMOTE) browse.hidden = true;
   const saveBtn = el('button', 'btn', '儲存'); saveBtn.type = 'button';
   row.append(input, browse, saveBtn);
@@ -5824,6 +5847,35 @@ async function drawSettings() {
     sel.addEventListener('change', async () => {
       if (await savePref({ workdayCountry: sel.value })) { features.prefs = Object.assign({}, prefs(), { workdayCountry: sel.value }); say(sel.value ? '工作天改依 ' + sel.selectedOptions[0].textContent + ' 的行事曆' : '工作天改成只算週一到五，不扣假日'); }
     });
+  }
+  {
+    // 記住的授權 (lib/authrules.js): each one, where it holds, and a way to take it away
+    const h2 = el('h2', '', '記住的授權'); h2.style.marginTop = '40px'; h2.id = 'setAuth'; pane.append(h2);
+    pane.append(el('p', 'lead', 'auto 模式擋下某個動作時，你授權後按「記住這個授權」就會列在這裡。看板開的對話會帶著這些授權，同樣的動作不會再被擋；終端機的對話不受影響。'));
+    const box = el('div', 'auth-list'); pane.append(box);
+    const draw = (rules, over) => {
+      box.textContent = '';
+      // more than a conversation's command line takes (written into the settings by hand): said here, where it stays
+      for (const o of over || []) {
+        const kept = o.total - o.dropped;
+        box.append(el('div', 'banner warn', '⚠ ' + (o.cwd ? '「' + o.cwd + '」的對話：授權加起來太長' : '「所有專案」的授權本身就太長，每個看板對話都受影響') + '，' + (kept ? o.total + ' 條只帶得進最新的 ' + kept + ' 條，較舊的 ' + o.dropped + ' 條沒帶到' : '一條都帶不進去') + '。刪掉用不到的就會恢復。'));
+      }
+      if (!rules.length) { box.append(el('p', 'hint', '還沒有記住任何授權。')); return; }
+      for (const r of rules) {
+        const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+        t.append(el('div', 'ar-x', r.text), el('div', 'hint', (r.cwd ? '只在 ' + r.cwd : '所有專案') + (r.at ? ' · ' + new Date(r.at).toLocaleString('zh-TW', { hour12: false }) : '')));
+        const del = el('button', 'btn', '刪除'); del.type = 'button'; del.setAttribute('aria-label', '刪除這條授權：' + r.text.slice(0, 40));
+        del.addEventListener('click', async () => {
+          del.disabled = true;
+          let x; try { x = await api('/api/authrules', { remove: r.id }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
+          del.disabled = false;
+          if (!x.ok) return say('沒刪成：' + ((x.data && x.data.error) || '看板沒有回應'), true);
+          draw(x.data.rules || [], x.data.over); say('已刪除這條授權：之後看板開的對話遇到這個動作會再被擋');
+        });
+        row.append(t, del); box.append(row);
+      }
+    };
+    api('/api/authrules').then((x) => { if (x.ok) draw(x.data.rules || [], x.data.over); else box.append(el('p', 'hint', '讀不到記住的授權')); }).catch(() => box.append(el('p', 'hint', '看板沒有回應')));
   }
   {
     const h2 = el('h2', '', '小模型判斷'); h2.style.marginTop = '40px'; pane.append(h2);
@@ -6513,7 +6565,7 @@ async function drawRecommends(card, btn) {
   if (!d.writable) { c.append(el('div', 'pl-note', d.why || '這台電腦改不了推薦清單')); return; }
   const form = (x) => {
     const f = el('div', 'pl-form rec-form');
-    const inp = (ph, v, label) => { const i = el('input'); i.type = 'text'; i.placeholder = ph; i.value = v || ''; i.setAttribute('aria-label', label); i.style.cssText = 'width:100%;box-sizing:border-box;margin-top:6px'; return i; };
+    const inp = (ph, v, label) => { const i = noMic(el('input')); i.type = 'text'; i.placeholder = ph; i.value = v || ''; i.setAttribute('aria-label', label); i.style.cssText = 'width:100%;box-sizing:border-box;margin-top:6px'; return i; };
     const key = inp('名稱：plugin名@marketplace名，例如 codex@openai-codex', x && x.key, '名稱'); if (x) key.disabled = true;
     const source = inp('來源：marketplace 的位置，例如 openai/codex-plugin-cc 或 GitHub 網址', x && x.source, '來源');
     const note = growText('', '說明：一句話講它做什麼', true); note.value = (x && x.note) || ''; note.setAttribute('aria-label', '說明'); note.style.marginTop = '6px';
@@ -6548,7 +6600,7 @@ async function drawRecommends(card, btn) {
   // An address is all it takes (asked 2026-11-23): what is in it is looked up and filled in, to change before adding
   const addBox = el('details', 'rec-add'); addBox.append(el('summary', '', '＋ 加入推薦'));
   {
-    const f = el('div', 'pl-form rec-form'), url = el('input'), out = el('div'), bad = el('div', 'bad');
+    const f = el('div', 'pl-form rec-form'), url = noMic(el('input')), out = el('div'), bad = el('div', 'bad');
     url.type = 'text'; url.placeholder = '貼上 GitHub 網址，例如 https://github.com/alchaincyf/huashu-skills'; url.setAttribute('aria-label', 'GitHub 網址'); url.style.cssText = 'width:100%;box-sizing:border-box;margin-top:6px';
     const have = new Set(d.items.map((x) => x.key));
     const show = (r) => {
@@ -6556,7 +6608,7 @@ async function drawRecommends(card, btn) {
       if (r.rough) out.append(el('div', 'pl-note', (r.rough === r.items.length ? 'Claude 沒有回答' : '有 ' + r.rough + ' 個 Claude 沒有寫到') + '，說明先放原文，請自己改。'));
       const rows = r.items.map((x) => {
         const dup = have.has(x.key), row = el('div', 'rec-cand' + (dup ? ' dup' : '')), top = el('label', 'rec-top'), cb = el('input'); cb.type = 'checkbox'; cb.checked = !dup && r.items.length === 1;
-        const key = el('input'), note = growText('', '說明：一句話講它做什麼', true), tags = el('input'), msg = el('div', 'bad');
+        const key = noMic(el('input')), note = growText('', '說明：一句話講它做什麼', true), tags = noMic(el('input')), msg = el('div', 'bad');
         key.type = tags.type = 'text'; key.value = x.key; key.setAttribute('aria-label', '名稱'); note.value = x.note; note.setAttribute('aria-label', '說明'); tags.value = x.tags.join(', '); tags.placeholder = '標籤（可不填，逗號分開，英數）'; tags.setAttribute('aria-label', '標籤');
         top.append(cb, el('b', '', x.name), el('small', '', dup ? '已在清單裡，勾了會蓋掉原本的' : x.installMethod === 'skill-copy' ? 'skill（複製目錄）' : 'marketplace plugin'));
         const src = el('div', 'rec-src', '來源：' + x.source); src.title = x.source;
@@ -6769,7 +6821,9 @@ async function openPluginFit(folder, cwd) {
     card.append(el('div', 'fit-basis', res.read && res.read.length ? '依據：' + res.read.map((p) => p.split(/[\\/]/).slice(-2).join('/')).join('、') : '依據：這次沒有讀到專案的說明檔，判斷可能不準'));
     box.append(card);
     // what to install: a row each, ticked by default; one bar under them says how many and installs them
-    box.append(el('div', 'fit-sec', '建議裝' + (res.plugins.length ? '（' + res.plugins.length + '）' : '')));
+    // (the ones installed from here are not counted as still to install - asked 2026-12-08)
+    const left = res.plugins.filter((x) => !(applied[x.ref] && applied[x.ref].ok)).length;
+    box.append(el('div', 'fit-sec', '建議裝' + (res.plugins.length ? '（' + (left ? left + ' 個還沒裝' : '都裝好了') + '）' : '')));
     if (!res.plugins.length) {
       const e = el('div', 'fit-empty');
       e.append(el('b', '', '該有的都有了'), el('span', '', d.wish && d.wish.choice === 'on' && d.wish.installed && outOK('outboundPlugins') ? '想要清單外的？在下面的追問裡許願，會到外面的 skill 庫找。' : '你的 plugin 庫、profile 和推薦清單裡，沒有這個資料夾還缺的。'));
@@ -6778,7 +6832,7 @@ async function openPluginFit(folder, cwd) {
       const list = el('div', 'fit-list'), picks = [];
       for (const x of res.plugins) {
         const a = applied[x.ref], done = a && a.ok;
-        const row = el('label', 'pf' + (done ? ' done' : '')), cb = el('input'); cb.type = 'checkbox'; cb.checked = !done; cb.disabled = done; cb.value = x.ref;
+        const row = el(done ? 'div' : 'label', 'pf' + (done ? ' done' : '')), cb = el('input'); cb.type = 'checkbox'; cb.checked = !done; cb.disabled = done; cb.value = x.ref;
         const t = el('div', 'pf-body');
         const name = el('div', 'pf-name'); name.append(el('b', '', x.ref.split('@')[0]), el('span', 'pf-src', x.ref.split('@')[1] || ''), el('span', 'fit-chip small', x.skillCopy ? 'skill' : 'plugin'));
         t.append(name);
@@ -6787,10 +6841,20 @@ async function openPluginFit(folder, cwd) {
         for (const n of x.needs || []) t.append(el('div', n.ok ? 'pf-need ok' : 'pf-need no', n.ok ? '要用到 ' + n.cmd + '：這台電腦已經有' : '這台電腦找不到 ' + n.cmd + '（看板查了 PATH 和常見的安裝位置）：要先裝好它，這個外掛才起得來，否則只會報找不到指令。剛裝好的，約一分鐘後重開這個面板才會更新'));
         const sub = [x.from + (x.note ? '：' + x.note : ''), x.skillCopy ? '只抓這個資料夾，複製到這個專案的 .claude/skills/' : ''].filter(Boolean).join('　');
         if (sub) t.append(el('div', 'pf-sub', sub));
-        if (a) t.append(el('div', a.ok ? 'pf-ok' : 'pf-no', a.ok ? '已裝好' + (a.note ? '：' + a.note : '') : '沒裝成：' + (a.note || '')));
-        row.append(cb, t); list.append(row); if (!cb.disabled) picks.push(cb);
+        if (a) t.append(el('div', a.ok ? 'pf-ok' : 'pf-no', a.ok ? (a.note || '') : '沒裝成：' + (a.note || '')));
+        if (done) { const bd = el('span', 'pf-badge', '✓ 已裝在這個專案'); bd.setAttribute('role', 'status'); row.append(bd, t); } else row.append(cb, t);
+        list.append(row); if (!cb.disabled) picks.push(cb);
       }
       box.append(list);
+      // what to do next, once something is installed here: Claude Code picks it up when it starts again; harness then
+      // sets itself up with /harness:init
+      const got = res.plugins.filter((x) => applied[x.ref] && applied[x.ref].ok).map((x) => x.ref.split('@')[0]);
+      if (got.length) {
+        const nx = el('div', 'fit-next'); nx.append(el('b', '', '下一步：'), document.createTextNode('這個資料夾的 Claude Code 重開，或在它裡面執行 '), el('code', '', '/reload-plugins'), document.createTextNode('，才會用到剛裝的'));
+        if (got.some((n) => /^harness$/i.test(n))) nx.append(document.createTextNode('；接著執行 '), el('code', '', '/harness:init'), document.createTextNode(' 把 harness 設定到這個專案'));
+        nx.append(document.createTextNode('。'));
+        box.append(nx);
+      }
       if (picks.length && !outOK('outboundPlugins')) box.append(el('div', 'pl-note', '' + outWho('outboundPlugins') + '關著：不能在這裡安裝。要裝的話到 設定 → 對外連線 打開。'));
       else if (picks.length) {
         const bar = el('div', 'fit-bar'), count = el('span', '');
@@ -6808,6 +6872,8 @@ async function openPluginFit(folder, cwd) {
             say((bad.length ? bad.length + ' 個沒裝成，原因列在上面' : '裝好了。這個資料夾的 Claude Code 要重開（或執行 /reload-plugins）才會用到') + skw, !!bad.length || !!sk.length);
           }
           else say((x.data && x.data.error) || '裝不了', true);
+          // the conversations of that folder: their slash commands asked for again (the board forgot them - server.js)
+          forgetFolderCommands(cwd);
           instNotice(); draw();
         });
         bar.append(count, apply); box.append(bar);
@@ -7464,15 +7530,17 @@ async function drawCollab(preselect, fresh) {   // fresh: the form asked for (�
   // Chosen ones stay on top with what is written for them; the rest is searched and paged (2026-11-24: 一次列出全部要滾很久)
   const rows = [];
   const chosen = el('div', 'collab-pick'), tbl = el('div', 'collab-pick');
-  for (const s of cands) {
+  const mkRow = (s) => {
     const row = el('div', 'cp-row');
     const ck = el('input'); ck.type = 'checkbox'; ck.checked = s.sessionId === preselect; ck.setAttribute('aria-label', '加入：' + (s.title || s.sessionId));
     const role = el('input'); role.placeholder = '角色，例如 ALPHA'; role.value = folderName(s.cwd); role.setAttribute('aria-label', '角色');
     const does = growText('', '負責什麼', true); does.setAttribute('aria-label', '負責什麼');
     const lab = el('div', 'cp-who'); lab.append(el('span', 't', s.title || s.sessionId.slice(0, 8)), el('span', 'm', folderName(s.cwd) + ' · ' + (s.owner === 'board' ? '看板對話' : '終端機') + (s.name ? ' · ' + s.name : '')));
     row.append(ck, lab, role, does);
-    rows.push({ s, ck, role, does, row, hay: [s.title, folderName(s.cwd), s.cwd, s.name, s.sessionId].join('\n').toLowerCase() });
-  }
+    const x = { s, ck, role, does, row, hay: [s.title, folderName(s.cwd), s.cwd, s.name, s.sessionId].join('\n').toLowerCase() };
+    rows.push(x); return x;
+  };
+  for (const s of cands) mkRow(s);
   const PER = 8; let at = 0;
   const find = el('input'); find.type = 'search'; find.placeholder = '搜尋 session：標題、資料夾'; find.setAttribute('aria-label', '搜尋可以加入的 session');
   const prev = el('button', 'btn', '上一頁'), next = el('button', 'btn', '下一頁'), where = el('span', 'cp-at'); prev.type = next.type = 'button'; where.setAttribute('role', 'status');
@@ -7511,6 +7579,16 @@ async function drawCollab(preselect, fresh) {   // fresh: the form asked for (�
     if (dirs.includes(was)) folder.value = was;
   };
   rows.forEach((x) => x.ck.addEventListener('change', fillFolders)); fillFolders();
+  // A new conversation as a member (asked 2026-12-08): only its folder is kept until 開始合作 - nothing is opened for a
+  // form left half filled; then it is opened there (/api/new), as a board conversation, and joins as the others do.
+  let freshN = 0;
+  const addFresh = (cwd) => {
+    const x = mkRow({ sessionId: 'new-' + (++freshN), cwd, title: '新對話', owner: 'board' });
+    x.fresh = true; x.hay = '新對話\n' + folderName(cwd).toLowerCase() + '\n' + cwd.toLowerCase();
+    x.ck.addEventListener('change', () => { drawPick(); fillFolders(); });
+    return x;
+  };
+  const freshFolders = () => [...new Set(sessions.filter((s) => s.cwd && !s.headless).sort((a, b) => (b.updatedAt || b.lastAt || 0) - (a.updatedAt || a.lastAt || 0)).map((s) => s.cwd))].slice(0, 30);
   form.append(el('div', 'lab', '帳本放在（成員的資料夾之一，檔案是 .claude/collab/<編號>.md）'), folder);
   const by = el('input'); by.type = 'checkbox'; by.checked = r.data.bypassDefault !== false; by.id = 'collabBypass';
   const byl = el('label', '', ' 看板對話改成「全部不問，直接做」（bypass）'); byl.htmlFor = 'collabBypass';
@@ -7521,14 +7599,49 @@ async function drawCollab(preselect, fresh) {   // fresh: the form asked for (�
   form.append(byRow);
   const msg = el('div', 'hint');
   go.addEventListener('click', async () => {
-    const members = rows.filter((x) => x.ck.checked).map((x) => ({ sessionId: x.s.sessionId, role: x.role.value.trim(), does: x.does.value.trim() }));
+    let members = rows.filter((x) => x.ck.checked).map((x) => ({ sessionId: x.s.sessionId, role: x.role.value.trim(), does: x.does.value.trim() }));
     const here = (x) => { x.scrollIntoView({ block: 'center' }); x.focus({ preventScroll: true }); };
     if (!goal.value.trim()) { here(goal); return say('要寫共同目標', true); }
     if (members.length < 2) { const st = form.querySelectorAll('.cw-step')[1]; if (st) st.click(); else here(find); return say('要加 2 位以上的成員', true); }
     go.disabled = true; msg.textContent = '建立中：寫帳本、給每一位固定代號、送合作說明給每一位…'; msg.scrollIntoView({ block: 'nearest' });
-    let x; try { x = await api('/api/collab/create', { goal: goal.value.trim(), folder: folder.value, bypass: by.checked, members }); } catch (e) { x = { ok: false, data: { error: '看板程序沒有回應' } }; }
+    // the new conversations picked: opened now, in their folders. Not made after all (one of them not opened, or the
+    // collaboration not made): those opened by this press are closed again and their rows are to be opened once more - so
+    // pressing again opens no second one, and none is left waiting for a collaboration it is not in (review 2026-12-08:
+    // kept instead, it was gone two minutes on - an empty conversation no page has open is let go, chat.js _reap)
+    const opened = [];
+    const undo = () => { for (const x of opened) { const sid = x.s.sessionId; x.s.sessionId = x.was; x.was = undefined; x.fresh = true; api('/api/close-empty', { sessionId: sid }).catch(() => {}); } };
+    for (const x of rows.filter((y) => y.ck.checked && y.fresh)) {
+      // (its answer lost - status 0 - though it was opened: not known here, so not closed; one nothing was sent in and no
+      // page has open is let go by the board two minutes on - chat.js _reap - so none is left. Review 2026-12-08)
+      let n; try { n = await api('/api/new', { cwd: x.s.cwd }); } catch (e) { n = { ok: false, data: { error: '看板沒有回應' } }; }
+      if (!n.ok) { undo(); go.disabled = false; msg.textContent = ''; return say('在「' + folderName(x.s.cwd) + '」開不了新對話：' + ((n.data && n.data.error) || ''), true); }
+      x.was = x.s.sessionId; x.s.sessionId = n.data.sessionId; x.fresh = false; opened.push(x);
+    }
+    members = rows.filter((x) => x.ck.checked).map((x) => ({ sessionId: x.s.sessionId, role: x.role.value.trim(), does: x.does.value.trim() }));
+    // what is sent, kept as sent: the form may be changed while the answer is awaited, and it is what the board's list
+    // is compared with if none comes (review 2026-12-08: the goal read again then, one made was taken for one not made)
+    const sent = { goal: goal.value.trim(), folder: folder.value, bypass: by.checked, members };
+    // none of them new: a collaboration of the same goal and members may be there already - its number, kept out of that
+    // comparison (one with a new conversation in it cannot be an earlier one: that conversation was opened just now)
+    let had = null;
+    // (waited for 3 seconds at most: the collaboration is not held back for it - not known, none is kept out)
+    if (!opened.length) { const stop = new AbortController(), t = setTimeout(() => stop.abort(), 3000); const r = await api('/api/collabs', undefined, stop.signal); clearTimeout(t); if (r.ok) had = new Set(((r.data && r.data.collabs) || []).map((k) => k.id)); }
+    let x; try { x = await api('/api/collab/create', sent); } catch (e) { x = { status: 0, ok: false, data: { error: '看板程序沒有回應' } }; }
+    // No answer at all (status 0: api() answers a network gone so, it never throws - review 2026-12-08): it may have been
+    // made. Asked of the board's list: made - as if answered; not made - undone as any failure; not known either - the rows
+    // back to be opened, but the new ones not closed (in it, if it was made), and said so.
+    if (!x.ok && x.status === 0) {
+      const want = sent.goal.slice(0, 2000), ids = sent.members.map((m) => m.sessionId).sort().join(' ');   // (the goal as the board keeps it: server.js createCollab)
+      let made; try { const r = await api('/api/collabs'); if (r.ok) made = ((r.data && r.data.collabs) || []).find((k) => k.state === 'active' && !(had && had.has(k.id)) && k.goal === want && (k.members || []).map((m) => m.sessionId).sort().join(' ') === ids) || false; } catch (e) {}
+      if (made) { go.disabled = false; collabDraft = null; say('合作 #' + made.id + ' 開始了'); return drawCollabOne(made.id); }
+      go.disabled = false; msg.textContent = '';
+      if (made === false) { undo(); return say('看板沒有回應，合作沒有建起來：再按一次「開始合作」', true); }
+      for (const y of opened) { y.s.sessionId = y.was; y.was = undefined; y.fresh = true; }
+      opened.length = 0;
+      return say('看板沒有回應：合作可能已經建好了，先看合作清單有沒有這個合作，沒有再按一次「開始合作」', true);
+    }
     go.disabled = false;
-    if (!x.ok) { msg.textContent = ''; return say(x.data.error || '建不起來', true); }
+    if (!x.ok) { undo(); msg.textContent = ''; return say(x.data.error || '建不起來', true); }
     say('合作 #' + x.data.id + ' 開始了');
     collabDraft = null;
     drawCollabOne(x.data.id, x.data.results);
@@ -7553,14 +7666,15 @@ async function drawCollab(preselect, fresh) {   // fresh: the form asked for (�
     const d = collabDraft, full = !!(preselect && d && !d.members[preselect] && Object.keys(d.members).length >= COLLAB_MAX);
     if (d) {
       goal.value = d.goal;
-      for (const x of rows) { const m = d.members[x.s.sessionId]; if (m) { x.ck.checked = true; x.role.value = m.role; x.does.value = m.does; } else if (full) x.ck.checked = false; }
+      for (const x of rows) { const m = d.members[x.s.sessionId]; if (m && !m.fresh) { x.ck.checked = true; x.role.value = m.role; x.does.value = m.does; } else if (full) x.ck.checked = false; }
+      for (const m of Object.values(d.members)) if (m.fresh) { const x = addFresh(m.fresh); x.ck.checked = true; x.role.value = m.role; x.does.value = m.does; }
       drawPick(); fillFolders();
       if ([...folder.options].some((o) => o.value === d.folder)) folder.value = d.folder;
       by.checked = d.bypass;
     }
     if (full) say('上次填到一半的合作已經有 ' + COLLAB_MAX + ' 位（上限），這個對話沒有加進去：先移出一位', true);
     else if (preselect && d && Object.keys(d.members).length) say('沿用上次填到一半的合作，並加入這個對話');
-    collabSteps({ form, goal, rows, folder, byRow, go, msg, draft: d, step: d && !preselect ? d.step : 0 });
+    collabSteps({ form, goal, rows, folder, byRow, go, msg, draft: d, step: d && !preselect ? d.step : 0, addFresh, freshFolders });
     collabSide(pane, list, 'new');
     if (preselect || fresh || !list.length) pane.parentElement.classList.add('cb-open');   // none yet: the form at once, narrow too
   }
@@ -7571,7 +7685,8 @@ async function drawCollab(preselect, fresh) {   // fresh: the form asked for (�
 function collabSteps(o) {
   const { form, goal, rows, folder, byRow, go, msg } = o;
   const byBox = byRow.querySelector('input[type=checkbox]');
-  const save = () => { collabDraft = { goal: goal.value, step: at, folder: folder.value, bypass: byBox.checked, members: Object.fromEntries(picked().map((x) => [x.s.sessionId, { role: x.role.value, does: x.does.value }])) }; };
+  // (a new conversation to open at 開始合作 is kept by its folder: its row is made again when the draft is - review 2026-12-08)
+  const save = () => { collabDraft = { goal: goal.value, step: at, folder: folder.value, bypass: byBox.checked, members: Object.fromEntries(picked().map((x) => [x.was || x.s.sessionId, Object.assign({ role: x.role.value, does: x.does.value }, x.fresh || x.was ? { fresh: x.s.cwd } : {})])) }; };   // (x.was: opened by a 開始合作 still under way - kept as one to open, should it be undone)
   // kept once something was written or picked: a conversation that was merely brought along is not a draft
   let touched = !!o.draft;
   form.addEventListener('input', () => { touched = true; save(); }); form.addEventListener('change', () => { touched = true; save(); });
@@ -7580,7 +7695,7 @@ function collabSteps(o) {
   const hueOf = (t) => { let h = 0; for (const c of String(t)) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
   const ava = (x) => { const a = el('span', 'cw-ava', faceInitials(x.role.value.trim() || folderName(x.s.cwd))); a.style.setProperty('--hue', hueOf(folderName(x.s.cwd))); a.setAttribute('aria-hidden', 'true'); return a; };
   const picked = () => rows.filter((x) => x.ck.checked);
-  const who = (x) => { const w = el('span', 'cw-who'); w.append(el('span', 't', x.s.title || x.s.sessionId.slice(0, 8)), el('span', 'm', folderName(x.s.cwd) + ' · ' + (x.s.owner === 'board' ? '看板對話' : '終端機'))); return w; };
+  const who = (x) => { const w = el('span', 'cw-who'); w.append(el('span', 't', x.s.title || x.s.sessionId.slice(0, 8)), el('span', 'm', folderName(x.s.cwd) + ' · ' + (x.fresh ? '開始合作時開新對話' : x.s.owner === 'board' ? '看板對話' : '終端機'))); return w; };
   // the steps
   const STEPS = ['共同目標', '小組成員', '設定'];
   let at = 0;
@@ -7604,7 +7719,13 @@ function collabSteps(o) {
   const q = el('input'); q.type = 'search'; q.placeholder = '搜尋標題或資料夾'; q.setAttribute('aria-label', '搜尋可以加入的 session');
   const done = el('button', 'btn primary', '完成'); done.type = 'button';
   const list = el('div', 'cw-list'), dFoot = el('div', 'cw-dlg-foot'); dFoot.append(done);
-  picker.append(dHead, q, list, dFoot);
+  // a new conversation as a member: its folder now, the conversation itself at 開始合作 (drawCollab addFresh)
+  const fresh = el('div', 'cw-fresh'), fSel = el('select'), fAdd = el('button', 'btn', '＋ 開新對話當成員'); fAdd.type = 'button'; fSel.setAttribute('aria-label', '新對話開在哪個資料夾');
+  for (const d of (o.freshFolders ? o.freshFolders() : [])) { const op = el('option', '', folderName(d) + '　' + d); op.value = d; fSel.append(op); }
+  if (!REMOTE) { const op = el('option', '', '其他資料夾…'); op.value = ''; fSel.append(op); }
+  fresh.append(el('span', 'cw-sub', '或開一個新對話加入：'), fSel, fAdd);
+  if (!o.addFresh) fresh.hidden = true;
+  picker.append(dHead, q, list, fresh, dFoot);
   form.append(picker);
   // ticking several and removing them at once (2026-11-25: 一次太多要移除很久)
   const sel = new Set();
@@ -7684,6 +7805,14 @@ function collabSteps(o) {
   picker.addEventListener('click', (e) => { if (e.target === picker) openPick(false); });   // a click on the dimmed page around it
   picker.addEventListener('close', () => add.focus());
   q.addEventListener('input', drawList);
+  fAdd.addEventListener('click', async () => {
+    let cwd = fSel.value;
+    // (the folder picker opens on the board's computer: not offered on another device - REMOTE, as the server refuses it)
+    if (!cwd && REMOTE) return say('在這台裝置上不能開資料夾選擇視窗：從清單選一個資料夾', true);
+    if (!cwd) { let r; try { r = await api('/api/pick-folder', {}); } catch (e) { r = { ok: false, data: {} }; } cwd = r.ok && r.data && r.data.path ? r.data.path : ''; if (!cwd) return; }
+    if (picked().length >= MAX) return say('一個合作最多 ' + MAX + ' 位', true);
+    const x = o.addFresh(cwd); toggle(x, true); say('已加入：在「' + folderName(cwd) + '」開的新對話（按開始合作時才會開）');
+  });
   // ③ settings, with what is about to start
   const p3 = el('section', 'cw-panel');
   const sum = el('div', 'cw-sum'), sumGoal = el('div', 'g'), sumTeam = el('div', 'cw-roles');
@@ -8191,7 +8320,7 @@ async function drawPlugins(refresh) {
       const f0 = el('div', 'pl-form');
       f0.append(el('div', 'pl-note', '在專案啟用：填收件人後，看板照 deliver-report 的範本寫出 <專案>/.claude/daily-report.json。每封都要你說「寄」才寄出，沒有定時排程。'));
       const sel = el('select'); for (const p of d.daily.could.slice().sort((x, y) => x.localeCompare(y))) { const o = el('option', '', p.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ')); o.value = p; o.title = p; sel.append(o); }   // the last two parts of the path: 'dist' alone says nothing
-      const to = el('input'); to.placeholder = '收件人信箱，多個用逗號分開'; const cc = el('input'); cc.placeholder = '副本（可不填）';
+      const to = noMic(el('input')); to.placeholder = '收件人信箱，多個用逗號分開'; const cc = noMic(el('input')); cc.placeholder = '副本（可不填）';
       const msg = el('div', 'bad');
       const go = btn('啟用', async () => { msg.textContent = ''; const split = (v) => v.split(/[,，;；\s]+/).filter(Boolean); const r = await api('/api/daily/enable', { project: sel.value, recipients: split(to.value), cc: split(cc.value) }); if (!r.ok) { msg.textContent = r.data.error || '啟用不了'; return; } say('已啟用：' + r.data.file); drawPlugins(); }, 'primary');
       for (const x of [sel, to, cc]) x.style.cssText = 'width:100%;box-sizing:border-box;margin-top:6px';
@@ -9714,7 +9843,8 @@ function modelPop(anchor, s, preset) {
     const what = [pick.model ? modelName(pick.model) : '', pick.effort ? 'effort ' + pick.effort : ''].filter(Boolean).join('、');
     // the model only when it is another one than the default's: its effort alone leaves what is written there (opus[1m] …)
     const model = pick.model && (!def || alias(def.model) !== pick.model) ? pick.model : undefined;
-    let y; try { y = await api('/api/model/default', { model, effort: pick.effort || undefined, seen: s.modelSeen || '' }); } catch (e) { y = { ok: false, data: { error: '看板沒有回應' } }; }
+    modelDefaults.clear(); let y; try { y = await api('/api/model/default', { model, effort: pick.effort || undefined, seen: s.modelSeen || '' }); } catch (e) { y = { ok: false, data: { error: '看板沒有回應' } }; }
+    modelDefaults.clear();   // (and what was asked while it was being changed)
     return { ok: y.ok, what, error: (y.data && y.data.error) || '看板沒有回應' };
   };
   only.addEventListener('click', () => { close(); });
@@ -9804,8 +9934,9 @@ function voicePut(text, done) {
   // a question card's box: into it while it is on screen (its own input listener checks 其他 and grows the box)
   if (voice.target) {
     const t = voice.target, full = voiceFull(text);
-    if (t.isConnected) { voice.caretAt = full.length - (voice.tail || '').length; t.value = full; t.dispatchEvent(new Event('input')); }
-    else if (done && full.trim()) say('問題卡已經不在畫面上，這段語音沒有填進去。聽到的是：' + full, true);
+    // (any other box - fmic: told as typing tells it, bubbling to a form that keeps its draft, and changed when done)
+    if (t.isConnected) { voice.caretAt = full.length - (voice.tail || '').length; t.value = full; t.dispatchEvent(new Event('input', { bubbles: !!t.voiceFree })); if (done && t.voiceFree) t.dispatchEvent(new Event('change', { bubbles: true })); }
+    else if (done && full.trim()) say((t.voiceFree ? '那個輸入框' : '問題卡') + '已經不在畫面上，這段語音沒有填進去。聽到的是：' + full, true);
     return;
   }
   const s = cur(), ta = $('foot') && $('foot').querySelector('textarea');
@@ -9878,6 +10009,9 @@ function voiceTaught(marks, taught) {
 // Every place w is in s the way notKept finds it (lib/vocab.js swapWord): a whole word where its edge is a letter or a
 // digit, and not inside a `keep` already there - taught 設定 → 設定檔, the 設定 of 設定檔 is not one (review 2026-12-08:
 // the first place it was swapped made 設定檔檔, and get → git made "getting" gitting)
+// Claude Code's default model and effort for new conversations, by folder (/api/model/default): {at, data}, asked again
+// when shown more than half a minute after, and after the board's own model picker sets it
+const modelDefaults = new Map();
 function voiceWordAll(s, w, keep) {
   const A = /[A-Za-z0-9]/, head = A.test(w[0]), tail = A.test(w[w.length - 1]), kept = [], out = [];
   if (!w) return out;
@@ -9949,7 +10083,9 @@ function drawVoiceNotes() {
   // which says nothing of where it changed - review 2026-12-08: a ［圖1］ taken away made every row after it gone)
   if (ta && !ta.__voiceFollow) {
     ta.__voiceFollow = true;
-    ta.addEventListener('beforeinput', () => { ta.__voiceYours = true; });
+    // (only for the input that follows it at once: one that has none - Backspace at the start, Delete at the end, one
+    // cancelled - must not leave it set for the page's own change later; review 2026-12-08)
+    ta.addEventListener('beforeinput', () => { ta.__voiceYours = true; setTimeout(() => { ta.__voiceYours = false; }, 0); });
     ta.addEventListener('input', () => { const yours = ta.__voiceYours; ta.__voiceYours = false; const c = cur(), nn = c && voiceNotes.get(c.sessionId); if (nn && nn.marks && nn.marks.length) voiceFollow(nn, ta.value, yours && ta.selectionStart === ta.selectionEnd ? ta.selectionEnd : undefined); });
   }
   const gone = (w) => say('輸入框裡已經找不到那一處「' + w + '」（你改過那裡）：請自己改', true);
@@ -10078,8 +10214,9 @@ function voiceLockNow() {
 // back after were lost on a restart, and a failed send turned them on while it listened)
 function voiceLockCard() {
   const t = voice.target; if (!t) return;
-  const busy = !!voice.state, mic = t.voiceMic, st = t.voiceSt;
+  const busy = !!voice.state, mic = t.voiceFree ? null : t.voiceMic, st = t.voiceFree ? null : t.voiceSt;
   t.disabled = busy; t.classList.toggle('voice-lock', busy);
+  if (t.voiceFree) fmicSync();
   if (mic) {
     mic.classList.toggle('on', busy && voice.state === 'listening'); mic.classList.toggle('wait', busy && voice.state === 'tidying');
     mic.disabled = busy && voice.state === 'tidying';
@@ -10097,8 +10234,8 @@ const phrasesOff = () => { try { return localStorage.getItem('sb.voiceNoPhrases'
 function voiceStart(s, again, target) {
   if (voice.state) {
     if (voice.sid === s.sessionId && voice.target === (target || null)) return;
-    if (voice.target && !voice.target.isConnected) { if (voice.state === 'listening') voiceFinish(); return say('先前那段語音的問題卡已經不在畫面上，那一段已經結束；再按一次麥克風重新開始', true); }
-    return say(voice.target ? '問題卡的語音輸入還沒結束，先在那裡再按一次麥克風' : '輸入框的語音輸入還沒結束，先在那裡再按一次麥克風', true);
+    if (voice.target && !voice.target.isConnected) { if (voice.state === 'listening') voiceFinish(); return say('先前那段語音的' + (voice.target.voiceFree ? '輸入框' : '問題卡') + '已經不在畫面上，那一段已經結束；再按一次麥克風重新開始', true); }
+    return say(voice.target ? (voice.target.voiceFree ? '另一個輸入框' : '問題卡') + '的語音輸入還沒結束，先在那裡再按一次麥克風' : '輸入框的語音輸入還沒結束，先在那裡再按一次麥克風', true);
   }
   if (prefs().voiceEngine === 'openai' || prefs().voiceEngine === 'local') return voiceRecord(s, target);
   if (!SpeechRec) return say(window.isSecureContext ? '這個瀏覽器不支援語音輸入。請用 Chrome、Edge 或 Safari' : (REMOTE && matchMedia('(pointer: coarse)').matches ? (httpAppNote(true), '現在的開法，手機的麥克風不能用：換新網址開看板就可以，下面可以直接設定') : '現在的開法不能用麥克風：換新網址開看板就可以（設定 →「語音輸入」那一段可以直接設定）'), true);
@@ -10364,10 +10501,117 @@ async function voiceFinish() {
     // (rows kept from before - the tidying did not make new ones: their places in what the mic gave are where they are in
     // the box now, the box being what it gave - review 2026-12-08)
     const nn = voiceNotes.get(voice.sid), c = cur(), ta = c && c.sessionId === voice.sid && $('foot') && $('foot').querySelector('.composer textarea');
-    if (nn && nn.marks) { if (ta) voiceFollow(nn, ta.value); for (const m of nn.marks) m.gpos = ta && ta.value === voice.given.text ? m.pos : undefined; }
+    // (the box not on the page - another conversation open meanwhile: left as voicePlace made them; review 2026-12-08)
+    if (nn && nn.marks && ta) { voiceFollow(nn, ta.value); for (const m of nn.marks) m.gpos = ta.value === voice.given.text ? m.pos : undefined; }
   }
   voice.state = ''; voice.unlockFocus = true; voiceLockNow();
 }
+// The mic on every box you type words in (asked 2026-12-04 and again 2026-12-08: 「每一個輸入框都應該要有一個麥克風」):
+// one mic for all of them, at the box's corner while the pointer is on the box or it has the caret - not put by hand into
+// each form, so a box added later has it too. The conversation's box and a question card's 其他 box keep their own.
+// Left out: a box that is not for words - a path or folder (its list of folders), a date or a time, an address, a key, a plugin's name or
+// source, a cron rule (data-nomic, .mono) - read-only ones, and the kinds of input that are not type=text (search, number and the rest).
+// While it listens the mic stays with that box (the box is locked, as the conversation's is: voiceLockCard).
+const MIC_SVG = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
+const fmic = { btn: null, st: null, at: null, hide: 0, ro: null, mouse: true, px: -1, py: -1 };   // mouse: the last pointer was a mouse, at px, py
+const noMic = (x) => { x.dataset.nomic = ''; return x; };
+function fmicFor(t) {
+  if (!t || t.nodeType !== 1 || !(t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type === 'text'))) return false;
+  if (t.closest('.composer') || (t.voiceMic && !t.voiceFree)) return false;
+  // (a box with a list to pick from - folders, a date or a time: pickTake moves the browser's list to data-sugg)
+  if (t.readOnly || t.dataset.nomic != null || t.hasAttribute('list') || t.dataset.sugg || t.dataset.pick || t.classList.contains('mono')) return false;
+  return !t.disabled || voice.target === t;
+}
+// room for the mic at the end of each such box, given when it is put on the page (so its words do not move on hover)
+function fmicMark(n) {
+  const list = n.matches && n.matches('textarea, input') ? [n] : n.querySelectorAll ? n.querySelectorAll('textarea, input') : [];
+  for (const t of list) if (!t.classList.contains('fmic-pad') && fmicFor(t)) t.classList.add('fmic-pad');
+}
+function fmicMake() {
+  const b = el('button', 'btn micbtn fmic'); b.type = 'button'; b.hidden = true; b.tabIndex = -1; b.innerHTML = MIC_SVG;
+  // (pressed without taking the caret from the box: the words go where it is)
+  b.addEventListener('pointerdown', (e) => e.preventDefault()); b.addEventListener('mousedown', (e) => e.preventDefault());
+  b.addEventListener('click', () => {
+    const t = fmic.at; if (!t || !t.isConnected) return;
+    if (voice.state === 'listening' && voice.target === t) return voiceFinish();
+    // (the conversation on screen, if any: its project's words help the hearing and the tidying)
+    voiceStart(cur() || { sessionId: 'field' }, false, t);
+  });
+  const st = el('div', 'voice-st fmic-st'); st.hidden = true; st.setAttribute('role', 'status');
+  document.body.append(b, st); fmic.btn = b; fmic.st = st;
+}
+function fmicState() {
+  const b = fmic.btn, t = fmic.at; if (!b || !t) return;
+  const mine = !!voice.state && voice.target === t, on = mine && voice.state === 'listening';
+  b.classList.toggle('on', on); b.classList.toggle('wait', mine && voice.state === 'tidying'); b.disabled = mine && voice.state === 'tidying';
+  const label = on ? '結束語音輸入' : mine ? '自動排版中' : '語音輸入';
+  b.title = label; b.setAttribute('aria-label', label); b.setAttribute('aria-pressed', String(on));
+  fmic.st.hidden = !mine; fmic.st.textContent = mine ? voiceStText() : ''; if (mine && voice.state === 'tidying') ld(fmic.st);
+}
+function fmicPlace() {
+  const t = fmic.at, b = fmic.btn; if (!t || !b || b.hidden) return;
+  if (!t.isConnected || !t.getClientRects().length) { if (voice.state === 'listening' && voice.target === t) voiceFinish(); return fmicHide(true); }
+  // Measured on the screen; the page's text size (html zoom, settings) multiplies what is set back - so divided by it,
+  // as tipPlace does (review 2026-12-08: at 1.15 it stood 180 px right of the box, off the page)
+  const z = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+  const r = t.getBoundingClientRect(), sz = b.getBoundingClientRect().width || 28 * z, gap = 2 * z;   // (inside the 32 px fmic-pad leaves)
+  // (a box of several lines: at its bottom corner, where the words end; one line: in the middle of its end)
+  const top = t.tagName === 'TEXTAREA' && r.height > sz + 3 * gap ? r.bottom - sz - gap : r.top + (r.height - sz) / 2;
+  b.style.left = (r.right - sz - gap) / z + 'px'; b.style.top = top / z + 'px';
+  if (!fmic.st.hidden) { const w = fmic.st.getBoundingClientRect().width; fmic.st.style.top = (r.bottom + 4 * z) / z + 'px'; fmic.st.style.left = Math.max(4 * z, r.right - w) / z + 'px'; }
+}
+function fmicShow(t) {
+  if (!fmic.btn) fmicMake();
+  clearTimeout(fmic.hide);
+  // speaking into another box: the mic stays there until it is done
+  if (voice.state && voice.target && voice.target.voiceFree && voice.target !== t && voice.target.isConnected) return;
+  if (fmic.at !== t) {
+    fmic.at = t; t.voiceFree = true; t.voiceMic = fmic.btn; t.voiceSt = fmic.st; t.classList.add('fmic-pad');
+    if (fmic.ro) fmic.ro.disconnect();
+    if (window.ResizeObserver) { fmic.ro = new ResizeObserver(() => fmicPlace()); fmic.ro.observe(t); }
+  }
+  fmic.btn.hidden = false; fmicState(); fmicPlace();
+}
+function fmicHide(now) {
+  clearTimeout(fmic.hide);
+  const go = () => {
+    const t = fmic.at; if (!fmic.btn) return;
+    if (t && t.isConnected && voice.state && voice.target === t) return;   // speaking into it: stays
+    // (the pointer on it counts for a mouse only: a finger's tap leaves :hover stuck where it was - review 2026-12-08, the
+    // mic stayed after another box was tapped. Where the mouse is, not :hover: that is not updated for a mic moved away
+    // from under a mouse that did not move)
+    const on = (x) => { if (!x || !x.isConnected) return false; const r = x.getBoundingClientRect(); return fmic.px >= r.left && fmic.px <= r.right && fmic.py >= r.top && fmic.py <= r.bottom; };
+    const hov = fmic.mouse && (on(t) || on(fmic.btn));
+    if (t && t.isConnected && (document.activeElement === t || hov)) return;
+    // (left a box the pointer had it at: back to the one with the caret, if that takes one)
+    const a = document.activeElement;
+    if (a && a !== t && a.isConnected && fmicFor(a)) return fmicShow(a);
+    fmic.btn.hidden = true; fmic.st.hidden = true; fmic.at = null; if (fmic.ro) { fmic.ro.disconnect(); fmic.ro = null; }
+  };
+  if (now) go(); else fmic.hide = setTimeout(go, 250);
+}
+// the box spoken into, its lock changed (voiceLockCard)
+function fmicSync() {
+  const t = voice.target; if (!t) return;
+  if (voice.state && fmic.at !== t && t.isConnected) fmicShow(t);
+  if (fmic.at === t) { fmicState(); fmicPlace(); if (!voice.state) fmicHide(); }
+}
+document.addEventListener('focusin', (e) => { if (fmicFor(e.target)) fmicShow(e.target); else if (!fmic.btn || e.target !== fmic.btn) fmicHide(); });
+document.addEventListener('focusout', (e) => { if (e.target === fmic.at) fmicHide(); });
+document.addEventListener('pointerdown', (e) => { fmic.mouse = e.pointerType === 'mouse'; fmic.px = e.clientX; fmic.py = e.clientY; }, true);
+document.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') { fmic.mouse = true; fmic.px = e.clientX; fmic.py = e.clientY; } }, { capture: true, passive: true });
+document.addEventListener('pointerover', (e) => {
+  const t = e.target; if (e.pointerType === 'mouse') fmic.mouse = true;
+  if (fmic.btn && (t === fmic.btn || fmic.btn.contains(t))) { clearTimeout(fmic.hide); return; }
+  // to the box the pointer is on, even with the caret in another (review 2026-12-08: it stayed with the focused one, and the
+  // box pointed at could not be spoken into); leaving it, the mic goes back to the focused one (fmicHide). Not while
+  // speaking into another: fmicShow keeps it there.
+  if (fmicFor(t)) fmicShow(t);
+});
+document.addEventListener('pointerout', (e) => { if (fmic.at && (e.target === fmic.at || (fmic.btn && (e.target === fmic.btn || fmic.btn.contains(e.target))))) fmicHide(); });
+addEventListener('scroll', () => fmicPlace(), true); addEventListener('resize', () => fmicPlace());
+document.addEventListener('input', (e) => { if (e.target === fmic.at) fmicPlace(); }, true);
+new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) fmicMark(n); }).observe(document.documentElement, { childList: true, subtree: true });
 // a drag that carries files (or may: a Mac screenshot dragged from its thumbnail can say so only by its items)
 function draggingFiles(e) { const dt = e.dataTransfer; if (!dt) return false; const t = [...(dt.types || [])]; return t.includes('Files') || t.includes('public.file-url') || [...(dt.items || [])].some((it) => it.kind === 'file'); }
 const IMG_EXT = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp' };
@@ -10446,7 +10690,7 @@ function drawFoot() {
   const col = el('div', 'col');
   foot.append(col);
   // listening for another conversation than the one now on screen: that listening ends (its words go to its own box)
-  if (voice.state === 'listening' && (!s || voice.sid !== s.sessionId)) voiceFinish();
+  if (voice.state === 'listening' && (voice.target && voice.target.voiceFree ? !voice.target.isConnected : (!s || voice.sid !== s.sessionId))) voiceFinish();
   if (!s) return;
   if (s.owner === 'terminal') {
     const note = el('div', 'note');
@@ -10962,8 +11206,10 @@ function drawRail(all) {
 const cmdCache = new Map();   // sessionId -> {commands, exact}
 async function loadCommands(sid) {
   try {
+    // (one asked before an install that answers after the list was let go is not kept - loadCommands.gen, review 2026-12-08)
+    const G = loadCommands.gen || (loadCommands.gen = new Map()), g = G.get(sid) || 0;
     const r = await api('/api/commands?sid=' + encodeURIComponent(sid));
-    if (!r.ok) return;
+    if (!r.ok || (G.get(sid) || 0) !== g) return;
     cmdCache.set(sid, r.data);
     // How often each was used not counted yet (the board just started): asked again in a little while, so the ones you
     // use most come first (until then the list is in name order)
@@ -10974,6 +11220,15 @@ async function loadCommands(sid) {
   } catch (e) {}
 }
 loadCommands.again = new Set();   // conversations asked a second time for the counts (once each)
+loadCommands.gen = loadCommands.gen || new Map();     // conversation -> how many times its list was let go (an install from 外掛分析)
+// After an install from 外掛分析: every conversation of that folder, not only those with a list kept - one still asking
+// for its first list would otherwise keep the answer from before the install (review 2026-12-08). The one open asks again.
+function forgetFolderCommands(cwd) {
+  const nk = (p) => String(p || '').replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
+  const G = loadCommands.gen || (loadCommands.gen = new Map());
+  // (a new one not replied to yet is in unstarted, not in sessions - review 2026-12-08)
+  for (const y of [...sessions, ...unstarted]) if (y && y.sessionId && nk(y.cwd) === nk(cwd)) { cmdCache.delete(y.sessionId); G.set(y.sessionId, (G.get(y.sessionId) || 0) + 1); if (y.sessionId === active) loadCommands(y.sessionId); }
+}
 // Commands that exist only as interactive screens in the terminal. Claude Code
 // does not report these for a conversation run this way, so they are listed
 // here to answer "why is /plugin not in the list" instead of showing nothing.
@@ -11303,7 +11558,25 @@ function node(it) {
   }
   if (it.role === 'error') { const c = el('div', 'card err'); c.append(el('div', 'q', '出錯了'), el('div', '', it.text)); return c; }
   if (it.role === 'denied') return deniedCard(it);
+  if (it.role === 'peer') return peerNode(it);
+  if (it.role === 'peerfail') { const m = it.useId && document.querySelector('.collab-msg[data-use="' + CSS.escape(it.useId) + '"]'); if (m && !m.querySelector('.cmf')) m.append(el('div', 'cmf', '沒送到：' + it.reason)); return m ? null : el('div', 'collab-msg out fail', '一則給別的對話的訊息沒送到：' + it.reason); }
   return null;
+}
+// A message from or to another conversation, drawn as the collaboration room draws them (asked 2026-12-08: 這類訊息應該
+// 比照合作那樣顯示): who it is from (←) or to (→) above it, a long one folded to its first lines.
+const PEER_FOLD = 600;
+function peerNode(it) {
+  const m = el('div', 'collab-msg ' + (it.dir === 'in' ? 'in' : 'out')); if (it.id) m.dataset.id = it.id; if (it.useId) m.dataset.use = it.useId;
+  const who = it.dir === 'in' ? '← ' + (it.name || '另一個對話') : '→ ' + (it.to || '另一個對話');
+  m.append(el('div', 'cmh', (it.ts ? new Date(it.ts).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + '　' : '') + who));
+  const text = String(it.text || ''), long = text.length > PEER_FOLD || text.split('\n').length > 12;
+  const t = el('div', 'cmt', long ? text.slice(0, PEER_FOLD).split('\n').slice(0, 12).join('\n') + '…' : text); m.append(t); linkFiles(t, active);
+  if (long) {
+    const b = el('button', 'btn cm-more', '展開全文'); b.type = 'button'; b.setAttribute('aria-expanded', 'false');
+    b.addEventListener('click', () => { const on = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', String(on)); b.textContent = on ? '收合' : '展開全文'; t.textContent = on ? text : text.slice(0, PEER_FOLD).split('\n').slice(0, 12).join('\n') + '…'; linkFiles(t, active); });
+    m.append(b);
+  }
+  return m;
 }
 // A step the auto mode classifier stopped (asked 2026-12-01: "I want to say I authorize it and have it done, not be stuck").
 // The permission mode stays as it is - this computer's own, the same for conversations working together; what clears the
@@ -11328,7 +11601,41 @@ function deniedCard(it) {
     try { await copyText(text); say(ta ? '輸入框裡有你打到一半的字，沒有蓋掉：授權的句子已複製' : '已複製授權的句子'); } catch (e) { say('複製不了：' + text, true); }
   });
   c.append(b);
+  // Remembered (asked 2026-12-08: 應該是你要記得我的授權啊): from then on the board's conversations are not stopped for it
+  // again - in this project, or in all. A terminal's conversation reads only your own settings file: not changed from here.
+  if (!term) {
+    const keep = el('button', 'btn', '記住這個授權'); keep.type = 'button';
+    keep.title = '之後看板開的對話遇到同樣的動作，不會再被 auto 模式擋下。可以在設定的「記住的授權」刪掉';
+    keep.addEventListener('click', () => { keep.hidden = true; c.append(rememberForm(it, what, () => { keep.hidden = false; })); });
+    c.append(keep);
+  } else c.append(el('div', 'hint', '「記住授權」只對看板開的對話有效；終端機的對話只讀你自己的設定檔（~/.claude/settings.json），看板不會去改它。'));
   return c;
+}
+// What is remembered: a sentence for the classifier, editable, and where it holds
+function rememberForm(it, what, done) {
+  const s = cur(), f = el('div', 'remember-auth');
+  const ta = el('textarea'); ta.rows = 3; ta.setAttribute('aria-label', '要記住的授權');
+  ta.value = '使用者已經授權、不用再擋：' + (what ? what.slice(0, 300) : '（寫出是什麼動作、對象是誰）');
+  const lab = el('label', 'ra-l', '要記住的授權（寫清楚是什麼動作、對象是誰；太籠統會連不該放行的也放行）'); lab.append(ta);
+  const where = el('div', 'ra-w'), name = 'ra-' + Math.random().toString(36).slice(2);
+  const opt = (v, t, on) => { const l = el('label'), r = el('input'); r.type = 'radio'; r.name = name; r.value = v; r.checked = on; l.append(r, ' ' + t); where.append(l); return r; };
+  const folder = s && s.cwd ? s.cwd : '';
+  const here = opt('here', folder ? '只在這個專案（' + folder.replace(/^.*[\\/]/, '') + '）' : '只在這個專案', !!folder); if (!folder) here.disabled = true;
+  opt('all', '所有專案', !folder);
+  const row = el('div', 'ra-b'), cancel = el('button', 'btn', '取消'), save = el('button', 'btn primary', '記住'); cancel.type = save.type = 'button';
+  row.append(cancel, save); f.append(lab, where, row);
+  cancel.addEventListener('click', () => { f.remove(); done(); });
+  save.addEventListener('click', async () => {
+    const all = where.querySelector('input:checked').value === 'all';
+    save.disabled = true;
+    let x; try { x = await api('/api/authrules', { add: { text: ta.value, cwd: all ? '' : folder } }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
+    save.disabled = false;
+    if (!x.ok) return say('沒記住：' + ((x.data && x.data.error) || '看板沒有回應'), true);
+    f.replaceWith(el('div', 'hint ra-ok', '已記住（' + (all ? '所有專案' : '這個專案') + '）：之後看板開的對話遇到同樣的動作不會再被擋。要刪掉到設定的「記住的授權」。'));
+    say(x.data.again ? '這條授權之前就記住了' : '已記住這個授權');
+  });
+  setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
+  return f;
 }
 
 // Edit a message you sent and send it again (a board conversation): it turns into a box in place; sent, the
@@ -12197,6 +12504,8 @@ function onLive(ev) {
   if (ev.type === 'assistant') { liveDone(); append({ role: 'assistant', text: ev.text }); }
   else if (ev.type === 'tool') { append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail }); drawExtras(); }
   else if (ev.type === 'denied') append({ role: 'denied', useId: ev.useId, reason: ev.reason });
+  else if (ev.type === 'peer') append({ role: 'peer', dir: ev.dir, useId: ev.useId, to: ev.to, name: ev.name, text: ev.text, ts: ev.ts });
+  else if (ev.type === 'peerfail') append({ role: 'peerfail', useId: ev.useId, reason: ev.reason });
   else if (ev.type === 'error') append({ role: 'error', text: ev.text });
   else if (ev.type === 'permission') { pending.set(ev.requestId, ev); const stick = nearBottom(); drawExtras(); if (stick) toBottom(); }
   else if (ev.type === 'permission-done') { pending.delete(ev.requestId); drawExtras(); }
@@ -13298,18 +13607,48 @@ async function loadStats(sid) {
     const ef = (s1 && s1.owner === 'board' && s1.effort) || c.effort || '';
     if (m || ef || (s1 && s1.owner === 'board')) {
       modelNow = { sessionId: s1 && s1.sessionId, model: m, effort: ef };
-      const label = m || ef ? (m ? modelName(m) : '?') + ' · effort ' + (ef || '?') : '第一則回覆後顯示';
+      // nothing replied yet: the model it will start on - Claude Code's default for its folder (asked 2026-12-08: 新對話為什麼是
+      // 第一則回覆後顯示？你不會直接顯示預設的嗎)
+      // (asked again when it is more than half a minute old: a settings file changed outside the board - review 2026-12-08)
+      // (an answer asked before the default was changed, or the cache cleared, is not kept: only the one asked last - review 2026-12-08)
+      let dAsk = null; const dEnt = !m && !ef && s1 ? modelDefaults.get(s1.cwd || '') : null, def = dEnt ? dEnt.data : null;
+      const defLabel = (x) => (x && x.model ? modelName(x.model) + ' · effort ' + (x.effort || 'auto') + '（預設）' : '預設');
+      const label = m || ef ? (m ? modelName(m) : '?') + ' · effort ' + (ef || '?') : defLabel(def);
+      if (!m && !ef && s1 && (!dEnt || Date.now() - dEnt.at > 30000)) modelDefaults.set(s1.cwd || '', dAsk = { at: Date.now(), data: def }), api('/api/model/default?cwd=' + encodeURIComponent(s1.cwd || '')).then((x) => { if (!x.ok || modelDefaults.get(s1.cwd || '') !== dAsk) return; modelDefaults.set(s1.cwd || '', { at: Date.now(), data: x.data }); const t = chips.querySelector('.modelbtn b, [data-k="model"] b'); if (t && cur() === s1) t.textContent = defLabel(x.data) + (s1.owner === 'board' ? ' ▾' : ''); }).catch(() => {});
       if (s1 && s1.owner === 'board') {
         const b = el('button', 'modelbtn', ''); b.type = 'button'; b.append('模型 ', el('b', '', label + ' ▾'));
         b.title = '這個對話用的模型與 effort。按一下更換，從下一則訊息起生效';
         b.addEventListener('click', (ev) => { ev.stopPropagation(); modelPop(b, s1); }); chips.append(b);
-      } else chip('模型', label, '最近一次回覆用的模型與 effort。終端機裡的 session 看板換不了，要換請到它的視窗輸入 /model 或 /effort');
+      } else chip('模型', label, '最近一次回覆用的模型與 effort。終端機裡的 session 看板換不了，要換請到它的視窗輸入 /model 或 /effort', 'model');
+    }
+  }
+  // 保持連線 (asked 2026-12-08): a board conversation's process kept running, so that other conversations can still send it
+  // messages - the board ends a quiet one's after 15 minutes otherwise. (One that sent or was sent such a message lately
+  // is kept by itself: server.js keptForPeers.)
+  {
+    const s1 = cur();
+    if (s1 && s1.owner === 'board') {
+      const b = el('button', 'modelbtn keepbtn', ''); b.type = 'button'; b.dataset.k = 'keep'; b.setAttribute('aria-pressed', String(!!s1.keepOn));
+      b.append('保持連線 ', el('b', '', s1.keepOn ? '開' : '關'));
+      b.title = (s1.keepOn ? '開著：' : '關著：') + '開著的話，這個對話閒下來也不會被看板結束，別的對話隨時傳得到訊息給它（只是開著等，不會自己做事、不花額度）。關著的話閒置 15 分鐘後結束；最近傳過或收過跨對話訊息的，會自己保持一段時間（同合作的設定）。按一下切換';
+      b.addEventListener('click', async (ev) => {
+        ev.stopPropagation(); const on = !s1.keepOn; b.disabled = true;
+        let x; try { x = await api('/api/keep', { sessionId: s1.sessionId, on }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
+        b.disabled = false;
+        if (!x.ok) return say('沒切換成：' + ((x.data && x.data.error) || '看板沒有回應'), true);
+        s1.keepOn = on; b.setAttribute('aria-pressed', String(on)); b.querySelector('b').textContent = on ? '開' : '關';
+        say(on ? '已開啟保持連線：這個對話閒下來也不會被結束' : '已關閉保持連線');
+      });
+      chips.append(b);
     }
   }
   if (d.context) {
     const c = d.context;
-    if (c.pct != null) gauge('context', c.pct, big(c.tokens) + ' / ' + big(c.window), '最近一次回覆時送給模型的內容量（輸入加快取），除以' + (c.limited ? '這裡設定的上限 ' + big(c.window) + '（autoCompactWindow，到這裡附近會自動壓縮' + (c.own ? '；模型本身是 ' + big(c.own) : '') + '）' : '這個模型的上限') + (c.assumed ? '。上限是推定的：用量超過 20 萬，只可能是 100 萬的那種' : '') + (c.model ? '。模型 ' + c.model : ''));
-    else chip('context', big(c.tokens) + ' tokens', '最近一次回覆時送給模型的內容量。還不知道這個模型的上限是多少，所以算不出百分比' + (c.model ? '。模型 ' + c.model : ''));
+    // (autoCompactWindow auto or not set: "auto", and where this conversation last compacted by itself - lib/stats.js)
+    const top = c.auto ? 'auto' + (c.autoPre ? '（約 ' + big(c.autoPre) + '）' : '') : big(c.window);
+    const autoSaid = c.auto ? '。上限是 auto：什麼時候壓縮由 Claude Code 決定' + (c.autoPre ? '' : '；這個對話還沒自動壓縮過') : '';
+    if (c.pct != null) gauge('context', c.pct, big(c.tokens) + ' / ' + top, '最近一次回覆時送給模型的內容量（輸入加快取），除以' + (c.limited ? '這裡設定的上限 ' + big(c.window) + '（autoCompactWindow，到這裡附近會自動壓縮' + (c.own ? '；模型本身是 ' + big(c.own) : '') + '）' : c.autoPre ? '這個對話上次自動壓縮時（' + when(c.autoAt) + '）的量 ' + big(c.autoPre) : '這個模型的上限') + (c.assumed ? '。上限是推定的：用量超過 20 萬，只可能是 100 萬的那種' : '') + autoSaid + (c.model ? '。模型 ' + c.model : ''));
+    else chip('context', big(c.tokens) + ' tokens' + (c.auto ? ' / auto' : ''), '最近一次回覆時送給模型的內容量。還不知道這個模型的上限是多少，所以算不出百分比' + autoSaid + (c.model ? '。模型 ' + c.model : ''));
   }
   // compacted at least once: a button - what each compaction left (its handoff letter where harness writes them, else
   // Claude Code's own summary: openCompactions)

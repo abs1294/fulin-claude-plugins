@@ -85,6 +85,7 @@ const AppTicket = require('./lib/appticket');   // the board as an app on a phon
 const Compactions = require('./lib/compactions');   // what each compaction left: Claude Code's summary, harness's handoff letter
 const Rooms = require('./lib/rooms');
 const Collab = require('./lib/collab');
+const AuthRules = require('./lib/authrules');
 const Digest = require('./lib/digest');
 const { LocalWeb } = require('./lib/localweb');
 const { SaidIndex } = require('./lib/saidindex');
@@ -1071,7 +1072,7 @@ function createServer(token, port, deps = {}) {
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
-        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.bypasses(c) ? 'bypassPermissions' : c.mode || ''; if (!s.mode) s.modeDefault = defaultMode(); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.bypasses(c) ? 'bypassPermissions' : c.mode || ''; if (!s.mode) s.modeDefault = defaultMode(); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; s.keepOn = !!c.keepOn; } }
         if (hidden.has(s.sessionId)) s.hidden = true;
         if (pinned.has(s.sessionId)) s.pinned = true;
         // its fixed name, when the board gives it one (the ID button copies it)
@@ -1307,7 +1308,52 @@ function createServer(token, port, deps = {}) {
     const pid = own.proc ? own.proc.pid : 0;
     return !S.readRegistry(S.DEFAULTS.sessionsDir).some((r) => r.sessionId === sid && r.pid !== pid && !channels.deadPids.has(r.pid) && S.pidAlive(r.pid));
   };
-  channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid); channels.mustBypass = mustBypass;
+  // A board conversation that sent or was sent a message by another conversation within keepHours (the collaborations'
+  // own, Collab.settings()): not ended while it is quiet, and started again when it is gone (ended to take authorizations
+  // remembered, at its six-hourly fresh start, by a restart of the board) - once ended the other one reaches it no more
+  // (asked 2026-12-08: 打不到 - its process had been ended after 15 minutes; review 2026-12-08: asked for a running one only,
+  // it was not started again after those). And one you asked to keep (保持連線: setKeep). Not one that runs somewhere else
+  // now, as for the collaborations.
+  // How far a conversation's transcript was read for those messages: kept with it (chat.js setPeerScan) as { file, stat:
+  // its size and time then, size: where that read ended, mark: peerMark there, at }. Not read at all while the file is as
+  // it was; then only what was written after; read anew when it is another file, or written anew (shorter, or its start or
+  // the part before where the read ended not the same).
+  // what tells the file read before from one written anew: its first KB, and the KB before where the read ended
+  const peerMark = (file, end) => {
+    let fd; try {
+      fd = fs.openSync(file, 'r'); const a = Buffer.alloc(1024), b = Buffer.alloc(Math.min(1024, end));
+      const na = fs.readSync(fd, a, 0, a.length, 0), nb = b.length ? fs.readSync(fd, b, 0, b.length, end - b.length) : 0;
+      return require('crypto').createHash('sha1').update(a.subarray(0, na)).update('|').update(b.subarray(0, nb)).digest('hex');
+    } catch (e) { return ''; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (e) {} }
+  };
+  const keptForPeers = (sid) => {
+    const own = channels.get(sid); if (!own || rewinding.has(sid)) return false;
+    if (!own.keepOn) {
+      const ms = Collab.settings().keepHours * 3600000; if (!ms) return false;
+      let at = own.peerAt || 0;
+      if (Date.now() - at >= ms) {
+        let f = null; try { f = S.findTranscript(sid, own.cwd, S.DEFAULTS.projectsDir); } catch (e) {}
+        if (f) {
+          let size = -1, stat = ''; try { const st = fs.statSync(f); size = st.size; stat = st.size + ':' + st.mtimeMs; } catch (e) {}
+          const ps = own.peerScan && own.peerScan.file === f ? own.peerScan : null;
+          if (ps && ps.stat === stat) at = Math.max(at, ps.at || 0);   // (not changed since: nothing read - review 2026-12-08: 100 MB a minute for 100 of them)
+          else if (size >= 0) {
+            const again = ps && size >= ps.size && peerMark(f, ps.size) === ps.mark;
+            const o = {}, a = require('./lib/history').lastPeerAt(f, again ? ps.size : null, o);
+            const was = again ? ps.at || 0 : 0;
+            // (not read through: not kept - read again the next time, from where it was; review 2026-12-09)
+            if (!o.failed) channels.setPeerScan(sid, { file: f, stat, size: o.size, mark: peerMark(f, o.size), at: Math.max(was, a) });
+            at = Math.max(at, was, a);
+          }
+        }
+      }
+      if (Date.now() - at >= ms) return false;
+    }
+    const pid = own.proc ? own.proc.pid : 0;
+    return !S.readRegistry(S.DEFAULTS.sessionsDir).some((r) => r.sessionId === sid && r.pid !== pid && !channels.deadPids.has(r.pid) && S.pidAlive(r.pid));
+  };
+  channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid) || keptForPeers(sid); channels.mustBypass = mustBypass;
+  channels.authFor = (cwd) => AuthRules.forCwd(config.value, cwd);
   // A conversation that goes on as another one (/api/rewind): its name and its place in the collaborations under way go
   // along - to the other members nothing changed.
   const moveMember = (from, to) => {
@@ -1920,6 +1966,7 @@ function createServer(token, port, deps = {}) {
           }
           return send(res, 200, Object.assign({ ok: true, text, size, truncated }, info));
         }
+        if (p === '/api/authrules') return send(res, 200, { ok: true, rules: AuthRules.list(config.value), over: AuthRules.overLimit(config.value) });
         if (p === '/api/config') return send(res, 200, { config: config.load(), file: config.CONFIG_FILE, keepAlive: Keepalive.isOn(), keepAliveEvery: Keepalive.EVERY_MIN, autoStart: autostart.isOn(), autoStartFile: autostart.fileShown ? autostart.fileShown() : path.join(autostart.startupDir(), autostart.NAME),
           notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered(), notifyOwnChain: Notify.ownChainPresent(), showFork: config.value('showFork', false) === true, autoHideDays: autoHideDays(), prefs: prefs(), integrations: integrationsNow(),
           httpsUrl: config.value('remoteTailscale', false) === true ? await httpsUrl() : '',
@@ -2101,7 +2148,7 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/pluginfit') { const w = String(q.get('cwd') || ''), had = fits.get(fitKey(w)) || {}; let rd = had.result; if (rd && w) { try { rd = (deps.pluginfitAnnotate || PluginFit.annotate)(rd, w); } catch (e) { rd = had.result; } } return send(res, 200, Object.assign({ state: 'none' }, had, rd ? { result: rd } : {}, { outPlugins: outOn('outboundPlugins'), installing: fitBusy.has(fitKey(w)), asking: fitAsking.has(fitKey(w)), wishing: fitWishing.has(fitKey(w)), wish: Object.assign(Wish.status(w), { outbound: outOn('outboundPlugins') }), canRun: !!Plugins.rootOf('plugin-manager', instNow()) })); }
         if ((p === '/api/goals' || p === '/api/goals/status') && !isOn('goal2')) return send(res, p === '/api/goals' ? 200 : 404, p === '/api/goals' ? { installed: false, runs: [] } : { ok: false, error: '這台電腦沒有裝 goal2' });
         if (p === '/api/goals') { const l = await goal2.list(); return send(res, 200, { installed: l.installed, version: l.version || '', error: l.error || '', runs: l.runs || [] }); }
-        if (p === '/api/model/default') { const r = ModelDefault.get({ seen: String(q.get('seen') || '') }); return send(res, r.ok ? 200 : 409, r); }
+        if (p === '/api/model/default') { const r = ModelDefault.get({ seen: String(q.get('seen') || ''), cwd: String(q.get('cwd') || '') || undefined }); return send(res, r.ok ? 200 : 409, r); }
         if (p === '/api/goals/status') { const r = await goal2.status(String(q.get('id') || '')); return send(res, r.ok ? 200 : 404, r); }
         // collaborations: the list, and one in full (members now, the ledger, what is open in it, the messages between them)
         if (p === '/api/collabs') { const list = sessions(); return send(res, 200, { collabs: collabList().map((c) => collabView(c, list)).reverse(), bypassDefault: pref('collabBypass') }); }
@@ -2466,7 +2513,7 @@ function createServer(token, port, deps = {}) {
         if (fitBusy.has(k)) return send(res, 409, { ok: false, error: '這個資料夾正在安裝，等它裝完' });
         fitBusy.add(k);
         let done; try { done = await pluginInstall(cwd, items); } catch (e) { done = items.map((x) => ({ ref: x.ref, ok: false, note: String((e && e.message) || e).slice(0, 200) })); } finally { fitBusy.delete(k); }
-        instCache.at = 0; integ.at = 0; roomCache.delete(cwd);
+        instCache.at = 0; integ.at = 0; roomCache.delete(cwd); channels.forgetCommands(cwd);   // (the new commands listed at once)
         // what was installed is noted in the analysis as it is now (a question may have changed it meanwhile); a new
         // analysis started meanwhile is left alone (the install itself is done, and said so in the answer)
         const now = fits.get(k);
@@ -2768,6 +2815,30 @@ function createServer(token, port, deps = {}) {
         // looked for in the end result only; all taught for this recognizer, up to 128, not only the 40 given it as a hint
         const taught = r.ok && vo.file ? Vocab.notKept(r.text, Vocab.fixes(128, vo.file, pref('voiceEngine'))) : [];
         return res.end(JSON.stringify(r.ok ? Object.assign({ done: true, text: r.text, ms: r.ms }, taught.length ? { taught } : {}) : { error: r.error }) + '\n');
+      }
+      // Authorizations remembered (lib/authrules.js): add {text, cwd ('' every folder)}, or remove id
+      if (p === '/api/authrules') {
+        let r;
+        if (body.add && typeof body.add === 'object') {
+          const cwd = typeof body.add.cwd === 'string' ? body.add.cwd : '';
+          if (cwd && !isDir(cwd)) return send(res, 400, { ok: false, error: '找不到這個資料夾：' + cwd });
+          r = AuthRules.add(config.value, config.setValue, { text: body.add.text, cwd });
+          if (r.ok && !r.again) r.restarted = channels.restartQuiet(cwd);
+        } else if (typeof body.remove === 'string') {
+          const gone = AuthRules.list(config.value).find((x) => x.id === body.remove);
+          r = AuthRules.remove(config.value, config.setValue, body.remove);
+          if (r.ok) r.restarted = channels.restartQuiet(gone ? gone.cwd : '');
+        } else return send(res, 400, { ok: false, error: '要給 add {text, cwd} 或 remove（id）' });
+        if (r.ok) { fresh(); r.over = AuthRules.overLimit(config.value); }
+        return send(res, r.ok ? 200 : 400, r);
+      }
+      // 保持連線: a board conversation's process kept running for you (lib/chat.js setKeep)
+      if (p === '/api/keep') {
+        if (typeof body.on !== 'boolean') return send(res, 400, { ok: false, error: 'on 要是 true 或 false' });
+        const r = channels.setKeep(sid, body.on);
+        if (r.ok && body.on) { const c = channels.get(sid); if (c && !c.proc && channels.keepAlive(sid)) channels.wake(sid); }   // (reachable from now, not at the next sweep)
+        fresh();
+        return send(res, r.ok ? 200 : 404, r);
       }
       // A board conversation's model and effort, from its next message on (lib/chat.js setModel).
       if (p === '/api/model') {

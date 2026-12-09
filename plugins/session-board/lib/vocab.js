@@ -131,7 +131,7 @@ function notKept(text, fixes) {
     .concat(list.map((f, n) => ({ w: f.meant, c: STAND + 128 + n })).filter((m) => list.some((f) => m.w.includes(f.heard))))
     .sort((a, b) => b.w.length - a.w.length || a.c - b.c);
   // (the whole text, not each part: what was said holding one, none of it is looked into - review 2026-12-08)
-  if ([...text].some(isStand)) return out;
+  if ([...t].some(isStand)) return out;
   for (let i = 0; i < parts.length; i += 2) {
     let s = parts[i];
     for (const m of steps) s = swapWord(s, m.w, () => String.fromCharCode(m.c));
@@ -213,7 +213,10 @@ function edits(given, sent) {
   // a web address pasted in is not a word misheard (its pieces would be learned as one: 網頁 -> https example.com/a)
   const outside = new Set(String(sent || '').replace(URL_RE, ' ').match(TOK) || []);
   const url = new Set((String(sent || '').match(URL_RE) || []).flatMap((u) => u.match(TOK) || []).filter((t) => !outside.has(t)));
-  return out.filter((x) => !(x.meant.match(TOK) || []).some((t) => url.has(t)) && x.heard !== x.meant && x.heard.length <= 20 && x.meant.length <= 30 && (/[A-Za-z]/.test(x.meant) || (!rewrite && x.meant.length <= 6)) && (!rewrite || (x.heard.length <= 12 && /^[A-Za-z0-9._\-/ ]+$/.test(x.meant)))).slice(0, 5);
+  // (one character for one character - 的 → 得 - is not offered: asked 2026-12-08 「一個字的不要顯示更正」; one heard for a name
+  // written with letters - 賴 → LINE - still is: that is a word misheard, not a slip of one character)
+  const one = (w) => [...w.replace(/\s+/g, '')].length < 2;
+  return out.filter((x) => !one(x.meant) && !(one(x.heard) && !/[A-Za-z]{2}/.test(x.meant)) && !(x.meant.match(TOK) || []).some((t) => url.has(t)) && x.heard !== x.meant && x.heard.length <= 20 && x.meant.length <= 30 && (/[A-Za-z]/.test(x.meant) || (!rewrite && x.meant.length <= 6)) && (!rewrite || (x.heard.length <= 12 && /^[A-Za-z0-9._\-/ ]+$/.test(x.meant)))).slice(0, 5);
 }
 // -> the corrections learned now
 // Names written with letters that are in what you sent and were not in what the mic gave you ("git", "session-board"):

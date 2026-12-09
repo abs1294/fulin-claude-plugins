@@ -46,6 +46,21 @@ try {
   const e = state(E); check(e && e.count === 2 && e.inherited === 0 && e.last === Date.parse('2026-09-08T06:53:46Z') && !e.from, 'compacted before the hook counted: its own boundaries', e);
   check(!fs.readdirSync(STATE).some((f) => fs.readFileSync(path.join(STATE, f), 'utf8').includes('秘密')) && !fs.readFileSync(path.join(H, '.claude', 'usage-data', 'records', '.own', 'compacts.json'), 'utf8').includes('秘密'), 'no conversation text', '');
 
+  // where it compacted by itself (autoCompactWindow auto): how much context there was at its last automatic compaction
+  const AU = 'a0a0a0a0-1111-4111-8111-111111111111';
+  const bd = (uuid, ts, m) => L({ type: 'system', subtype: 'compact_boundary', parentUuid: null, logicalParentUuid: 'x', uuid, sessionId: AU, timestamp: ts, compactMetadata: m });
+  fs.writeFileSync(path.join(D, AU + '.jsonl'), you(AU, '2026-12-08T01:00:00Z') + reply(AU, 'f1', '2026-12-08T01:00:01Z')
+    + bd('f-u1', '2026-12-08T02:00:00Z', { trigger: 'auto', preTokens: 371234, postTokens: 30000 }) + summary(AU, '2026-12-08T02:00:00Z')
+    + bd('f-u2', '2026-12-08T03:00:00Z', { trigger: 'auto', preTokens: 384567.4 }) + summary(AU, '2026-12-08T03:00:00Z')
+    + bd('f-u3', '2026-12-08T04:00:00Z', { trigger: 'manual', preTokens: 120000 }) + summary(AU, '2026-12-08T04:00:00Z') + reply(AU, 'f2', '2026-12-08T04:00:05Z'));
+  run({ transcript: path.join(D, AU + '.jsonl') });
+  const au1 = state(AU);
+  check(au1 && au1.count === 3 && au1.autoPre === 384567 && au1.autoAt === Date.parse('2026-12-08T03:00:00Z'), 'its last automatic compaction: how much, when (a /compact of yours is not one)', au1);
+  fs.appendFileSync(path.join(D, AU + '.jsonl'), bd('f-u4', '2026-12-08T05:00:00Z', { trigger: 'auto', preTokens: 390000 }) + summary(AU, '2026-12-08T05:00:00Z'));
+  run({ transcript: path.join(D, AU + '.jsonl') });
+  check(state(AU).autoPre === 390000 && state(AU).autoAt === Date.parse('2026-12-08T05:00:00Z') && state(AU).count === 4, 'the next one replaces it', state(AU));
+  check(!('autoPre' in (state(B) || {})) && !('autoPre' in (state(E) || {})), 'none seen (no preTokens, or none of its own): not written', [state(B), state(E)]);
+
   // the copy compacts itself: the hook counts it, what it carried over stays
   spawnSync(process.execPath, [HOOK], { env, input: JSON.stringify({ session_id: B }), encoding: 'utf8' });
   fs.appendFileSync(path.join(D, B + '.jsonl'), boundary(B, 'b-u1', '2026-11-27T16:00:00Z') + summary(B, '2026-11-27T16:00:00Z') + reply(B, 'b2', '2026-11-27T16:01:00Z'));

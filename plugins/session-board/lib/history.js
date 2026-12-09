@@ -156,6 +156,67 @@ function picturesOf(file, uuid, indexes, cap = 256 * 1024 * 1024) {
   return out;
 }
 
+// Messages between conversations (asked 2026-12-08: 這類訊息應該比照合作那樣顯示). One from another conversation is put in
+// this one by Claude Code as a user entry marked isMeta, with origin {kind:'peer', name, body} (seen 2026-12-08): it was
+// left out with Claude Code's other lines. One sent from here is a SendMessage call {to, message}: it was a tool line.
+// Both are drawn as messages, who from or to above them.
+// A line of a subagent's, not of the conversation itself: marked so in the transcript (isSidechain), or, as it comes from
+// the process, by the tool use it is inside (parent_tool_use_id). One rule for what is drawn as it comes in (chat.js
+// _onLine), what is drawn from the transcript (itemsOf) and what keeps a conversation running (lastPeerAt) - review 2026-12-08.
+const subLine = (e) => !!e && (e.isSidechain === true || !!e.parent_tool_use_id);
+function peerIn(e) {
+  // (a subagent's report handed back is marked so too, handback: true - this conversation's own helper, not another
+  // conversation: left out as before)
+  const o = e && e.type === 'user' && !subLine(e) && e.origin && typeof e.origin === 'object' && e.origin.kind === 'peer' && e.origin.handback !== true ? e.origin : null;
+  if (!o) return null;
+  let text = typeof o.body === 'string' ? o.body : '';
+  if (!text && e.message) {   // (no body: the message's own text, between its tags)
+    const c = e.message.content, t = typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('') : '';
+    const m = /<cross-session-message\b[^>]*>([\s\S]*?)(?:<\/cross-session-message>|$)/.exec(t); text = m ? m[1].trim() : '';
+  }
+  return text.trim() ? { name: String(o.name || '').slice(0, 120), text: text.slice(0, 20000) } : null;   // (nothing in it: nothing to draw)
+}
+// the name of whom it went to: a name as it was given; an address (uds:…) is no name to show
+const peerTo = (to) => (/^[a-z]+:/i.test(String(to || '')) ? '' : String(to || '').slice(0, 120));
+// (nothing but blanks: not a message - as peerIn, review 2026-12-08)
+const peerOut = (b) => (b && b.type === 'tool_use' && b.name === 'SendMessage' && b.input && typeof b.input.message === 'string' && b.input.message.trim() ? { to: peerTo(b.input.to), text: b.input.message.slice(0, 20000) } : null);
+// SendMessage's answer when it did not get there: {"success":false,"message":"No agent named … is reachable"}
+function peerFailed(b) {
+  if (!b || b.type !== 'tool_result') return null;
+  const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join('') : '';
+  // (a quick look first, the field anywhere in it - not only first: JSON keeps no order, review 2026-12-08)
+  if (!/^\s*\{/.test(t) || !/"success"\s*:\s*false/.test(t)) return null;
+  try { const j = JSON.parse(t); return j && j.success === false && typeof j.message === 'string' && /\b(agent|session|reachable|inbox)\b/i.test(j.message) ? j.message.slice(0, 300) : null; } catch (x) { return null; }
+}
+// When this conversation last sent or was sent a message by another conversation (0: none found) - for the board, which
+// keeps such a conversation running (lib/chat.js keepAlive) so that the other one can still reach it. Read back from the
+// transcript's end to `from` (where an earlier read ended: out.size of that read, 0 too) - only what was written after it,
+// all of it (capped, it was passed over for good: review 2026-12-08) - or, the first time (`from` not a number), at most
+// PEER_CAP bytes; out.size: where its last line starts (it may still be being written: read again next time). Not read
+// through (out.failed: the file could not be read on): out.size is `from`, where to read from again (review 2026-12-09).
+// Not told where to stop by the lines' times: they do not only go forward - a message said while a turn ran, the summary
+// after a compaction, a whole stretch of old lines written again (seen: up to 2055 lines, hours old; review 2026-12-08).
+// The board keeps where it read to (server.js keptForPeers, kept with the conversation), so a transcript is read once
+// back to the cap, and after that only what is added.
+const PEER_KEYS = [Buffer.from('"peer"'), Buffer.from('"SendMessage"')];
+const PEER_CAP = 64 * 1024 * 1024;
+function lastPeerAt(file, from, out, cap) {
+  const more = Number.isSafeInteger(from) && from >= 0;   // (read before - to 0 too: a transcript of one line; review 2026-12-09)
+  if (!more) from = 0;
+  let at = 0, last = -1;
+  const o = {};
+  const why = eachLineBackward(file, more ? Infinity : (cap || PEER_CAP), (buf, off) => {
+    if (last < 0) last = off;
+    if (off < from) return false;   // (read before)
+    if (!PEER_KEYS.some((k) => buf.indexOf(k) >= 0)) return true;   // (a quick look; the line is read for what it is below)
+    let e; try { e = JSON.parse(buf.toString('utf8')); } catch (x) { return true; }
+    const c = e.message && Array.isArray(e.message.content) ? e.message.content : [];
+    if (peerIn(e) || (e.type === 'assistant' && !subLine(e) && c.some((b) => peerOut(b)))) at = Math.max(at, Date.parse(e.timestamp) || 0);
+    return true;
+  }, { out: o });
+  if (out) { out.failed = why === 'error'; out.size = out.failed ? from : last >= 0 ? last : (o.start || 0); }
+  return at;
+}
 // The paths of a SendUserFile call: [string], at most 40.
 function handedFiles(input) {
   const l = input && Array.isArray(input.files) ? input.files : [];
@@ -202,9 +263,11 @@ function itemsOf(e, unasked) {
     return [imgAt.length ? Object.assign(it, { images: imgAt.length, imgAt, imgTag }) : it];
   }
   if (!e || !e.message) return [];
+  const pin = peerIn(e);
+  if (pin) return [{ id: typeof e.uuid === 'string' ? e.uuid : '', role: 'peer', dir: 'in', name: pin.name, text: pin.text, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 }];
   // not the main conversation's own (offMain): not drawn - except a compaction's summary, which becomes the marker below
   // (Claude Code also marks it transcript-only)
-  if (offMain(e) && !(e.type === 'user' && e.isCompactSummary === true && e.isSidechain !== true && e.isMeta !== true)) return [];
+  if (subLine(e) || (offMain(e) && !(e.type === 'user' && e.isCompactSummary === true && e.isSidechain !== true && e.isMeta !== true))) return [];   // (subLine: as chat.js leaves out what comes in)
   const ts = typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0;
   const id = typeof e.uuid === 'string' ? e.uuid : '';
   const c = e.message.content;
@@ -223,6 +286,7 @@ function itemsOf(e, unasked) {
       const den = DENIED.exec(t);
       if (den) out.push({ id: id + ':d' + i, role: 'denied', useId: String(b.tool_use_id || ''), reason: den[1] || '', ts });
     });
+    blocks.forEach((b, i) => { const f = peerFailed(b); if (f) out.push({ id: id + ':p' + i, role: 'peerfail', useId: String(b.tool_use_id || ''), reason: f, ts }); });
     // A slash command you ran (typed, or a 「下一步」 button such as 寫交付訊息) is written by Claude Code as its tags,
     // <command-message>x</command-message><command-name>/x</command-name>[<command-args>…</command-args>], not as what
     // was sent. Dropped with the other tags, the message was missing from the conversation altogether (asked
@@ -267,6 +331,7 @@ function itemsOf(e, unasked) {
       // files are where Claude wrote them, usually its scratch folder. So they are shown as what they are: files, with
       // their place, to open from here.
       else if (b.type === 'tool_use' && b.name === 'SendUserFile' && handedFiles(b.input).length) out.push({ id: id + ':' + i, role: 'files', files: handedFiles(b.input), caption: typeof b.input.caption === 'string' ? b.input.caption.slice(0, 600) : '', ts });
+      else if (peerOut(b)) out.push(Object.assign({ id: id + ':' + i, role: 'peer', dir: 'out', useId: String(b.id || ''), ts }, peerOut(b)));
       else if (b.type === 'tool_use') out.push({ id: id + ':' + i, role: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), ts });
     });
   }
@@ -472,4 +537,4 @@ function deniedOpen(file) {
   return v;
 }
 
-module.exports = { AFTER_MAX, DENIED, offMain, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };
+module.exports = { AFTER_MAX, DENIED, offMain, subLine, peerIn, peerOut, peerFailed, lastPeerAt, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };

@@ -50,7 +50,7 @@ const ROOT = path.join(CLAUDE, 'projects');
 const DIR = path.join(CLAUDE, 'usage-data', 'records');
 const OWN = path.join(DIR, '.own');
 const COMPACTS = path.join(OWN, 'compacts.json');   // how far each conversation was read for its compactions (lib-compacts.js)
-const COMPACTS_V = 2;   // 2: a line is a message or a boundary by its parsed type only (1 told a boundary by the words in it)
+const COMPACTS_V = 3;   // 2: a line is a message or a boundary by its parsed type only (1 told a boundary by the words in it); 3: autos
 const COMPACT_AGE_MS = 30 * 86400000;   // conversations changed this recently have their compaction count published (the state files go after 30 days untouched)
 const FILES = path.join(OWN, 'files.json'), IDS = path.join(OWN, 'ids.txt'), PRICED = path.join(OWN, 'priced.json'), DIRTY = path.join(OWN, 'dirty'), LOCK = path.join(OWN, 'lock'), META = path.join(DIR, 'meta.json');
 const LOCK_STALE_MS = 10 * 60000, LOCK_TOUCH_MS = 30000;   // a run that is at work says so this often
@@ -437,7 +437,7 @@ function compactions(list, everything, mine, now) {
     const [project, file] = k.split('/'), sid = file.slice(0, -6);
     const f = Compacts.figures(cps, project, sid, hook), cur = hook(sid) || {};
     const last = st.ts.length ? st.ts[st.ts.length - 1] : 0;
-    const behind = f.count > (Number(cur.count) || 0) || f.inherited !== (Number(cur.inherited) || 0) || f.from !== (cur.from || '') || f.inheritedAt !== (Number(cur.inheritedAt) || 0);
+    const behind = f.count > (Number(cur.count) || 0) || f.inherited !== (Number(cur.inherited) || 0) || f.from !== (cur.from || '') || f.inheritedAt !== (Number(cur.inheritedAt) || 0) || f.autoAt !== (Number(cur.autoAt) || 0);
     if (!behind) continue;
     mine();
     casMerge(stateFile('claude-compacts-' + sid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24) + '.json'), (s) => {
@@ -447,7 +447,8 @@ function compactions(list, everything, mine, now) {
       s.inherited = f.inherited;
       if (f.from) s.from = f.from; else delete s.from;
       if (f.inheritedAt) s.inheritedAt = f.inheritedAt; else delete s.inheritedAt;
-    }, (a) => a.v === 1 && a.inherited === f.inherited && Number(a.count) >= f.count);
+      if (f.autoAt) { s.autoPre = f.autoPre; s.autoAt = f.autoAt; } else { delete s.autoPre; delete s.autoAt; }
+    }, (a) => a.v === 1 && a.inherited === f.inherited && Number(a.count) >= f.count && (Number(a.autoAt) || 0) === f.autoAt);
     hooks.delete(sid);
   }
 }

@@ -42,16 +42,27 @@ function keysFor(ms, alias, seen) {
   return keys;
 }
 
-// -> {ok, model, effort, file}   effort: what modelSettings says for the default model ('' = not set: the model's own)
+// -> {ok, model, effort, file, from}   effort: what modelSettings says for the default model ('' = not set: the model's own)
+// o.cwd: a conversation in that folder - its project's settings come first, as Claude Code takes them (settings.local.json,
+// then settings.json; asked 2026-12-08: a new conversation shows the model it will start on, the project's own too).
+// from: 'project' when the model came from there. (what set() changes is the user's file only)
+const projFile = (cwd, name) => path.join(cwd, '.claude', name);
+function readProj(f) { try { const j = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); return j && typeof j === 'object' && !Array.isArray(j) ? j : null; } catch (e) { return null; } }
 function get(o = {}) {
   const r = read(o.home);
   if (!r.ok) return { ok: false, error: r.error, file: r.file };
-  const j = r.json, model = typeof j.model === 'string' ? j.model : '';
+  const layers = (o.cwd ? [readProj(projFile(o.cwd, 'settings.local.json')), readProj(projFile(o.cwd, 'settings.json'))] : []).filter(Boolean);
+  const all = layers.concat([r.json]);
+  const top = all.find((j) => typeof j.model === 'string' && j.model);
+  const model = top ? top.model : '', from = top && top !== r.json ? 'project' : 'user';
   const alias = familyOf(model);
-  const ms = j.modelSettings && typeof j.modelSettings === 'object' ? j.modelSettings : {};
   let effort = '';
-  if (alias) for (const k of keysFor(ms, alias, o.seen).reverse()) { const v = ms[k] && ms[k].effortLevel; if (EFFORTS.includes(v)) { effort = v; break; } }
-  return { ok: true, model, alias, effort, file: r.file };
+  if (alias) for (const j of all) {
+    const ms = j.modelSettings && typeof j.modelSettings === 'object' ? j.modelSettings : {};
+    for (const k of keysFor(ms, alias, o.seen).reverse()) { const v = ms[k] && ms[k].effortLevel; if (EFFORTS.includes(v)) { effort = v; break; } }
+    if (effort) break;
+  }
+  return { ok: true, model, alias, effort, file: r.file, from };
 }
 
 // {model?, effort?, seen?, home?, now?} -> {ok, model, effort, backup, file}   model: an alias; effort for that model
