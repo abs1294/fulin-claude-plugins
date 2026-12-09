@@ -93,7 +93,7 @@ Windows 與 Mac 都能用。在 Claude Code 裡說「做教學影片」會帶出
 - `i18n`：做多語版本才需要。劇本一律用中文介面上的字找按鈕，錄其他語言時照對照表換字；`warn: true` 會把沒對到的字印出來，看到就補對照表，否則按鈕找不到。
 - `brand.scripts`：品牌圖。`window.Frame` 是相框照片與集數標題背景，要用 124×164 的座標（片頭推近相框的位置照這個大小算）；`window.Brand.badges()` 是琴身正面的徽章。不給就用預設的城市插畫、沒有徽章。
 - `brand.hat`、`brand.hatStyle`、`brand.hatColor`：大橘帽子上的字母、帽子款式、列車長帽的顏色。
-- `brand.outfit`、`brand.outfitColor`：大橘的衣服（白袍、背心、T 恤、圍巾、領結）與顏色。
+- `brand.outfit`、`brand.outfitColor`：大橘的衣服（襯衫、燕尾服、外套、背心、T 恤、圍巾、領結）與顏色。
 - `music.instrument`：大橘演奏的樂器（鋼琴、小提琴、大提琴、吉他、單簧管、薩克斯風、法國號），要和錄音的主奏樂器一樣。
 - `theme`：整體配色與字型。
 - `brand.texts`：每種語言片頭片尾的字，片尾台詞會用來配音。

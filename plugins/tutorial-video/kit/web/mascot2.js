@@ -38,6 +38,29 @@
   const L = 36
   // 手臂的半長。平常是 L；演奏樂器時可以用 draw 的 armLen 加長，手才搆得到身體中間
   let AL = L
+  // 袖子：把手臂從肩膀往手的方向換成布料的顏色，寬度和手臂一樣，手掌露在外面。衣服款式的 sleeve() 回傳 { len, color, cuff }：
+  // len 是袖長佔整條手臂的比例（0～1），cuff 是袖口的顏色（不寫就沒有袖口）
+  function sleeve(sx, sy, ex, ey, tx, ty) {
+    const sl = OUTFIT().sleeve && OUTFIT().sleeve()
+    if (!sl || !sl.len) return ['', '']
+    const lp = (a, b, t) => a + (b - a) * t
+    const seg = (t0, t1) => {
+      const B = (t) => [lp(lp(sx, ex, t), lp(ex, tx, t), t), lp(lp(sy, ey, t), lp(ey, ty, t), t)]
+      const p0 = B(t0), p2 = B(t1), cx = lp(lp(sx, ex, t0), lp(ex, tx, t0), t1), cy = lp(lp(sy, ey, t0), lp(ey, ty, t0), t1)
+      return `M${p0[0].toFixed(1)} ${p0[1].toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`
+    }
+    const dark = edge(sl.color), n = sl.len, cw = 0.13
+    // 手舉到肩膀旁邊時手臂折得很短，沿著手臂畫會把手掌蓋住；改成畫一截從下面伸上來的前臂，墊在手掌後面
+    if (Math.hypot(tx - sx, ty - sy) < AL * 1.1) {
+      const bx = sx + (sx < 150 ? 8 : -8), by = sy + 44, d = `M${bx} ${by} L${tx.toFixed(1)} ${(ty + 6).toFixed(1)}`
+      const k = (t) => `M${(bx + (tx - bx) * t).toFixed(1)} ${(by + (ty + 6 - by) * t).toFixed(1)} L${tx.toFixed(1)} ${(ty + 6).toFixed(1)}`
+      return [`<path d="${d}" stroke="${dark}" stroke-width="35" fill="none" stroke-linecap="round"/><path d="${d}" stroke="${sl.color}" stroke-width="30" fill="none" stroke-linecap="round"/>` +
+        (sl.cuff ? `<path d="${k(0.5)}" stroke="${dark}" stroke-width="37" fill="none"/><path d="${k(0.56)}" stroke="${sl.cuff}" stroke-width="32" fill="none"/>` : ''), '']
+    }
+    return ['', `<circle cx="${sx}" cy="${sy}" r="17.5" fill="${dark}"/><path d="${seg(0, n)}" stroke="${dark}" stroke-width="35" fill="none"/>` +
+      `<circle cx="${sx}" cy="${sy}" r="15" fill="${sl.color}"/><path d="${seg(0, n - 0.012)}" stroke="${sl.color}" stroke-width="30" fill="none"/>` +
+      (sl.cuff ? `<path d="${seg(n - cw - 0.02, n)}" stroke="${dark}" stroke-width="37" fill="none"/><path d="${seg(n - cw - 0.005, n - 0.015)}" stroke="${sl.cuff}" stroke-width="32" fill="none"/>` : '')]
+  }
   function arm(sx, sy, tx, ty, bend = 'out', thumb = false) {
     const L = AL
     let dx = tx - sx, dy = ty - sy, d = Math.hypot(dx, dy)
@@ -49,8 +72,10 @@
     const [ex, ey] = score(e[0]) >= score(e[1]) ? e[0] : e[1]
     // 用曲線連過手肘，手臂看起來是軟軟的一條，不會有尖尖的關節
     const p = `M${sx} ${sy} Q${ex.toFixed(1)} ${ey.toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)}`
-    return `<path d="${p}" stroke="${C.crease}" stroke-width="35" fill="none" stroke-linecap="round" stroke-linejoin="round"/>` +
+    const [slUnder, slOver] = sleeve(sx, sy, ex, ey, tx, ty)
+    return slUnder + `<path d="${p}" stroke="${C.crease}" stroke-width="35" fill="none" stroke-linecap="round" stroke-linejoin="round"/>` +
       `<path d="${p}" stroke="${C.fur}" stroke-width="30" fill="none" stroke-linecap="round" stroke-linejoin="round"/>` +
+      slOver +
       (thumb ? `<ellipse cx="${tx}" cy="${ty - 17}" rx="7.5" ry="10" fill="${C.fur}" stroke="${C.crease}" stroke-width="2.6"/>` : '') +
       `<path d="M${tx - 6} ${ty + 6} v5 M${tx + 1} ${ty + 8} v5" stroke="${C.crease}" stroke-width="2.4" stroke-linecap="round" opacity=".8"/>`
   }
@@ -107,47 +132,77 @@
       brim: (k = 1) => `<path d="M84 68 Q150 88 216 68 Q226 82 210 92 Q150 108 90 92 Q74 82 84 68Z" fill="${VISOR}"/><path d="M96 80 Q150 96 204 80" stroke="#4A5570" stroke-width="3" fill="none" stroke-linecap="round" opacity="${(0.8 * k).toFixed(2)}"/>`,
     },
   }
-  // ── 衣服：畫在身體上、被身體的輪廓裁切，手臂和腳在衣服外面。設定檔 brand.outfit 寫款式、brand.outfitColor 寫顏色 ──
-  // 每一款三個零件（沒有的回傳空字串）：all() 正面背面都看得到的（衣身）、front() 只有正面看得到的（領口、扣子、領結）、back() 只有背面看得到的
-  // 臉在 y 200 以上，衣服從 y 200 往下畫；身體最寬處大約 x 38～262
+  // ── 衣服：貼著身體畫（被身體的輪廓裁切），從臉頰下面（y 204）到大腿（y 282），下面露出一截毛和腳；袖子跟著手臂走 ──
+  // 設定檔 brand.outfit 寫款式、brand.outfitColor 寫顏色。每一款的零件（沒有的不用寫）：
+  //   all()    正面背面都看得到的衣身
+  //   front()  只有正面看得到的：門襟、扣子、口袋、外套敞開的前襟
+  //   back()   只有背面看得到的：後領、背上的剪接線、燕尾
+  //   collar() 只有正面看得到、不裁切的：領子、領結（可以稍微超出身體）
+  //   sleeve() 袖子，回傳 { len, color, cuff }
+  // 臉在 y 200 以上；身體最寬處大約 x 38～262、底部在 y 312
   const OC = (d) => (typeof window !== 'undefined' && window.OUTFIT_COLOR) || d
-  const TORSO = 'M20 216 Q150 194 280 216 V330 H20Z'
-  // 背面沒有臉，衣服要往上蓋到肩膀，不然只剩下半身一截（看起來像尿布）
-  const backTop = (col) => `<path d="M-40 222 V168 Q150 138 340 168 V222Z" fill="${col}"/><path d="M-40 168 Q150 138 340 168" stroke="${shade(col, -0.25)}" stroke-width="4" fill="none"/>`
+  // 外框線的顏色：淺色布料用深一點的線，深色布料用淺一點的線，才看得出袖子和衣身的分界
+  const edge = (col) => { const v = [1, 3, 5].reduce((a, i) => a + parseInt(col.slice(i, i + 2), 16), 0); return v < 260 ? shade(col, 0.2) : shade(col, -0.24) }
+  const TOP = 'M-10 205 C80 209 220 208 310 203', HEM = 'C250 287 210 282 150 284 C100 282 60 287 -10 281'
+  const tube = (col, hem = true) => `<path d="${TOP} V280 ${HEM}Z" fill="${col}"/>` + (hem ? `<path d="M310 280 ${HEM}" stroke="${edge(col)}" stroke-width="3" fill="none"/>` : '')
+  const buttons = (ys, x, fill, line) => ys.map((y) => `<circle cx="${x}" cy="${y}" r="3" fill="${fill}"${line ? ` stroke="${line}" stroke-width="1.4"` : ''}/>`).join('')
+  // 預設顏色：襯衫用沉穩的藍、燕尾服用黑，其他用莫蘭迪色系（帶灰的紫、綠、藍），和大橘的橘色放在一起不會搶
+  const MORANDI = { purple: '#9B8DAE', green: '#8DA690', blue: '#7D96B0' }
+  const SKY = '#4F74A8', INK = '#23262D'
   const OUTFITS = {
     none: { all: () => '', front: () => '', back: () => '' },
-    // 背心：V 領、兩顆扣子
-    vest: {
-      all: () => `<path d="${TORSO}" fill="${OC('#2F5C9E')}"/><path d="M20 216 Q150 194 280 216" stroke="${shade(OC('#2F5C9E'), -0.25)}" stroke-width="4" fill="none"/>`,
-      front: () => `<path d="M122 200 L150 252 L178 200Z" fill="${C.fur}"/><path d="M122 200 L150 252 L178 200" stroke="${shade(OC('#2F5C9E'), -0.25)}" stroke-width="3.5" fill="none" stroke-linejoin="round"/>
-        <path d="M150 252 V320" stroke="${shade(OC('#2F5C9E'), -0.25)}" stroke-width="2.6"/><circle cx="158" cy="268" r="4.2" fill="#FFF6D8"/><circle cx="158" cy="290" r="4.2" fill="#FFF6D8"/>`,
-      back: () => backTop(OC('#2F5C9E')) + `<path d="M150 160 V320" stroke="${shade(OC('#2F5C9E'), -0.25)}" stroke-width="2.6" opacity=".6"/>`,
+    // 襯衫：尖領、門襟一排扣子、胸前口袋、長袖有袖口
+    shirt: {
+      all: () => tube(OC(SKY)),
+      front: () => { const c = OC(SKY), e = edge(c); return `<path d="M150 212 V284" stroke="${e}" stroke-width="3"/>` + buttons([229, 245, 261, 276], 155, '#FFFFFF', e) +
+        `<path d="M166 236 L187 235 L188 252 C182 258 173 258 167 252Z" fill="none" stroke="${e}" stroke-width="3" stroke-linejoin="round"/>` },
+      collar: () => { const c = OC(SKY), e = edge(c); return `<path d="M120 204 L150 212 L137 229Z M180 203 L150 212 L163 229Z" fill="${c}" stroke="${e}" stroke-width="3" stroke-linejoin="round"/>` },
+      back: () => { const e = edge(OC(SKY)); return `<path d="M28 214 Q150 226 272 212" stroke="${e}" stroke-width="3" fill="none"/><path d="M66 232 Q150 240 234 230" stroke="${e}" stroke-width="2.6" fill="none"/><path d="M146 238 L145 262 M154 238 L157 258" stroke="${e}" stroke-width="2.4" stroke-linecap="round"/>` },
+      sleeve: () => ({ len: 0.8, color: OC(SKY), cuff: shade(OC(SKY), 0.5) }),
     },
-    // 白袍：翻領、口袋插一支筆
+    // 燕尾服：黑外套前襟敞開、白襯衫、黑領結，背面兩片燕尾垂到腳邊
+    tux: {
+      all: () => tube(OC(INK), false) + `<path d="M-10 270 H62 L57 330 H-10Z M310 270 H238 L243 330 H310Z" fill="${OC(INK)}"/>`,
+      front: () => { const c = OC(INK); return `<path d="M62 279 C85 271 115 268 150 274 C185 268 215 271 238 278 V300 H62Z" fill="${C.fur}"/>
+        <path d="M124 204 H176 L163 257 L150 274 L137 257Z" fill="#FFFFFF"/><path d="M115 204 H127 L141 260 L150 274 L134 260Z M185 204 H173 L159 260 L150 274 L166 260Z" fill="${shade(c, 0.14)}"/>` +
+        buttons([230, 243, 256], 150, c) + `<circle cx="131" cy="266" r="2.8" fill="${shade(c, 0.3)}"/><circle cx="169" cy="266" r="2.8" fill="${shade(c, 0.3)}"/>` },
+      collar: () => `<path d="M136 204 L150 211 L144 218Z M164 204 L150 211 L156 218Z" fill="#FFFFFF"/><path d="M150 212 L131 203 C128 209 128 217 131 223Z M150 212 L169 203 C172 209 172 217 169 223Z" fill="#111111"/><rect x="145" y="207.5" width="10" height="9" rx="3" fill="${shade(OC(INK), 0.06)}"/>`,
+      back: () => { const c = OC(INK), e = edge(c); return `<path d="M-300 270 H600 V340 H163 L150 290 L137 340 H-300Z" fill="${c}"/><path d="M28 214 Q150 226 272 212" stroke="${e}" stroke-width="3" fill="none"/>
+        <path d="M150 222 V290 M132 266 L126 330 M168 266 L174 330" stroke="${e}" stroke-width="2.4" fill="none" opacity=".8"/><path d="M134 264 Q150 269 166 264" stroke="${e}" stroke-width="2.4" fill="none"/><circle cx="134" cy="263" r="4" fill="${shade(c, 0.12)}" stroke="${e}" stroke-width="1.6"/><circle cx="166" cy="263" r="4" fill="${shade(c, 0.12)}" stroke="${e}" stroke-width="1.6"/>` },
+      sleeve: () => ({ len: 0.8, color: OC(INK), cuff: '#FFFFFF' }),
+    },
+    // 外套：翻領、兩顆扣子、長袖
     coat: {
-      all: () => `<path d="${TORSO}" fill="${OC('#F7F9FB')}"/><path d="M20 216 Q150 194 280 216" stroke="${shade(OC('#F7F9FB'), -0.18)}" stroke-width="4" fill="none"/>`,
-      front: () => `<path d="M124 200 L150 246 L176 200Z" fill="${C.fur}"/>
-        <path d="M124 200 L150 246 L132 236 L112 208Z M176 200 L150 246 L168 236 L188 208Z" fill="${shade(OC('#F7F9FB'), -0.08)}" stroke="${shade(OC('#F7F9FB'), -0.28)}" stroke-width="2.4" stroke-linejoin="round"/>
-        <path d="M150 246 V320" stroke="${shade(OC('#F7F9FB'), -0.28)}" stroke-width="2.4"/><circle cx="157" cy="266" r="3.4" fill="${shade(OC('#F7F9FB'), -0.3)}"/><circle cx="157" cy="288" r="3.4" fill="${shade(OC('#F7F9FB'), -0.3)}"/>
-        <path d="M186 258 h30 v24 q-15 8 -30 0Z" fill="none" stroke="${shade(OC('#F7F9FB'), -0.28)}" stroke-width="2.4"/><path d="M196 246 v16" stroke="#2463A8" stroke-width="4" stroke-linecap="round"/>`,
-      back: () => backTop(OC('#F7F9FB')) + `<path d="M150 160 V320" stroke="${shade(OC('#F7F9FB'), -0.22)}" stroke-width="2.4"/>`,
+      all: () => tube(OC(MORANDI.blue)),
+      front: () => { const c = OC(MORANDI.blue), e = edge(c); return `<path d="M128 204 L150 244 L172 204Z" fill="${C.fur}"/><path d="M128 204 L150 244 L131 236 L112 206Z M172 204 L150 244 L169 236 L188 205Z" fill="${shade(c, 0.2)}" stroke="${e}" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M150 244 V284" stroke="${e}" stroke-width="3"/>` + buttons([256, 272], 157, e) + `<path d="M178 258 h24 v13 q-12 6 -24 0Z" fill="none" stroke="${e}" stroke-width="2.6"/>` },
+      back: () => { const e = edge(OC(MORANDI.blue)); return `<path d="M28 214 Q150 226 272 212" stroke="${e}" stroke-width="3" fill="none"/><path d="M150 222 V284" stroke="${e}" stroke-width="2.4"/>` },
+      sleeve: () => ({ len: 0.8, color: OC(MORANDI.blue), cuff: shade(OC(MORANDI.blue), 0.25) }),
     },
-    // T 恤：圓領
+    // 背心：V 領、兩顆扣子，沒有袖子
+    vest: {
+      all: () => tube(OC(MORANDI.purple)),
+      front: () => { const c = OC(MORANDI.purple), e = edge(c); return `<path d="M124 204 L150 246 L176 204Z" fill="${C.fur}"/><path d="M124 204 L150 246 L176 204" stroke="${e}" stroke-width="3.4" fill="none" stroke-linejoin="round"/>
+        <path d="M150 246 V284" stroke="${e}" stroke-width="3"/>` + buttons([258, 272], 157, '#FFF6D8') },
+      back: () => `<path d="M150 208 V284" stroke="${edge(OC(MORANDI.purple))}" stroke-width="2.4" opacity=".7"/>`,
+    },
+    // T 恤：圓領、短袖
     tee: {
-      all: () => `<path d="${TORSO}" fill="${OC('#2E9E6A')}"/><path d="M20 216 Q150 194 280 216" stroke="${shade(OC('#2E9E6A'), -0.25)}" stroke-width="4" fill="none"/>`,
-      front: () => `<path d="M124 200 Q150 232 176 200Z" fill="${C.fur}"/><path d="M124 200 Q150 232 176 200" stroke="${shade(OC('#2E9E6A'), -0.25)}" stroke-width="5" fill="none"/>`,
-      back: () => backTop(OC('#2E9E6A')),
+      all: () => tube(OC(MORANDI.green)),
+      front: () => { const c = OC(MORANDI.green), e = edge(c); return `<path d="M124 204 Q150 234 176 204Z" fill="${C.fur}"/><path d="M124 205 Q150 234 176 205" stroke="${e}" stroke-width="4.5" fill="none"/>` },
+      back: () => `<path d="M116 207 Q150 218 184 206" stroke="${edge(OC(MORANDI.green))}" stroke-width="4" fill="none"/>`,
+      sleeve: () => ({ len: 0.42, color: OC(MORANDI.green) }),
     },
     // 圍巾：繞脖子一圈，正面垂下一段
     scarf: {
-      all: () => `<path d="M30 200 Q150 226 270 200 V222 Q150 250 30 222Z" fill="${OC('#D7263D')}"/><path d="M30 211 Q150 238 270 211" stroke="${shade(OC('#D7263D'), -0.25)}" stroke-width="2.4" fill="none" opacity=".6"/>`,
-      front: () => `<path d="M182 228 L196 278 L172 284 L164 234Z" fill="${OC('#D7263D')}" stroke="${shade(OC('#D7263D'), -0.25)}" stroke-width="2.4" stroke-linejoin="round"/><path d="M176 280 v8 M184 278 v8 M192 276 v8" stroke="${OC('#D7263D')}" stroke-width="3" stroke-linecap="round"/>`,
+      all: () => `<path d="M30 200 Q150 226 270 200 V222 Q150 250 30 222Z" fill="${OC(MORANDI.green)}"/><path d="M30 211 Q150 238 270 211" stroke="${shade(OC(MORANDI.green), -0.25)}" stroke-width="2.4" fill="none" opacity=".6"/>`,
+      front: () => `<path d="M182 228 L196 278 L172 284 L164 234Z" fill="${OC(MORANDI.green)}" stroke="${shade(OC(MORANDI.green), -0.25)}" stroke-width="2.4" stroke-linejoin="round"/><path d="M176 280 v8 M184 278 v8 M192 276 v8" stroke="${OC(MORANDI.green)}" stroke-width="3" stroke-linecap="round"/>`,
       back: () => '',
     },
     // 領結
     bowtie: {
       all: () => '',
-      front: () => `<path d="M150 212 L122 198 V228Z M150 212 L178 198 V228Z" fill="${OC('#D7263D')}" stroke="${shade(OC('#D7263D'), -0.25)}" stroke-width="2.6" stroke-linejoin="round"/><circle cx="150" cy="212" r="7" fill="${shade(OC('#D7263D'), -0.15)}"/>`,
+      front: () => `<path d="M150 212 L122 198 V228Z M150 212 L178 198 V228Z" fill="${OC(MORANDI.purple)}" stroke="${shade(OC(MORANDI.purple), -0.25)}" stroke-width="2.6" stroke-linejoin="round"/><circle cx="150" cy="212" r="7" fill="${shade(OC(MORANDI.purple), -0.15)}"/>`,
       back: () => '',
     },
   }
@@ -265,7 +320,7 @@
   ${front ? '' : `<g transform="translate(0 ${(o.nod || 0).toFixed(2)}) rotate(-4 150 62)">${brim}</g>`}
   <path d="${BODY}" fill="${C.fur}"/>
   <path d="M96 304 Q84 268 108 248 M204 304 Q216 268 192 248" stroke="${C.crease}" stroke-width="4" fill="none" stroke-linecap="round" opacity="${op(Math.abs(c) * 1.5)}"/>
-  <g clip-path="url(#${id}b)">${OUTFIT().all()}${c > 0.02 ? `<g transform="${faceT}">${OUTFIT().front()}</g>` : ''}${c < -0.02 ? `<g transform="${backT}">${OUTFIT().back()}</g>` : ''}</g>
+  <g clip-path="url(#${id}b)">${OUTFIT().all()}${c > 0.02 ? `<g transform="${faceT}">${OUTFIT().front()}</g>` : ''}${c < -0.02 ? `<g transform="${backT}">${OUTFIT().back()}</g>` : ''}</g>${c > 0.02 && OUTFIT().collar ? `<g transform="${faceT}">${OUTFIT().collar()}</g>` : ''}
   ${ft(112, fL, -0.45)}${ft(188, fR, 0.45)}
   ${front ? '' : tail}
   <g transform="translate(0 ${(o.nod || 0).toFixed(2)})">
@@ -306,7 +361,7 @@
   <path d="M76 84 C74 62 74 42 81 34 C90 34 106 46 114 56 Z" fill="${C.ear}"/><path d="M224 84 C226 62 226 42 219 34 C210 34 194 46 186 56 Z" fill="${C.ear}"/>
   <path d="${BODY}" fill="${C.fur}"/>
   <path d="M96 304 Q84 268 108 248 M204 304 Q216 268 192 248" stroke="${C.crease}" stroke-width="4" fill="none" stroke-linecap="round"/>
-  <clipPath id="${oid}"><path d="${BODY}"/></clipPath><g clip-path="url(#${oid})">${OUTFIT().all()}${OUTFIT().front()}</g>
+  <clipPath id="${oid}"><path d="${BODY}"/></clipPath><g clip-path="url(#${oid})">${OUTFIT().all()}${OUTFIT().front()}</g>${OUTFIT().collar ? OUTFIT().collar() : ''}
   ${foot(112, fL, 1)}${foot(188, fR, -1)}
   ${tail.front ? tail.svg : ''}
   <g transform="translate(0 ${(o.nod || 0).toFixed(2)})">

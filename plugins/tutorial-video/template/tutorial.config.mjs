@@ -52,7 +52,7 @@ export default {
     hat: 'A', // 大橘帽子上的字母
     hatStyle: 'cap', // 帽子款式：cap 紅色棒球帽（字母印在帽身）、conductor 列車長／機長帽（金框徽章、白色字母）
     // hatColor: '#E6290F', // 列車長帽的顏色，用專案的品牌色；不寫是深藍色
-    // outfit: 'coat', // 衣服：none 不穿（預設）、coat 白袍、vest 背心、tee T 恤、scarf 圍巾、bowtie 領結
+    // outfit: 'shirt', // 衣服：none 不穿（預設）、shirt 襯衫、tux 燕尾服、coat 外套、vest 背心、tee T 恤、scarf 圍巾、bowtie 領結
     // outfitColor: '#2F5C9E', // 衣服的顏色，不寫用各款預設的顏色
     // 品牌圖（選填）：設定 window.Frame（相框照片與集數標題背景，介面見工具的 kit\web\frame-default.js）與 window.Brand.badges()（琴身正面的徽章）
     // 也可以在品牌檔裡加自己的帽子款式、換盆栽與擺飾，範例見 brand-example.js，規格見工具的「客製指南.md」
