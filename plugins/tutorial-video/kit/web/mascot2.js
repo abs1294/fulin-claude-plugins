@@ -147,7 +147,7 @@
     },
     // 漁夫帽：圓筒帽身，一圈往下斜的帽簷
     bucket: {
-      ring: true,
+      ring: true, r: 38, /* r：帽身比較窄的款式，轉身時字母繞的半徑要小一點，才不會跑出帽身被切掉（沒寫是 62） */
       crown: 'M94 66 C90 12 210 12 206 66 Q150 82 94 66Z',
       base: () => { const c = HX('#D8C49A'); return `<path d="M94 66 C90 12 210 12 206 66 Q150 82 94 66Z" fill="${c}"/>
      <path d="M94 52 Q150 68 206 52 L206 66 Q150 82 94 66Z" fill="${shade(c, -0.3)}"/>` },
@@ -180,7 +180,7 @@
     },
     // 草帽：平頂、寬帽簷、一圈緞帶（緞帶用品牌色）
     straw: {
-      ring: true,
+      ring: true, r: 34,
       crown: 'M100 64 C98 20 202 20 200 64 Q150 78 100 64Z',
       base: () => { const c = '#F0D896', r = HX('#E8677B'); return `<path d="M100 64 C98 20 202 20 200 64 Q150 78 100 64Z" fill="${c}"/>
      <path d="M100 48 Q150 62 200 48 L200 64 Q150 78 100 64Z" fill="${r}"/>` },
@@ -355,8 +355,8 @@
     const hatSvg = `<g transform="rotate(-4 150 62)">
      ${H.base()}
      <g clip-path="url(#${id}h)">
-      ${c > 0.02 ? `<g transform="translate(${f3(150 + 62 * sn)} 0) scale(${f3(c)} 1) translate(-150 0)">${H.front(LETTER())}</g>` : ''}
-      ${c < -0.02 ? `<g transform="translate(${f3(150 - 62 * sn)} 0) scale(${f3(-c)} 1) translate(-150 0)">${H.back()}</g>` : ''}
+      ${c > 0.02 ? `<g transform="translate(${f3(150 + (H.r || 62) * sn)} 0) scale(${f3(c)} 1) translate(-150 0)">${H.front(LETTER())}</g>` : ''}
+      ${c < -0.02 ? `<g transform="translate(${f3(150 - (H.r || 62) * sn)} 0) scale(${f3(-c)} 1) translate(-150 0)">${H.back()}</g>` : ''}
      </g>
      ${H.rim()}
      ${front || H.ring ? brim : ''}

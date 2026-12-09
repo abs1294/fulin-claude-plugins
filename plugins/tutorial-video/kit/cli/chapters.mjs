@@ -30,10 +30,12 @@ for (const clip of which === 'all' ? Object.keys(clips) : [which]) {
   if (ep.seg.opening && !existsSync(introFile)) { console.log('找不到片頭，章節時間要加上片頭長度：', introFile); process.exit(1) }
   const introLen = ep.seg.opening ? probe(introFile) : 0
   const x = (k) => probe(path.join(ep.dir, 'audio', `x_${k}.mp3`))
-  const tl = timeline(ep, { intro: x('intro'), flow: ep.seg.flow ? x('flow') : 0, recap: ep.seg.recap ? x('recap') : 0 })
+  const tl = timeline(ep, { intro: ep.seg.cover ? x('intro') : 0, flow: ep.seg.flow ? x('flow') : 0, recap: ep.seg.recap ? x('recap') : 0, x: (ep.meta.extras || []).map((e, i) => (e.say ? x(`extra${i}`) : 0)) })
   const at = (t) => introLen + t
   const groups = ep.meta.chapters || tl.scenes.map((s, i) => [i, s.tag])
-  let list = [[0, L.intro], ...(ep.seg.flow ? [[at(tl.dur.intro), L.flow]] : []), ...groups.map(([i, title]) => [at(tl.T0 + tl.scenes[i].start), title]), ...(ep.seg.recap ? [[at(tl.T1), L.recap]] : [])]
+  // 有片頭或集數標題時第一個章節是「開場」；新段落有寫 chapter 的才另外分章節。最後照時間排，第一個一律從 0:00 開始
+  let list = [...(ep.seg.opening || ep.seg.cover ? [[0, L.intro]] : []), ...(ep.seg.flow ? [[at(tl.at.flow), L.flow]] : []), ...groups.map(([i, title]) => [at(tl.T0 + tl.scenes[i].start), title]), ...(ep.seg.recap ? [[at(tl.at.recap), L.recap]] : []), ...tl.extras.filter((e) => e.chapter).map((e) => [at(e.start), e.chapter])]
+  list.sort((a, b) => a[0] - b[0]); list[0][0] = 0
   const finalFile = path.join(P.videoDir(lang), ep.meta.file + '.mp4')
   const end = existsSync(finalFile) ? probe(finalFile) : at(tl.DUR) + (ep.seg.ending ? 18 : 0)
   // 不到 10 秒的章節併進前一個

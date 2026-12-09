@@ -63,14 +63,16 @@ export default {
       zh: { loopTitle: ['系統名稱', '操作教學'], curtain: ['系統名稱', '操作教學'], kicker: '系統名稱', title: '謝謝收看', bye: '謝謝收看，我們下次見！' },
     },
   },
-  // 場景（選填）：七個位置各用哪一種畫面，沒寫的用預設。
+  // 場景（選填）：各個位置用哪一種畫面，沒寫的用預設。
   // intro 片頭（concert 演奏）、cover 集數標題（office 辦公室修盆栽、wave 原地揮手）、flow 流程圖卡（cards）、
   // transition 幕與幕之間的轉場（none 不加、wipe 色塊掃過）、recap 本集重點（checklist）、night 結尾（moonrise）、outro 片尾（concert）
   // 自己寫的場景檔列在 scenes，範例見 scene-example.js，規格見工具的「客製指南.md」
   // 轉場是選用的，一般的短影片不建議加；長影片要分段落時才用，樣子可以自己寫（見 scene-example.js）
   // style: { cover: 'wave' },
   // scenes: ['scene-example.js'],
-  // 段落開關（選填）：opening 片頭、flow 流程圖卡、recap 本集重點、ending 片尾，寫 false 就不放；沒寫的都是開。
+  // 版面（選填）：side 是右邊那一欄（集數資訊、大橘、泡泡）的寬度，預設 312。加寬的話系統視窗等比例縮小、大橘放大
+  // layout: { side: 420 },
+  // 段落開關（選填）：opening 片頭、cover 集數標題、flow 流程圖卡、recap 本集重點、ending 片尾，寫 false 就不放；沒寫的都是開。
   // 這裡是整個專案的預設，某一集想不一樣時，在 packaging 那一集寫 segments 蓋掉
   // segments: { flow: false },
   // 主題配色與字型（選填，只寫要換的）。全部的項目見工具的「客製指南.md」

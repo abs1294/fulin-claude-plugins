@@ -34,6 +34,8 @@ export const clips = {
     // next: '送出申請',
     // 這一集的段落開關（選填）：蓋掉設定檔的 segments，例如這一集不要流程圖卡。關掉流程圖卡就不用寫 flowScene，關掉本集重點就不用寫 recap
     // segments: { flow: false },
+    // 加新段落（選填）：在固定的段落之間插一段。after 是接在哪一段後面（cover、flow、main、recap），scene 內建 note（說明卡）
+    // extras: [{ after: 'main', scene: 'note', say: '送出之前，記得先確認這三件事。', heading: '送出前先確認', items: ['金額', '日期', '附件'], bubble: '先確認喔！' }],
     // YouTube 章節：[從第幾幕開始, 標題]（選填，沒寫就一幕一個章節）
     chapters: [[0, '開新申請'], [1, '填寫欄位'], [2, '送出']],
     // 每一幕：tag 是字幕條上的紅色標籤、bubble 是大橘的泡泡（16 字內）、pose 是動作（名稱見 kit\web\mascot2.js 的 POSES）
