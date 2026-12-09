@@ -36,7 +36,10 @@
 
   // 手臂：肩膀到手掌目標點的兩節手臂，手肘往哪邊彎由 bend 決定（out 往外、in 往內、up、down）
   const L = 36
+  // 手臂的半長。平常是 L；演奏樂器時可以用 draw 的 armLen 加長，手才搆得到身體中間
+  let AL = L
   function arm(sx, sy, tx, ty, bend = 'out', thumb = false) {
+    const L = AL
     let dx = tx - sx, dy = ty - sy, d = Math.hypot(dx, dy)
     const max = 2 * L * 0.995
     if (d > max) { tx = sx + dx / d * max; ty = sy + dy / d * max; d = max }
@@ -104,6 +107,51 @@
       brim: (k = 1) => `<path d="M84 68 Q150 88 216 68 Q226 82 210 92 Q150 108 90 92 Q74 82 84 68Z" fill="${VISOR}"/><path d="M96 80 Q150 96 204 80" stroke="#4A5570" stroke-width="3" fill="none" stroke-linecap="round" opacity="${(0.8 * k).toFixed(2)}"/>`,
     },
   }
+  // ── 衣服：畫在身體上、被身體的輪廓裁切，手臂和腳在衣服外面。設定檔 brand.outfit 寫款式、brand.outfitColor 寫顏色 ──
+  // 每一款三個零件（沒有的回傳空字串）：all() 正面背面都看得到的（衣身）、front() 只有正面看得到的（領口、扣子、領結）、back() 只有背面看得到的
+  // 臉在 y 200 以上，衣服從 y 200 往下畫；身體最寬處大約 x 38～262
+  const OC = (d) => (typeof window !== 'undefined' && window.OUTFIT_COLOR) || d
+  const TORSO = 'M20 216 Q150 194 280 216 V330 H20Z'
+  // 背面沒有臉，衣服要往上蓋到肩膀，不然只剩下半身一截（看起來像尿布）
+  const backTop = (col) => `<path d="M-40 222 V168 Q150 138 340 168 V222Z" fill="${col}"/><path d="M-40 168 Q150 138 340 168" stroke="${shade(col, -0.25)}" stroke-width="4" fill="none"/>`
+  const OUTFITS = {
+    none: { all: () => '', front: () => '', back: () => '' },
+    // 背心：V 領、兩顆扣子
+    vest: {
+      all: () => `<path d="${TORSO}" fill="${OC('#2F5C9E')}"/><path d="M20 216 Q150 194 280 216" stroke="${shade(OC('#2F5C9E'), -0.25)}" stroke-width="4" fill="none"/>`,
+      front: () => `<path d="M122 200 L150 252 L178 200Z" fill="${C.fur}"/><path d="M122 200 L150 252 L178 200" stroke="${shade(OC('#2F5C9E'), -0.25)}" stroke-width="3.5" fill="none" stroke-linejoin="round"/>
+        <path d="M150 252 V320" stroke="${shade(OC('#2F5C9E'), -0.25)}" stroke-width="2.6"/><circle cx="158" cy="268" r="4.2" fill="#FFF6D8"/><circle cx="158" cy="290" r="4.2" fill="#FFF6D8"/>`,
+      back: () => backTop(OC('#2F5C9E')) + `<path d="M150 160 V320" stroke="${shade(OC('#2F5C9E'), -0.25)}" stroke-width="2.6" opacity=".6"/>`,
+    },
+    // 白袍：翻領、口袋插一支筆
+    coat: {
+      all: () => `<path d="${TORSO}" fill="${OC('#F7F9FB')}"/><path d="M20 216 Q150 194 280 216" stroke="${shade(OC('#F7F9FB'), -0.18)}" stroke-width="4" fill="none"/>`,
+      front: () => `<path d="M124 200 L150 246 L176 200Z" fill="${C.fur}"/>
+        <path d="M124 200 L150 246 L132 236 L112 208Z M176 200 L150 246 L168 236 L188 208Z" fill="${shade(OC('#F7F9FB'), -0.08)}" stroke="${shade(OC('#F7F9FB'), -0.28)}" stroke-width="2.4" stroke-linejoin="round"/>
+        <path d="M150 246 V320" stroke="${shade(OC('#F7F9FB'), -0.28)}" stroke-width="2.4"/><circle cx="157" cy="266" r="3.4" fill="${shade(OC('#F7F9FB'), -0.3)}"/><circle cx="157" cy="288" r="3.4" fill="${shade(OC('#F7F9FB'), -0.3)}"/>
+        <path d="M186 258 h30 v24 q-15 8 -30 0Z" fill="none" stroke="${shade(OC('#F7F9FB'), -0.28)}" stroke-width="2.4"/><path d="M196 246 v16" stroke="#2463A8" stroke-width="4" stroke-linecap="round"/>`,
+      back: () => backTop(OC('#F7F9FB')) + `<path d="M150 160 V320" stroke="${shade(OC('#F7F9FB'), -0.22)}" stroke-width="2.4"/>`,
+    },
+    // T 恤：圓領
+    tee: {
+      all: () => `<path d="${TORSO}" fill="${OC('#2E9E6A')}"/><path d="M20 216 Q150 194 280 216" stroke="${shade(OC('#2E9E6A'), -0.25)}" stroke-width="4" fill="none"/>`,
+      front: () => `<path d="M124 200 Q150 232 176 200Z" fill="${C.fur}"/><path d="M124 200 Q150 232 176 200" stroke="${shade(OC('#2E9E6A'), -0.25)}" stroke-width="5" fill="none"/>`,
+      back: () => backTop(OC('#2E9E6A')),
+    },
+    // 圍巾：繞脖子一圈，正面垂下一段
+    scarf: {
+      all: () => `<path d="M30 200 Q150 226 270 200 V222 Q150 250 30 222Z" fill="${OC('#D7263D')}"/><path d="M30 211 Q150 238 270 211" stroke="${shade(OC('#D7263D'), -0.25)}" stroke-width="2.4" fill="none" opacity=".6"/>`,
+      front: () => `<path d="M182 228 L196 278 L172 284 L164 234Z" fill="${OC('#D7263D')}" stroke="${shade(OC('#D7263D'), -0.25)}" stroke-width="2.4" stroke-linejoin="round"/><path d="M176 280 v8 M184 278 v8 M192 276 v8" stroke="${OC('#D7263D')}" stroke-width="3" stroke-linecap="round"/>`,
+      back: () => '',
+    },
+    // 領結
+    bowtie: {
+      all: () => '',
+      front: () => `<path d="M150 212 L122 198 V228Z M150 212 L178 198 V228Z" fill="${OC('#D7263D')}" stroke="${shade(OC('#D7263D'), -0.25)}" stroke-width="2.6" stroke-linejoin="round"/><circle cx="150" cy="212" r="7" fill="${shade(OC('#D7263D'), -0.15)}"/>`,
+      back: () => '',
+    },
+  }
+  const OUTFIT = () => OUTFITS[(typeof window !== 'undefined' && window.OUTFIT_STYLE) || 'none'] || OUTFITS.none
   const HAT = () => HATS[(typeof window !== 'undefined' && window.HAT_STYLE) || 'cap'] || HATS.cap
   const LETTER = () => (typeof window !== 'undefined' && window.HAT_LETTER) || 'W'
 
@@ -160,6 +208,7 @@
   // 其他參數和 draw 相同；背對時手畫在身體後面，scissors {ang, open} 是右手拿的剪刀
   let UID = 0
   function drawTurn(o = {}) {
+    AL = L
     const size = o.size || 300, sq = o.squash || 0, id = 'm2t' + (++UID)
     const ph = (o.turn || 0) * Math.PI / 180, c = Math.cos(ph), sn = Math.sin(ph), front = c >= 0
     const hands = o.hands || {}
@@ -216,6 +265,7 @@
   ${front ? '' : `<g transform="translate(0 ${(o.nod || 0).toFixed(2)}) rotate(-4 150 62)">${brim}</g>`}
   <path d="${BODY}" fill="${C.fur}"/>
   <path d="M96 304 Q84 268 108 248 M204 304 Q216 268 192 248" stroke="${C.crease}" stroke-width="4" fill="none" stroke-linecap="round" opacity="${op(Math.abs(c) * 1.5)}"/>
+  <g clip-path="url(#${id}b)">${OUTFIT().all()}${c > 0.02 ? `<g transform="${faceT}">${OUTFIT().front()}</g>` : ''}${c < -0.02 ? `<g transform="${backT}">${OUTFIT().back()}</g>` : ''}</g>
   ${ft(112, fL, -0.45)}${ft(188, fR, 0.45)}
   ${front ? '' : tail}
   <g transform="translate(0 ${(o.nod || 0).toFixed(2)})">
@@ -231,8 +281,12 @@
 
   // o: tilt 身體傾斜、bob 往上、squash 壓扁、nod 低頭、hands {L:[x,y,彎法,比讚], R:[...]}、eyes、look、blink、mouth、
   //    blush、tears、sweat、emote、emoteP、sparkle、twinkle、prop、size
+  // o.under、o.over：畫在手臂後面、前面的東西（300×348 的角色座標），樂器用這兩層讓大橘拿在手上
+  // o.behind：畫在大橘身體後面、不跟著身體晃的東西（例如椅子）
   function draw(o = {}) {
     const size = o.size || 300, sq = o.squash || 0
+    AL = o.armLen || L
+    const oid = 'm2o' + (++UID)
     const hands = o.hands || {}
     const Lh = hands.L || [50, 266, 'out'], Rh = hands.R || [250, 266, 'out']
     const tw = o.twinkle || 0, sp = o.sparkle || 0
@@ -245,12 +299,14 @@
     const tail = tailSvg(o.tail || 'swish', o.sway || 0)
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${(size * 1.16).toFixed(0)}" viewBox="0 0 300 348" style="overflow:visible">
  <ellipse cx="150" cy="322" rx="${(112 - Math.min(40, (o.bob || 0) * 0.8)).toFixed(1)}" ry="12" fill="rgba(18,53,91,.12)"/>
+ ${o.behind || ''}
  <g transform="translate(0 ${(-(o.bob || 0)).toFixed(2)}) rotate(${(o.tilt || 0).toFixed(2)} 150 318) translate(150 318) scale(${(1 + sq * 0.5).toFixed(3)} ${(1 - sq).toFixed(3)}) translate(-150 -318)">
   ${tail.front ? '' : tail.svg}
   <path d="M66 96 C62 62 62 30 76 20 C88 14 116 36 128 52 Z" fill="${C.fur}"/><path d="M234 96 C238 62 238 30 224 20 C212 14 184 36 172 52 Z" fill="${C.fur}"/>
   <path d="M76 84 C74 62 74 42 81 34 C90 34 106 46 114 56 Z" fill="${C.ear}"/><path d="M224 84 C226 62 226 42 219 34 C210 34 194 46 186 56 Z" fill="${C.ear}"/>
   <path d="${BODY}" fill="${C.fur}"/>
   <path d="M96 304 Q84 268 108 248 M204 304 Q216 268 192 248" stroke="${C.crease}" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <clipPath id="${oid}"><path d="${BODY}"/></clipPath><g clip-path="url(#${oid})">${OUTFIT().all()}${OUTFIT().front()}</g>
   ${foot(112, fL, 1)}${foot(188, fR, -1)}
   ${tail.front ? tail.svg : ''}
   <g transform="translate(0 ${(o.nod || 0).toFixed(2)})">
@@ -264,7 +320,7 @@
    ${o.sweat ? `<path d="M236 104 C227 120 225 128 236 132 C247 128 245 120 236 104Z" fill="${C.sky}" opacity="${o.sweat}"/>` : ''}
   </g>
   ${o.prop === 'box' ? PROPS.box() : ''}
-  ${arm(74, 200, Lh[0], Lh[1], Lh[2] || 'out', Lh[3])}${arm(226, 200, Rh[0], Rh[1], Rh[2] || 'out', Rh[3])}
+  ${o.under || ''}${arm(74, 200, Lh[0], Lh[1], Lh[2] || 'out', Lh[3])}${arm(226, 200, Rh[0], Rh[1], Rh[2] || 'out', Rh[3])}${o.over || ''}
   ${o.prop === 'glass' ? PROPS.glass(Rh) : ''}
   ${o.prop === 'treat' ? PROPS.treat() : ''}
   ${stars}
@@ -325,5 +381,6 @@
     return r
   }
 
-  window.Mascot2 = { draw, drawTurn, drawBack, scissors, pose, POSES, COLORS: C, MOUTH }
+  // HATS、OUTFITS、POSES、COLORS 都可以由專案的品牌檔增加或覆蓋（例如 Mascot2.HATS.beret = {...}，再把設定檔的 hatStyle 寫成 beret；衣服同理用 OUTFITS 與 outfit）
+  window.Mascot2 = { draw, drawTurn, drawBack, scissors, pose, POSES, COLORS: C, MOUTH, HATS, OUTFITS, shade }
 })()

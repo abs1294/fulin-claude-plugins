@@ -3,18 +3,19 @@
 <!-- 固定片頭與片尾：大橘閉著眼睛彈鋼琴。window.setup(資料) 之後用 window.render(秒數) 逐格畫。
      片頭是舞台：一開始紅色布幕關著，音樂一響布幕往兩邊拉開，上方的帷幔繡著標題，鋼琴放在木頭舞台上、有聚光燈 -->
 <style>
+:root{--t-bg:#F4F8F5;--t-ink:#1E2A33;--t-primary:#12355B;--t-accent:#D7263D;--t-ok:#2E9E6A;--t-ok-dark:#23845A;--t-ok-light:#DFF3E8;--t-muted:#5B6B77}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:1920px;height:1080px;overflow:hidden;font-family:'Microsoft JhengHei','PingFang TC','Noto Sans CJK TC',sans-serif}
-#bg{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 62%,#FFF6E6 0,#F4F8F5 48%,#E3F0EA 100%)}
+#bg{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 62%,#FFF6E6 0,var(--t-bg) 48%,#E3F0EA 100%)}
 .glow{position:absolute;border-radius:50%;filter:blur(2px)}
 #title{position:absolute;left:0;right:0;top:34px;text-align:center}
-#title .k{font-size:42px;font-weight:700;color:#2E9E6A;letter-spacing:6px}
-#title .t{font-size:90px;font-weight:900;color:#12355B;margin-top:4px;letter-spacing:4px}
-#title .s{display:inline-block;margin-top:14px;font-size:34px;font-weight:700;color:#fff;background:#D7263D;padding:6px 26px;border-radius:12px}
+#title .k{font-size:42px;font-weight:700;color:var(--t-ok);letter-spacing:6px}
+#title .t{font-size:90px;font-weight:900;color:var(--t-primary);margin-top:4px;letter-spacing:4px}
+#title .s{display:inline-block;margin-top:14px;font-size:34px;font-weight:700;color:#fff;background:var(--t-accent);padding:6px 26px;border-radius:12px}
 #cat{position:absolute;left:750px;top:230px}
 #piano{position:absolute;left:0;top:0}
 #notes{position:absolute;left:0;top:0}
-#fade{position:absolute;inset:0;background:#F4F8F5;pointer-events:none}
+#fade{position:absolute;inset:0;background:var(--t-bg);pointer-events:none}
 #world{position:absolute;inset:0;transform-origin:0 0}
 #photoBg{position:absolute;inset:0;opacity:0}
 /* 夜色（片尾，配月光奏鳴曲）：深藍夜空、一輪滿月、閃爍的星星，大橘背後一圈淡淡的月光 */
@@ -39,15 +40,18 @@ body.night #fade{background:#0B1A3A}
 <svg id="curtain" width="1920" height="1080" style="position:absolute;left:0;top:0"></svg>
 </div>
 <!-- 風景開場（另一版片頭）：先全畫面播風景循環動畫加標題，接著風景縮成一幅掛在牆上的大畫，留在大橘後面繼續動。平常不顯示 -->
-<div id="loopTitle" style="position:absolute;left:0;right:0;top:92px;text-align:center;display:none"><div style="font-size:104px;font-weight:900;color:#12355B;letter-spacing:6px;text-shadow:0 0 18px #fff,0 0 18px #fff,0 4px 0 rgba(255,255,255,.9)" id="loopT1"></div><div style="display:inline-block;margin-top:18px;font-size:52px;font-weight:900;color:#fff;background:#D7263D;padding:8px 40px;border-radius:16px;letter-spacing:12px;box-shadow:0 8px 20px rgba(18,53,91,.2)" id="loopT2"></div></div>
+<div id="loopTitle" style="position:absolute;left:0;right:0;top:92px;text-align:center;display:none"><div style="font-size:104px;font-weight:900;color:var(--t-primary);letter-spacing:6px;text-shadow:0 0 18px #fff,0 0 18px #fff,0 4px 0 rgba(255,255,255,.9)" id="loopT1"></div><div style="display:inline-block;margin-top:18px;font-size:52px;font-weight:900;color:#fff;background:var(--t-accent);padding:8px 40px;border-radius:16px;letter-spacing:12px;box-shadow:0 8px 20px rgba(18,53,91,.2)" id="loopT2"></div></div>
 <div id="photoBg"></div>
 <div id="fade"></div>
 <script src="mascot2.js"></script>
 <script src="frame-default.js"></script>
 <script src="office-default.js"></script>
 <script src="act.js"></script>
+<script src="instruments.js"></script>
 <!-- 專案的品牌圖由產生程式在 setup 之前載入：window.Frame（相框照片與整張背景）、window.Brand.badges()（琴身正面的徽章）。沒有就用預設 -->
 <script>
+// 主題：設定檔的 theme 可以覆蓋配色（primary 主色、accent 強調色、ok 完成色、okDark、okLight、ink 文字、muted 次要文字、bg 背景）與字型 font
+function applyTheme(th){if(!th)return;const R=document.documentElement.style;for(const [k,v] of Object.entries(th)){if(k==='font'){document.body.style.fontFamily=v}else if(typeof v==='string')R.setProperty('--t-'+k.replace(/[A-Z]/g,m=>'-'+m.toLowerCase()),v)}}
 const $=id=>document.getElementById(id);
 const cl=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
 const seg=(t,a,b)=>cl((t-a)/(b-a));
@@ -62,6 +66,19 @@ const KX=m=>{const k=D.keys;return 760+(Math.max(k.min,Math.min(k.hi,m))-k.lo)/(
 const CAT={x:750,y:230,k:1.4};
 const FR=()=>window.Frame||window.DefaultFrame;
 const toCat=(x,y)=>[(x-CAT.x)/CAT.k,(y-CAT.y)/CAT.k];
+// 樂器：設定檔的 music.instrument。沒寫或寫 piano 是下面內建的鋼琴；其他的照 instruments.js 的介面
+const INS=()=>(D&&D.instrument&&D.instrument!=='piano'&&window.Instruments&&window.Instruments[D.instrument])||null;
+// 專案想在舞台上加自己的東西（徽章、標語、吉祥物的朋友……）時，在品牌檔寫 Brand.stage({ instrument, night })，回傳 1920×1080 座標的 SVG
+const stageExtra=()=>window.Brand&&Brand.stage?Brand.stage({instrument:(D&&D.instrument)||'piano',night:!!(D&&D.night)}):'';
+const thePlant=(x,y)=>window.Brand&&Brand.plant?Brand.plant(x,y):plant(x,y);
+// 不是鋼琴時，相框與小盆栽各放在一張小桌上。相框的位置和鋼琴版一樣（片頭最後鏡頭推近的地方）
+function sideTables(){
+  const tb=(x,w)=>`<ellipse cx="${x+w/2}" cy="1000" rx="${w*0.62}" ry="12" fill="rgba(18,53,91,.14)"/>
+    <path d="M${x+14} 656 L${x+4} 992 H${x+20} L${x+30} 656Z M${x+w-14} 656 L${x+w-4} 992 H${x+w-20} L${x+w-30} 656Z" fill="#7A4E26"/>
+    <rect x="${x+10}" y="760" width="${w-20}" height="10" rx="3" fill="#7A4E26"/>
+    <rect x="${x-8}" y="638" width="${w+16}" height="22" rx="7" fill="#9C6B2E"/><rect x="${x-8}" y="638" width="${w+16}" height="7" rx="3.5" fill="#C9963E"/>`;
+  return tb(398,180)+photoFrame(432,471)+tb(1392,156)+thePlant(1470,640);
+}
 
 // 鋼琴：深色琴身、斜斜朝前的鍵盤，琴身上有一片葉子
 function piano(){
@@ -81,7 +98,7 @@ function piano(){
    <rect x="596" y="584" width="30" height="72" rx="6" fill="#2A3242"/><rect x="1294" y="584" width="30" height="72" rx="6" fill="#2A3242"/>
    ${window.Brand&&Brand.badges?Brand.badges():''}
    ${photoFrame(432,471)}
-   ${plant(1470,640)}`;
+   ${thePlant(1470,640)}`; /* 琴上的小盆栽：專案可以用 Brand.plant(x,y) 換成自己的擺飾 */
 }
 
 // 琴身正面的徽章由專案的品牌圖提供（Brand.badges() 回傳 SVG，畫在 y=820 附近、x 約 800～1120 之間）
@@ -140,7 +157,8 @@ function plant(x,y){
 }
 
 window.setup=function(d){
-  window.HAT_LETTER=d.hat||'W'; window.HAT_STYLE=d.hatStyle||'cap'; window.HAT_COLOR=d.hatColor||''; /* 帽子上的字與款式，由專案設定 */
+  applyTheme(d.theme);
+  window.HAT_LETTER=d.hat||'W'; window.HAT_STYLE=d.hatStyle||'cap'; window.HAT_COLOR=d.hatColor||''; window.OUTFIT_STYLE=d.outfit||'none'; window.OUTFIT_COLOR=d.outfitColor||''; /* 帽子與衣服，由專案設定 */
   D=d;
   if(d.loop){ // 風景循環的每一格先載好，逐格畫的時候才不用等
     window.loopImgs=d.loop.frames.map(src=>{const im=new Image();im.src=src;return im});
@@ -148,7 +166,8 @@ window.setup=function(d){
     $('loopT1').textContent=d.loop.title[0];$('loopT1').style.fontSize=Math.min(104,Math.floor(830/[...d.loop.title[0]].reduce((n,c)=>n+(c.charCodeAt(0)>0x2E80?1:0.6),0)))+'px'; /* 英文、日文標題比較長，縮小到不會碰到太陽 */$('loopT2').textContent=d.loop.title[1];
   }
   const t=$('title'); t.querySelector('.k').textContent=d.kicker; t.querySelector('.t').textContent=d.title;t.querySelector('.t').style.fontSize=Math.min(90,Math.floor(900/Math.max(1,[...d.title].reduce((n,c)=>n+(c.charCodeAt(0)>0x2E80?1:0.55),0))))+'px'; t.querySelector('.s').textContent=d.tag||''; t.querySelector('.s').style.display=d.tag?'inline-block':'none';
-  $('piano').innerHTML=piano();
+  if(INS()){const c=INS().cat;$('cat').style.left=c.left+'px';$('cat').style.top=c.top+'px';$('piano').innerHTML=INS().stage({sideTables,night:!!d.night})}
+  else $('piano').innerHTML=piano();
   if(d.stage){$('floor').innerHTML=stageFloor();$('title').style.display='none';$('glows').style.display='none'}
   if(d.night){
     document.body.classList.add('night');
@@ -250,16 +269,29 @@ window.render=function(t){
   }
   const talkK=D.env?(D.env[Math.min(D.env.length-1,Math.round(t*25))]||0):0;
   if(talkK>0.06){o.mouth='talkv';o.talk=talkK}
+  const ins=INS(); let noteAt=null;
+  if(ins){
+    // 其他樂器：姿勢、拿在手上的東西都由樂器決定
+    if(!D.allNotes)D.allNotes=[...D.lh,...D.rh].sort((a,b)=>a[0]-b[0]);
+    const c={t,end,playing,night:!!D.night,beat,notes:D.allNotes,pose:o,seg,io,cl,lerp,sideTables};
+    const r=ins.play(c)||{};
+    o={...o,...(r.pose||{}),under:r.under||'',over:r.over||''};
+    if(talkK>0.06){o.mouth='talkv';o.talk=talkK} /* 片尾說話時嘴型以配音為準 */
+    $('cat').innerHTML=Mascot2.draw({...o,size:ins.cat.size});
+    $('piano').innerHTML=ins.stage(c)+stageExtra();
+    if(r.note){const k=ins.cat.size/300;noteAt=[ins.cat.left+r.note[0]*k,ins.cat.top+r.note[1]*k]}
+  } else {
   $('cat').innerHTML=Mascot2.draw({...o,size:420});
   // 鋼琴與貓掌
   let svg=piano();
   // 手放在琴鍵上時，在鍵盤上補畫貓掌（手臂末端被琴身擋住）
   svg+=paw(L.x,L.y)+paw(R.x,R.y);
-  $('piano').innerHTML=svg;
+  $('piano').innerHTML=svg+stageExtra();
+  }
   // 音符：每個右手的音飄出一個
   const col=D.night?['#BFD8FF','#D9C8FF','#FFF1C1','#A8E6CF']:['#E1251B','#2E9E6A','#2463A8','#F5B82E'];
   let ns='';
-  D.rh.forEach((n,i)=>{const a=t-n[0];if(a<0||a>1.8)return;const x=KX(n[1])+(i%2?40:-30)+18*Math.sin(a*4+i);const y=560-170*oc(a/1.8);
+  D.rh.forEach((n,i)=>{const a=t-n[0];if(a<0||a>1.8)return;const x=(noteAt?noteAt[0]:KX(n[1]))+(i%2?40:-30)+18*Math.sin(a*4+i);const y=(noteAt?noteAt[1]:560)-170*oc(a/1.8);
     ns+=`<text x="${x}" y="${y}" font-size="${44+(i%3)*8}" fill="${col[i%4]}" opacity="${(1-a/1.8)*cl(a*6)}" font-family="'Segoe UI Symbol','Microsoft JhengHei','PingFang TC',sans-serif" text-anchor="middle">${i%3===1?'♫':'♪'}</text>`});
   $('notes').innerHTML=ns;
   // 標題

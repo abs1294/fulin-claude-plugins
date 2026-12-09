@@ -39,7 +39,7 @@ export const P = {
 }
 P.root = path.resolve(raw.root || path.dirname(file))
 P.work = path.join(P.root, 'out')
-P.brand = { hat: 'W', hatStyle: 'cap', hatColor: '', scripts: [], ...(raw.brand || {}) }
+P.brand = { hat: 'W', hatStyle: 'cap', hatColor: '', outfit: 'none', outfitColor: '', scripts: [], ...(raw.brand || {}) }
 // 配樂不隨工具附上，由專案自己準備（例如 YouTube 音樂庫的免費音樂）。
 // bed：片頭與內容段鋪底；outro：片尾。沒給的那一段改用程式合成的鋼琴（巴哈前奏曲／〈月光〉），內容段沒有鋪底音樂。
 // introHands／outroHands：大橘的手怎麼跟音樂對拍。auto 是自動找出錄音裡每個音的時間；

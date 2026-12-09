@@ -32,6 +32,8 @@ Windows 與 Mac 都能用。在 Claude Code 裡說「做教學影片」會帶出
 | `kit\cli\chapters.mjs` | 算 YouTube 章節時間 |
 | `kit\cli\init.mjs` | 在專案裡開工具資料夾：複製範本、產生轉到工具的短指令 |
 | `kit\audio.mjs` | 配樂：量響度自動調音量、找出每個音的時間讓大橘的手對拍 |
+| `kit\web\instruments.js` | 片頭片尾可以換的樂器（小提琴、大提琴、吉他、單簧管、薩克斯風、法國號）與加新樂器的介面 |
+| `客製指南.md` | 使用者想換帽子、衣服、配色、樂器、盆栽、相框時改哪裡的對照表與每種零件的規格 |
 | `kit\cli\mascot-pack.mjs` | 輸出大橘素材包（總覽圖、24 個動作的 png 與 svg、動作預覽影片） |
 | `kit\web\` | 畫面：包裝畫面、片頭片尾、大橘、預設的相框插畫 |
 | `assets\大橘角色設定.md` | 大橘的個性、台詞原則、24 個動作。背景故事每個專案可以自己寫，演法原則照用 |
@@ -46,8 +48,22 @@ Windows 與 Mac 都能用。在 Claude Code 裡說「做教學影片」會帶出
 | Node.js 18 以上 | 官網安裝 | `brew install node` |
 | ffmpeg、ffprobe | 下載後放進 PATH，或用環境變數 `FFMPEG`、`FFPROBE` 指到執行檔 | `brew install ffmpeg` |
 | Playwright | 專案前端已經裝好的那一份就可以；沒有就在工具資料夾 `npm i -D playwright` 再 `npx playwright install chromium` | 同左 |
-| Azure 語音服務金鑰 | 金鑰檔第一行金鑰、第二行區域，放在專案資料夾以外 | 同左 |
+| Azure 語音服務金鑰 | 自己申請，見下面「Azure 語音金鑰」 | 同左 |
 | 配樂 | 自己準備，見下面「配樂」 | 同左 |
+
+### Azure 語音金鑰
+
+配音用 Azure 的語音服務，金鑰每個人自己申請，不和別人共用，也不放進任何 repo。
+
+1. 用自己的帳號登入 Azure 入口網站（portal.azure.com），沒有訂用帳戶要先建一個。
+2. 建立資源，搜尋「語音服務」（Speech service），選訂用帳戶、資源群組、區域（例如 East Asia 或 Japan East），定價層選免費的 F0 就夠做教學影片。
+3. 建好之後打開資源，左邊選「金鑰與端點」，複製「金鑰 1」和「位置／區域」（例如 `eastasia`）。
+4. 在專案資料夾以外建一個文字檔，第一行貼金鑰、第二行貼區域，例如 `~/.keystores/<專案>/azure-speech.txt`。
+5. 在 `tutorial.config.mjs` 的 `keyFile` 寫這個檔的路徑；也可以用環境變數 `AZURE_SPEECH_KEYFILE` 指定。
+
+免費額度每個月有字數上限，做幾十支教學影片通常用不完；實際額度以 Azure 頁面為準。金鑰外洩時到同一頁按「重新產生」，舊的就失效。
+
+### 開始
 
 1. 開工具資料夾：`node <工具>/kit/cli/init.mjs <專案>/tools/tutorial`。會複製設定檔與範本，並產生 `tts.mjs`、`bumper.mjs`、`package.mjs`、`chapters.mjs` 這幾支短指令（自動找到這台電腦裝的工具，之後指令都在工具資料夾執行）。
 2. 改 `tutorial.config.mjs`：Playwright 在哪、系統網址、怎麼登入、成品放哪、帽子、片頭片尾的字、配樂。登入是唯一一定要自己寫的程式。
@@ -77,8 +93,15 @@ Windows 與 Mac 都能用。在 Claude Code 裡說「做教學影片」會帶出
 - `i18n`：做多語版本才需要。劇本一律用中文介面上的字找按鈕，錄其他語言時照對照表換字；`warn: true` 會把沒對到的字印出來，看到就補對照表，否則按鈕找不到。
 - `brand.scripts`：品牌圖。`window.Frame` 是相框照片與集數標題背景，要用 124×164 的座標（片頭推近相框的位置照這個大小算）；`window.Brand.badges()` 是琴身正面的徽章。不給就用預設的城市插畫、沒有徽章。
 - `brand.hat`、`brand.hatStyle`、`brand.hatColor`：大橘帽子上的字母、帽子款式、列車長帽的顏色。
+- `brand.outfit`、`brand.outfitColor`：大橘的衣服（白袍、背心、T 恤、圍巾、領結）與顏色。
+- `music.instrument`：大橘演奏的樂器（鋼琴、小提琴、大提琴、吉他、單簧管、薩克斯風、法國號），要和錄音的主奏樂器一樣。
+- `theme`：整體配色與字型。
 - `brand.texts`：每種語言片頭片尾的字，片尾台詞會用來配音。
 - `music`：配樂，見下面「配樂」。
+
+## 客製
+
+使用者想換帽子、配色、盆栽、相框、樂器這類要求，先查 `客製指南.md` 的對照表：哪些改設定就好、哪些要在專案的品牌檔寫零件、哪些還沒有介面。客製一律放在專案，不改工具本身。
 
 ## 已經調好、不要隨便改的地方
 

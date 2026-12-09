@@ -2,7 +2,7 @@
 //   back(t, 覆寫) 是大橘背對鏡頭、拿著剪刀還沒剪之前的樣子（t 是集數標題的秒數，片頭裡用負的秒數）
 //   scene(t) 回傳整個辦公室畫面（1920×1080，含盆栽與大橘），給片頭畫在相框裡
 (function () {
-  const OF = () => window.Office || window.DefaultOffice
+  const OF = () => ({ ...window.DefaultOffice, ...(window.Office || {}) })
   const fy = () => (OF().floor || 722) - 638 // 大橘的腳踩在辦公室地板線上
   function back(t, o = {}) {
     return { size: 300, bob: 2 * Math.abs(Math.sin(t * 2)), tilt: 3, sway: 6 * Math.sin(t * 2),

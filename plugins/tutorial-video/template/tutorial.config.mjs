@@ -52,7 +52,10 @@ export default {
     hat: 'A', // 大橘帽子上的字母
     hatStyle: 'cap', // 帽子款式：cap 紅色棒球帽（字母印在帽身）、conductor 列車長／機長帽（金框徽章、白色字母）
     // hatColor: '#E6290F', // 列車長帽的顏色，用專案的品牌色；不寫是深藍色
+    // outfit: 'coat', // 衣服：none 不穿（預設）、coat 白袍、vest 背心、tee T 恤、scarf 圍巾、bowtie 領結
+    // outfitColor: '#2F5C9E', // 衣服的顏色，不寫用各款預設的顏色
     // 品牌圖（選填）：設定 window.Frame（相框照片與集數標題背景，介面見工具的 kit\web\frame-default.js）與 window.Brand.badges()（琴身正面的徽章）
+    // 也可以在品牌檔裡加自己的帽子款式、換盆栽與擺飾，範例見 brand-example.js，規格見工具的「客製指南.md」
     scripts: [],
     // 片頭的風景循環影片（選填）：有的話片頭先播一輪風景加標題，沒有就是紅色布幕拉開
     // loop: 'assets/scenery_loop.mp4',
@@ -60,12 +63,17 @@ export default {
       zh: { loopTitle: ['系統名稱', '操作教學'], curtain: ['系統名稱', '操作教學'], kicker: '系統名稱', title: '謝謝收看', bye: '謝謝收看，我們下次見！' },
     },
   },
+  // 主題配色與字型（選填，只寫要換的）。全部的項目見工具的「客製指南.md」
+  // theme: { primary: '#12355B', accent: '#D7263D', ok: '#2E9E6A' },
   // 配樂：工具不附音樂，自己準備（例如 YouTube 音樂庫的免費音樂），路徑相對於這個資料夾。
   // bed 是片頭與內容段的鋪底（輕快、沒有人聲、兩分鐘以上的鋼琴曲最好），outro 是片尾（慢、安靜）。
   // 沒寫的那一段改用程式合成的鋼琴；音量會自動調到和原本調好的大小一樣，大橘的手會自動跟著每個音彈。
   // 選填：introPlay 片頭彈幾秒才推近相框（預設 7.7）、outroParams.play 片尾彈幾秒停手（預設 15.3）、bedGain／outroParams.gain 手動指定音量倍數
+  // instrument：大橘演奏的樂器，要和錄音裡的主奏樂器一樣。piano 鋼琴（預設）、violin 小提琴、cello 大提琴、guitar 吉他、
+  //   clarinet 單簧管、saxophone 薩克斯風、horn 法國號。片頭片尾不同時寫 { intro: 'guitar', outro: 'cello' }
   music: {
     bed: 'assets/music/bed.mp3',
     outro: 'assets/music/outro.mp3',
+    instrument: 'piano',
   },
 }

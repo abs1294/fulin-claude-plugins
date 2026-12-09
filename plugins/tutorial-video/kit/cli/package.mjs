@@ -67,7 +67,7 @@ const scenes = cues.map((c, i) => {
 const rs = meta.recap.say
 const recapItems = meta.recap.items.map((x) => ({ text: x.text, at: LEAD.recap + extra.recap.dur * Math.max(0, rs.indexOf(x.cue)) / rs.length }))
 const data = {
-  dur, lang, hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, act: ACT, introLead: LEAD.intro, kicker: meta.kicker, title: meta.title, tag: meta.tag, url: meta.url,
+  dur, lang, theme: P.theme || null, hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, outfit: P.brand.outfit, outfitColor: P.brand.outfitColor, act: ACT, introLead: LEAD.intro, kicker: meta.kicker, title: meta.title, tag: meta.tag, url: meta.url,
   flow: { ...common.flow, active: meta.stage },
   bubble: { intro: meta.intro.bubble, flow: meta.flowScene.bubble },
   scenes,

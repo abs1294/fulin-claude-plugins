@@ -16,7 +16,7 @@ const put = async (name, write) => {
   if (existsSync(f)) { kept.push(name); return }
   await write(f); made.push(name)
 }
-for (const f of ['tutorial.config.mjs', 'packaging-zh.mjs', 'record-example.mjs', 'voice.json']) await put(f, (to) => copyFile(path.join(KIT, 'template', f), to))
+for (const f of ['tutorial.config.mjs', 'packaging-zh.mjs', 'record-example.mjs', 'voice.json', 'brand-example.js']) await put(f, (to) => copyFile(path.join(KIT, 'template', f), to))
 
 // kit.mjs：找到工具在這台電腦的位置。順序是環境變數 TUTORIAL_KIT、已安裝的 plugin 最新版、開資料夾當時的位置
 await put('kit.mjs', (to) => writeFile(to, `// 教學影片工具的位置。要指定別的位置時設環境變數 TUTORIAL_KIT

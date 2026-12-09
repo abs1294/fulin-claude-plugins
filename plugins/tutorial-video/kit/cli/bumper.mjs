@@ -217,7 +217,8 @@ for (const mode of which === 'all' ? ['intro', 'outro'] : [which]) {
   let finalAt = toT(s.final)
   const ev = (list) => list.map(([b, m, d]) => [toT(b), m, (d || 0.5) * BEAT])
   let voice = null, env = null, dur
-  const data = { hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, mode, bpm: BPM, keys: s.keys, rh: ev(s.rh), lh: ev(s.lh), finalAt }
+  const instrument = typeof P.music.instrument === 'object' ? P.music.instrument[mode] : P.music.instrument
+  const data = { theme: P.theme || null, instrument: instrument || 'piano', hat: P.brand.hat, hatStyle: P.brand.hatStyle, hatColor: P.brand.hatColor, outfit: P.brand.outfit, outfitColor: P.brand.outfitColor, mode, bpm: BPM, keys: s.keys, rh: ev(s.rh), lh: ev(s.lh), finalAt }
   if (s.recording) {
     const sh = (l) => l.map(([t, m, d]) => [t + START, m, d])
     let tr, stop
