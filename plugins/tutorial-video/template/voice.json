@@ -1,0 +1,7 @@
+{
+  "說明": "配音設定。換聲音只要改這個檔，再重產配音、重錄、重新包裝。engine 填 azure 用 Azure 語音合成；填 files 表示不用合成，改用自己錄好的音檔（放在每支影片 audio 資料夾，檔名 00.mp3、01.mp3…，x_intro.mp3、x_flow.mp3、x_recap.mp3，片尾的放 out/bumper/outro_voice_files_<語言>.mp3）。voice 用 Azure 的多語聲音名稱，中英日都能用同一個聲音。",
+  "engine": "azure",
+  "voice": "en-US-BrianMultilingualNeural",
+  "pitch": "+12%",
+  "rate": "+4%"
+}

@@ -1,0 +1,9 @@
+{
+  "name": "tutorial-video",
+  "version": "0.1.0",
+  "description": "系統操作教學影片：Playwright 錄網頁畫面、Azure 配音、角色大橘帶著走的包裝（集數標題、流程圖卡、字幕、對話泡泡、後製局部放大、本集重點）、大橘彈鋼琴的片頭片尾（推近相框接辦公室、夜晚海邊）、多語版本、YouTube 章節。配樂由專案自己準備，音量與大橘的手自動對拍；Windows 與 Mac 都能用。",
+  "author": {
+    "name": "fulin"
+  },
+  "keywords": ["教學影片", "操作教學", "tutorial", "video", "playwright", "tts", "youtube", "章節", "大橘"]
+}

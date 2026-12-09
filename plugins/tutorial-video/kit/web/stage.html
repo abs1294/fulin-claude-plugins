@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<!-- 教學影片的包裝畫面（接在固定片頭之後、固定片尾之前）：
+     集數標題 → 流程圖卡 → 實拍操作 → 本集重點 → 天色變暗。
+     所有動畫都由 window.render(秒數) 算出，逐格截圖時才會準。實拍畫面由合成程式疊進 #view 的位置。
+     段落之間的銜接：
+       集數標題：背景是片頭推近相框後的整張大樓，畫面接得起來
+       標題 → 流程：整個畫面往左推，大橘走路帶過去
+       流程 → 實拍：這一集的那張階段卡放大變成瀏覽器視窗
+       實拍 → 重點：瀏覽器視窗縮成重點卡
+       預告結束：天色變暗、月亮升起，接月光的固定片尾 -->
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1920px;height:1080px;overflow:hidden;background:#F4F8F5;font-family:'Microsoft JhengHei','PingFang TC','Noto Sans CJK TC',sans-serif;color:#1E2A33}
+.scene{position:absolute;inset:0;display:none;overflow:hidden}
+.abs{position:absolute}
+.bubble{position:absolute;background:#fff;border:4px solid #1E2A33;border-radius:28px;padding:22px 30px;font-size:38px;font-weight:700;line-height:1.35;box-shadow:0 8px 0 rgba(30,42,51,.12);white-space:nowrap}
+.bubble .tail{position:absolute;width:34px;height:34px;background:#fff;border-right:4px solid #1E2A33;border-bottom:4px solid #1E2A33}
+.fade{position:absolute;inset:0;background:#F4F8F5;pointer-events:none;opacity:0}
+/* 集數標題、流程圖卡、本集重點的字幕條（實拍段用 #cap） */
+#gcap{position:absolute;left:0;right:0;top:964px;display:flex;justify-content:center;pointer-events:none;opacity:0;z-index:50}
+#gcap span{background:#12355B;color:#fff;font-size:34px;font-weight:700;border-radius:16px;padding:14px 34px;white-space:nowrap;box-shadow:0 10px 24px rgba(18,53,91,.18)}
+/* 集數標題 */
+#s1bg{position:absolute;inset:0}
+#s1veil{position:absolute;inset:0;background:linear-gradient(90deg,rgba(244,248,245,.92) 0,rgba(244,248,245,.8) 45%,rgba(244,248,245,.55) 100%)}
+#s1in{position:absolute;inset:0}
+#title1{left:1000px;top:320px}
+#title1 .k{font-size:44px;font-weight:700;color:#2E9E6A;letter-spacing:4px}
+#title1 .t{font-size:108px;font-weight:900;color:#12355B;line-height:1.15;margin-top:10px;white-space:nowrap}
+#title1 .s{display:inline-block;margin-top:28px;font-size:44px;font-weight:700;color:#fff;background:#D7263D;padding:10px 28px;border-radius:14px}
+/* 流程 */
+#s2in{position:absolute;inset:0}
+#s2 h2{position:absolute;left:0;right:0;top:110px;text-align:center;font-size:72px;font-weight:900;color:#12355B}
+#s2 h2 span{color:#2E9E6A}
+.card{position:absolute;top:300px;width:300px;height:330px;background:#fff;border-radius:32px;box-shadow:0 14px 30px rgba(18,53,91,.12);text-align:center;padding-top:36px}
+.card .num{position:absolute;top:-26px;left:50%;margin-left:-28px;width:56px;height:56px;border-radius:50%;background:#12355B;color:#fff;font-size:32px;font-weight:900;line-height:56px}
+.card .ic{width:150px;height:150px;margin:0 auto;border-radius:40px;display:flex;align-items:center;justify-content:center}
+.card .lb{font-size:44px;font-weight:900;margin-top:24px}
+.card .sb{font-size:26px;color:#5B6B77;margin-top:6px}
+.card .ring{position:absolute;inset:-10px;border:6px solid #D7263D;border-radius:40px;opacity:0}
+#here{position:absolute;top:668px;background:#D7263D;color:#fff;font-size:34px;font-weight:900;padding:8px 26px;border-radius:40px;white-space:nowrap}
+.morph{position:absolute;background:#fff;box-shadow:0 24px 60px rgba(18,53,91,.18);opacity:0}
+/* 實拍 */
+#win{left:28px;top:20px;width:1536px;height:904px;background:#fff;border-radius:18px;box-shadow:0 24px 60px rgba(18,53,91,.18);overflow:hidden}
+#wbar{height:40px;background:#E8EDF0;display:flex;align-items:center;padding:0 20px;gap:10px}
+#wbar i{width:14px;height:14px;border-radius:50%;display:block}
+#wbar .url{margin-left:24px;background:#fff;border-radius:8px;padding:3px 20px;font-size:19px;color:#5B6B77;width:640px;white-space:nowrap}
+#view{position:absolute;top:40px;left:0;width:1536px;height:864px;background:#fff}
+#cap{position:absolute;left:28px;top:940px;width:1536px;height:88px;background:#12355B;border-radius:18px;color:#fff;font-size:36px;font-weight:700;display:flex;align-items:center;padding:0 30px;white-space:nowrap}
+#cap b{background:#D7263D;border-radius:10px;padding:4px 18px;margin-right:24px;font-size:30px;flex:none}
+#head{left:1588px;top:26px;width:312px}
+#head .r{font-size:24px;font-weight:700;color:#2E9E6A;letter-spacing:2px}
+#head .e{font-size:37px;font-weight:900;color:#12355B;line-height:1.2;margin-top:6px}
+#head .n{display:inline-block;margin-top:12px;font-size:22px;font-weight:700;color:#fff;background:#D7263D;padding:4px 16px;border-radius:10px}
+#steps{left:1588px;top:196px;width:304px;display:flex;gap:5px;flex-wrap:wrap}
+#steps i{display:block;height:10px;flex:1;min-width:8px;border-radius:5px;background:#D5DDE2}
+#steps i.d{background:#2E9E6A}
+#steps i.c{background:#D7263D}
+/* 本集重點 */
+#rc{left:160px;top:120px;width:1180px;height:820px}
+#rc h3{font-size:64px;font-weight:900;color:#12355B;padding:56px 70px 0}
+#rc h3 span{color:#2E9E6A}
+#rc ul{list-style:none;padding:34px 70px 0}
+#rc li{display:flex;align-items:center;gap:28px;font-size:44px;font-weight:700;color:#1E2A33;height:104px;opacity:0}
+#rc li b{flex:none;width:68px;height:68px;border-radius:50%;background:#E6ECEF;color:#5B6B77;font-size:34px;display:flex;align-items:center;justify-content:center}
+#rc li.ok b{background:#2E9E6A;color:#fff}
+#chips{position:absolute;left:70px;bottom:50px;display:flex;gap:16px}
+#chips span{font-size:26px;font-weight:700;padding:8px 22px;border-radius:30px;background:#EEF2F4;color:#7A8893}
+#chips span.on{background:#DFF3E8;color:#23845A}
+/* 下集預告 */
+#s4sky{position:absolute;inset:0;opacity:0}
+#s4day{position:absolute;inset:0;background:radial-gradient(circle at 35% 55%,#E3F4EA 0,#F4F8F5 60%)}
+#end{left:940px;top:370px}
+#end .a{font-size:40px;font-weight:700;color:#2E9E6A}
+#end .b{font-size:92px;font-weight:900;color:#12355B;margin-top:8px;white-space:nowrap}
+#end .c{font-size:34px;color:#5B6B77;margin-top:18px}
+</style></head><body>
+
+<div class="scene" id="s1">
+  <div id="s1bg"></div><div id="s1office" class="abs" style="inset:0;opacity:0"><div id="s1room"></div><div id="s1bonsai"></div><svg id="s1leaf" class="abs" style="left:0;top:0" width="1920" height="1080"></svg><div id="m1s" class="abs"></div></div><div id="s1veil"></div>
+  <div id="s1in">
+    <div id="m1" class="abs"></div>
+    <div id="b1" class="bubble" style="left:620px;top:150px"><span></span><div class="tail" style="left:60px;bottom:-21px;transform:rotate(45deg)"></div></div>
+    <div id="title1" class="abs"><div class="k"></div><div class="t"></div><div class="s"></div></div>
+  </div>
+</div>
+
+<div class="scene" id="s2">
+  <div id="s2in">
+    <h2 id="h2"></h2>
+    <svg id="arrows" class="abs" style="left:0;top:0" width="1920" height="1080"></svg>
+    <div id="cards"></div>
+    <div id="here"></div>
+    <div id="m2" class="abs"></div>
+    <div id="b2" class="bubble" style="right:330px;top:840px;font-size:32px;padding:16px 24px"><span></span><div class="tail" style="right:30px;bottom:-21px;transform:rotate(45deg)"></div></div>
+  </div>
+  <div class="morph" id="mo2"></div>
+</div>
+
+<div class="scene" id="s3">
+  <div id="win" class="abs">
+    <div id="wbar"><i style="background:#F2726B"></i><i style="background:#F5C04F"></i><i style="background:#5FC676"></i><div class="url" id="url"></div></div>
+    <div id="view"></div>
+  </div>
+  <div id="s3ui">
+    <div id="cap"><b id="capb"></b><span id="capt"></span></div>
+    <div id="head" class="abs"><div class="r"></div><div class="e"></div><div class="n"></div></div>
+    <div id="steps" class="abs"></div>
+    <div id="m3" class="abs"></div>
+    <div id="b3" class="bubble" data-wrap="10" style="left:1580px;top:440px;font-size:28px;padding:16px 18px;white-space:normal;width:324px"><span></span><div class="tail" style="left:140px;bottom:-21px;transform:rotate(45deg)"></div></div>
+  </div>
+</div>
+
+<div class="scene" id="s5">
+  <div class="morph" id="mo5"></div>
+  <div id="rc" class="abs"><h3 id="rch"></h3><ul id="rcl"></ul><div id="chips"></div></div>
+  <div id="m5" class="abs"></div>
+  <div id="b5" class="bubble" style="left:1380px;top:250px;font-size:32px;padding:16px 24px"><span></span><div class="tail" style="left:120px;bottom:-21px;transform:rotate(45deg)"></div></div>
+  <div class="fade" id="f5"></div>
+</div>
+
+<div class="scene" id="s4">
+  <div id="s4day"></div>
+  <svg id="s4sky" width="1920" height="1080"></svg>
+    <div class="fade" id="f4"></div>
+</div>
+
+<div id="gcap"><span></span></div>
+
+<script src="mascot2.js"></script>
+<script src="frame-default.js"></script>
+<script src="office-default.js"></script>
+<!-- 專案的品牌圖（window.Frame：相框照片與集數標題背景）由包裝程式在 setup 之前載入，沒有就用預設的插畫 -->
+<script>
+const $=id=>document.getElementById(id);
+const cl=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
+const seg=(t,a,b)=>cl((t-a)/(b-a));
+const io=x=>x<.5?2*x*x:1-Math.pow(-2*x+2,2)/2;
+const ob=x=>{const c1=1.70158,c3=c1+1;return 1+c3*Math.pow(x-1,3)+c1*Math.pow(x-1,2)};
+const oc=x=>1-Math.pow(1-x,3);
+const lerp=(a,b,p)=>a+(b-a)*p;
+const mix=(c1,c2,p)=>{const h=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16));const a=h(c1),b=h(c2);return'#'+a.map((v,i)=>Math.round(lerp(v,b[i],p)).toString(16).padStart(2,'0')).join('')};
+
+// 大橘：每一格依動作名稱、經過時間畫出來；有配音音量資料時，嘴巴照這一格的音量開合
+function cat(id,name,t,lt,speaking,size=300){
+  const k=D.env?(D.env[Math.min(D.env.length-1,Math.round(window.__g*25))]||0):speaking;
+  $(id).innerHTML=Mascot2.draw({...Mascot2.pose(name,t,lt,k),size})}
+// 標題的寬度：中文一個字算 1，英文字母比較窄算 0.6。英文標題在右欄可以折成兩行
+function wlen(s){let n=0;for(const ch of s)n+=ch.charCodeAt(0)>0x2E80?1:0.6;return Math.max(1,n)}
+// 對話泡泡：彈出後逐字打出來
+// 泡泡比較窄的時候（data-wrap 是一行放得下的字數），超過就在逗號後面換行，不讓它斷在奇怪的地方
+function type(el,txt,p){const s=txt.slice(0,Math.round(txt.length*cl(p))),sp=el.querySelector('span');if(el.dataset.wrap&&txt.length>Number(el.dataset.wrap)&&txt.includes('，'))sp.innerHTML=s.replace('，','，<br>');else sp.textContent=s}
+function bub(id,show,txt,tp,origin='20% 100%'){const b=$(id);const s=ob(cl(show));b.style.opacity=cl(show*3);b.style.transform=`scale(${0.6+0.4*s})`;b.style.transformOrigin=origin;type(b,txt,tp)}
+// 白色圓角框從一個位置變形到另一個位置
+function morph(el,from,to,p,r0=32,r1=18){
+  const q=io(cl(p));const v=k=>lerp(from[k],to[k],q);
+  el.style.cssText=`left:${v(0)}px;top:${v(1)}px;width:${v(2)}px;height:${v(3)}px;border-radius:${lerp(r0,r1,q)}px;opacity:${p>0&&p<1?1:0}`;
+}
+
+const ICONS={
+ assign:'<rect x="18" y="10" width="44" height="58" rx="8" fill="none" stroke="C" stroke-width="6"/><rect x="28" y="4" width="24" height="12" rx="4" fill="C"/><path d="M30 40 h22 M44 31 l9 9 -9 9" stroke="C" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+ fill:'<path d="M16 62 L20 46 L52 14 L64 26 L32 58 Z" fill="none" stroke="C" stroke-width="6" stroke-linejoin="round"/><path d="M14 70 h50" stroke="C" stroke-width="6" stroke-linecap="round"/>',
+ send:'<path d="M10 38 L68 12 L52 68 L38 46 Z" fill="none" stroke="C" stroke-width="6" stroke-linejoin="round"/><path d="M38 46 L68 12" stroke="C" stroke-width="6" stroke-linecap="round"/>',
+ approve:'<path d="M40 6 L66 16 V38 C66 54 54 66 40 72 C26 66 14 54 14 38 V16 Z" fill="none" stroke="C" stroke-width="6" stroke-linejoin="round"/><path d="M28 39 l9 9 16 -18" stroke="C" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'};
+const TONE=[['#E2EEFB','#2463A8'],['#FFF1DC','#C77A12'],['#DFF3E8','#23845A'],['#FBE3E6','#D7263D']];
+const WIN=[28,20,1536,904], RC=[160,120,1180,820];
+// 流程圖卡：卡片寬 300、間距 100，依張數置中（四張時第一張在 210）
+let NC=4, X0=210;
+const FR=()=>window.Frame||window.DefaultFrame;
+const OF=()=>window.Office||window.DefaultOffice;
+
+let D=null, ST=null;
+window.setup=function(data){
+  window.HAT_LETTER=data.hat||'W'; window.HAT_STYLE=data.hatStyle||'cap'; window.HAT_COLOR=data.hatColor||''; /* 帽子上的字與款式，由專案設定 */
+  D=data;
+  const a=D.dur; ST={intro:0,flow:a.intro,main:a.intro+a.flow,recap:a.intro+a.flow+a.main,outro:a.intro+a.flow+a.main+a.recap};
+  ST.end=ST.outro+a.outro; window.DUR=ST.end;
+  $('s1bg').innerHTML=FR().full(false);
+  /* 開場小戲：大橘在大樓某一層的辦公室修剪盆栽（D.act 沒給就是舊的直接揮手） */
+  if(D.act){$('s1room').innerHTML=OF().full(FR().art(false,'O'));$('s1bg').style.transformOrigin=(FR().zoomTo||[960,480]).map(v=>v+'px').join(' ');
+    $('s1veil').style.background='linear-gradient(90deg,rgba(243,237,227,0) 0,rgba(243,237,227,0) 46%,rgba(243,237,227,.6) 60%,rgba(243,237,227,.75) 100%)'}
+  NC=D.flow.cards.length; X0=960-(NC*400-100)/2;
+  if(D.lang==='ja')document.body.style.fontFamily="'Yu Gothic UI','Meiryo','Hiragino Sans','Hiragino Kaku Gothic ProN','Microsoft JhengHei','PingFang TC',sans-serif";
+  const t1=$('title1'); t1.querySelector('.k').textContent=D.kicker; t1.querySelector('.t').textContent=D.title;t1.querySelector('.t').style.fontSize=Math.min(108,Math.floor(880/wlen(D.title)))+'px'; /* 標題字數多的時候縮小，不要超出畫面 */ t1.querySelector('.s').textContent=D.tag;
+  $('h2').innerHTML=D.flow.heading;
+  /* 卡片圖示：icon 用內建的名稱（assign、fill、send、approve），或用 svg 直接給 80×80 的圖，顏色寫 C 會換成卡片的主色 */
+  $('cards').innerHTML=D.flow.cards.map((c,i)=>{const T=TONE[i%TONE.length];return `<div class="card" id="c${i}" style="left:${X0+i*400}px"><div class="ring" id="r${i}"></div><div class="num">${i+1}</div><div class="ic" style="background:${T[0]}"><svg width="96" height="96" viewBox="0 0 80 80">${(c.svg||ICONS[c.icon]||'').replaceAll('"C"','"'+T[1]+'"')}</svg></div><div class="lb" style="color:${T[1]}">${c.label}</div><div class="sb">${c.sub}</div></div>`}).join('');
+  $('arrows').innerHTML=Array.from({length:NC-1},(_,i)=>`<path id="ar${i}" d="M${X0+315+i*400} 465 H${X0+385+i*400} M${X0+371+i*400} 451 L${X0+387+i*400} 465 L${X0+371+i*400} 479" stroke="#9AA7B0" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>`).join('');
+  $('here').textContent=D.flow.here;
+  $('url').textContent=D.url;
+  const h=$('head'); h.querySelector('.r').textContent=D.kicker; h.querySelector('.e').textContent=D.title;if(wlen(D.title)!==D.title.length&&wlen(D.title)>9){h.querySelector('.e').style.fontSize='27px';h.querySelector('.e').style.whiteSpace='normal'}else{h.querySelector('.e').style.fontSize=Math.min(37,Math.floor(310/wlen(D.title)))+'px';h.querySelector('.e').style.whiteSpace='nowrap'} h.querySelector('.n').textContent=D.tag;
+  $('steps').innerHTML=D.scenes.map(()=>'<i></i>').join('');
+  $('rch').innerHTML=D.recap.heading;
+  $('rcl').innerHTML=D.recap.items.map((x,i)=>`<li id="ri${i}"><b>${i+1}</b>${x.text}</li>`).join('');
+  $('chips').innerHTML=D.flow.cards.map((c,i)=>`<span id="ch${i}">${[].concat(D.flow.active).includes(i)?'✓ ':''}${c.label}</span>`).join('');
+  render(0);
+};
+
+// 集數標題：背景是整張的大樓（和片頭最後一格一樣），白色薄紗慢慢蓋上去讓字看得清楚
+function s1(t){
+  if(D.act) return s1act(t);
+  const d=D.dur.intro, out=seg(t,d-0.8,d);
+  $('s1veil').style.opacity=Math.min(1,io(seg(t,0.1,0.9))+out);
+  const pop=ob(seg(t,0.3,1.1));
+  const walking=out>0;
+  $('m1').style.cssText=`left:240px;top:${330+(1-pop)*720}px;transform:scale(1.55);transform-origin:50% 100%`;
+  cat('m1',walking?'walk':'wave',t,walking?t-(d-0.8):t,walking?0:undefined);
+  bub('b1',seg(t,1.0,1.4)*(1-seg(t,d-1.0,d-0.8)),D.bubble.intro,seg(t,1.2,2.8));
+  const tt=$('title1');const p=oc(seg(t,1.6,2.4));
+  tt.style.opacity=p;tt.style.transform=`translateX(${(1-p)*120}px)`;
+  const s=tt.querySelector('.s');s.style.transform=`scale(${ob(seg(t,2.3,2.9))})`;s.style.transformOrigin='0 50%';
+  // 往左推出畫面
+  $('s1in').style.transform=`translateX(${-io(out)*1920}px)`;
+}
+// 開場小戲：鏡頭從大樓推進某一層，大橘背對鏡頭修剪盆栽，剪三下（最後一下剪掉亂長的枝條），
+// 把剪刀放到窗台上、跳起來轉身，轉過來後剪刀消失，開心地笑，接著才開口打招呼、標題滑進來
+function s1act(t){
+  const A=D.act, L0=D.introLead, d=D.dur.intro, out=seg(t,d-0.8,d);
+  // 片頭推近相框後最後一格已經換成辦公室，這裡第一格就是辦公室，和片頭最後一格一樣
+  $('s1bg').style.display='none';
+  const ofa=1; $('s1office').style.opacity=ofa;
+  const last=A.snips[A.snips.length-1];
+  $('s1bonsai').innerHTML=OF().bonsai(seg(t,last,last+1.1));
+  // 每剪一下掉兩片葉子
+  const [tx,ty]=OF().tip; let lv='';
+  A.snips.forEach((sn,i)=>[0,1].forEach(k=>{const u=(t-sn)/1.3;if(u<=0||u>=1)return;
+    const x=tx+(k?18:-6)+(k?1:-1)*14*Math.sin(u*9+i),y=ty+8+270*u*u;
+    lv+=`<ellipse cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="9" ry="5" transform="rotate(${(u*300+i*40+k*90).toFixed(0)} ${x.toFixed(1)} ${y.toFixed(1)})" fill="${k?'#4FA35D':'#3E8E4E'}" opacity="${(1-seg(u,0.75,1)).toFixed(2)}"/>`}));
+  $('s1leaf').innerHTML=lv;
+  $('s1veil').style.opacity=Math.min(1,seg(t,L0+0.2,L0+1.0)+out);
+  const tb=A.turn, te=A.turn+A.turnDur, m=$('m1'), fy=(OF().floor||722)-638; /* 大橘的腳踩在辦公室地板線上 */
+  $('b1').style.top=(150+fy)+'px';
+  // 剪刀放到窗台上（和大橘同一套座標，畫在背景層），大橘轉過來之後縮小淡出，打招呼時畫面上不留剪刀
+  const SC={x:288,y:236,ang:4};
+  const ms=$('m1s'); ms.style.cssText=`left:240px;top:${330+fy}px;transform:scale(1.55);transform-origin:50% 100%;width:300px;height:348px`;
+  const gone=io(seg(t,te,te+0.35));
+  ms.innerHTML=t>=A.put&&gone<1?`<svg width="300" height="348" viewBox="0 0 300 348" style="overflow:visible"><g opacity="${(1-gone).toFixed(2)}" transform="translate(${SC.x} ${SC.y}) scale(${(1-0.7*gone).toFixed(3)}) translate(${-SC.x} ${-SC.y})">${Mascot2.scissors(SC.x,SC.y,SC.ang,0)}</g></svg>`:'';
+  let sx=1, hop=0;
+  const AW={L:[124,246,'down'],R:[250,190,'down']};
+  if(t<tb){
+    // 剪刀：剪下去之前慢慢張開，剪的那一刻很快合起來；剪完把剪刀放到窗台上，手收回來
+    let op=0, lift=0;
+    A.snips.forEach((sn,i)=>{if(t>=sn-0.5&&t<sn)op=t<sn-0.12?io(seg(t,sn-0.5,sn-0.12)):1-seg(t,sn-0.12,sn); if(t>=sn-0.7&&t<sn+0.3)lift=[0,-6,-16][i%3]});
+    const put=io(seg(t,last+0.25,A.put)), back=io(seg(t,A.put+0.05,tb));
+    const hx=lerp(lerp(290+3*Math.sin(t*1.3),SC.x,put),250,back), hy=lerp(lerp(166+4*op+lift,SC.y,put),266,back);
+    m.innerHTML=Mascot2.drawBack({size:300,bob:2*Math.abs(Math.sin(t*2)),tilt:3+3*put*(1-back),sway:6*Math.sin(t*2),
+      hands:{L:[176,190,'down'],R:[hx,hy,'down']},scissors:t<A.put?{ang:lerp(-24,SC.ang,put),open:op}:null});
+  }else if(t<te){
+    // 轉身：從背面經過側面轉到正面，臉、帽簷、耳朵、尾巴繞著身體移動；起跳前先蹲一下
+    const p=seg(t,tb,te), q=io(p);
+    hop=16*Math.sin(Math.PI*p);
+    const o=Mascot2.pose('hello',t,0,0);
+    m.innerHTML=Mascot2.drawTurn({...o,size:300,turn:180+180*q,squash:0.05*Math.sin(Math.PI*seg(p,0,0.25))+0.04*Math.sin(Math.PI*seg(p,0.8,1)),
+      hands:{L:[lerp(176,AW.L[0],q),lerp(190,AW.L[1],q),'down'],R:[lerp(250,AW.R[0],q),lerp(266,AW.R[1],q),'down']}});
+  }else if(out>0) cat('m1','walk',t,t-(d-0.8),0);
+  else cat('m1','hello',t,t-te);
+  m.style.cssText=`left:240px;top:${330+fy-hop}px;transform:scale(${(1.55*Math.max(0.04,sx)).toFixed(3)},1.55);transform-origin:50% 100%;opacity:${ofa}`;
+  bub('b1',seg(t,L0-0.2,L0+0.2)*(1-seg(t,d-1.0,d-0.8)),D.bubble.intro,seg(t,L0,L0+1.6));
+  const tt=$('title1');const p=oc(seg(t,L0+0.4,L0+1.2));
+  tt.style.opacity=p;tt.style.transform=`translateX(${(1-p)*120}px)`;
+  const s=tt.querySelector('.s');s.style.transform=`scale(${ob(seg(t,L0+1.1,L0+1.7))})`;s.style.transformOrigin='0 50%';
+  $('s1in').style.transform=`translateX(${-io(out)*1920}px)`;
+}
+function s2(t){
+  const d=D.dur.flow, acts=[].concat(D.flow.active), act=acts[0], M=0.8; /* 一集可以橫跨兩個階段：兩張卡都亮，放大成視窗的是第一張 */
+  // 從右邊推進來
+  $('s2in').style.transform=`translateX(${(1-io(seg(t,0,0.8)))*1920}px)`;
+  const leave=seg(t,d-M,d);
+  $('h2').style.opacity=seg(t,0.2,0.6)*(1-leave);
+  for(let i=0;i<NC;i++){const p=seg(t,0.6+i*0.6,1.1+i*0.6);const c=$('c'+i);
+    const on=acts.includes(i);const dim=on?1:lerp(1,0.45,seg(t,3.4,4.0));
+    c.style.opacity=cl(p*3)*dim*(i===act?(leave>0.05?0:1):(1-leave));
+    c.style.transform=`scale(${ob(p)*(on?1+0.06*io(seg(t,3.4,4.0)):1)}) translateY(${Math.sin(Math.max(0,t-1-i*0.6)*2.2)*4}px)`;
+    $('r'+i).style.opacity=on?seg(t,3.4,3.8)*(0.6+0.4*Math.abs(Math.sin(t*4))):0;}
+  for(let i=0;i<NC-1;i++){$('ar'+i).setAttribute('stroke-dashoffset',100*(1-io(seg(t,1.0+i*0.6,1.35+i*0.6))));$('ar'+i).style.opacity=1-leave}
+  const hp=seg(t,3.7,4.1);const he=$('here');he.style.left=(X0+150+acts.reduce((a,b)=>a+b,0)/acts.length*400)+'px';he.style.opacity=cl(hp*3)*(1-leave);he.style.transform=`translateX(-50%) scale(${ob(hp)}) rotate(-4deg)`;
+  const mp=oc(seg(t,2.4,3.0));
+  $('m2').style.cssText=`left:1615px;top:${770+(1-mp)*340}px;transform:scale(.72);transform-origin:50% 0;opacity:${1-leave}`;
+  cat('m2',t<2.9?'idle':'point',t,t<2.9?t:t-2.9);
+  bub('b2',seg(t,3.0,3.3)*(1-leave),D.bubble.flow,seg(t,3.1,4.4),'90% 100%');
+  // 這一集的階段卡放大成瀏覽器視窗
+  const cx=X0+act*400; morph($('mo2'),[cx,300,300,330],WIN,leave<=0?0:Math.min(0.999,leave),32,18);
+}
+function s3(t){
+  const d=D.dur.main;
+  $('win').style.opacity=1;$('win').style.transform='none';
+  const ui=seg(t,0.2,0.7)*(1-seg(t,d-0.5,d-0.1));
+  $('s3ui').style.opacity=ui;
+  let k=0; for(let i=0;i<D.scenes.length;i++) if(t>=D.scenes[i].start) k=i;
+  const sc=D.scenes[k];
+  [...$('steps').children].forEach((el,i)=>el.className=i<k?'d':i===k?'c':'');
+  let line=null; for(const c of sc.lines) if(t>=c.a&&t<c.b) line=c;
+  if(!line&&t>=sc.start) line=sc.lines.filter(c=>t>=c.b).pop()||null;
+  if(t<D.scenes[0].start){$('capb').textContent=D.scenes[0].tag;$('capt').textContent='';}
+  else{$('capb').textContent=sc.tag;$('capt').textContent=line?line.text:'';$('capt').style.opacity=line?seg(t,line.a,line.a+0.2):0;}
+  const mp=ob(seg(t,0.3,1.0));
+  $('m3').style.cssText=`left:1592px;top:${650+(1-mp)*520}px;transform:scale(.88);transform-origin:50% 0`;
+  const before=t<D.scenes[0].start;
+  cat('m3',before?'wave':(sc.pose||'point'),t,before?t:t-sc.start);
+  const bs=seg(t,sc.start,sc.start+0.3)*(1-seg(t,sc.end-0.5,sc.end-0.15));
+  bub('b3',before?0:(k===D.scenes.length-1?seg(t,sc.start,sc.start+0.3):bs),sc.bubble,seg(t,sc.start+0.1,sc.start+0.1+Math.max(0.8,sc.bubble.length*0.09)));
+}
+// 本集重點：瀏覽器視窗縮成重點卡，條列這一集的步驟，旁白講到哪一步就打勾
+function s5(t){
+  const d=D.dur.recap;
+  morph($('mo5'),WIN,RC,t<0.7?Math.max(0.001,t/0.7):1,18,36);
+  const rc=$('rc'),show=seg(t,0.6,0.9);
+  rc.style.opacity=show;rc.style.background='#fff';rc.style.borderRadius='36px';rc.style.boxShadow='0 24px 60px rgba(18,53,91,.14)';
+  $('rch').style.opacity=seg(t,0.8,1.2);
+  D.recap.items.forEach((x,i)=>{const li=$('ri'+i),p=seg(t,x.at,x.at+0.35);li.style.opacity=p;li.style.transform=`translateX(${(1-oc(p))*40}px)`;li.className=t>x.at+0.4?'ok':'';li.querySelector('b').textContent=t>x.at+0.4?'✓':String(i+1)});
+  $('chips').style.opacity=seg(t,D.recap.chipsAt,D.recap.chipsAt+0.4);
+  const mp=ob(seg(t,0.8,1.5));
+  $('m5').style.cssText=`left:1420px;top:${520+(1-mp)*560}px;transform:scale(1.15);transform-origin:50% 0`;
+  const pose=t<D.recap.items[D.recap.items.length-1].at+0.6?'nod':'thumb';
+  cat('m5',pose,t,pose==='thumb'?t-(D.recap.items[D.recap.items.length-1].at+0.6):t);
+  bub('b5',seg(t,1.2,1.5)*(1-seg(t,d-0.6,d-0.3)),D.recap.bubble,seg(t,1.3,2.3));
+  $('f5').style.opacity=seg(t,d-0.4,d);
+}
+// 本集重點之後：天色變暗、星星出現、月亮從右下方升起，停在和片尾相同的位置，再淡到夜空的深藍接固定片尾
+function s4(t){
+  const d=D.dur.outro, nightAt=0.1, n=io(seg(t,nightAt,nightAt+1.6));
+  $('s4day').style.opacity=1-n;
+  const sky=$('s4sky');sky.style.opacity=n;
+  let seed=5;const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647};
+  let stars='';for(let i=0;i<60;i++){const x=rnd()*1920,y=rnd()*600,r=0.8+rnd()*2,ph=rnd()*6;if(Math.hypot(x-1560,y-210)<160)continue;stars+=`<circle cx="${x.toFixed(0)}" cy="${y.toFixed(0)}" r="${r.toFixed(1)}" fill="#FFF8E1" opacity="${(seg(t,nightAt+0.6+ph*0.08,nightAt+1.4+ph*0.08)*(0.4+0.5*Math.abs(Math.sin(t*1.3+ph)))).toFixed(2)}"/>`}
+  const mq=io(seg(t,nightAt+0.2,nightAt+2.0)),mx=lerp(1840,1560,mq),my=lerp(420,210,mq);
+  sky.innerHTML=`<defs><linearGradient id="ng" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0B1A3A"/><stop offset=".55" stop-color="#14284F"/><stop offset="1" stop-color="#1E3560"/></linearGradient><radialGradient id="mg"><stop offset="0" stop-color="#FFF6D8" stop-opacity=".55"/><stop offset="1" stop-color="#FFF6D8" stop-opacity="0"/></radialGradient></defs>
+    <rect width="1920" height="1080" fill="url(#ng)"/>${stars}<circle cx="${mx}" cy="${my}" r="150" fill="url(#mg)"/><circle cx="${mx}" cy="${my}" r="78" fill="#FFF3CF"/>`;
+  const f=$('f4');f.style.background='#0B1A3A';f.style.opacity=seg(t,d-0.4,d);
+}
+window.render=function(g){
+  if(!D) return;
+  window.__g=g;
+  const S=[[ST.intro,ST.flow,s1,'s1'],[ST.flow,ST.main,s2,'s2'],[ST.main,ST.recap,s3,'s3'],[ST.recap,ST.outro,s5,'s5'],[ST.outro,ST.end,s4,'s4']];
+  for(const [a,b,f,id] of S){const on=g>=a&&g<b||(id==='s4'&&g>=b);$(id).style.display=on?'block':'none';if(on)f(g-a)}
+  // 字幕條：旁白講到哪一句就顯示哪一句，講完多留一下，段落結束前淡出
+  let cap=null,op=0;
+  for(const [k,a,b] of [['intro',ST.intro,ST.flow],['flow',ST.flow,ST.main],['recap',ST.recap,ST.outro]]){
+    if(g<a||g>=b||!D.caps) continue;
+    const t=g-a,L=D.caps[k],last=L[L.length-1];
+    cap=L.find(c=>t>=c.a&&t<c.b)||(t>=last.b&&t<last.b+0.6?last:null);
+    if(cap) op=Math.min(seg(t,cap.a,cap.a+0.15),1-seg(t,last.b+0.3,last.b+0.6),1-seg(g,b-0.8,b-0.5));
+  }
+  const gc=$('gcap'); gc.style.opacity=cap?op:0; if(cap) gc.firstElementChild.textContent=cap.text;
+};
+</script></body></html>

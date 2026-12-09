@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<!-- 大橘的表情動作總覽；網址加上 play 參數會變成單隻輪播，給輸出動作預覽影片用；hat 參數是帽子上的字 -->
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1920px;background:#F4F8F5;font-family:'Microsoft JhengHei','PingFang TC','Noto Sans CJK TC',sans-serif;color:#1E2A33;padding:50px 56px 56px}
+h1{font-size:54px;font-weight:900;color:#12355B}
+h1 span{color:#2E9E6A}
+.sub{font-size:24px;color:#5B6B77;margin-top:6px}
+h2{font-size:32px;font-weight:900;color:#12355B;margin:32px 0 16px}
+.grid{display:grid;grid-template-columns:repeat(6,1fr);gap:20px}
+.card{background:#fff;border-radius:26px;box-shadow:0 10px 24px rgba(18,53,91,.10);padding:26px 8px 16px;text-align:center}
+.m{height:262px;display:flex;align-items:flex-end;justify-content:center}
+.lb{font-size:27px;font-weight:900;color:#12355B;margin-top:10px}
+.us{font-size:17px;color:#5B6B77;margin-top:3px;line-height:1.35;min-height:46px;padding:0 6px}
+body.play{width:1280px;height:720px;padding:0;overflow:hidden;background:radial-gradient(circle at 40% 55%,#E3F4EA 0,#F4F8F5 60%)}
+body.play>*{display:none}
+#stage{display:none}
+body.play #stage{display:block;position:absolute;inset:0}
+#one{position:absolute;left:150px;top:150px}
+#name{position:absolute;left:640px;top:270px;font-size:84px;font-weight:900;color:#12355B}
+#note{position:absolute;left:644px;top:390px;font-size:34px;color:#5B6B77}
+#no{position:absolute;left:644px;top:220px;font-size:30px;font-weight:700;color:#2E9E6A}
+</style></head><body>
+<h1>大橘 <span>表情與動作</span></h1>
+<div class="sub">每個表情配一個專屬的肢體動作。手、腳、尾巴都有各自的動作；影片裡會動：揮手、踏步、踢腿、尾巴搖擺、眨眼</div>
+<h2>教學時用</h2>
+<div class="grid" id="g1"></div>
+<h2>幽默動作</h2>
+<div class="grid" id="g3"></div>
+<h2>招牌動作</h2>
+<div class="grid" id="g2"></div>
+<div id="stage"><div id="one"></div><div id="no"></div><div id="name"></div><div id="note"></div></div>
+<script src="mascot2.js"></script>
+<script>
+/* 帽子上的字由網址的 hat 參數指定（素材包工具會帶專案設定的字） */
+window.HAT_LETTER=new URLSearchParams(location.search).get('hat')||'W';
+window.HAT_STYLE=new URLSearchParams(location.search).get('hatStyle')||'cap';
+window.HAT_COLOR=new URLSearchParams(location.search).get('hatColor')||'';
+const TEACH=['idle','talk','wave','point','pointUp','notice','think','nod','thumb','encourage','cheer','comfort','oops','sad','proud'];
+const FUN=['dance','walk','balance','tailPoint','slip'];
+const SIGN=['audit','nap','box','snack'];
+const P=Mascot2.POSES;
+const card=(k)=>`<div class="card"><div class="m">${Mascot2.draw({...Mascot2.pose(k,0.35,9,false),size:215})}</div><div class="lb">${P[k].label}</div><div class="us">${P[k].note}</div></div>`;
+document.getElementById('g1').innerHTML=TEACH.map(card).join('');
+document.getElementById('g3').innerHTML=FUN.map(card).join('');
+document.getElementById('g2').innerHTML=SIGN.map(card).join('');
+// 輪播：每個動作 2.6 秒
+const ALL=[...TEACH,...FUN,...SIGN], EACH=2.6;
+window.DUR=ALL.length*EACH;
+window.render=function(t){
+  const i=Math.min(ALL.length-1,Math.floor(t/EACH)), k=ALL[i], lt=t-i*EACH;
+  const talking=k==='talk';
+  document.getElementById('one').innerHTML=Mascot2.draw({...Mascot2.pose(k,t,lt,talking),size:400});
+  document.getElementById('no').textContent=`${String(i+1).padStart(2,'0')} / ${ALL.length}`;
+  document.getElementById('name').textContent=P[k].label;
+  document.getElementById('note').textContent=P[k].note;
+};
+if(location.search.includes('play')){document.body.className='play';render(0)}
+</script></body></html>

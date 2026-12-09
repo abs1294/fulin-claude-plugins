@@ -84,6 +84,11 @@
       "name": "longshot",
       "source": "./plugins/longshot",
       "description": "網頁長截圖：Chrome 目前分頁（含要登入的後台）自動另存、離線截成整張長圖、截完刪檔；內層捲動自動撐開；零相依，支援 macOS／Windows。"
+    },
+    {
+      "name": "tutorial-video",
+      "source": "./plugins/tutorial-video",
+      "description": "系統操作教學影片：錄網頁畫面、配音、角色大橘帶著走的包裝、大橘彈鋼琴的片頭片尾、多語版本、YouTube 章節；配樂自備、自動對拍，Windows 與 Mac 都能用。"
     }
   ]
 }
