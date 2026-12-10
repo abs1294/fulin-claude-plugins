@@ -136,6 +136,31 @@ try {
   const two = spawnSync(process.execPath, ['-e', 'const {spawn}=require("child_process");let d=0;for(let i=0;i<6;i++)spawn(process.execPath,["-e","require(process.env.L).collect()"],{env:Object.assign({},process.env,{L:' + JSON.stringify(LIB) + '}),stdio:"ignore"}).on("exit",()=>{if(++d===6)process.exit(0)});'], { env, encoding: 'utf8', timeout: 60000 });
   run(); x = all(); check(two.status === 0 && x.filter((y) => /^p\d/.test(y.id || '')).length === 30 && x.length === n1 + 30 && !x.some((y) => y.bad), 'six at once', [x.length, n1]);
   check(!fs.readdirSync(path.join(REC, '.own')).some((f) => /\.tmp$|^lock$/.test(f)), 'nothing left behind', fs.readdirSync(path.join(REC, '.own')));
+  // which account produced a record (2026-12-10): stamped only for the conversation a hook named, from
+  // that run's CLAUDE_CONFIG_DIR; a full scan stamps nothing, its environment is not those conversations'
+  {
+    const H4 = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-rec4-')), d4 = path.join(H4, '.claude', 'projects', P), R4 = path.join(H4, '.claude', 'usage-data', 'records'), hb = { input_tokens: 1 };
+    const prof = path.join(H4, 'profiles', 'second'), { acctKey } = require(LIB);
+    const go4 = (o, acctDir) => { const e = Object.assign({}, process.env, { USERPROFILE: H4, HOME: H4 }); delete e.CLAUDE_CONFIG_DIR; if (acctDir) e.CLAUDE_CONFIG_DIR = acctDir; const r = spawnSync(process.execPath, ['-e', 'console.log(JSON.stringify(require(' + JSON.stringify(LIB) + ').collect(' + JSON.stringify(o || {}) + ')))'], { env: e, encoding: 'utf8' }); try { return JSON.parse(r.stdout); } catch (err) { return r.stderr; } };
+    const rows4 = () => { try { return fs.readFileSync(path.join(R4, '2026-11', P + '.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch (e) { return []; } };
+    const A = path.join(d4, 'aaaaaaaa-1111-4111-8111-111111111111.jsonl'), B = path.join(d4, 'bbbbbbbb-1111-4111-8111-111111111111.jsonl');
+    fs.mkdirSync(d4, { recursive: true });
+    fs.writeFileSync(A, turn('ac1', 'claude-haiku-4-5', '2026-11-12T00:00:00Z', hb));
+    fs.writeFileSync(B, turn('ac2', 'claude-haiku-4-5', '2026-11-12T00:00:00Z', hb));
+    // named, under another account's profile; this first run also looks at everything (none looked at yet),
+    // and only the named conversation's record is stamped
+    let q = go4({ transcript: A }, prof);
+    check(q.everything === true && rows4().find((y) => y.id === 'ac1').acct === acctKey(prof) && rows4().find((y) => y.id === 'ac2').acct === undefined, 'named under a profile: stamped as that account; the rest of the full scan is not', rows4());
+    // named, no profile: the default account is stamped as itself, not left unknown
+    fs.appendFileSync(A, turn('ac3', 'claude-haiku-4-5', '2026-11-12T00:01:00Z', hb));
+    q = go4({ transcript: A });
+    check(rows4().find((y) => y.id === 'ac3').acct === acctKey(path.join(H4, '.claude')), 'named with no profile: the default account', rows4().find((y) => y.id === 'ac3'));
+    // a full scan stamps nothing, even run under a profile
+    fs.appendFileSync(B, turn('ac4', 'claude-haiku-4-5', '2026-11-12T00:02:00Z', hb));
+    q = go4({}, prof);
+    check(rows4().find((y) => y.id === 'ac4').acct === undefined && !JSON.stringify(rows4()).includes('profiles'), 'a full scan: no stamp, and no folder path in the records', rows4());
+    fs.rmSync(H4, { recursive: true, force: true });
+  }
   // not under the projects folder
   const out = path.join(H, 'x.jsonl'); fs.writeFileSync(out, turn('z', 'claude-haiku-4-5', '2026-11-07T00:00:00Z', { input_tokens: 1 })); r = run({ transcript: out }); check(r && r.added === 0, 'a transcript elsewhere is not ours', r);
 } finally { try { fs.rmSync(H, { recursive: true, force: true }); } catch (e) {} }

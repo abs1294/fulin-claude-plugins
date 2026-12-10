@@ -8,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { Monthly } = require('../lib/monthly');
+const { Monthly, keepMost } = require('../lib/monthly');
 
 const made = [];
 const tmp = () => { const d = tmpDir('session-board-test-'); made.push(d); return d; };
@@ -61,6 +61,10 @@ test('usage-scan: one month, every session, each API message once, priced per mo
   assert.deepStrictEqual(out.sessions.map((s) => [s.sessionId, s.title, s.projectName, s.tok]), [['S1', '測試用的對話', 'proj', 1010030]]);
   // The pieces add up to the whole.
   for (const list of [out.days, out.models, out.projects]) assert.ok(Math.abs(list.reduce((a, x) => a + x.cost, 0) - out.total.cost) < 1e-9);
+  // by account too (2026-12-10): every record here ran under the one account, so one bucket, the whole month
+  assert.strictEqual(out.accounts.length, 1);
+  assert.deepStrictEqual([out.accounts[0].tok, out.accounts[0].n], [out.total.tok, out.total.n]);
+  assert.ok(Math.abs(out.accounts[0].cost - out.total.cost) < 1e-9);
 
   // each day's part: added up by the page for any days, the same as the whole
   const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8'), a0 = page.indexOf('function sliceUsage('), sliceUsage = new Function(page.slice(a0, page.indexOf('\n}\n', a0) + 3) + '; return sliceUsage;')();
@@ -161,4 +165,41 @@ test('Monthly.ensurePrevious saves last month once, without anyone opening it', 
   }
   assert.strictEqual(new Monthly({ db, legacyDir, run, now: () => clock }).ensurePrevious(), false);
   assert.strictEqual(calls.length, 1);
+});
+
+// Usage by account (2026-12-10): records stamped with an acct (lib/accounts.js acctKeyOf) add up under it;
+// a record with no stamp - or a stamp that is not a string - is '' (unknown), never guessed into an account.
+test('usage-scan: usage by account, unstamped records unknown', () => {
+  const home = tmp(), dir = path.join(home, '.claude', 'usage-data', 'records');
+  fs.mkdirSync(path.join(dir, '2026-11'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ v: 1, at: Date.now(), prices: { x: {} }, projects: {} }));
+  const rec = (acct, cost, tok) => JSON.stringify(Object.assign(
+    { ts: new Date(2026, 10, 12, 12).getTime(), sid: 'S1', key: 'opus-5-5', in: tok, out: 0, cw5: 0, cw1: 0, rd: 0, cost },
+    acct === undefined ? {} : { acct }));
+  fs.writeFileSync(path.join(dir, '2026-11', 'proj.jsonl'),
+    [rec('keyAAAAAAA01', 3, 300), rec('keyBBBBBBB02', 5, 500), rec('keyAAAAAAA01', 1, 100), rec(undefined, 2, 200), rec(42, 4, 400)].join('\n') + '\n');
+  const env = Object.assign({}, process.env, { USERPROFILE: home, HOME: home, SESSION_BOARD_SCAN_CACHE: '0' });
+  const out = JSON.parse(execFileSync(process.execPath, [SCAN, '2026-11'], { env, encoding: 'utf8' }));
+  assert.strictEqual(out.ok, true);
+  assert.deepStrictEqual(out.accounts.map((a) => [a.acct, a.cost, a.tok, a.n]),
+    [['', 6, 600, 2], ['keyBBBBBBB02', 5, 500, 1], ['keyAAAAAAA01', 4, 400, 2]], 'largest first, unstamped and unusable stamps together as unknown');
+  assert.deepStrictEqual([out.accounts.reduce((s, a) => s + a.cost, 0), out.accounts.reduce((s, a) => s + a.tok, 0)],
+    [out.total.cost, out.total.tok], 'the accounts add up to the month');
+});
+
+// A month kept before there were per-account figures, scanned again and finding less (keepMost): the kept
+// totals stay, the new scan's per-account figures come in marked with what they cover (2026-12-10).
+test('keepMost: per-account figures taken from the rescan, marked with their cover', () => {
+  const had = { ok: true, total: { cost: 100, tok: 1000 }, roles: [] };   // no dataAt, no accounts: kept before the records
+  const now = { ok: true, computedAt: 9, total: { cost: 60, tok: 600 }, roles: [], accounts: [{ acct: '', cost: 60, tok: 600, n: 3 }] };
+  const out = keepMost(had, now);
+  assert.strictEqual(out.total.cost, 100, 'not replaced by less');
+  assert.deepStrictEqual(out.accounts, now.accounts);
+  assert.strictEqual(out.accountsCover, 60);
+  // nothing to be had: an empty list and a cover of 0, so it is not asked for again at every start
+  const none = keepMost(had, Object.assign({}, now, { accounts: [] }));
+  assert.deepStrictEqual([none.accounts, none.accountsCover], [[], 0]);
+  // a month that already has them keeps its own
+  const own = keepMost(Object.assign({}, had, { accounts: [{ acct: 'k', cost: 100, tok: 1000, n: 1 }] }), now);
+  assert.deepStrictEqual(own.accounts.map((a) => a.acct), ['k']);
 });

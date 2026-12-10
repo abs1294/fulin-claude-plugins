@@ -45,6 +45,9 @@ function keepMost(had, now) {
   const out = Object.assign({}, had, { rescannedAt: now.computedAt });
   if (Array.isArray(now.roles) && now.roles.length && !(Array.isArray(had.roles) && had.roles.length && !had.rolesCover) && of(had, 'cost') > 0) { out.roles = now.roles; out.rolesCover = b; }
   else if (!Array.isArray(had.roles)) { out.roles = []; out.rolesCover = 0; }   // looked for, none to be had: not asked for again
+  // the same for the per-account figures (2026-12-10): a month kept before there were any takes the new
+  // scan's, marked with what they cover, so the page does not show a table that silently does not add up
+  if (!Array.isArray(had.accounts)) { out.accounts = Array.isArray(now.accounts) ? now.accounts : []; out.accountsCover = out.accounts.length ? b : 0; }
   if (had.slice === undefined) out.slice = null;   // each day's part: no longer to be had whole, not asked for again
   return out;
 }
@@ -119,10 +122,11 @@ class Monthly {
     return true;
   }
 
-  // The months on record that were written before there were per-role figures (or each day's part) get them: scanned again, once each,
+  // The months on record that were written before there were per-role figures (or each day's part, or the
+  // per-account figures, 2026-12-10) get them: scanned again, once each,
   // one after another. Called at start. -> the months asked for
   async addRoles() {
-    const todo = this.stored().map((m) => m.month).filter((ym) => { const d = this._disk(ym); return d && (!Array.isArray(d.roles) || d.slice === undefined); });
+    const todo = this.stored().map((m) => m.month).filter((ym) => { const d = this._disk(ym); return d && (!Array.isArray(d.roles) || d.slice === undefined || !Array.isArray(d.accounts)); });
     for (const ym of todo) { try { await this.get(ym, true); } catch (e) {} }
     return todo;
   }
