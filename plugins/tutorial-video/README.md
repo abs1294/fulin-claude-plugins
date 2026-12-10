@@ -68,11 +68,13 @@ Windows 與 Mac 都能用（Mac 還沒有實際跑過，第一次用請留意）
 
 | 項目 | Windows | Mac |
 |---|---|---|
-| Node.js 18 以上 | 官網安裝 | `brew install node` |
-| ffmpeg、ffprobe | 下載後放進 PATH，或用環境變數 `FFMPEG`、`FFPROBE` 指到執行檔 | `brew install ffmpeg` |
+| Node.js 18 以上 | `winget install OpenJS.NodeJS.LTS` | `brew install node` |
+| ffmpeg、ffprobe | `winget install Gyan.FFmpeg`（兩個一起裝好）。不能用 winget 時，下載後放進 PATH，或用環境變數 `FFMPEG`、`FFPROBE` 指到執行檔 | `brew install ffmpeg` |
 | Playwright | 專案前端已經裝好的那一份就可以；沒有就在工具資料夾 `npm i -D playwright` 再 `npx playwright install chromium` | 同左 |
 | Azure 語音服務金鑰 | 自己申請，見下面「Azure 語音金鑰」 | 同左 |
 | 配樂 | 自己準備，見下面「配樂」 | 同左 |
+
+Windows 的 `winget` 是 Windows 10、11 內建的安裝指令，在 PowerShell 或命令提示字元執行。裝完要把終端機和 Claude Code 關掉重開，才找得到新裝的程式；重開後用 `node -v`、`ffmpeg -version`、`ffprobe -version` 確認。公司電腦不能自己裝軟體時，請資訊人員裝 Node.js 和 ffmpeg 這兩樣。
 
 ### Azure 語音金鑰
 
