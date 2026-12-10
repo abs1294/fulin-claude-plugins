@@ -2374,7 +2374,7 @@ function createServer(token, port, deps = {}) {
         if (!text.trim() && !images.length) return send(res, 400, { ok: false, error: 'empty message' });
         if (body.by !== 'line') setSecretary(sid, false);   // you wrote in it: yours
         { const c = channels.get(sid); if (c) c.fromHereNext = isLocal(req) && body.by !== 'line'; }   // (where its Artifacts are opened)
-        const r = channels.send(sid, text, images, typeof body.echo === 'string' ? body.echo : '', undefined, { yours: true });
+        const r = channels.send(sid, text, images, typeof body.echo === 'string' ? body.echo : '', undefined, { yours: true, keepBox: body.keepBox === true });   // (keepBox: not from the box - its draft stays; lib/chat.js send)
         if (r.ok) channels.seen(sid);   // you wrote in it, so you have read it - unlike what the board sends by itself (額度回來了, a schedule: 2026-11-25)
         fresh();
         return send(res, r.ok ? 200 : 409, r);

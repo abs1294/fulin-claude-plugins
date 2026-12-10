@@ -1,6 +1,6 @@
 'use strict';
 // Authorizations remembered (asked 2026-12-08: 改模式不是個好做法，應該是你要記得我的授權啊). A step the auto mode
-// classifier stopped is authorized in words (the card's 「授權這一步」); remembered, it is given to the classifier of the
+// classifier stopped is authorized in words (the card's 「本次授權」; 「永久授權」 keeps it and authorizes this once too); remembered, it is given to the classifier of the
 // board's own conversations from then on, as a rule of Claude Code's settings: autoMode.allow, with "$defaults" kept
 // first so its own rules stay. Given with --settings - the only place besides the user's own settings file and the
 // managed one where Claude Code reads it: a project's .claude/settings*.json is ignored for this (read in claude.exe,

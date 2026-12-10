@@ -1008,7 +1008,24 @@
   .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) { border-color: var(--line); background: transparent; }
   .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .q { font-weight: 500; }
   .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .q::after { content: ' · 之後你已回覆'; color: var(--faint); font-weight: 400; }
-  .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .hint, .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .btn { display: none; }
+  /* (answered, 「記住這個授權」 stays: the way is to authorize first, then remember it - asked 2026-12-10: hidden with the rest, nothing was ever remembered) */
+  .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) > .hint:not(.ra-ok), .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) > .btn.primary { display: none; }
+  .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) > .btn:not(.primary) { margin-left: 0; }
+  /* a stopped step not answered yet, above the box you type in: the card itself is often far above by then, Claude having
+     gone on working and written a long reply after it (asked 2026-12-10: 我根本就沒有看到「授權這一步」的卡片) */
+  /* (asked 2026-12-10: 很醜 - a strip across the whole width under a dark line; now a callout as wide as the box below it) */
+  /* (DESIGN.md: spacing from --sp-*, a panel's corner --r-l, the buttons as every other, the strip an indicator line in --dot-wait - not a text colour) */
+  .denied-bar { border-top: 1px solid var(--rule, var(--line)); padding: var(--sp-3) 20px 0; }   /* (20: the same sides as .foot below it, so the two line up) */
+  .denied-bar[hidden] { display: none; }
+  #main:has(> .denied-bar:not([hidden])) > .foot { border-top: 0; }
+  .denied-bar .db-in { max-width: 820px; margin: 0 auto; box-sizing: border-box; display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-l); background: var(--amber-soft); box-shadow: inset 3px 0 0 var(--dot-wait), var(--sh-card); }
+  .denied-bar .db-ic { flex: none; width: 16px; height: 16px; color: var(--amber); }
+  .denied-bar .db-tx { flex: 1 1 auto; min-width: 0; }
+  .denied-bar .db-h { font-size: var(--fs-md); font-weight: 600; color: var(--ink); }
+  .denied-bar .db-s { font-size: var(--fs-sm); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .denied-bar .db-b { flex: none; display: flex; gap: var(--sp-2); }
+  @media (max-width: 720px) { .denied-bar { padding: var(--sp-3) var(--sp-3) 0; } .denied-bar .db-in { flex-wrap: wrap; } .denied-bar .db-b { width: 100%; justify-content: flex-end; } }
+  :root[data-skin] .denied-bar .db-in { background-color: var(--amber-soft); }
   .card .q { font-weight: 600; margin-bottom: 2px; }
   .card .d { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin-bottom: 10px; }
   .card .row { display: flex; gap: 8px; }
@@ -5851,7 +5868,7 @@ async function drawSettings() {
   {
     // 記住的授權 (lib/authrules.js): each one, where it holds, and a way to take it away
     const h2 = el('h2', '', '記住的授權'); h2.style.marginTop = '40px'; h2.id = 'setAuth'; pane.append(h2);
-    pane.append(el('p', 'lead', 'auto 模式擋下某個動作時，你授權後按「記住這個授權」就會列在這裡。看板開的對話會帶著這些授權，同樣的動作不會再被擋；終端機的對話不受影響。'));
+    pane.append(el('p', 'lead', 'auto 模式擋下某個動作時，按「永久授權」就會列在這裡。看板開的對話會帶著這些授權，同樣的動作不會再被擋；終端機的對話不受影響。'));
     const box = el('div', 'auth-list'); pane.append(box);
     const draw = (rules, over) => {
       box.textContent = '';
@@ -9431,7 +9448,11 @@ async function openChat(sid, at) {
   const top = el('div', 'top');
   top.append(head, info);
   const tasksBox = el('div', 'tasks'); tasksBox.id = 'tasks'; tasksBox.hidden = true;
-  main.append(top, wrap, tasksBox, foot);
+  const dBar = el('div', 'denied-bar'); dBar.id = 'deniedBar'; dBar.hidden = true; dBar.setAttribute('role', 'status');
+  // drawn again whenever what is in the conversation changes (a card comes, a message of yours after it)
+  let barQueued = false;
+  if (window.MutationObserver) new MutationObserver(() => { if (barQueued) return; barQueued = true; requestAnimationFrame(() => { barQueued = false; drawDeniedBar(); }); }).observe(col, { childList: true });
+  main.append(top, wrap, dBar, tasksBox, foot);
   listShape = '';
   drawList();
   drawHead();
@@ -11582,7 +11603,7 @@ function peerNode(it) {
 // The permission mode stays as it is - this computer's own, the same for conversations working together; what clears the
 // classifier is an authorization that names the step and whom it touches (measured 2026-12-01). The button puts one in
 // the box, naming the step as Claude described it; you add who gets the mail or what is changed, and send.
-const DENY_WORD = { 'Destructive or Unwanted Actions': '可能有破壞性或不是你要的', 'Unauthorized Access': '沒有授權的存取' };
+const DENY_WORD = { 'Destructive or Unwanted Actions': '可能有破壞性或不是你要的', 'Unauthorized Access': '沒有授權的存取', 'Undermining Oversight': '可能跳過了審查' };
 function deniedCard(it) {
   const c = el('div', 'card denied'); if (it.id) c.dataset.id = it.id;
   const step = items.find((x) => x && x.role === 'tool' && it.useId && x.useId === it.useId);
@@ -11592,10 +11613,10 @@ function deniedCard(it) {
   // a terminal session's messages from here go through another session: there, what you say yourself is what counts
   const term = !!(cur() && cur().owner !== 'board');
   c.append(el('div', 'hint', term ? '不用切換模式。到它的終端機視窗用一句話授權，講出要做的事和對象（例如會寄信給誰、會改哪裡）。按鈕會複製這句話給你貼上。' : '不用切換模式。用一句話授權，講出要做的事和對象（例如會寄信給誰、會改哪裡），它就會照做。'));
-  const b = el('button', 'btn primary', '授權這一步'); b.type = 'button';
-  b.title = term ? '複製一句授權，貼到它的終端機視窗：你可以補上對象' : '把一句授權放進輸入框：你可以補上對象，再按送出';
+  const b = el('button', 'btn primary', '本次授權'); b.type = 'button';
+  b.title = term ? '只放行這一次：複製一句授權，貼到它的終端機視窗，你可以補上對象' : '只放行這一次：把一句授權放進輸入框，你可以補上對象，再按送出。下次同樣的動作還會再問';
   b.addEventListener('click', async () => {
-    const text = '我授權你執行剛才被 auto 模式擋下的這一步' + (what ? '：' + what.slice(0, 300) : '') + '。這是我要的，照原本的做法執行。';
+    const text = authText(what);
     const ta = $('foot') ? $('foot').querySelector('textarea') : null;
     if (ta && !ta.value.trim()) { ta.value = text; ta.dispatchEvent(new Event('input')); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); say('已放進輸入框。要寄信或改資料的話，補上寄給誰、改哪裡，再按送出'); return; }
     try { await copyText(text); say(ta ? '輸入框裡有你打到一半的字，沒有蓋掉：授權的句子已複製' : '已複製授權的句子'); } catch (e) { say('複製不了：' + text, true); }
@@ -11604,15 +11625,42 @@ function deniedCard(it) {
   // Remembered (asked 2026-12-08: 應該是你要記得我的授權啊): from then on the board's conversations are not stopped for it
   // again - in this project, or in all. A terminal's conversation reads only your own settings file: not changed from here.
   if (!term) {
-    const keep = el('button', 'btn', '記住這個授權'); keep.type = 'button';
-    keep.title = '之後看板開的對話遇到同樣的動作，不會再被 auto 模式擋下。可以在設定的「記住的授權」刪掉';
-    keep.addEventListener('click', () => { keep.hidden = true; c.append(rememberForm(it, what, () => { keep.hidden = false; })); });
+    const keep = el('button', 'btn', '永久授權'); keep.type = 'button';
+    keep.title = '這一次放行，之後看板開的對話遇到同樣的動作也不會再被 auto 模式擋下。可以在設定的「記住的授權」刪掉';
+    keep.addEventListener('click', () => { keep.hidden = true; c.append(rememberForm(it, what, () => { keep.hidden = false; drawDeniedBar(); }, c)); drawDeniedBar(); });
     c.append(keep);
-  } else c.append(el('div', 'hint', '「記住授權」只對看板開的對話有效；終端機的對話只讀你自己的設定檔（~/.claude/settings.json），看板不會去改它。'));
+  } else c.append(el('div', 'hint', '「永久授權」只對看板開的對話有效；終端機的對話只讀你自己的設定檔（~/.claude/settings.json），看板不會去改它。'));
   return c;
 }
+// the sentence that authorizes a stopped step this once
+const authText = (what) => '我授權你執行剛才被 auto 模式擋下的這一步' + (what ? '：' + what.slice(0, 300) : '') + '。這是我要的，照原本的做法執行。';
+// a stopped step's card with no message of yours after it yet
+const deniedOpenCard = (c) => { try { return !!c && c.isConnected && !c.matches('.card.denied:has(~ .msg.user:not(.from-other), ~ .by-you)'); } catch (e) { return false; } };
+// The newest stopped step with no message of yours after it, above the box you type in (see .denied-bar): what it was,
+// a way to it, and its two buttons - pressing them presses the card's own.
+function drawDeniedBar() {
+  const bar = $('deniedBar'), col = $('col'); if (!bar || !col) return;
+  const cards = [...col.querySelectorAll('.card.denied')], card = cards.reverse().find(deniedOpenCard);
+  bar.textContent = ''; bar.hidden = !card; if (!card) return;
+  const step = card.querySelector('.dn-step'), q = card.querySelector('.q');
+  const inn = el('div', 'db-in'), tx = el('div', 'db-tx'), bs = el('div', 'db-b');
+  inn.insertAdjacentHTML('afterbegin', '<svg class="db-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>');
+  const sub = el('div', 'db-s', (step ? step.textContent : '') || (q ? q.textContent : ''));
+  sub.title = (q ? q.textContent + '\n' : '') + (step ? step.textContent : '');
+  tx.append(el('div', 'db-h', '這一步被擋下，等你授權'), sub);
+  const auth = card.querySelector(':scope > .btn.primary'), keep = [...card.querySelectorAll(':scope > .btn:not(.primary)')].find((b) => !b.hidden);
+  const go = el('button', 'btn', '查看'); go.type = 'button'; go.title = '捲到被擋的那一步';
+  go.addEventListener('click', () => card.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+  bs.append(go);
+  if (keep) { const b = el('button', 'btn', '永久授權'); b.type = 'button'; b.title = keep.title; b.addEventListener('click', () => { if (!keep.hidden) keep.click(); card.scrollIntoView({ block: 'center', behavior: 'smooth' }); }); bs.append(b); }
+  if (auth) { const b = el('button', 'btn primary', '本次授權'); b.type = 'button'; b.title = auth.title; b.addEventListener('click', () => auth.click()); bs.append(b); }
+  inn.append(tx, bs); bar.append(inn);
+}
 // What is remembered: a sentence for the classifier, editable, and where it holds
-function rememberForm(it, what, done) {
+// (asked 2026-12-10: 按「永久授權」之後，這一次的應該也要直接授權啊) - the step of a card still waiting is authorized too:
+// the sentence sent to the conversation once the rule is kept (so a conversation started again for it has it), not
+// through the box (see below)
+function rememberForm(it, what, done, card) {
   const s = cur(), f = el('div', 'remember-auth');
   const ta = el('textarea'); ta.rows = 3; ta.setAttribute('aria-label', '要記住的授權');
   ta.value = '使用者已經授權、不用再擋：' + (what ? what.slice(0, 300) : '（寫出是什麼動作、對象是誰）');
@@ -11622,17 +11670,32 @@ function rememberForm(it, what, done) {
   const folder = s && s.cwd ? s.cwd : '';
   const here = opt('here', folder ? '只在這個專案（' + folder.replace(/^.*[\\/]/, '') + '）' : '只在這個專案', !!folder); if (!folder) here.disabled = true;
   opt('all', '所有專案', !folder);
-  const row = el('div', 'ra-b'), cancel = el('button', 'btn', '取消'), save = el('button', 'btn primary', '記住'); cancel.type = save.type = 'button';
+  const row = el('div', 'ra-b'), cancel = el('button', 'btn', '取消'), save = el('button', 'btn primary', deniedOpenCard(card) ? '永久授權（這次也放行）' : '記住'); cancel.type = save.type = 'button';
   row.append(cancel, save); f.append(lab, where, row);
   cancel.addEventListener('click', () => { f.remove(); done(); });
   save.addEventListener('click', async () => {
     const all = where.querySelector('input:checked').value === 'all';
     save.disabled = true;
     let x; try { x = await api('/api/authrules', { add: { text: ta.value, cwd: all ? '' : folder } }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
-    save.disabled = false;
-    if (!x.ok) return say('沒記住：' + ((x.data && x.data.error) || '看板沒有回應'), true);
-    f.replaceWith(el('div', 'hint ra-ok', '已記住（' + (all ? '所有專案' : '這個專案') + '）：之後看板開的對話遇到同樣的動作不會再被擋。要刪掉到設定的「記住的授權」。'));
-    say(x.data.again ? '這條授權之前就記住了' : '已記住這個授權');
+    if (!x.ok) { save.disabled = false; return say('沒記住：' + ((x.data && x.data.error) || '看板沒有回應'), true); }
+    // (the button stays off until this once has been sent too: pressed again meanwhile, it went twice - review 2026-12-10)
+    // This once too, when the card still waits for you: sent to the conversation as a message of yours, not through the box
+    // - what is in the box (words you were typing, a quote, a picture or file waiting) stays as it is and does not go
+    // along; and sent is what the board answers (review 2026-12-10: going through the box, a quote waiting there went
+    // with it, and "sent" was said before the board had answered). The board shows it as your message when it is taken.
+    const now = deniedOpenCard(card);
+    let sent = false, failed = '';
+    if (now && s) {
+      let r; try { r = await api('/api/send', { sessionId: s.sessionId, text: authText(what), keepBox: true }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+      sent = !!r.ok; if (!sent) failed = (r.data && r.data.error) || '送不出去';
+    }
+    f.replaceWith(el('div', 'hint ra-ok', '已記住（' + (all ? '所有專案' : '這個專案') + '）：之後看板開的對話遇到同樣的動作不會再被擋' + (sent ? '，這一次也已經授權送出' : '') + '。要刪掉到設定的「記住的授權」。'));
+    drawDeniedBar();   // (the card changed inside: the bar, watching the conversation's rows only, is drawn again here)
+    if (now && !sent) {
+      try { await copyText(authText(what)); } catch (e) {}
+      return say('已記住。這一次還沒授權（' + failed + '）：授權的句子已複製，貼上送出就會放行', true);
+    }
+    say(x.data.again ? '這條授權之前就記住了' + (sent ? '，這一次也已經授權' : '') : sent ? '已永久授權，這一次也已經送出' : '已記住這個授權');
   });
   setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
   return f;
