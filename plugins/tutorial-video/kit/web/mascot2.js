@@ -198,6 +198,7 @@
   //   back()   只有背面看得到的：後領、背上的剪接線、燕尾
   //   collar() 只有正面看得到、不裁切的：領子、領結（可以稍微超出身體）
   //   sleeve() 袖子，回傳 { len, color, cuff }
+  //   tails()  只有背面看得到、垂到身體外面的：燕尾。回傳兩段：[不跟著轉的外形, 跟著背面轉的細節]
   // 臉在 y 200 以上；身體最寬處大約 x 38～262、底部在 y 312
   const OC = (d) => (typeof window !== 'undefined' && window.OUTFIT_COLOR) || d
   // 外框線的顏色：淺色布料用深一點的線，深色布料用淺一點的線，才看得出袖子和衣身的分界
@@ -226,8 +227,11 @@
         <path d="M124 204 H176 L163 257 L150 274 L137 257Z" fill="#FFFFFF"/><path d="M115 204 H127 L141 260 L150 274 L134 260Z M185 204 H173 L159 260 L150 274 L166 260Z" fill="${shade(c, 0.14)}"/>` +
         buttons([230, 243, 256], 150, c) + `<circle cx="131" cy="266" r="2.8" fill="${shade(c, 0.3)}"/><circle cx="169" cy="266" r="2.8" fill="${shade(c, 0.3)}"/>` },
       collar: () => `<path d="M136 204 L150 211 L144 218Z M164 204 L150 211 L156 218Z" fill="#FFFFFF"/><path d="M150 212 L131 203 C128 209 128 217 131 223Z M150 212 L169 203 C172 209 172 217 169 223Z" fill="#111111"/><rect x="145" y="207.5" width="10" height="9" rx="3" fill="${shade(OC(INK), 0.06)}"/>`,
-      back: () => { const c = OC(INK), e = edge(c); return `<path d="M-300 270 H600 V340 H163 L150 290 L137 340 H-300Z" fill="${c}"/><path d="M28 214 Q150 226 272 212" stroke="${e}" stroke-width="3" fill="none"/>
-        <path d="M150 222 V290 M132 266 L126 330 M168 266 L174 330" stroke="${e}" stroke-width="2.4" fill="none" opacity=".8"/><path d="M134 264 Q150 269 166 264" stroke="${e}" stroke-width="2.4" fill="none"/><circle cx="134" cy="263" r="4" fill="${shade(c, 0.12)}" stroke="${e}" stroke-width="1.6"/><circle cx="166" cy="263" r="4" fill="${shade(c, 0.12)}" stroke="${e}" stroke-width="1.6"/>` },
+      back: () => { const c = OC(INK), e = edge(c); return `<path d="M28 214 Q150 226 272 212" stroke="${e}" stroke-width="3" fill="none"/>
+        <path d="M150 222 V262" stroke="${e}" stroke-width="2.4" fill="none" opacity=".8"/>` },
+      // 燕尾：從腰往下垂到腳邊，下襬比身體稍寬，中間開衩往下尖，腰上兩顆扣子。畫在腳的前面，腳從下襬露出來
+      tails: () => { const c = OC(INK), e = edge(c); return [`<path d="M40 258 C32 286 34 304 52 314 Q102 320 143 334 L150 280 L157 334 Q198 320 248 314 C266 304 268 286 260 258Z" fill="${c}" stroke="${e}" stroke-width="2.6" stroke-linejoin="round"/>`,
+        `<path d="M150 262 V280" stroke="${e}" stroke-width="2.4" opacity=".8"/><path d="M134 264 Q150 269 166 264" stroke="${e}" stroke-width="2.4" fill="none"/><circle cx="134" cy="263" r="4" fill="${shade(c, 0.12)}" stroke="${e}" stroke-width="1.6"/><circle cx="166" cy="263" r="4" fill="${shade(c, 0.12)}" stroke="${e}" stroke-width="1.6"/>`] },
       sleeve: () => ({ len: 0.8, color: OC(INK), cuff: '#FFFFFF' }),
     },
     // 外套：翻領、兩顆扣子、長袖
@@ -343,7 +347,8 @@
       return `<g transform="${w.tr}"><g transform="rotate(${rot} ${x} ${y})"><ellipse cx="${x}" cy="${y}" rx="27" ry="14" fill="${C.fur}" stroke="${C.crease}" stroke-width="3.2"/>` +
         (w.facing < 0 ? `<ellipse cx="${x}" cy="${y + 2}" rx="10" ry="6" fill="${C.tongue}" opacity="${op(-w.facing)}"/>` : `<path d="M${x - 7} ${y - 6} v7 M${x + 5} ${y - 6} v7" stroke="${C.crease}" stroke-width="2.6" stroke-linecap="round"/>`) + '</g></g>'
     }
-    const tailD = 'M150 300 C198 304 224 270 210 234 C202 212 176 216 182 236'
+    // 背面的尾巴：從屁股往右伸出身體外面再往上捲，和正面一樣在右邊，衣服的開衩才不會被蓋住
+    const tailD = 'M150 298 C222 306 280 292 286 248 C290 218 272 202 258 214'
     const tail = front
       ? `<g transform="translate(${f3(-8 * sn)} 0)">${tailSvg(o.tail || 'swish', o.sway || 0).svg}</g>`
       : `<g transform="translate(${f3(-55 * sn)} 0) rotate(${(o.sway || 0).toFixed(1)} 150 300)"><path d="${tailD}" stroke="${C.crease}" stroke-width="31" fill="none" stroke-linecap="round"/><path d="${tailD}" stroke="${C.fur}" stroke-width="26" fill="none" stroke-linecap="round"/></g>`
@@ -380,9 +385,9 @@
   ${front || H.ring ? '' : `<g transform="translate(0 ${(o.nod || 0).toFixed(2)}) rotate(-4 150 62)">${brim}</g>`}
   <path d="${BODY}" fill="${C.fur}"/>
   <path d="M96 304 Q84 268 108 248 M204 304 Q216 268 192 248" stroke="${C.crease}" stroke-width="4" fill="none" stroke-linecap="round" opacity="${op(Math.abs(c) * 1.5)}"/>
-  <g clip-path="url(#${id}b)">${OUTFIT().all()}${c > 0.02 ? `<g transform="${faceT}">${OUTFIT().front()}</g>` : ''}${c < -0.02 ? `<g transform="${backT}">${OUTFIT().back()}</g>` : ''}</g>${c > 0.02 && OUTFIT().collar ? `<g transform="${faceT}">${OUTFIT().collar()}</g>` : ''}
-  ${ft(112, fL, -0.45)}${ft(188, fR, 0.45)}
   ${front ? '' : tail}
+  <g clip-path="url(#${id}b)">${OUTFIT().all()}${c > 0.02 ? `<g transform="${faceT}">${OUTFIT().front()}</g>` : ''}${c < -0.02 ? `<g transform="${backT}">${OUTFIT().back()}</g>` : ''}</g>${c > 0.02 && OUTFIT().collar ? `<g transform="${faceT}">${OUTFIT().collar()}</g>` : ''}
+  ${ft(112, fL, -0.45)}${ft(188, fR, 0.45)}${c < -0.2 && OUTFIT().tails ? `<g opacity="${op((-c - 0.2) * 3)}">${OUTFIT().tails()[0]}<g transform="${backT}">${OUTFIT().tails()[1]}</g></g>` : ''}
   <g transform="translate(0 ${(o.nod || 0).toFixed(2)})">
    <g clip-path="url(#${id}b)">${face}${stripes}</g>
    ${hatSvg}
