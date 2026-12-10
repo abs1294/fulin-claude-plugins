@@ -1307,16 +1307,20 @@ printf 'state_dir=%s\n' "$(winp "$ROOT/evil")" > "$GIT_COMMIT_TICKET_DIR/gcf-111
 capture_raw "[git-commit 審查單 gcf-1111111111111111 codex]" "VERDICT: BLOCK" codex:codex-rescue
 [ -z "$(ls "$ROOT/evil" | grep '^reply-')" ] && ok "H09 登記處指向別的目錄不寫" || bad "H09 登記處指向別的目錄不寫"
 # SubagentHandback 交回（0.15.2）：結論在工具參數裡，最後一則文字是中途的話；payload 帶的也不是結論
-# capture_hb <派工> <最後文字> <交回1> [交回1被拒 0/1] [交回2] [payload last]
+# capture_hb <派工> <最後文字> <交回1> [交回1被拒 0/1] [交回2] [payload last] [交回2被拒 0/1]
+# 工具結果的格式照真實紀錄：送達是 {"success":true,"message":"Report delivered to your caller."}；
+# 被拒收是 {"success":false,"message":"Nothing was sent: an earlier report of yours was already delivered …"}（沒有 is_error）。
+# 代理交回後被 SendMessage 叫醒再交，第二份也是 success:true（2.1.339 實測）
 capture_hb() {
   local tr; tr="$ROOT/tr-$RANDOM$RANDOM.jsonl"
-  CAP_PROMPT="$1" CAP_TEXT="$2" CAP_HB1="$3" CAP_REF1="${4:-0}" CAP_HB2="${5:-}" CAP_LAST="${6:-}" CAP_TR="$(winp "$tr")" node -e '
+  CAP_PROMPT="$1" CAP_TEXT="$2" CAP_HB1="$3" CAP_REF1="${4:-0}" CAP_HB2="${5:-}" CAP_LAST="${6:-}" CAP_REF2="${7:-}" CAP_TR="$(winp "$tr")" node -e '
 const fs=require("fs"); const e=process.env; const L=[];
 L.push({type:"user",message:{role:"user",content:e.CAP_PROMPT}});
 L.push({type:"assistant",message:{role:"assistant",content:[{type:"text",text:e.CAP_TEXT}]}});
 L.push({type:"assistant",message:{role:"assistant",content:[{type:"tool_use",id:"hb1",name:"SubagentHandback",input:{message:e.CAP_HB1}}]}});
 L.push({type:"user",message:{role:"user",content:[{type:"tool_result",tool_use_id:"hb1",content:[{type:"text",text:JSON.stringify(e.CAP_REF1==="1"?{success:false,message:"refused"}:{success:true,message:"Report delivered to your caller."})}]}]}});
 if(e.CAP_HB2) L.push({type:"assistant",message:{role:"assistant",content:[{type:"tool_use",id:"hb2",name:"SubagentHandback",input:{message:e.CAP_HB2}}]}});
+if(e.CAP_HB2 && e.CAP_REF2) L.push({type:"user",message:{role:"user",content:[{type:"tool_result",tool_use_id:"hb2",content:[{type:"text",text:JSON.stringify(e.CAP_REF2==="1"?{success:false,message:"refused"}:{success:true,message:"Report delivered to your caller."})}]}]}});
 fs.writeFileSync(e.CAP_TR, L.map(x=>JSON.stringify(x)).join("\n")+"\n");
 const p={hook_event_name:"SubagentStop",agent_type:"codex:codex-rescue",agent_transcript_path:e.CAP_TR};
 if(e.CAP_LAST) p.last_assistant_message=e.CAP_LAST;
@@ -1332,11 +1336,14 @@ rm -f "$(reply_of hb codex)"
 capture_hb "[git-commit 審查單 $hbid codex]" "中途" "VERDICT: BLOCK" 0 "" "VERDICT: PASS"
 [ "$(sed -n 3p "$(reply_of hb codex)" 2>/dev/null)" = "verdict=BLOCK" ] && ok "H22 有交回時以交回的為準，不看 payload 的 last_assistant_message" || bad "H22 有交回時以交回的為準，不看 payload 的 last_assistant_message" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
 rm -f "$(reply_of hb codex)"
-capture_hb "[git-commit 審查單 $hbid codex]" "中途" "VERDICT: BLOCK" 0 "VERDICT: PASS"
-[ "$(sed -n 3p "$(reply_of hb codex)" 2>/dev/null)" = "verdict=BLOCK" ] && ok "H23 交回兩次只認第一份（第二次本來就不會送到主對話）" || bad "H23 交回兩次只認第一份（第二次本來就不會送到主對話）" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
+capture_hb "[git-commit 審查單 $hbid codex]" "中途" "VERDICT: BLOCK" 0 "VERDICT: PASS" "" 0
+[ "$(sed -n 3p "$(reply_of hb codex)" 2>/dev/null)" = "verdict=PASS" ] && ok "H23 交回兩次都成功（代理被叫醒再交）：以最後一份為準" || bad "H23 交回兩次都成功（代理被叫醒再交）：以最後一份為準" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
 rm -f "$(reply_of hb codex)"
 capture_hb "[git-commit 審查單 $hbid codex]" "中途" "VERDICT: PASS" 1 "VERDICT: BLOCK"
-[ "$(sed -n 3p "$(reply_of hb codex)" 2>/dev/null)" = "verdict=BLOCK" ] && ok "H24 被拒收的交回不算，取下一份沒被拒的" || bad "H24 被拒收的交回不算，取下一份沒被拒的" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
+[ "$(sed -n 3p "$(reply_of hb codex)" 2>/dev/null)" = "verdict=BLOCK" ] && ok "H24 被拒收的交回不算（第一份被拒）" || bad "H24 被拒收的交回不算（第一份被拒）" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
+rm -f "$(reply_of hb codex)"
+capture_hb "[git-commit 審查單 $hbid codex]" "中途" "VERDICT: BLOCK" 0 "VERDICT: PASS" "" 1
+[ "$(sed -n 3p "$(reply_of hb codex)" 2>/dev/null)" = "verdict=BLOCK" ] && ok "H24b 被拒收的交回不算（最後一份被拒，取前一份）" || bad "H24b 被拒收的交回不算（最後一份被拒，取前一份）" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
 rm -f "$(reply_of hb codex)"
 capture_hb "[git-commit 審查單 $hbid codex]" "VERDICT: BLOCK" "沒有結論行的交回"
 [ ! -f "$(reply_of hb codex)" ] && ok "H25 交回的內容沒有結論行：不寫（不退回去看文字訊息）" || bad "H25 交回的內容沒有結論行：不寫（不退回去看文字訊息）" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"

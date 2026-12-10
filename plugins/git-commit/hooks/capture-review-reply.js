@@ -18,7 +18,8 @@
 //   ④ 回覆的第一個或最後一個非空行是結論行（0.15.2 起先略過開頭的「[codex] …」進度行與結尾整行括號／「- 轉送說明：」行）：
 //      codex／reviewer 軌 VERDICT: PASS|BLOCK，arbiter 軌 RULING: EDGE|GENERAL
 //      （Codex 習慣把 VERDICT 放最後一行；UNAVAILABLE 或沒有結論行＝沒審完，不寫）
-//      回覆＝代理用 SubagentHandback 交回的結論（0.15.2 起，背景代理用這個交）；沒交回才看最後一則文字訊息
+//      回覆＝代理用 SubagentHandback 交回的結論（0.15.2 起，背景代理用這個交）；交回多份時取最後一份沒被拒收的（0.15.3 起）；
+//      沒交回才看最後一則文字訊息
 // 寫到 <狀態目錄>/reply-<id>-<軌>，前幾行是 ticket／track／verdict／agent_type／captured_at，接 --- 與回覆原文。
 // 同一張審查單同一軌重派時以最後一次為準（覆寫）；仲裁例外，只收第一份有結論的回覆——
 // 仲裁就是最終判定，判 GENERAL 後再派一次換到 EDGE 不算數。
@@ -40,7 +41,8 @@ function textOf(content) {
   return '';
 }
 
-// 工具結果被拒（is_error，或回傳 JSON 的 success 是 false）：例如同一份結果第二次呼叫 SubagentHandback 會被拒收
+// 工具結果被拒（is_error，或回傳 JSON 的 success 是 false）：例如代理同一輪已交回、又呼叫一次 SubagentHandback，
+// 會回 {"success":false,"message":"Nothing was sent: …"}；被 SendMessage 叫醒後的新一輪再交則會成功，不算被拒
 function refused(res) {
   if (!res) return false;
   if (res.is_error) return true;
@@ -53,7 +55,8 @@ function refused(res) {
 //   - 最後一則文字訊息（舊做法）
 //   - 呼叫 SubagentHandback 工具，結論在工具參數 input.message 裡，不是文字訊息（背景代理會用這個交回）；
 //     這時最後一則文字訊息常是中途的自言自語（例如「Output is truncated…」），payload 的 last_assistant_message 也不一定是結論
-// 有交回的就以交回的為準：只算沒被拒收的，取第一份（交回一次就送到主對話，之後再呼叫會被拒）。
+// 有交回的就以交回的為準：只算沒被拒收的，取最後一份。代理交回後被 SendMessage 叫醒、再交一次，
+// 第二份也會成功送到主對話（2.1.339 實測 success:true），主對話最後看到的是它；同一輪連交被拒收的那份不算。
 function readTranscript(p) {
   const out = { prompt: '', lastReply: '', handback: '' };
   if (!p) return out;
@@ -82,7 +85,7 @@ function readTranscript(p) {
       }
     }
   }
-  const delivered = handbacks.find((c) => !refused(results[c.id]));
+  const delivered = handbacks.filter((c) => !refused(results[c.id])).pop();
   if (delivered) out.handback = delivered.input.message;
   return out;
 }

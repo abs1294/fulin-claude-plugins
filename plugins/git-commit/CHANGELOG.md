@@ -27,6 +27,11 @@
 - 2026-08-26 B 軌補「codex 拒絕在非 git 目錄啟動」的必死坑（使用者當次指示記錄）：subagent 預設 cwd 是 workspace 根、而根目錄不是 git repo，codex 會回 `Not inside a trusted directory` 即退出，現象與「算很久」完全相同（只送 idle、無 VERDICT），實證白等逾 1 小時。修正：prompt 開頭強制指定 `cd` 到 repo，並把「先跑最小題」提到「耐心等」之前。
 - 2026-08-25 B 軌等待門檻 5 分鐘 → 10 分鐘，改為「告知一次後續等、至多 1 小時」（使用者當次指示）。起因：原門檻 5 分鐘與同段實測「完整審查需 7 分鐘以上」自相矛盾，照規則走每次都必然打擾使用者一次。新規則下 10 分鐘只告知不停手，1 小時才是真正的停損點。
 
+## [0.15.3] - 2026-12-10
+### Fixed
+- 審查回覆改取最後一份交回：0.15.2 取第一份沒被拒收的 SubagentHandback 交回，前提是「交回一次後再呼叫會被拒」。實測（2.1.339，claude -p 掛本版 plugin、派背景代理）推翻這個前提：代理交回後被 SendMessage 叫醒、再交一次，第二份也是 success:true、主對話收到的是第二份，而 SubagentStop 在第二次交回之後才觸發，0.15.2 卻寫入第一份。改成取最後一份沒被拒收的交回。同批實測：正常交回一次 hook 寫得出 reply 檔（0.15.1 同情境寫不出來，對照確認根因）；flow.sh review-record 貼的結論與 hook 抓到的不同會拒收、相同會收。測試 H23 改成「兩次都成功取最後一份」，新增 H24b「最後一份被拒收取前一份」；被拒收的工具結果格式用真實紀錄確認：另一個 session 有代理交回後又交一次被拒，工具結果是 {"success":false,"message":"Nothing was sent: an earlier report of yours was already delivered …"}，沒有 is_error，與 hook 的判定相符；同一批紀錄另有 6 個代理被叫醒後多次交回、每次都 success:true。
+- test_review_gate.sh 的 T40i 從 3MB 改 1MB：Windows 的 Git Bash 用超過約 1.5MB 的參數啟動子程序會卡住不回（實測 1MB 正常，1.5／2／2.5／3MB 都卡，卡在啟動子 bash、flow.sh 一行都沒跑），這項在 Windows 上永遠跑不完。它要防的「printf | grep -q 在 pipefail 下被 SIGPIPE 誤判成沒命中」超過 64KB 就會發生：1MB 實測舊寫法回 141；把 flow.sh 換回舊寫法，T40i 1MB 照樣亮紅（放行 rc=0），現行寫法 rc=1。
+
 ## [0.15.2] - 2026-12-10
 ### Fixed
 - 審查回覆改讀 SubagentHandback：背景審查代理用 SubagentHandback 工具交回結論，結論在工具參數裡、不是文字訊息；0.15.1 的 capture-review-reply.js 只讀最後一則文字訊息，所以背景審查一律抓不到（一個 session 的 77 份真實審查紀錄只抓到 2 份）。現在以第一份沒被拒收的交回為準，沒交回才照舊看 payload 的 last_assistant_message、最後一則文字訊息。新增測試 H21–H25（交回抓得到、交回優先於 payload、交回兩次只認第一份、被拒收的不算、交回沒有結論行不寫）；舊版這 5 項全紅、新版全過。
