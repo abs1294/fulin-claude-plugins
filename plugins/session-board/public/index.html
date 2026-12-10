@@ -11760,17 +11760,29 @@ function plainHtml(node) {
 // 2026-12-01), as the copy below makes it (tables and links kept); with nothing picked the browser's menu as ever.
 // A pick that reaches into what is not the conversation read (a typing box, the quotation strip, an unsent card, the bar):
 // each such part is checked against the pick itself - their common ancestor is the conversation when a pick runs from a
-// message into one of them (review 2026-12-01)
-function outOfReading(range) {
-  const anc = range.commonAncestorContainer, host = anc.nodeType === 1 ? anc : anc.parentElement;
-  if (host && host.closest('textarea, input, .reply, .unsent, .selbar')) return true;
-  for (const x of document.querySelectorAll('#col textarea, #col input, #col .reply, #col .unsent, .selbar')) { try { if (range.intersectsNode(x)) return true; } catch (e) {} }
-  return false;
+// message into one of them (review 2026-12-01). Picking the last line, the drag easily runs past the end of the words and
+// lets go over the typing box below: the pick then reaches out of the column, and refusing it whole left no bar at all
+// (2026-12-10). So the pick is cut back to the conversation read instead of refused: what is outside the column, or in a
+// typing box / unsent card / the bar, is left out; a pick that starts in one of those is not the conversation read.
+function readingRange(range) {
+  const col = document.querySelector('#col'); if (!col || !range) return null;
+  const elOf = (n) => (n && n.nodeType === 1 ? n : n && n.parentElement);
+  const r = range.cloneRange(), whole = document.createRange(); whole.selectNodeContents(col);
+  if (r.compareBoundaryPoints(Range.START_TO_END, whole) <= 0 || r.compareBoundaryPoints(Range.END_TO_START, whole) >= 0) return null;
+  if (r.compareBoundaryPoints(Range.START_TO_START, whole) < 0) r.setStart(col, 0);
+  if (r.compareBoundaryPoints(Range.END_TO_END, whole) > 0) r.setEnd(col, col.childNodes.length);
+  const from = elOf(r.startContainer);
+  if (from && from.closest('textarea, input, .reply, .unsent, .selbar')) return null;
+  for (const x of document.querySelectorAll('#col textarea, #col input, #col .reply, #col .unsent')) {
+    let hit = false; try { hit = r.intersectsNode(x); } catch (e) {}
+    if (hit) { r.setEndBefore(x); break; }   // cut where the part that is not read begins; what follows it is not quoted either
+  }
+  return r.collapsed ? null : r;
 }
 // The words of what is picked as read: buttons and the folded steps' lines left out; line breaks as shown.
 function pickedText(range) {
   const box = el('div'); box.style.cssText = 'position:fixed;left:-9999px;top:0;white-space:pre-wrap'; box.append(range.cloneContents());
-  for (const x of box.querySelectorAll('button, summary, details.tools, .tl, .tk-open')) x.remove();
+  for (const x of box.querySelectorAll('button, summary, details.tools, .tl, .tk-open, textarea, input, .reply, .unsent, .selbar')) x.remove();
   document.body.append(box); const t = box.innerText.trim(); box.remove();
   return t;
 }
@@ -11781,8 +11793,8 @@ function pickedText(range) {
   const show = () => {
     if (held) return;
     const sel = getSelection(); if (view !== 'chat' || !active || !sel || sel.isCollapsed || !sel.rangeCount) return hide();
-    const range = sel.getRangeAt(0), host = elOf(range.commonAncestorContainer);
-    if (!host || !host.closest('#col') || outOfReading(range)) return hide();
+    const range = readingRange(sel.getRangeAt(0)); if (!range) return hide();
+    const host = elOf(range.commonAncestorContainer);
     // what is quoted: the words read, not the page's own (a message's 「編輯」, a row of steps' summary - review 2026-12-01)
     const text = pickedText(range); if (!text) return hide();
     const one = host.closest('.msg'), who = one ? (one.classList.contains('user') ? '我說的' : 'Claude 的回覆') : '對話內容', sid = active;
@@ -11804,6 +11816,7 @@ function pickedText(range) {
     // as myMessages does; a pick taller than the screen: the bar at the screen's bottom edge)
     const z = parseFloat(getComputedStyle(document.documentElement).zoom) || 1, r0 = range.getBoundingClientRect();
     const r = { top: r0.top / z, bottom: r0.bottom / z, right: r0.right / z }, w = bar.offsetWidth, h = bar.offsetHeight, vw = document.documentElement.clientWidth / z, vh = document.documentElement.clientHeight / z;
+    if (r.bottom < 0 || r.top > vh) return hide();   // scrolled away from what is picked: no bar floating at the screen's edge
     const top = r.bottom + 8 + h < vh ? r.bottom + 8 : r.top - h - 8 >= 8 ? r.top - h - 8 : vh - h - 8;
     bar.style.top = top + 'px'; bar.style.left = Math.min(Math.max(8, r.right - w), vw - w - 8) + 'px';
   };
@@ -11812,22 +11825,31 @@ function pickedText(range) {
   // did not clear the pick left it)
   document.addEventListener('pointerdown', (e) => { if (bar && bar.contains(e.target)) return; hide(); held = e.pointerType === 'mouse'; });
   document.addEventListener('pointerup', () => { if (!held) return; held = false; clearTimeout(timer); timer = setTimeout(show, 30); });
-  document.addEventListener('scroll', (e) => { if (bar && !(e.target && e.target.closest && e.target.closest('.selbar'))) hide(); }, true);
+  // a drag let go outside the window, or cancelled: held would stay on and no bar would ever show again (2026-12-10)
+  document.addEventListener('pointercancel', () => { held = false; clearTimeout(timer); timer = setTimeout(show, 30); });
+  addEventListener('blur', () => { held = false; });
+  // scrolling puts it away while the page moves, then it comes back by what is picked if that is still on screen:
+  // at the end of a conversation the page scrolls by itself (following the newest), and that alone used to lose the bar
+  document.addEventListener('scroll', (e) => { if (bar && !(e.target && e.target.closest && e.target.closest('.selbar'))) { hide(); clearTimeout(timer); timer = setTimeout(show, 200); } }, true);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && bar) hide(); });
   // a pick in the conversation, to copy: the words of it (where the bar shows, and nowhere else), else ''
-  const copyable = () => {
-    const sel = getSelection(); if (onTouch() || view !== 'chat' || !sel || sel.isCollapsed || !sel.rangeCount) return '';
-    const host = elOf(sel.getRangeAt(0).commonAncestorContainer), text = sel.toString().trim();
-    return text && host && host.closest('#col') && !outOfReading(sel.getRangeAt(0)) ? text : '';
+  const copyRange = () => {
+    const sel = getSelection(); if (onTouch() || view !== 'chat' || !sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const r = readingRange(sel.getRangeAt(0));
+    return r && r.toString().trim() ? r : null;
   };
+  const copyable = () => { const r = copyRange(); return r ? r.toString().trim() : ''; };
   // (a typing box keeps its own menu - paste is wanted there; a touch screen's long press keeps its own too)
   const inBox = (t) => !!(t && t.closest && t.closest('textarea, input, [contenteditable="true"]'));
   // the right press: the browser clears a pick when it is pressed outside it - kept, so the menu below still has it
   document.addEventListener('mousedown', (e) => { if (e.button === 2 && !inBox(e.target) && copyable()) e.preventDefault(); }, true);
   document.addEventListener('contextmenu', async (e) => {
     if (inBox(e.target)) return;
-    const text = copyable(); if (!text) return;
+    const r = copyRange(); if (!r) return;
+    const text = r.toString().trim();
     e.preventDefault();
+    // the pick itself may reach past the conversation (the last line again): copy only the part read, not the box below it
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
     let ok = false; try { ok = document.execCommand('copy'); } catch (x) {}
     if (!ok) { try { await copyText(text); ok = true; } catch (x) {} }
     say(ok ? '已複製' : '複製不了，請按 Ctrl+C', !ok);
@@ -11838,8 +11860,12 @@ const tableText = (t) => [...t.rows].map((r) => [...r.cells].map((c) => c.innerT
 document.addEventListener('copy', (e) => {
   const sel = getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount || !e.clipboardData) return;
-  const range = sel.getRangeAt(0), anc = range.commonAncestorContainer, host = (anc.nodeType === 1 ? anc : anc.parentElement);
-  if (!host || !host.closest('#col, #peekBody .msg') || host.closest('textarea, input, pre.code')) return;   // only what is read in a conversation; typing boxes and code are left to the browser
+  const picked = sel.getRangeAt(0), anc = picked.commonAncestorContainer, host = (anc.nodeType === 1 ? anc : anc.parentElement);
+  const from = picked.startContainer.nodeType === 1 ? picked.startContainer : picked.startContainer.parentElement;
+  if (from && from.closest('textarea, input, pre.code')) return;   // only what is read in a conversation; typing boxes and code are left to the browser
+  // in the conversation the pick is cut back to it (the last line, dragged into the box below); in the file preview as before
+  const range = readingRange(picked) || (host && host.closest('#peekBody .msg') ? picked : null);
+  if (!range) return;
   const frag = range.cloneContents();
   const box = document.createElement('div'); box.append(frag);
   // part of a table selected (some rows, some cells): the pieces come without their table - given one, so they stay a table
@@ -11847,7 +11873,7 @@ document.addEventListener('copy', (e) => {
   const html = plainHtml(box);
   if (!html.trim()) return;
   e.clipboardData.setData('text/html', html);
-  e.clipboardData.setData('text/plain', sel.toString());
+  e.clipboardData.setData('text/plain', range.toString());
   e.preventDefault();
 });
 // The copy button of a code block: the code as it was written (not the colouring), a tick for a moment after.
