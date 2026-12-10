@@ -449,7 +449,9 @@ class Channels {
 
   _setState(c, state) {
     // a change of permission mode asked for while it was busy (setBypass): the process is ended once the turn is over
-    if (state === 'idle' && c.restartWhenIdle && c.proc && !c.pending.size) {
+    // (not while it has background work running - a subagent, a command: ending the process would lose it; it is ended
+    // at the turn after that work is over - review 2026-12-10)
+    if (state === 'idle' && c.restartWhenIdle && c.proc && !c.pending.size && !c.tasks.size) {
       c.restartWhenIdle = false; const p = c.proc; c.proc = null; this._endedByHand(c); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} state = 'off';
     }
     if (c.state !== state) { c.state = state; c.changedAt = Date.now(); }
@@ -777,7 +779,7 @@ class Channels {
     // old account and is ended at the turn's end, so the NEXT message is the new account's. A conversation
     // never spoken to again is never restarted, and never pays to rebuild its prompt cache.
     if (c.proc && c.accountId && c.accountId !== this.accountEnv().id) {
-      if (c.state === 'busy' || c.pending.size) c.restartWhenIdle = true;
+      if (c.state === 'busy' || c.pending.size || c.tasks.size) c.restartWhenIdle = true;
       else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} this._setState(c, 'off'); }
     }
     if (!c.proc) {

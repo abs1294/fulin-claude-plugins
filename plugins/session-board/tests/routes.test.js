@@ -3057,6 +3057,112 @@ test('the https address for a phone: set up by the board, refused when port 443 
   } finally { s2.close(); }
 });
 
+test('the account queue: listed, added, its reminder threshold, no switch to an account not signed in, removed (lib/accounts.js)', async () => {
+  const g = await get('/api/accounts');
+  assert.ok(g.status === 200 && g.json.current === 'default' && g.json.accounts.length === 1 && g.json.accounts[0].id === 'default', JSON.stringify(g.json));
+  assert.strictEqual((await post('/api/accounts', {})).status, 400, 'nothing asked');
+  assert.strictEqual((await post('/api/accounts', { add: { name: '  ' } })).status, 400, 'no name');
+  const a = await post('/api/accounts', { add: { name: 'Work Max', plan: 'Max' } });
+  assert.ok(a.status === 200 && a.json.account && a.json.account.id === 'work-max', JSON.stringify(a.json));
+  assert.ok(a.json.loginCmd.includes(path.join(CLAUDE, 'session-board', 'accounts', 'work-max')) && a.json.loginCmd.includes('claude /login'), a.json.loginCmd);
+  assert.deepStrictEqual(a.json.accounts.map((x) => [x.id, x.signedIn]), [['default', true], ['work-max', false]]);
+  assert.strictEqual((await post('/api/accounts', { threshold: 30 })).status, 400, 'under 50');
+  assert.strictEqual((await post('/api/accounts', { threshold: 90 })).json.threshold, 90);
+  const sw = await post('/api/accounts', { switch: 'work-max' });
+  assert.ok(sw.status === 400 && /還沒登入/.test(sw.json.error) && sw.json.current === 'default', JSON.stringify(sw.json));
+  assert.strictEqual((await post('/api/accounts', { relay: 'confirm' })).status, 400, 'nothing to relay to');
+  // signed in, the default account at 99%: the relay notice is opened in the bell once for that window - closed there,
+  // it stays closed (review 2026-12-10: every poll of the quota opened it again)
+  const prof = path.join(CLAUDE, 'session-board', 'accounts', 'work-max');
+  fs.writeFileSync(path.join(prof, '.credentials.json'), '{}');
+  const limits = path.join(CLAUDE, 'cc-statusline', 'state', 'account-limits.json'); fs.mkdirSync(path.dirname(limits), { recursive: true });
+  fs.writeFileSync(limits, JSON.stringify({ v: 1, at: Date.now(), five_hour: { used_percentage: 99, resets_at: Math.floor(Date.now() / 1000) + 3600 }, seven_day: null }));
+  const relayNotice = async () => (await get('/api/notices')).json.open.find((x) => x.key === 'account-relay');
+  try {
+    assert.ok((await get('/api/quota')).json.relay, 'the reminder is due');
+    const n = await relayNotice(); assert.ok(n, 'opened in the bell');
+    assert.strictEqual((await post('/api/notices/dismiss', { id: n.id })).json.ok, true);
+    await get('/api/quota');
+    assert.strictEqual(await relayNotice(), undefined, 'closed by hand: not opened again for the same window');
+    // nor after the board is started again (review 2026-12-10: which relay was noticed was only in memory)
+    const p3 = await freePort(); const s3 = createServer(TOKEN, p3, { channels, noTimers: true, noSchedules: true, out });
+    await new Promise((res) => s3.listen(p3, '127.0.0.1', res));
+    try {
+      const on3 = (pth) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: p3, path: pth, headers: { 'x-board-token': TOKEN } }, (r) => { let b = ''; r.on('data', (c) => { b += c; }); r.on('end', () => resolve(JSON.parse(b))); }).on('error', reject));
+      assert.ok((await on3('/api/quota')).relay, 'started again: the reminder still due');
+      assert.strictEqual((await on3('/api/notices')).open.find((x) => x.key === 'account-relay'), undefined, 'started again: closed by hand stays closed');
+    } finally { s3.close(); }
+    // a relay being prepared: 稍後 from another page is refused, not said as put off while it goes on (review 2026-12-10);
+    // the job has its own id, and how long ago it ended is counted here
+    {
+      const envWas = process.env.CLAUDE_CONFIG_DIR;   // (the relay switches the board's own env: put back even if this fails part-way)
+      let release; const held = new Promise((r) => { release = r; });
+      const p4 = await freePort(); const s4 = createServer(TOKEN, p4, { channels, noTimers: true, noSchedules: true, out, compactLive: async () => { await held; return { compacted: [], skippedSmall: [], failed: [], terminal: [] }; } });
+      await new Promise((res) => s4.listen(p4, '127.0.0.1', res));
+      const on4 = (pth, body) => new Promise((resolve, reject) => { const b = body ? Buffer.from(JSON.stringify(body)) : null; const q = http.request({ host: '127.0.0.1', port: p4, path: pth, method: b ? 'POST' : 'GET', headers: Object.assign({ 'x-board-token': TOKEN }, b ? { 'content-type': 'application/json', 'content-length': b.length } : {}) }, (r) => { let t = ''; r.on('data', (c) => { t += c; }); r.on('end', () => resolve({ status: r.statusCode, json: JSON.parse(t) })); }); q.on('error', reject); if (b) q.write(b); q.end(); });
+      try {
+        const d4 = (await on4('/api/quota')).json.relay;
+        const c4 = await on4('/api/accounts', { relay: 'confirm', expect: d4.id });
+        assert.ok(c4.status === 200 && c4.json.relayJob.phase === 'compacting' && c4.json.relayJob.id, JSON.stringify(c4.json.relayJob));
+        const sn = await on4('/api/accounts', { relay: 'snooze', expect: d4.id });
+        assert.ok(sn.status === 409 && /準備中/.test(sn.json.error), 'later while it is being prepared: refused - ' + JSON.stringify([sn.status, sn.json.error]));
+        const sw4 = await on4('/api/accounts', { switch: 'default' });
+        assert.ok(sw4.status === 409 && /準備中/.test(sw4.json.error), 'switched by hand while it is being prepared: refused, not put back over by the relay - ' + JSON.stringify([sw4.status, sw4.json.error]));
+        release(); await new Promise((r) => setTimeout(r, 50));
+        const j = (await on4('/api/quota')).json.relayJob;
+        assert.ok(j.phase === 'done' && j.id === c4.json.relayJob.id && j.endedAgo >= 0 && j.endedAgo < 5000, 'the end: the same id, how long ago - ' + JSON.stringify(j));
+        assert.strictEqual((await on4('/api/accounts', { switch: 'default' })).status, 200);
+      } finally { release(); s4.close(); if (envWas === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = envWas; }
+    }
+    // nor after switching to an account with no relay due and back, in the same window (review 2026-12-10: the one
+    // relay noticed was put back to none on the way)
+    assert.strictEqual((await post('/api/accounts', { switch: 'work-max' })).status, 200);
+    assert.ok(!(await get('/api/quota')).json.relay, 'on work-max: nothing due');
+    assert.strictEqual((await post('/api/accounts', { switch: 'default' })).status, 200);
+    assert.ok((await get('/api/quota')).json.relay, 'back: due again, the same window');
+    assert.strictEqual(await relayNotice(), undefined, 'back: closed by hand stays closed');
+    // an answer to a question about other accounts than the ones due now is refused, not carried out for these
+    const stale = 'default:1>someone-else';
+    assert.strictEqual((await post('/api/accounts', { relay: 'snooze', expect: stale })).status, 409, 'later: refused');
+    assert.ok((await get('/api/quota')).json.relay, 'and not put off');
+    assert.strictEqual((await post('/api/accounts', { relay: 'confirm', expect: stale })).status, 409, 'confirm: refused');
+    assert.strictEqual((await get('/api/accounts')).json.current, 'default', 'and nothing switched');
+    const q1 = (await get('/api/quota')).json.relay;
+    assert.ok(/^default:\d+>work-max$/.test(q1.id), 'which relay it is: ' + q1.id);
+    // another next account: another relay - the bell's notice is of that one now, not the old one's
+    const sp = await post('/api/accounts', { add: { name: 'Spare' } });
+    fs.writeFileSync(path.join(CLAUDE, 'session-board', 'accounts', sp.json.account.id, '.credentials.json'), '{}');
+    await post('/api/accounts', { reorder: [sp.json.account.id, 'work-max'] });
+    const q2 = (await get('/api/quota')).json.relay;
+    assert.strictEqual(q2.to.id, sp.json.account.id);
+    const n2 = await relayNotice();
+    assert.ok(n2 && n2.text.includes('Spare') && !n2.text.includes('Work Max'), 'the notice is of the relay due now: ' + JSON.stringify(n2));
+    assert.strictEqual((await post('/api/accounts', { relay: 'confirm', expect: q1.id })).status, 409, 'an answer to the old question: refused');
+    assert.strictEqual((await post('/api/accounts', { remove: sp.json.account.id })).status, 200);
+    await get('/api/quota');
+    assert.strictEqual((await get('/api/quota')).json.relay.id, q1.id, 'back to the relay to Work Max');
+    assert.strictEqual(await relayNotice(), undefined, 'Spare\'s notice closed; Work Max\'s, closed by hand before, not opened again');
+  } finally { fs.unlinkSync(limits); }
+  await get('/api/quota');
+  assert.strictEqual(await relayNotice(), undefined, 'no relay due any more: its notice is closed');
+  assert.strictEqual((await post('/api/accounts', { relay: 'snooze', expect: 'default:1>work-max' })).status, 409, 'later, for a relay no longer due: refused');
+  // switched: the board's own env follows, so every other Claude it starts runs under that account too
+  const was = process.env.CLAUDE_CONFIG_DIR;
+  try {
+    assert.strictEqual((await post('/api/accounts', { switch: 'work-max' })).status, 200);
+    assert.strictEqual(process.env.CLAUDE_CONFIG_DIR, prof);
+    assert.strictEqual((await post('/api/accounts', { switch: 'default' })).status, 200);
+    assert.strictEqual(process.env.CLAUDE_CONFIG_DIR, was, 'the default account: what the board was started with, put back');
+    // a terminal window stays the account it always was (a terminal session is not relayed; Terminal on a Mac never took it)
+    const { withBootConfig } = require('../server');
+    assert.deepStrictEqual(withBootConfig({ CLAUDE_CONFIG_DIR: prof, PATH: 'p' }), was === undefined ? { PATH: 'p' } : { CLAUDE_CONFIG_DIR: was, PATH: 'p' });
+    assert.ok(fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8').includes("env: withBootConfig(K.cleanEnv(process.env))"), 'the terminal is opened with it');
+  } finally { if (was === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = was; }
+  assert.strictEqual((await post('/api/accounts', { remove: 'default' })).status, 400, 'the default stays');
+  assert.strictEqual((await post('/api/accounts', { remove: 'work-max' })).status, 200);
+  assert.deepStrictEqual((await get('/api/accounts')).json.accounts.map((x) => x.id), ['default']);
+});
+
 test('記住的授權 and 保持連線: kept, given to the board\'s conversations of that folder, taken away (lib/authrules.js, setKeep)', async () => {
   assert.deepStrictEqual((await get('/api/authrules')).json.rules, []);
   assert.strictEqual((await post('/api/authrules', {})).status, 400, 'neither add nor remove');

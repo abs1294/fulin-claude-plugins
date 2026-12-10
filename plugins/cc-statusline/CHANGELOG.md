@@ -6,6 +6,9 @@
 ### Added
 - 帳號額度分 profile 存：在別的 `CLAUDE_CONFIG_DIR` 下跑的對話（session-board 帳號佇列的另一個帳號），它的額度寫進該 profile 的 `cc-statusline/state/account-limits.json`，不覆蓋預設帳號的。`--refresh` 帶 `CLAUDE_CONFIG_DIR` 就是查那個帳號。docs/data-boundary.md 同步說明。
 
+### Changed
+- 原本就把 `CLAUDE_CONFIG_DIR` 設成別的資料夾來跑 Claude Code 的人：額度檔會改寫到那個資料夾的 `cc-statusline/state/` 底下，不再寫在 `~/.claude/cc-statusline/state/`。
+
 ## [1.13.0] - 2026-12-08
 ### Added
 - 壓縮次數的記錄檔（`claude-compacts-<session>.json`）多記兩個欄位：`autoPre` 是這個對話上次「自動」壓縮前的 context 量，`autoAt` 是那次壓縮的時間。資料來自紀錄檔裡壓縮邊界的 `compactMetadata`（`trigger: auto`、`preTokens`），手動 `/compact` 不算。沒設 `autoCompactWindow` 時，session-board 0.60.0 用它把 context 上限寫成「auto（約 N 萬）」。

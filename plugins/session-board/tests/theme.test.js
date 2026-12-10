@@ -1285,7 +1285,7 @@ test('the side\'s drag line, pointed at or held: 3:1 against the side under it, 
 // the sheet: a background in a text colour only where there are words on it (or an icon drawn with the text it stands for,
 // or a wash under words) - a new mark in a text colour fails here until it is told apart
 const ON_WORDS = new Set(['.bell .badge', '.setup-row .st.ok', '.setup-ready', '.desk .face, .rail-t .face', '.desk.wait .face, .rail-t.wait .face', '.desk.stuck .face, .rail-t.stuck .face',
-  '.rail-t.stuck .face i' /* its "!" */, '.desk.run .face, .rail-t.run .face', '.desk.done .face, .rail-t.done .face', '.lg .ls.ok', '.lg .ls.bad', '.btn.sq-ask', '.btn.sq-ask:hover:not(:disabled)', '.nrow .nk.done',
+  '.rail-t.stuck .face i' /* its "!" */, '.desk.run .face, .rail-t.run .face', '.desk.done .face, .rail-t.done .face', '.lg .ls.ok', '.lg .ls.bad', '.btn.sq-ask', '.btn.sq-ask:hover:not(:disabled)', '.btn.sq-swap', '.btn.sq-swap:hover' /* ⇄, drawn as sq-ask is */, '.nrow .nk.done',
   '.opt .micbtn.on', '.composer .micbtn.on', '.btn.fmic.on' /* the microphone drawn on it */, '.pf-badge' /* 已裝在這個專案 */, '.fit-next' /* 下一步 */, '#machineBar.full', '.chip.bad', '#said', '#downBar', '#said.bad',
   ':root[data-skin] .side-nav .item::before', ':root[data-skin] .side-nav .item:hover::before, :root[data-skin] .side-nav .item.active::before', ':root[data-skin] .rail-p::before' /* icons, drawn as their names are */,
   ':root[data-skin] .lg .ls.ok', ':root[data-skin] .lg .ls.bad', ':root[data-skin] .feed-tag.ok', ':root[data-skin] .feed-tag.bad', ':root[data-glass] .lrow:hover',

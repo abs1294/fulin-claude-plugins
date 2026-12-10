@@ -25,8 +25,9 @@ async function compactLive(deps, o = {}) {
   try { out.terminal = (deps.terminalLive() || []).map((s) => ({ sessionId: s.sessionId, title: s.title || '' })); } catch (e) {}
   let done = 0;
   for (const r of rows) {
+    done++;   // (counted for every one gone through: skipped and failed ones too)
     if (r.tokens !== null && r.tokens < min) { out.skippedSmall.push(r); continue; }
-    if (deps.onProgress) deps.onProgress(done, rows.length, r.title);
+    if (deps.onProgress) deps.onProgress(done - 1, rows.length, r.title);
     const c = channels.get(r.sid);
     if (!c || !c.proc) { out.failed.push(Object.assign({}, r, { why: '程序已結束' })); continue; }
     // a turn boundary: wait for the turn in hand, up to the wait; still busy then is left as it is
@@ -43,9 +44,8 @@ async function compactLive(deps, o = {}) {
     while (c.proc && (channels.status(c) === 'busy' || c.pending.size) && Date.now() < until2) await sleep(pollMs);
     if (c.proc && channels.status(c) !== 'busy' && !c.pending.size) out.compacted.push(r);
     else out.failed.push(Object.assign({}, r, { why: '壓縮還沒完成' }));
-    done++;
-    if (deps.onProgress) deps.onProgress(done, rows.length, r.title);
   }
+  if (deps.onProgress && rows.length) deps.onProgress(done, rows.length, '');   // (the end, also after a failed last one)
   return out;
 }
 
