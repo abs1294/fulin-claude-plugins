@@ -63,7 +63,7 @@
 | `hooks/block-bare-git-commit.sh`（PreToolUse：Bash／PowerShell） | 不經 `flow.sh` 建 commit 或改 ref：`git commit`（含 `--amend`）、`commit-tree`、`update-ref`、`symbolic-ref`、`branch -f/-M/-C`、`git merge --continue`。放行條件只有 `flow.sh` 自己匯出的環境變數，外部設不進來；hook 自身出錯一律放行（fail-open） |
 | `hooks/guard-codex-diff-embed.js`（PreToolUse：Agent／Task） | 派給 Codex 的審查 prompt 附檔案路徑或讀檔指示（部分環境的 codex 沙箱讀不到檔，diff 必須內嵌） |
 | `hooks/check-codex-cwd.js`（PreToolUse：Agent／Task） | 派給 Codex 的 prompt 沒指定 cd 目標、或目標不是 git repo（codex 拒絕在非 git 目錄啟動） |
-| `hooks/capture-review-reply.js`（SubagentStop） | 不擋任何東西：審查代理（B 軌、C 軌、極端情境仲裁）結束時，派工內容有 `prepare` 印的審查單，就把最後一則回覆原文存回那個 repo 的 `.git/git-commit-flow/`。flow.sh 以它為準：這一輪抓到 BLOCK 沒記類別不能重新 `prepare`（`--redo` 也不行）、`review-record` 貼的結論要跟抓到的一致、`--edge` 要有 Codex 仲裁的 `RULING: EDGE`。fail-open |
+| `hooks/capture-review-reply.js`（SubagentStop） | 不擋任何東西：審查代理（B 軌、C 軌、極端情境仲裁）結束時，派工內容有 `prepare` 印的審查單，就把交回的結論原文（有用 SubagentHandback 交回就取交回的，沒有才取最後一則文字訊息）存回那個 repo 的 `.git/git-commit-flow/`。flow.sh 以它為準：這一輪抓到 BLOCK 沒記類別不能重新 `prepare`（`--redo` 也不行）、`review-record` 貼的結論要跟抓到的一致、`--edge` 要有 Codex 仲裁的 `RULING: EDGE`。fail-open |
 
 ## 重點規則
 

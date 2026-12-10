@@ -141,11 +141,16 @@ function cmdRun(root, opts) {
   console.log(`結果：${outDir}`);
 }
 
-// 結論行規則跟 flow.sh 的 verdict_line 一致：第一個非空行是結論就取它，否則看最後一個非空行
+// 結論行規則跟 flow.sh 的 verdict_line 一致：第一個非空行是結論就取它，否則看最後一個非空行；
+// 先略過開頭的「[codex] …」進度行與結尾整行括號／「- 轉送說明：」行；結論字後面只能接空白或行尾
 function verdictOf(text) {
   const lines = text.replace(/\r/g, '').split('\n').map(l => l.replace(/^[\s*_#>`]+/, '').replace(/[\s*_`]+$/, '')).filter(Boolean);
-  const re = /^VERDICT:\s*(PASS|BLOCK)\b/;
-  for (const l of [lines[0] || '', lines[lines.length - 1] || '']) { const m = l.match(re); if (m) return m[1]; }
+  const re = /^VERDICT:\s*(PASS|BLOCK)(?=\s|$)/;
+  let s = 0, e = lines.length - 1;
+  while (s <= e && /^\[codex\]/.test(lines[s])) s++;
+  while (e >= s && (/^[(（].*[)）]$/.test(lines[e]) || /^- 轉送說明：/.test(lines[e]))) e--;
+  if (s > e) return 'NONE';
+  for (const l of [lines[s], lines[e]]) { const m = l.match(re); if (m) return m[1]; }
   return 'NONE';
 }
 

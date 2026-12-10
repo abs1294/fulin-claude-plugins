@@ -138,7 +138,7 @@ PreToolUse hook，攔截 Bash 工具裡「不經 flow.sh 就建出 commit」的�
 
 ### hook：`hooks/capture-review-reply.js`（SubagentStop，他律）
 
-審查代理（B 軌、C 軌、極端情境仲裁）結束時，把它最後一則回覆原文存回那個 repo 的 `.git/git-commit-flow/reply-<審查單>-<軌>`。全部成立才寫：派工內容有 `prepare` 印的審查單、審查單還是那個 repo 目前這一張（登記在 `~/.claude/git-commit-tickets/`）、代理種類對得上（`codex`／`arbiter` 軌要是 codex 系，`reviewer` 軌不能是）、回覆的第一個或最後一個非空行是結論行（`VERDICT: PASS|BLOCK`；仲裁是 `RULING: EDGE|GENERAL`）。`VERDICT: UNAVAILABLE` 或沒有結論行＝沒審完，不寫。同一軌重派以最後一次為準；仲裁例外，同一張審查單只收第一份有結論的回覆（判 GENERAL 後再派一次也不會變成 EDGE）。fail-open：任何錯誤都靜默結束，不擋代理結束。flow.sh 怎麼用這些檔見核心原則 7。
+審查代理（B 軌、C 軌、極端情境仲裁）結束時，把它交回的結論原文存回那個 repo 的 `.git/git-commit-flow/reply-<審查單>-<軌>`。代理用 SubagentHandback 工具交回（背景代理會這樣交，結論在工具參數裡、不是文字訊息）就以第一份沒被拒收的交回為準；沒交回才看最後一則文字訊息（0.15.2 起；0.15.1 只看文字訊息，背景審查一律抓不到）。全部成立才寫：派工內容有 `prepare` 印的審查單、審查單還是那個 repo 目前這一張（登記在 `~/.claude/git-commit-tickets/`）、代理種類對得上（`codex`／`arbiter` 軌要是 codex 系，`reviewer` 軌不能是）、回覆的第一個或最後一個非空行是結論行（`VERDICT: PASS|BLOCK`；仲裁是 `RULING: EDGE|GENERAL`；0.15.2 起先略過開頭的 `[codex] …` 進度行與結尾整行括號／`- 轉送說明：` 行再看頭尾，不搜全文——flow.sh `review-record` 判讀同一套規則）。`VERDICT: UNAVAILABLE` 或沒有結論行＝沒審完，不寫。同一軌重派以最後一次為準；仲裁例外，同一張審查單只收第一份有結論的回覆（判 GENERAL 後再派一次也不會變成 EDGE）。fail-open：任何錯誤都靜默結束，不擋代理結束。flow.sh 怎麼用這些檔見核心原則 7。
 
 ### 真閘 7：審查紀錄（`ship`／`amend` 內建）
 
@@ -256,6 +256,7 @@ Prompt 範本（開頭的 cd 指示與 codex exec 用法照 145–147 兩件事�
 呼叫 codex 一律開全新對話：走 companion 用 `task --fresh`（禁止 `--resume-last`／`--resume`）；直接用 `codex exec` 則**不加 `--fresh`**（exec 沒有這個旗標，加了 exit 2、完全沒跑），也不用 `codex exec resume`。以下審查內容寫成檔案後以 stdin 傳入（`codex exec ... < 內容檔`，此時不再另加 `< /dev/null`），禁止拆成命令列參數。
 判定跑完與否看輸出有沒有 `VERDICT:` 行，不看 exit code（管線末端的 exit 0 蓋得掉 codex 的 exit 2）；沒有就回 `VERDICT: UNAVAILABLE`。
 失敗時回 `VERDICT: UNAVAILABLE`，逐字貼錯誤原文（含 exit code 與 stderr），不要轉述。
+交回時第一行就是 `VERDICT:` 行：不要先貼 `[codex] Starting…` 之類的進度行；有轉送說明（例如改過 prompt 的哪些字）寫成一行 `- 轉送說明：…` 接在清單最後，不要另起段落。
 
 【嚴格限制】不要執行任何指令、不要讀取任何檔案。
 （本環境的 codex 沙箱會擋外部 shell，讀檔必敗。）以下資訊已完整提供，僅根據它判斷。
@@ -370,6 +371,7 @@ B＋C 皆返回即匯流（不等 A 軌），按核心原則四條決策。補�
 【回覆格式，嚴格遵守】
 每項一行：`- <項目> [一般|極端|誤報] <一句理由>`
 最後一行：全部是極端或誤報 → `RULING: EDGE`；任何一項是一般 → `RULING: GENERAL`
+（`RULING:` 行後面不要再寫任何東西，轉送說明也不要；交回時原樣照這個格式）
 ```
 
 回 `RULING: EDGE` → `review-record <repo> --codex "<原文>" --reviewer "<原文>" --edge "<剩下哪幾項>"`；回 `RULING: GENERAL` → 照判成一般的項目修，這一輪先 `--block-classes` 記類別。仲裁沒有結論行（`UNAVAILABLE`、中斷）＝沒有仲裁，照 1.3b 的不可用判準處理，不能自己判。

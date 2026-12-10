@@ -1083,6 +1083,10 @@ test('a message the board sends by itself leaves your draft and what you ran wit
   c.shellNotes = [];
   assert.strictEqual(ch.send(c.sessionId, '我的', undefined, '', undefined, { yours: true }).ok, true);
   assert.strictEqual(c.draft, '', 'yours: what was in the box is a message now');
+  log[0].p.out({ type: 'result', is_error: false });
+  c.draft = '還在打'; c.shellNotes = [{ id: 2 }];
+  assert.strictEqual(ch.send(c.sessionId, '我授權你執行剛才被 auto 模式擋下的這一步。', undefined, '', undefined, { yours: true, keepBox: true }).ok, true);   // 永久授權 sends this once without going through the box
+  assert.strictEqual(c.draft, '還在打', 'keepBox: what is still in the box stays there');
 });
 
 test('a command of the board\'s own (quietly) leaves your draft, what you ran and what is unread; /clear is followed; a kept process is renewed only after the old one is gone', () => {
