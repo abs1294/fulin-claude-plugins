@@ -269,9 +269,11 @@ test('a text holding a stand-in anywhere is not looked into outside the marks, n
   assert.deepStrictEqual(V.notKept('誰選⟦別詞→x⟧\uE001', [{ heard: '誰選', meant: 'session' }]), []);
 });
 
-test('a correction of one character on either side is not offered (asked 2026-12-08: 一個字的不要顯示更正)', () => {
-  assert.deepStrictEqual(V.edits('我的書', '我得書'), []);
+test('a correction of one character on both sides is not offered (asked 2026-12-08, narrowed 2026-12-10)', () => {
+  assert.deepStrictEqual(V.edits('我的書', '我得書'), [], 'one for one: not offered');
   assert.deepStrictEqual(V.edits('a b', 'x b'), []);
+  assert.deepStrictEqual(V.edits('幫我開版', '幫我開看板頁'), [{ heard: '版', meant: '看板頁' }], 'one heard, more meant: offered');
+  assert.deepStrictEqual(V.edits('幫我開刊版', '幫我開板'), [{ heard: '刊版', meant: '板' }], 'more heard, one meant: offered');
   assert.deepStrictEqual(V.edits('打給賴好嗎', '打給LINE好嗎'), [{ heard: '賴', meant: 'LINE' }], 'one heard for a name in letters: still offered');
   assert.deepStrictEqual(V.edits('哥特 push', 'git push'), [{ heard: '哥特', meant: 'git' }]);
 });
