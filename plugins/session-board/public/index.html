@@ -10464,7 +10464,16 @@ async function voiceFinish() {
   }
   const heard = voice.heard, base = voice.base, failed = voice.failed;
   if (failed) say(failed, true);
-  if (!heard || prefs().voiceTidy === false) { voice.state = ''; voice.unlockFocus = true; if (heard) voicePut(voiceJoin(base, heard), true); voiceLockNow(); return; }
+  if (!heard || prefs().voiceTidy === false) {
+    voice.state = ''; voice.unlockFocus = true;
+    if (heard) {
+      voicePut(voiceJoin(base, heard), true);
+      // tidying off is not learning off: what you change in the words as heard is still offered to be remembered when
+      // you send, as below (2026-12-10: with 自動排版 off the 記住 card never came, the words given never being kept)
+      if (!voice.target) { voice.given = { sid: voice.sid, text: voiceFull(voiceJoin(base, heard)) }; voiceNotes.set(voice.sid, { marks: [], learn: null, seen: voice.given.text }); drawVoiceNotes(); }
+    }
+    voiceLockNow(); return;
+  }
   voice.state = 'tidying'; voiceLockNow();
   let text = '', why = '', taught = [];
   const ctl = typeof AbortController === 'function' ? new AbortController() : null, timer = ctl ? setTimeout(() => ctl.abort(), 40000) : 0;

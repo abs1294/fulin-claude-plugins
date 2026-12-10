@@ -170,3 +170,35 @@ test('waiting on you and done for you to look at are told apart: amber and blue,
   assert.match(page, /\.item\.yours\.review \.m \{ color:/, 'and its words');
   assert.match(page, /reviewOf\(s\) && k !== 'wait' \? 'done' : 'wait'/, 'the rail too');
 });
+
+// the mic's words kept as given, so what you change before sending is offered to be remembered (voiceFinish, go)
+const voicePart = ({ tidy = true, target = null } = {}) => {
+  const a = page.indexOf('async function voiceFinish()'), b = page.indexOf('// The mic on every box', a);
+  assert.ok(a > 0 && b > a, 'voiceFinish is there');
+  const g = { setTimeout, clearTimeout, AbortController, TextDecoder, TextEncoder, JSON, Promise, TOKEN: 't', put: null };
+  g.voice = { sid: 'S', state: 'listening', rec: null, mode: 'browser', target, heard: '哥特 push 一下', base: '先', tail: '好', failed: '', alts: [] };
+  g.voiceNotes = new Map();
+  g.prefs = () => ({ voiceTidy: tidy });
+  g.say = () => {}; g.voiceLockNow = () => {}; g.drawVoiceNotes = () => {};
+  g.voicePut = (t) => { g.put = t; };
+  g.voiceJoin = (base, said) => base + said;
+  g.voiceFull = (t) => t + g.voice.tail;
+  g.voiceContext = () => ({}); g.voiceUnmark = (t) => ({ text: t, marks: [] });
+  g.voiceTaught = (m) => m; g.voicePlace = () => {}; g.voiceFollow = () => {};
+  g.cur = () => ({ sessionId: 'S' }); g.$ = () => null;
+  g.fetch = async () => ({ ok: true, body: { getReader: () => { let done = false; return { read: async () => done ? { done: true } : (done = true, { done: false, value: new TextEncoder().encode(JSON.stringify({ done: true, text: '哥特 push 一下', taught: [] }) + '\n') }) }; } } });
+  vm.createContext(g); vm.runInContext(page.slice(a, b) + '\n;this.voiceFinish = voiceFinish;', g);
+  return g;
+};
+
+test('the mic\'s words are kept as given with 自動排版 off too, so a correction is still offered to be remembered', async () => {
+  // (2026-12-10: with tidying off the 記住 card never came - the words given were never kept, so sending learned nothing)
+  const off = voicePart({ tidy: false }); await off.voiceFinish();
+  assert.strictEqual(off.put, '先哥特 push 一下');
+  assert.deepStrictEqual({ ...off.voice.given }, { sid: 'S', text: '先哥特 push 一下好' }, 'the whole box as filled, tail and all');
+  assert.deepStrictEqual([off.voiceNotes.get('S').marks.length, off.voiceNotes.get('S').learn, off.voiceNotes.get('S').seen], [0, null, '先哥特 push 一下好']);
+  const on = voicePart({ tidy: true }); await on.voiceFinish();
+  assert.deepStrictEqual({ ...on.voice.given }, { sid: 'S', text: '先哥特 push 一下好' }, 'tidying on: as before');
+  const other = voicePart({ tidy: false, target: {} }); await other.voiceFinish();
+  assert.strictEqual(other.voice.given, undefined, 'another box: not the conversation\'s to learn from, as before');
+});
