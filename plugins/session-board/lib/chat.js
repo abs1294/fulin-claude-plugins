@@ -120,6 +120,9 @@ class Channels {
     // running (keepAlive) - lib/collab.js: what the other members of a collaboration reach it by.
     this.codeOf = opts.codeOf || (() => '');
     this.keepAlive = opts.keepAlive || (() => false);
+    // The account queue (lib/accounts.js, 2026-12-10): which account a process is started under, asked at
+    // every start. {id, configDir} - no configDir is the default account, started exactly as before.
+    this.accountEnv = opts.accountEnv || (() => ({ id: 'default', configDir: '' }));
     // the authorizations remembered for a folder (lib/authrules.js forCwd): given to its auto mode classifier
     this.authFor = opts.authFor || (() => []);
     // ... whether it is to run without asking (a member of a collaboration that does, as long as that is under way): asked
@@ -526,7 +529,11 @@ class Channels {
       if (cut && c.authCut !== cut) this._emit(c, { type: 'error', text: '記住的授權加起來太長，這次' + (rules.length - dropped ? '只帶了最新的 ' + (rules.length - dropped) + ' 條，較舊的 ' + dropped + ' 條沒帶' : '一條都沒帶到') + '：到 設定 →「記住的授權」刪掉用不到的' });
       c.authCut = cut || undefined;
     }
-    const p = this.spawn(CLAUDE_BIN, args, { cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: claudeEnv() });
+    const acct = this.accountEnv(), env = claudeEnv();
+    if (acct && acct.configDir) env.CLAUDE_CONFIG_DIR = acct.configDir;
+    else delete env.CLAUDE_CONFIG_DIR;   // the default account: a profile handed to the board itself is not inherited
+    c.accountId = acct ? acct.id : 'default';
+    const p = this.spawn(CLAUDE_BIN, args, { cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
     c.proc = p;
     c.stderr = '';
     // Each process its own buffer, and what one let go of still says once another has taken over is not this
@@ -764,6 +771,15 @@ class Channels {
   }
 
   _deliver(c, text, images, yours) {
+    // Lazy account switch (2026-12-10): the board's account changed while this process was running under the
+    // old one. An idle process is ended now and this message starts it under the new account (the same
+    // session resumed - the transcripts are shared between profiles); a busy one finishes its turn under the
+    // old account and is ended at the turn's end, so the NEXT message is the new account's. A conversation
+    // never spoken to again is never restarted, and never pays to rebuild its prompt cache.
+    if (c.proc && c.accountId && c.accountId !== this.accountEnv().id) {
+      if (c.state === 'busy' || c.pending.size) c.restartWhenIdle = true;
+      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} this._setState(c, 'off'); }
+    }
     if (!c.proc) {
       try { this._start(c); } catch (e) { return { ok: false, error: String(e.message || e) }; }
     }
@@ -1010,7 +1026,9 @@ class Channels {
       };
       const timer = setTimeout(() => finish({ error: 'Claude Code 沒有在時限內回答' }), 30000);
       try {
-        p = this.spawn(CLAUDE_BIN, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: claudeEnv() });
+        const env = claudeEnv(), acct = this.accountEnv();
+        if (acct && acct.configDir) env.CLAUDE_CONFIG_DIR = acct.configDir; else delete env.CLAUDE_CONFIG_DIR;
+        p = this.spawn(CLAUDE_BIN, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
       } catch (e) { return finish({ error: String(e.message || e) }); }
       // This helper registers itself with Claude Code like any session. It is
       // not one: keep it off the board from its first moment, not only once it has ended.

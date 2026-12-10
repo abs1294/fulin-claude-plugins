@@ -42,7 +42,14 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { atomicWrite, acquireLock, releaseLock, STATE_DIR } = require('./lib-state');
 
-const FILE = path.join(STATE_DIR, 'account-limits.json');
+// One file per account profile (2026-12-10, session-board's account queue): a conversation run under another
+// CLAUDE_CONFIG_DIR is another account, and its figures belong in that profile's own state folder, not over
+// the default account's. No CLAUDE_CONFIG_DIR = the file it always was. Only this file is per profile; the
+// rest of the state stays where it was (the transcripts are shared between profiles, so per-session figures
+// are the same whoever ran them).
+const FILE = process.env.CLAUDE_CONFIG_DIR
+  ? path.join(process.env.CLAUDE_CONFIG_DIR, 'cc-statusline', 'state', 'account-limits.json')
+  : path.join(STATE_DIR, 'account-limits.json');
 const EVERY_MS = 5 * 60000;          // not more often than this, failures included
 const NONE_EVERY_MS = 3600000;       // an account without limits: not so often
 const KEEP_MS = 24 * 3600000;        // figures this young are not given up for a "no limits"
@@ -135,8 +142,8 @@ function ask() {
     const c = claude(), args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--setting-sources', '', '--tools', ''];
     // What ties a process to the conversation this hook ran in is not handed on.
     const env = Object.assign({}, process.env, { [GUARD]: '1' });
-    // Nor is what makes one conversation pay another way (an API key, Bedrock, Vertex...): the
-    // file is the whole computer's, and what is asked about is the account signed in to.
+    // Nor is what makes one conversation pay another way (an API key, Bedrock, Vertex...): what is
+    // asked about is the account signed in to this profile (CLAUDE_CONFIG_DIR stays: it says which).
     for (const k of Object.keys(env)) if (/^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_USE_[A-Z_]+|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CODE_(SESSION_ID|SESSION_ATTENDED|ENTRYPOINT|CHILD_SESSION|CHILD_NOTES_DIR|BRIDGE_SESSION_ID|MESSAGING_SOCKET|MESSAGING_TOKEN|EXECPATH))$/i.test(k)) delete env[k];   // (i: Windows does not tell case)
     try { p = spawn(c.file, c.shell ? args.map((a) => a || '""') : args, { cwd: os.homedir(), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env, shell: c.shell }); } catch (e) { return finish(null); }
     p.on('error', () => finish(null));

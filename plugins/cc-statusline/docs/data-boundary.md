@@ -69,6 +69,7 @@
 ## 公開介面
 
 位置：`S`＝`~/.claude/cc-statusline/state`，`U`＝`~/.claude/usage-data`；`<sid>`＝session id 去掉非英數字後的前 24 字。
+帳號 profile（2026-12-10，session-board 帳號佇列）：對話在別的 `CLAUDE_CONFIG_DIR` profile 下跑時，那是另一個帳號，它的「帳號額度」寫在該 profile 的 `cc-statusline/state/account-limits.json`（即 `S` 換成 `<CLAUDE_CONFIG_DIR>/cc-statusline/state`），不覆蓋預設帳號的。其餘介面不分 profile（對話紀錄在 profile 間共享，單一對話的數字跟誰跑無關）。讀某個帳號的額度，就是讀它 profile 下的那份；沒有 profile（預設帳號）讀原本的 `S/account-limits.json`。
 規則：欄位只加不改，`v` 加一只代表多了欄位、舊欄位的意思不變；非改不可時另開一個檔名，並先通知所有使用方。
 
 | 介面 | 檔案 | 欄位 | 多久更新 | 產生者 |
@@ -92,7 +93,7 @@
 
 | 入口 | 指令 | 做什麼 | 限制 | 版本 |
 | --- | --- | --- | --- | --- |
-| 立即重查額度 | `node <cc-statusline>/hooks/account-limits.js --refresh` | 不等平常的 5 分鐘，馬上向 Claude Code 查一次額度、寫進 `S/account-limits.json`，查完印一行 `{ok, asked, at, tried, error}`（`asked`＝這次有沒有真的去查） | 30 秒內查過（含別人觸發的）就不再查、直接回那次的結果；正在查就等它查完。不花 token，約 2 秒 | 1.11.0 起；舊版不印任何東西 |
+| 立即重查額度 | `node <cc-statusline>/hooks/account-limits.js --refresh` | 不等平常的 5 分鐘，馬上向 Claude Code 查一次額度、寫進 `S/account-limits.json`，查完印一行 `{ok, asked, at, tried, error}`（`asked`＝這次有沒有真的去查）。帶 `CLAUDE_CONFIG_DIR` 跑，就是查那個 profile 帳號的額度、寫進它自己的那份（2026-12-10） | 30 秒內查過（含別人觸發的）就不再查、直接回那次的結果；正在查就等它查完。不花 token，約 2 秒 | 1.11.0 起；舊版不印任何東西 |
 
 「單一對話用量」與「每則用量紀錄」的同一個對話，合計相同；例外是 2.1.32x 之前複製出來的對話：前者把帶過來的舊內容也算進去，後者算原本那個對話的。
 

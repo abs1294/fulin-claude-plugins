@@ -774,6 +774,24 @@
   .sq-ask:disabled { cursor: progress; opacity: .75; }
   @keyframes sq-spin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .sq-ask.busy .ico { animation: none; } }
+  /* the account queue (2026-12-10): one small line over the limits, nothing more at rest - the switcher is a
+     popover over the card, never a taller card (the sidebar's room is spoken for) */
+  .sq-acct { display: flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--dim); padding: 0; position: relative; }
+  .sq-acct .sa-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fill-ok, var(--green)); flex: none; }
+  .sq-acct .sa-name { color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sq-acct .sa-dots { display: inline-flex; gap: 4px; margin-left: auto; }
+  .sq-acct .sa-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--line); }
+  .sq-acct .sa-dots i.on { background: var(--accent); }
+  .sq-acct .sa-dots i.used { background: var(--fill-bad, var(--red)); }
+  .btn.sq-swap { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; min-width: 0; min-height: 0; padding: 0; margin: -4px 0; border-radius: var(--r-s); background: color-mix(in srgb, var(--ink) 8%, var(--bg)); color: var(--dim); flex: none; font-size: var(--fs-sm); }
+  .btn.sq-swap:hover { background: color-mix(in srgb, var(--ink) 14%, var(--bg)); }
+  .btn.sq-swap .sa-badge { position: absolute; top: -2px; right: -2px; width: 8px; height: 8px; border-radius: 50%; background: var(--fill-bad, var(--red)); }
+  .acct-pop { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 40; width: min(300px, calc((100vw - 32px) / var(--zv, var(--z, 1)))); background: var(--bg); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); box-shadow: var(--sh-pop); padding: 4px; color: var(--ink); font-size: var(--fs-sm); }
+  .acct-pop .ap-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 8px; border-radius: var(--r-s); font: inherit; color: inherit; cursor: pointer; }
+  .acct-pop .ap-row:hover:not(:disabled) { background: var(--hover); }
+  .acct-pop .ap-row:disabled { cursor: default; opacity: .65; }
+  .acct-pop .ap-q { margin-left: auto; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .acct-pop .ap-note { padding: 4px 8px; color: var(--dim); font-size: var(--fs-xs); }
   /* a row (the line and the phone address button). A class, not #sideFoot: an id outranked the rules that hide it -
      the folded column and the phone - and it showed in the folded strip a character a line (2026-11-19) */
   .side-foot { padding: 8px 14px; border-top: 1px solid var(--rule, var(--line)); font-size: var(--fs-sm); color: var(--dim); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1625,6 +1643,13 @@
   /* the board not answering: a band over the top of every page, on a phone too */
   #downBar { position: fixed; left: 0; right: 0; top: 0; z-index: 80; padding: 8px 14px; padding-top: calc(8px + env(safe-area-inset-top, 0px)); background: var(--red); color: var(--bg); font-size: var(--fs-md); text-align: center; overflow-wrap: anywhere; }
   #said.bad { background: var(--red); color: var(--bg); }
+  /* the relay reminder (2026-12-10): the same toast, asked as a question - it stays until answered, and
+     ordinary messages queue behind it instead of covering it (sayAsk, below) */
+  #said.ask { pointer-events: auto; cursor: default; }
+  #said .said-t { font-weight: 600; }
+  #said .said-m { opacity: .85; margin-top: 4px; }
+  #said .said-acts { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  #said .said-acts .btn { font-size: var(--fs-sm); padding: 4px 12px; min-height: 0; }
   @media (prefers-reduced-motion: reduce) { #said { transition: none; } }
 
   @media (max-width: 720px) {
@@ -3713,15 +3738,41 @@ function swipeRow(e, key) {
   requestAnimationFrame(() => { place(); mark(); });
   return e;
 }
-let saidTimer = 0;
+let saidTimer = 0, saidAsking = false;
+const saidQueue = [];
 // ms: how long it stays (a long list said on a press, read on a phone: longer - review 2026-12-03)
+// While a question is up (sayAsk - the relay reminder), ordinary messages queue behind it: covering an
+// unanswered question with a passing message loses the question (2026-12-10).
 function say(text, bad, ms) {
+  if (saidAsking) { saidQueue.push([text, bad, ms]); return; }
   const s = $('said');
   s.textContent = osWord(text); if (!bad) ld(s);   // on a Mac, in its words (Finder, Terminal …) like the rest of the page
   s.className = 'on' + (bad ? ' bad' : '') + (ms ? ' long' : '');
   s.onclick = ms ? () => { clearTimeout(saidTimer); s.className = ''; } : null;
   clearTimeout(saidTimer);
   saidTimer = setTimeout(() => { s.className = ''; }, ms || (bad ? 9000 : 3500));
+}
+// A toast that asks: same place and look as say(), but it stays until one of its buttons is pressed.
+// acts: [[label, primary, fn], ...]
+function sayAsk(title, msg, acts) {
+  const s = $('said');
+  saidAsking = true;
+  clearTimeout(saidTimer);
+  s.textContent = ''; s.onclick = null;
+  s.append(el('div', 'said-t', osWord(title)));
+  if (msg) s.append(el('div', 'said-m', osWord(msg)));
+  const row = el('div', 'said-acts');
+  for (const [label, primary, fn] of acts) {
+    const b = el('button', 'btn' + (primary ? ' primary' : ''), label); b.type = 'button';
+    b.addEventListener('click', () => {
+      saidAsking = false; s.className = ''; s.textContent = '';
+      fn();
+      const next = saidQueue.shift(); if (next) say(next[0], next[1], next[2]);
+    });
+    row.append(b);
+  }
+  s.append(row);
+  s.className = 'on ask';
 }
 
 /* ── markdown: escape everything first, then add a fixed set of tags ── */
@@ -5878,6 +5929,60 @@ async function drawSettings() {
     api('/api/authrules').then((x) => { if (x.ok) draw(x.data.rules || [], x.data.over); else box.append(el('p', 'hint', '讀不到記住的授權')); }).catch(() => box.append(el('p', 'hint', '看板沒有回應')));
   }
   {
+    // the account queue (lib/accounts.js, 2026-12-10): one paid plan used up, then relay to the next
+    const h2 = el('h2', '', '帳號'); h2.style.marginTop = '40px'; h2.id = 'setAccounts'; pane.append(h2);
+    pane.append(el('p', 'lead', '幾個付費方案排成佇列：目前帳號的額度快用完、而且下一個帳號可用時，看板會提醒你準備接力（先壓縮活著的對話再切）。切換不重啟對話，下次送訊息才用新帳號。登入由你自己在終端機完成，看板不碰憑證。'));
+    const box = el('div', 'auth-list'); pane.append(box);
+    const draw = (d) => {
+      box.textContent = '';
+      for (const a of d.accounts || []) {
+        const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+        const ws = [a.quota.fiveHour, a.quota.sevenDay].filter(Boolean);
+        t.append(el('div', 'ar-x', (a.current ? '● ' : '○ ') + a.name + (a.plan ? ' · ' + a.plan : '') + (a.current ? '（目前）' : '')),
+          el('div', 'hint', a.signedIn ? (ws.length ? '額度已用 ' + Math.max(...ws.map((w) => w.pct)) + '%' : '已登入，額度還沒查到') : '還沒登入：在終端機跑下面這行'));
+        row.append(t);
+        if (!a.signedIn && a.loginCmd) {
+          const cp = el('button', 'btn', '複製登入指令'); cp.type = 'button';
+          cp.addEventListener('click', async () => { try { await copyText(a.loginCmd); say('已複製：貼到終端機執行，用那個帳號登入'); } catch (e) { say('複製不了，指令是：' + a.loginCmd, true); } });
+          row.append(cp);
+        }
+        if (a.id !== 'default' && !a.current) {
+          const del = el('button', 'btn', '移出佇列'); del.type = 'button';
+          del.addEventListener('click', async () => {
+            const x = await api('/api/accounts', { remove: a.id }).catch(() => ({ ok: false, data: {} }));
+            if (!x.ok) return say((x.data && x.data.error) || '移不掉', true);
+            draw(x.data); loadSideQuota();
+          });
+          row.append(del);
+        }
+        box.append(row);
+      }
+      const add = el('div', 'pathrow'), name = el('input'), plan = el('input'), btn = el('button', 'btn primary', '新增帳號');
+      name.placeholder = '帳號名稱，例如 公司'; name.setAttribute('aria-label', '帳號名稱');
+      plan.placeholder = '方案，例如 Max（可留空）'; plan.setAttribute('aria-label', '方案');
+      btn.type = 'button';
+      btn.addEventListener('click', async () => {
+        if (!name.value.trim()) return say('先給帳號一個名稱', true);
+        btn.disabled = true;
+        const x = await api('/api/accounts', { add: { name: name.value, plan: plan.value } }).catch(() => ({ ok: false, data: {} }));
+        btn.disabled = false;
+        if (!x.ok) return say((x.data && x.data.error) || '新增不了', true);
+        say('已加入佇列：按「複製登入指令」到終端機登入那個帳號');
+        draw(x.data); loadSideQuota();
+      });
+      add.append(name, plan, btn); box.append(add);
+      const thr = el('div', 'pathrow'), lab = el('span', 'hint', '接力提醒門檻（%）'), num = el('input');
+      num.type = 'number'; num.min = '50'; num.max = '100'; num.value = d.threshold || 98; num.setAttribute('aria-label', '接力提醒門檻');
+      num.addEventListener('change', async () => {
+        const x = await api('/api/accounts', { threshold: Number(num.value) }).catch(() => ({ ok: false, data: {} }));
+        if (!x.ok) return say((x.data && x.data.error) || '存不了', true);
+        say('已儲存：額度到 ' + num.value + '%、而且有下一個可用帳號時提醒接力');
+      });
+      thr.append(lab, num); box.append(thr);
+    };
+    api('/api/accounts').then((x) => { if (x.ok) draw(x.data); else box.append(el('p', 'hint', '讀不到帳號佇列')); }).catch(() => box.append(el('p', 'hint', '看板沒有回應')));
+  }
+  {
     const h2 = el('h2', '', '小模型判斷'); h2.style.marginTop = '40px'; pane.append(h2);
     pane.append(el('p', 'lead', '看板有幾個地方會請一個快又便宜的模型做小判斷，這裡選用哪個模型：'));
     const uses = el('ul', 'set-uses');
@@ -7446,6 +7551,7 @@ async function fillNotices() {
     const live = x.sessionId && sessions.some((s) => s.sessionId === x.sessionId);
     if (live) return openChat(x.sessionId);
     if (x.kind === 'schedule') return drawSched();
+    if (x.key === 'account-relay') { relayAskedFor = ''; return loadSideQuota(); }   // the relay question again (2026-12-10)
     if (x.kind === 'budget') return drawWar();
     if (x.kind === 'machine') return openMachine();
     if (x.sessionId) say('這個 session 現在沒有開著，可以到「辦公室」找它', true);
@@ -14683,9 +14789,77 @@ function quotaGap(pct, timePct, span) {
   const hrs = Math.max(0, Math.floor(Math.round(toReset - toOut) / 3600e3)), d = Math.floor(hrs / 24), h = hrs % 24;
   return !hrs ? '空窗不到 1 時' : '空窗約 ' + (d ? d + ' 天 ' + h + ' 時' : h + ' 時');
 }
+// The account switcher: a popover over the quota card, so the card never grows (2026-12-10).
+function acctPop(line, accounts) {
+  const old = line.querySelector('.acct-pop');
+  if (old) { old.remove(); return; }
+  const pop = el('div', 'acct-pop');
+  const pct = (a) => { const ws = [a.quota.fiveHour, a.quota.sevenDay].filter(Boolean); return ws.length ? Math.max(...ws.map((w) => w.pct)) + '%' : a.signedIn ? '—' : '未登入'; };
+  for (const a of accounts) {
+    const r = el('button', 'ap-row'); r.type = 'button';
+    r.append(el('span', '', (a.current ? '● ' : '○ ') + a.name + (a.plan ? ' · ' + a.plan : '')), el('span', 'ap-q', a.current ? '目前' : pct(a)));
+    r.disabled = a.current || !a.signedIn;
+    r.addEventListener('click', async () => {
+      pop.remove();
+      const x = await api('/api/accounts', { switch: a.id }).catch(() => ({ ok: false, data: {} }));
+      if (!x.ok) return say((x.data && x.data.error) || '切不過去', true);
+      sideQuotaData = Object.assign({}, sideQuotaData, x.data);
+      say('已切到「' + a.name + '」：對話下次送訊息時用這個帳號接著聊');
+      loadSideQuota();
+    });
+    pop.append(r);
+  }
+  pop.append(el('div', 'ap-note', '切換不重啟對話；下次送訊息才用新帳號。新增帳號在 設定 →「帳號」。'));
+  line.append(pop);
+  const off = (e) => { if (!pop.contains(e.target)) { pop.remove(); document.removeEventListener('pointerdown', off, true); } };
+  document.addEventListener('pointerdown', off, true);
+}
+// The relay reminder (2026-12-10): only when another account can take over - the server decides (relayDue);
+// here it is asked once per window through the toast's asking form. Confirming compacts first, then relays.
+let relayAskedFor = '';
+function relayCheck(q) {
+  const due = q && q.relay, job = q && q.relayJob;
+  if (job && job.phase === 'compacting') { say('壓縮準備中：' + (job.done || 0) + '/' + (job.total || 0) + (job.title ? ' · ' + job.title : '')); return; }
+  if (job && job.phase === 'done' && relayAskedFor !== 'done:' + job.to.id) {
+    relayAskedFor = 'done:' + job.to.id;
+    const r = job.result || {};
+    say('已接力到「' + job.to.name + '」：壓縮了 ' + (r.compacted || []).length + ' 個對話' + ((r.terminal || []).length ? '，終端機對話 ' + r.terminal.length + ' 個沒壓縮（看板不能替它打字）' : ''));
+    return;
+  }
+  if (!due || saidAsking) return;
+  const key = due.from.id + ':' + due.from.resetsAt;
+  if (relayAskedFor === key) return;
+  relayAskedFor = key;
+  const toQ = due.to.fullest ? '，它的' + due.to.fullest.label + '額度已用 ' + due.to.fullest.pct + '%' : '';
+  sayAsk('目前帳號快用完，要準備接力嗎？',
+    '「' + due.from.name + '」' + due.from.label + '額度已用 ' + due.from.pct + '%。下一個是「' + due.to.name + '」' + toQ + '。先壓縮活著的對話再切，切過去重建快取比較便宜。',
+    [['確認切換，先壓縮準備', true, async () => {
+      const x = await api('/api/accounts', { relay: 'confirm' }).catch(() => ({ ok: false, data: {} }));
+      if (!x.ok) return say((x.data && x.data.error) || '接力沒有開始', true);
+      say('開始壓縮準備，壓完自動接力到「' + due.to.name + '」');
+      loadSideQuota();
+    }], ['稍後', false, async () => {
+      await api('/api/accounts', { relay: 'snooze' }).catch(() => {});
+      say('好，這個額度窗不再提醒；額度卡的 ⇄ 隨時可以手動切');
+    }]]);
+}
 function drawSideQuota() {
   const box = $('sideQuota'), q = sideQuotaData || {};
   box.textContent = '';
+  // the account queue (2026-12-10): one small line over the limits; ⇄ opens the switcher as a popover
+  if (Array.isArray(q.accounts) && q.accounts.length > 1) {
+    const cur = q.accounts.find((a) => a.current) || q.accounts[0];
+    const line = el('div', 'sq-acct');
+    line.append(el('span', 'sa-dot'), el('span', 'sa-name', cur.name + (cur.plan ? ' · ' + cur.plan : '')));
+    const dots = el('span', 'sa-dots');
+    for (const a of q.accounts) { const d = el('i', a.current ? 'on' : a.usedUp ? 'used' : ''); d.title = a.name + (a.current ? '（目前）' : a.usedUp ? '（額度用完）' : ''); dots.append(d); }
+    const swap = el('button', 'btn sq-swap', '⇄'); swap.type = 'button';
+    swap.setAttribute('aria-label', '切換帳號'); swap.title = '切換帳號（目前：' + cur.name + '）';
+    if (q.relay) swap.append(el('span', 'sa-badge'));
+    swap.addEventListener('click', (ev) => { ev.stopPropagation(); acctPop(line, q.accounts); });
+    line.append(dots, swap);
+    box.append(line);
+  }
   const row = (label, w) => {
     const r = el('div', 'sq');
     const tp = quotaTimePct(w, QUOTA_SPAN[label]), heat = quotaHeat(w.pct, tp);
@@ -14771,7 +14945,7 @@ async function askSideQuota() {
   if (r.ok && d.ok !== false && view === 'home') { const fix = document.querySelector('.home-fix'); if (fix) hmLoad(fix); }
 }
 async function loadSideQuota() {
-  try { const r = await api('/api/quota'); if (r.ok) { sideQuotaData = r.data; drawSideQuota(); } } catch (e) {}
+  try { const r = await api('/api/quota'); if (r.ok) { sideQuotaData = r.data; drawSideQuota(); relayCheck(r.data); } } catch (e) {}
 }
 
 /* ── polling ── */

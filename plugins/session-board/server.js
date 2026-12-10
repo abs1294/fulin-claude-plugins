@@ -40,7 +40,9 @@ const Locate = require('./lib/locate');
 const { sessionStats } = require('./lib/stats');
 const { limitFor } = require('./lib/ctxlimit');
 const config = require('./lib/config');
-const { readQuota, waitFor, refreshQuota } = require('./lib/quota');
+const { readQuota, waitFor, refreshQuota, fileFor: quotaFileFor } = require('./lib/quota');
+const { Accounts } = require('./lib/accounts');   // the account queue: one paid plan used up, then relay (2026-12-10)
+const Relay = require('./lib/relay');
 // the first page: what this computer has of what the board works with (asked 2026-11-28)
 const Setup = require('./lib/setup');
 const { Monthly, ymOf } = require('./lib/monthly');
@@ -516,8 +518,15 @@ function createServer(token, port, deps = {}) {
   const pageFile = path.join(__dirname, 'public', 'index.html');
   const page = () => fs.readFileSync(pageFile);
   const pageTag = () => { try { const st = fs.statSync(pageFile); return VERSION + ':' + st.size + ':' + Math.round(st.mtimeMs); } catch (e) { return VERSION; } };
+  // The account queue (lib/accounts.js): quota figures are cc-statusline's, read per profile; the board
+  // only decides which account a conversation process is started under.
+  const accounts = deps.accounts || new Accounts(path.join(DATA_DIR, 'accounts.json'), {
+    dataDir: DATA_DIR,
+    quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? path.join(DATA_DIR, 'accounts', a.id) : '')),
+  });
+  let relayJob = null;   // a confirmed relay being prepared: {from,to,phase,done,total,title,result}
   const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
-    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir) });
+    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor() });
 
   // Which terminal sessions come back after a restart (lib/keep.js). Only real
   // terminal windows: not background runs, and not a window that is merely
@@ -1162,7 +1171,8 @@ function createServer(token, port, deps = {}) {
   }
   const monthly = deps.monthly || new Monthly();
   const statsExtra = (cwd) => ({ windows: channels.modelWindows, limit: (model) => limitFor(cwd, model) });
-  const quota = () => readQuota();   // gathered by cc-statusline, only read here
+  const quota = () => readQuota(quotaFileFor(accounts.envFor().configDir));   // gathered by cc-statusline, only read here; the current account's figures
+  const accountsView = () => ({ accounts: accounts.view(), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob });
 
   // ── schedules: what the runner needs from the board ──
   // The mode a session runs in, from the end of its transcript ("bypassPermissions", "auto", …).
@@ -1967,6 +1977,7 @@ function createServer(token, port, deps = {}) {
           return send(res, 200, Object.assign({ ok: true, text, size, truncated }, info));
         }
         if (p === '/api/authrules') return send(res, 200, { ok: true, rules: AuthRules.list(config.value), over: AuthRules.overLimit(config.value) });
+        if (p === '/api/accounts') return send(res, 200, Object.assign({ ok: true }, accountsView()));
         if (p === '/api/config') return send(res, 200, { config: config.load(), file: config.CONFIG_FILE, keepAlive: Keepalive.isOn(), keepAliveEvery: Keepalive.EVERY_MIN, autoStart: autostart.isOn(), autoStartFile: autostart.fileShown ? autostart.fileShown() : path.join(autostart.startupDir(), autostart.NAME),
           notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered(), notifyOwnChain: Notify.ownChainPresent(), showFork: config.value('showFork', false) === true, autoHideDays: autoHideDays(), prefs: prefs(), integrations: integrationsNow(),
           httpsUrl: config.value('remoteTailscale', false) === true ? await httpsUrl() : '',
@@ -2238,7 +2249,12 @@ function createServer(token, port, deps = {}) {
           if (s.owner === 'terminal' && file && st.agents) { try { st.agents.detail = Agents.running(file); } catch (e) {} }
           return send(res, 200, Object.assign(st, { quota: quota() }));
         }
-        if (p === '/api/quota') return send(res, 200, Object.assign(quota(), { wait: waitFor() }));
+        if (p === '/api/quota') {
+          // the relay reminder also lives in the bell (kind limit), so a missed toast can be picked up there
+          const due = accounts.relayDue();
+          if (due) notices.open({ key: 'account-relay', kind: 'limit', title: '目前帳號快用完，要準備接力嗎？', text: due.from.name + ' ' + due.from.label + '額度已用 ' + due.from.pct + '%，下一個是「' + due.to.name + '」' });
+          return send(res, 200, Object.assign(quota(), { wait: waitFor(quotaFileFor(accounts.envFor().configDir)) }, accountsView()));
+        }
         // Tokens and API-equivalent cost for a calendar month, all sessions on this machine.
         // a day's summary: which days of a month have one (?month=), or one of them (?date=)
         if (p === '/api/loaddraw') return send(res, 200, loadDraw.state());
@@ -2277,8 +2293,8 @@ function createServer(token, port, deps = {}) {
       if (onThisScreen && !isLocal(req)) return send(res, 403, { ok: false, error: '這個動作會發生在看板那台電腦的螢幕上，從別台電腦不能用' });
       // the 額度 card's ↻: cc-statusline asks Claude Code now (lib/quota.js); the figures as they are afterwards come back with it
       if (p === '/api/quota/refresh') {
-        const r = await (deps.refreshQuota || refreshQuota)();
-        return send(res, 200, Object.assign({}, r, { quota: Object.assign(quota(), { wait: waitFor() }) }));
+        const r = await (deps.refreshQuota || refreshQuota)({ configDir: accounts.envFor().configDir });
+        return send(res, 200, Object.assign({}, r, { quota: Object.assign(quota(), { wait: waitFor(quotaFileFor(accounts.envFor().configDir)) }, accountsView()) }));
       }
       if (p === '/api/focus') {
         const s = find(sid);
@@ -2832,6 +2848,40 @@ function createServer(token, port, deps = {}) {
         if (r.ok) { fresh(); r.over = AuthRules.overLimit(config.value); }
         return send(res, r.ok ? 200 : 400, r);
       }
+      // The account queue (lib/accounts.js): add {name, plan} / remove id / reorder [ids] / switch id /
+      // threshold n / relay 'confirm'|'snooze'. Confirming a relay compacts the live board conversations
+      // first (lib/relay.js), then switches - lazily, conversations follow on their next message.
+      if (p === '/api/accounts') {
+        let r;
+        if (body.add && typeof body.add === 'object') r = accounts.add(body.add.name, body.add.plan);
+        else if (typeof body.remove === 'string') r = accounts.remove(body.remove);
+        else if (Array.isArray(body.reorder)) r = accounts.reorder(body.reorder);
+        else if (typeof body.switch === 'string') { r = accounts.switchTo(body.switch, 'manual'); if (r.ok) notices.close('account-relay', 'switched'); }
+        else if (body.threshold !== undefined) r = accounts.setThreshold(body.threshold);
+        else if (body.relay === 'snooze') { r = accounts.snooze(); notices.close('account-relay', 'snoozed'); }
+        else if (body.relay === 'confirm') {
+          const due = accounts.relayDue();
+          if (!due) return send(res, 400, { ok: false, error: '現在沒有可接力的帳號，或額度還沒到門檻' });
+          if (relayJob && relayJob.phase === 'compacting') return send(res, 200, { ok: true, relayJob });
+          relayJob = { from: due.from, to: due.to, phase: 'compacting', done: 0, total: 0, title: '' };
+          notices.close('account-relay', 'confirmed');
+          (async () => {
+            const result = await Relay.compactLive({
+              channels,
+              contextOf: (id) => { const c = channels.get(id); const st = sessionStats(id, S.DEFAULTS.stateDir, statsExtra(c && c.cwd)); return st.context ? st.context.tokens : null; },
+              terminalLive: () => sessions().filter((s) => s.owner === 'terminal' && !s.headless),
+              onProgress: (done, total, title) => { if (relayJob) Object.assign(relayJob, { done, total, title }); },
+            });
+            const sw = accounts.switchTo(due.to.id, 'relay');
+            accounts.noteRelay({ from: due.from.id, to: due.to.id, compacted: result.compacted.length, skippedSmall: result.skippedSmall.length, failed: result.failed.length, terminal: result.terminal.length, switched: sw.ok });
+            relayJob = { from: due.from, to: due.to, phase: sw.ok ? 'done' : 'failed', result, error: sw.ok ? '' : sw.error };
+            fresh();
+          })().catch((e) => { relayJob = { phase: 'failed', error: String((e && e.message) || e) }; });
+          return send(res, 200, { ok: true, relayJob });
+        } else return send(res, 400, { ok: false, error: '要給 add、remove、reorder、switch、threshold 或 relay' });
+        fresh();
+        return send(res, r.ok ? 200 : 400, Object.assign({}, r, accountsView()));
+      }
       // 保持連線: a board conversation's process kept running for you (lib/chat.js setKeep)
       if (p === '/api/keep') {
         if (typeof body.on !== 'boolean') return send(res, 400, { ok: false, error: 'on 要是 true 或 false' });
@@ -3139,7 +3189,7 @@ function createServer(token, port, deps = {}) {
         // "After the limit resets": the reset time as it stands now, a minute after, as a one-off. (What goal2's
         // delaylocal does - but kept by the board, so Claude Code does not have to stay open until then.)
         if (body.kind === 'reset') {
-          const w = waitFor(); if (w.error) return send(res, 400, { ok: false, error: w.error });
+          const w = waitFor(quotaFileFor(accounts.envFor().configDir)); if (w.error) return send(res, 400, { ok: false, error: w.error });
           const t = new Date(w.at + 60000), pad = (n) => String(n).padStart(2, '0');
           body = Object.assign({}, body, { kind: 'once', date: t.getFullYear() + '-' + pad(t.getMonth() + 1) + '-' + pad(t.getDate()), at: pad(t.getHours()) + ':' + pad(t.getMinutes()) });
         }

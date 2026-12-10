@@ -202,3 +202,24 @@ test('the mic\'s words are kept as given with 自動排版 off too, so a correct
   const other = voicePart({ tidy: false, target: {} }); await other.voiceFinish();
   assert.strictEqual(other.voice.given, undefined, 'another box: not the conversation\'s to learn from, as before');
 });
+
+// the relay reminder (2026-12-10): the toast asked as a question, ordinary messages queued behind it
+test('sayAsk stays until answered, and say() queues behind it instead of covering it', () => {
+  const a = page.indexOf('let saidTimer'), b = page.indexOf('/* ── markdown', a);
+  assert.ok(a > 0 && b > a, 'say and sayAsk are there');
+  const mkEl = () => ({ children: [], className: '', textContent: '', type: '', append(...xs) { this.children.push(...xs); }, addEventListener(k, fn) { this['on' + k] = fn; } });
+  const said = mkEl();
+  const g = { setTimeout, clearTimeout, console };
+  g.$ = () => said; g.osWord = (t) => t; g.ld = () => {};
+  g.el = (tag, cls, text) => Object.assign(mkEl(), { tag, className: cls || '', textContent: text || '' });
+  vm.createContext(g); vm.runInContext(page.slice(a, b) + '\n;this.say = say; this.sayAsk = sayAsk;', g);
+  let answered = '';
+  g.sayAsk('目前帳號快用完，要準備接力嗎？', '下一個是公司', [['確認切換，先壓縮準備', true, () => { answered = 'yes'; }], ['稍後', false, () => { answered = 'later'; }]]);
+  assert.strictEqual(said.className, 'on ask');
+  g.say('一般訊息');
+  assert.strictEqual(said.className, 'on ask', 'not covered by an ordinary message');
+  const acts = said.children.find((c) => c.className === 'said-acts');
+  acts.children[1].onclick();
+  assert.strictEqual(answered, 'later');
+  assert.strictEqual(said.textContent, '一般訊息', 'the queued message is shown after the answer');
+});

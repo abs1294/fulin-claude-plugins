@@ -144,6 +144,15 @@ console.log('asked for by hand (--refresh, session-board\'s button)');
   check(r.ok === false && r.asked === false && /沒有回答/.test(r.error) && r.at === kept.at && asked(g).length === 4, 'again right after no answer: not asked, said it had none', [r, asked(g).length]);
 }
 
+console.log('another account profile (CLAUDE_CONFIG_DIR, 2026-12-10)');
+{
+  const g = home(), prof = path.join(g, 'profile-work');
+  const r = spawnSync(process.execPath, [ASK, '--refresh'], { env: envOf(g, { FAKE_ANSWER: answer(7, 41), CLAUDE_CONFIG_DIR: prof }), encoding: 'utf8', timeout: 60000 });
+  const pf = path.join(prof, 'cc-statusline', 'state', 'account-limits.json');
+  let pj = null; try { pj = JSON.parse(fs.readFileSync(pf, 'utf8')); } catch (e) {}
+  check(pj && pj.seven_day.used_percentage === 41 && !get(g), 'figures land in the profile\'s own file, not the default account\'s', [r.stdout, pj, get(g)]);
+}
+
 // what the status line started in the background writes into these homes for a moment yet
 for (let k = 0; k < 8; k++) { sleep(1000); try { fs.rmSync(W, { recursive: true, force: true }); } catch (_) { /* in use */ } }
 console.log(pass + ' passed, ' + fail + ' failed; the Stop hook took ' + took + ' ms');

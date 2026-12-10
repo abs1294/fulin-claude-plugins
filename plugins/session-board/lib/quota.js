@@ -13,6 +13,10 @@ const path = require('path');
 const { execFile } = require('child_process');
 
 const FILE = path.join(os.homedir(), '.claude', 'cc-statusline', 'state', 'account-limits.json');
+// One file per account profile (2026-12-10, lib/accounts.js): cc-statusline keeps the figures for the account
+// a conversation ran under in that profile's own cc-statusline/state. No config dir = the default account,
+// the file it always was.
+const fileFor = (configDir) => configDir ? path.join(configDir, 'cc-statusline', 'state', 'account-limits.json') : FILE;
 
 // What a window says now, as cc-statusline tells it: none (the account has no such limit), idle (none running), running, over
 // (its time has passed), '' (not a window, or one absurdly far ahead).
@@ -78,20 +82,24 @@ function findLimits(o = {}) {
   return null;
 }
 // (70 seconds: cc-statusline waits up to about 28 for an asking under way, and its own takes up to about 23)
-let busy = null;
-// -> Promise of {ok, asked (whether Claude Code was asked this time), at, tried, error}
+// One asking per account profile: o.configDir says which account is asked about (2026-12-10) - it is handed
+// to cc-statusline as CLAUDE_CONFIG_DIR, which is also where it keeps that account's figures.
+const busy = new Map();
 function refreshQuota(o = {}) {
-  if (busy) return busy;
+  const key = o.configDir || '';
+  if (busy.has(key)) return busy.get(key);
   const tool = o.tool !== undefined ? o.tool : findLimits(o);
   if (!tool) return Promise.resolve({ ok: false, asked: false, error: '這台電腦的 cc-statusline 沒有「立即重查」，需要更新到 1.11.0 以上' });
-  busy = new Promise((resolve) => {
+  const env = o.env || (o.configDir ? Object.assign({}, process.env, { CLAUDE_CONFIG_DIR: o.configDir }) : process.env);
+  const job = new Promise((resolve) => {
     const failed = (e) => resolve({ ok: false, asked: false, error: 'cc-statusline 沒有啟動：' + String((e && e.message) || e).slice(0, 160) });
-    try { (o.run || execFile)(process.execPath, [tool, '--refresh'], { windowsHide: true, timeout: 70000, encoding: 'utf8', env: o.env || process.env }, (err, stdout) => {
+    try { (o.run || execFile)(process.execPath, [tool, '--refresh'], { windowsHide: true, timeout: 70000, encoding: 'utf8', env }, (err, stdout) => {
       let j = null; try { j = JSON.parse(String(stdout || '').trim().split(/\r?\n/).pop()); } catch (e) {}
       resolve(j && typeof j === 'object' && typeof j.ok === 'boolean' ? j : { ok: false, asked: false, error: 'cc-statusline 沒有回應' + (err && err.killed ? '（超過 70 秒）' : '') });
     }); } catch (e) { failed(e); }   // could not even be started: an answer all the same, never a thrown one
-  }).finally(() => { busy = null; });
-  return busy;
+  }).finally(() => { busy.delete(key); });
+  busy.set(key, job);
+  return job;
 }
 
-module.exports = { readQuota, waitFor, stateOf, refreshQuota, findLimits, FILE };
+module.exports = { readQuota, waitFor, stateOf, refreshQuota, findLimits, FILE, fileFor };
