@@ -110,8 +110,20 @@ function save(r, j, now) {
     const dir = path.join(path.dirname(r.file), 'session-board', 'backups');
     try {
       fs.mkdirSync(dir, { recursive: true });
-      backup = path.join(dir, 'settings-' + new Date(now || Date.now()).toISOString().replace(/[:.]/g, '-') + '.json');
-      fs.copyFileSync(r.file, backup);
+      // a name of its own: two saves in the same millisecond (a fast Mac, 2026-12-11) were given the same name, the second
+      // copy written over the first. "~001" after the time sorts after the name without it, so the newest ten stay newest;
+      // the number after the highest there (one taken away when the oldest went is not used again: it would sort oldest)
+      const stamp = 'settings-' + new Date(now || Date.now()).toISOString().replace(/[:.]/g, '-');
+      let first = 0;
+      for (const name of fs.readdirSync(dir)) {
+        if (name === stamp + '.json') first = Math.max(first, 1);
+        const m = name.startsWith(stamp + '~') && /^~(\d{3})\.json$/.exec(name.slice(stamp.length));
+        if (m) first = Math.max(first, Number(m[1]) + 1);
+      }
+      for (let n = first; ; n++) {
+        backup = path.join(dir, stamp + (n ? '~' + String(n).padStart(3, '0') : '') + '.json');
+        try { fs.copyFileSync(r.file, backup, fs.constants.COPYFILE_EXCL); break; } catch (e) { if (e.code !== 'EEXIST' || n >= 999) throw e; }
+      }
       const old = fs.readdirSync(dir).filter((n) => /^settings-.*\.json$/.test(n)).sort();
       for (const n of old.slice(0, Math.max(0, old.length - KEEP))) { try { fs.unlinkSync(path.join(dir, n)); } catch (e) {} }
     } catch (e) { return { ok: false, error: '沒辦法先備份設定檔，所以沒有改：' + e.message, file: r.file }; }

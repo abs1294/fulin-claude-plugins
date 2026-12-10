@@ -89,3 +89,21 @@ test('only the newest ten copies are kept', () => {
   for (let i = 0; i < 13; i++) MD.set({ home: h, model: i % 2 ? 'opus' : 'sonnet', now: Date.UTC(2026, 10, 26, 0, 0, i) });
   assert.strictEqual(fs.readdirSync(path.join(h, '.claude', 'session-board', 'backups')).length, 10);
 });
+
+// Two saves in the same millisecond (a fast Mac - 2026-12-11, 516 of 1000 in lib/claudemd.js's backups, named the same
+// way): the second copy was written over the first, and the file as it was before both was gone
+test('two saves in the same millisecond: a copy of each, the first kept; the newest ten are the newest written', () => {
+  const h = home(); const before = { model: 'sonnet', keep: 1 };
+  fs.writeFileSync(file(h), JSON.stringify(before));
+  const now = Date.UTC(2026, 11, 11);
+  const r1 = MD.set({ home: h, model: 'opus', now }), r2 = MD.set({ home: h, model: 'sonnet', now });
+  assert.ok(r1.ok && r2.ok);
+  assert.notStrictEqual(r1.backup, r2.backup, 'a copy of its own');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(r1.backup, 'utf8')), before, 'the file as it was first, still there');
+  assert.strictEqual(JSON.parse(fs.readFileSync(r2.backup, 'utf8')).model, 'opus');
+  let last;
+  for (let i = 0; i < 12; i++) last = MD.set({ home: h, model: i % 2 ? 'opus' : 'sonnet', now });
+  const dir = path.join(h, '.claude', 'session-board', 'backups');
+  assert.strictEqual(fs.readdirSync(dir).length, 10);
+  assert.ok(fs.existsSync(last.backup), 'the newest copy is one of those kept');
+});

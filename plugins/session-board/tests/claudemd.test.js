@@ -211,6 +211,27 @@ test('apply keeps CRLF and a BOM, backs up first, refuses a file changed since; 
   assert.ok(!C.undo(p, dir).ok, 'nothing more');
 });
 
+// Two saves in the same millisecond (a fast Mac - 2026-12-11, the test below failing there now and then): the second
+// backup was written over the first, both named by the same time, and undo could not get back to the start
+test('two saves in the same millisecond: each backed up on its own, undone back to the start', () => {
+  const dir = path.join(ROOT, 'bak-same-ms');
+  const p = w(path.join(ROOT, 'h', 'same-ms.md'), 'start\n');
+  const raw = fs.readFileSync(p);
+  const RealDate = Date, T = RealDate.now();
+  global.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(T); } static now() { return T; } };
+  let r1, r2;
+  try {
+    r1 = C.saveWhole(p, C.sha(raw), 'one\n', dir);
+    r2 = C.saveWhole(p, C.sha(fs.readFileSync(p)), 'two\n', dir);
+  } finally { global.Date = RealDate; }
+  assert.ok(r1.ok && r2.ok);
+  assert.notStrictEqual(r1.backup, r2.backup, 'a backup of its own');
+  assert.strictEqual(fs.readFileSync(r1.backup, 'utf8'), 'start\n');
+  assert.strictEqual(fs.readFileSync(r2.backup, 'utf8'), 'one\n');
+  assert.ok(C.undo(p, dir).ok); assert.strictEqual(fs.readFileSync(p, 'utf8'), 'one\n');
+  assert.ok(C.undo(p, dir).ok); assert.ok(fs.readFileSync(p).equals(raw), 'back to the start');
+});
+
 test('saveWhole (直接編輯): the whole text written, BOM and CRLF kept, backed up, refused when changed since; undo says it was by hand', () => {
   const dir = path.join(ROOT, 'bak-hand');
   const p = w(path.join(ROOT, 'h', 'fulin.md'), '\uFEFF---\r\nname: X\r\n---\r\nold\r\n');
