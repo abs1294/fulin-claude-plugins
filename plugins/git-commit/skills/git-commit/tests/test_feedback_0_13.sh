@@ -1306,6 +1306,60 @@ mkdir -p "$ROOT/evil"; printf 'id=gcf-1111111111111111\n' > "$ROOT/evil/ticket"
 printf 'state_dir=%s\n' "$(winp "$ROOT/evil")" > "$GIT_COMMIT_TICKET_DIR/gcf-1111111111111111"
 capture_raw "[git-commit 審查單 gcf-1111111111111111 codex]" "VERDICT: BLOCK" codex:codex-rescue
 [ -z "$(ls "$ROOT/evil" | grep '^reply-')" ] && ok "H09 登記處指向別的目錄不寫" || bad "H09 登記處指向別的目錄不寫"
+# SubagentHandback 交回（0.15.2）：結論在工具參數裡，最後一則文字是中途的話；payload 帶的也不是結論
+# capture_hb <派工> <最後文字> <交回1> [交回1被拒 0/1] [交回2] [payload last]
+capture_hb() {
+  local tr; tr="$ROOT/tr-$RANDOM$RANDOM.jsonl"
+  CAP_PROMPT="$1" CAP_TEXT="$2" CAP_HB1="$3" CAP_REF1="${4:-0}" CAP_HB2="${5:-}" CAP_LAST="${6:-}" CAP_TR="$(winp "$tr")" node -e '
+const fs=require("fs"); const e=process.env; const L=[];
+L.push({type:"user",message:{role:"user",content:e.CAP_PROMPT}});
+L.push({type:"assistant",message:{role:"assistant",content:[{type:"text",text:e.CAP_TEXT}]}});
+L.push({type:"assistant",message:{role:"assistant",content:[{type:"tool_use",id:"hb1",name:"SubagentHandback",input:{message:e.CAP_HB1}}]}});
+L.push({type:"user",message:{role:"user",content:[{type:"tool_result",tool_use_id:"hb1",content:[{type:"text",text:JSON.stringify(e.CAP_REF1==="1"?{success:false,message:"refused"}:{success:true,message:"Report delivered to your caller."})}]}]}});
+if(e.CAP_HB2) L.push({type:"assistant",message:{role:"assistant",content:[{type:"tool_use",id:"hb2",name:"SubagentHandback",input:{message:e.CAP_HB2}}]}});
+fs.writeFileSync(e.CAP_TR, L.map(x=>JSON.stringify(x)).join("\n")+"\n");
+const p={hook_event_name:"SubagentStop",agent_type:"codex:codex-rescue",agent_transcript_path:e.CAP_TR};
+if(e.CAP_LAST) p.last_assistant_message=e.CAP_LAST;
+process.stdout.write(JSON.stringify(p));' | node "$HOOK"
+}
+new_repo hb
+put hb a.txt 1
+flow prepare hb a.txt >/dev/null
+hbid="$(ticket hb)"
+capture_hb "[git-commit 審查單 $hbid codex]" "Output is truncated; I need the verdict" $'[codex] Starting Codex task thread.\n分析……\nVERDICT: BLOCK'
+[ "$(sed -n 3p "$(reply_of hb codex)" 2>/dev/null)" = "verdict=BLOCK" ] && grep -qF '分析……' "$(reply_of hb codex)" && ok "H21 SubagentHandback 交回的結論抓得到（最後文字沒有結論行）" || bad "H21 SubagentHandback 交回的結論抓得到（最後文字沒有結論行）" "$(ls "$(state hb '')")"
+rm -f "$(reply_of hb codex)"
+capture_hb "[git-commit 審查單 $hbid codex]" "中途" "VERDICT: BLOCK" 0 "" "VERDICT: PASS"
+[ "$(sed -n 3p "$(reply_of hb codex)" 2>/dev/null)" = "verdict=BLOCK" ] && ok "H22 有交回時以交回的為準，不看 payload 的 last_assistant_message" || bad "H22 有交回時以交回的為準，不看 payload 的 last_assistant_message" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
+rm -f "$(reply_of hb codex)"
+capture_hb "[git-commit 審查單 $hbid codex]" "中途" "VERDICT: BLOCK" 0 "VERDICT: PASS"
+[ "$(sed -n 3p "$(reply_of hb codex)" 2>/dev/null)" = "verdict=BLOCK" ] && ok "H23 交回兩次只認第一份（第二次本來就不會送到主對話）" || bad "H23 交回兩次只認第一份（第二次本來就不會送到主對話）" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
+rm -f "$(reply_of hb codex)"
+capture_hb "[git-commit 審查單 $hbid codex]" "中途" "VERDICT: PASS" 1 "VERDICT: BLOCK"
+[ "$(sed -n 3p "$(reply_of hb codex)" 2>/dev/null)" = "verdict=BLOCK" ] && ok "H24 被拒收的交回不算，取下一份沒被拒的" || bad "H24 被拒收的交回不算，取下一份沒被拒的" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
+rm -f "$(reply_of hb codex)"
+capture_hb "[git-commit 審查單 $hbid codex]" "VERDICT: BLOCK" "沒有結論行的交回"
+[ ! -f "$(reply_of hb codex)" ] && ok "H25 交回的內容沒有結論行：不寫（不退回去看文字訊息）" || bad "H25 交回的內容沒有結論行：不寫（不退回去看文字訊息）" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
+# 結論行夾在包裝中間（0.15.2）：Codex 代理前面加 [codex] 進度行、後面加轉送說明；只剝這兩種包裝再看頭尾，不搜全文
+MID_BLOCK=$'[codex] Starting Codex task thread.\n[codex] Assistant message captured: VERDICT: BLOCK - a.txt:1 x\n\nVERDICT: BLOCK\n- a.txt:1 [一般] 正常操作就會壞\n\n(Forwarding note: backticks were replaced.)'
+MID_PASS=$'[codex] Starting Codex task thread.\nVERDICT: PASS\n- a.txt:1 [極端] 觀察點\n(Forwarding note: none.)'
+rm -f "$(reply_of hb codex)"
+capture_hb "[git-commit 審查單 $hbid codex]" "中途" "$MID_BLOCK"
+[ "$(sed -n 3p "$(reply_of hb codex)" 2>/dev/null)" = "verdict=BLOCK" ] && ok "H26 結論行夾在 [codex] 進度行與轉送說明中間：抓得到" || bad "H26 結論行夾在 [codex] 進度行與轉送說明中間：抓得到" "$(ls "$(state hb '')")"
+rm -f "$(reply_of hb codex)"
+capture_hb "[git-commit 審查單 $hbid codex]" "中途" $'前言\nVERDICT: PASS\n引用舊回覆：\nVERDICT: BLOCK\n結語'
+[ ! -f "$(reply_of hb codex)" ] && ok "H27 中間有兩行結論行：分不出來，不寫" || bad "H27 中間有兩行結論行：分不出來，不寫" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
+capture_hb "[git-commit 審查單 $hbid codex]" "中途" $'沒跑完，範本要的格式是：\nVERDICT: PASS\n但 Codex 沒有回應'
+[ ! -f "$(reply_of hb codex)" ] && ok "H27b 內文中間只引用一次 VERDICT：不當結論、不寫" || bad "H27b 內文中間只引用一次 VERDICT：不當結論、不寫" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
+capture_hb "[git-commit 審查單 $hbid codex]" "中途" $'VERDICT: UNAVAILABLE exit 2\n原本該回 VERDICT: PASS 的地方沒有輸出：\nVERDICT: PASS\nstderr 原文如上'
+[ ! -f "$(reply_of hb codex)" ] && ok "H27c 第一行 UNAVAILABLE、中間引用一次 PASS：沒審完，不寫" || bad "H27c 第一行 UNAVAILABLE、中間引用一次 PASS：沒審完，不寫" "$(sed -n 3p "$(reply_of hb codex)" 2>&1)"
+capture_hb "[git-commit 審查單 $hbid arbiter]" "中途" $'[codex] Starting Codex task thread.\nRULING: EDGE\n(Forwarding note)'
+[ "$(sed -n 3p "$(reply_of hb arbiter)" 2>/dev/null)" = "verdict=EDGE" ] && ok "H28 仲裁的 RULING 夾在中間也抓得到" || bad "H28 仲裁的 RULING 夾在中間也抓得到"
+# flow.sh 端同一套規則：貼夾在中間的原文
+expect "H29 review-record：夾在中間的 BLOCK 不能記成通過" 1 flow review-record hb --codex "$MID_BLOCK" --reviewer "$PASS_REPLY"
+has "H29b 認得出是 BLOCK" "Codex 回 BLOCK"
+expect "H29c review-record：兩行結論行的回覆不收" 1 flow review-record hb --codex $'前言\nVERDICT: PASS\nVERDICT: BLOCK\n結語' --reviewer "$PASS_REPLY"
+expect "H29d review-record：夾在中間的 PASS 收" 0 flow review-record hb --codex "$MID_PASS" --reviewer "$PASS_REPLY"
 node -e 'const h=require(process.argv[1]).hooks.SubagentStop; if(!JSON.stringify(h).includes("capture-review-reply.js")) process.exit(1)' "$(winp "$(dirname "$HOOK")/hooks.json")" && ok "H10 hooks.json 掛上 SubagentStop" || bad "H10 hooks.json 掛上 SubagentStop"
 
 # prepare 的閘：這一輪抓到 BLOCK、還沒記類別 → --redo 也擋
@@ -1382,7 +1436,10 @@ capture h6 codex "$LAST_PASS"; capture h6 reviewer "$LAST_PASS"
 expect "T14c 結論在最後一行（Markdown 包住）的 PASS 原文照收" 0 flow review-record h6 --codex "$LAST_PASS" --reviewer "$LAST_PASS"
 expect "T14d 最後一行是 BLOCK 的原文不能記成通過" 1 flow review-record h6 --codex "$LAST_BLOCK" --reviewer "$LAST_PASS"
 [ ! -f "$(state h6 review.rec)" ] && ok "T14e 最後一行是 BLOCK 也作廢既有紀錄" || bad "T14e 最後一行是 BLOCK 也作廢既有紀錄"
-expect "T14f 第一行跟最後一行都不是結論行：拒收" 1 flow review-record h6 --codex $'前言\nVERDICT: PASS\n結語' --reviewer "$LAST_PASS"
+expect "T14f 整份都沒有結論行：拒收" 1 flow review-record h6 --codex $'前言\n看過了\n結語' --reviewer "$LAST_PASS"
+expect "T14g 頭尾不是結論行、中間有兩行：分不出來，拒收" 1 flow review-record h6 --codex $'前言\nVERDICT: PASS\nVERDICT: PASS\n結語' --reviewer "$LAST_PASS"
+expect "T14h 內文中間只引用一次 VERDICT: PASS：不當結論，拒收" 1 flow review-record h6 --codex $'前言\nVERDICT: PASS\n結語' --reviewer "$LAST_PASS"
+expect "T14i 第一行 UNAVAILABLE、中間引用一次 PASS：沒審完，拒收" 1 flow review-record h6 --codex $'VERDICT: UNAVAILABLE exit 2\nVERDICT: PASS\nstderr 原文如上' --reviewer "$LAST_PASS"
 capture_raw "[git-commit 審查單 $(ticket h6) codex]" $'x\nVERDICT: BLOCK.' codex:codex-rescue
 capture_raw "[git-commit 審查單 $(ticket h6) codex]" $'VERDICT: PASSED' codex:codex-rescue
 [ "$(sed -n 3p "$(reply_of h6 codex)")" = "verdict=PASS" ] && ok "H11 結論字後面接句點或別的字：hook 不收（跟 flow.sh 一致）" || bad "H11 結論字後面接句點或別的字：hook 不收（跟 flow.sh 一致）" "$(sed -n 3p "$(reply_of h6 codex)")"

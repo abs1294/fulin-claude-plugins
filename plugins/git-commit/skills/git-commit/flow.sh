@@ -1329,6 +1329,8 @@ read_marker_line() {
 
 # 取回覆的結論行：第一個非空行是 VERDICT: PASS|BLOCK 或 skipped: 就取它；不是、而最後一個非空行是 VERDICT: PASS|BLOCK，
 # 改取最後一行；都不是就回第一行（給錯誤訊息用）。兩端的 Markdown 標記（* _ # > ` 與空白）先去掉。
+# 0.15.2 起「第一行／最後一行」先略過轉送代理加的包裝：開頭的「[codex] …」進度行、結尾整行括號的說明或「- 轉送說明：…」
+# （實例：Codex 代理交回時結論前有五行 [codex] 進度、後面接「(Forwarding note: …)」）。不搜全文：內文中間引用一次 VERDICT 不算結論。
 # 跟 hooks/capture-review-reply.js 的 verdictOf 同一套規則，兩邊必須一致：Codex 習慣把 VERDICT 放最後一行，
 # 規則不同時 hook 抓到的 BLOCK 用原文記不進來，下一輪又被它擋住，只能改寫原文才出得去。
 # awk 刻意讀完全部輸入、不提早 exit：提早結束會讓上游收到 SIGPIPE，
@@ -1336,9 +1338,14 @@ read_marker_line() {
 verdict_line() {
   printf '%s\n' "$1" | tr -d '\r' | awk '
     { sub(/^[ \t*_#>`]+/, ""); sub(/[ \t*_`]+$/, "") }
-    NF { if (!seen) { first = $0; seen = 1 }; last = $0 }
+    NF { line[++n] = $0 }
     END {
       v = "^VERDICT:[ \t]*(PASS|BLOCK)([ \t]|$)"
+      s = 1; e = n
+      while (s <= e && line[s] ~ /^\[codex\]/) s++
+      while (e >= s && (line[e] ~ /^(\(|（).*(\)|）)$/ || line[e] ~ /^- 轉送說明：/)) e--
+      if (s > e) { print line[1]; exit }
+      first = line[s]; last = line[e]
       if (first ~ v || first ~ /^skipped:/ || last !~ v) print first; else print last
     }'
 }
@@ -1407,7 +1414,7 @@ classify_verdict() {
     fi
     echo "SKIPPED"; return 0
   fi
-  echo "ERROR: $label 的結論行（第一個或最後一個非空行）必須是「VERDICT: PASS」（貼 agent 回覆原文）或「skipped: <原因>」（該軌確定不可用；C 軌 code-reviewer 只收理由寫明 general-purpose 第三層也試過且失敗的）。" >&2
+  echo "ERROR: $label 的結論行（第一個或最後一個非空行，先略過開頭的 [codex] 進度行與結尾的轉送說明）必須是「VERDICT: PASS」（貼 agent 回覆原文）或「skipped: <原因>」（該軌確定不可用；C 軌 code-reviewer 只收理由寫明 general-purpose 第三層也試過且失敗的）。" >&2
   echo "       收到的第一行（最後一行也不是結論行）：${head:-（空白）}" >&2
   return 1
 }
@@ -1866,7 +1873,7 @@ $(qa_norm_path "$e_path" "$ic")"
 # 第 34–36 輪兩軌連續找到「某個錯誤在作廢之前就離開」（同類閘拒收、一般模式 BLOCK、類別空白、設定檔寫錯、
 # 旗標缺值、--allow-overrides 空字串），逐條往前挪收斂不了，改成函式第一行就做。
 # 不靠旗標配對（第 37 輪 C 軌：中間的旗標缺值、旗標名打錯，配對就錯位、BLOCK 認不出來）：
-# 任何一個參數的結論行（verdict_line：第一個或最後一個非空行，去掉 Markdown 標記）以 VERDICT: BLOCK 開頭就算收到 BLOCK；
+# 任何一個參數的結論行（verdict_line：第一個或最後一個非空行，先略過開頭的 [codex] 進度行與結尾的轉送說明，去掉 Markdown 標記）以 VERDICT: BLOCK 開頭就算收到 BLOCK；
 # 每個指向工作目錄底下 git repo 的單行參數都當成候選 repo，一律作廢它的紀錄（多刪的代價只是重記一次）。
 invalidate_record_on_block() {
   local a blocked=0 head
@@ -3618,7 +3625,7 @@ Commands:
                                     寫成「極端情境預設豁免」紀錄；沒有仲裁結果或判 GENERAL 一律拒收
   review-record <repo> --exempt "<理由>" [--qa "<QA 狀態>"] [--allow-overrides "<理由>"]
                                     把兩軌結果（或使用者豁免）綁定到當下 staged diff；ship／amend 沒有它就拒絕
-                                    回覆的結論行（第一個或最後一個非空行）須為 VERDICT: PASS，不可用的那軌填 "skipped: <原因>"（兩軌都 skipped 不收；C 軌 code-reviewer 只收理由寫明 general-purpose 第三層也試過且失敗的）
+                                    回覆的結論行（第一個或最後一個非空行，先略過開頭的 [codex] 進度行與結尾的轉送說明）須為 VERDICT: PASS，不可用的那軌填 "skipped: <原因>"（兩軌都 skipped 不收；C 軌 code-reviewer 只收理由寫明 general-purpose 第三層也試過且失敗的）
                                     額度／用量上限不算不可用：skipped 理由含 usage limit、quota、額度等字樣一律拒收（要排重跑）
                                     專案有 .claude/qa-gate.conf 時：staged 含行為類檔（behavior_ext／exclude）就必須帶
                                     --qa "已QA：…" 或 --qa "分流例外：…"；block_staged_overrides=1 時 staged 含
