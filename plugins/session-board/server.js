@@ -43,6 +43,7 @@ const config = require('./lib/config');
 const { readQuota, waitFor, refreshQuota, fileFor: quotaFileFor } = require('./lib/quota');
 const { Accounts } = require('./lib/accounts');   // the account queue: one paid plan used up, then relay (2026-12-10)
 const Relay = require('./lib/relay');
+const Codex = require('./lib/codex');   // the second provider: Codex conversations (2026-12-11)
 // the first page: what this computer has of what the board works with (asked 2026-11-28)
 const Setup = require('./lib/setup');
 const { Monthly, ymOf } = require('./lib/monthly');
@@ -527,6 +528,9 @@ function createServer(token, port, deps = {}) {
   let relayJob = null;   // a confirmed relay being prepared: {from,to,phase,done,total,title,result}
   const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
     { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor() });
+  // Whether Codex is installed, asked at most once a minute (installing it mid-session just starts working)
+  let codexAt = { at: 0, bin: '' };
+  const codexBin = () => { if (Date.now() - codexAt.at > 60000) codexAt = { at: Date.now(), bin: Codex.findCodex() }; return codexAt.bin; };
 
   // Which terminal sessions come back after a restart (lib/keep.js). Only real
   // terminal windows: not background runs, and not a window that is merely
@@ -1077,6 +1081,7 @@ function createServer(token, port, deps = {}) {
         // Opened but nothing sent yet: the page keeps it out of every list (it is shown only to the one typing in it).
         if (s.owner === 'board' && channels.isEmpty) { const c = channels.get(s.sessionId); if (c && channels.isEmpty(c)) s.notStarted = true; if (c && c.draft) { s.draft = c.draft; if (!c.title) s.title = '草稿：' + c.draft.replace(/\s+/g, ' ').trim().slice(0, 40); } if (c && c.stash) { s.stash = c.stash; if (!c.title && !c.draft) s.title = '暫存：' + c.stash.replace(/\s+/g, ' ').trim().slice(0, 40); } const hn = c && channels.held ? channels.held(c) : 0; if (hn) { s.held = hn; if (!c.title && !c.draft && !c.stash) s.title = '還沒送出：' + hn + ' 個附件'; } }
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.provider === 'codex') { s.provider = 'codex'; s.codexUsage = c.codexUsage || null; const last = [...(c.log || [])].reverse().find((x) => x.role === 'user'); if (last) { s.lastUser = String(last.text || '').slice(0, 200); s.saidAt = last.ts || s.saidAt; s.activeAt = Math.max(s.activeAt || 0, (c.log[c.log.length - 1] || {}).ts || 0); } } }
         // the schedules it made that are still to come (kept running for them - keptForCrons); a terminal's conversation's
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
@@ -1928,7 +1933,7 @@ function createServer(token, port, deps = {}) {
         // opened before the file changed sees a different value and reloads
         // itself; otherwise it keeps running old code until someone presses F5
         // (which is how "the links still are not clickable" happened, 2026-11-13).
-        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
+        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin() } }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -1942,6 +1947,8 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/messages') {
           const s = find(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
+          const ch0 = channels.get(s.sessionId);
+          if (ch0 && ch0.provider === 'codex') return send(res, 200, { items: (ch0.log || []).map((x) => ({ id: x.id, role: x.role === 'error' ? 'assistant' : x.role, text: x.text || '', tool: x.tool || undefined, ts: x.ts || 0 })), more: false, from: 0, cut: 'codex', max: 1000 });
           const file = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
           // One page of 120 at a time, never the whole file - a transcript can be hundreds of megabytes (lib/history.js
           // readHistory): the newest; before=<offset> - the page before that place ("load earlier", read back from there,
@@ -2176,6 +2183,7 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/commands') {
           const c = channels.get(String(q.get('sid') || ''));
           if (!c) return send(res, 404, { commands: [], error: '這不是看板裡的對話' });
+          if (c.provider === 'codex') return send(res, 200, { commands: [], usage: {} });   // Claude slash commands do not exist there
           const list = await channels.commandsFor(c.cwd);
           // the board running (not a test), not counted yet (just started): counted now and waited for, up to 5 s (measured
           // 2026-11-19: 2.1 s for 300 records) - answered with no counts, the list came in name order and stayed so
@@ -3379,7 +3387,9 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/role') { const r = channels.setAgent(sid, typeof body.agent === 'string' ? body.agent : ''); if (r.ok) fresh(); return send(res, r.ok ? 200 : 400, r); }
       if (p === '/api/new') {
         const at = await folderFrom(body.cwd); if (!at.ok || !at.path) return send(res, 400, { ok: false, error: at.error || '請選一個資料夾', choices: at.choices });
-        const c = channels.create(path.resolve(at.path));
+        const provider = body.provider === 'codex' ? 'codex' : '';
+        if (provider === 'codex' && !codexBin()) return send(res, 400, { ok: false, error: Codex.INSTALL_HINT });
+        const c = channels.create(path.resolve(at.path), undefined, { provider });
         if (body.by === 'line') { setSecretary(c.sessionId, true); noteOpened(c.sessionId, 'line'); }
         fresh();
         return send(res, 200, { ok: true, sessionId: c.sessionId });
@@ -3416,6 +3426,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/to-terminal') {
         const c = channels.get(sid);
         if (!c) return send(res, 404, { ok: false, error: '這不是看板裡的對話' });
+        if (c.provider === 'codex') return send(res, 409, { ok: false, error: 'Codex 對話不能移到 Claude Code 的終端機視窗；它留在看板裡，用同一條 thread 接著聊' });
         if (channels.status(c) !== 'idle') return send(res, 409, { ok: false, error: channels.status(c) === 'waiting' ? '它在等你核准或回答，先處理再移過去' : channels.status(c) === 'background' ? '它還有背景工作在跑，移過去會中斷它。等它做完或先按停止' : '它還在執行，等它做完或先按停止' });
         // a terminal has no place for these: they would be gone with the board's record of it
         const kept = [c.draft ? '還沒送出的字' : '', c.stash ? '暫存的內容' : '', channels.held && channels.held(c, HELD_MS) ? '還沒送出的附件（或只留在某一頁的暫存）' : '', c.unsent && c.unsent.length ? c.unsent.length + ' 則 Claude 沒讀到的訊息' : ''].filter(Boolean);

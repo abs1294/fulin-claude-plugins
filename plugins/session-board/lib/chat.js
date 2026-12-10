@@ -88,6 +88,7 @@ const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是
   + '只要看板開著就會跑，不用叫使用者別關 Claude Code；時間到時看板沒開，那一次就不會跑。排程每次執行都是一輪對話，會用到 token。';
 // (a call the auto mode classifier refused: told by lib/history.js DENIED)
 const { DENIED } = require('./history');
+const Codex = require('./codex');   // the second provider (2026-12-11): one exec run per turn, no resident process
 
 class Channels {
   constructor(file, opts = {}) {
@@ -128,6 +129,10 @@ class Channels {
     // ... whether it is to run without asking (a member of a collaboration that does, as long as that is under way): asked
     // at every start, wherever it came onto the board from; and told when one goes on under another id (onMoved).
     this.mustBypass = opts.mustBypass || (() => false);
+    // Codex conversations (provider: 'codex'): where the executable is ('' = not installed, asked again
+    // at every send so installing it needs no board restart), and the skills sync run before a turn.
+    this.codexBin = opts.codexBin || (() => Codex.findCodex());
+    this.codexSync = opts.codexSync || (() => Codex.syncSkills(this.homeDir));
     this.onMoved = null;
     this.timer = setInterval(() => this._reap(), 60000);
     if (this.timer.unref) this.timer.unref();
@@ -158,6 +163,10 @@ class Channels {
       draft: c.draft || undefined, stash: c.stash || undefined, held: c.held && Object.keys(c.held).length ? c.held : undefined,   // what you typed in its box and have not sent (setDraft)
       // what was sent and is not in the transcript yet, and what Claude never took in (_track, _settle); no pictures
       said: c.said && c.said.length ? c.said.map(bare) : undefined, unsent: c.unsent && c.unsent.length ? c.unsent.map(bare) : undefined,
+      // a Codex conversation (2026-12-11): its provider, the thread to resume, the messages the board
+      // itself keeps (there is no Claude transcript to read back), and its token usage so far
+      provider: c.provider || undefined, threadId: c.threadId || undefined,
+      log: c.log && c.log.length ? c.log.slice(-400) : undefined, codexUsage: c.codexUsage || undefined,
     }));
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
@@ -206,8 +215,8 @@ class Channels {
   get(sid) { return this.map.get(sid) || null; }
   list() { return [...this.map.values()]; }
 
-  create(cwd, sessionId) {
-    const c = this._wrap({ sessionId: sessionId || crypto.randomUUID(), cwd });
+  create(cwd, sessionId, opts = {}) {
+    const c = this._wrap({ sessionId: sessionId || crypto.randomUUID(), cwd, provider: opts.provider === 'codex' ? 'codex' : undefined });
     this.map.set(c.sessionId, c);
     this._save();
     return c;
@@ -265,6 +274,7 @@ class Channels {
   // a message typed in its box, and the message went with it).
   isEmpty(c) {
     if (c.title || c.draft || c.stash || this.held(c) || (c.unsent && c.unsent.length) || c.proc || c.lastResultAt || c.pending.size || c.tasks.size || (c.shellNotes && c.shellNotes.length)) return false;
+    if (c.provider === 'codex') return !c.threadId && !(c.log && c.log.length);   // no transcript of its own: the board's log is the record
     return !this.transcriptOf(c.sessionId, c.cwd);
   }
 
@@ -751,6 +761,8 @@ class Channels {
     const notesWith = o.yours && Array.isArray(c.shellNotes) && c.shellNotes.length ? c.shellNotes : null;
     if (notesWith) text = require('./shell').noteText(notesWith) + '\n' + String(text || '');
     const imgs = Array.isArray(images) && images.length ? images : null;
+    // Codex exec takes no picture blocks the way Claude does (2026-12-11): refused with a reason, not dropped
+    if (c.provider === 'codex' && imgs) return { ok: false, error: 'Codex 對話還不支援傳圖片，先用文字說明，或把圖片存成檔案告訴它路徑' };
     // A message can be sent at any time, and it is handed to Claude Code at once - also while Claude is working, and
     // while an approval or a question is open. Claude Code takes it in as soon as the action in hand is done, in the
     // SAME turn: it does not wait for the turn to end. Measured 2026-11-16 on 2.1.325: a message written while the
@@ -762,7 +774,7 @@ class Channels {
     const mid = !!c.proc && (c.state === 'busy' || c.pending.size > 0);
     const r = this._deliver(c, text, imgs, !!o.yours);
     if (r.ok && notesWith) { const went = new Set(notesWith.map((x) => x.id)); const left = (Array.isArray(c.shellNotes) ? c.shellNotes : []).filter((x) => !went.has(x.id)); if (left.length !== (c.shellNotes || []).length) { c.shellNotes = left; this._shellChanged(c); } }   // (only those that went)
-    if (r.ok) this._track(c, said, String(text || ''), imgs, mid);
+    if (r.ok && c.provider !== 'codex') this._track(c, said, String(text || ''), imgs, mid);   // codex: the log below is the record, no transcript to settle against
     // Every page showing this conversation is told what was said, whoever said it: a message sent by the board itself (a
     // room's 處理, an approval, a schedule, a message from another session) was not shown until the transcript was read
     // again - the conversation stood empty under its first reply (asked 2026-11-21)
@@ -771,6 +783,7 @@ class Channels {
   }
 
   _deliver(c, text, images, yours) {
+    if (c.provider === 'codex') return this._codexDeliver(c, text, yours);
     // Lazy account switch (2026-12-10): the board's account changed while this process was running under the
     // old one. An idle process is ended now and this message starts it under the new account (the same
     // session resumed - the transcripts are shared between profiles); a busy one finishes its turn under the
@@ -793,6 +806,85 @@ class Channels {
     this._setState(c, 'busy');
     this._save();
     return { ok: true, queued: false };
+  }
+
+  // ── Codex conversations (2026-12-11) ──
+  // One process per turn. A message sent while a turn runs waits in the board's own queue (Codex has no
+  // mid-turn inbox to merge into, unlike Claude) and goes as the next turn when this one ends.
+  _codexLog(c, item) {
+    if (!Array.isArray(c.log)) c.log = [];
+    c.log.push(Object.assign({ id: crypto.randomUUID(), ts: Date.now() }, item));
+    if (c.log.length > 400) c.log = c.log.slice(-400);
+  }
+  _codexDeliver(c, text, yours) {
+    const bin = this.codexBin();
+    if (!bin) return { ok: false, error: Codex.INSTALL_HINT };
+    if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
+    this._codexLog(c, { role: 'user', text: String(text) });
+    if (yours) c.draft = '';
+    c.lastActivity = Date.now();
+    if (c.proc) { (c.codexQueue = c.codexQueue || []).push(String(text)); this._save(); return { ok: true, queued: true }; }
+    this._codexTurn(c, bin, String(text));
+    this._save();
+    return { ok: true, queued: false };
+  }
+  _codexTurn(c, bin, text) {
+    // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
+    try {
+      const r = this.codexSync();
+      const note = r && r.errors && r.errors.length ? 'skills 同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '），這次先照常進行' : '';
+      if (note && c.codexSyncNote !== note) { c.codexSyncNote = note; this._emit(c, { type: 'error', text: note }); }
+    } catch (e) {}
+    const mode = this.bypasses(c) ? 'bypassPermissions' : c.mode || '';
+    const args = Codex.argsFor({ threadId: c.threadId, sandbox: Codex.sandboxFor(mode), model: c.model, effort: c.effort });
+    let p;
+    try { p = this.spawn(bin, args, Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }, Codex.spawnOpts(bin))); }
+    catch (e) { this._emit(c, { type: 'error', text: '啟動不了 Codex：' + String((e && e.message) || e).slice(0, 300) }); this._setState(c, 'off'); return; }
+    c.proc = p; c.stderr = ''; c.procAt = Date.now();
+    this._setState(c, 'busy');
+    let buf = '', sawResult = false;
+    const onEvent = (e) => {
+      for (const ev of Codex.normalize(e)) {
+        if (ev.type === 'thread') { if (c.threadId !== ev.threadId) { c.threadId = ev.threadId; this._save(); } continue; }
+        if (ev.type === 'assistant') this._codexLog(c, { role: 'assistant', text: ev.text });
+        else if (ev.type === 'tool') this._codexLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
+        else if (ev.type === 'error') this._codexLog(c, { role: 'error', text: ev.text });
+        else if (ev.type === 'result') {
+          sawResult = true;
+          if (ev.usage) {
+            const u = c.codexUsage = c.codexUsage || { input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 };
+            u.input += ev.usage.input; u.cached += ev.usage.cached; u.output += ev.usage.output; u.reasoning += ev.usage.reasoning; u.turns++;
+            ev.codexUsage = Object.assign({}, u);
+          }
+          if (ev.isError && ev.text) this._codexLog(c, { role: 'error', text: ev.text });
+          if (!ev.isError) c.lastResultAt = Date.now();
+        }
+        this._emit(c, ev);
+      }
+    };
+    p.stdout.on('data', (d) => {
+      if (c.proc !== p) return;
+      buf += d; let k;
+      while ((k = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) { try { onEvent(JSON.parse(line)); } catch (x) {} } }
+    });
+    p.stderr.on('data', (d) => { if (c.proc === p) c.stderr = (c.stderr + d).slice(-2000); });
+    const finish = (errText) => {
+      if (c.proc !== p) return;
+      c.proc = null;
+      if (errText) { this._codexLog(c, { role: 'error', text: errText }); this._emit(c, { type: 'error', text: errText }); }
+      if (!sawResult) this._emit(c, { type: 'result', isError: !!errText, text: errText || '' });
+      this._setState(c, 'off');
+      this._save();
+      const next = c.codexQueue && c.codexQueue.shift();
+      if (next !== undefined && this.map.get(c.sessionId) === c) { const b2 = this.codexBin(); if (b2) this._codexTurn(c, b2, next); }
+    };
+    p.on('error', (e) => finish(e && e.code === 'ENOENT' ? Codex.INSTALL_HINT : '啟動不了 Codex：' + String((e && e.message) || e).slice(0, 300)));
+    p.on('exit', (code) => {
+      if (Number.isInteger(p.pid)) this.deadPids.add(p.pid);
+      finish(code && !sawResult ? 'Codex 這一輪中途結束了（結束碼 ' + code + '）。' + (c.stderr ? '最後的錯誤輸出：' + c.stderr.trim().slice(-400) : '') : '');
+    });
+    p.stdin.on('error', () => {});
+    try { p.stdin.end(text); } catch (e) {}
   }
 
   // answers: for a question form, {question text: chosen label(s) or typed text}.
@@ -865,6 +957,7 @@ class Channels {
     this._endedByHand(c);
     const p = c.proc;
     c.proc = null;
+    c.codexQueue = [];   // stopped: what waited for the next Codex turn does not go by itself
     c.pending.clear();
     if (c.tasks.size) { c.tasks.clear(); this._emit(c, { type: 'tasks', tasks: [] }); }
     this._settleSoon(c, p);
@@ -1091,7 +1184,7 @@ class Channels {
   // A command of the board's own to an idle process (/rename): your draft, what you ran with "!" and what is unread are left
   // as they are, and its result is no reply.
   quietly(sid, text) {
-    const c = this.map.get(sid); if (!c || !c.proc || this.status(c) !== 'idle') return false;
+    const c = this.map.get(sid); if (!c || c.provider === 'codex' || !c.proc || this.status(c) !== 'idle') return false;   // codex has no resident process to whisper to
     c.quiet = true; c.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n'); this._setState(c, 'busy');
     return true;
   }
@@ -1117,7 +1210,7 @@ class Channels {
   // done in it since the last time (one that keeps ending).
   wake(sid, now = Date.now()) {
     const c = this.map.get(sid);
-    if (!c || c.proc || this.isEmpty(c) || !fs.existsSync(c.cwd)) return false;
+    if (!c || c.provider === 'codex' || c.proc || this.isEmpty(c) || !fs.existsSync(c.cwd)) return false;   // codex starts per turn, nothing to wake
     if (c.lastResultAt > (c.wokenAt || 0)) c.wakeFails = 0;   // worked since: not one that keeps ending
     if (now - (c.wokenAt || 0) < WAKE_MS * 2 ** (c.wakeFails || 0)) return false;
     c.wakeFails = c.wokenAt && !(c.lastResultAt > c.wokenAt) ? Math.min((c.wakeFails || 0) + 1, 4) : 0;   // (at most 80 minutes: a schedule waits on it - review 2026-12-02)

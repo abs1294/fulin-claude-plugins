@@ -2,6 +2,13 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.63.0] - 2026-12-11
+### Added
+- **新對話可以選用 Codex 跑。** 首頁「要交給誰」最上面多一組「用誰開新對話」：Claude（預設）或 Codex。選 Codex 開的對話由本機的 Codex CLI 執行（每回合一次 `codex exec`，用 thread 接著聊，看板重啟後也接得上），清單列與標題會標 Codex。還沒裝 Codex CLI 的電腦，選項會寫安裝方式，不會開了才失敗。
+  - 權限對應：Codex 沒有逐項核可卡，看板的核可模式對應到它的 sandbox——規劃模式是 read-only，其餘（包含全部不問）是 workspace-write：只能改這個資料夾，不逐項問，也不會預設給整台電腦的權限。
+  - 你的 skills 會在 Codex 對話送出前同步到 Codex 讀的 `~/.agents/skills`（含 plugin 帶的，`${CLAUDE_PLUGIN_ROOT}` 會換成原資料夾）；你自己放在那裡的 skill 不會被覆蓋，同步失敗只提示、不擋對話。
+  - Codex 對話的 token 用量顯示在對話上方（Codex 自己回報的數字），不進戰情室的 Claude 帳。額度卡、移到終端機、開分身、合作是 Claude 的功能，Codex 對話不顯示。傳圖片還不支援，會直接說，不會默默丟掉。
+
 ## [0.62.0] - 2026-12-10
 ### Added
 - **戰情室多了「帳號」表。** 佇列裡有第二個帳號時，戰情室數字卡下面會列每個帳號：佇列順序、目前帳號、5 小時/7 天額度與重置時間、本月費用與 tokens。費用依 cc-statusline 用量紀錄的帳號欄位歸戶；舊紀錄分不出帳號的歸「預設/未知」一列，不會假裝分得出來。只有一個帳號時不顯示這一區。
