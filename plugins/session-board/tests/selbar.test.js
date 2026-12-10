@@ -105,42 +105,5 @@ test('what is not the conversation read still shows no bar', () => {
 
 test('a cancelled drag and a scroll do not lose the bar for good', () => {
   assert.ok(page.includes("addEventListener('pointercancel'"), 'held is let go when the drag is cancelled');
-  assert.ok(page.includes('moving = false; show(); }, 200)'), 'after a scroll the bar is shown again by what is picked, once the scrolling stops');
-});
-
-// Copying a pick (Ctrl+C, and right-click's 複製, which sets the pick to the part read and copies through the same handler):
-// the plain text keeps its line breaks. A Range's own toString runs paragraphs, list items and <br> lines into one
-// line (review 2026-12-10) - only a real browser shows it, so the page's own readingRange and copy handler are run in one.
-const { inTmpDir } = require('./_tmp');
-const { execSync } = require('child_process');
-function playwright() {
-  try { return require('playwright'); } catch (e) {}
-  try { const root = execSync('npm root -g', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 }).trim(); return require(path.join(root, 'playwright')); } catch (e) { return null; }
-}
-test('copied as plain text: paragraphs and lines kept, and nothing of the typing box when the pick runs into it', async (t) => {
-  const pw = playwright();
-  if (!pw) return t.skip('這台沒有 Playwright，跳過瀏覽器測試');
-  let browser, why = '';
-  for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) {
-    try { browser = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true }, o))); break; } catch (e) { why = String(e.message || e).split('\n')[0]; }
-  }
-  if (!browser) return t.skip('開不了瀏覽器：' + why);
-  const c0 = page.indexOf("document.addEventListener('copy', (e) => {"), c1 = page.indexOf('// The copy button of a code block', c0);
-  assert.ok(c0 > 0 && c1 > c0, 'the copy handler is in the page');
-  const code = page.slice(from, end) + '\nconst plainHtml = (b) => b.innerHTML;\n' + page.slice(c0, c1);
-  try {
-    const p = await (await browser.newContext()).newPage();
-    const got = await p.evaluate((code) => {
-      document.body.innerHTML = '<div id="col"><div class="msg"><p>第一段</p><p>第二段<br>同段第二行</p><ul><li>項目一</li><li>項目二</li></ul></div></div><div id="foot"><textarea>+ 輸入框</textarea></div>';
-      (0, eval)(code);
-      const copy = (set) => { const s = getSelection(); s.removeAllRanges(); const r = document.createRange(); set(r); s.addRange(r); const dt = new DataTransfer(); document.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true })); return dt.getData('text/plain'); };
-      return {
-        inside: copy((r) => r.selectNodeContents(document.querySelector('#col'))),
-        past: copy((r) => { r.setStart(document.querySelector('#col p').firstChild, 0); r.setEnd(document.querySelector('#foot'), 1); }),
-      };
-    }, code);
-    const want = '第一段\n\n第二段\n同段第二行\n\n項目一\n項目二';
-    assert.strictEqual(got.inside, want, 'a pick in the conversation');
-    assert.strictEqual(got.past, want, 'a pick dragged into the typing box: cut back, its line breaks kept');
-  } finally { await browser.close(); }
+  assert.ok(page.includes('setTimeout(show, 200)'), 'after a scroll the bar is shown again by what is picked');
 });

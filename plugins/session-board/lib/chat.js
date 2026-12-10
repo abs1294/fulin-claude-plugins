@@ -82,8 +82,8 @@ function claudeEnv(env = process.env) {
 const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是終端機。使用者沒有終端機，不能按 Shift+Tab，也不能用 /permissions 或 /config 切換權限模式；'
   + '權限模式是這台電腦的全域設定（幾個對話合作時要一致），不要請使用者切換模式或改設定。'
   + '某個動作被 auto 模式的判斷器擋下時：不要換寫法或換工具繞過；用一兩句話告訴使用者被擋的是哪個動作、會影響到什麼'
-  + '（例如會寄信給誰、會改哪個系統），請他用一句話具體授權：講出要做的動作和對象。看板會在被擋的地方和輸入框上方顯示「本次授權」「永久授權」按鈕，'
-  + '幫他授權（本次授權只放行這一次，永久授權連之後同樣的動作也放行）。使用者具體授權之後，照原本的做法再執行一次。'
+  + '（例如會寄信給誰、會改哪個系統），請他用一句話具體授權：講出要做的動作和對象。看板會在被擋的地方顯示「授權這一步」按鈕，'
+  + '幫他把這句話放進輸入框。使用者具體授權之後，照原本的做法再執行一次。'
   + '用 CronCreate 排的排程：看板會讓這個對話在排程時間前一直開著（程序被關掉也會自動叫醒），排程照常由你自己在時間到時執行。'
   + '只要看板開著就會跑，不用叫使用者別關 Claude Code；時間到時看板沒開，那一次就不會跑。排程每次執行都是一輪對話，會用到 token。';
 // (a call the auto mode classifier refused: told by lib/history.js DENIED)
@@ -449,9 +449,7 @@ class Channels {
 
   _setState(c, state) {
     // a change of permission mode asked for while it was busy (setBypass): the process is ended once the turn is over
-    // (not while it has background work running - a subagent, a command: ending the process would lose it; it is ended
-    // at the turn after that work is over - review 2026-12-10)
-    if (state === 'idle' && c.restartWhenIdle && c.proc && !c.pending.size && !c.tasks.size) {
+    if (state === 'idle' && c.restartWhenIdle && c.proc && !c.pending.size) {
       c.restartWhenIdle = false; const p = c.proc; c.proc = null; this._endedByHand(c); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} state = 'off';
     }
     if (c.state !== state) { c.state = state; c.changedAt = Date.now(); }
@@ -742,9 +740,6 @@ class Channels {
   // o.yours: you sent it (the box of the page, a resend you pressed, a 重來) - only then is the box's draft cleared and
   // what you ran with "!" put in front. What the board sends by itself (a schedule, 額度回來了, goal2 done, a room's
   // message) leaves both alone: they were cleared under you while you were typing (asked 2026-11-26).
-  // o.keepBox: yours, but not from the box (「永久授權」 sending the authorization of a step - asked 2026-12-10): what you
-  // ran with "!" goes in front as with any message of yours, and the box's draft is left as it is (review 2026-12-10: it
-  // was cleared, and another page or device lost what you were typing)
   send(sid, text, images, echo, pre, o = {}) {
     const c = this.map.get(sid);
     if (!c) return { ok: false, error: 'no such channel' };
@@ -765,7 +760,7 @@ class Channels {
     // belief that Claude Code would only merge them into the next turn. It does not.)
     // -> {ok, queued: false, mid}   mid: it went in while a turn was running
     const mid = !!c.proc && (c.state === 'busy' || c.pending.size > 0);
-    const r = this._deliver(c, text, imgs, !!o.yours && !o.keepBox);
+    const r = this._deliver(c, text, imgs, !!o.yours);
     if (r.ok && notesWith) { const went = new Set(notesWith.map((x) => x.id)); const left = (Array.isArray(c.shellNotes) ? c.shellNotes : []).filter((x) => !went.has(x.id)); if (left.length !== (c.shellNotes || []).length) { c.shellNotes = left; this._shellChanged(c); } }   // (only those that went)
     if (r.ok) this._track(c, said, String(text || ''), imgs, mid);
     // Every page showing this conversation is told what was said, whoever said it: a message sent by the board itself (a
@@ -782,7 +777,7 @@ class Channels {
     // old account and is ended at the turn's end, so the NEXT message is the new account's. A conversation
     // never spoken to again is never restarted, and never pays to rebuild its prompt cache.
     if (c.proc && c.accountId && c.accountId !== this.accountEnv().id) {
-      if (c.state === 'busy' || c.pending.size || c.tasks.size) c.restartWhenIdle = true;
+      if (c.state === 'busy' || c.pending.size) c.restartWhenIdle = true;
       else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} this._setState(c, 'off'); }
     }
     if (!c.proc) {
