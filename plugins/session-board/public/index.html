@@ -11796,7 +11796,7 @@ function pickedText(range) {
   return t;
 }
 (() => {
-  let bar = null, timer = 0, held = false;
+  let bar = null, timer = 0, held = false, moving = false;
   const hide = () => { if (bar) { bar.remove(); bar = null; } };
   const elOf = (n) => (n && n.nodeType === 1 ? n : n && n.parentElement);
   const show = () => {
@@ -11839,7 +11839,7 @@ function pickedText(range) {
   addEventListener('blur', () => { held = false; });
   // scrolling puts it away while the page moves, then it comes back by what is picked if that is still on screen:
   // at the end of a conversation the page scrolls by itself (following the newest), and that alone used to lose the bar
-  document.addEventListener('scroll', (e) => { if (bar && !(e.target && e.target.closest && e.target.closest('.selbar'))) { hide(); clearTimeout(timer); timer = setTimeout(show, 200); } }, true);
+  document.addEventListener('scroll', (e) => { if ((bar || moving) && !(e.target && e.target.closest && e.target.closest('.selbar'))) { hide(); moving = true; clearTimeout(timer); timer = setTimeout(() => { moving = false; show(); }, 200); } }, true);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && bar) hide(); });
   // a pick in the conversation, to copy: the words of it (where the bar shows, and nowhere else), else ''
   const copyRange = () => {
@@ -11855,10 +11855,10 @@ function pickedText(range) {
   document.addEventListener('contextmenu', async (e) => {
     if (inBox(e.target)) return;
     const r = copyRange(); if (!r) return;
-    const text = r.toString().trim();
     e.preventDefault();
     // the pick itself may reach past the conversation (the last line again): copy only the part read, not the box below it
     const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    const text = sel.toString().trim();   // (the pick's own words keep their line breaks; a Range's run them into one line - review 2026-12-10)
     let ok = false; try { ok = document.execCommand('copy'); } catch (x) {}
     if (!ok) { try { await copyText(text); ok = true; } catch (x) {} }
     say(ok ? '已複製' : '複製不了，請按 Ctrl+C', !ok);
@@ -11882,7 +11882,10 @@ document.addEventListener('copy', (e) => {
   const html = plainHtml(box);
   if (!html.trim()) return;
   e.clipboardData.setData('text/html', html);
-  e.clipboardData.setData('text/plain', range.toString());
+  // the plain text as the browser shows it: a Range's own text runs paragraphs, list items and <br> lines into one line,
+  // the selection's keeps them (review 2026-12-10) - so the pick is set to the part read (as right-click does) and read from it
+  if (range !== picked) { sel.removeAllRanges(); sel.addRange(range); }
+  e.clipboardData.setData('text/plain', sel.toString());
   e.preventDefault();
 });
 // The copy button of a code block: the code as it was written (not the colouring), a tick for a moment after.
