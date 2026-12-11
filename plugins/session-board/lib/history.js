@@ -162,7 +162,7 @@ function picturesOf(file, uuid, indexes, cap = 256 * 1024 * 1024) {
 // Both are drawn as messages, who from or to above them.
 // A line of a subagent's, not of the conversation itself: marked so in the transcript (isSidechain), or, as it comes from
 // the process, by the tool use it is inside (parent_tool_use_id). One rule for what is drawn as it comes in (chat.js
-// _onLine), what is drawn from the transcript (itemsOf) and what keeps a conversation running (lastPeerAt) - review 2026-12-08.
+// _onLine), and what is drawn from the transcript (itemsOf) - review 2026-12-08.
 const subLine = (e) => !!e && (e.isSidechain === true || !!e.parent_tool_use_id);
 function peerIn(e) {
   // (a subagent's report handed back is marked so too, handback: true - this conversation's own helper, not another
@@ -187,35 +187,6 @@ function peerFailed(b) {
   // (a quick look first, the field anywhere in it - not only first: JSON keeps no order, review 2026-12-08)
   if (!/^\s*\{/.test(t) || !/"success"\s*:\s*false/.test(t)) return null;
   try { const j = JSON.parse(t); return j && j.success === false && typeof j.message === 'string' && /\b(agent|session|reachable|inbox)\b/i.test(j.message) ? j.message.slice(0, 300) : null; } catch (x) { return null; }
-}
-// When this conversation last sent or was sent a message by another conversation (0: none found) - for the board, which
-// keeps such a conversation running (lib/chat.js keepAlive) so that the other one can still reach it. Read back from the
-// transcript's end to `from` (where an earlier read ended: out.size of that read, 0 too) - only what was written after it,
-// all of it (capped, it was passed over for good: review 2026-12-08) - or, the first time (`from` not a number), at most
-// PEER_CAP bytes; out.size: where its last line starts (it may still be being written: read again next time). Not read
-// through (out.failed: the file could not be read on): out.size is `from`, where to read from again (review 2026-12-09).
-// Not told where to stop by the lines' times: they do not only go forward - a message said while a turn ran, the summary
-// after a compaction, a whole stretch of old lines written again (seen: up to 2055 lines, hours old; review 2026-12-08).
-// The board keeps where it read to (server.js keptForPeers, kept with the conversation), so a transcript is read once
-// back to the cap, and after that only what is added.
-const PEER_KEYS = [Buffer.from('"peer"'), Buffer.from('"SendMessage"')];
-const PEER_CAP = 64 * 1024 * 1024;
-function lastPeerAt(file, from, out, cap) {
-  const more = Number.isSafeInteger(from) && from >= 0;   // (read before - to 0 too: a transcript of one line; review 2026-12-09)
-  if (!more) from = 0;
-  let at = 0, last = -1;
-  const o = {};
-  const why = eachLineBackward(file, more ? Infinity : (cap || PEER_CAP), (buf, off) => {
-    if (last < 0) last = off;
-    if (off < from) return false;   // (read before)
-    if (!PEER_KEYS.some((k) => buf.indexOf(k) >= 0)) return true;   // (a quick look; the line is read for what it is below)
-    let e; try { e = JSON.parse(buf.toString('utf8')); } catch (x) { return true; }
-    const c = e.message && Array.isArray(e.message.content) ? e.message.content : [];
-    if (peerIn(e) || (e.type === 'assistant' && !subLine(e) && c.some((b) => peerOut(b)))) at = Math.max(at, Date.parse(e.timestamp) || 0);
-    return true;
-  }, { out: o });
-  if (out) { out.failed = why === 'error'; out.size = out.failed ? from : last >= 0 ? last : (o.start || 0); }
-  return at;
 }
 // The paths of a SendUserFile call: [string], at most 40.
 function handedFiles(input) {
@@ -669,4 +640,4 @@ function deniedOpen(file) {
   return v;
 }
 
-module.exports = { AFTER_MAX, DENIED, sigOf, sigScore, wroteOf, wroteSig, ranOf, offMain, subLine, peerIn, peerOut, peerFailed, lastPeerAt, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };
+module.exports = { AFTER_MAX, DENIED, sigOf, sigScore, wroteOf, wroteSig, ranOf, offMain, subLine, peerIn, peerOut, peerFailed, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };

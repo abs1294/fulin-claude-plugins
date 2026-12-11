@@ -197,9 +197,6 @@ class Channels {
       agent: c.agent || undefined,
       model: c.model || undefined, effort: c.effort || undefined, modelSeen: c.modelSeen || undefined,   // the model it was switched to (setModel); none = Claude Code's default
       mode: c.mode || undefined,   // the permission mode its process last said it runs in
-      // when it last sent another conversation a message (seen here)
-      peerAt: c.peerAt || undefined,
-      peerScan: c.peerScan || undefined,   // how far its transcript was read for that, by the board (server.js keptForPeers)
       draft: c.draft || undefined, stash: c.stash || undefined, held: c.held && Object.keys(c.held).length ? c.held : undefined,   // what you typed in its box and have not sent (setDraft)
       // what was sent and is not in the transcript yet, and what Claude never took in (_track, _settle); no pictures
       said: c.said && c.said.length ? c.said.map(bare) : undefined, unsent: c.unsent && c.unsent.length ? c.unsent.map(bare) : undefined,
@@ -321,10 +318,6 @@ class Channels {
     return !this.transcriptOf(c.sessionId, c.cwd);
   }
 
-  // How far the board read its transcript for messages between conversations (server.js keptForPeers): kept with it,
-  // so a board started again goes on from there instead of reading the transcript back once more.
-  // (written to disk when what it found changed; how far it read goes along with the next write - lost, it is read again from there)
-  setPeerScan(sid, v) { const c = this.map.get(sid); if (!c) return; const was = c.peerScan; c.peerScan = v; if (!was || was.at !== v.at || was.file !== v.file) this._save(); }
 
   // What is in its box and not sent, kept by the board (the page sends it as you type). '' = nothing. -> boolean
   setDraft(sid, text) {
@@ -735,7 +728,7 @@ class Channels {
     // once the transcript is read again (review 2026-12-08)
     if (e.type === 'user') {   // (a subagent's is left out by peerIn itself: history.js subLine)
       const pin = require('./history').peerIn(e);
-      if (pin) { c.peerAt = Date.now(); this._save(); this._emit(c, Object.assign({ type: 'peer', dir: 'in', ts: c.peerAt }, pin)); }
+      if (pin) this._emit(c, Object.assign({ type: 'peer', dir: 'in', ts: Date.now() }, pin));
     }
     if ((e.type === 'stream_event' || e.type === 'assistant') && require('./history').subLine(e)) return;   // (a subagent's: as itemsOf leaves it out)
     if (e.type === 'system' && /^(task_started|task_progress|task_updated|task_notification|background_tasks_changed)$/.test(e.subtype || '')) return this._onTask(c, e);
@@ -769,7 +762,7 @@ class Channels {
       for (const b of e.message.content) {
         if (b && b.type === 'text' && typeof b.text === 'string' && b.text.trim()) this._emit(c, { type: 'assistant', text: b.text });
         // a message to another conversation: drawn as a message, as the transcript's is (lib/history.js peerOut)
-        else if (peerOut(b)) { c.peerAt = Date.now(); this._save(); this._emit(c, Object.assign({ type: 'peer', dir: 'out', useId: String(b.id || ''), ts: c.peerAt }, peerOut(b))); }
+        else if (peerOut(b)) this._emit(c, Object.assign({ type: 'peer', dir: 'out', useId: String(b.id || ''), ts: Date.now() }, peerOut(b)));
         // A question form shows up as its own card when the request to answer it arrives, not as a tool line.
         else if (b && b.type === 'tool_use' && b.name !== 'AskUserQuestion') this._emit(c, { type: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), detail: toolDetail(b.name, b.input), sig: sigOf(b.input), wrote: wroteOf(b.name, b.input) || undefined, wsig: wroteOf(b.name, b.input) ? wroteSig(b.name, b.input) : undefined, ran: ranOf(b.name, b.input).length ? ranOf(b.name, b.input) : undefined });
       }

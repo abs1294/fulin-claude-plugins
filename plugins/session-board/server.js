@@ -1380,49 +1380,9 @@ function createServer(token, port, deps = {}) {
     const pid = own.proc ? own.proc.pid : 0;
     return !S.readRegistry(S.DEFAULTS.sessionsDir).some((r) => r.sessionId === sid && r.pid !== pid && !channels.deadPids.has(r.pid) && S.pidAlive(r.pid));
   };
-  // A board conversation that sent or was sent a message by another conversation within keepHours (the collaborations'
-  // own, Collab.settings()): not ended while it is quiet, and started again when it is gone (ended to take authorizations
-  // remembered, at its six-hourly fresh start, by a restart of the board) - once ended the other one reaches it no more
-  // (asked 2026-12-08: 打不到 - its process had been ended after 15 minutes; review 2026-12-08: asked for a running one only,
-  // it was not started again after those). Not one that runs somewhere else
-  // now, as for the collaborations.
-  // How far a conversation's transcript was read for those messages: kept with it (chat.js setPeerScan) as { file, stat:
-  // its size and time then, size: where that read ended, mark: peerMark there, at }. Not read at all while the file is as
-  // it was; then only what was written after; read anew when it is another file, or written anew (shorter, or its start or
-  // the part before where the read ended not the same).
-  // what tells the file read before from one written anew: its first KB, and the KB before where the read ended
-  const peerMark = (file, end) => {
-    let fd; try {
-      fd = fs.openSync(file, 'r'); const a = Buffer.alloc(1024), b = Buffer.alloc(Math.min(1024, end));
-      const na = fs.readSync(fd, a, 0, a.length, 0), nb = b.length ? fs.readSync(fd, b, 0, b.length, end - b.length) : 0;
-      return require('crypto').createHash('sha1').update(a.subarray(0, na)).update('|').update(b.subarray(0, nb)).digest('hex');
-    } catch (e) { return ''; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (e) {} }
-  };
-  const keptForPeers = (sid) => {
-    const own = channels.get(sid); if (!own || rewinding.has(sid)) return false;
-    const ms = Collab.settings().keepHours * 3600000; if (!ms) return false;
-    let at = own.peerAt || 0;
-    if (Date.now() - at >= ms) {
-      let f = null; try { f = S.findTranscript(sid, own.cwd, S.DEFAULTS.projectsDir); } catch (e) {}
-      if (f) {
-        let size = -1, stat = ''; try { const st = fs.statSync(f); size = st.size; stat = st.size + ':' + st.mtimeMs; } catch (e) {}
-        const ps = own.peerScan && own.peerScan.file === f ? own.peerScan : null;
-        if (ps && ps.stat === stat) at = Math.max(at, ps.at || 0);   // (not changed since: nothing read - review 2026-12-08: 100 MB a minute for 100 of them)
-        else if (size >= 0) {
-          const again = ps && size >= ps.size && peerMark(f, ps.size) === ps.mark;
-          const o = {}, a = require('./lib/history').lastPeerAt(f, again ? ps.size : null, o);
-          const was = again ? ps.at || 0 : 0;
-          // (not read through: not kept - read again the next time, from where it was; review 2026-12-09)
-          if (!o.failed) channels.setPeerScan(sid, { file: f, stat, size: o.size, mark: peerMark(f, o.size), at: Math.max(was, a) });
-          at = Math.max(at, was, a);
-        }
-      }
-    }
-    if (Date.now() - at >= ms) return false;
-    const pid = own.proc ? own.proc.pid : 0;
-    return !S.readRegistry(S.DEFAULTS.sessionsDir).some((r) => r.sessionId === sid && r.pid !== pid && !channels.deadPids.has(r.pid) && S.pidAlive(r.pid));
-  };
-  channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid) || keptForPeers(sid); channels.mustBypass = mustBypass;
+  // (not kept for messages between conversations: one asleep is woken when one comes - /api/peer-wake; asked 2026-12-11:
+  // 互傳過就保持連線 24 小時 拿掉)
+  channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid); channels.mustBypass = mustBypass;
   channels.authFor = (cwd) => AuthRules.forCwd(config.value, cwd);
   // A conversation that goes on as another one (/api/rewind): its name and its place in the collaborations under way go
   // along - to the other members nothing changed.
@@ -2373,6 +2333,28 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/quota/refresh') {
         const r = await (deps.refreshQuota || refreshQuota)({ configDir: accounts.envFor().configDir });
         return send(res, 200, Object.assign({}, r, { quota: Object.assign(quota(), { wait: waitFor(quotaFileFor(accounts.envFor().configDir)) }, accountsView()) }));
+      }
+      // A board conversation asleep, woken because a message is coming to it by its name (scripts/peer-wake-hook.js; asked
+      // 2026-12-11: 15 分鐘沒用照樣關，但拿名字隨時傳得到). Only the board's own, by the fixed name it gave them (codeOf),
+      // found here in what was typed (text: the prompt, or SendMessage's to) - not worked out by the hook (review
+      // 2026-12-11). A name counts where it stands on its own: not with a letter, digit, "_", "." or "-" just before it
+      // ("跟fulin-…說", "Session：…" are fine), nor an ASCII letter or digit, "_", ".", "+" or "-" just after it (a longer
+      // name, or more of an id). -> found: [{ name, sessionId, state: up (running) | waking | none (not to be started here:
+      // it runs in a terminal now, a Codex or Copilot one, its folder gone) }]
+      if (p === '/api/peer-wake') {
+        const text = typeof body.text === 'string' ? body.text.slice(0, 20000) : '';
+        if (!text.trim()) return send(res, 400, { ok: false, error: '要給 text' });
+        const alone = (n) => { for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) if (!/[\w.-]/.test(text[i - 1] || ' ') && !/[0-9A-Za-z_.+-]/.test(text[i + n.length] || ' ')) return true; return false; };
+        const hits = channels.list().map((c) => ({ c, name: codeOf(c.sessionId) })).filter((x) => x.name && alone(x.name)).slice(0, 5);
+        const found = hits.map((hit) => {
+          const c = hit.c, at = { name: hit.name, sessionId: c.sessionId };
+          if (c.proc) return Object.assign(at, { state: 'up' });
+          if (S.readRegistry(S.DEFAULTS.sessionsDir).some((r) => r.sessionId === c.sessionId && !channels.deadPids.has(r.pid) && S.pidAlive(r.pid))) return Object.assign(at, { state: 'none' });   // runs in a terminal now: reached there
+          c.wokenAt = 0; c.wakeFails = 0;   // asked for now: not the wait between wakes of one that keeps ending (chat.js wake)
+          return Object.assign(at, { state: channels.wake(c.sessionId) ? 'waking' : 'none' });
+        });
+        if (found.some((x) => x.state === 'waking')) fresh();
+        return send(res, 200, { ok: true, found });
       }
       if (p === '/api/focus') {
         const s = find(sid);

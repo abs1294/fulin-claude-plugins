@@ -3163,7 +3163,7 @@ test('the account queue: listed, added, its reminder threshold, no switch to an 
   assert.deepStrictEqual((await get('/api/accounts')).json.accounts.map((x) => x.id), ['default']);
 });
 
-test('記住的授權: kept, given to the board\'s conversations of that folder, taken away (lib/authrules.js); kept for peers by itself, no 保持連線 switch', async () => {
+test('記住的授權: kept, given to the board\'s conversations of that folder, taken away (lib/authrules.js); no 保持連線 switch, nothing kept for messages', async () => {
   assert.deepStrictEqual((await get('/api/authrules')).json.rules, []);
   assert.strictEqual((await post('/api/authrules', {})).status, 400, 'neither add nor remove');
   assert.strictEqual((await post('/api/authrules', { add: { text: 'ab' } })).status, 400, 'too short');
@@ -3183,14 +3183,50 @@ test('記住的授權: kept, given to the board\'s conversations of that folder,
     assert.notStrictEqual(k.status, 200, 'no 保持連線 route: ' + k.text);
     assert.strictEqual(channels.get(c.sessionId).keepOn, undefined);
     c.keepOn = true; assert.strictEqual(channels.keepAlive(c.sessionId), false, 'an old keepOn: not kept'); delete c.keepOn;
-    // a message to or from another conversation lately: kept, also with its process gone (ended to take authorizations,
-    // at its fresh start) - so _reap starts it again (review 2026-12-08)
+    // a message to or from another conversation lately: not kept running for it any more (asked 2026-12-11: 互傳過就保持
+    // 連線 24 小時 拿掉) - one asleep is woken when a message comes to it (/api/peer-wake, below)
     assert.strictEqual(channels.keepAlive(c.sessionId), false, 'nothing lately: not kept');
     c.peerAt = Date.now(); assert.ok(!c.proc);
-    assert.strictEqual(channels.keepAlive(c.sessionId), true, 'not running now: kept all the same');
-    c.peerAt = Date.now() - 25 * 3600000;
-    assert.strictEqual(channels.keepAlive(c.sessionId), false, 'past keepHours: no more');
+    assert.strictEqual(channels.keepAlive(c.sessionId), false, 'a message lately: not kept either');
   } finally { channels.remove(c.sessionId); }
+});
+
+test('/api/peer-wake: a board conversation asleep is woken by its name, found in what was typed; others are not (scripts/peer-wake-hook.js)', async () => {
+  assert.strictEqual((await post('/api/peer-wake', {})).status, 400, 'no text');
+  assert.strictEqual((await post('/api/peer-wake', { text: ['x'] })).status, 400, 'not text');
+  const c = channels.create(WORK); c.title = '睡著的對話';   // (one with nothing in it is not started: chat.js isEmpty)
+  try {
+    const name = channels.codeOf(c.sessionId);
+    assert.ok(name && /-[0-9a-f]{8}$/.test(name), name);
+    assert.ok(!c.proc);
+    const states = async (text) => (await post('/api/peer-wake', { text })).json.found.map((x) => [x.name, x.state]);
+    for (const text of ['x' + name, name + 'x', name + '-n2', 'a.' + name, 'nope-12345678', name.slice(1)]) assert.deepStrictEqual(await states(text), [], 'not its name: ' + text);
+    assert.ok(!c.proc, 'not started for those');
+    const r = await post('/api/peer-wake', { text: '處理完跟 Session：' + name + '，說好了' });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.deepStrictEqual(r.json.found.map((x) => [x.name, x.sessionId, x.state]), [[name, c.sessionId, 'waking']], 'with Chinese and full-width marks around it');
+    assert.ok(c.proc, 'started');
+    for (const text of [name, '跟' + name + '說', '「' + name + '」', '(' + name + ')', 'x ' + name + '\n']) assert.deepStrictEqual(await states(text), [[name, 'up']], 'running: up, not started twice - ' + text);
+    // woken a moment ago and ended again: woken again at once for a message, not after the wait for one that keeps ending
+    try { c.proc.kill(); } catch (e) {} c.proc = null;
+    assert.deepStrictEqual(await states(name), [[name, 'waking']]);
+    assert.ok(c.proc);
+  } finally { try { c.proc && c.proc.kill(); } catch (e) {} channels.remove(c.sessionId); }
+});
+
+test('/api/peer-wake: whatever its folder is called, a conversation is found by the name the board gave it', async () => {
+  // (the names were worked out by the hook before, which missed some four times - review 2026-12-11)
+  for (const dir of ['專案（新）', 'テスト・アプリ', 'a·b', '【舊】x', 'my app (2)', 'café+ü', '專案-20251211備份', 'x-deadbeef中文', 'v2-12345678版', '#@!', 'a.b']) {
+    const cwd = path.join(HOME, 'pw', dir); fs.mkdirSync(cwd, { recursive: true });
+    const c = channels.create(cwd); c.title = dir;
+    try {
+      const name = channels.codeOf(c.sessionId);
+      for (const text of ['跟' + name + '說', 'Session：' + name + '，好', name]) {
+        const r = await post('/api/peer-wake', { text });
+        assert.deepStrictEqual(r.json.found.map((x) => [x.name, x.sessionId]), [[name, c.sessionId]], dir + ' as ' + text);
+      }
+    } finally { try { c.proc && c.proc.kill(); } catch (e) {} channels.remove(c.sessionId); }
+  }
 });
 
 test('no address is left without a test', WIN_ONLY, () => {

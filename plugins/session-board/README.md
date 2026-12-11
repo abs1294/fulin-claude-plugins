@@ -273,7 +273,7 @@ node lib/decide.js --question 路徑/我的題目.json --model haiku < 一段文
 
 合作頁列出：成員（忙／閒、現在的名字、權限模式）、帳本裡還沒勾的承諾、某位成員還沒跟上的介面（紅字）、要你裁定的題目（在這裡回答，看板把原話寫進帳本並送給每一位）、成員之間的訊息（從它們的對話紀錄讀 SendMessage 送出的和收到的，送出的標「對方收到」）、帳本全文。「結束合作」只是標成已結束，不動任何 session、不刪帳本。
 
-對話之間用 SendMessage 傳的訊息（合作成員之間的也是），在對話裡用一個框顯示：上面是對方那個對話的頭像、標題，下一行寫「另一個對話傳來」或「傳給這個對話」、它在哪個資料夾、什麼時候；右邊「前往對話」一按就打開那個對話。對方不在看板上（或只知道連線位址）就只寫它的名字、沒有按鈕。超過 600 字或 12 行先收起來；沒送到的寫原因。最近 24 小時有收發這類訊息的看板對話，會自動保持連線，不用你做任何事：程式被結束了（例如記住授權後重新啟動、看板重開），一分鐘內會重新開起來（不送任何訊息；剛叫回來又自己結束的，跟上面合作成員一樣，至少隔五分鐘再叫）。
+對話之間用 SendMessage 傳的訊息（合作成員之間的也是），在對話裡用一個框顯示：上面是對方那個對話的頭像、標題，下一行寫「另一個對話傳來」或「傳給這個對話」、它在哪個資料夾、什麼時候；右邊「前往對話」一按就打開那個對話。對方不在看板上（或只知道連線位址）就只寫它的名字、沒有按鈕。超過 600 字或 12 行先收起來；沒送到的寫原因。看板對話閒置 15 分鐘照樣結束；睡著的看板對話一樣傳得到：你送出的訊息裡有它的名字（例如「跟 fulin-claude-plugins-59794583 說…」），或 Claude 用 SendMessage 傳給它時，看板會先把它叫起來，等它出現在 session 清單上（通常幾秒）才讓 Claude 往下做，所以不會訊息送出了它還沒起來。30 秒還沒起來：你送出的那次照常讓 Claude 開始，並告訴它對方還在起來；SendMessage 那次會先不送，讓 Claude 過一下再送。名字是看板給的「資料夾名-ID 前 8 碼」，終端機開的 session 不在此列（它沒結束就收得到）。這要 session-board 裝成 plugin 才有（`hooks/hooks.json` 的 UserPromptSubmit 與 PreToolUse hook，`scripts/peer-wake-hook.js`）；看板沒在跑時一律照常放行。
 
 ## 記住授權
 
@@ -372,6 +372,7 @@ auto 模式擋下某個動作時，對話裡那張卡片和輸入框上方的提
 | `lib/inbox/` | 收件：`store.js`（入庫、路由、分派）、`sources/`（每個來源一個檔：`gmail.js`、`slack.js`、`teams.js`，由 `sources/index.js` 列出）、`teams-localdb.js`（讀 Teams 本機快取）、`text.js`（HTML 轉文字、Snappy 解壓）、`index.js`（設定、排程、連接 Gmail） |
 | `lib/db.js` | SQLite 資料庫（設定、每月用量、標題） |
 | `hooks/hooks.json`、`scripts/session-end-hook.js` | SessionEnd hook：記下 session 是怎麼結束的 |
+| `scripts/peer-wake-hook.js` | UserPromptSubmit／PreToolUse(SendMessage) hook：傳話給睡著的看板對話前，請看板叫醒它（`/api/peer-wake`）並等它登記好 |
 | `lib/keep.js`、`lib/autostart.js`、`scripts/proc-cmdline.ps1` | 常駐與關機後還原、開機自動啟動、讀取 session 的啟動指令 |
 | `lib/files.js` | 對話裡提到的檔案：是否存在、種類、Office 轉 PDF 的快取 |
 | `public/index.html` | 頁面 |

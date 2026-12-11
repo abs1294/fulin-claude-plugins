@@ -48,7 +48,7 @@ test('readHistory keeps what was typed and said, in order, and drops the rest', 
   ]);
 });
 
-test('lastPeerAt: when it last sent or was sent a message by another conversation; no 保持連線 switch any more', () => {
+test('messages between conversations in a transcript, a subagent\'s left out; no 保持連線 switch, nothing kept for being messaged', () => {
   const d = tmp(), f = path.join(d, 't.jsonl');
   const at = (t, o) => JSON.stringify(Object.assign({ timestamp: t }, o));
   fs.writeFileSync(f, [
@@ -63,89 +63,17 @@ test('lastPeerAt: when it last sent or was sent a message by another conversatio
     at('2026-12-08T08:00:00.000Z', { type: 'assistant', uuid: 'a5', message: { role: 'assistant', content: [{ type: 'tool_use', id: 's4', name: 'SendMessage', input: { to: 'x', message: '  \n ' } }] } }),
     at('2026-12-08T07:00:00.000Z', { type: 'assistant', uuid: 'a4', parent_tool_use_id: 't9', message: { role: 'assistant', content: [{ type: 'tool_use', id: 's3', name: 'SendMessage', input: { to: 'x', message: '子代理的' } }] } }),
   ].join('\n') + '\n');
-  assert.strictEqual(H.lastPeerAt(f), Date.parse('2026-12-08T02:00:00.000Z'));
   const drawn = H.readHistory(f).items.filter((i) => i.role === 'peer').map((i) => i.text);
   assert.deepStrictEqual(drawn, ['在嗎', '在'], 'a subagent\'s drawn as a message of this conversation');
-  assert.strictEqual(H.lastPeerAt(path.join(d, 'none.jsonl')), 0);
+  assert.strictEqual(H.lastPeerAt, undefined, 'kept running for 24 hours after one: removed (asked 2026-12-11)');
   const file = path.join(d, 'channels.json');
   const ch = new Channels(file, { spawn: () => { throw new Error('no'); } });
   ch.create(d, '11111111-2222-4333-8444-555555555555');
   // 保持連線 removed (asked 2026-12-11: 我拒絕手動打開保持連線): no switch, and one kept by an older board is not written again
   assert.strictEqual(ch.setKeep, undefined);
-  ch.get('11111111-2222-4333-8444-555555555555').keepOn = true; ch._save();
-  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8'))[0].keepOn, undefined);
-  ch.shutdown && ch.shutdown();
-});
-
-test('lastPeerAt: read back to where it read before, not by the times; then only what was written after (review 2026-12-08)', () => {
-  const d = tmp(), f = path.join(d, 't.jsonl');
-  const now = Date.now(), iso = (ms) => new Date(ms).toISOString();
-  const peer = (t) => JSON.stringify({ timestamp: iso(t), type: 'user', isMeta: true, uuid: 'p' + t, origin: { kind: 'peer', name: 'x', body: '在嗎' }, message: { role: 'user', content: 'x' } });
-  const filler = (t, n, size) => { const big = 'x'.repeat(size || 4000), l = []; for (let i = 0; i < n; i++) l.push(JSON.stringify({ timestamp: iso(t + i), type: 'assistant', uuid: 'f' + t + i, message: { role: 'assistant', content: [{ type: 'text', text: big }] } })); return l.join('\n') + '\n'; };
-  // a message an hour ago, then more than 2 MB written after it (a busy hour): still found
-  const p1 = now - 3600000;
-  fs.writeFileSync(f, peer(p1) + '\n' + filler(p1 + 1000, 800));
-  assert.ok(fs.statSync(f).size > 3 * 1024 * 1024);
-  const o = {};
-  assert.strictEqual(H.lastPeerAt(f, null, o), Date.parse(iso(p1)), 'a message of an hour ago missed for what was written after it');
-  // the first read has a cap: what is further back is not read
-  assert.strictEqual(H.lastPeerAt(f, null, null, 1024 * 1024), 0);
-  // the times do not only go forward - a stretch of old lines written again, the summary after a compaction, a message
-  // said while a turn ran: none of them ends the reading (review 2026-12-08: 53 to 2055 such lines seen in one file)
-  const g = path.join(d, 'g.jsonl'), p3 = now - 30 * 60000;
-  fs.writeFileSync(g, peer(p3) + '\n' + filler(now - 40 * 3600000, 120, 200) + [
-    JSON.stringify({ type: 'user', isCompactSummary: true, message: { role: 'user', content: '摘要' }, timestamp: iso(now - 31 * 3600000) }),
-    JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: '排隊的' }, timestamp: iso(now - 10 * 3600000) }),
-    JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u1', name: 'Bash', input: { timestamp: '2020-01-01T00:00:00Z' } }] }, timestamp: iso(now - 20 * 60000) }),
-  ].join('\n') + '\n');
-  assert.strictEqual(H.lastPeerAt(g), Date.parse(iso(p3)), 'a message of half an hour ago missed for lines written with an earlier time');
-  // only what was written after the last read: a message added is found - old lines written again after it too
-  const p2 = now - 60000;
-  fs.appendFileSync(f, filler(p2 - 30000, 3) + peer(p2) + '\n' + filler(now - 40 * 3600000, 80, 200));
-  const o2 = {};
-  assert.strictEqual(H.lastPeerAt(f, o.size, o2), Date.parse(iso(p2)));
-  assert.ok(o2.size > o.size);
-  fs.appendFileSync(f, filler(now, 2));
-  assert.strictEqual(H.lastPeerAt(f, o2.size), 0, 'read again from before where the last read ended');
-  // more written after the last read than the first read's cap: all of it read still (capped, the part before was passed
-  // over for good - review 2026-12-08)
-  const big = path.join(d, 'big.jsonl'), ob = {};
-  fs.writeFileSync(big, filler(now - 7200000, 3));
-  H.lastPeerAt(big, null, ob);
-  fs.appendFileSync(big, peer(now - 3600000) + '\n' + filler(now - 3500000, 600));
-  assert.ok(fs.statSync(big).size - ob.size > 2 * 1024 * 1024);
-  assert.strictEqual(H.lastPeerAt(big, ob.size, null, 1024 * 1024), Date.parse(iso(now - 3600000)), 'a message in what was added missed for the cap');
-  // read before to 0 (a transcript of one line: its last line starts at 0) - what is added is read whole still, not as a
-  // first read (review 2026-12-09)
-  const one = path.join(d, 'one.jsonl'), o1 = {};
-  fs.writeFileSync(one, filler(now - 7200000, 1));
-  H.lastPeerAt(one, null, o1);
-  assert.strictEqual(o1.size, 0);
-  fs.appendFileSync(one, peer(now - 3600000) + '\n' + filler(now - 3500000, 600));
-  assert.strictEqual(H.lastPeerAt(one, o1.size, null, 1024 * 1024), Date.parse(iso(now - 3600000)), 'a message after a read to 0 missed for the cap');
-  // the file not read through (an error part way): where to read from is not moved on (review 2026-12-09)
-  const rs = fs.readSync; let calls = 0, oe = {};
-  fs.readSync = function () { if (++calls === 2) throw Object.assign(new Error('EIO'), { code: 'EIO' }); return rs.apply(this, arguments); };
-  try { H.lastPeerAt(big, ob.size, oe); } finally { fs.readSync = rs; }
-  assert.ok(calls >= 2 && oe.failed === true && oe.size === ob.size, 'moved on past what was not read: ' + JSON.stringify(oe));
-  const ok = {};
-  assert.strictEqual(H.lastPeerAt(big, oe.size, ok), Date.parse(iso(now - 3600000)));
-  assert.strictEqual(ok.failed, false);
-  // a last line still being written when read: read again the next time, once it is whole
-  const o3 = {};
-  H.lastPeerAt(f, o2.size, o3);
-  const half = peer(now + 5000);
-  fs.appendFileSync(f, half.slice(0, 40));
-  const o4 = {};
-  assert.strictEqual(H.lastPeerAt(f, o3.size, o4), 0, 'a half-written line is not a message yet');
-  fs.appendFileSync(f, half.slice(40) + '\n');
-  assert.strictEqual(H.lastPeerAt(f, o4.size), Date.parse(iso(now + 5000)), 'a line half written at the last read missed');
-  // how far it was read is kept with the conversation: a board started again goes on from there
-  const file = path.join(d, 'channels.json'), sid = '11111111-2222-4333-8444-666666666666';
-  const ch = new Channels(file, { spawn: () => { throw new Error('no'); } });
-  ch.create(d, sid);
-  ch.setPeerScan(sid, { file: f, stat: '1:2', size: 10, mark: 'm', at: 5 });
-  assert.deepStrictEqual(new Channels(file, { spawn: () => { throw new Error('no'); } }).get(sid).peerScan, { file: f, stat: '1:2', size: 10, mark: 'm', at: 5 });
+  Object.assign(ch.get('11111111-2222-4333-8444-555555555555'), { keepOn: true, peerAt: 5, peerScan: { at: 5 } }); ch._save();
+  assert.deepStrictEqual(['keepOn', 'peerAt', 'peerScan'].map((k) => JSON.parse(fs.readFileSync(file, 'utf8'))[0][k]), [undefined, undefined, undefined]);
+  assert.strictEqual(ch.setPeerScan, undefined);
   ch.shutdown && ch.shutdown();
 });
 
@@ -517,13 +445,10 @@ test('a message from another conversation is drawn as it comes in', () => {
   p.out({ type: 'user', isMeta: true, origin: { kind: 'peer', name: 'Supplier_Code-fdae55e7', body: 'BPM 說明' }, message: { role: 'user', content: 'x' } });
   p.out({ type: 'user', isMeta: true, origin: { kind: 'peer', handback: true, name: 'Explore', body: 'report' }, message: { role: 'user', content: 'x' } });
   p.out({ type: 'user', parent_tool_use_id: 't1', origin: { kind: 'peer', name: 'sub', body: 'inside a subagent' }, message: { role: 'user', content: 'x' } });
-  // a subagent's SendMessage (isSidechain) is not one of this conversation's: not drawn, not kept running for (review 2026-12-08)
-  const at0 = c.peerAt;
+  // a subagent's SendMessage (isSidechain) is not one of this conversation's: not drawn (review 2026-12-08)
   p.out({ type: 'assistant', isSidechain: true, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'sc1', name: 'SendMessage', input: { to: 'x', message: '子代理的' } }] } });
-  assert.strictEqual(c.peerAt, at0, 'a subagent\'s message kept it running');
   assert.ok(!res.events.some((e) => e.type === 'tool' && e.useId === 'sc1'), 'drawn as a tool line: the transcript leaves the whole line out');
   p.out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'bl1', name: 'SendMessage', input: { to: 'x', message: ' \n' } }] } });
-  assert.strictEqual(c.peerAt, at0, 'a blank message kept it running');
   // a subagent's tool result marked only isSidechain: not drawn either (history.js subLine, as itemsOf)
   const n1 = res.events.length;
   p.out({ type: 'user', isSidechain: true, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'zz', content: '{"success":false,"message":"No agent named \'q\' is reachable."}' }] } });
@@ -531,7 +456,7 @@ test('a message from another conversation is drawn as it comes in', () => {
   p.out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'mm1', name: 'SendMessage', input: { to: 'x', message: '主對話的' } }] } });
   const got = res.events.filter((e) => e.type === 'peer');
   assert.deepStrictEqual(got.map((e) => [e.dir, e.name || e.to, e.text, typeof e.ts]), [['in', 'Supplier_Code-fdae55e7', 'BPM 說明', 'number'], ['out', 'x', '主對話的', 'number']]);
-  assert.ok(c.peerAt > 0, 'kept running for it (server.js keptForPeers)');
+  assert.strictEqual(c.peerAt, undefined, 'not kept running for it any more (asked 2026-12-11): woken when one comes - /api/peer-wake');
   ch.shutdown();
 });
 
