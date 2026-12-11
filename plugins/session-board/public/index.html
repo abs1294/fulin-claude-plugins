@@ -3772,25 +3772,38 @@ function swipeRow(e, key) {
   requestAnimationFrame(() => { place(); mark(); });
   return e;
 }
-let saidTimer = 0, saidAsking = false;
-const saidQueue = [];
+// A new account's shared files that could only be copied (a file link needs a privilege on Windows): a copy
+// does not follow later changes, so it is said (review 2026-12-10). shared: lib/accounts.js _makeProfile's
+// list -> '' or the words to add
+const copiedNote = (shared) => { const c = (Array.isArray(shared) ? shared : []).filter((x) => x && x.how === 'copy').map((x) => x.name); return c.length ? '。' + c.join('、') + ' 是複製過去的，之後改預設帳號的這些設定，這個帳號不會跟著變' : ''; };
+// saidAsk: the question up (sayAsk): [title, msg, acts], until one of its buttons is pressed
+// saidPassing: a message on show, the question waits for it to go
+let saidTimer = 0, saidAsk = null, saidPassing = false;
 // ms: how long it stays (a long list said on a press, read on a phone: longer - review 2026-12-03)
-// While a question is up (sayAsk - the relay reminder), ordinary messages queue behind it: covering an
-// unanswered question with a passing message loses the question (2026-12-10).
+// While a question is up (sayAsk - the relay reminder), a message is still shown - an error must not wait
+// behind a question left unanswered for hours (review 2026-12-10) - and the question comes back after it.
 function say(text, bad, ms) {
-  if (saidAsking) { saidQueue.push([text, bad, ms]); return; }
   const s = $('said');
   s.textContent = osWord(text); if (!bad) ld(s);   // on a Mac, in its words (Finder, Terminal …) like the rest of the page
   s.className = 'on' + (bad ? ' bad' : '') + (ms ? ' long' : '');
-  s.onclick = ms ? () => { clearTimeout(saidTimer); s.className = ''; } : null;
+  saidPassing = true;
+  const gone = () => { saidPassing = false; s.className = ''; if (saidAsk) sayAsk(...saidAsk); };
+  s.onclick = ms ? () => { clearTimeout(saidTimer); gone(); } : null;
   clearTimeout(saidTimer);
-  saidTimer = setTimeout(() => { s.className = ''; }, ms || (bad ? 9000 : 3500));
+  saidTimer = setTimeout(gone, ms || (bad ? 9000 : 3500));
 }
 // A toast that asks: same place and look as say(), but it stays until one of its buttons is pressed.
 // acts: [[label, primary, fn], ...]
+// The question taken away unanswered: what it asked is over (switched some other way - the ⇄ popover,
+// the bell, another device): it must not come back after every message (review 2026-12-10).
+function dropSaidAsk() {
+  saidAsk = null;
+  const s = $('said'); if (s && /(^| )ask( |$)/.test(s.className)) { s.className = ''; s.textContent = ''; }
+}
 function sayAsk(title, msg, acts) {
   const s = $('said');
-  saidAsking = true;
+  saidAsk = [title, msg, acts];
+  if (saidPassing) return;   // a message on show (e.g. why an answer was refused) is read first; the question follows it
   clearTimeout(saidTimer);
   s.textContent = ''; s.onclick = null;
   s.append(el('div', 'said-t', osWord(title)));
@@ -3799,9 +3812,8 @@ function sayAsk(title, msg, acts) {
   for (const [label, primary, fn] of acts) {
     const b = el('button', 'btn' + (primary ? ' primary' : ''), label); b.type = 'button';
     b.addEventListener('click', () => {
-      saidAsking = false; s.className = ''; s.textContent = '';
+      saidAsk = null; s.className = ''; s.textContent = '';
       fn();
-      const next = saidQueue.shift(); if (next) say(next[0], next[1], next[2]);
     });
     row.append(b);
   }
@@ -6016,7 +6028,8 @@ async function drawSettings() {
         const x = await api('/api/accounts', { add: { name: name.value, plan: plan.value } }).catch(() => ({ ok: false, data: {} }));
         btn.disabled = false;
         if (!x.ok) return say((x.data && x.data.error) || '新增不了', true);
-        say('已加入佇列：按「複製登入指令」到終端機登入那個帳號');
+        const note = copiedNote(x.data && x.data.shared);
+        say('已加入佇列：按「複製登入指令」到終端機登入那個帳號' + note, false, note ? 9000 : 0);
         draw(x.data); loadSideQuota();
       });
       add.append(name, plan, btn); box.append(add);
@@ -15076,37 +15089,47 @@ function quotaSwapBtn(line, queue, cur, relay) {
   return swap;
 }
 // The relay reminder (2026-12-10): only when the queue has a next usable item - the server decides
-// (relayDue); here it is asked once per window through the toast's asking form, naming the relay target.
-let relayAskedFor = '';
+// (relayDue); here it is asked once per relay through the toast's asking form, naming the relay target.
+// relayAskedFor: the relay (its id) asked about while it stays due - none due at some look, and it is not
+// asked any more: due again later it is asked again, as it was never answered (review 2026-12-10).
+// relayDoneSaid: the relay (the server's job id) whose end was said - by its own id, so answers coming
+// back out of order do not say it twice. An end is said only within 10 minutes of it, as the server
+// counts (endedAgo: a phone's clock need not match): a page opened later is not told of an old one.
+let relayAskedFor = '', relayDoneSaid = '';
 function relayCheck(q) {
   const due = q && q.relay, job = q && q.relayJob;
+  // being prepared: answered already (here or on another device), so a question still up is taken away
   if (job && (job.phase === 'compacting' || job.phase === 'handing')) {
-    say((job.phase === 'handing' ? '交接對話中：' : '壓縮準備中：') + (job.done || 0) + '/' + (job.total || 0) + (job.title ? ' · ' + job.title : ''));
+    if (saidAsk) dropSaidAsk();
+    if (relayDoneSaid !== job.id) say((job.phase === 'handing' ? '交接對話中：' : '壓縮準備中：') + (job.done || 0) + '/' + (job.total || 0) + (job.title ? ' · ' + job.title : ''));
     return;
   }
-  if (job && job.phase === 'done' && relayAskedFor !== 'done:' + job.to.itemId) {
-    relayAskedFor = 'done:' + job.to.itemId;
+  const ended = job && job.id && (job.phase === 'done' || job.phase === 'failed') && job.endedAgo < 10 * 60 * 1000;
+  if (ended && relayDoneSaid !== job.id) {
+    relayDoneSaid = job.id;
+    // failed: still due, so the question is asked again (this page had it as asked)
+    if (job.phase === 'failed') { relayAskedFor = ''; say('接力沒有完成：' + (job.error || '原因不明') + '。還在用原本的，還可以再確認一次，或用額度卡的 ⇄ 手動切', true); return; }
     say(relayDoneText(job));
     return;
   }
-  if (job && job.phase === 'failed' && relayAskedFor !== 'failed:' + (job.to ? job.to.itemId : '')) {
-    relayAskedFor = 'failed:' + (job.to ? job.to.itemId : '');
-    say('接力沒有完成' + (job.error ? '：' + job.error : ''), true);
-    return;
-  }
-  if (!due || saidAsking) return;
-  const key = due.from.itemId + ':' + (due.from.resetsAt || due.from.at || '');
+  if (!due) { relayAskedFor = ''; if (saidAsk) dropSaidAsk(); return; }
+  // the question is about one relay: when that is no longer the one due (switched by hand, the next one
+  // changed), the question up is taken away and the one due now asked (review 2026-12-10)
+  const key = due.id;   // (the server's: from this item, in this window/report, to that one)
+  if (saidAsk && relayAskedFor !== key) dropSaidAsk();
+  if (saidAsk) return;
   if (relayAskedFor === key) return;
   relayAskedFor = key;
   const ask = relayAskText(due);
   sayAsk(ask.title, ask.msg,
     [[ask.confirm, true, async () => {
-      const x = await api('/api/accounts', { relay: 'confirm' }).catch(() => ({ ok: false, data: {} }));
-      if (!x.ok) return say((x.data && x.data.error) || '接力沒有開始', true);
+      const x = await api('/api/accounts', { relay: 'confirm', expect: due.id }).catch(() => ({ ok: false, data: {} }));
+      if (!x.ok) { relayAskedFor = ''; loadSideQuota(); return say((x.data && x.data.error) || '接力沒有開始', true); }   // (asked again as things are now)
       say((ask.cross ? '開始交接對話，交接完自動接力到「' : ask.exhausted || due.from.provider !== 'claude' ? '接力到「' : '開始壓縮準備，壓完自動接力到「') + due.to.name + '」');
       loadSideQuota();
     }], ['稍後', false, async () => {
-      await api('/api/accounts', { relay: 'snooze' }).catch(() => {});
+      const x = await api('/api/accounts', { relay: 'snooze', expect: due.id }).catch(() => ({ ok: false, data: {} }));
+      if (!x.ok) { relayAskedFor = ''; loadSideQuota(); return say((x.data && x.data.error) || '沒有記下稍後', true); }
       say(ask.exhausted ? '好，這次不再提醒；額度卡的 ⇄ 隨時可以手動切' : '好，這個額度窗不再提醒；額度卡的 ⇄ 隨時可以手動切');
     }]]);
 }
@@ -15218,8 +15241,12 @@ async function askSideQuota() {
   // (the first page's 「這台電腦還缺一點東西」 says to press this: asked again, so it goes once the limits are in - review 2026-12-01)
   if (r.ok && d.ok !== false && view === 'home') { const fix = document.querySelector('.home-fix'); if (fix) hmLoad(fix); }
 }
+// Looks can come back out of order (several asked close together): one older than a look already used is
+// dropped, so the relay question and messages never go back to how things were before (review 2026-12-10)
+let sideQuotaAsked = 0, sideQuotaUsed = 0;
 async function loadSideQuota() {
-  try { const r = await api('/api/quota'); if (r.ok) { sideQuotaData = r.data; drawSideQuota(); relayCheck(r.data); } } catch (e) {}
+  const n = ++sideQuotaAsked;
+  try { const r = await api('/api/quota'); if (r.ok && n > sideQuotaUsed) { sideQuotaUsed = n; sideQuotaData = r.data; drawSideQuota(); relayCheck(r.data); } } catch (e) {}
 }
 
 /* ── polling ── */

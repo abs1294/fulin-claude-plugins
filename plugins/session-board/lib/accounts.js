@@ -46,6 +46,7 @@ class Accounts {
     // The same for Copilot (2026-12-11, stage 3): installed = usable, quota unknown (no figures
     // are gathered for it; the free plan's AI Credits total is not even published).
     this.copilotInstalled = o.copilotInstalled || (() => false);
+    this.onSwitch = o.onSwitch || (() => {});   // told the Claude account now in use (server.js: the board's own env; review 2026-12-10)
     this.state = this._load();
   }
   _load() {
@@ -80,6 +81,11 @@ class Accounts {
       // {itemId, at, why} - the relay reminder's trigger where no quota figures exist to poll
       exhausted: j && j.exhausted && typeof j.exhausted.itemId === 'string' ? j.exhausted : null,
       snoozedExhausted: j && typeof j.snoozedExhausted === 'string' ? j.snoozedExhausted : '',
+      // the bell's relay notice, once per relay (review 2026-12-10, relayNotice below): a list, kept as one
+      // text in a build tried before it - that one taken as a list of it
+      relayNoticed: j && Array.isArray(j.relayNoticed) ? j.relayNoticed.filter((x) => typeof x === 'string').slice(-50)
+        : j && typeof j.relayNoticed === 'string' && j.relayNoticed ? [j.relayNoticed] : [],
+      relayOpen: j && typeof j.relayOpen === 'string' ? j.relayOpen : '',
     };
   }
   _save() {
@@ -181,6 +187,7 @@ class Accounts {
     this.state.switches.push({ from, to: item.id, at: this.now(), why: String(why || 'manual').slice(0, 20) });
     this.state.switches = this.state.switches.slice(-100);
     this._save();
+    try { this.onSwitch(this.envFor()); } catch (e) {}   // the board's own env follows the Claude account (review 2026-12-10)
     return { ok: true, current: item.id, currentItem: item.id, provider: item.provider, from };
   }
   // what a conversation process is started with: no env for the default account (exactly as before), the
@@ -190,13 +197,30 @@ class Accounts {
     if (!a || a.id === DEFAULT_ID) return { id: DEFAULT_ID, configDir: '' };
     return { id: a.id, configDir: this.profileDir(a.id) };
   }
-  // a sign-in seems to be there: the credentials file exists (its content is never read), or cc-statusline
-  // has answered for this profile. On macOS the credentials live in the Keychain, so the figures are the tell.
+  // a sign-in seems to be there: the credentials file exists (its content is never read), or the profile's
+  // .claude.json names the account signed in (written by /login on every system - on macOS the credentials
+  // themselves are in the Keychain, so a profile just signed in has no credentials file and no figures yet:
+  // review 2026-12-10; a profile does not use the default account's Keychain entry - macOS CI, Claude Code
+  // 2.1.337: with a credential stored for the default account, CLAUDE_CONFIG_DIR=<other dir> reports
+  // loggedIn false / no_credential; two added profiles against each other not tried there), or
+  // cc-statusline has answered for this profile.
   signedIn(id) {
     if (id === DEFAULT_ID) return true;
     try { if (fs.existsSync(path.join(this.profileDir(id), '.credentials.json'))) return true; } catch (e) {}
+    if (this._accountNamed(path.join(this.profileDir(id), '.claude.json'))) return true;
     const q = this.quotaOf(this.queue().find((a) => a.id === id) || { id });
     return !!(q && (q.seenAt || q.from === 'none'));
+  }
+  // the profile's .claude.json names an account - read again only when the file changed (it can be
+  // megabytes, and this is asked at every look at the quota)
+  _accountNamed(file) {
+    let st; try { st = fs.statSync(file); } catch (e) { return false; }
+    const tag = st.size + ':' + st.mtimeMs, seen = (this._named || (this._named = new Map())).get(file);
+    if (seen && seen.tag === tag) return seen.yes;
+    let yes = false;
+    try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); yes = !!(j && j.oauthAccount && j.oauthAccount.accountUuid); } catch (e) {}
+    this._named.set(file, { tag, yes });
+    return yes;
   }
   // a window used up: at 100, or over and not yet reset (readQuota only returns running windows)
   _usedUp(q) {
@@ -227,9 +251,13 @@ class Accounts {
   // the command you run yourself to sign a profile in (the board never handles the sign-in)
   loginCmd(id) {
     const dir = this.profileDir(id);
+    // the folder in single quotes, by each shell's rule for a quote inside: a $ or $( ) in it (the home
+    // folder's name) is the folder's own, never run (review 2026-12-10)
     return process.platform === 'win32'
-      ? '$env:CLAUDE_CONFIG_DIR="' + dir + '"; claude /login'
-      : 'CLAUDE_CONFIG_DIR="' + dir + '" claude /login';
+      // (what that window had before is put back after - also when the sign-in is stopped part-way
+      // (finally): the profile not left on for the next claude, and one of your own not lost)
+      ? "$p = $env:CLAUDE_CONFIG_DIR; try { $env:CLAUDE_CONFIG_DIR = '" + dir.replace(/'/g, "''") + "'; claude /login } finally { $env:CLAUDE_CONFIG_DIR = $p }"
+      : "CLAUDE_CONFIG_DIR='" + dir.replace(/'/g, "'\\''") + "' claude /login";
   }
   // The next Claude account that could take over, when the relay preview is one (kept for callers that
   // think in accounts; the unified preview is nextItem() above).
@@ -268,6 +296,9 @@ class Accounts {
       const to = this.nextItem();
       if (!to) return null;
       return {
+        // which relay this is - from this item, this report, to that one (review 2026-12-10): the page's
+        // question, its answer and the bell's notice are about this one, so none is taken for another
+        id: curItem.id + ':' + ex.at + '>' + to.id,
         from: { id: curItem.provider === 'claude' ? curItem.accountId : curItem.id, itemId: curItem.id, provider: curItem.provider, name: RQ.displayOf(curItem), display: RQ.displayOf(curItem), pct: null, label: '額度', resetsAt: 0, exhausted: true, why: ex.why || '', at: ex.at },
         to: this._relayTo(to),
         threshold: this.state.threshold,
@@ -283,10 +314,26 @@ class Accounts {
     const to = this.nextItem();
     if (!to) return null;
     return {
+      // Claude to Claude keeps the 0.61 shape (account ids); anything else names the queue items
+      id: (to.provider === 'claude' ? cur.id : curItem.id) + ':' + full.resetsAt + '>' + (to.provider === 'claude' ? to.accountId : to.id),
       from: { id: cur.id, itemId: curItem.id, provider: 'claude', name: cur.name, display: RQ.displayOf(curItem), pct: full.pct, label: full.label, resetsAt: full.resetsAt },
       to: this._relayTo(to),
       threshold: this.state.threshold,
     };
+  }
+  // The bell's relay notice: each relay (relayDue().id) is put in the bell once. Closed by hand, gone and
+  // back (switched away and back in the same window), the board started again: not opened again for it.
+  // Kept with the queue, a list and not one slot, so nothing passing by puts it back to none (review
+  // 2026-12-10). id: the relay due now, '' for none -> {close: the notice open is of another relay,
+  // open: put this one in the bell}
+  relayNotice(id) {
+    const v = typeof id === 'string' ? id : '';
+    const r = { close: !!this.state.relayOpen && this.state.relayOpen !== v, open: !!v && !this.state.relayNoticed.includes(v) };
+    if (!r.close && !r.open) return r;
+    if (r.close) this.state.relayOpen = '';
+    if (r.open) { this.state.relayNoticed = this.state.relayNoticed.concat(v).slice(-50); this.state.relayOpen = v; }
+    this._save();
+    return r;
   }
   snooze() {
     const ex = this.state.exhausted, curItem = this.currentItem();
@@ -317,7 +364,9 @@ class Accounts {
     if (!name) return { ok: false, error: '要給帳號一個名稱' };
     let id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
     if (!idOk(id) || id === DEFAULT_ID) id = 'account-' + (this.state.accounts.length + 2);
-    while (this.queue().some((a) => a.id === id)) id = id.slice(0, 36) + '-' + Math.floor(Math.random() * 900 + 100);
+    // never a folder already on disk: a profile removed from the queue keeps its sign-in there, and a new
+    // account given it would be signed in as the old one (review 2026-12-10)
+    while (this.queue().some((a) => a.id === id) || fs.existsSync(this.profileDir(id))) id = id.slice(0, 36) + '-' + Math.floor(Math.random() * 900 + 100);
     const a = { id, name, plan: String(plan || '').trim().slice(0, 20) };
     const made = this._makeProfile(id);
     this.state.accounts.push(a);
@@ -360,6 +409,8 @@ class Accounts {
       let st = null;
       try { st = fs.lstatSync(dst); } catch (e) {}
       if (st) { out.push({ name, how: 'kept' }); return; }   // something of its own there: never overwritten
+      // a shared folder the default account has not made yet is made now (empty), so what is put in it later is shared too
+      if (isDir && !fs.existsSync(src)) { try { fs.mkdirSync(src, { recursive: true }); } catch (e) {} }
       if (!fs.existsSync(src)) { out.push({ name, how: 'missing' }); return; }
       try {
         fs.symlinkSync(src, dst, isDir && process.platform === 'win32' ? 'junction' : undefined);

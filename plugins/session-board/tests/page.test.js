@@ -203,8 +203,9 @@ test('the mic\'s words are kept as given with 自動排版 off too, so a correct
   assert.strictEqual(other.voice.given, undefined, 'another box: not the conversation\'s to learn from, as before');
 });
 
-// the relay reminder (2026-12-10): the toast asked as a question, ordinary messages queued behind it
-test('sayAsk stays until answered, and say() queues behind it instead of covering it', () => {
+// the relay reminder (2026-12-10, review same day): the toast asked as a question; an ordinary message
+// is still shown over it (an error must not wait), and the question comes back once the message has gone
+test('sayAsk stays until answered, and say() shows over it then the question returns', () => {
   const a = page.indexOf('let saidTimer'), b = page.indexOf('/* ── markdown', a);
   assert.ok(a > 0 && b > a, 'say and sayAsk are there');
   const mkEl = () => ({ children: [], className: '', textContent: '', type: '', append(...xs) { this.children.push(...xs); }, addEventListener(k, fn) { this['on' + k] = fn; } });
@@ -216,12 +217,13 @@ test('sayAsk stays until answered, and say() queues behind it instead of coverin
   let answered = '';
   g.sayAsk('目前帳號快用完，要準備接力嗎？', '下一個是公司', [['確認切換，先壓縮準備', true, () => { answered = 'yes'; }], ['稍後', false, () => { answered = 'later'; }]]);
   assert.strictEqual(said.className, 'on ask');
-  g.say('一般訊息');
-  assert.strictEqual(said.className, 'on ask', 'not covered by an ordinary message');
-  const acts = said.children.find((c) => c.className === 'said-acts');
+  g.say('一般訊息', false, 60000);
+  assert.strictEqual(said.textContent, '一般訊息', 'the message is shown, not queued behind the question');
+  said.onclick();   // the message goes (pressed away): the question comes back
+  assert.strictEqual(said.className, 'on ask', 'the question returns after the message');
+  const acts = said.children.filter((c) => c.className === 'said-acts').pop();
   acts.children[1].onclick();
   assert.strictEqual(answered, 'later');
-  assert.strictEqual(said.textContent, '一般訊息', 'the queued message is shown after the answer');
 });
 
 // the war room's account rows (2026-12-10): the queue joined with the month's per-account usage by acctKey

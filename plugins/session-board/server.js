@@ -433,9 +433,15 @@ function openUrl(url) {
   const [bin, args] = MAC ? ['open', [url]] : process.platform === 'win32' ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]] : ['xdg-open', [url]];
   spawn(bin, args, { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
 }
+// The CLAUDE_CONFIG_DIR the board was started with: the board's own env follows the account in use
+// (createServer, useAccount), and is put back to this for the default account - and for a terminal
+// window, which stays the account it always was (a terminal session is yours, not relayed; on a Mac,
+// Terminal never took the board's env anyway). (review 2026-12-10)
+const BOOT_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
+function withBootConfig(env) { const out = Object.assign({}, env); if (BOOT_CONFIG_DIR === undefined) delete out.CLAUDE_CONFIG_DIR; else out.CLAUDE_CONFIG_DIR = BOOT_CONFIG_DIR; return out; }
 function openTerminal(args) {
   if (args && args.mac) return Mac.openTerminal(args.mac);
-  spawn('wt.exe', args, { detached: true, stdio: 'ignore', env: K.cleanEnv(process.env) }).on('error', () => {}).unref();
+  spawn('wt.exe', args, { detached: true, stdio: 'ignore', env: withBootConfig(K.cleanEnv(process.env)) }).on('error', () => {}).unref();
 }
 
 async function commandLines(pids) {
@@ -535,8 +541,24 @@ function createServer(token, port, deps = {}) {
     quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? accounts.profileDir(a.id) : '')),
     codexInstalled: () => !!codexBin(),   // a Codex queue item is usable only with the CLI there (2026-12-11)
     copilotInstalled: () => !!copilotBin(),   // and a Copilot item likewise; its quota stays unknown
+    onSwitch: (e) => useAccount(e),
   });
-  let relayJob = null;   // a confirmed relay being prepared: {from,to,phase,kind,done,total,title,result}
+  // The board's own env follows the Claude account in use, so every other Claude it starts (btw, 說明,
+  // decisions, triage, LINE, 整理, plugin fit, the rule parser...) runs under it too - not only the
+  // conversations (review 2026-12-10: after a relay they kept using the account just used up). The
+  // default account: what the board was started with, put back.
+  function useAccount(e) {
+    if (deps.accounts) return;
+    if (e && e.configDir) process.env.CLAUDE_CONFIG_DIR = e.configDir;
+    else if (BOOT_CONFIG_DIR === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = BOOT_CONFIG_DIR;
+  }
+  useAccount(accounts.envFor());
+  // a confirmed relay: {id, from, to, phase, kind, done, total, title, result, error, at (when it ended)}.
+  // id: this relay's own, so the page says its end once however its looks come back (review 2026-12-10)
+  let relayJob = null;
+  // sent with how long ago it ended, by this machine's clock: a page on another device need not share it
+  const relayJobView = () => relayJob && Object.assign({}, relayJob, relayJob.at ? { endedAgo: Date.now() - relayJob.at } : {});
   const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
     { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin });
   // A Copilot (or Codex) turn that ends on the quota used up: there are no figures to poll, so
@@ -1197,7 +1219,7 @@ function createServer(token, port, deps = {}) {
   const quota = () => readQuota(quotaFileFor(accounts.envFor().configDir));   // gathered by cc-statusline, only read here; the current account's figures
   // accounts: the Claude registry (war room, settings); queue/sources/currentItem: the unified relay queue
   // the user assembled (2026-12-11), with availability and the relay preview worked out server-side
-  const accountsView = () => ({ accounts: accounts.view(), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob,
+  const accountsView = () => ({ accounts: accounts.view(), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob: relayJobView(),
     queue: accounts.queueView(), sources: accounts.sourcesView(), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider() });
 
   // ── schedules: what the runner needs from the board ──
@@ -2283,7 +2305,11 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/quota') {
           // the relay reminder also lives in the bell (kind limit), so a missed toast can be picked up there
           const due = accounts.relayDue();
-          if (due) notices.open({ key: 'account-relay', kind: 'limit', title: due.from.exhausted ? '「' + due.from.name + '」額度用完了，要接力到「' + due.to.name + '」嗎？' : '目前帳號快用完，要接力到「' + due.to.name + '」嗎？', text: due.from.exhausted ? '下一個是「' + due.to.name + '」' : due.from.name + ' ' + due.from.label + '額度已用 ' + due.from.pct + '%，下一個是「' + due.to.name + '」' });
+          // another relay due than the one in the bell: the old notice closed; a relay not yet in the
+          // bell: opened, once for it (lib/accounts.js relayNotice, review 2026-12-10)
+          const rn = accounts.relayNotice(due ? due.id : '');
+          if (rn.close) notices.close('account-relay', 'changed');
+          if (rn.open) notices.open({ key: 'account-relay', kind: 'limit', title: due.from.exhausted ? '「' + due.from.name + '」額度用完了，要接力到「' + due.to.name + '」嗎？' : '目前帳號快用完，要接力到「' + due.to.name + '」嗎？', text: due.from.exhausted ? '下一個是「' + due.to.name + '」' : due.from.name + ' ' + due.from.label + '額度已用 ' + due.from.pct + '%，下一個是「' + due.to.name + '」' });
           return send(res, 200, Object.assign(quota(), { wait: waitFor(quotaFileFor(accounts.envFor().configDir)) }, accountsView()));
         }
         // Tokens and API-equivalent cost for a calendar month, all sessions on this machine.
@@ -2889,18 +2915,34 @@ function createServer(token, port, deps = {}) {
         if (body.add && typeof body.add === 'object') r = accounts.add(body.add.name, body.add.plan);
         else if (typeof body.remove === 'string') r = accounts.remove(body.remove);
         else if (Array.isArray(body.reorder)) r = accounts.reorder(body.reorder);
-        else if (typeof body.switch === 'string') { r = accounts.switchTo(body.switch, 'manual'); if (r.ok) notices.close('account-relay', 'switched'); }
+        else if (typeof body.switch === 'string' || typeof body.switchItem === 'string') {
+          // a relay being prepared switches when it is done: switched by hand now, that would put it
+          // back over this choice (review 2026-12-10)
+          if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 409, Object.assign({ ok: false, error: '接力正在準備中，準備完會自動切到「' + relayJob.to.name + '」；等它完成再手動切' }, accountsView()));
+          r = typeof body.switch === 'string' ? accounts.switchTo(body.switch, 'manual') : accounts.switchItem(body.switchItem, 'manual');
+          if (r.ok) notices.close('account-relay', 'switched');
+        }
         else if (Array.isArray(body.queue)) r = accounts.setQueue(body.queue);
-        else if (typeof body.switchItem === 'string') { r = accounts.switchItem(body.switchItem, 'manual'); if (r.ok) notices.close('account-relay', 'switched'); }
         else if (body.threshold !== undefined) r = accounts.setThreshold(body.threshold);
-        else if (body.relay === 'snooze') { r = accounts.snooze(); notices.close('account-relay', 'snoozed'); }
+        else if (body.relay === 'snooze') {
+          // put off for the relay the question named: not for another one since (review 2026-12-10)
+          const due = accounts.relayDue(), ex = typeof body.expect === 'string' ? body.expect : null;
+          // a relay already being prepared is not put off by it: said, not answered as done while it goes on
+          if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 409, Object.assign({ ok: false, error: '接力已經在準備中，準備完會自動切到「' + relayJob.to.name + '」' }, accountsView()));
+          if (ex !== null && (!due || ex !== due.id)) return send(res, 409, Object.assign({ ok: false, error: '帳號狀況變了，這個提醒已經不是現在的' }, accountsView()));
+          r = accounts.snooze(); notices.close('account-relay', 'snoozed');
+        }
         else if (body.relay === 'confirm') {
           const due = accounts.relayDue();
           if (!due) return send(res, 400, { ok: false, error: '現在沒有可接力的下一個，或額度還沒到門檻' });
-          if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 200, { ok: true, relayJob });
+          // confirmed for the relay the question named: not for another it did not show (review 2026-12-10)
+          const ex = typeof body.expect === 'string' ? body.expect : null;
+          if (ex !== null && ex !== due.id) return send(res, 409, { ok: false, error: '帳號狀況變了：現在是「' + due.from.name + '」接到「' + due.to.name + '」，請看新的提醒再確認' });
+          if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 200, { ok: true, relayJob: relayJobView() });
           const cross = due.to.provider !== due.from.provider;
           const compact = !cross && due.from.provider === 'claude';
-          relayJob = { from: due.from, to: due.to, phase: cross ? 'handing' : compact ? 'compacting' : 'switching', kind: cross ? 'handoff' : compact ? 'compact' : 'switch', done: 0, total: 0, title: '' };
+          const jobId = Date.now() + '>' + due.to.itemId;   // (one at a time - another is not started while this one prepares)
+          relayJob = { id: jobId, from: due.from, to: due.to, phase: cross ? 'handing' : compact ? 'compacting' : 'switching', kind: cross ? 'handoff' : compact ? 'compact' : 'switch', done: 0, total: 0, title: '' };
           notices.close('account-relay', 'confirmed');
           (async () => {
             const onProgress = (done, total, title) => { if (relayJob) Object.assign(relayJob, { done, total, title }); };
@@ -2912,7 +2954,7 @@ function createServer(token, port, deps = {}) {
               sw = accounts.switchItem(due.to.itemId, 'relay');
               accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, switched: sw.ok });
             } else if (!cross) {
-              result = await Relay.compactLive({
+              result = await (deps.compactLive || Relay.compactLive)({
                 channels,
                 contextOf: (id) => { const c = channels.get(id); const st = sessionStats(id, S.DEFAULTS.stateDir, statsExtra(c && c.cwd)); return st.context ? st.context.tokens : null; },
                 terminalLive: () => sessions().filter((s) => s.owner === 'terminal' && !s.headless),
@@ -2941,10 +2983,15 @@ function createServer(token, port, deps = {}) {
             }
             // kind as it began (2026-12-11): a same-CLI label switch is 'switch' when done too, not
             // rewritten to 'compact' - the page's done words go by it
-            relayJob = { from: due.from, to: due.to, phase: sw.ok ? 'done' : 'failed', kind: cross ? 'handoff' : compact ? 'compact' : 'switch', result, error: sw.ok ? '' : sw.error };
+            relayJob = { id: jobId, from: due.from, to: due.to, phase: sw.ok ? 'done' : 'failed', kind: cross ? 'handoff' : compact ? 'compact' : 'switch', result, error: sw.ok ? '' : sw.error, at: Date.now() };
             fresh();
-          })().catch((e) => { relayJob = { phase: 'failed', error: String((e && e.message) || e) }; });
-          return send(res, 200, { ok: true, relayJob });
+          })().catch((e) => {
+            // something threw after the switch went through: said as done, not as still on the old one
+            const on = accounts.state.currentItem === due.to.itemId;
+            relayJob = { id: jobId, from: due.from, to: due.to, phase: on ? 'done' : 'failed', kind: cross ? 'handoff' : compact ? 'compact' : 'switch', error: on ? '' : String((e && e.message) || e), at: Date.now() };
+            fresh();
+          });
+          return send(res, 200, { ok: true, relayJob: relayJobView() });
         } else return send(res, 400, { ok: false, error: '要給 add、remove、reorder、switch、queue、switchItem、threshold 或 relay' });
         fresh();
         return send(res, r.ok ? 200 : 400, Object.assign({}, r, accountsView()));
@@ -3650,4 +3697,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { sendPage, createServer, nextSteps, terminalArgs, readEnded, endedReader, inboxThreadText, getToken, portFromArgs, DEFAULT_PORT, HOST, DATA_DIR, TOKEN_FILE };
+module.exports = { withBootConfig, sendPage, createServer, nextSteps, terminalArgs, readEnded, endedReader, inboxThreadText, getToken, portFromArgs, DEFAULT_PORT, HOST, DATA_DIR, TOKEN_FILE };
