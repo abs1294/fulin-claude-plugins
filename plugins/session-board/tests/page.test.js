@@ -226,6 +226,136 @@ test('sayAsk stays until answered, and say() shows over it then the question ret
   assert.strictEqual(answered, 'later');
 });
 
+// ── review 2026-12-10 (92dbe92; restored 2026-12-11 after the merge from old copies dropped these tests,
+// adapted to the unified relay queue: relayCheck's words now come from relayAskText / relayDoneText) ──
+test('a new account: the shared files only copied are said (a copy does not follow later changes)', () => {
+  const a = page.indexOf('const copiedNote'), b = page.indexOf('\n', a);
+  assert.ok(a > 0, 'copiedNote is in the page');
+  const g = {}; vm.createContext(g); vm.runInContext(page.slice(a, b) + ';this.copiedNote = copiedNote;', g);
+  assert.strictEqual(g.copiedNote([{ name: 'projects', how: 'link' }, { name: 'settings.json', how: 'copy' }, { name: 'CLAUDE.md', how: 'copy' }]), '。settings.json、CLAUDE.md 是複製過去的，之後改預設帳號的這些設定，這個帳號不會跟著變');
+  assert.strictEqual(g.copiedNote([{ name: 'projects', how: 'link' }]), '', 'all linked: nothing said');
+  assert.strictEqual(g.copiedNote(undefined), '');
+  assert.ok(page.includes('copiedNote(x.data && x.data.shared)'), 'said when an account is added');
+});
+
+test('the relay question follows what is due: another relay due now takes the place of the one asked', () => {
+  const a = page.indexOf('let saidTimer'), b = page.indexOf('/* ── markdown', a);
+  const c = page.indexOf('let relayAskedFor'), d = page.indexOf('function drawSideQuota', c);
+  const w = page.indexOf('// Relay queue words'), w2 = page.indexOf('// The queue switcher', w);
+  assert.ok(a > 0 && c > 0 && d > c && w > 0 && w2 > w, 'say, sayAsk, relayCheck and the relay words are there');
+  const mkEl = () => ({ children: [], className: '', _t: '', get textContent() { return this._t; }, set textContent(v) { this._t = v; this.children = []; }, type: '', append(...xs) { this.children.push(...xs); }, addEventListener(k, fn) { this['on' + k] = fn; } });   // (textContent set: the children go, as in the DOM)
+  const said = mkEl();
+  const g = { setTimeout, clearTimeout, console, api: async () => ({ ok: true, data: {} }), loadSideQuota: () => {} };
+  g.$ = () => said; g.osWord = (t) => t; g.ld = () => {};
+  g.el = (tag, cls, text) => Object.assign(mkEl(), { tag, className: cls || '', textContent: text || '' });
+  vm.createContext(g); vm.runInContext(page.slice(a, b) + page.slice(w, w2) + page.slice(c, d) + ';this.relayCheck = relayCheck;', g);
+  const due = (from, to) => ({ relay: { id: from + ':1>' + to, from: { id: from, provider: 'claude', name: from, label: '5 小時', pct: 99, resetsAt: 1 }, to: { id: to, provider: 'claude', name: to } } });
+  const shown = () => said.children.map((x) => x.textContent).join(' ');
+  g.relayCheck(due('公司', '個人'));
+  assert.ok(/公司/.test(shown()) && said.className === 'on ask', 'asked: ' + shown());
+  g.relayCheck(due('公司', '個人'));
+  assert.ok(/公司/.test(shown()), 'the same one: left as it is');
+  g.relayCheck(due('個人', '備用'));
+  assert.ok(/個人/.test(shown()) && /備用/.test(shown()) && !/「公司」/.test(shown()), 'switched by hand to another at the threshold: the one due now asked - ' + shown());
+  g.relayCheck({});
+  assert.strictEqual(said.className, '', 'none due: taken away');
+  // due again, the same relay (switched away by hand and back in the same window): asked again - it was never answered
+  g.relayCheck(due('個人', '備用'));
+  assert.ok(/個人/.test(shown()) && said.className === 'on ask', 'due again: asked again - ' + shown());
+  // a relay done is said once, however many times the quota is looked at after; by the server's job id and how
+  // long ago it ended as the server counts
+  const job = (id, phase, x) => ({ relayJob: Object.assign({ id, phase, kind: 'compact', to: { id: '備用', provider: 'claude', name: '備用' }, result: { compacted: [] }, endedAgo: 1000 }, x) });
+  const doneQ = job('j1', 'done');
+  g.relayCheck(doneQ);
+  assert.ok(/已接力到「備用」/.test(said.textContent), 'done: said - ' + said.textContent);
+  const clear = () => { said.textContent = ''; said.className = ''; };
+  clear(); g.relayCheck(doneQ); g.relayCheck(doneQ); g.relayCheck(doneQ);
+  assert.strictEqual(said.textContent, '', 'done: said once, not again at every look');
+  // looks answered out of order: an older one still compacting after the newer one done - not said again
+  g.relayCheck(job('j1', 'compacting', { done: 0, total: 1, endedAgo: undefined })); g.relayCheck(doneQ);
+  assert.strictEqual(said.textContent, '', 'out of order: neither the old progress nor the end said again');
+  // another relay to the same account later: its end is said too
+  g.relayCheck(job('j2', 'compacting', { done: 0, total: 1, endedAgo: undefined })); clear();
+  g.relayCheck(job('j2', 'done'));
+  assert.ok(/已接力到「備用」/.test(said.textContent), 'the next relay to it: said - ' + said.textContent);
+  // failed: said, with why, and the question asked again - it is still due
+  clear(); g.relayCheck(Object.assign(job('j3', 'failed', { error: '「備用」還沒登入' }), due('個人', '備用')));
+  assert.ok(/接力沒有完成：「備用」還沒登入/.test(said.textContent) && /bad/.test(said.className), 'failed: said - ' + said.textContent);
+  g.relayCheck(Object.assign(job('j3', 'failed', { error: 'x' }), due('個人', '備用')));
+  assert.strictEqual(vm.runInContext('saidAsk && saidAsk[0]', g), '目前帳號快用完，要接力到「備用」嗎？', 'failed: asked again, after the message');
+  // an end long ago (a page opened later): not said
+  clear(); g.relayCheck(job('j4', 'done', { endedAgo: 11 * 60 * 1000 }));
+  assert.strictEqual(said.textContent, '', 'an old end: not said');
+  // confirmed on another device: being prepared, so the question still up here is taken away
+  vm.runInContext('relayAskedFor = ""; saidPassing = false; saidAsk = null', g); clear();
+  g.relayCheck(due('甲', '乙'));
+  assert.strictEqual(said.className, 'on ask', 'asked');
+  g.relayCheck(Object.assign(job('j5', 'compacting', { done: 0, total: 2, endedAgo: undefined }), due('甲', '乙')));
+  assert.strictEqual(vm.runInContext('saidAsk', g), null, 'being prepared: the question taken away');
+  assert.ok(/壓縮準備中/.test(said.textContent), 'and the progress said - ' + said.textContent);
+  // (the unified queue's cross-provider phase, 2026-12-11: handing over counts as being prepared too)
+  vm.runInContext('relayAskedFor = ""; saidPassing = false; saidAsk = null', g); clear();
+  g.relayCheck(due('丙', '丁'));
+  g.relayCheck(Object.assign(job('j6', 'handing', { done: 0, total: 1, endedAgo: undefined }), due('丙', '丁')));
+  assert.strictEqual(vm.runInContext('saidAsk', g), null, 'handing over: the question taken away');
+  assert.ok(/交接對話中/.test(said.textContent), 'and the progress said - ' + said.textContent);
+});
+
+test('quota looks coming back out of order: an older one than the one used is dropped (review 2026-12-10)', async () => {
+  const a = page.indexOf('let sideQuotaAsked'), b = page.indexOf('/* ── polling', a);
+  assert.ok(a > 0 && b > a, 'loadSideQuota is there');
+  const pend = [], seen = [];
+  const g = { api: () => new Promise((r) => pend.push(r)), drawSideQuota: () => {}, relayCheck: (q) => seen.push(q.n) };
+  vm.createContext(g); vm.runInContext('let sideQuotaData = null;' + page.slice(a, b) + ';this.loadSideQuota = loadSideQuota;', g);
+  const l1 = g.loadSideQuota(), l2 = g.loadSideQuota();
+  pend[1]({ ok: true, data: { n: 2 } }); await l2;
+  pend[0]({ ok: true, data: { n: 1 } }); await l1;
+  assert.deepStrictEqual(seen, [2], 'the newer used, the older dropped');
+  const l3 = g.loadSideQuota(); pend[2]({ ok: true, data: { n: 3 } }); await l3;
+  assert.deepStrictEqual(seen, [2, 3], 'a later one used');
+});
+
+test('sayAsk: a message is shown over it and the question comes back after; taken away it stays away', async () => {
+  const a = page.indexOf('let saidTimer'), b = page.indexOf('/* ── markdown', a);
+  assert.ok(a > 0 && b > a, 'say and sayAsk are there');
+  const mkEl = () => ({ children: [], className: '', textContent: '', type: '', append(...xs) { this.children.push(...xs); }, addEventListener(k, fn) { this['on' + k] = fn; } });
+  const said = mkEl();
+  const g = { setTimeout, clearTimeout, console };
+  g.$ = () => said; g.osWord = (t) => t; g.ld = () => {};
+  g.el = (tag, cls, text) => Object.assign(mkEl(), { tag, className: cls || '', textContent: text || '' });
+  vm.createContext(g); vm.runInContext(page.slice(a, b) + ';this.say = say; this.sayAsk = sayAsk;', g);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const acts = () => { const r = said.children.filter((c) => c.className === 'said-acts').pop(); return r ? r.children : []; };
+  let answered = '';
+  g.sayAsk('目前帳號快用完，要準備接力嗎？', '下一個是公司', [['確認切換，先壓縮準備', true, () => { answered = 'yes'; }], ['稍後', false, () => { answered = 'later'; }]]);
+  assert.strictEqual(said.className, 'on ask');
+  g.say('複製不了', true, 30);
+  assert.strictEqual(said.textContent, '複製不了', 'the error is shown at once, not held behind the question');
+  assert.strictEqual(said.className, 'on bad long');
+  await wait(80);
+  assert.strictEqual(said.className, 'on ask', 'the message gone: the question is back');
+  assert.strictEqual(acts().length, 2, 'with its buttons');
+  acts()[1].onclick();
+  assert.strictEqual(answered, 'later');
+  g.say('好', false, 30);
+  await wait(80);
+  assert.strictEqual(said.className, '', 'answered: it does not come back');
+  // taken away unanswered (the account switched some other way): gone, and not back after the next message
+  g.sayAsk('目前帳號快用完，要準備接力嗎？', '', [['確認', true, () => {}]]);
+  vm.runInContext('dropSaidAsk()', g);
+  assert.strictEqual(said.className, '', 'the question is gone');
+  g.say('已切換', false, 30);
+  await wait(80);
+  assert.strictEqual(said.className, '', 'and does not come back');
+  assert.ok(page.includes("if (!due) { relayAskedFor = ''; if (saidAsk) dropSaidAsk(); return; }"), 'taken away when there is no relay to ask about any more');
+  // a message on show when the question is asked (why an answer was refused): read first, the question after it
+  g.say('帳號狀況變了', true, 30);
+  g.sayAsk('目前帳號快用完，要準備接力嗎？', '', [['確認', true, () => {}]]);
+  assert.deepStrictEqual([said.textContent, said.className], ['帳號狀況變了', 'on bad long'], 'the reason stays on show');
+  await wait(80);
+  assert.strictEqual(said.className, 'on ask', 'then the question');
+});
+
 // the war room's account rows (2026-12-10): the queue joined with the month's per-account usage by acctKey
 test('acctRows: queue order kept, unknown usage apart, an old month has no figures', () => {
   const a = page.indexOf('function acctRows(');

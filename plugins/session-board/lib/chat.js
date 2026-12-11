@@ -81,9 +81,11 @@ function claudeEnv(env = process.env) {
 // What a board conversation is told about where it runs (passed with --append-system-prompt; see _start).
 const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是終端機。使用者沒有終端機，不能按 Shift+Tab，也不能用 /permissions 或 /config 切換權限模式；'
   + '權限模式是這台電腦的全域設定（幾個對話合作時要一致），不要請使用者切換模式或改設定。'
+  // (asked 2026-12-11: a conversation asked for authorization in words before trying, so nothing was stopped and no card was drawn)
+  + '不要還沒做就先開口要授權：直接執行，真的被擋下了才請使用者授權。'
   + '某個動作被 auto 模式的判斷器擋下時：不要換寫法或換工具繞過；用一兩句話告訴使用者被擋的是哪個動作、會影響到什麼'
-  + '（例如會寄信給誰、會改哪個系統），請他用一句話具體授權：講出要做的動作和對象。看板會在被擋的地方顯示「授權這一步」按鈕，'
-  + '幫他把這句話放進輸入框。使用者具體授權之後，照原本的做法再執行一次。'
+  + '（例如會寄信給誰、會改哪個系統），請他用一句話具體授權：講出要做的動作和對象。看板會在被擋的地方和輸入框上方顯示「本次授權」「永久授權」按鈕，'
+  + '幫他授權（本次授權只放行這一次，永久授權連之後同樣的動作也放行）。使用者具體授權之後，照原本的做法再執行一次。'
   + '用 CronCreate 排的排程：看板會讓這個對話在排程時間前一直開著（程序被關掉也會自動叫醒），排程照常由你自己在時間到時執行。'
   + '只要看板開著就會跑，不用叫使用者別關 Claude Code；時間到時看板沒開，那一次就不會跑。排程每次執行都是一輪對話，會用到 token。';
 // (a call the auto mode classifier refused: told by lib/history.js DENIED)
@@ -164,8 +166,8 @@ class Channels {
       agent: c.agent || undefined,
       model: c.model || undefined, effort: c.effort || undefined, modelSeen: c.modelSeen || undefined,   // the model it was switched to (setModel); none = Claude Code's default
       mode: c.mode || undefined,   // the permission mode its process last said it runs in
-      // kept running for you (setKeep: 保持連線), and when it last sent another conversation a message (seen here)
-      keepOn: c.keepOn || undefined, peerAt: c.peerAt || undefined,
+      // when it last sent another conversation a message (seen here)
+      peerAt: c.peerAt || undefined,
       peerScan: c.peerScan || undefined,   // how far its transcript was read for that, by the board (server.js keptForPeers)
       draft: c.draft || undefined, stash: c.stash || undefined, held: c.held && Object.keys(c.held).length ? c.held : undefined,   // what you typed in its box and have not sent (setDraft)
       // what was sent and is not in the transcript yet, and what Claude never took in (_track, _settle); no pictures
@@ -208,13 +210,6 @@ class Channels {
     return n;
   }
 
-  // 保持連線 (asked 2026-12-08): its process not ended when it has been quiet, and started again when it is gone - so another
-  // conversation can still send it messages. (decided with the rest in keepAlive: server.js)
-  setKeep(sid, on) {
-    const c = this.map.get(sid); if (!c) return { ok: false, error: 'no such channel' };
-    c.keepOn = on === true ? true : undefined; this._save();
-    return { ok: true, keepOn: !!c.keepOn };
-  }
 
   _wrap(c) {
     return Object.assign({ title: '', createdAt: Date.now(), lastResultAt: 0, lastSeenAt: 0, changedAt: Date.now() }, c,
@@ -680,6 +675,7 @@ class Channels {
           // a step the auto mode classifier stopped: the page shows it, with a way to authorize it in words
           const den = b.is_error === true && DENIED.exec(text);
           if (den) this._emit(c, { type: 'denied', useId: String(b.tool_use_id || ''), reason: den[1] || '' });
+          else if (b.is_error === true) this._emit(c, { type: 'toolerr', useId: String(b.tool_use_id || '') });   // (failed, not refused: not a way round a refused step - the page)
           const pf = require('./history').peerFailed(b);   // a message to another conversation that did not get there
           if (pf) this._emit(c, { type: 'peerfail', useId: String(b.tool_use_id || ''), reason: pf });
           // a page of claude.ai put up by this conversation: opened as soon as it is there (asked 2026-11-23) - once, not at
@@ -731,13 +727,13 @@ class Channels {
     // the first reply after carrying on in place: from now on it is resumed from its end like any other
     if (e.type === 'assistant' && c.rewindAt) { c.rewindAt = c.rewindTo = undefined; this._save(); }
     if (e.type === 'assistant' && e.message && Array.isArray(e.message.content)) {
-      const { toolSummary, toolDetail, peerOut } = require('./history');
+      const { toolSummary, toolDetail, peerOut, sigOf, wroteOf, wroteSig, ranOf } = require('./history');
       for (const b of e.message.content) {
         if (b && b.type === 'text' && typeof b.text === 'string' && b.text.trim()) this._emit(c, { type: 'assistant', text: b.text });
         // a message to another conversation: drawn as a message, as the transcript's is (lib/history.js peerOut)
         else if (peerOut(b)) { c.peerAt = Date.now(); this._save(); this._emit(c, Object.assign({ type: 'peer', dir: 'out', useId: String(b.id || ''), ts: c.peerAt }, peerOut(b))); }
         // A question form shows up as its own card when the request to answer it arrives, not as a tool line.
-        else if (b && b.type === 'tool_use' && b.name !== 'AskUserQuestion') this._emit(c, { type: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), detail: toolDetail(b.name, b.input) });
+        else if (b && b.type === 'tool_use' && b.name !== 'AskUserQuestion') this._emit(c, { type: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), detail: toolDetail(b.name, b.input), sig: sigOf(b.input), wrote: wroteOf(b.name, b.input) || undefined, wsig: wroteOf(b.name, b.input) ? wroteSig(b.name, b.input) : undefined, ran: ranOf(b.name, b.input).length ? ranOf(b.name, b.input) : undefined });
       }
     } else if (e.type === 'control_request' && e.request && e.request.subtype === 'can_use_tool') {
       c.pending.set(e.request_id, e);
@@ -812,6 +808,9 @@ class Channels {
   // o.yours: you sent it (the box of the page, a resend you pressed, a 重來) - only then is the box's draft cleared and
   // what you ran with "!" put in front. What the board sends by itself (a schedule, 額度回來了, goal2 done, a room's
   // message) leaves both alone: they were cleared under you while you were typing (asked 2026-11-26).
+  // o.keepBox: yours, but not from the box (「永久授權」 sending the authorization of a step - asked 2026-12-10): what you
+  // ran with "!" goes in front as with any message of yours, and the box's draft is left as it is (review 2026-12-10: it
+  // was cleared, and another page or device lost what you were typing)
   send(sid, text, images, echo, pre, o = {}) {
     const c = this.map.get(sid);
     if (!c) return { ok: false, error: 'no such channel' };
@@ -834,7 +833,7 @@ class Channels {
     // belief that Claude Code would only merge them into the next turn. It does not.)
     // -> {ok, queued: false, mid}   mid: it went in while a turn was running
     const mid = !!c.proc && (c.state === 'busy' || c.pending.size > 0);
-    const r = this._deliver(c, text, imgs, !!o.yours);
+    const r = this._deliver(c, text, imgs, !!o.yours && !o.keepBox);
     if (r.ok && notesWith) { const went = new Set(notesWith.map((x) => x.id)); const left = (Array.isArray(c.shellNotes) ? c.shellNotes : []).filter((x) => !went.has(x.id)); if (left.length !== (c.shellNotes || []).length) { c.shellNotes = left; this._shellChanged(c); } }   // (only those that went)
     if (r.ok && c.provider !== 'codex' && c.provider !== 'copilot') this._track(c, said, String(text || ''), imgs, mid);   // codex: the log below is the record, no transcript to settle against
     // Every page showing this conversation is told what was said, whoever said it: a message sent by the board itself (a

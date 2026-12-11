@@ -63,30 +63,45 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('sto
       const bar = document.getElementById('deniedBar'), card = document.querySelector('#col .card.denied'), sc = document.getElementById('scroll');
       const r = card.getBoundingClientRect(), v = sc.getBoundingClientRect();
       return { barShown: !!bar && !bar.hidden && getComputedStyle(bar).display !== 'none', barText: bar && bar.querySelector('.db-in') && bar.querySelector('.db-in').innerText,
-        barButtons: bar ? [...bar.querySelectorAll('button')].map((x) => x.textContent) : [], cardInView: r.bottom > v.top && r.top < v.bottom,
+        barButtons: bar ? [...bar.querySelectorAll('button')].filter((x) => !x.closest('.more-menu')).map((x) => x.textContent) : [], cardInView: r.bottom > v.top && r.top < v.bottom,
         barBg: bar && getComputedStyle(bar).backgroundColor, btnH: bar ? [...bar.querySelectorAll('button')].map((x) => Math.round(x.getBoundingClientRect().height)) : [], composerBtnH: [...document.querySelectorAll('#foot .btn')].slice(0,1).map((x) => Math.round(x.getBoundingClientRect().height)), radius: bar && getComputedStyle(bar.querySelector('.db-in')).borderRadius, authBg: bar && bar.querySelector('.btn.primary') && getComputedStyle(bar.querySelector('.btn.primary')).backgroundColor };
     });
     check(!s1.cardInView, 'card is out of view at the bottom (the situation reported)', s1.cardInView);
     check(s1.barShown, 'bar shown above the box', s1.barShown);
     check(/這一步被擋下，等你授權/.test(s1.barText || '') && /mac-test/.test(s1.barText || ''), 'bar says what was stopped', s1.barText);
-    check(JSON.stringify(s1.barButtons) === JSON.stringify(['查看', '永久授權', '本次授權']), 'bar buttons', s1.barButtons);
+    check(JSON.stringify(s1.barButtons) === JSON.stringify(['查看', '永久授權', '▾', '本次授權']), 'bar buttons', s1.barButtons);
+    // 永久授權 and its ▾ are one split button: touching, the same height; ▾ opens 只在這個專案
+    const split = await p.evaluate(() => { const k = [...document.querySelectorAll('#deniedBar button')].find((x) => x.textContent === '永久授權').getBoundingClientRect(), a = document.querySelector('#deniedBar .db-more .more-btn').getBoundingClientRect(); return { touch: Math.abs(a.left - k.right) <= 1, sameH: Math.abs(a.height - k.height) <= 1, menuHidden: document.querySelector('#deniedBar .db-more .more-menu').hidden }; });
+    check(split.touch && split.sameH && split.menuHidden, '永久授權 ▾: one split button, menu closed', split);
+    const inside = await p.evaluate(() => { const v = document.querySelector('#deniedBar .db-in').getBoundingClientRect(); return [...document.querySelectorAll('#deniedBar button')].filter((x) => !x.closest('.more-menu')).every((x) => { const r = x.getBoundingClientRect(); return r.left >= v.left && r.right <= v.right; }); });
+    check(inside, 'every button of the bar inside it', inside);
+    if (process.env.SB_SHOTS) { await p.click('#deniedBar .db-more .more-btn'); await p.waitForTimeout(200); const r = await p.evaluate(() => { const b = document.getElementById('deniedBar').getBoundingClientRect(); return { x: 0, y: Math.max(0, b.top - 90), width: innerWidth, height: Math.min(innerHeight - Math.max(0, b.top - 90), b.height + 150) }; }); await p.screenshot({ path: require('path').join(process.env.SB_SHOTS, 'bar-menu-' + view.w + (view.dark ? 'd' : '') + '.png'), clip: r }); await p.keyboard.press('Escape'); await p.mouse.click(5, 5); await p.waitForTimeout(200); }
+    if (view.w > 720) { await p.click('#deniedBar .db-more .more-btn'); await p.waitForTimeout(150); const up = await p.evaluate(() => { const m = document.querySelector('#deniedBar .more-menu').getBoundingClientRect(), k = document.querySelector('#deniedBar .db-keep').getBoundingClientRect(); return { above: m.bottom <= k.top, right: Math.abs(m.right - k.right) <= 1 }; }); check(up.above && up.right, '▾ menu opens upward, on the right edge of the split button', up); await p.keyboard.press('Escape'); await p.mouse.click(5, 5); await p.waitForTimeout(150); }
+    const menuItem = await p.evaluate(() => [...document.querySelectorAll('#deniedBar .more-menu button, body > .more-menu button')].map((x) => x.textContent));
+    check(menuItem.length === 1 && /^只在這個專案（work）$/.test(menuItem[0]), '▾ menu: 只在這個專案', menuItem);
+
     const cardBtns = await p.evaluate(() => [...document.querySelectorAll('#col .card.denied > .btn')].map((x) => x.textContent));
     check(JSON.stringify(cardBtns) === JSON.stringify(['本次授權', '永久授權']), 'card buttons', cardBtns);
     const sends = []; let sendOk = true;
     await p.route('**/api/send', async (route) => { sends.push(JSON.parse(route.request().postData() || '{}')); await route.fulfill({ status: sendOk ? 200 : 400, contentType: 'application/json', body: JSON.stringify(sendOk ? { ok: true } : { ok: false, error: 'no claude here' }) }); });
     const boxVal = () => p.evaluate(() => document.querySelector('#foot .composer textarea').value);
     const setBox = (v) => p.evaluate((v) => { const t = document.querySelector('#foot .composer textarea'); t.value = v; t.dispatchEvent(new Event('input')); }, v);
-    const barBtns = () => p.evaluate(() => [...document.querySelectorAll('#deniedBar button')].map((x) => x.textContent));
+    const barBtns = () => p.evaluate(() => [...document.querySelectorAll('#deniedBar button')].filter((x) => !x.closest('.more-menu')).map((x) => x.textContent).filter((t) => t !== '▾'));
+    const rules = () => require(SB + '/lib/authrules').list(require(SB + '/lib/config').value);
+    const cardSeen = () => p.evaluate(() => { const r = document.querySelector('#col .card.denied').getBoundingClientRect(), v = document.getElementById('scroll').getBoundingClientRect(); return r.bottom > v.top && r.top < v.bottom; });
     // the card back to waiting: its note gone, its buttons back, the bar drawn again
     const fresh = () => p.evaluate(() => { const n = document.querySelector('#col .card.denied .ra-ok'); if (n) n.remove(); for (const x of document.querySelectorAll('#col .card.denied > .btn')) x.hidden = false; drawDeniedBar(); });
-    const keepVia = async () => { await p.click('#deniedBar button:has-text("永久授權")'); await p.click('#col .card.denied .remember-auth .btn.primary'); await p.waitForSelector('#col .card.denied .ra-ok', { timeout: 5000 }); await p.waitForTimeout(300); };
+    // 永久授權 from the bar: at one press, no form, no going to the card; 本專案授權: pointed at first
+    const keepVia = async (here) => { if (here) { await p.click('#deniedBar .db-more .more-btn'); await p.waitForTimeout(150); await p.click('.more-menu:not([hidden]) button:has-text("只在這個專案")'); } else await p.click('#deniedBar button:text-is("永久授權")'); await p.waitForSelector('#col .card.denied .ra-ok', { timeout: 5000 }); await p.waitForTimeout(300); };
     // 本次授權 from the bar: the sentence goes into the box, nothing sent
     await p.click('#deniedBar .btn.primary');
     const b1 = await boxVal();
     check(/我授權你執行剛才被 auto 模式擋下的這一步/.test(b1) && /mac-test/.test(b1) && sends.length === 0, '本次授權: sentence in the box, not sent', b1.slice(0, 60));
-    // 永久授權: the form, once; the bar and the card no longer offer it while open
+    // the card's own 永久授權: the form, once, all projects chosen; the bar and the card no longer offer it while open
     await setBox('');
-    await p.click('#deniedBar button:has-text("永久授權")'); await p.waitForTimeout(100);
+    await p.click('#col .card.denied > .btn:text-is("永久授權")'); await p.waitForTimeout(100);
+    const radio = await p.evaluate(() => document.querySelector('#col .card.denied .remember-auth input:checked').value);
+    check(radio === 'all', 'the form: 所有專案 chosen first', radio);
     const open = { forms: await p.evaluate(() => document.querySelectorAll('#col .card.denied .remember-auth').length), bar: await barBtns(), card: await p.evaluate(() => [...document.querySelectorAll('#col .card.denied > .btn')].filter((x) => x.textContent === '永久授權' && !x.hidden).length), label: await p.evaluate(() => document.querySelector('#col .card.denied .remember-auth .btn.primary').textContent) };
     check(open.forms === 1 && JSON.stringify(open.bar) === JSON.stringify(['查看', '本次授權']) && open.card === 0 && open.label === '永久授權（這次也放行）', 'form open: one form, 永久授權 offered nowhere else, button says this once too', open);
     await p.click('#col .card.denied .remember-auth button:has-text("取消")'); await p.waitForTimeout(100);
@@ -95,8 +110,11 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('sto
     // conversation, the box and all in it left as they were
     await setBox('我打到一半的字');
     await p.evaluate(() => { const st = document.querySelector('#foot .imgstrip'); st.hidden = false; const d = document.createElement('div'); d.className = 'thumb'; st.append(d); });
+    await p.evaluate(() => { const sc = document.getElementById('scroll'); sc.scrollTop = sc.scrollHeight; }); await p.waitForTimeout(200);
     await keepVia();
-    const d1 = { sends: sends.slice(), box: await boxVal(), pic: await p.evaluate(() => document.querySelectorAll('#foot .imgstrip > *').length), saved: require(SB + '/lib/authrules').list(require(SB + '/lib/config').value).length, note: await p.evaluate(() => document.querySelector('#col .card.denied .ra-ok').textContent), bar: await barBtns() };
+    const d1 = { sends: sends.slice(), box: await boxVal(), pic: await p.evaluate(() => document.querySelectorAll('#foot .imgstrip > *').length), saved: rules().filter((r) => !r.cwd).length, note: await p.evaluate(() => document.querySelector('#col .card.denied .ra-ok').textContent), bar: await barBtns(), forms: await p.evaluate(() => document.querySelectorAll('.remember-auth').length), moved: await cardSeen(), cwd: (rules().find((r) => !r.cwd) || {}).cwd };
+    check(d1.forms === 0 && !d1.moved, 'bar 永久授權: no form, not taken to the card', { forms: d1.forms, moved: d1.moved });
+    check(d1.cwd === '' && /所有專案/.test(d1.note), 'bar 永久授權: kept for all projects', { cwd: d1.cwd, note: d1.note });
     check(d1.sends.length === 1 && d1.sends[0].sessionId === SID && /我授權你執行剛才被 auto 模式擋下的這一步/.test(d1.sends[0].text) && /mac-test/.test(d1.sends[0].text) && !('images' in d1.sends[0]), '永久授權: this once sent to the conversation, alone', d1.sends);
     check(d1.box === '我打到一半的字' && d1.pic === 1, '永久授權: the box, its words and its picture left as they were', { box: d1.box, pic: d1.pic });
     check(d1.saved === 1 && /這一次也已經授權送出/.test(d1.note), '永久授權: rule kept, note says sent', { saved: d1.saved, note: d1.note });
@@ -104,8 +122,9 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('sto
     await setBox(''); await p.evaluate(() => { const st = document.querySelector('#foot .imgstrip'); st.textContent = ''; st.hidden = true; });
     // the board does not take it: not said to be sent
     await fresh(); sendOk = false;
-    await keepVia();
-    const d2 = { sends: sends.length, note: await p.evaluate(() => document.querySelector('#col .card.denied .ra-ok').textContent), bar: await p.evaluate(() => !document.getElementById('deniedBar').hidden) };
+    await keepVia(true);
+    const d2 = { sends: sends.length, note: await p.evaluate(() => document.querySelector('#col .card.denied .ra-ok').textContent), bar: await p.evaluate(() => !document.getElementById('deniedBar').hidden), here: rules().filter((r) => r.cwd).map((r) => r.cwd) };
+    check(d2.here.length === 1 && require('path').resolve(d2.here[0]) === require('path').resolve(WORK) && /這個專案/.test(d2.note), '本專案授權: kept for this project only', d2);
     check(d2.sends === 2 && !/這一次也已經授權/.test(d2.note) && d2.bar, 'send refused: not said to be sent, still waiting', d2);
     sendOk = true;
     // you answer (the board draws your message after the card): the bar goes, 本次授權 hidden, 永久授權 stays and only remembers

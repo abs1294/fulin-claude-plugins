@@ -3163,7 +3163,7 @@ test('the account queue: listed, added, its reminder threshold, no switch to an 
   assert.deepStrictEqual((await get('/api/accounts')).json.accounts.map((x) => x.id), ['default']);
 });
 
-test('記住的授權 and 保持連線: kept, given to the board\'s conversations of that folder, taken away (lib/authrules.js, setKeep)', async () => {
+test('記住的授權: kept, given to the board\'s conversations of that folder, taken away (lib/authrules.js); kept for peers by itself, no 保持連線 switch', async () => {
   assert.deepStrictEqual((await get('/api/authrules')).json.rules, []);
   assert.strictEqual((await post('/api/authrules', {})).status, 400, 'neither add nor remove');
   assert.strictEqual((await post('/api/authrules', { add: { text: 'ab' } })).status, 400, 'too short');
@@ -3176,14 +3176,13 @@ test('記住的授權 and 保持連線: kept, given to the board\'s conversation
   assert.strictEqual((await post('/api/authrules', { remove: 'nope' })).status, 400);
   assert.strictEqual((await post('/api/authrules', { remove: a.json.rule.id })).status, 200);
   assert.deepStrictEqual([(await get('/api/authrules')).json.rules, channels.authFor(WORK), (await get('/api/authrules')).json.over], [[], [], []]);
-  // 保持連線: a board conversation's, on and off
+  // 保持連線 removed (asked 2026-12-11): there is no switch to press, and one left on by an older board keeps nothing
   const c = channels.create(WORK);
   try {
-    assert.strictEqual((await post('/api/keep', { sessionId: c.sessionId })).status, 400, 'on must be said');
-    assert.strictEqual((await post('/api/keep', { sessionId: '99999999-2222-4333-8444-555555555555', on: true })).status, 404, 'not a board conversation');
     const k = await post('/api/keep', { sessionId: c.sessionId, on: true });
-    assert.deepStrictEqual([k.status, k.json.keepOn, channels.get(c.sessionId).keepOn], [200, true, true]);
-    assert.deepStrictEqual([(await post('/api/keep', { sessionId: c.sessionId, on: false })).json.keepOn, channels.get(c.sessionId).keepOn], [false, undefined]);
+    assert.notStrictEqual(k.status, 200, 'no 保持連線 route: ' + k.text);
+    assert.strictEqual(channels.get(c.sessionId).keepOn, undefined);
+    c.keepOn = true; assert.strictEqual(channels.keepAlive(c.sessionId), false, 'an old keepOn: not kept'); delete c.keepOn;
     // a message to or from another conversation lately: kept, also with its process gone (ended to take authorizations,
     // at its fresh start) - so _reap starts it again (review 2026-12-08)
     assert.strictEqual(channels.keepAlive(c.sessionId), false, 'nothing lately: not kept');

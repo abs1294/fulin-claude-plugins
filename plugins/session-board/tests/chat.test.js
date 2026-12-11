@@ -48,7 +48,7 @@ test('readHistory keeps what was typed and said, in order, and drops the rest', 
   ]);
 });
 
-test('lastPeerAt: when it last sent or was sent a message by another conversation; setKeep is kept', () => {
+test('lastPeerAt: when it last sent or was sent a message by another conversation; no 保持連線 switch any more', () => {
   const d = tmp(), f = path.join(d, 't.jsonl');
   const at = (t, o) => JSON.stringify(Object.assign({ timestamp: t }, o));
   fs.writeFileSync(f, [
@@ -70,12 +70,10 @@ test('lastPeerAt: when it last sent or was sent a message by another conversatio
   const file = path.join(d, 'channels.json');
   const ch = new Channels(file, { spawn: () => { throw new Error('no'); } });
   ch.create(d, '11111111-2222-4333-8444-555555555555');
-  assert.deepStrictEqual(ch.setKeep('11111111-2222-4333-8444-555555555555', true), { ok: true, keepOn: true });
-  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8'))[0].keepOn, true);
-  assert.strictEqual(new Channels(file, { spawn: () => { throw new Error('no'); } }).get('11111111-2222-4333-8444-555555555555').keepOn, true);
-  assert.deepStrictEqual(ch.setKeep('11111111-2222-4333-8444-555555555555', false), { ok: true, keepOn: false });
+  // 保持連線 removed (asked 2026-12-11: 我拒絕手動打開保持連線): no switch, and one kept by an older board is not written again
+  assert.strictEqual(ch.setKeep, undefined);
+  ch.get('11111111-2222-4333-8444-555555555555').keepOn = true; ch._save();
   assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8'))[0].keepOn, undefined);
-  assert.strictEqual(ch.setKeep('nope', true).ok, false);
   ch.shutdown && ch.shutdown();
 });
 

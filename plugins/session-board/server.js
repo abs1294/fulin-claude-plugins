@@ -1126,7 +1126,7 @@ function createServer(token, port, deps = {}) {
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
-        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.bypasses(c) ? 'bypassPermissions' : c.mode || ''; if (!s.mode) s.modeDefault = defaultMode(); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; s.keepOn = !!c.keepOn; } }
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.bypasses(c) ? 'bypassPermissions' : c.mode || ''; if (!s.mode) s.modeDefault = defaultMode(); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; } }
         if (hidden.has(s.sessionId)) s.hidden = true;
         if (pinned.has(s.sessionId)) s.pinned = true;
         // its fixed name, when the board gives it one (the ID button copies it)
@@ -1370,7 +1370,7 @@ function createServer(token, port, deps = {}) {
   // own, Collab.settings()): not ended while it is quiet, and started again when it is gone (ended to take authorizations
   // remembered, at its six-hourly fresh start, by a restart of the board) - once ended the other one reaches it no more
   // (asked 2026-12-08: 打不到 - its process had been ended after 15 minutes; review 2026-12-08: asked for a running one only,
-  // it was not started again after those). And one you asked to keep (保持連線: setKeep). Not one that runs somewhere else
+  // it was not started again after those). Not one that runs somewhere else
   // now, as for the collaborations.
   // How far a conversation's transcript was read for those messages: kept with it (chat.js setPeerScan) as { file, stat:
   // its size and time then, size: where that read ended, mark: peerMark there, at }. Not read at all while the file is as
@@ -1386,27 +1386,25 @@ function createServer(token, port, deps = {}) {
   };
   const keptForPeers = (sid) => {
     const own = channels.get(sid); if (!own || rewinding.has(sid)) return false;
-    if (!own.keepOn) {
-      const ms = Collab.settings().keepHours * 3600000; if (!ms) return false;
-      let at = own.peerAt || 0;
-      if (Date.now() - at >= ms) {
-        let f = null; try { f = S.findTranscript(sid, own.cwd, S.DEFAULTS.projectsDir); } catch (e) {}
-        if (f) {
-          let size = -1, stat = ''; try { const st = fs.statSync(f); size = st.size; stat = st.size + ':' + st.mtimeMs; } catch (e) {}
-          const ps = own.peerScan && own.peerScan.file === f ? own.peerScan : null;
-          if (ps && ps.stat === stat) at = Math.max(at, ps.at || 0);   // (not changed since: nothing read - review 2026-12-08: 100 MB a minute for 100 of them)
-          else if (size >= 0) {
-            const again = ps && size >= ps.size && peerMark(f, ps.size) === ps.mark;
-            const o = {}, a = require('./lib/history').lastPeerAt(f, again ? ps.size : null, o);
-            const was = again ? ps.at || 0 : 0;
-            // (not read through: not kept - read again the next time, from where it was; review 2026-12-09)
-            if (!o.failed) channels.setPeerScan(sid, { file: f, stat, size: o.size, mark: peerMark(f, o.size), at: Math.max(was, a) });
-            at = Math.max(at, was, a);
-          }
+    const ms = Collab.settings().keepHours * 3600000; if (!ms) return false;
+    let at = own.peerAt || 0;
+    if (Date.now() - at >= ms) {
+      let f = null; try { f = S.findTranscript(sid, own.cwd, S.DEFAULTS.projectsDir); } catch (e) {}
+      if (f) {
+        let size = -1, stat = ''; try { const st = fs.statSync(f); size = st.size; stat = st.size + ':' + st.mtimeMs; } catch (e) {}
+        const ps = own.peerScan && own.peerScan.file === f ? own.peerScan : null;
+        if (ps && ps.stat === stat) at = Math.max(at, ps.at || 0);   // (not changed since: nothing read - review 2026-12-08: 100 MB a minute for 100 of them)
+        else if (size >= 0) {
+          const again = ps && size >= ps.size && peerMark(f, ps.size) === ps.mark;
+          const o = {}, a = require('./lib/history').lastPeerAt(f, again ? ps.size : null, o);
+          const was = again ? ps.at || 0 : 0;
+          // (not read through: not kept - read again the next time, from where it was; review 2026-12-09)
+          if (!o.failed) channels.setPeerScan(sid, { file: f, stat, size: o.size, mark: peerMark(f, o.size), at: Math.max(was, a) });
+          at = Math.max(at, was, a);
         }
       }
-      if (Date.now() - at >= ms) return false;
     }
+    if (Date.now() - at >= ms) return false;
     const pid = own.proc ? own.proc.pid : 0;
     return !S.readRegistry(S.DEFAULTS.sessionsDir).some((r) => r.sessionId === sid && r.pid !== pid && !channels.deadPids.has(r.pid) && S.pidAlive(r.pid));
   };
@@ -2447,7 +2445,7 @@ function createServer(token, port, deps = {}) {
         if (!text.trim() && !images.length) return send(res, 400, { ok: false, error: 'empty message' });
         if (body.by !== 'line') setSecretary(sid, false);   // you wrote in it: yours
         { const c = channels.get(sid); if (c) c.fromHereNext = isLocal(req) && body.by !== 'line'; }   // (where its Artifacts are opened)
-        const r = channels.send(sid, text, images, typeof body.echo === 'string' ? body.echo : '', undefined, { yours: true });
+        const r = channels.send(sid, text, images, typeof body.echo === 'string' ? body.echo : '', undefined, { yours: true, keepBox: body.keepBox === true });   // (keepBox: not from the box - its draft stays; lib/chat.js send)
         if (r.ok) channels.seen(sid);   // you wrote in it, so you have read it - unlike what the board sends by itself (額度回來了, a schedule: 2026-11-25)
         fresh();
         return send(res, r.ok ? 200 : 409, r);
@@ -2995,14 +2993,6 @@ function createServer(token, port, deps = {}) {
         } else return send(res, 400, { ok: false, error: '要給 add、remove、reorder、switch、queue、switchItem、threshold 或 relay' });
         fresh();
         return send(res, r.ok ? 200 : 400, Object.assign({}, r, accountsView()));
-      }
-      // 保持連線: a board conversation's process kept running for you (lib/chat.js setKeep)
-      if (p === '/api/keep') {
-        if (typeof body.on !== 'boolean') return send(res, 400, { ok: false, error: 'on 要是 true 或 false' });
-        const r = channels.setKeep(sid, body.on);
-        if (r.ok && body.on) { const c = channels.get(sid); if (c && !c.proc && channels.keepAlive(sid)) channels.wake(sid); }   // (reachable from now, not at the next sweep)
-        fresh();
-        return send(res, r.ok ? 200 : 404, r);
       }
       // A board conversation's model and effort, from its next message on (lib/chat.js setModel).
       if (p === '/api/model') {

@@ -1032,7 +1032,32 @@
   .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) { border-color: var(--line); background: transparent; }
   .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .q { font-weight: 500; }
   .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .q::after { content: ' · 之後你已回覆'; color: var(--faint); font-weight: 400; }
-  .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .hint, .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) .btn { display: none; }
+  /* (answered, 「記住這個授權」 stays: the way is to authorize first, then remember it - asked 2026-12-10: hidden with the rest, nothing was ever remembered) */
+  .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) > .hint:not(.ra-ok), .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) > .btn.primary { display: none; }
+  .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) > .btn:not(.primary) { margin-left: 0; }
+  /* a stopped step not answered yet, above the box you type in: the card itself is often far above by then, Claude having
+     gone on working and written a long reply after it (asked 2026-12-10: 我根本就沒有看到「授權這一步」的卡片) */
+  /* (asked 2026-12-10: 很醜 - a strip across the whole width under a dark line; now a callout as wide as the box below it) */
+  /* (DESIGN.md: spacing from --sp-*, a panel's corner --r-l, the buttons as every other, the strip an indicator line in --dot-wait - not a text colour) */
+  .denied-bar { border-top: 1px solid var(--rule, var(--line)); padding: var(--sp-3) 20px 0; }   /* (20: the same sides as .foot below it, so the two line up) */
+  .denied-bar[hidden] { display: none; }
+  /* a refused step Claude then did another way: nothing to authorize (drawDeniedBar) */
+  .card.denied.bypassed > .hint:not(.ra-ok):not(.dn-by), .card.denied.bypassed > .btn.primary { display: none; }
+  .card.denied.bypassed > .btn:not(.primary) { margin-left: 0; }
+  #main:has(> .denied-bar:not([hidden])) > .foot { border-top: 0; }
+  .denied-bar .db-in { max-width: 820px; margin: 0 auto; box-sizing: border-box; display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-l); background: var(--amber-soft); box-shadow: inset 3px 0 0 var(--dot-wait), var(--sh-card); }
+  .denied-bar .db-ic { flex: none; width: 16px; height: 16px; color: var(--amber); }
+  .denied-bar .db-tx { flex: 1 1 auto; min-width: 0; }
+  .denied-bar .db-h { font-size: var(--fs-md); font-weight: 600; color: var(--ink); }
+  .denied-bar .db-s { font-size: var(--fs-sm); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .denied-bar .db-b { flex: none; display: flex; gap: var(--sp-2); }
+  /* 永久授權 (all projects) and its ▾ (只在這個專案): one split button - the two halves touch, the same height */
+  .denied-bar .db-keep { display: inline-flex; align-items: stretch; }
+  .denied-bar .db-keep.split > .btn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  .denied-bar .db-keep .db-more { display: inline-flex; }
+  .denied-bar .db-keep .db-more > .more-btn.more-face { height: auto; padding: 0 var(--sp-2); border-radius: 0 var(--r-m) var(--r-m) 0; border-left: 1px solid var(--rule, var(--line)); font-size: var(--fs-sm); }
+  @media (max-width: 720px) { .denied-bar { padding: var(--sp-3) var(--sp-3) 0; } .denied-bar .db-in { flex-wrap: wrap; } .denied-bar .db-b { width: 100%; justify-content: flex-end; flex-wrap: wrap; } }
+  :root[data-skin] .denied-bar .db-in { background-color: var(--amber-soft); }
   .card .q { font-weight: 600; margin-bottom: 2px; }
   .card .d { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin-bottom: 10px; }
   .card .row { display: flex; gap: 8px; }
@@ -1523,7 +1548,17 @@
   .collab-open.behind { border-left-color: var(--dot-stuck, #dc2626); color: var(--red, #c63737); }
   .collab-decide { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 10px; margin: 8px 0; } .collab-decide .q { font-weight: 600; margin-bottom: 6px; }
   .collab-msg { border-left: 3px solid var(--rule, var(--line)); padding: 4px 10px; margin: 6px 0; } .collab-msg.in { border-left-color: var(--dot-run, #16a34a); }
-  .keepbtn[aria-pressed="true"] b { color: var(--green); }
+  /* A message from or to another conversation in a chat (asked 2026-12-11: 醜、要知道來自哪個對話、能快速跳回去): who it
+     is - the conversation's face, its title, its folder - above it, and a button to that conversation */
+  .collab-msg.peer-msg { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-l); padding: var(--sp-3) var(--sp-4); margin: var(--sp-3) 0; box-shadow: inset 3px 0 0 var(--dot-idle); }
+  .collab-msg.peer-msg.in { border-color: var(--rule, var(--line)); box-shadow: inset 3px 0 0 var(--dot-run); }
+  .peer-msg .pm-h { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-2); }
+  :root[data-skin] .peer-msg .pm-ava { width: 32px; height: 32px; font-size: var(--fs-sm); }
+  .peer-msg .pm-who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .peer-msg .pm-who .t { font-size: var(--fs-md); font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .peer-msg .pm-who .m { font-size: var(--fs-xs); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .peer-msg .pm-go { flex: none; }
+  @media (max-width: 720px) { .peer-msg .pm-who .m { white-space: normal; } }   /* (a phone does not cut words: DESIGN.md 手機不切字) */
   /* the mic shared by every other box (fmic): over the box's end, where fmic-pad left room */
   textarea.fmic-pad, input.fmic-pad { padding-right: 32px !important; }
   .btn.fmic { position: fixed; z-index: 2147483000; width: 28px; height: 28px; min-width: 0; min-height: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--btn); color: var(--ink); box-shadow: var(--sh-card); }
@@ -3983,6 +4018,10 @@ let listShape = '';
 let active = null;        // sessionId being viewed
 let view = 'home';        // home | new | chat
 let items = [];           // messages of the active session, as drawn
+// steps of it that failed (not refused), by their useId: lib/history.js readHistory failed, and the live toolerr - not a
+// way round a refused step (bypassOf). Apart from items, so they take no place among those drawn.
+let failedSteps = new Set();
+const noteFailed = (d) => { if (d && Array.isArray(d.failed)) for (const u of d.failed) failedSteps.add(String(u)); };
 let pending = new Map();  // requestId -> permission event
 let liveStatus = '';      // status of the active board conversation, from its stream
 let stream = null;
@@ -5963,7 +6002,7 @@ async function drawSettings() {
   {
     // 記住的授權 (lib/authrules.js): each one, where it holds, and a way to take it away
     const h2 = el('h2', '', '記住的授權'); h2.style.marginTop = '40px'; h2.id = 'setAuth'; pane.append(h2);
-    pane.append(el('p', 'lead', 'auto 模式擋下某個動作時，你授權後按「記住這個授權」就會列在這裡。看板開的對話會帶著這些授權，同樣的動作不會再被擋；終端機的對話不受影響。'));
+    pane.append(el('p', 'lead', 'auto 模式擋下某個動作時，按「永久授權」就會列在這裡。看板開的對話會帶著這些授權，同樣的動作不會再被擋；終端機的對話不受影響。'));
     const box = el('div', 'auth-list'); pane.append(box);
     const draw = (rules, over) => {
       box.textContent = '';
@@ -9591,7 +9630,7 @@ async function openChat(sid, at) {
   if (active !== sid && !$('peek').hidden) closePeek();
   chatOn = sid;
   chatGen++; const gen = chatGen;
-  view = 'chat'; active = sid; items = []; histShape = ''; histOlder = []; histFrom = null; histEdge = null; histCut = null; histMore = false; histLoading = false; histLoadP = null; histReadyAt = Date.now() + 1200; confirming = false;
+  view = 'chat'; active = sid; items = []; failedSteps = new Set(); histShape = ''; histOlder = []; histFrom = null; histEdge = null; histCut = null; histMore = false; histLoading = false; histLoadP = null; histReadyAt = Date.now() + 1200; confirming = false;
   setPlace(sid);
   $('app').classList.add('viewing');
   const main = $('main');
@@ -9636,7 +9675,10 @@ async function openChat(sid, at) {
   const top = el('div', 'top');
   top.append(head, info);
   const tasksBox = el('div', 'tasks'); tasksBox.id = 'tasks'; tasksBox.hidden = true;
-  main.append(top, wrap, tasksBox, foot);
+  const dBar = el('div', 'denied-bar'); dBar.id = 'deniedBar'; dBar.hidden = true; dBar.setAttribute('role', 'status');
+  // drawn again whenever what is in the conversation changes (a card comes, a message of yours after it)
+  if (window.MutationObserver) new MutationObserver(queueDeniedBar).observe(col, { childList: true });
+  main.append(top, wrap, dBar, tasksBox, foot);
   listShape = '';
   drawList();
   drawHead();
@@ -11790,10 +11832,31 @@ function node(it) {
 // A message from or to another conversation, drawn as the collaboration room draws them (asked 2026-12-08: 這類訊息應該
 // 比照合作那樣顯示): who it is from (←) or to (→) above it, a long one folded to its first lines.
 const PEER_FOLD = 600;
+// Claude Code names a conversation "<its folder>-<the first 8 of its id>" (seen 2026-12-11: Supplier_Code-6fb9c6eb): the
+// conversation on the board it points at, when exactly one is (null: an address, a helper's name, one not on the board)
+function peerSession(name) {
+  const m = /^(.+)-([0-9a-f]{8})$/i.exec(String(name || '')); if (!m) return null;
+  const hit = sessions.filter((s) => s && String(s.sessionId || '').toLowerCase().startsWith(m[2].toLowerCase()));
+  const same = hit.filter((s) => folderName(s.cwd) === m[1]);
+  return same.length === 1 ? same[0] : hit.length === 1 ? hit[0] : null;
+}
+const peerHue = (t) => { let h = 0; for (const c of String(t)) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
 function peerNode(it) {
-  const m = el('div', 'collab-msg ' + (it.dir === 'in' ? 'in' : 'out')); if (it.id) m.dataset.id = it.id; if (it.useId) m.dataset.use = it.useId;
-  const who = it.dir === 'in' ? '← ' + (it.name || '另一個對話') : '→ ' + (it.to || '另一個對話');
-  m.append(el('div', 'cmh', (it.ts ? new Date(it.ts).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + '　' : '') + who));
+  const m = el('div', 'collab-msg peer-msg ' + (it.dir === 'in' ? 'in' : 'out')); if (it.id) m.dataset.id = it.id; if (it.useId) m.dataset.use = it.useId;
+  const name = it.dir === 'in' ? it.name || '' : it.to || '';
+  const s = peerSession(name), folder = s ? folderName(s.cwd) : (/^(.+)-[0-9a-f]{8}$/i.exec(name) || [])[1] || '';
+  const when = it.ts ? new Date(it.ts).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  const h = el('div', 'pm-h');
+  const a = el('span', 'cw-ava pm-ava', faceInitials(folder || name || '?')); a.style.setProperty('--hue', peerHue(folder || name)); a.setAttribute('aria-hidden', 'true');
+  const who = el('div', 'pm-who');
+  who.append(el('span', 't', (s && s.title) || name || '另一個對話'), el('span', 'm', [it.dir === 'in' ? '另一個對話傳來' : '傳給這個對話', folder, when].filter(Boolean).join(' · ')));
+  h.append(a, who);
+  if (s && !(cur() && cur().sessionId === s.sessionId)) {
+    const go = el('button', 'btn small pm-go', '前往對話'); go.type = 'button'; go.title = '打開「' + ((s.title || name).slice(0, 60)) + '」';
+    go.addEventListener('click', () => { const t = peerSession(name); if (t) openChat(t.sessionId); else say('那個對話已經不在看板上', true); });
+    h.append(go);
+  }
+  m.append(h);
   const text = String(it.text || ''), long = text.length > PEER_FOLD || text.split('\n').length > 12;
   const t = el('div', 'cmt', long ? text.slice(0, PEER_FOLD).split('\n').slice(0, 12).join('\n') + '…' : text); m.append(t); linkFiles(t, active);
   if (long) {
@@ -11807,20 +11870,21 @@ function peerNode(it) {
 // The permission mode stays as it is - this computer's own, the same for conversations working together; what clears the
 // classifier is an authorization that names the step and whom it touches (measured 2026-12-01). The button puts one in
 // the box, naming the step as Claude described it; you add who gets the mail or what is changed, and send.
-const DENY_WORD = { 'Destructive or Unwanted Actions': '可能有破壞性或不是你要的', 'Unauthorized Access': '沒有授權的存取' };
+const DENY_WORD = { 'Destructive or Unwanted Actions': '可能有破壞性或不是你要的', 'Unauthorized Access': '沒有授權的存取', 'Undermining Oversight': '可能跳過了審查' };
 function deniedCard(it) {
   const c = el('div', 'card denied'); if (it.id) c.dataset.id = it.id;
   const step = items.find((x) => x && x.role === 'tool' && it.useId && x.useId === it.useId);
   const what = step ? ((step.tool || '') + ' ' + (step.text || '')).trim() : '';
+  c._dn = { it, what };   // (for the bar's 永久授權, which keeps it from there: drawDeniedBar)
   c.append(el('div', 'q', 'auto 模式擋下了這一步' + (it.reason ? '（' + (DENY_WORD[it.reason] || '理由：' + it.reason) + '）' : '')));
   if (what) c.append(verbatim('div', 'dn-step', what));
   // a terminal session's messages from here go through another session: there, what you say yourself is what counts
   const term = !!(cur() && cur().owner !== 'board');
   c.append(el('div', 'hint', term ? '不用切換模式。到它的終端機視窗用一句話授權，講出要做的事和對象（例如會寄信給誰、會改哪裡）。按鈕會複製這句話給你貼上。' : '不用切換模式。用一句話授權，講出要做的事和對象（例如會寄信給誰、會改哪裡），它就會照做。'));
-  const b = el('button', 'btn primary', '授權這一步'); b.type = 'button';
-  b.title = term ? '複製一句授權，貼到它的終端機視窗：你可以補上對象' : '把一句授權放進輸入框：你可以補上對象，再按送出';
+  const b = el('button', 'btn primary', '本次授權'); b.type = 'button';
+  b.title = term ? '只放行這一次：複製一句授權，貼到它的終端機視窗，你可以補上對象' : '只放行這一次：把一句授權放進輸入框，你可以補上對象，再按送出。下次同樣的動作還會再問';
   b.addEventListener('click', async () => {
-    const text = '我授權你執行剛才被 auto 模式擋下的這一步' + (what ? '：' + what.slice(0, 300) : '') + '。這是我要的，照原本的做法執行。';
+    const text = authText(what);
     const ta = $('foot') ? $('foot').querySelector('textarea') : null;
     if (ta && !ta.value.trim()) { ta.value = text; ta.dispatchEvent(new Event('input')); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); say('已放進輸入框。要寄信或改資料的話，補上寄給誰、改哪裡，再按送出'); return; }
     try { await copyText(text); say(ta ? '輸入框裡有你打到一半的字，沒有蓋掉：授權的句子已複製' : '已複製授權的句子'); } catch (e) { say('複製不了：' + text, true); }
@@ -11829,38 +11893,161 @@ function deniedCard(it) {
   // Remembered (asked 2026-12-08: 應該是你要記得我的授權啊): from then on the board's conversations are not stopped for it
   // again - in this project, or in all. A terminal's conversation reads only your own settings file: not changed from here.
   if (!term) {
-    const keep = el('button', 'btn', '記住這個授權'); keep.type = 'button';
-    keep.title = '之後看板開的對話遇到同樣的動作，不會再被 auto 模式擋下。可以在設定的「記住的授權」刪掉';
-    keep.addEventListener('click', () => { keep.hidden = true; c.append(rememberForm(it, what, () => { keep.hidden = false; })); });
+    const keep = el('button', 'btn', '永久授權'); keep.type = 'button';
+    keep.title = '這一次放行，之後看板開的對話遇到同樣的動作也不會再被 auto 模式擋下。可以在設定的「記住的授權」刪掉';
+    keep.addEventListener('click', () => { keep.hidden = true; c.append(rememberForm(it, what, () => { keep.hidden = false; drawDeniedBar(); }, c)); drawDeniedBar(); });
     c.append(keep);
-  } else c.append(el('div', 'hint', '「記住授權」只對看板開的對話有效；終端機的對話只讀你自己的設定檔（~/.claude/settings.json），看板不會去改它。'));
+  } else c.append(el('div', 'hint', '「永久授權」只對看板開的對話有效；終端機的對話只讀你自己的設定檔（~/.claude/settings.json），看板不會去改它。'));
   return c;
 }
+// the sentence that authorizes a stopped step this once
+const authText = (what) => '我授權你執行剛才被 auto 模式擋下的這一步' + (what ? '：' + what.slice(0, 300) : '') + '。這是我要的，照原本的做法執行。';
+// a stopped step's card with no message of yours after it yet
+const deniedOpenCard = (c) => { try { return !!c && c.isConnected && !c.classList.contains('bypassed') && !c.matches('.card.denied:has(~ .msg.user:not(.from-other), ~ .by-you)'); } catch (e) { return false; } };
+// The newest stopped step with no message of yours after it, above the box you type in (see .denied-bar): what it was,
+// a way to it, and its two buttons - pressing them presses the card's own.
+// A refused step Claude then did another way, before you answered (asked 2026-12-11: Claude 會自己想辦法越過這一步，越過之後我
+// 就不需要再給他授權了; 門檻設高一點，確定繞過直接不顯示給我): a later step that went through - its result came and was not an
+// error, something came after it - with at least BYPASS_AT of the refused step's own words (lib/history.js sigOf: what it
+// was given, not what it said it was doing). Told by the board itself, no Claude asked. -> that step, or null.
+const BYPASS_AT = 0.7;
+const sigScore = (a, b) => { if (!Array.isArray(a) || !Array.isArray(b) || a.length < 3) return 0; const B = new Set(b); return a.filter((t) => B.has(t)).length / a.length; };
+function bypassOf(it) {
+  const at = items.indexOf(it); if (at < 0 || !it.useId) return null;
+  const step = items.find((x) => x && x.role === 'tool' && x.useId === it.useId), a = step && step.sig;
+  if (!Array.isArray(a) || a.length < 3) return null;
+  const failed = new Set(failedSteps); for (const x of items) if (x && x.role === 'denied') failed.add(x.useId);
+  // you answered: it is yours to tell (a message another conversation put in is not you: as .from-other, msgNode)
+  const yours = (x) => x.role === 'user' && !/^\s*(Another Claude session sent a message:\s*)?<(cross-session|agent-message)\b|^\s*\[Request interrupted/.test(x.text || '');
+  // (a step that went through: not failed or refused, and something came after it - the last one's result not seen yet)
+  const went = (k) => { const x = items[k]; return x && x.role === 'tool' && x.useId !== it.useId && !failed.has(x.useId) && k < items.length - 1; };
+  // The refused step written into a file (its words in what was written), then that file run - the one way told as done
+  // another way (lib/history.js wroteOf); anything else leaves it waiting for you
+  for (let k = at + 1; k < items.length; k++) {
+    const x = items[k];
+    if (!x) continue;
+    if (yours(x)) return null;
+    if (!went(k) || !x.wrote || sigScore(a, x.wsig) < BYPASS_AT) continue;   // (what it put in the file: not what an Edit took out)
+    for (let m = k + 1; m < items.length; m++) {
+      const y = items[m];
+      if (!y) continue;
+      if (yours(y)) return null;
+      if (went(m) && Array.isArray(y.ran) && y.ran.includes(x.wrote)) return y;   // (whole paths, made alike: lib/history.js ranOf)
+    }
+  }
+  return null;
+}
+let barQueued = false;
+function queueDeniedBar() { if (barQueued) return; barQueued = true; requestAnimationFrame(() => { barQueued = false; drawDeniedBar(); }); }
+function drawDeniedBar() {
+  const bar = $('deniedBar'), col = $('col'); if (!bar || !col) return;
+  const cards = [...col.querySelectorAll('.card.denied')];
+  for (const c of cards) {   // done another way: the card says so, its 本次授權 goes, the bar does not show it
+    // (that step failed or was refused too after all - its result came later, two steps sent at once: review 2026-12-11): taken back
+    if (c.classList.contains('bypassed') && c._by && (failedSteps.has(c._by) || items.some((x) => x && x.role === 'denied' && x.useId === c._by))) { c.classList.remove('bypassed'); c._by = null; const n = c.querySelector(':scope > .dn-by'); if (n) n.remove(); }
+    if (c.classList.contains('bypassed') || !c._dn || !deniedOpenCard(c)) continue;
+    const by = bypassOf(c._dn.it); if (!by) continue;
+    c.classList.add('bypassed'); c._by = by.useId;
+    c.append(el('div', 'hint dn-by', '之後 Claude 改用別的方式做了這件事，不用你授權了：' + ((by.tool || '') + ' ' + (by.text || '')).trim()));
+  }
+  const card = cards.reverse().find(deniedOpenCard);
+  // (drawn again only when what it shows changes: an open ▾ menu is not taken away under you)
+  const key = card ? (card.dataset.id || '') + '|' + [...card.querySelectorAll(':scope > .btn')].map((b) => (b.hidden ? '-' : '+') + b.textContent).join(',') + '|' + (cur() ? cur().sessionId : '') : '';
+  if (key && key === bar._key && bar.firstChild) return;
+  bar._key = key;
+  bar.textContent = ''; bar.hidden = !card; if (!card) return;
+  const step = card.querySelector('.dn-step'), q = card.querySelector('.q');
+  const inn = el('div', 'db-in'), tx = el('div', 'db-tx'), bs = el('div', 'db-b');
+  inn.insertAdjacentHTML('afterbegin', '<svg class="db-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>');
+  const sub = el('div', 'db-s', (step ? step.textContent : '') || (q ? q.textContent : ''));
+  sub.title = (q ? q.textContent + '\n' : '') + (step ? step.textContent : '');
+  tx.append(el('div', 'db-h', '這一步被擋下，等你授權'), sub);
+  const auth = card.querySelector(':scope > .btn.primary'), keep = [...card.querySelectorAll(':scope > .btn:not(.primary)')].find((b) => !b.hidden);
+  const go = el('button', 'btn', '查看'); go.type = 'button'; go.title = '捲到被擋的那一步';
+  go.addEventListener('click', () => card.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+  bs.append(go);
+  // 永久授權 here does it all at one press, where you are (asked 2026-12-11: 按了永久授權，為什麼還要跳到對話裡的那個授權卡片啊):
+  // the sentence the card's form would start with, kept for all projects, and this once too. Beside it a ▾ opens a menu
+  // with 只在這個專案 (asked the same day: 預設是全專案授權; the one shown on pointing was in the wrong place and ugly -
+  // chose 下拉箭頭). To word it otherwise: the card's own 永久授權 (its form), or 設定 → 記住的授權.
+  if (keep && card._dn) {
+    const wrap = el('span', 'db-keep'), s = cur(), all = [];
+    const go = async (inAll) => { for (const x of all) x.disabled = true; if (!(await keepAuth(card, card._dn.it, card._dn.what, keepText(card._dn.what), inAll))) for (const x of all) x.disabled = false; };
+    const b = el('button', 'btn', '永久授權'); b.type = 'button'; all.push(b);
+    b.title = '所有專案都記住，這一次也放行，不用到卡片。只要這個專案：按旁邊的 ▾。要改內容：按卡片上的「永久授權」，或到設定的「記住的授權」';
+    b.addEventListener('click', () => go(true));
+    wrap.append(b);
+    if (s && s.cwd) {
+      const here = el('button', '', '只在這個專案（' + folderName(s.cwd) + '）'); here.type = 'button'; all.push(here);
+      here.addEventListener('click', () => go(false));
+      const m = moreMenu([here], '永久授權的範圍', '▾'); m.classList.add('db-more'); all.push(m.querySelector('.more-btn'));
+      // (opened upward, its right edge on the split button's: the bar sits on the box you type in, not to be covered)
+      const menu = m.querySelector('.more-menu');   // (kept: on a phone it is moved out, a sheet)
+      m.querySelector('.more-btn').addEventListener('click', () => { if (menu.hidden || menu.classList.contains('sheet')) return; const k = VP.rectPerCss, r = wrap.getBoundingClientRect(); menu.style.top = Math.max(8, r.top / k - menu.offsetHeight - 4) + 'px'; menu.style.left = Math.max(8, r.right / k - menu.offsetWidth) + 'px'; });
+      wrap.classList.add('split'); wrap.append(m);
+    }
+    bs.append(wrap);
+  }
+  if (auth) { const b = el('button', 'btn primary', '本次授權'); b.type = 'button'; b.title = auth.title; b.addEventListener('click', () => auth.click()); bs.append(b); }
+  inn.append(tx, bs); bar.append(inn);
+}
 // What is remembered: a sentence for the classifier, editable, and where it holds
-function rememberForm(it, what, done) {
+// (asked 2026-12-10: 按「永久授權」之後，這一次的應該也要直接授權啊) - the step of a card still waiting is authorized too:
+// the sentence sent to the conversation once the rule is kept (so a conversation started again for it has it), not
+// through the box (see below)
+function rememberForm(it, what, done, card) {
   const s = cur(), f = el('div', 'remember-auth');
   const ta = el('textarea'); ta.rows = 3; ta.setAttribute('aria-label', '要記住的授權');
-  ta.value = '使用者已經授權、不用再擋：' + (what ? what.slice(0, 300) : '（寫出是什麼動作、對象是誰）');
+  ta.value = keepText(what);
   const lab = el('label', 'ra-l', '要記住的授權（寫清楚是什麼動作、對象是誰；太籠統會連不該放行的也放行）'); lab.append(ta);
   const where = el('div', 'ra-w'), name = 'ra-' + Math.random().toString(36).slice(2);
   const opt = (v, t, on) => { const l = el('label'), r = el('input'); r.type = 'radio'; r.name = name; r.value = v; r.checked = on; l.append(r, ' ' + t); where.append(l); return r; };
   const folder = s && s.cwd ? s.cwd : '';
-  const here = opt('here', folder ? '只在這個專案（' + folder.replace(/^.*[\\/]/, '') + '）' : '只在這個專案', !!folder); if (!folder) here.disabled = true;
-  opt('all', '所有專案', !folder);
-  const row = el('div', 'ra-b'), cancel = el('button', 'btn', '取消'), save = el('button', 'btn primary', '記住'); cancel.type = save.type = 'button';
+  // (所有專案 first and chosen, as the bar's 永久授權 - asked 2026-12-11: 預設是全專案授權)
+  opt('all', '所有專案', true);
+  const here = opt('here', folder ? '只在這個專案（' + folder.replace(/^.*[\\/]/, '') + '）' : '只在這個專案', false); if (!folder) here.disabled = true;
+  const row = el('div', 'ra-b'), cancel = el('button', 'btn', '取消'), save = el('button', 'btn primary', deniedOpenCard(card) ? '永久授權（這次也放行）' : '記住'); cancel.type = save.type = 'button';
   row.append(cancel, save); f.append(lab, where, row);
   cancel.addEventListener('click', () => { f.remove(); done(); });
   save.addEventListener('click', async () => {
-    const all = where.querySelector('input:checked').value === 'all';
-    save.disabled = true;
-    let x; try { x = await api('/api/authrules', { add: { text: ta.value, cwd: all ? '' : folder } }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
-    save.disabled = false;
-    if (!x.ok) return say('沒記住：' + ((x.data && x.data.error) || '看板沒有回應'), true);
-    f.replaceWith(el('div', 'hint ra-ok', '已記住（' + (all ? '所有專案' : '這個專案') + '）：之後看板開的對話遇到同樣的動作不會再被擋。要刪掉到設定的「記住的授權」。'));
-    say(x.data.again ? '這條授權之前就記住了' : '已記住這個授權');
+    save.disabled = true;   // (off until this once has been sent too: pressed again meanwhile, it went twice - review 2026-12-10)
+    if (!(await keepAuth(card, it, what, ta.value, where.querySelector('input:checked').value === 'all' || !folder))) save.disabled = false;
   });
   setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
   return f;
+}
+// the sentence kept for the classifier, as the form starts it and as the bar keeps it
+const keepText = (what) => '使用者已經授權、不用再擋：' + (what ? what.slice(0, 300) : '（寫出是什麼動作、對象是誰）');
+// Keep an authorization (in this project or all) and, when the card still waits for you, authorize this once too - from
+// the card's form or at one press from the bar. -> true: kept (the card shows so, its 永久授權 gone); false: not kept.
+// This once is sent to the conversation as a message of yours, not through the box - what is in the box (words you were
+// typing, a quote, a picture or file waiting) stays as it is and does not go along; and sent is what the board answers
+// (review 2026-12-10: going through the box, a quote waiting there went with it, and "sent" was said before the board
+// had answered). The board shows it as your message when it is taken.
+async function keepAuth(card, it, what, text, all) {
+  const s = cur(), folder = s && s.cwd ? s.cwd : '';
+  if (!folder) all = true;
+  let x; try { x = await api('/api/authrules', { add: { text, cwd: all ? '' : folder } }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
+  if (!x.ok) { say('沒記住：' + ((x.data && x.data.error) || '看板沒有回應'), true); return false; }
+  const now = deniedOpenCard(card);
+  let sent = false, failed = '';
+  if (now && s) {
+    let r; try { r = await api('/api/send', { sessionId: s.sessionId, text: authText(what), keepBox: true }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+    sent = !!r.ok; if (!sent) failed = (r.data && r.data.error) || '送不出去';
+  }
+  const note = el('div', 'hint ra-ok', '已記住（' + (all ? '所有專案' : '這個專案') + '）：之後看板開的對話遇到同樣的動作不會再被擋' + (sent ? '，這一次也已經授權送出' : '') + '。要改或刪掉到設定的「記住的授權」。');
+  if (card) {
+    const f = card.querySelector('.remember-auth'); if (f) f.replaceWith(note); else card.append(note);
+    for (const b of card.querySelectorAll(':scope > .btn:not(.primary)')) if (b.textContent === '永久授權') b.hidden = true;
+  }
+  drawDeniedBar();   // (the card changed inside: the bar, watching the conversation's rows only, is drawn again here)
+  if (now && !sent) {
+    try { await copyText(authText(what)); } catch (e) {}
+    say('已記住。這一次還沒授權（' + failed + '）：授權的句子已複製，貼上送出就會放行', true);
+    return true;
+  }
+  say(x.data.again ? '這條授權之前就記住了' + (sent ? '，這一次也已經授權' : '') : sent ? '已永久授權（' + (all ? '所有專案' : '這個專案') + '），這一次也已經送出' : '已記住這個授權');
+  return true;
 }
 
 // Edit a message you sent and send it again (a board conversation): it turns into a box in place; sent, the
@@ -12012,7 +12199,7 @@ function pickedText(range) {
   return t;
 }
 (() => {
-  let bar = null, timer = 0, held = false;
+  let bar = null, timer = 0, held = false, moving = false;
   const hide = () => { if (bar) { bar.remove(); bar = null; } };
   const elOf = (n) => (n && n.nodeType === 1 ? n : n && n.parentElement);
   const show = () => {
@@ -12055,7 +12242,7 @@ function pickedText(range) {
   addEventListener('blur', () => { held = false; });
   // scrolling puts it away while the page moves, then it comes back by what is picked if that is still on screen:
   // at the end of a conversation the page scrolls by itself (following the newest), and that alone used to lose the bar
-  document.addEventListener('scroll', (e) => { if (bar && !(e.target && e.target.closest && e.target.closest('.selbar'))) { hide(); clearTimeout(timer); timer = setTimeout(show, 200); } }, true);
+  document.addEventListener('scroll', (e) => { if ((bar || moving) && !(e.target && e.target.closest && e.target.closest('.selbar'))) { hide(); moving = true; clearTimeout(timer); timer = setTimeout(() => { moving = false; show(); }, 200); } }, true);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && bar) hide(); });
   // a pick in the conversation, to copy: the words of it (where the bar shows, and nowhere else), else ''
   const copyRange = () => {
@@ -12071,10 +12258,10 @@ function pickedText(range) {
   document.addEventListener('contextmenu', async (e) => {
     if (inBox(e.target)) return;
     const r = copyRange(); if (!r) return;
-    const text = r.toString().trim();
     e.preventDefault();
     // the pick itself may reach past the conversation (the last line again): copy only the part read, not the box below it
     const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    const text = sel.toString().trim();   // (the pick's own words keep their line breaks; a Range's run them into one line - review 2026-12-10)
     let ok = false; try { ok = document.execCommand('copy'); } catch (x) {}
     if (!ok) { try { await copyText(text); ok = true; } catch (x) {} }
     say(ok ? '已複製' : '複製不了，請按 Ctrl+C', !ok);
@@ -12098,7 +12285,10 @@ document.addEventListener('copy', (e) => {
   const html = plainHtml(box);
   if (!html.trim()) return;
   e.clipboardData.setData('text/html', html);
-  e.clipboardData.setData('text/plain', range.toString());
+  // the plain text as the browser shows it: a Range's own text runs paragraphs, list items and <br> lines into one line,
+  // the selection's keeps them (review 2026-12-10) - so the pick is set to the part read (as right-click does) and read from it
+  if (range !== picked) { sel.removeAllRanges(); sel.addRange(range); }
+  e.clipboardData.setData('text/plain', sel.toString());
   e.preventDefault();
 });
 // The copy button of a code block: the code as it was written (not the colouring), a tick for a moment after.
@@ -12531,7 +12721,7 @@ function loadEarlier() {
       const still = histEdge === edge0 && (histFrom === at || edge0 == null) && histCut === cut0;
       if (r.ok && typeof r.data.from === 'number' && r.data.from < at && sid === active && gen === chatGen && still && r.data.cut === histCut) {
         if (histEdge == null) histEdge = at;   // the newest part is read from here on, from now
-        histOlder = (r.data.items || []).concat(histOlder); histFrom = r.data.from; histMore = !!r.data.more;
+        noteFailed(r.data); histOlder = (r.data.items || []).concat(histOlder); histFrom = r.data.from; histMore = !!r.data.more;
         ok = await loadHistory(false, false, true);
       }
       // (read under another cut: gone back from meanwhile - the pages on the page let go and the newest read again now, not
@@ -12575,7 +12765,7 @@ async function histGap(sid, gen, edge, from) {
   for (let k = 0; k < 25 && at > edge; k++) {
     let r; try { r = await api('/api/messages?sid=' + encodeURIComponent(sid) + '&before=' + at + '&after=' + edge); } catch (e) { return null; }
     if (!r.ok || sid !== active || gen !== chatGen || r.data.cut !== histCut || typeof r.data.from !== 'number' || !(r.data.from < at) || r.data.from < edge) return null;
-    parts.unshift(r.data.items || []); at = r.data.from;
+    noteFailed(r.data); parts.unshift(r.data.items || []); at = r.data.from;
     if (!r.data.more) break;
   }
   return at === edge ? [].concat(...parts) : null;
@@ -12594,7 +12784,7 @@ async function loadHistory(jump, guard, keepPlace) {
   // gone back from since the earlier pages were read (編輯重送, here or in another tab), or another file: those pages show
   // the way gone back from - let go, and the newest page read again (review 2026-12-08)
   if (edge != null && r.data.cut !== histCut) { histOlder = []; histEdge = null; histFrom = null; histCut = r.data.cut; return loadHistory(jump, guard, keepPlace); }
-  histCut = r.data.cut;
+  histCut = r.data.cut; noteFailed(r.data);
   let got = r.data.items || [];
   const from = typeof r.data.from === 'number' ? r.data.from : null;
   if (edge == null) { histFrom = from; histMore = !!r.data.more; }
@@ -12753,7 +12943,8 @@ function onLive(ev) {
   }
   if (ev.type === 'thinking') { const t = $('col') && $('col').querySelector('.typing'); if (t) { const sp = t.querySelector('.ld'); t.textContent = 'Claude 正在思考…'; t.prepend(sp || ldIcon()); } return; }
   if (ev.type === 'assistant') { liveDone(); append({ role: 'assistant', text: ev.text }); }
-  else if (ev.type === 'tool') { append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail }); drawExtras(); }
+  else if (ev.type === 'tool') { append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran }); drawExtras(); queueDeniedBar(); }   // (a step into a fold of steps: not a row of the conversation - the bar is told here)
+  else if (ev.type === 'toolerr') { if (ev.useId) failedSteps.add(String(ev.useId)); queueDeniedBar(); }
   else if (ev.type === 'denied') append({ role: 'denied', useId: ev.useId, reason: ev.reason });
   else if (ev.type === 'peer') append({ role: 'peer', dir: ev.dir, useId: ev.useId, to: ev.to, name: ev.name, text: ev.text, ts: ev.ts });
   else if (ev.type === 'peerfail') append({ role: 'peerfail', useId: ev.useId, reason: ev.reason });
@@ -13889,26 +14080,6 @@ async function loadStats(sid) {
         b.title = '這個對話用的模型與 effort。按一下更換，從下一則訊息起生效';
         b.addEventListener('click', (ev) => { ev.stopPropagation(); modelPop(b, s1); }); chips.append(b);
       } else chip('模型', label, '最近一次回覆用的模型與 effort。終端機裡的 session 看板換不了，要換請到它的視窗輸入 /model 或 /effort', 'model');
-    }
-  }
-  // 保持連線 (asked 2026-12-08): a board conversation's process kept running, so that other conversations can still send it
-  // messages - the board ends a quiet one's after 15 minutes otherwise. (One that sent or was sent such a message lately
-  // is kept by itself: server.js keptForPeers.)
-  {
-    const s1 = cur();
-    if (s1 && s1.owner === 'board') {
-      const b = el('button', 'modelbtn keepbtn', ''); b.type = 'button'; b.dataset.k = 'keep'; b.setAttribute('aria-pressed', String(!!s1.keepOn));
-      b.append('保持連線 ', el('b', '', s1.keepOn ? '開' : '關'));
-      b.title = (s1.keepOn ? '開著：' : '關著：') + '開著的話，這個對話閒下來也不會被看板結束，別的對話隨時傳得到訊息給它（只是開著等，不會自己做事、不花額度）。關著的話閒置 15 分鐘後結束；最近傳過或收過跨對話訊息的，會自己保持一段時間（同合作的設定）。按一下切換';
-      b.addEventListener('click', async (ev) => {
-        ev.stopPropagation(); const on = !s1.keepOn; b.disabled = true;
-        let x; try { x = await api('/api/keep', { sessionId: s1.sessionId, on }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
-        b.disabled = false;
-        if (!x.ok) return say('沒切換成：' + ((x.data && x.data.error) || '看板沒有回應'), true);
-        s1.keepOn = on; b.setAttribute('aria-pressed', String(on)); b.querySelector('b').textContent = on ? '開' : '關';
-        say(on ? '已開啟保持連線：這個對話閒下來也不會被結束' : '已關閉保持連線');
-      });
-      chips.append(b);
     }
   }
   if (d.context) {
