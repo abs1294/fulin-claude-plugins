@@ -4165,7 +4165,7 @@ function fitHow(x) {
 const OPENED = { schedule: ['排程開的', '排程'], health: ['健檢開的', '健檢'], line: ['小秘書開的', '小秘書'] };
 const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.openedBy.by][0] : '');
 // (one you opened on the board is the usual kind: nothing said - 2026-11-23)
-const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11)
+const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'term'] : s.provider === 'copilot' ? ['Copilot', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11)
 const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
 function drawList() {
   if (swipeHold) { swipeDirty = true; return; }   // (a row being slid, or held open: drawn again once it is let go)
@@ -4302,8 +4302,9 @@ function tickList() {
 // which state on one line (a press goes to the office with that state picked), then a box to say what to do and the
 // folder to do it in. Below it the sessions to go on with: the ones waiting for you first, then the latest. The
 // closed ones and the last 30 days are on the office page. What is typed stays when the page is drawn again.
-let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' = Codex (2026-12-11)
-const homeProv = () => homeProvider !== null ? homeProvider : (features.defaultProvider === 'codex' ? 'codex' : '');
+let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' / 'copilot' (2026-12-11)
+const homeProv = () => homeProvider !== null ? homeProvider : (features.defaultProvider === 'codex' || features.defaultProvider === 'copilot' ? features.defaultProvider : '');
+const provWord = (p) => p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : 'Claude';
 let homeBusy = false;   // a start under way: Enter, the button and the examples all wait for it (review 2026-11-29)
 const phoneWide = () => window.matchMedia('(max-width: 720px)').matches;
 const ICON_FOLDER = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
@@ -4411,11 +4412,13 @@ function homePick(btn) {
   const rows = fl.map(([cwd, name]) => ({ kind: 'folder', title: name, where: cwd, on: !typing && cwd === homeCwd, go: () => { homeCwd = cwd; done(); } }));
   rows.push({ kind: 'folder', title: '輸入資料夾路徑…', on: typing, go: () => homePathLevel(menu) });
   if (!REMOTE) rows.push({ kind: 'folder', title: '選其他資料夾…', go: async () => { moreClose(); try { const r = await api('/api/pick-folder', {}); if (r.data.path) { homeCwd = r.data.path; homeTypePath = false; drawHome(); } } catch (e) { say('看板程序沒有回應', true); } } });
-  // who runs the new conversation: Claude, or Codex when it is installed (not installed: shown, with how, not hidden)
-  { const cx = features.codex && features.codex.installed;
+  // who runs the new conversation: Claude, Codex, or Copilot (not installed: shown, with how, not hidden)
+  { const cx = features.codex && features.codex.installed, cp = features.copilot && features.copilot.installed;
+    const where = (p, word) => features.defaultProvider === p ? '接力佇列目前位置（預設）' : word;
     const prov = [
-      { kind: 'folder', title: 'Claude', where: features.defaultProvider === 'codex' ? '手選' : '接力佇列目前位置（預設）', on: homeProv() !== 'codex', go: () => { homeProvider = ''; done(); } },
-      { kind: 'folder', title: 'Codex', where: cx ? (features.defaultProvider === 'codex' ? '接力佇列目前位置（預設）' : 'OpenAI 的 Codex CLI') : '還沒裝：npm install -g @openai/codex，裝好登入後再回來', on: homeProv() === 'codex', go: () => { if (!cx) return say('這台電腦還沒裝 Codex CLI。安裝：npm install -g @openai/codex，裝好後在終端機打 codex 登入，再回來看板', true); homeProvider = 'codex'; done(); } },
+      { kind: 'folder', title: 'Claude', where: where('claude', '手選'), on: homeProv() === '', go: () => { homeProvider = ''; done(); } },
+      { kind: 'folder', title: 'Codex', where: cx ? where('codex', 'OpenAI 的 Codex CLI') : '還沒裝：npm install -g @openai/codex，裝好登入後再回來', on: homeProv() === 'codex', go: () => { if (!cx) return say('這台電腦還沒裝 Codex CLI。安裝：npm install -g @openai/codex，裝好後在終端機打 codex 登入，再回來看板', true); homeProvider = 'codex'; done(); } },
+      { kind: 'folder', title: 'Copilot', where: cp ? where('copilot', 'GitHub Copilot CLI，免費版也可以') : '還沒裝：npm install -g @github/copilot，裝好登入後再回來', on: homeProv() === 'copilot', go: () => { if (!cp) return say('這台電腦還沒裝 Copilot CLI。安裝：npm install -g @github/copilot，裝好後在終端機打 copilot 登入（免費版也可以），再回來看板', true); homeProvider = 'copilot'; done(); } },
     ];
     menu.append(el('div', 'more-g', '用誰開新對話'), lgroup(prov)); }
   if (rows.length) menu.append(el('div', 'more-g', '開新對話在'), lgroup(rows));
@@ -4477,7 +4480,7 @@ function drawHomeDaily() {
   if (!homeCwd && folders[0]) homeCwd = folders[0][0];   // a folder picked by hand stays, listed first
   const box = el('div', 'home-ask');
   const ta = el('textarea'); ta.id = 'homeAsk'; ta.rows = 2; ta.value = homeDraft;
-  ta.placeholder = '跟 ' + (homeProv() === 'codex' ? 'Codex' : 'Claude') + ' 說要做什麼，按 Enter 開始'; ta.setAttribute('aria-label', ta.placeholder);
+  ta.placeholder = '跟 ' + provWord(homeProv()) + ' 說要做什麼，按 Enter 開始'; ta.setAttribute('aria-label', ta.placeholder);
   // where it goes, one control (asked 2026-11-30: 接著做 and 接續 session were two lists of the same thing): a new
   // conversation in a folder, or a conversation open on the board. Pressed, a sheet from the bottom (a computer: under it)
   const chip = el('div', 'home-folder');
@@ -4491,7 +4494,7 @@ function drawHomeDaily() {
   } else {
     chip.classList.add('home-target');
     const t = el('button', 'home-to'); t.type = 'button'; t.setAttribute('aria-haspopup', 'dialog'); t.setAttribute('aria-expanded', 'false');
-    { const ic = el('span', 'ic'); ic.innerHTML = ICON_FOLDER; t.append(ic, el('span', 'lbl', '新對話' + (homeProv() === 'codex' ? ' · Codex' : '') + ' · ' + (homeCwd ? folderName(homeCwd) : '選資料夾'))); t.setAttribute('aria-label', '要交給誰：在 ' + (folderName(homeCwd) || '資料夾') + ' 開新對話（按了換）'); }
+    { const ic = el('span', 'ic'); ic.innerHTML = ICON_FOLDER; t.append(ic, el('span', 'lbl', '新對話' + (homeProv() ? ' · ' + provWord(homeProv()) : '') + ' · ' + (homeCwd ? folderName(homeCwd) : '選資料夾'))); t.setAttribute('aria-label', '要交給誰：在 ' + (folderName(homeCwd) || '資料夾') + ' 開新對話（按了換）'); }
     t.append(el('span', 'home-caret', '▾'));
     t.addEventListener('click', (e) => { e.stopPropagation(); homePick(t); });
     chip.append(t);
@@ -5961,7 +5964,7 @@ async function drawSettings() {
   {
     // the account queue (lib/accounts.js, 2026-12-10): one paid plan used up, then relay to the next
     const h2 = el('h2', '', '帳號'); h2.style.marginTop = '40px'; h2.id = 'setAccounts'; pane.append(h2);
-    pane.append(el('p', 'lead', 'Claude 帳號、Codex、Copilot 排成一條你自己組裝的接力佇列：目前位置的額度快用完、而且下一個可用時，看板會提醒你接力到誰。同是 Claude 帳號先壓縮活著的對話再切；接到 Codex 會先交接對話（摘要＋開接續對話，原對話保留並標記已交接）。沒有下一個可用項目就不提醒。登入由你自己在終端機完成，看板不碰憑證。'));
+    pane.append(el('p', 'lead', 'Claude 帳號、Codex、Copilot 排成一條你自己組裝的接力佇列：目前位置的額度快用完、而且下一個可用時，看板會提醒你接力到誰。同是 Claude 帳號先壓縮活著的對話再切；跨 provider（例如接到 Codex 或 Copilot）會先交接對話（摘要＋開接續對話，原對話保留並標記已交接）；Copilot 額度用完時也會這樣提醒。沒有下一個可用項目就不提醒。登入由你自己在終端機完成，看板不碰憑證。'));
     const box = el('div', 'auth-list'); pane.append(box);
     const draw = (d) => {
       box.textContent = '';
@@ -6016,7 +6019,7 @@ async function drawSettings() {
         d.queue.forEach((item, at) => {
           const row = el('div', 'auth-row'), t = el('div', 'ar-t');
           t.append(el('div', 'ar-x', (item.current ? '● ' : '○ ') + item.display + (item.current ? '（目前）' : item.next ? '（下一個）' : '') + (item.enabled ? '' : '（已停用）')),
-            el('div', 'hint', item.status + (item.provider === 'copilot' ? '：下一階段才接上，現在排進來也跳過' : '')));
+            el('div', 'hint', item.status + (item.provider === 'copilot' && !item.usable ? '：npm install -g @github/copilot，裝好登入後可用（免費版也可以）' : '')));
           row.append(t);
           const mk = (label, title, fn, off) => { const b = el('button', 'btn small', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; b.addEventListener('click', fn); row.append(b); };
           mk('↑', '往上移', () => saveQueue(queueMoved(d.queue, item.id, -1)), at === 0);
@@ -9667,12 +9670,18 @@ function drawHeadNow() {
   const sch = st !== 'busy' && st !== 'background' && st !== 'waiting' && onSchedule(s);   // (排程中, as on the left - asked 2026-12-03)
   const b = el('b', st === 'busy' || st === 'background' ? 'running' : st === 'waiting' || s.blocked ? 'yours' : s.group === 'yours' && st === 'idle' ? 'review' : sch ? 'sched' : '',
     st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : st === 'waiting' ? '等你回應' : s.blocked ? '等你授權' : s.group === 'yours' && st === 'idle' ? '做完了' : sch ? statusText(s) : '閒置');
-  sub.append(b, ' · ' + (s.provider === 'codex' ? 'Codex · 在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
+  sub.append(b, ' · ' + (s.provider === 'codex' || s.provider === 'copilot' ? provWord(s.provider) + ' · 在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
-  if (s.owner === 'board' && s.provider === 'codex') {
-    // Codex has no approval cards: the sandbox is the permission story, said plainly (2026-12-11)
-    const md = el('div', 's mode', 'Codex sandbox：只能改這個資料夾，不逐項問你'); md.title = 'Codex 在 workspace-write sandbox 裡執行：可以讀寫這個資料夾、跑指令，不會逐項跳核可卡，也碰不到資料夾外。額度卡與終端機互通是 Claude 的，不適用於這個對話。'; md.id = 'modeLine';
+  if (s.owner === 'board' && (s.provider === 'codex' || s.provider === 'copilot')) {
+    // Codex/Copilot have no approval cards: the sandbox / tool whitelist is the permission story, said plainly (2026-12-11)
+    const md = s.provider === 'codex'
+      ? el('div', 's mode', 'Codex sandbox：只能改這個資料夾，不逐項問你')
+      : el('div', 's mode', 'Copilot 工具白名單：讀寫檔案與指令，不逐項問你');
+    md.title = s.provider === 'codex'
+      ? 'Codex 在 workspace-write sandbox 裡執行：可以讀寫這個資料夾、跑指令，不會逐項跳核可卡，也碰不到資料夾外。額度卡與終端機互通是 Claude 的，不適用於這個對話。'
+      : 'Copilot 以工具白名單執行（讀、寫、指令；規劃模式只有讀），不會逐項跳核可卡，也沒有給它整台電腦的權限。模型由 Copilot 自己選（免費版只能自動選），額度未知。額度卡與終端機互通是 Claude 的，不適用於這個對話。';
+    md.id = 'modeLine';
     const line = el('div', 'sline'); line.append(sub, md);
     who.append(titled(s), line);
   } else if (s.owner === 'board') {
@@ -9692,7 +9701,7 @@ function drawHeadNow() {
   // (the list used to have a "+" beside each folder's name; it is one list now, so the way in is here)
   { const cb = add('改了什麼', '', () => openChanges(s)); cb.title = '這個 session 改過哪些檔案、每個檔案改了什麼；以及它的資料夾裡還沒 commit 的變更'; }
   if (s.cwd) { const nb = add('＋ 同資料夾開新對話', '', () => createIn(s.cwd)); nb.title = '在同一個資料夾開新對話：' + s.cwd; }
-  if (!s.headless && s.provider !== 'codex') { const cb2 = add('＋ 合作', '', () => drawCollab(s.sessionId)); cb2.title = '跟其他 session 一起完成一個目標：它們直接互傳訊息、共用一份帳本'; }
+  if (!s.headless && s.provider !== 'codex' && s.provider !== 'copilot') { const cb2 = add('＋ 合作', '', () => drawCollab(s.sessionId)); cb2.title = '跟其他 session 一起完成一個目標：它們直接互傳訊息、共用一份帳本'; }
   // Off the list, or back on it. Nothing is ended or deleted.
   // Hiding is not done by hand any more: a session with nothing new for the number of days in the settings leaves the
   // list by itself. What is left here is the way back.
@@ -9726,7 +9735,7 @@ function drawHeadNow() {
   // not a link of the chain above, which shows one way back for a hidden one (review 2026-12-01). A hidden one: only the way off.
   if (!s.hidden || s.pinned) add(s.pinned ? '取消釘選' : '釘選', '', () => pinIt(s, !s.pinned)).title = s.pinned ? '不再排在左邊清單的最上面' : '排在左邊清單的最上面（手機與電腦一樣）';
   // (off unless switched on in the settings: then there is no button)
-  (features.fork && s.provider !== 'codex' ? add : () => ({}))('開分身', '', async () => {
+  (features.fork && s.provider !== 'codex' && s.provider !== 'copilot' ? add : () => ({}))('開分身', '', async () => {
     const r = await api('/api/fork', { sessionId: s.sessionId });
     if (!r.ok) return say(r.data.error || '開不了分身', true);
     say('已開一個分身：從「' + s.title + '」現在的內容接下去，原本的不受影響'); await poll(); openChat(r.data.sessionId);
@@ -9770,7 +9779,7 @@ function drawHeadNow() {
     });
     endC.title = '結束這個對話：停止它的程序，並從看板拿掉。對話紀錄保留，之後可以從辦公室開回來。跟「隱藏」不同：隱藏只是不列在清單上，它還開著';
     // (opens a window on the board's own screen: not from another device - what the board refuses there is not offered, asked 2026-11-23)
-    if (!REMOTE && s.provider !== 'codex') add('移到終端機', '', async () => {
+    if (!REMOTE && s.provider !== 'codex' && s.provider !== 'copilot') add('移到終端機', '', async () => {
       await tellHeld(s.sessionId);
       const r = await api('/api/to-terminal', { sessionId: s.sessionId });
       if (!r.ok) return say(r.data.error || '移不過去', true);
@@ -13787,6 +13796,16 @@ async function loadStats(sid) {
       const u = s1.codexUsage;
       if (u && u.turns) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Codex 回報的數字，不進戰情室的 Claude 帳', 'tok');
       return;
+    }
+    if (s1 && s1.provider === 'copilot') {
+      // Copilot picks its own model (the free plan only auto-selects) and reports no quota the
+      // board can show: usage is unknown unless a run reported credits (2026-12-11)
+      chip('Copilot', s1.modelSeen || '自動選模型', '這個對話由 Copilot CLI 執行，模型由 Copilot 自己選（免費版只能自動選，看板不指定）', 'model');
+      const u = s1.copilotUsage;
+      if (u && u.turns && typeof u.credits === 'number') chip('用量', u.credits + ' AI Credits', '共 ' + u.turns + ' 輪。Copilot 回報的 credits，不進戰情室的 Claude 帳', 'tok');
+      else if (u && u.turns && typeof u.premiumRequests === 'number') chip('用量', u.premiumRequests + ' premium requests', '共 ' + u.turns + ' 輪。Copilot 回報的數字，不進戰情室的 Claude 帳', 'tok');
+      else chip('用量', '未知', 'Copilot 沒有回報這個對話用了多少 credits（免費版的每月總量也沒有公開），看板不估計', 'tok');
+      return;
     } }
   // A share of a limit: label, a bar filled to that share, the percentage, and a note after it. Blue below 70%, amber from 70%, red from 90%.
   const gauge = (label, pct, note, title) => {
@@ -14964,19 +14983,22 @@ function queueMoved(list, id, dir) {
   return out;
 }
 function relayAskText(due) {
-  const cross = due.to.provider !== 'claude';
+  const cross = due.to.provider !== due.from.provider;
+  const exhausted = !!due.from.exhausted;
   const toQ = due.to.fullest ? '，它的' + due.to.fullest.label + '額度已用 ' + due.to.fullest.pct + '%' : due.to.status ? '（' + due.to.status + '）' : '';
   return {
-    title: '目前帳號快用完，要接力到「' + due.to.name + '」嗎？',
-    msg: '「' + due.from.name + '」' + due.from.label + '額度已用 ' + due.from.pct + '%。下一個是「' + due.to.name + '」' + toQ + '。'
-      + (cross ? '確認後會先交接活躍對話：舊帳號寫交接摘要，在「' + due.to.name + '」開接續對話，原對話保留並標記已交接。'
-               : '先壓縮活著的對話再切，切過去重建快取比較便宜。'),
-    confirm: cross ? '確認切換，先交接對話' : '確認切換，先壓縮準備',
-    cross,
+    title: exhausted ? '「' + due.from.name + '」額度用完了，要接力到「' + due.to.name + '」嗎？' : '目前帳號快用完，要接力到「' + due.to.name + '」嗎？',
+    msg: (exhausted ? '「' + due.from.name + '」剛剛回報額度用完。' : '「' + due.from.name + '」' + due.from.label + '額度已用 ' + due.from.pct + '%。') + '下一個是「' + due.to.name + '」' + toQ + '。'
+      + (cross ? '確認後會先交接活躍對話：舊的寫交接摘要，在「' + due.to.name + '」開接續對話，原對話保留並標記已交接。'
+               : due.from.provider === 'claude' ? '先壓縮活著的對話再切，切過去重建快取比較便宜。'
+               : '同一個 CLI 的另一個方案標籤，對話不用交接，直接切過去。'),
+    confirm: cross ? '確認切換，先交接對話' : due.from.provider === 'claude' ? '確認切換，先壓縮準備' : '確認切換',
+    cross, exhausted,
   };
 }
 function relayDoneText(job) {
   const r = job.result || {};
+  if (job.kind === 'switch') return '已接力到「' + job.to.name + '」';
   if (job.kind === 'handoff' || (job.to && job.to.provider !== 'claude')) {
     const handed = r.handed || [], failed = r.failed || [];
     return '已接力到「' + job.to.name + '」：交接了 ' + handed.length + ' 個對話'
@@ -14996,8 +15018,8 @@ function acctPop(line, queue) {
     const r = el('button', 'ap-row'); r.type = 'button';
     r.append(el('span', '', (item.current ? '● ' : '○ ') + item.display + (item.next ? '（下一個）' : '')),
       el('span', 'ap-q', item.current ? '目前' : !item.enabled ? '已停用' : item.status));
-    r.disabled = item.current || !item.enabled || item.provider === 'copilot'
-      || (item.provider === 'codex' && !item.usable) || (item.provider === 'claude' && !item.signedIn);
+    r.disabled = item.current || !item.enabled
+      || ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable) || (item.provider === 'claude' && !item.signedIn);
     r.addEventListener('click', async () => {
       pop.remove();
       const x = await api('/api/accounts', { switchItem: item.id }).catch(() => ({ ok: false, data: {} }));
@@ -15033,7 +15055,7 @@ function relayCheck(q) {
     return;
   }
   if (!due || saidAsking) return;
-  const key = due.from.itemId + ':' + due.from.resetsAt;
+  const key = due.from.itemId + ':' + (due.from.resetsAt || due.from.at || '');
   if (relayAskedFor === key) return;
   relayAskedFor = key;
   const ask = relayAskText(due);
@@ -15041,11 +15063,11 @@ function relayCheck(q) {
     [[ask.confirm, true, async () => {
       const x = await api('/api/accounts', { relay: 'confirm' }).catch(() => ({ ok: false, data: {} }));
       if (!x.ok) return say((x.data && x.data.error) || '接力沒有開始', true);
-      say((ask.cross ? '開始交接對話，交接完自動接力到「' : '開始壓縮準備，壓完自動接力到「') + due.to.name + '」');
+      say((ask.cross ? '開始交接對話，交接完自動接力到「' : ask.exhausted || due.from.provider !== 'claude' ? '接力到「' : '開始壓縮準備，壓完自動接力到「') + due.to.name + '」');
       loadSideQuota();
     }], ['稍後', false, async () => {
       await api('/api/accounts', { relay: 'snooze' }).catch(() => {});
-      say('好，這個額度窗不再提醒；額度卡的 ⇄ 隨時可以手動切');
+      say(ask.exhausted ? '好，這次不再提醒；額度卡的 ⇄ 隨時可以手動切' : '好，這個額度窗不再提醒；額度卡的 ⇄ 隨時可以手動切');
     }]]);
 }
 function drawSideQuota() {

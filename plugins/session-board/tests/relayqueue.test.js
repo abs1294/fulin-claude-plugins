@@ -29,6 +29,7 @@ function setup(quotas = {}, o = {}) {
     homeDir: home, dataDir: data,
     quotaOf: (a) => quotas[a.id] || quota(null),
     codexInstalled: () => !!o.codex,
+    copilotInstalled: () => !!o.copilot,
   });
   return { home, data, acc, quotas };
 }
@@ -83,7 +84,7 @@ test('assembly: add, reorder, disable, remove - persisted; the current item and 
   assert.deepStrictEqual(acc.items().map((i) => i.id), ['claude:default', 'codex:plus']);
 });
 
-test('availability: Claude by sign-in and quota (unknown is usable), Codex by install, Copilot placeholder', () => {
+test('availability: Claude by sign-in and quota (unknown is usable), Codex/Copilot by install', () => {
   const { acc, quotas } = setup({ default: quota(50) }, { codex: false });
   const b = acc.add('公司', '').account;
   const av = (provider, accountId) => acc.availability(RQ.normalizeItem({ provider, accountId }, acc.queue()));
@@ -94,17 +95,19 @@ test('availability: Claude by sign-in and quota (unknown is usable), Codex by in
   quotas[b.id] = quota(100);
   assert.deepStrictEqual([av('claude', b.id).usable, av('claude', b.id).status], [false, '額度用完']);
   assert.deepStrictEqual([av('codex', 'plus').usable, av('codex', 'plus').status], [false, '未安裝']);
-  assert.deepStrictEqual([av('copilot', 'free').usable, av('copilot', 'free').status], [false, '尚未支援']);
-  const { acc: acc2 } = setup({}, { codex: true });
+  assert.deepStrictEqual([av('copilot', 'free').usable, av('copilot', 'free').status], [false, '未安裝']);
+  const { acc: acc2 } = setup({}, { codex: true, copilot: true });
   const av2 = acc2.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc2.queue()));
   assert.deepStrictEqual([av2.usable, av2.status, av2.quotaKnown], [true, '已安裝，額度未知', false]);
+  const av3 = acc2.availability(RQ.normalizeItem({ provider: 'copilot', accountId: 'free' }, acc2.queue()));
+  assert.deepStrictEqual([av3.usable, av3.status, av3.quotaKnown], [true, '已安裝，額度未知', false], 'Copilot Free installed: usable, quota unknown');
 });
 
 test('preview and reminder: first enabled usable after current, no wrap, no next = no reminder', () => {
   const { acc, quotas } = setup({ default: quota(99) }, { codex: true });
   const b = acc.add('公司', '').account; signIn(acc, b.id); quotas[b.id] = quota(100);   // used up
   acc.setQueue([item('claude', 'default'), item('copilot', 'free'), item('claude', b.id), item('codex', 'plus', false)]);
-  assert.strictEqual(acc.nextItem(), null, 'copilot placeholder, used-up account and disabled codex are all skipped');
+  assert.strictEqual(acc.nextItem(), null, 'uninstalled copilot, used-up account and disabled codex are all skipped');
   assert.strictEqual(acc.relayDue(), null, 'no next usable item: no reminder at all');
   acc.setQueue([item('claude', 'default'), item('copilot', 'free'), item('codex', 'plus'), item('claude', b.id)]);
   assert.strictEqual(acc.nextItem().id, 'codex:plus');
@@ -128,7 +131,7 @@ test('switching: to Codex and back, refusals, legacy switchTo keeps the queue in
   const { acc } = setup({}, { codex: true });
   const b = acc.add('公司', '').account; signIn(acc, b.id);
   acc.setQueue([item('claude', 'default'), item('codex', 'plus'), item('copilot', 'free'), item('claude', b.id, false)]);
-  assert.strictEqual(acc.switchItem('copilot:free').ok, false, 'copilot cannot be switched to yet');
+  assert.strictEqual(acc.switchItem('copilot:free').ok, false, 'uninstalled copilot cannot be switched to');
   assert.strictEqual(acc.switchItem('claude:' + b.id).ok, false, 'a disabled item is skipped by design');
   const r = acc.switchItem('codex:plus', 'manual');
   assert.strictEqual(r.ok, true);
@@ -296,4 +299,34 @@ test('ask: a busy conversation refuses, so a summary is never another turn\'s re
   ch.send(c.sessionId, '跑很久的事', undefined, '', '', { yours: true });
   await assert.rejects(ch.ask(c.sessionId, '摘要'), /還沒結束/);
   ch.shutdown();
+});
+
+test('copilot in the queue: preview, switch, exhausted error offers the next item, snooze, no next = no reminder', () => {
+  const { acc } = setup({ default: quota(99) }, { codex: true, copilot: true });
+  acc.setQueue([item('claude', 'default'), item('copilot', 'free'), item('codex', 'plus')]);
+  assert.strictEqual(acc.nextItem().id, 'copilot:free', 'installed Copilot Free is the relay preview');
+  const due = acc.relayDue();
+  assert.deepStrictEqual([due.to.provider, due.to.name], ['copilot', 'Copilot · Free'], 'the 98% reminder names Copilot');
+  assert.strictEqual(acc.queueView().find((i) => i.next).id, 'copilot:free');
+  assert.strictEqual(acc.switchItem('copilot:free', 'relay').ok, true);
+  assert.strictEqual(acc.defaultProvider(), 'copilot', 'new conversations default to Copilot');
+  assert.strictEqual(acc.relayDue(), null, 'no figures and no error yet: no reminder invented');
+  // a quota error on some other provider does not move this queue position's reminder
+  assert.strictEqual(acc.noteExhausted('codex', 'quota exceeded'), false);
+  assert.strictEqual(acc.relayDue(), null);
+  assert.strictEqual(acc.noteExhausted('copilot', 'AI Credits exhausted'), true);
+  const due2 = acc.relayDue();
+  assert.deepStrictEqual([due2.from.provider, due2.from.exhausted, due2.from.pct, due2.to.name], ['copilot', true, null, 'Codex · Plus']);
+  acc.snooze();
+  assert.strictEqual(acc.relayDue(), null, 'snoozed: this used-up report does not ask again');
+  acc.noteExhausted('copilot', 'AI Credits exhausted again');
+  assert.ok(acc.relayDue(), 'a fresh used-up report asks again');
+  assert.strictEqual(acc.switchItem('codex:plus', 'relay').ok, true);
+  assert.strictEqual(acc.relayDue(), null, 'switching spends the report');
+  // no next usable item: the error alone never reminds
+  const { acc: solo } = setup({}, { copilot: true });
+  solo.setQueue([item('claude', 'default'), item('copilot', 'free')]);
+  solo.switchItem('copilot:free');
+  solo.noteExhausted('copilot', 'AI Credits exhausted');
+  assert.strictEqual(solo.relayDue(), null, 'nothing after Copilot: no reminder');
 });

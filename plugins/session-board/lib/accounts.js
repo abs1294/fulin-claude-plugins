@@ -33,7 +33,7 @@ const DEFAULT_ID = 'default';
 const idOk = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
 
 class Accounts {
-  // o: {homeDir, dataDir, quotaOf(account) -> readQuota() shape, now, codexInstalled() -> bool}
+  // o: {homeDir, dataDir, quotaOf(account) -> readQuota() shape, now, codexInstalled() -> bool, copilotInstalled() -> bool}
   constructor(file, o = {}) {
     this.file = file;
     this.homeDir = o.homeDir || os.homedir();
@@ -43,6 +43,9 @@ class Accounts {
     // Whether the Codex CLI is installed (lib/codex.js findCodex, cached by the server): a Codex queue item
     // is usable only then. No detector handed in = not installed, never guessed usable (2026-12-11).
     this.codexInstalled = o.codexInstalled || (() => false);
+    // The same for Copilot (2026-12-11, stage 3): installed = usable, quota unknown (no figures
+    // are gathered for it; the free plan's AI Credits total is not even published).
+    this.copilotInstalled = o.copilotInstalled || (() => false);
     this.state = this._load();
   }
   _load() {
@@ -73,6 +76,10 @@ class Accounts {
       snoozed: j && j.snoozed && typeof j.snoozed === 'object' ? j.snoozed : {},   // accountId -> resetsAt of the window snoozed
       switches: j && Array.isArray(j.switches) ? j.switches.slice(-100) : [],
       relayLog: j && Array.isArray(j.relayLog) ? j.relayLog.slice(-20) : [],
+      // the current item reported its quota used up (a Copilot/Codex error event, 2026-12-11):
+      // {itemId, at, why} - the relay reminder's trigger where no quota figures exist to poll
+      exhausted: j && j.exhausted && typeof j.exhausted.itemId === 'string' ? j.exhausted : null,
+      snoozedExhausted: j && typeof j.snoozedExhausted === 'string' ? j.snoozedExhausted : '',
     };
   }
   _save() {
@@ -96,16 +103,14 @@ class Accounts {
   items() { return this.state.queue.map((x) => Object.assign({}, x)); }
   currentItem() { return this.state.queue.find((x) => x.id === this.state.currentItem) || this.state.queue[0] || null; }
   // The provider a new conversation opens with when the user did not pick one: the queue's current item.
-  // Copilot cannot be switched to yet, so it never answers here; anything unexpected is Claude, as before.
-  defaultProvider() { const c = this.currentItem(); return c && c.provider === 'codex' ? 'codex' : 'claude'; }
+  defaultProvider() { const c = this.currentItem(); return c && (c.provider === 'codex' || c.provider === 'copilot') ? c.provider : 'claude'; }
   // Can this item take over right now, and what to say about it? Claude: signed in and not used up (quota
-  // unknown is usable, said as unknown - cc-statusline may simply not have answered yet). Codex: the CLI is
-  // installed (its quota is not gathered, so unknown). Copilot: no adapter until stage 3, never usable.
+  // unknown is usable, said as unknown - cc-statusline may simply not have answered yet). Codex/Copilot:
+  // the CLI is installed (their quota is not gathered, so unknown - said as unknown, never estimated).
   availability(item) {
     if (!item) return { usable: false, status: '不在佇列裡', quotaKnown: false, fullest: null };
-    if (item.provider === 'copilot') return { usable: false, status: '尚未支援', quotaKnown: false, fullest: null };
-    if (item.provider === 'codex') {
-      let installed = false; try { installed = !!this.codexInstalled(); } catch (e) {}
+    if (item.provider === 'codex' || item.provider === 'copilot') {
+      let installed = false; try { installed = !!(item.provider === 'codex' ? this.codexInstalled() : this.copilotInstalled()); } catch (e) {}
       return installed
         ? { usable: true, status: '已安裝，額度未知', quotaKnown: false, fullest: null, installed: true }
         : { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false };
@@ -158,7 +163,7 @@ class Accounts {
     return { ok: true };
   }
   // Move the queue's current position by hand (the quota card's popover) or by a confirmed relay. A disabled
-  // item is skipped by design, an unsigned Claude account / uninstalled Codex / Copilot cannot run anything;
+  // item is skipped by design, an unsigned Claude account / uninstalled Codex or Copilot cannot run anything;
   // a used-up Claude account may still be chosen by hand (its window may have reset since the figures).
   switchItem(id, why) {
     const item = this.state.queue.find((x) => x.id === id);
@@ -166,11 +171,12 @@ class Accounts {
     if (item.id === this.state.currentItem) return { ok: true, current: item.id, currentItem: item.id, provider: item.provider, already: true };
     if (!item.enabled) return { ok: false, error: '「' + RQ.displayOf(item) + '」已停用，先在設定 →「接力佇列」啟用' };
     const av = this.availability(item);
-    if (item.provider === 'copilot') return { ok: false, error: 'Copilot 尚未支援（下一階段才接上）' };
     if (item.provider === 'codex' && !av.usable) return { ok: false, error: '這台電腦還沒裝 Codex CLI，裝好登入後再切' };
+    if (item.provider === 'copilot' && !av.usable) return { ok: false, error: '這台電腦還沒裝 Copilot CLI，裝好登入後再切' };
     if (item.provider === 'claude' && !av.signedIn) return { ok: false, error: '「' + item.label + '」還沒登入：先在終端機跑登入指令' };
     const from = this.state.currentItem;
     this.state.currentItem = item.id;
+    this.state.exhausted = null; this.state.snoozedExhausted = '';   // moved on: the old item's used-up report is spent
     if (item.provider === 'claude') this.state.current = item.accountId;
     this.state.switches.push({ from, to: item.id, at: this.now(), why: String(why || 'manual').slice(0, 20) });
     this.state.switches = this.state.switches.slice(-100);
@@ -234,11 +240,36 @@ class Accounts {
   // Should the relay reminder show? Only when there is somewhere to relay to (asked 2026-12-10: with no other
   // account the reminder should not even appear), the current account is at the threshold, and this window
   // was not snoozed. -> null, or {from, to, window, threshold}
+  // A turn on the current item ended with the quota used up (Copilot AI Credits, 2026-12-11):
+  // remembered, so relayDue can offer the next item. Only the current item's report counts - a
+  // conversation still running on an old provider by hand does not move the queue's reminder.
+  noteExhausted(provider, why) {
+    const cur = this.currentItem();
+    if (!cur || cur.provider !== provider) return false;
+    this.state.exhausted = { itemId: cur.id, at: this.now(), why: String(why || '').slice(0, 300) };
+    this.state.snoozedExhausted = '';   // a fresh report asks again, even in the same millisecond
+    this._save();
+    return true;
+  }
   relayDue() {
-    // Only a Claude item has quota figures to cross a threshold with; sitting on Codex, nothing is known
-    // about its quota, so no reminder is invented for it (2026-12-11).
     const curItem = this.currentItem();
-    if (!curItem || curItem.provider !== 'claude') return null;
+    if (!curItem) return null;
+    // Used up, reported by an error event (no figures to poll for Codex/Copilot): the same
+    // reminder, only when a next usable item exists, snoozed the same way (2026-12-11).
+    const ex = this.state.exhausted;
+    if (ex && ex.itemId === curItem.id && this.state.snoozedExhausted !== ex.itemId + ':' + ex.at) {
+      const to = this.nextItem();
+      if (!to) return null;
+      const av = this.availability(to);
+      return {
+        from: { id: curItem.provider === 'claude' ? curItem.accountId : curItem.id, itemId: curItem.id, provider: curItem.provider, name: RQ.displayOf(curItem), display: RQ.displayOf(curItem), pct: null, label: '額度', resetsAt: 0, exhausted: true, why: ex.why || '', at: ex.at },
+        to: { id: to.provider === 'claude' ? to.accountId : to.id, itemId: to.id, provider: to.provider, accountId: to.accountId, name: RQ.displayOf(to), label: to.label, status: av.status, quotaKnown: av.quotaKnown, fullest: av.fullest },
+        threshold: this.state.threshold,
+      };
+    }
+    // Only a Claude item has quota figures to cross a threshold with; sitting on Codex/Copilot
+    // with no used-up report, nothing is known about its quota, so no reminder is invented.
+    if (curItem.provider !== 'claude') return null;
     const cur = this.queue().find((a) => a.id === curItem.accountId) || this.current();
     const q = this.quotaOf(cur), full = this._fullest(q);
     if (!full || full.pct < this.state.threshold) return null;
@@ -254,6 +285,8 @@ class Accounts {
     };
   }
   snooze() {
+    const ex = this.state.exhausted, curItem = this.currentItem();
+    if (ex && curItem && ex.itemId === curItem.id) { this.state.snoozedExhausted = ex.itemId + ':' + ex.at; this._save(); return { ok: true }; }
     const cur = this.current(), full = this._fullest(this.quotaOf(cur));   // the Claude account whose window was snoozed
     if (full) { this.state.snoozed[cur.id] = full.resetsAt; this._save(); }
     return { ok: true };

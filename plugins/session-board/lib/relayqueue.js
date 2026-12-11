@@ -1,6 +1,6 @@
 'use strict';
 // The unified relay queue's item model (2026-12-11, stage 2 of the cross-provider plan): one queue the user
-// assembles themselves, holding Claude accounts, Codex and (as a placeholder until stage 3) Copilot, used in
+// assembles themselves, holding Claude accounts, Codex and Copilot (stage 3 landed 2026-12-11), used in
 // order - one item until it runs out, then relay to the next, never wrapping back. This file is the pure
 // model (shapes, migration, sources); lib/accounts.js owns persistence and availability, because the Claude
 // account registry, quota and the 98% reminder already live there and must not drift from the queue.

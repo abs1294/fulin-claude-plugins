@@ -45,6 +45,7 @@ const { Accounts } = require('./lib/accounts');   // the account queue: one paid
 const Relay = require('./lib/relay');
 const Handoff = require('./lib/handoff');   // cross-provider relay: summary + continuation conversation (2026-12-11)
 const Codex = require('./lib/codex');   // the second provider: Codex conversations (2026-12-11)
+const Copilot = require('./lib/copilot');   // the third provider: Copilot conversations, free plan first (2026-12-11)
 // the first page: what this computer has of what the board works with (asked 2026-11-28)
 const Setup = require('./lib/setup');
 const { Monthly, ymOf } = require('./lib/monthly');
@@ -525,14 +526,26 @@ function createServer(token, port, deps = {}) {
   // Whether Codex is installed, asked at most once a minute (installing it mid-session just starts working)
   let codexAt = { at: 0, bin: '' };
   const codexBin = () => { if (Date.now() - codexAt.at > 60000) codexAt = { at: Date.now(), bin: Codex.findCodex() }; return codexAt.bin; };
+  let copilotAt = { at: 0, bin: '' };
+  const copilotBin = () => { if (Date.now() - copilotAt.at > 60000) copilotAt = { at: Date.now(), bin: Copilot.findCopilot() }; return copilotAt.bin; };
   const accounts = deps.accounts || new Accounts(path.join(DATA_DIR, 'accounts.json'), {
     dataDir: DATA_DIR,
     quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? path.join(DATA_DIR, 'accounts', a.id) : '')),
     codexInstalled: () => !!codexBin(),   // a Codex queue item is usable only with the CLI there (2026-12-11)
+    copilotInstalled: () => !!copilotBin(),   // and a Copilot item likewise; its quota stays unknown
   });
   let relayJob = null;   // a confirmed relay being prepared: {from,to,phase,kind,done,total,title,result}
   const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
-    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor() });
+    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin });
+  // A Copilot (or Codex) turn that ends on the quota used up: there are no figures to poll, so
+  // the error is the signal - remembered on the queue, and the relay reminder (toast + bell,
+  // only when a next usable item exists) is relayDue's, exactly as for a Claude account at 98%.
+  channels.onQuotaExhausted = (conv, text) => {
+    if (!accounts.noteExhausted(conv.provider, text)) return;
+    const due = accounts.relayDue();
+    if (due) notices.open({ key: 'account-relay', kind: 'limit', title: '「' + due.from.name + '」額度用完了，要接力到「' + due.to.name + '」嗎？', text: '下一個是「' + due.to.name + '」' + (due.to.status ? '（' + due.to.status + '）' : '') });
+    fresh();
+  };
 
   // Which terminal sessions come back after a restart (lib/keep.js). Only real
   // terminal windows: not background runs, and not a window that is merely
@@ -1084,7 +1097,7 @@ function createServer(token, port, deps = {}) {
         if (s.owner === 'board' && channels.isEmpty) { const c = channels.get(s.sessionId); if (c && channels.isEmpty(c)) s.notStarted = true; if (c && c.draft) { s.draft = c.draft; if (!c.title) s.title = '草稿：' + c.draft.replace(/\s+/g, ' ').trim().slice(0, 40); } if (c && c.stash) { s.stash = c.stash; if (!c.title && !c.draft) s.title = '暫存：' + c.stash.replace(/\s+/g, ' ').trim().slice(0, 40); } const hn = c && channels.held ? channels.held(c) : 0; if (hn) { s.held = hn; if (!c.title && !c.draft && !c.stash) s.title = '還沒送出：' + hn + ' 個附件'; } }
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.handedOff) s.handedOff = c.handedOff; if (c && c.handedFrom) s.handedFrom = c.handedFrom; }   // cross-provider handoff marks, shown in the list (2026-12-11)
-        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.provider === 'codex') { s.provider = 'codex'; s.codexUsage = c.codexUsage || null; const last = [...(c.log || [])].reverse().find((x) => x.role === 'user'); if (last) { s.lastUser = String(last.text || '').slice(0, 200); s.saidAt = last.ts || s.saidAt; s.activeAt = Math.max(s.activeAt || 0, (c.log[c.log.length - 1] || {}).ts || 0); } } }
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && (c.provider === 'codex' || c.provider === 'copilot')) { s.provider = c.provider; s.codexUsage = c.codexUsage || null; s.copilotUsage = c.copilotUsage || null; const last = [...(c.log || [])].reverse().find((x) => x.role === 'user'); if (last) { s.lastUser = String(last.text || '').slice(0, 200); s.saidAt = last.ts || s.saidAt; s.activeAt = Math.max(s.activeAt || 0, (c.log[c.log.length - 1] || {}).ts || 0); } } }
         // the schedules it made that are still to come (kept running for them - keptForCrons); a terminal's conversation's
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
@@ -1939,7 +1952,7 @@ function createServer(token, port, deps = {}) {
         // opened before the file changed sees a different value and reloads
         // itself; otherwise it keeps running old code until someone presses F5
         // (which is how "the links still are not clickable" happened, 2026-11-13).
-        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin() }, defaultProvider: accounts.defaultProvider() }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
+        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin() }, copilot: { installed: !!copilotBin() }, defaultProvider: accounts.defaultProvider() }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -1954,7 +1967,7 @@ function createServer(token, port, deps = {}) {
           const s = find(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
           const ch0 = channels.get(s.sessionId);
-          if (ch0 && ch0.provider === 'codex') return send(res, 200, { items: (ch0.log || []).map((x) => ({ id: x.id, role: x.role === 'error' ? 'assistant' : x.role, text: x.text || '', tool: x.tool || undefined, ts: x.ts || 0 })), more: false, from: 0, cut: 'codex', max: 1000 });
+          if (ch0 && (ch0.provider === 'codex' || ch0.provider === 'copilot')) return send(res, 200, { items: (ch0.log || []).map((x) => ({ id: x.id, role: x.role === 'error' ? 'assistant' : x.role, text: x.text || '', tool: x.tool || undefined, ts: x.ts || 0 })), more: false, from: 0, cut: ch0.provider, max: 1000 });
           const file = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
           // One page of 120 at a time, never the whole file - a transcript can be hundreds of megabytes (lib/history.js
           // readHistory): the newest; before=<offset> - the page before that place ("load earlier", read back from there,
@@ -2189,7 +2202,7 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/commands') {
           const c = channels.get(String(q.get('sid') || ''));
           if (!c) return send(res, 404, { commands: [], error: '這不是看板裡的對話' });
-          if (c.provider === 'codex') return send(res, 200, { commands: [], usage: {} });   // Claude slash commands do not exist there
+          if (c.provider === 'codex' || c.provider === 'copilot') return send(res, 200, { commands: [], usage: {} });   // Claude slash commands do not exist there
           const list = await channels.commandsFor(c.cwd);
           // the board running (not a test), not counted yet (just started): counted now and waited for, up to 5 s (measured
           // 2026-11-19: 2.1 s for 300 records) - answered with no counts, the list came in name order and stayed so
@@ -2266,7 +2279,7 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/quota') {
           // the relay reminder also lives in the bell (kind limit), so a missed toast can be picked up there
           const due = accounts.relayDue();
-          if (due) notices.open({ key: 'account-relay', kind: 'limit', title: '目前帳號快用完，要接力到「' + due.to.name + '」嗎？', text: due.from.name + ' ' + due.from.label + '額度已用 ' + due.from.pct + '%，下一個是「' + due.to.name + '」' });
+          if (due) notices.open({ key: 'account-relay', kind: 'limit', title: due.from.exhausted ? '「' + due.from.name + '」額度用完了，要接力到「' + due.to.name + '」嗎？' : '目前帳號快用完，要接力到「' + due.to.name + '」嗎？', text: due.from.exhausted ? '下一個是「' + due.to.name + '」' : due.from.name + ' ' + due.from.label + '額度已用 ' + due.from.pct + '%，下一個是「' + due.to.name + '」' });
           return send(res, 200, Object.assign(quota(), { wait: waitFor(quotaFileFor(accounts.envFor().configDir)) }, accountsView()));
         }
         // Tokens and API-equivalent cost for a calendar month, all sessions on this machine.
@@ -2881,13 +2894,20 @@ function createServer(token, port, deps = {}) {
           const due = accounts.relayDue();
           if (!due) return send(res, 400, { ok: false, error: '現在沒有可接力的下一個，或額度還沒到門檻' });
           if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 200, { ok: true, relayJob });
-          const cross = due.to.provider !== 'claude';
-          relayJob = { from: due.from, to: due.to, phase: cross ? 'handing' : 'compacting', kind: cross ? 'handoff' : 'compact', done: 0, total: 0, title: '' };
+          const cross = due.to.provider !== due.from.provider;
+          const compact = !cross && due.from.provider === 'claude';
+          relayJob = { from: due.from, to: due.to, phase: cross ? 'handing' : compact ? 'compacting' : 'switching', kind: cross ? 'handoff' : compact ? 'compact' : 'switch', done: 0, total: 0, title: '' };
           notices.close('account-relay', 'confirmed');
           (async () => {
             const onProgress = (done, total, title) => { if (relayJob) Object.assign(relayJob, { done, total, title }); };
             let result, sw;
-            if (!cross) {
+            if (!cross && !compact) {
+              // same CLI, another plan label (Copilot Free -> Pro, Codex Plus -> API key): the
+              // conversations already run on that CLI, so only the queue position moves
+              result = { handed: [], failed: [] };
+              sw = accounts.switchItem(due.to.itemId, 'relay');
+              accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, switched: sw.ok });
+            } else if (!cross) {
               result = await Relay.compactLive({
                 channels,
                 contextOf: (id) => { const c = channels.get(id); const st = sessionStats(id, S.DEFAULTS.stateDir, statsExtra(c && c.cwd)); return st.context ? st.context.tokens : null; },
@@ -2904,11 +2924,12 @@ function createServer(token, port, deps = {}) {
                 channels,
                 summarize: (conv) => channels.ask(conv.sessionId, Handoff.SUMMARY_PROMPT),
                 recentOf: (conv) => {
+                  if (conv.log && conv.log.length) return conv.log.filter((x) => (x.role === 'user' || x.role === 'assistant') && x.text);
                   const f = S.findTranscript(conv.sessionId, conv.cwd, S.DEFAULTS.projectsDir);
                   return f ? cachedHistory(f, { max: 30 }).items.filter((x) => (x.role === 'user' || x.role === 'assistant') && x.text) : [];
                 },
                 onProgress,
-              }, { toProvider: due.to.provider, fromWord: 'Claude', toWord: due.to.provider === 'codex' ? 'Codex' : 'Copilot' });
+              }, { toProvider: due.to.provider, fromProvider: due.from.provider, fromWord: { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' }[due.from.provider] || 'Claude', toWord: { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' }[due.to.provider] || 'Claude' });
               sw = accounts.switchItem(due.to.itemId, 'relay');
               accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, handed: result.handed.length, failed: result.failed.length, switched: sw.ok });
               if (result.failed.length) notices.open({ key: 'relay-handoff', kind: 'limit', title: '接力到「' + due.to.name + '」：' + result.failed.length + ' 個對話沒交接成功', text: result.failed.map((x) => '「' + x.title + '」' + x.why).join('；').slice(0, 500) });
@@ -3421,8 +3442,9 @@ function createServer(token, port, deps = {}) {
         const at = await folderFrom(body.cwd); if (!at.ok || !at.path) return send(res, 400, { ok: false, error: at.error || '請選一個資料夾', choices: at.choices });
         // No provider named: the relay queue's current item decides (2026-12-11); naming one by hand
         // ('claude' / 'codex') still wins, as the home picker has always allowed.
-        const provider = body.provider === 'codex' ? 'codex' : body.provider === 'claude' ? '' : accounts.defaultProvider() === 'codex' ? 'codex' : '';
+        const provider = body.provider === 'codex' || body.provider === 'copilot' ? body.provider : body.provider === 'claude' ? '' : accounts.defaultProvider() === 'claude' ? '' : accounts.defaultProvider();
         if (provider === 'codex' && !codexBin()) return send(res, 400, { ok: false, error: Codex.INSTALL_HINT });
+        if (provider === 'copilot' && !copilotBin()) return send(res, 400, { ok: false, error: Copilot.INSTALL_HINT });
         const c = channels.create(path.resolve(at.path), undefined, { provider });
         if (body.by === 'line') { setSecretary(c.sessionId, true); noteOpened(c.sessionId, 'line'); }
         fresh();
@@ -3460,7 +3482,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/to-terminal') {
         const c = channels.get(sid);
         if (!c) return send(res, 404, { ok: false, error: '這不是看板裡的對話' });
-        if (c.provider === 'codex') return send(res, 409, { ok: false, error: 'Codex 對話不能移到 Claude Code 的終端機視窗；它留在看板裡，用同一條 thread 接著聊' });
+        if (c.provider === 'codex' || c.provider === 'copilot') return send(res, 409, { ok: false, error: (c.provider === 'codex' ? 'Codex' : 'Copilot') + ' 對話不能移到 Claude Code 的終端機視窗；它留在看板裡，用同一個 session 接著聊' });
         if (channels.status(c) !== 'idle') return send(res, 409, { ok: false, error: channels.status(c) === 'waiting' ? '它在等你核准或回答，先處理再移過去' : channels.status(c) === 'background' ? '它還有背景工作在跑，移過去會中斷它。等它做完或先按停止' : '它還在執行，等它做完或先按停止' });
         // a terminal has no place for these: they would be gone with the board's record of it
         const kept = [c.draft ? '還沒送出的字' : '', c.stash ? '暫存的內容' : '', channels.held && channels.held(c, HELD_MS) ? '還沒送出的附件（或只留在某一頁的暫存）' : '', c.unsent && c.unsent.length ? c.unsent.length + ' 則 Claude 沒讀到的訊息' : ''].filter(Boolean);

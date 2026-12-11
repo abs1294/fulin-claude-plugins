@@ -254,13 +254,13 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   const g = {};
   vm.createContext(g);
   vm.runInContext(page.slice(a, b) + '\n;this.queueMoved = queueMoved; this.relayAskText = relayAskText; this.relayDoneText = relayDoneText;', g);
-  const due = (provider, name) => ({ from: { name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider, name, status: '已安裝，額度未知', fullest: null } });
+  const due = (provider, name) => ({ from: { provider: 'claude', name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider, name, status: '已安裝，額度未知', fullest: null } });
   const cross = g.relayAskText(due('codex', 'Codex · Plus'));
   assert.strictEqual(cross.title, '目前帳號快用完，要接力到「Codex · Plus」嗎？');
   assert.strictEqual(cross.confirm, '確認切換，先交接對話');
   assert.match(cross.msg, /交接摘要/);
   assert.match(cross.msg, /已交接/);
-  const same = g.relayAskText({ from: { name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider: 'claude', name: 'Claude · 公司', fullest: { label: '5 小時', pct: 20 } } });
+  const same = g.relayAskText({ from: { provider: 'claude', name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider: 'claude', name: 'Claude · 公司', fullest: { label: '5 小時', pct: 20 } } });
   assert.strictEqual(same.title, '目前帳號快用完，要接力到「Claude · 公司」嗎？');
   assert.strictEqual(same.confirm, '確認切換，先壓縮準備');
   assert.match(same.msg, /壓縮/);
@@ -274,7 +274,37 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.deepStrictEqual(g.queueMoved(list, 'a', -1).map((i) => i.id), ['a', 'b', 'c'], 'the ends stay');
   assert.deepStrictEqual(list.map((i) => i.id), ['a', 'b', 'c'], 'the list handed in is not changed');
   // the editor and the one-line quota card are wired to the queue, not the old account list alone
-  for (const needle of ['接力佇列', '可加入佇列', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接']) {
+  // Copilot (2026-12-11): the exhausted toast names the target, cross back to Claude is a handoff
+  const ex = g.relayAskText({ from: { provider: 'copilot', name: 'Copilot · Free', exhausted: true, pct: null }, to: { provider: 'claude', name: 'Claude · 公司', fullest: { label: '5 小時', pct: 20 } } });
+  assert.strictEqual(ex.title, '「Copilot · Free」額度用完了，要接力到「Claude · 公司」嗎？');
+  assert.strictEqual(ex.confirm, '確認切換，先交接對話');
+  assert.match(ex.msg, /額度用完/);
+  assert.ok(!/null%/.test(ex.msg), 'no invented percentage for Copilot');
+  const toCp = g.relayAskText(due('copilot', 'Copilot · Free'));
+  assert.strictEqual(toCp.title, '目前帳號快用完，要接力到「Copilot · Free」嗎？');
+  assert.match(toCp.msg, /額度未知/);
+  assert.strictEqual(g.relayDoneText({ kind: 'switch', to: { provider: 'copilot', name: 'Copilot · Pro' }, result: {} }), '已接力到「Copilot · Pro」');
+  for (const needle of ['接力佇列', '可加入佇列', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
+    "title: 'Copilot'", 'npm install -g @github/copilot', "['Copilot', 'term']", 'Copilot 工具白名單', '自動選模型']) {
     assert.ok(page.includes(needle), 'page has: ' + needle);
   }
+});
+
+// the new-conversation provider choice (2026-12-11): Claude / Codex / Copilot, the queue's
+// current item as the default, a hand pick winning over it
+test('home provider: queue position decides, hand pick wins, Copilot is a choice', () => {
+  const a = page.indexOf("let homeDraft"), b = page.indexOf('const provWord', a);
+  assert.ok(a > 0 && b > a, 'the home provider state is there');
+  const line = page.slice(b, page.indexOf('\n', b));
+  const g = { features: { defaultProvider: 'copilot' } };
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + line + '\n;this.homeProv = homeProv; this.provWord = provWord; this.pick = (v) => { homeProvider = v; };', g);
+  assert.strictEqual(g.homeProv(), 'copilot', 'queue sits on Copilot: new conversations are Copilot');
+  assert.strictEqual(g.provWord(g.homeProv()), 'Copilot');
+  g.pick('');
+  assert.strictEqual(g.homeProv(), '', 'hand-picked Claude wins');
+  g.pick('codex');
+  assert.strictEqual(g.provWord(g.homeProv()), 'Codex');
+  g.features.defaultProvider = 'claude'; g.pick(null);
+  assert.strictEqual(g.homeProv(), '');
 });
