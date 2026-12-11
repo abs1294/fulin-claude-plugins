@@ -1140,7 +1140,7 @@ function createServer(token, port, deps = {}) {
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
-        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.effectiveMode(c); s.modeDefault = s.mode; s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; s.keepOn = !!c.keepOn; } }   // modeDefault kept equal for a page that still reads it (2026-12-11)
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.effectiveMode(c); s.modeDefault = s.mode; s.modeInherited = channels.inheritsMode(c); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; s.keepOn = !!c.keepOn; } }   // modeDefault kept equal for a page that still reads it (2026-12-11)
         if (hidden.has(s.sessionId)) s.hidden = true;
         if (pinned.has(s.sessionId)) s.pinned = true;
         // its fixed name, when the board gives it one (the ID button copies it)

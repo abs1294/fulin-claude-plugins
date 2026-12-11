@@ -9773,7 +9773,7 @@ function drawHeadNow() {
     who.append(titled(s), line);
   } else if (s.owner === 'board') {
     const mode = s.mode || 'default', M = MODE_TEXT[mode] || ['核可模式：' + mode, 'Claude Code 的核可模式是 ' + mode];   /* s.mode alone, as above: one source for the mode shown (2026-12-11) */
-    const md = el('div', 's mode' + (mode === 'default' || mode === 'plan' ? '' : ' loose'), M[0] + (s.mode ? '' : '（依這台電腦的 Claude Code 設定）')); md.title = M[1] + '。這是 Claude Code 自己的設定（permissions.defaultMode），看板沿用它，不在這裡改。'; md.id = 'modeLine';
+    const md = el('div', 's mode' + (mode === 'default' || mode === 'plan' ? '' : ' loose'), M[0] + (s.modeInherited ? '（依這台電腦的 Claude Code 設定）' : '')); md.title = M[1] + '。這是 Claude Code 自己的設定（permissions.defaultMode），看板沿用它，不在這裡改。'; md.id = 'modeLine';
     // state on the left, permission mode on the right, on one line (they wrap to two when the window is narrow)
     // model and effort: what it was set to here, else what its process reported, else Claude Code's default
     const line = el('div', 'sline'); line.append(sub, md);

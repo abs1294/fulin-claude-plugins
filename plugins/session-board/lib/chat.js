@@ -1377,6 +1377,9 @@ class Channels {
     let d = ''; try { d = String(this.defaultMode() || ''); } catch (e) {}
     return c.mode || d || 'default';
   }
+  // Whether that mode is only the computer's default, its process not having said one yet (2026-12-11): the
+  // page adds 「依這台電腦的 Claude Code 設定」 then - effectiveMode is never empty, so the page cannot tell by itself.
+  inheritsMode(c) { return !this.bypasses(c) && !c.mode; }
   // A command of the board's own to an idle process (/rename): your draft, what you ran with "!" and what is unread are left
   // as they are, and its result is no reply.
   quietly(sid, text) {

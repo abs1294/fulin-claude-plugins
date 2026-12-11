@@ -380,6 +380,9 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.match(g.provModeText('codex', 'bypassPermissions')[1], /做不到全碟放行/);
   assert.ok(!/要連網或碰資料夾外也不先問|全部不問.{0,4}才放寬/.test(page), 'no promise Codex cannot keep');
   assert.ok(!page.includes('modeDefault'), 'the mode shown is s.mode alone, no second source');
+  // s.mode is never empty now, so the 「computer setting」 note goes by its own flag (2026-12-11)
+  assert.ok(page.includes("s.modeInherited ? '（依這台電腦的 Claude Code 設定）'"), 'the inherited-mode note is shown by modeInherited');
+  assert.ok(!page.includes("s.mode ? '' : '（依這台電腦"), 'not by an s.mode that is never empty');
   assert.ok(page.includes("provModeText(s.provider, s.mode || 'default')"), 'provModeText reads s.mode');
   assert.ok(page.includes('Codex「全部不問」也仍只限這個資料夾'), 'settings says the same as the title line');
   // the install hint joined to what follows does not double its full stop

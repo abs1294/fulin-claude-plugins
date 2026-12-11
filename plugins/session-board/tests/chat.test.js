@@ -603,10 +603,13 @@ test('effectiveMode: bypass, else its own mode, else the computer default, else 
   const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null, defaultMode: () => dm });
   const c = ch.create(d);
   assert.strictEqual(ch.effectiveMode(c), 'plan', 'no mode of its own: the default the page shows is the mode that runs');
+  assert.strictEqual(ch.inheritsMode(c), true, 'the page says it is the computer setting');
   c.mode = 'auto';
   assert.strictEqual(ch.effectiveMode(c), 'auto', 'its process said so: that wins over the default');
+  assert.strictEqual(ch.inheritsMode(c), false);
   c.skipPermissions = true;
   assert.strictEqual(ch.effectiveMode(c), 'bypassPermissions');
+  c.mode = ''; assert.strictEqual(ch.inheritsMode(c), false, 'bypass is the board\'s own, not the computer setting');
   c.skipPermissions = false; c.mode = ''; dm = '';
   assert.strictEqual(ch.effectiveMode(c), 'default');
   ch.shutdown();
