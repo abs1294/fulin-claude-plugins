@@ -523,14 +523,16 @@ function createServer(token, port, deps = {}) {
   const pageTag = () => { try { const st = fs.statSync(pageFile); return VERSION + ':' + st.size + ':' + Math.round(st.mtimeMs); } catch (e) { return VERSION; } };
   // The account queue (lib/accounts.js): quota figures are cc-statusline's, read per profile; the board
   // only decides which account a conversation process is started under.
-  // Whether Codex is installed, asked at most once a minute (installing it mid-session just starts working)
-  let codexAt = { at: 0, bin: '' };
-  const codexBin = () => { if (Date.now() - codexAt.at > 60000) codexAt = { at: Date.now(), bin: Codex.findCodex() }; return codexAt.bin; };
-  let copilotAt = { at: 0, bin: '' };
-  const copilotBin = () => { if (Date.now() - copilotAt.at > 60000) copilotAt = { at: Date.now(), bin: Copilot.findCopilot() }; return copilotAt.bin; };
+  // Whether a provider CLI is installed, asked at most once a minute (installing it mid-session just
+  // starts working) - one cached wrapper for both, not a copy each (2026-12-11)
+  const cachedBin = (find) => { let at = { at: 0, bin: '' }; return () => { if (Date.now() - at.at > 60000) at = { at: Date.now(), bin: find() }; return at.bin; }; };
+  const codexBin = cachedBin(() => Codex.findCodex());
+  const copilotBin = cachedBin(() => Copilot.findCopilot());
   const accounts = deps.accounts || new Accounts(path.join(DATA_DIR, 'accounts.json'), {
     dataDir: DATA_DIR,
-    quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? path.join(DATA_DIR, 'accounts', a.id) : '')),
+    // the profile folder is accounts.profileDir's to name, not re-spelled here (2026-12-11); the
+    // closure reads `accounts` only once it exists - the constructor never asks for quota
+    quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? accounts.profileDir(a.id) : '')),
     codexInstalled: () => !!codexBin(),   // a Codex queue item is usable only with the CLI there (2026-12-11)
     copilotInstalled: () => !!copilotBin(),   // and a Copilot item likewise; its quota stays unknown
   });
@@ -1952,7 +1954,9 @@ function createServer(token, port, deps = {}) {
         // opened before the file changed sees a different value and reloads
         // itself; otherwise it keeps running old code until someone presses F5
         // (which is how "the links still are not clickable" happened, 2026-11-13).
-        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin() }, copilot: { installed: !!copilotBin() }, defaultProvider: accounts.defaultProvider() }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
+        // features.codex/copilot.installHint: the one install wording (lib/codex.js, lib/copilot.js),
+        // sent to the page so it never hand-writes the npm commands again (2026-12-11)
+        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, defaultProvider: accounts.defaultProvider() }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -2935,7 +2939,9 @@ function createServer(token, port, deps = {}) {
               if (result.failed.length) notices.open({ key: 'relay-handoff', kind: 'limit', title: '接力到「' + due.to.name + '」：' + result.failed.length + ' 個對話沒交接成功', text: result.failed.map((x) => '「' + x.title + '」' + x.why).join('；').slice(0, 500) });
               else notices.close('relay-handoff', 'handed');
             }
-            relayJob = { from: due.from, to: due.to, phase: sw.ok ? 'done' : 'failed', kind: cross ? 'handoff' : 'compact', result, error: sw.ok ? '' : sw.error };
+            // kind as it began (2026-12-11): a same-CLI label switch is 'switch' when done too, not
+            // rewritten to 'compact' - the page's done words go by it
+            relayJob = { from: due.from, to: due.to, phase: sw.ok ? 'done' : 'failed', kind: cross ? 'handoff' : compact ? 'compact' : 'switch', result, error: sw.ok ? '' : sw.error };
             fresh();
           })().catch((e) => { relayJob = { phase: 'failed', error: String((e && e.message) || e) }; });
           return send(res, 200, { ok: true, relayJob });

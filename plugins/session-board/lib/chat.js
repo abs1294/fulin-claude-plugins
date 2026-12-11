@@ -1053,7 +1053,7 @@ class Channels {
     this._endedByHand(c);
     const p = c.proc;
     c.proc = null;
-    c.codexQueue = []; c.turnQueue = [];   // stopped: what waited for the next Codex/Copilot turn does not go by itself
+    c.turnQueue = [];   // stopped: what waited for the next Codex/Copilot turn does not go by itself (the old codexQueue field went with the rename, 2026-12-11)
     c.pending.clear();
     if (c.tasks.size) { c.tasks.clear(); this._emit(c, { type: 'tasks', tasks: [] }); }
     this._settleSoon(c, p);

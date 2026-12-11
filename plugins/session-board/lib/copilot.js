@@ -18,28 +18,15 @@
 // sessionId + exitCode) are NOT in the official docs - they come from independent write-ups of
 // real CLI output (1.0.x), so parsing below is defensive: unknown events show as a tool/status
 // line instead of vanishing, and usage that is not reported stays unknown, never invented.
-const fs = require('fs');
-const path = require('path');
-const Codex = require('./codex');   // skills sync is shared (see syncSkills below)
+const Codex = require('./codex');   // the CLI search, spawn options, string cap and skills sync are shared (2026-12-11)
 
 const BIN = process.env.SESSION_BOARD_COPILOT || 'copilot';
 const INSTALL_HINT = '這台電腦還沒裝 Copilot CLI。安裝：npm install -g @github/copilot，裝好後在終端機打 copilot 登入（免費版也可以），再回來看板。';
 
-// Where the copilot executable is, or '' when it is not installed - same PATH search as Codex,
-// including copilot.cmd on Windows (spawnOpts says it needs a shell).
-function findCopilot(env = process.env, platform = process.platform) {
-  if (BIN.includes('/') || BIN.includes('\\')) { try { fs.accessSync(BIN, fs.constants.X_OK); return BIN; } catch (e) { return ''; } }
-  const dirs = String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
-  const names = platform === 'win32' ? [BIN + '.cmd', BIN + '.exe', BIN + '.bat', BIN] : [BIN];
-  for (const d of dirs) for (const n of names) {
-    const f = path.join(d, n);
-    try { if (fs.statSync(f).isFile()) return f; } catch (e) {}
-  }
-  return '';
-}
-function spawnOpts(bin) {
-  return /\.(cmd|bat)$/i.test(String(bin || '')) ? { shell: true } : {};
-}
+// Where the copilot executable is, or '' when it is not installed - Codex's PATH search, shared
+// (lib/codex.js findBin, including copilot.cmd on Windows; spawnOpts says it needs a shell).
+function findCopilot(env = process.env, platform = process.platform) { return Codex.findBin(BIN, env, platform); }
+const spawnOpts = Codex.spawnOpts;
 
 // Board permission mode -> the --allow-tool whitelist (2026-12-11). plan is the board's read-only
 // mode: reads only, and write/shell/url/memory denied outright (a deny beats any approval the user
@@ -68,7 +55,7 @@ function argsFor(o = {}) {
 const QUOTA_RE = /ai credits|out of credits|credits (?:exhausted|insufficient|remaining)|insufficient (?:credits|quota)|quota (?:exceeded|reached|exhausted)|rate.?limit|usage limit|monthly limit|premium requests? (?:exhausted|used up|limit)|allowance (?:exceeded|exhausted)|billing (?:limit|quota)|額度(?:用完|不足|已滿)|用量(?:上限|用完)/i;
 const isQuotaError = (text) => QUOTA_RE.test(String(text || ''));
 
-const str = (v, n) => (typeof v === 'string' ? v.slice(0, n || 4000) : '');
+const str = Codex.str;   // shared cap (lib/codex.js)
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 
 // Copilot's tool names -> the board's tool words (the page's icons/labels know the Claude ones).

@@ -284,8 +284,10 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.strictEqual(toCp.title, '目前帳號快用完，要接力到「Copilot · Free」嗎？');
   assert.match(toCp.msg, /額度未知/);
   assert.strictEqual(g.relayDoneText({ kind: 'switch', to: { provider: 'copilot', name: 'Copilot · Pro' }, result: {} }), '已接力到「Copilot · Pro」');
+  assert.ok(!page.includes('npm install'), 'no hand-written install command in the page');
+  assert.match(g.relayAskText(due('codex', 'Codex · Plus')).msg, /活著的對話/, 'the handoff words say 活著的對話, as the compact ones do');
   for (const needle of ['接力佇列', '可加入佇列', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
-    "title: 'Copilot'", 'npm install -g @github/copilot', "['Copilot', 'term']", 'Copilot 工具白名單', '自動選模型']) {
+    "title: 'Copilot'", 'installHint', "['Copilot', 'term']", 'Copilot 工具白名單', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
   }
 });

@@ -8,7 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { EventEmitter } = require('events');
+const { fakeProviders } = require('./_fake');   // the fake Claude/Codex, shared (2026-12-11)
 const { Accounts } = require('../lib/accounts');
 const RQ = require('../lib/relayqueue');
 const Handoff = require('../lib/handoff');
@@ -149,58 +149,6 @@ test('switching: to Codex and back, refusals, legacy switchTo keeps the queue in
   assert.strictEqual(noCodex.switchItem('codex:plus').ok, false, 'uninstalled Codex cannot be switched to');
 });
 
-// A fake Claude (stream-json in, assistant+result out) and a fake Codex (JSONL out) behind one spawn,
-// told apart by the binary name - the shape Channels really drives.
-function fakeProviders(o = {}) {
-  const calls = { claude: [], codex: [] };
-  const spawn = (bin, args, opts) => {
-    const p = new EventEmitter(); p.pid = 5000 + calls.claude.length + calls.codex.length;
-    p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
-    p.kill = () => { p.killed = true; setImmediate(() => p.emit('exit', null)); };
-    p.unref = () => {};
-    if (String(bin).includes('codex')) {
-      let input = '';
-      p.stdin = new EventEmitter();
-      p.stdin.write = (s) => { input += s; };
-      p.stdin.end = (s) => {
-        if (s) input += s;
-        calls.codex.push({ bin, args, cwd: opts.cwd, input });
-        setImmediate(() => {
-          for (const e of [
-            { type: 'thread.started', thread_id: 'th-' + calls.codex.length },
-            { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: '接到了，我先確認進度。' } },
-            { type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } },
-          ]) p.stdout.emit('data', JSON.stringify(e) + '\n');
-          p.emit('exit', 0);
-        });
-      };
-      return p;
-    }
-    const sidAt = Math.max(args.indexOf('--session-id'), args.indexOf('--resume'));
-    const sid = sidAt >= 0 ? args[sidAt + 1] : '';
-    p.stdin = Object.assign(new EventEmitter(), {
-      written: [],
-      write(s) {
-        const m = JSON.parse(s); this.written.push(m);
-        const text = m.message && m.message.content && m.message.content[0] && m.message.content[0].text || '';
-        calls.claude.push({ sid, text });
-        setImmediate(() => {
-          if (o.failSummaryFor && text.includes('交接摘要') && o.failSummaryFor(sid)) {
-            p.stdout.emit('data', JSON.stringify({ type: 'result', is_error: true, result: '額度用完了', session_id: sid }) + '\n');
-          } else {
-            const reply = text.includes('交接摘要') ? '交接摘要：目標是做完佇列，決定用統一佇列，下一步寫測試，改了 lib/accounts.js。' : '好。';
-            p.stdout.emit('data', JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: reply }] }, session_id: sid }) + '\n');
-            p.stdout.emit('data', JSON.stringify({ type: 'result', subtype: 'success', result: reply, session_id: sid }) + '\n');
-          }
-        });
-        return true;
-      },
-      end() { setImmediate(() => p.emit('exit', 0)); },
-    });
-    return p;
-  };
-  return { spawn, calls };
-}
 const settle = () => new Promise((r) => setImmediate(r));
 
 test('handoff integration: summary turn, Codex continuation, original marked, fallback when the summary fails', async () => {

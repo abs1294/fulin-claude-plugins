@@ -181,6 +181,9 @@ test('a new conversation defaults to the queue position; naming a provider by ha
   const s = await ask('/api/sessions');
   assert.strictEqual(s.json.features.defaultProvider, 'copilot');
   assert.strictEqual(s.json.features.copilot.installed, true);
+  // the install hints ride in features (2026-12-11): lib/codex.js / lib/copilot.js hold the one wording
+  assert.match(s.json.features.codex.installHint, /npm install -g @openai\/codex/);
+  assert.match(s.json.features.copilot.installHint, /npm install -g @github\/copilot/);
   const handed = s.json.sessions.find((x) => x.handedOff);
   assert.ok(handed, 'the handed-off mark reaches the session list');
 });

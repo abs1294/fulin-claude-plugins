@@ -7,8 +7,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { EventEmitter } = require('events');
 const { tmpDir } = require('./_tmp');
+const { fakeCli, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
 const Copilot = require('../lib/copilot');
 const { Channels } = require('../lib/chat');
 
@@ -92,24 +92,8 @@ test('syncSkills: personal + plugin skills land in ~/.agents/skills (Copilot rea
   assert.strictEqual(fs.readFileSync(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'utf8'), 'hand-written, keep me');
 });
 
-// A fake copilot: records argv + stdin, then plays the given JSONL lines and exits.
-function fakeCopilot(script) {
-  const calls = [];
-  const spawn = (bin, args, opts) => {
-    const p = new EventEmitter();
-    p.pid = 5252 + calls.length;
-    p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
-    let input = '';
-    p.stdin = new EventEmitter();
-    p.stdin.write = (s) => { input += s; };
-    p.stdin.end = (s) => { if (s) input += s; calls.push({ bin, args, cwd: opts.cwd, input }); setImmediate(() => script(p, calls.length)); };
-    p.kill = () => { p.killed = true; setImmediate(() => p.emit('exit', null)); };
-    return p;
-  };
-  return { spawn, calls };
-}
-const lines = (p, evs) => { for (const e of evs) p.stdout.emit('data', JSON.stringify(e) + '\n'); };
-const noSync = () => ({ synced: [], skipped: [], errors: [] });
+// A fake copilot: tests/_fake.js fakeCli, playing the given JSONL lines and exiting.
+const fakeCopilot = (script) => fakeCli(script, 5252);
 
 test('a copilot conversation: first turn makes the session, second resumes it, usage unknown, log kept', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
@@ -216,37 +200,26 @@ test('copilot not installed, pictures, queue while busy, stop, and a quota error
 test('handoff both ways: Copilot -> Codex and Codex -> Copilot carry a summary', async () => {
   const Handoff = require('../lib/handoff');
   const d = tmp(), file = path.join(d, 'channels.json');
-  const inputs = { copilot: [], codex: [] };
-  const spawn = (bin, args, opts) => {
-    const who = String(bin).includes('copilot') ? 'copilot' : 'codex';
-    const p = new EventEmitter(); p.pid = 6000 + inputs.copilot.length + inputs.codex.length;
-    p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
-    let input = '';
-    p.stdin = new EventEmitter();
-    p.stdin.write = (s) => { input += s; };
-    p.stdin.end = (s) => {
-      if (s) input += s;
-      inputs[who].push(input);
-      setImmediate(() => {
-        const summary = input.includes('交接摘要') && input.includes('請只回覆');
-        if (who === 'copilot') lines(p, [
-          { type: 'session.start', data: { sessionId: 'cp-h' } },
-          { type: 'assistant.message', data: { content: summary ? '交接摘要：Copilot 做到一半' : 'Copilot 接到了' } },
-          { type: 'result', sessionId: 'cp-h', exitCode: 0 },
-        ]);
-        else lines(p, [
-          { type: 'thread.started', thread_id: 'th-h' },
-          { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: summary ? '交接摘要：Codex 做到一半' : 'Codex 接到了' } },
-          { type: 'turn.completed', usage: {} },
-        ]);
-        p.emit('exit', 0);
-      });
-    };
-    p.kill = () => setImmediate(() => p.emit('exit', null));
-    return p;
-  };
+  // one fake CLI for both, told apart by the binary it was spawned as (tests/_fake.js, 2026-12-11);
+  // its calls are recorded as each turn is spawned, so what was sent can be read straight after
+  const fake = fakeCli((p, n, call) => {
+    const who = String(call.bin).includes('copilot') ? 'copilot' : 'codex';
+    const summary = call.input.includes('交接摘要') && call.input.includes('請只回覆');
+    if (who === 'copilot') lines(p, [
+      { type: 'session.start', data: { sessionId: 'cp-h' } },
+      { type: 'assistant.message', data: { content: summary ? '交接摘要：Copilot 做到一半' : 'Copilot 接到了' } },
+      { type: 'result', sessionId: 'cp-h', exitCode: 0 },
+    ]);
+    else lines(p, [
+      { type: 'thread.started', thread_id: 'th-h' },
+      { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: summary ? '交接摘要：Codex 做到一半' : 'Codex 接到了' } },
+      { type: 'turn.completed', usage: {} },
+    ]);
+    p.emit('exit', 0);
+  }, 6000);
+  const inputs = (who) => fake.calls.filter((c) => String(c.bin).includes(who)).map((c) => c.input).join('\n');
   const ch = new Channels(file, {
-    spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync,
+    spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync,
     codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d,
   });
   const cp = ch.create(d, undefined, { provider: 'copilot', title: 'Copilot 的事' });
@@ -257,7 +230,7 @@ test('handoff both ways: Copilot -> Codex and Codex -> Copilot carry a summary',
     recentOf: (conv) => conv.log || [],
   }, { toProvider: 'codex', fromProvider: 'copilot', fromWord: 'Copilot', toWord: 'Codex', pollMs: 1 });
   assert.deepStrictEqual([r1.handed.length, r1.failed.length], [1, 0]);
-  assert.match(inputs.codex.join('\n'), /交接摘要：Copilot 做到一半/, 'the Codex continuation got the Copilot summary');
+  assert.match(inputs('codex'), /交接摘要：Copilot 做到一半/, 'the Codex continuation got the Copilot summary');
   assert.strictEqual(cp.handedOff.toProvider, 'codex');
 
   const cx = ch.create(d, undefined, { provider: 'codex', title: 'Codex 的事' });
@@ -269,7 +242,7 @@ test('handoff both ways: Copilot -> Codex and Codex -> Copilot carry a summary',
   }, { toProvider: 'copilot', fromProvider: 'codex', fromWord: 'Codex', toWord: 'Copilot', pollMs: 1 });
   assert.strictEqual(r2.failed.length, 0);
   assert.ok(r2.handed.some((h) => h.sid === cx.sessionId), 'the Codex conversation was handed over');
-  assert.match(inputs.copilot.join('\n'), /交接摘要：Codex 做到一半/, 'the Copilot continuation got the Codex summary');
+  assert.match(inputs('copilot'), /交接摘要：Codex 做到一半/, 'the Copilot continuation got the Codex summary');
   assert.strictEqual(ch.get(r2.handed.find((h) => h.sid === cx.sessionId).toSessionId).provider, 'copilot');
   ch.shutdown();
 });

@@ -13,10 +13,10 @@
 // need a privilege) falls back to a copy for files, and is reported, so the page can say the copy will not
 // follow later changes.
 const crypto = require('crypto');
-const RQ = require('./relayqueue');   // the unified relay queue model (2026-12-11): Claude + Codex + Copilot in one user-assembled queue
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const RQ = require('./relayqueue');   // the unified relay queue model (2026-12-11): Claude + Codex + Copilot in one user-assembled queue
 
 // The key cc-statusline stamps on a usage record to say which account ran it (2026-12-10): the first 12
 // characters of the md5 (base64) of the account's config dir. Both sides hash path.resolve() of the dir -
@@ -251,6 +251,13 @@ class Accounts {
     this._save();
     return true;
   }
+  // the relay target as relayDue reports it, whichever trigger asked (2026-12-11: the two triggers
+  // built this object twice, word for word). id keeps its 0.61 meaning for a Claude target (the
+  // account id); itemId is the queue position either way.
+  _relayTo(to) {
+    const av = this.availability(to);
+    return { id: to.provider === 'claude' ? to.accountId : to.id, itemId: to.id, provider: to.provider, accountId: to.accountId, name: RQ.displayOf(to), label: to.label, status: av.status, quotaKnown: av.quotaKnown, fullest: av.fullest };
+  }
   relayDue() {
     const curItem = this.currentItem();
     if (!curItem) return null;
@@ -260,10 +267,9 @@ class Accounts {
     if (ex && ex.itemId === curItem.id && this.state.snoozedExhausted !== ex.itemId + ':' + ex.at) {
       const to = this.nextItem();
       if (!to) return null;
-      const av = this.availability(to);
       return {
         from: { id: curItem.provider === 'claude' ? curItem.accountId : curItem.id, itemId: curItem.id, provider: curItem.provider, name: RQ.displayOf(curItem), display: RQ.displayOf(curItem), pct: null, label: '額度', resetsAt: 0, exhausted: true, why: ex.why || '', at: ex.at },
-        to: { id: to.provider === 'claude' ? to.accountId : to.id, itemId: to.id, provider: to.provider, accountId: to.accountId, name: RQ.displayOf(to), label: to.label, status: av.status, quotaKnown: av.quotaKnown, fullest: av.fullest },
+        to: this._relayTo(to),
         threshold: this.state.threshold,
       };
     }
@@ -276,11 +282,9 @@ class Accounts {
     if (this.state.snoozed[cur.id] === full.resetsAt) return null;
     const to = this.nextItem();
     if (!to) return null;
-    const av = this.availability(to);
     return {
       from: { id: cur.id, itemId: curItem.id, provider: 'claude', name: cur.name, display: RQ.displayOf(curItem), pct: full.pct, label: full.label, resetsAt: full.resetsAt },
-      // id keeps its 0.61 meaning for a Claude target (the account id); itemId is the queue position either way
-      to: { id: to.provider === 'claude' ? to.accountId : to.id, itemId: to.id, provider: to.provider, accountId: to.accountId, name: RQ.displayOf(to), label: to.label, status: av.status, quotaKnown: av.quotaKnown, fullest: av.fullest },
+      to: this._relayTo(to),
       threshold: this.state.threshold,
     };
   }

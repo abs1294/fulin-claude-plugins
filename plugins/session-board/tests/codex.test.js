@@ -7,8 +7,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { EventEmitter } = require('events');
 const { tmpDir } = require('./_tmp');
+const { fakeCli, lines } = require('./_fake');   // the fake process, shared (2026-12-11)
 const Codex = require('../lib/codex');
 const { Channels } = require('../lib/chat');
 
@@ -72,23 +72,8 @@ test('syncSkills: copies user + plugin skills, resolves plugin root, never overw
   assert.deepStrictEqual(Codex.syncSkills(home).synced, ['fromplug']);
 });
 
-// A fake codex: records argv + stdin, then plays the given JSONL lines and exits.
-function fakeCodex(script) {
-  const calls = [];
-  const spawn = (bin, args, opts) => {
-    const p = new EventEmitter();
-    p.pid = 4242 + calls.length;
-    p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
-    let input = '';
-    p.stdin = new EventEmitter();
-    p.stdin.write = (s) => { input += s; };
-    p.stdin.end = (s) => { if (s) input += s; calls.push({ bin, args, cwd: opts.cwd, input }); setImmediate(() => script(p, calls.length)); };
-    p.kill = () => { p.killed = true; setImmediate(() => p.emit('exit', null)); };
-    return p;
-  };
-  return { spawn, calls };
-}
-const lines = (p, evs) => { for (const e of evs) p.stdout.emit('data', JSON.stringify(e) + '\n'); };
+// A fake codex: tests/_fake.js fakeCli, playing the given JSONL lines and exiting.
+const fakeCodex = (script) => fakeCli(script, 4242);
 
 test('a codex conversation: first turn makes the thread, second resumes it, usage and log kept', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');

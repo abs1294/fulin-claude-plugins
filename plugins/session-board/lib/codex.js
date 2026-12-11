@@ -23,21 +23,24 @@ const os = require('os');
 const BIN = process.env.SESSION_BOARD_CODEX || 'codex';
 const INSTALL_HINT = '這台電腦還沒裝 Codex CLI。安裝：npm install -g @openai/codex，裝好後在終端機打 codex 登入，再回來看板。';
 
-// Where the codex executable is, or '' when it is not installed. PATH is
+// Where a provider CLI's executable is, or '' when it is not installed. PATH is
 // searched by hand (no shell) so a missing install is known before a
 // conversation is opened, not after the first message fails. On Windows the
-// npm install is codex.cmd, which spawn cannot run without a shell - the
-// caller gets the .cmd path and spawnOpts() says how to run it.
-function findCodex(env = process.env, platform = process.platform) {
-  if (BIN.includes('/') || BIN.includes('\\')) { try { fs.accessSync(BIN, fs.constants.X_OK); return BIN; } catch (e) { return ''; } }
+// npm install is a .cmd, which spawn cannot run without a shell - the caller
+// gets the .cmd path and spawnOpts() says how to run it. Shared with Copilot
+// (lib/copilot.js): the two searches were word for word the same, and one copy
+// is the one that stays right when Windows naming changes (2026-12-11).
+function findBin(bin, env = process.env, platform = process.platform) {
+  if (bin.includes('/') || bin.includes('\\')) { try { fs.accessSync(bin, fs.constants.X_OK); return bin; } catch (e) { return ''; } }
   const dirs = String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
-  const names = platform === 'win32' ? [BIN + '.cmd', BIN + '.exe', BIN + '.bat', BIN] : [BIN];
+  const names = platform === 'win32' ? [bin + '.cmd', bin + '.exe', bin + '.bat', bin] : [bin];
   for (const d of dirs) for (const n of names) {
     const f = path.join(d, n);
     try { if (fs.statSync(f).isFile()) return f; } catch (e) {}
   }
   return '';
 }
+function findCodex(env = process.env, platform = process.platform) { return findBin(BIN, env, platform); }
 // A .cmd/.bat can only be started through cmd.exe; arguments then go through
 // its quoting, which is why the prompt itself travels on stdin, never argv.
 function spawnOpts(bin) {
@@ -64,6 +67,7 @@ function argsFor(o = {}) {
   return args;
 }
 
+// a string field of an event, capped; anything else is '' (shared with lib/copilot.js, 2026-12-11)
 const str = (v, n) => (typeof v === 'string' ? v.slice(0, n || 4000) : '');
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 
@@ -174,4 +178,4 @@ function syncSkills(homeDir = os.homedir()) {
   return report;
 }
 
-module.exports = { BIN, INSTALL_HINT, findCodex, spawnOpts, sandboxFor, argsFor, normalize, syncSkills, skillSources };
+module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnOpts, str, sandboxFor, argsFor, normalize, syncSkills, skillSources };
