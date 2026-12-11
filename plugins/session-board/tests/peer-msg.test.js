@@ -29,9 +29,22 @@ const L = [
   { type: 'user', uuid: id(), sessionId: SID, timestamp: ts(3), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '{"success":true}' }] } },
   peer(4, 'Gone-12345678', '一個不在看板上的對話。'),
   peer(5, '', '沒有名字的。'),
+  // a reply naming conversations (asked 2026-12-11: "Supplier_Code-033526d5" in a reply - a button to go to it)
+  { type: 'assistant', uuid: id(), sessionId: SID, timestamp: ts(6), message: { id: 'm2', role: 'assistant', content: [{ type: 'text', text: [
+    '這顆是碳排那個對話（Supplier_Code-6fb9c6eb）提交的。',
+    '',
+    '不是它的：x-6fb9c6eb、abc-6fb9c6ebx、commit 6fb9c6e，還有這個對話自己 work-11111111。',
+  ].join('\n') }] } },
+  // (one set of buttons per conversation in a message: the one in code in a message of its own)
+  { type: 'assistant', uuid: id(), sessionId: SID, timestamp: ts(7), message: { id: 'm3', role: 'assistant', content: [{ type: 'text', text: '- 寫在程式碼裡：`Supplier_Code-6fb9c6eb` 也一樣' }] } },
+  // the end of an English sentence ("see X.") is fine; a file named after it is not it
+  { type: 'assistant', uuid: id(), sessionId: SID, timestamp: ts(8), message: { id: 'm4', role: 'assistant', content: [{ type: 'text', text: 'It was committed by Supplier_Code-6fb9c6eb.' }] } },
+  { type: 'assistant', uuid: id(), sessionId: SID, timestamp: ts(9), message: { id: 'm5', role: 'assistant', content: [{ type: 'text', text: 'A file: Supplier_Code-6fb9c6eb.jsonl only' }] } },
+  // its name in the text and code that only has the same 8: the button by the name, at the end of the line - not by that code
+  { type: 'assistant', uuid: id(), sessionId: SID, timestamp: ts(10), message: { id: 'm6', role: 'assistant', content: [{ type: 'text', text: '分支 `fix-6fb9c6eb` 是 Supplier_Code-6fb9c6eb 開的' }] } },
 ];
 fs.writeFileSync(path.join(CLAUDE, 'projects', 'work', SID + '.jsonl'), L.map((x) => JSON.stringify(x)).join('\n') + '\n');
-fs.writeFileSync(path.join(CLAUDE, 'projects', 'sc', SID2 + '.jsonl'), JSON.stringify({ type: 'user', uuid: 'v1', sessionId: SID2, timestamp: ts(0), message: { role: 'user', content: '統一分頁' } }) + '\n');
+fs.writeFileSync(path.join(CLAUDE, 'projects', 'sc', SID2 + '.jsonl'), JSON.stringify({ type: 'user', uuid: 'v1', sessionId: SID2, cwd: OTHER, timestamp: ts(0), message: { role: 'user', content: '統一分頁' } }) + '\n');
 
 const { execSync } = require('child_process');
 const test = require('node:test');
@@ -79,6 +92,21 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('a m
     await p.waitForFunction((sid) => location.hash === '#' + sid, SID2, { timeout: 10000 }).catch(() => {});
     const went = await p.evaluate(() => location.hash);
     check(went === '#' + SID2, '前往對話 opens the other conversation', went);
+    // a conversation named in a reply: a button beside it to go to it; not for what only looks like one, nor this one
+    await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN + '#' + SID, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('#col .msg.assistant .rsm', { timeout: 20000 }).catch(() => {}); await p.waitForTimeout(800);
+    const named = await p.evaluate(() => [...document.querySelectorAll('#col .msg.assistant p, #col .msg.assistant li')].filter((b) => /6fb9c6eb|11111111/.test(b.textContent)).map((b) => ({ text: b.textContent.slice(0, 30), btn: [...b.querySelectorAll('.rsm button')].map((x) => x.textContent), afterCode: !!(b.querySelector('code') && b.querySelector('code').nextSibling && b.querySelector('code').nextSibling.classList && b.querySelector('code').nextSibling.classList.contains('rsm')), last: !!(b.lastElementChild && b.lastElementChild.classList.contains('rsm')) })));
+    // (the "→" of a button's label is drawn as an arrow: ICON_START)
+    check(named.length === 6, 'six blocks naming ids', named);
+    check(named[0] && named[0].btn.join() === '前往對話', 'a name in running text: a button to go to it', named[0]);
+    check(named[1] && named[1].btn.length === 0, 'only "-" and 8 of its id, another id, a commit, this conversation itself: none', named[1]);
+    check(named[2] && named[2].btn.join() === '前往對話' && named[2].afterCode, 'a name in code: the button right after it', named[2]);
+    check(named[3] && named[3].btn.join() === '前往對話', 'at the end of a sentence, before its full stop', named[3]);
+    check(named[4] && named[4].btn.length === 0, 'a file named after it: none', named[4]);
+    check(named[5] && named[5].btn.join() === '前往對話' && !named[5].afterCode && named[5].last, 'code with only the same 8: the button by the name (the end of the line), not by that code', named[5]);
+    await p.click('#col .msg.assistant .rsm button >> nth=0');
+    await p.waitForFunction((sid) => location.hash === '#' + sid, SID2, { timeout: 10000 }).catch(() => {});
+    check((await p.evaluate(() => location.hash)) === '#' + SID2, 'its button opens that conversation', await p.evaluate(() => location.hash));
     check(!errs.length, 'no page errors', errs);
     await ctx.close();
   } finally { try { await b.close(); } catch (e) {} try { server.close(); } catch (e) {} }

@@ -2353,7 +2353,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/peer-wake') {
         const text = typeof body.text === 'string' ? body.text.slice(0, 20000) : '';
         if (!text.trim()) return send(res, 400, { ok: false, error: '要給 text' });
-        const alone = (n) => { for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) if (!/[\w.-]/.test(text[i - 1] || ' ') && !/[0-9A-Za-z_.+-]/.test(text[i + n.length] || ' ')) return true; return false; };
+        const alone = (n) => { for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) if (!/[\w.-]/.test(text[i - 1] || ' ') && !/^(?:[0-9A-Za-z_+-]|\.[0-9A-Za-z_])/.test(text.slice(i + n.length, i + n.length + 2))) return true; return false; };   // (a "." after it ends a sentence; not one before an extension)
         const hits = channels.list().map((c) => ({ c, name: codeOf(c.sessionId) })).filter((x) => x.name && alone(x.name)).slice(0, 5);
         const found = hits.map((hit) => {
           const c = hit.c, at = { name: hit.name, sessionId: c.sessionId };
@@ -3414,7 +3414,8 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/past/which') {
         const found = Past.which(S.DEFAULTS.projectsDir, Array.isArray(body.ids) ? body.ids : []);
         const open = new Set(sessions().map((s) => s.sessionId));
-        for (const v of Object.values(found)) v.open = open.has(v.sessionId);
+        // and its name, as the board and Claude Code call it (for a name written in a page: index.html NAME_END)
+        for (const v of Object.values(found)) { v.open = open.has(v.sessionId); try { v.name = Codes.kept(config.value, v.sessionId, config.setValue) || Codes.fixed(v.sessionId, v.cwd) || ''; } catch (e) { v.name = ''; } }
         return send(res, 200, { ok: true, found });
       }
       // Open a conversation that is not open now: in a terminal window, or on the board.

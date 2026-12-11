@@ -2281,6 +2281,8 @@ test('old conversations: listed, opened on the board or in a terminal', WIN_ONLY
   assert.deepStrictEqual(Object.keys(w.json.found).sort(), [PAST, T1, 'abcdef12'].sort(), 'whole ids and a short one that fits one; "00000000" fits four: none');
   assert.deepStrictEqual([w.json.found[PAST].open, w.json.found[T1].open, w.json.found.abcdef12.sessionId], [false, true, LONE]);
   assert.strictEqual(w.json.found[PAST].cwd, WORK, 'its folder, from its record');
+  assert.strictEqual(w.json.found[PAST].name, require('../lib/codes').fixed(PAST, WORK), 'its name, as the board and Claude Code call it (a name written in a page gets a button: index.html NAME_END)');
+  assert.ok(/^work-[0-9a-f]{8}$/.test(w.json.found[PAST].name), w.json.found[PAST].name);
   assert.strictEqual((await post('/api/past/open', { sessionId: uuid(98) })).status, 404);
   assert.strictEqual((await post('/api/past/open', { sessionId: T1 })).status, 409, 'it is open already');
   const n = did.length;
@@ -3206,7 +3208,8 @@ test('/api/peer-wake: a board conversation asleep is woken by its name, found in
     assert.strictEqual(r.status, 200, r.text);
     assert.deepStrictEqual(r.json.found.map((x) => [x.name, x.sessionId, x.state]), [[name, c.sessionId, 'waking']], 'with Chinese and full-width marks around it');
     assert.ok(c.proc, 'started');
-    for (const text of [name, '跟' + name + '說', '「' + name + '」', '(' + name + ')', 'x ' + name + '\n']) assert.deepStrictEqual(await states(text), [[name, 'up']], 'running: up, not started twice - ' + text);
+    for (const text of [name, '跟' + name + '說', '「' + name + '」', '(' + name + ')', 'x ' + name + '\n', 'tell ' + name + '.']) assert.deepStrictEqual(await states(text), [[name, 'up']], 'running: up, not started twice - ' + text);
+    assert.deepStrictEqual(await states('see ' + name + '.jsonl'), [], 'a file named after it is not it');
     // woken a moment ago and ended again: woken again at once for a message, not after the wait for one that keeps ending
     try { c.proc.kill(); } catch (e) {} c.proc = null;
     assert.deepStrictEqual(await states(name), [[name, 'waking']]);

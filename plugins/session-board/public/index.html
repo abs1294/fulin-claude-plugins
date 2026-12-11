@@ -13058,6 +13058,13 @@ let fileTimer = 0;
 // a tool's output; and a conversation named by its id alone in code - mostly its first 8 characters ("session `1a2b3c4d`").
 // A bare id in code gets buttons only when it is a conversation on this computer, and a short one only when it fits one.
 // `claude --resume` without an id and `claude -c` name no conversation: nothing is added for them.
+// And a conversation named as Claude Code and the board name it, "<its folder>-<the first 8 of its id>" (asked 2026-12-11:
+// "Supplier_Code-033526d5" in a reply should have a button to go to it): any "-" and 8 of an id is looked up by those 8,
+// and the board says the name of the one it is (/api/past/which: name); a button only where that whole name is written,
+// standing on its own (nothing of a name just before or after it, as server.js /api/peer-wake finds them) - not worked
+// out here from the text: names hold almost anything (review 2026-12-11), and a commit or other id is not one.
+const NAME_END = /-([0-9a-f]{8})(?![0-9A-Za-z_+-]|\.[0-9A-Za-z_])/gi;   // (a "." after it ends a sentence: "see X."; not one before an extension)
+const standsAlone = (text, n) => { const t = String(text || '').toLowerCase(), k = String(n || '').toLowerCase(); if (!k) return false; for (let i = t.indexOf(k); i >= 0; i = t.indexOf(k, i + 1)) if (!/[\w.-]/.test(t[i - 1] || ' ') && !/^(?:[0-9a-z_+-]|\.[0-9a-z_])/.test(t.slice(i + k.length, i + k.length + 2))) return true; return false; };
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const RESUME_RE = new RegExp('\\bclaude(?:\\.exe)?(?:\\s+(?!--resume\\b|-r\\b)[^\\s`]+){0,6}\\s+(?:--resume|-r)\\s+["\']?(' + UUID + ')', 'gi');
 const LONE_ID = new RegExp('^(?:[0-9a-f]{8}|' + UUID + ')$', 'i');
@@ -13071,17 +13078,21 @@ async function resumeButtons(root) {
   // where each id is written: the block it is in (buttons go at its end; a code block's go below it)
   const at = new Map();   // block -> Map of id written in it -> the code it is written in (the buttons go right after that), or null
   const blockOf = (n) => { const b = n.closest(BLOCKS) || root; return b.tagName === 'PRE' && b.closest('.cw') ? b.closest('.cw') : b; };
-  const add = (key, node, code) => { const b = blockOf(node); if (!at.has(b)) at.set(b, new Map()); const k = key.toLowerCase(), m = at.get(b); if (!m.has(k) || (!m.get(k) && code)) m.set(k, code || null); };
+  const add = (key, node, code) => { const b = blockOf(node); if (!at.has(b)) at.set(b, new Map()); const k = key.toLowerCase(), m = at.get(b); if (!m.has(k) || (!m.get(k) && code)) m.set(k, code || null); return b; };
+  // block -> the ids found only as the end of a name there: a button only if the conversation's name is written there
+  const byName = new Map(), plain = new Map();
+  const mark = (map, b, k) => { if (!map.has(b)) map.set(b, new Set()); map.get(b).add(k.toLowerCase()); };
   const blocks = root.matches && root.matches(BLOCKS) ? [root] : [...root.querySelectorAll(BLOCKS)];
   if (!blocks.length) blocks.push(root);
   for (const b of blocks) {
     if (b !== root && b.querySelector('p, li, td, th, pre, blockquote')) continue;   // the innermost blocks only: a list item, not the list around it
     for (const m of (b.textContent || '').matchAll(RESUME_RE)) {
       const code = [...b.querySelectorAll('code')].find((c) => !c.closest('pre') && c.textContent.toLowerCase().includes(m[1].toLowerCase()));
-      add(m[1], b, code);
+      mark(plain, add(m[1], b, code), m[1]);
     }
+    for (const m of (b.textContent || '').matchAll(NAME_END)) mark(byName, add(m[1], b, null), m[1]);   // (which code it is in: known once its name is - below)
   }
-  for (const c of root.querySelectorAll('code')) { const t = c.textContent.trim(); if (LONE_ID.test(t)) add(t, c, c.closest('pre') ? null : c); }
+  for (const c of root.querySelectorAll('code')) { const t = c.textContent.trim(); if (LONE_ID.test(t)) mark(plain, add(t, c, c.closest('pre') ? null : c), t); }
   if (!at.size) return;
   const ask = [...new Set([...at.values()].flatMap((m) => [...m.keys()]))].filter((k) => !knownNow(k));
   for (let i = 0; i < ask.length; i += 20) {   // the board looks up 20 at a time: asked in turns until all are
@@ -13090,8 +13101,15 @@ async function resumeButtons(root) {
     if (!r.ok) return;
     for (const k of part) resumeKnown.set(k, { d: (r.data.found || {})[k] || null, at: Date.now() });
   }
-  for (const [block, keys] of at) for (const [key, code] of keys) {
+  for (const [block, keys] of at) for (const [key, code0] of keys) {
     const x = knownNow(key), d = x && x.d; if (!d) continue;
+    let code = code0;
+    if (byName.has(block) && byName.get(block).has(key) && !(plain.has(block) && plain.get(block).has(key))) {
+      if (!standsAlone(block.textContent, d.name)) continue;   // only "-" and 8 of its id, not its name: a commit, another id
+      if (active && d.sessionId === active) continue;           // this conversation itself
+      // beside the code its whole name is written in, if it is in one (not one that only has the same 8 - review 2026-12-11)
+      code = [...block.querySelectorAll('code')].find((c) => !c.closest('pre') && standsAlone(c.textContent, d.name)) || null;
+    }
     // one set of buttons per conversation in a message or a tool's output: the same one written twice, drawn again, or
     // reached both from the message and from its output opened later (the output's own pass and the message's)
     const scope = block.closest('.tl, .msg') || root;
@@ -13106,7 +13124,7 @@ async function resumeButtons(root) {
     };
     // the main way in looks like one (filled, with an arrow): plain grey buttons beside the text read as decoration.
     // Only the board's (asked 2026-12-02: "只顯示看板接續"); a terminal is still offered in the office's list of old ones.
-    const opts = d.open ? [['→ 打開這個對話', 'board', '它開著：切過去', true]] : [['→ 看板接續', 'board', '在看板裡接續：' + where, true]];
+    const opts = d.open ? [['→ 前往對話', 'board', '它開著：切過去', true]] : [['→ 看板接續', 'board', '在看板裡接續：' + where, true]];
     for (const [label, to, tip, main] of opts) { const b = el('button', 'btn' + (main ? ' primary' : ''), label); b.type = 'button'; b.title = tip; b.addEventListener('click', () => go(to, b)); box.append(b); }
     if (code) code.after(box);   // right beside the command it belongs to
     else if ((block.classList && block.classList.contains('cw')) || block.tagName === 'PRE') block.after(box); else block.append(box);   // below a block of code or output, not inside it
