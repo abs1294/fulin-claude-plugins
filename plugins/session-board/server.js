@@ -43,6 +43,7 @@ const config = require('./lib/config');
 const { readQuota, waitFor, refreshQuota, fileFor: quotaFileFor } = require('./lib/quota');
 const { Accounts } = require('./lib/accounts');   // the account queue: one paid plan used up, then relay (2026-12-10)
 const Relay = require('./lib/relay');
+const Handoff = require('./lib/handoff');   // cross-provider relay: summary + continuation conversation (2026-12-11)
 const Codex = require('./lib/codex');   // the second provider: Codex conversations (2026-12-11)
 // the first page: what this computer has of what the board works with (asked 2026-11-28)
 const Setup = require('./lib/setup');
@@ -521,16 +522,17 @@ function createServer(token, port, deps = {}) {
   const pageTag = () => { try { const st = fs.statSync(pageFile); return VERSION + ':' + st.size + ':' + Math.round(st.mtimeMs); } catch (e) { return VERSION; } };
   // The account queue (lib/accounts.js): quota figures are cc-statusline's, read per profile; the board
   // only decides which account a conversation process is started under.
-  const accounts = deps.accounts || new Accounts(path.join(DATA_DIR, 'accounts.json'), {
-    dataDir: DATA_DIR,
-    quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? path.join(DATA_DIR, 'accounts', a.id) : '')),
-  });
-  let relayJob = null;   // a confirmed relay being prepared: {from,to,phase,done,total,title,result}
-  const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
-    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor() });
   // Whether Codex is installed, asked at most once a minute (installing it mid-session just starts working)
   let codexAt = { at: 0, bin: '' };
   const codexBin = () => { if (Date.now() - codexAt.at > 60000) codexAt = { at: Date.now(), bin: Codex.findCodex() }; return codexAt.bin; };
+  const accounts = deps.accounts || new Accounts(path.join(DATA_DIR, 'accounts.json'), {
+    dataDir: DATA_DIR,
+    quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? path.join(DATA_DIR, 'accounts', a.id) : '')),
+    codexInstalled: () => !!codexBin(),   // a Codex queue item is usable only with the CLI there (2026-12-11)
+  });
+  let relayJob = null;   // a confirmed relay being prepared: {from,to,phase,kind,done,total,title,result}
+  const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
+    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor() });
 
   // Which terminal sessions come back after a restart (lib/keep.js). Only real
   // terminal windows: not background runs, and not a window that is merely
@@ -1081,6 +1083,7 @@ function createServer(token, port, deps = {}) {
         // Opened but nothing sent yet: the page keeps it out of every list (it is shown only to the one typing in it).
         if (s.owner === 'board' && channels.isEmpty) { const c = channels.get(s.sessionId); if (c && channels.isEmpty(c)) s.notStarted = true; if (c && c.draft) { s.draft = c.draft; if (!c.title) s.title = '草稿：' + c.draft.replace(/\s+/g, ' ').trim().slice(0, 40); } if (c && c.stash) { s.stash = c.stash; if (!c.title && !c.draft) s.title = '暫存：' + c.stash.replace(/\s+/g, ' ').trim().slice(0, 40); } const hn = c && channels.held ? channels.held(c) : 0; if (hn) { s.held = hn; if (!c.title && !c.draft && !c.stash) s.title = '還沒送出：' + hn + ' 個附件'; } }
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.handedOff) s.handedOff = c.handedOff; if (c && c.handedFrom) s.handedFrom = c.handedFrom; }   // cross-provider handoff marks, shown in the list (2026-12-11)
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.provider === 'codex') { s.provider = 'codex'; s.codexUsage = c.codexUsage || null; const last = [...(c.log || [])].reverse().find((x) => x.role === 'user'); if (last) { s.lastUser = String(last.text || '').slice(0, 200); s.saidAt = last.ts || s.saidAt; s.activeAt = Math.max(s.activeAt || 0, (c.log[c.log.length - 1] || {}).ts || 0); } } }
         // the schedules it made that are still to come (kept running for them - keptForCrons); a terminal's conversation's
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
@@ -1177,7 +1180,10 @@ function createServer(token, port, deps = {}) {
   const monthly = deps.monthly || new Monthly();
   const statsExtra = (cwd) => ({ windows: channels.modelWindows, limit: (model) => limitFor(cwd, model) });
   const quota = () => readQuota(quotaFileFor(accounts.envFor().configDir));   // gathered by cc-statusline, only read here; the current account's figures
-  const accountsView = () => ({ accounts: accounts.view(), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob });
+  // accounts: the Claude registry (war room, settings); queue/sources/currentItem: the unified relay queue
+  // the user assembled (2026-12-11), with availability and the relay preview worked out server-side
+  const accountsView = () => ({ accounts: accounts.view(), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob,
+    queue: accounts.queueView(), sources: accounts.sourcesView(), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider() });
 
   // ── schedules: what the runner needs from the board ──
   // The mode a session runs in, from the end of its transcript ("bypassPermissions", "auto", …).
@@ -1933,7 +1939,7 @@ function createServer(token, port, deps = {}) {
         // opened before the file changed sees a different value and reloads
         // itself; otherwise it keeps running old code until someone presses F5
         // (which is how "the links still are not clickable" happened, 2026-11-13).
-        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin() } }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
+        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin() }, defaultProvider: accounts.defaultProvider() }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -2260,7 +2266,7 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/quota') {
           // the relay reminder also lives in the bell (kind limit), so a missed toast can be picked up there
           const due = accounts.relayDue();
-          if (due) notices.open({ key: 'account-relay', kind: 'limit', title: '目前帳號快用完，要準備接力嗎？', text: due.from.name + ' ' + due.from.label + '額度已用 ' + due.from.pct + '%，下一個是「' + due.to.name + '」' });
+          if (due) notices.open({ key: 'account-relay', kind: 'limit', title: '目前帳號快用完，要接力到「' + due.to.name + '」嗎？', text: due.from.name + ' ' + due.from.label + '額度已用 ' + due.from.pct + '%，下一個是「' + due.to.name + '」' });
           return send(res, 200, Object.assign(quota(), { wait: waitFor(quotaFileFor(accounts.envFor().configDir)) }, accountsView()));
         }
         // Tokens and API-equivalent cost for a calendar month, all sessions on this machine.
@@ -2857,36 +2863,62 @@ function createServer(token, port, deps = {}) {
         return send(res, r.ok ? 200 : 400, r);
       }
       // The account queue (lib/accounts.js): add {name, plan} / remove id / reorder [ids] / switch id /
-      // threshold n / relay 'confirm'|'snooze'. Confirming a relay compacts the live board conversations
-      // first (lib/relay.js), then switches - lazily, conversations follow on their next message.
+      // threshold n / relay 'confirm'|'snooze'; and the unified relay queue (2026-12-11): queue [items]
+      // (the user-assembled list, validated whole) / switchItem itemId (the popover). Confirming a relay
+      // within Claude compacts the live board conversations first (lib/relay.js), then switches lazily;
+      // crossing to Codex hands each active conversation over with a summary (lib/handoff.js).
       if (p === '/api/accounts') {
         let r;
         if (body.add && typeof body.add === 'object') r = accounts.add(body.add.name, body.add.plan);
         else if (typeof body.remove === 'string') r = accounts.remove(body.remove);
         else if (Array.isArray(body.reorder)) r = accounts.reorder(body.reorder);
         else if (typeof body.switch === 'string') { r = accounts.switchTo(body.switch, 'manual'); if (r.ok) notices.close('account-relay', 'switched'); }
+        else if (Array.isArray(body.queue)) r = accounts.setQueue(body.queue);
+        else if (typeof body.switchItem === 'string') { r = accounts.switchItem(body.switchItem, 'manual'); if (r.ok) notices.close('account-relay', 'switched'); }
         else if (body.threshold !== undefined) r = accounts.setThreshold(body.threshold);
         else if (body.relay === 'snooze') { r = accounts.snooze(); notices.close('account-relay', 'snoozed'); }
         else if (body.relay === 'confirm') {
           const due = accounts.relayDue();
-          if (!due) return send(res, 400, { ok: false, error: '現在沒有可接力的帳號，或額度還沒到門檻' });
-          if (relayJob && relayJob.phase === 'compacting') return send(res, 200, { ok: true, relayJob });
-          relayJob = { from: due.from, to: due.to, phase: 'compacting', done: 0, total: 0, title: '' };
+          if (!due) return send(res, 400, { ok: false, error: '現在沒有可接力的下一個，或額度還沒到門檻' });
+          if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 200, { ok: true, relayJob });
+          const cross = due.to.provider !== 'claude';
+          relayJob = { from: due.from, to: due.to, phase: cross ? 'handing' : 'compacting', kind: cross ? 'handoff' : 'compact', done: 0, total: 0, title: '' };
           notices.close('account-relay', 'confirmed');
           (async () => {
-            const result = await Relay.compactLive({
-              channels,
-              contextOf: (id) => { const c = channels.get(id); const st = sessionStats(id, S.DEFAULTS.stateDir, statsExtra(c && c.cwd)); return st.context ? st.context.tokens : null; },
-              terminalLive: () => sessions().filter((s) => s.owner === 'terminal' && !s.headless),
-              onProgress: (done, total, title) => { if (relayJob) Object.assign(relayJob, { done, total, title }); },
-            });
-            const sw = accounts.switchTo(due.to.id, 'relay');
-            accounts.noteRelay({ from: due.from.id, to: due.to.id, compacted: result.compacted.length, skippedSmall: result.skippedSmall.length, failed: result.failed.length, terminal: result.terminal.length, switched: sw.ok });
-            relayJob = { from: due.from, to: due.to, phase: sw.ok ? 'done' : 'failed', result, error: sw.ok ? '' : sw.error };
+            const onProgress = (done, total, title) => { if (relayJob) Object.assign(relayJob, { done, total, title }); };
+            let result, sw;
+            if (!cross) {
+              result = await Relay.compactLive({
+                channels,
+                contextOf: (id) => { const c = channels.get(id); const st = sessionStats(id, S.DEFAULTS.stateDir, statsExtra(c && c.cwd)); return st.context ? st.context.tokens : null; },
+                terminalLive: () => sessions().filter((s) => s.owner === 'terminal' && !s.headless),
+                onProgress,
+              });
+              sw = accounts.switchTo(due.to.id, 'relay');
+              accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, compacted: result.compacted.length, skippedSmall: result.skippedSmall.length, failed: result.failed.length, terminal: result.terminal.length, switched: sw.ok });
+            } else {
+              // Cross-provider: each active conversation is summarized by the old provider and continued
+              // under the new one (lib/handoff.js). One failing never blocks the rest or the switch; the
+              // failures land in the bell, where things that still need you live.
+              result = await Handoff.handoffLive({
+                channels,
+                summarize: (conv) => channels.ask(conv.sessionId, Handoff.SUMMARY_PROMPT),
+                recentOf: (conv) => {
+                  const f = S.findTranscript(conv.sessionId, conv.cwd, S.DEFAULTS.projectsDir);
+                  return f ? cachedHistory(f, { max: 30 }).items.filter((x) => (x.role === 'user' || x.role === 'assistant') && x.text) : [];
+                },
+                onProgress,
+              }, { toProvider: due.to.provider, fromWord: 'Claude', toWord: due.to.provider === 'codex' ? 'Codex' : 'Copilot' });
+              sw = accounts.switchItem(due.to.itemId, 'relay');
+              accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, handed: result.handed.length, failed: result.failed.length, switched: sw.ok });
+              if (result.failed.length) notices.open({ key: 'relay-handoff', kind: 'limit', title: '接力到「' + due.to.name + '」：' + result.failed.length + ' 個對話沒交接成功', text: result.failed.map((x) => '「' + x.title + '」' + x.why).join('；').slice(0, 500) });
+              else notices.close('relay-handoff', 'handed');
+            }
+            relayJob = { from: due.from, to: due.to, phase: sw.ok ? 'done' : 'failed', kind: cross ? 'handoff' : 'compact', result, error: sw.ok ? '' : sw.error };
             fresh();
           })().catch((e) => { relayJob = { phase: 'failed', error: String((e && e.message) || e) }; });
           return send(res, 200, { ok: true, relayJob });
-        } else return send(res, 400, { ok: false, error: '要給 add、remove、reorder、switch、threshold 或 relay' });
+        } else return send(res, 400, { ok: false, error: '要給 add、remove、reorder、switch、queue、switchItem、threshold 或 relay' });
         fresh();
         return send(res, r.ok ? 200 : 400, Object.assign({}, r, accountsView()));
       }
@@ -3387,7 +3419,9 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/role') { const r = channels.setAgent(sid, typeof body.agent === 'string' ? body.agent : ''); if (r.ok) fresh(); return send(res, r.ok ? 200 : 400, r); }
       if (p === '/api/new') {
         const at = await folderFrom(body.cwd); if (!at.ok || !at.path) return send(res, 400, { ok: false, error: at.error || '請選一個資料夾', choices: at.choices });
-        const provider = body.provider === 'codex' ? 'codex' : '';
+        // No provider named: the relay queue's current item decides (2026-12-11); naming one by hand
+        // ('claude' / 'codex') still wins, as the home picker has always allowed.
+        const provider = body.provider === 'codex' ? 'codex' : body.provider === 'claude' ? '' : accounts.defaultProvider() === 'codex' ? 'codex' : '';
         if (provider === 'codex' && !codexBin()) return send(res, 400, { ok: false, error: Codex.INSTALL_HINT });
         const c = channels.create(path.resolve(at.path), undefined, { provider });
         if (body.by === 'line') { setSecretary(c.sessionId, true); noteOpened(c.sessionId, 'line'); }

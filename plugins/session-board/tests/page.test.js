@@ -245,3 +245,36 @@ test('acctRows: queue order kept, unknown usage apart, an old month has no figur
   const old = acctRows(queue, undefined);   // a month worked out before there were per-account figures
   assert.deepStrictEqual([old.known, old.rows.map((x) => x.usage), old.unknown], [false, [null, null, null], null], 'shown as —, never as 0');
 });
+
+// the unified relay queue (2026-12-11): the toast names the relay target and what confirming does, the
+// editor's move is a pure list operation, and the done words report handed/failed per conversation
+test('relay queue words: ask names the target, cross-provider says handoff, done reports failures', () => {
+  const a = page.indexOf('// Relay queue words'), b = page.indexOf('// The queue switcher', a);
+  assert.ok(a > 0 && b > a, 'the relay queue words are there');
+  const g = {};
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + '\n;this.queueMoved = queueMoved; this.relayAskText = relayAskText; this.relayDoneText = relayDoneText;', g);
+  const due = (provider, name) => ({ from: { name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider, name, status: '已安裝，額度未知', fullest: null } });
+  const cross = g.relayAskText(due('codex', 'Codex · Plus'));
+  assert.strictEqual(cross.title, '目前帳號快用完，要接力到「Codex · Plus」嗎？');
+  assert.strictEqual(cross.confirm, '確認切換，先交接對話');
+  assert.match(cross.msg, /交接摘要/);
+  assert.match(cross.msg, /已交接/);
+  const same = g.relayAskText({ from: { name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider: 'claude', name: 'Claude · 公司', fullest: { label: '5 小時', pct: 20 } } });
+  assert.strictEqual(same.title, '目前帳號快用完，要接力到「Claude · 公司」嗎？');
+  assert.strictEqual(same.confirm, '確認切換，先壓縮準備');
+  assert.match(same.msg, /壓縮/);
+  const done = g.relayDoneText({ kind: 'handoff', to: { provider: 'codex', name: 'Codex · Plus' }, result: { handed: [{ summaryKind: 'model' }, { summaryKind: 'fallback' }], failed: [{ title: '壞的' }] } });
+  assert.match(done, /已接力到「Codex · Plus」：交接了 2 個對話/);
+  assert.match(done, /1 個用自動摘要/);
+  assert.match(done, /1 個沒交接成功：「壞的」/);
+  const list = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  assert.deepStrictEqual(g.queueMoved(list, 'b', -1).map((i) => i.id), ['b', 'a', 'c']);
+  assert.deepStrictEqual(g.queueMoved(list, 'b', 1).map((i) => i.id), ['a', 'c', 'b']);
+  assert.deepStrictEqual(g.queueMoved(list, 'a', -1).map((i) => i.id), ['a', 'b', 'c'], 'the ends stay');
+  assert.deepStrictEqual(list.map((i) => i.id), ['a', 'b', 'c'], 'the list handed in is not changed');
+  // the editor and the one-line quota card are wired to the queue, not the old account list alone
+  for (const needle of ['接力佇列', '可加入佇列', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接']) {
+    assert.ok(page.includes(needle), 'page has: ' + needle);
+  }
+});

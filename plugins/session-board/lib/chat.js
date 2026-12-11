@@ -167,6 +167,10 @@ class Channels {
       // itself keeps (there is no Claude transcript to read back), and its token usage so far
       provider: c.provider || undefined, threadId: c.threadId || undefined,
       log: c.log && c.log.length ? c.log.slice(-400) : undefined, codexUsage: c.codexUsage || undefined,
+      // a cross-provider handoff (lib/handoff.js, 2026-12-11): the original is marked handed off (and to
+      // which continuation), the continuation remembers where it came from - both shown in the list, both
+      // kept across a restart so a handed-off conversation is not handed off again
+      handedOff: c.handedOff || undefined, handedFrom: c.handedFrom || undefined,
     }));
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
@@ -216,7 +220,9 @@ class Channels {
   list() { return [...this.map.values()]; }
 
   create(cwd, sessionId, opts = {}) {
-    const c = this._wrap({ sessionId: sessionId || crypto.randomUUID(), cwd, provider: opts.provider === 'codex' ? 'codex' : undefined });
+    const c = this._wrap({ sessionId: sessionId || crypto.randomUUID(), cwd, provider: opts.provider === 'codex' ? 'codex' : undefined,
+      title: typeof opts.title === 'string' ? opts.title.slice(0, 120) : undefined,
+      handedFrom: opts.handedFrom && typeof opts.handedFrom === 'object' ? opts.handedFrom : undefined });
     this.map.set(c.sessionId, c);
     this._save();
     return c;
@@ -438,6 +444,52 @@ class Channels {
   seen(sid) {
     const c = this.map.get(sid);
     if (c && c.lastSeenAt < c.lastResultAt) { c.lastSeenAt = Date.now(); this._save(); }
+  }
+
+  // The original of a cross-provider handoff stays on the board, marked (lib/handoff.js, 2026-12-11):
+  // nothing is deleted, and the mark is what stops it being handed over a second time.
+  markHandedOff(sid, info) {
+    const c = this.map.get(sid); if (!c) return false;
+    c.handedOff = { toProvider: String(info && info.toProvider || ''), toSessionId: String(info && info.toSessionId || ''), at: (info && info.at) || Date.now(), summaryKind: String(info && info.summaryKind || '') };
+    this._save();
+    this._emit(c, { type: 'state', status: this.status(c) });
+    return true;
+  }
+
+  // One turn, asked by the board itself, with the reply handed back as text (2026-12-11: the handoff
+  // summary the old provider writes). Only at a turn boundary - a busy conversation's reply would be that
+  // turn's, not this question's - and bounded, so a stuck turn rejects instead of holding a relay for ever.
+  // The turn is a real one in the conversation (it shows there, and costs what a turn costs): hiding it
+  // would make the original's history lie about what was asked of it.
+  ask(sid, text, o = {}) {
+    const c = this.map.get(sid);
+    if (!c) return Promise.reject(new Error('no such channel'));
+    if (c.proc && (this.status(c) === 'busy' || c.pending.size)) return Promise.reject(new Error('這一輪還沒結束'));
+    const timeoutMs = o.timeoutMs === undefined ? 5 * 60000 : o.timeoutMs;
+    return new Promise((resolve, reject) => {
+      const parts = [];
+      let settled = false;
+      const res = {
+        write: (line) => {
+          let ev; try { ev = JSON.parse(String(line).replace(/^data: /, '')); } catch (e) { return; }
+          if (ev.type === 'assistant' && ev.text) parts.push(ev.text);
+          else if (ev.type === 'result') finish(ev.isError ? new Error(ev.text || '這一輪失敗了') : null);
+          else if (ev.type === 'error' && !parts.length) finish(new Error(ev.text || '出錯了'));
+        },
+        on: () => {},
+      };
+      const timer = setTimeout(() => finish(new Error('等太久了')), timeoutMs);
+      if (timer.unref) timer.unref();
+      const finish = (err) => {
+        if (settled) return; settled = true;
+        clearTimeout(timer);
+        c.listeners.delete(res);
+        if (err) reject(err); else resolve(parts.join('\n\n').trim());
+      };
+      c.listeners.add(res);
+      const sent = this.send(sid, text, undefined, '', '', {});
+      if (!sent.ok) finish(new Error(sent.error || '送不出去'));
+    });
   }
 
   _emit(c, ev) {

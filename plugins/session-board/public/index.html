@@ -4165,7 +4165,7 @@ function fitHow(x) {
 const OPENED = { schedule: ['排程開的', '排程'], health: ['健檢開的', '健檢'], line: ['小秘書開的', '小秘書'] };
 const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.openedBy.by][0] : '');
 // (one you opened on the board is the usual kind: nothing said - 2026-11-23)
-const rowTag = (s) => (!s ? ['', ''] : s.provider === 'codex' ? ['Codex', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it, on the row (2026-12-11)
+const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11)
 const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
 function drawList() {
   if (swipeHold) { swipeDirty = true; return; }   // (a row being slid, or held open: drawn again once it is let go)
@@ -4188,7 +4188,7 @@ function drawList() {
   // A name being typed into one of the list's items: the list itself is not redrawn under it (a refresh would take the
   // box away, and what was typed with it); the counts above still are. It is drawn again as soon as the box is closed.
   if (document.querySelector('.side .rename-in, #homeList .rename-in')) { tickList(); return; }   // (the times and 可能卡住 still move on)
-  const shape = JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.group, s.status, s.owner, s.provider, s.cwd, s.kept, s.hidden, s.lastUser, s.saidAt, s.openedBy, s.saidByBoard, s.saidAt || s.owner !== 'board' ? 0 : s.since, !!s.pinned, !!s.blocked, cronNext(s)])) + active + showHidden;   // (pinned: its place and its pin - review 2026-12-01)
+  const shape = JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.group, s.status, s.owner, s.provider, s.handedOff, s.cwd, s.kept, s.hidden, s.lastUser, s.saidAt, s.openedBy, s.saidByBoard, s.saidAt || s.owner !== 'board' ? 0 : s.since, !!s.pinned, !!s.blocked, cronNext(s)])) + active + showHidden;   // (pinned: its place and its pin - review 2026-12-01)
   if (shape !== listShape) {
     listShape = shape;
     listRows($('list'));
@@ -4302,7 +4302,8 @@ function tickList() {
 // which state on one line (a press goes to the office with that state picked), then a box to say what to do and the
 // folder to do it in. Below it the sessions to go on with: the ones waiting for you first, then the latest. The
 // closed ones and the last 30 days are on the office page. What is typed stays when the page is drawn again.
-let homeDraft = '', homeCwd = '', homeProvider = '';   // '' = Claude (default), 'codex' = a Codex conversation (2026-12-11)
+let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' = Codex (2026-12-11)
+const homeProv = () => homeProvider !== null ? homeProvider : (features.defaultProvider === 'codex' ? 'codex' : '');
 let homeBusy = false;   // a start under way: Enter, the button and the examples all wait for it (review 2026-11-29)
 const phoneWide = () => window.matchMedia('(max-width: 720px)').matches;
 const ICON_FOLDER = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
@@ -4413,8 +4414,8 @@ function homePick(btn) {
   // who runs the new conversation: Claude, or Codex when it is installed (not installed: shown, with how, not hidden)
   { const cx = features.codex && features.codex.installed;
     const prov = [
-      { kind: 'folder', title: 'Claude', where: '預設', on: homeProvider !== 'codex', go: () => { homeProvider = ''; done(); } },
-      { kind: 'folder', title: 'Codex', where: cx ? 'OpenAI 的 Codex CLI' : '還沒裝：npm install -g @openai/codex，裝好登入後再回來', on: homeProvider === 'codex', go: () => { if (!cx) return say('這台電腦還沒裝 Codex CLI。安裝：npm install -g @openai/codex，裝好後在終端機打 codex 登入，再回來看板', true); homeProvider = 'codex'; done(); } },
+      { kind: 'folder', title: 'Claude', where: features.defaultProvider === 'codex' ? '手選' : '接力佇列目前位置（預設）', on: homeProv() !== 'codex', go: () => { homeProvider = ''; done(); } },
+      { kind: 'folder', title: 'Codex', where: cx ? (features.defaultProvider === 'codex' ? '接力佇列目前位置（預設）' : 'OpenAI 的 Codex CLI') : '還沒裝：npm install -g @openai/codex，裝好登入後再回來', on: homeProv() === 'codex', go: () => { if (!cx) return say('這台電腦還沒裝 Codex CLI。安裝：npm install -g @openai/codex，裝好後在終端機打 codex 登入，再回來看板', true); homeProvider = 'codex'; done(); } },
     ];
     menu.append(el('div', 'more-g', '用誰開新對話'), lgroup(prov)); }
   if (rows.length) menu.append(el('div', 'more-g', '開新對話在'), lgroup(rows));
@@ -4476,7 +4477,7 @@ function drawHomeDaily() {
   if (!homeCwd && folders[0]) homeCwd = folders[0][0];   // a folder picked by hand stays, listed first
   const box = el('div', 'home-ask');
   const ta = el('textarea'); ta.id = 'homeAsk'; ta.rows = 2; ta.value = homeDraft;
-  ta.placeholder = '跟 ' + (homeProvider === 'codex' ? 'Codex' : 'Claude') + ' 說要做什麼，按 Enter 開始'; ta.setAttribute('aria-label', ta.placeholder);
+  ta.placeholder = '跟 ' + (homeProv() === 'codex' ? 'Codex' : 'Claude') + ' 說要做什麼，按 Enter 開始'; ta.setAttribute('aria-label', ta.placeholder);
   // where it goes, one control (asked 2026-11-30: 接著做 and 接續 session were two lists of the same thing): a new
   // conversation in a folder, or a conversation open on the board. Pressed, a sheet from the bottom (a computer: under it)
   const chip = el('div', 'home-folder');
@@ -4490,7 +4491,7 @@ function drawHomeDaily() {
   } else {
     chip.classList.add('home-target');
     const t = el('button', 'home-to'); t.type = 'button'; t.setAttribute('aria-haspopup', 'dialog'); t.setAttribute('aria-expanded', 'false');
-    { const ic = el('span', 'ic'); ic.innerHTML = ICON_FOLDER; t.append(ic, el('span', 'lbl', '新對話' + (homeProvider === 'codex' ? ' · Codex' : '') + ' · ' + (homeCwd ? folderName(homeCwd) : '選資料夾'))); t.setAttribute('aria-label', '要交給誰：在 ' + (folderName(homeCwd) || '資料夾') + ' 開新對話（按了換）'); }
+    { const ic = el('span', 'ic'); ic.innerHTML = ICON_FOLDER; t.append(ic, el('span', 'lbl', '新對話' + (homeProv() === 'codex' ? ' · Codex' : '') + ' · ' + (homeCwd ? folderName(homeCwd) : '選資料夾'))); t.setAttribute('aria-label', '要交給誰：在 ' + (folderName(homeCwd) || '資料夾') + ' 開新對話（按了換）'); }
     t.append(el('span', 'home-caret', '▾'));
     t.addEventListener('click', (e) => { e.stopPropagation(); homePick(t); });
     chip.append(t);
@@ -4506,7 +4507,8 @@ function drawHomeDaily() {
     ta.readOnly = true;   // (what goes is what is in the box now: nothing typed meanwhile is cleared with it)
     try {
       if (!homeCwd) { go.disabled = false; bad.textContent = '先選一個資料夾'; return; }
-      let r; try { r = await api('/api/new', { cwd: homeCwd, provider: homeProvider || undefined }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
+      // provider null: not picked by hand, the relay queue's current item decides (the board works it out)
+      let r; try { r = await api('/api/new', { cwd: homeCwd, provider: homeProvider === null ? undefined : homeProvider || 'claude' }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
       if (!r.ok) { go.disabled = false; bad.textContent = (r.data && r.data.error) || '開不了新對話'; return; }
       let x; try { x = await api('/api/send', { sessionId: r.data.sessionId, text }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
       homeDraft = '';
@@ -5959,7 +5961,7 @@ async function drawSettings() {
   {
     // the account queue (lib/accounts.js, 2026-12-10): one paid plan used up, then relay to the next
     const h2 = el('h2', '', '帳號'); h2.style.marginTop = '40px'; h2.id = 'setAccounts'; pane.append(h2);
-    pane.append(el('p', 'lead', '幾個付費方案排成佇列：目前帳號的額度快用完、而且下一個帳號可用時，看板會提醒你準備接力（先壓縮活著的對話再切）。切換不重啟對話，下次送訊息才用新帳號。登入由你自己在終端機完成，看板不碰憑證。'));
+    pane.append(el('p', 'lead', 'Claude 帳號、Codex、Copilot 排成一條你自己組裝的接力佇列：目前位置的額度快用完、而且下一個可用時，看板會提醒你接力到誰。同是 Claude 帳號先壓縮活著的對話再切；接到 Codex 會先交接對話（摘要＋開接續對話，原對話保留並標記已交接）。沒有下一個可用項目就不提醒。登入由你自己在終端機完成，看板不碰憑證。'));
     const box = el('div', 'auth-list'); pane.append(box);
     const draw = (d) => {
       box.textContent = '';
@@ -5999,12 +6001,49 @@ async function drawSettings() {
         draw(x.data); loadSideQuota();
       });
       add.append(name, plan, btn); box.append(add);
+      // The unified relay queue editor (2026-12-11): the assembled list, then what can still be added.
+      // Every change sends the whole list and redraws from the board's answer, so the page never shows a
+      // queue the board refused. The current item cannot be removed or disabled here (switch first).
+      if (Array.isArray(d.queue)) {
+        const saveQueue = async (items) => {
+          const x = await api('/api/accounts', { queue: items.map((i) => ({ provider: i.provider, accountId: i.accountId, label: i.label, enabled: i.enabled })) }).catch(() => ({ ok: false, data: {} }));
+          if (!x.ok) { say((x.data && x.data.error) || '佇列存不起來', true); draw(d); return; }
+          draw(x.data); loadSideQuota();
+        };
+        const cur = d.queue.find((i) => i.current), next = d.queue.find((i) => i.next);
+        box.append(el('h3', '', '接力佇列'));
+        box.append(el('div', 'hint', '目前：' + (cur ? cur.display : '—') + (next ? ' · 下一個接力到：' + next.display : ' · 沒有下一個可用項目（額度到門檻也不會提醒）') + '。由上往下用，不跳回；新對話預設用目前位置。'));
+        d.queue.forEach((item, at) => {
+          const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+          t.append(el('div', 'ar-x', (item.current ? '● ' : '○ ') + item.display + (item.current ? '（目前）' : item.next ? '（下一個）' : '') + (item.enabled ? '' : '（已停用）')),
+            el('div', 'hint', item.status + (item.provider === 'copilot' ? '：下一階段才接上，現在排進來也跳過' : '')));
+          row.append(t);
+          const mk = (label, title, fn, off) => { const b = el('button', 'btn small', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; b.addEventListener('click', fn); row.append(b); };
+          mk('↑', '往上移', () => saveQueue(queueMoved(d.queue, item.id, -1)), at === 0);
+          mk('↓', '往下移', () => saveQueue(queueMoved(d.queue, item.id, 1)), at === d.queue.length - 1);
+          mk(item.enabled ? '停用' : '啟用', item.enabled ? '停用（接力時跳過）' : '啟用', () => saveQueue(d.queue.map((i) => i.id === item.id ? Object.assign({}, i, { enabled: !i.enabled }) : i)), item.current);
+          mk('移出', '移出佇列', () => saveQueue(d.queue.filter((i) => i.id !== item.id)), item.current);
+          box.append(row);
+        });
+        const addable = (d.sources || []).filter((i) => !i.inQueue);
+        if (addable.length) {
+          box.append(el('div', 'hint', '可加入佇列：'));
+          for (const item of addable) {
+            const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+            t.append(el('div', 'ar-x', item.display), el('div', 'hint', item.status));
+            const b = el('button', 'btn small', '加入佇列'); b.type = 'button';
+            b.setAttribute('aria-label', '加入佇列：' + item.display);
+            b.addEventListener('click', () => saveQueue(d.queue.concat([Object.assign({}, item, { enabled: true })])));
+            row.append(t, b); box.append(row);
+          }
+        }
+      }
       const thr = el('div', 'pathrow'), lab = el('span', 'hint', '接力提醒門檻（%）'), num = el('input');
       num.type = 'number'; num.min = '50'; num.max = '100'; num.value = d.threshold || 98; num.setAttribute('aria-label', '接力提醒門檻');
       num.addEventListener('change', async () => {
         const x = await api('/api/accounts', { threshold: Number(num.value) }).catch(() => ({ ok: false, data: {} }));
         if (!x.ok) return say((x.data && x.data.error) || '存不了', true);
-        say('已儲存：額度到 ' + num.value + '%、而且有下一個可用帳號時提醒接力');
+        say('已儲存：額度到 ' + num.value + '%、而且佇列有下一個可用項目時提醒接力');
       });
       thr.append(lab, num); box.append(thr);
     };
@@ -14915,54 +14954,94 @@ function quotaGap(pct, timePct, span) {
   const hrs = Math.max(0, Math.floor(Math.round(toReset - toOut) / 3600e3)), d = Math.floor(hrs / 24), h = hrs % 24;
   return !hrs ? '空窗不到 1 時' : '空窗約 ' + (d ? d + ' 天 ' + h + ' 時' : h + ' 時');
 }
-// The account switcher: a popover over the quota card, so the card never grows (2026-12-10).
-function acctPop(line, accounts) {
+// Relay queue words and moves (2026-12-11): pure, so the page tests can slice them out and check the
+// toast says who the relay goes to and what confirming will do - compact within Claude, hand over across
+// providers - without a browser.
+function queueMoved(list, id, dir) {
+  const out = (list || []).slice(), at = out.findIndex((i) => i.id === id), to = at + dir;
+  if (at < 0 || to < 0 || to >= out.length) return out;
+  const [item] = out.splice(at, 1); out.splice(to, 0, item);
+  return out;
+}
+function relayAskText(due) {
+  const cross = due.to.provider !== 'claude';
+  const toQ = due.to.fullest ? '，它的' + due.to.fullest.label + '額度已用 ' + due.to.fullest.pct + '%' : due.to.status ? '（' + due.to.status + '）' : '';
+  return {
+    title: '目前帳號快用完，要接力到「' + due.to.name + '」嗎？',
+    msg: '「' + due.from.name + '」' + due.from.label + '額度已用 ' + due.from.pct + '%。下一個是「' + due.to.name + '」' + toQ + '。'
+      + (cross ? '確認後會先交接活躍對話：舊帳號寫交接摘要，在「' + due.to.name + '」開接續對話，原對話保留並標記已交接。'
+               : '先壓縮活著的對話再切，切過去重建快取比較便宜。'),
+    confirm: cross ? '確認切換，先交接對話' : '確認切換，先壓縮準備',
+    cross,
+  };
+}
+function relayDoneText(job) {
+  const r = job.result || {};
+  if (job.kind === 'handoff' || (job.to && job.to.provider !== 'claude')) {
+    const handed = r.handed || [], failed = r.failed || [];
+    return '已接力到「' + job.to.name + '」：交接了 ' + handed.length + ' 個對話'
+      + (handed.some((x) => x.summaryKind === 'fallback') ? '（其中 ' + handed.filter((x) => x.summaryKind === 'fallback').length + ' 個用自動摘要）' : '')
+      + (failed.length ? '，' + failed.length + ' 個沒交接成功：' + failed.map((x) => '「' + x.title + '」').join('、') + '（詳情在鈴鐺）' : '');
+  }
+  return '已接力到「' + job.to.name + '」：壓縮了 ' + (r.compacted || []).length + ' 個對話'
+    + ((r.terminal || []).length ? '，終端機對話 ' + r.terminal.length + ' 個沒壓縮（看板不能替它打字）' : '');
+}
+// The queue switcher: a popover over the quota card, so the card never grows (2026-12-10; the whole unified
+// queue since 2026-12-11, each item with its quota/state, press to switch by hand).
+function acctPop(line, queue) {
   const old = line.querySelector('.acct-pop');
   if (old) { old.remove(); return; }
   const pop = el('div', 'acct-pop');
-  const pct = (a) => { const ws = [a.quota.fiveHour, a.quota.sevenDay].filter(Boolean); return ws.length ? Math.max(...ws.map((w) => w.pct)) + '%' : a.signedIn ? '—' : '未登入'; };
-  for (const a of accounts) {
+  for (const item of queue) {
     const r = el('button', 'ap-row'); r.type = 'button';
-    r.append(el('span', '', (a.current ? '● ' : '○ ') + a.name + (a.plan ? ' · ' + a.plan : '')), el('span', 'ap-q', a.current ? '目前' : pct(a)));
-    r.disabled = a.current || !a.signedIn;
+    r.append(el('span', '', (item.current ? '● ' : '○ ') + item.display + (item.next ? '（下一個）' : '')),
+      el('span', 'ap-q', item.current ? '目前' : !item.enabled ? '已停用' : item.status));
+    r.disabled = item.current || !item.enabled || item.provider === 'copilot'
+      || (item.provider === 'codex' && !item.usable) || (item.provider === 'claude' && !item.signedIn);
     r.addEventListener('click', async () => {
       pop.remove();
-      const x = await api('/api/accounts', { switch: a.id }).catch(() => ({ ok: false, data: {} }));
+      const x = await api('/api/accounts', { switchItem: item.id }).catch(() => ({ ok: false, data: {} }));
       if (!x.ok) return say((x.data && x.data.error) || '切不過去', true);
       sideQuotaData = Object.assign({}, sideQuotaData, x.data);
-      say('已切到「' + a.name + '」：對話下次送訊息時用這個帳號接著聊');
+      say('已切到「' + item.display + '」：新對話預設用它' + (item.provider === 'claude' ? '，對話下次送訊息時用這個帳號接著聊' : ''));
       loadSideQuota();
     });
     pop.append(r);
   }
-  pop.append(el('div', 'ap-note', '切換不重啟對話；下次送訊息才用新帳號。新增帳號在 設定 →「帳號」。'));
+  pop.append(el('div', 'ap-note', '切換不重啟對話。組裝佇列、新增帳號在 設定 →「帳號」。'));
   line.append(pop);
   const off = (e) => { if (!pop.contains(e.target)) { pop.remove(); document.removeEventListener('pointerdown', off, true); } };
   document.addEventListener('pointerdown', off, true);
 }
-// The relay reminder (2026-12-10): only when another account can take over - the server decides (relayDue);
-// here it is asked once per window through the toast's asking form. Confirming compacts first, then relays.
+// The relay reminder (2026-12-10): only when the queue has a next usable item - the server decides
+// (relayDue); here it is asked once per window through the toast's asking form, naming the relay target.
 let relayAskedFor = '';
 function relayCheck(q) {
   const due = q && q.relay, job = q && q.relayJob;
-  if (job && job.phase === 'compacting') { say('壓縮準備中：' + (job.done || 0) + '/' + (job.total || 0) + (job.title ? ' · ' + job.title : '')); return; }
-  if (job && job.phase === 'done' && relayAskedFor !== 'done:' + job.to.id) {
-    relayAskedFor = 'done:' + job.to.id;
-    const r = job.result || {};
-    say('已接力到「' + job.to.name + '」：壓縮了 ' + (r.compacted || []).length + ' 個對話' + ((r.terminal || []).length ? '，終端機對話 ' + r.terminal.length + ' 個沒壓縮（看板不能替它打字）' : ''));
+  if (job && (job.phase === 'compacting' || job.phase === 'handing')) {
+    say((job.phase === 'handing' ? '交接對話中：' : '壓縮準備中：') + (job.done || 0) + '/' + (job.total || 0) + (job.title ? ' · ' + job.title : ''));
+    return;
+  }
+  if (job && job.phase === 'done' && relayAskedFor !== 'done:' + job.to.itemId) {
+    relayAskedFor = 'done:' + job.to.itemId;
+    say(relayDoneText(job));
+    return;
+  }
+  if (job && job.phase === 'failed' && relayAskedFor !== 'failed:' + (job.to ? job.to.itemId : '')) {
+    relayAskedFor = 'failed:' + (job.to ? job.to.itemId : '');
+    say('接力沒有完成' + (job.error ? '：' + job.error : ''), true);
     return;
   }
   if (!due || saidAsking) return;
-  const key = due.from.id + ':' + due.from.resetsAt;
+  const key = due.from.itemId + ':' + due.from.resetsAt;
   if (relayAskedFor === key) return;
   relayAskedFor = key;
-  const toQ = due.to.fullest ? '，它的' + due.to.fullest.label + '額度已用 ' + due.to.fullest.pct + '%' : '';
-  sayAsk('目前帳號快用完，要準備接力嗎？',
-    '「' + due.from.name + '」' + due.from.label + '額度已用 ' + due.from.pct + '%。下一個是「' + due.to.name + '」' + toQ + '。先壓縮活著的對話再切，切過去重建快取比較便宜。',
-    [['確認切換，先壓縮準備', true, async () => {
+  const ask = relayAskText(due);
+  sayAsk(ask.title, ask.msg,
+    [[ask.confirm, true, async () => {
       const x = await api('/api/accounts', { relay: 'confirm' }).catch(() => ({ ok: false, data: {} }));
       if (!x.ok) return say((x.data && x.data.error) || '接力沒有開始', true);
-      say('開始壓縮準備，壓完自動接力到「' + due.to.name + '」');
+      say((ask.cross ? '開始交接對話，交接完自動接力到「' : '開始壓縮準備，壓完自動接力到「') + due.to.name + '」');
       loadSideQuota();
     }], ['稍後', false, async () => {
       await api('/api/accounts', { relay: 'snooze' }).catch(() => {});
@@ -14972,17 +15051,21 @@ function relayCheck(q) {
 function drawSideQuota() {
   const box = $('sideQuota'), q = sideQuotaData || {};
   box.textContent = '';
-  // the account queue (2026-12-10): one small line over the limits; ⇄ opens the switcher as a popover
-  if (Array.isArray(q.accounts) && q.accounts.length > 1) {
-    const cur = q.accounts.find((a) => a.current) || q.accounts[0];
+  // the relay queue (2026-12-10, unified 2026-12-11): one small line over the limits - current provider /
+  // account, a dot per queue item - ⇄ opens the whole queue as a popover. One Claude account alone: no
+  // line, as before; sitting on Codex alone still shows, or nothing would say where new conversations go.
+  const queue = Array.isArray(q.queue) && q.queue.length ? q.queue
+    : (q.accounts || []).map((a) => ({ id: 'claude:' + a.id, provider: 'claude', accountId: a.id, label: a.name, display: 'Claude · ' + a.name, enabled: true, current: a.current, usable: a.signedIn && !a.usedUp, signedIn: a.signedIn, status: a.usedUp ? '額度用完' : a.signedIn ? '已登入' : '未登入' }));
+  if (queue.length > 1 || (queue.length === 1 && queue[0].provider !== 'claude')) {
+    const cur = queue.find((i) => i.current) || queue[0];
     const line = el('div', 'sq-acct');
-    line.append(el('span', 'sa-dot'), el('span', 'sa-name', cur.name + (cur.plan ? ' · ' + cur.plan : '')));
+    line.append(el('span', 'sa-dot'), el('span', 'sa-name', cur.display));
     const dots = el('span', 'sa-dots');
-    for (const a of q.accounts) { const d = el('i', a.current ? 'on' : a.usedUp ? 'used' : ''); d.title = a.name + (a.current ? '（目前）' : a.usedUp ? '（額度用完）' : ''); dots.append(d); }
+    for (const i of queue) { const d = el('i', i.current ? 'on' : i.enabled && !i.usable ? 'used' : ''); d.title = i.display + (i.current ? '（目前）' : i.next ? '（下一個）' : '') + ' · ' + i.status; dots.append(d); }
     const swap = el('button', 'btn sq-swap', '⇄'); swap.type = 'button';
-    swap.setAttribute('aria-label', '切換帳號'); swap.title = '切換帳號（目前：' + cur.name + '）';
+    swap.setAttribute('aria-label', '切換接力佇列位置'); swap.title = '切換接力佇列位置（目前：' + cur.display + '）';
     if (q.relay) swap.append(el('span', 'sa-badge'));
-    swap.addEventListener('click', (ev) => { ev.stopPropagation(); acctPop(line, q.accounts); });
+    swap.addEventListener('click', (ev) => { ev.stopPropagation(); acctPop(line, queue); });
     line.append(dots, swap);
     box.append(line);
   }
