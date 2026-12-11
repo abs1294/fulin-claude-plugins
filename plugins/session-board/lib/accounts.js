@@ -12,9 +12,19 @@
 // sign-in itself, and what Claude Code keeps per account). A link that cannot be made (Windows file links
 // need a privilege) falls back to a copy for files, and is reported, so the page can say the copy will not
 // follow later changes.
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+
+// The key cc-statusline stamps on a usage record to say which account ran it (2026-12-10): the first 12
+// characters of the md5 (base64) of the account's config dir. Both sides hash path.resolve() of the dir -
+// cc-statusline resolves the CLAUDE_CONFIG_DIR string it was given (the very profileDir() below, when the
+// board started the conversation), the board resolves the dir it built with path.join - so a trailing slash
+// or forward slashes on Windows land on the same key. The case of the path is NOT folded: cc-statusline
+// hashes the resolved string as it stands, and folding here alone would break every key with a capital in
+// it; a hand-typed CLAUDE_CONFIG_DIR in another case is a different key, and its usage shows as unknown.
+const acctKeyOf = (dir) => crypto.createHash('md5').update(path.resolve(String(dir || ''))).digest('base64').slice(0, 12);
 
 const SHARED_DIRS = ['projects', 'sessions', 'skills', 'agents', 'commands', 'plugins'];
 const SHARED_FILES = ['settings.json', 'CLAUDE.md'];
@@ -29,7 +39,6 @@ class Accounts {
     this.dataDir = o.dataDir || path.dirname(file);
     this.quotaOf = o.quotaOf || (() => ({ fiveHour: null, sevenDay: null, seenAt: 0, from: '' }));
     this.now = o.now || (() => Date.now());
-    this.onSwitch = o.onSwitch || (() => {});   // told the account now in use (server.js: the board's own env)
     this.state = this._load();
   }
   _load() {
@@ -43,10 +52,6 @@ class Accounts {
       snoozed: j && j.snoozed && typeof j.snoozed === 'object' ? j.snoozed : {},   // accountId -> resetsAt of the window snoozed
       switches: j && Array.isArray(j.switches) ? j.switches.slice(-100) : [],
       relayLog: j && Array.isArray(j.relayLog) ? j.relayLog.slice(-20) : [],
-      // a list; kept as one text in a build tried before it (review 2026-12-10): that one taken as a list of it
-      relayNoticed: j && Array.isArray(j.relayNoticed) ? j.relayNoticed.filter((x) => typeof x === 'string').slice(-50)
-        : j && typeof j.relayNoticed === 'string' && j.relayNoticed ? [j.relayNoticed] : [],
-      relayOpen: j && typeof j.relayOpen === 'string' ? j.relayOpen : '',
     };
   }
   _save() {
@@ -71,30 +76,13 @@ class Accounts {
     if (!a || a.id === DEFAULT_ID) return { id: DEFAULT_ID, configDir: '' };
     return { id: a.id, configDir: this.profileDir(a.id) };
   }
-  // a sign-in seems to be there: the credentials file exists (its content is never read), or the profile's
-  // .claude.json names the account signed in (written by /login on every system - on macOS the credentials
-  // themselves are in the Keychain, so a profile just signed in has no credentials file and no figures yet:
-  // review 2026-12-10; a profile does not use the default account's Keychain entry - macOS CI, Claude Code 2.1.337: with
-  // a credential stored for the default account, CLAUDE_CONFIG_DIR=<other dir> reports loggedIn false / no_credential;
-  // two added profiles against each other not tried there), or
-  // cc-statusline has answered for this profile.
+  // a sign-in seems to be there: the credentials file exists (its content is never read), or cc-statusline
+  // has answered for this profile. On macOS the credentials live in the Keychain, so the figures are the tell.
   signedIn(id) {
     if (id === DEFAULT_ID) return true;
     try { if (fs.existsSync(path.join(this.profileDir(id), '.credentials.json'))) return true; } catch (e) {}
-    if (this._accountNamed(path.join(this.profileDir(id), '.claude.json'))) return true;
     const q = this.quotaOf(this.queue().find((a) => a.id === id) || { id });
     return !!(q && (q.seenAt || q.from === 'none'));
-  }
-  // the profile's .claude.json names an account - read again only when the file changed (it can be megabytes, and this is
-  // asked at every look at the quota)
-  _accountNamed(file) {
-    let st; try { st = fs.statSync(file); } catch (e) { return false; }
-    const tag = st.size + ':' + st.mtimeMs, seen = (this._named || (this._named = new Map())).get(file);
-    if (seen && seen.tag === tag) return seen.yes;
-    let yes = false;
-    try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); yes = !!(j && j.oauthAccount && j.oauthAccount.accountUuid); } catch (e) {}
-    this._named.set(file, { tag, yes });
-    return yes;
   }
   // a window used up: at 100, or over and not yet reset (readQuota only returns running windows)
   _usedUp(q) {
@@ -110,6 +98,10 @@ class Accounts {
     return this.queue().map((a) => {
       const q = this.quotaOf(a);
       return Object.assign({}, a, {
+        // how this account's usage records are stamped (acctKeyOf above); the default account's is the
+        // ~/.claude it always ran from, so a record stamped as the default is told apart from a second
+        // account's - only records with no stamp at all are unknown (2026-12-10)
+        acctKey: acctKeyOf(this.profileDir(a.id)),
         current: a.id === this.state.current,
         signedIn: this.signedIn(a.id),
         quota: { fiveHour: q.fiveHour || null, sevenDay: q.sevenDay || null, seenAt: q.seenAt || 0, from: q.from || '' },
@@ -121,13 +113,9 @@ class Accounts {
   // the command you run yourself to sign a profile in (the board never handles the sign-in)
   loginCmd(id) {
     const dir = this.profileDir(id);
-    // the folder in single quotes, by each shell's rule for a quote inside: a $ or $( ) in it (the home folder's name) is
-    // the folder's own, never run (review 2026-12-10)
     return process.platform === 'win32'
-      // (what that window had before is put back after - also when the sign-in is stopped part-way (finally): the profile not
-      // left on for the next claude, and one of your own not lost - review 2026-12-10)
-      ? "$p = $env:CLAUDE_CONFIG_DIR; try { $env:CLAUDE_CONFIG_DIR = '" + dir.replace(/'/g, "''") + "'; claude /login } finally { $env:CLAUDE_CONFIG_DIR = $p }"
-      : "CLAUDE_CONFIG_DIR='" + dir.replace(/'/g, "'\\''") + "' claude /login";
+      ? '$env:CLAUDE_CONFIG_DIR="' + dir + '"; claude /login'
+      : 'CLAUDE_CONFIG_DIR="' + dir + '" claude /login';
   }
   // the next account that could take over: after the current one in the queue, signed in, not used up.
   // No wrap-around: the queue is used in order, and going back is a choice made by hand in the popover.
@@ -151,27 +139,10 @@ class Accounts {
     if (!to) return null;
     const tq = this.quotaOf(to);
     return {
-      // which relay this is - from this account, in this window, to that one: the one thing the page's question, its
-      // answer and the bell's notice are about, so none of them is taken for another (review 2026-12-10)
-      id: cur.id + ':' + full.resetsAt + '>' + to.id,
       from: { id: cur.id, name: cur.name, pct: full.pct, label: full.label, resetsAt: full.resetsAt },
       to: { id: to.id, name: to.name, plan: to.plan, fullest: this._fullest(tq) },
       threshold: this.state.threshold,
     };
-  }
-  // The bell's relay notice: each relay (relayDue().id - this account, this window, that next one) is put in the bell
-  // once. Closed by hand, gone and back (switched away and back in the same window), the board started again: not
-  // opened again for it. Kept with the queue, a list and not one slot, so nothing passing by puts it back to none
-  // (review 2026-12-10). id: the relay due now, '' for none -> {close: the notice open is of another relay, open: put
-  // this one in the bell}
-  relayNotice(id) {
-    const v = typeof id === 'string' ? id : '';
-    const r = { close: !!this.state.relayOpen && this.state.relayOpen !== v, open: !!v && !this.state.relayNoticed.includes(v) };
-    if (!r.close && !r.open) return r;
-    if (r.close) this.state.relayOpen = '';
-    if (r.open) { this.state.relayNoticed = this.state.relayNoticed.concat(v).slice(-50); this.state.relayOpen = v; }
-    this._save();
-    return r;
   }
   snooze() {
     const cur = this.current(), full = this._fullest(this.quotaOf(cur));
@@ -194,7 +165,6 @@ class Accounts {
     this.state.switches.push({ from, to: a.id, at: this.now(), why: String(why || 'manual').slice(0, 20) });
     this.state.switches = this.state.switches.slice(-100);
     this._save();
-    try { this.onSwitch(this.envFor()); } catch (e) {}
     return { ok: true, current: a.id, from };
   }
   add(name, plan) {
@@ -202,9 +172,7 @@ class Accounts {
     if (!name) return { ok: false, error: '要給帳號一個名稱' };
     let id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
     if (!idOk(id) || id === DEFAULT_ID) id = 'account-' + (this.state.accounts.length + 2);
-    // never a folder already on disk: a profile removed from the queue keeps its sign-in there, and a new account
-    // given it would be signed in as the old one (review 2026-12-10)
-    while (this.queue().some((a) => a.id === id) || fs.existsSync(this.profileDir(id))) id = id.slice(0, 36) + '-' + Math.floor(Math.random() * 900 + 100);
+    while (this.queue().some((a) => a.id === id)) id = id.slice(0, 36) + '-' + Math.floor(Math.random() * 900 + 100);
     const a = { id, name, plan: String(plan || '').trim().slice(0, 20) };
     const made = this._makeProfile(id);
     this.state.accounts.push(a);
@@ -238,8 +206,6 @@ class Accounts {
       let st = null;
       try { st = fs.lstatSync(dst); } catch (e) {}
       if (st) { out.push({ name, how: 'kept' }); return; }   // something of its own there: never overwritten
-      // a shared folder the default account has not made yet is made now (empty), so what is put in it later is shared too
-      if (isDir && !fs.existsSync(src)) { try { fs.mkdirSync(src, { recursive: true }); } catch (e) {} }
       if (!fs.existsSync(src)) { out.push({ name, how: 'missing' }); return; }
       try {
         fs.symlinkSync(src, dst, isDir && process.platform === 'win32' ? 'junction' : undefined);
@@ -262,4 +228,4 @@ class Accounts {
   }
 }
 
-module.exports = { Accounts, DEFAULT_ID, SHARED_DIRS, SHARED_FILES, idOk };
+module.exports = { Accounts, DEFAULT_ID, SHARED_DIRS, SHARED_FILES, idOk, acctKeyOf };

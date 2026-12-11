@@ -27,6 +27,11 @@
 //       cost    USD at list price
 //       flag    'approx' priced at a stand-in rate, 'unpriced' no price (cost 0); left out: exact
 //       entry   Claude Code's entrypoint (cli, sdk-cli ...), when written
+//       acct    which account produced it: acctKey() of that account's profile folder (CLAUDE_CONFIG_DIR, or
+//               ~/.claude for the default account, so every account has a value to match against); the path
+//               itself is never written. Stamped only when a hook named the conversation, because only then
+//               does this process's environment say which account ran it; left out = not known (collected by
+//               a full scan, or before 2026-12-10), which is not the same as the default account
 //       a number that is 0 and a text that is '' are left out
 //   No conversation text. Fields are added, never changed. Lines are in the order they were collected.
 // Our own (may change): .own/ -- how far each transcript was read (files.json), which messages are
@@ -68,6 +73,10 @@ const writeWhole = (f, text) => {
   } catch (e) { try { fs.unlinkSync(tmp); } catch (_) {} throw e; }
 };
 const hash = (id) => crypto.createHash('md5').update(id).digest('base64').slice(0, 12);
+// Which account a record belongs to, as a value a reader can compute for a profile it knows without the
+// records carrying anyone's folder paths (2026-12-10): the first 12 base64 chars of the md5 of the profile
+// folder's absolute path. The board computes the same for each account in its queue to match records to it.
+const acctKey = (dir) => hash(path.resolve(String(dir)));
 // What tells a message from another: its id; one written without an id, by all that is known of it.
 const keyOf = (r) => hash(r.id || [r.ts, r.model || '', r.in || 0, r.out || 0, r.cw5 || 0, r.cw1 || 0, r.rd || 0].join('|'));
 const safeName = (p) => (p.length > 180 ? p.slice(0, 170) + '-' + crypto.createHash('md5').update(p).digest('hex').slice(0, 8) : p);
@@ -297,7 +306,16 @@ function collect(o = {}) {
       held = new Map(); heldIds = []; n = 0;
     };
 
-    const list = everything ? transcripts() : ofSession(o.transcript);
+    // The account stamp (2026-12-10): only a conversation a hook named can be stamped, because only then
+    // is this process running under that conversation's account (CLAUDE_CONFIG_DIR inherited from it; no
+    // CLAUDE_CONFIG_DIR, or one pointing at ~/.claude, is the default account and is stamped as itself).
+    // A full scan's environment says nothing about the other conversations it collects, so theirs stay
+    // unstamped (not known) rather than being attributed to whoever happened to trigger the scan -- and
+    // that includes the rest of a full scan a named conversation set off.
+    const namedList = o.transcript ? ofSession(o.transcript) : [];
+    const named = new Set(namedList.map((t) => t.rel.join('/')));
+    const acct = named.size ? acctKey(process.env.CLAUDE_CONFIG_DIR || CLAUDE) : '';
+    const list = everything ? transcripts() : namedList;
     list.sort((a, b) => (a.rel.length > 2 ? 0 : 1) - (b.rel.length > 2 ? 0 : 1) || a.birth - b.birth || (a.p < b.p ? -1 : 1));
     const known0 = new Set(Object.keys(state).filter((k) => k.split('/').length === 2).map((k) => k.slice(k.indexOf('/') + 1, -6)));   // seen before, also when its folder cannot be read now
     const there = new Set(list.filter((t) => t.rel.length === 2).map((t) => t.rel[1].slice(0, -6)));
@@ -327,7 +345,7 @@ function collect(o = {}) {
       mine();
       const leftBefore = left.length;
       st = st && !again ? { again: st.again,  off: st.off, line: st.line, mark: st.mark, as: st.as } : { off: 0, line: 0 };
-      const w = whose(t), seen = known();
+      const w = whose(t), seen = known(), stamp = named.has(k) ? acct : '';
       const ok = readNew(t, st, (j, line) => {
         if (j.type === 'agent-setting' && typeof j.agentSetting === 'string') { st.as = j.agentSetting.slice(0, 80); return; }
         const m = j.message, u = m && typeof m === 'object' ? m.usage : null;
@@ -346,7 +364,8 @@ function collect(o = {}) {
           in: num(u.input_tokens), out: num(u.output_tokens), cw5: cwAll - cw1, cw1, rd: num(u.cache_read_input_tokens), think: num(u.output_tokens_details && u.output_tokens_details.thinking_tokens), entry: typeof j.entrypoint === 'string' ? j.entrypoint.slice(0, 20) : '' };
         const h = keyOf(r);
         if (seen.has(h)) return;
-        if (carried) { left.push({ w, r, h, of: carried, st }); return; }
+        if (carried) { left.push({ w, r, h, of: carried, st }); return; }   // said in the original conversation, not this one: no stamp, whoever settles it later does not know its account
+        if (stamp) r.acct = stamp;
         seen.add(h);
         put(w, r, h);
       });
@@ -453,4 +472,4 @@ function compactions(list, everything, mine, now) {
   }
 }
 
-module.exports = { collect, recordFiles, eachRecord, DIR, META, safeName, monthOf };
+module.exports = { collect, recordFiles, eachRecord, DIR, META, safeName, monthOf, acctKey };

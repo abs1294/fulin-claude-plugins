@@ -50,7 +50,7 @@ const num = (x) => (Number.isFinite(x) ? Math.max(0, x) : 0);
 // n: how many API messages (calls to the model) went into the bucket.
 const zero = () => ({ in: 0, out: 0, cw: 0, cr: 0, tok: 0, cost: 0, n: 0 });
 const total = zero();
-const days = new Map(), models = new Map(), projects = new Map(), sessions = new Map(), titles = new Map(), roles = new Map(), runs = new Map();
+const days = new Map(), models = new Map(), projects = new Map(), sessions = new Map(), titles = new Map(), roles = new Map(), runs = new Map(), accounts = new Map();
 let records = 0, unpricedTok = 0, approxTok = 0, bytes = 0, files = 0;
 const add = (map, key, extra) => { let v = map.get(key); if (!v) { v = Object.assign(zero(), extra); map.set(key, v); } return v; };
 
@@ -91,7 +91,10 @@ function one(proj, r) {
   if (!priced) unpricedTok += part.tok; else if (!exact) approxTok += part.tok;
   records++;
   const day = new Date(r.ts).getDate();
-  for (const bucket of [total, add(days, day), add(models, r.key, { exact, priced }), add(projects, proj), add(sessions, r.sid, { project: proj, first: r.ts, last: r.ts })]) {
+  // acct: which account ran it, stamped by cc-statusline (2026-12-10, lib/accounts.js acctKeyOf). No stamp -
+  // a record from before accounts were told apart, or one gathered by the full sweep - is '' (unknown), never
+  // guessed into the default account: the page says so instead of pretending it can tell.
+  for (const bucket of [total, add(days, day), add(models, r.key, { exact, priced }), add(projects, proj), add(sessions, r.sid, { project: proj, first: r.ts, last: r.ts }), add(accounts, typeof r.acct === 'string' ? r.acct : '')]) {
     bucket.in += part.in; bucket.out += part.out; bucket.cw += part.cw; bucket.cr += part.cr; bucket.tok += part.tok; bucket.cost += part.cost; bucket.n += 1;
   }
   const s = sessions.get(r.sid);
@@ -162,6 +165,8 @@ process.stdout.write(JSON.stringify({
   roles: list(roles, 'role').map((r) => Object.assign(r, {
     models: Object.entries(r.models).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([model, cost]) => ({ model, cost })),
     projects: Object.entries(r.projects).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([id, cost]) => ({ name: pathOf(id) ? baseName(pathOf(id)) : id, cost })) })),
+  // by account: acct is the stamp above ('' = unknown); the page matches it to the queue by acctKey
+  accounts: list(accounts, 'acct'),
   sessionCount: sessions.size,
   slice: { models: slice.models, roles: slice.roles, runs: slice.runs, cells: slice.cells.map((c) => { c[8] = Math.round(c[8] * 1e8) / 1e8; return c; }),
     projects: slice.projects.map((id) => [id, pathOf(id) ? baseName(pathOf(id)) : id, pathOf(id)]),

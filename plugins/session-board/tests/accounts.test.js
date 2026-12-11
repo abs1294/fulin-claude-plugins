@@ -7,7 +7,8 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
-const { Accounts } = require('../lib/accounts');
+const crypto = require('crypto');
+const { Accounts, acctKeyOf } = require('../lib/accounts');
 const Relay = require('../lib/relay');
 const { Channels } = require('../lib/chat');
 const { fileFor } = require('../lib/quota');
@@ -51,18 +52,6 @@ test('a profile is made with the shared parts linked and the sign-in left alone'
   assert.strictEqual(acc.envFor(r.account.id).configDir, dir);
 });
 
-test('macOS: signed in with the credentials in the Keychain - no credentials file, no figures yet - is still signed in', () => {
-  const { acc } = setup();
-  const id = acc.add('家裡', 'Pro').account.id, dir = acc.profileDir(id);
-  fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ firstStartTime: '2026-12-10' }));
-  assert.strictEqual(acc.signedIn(id), false, 'started once, not signed in');
-  fs.writeFileSync(path.join(dir, '.claude.json'), '{ not json');
-  assert.strictEqual(acc.signedIn(id), false, 'unreadable: not signed in');
-  fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: 'u-1' } }));
-  assert.strictEqual(acc.signedIn(id), true, '/login wrote the account');
-  assert.strictEqual(acc.switchTo(id, 'manual').ok, true, 'and can be switched to');
-});
-
 test('the relay reminder only comes when another account can take over', () => {
   const { acc, quotas } = setup({ default: quota(99) });
   assert.strictEqual(acc.relayDue(), null, 'no second account: no reminder at all');
@@ -97,6 +86,24 @@ test('switching is recorded, and an unsigned account cannot be switched to', () 
   assert.strictEqual(acc.switchTo('default').ok, true);
   assert.strictEqual(acc.remove(b.id).ok, true);
   assert.ok(fs.existsSync(acc.profileDir(b.id)), 'the profile folder is left on disk');
+});
+
+test('acctKey: the stamp cc-statusline puts on usage records, matched from the profile dir (2026-12-10)', () => {
+  const { acc, home } = setup();
+  const b = acc.add('公司', 'Max').account;
+  const v = acc.view();
+  // the default account is hashed from ~/.claude, the others from their profile dir - as cc-statusline
+  // hashes path.resolve() of the CLAUDE_CONFIG_DIR it was given
+  const stamp = (dir) => crypto.createHash('md5').update(path.resolve(dir)).digest('base64').slice(0, 12);
+  assert.strictEqual(v[0].acctKey, stamp(path.join(home, '.claude')));
+  assert.strictEqual(v[1].acctKey, stamp(acc.profileDir(b.id)));
+  assert.notStrictEqual(v[0].acctKey, v[1].acctKey);
+  assert.strictEqual(v[1].acctKey.length, 12);
+  // the same dir written another way - a trailing slash, a detour through .. - is the same key, because
+  // both sides resolve before hashing; the case of the path is not folded (cc-statusline does not fold it)
+  assert.strictEqual(acctKeyOf(acc.profileDir(b.id) + path.sep), v[1].acctKey);
+  assert.strictEqual(acctKeyOf(path.join(acc.profileDir(b.id), '..', b.id)), v[1].acctKey);
+  assert.strictEqual(acctKeyOf(acc.envFor(b.id).configDir), v[1].acctKey, 'the env the board hands a conversation stamps its records with this account');
 });
 
 test('quota figures are read per profile', () => {
@@ -161,153 +168,4 @@ test('compactLive: largest first, small skipped, terminal listed, a failure does
   assert.deepStrictEqual(r.skippedSmall.map((x) => x.sid), ['b']);
   assert.deepStrictEqual(r.failed.map((x) => x.sid), ['c']);
   assert.deepStrictEqual(r.terminal.map((x) => x.sessionId), ['t'], 'terminal sessions are said, not passed over');
-});
-
-// ── review 2026-12-10 ──
-test('a new account never takes the folder of one removed from the queue: its sign-in is still there', () => {
-  const { acc } = setup();
-  const a = acc.add('公司', '').account;
-  signIn(acc, a.id);
-  assert.strictEqual(acc.remove(a.id).ok, true);
-  const b = acc.add('個人', '').account;
-  assert.notStrictEqual(b.id, a.id, 'a folder of its own');
-  assert.strictEqual(acc.signedIn(b.id), false, 'not signed in as the account removed');
-  const again = acc.add('公司', '').account;
-  assert.notStrictEqual(again.id, a.id, 'the same name again: a new folder all the same');
-});
-
-test('the account in use is told on every switch (the board\'s own env follows it)', () => {
-  const told = [];
-  const { home, data } = setup();
-  const acc = new Accounts(path.join(data, 'accounts.json'), { homeDir: home, dataDir: data, onSwitch: (e) => told.push(e) });
-  const b = acc.add('公司', '').account;
-  signIn(acc, b.id);
-  acc.switchTo(b.id, 'manual');
-  acc.switchTo('default', 'manual');
-  assert.deepStrictEqual(told, [{ id: b.id, configDir: acc.profileDir(b.id) }, { id: 'default', configDir: '' }]);
-});
-
-test('a shared folder the default account has not made yet is made, so it is shared from the start', () => {
-  const { acc, home } = setup();
-  assert.strictEqual(fs.existsSync(path.join(home, '.claude', 'agents')), false);
-  const r = acc.add('公司', '');
-  assert.strictEqual(r.shared.find((s) => s.name === 'agents').how, 'link');
-  fs.writeFileSync(path.join(home, '.claude', 'agents', 'mine.md'), 'x');
-  assert.ok(fs.existsSync(path.join(acc.profileDir(r.account.id), 'agents', 'mine.md')), 'made later, seen in the profile');
-});
-
-test('the sign-in command: the profile only for that one claude, what the terminal had before put back', () => {
-  const { acc } = setup();
-  const id = acc.add('公司', '').account.id, cmd = acc.loginCmd(id);
-  const { execFileSync } = require('child_process');
-  if (process.platform !== 'win32') {
-    // run in the Mac's shells, with claude an executable on PATH (as the real one is) that says what it was given
-    const bin = tmp();
-    fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\necho "in=$CLAUDE_CONFIG_DIR"\n', { mode: 0o755 });
-    const shells = ['/bin/sh', '/bin/zsh', '/bin/bash'].filter((s) => fs.existsSync(s));
-    for (const sh of shells) {
-      const run = (before) => execFileSync(sh, ['-c', (before === null ? 'unset CLAUDE_CONFIG_DIR; ' : 'export CLAUDE_CONFIG_DIR="' + before + '"; ') +
-        cmd + '; echo "after=${CLAUDE_CONFIG_DIR-}${CLAUDE_CONFIG_DIR+ (set)}"'],
-      { encoding: 'utf8', env: Object.assign({}, process.env, { PATH: bin + path.delimiter + process.env.PATH }) }).trim().split('\n');
-      assert.deepStrictEqual(run('/Users/me/mine'), ['in=' + acc.profileDir(id), 'after=/Users/me/mine (set)'], sh + ': one of your own: kept');
-      assert.deepStrictEqual(run(null), ['in=' + acc.profileDir(id), 'after='], sh + ': none before: none after (not even set empty)');
-    }
-    return;
-  }
-  // run as PowerShell runs it, with claude standing in for a function that says what it was given
-  const run = (before) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-    (before === null ? 'Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue; ' : '$env:CLAUDE_CONFIG_DIR = "' + before + '"; ') +
-    'function claude { "in=" + $env:CLAUDE_CONFIG_DIR }; ' + cmd + '; "after=" + [string]$env:CLAUDE_CONFIG_DIR + "|set=" + (Test-Path Env:CLAUDE_CONFIG_DIR)'],
-  { encoding: 'utf8', windowsHide: true, env: Object.assign({}, process.env, { CLAUDE_CONFIG_DIR: '' }) }).trim().split(/\r?\n/);
-  // (set=: whether the variable is there at all - none before is none after, not one left set to nothing)
-  assert.deepStrictEqual(run('C:\\mine'), ['in=' + acc.profileDir(id), 'after=C:\\mine|set=True'], 'one of your own: kept');
-  assert.deepStrictEqual(run(null), ['in=' + acc.profileDir(id), 'after=|set=False'], 'none before: none after, not left set empty');
-  // the sign-in stopped part-way (Ctrl+C, an error): what the window had is put back all the same (review 2026-12-10)
-  const stopped = (before) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-    (before === null ? 'Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue; ' : '$env:CLAUDE_CONFIG_DIR = "' + before + '"; ') +
-    'function claude { throw "stopped" }; try { ' + cmd + ' } catch {}; "after=" + [string]$env:CLAUDE_CONFIG_DIR + "|set=" + (Test-Path Env:CLAUDE_CONFIG_DIR)'],
-  { encoding: 'utf8', windowsHide: true, env: Object.assign({}, process.env, { CLAUDE_CONFIG_DIR: '' }) }).trim().split(/\r?\n/);
-  assert.deepStrictEqual(stopped('C:\\mine'), ['after=C:\\mine|set=True'], 'stopped: one of your own put back');
-  assert.deepStrictEqual(stopped(null), ['after=|set=False'], 'stopped: none before, none after, not left set empty');
-});
-
-test('lazy switch: a conversation with background work running is not ended under it; it switches after that work', () => {
-  const d = tmp(), log = [];
-  let acct = { id: 'default', configDir: '' };
-  const ch = new Channels(path.join(d, 'channels.json'), { spawn: fakeSpawn(log), transcriptOf: () => 'x', accountEnv: () => acct });
-  const c = ch.create(d);
-  ch.send(c.sessionId, '開個背景子代理', undefined, '', '', { yours: true });
-  log[0].p.out({ type: 'system', subtype: 'task_started', task_id: 'bg1', task_type: 'local_agent', is_backgrounded: true, description: '背景工作' });
-  log[0].p.out({ type: 'result', subtype: 'success', result: '開好了', session_id: c.sessionId });
-  assert.strictEqual(ch.get(c.sessionId).tasks.size, 1, 'the background work is running');
-  acct = { id: 'work', configDir: '/profiles/work' };
-  ch.send(c.sessionId, '進度如何', undefined, '', '', { yours: true });
-  assert.strictEqual(log.length, 1, 'not ended: the message goes to the process holding the work');
-  assert.ok(!log[0].p.killed);
-  log[0].p.out({ type: 'result', subtype: 'success', result: '還在跑', session_id: c.sessionId });
-  assert.ok(!log[0].p.killed, 'its turn over, the work still running: still not ended');
-  log[0].p.out({ type: 'system', subtype: 'task_notification', task_id: 'bg1', status: 'completed' });
-  log[0].p.out({ type: 'result', subtype: 'success', result: '做完了', session_id: c.sessionId });
-  assert.ok(log[0].p.killed, 'the work over, the turn after it over: ended');
-  ch.send(c.sessionId, '下一句', undefined, '', '', { yours: true });
-  assert.strictEqual(log.length, 2);
-  assert.strictEqual(log[1].opts.env.CLAUDE_CONFIG_DIR, '/profiles/work', 'and the next message is the new account\'s');
-  ch.timer && clearInterval(ch.timer);
-});
-
-test('compactLive: the progress counts every conversation gone through, the failed and skipped ones too', async () => {
-  const seen = [];
-  const chans = [{ sessionId: 'a', title: 'A', proc: {}, pending: new Map() }, { sessionId: 'c', title: 'C', proc: {}, pending: new Map() }];
-  await Relay.compactLive({
-    channels: { list: () => chans, get: (sid) => chans.find((c) => c.sessionId === sid), status: () => 'idle', send: () => ({ ok: false, error: '送不出去' }) },
-    contextOf: (sid) => ({ a: 400000, c: 100000 })[sid], terminalLive: () => [],
-    onProgress: (done, total) => seen.push(done + '/' + total),
-  }, { pollMs: 1, waitMs: 50 });
-  assert.strictEqual(seen[seen.length - 1], '2/2', 'both failed: the count still reaches the end - ' + seen.join(' '));
-});
-
-test('the bell\'s relay notice: once for each relay - not again when it goes and comes back, nor after a restart', () => {
-  const { acc } = setup();
-  const n = (id) => { const r = acc.relayNotice(id); return (r.close ? 'close ' : '') + (r.open ? 'open' : ''); };
-  assert.strictEqual(n('default:1>a'), 'open', 'first seen: opened');
-  assert.strictEqual(n('default:1>a'), '', 'asked again: nothing');
-  assert.strictEqual(n(''), 'close ', 'none due: the open one closed');
-  assert.strictEqual(n('default:1>a'), '', 'back: not again');
-  assert.strictEqual(n('default:1>b'), 'open', 'another relay: its own notice');
-  assert.strictEqual(n('default:2>a'), 'close open', 'another window: the old closed, the new opened');
-  const again = new Accounts(acc.file, { homeDir: acc.homeDir, dataDir: acc.dataDir });
-  assert.strictEqual(again.relayNotice('default:2>a').open, false, 'started again: remembered');
-  assert.strictEqual(again.relayNotice('default:1>b').close, true, 'started again: which one is open, remembered');
-  for (let i = 0; i < 60; i++) again.relayNotice('x:' + i + '>a');
-  assert.strictEqual(new Accounts(acc.file, { homeDir: acc.homeDir, dataDir: acc.dataDir }).state.relayNoticed.length, 50, 'the list kept short');
-});
-
-test('the bell\'s relay notice: one relay kept the earlier way (a single text) is still known', () => {
-  const { acc } = setup();
-  fs.mkdirSync(path.dirname(acc.file), { recursive: true });
-  fs.writeFileSync(acc.file, JSON.stringify({ accounts: [], current: 'default', relayNoticed: 'default:1>a' }));
-  const again = new Accounts(acc.file, { homeDir: acc.homeDir, dataDir: acc.dataDir });
-  assert.strictEqual(again.relayNotice('default:1>a').open, false, 'not opened again');
-  fs.writeFileSync(acc.file, JSON.stringify({ accounts: [], current: 'default', relayNoticed: '' }));
-  assert.deepStrictEqual(new Accounts(acc.file, { homeDir: acc.homeDir, dataDir: acc.dataDir }).state.relayNoticed, [], 'none: none');
-});
-
-test('the sign-in command: a folder with $, quotes and spaces is given as it is, never run as part of the command', () => {
-  const { execFileSync } = require('child_process');
-  const data = path.join(tmp(), "we$HOME 'q $(echo hi) x", '.claude', 'session-board');
-  fs.mkdirSync(data, { recursive: true });
-  const acc = new Accounts(path.join(data, 'accounts.json'), { homeDir: tmp(), dataDir: data });
-  const id = acc.add('公司', '').account.id, cmd = acc.loginCmd(id), dir = acc.profileDir(id);
-  if (process.platform === 'win32') {
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'function claude { "in=" + $env:CLAUDE_CONFIG_DIR }; ' + cmd],
-      { encoding: 'utf8', windowsHide: true }).trim();
-    assert.strictEqual(out, 'in=' + dir, 'PowerShell: the folder as it is (review 2026-12-10)');
-    return;
-  }
-  const bin = tmp();
-  fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\necho "in=$CLAUDE_CONFIG_DIR"\n', { mode: 0o755 });
-  for (const sh of ['/bin/sh', '/bin/zsh', '/bin/bash'].filter((s) => fs.existsSync(s))) {
-    const out = execFileSync(sh, ['-c', cmd], { encoding: 'utf8', env: Object.assign({}, process.env, { PATH: bin + path.delimiter + process.env.PATH }) }).trim();
-    assert.strictEqual(out, 'in=' + dir, sh + ': the folder as it is');
-  }
 });

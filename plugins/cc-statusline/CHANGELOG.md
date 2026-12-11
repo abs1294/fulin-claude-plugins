@@ -2,12 +2,13 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.15.0] - 2026-12-10
+### Added
+- 每則用量紀錄多一個 `acct` 欄位：產生該則的帳號 profile 識別（設定目錄路徑的 hash，路徑本身不寫進紀錄）。只在 hook 指名該對話收集時蓋章，全掃收集到的不蓋（不知道是哪個帳號就留空，不亂歸）。session-board 戰情室用它把本月用量依帳號歸戶。docs/data-boundary.md 同步說明。
+
 ## [1.14.0] - 2026-12-10
 ### Added
 - 帳號額度分 profile 存：在別的 `CLAUDE_CONFIG_DIR` 下跑的對話（session-board 帳號佇列的另一個帳號），它的額度寫進該 profile 的 `cc-statusline/state/account-limits.json`，不覆蓋預設帳號的。`--refresh` 帶 `CLAUDE_CONFIG_DIR` 就是查那個帳號。docs/data-boundary.md 同步說明。
-
-### Changed
-- 原本就把 `CLAUDE_CONFIG_DIR` 設成別的資料夾來跑 Claude Code 的人：額度檔會改寫到那個資料夾的 `cc-statusline/state/` 底下，不再寫在 `~/.claude/cc-statusline/state/`。
 
 ## [1.13.0] - 2026-12-08
 ### Added
