@@ -6,7 +6,9 @@
 const fs = require('fs'), path = require('path');
 const PLUGINS = path.resolve(__dirname, '..', '..', '..'), DOC = path.join(__dirname, '..', '..', 'docs', 'data-boundary.md');
 if (!fs.existsSync(path.join(PLUGINS, '..', '.claude-plugin', 'marketplace.json'))) { console.log('skipped: not in the repository (the other plugins are not beside this one)'); process.exit(0); }
-const RAW = /\b(?:input_tokens|cache_(?:read|creation)_input_tokens|total_cost_usd|get_usage)\b|rate-limit-snapshots/;
+// aiCredits/premiumRequests: Copilot's usage words, scanned too since 2026-12-11 - a provider's usage
+// field is usage data whichever CLI reported it (docs/data-boundary.md 非 Claude provider 的用量)
+const RAW = /\b(?:input_tokens|cache_(?:read|creation)_input_tokens|total_cost_usd|get_usage|aiCredits|premiumRequests)\b|rate-limit-snapshots/;
 const SKIP = /^(?:node_modules|tests?|__tests__|fixtures|\.git|integration-tests)$/i, CODE = /\.(?:js|mjs|cjs|html|py|sh|ps1)$/i;
 const isComment = (l) => /^\s*(?:\/\/|\*|\/\*|#|<!--)/.test(l);
 // a trailing // comment is not code; // inside a quoted text or an address stays

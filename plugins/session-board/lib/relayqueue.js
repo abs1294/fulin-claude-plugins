@@ -1,0 +1,74 @@
+'use strict';
+// The unified relay queue's item model (2026-12-11, stage 2 of the cross-provider plan): one queue the user
+// assembles themselves, holding Claude accounts, Codex and Copilot (stage 3 landed 2026-12-11), used in
+// order - one item until it runs out, then relay to the next, never wrapping back. This file is the pure
+// model (shapes, migration, sources); lib/accounts.js owns persistence and availability, because the Claude
+// account registry, quota and the 98% reminder already live there and must not drift from the queue.
+//
+// An item: {id, provider: 'claude'|'codex'|'copilot', accountId, label, enabled}
+//   claude:  accountId is the accounts-registry id ('default' or an added profile)
+//   codex / copilot: accountId is a plan label ('plus', 'api-key', 'free', 'pro', or ''), because those CLIs
+//   hold one sign-in each - the label says which plan the user means, it does not switch credentials.
+const PROVIDERS = ['claude', 'codex', 'copilot'];
+const PLAN_OK = /^[a-z0-9][a-z0-9-]{0,19}$/;
+
+const itemId = (provider, accountId) => provider + ':' + (accountId || 'default');
+
+const PLAN_WORD = { plus: 'Plus', 'api-key': 'API key', free: 'Free', pro: 'Pro' };
+function defaultLabel(provider, accountId, accountName) {
+  if (provider === 'claude') return String(accountName || accountId || '預設帳號').slice(0, 40);
+  const base = provider === 'codex' ? 'Codex' : 'Copilot';
+  return PLAN_WORD[accountId] ? base + ' · ' + PLAN_WORD[accountId] : base;
+}
+// What the quota card's one line and the toast call an item: 'Claude · 帳號A', 'Codex', 'Copilot · Free'.
+function displayOf(item) {
+  if (!item) return '';
+  return item.provider === 'claude' ? 'Claude · ' + item.label : item.label;
+}
+
+// One raw item from disk or from the page -> a clean item, or null when it cannot be one (unknown provider,
+// a Claude account that is not in the registry, a plan label that is not a label). claudeAccounts: [{id,name}].
+function normalizeItem(raw, claudeAccounts) {
+  if (!raw || typeof raw !== 'object' || !PROVIDERS.includes(raw.provider)) return null;
+  let accountId = typeof raw.accountId === 'string' ? raw.accountId.trim().toLowerCase() : '';
+  let accountName = '';
+  if (raw.provider === 'claude') {
+    const a = (claudeAccounts || []).find((x) => x.id === accountId);
+    if (!a) return null;
+    accountName = a.name;
+  } else if (accountId && !PLAN_OK.test(accountId)) return null;
+  const label = String(raw.label || '').trim().slice(0, 40) || defaultLabel(raw.provider, accountId, accountName);
+  return { id: itemId(raw.provider, accountId), provider: raw.provider, accountId, label, enabled: raw.enabled !== false };
+}
+
+// A whole list -> clean items, duplicates (same provider + account/plan) dropped after the first.
+function normalizeQueue(list, claudeAccounts) {
+  const out = [], seen = new Set();
+  for (const raw of Array.isArray(list) ? list : []) {
+    const it = normalizeItem(raw, claudeAccounts);
+    if (!it || seen.has(it.id)) continue;
+    seen.add(it.id); out.push(it);
+  }
+  return out;
+}
+
+// Migration (2026-12-11): an accounts.json from 0.61-0.63 has no queue - the Claude account queue it does
+// have becomes the unified queue, in the same order, current account still current. Codex/Copilot are NOT
+// added by migration: a new relay target appearing by itself would change when the reminder fires; the user
+// adds them in the settings editor.
+function migrateQueue(claudeAccounts) {
+  return (claudeAccounts || []).map((a) => normalizeItem({ provider: 'claude', accountId: a.id, label: a.name, enabled: true }, claudeAccounts));
+}
+
+// Everything that can be put in the queue, for the settings editor's source list. Codex and Copilot each
+// offer their plan labels; whether one is usable right now is accounts.js's call, not the model's.
+function sources(claudeAccounts) {
+  const claude = (claudeAccounts || []).map((a) => normalizeItem({ provider: 'claude', accountId: a.id, label: a.name }, claudeAccounts));
+  const rest = [
+    { provider: 'codex', accountId: 'plus' }, { provider: 'codex', accountId: 'api-key' },
+    { provider: 'copilot', accountId: 'free' }, { provider: 'copilot', accountId: 'pro' },
+  ].map((x) => normalizeItem(x, claudeAccounts));
+  return claude.concat(rest);
+}
+
+module.exports = { PROVIDERS, itemId, defaultLabel, displayOf, normalizeItem, normalizeQueue, migrateQueue, sources };

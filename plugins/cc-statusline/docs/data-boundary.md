@@ -66,6 +66,16 @@
 - 那一次不可以是接續（`--resume`）或複製（`--fork-session`）別的對話：這時回報的是整個對話的累計，不是這一次（2026-11-24 實測 2.1.325：0.0039，接續後 0.0076，再接續 0.0098）。
 - 不可以把很多次加總成「花了多少」；要合計就讀公開介面。
 
+## 非 Claude provider 的用量（2026-12-11）
+
+session-board 自己啟動的 Codex／Copilot 回合（`lib/codex.js`、`lib/copilot.js` 讀那一次執行的回報，`lib/chat.js` 累計、`public/index.html` 顯示），歸屬照「自己啟動的那一次執行」的例外，再加三條：
+
+- 只做**該對話的累計顯示**（Codex 的 token、Copilot 有回報時的 AI Credits／premium requests；沒回報就是未知，不估計）。這是為了讓人看得出這個對話用了多少，不是帳。
+- **不進戰情室的 Claude 帳**：不跟 cc-statusline 的用量紀錄加總、不計價、不寫進任何公開介面。
+- **不作其他 plugin 的來源**：別的 plugin 要 Codex／Copilot 用量，先來這份提需求，不讀看板的累計。
+
+理由：cc-statusline 蒐集的是 Claude Code 的用量；Codex／Copilot 的回報只有看板自己啟動的那幾次拿得到，沒有原始來源可以讓 cc-statusline 去收。哪天要跨對話、跨 plugin 的合計，就在這份另開介面，不從看板的顯示數字長出來。
+
 ## 公開介面
 
 位置：`S`＝`~/.claude/cc-statusline/state`，`U`＝`~/.claude/usage-data`；`<sid>`＝session id 去掉非英數字後的前 24 字。
@@ -111,6 +121,9 @@ session-board/public/index.html | own-run | 顯示 goal2 的 run 花費
 session-board/lib/aside.js | own-run | 單次執行的花費；接續對話的不顯示
 session-board/lib/decide.js | own-run | 單次執行的花費
 session-board/lib/inbox/triage.js | own-run | 單次執行的花費
+session-board/lib/codex.js | own-run | 看板自己啟動的 Codex 回合回報的 token，只做該對話累計顯示（見「非 Claude provider 的用量」）
+session-board/lib/copilot.js | own-run | 看板自己啟動的 Copilot 回合回報的 AI Credits／premium requests，只做該對話累計顯示（見「非 Claude provider 的用量」）
+session-board/lib/chat.js | own-run | Codex／Copilot 回合用量的該對話累計，不進戰情室 Claude 帳（見「非 Claude provider 的用量」）
 session-board/lib/line.js | own-run | 單次執行的 token
 harness/hooks/templates/compact-handoff.js | own-run | 單次執行的花費
 harness/hooks/templates/learn-reflect.js | own-run | 單次執行的花費

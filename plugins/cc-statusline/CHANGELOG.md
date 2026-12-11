@@ -2,6 +2,10 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.15.1] - 2026-12-11
+### Changed
+- docs/data-boundary.md 新增「非 Claude provider 的用量」一節：session-board 自己啟動的 Codex／Copilot 回合用量只做該對話的累計顯示、不進戰情室的 Claude 帳、不作其他 plugin 的來源；`session-board/lib/codex.js`、`lib/copilot.js`、`lib/chat.js` 登記為 own-run。data-boundary 測試的掃描也涵蓋 Copilot 的用量欄位（`aiCredits`、`premiumRequests`），碰到沒登記一樣會擋。
+
 ## [1.15.0] - 2026-12-10
 ### Added
 - 每則用量紀錄多一個 `acct` 欄位：產生該則的帳號 profile 識別（設定目錄路徑的 hash，路徑本身不寫進紀錄）。只在 hook 指名該對話收集時蓋章，全掃收集到的不蓋（不知道是哪個帳號就留空，不亂歸）。session-board 戰情室用它把本月用量依帳號歸戶。docs/data-boundary.md 同步說明。
