@@ -526,7 +526,16 @@ function createServer(token, port, deps = {}) {
   let remote = null;   // {server, ip, name} while the board also listens on this computer's Tailscale address
   const pageFile = path.join(__dirname, 'public', 'index.html');
   const page = () => fs.readFileSync(pageFile);
-  const pageTag = () => { try { const st = fs.statSync(pageFile); return VERSION + ':' + st.size + ':' + Math.round(st.mtimeMs); } catch (e) { return VERSION; } };
+  // The page as it is sent: lib/bypass.js put where /* lib/bypass.js */ stands, so the page and the board's list tell a
+  // refused step done another way by the one same code, not a copy each (asked 2026-12-11)
+  const bypassFile = deps.bypassFile || path.join(__dirname, 'lib', 'bypass.js');   // (deps: a test's, to see the page sent without it)
+  // (not there or not readable - an update half done: the page is still sent, without it - its bar then never hides a
+  // refusal as done another way, the safe side, rather than no page at all; review 2026-12-11)
+  const pageHtml = () => page().toString('utf8').replace('/* lib/bypass.js */', () => { try { return fs.readFileSync(bypassFile, 'utf8'); } catch (e) { return ''; } });
+  // (what lib/bypass.js puts in the page as read - read, not only looked at: one gone unreadable changes the tag too,
+  // so an open page is told there is a newer one; review 2026-12-11. A small file: read on each look is cheap)
+  const bypassTag = () => { try { return crypto.createHash('sha256').update(fs.readFileSync(bypassFile)).digest('hex').slice(0, 16); } catch (e) { return 'none'; } };
+  const pageTag = () => { let t = VERSION; try { const st = fs.statSync(pageFile); t += ':' + st.size + ':' + Math.round(st.mtimeMs); } catch (e) {} return t + ':' + bypassTag(); };
   // The account queue (lib/accounts.js): quota figures are cc-statusline's, read per profile; the board
   // only decides which account a conversation process is started under.
   // Whether a provider CLI is installed: the search (lib/pluginfit.js findOnPath, through
@@ -1838,7 +1847,7 @@ function createServer(token, port, deps = {}) {
       const p = url.pathname;
       const q = url.searchParams;
 
-      if (req.method === 'GET' && (p === '/' || p === '/index.html')) return sendPage(res, page().toString('utf8'));
+      if (req.method === 'GET' && (p === '/' || p === '/index.html')) return sendPage(res, pageHtml());
       // the pictures shown while something is being read (public/load): nothing of yours, the page's <img> carries no key
       const lp = /^\/load\/([a-z]{2,10})\/([a-z0-9-]{2,40})\.(webp|svg)$/.exec(p);
       if (req.method === 'GET' && lp) { const drawn = lp[1] === 'mine' || lp[1] === 'draft'; let b = null; try { b = drawn ? (lp[3] === 'svg' ? loadDraw.picture(lp[1], lp[2]) : null) : fs.readFileSync(path.join(__dirname, 'public', 'load', lp[1], lp[2] + '.' + lp[3])); } catch (e) {} if (!b) return send(res, 404, { error: 'not found' }); res.writeHead(200, { 'Content-Type': lp[3] === 'svg' ? 'image/svg+xml' : 'image/webp', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'Content-Length': b.length, 'Cache-Control': 'max-age=604800', 'X-Content-Type-Options': 'nosniff' }); return res.end(b); }

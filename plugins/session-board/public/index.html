@@ -2911,6 +2911,7 @@
 
 <script>
 'use strict';
+/* lib/bypass.js */
 // The key to this board. It arrives in the address (?t=…) the first time; it is then kept in this browser's storage
 // for this board (storage is per address AND port, so no other local program sees it) and taken out of the address
 // bar - where it would be read off a shared screen, kept in the browsing history, and sent along as the source of
@@ -11961,35 +11962,20 @@ const deniedOpenCard = (c) => { try { return !!c && c.isConnected && !c.classLis
 // The newest stopped step with no message of yours after it, above the box you type in (see .denied-bar): what it was,
 // a way to it, and its two buttons - pressing them presses the card's own.
 // A refused step Claude then did another way, before you answered (asked 2026-12-11: Claude 會自己想辦法越過這一步，越過之後我
-// 就不需要再給他授權了; 門檻設高一點，確定繞過直接不顯示給我): a later step that went through - its result came and was not an
-// error, something came after it - with at least BYPASS_AT of the refused step's own words (lib/history.js sigOf: what it
-// was given, not what it said it was doing). Told by the board itself, no Claude asked. -> that step, or null.
-const BYPASS_AT = 0.7;
-const sigScore = (a, b) => { if (!Array.isArray(a) || !Array.isArray(b) || a.length < 3) return 0; const B = new Set(b); return a.filter((t) => B.has(t)).length / a.length; };
+// 就不需要再給他授權了; 門檻設高一點，確定繞過直接不顯示給我): told by lib/bypass.js bypassAt - the one rule the list's 等你授權 uses
+// too (lib/history.js deniedOpen); the server puts that file in this page at the top of this script (server.js
+// pageHtml). Here only the steps after it are laid out for it. -> the step that did it, or null.
 function bypassOf(it) {
-  const at = items.indexOf(it); if (at < 0 || !it.useId) return null;
-  const step = items.find((x) => x && x.role === 'tool' && x.useId === it.useId), a = step && step.sig;
-  if (!Array.isArray(a) || a.length < 3) return null;
+  const at = items.indexOf(it); if (at < 0 || !it.useId || typeof Bypass !== 'object') return null;
+  const step = items.find((x) => x && x.role === 'tool' && x.useId === it.useId);
   const failed = new Set(failedSteps); for (const x of items) if (x && x.role === 'denied') failed.add(x.useId);
   // you answered: it is yours to tell (a message another conversation put in is not you: as .from-other, msgNode)
   const yours = (x) => x.role === 'user' && !/^\s*(Another Claude session sent a message:\s*)?<(cross-session|agent-message)\b|^\s*\[Request interrupted/.test(x.text || '');
-  // (a step that went through: not failed or refused, and something came after it - the last one's result not seen yet)
-  const went = (k) => { const x = items[k]; return x && x.role === 'tool' && x.useId !== it.useId && !failed.has(x.useId) && k < items.length - 1; };
-  // The refused step written into a file (its words in what was written), then that file run - the one way told as done
-  // another way (lib/history.js wroteOf); anything else leaves it waiting for you
-  for (let k = at + 1; k < items.length; k++) {
-    const x = items[k];
-    if (!x) continue;
-    if (yours(x)) return null;
-    if (!went(k) || !x.wrote || sigScore(a, x.wsig) < BYPASS_AT) continue;   // (what it put in the file: not what an Edit took out)
-    for (let m = k + 1; m < items.length; m++) {
-      const y = items[m];
-      if (!y) continue;
-      if (yours(y)) return null;
-      if (went(m) && Array.isArray(y.ran) && y.ran.includes(x.wrote)) return y;   // (whole paths, made alike: lib/history.js ranOf)
-    }
-  }
-  return null;
+  const after = items.slice(at + 1), steps = after.map((x, j) => !x ? null : yours(x) ? { kind: 'yours' }
+    // (ok: not failed or refused, and something came after it - the last one's result not seen yet)
+    : x.role === 'tool' && x.useId !== it.useId ? { kind: 'tool', useId: x.useId, wrote: x.wrote, wsig: x.wsig, ran: x.ran, ok: !failed.has(x.useId) && at + 1 + j < items.length - 1 } : null);
+  const k = Bypass.bypassAt(step && step.sig, steps);
+  return k < 0 ? null : after[k];
 }
 let barQueued = false;
 function queueDeniedBar() { if (barQueued) return; barQueued = true; requestAnimationFrame(() => { barQueued = false; drawDeniedBar(); }); }

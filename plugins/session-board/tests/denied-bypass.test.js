@@ -103,9 +103,31 @@ for (const view of [{ w: 1300 }]) test('a refused step done another way: no bar,
     const e = await look(SID6);
     check(!e.bypassed && e.bar && e.auth, 'taken out of a script by an Edit, the rest run: still waits for you', e);
     check(!errs.length, 'no page errors', errs);
+    // the list's 等你授權 and the page's bar tell it by the one same code (lib/bypass.js), sent inside the page
+    const get = (pp) => new Promise((resolve) => require('http').get({ host: '127.0.0.1', port, path: pp, headers: { 'x-board-token': TOKEN } }, (res) => { let d = ''; res.setEncoding('utf8'); res.on('data', (c) => { d += c; }); res.on('end', () => resolve(d)); }));
+    const html = await get('/?t=' + TOKEN);
+    { const src = fs.readFileSync(path.join(SB, 'lib', 'bypass.js'), 'utf8'); check(html.includes(src) && !html.includes('/* lib/bypass.js */'), 'the page is sent with lib/bypass.js in it, where its mark stood', html.length); }
+    const list = JSON.parse(await get('/api/sessions')).sessions || [];
+    const blocked = Object.fromEntries(list.map((s) => [s.sessionId || s.id, !!s.blocked]));
+    check(JSON.stringify([SID, SID2, SID3, SID4, SID5, SID6].map((x) => blocked[x])) === JSON.stringify([false, true, true, true, true, true]), 'the list waits on the same ones the bar does', blocked);
     await ctx.close();
   } finally { try { await b.close(); } catch (e) {} try { server.close(); } catch (e) {} }
   assert.deepStrictEqual(fails, []);
+});
+
+test('lib/bypass.js not readable (an update half done): the page is still sent, without it (review 2026-12-11)', async () => {
+  const port = await new Promise((r) => { const x = require('net').createServer(); x.listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => r(p)); }); });
+  const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels2.json'), { spawn: out.spawn, transcriptOf: () => null });
+  const server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}), bypassFile: path.join(HOME, 'no-such-bypass.js') });
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  try {
+    const got = await new Promise((resolve) => require('http').get({ host: '127.0.0.1', port, path: '/?t=' + TOKEN }, (res) => { let d = ''; res.setEncoding('utf8'); res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, d })); }));
+    assert.strictEqual(got.status, 200);
+    // the page's tag says it is sent without it, so an open page that has it is told of a newer one
+    const tag = await new Promise((resolve) => require('http').get({ host: '127.0.0.1', port, path: '/api/sessions', headers: { 'x-board-token': TOKEN } }, (res) => { let d = ''; res.setEncoding('utf8'); res.on('data', (c) => { d += c; }); res.on('end', () => resolve(JSON.parse(d).page)); }));
+    assert.ok(/:none$/.test(tag), tag);
+    assert.ok(/<script nonce="/.test(got.d) && got.d.includes('function bypassOf(') && !got.d.includes('/* lib/bypass.js */') && !got.d.includes('function bypassAt('), 'sent, without it');
+  } finally { server.close(); }
 });
 
 test('readHistory: the steps that failed (not refused) apart from the items; none, no field', () => {

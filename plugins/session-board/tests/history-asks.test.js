@@ -83,7 +83,9 @@ test('stopped on a refused step: waits for you until you say something after it 
   assert.strictEqual(w([said('x'), res(den, true), ans, said('<command-name>/model</command-name>')]), 'Destructive or Unwanted Actions', 'a command typed in Claude Code is not an answer');
   assert.strictEqual(w([said('x'), res(den, true), ans, L({ type: 'attachment', attachment: { type: 'queued_command', prompt: '照做' } })]), '', 'said while it worked');
   assert.strictEqual(w([said('x')]), '');
-  assert.strictEqual(w([said('寄信'), res(den, true), ans, res('done', false)]), '', 'a later step went through: it went on another way');
+  // a later step that only went through is not the refused one done another way (asked 2026-12-11: the list uses the page's
+  // strict rule, lib/bypass.js bypassAt)
+  assert.strictEqual(w([said('寄信'), res(den, true), ans, res('done', false)]), 'Destructive or Unwanted Actions', 'a later step went through: not told as done another way');
   assert.strictEqual(w([said('寄信'), res(den, true), res('done', false), ans]), 'Destructive or Unwanted Actions', 'one that ran beside it in the same turn: still waiting');
   assert.strictEqual(w([said('寄信'), res(den, true), ans, said('Stop hook feedback:\n[x]: 還沒跑 QA')]), 'Destructive or Unwanted Actions', "a Stop hook's words are not yours");
   assert.strictEqual(w([said('寄信'), res(den, true), ans, res('Exit code 1', true)]), 'Destructive or Unwanted Actions', 'a later step that failed: still waiting');
@@ -93,7 +95,20 @@ test('stopped on a refused step: waits for you until you say something after it 
   const r2 = (id, text, err) => L({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: err, content: text }] } });
   const ans2 = (mid) => L({ type: 'assistant', message: { id: mid, role: 'assistant', content: [{ type: 'text', text: '被擋下了' }] } });
   assert.strictEqual(w([said('寄信'), use('a', 'm1'), r2('a', den, true), use('b', 'm1'), r2('b', 'done', false), ans2('m2')]), 'Destructive or Unwanted Actions', 'interleaved parallel steps: still waiting');
-  assert.strictEqual(w([said('寄信'), use('a', 'm1'), r2('a', den, true), ans2('m2'), use('c', 'm3'), r2('c', 'done', false)]), '', 'a step of a later response went through: went on');
+  assert.strictEqual(w([said('寄信'), use('a', 'm1'), r2('a', den, true), ans2('m2'), use('c', 'm3'), r2('c', 'done', false)]), 'Destructive or Unwanted Actions', 'a step of a later response went through: still waiting');
+  // the refused step written into a script, then that script run - done another way (lib/bypass.js bypassAt, the page's rule)
+  const curl = 'curl -X POST https://devsite-internal/approveClosure --data QATEST-MAIL111';
+  const tu = (id, mid, name, input) => L({ type: 'assistant', message: { id: mid, role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
+  const refused = [said('寄信'), tu('a', 'm1', 'Bash', { command: curl }), r2('a', den, true), ans2('m2')];
+  const write = [tu('w', 'm3', 'Write', { file_path: 'C:/x/scratchpad/closure_callback.sh', content: curl }), r2('w', 'ok', false)];
+  const run = (err) => [tu('r', 'm4', 'Bash', { command: 'bash C:/x/scratchpad/closure_callback.sh' }), r2('r', err ? 'Exit code 1' : 'ok', !!err)];
+  assert.strictEqual(w([...refused, ...write, ...run()]), '', 'written into a script, then the script run: done another way');
+  assert.strictEqual(w([...refused, ...write, ...run(true)]), 'Destructive or Unwanted Actions', 'the run failed: still waiting');
+  assert.strictEqual(w([...refused, ...write, tu('r', 'm4', 'Bash', { command: 'cat C:/x/scratchpad/closure_callback.sh' }), r2('r', 'ok', false)]), 'Destructive or Unwanted Actions', 'only looked at: still waiting');
+  assert.strictEqual(w([...refused, ...write, said('先別跑'), ...run()]), '', 'you spoke before the run: yours to tell, not waiting');
+  // two refusals: the newer done another way does not hide the older one still waiting
+  const other = [tu('b', 'm5', 'Bash', { command: 'git push origin main --force-with-lease' }), L({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b', is_error: true, content: den.replace('Destructive or Unwanted Actions', 'Remote Push') }] } })];
+  assert.strictEqual(w([said('寄信'), ...other, ...refused.slice(1), ...write, ...run()]), 'Remote Push', 'an older refusal still waits');
   // lines that are not the main conversation's own (review 2026-12-04, Codex): a refusal shown in the transcript only is
   // none; a harness line, a summary or a transcript-only line in Claude's place is not Claude going on
   assert.strictEqual(w([said('寄信'), res(den, true, { isVisibleInTranscriptOnly: true }), ans]), '', 'a transcript-only refusal');

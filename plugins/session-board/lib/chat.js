@@ -758,13 +758,13 @@ class Channels {
     // the first reply after carrying on in place: from now on it is resumed from its end like any other
     if (e.type === 'assistant' && c.rewindAt) { c.rewindAt = c.rewindTo = undefined; this._save(); }
     if (e.type === 'assistant' && e.message && Array.isArray(e.message.content)) {
-      const { toolSummary, toolDetail, peerOut, sigOf, wroteOf, wroteSig, ranOf } = require('./history');
+      const { toolSummary, toolDetail, peerOut } = require('./history'), { stepOf } = require('./bypass');
       for (const b of e.message.content) {
         if (b && b.type === 'text' && typeof b.text === 'string' && b.text.trim()) this._emit(c, { type: 'assistant', text: b.text });
         // a message to another conversation: drawn as a message, as the transcript's is (lib/history.js peerOut)
         else if (peerOut(b)) this._emit(c, Object.assign({ type: 'peer', dir: 'out', useId: String(b.id || ''), ts: Date.now() }, peerOut(b)));
         // A question form shows up as its own card when the request to answer it arrives, not as a tool line.
-        else if (b && b.type === 'tool_use' && b.name !== 'AskUserQuestion') this._emit(c, { type: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), detail: toolDetail(b.name, b.input), sig: sigOf(b.input), wrote: wroteOf(b.name, b.input) || undefined, wsig: wroteOf(b.name, b.input) ? wroteSig(b.name, b.input) : undefined, ran: ranOf(b.name, b.input).length ? ranOf(b.name, b.input) : undefined });
+        else if (b && b.type === 'tool_use' && b.name !== 'AskUserQuestion') this._emit(c, { type: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), detail: toolDetail(b.name, b.input), ...stepOf(b.name, b.input) });
       }
     } else if (e.type === 'control_request' && e.request && e.request.subtype === 'can_use_tool') {
       c.pending.set(e.request_id, e);
