@@ -503,7 +503,7 @@
   .fit-ask { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--rule, var(--line)); margin-top: 8px; }
   .fit-ask textarea.grow { max-height: 40vh; }
   /* the panel of the instruction files (2026-11-22): a card per file (folded), its text with the form under what is selected; proposals with their diff */
-  .btn.small { padding: 2px 8px; font-size: var(--fs-xs); min-height: 28px; }   /* DESIGN's small button, 28 tall (2026-12-11) */
+  .btn.small { padding: 2px 8px; font-size: var(--fs-xs); min-height: 28px; }   /* DESIGN's small button, 28 tall site-wide: its words and padding come to about 25, so the floor only makes up the 28 DESIGN names; scoping it to one editor would leave every other small button at the regular 34 (2026-12-11) */
   @media (pointer: coarse) { .btn.small { min-height: 44px; } }   /* a finger still gets 44: the small rule above outranks the general touch rule (2026-12-11) */
   .btn.warn { background: var(--amber-soft); border-color: var(--amber); color: var(--ink); }
   .cm-item { cursor: default; } .fit-list .cm-item:hover { background: none; }
@@ -4579,7 +4579,7 @@ function drawHomeDaily() {
         // install it and offer the way out - Claude is picked for the next press, the words stay in the box
         if (r.data && r.data.code === 'provider-not-installed') {
           homeProvider = '';
-          bad.textContent = (r.data.installHint || r.data.error) + '。已經先幫你改選 Claude，再按一次送出就用 Claude 開；裝好之後在「要交給誰」裡再選回來。';
+          bad.textContent = String(r.data.installHint || r.data.error || '').replace(/。+$/, '') + '。已經先幫你改選 Claude，再按一次送出就用 Claude 開；裝好之後在「要交給誰」裡再選回來。';   /* the hint ends with its own full stop; without taking it off the join read 。。 (2026-12-11) */
           const lbl = chip.querySelector('.lbl'); if (lbl) lbl.textContent = '新對話 · ' + folderName(homeCwd);
           ta.placeholder = '跟 Claude 說要做什麼，按 Enter 開始'; ta.setAttribute('aria-label', ta.placeholder);
           return;
@@ -6042,7 +6042,7 @@ async function drawSettings() {
     // the account queue (lib/accounts.js, 2026-12-10): one paid plan used up, then relay to the next
     const h2 = el('h2', '', '帳號'); h2.style.marginTop = '40px'; h2.id = 'setAccounts'; pane.append(h2);
     pane.append(el('p', 'lead', 'Claude 帳號、Codex、Copilot 排成一條你自己組裝的接力佇列：目前位置的額度快用完、而且下一個可用時，看板會提醒你接力到誰。同是 Claude 帳號先壓縮活著的對話再切；接到另一家（例如 Codex 或 Copilot）會先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）；Codex 或 Copilot 額度用完時也會這樣提醒。沒有下一個可用項目就不提醒。登入由你自己在終端機完成，看板不碰憑證。Codex 和 Copilot 的方案（Plus、API key、Free、Pro）只是標籤，不切換登入：切到那一項，用的還是你現在登入的那個帳號。'));
-    pane.append(el('p', 'lead', 'Codex、Copilot 沒有逐項核可卡，所以權限先說清楚：規劃模式只讀不寫；一般模式下，Copilot 可以讀寫檔案、不能跑指令或連網，Codex 可以讀寫這個資料夾、跑資料夾裡的指令，但連網和碰資料夾外會被擋下來（不會跳卡片問你）；「全部不問」模式才放寬這些。'));   /* (the narrowed permissions, in plain words where the queue is assembled - 2026-12-11) */
+    pane.append(el('p', 'lead', 'Codex、Copilot 沒有逐項核可卡，所以權限先說清楚：規劃模式只讀不寫；一般模式下，Copilot 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Codex「全部不問」也仍只限這個資料夾，連網和資料夾外照樣被擋，做不到全碟放行。'));   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
     const box = el('div', 'auth-list acct-list'); pane.append(box);   // acct-list: the phone wrap rules are this block's alone (2026-12-11)
     const draw = (d) => {
       box.textContent = '';
@@ -6102,7 +6102,7 @@ async function drawSettings() {
           const qx = el('div', 'ar-x'), qm = el('span', '', item.current ? '● ' : '○ '); qm.setAttribute('aria-hidden', 'true');
           qx.append(qm, item.display + (item.current ? '（目前）' : item.next ? '（下一個）' : '') + (item.enabled ? '' : '（已停用）'));
           t.append(qx,
-            el('div', 'hint', item.status + ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint : '') + (labelOnly(item) ? '。只是方案標籤，不切換登入' : '')));   /* the board's install hint, not a hand-written copy (2026-12-11); a plan label said to be only a label (2026-12-11) */
+            el('div', 'hint', item.status + ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '') + (labelOnly(item) ? '。只是方案標籤，不切換登入' : '')));   /* the board's install hint, not a hand-written copy, its own full stop taken off so the label words after it do not double it (2026-12-11); a plan label said to be only a label (2026-12-11) */
           row.append(t);
           const mk = (label, title, fn, off) => { const b = el('button', 'btn', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; b.addEventListener('click', fn); row.append(b); };   /* the regular button, as the account rows above: one editor, one height (DESIGN 設定裡的來源列, 2026-12-11) */
           mk('↑', '往上移', () => saveQueue(queueMoved(d.queue, item.id, -1)), at === 0);
@@ -9762,15 +9762,17 @@ function drawHeadNow() {
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
   if (s.owner === 'board' && (s.provider === 'codex' || s.provider === 'copilot')) {
     // Codex/Copilot have no approval cards, so what each mode may do is said in plain words, by mode -
-    // no sandbox codenames, and the narrowed default named as narrowed (2026-12-11)
-    const [modeLine, modeTitle] = provModeText(s.provider, s.mode || s.modeDefault || 'default');
-    const md = el('div', 's mode' + ((s.mode || s.modeDefault) === 'bypassPermissions' ? ' loose' : ''), modeLine);
+    // no sandbox codenames (2026-12-11). s.mode alone is read: the board sends the effective mode, so
+    // the words cannot promise a mode the run does not use (a second source here said plan while the
+    // run used the ordinary mode - review 2026-12-11)
+    const [modeLine, modeTitle] = provModeText(s.provider, s.mode || 'default');
+    const md = el('div', 's mode' + (s.mode === 'bypassPermissions' ? ' loose' : ''), modeLine);
     md.title = modeTitle;
     md.id = 'modeLine';
     const line = el('div', 'sline'); line.append(sub, md);
     who.append(titled(s), line);
   } else if (s.owner === 'board') {
-    const mode = s.mode || s.modeDefault || 'default', M = MODE_TEXT[mode] || ['核可模式：' + mode, 'Claude Code 的核可模式是 ' + mode];
+    const mode = s.mode || 'default', M = MODE_TEXT[mode] || ['核可模式：' + mode, 'Claude Code 的核可模式是 ' + mode];   /* s.mode alone, as above: one source for the mode shown (2026-12-11) */
     const md = el('div', 's mode' + (mode === 'default' || mode === 'plan' ? '' : ' loose'), M[0] + (s.mode ? '' : '（依這台電腦的 Claude Code 設定）')); md.title = M[1] + '。這是 Claude Code 自己的設定（permissions.defaultMode），看板沿用它，不在這裡改。'; md.id = 'modeLine';
     // state on the left, permission mode on the right, on one line (they wrap to two when the window is narrow)
     // model and effort: what it was set to here, else what its process reported, else Claude Code's default
@@ -10921,21 +10923,22 @@ document.addEventListener('drop', (e) => {
   if (!files.length) { if (draggingFiles(e)) say('這個瀏覽器拿不到拖進來的檔案。Mac 截圖可以改用 ⌘⌃⇧4（圖會進剪貼簿），再到輸入框按 ⌘V 貼上', true); return; }
   composerDrop(files);
 });
-// What a Codex/Copilot conversation may do, by the board's permission mode (lib/codex.js sandboxFor /
-// approvalFor, lib/copilot.js toolsFor): plan reads only; the ordinary modes are narrowed - Copilot
-// cannot run commands or reach the network, Codex stays in the folder and off the network, and what
-// would need asking is refused rather than asked; only 全部不問 widens it. Said plainly, no codenames
-// (2026-12-11). -> [the line under the title, its hover words]
+// What a Codex/Copilot conversation may do, by the board's permission mode (lib/codex.js sandboxFor,
+// lib/copilot.js toolsFor): plan reads only; in the ordinary mode neither asks first inside its
+// allowance - Copilot edits files but cannot run commands or reach the network, Codex edits and runs
+// commands in this folder while the network and anything outside it are refused, never asked about.
+// Codex 全部不問 cannot widen past that folder either, so it is not promised as whole-disk access.
+// Said plainly, no codenames (2026-12-11). -> [the line under the title, its hover words]
 function provModeText(provider, mode) {
   const tail = '不會逐項跳核可卡。額度卡與終端機互通是 Claude 的，不適用於這個對話。';
   if (provider === 'codex') {
     if (mode === 'plan') return ['Codex 規劃模式：只讀，不改檔、不跑指令', 'Codex 規劃模式只能讀這個資料夾：不改檔案、不跑指令、不連網。' + tail];
-    if (mode === 'bypassPermissions') return ['Codex 全部不問：可改這個資料夾、跑指令，不逐項問你', 'Codex 全部不問模式：可以讀寫這個資料夾、跑指令，要連網或碰資料夾外也不先問。' + tail];
-    return ['Codex 一般模式：可改這個資料夾、跑指令；連網和資料夾外會被擋', 'Codex 一般模式可以讀寫這個資料夾、跑資料夾裡的指令；要連網或碰資料夾外的事會被擋下來，不會跳卡片問你。要放寬，把核可模式改成「全部不問」。' + tail];
+    if (mode === 'bypassPermissions') return ['Codex 全部不問：全部不問，但仍只限這個資料夾；連網和資料夾外照樣被擋', 'Codex 全部不問模式：在這個資料夾裡改檔、跑指令全部不問，但仍只限這個資料夾，連網和資料夾外照樣被擋（做不到全碟放行）。' + tail];
+    return ['Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下', 'Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下，不會跳卡片問你。' + tail];
   }
   if (mode === 'plan') return ['Copilot 規劃模式：只讀，不改檔、不跑指令', 'Copilot 規劃模式只能讀檔案：不改檔案、不跑指令、不連網。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
   if (mode === 'bypassPermissions') return ['Copilot 全部不問：可讀寫檔案、跑指令，不逐項問你', 'Copilot 全部不問模式可以讀寫檔案、跑指令；沒有給它整台電腦的權限。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
-  return ['Copilot 一般模式：可讀寫檔案，不能跑指令或連網', 'Copilot 一般模式可以讀寫檔案，不能跑指令（跑測試、git 都不行）、不能連網；要放寬，把核可模式改成「全部不問」。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
+  return ['Copilot 一般模式：改檔不先問你；不能跑指令或連網', 'Copilot 一般模式改檔不先問你；不能跑指令（跑測試、git 都不行）或連網；要放寬，把核可模式改成「全部不問」。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
 }
 const MODE_TEXT = {
   default: ['改檔、跑指令前會先問你', '每個會改東西的動作都會先出現核可卡片'],
@@ -15131,8 +15134,10 @@ function quotaGap(pct, timePct, span) {
 // providers - without a browser.
 // A Codex/Copilot queue item's plan (Plus / API key / Free / Pro) is only a label: those CLIs hold one
 // sign-in each, so relaying between their labels does not change which account is used. The board says
-// so in data (planLabelOnly); an older board's item is read by its provider (2026-12-11).
-const labelOnly = (i) => !!i && (i.planLabelOnly === true || (i.planLabelOnly === undefined && i.provider !== 'claude'));
+// so in data (planLabelOnly); an older board's item is read by its provider (2026-12-11). Only an item
+// carrying a plan label (accountId) is called one: with no label there is nothing to warn about, and
+// 「只是標籤」 beside a bare Codex/Copilot named a label that is not there (review 2026-12-11).
+const labelOnly = (i) => !!i && !!i.accountId && (i.planLabelOnly === true || (i.planLabelOnly === undefined && i.provider !== 'claude'));
 function queueMoved(list, id, dir) {
   const out = (list || []).slice(), at = out.findIndex((i) => i.id === id), to = at + dir;
   if (at < 0 || to < 0 || to >= out.length) return out;
@@ -15173,8 +15178,8 @@ function acctPop(line, queue, swap) {
   const old = line.querySelector('.acct-pop');
   if (old) { old._close(); return; }   // toggled shut by its own button (the pointerdown below lets that press through to here)
   const pop = el('div', 'acct-pop'); pop.setAttribute('role', 'dialog');   /* (named for a screen reader, as the other menus are - 2026-12-11) */
-  const curItem = queue.find((i) => i.current);
-  pop.setAttribute('aria-label', '切換接力佇列位置' + (curItem ? '，目前：' + curItem.display : ''));
+  const curItem = queue.find((i) => i.current), nextItem = queue.find((i) => i.next);
+  pop.setAttribute('aria-label', '切換接力佇列位置' + (curItem ? '，目前：' + curItem.display : '') + (nextItem ? '，下一個：' + nextItem.display : '，沒有下一個可用項目'));   /* the next item named too: the dots say it only to the eye (2026-12-11) */
   if (swap) swap.setAttribute('aria-expanded', 'true');
   // one close path (2026-12-11): row chosen, pressed outside, Esc, or toggled - the listeners and the
   // button's aria-expanded go with it every time, not only on the outside press
@@ -15186,7 +15191,7 @@ function acctPop(line, queue, swap) {
     const r = el('button', 'ap-row'); r.type = 'button';
     // why it cannot be picked, whole: a disabled Copilot that is also not installed said only 已停用
     // before, and the install was the thing to fix (2026-12-11)
-    const why = item.current ? '目前' : [!item.enabled ? '已停用' : '', item.status].filter(Boolean).join(' · ');
+    const why = item.current ? '目前' : [item.next ? '下一個' : '', !item.enabled ? '已停用' : '', item.status].filter(Boolean).join(' · ');   /* 下一個 in the row's own words too, not only beside the name: the aria-label below replaces both for a screen reader (2026-12-11) */
     const name = el('span'), mark = el('span', '', item.current ? '● ' : '○ '); mark.setAttribute('aria-hidden', 'true');
     name.append(mark, item.display + (item.next ? '（下一個）' : '') + (labelOnly(item) ? '（只是標籤）' : ''));
     r.append(name, el('span', 'ap-q', why));
@@ -15218,8 +15223,9 @@ function quotaQueue(q) {
 // carries no presses of its own (2026-12-11: on a phone the cloned ⇄ did nothing)
 function quotaSwapBtn(line, queue, cur, relay) {
   const swap = el('button', 'btn sq-swap', '⇄'); swap.type = 'button';
-  swap.setAttribute('aria-label', '切換接力佇列位置，目前：' + cur.display); swap.setAttribute('aria-haspopup', 'dialog'); swap.setAttribute('aria-expanded', 'false');
-  swap.title = '切換接力佇列位置（目前：' + cur.display + '）';
+  const next = queue.find((i) => i.next);   /* who is next, named: the dots show it, the button's name did not (2026-12-11) */
+  swap.setAttribute('aria-label', '切換接力佇列位置，目前：' + cur.display + (next ? '，下一個：' + next.display : '，沒有下一個可用項目')); swap.setAttribute('aria-haspopup', 'dialog'); swap.setAttribute('aria-expanded', 'false');
+  swap.title = '切換接力佇列位置（目前：' + cur.display + (next ? '，下一個：' + next.display : '，沒有下一個可用項目') + '）';
   if (relay) { const bd = el('span', 'sa-badge'); bd.setAttribute('aria-hidden', 'true'); swap.append(bd); }
   swap.addEventListener('click', (ev) => { ev.stopPropagation(); acctPop(line, queue, swap); });
   return swap;

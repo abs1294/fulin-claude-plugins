@@ -112,6 +112,15 @@ class Channels {
     this.file = file;
     this.transcriptOf = opts.transcriptOf || (() => null);   // (sessionId, cwd) -> path or null
     this.spawn = opts.spawn || spawn;
+    // How a process (and what it started) is ended (2026-12-11): injectable, and an injected spawn
+    // without an injected killTree gets the fake-safe end - a test fake's pid is made up, and a real
+    // taskkill / group kill on it ends a stranger's process on the machine running the tests.
+    this.killTree = opts.killTree || (opts.spawn ? Shell.killOnly : (proc) => Shell.killTree(proc));
+    // The permission mode a conversation with none of its own runs in (the user's Claude Code
+    // defaultMode, server.js): one source for the page and for a Codex/Copilot turn alike, or the
+    // page said read-only while the turn ran workspace-write (2026-12-11, effectiveMode below).
+    this.defaultMode = opts.defaultMode || (() => '');
+    this.defaultModeSet = !!opts.defaultMode;   // server.js fills it in for an injected Channels too
     this.map = new Map();
     this.deadPids = new Set();   // pids of conversation processes this manager started and saw end
     // Context size per model, learned from the conversations run here (each
@@ -227,7 +236,7 @@ class Channels {
       // let go of at once, as setModel does: a message sent before the old process is gone starts a new one with the
       // rules, not written into the one that is closing (review 2026-12-08: it could be lost, or answered without them)
       const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p);
-      try { p.stdin.end(); } catch (e) {} Shell.killTree(p);
+      try { p.stdin.end(); } catch (e) {} this.killTree(p);
       this._setState(c, 'off'); n++;
     }
     return n;
@@ -547,8 +556,12 @@ class Channels {
     // (not while it has background work running - a subagent, a command: ending the process would lose it; it is ended
     // at the turn after that work is over - review 2026-12-10)
     if (state === 'idle' && c.restartWhenIdle && c.proc && !c.pending.size && !(c.tasks && c.tasks.size)) {
-      c.restartWhenIdle = false; const p = c.proc; c.proc = null; this._endedByHand(c); try { p.stdin.end(); } catch (e) {} Shell.killTree(p); state = 'off';
+      c.restartWhenIdle = false; const p = c.proc; c.proc = null; this._endedByHand(c); try { p.stdin.end(); } catch (e) {} this.killTree(p); state = 'off';
     }
+    // The flag names the process it was set on (2026-12-11): once that process is gone - ended by
+    // itself, stopped, let go for a model/mode change - the next one starts with the change already
+    // in it, and a flag left standing would end that new process at its first idle for nothing.
+    if (state === 'off' || (state === 'idle' && !c.proc)) c.restartWhenIdle = false;
     if (c.state !== state) { c.state = state; c.changedAt = Date.now(); }
     this._emit(c, { type: 'state', status: this.status(c) });
   }
@@ -607,7 +620,7 @@ class Channels {
     // 2.1.331: with --name it stays, also across a resume and with another title written into the transcript meanwhile.
     let code = ''; try { code = String(this.codeOf(c.sessionId) || ''); } catch (e) {}
     if (code && !code.startsWith('-')) args.push('--name', code);
-    c.startedAs = code; c.procAt = Date.now(); c.quiet = c.cleared = false;
+    c.startedAs = code; c.procAt = Date.now(); c.quiet = c.cleared = false; c.restartWhenIdle = false;   // started with the current mode/account: no restart owed (2026-12-11)
     if (this.bypasses(c)) args.push('--dangerously-skip-permissions');
     // Given every time, also when carrying a conversation on (measured 2026-11-15: both a new and a resumed one answer as the role).
     if (c.agent && ROLE_NAME.test(c.agent)) args.push('--agent', c.agent);
@@ -881,7 +894,7 @@ class Channels {
     // never spoken to again is never restarted, and never pays to rebuild its prompt cache.
     if (c.proc && c.accountId && c.accountId !== this.accountEnv().id) {
       if (c.state === 'busy' || c.pending.size || (c.tasks && c.tasks.size)) c.restartWhenIdle = true;
-      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} Shell.killTree(p); this._setState(c, 'off'); }
+      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
     }
     if (!c.proc) {
       try { this._start(c); } catch (e) { return { ok: false, error: String(e.message || e) }; }
@@ -962,7 +975,8 @@ class Channels {
       const note = r && r.errors && r.errors.length ? 'skills 同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '），這次先照常進行' : '';
       if (note && c.syncNote !== note) { c.syncNote = note; this._emit(c, { type: 'error', text: note }); }
     } catch (e) {}
-    const mode = this.bypasses(c) ? 'bypassPermissions' : c.mode || '';
+    const mode = this.effectiveMode(c);   // the one mode source: the page shows this, the turn runs this (2026-12-11)
+    c.restartWhenIdle = false;   // a fresh turn process, as _start: nothing owed to a flag set on an earlier one (2026-12-11)
     // spawnPlan, not shell:true (2026-12-11): a .cmd under a folder with a space in its name is
     // quoted into the cmd.exe command line. Off Windows the turn gets its own process group, so
     // stop can end the whole tree (lib/shell.js killTree).
@@ -1098,7 +1112,7 @@ class Channels {
     if (c.proc && (c.state === 'busy' || c.pending.size)) return { ok: false, error: '它還在執行' };
     if (model !== undefined) c.model = String(model || '');
     if (effort !== undefined) c.effort = EFFORTS.includes(effort) ? effort : '';
-    if (c.proc) { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} Shell.killTree(p); this._setState(c, 'off'); }
+    if (c.proc) { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
     else this._endedByHand(c);   // (not running - waiting to be woken again, after it kept ending: changed to put that right, tried at once)
     this._save();
     return { ok: true };
@@ -1116,8 +1130,8 @@ class Channels {
     let now = true;
     if (c.proc) {
       if (c.state === 'busy' || c.pending.size) { c.restartWhenIdle = true; now = false; }
-      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} Shell.killTree(p); this._setState(c, 'off'); }
-    } else this._endedByHand(c);   // (as in setModel)
+      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
+    } else { c.restartWhenIdle = false; this._endedByHand(c); }   // (as in setModel; no process, no restart owed - 2026-12-11)
     this._save();
     return { ok: true, now };
   }
@@ -1132,7 +1146,7 @@ class Channels {
     c.pending.clear();
     if (c.tasks.size) { c.tasks.clear(); this._emit(c, { type: 'tasks', tasks: [] }); }
     this._settleSoon(c, p);
-    Shell.killTree(p);   // the whole tree: the outer shim alone left the CLI running (2026-12-11)
+    this.killTree(p);   // the whole tree: the outer shim alone left the CLI running (2026-12-11)
     this._setState(c, 'off');
     this._save();
     return true;
@@ -1353,6 +1367,16 @@ class Channels {
   }
 
   bypasses(c) { if (c.skipPermissions) return true; try { return !!this.mustBypass(c.sessionId); } catch (e) { return false; } }
+  // The permission mode this conversation runs in, the one answer (2026-12-11): bypass, else the mode
+  // its process last said, else the computer's defaultMode, else Claude's own 'default'. The sessions
+  // list, a collaboration's mode check and a Codex/Copilot turn's sandbox all read this - before, the
+  // page fell back to defaultMode while the turn fell back to '' (workspace-write), so a plan default
+  // showed read-only and ran writable.
+  effectiveMode(c) {
+    if (this.bypasses(c)) return 'bypassPermissions';
+    let d = ''; try { d = String(this.defaultMode() || ''); } catch (e) {}
+    return c.mode || d || 'default';
+  }
   // A command of the board's own to an idle process (/rename): your draft, what you ran with "!" and what is unread are left
   // as they are, and its result is no reply.
   quietly(sid, text) {
@@ -1394,7 +1418,7 @@ class Channels {
 
   shutdown() {
     clearInterval(this.timer);
-    for (const c of this.map.values()) if (c.proc) Shell.killTree(c.proc);
+    for (const c of this.map.values()) if (c.proc) this.killTree(c.proc);
   }
 }
 

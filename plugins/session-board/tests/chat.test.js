@@ -571,6 +571,71 @@ test('restartQuiet lets the process go at once: a message sent before it has exi
   ch.shutdown();
 });
 
+test('an injected spawn is never ended with a real taskkill: fake-safe kill, synchronously (2026-12-11)', () => {
+  const d = tmp(), log = [], bins = [];
+  const base = fakeSpawn(log);
+  const spawn = (bin, args, opts) => { bins.push(bin); const p = base(bin, args, opts); p.pid = 424242; return p; };   // a made-up pid a real process could hold
+  const ch = new Channels(path.join(d, 'c.json'), { spawn, transcriptOf: () => null });   // no killTree injected
+  const c = ch.create(d);
+  ch.send(c.sessionId, '一');
+  log[0].p.out({ type: 'result', subtype: 'success', result: 'ok' });
+  c.said = [];
+  assert.strictEqual(ch.restartQuiet(d), 1);
+  assert.strictEqual(log[0].p.killed, true, 'killed synchronously, as the restartQuiet check above reads it');
+  ch.send(c.sessionId, '二');
+  assert.strictEqual(ch.stop(c.sessionId), true);
+  assert.strictEqual(log[1].p.killed, true);
+  assert.ok(!bins.some((b) => /taskkill/i.test(String(b))), 'no taskkill was spawned for a fake pid: ' + bins.join(','));
+  ch.shutdown();
+  // an injected killTree is the one used, for every end
+  const ended = [], log2 = [];
+  const ch2 = new Channels(path.join(d, 'c2.json'), { spawn: fakeSpawn(log2), transcriptOf: () => null, killTree: (p) => { ended.push(p); p.kill(); } });
+  const c2 = ch2.create(d);
+  ch2.send(c2.sessionId, '一');
+  assert.strictEqual(ch2.stop(c2.sessionId), true);
+  assert.deepStrictEqual(ended, [log2[0].p]);
+  ch2.shutdown();
+});
+
+test('effectiveMode: bypass, else its own mode, else the computer default, else default (2026-12-11)', () => {
+  const d = tmp(), log = [];
+  let dm = 'plan';
+  const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null, defaultMode: () => dm });
+  const c = ch.create(d);
+  assert.strictEqual(ch.effectiveMode(c), 'plan', 'no mode of its own: the default the page shows is the mode that runs');
+  c.mode = 'auto';
+  assert.strictEqual(ch.effectiveMode(c), 'auto', 'its process said so: that wins over the default');
+  c.skipPermissions = true;
+  assert.strictEqual(ch.effectiveMode(c), 'bypassPermissions');
+  c.skipPermissions = false; c.mode = ''; dm = '';
+  assert.strictEqual(ch.effectiveMode(c), 'default');
+  ch.shutdown();
+});
+
+test('restartWhenIdle does not outlive its process: a new process is not ended at its first idle (2026-12-11)', () => {
+  const d = tmp(), log = [];
+  const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null });
+  const c = ch.create(d);
+  ch.send(c.sessionId, '一');   // busy
+  assert.deepStrictEqual(ch.setBypass(c.sessionId, true), { ok: true, now: false });
+  assert.strictEqual(c.restartWhenIdle, true);
+  log[0].p.emit('exit', 1);   // it ended by itself before the turn was over: the flag's process is gone
+  assert.strictEqual(c.restartWhenIdle, false, 'cleared with the process it named');
+  ch.send(c.sessionId, '二');   // the new process already runs in bypass
+  assert.ok(log[1].args.includes('--dangerously-skip-permissions'));
+  log[1].p.out({ type: 'result', subtype: 'success', result: 'ok' });
+  assert.strictEqual(log[1].p.killed, undefined, 'not ended at its first idle for a change already in it');
+  assert.strictEqual(c.proc, log[1].p);
+  // and stopped by hand while the flag stood: likewise
+  assert.deepStrictEqual(ch.setBypass(c.sessionId, false), { ok: true, now: true });   // idle: ended now
+  ch.send(c.sessionId, '三');
+  ch.setBypass(c.sessionId, true);   // busy again: flag set
+  assert.strictEqual(c.restartWhenIdle, true);
+  ch.stop(c.sessionId);
+  assert.strictEqual(c.restartWhenIdle, false);
+  ch.shutdown();
+});
+
 test('what a process let go of still says is not read: not joined to the new one, not changing its state', () => {
   const d = tmp(), log = [];
   const spawn = (bin, args) => { const p = new EventEmitter(); p.pid = 2000 + log.length; p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.stdin = Object.assign(new EventEmitter(), { write() { return true; }, end() {} }); p.kill = () => {}; log.push({ args, p }); return p; };

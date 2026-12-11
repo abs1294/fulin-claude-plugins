@@ -118,10 +118,12 @@ class Accounts {
     if (item.provider === 'codex' || item.provider === 'copilot') {
       let installed = false; try { installed = !!(item.provider === 'codex' ? this.codexInstalled() : this.copilotInstalled()); } catch (e) {}
       // credentialSwitch/planLabelOnly ride along (lib/relayqueue.js, 2026-12-11): the plan label
-      // (Plus / API key / Free / Pro) does not change which sign-in the CLI uses
+      // (Plus / API key / Free / Pro) does not change which sign-in the CLI uses - and with no plan
+      // picked there is no label, so planLabelOnly is false, as normalizeItem has it (2026-12-11)
+      const planLabelOnly = !!item.accountId;
       return installed
-        ? { usable: true, status: '已安裝，額度未知', quotaKnown: false, fullest: null, installed: true, credentialSwitch: false, planLabelOnly: true }
-        : { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, credentialSwitch: false, planLabelOnly: true };
+        ? { usable: true, status: '已安裝，額度未知', quotaKnown: false, fullest: null, installed: true, credentialSwitch: false, planLabelOnly }
+        : { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, credentialSwitch: false, planLabelOnly };
     }
     const a = this.queue().find((x) => x.id === item.accountId) || { id: item.accountId };
     const q = this.quotaOf(a), full = this._fullest(q), signedIn = this.signedIn(item.accountId);

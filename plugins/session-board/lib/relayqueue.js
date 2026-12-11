@@ -41,7 +41,9 @@ function normalizeItem(raw, claudeAccounts) {
     accountName = a.name;
   } else if (accountId && !PLAN_OK.test(accountId)) return null;
   const label = String(raw.label || '').trim().slice(0, 40) || defaultLabel(raw.provider, accountId, accountName);
-  return { id: itemId(raw.provider, accountId), provider: raw.provider, accountId, label, enabled: raw.enabled !== false, credentialSwitch: raw.provider === 'claude', planLabelOnly: raw.provider !== 'claude' };
+  // planLabelOnly only when a plan was actually picked (2026-12-11): a Codex/Copilot item with no
+  // accountId has no label to explain, and the "just a label" line under it said nothing.
+  return { id: itemId(raw.provider, accountId), provider: raw.provider, accountId, label, enabled: raw.enabled !== false, credentialSwitch: raw.provider === 'claude', planLabelOnly: raw.provider !== 'claude' && !!accountId };
 }
 
 // A whole list -> clean items, duplicates (same provider + account/plan) dropped after the first.

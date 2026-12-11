@@ -16,8 +16,12 @@
 // on exec, before the resume subcommand (resume itself takes --json,
 // --skip-git-repo-check, -m, -c but no -s). --ask-for-approval is a top-level
 // flag only: `codex exec --ask-for-approval never` is an error ("unexpected
-// argument", measured), so the approval policy goes through
-// -c approval_policy="..." instead. Events (thread.started/thread_id,
+// argument", measured). An approval policy was sent as -c approval_policy=
+// until 2026-12-11, when a Windows run of the user's 0.153.4 showed exec does
+// not honour it (it ran as never whatever was sent): a headless exec run has
+// no approvals to give, so the sandbox is the only boundary there is - see
+// sandboxFor below for what that does and does not promise. Events
+// (thread.started/thread_id,
 // turn.completed usage, turn.failed/error) come from independent write-ups of
 // real --json output; turn.completed usage is the THREAD's running total, not
 // the turn's (a resumed run re-reports every earlier turn - see lib/chat.js,
@@ -30,7 +34,9 @@ const crypto = require('crypto');
 const PluginFit = require('./pluginfit');   // the one PATH search (pathDirs/findOnPath), shared (2026-12-11)
 
 const BIN = process.env.SESSION_BOARD_CODEX || 'codex';
-const INSTALL_HINT = '這台電腦還沒裝 Codex CLI。安裝：npm install -g @openai/codex，裝好後在終端機打 codex 登入，再回來看板。';
+// No full stop at the end (2026-12-11): the page joins its next sentence onto this hint, and a
+// hint ending in 。 made 。。 - whoever shows it alone adds nothing and loses nothing.
+const INSTALL_HINT = '這台電腦還沒裝 Codex CLI。安裝：npm install -g @openai/codex，裝好後在終端機打 codex 登入，再回來看板';
 
 // Where a provider CLI's executable is, or '' when it is not installed, so a
 // missing install is known before a conversation is opened, not after the
@@ -57,8 +63,12 @@ function findCodex(env = process.env, platform = process.platform, home = os.hom
 // quoting of ours should have to hold it. -> {file, args, opts}
 function quoteArg(a) {
   const s = String(a);
-  if (/^[A-Za-z0-9_@%+=:,.\/\\-]+$/.test(s)) return s;
-  return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
+  // % and ^ are not safe bare (2026-12-11, as lib/keep.js batchLine treats them): cmd expands
+  // %VAR% even inside quotes, so a % is doubled, and ^ escapes the next character when unquoted -
+  // inside the quotes below it is literal, as are & | < > ( ). The args themselves are checked
+  // values (thread id, model); the bin path is the one that can really carry a % or a ^.
+  if (/^[A-Za-z0-9_@+=:,.\/\\-]+$/.test(s)) return s;
+  return '"' + s.replace(/%/g, '%%').replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
 }
 function spawnPlan(bin, args, platform = process.platform, env = process.env) {
   if (platform === 'win32' && /\.(cmd|bat)$/i.test(String(bin || ''))) {
@@ -68,22 +78,18 @@ function spawnPlan(bin, args, platform = process.platform, env = process.env) {
   return { file: bin, args: args || [], opts: {} };
 }
 
-// Board permission mode -> Codex sandbox + approval policy (2026-12-11,
-// narrowed the same day). plan is the board's read-only mode. Claude's default
-// asks before it acts; a headless exec run cannot ask the page, so default /
-// acceptEdits / auto keep workspace-write but approval_policy="on-request":
-// what would need approval beyond the sandbox is refused by Codex and said in
-// the turn, instead of the old unconditional "never" quietly granting it.
-// Only bypassPermissions (the mode whose whole meaning is "do not ask") gets
-// "never" - and even it stays workspace-write: not asking is not handing over
-// the whole disk and network. Trade-off, said plainly: in default mode a
-// Codex turn that wants the network or a folder outside the workspace fails
-// that step instead of doing it; bypass is the way to allow it.
+// Board permission mode -> Codex sandbox (2026-12-11). plan is the board's read-only mode; every
+// other mode, bypassPermissions included, is workspace-write - never danger-full-access. Said
+// honestly, because exec has no approvals (header): in workspace-write a Codex turn edits files
+// and runs commands inside the folder without asking first, whatever the board mode says, and a
+// step reaching outside it (the network, another folder) is stopped by the sandbox and fails in
+// the turn. So "do not ask" cannot be widened to the whole disk and network from here, and
+// default cannot be narrowed to asking - the sandbox line is the whole of it. --approve-for-me
+// exists on a local 0.164 alpha but is unconfirmed on the user's 0.153.4, and an unknown flag
+// fails the whole turn, so it is not sent (evaluated 2026-12-11; revisit when it is in a release
+// the user runs).
 function sandboxFor(mode) {
   return mode === 'plan' ? 'read-only' : 'workspace-write';
-}
-function approvalFor(mode) {
-  return mode === 'bypassPermissions' ? 'never' : 'on-request';
 }
 // A thread id is argv (resume <id>): only the characters Codex ids use, the
 // same check Copilot's session id gets, so a stored or reported id can never
@@ -92,12 +98,9 @@ const THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 
 // One turn's argv. -s and the other exec flags come before the resume
 // subcommand (resume itself does not take -s); the prompt is "-" (stdin).
-// The approval policy is a -c override because exec has no
-// --ask-for-approval (header comment); the value is a TOML string, quotes and
-// all, which is also how the real CLI's own help writes -c examples.
+// No approval policy is sent: exec does not honour one (header, 2026-12-11).
 function argsFor(o = {}) {
-  const args = ['exec', '--json', '-s', o.sandbox || sandboxFor(o.mode),
-    '-c', 'approval_policy="' + (o.approval || approvalFor(o.mode)) + '"', '--skip-git-repo-check'];
+  const args = ['exec', '--json', '-s', o.sandbox || sandboxFor(o.mode), '--skip-git-repo-check'];
   if (o.model && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(o.model)) args.push('-m', o.model);
   if (o.effort && ['low', 'medium', 'high', 'xhigh'].includes(o.effort)) args.push('-c', 'model_reasoning_effort=' + o.effort);
   if (o.threadId && THREAD_ID.test(String(o.threadId))) args.push('resume', String(o.threadId));
@@ -263,4 +266,4 @@ function syncSkills(homeDir = os.homedir()) {
   return report;
 }
 
-module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, sandboxFor, approvalFor, argsFor, normalize, isQuotaError, syncSkills, skillSources };
+module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, sandboxFor, argsFor, normalize, isQuotaError, syncSkills, skillSources };

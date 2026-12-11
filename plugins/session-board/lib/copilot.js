@@ -21,7 +21,8 @@
 const Codex = require('./codex');   // the CLI search, spawn options, string cap and skills sync are shared (2026-12-11)
 
 const BIN = process.env.SESSION_BOARD_COPILOT || 'copilot';
-const INSTALL_HINT = '這台電腦還沒裝 Copilot CLI。安裝：npm install -g @github/copilot，裝好後在終端機打 copilot 登入（免費版也可以），再回來看板。';
+// No full stop at the end, as Codex's hint (2026-12-11): the page joins its next sentence on.
+const INSTALL_HINT = '這台電腦還沒裝 Copilot CLI。安裝：npm install -g @github/copilot，裝好後在終端機打 copilot 登入（免費版也可以），再回來看板';
 
 // Where the copilot executable is, or '' when it is not installed - Codex's PATH search, shared
 // (lib/codex.js findBin over lib/pluginfit.js, including copilot.cmd on Windows; spawnPlan says how
@@ -34,7 +35,9 @@ const spawnPlan = Codex.spawnPlan;
 // any approval the user saved in Copilot's own config, so plan stays read-only even on a machine
 // set up loosely). Claude's default asks before shell commands; a headless Copilot run cannot ask
 // the page, so default / acceptEdits / auto get read + write and NO shell (denied outright, so a
-// saved approval in Copilot's config does not quietly grant it either). Only bypassPermissions -
+// saved approval in Copilot's config does not quietly grant it either). Said plainly (2026-12-11):
+// write being allowed means a default-mode Copilot turn edits files without asking first - the
+// narrowing is the shell, not the editing. Only bypassPermissions -
 // "do not ask" - gets shell, and even it never gets --allow-all/--yolo/--allow-all-tools, so path
 // verification stays on and URL fetching and MCP servers are still denied in headless runs (not
 // asking is not handing over the whole disk and network, the Codex sandbox line). Trade-off, said

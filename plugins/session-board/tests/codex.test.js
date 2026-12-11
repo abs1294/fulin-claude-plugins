@@ -16,19 +16,23 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-codex-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('sandbox + approval mapping: plan read-only, default asks (on-request), only bypass never asks (2026-12-11)', () => {
+test('sandbox mapping: plan read-only, everything else workspace-write, no approval policy (2026-12-11)', () => {
   assert.strictEqual(Codex.sandboxFor('plan'), 'read-only');
-  for (const m of ['default', 'acceptEdits', 'auto', 'bypassPermissions', '']) assert.strictEqual(Codex.sandboxFor(m), 'workspace-write', 'never danger-full-access by default');
-  assert.strictEqual(Codex.approvalFor('bypassPermissions'), 'never');
-  for (const m of ['plan', 'default', 'acceptEdits', 'auto', '']) assert.strictEqual(Codex.approvalFor(m), 'on-request', m + ': what needs approval beyond the sandbox is refused, not silently granted');
+  for (const m of ['default', 'acceptEdits', 'auto', 'bypassPermissions', '']) assert.strictEqual(Codex.sandboxFor(m), 'workspace-write', m + ': never danger-full-access, bypass included');
+  // exec does not honour an approval policy (0.153.4 on Windows ran as never, 2026-12-11):
+  // none is offered, so nothing claims a narrowing that is not there
+  assert.strictEqual(Codex.approvalFor, undefined);
+  for (const m of ['plan', 'default', 'bypassPermissions']) assert.ok(!Codex.argsFor({ mode: m }).some((a) => a.includes('approval')), m + ': no approval flag sent');
+  assert.ok(!Codex.INSTALL_HINT.endsWith('。'), 'the hint takes the next sentence joined onto it: no 。。');
 });
 
 test('args: exec flags before resume, prompt on stdin', () => {
-  // --ask-for-approval is not an exec flag (real CLI, 2026-12-11): the policy is a -c override
+  // --ask-for-approval is not an exec flag and -c approval_policy is not honoured by exec
+  // (real CLI, 2026-12-11): neither is sent, the sandbox is the boundary
   assert.deepStrictEqual(Codex.argsFor({ mode: 'plan' }),
-    ['exec', '--json', '-s', 'read-only', '-c', 'approval_policy="on-request"', '--skip-git-repo-check', '-']);
+    ['exec', '--json', '-s', 'read-only', '--skip-git-repo-check', '-']);
   assert.ok(!Codex.argsFor({ mode: 'bypassPermissions' }).includes('--ask-for-approval'));
-  assert.ok(Codex.argsFor({ mode: 'bypassPermissions' }).includes('approval_policy="never"'));
+  assert.ok(!Codex.argsFor({ mode: 'bypassPermissions' }).includes('--approve-for-me'), 'unconfirmed on the user\'s CLI: an unknown flag fails the whole turn');
   assert.ok(!Codex.argsFor({ threadId: '--yolo' }).includes('resume'), 'a thread id is never an option');
   assert.ok(!Codex.argsFor({ threadId: 'th 1; rm' }).some((a) => a.includes('rm')), 'nor a second word');
   assert.deepStrictEqual(Codex.normalize({ type: 'thread.started', thread_id: 'bad id!' }), [], 'a reported id with other characters is not kept');
@@ -56,9 +60,13 @@ test('findCodex: PATH search, .cmd on Windows, missing is empty', () => {
   const d = tmp();
   const home = tmp();
   fs.writeFileSync(path.join(d, 'codex'), '#!/bin/sh\n'); fs.chmodSync(path.join(d, 'codex'), 0o755);
-  assert.strictEqual(Codex.findCodex({ PATH: d }, 'linux', home), path.join(d, 'codex'));
-  assert.strictEqual(Codex.findCodex({ PATH: '"' + d + '"' }, 'linux', home), path.join(d, 'codex'), 'a quoted PATH entry is looked in (pluginfit pathDirs)');
-  assert.strictEqual(Codex.findCodex({ PATH: path.join(d, 'nope') }, 'linux', home), '');
+  // a linux PATH splits on ':' (2026-12-11): on a Windows host the temp folder itself is C:\\...,
+  // whose drive colon the linux split would cut - those cases only mean anything off Windows
+  if (process.platform !== 'win32') {
+    assert.strictEqual(Codex.findCodex({ PATH: [path.join(d, 'nope'), d].join(':') }, 'linux', home), path.join(d, 'codex'), 'entries joined by the platform delimiter');
+    assert.strictEqual(Codex.findCodex({ PATH: '"' + d + '"' }, 'linux', home), path.join(d, 'codex'), 'a quoted PATH entry is looked in (pluginfit pathDirs)');
+    assert.strictEqual(Codex.findCodex({ PATH: path.join(d, 'nope') }, 'linux', home), '');
+  }
   fs.writeFileSync(path.join(d, 'codex.cmd'), '@echo off\n');
   assert.strictEqual(Codex.findCodex({ PATH: d }, 'win32', home), path.join(d, 'codex.cmd'));
   fs.writeFileSync(path.join(d, 'codex.exe'), 'MZ');
@@ -70,6 +78,13 @@ test('findCodex: PATH search, .cmd on Windows, missing is empty', () => {
   assert.strictEqual(plan.args[3], '""C:\\Program Files\\npm\\codex.cmd" exec --json -"');
   assert.strictEqual(plan.opts.windowsVerbatimArguments, true);
   assert.deepStrictEqual(Codex.spawnPlan('/usr/bin/codex', ['exec'], 'linux', {}), { file: '/usr/bin/codex', args: ['exec'], opts: {} });
+  // % and ^ in a bin path (2026-12-11, as lib/keep.js batchLine): cmd expands %VAR% even inside
+  // quotes, so % is doubled; ^ and & are literal inside the quotes quoteArg puts round them
+  assert.strictEqual(Codex.quoteArg('C:\\100%\\codex.cmd'), '"C:\\100%%\\codex.cmd"');
+  assert.strictEqual(Codex.quoteArg('C:\\a^b\\codex.cmd'), '"C:\\a^b\\codex.cmd"');
+  assert.strictEqual(Codex.quoteArg('a&b'), '"a&b"');
+  assert.strictEqual(Codex.quoteArg('exec'), 'exec', 'a plain word stays bare');
+  assert.strictEqual(Codex.spawnPlan('C:\\100%\\npm\\codex.cmd', ['exec', '-'], 'win32', {}).args[3], '""C:\\100%%\\npm\\codex.cmd" exec -"');
 });
 
 test('syncSkills: copies user + plugin skills, resolves plugin root, never overwrites unmarked', () => {
@@ -151,6 +166,18 @@ test('a codex conversation: first turn makes the thread, second resumes it, usag
   assert.strictEqual(c2.codexUsage.input, 20);
   assert.strictEqual(ch2.isEmpty(c2), false);
   ch.shutdown(); ch2.shutdown();
+});
+
+test('a plan defaultMode runs read-only: the mode shown is the mode that runs (2026-12-11)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodex((p) => { lines(p, [{ type: 'turn.completed', usage: {} }]); p.emit('exit', 0); });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d, defaultMode: () => 'plan' });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  assert.strictEqual(ch.effectiveMode(c), 'plan');
+  ch.send(c.sessionId, '看一下');
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fake.calls[0].args.includes('read-only'), 'not workspace-write under a read-only label: ' + fake.calls[0].args.join(' '));
+  ch.shutdown();
 });
 
 test('codex not installed, pictures, queue while busy, stop, and a failed turn', async () => {

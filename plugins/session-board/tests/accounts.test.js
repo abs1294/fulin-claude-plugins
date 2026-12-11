@@ -198,6 +198,10 @@ test('onSwitch is told the Claude account now in use; plan labels say they do no
   assert.deepStrictEqual([plus.credentialSwitch, plus.planLabelOnly], [false, true], 'Plus is a label, not a sign-in');
   assert.deepStrictEqual([api.credentialSwitch, api.planLabelOnly], [false, true], 'API key likewise: relaying there does not change credentials');
   assert.strictEqual(view.find((i) => i.provider === 'claude').credentialSwitch, true, 'a Claude profile does switch');
+  // no plan picked: no label to explain, so planLabelOnly is false (2026-12-11)
+  assert.deepStrictEqual([acc.availability({ provider: 'codex', accountId: '' }).planLabelOnly,
+    acc.availability({ provider: 'copilot', accountId: '' }).planLabelOnly], [false, false]);
+  assert.strictEqual(acc.availability({ provider: 'codex', accountId: 'plus' }).planLabelOnly, true);
   // the login command quotes the profile folder (a quote in the path cannot break out of it)
   if (process.platform !== 'win32') assert.match(acc.loginCmd(b.id), /^CLAUDE_CONFIG_DIR='[^']*' claude \/login$/);
 });

@@ -76,8 +76,13 @@ test('findCopilot: PATH search, .cmd on Windows, missing is empty', () => {
   const d = tmp();
   const home = tmp();
   fs.writeFileSync(path.join(d, 'copilot'), '#!/bin/sh\n'); fs.chmodSync(path.join(d, 'copilot'), 0o755);
-  assert.strictEqual(Copilot.findCopilot({ PATH: d }, 'linux', home), path.join(d, 'copilot'));
-  assert.strictEqual(Copilot.findCopilot({ PATH: path.join(d, 'nope') }, 'linux', home), '');
+  assert.ok(!Copilot.INSTALL_HINT.endsWith('。'), 'the hint takes the next sentence joined onto it: no 。。 (2026-12-11)');
+  // a linux PATH splits on ':' (2026-12-11): on a Windows host the temp folder is C:\\..., whose
+  // drive colon the linux split would cut - those cases only mean anything off Windows
+  if (process.platform !== 'win32') {
+    assert.strictEqual(Copilot.findCopilot({ PATH: [path.join(d, 'nope'), d].join(':') }, 'linux', home), path.join(d, 'copilot'), 'entries joined by the platform delimiter');
+    assert.strictEqual(Copilot.findCopilot({ PATH: path.join(d, 'nope') }, 'linux', home), '');
+  }
   fs.writeFileSync(path.join(d, 'copilot.cmd'), '@echo off\n');
   assert.strictEqual(Copilot.findCopilot({ PATH: d }, 'win32', home), path.join(d, 'copilot.cmd'));
   const plan = Copilot.spawnPlan('C:\\Users\\a b\\npm\\copilot.cmd', ['--output-format=json'], 'win32', {});
@@ -149,6 +154,19 @@ test('a copilot conversation: first turn makes the session, second resumes it, u
   assert.strictEqual(c2.copilotUsage.turns, 3);
   assert.strictEqual(ch2.isEmpty(c2), false);
   ch.shutdown(); ch2.shutdown();
+});
+
+test('a plan defaultMode runs read-only: the mode shown is the mode that runs (2026-12-11)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCopilot((p) => { lines(p, [{ type: 'result', sessionId: 'cp-1', exitCode: 0, usage: {} }]); p.emit('exit', 0); });
+  const ch = new Channels(file, { spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d, defaultMode: () => 'plan' });
+  const c = ch.create(d, undefined, { provider: 'copilot' });
+  assert.strictEqual(ch.effectiveMode(c), 'plan');
+  ch.send(c.sessionId, '看一下');
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fake.calls[0].args.includes('--allow-tool=read'), 'reads only under a read-only label: ' + fake.calls[0].args.join(' '));
+  assert.ok(fake.calls[0].args.some((a) => a.startsWith('--deny-tool=write')), 'write denied, not quietly allowed');
+  ch.shutdown();
 });
 
 test('copilot not installed, pictures, queue while busy, stop, and a quota error reaching the board', async () => {

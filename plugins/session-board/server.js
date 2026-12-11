@@ -559,8 +559,12 @@ function createServer(token, port, deps = {}) {
   let relayJob = null;
   // sent with how long ago it ended, by this machine's clock: a page on another device need not share it
   const relayJobView = () => relayJob && Object.assign({}, relayJob, relayJob.at ? { endedAgo: Date.now() - relayJob.at } : {});
+  // defaultMode is defined further down; the closure only reads it when a mode is asked for, by
+  // then it exists (2026-12-11). One source: the list below, memberMode and a Codex/Copilot
+  // turn's sandbox all take channels.effectiveMode, so what the page says is what runs.
   const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
-    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin });
+    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, defaultMode: () => defaultMode() });
+  if (!channels.defaultModeSet) channels.defaultMode = () => defaultMode();   // an injected Channels gets the same source
   // A Copilot (or Codex) turn that ends on the quota used up: there are no figures to poll, so
   // the error is the signal - remembered on the queue, and the relay reminder (toast + bell,
   // only when a next usable item exists) is relayDue's, exactly as for a Claude account at 98%.
@@ -1136,7 +1140,7 @@ function createServer(token, port, deps = {}) {
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
         // Whether it asks before acting: what its process said (after the first message), else what it will be started with.
-        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.bypasses(c) ? 'bypassPermissions' : c.mode || ''; if (!s.mode) s.modeDefault = defaultMode(); s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; s.keepOn = !!c.keepOn; } }
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c) { s.mode = channels.effectiveMode(c); s.modeDefault = s.mode; s.model = c.model || ''; s.effort = c.effort || ''; s.modelSeen = c.modelSeen || ''; s.keepOn = !!c.keepOn; } }   // modeDefault kept equal for a page that still reads it (2026-12-11)
         if (hidden.has(s.sessionId)) s.hidden = true;
         if (pinned.has(s.sessionId)) s.pinned = true;
         // its fixed name, when the board gives it one (the ID button copies it)
@@ -1456,7 +1460,7 @@ function createServer(token, port, deps = {}) {
   const nameIt = (m) => { const c = channels.get(m.sessionId); if (!c || !c.proc) return 'start'; const s = cache.list.find((x) => x.sessionId === m.sessionId); if (((s && s.addr) || c.startedAs) === m.name) return 'start'; const r = channels.send(m.sessionId, '/rename ' + m.name); if (r.ok) c.startedAs = m.name; return r.ok ? 'sent' : 'failed: ' + r.error; };
   // A member's permission mode: a board conversation by what it runs (or will run) with, a terminal session by its transcript.
   const memberMode = (m, s) => {
-    const ch = channels.get(m.sessionId); if (ch) return channels.bypasses(ch) ? 'bypassPermissions' : ch.mode || defaultMode();
+    const ch = channels.get(m.sessionId); if (ch) return channels.effectiveMode(ch);   // the one mode source (2026-12-11)
     return s ? modeOf(s) : '';
   };
   const collabView = (c, list) => {

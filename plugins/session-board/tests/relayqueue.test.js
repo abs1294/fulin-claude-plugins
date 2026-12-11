@@ -101,6 +101,14 @@ test('availability: Claude by sign-in and quota (unknown is usable), Codex/Copil
   assert.deepStrictEqual([av2.usable, av2.status, av2.quotaKnown], [true, '已安裝，額度未知', false]);
   const av3 = acc2.availability(RQ.normalizeItem({ provider: 'copilot', accountId: 'free' }, acc2.queue()));
   assert.deepStrictEqual([av3.usable, av3.status, av3.quotaKnown], [true, '已安裝，額度未知', false], 'Copilot Free installed: usable, quota unknown');
+  // planLabelOnly only with a plan picked (2026-12-11): normalize and availability agree, and a
+  // queue item with no accountId shows no "just a label" line
+  assert.strictEqual(RQ.normalizeItem({ provider: 'codex', accountId: '' }, acc.queue()).planLabelOnly, false);
+  assert.strictEqual(RQ.normalizeItem({ provider: 'copilot' }, acc.queue()).planLabelOnly, false);
+  assert.strictEqual(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc.queue()).planLabelOnly, true);
+  assert.strictEqual(av('codex', '').planLabelOnly, false);
+  acc2.setQueue([item('claude', 'default'), item('codex', '')]);
+  assert.strictEqual(acc2.queueView().find((i) => i.provider === 'codex').planLabelOnly, false, 'the view does not resurrect it');
 });
 
 test('preview and reminder: first enabled usable after current, no wrap, no next = no reminder', () => {

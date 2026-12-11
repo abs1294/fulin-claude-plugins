@@ -293,10 +293,13 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.match(lab.msg, /只是換方案標籤，不切換登入/);
   assert.ok(lab.title.length + lab.msg.length < 90, 'the ask is short: ' + lab.title + lab.msg);
   assert.ok(cross.title.length + cross.msg.length < 110, 'the cross ask is short: ' + cross.title + cross.msg);
-  assert.strictEqual(g.labelOnly({ provider: 'codex', planLabelOnly: true }), true);
-  assert.strictEqual(g.labelOnly({ provider: 'claude', planLabelOnly: false }), false);
-  assert.strictEqual(g.labelOnly({ provider: 'copilot' }), true, 'an older board: read by provider');
-  assert.strictEqual(g.labelOnly({ provider: 'claude' }), false);
+  assert.strictEqual(g.labelOnly({ provider: 'codex', accountId: 'plus', planLabelOnly: true }), true);
+  assert.strictEqual(g.labelOnly({ provider: 'claude', accountId: 'default', planLabelOnly: false }), false);
+  assert.strictEqual(g.labelOnly({ provider: 'copilot', accountId: 'free' }), true, 'an older board: read by provider');
+  assert.strictEqual(g.labelOnly({ provider: 'claude', accountId: 'default' }), false);
+  // no plan label carried: nothing is called 「只是標籤」 (review 2026-12-11)
+  assert.strictEqual(g.labelOnly({ provider: 'codex', accountId: '', planLabelOnly: true }), false, 'a bare Codex has no label to warn about');
+  assert.strictEqual(g.labelOnly({ provider: 'copilot', planLabelOnly: true }), false, 'no accountId, no label words');
   for (const needle of ['接力佇列', '可加入佇列', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
     "row('copilot', 'Copilot'", 'installHint', "['Copilot', 'term']", 'Copilot 一般模式', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
@@ -365,11 +368,27 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   const g = {}; vm.createContext(g);
   vm.runInContext(page.slice(a, b) + '\n;this.provModeText = provModeText;', g);
   for (const [prov, mode, want] of [
-    ['codex', 'plan', /只讀/], ['codex', 'default', /連網和資料夾外會被擋/], ['codex', 'bypassPermissions', /全部不問/],
-    ['copilot', 'plan', /只讀/], ['copilot', 'default', /不能跑指令或連網/], ['copilot', 'bypassPermissions', /跑指令/],
+    ['codex', 'plan', /只讀/], ['codex', 'default', /改檔、跑指令不先問你；連網和資料夾外會被擋下/], ['codex', 'bypassPermissions', /全部不問，但仍只限這個資料夾；連網和資料夾外照樣被擋/],
+    ['copilot', 'plan', /只讀/], ['copilot', 'default', /改檔不先問你；不能跑指令或連網/], ['copilot', 'bypassPermissions', /跑指令/],
   ]) {
     const [line, title] = g.provModeText(prov, mode);
     assert.match(line, want, prov + ' ' + mode + ': ' + line);
     assert.ok(!/workspace-write|sandbox|白名單/.test(line + title), 'no codenames: ' + line);
   }
+  // honest permission words (review 2026-12-11): Codex bypass never promises past the folder,
+  // and the mode shown has one source - the effective mode the board sends
+  assert.match(g.provModeText('codex', 'bypassPermissions')[1], /做不到全碟放行/);
+  assert.ok(!/要連網或碰資料夾外也不先問|全部不問.{0,4}才放寬/.test(page), 'no promise Codex cannot keep');
+  assert.ok(!page.includes('modeDefault'), 'the mode shown is s.mode alone, no second source');
+  assert.ok(page.includes("provModeText(s.provider, s.mode || 'default')"), 'provModeText reads s.mode');
+  assert.ok(page.includes('Codex「全部不問」也仍只限這個資料夾'), 'settings says the same as the title line');
+  // the install hint joined to what follows does not double its full stop
+  assert.ok(page.includes("installHint.replace(/。+$/, '')"), 'queue row: hint full stop taken off before the label words');
+  assert.ok(page.includes("replace(/。+$/, '') + '。已經先幫你改選 Claude"), 'new conversation: same join, one full stop');
+  // ⇄ and its popover name who is next, not only who is current
+  assert.ok(page.includes("'，下一個：' + next.display"), '⇄ aria names the next item');
+  assert.ok(page.includes("'，下一個：' + nextItem.display"), 'popover dialog names the next item');
+  assert.ok(page.includes("item.next ? '下一個' : ''"), 'popover row words say 下一個');
+  // the small button stays DESIGN's 28 site-wide, 44 for a finger
+  assert.match(page, /@media \(pointer: coarse\) \{ \.btn\.small \{ min-height: 44px; \} \}/, 'small buttons get 44 on touch');
 });
