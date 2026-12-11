@@ -119,7 +119,10 @@ test('sync: hand-written outputs are never overwritten, stale marked ones remove
   assert.strictEqual(read(path.join(proj, 'AGENTS.md')), '我自己寫的 AGENTS，不要動');
   assert.strictEqual(read(path.join(home, '.codex', 'hooks.json')), '{"hooks":{}}');
   assert.strictEqual(read(path.join(home, '.copilot', 'agents', 'mine.agent.md')), 'hand-written agent');
-  assert.strictEqual(r.skipped.filter((s) => /手寫檔不覆寫/.test(s)).length, 3);
+  // hooks.json/AGENTS.md are conflicts for switch-time AI integration
+  // (2026-12-12), not skips; only the hand-written agent is skipped.
+  assert.strictEqual(r.skipped.filter((s) => /手寫檔不覆寫/.test(s)).length, 1);
+  assert.deepStrictEqual(r.conflicts.map((c) => path.basename(c.dest)).sort(), ['AGENTS.md', 'hooks.json']);
   // a deleted source's marked copy goes; the hand-written one stays
   fs.rmSync(path.join(home, '.claude', 'agents', 'mine.md'));
   const gone = P.syncPortability(home, proj);
@@ -239,4 +242,120 @@ test('shim: pretty-printed JSON and plain-text context are not dropped', () => {
   mk(hook, "console.log('記得先讀規則');");
   assert.deepStrictEqual(JSON.parse(runShim('SessionStart').stdout),
     { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '記得先讀規則' } });
+});
+
+// Switch-time AI integration (2026-12-12): a hand-written hooks.json/AGENTS.md
+// is integrated by the AI, not skipped and not mechanically merged. The ask
+// here is a fake model; what is under test is everything around it - backup,
+// validation, fingerprints, failure keeping the original.
+test('integrate: hand-written AGENTS.md merged once, backed up, not repeated', async () => {
+  const { home } = fixture();
+  const proj = tmp();
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n\n跑測試。\n');
+  mk(path.join(proj, 'AGENTS.md'), '# 我手寫的\n\n先看 README。\n');
+  let asks = 0;
+  const ask = async (prompt) => {
+    asks++;
+    assert.match(prompt, /我手寫的/);
+    assert.match(prompt, /專案規則/);
+    assert.match(prompt, /不要執行任何工具/);
+    return '```markdown\n# 整合後\n\n先看 README。\n\n跑測試。\n```';
+  };
+  const r = await P.integrateConflicts(home, proj, ask);
+  assert.deepStrictEqual(r.failed, []);
+  assert.strictEqual(r.merged.length, 1);
+  const dest = path.join(proj, 'AGENTS.md');
+  assert.match(read(dest), /整合後[\s\S]*先看 README[\s\S]*跑測試/);
+  assert.match(read(dest), /session-board-portability/);
+  assert.strictEqual(read(dest + '.bak'), '# 我手寫的\n\n先看 README。\n', 'original backed up byte for byte');
+  assert.strictEqual(r.merged[0].backup, dest + '.bak');
+  // second switch: fingerprints say already integrated, no AI turn, no rewrite
+  const again = await P.integrateConflicts(home, proj, ask);
+  assert.strictEqual(asks, 1, 'not integrated twice');
+  assert.deepStrictEqual(again, { merged: [], failed: [], conflicts: 0 });
+  const sync = P.syncPortability(home, proj);
+  assert.ok(sync.unchanged.includes(dest), 'sync recognises the merged file as current');
+  // the user edits the merged file: a fresh conflict, integrated again, and
+  // the first backup is not overwritten
+  fs.appendFileSync(dest, '\n新加的一條。\n');
+  const third = await P.integrateConflicts(home, proj, async () => '```\n# 整合後\n\n先看 README。\n\n跑測試。\n\n新加的一條。\n```');
+  assert.strictEqual(third.merged.length, 1);
+  assert.strictEqual(read(dest + '.bak'), '# 我手寫的\n\n先看 README。\n', 'first backup kept');
+  assert.notStrictEqual(third.merged[0].backup, dest + '.bak');
+  assert.match(read(third.merged[0].backup), /新加的一條/);
+});
+
+test('integrate: hooks.json validated; bad answer or failure keeps the original', async () => {
+  const { home } = fixture();
+  const dest = path.join(home, '.codex', 'hooks.json');
+  mk(dest, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }));
+  // not JSON: refused, original untouched, no backup taken
+  let r = await P.integrateConflicts(home, '', async () => '我覺得這樣很好');
+  assert.strictEqual(r.merged.length, 0);
+  assert.match(r.failed[0].why, /不是合法 JSON/);
+  assert.match(read(dest), /echo mine/);
+  assert.ok(!fs.existsSync(dest + '.bak'));
+  // the same pair is not retried (and the AI not asked) until a side changes
+  let asks = 0;
+  r = await P.integrateConflicts(home, '', async () => { asks++; return '```json\n{"hooks":{}}\n```'; });
+  assert.strictEqual(asks, 0);
+  assert.strictEqual(r.failed[0].cached, true);
+  // the hand-written side changes: retried, merged, shim command preserved
+  fs.writeFileSync(dest, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine2' }] }] } }));
+  r = await P.integrateConflicts(home, '', async (prompt) => {
+    const shim = /node \\"[^"]*hook-shim\.js\\"[^"]*/.exec(prompt)[0].replace(/\\"/g, '"');
+    return '```json\n' + JSON.stringify({ hooks: {
+      Stop: [{ hooks: [{ type: 'command', command: 'echo mine2' }] }],
+      PreToolUse: [{ hooks: [{ type: 'command', command: shim }] }],
+    } }) + '\n```';
+  });
+  assert.deepStrictEqual(r.failed, []);
+  const merged = JSON.parse(read(dest));
+  assert.strictEqual(merged.hooks.Stop[0].hooks[0].command, 'echo mine2', 'hand-written hook kept');
+  assert.match(merged.hooks.PreToolUse[0].hooks[0].command, /hook-shim\.js/, 'converted hook landed');
+  assert.match(merged.description, /session-board-portability/);
+  assert.match(read(dest + '.bak'), /echo mine2/);
+  // an ask that throws (timeout, quota): original kept, reason said
+  const home2 = tmp();
+  mk(path.join(home2, '.claude', 'CLAUDE.md'), '# 規則\n');
+  const agents = path.join(home2, '.codex', 'AGENTS.md');
+  mk(agents, '手寫的，不要動');
+  r = await P.integrateConflicts(home2, '', async () => { throw new Error('等太久了'); });
+  assert.match(r.failed[0].why, /等太久了/);
+  assert.strictEqual(read(agents), '手寫的，不要動');
+});
+
+test('extractMerged/validateMerged: fences, bare JSON, nonsense', () => {
+  assert.strictEqual(P.extractMerged('說明\n```md\n# 檔\n```\n尾巴', 'agents'), '# 檔\n');
+  assert.strictEqual(P.extractMerged('{"hooks":{}}', 'hooks'), '{"hooks":{}}\n');
+  assert.strictEqual(P.extractMerged('好，這是整合結果：{"hooks":{"Stop":[]}} 以上', 'hooks'), '{"hooks":{"Stop":[]}}\n');
+  assert.strictEqual(P.extractMerged('', 'agents'), '');
+  assert.match(P.validateMerged('not json', 'hooks'), /不是合法 JSON/);
+  assert.match(P.validateMerged('{"x":1}', 'hooks'), /沒有 hooks/);
+  assert.strictEqual(P.validateMerged('{"hooks":{"Stop":[]}}', 'hooks'), '');
+  assert.strictEqual(P.validateMerged('# 規則\n', 'agents'), '');
+});
+
+test('channels.integratePortability: switch-time, injected ask, no temp litter', async () => {
+  const { Channels } = require('../lib/chat');
+  const home = tmp();
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '# 規則\n\n講中文。\n');
+  mk(path.join(home, '.codex', 'AGENTS.md'), '手寫：先跑測試。');
+  const seen = [];
+  const ch = new Channels(path.join(home, 'channels.json'), {
+    homeDir: home,
+    spawn: () => { throw new Error('tests never spawn'); },
+    portabilityAsk: async () => '```\n手寫：先跑測試。\n\n講中文。\n```',
+    onPortabilityMerge: (r, provider) => seen.push([r.merged.length, provider]),
+  });
+  try {
+    // Claude is not a target: nothing happens
+    assert.deepStrictEqual(await ch.integratePortability('claude', ''), { merged: [], failed: [], conflicts: 0 });
+    const r = await ch.integratePortability('codex', '');
+    assert.strictEqual(r.merged.length, 1);
+    assert.match(read(path.join(home, '.codex', 'AGENTS.md')), /先跑測試[\s\S]*講中文/);
+    assert.strictEqual(read(path.join(home, '.codex', 'AGENTS.md.bak')), '手寫：先跑測試。');
+    assert.deepStrictEqual(seen, [[1, 'codex']]);
+    assert.strictEqual(ch.list().length, 0, 'no throwaway conversation left behind');
+  } finally { clearInterval(ch.timer); }
 });

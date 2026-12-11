@@ -183,7 +183,8 @@ class Channels {
       const b = half(() => Portability.syncPortability(this.homeDir, cwd || ''));
       return { synced: (a.synced || []).concat(b.synced || []), unchanged: (a.unchanged || []).concat(b.unchanged || []),
         removed: (a.removed || []).concat(b.removed || []), skipped: (a.skipped || []).concat(b.skipped || []),
-        degraded: (a.degraded || []).concat(b.degraded || []), errors: (a.errors || []).concat(b.errors || []) };
+        degraded: (a.degraded || []).concat(b.degraded || []), errors: (a.errors || []).concat(b.errors || []),
+        conflicts: (a.conflicts || []).concat(b.conflicts || []) };
     };
     this.codexSync = opts.codexSync || syncAll((h) => Codex.syncSkills(h));
     // Copilot conversations (provider: 'copilot', 2026-12-11): the same, plus who is told when a
@@ -192,6 +193,12 @@ class Channels {
     this.copilotBin = opts.copilotBin || (() => Copilot.findCopilot());
     this.copilotSync = opts.copilotSync || syncAll((h) => Copilot.syncSkills(h));
     this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
+    // Hand-written hooks.json/AGENTS.md integration results (2026-12-12): the
+    // server turns failures into a bell notice; success is said in the
+    // conversation that triggered it. Injectable ask for tests (opts.portabilityAsk).
+    this.onPortabilityMerge = opts.onPortabilityMerge || null;   // (result, provider)
+    this.portabilityAsk = opts.portabilityAsk || null;
+    this._portaMerge = null;   // the integration in flight: one at a time, callers share it
     this.onMoved = null;
     this.timer = setInterval(() => this._reap(), 60000);
     if (this.timer.unref) this.timer.unref();
@@ -539,6 +546,53 @@ class Channels {
       const sent = this.send(sid, text, undefined, '', '', {});
       if (!sent.ok) finish(new Error(sent.error || '送不出去'));
     });
+  }
+
+  // Switch-time AI integration of hand-written hooks.json/AGENTS.md with the
+  // converted output (2026-12-12, lib/portability.js integrateConflicts): run
+  // when a relay/manual switch lands on Codex/Copilot and on the first turn
+  // that needs one of them. The asking is done by a throwaway conversation
+  // under the TARGET provider - it is that provider's file being integrated,
+  // and the conversation is removed afterwards so the board is not littered.
+  // One integration at a time: a turn starting mid-integration shares the
+  // promise instead of asking twice (the temp conversation's own turn sync
+  // sees the same conflicts, and must not recurse). Never throws, never
+  // blocks the switch: failures keep the hand-written file and are reported.
+  // -> {merged: [{dest, backup}], failed: [{dest, why}], conflicts: n}
+  integratePortability(provider, cwd, o = {}) {
+    if (provider !== 'codex' && provider !== 'copilot') return Promise.resolve({ merged: [], failed: [], conflicts: 0 });
+    if (this._portaMerge) return this._portaMerge;
+    // The in-flight flag goes up BEFORE the work starts (self-review
+    // 2026-12-12): the temp conversation's first turn syncs, sees the same
+    // conflicts, and would otherwise start a second integration inside the
+    // first, each spawning its own temp conversation.
+    let settle;
+    const run = new Promise((resolve) => { settle = resolve; });
+    this._portaMerge = run;
+    (async () => {
+      let report;
+      try { report = Portability.syncPortability(this.homeDir, cwd || ''); }
+      catch (e) { return { merged: [], failed: [], conflicts: 0 }; }
+      if (!report.conflicts || !report.conflicts.length) return { merged: [], failed: [], conflicts: 0 };
+      let temp = null;
+      try {
+        const ask = o.ask || this.portabilityAsk || ((prompt) => {
+          if (!temp) temp = this.create(cwd || this.homeDir, undefined, { provider, title: '（看板）設定整合' });
+          return this.ask(temp.sessionId, prompt, { timeoutMs: o.timeoutMs === undefined ? 5 * 60000 : o.timeoutMs });
+        });
+        const result = await Portability.integrateConflicts(this.homeDir, cwd || '', ask, { report, force: !!o.force });
+        if (this.onPortabilityMerge) { try { this.onPortabilityMerge(result, provider); } catch (e) {} }
+        return result;
+      } catch (e) {
+        const result = { merged: [], failed: report.conflicts.map((c) => ({ dest: c.dest, why: 'AI 整合沒有完成（' + String((e && e.message) || e).slice(0, 120) + '），手寫原檔保留不動' })), conflicts: report.conflicts.length };
+        if (this.onPortabilityMerge) { try { this.onPortabilityMerge(result, provider); } catch (x) {} }
+        return result;
+      } finally {
+        if (temp) { try { this.remove(temp.sessionId); } catch (e) {} }
+      }
+    })().then((result) => { if (this._portaMerge === run) this._portaMerge = null; settle(result); },
+      () => { if (this._portaMerge === run) this._portaMerge = null; settle({ merged: [], failed: [], conflicts: 0 }); });
+    return run;
   }
 
   _emit(c, ev) {
@@ -986,9 +1040,23 @@ class Channels {
       const left = r ? (r.skipped || []).length + (r.degraded || []).length : 0;
       const failed = r && r.errors && r.errors.length ? '同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '）' : '';
       const partial = left ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（清單在 ~/.session-board/portability/manifest.json）' : '';
-      const said = [failed, partial].filter(Boolean).join('；');
+      // A hand-written hooks.json/AGENTS.md is integrated by the AI at switch
+      // time, not skipped (2026-12-12): this turn is the first that needs the
+      // provider, so it starts the integration in the background and goes on -
+      // the merged file is in place for the next turn, and the result (with
+      // the backup's path) is said here when it lands.
+      const conflicts = r && r.conflicts ? r.conflicts : [];
+      const merging = conflicts.length ? '你手寫的 ' + conflicts.map((x) => x.dest).join('、') + ' 跟轉換過去的設定在同一個位置，正在請 ' + ad.word + ' 自主整合兩份（原檔會先備份成 .bak，整合好或失敗都會在這裡說）' : '';
+      const said = [failed, partial, merging].filter(Boolean).join('；');
       const note = said ? said + '，這次先照常進行' : '';
       if (note && c.syncNote !== note) { c.syncNote = note; this._emit(c, { type: 'error', text: note }); }
+      if (conflicts.length && !this._portaMerge) {
+        this.integratePortability(c.provider, c.cwd).then((res) => {
+          const lines = (res.merged || []).map((m) => '已整合 ' + m.dest + '：手寫版和轉換版併成一份，原手寫檔備份在 ' + m.backup)
+            .concat((res.failed || []).filter((f) => !f.cached).map((f) => f.dest + ' 整合失敗：' + f.why));
+          if (lines.length && this.map.get(c.sessionId) === c) this._emit(c, { type: 'error', text: lines.join('；') });
+        }).catch(() => {});
+      }
     } catch (e) {}
     const mode = this.effectiveMode(c);   // the one mode source: the page shows this, the turn runs this (2026-12-11)
     c.restartWhenIdle = false;   // a fresh turn process, as _start: nothing owed to a flag set on an earlier one (2026-12-11)

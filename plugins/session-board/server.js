@@ -594,6 +594,18 @@ function createServer(token, port, deps = {}) {
     relayNoticeCheck();
     fresh();
   };
+  // Switch-time AI integration of hand-written hooks.json/AGENTS.md (2026-12-12):
+  // a failure needs the user (the converted settings did not land), so it goes
+  // to the bell with the reason; a success is said in the conversation that
+  // triggered it and closes any earlier failure notice for the same file.
+  channels.onPortabilityMerge = (result) => {
+    for (const m of result.merged || []) notices.close('portability-merge:' + m.dest, 'merged');
+    for (const f of result.failed || []) {
+      if (f.cached) continue;   // already told once; the same pair is not retried or re-told
+      notices.open({ key: 'portability-merge:' + f.dest, kind: 'limit', title: '手寫設定整合失敗：' + f.dest, text: f.why + '。切換照常進行，轉換過去的設定這次沒有進到這個檔案。' });
+    }
+    if ((result.merged || []).length || (result.failed || []).length) fresh();
+  };
 
   // Which terminal sessions come back after a restart (lib/keep.js). Only real
   // terminal windows: not background runs, and not a window that is merely
@@ -2359,7 +2371,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/peer-wake') {
         const text = typeof body.text === 'string' ? body.text.slice(0, 20000) : '';
         if (!text.trim()) return send(res, 400, { ok: false, error: '要給 text' });
-        const alone = (n) => { for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) if (!/[\w.-]/.test(text[i - 1] || ' ') && !/[0-9A-Za-z_.+-]/.test(text[i + n.length] || ' ')) return true; return false; };
+        const alone = (n) => { for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) if (!/[\w.-]/.test(text[i - 1] || ' ') && !/^(?:[0-9A-Za-z_+-]|\.[0-9A-Za-z_])/.test(text.slice(i + n.length, i + n.length + 2))) return true; return false; };   // (a "." after it ends a sentence; not one before an extension)
         const hits = channels.list().map((c) => ({ c, name: codeOf(c.sessionId) })).filter((x) => x.name && alone(x.name)).slice(0, 5);
         const found = hits.map((hit) => {
           const c = hit.c, at = { name: hit.name, sessionId: c.sessionId };
@@ -2938,7 +2950,14 @@ function createServer(token, port, deps = {}) {
           // back over this choice (review 2026-12-10)
           if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 409, Object.assign({ ok: false, error: '接力正在準備中，準備完會自動切到「' + relayJob.to.name + '」；等它完成再手動切' }, accountsView()));
           r = typeof body.switch === 'string' ? accounts.switchTo(body.switch, 'manual') : accounts.switchItem(body.switchItem, 'manual');
-          if (r.ok) notices.close('account-relay', 'switched');
+          if (r.ok) {
+            notices.close('account-relay', 'switched');
+            // A manual switch is a switch too (2026-12-12): hand-written
+            // hooks.json/AGENTS.md are integrated by the target provider's AI
+            // now, in the background - the switch itself does not wait.
+            const landed = accounts.currentItem && accounts.currentItem();
+            if (landed && channels.integratePortability) channels.integratePortability(landed.provider, '').catch(() => {});
+          }
         }
         else if (Array.isArray(body.queue)) r = accounts.setQueue(body.queue);
         else if (body.threshold !== undefined) r = accounts.setThreshold(body.threshold);
@@ -2981,6 +3000,17 @@ function createServer(token, port, deps = {}) {
               sw = accounts.switchTo(due.to.id, 'relay');
               accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, compacted: result.compacted.length, skippedSmall: result.skippedSmall.length, failed: result.failed.length, terminal: result.terminal.length, switched: sw.ok });
             } else {
+              // Switch-time integration first (2026-12-12): hand-written
+              // hooks.json/AGENTS.md the conversion would land on are integrated
+              // by the target provider's AI before the continuations open, so
+              // they start under the merged settings. Personal files once, then
+              // each active conversation's folder for its project AGENTS.md.
+              // A failure keeps the hand-written file, lands in the bell
+              // (onPortabilityMerge), and never blocks the relay.
+              if (channels.integratePortability) {
+                const folders = [...new Set([''].concat(Handoff.activeConversations(channels, { fromProvider: due.from.provider }).map((c) => c.cwd || '')))];
+                for (const folder of folders) await channels.integratePortability(due.to.provider, folder);
+              }
               // Cross-provider: each active conversation is summarized by the old provider and continued
               // under the new one (lib/handoff.js). One failing never blocks the rest or the switch; the
               // failures land in the bell, where things that still need you live.
@@ -3420,7 +3450,8 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/past/which') {
         const found = Past.which(S.DEFAULTS.projectsDir, Array.isArray(body.ids) ? body.ids : []);
         const open = new Set(sessions().map((s) => s.sessionId));
-        for (const v of Object.values(found)) v.open = open.has(v.sessionId);
+        // and its name, as the board and Claude Code call it (for a name written in a page: index.html NAME_END)
+        for (const v of Object.values(found)) { v.open = open.has(v.sessionId); try { v.name = Codes.kept(config.value, v.sessionId, config.setValue) || Codes.fixed(v.sessionId, v.cwd) || ''; } catch (e) { v.name = ''; } }
         return send(res, 200, { ok: true, found });
       }
       // Open a conversation that is not open now: in a terminal window, or on the board.

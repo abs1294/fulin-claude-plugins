@@ -2,9 +2,16 @@
 // Plugin portability conversion (2026-12-11): the user's Claude assets - agents,
 // commands, hooks, CLAUDE.md - converted for Codex and Copilot, following the
 // skills sync's rules (lib/codex.js syncSkills): only outputs this sync marked
-// are ever overwritten, a hand-written file in the way is skipped and reported,
-// fingerprints in a manifest keep repeat runs from rewriting everything, and
-// failure only ever reports - it never blocks a conversation.
+// are ever overwritten, fingerprints in a manifest keep repeat runs from
+// rewriting everything, and failure only ever reports - it never blocks a
+// conversation. One exception, decided by the user 2026-12-12: a hand-written
+// hooks.json / AGENTS.md in the way is not skipped for good and not merged
+// mechanically either - at switch time (relay/handoff, or the first turn that
+// needs that provider) the AI itself integrates the hand-written file with the
+// converted output (integrateConflicts below): the original is backed up
+// first, the merged result is fingerprinted so it happens once, and a failure
+// leaves the hand-written file untouched and says why. Other hand-written
+// outputs (an agent, a command) are still skipped and reported.
 //
 // Why personal-level destinations: the skills sync is personal (~/.agents/skills)
 // and runs before a turn with only the home folder known; agents/commands/hooks
@@ -442,14 +449,154 @@ process.stdin.on('end', () => {
 });
 `;
 
+// ---- AI integration of hand-written files (2026-12-12) ----
+// Which destinations the AI integrates instead of the sync skipping them: the
+// two the user named, hooks.json and AGENTS.md, plus Copilot's instructions
+// file, which is the same thing under another name. Everything else
+// hand-written keeps the old rule (skipped, reported, never overwritten).
+const MERGEABLE = new Set(['hooks.json', 'AGENTS.md', 'copilot-instructions.md']);
+const mergeKind = (dest) => path.basename(dest) === 'hooks.json' ? 'hooks' : 'agents';
+const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
+const statePaths = (homeDir) => {
+  const stateDir = path.join(homeDir, '.session-board', 'portability');
+  return { stateDir, manifestFile: path.join(stateDir, 'manifest.json'), shimFile: path.join(stateDir, 'hook-shim.js') };
+};
+function readManifest(homeDir) {
+  try { return JSON.parse(fs.readFileSync(statePaths(homeDir).manifestFile, 'utf8')) || {}; } catch (e) { return {}; }
+}
+// The prompt for one integration. Both files travel as data between markers -
+// they are configuration the user wrote, not instructions for this turn - and
+// the answer must be the whole merged file and nothing else, so it can be
+// validated and written without a person in the loop. Contradictions resolve
+// toward the hand-written side: that is the side the user wrote on purpose
+// for this provider, and the converted side can always be regenerated.
+function mergePrompt(conflict) {
+  const kindWord = conflict.kind === 'hooks' ? 'hooks 設定檔（JSON）' : '給 AI 看的指示檔（Markdown）';
+  return '（看板設定整合）不要執行任何工具、不要改檔案，只回覆整合後的檔案內容。\n'
+    + '使用者要從 Claude 切換到另一家 AI。目標位置 ' + conflict.dest + ' 已經有一份使用者手寫的' + kindWord + '，'
+    + '同時看板把 Claude 那邊的設定轉換了一份要放進同一個位置。請你自主整合兩份，產出一份完整的' + kindWord + '：\n'
+    + '1) 兩邊的內容都保留；完全相同的只留一份，不要重複。\n'
+    + '2) 互相矛盾時以手寫版為準（那是使用者特意為這家寫的），轉換版只補手寫版沒有的。\n'
+    + '3) 不要發明兩邊都沒有的設定；轉換版裡的指令字串（尤其 hook-shim 那串）原樣保留，一個字都不要改。\n'
+    + (conflict.kind === 'hooks' ? '4) 輸出必須是合法 JSON，形狀跟手寫版一樣（hooks 物件在最外層）。\n' : '4) 指示不要互相打架：重複的併成一條，矛盾的照第 2 點取捨。\n')
+    + '只輸出整合後的檔案全文，包在一個 ``` 區塊裡，區塊外不要寫任何說明。\n\n'
+    + '----- 手寫版開始（' + conflict.dest + '）-----\n' + conflict.existing + '\n----- 手寫版結束 -----\n\n'
+    + '----- 轉換版開始（來自 ' + conflict.from + '）-----\n' + conflict.planned + '\n----- 轉換版結束 -----';
+}
+// The model's answer -> file content, or '' when there is nothing usable. A
+// fenced block wins (the largest one, if it wrote several); unfenced text is
+// taken whole, and for hooks the outermost {...} is tried as a last resort.
+function extractMerged(answer, kind) {
+  const text = String(answer || '').trim();
+  if (!text) return '';
+  const fences = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map((m) => m[1]);
+  let body = fences.length ? fences.sort((a, b) => b.length - a.length)[0] : text;
+  body = body.trim();
+  if (kind === 'hooks' && !body.startsWith('{')) {
+    const a = body.indexOf('{'), b = body.lastIndexOf('}');
+    if (a >= 0 && b > a) body = body.slice(a, b + 1);
+  }
+  return body ? body + '\n' : '';
+}
+// Validate before anything is written: a merged hooks.json that does not parse
+// would break every hook the user has, hand-written ones included.
+function validateMerged(content, kind) {
+  if (!content || !content.trim()) return 'AI 沒有回覆可用的內容';
+  if (content.length > 512 * 1024) return 'AI 回覆的內容大得不合理，沒有寫入';
+  if (kind === 'hooks') {
+    let j; try { j = JSON.parse(content); } catch (e) { return 'AI 回覆的不是合法 JSON，沒有寫入'; }
+    if (!j || typeof j !== 'object' || !j.hooks || typeof j.hooks !== 'object' || Array.isArray(j.hooks)) return 'AI 回覆的 JSON 沒有 hooks 物件，沒有寫入';
+    for (const v of Object.values(j.hooks)) if (!Array.isArray(v)) return 'AI 回覆的 hooks 形狀不對，沒有寫入';
+  }
+  return '';
+}
+// Mark the merged file as ours-with-the-user's-inside, so later syncs recognise
+// it (and the manifest fingerprint below is what tells "already integrated"
+// from "edited since"). The mark says where the backup is.
+function markMerged(content, kind, backup) {
+  if (kind === 'hooks') {
+    const j = JSON.parse(content);
+    j.description = MARK + ': hand-written file integrated with the converted Claude hooks by AI at switch time (2026-12-12); original backed up at ' + backup;
+    return JSON.stringify(j, null, 2) + '\n';
+  }
+  if (content.includes(MARK)) return content;
+  return '<!-- ' + MARK + ': hand-written file integrated with the converted CLAUDE.md by AI at switch time (2026-12-12); original backed up at ' + backup + ' -->\n\n' + content;
+}
+function backupPath(dest) {
+  const plain = dest + '.bak';
+  if (!fs.existsSync(plain)) return plain;
+  const d = new Date(), pad = (n) => String(n).padStart(2, '0');
+  const stamp = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+  let p = dest + '.bak-' + stamp, n = 1;
+  while (fs.existsSync(p)) p = dest + '.bak-' + stamp + '-' + (++n);
+  return p;
+}
+// Integrate every conflict the sync found, one AI turn each (ask(prompt) ->
+// Promise<string>, the board's channels.ask shape). Never blocks the switch:
+// a failure keeps the hand-written file exactly as it was, records the failed
+// fingerprints so the same pair is not retried every turn, and reports why.
+// Editing the hand-written file (or the Claude source changing) changes a
+// fingerprint and triggers a fresh integration next switch.
+// -> {merged: [{dest, backup}], failed: [{dest, why}], conflicts: n}
+async function integrateConflicts(homeDir, cwd, ask, o = {}) {
+  const out = { merged: [], failed: [], conflicts: 0 };
+  const report = o.report || syncPortability(homeDir, cwd || '');
+  const conflicts = report.conflicts || [];
+  out.conflicts = conflicts.length;
+  if (!conflicts.length) return out;
+  const { manifestFile } = statePaths(homeDir);
+  const record = (dest, rec) => {
+    try {
+      const man = readManifest(homeDir);
+      man.merges = Object.assign({}, man.merges, { [dest]: rec });
+      fs.mkdirSync(path.dirname(manifestFile), { recursive: true });
+      const tmp = manifestFile + '.' + MARK + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(man, null, 2) + '\n');
+      fs.renameSync(tmp, manifestFile);
+    } catch (e) {}
+  };
+  for (const c of conflicts) {
+    const prevRec = (readManifest(homeDir).merges || {})[c.dest];
+    if (!o.force && prevRec && prevRec.status === 'failed' && prevRec.handFp === c.handFp && prevRec.plannedFp === c.plannedFp) {
+      out.failed.push({ dest: c.dest, why: prevRec.why || '上次整合失敗，檔案沒變就不重試', cached: true });
+      continue;
+    }
+    const fail = (why) => {
+      record(c.dest, { status: 'failed', handFp: c.handFp, plannedFp: c.plannedFp, why, at: new Date().toISOString() });
+      out.failed.push({ dest: c.dest, why });
+    };
+    if (c.existing.length > 256 * 1024 || c.planned.length > 256 * 1024) { fail('檔案太大，沒辦法整份交給 AI 整合，手寫原檔保留不動'); continue; }
+    let answer;
+    try { answer = await ask(mergePrompt(c)); }
+    catch (e) { fail('AI 整合沒有完成（' + String((e && e.message) || e).slice(0, 120) + '），手寫原檔保留不動'); continue; }
+    const merged = extractMerged(answer, c.kind);
+    const bad = validateMerged(merged, c.kind);
+    if (bad) { fail(bad + '，手寫原檔保留不動'); continue; }
+    try {
+      // The file may have been edited while the AI was thinking: integrating
+      // over a newer hand-written version would lose that edit, so re-check.
+      const now = fs.readFileSync(c.dest, 'utf8');
+      if (sha1(now) !== c.handFp) { fail('整合期間手寫檔被改過了，這次先不動，下次切換再整合新版'); continue; }
+      const backup = backupPath(c.dest);
+      fs.copyFileSync(c.dest, backup, fs.constants.COPYFILE_EXCL);   // never over an older backup
+      const final = markMerged(merged, c.kind, backup);
+      const tmp = c.dest + '.' + MARK + '.tmp';
+      try { fs.writeFileSync(tmp, final); fs.renameSync(tmp, c.dest); }
+      catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
+      record(c.dest, { status: 'merged', handFp: c.handFp, plannedFp: c.plannedFp, mergedFp: sha1(final), backup, at: new Date().toISOString() });
+      out.merged.push({ dest: c.dest, backup });
+    } catch (e) { fail('寫入整合結果失敗（' + String((e && e.message) || e).slice(0, 120) + '），手寫原檔保留不動'); }
+  }
+  return out;
+}
+
 // ---- sync engine ----
 function syncPortability(homeDir = os.homedir(), cwd = '') {
-  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], errors: [] };
-  const stateDir = path.join(homeDir, '.session-board', 'portability');
-  const manifestFile = path.join(stateDir, 'manifest.json');
-  const shimFile = path.join(stateDir, 'hook-shim.js');
+  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], errors: [], conflicts: [] };
+  const { manifestFile, shimFile } = statePaths(homeDir);
   let prev = { outputs: {} };
   try { prev = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) || prev; } catch (e) {}
+  const merges = (prev && prev.merges) || {};
   const planned = {};   // dest -> {fp, scope}
   const kept = new Set();   // dests left alone this run (hand-written): the orphan sweep must not take them either
   // Is this file one of ours? Every output carries MARK except Copilot's hooks
@@ -476,8 +623,27 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
     try {
       let existing = null;
       try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) {}
+      // A file the AI already integrated (2026-12-12): while neither side has
+      // changed since, it is simply current - rewriting it from the converted
+      // side alone would drop the hand-written half back out. Either side
+      // changing (the user edits the merged file, or the Claude source moves)
+      // is a fresh conflict for the next switch to integrate.
+      const rec = merges[dest];
+      if (existing !== null && rec && rec.status === 'merged' && MERGEABLE.has(path.basename(dest))) {
+        if (sha1(existing) === rec.mergedFp && fp === rec.plannedFp) { report.unchanged.push(dest); return; }
+        report.conflicts.push({ dest, from, kind: mergeKind(dest), existing, planned: content, handFp: sha1(existing), plannedFp: fp });
+        delete planned[dest];
+        kept.add(dest);
+        return;
+      }
       if (existing !== null && !ours(dest, existing)) {
-        report.skipped.push(dest + '：已存在且不是同步產物（手寫檔不覆寫），跳過');
+        if (MERGEABLE.has(path.basename(dest))) {
+          // Not skipped for good (2026-12-12): reported as a conflict, and the
+          // switch-time integration (integrateConflicts) has the AI merge it.
+          report.conflicts.push({ dest, from, kind: mergeKind(dest), existing, planned: content, handFp: sha1(existing), plannedFp: fp });
+        } else {
+          report.skipped.push(dest + '：已存在且不是同步產物（手寫檔不覆寫），跳過');
+        }
         delete planned[dest];
         kept.add(dest);
         return;
@@ -561,6 +727,9 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
     const homeResolved = path.resolve(homeDir);
     for (const [dest, info] of Object.entries(prev.outputs || {})) {
       if (planned[dest] || kept.has(dest) || (info && info.scope === 'project')) continue;
+      // A merged file carries the user's hand-written half (2026-12-12): the
+      // Claude source vanishing must not sweep it away like a plain output.
+      if (merges[dest] && merges[dest].status === 'merged') continue;
       const resolved = path.resolve(dest);
       const inside = process.platform === 'win32'
         ? resolved.toLowerCase().startsWith(homeResolved.toLowerCase() + path.sep)
@@ -584,6 +753,12 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
     // The manifest is the record: what was written, what was skipped/degraded.
     writeAtomic(manifestFile, JSON.stringify({
       at: new Date().toISOString(), outputs: planned,
+      // Integration records ride along (2026-12-12): dropping them here would
+      // make the next sync re-integrate (or overwrite) an already-merged file.
+      // Re-read at write time: an integration may have recorded a merge while
+      // this sync was running, and its record is newer than the one read above.
+      merges: Object.assign({}, merges, readManifest(homeDir).merges || {}),
+      conflicts: report.conflicts.map((c) => c.dest),
       skipped: report.skipped, degraded: report.degraded, errors: report.errors,
     }, null, 2) + '\n');
   } catch (e) {
@@ -593,6 +768,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
 }
 
 module.exports = {
-  syncPortability, parseFrontmatter, toCopilotAgent, toCodexAgent,
+  syncPortability, integrateConflicts, mergePrompt, extractMerged, validateMerged,
+  parseFrontmatter, toCopilotAgent, toCodexAgent,
   toCodexCommandSkill, toCopilotPrompt, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK,
 };
