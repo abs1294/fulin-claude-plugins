@@ -378,6 +378,34 @@ test('acctRows: queue order kept, unknown usage apart, an old month has no figur
   assert.deepStrictEqual([old.known, old.rows.map((x) => x.usage), old.unknown], [false, [null, null, null], null], 'shown as —, never as 0');
 });
 
+// the war room's per-provider rows (2026-12-11): unknown said as 未知, a partly-known figure as
+// 至少 X, and the note under the table is not `long` - a phone keeps it (DESIGN 戰情室分家用量表)
+test('providerTable: three rows, unknown/partial words, note not hidden on a phone', () => {
+  const a = page.indexOf('function providerTable(');
+  assert.ok(a > 0, 'providerTable is there');
+  const el = (tag, cls, text) => ({ tag, cls: cls || '', text: text || '', children: [], title: '',
+    append(...kids) { this.children.push(...kids); } });
+  const g = { el, sep: (v) => String(v), bigNum: (v) => String(v) };
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, page.indexOf('\n}\n', a) + 3) + '\n;this.providerTable = providerTable;', g);
+  const d = { providers: { month: '2026-12', rows: [
+    { provider: 'claude', tokens: 9000, tokensPartial: false, credits: null, premium: null, turns: null, calls: 42, conversations: 0, legacy: 0 },
+    { provider: 'codex', tokens: 90, tokensPartial: true, credits: null, premium: null, turns: 1, turnsPartial: true, calls: null, conversations: 1, legacy: 1 },
+    { provider: 'copilot', tokens: null, tokensPartial: false, credits: null, creditsPartial: false, premium: null, premiumPartial: false, turns: 2, turnsPartial: false, calls: null, conversations: 1, legacy: 0 },
+  ] } };
+  const [t, note] = g.providerTable(d, true, 12);
+  const cells = t.children.slice(2).map((r) => r.children.map((c) => c.text));
+  assert.deepStrictEqual(cells, [
+    ['Claude', '9000', '—', '42 次呼叫'],
+    ['Codex', '至少 90', '—', '至少 1 回合'],
+    ['Copilot', '未知', '未知', '2 回合'],
+  ]);
+  assert.strictEqual(note.cls, 'mexplain', 'not mexplain long: a phone shows what 未知 means and what the rows cover');
+  assert.match(note.text, /只算看板上開的對話/);
+  assert.match(note.text, /三家不加總/);
+  assert.strictEqual(g.providerTable({}, true, 12), null, 'an old board without providers: no table, no crash');
+});
+
 // the unified relay queue (2026-12-11): the toast names the relay target and what confirming does, the
 // editor's move is a pure list operation, and the done words report handed/failed per conversation
 test('relay queue words: ask names the target, cross-provider says handoff, done reports failures', () => {
@@ -385,7 +413,7 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.ok(a > 0 && b > a, 'the relay queue words are there');
   const g = {};
   vm.createContext(g);
-  vm.runInContext(page.slice(a, b) + '\n;this.queueMoved = queueMoved; this.relayAskText = relayAskText; this.relayDoneText = relayDoneText; this.labelOnly = labelOnly;', g);
+  vm.runInContext(page.slice(a, b) + '\n;this.queueMoved = queueMoved; this.queueDropped = queueDropped; this.relayAskText = relayAskText; this.relayDoneText = relayDoneText; this.labelOnly = labelOnly;', g);
   const due = (provider, name) => ({ from: { provider: 'claude', name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider, name, status: '已安裝，額度未知', fullest: null } });
   const cross = g.relayAskText(due('codex', 'Codex · Plus'));
   assert.strictEqual(cross.title, '目前帳號快用完，要接力到「Codex · Plus」嗎？');
@@ -405,6 +433,30 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.deepStrictEqual(g.queueMoved(list, 'b', 1).map((i) => i.id), ['a', 'c', 'b']);
   assert.deepStrictEqual(g.queueMoved(list, 'a', -1).map((i) => i.id), ['a', 'b', 'c'], 'the ends stay');
   assert.deepStrictEqual(list.map((i) => i.id), ['a', 'b', 'c'], 'the list handed in is not changed');
+  // dragging a queue row (2026-12-11): lands before/after the row let go on, ends included, itself and
+  // a row that is gone leave the order alone, and the list handed in is not changed
+  assert.deepStrictEqual(g.queueDropped(list, 'a', 'c', true).map((i) => i.id), ['b', 'c', 'a'], 'dragged to the end');
+  assert.deepStrictEqual(g.queueDropped(list, 'c', 'a', false).map((i) => i.id), ['c', 'a', 'b'], 'dragged to the front');
+  assert.deepStrictEqual(g.queueDropped(list, 'a', 'b', true).map((i) => i.id), ['b', 'a', 'c']);
+  assert.deepStrictEqual(g.queueDropped(list, 'b', 'b', true).map((i) => i.id), ['a', 'b', 'c'], 'let go on itself: nothing moves');
+  assert.deepStrictEqual(g.queueDropped(list, 'b', 'gone', false).map((i) => i.id), ['a', 'b', 'c'], 'a target that is gone: nothing moves');
+  assert.deepStrictEqual(list.map((i) => i.id), ['a', 'b', 'c'], 'the drop does not change the list handed in');
+  // the handle is wired for mouse and finger alike (pointer events, not HTML5 dragging, which a finger
+  // never fires), says what it does, and letting go saves through the same whole-list save as ↑↓ - so a
+  // refusal redraws the old order. The ↑↓ buttons stay.
+  for (const needle of ["el('button', 'q-grip')", "'拖曳排序：' + item.display", "hg.setAttribute('aria-grabbed', 'false')",
+    "hg.setAttribute('aria-grabbed', 'true')", "hg.addEventListener('pointerdown'", "hg.addEventListener('pointermove'",
+    "hg.addEventListener('pointerup'", "hg.addEventListener('pointercancel'", 'hg.setPointerCapture(from.id)',
+    'e.pointerId === from.id', "hg.addEventListener('lostpointercapture'", "hg.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown')",
+    'saveQueue(moved)', 'queueDropped(d.queue, item.id, at2.id, at2.after)',
+    "mk('↑', '往上移'", "mk('↓', '往下移'", '拖曳每一列左邊的把手可以排序']) {
+    assert.ok(page.includes(needle), 'queue drag has: ' + needle);
+  }
+  assert.match(page, /\.acct-list \.q-grip \{[^}]*touch-action: none/, 'only the handle stops the page scrolling under a finger');
+  assert.match(page, /@media \(pointer: coarse\) \{ \.acct-list \.q-grip \{ width: 44px; height: 44px;/, 'a finger gets 44 on the handle');
+  assert.match(page, /\.auth-row\.q-before \{ box-shadow: inset 0 2px 0 var\(--accent\); \}/, 'the landing line is the nav drag accent line');
+  assert.match(page, /\.auth-row\.q-drag \{ opacity: \.45; \}/, 'the held row fades, as the nav drag');
+  assert.ok(!/row\.draggable|hg\.draggable/.test(page), 'not HTML5 dragging: a finger cannot start it');
   // the editor and the one-line quota card are wired to the queue, not the old account list alone
   // Copilot (2026-12-11): the exhausted toast names the target, cross back to Claude is a handoff
   const ex = g.relayAskText({ from: { provider: 'copilot', name: 'Copilot · Free', exhausted: true, pct: null }, to: { provider: 'claude', name: 'Claude · 公司', fullest: { label: '5 小時', pct: 20 } } });

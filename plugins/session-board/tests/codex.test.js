@@ -147,7 +147,9 @@ test('a codex conversation: first turn makes the thread, second resumes it, usag
   assert.strictEqual(c.threadId, 'th-1');
   assert.strictEqual(ch.status(c), 'idle');
   assert.deepStrictEqual(c.log.map((x) => [x.role, x.text]), [['user', '第一問'], ['tool', 'ls'], ['assistant', '第一答']]);
-  assert.deepStrictEqual(c.codexUsage, { input: 10, cached: 2, output: 3, reasoning: 1, turns: 1 });
+  const ym = new Date().getFullYear() + '-' + String(new Date().getMonth() + 1).padStart(2, '0');
+  assert.deepStrictEqual(c.codexUsage, { input: 10, cached: 2, output: 3, reasoning: 1, turns: 1,
+    months: { [ym]: { input: 10, cached: 2, output: 3, reasoning: 1, turns: 1 } } }, 'cumulative, plus this month share for the war room (2026-12-11)');
   assert.ok(seen.some((e) => e.type === 'assistant' && e.text === '第一答'));
   assert.ok(seen.some((e) => e.type === 'result' && e.codexUsage && e.codexUsage.turns === 1));
 

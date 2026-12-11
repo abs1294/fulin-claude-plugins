@@ -1,0 +1,242 @@
+'use strict';
+// node --test plugins/session-board/tests/portability.test.js
+// Plugin portability conversion (2026-12-11): agents/commands/hooks/CLAUDE.md
+// converted for Codex and Copilot under the skills sync's rules - only marked
+// outputs overwritten, hand-written files skipped, fingerprints keep repeat
+// runs quiet, and what cannot cross is listed, not silently dropped. The hook
+// shim is exercised as a real subprocess, the way the providers run it.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { tmpDir } = require('./_tmp');
+const P = require('../lib/portability');
+
+const made = [];
+const tmp = () => { const d = tmpDir('session-board-portability-'); made.push(d); return d; };
+test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
+const mk = (p, body) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
+const read = (p) => fs.readFileSync(p, 'utf8');
+
+// A home folder shaped like the user's: personal agent/command/CLAUDE.md, one
+// plugin with an agent whose name collides with another plugin's, commands,
+// and hooks of the shapes the inventory found.
+function fixture() {
+  const home = tmp();
+  mk(path.join(home, '.claude', 'agents', 'mine.md'),
+    '---\nname: mine\ndescription: >\n  我的 agent，\n  多行說明。\nmodel: opus\nskills:\n  - plug:helper\n---\n\n做事。跑 ${CLAUDE_PLUGIN_ROOT}/go.sh\n');
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '# 個人規則\n\n講中文。\n');
+  const plugA = path.join(home, 'plugA'), plugB = path.join(home, 'plugB');
+  mk(path.join(plugA, 'agents', 'reviewer.md'), '---\nname: reviewer\ndescription: A 的 reviewer\n---\nA 版。\n');
+  mk(path.join(plugB, 'agents', 'reviewer.md'), '---\nname: reviewer\ndescription: B 的 reviewer\ntools: Read, Grep\n---\nB 版。\n');
+  mk(path.join(plugA, 'commands', 'qa-run.md'),
+    '---\ndescription: 跑 QA\nargument-hint: <範圍>\n---\n\n範圍：$ARGUMENTS\n用 ${CLAUDE_PLUGIN_ROOT}/run.sh\n');
+  mk(path.join(plugA, 'hooks', 'gate.js'),
+    "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const p=JSON.parse(s);const t=p.transcript_path;if(p.tool_name==='Bash'&&/rm -rf/.test(p.tool_input.command))console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'不行'}}));});\n");
+  mk(path.join(plugA, 'hooks', 'hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/gate.js"', timeout: 10 }] }],
+    Stop: [{ matcher: '', hooks: [{ type: 'prompt', prompt: '檢查一下' }] }],
+    Notification: [{ matcher: '', hooks: [{ type: 'command', command: 'echo hi' }] }],
+    UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/gate.js"' }] }],
+  } }));
+  mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'plugA@m': [{ installPath: plugA }], 'plugB@m': [{ installPath: plugB }] } }));
+  return { home, plugA, plugB };
+}
+
+test('frontmatter: block scalar, dash list, quoted scalar', () => {
+  const { fields, body } = P.parseFrontmatter('---\nname: x\ndescription: >\n  第一行\n  第二行\nskills:\n  - a:b\n  - c\nargument-hint: "<範圍>"\n---\n內文\n');
+  assert.strictEqual(fields.description, '第一行 第二行');
+  assert.deepStrictEqual(fields.skills, ['a:b', 'c']);
+  assert.strictEqual(fields['argument-hint'], '<範圍>');
+  assert.strictEqual(body, '內文\n');
+});
+
+test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 places', () => {
+  const { home, plugA } = fixture();
+  const proj = tmp();
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n');
+  const r = P.syncPortability(home, proj);
+  assert.deepStrictEqual(r.errors, []);
+  // agents: Copilot .agent.md + Codex TOML; colliding plugin names prefixed
+  const mine = read(path.join(home, '.copilot', 'agents', 'mine.agent.md'));
+  assert.match(mine, /description: "我的 agent， 多行說明。"/);
+  assert.ok(mine.includes(path.join(home, '.claude') + '/go.sh'), 'plugin root resolved');
+  assert.match(mine, /預載的 skills：helper/);
+  const toml = read(path.join(home, '.codex', 'agents', 'mine.toml'));
+  assert.match(toml, /^name = "mine"$/m);
+  assert.match(toml, /^developer_instructions = "/m);
+  assert.ok(!/opus/.test(toml), 'Claude model name not carried');
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'plugA-reviewer.toml')));
+  assert.ok(fs.existsSync(path.join(home, '.copilot', 'agents', 'plugB-reviewer.agent.md')));
+  // commands: Codex skill + Copilot prompt file, arguments translated
+  const skill = read(path.join(home, '.agents', 'skills', 'qa-run', 'SKILL.md'));
+  assert.match(skill, /name: "qa-run"/);
+  assert.ok(skill.includes('<使用者給的參數>') && skill.includes(plugA + '/run.sh'));
+  const prompt = read(path.join(home, '.copilot', 'prompts', 'qa-run.prompt.md'));
+  assert.match(prompt, /argument-hint: "<範圍>"/);
+  assert.ok(prompt.includes('${input:arguments}'));
+  // hooks: both configs point at the shim; skipped/degraded are listed
+  const codexHooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  assert.match(codexHooks.description, /session-board-portability/);
+  assert.match(codexHooks.hooks.PreToolUse[0].hooks[0].command, /hook-shim\.js" --provider codex --event PreToolUse/);
+  assert.strictEqual(codexHooks.hooks.PreToolUse[0].hooks[0].timeout, 10);
+  assert.ok(!codexHooks.hooks.Notification, 'Codex has no Notification');
+  const copilotHooks = JSON.parse(read(path.join(home, '.copilot', 'hooks', 'session-board-portability.json')));
+  assert.strictEqual(copilotHooks.version, 1);
+  assert.match(copilotHooks.hooks.preToolUse[0].command, /--provider copilot --event PreToolUse/);
+  assert.strictEqual(copilotHooks.hooks.preToolUse[0].timeoutSec, 10);
+  assert.ok(copilotHooks.hooks.notification && copilotHooks.hooks.agentStop === undefined, 'prompt-type Stop skipped, Notification only on Copilot');
+  assert.ok(r.skipped.some((s) => /prompt/.test(s) && /Stop/.test(s)), 'non-command handler listed: ' + r.skipped);
+  assert.ok(r.skipped.some((s) => /Notification/.test(s) && /Codex/.test(s)));
+  assert.ok(r.degraded.some((s) => /transcript/.test(s)), 'transcript-reading hook flagged');
+  assert.ok(r.degraded.some((s) => /model/.test(s) && /opus/.test(s)));
+  assert.ok(r.degraded.some((s) => /tools/.test(s)), 'dropped tool allowlist reported');
+  assert.ok(r.degraded.some((s) => /userPromptSubmitted/.test(s)));
+  // CLAUDE.md mirrors, marked
+  assert.match(read(path.join(home, '.codex', 'AGENTS.md')), /session-board-portability[\s\S]*講中文/);
+  assert.match(read(path.join(home, '.copilot', 'copilot-instructions.md')), /講中文/);
+  assert.match(read(path.join(proj, 'AGENTS.md')), /專案規則/);
+  // manifest records outputs + the skipped/degraded lists
+  const manifest = JSON.parse(read(path.join(home, '.session-board', 'portability', 'manifest.json')));
+  assert.ok(Object.keys(manifest.outputs).length >= 10);
+  assert.ok(manifest.skipped.length && manifest.degraded.length);
+  // second run: fingerprints make it a no-op
+  const again = P.syncPortability(home, proj);
+  assert.deepStrictEqual(again.synced, []);
+  assert.ok(again.unchanged.length >= 10);
+});
+
+test('sync: hand-written outputs are never overwritten, stale marked ones removed', () => {
+  const { home } = fixture();
+  const proj = tmp();
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案\n');
+  mk(path.join(proj, 'AGENTS.md'), '我自己寫的 AGENTS，不要動');
+  mk(path.join(home, '.codex', 'hooks.json'), '{"hooks":{}}');
+  mk(path.join(home, '.copilot', 'agents', 'mine.agent.md'), 'hand-written agent');
+  const r = P.syncPortability(home, proj);
+  assert.strictEqual(read(path.join(proj, 'AGENTS.md')), '我自己寫的 AGENTS，不要動');
+  assert.strictEqual(read(path.join(home, '.codex', 'hooks.json')), '{"hooks":{}}');
+  assert.strictEqual(read(path.join(home, '.copilot', 'agents', 'mine.agent.md')), 'hand-written agent');
+  assert.strictEqual(r.skipped.filter((s) => /手寫檔不覆寫/.test(s)).length, 3);
+  // a deleted source's marked copy goes; the hand-written one stays
+  fs.rmSync(path.join(home, '.claude', 'agents', 'mine.md'));
+  const gone = P.syncPortability(home, proj);
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')));
+  assert.ok(gone.removed.some((p) => p.endsWith('mine.toml')));
+  assert.strictEqual(read(path.join(home, '.copilot', 'agents', 'mine.agent.md')), 'hand-written agent');
+  // project AGENTS.md of another folder is not deleted by a sync elsewhere
+  const proj2 = tmp();
+  mk(path.join(proj2, 'CLAUDE.md'), '# 二號專案\n');
+  P.syncPortability(home, proj2);
+  assert.match(read(path.join(proj2, 'AGENTS.md')), /二號專案/);
+  P.syncPortability(home, tmp());
+  assert.match(read(path.join(proj2, 'AGENTS.md')), /二號專案/, 'not this sync\u2019s to delete');
+});
+
+test('shim: payload normalized to Claude shape, deny translated per provider', () => {
+  const { home } = fixture();
+  P.syncPortability(home, '');
+  const shim = path.join(home, '.session-board', 'portability', 'hook-shim.js');
+  const codexHooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const cmd = codexHooks.hooks.PreToolUse[0].hooks[0].command;
+  const run = (command, payload) => spawnSync(command, { shell: true, input: JSON.stringify(payload), encoding: 'utf8' });
+  // Codex payload: deny comes back nested, as Codex expects
+  let out = run(cmd, { session_id: 's1', transcript_path: '/tmp/t.jsonl', cwd: home, tool_name: 'Bash', tool_input: { command: 'rm -rf /' } });
+  assert.strictEqual(out.status, 0, out.stderr);
+  assert.deepStrictEqual(JSON.parse(out.stdout), { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: '不行' } });
+  // a command the hook allows: silence
+  out = run(cmd, { session_id: 's1', cwd: home, tool_name: 'Bash', tool_input: { command: 'ls' } });
+  assert.strictEqual(out.stdout.trim(), '');
+  // matcher filters on the normalized name: apply_patch -> Edit does not match Bash
+  out = run(cmd, { session_id: 's1', cwd: home, tool_name: 'apply_patch', tool_input: { command: 'rm -rf /' } });
+  assert.strictEqual(out.stdout.trim(), '', 'matcher kept the hook from running');
+  // Copilot camelCase payload: toolName/toolArgs in, flat decision out
+  const copilotHooks = JSON.parse(read(path.join(home, '.copilot', 'hooks', 'session-board-portability.json')));
+  out = run(copilotHooks.hooks.preToolUse[0].command,
+    { sessionId: 's2', transcriptPath: '/tmp/c.jsonl', cwd: home, toolName: 'bash', toolArgs: { command: 'rm -rf /' } });
+  assert.deepStrictEqual(JSON.parse(out.stdout), { permissionDecision: 'deny', permissionDecisionReason: '不行' });
+  assert.ok(fs.existsSync(shim));
+});
+
+test('shim: exit 2 blocks, additionalContext and decision:block translate', () => {
+  const home = tmp();
+  const shim = path.join(home, 'hook-shim.js');
+  mk(shim, P.SHIM_SOURCE);
+  const hook = path.join(home, 'h.js');
+  const b64 = (s) => Buffer.from(s).toString('base64');
+  const runShim = (provider, event, payload) => spawnSync(process.execPath,
+    [shim, '--provider', provider, '--event', event, '--matcher', '', '--command', b64('node "' + hook + '"')],
+    { input: JSON.stringify(payload), encoding: 'utf8' });
+  mk(hook, "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const p=JSON.parse(s);console.error('還沒做完:'+p.hook_event_name+':'+p.transcript_path);process.exit(2);});");
+  let out = runShim('codex', 'Stop', { session_id: 's', transcript_path: '/tmp/x', cwd: home, stop_hook_active: false });
+  assert.deepStrictEqual(JSON.parse(out.stdout), { decision: 'block', reason: '還沒做完:Stop:/tmp/x' });
+  out = runShim('copilot', 'UserPromptSubmit', { sessionId: 's', cwd: home, prompt: 'hi' });
+  assert.strictEqual(out.stdout.trim(), '', 'Copilot cannot block a prompt: observe-only');
+  assert.match(out.stderr, /還沒做完/);
+  mk(hook, "console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:'記得先讀規則'},systemMessage:'hi'}));");
+  out = runShim('codex', 'SessionStart', { session_id: 's', cwd: home, source: 'startup' });
+  assert.deepStrictEqual(JSON.parse(out.stdout), { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '記得先讀規則' }, systemMessage: 'hi' });
+  out = runShim('copilot', 'SessionStart', { sessionId: 's', cwd: home });
+  assert.deepStrictEqual(JSON.parse(out.stdout), { additionalContext: '記得先讀規則', systemMessage: 'hi' });
+});
+
+// Self-review 2026-12-11 regressions: an empty matcher must survive the shell
+// (base64 of '' dropped the argument and the hook never ran), a file the user
+// replaced by hand after generation is theirs again, a disabled plugin's hooks
+// do not start running elsewhere, and what widens an agent is said.
+test('sync: empty-matcher hook runs; hand-replaced output kept; disabled plugin left out', () => {
+  const home = tmp();
+  mk(path.join(home, 'stop.js'),
+    "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.stringify({decision:'block',reason:'還沒做完'})));");
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({
+    enabledPlugins: { 'off@m': false },
+    hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: 'node "' + path.join(home, 'stop.js') + '"' }] }] },
+  }));
+  mk(path.join(home, '.claude', 'agents', 'guarded.md'),
+    '---\nname: guarded\ndescription: d\ndisallowedTools: Bash\npermissionMode: plan\n---\nbody\n');
+  const off = path.join(home, 'offplug');
+  mk(path.join(off, 'agents', 'offagent.md'), '---\nname: offagent\ndescription: d\n---\nx\n');
+  mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'off@m': [{ installPath: off, scope: 'user' }] } }));
+  const r = P.syncPortability(home, '');
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'offagent.toml')), 'disabled plugin not converted');
+  assert.ok(r.degraded.some((s) => /disallowedTools/.test(s)), 'dropped disallowedTools said: ' + r.degraded);
+  assert.ok(r.degraded.some((s) => /permissionMode/.test(s)), 'dropped permissionMode said');
+  // the generated Stop command, run the way the provider runs it (through a shell)
+  const cmd = JSON.parse(read(path.join(home, '.codex', 'hooks.json'))).hooks.Stop[0].hooks[0].command;
+  const out = spawnSync(cmd, { shell: true, input: JSON.stringify({ session_id: 's', cwd: home }), encoding: 'utf8' });
+  assert.deepStrictEqual(JSON.parse(out.stdout), { decision: 'block', reason: '還沒做完' }, 'empty matcher: the hook actually ran');
+  // a generated file replaced by hand is hand-written again, manifest or not
+  const ag = path.join(home, '.copilot', 'agents', 'guarded.agent.md');
+  fs.writeFileSync(ag, 'my own agent now');
+  const again = P.syncPortability(home, '');
+  assert.strictEqual(read(ag), 'my own agent now', 'hand-replaced output not overwritten');
+  assert.ok(again.skipped.some((s) => s.includes('guarded.agent.md')), 'and the skip is reported');
+  // an orphan sweep never deletes a hand-written JSON the manifest names
+  const victim = path.join(home, 'mine.json');
+  fs.writeFileSync(victim, '{"mine":true}');
+  const mf = path.join(home, '.session-board', 'portability', 'manifest.json');
+  const man = JSON.parse(read(mf));
+  man.outputs[victim] = { fp: 'x', scope: 'home', from: 'gone' };
+  fs.writeFileSync(mf, JSON.stringify(man));
+  P.syncPortability(home, '');
+  assert.strictEqual(read(victim), '{"mine":true}', 'orphan sweep keeps hand-written files');
+});
+
+test('shim: pretty-printed JSON and plain-text context are not dropped', () => {
+  const home = tmp();
+  const shim = path.join(home, 'hook-shim.js');
+  mk(shim, P.SHIM_SOURCE);
+  const hook = path.join(home, 'h.js');
+  const b64 = (s) => Buffer.from(s).toString('base64');
+  const runShim = (event) => spawnSync(process.execPath,
+    [shim, '--provider', 'codex', '--event', event, '--matcher', '-', '--root', '-', '--command', b64('node "' + hook + '"')],
+    { input: JSON.stringify({ cwd: home }), encoding: 'utf8' });
+  mk(hook, "console.log(JSON.stringify({decision:'block',reason:'pretty'},null,2));");
+  assert.deepStrictEqual(JSON.parse(runShim('Stop').stdout), { decision: 'block', reason: 'pretty' });
+  mk(hook, "console.log('記得先讀規則');");
+  assert.deepStrictEqual(JSON.parse(runShim('SessionStart').stdout),
+    { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '記得先讀規則' } });
+});

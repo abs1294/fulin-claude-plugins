@@ -1371,6 +1371,18 @@
   .mtable.accts .q span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mtable.accts .q b { color: var(--ink); font-weight: 600; }
   .mtable.accts .q b.used { color: var(--red); }
+  /* The per-provider rows (2026-12-11): same table shape as the account table, four columns
+     that all stay on a phone - the unknown/partial words are the point, not a detail to hide. */
+  .mtable.providers { margin-top: 0; }
+  :root[data-skin] .war .mtable.providers { margin-top: 0; }
+  .mtable.providers .trow { grid-template-columns: minmax(0, 1fr) 92px 88px 88px; }
+  @media (max-width: 720px) {
+    /* the figures a size down on a phone: 「至少 12.3 點」/「至少 123 回合」 at the table's
+       own size are wider than their columns and would run over the next one (2026-12-11) */
+    .mtable.providers .trow { grid-template-columns: minmax(0, 1fr) 76px 68px 72px; }
+    .mtable.providers .trow .n { font-size: var(--fs-sm); }
+    .mtable.providers .trow .n:last-child { display: block; }   /* the turns column stays: the generic phone rule drops a table's last column */
+  }
   /* a phone: the quota takes a second line of the row instead of a column of its own, so nothing is hidden
      and nothing runs off the side; its column name goes with it */
   @media (max-width: 720px) {
@@ -1584,6 +1596,16 @@
   @media (max-width: 720px) { .acct-list .auth-row, .acct-list .pathrow { flex-wrap: wrap; } .acct-list .pathrow input { flex: 1 1 160px; } }
 .auth-row { display: flex; gap: 12px; align-items: flex-start; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-m, 8px); }
 .auth-row .ar-t { flex: 1; min-width: 0; } .auth-row .ar-x { overflow-wrap: anywhere; }
+  /* the relay queue's drag handle (2026-12-11): pointer events, as the side nav's drag, because the
+     office rooms' HTML5 dragging never fires from a finger; only the handle has touch-action none, so
+     the page still scrolls from everywhere else on the row. The marks are the nav drag's own: the held
+     row fades, an accent line shows where it would land. 34 tall as the row's buttons, 44 for a finger */
+  .acct-list .q-grip { flex: none; align-self: center; width: 34px; height: 34px; min-width: 34px; padding: 0; border: 0; border-radius: var(--r-m); background: var(--fill); color: var(--dim); cursor: grab; touch-action: none; display: grid; place-items: center; }
+  .acct-list .q-grip:hover { background: var(--btn-h); color: var(--ink); } .acct-list .q-grip:active { cursor: grabbing; }
+  .acct-list .q-grip:disabled { cursor: default; opacity: .45; }
+  .acct-list .auth-row.q-drag { opacity: .45; }
+  .acct-list .auth-row.q-before { box-shadow: inset 0 2px 0 var(--accent); } .acct-list .auth-row.q-after { box-shadow: inset 0 -2px 0 var(--accent); }
+  @media (pointer: coarse) { .acct-list .q-grip { width: 44px; height: 44px; min-width: 44px; } .acct-list .q-grip .grip { display: inline-grid; } }   /* the grip mark is hidden on touch elsewhere; here it is the way in */
 .collab-msg .cmh { font-size: var(--fs-xs); color: var(--dim); } .collab-msg .cm-more { margin-top: 4px; } .collab-msg .cmf, .collab-msg.fail { color: var(--red, #dc2626); font-size: var(--fs-sm); } .collab-msg .cmt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-md); }
   .collab-ledger { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code); border-radius: var(--r-m); padding: 12px; font-size: var(--fs-sm); max-height: calc(60vh / var(--zv, var(--z, 1))); overflow: auto; }
   @media (max-width: 700px) and (pointer: coarse) { html body .cp-row, html body .cp-row:not(.on) { grid-template-columns: 44px minmax(0, 1fr); } }
@@ -2754,7 +2776,7 @@
     html body .war .mtable.models .trow { grid-template-columns: minmax(0, 1fr) 96px 64px !important; }
     html body .war .mtable.models .trow > :nth-child(n+4) { display: none !important; }   /* (the three columns up to 720 wide: hidden past 520 only, the rest fell onto a second line - review 2026-11-30) */
     html body .war .mexplain.long, html body .war .mexplain.long + .help-more { display: none !important; }
-    html body .war .mtable.accts h4 { display: none; }   /* the account table's heading too: no section headings on a phone (DESIGN, 2026-12-11) */
+    html body .war .mtable.accts h4, html body .war .mtable.providers h4 { display: none; }   /* the account/provider tables' headings too: no section headings on a phone (DESIGN, 2026-12-11) */
   }
   /* A touch screen zooms the whole page in when a box you type in shows its text under 16px, and does not zoom back
      out: the page stays cut off on the right on every page after (2026-12-03, at the text size 小, where 14px stayed 14).
@@ -6119,14 +6141,63 @@ async function drawSettings() {
         };
         const cur = d.queue.find((i) => i.current), next = d.queue.find((i) => i.next);
         const qh = el('h3', '', '接力佇列'); qh.style.marginTop = '16px'; box.append(qh);   /* (a heading, as 可加入佇列 below - not a hint doing a heading's job, 2026-12-11) */
-        box.append(el('div', 'hint', '目前：' + (cur ? cur.display : '—') + (next ? ' · 下一個接力到：' + next.display : ' · 沒有下一個可用項目（額度到門檻也不會提醒）') + '。由上往下用，不跳回；新對話預設用目前位置。'));
+        box.append(el('div', 'hint', '目前：' + (cur ? cur.display : '—') + (next ? ' · 下一個接力到：' + next.display : ' · 沒有下一個可用項目（額度到門檻也不會提醒）') + '。由上往下用，不跳回；新對話預設用目前位置。拖曳每一列左邊的把手可以排序，也可以用往上移、往下移按鈕。'));
+        const qRows = [];   // every queue row, for the drag's landing mark (2026-12-11)
         d.queue.forEach((item, at) => {
           const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+          qRows.push({ item, row });
           const qx = el('div', 'ar-x'), qm = el('span', '', item.current ? '● ' : '○ '); qm.setAttribute('aria-hidden', 'true');
           qx.append(qm, item.display + (item.current ? '（目前）' : item.next ? '（下一個）' : '') + (item.enabled ? '' : '（已停用）'));
           t.append(qx,
             el('div', 'hint', item.status + ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '') + (labelOnly(item) ? '。只是方案標籤，不切換登入' : '')));   /* the board's install hint, not a hand-written copy, its own full stop taken off so the label words after it do not double it (2026-12-11); a plan label said to be only a label (2026-12-11) */
-          row.append(t);
+          // Drag to reorder (2026-12-11), with the pointer's own events as the side nav's drag does, so a
+          // finger works too; the ↑↓ buttons stay for anyone who would rather press. Only the handle
+          // starts it, so the row's buttons and the page's scrolling are untouched. Letting go sends the
+          // whole list through saveQueue as every other edit here does: refused, it redraws the order
+          // that was there and says so. The current item drags like any other - moving it in the queue
+          // is not removing or disabling it, which stay refused below.
+          const hg = el('button', 'q-grip'); hg.type = 'button'; hg.append(grip('拖曳排序'));
+          hg.title = '拖曳排序（或按 Alt+↑、Alt+↓；Mac 是 Option）';
+          hg.setAttribute('aria-label', '拖曳排序：' + item.display + '（也可以用往上移、往下移按鈕）');
+          hg.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');   /* as the side nav's drag handle (2026-12-11) */
+          hg.setAttribute('aria-grabbed', 'false'); hg.disabled = d.queue.length < 2;
+          let from = null, over = null, held = false;
+          const unmark = () => { for (const q of qRows) q.row.classList.remove('q-before', 'q-after'); };
+          const endDrag = (save) => {
+            const at2 = over; from = over = null;
+            if (!held) return;
+            held = false; unmark(); row.classList.remove('q-drag'); hg.setAttribute('aria-grabbed', 'false');
+            document.documentElement.classList.remove('nav-moving');
+            if (!save || !at2) return;
+            const moved = queueDropped(d.queue, item.id, at2.id, at2.after);
+            if (moved.some((i, n) => i.id !== d.queue[n].id)) saveQueue(moved);   // let go where it was: nothing to save
+          };
+          hg.addEventListener('pointerdown', (e) => { if (e.isPrimary === false || (e.pointerType === 'mouse' && e.button !== 0)) return; from = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
+          hg.addEventListener('pointermove', (e) => {
+            if (!from || e.pointerId !== from.id) return;
+            if (!held) {
+              if (Math.abs(e.clientX - from.x) + Math.abs(e.clientY - from.y) < 6) return;   // a press is not a drag yet, as the nav's
+              held = true; try { hg.setPointerCapture(from.id); } catch (x) {}
+              row.classList.add('q-drag'); hg.setAttribute('aria-grabbed', 'true');
+              document.documentElement.classList.add('nav-moving');
+            }
+            e.preventDefault(); unmark(); over = null;
+            for (const q of qRows) { const r = q.row.getBoundingClientRect(); if (e.clientY <= r.top + r.height / 2) { over = { id: q.item.id, after: false }; break; } }
+            if (!over && qRows.length) over = { id: qRows[qRows.length - 1].item.id, after: true };
+            const spot = over && qRows.find((q) => q.item.id === over.id);
+            if (spot) spot.row.classList.add(over.after ? 'q-after' : 'q-before');
+          });
+          /* only the pointer that started the drag ends it: a second finger lifting
+             must not drop the row mid-drag (self-review 2026-12-11) */
+          hg.addEventListener('pointerup', (e) => { if (from && e.pointerId === from.id) endDrag(true); });
+          hg.addEventListener('pointercancel', (e) => { if (from && e.pointerId === from.id) endDrag(false); });
+          hg.addEventListener('lostpointercapture', () => { if (held) endDrag(false); });
+          hg.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && held) { e.preventDefault(); endDrag(false); return; }
+            if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+            e.preventDefault(); saveQueue(queueMoved(d.queue, item.id, e.key === 'ArrowUp' ? -1 : 1));
+          });
+          row.append(hg, t);
           const mk = (label, title, fn, off) => { const b = el('button', 'btn', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; b.addEventListener('click', fn); row.append(b); };   /* the regular button, as the account rows above: one editor, one height (DESIGN 設定裡的來源列, 2026-12-11) */
           mk('↑', '往上移', () => saveQueue(queueMoved(d.queue, item.id, -1)), at === 0);
           mk('↓', '往下移', () => saveQueue(queueMoved(d.queue, item.id, 1)), at === d.queue.length - 1);
@@ -13058,13 +13129,6 @@ let fileTimer = 0;
 // a tool's output; and a conversation named by its id alone in code - mostly its first 8 characters ("session `1a2b3c4d`").
 // A bare id in code gets buttons only when it is a conversation on this computer, and a short one only when it fits one.
 // `claude --resume` without an id and `claude -c` name no conversation: nothing is added for them.
-// And a conversation named as Claude Code and the board name it, "<its folder>-<the first 8 of its id>" (asked 2026-12-11:
-// "Supplier_Code-033526d5" in a reply should have a button to go to it): any "-" and 8 of an id is looked up by those 8,
-// and the board says the name of the one it is (/api/past/which: name); a button only where that whole name is written,
-// standing on its own (nothing of a name just before or after it, as server.js /api/peer-wake finds them) - not worked
-// out here from the text: names hold almost anything (review 2026-12-11), and a commit or other id is not one.
-const NAME_END = /-([0-9a-f]{8})(?![0-9A-Za-z_+-]|\.[0-9A-Za-z_])/gi;   // (a "." after it ends a sentence: "see X."; not one before an extension)
-const standsAlone = (text, n) => { const t = String(text || '').toLowerCase(), k = String(n || '').toLowerCase(); if (!k) return false; for (let i = t.indexOf(k); i >= 0; i = t.indexOf(k, i + 1)) if (!/[\w.-]/.test(t[i - 1] || ' ') && !/^(?:[0-9a-z_+-]|\.[0-9a-z_])/.test(t.slice(i + k.length, i + k.length + 2))) return true; return false; };
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const RESUME_RE = new RegExp('\\bclaude(?:\\.exe)?(?:\\s+(?!--resume\\b|-r\\b)[^\\s`]+){0,6}\\s+(?:--resume|-r)\\s+["\']?(' + UUID + ')', 'gi');
 const LONE_ID = new RegExp('^(?:[0-9a-f]{8}|' + UUID + ')$', 'i');
@@ -13078,21 +13142,17 @@ async function resumeButtons(root) {
   // where each id is written: the block it is in (buttons go at its end; a code block's go below it)
   const at = new Map();   // block -> Map of id written in it -> the code it is written in (the buttons go right after that), or null
   const blockOf = (n) => { const b = n.closest(BLOCKS) || root; return b.tagName === 'PRE' && b.closest('.cw') ? b.closest('.cw') : b; };
-  const add = (key, node, code) => { const b = blockOf(node); if (!at.has(b)) at.set(b, new Map()); const k = key.toLowerCase(), m = at.get(b); if (!m.has(k) || (!m.get(k) && code)) m.set(k, code || null); return b; };
-  // block -> the ids found only as the end of a name there: a button only if the conversation's name is written there
-  const byName = new Map(), plain = new Map();
-  const mark = (map, b, k) => { if (!map.has(b)) map.set(b, new Set()); map.get(b).add(k.toLowerCase()); };
+  const add = (key, node, code) => { const b = blockOf(node); if (!at.has(b)) at.set(b, new Map()); const k = key.toLowerCase(), m = at.get(b); if (!m.has(k) || (!m.get(k) && code)) m.set(k, code || null); };
   const blocks = root.matches && root.matches(BLOCKS) ? [root] : [...root.querySelectorAll(BLOCKS)];
   if (!blocks.length) blocks.push(root);
   for (const b of blocks) {
     if (b !== root && b.querySelector('p, li, td, th, pre, blockquote')) continue;   // the innermost blocks only: a list item, not the list around it
     for (const m of (b.textContent || '').matchAll(RESUME_RE)) {
       const code = [...b.querySelectorAll('code')].find((c) => !c.closest('pre') && c.textContent.toLowerCase().includes(m[1].toLowerCase()));
-      mark(plain, add(m[1], b, code), m[1]);
+      add(m[1], b, code);
     }
-    for (const m of (b.textContent || '').matchAll(NAME_END)) mark(byName, add(m[1], b, null), m[1]);   // (which code it is in: known once its name is - below)
   }
-  for (const c of root.querySelectorAll('code')) { const t = c.textContent.trim(); if (LONE_ID.test(t)) mark(plain, add(t, c, c.closest('pre') ? null : c), t); }
+  for (const c of root.querySelectorAll('code')) { const t = c.textContent.trim(); if (LONE_ID.test(t)) add(t, c, c.closest('pre') ? null : c); }
   if (!at.size) return;
   const ask = [...new Set([...at.values()].flatMap((m) => [...m.keys()]))].filter((k) => !knownNow(k));
   for (let i = 0; i < ask.length; i += 20) {   // the board looks up 20 at a time: asked in turns until all are
@@ -13101,15 +13161,8 @@ async function resumeButtons(root) {
     if (!r.ok) return;
     for (const k of part) resumeKnown.set(k, { d: (r.data.found || {})[k] || null, at: Date.now() });
   }
-  for (const [block, keys] of at) for (const [key, code0] of keys) {
+  for (const [block, keys] of at) for (const [key, code] of keys) {
     const x = knownNow(key), d = x && x.d; if (!d) continue;
-    let code = code0;
-    if (byName.has(block) && byName.get(block).has(key) && !(plain.has(block) && plain.get(block).has(key))) {
-      if (!standsAlone(block.textContent, d.name)) continue;   // only "-" and 8 of its id, not its name: a commit, another id
-      if (active && d.sessionId === active) continue;           // this conversation itself
-      // beside the code its whole name is written in, if it is in one (not one that only has the same 8 - review 2026-12-11)
-      code = [...block.querySelectorAll('code')].find((c) => !c.closest('pre') && standsAlone(c.textContent, d.name)) || null;
-    }
     // one set of buttons per conversation in a message or a tool's output: the same one written twice, drawn again, or
     // reached both from the message and from its output opened later (the output's own pass and the message's)
     const scope = block.closest('.tl, .msg') || root;
@@ -13124,7 +13177,7 @@ async function resumeButtons(root) {
     };
     // the main way in looks like one (filled, with an arrow): plain grey buttons beside the text read as decoration.
     // Only the board's (asked 2026-12-02: "只顯示看板接續"); a terminal is still offered in the office's list of old ones.
-    const opts = d.open ? [['→ 前往對話', 'board', '它開著：切過去', true]] : [['→ 看板接續', 'board', '在看板裡接續：' + where, true]];
+    const opts = d.open ? [['→ 打開這個對話', 'board', '它開著：切過去', true]] : [['→ 看板接續', 'board', '在看板裡接續：' + where, true]];
     for (const [label, to, tip, main] of opts) { const b = el('button', 'btn' + (main ? ' primary' : ''), label); b.type = 'button'; b.title = tip; b.addEventListener('click', () => go(to, b)); box.append(b); }
     if (code) code.after(box);   // right beside the command it belongs to
     else if ((block.classList && block.classList.contains('cw')) || block.tagName === 'PRE') block.after(box); else block.append(box);   // below a block of code or output, not inside it
@@ -14377,6 +14430,48 @@ function acctTable(d, cur, mo) {
   if (why.length) notes.push(el('div', 'mexplain acct-note', why.join('')));
   return [t, ...notes];
 }
+
+// This month by provider (2026-12-11): Claude / Codex / Copilot in separate rows, never added
+// together (lib/provider-usage.js aggregates; the figures ride along with /api/usage). Unknown
+// is said as 未知 and a partly-known figure as 至少 X - never dressed up as 0. The note under it
+// is not `long`: it says what the rows cover and what 未知 means, which a phone keeps (DESIGN).
+function providerTable(d, cur, mo) {
+  const rows = d.providers && Array.isArray(d.providers.rows) ? d.providers.rows : null;
+  if (!rows || !rows.length) return null;
+  const t = el('div', 'mtable providers');
+  t.append(el('h4', '', (cur ? '這個月' : mo + ' 月') + '用誰跑的'));
+  const h = el('div', 'trow cols');
+  for (const [i, c] of ['用誰', 'tokens', '點數', '回合／呼叫'].entries()) h.append(el('span', i ? 'n' : '', c));
+  t.append(h);
+  const fig = (v, partial, fmt) => (v == null ? '未知' : (partial ? '至少 ' : '') + fmt(v));
+  const names = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' };
+  let legacy = 0;
+  for (const r of rows) {
+    legacy += r.legacy || 0;
+    const row = el('div', 'trow');
+    const credits = r.provider !== 'copilot' ? '—'
+      : r.credits != null ? fig(r.credits, r.creditsPartial, (v) => sep(v, Number.isInteger(v) ? 0 : 2).replace(/0$/, '')) + ' 點'
+      : r.premium != null ? fig(r.premium, r.premiumPartial, (v) => sep(v)) + ' 次高階'
+      : '未知';
+    const turns = r.provider === 'claude'
+      ? (r.calls == null ? '未知' : sep(r.calls) + ' 次呼叫')
+      : fig(r.turns, r.turnsPartial, (v) => sep(v) + ' 回合');
+    row.append(el('span', 't', names[r.provider] || r.provider),
+      el('span', 'n', fig(r.tokens, r.tokensPartial, bigNum)),
+      el('span', 'n', credits),
+      el('span', 'n', turns));
+    row.title = r.provider === 'claude'
+      ? 'Claude：這台機器全部對話' + (r.tokens != null ? '，' + sep(r.tokens) + ' tokens' : '') + (r.calls != null ? '，' + sep(r.calls) + ' 次模型呼叫（不是回合數）' : '')
+      : names[r.provider] + '：只算看板上開的對話' + (r.conversations ? '，' + sep(r.conversations) + ' 個對話' + (cur ? '這個月' : mo + ' 月') + '有用量' : '')
+        + (r.tokens != null ? '，' + sep(r.tokens) + ' tokens' + (r.tokensPartial ? '起（有一部分沒回報或分不出月份）' : '') : '，tokens 未知（沒有回報，或舊用量分不出月份）')
+        + (r.provider === 'copilot' && r.credits != null && r.premium != null ? '，' + sep(r.premium) + ' 次高階請求' : '')
+        + (r.legacy ? '。有 ' + sep(r.legacy) + ' 個對話的舊用量分不出是哪個月，所以這一列只會少、不會多' : '');
+    t.append(row);
+  }
+  const note = el('div', 'mexplain', '整月，不跟著長條圖選的日子變。Claude 是這台機器全部對話；Codex／Copilot 只算看板上開的對話，終端機自己跑的不在裡面，對話刪掉後它的用量也不在列裡。三家不加總。「未知」是那家沒有回報、或舊用量分不出是哪個月，看板不估計；「至少」是只算到有回報的部分。Claude 那列是模型呼叫次數，另外兩家是回合數。'
+    + (legacy ? '有 ' + sep(legacy) + ' 個對話的舊用量分不出月份，之後的用量就會分得出來了。' : ''));
+  return [t, note];
+}
 // This month's figures as one CSV file: a section a block, a blank line between them. With a byte-order mark, so Excel reads the Chinese.
 // Picking days on the bars: one is pressed, then another - the start and the end (asked 2026-11-23: 點兩根長條圖不就是起訖了嗎);
 // or drawn from one to the other. After the first, that day alone is counted; pressed again it is let go. A third press
@@ -14708,6 +14803,10 @@ function drawMonth() {
   // second account in the queue; the figures are the whole month's, whatever days are picked below.
   const acct = acctTable(d, cur, mo);
   if (acct) box.append(...acct);
+  // The month by provider (2026-12-11): with the account table under the headline figures,
+  // whole month whatever days are picked below, like the account rows.
+  const prov = providerTable(d, cur, mo);
+  if (prov) box.append(...prov);
 
   // One bar per day of the month.
   const max = Math.max(1e-9, ...d.days.map((x) => (d.priced ? x.cost : x.tok)));
@@ -15250,6 +15349,15 @@ function queueMoved(list, id, dir) {
   const out = (list || []).slice(), at = out.findIndex((i) => i.id === id), to = at + dir;
   if (at < 0 || to < 0 || to >= out.length) return out;
   const [item] = out.splice(at, 1); out.splice(to, 0, item);
+  return out;
+}
+// Where a dragged queue item lands (2026-12-11): before or after the row it was let go on, the same
+// splice the office rooms' drop does; itself or a row that is gone leaves the order as it was.
+function queueDropped(list, id, targetId, after) {
+  const out = (list || []).slice(), at = out.findIndex((i) => i.id === id);
+  if (at < 0 || id === targetId || !out.some((i) => i.id === targetId)) return out;
+  const [item] = out.splice(at, 1);
+  out.splice(out.findIndex((i) => i.id === targetId) + (after ? 1 : 0), 0, item);
   return out;
 }
 function relayAskText(due) {

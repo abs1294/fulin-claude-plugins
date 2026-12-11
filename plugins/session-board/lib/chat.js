@@ -92,7 +92,9 @@ const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是
 const { DENIED } = require('./history');
 const Codex = require('./codex');   // the second provider (2026-12-11): one exec run per turn, no resident process
 const Copilot = require('./copilot');   // the third provider (2026-12-11): the same one-run-per-turn shape, free plan first
+const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.md converted for both (2026-12-11)
 const Shell = require('./shell');   // killTree: ending a turn ends what it started, too (2026-12-11)
+const ProviderUsage = require('./provider-usage');   // each turn's share by month, for the war room's per-provider rows (2026-12-11)
 
 // The board-kept log of a Codex/Copilot conversation lives inside channels.json, which is rewritten
 // whole on every save (2026-12-11): bounded by count, by each item, and in total, or a long
@@ -166,12 +168,29 @@ class Channels {
     // Codex conversations (provider: 'codex'): where the executable is ('' = not installed, asked again
     // at every send so installing it needs no board restart), and the skills sync run before a turn.
     this.codexBin = opts.codexBin || (() => Codex.findCodex());
-    this.codexSync = opts.codexSync || (() => Codex.syncSkills(this.homeDir));
+    // Skills plus the portability conversion (agents/commands/hooks/CLAUDE.md,
+    // 2026-12-11), one merged report; the folder rides along for the project
+    // CLAUDE.md -> AGENTS.md mirror. Both only ever report, never block.
+    const syncAll = (skills) => (cwd) => {
+      // Each half on its own: one throwing must not skip the other, and the
+      // failure is reported in the merged report, not swallowed by the caller
+      // (self-review 2026-12-11).
+      const half = (fn) => {
+        try { return fn() || {}; }
+        catch (e) { return { errors: [String((e && e.message) || e).slice(0, 120)] }; }
+      };
+      const a = half(() => skills(this.homeDir));
+      const b = half(() => Portability.syncPortability(this.homeDir, cwd || ''));
+      return { synced: (a.synced || []).concat(b.synced || []), unchanged: (a.unchanged || []).concat(b.unchanged || []),
+        removed: (a.removed || []).concat(b.removed || []), skipped: (a.skipped || []).concat(b.skipped || []),
+        degraded: (a.degraded || []).concat(b.degraded || []), errors: (a.errors || []).concat(b.errors || []) };
+    };
+    this.codexSync = opts.codexSync || syncAll((h) => Codex.syncSkills(h));
     // Copilot conversations (provider: 'copilot', 2026-12-11): the same, plus who is told when a
     // turn ends on the quota running out - the board turns that into the relay reminder, since
     // Copilot has no quota figures to poll (lib/copilot.js isQuotaError).
     this.copilotBin = opts.copilotBin || (() => Copilot.findCopilot());
-    this.copilotSync = opts.copilotSync || (() => Copilot.syncSkills(this.homeDir));
+    this.copilotSync = opts.copilotSync || syncAll((h) => Copilot.syncSkills(h));
     this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
     this.onMoved = null;
     this.timer = setInterval(() => this._reap(), 60000);
@@ -908,12 +927,12 @@ class Channels {
   // holds the id to resume - so the turn machinery itself is written once.
   _adapter(c) {
     if (c.provider === 'copilot') return {
-      word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(), hint: Copilot.INSTALL_HINT,
+      word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(c.cwd), hint: Copilot.INSTALL_HINT,
       args: (mode) => Copilot.argsFor({ sessionId: c.copilotSessionId, mode }),
       normalize: (e, pending) => Copilot.normalize(e, pending), spawnPlan: Copilot.spawnPlan, isQuotaError: Copilot.isQuotaError, idField: 'copilotSessionId',
     };
     return {
-      word: 'Codex', bin: () => this.codexBin(), sync: () => this.codexSync(), hint: Codex.INSTALL_HINT,
+      word: 'Codex', bin: () => this.codexBin(), sync: () => this.codexSync(c.cwd), hint: Codex.INSTALL_HINT,
       args: (mode) => Codex.argsFor({ threadId: c.threadId, mode, model: c.model, effort: c.effort }),
       normalize: (e) => Codex.normalize(e), spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
     };
@@ -961,7 +980,14 @@ class Channels {
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
     try {
       const r = ad.sync();
-      const note = r && r.errors && r.errors.length ? 'skills 同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '），這次先照常進行' : '';
+      // Errors, plus how much of the Claude setup could not cross over (the
+      // detail lives in the portability manifest) - said once per wording,
+      // never blocking the turn (2026-12-11).
+      const left = r ? (r.skipped || []).length + (r.degraded || []).length : 0;
+      const failed = r && r.errors && r.errors.length ? '同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '）' : '';
+      const partial = left ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（清單在 ~/.session-board/portability/manifest.json）' : '';
+      const said = [failed, partial].filter(Boolean).join('；');
+      const note = said ? said + '，這次先照常進行' : '';
       if (note && c.syncNote !== note) { c.syncNote = note; this._emit(c, { type: 'error', text: note }); }
     } catch (e) {}
     const mode = this.effectiveMode(c);   // the one mode source: the page shows this, the turn runs this (2026-12-11)
@@ -988,7 +1014,7 @@ class Channels {
         if (ev.type === 'thread' || ev.type === 'session') { if (c[ad.idField] !== (ev.threadId || ev.sessionId)) { c[ad.idField] = ev.threadId || ev.sessionId; this._save(); } if (ev.model) c.modelSeen = ev.model; continue; }
         if (ev.type === 'usage') {   // Copilot per-call tokens, when reported: counted, never invented
           const u = c.copilotUsage = c.copilotUsage || { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
-          u.input += ev.input || 0; u.output += ev.output || 0; continue;
+          ProviderUsage.noteCopilotCall(u, ev); continue;   // cumulative and this month's share, one place (2026-12-11)
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
         else if (ev.type === 'tool') this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
@@ -1002,8 +1028,7 @@ class Channels {
             // counted the early turns again and again. Replace, never add; per-field max so a
             // total that somehow goes backwards does not rewind the display either.
             const u = c.codexUsage = c.codexUsage || { input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 };
-            for (const k of ['input', 'cached', 'output', 'reasoning']) u[k] = Math.max(u[k] || 0, ev.usage[k] || 0);
-            u.turns++;
+            ProviderUsage.noteCodex(u, ev.usage);   // replace, and the difference is this month's share (2026-12-11)
             ev.codexUsage = Object.assign({}, u);
           }
           if (c.provider === 'codex' && ev.quotaExhausted) quota(ev.text);   // Codex quota detection (2026-12-11)
@@ -1011,9 +1036,7 @@ class Channels {
             // credits/premiumRequests stay null (shown as unknown) until a run actually reports
             // a number - the free plan's allowance is not published, so nothing is estimated
             const u = c.copilotUsage = c.copilotUsage || { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
-            u.turns++;
-            if (typeof ev.credits === 'number') u.credits = (u.credits || 0) + ev.credits;
-            if (typeof ev.premiumRequests === 'number') u.premiumRequests = (u.premiumRequests || 0) + ev.premiumRequests;
+            ProviderUsage.noteCopilotResult(u, ev);   // added as reported, cumulative and this month's share (2026-12-11)
             ev.copilotUsage = Object.assign({}, u);
             if (ev.quotaExhausted) quota(ev.text);
           }

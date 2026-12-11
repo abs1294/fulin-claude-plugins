@@ -49,6 +49,7 @@ const Copilot = require('./lib/copilot');   // the third provider: Copilot conve
 // the first page: what this computer has of what the board works with (asked 2026-11-28)
 const Setup = require('./lib/setup');
 const { Monthly, ymOf } = require('./lib/monthly');
+const ProviderUsage = require('./lib/provider-usage');   // the war room's per-provider rows for a month (2026-12-11)
 const K = require('./lib/keep');
 const autostart = require('./lib/autostart');
 const Past = require('./lib/past');
@@ -2311,8 +2312,13 @@ function createServer(token, port, deps = {}) {
           return send(res, 200, Object.assign({ ready, date }, daily.read(date) || {}, days[date] || { state: 'none' }));
         }
         if (p === '/api/usage') {
-          const r = await monthly.get(String(q.get('month') || ymOf(new Date())), q.get('force') === '1');
-          return send(res, r.ok ? 200 : 400, r);
+          const ym = String(q.get('month') || ymOf(new Date()));
+          const r = await monthly.get(ym, q.get('force') === '1');
+          // The per-provider rows ride along with the month they describe (2026-12-11): Claude's
+          // row is this month's total above, Codex/Copilot are the board's own conversations
+          // only - added beside the cached month, never into it.
+          if (r.ok) return send(res, 200, Object.assign({}, r, { providers: ProviderUsage.aggregate(channels.list(), ym, r.total) }));
+          return send(res, 400, r);
         }
         if (p === '/api/stream') {
           const sid = String(q.get('sid') || '');
@@ -2353,7 +2359,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/peer-wake') {
         const text = typeof body.text === 'string' ? body.text.slice(0, 20000) : '';
         if (!text.trim()) return send(res, 400, { ok: false, error: '要給 text' });
-        const alone = (n) => { for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) if (!/[\w.-]/.test(text[i - 1] || ' ') && !/^(?:[0-9A-Za-z_+-]|\.[0-9A-Za-z_])/.test(text.slice(i + n.length, i + n.length + 2))) return true; return false; };   // (a "." after it ends a sentence; not one before an extension)
+        const alone = (n) => { for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) if (!/[\w.-]/.test(text[i - 1] || ' ') && !/[0-9A-Za-z_.+-]/.test(text[i + n.length] || ' ')) return true; return false; };
         const hits = channels.list().map((c) => ({ c, name: codeOf(c.sessionId) })).filter((x) => x.name && alone(x.name)).slice(0, 5);
         const found = hits.map((hit) => {
           const c = hit.c, at = { name: hit.name, sessionId: c.sessionId };
@@ -3414,8 +3420,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/past/which') {
         const found = Past.which(S.DEFAULTS.projectsDir, Array.isArray(body.ids) ? body.ids : []);
         const open = new Set(sessions().map((s) => s.sessionId));
-        // and its name, as the board and Claude Code call it (for a name written in a page: index.html NAME_END)
-        for (const v of Object.values(found)) { v.open = open.has(v.sessionId); try { v.name = Codes.kept(config.value, v.sessionId, config.setValue) || Codes.fixed(v.sessionId, v.cwd) || ''; } catch (e) { v.name = ''; } }
+        for (const v of Object.values(found)) v.open = open.has(v.sessionId);
         return send(res, 200, { ok: true, found });
       }
       // Open a conversation that is not open now: in a terminal window, or on the board.

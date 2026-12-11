@@ -1,0 +1,598 @@
+'use strict';
+// Plugin portability conversion (2026-12-11): the user's Claude assets - agents,
+// commands, hooks, CLAUDE.md - converted for Codex and Copilot, following the
+// skills sync's rules (lib/codex.js syncSkills): only outputs this sync marked
+// are ever overwritten, a hand-written file in the way is skipped and reported,
+// fingerprints in a manifest keep repeat runs from rewriting everything, and
+// failure only ever reports - it never blocks a conversation.
+//
+// Why personal-level destinations: the skills sync is personal (~/.agents/skills)
+// and runs before a turn with only the home folder known; agents/commands/hooks
+// follow suit. CLAUDE.md is the exception - the project copy mirrors into the
+// conversation's folder, because that is where both other providers look.
+//
+// Destinations, verified 2026-12-11 against the providers' docs:
+//   agents   -> ~/.copilot/agents/<name>.agent.md (GitHub custom-agents docs)
+//               ~/.codex/agents/<name>.toml (Codex subagents docs: name,
+//               description, developer_instructions are the required fields)
+//   commands -> ~/.agents/skills/<name>/SKILL.md for Codex (a command is a
+//               user-invoked skill there) and ~/.copilot/prompts/<name>.prompt.md
+//               for Copilot (prompt files; note the CLI surface for prompt
+//               files is thinner than VS Code's - the file is still the
+//               documented format, and the skill copy serves Codex either way)
+//   hooks    -> ~/.codex/hooks.json (Codex hooks docs: same three-level shape
+//               as Claude's) and ~/.copilot/hooks/session-board-portability.json
+//               (GitHub hooks reference: version 1, camelCase event names),
+//               every entry pointing at the payload shim below
+//   CLAUDE.md-> ~/.codex/AGENTS.md + ~/.copilot/copilot-instructions.md
+//               (personal), <cwd>/AGENTS.md (project)
+//
+// What cannot cross, said plainly and recorded in the manifest's skipped /
+// degraded lists rather than silently dropped: Claude model names (opus etc.
+// mean nothing to the other providers, so no model is pinned), agent tool
+// allowlists (tool names do not map one-to-one; dropping one widens what the
+// agent may use, so it is reported), non-command hook handlers (prompt/agent/
+// http), hook events with no counterpart (Notification on Codex), Copilot's
+// userPromptSubmitted output being ignored (a blocking/injecting
+// UserPromptSubmit hook degrades to observe-only there), and hooks that read
+// transcript_path - the shim passes through whatever path the provider gives,
+// but the transcript FORMAT is the provider's own, so a hook parsing Claude
+// transcript lines will not find what it expects (flagged by a static scan).
+// One more host rule no conversion can bypass: Codex runs a non-managed hook
+// only after the user reviews/trusts its exact definition (/hooks in the CLI),
+// so converted hooks may sit idle until trusted once - and again whenever the
+// generated definition changes.
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+const MARK = 'session-board-portability';
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
+// ---- frontmatter (the YAML subset agent/command files actually use) ----
+// Scalars (plain, quoted, block > and |), inline lists, and dash lists. Why
+// not a YAML library: the board has no dependencies, and these files use only
+// name/description/model/skills/tools/argument-hint (2026-12-11 inventory).
+function parseFrontmatter(text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*\r?\n?/.exec(String(text || ''));
+  if (!m) return { fields: {}, body: String(text || '') };
+  const fields = {};
+  const lines = m[1].split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const kv = /^([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)$/.exec(lines[i]);
+    if (!kv) continue;
+    const key = kv[1], rest = kv[2].trim();
+    if (rest === '>' || rest === '|' || rest === '>-' || rest === '|-') {
+      const buf = [];
+      while (i + 1 < lines.length && (/^[ \t]+/.test(lines[i + 1]) || lines[i + 1].trim() === '')) buf.push(lines[++i].trim());
+      fields[key] = buf.filter(Boolean).join(rest[0] === '>' ? ' ' : '\n');
+    } else if (rest === '') {
+      const buf = [];
+      while (i + 1 < lines.length && /^[ \t]*-[ \t]+/.test(lines[i + 1])) buf.push(lines[++i].replace(/^[ \t]*-[ \t]+/, '').trim());
+      fields[key] = buf.length ? buf : '';
+    } else if (rest.startsWith('[') && rest.endsWith(']')) {
+      fields[key] = rest.slice(1, -1).split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+    } else {
+      fields[key] = rest.replace(/^["']|["']$/g, '');
+    }
+  }
+  return { fields, body: String(text).slice(m[0].length) };
+}
+const yamlStr = (v) => JSON.stringify(String(v == null ? '' : v));   // a JSON string is a valid YAML double-quoted scalar
+const resolveRoot = (text, root) => String(text || '')
+  .split('${CLAUDE_PLUGIN_ROOT}').join(root).split('$CLAUDE_PLUGIN_ROOT').join(root);
+
+// ---- sources ----
+function pluginRoots(homeDir) {
+  const out = [];
+  try {
+    const installed = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
+    // A plugin switched off in the user's own settings does not run in Claude, so its
+    // hooks must not start running in the other providers either; one installed only
+    // for a single project is not the user's everywhere, and these destinations are
+    // personal. One root per plugin (the user-scope install), or the same hook listed
+    // under two versions would run twice (self-review 2026-12-11).
+    let off = {};
+    try { off = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8')).enabledPlugins || {}; } catch (e) {}
+    for (const [id, list] of Object.entries(installed)) {
+      if (off[id] === false) continue;
+      const entries = (Array.isArray(list) ? list : []).filter((x) => x && x.installPath);
+      const pick = entries.find((x) => x.scope === 'user') || entries.find((x) => !x.scope);
+      if (pick) out.push({ plugin: String(id).split('@')[0], root: pick.installPath });
+    }
+  } catch (e) {}
+  return out;
+}
+// .md files of one kind: personal first (it wins a name), then each plugin's.
+// Nested folders (Claude namespaces those as folder:name) are not converted -
+// said in the report, not silently dropped (self-review 2026-12-11).
+function mdSources(homeDir, kind, report) {
+  const out = [];
+  const scan = (dir, root, plugin) => {
+    let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
+    for (const n of names.sort()) {
+      if (!n.endsWith('.md')) {
+        if (report) { try { if (fs.lstatSync(path.join(dir, n)).isDirectory()) report.skipped.push(kind + ' 子資料夾 ' + n + '（' + (plugin || '個人') + '）：巢狀的 agents/commands 不轉，跳過'); } catch (e) {} }
+        continue;
+      }
+      const name = n.slice(0, -3);
+      if (!NAME_RE.test(name)) continue;
+      const f = path.join(dir, n);
+      try { if (fs.lstatSync(f).isFile()) out.push({ name, file: f, root, plugin }); } catch (e) {}   // lstat: links not followed, as skills sync
+    }
+  };
+  scan(path.join(homeDir, '.claude', kind), path.join(homeDir, '.claude'), '');
+  for (const p of pluginRoots(homeDir)) scan(path.join(p.root, kind), p.root, p.plugin);
+  return out;
+}
+// Flat namespaces on the other side: a name only one source claims stays bare;
+// colliding plugin names get their plugin prefixed (Claude namespaces them as
+// plugin:name), and a personal file always keeps the bare name.
+function claimNames(sources, report, kind) {
+  const byName = new Map();
+  for (const s of sources) { if (!byName.has(s.name)) byName.set(s.name, []); byName.get(s.name).push(s); }
+  const out = [], used = new Set();
+  for (const s of sources) {
+    let name = s.name;
+    if (byName.get(s.name).length > 1 && s.plugin) name = s.plugin + '-' + s.name;
+    if (!NAME_RE.test(name) || used.has(name)) { report.skipped.push(kind + ' ' + s.name + '（' + (s.plugin || '個人') + '）：名稱衝突，跳過'); continue; }
+    used.add(name);
+    out.push(Object.assign({}, s, { outName: name }));
+  }
+  return out;
+}
+
+// ---- converters (pure: source text in, output text out) ----
+function agentBody(fields, body, root) {
+  let text = resolveRoot(body, root).trim();
+  const skills = Array.isArray(fields.skills) ? fields.skills : fields.skills ? [fields.skills] : [];
+  if (skills.length) {
+    // Claude preloads these skills into the agent; neither other provider has
+    // that field, so the instruction travels in the body instead - the skills
+    // themselves are already synced by name (lib/codex.js syncSkills).
+    const names = skills.map((s) => String(s).split(':').pop()).join('、');
+    text += '\n\n（原 Claude agent 預載的 skills：' + names + '。開始工作前先載入同名 skill，規則都在裡面。）';
+  }
+  return text;
+}
+function droppedAgentFields(fields, report, name) {
+  if (fields.model) report.degraded.push('agent ' + name + '：model「' + fields.model + '」是 Claude 型號名，不帶過去（用該 provider 的預設）');
+  const tools = fields.tools || fields['allowed-tools'];
+  if (tools) report.degraded.push('agent ' + name + '：tools 限制（' + (Array.isArray(tools) ? tools.join(', ') : tools) + '）工具名無法一對一對照，不帶過去——轉過去的 agent 工具範圍比原本寬');
+  // The mirror image of tools, and permissionMode beside it: dropping either also
+  // widens what the converted agent may do, so both are said, not just tools
+  // (self-review 2026-12-11).
+  const dis = fields.disallowedTools || fields['disallowed-tools'];
+  if (dis) report.degraded.push('agent ' + name + '：disallowedTools 禁用清單（' + (Array.isArray(dis) ? dis.join(', ') : dis) + '）不帶過去——轉過去的 agent 工具範圍比原本寬');
+  if (fields.permissionMode) report.degraded.push('agent ' + name + '：permissionMode「' + fields.permissionMode + '」不帶過去（用該 provider 的預設權限）');
+  const known = ['name', 'description', 'model', 'skills', 'tools', 'allowed-tools', 'disallowedTools', 'disallowed-tools', 'permissionMode', 'color'];
+  const rest = Object.keys(fields).filter((k) => !known.includes(k));
+  if (rest.length) report.degraded.push('agent ' + name + '：frontmatter 欄位 ' + rest.join(', ') + ' 沒有對應，不帶過去');
+}
+function droppedCommandFields(fields, report, name) {
+  if (fields['allowed-tools']) report.degraded.push('command ' + name + '：allowed-tools 不帶過去（工具名無法對照）');
+  const known = ['name', 'description', 'argument-hint', 'allowed-tools'];
+  const rest = Object.keys(fields).filter((k) => !known.includes(k));
+  if (rest.length) report.degraded.push('command ' + name + '：frontmatter 欄位 ' + rest.join(', ') + '（model/context/agent 等）沒有對應，不帶過去');
+}
+function toCopilotAgent(src, text, report) {
+  const { fields, body } = parseFrontmatter(text);
+  droppedAgentFields(fields, report, src.outName);
+  return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(fields.description || src.outName) + '\n---\n'
+    + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
+    + agentBody(fields, body, src.root) + '\n';
+}
+function toCodexAgent(src, text, report) {
+  const { fields, body } = parseFrontmatter(text);
+  droppedAgentFields(fields, report, src.outName);
+  // JSON strings are valid TOML basic strings for the escapes JSON emits.
+  return '# ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file\n'
+    + 'name = ' + JSON.stringify(src.outName) + '\n'
+    + 'description = ' + JSON.stringify(String(fields.description || src.outName)) + '\n'
+    + 'developer_instructions = ' + JSON.stringify(agentBody(fields, body, src.root)) + '\n';
+}
+function commandBody(body, root, argWord) {
+  return resolveRoot(body, root).trim()
+    .split('$ARGUMENTS').join(argWord)
+    .replace(/\$([1-9])\b/g, (m, n) => argWord === '${input:arguments}' ? '${input:arg' + n + '}' : '<第 ' + n + ' 個參數>');
+}
+function toCodexCommandSkill(src, text, report) {
+  const { fields, body } = parseFrontmatter(text);
+  droppedCommandFields(fields, report, src.outName);
+  const desc = String(fields.description || src.outName) + (fields['argument-hint'] ? '（參數：' + fields['argument-hint'] + '）' : '');
+  return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(desc) + '\n---\n'
+    + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
+    + '（這是原 Claude command /' + src.name + ' 轉成的 skill。使用者呼叫時給的參數就是下方「<使用者給的參數>」的位置。）\n\n'
+    + commandBody(body, src.root, '<使用者給的參數>') + '\n';
+}
+function toCopilotPrompt(src, text, report) {
+  const { fields, body } = parseFrontmatter(text);
+  droppedCommandFields(fields, report, src.outName);
+  let fm = '---\ndescription: ' + yamlStr(fields.description || src.outName) + '\n';
+  if (fields['argument-hint']) fm += 'argument-hint: ' + yamlStr(fields['argument-hint']) + '\n';
+  return fm + '---\n<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
+    + commandBody(body, src.root, '${input:arguments}') + '\n';
+}
+function toAgentsMd(srcFile, text) {
+  return '<!-- ' + MARK + ': generated from ' + srcFile + ' - edit the CLAUDE.md original, not this file -->\n\n' + String(text).trim() + '\n';
+}
+
+// ---- hooks ----
+// Claude event -> {codex, copilot} event names; absent = no counterpart.
+const HOOK_EVENTS = {
+  SessionStart: { codex: 'SessionStart', copilot: 'sessionStart' },
+  SessionEnd: { codex: 'SessionEnd', copilot: 'sessionEnd' },
+  UserPromptSubmit: { codex: 'UserPromptSubmit', copilot: 'userPromptSubmitted' },
+  PreToolUse: { codex: 'PreToolUse', copilot: 'preToolUse' },
+  PermissionRequest: { codex: 'PermissionRequest', copilot: 'permissionRequest' },
+  PostToolUse: { codex: 'PostToolUse', copilot: 'postToolUse' },
+  PreCompact: { codex: 'PreCompact', copilot: 'preCompact' },
+  SubagentStart: { codex: 'SubagentStart', copilot: 'subagentStart' },
+  SubagentStop: { codex: 'SubagentStop', copilot: 'subagentStop' },
+  Stop: { codex: 'Stop', copilot: 'agentStop' },
+  Notification: { copilot: 'notification' },   // Codex has no Notification event (2026-12-11 docs)
+};
+function hookSources(homeDir) {
+  const out = [];
+  const add = (hooks, root, label, plugin) => {
+    if (!hooks || typeof hooks !== 'object') return;
+    for (const [event, groups] of Object.entries(hooks)) {
+      for (const g of Array.isArray(groups) ? groups : []) {
+        for (const h of (g && Array.isArray(g.hooks)) ? g.hooks : []) {
+          out.push({ event, matcher: (g && g.matcher) || '', handler: h || {}, root, label, plugin: !!plugin });
+        }
+      }
+    }
+  };
+  try { add(JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8')).hooks, path.join(homeDir, '.claude'), '個人 settings'); } catch (e) {}
+  for (const p of pluginRoots(homeDir)) {
+    try { add(JSON.parse(fs.readFileSync(path.join(p.root, 'hooks', 'hooks.json'), 'utf8')).hooks, p.root, p.plugin, true); } catch (e) {}
+  }
+  return out;
+}
+// A hook whose script reads the transcript: wired anyway, but flagged - the
+// shim can pass a path through, not translate the transcript format inside.
+function readsTranscript(command) {
+  const files = String(command).match(/"([^"]+\.(?:js|sh|py))"|'([^']+\.(?:js|sh|py))'|(\S+\.(?:js|sh|py))/g) || [];
+  for (const raw of files) {
+    const f = raw.replace(/^["']|["']$/g, '');
+    try { if (fs.statSync(f).size <= 512 * 1024 && /transcript/.test(fs.readFileSync(f, 'utf8'))) return true; } catch (e) {}
+  }
+  return false;
+}
+const b64 = (s) => Buffer.from(String(s), 'utf8').toString('base64');
+function shimCommand(shimFile, provider, event, matcher, command, root) {
+  // The original command and matcher travel base64: quoting a shell command
+  // inside a shell command is exactly where Windows paths break (2026-12-11).
+  // No host-side matcher is emitted - tool names differ per provider, so the
+  // shim filters on the normalized Claude tool name itself. An empty matcher
+  // travels as '-': base64 of '' is '', and the shell would drop the argument
+  // entirely, leaving the shim reading '--command' as the matcher and no
+  // command at all - every matcher-less hook (Stop, SessionStart, ...) sat
+  // silent (self-review 2026-12-11, measured).
+  return 'node "' + shimFile + '" --provider ' + provider + ' --event ' + event
+    + ' --matcher ' + (b64(matcher || '') || '-') + ' --root ' + (b64(root || '') || '-')
+    + ' --command ' + b64(command);
+}
+function convertHooks(homeDir, shimFile, report) {
+  const codex = {}, copilot = {};
+  const seen = new Set();
+  for (const h of hookSources(homeDir)) {
+    const label = 'hook ' + h.label + ' ' + h.event + (h.matcher ? '（' + h.matcher + '）' : '');
+    const map = HOOK_EVENTS[h.event];
+    if (!map) { report.skipped.push(label + '：事件沒有 Codex/Copilot 對應，跳過'); continue; }
+    if (h.handler.type !== 'command' || !h.handler.command) {
+      report.skipped.push(label + '：handler 型態「' + (h.handler.type || '?') + '」不是 command，跳過（prompt/agent/http 型態不轉）');
+      continue;
+    }
+    const command = resolveRoot(h.handler.command, h.root);
+    const key = h.event + '|' + h.matcher + '|' + command;
+    if (seen.has(key)) continue;   // the same hook listed twice runs once
+    seen.add(key);
+    if (readsTranscript(command)) report.degraded.push(label + '：腳本讀 transcript——shim 只傳路徑，transcript 格式是各 provider 自己的，解析 Claude 格式的部分不會照常運作');
+    const timeout = Number.isFinite(h.handler.timeout) && h.handler.timeout > 0 ? Math.round(h.handler.timeout) : undefined;
+    if (map.codex) {
+      (codex[map.codex] = codex[map.codex] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'codex', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeout } : {}) }] });
+    } else report.skipped.push(label + '：Codex 沒有對應事件，只接 Copilot');
+    if (map.copilot) {
+      (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeoutSec: timeout } : {}) });
+      if (h.event === 'UserPromptSubmit') report.degraded.push(label + '：Copilot 的 userPromptSubmitted 不處理 hook 輸出，阻擋/注入在 Copilot 上降為只觀察');
+    } else report.skipped.push(label + '：Copilot 沒有對應事件，只接 Codex');
+  }
+  return { codex, copilot };
+}
+
+// ---- the payload shim (written out, run by the providers) ----
+// Self-contained on purpose: it runs inside Codex/Copilot, not the board.
+// It normalizes the provider payload into Claude's hook shape, runs the
+// original command with that on stdin, and translates the answer back:
+// permissionDecision (nested hookSpecificOutput for Codex, flat for Copilot),
+// decision:block, additionalContext, systemMessage, and exit code 2 as block.
+const SHIM_SOURCE = `'use strict';
+// ${MARK} hook shim (2026-12-11): generated by session-board lib/portability.js.
+// Runs one original Claude hook command under Codex/Copilot: provider payload
+// in -> Claude-shaped payload to the hook -> its decision translated back.
+const { spawnSync } = require('child_process');
+const args = {};
+for (let i = 2; i + 1 < process.argv.length; i += 2) args[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
+const unb64 = (s) => (s === '-' || !s ? '' : Buffer.from(String(s), 'base64').toString('utf8'));   // '-' is how an empty value survives the shell
+const provider = args.provider || '';
+const event = args.event || '';
+const matcher = unb64(args.matcher);
+const root = unb64(args.root);
+const command = unb64(args.command);
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (d) => { raw += d; });
+process.stdin.on('end', () => {
+  let p = {};
+  try { p = JSON.parse(raw) || {}; } catch (e) {}
+  const pick = (...keys) => { for (const k of keys) if (p[k] !== undefined && p[k] !== null && p[k] !== '') return p[k]; return undefined; };
+  // Provider tool names -> the Claude names the original matcher and hook expect.
+  const TOOL = { bash: 'Bash', powershell: 'Bash', shell: 'Bash', apply_patch: 'Edit', edit: 'Edit', create: 'Write', write: 'Write', view: 'Read', read: 'Read', grep: 'Grep', rg: 'Grep', glob: 'Glob', web_fetch: 'WebFetch', web_search: 'WebSearch', task: 'Task', skill: 'Skill', ask_user: 'AskUserQuestion' };
+  const rawTool = String(pick('tool_name', 'toolName') || '');
+  const toolName = TOOL[rawTool] || rawTool;
+  let toolInput = pick('tool_input', 'toolArgs', 'tool_input_json');
+  if (typeof toolInput === 'string') { try { toolInput = JSON.parse(toolInput); } catch (e) { toolInput = { command: toolInput }; } }
+  const payload = {
+    session_id: String(pick('session_id', 'sessionId') || ''),
+    transcript_path: String(pick('transcript_path', 'transcriptPath') || ''),
+    cwd: String(pick('cwd') || process.cwd()),
+    hook_event_name: event,
+    permission_mode: String(pick('permission_mode', 'permissionMode') || ''),
+  };
+  if (rawTool) { payload.tool_name = toolName; payload.tool_input = toolInput && typeof toolInput === 'object' ? toolInput : {}; }
+  const resp = pick('tool_response', 'toolResult', 'tool_result');
+  if (resp !== undefined) payload.tool_response = resp;
+  const prompt = pick('prompt', 'userPrompt', 'message');
+  if (prompt !== undefined) payload.prompt = String(prompt);
+  const source = pick('source');
+  if (source !== undefined) payload.source = String(source);
+  if (p.stop_hook_active !== undefined || p.stopHookActive !== undefined) payload.stop_hook_active = !!(p.stop_hook_active ?? p.stopHookActive);
+  const agentType = pick('agent_type', 'agentType', 'agent_name');
+  if (agentType !== undefined) payload.agent_type = String(agentType);
+  const agentId = pick('agent_id', 'agentId');
+  if (agentId !== undefined) payload.agent_id = String(agentId);
+  const lastMsg = pick('last_assistant_message', 'lastAssistantMessage');
+  if (lastMsg !== undefined) payload.last_assistant_message = String(lastMsg);
+  // The rest of Claude's payload fields, passed through under their Claude names
+  // when the provider sent them in either spelling (self-review 2026-12-11).
+  for (const [snake, camel] of [['trigger', 'trigger'], ['reason', 'reason'], ['notification_type', 'notificationType'],
+    ['message', 'message'], ['custom_instructions', 'customInstructions'], ['tool_use_id', 'toolUseId'],
+    ['model', 'model'], ['agent_transcript_path', 'agentTranscriptPath']]) {
+    const v = pick(snake, camel);
+    if (v !== undefined) payload[snake] = v;
+  }
+  // Matcher filtering lives here, not in the host config: the host matches on
+  // ITS tool names, the matcher was written against Claude's.
+  if (matcher) {
+    // What the matcher matches depends on the event: tool name, session source,
+    // agent type, compact trigger, notification type, session-end reason.
+    const subject = toolName || String(source || agentType || payload.trigger || payload.notification_type || payload.reason || '');
+    let ok = false;
+    try { ok = new RegExp('^(?:' + matcher + ')$').test(subject); } catch (e) { ok = subject === matcher; }
+    if (!ok) process.exit(0);
+  }
+  const env = Object.assign({}, process.env, {
+    CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR || payload.cwd,
+    SESSION_BOARD_HOOK_PROVIDER: provider,
+  });
+  if (root && !env.CLAUDE_PLUGIN_ROOT) env.CLAUDE_PLUGIN_ROOT = root;   // scripts read it from the env, not only from the command line
+  const fs = require('fs');
+  const cwd = payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd();
+  const run = spawnSync(command, { shell: true, input: JSON.stringify(payload), encoding: 'utf8', env, cwd, timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
+  const stdout = String(run.stdout || '').trim();
+  const stderr = String(run.stderr || '').trim();
+  let out = null;
+  // The whole stdout first (a hook may pretty-print its JSON), then the last line
+  // (a hook may log before its answer) - last-line-only dropped pretty JSON whole.
+  if (stdout) { try { out = JSON.parse(stdout); } catch (e) { try { out = JSON.parse(stdout.split('\\n').filter(Boolean).pop()); } catch (e2) {} } }
+  const emit = (o) => { if (o && Object.keys(o).length) process.stdout.write(JSON.stringify(o) + '\\n'); };
+  const block = (reason) => {
+    if (event === 'PreToolUse' || event === 'PermissionRequest') {
+      emit(provider === 'copilot'
+        ? { permissionDecision: 'deny', permissionDecisionReason: reason }
+        : { hookSpecificOutput: { hookEventName: event, permissionDecision: 'deny', permissionDecisionReason: reason } });
+    } else if (provider === 'copilot' && event === 'UserPromptSubmit') {
+      process.stderr.write(reason + '\\n');   // Copilot ignores this event's output: observe-only there
+    } else {
+      emit({ decision: 'block', reason });
+    }
+  };
+  if (run.status === 2) { block(stderr || stdout || 'hook blocked'); process.exit(0); }
+  if (!out || typeof out !== 'object') {
+    // Plain-text stdout on SessionStart / UserPromptSubmit is context in Claude,
+    // not noise: pass it on as additionalContext instead of dropping it.
+    if (stdout && (event === 'SessionStart' || event === 'UserPromptSubmit')) {
+      emit(provider === 'copilot' ? { additionalContext: stdout }
+        : { hookSpecificOutput: { hookEventName: event, additionalContext: stdout } });
+    }
+    if (stderr) process.stderr.write(stderr + '\\n');
+    process.exit(0);
+  }
+  const hso = out.hookSpecificOutput && typeof out.hookSpecificOutput === 'object' ? out.hookSpecificOutput : {};
+  const decision = hso.permissionDecision || out.permissionDecision;
+  const reason = hso.permissionDecisionReason || out.permissionDecisionReason || out.reason || '';
+  if (decision) {
+    if (provider === 'copilot') {
+      const o = { permissionDecision: decision, permissionDecisionReason: reason };
+      const updated = hso.updatedInput || out.updatedInput;
+      if (updated) o.modifiedArgs = updated;
+      emit(o);
+    } else {
+      const o = { hookEventName: event, permissionDecision: decision, permissionDecisionReason: reason };
+      if (hso.updatedInput) o.updatedInput = hso.updatedInput;
+      if (hso.additionalContext) o.additionalContext = hso.additionalContext;
+      emit({ hookSpecificOutput: o });
+    }
+    process.exit(0);
+  }
+  if (out.decision === 'block') { block(reason || 'hook blocked'); process.exit(0); }
+  const result = {};
+  const ctx = hso.additionalContext || out.additionalContext;
+  if (ctx) {
+    if (provider === 'copilot') result.additionalContext = ctx;
+    else result.hookSpecificOutput = { hookEventName: event, additionalContext: ctx };
+  }
+  if (out.systemMessage) result.systemMessage = out.systemMessage;
+  if (out.continue === false && provider !== 'copilot') { result.continue = false; if (out.stopReason) result.stopReason = out.stopReason; }
+  emit(result);
+  process.exit(0);
+});
+`;
+
+// ---- sync engine ----
+function syncPortability(homeDir = os.homedir(), cwd = '') {
+  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], errors: [] };
+  const stateDir = path.join(homeDir, '.session-board', 'portability');
+  const manifestFile = path.join(stateDir, 'manifest.json');
+  const shimFile = path.join(stateDir, 'hook-shim.js');
+  let prev = { outputs: {} };
+  try { prev = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) || prev; } catch (e) {}
+  const planned = {};   // dest -> {fp, scope}
+  const kept = new Set();   // dests left alone this run (hand-written): the orphan sweep must not take them either
+  // Is this file one of ours? Every output carries MARK except Copilot's hooks
+  // file, whose schema has no description field to carry it in - that one is
+  // recognised by the shim path inside it (self-review 2026-12-11).
+  const ours = (dest, existing) => existing.includes(MARK)
+    || (path.basename(dest) === MARK + '.json' && existing.includes('hook-shim.js'));
+  const writeAtomic = (dest, content) => {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const tmp = dest + '.' + MARK + '.tmp';
+    try {
+      fs.writeFileSync(tmp, content);
+      fs.renameSync(tmp, dest);   // a crash mid-write must not leave a half-written hooks.json behind
+    } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
+  };
+  // One output: write only when changed, never over a file we did not mark. The
+  // manifest listing a dest is NOT proof it is still ours: the user may have
+  // replaced a generated file with their own since, and that hand-written file
+  // is exactly the one the promise protects (self-review 2026-12-11, measured:
+  // it was overwritten).
+  const emit = (dest, content, from, scope) => {
+    const fp = crypto.createHash('sha1').update(content).digest('hex');
+    planned[dest] = { fp, scope: scope || 'home', from };
+    try {
+      let existing = null;
+      try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) {}
+      if (existing !== null && !ours(dest, existing)) {
+        report.skipped.push(dest + '：已存在且不是同步產物（手寫檔不覆寫），跳過');
+        delete planned[dest];
+        kept.add(dest);
+        return;
+      }
+      if (existing !== null && crypto.createHash('sha1').update(existing).digest('hex') === fp) { report.unchanged.push(dest); return; }
+      writeAtomic(dest, content);
+      report.synced.push(dest);
+    } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+  };
+  try {
+    // agents
+    for (const s of claimNames(mdSources(homeDir, 'agents', report), report, 'agent')) {
+      let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
+      emit(path.join(homeDir, '.copilot', 'agents', s.outName + '.agent.md'), toCopilotAgent(s, text, report), s.file);
+      emit(path.join(homeDir, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(s, text, report), s.file);
+    }
+    // commands
+    for (const s of claimNames(mdSources(homeDir, 'commands', report), report, 'command')) {
+      let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
+      // A different mark file than the skills sync's, so that sync never
+      // removes a command-skill it does not know about (2026-12-11).
+      const skillDir = path.join(homeDir, '.agents', 'skills', s.outName);
+      emit(path.join(skillDir, 'SKILL.md'), toCodexCommandSkill(s, text, report), s.file);
+      if (planned[path.join(skillDir, 'SKILL.md')]) {
+        // Written only when it changes: syncing runs before every turn, and a mark
+        // rewritten each time is churn the fingerprint rule exists to avoid.
+        try {
+          const markFile = path.join(skillDir, '.' + MARK + '.json');
+          let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
+          if (!mark || mark.from !== s.file) fs.writeFileSync(markFile, JSON.stringify({ from: s.file, at: new Date().toISOString() }) + '\n');
+        } catch (e) {}
+      }
+      emit(path.join(homeDir, '.copilot', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(s, text, report), s.file);
+    }
+    // hooks + shim
+    const hooks = convertHooks(homeDir, shimFile, report);
+    emit(shimFile, SHIM_SOURCE, 'lib/portability.js');
+    emit(path.join(homeDir, '.codex', 'hooks.json'),
+      JSON.stringify({ description: MARK + ': generated from Claude hooks - edit the Claude originals, not this file', hooks: hooks.codex }, null, 2) + '\n', 'claude hooks');
+    emit(path.join(homeDir, '.copilot', 'hooks', MARK + '.json'),
+      JSON.stringify({ version: 1, hooks: hooks.copilot }, null, 2) + '\n', 'claude hooks');
+    // CLAUDE.md mirrors: personal, then the conversation folder's project copy.
+    // An @import line is Claude's own inclusion syntax; the mirror carries the
+    // line, not the imported text, so it is said rather than silently thinner.
+    const noteImports = (file, text) => {
+      if (/^@[^\s]/m.test(text)) report.degraded.push(file + '：裡面的 @import 沒有展開，轉過去的只有那一行字，被 import 的內容不在裡面');
+    };
+    const personal = path.join(homeDir, '.claude', 'CLAUDE.md');
+    try {
+      const text = fs.readFileSync(personal, 'utf8');
+      noteImports(personal, text);
+      emit(path.join(homeDir, '.codex', 'AGENTS.md'), toAgentsMd(personal, text), personal);
+      emit(path.join(homeDir, '.copilot', 'copilot-instructions.md'), toAgentsMd(personal, text), personal);
+    } catch (e) {}
+    if (cwd) {
+      // Project hooks stay project hooks: this sync writes personal destinations,
+      // and a folder's hooks becoming personal would run them everywhere. Said
+      // in the report so "my hooks followed" is not over-read (2026-12-11).
+      for (const f of ['settings.json', 'settings.local.json']) {
+        try {
+          const j = JSON.parse(fs.readFileSync(path.join(cwd, '.claude', f), 'utf8'));
+          if (j && j.hooks && Object.keys(j.hooks).length) report.skipped.push('專案 hooks（' + path.join(cwd, '.claude', f) + '）：同步是個人層級，專案的 hook 不轉，跳過');
+        } catch (e) {}
+      }
+      for (const cand of [path.join(cwd, 'CLAUDE.md'), path.join(cwd, '.claude', 'CLAUDE.md')]) {
+        try {
+          const text = fs.readFileSync(cand, 'utf8');
+          noteImports(cand, text);
+          emit(path.join(cwd, 'AGENTS.md'), toAgentsMd(cand, text), cand, 'project');
+          break;
+        } catch (e) {}
+      }
+    }
+    // Outputs whose source vanished: remove our marked copy. Project-scope
+    // outputs are exempt - another folder's AGENTS.md is not this sync's to
+    // delete just because this conversation sits elsewhere. A hand-written file
+    // at a dest we once generated is kept (kept, above), and only a file that
+    // still carries our mark is removed: "ends in .json" deleted a hand-written
+    // JSON the manifest happened to name (self-review 2026-12-11, measured).
+    // Dests outside the home folder are never swept, whatever the manifest says.
+    const homeResolved = path.resolve(homeDir);
+    for (const [dest, info] of Object.entries(prev.outputs || {})) {
+      if (planned[dest] || kept.has(dest) || (info && info.scope === 'project')) continue;
+      const resolved = path.resolve(dest);
+      const inside = process.platform === 'win32'
+        ? resolved.toLowerCase().startsWith(homeResolved.toLowerCase() + path.sep)
+        : resolved.startsWith(homeResolved + path.sep);
+      if (!inside) continue;
+      try {
+        const existing = fs.readFileSync(dest, 'utf8');
+        if (!ours(dest, existing)) continue;
+        fs.rmSync(dest, { force: true });
+        report.removed.push(dest);
+        // A command-skill's folder and mark go with its SKILL.md, or an empty
+        // skill folder lingers for the other provider to trip over.
+        if (path.basename(dest) === 'SKILL.md') {
+          const dir = path.dirname(dest);
+          try { fs.rmSync(path.join(dir, '.' + MARK + '.json'), { force: true }); fs.rmdirSync(dir); } catch (e) {}
+        }
+      } catch (e) {}
+    }
+    report.skipped = [...new Set(report.skipped)];     // one source converted for two providers reports once
+    report.degraded = [...new Set(report.degraded)];
+    // The manifest is the record: what was written, what was skipped/degraded.
+    writeAtomic(manifestFile, JSON.stringify({
+      at: new Date().toISOString(), outputs: planned,
+      skipped: report.skipped, degraded: report.degraded, errors: report.errors,
+    }, null, 2) + '\n');
+  } catch (e) {
+    report.errors.push('portability：' + String((e && e.message) || e).slice(0, 160));
+  }
+  return report;
+}
+
+module.exports = {
+  syncPortability, parseFrontmatter, toCopilotAgent, toCodexAgent,
+  toCodexCommandSkill, toCopilotPrompt, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK,
+};

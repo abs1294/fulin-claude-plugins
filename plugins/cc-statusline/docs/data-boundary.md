@@ -70,12 +70,12 @@
 
 session-board 自己啟動的 Codex／Copilot 回合（`lib/codex.js`、`lib/copilot.js` 讀那一次執行的回報，`lib/chat.js` 累計、`public/index.html` 顯示），歸屬照「自己啟動的那一次執行」的例外，再加三條：
 
-- 只做**該對話的累計顯示**（Codex 的 token、Copilot 有回報時的 AI Credits／premium requests；沒回報就是未知，不估計）。這是為了讓人看得出這個對話用了多少，不是帳。
+- 只做**該對話的累計顯示**（Codex 的 token、Copilot 有回報時的 AI Credits／premium requests；沒回報就是未知，不估計），以及下面戰情室的分家列。這是為了讓人看得出用了多少，不是帳。
 - **加總方式照各 CLI 回報的語意，不照「自己啟動的那一次執行」例外硬套**（2026-12-11）：Codex `turn.completed` 的 usage，resume 回報**可能**已含先前回合（未實測真 CLI 前不宣稱它的語意是整個 thread 累計），所以看板**取代**不加總——這是防重複算的保守作法：若回報含先前回合，加總會把早期回合重複算很多次，正是上面例外禁止 resume 累計加總的同一件事；若其實只是該回合，取代會少算，寧可少算不重複算。實測真 CLI 確認語意後，再改這份。Copilot 的 result usage（credits／premium requests）與 `assistant.usage` 是**該次執行／該次呼叫**的回報，才逐次加總；哪天查到它也是累計，就改成取代並改這份。
-- **不進戰情室的 Claude 帳**：不跟 cc-statusline 的用量紀錄加總、不計價、不寫進任何公開介面。
-- **不作其他 plugin 的來源**：別的 plugin 要 Codex／Copilot 用量，先來這份提需求，不讀看板的累計。
+- **戰情室分家列**（2026-12-11）：戰情室可以把看板自己啟動的 Codex／Copilot 對話用量按月分家列出，跟 Claude 列並排（Claude 列照舊只讀 cc-statusline 的每則用量紀錄匯總）。三家**不加總成一個總數**、Codex／Copilot 不計價、不寫進任何公開介面；畫面要說清楚只算看板上開的對話（終端機自己跑的不在裡面；對話從看板刪掉後，它的累計與 `months` 一起消失，那一列就不再含它——這是「只算看板上開的對話」的另一面，畫面也要說）。月份歸屬靠新欄位 `months`（在 `channels.json` 的 `codexUsage`／`copilotUsage` 裡，`lib/provider-usage.js` 寫、`lib/chat.js` 在回合結束時呼叫）：`months['YYYY-MM']`（本機時間的月，跟戰情室月用量同一個月界）只從**同一次自己啟動的回報**長出來，不收新的原始用量——Codex 記的是取代後累計跟取代前的**正差額**（沿用上面取代防重複算的結論，差額不會把先前回合再算一次；回報若其實只是該回合，差額會少算，寧可少算）加回合數；Copilot 記該次執行的 credits／premium requests（沒回報就是 null，未知）和該次呼叫回報的 token（有回報才標 `tokReported`，沒回報不假裝 0）加回合數。回合記在結束的那個月。**沒有 `months` 的舊累計分不出月份**：匯總時當未知（該月數字標未知或「至少」），不整包塞進本月，也不當 0；只有能確定舊用量都在該月之前（對話最後活動早於該月）或之後（對話在該月之後才建）才不影響該月。
+- **不作其他 plugin 的來源**：別的 plugin 要 Codex／Copilot 用量，先來這份提需求，不讀看板的累計或 `months`。
 
-理由：cc-statusline 蒐集的是 Claude Code 的用量。Codex 其實有原始來源——它自己的 rollout jsonl（`~/.codex/sessions` 底下的 rollout 檔）——但看板只顯示自己啟動回合的回報、不讀 rollout，cc-statusline 目前也不收它，所以跨對話合計還沒有來源。哪天要跨對話、跨 plugin 的合計，就在這份另開介面、由 cc-statusline 去收 rollout，不從看板的顯示數字長出來。
+理由：cc-statusline 蒐集的是 Claude Code 的用量。Codex 其實有原始來源——它自己的 rollout jsonl（`~/.codex/sessions` 底下的 rollout 檔）——但看板只顯示自己啟動回合的回報、不讀 rollout，cc-statusline 目前也不收它，所以「這台機器全部的 Codex／Copilot 用量」還沒有來源，戰情室分家列也只算看板自己啟動的。哪天要跨 plugin 的合計，就在這份另開介面、由 cc-statusline 去收 rollout，不從看板的顯示數字長出來。
 
 ## 公開介面
 
@@ -124,7 +124,8 @@ session-board/lib/decide.js | own-run | 單次執行的花費
 session-board/lib/inbox/triage.js | own-run | 單次執行的花費
 session-board/lib/codex.js | own-run | 看板自己啟動的 Codex 回合回報的 token，只做該對話累計顯示（見「非 Claude provider 的用量」）
 session-board/lib/copilot.js | own-run | 看板自己啟動的 Copilot 回合回報的 AI Credits／premium requests，只做該對話累計顯示（見「非 Claude provider 的用量」）
-session-board/lib/chat.js | own-run | Codex／Copilot 回合用量的該對話累計，不進戰情室 Claude 帳（見「非 Claude provider 的用量」）
+session-board/lib/chat.js | own-run | Codex／Copilot 回合用量的該對話累計與按月分桶，不進戰情室 Claude 帳（見「非 Claude provider 的用量」）
+session-board/lib/provider-usage.js | own-run | 自己啟動回合回報的按月分桶與戰情室分家匯總，不讀 rollout（見「非 Claude provider 的用量」）
 session-board/lib/line.js | own-run | 單次執行的 token
 harness/hooks/templates/compact-handoff.js | own-run | 單次執行的花費
 harness/hooks/templates/learn-reflect.js | own-run | 單次執行的花費
