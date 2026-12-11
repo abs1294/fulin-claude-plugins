@@ -71,10 +71,11 @@
 session-board 自己啟動的 Codex／Copilot 回合（`lib/codex.js`、`lib/copilot.js` 讀那一次執行的回報，`lib/chat.js` 累計、`public/index.html` 顯示），歸屬照「自己啟動的那一次執行」的例外，再加三條：
 
 - 只做**該對話的累計顯示**（Codex 的 token、Copilot 有回報時的 AI Credits／premium requests；沒回報就是未知，不估計）。這是為了讓人看得出這個對話用了多少，不是帳。
+- **加總方式照各 CLI 回報的語意，不照「自己啟動的那一次執行」例外硬套**（2026-12-11）：Codex `turn.completed` 的 usage，resume 回報**可能**已含先前回合（未實測真 CLI 前不宣稱它的語意是整個 thread 累計），所以看板**取代**不加總——這是防重複算的保守作法：若回報含先前回合，加總會把早期回合重複算很多次，正是上面例外禁止 resume 累計加總的同一件事；若其實只是該回合，取代會少算，寧可少算不重複算。實測真 CLI 確認語意後，再改這份。Copilot 的 result usage（credits／premium requests）與 `assistant.usage` 是**該次執行／該次呼叫**的回報，才逐次加總；哪天查到它也是累計，就改成取代並改這份。
 - **不進戰情室的 Claude 帳**：不跟 cc-statusline 的用量紀錄加總、不計價、不寫進任何公開介面。
 - **不作其他 plugin 的來源**：別的 plugin 要 Codex／Copilot 用量，先來這份提需求，不讀看板的累計。
 
-理由：cc-statusline 蒐集的是 Claude Code 的用量；Codex／Copilot 的回報只有看板自己啟動的那幾次拿得到，沒有原始來源可以讓 cc-statusline 去收。哪天要跨對話、跨 plugin 的合計，就在這份另開介面，不從看板的顯示數字長出來。
+理由：cc-statusline 蒐集的是 Claude Code 的用量。Codex 其實有原始來源——它自己的 rollout jsonl（`~/.codex/sessions` 底下的 rollout 檔）——但看板只顯示自己啟動回合的回報、不讀 rollout，cc-statusline 目前也不收它，所以跨對話合計還沒有來源。哪天要跨對話、跨 plugin 的合計，就在這份另開介面、由 cc-statusline 去收 rollout，不從看板的顯示數字長出來。
 
 ## 公開介面
 

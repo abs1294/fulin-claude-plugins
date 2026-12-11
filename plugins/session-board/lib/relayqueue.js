@@ -9,6 +9,9 @@
 //   claude:  accountId is the accounts-registry id ('default' or an added profile)
 //   codex / copilot: accountId is a plan label ('plus', 'api-key', 'free', 'pro', or ''), because those CLIs
 //   hold one sign-in each - the label says which plan the user means, it does not switch credentials.
+//   Every item says so in data (credentialSwitch / planLabelOnly, 2026-12-11), so no screen has to
+//   guess: relaying Codex Plus -> API key moves the queue position only, the CLI's sign-in is the
+//   same until the user changes it in a terminal. A Claude item does switch (its profile).
 const PROVIDERS = ['claude', 'codex', 'copilot'];
 const PLAN_OK = /^[a-z0-9][a-z0-9-]{0,19}$/;
 
@@ -38,7 +41,9 @@ function normalizeItem(raw, claudeAccounts) {
     accountName = a.name;
   } else if (accountId && !PLAN_OK.test(accountId)) return null;
   const label = String(raw.label || '').trim().slice(0, 40) || defaultLabel(raw.provider, accountId, accountName);
-  return { id: itemId(raw.provider, accountId), provider: raw.provider, accountId, label, enabled: raw.enabled !== false };
+  // planLabelOnly only when a plan was actually picked (2026-12-11): a Codex/Copilot item with no
+  // accountId has no label to explain, and the "just a label" line under it said nothing.
+  return { id: itemId(raw.provider, accountId), provider: raw.provider, accountId, label, enabled: raw.enabled !== false, credentialSwitch: raw.provider === 'claude', planLabelOnly: raw.provider !== 'claude' && !!accountId };
 }
 
 // A whole list -> clean items, duplicates (same provider + account/plan) dropped after the first.

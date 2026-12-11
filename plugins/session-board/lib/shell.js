@@ -52,15 +52,12 @@ function run(command, cwd, o = {}) {
     // macOS / Linux: the command gets a process group of its own, so the time limit can end all of it (stopAll)
     try { p = (o.spawn || spawn)(sh.file, sh.args(command, secs), { cwd, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }) }); }
     catch (e) { return end({ ok: false, code: null, error: String(e.message || e) }); }
+    if (!o.spawn && process.platform !== 'win32') p._boardGroup = true;   // its own group above, so killTree may signal it (2026-12-11)
     // At the time limit the command is ended together with everything it started: ending the shell alone leaves what it
-    // was running (measured: `sleep 5` under bash went on to its end). On Windows that takes taskkill with /T.
+    // was running (measured: `sleep 5` under bash went on to its end). The one killTree below does it - and an
+    // injected spawn (a test's fake, made-up pid) or an injected killTree never reaches a real taskkill (2026-12-11).
     const stopAll = () => {
-      // (taskkill first and the shell only after it is done: with the shell ended first, what it started has no parent
-      // left to be found by - measured, the `sleep` went on.)
-      const last = () => { try { p.kill(); } catch (e) {} };
-      if (process.platform === 'win32' && Number.isInteger(p.pid)) {
-        try { const k = spawn('taskkill.exe', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); k.on('error', last); k.on('exit', last); } catch (e) { last(); }
-      } else { try { process.kill(-p.pid, 'SIGKILL'); } catch (e) {} last(); }   // the whole group (macOS 26: p.kill alone left the sleep running)
+      if (o.killTree) o.killTree(p); else if (o.spawn) killOnly(p); else killTree(p);
       setTimeout(() => end({ ok: false, code: null, error: '超過 ' + Math.round(limit / 1000) + ' 秒還沒結束，已經停掉。需要輸入或跑很久的指令請到終端機執行' }), 3000).unref();   // should its output never close
     };
     // (a shell that keeps the limit itself is given a little longer before it is stopped from outside)
@@ -77,9 +74,39 @@ function run(command, cwd, o = {}) {
   });
 }
 
+// End a process and everything it started (2026-12-11: stopping a Codex/Copilot turn killed only the
+// outer cmd.exe shim on Windows and the CLI under it kept running - and kept spending quota). Windows:
+// taskkill /T /F first, the process itself only after that (with the parent ended first, what it
+// started has no parent left to be found by - measured, a `sleep` went on). Elsewhere the process
+// runs in its own process group (the spawner marks it _boardGroup), so the group is
+// signalled; a process not marked that way is killed alone, never by a guessed group id.
+// o: {platform, spawn} for tests - an injected spawn is how a test watches the taskkill instead of
+// running it. -> whether there was a process to end
+function killTree(p, o = {}) {
+  if (!p) return false;
+  const platform = o.platform || process.platform, spawnFn = o.spawn || spawn;
+  const last = () => { try { p.kill(); } catch (e) {} };
+  if (platform === 'win32' && Number.isInteger(p.pid)) {
+    try { const k = spawnFn('taskkill.exe', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); if (k && k.on) { k.on('error', last); k.on('exit', last); } else last(); return true; } catch (e) { last(); return true; }
+  }
+  if (p._boardGroup && Number.isInteger(p.pid)) { try { process.kill(-p.pid, 'SIGKILL'); } catch (e) {} }
+  last();
+  return true;
+}
+// The fake-safe end (2026-12-11): a process a test's injected spawn made up carries a made-up pid, and
+// taskkill / process.kill(-pid) on it ends whatever real process happens to hold that pid on the
+// machine running the tests (measured on Windows: 33 taskkills, real processes killed). Whoever was
+// handed an injected spawn ends its processes with this - p.kill() only, synchronously, so a fake
+// marks itself killed at once exactly as a test reading it straight after expects.
+function killOnly(p) {
+  if (!p) return false;
+  try { p.kill(); } catch (e) {}
+  return true;
+}
+
 // What is handed to Claude with the next message: the same form a terminal session's transcript uses.
 function noteText(notes) {
   return (notes || []).map((n) => '<bash-input>' + n.command + '</bash-input>\n<bash-stdout>' + tail(String(n.stdout || ''), NOTE_LIMIT) + '</bash-stdout><bash-stderr>' + tail(String(n.stderr || ''), NOTE_LIMIT) + '</bash-stderr>').join('\n');
 }
 
-module.exports = { findShell, run, noteText, TIME_LIMIT_MS, OUT_LIMIT, NOTE_LIMIT };
+module.exports = { findShell, run, noteText, killTree, killOnly, TIME_LIMIT_MS, OUT_LIMIT, NOTE_LIMIT };

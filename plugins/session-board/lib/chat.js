@@ -92,12 +92,37 @@ const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是
 const { DENIED } = require('./history');
 const Codex = require('./codex');   // the second provider (2026-12-11): one exec run per turn, no resident process
 const Copilot = require('./copilot');   // the third provider (2026-12-11): the same one-run-per-turn shape, free plan first
+const Shell = require('./shell');   // killTree: ending a turn ends what it started, too (2026-12-11)
+
+// The board-kept log of a Codex/Copilot conversation lives inside channels.json, which is rewritten
+// whole on every save (2026-12-11): bounded by count, by each item, and in total, or a long
+// conversation makes every save of every conversation carry megabytes. What is cut says so.
+const LOG_MAX_ITEMS = 200, LOG_MAX_ITEM_CHARS = 20000, LOG_MAX_CHARS = 400000;
+const LOG_CUT = '…（太長，後面省略）';
+function trimLog(log) {
+  let out = (Array.isArray(log) ? log : []).map((x) => {
+    if (!x || typeof x.text !== 'string' || x.text.length <= LOG_MAX_ITEM_CHARS) return x;
+    return Object.assign({}, x, { text: x.text.slice(0, LOG_MAX_ITEM_CHARS) + LOG_CUT, truncated: true });
+  }).slice(-LOG_MAX_ITEMS);
+  let total = out.reduce((n, x) => n + String((x && x.text) || '').length, 0);
+  while (out.length > 20 && total > LOG_MAX_CHARS) total -= String((out.shift() || {}).text || '').length;
+  return out;
+}
 
 class Channels {
   constructor(file, opts = {}) {
     this.file = file;
     this.transcriptOf = opts.transcriptOf || (() => null);   // (sessionId, cwd) -> path or null
     this.spawn = opts.spawn || spawn;
+    // How a process (and what it started) is ended (2026-12-11): injectable, and an injected spawn
+    // without an injected killTree gets the fake-safe end - a test fake's pid is made up, and a real
+    // taskkill / group kill on it ends a stranger's process on the machine running the tests.
+    this.killTree = opts.killTree || (opts.spawn ? Shell.killOnly : (proc) => Shell.killTree(proc));
+    // The permission mode a conversation with none of its own runs in (the user's Claude Code
+    // defaultMode, server.js): one source for the page and for a Codex/Copilot turn alike, or the
+    // page said read-only while the turn ran workspace-write (2026-12-11, effectiveMode below).
+    this.defaultMode = opts.defaultMode || (() => '');
+    this.defaultModeSet = !!opts.defaultMode;   // server.js fills it in for an injected Channels too
     this.map = new Map();
     this.deadPids = new Set();   // pids of conversation processes this manager started and saw end
     // Context size per model, learned from the conversations run here (each
@@ -120,6 +145,12 @@ class Channels {
     for (const c of this._load()) { for (const x of Object.values(c.held || {})) if (x) x.at = Date.now(); this.map.set(c.sessionId, this._wrap(c)); }   // (what pages hold counts from now: they say so again, or go)
     // a board that ended while a conversation worked: what was sent and had not been taken in is told as such
     for (const c of this.map.values()) if (Array.isArray(c.said) && c.said.length) this._settle(c, new Set(c.said.map((x) => x.id)));
+    // ... and a Codex/Copilot message that was queued for the next turn when the board ended: it is
+    // not run by itself on the way back up, and not dropped either - it is told as unsent, to send
+    // again or throw away, exactly as a Claude message the process never took in (2026-12-11)
+    let queuedBack = false;
+    for (const c of this.map.values()) if (Array.isArray(c.turnQueue) && c.turnQueue.length) { this._queueToUnsent(c); queuedBack = true; }
+    if (queuedBack) this._save();
     // Set by the board: the fixed name of a conversation that has one (codeOf), and whether its process is to be kept
     // running (keepAlive) - lib/collab.js: what the other members of a collaboration reach it by.
     this.codeOf = opts.codeOf || (() => '');
@@ -175,7 +206,10 @@ class Channels {
       // a Codex conversation (2026-12-11): its provider, the thread to resume, the messages the board
       // itself keeps (there is no Claude transcript to read back), and its token usage so far
       provider: c.provider || undefined, threadId: c.threadId || undefined,
-      log: c.log && c.log.length ? c.log.slice(-400) : undefined, codexUsage: c.codexUsage || undefined,
+      log: c.log && c.log.length ? trimLog(c.log) : undefined, codexUsage: c.codexUsage || undefined,
+      // messages queued for the next Codex/Copilot turn (2026-12-11): kept with the conversation, so
+      // a restart tells them as unsent instead of losing them; the log gets them only when they run
+      turnQueue: c.turnQueue && c.turnQueue.length ? c.turnQueue.slice(-20) : undefined,
       copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined,   // a Copilot conversation's session to resume, and its usage (credits unknown unless reported)
       // a cross-provider handoff (lib/handoff.js, 2026-12-11): the original is marked handed off (and to
       // which continuation), the continuation remembers where it came from - both shown in the list, both
@@ -204,7 +238,7 @@ class Channels {
       // let go of at once, as setModel does: a message sent before the old process is gone starts a new one with the
       // rules, not written into the one that is closing (review 2026-12-08: it could be lost, or answered without them)
       const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p);
-      try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {}
+      try { p.stdin.end(); } catch (e) {} this.killTree(p);
       this._setState(c, 'off'); n++;
     }
     return n;
@@ -282,7 +316,7 @@ class Channels {
   // come back (2026-11-19: "I wrote something and it was closed" - a new conversation was closed on leaving even with
   // a message typed in its box, and the message went with it).
   isEmpty(c) {
-    if (c.title || c.draft || c.stash || this.held(c) || (c.unsent && c.unsent.length) || c.proc || c.lastResultAt || c.pending.size || c.tasks.size || (c.shellNotes && c.shellNotes.length)) return false;
+    if (c.title || c.draft || c.stash || this.held(c) || (c.unsent && c.unsent.length) || (c.turnQueue && c.turnQueue.length) || c.proc || c.lastResultAt || c.pending.size || c.tasks.size || (c.shellNotes && c.shellNotes.length)) return false;
     if (c.provider === 'codex' || c.provider === 'copilot') return !(c.threadId || c.copilotSessionId) && !(c.log && c.log.length);   // no transcript of its own: the board's log is the record
     return !this.transcriptOf(c.sessionId, c.cwd);
   }
@@ -517,8 +551,12 @@ class Channels {
     // (not while it has background work running - a subagent, a command: ending the process would lose it; it is ended
     // at the turn after that work is over - review 2026-12-10)
     if (state === 'idle' && c.restartWhenIdle && c.proc && !c.pending.size && !(c.tasks && c.tasks.size)) {
-      c.restartWhenIdle = false; const p = c.proc; c.proc = null; this._endedByHand(c); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} state = 'off';
+      c.restartWhenIdle = false; const p = c.proc; c.proc = null; this._endedByHand(c); try { p.stdin.end(); } catch (e) {} this.killTree(p); state = 'off';
     }
+    // The flag names the process it was set on (2026-12-11): once that process is gone - ended by
+    // itself, stopped, let go for a model/mode change - the next one starts with the change already
+    // in it, and a flag left standing would end that new process at its first idle for nothing.
+    if (state === 'off' || (state === 'idle' && !c.proc)) c.restartWhenIdle = false;
     if (c.state !== state) { c.state = state; c.changedAt = Date.now(); }
     this._emit(c, { type: 'state', status: this.status(c) });
   }
@@ -577,7 +615,7 @@ class Channels {
     // 2.1.331: with --name it stays, also across a resume and with another title written into the transcript meanwhile.
     let code = ''; try { code = String(this.codeOf(c.sessionId) || ''); } catch (e) {}
     if (code && !code.startsWith('-')) args.push('--name', code);
-    c.startedAs = code; c.procAt = Date.now(); c.quiet = c.cleared = false;
+    c.startedAs = code; c.procAt = Date.now(); c.quiet = c.cleared = false; c.restartWhenIdle = false;   // started with the current mode/account: no restart owed (2026-12-11)
     if (this.bypasses(c)) args.push('--dangerously-skip-permissions');
     // Given every time, also when carrying a conversation on (measured 2026-11-15: both a new and a resumed one answer as the role).
     if (c.agent && ROLE_NAME.test(c.agent)) args.push('--agent', c.agent);
@@ -820,7 +858,7 @@ class Channels {
     // (what you ran with "!" and kept goes in front - and is let go only once the message went: not sent (the conversation
     // could not be started), it stays kept for the next - review 2026-12-02: it was cleared first, and marked as gone)
     const notesWith = o.yours && Array.isArray(c.shellNotes) && c.shellNotes.length ? c.shellNotes : null;
-    if (notesWith) text = require('./shell').noteText(notesWith) + '\n' + String(text || '');
+    if (notesWith) text = Shell.noteText(notesWith) + '\n' + String(text || '');
     const imgs = Array.isArray(images) && images.length ? images : null;
     // Codex/Copilot runs take no picture blocks the way Claude does (2026-12-11): refused with a reason, not dropped
     if ((c.provider === 'codex' || c.provider === 'copilot') && imgs) return { ok: false, error: (c.provider === 'codex' ? 'Codex' : 'Copilot') + ' 對話還不支援傳圖片，先用文字說明，或把圖片存成檔案告訴它路徑' };
@@ -852,7 +890,7 @@ class Channels {
     // never spoken to again is never restarted, and never pays to rebuild its prompt cache.
     if (c.proc && c.accountId && c.accountId !== this.accountEnv().id) {
       if (c.state === 'busy' || c.pending.size || (c.tasks && c.tasks.size)) c.restartWhenIdle = true;
-      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} this._setState(c, 'off'); }
+      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
     }
     if (!c.proc) {
       try { this._start(c); } catch (e) { return { ok: false, error: String(e.message || e) }; }
@@ -879,43 +917,74 @@ class Channels {
     if (c.provider === 'copilot') return {
       word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(), hint: Copilot.INSTALL_HINT,
       args: (mode) => Copilot.argsFor({ sessionId: c.copilotSessionId, mode }),
-      normalize: (e, pending) => Copilot.normalize(e, pending), spawnOpts: Copilot.spawnOpts, idField: 'copilotSessionId',
+      normalize: (e, pending) => Copilot.normalize(e, pending), spawnPlan: Copilot.spawnPlan, isQuotaError: Copilot.isQuotaError, idField: 'copilotSessionId',
     };
     return {
       word: 'Codex', bin: () => this.codexBin(), sync: () => this.codexSync(), hint: Codex.INSTALL_HINT,
-      args: (mode) => Codex.argsFor({ threadId: c.threadId, sandbox: Codex.sandboxFor(mode), model: c.model, effort: c.effort }),
-      normalize: (e) => Codex.normalize(e), spawnOpts: Codex.spawnOpts, idField: 'threadId',
+      args: (mode) => Codex.argsFor({ threadId: c.threadId, mode, model: c.model, effort: c.effort }),
+      normalize: (e) => Codex.normalize(e), spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
     };
   }
   _turnLog(c, item) {
     if (!Array.isArray(c.log)) c.log = [];
     c.log.push(Object.assign({ id: crypto.randomUUID(), ts: Date.now() }, item));
-    if (c.log.length > 400) c.log = c.log.slice(-400);
+    c.log = trimLog(c.log);   // count / item / total caps (trimLog above, 2026-12-11)
+  }
+  // Queued messages that will not run after all (stop, a restart, the CLI gone): told as unsent -
+  // the same list, edit/resend/drop, as a Claude message never taken in - never silently dropped
+  // (2026-12-11). They were never written to the log, so resending does not duplicate them there.
+  _queueToUnsent(c) {
+    const q = Array.isArray(c.turnQueue) ? c.turnQueue : [];
+    c.turnQueue = [];
+    if (!q.length) return 0;
+    const lost = q.map((x) => (typeof x === 'string' ? { id: crypto.randomUUID(), text: x, at: Date.now() } : { id: x.id || crypto.randomUUID(), text: String(x.text || ''), at: x.at || Date.now() }))
+      .filter((x) => x.text).map((x) => Object.assign(x, { n: 0, from: 0 }));
+    if (lost.length) { c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
+    return lost.length;
   }
   _turnDeliver(c, text, yours) {
     const ad = this._adapter(c), bin = ad.bin();
     if (!bin) return { ok: false, error: ad.hint };
     if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
-    this._turnLog(c, { role: 'user', text: String(text) });
     if (yours) c.draft = '';
     c.lastActivity = Date.now();
-    if (c.proc) { (c.turnQueue = c.turnQueue || []).push(String(text)); this._save(); return { ok: true, queued: true }; }
+    // Busy: queued, and NOT logged yet (2026-12-11). Logging it now put it in the record before the
+    // running turn's reply - the conversation read out of order after a reload - and a stop then
+    // dropped it without a word. The queue is saved with the conversation; the log gets the message
+    // when its turn actually starts (_turnRun), in order.
+    if (c.proc) {
+      const q = c.turnQueue = Array.isArray(c.turnQueue) ? c.turnQueue : [];
+      if (q.length >= 20) return { ok: false, error: '排隊等這一輪做完的訊息已經很多了，等它做完再送' };
+      q.push({ id: crypto.randomUUID(), text: String(text), at: Date.now() });
+      this._save(); return { ok: true, queued: true };
+    }
     this._turnRun(c, bin, String(text));
     this._save();
     return { ok: true, queued: false };
   }
   _turnRun(c, bin, text) {
     const ad = this._adapter(c);
+    this._turnLog(c, { role: 'user', text: String(text) });   // logged when the turn starts, in queue order (2026-12-11)
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
     try {
       const r = ad.sync();
       const note = r && r.errors && r.errors.length ? 'skills 同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '），這次先照常進行' : '';
       if (note && c.syncNote !== note) { c.syncNote = note; this._emit(c, { type: 'error', text: note }); }
     } catch (e) {}
-    const mode = this.bypasses(c) ? 'bypassPermissions' : c.mode || '';
+    const mode = this.effectiveMode(c);   // the one mode source: the page shows this, the turn runs this (2026-12-11)
+    c.restartWhenIdle = false;   // a fresh turn process, as _start: nothing owed to a flag set on an earlier one (2026-12-11)
+    // spawnPlan, not shell:true (2026-12-11): a .cmd under a folder with a space in its name is
+    // quoted into the cmd.exe command line. Off Windows the turn gets its own process group, so
+    // stop can end the whole tree (lib/shell.js killTree).
+    const plan = ad.spawnPlan(bin, ad.args(mode));
     let p;
-    try { p = this.spawn(bin, ad.args(mode), Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }, ad.spawnOpts(bin))); }
-    catch (e) { this._emit(c, { type: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) }); this._setState(c, 'off'); return; }
+    try { p = this.spawn(plan.file, plan.args, Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }, plan.opts)); }
+    catch (e) {
+      this._turnLog(c, { role: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) });
+      this._emit(c, { type: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) });
+      this._queueToUnsent(c); this._setState(c, 'off'); this._save(); return;
+    }
+    if (process.platform !== 'win32') p._boardGroup = true;
     c.proc = p; c.stderr = ''; c.procAt = Date.now();
     this._setState(c, 'busy');
     let buf = '', sawResult = false;
@@ -935,10 +1004,16 @@ class Channels {
           sawResult = true;
           if (ev.sessionId && c[ad.idField] !== ev.sessionId) { c[ad.idField] = ev.sessionId; }
           if (c.provider === 'codex' && ev.usage) {
+            // turn.completed usage is the thread's RUNNING TOTAL, not this turn's (2026-12-11,
+            // lib/codex.js header): a resumed run re-reports every earlier turn, so adding it
+            // counted the early turns again and again. Replace, never add; per-field max so a
+            // total that somehow goes backwards does not rewind the display either.
             const u = c.codexUsage = c.codexUsage || { input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 };
-            u.input += ev.usage.input; u.cached += ev.usage.cached; u.output += ev.usage.output; u.reasoning += ev.usage.reasoning; u.turns++;
+            for (const k of ['input', 'cached', 'output', 'reasoning']) u[k] = Math.max(u[k] || 0, ev.usage[k] || 0);
+            u.turns++;
             ev.codexUsage = Object.assign({}, u);
           }
+          if (c.provider === 'codex' && ev.quotaExhausted) quota(ev.text);   // Codex quota detection (2026-12-11)
           if (c.provider === 'copilot') {
             // credits/premiumRequests stay null (shown as unknown) until a run actually reports
             // a number - the free plan's allowance is not published, so nothing is estimated
@@ -964,14 +1039,23 @@ class Channels {
     const finish = (errText) => {
       if (c.proc !== p) return;
       c.proc = null;
-      // a quota error that only reached stderr (no JSONL error event): still the relay signal
-      if (c.provider === 'copilot' && errText && Copilot.isQuotaError(errText)) quota(errText);
+      // A quota error that only reached stderr (no JSONL error event) is still the relay signal -
+      // but only from a turn that actually died (errText is set only then, never after a result),
+      // and only on the narrow exhaustion wording, so a transient rate-limit line on stderr does
+      // not mark the queue item used up (2026-12-11).
+      if (errText && !sawResult && ad.isQuotaError(errText)) quota(errText);
       if (errText) { this._turnLog(c, { role: 'error', text: errText }); this._emit(c, { type: 'error', text: errText }); }
       if (!sawResult) this._emit(c, { type: 'result', isError: !!errText, text: errText || '' });
       this._setState(c, 'off');
       this._save();
-      const next = c.turnQueue && c.turnQueue.shift();
-      if (next !== undefined && this.map.get(c.sessionId) === c) { const b2 = ad.bin(); if (b2) this._turnRun(c, b2, next); }
+      // the next queued message, in the order they were sent; the CLI gone meanwhile: what waited
+      // is told as unsent, not dropped with the shift (2026-12-11)
+      const next = Array.isArray(c.turnQueue) && c.turnQueue.length ? c.turnQueue.shift() : undefined;
+      if (next !== undefined && this.map.get(c.sessionId) === c) {
+        const b2 = ad.bin();
+        if (b2) { this._save(); this._turnRun(c, b2, typeof next === 'string' ? next : next.text); }
+        else { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); }
+      }
     };
     p.on('error', (e) => finish(e && e.code === 'ENOENT' ? ad.hint : '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300)));
     p.on('exit', (code) => {
@@ -1024,7 +1108,7 @@ class Channels {
     if (c.proc && (c.state === 'busy' || c.pending.size)) return { ok: false, error: '它還在執行' };
     if (model !== undefined) c.model = String(model || '');
     if (effort !== undefined) c.effort = EFFORTS.includes(effort) ? effort : '';
-    if (c.proc) { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} this._setState(c, 'off'); }
+    if (c.proc) { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
     else this._endedByHand(c);   // (not running - waiting to be woken again, after it kept ending: changed to put that right, tried at once)
     this._save();
     return { ok: true };
@@ -1042,8 +1126,8 @@ class Channels {
     let now = true;
     if (c.proc) {
       if (c.state === 'busy' || c.pending.size) { c.restartWhenIdle = true; now = false; }
-      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} this._setState(c, 'off'); }
-    } else this._endedByHand(c);   // (as in setModel)
+      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
+    } else { c.restartWhenIdle = false; this._endedByHand(c); }   // (as in setModel; no process, no restart owed - 2026-12-11)
     this._save();
     return { ok: true, now };
   }
@@ -1054,12 +1138,13 @@ class Channels {
     this._endedByHand(c);
     const p = c.proc;
     c.proc = null;
-    c.turnQueue = [];   // stopped: what waited for the next Codex/Copilot turn does not go by itself (the old codexQueue field went with the rename, 2026-12-11)
+    this._queueToUnsent(c);   // stopped: what waited does not go by itself, and is not dropped either - told as unsent (2026-12-11)
     c.pending.clear();
     if (c.tasks.size) { c.tasks.clear(); this._emit(c, { type: 'tasks', tasks: [] }); }
     this._settleSoon(c, p);
-    try { p.kill(); } catch (e) {}
+    this.killTree(p);   // the whole tree: the outer shim alone left the CLI running (2026-12-11)
     this._setState(c, 'off');
+    this._save();
     return true;
   }
 
@@ -1278,6 +1363,19 @@ class Channels {
   }
 
   bypasses(c) { if (c.skipPermissions) return true; try { return !!this.mustBypass(c.sessionId); } catch (e) { return false; } }
+  // The permission mode this conversation runs in, the one answer (2026-12-11): bypass, else the mode
+  // its process last said, else the computer's defaultMode, else Claude's own 'default'. The sessions
+  // list, a collaboration's mode check and a Codex/Copilot turn's sandbox all read this - before, the
+  // page fell back to defaultMode while the turn fell back to '' (workspace-write), so a plan default
+  // showed read-only and ran writable.
+  effectiveMode(c) {
+    if (this.bypasses(c)) return 'bypassPermissions';
+    let d = ''; try { d = String(this.defaultMode() || ''); } catch (e) {}
+    return c.mode || d || 'default';
+  }
+  // Whether that mode is only the computer's default, its process not having said one yet (2026-12-11): the
+  // page adds 「依這台電腦的 Claude Code 設定」 then - effectiveMode is never empty, so the page cannot tell by itself.
+  inheritsMode(c) { return !this.bypasses(c) && !c.mode; }
   // A command of the board's own to an idle process (/rename): your draft, what you ran with "!" and what is unread are left
   // as they are, and its result is no reply.
   quietly(sid, text) {
@@ -1319,8 +1417,8 @@ class Channels {
 
   shutdown() {
     clearInterval(this.timer);
-    for (const c of this.map.values()) if (c.proc) { try { c.proc.kill(); } catch (e) {} }
+    for (const c of this.map.values()) if (c.proc) this.killTree(c.proc);
   }
 }
 
-module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, contentOf, claudeEnv };
+module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, contentOf, claudeEnv, trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS, LOG_MAX_CHARS };

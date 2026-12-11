@@ -124,3 +124,39 @@ test('Channels: what you ran and have not sent is told to the page and survives 
   assert.strictEqual(new Channels(file, { spawn, transcriptOf: () => null }).get(c.sessionId).shellNotes, undefined);
   if (ch.shutdown) ch.shutdown(); if (again.shutdown) again.shutdown();
 });
+
+test('killTree: Windows ends the whole tree with taskkill /T /F, elsewhere the group (2026-12-11)', () => {
+  const Shell = require('../lib/shell');
+  const { EventEmitter } = require('events');
+  const calls = [];
+  const p = new EventEmitter(); p.pid = 777; let killed = false; p.kill = () => { killed = true; };
+  const spawn = (bin, args) => { calls.push([bin, args]); const k = new EventEmitter(); setImmediate(() => k.emit('exit', 0)); return k; };
+  assert.strictEqual(Shell.killTree(p, { platform: 'win32', spawn }), true);
+  assert.deepStrictEqual(calls, [['taskkill.exe', ['/PID', '777', '/T', '/F']]], 'the tree, not just the outer shim');
+  const p2 = { pid: 778, kill: () => { killed = true; } };
+  Shell.killTree(p2, { platform: 'linux', spawn });
+  assert.strictEqual(killed, true);
+  assert.strictEqual(Shell.killTree(null), false);
+  assert.strictEqual(Shell.killOnly(null), false);
+  // killOnly (2026-12-11): p.kill() and nothing else, synchronously - a fake's made-up pid is
+  // never handed to taskkill or a group kill
+  const p3 = { pid: 424242, kill: () => { p3.killed = true; } };
+  assert.strictEqual(Shell.killOnly(p3), true);
+  assert.strictEqual(p3.killed, true);
+});
+
+test('run: an injected spawn at the time limit is ended fake-safely, no taskkill (2026-12-11)', async () => {
+  const { EventEmitter } = require('events');
+  const bins = [];
+  const spawn = (bin) => {
+    bins.push(bin);
+    const p = new EventEmitter(); p.pid = 424242;
+    p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
+    p.kill = () => { p.killed = true; setImmediate(() => p.emit('close', null)); };
+    spawn.p = p; return p;
+  };
+  const r = await Shell.run('sleep 99', DIR, { spawn, shell: { kind: 'sh', file: '/bin/sh', args: (c) => ['-c', c] }, timeLimit: 20 });
+  assert.strictEqual(r.timedOut, true);
+  assert.strictEqual(spawn.p.killed, true, 'ended by p.kill() alone');
+  assert.ok(!bins.some((b) => /taskkill/i.test(String(b))), 'no taskkill for a fake pid: ' + bins.join(','));
+});

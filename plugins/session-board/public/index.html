@@ -253,7 +253,7 @@
   /* (a link made a button - 用 https 打開, 到 Tailscale 開啟: laid out as one, not as a line of text - on a phone the
      44px of a button did not reach it and its words sat high beside the buttons next to it; 2026-11-29) */
   a.btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
-  .btn { border: 1px solid transparent; background: var(--btn); color: var(--btn-ink); border-radius: var(--r-m); padding: 5px 10px; font-size: var(--fs-md); font-weight: 500; white-space: nowrap; transition: background-color .15s; }
+  .btn { min-height: 34px; border: 1px solid transparent;   /* DESIGN: a button is 34 tall (small 28, below); the touch 44 further down still wins there (2026-12-11) */ background: var(--btn); color: var(--btn-ink); border-radius: var(--r-m); padding: 5px 10px; font-size: var(--fs-md); font-weight: 500; white-space: nowrap; transition: background-color .15s; }
   .btn:hover { background: var(--btn-h); } .btn:active { filter: brightness(.95); }
   :where(.side-rail, .composer, .tabs, .jump) .btn, .btn:is(.back, .more-acts, #peekClose) { border-color: var(--edge, var(--ctl)); background: var(--bg); color: var(--ink); font-weight: 400; } :where(.side-rail, .composer, .tabs, .jump) .btn:hover, .btn:is(.back, .more-acts, #peekClose):hover { background: var(--hover); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
@@ -503,7 +503,8 @@
   .fit-ask { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--rule, var(--line)); margin-top: 8px; }
   .fit-ask textarea.grow { max-height: 40vh; }
   /* the panel of the instruction files (2026-11-22): a card per file (folded), its text with the form under what is selected; proposals with their diff */
-  .btn.small { padding: 2px 8px; font-size: var(--fs-xs); }
+  .btn.small { padding: 2px 8px; font-size: var(--fs-xs); min-height: 28px; }   /* DESIGN's small button, 28 tall site-wide: its words and padding come to about 25, so the floor only makes up the 28 DESIGN names; scoping it to one editor would leave every other small button at the regular 34 (2026-12-11) */
+  @media (pointer: coarse) { .btn.small { min-height: 44px; } }   /* a finger still gets 44: the small rule above outranks the general touch rule (2026-12-11) */
   .btn.warn { background: var(--amber-soft); border-color: var(--amber); color: var(--ink); }
   .cm-item { cursor: default; } .fit-list .cm-item:hover { background: none; }
   .cm-item .fit-link { margin-top: 2px; }
@@ -780,10 +781,10 @@
   @media (prefers-reduced-motion: reduce) { .sq-ask.busy .ico { animation: none; } }
   /* the account queue (2026-12-10): one small line over the limits, nothing more at rest - the switcher is a
      popover over the card, never a taller card (the sidebar's room is spoken for) */
-  .sq-acct { display: flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--dim); padding: 0; position: relative; }
+  .sq-acct { display: flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-xs); color: var(--dim); padding: 0; position: relative; }
   .sq-acct .sa-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fill-ok); flex: none; }
   .sq-acct .sa-name { color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sq-acct .sa-dots { display: inline-flex; gap: 4px; margin-left: auto; }
+  .sq-acct .sa-dots { display: inline-flex; gap: var(--sp-1); margin-left: auto; }
   .sq-acct .sa-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--dot-idle); }   /* idle is --dot-idle, not the divider --line: a dot is a mark, measured 3:1 (2026-12-11) */
   .sq-acct .sa-dots i.on { background: var(--fill-accent); }   /* the current item's dot: the fill accent, not the text accent (2026-12-11) */
   .sq-acct .sa-dots i.used { background: var(--fill-bad); }
@@ -791,13 +792,15 @@
   .btn.sq-swap .sa-badge { position: absolute; top: -2px; right: -2px; width: 8px; height: 8px; border-radius: 50%; background: var(--fill-bad); }
   /* 4px over its line, as .pop sits under its button; capped and scrolling as .bell-pop is, so a long
      queue cannot run off the top of the screen (2026-12-11) */
-  .acct-pop { position: absolute; bottom: calc(100% + 4px); left: 0; z-index: 40; width: min(300px, calc((100vw - 32px) / var(--zv, var(--z, 1)))); max-height: min(560px, calc((100vh - 80px) / var(--zv, var(--z, 1)))); overflow: auto; background: var(--bg); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); box-shadow: var(--sh-pop); padding: 4px; color: var(--ink); font-size: var(--fs-sm); }
-  .acct-pop .ap-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 8px; border-radius: var(--r-m); font: inherit; color: inherit; cursor: pointer; }   /* --r-m, as .popitem (2026-12-11) */
+  /* width capped by its own line too: 300px flat ran past the glass side panel's edge and its right
+     side was cut off by the column (2026-12-11) */
+  .acct-pop { position: absolute; bottom: calc(100% + var(--sp-1)); left: 0; z-index: 40; width: min(300px, 100%, calc((100vw - var(--sp-6)) / var(--zv, var(--z, 1)))); max-height: min(560px, calc((100vh - 80px) / var(--zv, var(--z, 1)))); overflow: auto; background: var(--bg); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); box-shadow: var(--sh-pop); padding: var(--sp-1); color: var(--ink); font-size: var(--fs-sm); }
+  .acct-pop .ap-row { display: flex; align-items: center; gap: var(--sp-2); width: 100%; text-align: left; border: 0; background: none; padding: var(--sp-2); border-radius: var(--r-m); font: inherit; color: inherit; cursor: pointer; }   /* --r-m, as .popitem (2026-12-11) */
   @media (pointer: coarse) { .acct-pop .ap-row { min-height: 44px; } }   /* a finger's row, as every pressable thing (2026-12-11) */
   .acct-pop .ap-row:hover:not(:disabled) { background: var(--hover); }
   .acct-pop .ap-row:disabled { cursor: default; opacity: .65; }
   .acct-pop .ap-q { margin-left: auto; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .acct-pop .ap-note { padding: 4px 8px; color: var(--dim); font-size: var(--fs-xs); }
+  .acct-pop .ap-note { padding: var(--sp-1) var(--sp-2); color: var(--dim); font-size: var(--fs-xs); }
   /* a row (the line and the phone address button). A class, not #sideFoot: an id outranked the rules that hide it -
      the folded column and the phone - and it showed in the folded strip a character a line (2026-11-19) */
   .side-foot { padding: 8px 14px; border-top: 1px solid var(--rule, var(--line)); font-size: var(--fs-sm); color: var(--dim); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1703,19 +1706,24 @@
 
   /* A notice: at the top, over the conversation's heading - at the bottom it covered the box being typed in (2026-11-19).
      Clicks go through it to what is under it. */
-  #said { position: fixed; left: 50%; top: calc(12px + env(safe-area-inset-top, 0px)); transform: translate(-50%, calc(-100% - 40px)); opacity: 0; pointer-events: none; background: var(--ink); color: var(--bg); border-radius: var(--r-m); padding: 8px 14px; font-size: var(--fs-md); max-width: min(calc(92vw / var(--zv, var(--z, 1))), 640px); transition: transform .15s ease-out, opacity .15s ease-out; z-index: 5; box-shadow: var(--sh-pop); }
+  /* width: max-content, as #machineBar: left at 50% with no width, a fixed box may only use the half
+     of the screen to its right, so on a 390px phone the relay question was squeezed into ~195px, grew
+     tall, and covered the 要交給誰 button under it (2026-12-11) */
+  #said { position: fixed; left: 50%; top: calc(var(--sp-3) + env(safe-area-inset-top, 0px)); transform: translate(-50%, calc(-100% - 40px)); opacity: 0; pointer-events: none; background: var(--ink); color: var(--bg); border-radius: var(--r-m); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-md); width: max-content; max-width: min(calc(92vw / var(--zv, var(--z, 1))), 640px); transition: transform .15s ease-out, opacity .15s ease-out; z-index: 5; box-shadow: var(--sh-pop); }
   #said.on { transform: translate(-50%, 0); opacity: 1; }
   #said.long { pointer-events: auto; max-height: 50vh; overflow-y: auto; cursor: pointer; }
   /* the board not answering: a band over the top of every page, on a phone too */
   #downBar { position: fixed; left: 0; right: 0; top: 0; z-index: 80; padding: 8px 14px; padding-top: calc(8px + env(safe-area-inset-top, 0px)); background: var(--red); color: var(--bg); font-size: var(--fs-md); text-align: center; overflow-wrap: anywhere; }
   #said.bad { background: var(--red); color: var(--bg); }
-  /* the relay reminder (2026-12-10): the same toast, asked as a question - it stays until answered, and
-     ordinary messages queue behind it instead of covering it (sayAsk, below) */
-  #said.ask { pointer-events: auto; cursor: default; }
+  /* the relay reminder (2026-12-10): the same toast, asked as a question - it stays until answered; an
+     ordinary message is shown over it and the question comes back after (sayAsk, below). The asking form
+     takes the width it needs (a phone: all but the page gutter) so it stays short instead of covering
+     what is under it, and its two buttons share the row (2026-12-11) */
+  #said.ask { pointer-events: auto; cursor: default; width: min(calc((100vw - var(--sp-4) * 2) / var(--zv, var(--z, 1))), 480px); }
   #said .said-t { font-weight: 600; }
-  #said .said-m { opacity: .85; margin-top: 4px; }
-  #said .said-acts { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-  #said .said-acts .btn { font-size: var(--fs-sm); padding: 4px 12px; min-height: 0; }
+  #said .said-m { opacity: .85; margin-top: var(--sp-1); font-size: var(--fs-sm); }
+  #said .said-acts { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); }
+  #said .said-acts .btn { flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; font-size: var(--fs-sm); padding: var(--sp-1) var(--sp-3); min-height: 34px; }
   @media (pointer: coarse) { #said .said-acts .btn { min-height: 44px; } }   /* the relay question is answered by finger too (2026-12-11) */
   @media (prefers-reduced-motion: reduce) { #said { transition: none; } }
 
@@ -2514,7 +2522,7 @@
   .home-pick .hp-use { flex: none; min-height: 40px; }
   .home-pick .hp-note { padding: 4px 12px; font-size: var(--fs-sm); color: var(--dim); }
   .home-pick .hp-note:empty { display: none; }
-  .home-pick .hp-list .lrow .tx small { white-space: normal; overflow-wrap: anywhere; }   /* (a path whole: its end tells the folders apart) */
+  .home-pick .lrow .tx small { white-space: normal; overflow-wrap: anywhere; }   /* (a path whole: its end tells the folders apart; a provider row's install hint whole too, not cut with … - 2026-12-11) */
   @media (max-width: 720px) { .home-pick .hp-back, :root[data-skin] .home-pick .hp-in, .home-pick .hp-use { min-height: 44px; height: 44px; } }
   .lrow.folder .ldot { width: 16px; height: 16px; background: none; color: var(--dim); display: grid; place-items: center; }
   .lrow.folder .ldot svg { width: 16px; height: 16px; }
@@ -4378,7 +4386,7 @@ const ICON_UP = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" str
 function lgroup(rows) {
   const g = el('div', 'lgroup');
   for (const x of rows) {
-    const b = el('button', 'lrow ' + (x.kind || '') + (x.on ? ' on' : '')); b.type = 'button'; if (x.on) b.setAttribute('aria-current', 'true');
+    const b = el('button', 'lrow ' + (x.kind || '') + (x.on ? ' on' : '')); b.type = 'button'; if (x.on) b.setAttribute('aria-current', 'true'); if (x.aria) b.setAttribute('aria-label', x.aria);   /* (a row whose words need saying whole - the provider rows, 2026-12-11) */
     const tx = el('span', 'tx'), sub = el('small');
     if (x.state) sub.append(el('em', '', x.state));
     if (x.state && x.where) sub.append(' · ');
@@ -4481,11 +4489,19 @@ function homePick(btn) {
     // the install hint is the board's one wording (lib/codex.js / lib/copilot.js INSTALL_HINT, sent in
     // features), never hand-written again here - three copies drift (2026-12-11)
     const hint = (p) => (features[p] && features[p].installHint) || '這台電腦還沒裝，裝好登入後再回來';
-    const where = (p, word) => features.defaultProvider === p ? '接力佇列目前位置（預設）' : word;
+    // one shape for the three rows (2026-12-11): a state dot (the lgroup's, not a folder - DESIGN 列表元件),
+    // then whose it is and whether it is here; the queue's current position said the same way on each.
+    // Claude's row said 「手選」 before, which named the picking, not the thing picked.
+    const row = (p, title, whose, here, pick) => {
+      const at = features.defaultProvider === p ? '接力佇列目前位置，沒手選時用它。' : '';
+      const where = here ? at + whose + '，已安裝' : hint(p);
+      return { kind: here ? 'run' : 'idle', title, where, on: homeProv() === (p === 'claude' ? '' : p),
+        aria: '用 ' + title + ' 開新對話：' + where, go: pick };
+    };
     const prov = [
-      { kind: 'folder', title: 'Claude', where: where('claude', '手選'), on: homeProv() === '', go: () => { homeProvider = ''; done(); } },
-      { kind: 'folder', title: 'Codex', where: cx ? where('codex', 'OpenAI 的 Codex CLI') : hint('codex'), on: homeProv() === 'codex', go: () => { if (!cx) return say(hint('codex'), true); homeProvider = 'codex'; done(); } },
-      { kind: 'folder', title: 'Copilot', where: cp ? where('copilot', 'GitHub Copilot CLI，免費版也可以') : hint('copilot'), on: homeProv() === 'copilot', go: () => { if (!cp) return say(hint('copilot'), true); homeProvider = 'copilot'; done(); } },
+      row('claude', 'Claude', 'Anthropic 的 Claude Code', true, () => { homeProvider = ''; done(); }),
+      row('codex', 'Codex', 'OpenAI 的 Codex', cx, () => { if (!cx) return say(hint('codex') + '。也可以先選 Claude 開新對話。', true, 9000); homeProvider = 'codex'; done(); }),
+      row('copilot', 'Copilot', 'GitHub 的 Copilot，免費版也可以', cp, () => { if (!cp) return say(hint('copilot') + '。也可以先選 Claude 開新對話。', true, 9000); homeProvider = 'copilot'; done(); }),
     ];
     menu.append(el('div', 'more-g', '用誰開新對話'), lgroup(prov)); }
   if (rows.length) menu.append(el('div', 'more-g', '開新對話在'), lgroup(rows));
@@ -4561,7 +4577,7 @@ function drawHomeDaily() {
   } else {
     chip.classList.add('home-target');
     const t = el('button', 'home-to'); t.type = 'button'; t.setAttribute('aria-haspopup', 'dialog'); t.setAttribute('aria-expanded', 'false');
-    { const ic = el('span', 'ic'); ic.innerHTML = ICON_FOLDER; t.append(ic, el('span', 'lbl', '新對話' + (homeProv() ? ' · ' + provWord(homeProv()) : '') + ' · ' + (homeCwd ? folderName(homeCwd) : '選資料夾'))); t.setAttribute('aria-label', '要交給誰：在 ' + (folderName(homeCwd) || '資料夾') + ' 開新對話（按了換）'); }
+    { const ic = el('span', 'ic'); ic.innerHTML = ICON_FOLDER; t.append(ic, el('span', 'lbl', '新對話' + (homeProv() ? ' · ' + provWord(homeProv()) : '') + ' · ' + (homeCwd ? folderName(homeCwd) : '選資料夾'))); t.setAttribute('aria-label', '要交給誰：用 ' + provWord(homeProv()) + ' 在 ' + (folderName(homeCwd) || '資料夾') + ' 開新對話（按了換）');   /* (who runs it, said too - not only the folder, 2026-12-11) */ }
     t.append(el('span', 'home-caret', '▾'));
     t.addEventListener('click', (e) => { e.stopPropagation(); homePick(t); });
     chip.append(t);
@@ -4579,7 +4595,22 @@ function drawHomeDaily() {
       if (!homeCwd) { go.disabled = false; bad.textContent = '先選一個資料夾'; return; }
       // provider null: not picked by hand, the relay queue's current item decides (the board works it out)
       let r; try { r = await api('/api/new', { cwd: homeCwd, provider: homeProvider === null ? undefined : homeProvider || 'claude' }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
-      if (!r.ok) { go.disabled = false; bad.textContent = (r.data && r.data.error) || '開不了新對話'; return; }
+      if (!r.ok) {
+        go.disabled = false;
+        // hand-picked a CLI that is not installed (the board says so with a code, 2026-12-11): say how to
+        // install it and offer the way out - Claude is picked for the next press, the words stay in the box
+        if (r.data && r.data.code === 'provider-not-installed') {
+          homeProvider = '';
+          bad.textContent = String(r.data.installHint || r.data.error || '').replace(/。+$/, '') + '。已經先幫你改選 Claude，再按一次送出就用 Claude 開；裝好之後在「要交給誰」裡再選回來。';   /* the hint ends with its own full stop; without taking it off the join read 。。 (2026-12-11) */
+          const lbl = chip.querySelector('.lbl'); if (lbl) lbl.textContent = '新對話 · ' + folderName(homeCwd);
+          ta.placeholder = '跟 Claude 說要做什麼，按 Enter 開始'; ta.setAttribute('aria-label', ta.placeholder);
+          return;
+        }
+        bad.textContent = (r.data && r.data.error) || '開不了新對話'; return;
+      }
+      // the queue sat on a CLI that is not installed, so this one opened with Claude (2026-12-11): said,
+      // not silent - the chip still names the queue's position, which is where the next one would go too
+      if (r.data && r.data.notice) say(r.data.notice, false, 9000);
       let x; try { x = await api('/api/send', { sessionId: r.data.sessionId, text }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
       homeDraft = '';
       await poll(); openChat(r.data.sessionId);
@@ -5189,6 +5220,7 @@ function drawNew() {
 async function createIn(cwd, badEl) {
   const r = await api('/api/new', { cwd });
   if (!r.ok) { const msg = r.data.error || '開不了新對話'; if (badEl) badEl.textContent = msg; else say(msg, true); return; }
+  if (r.data && r.data.notice) say(r.data.notice, false, 9000);   /* (opened with Claude because the queue's CLI is not installed - said, 2026-12-11) */
   await poll();
   openChat(r.data.sessionId);
 }
@@ -6031,14 +6063,17 @@ async function drawSettings() {
   {
     // the account queue (lib/accounts.js, 2026-12-10): one paid plan used up, then relay to the next
     const h2 = el('h2', '', '帳號'); h2.style.marginTop = '40px'; h2.id = 'setAccounts'; pane.append(h2);
-    pane.append(el('p', 'lead', 'Claude 帳號、Codex、Copilot 排成一條你自己組裝的接力佇列：目前位置的額度快用完、而且下一個可用時，看板會提醒你接力到誰。同是 Claude 帳號先壓縮活著的對話再切；跨 provider（例如接到 Codex 或 Copilot）會先交接對話（摘要＋開接續對話，原對話保留並標記已交接）；Copilot 額度用完時也會這樣提醒。沒有下一個可用項目就不提醒。登入由你自己在終端機完成，看板不碰憑證。'));
+    pane.append(el('p', 'lead', 'Claude 帳號、Codex、Copilot 排成一條你自己組裝的接力佇列：目前位置的額度快用完、而且下一個可用時，看板會提醒你接力到誰。同是 Claude 帳號先壓縮活著的對話再切；接到另一家（例如 Codex 或 Copilot）會先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）；Codex 或 Copilot 額度用完時也會這樣提醒。沒有下一個可用項目就不提醒。登入由你自己在終端機完成，看板不碰憑證。Codex 和 Copilot 的方案（Plus、API key、Free、Pro）只是標籤，不切換登入：切到那一項，用的還是你現在登入的那個帳號。'));
+    pane.append(el('p', 'lead', 'Codex、Copilot 沒有逐項核可卡，所以權限先說清楚：規劃模式只讀不寫；一般模式下，Copilot 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Codex「全部不問」也仍只限這個資料夾，連網和資料夾外照樣被擋，做不到全碟放行。'));   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
     const box = el('div', 'auth-list acct-list'); pane.append(box);   // acct-list: the phone wrap rules are this block's alone (2026-12-11)
     const draw = (d) => {
       box.textContent = '';
       for (const a of d.accounts || []) {
         const row = el('div', 'auth-row'), t = el('div', 'ar-t');
         const ws = [a.quota.fiveHour, a.quota.sevenDay].filter(Boolean);
-        t.append(el('div', 'ar-x', (a.current ? '● ' : '○ ') + a.name + (a.plan ? ' · ' + a.plan : '') + (a.current ? '（目前）' : '')),
+        const ax = el('div', 'ar-x'); const am = el('span', '', a.current ? '● ' : '○ '); am.setAttribute('aria-hidden', 'true');   /* (the dot is for the eye; 目前 is said in words - 2026-12-11) */
+        ax.append(am, a.name + (a.plan ? ' · ' + a.plan : '') + (a.current ? '（目前）' : ''));
+        t.append(ax,
           el('div', 'hint', a.signedIn ? (ws.length ? '額度已用 ' + Math.max(...ws.map((w) => w.pct)) + '%' : '已登入，額度還沒查到') : '還沒登入：在終端機跑下面這行'));
         row.append(t);
         if (!a.signedIn && a.loginCmd) {
@@ -6082,14 +6117,16 @@ async function drawSettings() {
           draw(x.data); loadSideQuota();
         };
         const cur = d.queue.find((i) => i.current), next = d.queue.find((i) => i.next);
-        box.append(el('h3', '', '接力佇列'));
+        const qh = el('h3', '', '接力佇列'); qh.style.marginTop = '16px'; box.append(qh);   /* (a heading, as 可加入佇列 below - not a hint doing a heading's job, 2026-12-11) */
         box.append(el('div', 'hint', '目前：' + (cur ? cur.display : '—') + (next ? ' · 下一個接力到：' + next.display : ' · 沒有下一個可用項目（額度到門檻也不會提醒）') + '。由上往下用，不跳回；新對話預設用目前位置。'));
         d.queue.forEach((item, at) => {
           const row = el('div', 'auth-row'), t = el('div', 'ar-t');
-          t.append(el('div', 'ar-x', (item.current ? '● ' : '○ ') + item.display + (item.current ? '（目前）' : item.next ? '（下一個）' : '') + (item.enabled ? '' : '（已停用）')),
-            el('div', 'hint', item.status + ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint : '')));   /* the board's install hint, not a hand-written copy (2026-12-11) */
+          const qx = el('div', 'ar-x'), qm = el('span', '', item.current ? '● ' : '○ '); qm.setAttribute('aria-hidden', 'true');
+          qx.append(qm, item.display + (item.current ? '（目前）' : item.next ? '（下一個）' : '') + (item.enabled ? '' : '（已停用）'));
+          t.append(qx,
+            el('div', 'hint', item.status + ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '') + (labelOnly(item) ? '。只是方案標籤，不切換登入' : '')));   /* the board's install hint, not a hand-written copy, its own full stop taken off so the label words after it do not double it (2026-12-11); a plan label said to be only a label (2026-12-11) */
           row.append(t);
-          const mk = (label, title, fn, off) => { const b = el('button', 'btn small', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; b.addEventListener('click', fn); row.append(b); };
+          const mk = (label, title, fn, off) => { const b = el('button', 'btn', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; b.addEventListener('click', fn); row.append(b); };   /* the regular button, as the account rows above: one editor, one height (DESIGN 設定裡的來源列, 2026-12-11) */
           mk('↑', '往上移', () => saveQueue(queueMoved(d.queue, item.id, -1)), at === 0);
           mk('↓', '往下移', () => saveQueue(queueMoved(d.queue, item.id, 1)), at === d.queue.length - 1);
           mk(item.enabled ? '停用' : '啟用', item.enabled ? '停用（接力時跳過）' : '啟用', () => saveQueue(d.queue.map((i) => i.id === item.id ? Object.assign({}, i, { enabled: !i.enabled }) : i)), item.current);
@@ -6098,11 +6135,11 @@ async function drawSettings() {
         });
         const addable = (d.sources || []).filter((i) => !i.inQueue);
         if (addable.length) {
-          box.append(el('div', 'hint', '可加入佇列：'));
+          const ah = el('h3', '', '可加入佇列'); ah.style.marginTop = '16px'; box.append(ah);   /* (the same heading level as 接力佇列 above it, 2026-12-11) */
           for (const item of addable) {
             const row = el('div', 'auth-row'), t = el('div', 'ar-t');
-            t.append(el('div', 'ar-x', item.display), el('div', 'hint', item.status));
-            const b = el('button', 'btn small', '加入佇列'); b.type = 'button';
+            t.append(el('div', 'ar-x', item.display), el('div', 'hint', item.status + (labelOnly(item) ? '。只是方案標籤，不切換登入' : '')));
+            const b = el('button', 'btn', '加入佇列'); b.type = 'button';
             b.setAttribute('aria-label', '加入佇列：' + item.display);
             b.addEventListener('click', () => saveQueue(d.queue.concat([Object.assign({}, item, { enabled: true })])));
             row.append(t, b); box.append(row);
@@ -9745,19 +9782,19 @@ function drawHeadNow() {
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
   if (s.owner === 'board' && (s.provider === 'codex' || s.provider === 'copilot')) {
-    // Codex/Copilot have no approval cards: the sandbox / tool whitelist is the permission story, said plainly (2026-12-11)
-    const md = s.provider === 'codex'
-      ? el('div', 's mode', 'Codex sandbox：只能改這個資料夾，不逐項問你')
-      : el('div', 's mode', 'Copilot 工具白名單：讀寫檔案與指令，不逐項問你');
-    md.title = s.provider === 'codex'
-      ? 'Codex 在 workspace-write sandbox 裡執行：可以讀寫這個資料夾、跑指令，不會逐項跳核可卡，也碰不到資料夾外。額度卡與終端機互通是 Claude 的，不適用於這個對話。'
-      : 'Copilot 以工具白名單執行（讀、寫、指令；規劃模式只有讀），不會逐項跳核可卡，也沒有給它整台電腦的權限。模型由 Copilot 自己選（免費版只能自動選），額度未知。額度卡與終端機互通是 Claude 的，不適用於這個對話。';
+    // Codex/Copilot have no approval cards, so what each mode may do is said in plain words, by mode -
+    // no sandbox codenames (2026-12-11). s.mode alone is read: the board sends the effective mode, so
+    // the words cannot promise a mode the run does not use (a second source here said plan while the
+    // run used the ordinary mode - review 2026-12-11)
+    const [modeLine, modeTitle] = provModeText(s.provider, s.mode || 'default');
+    const md = el('div', 's mode' + (s.mode === 'bypassPermissions' ? ' loose' : ''), modeLine);
+    md.title = modeTitle;
     md.id = 'modeLine';
     const line = el('div', 'sline'); line.append(sub, md);
     who.append(titled(s), line);
   } else if (s.owner === 'board') {
-    const mode = s.mode || s.modeDefault || 'default', M = MODE_TEXT[mode] || ['核可模式：' + mode, 'Claude Code 的核可模式是 ' + mode];
-    const md = el('div', 's mode' + (mode === 'default' || mode === 'plan' ? '' : ' loose'), M[0] + (s.mode ? '' : '（依這台電腦的 Claude Code 設定）')); md.title = M[1] + '。這是 Claude Code 自己的設定（permissions.defaultMode），看板沿用它，不在這裡改。'; md.id = 'modeLine';
+    const mode = s.mode || 'default', M = MODE_TEXT[mode] || ['核可模式：' + mode, 'Claude Code 的核可模式是 ' + mode];   /* s.mode alone, as above: one source for the mode shown (2026-12-11) */
+    const md = el('div', 's mode' + (mode === 'default' || mode === 'plan' ? '' : ' loose'), M[0] + (s.modeInherited ? '（依這台電腦的 Claude Code 設定）' : '')); md.title = M[1] + '。這是 Claude Code 自己的設定（permissions.defaultMode），看板沿用它，不在這裡改。'; md.id = 'modeLine';
     // state on the left, permission mode on the right, on one line (they wrap to two when the window is narrow)
     // model and effort: what it was set to here, else what its process reported, else Claude Code's default
     const line = el('div', 'sline'); line.append(sub, md);
@@ -10907,6 +10944,23 @@ document.addEventListener('drop', (e) => {
   if (!files.length) { if (draggingFiles(e)) say('這個瀏覽器拿不到拖進來的檔案。Mac 截圖可以改用 ⌘⌃⇧4（圖會進剪貼簿），再到輸入框按 ⌘V 貼上', true); return; }
   composerDrop(files);
 });
+// What a Codex/Copilot conversation may do, by the board's permission mode (lib/codex.js sandboxFor,
+// lib/copilot.js toolsFor): plan reads only; in the ordinary mode neither asks first inside its
+// allowance - Copilot edits files but cannot run commands or reach the network, Codex edits and runs
+// commands in this folder while the network and anything outside it are refused, never asked about.
+// Codex 全部不問 cannot widen past that folder either, so it is not promised as whole-disk access.
+// Said plainly, no codenames (2026-12-11). -> [the line under the title, its hover words]
+function provModeText(provider, mode) {
+  const tail = '不會逐項跳核可卡。額度卡與終端機互通是 Claude 的，不適用於這個對話。';
+  if (provider === 'codex') {
+    if (mode === 'plan') return ['Codex 規劃模式：只讀，不改檔、不跑指令', 'Codex 規劃模式只能讀這個資料夾：不改檔案、不跑指令、不連網。' + tail];
+    if (mode === 'bypassPermissions') return ['Codex 全部不問：全部不問，但仍只限這個資料夾；連網和資料夾外照樣被擋', 'Codex 全部不問模式：在這個資料夾裡改檔、跑指令全部不問，但仍只限這個資料夾，連網和資料夾外照樣被擋（做不到全碟放行）。' + tail];
+    return ['Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下', 'Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下，不會跳卡片問你。' + tail];
+  }
+  if (mode === 'plan') return ['Copilot 規劃模式：只讀，不改檔、不跑指令', 'Copilot 規劃模式只能讀檔案：不改檔案、不跑指令、不連網。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
+  if (mode === 'bypassPermissions') return ['Copilot 全部不問：可讀寫檔案、跑指令，不逐項問你', 'Copilot 全部不問模式可以讀寫檔案、跑指令；沒有給它整台電腦的權限。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
+  return ['Copilot 一般模式：改檔不先問你；不能跑指令或連網', 'Copilot 一般模式改檔不先問你；不能跑指令（跑測試、git 都不行）或連網；要放寬，把核可模式改成「全部不問」。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
+}
 const MODE_TEXT = {
   default: ['改檔、跑指令前會先問你', '每個會改東西的動作都會先出現核可卡片'],
   acceptEdits: ['改檔不問，跑指令會先問你', '修改檔案直接做；執行指令等其他動作會先出現核可卡片'],
@@ -14022,8 +14076,8 @@ async function loadStats(sid) {
       // board can show: usage is unknown unless a run reported credits (2026-12-11)
       chip('Copilot', s1.modelSeen || '自動選模型', '這個對話由 Copilot CLI 執行，模型由 Copilot 自己選（免費版只能自動選，看板不指定）', 'model');
       const u = s1.copilotUsage;
-      if (u && u.turns && typeof u.credits === 'number') chip('用量', u.credits + ' AI Credits', '共 ' + u.turns + ' 輪。Copilot 回報的 credits，不進戰情室的 Claude 帳', 'tok');
-      else if (u && u.turns && typeof u.premiumRequests === 'number') chip('用量', u.premiumRequests + ' premium requests', '共 ' + u.turns + ' 輪。Copilot 回報的數字，不進戰情室的 Claude 帳', 'tok');
+      if (u && u.turns && typeof u.credits === 'number') chip('用量', u.credits + ' 點（AI Credits）', '共 ' + u.turns + ' 輪。AI Credits 是 Copilot 算用量的點數，Copilot 自己回報的，不進戰情室的 Claude 帳', 'tok');   /* (the unit explained, not left as English - 2026-12-11) */
+      else if (u && u.turns && typeof u.premiumRequests === 'number') chip('用量', u.premiumRequests + ' 次高階請求', '共 ' + u.turns + ' 輪。premium requests 是 Copilot 用高階模型時另外算的次數，Copilot 自己回報的，不進戰情室的 Claude 帳', 'tok');
       else chip('用量', '未知', 'Copilot 沒有回報這個對話用了多少 credits（免費版的每月總量也沒有公開），看板不估計', 'tok');
       return;
     } }
@@ -14308,11 +14362,16 @@ function acctTable(d, cur, mo) {
     t.append(row(name, a, usage, name));
   });
   if (unknown) t.append(row('預設／未知', null, unknown, '預設／未知：沒有帳號標記的紀錄，分不出是哪個帳號用的'));
-  const notes = ['額度是現在的；費用與 tokens 是這個月的整月，不跟著長條圖選的日子變。'];
-  if (unknown) notes.push('「預設／未知」是沒有帳號標記的舊紀錄（或已不在佇列的帳號），分不出是哪個帳號用的，所以不算進任何一列。');
-  if (!known) notes.push('這個月是舊版算的，沒有分帳號。按「重新計算」就有。');
-  else if (d.accountsCover != null && d.total.cost > 0 && d.accountsCover < d.total.cost * 0.995) notes.push('分帳號只涵蓋 $' + sep(d.accountsCover, 2) + '，這個月總額是 $' + sep(d.total.cost, 2) + '：有一部分對話在 cc-statusline 開始記用量之前就被 Claude Code 清掉了，那一部分分不出是哪個帳號用的。');
-  return [t, el('div', 'mexplain acct-note long', notes.join(''))];   /* long: left out on a phone, as the models/roles notes are (DESIGN 戰情室（手機）, 2026-12-11) */
+  // two kinds of note (2026-12-11): the general one is long and a phone leaves it out, as the models/
+  // roles notes are; why a figure is missing or cannot be told apart is said on a phone too (DESIGN
+  // 戰情室（手機）: 表格為什麼沒有資料的說明照樣顯示) - one long note hid both together before
+  const notes = [el('div', 'mexplain acct-note long', '額度是現在的；費用與 tokens 是這個月的整月，不跟著長條圖選的日子變。')];
+  const why = [];
+  if (unknown) why.push('「預設／未知」是沒有帳號標記的舊紀錄（或已不在佇列的帳號），分不出是哪個帳號用的，所以不算進任何一列。');
+  if (!known) why.push('這個月是舊版算的，沒有分帳號。按「重新計算」就有。');
+  else if (d.accountsCover != null && d.total.cost > 0 && d.accountsCover < d.total.cost * 0.995) why.push('分帳號只涵蓋 $' + sep(d.accountsCover, 2) + '，這個月總額是 $' + sep(d.total.cost, 2) + '：有一部分對話在 cc-statusline 開始記用量之前就被 Claude Code 清掉了，那一部分分不出是哪個帳號用的。');
+  if (why.length) notes.push(el('div', 'mexplain acct-note', why.join('')));
+  return [t, ...notes];
 }
 // This month's figures as one CSV file: a section a block, a blank line between them. With a byte-order mark, so Excel reads the Chinese.
 // Picking days on the bars: one is pressed, then another - the start and the end (asked 2026-11-23: 點兩根長條圖不就是起訖了嗎);
@@ -15177,6 +15236,12 @@ function quotaGap(pct, timePct, span) {
 // Relay queue words and moves (2026-12-11): pure, so the page tests can slice them out and check the
 // toast says who the relay goes to and what confirming will do - compact within Claude, hand over across
 // providers - without a browser.
+// A Codex/Copilot queue item's plan (Plus / API key / Free / Pro) is only a label: those CLIs hold one
+// sign-in each, so relaying between their labels does not change which account is used. The board says
+// so in data (planLabelOnly); an older board's item is read by its provider (2026-12-11). Only an item
+// carrying a plan label (accountId) is called one: with no label there is nothing to warn about, and
+// 「只是標籤」 beside a bare Codex/Copilot named a label that is not there (review 2026-12-11).
+const labelOnly = (i) => !!i && !!i.accountId && (i.planLabelOnly === true || (i.planLabelOnly === undefined && i.provider !== 'claude'));
 function queueMoved(list, id, dir) {
   const out = (list || []).slice(), at = out.findIndex((i) => i.id === id), to = at + dir;
   if (at < 0 || to < 0 || to >= out.length) return out;
@@ -15186,14 +15251,16 @@ function queueMoved(list, id, dir) {
 function relayAskText(due) {
   const cross = due.to.provider !== due.from.provider;
   const exhausted = !!due.from.exhausted;
-  const toQ = due.to.fullest ? '，它的' + due.to.fullest.label + '額度已用 ' + due.to.fullest.pct + '%' : due.to.status ? '（' + due.to.status + '）' : '';
+  // short (2026-12-11): the title already names both ends, so the line under it only says how full the
+  // next one is and what confirming does - the long version made the phone toast cover what was under it
+  const toQ = due.to.fullest ? '它的' + due.to.fullest.label + '額度已用 ' + due.to.fullest.pct + '%。' : due.to.status ? '它' + due.to.status + '。' : '';
   return {
     title: exhausted ? '「' + due.from.name + '」額度用完了，要接力到「' + due.to.name + '」嗎？' : '目前帳號快用完，要接力到「' + due.to.name + '」嗎？',
-    msg: (exhausted ? '「' + due.from.name + '」剛剛回報額度用完。' : '「' + due.from.name + '」' + due.from.label + '額度已用 ' + due.from.pct + '%。') + '下一個是「' + due.to.name + '」' + toQ + '。'
-      + (cross ? '確認後會先交接活著的對話：舊的寫交接摘要，在「' + due.to.name + '」開接續對話，原對話保留並標記已交接。'
-               : due.from.provider === 'claude' ? '先壓縮活著的對話再切，切過去重建快取比較便宜。'
-               : '同一個 CLI 的另一個方案標籤，對話不用交接，直接切過去。'),
-    confirm: cross ? '確認切換，先交接對話' : due.from.provider === 'claude' ? '確認切換，先壓縮準備' : '確認切換',
+    msg: (exhausted ? '' : '「' + due.from.name + '」' + due.from.label + '額度已用 ' + due.from.pct + '%。') + toQ
+      + (cross ? '確認後先交接活著的對話：寫交接摘要、開接續對話，原對話保留並標記已交接。'
+               : due.from.provider === 'claude' ? '確認後先壓縮活著的對話再切，比較便宜。'
+               : '只是換方案標籤，不切換登入；對話直接接著用，不用交接。'),
+    confirm: cross ? '確認，先交接' : due.from.provider === 'claude' ? '確認，先壓縮' : '確認切換',
     cross, exhausted,
   };
 }
@@ -15214,7 +15281,9 @@ function relayDoneText(job) {
 function acctPop(line, queue, swap) {
   const old = line.querySelector('.acct-pop');
   if (old) { old._close(); return; }   // toggled shut by its own button (the pointerdown below lets that press through to here)
-  const pop = el('div', 'acct-pop');
+  const pop = el('div', 'acct-pop'); pop.setAttribute('role', 'dialog');   /* (named for a screen reader, as the other menus are - 2026-12-11) */
+  const curItem = queue.find((i) => i.current), nextItem = queue.find((i) => i.next);
+  pop.setAttribute('aria-label', '切換接力佇列位置' + (curItem ? '，目前：' + curItem.display : '') + (nextItem ? '，下一個：' + nextItem.display : '，沒有下一個可用項目'));   /* the next item named too: the dots say it only to the eye (2026-12-11) */
   if (swap) swap.setAttribute('aria-expanded', 'true');
   // one close path (2026-12-11): row chosen, pressed outside, Esc, or toggled - the listeners and the
   // button's aria-expanded go with it every time, not only on the outside press
@@ -15224,8 +15293,13 @@ function acctPop(line, queue, swap) {
   const off = (e) => { if (!pop.contains(e.target) && !(swap && swap.contains(e.target))) close(); };
   for (const item of queue) {
     const r = el('button', 'ap-row'); r.type = 'button';
-    r.append(el('span', '', (item.current ? '● ' : '○ ') + item.display + (item.next ? '（下一個）' : '')),
-      el('span', 'ap-q', item.current ? '目前' : !item.enabled ? '已停用' : item.status));
+    // why it cannot be picked, whole: a disabled Copilot that is also not installed said only 已停用
+    // before, and the install was the thing to fix (2026-12-11)
+    const why = item.current ? '目前' : [item.next ? '下一個' : '', !item.enabled ? '已停用' : '', item.status].filter(Boolean).join(' · ');   /* 下一個 in the row's own words too, not only beside the name: the aria-label below replaces both for a screen reader (2026-12-11) */
+    const name = el('span'), mark = el('span', '', item.current ? '● ' : '○ '); mark.setAttribute('aria-hidden', 'true');
+    name.append(mark, item.display + (item.next ? '（下一個）' : '') + (labelOnly(item) ? '（只是標籤）' : ''));
+    r.append(name, el('span', 'ap-q', why));
+    r.setAttribute('aria-label', item.display + '，' + why + (labelOnly(item) ? '，只是方案標籤，不切換登入' : ''));
     r.disabled = item.current || !item.enabled
       || ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable) || (item.provider === 'claude' && !item.signedIn);
     r.addEventListener('click', async () => {
@@ -15233,12 +15307,12 @@ function acctPop(line, queue, swap) {
       const x = await api('/api/accounts', { switchItem: item.id }).catch(() => ({ ok: false, data: {} }));
       if (!x.ok) return say((x.data && x.data.error) || '切不過去', true);
       sideQuotaData = Object.assign({}, sideQuotaData, x.data);
-      say('已切到「' + item.display + '」：新對話預設用它' + (item.provider === 'claude' ? '，對話下次送訊息時用這個帳號接著聊' : ''));
+      say('已切到「' + item.display + '」：新對話預設用它' + (item.provider === 'claude' ? '，對話下次送訊息時用這個帳號接著聊' : labelOnly(item) ? '；只是換標籤，登入的帳號沒變' : ''));
       loadSideQuota();
     });
     pop.append(r);
   }
-  pop.append(el('div', 'ap-note', '切換不重啟對話。組裝佇列、新增帳號在 設定 →「帳號」。'));
+  pop.append(el('div', 'ap-note', (queue.some(labelOnly) ? 'Codex／Copilot 的方案只是標籤，不切換登入。' : '') + '切換不重啟對話。組裝佇列、新增帳號在 設定 →「帳號」。'));
   line.append(pop);
   document.addEventListener('pointerdown', off, true);
   document.addEventListener('keydown', esc, true);
@@ -15253,9 +15327,10 @@ function quotaQueue(q) {
 // carries no presses of its own (2026-12-11: on a phone the cloned ⇄ did nothing)
 function quotaSwapBtn(line, queue, cur, relay) {
   const swap = el('button', 'btn sq-swap', '⇄'); swap.type = 'button';
-  swap.setAttribute('aria-label', '切換接力佇列位置'); swap.setAttribute('aria-haspopup', 'true'); swap.setAttribute('aria-expanded', 'false');
-  swap.title = '切換接力佇列位置（目前：' + cur.display + '）';
-  if (relay) swap.append(el('span', 'sa-badge'));
+  const next = queue.find((i) => i.next);   /* who is next, named: the dots show it, the button's name did not (2026-12-11) */
+  swap.setAttribute('aria-label', '切換接力佇列位置，目前：' + cur.display + (next ? '，下一個：' + next.display : '，沒有下一個可用項目')); swap.setAttribute('aria-haspopup', 'dialog'); swap.setAttribute('aria-expanded', 'false');
+  swap.title = '切換接力佇列位置（目前：' + cur.display + (next ? '，下一個：' + next.display : '，沒有下一個可用項目') + '）';
+  if (relay) { const bd = el('span', 'sa-badge'); bd.setAttribute('aria-hidden', 'true'); swap.append(bd); }
   swap.addEventListener('click', (ev) => { ev.stopPropagation(); acctPop(line, queue, swap); });
   return swap;
 }
@@ -15316,9 +15391,11 @@ function drawSideQuota() {
   const queue = quotaQueue(q);
   if (queue.length > 1 || (queue.length === 1 && queue[0].provider !== 'claude')) {
     const cur = queue.find((i) => i.current) || queue[0];
-    const line = el('div', 'sq-acct');
-    line.append(el('span', 'sa-dot'), el('span', 'sa-name', cur.display));
-    const dots = el('span', 'sa-dots');
+    const line = el('div', 'sq-acct'); line.setAttribute('role', 'group');
+    line.setAttribute('aria-label', '接力佇列目前位置：' + cur.display);   /* (the dots below are for the eye - 2026-12-11) */
+    const saDot = el('span', 'sa-dot'); saDot.setAttribute('aria-hidden', 'true');
+    line.append(saDot, el('span', 'sa-name', cur.display));
+    const dots = el('span', 'sa-dots'); dots.setAttribute('aria-hidden', 'true');
     for (const i of queue) { const d = el('i', i.current ? 'on' : i.enabled && !i.usable ? 'used' : ''); d.title = i.display + (i.current ? '（目前）' : i.next ? '（下一個）' : '') + ' · ' + i.status; dots.append(d); }
     line.append(dots, quotaSwapBtn(line, queue, cur, q.relay));
     box.append(line);

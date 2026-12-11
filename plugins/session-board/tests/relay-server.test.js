@@ -96,6 +96,7 @@ const fakeSpawn = (bin, args, opts) => {
 };
 
 let server, port, accounts, channels;
+const binState = { codex: true, copilot: true };   // flipped by the uninstalled-CLI test (2026-12-11)
 const ask = (p, body) => new Promise((resolve, reject) => {
   const data = body === undefined ? null : Buffer.from(JSON.stringify(body), 'utf8');
   const req = http.request({ host: '127.0.0.1', port, path: p, method: data ? 'POST' : 'GET',
@@ -118,14 +119,15 @@ test.before(async () => {
   });
   channels = new Channels(path.join(data, 'channels.json'), {
     spawn: fakeSpawn, codexBin: () => FAKE_CODEX, copilotBin: () => FAKE_COPILOT,
-    codexSync: () => ({ synced: [], skipped: [], errors: [] }),
-    copilotSync: () => ({ synced: [], skipped: [], errors: [] }),
+    codexSync: require('./_fake').noSync,
+    copilotSync: require('./_fake').noSync,
     homeDir: HOME, transcriptOf: () => 'x', accountEnv: () => accounts.envFor(),
   });
   port = await new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
   server = createServer(TOKEN, port, {
     accounts, channels, notices: new Notices(path.join(data, 'notices.db')),
     noTimers: true, noSchedules: true, out: { spawn: fakeSpawn },
+    codexBin: () => (binState.codex ? FAKE_CODEX : ''), copilotBin: () => (binState.copilot ? FAKE_COPILOT : ''),
   });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
 });
@@ -205,4 +207,55 @@ test('a Copilot quota error offers relay to the next item; confirming hands back
   assert.ok(cont.handedOff && cont.handedOff.toProvider === 'codex', 'the Copilot original is marked');
   assert.match(codexInputs.join('\n'), /交接摘要：Copilot 進度到一半/, 'the Codex continuation got the Copilot summary');
   assert.strictEqual(r.json.relay, null, 'moved on: no reminder left');
+});
+
+test('LINE stays Claude, an uninstalled queue position falls back with a notice, /api/model and messages (2026-12-11)', async () => {
+  // queue sits on Codex (previous test); a LINE conversation must not follow it
+  let r = await ask('/api/new', { cwd: WORK, by: 'line' });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  assert.strictEqual(channels.get(r.json.sessionId).provider, undefined, 'LINE is fixed to Claude');
+  assert.strictEqual(r.json.provider, 'claude');
+
+  // the CLI vanishes (uninstalled): unnamed falls back to Claude and says so; hand-picked is refused with a code
+  accounts.codexInstalled = () => false; binState.codex = false;
+  r = await ask('/api/new', { cwd: WORK });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  assert.strictEqual(r.json.fallbackFrom, 'codex');
+  assert.match(r.json.notice, /先用 Claude/);
+  assert.strictEqual(channels.get(r.json.sessionId).provider, undefined);
+  r = await ask('/api/new', { cwd: WORK, provider: 'codex' });
+  assert.strictEqual(r.status, 400);
+  assert.deepStrictEqual([r.json.code, r.json.fallback], ['provider-not-installed', 'claude']);
+  accounts.codexInstalled = () => true; binState.codex = true;
+
+  // /api/model refuses a Codex conversation instead of storing a Claude model name on it
+  const cx = channels.list().find((c) => c.provider === 'codex' && !c.handedOff) || channels.create(WORK, undefined, { provider: 'codex' });
+  r = await ask('/api/model', { sessionId: cx.sessionId, model: 'opus' });
+  assert.strictEqual(r.status, 409);
+  assert.match(r.json.error, /Codex/);
+
+  // messages: error keeps its role, before/after page the log
+  cx.log = Array.from({ length: 150 }, (_, i) => ({ id: 'm' + i, role: i === 149 ? 'error' : 'user', text: 't' + i, ts: i }));
+  r = await ask('/api/messages?sid=' + cx.sessionId);
+  assert.strictEqual(r.json.items.length, 120);
+  assert.strictEqual(r.json.from, 30);
+  assert.strictEqual(r.json.more, true);
+  assert.strictEqual(r.json.items[119].role, 'error', 'an error is not relabelled assistant');
+  r = await ask('/api/messages?sid=' + cx.sessionId + '&before=30');
+  assert.deepStrictEqual([r.json.items.length, r.json.from, r.json.more], [30, 0, false]);
+  r = await ask('/api/messages?sid=' + cx.sessionId + '&after=140');
+  assert.deepStrictEqual([r.json.items.length, r.json.items[0].text], [10, 't140']);
+});
+
+test('a relay confirm for a stale reminder answers 409 with the current accounts view (2026-12-11)', async () => {
+  let r = await ask('/api/accounts', { queue: [{ provider: 'codex', accountId: 'plus', enabled: true }, { provider: 'claude', accountId: 'default', enabled: true }] });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  assert.strictEqual(accounts.noteExhausted('codex', 'usage limit reached'), true, 'Codex exhaustion is noted like Copilot');
+  r = await ask('/api/accounts');
+  assert.ok(r.json.relay && r.json.relay.from.provider === 'codex', 'the reminder offers the next item');
+  r = await ask('/api/accounts', { relay: 'confirm', expect: 'stale-id' });
+  assert.strictEqual(r.status, 409);
+  assert.ok(Array.isArray(r.json.queue) && r.json.relay, 'the 409 carries accountsView, as snooze already did');
+  r = await ask('/api/accounts', { relay: 'snooze' });
+  assert.strictEqual(r.status, 200);
 });

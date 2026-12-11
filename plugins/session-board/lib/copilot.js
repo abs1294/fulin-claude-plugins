@@ -21,24 +21,31 @@
 const Codex = require('./codex');   // the CLI search, spawn options, string cap and skills sync are shared (2026-12-11)
 
 const BIN = process.env.SESSION_BOARD_COPILOT || 'copilot';
-const INSTALL_HINT = '這台電腦還沒裝 Copilot CLI。安裝：npm install -g @github/copilot，裝好後在終端機打 copilot 登入（免費版也可以），再回來看板。';
+// No full stop at the end, as Codex's hint (2026-12-11): the page joins its next sentence on.
+const INSTALL_HINT = '這台電腦還沒裝 Copilot CLI。安裝：npm install -g @github/copilot，裝好後在終端機打 copilot 登入（免費版也可以），再回來看板';
 
 // Where the copilot executable is, or '' when it is not installed - Codex's PATH search, shared
-// (lib/codex.js findBin, including copilot.cmd on Windows; spawnOpts says it needs a shell).
-function findCopilot(env = process.env, platform = process.platform) { return Codex.findBin(BIN, env, platform); }
-const spawnOpts = Codex.spawnOpts;
+// (lib/codex.js findBin over lib/pluginfit.js, including copilot.cmd on Windows; spawnPlan says how
+// to start it without a shell mangling a path with spaces, 2026-12-11).
+function findCopilot(env = process.env, platform = process.platform, home) { return Codex.findBin(BIN, env, platform, home); }
+const spawnPlan = Codex.spawnPlan;
 
-// Board permission mode -> the --allow-tool whitelist (2026-12-11). plan is the board's read-only
-// mode: reads only, and write/shell/url/memory denied outright (a deny beats any approval the user
-// saved in Copilot's own config, so plan stays read-only even on a machine set up loosely).
-// Every other mode - bypassPermissions included - gets read + write + shell and nothing more:
-// never --allow-all/--yolo/--allow-all-tools, so path verification stays on and URL fetching and
-// MCP servers are still denied in headless runs (not asking is not handing over the whole disk
-// and network, the same line the Codex sandbox mapping draws).
+// Board permission mode -> the --allow-tool whitelist (2026-12-11, narrowed the same day). plan is
+// the board's read-only mode: reads only, and write/shell/url/memory denied outright (a deny beats
+// any approval the user saved in Copilot's own config, so plan stays read-only even on a machine
+// set up loosely). Claude's default asks before shell commands; a headless Copilot run cannot ask
+// the page, so default / acceptEdits / auto get read + write and NO shell (denied outright, so a
+// saved approval in Copilot's config does not quietly grant it either). Said plainly (2026-12-11):
+// write being allowed means a default-mode Copilot turn edits files without asking first - the
+// narrowing is the shell, not the editing. Only bypassPermissions -
+// "do not ask" - gets shell, and even it never gets --allow-all/--yolo/--allow-all-tools, so path
+// verification stays on and URL fetching and MCP servers are still denied in headless runs (not
+// asking is not handing over the whole disk and network, the Codex sandbox line). Trade-off, said
+// plainly: in default mode a Copilot turn cannot run tests or git; bypass is the way to allow it.
 function toolsFor(mode) {
-  return mode === 'plan'
-    ? ['--allow-tool=read', '--deny-tool=write,shell,url,memory']
-    : ['--allow-tool=read,write,shell'];
+  if (mode === 'plan') return ['--allow-tool=read', '--deny-tool=write,shell,url,memory'];
+  if (mode === 'bypassPermissions') return ['--allow-tool=read,write,shell'];
+  return ['--allow-tool=read,write', '--deny-tool=shell,url,memory'];
 }
 
 // One turn's argv; the prompt itself is stdin. No --model ever (free plan auto-selects, above).
@@ -48,11 +55,13 @@ function argsFor(o = {}) {
   return args;
 }
 
-// Is this error the quota running out (AI Credits / premium requests / rate limit), as opposed to
-// an ordinary failure? Copilot reports no quota figures the board can poll (the free plan's
-// monthly AI Credits total is not published), so the error event is the only signal there is -
-// matching is on the wording, kept narrow so a context-length or tool error does not cry relay.
-const QUOTA_RE = /ai credits|out of credits|credits (?:exhausted|insufficient|remaining)|insufficient (?:credits|quota)|quota (?:exceeded|reached|exhausted)|rate.?limit|usage limit|monthly limit|premium requests? (?:exhausted|used up|limit)|allowance (?:exceeded|exhausted)|billing (?:limit|quota)|額度(?:用完|不足|已滿)|用量(?:上限|用完)/i;
+// Is this error the quota running out (AI Credits / premium requests used up), as opposed to an
+// ordinary failure? Copilot reports no quota figures the board can poll (the free plan's monthly
+// AI Credits total is not published), so the error event is the only signal there is - matching is
+// on the wording, kept narrow so a context-length or tool error does not cry relay. A bare
+// "rate limit" is NOT here (2026-12-11): that is a short throttle that clears by itself, and
+// treating it as exhausted offered a relay - and marked the queue item used up - for a pause.
+const QUOTA_RE = /ai credits|out of credits|credits (?:exhausted|insufficient|remaining)|insufficient (?:credits|quota)|quota (?:exceeded|reached|exhausted)|usage limit|monthly limit|premium requests? (?:exhausted|used up|limit)|allowance (?:exceeded|exhausted)|billing (?:limit|quota)|額度(?:用完|不足|已滿)|用量(?:上限|用完)/i;
 const isQuotaError = (text) => QUOTA_RE.test(String(text || ''));
 
 const str = Codex.str;   // shared cap (lib/codex.js)
@@ -98,7 +107,7 @@ function normalize(e, pending = new Map()) {
       const name = was.name || str(d.toolName || d.name, 80) || 'tool';
       const res = d.result && typeof d.result === 'object' ? d.result : {};
       const detail = str(typeof d.result === 'string' ? d.result : res.content || res.output || d.output || d.error, 2000).trim();
-      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, text: toolText(name, was.args), detail: d.success === false && detail ? detail : detail }];
+      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, text: toolText(name, was.args), detail }];   // (a ternary whose sides were the same went 2026-12-11)
     }
     case 'assistant.usage':   // per model call, when a CLI version lets it through (some filter it out)
       return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0 }];
@@ -142,4 +151,4 @@ function syncSkills(homeDir) {
   return Codex.syncSkills(homeDir);
 }
 
-module.exports = { BIN, INSTALL_HINT, findCopilot, spawnOpts, toolsFor, argsFor, normalize, isQuotaError, syncSkills };
+module.exports = { BIN, INSTALL_HINT, findCopilot, spawnPlan, toolsFor, argsFor, normalize, isQuotaError, syncSkills };
