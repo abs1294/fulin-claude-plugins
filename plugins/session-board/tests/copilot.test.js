@@ -16,11 +16,12 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-copilot-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('tool whitelist: plan is read-only with denies, everything else read+write+shell, never allow-all', () => {
+test('tool whitelist: plan read-only, default read+write without shell, only bypass gets shell (2026-12-11)', () => {
   assert.deepStrictEqual(Copilot.toolsFor('plan'), ['--allow-tool=read', '--deny-tool=write,shell,url,memory']);
-  for (const m of ['default', 'acceptEdits', 'auto', 'bypassPermissions', '']) {
-    assert.deepStrictEqual(Copilot.toolsFor(m), ['--allow-tool=read,write,shell']);
+  for (const m of ['default', 'acceptEdits', 'auto', '']) {
+    assert.deepStrictEqual(Copilot.toolsFor(m), ['--allow-tool=read,write', '--deny-tool=shell,url,memory'], m + ': no shell without bypass');
   }
+  assert.deepStrictEqual(Copilot.toolsFor('bypassPermissions'), ['--allow-tool=read,write,shell']);
   for (const m of ['plan', 'default', 'bypassPermissions']) {
     const args = Copilot.argsFor({ mode: m, sessionId: 's-1' });
     assert.ok(!args.some((a) => /allow-all|yolo/.test(a)), 'never blanket permissions');
@@ -30,7 +31,7 @@ test('tool whitelist: plan is read-only with denies, everything else read+write+
 
 test('args: json output, no-ask-user, resume by id, prompt on stdin', () => {
   assert.deepStrictEqual(Copilot.argsFor({}),
-    ['--output-format=json', '--no-ask-user', '--allow-tool=read,write,shell']);
+    ['--output-format=json', '--no-ask-user', '--allow-tool=read,write', '--deny-tool=shell,url,memory']);
   assert.deepStrictEqual(Copilot.argsFor({ sessionId: 'abc-123', mode: 'plan' }).slice(-1), ['--resume=abc-123']);
   assert.ok(!Copilot.argsFor({ sessionId: '--yolo' }).some((a) => a.includes('yolo')), 'a session id is never an option');
 });
@@ -60,11 +61,11 @@ test('normalize: session, message, tool start+complete joined, result, unknown k
 });
 
 test('quota errors are told from ordinary failures', () => {
-  for (const t of ['You have exhausted your AI Credits for this month', 'quota exceeded', 'Rate limit reached', 'insufficient credits', '額度用完了']) {
+  for (const t of ['You have exhausted your AI Credits for this month', 'quota exceeded', 'insufficient credits', 'monthly limit reached', '額度用完了']) {
     assert.strictEqual(Copilot.isQuotaError(t), true, t);
     assert.strictEqual(Copilot.normalize({ type: 'session.error', data: { message: t } })[0].quotaExhausted, true, t);
   }
-  for (const t of ['context length exceeded', 'tool bash failed with exit code 1', 'network timeout', '']) {
+  for (const t of ['context length exceeded', 'tool bash failed with exit code 1', 'network timeout', 'Rate limit reached, retry in 30s', '429 too many requests', '']) {
     assert.strictEqual(Copilot.isQuotaError(t), false, t);
   }
   const failed = Copilot.normalize({ type: 'result', sessionId: 's-1', exitCode: 1, data: { message: 'AI Credits exhausted' } });
@@ -73,13 +74,15 @@ test('quota errors are told from ordinary failures', () => {
 
 test('findCopilot: PATH search, .cmd on Windows, missing is empty', () => {
   const d = tmp();
-  fs.writeFileSync(path.join(d, 'copilot'), '#!/bin/sh\n');
-  assert.strictEqual(Copilot.findCopilot({ PATH: d }, 'linux'), path.join(d, 'copilot'));
-  assert.strictEqual(Copilot.findCopilot({ PATH: path.join(d, 'nope') }, 'linux'), '');
+  const home = tmp();
+  fs.writeFileSync(path.join(d, 'copilot'), '#!/bin/sh\n'); fs.chmodSync(path.join(d, 'copilot'), 0o755);
+  assert.strictEqual(Copilot.findCopilot({ PATH: d }, 'linux', home), path.join(d, 'copilot'));
+  assert.strictEqual(Copilot.findCopilot({ PATH: path.join(d, 'nope') }, 'linux', home), '');
   fs.writeFileSync(path.join(d, 'copilot.cmd'), '@echo off\n');
-  assert.strictEqual(Copilot.findCopilot({ PATH: d }, 'win32'), path.join(d, 'copilot.cmd'));
-  assert.deepStrictEqual(Copilot.spawnOpts('C:\\x\\copilot.cmd'), { shell: true });
-  assert.deepStrictEqual(Copilot.spawnOpts('/usr/bin/copilot'), {});
+  assert.strictEqual(Copilot.findCopilot({ PATH: d }, 'win32', home), path.join(d, 'copilot.cmd'));
+  const plan = Copilot.spawnPlan('C:\\Users\\a b\\npm\\copilot.cmd', ['--output-format=json'], 'win32', {});
+  assert.strictEqual(plan.args[3], '""C:\\Users\\a b\\npm\\copilot.cmd" --output-format=json"', 'a space in the path is quoted, no shell');
+  assert.deepStrictEqual(Copilot.spawnPlan('/usr/bin/copilot', [], 'linux', {}).opts, {});
 });
 
 test('syncSkills: personal + plugin skills land in ~/.agents/skills (Copilot reads it), unmarked kept', () => {
@@ -194,6 +197,7 @@ test('copilot not installed, pictures, queue while busy, stop, and a quota error
   assert.strictEqual(ch3.stop(c3.sessionId), true);
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(fake2.calls.length, 1, 'queued message did not go after stop');
+  assert.deepStrictEqual((c3.unsent || []).map((x) => x.text), ['排隊的'], 'told as unsent, not dropped (2026-12-11)');
   ch.shutdown(); ch3.shutdown();
 });
 

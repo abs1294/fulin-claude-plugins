@@ -169,3 +169,54 @@ test('compactLive: largest first, small skipped, terminal listed, a failure does
   assert.deepStrictEqual(r.failed.map((x) => x.sid), ['c']);
   assert.deepStrictEqual(r.terminal.map((x) => x.sessionId), ['t'], 'terminal sessions are said, not passed over');
 });
+
+test('relayNotice: once per relay, persisted, closed when it is another relay (92dbe92, kept 2026-12-11)', () => {
+  const { home, data, acc } = setup();
+  assert.deepStrictEqual(acc.relayNotice('a:1>b'), { close: false, open: true });
+  assert.deepStrictEqual(acc.relayNotice('a:1>b'), { close: false, open: false }, 'the same relay is not opened twice');
+  assert.deepStrictEqual(acc.relayNotice(''), { close: true, open: false }, 'no relay due: the open notice is another one, closed');
+  assert.deepStrictEqual(acc.relayNotice('a:1>b'), { close: false, open: false }, 'closed by hand / gone and back: still not reopened');
+  const again = new Accounts(path.join(data, 'accounts.json'), { homeDir: home, dataDir: data, quotaOf: () => quota(null) });
+  assert.deepStrictEqual(again.relayNotice('a:1>b'), { close: false, open: false }, 'and it survives a restart');
+  assert.deepStrictEqual(again.relayNotice('b:2>c'), { close: false, open: true }, 'a different relay opens');
+});
+
+test('onSwitch is told the Claude account now in use; plan labels say they do not switch credentials (2026-12-11)', () => {
+  const { home, data } = setup();
+  const seen = [];
+  const acc = new Accounts(path.join(data, 'accounts.json'), {
+    homeDir: home, dataDir: data, quotaOf: () => quota(null),
+    codexInstalled: () => true, copilotInstalled: () => true, onSwitch: (e) => seen.push(e),
+  });
+  const b = acc.add('公司', 'Max').account; signIn(acc, b.id);
+  assert.strictEqual(acc.switchTo(b.id, 'manual').ok, true);
+  assert.deepStrictEqual(seen[seen.length - 1], { id: b.id, configDir: acc.profileDir(b.id) }, 'the board env follows the account');
+  assert.strictEqual(acc.switchItem('codex:plus', 'manual').ok, false, 'not in the queue yet');
+  acc.setQueue([{ provider: 'claude', accountId: b.id }, { provider: 'codex', accountId: 'plus' }, { provider: 'codex', accountId: 'api-key' }]);
+  const view = acc.queueView();
+  const plus = view.find((i) => i.id === 'codex:plus'), api = view.find((i) => i.id === 'codex:api-key');
+  assert.deepStrictEqual([plus.credentialSwitch, plus.planLabelOnly], [false, true], 'Plus is a label, not a sign-in');
+  assert.deepStrictEqual([api.credentialSwitch, api.planLabelOnly], [false, true], 'API key likewise: relaying there does not change credentials');
+  assert.strictEqual(view.find((i) => i.provider === 'claude').credentialSwitch, true, 'a Claude profile does switch');
+  // the login command quotes the profile folder (a quote in the path cannot break out of it)
+  if (process.platform !== 'win32') assert.match(acc.loginCmd(b.id), /^CLAUDE_CONFIG_DIR='[^']*' claude \/login$/);
+});
+
+test('noteExhausted: the same exhaustion twice is one report; after snooze a fresh one asks again (2026-12-11)', () => {
+  const { home, data } = setup();
+  let now = 1000;
+  const acc = new Accounts(path.join(data, 'accounts.json'), {
+    homeDir: home, dataDir: data, quotaOf: () => quota(null), now: () => now, copilotInstalled: () => true,
+  });
+  acc.setQueue([{ provider: 'claude', accountId: 'default' }, { provider: 'copilot', accountId: 'free' }]);
+  acc.switchItem('copilot:free', 'manual');
+  assert.strictEqual(acc.noteExhausted('copilot', 'AI Credits exhausted'), true);
+  const id1 = acc.state.exhausted.at;
+  now = 2000;
+  assert.strictEqual(acc.noteExhausted('copilot', 'AI Credits exhausted'), false, 'error event + result record: one report');
+  assert.strictEqual(acc.state.exhausted.at, id1, 'the relay id does not churn');
+  acc.snooze();
+  now = 3000;
+  assert.strictEqual(acc.noteExhausted('copilot', 'AI Credits exhausted'), true, 'snoozed, then reported again: asks again');
+  assert.strictEqual(acc.state.exhausted.at, 3000);
+});

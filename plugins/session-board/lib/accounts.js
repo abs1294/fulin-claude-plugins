@@ -117,9 +117,11 @@ class Accounts {
     if (!item) return { usable: false, status: '不在佇列裡', quotaKnown: false, fullest: null };
     if (item.provider === 'codex' || item.provider === 'copilot') {
       let installed = false; try { installed = !!(item.provider === 'codex' ? this.codexInstalled() : this.copilotInstalled()); } catch (e) {}
+      // credentialSwitch/planLabelOnly ride along (lib/relayqueue.js, 2026-12-11): the plan label
+      // (Plus / API key / Free / Pro) does not change which sign-in the CLI uses
       return installed
-        ? { usable: true, status: '已安裝，額度未知', quotaKnown: false, fullest: null, installed: true }
-        : { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false };
+        ? { usable: true, status: '已安裝，額度未知', quotaKnown: false, fullest: null, installed: true, credentialSwitch: false, planLabelOnly: true }
+        : { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, credentialSwitch: false, planLabelOnly: true };
     }
     const a = this.queue().find((x) => x.id === item.accountId) || { id: item.accountId };
     const q = this.quotaOf(a), full = this._fullest(q), signedIn = this.signedIn(item.accountId);
@@ -274,6 +276,11 @@ class Accounts {
   noteExhausted(provider, why) {
     const cur = this.currentItem();
     if (!cur || cur.provider !== provider) return false;
+    // The same exhaustion reported twice (an error event and the result record, 2026-12-11) is one
+    // report: keeping the first `at` keeps the relay's id stable, so relayNotice's dedupe holds.
+    // Snoozed since, a fresh report asks again below.
+    const ex = this.state.exhausted;
+    if (ex && ex.itemId === cur.id && this.state.snoozedExhausted !== ex.itemId + ':' + ex.at) return false;
     this.state.exhausted = { itemId: cur.id, at: this.now(), why: String(why || '').slice(0, 300) };
     this.state.snoozedExhausted = '';   // a fresh report asks again, even in the same millisecond
     this._save();

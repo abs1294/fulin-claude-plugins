@@ -71,6 +71,7 @@
 session-board 自己啟動的 Codex／Copilot 回合（`lib/codex.js`、`lib/copilot.js` 讀那一次執行的回報，`lib/chat.js` 累計、`public/index.html` 顯示），歸屬照「自己啟動的那一次執行」的例外，再加三條：
 
 - 只做**該對話的累計顯示**（Codex 的 token、Copilot 有回報時的 AI Credits／premium requests；沒回報就是未知，不估計）。這是為了讓人看得出這個對話用了多少，不是帳。
+- **加總方式照各 CLI 回報的語意，不照「自己啟動的那一次執行」例外硬套**（2026-12-11 查證）：Codex `turn.completed` 的 usage 是**整個 thread 的累計**（resume 會把之前每一回合再報一次），所以看板是**取代**不是加總——加總會把早期回合重複算很多次，這正是上面例外禁止 resume 累計加總的同一件事。Copilot 的 result usage（credits／premium requests）與 `assistant.usage` 是**該次執行／該次呼叫**的回報，才逐次加總；哪天查到它也是累計，就改成取代並改這份。
 - **不進戰情室的 Claude 帳**：不跟 cc-statusline 的用量紀錄加總、不計價、不寫進任何公開介面。
 - **不作其他 plugin 的來源**：別的 plugin 要 Codex／Copilot 用量，先來這份提需求，不讀看板的累計。
 

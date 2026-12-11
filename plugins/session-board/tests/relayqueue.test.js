@@ -8,7 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { fakeProviders } = require('./_fake');   // the fake Claude/Codex, shared (2026-12-11)
+const { fakeProviders, noSync } = require('./_fake');   // the fake Claude/Codex, shared (2026-12-11)
 const { Accounts } = require('../lib/accounts');
 const RQ = require('../lib/relayqueue');
 const Handoff = require('../lib/handoff');
@@ -155,7 +155,7 @@ test('handoff integration: summary turn, Codex continuation, original marked, fa
   const d = tmp(), file = path.join(d, 'channels.json');
   let failSid = '';
   const fake = fakeProviders({ failSummaryFor: (sid) => sid === failSid });
-  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: () => ({ synced: [], skipped: [], errors: [] }), homeDir: d, transcriptOf: () => 'x' });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d, transcriptOf: () => 'x' });
   const a = ch.create(d); a.title = '做佇列';
   const b = ch.create(d); b.title = '修 bug'; failSid = b.sessionId;
   ch.send(a.sessionId, '開始做佇列', undefined, '', '', { yours: true });

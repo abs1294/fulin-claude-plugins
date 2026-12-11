@@ -9,63 +9,110 @@
 // board maps its permission mode onto a sandbox (sandboxFor) and never
 // defaults to danger-full-access.
 //
-// Flags/events verified 2026-12-10/11 against OpenAI's cookbook
-// (developers.openai.com/cookbook: exec --json, --sandbox workspace-write,
-// --ask-for-approval never, --model) and independent write-ups of
-// `codex exec` (thread.started/thread_id, turn.completed usage,
-// turn.failed/error, -s before the resume subcommand, --skip-git-repo-check).
-// Item field spellings inside item.* are handled defensively: unknown items
-// still show as a tool line rather than vanishing.
+// Flags verified 2026-12-11 against a real CLI on this machine (codex-cli
+// 0.164.0-alpha.9, `codex exec --help` / `codex exec resume --help`, help only,
+// no model run) and OpenAI's cookbook (developers.openai.com/cookbook):
+// exec --json, -s/--sandbox, --skip-git-repo-check, -m, -c key=value all sit
+// on exec, before the resume subcommand (resume itself takes --json,
+// --skip-git-repo-check, -m, -c but no -s). --ask-for-approval is a top-level
+// flag only: `codex exec --ask-for-approval never` is an error ("unexpected
+// argument", measured), so the approval policy goes through
+// -c approval_policy="..." instead. Events (thread.started/thread_id,
+// turn.completed usage, turn.failed/error) come from independent write-ups of
+// real --json output; turn.completed usage is the THREAD's running total, not
+// the turn's (a resumed run re-reports every earlier turn - see lib/chat.js,
+// which replaces rather than adds). Item field spellings inside item.* are
+// handled defensively: unknown items still show as a tool line, not vanish.
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
+const PluginFit = require('./pluginfit');   // the one PATH search (pathDirs/findOnPath), shared (2026-12-11)
 
 const BIN = process.env.SESSION_BOARD_CODEX || 'codex';
 const INSTALL_HINT = '這台電腦還沒裝 Codex CLI。安裝：npm install -g @openai/codex，裝好後在終端機打 codex 登入，再回來看板。';
 
-// Where a provider CLI's executable is, or '' when it is not installed. PATH is
-// searched by hand (no shell) so a missing install is known before a
-// conversation is opened, not after the first message fails. On Windows the
-// npm install is a .cmd, which spawn cannot run without a shell - the caller
-// gets the .cmd path and spawnOpts() says how to run it. Shared with Copilot
-// (lib/copilot.js): the two searches were word for word the same, and one copy
-// is the one that stays right when Windows naming changes (2026-12-11).
-function findBin(bin, env = process.env, platform = process.platform) {
-  if (bin.includes('/') || bin.includes('\\')) { try { fs.accessSync(bin, fs.constants.X_OK); return bin; } catch (e) { return ''; } }
-  const dirs = String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
-  const names = platform === 'win32' ? [bin + '.cmd', bin + '.exe', bin + '.bat', bin] : [bin];
-  for (const d of dirs) for (const n of names) {
-    const f = path.join(d, n);
-    try { if (fs.statSync(f).isFile()) return f; } catch (e) {}
+// Where a provider CLI's executable is, or '' when it is not installed, so a
+// missing install is known before a conversation is opened, not after the
+// first message fails. The search itself is lib/pluginfit.js's (2026-12-11:
+// this file's own copy missed quoted PATH entries, PATHEXT, the executable
+// check, APPDATA/npm and homebrew folders, and had no cache - the server kept
+// a second cached wrapper around it). A bin given as a path is checked as it
+// stands. On Windows the npm install is a .cmd; spawnPlan() says how to run it.
+// Shared with Copilot (lib/copilot.js).
+function findBin(bin, env = process.env, platform = process.platform, home = os.homedir()) {
+  if (String(bin).includes('/') || String(bin).includes('\\')) {
+    try { if (platform !== 'win32') fs.accessSync(bin, fs.constants.X_OK); else if (!fs.statSync(bin).isFile()) return ''; return bin; } catch (e) { return ''; }
   }
-  return '';
+  return PluginFit.findOnPath(bin, env, home, platform);
 }
-function findCodex(env = process.env, platform = process.platform) { return findBin(BIN, env, platform); }
-// A .cmd/.bat can only be started through cmd.exe; arguments then go through
-// its quoting, which is why the prompt itself travels on stdin, never argv.
-function spawnOpts(bin) {
-  return /\.(cmd|bat)$/i.test(String(bin || '')) ? { shell: true } : {};
+function findCodex(env = process.env, platform = process.platform, home = os.homedir()) { return findBin(BIN, env, platform, home); }
+// How to start the CLI (2026-12-11). A .cmd/.bat can only be started through
+// cmd.exe, and spawn's shell:true joins the command and arguments with spaces
+// unquoted - a bin under "C:\Program Files\..." or a user folder with a space
+// in it never started. So cmd.exe is spawned directly, no shell, with one
+// verbatim command line in which the bin and every argument that needs it are
+// quoted (the /s /c outer quotes are cmd's own rule for a quoted command).
+// The prompt still travels on stdin, never argv: it is user text, and no
+// quoting of ours should have to hold it. -> {file, args, opts}
+function quoteArg(a) {
+  const s = String(a);
+  if (/^[A-Za-z0-9_@%+=:,.\/\\-]+$/.test(s)) return s;
+  return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
+}
+function spawnPlan(bin, args, platform = process.platform, env = process.env) {
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(String(bin || ''))) {
+    const line = '"' + [quoteArg(bin)].concat((args || []).map(quoteArg)).join(' ') + '"';
+    return { file: env.ComSpec || env.COMSPEC || 'cmd.exe', args: ['/d', '/s', '/c', line], opts: { windowsVerbatimArguments: true } };
+  }
+  return { file: bin, args: args || [], opts: {} };
 }
 
-// Board permission mode -> Codex sandbox (2026-12-11). plan is the board's
-// read-only mode; everything else writes inside the workspace only. Even
-// bypassPermissions (skip asking) stays workspace-write: not asking is not
-// the same as handing over the whole disk and network, and Codex exec never
-// asks inside its sandbox anyway.
+// Board permission mode -> Codex sandbox + approval policy (2026-12-11,
+// narrowed the same day). plan is the board's read-only mode. Claude's default
+// asks before it acts; a headless exec run cannot ask the page, so default /
+// acceptEdits / auto keep workspace-write but approval_policy="on-request":
+// what would need approval beyond the sandbox is refused by Codex and said in
+// the turn, instead of the old unconditional "never" quietly granting it.
+// Only bypassPermissions (the mode whose whole meaning is "do not ask") gets
+// "never" - and even it stays workspace-write: not asking is not handing over
+// the whole disk and network. Trade-off, said plainly: in default mode a
+// Codex turn that wants the network or a folder outside the workspace fails
+// that step instead of doing it; bypass is the way to allow it.
 function sandboxFor(mode) {
   return mode === 'plan' ? 'read-only' : 'workspace-write';
 }
+function approvalFor(mode) {
+  return mode === 'bypassPermissions' ? 'never' : 'on-request';
+}
+// A thread id is argv (resume <id>): only the characters Codex ids use, the
+// same check Copilot's session id gets, so a stored or reported id can never
+// become an option or a second word (2026-12-11).
+const THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 
 // One turn's argv. -s and the other exec flags come before the resume
 // subcommand (resume itself does not take -s); the prompt is "-" (stdin).
+// The approval policy is a -c override because exec has no
+// --ask-for-approval (header comment); the value is a TOML string, quotes and
+// all, which is also how the real CLI's own help writes -c examples.
 function argsFor(o = {}) {
-  const args = ['exec', '--json', '-s', o.sandbox || 'workspace-write', '--ask-for-approval', 'never', '--skip-git-repo-check'];
+  const args = ['exec', '--json', '-s', o.sandbox || sandboxFor(o.mode),
+    '-c', 'approval_policy="' + (o.approval || approvalFor(o.mode)) + '"', '--skip-git-repo-check'];
   if (o.model && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(o.model)) args.push('-m', o.model);
   if (o.effort && ['low', 'medium', 'high', 'xhigh'].includes(o.effort)) args.push('-c', 'model_reasoning_effort=' + o.effort);
-  if (o.threadId) args.push('resume', String(o.threadId));
+  if (o.threadId && THREAD_ID.test(String(o.threadId))) args.push('resume', String(o.threadId));
   args.push('-');
   return args;
 }
+
+// Is this error the quota running out, as opposed to an ordinary failure or a
+// transient rate limit (2026-12-11: Codex had no such detection, so its relay
+// reminder never fired)? Narrow on purpose: a usage/quota/credits exhaustion
+// wording, or the API's insufficient_quota. A bare "rate limit" / 429 is a
+// short throttle on the API-key side and must not cry relay - the same line
+// lib/copilot.js now draws.
+const QUOTA_RE = /usage limit (?:reached|exceeded|hit)|hit your usage limit|quota (?:exceeded|exhausted|reached)|insufficient[_ ]quota|credits (?:exhausted|insufficient)|out of credits|billing (?:limit|quota)|額度(?:用完|不足|已滿)|用量(?:上限|用完)/i;
+const isQuotaError = (text) => QUOTA_RE.test(String(text || ''));
 
 // a string field of an event, capped; anything else is '' (shared with lib/copilot.js, 2026-12-11)
 const str = (v, n) => (typeof v === 'string' ? v.slice(0, n || 4000) : '');
@@ -79,7 +126,7 @@ function normalize(e) {
   if (!e || typeof e !== 'object') return [];
   switch (e.type) {
     case 'thread.started':
-      return typeof e.thread_id === 'string' && e.thread_id ? [{ type: 'thread', threadId: e.thread_id.slice(0, 80) }] : [];
+      return typeof e.thread_id === 'string' && THREAD_ID.test(e.thread_id) ? [{ type: 'thread', threadId: e.thread_id }] : [];   // an id with other characters is not resumed later (argsFor checks again)
     case 'turn.started':
       return [{ type: 'thinking' }];
     case 'item.started':
@@ -99,7 +146,7 @@ function normalize(e) {
       }
       if (it.type === 'web_search') return [{ type: 'tool', useId: str(it.id, 80), tool: 'WebSearch', text: str(it.query, 300), detail: '' }];
       if (it.type === 'mcp_tool_call') return [{ type: 'tool', useId: str(it.id, 80), tool: str(it.tool, 80) || 'MCP', text: str(it.server, 120), detail: '' }];
-      if (it.type === 'error') return [{ type: 'error', text: str(it.message, 1000) || 'Codex 出錯了' }];
+      if (it.type === 'error') { const text = str(it.message, 1000) || 'Codex 出錯了'; return [{ type: 'error', text, quotaExhausted: isQuotaError(text) }]; }
       // anything else Codex did (todo lists, collab calls, kinds added later): one line, not silence
       return it.type && it.type !== 'user_message' ? [{ type: 'tool', useId: str(it.id, 80), tool: str(it.type, 80), text: '', detail: '' }] : [];
     }
@@ -107,10 +154,14 @@ function normalize(e) {
       const u = e.usage || {};
       return [{ type: 'result', isError: false, text: '', usage: { input: num(u.input_tokens), cached: num(u.cached_input_tokens), output: num(u.output_tokens), reasoning: num(u.reasoning_output_tokens) } }];
     }
-    case 'turn.failed':
-      return [{ type: 'result', isError: true, text: str(e.error && e.error.message, 1000) || '這一輪失敗了' }];
-    case 'error':
-      return [{ type: 'error', text: str(e.message, 1000) || 'Codex 出錯了' }];
+    case 'turn.failed': {
+      const text = str(e.error && e.error.message, 1000) || '這一輪失敗了';
+      return [{ type: 'result', isError: true, text, quotaExhausted: isQuotaError(text) }];
+    }
+    case 'error': {
+      const text = str(e.message, 1000) || 'Codex 出錯了';
+      return [{ type: 'error', text, quotaExhausted: isQuotaError(text) }];
+    }
     default:
       return [];
   }
@@ -133,7 +184,7 @@ function skillSources(homeDir) {
     for (const n of names) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(n)) continue;
       const d = path.join(dir, n);
-      try { if (fs.statSync(d).isDirectory() && fs.existsSync(path.join(d, 'SKILL.md'))) out.push({ name: n, dir: d, root }); } catch (e) {}
+      try { if (fs.lstatSync(d).isDirectory() && fs.existsSync(path.join(d, 'SKILL.md'))) out.push({ name: n, dir: d, root }); } catch (e) {}   // lstat: a linked folder is not followed into the sync (2026-12-11)
     }
   };
   scan(path.join(homeDir, '.claude', 'skills'), path.join(homeDir, '.claude'));
@@ -145,11 +196,29 @@ function skillSources(homeDir) {
   } catch (e) {}
   return out;
 }
+// What a skill folder holds, as a fingerprint (relative path, size, mtime of
+// every file): syncing runs before every turn, and copying every skill every
+// message blocked the board's main thread for nothing when nothing changed
+// (2026-12-11). The mark file keeps the fingerprint it last copied; the same
+// fingerprint is not copied again. Links are never followed (lstat): a skill
+// folder holding a link to somewhere else copies the link's absence, not the
+// target's contents - and a linked skill folder itself is not a source.
+function skillFingerprint(dir, root, rel = '', out = []) {
+  let names = []; try { names = fs.readdirSync(dir); } catch (e) { return out; }
+  for (const n of names.sort()) {
+    if (n === MARK) continue;
+    const f = path.join(dir, n), r = rel ? rel + '/' + n : n;
+    let st; try { st = fs.lstatSync(f); } catch (e) { continue; }
+    if (st.isDirectory()) skillFingerprint(f, root, r, out);
+    else if (st.isFile()) out.push(r + ':' + st.size + ':' + Math.round(st.mtimeMs));
+  }
+  return crypto.createHash('sha1').update(root + '\n' + out.join('\n')).digest('hex');
+}
 function copySkill(src, dst, root) {
   fs.mkdirSync(dst, { recursive: true });
   for (const n of fs.readdirSync(src)) {
     if (n === MARK) continue;
-    const s = path.join(src, n), d = path.join(dst, n), st = fs.statSync(s);
+    const s = path.join(src, n), d = path.join(dst, n), st = fs.lstatSync(s);   // lstat: a link is skipped, never followed (2026-12-11)
     if (st.isDirectory()) copySkill(s, d, root);
     else if (st.isFile() && st.size <= 2 * 1024 * 1024) {
       const raw = fs.readFileSync(s);
@@ -161,7 +230,7 @@ function copySkill(src, dst, root) {
   }
 }
 function syncSkills(homeDir = os.homedir()) {
-  const report = { synced: [], skipped: [], errors: [] };
+  const report = { synced: [], unchanged: [], removed: [], skipped: [], errors: [] };
   const dest = path.join(homeDir, '.agents', 'skills');
   const seen = new Set();
   for (const s of skillSources(homeDir)) {
@@ -169,13 +238,29 @@ function syncSkills(homeDir = os.homedir()) {
     seen.add(s.name);
     const dst = path.join(dest, s.name);
     try {
-      if (fs.existsSync(dst) && !fs.existsSync(path.join(dst, MARK))) { report.skipped.push(s.name); continue; }
+      const markFile = path.join(dst, MARK);
+      if (fs.existsSync(dst) && !fs.existsSync(markFile)) { report.skipped.push(s.name); continue; }
+      const fp = skillFingerprint(s.dir, s.root);
+      let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
+      if (mark && mark.fingerprint === fp && mark.from === s.dir) { report.unchanged.push(s.name); continue; }
+      // ours to replace whole: a file deleted from the source must not linger in the copy
+      if (mark) fs.rmSync(dst, { recursive: true, force: true });
       copySkill(s.dir, dst, s.root);
-      fs.writeFileSync(path.join(dst, MARK), JSON.stringify({ from: s.dir, at: new Date().toISOString() }) + '\n');
+      fs.writeFileSync(markFile, JSON.stringify({ from: s.dir, fingerprint: fp, at: new Date().toISOString() }) + '\n');
       report.synced.push(s.name);
     } catch (e) { report.errors.push(s.name + '：' + String((e && e.message) || e).slice(0, 120)); }
   }
+  // a skill deleted at the source: its marked copy goes too, or the other
+  // provider keeps offering a skill that no longer exists (2026-12-11).
+  // Unmarked folders are the user's own and are never touched.
+  try {
+    for (const n of fs.readdirSync(dest)) {
+      if (seen.has(n)) continue;
+      const dst = path.join(dest, n);
+      try { if (fs.lstatSync(dst).isDirectory() && fs.existsSync(path.join(dst, MARK))) { fs.rmSync(dst, { recursive: true, force: true }); report.removed.push(n); } } catch (e) {}
+    }
+  } catch (e) {}
   return report;
 }
 
-module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnOpts, str, sandboxFor, argsFor, normalize, syncSkills, skillSources };
+module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, sandboxFor, approvalFor, argsFor, normalize, isQuotaError, syncSkills, skillSources };

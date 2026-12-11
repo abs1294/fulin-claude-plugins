@@ -8,7 +8,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./_tmp');
-const { fakeCli, lines } = require('./_fake');   // the fake process, shared (2026-12-11)
+const { fakeCli, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
 const Codex = require('../lib/codex');
 const { Channels } = require('../lib/chat');
 
@@ -16,14 +16,22 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-codex-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('sandbox mapping: plan is read-only, everything else workspace-write, never danger by default', () => {
+test('sandbox + approval mapping: plan read-only, default asks (on-request), only bypass never asks (2026-12-11)', () => {
   assert.strictEqual(Codex.sandboxFor('plan'), 'read-only');
-  for (const m of ['default', 'acceptEdits', 'auto', 'bypassPermissions', '']) assert.strictEqual(Codex.sandboxFor(m), 'workspace-write');
+  for (const m of ['default', 'acceptEdits', 'auto', 'bypassPermissions', '']) assert.strictEqual(Codex.sandboxFor(m), 'workspace-write', 'never danger-full-access by default');
+  assert.strictEqual(Codex.approvalFor('bypassPermissions'), 'never');
+  for (const m of ['plan', 'default', 'acceptEdits', 'auto', '']) assert.strictEqual(Codex.approvalFor(m), 'on-request', m + ': what needs approval beyond the sandbox is refused, not silently granted');
 });
 
 test('args: exec flags before resume, prompt on stdin', () => {
-  assert.deepStrictEqual(Codex.argsFor({ sandbox: 'read-only' }),
-    ['exec', '--json', '-s', 'read-only', '--ask-for-approval', 'never', '--skip-git-repo-check', '-']);
+  // --ask-for-approval is not an exec flag (real CLI, 2026-12-11): the policy is a -c override
+  assert.deepStrictEqual(Codex.argsFor({ mode: 'plan' }),
+    ['exec', '--json', '-s', 'read-only', '-c', 'approval_policy="on-request"', '--skip-git-repo-check', '-']);
+  assert.ok(!Codex.argsFor({ mode: 'bypassPermissions' }).includes('--ask-for-approval'));
+  assert.ok(Codex.argsFor({ mode: 'bypassPermissions' }).includes('approval_policy="never"'));
+  assert.ok(!Codex.argsFor({ threadId: '--yolo' }).includes('resume'), 'a thread id is never an option');
+  assert.ok(!Codex.argsFor({ threadId: 'th 1; rm' }).some((a) => a.includes('rm')), 'nor a second word');
+  assert.deepStrictEqual(Codex.normalize({ type: 'thread.started', thread_id: 'bad id!' }), [], 'a reported id with other characters is not kept');
   const r = Codex.argsFor({ threadId: 'th-1', model: 'gpt-x', effort: 'high' });
   assert.ok(r.indexOf('-s') < r.indexOf('resume'), 'sandbox flag must precede the resume subcommand');
   assert.deepStrictEqual(r.slice(-3), ['resume', 'th-1', '-']);
@@ -46,13 +54,22 @@ test('normalize: thread, message, tools, usage, failure, unknown kinds', () => {
 
 test('findCodex: PATH search, .cmd on Windows, missing is empty', () => {
   const d = tmp();
-  fs.writeFileSync(path.join(d, 'codex'), '#!/bin/sh\n');
-  assert.strictEqual(Codex.findCodex({ PATH: d }, 'linux'), path.join(d, 'codex'));
-  assert.strictEqual(Codex.findCodex({ PATH: path.join(d, 'nope') }, 'linux'), '');
+  const home = tmp();
+  fs.writeFileSync(path.join(d, 'codex'), '#!/bin/sh\n'); fs.chmodSync(path.join(d, 'codex'), 0o755);
+  assert.strictEqual(Codex.findCodex({ PATH: d }, 'linux', home), path.join(d, 'codex'));
+  assert.strictEqual(Codex.findCodex({ PATH: '"' + d + '"' }, 'linux', home), path.join(d, 'codex'), 'a quoted PATH entry is looked in (pluginfit pathDirs)');
+  assert.strictEqual(Codex.findCodex({ PATH: path.join(d, 'nope') }, 'linux', home), '');
   fs.writeFileSync(path.join(d, 'codex.cmd'), '@echo off\n');
-  assert.strictEqual(Codex.findCodex({ PATH: d }, 'win32'), path.join(d, 'codex.cmd'));
-  assert.deepStrictEqual(Codex.spawnOpts('C:\\x\\codex.cmd'), { shell: true });
-  assert.deepStrictEqual(Codex.spawnOpts('/usr/bin/codex'), {});
+  assert.strictEqual(Codex.findCodex({ PATH: d }, 'win32', home), path.join(d, 'codex.cmd'));
+  fs.writeFileSync(path.join(d, 'codex.exe'), 'MZ');
+  assert.strictEqual(Codex.findCodex({ PATH: d, PATHEXT: '.EXE;.CMD' }, 'win32', home), path.join(d, 'codex.exe'), 'PATHEXT order: the real exe before the shim');
+  // a .cmd under a folder with a space: cmd.exe directly, the bin quoted, no shell (2026-12-11)
+  const plan = Codex.spawnPlan('C:\\Program Files\\npm\\codex.cmd', ['exec', '--json', '-'], 'win32', {});
+  assert.strictEqual(plan.file, 'cmd.exe');
+  assert.deepStrictEqual(plan.args.slice(0, 3), ['/d', '/s', '/c']);
+  assert.strictEqual(plan.args[3], '""C:\\Program Files\\npm\\codex.cmd" exec --json -"');
+  assert.strictEqual(plan.opts.windowsVerbatimArguments, true);
+  assert.deepStrictEqual(Codex.spawnPlan('/usr/bin/codex', ['exec'], 'linux', {}), { file: '/usr/bin/codex', args: ['exec'], opts: {} });
 });
 
 test('syncSkills: copies user + plugin skills, resolves plugin root, never overwrites unmarked', () => {
@@ -68,8 +85,18 @@ test('syncSkills: copies user + plugin skills, resolves plugin root, never overw
   assert.deepStrictEqual(r.skipped, ['mine']);
   assert.strictEqual(fs.readFileSync(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'utf8'), 'hand-written, keep me');
   assert.match(fs.readFileSync(path.join(home, '.agents', 'skills', 'fromplug', 'SKILL.md'), 'utf8'), new RegExp(plug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/go'));
-  // second run overwrites its own marked copy
+  // second run, nothing changed: not copied again (fingerprint cache, 2026-12-11)
+  const again = Codex.syncSkills(home);
+  assert.deepStrictEqual(again.synced, []);
+  assert.deepStrictEqual(again.unchanged, ['fromplug']);
+  // a changed source is copied again; a deleted source's marked copy is removed
+  fs.writeFileSync(path.join(plug, 'skills', 'fromplug', 'SKILL.md'), '---\nname: fromplug\n---\nchanged, longer body');
   assert.deepStrictEqual(Codex.syncSkills(home).synced, ['fromplug']);
+  fs.rmSync(path.join(plug, 'skills', 'fromplug'), { recursive: true, force: true });
+  const gone = Codex.syncSkills(home);
+  assert.deepStrictEqual(gone.removed, ['fromplug']);
+  assert.strictEqual(fs.existsSync(path.join(home, '.agents', 'skills', 'fromplug')), false);
+  assert.strictEqual(fs.readFileSync(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'utf8'), 'hand-written, keep me', 'the unmarked one is never touched');
 });
 
 // A fake codex: tests/_fake.js fakeCli, playing the given JSONL lines and exiting.
@@ -92,7 +119,7 @@ test('a codex conversation: first turn makes the thread, second resumes it, usag
     ]);
     p.emit('exit', 0);
   });
-  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: () => ({ synced: [], skipped: [], errors: [] }), homeDir: d });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
   const c = ch.create(d, undefined, { provider: 'codex' });
   const seen = [];
   const res = { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} };
@@ -113,7 +140,7 @@ test('a codex conversation: first turn makes the thread, second resumes it, usag
   await new Promise((r) => setImmediate(r));
   assert.deepStrictEqual(fake.calls[1].args.slice(-3), ['resume', 'th-1', '-']);
   assert.strictEqual(c.codexUsage.turns, 2);
-  assert.strictEqual(c.codexUsage.input, 30);
+  assert.strictEqual(c.codexUsage.input, 20, 'turn.completed usage is the thread total: replaced, not added (10 then 20 is 20, not 30)');
 
   // survives a board restart: provider, thread, log, usage all read back
   const ch2 = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', homeDir: d });
@@ -121,7 +148,7 @@ test('a codex conversation: first turn makes the thread, second resumes it, usag
   assert.strictEqual(c2.provider, 'codex');
   assert.strictEqual(c2.threadId, 'th-1');
   assert.strictEqual(c2.log.length, 5);
-  assert.strictEqual(c2.codexUsage.input, 30);
+  assert.strictEqual(c2.codexUsage.input, 20);
   assert.strictEqual(ch2.isEmpty(c2), false);
   ch.shutdown(); ch2.shutdown();
 });
@@ -140,7 +167,7 @@ test('codex not installed, pictures, queue while busy, stop, and a failed turn',
     if (n === 2) { lines(p, [{ type: 'turn.failed', error: { message: '額度沒了' } }]); p.emit('exit', 1); return; }
     p.emit('exit', 0);
   });
-  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: () => ({ synced: [], skipped: [], errors: [] }), homeDir: d });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
   const c = ch.create(d, undefined, { provider: 'codex' });
   assert.match(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).error, /不支援傳圖片/);
   assert.strictEqual(ch.send(c.sessionId, '一').ok, true);
@@ -156,7 +183,7 @@ test('codex not installed, pictures, queue while busy, stop, and a failed turn',
 
   // stop kills the turn and drops what was queued
   const fake2 = fakeCodex(() => {});
-  const ch3 = new Channels(path.join(d, 'c3.json'), { spawn: fake2.spawn, codexBin: () => '/fake/codex', codexSync: () => ({ synced: [], skipped: [], errors: [] }), homeDir: d });
+  const ch3 = new Channels(path.join(d, 'c3.json'), { spawn: fake2.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
   const c3 = ch3.create(d, undefined, { provider: 'codex' });
   ch3.send(c3.sessionId, '跑很久');
   await new Promise((r) => setImmediate(r));
@@ -164,5 +191,59 @@ test('codex not installed, pictures, queue while busy, stop, and a failed turn',
   assert.strictEqual(ch3.stop(c3.sessionId), true);
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(fake2.calls.length, 1, 'queued message did not go after stop');
+  assert.deepStrictEqual((c3.unsent || []).map((x) => x.text), ['排隊的'], 'and it is told as unsent, not dropped (2026-12-11)');
+  assert.ok(!(c3.log || []).some((x) => x.text === '排隊的'), 'it was never logged as if sent');
   ch.shutdown(); ch3.shutdown();
+});
+
+test('queued messages keep their order in the log, survive a restart as unsent, and quota is detected (2026-12-11)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  let release;
+  const fake = fakeCodex((p, n) => {
+    if (n === 1) { release = () => { lines(p, [{ type: 'thread.started', thread_id: 'th-q' }, { type: 'item.completed', item: { id: 'a', type: 'agent_message', text: '第一答' } }, { type: 'turn.completed', usage: { input_tokens: 5 } }]); p.emit('exit', 0); }; return; }
+    lines(p, [{ type: 'item.completed', item: { id: 'b', type: 'agent_message', text: '第二答' } }, { type: 'turn.completed', usage: { input_tokens: 9 } }]);
+    p.emit('exit', 0);
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  ch.send(c.sessionId, '第一問');
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(ch.send(c.sessionId, '第二問').queued, true);
+  assert.deepStrictEqual(c.log.map((x) => x.text), ['第一問'], 'the queued message is not logged before the running reply');
+  release();
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(c.log.map((x) => [x.role, x.text]), [['user', '第一問'], ['assistant', '第一答'], ['user', '第二問'], ['assistant', '第二答']], 'log order is conversation order');
+  assert.strictEqual(c.codexUsage.input, 9);
+  ch.shutdown();
+
+  // queued when the board ends: read back as unsent, in order, not run and not lost
+  const fake2 = fakeCodex(() => {});
+  const ch2 = new Channels(file, { spawn: fake2.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c2 = ch2.get(c.sessionId);
+  ch2.send(c2.sessionId, '跑很久');
+  await new Promise((r) => setImmediate(r));
+  ch2.send(c2.sessionId, '排隊一'); ch2.send(c2.sessionId, '排隊二');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8')).find((x) => x.sessionId === c.sessionId);
+  assert.deepStrictEqual(saved.turnQueue.map((x) => x.text), ['排隊一', '排隊二'], 'the queue is saved with the conversation');
+  const ch3 = new Channels(file, { spawn: fake2.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  assert.deepStrictEqual((ch3.get(c.sessionId).unsent || []).map((x) => x.text), ['排隊一', '排隊二'], 'a restart tells them as unsent');
+  ch2.shutdown(); ch3.shutdown();
+
+  // quota wording: exhaustion yes, a transient rate limit no
+  for (const t of ["You've hit your usage limit for this month", 'insufficient_quota', 'quota exceeded', '額度用完了']) assert.strictEqual(Codex.isQuotaError(t), true, t);
+  for (const t of ['rate limit exceeded, retry later', '429', 'context length exceeded', '']) assert.strictEqual(Codex.isQuotaError(t), false, t);
+  assert.strictEqual(Codex.normalize({ type: 'turn.failed', error: { message: 'usage limit reached' } })[0].quotaExhausted, true);
+});
+
+test('the kept log is bounded by count, item size and total, and says what was cut (2026-12-11)', () => {
+  const { trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS } = require('../lib/chat');
+  const big = trimLog([{ role: 'assistant', text: 'x'.repeat(LOG_MAX_ITEM_CHARS + 5000) }]);
+  assert.strictEqual(big[0].truncated, true);
+  assert.match(big[0].text, /太長，後面省略/);
+  assert.ok(big[0].text.length <= LOG_MAX_ITEM_CHARS + 20);
+  const many = trimLog(Array.from({ length: 500 }, (_, i) => ({ role: 'user', text: 'm' + i })));
+  assert.strictEqual(many.length, LOG_MAX_ITEMS);
+  assert.strictEqual(many[many.length - 1].text, 'm499', 'the newest are kept');
+  const heavy = trimLog(Array.from({ length: 100 }, () => ({ role: 'assistant', text: 'y'.repeat(20000) })));
+  assert.ok(heavy.reduce((n, x) => n + x.text.length, 0) <= 400000 + 20000, 'total size bounded');
 });

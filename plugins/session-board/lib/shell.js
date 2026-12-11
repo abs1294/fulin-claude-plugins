@@ -77,9 +77,27 @@ function run(command, cwd, o = {}) {
   });
 }
 
+// End a process and everything it started (2026-12-11: stopping a Codex/Copilot turn killed only the
+// outer cmd.exe shim on Windows and the CLI under it kept running - and kept spending quota). Windows:
+// taskkill /T /F first, the process itself only after that, for the reason stopAll above gives. Elsewhere
+// the turn runs in its own process group (lib/chat.js spawns it detached and marks it), so the group is
+// signalled; a process not marked that way is killed alone, never by a guessed group id.
+// o: {platform, spawn} for tests. -> whether there was a process to end
+function killTree(p, o = {}) {
+  if (!p) return false;
+  const platform = o.platform || process.platform, spawnFn = o.spawn || spawn;
+  const last = () => { try { p.kill(); } catch (e) {} };
+  if (platform === 'win32' && Number.isInteger(p.pid)) {
+    try { const k = spawnFn('taskkill.exe', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); k.on('error', last); k.on('exit', last); return true; } catch (e) { last(); return true; }
+  }
+  if (p._boardGroup && Number.isInteger(p.pid)) { try { process.kill(-p.pid, 'SIGKILL'); } catch (e) {} }
+  last();
+  return true;
+}
+
 // What is handed to Claude with the next message: the same form a terminal session's transcript uses.
 function noteText(notes) {
   return (notes || []).map((n) => '<bash-input>' + n.command + '</bash-input>\n<bash-stdout>' + tail(String(n.stdout || ''), NOTE_LIMIT) + '</bash-stdout><bash-stderr>' + tail(String(n.stderr || ''), NOTE_LIMIT) + '</bash-stderr>').join('\n');
 }
 
-module.exports = { findShell, run, noteText, TIME_LIMIT_MS, OUT_LIMIT, NOTE_LIMIT };
+module.exports = { findShell, run, noteText, killTree, TIME_LIMIT_MS, OUT_LIMIT, NOTE_LIMIT };

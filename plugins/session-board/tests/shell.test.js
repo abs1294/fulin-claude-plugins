@@ -124,3 +124,17 @@ test('Channels: what you ran and have not sent is told to the page and survives 
   assert.strictEqual(new Channels(file, { spawn, transcriptOf: () => null }).get(c.sessionId).shellNotes, undefined);
   if (ch.shutdown) ch.shutdown(); if (again.shutdown) again.shutdown();
 });
+
+test('killTree: Windows ends the whole tree with taskkill /T /F, elsewhere the group (2026-12-11)', () => {
+  const Shell = require('../lib/shell');
+  const { EventEmitter } = require('events');
+  const calls = [];
+  const p = new EventEmitter(); p.pid = 777; let killed = false; p.kill = () => { killed = true; };
+  const spawn = (bin, args) => { calls.push([bin, args]); const k = new EventEmitter(); setImmediate(() => k.emit('exit', 0)); return k; };
+  assert.strictEqual(Shell.killTree(p, { platform: 'win32', spawn }), true);
+  assert.deepStrictEqual(calls, [['taskkill.exe', ['/PID', '777', '/T', '/F']]], 'the tree, not just the outer shim');
+  const p2 = { pid: 778, kill: () => { killed = true; } };
+  Shell.killTree(p2, { platform: 'linux', spawn });
+  assert.strictEqual(killed, true);
+  assert.strictEqual(Shell.killTree(null), false);
+});

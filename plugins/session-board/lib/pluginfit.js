@@ -72,8 +72,8 @@ function readJsonMemo(p) {
 // The places a program is looked for: the board's PATH, and the folders language servers are usually installed in -
 // the board started at sign-in has a shorter PATH than a terminal (lib/mac.js: no ~/go/bin, ~/.dotnet/tools, ~/.cargo/bin),
 // and one started before a tool was installed has the old one (review 2026-12-03)
-function pathDirs(env = process.env, home = HOME()) {
-  const win = process.platform === 'win32', sep = win ? ';' : ':';
+function pathDirs(env = process.env, home = HOME(), platform = process.platform) {
+  const win = platform === 'win32', sep = win ? ';' : ':';
   const extra = ['go/bin', '.dotnet/tools', '.cargo/bin', '.local/bin', '.npm-global/bin', '.bun/bin'].map((d) => path.join(home, d));
   if (win) extra.push(path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'npm'));
   else extra.push('/opt/homebrew/bin', '/usr/local/bin');
@@ -85,23 +85,31 @@ function pathDirs(env = process.env, home = HOME()) {
 // a file that may be run (review 2026-12-03: a plain file of that name counted). -> true | false; null: not a program
 // name at all (a path, ${CLAUDE_PLUGIN_ROOT}/...) - not looked for, and never said to be missing
 const pathMemo = new Map(), PATH_MEMO_MS = 60000;
-function onPath(cmd, env = process.env, home = HOME()) {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(String(cmd || ''))) return null;
-  const key = [cmd, env.PATH || env.Path || '', env.PATHEXT || '', env.APPDATA || '', home].join('\n'), had = pathMemo.get(key);
-  if (had && Date.now() - had.at < PATH_MEMO_MS) return had.ok;
-  const win = process.platform === 'win32';
+// Where a program is, or '' when it is not there (2026-12-11: the provider CLIs need the path itself,
+// not just yes/no, and their own search had drifted from this one - no PATHEXT, no quoted PATH entries,
+// no APPDATA/npm or homebrew folders, no executable check, no cache). One search, cached a minute so
+// installing a CLI mid-session starts working without a board restart.
+function findOnPath(cmd, env = process.env, home = HOME(), platform = process.platform) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(String(cmd || ''))) return '';
+  const key = [cmd, env.PATH || env.Path || '', env.PATHEXT || '', env.APPDATA || '', home, platform].join('\n'), had = pathMemo.get(key);
+  if (had && Date.now() - had.at < PATH_MEMO_MS) return had.file;
+  const win = platform === 'win32';
   const pe = win ? String(env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean) : [];
   // (one given with its ending - foo.exe - is looked for as it is, not as foo.exe.EXE: review 2026-12-03)
-  const exts = !win || pe.some((e) => cmd.toLowerCase().endsWith(e.toLowerCase())) ? [''] : pe;
-  let ok = false;
-  for (const d of pathDirs(env, home)) {
+  const exts = !win || pe.some((e) => cmd.toLowerCase().endsWith(e.toLowerCase())) ? [''] : pe.map((e) => e.toLowerCase());   // PATHEXT shouts (.EXE); the files on disk usually do not, and Windows does not care (2026-12-11)
+  let file = '';
+  for (const d of pathDirs(env, home, platform)) {
     for (const e of exts) {
       const f = path.join(d, cmd + e);
-      try { if (!fs.statSync(f).isFile()) continue; if (!win) fs.accessSync(f, fs.constants.X_OK); ok = true; break; } catch (x) {}
+      try { if (!fs.statSync(f).isFile()) continue; if (!win) fs.accessSync(f, fs.constants.X_OK); file = f; break; } catch (x) {}
     }
-    if (ok) break;
+    if (file) break;
   }
-  pathMemo.set(key, { at: Date.now(), ok }); return ok;
+  pathMemo.set(key, { at: Date.now(), file }); return file;
+}
+function onPath(cmd, env = process.env, home = HOME()) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(String(cmd || ''))) return null;
+  return !!findOnPath(cmd, env, home);
 }
 // The language servers a marketplace plugin starts (its lspServers in the marketplace's list), each with whether the
 // program is on this computer: a plugin of that kind does nothing - it reports "command not found" - until it is
@@ -485,4 +493,4 @@ function saveRecommend(x, o = {}) {
     (e, out, err) => resolve(e ? { ok: false, error: String(err || out || e.message).replace(/^ERROR:\s*/m, '').trim().slice(0, 300) } : { ok: true, out: String(out || '').trim().slice(0, 600) })));
 }
 
-module.exports = { layers, onPath, pathDirs, needsOf, facts, annotate, LAYER_WORD, readRecommend, copySkill, hasLink, branchOf, GH_TREE, switchedOff, recommends, saveRecommend, analyze, ask, QUESTION_MAX, apply, installs, installedFor, present, sources, candidates, prompt, readResult, REF, SOURCE };
+module.exports = { layers, onPath, findOnPath, pathDirs, needsOf, facts, annotate, LAYER_WORD, readRecommend, copySkill, hasLink, branchOf, GH_TREE, switchedOff, recommends, saveRecommend, analyze, ask, QUESTION_MAX, apply, installs, installedFor, present, sources, candidates, prompt, readResult, REF, SOURCE };

@@ -255,16 +255,16 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.ok(a > 0 && b > a, 'the relay queue words are there');
   const g = {};
   vm.createContext(g);
-  vm.runInContext(page.slice(a, b) + '\n;this.queueMoved = queueMoved; this.relayAskText = relayAskText; this.relayDoneText = relayDoneText;', g);
+  vm.runInContext(page.slice(a, b) + '\n;this.queueMoved = queueMoved; this.relayAskText = relayAskText; this.relayDoneText = relayDoneText; this.labelOnly = labelOnly;', g);
   const due = (provider, name) => ({ from: { provider: 'claude', name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider, name, status: '已安裝，額度未知', fullest: null } });
   const cross = g.relayAskText(due('codex', 'Codex · Plus'));
   assert.strictEqual(cross.title, '目前帳號快用完，要接力到「Codex · Plus」嗎？');
-  assert.strictEqual(cross.confirm, '確認切換，先交接對話');
+  assert.strictEqual(cross.confirm, '確認，先交接');   /* short: the phone toast must stay short (2026-12-11) */
   assert.match(cross.msg, /交接摘要/);
   assert.match(cross.msg, /已交接/);
   const same = g.relayAskText({ from: { provider: 'claude', name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider: 'claude', name: 'Claude · 公司', fullest: { label: '5 小時', pct: 20 } } });
   assert.strictEqual(same.title, '目前帳號快用完，要接力到「Claude · 公司」嗎？');
-  assert.strictEqual(same.confirm, '確認切換，先壓縮準備');
+  assert.strictEqual(same.confirm, '確認，先壓縮');
   assert.match(same.msg, /壓縮/);
   const done = g.relayDoneText({ kind: 'handoff', to: { provider: 'codex', name: 'Codex · Plus' }, result: { handed: [{ summaryKind: 'model' }, { summaryKind: 'fallback' }], failed: [{ title: '壞的' }] } });
   assert.match(done, /已接力到「Codex · Plus」：交接了 2 個對話/);
@@ -279,8 +279,8 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   // Copilot (2026-12-11): the exhausted toast names the target, cross back to Claude is a handoff
   const ex = g.relayAskText({ from: { provider: 'copilot', name: 'Copilot · Free', exhausted: true, pct: null }, to: { provider: 'claude', name: 'Claude · 公司', fullest: { label: '5 小時', pct: 20 } } });
   assert.strictEqual(ex.title, '「Copilot · Free」額度用完了，要接力到「Claude · 公司」嗎？');
-  assert.strictEqual(ex.confirm, '確認切換，先交接對話');
-  assert.match(ex.msg, /額度用完/);
+  assert.strictEqual(ex.confirm, '確認，先交接');
+  assert.match(ex.title, /額度用完/);   /* said once, in the title - the line under it stays short (2026-12-11) */
   assert.ok(!/null%/.test(ex.msg), 'no invented percentage for Copilot');
   const toCp = g.relayAskText(due('copilot', 'Copilot · Free'));
   assert.strictEqual(toCp.title, '目前帳號快用完，要接力到「Copilot · Free」嗎？');
@@ -288,8 +288,17 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.strictEqual(g.relayDoneText({ kind: 'switch', to: { provider: 'copilot', name: 'Copilot · Pro' }, result: {} }), '已接力到「Copilot · Pro」');
   assert.ok(!page.includes('npm install'), 'no hand-written install command in the page');
   assert.match(g.relayAskText(due('codex', 'Codex · Plus')).msg, /活著的對話/, 'the handoff words say 活著的對話, as the compact ones do');
+  // a plan label relay says it is only a label, and the ask stays short enough for a phone (2026-12-11)
+  const lab = g.relayAskText({ from: { provider: 'codex', name: 'Codex · Plus', exhausted: true }, to: { provider: 'codex', name: 'Codex · API key', status: '已安裝，額度未知' } });
+  assert.match(lab.msg, /只是換方案標籤，不切換登入/);
+  assert.ok(lab.title.length + lab.msg.length < 90, 'the ask is short: ' + lab.title + lab.msg);
+  assert.ok(cross.title.length + cross.msg.length < 110, 'the cross ask is short: ' + cross.title + cross.msg);
+  assert.strictEqual(g.labelOnly({ provider: 'codex', planLabelOnly: true }), true);
+  assert.strictEqual(g.labelOnly({ provider: 'claude', planLabelOnly: false }), false);
+  assert.strictEqual(g.labelOnly({ provider: 'copilot' }), true, 'an older board: read by provider');
+  assert.strictEqual(g.labelOnly({ provider: 'claude' }), false);
   for (const needle of ['接力佇列', '可加入佇列', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
-    "title: 'Copilot'", 'installHint', "['Copilot', 'term']", 'Copilot 工具白名單', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
+    "row('copilot', 'Copilot'", 'installHint', "['Copilot', 'term']", 'Copilot 一般模式', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
   }
 });
@@ -311,4 +320,56 @@ test('home provider: queue position decides, hand pick wins, Copilot is a choice
   assert.strictEqual(g.provWord(g.homeProv()), 'Codex');
   g.features.defaultProvider = 'claude'; g.pick(null);
   assert.strictEqual(g.homeProv(), '');
+});
+
+// the review fixes of 2026-12-11 (front end): the phone relay toast's width, the provider rows'
+// dots and wrapping, aria that follows the provider, plain permission words, label-only plans
+test('review 2026-12-11: toast width, provider rows, aria, plain permissions', () => {
+  // the toast sizes to its words (left:50% alone squeezed it into half a phone), the asking form
+  // takes the width minus the gutter, and its buttons share the row at a finger's height
+  assert.match(page, /#said \{[^}]*width: max-content/, 'the toast is as wide as its words');
+  assert.match(page, /#said\.ask \{[^}]*width: min\(calc\(\(100vw - var\(--sp-4\) \* 2\)/, 'the asking toast uses the phone width');
+  assert.match(page, /#said \.said-acts \.btn \{ flex: 1 1 0/, 'the two buttons share the row');
+  assert.match(page, /@media \(pointer: coarse\) \{ #said \.said-acts \.btn \{ min-height: 44px; \} \}/, 'a finger still gets 44');
+  // at 390px the asking toast is 390-32=358 wide, not the ~195 the half-screen squeeze gave it
+  assert.ok(390 - 32 > 390 / 2 + 100, 'the arithmetic the CSS encodes');
+  // the popover never wider than its line (the glass side panel cut its right edge)
+  assert.match(page, /\.acct-pop \{[^}]*width: min\(300px, 100%,/, 'the popover fits its line');
+  assert.ok(page.includes("pop.setAttribute('role', 'dialog')"), 'the popover is a named dialog');
+  assert.ok(page.includes("mark.setAttribute('aria-hidden', 'true')"), 'the ●○ marks are not read aloud');
+  assert.ok(page.includes("'已停用' : '', item.status"), 'a disabled, uninstalled item says both reasons');
+  // provider rows: state dots, one shape of words, the install hint wraps whole
+  assert.ok(!page.includes("where('claude', '手選')"), 'Claude\'s row no longer says 手選');
+  assert.ok(page.includes("kind: here ? 'run' : 'idle'"), 'provider rows carry a state dot, not a folder');
+  assert.match(page, /\.home-pick \.lrow \.tx small \{ white-space: normal/, 'the install hint wraps, not cut with …');
+  assert.ok(page.includes("'要交給誰：用 ' + provWord(homeProv())"), 'the 要交給誰 name follows the provider');
+  assert.ok(page.includes("aria: '用 ' + title + ' 開新對話：' + where"), 'each provider row is named whole');
+  // the new-conversation answers: fallback notice shown, hand-picked uninstalled points at Claude
+  assert.ok(page.includes("r.data.code === 'provider-not-installed'"), 'the uninstalled code is acted on');
+  assert.ok(page.includes('已經先幫你改選 Claude'), 'and Claude is offered as the way out');
+  assert.ok(page.includes('r.data.notice) say(r.data.notice'), 'the fallback notice is shown');
+  // settings: no English provider, label-only said, one button height, headings at one level
+  assert.ok(!page.includes('跨 provider'), 'settings no longer says provider in English');
+  assert.ok(page.includes('只是方案標籤，不切換登入'), 'a plan label is said to be only a label');
+  assert.ok(!/btn small', '(加入佇列|↑|↓)/.test(page) && page.includes("el('button', 'btn', '加入佇列')"), 'the queue editor\'s buttons are the regular height');
+  assert.ok(page.includes("el('h3', '', '可加入佇列')"), '可加入佇列 is a heading, as 接力佇列 is');
+  assert.match(page, /\.btn \{ min-height: 34px;/, 'DESIGN\'s button height');
+  assert.match(page, /\.btn\.small \{[^}]*min-height: 28px;/, 'DESIGN\'s small button height');
+  // Copilot's units explained in Chinese
+  assert.ok(page.includes('點（AI Credits）') && page.includes('次高階請求'), 'the units are explained');
+  // the war room: why-there-is-no-data is not in the long note a phone hides
+  assert.ok(page.includes("el('div', 'mexplain acct-note', why.join(''))"), 'the why note shows on a phone');
+  // permission words, sliced out and run: plain, by mode, no codenames
+  const a = page.indexOf('function provModeText('), b = page.indexOf('const MODE_TEXT', a);
+  assert.ok(a > 0 && b > a, 'provModeText is there');
+  const g = {}; vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + '\n;this.provModeText = provModeText;', g);
+  for (const [prov, mode, want] of [
+    ['codex', 'plan', /只讀/], ['codex', 'default', /連網和資料夾外會被擋/], ['codex', 'bypassPermissions', /全部不問/],
+    ['copilot', 'plan', /只讀/], ['copilot', 'default', /不能跑指令或連網/], ['copilot', 'bypassPermissions', /跑指令/],
+  ]) {
+    const [line, title] = g.provModeText(prov, mode);
+    assert.match(line, want, prov + ' ' + mode + ': ' + line);
+    assert.ok(!/workspace-write|sandbox|白名單/.test(line + title), 'no codenames: ' + line);
+  }
 });
