@@ -83,10 +83,12 @@ expect "T40d 中文「額度」也不收" 1 flow review-record r1 --codex "skipp
 expect "T40e 大小寫不同也不收" 1 flow review-record r1 --codex "skipped: USAGE LIMIT reached" --reviewer "$PASS_REPLY"
 expect "T40f 額度字樣在第二行也不收" 1 flow review-record r1 --codex $'skipped: codex 失敗\n[codex] Codex error: You\'ve hit your usage limit.' --reviewer "$PASS_REPLY"
 expect "T40g code-reviewer 那軌的額度理由也不收" 1 flow review-record r1 --codex "$PASS_REPLY" --reviewer "skipped: rate limit exceeded"
-# 長回覆（3MB）：用 printf | grep -q 比對時，grep 命中即提早結束、上游吃 SIGPIPE，pipefail 下會被判成「未命中」而放行
+# 長回覆（1MB）：用 printf | grep -q 比對時，grep 命中即提早結束、上游吃 SIGPIPE，pipefail 下會被判成「未命中」而放行
+# （超過管線緩衝 64KB 就會發生，1MB 實測舊寫法回 141）。原本用 3MB：Windows 的 Git Bash 用超過約 1.5MB 的參數啟動子程序
+# 會卡住不回（flow.sh 一行都沒跑到），這項在 Windows 上永遠跑不完；1MB 兩邊都跑得完，也照樣抓得到 SIGPIPE 那個錯。
 LONG_QUOTA="skipped: You've hit your usage limit.
-$(head -c 3145728 /dev/zero | tr '\0' 'x')"
-expect "T40i 3MB 長回覆裡的額度字樣也不收" 1 flow review-record r1 --codex "$LONG_QUOTA" --reviewer "$PASS_REPLY"
+$(head -c 1048576 /dev/zero | tr '\0' 'x')"
+expect "T40i 1MB 長回覆裡的額度字樣也不收" 1 flow review-record r1 --codex "$LONG_QUOTA" --reviewer "$PASS_REPLY"
 expect "T40h 非額度的 skipped 照收" 0 flow review-record r1 --codex "skipped: agent 不存在" --reviewer "$PASS_REPLY"
 # C 軌 skipped 採放行清單：只收「第三層 general-purpose 也試過且失敗」（SKILL.md 1.3c 第三層）
 expect "T41 找不到 agent 不收" 1 flow review-record r1 --codex "$PASS_REPLY" --reviewer "skipped: Agent type 'git-commit:code-reviewer' not found"

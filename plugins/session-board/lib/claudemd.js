@@ -499,8 +499,14 @@ function writeOver(abs, real, buf, bom, crlf, next, dir, extra) {
   const bd = backupDir(abs, dir), stamp = new Date().toISOString().replace(/[:.]/g, '-');
   try {
     fs.mkdirSync(bd, { recursive: true });
-    const file = path.join(bd, stamp + '.md');
-    fs.writeFileSync(file, buf);
+    // a name of its own: two saves in the same millisecond (a fast Mac: 516 of 1000 measured 2026-12-11) were given the
+    // same name, the second backup written over the first, and undo could not get back to the start ("~001": as in
+    // lib/modeldefault.js, sorting after the name without it)
+    let file;
+    for (let n = 0; ; n++) {
+      file = path.join(bd, stamp + (n ? '~' + String(n).padStart(3, '0') : '') + '.md');
+      try { fs.writeFileSync(file, buf, { flag: 'wx' }); break; } catch (e) { if (e.code !== 'EEXIST' || n >= 999) throw e; }
+    }
     fs.writeFileSync(real, out);   // in place: a link stays a link
     const idx = backups(abs, dir).concat([Object.assign({ at: Date.now(), abs, file, wrote: sha(out) }, extra)]).slice(-20);
     fs.writeFileSync(path.join(bd, 'index.json'), JSON.stringify(idx, null, 1));

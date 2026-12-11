@@ -138,7 +138,7 @@ PreToolUse hook，攔截 Bash 工具裡「不經 flow.sh 就建出 commit」的�
 
 ### hook：`hooks/capture-review-reply.js`（SubagentStop，他律）
 
-審查代理（B 軌、C 軌、極端情境仲裁）結束時，把它交回的結論原文存回那個 repo 的 `.git/git-commit-flow/reply-<審查單>-<軌>`。代理用 SubagentHandback 工具交回（背景代理會這樣交，結論在工具參數裡、不是文字訊息）就以第一份沒被拒收的交回為準；沒交回才看最後一則文字訊息（0.15.2 起；0.15.1 只看文字訊息，背景審查一律抓不到）。全部成立才寫：派工內容有 `prepare` 印的審查單、審查單還是那個 repo 目前這一張（登記在 `~/.claude/git-commit-tickets/`）、代理種類對得上（`codex`／`arbiter` 軌要是 codex 系，`reviewer` 軌不能是）、回覆的第一個或最後一個非空行是結論行（`VERDICT: PASS|BLOCK`；仲裁是 `RULING: EDGE|GENERAL`；0.15.2 起先略過開頭的 `[codex] …` 進度行與結尾整行括號／`- 轉送說明：` 行再看頭尾，不搜全文——flow.sh `review-record` 判讀同一套規則）。`VERDICT: UNAVAILABLE` 或沒有結論行＝沒審完，不寫。同一軌重派以最後一次為準；仲裁例外，同一張審查單只收第一份有結論的回覆（判 GENERAL 後再派一次也不會變成 EDGE）。fail-open：任何錯誤都靜默結束，不擋代理結束。flow.sh 怎麼用這些檔見核心原則 7。
+審查代理（B 軌、C 軌、極端情境仲裁）結束時，把它交回的結論原文存回那個 repo 的 `.git/git-commit-flow/reply-<審查單>-<軌>`。代理用 SubagentHandback 工具交回（背景代理會這樣交，結論在工具參數裡、不是文字訊息）就以最後一份沒被拒收的交回為準（代理交回後被叫醒再交一次，第二份也會送到主對話；0.15.3 起，0.15.2 誤取第一份）；沒交回才看最後一則文字訊息（0.15.2 起；0.15.1 只看文字訊息，背景審查一律抓不到）。全部成立才寫：派工內容有 `prepare` 印的審查單、審查單還是那個 repo 目前這一張（登記在 `~/.claude/git-commit-tickets/`）、代理種類對得上（`codex`／`arbiter` 軌要是 codex 系，`reviewer` 軌不能是）、回覆的第一個或最後一個非空行是結論行（`VERDICT: PASS|BLOCK`；仲裁是 `RULING: EDGE|GENERAL`；0.15.2 起先略過開頭的 `[codex] …` 進度行與結尾整行括號／`- 轉送說明：` 行再看頭尾，不搜全文——flow.sh `review-record` 判讀同一套規則）。`VERDICT: UNAVAILABLE` 或沒有結論行＝沒審完，不寫。同一軌重派以最後一次為準；仲裁例外，同一張審查單只收第一份有結論的回覆（判 GENERAL 後再派一次也不會變成 EDGE）。fail-open：任何錯誤都靜默結束，不擋代理結束。flow.sh 怎麼用這些檔見核心原則 7。
 
 ### 真閘 7：審查紀錄（`ship`／`amend` 內建）
 
