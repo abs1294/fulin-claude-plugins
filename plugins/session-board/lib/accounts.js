@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const RQ = require('./relayqueue');   // the unified relay queue model (2026-12-11): Claude + Codex + Copilot in one user-assembled queue
 
 // The key cc-statusline stamps on a usage record to say which account ran it (2026-12-10): the first 12
 // characters of the md5 (base64) of the account's config dir. Both sides hash path.resolve() of the dir -
@@ -32,26 +33,59 @@ const DEFAULT_ID = 'default';
 const idOk = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
 
 class Accounts {
-  // o: {homeDir, dataDir, quotaOf(account) -> readQuota() shape, now}
+  // o: {homeDir, dataDir, quotaOf(account) -> readQuota() shape, now, codexInstalled() -> bool, copilotInstalled() -> bool}
   constructor(file, o = {}) {
     this.file = file;
     this.homeDir = o.homeDir || os.homedir();
     this.dataDir = o.dataDir || path.dirname(file);
     this.quotaOf = o.quotaOf || (() => ({ fiveHour: null, sevenDay: null, seenAt: 0, from: '' }));
     this.now = o.now || (() => Date.now());
+    // Whether the Codex CLI is installed (lib/codex.js findCodex, cached by the server): a Codex queue item
+    // is usable only then. No detector handed in = not installed, never guessed usable (2026-12-11).
+    this.codexInstalled = o.codexInstalled || (() => false);
+    // The same for Copilot (2026-12-11, stage 3): installed = usable, quota unknown (no figures
+    // are gathered for it; the free plan's AI Credits total is not even published).
+    this.copilotInstalled = o.copilotInstalled || (() => false);
+    this.onSwitch = o.onSwitch || (() => {});   // told the Claude account now in use (server.js: the board's own env; review 2026-12-10)
     this.state = this._load();
   }
   _load() {
     let j = null;
     try { j = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch (e) {}
     const list = j && Array.isArray(j.accounts) ? j.accounts.filter((a) => a && idOk(a.id) && a.id !== DEFAULT_ID) : [];
+    const accounts = list.map((a) => ({ id: a.id, name: String(a.name || a.id).slice(0, 40), plan: String(a.plan || '').slice(0, 20) }));
+    const registry = [{ id: DEFAULT_ID, name: '預設帳號', plan: '' }].concat(accounts);
+    const current = j && (j.current === DEFAULT_ID || list.some((a) => a.id === j.current)) ? j.current : DEFAULT_ID;
+    // The unified queue (2026-12-11): a file from before it existed migrates - the Claude account queue
+    // becomes the queue, same order, same current (lib/relayqueue.js migrateQueue). A stored queue is
+    // cleaned against the registry (an account removed elsewhere leaves the queue too); an empty result is
+    // a corrupt file, not a choice - setQueue never lets the current item go - so it migrates as well.
+    let queue = j && Array.isArray(j.queue) ? RQ.normalizeQueue(j.queue, registry) : [];
+    if (!queue.length) queue = RQ.migrateQueue(registry);
+    let currentItem = j && queue.some((x) => x.id === j.currentItem) ? j.currentItem
+      : (queue.find((x) => x.id === RQ.itemId('claude', current)) || queue[0]).id;
     return {
-      accounts: list.map((a) => ({ id: a.id, name: String(a.name || a.id).slice(0, 40), plan: String(a.plan || '').slice(0, 20) })),
-      current: j && (j.current === DEFAULT_ID || list.some((a) => a.id === j.current)) ? j.current : DEFAULT_ID,
+      accounts,
+      queue,
+      currentItem,
+      // the Claude account a Claude conversation runs under: the current item's, when that is a Claude
+      // item; while the queue sits on Codex it stays the last Claude account, so an old Claude conversation
+      // sent again by hand still runs somewhere known instead of nowhere
+      current: (queue.find((x) => x.id === currentItem) || {}).provider === 'claude'
+        ? queue.find((x) => x.id === currentItem).accountId : current,
       threshold: j && Number.isInteger(j.threshold) && j.threshold >= 50 && j.threshold <= 100 ? j.threshold : 98,
       snoozed: j && j.snoozed && typeof j.snoozed === 'object' ? j.snoozed : {},   // accountId -> resetsAt of the window snoozed
       switches: j && Array.isArray(j.switches) ? j.switches.slice(-100) : [],
       relayLog: j && Array.isArray(j.relayLog) ? j.relayLog.slice(-20) : [],
+      // the current item reported its quota used up (a Copilot/Codex error event, 2026-12-11):
+      // {itemId, at, why} - the relay reminder's trigger where no quota figures exist to poll
+      exhausted: j && j.exhausted && typeof j.exhausted.itemId === 'string' ? j.exhausted : null,
+      snoozedExhausted: j && typeof j.snoozedExhausted === 'string' ? j.snoozedExhausted : '',
+      // the bell's relay notice, once per relay (review 2026-12-10, relayNotice below): a list, kept as one
+      // text in a build tried before it - that one taken as a list of it
+      relayNoticed: j && Array.isArray(j.relayNoticed) ? j.relayNoticed.filter((x) => typeof x === 'string').slice(-50)
+        : j && typeof j.relayNoticed === 'string' && j.relayNoticed ? [j.relayNoticed] : [],
+      relayOpen: j && typeof j.relayOpen === 'string' ? j.relayOpen : '',
     };
   }
   _save() {
@@ -69,6 +103,93 @@ class Accounts {
     return [{ id: DEFAULT_ID, name: '預設帳號', plan: '' }].concat(this.state.accounts);
   }
   current() { return this.queue().find((a) => a.id === this.state.current) || this.queue()[0]; }
+  // ── the unified relay queue (2026-12-11) ──
+  // items() is the user's assembled queue; queue() above stays the Claude account registry in its old
+  // order, for the war room and per-account quota. currentItem() is where the queue sits now.
+  items() { return this.state.queue.map((x) => Object.assign({}, x)); }
+  currentItem() { return this.state.queue.find((x) => x.id === this.state.currentItem) || this.state.queue[0] || null; }
+  // The provider a new conversation opens with when the user did not pick one: the queue's current item.
+  defaultProvider() { const c = this.currentItem(); return c && (c.provider === 'codex' || c.provider === 'copilot') ? c.provider : 'claude'; }
+  // Can this item take over right now, and what to say about it? Claude: signed in and not used up (quota
+  // unknown is usable, said as unknown - cc-statusline may simply not have answered yet). Codex/Copilot:
+  // the CLI is installed (their quota is not gathered, so unknown - said as unknown, never estimated).
+  availability(item) {
+    if (!item) return { usable: false, status: '不在佇列裡', quotaKnown: false, fullest: null };
+    if (item.provider === 'codex' || item.provider === 'copilot') {
+      let installed = false; try { installed = !!(item.provider === 'codex' ? this.codexInstalled() : this.copilotInstalled()); } catch (e) {}
+      return installed
+        ? { usable: true, status: '已安裝，額度未知', quotaKnown: false, fullest: null, installed: true }
+        : { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false };
+    }
+    const a = this.queue().find((x) => x.id === item.accountId) || { id: item.accountId };
+    const q = this.quotaOf(a), full = this._fullest(q), signedIn = this.signedIn(item.accountId);
+    if (!signedIn) return { usable: false, status: '未登入', quotaKnown: !!full, fullest: full, signedIn: false, usedUp: this._usedUp(q) };
+    if (this._usedUp(q)) return { usable: false, status: '額度用完', quotaKnown: true, fullest: full, signedIn: true, usedUp: true };
+    return { usable: true, status: full ? '額度已用 ' + full.pct + '%' : '已登入，額度未知', quotaKnown: !!full, fullest: full, signedIn: true, usedUp: false };
+  }
+  // The relay preview: the first enabled, usable item after the current one. No wrap-around - the queue is
+  // used in order, and going back is a choice made by hand in the popover (as the account queue always was).
+  nextItem() {
+    const q = this.state.queue, at = q.findIndex((x) => x.id === this.state.currentItem);
+    for (const item of q.slice(at + 1)) if (item.enabled && this.availability(item).usable) return item;
+    return null;
+  }
+  queueView() {
+    const next = this.nextItem();
+    return this.state.queue.map((item) => Object.assign({}, item, this.availability(item), {
+      display: RQ.displayOf(item),
+      current: item.id === this.state.currentItem,
+      next: !!next && item.id === next.id,
+    }));
+  }
+  // The settings editor's source list: everything that can be added, whether it already is, and its state.
+  sourcesView() {
+    const inQueue = new Set(this.state.queue.map((x) => x.id));
+    return RQ.sources(this.queue()).map((item) => Object.assign({}, item, this.availability(item), {
+      display: RQ.displayOf(item), inQueue: inQueue.has(item.id),
+    }));
+  }
+  // The user assembled the queue (settings editor): the whole list at once, validated here so a stale page
+  // cannot put in an account that is gone, a duplicate, or take away / disable the item in use (switch
+  // first, then edit - the queue always has a current position).
+  setQueue(list) {
+    if (!Array.isArray(list) || list.length > 20) return { ok: false, error: '佇列要是清單，最多 20 項' };
+    const items = [], seen = new Set();
+    for (const raw of list) {
+      const item = RQ.normalizeItem(raw, this.queue());
+      if (!item) return { ok: false, error: '佇列裡有一項看不懂（帳號不在了，或方案標籤不對）' };
+      if (seen.has(item.id)) return { ok: false, error: '「' + RQ.displayOf(item) + '」在佇列裡出現兩次' };
+      seen.add(item.id); items.push(item);
+    }
+    const cur = items.find((x) => x.id === this.state.currentItem);
+    if (!cur) return { ok: false, error: '目前正在用的那一項不能移出佇列，先切到別的再移' };
+    if (!cur.enabled) return { ok: false, error: '目前正在用的那一項不能停用，先切到別的再停用' };
+    this.state.queue = items;
+    this._save();
+    return { ok: true };
+  }
+  // Move the queue's current position by hand (the quota card's popover) or by a confirmed relay. A disabled
+  // item is skipped by design, an unsigned Claude account / uninstalled Codex or Copilot cannot run anything;
+  // a used-up Claude account may still be chosen by hand (its window may have reset since the figures).
+  switchItem(id, why) {
+    const item = this.state.queue.find((x) => x.id === id);
+    if (!item) return { ok: false, error: '佇列裡沒有這一項' };
+    if (item.id === this.state.currentItem) return { ok: true, current: item.id, currentItem: item.id, provider: item.provider, already: true };
+    if (!item.enabled) return { ok: false, error: '「' + RQ.displayOf(item) + '」已停用，先在設定 →「接力佇列」啟用' };
+    const av = this.availability(item);
+    if (item.provider === 'codex' && !av.usable) return { ok: false, error: '這台電腦還沒裝 Codex CLI，裝好登入後再切' };
+    if (item.provider === 'copilot' && !av.usable) return { ok: false, error: '這台電腦還沒裝 Copilot CLI，裝好登入後再切' };
+    if (item.provider === 'claude' && !av.signedIn) return { ok: false, error: '「' + item.label + '」還沒登入：先在終端機跑登入指令' };
+    const from = this.state.currentItem;
+    this.state.currentItem = item.id;
+    this.state.exhausted = null; this.state.snoozedExhausted = '';   // moved on: the old item's used-up report is spent
+    if (item.provider === 'claude') this.state.current = item.accountId;
+    this.state.switches.push({ from, to: item.id, at: this.now(), why: String(why || 'manual').slice(0, 20) });
+    this.state.switches = this.state.switches.slice(-100);
+    this._save();
+    try { this.onSwitch(this.envFor()); } catch (e) {}   // the board's own env follows the Claude account (review 2026-12-10)
+    return { ok: true, current: item.id, currentItem: item.id, provider: item.provider, from };
+  }
   // what a conversation process is started with: no env for the default account (exactly as before), the
   // profile for any other
   envFor(id) {
@@ -76,13 +197,30 @@ class Accounts {
     if (!a || a.id === DEFAULT_ID) return { id: DEFAULT_ID, configDir: '' };
     return { id: a.id, configDir: this.profileDir(a.id) };
   }
-  // a sign-in seems to be there: the credentials file exists (its content is never read), or cc-statusline
-  // has answered for this profile. On macOS the credentials live in the Keychain, so the figures are the tell.
+  // a sign-in seems to be there: the credentials file exists (its content is never read), or the profile's
+  // .claude.json names the account signed in (written by /login on every system - on macOS the credentials
+  // themselves are in the Keychain, so a profile just signed in has no credentials file and no figures yet:
+  // review 2026-12-10; a profile does not use the default account's Keychain entry - macOS CI, Claude Code
+  // 2.1.337: with a credential stored for the default account, CLAUDE_CONFIG_DIR=<other dir> reports
+  // loggedIn false / no_credential; two added profiles against each other not tried there), or
+  // cc-statusline has answered for this profile.
   signedIn(id) {
     if (id === DEFAULT_ID) return true;
     try { if (fs.existsSync(path.join(this.profileDir(id), '.credentials.json'))) return true; } catch (e) {}
+    if (this._accountNamed(path.join(this.profileDir(id), '.claude.json'))) return true;
     const q = this.quotaOf(this.queue().find((a) => a.id === id) || { id });
     return !!(q && (q.seenAt || q.from === 'none'));
+  }
+  // the profile's .claude.json names an account - read again only when the file changed (it can be
+  // megabytes, and this is asked at every look at the quota)
+  _accountNamed(file) {
+    let st; try { st = fs.statSync(file); } catch (e) { return false; }
+    const tag = st.size + ':' + st.mtimeMs, seen = (this._named || (this._named = new Map())).get(file);
+    if (seen && seen.tag === tag) return seen.yes;
+    let yes = false;
+    try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); yes = !!(j && j.oauthAccount && j.oauthAccount.accountUuid); } catch (e) {}
+    this._named.set(file, { tag, yes });
+    return yes;
   }
   // a window used up: at 100, or over and not yet reset (readQuota only returns running windows)
   _usedUp(q) {
@@ -113,39 +251,94 @@ class Accounts {
   // the command you run yourself to sign a profile in (the board never handles the sign-in)
   loginCmd(id) {
     const dir = this.profileDir(id);
+    // the folder in single quotes, by each shell's rule for a quote inside: a $ or $( ) in it (the home
+    // folder's name) is the folder's own, never run (review 2026-12-10)
     return process.platform === 'win32'
-      ? '$env:CLAUDE_CONFIG_DIR="' + dir + '"; claude /login'
-      : 'CLAUDE_CONFIG_DIR="' + dir + '" claude /login';
+      // (what that window had before is put back after - also when the sign-in is stopped part-way
+      // (finally): the profile not left on for the next claude, and one of your own not lost)
+      ? "$p = $env:CLAUDE_CONFIG_DIR; try { $env:CLAUDE_CONFIG_DIR = '" + dir.replace(/'/g, "''") + "'; claude /login } finally { $env:CLAUDE_CONFIG_DIR = $p }"
+      : "CLAUDE_CONFIG_DIR='" + dir.replace(/'/g, "'\\''") + "' claude /login";
   }
-  // the next account that could take over: after the current one in the queue, signed in, not used up.
-  // No wrap-around: the queue is used in order, and going back is a choice made by hand in the popover.
+  // The next Claude account that could take over, when the relay preview is one (kept for callers that
+  // think in accounts; the unified preview is nextItem() above).
   nextUsable() {
-    const q = this.queue(), at = q.findIndex((a) => a.id === this.state.current);
-    for (const a of q.slice(at + 1)) {
-      if (!this.signedIn(a.id)) continue;
-      if (this._usedUp(this.quotaOf(a))) continue;
-      return a;
-    }
-    return null;
+    const next = this.nextItem();
+    return next && next.provider === 'claude' ? this.queue().find((a) => a.id === next.accountId) || null : null;
   }
   // Should the relay reminder show? Only when there is somewhere to relay to (asked 2026-12-10: with no other
   // account the reminder should not even appear), the current account is at the threshold, and this window
   // was not snoozed. -> null, or {from, to, window, threshold}
+  // A turn on the current item ended with the quota used up (Copilot AI Credits, 2026-12-11):
+  // remembered, so relayDue can offer the next item. Only the current item's report counts - a
+  // conversation still running on an old provider by hand does not move the queue's reminder.
+  noteExhausted(provider, why) {
+    const cur = this.currentItem();
+    if (!cur || cur.provider !== provider) return false;
+    this.state.exhausted = { itemId: cur.id, at: this.now(), why: String(why || '').slice(0, 300) };
+    this.state.snoozedExhausted = '';   // a fresh report asks again, even in the same millisecond
+    this._save();
+    return true;
+  }
+  // the relay target as relayDue reports it, whichever trigger asked (2026-12-11: the two triggers
+  // built this object twice, word for word). id keeps its 0.61 meaning for a Claude target (the
+  // account id); itemId is the queue position either way.
+  _relayTo(to) {
+    const av = this.availability(to);
+    return { id: to.provider === 'claude' ? to.accountId : to.id, itemId: to.id, provider: to.provider, accountId: to.accountId, name: RQ.displayOf(to), label: to.label, status: av.status, quotaKnown: av.quotaKnown, fullest: av.fullest };
+  }
   relayDue() {
-    const cur = this.current(), q = this.quotaOf(cur), full = this._fullest(q);
+    const curItem = this.currentItem();
+    if (!curItem) return null;
+    // Used up, reported by an error event (no figures to poll for Codex/Copilot): the same
+    // reminder, only when a next usable item exists, snoozed the same way (2026-12-11).
+    const ex = this.state.exhausted;
+    if (ex && ex.itemId === curItem.id && this.state.snoozedExhausted !== ex.itemId + ':' + ex.at) {
+      const to = this.nextItem();
+      if (!to) return null;
+      return {
+        // which relay this is - from this item, this report, to that one (review 2026-12-10): the page's
+        // question, its answer and the bell's notice are about this one, so none is taken for another
+        id: curItem.id + ':' + ex.at + '>' + to.id,
+        from: { id: curItem.provider === 'claude' ? curItem.accountId : curItem.id, itemId: curItem.id, provider: curItem.provider, name: RQ.displayOf(curItem), display: RQ.displayOf(curItem), pct: null, label: '額度', resetsAt: 0, exhausted: true, why: ex.why || '', at: ex.at },
+        to: this._relayTo(to),
+        threshold: this.state.threshold,
+      };
+    }
+    // Only a Claude item has quota figures to cross a threshold with; sitting on Codex/Copilot
+    // with no used-up report, nothing is known about its quota, so no reminder is invented.
+    if (curItem.provider !== 'claude') return null;
+    const cur = this.queue().find((a) => a.id === curItem.accountId) || this.current();
+    const q = this.quotaOf(cur), full = this._fullest(q);
     if (!full || full.pct < this.state.threshold) return null;
     if (this.state.snoozed[cur.id] === full.resetsAt) return null;
-    const to = this.nextUsable();
+    const to = this.nextItem();
     if (!to) return null;
-    const tq = this.quotaOf(to);
     return {
-      from: { id: cur.id, name: cur.name, pct: full.pct, label: full.label, resetsAt: full.resetsAt },
-      to: { id: to.id, name: to.name, plan: to.plan, fullest: this._fullest(tq) },
+      // Claude to Claude keeps the 0.61 shape (account ids); anything else names the queue items
+      id: (to.provider === 'claude' ? cur.id : curItem.id) + ':' + full.resetsAt + '>' + (to.provider === 'claude' ? to.accountId : to.id),
+      from: { id: cur.id, itemId: curItem.id, provider: 'claude', name: cur.name, display: RQ.displayOf(curItem), pct: full.pct, label: full.label, resetsAt: full.resetsAt },
+      to: this._relayTo(to),
       threshold: this.state.threshold,
     };
   }
+  // The bell's relay notice: each relay (relayDue().id) is put in the bell once. Closed by hand, gone and
+  // back (switched away and back in the same window), the board started again: not opened again for it.
+  // Kept with the queue, a list and not one slot, so nothing passing by puts it back to none (review
+  // 2026-12-10). id: the relay due now, '' for none -> {close: the notice open is of another relay,
+  // open: put this one in the bell}
+  relayNotice(id) {
+    const v = typeof id === 'string' ? id : '';
+    const r = { close: !!this.state.relayOpen && this.state.relayOpen !== v, open: !!v && !this.state.relayNoticed.includes(v) };
+    if (!r.close && !r.open) return r;
+    if (r.close) this.state.relayOpen = '';
+    if (r.open) { this.state.relayNoticed = this.state.relayNoticed.concat(v).slice(-50); this.state.relayOpen = v; }
+    this._save();
+    return r;
+  }
   snooze() {
-    const cur = this.current(), full = this._fullest(this.quotaOf(cur));
+    const ex = this.state.exhausted, curItem = this.currentItem();
+    if (ex && curItem && ex.itemId === curItem.id) { this.state.snoozedExhausted = ex.itemId + ':' + ex.at; this._save(); return { ok: true }; }
+    const cur = this.current(), full = this._fullest(this.quotaOf(cur));   // the Claude account whose window was snoozed
     if (full) { this.state.snoozed[cur.id] = full.resetsAt; this._save(); }
     return { ok: true };
   }
@@ -154,37 +347,43 @@ class Accounts {
     this.state.threshold = n; this._save();
     return { ok: true, threshold: n };
   }
-  // switch the whole board to another account (lazy: conversations follow on their next message, lib/chat.js)
+  // Switch the whole board to another Claude account (lazy: conversations follow on their next message,
+  // lib/chat.js). The 0.61 entry point, kept: it moves the unified queue to that account's item, so the two
+  // never disagree about where the board sits. An account the user took out of the queue is not switched to
+  // behind the editor's back.
   switchTo(id, why) {
     const a = this.queue().find((x) => x.id === id);
     if (!a) return { ok: false, error: '沒有這個帳號' };
-    if (a.id === this.state.current) return { ok: true, current: a.id, already: true };
-    if (!this.signedIn(a.id)) return { ok: false, error: '「' + a.name + '」還沒登入：先在終端機跑登入指令' };
-    const from = this.state.current;
-    this.state.current = a.id;
-    this.state.switches.push({ from, to: a.id, at: this.now(), why: String(why || 'manual').slice(0, 20) });
-    this.state.switches = this.state.switches.slice(-100);
-    this._save();
-    return { ok: true, current: a.id, from };
+    const item = this.state.queue.find((x) => x.id === RQ.itemId('claude', id));
+    if (!item) return { ok: false, error: '「' + a.name + '」不在接力佇列裡，先到設定 →「接力佇列」加入' };
+    const r = this.switchItem(item.id, why);
+    return r.ok ? Object.assign({}, r, { current: a.id }) : r;
   }
   add(name, plan) {
     name = String(name || '').trim().slice(0, 40);
     if (!name) return { ok: false, error: '要給帳號一個名稱' };
     let id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
     if (!idOk(id) || id === DEFAULT_ID) id = 'account-' + (this.state.accounts.length + 2);
-    while (this.queue().some((a) => a.id === id)) id = id.slice(0, 36) + '-' + Math.floor(Math.random() * 900 + 100);
+    // never a folder already on disk: a profile removed from the queue keeps its sign-in there, and a new
+    // account given it would be signed in as the old one (review 2026-12-10)
+    while (this.queue().some((a) => a.id === id) || fs.existsSync(this.profileDir(id))) id = id.slice(0, 36) + '-' + Math.floor(Math.random() * 900 + 100);
     const a = { id, name, plan: String(plan || '').trim().slice(0, 20) };
     const made = this._makeProfile(id);
     this.state.accounts.push(a);
+    // a new account joins the relay queue at the end, as it joined the account queue in 0.61; taking it out
+    // again is the editor's business
+    if (!this.state.queue.some((x) => x.id === RQ.itemId('claude', id))) this.state.queue.push(RQ.normalizeItem({ provider: 'claude', accountId: id, label: name }, this.queue()));
     this._save();
     return { ok: true, account: a, loginCmd: this.loginCmd(id), shared: made };
   }
   remove(id) {
     if (id === DEFAULT_ID) return { ok: false, error: '預設帳號不能移除' };
-    if (id === this.state.current) return { ok: false, error: '目前正在用這個帳號，先切到別的再移除' };
+    if (this.state.currentItem === RQ.itemId('claude', id)) return { ok: false, error: '目前正在用這個帳號，先切到別的再移除' };
     const n = this.state.accounts.length;
     this.state.accounts = this.state.accounts.filter((a) => a.id !== id);
     if (this.state.accounts.length === n) return { ok: false, error: '沒有這個帳號' };
+    this.state.queue = this.state.queue.filter((x) => x.id !== RQ.itemId('claude', id));
+    if (this.state.current === id) this.state.current = DEFAULT_ID;   // the queue sits elsewhere (Codex): Claude falls back to the default account
     this._save();   // the profile folder is left on disk: removing from the queue is not deleting a sign-in
     return { ok: true };
   }
@@ -194,6 +393,10 @@ class Accounts {
     const next = ids.filter((id) => by.has(id)).map((id) => by.get(id));
     for (const a of this.state.accounts) if (!next.includes(a)) next.push(a);
     this.state.accounts = next;
+    // the Claude items keep their places in the unified queue, in the accounts' new relative order
+    const claudeItems = [{ id: DEFAULT_ID }].concat(next).map((a) => this.state.queue.find((x) => x.id === RQ.itemId('claude', a.id))).filter(Boolean);
+    let at = 0;
+    this.state.queue = this.state.queue.map((x) => x.provider === 'claude' ? claudeItems[at++] || x : x);
     this._save();
     return { ok: true };
   }
@@ -206,6 +409,8 @@ class Accounts {
       let st = null;
       try { st = fs.lstatSync(dst); } catch (e) {}
       if (st) { out.push({ name, how: 'kept' }); return; }   // something of its own there: never overwritten
+      // a shared folder the default account has not made yet is made now (empty), so what is put in it later is shared too
+      if (isDir && !fs.existsSync(src)) { try { fs.mkdirSync(src, { recursive: true }); } catch (e) {} }
       if (!fs.existsSync(src)) { out.push({ name, how: 'missing' }); return; }
       try {
         fs.symlinkSync(src, dst, isDir && process.platform === 'win32' ? 'junction' : undefined);

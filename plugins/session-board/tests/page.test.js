@@ -203,8 +203,9 @@ test('the mic\'s words are kept as given with 自動排版 off too, so a correct
   assert.strictEqual(other.voice.given, undefined, 'another box: not the conversation\'s to learn from, as before');
 });
 
-// the relay reminder (2026-12-10): the toast asked as a question, ordinary messages queued behind it
-test('sayAsk stays until answered, and say() queues behind it instead of covering it', () => {
+// the relay reminder (2026-12-10, review same day): the toast asked as a question; an ordinary message
+// is still shown over it (an error must not wait), and the question comes back once the message has gone
+test('sayAsk stays until answered, and say() shows over it then the question returns', () => {
   const a = page.indexOf('let saidTimer'), b = page.indexOf('/* ── markdown', a);
   assert.ok(a > 0 && b > a, 'say and sayAsk are there');
   const mkEl = () => ({ children: [], className: '', textContent: '', type: '', append(...xs) { this.children.push(...xs); }, addEventListener(k, fn) { this['on' + k] = fn; } });
@@ -216,12 +217,13 @@ test('sayAsk stays until answered, and say() queues behind it instead of coverin
   let answered = '';
   g.sayAsk('目前帳號快用完，要準備接力嗎？', '下一個是公司', [['確認切換，先壓縮準備', true, () => { answered = 'yes'; }], ['稍後', false, () => { answered = 'later'; }]]);
   assert.strictEqual(said.className, 'on ask');
-  g.say('一般訊息');
-  assert.strictEqual(said.className, 'on ask', 'not covered by an ordinary message');
-  const acts = said.children.find((c) => c.className === 'said-acts');
+  g.say('一般訊息', false, 60000);
+  assert.strictEqual(said.textContent, '一般訊息', 'the message is shown, not queued behind the question');
+  said.onclick();   // the message goes (pressed away): the question comes back
+  assert.strictEqual(said.className, 'on ask', 'the question returns after the message');
+  const acts = said.children.filter((c) => c.className === 'said-acts').pop();
   acts.children[1].onclick();
   assert.strictEqual(answered, 'later');
-  assert.strictEqual(said.textContent, '一般訊息', 'the queued message is shown after the answer');
 });
 
 // the war room's account rows (2026-12-10): the queue joined with the month's per-account usage by acctKey
@@ -244,4 +246,69 @@ test('acctRows: queue order kept, unknown usage apart, an old month has no figur
   assert.strictEqual(clean.unknown, null, 'no unknown usage: no unknown row');
   const old = acctRows(queue, undefined);   // a month worked out before there were per-account figures
   assert.deepStrictEqual([old.known, old.rows.map((x) => x.usage), old.unknown], [false, [null, null, null], null], 'shown as —, never as 0');
+});
+
+// the unified relay queue (2026-12-11): the toast names the relay target and what confirming does, the
+// editor's move is a pure list operation, and the done words report handed/failed per conversation
+test('relay queue words: ask names the target, cross-provider says handoff, done reports failures', () => {
+  const a = page.indexOf('// Relay queue words'), b = page.indexOf('// The queue switcher', a);
+  assert.ok(a > 0 && b > a, 'the relay queue words are there');
+  const g = {};
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + '\n;this.queueMoved = queueMoved; this.relayAskText = relayAskText; this.relayDoneText = relayDoneText;', g);
+  const due = (provider, name) => ({ from: { provider: 'claude', name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider, name, status: '已安裝，額度未知', fullest: null } });
+  const cross = g.relayAskText(due('codex', 'Codex · Plus'));
+  assert.strictEqual(cross.title, '目前帳號快用完，要接力到「Codex · Plus」嗎？');
+  assert.strictEqual(cross.confirm, '確認切換，先交接對話');
+  assert.match(cross.msg, /交接摘要/);
+  assert.match(cross.msg, /已交接/);
+  const same = g.relayAskText({ from: { provider: 'claude', name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider: 'claude', name: 'Claude · 公司', fullest: { label: '5 小時', pct: 20 } } });
+  assert.strictEqual(same.title, '目前帳號快用完，要接力到「Claude · 公司」嗎？');
+  assert.strictEqual(same.confirm, '確認切換，先壓縮準備');
+  assert.match(same.msg, /壓縮/);
+  const done = g.relayDoneText({ kind: 'handoff', to: { provider: 'codex', name: 'Codex · Plus' }, result: { handed: [{ summaryKind: 'model' }, { summaryKind: 'fallback' }], failed: [{ title: '壞的' }] } });
+  assert.match(done, /已接力到「Codex · Plus」：交接了 2 個對話/);
+  assert.match(done, /1 個用自動摘要/);
+  assert.match(done, /1 個沒交接成功：「壞的」/);
+  const list = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  assert.deepStrictEqual(g.queueMoved(list, 'b', -1).map((i) => i.id), ['b', 'a', 'c']);
+  assert.deepStrictEqual(g.queueMoved(list, 'b', 1).map((i) => i.id), ['a', 'c', 'b']);
+  assert.deepStrictEqual(g.queueMoved(list, 'a', -1).map((i) => i.id), ['a', 'b', 'c'], 'the ends stay');
+  assert.deepStrictEqual(list.map((i) => i.id), ['a', 'b', 'c'], 'the list handed in is not changed');
+  // the editor and the one-line quota card are wired to the queue, not the old account list alone
+  // Copilot (2026-12-11): the exhausted toast names the target, cross back to Claude is a handoff
+  const ex = g.relayAskText({ from: { provider: 'copilot', name: 'Copilot · Free', exhausted: true, pct: null }, to: { provider: 'claude', name: 'Claude · 公司', fullest: { label: '5 小時', pct: 20 } } });
+  assert.strictEqual(ex.title, '「Copilot · Free」額度用完了，要接力到「Claude · 公司」嗎？');
+  assert.strictEqual(ex.confirm, '確認切換，先交接對話');
+  assert.match(ex.msg, /額度用完/);
+  assert.ok(!/null%/.test(ex.msg), 'no invented percentage for Copilot');
+  const toCp = g.relayAskText(due('copilot', 'Copilot · Free'));
+  assert.strictEqual(toCp.title, '目前帳號快用完，要接力到「Copilot · Free」嗎？');
+  assert.match(toCp.msg, /額度未知/);
+  assert.strictEqual(g.relayDoneText({ kind: 'switch', to: { provider: 'copilot', name: 'Copilot · Pro' }, result: {} }), '已接力到「Copilot · Pro」');
+  assert.ok(!page.includes('npm install'), 'no hand-written install command in the page');
+  assert.match(g.relayAskText(due('codex', 'Codex · Plus')).msg, /活著的對話/, 'the handoff words say 活著的對話, as the compact ones do');
+  for (const needle of ['接力佇列', '可加入佇列', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
+    "title: 'Copilot'", 'installHint', "['Copilot', 'term']", 'Copilot 工具白名單', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
+    assert.ok(page.includes(needle), 'page has: ' + needle);
+  }
+});
+
+// the new-conversation provider choice (2026-12-11): Claude / Codex / Copilot, the queue's
+// current item as the default, a hand pick winning over it
+test('home provider: queue position decides, hand pick wins, Copilot is a choice', () => {
+  const a = page.indexOf("let homeDraft"), b = page.indexOf('const provWord', a);
+  assert.ok(a > 0 && b > a, 'the home provider state is there');
+  const line = page.slice(b, page.indexOf('\n', b));
+  const g = { features: { defaultProvider: 'copilot' } };
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + line + '\n;this.homeProv = homeProv; this.provWord = provWord; this.pick = (v) => { homeProvider = v; };', g);
+  assert.strictEqual(g.homeProv(), 'copilot', 'queue sits on Copilot: new conversations are Copilot');
+  assert.strictEqual(g.provWord(g.homeProv()), 'Copilot');
+  g.pick('');
+  assert.strictEqual(g.homeProv(), '', 'hand-picked Claude wins');
+  g.pick('codex');
+  assert.strictEqual(g.provWord(g.homeProv()), 'Codex');
+  g.features.defaultProvider = 'claude'; g.pick(null);
+  assert.strictEqual(g.homeProv(), '');
 });

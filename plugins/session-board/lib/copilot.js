@@ -1,0 +1,145 @@
+'use strict';
+// Copilot as the third provider (2026-12-11, stage 3 of the cross-provider plan), free plan first:
+// nothing here assumes a paid plan and no model is ever chosen (--model is never passed), because
+// Copilot Free only auto-selects its model; a Pro sign-in simply gets whatever it would get anyway.
+//
+// Like Codex there is no resident process: one turn is one non-interactive run and the next turn
+// resumes the session (--resume=<id>). The prompt travels on stdin (piped input is non-interactive,
+// like -p), never argv: on Windows the npm install is copilot.cmd and runs through cmd.exe, whose
+// quoting would mangle a prompt - and a prompt is user text, not something to hand a shell.
+//
+// Verified 2026-12-11 against GitHub's docs (docs.github.com, Copilot CLI programmatic reference,
+// command reference, "Allowing and denying tool use", "Adding agent skills for GitHub Copilot CLI"):
+// --output-format=json emits JSONL, --resume=<id> continues a session, --no-ask-user stops it
+// pausing for input, and --allow-tool takes tool KINDS (shell / write / read / url / memory, or an
+// MCP server name), comma-separated; in a non-interactive run anything not pre-approved is denied.
+// The JSONL event envelope ({type, data}) and field spellings (session.start / data.sessionId,
+// assistant.message / data.content, tool.execution_start|complete, the final result record with
+// sessionId + exitCode) are NOT in the official docs - they come from independent write-ups of
+// real CLI output (1.0.x), so parsing below is defensive: unknown events show as a tool/status
+// line instead of vanishing, and usage that is not reported stays unknown, never invented.
+const Codex = require('./codex');   // the CLI search, spawn options, string cap and skills sync are shared (2026-12-11)
+
+const BIN = process.env.SESSION_BOARD_COPILOT || 'copilot';
+const INSTALL_HINT = '這台電腦還沒裝 Copilot CLI。安裝：npm install -g @github/copilot，裝好後在終端機打 copilot 登入（免費版也可以），再回來看板。';
+
+// Where the copilot executable is, or '' when it is not installed - Codex's PATH search, shared
+// (lib/codex.js findBin, including copilot.cmd on Windows; spawnOpts says it needs a shell).
+function findCopilot(env = process.env, platform = process.platform) { return Codex.findBin(BIN, env, platform); }
+const spawnOpts = Codex.spawnOpts;
+
+// Board permission mode -> the --allow-tool whitelist (2026-12-11). plan is the board's read-only
+// mode: reads only, and write/shell/url/memory denied outright (a deny beats any approval the user
+// saved in Copilot's own config, so plan stays read-only even on a machine set up loosely).
+// Every other mode - bypassPermissions included - gets read + write + shell and nothing more:
+// never --allow-all/--yolo/--allow-all-tools, so path verification stays on and URL fetching and
+// MCP servers are still denied in headless runs (not asking is not handing over the whole disk
+// and network, the same line the Codex sandbox mapping draws).
+function toolsFor(mode) {
+  return mode === 'plan'
+    ? ['--allow-tool=read', '--deny-tool=write,shell,url,memory']
+    : ['--allow-tool=read,write,shell'];
+}
+
+// One turn's argv; the prompt itself is stdin. No --model ever (free plan auto-selects, above).
+function argsFor(o = {}) {
+  const args = ['--output-format=json', '--no-ask-user'].concat(toolsFor(o.mode));
+  if (o.sessionId && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(String(o.sessionId))) args.push('--resume=' + o.sessionId);
+  return args;
+}
+
+// Is this error the quota running out (AI Credits / premium requests / rate limit), as opposed to
+// an ordinary failure? Copilot reports no quota figures the board can poll (the free plan's
+// monthly AI Credits total is not published), so the error event is the only signal there is -
+// matching is on the wording, kept narrow so a context-length or tool error does not cry relay.
+const QUOTA_RE = /ai credits|out of credits|credits (?:exhausted|insufficient|remaining)|insufficient (?:credits|quota)|quota (?:exceeded|reached|exhausted)|rate.?limit|usage limit|monthly limit|premium requests? (?:exhausted|used up|limit)|allowance (?:exceeded|exhausted)|billing (?:limit|quota)|額度(?:用完|不足|已滿)|用量(?:上限|用完)/i;
+const isQuotaError = (text) => QUOTA_RE.test(String(text || ''));
+
+const str = Codex.str;   // shared cap (lib/codex.js)
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+
+// Copilot's tool names -> the board's tool words (the page's icons/labels know the Claude ones).
+const TOOL_WORD = { bash: 'Bash', powershell: 'Bash', shell: 'Bash', view: 'Read', read: 'Read', edit: 'Edit', create: 'Write', write: 'Write', apply_patch: 'Edit', grep: 'Grep', rg: 'Grep', glob: 'Glob', web_fetch: 'WebFetch', web_search: 'WebSearch', skill: 'Skill', task: 'Task', ask_user: 'AskUserQuestion' };
+function toolText(name, a) {
+  if (!a || typeof a !== 'object') return '';
+  return str(a.command || a.path || a.file_path || a.pattern || a.query || a.url || a.description || a.prompt || a.name, 300);
+}
+
+// A Copilot JSONL event -> board events (assistant / tool / error / result / thinking), plus
+// {type:'session', sessionId} facts the caller records. `pending` joins a tool's start (name +
+// arguments) to its completion (result), so a tool is drawn once, with its outcome - the caller
+// keeps one Map per turn. Events the board has no use for are listed explicitly; anything else
+// unknown becomes a tool line named by its type, so a new CLI version's events are seen, not lost.
+const QUIET = new Set(['user.message', 'system.message', 'assistant.turn_end', 'assistant.message_delta', 'assistant.reasoning_delta', 'hook.start', 'hook.end', 'session.shutdown', 'session.truncation']);
+function normalize(e, pending = new Map()) {
+  if (!e || typeof e !== 'object' || typeof e.type !== 'string') return [];
+  const d = e.data && typeof e.data === 'object' ? e.data : {};
+  const sid = str(d.sessionId || e.sessionId, 80);
+  switch (e.type) {
+    case 'session.start':
+    case 'session.resume':
+      return sid ? [{ type: 'session', sessionId: sid, model: str(d.selectedModel || d.model, 60) }] : [];
+    case 'assistant.turn_start':
+    case 'assistant.reasoning':
+      return [{ type: 'thinking' }];
+    case 'assistant.message': {
+      const out = [];
+      if (str(d.content, 200000).trim()) out.push({ type: 'assistant', text: str(d.content, 200000) });
+      return out;
+    }
+    case 'tool.execution_start': {
+      const id = str(d.toolCallId || d.id, 80), name = str(d.toolName || d.name, 80);
+      if (id) pending.set(id, { name, args: d.arguments || d.args || {} });
+      return [];
+    }
+    case 'tool.execution_complete': {
+      const id = str(d.toolCallId || d.id, 80), was = pending.get(id) || {};
+      pending.delete(id);
+      const name = was.name || str(d.toolName || d.name, 80) || 'tool';
+      const res = d.result && typeof d.result === 'object' ? d.result : {};
+      const detail = str(typeof d.result === 'string' ? d.result : res.content || res.output || d.output || d.error, 2000).trim();
+      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, text: toolText(name, was.args), detail: d.success === false && detail ? detail : detail }];
+    }
+    case 'assistant.usage':   // per model call, when a CLI version lets it through (some filter it out)
+      return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0 }];
+    case 'session.error':
+    case 'assistant.error':
+    case 'error': {
+      const text = str(d.message || e.message || d.error, 1000) || 'Copilot 出錯了';
+      return [{ type: 'error', text, quotaExhausted: isQuotaError(text) }];
+    }
+    case 'result': {
+      // the final record: sessionId + exitCode, usage with premiumRequests on older CLIs; AI
+      // Credits figures, if a version reports them, are picked up defensively - absent is unknown
+      const u = (e.usage && typeof e.usage === 'object' ? e.usage : d.usage && typeof d.usage === 'object' ? d.usage : {});
+      const text = str(d.message || e.message || d.error, 1000);
+      const isError = (Number.isInteger(e.exitCode) && e.exitCode !== 0) || d.success === false;
+      return [{
+        type: 'result', isError: !!isError, text: isError ? text || '這一輪失敗了' : '',
+        sessionId: sid || undefined,
+        credits: num(u.aiCredits) ?? num(u.credits) ?? num(u.creditsUsed),
+        premiumRequests: num(u.premiumRequests),
+        quotaExhausted: isError && isQuotaError(text),
+      }];
+    }
+    default:
+      if (QUIET.has(e.type)) return [];
+      if (sid && e.type.startsWith('session.')) return [{ type: 'session', sessionId: sid }];
+      // subagent.*, session.info, session.model_change, kinds added later: one line, not silence
+      return [{ type: 'tool', useId: '', tool: str(e.type, 80), text: str(d.message || d.name || d.model || d.selectedModel, 300), detail: '' }];
+  }
+}
+
+// Skills (2026-12-11, verified against GitHub's "Adding agent skills" docs): Copilot reads
+// project skills from .github/skills, .claude/skills or .agents/skills in the repo - so a
+// project's .claude/skills already work untouched - and personal skills from ~/.copilot/skills
+// or ~/.agents/skills. The user's personal ~/.claude/skills and plugin skills are in neither
+// personal folder, so they are synced exactly as for Codex, into ~/.agents/skills: the one
+// personal folder both providers read, so one synced copy serves both instead of two copies
+// Copilot would see twice. Same rules as Codex's sync (lib/codex.js): only folders the sync
+// created are overwritten, ${CLAUDE_PLUGIN_ROOT} is resolved, failure only ever reports.
+function syncSkills(homeDir) {
+  return Codex.syncSkills(homeDir);
+}
+
+module.exports = { BIN, INSTALL_HINT, findCopilot, spawnOpts, toolsFor, argsFor, normalize, isQuotaError, syncSkills };

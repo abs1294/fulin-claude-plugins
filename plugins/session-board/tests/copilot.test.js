@@ -1,0 +1,248 @@
+'use strict';
+// node --test plugins/session-board/tests/copilot.test.js
+// Copilot conversations (2026-12-11, stage 3): the adapter's tool whitelist and
+// event normalization, and whole turns through Channels with a fake copilot
+// process emitting JSONL in the documented envelope ({type, data}).
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { tmpDir } = require('./_tmp');
+const { fakeCli, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
+const Copilot = require('../lib/copilot');
+const { Channels } = require('../lib/chat');
+
+const made = [];
+const tmp = () => { const d = tmpDir('session-board-copilot-'); made.push(d); return d; };
+test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
+
+test('tool whitelist: plan is read-only with denies, everything else read+write+shell, never allow-all', () => {
+  assert.deepStrictEqual(Copilot.toolsFor('plan'), ['--allow-tool=read', '--deny-tool=write,shell,url,memory']);
+  for (const m of ['default', 'acceptEdits', 'auto', 'bypassPermissions', '']) {
+    assert.deepStrictEqual(Copilot.toolsFor(m), ['--allow-tool=read,write,shell']);
+  }
+  for (const m of ['plan', 'default', 'bypassPermissions']) {
+    const args = Copilot.argsFor({ mode: m, sessionId: 's-1' });
+    assert.ok(!args.some((a) => /allow-all|yolo/.test(a)), 'never blanket permissions');
+    assert.ok(!args.some((a) => a.startsWith('--model')), 'no model chosen: the free plan auto-selects');
+  }
+});
+
+test('args: json output, no-ask-user, resume by id, prompt on stdin', () => {
+  assert.deepStrictEqual(Copilot.argsFor({}),
+    ['--output-format=json', '--no-ask-user', '--allow-tool=read,write,shell']);
+  assert.deepStrictEqual(Copilot.argsFor({ sessionId: 'abc-123', mode: 'plan' }).slice(-1), ['--resume=abc-123']);
+  assert.ok(!Copilot.argsFor({ sessionId: '--yolo' }).some((a) => a.includes('yolo')), 'a session id is never an option');
+});
+
+test('normalize: session, message, tool start+complete joined, result, unknown kinds shown', () => {
+  const pending = new Map();
+  assert.deepStrictEqual(Copilot.normalize({ type: 'session.start', data: { sessionId: 's-9', selectedModel: 'auto' } }, pending),
+    [{ type: 'session', sessionId: 's-9', model: 'auto' }]);
+  assert.deepStrictEqual(Copilot.normalize({ type: 'assistant.turn_start', data: {} }, pending), [{ type: 'thinking' }]);
+  assert.deepStrictEqual(Copilot.normalize({ type: 'assistant.message', data: { content: '好了' } }, pending),
+    [{ type: 'assistant', text: '好了' }]);
+  assert.deepStrictEqual(Copilot.normalize({ type: 'assistant.message', data: { content: '', toolRequests: [{ name: 'bash' }] } }, pending), []);
+  assert.deepStrictEqual(Copilot.normalize({ type: 'tool.execution_start', data: { toolCallId: 't1', toolName: 'bash', arguments: { command: 'ls' } } }, pending), []);
+  const tool = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 't1', success: true, result: { content: 'a.txt' } } }, pending);
+  assert.deepStrictEqual(tool, [{ type: 'tool', useId: 't1', tool: 'Bash', text: 'ls', detail: 'a.txt' }]);
+  const edit = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 't2', toolName: 'edit', success: false, result: { content: 'denied' } } }, pending);
+  assert.strictEqual(edit[0].tool, 'Edit');
+  // usage absent is unknown (null), never zero-filled as if measured
+  const done = Copilot.normalize({ type: 'result', sessionId: 's-9', exitCode: 0, usage: {} }, pending);
+  assert.deepStrictEqual([done[0].isError, done[0].credits, done[0].premiumRequests, done[0].sessionId], [false, null, null, 's-9']);
+  const credited = Copilot.normalize({ type: 'result', sessionId: 's-9', exitCode: 0, usage: { premiumRequests: 2 } }, pending);
+  assert.strictEqual(credited[0].premiumRequests, 2);
+  // unknown events do not vanish; known noise does
+  assert.strictEqual(Copilot.normalize({ type: 'subagent.started', data: { name: 'explore' } }, pending)[0].tool, 'subagent.started');
+  assert.deepStrictEqual(Copilot.normalize({ type: 'user.message', data: { content: 'x' } }, pending), []);
+  assert.deepStrictEqual(Copilot.normalize(null, pending), []);
+});
+
+test('quota errors are told from ordinary failures', () => {
+  for (const t of ['You have exhausted your AI Credits for this month', 'quota exceeded', 'Rate limit reached', 'insufficient credits', '額度用完了']) {
+    assert.strictEqual(Copilot.isQuotaError(t), true, t);
+    assert.strictEqual(Copilot.normalize({ type: 'session.error', data: { message: t } })[0].quotaExhausted, true, t);
+  }
+  for (const t of ['context length exceeded', 'tool bash failed with exit code 1', 'network timeout', '']) {
+    assert.strictEqual(Copilot.isQuotaError(t), false, t);
+  }
+  const failed = Copilot.normalize({ type: 'result', sessionId: 's-1', exitCode: 1, data: { message: 'AI Credits exhausted' } });
+  assert.deepStrictEqual([failed[0].isError, failed[0].quotaExhausted], [true, true]);
+});
+
+test('findCopilot: PATH search, .cmd on Windows, missing is empty', () => {
+  const d = tmp();
+  fs.writeFileSync(path.join(d, 'copilot'), '#!/bin/sh\n');
+  assert.strictEqual(Copilot.findCopilot({ PATH: d }, 'linux'), path.join(d, 'copilot'));
+  assert.strictEqual(Copilot.findCopilot({ PATH: path.join(d, 'nope') }, 'linux'), '');
+  fs.writeFileSync(path.join(d, 'copilot.cmd'), '@echo off\n');
+  assert.strictEqual(Copilot.findCopilot({ PATH: d }, 'win32'), path.join(d, 'copilot.cmd'));
+  assert.deepStrictEqual(Copilot.spawnOpts('C:\\x\\copilot.cmd'), { shell: true });
+  assert.deepStrictEqual(Copilot.spawnOpts('/usr/bin/copilot'), {});
+});
+
+test('syncSkills: personal + plugin skills land in ~/.agents/skills (Copilot reads it), unmarked kept', () => {
+  const home = tmp();
+  const mk = (p, body) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
+  mk(path.join(home, '.claude', 'skills', 'mine', 'SKILL.md'), '---\nname: mine\n---\nrun ${CLAUDE_PLUGIN_ROOT}/x.sh');
+  mk(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'hand-written, keep me');
+  const r = Copilot.syncSkills(home);
+  assert.deepStrictEqual(r.skipped, ['mine']);
+  assert.strictEqual(fs.readFileSync(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'utf8'), 'hand-written, keep me');
+});
+
+// A fake copilot: tests/_fake.js fakeCli, playing the given JSONL lines and exiting.
+const fakeCopilot = (script) => fakeCli(script, 5252);
+
+test('a copilot conversation: first turn makes the session, second resumes it, usage unknown, log kept', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCopilot((p, n) => {
+    if (n === 1) lines(p, [
+      { type: 'session.start', data: { sessionId: 'cp-1', selectedModel: 'auto-model' } },
+      { type: 'assistant.turn_start', data: {} },
+      { type: 'tool.execution_start', data: { toolCallId: 't1', toolName: 'view', arguments: { path: 'a.js' } } },
+      { type: 'tool.execution_complete', data: { toolCallId: 't1', success: true, result: { content: 'code' } } },
+      { type: 'assistant.message', data: { content: '第一答' } },
+      { type: 'result', sessionId: 'cp-1', exitCode: 0, usage: {} },
+    ]);
+    else lines(p, [
+      { type: 'session.resume', data: { sessionId: 'cp-1' } },
+      { type: 'assistant.message', data: { content: '第二答' } },
+      { type: 'result', sessionId: 'cp-1', exitCode: 0, usage: { premiumRequests: 1 } },
+    ]);
+    p.emit('exit', 0);
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'copilot' });
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  assert.strictEqual(ch.isEmpty(c), true);
+  assert.deepStrictEqual(ch.send(c.sessionId, '第一問', undefined, '', undefined, { yours: true }), { ok: true, queued: false, mid: false });
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(fake.calls[0].input, '第一問', 'the prompt travels on stdin, not argv');
+  assert.ok(!fake.calls[0].args.some((a) => a.startsWith('--resume')));
+  assert.strictEqual(c.copilotSessionId, 'cp-1');
+  assert.strictEqual(c.modelSeen, 'auto-model');
+  assert.strictEqual(ch.status(c), 'idle');
+  assert.deepStrictEqual(c.log.map((x) => [x.role, x.text]), [['user', '第一問'], ['tool', 'a.js'], ['assistant', '第一答']]);
+  assert.deepStrictEqual(c.copilotUsage, { turns: 1, credits: null, premiumRequests: null, input: 0, output: 0 }, 'no figures reported: unknown, not zero');
+  assert.ok(seen.some((e) => e.type === 'result' && e.copilotUsage && e.copilotUsage.credits === null));
+
+  assert.strictEqual(ch.send(c.sessionId, '第二問').ok, true);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fake.calls[1].args.includes('--resume=cp-1'), 'the second turn resumes the session');
+  assert.strictEqual(c.copilotUsage.turns, 2);
+  assert.strictEqual(c.copilotUsage.premiumRequests, 1);
+
+  // ask(): one turn, reply as text - what a handoff summary is made of
+  assert.strictEqual(await ch.ask(c.sessionId, '摘要呢'), '第二答');
+
+  // survives a board restart: provider, session, log, usage all read back
+  const ch2 = new Channels(file, { spawn: fake.spawn, copilotBin: () => '/fake/copilot', homeDir: d });
+  const c2 = ch2.get(c.sessionId);
+  assert.strictEqual(c2.provider, 'copilot');
+  assert.strictEqual(c2.copilotSessionId, 'cp-1');
+  assert.strictEqual(c2.copilotUsage.turns, 3);
+  assert.strictEqual(ch2.isEmpty(c2), false);
+  ch.shutdown(); ch2.shutdown();
+});
+
+test('copilot not installed, pictures, queue while busy, stop, and a quota error reaching the board', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const noBin = new Channels(file, { spawn: () => { throw new Error('no'); }, copilotBin: () => '', homeDir: d });
+  const c0 = noBin.create(d, undefined, { provider: 'copilot' });
+  const r0 = noBin.send(c0.sessionId, 'hi');
+  assert.strictEqual(r0.ok, false); assert.match(r0.error, /npm install -g @github\/copilot/);
+  noBin.shutdown();
+
+  let release;
+  const quotaSeen = [];
+  const fake = fakeCopilot((p, n) => {
+    if (n === 1) { release = () => { lines(p, [{ type: 'session.start', data: { sessionId: 'cp-2' } }, { type: 'result', sessionId: 'cp-2', exitCode: 0 }]); p.emit('exit', 0); }; return; }
+    lines(p, [
+      { type: 'session.error', data: { message: 'You have exhausted your AI Credits' } },
+      { type: 'result', sessionId: 'cp-2', exitCode: 1, data: { message: 'You have exhausted your AI Credits' } },
+    ]);
+    p.emit('exit', 1);
+  });
+  const ch = new Channels(file, {
+    spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d,
+    onQuotaExhausted: (conv, text) => quotaSeen.push([conv.provider, text]),
+  });
+  const c = ch.create(d, undefined, { provider: 'copilot' });
+  assert.match(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).error, /不支援傳圖片/);
+  assert.strictEqual(ch.send(c.sessionId, '一').ok, true);
+  await new Promise((r) => setImmediate(r));
+  const q = ch.send(c.sessionId, '二');   // while busy: queued by the board, sent as the next turn
+  assert.strictEqual(q.queued, true);
+  release();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(fake.calls.length, 2);
+  assert.strictEqual(fake.calls[1].input, '二');
+  assert.ok(c.log.some((x) => x.role === 'error' && /AI Credits/.test(x.text)), 'the quota error is in the log');
+  assert.ok(quotaSeen.length >= 1 && quotaSeen[0][0] === 'copilot', 'the board is told the quota ran out');
+  assert.strictEqual(ch.status(c), 'idle');
+
+  // stop kills the turn and drops what was queued
+  const fake2 = fakeCopilot(() => {});
+  const ch3 = new Channels(path.join(d, 'c3.json'), { spawn: fake2.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d });
+  const c3 = ch3.create(d, undefined, { provider: 'copilot' });
+  ch3.send(c3.sessionId, '跑很久');
+  await new Promise((r) => setImmediate(r));
+  ch3.send(c3.sessionId, '排隊的');
+  assert.strictEqual(ch3.stop(c3.sessionId), true);
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(fake2.calls.length, 1, 'queued message did not go after stop');
+  ch.shutdown(); ch3.shutdown();
+});
+
+test('handoff both ways: Copilot -> Codex and Codex -> Copilot carry a summary', async () => {
+  const Handoff = require('../lib/handoff');
+  const d = tmp(), file = path.join(d, 'channels.json');
+  // one fake CLI for both, told apart by the binary it was spawned as (tests/_fake.js, 2026-12-11);
+  // its calls are recorded as each turn is spawned, so what was sent can be read straight after
+  const fake = fakeCli((p, n, call) => {
+    const who = String(call.bin).includes('copilot') ? 'copilot' : 'codex';
+    const summary = call.input.includes('交接摘要') && call.input.includes('請只回覆');
+    if (who === 'copilot') lines(p, [
+      { type: 'session.start', data: { sessionId: 'cp-h' } },
+      { type: 'assistant.message', data: { content: summary ? '交接摘要：Copilot 做到一半' : 'Copilot 接到了' } },
+      { type: 'result', sessionId: 'cp-h', exitCode: 0 },
+    ]);
+    else lines(p, [
+      { type: 'thread.started', thread_id: 'th-h' },
+      { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: summary ? '交接摘要：Codex 做到一半' : 'Codex 接到了' } },
+      { type: 'turn.completed', usage: {} },
+    ]);
+    p.emit('exit', 0);
+  }, 6000);
+  const inputs = (who) => fake.calls.filter((c) => String(c.bin).includes(who)).map((c) => c.input).join('\n');
+  const ch = new Channels(file, {
+    spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync,
+    codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d,
+  });
+  const cp = ch.create(d, undefined, { provider: 'copilot', title: 'Copilot 的事' });
+  ch.send(cp.sessionId, '開始做');
+  await new Promise((r) => setImmediate(r));
+  const r1 = await Handoff.handoffLive({
+    channels: ch, summarize: (conv) => ch.ask(conv.sessionId, Handoff.SUMMARY_PROMPT),
+    recentOf: (conv) => conv.log || [],
+  }, { toProvider: 'codex', fromProvider: 'copilot', fromWord: 'Copilot', toWord: 'Codex', pollMs: 1 });
+  assert.deepStrictEqual([r1.handed.length, r1.failed.length], [1, 0]);
+  assert.match(inputs('codex'), /交接摘要：Copilot 做到一半/, 'the Codex continuation got the Copilot summary');
+  assert.strictEqual(cp.handedOff.toProvider, 'codex');
+
+  const cx = ch.create(d, undefined, { provider: 'codex', title: 'Codex 的事' });
+  ch.send(cx.sessionId, '開始做');
+  await new Promise((r) => setImmediate(r));
+  const r2 = await Handoff.handoffLive({
+    channels: ch, summarize: (conv) => ch.ask(conv.sessionId, Handoff.SUMMARY_PROMPT),
+    recentOf: (conv) => conv.log || [],
+  }, { toProvider: 'copilot', fromProvider: 'codex', fromWord: 'Codex', toWord: 'Copilot', pollMs: 1 });
+  assert.strictEqual(r2.failed.length, 0);
+  assert.ok(r2.handed.some((h) => h.sid === cx.sessionId), 'the Codex conversation was handed over');
+  assert.match(inputs('copilot'), /交接摘要：Codex 做到一半/, 'the Copilot continuation got the Codex summary');
+  assert.strictEqual(ch.get(r2.handed.find((h) => h.sid === cx.sessionId).toSessionId).provider, 'copilot');
+  ch.shutdown();
+});

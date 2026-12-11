@@ -88,6 +88,8 @@ const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是
   + '只要看板開著就會跑，不用叫使用者別關 Claude Code；時間到時看板沒開，那一次就不會跑。排程每次執行都是一輪對話，會用到 token。';
 // (a call the auto mode classifier refused: told by lib/history.js DENIED)
 const { DENIED } = require('./history');
+const Codex = require('./codex');   // the second provider (2026-12-11): one exec run per turn, no resident process
+const Copilot = require('./copilot');   // the third provider (2026-12-11): the same one-run-per-turn shape, free plan first
 
 class Channels {
   constructor(file, opts = {}) {
@@ -128,6 +130,16 @@ class Channels {
     // ... whether it is to run without asking (a member of a collaboration that does, as long as that is under way): asked
     // at every start, wherever it came onto the board from; and told when one goes on under another id (onMoved).
     this.mustBypass = opts.mustBypass || (() => false);
+    // Codex conversations (provider: 'codex'): where the executable is ('' = not installed, asked again
+    // at every send so installing it needs no board restart), and the skills sync run before a turn.
+    this.codexBin = opts.codexBin || (() => Codex.findCodex());
+    this.codexSync = opts.codexSync || (() => Codex.syncSkills(this.homeDir));
+    // Copilot conversations (provider: 'copilot', 2026-12-11): the same, plus who is told when a
+    // turn ends on the quota running out - the board turns that into the relay reminder, since
+    // Copilot has no quota figures to poll (lib/copilot.js isQuotaError).
+    this.copilotBin = opts.copilotBin || (() => Copilot.findCopilot());
+    this.copilotSync = opts.copilotSync || (() => Copilot.syncSkills(this.homeDir));
+    this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
     this.onMoved = null;
     this.timer = setInterval(() => this._reap(), 60000);
     if (this.timer.unref) this.timer.unref();
@@ -158,6 +170,15 @@ class Channels {
       draft: c.draft || undefined, stash: c.stash || undefined, held: c.held && Object.keys(c.held).length ? c.held : undefined,   // what you typed in its box and have not sent (setDraft)
       // what was sent and is not in the transcript yet, and what Claude never took in (_track, _settle); no pictures
       said: c.said && c.said.length ? c.said.map(bare) : undefined, unsent: c.unsent && c.unsent.length ? c.unsent.map(bare) : undefined,
+      // a Codex conversation (2026-12-11): its provider, the thread to resume, the messages the board
+      // itself keeps (there is no Claude transcript to read back), and its token usage so far
+      provider: c.provider || undefined, threadId: c.threadId || undefined,
+      log: c.log && c.log.length ? c.log.slice(-400) : undefined, codexUsage: c.codexUsage || undefined,
+      copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined,   // a Copilot conversation's session to resume, and its usage (credits unknown unless reported)
+      // a cross-provider handoff (lib/handoff.js, 2026-12-11): the original is marked handed off (and to
+      // which continuation), the continuation remembers where it came from - both shown in the list, both
+      // kept across a restart so a handed-off conversation is not handed off again
+      handedOff: c.handedOff || undefined, handedFrom: c.handedFrom || undefined,
     }));
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
@@ -206,8 +227,10 @@ class Channels {
   get(sid) { return this.map.get(sid) || null; }
   list() { return [...this.map.values()]; }
 
-  create(cwd, sessionId) {
-    const c = this._wrap({ sessionId: sessionId || crypto.randomUUID(), cwd });
+  create(cwd, sessionId, opts = {}) {
+    const c = this._wrap({ sessionId: sessionId || crypto.randomUUID(), cwd, provider: opts.provider === 'codex' || opts.provider === 'copilot' ? opts.provider : undefined,
+      title: typeof opts.title === 'string' ? opts.title.slice(0, 120) : undefined,
+      handedFrom: opts.handedFrom && typeof opts.handedFrom === 'object' ? opts.handedFrom : undefined });
     this.map.set(c.sessionId, c);
     this._save();
     return c;
@@ -265,6 +288,7 @@ class Channels {
   // a message typed in its box, and the message went with it).
   isEmpty(c) {
     if (c.title || c.draft || c.stash || this.held(c) || (c.unsent && c.unsent.length) || c.proc || c.lastResultAt || c.pending.size || c.tasks.size || (c.shellNotes && c.shellNotes.length)) return false;
+    if (c.provider === 'codex' || c.provider === 'copilot') return !(c.threadId || c.copilotSessionId) && !(c.log && c.log.length);   // no transcript of its own: the board's log is the record
     return !this.transcriptOf(c.sessionId, c.cwd);
   }
 
@@ -430,6 +454,52 @@ class Channels {
     if (c && c.lastSeenAt < c.lastResultAt) { c.lastSeenAt = Date.now(); this._save(); }
   }
 
+  // The original of a cross-provider handoff stays on the board, marked (lib/handoff.js, 2026-12-11):
+  // nothing is deleted, and the mark is what stops it being handed over a second time.
+  markHandedOff(sid, info) {
+    const c = this.map.get(sid); if (!c) return false;
+    c.handedOff = { toProvider: String(info && info.toProvider || ''), toSessionId: String(info && info.toSessionId || ''), at: (info && info.at) || Date.now(), summaryKind: String(info && info.summaryKind || '') };
+    this._save();
+    this._emit(c, { type: 'state', status: this.status(c) });
+    return true;
+  }
+
+  // One turn, asked by the board itself, with the reply handed back as text (2026-12-11: the handoff
+  // summary the old provider writes). Only at a turn boundary - a busy conversation's reply would be that
+  // turn's, not this question's - and bounded, so a stuck turn rejects instead of holding a relay for ever.
+  // The turn is a real one in the conversation (it shows there, and costs what a turn costs): hiding it
+  // would make the original's history lie about what was asked of it.
+  ask(sid, text, o = {}) {
+    const c = this.map.get(sid);
+    if (!c) return Promise.reject(new Error('no such channel'));
+    if (c.proc && (this.status(c) === 'busy' || c.pending.size)) return Promise.reject(new Error('這一輪還沒結束'));
+    const timeoutMs = o.timeoutMs === undefined ? 5 * 60000 : o.timeoutMs;
+    return new Promise((resolve, reject) => {
+      const parts = [];
+      let settled = false;
+      const res = {
+        write: (line) => {
+          let ev; try { ev = JSON.parse(String(line).replace(/^data: /, '')); } catch (e) { return; }
+          if (ev.type === 'assistant' && ev.text) parts.push(ev.text);
+          else if (ev.type === 'result') finish(ev.isError ? new Error(ev.text || '這一輪失敗了') : null);
+          else if (ev.type === 'error' && !parts.length) finish(new Error(ev.text || '出錯了'));
+        },
+        on: () => {},
+      };
+      const timer = setTimeout(() => finish(new Error('等太久了')), timeoutMs);
+      if (timer.unref) timer.unref();
+      const finish = (err) => {
+        if (settled) return; settled = true;
+        clearTimeout(timer);
+        c.listeners.delete(res);
+        if (err) reject(err); else resolve(parts.join('\n\n').trim());
+      };
+      c.listeners.add(res);
+      const sent = this.send(sid, text, undefined, '', '', {});
+      if (!sent.ok) finish(new Error(sent.error || '送不出去'));
+    });
+  }
+
   _emit(c, ev) {
     const line = 'data: ' + JSON.stringify(ev) + '\n\n';
     for (const res of c.listeners) { try { res.write(line); } catch (e) {} }
@@ -449,7 +519,9 @@ class Channels {
 
   _setState(c, state) {
     // a change of permission mode asked for while it was busy (setBypass): the process is ended once the turn is over
-    if (state === 'idle' && c.restartWhenIdle && c.proc && !c.pending.size) {
+    // (not while it has background work running - a subagent, a command: ending the process would lose it; it is ended
+    // at the turn after that work is over - review 2026-12-10)
+    if (state === 'idle' && c.restartWhenIdle && c.proc && !c.pending.size && !(c.tasks && c.tasks.size)) {
       c.restartWhenIdle = false; const p = c.proc; c.proc = null; this._endedByHand(c); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} state = 'off';
     }
     if (c.state !== state) { c.state = state; c.changedAt = Date.now(); }
@@ -751,6 +823,8 @@ class Channels {
     const notesWith = o.yours && Array.isArray(c.shellNotes) && c.shellNotes.length ? c.shellNotes : null;
     if (notesWith) text = require('./shell').noteText(notesWith) + '\n' + String(text || '');
     const imgs = Array.isArray(images) && images.length ? images : null;
+    // Codex/Copilot runs take no picture blocks the way Claude does (2026-12-11): refused with a reason, not dropped
+    if ((c.provider === 'codex' || c.provider === 'copilot') && imgs) return { ok: false, error: (c.provider === 'codex' ? 'Codex' : 'Copilot') + ' 對話還不支援傳圖片，先用文字說明，或把圖片存成檔案告訴它路徑' };
     // A message can be sent at any time, and it is handed to Claude Code at once - also while Claude is working, and
     // while an approval or a question is open. Claude Code takes it in as soon as the action in hand is done, in the
     // SAME turn: it does not wait for the turn to end. Measured 2026-11-16 on 2.1.325: a message written while the
@@ -762,7 +836,7 @@ class Channels {
     const mid = !!c.proc && (c.state === 'busy' || c.pending.size > 0);
     const r = this._deliver(c, text, imgs, !!o.yours);
     if (r.ok && notesWith) { const went = new Set(notesWith.map((x) => x.id)); const left = (Array.isArray(c.shellNotes) ? c.shellNotes : []).filter((x) => !went.has(x.id)); if (left.length !== (c.shellNotes || []).length) { c.shellNotes = left; this._shellChanged(c); } }   // (only those that went)
-    if (r.ok) this._track(c, said, String(text || ''), imgs, mid);
+    if (r.ok && c.provider !== 'codex' && c.provider !== 'copilot') this._track(c, said, String(text || ''), imgs, mid);   // codex: the log below is the record, no transcript to settle against
     // Every page showing this conversation is told what was said, whoever said it: a message sent by the board itself (a
     // room's 處理, an approval, a schedule, a message from another session) was not shown until the transcript was read
     // again - the conversation stood empty under its first reply (asked 2026-11-21)
@@ -771,13 +845,14 @@ class Channels {
   }
 
   _deliver(c, text, images, yours) {
+    if (c.provider === 'codex' || c.provider === 'copilot') return this._turnDeliver(c, text, yours);
     // Lazy account switch (2026-12-10): the board's account changed while this process was running under the
     // old one. An idle process is ended now and this message starts it under the new account (the same
     // session resumed - the transcripts are shared between profiles); a busy one finishes its turn under the
     // old account and is ended at the turn's end, so the NEXT message is the new account's. A conversation
     // never spoken to again is never restarted, and never pays to rebuild its prompt cache.
     if (c.proc && c.accountId && c.accountId !== this.accountEnv().id) {
-      if (c.state === 'busy' || c.pending.size) c.restartWhenIdle = true;
+      if (c.state === 'busy' || c.pending.size || (c.tasks && c.tasks.size)) c.restartWhenIdle = true;
       else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} try { p.kill(); } catch (e) {} this._setState(c, 'off'); }
     }
     if (!c.proc) {
@@ -793,6 +868,121 @@ class Channels {
     this._setState(c, 'busy');
     this._save();
     return { ok: true, queued: false };
+  }
+
+  // ── Codex / Copilot conversations (2026-12-11) ──
+  // One process per turn, for both: a message sent while a turn runs waits in the board's own
+  // queue (neither CLI has a mid-turn inbox to merge into, unlike Claude) and goes as the next
+  // turn when this one ends. What differs per provider is only the adapter row below - where the
+  // executable is, how a turn's argv is built, how its JSONL events normalize, and which field
+  // holds the id to resume - so the turn machinery itself is written once.
+  _adapter(c) {
+    if (c.provider === 'copilot') return {
+      word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(), hint: Copilot.INSTALL_HINT,
+      args: (mode) => Copilot.argsFor({ sessionId: c.copilotSessionId, mode }),
+      normalize: (e, pending) => Copilot.normalize(e, pending), spawnOpts: Copilot.spawnOpts, idField: 'copilotSessionId',
+    };
+    return {
+      word: 'Codex', bin: () => this.codexBin(), sync: () => this.codexSync(), hint: Codex.INSTALL_HINT,
+      args: (mode) => Codex.argsFor({ threadId: c.threadId, sandbox: Codex.sandboxFor(mode), model: c.model, effort: c.effort }),
+      normalize: (e) => Codex.normalize(e), spawnOpts: Codex.spawnOpts, idField: 'threadId',
+    };
+  }
+  _turnLog(c, item) {
+    if (!Array.isArray(c.log)) c.log = [];
+    c.log.push(Object.assign({ id: crypto.randomUUID(), ts: Date.now() }, item));
+    if (c.log.length > 400) c.log = c.log.slice(-400);
+  }
+  _turnDeliver(c, text, yours) {
+    const ad = this._adapter(c), bin = ad.bin();
+    if (!bin) return { ok: false, error: ad.hint };
+    if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
+    this._turnLog(c, { role: 'user', text: String(text) });
+    if (yours) c.draft = '';
+    c.lastActivity = Date.now();
+    if (c.proc) { (c.turnQueue = c.turnQueue || []).push(String(text)); this._save(); return { ok: true, queued: true }; }
+    this._turnRun(c, bin, String(text));
+    this._save();
+    return { ok: true, queued: false };
+  }
+  _turnRun(c, bin, text) {
+    const ad = this._adapter(c);
+    // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
+    try {
+      const r = ad.sync();
+      const note = r && r.errors && r.errors.length ? 'skills 同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '），這次先照常進行' : '';
+      if (note && c.syncNote !== note) { c.syncNote = note; this._emit(c, { type: 'error', text: note }); }
+    } catch (e) {}
+    const mode = this.bypasses(c) ? 'bypassPermissions' : c.mode || '';
+    let p;
+    try { p = this.spawn(bin, ad.args(mode), Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }, ad.spawnOpts(bin))); }
+    catch (e) { this._emit(c, { type: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) }); this._setState(c, 'off'); return; }
+    c.proc = p; c.stderr = ''; c.procAt = Date.now();
+    this._setState(c, 'busy');
+    let buf = '', sawResult = false;
+    const pending = new Map();   // a tool's start joined to its completion (Copilot; Codex ignores it)
+    const quota = (text) => { if (this.onQuotaExhausted) { try { this.onQuotaExhausted(c, text); } catch (e) {} } };
+    const onEvent = (e) => {
+      for (const ev of ad.normalize(e, pending)) {
+        if (ev.type === 'thread' || ev.type === 'session') { if (c[ad.idField] !== (ev.threadId || ev.sessionId)) { c[ad.idField] = ev.threadId || ev.sessionId; this._save(); } if (ev.model) c.modelSeen = ev.model; continue; }
+        if (ev.type === 'usage') {   // Copilot per-call tokens, when reported: counted, never invented
+          const u = c.copilotUsage = c.copilotUsage || { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
+          u.input += ev.input || 0; u.output += ev.output || 0; continue;
+        }
+        if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
+        else if (ev.type === 'tool') this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
+        else if (ev.type === 'error') { this._turnLog(c, { role: 'error', text: ev.text }); if (ev.quotaExhausted) quota(ev.text); }
+        else if (ev.type === 'result') {
+          sawResult = true;
+          if (ev.sessionId && c[ad.idField] !== ev.sessionId) { c[ad.idField] = ev.sessionId; }
+          if (c.provider === 'codex' && ev.usage) {
+            const u = c.codexUsage = c.codexUsage || { input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 };
+            u.input += ev.usage.input; u.cached += ev.usage.cached; u.output += ev.usage.output; u.reasoning += ev.usage.reasoning; u.turns++;
+            ev.codexUsage = Object.assign({}, u);
+          }
+          if (c.provider === 'copilot') {
+            // credits/premiumRequests stay null (shown as unknown) until a run actually reports
+            // a number - the free plan's allowance is not published, so nothing is estimated
+            const u = c.copilotUsage = c.copilotUsage || { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
+            u.turns++;
+            if (typeof ev.credits === 'number') u.credits = (u.credits || 0) + ev.credits;
+            if (typeof ev.premiumRequests === 'number') u.premiumRequests = (u.premiumRequests || 0) + ev.premiumRequests;
+            ev.copilotUsage = Object.assign({}, u);
+            if (ev.quotaExhausted) quota(ev.text);
+          }
+          if (ev.isError && ev.text) this._turnLog(c, { role: 'error', text: ev.text });
+          if (!ev.isError) c.lastResultAt = Date.now();
+        }
+        this._emit(c, ev);
+      }
+    };
+    p.stdout.on('data', (d) => {
+      if (c.proc !== p) return;
+      buf += d; let k;
+      while ((k = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) { try { onEvent(JSON.parse(line)); } catch (x) {} } }
+    });
+    p.stderr.on('data', (d) => { if (c.proc === p) c.stderr = (c.stderr + d).slice(-2000); });
+    const finish = (errText) => {
+      if (c.proc !== p) return;
+      c.proc = null;
+      // a quota error that only reached stderr (no JSONL error event): still the relay signal
+      if (c.provider === 'copilot' && errText && Copilot.isQuotaError(errText)) quota(errText);
+      if (errText) { this._turnLog(c, { role: 'error', text: errText }); this._emit(c, { type: 'error', text: errText }); }
+      if (!sawResult) this._emit(c, { type: 'result', isError: !!errText, text: errText || '' });
+      this._setState(c, 'off');
+      this._save();
+      const next = c.turnQueue && c.turnQueue.shift();
+      if (next !== undefined && this.map.get(c.sessionId) === c) { const b2 = ad.bin(); if (b2) this._turnRun(c, b2, next); }
+    };
+    p.on('error', (e) => finish(e && e.code === 'ENOENT' ? ad.hint : '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300)));
+    p.on('exit', (code) => {
+      if (Number.isInteger(p.pid)) this.deadPids.add(p.pid);
+      // Copilot exits nonzero when interrupted or the reply is empty; a result record already
+      // said how the turn ended, so only a death with no result is reported here
+      finish(code && !sawResult ? ad.word + ' 這一輪中途結束了（結束碼 ' + code + '）。' + (c.stderr ? '最後的錯誤輸出：' + c.stderr.trim().slice(-400) : '') : '');
+    });
+    p.stdin.on('error', () => {});
+    try { p.stdin.end(text); } catch (e) {}
   }
 
   // answers: for a question form, {question text: chosen label(s) or typed text}.
@@ -865,6 +1055,7 @@ class Channels {
     this._endedByHand(c);
     const p = c.proc;
     c.proc = null;
+    c.turnQueue = [];   // stopped: what waited for the next Codex/Copilot turn does not go by itself (the old codexQueue field went with the rename, 2026-12-11)
     c.pending.clear();
     if (c.tasks.size) { c.tasks.clear(); this._emit(c, { type: 'tasks', tasks: [] }); }
     this._settleSoon(c, p);
@@ -1091,7 +1282,7 @@ class Channels {
   // A command of the board's own to an idle process (/rename): your draft, what you ran with "!" and what is unread are left
   // as they are, and its result is no reply.
   quietly(sid, text) {
-    const c = this.map.get(sid); if (!c || !c.proc || this.status(c) !== 'idle') return false;
+    const c = this.map.get(sid); if (!c || c.provider === 'codex' || c.provider === 'copilot' || !c.proc || this.status(c) !== 'idle') return false;   // codex has no resident process to whisper to
     c.quiet = true; c.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n'); this._setState(c, 'busy');
     return true;
   }
@@ -1117,7 +1308,7 @@ class Channels {
   // done in it since the last time (one that keeps ending).
   wake(sid, now = Date.now()) {
     const c = this.map.get(sid);
-    if (!c || c.proc || this.isEmpty(c) || !fs.existsSync(c.cwd)) return false;
+    if (!c || c.provider === 'codex' || c.provider === 'copilot' || c.proc || this.isEmpty(c) || !fs.existsSync(c.cwd)) return false;   // codex starts per turn, nothing to wake
     if (c.lastResultAt > (c.wokenAt || 0)) c.wakeFails = 0;   // worked since: not one that keeps ending
     if (now - (c.wokenAt || 0) < WAKE_MS * 2 ** (c.wakeFails || 0)) return false;
     c.wakeFails = c.wokenAt && !(c.lastResultAt > c.wokenAt) ? Math.min((c.wakeFails || 0) + 1, 4) : 0;   // (at most 80 minutes: a schedule waits on it - review 2026-12-02)

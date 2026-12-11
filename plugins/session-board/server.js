@@ -43,6 +43,9 @@ const config = require('./lib/config');
 const { readQuota, waitFor, refreshQuota, fileFor: quotaFileFor } = require('./lib/quota');
 const { Accounts } = require('./lib/accounts');   // the account queue: one paid plan used up, then relay (2026-12-10)
 const Relay = require('./lib/relay');
+const Handoff = require('./lib/handoff');   // cross-provider relay: summary + continuation conversation (2026-12-11)
+const Codex = require('./lib/codex');   // the second provider: Codex conversations (2026-12-11)
+const Copilot = require('./lib/copilot');   // the third provider: Copilot conversations, free plan first (2026-12-11)
 // the first page: what this computer has of what the board works with (asked 2026-11-28)
 const Setup = require('./lib/setup');
 const { Monthly, ymOf } = require('./lib/monthly');
@@ -430,9 +433,15 @@ function openUrl(url) {
   const [bin, args] = MAC ? ['open', [url]] : process.platform === 'win32' ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]] : ['xdg-open', [url]];
   spawn(bin, args, { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
 }
+// The CLAUDE_CONFIG_DIR the board was started with: the board's own env follows the account in use
+// (createServer, useAccount), and is put back to this for the default account - and for a terminal
+// window, which stays the account it always was (a terminal session is yours, not relayed; on a Mac,
+// Terminal never took the board's env anyway). (review 2026-12-10)
+const BOOT_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
+function withBootConfig(env) { const out = Object.assign({}, env); if (BOOT_CONFIG_DIR === undefined) delete out.CLAUDE_CONFIG_DIR; else out.CLAUDE_CONFIG_DIR = BOOT_CONFIG_DIR; return out; }
 function openTerminal(args) {
   if (args && args.mac) return Mac.openTerminal(args.mac);
-  spawn('wt.exe', args, { detached: true, stdio: 'ignore', env: K.cleanEnv(process.env) }).on('error', () => {}).unref();
+  spawn('wt.exe', args, { detached: true, stdio: 'ignore', env: withBootConfig(K.cleanEnv(process.env)) }).on('error', () => {}).unref();
 }
 
 async function commandLines(pids) {
@@ -520,13 +529,47 @@ function createServer(token, port, deps = {}) {
   const pageTag = () => { try { const st = fs.statSync(pageFile); return VERSION + ':' + st.size + ':' + Math.round(st.mtimeMs); } catch (e) { return VERSION; } };
   // The account queue (lib/accounts.js): quota figures are cc-statusline's, read per profile; the board
   // only decides which account a conversation process is started under.
+  // Whether a provider CLI is installed, asked at most once a minute (installing it mid-session just
+  // starts working) - one cached wrapper for both, not a copy each (2026-12-11)
+  const cachedBin = (find) => { let at = { at: 0, bin: '' }; return () => { if (Date.now() - at.at > 60000) at = { at: Date.now(), bin: find() }; return at.bin; }; };
+  const codexBin = cachedBin(() => Codex.findCodex());
+  const copilotBin = cachedBin(() => Copilot.findCopilot());
   const accounts = deps.accounts || new Accounts(path.join(DATA_DIR, 'accounts.json'), {
     dataDir: DATA_DIR,
-    quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? path.join(DATA_DIR, 'accounts', a.id) : '')),
+    // the profile folder is accounts.profileDir's to name, not re-spelled here (2026-12-11); the
+    // closure reads `accounts` only once it exists - the constructor never asks for quota
+    quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? accounts.profileDir(a.id) : '')),
+    codexInstalled: () => !!codexBin(),   // a Codex queue item is usable only with the CLI there (2026-12-11)
+    copilotInstalled: () => !!copilotBin(),   // and a Copilot item likewise; its quota stays unknown
+    onSwitch: (e) => useAccount(e),
   });
-  let relayJob = null;   // a confirmed relay being prepared: {from,to,phase,done,total,title,result}
+  // The board's own env follows the Claude account in use, so every other Claude it starts (btw, 說明,
+  // decisions, triage, LINE, 整理, plugin fit, the rule parser...) runs under it too - not only the
+  // conversations (review 2026-12-10: after a relay they kept using the account just used up). The
+  // default account: what the board was started with, put back.
+  function useAccount(e) {
+    if (deps.accounts) return;
+    if (e && e.configDir) process.env.CLAUDE_CONFIG_DIR = e.configDir;
+    else if (BOOT_CONFIG_DIR === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = BOOT_CONFIG_DIR;
+  }
+  useAccount(accounts.envFor());
+  // a confirmed relay: {id, from, to, phase, kind, done, total, title, result, error, at (when it ended)}.
+  // id: this relay's own, so the page says its end once however its looks come back (review 2026-12-10)
+  let relayJob = null;
+  // sent with how long ago it ended, by this machine's clock: a page on another device need not share it
+  const relayJobView = () => relayJob && Object.assign({}, relayJob, relayJob.at ? { endedAgo: Date.now() - relayJob.at } : {});
   const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
-    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor() });
+    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin });
+  // A Copilot (or Codex) turn that ends on the quota used up: there are no figures to poll, so
+  // the error is the signal - remembered on the queue, and the relay reminder (toast + bell,
+  // only when a next usable item exists) is relayDue's, exactly as for a Claude account at 98%.
+  channels.onQuotaExhausted = (conv, text) => {
+    if (!accounts.noteExhausted(conv.provider, text)) return;
+    const due = accounts.relayDue();
+    if (due) notices.open({ key: 'account-relay', kind: 'limit', title: '「' + due.from.name + '」額度用完了，要接力到「' + due.to.name + '」嗎？', text: '下一個是「' + due.to.name + '」' + (due.to.status ? '（' + due.to.status + '）' : '') });
+    fresh();
+  };
 
   // Which terminal sessions come back after a restart (lib/keep.js). Only real
   // terminal windows: not background runs, and not a window that is merely
@@ -1077,6 +1120,8 @@ function createServer(token, port, deps = {}) {
         // Opened but nothing sent yet: the page keeps it out of every list (it is shown only to the one typing in it).
         if (s.owner === 'board' && channels.isEmpty) { const c = channels.get(s.sessionId); if (c && channels.isEmpty(c)) s.notStarted = true; if (c && c.draft) { s.draft = c.draft; if (!c.title) s.title = '草稿：' + c.draft.replace(/\s+/g, ' ').trim().slice(0, 40); } if (c && c.stash) { s.stash = c.stash; if (!c.title && !c.draft) s.title = '暫存：' + c.stash.replace(/\s+/g, ' ').trim().slice(0, 40); } const hn = c && channels.held ? channels.held(c) : 0; if (hn) { s.held = hn; if (!c.title && !c.draft && !c.stash) s.title = '還沒送出：' + hn + ' 個附件'; } }
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.handedOff) s.handedOff = c.handedOff; if (c && c.handedFrom) s.handedFrom = c.handedFrom; }   // cross-provider handoff marks, shown in the list (2026-12-11)
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && (c.provider === 'codex' || c.provider === 'copilot')) { s.provider = c.provider; s.codexUsage = c.codexUsage || null; s.copilotUsage = c.copilotUsage || null; const last = [...(c.log || [])].reverse().find((x) => x.role === 'user'); if (last) { s.lastUser = String(last.text || '').slice(0, 200); s.saidAt = last.ts || s.saidAt; s.activeAt = Math.max(s.activeAt || 0, (c.log[c.log.length - 1] || {}).ts || 0); } } }
         // the schedules it made that are still to come (kept running for them - keptForCrons); a terminal's conversation's
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
@@ -1172,7 +1217,10 @@ function createServer(token, port, deps = {}) {
   const monthly = deps.monthly || new Monthly();
   const statsExtra = (cwd) => ({ windows: channels.modelWindows, limit: (model) => limitFor(cwd, model) });
   const quota = () => readQuota(quotaFileFor(accounts.envFor().configDir));   // gathered by cc-statusline, only read here; the current account's figures
-  const accountsView = () => ({ accounts: accounts.view(), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob });
+  // accounts: the Claude registry (war room, settings); queue/sources/currentItem: the unified relay queue
+  // the user assembled (2026-12-11), with availability and the relay preview worked out server-side
+  const accountsView = () => ({ accounts: accounts.view(), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob: relayJobView(),
+    queue: accounts.queueView(), sources: accounts.sourcesView(), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider() });
 
   // ── schedules: what the runner needs from the board ──
   // The mode a session runs in, from the end of its transcript ("bypassPermissions", "auto", …).
@@ -1928,7 +1976,9 @@ function createServer(token, port, deps = {}) {
         // opened before the file changed sees a different value and reloads
         // itself; otherwise it keeps running old code until someone presses F5
         // (which is how "the links still are not clickable" happened, 2026-11-13).
-        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
+        // features.codex/copilot.installHint: the one install wording (lib/codex.js, lib/copilot.js),
+        // sent to the page so it never hand-writes the npm commands again (2026-12-11)
+        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, defaultProvider: accounts.defaultProvider() }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -1942,6 +1992,8 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/messages') {
           const s = find(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
+          const ch0 = channels.get(s.sessionId);
+          if (ch0 && (ch0.provider === 'codex' || ch0.provider === 'copilot')) return send(res, 200, { items: (ch0.log || []).map((x) => ({ id: x.id, role: x.role === 'error' ? 'assistant' : x.role, text: x.text || '', tool: x.tool || undefined, ts: x.ts || 0 })), more: false, from: 0, cut: ch0.provider, max: 1000 });
           const file = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
           // One page of 120 at a time, never the whole file - a transcript can be hundreds of megabytes (lib/history.js
           // readHistory): the newest; before=<offset> - the page before that place ("load earlier", read back from there,
@@ -2176,6 +2228,7 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/commands') {
           const c = channels.get(String(q.get('sid') || ''));
           if (!c) return send(res, 404, { commands: [], error: '這不是看板裡的對話' });
+          if (c.provider === 'codex' || c.provider === 'copilot') return send(res, 200, { commands: [], usage: {} });   // Claude slash commands do not exist there
           const list = await channels.commandsFor(c.cwd);
           // the board running (not a test), not counted yet (just started): counted now and waited for, up to 5 s (measured
           // 2026-11-19: 2.1 s for 300 records) - answered with no counts, the list came in name order and stayed so
@@ -2252,7 +2305,11 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/quota') {
           // the relay reminder also lives in the bell (kind limit), so a missed toast can be picked up there
           const due = accounts.relayDue();
-          if (due) notices.open({ key: 'account-relay', kind: 'limit', title: '目前帳號快用完，要準備接力嗎？', text: due.from.name + ' ' + due.from.label + '額度已用 ' + due.from.pct + '%，下一個是「' + due.to.name + '」' });
+          // another relay due than the one in the bell: the old notice closed; a relay not yet in the
+          // bell: opened, once for it (lib/accounts.js relayNotice, review 2026-12-10)
+          const rn = accounts.relayNotice(due ? due.id : '');
+          if (rn.close) notices.close('account-relay', 'changed');
+          if (rn.open) notices.open({ key: 'account-relay', kind: 'limit', title: due.from.exhausted ? '「' + due.from.name + '」額度用完了，要接力到「' + due.to.name + '」嗎？' : '目前帳號快用完，要接力到「' + due.to.name + '」嗎？', text: due.from.exhausted ? '下一個是「' + due.to.name + '」' : due.from.name + ' ' + due.from.label + '額度已用 ' + due.from.pct + '%，下一個是「' + due.to.name + '」' });
           return send(res, 200, Object.assign(quota(), { wait: waitFor(quotaFileFor(accounts.envFor().configDir)) }, accountsView()));
         }
         // Tokens and API-equivalent cost for a calendar month, all sessions on this machine.
@@ -2849,36 +2906,93 @@ function createServer(token, port, deps = {}) {
         return send(res, r.ok ? 200 : 400, r);
       }
       // The account queue (lib/accounts.js): add {name, plan} / remove id / reorder [ids] / switch id /
-      // threshold n / relay 'confirm'|'snooze'. Confirming a relay compacts the live board conversations
-      // first (lib/relay.js), then switches - lazily, conversations follow on their next message.
+      // threshold n / relay 'confirm'|'snooze'; and the unified relay queue (2026-12-11): queue [items]
+      // (the user-assembled list, validated whole) / switchItem itemId (the popover). Confirming a relay
+      // within Claude compacts the live board conversations first (lib/relay.js), then switches lazily;
+      // crossing to Codex hands each active conversation over with a summary (lib/handoff.js).
       if (p === '/api/accounts') {
         let r;
         if (body.add && typeof body.add === 'object') r = accounts.add(body.add.name, body.add.plan);
         else if (typeof body.remove === 'string') r = accounts.remove(body.remove);
         else if (Array.isArray(body.reorder)) r = accounts.reorder(body.reorder);
-        else if (typeof body.switch === 'string') { r = accounts.switchTo(body.switch, 'manual'); if (r.ok) notices.close('account-relay', 'switched'); }
+        else if (typeof body.switch === 'string' || typeof body.switchItem === 'string') {
+          // a relay being prepared switches when it is done: switched by hand now, that would put it
+          // back over this choice (review 2026-12-10)
+          if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 409, Object.assign({ ok: false, error: '接力正在準備中，準備完會自動切到「' + relayJob.to.name + '」；等它完成再手動切' }, accountsView()));
+          r = typeof body.switch === 'string' ? accounts.switchTo(body.switch, 'manual') : accounts.switchItem(body.switchItem, 'manual');
+          if (r.ok) notices.close('account-relay', 'switched');
+        }
+        else if (Array.isArray(body.queue)) r = accounts.setQueue(body.queue);
         else if (body.threshold !== undefined) r = accounts.setThreshold(body.threshold);
-        else if (body.relay === 'snooze') { r = accounts.snooze(); notices.close('account-relay', 'snoozed'); }
+        else if (body.relay === 'snooze') {
+          // put off for the relay the question named: not for another one since (review 2026-12-10)
+          const due = accounts.relayDue(), ex = typeof body.expect === 'string' ? body.expect : null;
+          // a relay already being prepared is not put off by it: said, not answered as done while it goes on
+          if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 409, Object.assign({ ok: false, error: '接力已經在準備中，準備完會自動切到「' + relayJob.to.name + '」' }, accountsView()));
+          if (ex !== null && (!due || ex !== due.id)) return send(res, 409, Object.assign({ ok: false, error: '帳號狀況變了，這個提醒已經不是現在的' }, accountsView()));
+          r = accounts.snooze(); notices.close('account-relay', 'snoozed');
+        }
         else if (body.relay === 'confirm') {
           const due = accounts.relayDue();
-          if (!due) return send(res, 400, { ok: false, error: '現在沒有可接力的帳號，或額度還沒到門檻' });
-          if (relayJob && relayJob.phase === 'compacting') return send(res, 200, { ok: true, relayJob });
-          relayJob = { from: due.from, to: due.to, phase: 'compacting', done: 0, total: 0, title: '' };
+          if (!due) return send(res, 400, { ok: false, error: '現在沒有可接力的下一個，或額度還沒到門檻' });
+          // confirmed for the relay the question named: not for another it did not show (review 2026-12-10)
+          const ex = typeof body.expect === 'string' ? body.expect : null;
+          if (ex !== null && ex !== due.id) return send(res, 409, { ok: false, error: '帳號狀況變了：現在是「' + due.from.name + '」接到「' + due.to.name + '」，請看新的提醒再確認' });
+          if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 200, { ok: true, relayJob: relayJobView() });
+          const cross = due.to.provider !== due.from.provider;
+          const compact = !cross && due.from.provider === 'claude';
+          const jobId = Date.now() + '>' + due.to.itemId;   // (one at a time - another is not started while this one prepares)
+          relayJob = { id: jobId, from: due.from, to: due.to, phase: cross ? 'handing' : compact ? 'compacting' : 'switching', kind: cross ? 'handoff' : compact ? 'compact' : 'switch', done: 0, total: 0, title: '' };
           notices.close('account-relay', 'confirmed');
           (async () => {
-            const result = await Relay.compactLive({
-              channels,
-              contextOf: (id) => { const c = channels.get(id); const st = sessionStats(id, S.DEFAULTS.stateDir, statsExtra(c && c.cwd)); return st.context ? st.context.tokens : null; },
-              terminalLive: () => sessions().filter((s) => s.owner === 'terminal' && !s.headless),
-              onProgress: (done, total, title) => { if (relayJob) Object.assign(relayJob, { done, total, title }); },
-            });
-            const sw = accounts.switchTo(due.to.id, 'relay');
-            accounts.noteRelay({ from: due.from.id, to: due.to.id, compacted: result.compacted.length, skippedSmall: result.skippedSmall.length, failed: result.failed.length, terminal: result.terminal.length, switched: sw.ok });
-            relayJob = { from: due.from, to: due.to, phase: sw.ok ? 'done' : 'failed', result, error: sw.ok ? '' : sw.error };
+            const onProgress = (done, total, title) => { if (relayJob) Object.assign(relayJob, { done, total, title }); };
+            let result, sw;
+            if (!cross && !compact) {
+              // same CLI, another plan label (Copilot Free -> Pro, Codex Plus -> API key): the
+              // conversations already run on that CLI, so only the queue position moves
+              result = { handed: [], failed: [] };
+              sw = accounts.switchItem(due.to.itemId, 'relay');
+              accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, switched: sw.ok });
+            } else if (!cross) {
+              result = await (deps.compactLive || Relay.compactLive)({
+                channels,
+                contextOf: (id) => { const c = channels.get(id); const st = sessionStats(id, S.DEFAULTS.stateDir, statsExtra(c && c.cwd)); return st.context ? st.context.tokens : null; },
+                terminalLive: () => sessions().filter((s) => s.owner === 'terminal' && !s.headless),
+                onProgress,
+              });
+              sw = accounts.switchTo(due.to.id, 'relay');
+              accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, compacted: result.compacted.length, skippedSmall: result.skippedSmall.length, failed: result.failed.length, terminal: result.terminal.length, switched: sw.ok });
+            } else {
+              // Cross-provider: each active conversation is summarized by the old provider and continued
+              // under the new one (lib/handoff.js). One failing never blocks the rest or the switch; the
+              // failures land in the bell, where things that still need you live.
+              result = await Handoff.handoffLive({
+                channels,
+                summarize: (conv) => channels.ask(conv.sessionId, Handoff.SUMMARY_PROMPT),
+                recentOf: (conv) => {
+                  if (conv.log && conv.log.length) return conv.log.filter((x) => (x.role === 'user' || x.role === 'assistant') && x.text);
+                  const f = S.findTranscript(conv.sessionId, conv.cwd, S.DEFAULTS.projectsDir);
+                  return f ? cachedHistory(f, { max: 30 }).items.filter((x) => (x.role === 'user' || x.role === 'assistant') && x.text) : [];
+                },
+                onProgress,
+              }, { toProvider: due.to.provider, fromProvider: due.from.provider, fromWord: { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' }[due.from.provider] || 'Claude', toWord: { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' }[due.to.provider] || 'Claude' });
+              sw = accounts.switchItem(due.to.itemId, 'relay');
+              accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, handed: result.handed.length, failed: result.failed.length, switched: sw.ok });
+              if (result.failed.length) notices.open({ key: 'relay-handoff', kind: 'limit', title: '接力到「' + due.to.name + '」：' + result.failed.length + ' 個對話沒交接成功', text: result.failed.map((x) => '「' + x.title + '」' + x.why).join('；').slice(0, 500) });
+              else notices.close('relay-handoff', 'handed');
+            }
+            // kind as it began (2026-12-11): a same-CLI label switch is 'switch' when done too, not
+            // rewritten to 'compact' - the page's done words go by it
+            relayJob = { id: jobId, from: due.from, to: due.to, phase: sw.ok ? 'done' : 'failed', kind: cross ? 'handoff' : compact ? 'compact' : 'switch', result, error: sw.ok ? '' : sw.error, at: Date.now() };
             fresh();
-          })().catch((e) => { relayJob = { phase: 'failed', error: String((e && e.message) || e) }; });
-          return send(res, 200, { ok: true, relayJob });
-        } else return send(res, 400, { ok: false, error: '要給 add、remove、reorder、switch、threshold 或 relay' });
+          })().catch((e) => {
+            // something threw after the switch went through: said as done, not as still on the old one
+            const on = accounts.state.currentItem === due.to.itemId;
+            relayJob = { id: jobId, from: due.from, to: due.to, phase: on ? 'done' : 'failed', kind: cross ? 'handoff' : compact ? 'compact' : 'switch', error: on ? '' : String((e && e.message) || e), at: Date.now() };
+            fresh();
+          });
+          return send(res, 200, { ok: true, relayJob: relayJobView() });
+        } else return send(res, 400, { ok: false, error: '要給 add、remove、reorder、switch、queue、switchItem、threshold 或 relay' });
         fresh();
         return send(res, r.ok ? 200 : 400, Object.assign({}, r, accountsView()));
       }
@@ -3379,7 +3493,12 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/role') { const r = channels.setAgent(sid, typeof body.agent === 'string' ? body.agent : ''); if (r.ok) fresh(); return send(res, r.ok ? 200 : 400, r); }
       if (p === '/api/new') {
         const at = await folderFrom(body.cwd); if (!at.ok || !at.path) return send(res, 400, { ok: false, error: at.error || '請選一個資料夾', choices: at.choices });
-        const c = channels.create(path.resolve(at.path));
+        // No provider named: the relay queue's current item decides (2026-12-11); naming one by hand
+        // ('claude' / 'codex') still wins, as the home picker has always allowed.
+        const provider = body.provider === 'codex' || body.provider === 'copilot' ? body.provider : body.provider === 'claude' ? '' : accounts.defaultProvider() === 'claude' ? '' : accounts.defaultProvider();
+        if (provider === 'codex' && !codexBin()) return send(res, 400, { ok: false, error: Codex.INSTALL_HINT });
+        if (provider === 'copilot' && !copilotBin()) return send(res, 400, { ok: false, error: Copilot.INSTALL_HINT });
+        const c = channels.create(path.resolve(at.path), undefined, { provider });
         if (body.by === 'line') { setSecretary(c.sessionId, true); noteOpened(c.sessionId, 'line'); }
         fresh();
         return send(res, 200, { ok: true, sessionId: c.sessionId });
@@ -3416,6 +3535,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/to-terminal') {
         const c = channels.get(sid);
         if (!c) return send(res, 404, { ok: false, error: '這不是看板裡的對話' });
+        if (c.provider === 'codex' || c.provider === 'copilot') return send(res, 409, { ok: false, error: (c.provider === 'codex' ? 'Codex' : 'Copilot') + ' 對話不能移到 Claude Code 的終端機視窗；它留在看板裡，用同一個 session 接著聊' });
         if (channels.status(c) !== 'idle') return send(res, 409, { ok: false, error: channels.status(c) === 'waiting' ? '它在等你核准或回答，先處理再移過去' : channels.status(c) === 'background' ? '它還有背景工作在跑，移過去會中斷它。等它做完或先按停止' : '它還在執行，等它做完或先按停止' });
         // a terminal has no place for these: they would be gone with the board's record of it
         const kept = [c.draft ? '還沒送出的字' : '', c.stash ? '暫存的內容' : '', channels.held && channels.held(c, HELD_MS) ? '還沒送出的附件（或只留在某一頁的暫存）' : '', c.unsent && c.unsent.length ? c.unsent.length + ' 則 Claude 沒讀到的訊息' : ''].filter(Boolean);
@@ -3577,4 +3697,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { sendPage, createServer, nextSteps, terminalArgs, readEnded, endedReader, inboxThreadText, getToken, portFromArgs, DEFAULT_PORT, HOST, DATA_DIR, TOKEN_FILE };
+module.exports = { withBootConfig, sendPage, createServer, nextSteps, terminalArgs, readEnded, endedReader, inboxThreadText, getToken, portFromArgs, DEFAULT_PORT, HOST, DATA_DIR, TOKEN_FILE };
