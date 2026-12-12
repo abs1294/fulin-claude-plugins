@@ -1364,7 +1364,7 @@
      margin of its own: the figures above already end with room, and the chart follows it. */
   .mtable.accts { margin-top: 0; }
   :root[data-skin] .war .mtable.accts { margin-top: 0; }
-  :root[data-skin] .war .mexplain.acct-note { margin: 8px 12px 12px; }
+  :root[data-skin] .war .mexplain.table-note { margin: 8px 12px 12px; }   /* the note under a war-room table: one spacing for the account and provider tables alike (2026-12-12) */
   .mtable.accts .trow { grid-template-columns: minmax(0, 1fr) 196px 92px 88px; }
   .mtable.accts .t, .mtable.accts .q { min-width: 0; }
   .mtable.accts .q { color: var(--dim); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
@@ -1379,10 +1379,11 @@
   @media (max-width: 720px) {
     /* the figures a size down on a phone: 「至少 12.3 點」/「至少 123 回合」 at the table's
        own size are wider than their columns and would run over the next one (2026-12-11) */
-    .mtable.providers .trow { grid-template-columns: minmax(0, 1fr) 76px 68px 72px; }
-    .mtable.providers .trow .n { font-size: var(--fs-sm); }
+    .mtable.providers .trow { grid-template-columns: minmax(0, 1fr) 64px 60px 64px; }   /* measured at 360px (2026-12-12): war padding 16 a side, card 10, row 8, gaps 24, fixed columns 188 - the name keeps 72px, enough for Copilot and its second line; the wider columns left it 44 */
+    .mtable.providers .trow .n { font-size: var(--fs-sm); white-space: normal; }   /* a long figure wraps in its column instead of running over the next one */
     .mtable.providers .trow .n:last-child { display: block; }   /* the turns column stays: the generic phone rule drops a table's last column */
   }
+  .mtable .t .tsub { display: block; color: var(--faint); font-size: var(--fs-xs); white-space: normal; }   /* a row's second line: what its title alone said before, which a phone cannot show (2026-12-12) */
   /* a phone: the quota takes a second line of the row instead of a column of its own, so nothing is hidden
      and nothing runs off the side; its column name goes with it */
   @media (max-width: 720px) {
@@ -1396,7 +1397,7 @@
   .rolerow select { max-width: 100%; font: inherit; }
   .who .s.mode { color: var(--faint); } .who .s.mode.loose { color: var(--amber); }
   @media (max-width: 520px) { .mtable.models .trow { grid-template-columns: minmax(0, 1fr) 84px 56px; } .mtable.models .trow > :nth-child(n+4) { display: none; } }
-  .mexplain { color: var(--faint); font-size: var(--fs-sm); margin: 4px 8px 14px; }
+  .mexplain { color: var(--faint); font-size: var(--fs-sm); margin: 8px 8px 12px; }
   @media (max-width: 1100px) { .mtable.models .trow { grid-template-columns: minmax(80px, 1fr) 86px 62px 64px 62px 100px; } .mtable.models .trow > :nth-child(n+6):not(:nth-child(10)) { display: none; } }
   .trow .t .dot { display: inline-block; margin: 0 8px 1px 0; vertical-align: middle; }
   /* the column names of a war-room table sort it */
@@ -1413,6 +1414,7 @@
 
   /* ── war room ── */
   .war { max-width: 1040px; margin: 0 auto; padding: 4px 20px 48px; }
+  @media (max-width: 720px) { .war { padding-left: 16px; padding-right: 16px; } }   /* the phone gutter (DESIGN: 手機 16) */
   .war h3 { font-size: var(--fs-sm); color: var(--dim); font-weight: 600; margin: 24px 0 6px; }
   .set-scroll h2[id] { scroll-margin-top: calc(var(--hbar, 0px) + 72px); } .set-scroll.wide h2[id] { scroll-margin-top: calc(var(--hbar, 0px) + 16px); }   /* below the bar (and 「跳到」), which stand over the page */
   #machineBar { position: fixed; left: 50%; top: calc(12px + env(safe-area-inset-top, 0px)); transform: translateX(-50%); z-index: 60; width: max-content; max-width: min(calc(94vw / var(--zv, var(--z, 1))), 600px); box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 12px 16px; border-radius: var(--r-l); background: var(--amber-soft); color: var(--ink); border: 1px solid var(--amber); box-shadow: var(--sh-pop); }
@@ -1442,8 +1444,8 @@
   :is(.side-nav .item, .room-head):hover .grip, .item:focus-visible .grip { opacity: 1; color: var(--ink); }
   .side-nav .item .grip { grid-column: 3; grid-row: 1 / span 2; align-self: center; } .room-head .grip { align-self: center; width: 12px; margin: 0 -2px 0 -4px; }
   @media (pointer: coarse), (max-width: 760px) { .grip { display: none; } }
-  .nav-moving, .nav-moving * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
-  .side-nav .item.nav-drag { opacity: .45; } .side-nav .item.nav-before { box-shadow: inset 0 2px 0 var(--accent); } .side-nav .item.nav-after { box-shadow: inset 0 -2px 0 var(--accent); }
+  .drag-moving, .drag-moving * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+  .drag-held { opacity: .45; } .drag-before { box-shadow: inset 0 2px 0 var(--accent); } .drag-after { box-shadow: inset 0 -2px 0 var(--accent); }   /* one set of marks for every pointer drag (side nav, relay queue): dragReorder (2026-12-12) */
   /* its height, dragged at the line under it (a small screen: the list of sessions gets the room); scrolls when shorter */
   .nav-wrap { position: relative; } .nav-arrow { display: none; }
   .side-nav.sized { max-height: var(--nav-h); overflow-y: auto; }   /* no scrollbar-width: in Chrome it turns off the board's own scrollbar (above) and the plain grey one with arrows came back */
@@ -1596,16 +1598,14 @@
   @media (max-width: 720px) { .acct-list .auth-row, .acct-list .pathrow { flex-wrap: wrap; } .acct-list .pathrow input { flex: 1 1 160px; } }
 .auth-row { display: flex; gap: 12px; align-items: flex-start; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-m, 8px); }
 .auth-row .ar-t { flex: 1; min-width: 0; } .auth-row .ar-x { overflow-wrap: anywhere; }
-  /* the relay queue's drag handle (2026-12-11): pointer events, as the side nav's drag, because the
-     office rooms' HTML5 dragging never fires from a finger; only the handle has touch-action none, so
-     the page still scrolls from everywhere else on the row. The marks are the nav drag's own: the held
-     row fades, an accent line shows where it would land. 34 tall as the row's buttons, 44 for a finger */
-  .acct-list .q-grip { flex: none; align-self: center; width: 34px; height: 34px; min-width: 34px; padding: 0; border: 0; border-radius: var(--r-m); background: var(--fill); color: var(--dim); cursor: grab; touch-action: none; display: grid; place-items: center; }
-  .acct-list .q-grip:hover { background: var(--btn-h); color: var(--ink); } .acct-list .q-grip:active { cursor: grabbing; }
-  .acct-list .q-grip:disabled { cursor: default; opacity: .45; }
-  .acct-list .auth-row.q-drag { opacity: .45; }
-  .acct-list .auth-row.q-before { box-shadow: inset 0 2px 0 var(--accent); } .acct-list .auth-row.q-after { box-shadow: inset 0 -2px 0 var(--accent); }
-  @media (pointer: coarse) { .acct-list .q-grip { width: 44px; height: 44px; min-width: 44px; } .acct-list .q-grip .grip { display: inline-grid; } }   /* the grip mark is hidden on touch elsewhere; here it is the way in */
+  /* a drag handle that is its own button (the relay queue's, 2026-12-11; generic name 2026-12-12):
+     pointer events through dragReorder, as the side nav's drag, because the office rooms' HTML5
+     dragging never fires from a finger; only the handle has touch-action none, so the page still
+     scrolls from everywhere else on the row. 34 tall as the row's buttons, 44 for a finger */
+  .drag-handle { flex: none; align-self: center; width: 34px; height: 34px; min-width: 34px; padding: 0; border: 0; border-radius: var(--r-m); background: var(--fill); color: var(--dim); cursor: grab; touch-action: none; display: grid; place-items: center; }
+  .drag-handle:hover { background: var(--btn-h); color: var(--ink); } .drag-handle:active { cursor: grabbing; }
+  .drag-handle:disabled { cursor: default; opacity: .45; }
+  @media (pointer: coarse) { .drag-handle { width: 44px; height: 44px; min-width: 44px; } .drag-handle .grip { display: inline-grid; } }   /* the grip mark is hidden on touch elsewhere; here it is the way in */
 .collab-msg .cmh { font-size: var(--fs-xs); color: var(--dim); } .collab-msg .cm-more { margin-top: 4px; } .collab-msg .cmf, .collab-msg.fail { color: var(--red, #dc2626); font-size: var(--fs-sm); } .collab-msg .cmt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-md); }
   .collab-ledger { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code); border-radius: var(--r-m); padding: 12px; font-size: var(--fs-sm); max-height: calc(60vh / var(--zv, var(--z, 1))); overflow: auto; }
   @media (max-width: 700px) and (pointer: coarse) { html body .cp-row, html body .cp-row:not(.on) { grid-template-columns: 44px minmax(0, 1fr); } }
@@ -1919,7 +1919,7 @@
     :root[data-skin] .side-nav { --room: calc(var(--side-w, 324px) - 240px); --gap: clamp(1px, calc(var(--room) / 12), 4px); --pad: clamp(2px, calc(var(--room) / 8 + 2px), 8px); display: grid; grid-auto-flow: column; grid-auto-columns: calc((100% - (var(--per, 5) - 1) * var(--gap)) / var(--per, 5)); gap: var(--gap); padding: 4px var(--pad) 8px; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scroll-padding-inline: var(--pad); overscroll-behavior-x: contain; scrollbar-width: none; }
     :root[data-skin] .side-nav::-webkit-scrollbar { display: none; }
     :root[data-skin] .side-nav .item { scroll-snap-align: start; }
-    :root.nav-moving[data-skin] .side-nav { scroll-snap-type: none; }   /* (while one is dragged it rolls by itself at the ends) */
+    :root.drag-moving[data-skin] .side-nav { scroll-snap-type: none; }   /* (while one is dragged it rolls by itself at the ends) */
     :root[data-skin] .side-nav.sized { max-height: none; overflow-y: hidden; }   /* one row: its height is no longer yours to set */
     :root[data-skin] .nav-edge { display: none; }
     /* The arrows (asked 2026-12-02, after one that showed only under the pointer: "hover才出現的設計不會有人知道那邊有東西"):
@@ -1944,8 +1944,8 @@
     :root[data-skin] .side-nav .item .dot { position: absolute; top: 6px; left: calc(50% + 8px); }
     :root[data-skin] .side-nav .item .grip { display: none; }
     :root[data-skin] .side-nav .item:focus-visible { outline-offset: -2px; }
-    :root[data-skin] .side-nav .item.nav-before { box-shadow: inset 2px 0 0 var(--accent); }
-    :root[data-skin] .side-nav .item.nav-after { box-shadow: inset -2px 0 0 var(--accent); }
+    :root[data-skin] .side-nav .item.drag-before { box-shadow: inset 2px 0 0 var(--accent); }
+    :root[data-skin] .side-nav .item.drag-after { box-shadow: inset -2px 0 0 var(--accent); }
   }
   :root[data-skin] .side-top h1 { font-size: var(--fs-lg); font-weight: 650; letter-spacing: -.01em; }
   :root[data-skin] .side-top h1 button { padding: 2px 6px; margin-left: -6px; border-radius: var(--r-m); }
@@ -3623,6 +3623,64 @@ if (ldSrc(ldSet())) new Image().src = ldSrc(ldSet());   // there before it is fi
 const GRIP_SVG = [3, 8, 13].map((y) => '<circle cx="3" cy="' + y + '" r="1.3"/><circle cx="8" cy="' + y + '" r="1.3"/>').join('');
 // what can be dragged has this on it (asked 2026-11-23)
 function grip(title) { const g = document.createElement('span'); g.className = 'grip'; g.title = title; g.setAttribute('aria-hidden', 'true'); g.innerHTML = '<svg viewBox="0 0 11 16" width="11" height="16" fill="currentColor" focusable="false">' + GRIP_SVG + '</svg>'; return g; }
+
+// Dragging a row to another place in its list, by the pointer's own events (2026-12-12): one
+// helper for the side nav and the relay queue, which each had their own copy of this. Not the
+// browser's HTML5 dragging: a button is not dragged by every browser, and a finger never fires
+// it. A press is not a drag until it has moved 6px. The held row fades (.drag-held), an accent
+// line (.drag-before / .drag-after) shows where it would land, Esc or a cancelled pointer puts
+// it back, and letting go hands the landing place to onDrop (null: let go where it was, or
+// cancelled). Alt+up / down on the handle goes to onAlt, when given.
+// opts: heldEl (the row that fades), marks() -> the rows a landing line can sit on,
+// spot(x, y) -> { el, after, ... } or null, mouseOnly, preventDefault (a finger dragging must
+// not scroll the page), suppressClick (letting go is not a press), roll(pt) -> scrolled?
+// (the list rolls itself at its ends while held there), onStart, onHeld(held), onDrop(at), onAlt(dir)
+function dragReorder(handle, opts) {
+  let from = null, over = null, held = false, raf = 0, pt = null;
+  const clear = () => { for (const x of opts.marks()) x.classList.remove('drag-before', 'drag-after'); };
+  const mark = () => { clear(); over = pt ? opts.spot(pt.x, pt.y) : null; if (over) over.el.classList.add(over.after ? 'drag-after' : 'drag-before'); };
+  const roll = () => { raf = 0; if (!held || !pt || !opts.roll) return; if (opts.roll(pt)) { mark(); raf = requestAnimationFrame(roll); } };
+  const end = (save) => {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    const was = held, at = over; from = over = pt = null; held = false; clear();
+    opts.heldEl.classList.remove('drag-held'); document.documentElement.classList.remove('drag-moving');
+    if (was && opts.onHeld) opts.onHeld(false);
+    if (was) opts.onDrop(save ? at : null);
+  };
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.isPrimary === false) return;   /* a second finger does not start (or end) the drag */
+    if (opts.mouseOnly && e.pointerType !== 'mouse') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    from = { x: e.clientX, y: e.clientY, id: e.pointerId };
+  });
+  handle.addEventListener('pointermove', (e) => {
+    if (!from || e.pointerId !== from.id) return;
+    if (opts.mouseOnly && !(e.buttons & 1)) return end(false);
+    if (!held) {
+      if (Math.abs(e.clientX - from.x) + Math.abs(e.clientY - from.y) < 6) return;
+      held = true; try { handle.setPointerCapture(from.id); } catch (x) {}
+      opts.heldEl.classList.add('drag-held'); document.documentElement.classList.add('drag-moving');
+      if (opts.onHeld) opts.onHeld(true);
+      if (opts.onStart) opts.onStart();
+    }
+    if (opts.preventDefault) e.preventDefault();
+    pt = { x: e.clientX, y: e.clientY }; mark();
+    if (!raf && opts.roll) raf = requestAnimationFrame(roll);
+  });
+  handle.addEventListener('pointerup', (e) => {
+    if (!from || e.pointerId !== from.id) return;
+    const was = held; end(true);
+    if (was && opts.suppressClick) { const stop = (c) => { c.preventDefault(); c.stopPropagation(); }; handle.addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => handle.removeEventListener('click', stop, true), 60); }
+  });
+  handle.addEventListener('pointercancel', (e) => { if (from && e.pointerId === from.id) end(false); });
+  handle.addEventListener('lostpointercapture', () => { if (held) end(false); });
+  handle.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && held) { e.preventDefault(); return end(false); }
+    if (!opts.onAlt || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault(); opts.onAlt(e.key === 'ArrowUp' ? -1 : 1);
+  });
+  return { held: () => held };
+}
 const ld = (n) => { if (n && /(?:中|正在|讀取)[^。]*(?:…|\.\.\.)|中$/.test(n.textContent)) ldAdd(n); return n; };
 const ldAdd = (n) => { if (n && !n.querySelector('.ld')) n.prepend(ldIcon()); return n; };
 // a place still empty: the box, gone by itself as soon as anything else is put there (or the place is emptied)
@@ -4184,7 +4242,7 @@ function navRoller() {
   navArrows();
 }
 function navSetup() {
-  const nav = document.querySelector('.side-nav'), clear = () => { for (const x of nav.querySelectorAll('.nav-before, .nav-after')) x.classList.remove('nav-before', 'nav-after'); };
+  const nav = document.querySelector('.side-nav');
   // where it would go -> [the place, after it?]. One per line (a phone, a look without tiles): by the height alone - between
   // two, above the first, below the last. Tiles in rows: by the one nearest the pointer, before or after it by which half
   // of it the pointer is on (the left half: before).
@@ -4199,43 +4257,41 @@ function navSetup() {
       // past the last of them all (the empty cells after it on its row, or under it): to the end - nothing moves when the
       // one held is that last one already. Asked first: an empty cell can be nearer to where the held one was than to any.
       const tail = held && later(held, last[1]) ? held : last[1];
-      if (y > tail.bottom || (y >= tail.top && x > tail.right)) return tail === held ? null : [last[0], true];
+      if (y > tail.bottom || (y >= tail.top && x > tail.right)) return tail === held ? null : { key: last[0], after: true, el: $(NAV.find((n) => n[0] === last[0])[1]) };
       // the one held counts as a place to drop on too: nearest to it (or on it) is where it was - nothing moves. Without it
       // the nearest is often one on the row above or below, and putting one back where it was would move it.
       if (held && all.every((n) => d(held) <= d(n[1]))) return null;
       const at = all.reduce((a, b) => (d(b[1]) < d(a[1]) ? b : a));
-      return [at[0], x > at[1].left + at[1].width / 2];
+      return { key: at[0], after: x > at[1].left + at[1].width / 2, el: $(NAV.find((n) => n[0] === at[0])[1]) };
     }
     all.sort((a, b) => a[1].top - b[1].top);
-    const at = all.find((n) => y <= n[1].top + n[1].height / 2); return at ? [at[0], false] : [all[all.length - 1][0], true];
+    const at = all.find((n) => y <= n[1].top + n[1].height / 2), to = at || all[all.length - 1];
+    return { key: to[0], after: !at, el: $(NAV.find((n) => n[0] === to[0])[1]) };
   };
   const beside = (x) => { const r = (document.querySelector('.side') || nav).getBoundingClientRect(); return x >= r.left && x <= r.right; };
   for (const [k, id] of NAV) {
     const b = $(id); b.append(grip('拖曳調整順序（或按 Alt+↑、Alt+↓；Mac 是 Option）'));
     b.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
-    // With the pointer's own events, not the browser's dragging: a button is not dragged by every browser (Firefox, Safari)
-    let from = null, over = null, raf = 0, pt = null;
-    const mark = () => { clear(); over = pt && beside(pt.x) ? spot(pt.x, pt.y) : null; if (over) $(NAV.find((n) => n[0] === over[0])[1]).classList.add(over[1] ? 'nav-after' : 'nav-before'); };
-    // held within 28px of either end of the row (and on its height): the row rolls that way, and where it would go follows
-    const roll = () => {
-      raf = 0; if (!navDrag || !pt) return;
-      const r = nav.getBoundingClientRect(), dir = pt.y >= r.top && pt.y <= r.bottom ? (pt.x < r.left + 28 ? -1 : pt.x > r.right - 28 ? 1 : 0) : 0;
-      if (!dir) return;
-      const was = nav.scrollLeft; nav.scrollLeft += dir * 8; if (nav.scrollLeft === was) return;
-      mark(); raf = requestAnimationFrame(roll);
-    };
-    const end = (save) => { if (raf) { cancelAnimationFrame(raf); raf = 0; } pt = null; const was = navDrag, at = over; from = over = null; navDrag = ''; clear(); b.classList.remove('nav-drag'); document.documentElement.classList.remove('nav-moving'); if (was && save && at) { const list = navSorted().filter((x) => x !== was); list.splice(list.indexOf(at[0]) + (at[1] ? 1 : 0), 0, was); navSave(list); } else if (was) navApply(); };
-    b.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse' || e.button !== 0) return; from = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
-    b.addEventListener('pointermove', (e) => {
-      if (!from || e.pointerId !== from.id) return;
-      if (!(e.buttons & 1)) return end(false);
-      if (!navDrag) { if (Math.abs(e.clientX - from.x) + Math.abs(e.clientY - from.y) < 6) return; navDrag = k; try { b.setPointerCapture(from.id); } catch (x) {} b.classList.add('nav-drag'); document.documentElement.classList.add('nav-moving'); }
-      pt = { x: e.clientX, y: e.clientY }; mark();
-      if (!raf && getComputedStyle(nav).display === 'grid') raf = requestAnimationFrame(roll);
+    // dragReorder (the shared pointer drag): mouse only here - a finger taps a place to go there.
+    // Held within 28px of either end of the tile row (and on its height) the row rolls that way.
+    dragReorder(b, {
+      heldEl: b, mouseOnly: true, suppressClick: true,
+      marks: () => nav.querySelectorAll(':scope > .item'),
+      spot: (x, y) => (beside(x) ? spot(x, y) : null),
+      roll: (pt) => {
+        if (getComputedStyle(nav).display !== 'grid') return false;
+        const r = nav.getBoundingClientRect(), dir = pt.y >= r.top && pt.y <= r.bottom ? (pt.x < r.left + 28 ? -1 : pt.x > r.right - 28 ? 1 : 0) : 0;
+        if (!dir) return false;
+        const was = nav.scrollLeft; nav.scrollLeft += dir * 8; return nav.scrollLeft !== was;
+      },
+      onStart: () => { navDrag = k; },
+      onDrop: (at) => {
+        const was = navDrag; navDrag = '';
+        if (at) { const list = navSorted().filter((x) => x !== was); list.splice(list.indexOf(at.key) + (at.after ? 1 : 0), 0, was); navSave(list); }
+        else navApply();
+      },
+      onAlt: (dir) => navSave(navMoved(k, dir)),
     });
-    b.addEventListener('pointerup', (e) => { if (!from) return; const moved = !!navDrag; end(true); if (moved) { const stop = (c) => { c.preventDefault(); c.stopPropagation(); }; b.addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => b.removeEventListener('click', stop, true), 60); } });   // (letting go is not a press)
-    b.addEventListener('pointercancel', () => end(false));
-    b.addEventListener('keydown', (e) => { if (e.key === 'Escape' && navDrag === k) { e.preventDefault(); return end(false); } if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return; e.preventDefault(); navSave(navMoved(k, e.key === 'ArrowUp' ? -1 : 1)); });
   }
 }
 // 外掛分析: where an installed plugin is, and how to take it away for that kind (asked 2026-12-03: all five on the list
@@ -6087,10 +6143,27 @@ async function drawSettings() {
     // the account queue (lib/accounts.js, 2026-12-10): one paid plan used up, then relay to the next
     const h2 = el('h2', '', '帳號'); h2.style.marginTop = '40px'; h2.id = 'setAccounts'; pane.append(h2);
     pane.append(el('p', 'lead', 'Claude 帳號、Codex、Copilot 排成一條你自己組裝的接力佇列：目前位置的額度快用完、而且下一個可用時，看板會提醒你接力到誰。同是 Claude 帳號先壓縮活著的對話再切；接到另一家（例如 Codex 或 Copilot）會先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）；Codex 或 Copilot 額度用完時也會這樣提醒。沒有下一個可用項目就不提醒。登入由你自己在終端機完成，看板不碰憑證。Codex 和 Copilot 的方案（Plus、API key、Free、Pro）只是標籤，不切換登入：切到那一項，用的還是你現在登入的那個帳號。'));
+    pane.append(el('p', 'lead', '換到 Codex 或 Copilot 時，你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式放好（個人層級的位置，你在終端機自己開 Codex／Copilot 也會用到同一份）。其中 hooks 預設是開的：轉過去之後，那邊的對話就會跑你個人層級的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'));
     pane.append(el('p', 'lead', 'Codex、Copilot 沒有逐項核可卡，所以權限先說清楚：規劃模式只讀不寫；一般模式下，Copilot 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Codex「全部不問」也仍只限這個資料夾，連網和資料夾外照樣被擋，做不到全碟放行。'));   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
     const box = el('div', 'auth-list acct-list'); pane.append(box);   // acct-list: the phone wrap rules are this block's alone (2026-12-11)
-    const draw = (d) => {
+    const draw = (d, focus) => {
       box.textContent = '';
+      if ('portabilityHooks' in prefs()) {
+        const l = el('label', 'switch'), cb = el('input'); cb.type = 'checkbox'; cb.checked = prefs().portabilityHooks !== false;
+        const t = el('div'); t.append(el('b', '', '轉過去的 hooks'), el('span', '', '開著：你個人層級的 hooks 轉到 Codex／Copilot 後預設會跑（Codex 第一次要在 Codex 裡信任過才會跑），終端機自己開的也一樣。關掉：之後同步不再帶 hooks，已經轉過去的也會停用；你自己手寫或整合過的那份不會被動到。'));
+        cb.addEventListener('change', async () => {
+          cb.disabled = true;
+          let x; try { x = await api('/api/config', { portabilityHooks: cb.checked }); } catch (e) { x = { ok: false, data: { error: '看板程序沒有回應' } }; }
+          cb.disabled = false;
+          if (!x.ok) { cb.checked = !cb.checked; return say((x.data && x.data.error) || '存不進去', true); }
+          features.prefs = Object.assign({}, prefs(), { portabilityHooks: cb.checked });
+          const offErr = !cb.checked && x.data.hooksOff && x.data.hooksOff.errors && x.data.hooksOff.errors.length;
+          say(cb.checked ? '已開啟：下次用 Codex／Copilot 開對話時，hooks 會同步過去並開始跑（Codex 第一次要先信任）'
+            : offErr ? '已關閉，但已經轉過去的 hooks 移除失敗（' + x.data.hooksOff.errors[0] + '），它們可能還會跑'
+            : '已關閉：之後同步不再帶 hooks，已經轉過去的也移除了', !!offErr);
+        });
+        l.append(cb, t); box.append(l);
+      }
       for (const a of d.accounts || []) {
         const row = el('div', 'auth-row'), t = el('div', 'ar-t');
         const ws = [a.quota.fiveHour, a.quota.sevenDay].filter(Boolean);
@@ -6134,10 +6207,10 @@ async function drawSettings() {
       // Every change sends the whole list and redraws from the board's answer, so the page never shows a
       // queue the board refused. The current item cannot be removed or disabled here (switch first).
       if (Array.isArray(d.queue)) {
-        const saveQueue = async (items) => {
+        const saveQueue = async (items, focus) => {
           const x = await api('/api/accounts', { queue: items.map((i) => ({ provider: i.provider, accountId: i.accountId, label: i.label, enabled: i.enabled })) }).catch(() => ({ ok: false, data: {} }));
-          if (!x.ok) { say((x.data && x.data.error) || '佇列存不起來', true); draw(d); return; }
-          draw(x.data); loadSideQuota();
+          if (!x.ok) { say((x.data && x.data.error) || '佇列存不起來', true); draw(d, focus); return; }
+          draw(x.data, focus); loadSideQuota();
         };
         const cur = d.queue.find((i) => i.current), next = d.queue.find((i) => i.next);
         const qh = el('h3', '', '接力佇列'); qh.style.marginTop = '16px'; box.append(qh);   /* (a heading, as 可加入佇列 below - not a hint doing a heading's job, 2026-12-11) */
@@ -6156,51 +6229,35 @@ async function drawSettings() {
           // whole list through saveQueue as every other edit here does: refused, it redraws the order
           // that was there and says so. The current item drags like any other - moving it in the queue
           // is not removing or disabling it, which stay refused below.
-          const hg = el('button', 'q-grip'); hg.type = 'button'; hg.append(grip('拖曳排序'));
+          const hg = el('button', 'drag-handle'); hg.type = 'button'; hg.append(grip('拖曳排序'));
           hg.title = '拖曳排序（或按 Alt+↑、Alt+↓；Mac 是 Option）';
           hg.setAttribute('aria-label', '拖曳排序：' + item.display + '（也可以用往上移、往下移按鈕）');
           hg.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');   /* as the side nav's drag handle (2026-12-11) */
           hg.setAttribute('aria-grabbed', 'false'); hg.disabled = d.queue.length < 2;
-          let from = null, over = null, held = false;
-          const unmark = () => { for (const q of qRows) q.row.classList.remove('q-before', 'q-after'); };
-          const endDrag = (save) => {
-            const at2 = over; from = over = null;
-            if (!held) return;
-            held = false; unmark(); row.classList.remove('q-drag'); hg.setAttribute('aria-grabbed', 'false');
-            document.documentElement.classList.remove('nav-moving');
-            if (!save || !at2) return;
-            const moved = queueDropped(d.queue, item.id, at2.id, at2.after);
-            if (moved.some((i, n) => i.id !== d.queue[n].id)) saveQueue(moved);   // let go where it was: nothing to save
-          };
-          hg.addEventListener('pointerdown', (e) => { if (e.isPrimary === false || (e.pointerType === 'mouse' && e.button !== 0)) return; from = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
-          hg.addEventListener('pointermove', (e) => {
-            if (!from || e.pointerId !== from.id) return;
-            if (!held) {
-              if (Math.abs(e.clientX - from.x) + Math.abs(e.clientY - from.y) < 6) return;   // a press is not a drag yet, as the nav's
-              held = true; try { hg.setPointerCapture(from.id); } catch (x) {}
-              row.classList.add('q-drag'); hg.setAttribute('aria-grabbed', 'true');
-              document.documentElement.classList.add('nav-moving');
-            }
-            e.preventDefault(); unmark(); over = null;
-            for (const q of qRows) { const r = q.row.getBoundingClientRect(); if (e.clientY <= r.top + r.height / 2) { over = { id: q.item.id, after: false }; break; } }
-            if (!over && qRows.length) over = { id: qRows[qRows.length - 1].item.id, after: true };
-            const spot = over && qRows.find((q) => q.item.id === over.id);
-            if (spot) spot.row.classList.add(over.after ? 'q-after' : 'q-before');
-          });
-          /* only the pointer that started the drag ends it: a second finger lifting
-             must not drop the row mid-drag (self-review 2026-12-11) */
-          hg.addEventListener('pointerup', (e) => { if (from && e.pointerId === from.id) endDrag(true); });
-          hg.addEventListener('pointercancel', (e) => { if (from && e.pointerId === from.id) endDrag(false); });
-          hg.addEventListener('lostpointercapture', () => { if (held) endDrag(false); });
-          hg.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && held) { e.preventDefault(); endDrag(false); return; }
-            if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
-            e.preventDefault(); saveQueue(queueMoved(d.queue, item.id, e.key === 'ArrowUp' ? -1 : 1));
+          hg.dataset.qid = item.id; hg.dataset.qact = 'grip';
+          // the shared pointer drag (dragReorder, 2026-12-12): a finger works too, only the
+          // handle stops the page scrolling, Esc puts the row back. Letting go saves the whole
+          // list through saveQueue as every other edit here does, focus back on this handle.
+          dragReorder(hg, {
+            heldEl: row, preventDefault: true,
+            marks: () => qRows.map((q) => q.row),
+            spot: (x, y) => {
+              for (const q of qRows) { const r = q.row.getBoundingClientRect(); if (y <= r.top + r.height / 2) return { id: q.item.id, after: false, el: q.row }; }
+              const last = qRows[qRows.length - 1];
+              return last ? { id: last.item.id, after: true, el: last.row } : null;
+            },
+            onHeld: (held) => hg.setAttribute('aria-grabbed', String(held)),
+            onDrop: (at2) => {
+              if (!at2) return;
+              const moved = queueDropped(d.queue, item.id, at2.id, at2.after);
+              if (moved.some((i, n) => i.id !== d.queue[n].id)) saveQueue(moved, [item.id, 'grip']);   // let go where it was: nothing to save
+            },
+            onAlt: (dir) => saveQueue(queueMoved(d.queue, item.id, dir), [item.id, 'grip']),
           });
           row.append(hg, t);
-          const mk = (label, title, fn, off) => { const b = el('button', 'btn', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; b.addEventListener('click', fn); row.append(b); };   /* the regular button, as the account rows above: one editor, one height (DESIGN 設定裡的來源列, 2026-12-11) */
-          mk('↑', '往上移', () => saveQueue(queueMoved(d.queue, item.id, -1)), at === 0);
-          mk('↓', '往下移', () => saveQueue(queueMoved(d.queue, item.id, 1)), at === d.queue.length - 1);
+          const mk = (label, title, fn, off, act) => { const b = el('button', 'btn', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; if (act) { b.dataset.qid = item.id; b.dataset.qact = act; } b.addEventListener('click', fn); row.append(b); };   /* the regular button, as the account rows above: one editor, one height (DESIGN 設定裡的來源列, 2026-12-11) */
+          mk('↑', '往上移', () => saveQueue(queueMoved(d.queue, item.id, -1), [item.id, 'up']), at === 0, 'up');
+          mk('↓', '往下移', () => saveQueue(queueMoved(d.queue, item.id, 1), [item.id, 'down']), at === d.queue.length - 1, 'down');
           mk(item.enabled ? '停用' : '啟用', item.enabled ? '停用（接力時跳過）' : '啟用', () => saveQueue(d.queue.map((i) => i.id === item.id ? Object.assign({}, i, { enabled: !i.enabled }) : i)), item.current);
           mk('移出', '移出佇列', () => saveQueue(d.queue.filter((i) => i.id !== item.id)), item.current);
           box.append(row);
@@ -6226,6 +6283,7 @@ async function drawSettings() {
         say('已儲存：額度到 ' + num.value + '%、而且佇列有下一個可用項目時提醒接力');
       });
       thr.append(lab, num); box.append(thr);
+      if (focus) { const find = (act) => box.querySelector('[data-qid="' + CSS.escape(focus[0]) + '"][data-qact="' + act + '"]'); const el2 = find(focus[1]); const to = el2 && !el2.disabled ? el2 : find('grip'); if (to && !to.disabled) to.focus({ preventScroll: true }); }   /* moved to an end: that arrow is disabled now, the handle takes the focus */
     };
     api('/api/accounts').then((x) => { if (x.ok) draw(x.data); else box.append(el('p', 'hint', '讀不到帳號佇列')); }).catch(() => box.append(el('p', 'hint', '看板沒有回應')));
   }
@@ -14152,7 +14210,7 @@ async function loadStats(sid) {
       chip('Copilot', s1.modelSeen || '自動選模型', '這個對話由 Copilot CLI 執行，模型由 Copilot 自己選（免費版只能自動選，看板不指定）', 'model');
       const u = s1.copilotUsage;
       if (u && u.turns && typeof u.credits === 'number') chip('用量', u.credits + ' 點（AI Credits）', '共 ' + u.turns + ' 輪。AI Credits 是 Copilot 算用量的點數，Copilot 自己回報的，不進戰情室的 Claude 帳', 'tok');   /* (the unit explained, not left as English - 2026-12-11) */
-      else if (u && u.turns && typeof u.premiumRequests === 'number') chip('用量', u.premiumRequests + ' 次高階請求', '共 ' + u.turns + ' 輪。premium requests 是 Copilot 用高階模型時另外算的次數，Copilot 自己回報的，不進戰情室的 Claude 帳', 'tok');
+      else if (u && u.turns && typeof u.premiumRequests === 'number') chip('用量', u.premiumRequests + ' 次高階模型請求', '共 ' + u.turns + ' 輪。高階模型請求（premium requests）是 Copilot 用比較高階的模型時另外算的次數，Copilot 自己回報的，不進戰情室的 Claude 帳', 'tok');
       else chip('用量', '未知', 'Copilot 沒有回報這個對話用了多少 credits（免費版的每月總量也沒有公開），看板不估計', 'tok');
       return;
     } }
@@ -14391,7 +14449,8 @@ function acctRows(accounts, usage) {
   if (known) for (const u of usage) {
     const key = u && typeof u.acct === 'string' ? u.acct : '';
     const into = keys.has(key) ? (by.get(key) || by.set(key, zero()).get(key)) : unknown;
-    into.cost += Number(u && u.cost) || 0; into.tok += Number(u && u.tok) || 0; into.n += Number(u && u.n) || 0;
+    into.cost += Number(u && u.cost) || 0; into.tok += Number(u && u.tok) || 0;
+    into.n = into.n == null || !u || u.n == null ? null : into.n + (Number(u.n) || 0);   /* no n recorded: unknown, never 0 (2026-12-12) */
   }
   return {
     known,
@@ -14424,11 +14483,11 @@ function acctTable(d, cur, mo) {
   };
   const row = (name, a, usage, title) => {
     const r = el('div', 'trow'), nm = el('span', 't');
-    nm.append(name);
+    nm.append(name, el('span', 'tsub', usage && usage.n != null ? sep(usage.n) + ' 次模型呼叫' : '呼叫次數未知'));   /* visible, not title-only: a phone shows no title (2026-12-12) */
     r.append(nm, qcell(a),
       el('span', 'n', !usage ? '—' : d.priced ? '$' + sep(usage.cost, 2) : '—'),
       el('span', 'n', usage ? bigNum(usage.tok) : '—'));
-    r.title = title + (usage ? '：' + sep(usage.tok) + ' tokens，' + sep(usage.n) + ' 次模型呼叫' : '');
+    r.title = title + (usage ? '：' + sep(usage.tok) + ' tokens，' + (usage.n != null ? sep(usage.n) + ' 次模型呼叫' : '呼叫次數未知') : '');
     return r;
   };
   rows.forEach(({ a, usage }, i) => {
@@ -14440,12 +14499,12 @@ function acctTable(d, cur, mo) {
   // two kinds of note (2026-12-11): the general one is long and a phone leaves it out, as the models/
   // roles notes are; why a figure is missing or cannot be told apart is said on a phone too (DESIGN
   // 戰情室（手機）: 表格為什麼沒有資料的說明照樣顯示) - one long note hid both together before
-  const notes = [el('div', 'mexplain acct-note long', '額度是現在的；費用與 tokens 是這個月的整月，不跟著長條圖選的日子變。')];
+  const notes = [el('div', 'mexplain table-note long', '額度是現在的；費用與 tokens 是這個月的整月，不跟著長條圖選的日子變。')];
   const why = [];
   if (unknown) why.push('「預設／未知」是沒有帳號標記的舊紀錄（或已不在佇列的帳號），分不出是哪個帳號用的，所以不算進任何一列。');
   if (!known) why.push('這個月是舊版算的，沒有分帳號。按「重新計算」就有。');
   else if (d.accountsCover != null && d.total.cost > 0 && d.accountsCover < d.total.cost * 0.995) why.push('分帳號只涵蓋 $' + sep(d.accountsCover, 2) + '，這個月總額是 $' + sep(d.total.cost, 2) + '：有一部分對話在 cc-statusline 開始記用量之前就被 Claude Code 清掉了，那一部分分不出是哪個帳號用的。');
-  if (why.length) notes.push(el('div', 'mexplain acct-note', why.join('')));
+  if (why.length) notes.push(el('div', 'mexplain table-note', why.join('')));
   return [t, ...notes];
 }
 
@@ -14457,9 +14516,9 @@ function providerTable(d, cur, mo) {
   const rows = d.providers && Array.isArray(d.providers.rows) ? d.providers.rows : null;
   if (!rows || !rows.length) return null;
   const t = el('div', 'mtable providers');
-  t.append(el('h4', '', (cur ? '這個月' : mo + ' 月') + '用誰跑的'));
+  t.append(el('h4', '', (cur ? '本月' : mo + ' 月') + '分家用量'));   /* a noun, as the other tables' titles (2026-12-12) */
   const h = el('div', 'trow cols');
-  for (const [i, c] of ['用誰', 'tokens', '點數', '回合／呼叫'].entries()) h.append(el('span', i ? 'n' : '', c));
+  for (const [i, c] of ['來源', 'tokens', '點數', '回合／呼叫'].entries()) h.append(el('span', i ? 'n' : '', c));
   t.append(h);
   const fig = (v, partial, fmt) => (v == null ? '未知' : (partial ? '至少 ' : '') + fmt(v));
   const names = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' };
@@ -14468,13 +14527,17 @@ function providerTable(d, cur, mo) {
     legacy += r.legacy || 0;
     const row = el('div', 'trow');
     const credits = r.provider !== 'copilot' ? '—'
-      : r.credits != null ? fig(r.credits, r.creditsPartial, (v) => sep(v, Number.isInteger(v) ? 0 : 2).replace(/0$/, '')) + ' 點'
-      : r.premium != null ? fig(r.premium, r.premiumPartial, (v) => sep(v)) + ' 次高階'
+      : r.credits != null ? fig(r.credits, r.creditsPartial, (v) => sep(v, Number.isInteger(v) ? 0 : 2).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')) + ' 點'   /* trailing zeros only after the point: 10 stays 10, 2.50 becomes 2.5 */
+      : r.premiumRequests != null ? fig(r.premiumRequests, r.premiumRequestsPartial, (v) => sep(v)) + ' 次高階模型請求'
       : '未知';
     const turns = r.provider === 'claude'
       ? (r.calls == null ? '未知' : sep(r.calls) + ' 次呼叫')
       : fig(r.turns, r.turnsPartial, (v) => sep(v) + ' 回合');
-    row.append(el('span', 't', names[r.provider] || r.provider),
+    const nm = el('span', 't', names[r.provider] || r.provider);
+    nm.append(el('span', 'tsub', r.provider === 'claude' ? '這台機器全部對話 · 模型呼叫次數'
+      : '只算看板上開的對話' + (r.conversations ? ' · ' + sep(r.conversations) + ' 個對話' : '') + ' · 回合數'
+        + (r.provider === 'copilot' && r.credits != null && r.premiumRequests != null ? ' · ' + (r.premiumRequestsPartial ? '至少 ' : '') + sep(r.premiumRequests) + ' 次高階模型請求' : '')));   /* what the title alone said, visible on a phone too (2026-12-12) */
+    row.append(nm,
       el('span', 'n', fig(r.tokens, r.tokensPartial, bigNum)),
       el('span', 'n', credits),
       el('span', 'n', turns));
@@ -14482,11 +14545,11 @@ function providerTable(d, cur, mo) {
       ? 'Claude：這台機器全部對話' + (r.tokens != null ? '，' + sep(r.tokens) + ' tokens' : '') + (r.calls != null ? '，' + sep(r.calls) + ' 次模型呼叫（不是回合數）' : '')
       : names[r.provider] + '：只算看板上開的對話' + (r.conversations ? '，' + sep(r.conversations) + ' 個對話' + (cur ? '這個月' : mo + ' 月') + '有用量' : '')
         + (r.tokens != null ? '，' + sep(r.tokens) + ' tokens' + (r.tokensPartial ? '起（有一部分沒回報或分不出月份）' : '') : '，tokens 未知（沒有回報，或舊用量分不出月份）')
-        + (r.provider === 'copilot' && r.credits != null && r.premium != null ? '，' + sep(r.premium) + ' 次高階請求' : '')
+        + (r.provider === 'copilot' && r.credits != null && r.premiumRequests != null ? '，' + (r.premiumRequestsPartial ? '至少 ' : '') + sep(r.premiumRequests) + ' 次高階模型請求' : '')
         + (r.legacy ? '。有 ' + sep(r.legacy) + ' 個對話的舊用量分不出是哪個月，所以這一列只會少、不會多' : '');
     t.append(row);
   }
-  const note = el('div', 'mexplain', '整月，不跟著長條圖選的日子變。Claude 是這台機器全部對話；Codex／Copilot 只算看板上開的對話，終端機自己跑的不在裡面，對話刪掉後它的用量也不在列裡。三家不加總。「未知」是那家沒有回報、或舊用量分不出是哪個月，看板不估計；「至少」是只算到有回報的部分。Claude 那列是模型呼叫次數，另外兩家是回合數。'
+  const note = el('div', 'mexplain table-note', '整月，不跟著長條圖選的日子變。Claude 是這台機器全部對話；Codex／Copilot 只算看板上開的對話，終端機自己跑的不在裡面，對話刪掉後它的用量也不在列裡。三家不加總。「未知」是那家沒有回報、或舊用量分不出是哪個月，看板不估計；「至少」是只算到有回報的部分。Claude 那列是模型呼叫次數，另外兩家是回合數。點數是 Copilot 算用量的點數；高階模型請求是它用比較高階的模型時另外算的次數。'
     + (legacy ? '有 ' + sep(legacy) + ' 個對話的舊用量分不出月份，之後的用量就會分得出來了。' : ''));
   return [t, note];
 }
@@ -14895,7 +14958,7 @@ function drawMonth() {
   // used; a large share of use = dear because much used.
   const useShare = (tok) => (f.total.tok > 0 ? Math.round((tok / f.total.tok) * 100) + '%' : '—');
   const rate = (m) => (d.priced && m.priced && m.tok > 0 ? '$' + sep((m.cost / m.tok) * 1e6, 2) : '—');
-  const calls = (m) => (m.n == null ? '—' : sep(m.n));
+  const calls = (m) => (m.n == null ? '未知' : sep(m.n));   /* an old month's calls are unknown, not 0 and not a dash (2026-12-12) */
   const mt = table('各模型', ['模型', '費用', '費用佔比', '呼叫次數', '用量佔比', '輸入', '輸出', '寫入快取', '讀取快取', '每百萬 tokens'], f.models.map((m) =>
     line([m.model + (m.priced ? (m.exact ? '' : '（暫估單價）') : '（查不到單價）'), d.priced ? '$' + sep(m.cost, 2) : '—', share(m.cost), calls(m), useShare(m.tok), bigNum(m.in), bigNum(m.out), bigNum(m.cw), bigNum(m.cr), rate(m)],
       m.model + '：共 ' + sep(m.tok) + ' tokens（輸入 ' + sep(m.in) + '、輸出 ' + sep(m.out) + '、寫入快取 ' + sep(m.cw) + '、讀取快取 ' + sep(m.cr) + '）' + (m.n ? '，' + sep(m.n) + ' 次呼叫，平均每次 $' + (m.cost / m.n).toFixed(3) + '、' + sep(Math.round(m.tok / m.n)) + ' tokens' : ''), null,
@@ -14903,20 +14966,20 @@ function drawMonth() {
   mt.classList.add('models');
   const tabFrom = box.children.length;   // from here on the tables, put into tabs at the end (warTabs)
   box.append(mt);
-  box.append(el('div', 'mexplain long', '用量佔比＝這個模型的 tokens 佔' + W + '全部 tokens 的比例。每百萬 tokens＝費用 ÷ tokens，是它實際跑出來的平均單價（讀取快取很便宜，佔比高會把均價拉低）。費用佔比遠高於用量佔比的是「貴但少用」，兩個都高的是「貴而且多用」。' + (f.models.some((m) => m.n == null) ? '呼叫次數顯示「—」是因為這個月是舊版算的，按「重新計算」就有。' : '')));
+  box.append(el('div', 'mexplain long', '用量佔比＝這個模型的 tokens 佔' + W + '全部 tokens 的比例。每百萬 tokens＝費用 ÷ tokens，是它實際跑出來的平均單價（讀取快取很便宜，佔比高會把均價拉低）。費用佔比遠高於用量佔比的是「貴但少用」，兩個都高的是「貴而且多用」。' + (f.models.some((m) => m.n == null) ? '呼叫次數顯示「未知」是因為這個月是舊版算的，按「重新計算」就有。' : '')));
   // sorted another way, every folder is listed (a row of "the rest" would hide the ones the new order brings up)
   const nP = warSort.projects ? f.projects.length : 12, topP = f.projects.slice(0, nP), restP = f.projects.slice(nP);
   const pRows = topP.map((p) => line([p.name, d.priced ? '$' + sep(p.cost, 2) : '—', share(p.cost), bigNum(p.tok)], p.path || p.id, null, [p.name, d.priced ? p.cost : null, d.priced ? p.cost : null, p.tok]));
   if (restP.length) pRows.push(line(['其他 ' + restP.length + ' 個資料夾', d.priced ? '$' + sep(restP.reduce((a, p) => a + p.cost, 0), 2) : '—', share(restP.reduce((a, p) => a + p.cost, 0)), bigNum(restP.reduce((a, p) => a + p.tok, 0))]));
-  grid.append(table('各專案（session 啟動的資料夾）', ['專案', '費用', '佔比', 'tokens'], pRows, 'projects'));
+  grid.append(table('各專案', ['專案', '費用', '佔比', 'tokens'], pRows, 'projects'));
   box.append(grid);
   // Who did the work: the conversations themselves, and each agent role sent out from them (subagents and team members).
   if (Array.isArray(f.roles) && f.roles.length) {
     const who = (r) => (r.role === '' ? '主對話（你直接對話的 session）' : r.role === '?' ? '子代理（沒有角色紀錄）' : r.role);
     const mix = (r) => r.models.filter((m) => r.cost > 0 && m.cost / r.cost >= 0.05).slice(0, 2).map((m) => m.model + ' ' + Math.round((m.cost / r.cost) * 100) + '%').join('、') || '—';
-    const rt = table('各角色（誰做的）', ['誰做的', '費用', '佔比', '次數', '每次平均', '主要模型', 'tokens'], f.roles.map((r) =>
-      line([who(r), d.priced ? '$' + sep(r.cost, 2) : '—', share(r.cost), sep(r.runs), d.priced && r.runs ? '$' + sep(r.cost / r.runs, 2) : '—', mix(r), bigNum(r.tok)],
-        who(r) + '：' + sep(r.runs) + (r.role === '' ? ' 個對話' : ' 次派工' + (r.team ? '（其中 ' + sep(r.team) + ' 次是團隊成員）' : '')) + '，' + sep(r.n) + ' 次呼叫模型。花在：' + r.projects.map((p) => p.name + ' $' + sep(p.cost, 2)).join('、'), null,
+    const rt = table('各角色', ['角色', '費用', '佔比', '次數', '每次平均', '主要模型', 'tokens'], f.roles.map((r) =>
+      line([who(r), d.priced ? '$' + sep(r.cost, 2) : '—', share(r.cost), r.runs == null ? '未知' : sep(r.runs), d.priced && r.runs ? '$' + sep(r.cost / r.runs, 2) : '—', mix(r), bigNum(r.tok)],
+        who(r) + '：' + (r.runs == null ? '次數未知' : sep(r.runs) + (r.role === '' ? ' 個對話' : ' 次派工' + (r.team ? '（其中 ' + sep(r.team) + ' 次是團隊成員）' : ''))) + '，' + (r.n == null ? '呼叫次數未知' : sep(r.n) + ' 次呼叫模型') + '。花在：' + r.projects.map((p) => p.name + ' $' + sep(p.cost, 2)).join('、'), null,
         [who(r), d.priced ? r.cost : null, d.priced ? r.cost : null, r.runs, d.priced && r.runs ? r.cost / r.runs : null, mix(r), r.tok])), 'roles');
     rt.classList.add('roles');
     box.append(rt);
@@ -14936,7 +14999,7 @@ function drawMonth() {
   // sorted another way, every session is listed: the first TOP_SESSIONS by cost would not be the first ones of the new order
   const shownRows = rows.filter((r, i) => showAllSessions || warSort.sessions || i < TOP_SESSIONS || liveBy.has(r.id));
   const sCols = ['session', W + '費用', '佔比', W + ' tokens', '壓縮', 'context', '訊息'];
-  const st = table('各 session（' + (warSort.sessions ? '依「' + sCols[warSort.sessions[0]] + '」' + (warSort.sessions[1] > 0 ? '由小到大' : '由大到小') : W + '費用由高到低') + '，共 ' + sep(rows.length) + ' 個；有圓點的是還開著的）', sCols, shownRows.map((r) => {
+  const st = table('各 session · 共 ' + sep(rows.length) + ' 個 · ' + (warSort.sessions ? '依「' + sCols[warSort.sessions[0]] + '」' + (warSort.sessions[1] > 0 ? '由小到大' : '由大到小') : W + '費用由高到低') + ' · 有圓點的是還開著的', sCols, shownRows.map((r) => {
     const s = liveBy.get(r.id), u = statBy.get(r.id);
     const name = el('span', 't');
     if (s) name.append(el('span', 'dot ' + s.group + reviewOf(s)));

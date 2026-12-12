@@ -376,6 +376,15 @@ test('acctRows: queue order kept, unknown usage apart, an old month has no figur
   assert.strictEqual(clean.unknown, null, 'no unknown usage: no unknown row');
   const old = acctRows(queue, undefined);   // a month worked out before there were per-account figures
   assert.deepStrictEqual([old.known, old.rows.map((x) => x.usage), old.unknown], [false, [null, null, null], null], 'shown as —, never as 0');
+  // an entry kept before call counts were recorded has no n: that row's calls are
+  // unknown (null), not 0 - and one such entry clouds the row it joins (2026-12-12)
+  const noN = acctRows(queue, [
+    { acct: 'keyDefault01', cost: 3, tok: 300 },
+    { acct: 'keyWork00002', cost: 5, tok: 500, n: 2 },
+    { acct: '', cost: 2, tok: 200 },
+  ]);
+  assert.deepStrictEqual(noN.rows.map((x) => x.usage.n), [null, 2, 0], 'no n: unknown; recorded: itself; none at all: a real 0');
+  assert.strictEqual(noN.unknown.n, null, 'the unknown row likewise');
 });
 
 // the war room's per-provider rows (2026-12-11): unknown said as 未知, a partly-known figure as
@@ -389,21 +398,65 @@ test('providerTable: three rows, unknown/partial words, note not hidden on a pho
   vm.createContext(g);
   vm.runInContext(page.slice(a, page.indexOf('\n}\n', a) + 3) + '\n;this.providerTable = providerTable;', g);
   const d = { providers: { month: '2026-12', rows: [
-    { provider: 'claude', tokens: 9000, tokensPartial: false, credits: null, premium: null, turns: null, calls: 42, conversations: 0, legacy: 0 },
-    { provider: 'codex', tokens: 90, tokensPartial: true, credits: null, premium: null, turns: 1, turnsPartial: true, calls: null, conversations: 1, legacy: 1 },
-    { provider: 'copilot', tokens: null, tokensPartial: false, credits: null, creditsPartial: false, premium: null, premiumPartial: false, turns: 2, turnsPartial: false, calls: null, conversations: 1, legacy: 0 },
+    { provider: 'claude', tokens: 9000, tokensPartial: false, credits: null, premiumRequests: null, turns: null, calls: 42, conversations: 0, legacy: 0 },
+    { provider: 'codex', tokens: 90, tokensPartial: true, credits: null, premiumRequests: null, turns: 1, turnsPartial: true, calls: null, conversations: 1, legacy: 1 },
+    { provider: 'copilot', tokens: null, tokensPartial: false, credits: null, creditsPartial: false, premiumRequests: null, premiumRequestsPartial: false, turns: 2, turnsPartial: false, calls: null, conversations: 1, legacy: 0 },
   ] } };
   const [t, note] = g.providerTable(d, true, 12);
+  assert.strictEqual(t.children[0].text, '本月分家用量', 'a noun title, as the other tables');
+  assert.deepStrictEqual(t.children[1].children.map((c) => c.text), ['來源', 'tokens', '點數', '回合／呼叫']);
   const cells = t.children.slice(2).map((r) => r.children.map((c) => c.text));
+  // what the title alone said is a visible second line now (a phone shows no title)
+  assert.deepStrictEqual(t.children.slice(2).map((r) => r.children[0].children[0].text),
+    ['這台機器全部對話 · 模型呼叫次數', '只算看板上開的對話 · 1 個對話 · 回合數', '只算看板上開的對話 · 1 個對話 · 回合數']);
+  assert.ok(t.children.slice(2).every((r) => r.children[0].children[0].cls === 'tsub'));
   assert.deepStrictEqual(cells, [
     ['Claude', '9000', '—', '42 次呼叫'],
     ['Codex', '至少 90', '—', '至少 1 回合'],
     ['Copilot', '未知', '未知', '2 回合'],
   ]);
-  assert.strictEqual(note.cls, 'mexplain', 'not mexplain long: a phone shows what 未知 means and what the rows cover');
+  assert.strictEqual(note.cls, 'mexplain table-note', 'not mexplain long: a phone shows what 未知 means and what the rows cover; table-note: the account table note spacing');
   assert.match(note.text, /只算看板上開的對話/);
   assert.match(note.text, /三家不加總/);
   assert.strictEqual(g.providerTable({}, true, 12), null, 'an old board without providers: no table, no crash');
+  // an old month: Claude calls unknown are said as 未知, never 0; premium alone is plain words
+  const old = g.providerTable({ providers: { rows: [
+    { provider: 'claude', tokens: 500, calls: null },
+    { provider: 'copilot', tokens: null, credits: null, premiumRequests: 3, premiumRequestsPartial: true, turns: 2, conversations: 1 },
+    { provider: 'copilot', tokens: 10, credits: 1.5, premiumRequests: 4, premiumRequestsPartial: true, turns: 2, conversations: 1 },
+  ] } }, false, 11);
+  assert.strictEqual(old[0].children[0].text, '11 月分家用量');
+  assert.deepStrictEqual(old[0].children.slice(2).map((r) => r.children.map((c) => c.text)), [
+    ['Claude', '500', '—', '未知'],
+    ['Copilot', '未知', '至少 3 次高階模型請求', '2 回合'],
+    ['Copilot', '10', '1.5 點', '2 回合'],
+  ]);
+  assert.match(old[0].children[4].children[0].children[0].text, /至少 4 次高階模型請求/, 'premium beside credits is visible, not title-only, and partial says 至少');
+  assert.match(note.text, /高階模型請求是它用比較高階的模型時另外算的次數/);
+});
+
+
+// Copilot credits with the page's REAL sep (2026-12-12): the providerTable
+// test above substitutes sep with String(v), which cannot see the real
+// formatter - sep(10) is "10", and stripping a trailing zero meant for
+// decimals ("2.50" -> "2.5") turned 10 credits into "1 點", 100 into "10",
+// 1,000 into "1,00". Extract sep/bigNum/big from the page itself.
+test('providerTable credits: real sep, trailing zeros are not eaten', () => {
+  const el = (tag, cls, text) => ({ tag, cls: cls || '', text: text || '', children: [], title: '',
+    append(...kids) { this.children.push(...kids); } });
+  const g = { el };
+  vm.createContext(g);
+  const sepAt = page.indexOf('const sep = ');
+  const bigEnd = page.indexOf('\n}\n', page.indexOf('function big(n)')) + 3;
+  assert.ok(sepAt > 0 && bigEnd > sepAt, 'real sep/bigNum/big are there');
+  vm.runInContext(page.slice(sepAt, bigEnd), g);
+  const a = page.indexOf('function providerTable(');
+  vm.runInContext(page.slice(a, page.indexOf('\n}\n', a) + 3) + '\n;this.providerTable = providerTable;', g);
+  const creditsOf = (credits) => g.providerTable({ providers: { rows: [
+    { provider: 'copilot', tokens: 10, credits, premiumRequests: null, turns: 1, conversations: 1 },
+  ] } }, true, 12)[0].children[2].children[2].text;
+  assert.deepStrictEqual([10, 100, 1000, 20, 2.5, 10.5, 0.5, 1].map(creditsOf),
+    ['10 點', '100 點', '1,000 點', '20 點', '2.5 點', '10.5 點', '0.5 點', '1 點']);
 });
 
 // the unified relay queue (2026-12-11): the toast names the relay target and what confirming does, the
@@ -444,18 +497,22 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   // the handle is wired for mouse and finger alike (pointer events, not HTML5 dragging, which a finger
   // never fires), says what it does, and letting go saves through the same whole-list save as ↑↓ - so a
   // refusal redraws the old order. The ↑↓ buttons stay.
-  for (const needle of ["el('button', 'q-grip')", "'拖曳排序：' + item.display", "hg.setAttribute('aria-grabbed', 'false')",
-    "hg.setAttribute('aria-grabbed', 'true')", "hg.addEventListener('pointerdown'", "hg.addEventListener('pointermove'",
-    "hg.addEventListener('pointerup'", "hg.addEventListener('pointercancel'", 'hg.setPointerCapture(from.id)',
-    'e.pointerId === from.id', "hg.addEventListener('lostpointercapture'", "hg.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown')",
-    'saveQueue(moved)', 'queueDropped(d.queue, item.id, at2.id, at2.after)',
-    "mk('↑', '往上移'", "mk('↓', '往下移'", '拖曳每一列左邊的把手可以排序']) {
+  for (const needle of ["el('button', 'drag-handle')", "'拖曳排序：' + item.display", "hg.setAttribute('aria-grabbed', 'false')",
+    "onHeld: (held) => hg.setAttribute('aria-grabbed', String(held))", 'dragReorder(hg, {', 'dragReorder(b, {',
+    "hg.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown')",
+    'saveQueue(moved, [item.id, \'grip\'])', 'queueDropped(d.queue, item.id, at2.id, at2.after)',
+    "onAlt: (dir) => saveQueue(queueMoved(d.queue, item.id, dir), [item.id, 'grip'])",
+    "mk('↑', '往上移'", "mk('↓', '往下移'", '拖曳每一列左邊的把手可以排序',
+    // Alt+up/down and the arrows redraw the editor: the focus is handed back to the same row
+    "hg.dataset.qid = item.id; hg.dataset.qact = 'grip'", '[data-qid="', 'to.focus({ preventScroll: true })',
+    "saveQueue(queueMoved(d.queue, item.id, -1), [item.id, 'up'])"]) {
     assert.ok(page.includes(needle), 'queue drag has: ' + needle);
   }
-  assert.match(page, /\.acct-list \.q-grip \{[^}]*touch-action: none/, 'only the handle stops the page scrolling under a finger');
-  assert.match(page, /@media \(pointer: coarse\) \{ \.acct-list \.q-grip \{ width: 44px; height: 44px;/, 'a finger gets 44 on the handle');
-  assert.match(page, /\.auth-row\.q-before \{ box-shadow: inset 0 2px 0 var\(--accent\); \}/, 'the landing line is the nav drag accent line');
-  assert.match(page, /\.auth-row\.q-drag \{ opacity: \.45; \}/, 'the held row fades, as the nav drag');
+  assert.match(page, /^  \.drag-handle \{[^}]*touch-action: none/m, 'only the handle stops the page scrolling under a finger');
+  assert.match(page, /@media \(pointer: coarse\) \{ \.drag-handle \{ width: 44px; height: 44px;/, 'a finger gets 44 on the handle');
+  assert.match(page, /\.drag-before \{ box-shadow: inset 0 2px 0 var\(--accent\); \}/, 'one landing line for both drags');
+  assert.match(page, /\.drag-held \{ opacity: \.45; \}/, 'the held row fades, both drags');
+  assert.ok(!/q-grip|q-drag|q-before|nav-drag|nav-before|nav-moving/.test(page), 'generic drag names only, no per-place copies');
   assert.ok(!/row\.draggable|hg\.draggable/.test(page), 'not HTML5 dragging: a finger cannot start it');
   // the editor and the one-line quota card are wired to the queue, not the old account list alone
   // Copilot (2026-12-11): the exhausted toast names the target, cross back to Claude is a handoff
@@ -541,9 +598,19 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.match(page, /\.btn \{ min-height: 34px;/, 'DESIGN\'s button height');
   assert.match(page, /\.btn\.small \{[^}]*min-height: 28px;/, 'DESIGN\'s small button height');
   // Copilot's units explained in Chinese
-  assert.ok(page.includes('點（AI Credits）') && page.includes('次高階請求'), 'the units are explained');
+  assert.ok(page.includes('點（AI Credits）') && page.includes('次高階模型請求') && !page.includes('次高階請求'), 'the units are explained in plain words');
   // the war room: why-there-is-no-data is not in the long note a phone hides
-  assert.ok(page.includes("el('div', 'mexplain acct-note', why.join(''))"), 'the why note shows on a phone');
+  assert.ok(page.includes("el('div', 'mexplain table-note', why.join(''))"), 'the why note shows on a phone');
+  assert.ok(!page.includes('acct-note'), 'one table-note spacing for both war-room tables');
+  assert.match(page, /\.mexplain \{[^}]*margin: 8px 8px 12px;/, 'mexplain spacing on the DESIGN scale');
+  // hooks default-on is said where the queue is assembled, with its switch and where it lives
+  assert.ok(page.includes('hooks 預設是開的：轉過去之後，那邊的對話就會跑你個人層級的 hooks'), 'hooks default on, said on the page');
+  assert.ok(page.includes('把下面「轉過去的 hooks」關掉'), 'and where to turn them off');
+  assert.ok(page.includes("if ('portabilityHooks' in prefs())"), 'the switch only when the board carries the flag');
+  assert.ok(page.includes('Codex 第一次要在 Codex 裡信任過才會跑'), 'Codex trust said beside the switch');
+  // unknown calls in the model/role tables are 未知, not 0 or a dash
+  assert.ok(page.includes("const calls = (m) => (m.n == null ? '未知' : sep(m.n))"), 'model calls unknown');
+  assert.ok(page.includes("r.runs == null ? '未知' : sep(r.runs)"), 'role runs unknown');
   // permission words, sliced out and run: plain, by mode, no codenames
   const a = page.indexOf('function provModeText('), b = page.indexOf('const MODE_TEXT', a);
   assert.ok(a > 0 && b > a, 'provModeText is there');
@@ -576,4 +643,103 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.ok(page.includes("item.next ? '下一個' : ''"), 'popover row words say 下一個');
   // the small button stays DESIGN's 28 site-wide, 44 for a finger
   assert.match(page, /@media \(pointer: coarse\) \{ \.btn\.small \{ min-height: 44px; \} \}/, 'small buttons get 44 on touch');
+});
+
+
+// dragReorder (2026-12-12): the shared pointer drag, sliced out and driven with real pointer
+// events on fake rows (no browser here, so the rows' rectangles are given, as the other page
+// tests give their scroll boxes). This is the queue's shape: a handle button, rows in a column.
+test('dragReorder: a finger drags a queue row to a new place; Esc, a second finger and a press do not', () => {
+  const a = page.indexOf('function dragReorder('), b = page.indexOf('\nconst ld =', a);
+  assert.ok(a > 0 && b > a, 'dragReorder is there');
+  const mkEl = (top) => {
+    const el = { top, height: 40, on: {}, captured: null,
+      getBoundingClientRect: () => ({ top: el.top, height: el.height, left: 0, right: 300, bottom: el.top + el.height }),
+      addEventListener(k, fn) { (el.on[k] = el.on[k] || []).push(fn); },
+      removeEventListener(k, fn) { el.on[k] = (el.on[k] || []).filter((f) => f !== fn); },
+      setPointerCapture(id) { el.captured = id; } };
+    const set = new Set();
+    el.classList = { add: (c) => set.add(c), remove: (...cs) => cs.forEach((c) => set.delete(c)), contains: (c) => set.has(c) };
+    el.fire = (k, e) => { for (const fn of el.on[k] || []) fn(Object.assign({ preventDefault() {}, stopPropagation() {} }, e)); };
+    return el;
+  };
+  const rows = [mkEl(0), mkEl(40), mkEl(80)], handle = mkEl(0), root = mkEl(0);
+  const g = { document: { documentElement: root }, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {}, setTimeout };
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + '\n;this.dragReorder = dragReorder;', g);
+  const drops = [], alts = [], heldSeen = [];
+  g.dragReorder(handle, {
+    heldEl: rows[0], preventDefault: true,
+    marks: () => rows,
+    spot: (x, y) => { for (const r of rows) if (y <= r.top + r.height / 2) return { el: r, after: false, id: rows.indexOf(r) }; return { el: rows[2], after: true, id: 2 }; },
+    onHeld: (h) => heldSeen.push(h),
+    onDrop: (at) => drops.push(at && [at.id, at.after]),
+    onAlt: (dir) => alts.push(dir),
+  });
+  const pt = (x, y, id = 7, type = 'touch') => ({ clientX: x, clientY: y, pointerId: id, pointerType: type, isPrimary: id !== 9, button: 0, buttons: 1 });
+  // a press that barely moves is not a drag: nothing held, nothing dropped
+  handle.fire('pointerdown', pt(10, 10)); handle.fire('pointermove', pt(12, 12)); handle.fire('pointerup', pt(12, 12));
+  assert.deepStrictEqual([drops, heldSeen], [[], []], 'a press is not a drag');
+  // a real drag: down on the handle, past the threshold, down over the last row, let go
+  handle.fire('pointerdown', pt(10, 10));
+  handle.fire('pointermove', pt(10, 30));
+  assert.strictEqual(handle.captured, 7, 'the pointer is captured once held');
+  assert.ok(rows[0].classList.contains('drag-held') && root.classList.contains('drag-moving'), 'held row fades, page shows grabbing');
+  assert.ok(rows[1].classList.contains('drag-before'), 'landing line before the row under the finger');
+  handle.fire('pointermove', pt(10, 115));
+  assert.ok(rows[2].classList.contains('drag-after') && !rows[1].classList.contains('drag-before'), 'the line follows to after the last row');
+  // a second finger lifting mid-drag does not drop it
+  handle.fire('pointerup', pt(10, 115, 9));
+  assert.deepStrictEqual(drops, [], 'second finger: still held');
+  handle.fire('pointerup', pt(10, 115));
+  assert.deepStrictEqual(drops, [[2, true]], 'let go after the last row');
+  assert.ok(!rows[0].classList.contains('drag-held') && !rows[2].classList.contains('drag-after'), 'marks cleared');
+  assert.deepStrictEqual(heldSeen, [true, false], 'aria-grabbed follows');
+  // Esc mid-drag puts it back: onDrop(null), no save
+  handle.fire('pointerdown', pt(10, 10)); handle.fire('pointermove', pt(10, 90));
+  handle.fire('keydown', { key: 'Escape' });
+  assert.deepStrictEqual(drops, [[2, true], null], 'Esc cancels');
+  handle.fire('pointerup', pt(10, 90));
+  assert.strictEqual(drops.length, 2, 'letting go after Esc does nothing');
+  // a cancelled pointer likewise
+  handle.fire('pointerdown', pt(10, 10)); handle.fire('pointermove', pt(10, 90));
+  handle.fire('pointercancel', pt(10, 90));
+  assert.deepStrictEqual(drops[2], null, 'pointercancel cancels');
+  // Alt+arrows go to onAlt; plain arrows do not
+  handle.fire('keydown', { key: 'ArrowDown', altKey: true });
+  handle.fire('keydown', { key: 'ArrowUp', altKey: true });
+  handle.fire('keydown', { key: 'ArrowDown' });
+  assert.deepStrictEqual(alts, [1, -1]);
+  // the side nav's shape: mouse only, letting go is not a click
+  const nav = mkEl(0), navDrops = [];
+  g.dragReorder(nav, { heldEl: nav, mouseOnly: true, suppressClick: true, marks: () => [nav], spot: () => ({ el: nav, after: true }), onDrop: (at) => navDrops.push(!!at) });
+  nav.fire('pointerdown', pt(5, 5, 3, 'touch')); nav.fire('pointermove', pt(5, 60, 3, 'touch')); nav.fire('pointerup', pt(5, 60, 3, 'touch'));
+  assert.deepStrictEqual(navDrops, [], 'a finger does not drag a nav place');
+  nav.fire('pointerdown', pt(5, 5, 3, 'mouse')); nav.fire('pointermove', pt(5, 60, 3, 'mouse'));
+  assert.ok(nav.classList.contains('drag-held'));
+  nav.fire('pointerup', pt(5, 60, 3, 'mouse'));
+  assert.deepStrictEqual(navDrops, [true], 'the mouse drags it');
+  assert.ok((nav.on.click || []).length >= 1, 'the click after letting go is suppressed');
+});
+
+// the provider table on a phone, measured from the CSS itself (no browser here): at 360px the
+// name column keeps room for Copilot and its second line, and long figures wrap in their column
+test('provider table phone columns: measured at 360px from the stylesheet', () => {
+  const cols = page.match(/\.mtable\.providers \.trow \{ grid-template-columns: minmax\(0, 1fr\) (\d+)px (\d+)px (\d+)px; \}/g);
+  assert.strictEqual(cols.length, 2, 'desktop and phone column sets');
+  const phone = cols[1].match(/(\d+)px (\d+)px (\d+)px/).slice(1).map(Number);
+  const warPad = Number(page.match(/@media \(max-width: 720px\) \{ \.war \{ padding-left: (\d+)px/)[1]);
+  const cardPad = Number(page.match(/:root\[data-skin\] \.war \.mtable \{[^}]*padding: \d+px (\d+)px/)[1]);
+  const rowPad = Number(page.match(/\.trow \{[^}]*padding: \d+px (\d+)px;/)[1]);
+  const gap = Number(page.match(/\.trow \{[^}]*gap: (\d+)px;/)[1]);
+  const nameAt = (w) => w - 2 * warPad - 2 * cardPad - 2 * rowPad - 3 * gap - phone.reduce((x, y) => x + y, 0);
+  assert.ok(nameAt(360) >= 64, 'name column at 360px: ' + nameAt(360) + 'px (Copilot at 14px is about 52)');
+  assert.ok(nameAt(390) >= 90, 'name column at 390px: ' + nameAt(390) + 'px');
+  assert.match(page, /\.mtable\.providers \.trow \.n \{ font-size: var\(--fs-sm\); white-space: normal; \}/, 'long figures wrap, not run over');
+  // the longest usual figures at --fs-sm (13px: a CJK glyph 13, a tabular digit about 7.2)
+  const width = (t) => [...t].reduce((w, c) => w + (/[^\x00-\xff]/.test(c) ? 13 : /[0-9]/.test(c) ? 7.2 : 3.6), 0);
+  // wrapping breaks at the spaces, so each word of a figure must fit its column on its own
+  for (const [fig, col] of [['至少 123 萬', phone[0]], ['至少 12.3 點', phone[1]], ['至少 123 回合', phone[2]], ['未知', phone[0]]]) {
+    for (const word of fig.split(' ')) assert.ok(width(word) <= col, fig + ': "' + word + '" is ' + width(word) + 'px in a ' + col + 'px column');
+  }
 });

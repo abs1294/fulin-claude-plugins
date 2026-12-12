@@ -573,8 +573,12 @@ function createServer(token, port, deps = {}) {
   // then it exists (2026-12-11). One source: the list below, memberMode and a Codex/Copilot
   // turn's sandbox all take channels.effectiveMode, so what the page says is what runs.
   const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
-    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, defaultMode: () => defaultMode() });
+    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, defaultMode: () => defaultMode(),
+      // converted hooks on/off (the portabilityHooks pref below; the closure
+      // only reads it when a turn syncs, by then PREFS exists - 2026-12-12)
+      portabilityHooks: () => pref('portabilityHooks') });
   if (!channels.defaultModeSet) channels.defaultMode = () => defaultMode();   // an injected Channels gets the same source
+  if (!channels.portabilityHooksSet) channels.portabilityHooks = () => pref('portabilityHooks');
   // A Copilot (or Codex) turn that ends on the quota used up: there are no figures to poll, so
   // the error is the signal - remembered on the queue, and the relay reminder (toast + bell,
   // only when a next usable item exists) is relayDue's, exactly as for a Claude account at 98%.
@@ -685,6 +689,10 @@ function createServer(token, port, deps = {}) {
     outboundUpdates: { def: true, ok: isBool, why: '只能是開或關' },    // new versions: asked of GitHub, plugins brought up to date
     outboundPlugins: { def: true, ok: isBool, why: '只能是開或關' },    // plugins installed from here, 找外掛, the recommendations filled from GitHub
     outboundHolidays: { def: true, ok: isBool, why: '只能是開或關' },   // the working-day calendars fetched
+    // Claude hooks converted for Codex/Copilot at personal level (lib/portability.js):
+    // on by default, as they have run since 2026-12-11, but switchable off -
+    // off removes the generated hook config, never a hand-written one (2026-12-12)
+    portabilityHooks: { def: true, ok: isBool, why: '只能是開或關' },
     decideModel: { def: 'haiku', ok: (v) => typeof v === 'string' && /^(haiku|sonnet|opus|fable|claude-[a-z0-9.-]{1,40})$/.test(v), why: '模型只能是 haiku、sonnet、opus、fable 或 claude- 開頭的名稱' },
   };
   const pref = (k) => { const v = config.value(k, PREFS[k].def); return PREFS[k].ok(v) ? v : PREFS[k].def; };
@@ -3264,6 +3272,15 @@ function createServer(token, port, deps = {}) {
         // switched off and on the same day, the check from before stood - review 2026-12-02)
         if (r.ok && auto && given.some((k) => (k === 'outbound' || k === 'outboundUpdates') && config.value(k, true) !== body[k])) { auto.recheck(); if (!deps.noTimers) setTimeout(() => { auto.tick().catch(() => {}); }, 300); }
         if (r.ok && given.length) { for (const k of given) config.setValue(k, body[k]); fresh(); if (given.includes('machineAlert')) { try { machine.tick(); } catch (e) {} } }   // (off and on again within five seconds counts as both)
+        // Converted hooks switched off: the generated configs go now, not at
+        // each provider's next sync (2026-12-12) - the page says they are
+        // disabled, and a terminal opened meanwhile must not still run them.
+        // A removal that fails is said in the answer, not swallowed.
+        let hooksOff = null;
+        if (r.ok && body.portabilityHooks === false && channels.disablePortabilityHooks) {
+          try { hooksOff = channels.disablePortabilityHooks(); }
+          catch (e) { hooksOff = { removed: [], kept: [], errors: [String((e && e.message) || e).slice(0, 120)] }; }
+        }
         // another country's calendar: gone by from now on, and fetched now (not waited for)
         if (r.ok && (given.includes('whisperModel') || given.includes('whisperPrecision') || (given.includes('voiceEngine') && body.voiceEngine !== 'local'))) whisper.stop();
         else if (r.ok && given.includes('whisperIdleMin') && whisper.status().state === 'ready') whisper.touch();
@@ -3275,7 +3292,7 @@ function createServer(token, port, deps = {}) {
           const n = body.notify ? Notify.register(__dirname) : Notify.unregister();
           if (!n.ok) return send(res, 500, n);
         }
-        return send(res, r.ok ? 200 : 400, Object.assign(r, { prefs: prefs(), autoStart: autostart.isOn(), notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered() }));
+        return send(res, r.ok ? 200 : 400, Object.assign(r, { prefs: prefs(), autoStart: autostart.isOn(), notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered(), ...(hooksOff ? { hooksOff } : {}) }));
       }
       if (p.startsWith('/api/inbox/')) {
         if (!inbox) return send(res, 404, { ok: false, error: '收件功能沒有啟用' });

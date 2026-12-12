@@ -18,6 +18,21 @@
 // follow suit. CLAUDE.md is the exception - the project copy mirrors into the
 // conversation's folder, because that is where both other providers look.
 //
+// A sync writes only the provider it is for (2026-12-12): a Codex turn used to
+// also rewrite Copilot's agents/hooks/instructions, so merely opening Codex
+// changed Copilot's setup (and a hand-written Copilot file became a conflict
+// nobody asked about). Shared destinations both providers read - the skills
+// folder, command-skills, the project AGENTS.md, the hook shim - are written
+// either way. The other provider's outputs are left exactly as they were,
+// manifest entries included, until a sync for that provider runs. Converted
+// hooks are on by default at personal level, as before, but can be switched
+// off (the portabilityHooks setting, server.js): off means no hook config is
+// written for the target provider, and switching it off removes both
+// providers' generated hook configs there and then (removeGeneratedHooks -
+// waiting for the next sync would leave them running in a terminal the user
+// opens themselves, which is exactly what off is for), while a hand-written
+// or AI-integrated hooks file is never touched.
+//
 // Destinations, verified 2026-12-11 against the providers' docs:
 //   agents   -> ~/.copilot/agents/<name>.agent.md (GitHub custom-agents docs)
 //               ~/.codex/agents/<name>.toml (Codex subagents docs: name,
@@ -282,7 +297,9 @@ function shimCommand(shimFile, provider, event, matcher, command, root) {
     + ' --matcher ' + (b64(matcher || '') || '-') + ' --root ' + (b64(root || '') || '-')
     + ' --command ' + b64(command);
 }
-function convertHooks(homeDir, shimFile, report) {
+function convertHooks(homeDir, shimFile, report, provider = '') {
+  const wantCodex = !provider || provider === 'codex';
+  const wantCopilot = !provider || provider === 'copilot';
   const codex = {}, copilot = {};
   const seen = new Set();
   for (const h of hookSources(homeDir)) {
@@ -299,13 +316,16 @@ function convertHooks(homeDir, shimFile, report) {
     seen.add(key);
     if (readsTranscript(command)) report.degraded.push(label + '：腳本讀 transcript——shim 只傳路徑，transcript 格式是各 provider 自己的，解析 Claude 格式的部分不會照常運作');
     const timeout = Number.isFinite(h.handler.timeout) && h.handler.timeout > 0 ? Math.round(h.handler.timeout) : undefined;
-    if (map.codex) {
+    // Only the target provider's side is built and reported (2026-12-12): a
+    // Codex sync saying a hook was skipped for Copilot is noise about a
+    // provider nobody is switching to.
+    if (wantCodex && map.codex) {
       (codex[map.codex] = codex[map.codex] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'codex', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeout } : {}) }] });
-    } else report.skipped.push(label + '：Codex 沒有對應事件，只接 Copilot');
-    if (map.copilot) {
+    } else if (wantCodex) report.skipped.push(label + '：Codex 沒有對應事件' + (wantCopilot ? '，只接 Copilot' : ''));
+    if (wantCopilot && map.copilot) {
       (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeoutSec: timeout } : {}) });
       if (h.event === 'UserPromptSubmit') report.degraded.push(label + '：Copilot 的 userPromptSubmitted 不處理 hook 輸出，阻擋/注入在 Copilot 上降為只觀察');
-    } else report.skipped.push(label + '：Copilot 沒有對應事件，只接 Codex');
+    } else if (wantCopilot) report.skipped.push(label + '：Copilot 沒有對應事件' + (wantCodex ? '，只接 Codex' : ''));
   }
   return { codex, copilot };
 }
@@ -373,7 +393,10 @@ process.stdin.on('end', () => {
   }
   // Matcher filtering lives here, not in the host config: the host matches on
   // ITS tool names, the matcher was written against Claude's.
-  if (matcher) {
+  // Claude's matcher "*" means match everything (2026-12-12): as a regex it
+  // is invalid ('^(?:*)$' throws), the fallback compared the subject to '*'
+  // itself, and such a hook simply never ran on the other providers.
+  if (matcher && matcher !== '*') {
     // What the matcher matches depends on the event: tool name, session source,
     // agent type, compact trigger, notification type, session-end reason.
     const subject = toolName || String(source || agentType || payload.trigger || payload.notification_type || payload.reason || '');
@@ -457,10 +480,37 @@ process.stdin.on('end', () => {
 const MERGEABLE = new Set(['hooks.json', 'AGENTS.md', 'copilot-instructions.md']);
 const mergeKind = (dest) => path.basename(dest) === 'hooks.json' ? 'hooks' : 'agents';
 const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
+// The board's state lives under ~/.claude/session-board/, with everything
+// else the board keeps (2026-12-12): this sync alone used ~/.session-board/,
+// a second board folder in the home root. The old folder is migrated, not
+// abandoned - the manifest in it is what recognises merged files and marked
+// outputs, and losing it would re-integrate or orphan them.
 const statePaths = (homeDir) => {
-  const stateDir = path.join(homeDir, '.session-board', 'portability');
+  const stateDir = path.join(homeDir, '.claude', 'session-board', 'portability');
   return { stateDir, manifestFile: path.join(stateDir, 'manifest.json'), shimFile: path.join(stateDir, 'hook-shim.js') };
 };
+const legacyStateDir = (homeDir) => path.join(homeDir, '.session-board', 'portability');
+function migrateState(homeDir) {
+  const { stateDir } = statePaths(homeDir);
+  const legacy = legacyStateDir(homeDir);
+  try {
+    if (!fs.existsSync(legacy)) return;
+    fs.mkdirSync(stateDir, { recursive: true });
+    for (const n of fs.readdirSync(legacy)) {
+      const from = path.join(legacy, n), to = path.join(stateDir, n);
+      // Never over a file already at the new home: that one is newer by
+      // definition (only this code writes either), the legacy copy is stale.
+      if (!fs.existsSync(to)) { try { fs.renameSync(from, to); } catch (e) { try { fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL); fs.rmSync(from, { force: true }); } catch (x) {} } }
+    }
+    try { fs.rmdirSync(legacy); } catch (e) {}
+    try { fs.rmdirSync(path.dirname(legacy)); } catch (e) {}   // only when empty: anything else there is not ours to remove
+  } catch (e) {}
+}
+// Is this file one of ours? Every output carries MARK except Copilot's hooks
+// file, whose schema has no description field to carry it in - that one is
+// recognised by the shim path inside it (self-review 2026-12-11).
+const isOurs = (dest, existing) => existing.includes(MARK)
+  || (path.basename(dest) === MARK + '.json' && existing.includes('hook-shim.js'));
 function readManifest(homeDir) {
   try { return JSON.parse(fs.readFileSync(statePaths(homeDir).manifestFile, 'utf8')) || {}; } catch (e) { return {}; }
 }
@@ -540,7 +590,8 @@ function backupPath(dest) {
 // -> {merged: [{dest, backup}], failed: [{dest, why}], conflicts: n}
 async function integrateConflicts(homeDir, cwd, ask, o = {}) {
   const out = { merged: [], failed: [], conflicts: 0 };
-  const report = o.report || syncPortability(homeDir, cwd || '');
+  migrateState(homeDir);
+  const report = o.report || syncPortability(homeDir, cwd || '', { provider: o.provider, hooks: o.hooks });
   const conflicts = report.conflicts || [];
   out.conflicts = conflicts.length;
   if (!conflicts.length) return out;
@@ -591,19 +642,23 @@ async function integrateConflicts(homeDir, cwd, ask, o = {}) {
 }
 
 // ---- sync engine ----
-function syncPortability(homeDir = os.homedir(), cwd = '') {
-  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], errors: [], conflicts: [] };
+// o.provider: 'codex' | 'copilot' | '' (both, the old behaviour, for callers
+// with no target). o.hooks: false switches converted hooks off for the target
+// provider (default on). See the header for why both exist (2026-12-12).
+function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
+  const provider = o.provider === 'codex' || o.provider === 'copilot' ? o.provider : '';
+  const wantCodex = !provider || provider === 'codex';
+  const wantCopilot = !provider || provider === 'copilot';
+  const hooksOn = o.hooks !== false;
+  migrateState(homeDir);
+  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], errors: [], conflicts: [], provider, hooksOff: !hooksOn };
   const { manifestFile, shimFile } = statePaths(homeDir);
   let prev = { outputs: {} };
   try { prev = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) || prev; } catch (e) {}
   const merges = (prev && prev.merges) || {};
   const planned = {};   // dest -> {fp, scope}
   const kept = new Set();   // dests left alone this run (hand-written): the orphan sweep must not take them either
-  // Is this file one of ours? Every output carries MARK except Copilot's hooks
-  // file, whose schema has no description field to carry it in - that one is
-  // recognised by the shim path inside it (self-review 2026-12-11).
-  const ours = (dest, existing) => existing.includes(MARK)
-    || (path.basename(dest) === MARK + '.json' && existing.includes('hook-shim.js'));
+  const ours = isOurs;
   const writeAtomic = (dest, content) => {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     const tmp = dest + '.' + MARK + '.tmp';
@@ -617,9 +672,11 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
   // replaced a generated file with their own since, and that hand-written file
   // is exactly the one the promise protects (self-review 2026-12-11, measured:
   // it was overwritten).
-  const emit = (dest, content, from, scope) => {
+  const emit = (dest, content, from, scope, tag) => {
     const fp = crypto.createHash('sha1').update(content).digest('hex');
-    planned[dest] = { fp, scope: scope || 'home', from };
+    // Which provider an output belongs to ('shared' = both read it), so a
+    // provider-scoped sync neither sweeps nor forgets the other's outputs.
+    planned[dest] = { fp, scope: scope || 'home', from, provider: tag || 'shared' };
     try {
       let existing = null;
       try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) {}
@@ -657,8 +714,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
     // agents
     for (const s of claimNames(mdSources(homeDir, 'agents', report), report, 'agent')) {
       let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
-      emit(path.join(homeDir, '.copilot', 'agents', s.outName + '.agent.md'), toCopilotAgent(s, text, report), s.file);
-      emit(path.join(homeDir, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(s, text, report), s.file);
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'agents', s.outName + '.agent.md'), toCopilotAgent(s, text, report), s.file, 'home', 'copilot');
+      if (wantCodex) emit(path.join(homeDir, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(s, text, report), s.file, 'home', 'codex');
     }
     // commands
     for (const s of claimNames(mdSources(homeDir, 'commands', report), report, 'command')) {
@@ -676,15 +733,22 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
           if (!mark || mark.from !== s.file) fs.writeFileSync(markFile, JSON.stringify({ from: s.file, at: new Date().toISOString() }) + '\n');
         } catch (e) {}
       }
-      emit(path.join(homeDir, '.copilot', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(s, text, report), s.file);
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(s, text, report), s.file, 'home', 'copilot');
     }
     // hooks + shim
-    const hooks = convertHooks(homeDir, shimFile, report);
+    // The shim is emitted even with hooks off: a hand-written or integrated
+    // hooks file may still point at it, and removing it would break that
+    // file. What switches off is the generated hook config - not emitting it
+    // lets the orphan sweep below remove the generated copy, which is what
+    // "off" has to mean, while hand-written/merged files stay (2026-12-12).
     emit(shimFile, SHIM_SOURCE, 'lib/portability.js');
-    emit(path.join(homeDir, '.codex', 'hooks.json'),
-      JSON.stringify({ description: MARK + ': generated from Claude hooks - edit the Claude originals, not this file', hooks: hooks.codex }, null, 2) + '\n', 'claude hooks');
-    emit(path.join(homeDir, '.copilot', 'hooks', MARK + '.json'),
-      JSON.stringify({ version: 1, hooks: hooks.copilot }, null, 2) + '\n', 'claude hooks');
+    if (hooksOn) {
+      const hooks = convertHooks(homeDir, shimFile, report, provider);
+      if (wantCodex) emit(path.join(homeDir, '.codex', 'hooks.json'),
+        JSON.stringify({ description: MARK + ': generated from Claude hooks - edit the Claude originals, not this file', hooks: hooks.codex }, null, 2) + '\n', 'claude hooks', 'home', 'codex');
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'hooks', MARK + '.json'),
+        JSON.stringify({ version: 1, hooks: hooks.copilot }, null, 2) + '\n', 'claude hooks', 'home', 'copilot');
+    }
     // CLAUDE.md mirrors: personal, then the conversation folder's project copy.
     // An @import line is Claude's own inclusion syntax; the mirror carries the
     // line, not the imported text, so it is said rather than silently thinner.
@@ -695,8 +759,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
     try {
       const text = fs.readFileSync(personal, 'utf8');
       noteImports(personal, text);
-      emit(path.join(homeDir, '.codex', 'AGENTS.md'), toAgentsMd(personal, text), personal);
-      emit(path.join(homeDir, '.copilot', 'copilot-instructions.md'), toAgentsMd(personal, text), personal);
+      if (wantCodex) emit(path.join(homeDir, '.codex', 'AGENTS.md'), toAgentsMd(personal, text), personal, 'home', 'codex');
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'copilot-instructions.md'), toAgentsMd(personal, text), personal, 'home', 'copilot');
     } catch (e) {}
     if (cwd) {
       // Project hooks stay project hooks: this sync writes personal destinations,
@@ -708,13 +772,32 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
           if (j && j.hooks && Object.keys(j.hooks).length) report.skipped.push('專案 hooks（' + path.join(cwd, '.claude', f) + '）：同步是個人層級，專案的 hook 不轉，跳過');
         } catch (e) {}
       }
+      let projectSource = false;
       for (const cand of [path.join(cwd, 'CLAUDE.md'), path.join(cwd, '.claude', 'CLAUDE.md')]) {
         try {
           const text = fs.readFileSync(cand, 'utf8');
           noteImports(cand, text);
           emit(path.join(cwd, 'AGENTS.md'), toAgentsMd(cand, text), cand, 'project');
+          projectSource = true;
           break;
         } catch (e) {}
+      }
+      if (!projectSource) {
+        // The project's CLAUDE.md is gone, so its generated AGENTS.md mirror
+        // is stale instructions the other providers would keep obeying: this
+        // folder's own mirror is removed (2026-12-12). Only the mirror this
+        // sync recorded for THIS folder, only while it still carries our
+        // mark, and never a merged file (it holds the user's hand-written
+        // half) or a hand-written one - the same promise as everywhere else.
+        // Another folder's mirror is still not this sync's to delete.
+        const dest = path.join(cwd, 'AGENTS.md');
+        if ((prev.outputs || {})[dest] && !(merges[dest] && merges[dest].status === 'merged')) {
+          try {
+            const existing = fs.readFileSync(dest, 'utf8');
+            if (ours(dest, existing)) { fs.rmSync(dest, { force: true }); report.removed.push(dest); }
+            else kept.add(dest);
+          } catch (e) {}
+        }
       }
     }
     // Outputs whose source vanished: remove our marked copy. Project-scope
@@ -725,8 +808,24 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
     // JSON the manifest happened to name (self-review 2026-12-11, measured).
     // Dests outside the home folder are never swept, whatever the manifest says.
     const homeResolved = path.resolve(homeDir);
+    // Manifest entries a provider-scoped sync must carry over untouched: the
+    // other provider's outputs, and other folders' project mirrors. Dropping
+    // them would make the next sync for that provider/folder treat its own
+    // generated files as orphans it no longer recognises (2026-12-12).
+    // Entries from before outputs were tagged are recognised by their folder.
+    const tagOf = (dest, info) => (info && info.provider)
+      || (/[\\/]\.codex[\\/]/.test(dest) ? 'codex' : /[\\/]\.copilot[\\/]/.test(dest) ? 'copilot' : 'shared');
+    const retained = {};
+    for (const [dest, info] of Object.entries(prev.outputs || {})) {
+      if (planned[dest]) continue;
+      const tag = tagOf(dest, info);
+      if (provider && tag !== provider && tag !== 'shared') { retained[dest] = info; continue; }
+      if (info && info.scope === 'project' && (!cwd || path.resolve(dest) !== path.resolve(path.join(cwd, 'AGENTS.md')))) retained[dest] = info;
+      else if (kept.has(dest)) retained[dest] = info;
+    }
     for (const [dest, info] of Object.entries(prev.outputs || {})) {
       if (planned[dest] || kept.has(dest) || (info && info.scope === 'project')) continue;
+      if (provider && tagOf(dest, info) !== provider && tagOf(dest, info) !== 'shared') continue;   // the other provider's: not this sync's to sweep
       // A merged file carries the user's hand-written half (2026-12-12): the
       // Claude source vanishing must not sweep it away like a plain output.
       if (merges[dest] && merges[dest].status === 'merged') continue;
@@ -752,7 +851,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
     report.degraded = [...new Set(report.degraded)];
     // The manifest is the record: what was written, what was skipped/degraded.
     writeAtomic(manifestFile, JSON.stringify({
-      at: new Date().toISOString(), outputs: planned,
+      at: new Date().toISOString(), outputs: Object.assign({}, retained, planned),
       // Integration records ride along (2026-12-12): dropping them here would
       // make the next sync re-integrate (or overwrite) an already-merged file.
       // Re-read at write time: an integration may have recorded a merge while
@@ -767,8 +866,64 @@ function syncPortability(homeDir = os.homedir(), cwd = '') {
   return report;
 }
 
+// Switching converted hooks off (2026-12-12): remove both providers'
+// generated hook configs now, not at each provider's next sync - the switch
+// says "already converted ones are disabled too", and a terminal Codex/Copilot
+// opened before any board turn would still run them. Only the two hook
+// configs, only while they still carry our mark, and never a hand-written or
+// AI-integrated file (it holds the user's own half). The shim stays, as in a
+// hooks-off sync: a kept file may still point at it. Nothing else is synced
+// or written - turning hooks off must not create the other provider's setup.
+// -> {removed: [dest], kept: [dest], errors: [why]}
+function removeGeneratedHooks(homeDir = os.homedir()) {
+  migrateState(homeDir);
+  const out = { removed: [], kept: [], errors: [] };
+  const man = readManifest(homeDir), merges = man.merges || {};
+  let dirty = false;
+  for (const dest of [path.join(homeDir, '.codex', 'hooks.json'),
+                      path.join(homeDir, '.copilot', 'hooks', MARK + '.json')]) {
+    let existing = null;
+    try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) { continue; }
+    if ((merges[dest] && merges[dest].status === 'merged') || !isOurs(dest, existing)) { out.kept.push(dest); continue; }
+    try {
+      fs.rmSync(dest, { force: true });
+      out.removed.push(dest);
+      if (man.outputs && dest in man.outputs) { delete man.outputs[dest]; dirty = true; }
+    } catch (e) { out.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+  }
+  if (dirty) {
+    const { manifestFile } = statePaths(homeDir);
+    try {
+      const tmp = manifestFile + '.' + MARK + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(man, null, 2) + '\n');
+      fs.renameSync(tmp, manifestFile);
+    } catch (e) { out.errors.push(manifestFile + '：' + String((e && e.message) || e).slice(0, 120)); }
+  }
+  return out;
+}
+
+// Skills plus the portability conversion, one merged report (2026-12-12:
+// this merging lived as a closure in lib/chat.js, where the provider it was
+// for could not reach the conversion - so every sync wrote both providers).
+// Each half on its own: one throwing must not skip the other, and the failure
+// is reported in the merged report, not swallowed by the caller. The skills
+// sync itself stays in lib/codex.js (both providers read ~/.agents/skills);
+// o.skills substitutes it in tests.
+function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
+  const half = (fn) => {
+    try { return fn() || {}; }
+    catch (e) { return { errors: [String((e && e.message) || e).slice(0, 120)] }; }
+  };
+  const a = half(() => (o.skills || require('./codex').syncSkills)(homeDir));
+  const b = half(() => syncPortability(homeDir, cwd || '', { provider: o.provider, hooks: o.hooks }));
+  const cat = (k) => (a[k] || []).concat(b[k] || []);
+  return { synced: cat('synced'), unchanged: cat('unchanged'), removed: cat('removed'),
+    skipped: cat('skipped'), degraded: cat('degraded'), errors: cat('errors'),
+    conflicts: cat('conflicts'), provider: b.provider || o.provider || '', hooksOff: !!b.hooksOff };
+}
+
 module.exports = {
-  syncPortability, integrateConflicts, mergePrompt, extractMerged, validateMerged,
+  syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths,
   parseFrontmatter, toCopilotAgent, toCodexAgent,
   toCodexCommandSkill, toCopilotPrompt, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK,
 };

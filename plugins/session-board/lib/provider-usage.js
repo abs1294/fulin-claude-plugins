@@ -20,8 +20,40 @@
 // the month total the board already adds up from cc-statusline's records (lib/monthly.js).
 
 const num = (x) => (Number.isFinite(x) ? Math.max(0, x) : 0);
-const ymOf = (at) => { const d = new Date(at); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
-const validYm = (ym) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(ym || ''));
+// A figure that may simply not have been recorded (an old month's total with no
+// call count, 2026-12-12): null for unknown, never num()'s 0 dressed up as one.
+const knownNum = (x) => (Number.isFinite(x) ? Math.max(0, x) : null);
+// The month key is lib/monthly.js's, shared (2026-12-12): two copies of the same
+// local-month rule are two chances for the war room's rows and its month total
+// to disagree about which month a turn belongs to. monthly's takes a Date.
+const Monthly = require('./monthly');
+const ymOf = (at) => Monthly.ymOf(new Date(at));
+const validYm = Monthly.valid;
+
+// The one place each provider's usage shape is spelled (2026-12-12): chat.js
+// used to restate these literals at every turn end, and the month bucket called
+// Copilot's premium requests `premium` while the cumulative called them
+// `premiumRequests`. One name everywhere now: premiumRequests. Buckets written
+// before the rename are read under either name (premiumOf) and migrated by the
+// next note* call, so no stored month is lost to a rename.
+const emptyCodex = () => ({ input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 });
+const emptyCopilot = () => ({ turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 });
+const emptyCopilotBucket = () => Object.assign(emptyCopilot(), { tokReported: false });
+const premiumOf = (b) => (b && typeof b.premiumRequests === 'number' ? b.premiumRequests
+  : b && typeof b.premium === 'number' ? b.premium : null);
+function shape(u, empty) {
+  const out = u && typeof u === 'object' ? u : empty();
+  for (const [k, v] of Object.entries(empty())) if (out[k] === undefined) out[k] = v;
+  if (out.months && typeof out.months === 'object') {
+    for (const b of Object.values(out.months)) {
+      if (b && typeof b === 'object' && 'premium' in b) {
+        if (b.premiumRequests === undefined) b.premiumRequests = b.premium;
+        delete b.premium;
+      }
+    }
+  }
+  return out;
+}
 
 function bucket(u, at, make) {
   if (!u.months || typeof u.months !== 'object' || Array.isArray(u.months)) u.months = {};
@@ -33,7 +65,8 @@ function bucket(u, at, make) {
 // One Codex turn ended and reported usage: replace the cumulative total (never add - see
 // above), and leave this turn's share - the difference - in the month it ended in.
 function noteCodex(u, usage, at = Date.now()) {
-  const b = bucket(u, at, () => ({ input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 }));
+  u = shape(u, emptyCodex);
+  const b = bucket(u, at, emptyCodex);
   for (const k of ['input', 'cached', 'output', 'reasoning']) {
     const next = Math.max(num(u[k]), num(usage && usage[k]));
     b[k] = num(b[k]) + (next - num(u[k]));
@@ -48,7 +81,8 @@ function noteCodex(u, usage, at = Date.now()) {
 // Counted as reported and marked reported: a month with turns but no such report has unknown
 // tokens, which is a different thing from 0.
 function noteCopilotCall(u, ev, at = Date.now()) {
-  const b = bucket(u, at, () => ({ turns: 0, credits: null, premium: null, input: 0, output: 0, tokReported: false }));
+  u = shape(u, emptyCopilot);
+  const b = bucket(u, at, emptyCopilotBucket);
   u.input = num(u.input) + num(ev && ev.input);
   u.output = num(u.output) + num(ev && ev.output);
   b.input = num(b.input) + num(ev && ev.input);
@@ -62,7 +96,8 @@ function noteCopilotCall(u, ev, at = Date.now()) {
 // One Copilot run ended: its credits / premiumRequests are that run's own report, added as
 // reported; a run that reported neither leaves them null (unknown), never estimated.
 function noteCopilotResult(u, ev, at = Date.now()) {
-  const b = bucket(u, at, () => ({ turns: 0, credits: null, premium: null, input: 0, output: 0, tokReported: false }));
+  u = shape(u, emptyCopilot);
+  const b = bucket(u, at, emptyCopilotBucket);
   u.turns = num(u.turns) + 1;
   b.turns = num(b.turns) + 1;
   if (ev && typeof ev.credits === 'number' && Number.isFinite(ev.credits)) {
@@ -71,7 +106,7 @@ function noteCopilotResult(u, ev, at = Date.now()) {
   }
   if (ev && typeof ev.premiumRequests === 'number' && Number.isFinite(ev.premiumRequests)) {
     u.premiumRequests = (typeof u.premiumRequests === 'number' ? u.premiumRequests : 0) + ev.premiumRequests;
-    b.premium = (typeof b.premium === 'number' ? b.premium : 0) + ev.premiumRequests;
+    b.premiumRequests = (typeof b.premiumRequests === 'number' ? b.premiumRequests : 0) + ev.premiumRequests;
   }
   return u;
 }
@@ -110,18 +145,26 @@ function aggregate(convs, ym, claudeTotal) {
   const [y, m] = String(ym || '').split('-').map(Number);
   const from = new Date(y, m - 1, 1).getTime(), to = new Date(y, m, 1).getTime();
 
-  const claude = {
-    provider: 'claude',
-    tokens: claudeTotal ? num(claudeTotal.tok) : null, tokensPartial: false,
-    credits: null, creditsPartial: false, premium: null, premiumPartial: false,
-    turns: null, turnsPartial: false,   // cc-statusline counts model calls, not turns: said as calls, not dressed up as turns
-    calls: claudeTotal ? num(claudeTotal.n) : null,
+  // Every row carries the same fields (2026-12-12), null where a provider has
+  // no such figure or it is unknown, so the page never guesses which exist.
+  const row = (provider) => ({
+    provider, tokens: null, tokensPartial: false,
+    credits: null, creditsPartial: false,
+    premiumRequests: null, premiumRequestsPartial: false,
+    turns: null, turnsPartial: false, calls: null, callsPartial: false,
     conversations: 0, legacy: 0,
-  };
+  });
+  const claude = Object.assign(row('claude'), {
+    tokens: claudeTotal ? knownNum(claudeTotal.tok) : null,
+    // cc-statusline counts model calls, not turns: said as calls, not dressed
+    // up as turns. A month kept before call counts were recorded has no `n`:
+    // unknown (null), not 0 (2026-12-12).
+    calls: claudeTotal ? knownNum(claudeTotal.n) : null,
+  });
 
   // Codex: bucket tokens are input + output (cached is part of input, reasoning part of
   // output - the same reading the conversation header already shows).
-  const codex = { provider: 'codex', conversations: 0, legacy: 0 };
+  const codex = row('codex');
   {
     let tok = 0, turns = 0, unknownTok = false, unknownTurns = false;
     for (const c of list) {
@@ -139,13 +182,12 @@ function aggregate(convs, ym, claudeTotal) {
     const t = figure(tok, unknownTok), n = figure(turns, unknownTurns);
     Object.assign(codex, {
       tokens: t.value, tokensPartial: t.partial, turns: n.value, turnsPartial: n.partial,
-      credits: null, creditsPartial: false, premium: null, premiumPartial: false, calls: null,
     });
   }
 
-  // Copilot: credits / premium / tokens are each unknown until a run or call reports them, so
+  // Copilot: credits / premiumRequests / tokens are each unknown until a run or call reports them, so
   // a month with turns and no report is unknown in that column, not 0.
-  const copilot = { provider: 'copilot', conversations: 0, legacy: 0 };
+  const copilot = row('copilot');
   {
     let tok = 0, turns = 0, credits = 0, premium = 0;
     let unknownTok = false, unknownTurns = false, unknownCredits = false, unknownPremium = false;
@@ -157,7 +199,7 @@ function aggregate(convs, ym, claudeTotal) {
         if (num(b.turns) > 0) {
           copilot.conversations++;
           if (typeof b.credits === 'number') credits += b.credits; else unknownCredits = true;
-          if (typeof b.premium === 'number') premium += b.premium; else unknownPremium = true;
+          if (premiumOf(b) !== null) premium += premiumOf(b); else unknownPremium = true;
           if (!b.tokReported) unknownTok = true;
         }
         if (b.tokReported) tok += num(b.input) + num(b.output);
@@ -167,7 +209,7 @@ function aggregate(convs, ym, claudeTotal) {
       const legacyCredits = typeof u.credits === 'number'
         ? u.credits - sumBuckets(u, (x) => (typeof x.credits === 'number' ? x.credits : 0)) : 0;
       const legacyPremium = typeof u.premiumRequests === 'number'
-        ? u.premiumRequests - sumBuckets(u, (x) => (typeof x.premium === 'number' ? x.premium : 0)) : 0;
+        ? u.premiumRequests - sumBuckets(u, (x) => premiumOf(x) || 0) : 0;
       if ((legacyTurns > 0 || legacyTok > 0 || legacyCredits > 0 || legacyPremium > 0) && legacyMayBelong(c, from, to)) {
         copilot.legacy++;
         if (legacyTurns > 0) { unknownTurns = true; unknownTok = true; unknownCredits = true; unknownPremium = true; }
@@ -180,12 +222,12 @@ function aggregate(convs, ym, claudeTotal) {
     const cr = figure(credits, unknownCredits), pr = figure(premium, unknownPremium);
     Object.assign(copilot, {
       tokens: t.value, tokensPartial: t.partial, turns: n.value, turnsPartial: n.partial,
-      credits: cr.value, creditsPartial: cr.partial, premium: pr.value, premiumPartial: pr.partial,
-      calls: null,
+      credits: cr.value, creditsPartial: cr.partial,
+      premiumRequests: pr.value, premiumRequestsPartial: pr.partial,
     });
   }
 
   return { month: validYm(ym) ? ym : '', rows: [claude, codex, copilot] };
 }
 
-module.exports = { ymOf, noteCodex, noteCopilotCall, noteCopilotResult, aggregate };
+module.exports = { ymOf, emptyCodex, emptyCopilot, noteCodex, noteCopilotCall, noteCopilotResult, aggregate };

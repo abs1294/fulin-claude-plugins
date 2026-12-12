@@ -99,7 +99,7 @@ test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 plac
   assert.match(read(path.join(home, '.copilot', 'copilot-instructions.md')), /講中文/);
   assert.match(read(path.join(proj, 'AGENTS.md')), /專案規則/);
   // manifest records outputs + the skipped/degraded lists
-  const manifest = JSON.parse(read(path.join(home, '.session-board', 'portability', 'manifest.json')));
+  const manifest = JSON.parse(read(path.join(home, '.claude', 'session-board', 'portability', 'manifest.json')));
   assert.ok(Object.keys(manifest.outputs).length >= 10);
   assert.ok(manifest.skipped.length && manifest.degraded.length);
   // second run: fingerprints make it a no-op
@@ -141,7 +141,7 @@ test('sync: hand-written outputs are never overwritten, stale marked ones remove
 test('shim: payload normalized to Claude shape, deny translated per provider', () => {
   const { home } = fixture();
   P.syncPortability(home, '');
-  const shim = path.join(home, '.session-board', 'portability', 'hook-shim.js');
+  const shim = path.join(home, '.claude', 'session-board', 'portability', 'hook-shim.js');
   const codexHooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
   const cmd = codexHooks.hooks.PreToolUse[0].hooks[0].command;
   const run = (command, payload) => spawnSync(command, { shell: true, input: JSON.stringify(payload), encoding: 'utf8' });
@@ -220,7 +220,7 @@ test('sync: empty-matcher hook runs; hand-replaced output kept; disabled plugin 
   // an orphan sweep never deletes a hand-written JSON the manifest names
   const victim = path.join(home, 'mine.json');
   fs.writeFileSync(victim, '{"mine":true}');
-  const mf = path.join(home, '.session-board', 'portability', 'manifest.json');
+  const mf = path.join(home, '.claude', 'session-board', 'portability', 'manifest.json');
   const man = JSON.parse(read(mf));
   man.outputs[victim] = { fp: 'x', scope: 'home', from: 'gone' };
   fs.writeFileSync(mf, JSON.stringify(man));
@@ -358,4 +358,176 @@ test('channels.integratePortability: switch-time, injected ask, no temp litter',
     assert.deepStrictEqual(seen, [[1, 'codex']]);
     assert.strictEqual(ch.list().length, 0, 'no throwaway conversation left behind');
   } finally { clearInterval(ch.timer); }
+});
+
+// Review 2026-12-12 regressions: matcher "*" never ran, state lived in
+// ~/.session-board/, a sync wrote both providers, converted hooks could not
+// be switched off, and a project AGENTS.md mirror outlived its CLAUDE.md.
+test('shim: matcher "*" matches everything, as Claude means it', () => {
+  const home = tmp();
+  const shim = path.join(home, 'hook-shim.js');
+  mk(shim, P.SHIM_SOURCE);
+  const hook = path.join(home, 'h.js');
+  mk(hook, "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.stringify({decision:'block',reason:'ran:'+JSON.parse(s).tool_name})));");
+  const b64 = (s) => Buffer.from(s).toString('base64');
+  const run = (matcher, payload) => spawnSync(process.execPath,
+    [shim, '--provider', 'codex', '--event', 'PreToolUse', '--matcher', b64(matcher), '--root', '-', '--command', b64('node "' + hook + '"')],
+    { input: JSON.stringify(payload), encoding: 'utf8' });
+  for (const tool of ['Bash', 'apply_patch', 'WhateverNew']) {
+    const out = run('*', { session_id: 's', cwd: home, tool_name: tool, tool_input: {} });
+    assert.match(out.stdout, /ran:/, 'matcher * runs for ' + tool + ': ' + out.stdout + out.stderr);
+  }
+  assert.strictEqual(run('Bash', { session_id: 's', cwd: home, tool_name: 'Read', tool_input: {} }).stdout.trim(), '',
+    'a named matcher still filters');
+});
+
+test('sync: state migrates from ~/.session-board to ~/.claude/session-board', () => {
+  const { home } = fixture();
+  // yesterday's state: manifest + shim in the old folder
+  const legacy = path.join(home, '.session-board', 'portability');
+  mk(path.join(legacy, 'manifest.json'), JSON.stringify({ outputs: {}, merges: { '/x/AGENTS.md': { status: 'merged', mergedFp: 'abc' } } }));
+  mk(path.join(legacy, 'hook-shim.js'), '// session-board-portability hook shim (old version)\n');
+  const r = P.syncPortability(home, '');
+  assert.deepStrictEqual(r.errors, []);
+  const mf = path.join(home, '.claude', 'session-board', 'portability', 'manifest.json');
+  const man = JSON.parse(read(mf));
+  assert.strictEqual(man.merges['/x/AGENTS.md'].mergedFp, 'abc', 'merge records survive the move');
+  assert.ok(!fs.existsSync(path.join(home, '.session-board')), 'old folder gone once empty');
+  assert.match(read(path.join(home, '.claude', 'session-board', 'portability', 'hook-shim.js')), /hook shim/);
+  const cmd = JSON.parse(read(path.join(home, '.codex', 'hooks.json'))).hooks.PreToolUse[0].hooks[0].command;
+  assert.ok(cmd.includes(path.join('.claude', 'session-board', 'portability', 'hook-shim.js')), 'hooks point at the new shim: ' + cmd);
+  // both homes have a manifest (an old board ran again): the new one is
+  // never overwritten by the legacy copy (2026-12-12)
+  mk(path.join(legacy, 'manifest.json'), JSON.stringify({ outputs: {}, merges: { '/y/AGENTS.md': { status: 'merged', mergedFp: 'stale' } } }));
+  P.syncPortability(home, '');
+  const man2 = JSON.parse(read(mf));
+  assert.strictEqual(man2.merges['/x/AGENTS.md'].mergedFp, 'abc', 'new manifest wins');
+  assert.ok(!man2.merges['/y/AGENTS.md'], 'legacy copy does not overwrite or merge in');
+});
+
+test('sync: only the target provider is written; the other is left alone', () => {
+  const { home } = fixture();
+  const r = P.syncPortability(home, '', { provider: 'codex' });
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')));
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'hooks.json')));
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'AGENTS.md')));
+  assert.ok(!fs.existsSync(path.join(home, '.copilot')), 'nothing of Copilot\'s written by a Codex sync');
+  assert.ok(!r.skipped.some((s) => /Copilot/.test(s)), 'and nothing reported about Copilot: ' + r.skipped);
+  // now Copilot's turn: its files land, Codex's stay, manifest keeps both
+  P.syncPortability(home, '', { provider: 'copilot' });
+  assert.ok(fs.existsSync(path.join(home, '.copilot', 'agents', 'mine.agent.md')));
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'Codex output not swept by a Copilot sync');
+  const man = JSON.parse(read(path.join(home, '.claude', 'session-board', 'portability', 'manifest.json')));
+  const dests = Object.keys(man.outputs);
+  assert.ok(dests.some((d) => d.includes('.codex')) && dests.some((d) => d.includes('.copilot')),
+    'manifest remembers both providers: ' + dests.join(', '));
+  // a source vanishing is cleaned by its own provider's sync, not before
+  fs.rmSync(path.join(home, '.claude', 'agents', 'mine.md'));
+  P.syncPortability(home, '', { provider: 'copilot' });
+  assert.ok(!fs.existsSync(path.join(home, '.copilot', 'agents', 'mine.agent.md')), 'Copilot copy removed');
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'Codex copy waits for a Codex sync');
+  P.syncPortability(home, '', { provider: 'codex' });
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'then removed');
+});
+
+test('sync: hooks off removes the generated config, keeps hand-written', () => {
+  const { home } = fixture();
+  P.syncPortability(home, '', { provider: 'codex' });
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'hooks.json')), 'on by default');
+  const off = P.syncPortability(home, '', { provider: 'codex', hooks: false });
+  assert.strictEqual(off.hooksOff, true);
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'hooks.json')), 'generated hooks.json removed when switched off');
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'the rest of the sync still runs');
+  assert.ok(fs.existsSync(path.join(home, '.claude', 'session-board', 'portability', 'hook-shim.js')),
+    'shim stays: a hand-written hooks file may point at it');
+  // hand-written hooks.json: off (and on) never touches it
+  mk(path.join(home, '.codex', 'hooks.json'), '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}');
+  P.syncPortability(home, '', { provider: 'codex', hooks: false });
+  assert.match(read(path.join(home, '.codex', 'hooks.json')), /echo mine/, 'hand-written kept while off');
+  // back on: it is a conflict for integration again, still untouched
+  const on = P.syncPortability(home, '', { provider: 'codex', hooks: true });
+  assert.ok(on.conflicts.some((c) => c.dest.endsWith('hooks.json')));
+  assert.match(read(path.join(home, '.codex', 'hooks.json')), /echo mine/);
+});
+
+// Switching off is immediate (2026-12-12 round-2 review): the generated hook
+// configs of BOTH providers go at once - waiting for each provider's next
+// sync would leave them running in a terminal opened meanwhile, which is
+// what the switch's words promise against. Hand-written and AI-integrated
+// files stay, and nothing else is created or synced by switching off.
+test('removeGeneratedHooks: both providers at once, hand-written and integrated kept', async () => {
+  const { home } = fixture();
+  P.syncPortability(home, '', { provider: 'codex' });
+  P.syncPortability(home, '', { provider: 'copilot' });
+  const codexHooks = path.join(home, '.codex', 'hooks.json');
+  const copilotHooks = path.join(home, '.copilot', 'hooks', P.MARK + '.json');
+  assert.ok(fs.existsSync(codexHooks) && fs.existsSync(copilotHooks), 'both generated');
+  const r = P.removeGeneratedHooks(home);
+  assert.deepStrictEqual(r.errors, []);
+  assert.deepStrictEqual(r.removed.sort(), [codexHooks, copilotHooks].sort(), 'both removed now');
+  assert.ok(!fs.existsSync(codexHooks) && !fs.existsSync(copilotHooks));
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'nothing else touched');
+  const man = JSON.parse(read(path.join(home, '.claude', 'session-board', 'portability', 'manifest.json')));
+  assert.ok(!(codexHooks in man.outputs) && !(copilotHooks in man.outputs), 'manifest forgets them');
+  // hand-written on both sides: kept, and switching off creates nothing new
+  mk(codexHooks, '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}');
+  mk(copilotHooks, '{"version":1,"hooks":{"sessionStart":[{"type":"command","command":"echo mine too"}]}}');
+  const kept = P.removeGeneratedHooks(home);
+  assert.deepStrictEqual([kept.removed, kept.kept.length], [[], 2], 'hand-written kept');
+  assert.match(read(codexHooks), /echo mine/);
+  assert.match(read(copilotHooks), /echo mine too/);
+  // AI-integrated hooks.json (carries our mark, holds the hand-written half): kept
+  const { home: home2 } = fixture();
+  mk(path.join(home2, '.codex', 'hooks.json'), '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hand"}]}]}}');
+  const merged = await P.integrateConflicts(home2, '', async () =>
+    '```json\n{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hand"}]}]}}\n```', { provider: 'codex' });
+  assert.strictEqual(merged.merged.length, 1, 'integrated first');
+  const r2 = P.removeGeneratedHooks(home2);
+  assert.deepStrictEqual(r2.removed, [], 'integrated file not removed');
+  assert.match(read(path.join(home2, '.codex', 'hooks.json')), /echo hand/, 'hand-written half stays');
+  assert.ok(!fs.existsSync(path.join(home2, '.copilot')), 'switching off creates no Copilot setup');
+});
+
+test('sync: project AGENTS.md mirror removed when its CLAUDE.md vanishes', async () => {
+  const { home } = fixture();
+  const proj = tmp();
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n');
+  P.syncPortability(home, proj, { provider: 'codex' });
+  assert.ok(fs.existsSync(path.join(proj, 'AGENTS.md')));
+  fs.rmSync(path.join(proj, 'CLAUDE.md'));
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  assert.ok(!fs.existsSync(path.join(proj, 'AGENTS.md')), 'stale mirror removed with its source');
+  assert.ok(r.removed.includes(path.join(proj, 'AGENTS.md')));
+  // hand-written AGENTS.md in a folder with no CLAUDE.md: never removed
+  const proj2 = tmp();
+  mk(path.join(proj2, 'CLAUDE.md'), '# 二號\n');
+  mk(path.join(proj2, 'AGENTS.md'), '我手寫的');
+  P.syncPortability(home, proj2, { provider: 'codex' });
+  fs.rmSync(path.join(proj2, 'CLAUDE.md'));
+  P.syncPortability(home, proj2, { provider: 'codex' });
+  assert.strictEqual(read(path.join(proj2, 'AGENTS.md')), '我手寫的', 'hand-written kept');
+  // AI-integrated AGENTS.md: holds the hand-written half, kept too
+  const proj3 = tmp();
+  mk(path.join(proj3, 'CLAUDE.md'), '# 三號\n\n跑測試。\n');
+  mk(path.join(proj3, 'AGENTS.md'), '# 手寫\n\n先看 README。\n');
+  const merged = await P.integrateConflicts(home, proj3,
+    async () => '```\n# 整合\n\n先看 README。\n\n跑測試。\n```', { provider: 'codex' });
+  assert.strictEqual(merged.merged.length, 1);
+  fs.rmSync(path.join(proj3, 'CLAUDE.md'));
+  P.syncPortability(home, proj3, { provider: 'codex' });
+  assert.match(read(path.join(proj3, 'AGENTS.md')), /整合/, 'integrated file kept after its source vanishes');
+});
+
+test('syncAll: skills and conversion merged, provider passed through', () => {
+  const { home } = fixture();
+  mk(path.join(home, '.claude', 'skills', 'helper', 'SKILL.md'), '---\nname: helper\ndescription: d\n---\n做事\n');
+  const r = P.syncAll(home, '', { provider: 'copilot' });
+  assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'helper', 'SKILL.md')), 'skills synced');
+  assert.ok(fs.existsSync(path.join(home, '.copilot', 'agents', 'mine.agent.md')), 'conversion synced');
+  assert.ok(!fs.existsSync(path.join(home, '.codex')), 'only the target provider');
+  assert.strictEqual(r.provider, 'copilot');
+  // one half throwing does not skip the other, and is reported
+  const bad = P.syncAll(home, '', { provider: 'codex', skills: () => { throw new Error('skills boom'); } });
+  assert.ok(bad.errors.some((e) => /skills boom/.test(e)));
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'conversion still ran');
 });

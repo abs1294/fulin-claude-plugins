@@ -27,11 +27,11 @@ test('noteCopilot: unreported stays unknown; reported credits/tokens land in the
   const u = { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
   P.noteCopilotResult(u, {}, at(2026, 12, 3));   // a run that reported nothing
   assert.deepStrictEqual([u.turns, u.credits, u.premiumRequests], [1, null, null]);
-  assert.deepStrictEqual(u.months['2026-12'], { turns: 1, credits: null, premium: null, input: 0, output: 0, tokReported: false });
+  assert.deepStrictEqual(u.months['2026-12'], { turns: 1, credits: null, premiumRequests: null, input: 0, output: 0, tokReported: false });
   P.noteCopilotCall(u, { input: 30, output: 7 }, at(2026, 12, 4));
   P.noteCopilotResult(u, { credits: 2.5, premiumRequests: 1 }, at(2026, 12, 4));
   assert.deepStrictEqual([u.credits, u.premiumRequests, u.input, u.output], [2.5, 1, 30, 7]);
-  assert.deepStrictEqual(u.months['2026-12'], { turns: 2, credits: 2.5, premium: 1, input: 30, output: 7, tokReported: true });
+  assert.deepStrictEqual(u.months['2026-12'], { turns: 2, credits: 2.5, premiumRequests: 1, input: 30, output: 7, tokReported: true });
 });
 
 test('aggregate: three rows apart, month filtered, Claude calls are not turns', () => {
@@ -51,7 +51,7 @@ test('aggregate: three rows apart, month filtered, Claude calls are not turns', 
   const [cl, cx, cp] = dec.rows;
   assert.deepStrictEqual([cl.tokens, cl.calls, cl.turns, cl.credits], [9999, 42, null, null]);
   assert.deepStrictEqual([cx.tokens, cx.turns, cx.tokensPartial, cx.conversations], [90, 1, false, 1], 'December only: (160-100)+(50-20)');
-  assert.deepStrictEqual([cp.tokens, cp.turns, cp.credits, cp.premium], [12, 1, 3, null],
+  assert.deepStrictEqual([cp.tokens, cp.turns, cp.credits, cp.premiumRequests], [12, 1, 3, null],
     'premium never reported: unknown, while credits were');
   const nov = P.aggregate(convs, '2026-11', { tok: 500, n: 5 });
   assert.deepStrictEqual([nov.rows[1].tokens, nov.rows[1].turns], [120, 1], 'November keeps its own share');
@@ -64,7 +64,7 @@ test('aggregate: unreported Copilot usage is unknown, never 0; partly reported i
   P.noteCopilotResult(silent, {}, at(2026, 12, 5));
   const convs = [{ provider: 'copilot', copilotUsage: silent, createdAt: at(2026, 12, 1), log: [] }];
   const cp = P.aggregate(convs, '2026-12', null).rows[2];
-  assert.deepStrictEqual([cp.turns, cp.tokens, cp.credits, cp.premium], [1, null, null, null]);
+  assert.deepStrictEqual([cp.turns, cp.tokens, cp.credits, cp.premiumRequests], [1, null, null, null]);
 
   const loud = { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
   P.noteCopilotCall(loud, { input: 8, output: 2 }, at(2026, 12, 6));
@@ -107,4 +107,26 @@ test('aggregate: legacy usage does not cloud a future month; an empty Copilot ca
   const u = { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
   P.noteCopilotCall(u, {}, at(2026, 12, 5));
   assert.strictEqual(u.months['2026-12'].tokReported, false, 'no numbers carried: still unknown, not a reported 0');
+});
+
+// Review 2026-12-12: a month kept before call counts existed has a total with
+// no `n`; its calls are unknown, not 0. The bucket field is premiumRequests
+// everywhere now, and a bucket written under the old `premium` name still
+// counts (and is migrated by the next note).
+test('aggregate: old month calls unknown; old premium bucket name still counts', () => {
+  const old = P.aggregate([], '2025-01', { tok: 1234 }).rows[0];
+  assert.deepStrictEqual([old.tokens, old.calls], [1234, null], 'no n recorded: unknown, never 0');
+  assert.strictEqual(P.aggregate([], '2025-01', { tok: 1, n: 0 }).rows[0].calls, 0, 'a recorded 0 is a real 0');
+  const u = { turns: 1, credits: 2, premiumRequests: 3, input: 0, output: 0,
+    months: { '2026-12': { turns: 1, credits: 2, premium: 3, input: 0, output: 0, tokReported: false } } };
+  const convs = [{ provider: 'copilot', copilotUsage: u, createdAt: at(2026, 12, 1), log: [] }];
+  const cp = P.aggregate(convs, '2026-12', null).rows[2];
+  assert.deepStrictEqual([cp.premiumRequests, cp.premiumRequests], [3, 3], 'old bucket name read; alias agrees');
+  P.noteCopilotResult(u, { premiumRequests: 1 }, at(2026, 12, 20));
+  assert.deepStrictEqual([u.months['2026-12'].premiumRequests, 'premium' in u.months['2026-12']], [4, false],
+    'next note migrates the bucket to the unified name');
+  // the month key is monthly.js's own (2026-12-12), not a second copy
+  const Monthly = require('../lib/monthly');
+  assert.strictEqual(P.ymOf(at(2026, 12, 31)), Monthly.ymOf(new Date(at(2026, 12, 31))));
+  assert.deepStrictEqual(Object.keys(P.emptyCopilot()).sort(), ['credits', 'input', 'output', 'premiumRequests', 'turns']);
 });

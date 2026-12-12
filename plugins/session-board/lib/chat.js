@@ -168,30 +168,26 @@ class Channels {
     // Codex conversations (provider: 'codex'): where the executable is ('' = not installed, asked again
     // at every send so installing it needs no board restart), and the skills sync run before a turn.
     this.codexBin = opts.codexBin || (() => Codex.findCodex());
-    // Skills plus the portability conversion (agents/commands/hooks/CLAUDE.md,
-    // 2026-12-11), one merged report; the folder rides along for the project
-    // CLAUDE.md -> AGENTS.md mirror. Both only ever report, never block.
-    const syncAll = (skills) => (cwd) => {
-      // Each half on its own: one throwing must not skip the other, and the
-      // failure is reported in the merged report, not swallowed by the caller
-      // (self-review 2026-12-11).
-      const half = (fn) => {
-        try { return fn() || {}; }
-        catch (e) { return { errors: [String((e && e.message) || e).slice(0, 120)] }; }
-      };
-      const a = half(() => skills(this.homeDir));
-      const b = half(() => Portability.syncPortability(this.homeDir, cwd || ''));
-      return { synced: (a.synced || []).concat(b.synced || []), unchanged: (a.unchanged || []).concat(b.unchanged || []),
-        removed: (a.removed || []).concat(b.removed || []), skipped: (a.skipped || []).concat(b.skipped || []),
-        degraded: (a.degraded || []).concat(b.degraded || []), errors: (a.errors || []).concat(b.errors || []),
-        conflicts: (a.conflicts || []).concat(b.conflicts || []) };
-    };
-    this.codexSync = opts.codexSync || syncAll((h) => Codex.syncSkills(h));
+    // Skills plus the portability conversion, one merged report, for the
+    // provider the turn is actually for (2026-12-12: the merging lives in
+    // lib/portability.js syncAll now - as a closure here it could not pass
+    // the provider on, so a Codex turn also rewrote Copilot's setup).
+    // Converted hooks are on unless the portabilityHooks setting says off
+    // (server.js); the folder rides along for the project CLAUDE.md mirror.
+    // Both halves only ever report, never block.
+    this.portabilityHooks = opts.portabilityHooks || (() => true);
+    this.portabilityHooksSet = !!opts.portabilityHooks;   // server.js fills it in for an injected Channels too
+    // Switching the setting off removes the generated hook configs at once
+    // (server.js calls this; lib/portability.js removeGeneratedHooks).
+    this.disablePortabilityHooks = () => Portability.removeGeneratedHooks(this.homeDir);
+    const syncFor = (provider) => (cwd) => Portability.syncAll(this.homeDir, cwd || '',
+      { provider, hooks: this.portabilityHooks() !== false });
+    this.codexSync = opts.codexSync || syncFor('codex');
     // Copilot conversations (provider: 'copilot', 2026-12-11): the same, plus who is told when a
     // turn ends on the quota running out - the board turns that into the relay reminder, since
     // Copilot has no quota figures to poll (lib/copilot.js isQuotaError).
     this.copilotBin = opts.copilotBin || (() => Copilot.findCopilot());
-    this.copilotSync = opts.copilotSync || syncAll((h) => Copilot.syncSkills(h));
+    this.copilotSync = opts.copilotSync || syncFor('copilot');
     this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
     // Hand-written hooks.json/AGENTS.md integration results (2026-12-12): the
     // server turns failures into a bell notice; success is said in the
@@ -571,7 +567,7 @@ class Channels {
     this._portaMerge = run;
     (async () => {
       let report;
-      try { report = Portability.syncPortability(this.homeDir, cwd || ''); }
+      try { report = Portability.syncPortability(this.homeDir, cwd || '', { provider, hooks: this.portabilityHooks() !== false }); }
       catch (e) { return { merged: [], failed: [], conflicts: 0 }; }
       if (!report.conflicts || !report.conflicts.length) return { merged: [], failed: [], conflicts: 0 };
       let temp = null;
@@ -580,7 +576,7 @@ class Channels {
           if (!temp) temp = this.create(cwd || this.homeDir, undefined, { provider, title: '（看板）設定整合' });
           return this.ask(temp.sessionId, prompt, { timeoutMs: o.timeoutMs === undefined ? 5 * 60000 : o.timeoutMs });
         });
-        const result = await Portability.integrateConflicts(this.homeDir, cwd || '', ask, { report, force: !!o.force });
+        const result = await Portability.integrateConflicts(this.homeDir, cwd || '', ask, { report, provider, hooks: this.portabilityHooks() !== false, force: !!o.force });
         if (this.onPortabilityMerge) { try { this.onPortabilityMerge(result, provider); } catch (e) {} }
         return result;
       } catch (e) {
@@ -1039,7 +1035,7 @@ class Channels {
       // never blocking the turn (2026-12-11).
       const left = r ? (r.skipped || []).length + (r.degraded || []).length : 0;
       const failed = r && r.errors && r.errors.length ? '同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '）' : '';
-      const partial = left ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（清單在 ~/.session-board/portability/manifest.json）' : '';
+      const partial = left ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（清單在 ~/.claude/session-board/portability/manifest.json）' : '';
       // A hand-written hooks.json/AGENTS.md is integrated by the AI at switch
       // time, not skipped (2026-12-12): this turn is the first that needs the
       // provider, so it starts the integration in the background and goes on -
@@ -1081,7 +1077,7 @@ class Channels {
       for (const ev of ad.normalize(e, pending)) {
         if (ev.type === 'thread' || ev.type === 'session') { if (c[ad.idField] !== (ev.threadId || ev.sessionId)) { c[ad.idField] = ev.threadId || ev.sessionId; this._save(); } if (ev.model) c.modelSeen = ev.model; continue; }
         if (ev.type === 'usage') {   // Copilot per-call tokens, when reported: counted, never invented
-          const u = c.copilotUsage = c.copilotUsage || { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
+          const u = c.copilotUsage = c.copilotUsage || ProviderUsage.emptyCopilot();   // the shape lives in lib/provider-usage.js (2026-12-12)
           ProviderUsage.noteCopilotCall(u, ev); continue;   // cumulative and this month's share, one place (2026-12-11)
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
@@ -1095,7 +1091,7 @@ class Channels {
             // lib/codex.js header): a resumed run re-reports every earlier turn, so adding it
             // counted the early turns again and again. Replace, never add; per-field max so a
             // total that somehow goes backwards does not rewind the display either.
-            const u = c.codexUsage = c.codexUsage || { input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 };
+            const u = c.codexUsage = c.codexUsage || ProviderUsage.emptyCodex();   // the shape lives in lib/provider-usage.js (2026-12-12)
             ProviderUsage.noteCodex(u, ev.usage);   // replace, and the difference is this month's share (2026-12-11)
             ev.codexUsage = Object.assign({}, u);
           }
@@ -1103,7 +1099,7 @@ class Channels {
           if (c.provider === 'copilot') {
             // credits/premiumRequests stay null (shown as unknown) until a run actually reports
             // a number - the free plan's allowance is not published, so nothing is estimated
-            const u = c.copilotUsage = c.copilotUsage || { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
+            const u = c.copilotUsage = c.copilotUsage || ProviderUsage.emptyCopilot();   // the shape lives in lib/provider-usage.js (2026-12-12)
             ProviderUsage.noteCopilotResult(u, ev);   // added as reported, cumulative and this month's share (2026-12-11)
             ev.copilotUsage = Object.assign({}, u);
             if (ev.quotaExhausted) quota(ev.text);

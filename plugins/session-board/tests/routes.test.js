@@ -915,6 +915,26 @@ test('settings kept in the board: the left column, the office, sessions a progra
   const config = require('../lib/config');
   const cfg = (await get('/api/config')).json.prefs;
   assert.deepStrictEqual([cfg.sidebarCollapsed, cfg.sidebarShortcut, cfg.officeFavorites, cfg.hideProgramSessions, cfg.decideModel], [false, true, [], true, 'haiku'], 'the defaults');
+  // converted hooks for Codex/Copilot: on by default, switchable off (2026-12-12)
+  assert.strictEqual(cfg.portabilityHooks, true, 'hooks converted by default');
+  assert.strictEqual((await post('/api/config', { portabilityHooks: 'off' })).status, 400);
+  // switching off removes both providers' generated hook configs at once
+  // (2026-12-12), not at their next sync; a hand-written one stays
+  const genCodex = path.join(HOME, '.codex', 'hooks.json');
+  const genCopilot = path.join(HOME, '.copilot', 'hooks', 'session-board-portability.json');
+  fs.mkdirSync(path.dirname(genCodex), { recursive: true });
+  fs.mkdirSync(path.dirname(genCopilot), { recursive: true });
+  fs.writeFileSync(genCodex, JSON.stringify({ description: 'session-board-portability: generated', hooks: {} }));
+  fs.writeFileSync(genCopilot, JSON.stringify({ version: 1, hooks: { sessionStart: [{ type: 'command', command: 'node hook-shim.js' }] } }));
+  const off = await post('/api/config', { portabilityHooks: false });
+  assert.strictEqual(off.status, 200);
+  assert.deepStrictEqual(off.json.hooksOff.errors, []);
+  assert.ok(!fs.existsSync(genCodex) && !fs.existsSync(genCopilot), 'generated hooks removed by the toggle itself');
+  fs.writeFileSync(genCodex, '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}');
+  assert.strictEqual((await post('/api/config', { portabilityHooks: false })).status, 200);
+  assert.match(fs.readFileSync(genCodex, 'utf8'), /echo mine/, 'hand-written hooks.json kept');
+  assert.strictEqual((await get('/api/config')).json.prefs.portabilityHooks, false);
+  assert.strictEqual((await post('/api/config', { portabilityHooks: true })).status, 200);
   assert.strictEqual((await post('/api/config', { sidebarCollapsed: true, officeFavorites: [WORK], officeOrder: [WORK, HOME] })).status, 200);
   const f = (await get('/api/sessions')).json.features.prefs;
   assert.deepStrictEqual([f.sidebarCollapsed, f.officeFavorites, f.officeOrder], [true, [WORK], [WORK, HOME]], 'sent with the list');
