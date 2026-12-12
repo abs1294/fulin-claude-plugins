@@ -550,24 +550,75 @@ function extractMerged(answer, kind) {
 }
 // Validate before anything is written: a merged hooks.json that does not parse
 // would break every hook the user has, hand-written ones included.
-function validateMerged(content, kind) {
+// Every hook a hooks file would run, as one comparable key each: the event, the group's
+// matcher and the whole handler object (command, env, cwd, timeout ... - anything that
+// changes what runs, or when). Both shapes: Codex/Claude groups ({matcher, hooks: [...]})
+// and Copilot's flat handlers ({type, bash, ...} straight under the event).
+const stable = (v) => (Array.isArray(v) ? '[' + v.map(stable).join(',') + ']'
+  : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}'
+  : JSON.stringify(v));
+// Counted, not a set: the same hook written twice runs twice.
+function hookEntries(hooks) {
+  const out = new Map();
+  const add = (k) => out.set(k, (out.get(k) || 0) + 1);
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return out;
+  for (const [event, groups] of Object.entries(hooks)) {
+    for (const g of Array.isArray(groups) ? groups : []) {
+      if (!g || typeof g !== 'object') { add(stable([event, null, g])); continue; }
+      // the group's own fields (matcher and anything else on it) travel with each handler
+      if (Array.isArray(g.hooks)) { const meta = Object.assign({}, g); delete meta.hooks; for (const h of g.hooks) add(stable([event, meta, h])); }
+      else add(stable([event, null, g]));
+    }
+  }
+  return out;
+}
+function validateMerged(content, kind, conflict) {
   if (!content || !content.trim()) return 'AI 沒有回覆可用的內容';
   if (content.length > 512 * 1024) return 'AI 回覆的內容大得不合理，沒有寫入';
   if (kind === 'hooks') {
     let j; try { j = JSON.parse(content); } catch (e) { return 'AI 回覆的不是合法 JSON，沒有寫入'; }
     if (!j || typeof j !== 'object' || !j.hooks || typeof j.hooks !== 'object' || Array.isArray(j.hooks)) return 'AI 回覆的 JSON 沒有 hooks 物件，沒有寫入';
     for (const v of Object.values(j.hooks)) if (!Array.isArray(v)) return 'AI 回覆的 hooks 形狀不對，沒有寫入';
+    // A hooks file is something that runs: the merged one may only hold hooks one of the two
+    // inputs already had - the same event, matcher and handler object, field for field.
+    // "Do not invent settings / keep the shim command unchanged" in the prompt is the model's
+    // own discipline; this is the gate (review 2026-12-12). Comparing the command alone let a
+    // changed env/cwd, another matcher or another event through. Each hook may appear at most
+    // as often as in the input that has it most often: both inputs holding the same hook is one
+    // hook, not two, and a copy added by the model would run it twice.
+    if (conflict) {
+      // (Keys beside hooks are not the model's to write at all: markMerged rebuilds them from the inputs.)
+      const allowed = new Map();
+      for (const src of [conflict.existing, conflict.planned]) {
+        let o; try { o = JSON.parse(src) || {}; } catch (e) { continue; }
+        for (const [k, n] of hookEntries(o.hooks)) allowed.set(k, Math.max(allowed.get(k) || 0, n));
+      }
+      for (const [entry, n] of hookEntries(j.hooks)) {
+        if (!allowed.has(entry)) return 'AI 回覆的 hooks 裡有兩份原檔都沒有的設定（指令、事件、條件或執行環境被改過），沒有寫入';
+        if (n > allowed.get(entry)) return 'AI 回覆的 hooks 裡有重複的設定（同一條會跑兩次），沒有寫入';
+      }
+    }
   }
   return '';
 }
 // Mark the merged file as ours-with-the-user's-inside, so later syncs recognise
 // it (and the manifest fingerprint below is what tells "already integrated"
 // from "edited since"). The mark says where the backup is.
-function markMerged(content, kind, backup) {
+// For hooks only the model's hooks object is taken: every other top-level key of the
+// hooks.json comes from the two inputs, the hand-written value winning, so a key the model
+// dropped, changed or invented cannot reach the file (review 2026-12-12).
+function markMerged(content, kind, backup, conflict) {
   if (kind === 'hooks') {
     const j = JSON.parse(content);
-    j.description = MARK + ': hand-written file integrated with the converted Claude hooks by AI at switch time (2026-12-12); original backed up at ' + backup;
-    return JSON.stringify(j, null, 2) + '\n';
+    const top = {};
+    for (const src of conflict ? [conflict.planned, conflict.existing] : []) {
+      let o; try { o = JSON.parse(src); } catch (e) { continue; }
+      if (o && typeof o === 'object' && !Array.isArray(o)) Object.assign(top, o);
+    }
+    delete top.hooks;
+    top.description = MARK + ': hand-written file integrated with the converted Claude hooks by AI at switch time (2026-12-12); original backed up at ' + backup;
+    top.hooks = j.hooks;
+    return JSON.stringify(top, null, 2) + '\n';
   }
   if (content.includes(MARK)) return content;
   return '<!-- ' + MARK + ': hand-written file integrated with the converted CLAUDE.md by AI at switch time (2026-12-12); original backed up at ' + backup + ' -->\n\n' + content;
@@ -621,7 +672,7 @@ async function integrateConflicts(homeDir, cwd, ask, o = {}) {
     try { answer = await ask(mergePrompt(c)); }
     catch (e) { fail('AI 整合沒有完成（' + String((e && e.message) || e).slice(0, 120) + '），手寫原檔保留不動'); continue; }
     const merged = extractMerged(answer, c.kind);
-    const bad = validateMerged(merged, c.kind);
+    const bad = validateMerged(merged, c.kind, c);
     if (bad) { fail(bad + '，手寫原檔保留不動'); continue; }
     try {
       // The file may have been edited while the AI was thinking: integrating
@@ -630,7 +681,7 @@ async function integrateConflicts(homeDir, cwd, ask, o = {}) {
       if (sha1(now) !== c.handFp) { fail('整合期間手寫檔被改過了，這次先不動，下次切換再整合新版'); continue; }
       const backup = backupPath(c.dest);
       fs.copyFileSync(c.dest, backup, fs.constants.COPYFILE_EXCL);   // never over an older backup
-      const final = markMerged(merged, c.kind, backup);
+      const final = markMerged(merged, c.kind, backup, c);
       const tmp = c.dest + '.' + MARK + '.tmp';
       try { fs.writeFileSync(tmp, final); fs.renameSync(tmp, c.dest); }
       catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }

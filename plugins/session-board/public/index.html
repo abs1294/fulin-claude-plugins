@@ -14971,13 +14971,13 @@ function drawMonth() {
   const nP = warSort.projects ? f.projects.length : 12, topP = f.projects.slice(0, nP), restP = f.projects.slice(nP);
   const pRows = topP.map((p) => line([p.name, d.priced ? '$' + sep(p.cost, 2) : '—', share(p.cost), bigNum(p.tok)], p.path || p.id, null, [p.name, d.priced ? p.cost : null, d.priced ? p.cost : null, p.tok]));
   if (restP.length) pRows.push(line(['其他 ' + restP.length + ' 個資料夾', d.priced ? '$' + sep(restP.reduce((a, p) => a + p.cost, 0), 2) : '—', share(restP.reduce((a, p) => a + p.cost, 0)), bigNum(restP.reduce((a, p) => a + p.tok, 0))]));
-  grid.append(table('各專案', ['專案', '費用', '佔比', 'tokens'], pRows, 'projects'));
+  grid.append(table('各專案（session 啟動的資料夾）', ['專案', '費用', '佔比', 'tokens'], pRows, 'projects'));
   box.append(grid);
   // Who did the work: the conversations themselves, and each agent role sent out from them (subagents and team members).
   if (Array.isArray(f.roles) && f.roles.length) {
     const who = (r) => (r.role === '' ? '主對話（你直接對話的 session）' : r.role === '?' ? '子代理（沒有角色紀錄）' : r.role);
     const mix = (r) => r.models.filter((m) => r.cost > 0 && m.cost / r.cost >= 0.05).slice(0, 2).map((m) => m.model + ' ' + Math.round((m.cost / r.cost) * 100) + '%').join('、') || '—';
-    const rt = table('各角色', ['角色', '費用', '佔比', '次數', '每次平均', '主要模型', 'tokens'], f.roles.map((r) =>
+    const rt = table('各角色（誰做的）', ['誰做的', '費用', '佔比', '次數', '每次平均', '主要模型', 'tokens'], f.roles.map((r) =>
       line([who(r), d.priced ? '$' + sep(r.cost, 2) : '—', share(r.cost), r.runs == null ? '未知' : sep(r.runs), d.priced && r.runs ? '$' + sep(r.cost / r.runs, 2) : '—', mix(r), bigNum(r.tok)],
         who(r) + '：' + (r.runs == null ? '次數未知' : sep(r.runs) + (r.role === '' ? ' 個對話' : ' 次派工' + (r.team ? '（其中 ' + sep(r.team) + ' 次是團隊成員）' : ''))) + '，' + (r.n == null ? '呼叫次數未知' : sep(r.n) + ' 次呼叫模型') + '。花在：' + r.projects.map((p) => p.name + ' $' + sep(p.cost, 2)).join('、'), null,
         [who(r), d.priced ? r.cost : null, d.priced ? r.cost : null, r.runs, d.priced && r.runs ? r.cost / r.runs : null, mix(r), r.tok])), 'roles');
@@ -14999,7 +14999,7 @@ function drawMonth() {
   // sorted another way, every session is listed: the first TOP_SESSIONS by cost would not be the first ones of the new order
   const shownRows = rows.filter((r, i) => showAllSessions || warSort.sessions || i < TOP_SESSIONS || liveBy.has(r.id));
   const sCols = ['session', W + '費用', '佔比', W + ' tokens', '壓縮', 'context', '訊息'];
-  const st = table('各 session · 共 ' + sep(rows.length) + ' 個 · ' + (warSort.sessions ? '依「' + sCols[warSort.sessions[0]] + '」' + (warSort.sessions[1] > 0 ? '由小到大' : '由大到小') : W + '費用由高到低') + ' · 有圓點的是還開著的', sCols, shownRows.map((r) => {
+  const st = table('各 session（' + (warSort.sessions ? '依「' + sCols[warSort.sessions[0]] + '」' + (warSort.sessions[1] > 0 ? '由小到大' : '由大到小') : W + '費用由高到低') + '，共 ' + sep(rows.length) + ' 個；有圓點的是還開著的）', sCols, shownRows.map((r) => {
     const s = liveBy.get(r.id), u = statBy.get(r.id);
     const name = el('span', 't');
     if (s) name.append(el('span', 'dot ' + s.group + reviewOf(s)));

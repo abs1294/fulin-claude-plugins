@@ -203,7 +203,9 @@ class Channels {
   _load() {
     try {
       const j = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      return Array.isArray(j) ? j.filter((c) => c && typeof c.sessionId === 'string' && typeof c.cwd === 'string') : [];
+      // (an integration conversation left behind by a crash mid-integration is throwaway: dropped, never
+      // brought back as an ordinary writable conversation - review 2026-12-12)
+      return Array.isArray(j) ? j.filter((c) => c && typeof c.sessionId === 'string' && typeof c.cwd === 'string' && !c.boardInternal) : [];
     } catch (e) { return []; }
   }
 
@@ -219,6 +221,7 @@ class Channels {
       agent: c.agent || undefined,
       model: c.model || undefined, effort: c.effort || undefined, modelSeen: c.modelSeen || undefined,   // the model it was switched to (setModel); none = Claude Code's default
       mode: c.mode || undefined,   // the permission mode its process last said it runs in
+      boardInternal: c.boardInternal || undefined,   // the board's own integration conversation (integratePortability): dropped at the next load
       draft: c.draft || undefined, stash: c.stash || undefined, held: c.held && Object.keys(c.held).length ? c.held : undefined,   // what you typed in its box and have not sent (setDraft)
       // what was sent and is not in the transcript yet, and what Claude never took in (_track, _settle); no pictures
       said: c.said && c.said.length ? c.said.map(bare) : undefined, unsent: c.unsent && c.unsent.length ? c.unsent.map(bare) : undefined,
@@ -557,15 +560,20 @@ class Channels {
   // -> {merged: [{dest, backup}], failed: [{dest, why}], conflicts: n}
   integratePortability(provider, cwd, o = {}) {
     if (provider !== 'codex' && provider !== 'copilot') return Promise.resolve({ merged: [], failed: [], conflicts: 0 });
-    if (this._portaMerge) return this._portaMerge;
-    // The in-flight flag goes up BEFORE the work starts (self-review
-    // 2026-12-12): the temp conversation's first turn syncs, sees the same
-    // conflicts, and would otherwise start a second integration inside the
-    // first, each spawning its own temp conversation.
+    // One at a time, but each (provider, folder) its own: the same pair in flight is shared;
+    // another pair waits its turn behind it instead of being handed the first one's result
+    // (review 2026-12-12: a manual switch to Copilot during a Codex integration got the
+    // Codex result and Copilot's files were never integrated). The in-flight mark goes up
+    // BEFORE the work starts, so a turn starting meanwhile does not start another.
+    const key = provider + '|' + String(cwd || '').toLowerCase();
+    this._portaKeys = this._portaKeys || new Map();
+    if (this._portaKeys.has(key)) return this._portaKeys.get(key);
+    const behind = this._portaMerge || Promise.resolve();
     let settle;
     const run = new Promise((resolve) => { settle = resolve; });
+    this._portaKeys.set(key, run);
     this._portaMerge = run;
-    (async () => {
+    behind.catch(() => {}).then(() => (async () => {
       let report;
       try { report = Portability.syncPortability(this.homeDir, cwd || '', { provider, hooks: this.portabilityHooks() !== false }); }
       catch (e) { return { merged: [], failed: [], conflicts: 0 }; }
@@ -573,7 +581,7 @@ class Channels {
       let temp = null;
       try {
         const ask = o.ask || this.portabilityAsk || ((prompt) => {
-          if (!temp) temp = this.create(cwd || this.homeDir, undefined, { provider, title: '（看板）設定整合' });
+          if (!temp) { temp = this.create(cwd || this.homeDir, undefined, { provider, title: '（看板）設定整合' }); temp.boardInternal = true; }   // read-only, no sync of its own (effectiveMode, _turnRun)
           return this.ask(temp.sessionId, prompt, { timeoutMs: o.timeoutMs === undefined ? 5 * 60000 : o.timeoutMs });
         });
         const result = await Portability.integrateConflicts(this.homeDir, cwd || '', ask, { report, provider, hooks: this.portabilityHooks() !== false, force: !!o.force });
@@ -586,8 +594,11 @@ class Channels {
       } finally {
         if (temp) { try { this.remove(temp.sessionId); } catch (e) {} }
       }
-    })().then((result) => { if (this._portaMerge === run) this._portaMerge = null; settle(result); },
-      () => { if (this._portaMerge === run) this._portaMerge = null; settle({ merged: [], failed: [], conflicts: 0 }); });
+    })()).then((result) => result, () => ({ merged: [], failed: [], conflicts: 0 })).then((result) => {
+      this._portaKeys.delete(key);
+      if (this._portaMerge === run) this._portaMerge = null;
+      settle(result);
+    });
     return run;
   }
 
@@ -1028,7 +1039,11 @@ class Channels {
     const ad = this._adapter(c);
     this._turnLog(c, { role: 'user', text: String(text) });   // logged when the turn starts, in queue order (2026-12-11)
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
-    try {
+    // Not for the board's own integration conversation (integratePortability): its sync
+    // notes are 'error' events, which its ask() takes as the turn failing before any
+    // answer - every real integration failed that way (review 2026-12-12, measured) -
+    // and it needs nothing synced to answer with a merged file.
+    if (!c.boardInternal) try {
       const r = ad.sync();
       // Errors, plus how much of the Claude setup could not cross over (the
       // detail lives in the portability manifest) - said once per wording,
@@ -1046,7 +1061,9 @@ class Channels {
       const said = [failed, partial, merging].filter(Boolean).join('；');
       const note = said ? said + '，這次先照常進行' : '';
       if (note && c.syncNote !== note) { c.syncNote = note; this._emit(c, { type: 'error', text: note }); }
-      if (conflicts.length && !this._portaMerge) {
+      // (integratePortability shares the same provider+folder in flight and queues another;
+      // the integration conversation itself never syncs, so this cannot recurse)
+      if (conflicts.length) {
         this.integratePortability(c.provider, c.cwd).then((res) => {
           const lines = (res.merged || []).map((m) => '已整合 ' + m.dest + '：手寫版和轉換版併成一份，原手寫檔備份在 ' + m.backup)
             .concat((res.failed || []).filter((f) => !f.cached).map((f) => f.dest + ' 整合失敗：' + f.why));
@@ -1449,6 +1466,11 @@ class Channels {
   // page fell back to defaultMode while the turn fell back to '' (workspace-write), so a plan default
   // showed read-only and ran writable.
   effectiveMode(c) {
+    // The board's own integration conversation only answers with text: read-only by the
+    // sandbox itself (Codex -s read-only, Copilot read tools only), whatever bypass or
+    // default the computer has - not by a "do not touch files" line in the prompt
+    // (review 2026-12-12: it ran -s workspace-write in the home folder).
+    if (c.boardInternal) return 'plan';
     if (this.bypasses(c)) return 'bypassPermissions';
     let d = ''; try { d = String(this.defaultMode() || ''); } catch (e) {}
     return c.mode || d || 'default';
