@@ -37,7 +37,7 @@ description: 當使用者要「先定一條可測量完成條件、再讓 Claude
 - **設定檔（選用）**：`~/.claude/goal2/config.json`（家目錄，重裝 plugin 不會被清掉；範本在 plugin 根層 `config.example.json`）。本 skill 用的欄位：
   - `engine.permissionMode`：子程序權限模式，**預設 bypassPermissions**（無人值守遇到權限提示就會卡死；保守可改 acceptEdits）。
   - `engine.stopHookBlockCap`：引擎連續擋停幾次後 Claude Code 強制結束回合，**預設 0＝不設上限**（Claude Code 自己的預設是 8）。
-  - `engine.model`：子程序模型，預設 null 沿用預設。
+  - `engine.model`：子程序模型。預設 null＝**跟著起它的這個對話用的模型**（0.10.0 起；讀不到對話模型才用電腦預設）；寫了就固定用它。
   - `engine.autocompact`：子程序的上下文自動壓縮視窗，`auto` 或 100000–1000000 tokens 的整數，**預設 auto**。長任務想讓壓縮晚一點發生就調大；壓縮後的錨定另有三層（見運作原理）。
   - `engine.maxBudgetUsd`：子程序的 `--max-budget-usd`，花到就自己停、`status: budget`，**預設 300**（實測正常任務約 0.5 USD/分鐘，300 ≈ 10 小時；使用者的長任務跑過 115 分鐘≈60 USD）；null 不設。
   - `engine.maxMinutes`：runner 時限（≤10080），超過就殺整棵子程序樹、`status: timeout`，**預設 480**（8 小時）；null 不設。這兩個是無人值守唯一的自動煞車（條件寫錯或永遠達不到時，沒有它們會跑到 quota 用光；實例：一個 16 分鐘 12.62 USD 零產出的 run）。
@@ -98,6 +98,13 @@ description: 當使用者要「先定一條可測量完成條件、再讓 Claude
 
 **極端＝把使用者的意圖翻成等式與全稱，不留放寬空間**：使用者說「把 A 類做完」→ 條件是「A 類未完成數 **= 0**」（不是 `< 0`、`≤ 1`、「大部分」「主要的」）；「測試都過」→「`npm test` exit 0 且失敗數 = 0」；「文件都修」→「每一份（列出清單或列出產生清單的指令）皆…」。**例外條款要寫進條件**：「… = 0；例外清單內的項目不計」，例外由引擎執行時建立，每項必須是真 blocker（需使用者決策／外部系統不可用／缺祕密／與任務書規範衝突）＋證據＋原因，寫進帳本並在最後回報以「例外清單」逐項列出；「太花時間」「不重要」不是例外。**例外只能是局部的**：blocker 若讓整份產出失去意義（測錯版本、環境不是要的那套、得繞過開跑閘才跑得動），它不是例外，是中止條件——任務書要明寫「遇到就中止整輪」，引擎錨定區也有同一條規則（`lib/engine.js` 的 `exceptionRules()`：引擎遇到就寫帳本【中止】並自己跑 `--stop` 終止本 run，回報時 `stopped: true`，讀帳本最上方的【中止】段告訴使用者要做什麼才能重跑）。回報時把例外清單原文貼給使用者。2026-09-12 實例：使用者要「A 類完成」，propose 出來的判準卻是「A 類未完成數 < 0」，等於永遠不成立／或被解讀成隨便，這種條件不准出現。
 
+**2d. 建議模型（跟完成條件一起 propose）**：完成條件下面固定多一行 `🤖 建議模型：<模型>——理由：<一句，引用項目清單／2a-2 查到的具體事實>`。規則（細節見 references 第 3 節「建議模型」）：
+- 設定檔 `engine.model` 已固定 → 這行寫「設定檔固定 <模型>」，**不建議別的、不帶 `--model`**；只有使用者在對話裡明講這輪要換，才照他說的帶。
+- 沒固定時三選一：**小模型（sonnet／haiku）**＝項目少、改動集中、驗收是現成指令（測試、grep、檔案存在）、不用做設計取捨；**opus**＝跨多個子系統、要做設計判斷、原因不明的 debug、預估超過 1 小時、條件難驗證；**跟著對話**（不帶 `--model`）＝判斷不出來時。判錯成小模型的代價大於多花一點錢，拿不準就不降。
+- 理由要是查得到的事實（「只動 `lib/a.js` 一個檔，驗收是 `npm test`」），不寫「任務簡單」這種感覺。
+- 使用者改模型 → 用他說的；已經準備過 run 就重新準備（模型在準備時記進 meta）。無人值守模式照建議、把建議與理由寫進 `## 脈絡與約束`。
+- 採納後步驟 3 帶 `--model <模型> --model-reason "<理由>"`（理由一句純文字，不含引號、`$`、反引號）；「跟著對話」就兩個都不帶。
+
 ### 3. 準備 run 目錄
 用 Write 把任務原文寫到**唯一名**暫存檔：`goal-input-<14位時間戳>-<4位隨機>.txt`，放系統暫存目錄（用該機器展開後的絕對路徑）。工具**準備成功後才刪它**；任何驗證失敗（缺 --goal、cwd 不存在、超長）都保留原檔，補參數重跑即可、不必重寫任務書。
 
@@ -105,15 +112,17 @@ description: 當使用者要「先定一條可測量完成條件、再讓 Claude
 
 ```bash
 # <skill_dir> = 本 SKILL.md 所在目錄；--cwd 一律明確帶「專案根目錄的絕對路徑」
-node "<skill_dir>/goal.js" --prompt-file <暫存檔> --goal-file <條件檔> --cwd "<專案根目錄>"
+node "<skill_dir>/goal.js" --prompt-file <暫存檔> --goal-file <條件檔> --cwd "<專案根目錄>" [--model <模型> --model-reason "<理由>"]   # 2d 採納了明確模型才帶
 ```
 **`--cwd` 必帶，而且要是「CLAUDE.md／自動記憶所在的專案根」，不是任務碰到的子目錄**：子程序的 CLAUDE.md、自動記憶（`~/.claude/projects/<cwd 編碼>/memory/`）、project-scope plugin 都依 cwd 決定——傳 `tests/e2e` 會載到一份空記憶、少掉專案層 plugin（2026-09-12 run d15a 實例）。不帶會退回 Bash 工具當下的 cwd（會漂移）。輸出的 `cwd_inspection` 列出子程序會載到的 CLAUDE.md、記憶目錄（幾條）、project-scope plugin；`warnings` 非空（記憶或 plugin「祖先有、cwd 沒有」）→ 改傳祖先目錄重跑。回報時把 `cwd`、`cwd_inspection.memory`、`warnings` 講出來。
 
-輸出 JSON：`{ ok, mode:"prepared", plugin_version, plugin_root, items_count, has_items_section, has_context_section, warnings, cwd_inspection, grill, start_mode, run_dir, run_command, wait_command, stop_command, status_command, cwd, cwd_source, confirm_timeout_minutes, confirm_timer_cron, confirm_timer_target_local, goal_overflow, goal_prompt_length, anchor_path, progress_path, final_prompt, … }`。`ok:false` → 把 error 告訴使用者，停止。
+輸出 JSON：`{ ok, mode:"prepared", plugin_version, plugin_root, items_count, has_items_section, has_context_section, warnings, cwd_inspection, grill, start_mode, run_dir, run_command, wait_command, stop_command, status_command, cwd, cwd_source, confirm_timeout_minutes, confirm_timer_cron, confirm_timer_target_local, goal_overflow, goal_prompt_length, anchor_path, progress_path, engine_model, engine_model_source, model_notice_zh, final_prompt, … }`。`ok:false` → 把 error 告訴使用者，停止。
 
 **同一棵工作樹已有活著的 run 時不會擋**（使用者常在同一專案並行多個調整），但 JSON 會多 `active_runs_in_tree`（run id、pid、cwd）。回報「已啟動」時把它一併講出來（例：「注意：同一棵樹還有 2 個 run 在跑：…」），讓使用者知道有並行；不要自作主張停別人的 run。**並行時路徑不重疊不代表沒干擾**：共用的 DB、測試 DB／結果檔、dev server port、`git` 工作樹狀態都會互相污染。有並行時，任務書裡要寫明本 run 的範圍切分（只動哪些目錄／表／port）與「別的 run 可能同時在動什麼」，讓引擎遇到不是自己改的差異時不要去修它。
 
 ### 4. 啟動（看 `start_mode`）
+
+**啟動前先說一句這輪用哪個模型**：把 `JSON.model_notice_zh` 原文講給使用者（例：「這輪引擎會用 claude-opus-5-5（跟著起它的這個對話）。」），再執行 `run_command`。模型的決定順序（`lib/engine.js` 的 `resolveEngineModel`）：準備時帶了 `--model`（2d 採納的建議）→ 用它；設定檔 `engine.model` 有寫 → 用它；都沒有 → 跟著起它的對話（準備時讀它 transcript 最後一則回覆的模型，記在 meta 的 `parentModel`）；這也讀不到 → 不帶 `--model`、用電腦預設。`engine_model_source`：`proposed`／`config`／`parent-session`／`default`。
 
 **`direct`（預設，`goal.confirmTimeoutMinutes` = 0）**：不排 timer、不等確認。依序做三件事：
 1. 用 Bash **前景**執行 `<JSON.run_command>`（就是 `--start`）：它把 runner 起成獨立程序、等 run 標成 running 就返回（幾秒），印 `{ mode:"started", status, runner_pid, wait_command, … }`。`ok:false` → 把 `error`／`runner_log_tail` 告訴使用者，停止。
@@ -164,8 +173,8 @@ CronCreate({ cron: <JSON.confirm_timer_cron>, recurring: false, durable: false,
 
 ### 5. 回報使用者
 
-**已啟動（direct）**：完成條件全文、run_dir、終止方式（說「停」即可，對應 `stop_command`）；並說「結束時這個對話會自動回報；對話被關掉也會在下次打開時補上」。
-**已準備（confirm-timer）**：完成條件全文、timer job id 與自動啟動時間、run_dir、取消方式（`CronDelete <id>`）。
+**已啟動（direct）**：完成條件全文、這輪用的模型（`model_notice_zh`，啟動前已講過就不必重複）、run_dir、終止方式（說「停」即可，對應 `stop_command`）；並說「結束時這個對話會自動回報；對話被關掉也會在下次打開時補上」。
+**已準備（confirm-timer）**：完成條件全文、`model_notice_zh`、timer job id 與自動啟動時間、run_dir、取消方式（`CronDelete <id>`）。
 
 **引擎結束後**（`wait_command` 印的 JSON、或 `【goal2 跑完了】` 提示裡指的 result.json）：必含
 - 達成與否：看 **`status` 與 `goal_verdict`**，不要只看 `goal_achieved`（它現在等於 `status === "done"`，而 done 的唯一來源是子程序 transcript 最後一筆 `goal_status.met === true`）。`unverified` 要明講「引擎正常結束但檢查器沒留下達成判定，不可當作達成，請看 result_text 與帳本核對」（2026-09-12 run 55a0 就是這樣：130 回合、12.62 USD、報告檔根本不存在，舊版卻回報達成）；`impossible` 講「檢查器判條件不可能達成」；`timeout` 講「超過時限被終止」；`budget` 講「花費達 N USD 引擎自停、未達成，實花 M USD；要續做重新準備（可調高 `engine.maxBudgetUsd`）」（2026-09-13 實測：引擎在**回合結束後**才對帳，`maxBudgetUsd` 0.05 實花 0.28 才停，result 為 `subtype: error_max_budget_usd`、`is_error: true`、`terminal_reason: budget_exhausted`、`errors: ["Reached maximum budget ($0.05)"]`——所以預算是「超過後下一個回合邊界停」，不是硬上限）；`unknown` 講「stream 被刪，看 `child_transcript`」。`goal_set` 為 false 代表引擎根本沒設目標，這是異常，要講。
@@ -191,7 +200,7 @@ CronCreate({ cron: <JSON.confirm_timer_cron>, recurring: false, durable: false,
 - **背景任務會讓驗收落空（0.5.4 起處理）**：Claude Code 在 Stop 時若還有背景 shell／agent，會把 /goal 檢查延後（goal 的 Stop hook 暫時移出 registry、log `[goal] evaluation deferred — background work still running`），互動 session 稍後 check-in，**non-interactive（-p）不會**；-p 收尾預設只等背景任務 600 秒就終止（stderr `Background tasks still running after 600s; terminating`）。三個真實 run（55a0／89c2／0296）都是引擎把測試丟背景、結束回合「等通知」而落空。而且 -p 對背景 Bash 根本不等（只等背景 agent），回合一結束就退出並殺掉它們。goal2 現在：`hooks/bg-guard.js` 以 Stop hook 掛在子程序上，還有背景 Bash 在跑就 block 把引擎推回去等（最多 30 次；run 目錄有 `bg-guard-log.txt`），沒有才放行讓 /goal 檢查真的跑（實測 run 93b0：block 一次後等到通知、`met`）；子程序帶 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`（背景 agent 用）；anchor 明寫「有背景任務在跑不准結束回合、測試一律前景跑」；收尾偵測最後一次 Stop 的 hook 清單沒有 goal 檢查器 → `goal_verdict: deferred`。
 - **達成判定的來源（0.4.0 起）**：`claude -p` 的 stream-json 裡**沒有**檢查器的判定；它只寫在子程序自己的 transcript（`~/.claude/projects/<cwd 編碼>/<child_session_id>.jsonl`）的 `attachment.type === "goal_status"`：Goal set 當下一筆 `sentinel:true`，之後每次 Stop 檢查一筆 `met:true/false`，判「不可能」時 `failed:true`。engine.js 結束時去讀最後一筆決定 `goal_verdict`／`status`。舊版用「exit 0 且 subtype success」推定達成，會把「檢查器根本沒跑就 end_turn」的 run 記成 done（實例 55a0）。實測（2026-09-12）：條件寫「Z 槽下某檔存在」→ 檢查器擋 2 次、引擎跑去 `subst` 造出 Z 槽達成（所以 bypassPermissions 下它會為了達成改系統狀態，條件要寫清楚不准動什麼）；條件註明「不可能達成」→ 檢查器 `failed:true` 放行、0 次擋停。
 - **引擎不再跟著對話死（0.8.0 起）**：0.7.x 以前 runner 是背景 Bash 的子程序，2026-09-13 實測主程式（headless `claude -p`）一退出 runner 與引擎就一起消失；2026-11-26 一個 run 跑滿背景指令的 2 小時上限被砍。0.8.0 的 `--start` 用 detached 起 runner（Windows：DETACHED_PROCESS＋新程序群組、不進「父程序結束就殺」的 job；macOS／Linux：setsid），啟動者立刻結束，runner 的父程序就不在了。2026-11-26 Windows 實測兩種情況 runner 與引擎都存活：`claude -p` 正常結束、`taskkill /T /F` 強制殺掉整棵 Claude 程序樹（同一個 Bash 裡的 `sleep` 一起死了）。**代價**：關掉 Claude Code 不會停掉引擎，要停一律 `--stop`；能自動停它的只有 `maxMinutes`、`maxBudgetUsd`。macOS 未實跑（HYPOTHESIS：setsid 後不在 Claude Code 的程序群組裡，行為應相同）。
-- **成本**：每次 run 是一個獨立 session，任務再小也有固定開銷（實測極簡任務約 0.8 USD）；要省就設 `engine.model`。
+- **成本**：每次 run 是一個獨立 session，任務再小也有固定開銷（實測極簡任務約 0.8 USD）；預設跟著起它的對話的模型，所以想省可以先把對話切成小模型再叫 goal，或在設定檔固定 `engine.model`。
 - **壓縮空轉熔斷（實測）**：`engine.autocompact` 設 100000 且每回合灌 25KB 工具輸出時，Claude Code 在第 3 次壓縮後以 `rapid_refill_breaker` 終止（「Autocompact is thrashing」）。這是引擎的保護，不是漂移；錨定在那三次壓縮都正常注回、沒有重做。對策：不要把 autocompact 調太小、任務裡讀大檔要分小塊、必要時提高 autocompact。
 - **4000 字元上限算的是整段 prompt，不只第一行**（2026-09-12 實測：第一行 156 字、整段 6368 字 → `Goal condition is limited to 4000 characters (got 6361)`，0 回合 0 成本就退；使用者實際踩到 got 12511）。所以 `/goal` prompt 只放條件＋一句指向錨定區，任務全文、工作清單、帳本規則全走 anchor.md 的系統提示；`lib/goal-head.js` 與 `engine.js` 對整段 prompt 做 ≤3900 硬檢查，超過直接報錯不上車。條件本身超長 → 第一行換指針句、全文放 anchor「完成條件全文」，並要求引擎第一則回覆先把它貼進對話（檢查器在對話裡看得到）。summary 若出現 `goal_error` 就是引擎拒收，`ok:false`、`goal_set:false`。
 - **長任務防漂移（上下文壓縮後不忘目標）**，三層缺一不可：

@@ -11,7 +11,7 @@
 //   engine.permissionMode            子程序 claude -p 的 --permission-mode（無人值守建議 bypassPermissions）
 //   engine.stopHookBlockCap          CLAUDE_CODE_STOP_HOOK_BLOCK_CAP：/goal 引擎本質是 Stop hook，連續 N 次擋停後
 //                                    Claude Code 會強制結束回合（預設 8）；0 = 不設上限，做到達成為止
-//   engine.model                     子程序用的模型（null = 沿用預設）
+//   engine.model                     子程序用的模型（null = 跟著起它的對話的模型，讀不到才用電腦預設；0.10.0 起，見 engine.js resolveEngineModel）
 //   engine.autocompact               子程序的 --autocompact：'auto' 或 100000–1000000（tokens）的整數。
 //                                    長任務想讓壓縮晚一點發生就調大；壓縮後的錨定另有 anchor.md / progress.md / hook 三層
 //   engine.maxBudgetUsd              子程序的 --max-budget-usd（引擎花到這個金額就自己停，status: budget）；null = 不設。預設 300

@@ -2,6 +2,12 @@
 
 本檔記錄 goal2（原 delaylocal）的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [0.10.0] - 2026-12-12
+### Changed
+- 引擎模型改成預設跟著起它的對話：設定檔 engine.model 有寫仍優先；沒寫就讀起它的對話 transcript 最後一則回覆的模型（準備時記進 meta.parentModel）；都讀不到才不帶 --model、用電腦預設。準備／排程輸出新增 engine_model、engine_model_source、model_notice_zh，goal 與 delaylocal 的 SKILL 規定啟動前先說一句這輪用哪個模型；run 的 meta 記 model、modelSource、modelPassed。
+- propose 時一併建議模型＋理由（goal SKILL 步驟 2d、delaylocal 步驟 1）：採納後以 goal.js／delaylocal.js 新參數 `--model`、`--model-reason` 傳入，記進 meta.proposedModel／proposedModelReason，優先於設定檔與對話的模型（設定檔已固定模型時 SKILL 規定不建議別的）。決定順序：--model > engine.model > 起它的對話 > 電腦預設。`--model` 只接受模型名稱字元；只帶 `--model-reason`、或 `--plain` 帶 `--model` 會拒絕。
+- 測試：tests/report.test.js 75 項（新增模型 25 項：偵測對話模型、決定順序、準備輸出的提示句、假引擎實際收到的 --model、參數驗證、delaylocal 記錄與拒絕）。
+
 ## [0.9.1] - 2026-11-28
 ### Fixed
 - 同時兩次以上的 --start：排程權改用「只在不存在時才建得出來」的 waiter.claim 檔搶，系統保證只有一個搶到（原本先讀再寫，兩個可能都讀到 prepared）；被蓋掉的等待程序也會發現自己不是等待程序而結束。實測同一個 run 同時 5 個 --start、3 輪，每輪只有 1 個成功、只剩 1 個等待程序。

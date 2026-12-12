@@ -7,6 +7,7 @@
 //
 // 用法（兩段式）：
 //   node goal.js --prompt-file <path> --goal "<可測量完成條件>"   # 準備：建 run 目錄、落 prompt、輸出 run_command 與確認 timer cron
+//     [--model <模型> --model-reason "<理由>"]   # propose 時採納的模型（0.10.0；優先於設定檔與對話的模型）
 //   node goal.js --start <run_dir>                               # 執行：把 runner 起成獨立程序（不受背景 Bash 2 小時上限、對話關掉也照跑），立刻返回
 //   node goal.js --wait <run_dir> [--minutes 100]                # 等：skill 用 Bash 背景執行；結束就回結果，逾時回「還在跑」再接著等
 //   node goal.js --run <run_dir>                                 # 內部：runner 本體，起引擎、阻塞到完成、寫 result.json（由 --start 起）
@@ -35,12 +36,12 @@ function fail(msg) {
 // --- plugin 共用 lib（__dirname 對 symlink 取真身路徑，symlink / plugin cache 兩種安裝都成立）---
 const LIB = path.join(__dirname, '..', '..', 'lib');
 let buildGoalHead, dateToCron, ceilToMinute, loadConfig, prepareRun, runEngine, stopRun, runStatus, listRuns, pruneRuns, detectWtf, selfSufficiency, inspectCwd, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT;
-let startDetached, waitRun, claimReport, releaseReport, pendingReports, reportMessage, parentSession;
+let startDetached, waitRun, claimReport, releaseReport, pendingReports, reportMessage, parentSession, resolveEngineModel, validModelName;
 try {
   ({ buildGoalHead } = require(path.join(LIB, 'goal-head.js')));
   ({ dateToCron, ceilToMinute } = require(path.join(LIB, 'cron-time.js')));
   ({ loadConfig } = require(path.join(LIB, 'config.js')));
-  ({ prepareRun, runEngine, stopRun, runStatus, listRuns, pruneRuns, detectWtf, selfSufficiency, inspectCwd, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, startDetached, waitRun, claimReport, releaseReport, pendingReports, reportMessage, parentSession } = require(path.join(LIB, 'engine.js')));
+  ({ prepareRun, runEngine, stopRun, runStatus, listRuns, pruneRuns, detectWtf, selfSufficiency, inspectCwd, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, startDetached, waitRun, claimReport, releaseReport, pendingReports, reportMessage, parentSession, resolveEngineModel, validModelName } = require(path.join(LIB, 'engine.js')));
 } catch (e) {
   fail(`找不到 plugin 共用 lib（${LIB}）：本 skill 須整個 plugin 一起安裝（/plugin install goal2@fulin-plugins）或 symlink 指向 monorepo 內的 skill 目錄，不可只複製 skill 資料夾。` + e.message);
 }
@@ -71,9 +72,11 @@ let forceStop = false;
 let statusDir = null;
 let showConfig = false;
 let cwdArg = null;
+let modelArg = null, modelReason = null;   // --model / --model-reason：propose 時採納的模型與理由（0.10.0）
 let listMode = false;
 let pruneMode = false, pruneDry = false, pruneHours = 24;
 let startDir = null, waitDir = null, waitMinutes = 100, pendingMode = false, sessionFilter = null, claimDir = null, releaseDir = null, byWho = null;
+const modelReasonOnly = () => fail('--model-reason 要跟 --model 一起帶（只有理由、沒有模型時理由無處可用）');
 const dirArg = (flag, v) => { if (!v || v.startsWith('--')) fail(`${flag} 後面要接 run 目錄路徑`); return v; };
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
@@ -81,6 +84,8 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--goal') goalCondition = args[++i];
   else if (a === '--goal-file') goalFile = args[++i];   // 條件含引號／$／反引號時用檔案傳，避免 shell 改寫
   else if (a === '--cwd') cwdArg = args[++i];
+  else if (a === '--model') { modelArg = args[++i]; if (!validModelName(modelArg)) fail(`--model 需為模型名稱（例 sonnet、claude-sonnet-5-5；收到：${modelArg}）`); }
+  else if (a === '--model-reason') { modelReason = args[++i]; if (!modelReason || modelReason.startsWith('--')) fail('--model-reason 後面要接一句理由'); }
   else if (a === '--list') listMode = true;
   else if (a === '--prune') pruneMode = true;
   else if (a === '--dry-run') pruneDry = true;
@@ -101,6 +106,8 @@ for (let i = 0; i < args.length; i++) {
   else if (/^\d+$/.test(a)) fail(`goal.js 不接受裸數字參數「${a}」（delaylocal 的裸數字是 bufferSeconds，本工具沒有這個概念）。`);
   else fail(`未知參數：${a}`);
 }
+
+if (modelReason && !modelArg) modelReasonOnly();
 
 if (showConfig) {
   console.log(JSON.stringify({ ok: true, mode: 'show-config', ...VERSION_FIELDS, config_path: cfg.path, config_loaded: cfg.loaded, engine: engineCfg, goal: goalCfg, delaylocal: cfg.config.delaylocal, wtf: detectWtf() }, null, 2));
@@ -214,7 +221,7 @@ if (runDir) {
   const cwdSource = cwdArg ? 'cli' : (process.env.CLAUDE_PROJECT_DIR ? 'env:CLAUDE_PROJECT_DIR' : 'process.cwd');
   const anchor = buildAnchor({ condition: goalCondition, conditionOverflow: overflow, task: userPrompt, workList, runDir: '<RUN_DIR>', cwd });
   let prepared;
-  try { prepared = prepareRun({ skill: 'goal', prompt: finalPrompt, cwd, anchor, meta: { condition: goalCondition, overflow, cwdSource, pluginVersion: pluginVersion(), ...parentSession() } }); } catch (e) { fail(e.message); }
+  try { prepared = prepareRun({ skill: 'goal', prompt: finalPrompt, cwd, anchor, meta: { condition: goalCondition, overflow, cwdSource, pluginVersion: pluginVersion(), ...parentSession(), proposedModel: modelArg, proposedModelReason: modelArg ? modelReason : null } }); } catch (e) { fail(e.message); }
   const { runDir: rd, runId, promptPath, activeRunsInTree } = prepared;
   // 中繼檔到這裡才刪：所有驗證都過、任務全文已落進 run 目錄的 anchor.md。之前任何一步 fail 都保留原檔，重跑不必重寫 10–20KB 任務書。
   if (promptFile) { try { fs.unlinkSync(promptFile); } catch (_) {} }
@@ -228,6 +235,9 @@ if (runDir) {
   const confirmD = direct ? null : new Date(confirmTarget * 1000);
   const self = path.resolve(__filename);
   const runCommand = `node "${self}" --start "${rd}"`;   // 0.8.0 起：獨立啟動、立刻返回；之後一定要接 wait_command
+  // 0.10.0：這輪會用哪個模型（--model > 設定檔 > 起它的對話 > 電腦預設），啟動前先跟使用者說 model_notice_zh
+  let preparedMeta = {}; try { preparedMeta = JSON.parse(fs.readFileSync(path.join(rd, 'meta.json'), 'utf8')); } catch (_) {}
+  const modelPick = resolveEngineModel(engineCfg, { proposedModel: preparedMeta.proposedModel || null, proposedReason: preparedMeta.proposedModelReason || null, parentModel: preparedMeta.parentModel || null, cwd });
 
   console.log(JSON.stringify({
     ok: true,
@@ -237,6 +247,9 @@ if (runDir) {
     run_id: runId,
     prompt_path: promptPath,
     run_command: runCommand,
+    engine_model: modelPick.model,
+    engine_model_source: modelPick.source,
+    model_notice_zh: modelPick.notice_zh,
     wait_command: `node "${self}" --wait "${rd}"`,
     stop_command: `node "${self}" --stop "${rd}"`,
     status_command: `node "${self}" --status "${rd}"`,

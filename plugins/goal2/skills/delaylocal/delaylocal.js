@@ -6,6 +6,7 @@
 //   echo "<使用者要排的 prompt 原文>" | node delaylocal.js [bufferSeconds]
 //   node delaylocal.js [bufferSeconds] --prompt-file <path>
 //   node delaylocal.js [bufferSeconds] --prompt-file <path> --goal "<可測量完成條件>"
+//     [--model <模型> --model-reason "<理由>"]   # propose 時採納的模型（0.10.0；--plain 不接受）
 //   node delaylocal.js --start <run_dir>        # 排程準備完由工具自己呼叫（goal 模式）：把 runner 起成獨立程序（先睡到時間再起引擎；不受背景 Bash 2 小時上限、對話關掉也照跑），立刻返回
 //   node delaylocal.js --wait <run_dir>         # 接著背景執行：等到引擎結束（最多 100 分鐘一輪，逾時回「還在跑」再等）
 //   node delaylocal.js --run <run_dir>          # 內部：runner 本體，起 claude -p "/goal …" 子程序跑到完成（由 --start 起）
@@ -43,13 +44,13 @@ function fail(msg) {
 // --- plugin 共用 lib（__dirname 對 symlink 取真身路徑，symlink / plugin cache 兩種安裝都成立）---
 const LIB = path.join(__dirname, '..', '..', 'lib');
 let buildGoalHead, dateToCron, ceilToMinute, crossMonthWarning, loadConfig, prepareRun, runEngine, stopRun, runStatus, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, selfSufficiency, inspectCwd, resolveQuota;
-let startDetached, waitRun, parentSession, holdUntil;
+let startDetached, waitRun, parentSession, holdUntil, resolveEngineModel, validModelName;
 try {
   ({ buildGoalHead } = require(path.join(LIB, 'goal-head.js')));
   ({ dateToCron, ceilToMinute, crossMonthWarning } = require(path.join(LIB, 'cron-time.js')));
   ({ loadConfig } = require(path.join(LIB, 'config.js')));
   ({ resolveQuota } = require(path.join(LIB, 'quota.js')));
-  ({ prepareRun, runEngine, stopRun, runStatus, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, selfSufficiency, inspectCwd, startDetached, waitRun, parentSession, holdUntil } = require(path.join(LIB, 'engine.js')));
+  ({ prepareRun, runEngine, stopRun, runStatus, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, selfSufficiency, inspectCwd, startDetached, waitRun, parentSession, holdUntil, resolveEngineModel, validModelName } = require(path.join(LIB, 'engine.js')));
 } catch (e) {
   fail(`找不到 plugin 共用 lib（${LIB}）：本 skill 須整個 plugin 一起安裝（/plugin install goal2@fulin-plugins）或 symlink 指向 monorepo 內的 skill 目錄，不可只複製 skill 資料夾。` + e.message);
 }
@@ -108,10 +109,13 @@ let statusDir = null;     // --status <run_dir>：看進度（不阻塞）
 let startDir = null;      // --start <run_dir>：獨立起 runner（排程準備完由工具自己呼叫；runner 會先睡到時間）
 let waitDir = null;       // --wait <run_dir>：背景等結果
 let waitMinutes = 100;    // --minutes N：等待一輪的上限（背景 Bash 最長 120 分鐘）
+let modelArg = null, modelReason = null;   // --model / --model-reason：propose 時採納的模型與理由（0.10.0；plain 模式不用）
 let cwdArg = null;        // --cwd <dir>：子程序工作目錄（一律明確帶；Bash 工具的 cwd 會漂移）
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--prompt-file') promptFile = args[++i];
   else if (args[i] === '--cwd') cwdArg = args[++i];
+  else if (args[i] === '--model') { modelArg = args[++i]; if (!validModelName(modelArg)) fail(`--model 需為模型名稱（例 sonnet、claude-sonnet-5-5；收到：${modelArg}）`); }
+  else if (args[i] === '--model-reason') { modelReason = args[++i]; if (!modelReason || modelReason.startsWith('--')) fail('--model-reason 後面要接一句理由'); }
   else if (args[i] === '--goal') goalCondition = args[++i];
   else if (args[i] === '--goal-file') goalFile = args[++i];
   else if (args[i] === '--plain') plainMode = true;
@@ -203,6 +207,8 @@ if (goalFile) {
   if (goalCondition) fail('--goal 與 --goal-file 只能擇一。');
   try { goalCondition = fs.readFileSync(goalFile, 'utf8').replace(/\r\n/g, '\n').trim(); } catch (e) { fail(`讀 --goal-file 失敗：${e.message}`); }
 }
+if (modelReason && !modelArg) fail('--model-reason 要跟 --model 一起帶（只有理由、沒有模型時理由無處可用）');
+if (plainMode && modelArg) fail('--plain 模式在這個對話裡執行、不起引擎子程序，--model 沒有作用；要指定模型就用預設的 goal 模式。');
 if (!plainMode && !goalCondition) fail('delaylocal 預設為 goal 模式：需提供完成條件 --goal "<可測量完成條件>" 或 --goal-file <path>。請先把完成條件 propose 給使用者、確認後再排程。若確實要用無目標的文字紀律模式，加 --plain。');
 // 事實層閘（goal 模式）：含對話指涉又沒有「## 項目清單」→ 不自足（plain 模式不檢查：它本來就是照文字跑）
 const suff = selfSufficiency(userPrompt);
@@ -305,7 +311,7 @@ if (!plainMode) {
 ${REPORT_FORMAT}`
   });
   let prepared;
-  try { prepared = prepareRun({ skill: 'delaylocal', prompt: enginePrompt, cwd: engineCwd, anchor, meta: { sessionId: envId, ...parentSession(), parentSessionId: envId, condition: goalCondition, overflow: goalOverflow, cwdSource: cwdArg ? 'cli' : (process.env.CLAUDE_PROJECT_DIR ? 'env:CLAUDE_PROJECT_DIR' : 'process.cwd'), pluginVersion: pluginVersion(), scheduledFor: d.toISOString() } }); } catch (e) { fail(e.message); }
+  try { prepared = prepareRun({ skill: 'delaylocal', prompt: enginePrompt, cwd: engineCwd, anchor, meta: { sessionId: envId, ...parentSession(), parentSessionId: envId, proposedModel: modelArg, proposedModelReason: modelArg ? modelReason : null, condition: goalCondition, overflow: goalOverflow, cwdSource: cwdArg ? 'cli' : (process.env.CLAUDE_PROJECT_DIR ? 'env:CLAUDE_PROJECT_DIR' : 'process.cwd'), pluginVersion: pluginVersion(), scheduledFor: d.toISOString() } }); } catch (e) { fail(e.message); }
   enginePrompt = fs.readFileSync(prepared.promptPath, 'utf8');
   // 準備成功、任務全文已落進 run 目錄 → 中繼檔才可刪
   if (promptFile) { try { fs.unlinkSync(promptFile); } catch (_) {} }
@@ -381,6 +387,13 @@ const OUT = {
   config_loaded: cfg.loaded,
   mode: plainMode ? 'plain' : 'goal',
   run_dir: runDirOut,
+  ...(() => {
+    // 0.10.0：到點時會用哪個模型（設定檔 > 起它的對話 > 電腦預設）；模型在排程當下就記下，之後切換對話模型不影響這輪
+    if (plainMode || !runDirOut) return {};
+    let m = {}; try { m = JSON.parse(fs.readFileSync(path.join(runDirOut, 'meta.json'), 'utf8')); } catch (_) {}
+    const pick = resolveEngineModel(cfg.config.engine, { proposedModel: m.proposedModel || null, proposedReason: m.proposedModelReason || null, parentModel: m.parentModel || null, cwd: m.cwd || null });
+    return { engine_model: pick.model, engine_model_source: pick.source, model_notice_zh: pick.notice_zh };
+  })(),
   run_command: runCommandOut,
   wait_command: waitCommandOut,
   stop_command: stopCommandOut,

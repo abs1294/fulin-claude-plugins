@@ -477,7 +477,8 @@ function runEngine(runDir, engine) {
   const hasAnchor = fs.existsSync(anchorPath);
   const hookScript = path.join(__dirname, '..', 'hooks', 'compact-anchor.js');
   const bgGuard = path.join(__dirname, '..', 'hooks', 'bg-guard.js');
-  const args = buildEngineArgs(prompt, engine, { anchorPath: hasAnchor ? anchorPath : null, hookScript: fs.existsSync(hookScript) ? hookScript : null, bgGuardScript: fs.existsSync(bgGuard) ? bgGuard : null });
+  const modelPick = resolveEngineModel(engine, { proposedModel: meta.proposedModel || null, proposedReason: meta.proposedModelReason || null, parentModel: meta.parentModel || null, cwd: meta.cwd || null });
+  const args = buildEngineArgs(prompt, { ...engine, model: modelPick.pass ? modelPick.model : null }, { anchorPath: hasAnchor ? anchorPath : null, hookScript: fs.existsSync(hookScript) ? hookScript : null, bgGuardScript: fs.existsSync(bgGuard) ? bgGuard : null });
 
   const env = { ...process.env };
   delete env.CLAUDECODE;                       // 避免子程序被當成巢狀 session
@@ -491,7 +492,7 @@ function runEngine(runDir, engine) {
   if (!('CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS' in env)) env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS = '0';
 
   const startedAt = new Date().toISOString();
-  writeMeta(runDir, { ...meta, status: 'running', startedAt, permissionMode: engine.permissionMode, stopHookBlockCap: engine.stopHookBlockCap, model: engine.model || null, autocompact: engine.autocompact, maxBudgetUsd: engine.maxBudgetUsd ?? null, maxMinutes: engine.maxMinutes ?? null, anchorInSystemPrompt: hasAnchor, pluginVersion: pluginVersion(), runnerPid: process.pid });
+  writeMeta(runDir, { ...meta, status: 'running', startedAt, permissionMode: engine.permissionMode, stopHookBlockCap: engine.stopHookBlockCap, model: modelPick.model, modelSource: modelPick.source, modelPassed: modelPick.pass, autocompact: engine.autocompact, maxBudgetUsd: engine.maxBudgetUsd ?? null, maxMinutes: engine.maxMinutes ?? null, anchorInSystemPrompt: hasAnchor, pluginVersion: pluginVersion(), runnerPid: process.pid });
 
   return new Promise((resolve) => {
     const outFd = fs.openSync(streamPath, 'w');
@@ -1048,7 +1049,67 @@ function parentSession() {
       if (r && r.sessionId === sid && r.cwd) { cwd = r.cwd; break; }
     }
   } catch (_) {}
-  return { parentSessionId: sid, parentCwd: cwd || process.env.CLAUDE_PROJECT_DIR || null };
+  const parentCwd = cwd || process.env.CLAUDE_PROJECT_DIR || null;
+  return { parentSessionId: sid, parentCwd, parentModel: sessionModel(sid, parentCwd) };
+}
+
+/**
+ * 某個對話目前用的模型：讀它 transcript 尾端，取最後一則回覆紀錄的 message.model（跳過 <synthetic> 這類系統產生的）。
+ * 只讀最後 4MB（長對話的 transcript 可能上百 MB）；被切半的第一行 parse 失敗就略過。讀不到回 null。
+ */
+function sessionModel(sessionId, cwd) {
+  const p = findChildTranscript(cwd, sessionId);
+  if (!p) return null;
+  try {
+    const size = fs.statSync(p).size;
+    const len = Math.min(size, 4 * 1024 * 1024);
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(p, 'r');
+    try { fs.readSync(fd, buf, 0, len, size - len); } finally { fs.closeSync(fd); }
+    const lines = buf.toString('utf8').split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes('"assistant"')) continue;
+      let o; try { o = JSON.parse(lines[i]); } catch (_) { continue; }
+      const m = o && o.type === 'assistant' && o.message && o.message.model;
+      if (typeof m === 'string' && m.trim() && !m.startsWith('<')) return m;
+    }
+  } catch (_) {}
+  return null;
+}
+
+/** --model 的值：別名（opus／sonnet／haiku）或完整模型 id（claude-sonnet-5-5、可帶 [1m]）；擋掉空白、引號、shell 字元 */
+function validModelName(v) { return typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,99}$/.test(v); }
+
+/** 沒帶 --model 時 claude -p 會用的預設：依序看 專案本機層 → 專案層 → 使用者層 settings.json 的 model（只為了說明，不影響參數） */
+function defaultModelSetting(cwd) {
+  const layers = [];
+  if (cwd) layers.push([path.join(cwd, '.claude', 'settings.local.json'), '專案本機層'], [path.join(cwd, '.claude', 'settings.json'), '專案層']);
+  layers.push([path.join(os.homedir(), '.claude', 'settings.json'), '使用者層']);
+  for (const [p, label] of layers) {
+    const j = readJson(p);
+    if (j && typeof j.model === 'string' && j.model.trim()) return { model: j.model.trim(), layer: label, path: p };
+  }
+  return null;
+}
+
+/**
+ * 決定引擎用哪個模型（0.10.0 起）：
+ *   1. propose 時採納的模型（goal.js／delaylocal.js 的 --model，記進 meta.proposedModel）→ 這一輪明確選的
+ *      （設定檔已固定模型時，SKILL 規定只有使用者在對話裡明講這輪要換才帶 --model）
+ *   2. 設定檔 engine.model 有寫 → 用它
+ *   3. 起它的對話的模型（準備 run 時記進 meta.parentModel）→ 跟著對話
+ *   4. 都沒有 → 不帶 --model，用這台電腦的預設（說明用：ANTHROPIC_MODEL 或 settings.json 的 model）
+ * @returns {{ model: string|null, source: 'proposed'|'config'|'parent-session'|'default', pass: boolean, notice_zh: string }}
+ *   pass = 是否真的帶 --model；notice_zh = 啟動前要跟使用者說的那一句
+ */
+function resolveEngineModel(engine, { proposedModel = null, proposedReason = null, parentModel = null, cwd = null } = {}) {
+  if (proposedModel) return { model: proposedModel, source: 'proposed', pass: true, notice_zh: `這輪引擎會用 ${proposedModel}（提出完成條件時採納的建議${proposedReason ? '：' + proposedReason : ''}）。` };
+  if (engine && engine.model) return { model: engine.model, source: 'config', pass: true, notice_zh: `這輪引擎會用 ${engine.model}（設定檔 ~/.claude/goal2/config.json 的 engine.model 指定）。` };
+  if (parentModel) return { model: parentModel, source: 'parent-session', pass: true, notice_zh: `這輪引擎會用 ${parentModel}（跟著起它的這個對話）。` };
+  if (process.env.ANTHROPIC_MODEL) return { model: process.env.ANTHROPIC_MODEL, source: 'default', pass: false, notice_zh: `這輪引擎會用這台電腦的預設模型 ${process.env.ANTHROPIC_MODEL}（環境變數 ANTHROPIC_MODEL；讀不到起它的對話用什麼模型）。` };
+  const d = defaultModelSetting(cwd);
+  if (d) return { model: d.model, source: 'default', pass: false, notice_zh: `這輪引擎會用這台電腦的預設模型 ${d.model}（${d.layer} settings.json 的 model；讀不到起它的對話用什麼模型）。` };
+  return { model: null, source: 'default', pass: false, notice_zh: '這輪引擎會用 Claude Code 內建的預設模型（設定裡沒指定、也讀不到起它的對話用什麼模型）。' };
 }
 
 /** 偵測 wtf plugin（重講紀律）：找 plugin cache 裡最新版的 skills/wtf，回 SKILL.md 路徑與 terminalWidth */
@@ -1088,4 +1149,4 @@ function detectWtf() {
 }
 
 module.exports = { holdUntil, waitState, prepareRun, runEngine, stopRun, runStatus, listRuns, findActiveRunsIn, pruneRuns, summarizeStream, locateClaude, detectWtf, extractItems, extractContext, extractSection, selfSufficiency, inspectCwd, readMeta, writeMeta, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, aliveState, procIdentity, findChildTranscript, goalVerdictFromTranscript, buildEngineArgs, describeStatus, FINISHED_STATUSES,
-  claimReport, releaseReport, reportInfo, reportDue, pendingReports, reportMessage, startDetached, waitRun, parentSession, REPORT_FILE, WAIT_FILE, WAIT_FRESH_MS, REPORT_GRACE_MS };
+  claimReport, releaseReport, reportInfo, reportDue, pendingReports, reportMessage, startDetached, waitRun, parentSession, sessionModel, resolveEngineModel, validModelName, REPORT_FILE, WAIT_FILE, WAIT_FRESH_MS, REPORT_GRACE_MS };

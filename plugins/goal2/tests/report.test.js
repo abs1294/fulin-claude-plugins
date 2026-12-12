@@ -31,10 +31,10 @@ const goal = (args, env = {}) => {
   let j = null; try { j = JSON.parse(r.stdout); } catch (_) {}
   return { code: r.status, j, out: r.stdout, err: r.stderr };
 };
-const prepare = (sid) => {
+const prepare = (sid, extra = []) => {
   const pf = path.join(HOME, `task-${Math.random().toString(16).slice(2)}.md`);
   fs.writeFileSync(pf, '## 任務\n在 work 目錄建立 a.txt。\n\n## 脈絡與約束\n測試用。\n');
-  const r = goal(['--prompt-file', pf, '--goal', 'work/a.txt 存在', '--cwd', WORK], sid ? { CLAUDE_CODE_SESSION_ID: sid } : { CLAUDE_CODE_SESSION_ID: '' });
+  const r = goal(['--prompt-file', pf, '--goal', 'work/a.txt 存在', '--cwd', WORK, ...extra], sid ? { CLAUDE_CODE_SESSION_ID: sid } : { CLAUDE_CODE_SESSION_ID: '' });
   if (!r.j || !r.j.ok) throw new Error('prepare 失敗：' + r.out + r.err);
   return r.j;
 };
@@ -136,6 +136,16 @@ const hook = (sid, event = 'UserPromptSubmit') => {
     if (a.j && a.j.ok) {
       const m = E.readMeta(a.j.run_dir);
       check(m.parentSessionId === 'parent-D' && !!m.waiterPid && !m.pid, 'delaylocal：記下起它的對話與等待程序，引擎還沒起', JSON.stringify(m).slice(0, 300));
+      check(m.proposedModel === null, 'delaylocal：沒帶 --model 時 proposedModel 是 null', String(m.proposedModel));
+      check(a.j.engine_model_source === 'default' && /^這輪引擎會用/.test(a.j.model_notice_zh || ''), 'delaylocal：排程輸出帶 model_notice_zh（讀不到對話模型→電腦預設）', JSON.stringify({ m: a.j.engine_model, s: a.j.engine_model_source, n: a.j.model_notice_zh }));
+      const am = run(['--prompt-file', pf(), '--goal', 'work/b.txt 存在', '--cwd', WORK, '--model', 'haiku', '--model-reason', '只是建一個檔']);
+      const amm = am.j && am.j.ok ? E.readMeta(am.j.run_dir) : {};
+      check(!!am.j && am.j.ok && amm.proposedModel === 'haiku' && am.j.engine_model_source === 'proposed' && /haiku（提出完成條件時採納的建議：只是建一個檔）/.test(am.j.model_notice_zh || ''), 'delaylocal：--model 記進 meta、排程輸出說明採納的模型', am.out);
+      if (am.j && am.j.run_dir) run(['--stop', am.j.run_dir]);
+      const ar = run(['--prompt-file', pf(), '--goal', 'x', '--cwd', WORK, '--model-reason', '只是理由']);
+      check((!ar.j || !ar.j.ok) && /--model-reason 要跟 --model 一起帶/.test(ar.out), 'delaylocal：只帶 --model-reason 拒絕', ar.out);
+      const ap = run(['--prompt-file', pf(), '--plain', '--model', 'haiku']);
+      check((!ap.j || !ap.j.ok) && /--plain 模式.*--model 沒有作用/.test(ap.out), 'delaylocal：--plain 帶 --model 拒絕', ap.out);
       const st = run(['--status', a.j.run_dir]).j;
       check(!!st && st.status === 'scheduled' && st.waiter_state === 'alive' && st.alive === true && /已排程/.test(st.summary_zh), 'delaylocal --status：已排程、等待程序在（alive 看等待程序）', st && st.summary_zh);
       check(E.findActiveRunsIn(WORK).some((x) => x.runDir === a.j.run_dir), '排程中的 run 算在工作樹裡活著的 run', '');
@@ -236,6 +246,71 @@ const hook = (sid, event = 'UserPromptSubmit') => {
         E.writeMeta(d6, { ...E.readMeta(d6), status: 'stopped' }); E.writeMeta(d7, { ...E.readMeta(d7), status: 'stopped' });
       }
     }
+  }
+
+  // ── 6b. 模型跟著起它的對話（0.10.0）：設定檔 > 對話的模型 > 電腦預設；準備時就說會用哪個 ──
+  {
+    const projDir = path.join(HOME, '.claude', 'projects', 'C--fake-proj'); fs.mkdirSync(projDir, { recursive: true });
+    const lines = [
+      { type: 'user', message: { role: 'user', content: 'hi' } },
+      { type: 'assistant', message: { model: 'claude-opus-5-5', content: [] } },
+      { type: 'assistant', message: { model: 'claude-sonnet-5-5', content: [] } },
+      { type: 'assistant', message: { model: '<synthetic>', content: [] } }
+    ];
+    fs.writeFileSync(path.join(projDir, 'parent-M.jsonl'), lines.map((o) => JSON.stringify(o)).join('\n') + '\n');
+    check(E.sessionModel('parent-M', null) === 'claude-sonnet-5-5', 'sessionModel：取最後一則真回覆的模型、跳過 <synthetic>', String(E.sessionModel('parent-M', null)));
+    check(E.sessionModel('no-such-session', null) === null, 'sessionModel：找不到 transcript 回 null', '');
+    const r1 = E.resolveEngineModel({ model: 'haiku' }, { parentModel: 'claude-sonnet-5-5' });
+    check(r1.model === 'haiku' && r1.source === 'config' && r1.pass, '設定檔 engine.model 優先於對話', JSON.stringify(r1));
+    const r2 = E.resolveEngineModel({ model: null }, { parentModel: 'claude-sonnet-5-5' });
+    check(r2.model === 'claude-sonnet-5-5' && r2.source === 'parent-session' && r2.pass && /跟著起它的這個對話/.test(r2.notice_zh), '沒設定檔就跟著對話', JSON.stringify(r2));
+    fs.writeFileSync(path.join(HOME, '.claude', 'settings.json'), JSON.stringify({ model: 'opus' }));
+    const r3 = E.resolveEngineModel({ model: null }, { parentModel: null, cwd: WORK });
+    check(r3.model === 'opus' && r3.source === 'default' && !r3.pass && /使用者層/.test(r3.notice_zh), '都沒有：不帶 --model、說明電腦預設', JSON.stringify(r3));
+
+    const pm = prepare('parent-M');
+    check(E.readMeta(pm.run_dir).parentModel === 'claude-sonnet-5-5', '準備時把對話的模型記進 meta.parentModel', JSON.stringify(E.readMeta(pm.run_dir)));
+    check(pm.engine_model === 'claude-sonnet-5-5' && pm.engine_model_source === 'parent-session' && /claude-sonnet-5-5/.test(pm.model_notice_zh || ''), '準備輸出帶 model_notice_zh', JSON.stringify({ m: pm.engine_model, s: pm.engine_model_source, n: pm.model_notice_zh }));
+    const argvOut = path.join(HOME, 'argv-' + Date.now() + '.json');
+    const sm = goal(['--start', pm.run_dir], { FAKE_SLEEP_MS: '300', FAKE_ARGV_OUT: argvOut });
+    check(sm.code === 0, '--start 成功', sm.out + sm.err);
+    for (let i = 0; i < 100 && !fs.existsSync(argvOut); i++) await sleep(100);
+    let argv = []; try { argv = JSON.parse(fs.readFileSync(argvOut, 'utf8')); } catch (_) {}
+    const mi = argv.indexOf('--model');
+    check(mi >= 0 && argv[mi + 1] === 'claude-sonnet-5-5', '引擎實際收到 --model claude-sonnet-5-5', JSON.stringify(argv).slice(0, 300));
+    for (let i = 0; i < 100 && !['done', 'unverified', 'failed'].includes(E.readMeta(pm.run_dir).status); i++) await sleep(100);
+    const mm = E.readMeta(pm.run_dir);
+    check(mm.model === 'claude-sonnet-5-5' && mm.modelSource === 'parent-session' && mm.modelPassed === true, 'meta 記下實際用的模型與來源', JSON.stringify({ model: mm.model, src: mm.modelSource, passed: mm.modelPassed }));
+
+    const pn = prepare('parent-unknown');
+    check(pn.engine_model === 'opus' && pn.engine_model_source === 'default', '讀不到對話模型：準備輸出說電腦預設 opus', JSON.stringify({ m: pn.engine_model, n: pn.model_notice_zh }));
+    const argvOut2 = path.join(HOME, 'argv2-' + Date.now() + '.json');
+    goal(['--start', pn.run_dir], { FAKE_SLEEP_MS: '300', FAKE_ARGV_OUT: argvOut2 });
+    for (let i = 0; i < 100 && !fs.existsSync(argvOut2); i++) await sleep(100);
+    let argv2 = null; try { argv2 = JSON.parse(fs.readFileSync(argvOut2, 'utf8')); } catch (_) {}
+    check(Array.isArray(argv2) && !argv2.includes('--model'), '讀不到對話模型：不帶 --model', JSON.stringify(argv2).slice(0, 300));
+    for (let i = 0; i < 100 && !['done', 'unverified', 'failed'].includes(E.readMeta(pn.run_dir).status); i++) await sleep(100);
+    // propose 時採納的模型：排在設定檔與對話之前，引擎實際收到
+    const r0 = E.resolveEngineModel({ model: 'haiku' }, { proposedModel: 'sonnet', proposedReason: '只改 2 個檔', parentModel: 'claude-opus-5-5' });
+    check(r0.model === 'sonnet' && r0.source === 'proposed' && r0.pass && /只改 2 個檔/.test(r0.notice_zh), 'propose 採納的模型優先於設定檔與對話', JSON.stringify(r0));
+    const pp = prepare('parent-M', ['--model', 'sonnet', '--model-reason', '只改 2 個檔、有現成測試']);
+    const mp = E.readMeta(pp.run_dir);
+    check(mp.proposedModel === 'sonnet' && mp.proposedModelReason === '只改 2 個檔、有現成測試' && mp.parentModel === 'claude-sonnet-5-5', '--model／--model-reason 記進 meta', JSON.stringify({ p: mp.proposedModel, r: mp.proposedModelReason }));
+    check(pp.engine_model === 'sonnet' && pp.engine_model_source === 'proposed' && /提出完成條件時採納的建議：只改 2 個檔/.test(pp.model_notice_zh || ''), '準備輸出說明是採納的建議＋理由', pp.model_notice_zh);
+    const argvOut3 = path.join(HOME, 'argv3-' + Date.now() + '.json');
+    goal(['--start', pp.run_dir], { FAKE_SLEEP_MS: '300', FAKE_ARGV_OUT: argvOut3 });
+    for (let i = 0; i < 100 && !fs.existsSync(argvOut3); i++) await sleep(100);
+    let argv3 = []; try { argv3 = JSON.parse(fs.readFileSync(argvOut3, 'utf8')); } catch (_) {}
+    check(argv3[argv3.indexOf('--model') + 1] === 'sonnet' && argv3.filter((x) => x === '--model').length === 1, '引擎實際收到 --model sonnet（只有一個 --model）', JSON.stringify(argv3).slice(0, 300));
+    for (let i = 0; i < 100 && !['done', 'unverified', 'failed'].includes(E.readMeta(pp.run_dir).status); i++) await sleep(100);
+    check(E.readMeta(pp.run_dir).modelSource === 'proposed', 'meta.modelSource＝proposed', E.readMeta(pp.run_dir).modelSource);
+    const bad = goal(['--prompt-file', path.join(HOME, 'x.md'), '--goal', 'x', '--cwd', WORK, '--model', 'sonnet; rm -rf /']);
+    check(bad.code !== 0 && /--model 需為模型名稱/.test(bad.out + bad.err), '--model 值不像模型名稱就拒絕', bad.out + bad.err);
+    const bad3 = goal(['--prompt-file', path.join(HOME, 'x.md'), '--goal', 'x', '--cwd', WORK, '--model-reason', '只是理由']);
+    check(bad3.code !== 0 && /--model-reason 要跟 --model 一起帶/.test(bad3.out + bad3.err), '只帶 --model-reason 拒絕', bad3.out + bad3.err);
+    const bad2 = goal(['--model']);
+    check(bad2.code !== 0, '--model 沒給值拒絕', bad2.out + bad2.err);
+    fs.unlinkSync(path.join(HOME, '.claude', 'settings.json'));
   }
 
   // ── 7. 參數 ──

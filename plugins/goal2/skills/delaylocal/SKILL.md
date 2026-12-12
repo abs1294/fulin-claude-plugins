@@ -35,7 +35,7 @@ description: 當使用者要「把一段 prompt 排程到 5 小時 quota 重置�
 
 **必要**：cc-statusline 1.9.0 以上（額度資料由它查；沒裝或太舊會擋下並印安裝指令）。**先跑 `--show-config` 就看得到 `quota`**：`quota.ok` 是 false 時，propose 之前就把 `quota.message` 告訴使用者，不要問完一整輪才被擋。
 
-**設定檔（選用）**：`~/.claude/goal2/config.json`（家目錄，重裝 plugin 不會被清掉；範本在 plugin 根層 `config.example.json`）。本 skill 用的欄位：`delaylocal.confirmTimeoutMinutes`（propose 後等使用者確認的逾時，**預設 10 分鐘**）、`delaylocal.bufferSeconds`（quota 重置後再等幾秒才 fire，**預設 900**，CLI 裸數字可臨時覆蓋）、`engine.permissionMode`（子程序權限模式，**預設 bypassPermissions**）、`engine.stopHookBlockCap`（引擎連續擋停上限，**預設 0＝做到達成為止**）、`engine.model`、`engine.autocompact`（子程序壓縮視窗，預設 auto；長任務可調大）、`engine.maxBudgetUsd`（子程序 `--max-budget-usd`，花到自停 `status: budget`，**預設 300**）、`engine.maxMinutes`（runner 時限，超過殺樹標 timeout，**預設 480**）。沒檔就用預設；檔案壞掉或欄位錯會直接報錯不靜默退回。`node "<skill_dir>/delaylocal.js" --show-config` 可看生效值與當下的 `confirm_timer_cron`。
+**設定檔（選用）**：`~/.claude/goal2/config.json`（家目錄，重裝 plugin 不會被清掉；範本在 plugin 根層 `config.example.json`）。本 skill 用的欄位：`delaylocal.confirmTimeoutMinutes`（propose 後等使用者確認的逾時，**預設 10 分鐘**）、`delaylocal.bufferSeconds`（quota 重置後再等幾秒才 fire，**預設 900**，CLI 裸數字可臨時覆蓋）、`engine.permissionMode`（子程序權限模式，**預設 bypassPermissions**）、`engine.stopHookBlockCap`（引擎連續擋停上限，**預設 0＝做到達成為止**）、`engine.model`（預設 null＝跟著起它的對話的模型，0.10.0 起；**排程當下就記下**，之後切換對話模型不影響這輪）、`engine.autocompact`（子程序壓縮視窗，預設 auto；長任務可調大）、`engine.maxBudgetUsd`（子程序 `--max-budget-usd`，花到自停 `status: budget`，**預設 300**）、`engine.maxMinutes`（runner 時限，超過殺樹標 timeout，**預設 480**）。沒檔就用預設；檔案壞掉或欄位錯會直接報錯不靜默退回。`node "<skill_dir>/delaylocal.js" --show-config` 可看生效值與當下的 `confirm_timer_cron`。
 
 LINE 通知為**選用**：**有設憑證就發、沒設就自動略過、完全不影響任務執行**。
 要啟用通知再設定其一（憑證**不進 git**）：
@@ -107,14 +107,14 @@ LINE 通知為**選用**：**有設憑證就發、沒設就自動略過、完全
 ```bash
 # <skill_dir> = 本 SKILL.md 所在目錄
 # 預設 goal 模式：帶 --goal-file <條件檔>（使用者已確認的完成條件）
-node "<skill_dir>/delaylocal.js" [bufferSeconds] --prompt-file <步驟2的唯一檔名> --goal-file <條件檔> --cwd "<專案根目錄>"
+node "<skill_dir>/delaylocal.js" [bufferSeconds] --prompt-file <步驟2的唯一檔名> --goal-file <條件檔> --cwd "<專案根目錄>" [--model <模型> --model-reason "<理由>"]
 # 條件先用 Write 寫進 delaylocal-cond-<時間戳>-<隨機>.txt 再以 --goal-file 傳（含引號／$／反引號／路徑時 --goal "<條件>" 會被 shell 改寫）；一句話純文字的條件才用 --goal "<條件>"
 # 文字模式（少數無法定義可測量條件時）：改帶 --plain、省略 --goal
 ```
 - **`--cwd` 必帶**（goal 模式），且要是 CLAUDE.md／自動記憶所在的專案根（不是子目錄）：輸出的 `cwd_inspection`／`warnings` 會告訴你子程序載得到哪些 CLAUDE.md、記憶、project-scope plugin；有警告就改傳祖先目錄。任務書同樣要有 `## 脈絡與約束` 節（對話裡已決定的事；沒有只警告）。不帶 `--cwd` 會退回 Bash 工具當下的 cwd，那會漂移。同一棵工作樹已有活著的 run 不會擋，JSON 的 `active_runs_in_tree` 會列出來，排程回報時一併提醒。**並行時路徑不重疊不代表沒干擾**（共用 DB／測試結果／dev server port／git 工作樹），任務書要寫明本 run 的範圍切分與「別的 run 可能同時在動什麼」。`--stop` 殺不到引擎內用 `&`／nohup 起、已脫離父子鏈的背景服務，停完提醒使用者查 port。
 - `bufferSeconds` 預設 900（15 分），可在設定檔 `~/.claude/goal2/config.json` 的 `delaylocal.bufferSeconds` 改預設；要臨時不同緩衝就帶數字（例 `1800`=30 分，CLI 優先於設定檔）。輸出的 `buffer_source` 說明用了哪個（cli / config / default）。
 - 準備成功後工具才刪 `--prompt-file`／`--goal-file`；失敗保留。未知旗標（例 `--cwdd`）直接報錯，不會靜默吃掉。
-- 工具輸出 JSON：`{ ok, plugin_version, plugin_root, sessionId, snapshotKey, quota_window（five_hour｜seven_day）, quota_idle（true＝不用等）, quota_source, quota_limits_at, quota_limits_age_minutes, quota_warning, resets_at_local, target_local, cron, cron_warning, fire_in_minutes, buffer_seconds, buffer_source, confirm_timeout_minutes, confirm_timer_cron, confirm_timer_target_local, config_path, config_loaded, mode, run_dir, run_command, wait_command, stop_command, engine, engine_prompt, final_prompt, scheduled }`。goal 模式時 `run_dir` 已建好、`engine_prompt`（`/goal` 開頭）已落在裡面，`scheduled` 是起等待程序的結果（`{ ok, status: 'scheduled'｜'running', runner_pid, runner_log, error?, runner_log_tail? }`），`cron` 與 `final_prompt` 是 null；plain 模式 `run_dir`／`run_command`／`scheduled` 為 null，用 `cron`＋`final_prompt`。
+- 工具輸出 JSON：`{ ok, plugin_version, plugin_root, sessionId, snapshotKey, quota_window（five_hour｜seven_day）, quota_idle（true＝不用等）, quota_source, quota_limits_at, quota_limits_age_minutes, quota_warning, resets_at_local, target_local, cron, cron_warning, fire_in_minutes, buffer_seconds, buffer_source, confirm_timeout_minutes, confirm_timer_cron, confirm_timer_target_local, config_path, config_loaded, mode, run_dir, run_command, wait_command, stop_command, engine, engine_model, engine_model_source, model_notice_zh, engine_prompt, final_prompt, scheduled }`。goal 模式時 `run_dir` 已建好、`engine_prompt`（`/goal` 開頭）已落在裡面，`scheduled` 是起等待程序的結果（`{ ok, status: 'scheduled'｜'running', runner_pid, runner_log, error?, runner_log_tail? }`），`cron` 與 `final_prompt` 是 null；plain 模式 `run_dir`／`run_command`／`scheduled` 為 null，用 `cron`＋`final_prompt`。
 - `ok:false` → 把 error 告訴使用者，停止。
 
 ### 4. 排程
@@ -133,6 +133,7 @@ CronCreate({
 ### 5. 回報使用者（只回報以下欄位，格式固定）
 - goal 模式：`JSON.run_dir`、等待程序 pid（`JSON.scheduled.runner_pid`）；plain 模式：Cron Job ID
 - 開始時間：`JSON.target_local`（約 `JSON.fire_in_minutes` 分鐘後）
+- goal 模式：這輪用的模型，`JSON.model_notice_zh` 原文照講（例：「這輪引擎會用 claude-opus-5-5（跟著起它的這個對話）。」）
 - **plain 模式若 `JSON.cron_warning` 非 null → 必須把它原文一併回報給使用者**（跨月/跨年時 cron 可能 fire 到非預期年份的警告；請使用者核對觸發時間是否為預期那天）。為 null 或 goal 模式則略過此行。
 - quota 重置時間：`JSON.resets_at_local`、緩衝秒數；先看 `JSON.quota_idle`：true 時只講「不用等，緩衝時間後就跑」；不是的話，`JSON.quota_window` 是 `seven_day` 時要明講等的是 7 天額度、為什麼（沒有 5 小時額度，或 7 天額度已用完，照 `quota_warning`）、約 N 天後才會跑（`fire_in_minutes` 換算）；`JSON.quota_warning` 不是 null 就照實轉述
 - **擋下時**（`ok:false`，錯誤訊息帶代碼）：`cc-statusline-missing`／`cc-statusline-too-old`＝把訊息裡的安裝／更新指令原文給使用者（這是使用者裁定：擋下並提示安裝，**不准**自己改去讀 `rate-limit-snapshots.json` 或猜一個時間排）；`no-limits`＝這個帳號沒有額度限制，沒有重置可等，建議改用 `goal` skill 立即跑；`limits-stale`（資料超過一天）／`limits-not-answered`＝這一輪回答結束後 cc-statusline 才會查，照訊息說明、請使用者再說一句就重跑一次；`limits-unreadable`＝格式不認得，把訊息裡的安裝／更新指令給使用者；`no-window`＝照訊息說明，請使用者稍後重試
@@ -158,10 +159,10 @@ goal 是**預設模式**。通用骨架（為什麼要 propose、可測量條件
 本 skill 的具體差異（對照 references 第 3 節的表）：
 
 0. **事實層＋有效性前提實查＋grill**（同 goal skill 步驟 2a／2a-2／2b；quota 重置後跑、你不在場，2a-2 查不完的前提更不准留給引擎）：任務原文含對話指涉（「你掌握的」「這 N 個」「你的建議」）就先把項目逐條展開成任務書的 `## 項目清單`（`delaylocal.js` 對不自足的任務會拒絕）；再依 `goal.grill`（預設 true）grill 到 frontier 空：每輪問完當下能問的全部分岔、附建議答案，沒有默默假設的決策才 propose。fast-path 與 plain 模式跳過這一步。
-1. **propose 時**一併給：完成條件（照 references 第 2 節，**極端**：等式與全稱，`= 0`／每一項，不用 `<`、`≤`、「大部分」；條件內含例外條款「例外清單內的項目不計」，例外限真 blocker＋證據＋原因，回報時逐項列出）、任務拆解、**緩衝秒數 / 預計 fire 時間**。
-2. **確認 timer 的 cron 由工具算，不要心算**：先跑 `node "<skill_dir>/delaylocal.js" --show-config`，拿 `confirm_timer_cron`（= 現在 + 設定檔 `delaylocal.confirmTimeoutMinutes`，預設 10 分鐘，向上取整到整分）與 `confirm_timeout_minutes`。timer 的 prompt 是**文字指令**（不是任務本體）：`CronCreate({ cron: <confirm_timer_cron>, recurring:false, durable:false, prompt: "[delaylocal 逾時自動採納] 若使用者自此 propose 後尚未回覆，視為自動採納，直接完成排程。完成條件：<condition 全文>；任務：<task>；buffer：<秒>。請把條件寫進條件檔後跑 delaylocal.js --goal-file … --cwd …（goal 模式它自己起等待程序，不要 CronCreate），照步驟 5 回報。" })`。**記下 timer 的 job id。**回報時把 `confirm_timeout_minutes` 講給使用者（「N 分鐘內沒回覆將自動採納」）。
+1. **propose 時**一併給：**建議模型＋理由**（同 goal skill 步驟 2d：設定檔固定就照設定檔、不建議別的；拿不準就跟著對話；採納後第 4 步帶 `--model <模型> --model-reason "<理由>"`）、完成條件（照 references 第 2 節，**極端**：等式與全稱，`= 0`／每一項，不用 `<`、`≤`、「大部分」；條件內含例外條款「例外清單內的項目不計」，例外限真 blocker＋證據＋原因，回報時逐項列出）、任務拆解、**緩衝秒數 / 預計 fire 時間**。
+2. **確認 timer 的 cron 由工具算，不要心算**：先跑 `node "<skill_dir>/delaylocal.js" --show-config`，拿 `confirm_timer_cron`（= 現在 + 設定檔 `delaylocal.confirmTimeoutMinutes`，預設 10 分鐘，向上取整到整分）與 `confirm_timeout_minutes`。timer 的 prompt 是**文字指令**（不是任務本體）：`CronCreate({ cron: <confirm_timer_cron>, recurring:false, durable:false, prompt: "[delaylocal 逾時自動採納] 若使用者自此 propose 後尚未回覆，視為自動採納，直接完成排程。完成條件：<condition 全文>；任務：<task>；buffer：<秒>。請把條件寫進條件檔後跑 delaylocal.js --goal-file … --cwd … [--model <建議模型> --model-reason <理由>]（propose 有建議明確模型才帶；goal 模式它自己起等待程序，不要 CronCreate），照步驟 5 回報。" })`。**記下 timer 的 job id。**回報時把 `confirm_timeout_minutes` 講給使用者（「N 分鐘內沒回覆將自動採納」）。
 3. **收斂**：使用者回覆 → 先 `CronDelete <timer id>` 再處理（同意 → 第 4 步；改 → 重 propose 並重排 timer）；逾時 → timer fire 自動採納，進第 4 步。
-4. **排程任務**：把採納的完成條件寫進條件檔，跑 `delaylocal.js … --goal-file <條件檔> --cwd <專案根>`：工具準備好 run 目錄並當場起獨立的等待程序（到 quota 重置後才起引擎），照步驟 5 回報。確認 timer（CronCreate）與任務的等待程序是**兩回事**。
+4. **排程任務**：把採納的完成條件寫進條件檔，跑 `delaylocal.js … --goal-file <條件檔> --cwd <專案根> [--model <模型> --model-reason "<理由>"]`（採納了明確模型才帶；`--plain` 不接受 `--model`）：工具準備好 run 目錄並當場起獨立的等待程序（到 quota 重置後才起引擎），照步驟 5 回報。確認 timer（CronCreate）與任務的等待程序是**兩回事**。
 
 ## 運作原理（why，不是執行步驟）
 

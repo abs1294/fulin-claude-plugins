@@ -84,7 +84,7 @@
 |---|---|---|
 | `engine.permissionMode` | 子程序 `claude -p` 的權限模式。無人值守遇到權限提示就會卡死，所以預設全放行；保守可改 `acceptEdits` | bypassPermissions |
 | `engine.stopHookBlockCap` | 引擎連續擋停幾次後 Claude Code 強制結束回合（Claude Code 自己預設 8）；0 = 不設上限 | 0 |
-| `engine.model` | 子程序用的模型；每次 run 是獨立 session、有固定開銷（極簡任務實測約 0.8 USD），要省就改小模型 | null（沿用預設） |
+| `engine.model` | 子程序用的模型。null＝跟著起它的對話用的模型（讀不到才用電腦預設）；寫了就固定用它。每次 run 是獨立 session、有固定開銷（極簡任務實測約 0.8 USD），要省就把對話切成小模型、或在這裡固定小模型。準備時會先說一句這輪用哪個模型。另外 propose 時 Claude 會建議這輪用哪個模型＋理由，採納後以 `--model` 傳給工具、優先於這裡（這裡有寫時 Claude 不建議別的） | null（跟著對話） |
 | `engine.autocompact` | 子程序的上下文自動壓縮視窗：`auto` 或 100000–1000000 tokens。長任務想讓壓縮晚點發生就調大 | auto |
 | `engine.maxBudgetUsd` | 子程序的 `--max-budget-usd`，花到就自己停（`status: budget`）；實測正常任務約 0.5 USD/分鐘，300 ≈ 10 小時；null 不設 | 300 |
 | `engine.maxMinutes` | runner 時限（分鐘，≤10080），超過殺整棵子程序樹、`status: timeout`；null 不設 | 480 |
