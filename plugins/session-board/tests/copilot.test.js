@@ -134,7 +134,10 @@ test('a copilot conversation: first turn makes the session, second resumes it, u
   assert.strictEqual(c.modelSeen, 'auto-model');
   assert.strictEqual(ch.status(c), 'idle');
   assert.deepStrictEqual(c.log.map((x) => [x.role, x.text]), [['user', '第一問'], ['tool', 'a.js'], ['assistant', '第一答']]);
-  assert.deepStrictEqual(c.copilotUsage, { turns: 1, credits: null, premiumRequests: null, input: 0, output: 0 }, 'no figures reported: unknown, not zero');
+  const ym = new Date().getFullYear() + '-' + String(new Date().getMonth() + 1).padStart(2, '0');
+  assert.deepStrictEqual(c.copilotUsage, { turns: 1, credits: null, premiumRequests: null, input: 0, output: 0,
+    months: { [ym]: { turns: 1, credits: null, premiumRequests: null, input: 0, output: 0, tokReported: false } } },
+  'no figures reported: unknown, not zero - in the month bucket too (2026-12-11)');
   assert.ok(seen.some((e) => e.type === 'result' && e.copilotUsage && e.copilotUsage.credits === null));
 
   assert.strictEqual(ch.send(c.sessionId, '第二問').ok, true);

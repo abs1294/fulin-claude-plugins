@@ -1,0 +1,132 @@
+'use strict';
+// node --test plugins/session-board/tests/provider-usage.test.js
+// The war room's per-provider month rows (2026-12-11, lib/provider-usage.js): three providers
+// in separate rows, the month filter, and unknown never dressed up as 0. The boundary these
+// figures live inside is cc-statusline's docs/data-boundary.md (non-Claude provider usage).
+const test = require('node:test');
+const assert = require('node:assert');
+const P = require('../lib/provider-usage');
+
+const at = (y, m, d) => new Date(y, m - 1, d, 12).getTime();   // local noon: the month is the local month
+
+test('noteCodex: replaced, not added; the difference is the month share', () => {
+  const u = { input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 };
+  P.noteCodex(u, { input: 100, cached: 40, output: 20, reasoning: 5 }, at(2026, 11, 30));
+  // a resumed run re-reports the thread total: 100 -> 150 is 50 new, not 250
+  P.noteCodex(u, { input: 150, cached: 60, output: 35, reasoning: 5 }, at(2026, 12, 1));
+  assert.deepStrictEqual([u.input, u.output, u.turns], [150, 35, 2]);
+  assert.deepStrictEqual(u.months['2026-11'], { input: 100, cached: 40, output: 20, reasoning: 5, turns: 1 });
+  assert.deepStrictEqual(u.months['2026-12'], { input: 50, cached: 20, output: 15, reasoning: 0, turns: 1 },
+    'only the difference lands in December');
+  // a total that goes backwards does not rewind the cumulative or the month
+  P.noteCodex(u, { input: 10, output: 1 }, at(2026, 12, 2));
+  assert.deepStrictEqual([u.input, u.months['2026-12'].input, u.months['2026-12'].turns], [150, 50, 2]);
+});
+
+test('noteCopilot: unreported stays unknown; reported credits/tokens land in their month', () => {
+  const u = { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
+  P.noteCopilotResult(u, {}, at(2026, 12, 3));   // a run that reported nothing
+  assert.deepStrictEqual([u.turns, u.credits, u.premiumRequests], [1, null, null]);
+  assert.deepStrictEqual(u.months['2026-12'], { turns: 1, credits: null, premiumRequests: null, input: 0, output: 0, tokReported: false });
+  P.noteCopilotCall(u, { input: 30, output: 7 }, at(2026, 12, 4));
+  P.noteCopilotResult(u, { credits: 2.5, premiumRequests: 1 }, at(2026, 12, 4));
+  assert.deepStrictEqual([u.credits, u.premiumRequests, u.input, u.output], [2.5, 1, 30, 7]);
+  assert.deepStrictEqual(u.months['2026-12'], { turns: 2, credits: 2.5, premiumRequests: 1, input: 30, output: 7, tokReported: true });
+});
+
+test('aggregate: three rows apart, month filtered, Claude calls are not turns', () => {
+  const codex = { input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 };
+  P.noteCodex(codex, { input: 100, output: 20 }, at(2026, 11, 15));
+  P.noteCodex(codex, { input: 160, output: 50 }, at(2026, 12, 15));
+  const copilot = { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
+  P.noteCopilotCall(copilot, { input: 10, output: 2 }, at(2026, 12, 10));
+  P.noteCopilotResult(copilot, { credits: 3 }, at(2026, 12, 10));
+  const convs = [
+    { provider: 'codex', codexUsage: codex, createdAt: at(2026, 11, 1), lastResultAt: at(2026, 12, 15), log: [] },
+    { provider: 'copilot', copilotUsage: copilot, createdAt: at(2026, 12, 1), lastResultAt: at(2026, 12, 10), log: [] },
+    { provider: undefined, createdAt: at(2026, 12, 1) },   // a Claude conversation: not counted here, its row is the month total
+  ];
+  const dec = P.aggregate(convs, '2026-12', { tok: 9999, n: 42 });
+  assert.deepStrictEqual(dec.rows.map((r) => r.provider), ['claude', 'codex', 'copilot']);
+  const [cl, cx, cp] = dec.rows;
+  assert.deepStrictEqual([cl.tokens, cl.calls, cl.turns, cl.credits], [9999, 42, null, null]);
+  assert.deepStrictEqual([cx.tokens, cx.turns, cx.tokensPartial, cx.conversations], [90, 1, false, 1], 'December only: (160-100)+(50-20)');
+  assert.deepStrictEqual([cp.tokens, cp.turns, cp.credits, cp.premiumRequests], [12, 1, 3, null],
+    'premium never reported: unknown, while credits were');
+  const nov = P.aggregate(convs, '2026-11', { tok: 500, n: 5 });
+  assert.deepStrictEqual([nov.rows[1].tokens, nov.rows[1].turns], [120, 1], 'November keeps its own share');
+  assert.deepStrictEqual([nov.rows[2].tokens, nov.rows[2].turns, nov.rows[2].credits], [0, 0, 0],
+    'no Copilot conversation existed in November: a real 0, not unknown');
+});
+
+test('aggregate: unreported Copilot usage is unknown, never 0; partly reported is partial', () => {
+  const silent = { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
+  P.noteCopilotResult(silent, {}, at(2026, 12, 5));
+  const convs = [{ provider: 'copilot', copilotUsage: silent, createdAt: at(2026, 12, 1), log: [] }];
+  const cp = P.aggregate(convs, '2026-12', null).rows[2];
+  assert.deepStrictEqual([cp.turns, cp.tokens, cp.credits, cp.premiumRequests], [1, null, null, null]);
+
+  const loud = { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
+  P.noteCopilotCall(loud, { input: 8, output: 2 }, at(2026, 12, 6));
+  P.noteCopilotResult(loud, { credits: 1 }, at(2026, 12, 6));
+  convs.push({ provider: 'copilot', copilotUsage: loud, createdAt: at(2026, 12, 1), log: [] });
+  const both = P.aggregate(convs, '2026-12', null).rows[2];
+  assert.deepStrictEqual([both.tokens, both.tokensPartial, both.credits, both.creditsPartial], [10, true, 1, true],
+    'the reported part, marked as only part of it');
+});
+
+test('aggregate: pre-bucket cumulative usage is unknown for its possible month, not dumped into it', () => {
+  const legacy = { provider: 'codex', codexUsage: { input: 500, cached: 0, output: 100, reasoning: 0, turns: 4 },
+    createdAt: at(2026, 11, 20), lastResultAt: at(2026, 12, 8), log: [{ role: 'user', ts: at(2026, 12, 8) }] };
+  const dec = P.aggregate([legacy], '2026-12', null).rows[1];
+  assert.deepStrictEqual([dec.tokens, dec.turns, dec.legacy], [null, null, 1],
+    'it could be December, so December is unknown - not 600, not 0');
+  // the same conversation, once a new turn lands, contributes only the new difference
+  P.noteCodex(legacy.codexUsage, { input: 560, output: 130 }, at(2026, 12, 9));
+  const after = P.aggregate([legacy], '2026-12', null).rows[1];
+  assert.deepStrictEqual([after.tokens, after.turns, after.tokensPartial, after.turnsPartial], [90, 1, true, true],
+    'at least the new turn; the old 600 stays unattributed');
+  // a legacy conversation last active before the month does not cloud it
+  const old = { provider: 'codex', codexUsage: { input: 500, output: 100, turns: 4 },
+    createdAt: at(2026, 10, 1), lastResultAt: at(2026, 10, 20), log: [] };
+  const clean = P.aggregate([old], '2026-12', null).rows[1];
+  assert.deepStrictEqual([clean.tokens, clean.turns, clean.legacy], [0, 0, 0]);
+  // nor one created after the month
+  const later = { provider: 'copilot', copilotUsage: { turns: 2, credits: 5, premiumRequests: null, input: 0, output: 0 },
+    createdAt: at(2027, 1, 5), lastResultAt: at(2027, 1, 6), log: [] };
+  const decCp = P.aggregate([later], '2026-12', null).rows[2];
+  assert.deepStrictEqual([decCp.turns, decCp.credits, decCp.legacy], [0, 0, 0]);
+});
+
+test('aggregate: legacy usage does not cloud a future month; an empty Copilot call is not a report', () => {
+  const noTimes = { provider: 'codex', codexUsage: { input: 500, output: 100, turns: 4 }, log: [] };
+  const future = new Date(); future.setMonth(future.getMonth() + 2);
+  const ym = future.getFullYear() + '-' + String(future.getMonth() + 1).padStart(2, '0');
+  const row = P.aggregate([noTimes], ym, null).rows[1];
+  assert.deepStrictEqual([row.tokens, row.turns, row.legacy], [0, 0, 0], 'usage that already exists cannot belong to a month not started');
+  const u = { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
+  P.noteCopilotCall(u, {}, at(2026, 12, 5));
+  assert.strictEqual(u.months['2026-12'].tokReported, false, 'no numbers carried: still unknown, not a reported 0');
+});
+
+// Review 2026-12-12: a month kept before call counts existed has a total with
+// no `n`; its calls are unknown, not 0. The bucket field is premiumRequests
+// everywhere now, and a bucket written under the old `premium` name still
+// counts (and is migrated by the next note).
+test('aggregate: old month calls unknown; old premium bucket name still counts', () => {
+  const old = P.aggregate([], '2025-01', { tok: 1234 }).rows[0];
+  assert.deepStrictEqual([old.tokens, old.calls], [1234, null], 'no n recorded: unknown, never 0');
+  assert.strictEqual(P.aggregate([], '2025-01', { tok: 1, n: 0 }).rows[0].calls, 0, 'a recorded 0 is a real 0');
+  const u = { turns: 1, credits: 2, premiumRequests: 3, input: 0, output: 0,
+    months: { '2026-12': { turns: 1, credits: 2, premium: 3, input: 0, output: 0, tokReported: false } } };
+  const convs = [{ provider: 'copilot', copilotUsage: u, createdAt: at(2026, 12, 1), log: [] }];
+  const cp = P.aggregate(convs, '2026-12', null).rows[2];
+  assert.deepStrictEqual([cp.premiumRequests, cp.premiumRequests], [3, 3], 'old bucket name read; alias agrees');
+  P.noteCopilotResult(u, { premiumRequests: 1 }, at(2026, 12, 20));
+  assert.deepStrictEqual([u.months['2026-12'].premiumRequests, 'premium' in u.months['2026-12']], [4, false],
+    'next note migrates the bucket to the unified name');
+  // the month key is monthly.js's own (2026-12-12), not a second copy
+  const Monthly = require('../lib/monthly');
+  assert.strictEqual(P.ymOf(at(2026, 12, 31)), Monthly.ymOf(new Date(at(2026, 12, 31))));
+  assert.deepStrictEqual(Object.keys(P.emptyCopilot()).sort(), ['credits', 'input', 'output', 'premiumRequests', 'turns']);
+});

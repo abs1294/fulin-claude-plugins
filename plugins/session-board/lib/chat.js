@@ -92,7 +92,9 @@ const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是
 const { DENIED } = require('./history');
 const Codex = require('./codex');   // the second provider (2026-12-11): one exec run per turn, no resident process
 const Copilot = require('./copilot');   // the third provider (2026-12-11): the same one-run-per-turn shape, free plan first
+const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.md converted for both (2026-12-11)
 const Shell = require('./shell');   // killTree: ending a turn ends what it started, too (2026-12-11)
+const ProviderUsage = require('./provider-usage');   // each turn's share by month, for the war room's per-provider rows (2026-12-11)
 
 // The board-kept log of a Codex/Copilot conversation lives inside channels.json, which is rewritten
 // whole on every save (2026-12-11): bounded by count, by each item, and in total, or a long
@@ -166,13 +168,33 @@ class Channels {
     // Codex conversations (provider: 'codex'): where the executable is ('' = not installed, asked again
     // at every send so installing it needs no board restart), and the skills sync run before a turn.
     this.codexBin = opts.codexBin || (() => Codex.findCodex());
-    this.codexSync = opts.codexSync || (() => Codex.syncSkills(this.homeDir));
+    // Skills plus the portability conversion, one merged report, for the
+    // provider the turn is actually for (2026-12-12: the merging lives in
+    // lib/portability.js syncAll now - as a closure here it could not pass
+    // the provider on, so a Codex turn also rewrote Copilot's setup).
+    // Converted hooks are on unless the portabilityHooks setting says off
+    // (server.js); the folder rides along for the project CLAUDE.md mirror.
+    // Both halves only ever report, never block.
+    this.portabilityHooks = opts.portabilityHooks || (() => true);
+    this.portabilityHooksSet = !!opts.portabilityHooks;   // server.js fills it in for an injected Channels too
+    // Switching the setting off removes the generated hook configs at once
+    // (server.js calls this; lib/portability.js removeGeneratedHooks).
+    this.disablePortabilityHooks = () => Portability.removeGeneratedHooks(this.homeDir);
+    const syncFor = (provider) => (cwd) => Portability.syncAll(this.homeDir, cwd || '',
+      { provider, hooks: this.portabilityHooks() !== false });
+    this.codexSync = opts.codexSync || syncFor('codex');
     // Copilot conversations (provider: 'copilot', 2026-12-11): the same, plus who is told when a
     // turn ends on the quota running out - the board turns that into the relay reminder, since
     // Copilot has no quota figures to poll (lib/copilot.js isQuotaError).
     this.copilotBin = opts.copilotBin || (() => Copilot.findCopilot());
-    this.copilotSync = opts.copilotSync || (() => Copilot.syncSkills(this.homeDir));
+    this.copilotSync = opts.copilotSync || syncFor('copilot');
     this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
+    // Hand-written hooks.json/AGENTS.md integration results (2026-12-12): the
+    // server turns failures into a bell notice; success is said in the
+    // conversation that triggered it. Injectable ask for tests (opts.portabilityAsk).
+    this.onPortabilityMerge = opts.onPortabilityMerge || null;   // (result, provider)
+    this.portabilityAsk = opts.portabilityAsk || null;
+    this._portaMerge = null;   // the integration in flight: one at a time, callers share it
     this.onMoved = null;
     this.timer = setInterval(() => this._reap(), 60000);
     if (this.timer.unref) this.timer.unref();
@@ -181,7 +203,9 @@ class Channels {
   _load() {
     try {
       const j = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      return Array.isArray(j) ? j.filter((c) => c && typeof c.sessionId === 'string' && typeof c.cwd === 'string') : [];
+      // (an integration conversation left behind by a crash mid-integration is throwaway: dropped, never
+      // brought back as an ordinary writable conversation - review 2026-12-12)
+      return Array.isArray(j) ? j.filter((c) => c && typeof c.sessionId === 'string' && typeof c.cwd === 'string' && !c.boardInternal) : [];
     } catch (e) { return []; }
   }
 
@@ -197,6 +221,7 @@ class Channels {
       agent: c.agent || undefined,
       model: c.model || undefined, effort: c.effort || undefined, modelSeen: c.modelSeen || undefined,   // the model it was switched to (setModel); none = Claude Code's default
       mode: c.mode || undefined,   // the permission mode its process last said it runs in
+      boardInternal: c.boardInternal || undefined,   // the board's own integration conversation (integratePortability): dropped at the next load
       draft: c.draft || undefined, stash: c.stash || undefined, held: c.held && Object.keys(c.held).length ? c.held : undefined,   // what you typed in its box and have not sent (setDraft)
       // what was sent and is not in the transcript yet, and what Claude never took in (_track, _settle); no pictures
       said: c.said && c.said.length ? c.said.map(bare) : undefined, unsent: c.unsent && c.unsent.length ? c.unsent.map(bare) : undefined,
@@ -520,6 +545,61 @@ class Channels {
       const sent = this.send(sid, text, undefined, '', '', {});
       if (!sent.ok) finish(new Error(sent.error || '送不出去'));
     });
+  }
+
+  // Switch-time AI integration of hand-written hooks.json/AGENTS.md with the
+  // converted output (2026-12-12, lib/portability.js integrateConflicts): run
+  // when a relay/manual switch lands on Codex/Copilot and on the first turn
+  // that needs one of them. The asking is done by a throwaway conversation
+  // under the TARGET provider - it is that provider's file being integrated,
+  // and the conversation is removed afterwards so the board is not littered.
+  // One integration at a time: a turn starting mid-integration shares the
+  // promise instead of asking twice (the temp conversation's own turn sync
+  // sees the same conflicts, and must not recurse). Never throws, never
+  // blocks the switch: failures keep the hand-written file and are reported.
+  // -> {merged: [{dest, backup}], failed: [{dest, why}], conflicts: n}
+  integratePortability(provider, cwd, o = {}) {
+    if (provider !== 'codex' && provider !== 'copilot') return Promise.resolve({ merged: [], failed: [], conflicts: 0 });
+    // One at a time, but each (provider, folder) its own: the same pair in flight is shared;
+    // another pair waits its turn behind it instead of being handed the first one's result
+    // (review 2026-12-12: a manual switch to Copilot during a Codex integration got the
+    // Codex result and Copilot's files were never integrated). The in-flight mark goes up
+    // BEFORE the work starts, so a turn starting meanwhile does not start another.
+    const key = provider + '|' + String(cwd || '').toLowerCase();
+    this._portaKeys = this._portaKeys || new Map();
+    if (this._portaKeys.has(key)) return this._portaKeys.get(key);
+    const behind = this._portaMerge || Promise.resolve();
+    let settle;
+    const run = new Promise((resolve) => { settle = resolve; });
+    this._portaKeys.set(key, run);
+    this._portaMerge = run;
+    behind.catch(() => {}).then(() => (async () => {
+      let report;
+      try { report = Portability.syncPortability(this.homeDir, cwd || '', { provider, hooks: this.portabilityHooks() !== false }); }
+      catch (e) { return { merged: [], failed: [], conflicts: 0 }; }
+      if (!report.conflicts || !report.conflicts.length) return { merged: [], failed: [], conflicts: 0 };
+      let temp = null;
+      try {
+        const ask = o.ask || this.portabilityAsk || ((prompt) => {
+          if (!temp) { temp = this.create(cwd || this.homeDir, undefined, { provider, title: '（看板）設定整合' }); temp.boardInternal = true; }   // read-only, no sync of its own (effectiveMode, _turnRun)
+          return this.ask(temp.sessionId, prompt, { timeoutMs: o.timeoutMs === undefined ? 5 * 60000 : o.timeoutMs });
+        });
+        const result = await Portability.integrateConflicts(this.homeDir, cwd || '', ask, { report, provider, hooks: this.portabilityHooks() !== false, force: !!o.force });
+        if (this.onPortabilityMerge) { try { this.onPortabilityMerge(result, provider); } catch (e) {} }
+        return result;
+      } catch (e) {
+        const result = { merged: [], failed: report.conflicts.map((c) => ({ dest: c.dest, why: 'AI 整合沒有完成（' + String((e && e.message) || e).slice(0, 120) + '），手寫原檔保留不動' })), conflicts: report.conflicts.length };
+        if (this.onPortabilityMerge) { try { this.onPortabilityMerge(result, provider); } catch (x) {} }
+        return result;
+      } finally {
+        if (temp) { try { this.remove(temp.sessionId); } catch (e) {} }
+      }
+    })()).then((result) => result, () => ({ merged: [], failed: [], conflicts: 0 })).then((result) => {
+      this._portaKeys.delete(key);
+      if (this._portaMerge === run) this._portaMerge = null;
+      settle(result);
+    });
+    return run;
   }
 
   _emit(c, ev) {
@@ -908,12 +988,12 @@ class Channels {
   // holds the id to resume - so the turn machinery itself is written once.
   _adapter(c) {
     if (c.provider === 'copilot') return {
-      word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(), hint: Copilot.INSTALL_HINT,
+      word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(c.cwd), hint: Copilot.INSTALL_HINT,
       args: (mode) => Copilot.argsFor({ sessionId: c.copilotSessionId, mode }),
       normalize: (e, pending) => Copilot.normalize(e, pending), spawnPlan: Copilot.spawnPlan, isQuotaError: Copilot.isQuotaError, idField: 'copilotSessionId',
     };
     return {
-      word: 'Codex', bin: () => this.codexBin(), sync: () => this.codexSync(), hint: Codex.INSTALL_HINT,
+      word: 'Codex', bin: () => this.codexBin(), sync: () => this.codexSync(c.cwd), hint: Codex.INSTALL_HINT,
       args: (mode) => Codex.argsFor({ threadId: c.threadId, mode, model: c.model, effort: c.effort }),
       normalize: (e) => Codex.normalize(e), spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
     };
@@ -959,10 +1039,37 @@ class Channels {
     const ad = this._adapter(c);
     this._turnLog(c, { role: 'user', text: String(text) });   // logged when the turn starts, in queue order (2026-12-11)
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
-    try {
+    // Not for the board's own integration conversation (integratePortability): its sync
+    // notes are 'error' events, which its ask() takes as the turn failing before any
+    // answer - every real integration failed that way (review 2026-12-12, measured) -
+    // and it needs nothing synced to answer with a merged file.
+    if (!c.boardInternal) try {
       const r = ad.sync();
-      const note = r && r.errors && r.errors.length ? 'skills 同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '），這次先照常進行' : '';
+      // Errors, plus how much of the Claude setup could not cross over (the
+      // detail lives in the portability manifest) - said once per wording,
+      // never blocking the turn (2026-12-11).
+      const left = r ? (r.skipped || []).length + (r.degraded || []).length : 0;
+      const failed = r && r.errors && r.errors.length ? '同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '）' : '';
+      const partial = left ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（清單在 ~/.claude/session-board/portability/manifest.json）' : '';
+      // A hand-written hooks.json/AGENTS.md is integrated by the AI at switch
+      // time, not skipped (2026-12-12): this turn is the first that needs the
+      // provider, so it starts the integration in the background and goes on -
+      // the merged file is in place for the next turn, and the result (with
+      // the backup's path) is said here when it lands.
+      const conflicts = r && r.conflicts ? r.conflicts : [];
+      const merging = conflicts.length ? '你手寫的 ' + conflicts.map((x) => x.dest).join('、') + ' 跟轉換過去的設定在同一個位置，正在請 ' + ad.word + ' 自主整合兩份（原檔會先備份成 .bak，整合好或失敗都會在這裡說）' : '';
+      const said = [failed, partial, merging].filter(Boolean).join('；');
+      const note = said ? said + '，這次先照常進行' : '';
       if (note && c.syncNote !== note) { c.syncNote = note; this._emit(c, { type: 'error', text: note }); }
+      // (integratePortability shares the same provider+folder in flight and queues another;
+      // the integration conversation itself never syncs, so this cannot recurse)
+      if (conflicts.length) {
+        this.integratePortability(c.provider, c.cwd).then((res) => {
+          const lines = (res.merged || []).map((m) => '已整合 ' + m.dest + '：手寫版和轉換版併成一份，原手寫檔備份在 ' + m.backup)
+            .concat((res.failed || []).filter((f) => !f.cached).map((f) => f.dest + ' 整合失敗：' + f.why));
+          if (lines.length && this.map.get(c.sessionId) === c) this._emit(c, { type: 'error', text: lines.join('；') });
+        }).catch(() => {});
+      }
     } catch (e) {}
     const mode = this.effectiveMode(c);   // the one mode source: the page shows this, the turn runs this (2026-12-11)
     c.restartWhenIdle = false;   // a fresh turn process, as _start: nothing owed to a flag set on an earlier one (2026-12-11)
@@ -987,8 +1094,8 @@ class Channels {
       for (const ev of ad.normalize(e, pending)) {
         if (ev.type === 'thread' || ev.type === 'session') { if (c[ad.idField] !== (ev.threadId || ev.sessionId)) { c[ad.idField] = ev.threadId || ev.sessionId; this._save(); } if (ev.model) c.modelSeen = ev.model; continue; }
         if (ev.type === 'usage') {   // Copilot per-call tokens, when reported: counted, never invented
-          const u = c.copilotUsage = c.copilotUsage || { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
-          u.input += ev.input || 0; u.output += ev.output || 0; continue;
+          const u = c.copilotUsage = c.copilotUsage || ProviderUsage.emptyCopilot();   // the shape lives in lib/provider-usage.js (2026-12-12)
+          ProviderUsage.noteCopilotCall(u, ev); continue;   // cumulative and this month's share, one place (2026-12-11)
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
         else if (ev.type === 'tool') this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
@@ -1001,19 +1108,16 @@ class Channels {
             // lib/codex.js header): a resumed run re-reports every earlier turn, so adding it
             // counted the early turns again and again. Replace, never add; per-field max so a
             // total that somehow goes backwards does not rewind the display either.
-            const u = c.codexUsage = c.codexUsage || { input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 };
-            for (const k of ['input', 'cached', 'output', 'reasoning']) u[k] = Math.max(u[k] || 0, ev.usage[k] || 0);
-            u.turns++;
+            const u = c.codexUsage = c.codexUsage || ProviderUsage.emptyCodex();   // the shape lives in lib/provider-usage.js (2026-12-12)
+            ProviderUsage.noteCodex(u, ev.usage);   // replace, and the difference is this month's share (2026-12-11)
             ev.codexUsage = Object.assign({}, u);
           }
           if (c.provider === 'codex' && ev.quotaExhausted) quota(ev.text);   // Codex quota detection (2026-12-11)
           if (c.provider === 'copilot') {
             // credits/premiumRequests stay null (shown as unknown) until a run actually reports
             // a number - the free plan's allowance is not published, so nothing is estimated
-            const u = c.copilotUsage = c.copilotUsage || { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
-            u.turns++;
-            if (typeof ev.credits === 'number') u.credits = (u.credits || 0) + ev.credits;
-            if (typeof ev.premiumRequests === 'number') u.premiumRequests = (u.premiumRequests || 0) + ev.premiumRequests;
+            const u = c.copilotUsage = c.copilotUsage || ProviderUsage.emptyCopilot();   // the shape lives in lib/provider-usage.js (2026-12-12)
+            ProviderUsage.noteCopilotResult(u, ev);   // added as reported, cumulative and this month's share (2026-12-11)
             ev.copilotUsage = Object.assign({}, u);
             if (ev.quotaExhausted) quota(ev.text);
           }
@@ -1362,6 +1466,11 @@ class Channels {
   // page fell back to defaultMode while the turn fell back to '' (workspace-write), so a plan default
   // showed read-only and ran writable.
   effectiveMode(c) {
+    // The board's own integration conversation only answers with text: read-only by the
+    // sandbox itself (Codex -s read-only, Copilot read tools only), whatever bypass or
+    // default the computer has - not by a "do not touch files" line in the prompt
+    // (review 2026-12-12: it ran -s workspace-write in the home folder).
+    if (c.boardInternal) return 'plan';
     if (this.bypasses(c)) return 'bypassPermissions';
     let d = ''; try { d = String(this.defaultMode() || ''); } catch (e) {}
     return c.mode || d || 'default';

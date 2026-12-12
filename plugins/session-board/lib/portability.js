@@ -1,0 +1,986 @@
+'use strict';
+// Plugin portability conversion (2026-12-11): the user's Claude assets - agents,
+// commands, hooks, CLAUDE.md - converted for Codex and Copilot, following the
+// skills sync's rules (lib/codex.js syncSkills): only outputs this sync marked
+// are ever overwritten, fingerprints in a manifest keep repeat runs from
+// rewriting everything, and failure only ever reports - it never blocks a
+// conversation. One exception, decided by the user 2026-12-12: a hand-written
+// hooks.json / AGENTS.md in the way is not skipped for good and not merged
+// mechanically either - at switch time (relay/handoff, or the first turn that
+// needs that provider) the AI itself integrates the hand-written file with the
+// converted output (integrateConflicts below): the original is backed up
+// first, the merged result is fingerprinted so it happens once, and a failure
+// leaves the hand-written file untouched and says why. Other hand-written
+// outputs (an agent, a command) are still skipped and reported.
+//
+// Why personal-level destinations: the skills sync is personal (~/.agents/skills)
+// and runs before a turn with only the home folder known; agents/commands/hooks
+// follow suit. CLAUDE.md is the exception - the project copy mirrors into the
+// conversation's folder, because that is where both other providers look.
+//
+// A sync writes only the provider it is for (2026-12-12): a Codex turn used to
+// also rewrite Copilot's agents/hooks/instructions, so merely opening Codex
+// changed Copilot's setup (and a hand-written Copilot file became a conflict
+// nobody asked about). Shared destinations both providers read - the skills
+// folder, command-skills, the project AGENTS.md, the hook shim - are written
+// either way. The other provider's outputs are left exactly as they were,
+// manifest entries included, until a sync for that provider runs. Converted
+// hooks are on by default at personal level, as before, but can be switched
+// off (the portabilityHooks setting, server.js): off means no hook config is
+// written for the target provider, and switching it off removes both
+// providers' generated hook configs there and then (removeGeneratedHooks -
+// waiting for the next sync would leave them running in a terminal the user
+// opens themselves, which is exactly what off is for), while a hand-written
+// or AI-integrated hooks file is never touched.
+//
+// Destinations, verified 2026-12-11 against the providers' docs:
+//   agents   -> ~/.copilot/agents/<name>.agent.md (GitHub custom-agents docs)
+//               ~/.codex/agents/<name>.toml (Codex subagents docs: name,
+//               description, developer_instructions are the required fields)
+//   commands -> ~/.agents/skills/<name>/SKILL.md for Codex (a command is a
+//               user-invoked skill there) and ~/.copilot/prompts/<name>.prompt.md
+//               for Copilot (prompt files; note the CLI surface for prompt
+//               files is thinner than VS Code's - the file is still the
+//               documented format, and the skill copy serves Codex either way)
+//   hooks    -> ~/.codex/hooks.json (Codex hooks docs: same three-level shape
+//               as Claude's) and ~/.copilot/hooks/session-board-portability.json
+//               (GitHub hooks reference: version 1, camelCase event names),
+//               every entry pointing at the payload shim below
+//   CLAUDE.md-> ~/.codex/AGENTS.md + ~/.copilot/copilot-instructions.md
+//               (personal), <cwd>/AGENTS.md (project)
+//
+// What cannot cross, said plainly and recorded in the manifest's skipped /
+// degraded lists rather than silently dropped: Claude model names (opus etc.
+// mean nothing to the other providers, so no model is pinned), agent tool
+// allowlists (tool names do not map one-to-one; dropping one widens what the
+// agent may use, so it is reported), non-command hook handlers (prompt/agent/
+// http), hook events with no counterpart (Notification on Codex), Copilot's
+// userPromptSubmitted output being ignored (a blocking/injecting
+// UserPromptSubmit hook degrades to observe-only there), and hooks that read
+// transcript_path - the shim passes through whatever path the provider gives,
+// but the transcript FORMAT is the provider's own, so a hook parsing Claude
+// transcript lines will not find what it expects (flagged by a static scan).
+// One more host rule no conversion can bypass: Codex runs a non-managed hook
+// only after the user reviews/trusts its exact definition (/hooks in the CLI),
+// so converted hooks may sit idle until trusted once - and again whenever the
+// generated definition changes.
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+const MARK = 'session-board-portability';
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
+// ---- frontmatter (the YAML subset agent/command files actually use) ----
+// Scalars (plain, quoted, block > and |), inline lists, and dash lists. Why
+// not a YAML library: the board has no dependencies, and these files use only
+// name/description/model/skills/tools/argument-hint (2026-12-11 inventory).
+function parseFrontmatter(text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*\r?\n?/.exec(String(text || ''));
+  if (!m) return { fields: {}, body: String(text || '') };
+  const fields = {};
+  const lines = m[1].split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const kv = /^([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)$/.exec(lines[i]);
+    if (!kv) continue;
+    const key = kv[1], rest = kv[2].trim();
+    if (rest === '>' || rest === '|' || rest === '>-' || rest === '|-') {
+      const buf = [];
+      while (i + 1 < lines.length && (/^[ \t]+/.test(lines[i + 1]) || lines[i + 1].trim() === '')) buf.push(lines[++i].trim());
+      fields[key] = buf.filter(Boolean).join(rest[0] === '>' ? ' ' : '\n');
+    } else if (rest === '') {
+      const buf = [];
+      while (i + 1 < lines.length && /^[ \t]*-[ \t]+/.test(lines[i + 1])) buf.push(lines[++i].replace(/^[ \t]*-[ \t]+/, '').trim());
+      fields[key] = buf.length ? buf : '';
+    } else if (rest.startsWith('[') && rest.endsWith(']')) {
+      fields[key] = rest.slice(1, -1).split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+    } else {
+      fields[key] = rest.replace(/^["']|["']$/g, '');
+    }
+  }
+  return { fields, body: String(text).slice(m[0].length) };
+}
+const yamlStr = (v) => JSON.stringify(String(v == null ? '' : v));   // a JSON string is a valid YAML double-quoted scalar
+const resolveRoot = (text, root) => String(text || '')
+  .split('${CLAUDE_PLUGIN_ROOT}').join(root).split('$CLAUDE_PLUGIN_ROOT').join(root);
+
+// ---- sources ----
+function pluginRoots(homeDir) {
+  const out = [];
+  try {
+    const installed = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
+    // A plugin switched off in the user's own settings does not run in Claude, so its
+    // hooks must not start running in the other providers either; one installed only
+    // for a single project is not the user's everywhere, and these destinations are
+    // personal. One root per plugin (the user-scope install), or the same hook listed
+    // under two versions would run twice (self-review 2026-12-11).
+    let off = {};
+    try { off = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8')).enabledPlugins || {}; } catch (e) {}
+    for (const [id, list] of Object.entries(installed)) {
+      if (off[id] === false) continue;
+      const entries = (Array.isArray(list) ? list : []).filter((x) => x && x.installPath);
+      const pick = entries.find((x) => x.scope === 'user') || entries.find((x) => !x.scope);
+      if (pick) out.push({ plugin: String(id).split('@')[0], root: pick.installPath });
+    }
+  } catch (e) {}
+  return out;
+}
+// .md files of one kind: personal first (it wins a name), then each plugin's.
+// Nested folders (Claude namespaces those as folder:name) are not converted -
+// said in the report, not silently dropped (self-review 2026-12-11).
+function mdSources(homeDir, kind, report) {
+  const out = [];
+  const scan = (dir, root, plugin) => {
+    let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
+    for (const n of names.sort()) {
+      if (!n.endsWith('.md')) {
+        if (report) { try { if (fs.lstatSync(path.join(dir, n)).isDirectory()) report.skipped.push(kind + ' 子資料夾 ' + n + '（' + (plugin || '個人') + '）：巢狀的 agents/commands 不轉，跳過'); } catch (e) {} }
+        continue;
+      }
+      const name = n.slice(0, -3);
+      if (!NAME_RE.test(name)) continue;
+      const f = path.join(dir, n);
+      try { if (fs.lstatSync(f).isFile()) out.push({ name, file: f, root, plugin }); } catch (e) {}   // lstat: links not followed, as skills sync
+    }
+  };
+  scan(path.join(homeDir, '.claude', kind), path.join(homeDir, '.claude'), '');
+  for (const p of pluginRoots(homeDir)) scan(path.join(p.root, kind), p.root, p.plugin);
+  return out;
+}
+// Flat namespaces on the other side: a name only one source claims stays bare;
+// colliding plugin names get their plugin prefixed (Claude namespaces them as
+// plugin:name), and a personal file always keeps the bare name.
+function claimNames(sources, report, kind) {
+  const byName = new Map();
+  for (const s of sources) { if (!byName.has(s.name)) byName.set(s.name, []); byName.get(s.name).push(s); }
+  const out = [], used = new Set();
+  for (const s of sources) {
+    let name = s.name;
+    if (byName.get(s.name).length > 1 && s.plugin) name = s.plugin + '-' + s.name;
+    if (!NAME_RE.test(name) || used.has(name)) { report.skipped.push(kind + ' ' + s.name + '（' + (s.plugin || '個人') + '）：名稱衝突，跳過'); continue; }
+    used.add(name);
+    out.push(Object.assign({}, s, { outName: name }));
+  }
+  return out;
+}
+
+// ---- converters (pure: source text in, output text out) ----
+function agentBody(fields, body, root) {
+  let text = resolveRoot(body, root).trim();
+  const skills = Array.isArray(fields.skills) ? fields.skills : fields.skills ? [fields.skills] : [];
+  if (skills.length) {
+    // Claude preloads these skills into the agent; neither other provider has
+    // that field, so the instruction travels in the body instead - the skills
+    // themselves are already synced by name (lib/codex.js syncSkills).
+    const names = skills.map((s) => String(s).split(':').pop()).join('、');
+    text += '\n\n（原 Claude agent 預載的 skills：' + names + '。開始工作前先載入同名 skill，規則都在裡面。）';
+  }
+  return text;
+}
+function droppedAgentFields(fields, report, name) {
+  if (fields.model) report.degraded.push('agent ' + name + '：model「' + fields.model + '」是 Claude 型號名，不帶過去（用該 provider 的預設）');
+  const tools = fields.tools || fields['allowed-tools'];
+  if (tools) report.degraded.push('agent ' + name + '：tools 限制（' + (Array.isArray(tools) ? tools.join(', ') : tools) + '）工具名無法一對一對照，不帶過去——轉過去的 agent 工具範圍比原本寬');
+  // The mirror image of tools, and permissionMode beside it: dropping either also
+  // widens what the converted agent may do, so both are said, not just tools
+  // (self-review 2026-12-11).
+  const dis = fields.disallowedTools || fields['disallowed-tools'];
+  if (dis) report.degraded.push('agent ' + name + '：disallowedTools 禁用清單（' + (Array.isArray(dis) ? dis.join(', ') : dis) + '）不帶過去——轉過去的 agent 工具範圍比原本寬');
+  if (fields.permissionMode) report.degraded.push('agent ' + name + '：permissionMode「' + fields.permissionMode + '」不帶過去（用該 provider 的預設權限）');
+  const known = ['name', 'description', 'model', 'skills', 'tools', 'allowed-tools', 'disallowedTools', 'disallowed-tools', 'permissionMode', 'color'];
+  const rest = Object.keys(fields).filter((k) => !known.includes(k));
+  if (rest.length) report.degraded.push('agent ' + name + '：frontmatter 欄位 ' + rest.join(', ') + ' 沒有對應，不帶過去');
+}
+function droppedCommandFields(fields, report, name) {
+  if (fields['allowed-tools']) report.degraded.push('command ' + name + '：allowed-tools 不帶過去（工具名無法對照）');
+  const known = ['name', 'description', 'argument-hint', 'allowed-tools'];
+  const rest = Object.keys(fields).filter((k) => !known.includes(k));
+  if (rest.length) report.degraded.push('command ' + name + '：frontmatter 欄位 ' + rest.join(', ') + '（model/context/agent 等）沒有對應，不帶過去');
+}
+function toCopilotAgent(src, text, report) {
+  const { fields, body } = parseFrontmatter(text);
+  droppedAgentFields(fields, report, src.outName);
+  return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(fields.description || src.outName) + '\n---\n'
+    + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
+    + agentBody(fields, body, src.root) + '\n';
+}
+function toCodexAgent(src, text, report) {
+  const { fields, body } = parseFrontmatter(text);
+  droppedAgentFields(fields, report, src.outName);
+  // JSON strings are valid TOML basic strings for the escapes JSON emits.
+  return '# ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file\n'
+    + 'name = ' + JSON.stringify(src.outName) + '\n'
+    + 'description = ' + JSON.stringify(String(fields.description || src.outName)) + '\n'
+    + 'developer_instructions = ' + JSON.stringify(agentBody(fields, body, src.root)) + '\n';
+}
+function commandBody(body, root, argWord) {
+  return resolveRoot(body, root).trim()
+    .split('$ARGUMENTS').join(argWord)
+    .replace(/\$([1-9])\b/g, (m, n) => argWord === '${input:arguments}' ? '${input:arg' + n + '}' : '<第 ' + n + ' 個參數>');
+}
+function toCodexCommandSkill(src, text, report) {
+  const { fields, body } = parseFrontmatter(text);
+  droppedCommandFields(fields, report, src.outName);
+  const desc = String(fields.description || src.outName) + (fields['argument-hint'] ? '（參數：' + fields['argument-hint'] + '）' : '');
+  return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(desc) + '\n---\n'
+    + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
+    + '（這是原 Claude command /' + src.name + ' 轉成的 skill。使用者呼叫時給的參數就是下方「<使用者給的參數>」的位置。）\n\n'
+    + commandBody(body, src.root, '<使用者給的參數>') + '\n';
+}
+function toCopilotPrompt(src, text, report) {
+  const { fields, body } = parseFrontmatter(text);
+  droppedCommandFields(fields, report, src.outName);
+  let fm = '---\ndescription: ' + yamlStr(fields.description || src.outName) + '\n';
+  if (fields['argument-hint']) fm += 'argument-hint: ' + yamlStr(fields['argument-hint']) + '\n';
+  return fm + '---\n<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
+    + commandBody(body, src.root, '${input:arguments}') + '\n';
+}
+function toAgentsMd(srcFile, text) {
+  return '<!-- ' + MARK + ': generated from ' + srcFile + ' - edit the CLAUDE.md original, not this file -->\n\n' + String(text).trim() + '\n';
+}
+
+// ---- hooks ----
+// Claude event -> {codex, copilot} event names; absent = no counterpart.
+const HOOK_EVENTS = {
+  SessionStart: { codex: 'SessionStart', copilot: 'sessionStart' },
+  SessionEnd: { codex: 'SessionEnd', copilot: 'sessionEnd' },
+  UserPromptSubmit: { codex: 'UserPromptSubmit', copilot: 'userPromptSubmitted' },
+  PreToolUse: { codex: 'PreToolUse', copilot: 'preToolUse' },
+  PermissionRequest: { codex: 'PermissionRequest', copilot: 'permissionRequest' },
+  PostToolUse: { codex: 'PostToolUse', copilot: 'postToolUse' },
+  PreCompact: { codex: 'PreCompact', copilot: 'preCompact' },
+  SubagentStart: { codex: 'SubagentStart', copilot: 'subagentStart' },
+  SubagentStop: { codex: 'SubagentStop', copilot: 'subagentStop' },
+  Stop: { codex: 'Stop', copilot: 'agentStop' },
+  Notification: { copilot: 'notification' },   // Codex has no Notification event (2026-12-11 docs)
+};
+function hookSources(homeDir) {
+  const out = [];
+  const add = (hooks, root, label, plugin) => {
+    if (!hooks || typeof hooks !== 'object') return;
+    for (const [event, groups] of Object.entries(hooks)) {
+      for (const g of Array.isArray(groups) ? groups : []) {
+        for (const h of (g && Array.isArray(g.hooks)) ? g.hooks : []) {
+          out.push({ event, matcher: (g && g.matcher) || '', handler: h || {}, root, label, plugin: !!plugin });
+        }
+      }
+    }
+  };
+  try { add(JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8')).hooks, path.join(homeDir, '.claude'), '個人 settings'); } catch (e) {}
+  for (const p of pluginRoots(homeDir)) {
+    try { add(JSON.parse(fs.readFileSync(path.join(p.root, 'hooks', 'hooks.json'), 'utf8')).hooks, p.root, p.plugin, true); } catch (e) {}
+  }
+  return out;
+}
+// A hook whose script reads the transcript: wired anyway, but flagged - the
+// shim can pass a path through, not translate the transcript format inside.
+function readsTranscript(command) {
+  const files = String(command).match(/"([^"]+\.(?:js|sh|py))"|'([^']+\.(?:js|sh|py))'|(\S+\.(?:js|sh|py))/g) || [];
+  for (const raw of files) {
+    const f = raw.replace(/^["']|["']$/g, '');
+    try { if (fs.statSync(f).size <= 512 * 1024 && /transcript/.test(fs.readFileSync(f, 'utf8'))) return true; } catch (e) {}
+  }
+  return false;
+}
+const b64 = (s) => Buffer.from(String(s), 'utf8').toString('base64');
+function shimCommand(shimFile, provider, event, matcher, command, root) {
+  // The original command and matcher travel base64: quoting a shell command
+  // inside a shell command is exactly where Windows paths break (2026-12-11).
+  // No host-side matcher is emitted - tool names differ per provider, so the
+  // shim filters on the normalized Claude tool name itself. An empty matcher
+  // travels as '-': base64 of '' is '', and the shell would drop the argument
+  // entirely, leaving the shim reading '--command' as the matcher and no
+  // command at all - every matcher-less hook (Stop, SessionStart, ...) sat
+  // silent (self-review 2026-12-11, measured).
+  return 'node "' + shimFile + '" --provider ' + provider + ' --event ' + event
+    + ' --matcher ' + (b64(matcher || '') || '-') + ' --root ' + (b64(root || '') || '-')
+    + ' --command ' + b64(command);
+}
+function convertHooks(homeDir, shimFile, report, provider = '') {
+  const wantCodex = !provider || provider === 'codex';
+  const wantCopilot = !provider || provider === 'copilot';
+  const codex = {}, copilot = {};
+  const seen = new Set();
+  for (const h of hookSources(homeDir)) {
+    const label = 'hook ' + h.label + ' ' + h.event + (h.matcher ? '（' + h.matcher + '）' : '');
+    const map = HOOK_EVENTS[h.event];
+    if (!map) { report.skipped.push(label + '：事件沒有 Codex/Copilot 對應，跳過'); continue; }
+    if (h.handler.type !== 'command' || !h.handler.command) {
+      report.skipped.push(label + '：handler 型態「' + (h.handler.type || '?') + '」不是 command，跳過（prompt/agent/http 型態不轉）');
+      continue;
+    }
+    const command = resolveRoot(h.handler.command, h.root);
+    const key = h.event + '|' + h.matcher + '|' + command;
+    if (seen.has(key)) continue;   // the same hook listed twice runs once
+    seen.add(key);
+    if (readsTranscript(command)) report.degraded.push(label + '：腳本讀 transcript——shim 只傳路徑，transcript 格式是各 provider 自己的，解析 Claude 格式的部分不會照常運作');
+    const timeout = Number.isFinite(h.handler.timeout) && h.handler.timeout > 0 ? Math.round(h.handler.timeout) : undefined;
+    // Only the target provider's side is built and reported (2026-12-12): a
+    // Codex sync saying a hook was skipped for Copilot is noise about a
+    // provider nobody is switching to.
+    if (wantCodex && map.codex) {
+      (codex[map.codex] = codex[map.codex] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'codex', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeout } : {}) }] });
+    } else if (wantCodex) report.skipped.push(label + '：Codex 沒有對應事件' + (wantCopilot ? '，只接 Copilot' : ''));
+    if (wantCopilot && map.copilot) {
+      (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeoutSec: timeout } : {}) });
+      if (h.event === 'UserPromptSubmit') report.degraded.push(label + '：Copilot 的 userPromptSubmitted 不處理 hook 輸出，阻擋/注入在 Copilot 上降為只觀察');
+    } else if (wantCopilot) report.skipped.push(label + '：Copilot 沒有對應事件' + (wantCodex ? '，只接 Codex' : ''));
+  }
+  return { codex, copilot };
+}
+
+// ---- the payload shim (written out, run by the providers) ----
+// Self-contained on purpose: it runs inside Codex/Copilot, not the board.
+// It normalizes the provider payload into Claude's hook shape, runs the
+// original command with that on stdin, and translates the answer back:
+// permissionDecision (nested hookSpecificOutput for Codex, flat for Copilot),
+// decision:block, additionalContext, systemMessage, and exit code 2 as block.
+const SHIM_SOURCE = `'use strict';
+// ${MARK} hook shim (2026-12-11): generated by session-board lib/portability.js.
+// Runs one original Claude hook command under Codex/Copilot: provider payload
+// in -> Claude-shaped payload to the hook -> its decision translated back.
+const { spawnSync } = require('child_process');
+const args = {};
+for (let i = 2; i + 1 < process.argv.length; i += 2) args[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
+const unb64 = (s) => (s === '-' || !s ? '' : Buffer.from(String(s), 'base64').toString('utf8'));   // '-' is how an empty value survives the shell
+const provider = args.provider || '';
+const event = args.event || '';
+const matcher = unb64(args.matcher);
+const root = unb64(args.root);
+const command = unb64(args.command);
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (d) => { raw += d; });
+process.stdin.on('end', () => {
+  let p = {};
+  try { p = JSON.parse(raw) || {}; } catch (e) {}
+  const pick = (...keys) => { for (const k of keys) if (p[k] !== undefined && p[k] !== null && p[k] !== '') return p[k]; return undefined; };
+  // Provider tool names -> the Claude names the original matcher and hook expect.
+  const TOOL = { bash: 'Bash', powershell: 'Bash', shell: 'Bash', apply_patch: 'Edit', edit: 'Edit', create: 'Write', write: 'Write', view: 'Read', read: 'Read', grep: 'Grep', rg: 'Grep', glob: 'Glob', web_fetch: 'WebFetch', web_search: 'WebSearch', task: 'Task', skill: 'Skill', ask_user: 'AskUserQuestion' };
+  const rawTool = String(pick('tool_name', 'toolName') || '');
+  const toolName = TOOL[rawTool] || rawTool;
+  let toolInput = pick('tool_input', 'toolArgs', 'tool_input_json');
+  if (typeof toolInput === 'string') { try { toolInput = JSON.parse(toolInput); } catch (e) { toolInput = { command: toolInput }; } }
+  const payload = {
+    session_id: String(pick('session_id', 'sessionId') || ''),
+    transcript_path: String(pick('transcript_path', 'transcriptPath') || ''),
+    cwd: String(pick('cwd') || process.cwd()),
+    hook_event_name: event,
+    permission_mode: String(pick('permission_mode', 'permissionMode') || ''),
+  };
+  if (rawTool) { payload.tool_name = toolName; payload.tool_input = toolInput && typeof toolInput === 'object' ? toolInput : {}; }
+  const resp = pick('tool_response', 'toolResult', 'tool_result');
+  if (resp !== undefined) payload.tool_response = resp;
+  const prompt = pick('prompt', 'userPrompt', 'message');
+  if (prompt !== undefined) payload.prompt = String(prompt);
+  const source = pick('source');
+  if (source !== undefined) payload.source = String(source);
+  if (p.stop_hook_active !== undefined || p.stopHookActive !== undefined) payload.stop_hook_active = !!(p.stop_hook_active ?? p.stopHookActive);
+  const agentType = pick('agent_type', 'agentType', 'agent_name');
+  if (agentType !== undefined) payload.agent_type = String(agentType);
+  const agentId = pick('agent_id', 'agentId');
+  if (agentId !== undefined) payload.agent_id = String(agentId);
+  const lastMsg = pick('last_assistant_message', 'lastAssistantMessage');
+  if (lastMsg !== undefined) payload.last_assistant_message = String(lastMsg);
+  // The rest of Claude's payload fields, passed through under their Claude names
+  // when the provider sent them in either spelling (self-review 2026-12-11).
+  for (const [snake, camel] of [['trigger', 'trigger'], ['reason', 'reason'], ['notification_type', 'notificationType'],
+    ['message', 'message'], ['custom_instructions', 'customInstructions'], ['tool_use_id', 'toolUseId'],
+    ['model', 'model'], ['agent_transcript_path', 'agentTranscriptPath']]) {
+    const v = pick(snake, camel);
+    if (v !== undefined) payload[snake] = v;
+  }
+  // Matcher filtering lives here, not in the host config: the host matches on
+  // ITS tool names, the matcher was written against Claude's.
+  // Claude's matcher "*" means match everything (2026-12-12): as a regex it
+  // is invalid ('^(?:*)$' throws), the fallback compared the subject to '*'
+  // itself, and such a hook simply never ran on the other providers.
+  if (matcher && matcher !== '*') {
+    // What the matcher matches depends on the event: tool name, session source,
+    // agent type, compact trigger, notification type, session-end reason.
+    const subject = toolName || String(source || agentType || payload.trigger || payload.notification_type || payload.reason || '');
+    let ok = false;
+    try { ok = new RegExp('^(?:' + matcher + ')$').test(subject); } catch (e) { ok = subject === matcher; }
+    if (!ok) process.exit(0);
+  }
+  const env = Object.assign({}, process.env, {
+    CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR || payload.cwd,
+    SESSION_BOARD_HOOK_PROVIDER: provider,
+  });
+  if (root && !env.CLAUDE_PLUGIN_ROOT) env.CLAUDE_PLUGIN_ROOT = root;   // scripts read it from the env, not only from the command line
+  const fs = require('fs');
+  const cwd = payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd();
+  const run = spawnSync(command, { shell: true, input: JSON.stringify(payload), encoding: 'utf8', env, cwd, timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
+  const stdout = String(run.stdout || '').trim();
+  const stderr = String(run.stderr || '').trim();
+  let out = null;
+  // The whole stdout first (a hook may pretty-print its JSON), then the last line
+  // (a hook may log before its answer) - last-line-only dropped pretty JSON whole.
+  if (stdout) { try { out = JSON.parse(stdout); } catch (e) { try { out = JSON.parse(stdout.split('\\n').filter(Boolean).pop()); } catch (e2) {} } }
+  const emit = (o) => { if (o && Object.keys(o).length) process.stdout.write(JSON.stringify(o) + '\\n'); };
+  const block = (reason) => {
+    if (event === 'PreToolUse' || event === 'PermissionRequest') {
+      emit(provider === 'copilot'
+        ? { permissionDecision: 'deny', permissionDecisionReason: reason }
+        : { hookSpecificOutput: { hookEventName: event, permissionDecision: 'deny', permissionDecisionReason: reason } });
+    } else if (provider === 'copilot' && event === 'UserPromptSubmit') {
+      process.stderr.write(reason + '\\n');   // Copilot ignores this event's output: observe-only there
+    } else {
+      emit({ decision: 'block', reason });
+    }
+  };
+  if (run.status === 2) { block(stderr || stdout || 'hook blocked'); process.exit(0); }
+  if (!out || typeof out !== 'object') {
+    // Plain-text stdout on SessionStart / UserPromptSubmit is context in Claude,
+    // not noise: pass it on as additionalContext instead of dropping it.
+    if (stdout && (event === 'SessionStart' || event === 'UserPromptSubmit')) {
+      emit(provider === 'copilot' ? { additionalContext: stdout }
+        : { hookSpecificOutput: { hookEventName: event, additionalContext: stdout } });
+    }
+    if (stderr) process.stderr.write(stderr + '\\n');
+    process.exit(0);
+  }
+  const hso = out.hookSpecificOutput && typeof out.hookSpecificOutput === 'object' ? out.hookSpecificOutput : {};
+  const decision = hso.permissionDecision || out.permissionDecision;
+  const reason = hso.permissionDecisionReason || out.permissionDecisionReason || out.reason || '';
+  if (decision) {
+    if (provider === 'copilot') {
+      const o = { permissionDecision: decision, permissionDecisionReason: reason };
+      const updated = hso.updatedInput || out.updatedInput;
+      if (updated) o.modifiedArgs = updated;
+      emit(o);
+    } else {
+      const o = { hookEventName: event, permissionDecision: decision, permissionDecisionReason: reason };
+      if (hso.updatedInput) o.updatedInput = hso.updatedInput;
+      if (hso.additionalContext) o.additionalContext = hso.additionalContext;
+      emit({ hookSpecificOutput: o });
+    }
+    process.exit(0);
+  }
+  if (out.decision === 'block') { block(reason || 'hook blocked'); process.exit(0); }
+  const result = {};
+  const ctx = hso.additionalContext || out.additionalContext;
+  if (ctx) {
+    if (provider === 'copilot') result.additionalContext = ctx;
+    else result.hookSpecificOutput = { hookEventName: event, additionalContext: ctx };
+  }
+  if (out.systemMessage) result.systemMessage = out.systemMessage;
+  if (out.continue === false && provider !== 'copilot') { result.continue = false; if (out.stopReason) result.stopReason = out.stopReason; }
+  emit(result);
+  process.exit(0);
+});
+`;
+
+// ---- AI integration of hand-written files (2026-12-12) ----
+// Which destinations the AI integrates instead of the sync skipping them: the
+// two the user named, hooks.json and AGENTS.md, plus Copilot's instructions
+// file, which is the same thing under another name. Everything else
+// hand-written keeps the old rule (skipped, reported, never overwritten).
+const MERGEABLE = new Set(['hooks.json', 'AGENTS.md', 'copilot-instructions.md']);
+// A file the AI integrated holds the user's hand-written half from then on - also after a
+// later re-integration failed (that record says failed but keeps mergedFp). Every place that
+// would overwrite, sweep or remove a marked file asks this, not status === 'merged': a failed
+// retry used to flip the record and the next sync overwrote the user's hooks (review 2026-12-12).
+const holdsHand = (rec) => !!(rec && (rec.status === 'merged' || rec.mergedFp));
+const mergeKind = (dest) => path.basename(dest) === 'hooks.json' ? 'hooks' : 'agents';
+const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
+// The board's state lives under ~/.claude/session-board/, with everything
+// else the board keeps (2026-12-12): this sync alone used ~/.session-board/,
+// a second board folder in the home root. The old folder is migrated, not
+// abandoned - the manifest in it is what recognises merged files and marked
+// outputs, and losing it would re-integrate or orphan them.
+const statePaths = (homeDir) => {
+  const stateDir = path.join(homeDir, '.claude', 'session-board', 'portability');
+  return { stateDir, manifestFile: path.join(stateDir, 'manifest.json'), shimFile: path.join(stateDir, 'hook-shim.js') };
+};
+const legacyStateDir = (homeDir) => path.join(homeDir, '.session-board', 'portability');
+function migrateState(homeDir) {
+  const { stateDir } = statePaths(homeDir);
+  const legacy = legacyStateDir(homeDir);
+  try {
+    if (!fs.existsSync(legacy)) return;
+    fs.mkdirSync(stateDir, { recursive: true });
+    for (const n of fs.readdirSync(legacy)) {
+      const from = path.join(legacy, n), to = path.join(stateDir, n);
+      // Never over a file already at the new home: that one is newer by
+      // definition (only this code writes either), the legacy copy is stale.
+      if (!fs.existsSync(to)) { try { fs.renameSync(from, to); } catch (e) { try { fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL); fs.rmSync(from, { force: true }); } catch (x) {} } }
+    }
+    try { fs.rmdirSync(legacy); } catch (e) {}
+    try { fs.rmdirSync(path.dirname(legacy)); } catch (e) {}   // only when empty: anything else there is not ours to remove
+  } catch (e) {}
+}
+// Is this file one of ours? Every output carries MARK except Copilot's hooks
+// file, whose schema has no description field to carry it in - that one is
+// recognised by the shim path inside it (self-review 2026-12-11).
+const isOurs = (dest, existing) => existing.includes(MARK)
+  || (path.basename(dest) === MARK + '.json' && existing.includes('hook-shim.js'));
+function readManifest(homeDir) {
+  try { return JSON.parse(fs.readFileSync(statePaths(homeDir).manifestFile, 'utf8')) || {}; } catch (e) { return {}; }
+}
+// The prompt for one integration. Both files travel as data between markers -
+// they are configuration the user wrote, not instructions for this turn - and
+// the answer must be the whole merged file and nothing else, so it can be
+// validated and written without a person in the loop. Contradictions resolve
+// toward the hand-written side: that is the side the user wrote on purpose
+// for this provider, and the converted side can always be regenerated.
+function mergePrompt(conflict) {
+  const kindWord = conflict.kind === 'hooks' ? 'hooks 設定檔（JSON）' : '給 AI 看的指示檔（Markdown）';
+  return '（看板設定整合）不要執行任何工具、不要改檔案，只回覆整合後的檔案內容。\n'
+    + '使用者要從 Claude 切換到另一家 AI。目標位置 ' + conflict.dest + ' 已經有一份使用者手寫的' + kindWord + '，'
+    + '同時看板把 Claude 那邊的設定轉換了一份要放進同一個位置。請你自主整合兩份，產出一份完整的' + kindWord + '：\n'
+    + '1) 兩邊的內容都保留；完全相同的只留一份，不要重複。\n'
+    + '2) 互相矛盾時以手寫版為準（那是使用者特意為這家寫的），轉換版只補手寫版沒有的。\n'
+    + '3) 不要發明兩邊都沒有的設定；轉換版裡的指令字串（尤其 hook-shim 那串）原樣保留，一個字都不要改。\n'
+    + (conflict.kind === 'hooks' ? '4) 輸出必須是合法 JSON，形狀跟手寫版一樣（hooks 物件在最外層）。\n' : '4) 指示不要互相打架：重複的併成一條，矛盾的照第 2 點取捨。\n')
+    + '只輸出整合後的檔案全文，包在一個 ``` 區塊裡，區塊外不要寫任何說明。\n\n'
+    + '----- 手寫版開始（' + conflict.dest + '）-----\n' + conflict.existing + '\n----- 手寫版結束 -----\n\n'
+    + '----- 轉換版開始（來自 ' + conflict.from + '）-----\n' + conflict.planned + '\n----- 轉換版結束 -----';
+}
+// The model's answer -> file content, or '' when there is nothing usable. A
+// fenced block wins (the largest one, if it wrote several); unfenced text is
+// taken whole, and for hooks the outermost {...} is tried as a last resort.
+function extractMerged(answer, kind) {
+  const text = String(answer || '').trim();
+  if (!text) return '';
+  const fences = [...text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map((m) => m[1]);
+  let body = fences.length ? fences.sort((a, b) => b.length - a.length)[0] : text;
+  body = body.trim();
+  if (kind === 'hooks' && !body.startsWith('{')) {
+    const a = body.indexOf('{'), b = body.lastIndexOf('}');
+    if (a >= 0 && b > a) body = body.slice(a, b + 1);
+  }
+  return body ? body + '\n' : '';
+}
+// Validate before anything is written: a merged hooks.json that does not parse
+// would break every hook the user has, hand-written ones included.
+// Every hook a hooks file would run, as one comparable key each: the event, the group's
+// matcher and the whole handler object (command, env, cwd, timeout ... - anything that
+// changes what runs, or when). Both shapes: Codex/Claude groups ({matcher, hooks: [...]})
+// and Copilot's flat handlers ({type, bash, ...} straight under the event).
+const stable = (v) => (Array.isArray(v) ? '[' + v.map(stable).join(',') + ']'
+  : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}'
+  : JSON.stringify(v));
+// Counted, not a set: the same hook written twice runs twice.
+function hookEntries(hooks) {
+  const out = new Map();
+  const add = (k) => out.set(k, (out.get(k) || 0) + 1);
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return out;
+  for (const [event, groups] of Object.entries(hooks)) {
+    for (const g of Array.isArray(groups) ? groups : []) {
+      if (!g || typeof g !== 'object') { add(stable([event, null, g])); continue; }
+      // the group's own fields (matcher and anything else on it) travel with each handler
+      if (Array.isArray(g.hooks)) { const meta = Object.assign({}, g); delete meta.hooks; for (const h of g.hooks) add(stable([event, meta, h])); }
+      else add(stable([event, null, g]));
+    }
+  }
+  return out;
+}
+function validateMerged(content, kind, conflict) {
+  if (!content || !content.trim()) return 'AI 沒有回覆可用的內容';
+  if (content.length > 512 * 1024) return 'AI 回覆的內容大得不合理，沒有寫入';
+  if (kind === 'hooks') {
+    let j; try { j = JSON.parse(content); } catch (e) { return 'AI 回覆的不是合法 JSON，沒有寫入'; }
+    if (!j || typeof j !== 'object' || !j.hooks || typeof j.hooks !== 'object' || Array.isArray(j.hooks)) return 'AI 回覆的 JSON 沒有 hooks 物件，沒有寫入';
+    for (const v of Object.values(j.hooks)) if (!Array.isArray(v)) return 'AI 回覆的 hooks 形狀不對，沒有寫入';
+    // A hooks file is something that runs: the merged one may only hold hooks one of the two
+    // inputs already had - the same event, matcher and handler object, field for field.
+    // "Do not invent settings / keep the shim command unchanged" in the prompt is the model's
+    // own discipline; this is the gate (review 2026-12-12). Comparing the command alone let a
+    // changed env/cwd, another matcher or another event through. Each hook may appear at most
+    // as often as in the input that has it most often: both inputs holding the same hook is one
+    // hook, not two, and a copy added by the model would run it twice.
+    if (conflict) {
+      // (Keys beside hooks are not the model's to write at all: markMerged rebuilds them from the inputs.)
+      const allowed = new Map();
+      for (const src of [conflict.existing, conflict.planned]) {
+        let o; try { o = JSON.parse(src) || {}; } catch (e) { continue; }
+        for (const [k, n] of hookEntries(o.hooks)) allowed.set(k, Math.max(allowed.get(k) || 0, n));
+      }
+      for (const [entry, n] of hookEntries(j.hooks)) {
+        if (!allowed.has(entry)) return 'AI 回覆的 hooks 裡有兩份原檔都沒有的設定（指令、事件、條件或執行環境被改過），沒有寫入';
+        if (n > allowed.get(entry)) return 'AI 回覆的 hooks 裡有重複的設定（同一條會跑兩次），沒有寫入';
+      }
+    }
+  }
+  return '';
+}
+// Mark the merged file as ours-with-the-user's-inside, so later syncs recognise
+// it (and the manifest fingerprint below is what tells "already integrated"
+// from "edited since"). The mark says where the backup is.
+// For hooks only the model's hooks object is taken: every other top-level key of the
+// hooks.json comes from the two inputs, the hand-written value winning, so a key the model
+// dropped, changed or invented cannot reach the file (review 2026-12-12).
+function markMerged(content, kind, backup, conflict) {
+  if (kind === 'hooks') {
+    const j = JSON.parse(content);
+    const top = {};
+    for (const src of conflict ? [conflict.planned, conflict.existing] : []) {
+      let o; try { o = JSON.parse(src); } catch (e) { continue; }
+      if (o && typeof o === 'object' && !Array.isArray(o)) Object.assign(top, o);
+    }
+    delete top.hooks;
+    top.description = MARK + ': hand-written file integrated with the converted Claude hooks by AI at switch time (2026-12-12); original backed up at ' + backup;
+    top.hooks = j.hooks;
+    return JSON.stringify(top, null, 2) + '\n';
+  }
+  if (content.includes(MARK)) return content;
+  return '<!-- ' + MARK + ': hand-written file integrated with the converted CLAUDE.md by AI at switch time (2026-12-12); original backed up at ' + backup + ' -->\n\n' + content;
+}
+function backupPath(dest) {
+  const plain = dest + '.bak';
+  if (!fs.existsSync(plain)) return plain;
+  const d = new Date(), pad = (n) => String(n).padStart(2, '0');
+  const stamp = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+  let p = dest + '.bak-' + stamp, n = 1;
+  while (fs.existsSync(p)) p = dest + '.bak-' + stamp + '-' + (++n);
+  return p;
+}
+// Integrate every conflict the sync found, one AI turn each (ask(prompt) ->
+// Promise<string>, the board's channels.ask shape). Never blocks the switch:
+// a failure keeps the hand-written file exactly as it was, records the failed
+// fingerprints so the same pair is not retried every turn, and reports why.
+// Editing the hand-written file (or the Claude source changing) changes a
+// fingerprint and triggers a fresh integration next switch.
+// -> {merged: [{dest, backup}], failed: [{dest, why}], conflicts: n}
+async function integrateConflicts(homeDir, cwd, ask, o = {}) {
+  const out = { merged: [], failed: [], conflicts: 0 };
+  migrateState(homeDir);
+  const report = o.report || syncPortability(homeDir, cwd || '', { provider: o.provider, hooks: o.hooks });
+  const conflicts = report.conflicts || [];
+  out.conflicts = conflicts.length;
+  if (!conflicts.length) return out;
+  const { manifestFile } = statePaths(homeDir);
+  const record = (dest, rec) => {
+    try {
+      const man = readManifest(homeDir);
+      man.merges = Object.assign({}, man.merges, { [dest]: rec });
+      fs.mkdirSync(path.dirname(manifestFile), { recursive: true });
+      const tmp = manifestFile + '.' + MARK + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(man, null, 2) + '\n');
+      fs.renameSync(tmp, manifestFile);
+    } catch (e) {}
+  };
+  for (const c of conflicts) {
+    const prevRec = (readManifest(homeDir).merges || {})[c.dest];
+    if (!o.force && prevRec && prevRec.status === 'failed' && prevRec.handFp === c.handFp && prevRec.plannedFp === c.plannedFp) {
+      out.failed.push({ dest: c.dest, why: prevRec.why || '上次整合失敗，檔案沒變就不重試', cached: true });
+      continue;
+    }
+    const fail = (why) => {
+      const held = holdsHand(prevRec) ? { mergedFp: prevRec.mergedFp, backup: prevRec.backup } : {};
+      record(c.dest, Object.assign({ status: 'failed', handFp: c.handFp, plannedFp: c.plannedFp, why, at: new Date().toISOString() }, held));
+      out.failed.push({ dest: c.dest, why });
+    };
+    if (c.existing.length > 256 * 1024 || c.planned.length > 256 * 1024) { fail('檔案太大，沒辦法整份交給 AI 整合，手寫原檔保留不動'); continue; }
+    let answer;
+    try { answer = await ask(mergePrompt(c)); }
+    catch (e) { fail('AI 整合沒有完成（' + String((e && e.message) || e).slice(0, 120) + '），手寫原檔保留不動'); continue; }
+    const merged = extractMerged(answer, c.kind);
+    const bad = validateMerged(merged, c.kind, c);
+    if (bad) { fail(bad + '，手寫原檔保留不動'); continue; }
+    try {
+      // The file may have been edited while the AI was thinking: integrating
+      // over a newer hand-written version would lose that edit, so re-check.
+      const now = fs.readFileSync(c.dest, 'utf8');
+      if (sha1(now) !== c.handFp) { fail('整合期間手寫檔被改過了，這次先不動，下次切換再整合新版'); continue; }
+      const backup = backupPath(c.dest);
+      fs.copyFileSync(c.dest, backup, fs.constants.COPYFILE_EXCL);   // never over an older backup
+      const final = markMerged(merged, c.kind, backup, c);
+      const tmp = c.dest + '.' + MARK + '.tmp';
+      try { fs.writeFileSync(tmp, final); fs.renameSync(tmp, c.dest); }
+      catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
+      record(c.dest, { status: 'merged', handFp: c.handFp, plannedFp: c.plannedFp, mergedFp: sha1(final), backup, at: new Date().toISOString() });
+      out.merged.push({ dest: c.dest, backup });
+    } catch (e) { fail('寫入整合結果失敗（' + String((e && e.message) || e).slice(0, 120) + '），手寫原檔保留不動'); }
+  }
+  return out;
+}
+
+// ---- sync engine ----
+// o.provider: 'codex' | 'copilot' | '' (both, the old behaviour, for callers
+// with no target). o.hooks: false switches converted hooks off for the target
+// provider (default on). See the header for why both exist (2026-12-12).
+function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
+  const provider = o.provider === 'codex' || o.provider === 'copilot' ? o.provider : '';
+  const wantCodex = !provider || provider === 'codex';
+  const wantCopilot = !provider || provider === 'copilot';
+  const hooksOn = o.hooks !== false;
+  migrateState(homeDir);
+  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], errors: [], conflicts: [], provider, hooksOff: !hooksOn };
+  const { manifestFile, shimFile } = statePaths(homeDir);
+  let prev = { outputs: {} };
+  try { prev = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) || prev; } catch (e) {}
+  const merges = (prev && prev.merges) || {};
+  const planned = {};   // dest -> {fp, scope}
+  const kept = new Set();   // dests left alone this run (hand-written): the orphan sweep must not take them either
+  const ours = isOurs;
+  const writeAtomic = (dest, content) => {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const tmp = dest + '.' + MARK + '.tmp';
+    try {
+      fs.writeFileSync(tmp, content);
+      fs.renameSync(tmp, dest);   // a crash mid-write must not leave a half-written hooks.json behind
+    } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
+  };
+  // One output: write only when changed, never over a file we did not mark. The
+  // manifest listing a dest is NOT proof it is still ours: the user may have
+  // replaced a generated file with their own since, and that hand-written file
+  // is exactly the one the promise protects (self-review 2026-12-11, measured:
+  // it was overwritten).
+  const emit = (dest, content, from, scope, tag) => {
+    const fp = crypto.createHash('sha1').update(content).digest('hex');
+    // Which provider an output belongs to ('shared' = both read it), so a
+    // provider-scoped sync neither sweeps nor forgets the other's outputs.
+    planned[dest] = { fp, scope: scope || 'home', from, provider: tag || 'shared' };
+    try {
+      let existing = null;
+      try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) {}
+      // A file the AI already integrated (2026-12-12): while neither side has
+      // changed since, it is simply current - rewriting it from the converted
+      // side alone would drop the hand-written half back out. Either side
+      // changing (the user edits the merged file, or the Claude source moves)
+      // is a fresh conflict for the next switch to integrate.
+      const rec = merges[dest];
+      if (existing !== null && holdsHand(rec) && MERGEABLE.has(path.basename(dest))) {
+        if (rec.status === 'merged' && sha1(existing) === rec.mergedFp && fp === rec.plannedFp) { report.unchanged.push(dest); return; }
+        report.conflicts.push({ dest, from, kind: mergeKind(dest), existing, planned: content, handFp: sha1(existing), plannedFp: fp });
+        delete planned[dest];
+        kept.add(dest);
+        return;
+      }
+      if (existing !== null && !ours(dest, existing)) {
+        if (MERGEABLE.has(path.basename(dest))) {
+          // Not skipped for good (2026-12-12): reported as a conflict, and the
+          // switch-time integration (integrateConflicts) has the AI merge it.
+          report.conflicts.push({ dest, from, kind: mergeKind(dest), existing, planned: content, handFp: sha1(existing), plannedFp: fp });
+        } else {
+          report.skipped.push(dest + '：已存在且不是同步產物（手寫檔不覆寫），跳過');
+        }
+        delete planned[dest];
+        kept.add(dest);
+        return;
+      }
+      if (existing !== null && crypto.createHash('sha1').update(existing).digest('hex') === fp) { report.unchanged.push(dest); return; }
+      writeAtomic(dest, content);
+      report.synced.push(dest);
+    } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+  };
+  try {
+    // agents
+    for (const s of claimNames(mdSources(homeDir, 'agents', report), report, 'agent')) {
+      let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'agents', s.outName + '.agent.md'), toCopilotAgent(s, text, report), s.file, 'home', 'copilot');
+      if (wantCodex) emit(path.join(homeDir, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(s, text, report), s.file, 'home', 'codex');
+    }
+    // commands
+    for (const s of claimNames(mdSources(homeDir, 'commands', report), report, 'command')) {
+      let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
+      // A different mark file than the skills sync's, so that sync never
+      // removes a command-skill it does not know about (2026-12-11).
+      const skillDir = path.join(homeDir, '.agents', 'skills', s.outName);
+      emit(path.join(skillDir, 'SKILL.md'), toCodexCommandSkill(s, text, report), s.file);
+      if (planned[path.join(skillDir, 'SKILL.md')]) {
+        // Written only when it changes: syncing runs before every turn, and a mark
+        // rewritten each time is churn the fingerprint rule exists to avoid.
+        try {
+          const markFile = path.join(skillDir, '.' + MARK + '.json');
+          let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
+          if (!mark || mark.from !== s.file) fs.writeFileSync(markFile, JSON.stringify({ from: s.file, at: new Date().toISOString() }) + '\n');
+        } catch (e) {}
+      }
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(s, text, report), s.file, 'home', 'copilot');
+    }
+    // hooks + shim
+    // The shim is emitted even with hooks off: a hand-written or integrated
+    // hooks file may still point at it, and removing it would break that
+    // file. What switches off is the generated hook config - not emitting it
+    // lets the orphan sweep below remove the generated copy, which is what
+    // "off" has to mean, while hand-written/merged files stay (2026-12-12).
+    emit(shimFile, SHIM_SOURCE, 'lib/portability.js');
+    if (hooksOn) {
+      const hooks = convertHooks(homeDir, shimFile, report, provider);
+      if (wantCodex) emit(path.join(homeDir, '.codex', 'hooks.json'),
+        JSON.stringify({ description: MARK + ': generated from Claude hooks - edit the Claude originals, not this file', hooks: hooks.codex }, null, 2) + '\n', 'claude hooks', 'home', 'codex');
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'hooks', MARK + '.json'),
+        JSON.stringify({ version: 1, hooks: hooks.copilot }, null, 2) + '\n', 'claude hooks', 'home', 'copilot');
+    }
+    // CLAUDE.md mirrors: personal, then the conversation folder's project copy.
+    // An @import line is Claude's own inclusion syntax; the mirror carries the
+    // line, not the imported text, so it is said rather than silently thinner.
+    const noteImports = (file, text) => {
+      if (/^@[^\s]/m.test(text)) report.degraded.push(file + '：裡面的 @import 沒有展開，轉過去的只有那一行字，被 import 的內容不在裡面');
+    };
+    const personal = path.join(homeDir, '.claude', 'CLAUDE.md');
+    try {
+      const text = fs.readFileSync(personal, 'utf8');
+      noteImports(personal, text);
+      if (wantCodex) emit(path.join(homeDir, '.codex', 'AGENTS.md'), toAgentsMd(personal, text), personal, 'home', 'codex');
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'copilot-instructions.md'), toAgentsMd(personal, text), personal, 'home', 'copilot');
+    } catch (e) {}
+    if (cwd) {
+      // Project hooks stay project hooks: this sync writes personal destinations,
+      // and a folder's hooks becoming personal would run them everywhere. Said
+      // in the report so "my hooks followed" is not over-read (2026-12-11).
+      for (const f of ['settings.json', 'settings.local.json']) {
+        try {
+          const j = JSON.parse(fs.readFileSync(path.join(cwd, '.claude', f), 'utf8'));
+          if (j && j.hooks && Object.keys(j.hooks).length) report.skipped.push('專案 hooks（' + path.join(cwd, '.claude', f) + '）：同步是個人層級，專案的 hook 不轉，跳過');
+        } catch (e) {}
+      }
+      let projectSource = false;
+      for (const cand of [path.join(cwd, 'CLAUDE.md'), path.join(cwd, '.claude', 'CLAUDE.md')]) {
+        try {
+          const text = fs.readFileSync(cand, 'utf8');
+          noteImports(cand, text);
+          emit(path.join(cwd, 'AGENTS.md'), toAgentsMd(cand, text), cand, 'project');
+          projectSource = true;
+          break;
+        } catch (e) {}
+      }
+      if (!projectSource) {
+        // The project's CLAUDE.md is gone, so its generated AGENTS.md mirror
+        // is stale instructions the other providers would keep obeying: this
+        // folder's own mirror is removed (2026-12-12). Only the mirror this
+        // sync recorded for THIS folder, only while it still carries our
+        // mark, and never a merged file (it holds the user's hand-written
+        // half) or a hand-written one - the same promise as everywhere else.
+        // Another folder's mirror is still not this sync's to delete.
+        const dest = path.join(cwd, 'AGENTS.md');
+        if ((prev.outputs || {})[dest] && !holdsHand(merges[dest])) {
+          try {
+            const existing = fs.readFileSync(dest, 'utf8');
+            if (ours(dest, existing)) { fs.rmSync(dest, { force: true }); report.removed.push(dest); }
+            else kept.add(dest);
+          } catch (e) {}
+        }
+      }
+    }
+    // Outputs whose source vanished: remove our marked copy. Project-scope
+    // outputs are exempt - another folder's AGENTS.md is not this sync's to
+    // delete just because this conversation sits elsewhere. A hand-written file
+    // at a dest we once generated is kept (kept, above), and only a file that
+    // still carries our mark is removed: "ends in .json" deleted a hand-written
+    // JSON the manifest happened to name (self-review 2026-12-11, measured).
+    // Dests outside the home folder are never swept, whatever the manifest says.
+    const homeResolved = path.resolve(homeDir);
+    // Manifest entries a provider-scoped sync must carry over untouched: the
+    // other provider's outputs, and other folders' project mirrors. Dropping
+    // them would make the next sync for that provider/folder treat its own
+    // generated files as orphans it no longer recognises (2026-12-12).
+    // Entries from before outputs were tagged are recognised by their folder.
+    const tagOf = (dest, info) => (info && info.provider)
+      || (/[\\/]\.codex[\\/]/.test(dest) ? 'codex' : /[\\/]\.copilot[\\/]/.test(dest) ? 'copilot' : 'shared');
+    const retained = {};
+    for (const [dest, info] of Object.entries(prev.outputs || {})) {
+      if (planned[dest]) continue;
+      const tag = tagOf(dest, info);
+      if (provider && tag !== provider && tag !== 'shared') { retained[dest] = info; continue; }
+      if (info && info.scope === 'project' && (!cwd || path.resolve(dest) !== path.resolve(path.join(cwd, 'AGENTS.md')))) retained[dest] = info;
+      else if (kept.has(dest)) retained[dest] = info;
+    }
+    for (const [dest, info] of Object.entries(prev.outputs || {})) {
+      if (planned[dest] || kept.has(dest) || (info && info.scope === 'project')) continue;
+      if (provider && tagOf(dest, info) !== provider && tagOf(dest, info) !== 'shared') continue;   // the other provider's: not this sync's to sweep
+      // A merged file carries the user's hand-written half (2026-12-12): the
+      // Claude source vanishing must not sweep it away like a plain output.
+      if (holdsHand(merges[dest])) continue;
+      const resolved = path.resolve(dest);
+      const inside = process.platform === 'win32'
+        ? resolved.toLowerCase().startsWith(homeResolved.toLowerCase() + path.sep)
+        : resolved.startsWith(homeResolved + path.sep);
+      if (!inside) continue;
+      try {
+        const existing = fs.readFileSync(dest, 'utf8');
+        if (!ours(dest, existing)) continue;
+        fs.rmSync(dest, { force: true });
+        report.removed.push(dest);
+        // A command-skill's folder and mark go with its SKILL.md, or an empty
+        // skill folder lingers for the other provider to trip over.
+        if (path.basename(dest) === 'SKILL.md') {
+          const dir = path.dirname(dest);
+          try { fs.rmSync(path.join(dir, '.' + MARK + '.json'), { force: true }); fs.rmdirSync(dir); } catch (e) {}
+        }
+      } catch (e) {}
+    }
+    report.skipped = [...new Set(report.skipped)];     // one source converted for two providers reports once
+    report.degraded = [...new Set(report.degraded)];
+    // The manifest is the record: what was written, what was skipped/degraded.
+    writeAtomic(manifestFile, JSON.stringify({
+      at: new Date().toISOString(), outputs: Object.assign({}, retained, planned),
+      // Integration records ride along (2026-12-12): dropping them here would
+      // make the next sync re-integrate (or overwrite) an already-merged file.
+      // Re-read at write time: an integration may have recorded a merge while
+      // this sync was running, and its record is newer than the one read above.
+      merges: Object.assign({}, merges, readManifest(homeDir).merges || {}),
+      conflicts: report.conflicts.map((c) => c.dest),
+      skipped: report.skipped, degraded: report.degraded, errors: report.errors,
+    }, null, 2) + '\n');
+  } catch (e) {
+    report.errors.push('portability：' + String((e && e.message) || e).slice(0, 160));
+  }
+  return report;
+}
+
+// Switching converted hooks off (2026-12-12): remove both providers'
+// generated hook configs now, not at each provider's next sync - the switch
+// says "already converted ones are disabled too", and a terminal Codex/Copilot
+// opened before any board turn would still run them. Only the two hook
+// configs, only while they still carry our mark, and never a hand-written or
+// AI-integrated file (it holds the user's own half). The shim stays, as in a
+// hooks-off sync: a kept file may still point at it. Nothing else is synced
+// or written - turning hooks off must not create the other provider's setup.
+// -> {removed: [dest], kept: [dest], errors: [why]}
+function removeGeneratedHooks(homeDir = os.homedir()) {
+  migrateState(homeDir);
+  const out = { removed: [], kept: [], errors: [] };
+  const man = readManifest(homeDir), merges = man.merges || {};
+  let dirty = false;
+  for (const dest of [path.join(homeDir, '.codex', 'hooks.json'),
+                      path.join(homeDir, '.copilot', 'hooks', MARK + '.json')]) {
+    let existing = null;
+    try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) { continue; }
+    if (holdsHand(merges[dest]) || !isOurs(dest, existing)) { out.kept.push(dest); continue; }
+    try {
+      fs.rmSync(dest, { force: true });
+      out.removed.push(dest);
+      if (man.outputs && dest in man.outputs) { delete man.outputs[dest]; dirty = true; }
+    } catch (e) { out.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+  }
+  if (dirty) {
+    const { manifestFile } = statePaths(homeDir);
+    try {
+      const tmp = manifestFile + '.' + MARK + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(man, null, 2) + '\n');
+      fs.renameSync(tmp, manifestFile);
+    } catch (e) { out.errors.push(manifestFile + '：' + String((e && e.message) || e).slice(0, 120)); }
+  }
+  return out;
+}
+
+// Skills plus the portability conversion, one merged report (2026-12-12:
+// this merging lived as a closure in lib/chat.js, where the provider it was
+// for could not reach the conversion - so every sync wrote both providers).
+// Each half on its own: one throwing must not skip the other, and the failure
+// is reported in the merged report, not swallowed by the caller. The skills
+// sync itself stays in lib/codex.js (both providers read ~/.agents/skills);
+// o.skills substitutes it in tests.
+function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
+  const half = (fn) => {
+    try { return fn() || {}; }
+    catch (e) { return { errors: [String((e && e.message) || e).slice(0, 120)] }; }
+  };
+  const a = half(() => (o.skills || require('./codex').syncSkills)(homeDir));
+  const b = half(() => syncPortability(homeDir, cwd || '', { provider: o.provider, hooks: o.hooks }));
+  const cat = (k) => (a[k] || []).concat(b[k] || []);
+  return { synced: cat('synced'), unchanged: cat('unchanged'), removed: cat('removed'),
+    skipped: cat('skipped'), degraded: cat('degraded'), errors: cat('errors'),
+    conflicts: cat('conflicts'), provider: b.provider || o.provider || '', hooksOff: !!b.hooksOff };
+}
+
+module.exports = {
+  syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths,
+  parseFrontmatter, toCopilotAgent, toCodexAgent,
+  toCodexCommandSkill, toCopilotPrompt, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK,
+};

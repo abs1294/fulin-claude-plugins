@@ -49,6 +49,7 @@ const Copilot = require('./lib/copilot');   // the third provider: Copilot conve
 // the first page: what this computer has of what the board works with (asked 2026-11-28)
 const Setup = require('./lib/setup');
 const { Monthly, ymOf } = require('./lib/monthly');
+const ProviderUsage = require('./lib/provider-usage');   // the war room's per-provider rows for a month (2026-12-11)
 const K = require('./lib/keep');
 const autostart = require('./lib/autostart');
 const Past = require('./lib/past');
@@ -572,8 +573,12 @@ function createServer(token, port, deps = {}) {
   // then it exists (2026-12-11). One source: the list below, memberMode and a Codex/Copilot
   // turn's sandbox all take channels.effectiveMode, so what the page says is what runs.
   const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
-    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, defaultMode: () => defaultMode() });
+    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, defaultMode: () => defaultMode(),
+      // converted hooks on/off (the portabilityHooks pref below; the closure
+      // only reads it when a turn syncs, by then PREFS exists - 2026-12-12)
+      portabilityHooks: () => pref('portabilityHooks') });
   if (!channels.defaultModeSet) channels.defaultMode = () => defaultMode();   // an injected Channels gets the same source
+  if (!channels.portabilityHooksSet) channels.portabilityHooks = () => pref('portabilityHooks');
   // A Copilot (or Codex) turn that ends on the quota used up: there are no figures to poll, so
   // the error is the signal - remembered on the queue, and the relay reminder (toast + bell,
   // only when a next usable item exists) is relayDue's, exactly as for a Claude account at 98%.
@@ -592,6 +597,18 @@ function createServer(token, port, deps = {}) {
     if (!accounts.noteExhausted(conv.provider, text)) return;
     relayNoticeCheck();
     fresh();
+  };
+  // Switch-time AI integration of hand-written hooks.json/AGENTS.md (2026-12-12):
+  // a failure needs the user (the converted settings did not land), so it goes
+  // to the bell with the reason; a success is said in the conversation that
+  // triggered it and closes any earlier failure notice for the same file.
+  channels.onPortabilityMerge = (result) => {
+    for (const m of result.merged || []) notices.close('portability-merge:' + m.dest, 'merged');
+    for (const f of result.failed || []) {
+      if (f.cached) continue;   // already told once; the same pair is not retried or re-told
+      notices.open({ key: 'portability-merge:' + f.dest, kind: 'limit', title: '手寫設定整合失敗：' + f.dest, text: f.why + '。切換照常進行，轉換過去的設定這次沒有進到這個檔案。' });
+    }
+    if ((result.merged || []).length || (result.failed || []).length) fresh();
   };
 
   // Which terminal sessions come back after a restart (lib/keep.js). Only real
@@ -672,6 +689,10 @@ function createServer(token, port, deps = {}) {
     outboundUpdates: { def: true, ok: isBool, why: '只能是開或關' },    // new versions: asked of GitHub, plugins brought up to date
     outboundPlugins: { def: true, ok: isBool, why: '只能是開或關' },    // plugins installed from here, 找外掛, the recommendations filled from GitHub
     outboundHolidays: { def: true, ok: isBool, why: '只能是開或關' },   // the working-day calendars fetched
+    // Claude hooks converted for Codex/Copilot at personal level (lib/portability.js):
+    // on by default, as they have run since 2026-12-11, but switchable off -
+    // off removes the generated hook config, never a hand-written one (2026-12-12)
+    portabilityHooks: { def: true, ok: isBool, why: '只能是開或關' },
     decideModel: { def: 'haiku', ok: (v) => typeof v === 'string' && /^(haiku|sonnet|opus|fable|claude-[a-z0-9.-]{1,40})$/.test(v), why: '模型只能是 haiku、sonnet、opus、fable 或 claude- 開頭的名稱' },
   };
   const pref = (k) => { const v = config.value(k, PREFS[k].def); return PREFS[k].ok(v) ? v : PREFS[k].def; };
@@ -2311,8 +2332,13 @@ function createServer(token, port, deps = {}) {
           return send(res, 200, Object.assign({ ready, date }, daily.read(date) || {}, days[date] || { state: 'none' }));
         }
         if (p === '/api/usage') {
-          const r = await monthly.get(String(q.get('month') || ymOf(new Date())), q.get('force') === '1');
-          return send(res, r.ok ? 200 : 400, r);
+          const ym = String(q.get('month') || ymOf(new Date()));
+          const r = await monthly.get(ym, q.get('force') === '1');
+          // The per-provider rows ride along with the month they describe (2026-12-11): Claude's
+          // row is this month's total above, Codex/Copilot are the board's own conversations
+          // only - added beside the cached month, never into it.
+          if (r.ok) return send(res, 200, Object.assign({}, r, { providers: ProviderUsage.aggregate(channels.list(), ym, r.total) }));
+          return send(res, 400, r);
         }
         if (p === '/api/stream') {
           const sid = String(q.get('sid') || '');
@@ -2932,7 +2958,14 @@ function createServer(token, port, deps = {}) {
           // back over this choice (review 2026-12-10)
           if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 409, Object.assign({ ok: false, error: '接力正在準備中，準備完會自動切到「' + relayJob.to.name + '」；等它完成再手動切' }, accountsView()));
           r = typeof body.switch === 'string' ? accounts.switchTo(body.switch, 'manual') : accounts.switchItem(body.switchItem, 'manual');
-          if (r.ok) notices.close('account-relay', 'switched');
+          if (r.ok) {
+            notices.close('account-relay', 'switched');
+            // A manual switch is a switch too (2026-12-12): hand-written
+            // hooks.json/AGENTS.md are integrated by the target provider's AI
+            // now, in the background - the switch itself does not wait.
+            const landed = accounts.currentItem && accounts.currentItem();
+            if (landed && channels.integratePortability) channels.integratePortability(landed.provider, '').catch(() => {});
+          }
         }
         else if (Array.isArray(body.queue)) r = accounts.setQueue(body.queue);
         else if (body.threshold !== undefined) r = accounts.setThreshold(body.threshold);
@@ -2975,6 +3008,17 @@ function createServer(token, port, deps = {}) {
               sw = accounts.switchTo(due.to.id, 'relay');
               accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, compacted: result.compacted.length, skippedSmall: result.skippedSmall.length, failed: result.failed.length, terminal: result.terminal.length, switched: sw.ok });
             } else {
+              // Switch-time integration first (2026-12-12): hand-written
+              // hooks.json/AGENTS.md the conversion would land on are integrated
+              // by the target provider's AI before the continuations open, so
+              // they start under the merged settings. Personal files once, then
+              // each active conversation's folder for its project AGENTS.md.
+              // A failure keeps the hand-written file, lands in the bell
+              // (onPortabilityMerge), and never blocks the relay.
+              if (channels.integratePortability) {
+                const folders = [...new Set([''].concat(Handoff.activeConversations(channels, { fromProvider: due.from.provider }).map((c) => c.cwd || '')))];
+                for (const folder of folders) await channels.integratePortability(due.to.provider, folder);
+              }
               // Cross-provider: each active conversation is summarized by the old provider and continued
               // under the new one (lib/handoff.js). One failing never blocks the rest or the switch; the
               // failures land in the bell, where things that still need you live.
@@ -3228,6 +3272,15 @@ function createServer(token, port, deps = {}) {
         // switched off and on the same day, the check from before stood - review 2026-12-02)
         if (r.ok && auto && given.some((k) => (k === 'outbound' || k === 'outboundUpdates') && config.value(k, true) !== body[k])) { auto.recheck(); if (!deps.noTimers) setTimeout(() => { auto.tick().catch(() => {}); }, 300); }
         if (r.ok && given.length) { for (const k of given) config.setValue(k, body[k]); fresh(); if (given.includes('machineAlert')) { try { machine.tick(); } catch (e) {} } }   // (off and on again within five seconds counts as both)
+        // Converted hooks switched off: the generated configs go now, not at
+        // each provider's next sync (2026-12-12) - the page says they are
+        // disabled, and a terminal opened meanwhile must not still run them.
+        // A removal that fails is said in the answer, not swallowed.
+        let hooksOff = null;
+        if (r.ok && body.portabilityHooks === false && channels.disablePortabilityHooks) {
+          try { hooksOff = channels.disablePortabilityHooks(); }
+          catch (e) { hooksOff = { removed: [], kept: [], errors: [String((e && e.message) || e).slice(0, 120)] }; }
+        }
         // another country's calendar: gone by from now on, and fetched now (not waited for)
         if (r.ok && (given.includes('whisperModel') || given.includes('whisperPrecision') || (given.includes('voiceEngine') && body.voiceEngine !== 'local'))) whisper.stop();
         else if (r.ok && given.includes('whisperIdleMin') && whisper.status().state === 'ready') whisper.touch();
@@ -3239,7 +3292,7 @@ function createServer(token, port, deps = {}) {
           const n = body.notify ? Notify.register(__dirname) : Notify.unregister();
           if (!n.ok) return send(res, 500, n);
         }
-        return send(res, r.ok ? 200 : 400, Object.assign(r, { prefs: prefs(), autoStart: autostart.isOn(), notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered() }));
+        return send(res, r.ok ? 200 : 400, Object.assign(r, { prefs: prefs(), autoStart: autostart.isOn(), notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered(), ...(hooksOff ? { hooksOff } : {}) }));
       }
       if (p.startsWith('/api/inbox/')) {
         if (!inbox) return send(res, 404, { ok: false, error: '收件功能沒有啟用' });
