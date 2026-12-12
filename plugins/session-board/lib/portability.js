@@ -478,6 +478,11 @@ process.stdin.on('end', () => {
 // file, which is the same thing under another name. Everything else
 // hand-written keeps the old rule (skipped, reported, never overwritten).
 const MERGEABLE = new Set(['hooks.json', 'AGENTS.md', 'copilot-instructions.md']);
+// A file the AI integrated holds the user's hand-written half from then on - also after a
+// later re-integration failed (that record says failed but keeps mergedFp). Every place that
+// would overwrite, sweep or remove a marked file asks this, not status === 'merged': a failed
+// retry used to flip the record and the next sync overwrote the user's hooks (review 2026-12-12).
+const holdsHand = (rec) => !!(rec && (rec.status === 'merged' || rec.mergedFp));
 const mergeKind = (dest) => path.basename(dest) === 'hooks.json' ? 'hooks' : 'agents';
 const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
 // The board's state lives under ~/.claude/session-board/, with everything
@@ -664,7 +669,8 @@ async function integrateConflicts(homeDir, cwd, ask, o = {}) {
       continue;
     }
     const fail = (why) => {
-      record(c.dest, { status: 'failed', handFp: c.handFp, plannedFp: c.plannedFp, why, at: new Date().toISOString() });
+      const held = holdsHand(prevRec) ? { mergedFp: prevRec.mergedFp, backup: prevRec.backup } : {};
+      record(c.dest, Object.assign({ status: 'failed', handFp: c.handFp, plannedFp: c.plannedFp, why, at: new Date().toISOString() }, held));
       out.failed.push({ dest: c.dest, why });
     };
     if (c.existing.length > 256 * 1024 || c.planned.length > 256 * 1024) { fail('檔案太大，沒辦法整份交給 AI 整合，手寫原檔保留不動'); continue; }
@@ -737,8 +743,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // changing (the user edits the merged file, or the Claude source moves)
       // is a fresh conflict for the next switch to integrate.
       const rec = merges[dest];
-      if (existing !== null && rec && rec.status === 'merged' && MERGEABLE.has(path.basename(dest))) {
-        if (sha1(existing) === rec.mergedFp && fp === rec.plannedFp) { report.unchanged.push(dest); return; }
+      if (existing !== null && holdsHand(rec) && MERGEABLE.has(path.basename(dest))) {
+        if (rec.status === 'merged' && sha1(existing) === rec.mergedFp && fp === rec.plannedFp) { report.unchanged.push(dest); return; }
         report.conflicts.push({ dest, from, kind: mergeKind(dest), existing, planned: content, handFp: sha1(existing), plannedFp: fp });
         delete planned[dest];
         kept.add(dest);
@@ -842,7 +848,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         // half) or a hand-written one - the same promise as everywhere else.
         // Another folder's mirror is still not this sync's to delete.
         const dest = path.join(cwd, 'AGENTS.md');
-        if ((prev.outputs || {})[dest] && !(merges[dest] && merges[dest].status === 'merged')) {
+        if ((prev.outputs || {})[dest] && !holdsHand(merges[dest])) {
           try {
             const existing = fs.readFileSync(dest, 'utf8');
             if (ours(dest, existing)) { fs.rmSync(dest, { force: true }); report.removed.push(dest); }
@@ -879,7 +885,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       if (provider && tagOf(dest, info) !== provider && tagOf(dest, info) !== 'shared') continue;   // the other provider's: not this sync's to sweep
       // A merged file carries the user's hand-written half (2026-12-12): the
       // Claude source vanishing must not sweep it away like a plain output.
-      if (merges[dest] && merges[dest].status === 'merged') continue;
+      if (holdsHand(merges[dest])) continue;
       const resolved = path.resolve(dest);
       const inside = process.platform === 'win32'
         ? resolved.toLowerCase().startsWith(homeResolved.toLowerCase() + path.sep)
@@ -935,7 +941,7 @@ function removeGeneratedHooks(homeDir = os.homedir()) {
                       path.join(homeDir, '.copilot', 'hooks', MARK + '.json')]) {
     let existing = null;
     try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) { continue; }
-    if ((merges[dest] && merges[dest].status === 'merged') || !isOurs(dest, existing)) { out.kept.push(dest); continue; }
+    if (holdsHand(merges[dest]) || !isOurs(dest, existing)) { out.kept.push(dest); continue; }
     try {
       fs.rmSync(dest, { force: true });
       out.removed.push(dest);

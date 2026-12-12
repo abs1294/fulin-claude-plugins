@@ -651,6 +651,40 @@ test('integrate: keys beside hooks come from the inputs, whatever the AI wrote t
   }
 });
 
+test('integrate: a re-integration that fails keeps the merged file, it is never overwritten or swept', async () => {
+  const { home } = fixture();
+  const dest = path.join(home, '.codex', 'hooks.json');
+  const mine = { type: 'command', command: 'echo mine' }, later = { type: 'command', command: 'echo added-later' };
+  mk(dest, JSON.stringify({ hooks: { Stop: [{ hooks: [mine] }] } }));
+  const merge = async (prompt) => {
+    const planned = JSON.parse(/----- 轉換版開始[^\n]*\n([\s\S]*?)\n----- 轉換版結束/.exec(prompt)[1]);
+    return '```json\n' + JSON.stringify({ hooks: Object.assign({}, planned.hooks, { Stop: [{ hooks: [mine] }].concat(planned.hooks.Stop || []) }) }) + '\n```';
+  };
+  let r = await P.integrateConflicts(home, '', merge);
+  assert.strictEqual(r.merged.length, 1);
+  // the user adds a hook to the merged file; the next integration fails (offline)
+  const j = JSON.parse(read(dest)); j.hooks.Stop[0].hooks.push(later); fs.writeFileSync(dest, JSON.stringify(j, null, 2));
+  r = await P.integrateConflicts(home, '', async () => { throw new Error('offline'); });
+  assert.match(r.failed[0].why, /offline/);
+  // later syncs, a sync after the Claude hooks are gone, and turning hooks off: the file stays
+  P.syncPortability(home, '', { provider: 'codex' });
+  assert.match(read(dest), /echo added-later/, 'a later sync did not overwrite it');
+  r = await P.integrateConflicts(home, '', async () => { throw new Error('still offline'); });
+  assert.match(read(dest), /echo added-later/);
+  P.syncPortability(home, '', { provider: 'codex', hooks: false });
+  assert.match(read(dest), /echo added-later/, 'not swept when hooks are not synced');
+  const off = P.removeGeneratedHooks(home);
+  assert.ok(off.kept.includes(dest), 'not removed with the generated hooks');
+  assert.match(read(dest), /echo added-later/);
+  // and once the AI is back, it integrates again from what is there
+  r = await P.integrateConflicts(home, '', async (prompt) => {
+    const planned = JSON.parse(/----- 轉換版開始[^\n]*\n([\s\S]*?)\n----- 轉換版結束/.exec(prompt)[1]);
+    return '```json\n' + JSON.stringify({ hooks: Object.assign({}, planned.hooks, { Stop: [{ hooks: [mine, later] }].concat(planned.hooks.Stop || []) }) }) + '\n```';
+  }, { force: true });
+  assert.deepStrictEqual(r.failed, []);
+  assert.match(read(dest), /echo added-later/);
+});
+
 test('an integration conversation left behind by a crash is dropped at the next load', () => {
   const { Channels } = require('../lib/chat');
   const home = tmp(), file = path.join(home, 'channels.json');
