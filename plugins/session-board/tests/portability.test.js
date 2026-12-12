@@ -563,6 +563,43 @@ test('channels.integratePortability: the real ask path - read-only, no sync of i
   } finally { clearInterval(ch.timer); }
 });
 
+test('channels.integratePortability: the AI is asked only when a side changed, not on every switch', async () => {
+  const { Channels } = require('../lib/chat');
+  const home = tmp();
+  const claudeMd = path.join(home, '.claude', 'CLAUDE.md'), agents = path.join(home, '.codex', 'AGENTS.md');
+  mk(claudeMd, '講中文。\n');
+  mk(agents, '手寫：先跑測試。\n');
+  let asks = 0, fail = false;
+  const ch = new Channels(path.join(home, 'channels.json'), { homeDir: home, spawn: () => { throw new Error('tests never spawn'); },
+    portabilityAsk: async (prompt) => { asks++; if (fail) throw new Error('offline'); return '```\n' + /----- 手寫版開始[^\n]*\n([\s\S]*?)\n----- 手寫版結束/.exec(prompt)[1] + '\n講中文。\n```'; } });
+  try {
+    let r = await ch.integratePortability('codex', '');
+    assert.strictEqual(r.merged.length, 1);
+    assert.strictEqual(asks, 1, 'first switch: integrated');
+    r = await ch.integratePortability('codex', '');
+    assert.strictEqual(asks, 1, 'switching again with nothing changed: the AI is not asked');
+    assert.strictEqual(r.conflicts, 0);
+    // saved again with the same content (a newer time, no change): still not asked
+    const later = new Date(Date.now() + 60000);
+    fs.writeFileSync(agents, read(agents)); fs.utimesSync(agents, later, later);
+    fs.writeFileSync(claudeMd, read(claudeMd)); fs.utimesSync(claudeMd, later, later);
+    await ch.integratePortability('codex', '');
+    assert.strictEqual(asks, 1, 'the same content saved again is no change');
+    // the hand-written side really changes: asked once
+    fs.appendFileSync(agents, '新加一條。\n');
+    await ch.integratePortability('codex', '');
+    assert.strictEqual(asks, 2, 'a real change: integrated again');
+    assert.match(read(agents), /新加一條/);
+    // a failed integration is not retried on every switch either, only after a change
+    fs.writeFileSync(claudeMd, '講中文。\n寫測試。\n'); fail = true;
+    r = await ch.integratePortability('codex', '');
+    assert.strictEqual(asks, 3); assert.match(r.failed[0].why, /offline/);
+    await ch.integratePortability('codex', ''); await ch.integratePortability('codex', '');
+    assert.strictEqual(asks, 3, 'failed and nothing changed since: not asked again');
+    assert.strictEqual(ch.list().length, 0, 'no conversation was opened for the switches that asked nothing');
+  } finally { clearInterval(ch.timer); }
+});
+
 test('channels.integratePortability: another provider/folder in flight is queued, not handed its result', async () => {
   const { Channels } = require('../lib/chat');
   const home = tmp();
