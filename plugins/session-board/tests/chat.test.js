@@ -101,6 +101,35 @@ test('messages between conversations are drawn as messages, from and to whom; a 
   ]);
 });
 
+test('a message to this conversation\'s own subagent is marked sub (交代給子代理), one to another conversation is not', () => {
+  // (the shapes Claude Code writes, seen 2026-12-13: recipient_kind on the transcript's line, not on every one; a subagent
+  // called by its name told only by the answer)
+  const res = (use, message) => JSON.stringify({ type: 'user', uuid: 'r-' + use, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: use, content: [{ type: 'text', text: JSON.stringify({ success: true, message }) }] }] } });
+  const f = path.join(tmp(), 't.jsonl');
+  fs.writeFileSync(f, [
+    asst([{ type: 'tool_use', id: 's1', name: 'SendMessage', input: { to: 'ae8496e35e346a963', message: '主對話即將改三個檔', recipient_kind: 'agent' } }], 'b1'),
+    res('s1', 'Message queued for delivery to ae8496e35e346a963 at its next tool round.'),
+    asst([{ type: 'tool_use', id: 's2', name: 'SendMessage', input: { to: 'ade1ea0935ee84a86', message: '沒有 recipient_kind 的舊紀錄' } }], 'b2'),
+    asst([{ type: 'tool_use', id: 's3', name: 'SendMessage', input: { to: 'odsap-be', message: '用名字叫的子代理' } }], 'b3'),
+    res('s3', "Message sent to odsap-be's inbox"),
+    asst([{ type: 'tool_use', id: 's4', name: 'SendMessage', input: { to: 'qa-x', message: '叫醒結束的子代理' } }], 'b4'),
+    res('s4', 'Resuming agent qa-x'),
+    asst([{ type: 'tool_use', id: 's5', name: 'SendMessage', input: { to: 'HJ-9e804dfa', message: '給別的對話', recipient_kind: 'name' } }], 'b5'),
+    res('s5', '“補傳” → HJ-9e804dfa (another Claude session on this machine)'),
+    asst([{ type: 'tool_use', id: 's6', name: 'SendMessage', input: { to: 'abcdef', message: '六碼不是子代理代號' } }], 'b6'),
+    res('s6', 'sent'),
+    // (told by the subagent's id in the answer, whatever its sentence)
+    asst([{ type: 'tool_use', id: 's7', name: 'SendMessage', input: { to: 'hbtest', message: '只看 pin' } }], 'b7'),
+    JSON.stringify({ type: 'user', uuid: 'r-s7', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 's7', content: JSON.stringify({ success: true, message: 'something new', pin: { id: 'aeec0c642df5144a7', name: 'hbtest', ref: '43890c' } }) }] } }),
+  ].join('\n') + '\n');
+  const r = H.readHistory(f);
+  assert.deepStrictEqual(r.items.map((i) => [i.useId, i.sub === true]), [['s1', true], ['s2', true], ['s3', true], ['s4', true], ['s5', false], ['s6', false], ['s7', true]]);
+  // an earlier page: the answer is on the page after it (o.before), still told
+  const all = fs.readFileSync(f, 'utf8'), cut = Buffer.byteLength(all.slice(0, all.indexOf('{"type":"user","uuid":"r-s3"')));
+  const early = H.readHistory(f, { before: cut });
+  assert.deepStrictEqual(early.items.map((i) => [i.useId, i.sub === true]), [['s1', true], ['s2', true], ['s3', true]]);
+});
+
 test('readHistory stops at max and says more exist; survives lines larger than a chunk', () => {
   const f = path.join(tmp(), 't.jsonl');
   const big = JSON.stringify({ type: 'api-request-blob', pad: 'x'.repeat(2.5 * 1024 * 1024) });
@@ -457,6 +486,14 @@ test('a message from another conversation is drawn as it comes in', () => {
   const got = res.events.filter((e) => e.type === 'peer');
   assert.deepStrictEqual(got.map((e) => [e.dir, e.name || e.to, e.text, typeof e.ts]), [['in', 'Supplier_Code-fdae55e7', 'BPM 說明', 'number'], ['out', 'x', '主對話的', 'number']]);
   assert.strictEqual(c.peerAt, undefined, 'not kept running for it any more (asked 2026-12-11): woken when one comes - /api/peer-wake');
+  // to this conversation's subagent (asked 2026-12-13): marked as it goes by its id; one called by its name, by its answer
+  const n2 = res.events.length;
+  p.out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'sa1', name: 'SendMessage', input: { to: 'ae8496e35e346a963', message: '交代' } }] } });
+  p.out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'sa2', name: 'SendMessage', input: { to: 'odsap-be', message: '用名字' } }] } });
+  p.out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'sa2', content: '{"success":true,"message":"Message sent to odsap-be\'s inbox"}' }] } });
+  p.out({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'mm1', content: '{"success":true,"message":"“x” → x (another Claude session on this machine)"}' }] } });
+  const later = res.events.slice(n2).filter((e) => e.type === 'peer' || e.type === 'peersub');
+  assert.deepStrictEqual(later.map((e) => [e.type, e.useId, e.sub === true]), [['peer', 'sa1', true], ['peer', 'sa2', false], ['peersub', 'sa2', false]]);
   ch.shutdown();
 });
 

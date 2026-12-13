@@ -1210,6 +1210,14 @@ test('goal2 runs: listed, one in detail, a running one stopped - only runs goal2
   assert.strictEqual((await via('/api/next/judge', { text: '全部做完了' })).json.show, false);
   assert.deepStrictEqual([(await via('/api/next/judge', { text: '逾時' })).status], [502]);
   assert.strictEqual((await via('/api/next/judge', {})).status, 400, 'no text');
+  // the setting 「下一步：判斷要不要交給 goal2」 off: refused, and the model is not asked
+  assert.strictEqual((await get('/api/config')).json.prefs.nextGoal, true, 'on by default');
+  assert.strictEqual((await post('/api/config', { nextGoal: false })).status, 200);
+  const askedBefore = judgeAsked.length;
+  assert.strictEqual((await via('/api/next/judge', { text: '第 10 封還沒改' })).status, 409);
+  assert.strictEqual(judgeAsked.length, askedBefore, 'switched off: the model is not asked');
+  assert.strictEqual((await post('/api/config', { nextGoal: 'no' })).status, 400, 'only on or off');
+  assert.strictEqual((await post('/api/config', { nextGoal: true })).status, 200);
   // any question by its id; never a path the page chose
   const dq = await via('/api/decide', { question: 'unfinished', text: '第 9 封還沒改' });
   assert.deepStrictEqual([dq.status, dq.json.question, dq.json.answer, dq.json.yes], [200, 'unfinished', 0.9, true]);

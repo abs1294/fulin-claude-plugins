@@ -743,3 +743,28 @@ test('provider table phone columns: measured at 360px from the stylesheet', () =
     for (const word of fig.split(' ')) assert.ok(width(word) <= col, fig + ': "' + word + '" is ' + width(word) + 'px in a ' + col + 'px column');
   }
 });
+
+test('下一步: the setting nextGoal off - the small model is not asked and 「交給 goal2 做完」 is not offered; on - it is', async () => {
+  const a = page.indexOf('const NEXT_TEXT = '), b = page.indexOf('\n// guard: only replace what is drawn', a);
+  const run = async (prefsNow) => {
+    const appended = [], asked = [];
+    const mk = (tag, cls, text) => { const n = { tag, cls, text, kids: [], dataset: {}, title: '', isConnected: false, append(...k) { this.kids.push(...k); }, remove() {}, addEventListener() {} }; return n; };
+    const col = { querySelector: () => null, append: (n) => appended.push(n) };
+    const s = { sessionId: 'S', owner: 'board', next: [{ key: 'goal', cmd: '/goal2:goal' }, { key: 'commit', cmd: '/git-commit' }] };
+    const g = { Map, Set, Date, Promise, String, Math, Array, Object,
+      $: (id) => (id === 'col' ? col : null), cur: () => s, liveOrListed: () => 'idle', pending: new Set(), liveNode: null,
+      items: [{ role: 'user', text: '改一下' }, { role: 'assistant', text: '第 9 封還沒改', id: 'm1' }],
+      el: mk, prefs: () => prefsNow, say() {}, copyText: async () => {},
+      api: (p, body) => { asked.push(p); return Promise.resolve({ ok: true, data: { show: true, items: ['第 9 封'] } }); } };
+    vm.createContext(g); vm.runInContext(page.slice(a, b) + '\n;this.drawNext = drawNext;', g);
+    g.drawNext(); await settle();
+    const labels = appended.flatMap((bar) => bar.kids.map((k) => k.text));
+    return { asked, labels };
+  };
+  const on = await run({});
+  assert.deepStrictEqual(on.asked, ['/api/next/judge'], 'on (the default): asked');
+  assert.ok(on.labels.includes('交給 goal2 做完'), 'on: offered - ' + on.labels.join(','));
+  const off = await run({ nextGoal: false });
+  assert.deepStrictEqual(off.asked, [], 'off: not asked');
+  assert.ok(!off.labels.includes('交給 goal2 做完'), 'off: not offered - ' + off.labels.join(','));
+});

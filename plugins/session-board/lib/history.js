@@ -178,8 +178,37 @@ function peerIn(e) {
 }
 // the name of whom it went to: a name as it was given; an address (uds:…) is no name to show
 const peerTo = (to) => (/^[a-z]+:/i.test(String(to || '')) ? '' : String(to || '').slice(0, 120));
+// A message to this conversation's own subagent, not to another conversation (asked 2026-12-13: 標成「交代給子代理」、跟
+// 對話之間的訊息分開，而且比較不重要). Claude Code writes recipient_kind "agent" on it (seen 2026-12-13 - not on every line:
+// older transcripts and the request's copy have none), and a subagent's id is "a" and 16 hex (all 201 sent to an
+// "agent" in 30 days of this computer's transcripts were). One called by the name it was given ("odsap-be") has neither:
+// the answer to it says so (subReply), and `subs` holds the calls answered so.
+const AGENT_ID = /^a[0-9a-f]{16}$/;
+const toSub = (input) => !!input && (input.recipient_kind === 'agent' || AGENT_ID.test(String(input.to || '')));
+// SendMessage's answer when a subagent took it (seen 2026-12-13): it names the subagent - pin {id: its id}, or
+// resumedAgentId (all 249 answers with a pin in 30 days of this computer's transcripts had a subagent's id there; none
+// of those to another conversation had one) - and says "Message queued for delivery to X at its next tool round",
+// "Resuming agent X" (X its id or its name) or "Message sent to X's inbox". One that went to another conversation says
+// "→ X (another Claude session on this machine)" instead.
+const SUB_REPLY = /^(Message queued for delivery to \S+ at its next tool round|Resuming agent \S+|Message sent to \S+'s inbox)/;
+function subReply(b) {
+  if (!b || b.type !== 'tool_result' || b.is_error === true) return false;
+  const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join('') : '';
+  if (!/^\s*\{/.test(t) || !/"success"\s*:\s*true/.test(t)) return false;
+  try {
+    const j = JSON.parse(t);
+    return !!j && j.success === true && ((j.pin && AGENT_ID.test(String(j.pin.id || ''))) || AGENT_ID.test(String(j.resumedAgentId || '')) || (typeof j.message === 'string' && SUB_REPLY.test(j.message)));
+  } catch (x) { return false; }
+}
+// the calls of an entry's answers that went to a subagent, into `subs` (a Set of tool use ids)
+function noteSubs(e, subs) {
+  const c = e && e.type === 'user' && e.message && Array.isArray(e.message.content) ? e.message.content : null;
+  if (c && subs) for (const b of c) if (subReply(b) && b.tool_use_id) subs.add(String(b.tool_use_id));
+}
 // (nothing but blanks: not a message - as peerIn, review 2026-12-08)
-const peerOut = (b) => (b && b.type === 'tool_use' && b.name === 'SendMessage' && b.input && typeof b.input.message === 'string' && b.input.message.trim() ? { to: peerTo(b.input.to), text: b.input.message.slice(0, 20000) } : null);
+// sub: to a subagent of this conversation (above) - subs: the calls known to have gone to one by their answer
+const peerOut = (b, subs) => (b && b.type === 'tool_use' && b.name === 'SendMessage' && b.input && typeof b.input.message === 'string' && b.input.message.trim()
+  ? Object.assign({ to: peerTo(b.input.to), text: b.input.message.slice(0, 20000) }, toSub(b.input) || (subs && subs.has(String(b.id || ''))) ? { sub: true } : {}) : null);
 // SendMessage's answer when it did not get there: {"success":false,"message":"No agent named … is reachable"}
 function peerFailed(b) {
   if (!b || b.type !== 'tool_result') return null;
@@ -225,8 +254,9 @@ function queuedSaid(e) {
   return text || blocks.some((b) => b && b.type === 'image') ? { text, blocks } : null;
 }
 
-// One transcript entry -> zero or more display items. unasked: ids of question calls that never reached you (below)
-function itemsOf(e, unasked) {
+// One transcript entry -> zero or more display items. unasked: ids of question calls that never reached you (below);
+// subs: ids of SendMessage calls a subagent took (noteSubs - read backward, a call's answer is met before it)
+function itemsOf(e, unasked, subs) {
   const q = queuedSaid(e);
   if (q) {
     const imgAt = q.blocks.map((b, i) => (b && b.type === 'image' ? i : -1)).filter((i) => i >= 0), imgTag = imgAt.map((i) => tagOf(q.blocks, i));
@@ -302,7 +332,7 @@ function itemsOf(e, unasked) {
       // files are where Claude wrote them, usually its scratch folder. So they are shown as what they are: files, with
       // their place, to open from here.
       else if (b.type === 'tool_use' && b.name === 'SendUserFile' && handedFiles(b.input).length) out.push({ id: id + ':' + i, role: 'files', files: handedFiles(b.input), caption: typeof b.input.caption === 'string' ? b.input.caption.slice(0, 600) : '', ts });
-      else if (peerOut(b)) out.push(Object.assign({ id: id + ':' + i, role: 'peer', dir: 'out', useId: String(b.id || ''), ts }, peerOut(b)));
+      else if (peerOut(b, subs)) out.push(Object.assign({ id: id + ':' + i, role: 'peer', dir: 'out', useId: String(b.id || ''), ts }, peerOut(b, subs)));
       else if (b.type === 'tool_use') out.push({ id: id + ':' + i, role: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), ...stepOf(b.name, b.input), ts });
     });
   }
@@ -355,6 +385,7 @@ function lineEndFrom(file, pos, max) {
   }
 }
 const ERROR_MARK = Buffer.from('"is_error":true');
+const SUB_MARK = Buffer.from('success');   // (in SendMessage's answer: noteSubs)
 // (a hook that runs after it was shown - PostToolUse - is not one of these: those questions you saw)
 const NEVER_SHOWN = /PreToolUse:[A-Za-z]+ hook error|InputValidationError|<tool_use_error>/;
 // the calls whose failure came before anything was shown (see readHistory), from one entry
@@ -378,6 +409,7 @@ function readHistory(file, o = {}) {
   // is shown (a hook's refusal, input Claude Code would not take) are noted, and the calls they belong to left out.
   // Your own 不回答 is a refusal too, but after you saw the questions: not one of these.
   const unasked = new Set();
+  const subs = new Set();   // SendMessage calls a subagent took (noteSubs): drawn as 交代給子代理
   const before = Number.isSafeInteger(o.before) && o.before >= 0 ? o.before : undefined;
   // (an earlier page: the result of a call at its end can be just after it, on the page already loaded - the part right
   // after it is looked through for those too, up to a megabyte; review 2026-12-08: read alone, the page showed questions
@@ -390,6 +422,8 @@ function readHistory(file, o = {}) {
   if (before !== undefined) eachLineBackward(file, Math.max(0, look - before) + 1, (line, at) => {   // (+1: the newline before `before`, so the line starting there is read as one)
     if (at < before) return false;
     if (line.indexOf(ERROR_MARK) >= 0 && line.indexOf(USER_MARK) >= 0) { try { noteUnasked(JSON.parse(line.toString('utf8')), unasked); } catch (x) {} }
+    // (and the answers there that say a subagent took a message sent at this page's end)
+    else if (line.indexOf(USER_MARK) >= 0 && line.indexOf(SUB_MARK) >= 0) { try { noteSubs(JSON.parse(line.toString('utf8')), subs); } catch (x) {} }
     return true;
   }, { end: look });
   let count = 0;
@@ -402,11 +436,11 @@ function readHistory(file, o = {}) {
     let e;
     try { e = JSON.parse(line.toString('utf8')); } catch (x) { from = at; return true; }
     if (e.type !== 'user' && e.type !== 'assistant' && e.type !== 'attachment') { from = at; return true; }
-    noteUnasked(e, unasked);
+    noteUnasked(e, unasked); noteSubs(e, subs);
     // steps that failed (not refused): not ways round a refused step - for the page (drawDeniedBar bypassOf), apart from
     // the items so they take no place among those a page holds (review 2026-12-11: as items, a page held one fewer)
     if (e.type === 'user' && failed.length < 500 && Array.isArray(e.message && e.message.content)) for (const b of e.message.content) if (b && b.type === 'tool_result' && b.is_error === true && b.tool_use_id) { const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join(' ') : ''; if (!DENIED.exec(t)) failed.push(String(b.tool_use_id)); }
-    const items = itemsOf(e, unasked);
+    const items = itemsOf(e, unasked, subs);
     if (!items.length) { from = at; return true; }
     if (count >= max) { more = true; return false; }
     groups.push(items);
@@ -524,4 +558,4 @@ function deniedOpen(file) {
   return v;
 }
 
-module.exports = { AFTER_MAX, DENIED, sigOf, sigScore, wroteOf, wroteSig, ranOf, offMain, subLine, peerIn, peerOut, peerFailed, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };
+module.exports = { AFTER_MAX, DENIED, sigOf, sigScore, wroteOf, wroteSig, ranOf, offMain, subLine, peerIn, peerOut, peerFailed, subReply, noteSubs, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };

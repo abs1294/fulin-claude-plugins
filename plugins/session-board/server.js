@@ -650,6 +650,8 @@ function createServer(token, port, deps = {}) {
     officeCollapseOthers: { def: false, ok: isBool, why: '只能是開或關' },    // the rooms that are not starred folded up
     hideProgramSessions: { def: true, ok: isBool, why: '只能是開或關' },     // sessions a program started (not you) kept out of the lists
     hideProgramFolders: { def: [], ok: isPaths, why: '要是資料夾路徑的清單' }, // and every session in these folders
+    // the 下一步 bar: ask the small model whether the turn left work undone, and offer 「交給 goal2 做完」 when it did
+    nextGoal: { def: true, ok: isBool, why: '只能是開或關' },
     // collaborations: the name each member is given ({id} the collaboration, {short} the member's short name; empty =
     // the one in collab/config.json), and whether board conversations are switched to bypass when they join
     collabNamePattern: { def: '', ok: (v) => typeof v === 'string' && v.length <= 60 && !/[\r\n]/.test(v) && (v === '' || v.includes('{id}')), why: '要包含 {id}，60 字以內、一行' },
@@ -2834,6 +2836,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/next/judge') {
         if (typeof body.text !== 'string') return send(res, 400, { ok: false, error: '缺 text' });
         if (!isOn('goal2')) return send(res, 409, { ok: false, error: '這台電腦沒有裝 goal2' });
+        if (!pref('nextGoal')) return send(res, 409, { ok: false, error: '「下一步要不要交給 goal2」的判斷已在設定裡關掉' });
         const r = await decider.ask('unfinished', body.text.slice(-50000));
         return send(res, r.ok ? 200 : 502, r.ok ? { ok: true, unfinished: r.answer, items: r.items, show: r.yes } : r);
       }

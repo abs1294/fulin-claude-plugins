@@ -789,6 +789,9 @@ class Channels {
           else if (b.is_error === true) this._emit(c, { type: 'toolerr', useId: String(b.tool_use_id || '') });   // (failed, not refused: not a way round a refused step - the page)
           const pf = require('./history').peerFailed(b);   // a message to another conversation that did not get there
           if (pf) this._emit(c, { type: 'peerfail', useId: String(b.tool_use_id || ''), reason: pf });
+          // a message that turned out, by its answer, to have gone to a subagent of this conversation (one called by its
+          // name: not told when it was sent - lib/history.js toSub): the page draws it as 交代給子代理
+          else if (require('./history').subReply(b)) this._emit(c, { type: 'peersub', useId: String(b.tool_use_id || '') });
           // a page of claude.ai put up by this conversation: opened as soon as it is there (asked 2026-11-23) - once, not at
           // every new version of it (the page open already shows those)
           if (c.artAsked && c.artAsked.delete(b.tool_use_id) && !b.is_error) {

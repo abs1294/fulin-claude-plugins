@@ -368,7 +368,7 @@
     .btn, .bell, .msg .cw .ccopy { min-width: 44px; }
     .bell, .msg .cw .ccopy, .src-chip { min-height: 44px; }
     /* outranked by html body: these rules come before the ones they change, further down (measured: still 30 px tall) */
-    html body details.tools summary { padding-top: 11px; padding-bottom: 11px; }
+    html body details.tools summary, html body details.peer-sub > summary { padding-top: 11px; padding-bottom: 11px; }
     html body .rail-t { width: 44px; height: 44px; }
     html body .list-more { min-height: 44px; }
     html body .cp-row { grid-template-columns: 44px minmax(0, 1fr) 140px 200px; } html body .cp-row:not(.on) { grid-template-columns: 44px minmax(0, 1fr); }
@@ -1576,6 +1576,16 @@
   .peer-msg .pm-who .m { font-size: var(--fs-xs); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .peer-msg .pm-go { flex: none; }
   @media (max-width: 720px) { .peer-msg .pm-who .m { white-space: normal; } }   /* (a phone does not cut words: DESIGN.md 手機不切字) */
+  /* 交代給子代理: as quiet as the 「N 個動作」 fold (details.tools) - one line, dim, opened by a click */
+  details.collab-msg.peer-sub { border: 0; padding: 0; margin: 0 0 12px; font-size: var(--fs-md); color: var(--dim); }
+  details.peer-sub > summary { cursor: pointer; list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: var(--r-s); padding: 2px 4px; margin-left: -4px; }
+  details.peer-sub > summary::-webkit-details-marker { display: none; }
+  details.peer-sub > summary::before { content: "\25B8"; display: inline-block; width: 14px; }
+  details.peer-sub[open] > summary::before { content: "\25BE"; }
+  details.peer-sub > summary:hover { background: var(--hover); }
+  details.peer-sub > summary b { font-weight: 600; }
+  details.peer-sub .ps-to { margin-left: 8px; font-family: var(--mono); font-size: var(--fs-sm); color: var(--ink); }
+  details.peer-sub .cmt { margin: 4px 0 8px 16px; padding: 8px 12px; background: var(--code); border-radius: var(--r-s); color: var(--ink); }
   /* the mic shared by every other box (fmic): over the box's end, where fmic-pad left room */
   textarea.fmic-pad, input.fmic-pad { padding-right: 32px !important; }
   .btn.fmic { position: fixed; z-index: 2147483000; width: 28px; height: 28px; min-width: 0; min-height: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--btn); color: var(--ink); box-shadow: var(--sh-card); }
@@ -6291,8 +6301,10 @@ async function drawSettings() {
     const h2 = el('h2', '', '小模型判斷'); h2.style.marginTop = '40px'; pane.append(h2);
     pane.append(el('p', 'lead', '看板有幾個地方會請一個快又便宜的模型做小判斷，這裡選用哪個模型：'));
     const uses = el('ul', 'set-uses');
-    for (const [t, d] of [['下一步', '這一輪有沒有說要做、還沒做完的事，有才出現「交給 goal2 做完」'], ['收件', '新進來的訊息是不是要你處理、要做什麼'], ['推薦的外部 plugin', '貼上網址時，先寫好說明和標籤']]) { const li = el('li'); li.append(el('b', '', t), '：' + d); uses.append(li); }
+    for (const [t, d] of [['下一步', '這一輪有沒有說要做、還沒做完的事，有才出現「交給 goal2 做完」（下面的開關可以關掉）'], ['收件', '新進來的訊息是不是要你處理、要做什麼'], ['推薦的外部 plugin', '貼上網址時，先寫好說明和標籤']]) { const li = el('li'); li.append(el('b', '', t), '：' + d); uses.append(li); }
     pane.append(uses);
+    sw('下一步：判斷要不要交給 goal2', '每一輪結束後，請小模型看 Claude 最後一段話有沒有還沒做完的事，有才在「下一步」多一顆「交給 goal2 做完」。關掉就不再判斷（不花這筆 token），這顆按鈕也不會出現；commit、對抗審查、跑 QA、寫交付訊息照常。', (r.data.prefs || {}).nextGoal !== false,
+      (v) => ({ nextGoal: v }), (v) => { features.prefs = Object.assign({}, prefs(), { nextGoal: v }); drawNext(); return v ? '已開啟：一輪結束會判斷要不要交給 goal2' : '已關閉：不判斷，也不出現「交給 goal2 做完」'; });
     const row = el('div', 'pathrow'), sel = el('select'); sel.setAttribute('aria-label', '判斷用的模型');
     for (const m of ['haiku', 'sonnet', 'opus']) { const o = el('option', '', m); o.value = m; sel.append(o); }
     { const v = (r.data.prefs || {}).decideModel || 'haiku'; if (![...sel.options].some((o) => o.value === v)) { const o = el('option', '', v); o.value = v; sel.append(o); } sel.value = v; }
@@ -12010,7 +12022,8 @@ function node(it) {
   if (it.role === 'error') { const c = el('div', 'card err'); c.append(el('div', 'q', '出錯了'), el('div', '', it.text)); return c; }
   if (it.role === 'denied') return deniedCard(it);
   if (it.role === 'peer') return peerNode(it);
-  if (it.role === 'peerfail') { const m = it.useId && document.querySelector('.collab-msg[data-use="' + CSS.escape(it.useId) + '"]'); if (m && !m.querySelector('.cmf')) m.append(el('div', 'cmf', '沒送到：' + it.reason)); return m ? null : el('div', 'collab-msg out fail', '一則給別的對話的訊息沒送到：' + it.reason); }
+  // (on a folded 交代給子代理 line: said on the line itself, seen without opening it)
+  if (it.role === 'peerfail') { const m = it.useId && document.querySelector('.collab-msg[data-use="' + CSS.escape(it.useId) + '"]'); if (m && !m.querySelector('.cmf')) { if (m.matches('details')) m.querySelector('summary').append(el('span', 'cmf', ' 沒送到：' + it.reason)); else m.append(el('div', 'cmf', '沒送到：' + it.reason)); } return m ? null : el('div', 'collab-msg out fail', '一則給別的對話的訊息沒送到：' + it.reason); }
   return null;
 }
 // A message from or to another conversation, drawn as the collaboration room draws them (asked 2026-12-08: 這類訊息應該
@@ -12025,7 +12038,19 @@ function peerSession(name) {
   return same.length === 1 ? same[0] : hit.length === 1 ? hit[0] : null;
 }
 const peerHue = (t) => { let h = 0; for (const c of String(t)) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
+// A message to this conversation's own subagent (asked 2026-12-13: 標成「交代給子代理」、跟對話之間的訊息分開，比較不重要):
+// one folded line, as quiet as the 「N 個動作」 fold - no face, no 前往對話 (a subagent is not a conversation on the board).
+// Opened: the whole message. Its name when it was given one; the id Claude Code made for it ("a" and 16 hex) is not shown.
+function subNode(it) {
+  const d = el('details', 'collab-msg peer-sub'); if (it.id) d.dataset.id = it.id; if (it.useId) d.dataset.use = it.useId;
+  const name = /^a[0-9a-f]{16}$/.test(it.to || '') ? '' : String(it.to || ''), text = String(it.text || '');
+  const sm = el('summary'); sm.append(el('b', '', '交代給子代理'), name ? el('span', 'ps-to', name) : '', ' ' + text.replace(/\s+/g, ' ').slice(0, 200));
+  sm.title = '按一下看整段交代的內容';
+  const t = el('div', 'cmt', text); d.append(sm, t); linkFiles(t, active);
+  return d;
+}
 function peerNode(it) {
+  if (it.sub && it.dir !== 'in') return subNode(it);
   const m = el('div', 'collab-msg peer-msg ' + (it.dir === 'in' ? 'in' : 'out')); if (it.id) m.dataset.id = it.id; if (it.useId) m.dataset.use = it.useId;
   const name = it.dir === 'in' ? it.name || '' : it.to || '';
   const s = peerSession(name), folder = s ? folderName(s.cwd) : (/^(.+)-[0-9a-f]{8}$/i.exec(name) || [])[1] || '';
@@ -12822,7 +12847,8 @@ function drawNext() {
   const lastAsst = turn.filter((it) => it.role === 'assistant').pop();
   const lastSaid = lastAsst ? String(lastAsst.text || '') : '';
   let goalSay = null;
-  if (lastAsst && lastSaid.trim() && s.next.some((n) => n.key === 'goal')) {
+  // (the setting 「下一步：判斷要不要交給 goal2」 off: not asked, and not offered)
+  if (prefs().nextGoal !== false && lastAsst && lastSaid.trim() && s.next.some((n) => n.key === 'goal')) {
     const jk = s.sessionId + '|' + textKey(lastSaid);
     const j = judged.get(jk);
     const again = j && j.retryAt && !j.asking && Date.now() > j.retryAt;
@@ -13115,7 +13141,9 @@ function onLive(ev) {
   else if (ev.type === 'tool') { append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran }); drawExtras(); queueDeniedBar(); }   // (a step into a fold of steps: not a row of the conversation - the bar is told here)
   else if (ev.type === 'toolerr') { if (ev.useId) failedSteps.add(String(ev.useId)); queueDeniedBar(); }
   else if (ev.type === 'denied') append({ role: 'denied', useId: ev.useId, reason: ev.reason });
-  else if (ev.type === 'peer') append({ role: 'peer', dir: ev.dir, useId: ev.useId, to: ev.to, name: ev.name, text: ev.text, ts: ev.ts });
+  else if (ev.type === 'peer') append({ role: 'peer', dir: ev.dir, useId: ev.useId, to: ev.to, name: ev.name, text: ev.text, ts: ev.ts, sub: ev.sub === true });
+  // (its answer says a subagent took it - one called by its name: drawn again, as 交代給子代理)
+  else if (ev.type === 'peersub') { const it = ev.useId && items.find((x) => x.role === 'peer' && x.useId === ev.useId); if (it && !it.sub) { it.sub = true; const old = document.querySelector('.collab-msg[data-use="' + CSS.escape(ev.useId) + '"]'); if (old) old.replaceWith(peerNode(it)); } }
   else if (ev.type === 'peerfail') append({ role: 'peerfail', useId: ev.useId, reason: ev.reason });
   else if (ev.type === 'error') append({ role: 'error', text: ev.text });
   else if (ev.type === 'permission') { pending.set(ev.requestId, ev); const stick = nearBottom(); drawExtras(); if (stick) toBottom(); }
