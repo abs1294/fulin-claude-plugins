@@ -32,7 +32,15 @@ const TEXT = new Set(['.txt', '.md', '.markdown', '.log', '.json', '.jsonl', '.c
 // And the old Office formats (.doc, .xls, .ppt) and .rtf: a macro or an embedded object can ride in them with nothing in
 // the name to show it. They can still be looked at here (the preview turns them into a PDF with macros off) and shown in Explorer.
 const RUNS = new Set(['.svg', '.html', '.htm', '.docm', '.xlsm', '.pptm', '.doc', '.xls', '.ppt', '.rtf']);
-const OPENABLE = new Set([...Object.keys(IMAGE), ...OFFICE, '.pdf', '.txt', '.md', '.markdown', '.log', '.json', '.csv', '.tsv', '.xml', '.yml', '.yaml'].filter((x) => !RUNS.has(x)));
+// What cannot be previewed here but a default program just plays or shows (2026-12-15: an .mp4 in
+// the preview had no way to open at all): video, audio, archives, fonts, e-books. Opening one hands
+// the path to the OS as one argument (explorer.exe / open, never a shell string), so a name with
+// spaces or quotes cannot turn into a command. Still left out, as above: anything that runs.
+const MEDIA = ['.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.wmv', '.mpg', '.mpeg',
+  '.mp3', '.m4a', '.wav', '.flac', '.aac', '.ogg', '.opus', '.wma',
+  '.zip', '.7z', '.rar', '.tar', '.gz', '.tgz', '.bz2', '.xz',
+  '.ttf', '.otf', '.woff', '.woff2', '.epub', '.mobi'];
+const OPENABLE = new Set([...Object.keys(IMAGE), ...OFFICE, ...MEDIA, '.pdf', '.txt', '.md', '.markdown', '.log', '.json', '.csv', '.tsv', '.xml', '.yml', '.yaml'].filter((x) => !RUNS.has(x)));
 
 function kindOf(file) {
   const ext = path.extname(file).toLowerCase();

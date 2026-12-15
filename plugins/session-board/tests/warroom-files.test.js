@@ -302,6 +302,12 @@ test('paths an AI wrote: no network paths, and nothing that runs when opened is 
   assert.strictEqual(F.resolve('sub\\a.txt', 'C:\\work'), 'C:\\work\\sub\\a.txt');
   assert.deepStrictEqual(['a.docx', 'a.xlsx', 'a.pdf', 'a.png', 'a.md'].map((x) => F.canOpen(x)), [true, true, true, true, true]);
   assert.deepStrictEqual(['a.docm', 'a.xlsm', 'a.pptm', 'a.html', 'a.htm', 'a.svg', 'a.ps1', 'a.exe'].map((x) => F.canOpen(x)), [false, false, false, false, false, false, false, false]);
+  // cannot be previewed, but a default program just plays/shows them: the preview's
+  // 「用預設程式開啟」button is shown for these (2026-12-15, an .mp4 had no way to open)
+  assert.deepStrictEqual(['a.mp4', 'a.MOV', 'a.mkv', 'a.webm', 'a.mp3', 'a.flac', 'a.zip', 'a.7z', 'a.ttf', 'a.epub'].map((x) => F.canOpen(x)),
+    [true, true, true, true, true, true, true, true, true, true]);
+  assert.deepStrictEqual(['a.msi', 'a.dll', 'a.jar', 'a.scr', 'a.reg', 'a.url', 'a.lnk'].map((x) => F.canOpen(x)),
+    [false, false, false, false, false, false, false], 'installers and anything that runs stay unopenable');
 });
 
 test('a network path is recognised whichever separators it is written with, and nothing else is', () => {
@@ -311,4 +317,11 @@ test('a network path is recognised whichever separators it is written with, and 
     assert.strictEqual(F.realFile(p), null); assert.strictEqual(F.resolve(p, 'C:' + BS + 'work'), null);
   }
   for (const p of ['C:' + BS + 'work' + BS + 'a.txt', 'a' + BS + BS + 'b.txt', BS + 'rooted.txt', './a.txt', '', null]) assert.strictEqual(F.isNetworkPath(p), false, JSON.stringify(p));
+});
+
+test('media and archives open with the default program; anything that runs does not (2026-12-15)', () => {
+  // not WIN_ONLY: canOpen is a pure extension decision, and the .mp4 preview button depends on it
+  for (const n of ['a.mp4', 'a.MOV', 'a.mkv', 'a.webm', 'a.mp3', 'a.flac', 'a.zip', 'a.7z', 'a.ttf', 'a.epub']) assert.strictEqual(F.canOpen(n), true, n);
+  for (const n of ['a.exe', 'a.msi', 'a.bat', 'a.cmd', 'a.ps1', 'a.jar', 'a.scr', 'a.reg', 'a.url', 'a.lnk', 'a.html', 'a.svg', 'a.docm']) assert.strictEqual(F.canOpen(n), false, n);
+  assert.strictEqual(F.kindOf('a.mp4'), 'other', 'still not previewed here - opened by the default program instead');
 });
