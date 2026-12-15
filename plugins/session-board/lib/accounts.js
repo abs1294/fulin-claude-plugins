@@ -18,7 +18,7 @@
 // Copies reconcile three ways against the fingerprint of the last sync (2026-12-15 review: newer-wins by
 // mtime alone silently overwrote the older of two edits made hours apart, and a deleted file came back):
 // only the side that changed since then propagates, both changed is a conflict that overwrites neither,
-// and a deletion propagates the same way. Overwriting or deleting first leaves a .bak.
+// and a deletion propagates the same way. Overwriting or deleting first leaves a timestamped .bak backup.
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -53,11 +53,11 @@ class Accounts {
     // The same for Copilot (2026-12-11, stage 3): installed = usable, quota unknown (no figures
     // are gathered for it; the free plan's AI Credits total is not even published).
     this.copilotInstalled = o.copilotInstalled || (() => false);
-    this.onSwitch = o.onSwitch || (() => {});
+    this.onSwitch = o.onSwitch || (() => {});   // told the Claude account now in use (server.js: the board's own env; review 2026-12-10)
     // The platform whose link rules apply, injectable so the Windows copy path and the macOS
     // symlink path are both testable on either (2026-12-15). Sign-in is never touched on either:
     // Windows keeps it in the profile's .credentials.json, macOS in the Keychain.
-    this.platform = o.platform || process.platform;   // told the Claude account now in use (server.js: the board's own env; review 2026-12-10)
+    this.platform = o.platform || process.platform;
     this.state = this._load();
     // The board starting is one of the two sync moments (2026-12-15): copies made where a link could
     // not be (Windows) catch up with whichever side changed since, and profiles made before
@@ -405,7 +405,10 @@ class Accounts {
     const a = { id, name, plan: String(plan || '').trim().slice(0, 20) };
     const made = this._makeProfile(id);
     this.state.accounts.push(a);
-    this.sharedSync = this.syncShared(id, true);   // the MCP section too, from the start; seeded: the profile as just made is the baseline (2026-12-15)
+    // the MCP section too, from the start; seeded: the profile as just made is the baseline
+    // (2026-12-15). Other accounts' results stand: adding an account must not make a conflict
+    // notice in settings vanish until the next full sync (review 2026-12-15).
+    this.sharedSync = (this.sharedSync || []).filter((r) => r.id !== id).concat(this.syncShared(id, true));
     // a new account joins the relay queue at the end, as it joined the account queue in 0.61; taking it out
     // again is the editor's business
     if (!this.state.queue.some((x) => x.id === RQ.itemId('claude', id))) this.state.queue.push(RQ.normalizeItem({ provider: 'claude', accountId: id, label: name }, this.queue()));
@@ -420,6 +423,7 @@ class Accounts {
     if (this.state.accounts.length === n) return { ok: false, error: '沒有這個帳號' };
     this.state.queue = this.state.queue.filter((x) => x.id !== RQ.itemId('claude', id));
     if (this.state.current === id) this.state.current = DEFAULT_ID;   // the queue sits elsewhere (Codex): Claude falls back to the default account
+    this.sharedSync = (this.sharedSync || []).filter((r) => r.id !== id);   // its notices go with it
     delete this.state.sharedBase[id];   // its sync fingerprints go with it; the folder and sign-in stay
     delete this.state.sharedInvalid[id];
     this._save();   // the profile folder is left on disk: removing from the queue is not deleting a sign-in
@@ -481,7 +485,7 @@ class Accounts {
   // changed is a conflict that overwrites neither, however far apart the edits were, and a file deleted
   // on one side is deleted on the other instead of coming back. With no fingerprint yet (a profile from
   // before this), differing copies are a conflict too: which side is newer is not evidence of which one
-  // the user meant. Overwriting or deleting a file first leaves its old content in <name>.bak. A
+  // the user meant. Overwriting or deleting a file first leaves its old content in a timestamped <name>.bak-… backup. A
   // settings.json that does not parse never propagates over a good one. Sign-in data is in neither
   // settings.json nor CLAUDE.md, and .claude.json is touched only in its mcpServers section.
   // -> [{id, name, how: 'link'|'to-profile'|'to-default'|'deleted-profile'|'deleted-default'|'mcp'|
@@ -497,14 +501,27 @@ class Accounts {
         try { const r = fn(); if (r && r !== 'same') out.push({ id: a.id, name, how: r }); }
         catch (e) { out.push({ id: a.id, name, how: 'failed' }); }
       };
+      // A profile folder that is gone altogether, or both copied files gone at once, is not the
+      // user deleting their settings one by one (review 2026-12-15: the folder was rebuilt empty
+      // below and "no files" then read as a deletion that propagated back and deleted the
+      // default account's files, every other account's too). The baseline for what is missing
+      // is reset to "not there", so the default account's copies fill the gap instead; deleting
+      // one file on its own still propagates as a deletion.
+      const profDir = this.profileDir(a.id);
+      const folderGone = !fs.existsSync(profDir);
+      const bothGone = SHARED_FILES.every((f) => !fs.existsSync(path.join(profDir, f)));
+      if (folderGone || bothGone) {
+        for (const f of SHARED_FILES) this._setBase(a.id, f, null);
+        if (folderGone) for (const k of Object.keys(this.state.sharedBase[a.id] || {})) if (k.startsWith('output-styles/')) this._setBase(a.id, k, null);
+      }
       // Missing links are made, but a copied file is not re-copied here: that would resurrect one
       // the user deleted under the profile before _syncFile can see the deletion (2026-12-15).
       try {
         // A copied file (or the output-styles folder) with a remembered fingerprint is not re-linked
         // or re-copied here: its absence may be a deletion _syncFile has to judge first.
         const known = this.state.sharedBase[a.id] || {};
-        const skip = new Set(SHARED_FILES.filter((f) => f in known));
-        if (Object.keys(known).some((k) => k.startsWith('output-styles/'))) skip.add('output-styles');
+        const skip = new Set(folderGone || bothGone ? [] : SHARED_FILES.filter((f) => f in known));
+        if (!folderGone && Object.keys(known).some((k) => k.startsWith('output-styles/'))) skip.add('output-styles');
         for (const m of this._makeProfile(a.id, { copyFiles: false, skip })) if (m.how === 'link') out.push({ id: a.id, name: m.name, how: 'link' });
       } catch (e) { out.push({ id: a.id, name: '', how: 'failed' }); }
       for (const f of SHARED_FILES) item(f, () => this._syncFile(a.id, f, path.join(this.defaultDir(), f), path.join(this.profileDir(a.id), f), seed));
@@ -532,8 +549,8 @@ class Accounts {
       else if (r.how === 'mcp') lines.push('「' + nameOf(r.id) + '」的 MCP 伺服器已同步');
       else if (r.how === 'to-profile') lines.push('「' + nameOf(r.id) + '」的 ' + r.name + ' 已同步過去');
       else if (r.how === 'to-default') lines.push('預設帳號的 ' + r.name + ' 已同步「' + nameOf(r.id) + '」那份回來');
-      else if (r.how === 'deleted-profile') lines.push('「' + nameOf(r.id) + '」的 ' + r.name + ' 已跟著刪掉（刪之前有備份成 .bak）');
-      else if (r.how === 'deleted-default') lines.push('預設帳號的 ' + r.name + ' 已跟著刪掉（刪之前有備份成 .bak）');
+      else if (r.how === 'deleted-profile') lines.push('「' + nameOf(r.id) + '」的 ' + r.name + ' 已跟著刪掉（刪之前有備份）');
+      else if (r.how === 'deleted-default') lines.push('預設帳號的 ' + r.name + ' 已跟著刪掉（刪之前有備份）');
       else if (r.how === 'link') lines.push('「' + nameOf(r.id) + '」的 ' + r.name + ' 已共用（捷徑）');
     }
     if (!lines.length) lines.push(this.state.accounts.length
@@ -616,11 +633,17 @@ class Accounts {
     clearInvalid();
     return fromDef ? 'to-profile' : 'to-default';
   }
-  // the old content before an overwrite or a propagated deletion, beside the file (the repo's .bak
-  // convention); a backup that cannot be made stops the overwrite, never the other way round
+  // the old content before an overwrite or a propagated deletion, beside the file, timestamped
+  // (review 2026-12-15: a fixed <name>.bak overwrote a backup of the user's own with that name);
+  // a backup that cannot be made stops the overwrite, never the other way round
   _backup(file) {
     if (!fs.existsSync(file)) return;
-    fs.copyFileSync(file, file + '.bak');
+    const d = new Date(this.now()), p = (n) => String(n).padStart(2, '0');
+    const stamp = d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+    for (let n = 0; ; n++) {
+      try { fs.copyFileSync(file, file + '.bak-' + stamp + (n ? '-' + n : ''), fs.constants.COPYFILE_EXCL); return; }
+      catch (e) { if (e.code !== 'EEXIST') throw e; }
+    }
   }
   // atomic (tmp + rename, as _save does), the destination keeps the source's mtime, and a failure
   // leaves no tmp behind (review 2026-12-15: a locked destination left settings.json.tmp-… files)
@@ -666,7 +689,7 @@ class Accounts {
   // Only the top-level mcpServers section is carried over, merged: the default account's entry wins
   // a name clash, a server added under the profile alone is kept (so a deletion in the default
   // account does not propagate - keeping a server is recoverable, silently losing one is not).
-  // The profile file is backed up to .bak before it changes, written atomically, and an unreadable
+  // The profile file is backed up (timestamped) before it changes, written atomically, and an unreadable
   // file on either side is left exactly as it is and said. -> 'same'|'mcp'|'kept'|'invalid'
   _syncMcp(id) {
     const defFile = path.join(this.homeDir, '.claude.json');
@@ -682,12 +705,18 @@ class Accounts {
     const mine = prof && prof.mcpServers && typeof prof.mcpServers === 'object' && !Array.isArray(prof.mcpServers) ? prof.mcpServers : {};
     const merged = Object.assign({}, mine, servers);
     if (JSON.stringify(merged) === JSON.stringify(mine)) return 'same';
-    if (exists) { try { fs.copyFileSync(file, file + '.bak'); } catch (e) { return 'kept'; } }
+    if (exists) { try { this._backup(file); } catch (e) { return 'kept'; } }
     const next = Object.assign({}, prof || {}, { mcpServers: merged });
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = file + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
+    // The rewrite keeps the file's own permissions (review 2026-12-15, macOS: a fresh tmp file
+    // under the usual umask could let other users of the machine read the MCP keys in it); a
+    // file made here starts owner-only for the same reason.
+    let mode = 0o600;
+    if (exists) { try { mode = fs.statSync(file).mode & 0o777; } catch (e) {} }
     try {
-      fs.writeFileSync(tmp, JSON.stringify(next, null, 2));
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode });
+      try { fs.chmodSync(tmp, mode); } catch (e) {}   // writeFile's mode is still masked by umask
       fs.renameSync(tmp, file);
     } catch (e) {
       try { fs.unlinkSync(tmp); } catch (x) {}

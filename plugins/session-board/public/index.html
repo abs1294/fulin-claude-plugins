@@ -3907,7 +3907,8 @@ function swipeRow(e, key) {
   return e;
 }
 // A new account's shared files that could only be copied (a file link needs a privilege on Windows):
-// the copies are reconciled when the board starts and before a switch, newer wins (2026-12-15), so
+// the copies are reconciled three ways when the board starts, before a switch and at a health
+// check: only the side that changed since the last sync propagates (2026-12-15), so
 // that is what is said. shared: lib/accounts.js _makeProfile's list -> '' or the words to add
 const copiedNote = (shared) => { const c = (Array.isArray(shared) ? shared : []).filter((x) => x && x.how === 'copy').map((x) => x.name); return c.length ? '。' + c.join('、') + ' 在這台電腦做不出捷徑，是複製過去的；看板啟動、切帳號前和健檢時會同步，只有一個帳號改了才同步過去，兩個帳號都改了就不覆蓋、會在設定 →「帳號」說出來' : ''; };
 // saidAsk: the question up (sayAsk): [title, msg, acts], until one of its buttons is pressed

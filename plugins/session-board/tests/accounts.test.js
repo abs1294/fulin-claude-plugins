@@ -467,7 +467,7 @@ test('user-level MCP servers follow to the profile; the sign-in section is untou
   assert.deepStrictEqual(j.mcpServers.skillsmp.args, ['-y', 'skillsmp-mcp-server'], 'the default account\'s change wins its name');
   assert.ok(j.mcpServers.mine, 'a server added under the profile alone is kept');
   assert.ok(j.mcpServers.playwright, 'a deletion in the default account does not propagate');
-  assert.ok(fs.existsSync(file + '.bak'), 'the profile file was backed up before it changed');
+  assert.ok(fs.readdirSync(path.dirname(file)).some((n) => n.startsWith('.claude.json.bak-')), 'the profile file was backed up (timestamped) before it changed');
   // an unreadable profile file is left exactly as it is
   fs.writeFileSync(file, '{ not json');
   const report = acc.syncShared();
@@ -535,7 +535,8 @@ test('both sides changed hours apart: a conflict, neither overwritten, the old c
   fs.writeFileSync(prof, '{"hooks":{"a":1},"outputStyle":"Fulin"}');
   acc.syncShared();
   assert.strictEqual(fs.readFileSync(def, 'utf8'), '{"hooks":{"a":1},"outputStyle":"Fulin"}');
-  assert.strictEqual(fs.readFileSync(def + '.bak', 'utf8'), '{"hooks":{"a":1}}', 'the overwritten side was backed up first');
+  const bak = fs.readdirSync(path.dirname(def)).find((n) => n.startsWith('settings.json.bak-'));
+  assert.strictEqual(fs.readFileSync(path.join(path.dirname(def), bak), 'utf8'), '{"hooks":{"a":1}}', 'the overwritten side was backed up first');
 });
 
 test('two profiles changed differently: the second conflicts instead of overwriting the first (review 2026-12-15)', () => {
@@ -595,7 +596,7 @@ test('a deleted copied file stays deleted, either side (review 2026-12-15)', () 
   acc.syncShared();
   assert.strictEqual(fs.existsSync(def), false, 'not resurrected from the profile');
   assert.strictEqual(fs.existsSync(prof), false, 'the deletion propagated');
-  assert.ok(fs.existsSync(prof + '.bak'), 'backed up before the propagated deletion');
+  assert.ok(fs.readdirSync(path.dirname(prof)).some((n) => n.startsWith('CLAUDE.md.bak-')), 'backed up before the propagated deletion');
   // and from the profile side, once it exists again on both
   fs.writeFileSync(def, '# back');
   acc.syncShared();
@@ -616,4 +617,69 @@ test('one file failing does not stop the MCP sync, and leaves no tmp behind (rev
   assert.ok(JSON.parse(fs.readFileSync(path.join(acc.profileDir(id), '.claude.json'), 'utf8')).mcpServers.skillsmp, 'MCP still synced');
   const leftovers = fs.readdirSync(acc.profileDir(id)).filter((n) => n.includes('.tmp-'));
   assert.deepStrictEqual(leftovers, [], 'no tmp files left behind');
+});
+
+test('a missing profile folder is restored from the default account, never read as a deletion (review 2026-12-15)', () => {
+  const { acc, home, data } = setup();
+  const a = acc.add('公司', '').account.id, b = acc.add('家裡', '').account.id;
+  for (const id of [a, b]) { asCopy(acc, id, 'settings.json'); asCopy(acc, id, 'CLAUDE.md'); }
+  fs.rmSync(acc.profileDir(a), { recursive: true, force: true });   // the whole folder, by hand
+  const again = new Accounts(path.join(data, 'accounts.json'), { homeDir: home, dataDir: data, quotaOf: () => quota(null) });   // board restart
+  assert.strictEqual(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'), '{}', 'the default settings stand');
+  assert.strictEqual(fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8'), '# mine', 'the default CLAUDE.md stands');
+  assert.strictEqual(fs.readFileSync(path.join(again.profileDir(a), 'CLAUDE.md'), 'utf8'), '# mine', 'the missing profile was filled back in');
+  assert.strictEqual(fs.readFileSync(path.join(again.profileDir(b), 'CLAUDE.md'), 'utf8'), '# mine', 'the other account was not deleted along with it');
+});
+
+test('both copied files gone at once under a profile: restored, not propagated back (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const profS = asCopy(acc, id, 'settings.json'), profM = asCopy(acc, id, 'CLAUDE.md');
+  fs.rmSync(profS); fs.rmSync(profM);
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8'), '# mine', 'the default side was not deleted');
+  assert.strictEqual(fs.readFileSync(profM, 'utf8'), '# mine', 'and the profile got its copies back');
+  // one file alone is still a deletion that propagates (as a copy again: the restore may
+  // have brought the link back, and removing a link is not deleting the file)
+  asCopy(acc, id, 'CLAUDE.md');
+  fs.rmSync(profM);
+  acc.syncShared();
+  assert.strictEqual(fs.existsSync(path.join(home, '.claude', 'CLAUDE.md')), false, 'a single deletion still propagates');
+});
+
+test('backups are timestamped and never overwrite a .bak of the user\'s own (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'CLAUDE.md'), def = path.join(home, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(def + '.bak', '# my own backup');
+  fs.writeFileSync(prof, '# profile edit');
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def + '.bak', 'utf8'), '# my own backup', 'the user\'s own .bak stands');
+  const bak = fs.readdirSync(path.dirname(def)).find((n) => /^CLAUDE\.md\.bak-\d{8}-\d{6}/.test(n));
+  assert.ok(bak, 'a timestamped backup was left beside it');
+  assert.strictEqual(fs.readFileSync(path.join(path.dirname(def), bak), 'utf8'), '# mine');
+});
+
+test('the MCP rewrite keeps the profile .claude.json permissions (review 2026-12-15)', { skip: process.platform === 'win32' && 'POSIX modes only' }, () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const file = path.join(acc.profileDir(id), '.claude.json');
+  fs.writeFileSync(file, JSON.stringify({ oauthAccount: { accountUuid: 'profile-uuid' } }), { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { skillsmp: { command: 'npx', env: { KEY: 'secret' } } } }));
+  acc.syncShared();
+  assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.skillsmp, 'MCP synced');
+  assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600, 'still owner-only after the rewrite');
+});
+
+test('adding an account does not make another account\'s conflict notice vanish (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'CLAUDE.md'), def = path.join(home, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(def, '# default edit');
+  fs.writeFileSync(prof, '# profile edit');
+  acc.sharedSync = acc.syncShared();
+  assert.ok(acc.sharedSync.some((r) => r.id === id && r.how === 'conflict'));
+  acc.add('家裡', '');
+  assert.ok(acc.sharedSync.some((r) => r.id === id && r.how === 'conflict'), 'the conflict is still said in settings');
 });
