@@ -1,7 +1,7 @@
 'use strict';
 // The side limits colored by pace (2026-12-04, a coworker's idea: two days of seven gone and 88% used should be red):
-// warm once the share used passes the share of the period gone, hot 20 points past it or more; 70% / 90% used as before;
-// the worse one. The page's own functions, taken out of public/index.html and run here.
+// warm once the share used passes the share of the period gone, hot 20 points past it or more;
+// pace alone (2026-12-15: no 70% / 90% used thresholds). The page's own functions, taken out of public/index.html and run here.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs'), path = require('path');
@@ -28,7 +28,7 @@ test('the share of the period gone, from when it resets', () => {
   assert.strictEqual(quotaTimePct({ resetsAt: now + DAY }, undefined), null);
 });
 
-test('used faster than time: warm, 20 points past it or more: hot - or by the share used, the worse one', () => {
+test('used faster than time: warm, 20 points past it or more: hot - pace alone, however high the share', () => {
   assert.strictEqual(quotaHeat(88, 29), 'hot');     // the coworker's case
   assert.strictEqual(quotaHeat(49, 29), 'hot');     // 20 ahead
   assert.strictEqual(quotaHeat(48, 29), 'warm');    // 19 ahead
@@ -38,16 +38,17 @@ test('used faster than time: warm, 20 points past it or more: hot - or by the sh
   // near a line, judged on the share as it is (review 2026-12-04: rounded first, 40% with 20.33% gone was hot)
   assert.strictEqual(quotaHeat(40, 20.33), 'warm');
   assert.strictEqual(quotaHeat(30, 29.6), 'warm');
-  assert.strictEqual(quotaHeat(75, 99), 'warm');    // by its share, as before
-  assert.strictEqual(quotaHeat(95, 99), 'hot');
-  assert.strictEqual(quotaHeat(50, null), '');      // not counting down: by its share alone
-  assert.strictEqual(quotaHeat(72, null), 'warm');
+  assert.strictEqual(quotaHeat(75, 99), '');        // high share, time further gone: no color
+  assert.strictEqual(quotaHeat(95, 99), '');
+  assert.strictEqual(quotaHeat(95, 96), '');
+  assert.strictEqual(quotaHeat(50, null), '');      // not counting down: no pace to judge
+  assert.strictEqual(quotaHeat(95, null), '');
 });
 
-test('under a tenth of the period gone: by the share used alone (asked 2026-12-04: 加寬限)', () => {
+test('under a tenth of the period gone: not judged yet (asked 2026-12-04: 加寬限)', () => {
   assert.strictEqual(quotaHeat(30, 6.7), '');       // 20 minutes into 5 hours, 30% used: not yet judged by time
   assert.strictEqual(quotaHeat(40, 9.99), '');
-  assert.strictEqual(quotaHeat(75, 5), 'warm');     // by its share, as before
+  assert.strictEqual(quotaHeat(75, 5), '');         // grace: even 75% used is not judged yet
   assert.strictEqual(quotaHeat(30, 10), 'hot');     // a tenth gone: judged by time (20 ahead)
   assert.strictEqual(quotaHeat(15, 10), 'warm');
 });
