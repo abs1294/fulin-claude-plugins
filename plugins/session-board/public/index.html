@@ -13735,7 +13735,7 @@ async function openPeek(f) {
   };
   try {
     if (f.kind === 'dir') return note(REMOTE ? '這是看板那台電腦上的一個資料夾，從這台裝置不能打開。' : '這是一個資料夾。按上面的「在檔案總管開啟」。');
-    if (f.kind === 'other') return note(REMOTE ? '這種檔案不能在這裡預覽。可以按上面的「下載」。' : '這種檔案不能在這裡預覽。可以按上面的按鈕在檔案總管找到它。');
+    if (f.kind === 'other') return note(REMOTE ? '這種檔案不能在這裡預覽。可以按上面的「下載」。' : f.canOpen ? '這種檔案不能在這裡預覽。可以按上面的「用預設程式開啟」，或在檔案總管找到它。' : '這種檔案不能在這裡預覽。為了安全，看板不直接開啟這種檔案；可以按上面的按鈕在檔案總管找到它。');
     body.textContent = ''; const wait = ldBox(f.kind === 'office' ? '開啟中…' : '讀取中…'); body.append(wait);
     // said only when it is so: converted already, it is being sent here; not yet, Office is at work on it (2026-11-23: the
     // words said "converting" every time)
