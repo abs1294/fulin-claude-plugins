@@ -467,7 +467,7 @@ test('user-level MCP servers follow to the profile; the sign-in section is untou
   assert.deepStrictEqual(j.mcpServers.skillsmp.args, ['-y', 'skillsmp-mcp-server'], 'the default account\'s change wins its name');
   assert.ok(j.mcpServers.mine, 'a server added under the profile alone is kept');
   assert.ok(j.mcpServers.playwright, 'a deletion in the default account does not propagate');
-  assert.ok(fs.readdirSync(path.dirname(file)).some((n) => n.startsWith('.claude.json.bak-')), 'the profile file was backed up (timestamped) before it changed');
+  assert.ok(fs.readdirSync(path.dirname(file)).some((n) => n.startsWith('.claude.json.bak-board-')), 'the profile file was backed up (timestamped) before it changed');
   // an unreadable profile file is left exactly as it is
   fs.writeFileSync(file, '{ not json');
   const report = acc.syncShared();
@@ -535,7 +535,7 @@ test('both sides changed hours apart: a conflict, neither overwritten, the old c
   fs.writeFileSync(prof, '{"hooks":{"a":1},"outputStyle":"Fulin"}');
   acc.syncShared();
   assert.strictEqual(fs.readFileSync(def, 'utf8'), '{"hooks":{"a":1},"outputStyle":"Fulin"}');
-  const bak = fs.readdirSync(path.dirname(def)).find((n) => n.startsWith('settings.json.bak-'));
+  const bak = fs.readdirSync(path.dirname(def)).find((n) => n.startsWith('settings.json.bak-board-'));
   assert.strictEqual(fs.readFileSync(path.join(path.dirname(def), bak), 'utf8'), '{"hooks":{"a":1}}', 'the overwritten side was backed up first');
 });
 
@@ -596,7 +596,7 @@ test('a deleted copied file stays deleted, either side (review 2026-12-15)', () 
   acc.syncShared();
   assert.strictEqual(fs.existsSync(def), false, 'not resurrected from the profile');
   assert.strictEqual(fs.existsSync(prof), false, 'the deletion propagated');
-  assert.ok(fs.readdirSync(path.dirname(prof)).some((n) => n.startsWith('CLAUDE.md.bak-')), 'backed up before the propagated deletion');
+  assert.ok(fs.readdirSync(path.dirname(prof)).some((n) => n.startsWith('CLAUDE.md.bak-board-')), 'backed up before the propagated deletion');
   // and from the profile side, once it exists again on both
   fs.writeFileSync(def, '# back');
   acc.syncShared();
@@ -674,16 +674,18 @@ test('board-made sync backups are pruned to the newest 10 within 30 days, the us
     const d = new Date(Date.now() - daysAgo * 86400000), p = (n) => String(n).padStart(2, '0');
     return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(sec);
   };
-  for (let i = 0; i < 12; i++) fs.writeFileSync(def + '.bak-' + stamp(1, i), '# recent ' + i);
-  fs.writeFileSync(def + '.bak-' + stamp(31, 0), '# old');
+  for (let i = 0; i < 12; i++) fs.writeFileSync(def + '.bak-board-' + stamp(1, i), '# recent ' + i);
+  fs.writeFileSync(def + '.bak-board-' + stamp(31, 0), '# old');
+  fs.writeFileSync(def + '.bak-20260830-003612', '# my own old timestamped backup');
   fs.writeFileSync(def + '.bak', '# my own backup');
   fs.writeFileSync(def + '.bak-mine', '# also mine');
   acc.syncShared();
   const left = fs.readdirSync(dir).filter((n) => n.startsWith('CLAUDE.md.bak'));
-  assert.strictEqual(left.filter((n) => /^CLAUDE\.md\.bak-\d{8}-\d{6}/.test(n)).length, 10, 'only the newest 10 board backups stay');
+  assert.strictEqual(left.filter((n) => /^CLAUDE\.md\.bak-board-\d{8}-\d{6}/.test(n)).length, 10, 'only the newest 10 board backups stay');
   assert.ok(!left.some((n) => fs.readFileSync(path.join(dir, n), 'utf8') === '# old'), 'the one past 30 days went');
   assert.strictEqual(fs.readFileSync(def + '.bak', 'utf8'), '# my own backup', 'the user\'s own .bak stands');
   assert.strictEqual(fs.readFileSync(def + '.bak-mine', 'utf8'), '# also mine', 'a non-timestamp suffix is not ours to delete');
+  assert.strictEqual(fs.readFileSync(def + '.bak-20260830-003612', 'utf8'), '# my own old timestamped backup', 'an old-format .bak-<stamp> of the user\'s own is never pruned (review 2026-12-15)');
 });
 
 test('backups are timestamped and never overwrite a .bak of the user\'s own (review 2026-12-15)', () => {
@@ -694,8 +696,8 @@ test('backups are timestamped and never overwrite a .bak of the user\'s own (rev
   fs.writeFileSync(prof, '# profile edit');
   acc.syncShared();
   assert.strictEqual(fs.readFileSync(def + '.bak', 'utf8'), '# my own backup', 'the user\'s own .bak stands');
-  const bak = fs.readdirSync(path.dirname(def)).find((n) => /^CLAUDE\.md\.bak-\d{8}-\d{6}/.test(n));
-  assert.ok(bak, 'a timestamped backup was left beside it');
+  const bak = fs.readdirSync(path.dirname(def)).find((n) => /^CLAUDE\.md\.bak-board-\d{8}-\d{6}/.test(n));
+  assert.ok(bak, 'a board-named backup was left beside it');
   assert.strictEqual(fs.readFileSync(path.join(path.dirname(def), bak), 'utf8'), '# mine');
 });
 
@@ -723,7 +725,7 @@ test('adding an account does not make another account\'s conflict notice vanish 
   assert.ok(acc.sharedSync.some((r) => r.id === id && r.how === 'conflict'), 'the conflict is still said in settings');
 });
 
-test('a duplicate mark comes off by itself: terminal sign-in, removing the other, taking it out of the queue (2026-12-15)', () => {
+test('a duplicate mark comes off by itself on a terminal sign-in; out of the queue it unblocks but is kept (2026-12-15)', () => {
   const { acc } = setup();
   const a = acc.add('公司', '').account, b = acc.add('家裡', '').account;
   acc.noteSignIn(b.id, 'home@x.test', 'Pro');
@@ -735,14 +737,23 @@ test('a duplicate mark comes off by itself: terminal sign-in, removing the other
   assert.strictEqual(acc.recheckSame({ default: { loggedIn: true, email: 'me@x.test' }, [a.id]: { loggedIn: true, email: 'work@x.test', plan: 'Max 5x' }, [b.id]: { loggedIn: true, email: 'home@x.test' } }), true);
   const aa = acc.queue().find((x) => x.id === a.id);
   assert.strictEqual(aa.sameAs, ''); assert.strictEqual(aa.email, 'work@x.test'); assert.strictEqual(aa.plan, 'Max 5x');
-  // removing the duplicated account clears the mark
+  // taking the duplicated account out of the queue unblocks the row, but the mark stays:
+  // putting it back blocks again (review 2026-12-15: clearing it let both rows relay)
+  signIn(acc, a.id); signIn(acc, b.id);
   acc.noteSame(a.id, '家裡');
-  assert.strictEqual(acc.remove(b.id).ok, true);
-  assert.strictEqual(acc.queue().find((x) => x.id === a.id).sameAs, '');
-  // taking the duplicated account out of the queue clears it too
-  const c = acc.add('備用', '').account;
-  acc.noteSame(a.id, '備用');
+  assert.strictEqual(acc.signedIn(a.id), false, 'blocked while the duplicated account is queued');
   acc.setQueue([{ provider: 'claude', accountId: 'default' }, { provider: 'claude', accountId: a.id }]);
-  assert.strictEqual(acc.queue().find((x) => x.id === a.id).sameAs, '');
-  assert.ok(c.id);
+  assert.strictEqual(acc.queue().find((x) => x.id === a.id).sameAs, '家裡', 'the mark is kept');
+  assert.strictEqual(acc.signedIn(a.id), true, 'usable while the duplicated account is out of the queue');
+  acc.setQueue([{ provider: 'claude', accountId: 'default' }, { provider: 'claude', accountId: a.id }, { provider: 'claude', accountId: b.id }]);
+  assert.strictEqual(acc.signedIn(a.id), false, 'blocked again once it is back in the queue');
+  assert.strictEqual(acc.availability({ provider: 'claude', accountId: a.id }).usable, false);
+  // recheckSame marks a duplicate back even if the mark was lost (an older build cleared it)
+  acc.queue().find((x) => x.id === a.id).sameAs = '';
+  acc.state.accounts.find((x) => x.id === a.id).sameAs = '';
+  assert.strictEqual(acc.recheckSame({ default: { loggedIn: true, email: 'me@x.test' }, [a.id]: { loggedIn: true, email: 'home@x.test' }, [b.id]: { loggedIn: true, email: 'home@x.test' } }), true);
+  assert.strictEqual(acc.signedIn(a.id), false, 'marked again, still blocked');
+  // removing the duplicated account: the mark stays but blocks nothing
+  assert.strictEqual(acc.remove(b.id).ok, true);
+  assert.strictEqual(acc.signedIn(a.id), true, 'usable once the duplicated account is gone');
 });

@@ -6445,14 +6445,14 @@ async function drawSettings() {
         l.append(cb, t); box.append(l);
       }
       // signed in: what Claude Code itself says (who, lib/whoami.js) when known, else the board's own look at the folder
-      const signed = (a) => !a.sameAs && (a.who ? !!a.who.loggedIn : !!a.signedIn);   /* sameAs: signed in as an account already here (2026-12-15) */
+      const signed = (a) => !a.duplicateBlocked && (a.who ? !!a.who.loggedIn : !!a.signedIn);   /* duplicateBlocked: sameAs, and that account is in the queue too (2026-12-15) */
       for (const a of d.accounts || []) {
         const row = el('div', 'auth-row'), t = el('div', 'ar-t');
         const ws = [a.quota.fiveHour, a.quota.sevenDay].filter(Boolean);
         const ax = el('div', 'ar-x'); const am = el('span', '', a.current ? '● ' : '○ '); am.setAttribute('aria-hidden', 'true');   /* (the dot is for the eye; 目前 is said in words - 2026-12-11) */
         ax.append(am, a.name + (a.plan ? ' · ' + a.plan : '') + (a.current ? '（目前）' : ''));
         t.append(ax,
-          el('div', 'hint', signed(a) ? (ws.length ? '額度已用 ' + Math.max(...ws.map((w) => w.pct)) + '%' : '已登入，額度還沒查到') : a.sameAs ? '跟「' + a.sameAs + '」是同一個帳號，不會接力到這裡；按「登入」換成另一個帳號' : '還沒登入'));
+          el('div', 'hint', signed(a) ? (ws.length ? '額度已用 ' + Math.max(...ws.map((w) => w.pct)) + '%' : '已登入，額度還沒查到') : a.duplicateBlocked ? '跟「' + a.sameAs + '」是同一個帳號，不會接力到這裡；按「登入」換成另一個帳號' : '還沒登入'));
         { const wl = whoLine(a.who, ax.textContent); if (wl) t.insertBefore(wl, t.children[1]); }   /* which account this is, under its name (2026-12-14) */
         row.append(t);
         if (!signed(a) && a.id !== 'default') {
@@ -14803,7 +14803,7 @@ function acctTable(d, cur, mo) {
     return r;
   };
   rows.forEach(({ a, usage }, i) => {
-    const state = a.current ? '（目前）' : a.sameAs ? '（跟「' + a.sameAs + '」重複）' : !a.signedIn ? '（未登入）' : a.usedUp ? '（額度用完）' : '';
+    const state = a.current ? '（目前）' : a.duplicateBlocked ? '（跟「' + a.sameAs + '」重複）' : !a.signedIn ? '（未登入）' : a.usedUp ? '（額度用完）' : '';
     const name = (i + 1) + '. ' + a.name + (a.plan ? ' · ' + a.plan : '') + state;
     t.append(row(name, a, usage, name));
   });
