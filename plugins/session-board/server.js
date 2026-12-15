@@ -1266,7 +1266,8 @@ function createServer(token, port, deps = {}) {
   // accounts: the Claude registry (war room, settings); queue/sources/currentItem: the unified relay queue
   // the user assembled (2026-12-11), with availability and the relay preview worked out server-side
   const accountsView = () => ({ accounts: accounts.view(), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob: relayJobView(),
-    queue: accounts.queueView(), sources: accounts.sourcesView(), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider() });
+    queue: accounts.queueView(), sources: accounts.sourcesView(), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider(),
+    sharedSync: accounts.sharedSync || [] });   // copied settings/MCP reconciled at start and before a switch; conflicts are said in settings (2026-12-15)
 
   // ── schedules: what the runner needs from the board ──
   // The mode a session runs in, from the end of its transcript ("bypassPermissions", "auto", …).

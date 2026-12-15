@@ -232,7 +232,7 @@ test('a new account: the shared files only copied are said (a copy does not foll
   const a = page.indexOf('const copiedNote'), b = page.indexOf('\n', a);
   assert.ok(a > 0, 'copiedNote is in the page');
   const g = {}; vm.createContext(g); vm.runInContext(page.slice(a, b) + ';this.copiedNote = copiedNote;', g);
-  assert.strictEqual(g.copiedNote([{ name: 'projects', how: 'link' }, { name: 'settings.json', how: 'copy' }, { name: 'CLAUDE.md', how: 'copy' }]), '。settings.json、CLAUDE.md 是複製過去的，之後改預設帳號的這些設定，這個帳號不會跟著變');
+  assert.strictEqual(g.copiedNote([{ name: 'projects', how: 'link' }, { name: 'settings.json', how: 'copy' }, { name: 'CLAUDE.md', how: 'copy' }]), '。settings.json、CLAUDE.md 在這台電腦做不出捷徑，是複製過去的；看板啟動和切帳號前會把比較新的那份同步過去，兩邊同時改了就不覆蓋、會在設定 →「帳號」說出來');
   assert.strictEqual(g.copiedNote([{ name: 'projects', how: 'link' }]), '', 'all linked: nothing said');
   assert.strictEqual(g.copiedNote(undefined), '');
   assert.ok(page.includes('copiedNote(x.data && x.data.shared)'), 'said when an account is added');

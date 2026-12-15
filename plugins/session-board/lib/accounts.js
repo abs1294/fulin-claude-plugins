@@ -8,10 +8,14 @@
 //
 // Shared with the default profile, by link, so a conversation can be resumed under another account and the
 // setup is the same everywhere: projects/ (the transcripts), sessions/ (the live registry), settings.json,
-// CLAUDE.md, skills/, agents/, commands/, plugins/. NOT shared: .credentials.json and .claude.json (the
-// sign-in itself, and what Claude Code keeps per account). A link that cannot be made (Windows file links
-// need a privilege) falls back to a copy for files, and is reported, so the page can say the copy will not
-// follow later changes.
+// CLAUDE.md, skills/, agents/, commands/, plugins/, output-styles/ (2026-12-15: left out before, so a
+// profile whose settings named a style had no style file to load). NOT shared: .credentials.json and
+// .claude.json (the sign-in itself, and what Claude Code keeps per account) - except the user-level
+// mcpServers section of .claude.json, synced into each profile below, because MCP servers are setup, not
+// sign-in, and a profile without them silently loses tools (2026-12-15, measured on the user's machine).
+// A link that cannot be made (Windows file links need a privilege) falls back to a copy for files; a copy
+// is not a snapshot any more: syncShared() runs when the board starts and before a switch, and the newer
+// copy wins either way (2026-12-15).
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -27,7 +31,7 @@ const RQ = require('./relayqueue');   // the unified relay queue model (2026-12-
 // it; a hand-typed CLAUDE_CONFIG_DIR in another case is a different key, and its usage shows as unknown.
 const acctKeyOf = (dir) => crypto.createHash('md5').update(path.resolve(String(dir || ''))).digest('base64').slice(0, 12);
 
-const SHARED_DIRS = ['projects', 'sessions', 'skills', 'agents', 'commands', 'plugins'];
+const SHARED_DIRS = ['projects', 'sessions', 'skills', 'agents', 'commands', 'plugins', 'output-styles'];
 const SHARED_FILES = ['settings.json', 'CLAUDE.md'];
 const DEFAULT_ID = 'default';
 const idOk = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
@@ -48,6 +52,11 @@ class Accounts {
     this.copilotInstalled = o.copilotInstalled || (() => false);
     this.onSwitch = o.onSwitch || (() => {});   // told the Claude account now in use (server.js: the board's own env; review 2026-12-10)
     this.state = this._load();
+    // The board starting is one of the two sync moments (2026-12-15): copies made where a link could
+    // not be (Windows) catch up with whichever side changed since, and profiles made before
+    // output-styles joined SHARED_DIRS get it linked in. Never fatal: a sync that fails leaves the
+    // files as they were and is reported in sharedSync, not thrown into the board's start.
+    this.sharedSync = this.syncShared();
   }
   _load() {
     let j = null;
@@ -184,6 +193,10 @@ class Accounts {
     if (item.provider === 'codex' && !av.usable) return { ok: false, error: '這台電腦還沒裝 Codex CLI，裝好登入後再切' };
     if (item.provider === 'copilot' && !av.usable) return { ok: false, error: '這台電腦還沒裝 Copilot CLI，裝好登入後再切' };
     if (item.provider === 'claude' && !av.signedIn) return { ok: false, error: '「' + item.label + '」還沒登入：先在終端機跑登入指令' };
+    // Before the switch lands (2026-12-15): copied settings/CLAUDE.md and the MCP section catch up,
+    // so the next message under the new account runs with the same setup. Both ways - a change made
+    // under the profile being left reaches the default account too. A failure never blocks the switch.
+    this.sharedSync = this.syncShared();
     const from = this.state.currentItem;
     this.state.currentItem = item.id;
     this.state.exhausted = null; this.state.snoozedExhausted = '';   // moved on: the old item's used-up report is spent
@@ -379,6 +392,7 @@ class Accounts {
     const a = { id, name, plan: String(plan || '').trim().slice(0, 20) };
     const made = this._makeProfile(id);
     this.state.accounts.push(a);
+    this.sharedSync = this.syncShared(id);   // the MCP section too, from the start (2026-12-15)
     // a new account joins the relay queue at the end, as it joined the account queue in 0.61; taking it out
     // again is the editor's business
     if (!this.state.queue.some((x) => x.id === RQ.itemId('claude', id))) this.state.queue.push(RQ.normalizeItem({ provider: 'claude', accountId: id, label: name }, this.queue()));
@@ -434,6 +448,106 @@ class Accounts {
     for (const d of SHARED_DIRS) link(d, true);
     for (const f of SHARED_FILES) link(f, false);
     return out;
+  }
+  // ── keeping the copies in step (2026-12-15) ──
+  // Where a link could not be made (Windows file links need a privilege), settings.json and CLAUDE.md
+  // are copies. They used to be the snapshot from the day the account was added: plugins toggled,
+  // hooks or the output style changed under one account never reached the other. syncShared runs when
+  // the board starts and before a switch, for every profile (or one): missing links are made (a
+  // profile from before output-styles was shared gets it), copies are reconciled newer-wins either
+  // way, and the user-level MCP servers are carried into the profile's .claude.json.
+  // Newer-wins by mtime, with a guard: mtimes are only as honest as the last writer, so two copies
+  // that differ but were written within two seconds of each other are a conflict, not a race to win -
+  // neither is overwritten and the report says so. A copy written by the sync keeps the source's
+  // mtime, so the next sync sees them equal instead of flip-flopping. Sign-in data is in neither
+  // settings.json nor CLAUDE.md, and .claude.json is touched only in its mcpServers section.
+  // -> [{id, name, how: 'link'|'to-profile'|'to-default'|'mcp'|'conflict'|'kept'|'failed'}]
+  syncShared(onlyId) {
+    const out = [];
+    for (const a of this.state.accounts) {
+      if (onlyId && a.id !== onlyId) continue;
+      try {
+        for (const m of this._makeProfile(a.id)) if (m.how === 'link') out.push({ id: a.id, name: m.name, how: 'link' });
+        for (const f of SHARED_FILES) {
+          const r = this._syncPair(path.join(this.defaultDir(), f), path.join(this.profileDir(a.id), f));
+          if (r !== 'same') out.push({ id: a.id, name: f, how: r });
+        }
+        const styles = this._syncDirCopy(path.join(this.defaultDir(), 'output-styles'), path.join(this.profileDir(a.id), 'output-styles'));
+        if (styles) out.push({ id: a.id, name: 'output-styles', how: styles });
+        const mcp = this._syncMcp(a.id);
+        if (mcp !== 'same') out.push({ id: a.id, name: 'mcpServers', how: mcp });
+      } catch (e) { out.push({ id: a.id, name: '', how: 'failed' }); }
+    }
+    return out;
+  }
+  _isLink(p) { try { return fs.lstatSync(p).isSymbolicLink(); } catch (e) { return false; } }
+  // one file, two places: a link on either side already shares it. -> 'same'|'to-profile'|'to-default'|'conflict'
+  _syncPair(def, prof) {
+    if (this._isLink(def) || this._isLink(prof)) return 'same';
+    let ds = null, ps = null;
+    try { ds = fs.statSync(def); } catch (e) {}
+    try { ps = fs.statSync(prof); } catch (e) {}
+    if (!ds && !ps) return 'same';
+    if (ds && !ps) { this._copyKeepTime(def, prof, ds); return 'to-profile'; }
+    if (!ds && ps) { this._copyKeepTime(prof, def, ps); return 'to-default'; }
+    if (fs.readFileSync(def).equals(fs.readFileSync(prof))) return 'same';
+    const gap = ds.mtimeMs - ps.mtimeMs;
+    if (Math.abs(gap) <= 2000) return 'conflict';   // both changed at once, or a clock lied: keep both, say so
+    if (gap > 0) { this._copyKeepTime(def, prof, ds); return 'to-profile'; }
+    this._copyKeepTime(prof, def, ps); return 'to-default';
+  }
+  // atomic (tmp + rename, as _save does) and the destination keeps the source's mtime
+  _copyKeepTime(src, dst, st) {
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    const tmp = dst + '.tmp-' + process.pid;
+    fs.copyFileSync(src, tmp);
+    fs.renameSync(tmp, dst);
+    try { fs.utimesSync(dst, st.atime, st.mtime); } catch (e) {}
+  }
+  // output-styles where the junction could not be made and a real folder stands instead: reconcile
+  // file by file, newer wins. A linked folder needs nothing. -> '' | 'to-profile'|'to-default'|'conflict'
+  _syncDirCopy(def, prof) {
+    if (this._isLink(prof) || this._isLink(def)) return '';
+    let names;
+    try { names = fs.readdirSync(def); } catch (e) { names = []; }
+    try { for (const n of fs.readdirSync(prof)) if (!names.includes(n)) names.push(n); } catch (e) {}
+    let how = '';
+    for (const n of names) {
+      const d = path.join(def, n), p = path.join(prof, n);
+      let isDir = false;
+      try { isDir = fs.statSync(d).isDirectory(); } catch (e) { try { isDir = fs.statSync(p).isDirectory(); } catch (x) {} }
+      const r = isDir ? this._syncDirCopy(d, p) : this._syncPair(d, p);
+      if (r === 'conflict') how = 'conflict';
+      else if (r && r !== 'same' && how !== 'conflict') how = r;
+    }
+    return how;
+  }
+  // The user-level MCP servers live in .claude.json (the default account's is ~/.claude.json, a
+  // profile's is inside its folder), which is otherwise per-account sign-in state and never shared.
+  // Only the top-level mcpServers section is carried over, merged: the default account's entry wins
+  // a name clash, a server added under the profile alone is kept (so a deletion in the default
+  // account does not propagate - keeping a server is recoverable, silently losing one is not).
+  // The profile file is backed up to .bak before it changes, written atomically, and an unreadable
+  // profile file is left exactly as it is. -> 'same'|'mcp'|'kept'
+  _syncMcp(id) {
+    let def = null;
+    try { def = JSON.parse(fs.readFileSync(path.join(this.homeDir, '.claude.json'), 'utf8')); } catch (e) {}
+    const servers = def && def.mcpServers && typeof def.mcpServers === 'object' && !Array.isArray(def.mcpServers) ? def.mcpServers : null;
+    if (!servers || !Object.keys(servers).length) return 'same';
+    const file = path.join(this.profileDir(id), '.claude.json');
+    let prof = null, exists = false;
+    try { prof = JSON.parse(fs.readFileSync(file, 'utf8')); exists = true; } catch (e) { exists = fs.existsSync(file); }
+    if (exists && (!prof || typeof prof !== 'object' || Array.isArray(prof))) return 'kept';   // unreadable: never overwritten
+    const mine = prof && prof.mcpServers && typeof prof.mcpServers === 'object' && !Array.isArray(prof.mcpServers) ? prof.mcpServers : {};
+    const merged = Object.assign({}, mine, servers);
+    if (JSON.stringify(merged) === JSON.stringify(mine)) return 'same';
+    if (exists) { try { fs.copyFileSync(file, file + '.bak'); } catch (e) { return 'kept'; } }
+    const next = Object.assign({}, prof || {}, { mcpServers: merged });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = file + '.tmp-' + process.pid;
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2));
+    fs.renameSync(tmp, file);
+    return 'mcp';
   }
   noteRelay(entry) {
     this.state.relayLog.push(Object.assign({ at: this.now() }, entry));
