@@ -121,7 +121,13 @@ class AccountLogin {
   cancel(id, now) {   // now: the board is about to exit (lib/codexlogin.js killTree)
     const job = this.jobs.get(id);
     if (!job) return { ok: false, error: '沒有這個登入' };
-    if (job.state === 'waiting' || job.state === 'checking') { this._kill(job, now === true); this._end(job, 'cancelled', ''); }
+    if (job.state === 'waiting' || job.state === 'checking') {
+      // cancelled while who signed in is being checked (2026-12-15): the sign-in itself already
+      // finished, so the check still records what it finds (a duplicate mark, or the sign-in) -
+      // only the job's end is the cancel. A new account is not adopted either way.
+      if (job.state === 'checking') job.cancelled = true;
+      this._kill(job, now === true); this._end(job, 'cancelled', '');
+    }
     return { ok: true, job: this.view(id) };
   }
   _kill(job, now) {
@@ -132,22 +138,28 @@ class AccountLogin {
   }
   _fail(job, why) { if (job.state === 'waiting' || job.state === 'checking') this._end(job, 'failed', why); }
   _end(job, state, error) {
+    if (job.state !== 'waiting' && job.state !== 'checking') return;   // already ended (cancelled while checking): the record stands, the end does not change
     clearTimeout(job.timer);
     job.state = state; job.error = error || ''; job.endedAt = this.now();
     // nothing half-made left behind (a file still held by the sign-in just stopped: once more in a moment)
-    if (state !== 'done' && job.reserved && !this.accounts.discard(job.accountId)) { const t = setTimeout(() => this.accounts.sweepReserved(), 5000); if (t.unref) t.unref(); }
+    if (state !== 'done' && job.reserved && !this.accounts.discard(job.accountId)) {
+      // a file still held by the sign-in just stopped (Windows): swept again, more than once -
+      // one retry five seconds on left the folder behind when the hold lasted longer (2026-12-15)
+      for (const ms of [1000, 5000, 30000]) { const t = setTimeout(() => this.accounts.sweepReserved(), ms); if (t.unref) t.unref(); }
+    }
     if (state === 'done') { try { this.onSignedIn(job.dir); } catch (e) {} }
   }
   // signed in: who, on what plan - from Claude Code itself, in the same folder
   _check(job) {
     job.state = 'checking';
     this.status(job.dir).then((st) => {
-      if (job.state !== 'checking') return;
+      if (job.state !== 'checking' && !job.cancelled) return;
       if (!st || !st.loggedIn) return this._fail(job, '登入程式結束了，但這個帳號沒有登入');
       const email = String(st.email || '').trim(), plan = planWord(st.subscriptionType, st.planTier);
       return this._same(email, job.reserved ? '' : job.accountId).then((same) => {
-        if (job.state !== 'checking') return;
+        if (job.state !== 'checking' && !job.cancelled) return;
         if (job.reserved) {
+          if (job.cancelled) return;   // given up while checking: not adopted, folder already discarded
           if (same === 'default') return this._fail(job, '「' + email + '」就是預設帳號，沒有再加一次；要加的是另一個帳號，登入時換一個');
           if (same) return this._fail(job, '「' + email + '」已經在佇列裡了（' + same + '），沒有再加一次');
           const r = this.accounts.adopt(job.accountId, email || '新帳號', plan, email);
@@ -162,6 +174,7 @@ class AccountLogin {
           return this._fail(job, '這次登入的是「' + email + '」，跟' + (same === 'default' ? '預設帳號' : '「' + same + '」') + '是同一個。再登入一次，換成「' + (a.name || '') + '」要用的那個帳號');
         }
         this.accounts.noteSignIn(job.accountId, email, plan);
+        if (job.cancelled) { try { this.onSignedIn(job.dir); } catch (e) {} }
         job.account = { id: a.id, name: a.name, plan: plan || a.plan };
         this._end(job, 'done', '');
       });

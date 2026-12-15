@@ -647,6 +647,45 @@ test('both copied files gone at once under a profile: restored, not propagated b
   assert.strictEqual(fs.existsSync(path.join(home, '.claude', 'CLAUDE.md')), false, 'a single deletion still propagates');
 });
 
+test('both copied files gone at once under the default account: restored from a profile, other profiles untouched (2026-12-15)', () => {
+  const { acc, home } = setup();
+  const a = acc.add('公司', '').account.id, b = acc.add('家裡', '').account.id;
+  for (const id of [a, b]) { asCopy(acc, id, 'settings.json'); asCopy(acc, id, 'CLAUDE.md'); }
+  const defS = path.join(home, '.claude', 'settings.json'), defM = path.join(home, '.claude', 'CLAUDE.md');
+  fs.rmSync(defS); fs.rmSync(defM);   // both at once, by hand
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(defS, 'utf8'), '{}', 'the default settings were filled back in');
+  assert.strictEqual(fs.readFileSync(defM, 'utf8'), '# mine', 'the default CLAUDE.md was filled back in');
+  assert.strictEqual(fs.readFileSync(path.join(acc.profileDir(a), 'CLAUDE.md'), 'utf8'), '# mine', 'the first profile kept its copy');
+  assert.strictEqual(fs.readFileSync(path.join(acc.profileDir(b), 'CLAUDE.md'), 'utf8'), '# mine', 'the second profile was not deleted along with it');
+  // one file alone under the default account is still a deletion that propagates
+  asCopy(acc, a, 'CLAUDE.md');
+  fs.rmSync(defM);
+  acc.syncShared();
+  assert.strictEqual(fs.existsSync(path.join(acc.profileDir(a), 'CLAUDE.md')), false, 'a single deletion still propagates');
+});
+
+test('board-made sync backups are pruned to the newest 10 within 30 days, the user\'s own .bak kept (2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  asCopy(acc, id, 'CLAUDE.md');
+  const def = path.join(home, '.claude', 'CLAUDE.md'), dir = path.dirname(def);
+  const stamp = (daysAgo, sec) => {
+    const d = new Date(Date.now() - daysAgo * 86400000), p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(sec);
+  };
+  for (let i = 0; i < 12; i++) fs.writeFileSync(def + '.bak-' + stamp(1, i), '# recent ' + i);
+  fs.writeFileSync(def + '.bak-' + stamp(31, 0), '# old');
+  fs.writeFileSync(def + '.bak', '# my own backup');
+  fs.writeFileSync(def + '.bak-mine', '# also mine');
+  acc.syncShared();
+  const left = fs.readdirSync(dir).filter((n) => n.startsWith('CLAUDE.md.bak'));
+  assert.strictEqual(left.filter((n) => /^CLAUDE\.md\.bak-\d{8}-\d{6}/.test(n)).length, 10, 'only the newest 10 board backups stay');
+  assert.ok(!left.some((n) => fs.readFileSync(path.join(dir, n), 'utf8') === '# old'), 'the one past 30 days went');
+  assert.strictEqual(fs.readFileSync(def + '.bak', 'utf8'), '# my own backup', 'the user\'s own .bak stands');
+  assert.strictEqual(fs.readFileSync(def + '.bak-mine', 'utf8'), '# also mine', 'a non-timestamp suffix is not ours to delete');
+});
+
 test('backups are timestamped and never overwrite a .bak of the user\'s own (review 2026-12-15)', () => {
   const { acc, home } = setup();
   const id = acc.add('公司', '').account.id;
@@ -682,4 +721,28 @@ test('adding an account does not make another account\'s conflict notice vanish 
   assert.ok(acc.sharedSync.some((r) => r.id === id && r.how === 'conflict'));
   acc.add('家裡', '');
   assert.ok(acc.sharedSync.some((r) => r.id === id && r.how === 'conflict'), 'the conflict is still said in settings');
+});
+
+test('a duplicate mark comes off by itself: terminal sign-in, removing the other, taking it out of the queue (2026-12-15)', () => {
+  const { acc } = setup();
+  const a = acc.add('公司', '').account, b = acc.add('家裡', '').account;
+  acc.noteSignIn(b.id, 'home@x.test', 'Pro');
+  acc.noteSame(a.id, '家裡');
+  // still the same email: stays; unknown: stays
+  assert.strictEqual(acc.recheckSame({ default: { loggedIn: true, email: 'me@x.test' }, [a.id]: { loggedIn: true, email: 'home@x.test' }, [b.id]: { loggedIn: true, email: 'home@x.test' } }), false);
+  assert.strictEqual(acc.recheckSame({}), false);
+  // signed in again in a terminal as its own account: cleared, email/plan follow
+  assert.strictEqual(acc.recheckSame({ default: { loggedIn: true, email: 'me@x.test' }, [a.id]: { loggedIn: true, email: 'work@x.test', plan: 'Max 5x' }, [b.id]: { loggedIn: true, email: 'home@x.test' } }), true);
+  const aa = acc.queue().find((x) => x.id === a.id);
+  assert.strictEqual(aa.sameAs, ''); assert.strictEqual(aa.email, 'work@x.test'); assert.strictEqual(aa.plan, 'Max 5x');
+  // removing the duplicated account clears the mark
+  acc.noteSame(a.id, '家裡');
+  assert.strictEqual(acc.remove(b.id).ok, true);
+  assert.strictEqual(acc.queue().find((x) => x.id === a.id).sameAs, '');
+  // taking the duplicated account out of the queue clears it too
+  const c = acc.add('備用', '').account;
+  acc.noteSame(a.id, '備用');
+  acc.setQueue([{ provider: 'claude', accountId: 'default' }, { provider: 'claude', accountId: a.id }]);
+  assert.strictEqual(acc.queue().find((x) => x.id === a.id).sameAs, '');
+  assert.ok(c.id);
 });

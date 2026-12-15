@@ -36,6 +36,8 @@ const acctKeyOf = (dir) => crypto.createHash('md5').update(path.resolve(String(d
 
 const SHARED_DIRS = ['projects', 'sessions', 'skills', 'agents', 'commands', 'plugins', 'output-styles'];
 const SHARED_FILES = ['settings.json', 'CLAUDE.md'];
+const BACKUP_KEEP = 10;   // board-made timestamped sync backups kept per file (2026-12-15)
+const BACKUP_KEEP_MS = 30 * 86400000;
 const DEFAULT_ID = 'default';
 const RESERVED_MARK = '.signing-in';   // in a profile folder put aside for a sign-in not finished yet (reserve)
 const idOk = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
@@ -201,6 +203,14 @@ class Accounts {
     if (!cur) return { ok: false, error: '目前正在用的那一項不能移出佇列，先切到別的再移' };
     if (!cur.enabled) return { ok: false, error: '目前正在用的那一項不能停用，先切到別的再停用' };
     this.state.queue = items;
+    // the account a row duplicates taken out of the queue (2026-12-15): the relay can no longer land
+    // on both, so the duplicate mark comes off by itself - no re-sign-in on the board needed
+    const inQueue = new Set(items.filter((x) => x.provider === 'claude').map((x) => x.accountId));
+    for (const a of this.state.accounts) {
+      if (!a.sameAs) continue;
+      const target = a.sameAs === '預設帳號' ? DEFAULT_ID : (this.state.accounts.find((x) => x.name === a.sameAs) || {}).id;
+      if (!target || !inQueue.has(target)) a.sameAs = '';
+    }
     this._save();
     return { ok: true };
   }
@@ -484,6 +494,35 @@ class Accounts {
     a.sameAs = String(name || '').slice(0, 40);
     this._save();
   }
+  // A duplicate mark comes off by itself once it is no longer true (2026-12-15): signed in again in a
+  // terminal as its own account, or signed out there. whoById: id -> {loggedIn, email, plan} | null
+  // (lib/whoami.js answers, 'default' included); null is "not known yet" and decides nothing. Only a
+  // conclusive answer clears it: this account signed out, or signed in as an email no other account
+  // here has (another account whose email is not known yet keeps the mark - it might be that one).
+  recheckSame(whoById) {
+    let cleared = false;
+    const emailOf = (a) => {
+      const w = whoById[a.id];
+      if (w) return w.loggedIn ? String(w.email || '').trim().toLowerCase() : '';
+      return String(a.email || '').trim().toLowerCase();
+    };
+    for (const a of this.state.accounts) {
+      if (!a.sameAs) continue;
+      const w = whoById[a.id];
+      if (!w) continue;
+      if (!w.loggedIn) { a.sameAs = ''; cleared = true; continue; }
+      const email = String(w.email || '').trim().toLowerCase();
+      if (!email) continue;
+      const others = [{ id: DEFAULT_ID, email: '' }].concat(this.state.accounts).filter((x) => x.id !== a.id);
+      if (others.some((x) => !whoById[x.id] && !x.email)) continue;   // one not known yet: not conclusive
+      if (others.some((x) => emailOf(x) === email)) continue;          // still the same as another
+      a.email = String(w.email || '').slice(0, 120); a.sameAs = '';
+      if (w.plan) a.plan = String(w.plan).slice(0, 20);
+      cleared = true;
+    }
+    if (cleared) this._save();
+    return cleared;
+  }
   // a reserved profile given up: its folder goes (the links in it are removed as links - never what
   // they point to). Only a folder reserve() made in this run, never an account's.
   discard(id) {
@@ -513,8 +552,11 @@ class Accounts {
     if (id === DEFAULT_ID) return { ok: false, error: '預設帳號不能移除' };
     if (this.state.currentItem === RQ.itemId('claude', id)) return { ok: false, error: '目前正在用這個帳號，先切到別的再移除' };
     const n = this.state.accounts.length;
+    const gone = this.state.accounts.find((a) => a.id === id);
     this.state.accounts = this.state.accounts.filter((a) => a.id !== id);
     if (this.state.accounts.length === n) return { ok: false, error: '沒有這個帳號' };
+    // a row marked as duplicating the removed one is no longer a duplicate (2026-12-15)
+    for (const a of this.state.accounts) if (a.sameAs && gone && a.sameAs === gone.name) a.sameAs = '';
     this.state.queue = this.state.queue.filter((x) => x.id !== RQ.itemId('claude', id));
     if (this.state.current === id) this.state.current = DEFAULT_ID;   // the queue sits elsewhere (Codex): Claude falls back to the default account
     this.sharedSync = (this.sharedSync || []).filter((r) => r.id !== id);   // its notices go with it
@@ -604,6 +646,13 @@ class Accounts {
       const profDir = this.profileDir(a.id);
       const folderGone = !fs.existsSync(profDir);
       const bothGone = SHARED_FILES.every((f) => !fs.existsSync(path.join(profDir, f)));
+      // The mirror image (2026-12-15): both copied files gone under the DEFAULT account at
+      // once is likewise not a pair of deliberate deletions to propagate into every profile.
+      // Reset this profile's baseline to "not there" and its copies fill the default side
+      // back in. Judged again for each profile, so once the first has restored the default
+      // files the next reconciles normally (and can still conflict, not silently win).
+      const defaultBothGone = SHARED_FILES.every((f) => !fs.existsSync(path.join(this.defaultDir(), f)));
+      if (defaultBothGone && !bothGone) for (const f of SHARED_FILES) this._setBase(a.id, f, null);
       if (folderGone || bothGone) {
         for (const f of SHARED_FILES) this._setBase(a.id, f, null);
         if (folderGone) for (const k of Object.keys(this.state.sharedBase[a.id] || {})) if (k.startsWith('output-styles/')) this._setBase(a.id, k, null);
@@ -621,6 +670,14 @@ class Accounts {
       for (const f of SHARED_FILES) item(f, () => this._syncFile(a.id, f, path.join(this.defaultDir(), f), path.join(this.profileDir(a.id), f), seed));
       item('output-styles', () => this._syncDirCopy(a.id, 'output-styles', path.join(this.defaultDir(), 'output-styles'), path.join(this.profileDir(a.id), 'output-styles'), seed));
       item('mcpServers', () => this._syncMcp(a.id));
+      // Old board-made backups are swept at the same sync moments, not only when a new
+      // backup happens to be made (2026-12-15); a sweep that fails never fails the sync.
+      try {
+        for (const f of SHARED_FILES) { this._pruneBackups(path.join(this.defaultDir(), f)); this._pruneBackups(path.join(profDir, f)); }
+        this._pruneBackups(path.join(profDir, '.claude.json'));
+        this._pruneBackupTree(path.join(this.defaultDir(), 'output-styles'));
+        this._pruneBackupTree(path.join(profDir, 'output-styles'));
+      } catch (e) {}
       if (this._baseDirty) { baseChanged = true; this._baseDirty = false; }
     }
     if (baseChanged) this._save();
@@ -735,9 +792,59 @@ class Accounts {
     const d = new Date(this.now()), p = (n) => String(n).padStart(2, '0');
     const stamp = d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
     for (let n = 0; ; n++) {
-      try { fs.copyFileSync(file, file + '.bak-' + stamp + (n ? '-' + n : ''), fs.constants.COPYFILE_EXCL); return; }
+      try { fs.copyFileSync(file, file + '.bak-' + stamp + (n ? '-' + n : ''), fs.constants.COPYFILE_EXCL); break; }
       catch (e) { if (e.code !== 'EEXIST') throw e; }
     }
+    try { this._pruneBackups(file); } catch (e) {}   // tidying never undoes a backup just made
+  }
+  // Board-made backups do not pile up forever (2026-12-15): per file the newest BACKUP_KEEP
+  // within BACKUP_KEEP_MS stay, the rest go. Only the board's own <name>.bak-YYYYMMDD-HHMMSS
+  // shape (with its same-second -N tail) is ever touched - a .bak of the user's own, or any
+  // other suffix, is not ours to delete.
+  _pruneBackupList(list) {
+    const at = (stamp) => new Date(+stamp.slice(0, 4), +stamp.slice(4, 6) - 1, +stamp.slice(6, 8),
+      +stamp.slice(9, 11), +stamp.slice(11, 13), +stamp.slice(13, 15)).getTime();
+    list.sort((x, y) => y.stamp.localeCompare(x.stamp) || y.n - x.n);
+    list.forEach((b, i) => {
+      if (i < BACKUP_KEEP && this.now() - at(b.stamp) <= BACKUP_KEEP_MS) return;
+      try { fs.unlinkSync(b.file); } catch (e) {}
+    });
+  }
+  _backupOf(dir, name) {
+    const m = /^(.+)\.bak-(\d{8}-\d{6})(?:-(\d+))?$/.exec(name);
+    if (!m) return null;
+    const file = path.join(dir, name);
+    try { if (!fs.lstatSync(file).isFile()) return null; } catch (e) { return null; }
+    return { file, base: m[1], stamp: m[2], n: m[3] ? +m[3] : 0 };
+  }
+  _pruneBackups(file) {
+    const dir = path.dirname(file), base = path.basename(file), list = [];
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch (e) { return; }
+    for (const name of names) {
+      const b = this._backupOf(dir, name);
+      if (b && b.base === base) list.push(b);
+    }
+    this._pruneBackupList(list);
+  }
+  _pruneBackupTree(dir) {
+    const groups = new Map();
+    const walk = (d) => {
+      let entries = [];
+      try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+      for (const e of entries) {
+        if (e.isDirectory()) walk(path.join(d, e.name));
+        else if (e.isFile()) {
+          const b = this._backupOf(d, e.name);
+          if (!b) continue;
+          const key = d + '\0' + b.base;
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(b);
+        }
+      }
+    };
+    walk(dir);
+    for (const list of groups.values()) this._pruneBackupList(list);
   }
   // atomic (tmp + rename, as _save does), the destination keeps the source's mtime, and a failure
   // leaves no tmp behind (review 2026-12-15: a locked destination left settings.json.tmp-… files)

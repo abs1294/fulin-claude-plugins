@@ -1294,9 +1294,16 @@ function createServer(token, port, deps = {}) {
   const quota = () => readQuota(quotaFileFor(accounts.envFor().configDir));   // gathered by cc-statusline, only read here; the current account's figures
   // accounts: the Claude registry (war room, settings); queue/sources/currentItem: the unified relay queue
   // the user assembled (2026-12-11), with availability and the relay preview worked out server-side
-  const accountsView = () => ({ accounts: accounts.view().map(withWho), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob: relayJobView(),
+  const accountsView = () => {
+    // a duplicate mark whose account was signed in again in a terminal comes off at this look
+    // (2026-12-15, lib/accounts.js recheckSame): who is asked of the CLIs, a few minutes apart
+    const whoById = {};
+    for (const a of accounts.queue()) whoById[a.id] = who.claude(whoDir(a.id));
+    if (accounts.recheckSame(whoById)) { /* view below reads the cleared state */ }
+    return { accounts: accounts.view().map(withWho), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob: relayJobView(),
     queue: accounts.queueView().map(withWho), sources: accounts.sourcesView().map(withWho), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider(),
-    sharedSync: accounts.sharedSync || [] });   // copied settings/MCP reconciled at start and before a switch; conflicts are said in settings (2026-12-15)
+    sharedSync: accounts.sharedSync || [] };   // copied settings/MCP reconciled at start and before a switch; conflicts are said in settings (2026-12-15)
+  };
 
   // ── schedules: what the runner needs from the board ──
   // The mode a session runs in, from the end of its transcript ("bypassPermissions", "auto", …).
