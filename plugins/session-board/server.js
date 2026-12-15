@@ -1266,7 +1266,8 @@ function createServer(token, port, deps = {}) {
   // accounts: the Claude registry (war room, settings); queue/sources/currentItem: the unified relay queue
   // the user assembled (2026-12-11), with availability and the relay preview worked out server-side
   const accountsView = () => ({ accounts: accounts.view(), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob: relayJobView(),
-    queue: accounts.queueView(), sources: accounts.sourcesView(), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider() });
+    queue: accounts.queueView(), sources: accounts.sourcesView(), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider(),
+    sharedSync: accounts.sharedSync || [] });   // copied settings/MCP reconciled at start and before a switch; conflicts are said in settings (2026-12-15)
 
   // ── schedules: what the runner needs from the board ──
   // The mode a session runs in, from the end of its transcript ("bypassPermissions", "auto", …).
@@ -1833,7 +1834,7 @@ function createServer(token, port, deps = {}) {
       return { ok: !!(pm && pm.checked), error: (pm && pm.error) || '', behind: ((pm && pm.behind) || []).map((b) => ({ name: b.name, from: b.from, to: b.to })), board };
     },
     harnessDue: () => harnessFolders().map((p) => ({ folder: p, name: path.basename(p), st: Harness.stateOf(p) })).filter((p) => p.st.installed && p.st.due && p.st.due.length),
-    startReview: async (folder) => { try { const c = channels.create(path.resolve(folder)); noteOpened(c.sessionId, 'health', path.basename(folder)); const r = channels.send(c.sessionId, '/harness:review'); fresh(); return r && r.ok === false ? r : { ok: true }; } catch (e) { return { ok: false, error: String(e.message || e) }; } },
+    startReview: async (folder) => { try { const sync = accounts.syncForHealthCheck(); const c = channels.create(path.resolve(folder)); noteOpened(c.sessionId, 'health', path.basename(folder)); const r = channels.send(c.sessionId, '/harness:review'); fresh(); return r && r.ok === false ? r : { ok: true, sharedSync: sync.lines }; } catch (e) { return { ok: false, error: String(e.message || e) }; } },
     tell: (t, x) => (deps.tell || tell)(t, x),
   });
   if (!deps.noSchedules && !deps.noTimers) { const t = setInterval(() => { auto.tick(); }, 600000); if (t.unref) t.unref(); setTimeout(() => { auto.tick(); }, 90000).unref(); }
@@ -2487,6 +2488,7 @@ function createServer(token, port, deps = {}) {
         if (!text.trim() && !images.length) return send(res, 400, { ok: false, error: 'empty message' });
         if (body.by !== 'line') setSecretary(sid, false);   // you wrote in it: yours
         { const c = channels.get(sid); if (c) c.fromHereNext = isLocal(req) && body.by !== 'line'; }   // (where its Artifacts are opened)
+        if (text.trim() === '/harness:review') accounts.syncForHealthCheck();   // a health check by hand syncs every account first, as the automatic one does (2026-12-15)
         const r = channels.send(sid, text, images, typeof body.echo === 'string' ? body.echo : '', undefined, { yours: true, keepBox: body.keepBox === true });   // (keepBox: not from the box - its draft stays; lib/chat.js send)
         if (r.ok) channels.seen(sid);   // you wrote in it, so you have read it - unlike what the board sends by itself (額度回來了, a schedule: 2026-11-25)
         fresh();
