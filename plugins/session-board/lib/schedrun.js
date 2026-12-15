@@ -31,6 +31,8 @@
 //   ops.goalLive                  -> whether goal2 is installed here and found (optional; absent: taken as yes)
 //   ops.digest()                  -> Promise<{ok, note, error}>   每天上班統整 put together and sent (schedules of target 'digest')
 //   ops.tell(title, text)         -> shows a notification outside the page (optional)
+//   ops.beforeSend(text)          -> just before a schedule's sentence is sent (optional; a scheduled
+//                                    /harness:review syncs the accounts first, as a hand-sent one does)
 
 const LATE_MS = 3 * 60 * 1000;       // how late a run may start and still count as "on time"
 const SETTLE_AFTER_MS = 8000;        // a run is not called finished in its first seconds: the conversation is only just starting
@@ -102,6 +104,7 @@ class Runner {
           .then((x) => { if (x && x.ok) this.store.updateRun(run, { status: 'done', note: x.note || '', endedAt: Date.now() }); else fail((x && x.error) || '沒有完成'); });
         return r;
       }
+      if (this.ops.beforeSend) { try { this.ops.beforeSend(s.prompt); } catch (e) {} }   // never blocks the run
       if (!this.ops.isDir(s.cwd)) return fail('資料夾已經不存在：' + s.cwd);
       if (s.target === 'folder') return onBoard('new', s.cwd, undefined, '⏰ ' + s.name);
       // Handed to goal2, which runs it on its own until the condition holds. The run is followed by its goal2 id.

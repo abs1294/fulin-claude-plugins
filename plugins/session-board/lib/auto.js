@@ -96,7 +96,7 @@ class Auto {
           st.harnessDay = today;
           const p = due[0];
           const r = await this.ops.startReview(p.folder);
-          note('harness', (r.ok ? '開始健檢 ' : '沒有開始健檢 ') + p.name + (r.ok ? '（看板裡的對話，有問題會停在那裡等你）' : '：' + (r.error || '')), r.ok);
+          note('harness', (r.ok ? '開始健檢 ' : '沒有開始健檢 ') + p.name + (r.ok ? '（看板裡的對話，有問題會停在那裡等你）' : '：' + (r.error || '')) + (r.sharedSync && r.sharedSync.length ? '；' + r.sharedSync.join('；') : ''), r.ok);
           if (r.ok) tell('開始 harness 健檢：' + p.name, '在看板裡的一個對話跑，有問題要問你時會停在那裡。');
         }
       }
