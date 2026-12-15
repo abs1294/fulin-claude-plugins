@@ -3906,10 +3906,11 @@ function swipeRow(e, key) {
   requestAnimationFrame(() => { place(); mark(); });
   return e;
 }
-// A new account's shared files that could only be copied (a file link needs a privilege on Windows): a copy
-// does not follow later changes, so it is said (review 2026-12-10). shared: lib/accounts.js _makeProfile's
-// list -> '' or the words to add
-const copiedNote = (shared) => { const c = (Array.isArray(shared) ? shared : []).filter((x) => x && x.how === 'copy').map((x) => x.name); return c.length ? '。' + c.join('、') + ' 是複製過去的，之後改預設帳號的這些設定，這個帳號不會跟著變' : ''; };
+// A new account's shared files that could only be copied (a file link needs a privilege on Windows):
+// the copies are reconciled three ways when the board starts, before a switch and at a health
+// check: only the side that changed since the last sync propagates (2026-12-15), so
+// that is what is said. shared: lib/accounts.js _makeProfile's list -> '' or the words to add
+const copiedNote = (shared) => { const c = (Array.isArray(shared) ? shared : []).filter((x) => x && x.how === 'copy').map((x) => x.name); return c.length ? '。' + c.join('、') + ' 在這台電腦做不出捷徑，是複製過去的；看板啟動、切帳號前和健檢時會同步，只有一個帳號改了才同步過去，兩個帳號都改了就不覆蓋、會在設定 →「帳號」說出來' : ''; };
 // saidAsk: the question up (sayAsk): [title, msg, acts], until one of its buttons is pressed
 // saidPassing: a message on show, the question waits for it to go
 let saidTimer = 0, saidAsk = null, saidPassing = false;
@@ -6152,12 +6153,22 @@ async function drawSettings() {
   {
     // the account queue (lib/accounts.js, 2026-12-10): one paid plan used up, then relay to the next
     const h2 = el('h2', '', '帳號'); h2.style.marginTop = '40px'; h2.id = 'setAccounts'; pane.append(h2);
-    pane.append(el('p', 'lead', 'Claude 帳號、Codex、Copilot 排成一條你自己組裝的接力佇列：目前位置的額度快用完、而且下一個可用時，看板會提醒你接力到誰。同是 Claude 帳號先壓縮活著的對話再切；接到另一家（例如 Codex 或 Copilot）會先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）；Codex 或 Copilot 額度用完時也會這樣提醒。沒有下一個可用項目就不提醒。登入由你自己在終端機完成，看板不碰憑證。Codex 和 Copilot 的方案（Plus、API key、Free、Pro）只是標籤，不切換登入：切到那一項，用的還是你現在登入的那個帳號。'));
+    pane.append(el('p', 'lead', 'Claude 帳號、Codex、Copilot 排成一條你自己組裝的接力佇列：目前位置的額度快用完、而且下一個可用時，看板會提醒你接力到誰。同是 Claude 帳號先壓縮活著的對話再切；接到另一家（例如 Codex 或 Copilot）會先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）；Codex 或 Copilot 額度用完時也會這樣提醒。沒有下一個可用項目就不提醒。登入由你自己在終端機完成，看板不碰憑證。Codex 和 Copilot 的方案（Plus、API key、Free、Pro）只是標籤，不切換登入：切到那一項，用的還是你現在登入的那個帳號。Claude 帳號之間換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用；settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步——只有一邊改了才同步過去，兩邊都改了就不覆蓋任何一邊、下面會說，刪掉的檔案也會跟著刪（刪之前先備份）；你自己加的 MCP 伺服器也會跟著過去。'));
     pane.append(el('p', 'lead', '換到 Codex 或 Copilot 時，你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式放好（個人層級的位置，你在終端機自己開 Codex／Copilot 也會用到同一份）。其中 hooks 預設是開的：轉過去之後，那邊的對話就會跑你個人層級的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'));
     pane.append(el('p', 'lead', 'Codex、Copilot 沒有逐項核可卡，所以權限先說清楚：規劃模式只讀不寫；一般模式下，Copilot 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Codex「全部不問」也仍只限這個資料夾，連網和資料夾外照樣被擋，做不到全碟放行。'));   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
     const box = el('div', 'auth-list acct-list'); pane.append(box);   // acct-list: the phone wrap rules are this block's alone (2026-12-11)
     const draw = (d, focus) => {
       box.textContent = '';
+      // a copied settings file changed on both sides at once is not overwritten; it is said here,
+      // where the accounts are, not left silent (2026-12-15)
+      for (const s of (Array.isArray(d.sharedSync) ? d.sharedSync : []).filter((x) => x && (x.how === 'conflict' || x.how === 'invalid' || x.how === 'failed' || x.how === 'kept'))) {
+        const who = ((d.accounts || []).find((a) => a.id === s.id) || {}).name || s.id;
+        box.append(el('p', 'hint', s.how === 'conflict'
+          ? '「' + who + '」的 ' + s.name + ' 和預設帳號的都改過，內容不一樣，看板沒有覆蓋任何一邊。想用哪一份，把那份複製到另一邊（兩邊變成一樣）之後，同步就會照那份走。'
+          : s.how === 'invalid'
+            ? '「' + who + '」的 ' + s.name + ' 有一邊讀不懂（JSON 壞了），看板沒有拿它蓋掉好的那份。把壞的那份修好或刪掉之後，同步就會繼續。'
+            : '「' + who + '」的 ' + (s.name || '共用設定') + ' 這次沒同步過去，原檔沒有被動到。'));
+      }
       if ('portabilityHooks' in prefs()) {
         const l = el('label', 'switch'), cb = el('input'); cb.type = 'checkbox'; cb.checked = prefs().portabilityHooks !== false;
         const t = el('div'); t.append(el('b', '', '轉過去的 hooks'), el('span', '', '開著：你個人層級的 hooks 轉到 Codex／Copilot 後預設會跑（Codex 第一次要在 Codex 裡信任過才會跑），終端機自己開的也一樣。關掉：之後同步不再帶 hooks，已經轉過去的也會停用；你自己手寫或整合過的那份不會被動到。'));

@@ -386,3 +386,300 @@ test('noteExhausted: the same exhaustion twice is one report; after snooze a fre
   assert.strictEqual(acc.noteExhausted('copilot', 'AI Credits exhausted'), true, 'snoozed, then reported again: asks again');
   assert.strictEqual(acc.state.exhausted.at, 3000);
 });
+
+// ── shared setup across Claude accounts (2026-12-15, measured on the user's Windows machine) ──
+// Simulate the Windows copy fallback on any platform: replace the linked file with a real copy.
+function asCopy(acc, id, name) {
+  const dst = path.join(acc.profileDir(id), name), src = path.join(acc.defaultDir(), name);
+  fs.rmSync(dst, { force: true });
+  fs.copyFileSync(src, dst);
+  const st = fs.statSync(src); fs.utimesSync(dst, st.atime, st.mtime);
+  acc.syncShared();   // the copies agree: this is the last-sync fingerprint later edits are judged against
+  return dst;
+}
+const setTime = (file, ms) => fs.utimesSync(file, new Date(ms), new Date(ms));
+
+test('output-styles is shared, and a profile made before it was gets it on the next sync', () => {
+  const { acc, home } = setup();
+  fs.mkdirSync(path.join(home, '.claude', 'output-styles'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'output-styles', 'fulin.md'), '# style');
+  const id = acc.add('公司', '').account.id;
+  assert.ok(fs.existsSync(path.join(acc.profileDir(id), 'output-styles', 'fulin.md')), 'the style file is there under the new account');
+  // a profile from before: no output-styles at all
+  fs.rmSync(path.join(acc.profileDir(id), 'output-styles'), { recursive: true, force: true });
+  acc.syncShared();
+  assert.ok(fs.existsSync(path.join(acc.profileDir(id), 'output-styles', 'fulin.md')), 'linked in by the sync, not only at add time');
+});
+
+test('copied settings.json/CLAUDE.md: the side that changed since the last sync wins, at start and before a switch', () => {
+  const { acc, home, data } = setup();
+  const id = acc.add('公司', '').account.id;
+  const profSettings = asCopy(acc, id, 'settings.json'), profMd = asCopy(acc, id, 'CLAUDE.md');
+  const defSettings = path.join(home, '.claude', 'settings.json'), defMd = path.join(home, '.claude', 'CLAUDE.md');
+  const t0 = Date.now() - 60000;
+  // changed under the default account since the copy: reaches the profile
+  fs.writeFileSync(defSettings, '{"enabledPlugins":{"x":true}}'); setTime(defSettings, t0 + 10000); setTime(profSettings, t0);
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(profSettings, 'utf8'), '{"enabledPlugins":{"x":true}}');
+  // changed under the profile: reaches the default account, not overwritten by it
+  fs.writeFileSync(profMd, '# changed under the profile'); setTime(profMd, t0 + 20000); setTime(defMd, t0);
+  const again = new Accounts(path.join(data, 'accounts.json'), { homeDir: home, dataDir: data, quotaOf: () => quota(null) });
+  assert.strictEqual(fs.readFileSync(defMd, 'utf8'), '# changed under the profile', 'board start syncs it back');
+  // before a switch, too
+  signIn(again, id);
+  fs.writeFileSync(defSettings, '{"outputStyle":"Fulin"}'); setTime(defSettings, t0 + 30000); setTime(profSettings, t0 + 10000);
+  assert.strictEqual(again.switchTo(id, 'manual').ok, true);
+  assert.strictEqual(fs.readFileSync(profSettings, 'utf8'), '{"outputStyle":"Fulin"}', 'synced before the switch lands');
+});
+
+test('copied files changed on both sides at once: neither is overwritten, and it is reported', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'CLAUDE.md'), def = path.join(home, '.claude', 'CLAUDE.md');
+  const t0 = Date.now() - 60000;
+  fs.writeFileSync(def, '# default edit'); setTime(def, t0);
+  fs.writeFileSync(prof, '# profile edit'); setTime(prof, t0 + 500);
+  const report = acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '# default edit');
+  assert.strictEqual(fs.readFileSync(prof, 'utf8'), '# profile edit', 'a near-simultaneous edit is a conflict, not a race');
+  assert.ok(report.some((r) => r.id === id && r.name === 'CLAUDE.md' && r.how === 'conflict'), 'and it is said, not silent');
+});
+
+test('user-level MCP servers follow to the profile; the sign-in section is untouched', () => {
+  const { acc, home } = setup();
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({
+    oauthAccount: { accountUuid: 'default-uuid' },
+    mcpServers: { skillsmp: { command: 'npx' }, playwright: { command: 'npx', args: ['-y', '@playwright/mcp'] } },
+  }));
+  const id = acc.add('公司', '').account.id;
+  const file = path.join(acc.profileDir(id), '.claude.json');
+  let j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepStrictEqual(Object.keys(j.mcpServers).sort(), ['playwright', 'skillsmp'], 'both servers are there from the start');
+  assert.strictEqual(j.oauthAccount, undefined, 'no sign-in data is carried over');
+  // the profile signs in and adds a server of its own; the default account changes one of its own
+  j.oauthAccount = { accountUuid: 'profile-uuid' };
+  j.mcpServers.mine = { command: 'mine' };
+  fs.writeFileSync(file, JSON.stringify(j));
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { skillsmp: { command: 'npx', args: ['-y', 'skillsmp-mcp-server'] } } }));
+  acc.syncShared();
+  j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.strictEqual(j.oauthAccount.accountUuid, 'profile-uuid', 'the profile sign-in is untouched');
+  assert.deepStrictEqual(j.mcpServers.skillsmp.args, ['-y', 'skillsmp-mcp-server'], 'the default account\'s change wins its name');
+  assert.ok(j.mcpServers.mine, 'a server added under the profile alone is kept');
+  assert.ok(j.mcpServers.playwright, 'a deletion in the default account does not propagate');
+  assert.ok(fs.readdirSync(path.dirname(file)).some((n) => n.startsWith('.claude.json.bak-')), 'the profile file was backed up (timestamped) before it changed');
+  // an unreadable profile file is left exactly as it is
+  fs.writeFileSync(file, '{ not json');
+  const report = acc.syncShared();
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), '{ not json');
+  assert.ok(report.some((r) => r.name === 'mcpServers' && r.how === 'kept'));
+});
+
+test('health check syncs every account once more, and reports in plain words (2026-12-15)', () => {
+  const { acc, home } = setup();
+  const a = acc.add('公司', '').account.id, b = acc.add('家裡', '').account.id;
+  const t0 = Date.now() - 60000;
+  for (const id of [a, b]) {
+    const prof = asCopy(acc, id, 'settings.json');
+    setTime(prof, t0);
+  }
+  const def = path.join(home, '.claude', 'settings.json');
+  fs.writeFileSync(def, '{"enabledPlugins":{"y":true}}'); setTime(def, t0 + 10000);
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { skillsmp: { command: 'npx' } } }));
+  const { lines } = acc.syncForHealthCheck();
+  for (const id of [a, b]) {
+    assert.strictEqual(fs.readFileSync(path.join(acc.profileDir(id), 'settings.json'), 'utf8'), '{"enabledPlugins":{"y":true}}', 'each profile caught up at the health check');
+    assert.ok(JSON.parse(fs.readFileSync(path.join(acc.profileDir(id), '.claude.json'), 'utf8')).mcpServers.skillsmp, 'MCP too');
+  }
+  assert.ok(lines.some((l) => l.includes('公司') && l.includes('settings.json')), 'the report names the account and file: ' + lines.join(' / '));
+  const clean = acc.syncForHealthCheck();
+  assert.ok(clean.lines[0].includes('2 個帳號都跟預設帳號一致'), 'a clean check says so: ' + clean.lines[0]);
+});
+
+test('platform rules are injectable: Windows copy/login path, macOS symlink/login path (2026-12-15)', () => {
+  for (const [platform, login] of [['win32', /\$env:CLAUDE_CONFIG_DIR/], ['darwin', /^CLAUDE_CONFIG_DIR='/]]) {
+    const home = tmp(), data = path.join(home, '.claude', 'session-board');
+    fs.mkdirSync(path.join(home, '.claude', 'projects'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}');
+    fs.writeFileSync(path.join(home, '.claude', 'CLAUDE.md'), '# mine');
+    const acc = new Accounts(path.join(data, 'accounts.json'), { homeDir: home, dataDir: data, platform, quotaOf: () => quota(null) });
+    const id = acc.add('公司', '').account.id;
+    assert.match(acc.loginCmd(id), login, platform + ' login command');
+    // whichever link kind the platform makes, the shared folder resolves to the same content,
+    // and a copied settings file reconciles the same way on both
+    assert.ok(fs.existsSync(path.join(acc.profileDir(id), 'projects')), platform + ' shared folder present');
+    const prof = asCopy(acc, id, 'CLAUDE.md'), def = path.join(home, '.claude', 'CLAUDE.md');
+    const t0 = Date.now() - 60000;
+    fs.writeFileSync(def, '# newer on ' + platform); setTime(def, t0 + 10000); setTime(prof, t0);
+    acc.syncForHealthCheck();
+    assert.strictEqual(fs.readFileSync(prof, 'utf8'), '# newer on ' + platform);
+    assert.strictEqual(fs.existsSync(path.join(acc.profileDir(id), '.credentials.json')), false, 'sign-in never made or copied on ' + platform);
+  }
+});
+
+
+test('both sides changed hours apart: a conflict, neither overwritten, the old content kept (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'settings.json'), def = path.join(home, '.claude', 'settings.json');
+  const t0 = Date.now() - 7200000;
+  fs.writeFileSync(def, '{"hooks":{"a":1}}'); setTime(def, t0);            // hooks added under the default account
+  fs.writeFileSync(prof, '{"enabledPlugins":{"x":true}}'); setTime(prof, t0 + 3600000);   // a plugin toggled an hour later under the profile
+  const report = acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '{"hooks":{"a":1}}', 'the older edit is not silently overwritten');
+  assert.strictEqual(fs.readFileSync(prof, 'utf8'), '{"enabledPlugins":{"x":true}}');
+  assert.ok(report.some((r) => r.name === 'settings.json' && r.how === 'conflict'), 'and it is reported as a conflict');
+  // resolving by making both the same records a fresh baseline; the next one-sided edit propagates
+  fs.copyFileSync(def, prof);
+  acc.syncShared();
+  fs.writeFileSync(prof, '{"hooks":{"a":1},"outputStyle":"Fulin"}');
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '{"hooks":{"a":1},"outputStyle":"Fulin"}');
+  const bak = fs.readdirSync(path.dirname(def)).find((n) => n.startsWith('settings.json.bak-'));
+  assert.strictEqual(fs.readFileSync(path.join(path.dirname(def), bak), 'utf8'), '{"hooks":{"a":1}}', 'the overwritten side was backed up first');
+});
+
+test('two profiles changed differently: the second conflicts instead of overwriting the first (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const a = acc.add('公司', '').account.id, b = acc.add('家裡', '').account.id;
+  const pa = asCopy(acc, a, 'CLAUDE.md'), pb = asCopy(acc, b, 'CLAUDE.md');
+  const def = path.join(home, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(pa, '# from 公司');
+  fs.writeFileSync(pb, '# from 家裡');
+  const report = acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '# from 公司', 'the first profile reached the default account');
+  assert.strictEqual(fs.readFileSync(pb, 'utf8'), '# from 家裡', 'the second was not overwritten by it');
+  assert.ok(report.some((r) => r.id === b && r.how === 'conflict'));
+});
+
+test('a broken settings.json never propagates over a good one (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'settings.json'), def = path.join(home, '.claude', 'settings.json');
+  fs.writeFileSync(prof, '{"enabledPlugins":');   // half-written, and newer
+  const { lines } = acc.syncForHealthCheck();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '{}', 'the good file stands');
+  assert.ok(lines.some((l) => l.includes('settings.json') && l.includes('讀不懂')), 'said in the health-check report: ' + lines.join(' / '));
+  // fixing it propagates from the same baseline
+  fs.writeFileSync(prof, '{"enabledPlugins":{"x":true}}');
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '{"enabledPlugins":{"x":true}}');
+  // deleting a broken copy restores the good one instead of deleting it
+  fs.writeFileSync(prof, '{ broken again');
+  acc.syncShared();
+  fs.rmSync(prof);
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '{"enabledPlugins":{"x":true}}', 'the good file was not deleted');
+  assert.strictEqual(fs.readFileSync(prof, 'utf8'), '{"enabledPlugins":{"x":true}}', 'and the gap was filled from it');
+});
+
+test('output-styles as a copied folder: a deleted style file does not come back (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  fs.mkdirSync(path.join(home, '.claude', 'output-styles'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'output-styles', 'fulin.md'), '# style');
+  const id = acc.add('公司', '').account.id;
+  const profDir = path.join(acc.profileDir(id), 'output-styles');
+  fs.rmSync(profDir, { recursive: true, force: true });
+  fs.mkdirSync(profDir);
+  fs.copyFileSync(path.join(home, '.claude', 'output-styles', 'fulin.md'), path.join(profDir, 'fulin.md'));
+  acc.syncShared();   // copies agree: the baseline
+  fs.rmSync(path.join(home, '.claude', 'output-styles', 'fulin.md'));
+  acc.syncShared();
+  assert.strictEqual(fs.existsSync(path.join(profDir, 'fulin.md')), false, 'the deletion propagated into the copied folder');
+});
+
+test('a deleted copied file stays deleted, either side (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'CLAUDE.md'), def = path.join(home, '.claude', 'CLAUDE.md');
+  fs.rmSync(def);
+  acc.syncShared();
+  assert.strictEqual(fs.existsSync(def), false, 'not resurrected from the profile');
+  assert.strictEqual(fs.existsSync(prof), false, 'the deletion propagated');
+  assert.ok(fs.readdirSync(path.dirname(prof)).some((n) => n.startsWith('CLAUDE.md.bak-')), 'backed up before the propagated deletion');
+  // and from the profile side, once it exists again on both
+  fs.writeFileSync(def, '# back');
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(prof, 'utf8'), '# back', 'a new file propagates as a new file');
+  fs.rmSync(prof);
+  acc.syncShared();
+  assert.strictEqual(fs.existsSync(def), false, 'deleted under the profile, deleted under the default too');
+});
+
+test('one file failing does not stop the MCP sync, and leaves no tmp behind (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'settings.json');
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { skillsmp: { command: 'npx' } } }));
+  fs.rmSync(prof); fs.mkdirSync(prof);   // unreadable as a file, as a locked one is unwritable
+  const report = acc.syncShared();
+  assert.ok(report.some((r) => r.name === 'settings.json' && r.how === 'failed'));
+  assert.ok(JSON.parse(fs.readFileSync(path.join(acc.profileDir(id), '.claude.json'), 'utf8')).mcpServers.skillsmp, 'MCP still synced');
+  const leftovers = fs.readdirSync(acc.profileDir(id)).filter((n) => n.includes('.tmp-'));
+  assert.deepStrictEqual(leftovers, [], 'no tmp files left behind');
+});
+
+test('a missing profile folder is restored from the default account, never read as a deletion (review 2026-12-15)', () => {
+  const { acc, home, data } = setup();
+  const a = acc.add('公司', '').account.id, b = acc.add('家裡', '').account.id;
+  for (const id of [a, b]) { asCopy(acc, id, 'settings.json'); asCopy(acc, id, 'CLAUDE.md'); }
+  fs.rmSync(acc.profileDir(a), { recursive: true, force: true });   // the whole folder, by hand
+  const again = new Accounts(path.join(data, 'accounts.json'), { homeDir: home, dataDir: data, quotaOf: () => quota(null) });   // board restart
+  assert.strictEqual(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'), '{}', 'the default settings stand');
+  assert.strictEqual(fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8'), '# mine', 'the default CLAUDE.md stands');
+  assert.strictEqual(fs.readFileSync(path.join(again.profileDir(a), 'CLAUDE.md'), 'utf8'), '# mine', 'the missing profile was filled back in');
+  assert.strictEqual(fs.readFileSync(path.join(again.profileDir(b), 'CLAUDE.md'), 'utf8'), '# mine', 'the other account was not deleted along with it');
+});
+
+test('both copied files gone at once under a profile: restored, not propagated back (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const profS = asCopy(acc, id, 'settings.json'), profM = asCopy(acc, id, 'CLAUDE.md');
+  fs.rmSync(profS); fs.rmSync(profM);
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8'), '# mine', 'the default side was not deleted');
+  assert.strictEqual(fs.readFileSync(profM, 'utf8'), '# mine', 'and the profile got its copies back');
+  // one file alone is still a deletion that propagates (as a copy again: the restore may
+  // have brought the link back, and removing a link is not deleting the file)
+  asCopy(acc, id, 'CLAUDE.md');
+  fs.rmSync(profM);
+  acc.syncShared();
+  assert.strictEqual(fs.existsSync(path.join(home, '.claude', 'CLAUDE.md')), false, 'a single deletion still propagates');
+});
+
+test('backups are timestamped and never overwrite a .bak of the user\'s own (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'CLAUDE.md'), def = path.join(home, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(def + '.bak', '# my own backup');
+  fs.writeFileSync(prof, '# profile edit');
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def + '.bak', 'utf8'), '# my own backup', 'the user\'s own .bak stands');
+  const bak = fs.readdirSync(path.dirname(def)).find((n) => /^CLAUDE\.md\.bak-\d{8}-\d{6}/.test(n));
+  assert.ok(bak, 'a timestamped backup was left beside it');
+  assert.strictEqual(fs.readFileSync(path.join(path.dirname(def), bak), 'utf8'), '# mine');
+});
+
+test('the MCP rewrite keeps the profile .claude.json permissions (review 2026-12-15)', { skip: process.platform === 'win32' && 'POSIX modes only' }, () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const file = path.join(acc.profileDir(id), '.claude.json');
+  fs.writeFileSync(file, JSON.stringify({ oauthAccount: { accountUuid: 'profile-uuid' } }), { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { skillsmp: { command: 'npx', env: { KEY: 'secret' } } } }));
+  acc.syncShared();
+  assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.skillsmp, 'MCP synced');
+  assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600, 'still owner-only after the rewrite');
+});
+
+test('adding an account does not make another account\'s conflict notice vanish (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'CLAUDE.md'), def = path.join(home, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(def, '# default edit');
+  fs.writeFileSync(prof, '# profile edit');
+  acc.sharedSync = acc.syncShared();
+  assert.ok(acc.sharedSync.some((r) => r.id === id && r.how === 'conflict'));
+  acc.add('家裡', '');
+  assert.ok(acc.sharedSync.some((r) => r.id === id && r.how === 'conflict'), 'the conflict is still said in settings');
+});
