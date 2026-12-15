@@ -353,6 +353,7 @@ const GLASS_PLACES = '<div class="app"><div class="main" data-p="main">'
   + '<div class="home-ask" data-p="home-ask">a</div><div class="home-cap" data-p="home-cap">c</div><div class="tabbar" data-p="tabbar">t</div>'
   + '<div class="past-tools"><div class="past-bar" data-p="past-bar">p</div></div>'
   + '<div class="composer" tabindex="0" data-p="composer"><div class="mic-pop" data-p="mic-pop">m</div></div>'
+  + '<div class="fit-ask"><textarea data-p="fit-ask textarea">a</textarea></div>'
   + '</div><div class="main"><div class="head" data-p="head">h</div><div class="head pt-a scrolled" data-p="head.pt-a.scrolled">h</div></div>'
   + '<div class="side" data-p="side"><div class="side-quota" data-p="side-quota">q</div></div><div class="top" data-p="top">t</div></div>'
   + ['pickbox', 'tipbox', 'bell-pop', 'pop', 'cmds', 'modelpop', 'addmenu', 'bpop', 'cw-dlg', 'more-menu', 'more-menu sheet'].map((k) => '<div class="' + k + '" data-p="' + k + '">x</div>').join('')

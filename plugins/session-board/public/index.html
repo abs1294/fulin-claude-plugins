@@ -1335,6 +1335,7 @@
   .bpop { position: absolute; z-index: 12; display: grid; justify-items: center; gap: 6px; white-space: nowrap; padding: 8px 12px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); background: var(--bg); box-shadow: var(--sh-pop); font-size: var(--fs-md); }
   .bpop[hidden] { display: none; } .bpop::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 12px; }
   @media (max-width: 600px) { .bpop { position: fixed; left: 16px !important; right: 16px; bottom: calc(24px + env(safe-area-inset-bottom, 0px)) !important; white-space: normal; } }
+  @media (max-width: 600px) { body.tabs-on .bpop { bottom: calc(var(--tabbar-room, 96px) + env(safe-area-inset-bottom, 0px)) !important; } }   /* (above the bar at the bottom: it lay under it - 2026-12-14) */
   .axis .kept { position: relative; } .axis .kept::after { content: ''; position: absolute; left: 50%; bottom: -7px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--fill-ok); }
   .bars { touch-action: pan-y; user-select: none; -webkit-user-select: none; } .bcol { cursor: pointer; } .bars.picking, .bars.picking .bcol { cursor: ew-resize; } .bars.picking .bpop { display: none; } .bcol.off .b { opacity: .28; }
   .mrange { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 8px 4px; font-size: var(--fs-sm); color: var(--dim); } .mrange[hidden] { display: none; } .mrange-sum { color: var(--ink); } .mrange .hint { margin: 0; }
@@ -1540,7 +1541,7 @@
   /* the accent toward the text colour: look D's dark blue #0A84FF on its code grey measured 3.8 to 1 (2026-11-20) */
   code.fp { text-decoration: none; box-shadow: inset 0 -1px 0 var(--accent); color: color-mix(in srgb, var(--accent) 80%, var(--ink)); }
   .fp:hover { background: var(--hover); }
-  #peek { position: fixed; top: 0; right: 0; bottom: 0; width: min(820px, calc(58vw / var(--zv, var(--z, 1)))); background: var(--bg); border-left: 1px solid var(--rule, var(--line)); box-shadow: var(--sh-pop); display: flex; flex-direction: column; z-index: 4; }
+  #peek { position: fixed; top: 0; right: 0; bottom: 0; width: min(820px, calc(58vw / var(--zv, var(--z, 1)))); background: var(--bg); border-left: 1px solid var(--rule, var(--line)); box-shadow: var(--sh-pop); display: flex; flex-direction: column; z-index: 8; }   /* over the page's own sticky rows (辦公室's search, 5: Safari drew it over the peek - 2026-12-14), under its pops (30 and up) */
   #peek[hidden] { display: none; }
   /* collaborations */
   .collab-new { margin-top: 28px; border-top: 1px solid var(--rule, var(--line)); padding-top: 8px; }
@@ -1588,8 +1589,16 @@
   details.peer-sub .cmt { margin: 4px 0 8px 16px; padding: 8px 12px; background: var(--code); border-radius: var(--r-s); color: var(--ink); }
   /* the mic shared by every other box (fmic): over the box's end, where fmic-pad left room */
   textarea.fmic-pad, input.fmic-pad { padding-right: 32px !important; }
-  .btn.fmic { position: fixed; z-index: 2147483000; width: 28px; height: 28px; min-width: 0; min-height: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: var(--btn); color: var(--ink); box-shadow: var(--sh-card); }
-  .btn.fmic:hover { background: var(--btn-h); }
+  .btn.fmic { position: fixed; z-index: 2147483000; width: 28px; height: 28px; min-width: 0; min-height: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; border: 1px solid transparent; background: var(--fill); color: var(--dim); box-shadow: none; }
+  .btn.fmic:hover { background: var(--fill); color: var(--ink); }   /* (as the conversation's mic: a --fill round in the box, no edge or shadow - asked 2026-12-14, it stood over the box) */
+  /* a computer: the mic drawn in each box it serves all the time (--mic-mark: themeOf), where the button comes when the
+     pointer is on the box - there before the pointer is (asked 2026-12-14: "hover is hard to use"). Where fmicPlace puts
+     the button: the middle of the box's end, 2px in from it */
+  @media not all and (pointer: coarse) {
+    /* (only where the button still comes - fmicFor's own exclusions: a box made read-only or one not for words after it
+       was given its room drew a mic that could not be pressed, review 2026-12-14) */
+    :is(textarea, input).fmic-pad:not(:disabled, [readonly], [data-nomic], [list], .mono, [data-sugg]:not([data-sugg=""]), [data-pick]:not([data-pick=""])) { background-image: var(--mic-mark) !important; background-repeat: no-repeat !important; background-size: 28px 28px !important; background-origin: border-box !important; background-position: right 2px center !important; }
+  }
   .btn.fmic.on { background: var(--red); border-color: var(--red); color: var(--bg); animation: micpulse 1.4s ease-in-out infinite; }
   .btn.fmic.wait { color: var(--accent); opacity: .8; }
   .btn.fmic .ico { display: block; width: 16px; height: 16px; margin: 0; }
@@ -1597,6 +1606,9 @@
   .fmic-pad.voice-lock { opacity: .75; cursor: not-allowed; }
   @media (prefers-reduced-motion: reduce) { .btn.fmic.on { animation: none; } }
   @media (pointer: coarse) { .btn.fmic { width: 38px; height: 38px; min-width: 38px; min-height: 38px; } textarea.fmic-pad, input.fmic-pad { padding-right: 48px !important; } }   /* (as the conversation's mic on a touch screen) */
+  /* a touch screen: part of the box, as the conversation's mic is (.composer .micbtn) - no fill, edge or shadow, the icon
+     grey; pressed, the hover tint; speaking, red as anywhere (asked 2026-12-14: a button standing over the box) */
+  @media (pointer: coarse) { .btn.fmic:not(.on), .btn.fmic:not(.on):hover { background: none; border-color: transparent; box-shadow: none; color: var(--dim); } .btn.fmic:not(.on):active { background: var(--hover); color: var(--ink); } }
 .cw-fresh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; } .cw-fresh select { min-width: 0; max-width: 100%; flex: 1 1 200px; }
 .card.denied > .btn:not(.primary) { margin-left: 8px; }
 .remember-auth { margin-top: 12px; display: grid; gap: 8px; } .remember-auth textarea { width: 100%; box-sizing: border-box; font: inherit; }
@@ -1690,7 +1702,12 @@
   /* lines of a change picked to send to the conversation (「改了什麼」), and the form under them */
   pre.diff .dl.picked { background-image: linear-gradient(color-mix(in srgb, var(--accent) 12%, transparent), color-mix(in srgb, var(--accent) 12%, transparent)); box-shadow: inset 3px 0 0 var(--accent); }   /* (marked as the panel of a project's instructions marks what is picked - laid over the green and red of the lines, not in place of them) */
   pre.diff .cm-tweak { font-family: var(--sans); font-size: var(--fs-md); line-height: 1.55; white-space: normal; margin: 4px 8px 8px; }
-  @media (max-width: 720px) { #peek { width: calc(100vw / var(--zv, var(--z, 1))); } }
+  /* a phone: the peek is the whole screen - over the bar at the bottom too (50; it hid the peek's ask box - 2026-12-14),
+     under the sheets and pops (59 and up); clear of the notch */
+  @media (max-width: 720px) { #peek { width: calc(100vw / var(--zv, var(--z, 1))); z-index: 55; box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); } }   /* (no room kept at the bottom: as .app, none - with the keyboard up it stood as a gap between the ask box and the keys) */
+  /* a touch screen: as tall as what is visible, as .app is - with the keyboard up, the part above it (its ask box at the
+     bottom was under the keyboard - 2026-12-14) */
+  @media (pointer: coarse) { #peek { bottom: auto; height: var(--app-h, calc(100dvh / var(--zv, var(--z, 1)))); } }
 
   /* ── home / new ── */
   .pane { max-width: 640px; margin: 0 auto; padding: 48px 20px; }
@@ -1741,7 +1758,7 @@
   /* width: max-content, as #machineBar: left at 50% with no width, a fixed box may only use the half
      of the screen to its right, so on a 390px phone the relay question was squeezed into ~195px, grew
      tall, and covered the 要交給誰 button under it (2026-12-11) */
-  #said { position: fixed; left: 50%; top: calc(var(--sp-3) + env(safe-area-inset-top, 0px)); transform: translate(-50%, calc(-100% - 40px)); opacity: 0; pointer-events: none; background: var(--ink); color: var(--bg); border-radius: var(--r-m); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-md); width: max-content; max-width: min(calc(92vw / var(--zv, var(--z, 1))), 640px); transition: transform .15s ease-out, opacity .15s ease-out; z-index: 5; box-shadow: var(--sh-pop); }
+  #said { position: fixed; left: 50%; top: calc(var(--sp-3) + env(safe-area-inset-top, 0px)); transform: translate(-50%, calc(-100% - 40px)); opacity: 0; pointer-events: none; background: var(--ink); color: var(--bg); border-radius: var(--r-m); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-md); width: max-content; max-width: min(calc(92vw / var(--zv, var(--z, 1))), 640px); transition: transform .15s ease-out, opacity .15s ease-out; z-index: 75; box-shadow: var(--sh-pop); }   /* (over the peek, the sheets and pops - what is said comes from them too; under #downBar, 80) */
   #said.on { transform: translate(-50%, 0); opacity: 1; }
   #said.long { pointer-events: auto; max-height: 50vh; overflow-y: auto; cursor: pointer; }
   /* the board not answering: a band over the top of every page, on a phone too */
@@ -1996,9 +2013,9 @@
   :root[data-skin] { --fill: color-mix(in srgb, var(--ink) 8%, var(--bg)); --hover: transparent; --tint: color-mix(in srgb, var(--accent) 10%, var(--bg)); --active: var(--tint); --bubble: color-mix(in srgb, var(--accent) 7%, var(--bg));
     }
   :root[data-skin] :is(button, summary, a, .past, .desk, .nrow, .choice, .prop, .popitem, .collab-item, .fp, .chg-row, .opens, .tmsg.pick):not(.primary):not(.upd-fab):not(.danger):not(.btn):not(.more-face):not(.on):not([aria-pressed="true"]):not([aria-selected="true"]):not(:disabled):hover { color: var(--accent); }
-  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):not(.home-ask *) { background-color: var(--bg); border: 1px solid var(--field-line); border-radius: var(--r-m); }
-  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):not(.home-ask *):hover { border-color: var(--field-hover); }
-  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.rename-in):not(.home-ask *):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.fit-ask textarea):not(.rename-in):not(.home-ask *) { background-color: var(--bg); border: 1px solid var(--field-line); border-radius: var(--r-m); }
+  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.fit-ask textarea):not(.rename-in):not(.home-ask *):hover { border-color: var(--field-hover); }
+  :root[data-skin] :is(input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color], [type=hidden]), select, textarea):not(.composer textarea):not(.fit-ask textarea):not(.rename-in):not(.home-ask *):focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
   /* boxes that were only an outline: the side colour, rounded */
   :root[data-skin] :is(.fit-card, .card, .pl-card, .hp, .rec-cand, .wish-set, .collab-item, .collab-decide, .skins > button, .loads > button, .load-mine, .stash-row, .room, .sc-form) { background-color: var(--bg); box-shadow: var(--sh-card); }
   /* the cards that ask something of you or warn keep their colour under a look (2026-12-01: the line above made an approval,
@@ -2705,6 +2722,13 @@
   /* the box you type in: thick glass, a soft ring when it has the cursor */
   :root[data-glass] .composer { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); border-radius: var(--r-l); transition: box-shadow .25s; }
   :root[data-glass] .composer:focus-within { box-shadow: var(--sh-ring); }
+  /* the ask boxes of 外掛分析 and Claude 怎麼做事 (.fit-ask): framed as the conversation's box is, from the same values -
+     the rules above, each with its own (asked 2026-12-14: "why is its edge not the session's box's") */
+  html body .fit-ask textarea { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); background-color: var(--bg); box-shadow: none; outline: none; }
+  html body .fit-ask textarea:focus { border-color: var(--accent); box-shadow: none; outline: none; }
+  html:root[data-skin] body .fit-ask textarea { box-shadow: var(--sh-card); }
+  html:root[data-glass] body .fit-ask textarea { background-color: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); border-radius: var(--r-l); transition: box-shadow .25s; }
+  html:root[data-glass] body .fit-ask textarea:focus { border-color: var(--glass-edge); box-shadow: var(--sh-ring); }
   /* no glass on glass: a menu opened from the side or a bar is already thick, so nothing in it is made glass again */
   /* the side as in the mock-up: a floating panel with rounded corners (a wide window, not folded) */
   @media (min-width: 721px) {
@@ -3180,6 +3204,10 @@ function themeOf(ground, accentPick, dark, glass, solid) {
   // the check box's tick and line, drawn in that text colour (an svg of it: a picture cannot take a colour from the sheet)
   const mark = (d, extra) => 'url("data:image/svg+xml,' + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'><path d='" + d + "' fill='none' stroke='" + rgbHex(aInk) + "' stroke-width='1.8' stroke-linecap='round'" + (extra || '') + "/></svg>") + '")';
   t['--mark-check'] = mark('M2.5 6.2l2.4 2.4 4.6-5', " stroke-linejoin='round'"); t['--mark-mixed'] = mark('M3 6h6');
+  // the shared mic (fmic) drawn in every box it serves, as the button itself looks at rest (--fill round, the icon --dim):
+  // a computer sees it all the time, not only with the pointer on the box (asked 2026-12-14: "hover is hard to use");
+  // the button comes over it, the same, when the pointer is there
+  t['--mic-mark'] = 'url("data:image/svg+xml,' + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'><circle cx='14' cy='14' r='14' fill='" + rgbHex(fill) + "'/><g transform='translate(6 6) scale(0.6667)' fill='none' stroke='" + rgbHex(dim) + "' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><rect x='9' y='3' width='6' height='11' rx='3'/><path d='M5 11a7 7 0 0 0 14 0'/><path d='M12 18v3'/></g></svg>") + '")';
   // the switch, off: a grey of the ground's hue, 3:1 against what is round it (its knob, the page colour, on it the same)
   t['--sw-off'] = fillOf(s.C * 0.6, s.H);
   Object.assign(t, { '--accent-ink': aInk, '--me': me[0], '--me-ink': meInk, '--note-fill': note, '--note-ink': aInk, '--bad-fill': fitOk([dark ? 0.75 : 0.5, 0.16, HUE.bad], [badInk], 7.2, dark), '--bad-ink': badInk });
@@ -9396,7 +9424,7 @@ function tipPlace() {
   // Measured on the screen; the page's text size (html zoom, settings) multiplies what is set back - so divided by it
   // (else at 1.2 the tooltip stood 94 px off, 2026-11-20). A tall element (a row of the list) has it under the pointer,
   // not under its far end.
-  const z = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+  const z = (typeof VP === 'object' && VP && VP.rectPerCss) || parseFloat(getComputedStyle(document.documentElement).zoom) || 1;   // (VP.rectPerCss: the zoom on a computer, 1 on an iPhone's Safari, which measures in the page's own px; this part also runs alone, in tests/tooltip.test.js, with no VP - the zoom there)
   const r = tipFor.getBoundingClientRect(), b = tipBox.getBoundingClientRect(), m = 8, gap = 6;
   const tall = r.height > 44;
   const below = tall ? tipPtr.y + 18 : r.bottom + gap, above = (tall ? tipPtr.y - 10 : r.top - gap) - b.height;
@@ -11010,10 +11038,11 @@ function fmicPlace() {
   if (!t.isConnected || !t.getClientRects().length) { if (voice.state === 'listening' && voice.target === t) voiceFinish(); return fmicHide(true); }
   // Measured on the screen; the page's text size (html zoom, settings) multiplies what is set back - so divided by it,
   // as tipPlace does (review 2026-12-08: at 1.15 it stood 180 px right of the box, off the page)
-  const z = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+  const z = VP.rectPerCss || 1;   // (VP.rectPerCss: the zoom on a computer, 1 on an iPhone's Safari, which measures in the page's own px - the zoom there put the mic up and left of its box, 2026-12-14)
   const r = t.getBoundingClientRect(), sz = b.getBoundingClientRect().width || 28 * z, gap = 2 * z;   // (inside the 32 px fmic-pad leaves)
-  // (a box of several lines: at its bottom corner, where the words end; one line: in the middle of its end)
-  const top = t.tagName === 'TEXTAREA' && r.height > sz + 3 * gap ? r.bottom - sz - gap : r.top + (r.height - sz) / 2;
+  // in the middle of the box's end, one line or several (asked 2026-12-14: "it should be centred in the box" - a textarea's
+  // bottom corner left it low in a box of one line); the same place the drawn one has (.fmic-pad's background-position)
+  const top = r.top + (r.height - sz) / 2;
   b.style.left = (r.right - sz - gap) / z + 'px'; b.style.top = top / z + 'px';
   if (!fmic.st.hidden) { const w = fmic.st.getBoundingClientRect().width; fmic.st.style.top = (r.bottom + 4 * z) / z + 'px'; fmic.st.style.left = Math.max(4 * z, r.right - w) / z + 'px'; }
 }
@@ -11060,6 +11089,10 @@ document.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse')
 document.addEventListener('pointerover', (e) => {
   const t = e.target; if (e.pointerType === 'mouse') fmic.mouse = true;
   if (fmic.btn && (t === fmic.btn || fmic.btn.contains(t))) { clearTimeout(fmic.hide); return; }
+  // a finger: no pointing without pressing - the mic comes with the caret (focusin). Shown the moment a finger touched the
+  // box, it was something appearing under the tap, which an iPhone's Safari takes for a hover and does not go on to the
+  // click: the keyboard came only after several taps (2026-12-14)
+  if (e.pointerType === 'touch') return;
   // to the box the pointer is on, even with the caret in another (review 2026-12-08: it stayed with the focused one, and the
   // box pointed at could not be spoken into); leaving it, the mic goes back to the focused one (fmicHide). Not while
   // speaking into another: fmicShow keeps it there.
@@ -11745,7 +11778,7 @@ function myMessages() {
   // The text size zooms the whole page (html zoom): positions on screen are then that many times the scroll distance,
   // so they are divided back before being used as a scroll position (at 1.3 a jump landed hundreds of pixels too far,
   // under the header).
-  const z = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+  const z = VP.rectPerCss || 1;   // (VP.rectPerCss: the zoom on a computer, 1 on an iPhone's Safari, which measures in the page's own px - the zoom there misplaced it, 2026-12-14)
   const areaTop = sc.getBoundingClientRect().top;
   return [...sc.querySelectorAll('.msg.user')].map((e) => ({ e, top: Math.max(0, (e.getBoundingClientRect().top - areaTop) / z + sc.scrollTop - 16) }));
 }
@@ -12431,7 +12464,7 @@ function pickedText(range) {
     // under what is picked, or over it when there is no room below; kept on the screen
     // (the text size zooms the whole page: positions on screen are that many times what the bar is placed in - divided back,
     // as myMessages does; a pick taller than the screen: the bar at the screen's bottom edge)
-    const z = parseFloat(getComputedStyle(document.documentElement).zoom) || 1, r0 = range.getBoundingClientRect();
+    const z = VP.rectPerCss || 1, r0 = range.getBoundingClientRect();   // (VP.rectPerCss: the zoom on a computer, 1 on an iPhone's Safari, which measures in the page's own px - the zoom there misplaced it, 2026-12-14)
     const r = { top: r0.top / z, bottom: r0.bottom / z, right: r0.right / z }, w = bar.offsetWidth, h = bar.offsetHeight, vw = document.documentElement.clientWidth / z, vh = document.documentElement.clientHeight / z;
     if (r.bottom < 0 || r.top > vh) return hide();   // scrolled away from what is picked: no bar floating at the screen's edge
     const top = r.bottom + 8 + h < vh ? r.bottom + 8 : r.top - h - 8 >= 8 ? r.top - h - 8 : vh - h - 8;
@@ -15328,6 +15361,8 @@ const updateFab = { draw() {} };
     }
     // the list on a phone: above the limits at its end, not on them
     if (mode === 'corner') { const q = $('sideQuota'), qr = q && q.offsetParent !== null ? q.getBoundingClientRect() : null; if (qr && qr.right > vw - 22 && qr.bottom > vh - bottom - e.offsetHeight) bottom = Math.round(vh - qr.top + 10); }
+    // a phone's pages with the bar at the bottom: above the bar, not under it (it stood whole under the bar - 2026-12-14)
+    if (mode === 'corner') { const tb = $('tabbar'), tr = tb && getComputedStyle(tb).display !== 'none' ? tb.getBoundingClientRect() : null; if (tr && tr.height && tr.top < vh - bottom) bottom = Math.max(bottom, Math.round(vh - tr.top + 10)); }
     document.body.classList.toggle('upd-on', !b.hidden);
     if (e === ver) ver.style.visibility = mode === 'above' || mode === 'round' ? 'hidden' : '';
     // (put back on every look: it is taken off above to measure the words - left off when nothing else changed, 2026-11-29)
@@ -15335,7 +15370,7 @@ const updateFab = { draw() {} };
     const s = (e === ver ? 'v' : '') + mode + right + ',' + bottom;
     if (s === shape) return; shape = s;
     // measured on the screen; the page's text size (html zoom) multiplies what is set back - so divided by it
-    const z = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+    const z = VP.rectPerCss || 1;   // (VP.rectPerCss: the zoom on a computer, 1 on an iPhone's Safari, which measures in the page's own px - the zoom there misplaced it, 2026-12-14)
     e.style.right = Math.round(right / z) + 'px'; e.style.bottom = Math.round(bottom / z) + 'px';
     e.dataset.place = mode;
   };
