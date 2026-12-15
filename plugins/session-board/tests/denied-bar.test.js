@@ -54,6 +54,7 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('sto
     const port = await new Promise((r) => { const x = require('net').createServer(); x.listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => r(p)); }); });
     server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
     await new Promise((r) => server.listen(port, '127.0.0.1', r));
+    { const C = require(SB + '/lib/config'), A = require(SB + '/lib/authrules'); for (const r of A.list(C.value)) A.remove(C.value, C.setValue, r.id); }   // (each view starts with nothing kept)
     const ctx = await b.newContext({ viewport: { width: view.w, height: 900 }, colorScheme: view.dark ? 'dark' : 'light', serviceWorkers: 'block' });
     const p = await ctx.newPage(); const errs = []; p.on('pageerror', (e) => errs.push(String(e)));
     await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN + '#' + SID, { waitUntil: 'domcontentloaded' });
@@ -141,6 +142,11 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('sto
     await p.click('#col .card.denied .remember-auth .btn.primary');
     await p.waitForSelector('#col .card.denied .ra-ok', { timeout: 5000 }); await p.waitForTimeout(300);
     check(sends.length === 2, 'answered: nothing sent', sends.length);
+    // drawn again (asked 2026-12-14: 我已經授權了啊，為什麼又顯示永久授權的按紐): the page opened again, a step kept already
+    // says so, its 永久授權 not offered again - on the card nor on the bar; 本次授權 still there for this once
+    await p.reload({ waitUntil: 'domcontentloaded' }); await p.waitForSelector('#col .card.denied .ra-ok', { timeout: 20000 }); await p.waitForTimeout(500);
+    const s3 = await p.evaluate(() => { const card = document.querySelector('#col .card.denied'); return { card: [...card.querySelectorAll(':scope > .btn')].map((x) => x.textContent), note: card.querySelector('.ra-ok').textContent, bar: [...document.querySelectorAll('#deniedBar button')].filter((x) => !x.closest('.more-menu')).map((x) => x.textContent) }; });
+    check(JSON.stringify(s3.card) === JSON.stringify(['本次授權']) && /已經永久授權過了/.test(s3.note) && JSON.stringify(s3.bar) === JSON.stringify(['查看', '本次授權']), 'reloaded: kept already, 永久授權 not offered again', s3);
     check(!errs.length, 'no page errors', errs);
     await ctx.close();
   } finally { try { await b.close(); } catch (e) {} try { server.close(); } catch (e) {} }

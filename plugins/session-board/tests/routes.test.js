@@ -3089,6 +3089,78 @@ test('the https address for a phone: set up by the board, refused when port 443 
   } finally { s2.close(); }
 });
 
+test('who is signed in: /api/accounts shows the email and plan of each Claude account and of Codex (lib/whoami.js, 2026-12-14)', async () => {
+  const asked = [];
+  const who = {
+    claude: (dir) => { asked.push(['claude', dir]); return dir ? null : { loggedIn: true, email: 'me@x.test', plan: 'Max 20x' }; },
+    codex: () => { asked.push(['codex']); return { loggedIn: true, kind: 'ChatGPT', email: 'j@x.test', plan: 'Plus' }; },
+    settle: () => { asked.push(['settle']); return Promise.resolve(); },
+    forgetClaude() {},
+  };
+  const p = await freePort(); const s = createServer(TOKEN, p, { channels, noTimers: true, noSchedules: true, out, who, codexBin: () => 'codex' });
+  await new Promise((res) => s.listen(p, '127.0.0.1', res));
+  try {
+    const g = await new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: p, path: '/api/accounts', headers: { 'x-board-token': TOKEN } }, (r) => { let b = ''; r.on('data', (c) => { b += c; }); r.on('end', () => resolve(JSON.parse(b))); }).on('error', reject));
+    const def = g.accounts.find((a) => a.id === 'default');
+    assert.deepStrictEqual(def.who, { loggedIn: true, email: 'me@x.test', plan: 'Max 20x' }, 'the default account: asked with \'\' (the env the board started with)');
+    assert.deepStrictEqual(g.queue.find((q) => q.provider === 'claude' && q.accountId === 'default').who, def.who, 'its queue row says the same');
+    const cx = g.sources.find((q) => q.provider === 'codex');
+    assert.deepStrictEqual(cx.who, { loggedIn: true, kind: 'ChatGPT', email: 'j@x.test', plan: 'Plus' }, 'a Codex plan to add says which Codex account it would use');
+    assert.strictEqual(g.sources.find((q) => q.provider === 'copilot').who, null, 'Copilot: nothing said');
+    assert.ok(asked.some((x) => x[0] === 'settle'), 'a first look waits for the answers');
+    assert.ok(asked.some((x) => x[0] === 'claude' && x[1] === ''), 'the default account asked as \'\'');
+  } finally { s.close(); }
+});
+
+test('signing an account in from the board: /api/accounts login start / look / code / cancel reach lib/acctlogin.js, the job comes back with the view (2026-12-13)', async () => {
+  const seen = [];
+  const job = (state) => ({ id: 'j1', accountId: 'account-2', isNew: true, state, url: 'https://claude.ai/oauth/authorize?x', opened: true, error: '', account: null, shared: [] });
+  const acctLogin = {
+    start: (o) => { seen.push(['start', o.accountId]); return { ok: true, job: job('waiting') }; },
+    view: (id) => (id === 'j1' ? job('waiting') : null),
+    code: (id, c) => { seen.push(['code', id, c]); return { ok: true, job: job('waiting') }; },
+    cancel: (id) => { seen.push(['cancel', id]); return { ok: true, job: job('cancelled') }; },
+  };
+  const p = await freePort(); const s = createServer(TOKEN, p, { channels, noTimers: true, noSchedules: true, out, acctLogin });
+  await new Promise((res) => s.listen(p, '127.0.0.1', res));
+  const on = (body) => new Promise((resolve, reject) => { const b = Buffer.from(JSON.stringify(body)); const q = http.request({ host: '127.0.0.1', port: p, path: '/api/accounts', method: 'POST', headers: { 'x-board-token': TOKEN, 'content-type': 'application/json', 'content-length': b.length } }, (r) => { let d = ''; r.on('data', (c) => { d += c; }); r.on('end', () => resolve({ status: r.statusCode, json: JSON.parse(d) })); }); q.on('error', reject); q.write(b); q.end(); });
+  try {
+    const st = await on({ login: 'start' });
+    assert.ok(st.status === 200 && st.json.job.state === 'waiting' && Array.isArray(st.json.queue) && Array.isArray(st.json.accounts), JSON.stringify(st.json).slice(0, 300));
+    assert.strictEqual((await on({ login: 'start', accountId: 'work' })).status, 200);
+    assert.strictEqual((await on({ login: 'look', job: 'j1' })).json.job.url, 'https://claude.ai/oauth/authorize?x');
+    assert.strictEqual((await on({ login: 'look', job: 'gone' })).status, 400);
+    assert.strictEqual((await on({ login: 'code', job: 'j1', code: 'abc#def' })).status, 200);
+    assert.strictEqual((await on({ login: 'cancel', job: 'j1' })).json.job.state, 'cancelled');
+    assert.strictEqual((await on({ login: 'whatever' })).status, 400);
+    assert.deepStrictEqual(seen, [['start', ''], ['start', 'work'], ['code', 'j1', 'abc#def'], ['cancel', 'j1']]);
+  } finally { s.close(); }
+});
+
+test('signing Codex in from the board: provider codex goes to lib/codexlogin.js, never to the Claude sign-in (2026-12-14)', async () => {
+  const seen = [];
+  const job = (state) => ({ id: 'c1', provider: 'codex', state, url: 'https://auth.openai.com/codex/device', code: 'AB12-CD3EF', error: '' });
+  const acctLogin = { start: () => { seen.push(['claude-start']); return { ok: true, job: {} }; }, view: () => null, code: () => ({ ok: true }), cancel: () => ({ ok: true }) };
+  const cxLogin = {
+    start: () => { seen.push(['start']); return { ok: true, job: job('waiting') }; },
+    view: (id) => (id === 'c1' ? job('waiting') : null),
+    cancel: (id) => { seen.push(['cancel', id]); return { ok: true, job: job('cancelled') }; },
+    active: () => null,
+  };
+  const p = await freePort(); const s = createServer(TOKEN, p, { channels, noTimers: true, noSchedules: true, out, acctLogin, cxLogin });
+  await new Promise((res) => s.listen(p, '127.0.0.1', res));
+  const on = (body) => new Promise((resolve, reject) => { const b = Buffer.from(JSON.stringify(body)); const q = http.request({ host: '127.0.0.1', port: p, path: '/api/accounts', method: 'POST', headers: { 'x-board-token': TOKEN, 'content-type': 'application/json', 'content-length': b.length } }, (r) => { let d = ''; r.on('data', (c) => { d += c; }); r.on('end', () => resolve({ status: r.statusCode, json: JSON.parse(d) })); }); q.on('error', reject); q.write(b); q.end(); });
+  try {
+    const st = await on({ login: 'start', provider: 'codex' });
+    assert.ok(st.status === 200 && st.json.job.code === 'AB12-CD3EF' && Array.isArray(st.json.queue), JSON.stringify(st.json).slice(0, 300));
+    assert.strictEqual((await on({ login: 'look', job: 'c1', provider: 'codex' })).json.job.url, 'https://auth.openai.com/codex/device');
+    assert.strictEqual((await on({ login: 'look', job: 'gone', provider: 'codex' })).status, 400);
+    assert.strictEqual((await on({ login: 'code', job: 'c1', code: 'x', provider: 'codex' })).status, 400, 'Codex takes no pasted code');
+    assert.strictEqual((await on({ login: 'cancel', job: 'c1', provider: 'codex' })).json.job.state, 'cancelled');
+    assert.deepStrictEqual(seen, [['start'], ['cancel', 'c1']]);
+  } finally { s.close(); }
+});
+
 test('the account queue: listed, added, its reminder threshold, no switch to an account not signed in, removed (lib/accounts.js)', async () => {
   const g = await get('/api/accounts');
   assert.ok(g.status === 200 && g.json.current === 'default' && g.json.accounts.length === 1 && g.json.accounts[0].id === 'default', JSON.stringify(g.json));

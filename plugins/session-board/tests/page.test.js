@@ -235,7 +235,7 @@ test('a new account: the shared files only copied are said (a copy does not foll
   assert.strictEqual(g.copiedNote([{ name: 'projects', how: 'link' }, { name: 'settings.json', how: 'copy' }, { name: 'CLAUDE.md', how: 'copy' }]), '。settings.json、CLAUDE.md 在這台電腦做不出捷徑，是複製過去的；看板啟動、切帳號前和健檢時會同步，只有一個帳號改了才同步過去，兩個帳號都改了就不覆蓋、會在設定 →「帳號」說出來');
   assert.strictEqual(g.copiedNote([{ name: 'projects', how: 'link' }]), '', 'all linked: nothing said');
   assert.strictEqual(g.copiedNote(undefined), '');
-  assert.ok(page.includes('copiedNote(x.data && x.data.shared)'), 'said when an account is added');
+  assert.ok(page.includes('copiedNote(loginJob.shared)'), 'said when an account is added (when its sign-in ends, 2026-12-13)');
 });
 
 test('the relay question follows what is due: another relay due now takes the place of the one asked', () => {
@@ -539,7 +539,7 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   // no plan label carried: nothing is called 「只是標籤」 (review 2026-12-11)
   assert.strictEqual(g.labelOnly({ provider: 'codex', accountId: '', planLabelOnly: true }), false, 'a bare Codex has no label to warn about');
   assert.strictEqual(g.labelOnly({ provider: 'copilot', planLabelOnly: true }), false, 'no accountId, no label words');
-  for (const needle of ['接力佇列', '可加入佇列', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
+  for (const needle of ['接力佇列', '加入哪一種帳號？', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
     "row('copilot', 'Copilot'", 'installHint', "['Copilot', 'term']", 'Copilot 一般模式', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
   }
@@ -579,7 +579,7 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.match(page, /\.acct-pop \{[^}]*width: min\(300px, 100%,/, 'the popover fits its line');
   assert.ok(page.includes("pop.setAttribute('role', 'dialog')"), 'the popover is a named dialog');
   assert.ok(page.includes("mark.setAttribute('aria-hidden', 'true')"), 'the ●○ marks are not read aloud');
-  assert.ok(page.includes("'已停用' : '', item.status"), 'a disabled, uninstalled item says both reasons');
+  assert.ok(page.includes("'已停用' : '', w || item.status"), 'a disabled, uninstalled item says both reasons (the email takes the status\'s place only when signed in there, 2026-12-14)');
   // provider rows: state dots, one shape of words, the install hint wraps whole
   assert.ok(!page.includes("where('claude', '手選')"), 'Claude\'s row no longer says 手選');
   assert.ok(page.includes("kind: here ? 'run' : 'idle'"), 'provider rows carry a state dot, not a folder');
@@ -594,7 +594,11 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.ok(!page.includes('跨 provider'), 'settings no longer says provider in English');
   assert.ok(page.includes('只是方案標籤，不切換登入'), 'a plan label is said to be only a label');
   assert.ok(!/btn small', '(加入佇列|↑|↓)/.test(page) && page.includes("el('button', 'btn', '加入佇列')"), 'the queue editor\'s buttons are the regular height');
-  assert.ok(page.includes("el('h3', '', '可加入佇列')"), '可加入佇列 is a heading, as 接力佇列 is');
+  // adding is one flow (2026-12-13): 「＋ 加入帳號」, then the kind; its steps are headings, as 接力佇列 is
+  assert.ok(page.includes("head('加入哪一種帳號？')") && page.includes("const h = el('h3', '', t)"), 'the add flow\'s steps are headings, as 接力佇列 is');
+  assert.ok(page.includes("el('button', 'btn', '＋ 加入帳號')"), 'one button to start adding');
+  assert.ok(!page.includes("'新增帳號'") && !page.includes("'複製登入指令'") && !page.includes("'帳號名稱，例如 公司'"), 'no name to type, no login command to copy');
+  assert.ok(page.includes("{ login: 'start' }") && page.includes("login: 'code'") && page.includes("login: 'cancel'") && page.includes("login: 'look'"), 'the board signs the account in');
   assert.match(page, /\.btn \{ min-height: 34px;/, 'DESIGN\'s button height');
   assert.match(page, /\.btn\.small \{[^}]*min-height: 28px;/, 'DESIGN\'s small button height');
   // Copilot's units explained in Chinese

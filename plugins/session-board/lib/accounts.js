@@ -37,6 +37,7 @@ const acctKeyOf = (dir) => crypto.createHash('md5').update(path.resolve(String(d
 const SHARED_DIRS = ['projects', 'sessions', 'skills', 'agents', 'commands', 'plugins', 'output-styles'];
 const SHARED_FILES = ['settings.json', 'CLAUDE.md'];
 const DEFAULT_ID = 'default';
+const RESERVED_MARK = '.signing-in';   // in a profile folder put aside for a sign-in not finished yet (reserve)
 const idOk = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
 
 class Accounts {
@@ -53,6 +54,10 @@ class Accounts {
     // The same for Copilot (2026-12-11, stage 3): installed = usable, quota unknown (no figures
     // are gathered for it; the free plan's AI Credits total is not even published).
     this.copilotInstalled = o.copilotInstalled || (() => false);
+    // Whether Codex is signed in (server.js: lib/whoami.js, Codex's own app-server): true / false /
+    // null = not known yet. Only a known "not signed in" makes a Codex item unusable - not knowing
+    // stays usable, as before it was asked at all (2026-12-14).
+    this.codexSignedIn = o.codexSignedIn || (() => null);
     this.onSwitch = o.onSwitch || (() => {});   // told the Claude account now in use (server.js: the board's own env; review 2026-12-10)
     // The platform whose link rules apply, injectable so the Windows copy path and the macOS
     // symlink path are both testable on either (2026-12-15). Sign-in is never touched on either:
@@ -64,12 +69,15 @@ class Accounts {
     // output-styles joined SHARED_DIRS get it linked in. Never fatal: a sync that fails leaves the
     // files as they were and is reported in sharedSync, not thrown into the board's start.
     this.sharedSync = this.syncShared();
+    this.sweepReserved();
   }
   _load() {
     let j = null;
     try { j = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch (e) {}
     const list = j && Array.isArray(j.accounts) ? j.accounts.filter((a) => a && idOk(a.id) && a.id !== DEFAULT_ID) : [];
-    const accounts = list.map((a) => ({ id: a.id, name: String(a.name || a.id).slice(0, 40), plan: String(a.plan || '').slice(0, 20) }));
+    // email: the address the board read from `claude auth status` when it signed the account in itself
+    // (lib/acctlogin.js, 2026-12-13) - only to refuse the same account twice; '' for accounts from before
+    const accounts = list.map((a) => ({ id: a.id, name: String(a.name || a.id).slice(0, 40), plan: String(a.plan || '').slice(0, 20), email: typeof a.email === 'string' ? a.email.slice(0, 120) : '', sameAs: typeof a.sameAs === 'string' ? a.sameAs.slice(0, 40) : '' }));
     const registry = [{ id: DEFAULT_ID, name: '預設帳號', plan: '' }].concat(accounts);
     const current = j && (j.current === DEFAULT_ID || list.some((a) => a.id === j.current)) ? j.current : DEFAULT_ID;
     // The unified queue (2026-12-11): a file from before it existed migrates - the Claude account queue
@@ -143,13 +151,15 @@ class Accounts {
       // (Plus / API key / Free / Pro) does not change which sign-in the CLI uses - and with no plan
       // picked there is no label, so planLabelOnly is false, as normalizeItem has it (2026-12-11)
       const planLabelOnly = !!item.accountId;
+      let cxIn = null; if (installed && item.provider === 'codex') try { cxIn = this.codexSignedIn(); } catch (e) {}
+      if (cxIn === false) return { usable: false, status: '未登入', quotaKnown: false, fullest: null, installed: true, signedIn: false, credentialSwitch: false, planLabelOnly };
       return installed
         ? { usable: true, status: '已安裝，額度未知', quotaKnown: false, fullest: null, installed: true, credentialSwitch: false, planLabelOnly }
         : { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, credentialSwitch: false, planLabelOnly };
     }
     const a = this.queue().find((x) => x.id === item.accountId) || { id: item.accountId };
     const q = this.quotaOf(a), full = this._fullest(q), signedIn = this.signedIn(item.accountId);
-    if (!signedIn) return { usable: false, status: '未登入', quotaKnown: !!full, fullest: full, signedIn: false, usedUp: this._usedUp(q) };
+    if (!signedIn) return { usable: false, status: a.sameAs ? '登入成跟「' + a.sameAs + '」同一個帳號，要重新登入' : '未登入', quotaKnown: !!full, fullest: full, signedIn: false, usedUp: this._usedUp(q) };
     if (this._usedUp(q)) return { usable: false, status: '額度用完', quotaKnown: true, fullest: full, signedIn: true, usedUp: true };
     return { usable: true, status: full ? '額度已用 ' + full.pct + '%' : '已登入，額度未知', quotaKnown: !!full, fullest: full, signedIn: true, usedUp: false };
   }
@@ -203,9 +213,9 @@ class Accounts {
     if (item.id === this.state.currentItem) return { ok: true, current: item.id, currentItem: item.id, provider: item.provider, already: true };
     if (!item.enabled) return { ok: false, error: '「' + RQ.displayOf(item) + '」已停用，先在設定 →「接力佇列」啟用' };
     const av = this.availability(item);
-    if (item.provider === 'codex' && !av.usable) return { ok: false, error: '這台電腦還沒裝 Codex CLI，裝好登入後再切' };
+    if (item.provider === 'codex' && !av.usable) return { ok: false, error: av.installed ? 'Codex 還沒登入：先到 設定 →「帳號」在 Codex 那一列按「登入」' : '這台電腦還沒裝 Codex CLI，裝好登入後再切' };
     if (item.provider === 'copilot' && !av.usable) return { ok: false, error: '這台電腦還沒裝 Copilot CLI，裝好登入後再切' };
-    if (item.provider === 'claude' && !av.signedIn) return { ok: false, error: '「' + item.label + '」還沒登入：先在終端機跑登入指令' };
+    if (item.provider === 'claude' && !av.signedIn) return { ok: false, error: '「' + item.label + '」還沒登入：先到 設定 →「帳號」按「登入」' };
     // Before the switch lands (2026-12-15): copied settings/CLAUDE.md and the MCP section catch up,
     // so the next message under the new account runs with the same setup. Both ways - a change made
     // under the profile being left reaches the default account too. A failure never blocks the switch.
@@ -236,6 +246,8 @@ class Accounts {
   // cc-statusline has answered for this profile.
   signedIn(id) {
     if (id === DEFAULT_ID) return true;
+    // signed in again as an account already here (noteSame): the same limits twice, so not one to relay to
+    if ((this.state.accounts.find((x) => x.id === id) || {}).sameAs) return false;
     try { if (fs.existsSync(path.join(this.profileDir(id), '.credentials.json'))) return true; } catch (e) {}
     if (this._accountNamed(path.join(this.profileDir(id), '.claude.json'))) return true;
     const q = this.quotaOf(this.queue().find((a) => a.id === id) || { id });
@@ -414,6 +426,88 @@ class Accounts {
     if (!this.state.queue.some((x) => x.id === RQ.itemId('claude', id))) this.state.queue.push(RQ.normalizeItem({ provider: 'claude', accountId: id, label: name }, this.queue()));
     this._save();
     return { ok: true, account: a, loginCmd: this.loginCmd(id), shared: made };
+  }
+  // ── signing in from the board (lib/acctlogin.js, 2026-12-13) ──
+  // A new account is added in one go: a profile folder is put aside (shared parts linked, not in the
+  // registry yet), the board runs the sign-in there, and only a finished sign-in makes it an account
+  // (adopt). A sign-in given up or failed leaves no account and no folder (discard).
+  // Each folder put aside carries a mark (RESERVED_MARK, with this board's pid) until it becomes an account:
+  // the board stopped or crashed half-way through a sign-in leaves it, and the next one clears it. Only a
+  // folder with the mark, of a board no longer running (or of this one, given up), is ever removed here.
+  sweepReserved() {
+    const root = path.dirname(this.profileDir('x'));
+    let ids = []; try { ids = fs.readdirSync(root); } catch (e) { return; }
+    for (const id of ids) {
+      if (!idOk(id) || this.state.accounts.some((a) => a.id === id) || (this._reserved && this._reserved.has(id))) continue;
+      let pid; try { pid = Number(fs.readFileSync(path.join(root, id, RESERVED_MARK), 'utf8')); } catch (e) { continue; }
+      if (pid !== process.pid) { try { process.kill(pid, 0); continue; } catch (e) { if (e.code === 'EPERM') continue; } }
+      this._removeProfile(path.join(root, id));
+    }
+  }
+  reserve() {
+    this.sweepReserved();
+    const n = this.state.accounts.length + 2;
+    let id = 'account-' + n;
+    while (this.queue().some((a) => a.id === id) || fs.existsSync(this.profileDir(id)) || (this._reserved && this._reserved.has(id))) id = 'account-' + n + '-' + Math.floor(Math.random() * 9000 + 1000);
+    (this._reserved || (this._reserved = new Set())).add(id);
+    const shared = this._makeProfile(id);
+    try { fs.writeFileSync(path.join(this.profileDir(id), RESERVED_MARK), String(process.pid)); } catch (e) {}
+    return { id, dir: this.profileDir(id), shared };
+  }
+  adopt(id, name, plan, email) {
+    if (!this._reserved || !this._reserved.has(id)) return { ok: false, error: '這個登入已經結束，請重新加入' };
+    // an account now, never to be swept: with the mark still there it is not made one
+    try { fs.unlinkSync(path.join(this.profileDir(id), RESERVED_MARK)); } catch (e) { if (e.code !== 'ENOENT') return { ok: false, error: '登入完成了，但帳號資料夾寫不進去，請再加一次' }; }
+    this._reserved.delete(id);
+    const a = { id, name: String(name || id).trim().slice(0, 40) || id, plan: String(plan || '').trim().slice(0, 20), email: String(email || '').slice(0, 120) };
+    this.state.accounts.push(a);
+    if (!this.state.queue.some((x) => x.id === RQ.itemId('claude', id))) this.state.queue.push(RQ.normalizeItem({ provider: 'claude', accountId: id, label: a.name }, this.queue()));
+    // its copies and MCP servers at once, as add() does: the profile as made is the baseline (2026-12-15)
+    this.sharedSync = (this.sharedSync || []).filter((r) => r.id !== id).concat(this.syncShared(id, true));
+    this._save();
+    return { ok: true, account: a };
+  }
+  // an account signed in again from the board: its email and plan follow what the sign-in says; the name
+  // you gave is kept
+  noteSignIn(id, email, plan) {
+    const a = this.state.accounts.find((x) => x.id === id);
+    if (!a) return;
+    a.email = String(email || '').slice(0, 120); a.sameAs = '';
+    if (plan) a.plan = String(plan).slice(0, 20);
+    this._save();
+  }
+  // signed in again, but as an account already here (its name): counts as not signed in - kept across a
+  // restart - until a sign-in from the board ends as an account of its own (noteSignIn)
+  noteSame(id, name) {
+    const a = this.state.accounts.find((x) => x.id === id);
+    if (!a) return;
+    a.sameAs = String(name || '').slice(0, 40);
+    this._save();
+  }
+  // a reserved profile given up: its folder goes (the links in it are removed as links - never what
+  // they point to). Only a folder reserve() made in this run, never an account's.
+  discard(id) {
+    if (!this._reserved || !this._reserved.has(id)) return false;
+    this._reserved.delete(id);
+    return this._removeProfile(this.profileDir(id));
+  }
+  _removeProfile(dir) {
+    try {
+      // every link (a symlink, or a Windows junction - readlink answers for both) is taken away first,
+      // by itself; one that will not go stops it all, so the recursive remove below can never walk
+      // into the default account's shared folders
+      for (const name of fs.readdirSync(dir)) {
+        const p = path.join(dir, name);
+        let isLink = false; try { fs.readlinkSync(p); isLink = true; } catch (e) {}
+        if (!isLink) continue;
+        try { fs.unlinkSync(p); } catch (e) { fs.rmdirSync(p); }
+        if (fs.existsSync(p)) return false;
+      }
+      // the mark last: a file still held (the sign-in just stopped, Windows) leaves it there for the next sweep
+      for (const name of fs.readdirSync(dir)) if (name !== RESERVED_MARK) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (e) { return false; }
+    return true;
   }
   remove(id) {
     if (id === DEFAULT_ID) return { ok: false, error: '預設帳號不能移除' };

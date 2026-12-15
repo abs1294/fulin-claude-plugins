@@ -795,12 +795,17 @@
   /* width capped by its own line too: 300px flat ran past the glass side panel's edge and its right
      side was cut off by the column (2026-12-11) */
   .acct-pop { position: absolute; bottom: calc(100% + var(--sp-1)); left: 0; z-index: 40; width: min(300px, 100%, calc((100vw - var(--sp-6)) / var(--zv, var(--z, 1)))); max-height: min(560px, calc((100vh - 80px) / var(--zv, var(--z, 1)))); overflow: auto; background: var(--bg); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); box-shadow: var(--sh-pop); padding: var(--sp-1); color: var(--ink); font-size: var(--fs-sm); }
-  .acct-pop .ap-row { display: flex; align-items: center; gap: var(--sp-2); width: 100%; text-align: left; border: 0; background: none; padding: var(--sp-2); border-radius: var(--r-m); font: inherit; color: inherit; cursor: pointer; }   /* --r-m, as .popitem (2026-12-11) */
+  .acct-pop .ap-row { display: flex; align-items: flex-start; gap: var(--sp-2); width: 100%; text-align: left; border: 0; background: none; padding: var(--sp-2); border-radius: var(--r-m); font: inherit; color: inherit; cursor: pointer; }
+  .acct-pop .ap-row.cur { cursor: default; }   /* the current one: said, not pressable (2026-12-14) */
+  .acct-pop .ap-title { padding: var(--sp-1) var(--sp-2) 2px; color: var(--dim); font-size: var(--fs-xs); font-weight: 600; }
+  .acct-pop .ap-mark { flex: 0 0 1em; color: var(--accent); font-weight: 700; line-height: 1.4; }
+  .acct-pop .ap-t { display: grid; gap: 1px; min-width: 0; }
+  .acct-pop .ap-name { overflow-wrap: anywhere; }
+  .acct-pop .ap-sub { color: var(--dim); font-size: var(--fs-xs); overflow-wrap: anywhere; }   /* --r-m, as .popitem (2026-12-11) */
   @media (pointer: coarse) { .acct-pop .ap-row { min-height: 44px; } }   /* a finger's row, as every pressable thing (2026-12-11) */
   .acct-pop .ap-row:hover:not(:disabled) { background: var(--hover); }
   .acct-pop .ap-row:disabled { cursor: default; opacity: .65; }
-  .acct-pop .ap-q { margin-left: auto; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .acct-pop .ap-note { padding: var(--sp-1) var(--sp-2); color: var(--dim); font-size: var(--fs-xs); }
+  .acct-pop .ap-note { margin-top: var(--sp-1); padding: var(--sp-2) var(--sp-2) var(--sp-1); border-top: 1px solid var(--line); color: var(--faint); font-size: var(--fs-xs); }
   /* a row (the line and the phone address button). A class, not #sideFoot: an id outranked the rules that hide it -
      the folded column and the phone - and it showed in the folded strip a character a line (2026-11-19) */
   .side-foot { padding: 8px 14px; border-top: 1px solid var(--rule, var(--line)); font-size: var(--fs-sm); color: var(--dim); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1084,6 +1089,11 @@
   .wish-txt span { color: var(--dim); font-size: var(--fs-sm); }
   .wish-acts { display: flex; gap: 8px; margin-left: auto; }
   details.wish-more { margin-top: 6px; font-size: var(--fs-sm); color: var(--dim); }
+  /* the account section's one disclosure (2026-12-13): the same shape as 啟用會做什麼, at the lead's size */
+  details.acct-more { margin: 4px 0 12px; color: var(--dim); }
+  details.acct-more > summary { cursor: pointer; width: fit-content; padding: 2px 0; font-size: var(--fs-sm); font-weight: 600; color: var(--accent); }   /* the 更多 link's look (.help-more) */
+  details.acct-more ul { margin: 8px 0 2px; padding-left: 18px; display: grid; gap: 8px; }
+  details.acct-more b { color: var(--ink); }
   details.wish-more > summary { cursor: pointer; width: fit-content; padding: 2px 0; }
   details.wish-more ul { margin: 6px 0 2px; padding-left: 18px; display: grid; gap: 4px; }
   .wish-txt span.bad { color: var(--red); }
@@ -1615,11 +1625,23 @@
 .remember-auth .ra-l { display: grid; gap: 4px; font-size: var(--fs-sm); color: var(--dim); } .remember-auth .ra-w { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: var(--fs-sm); }
 .remember-auth .ra-b { display: flex; gap: 8px; justify-content: flex-end; }
 .auth-list { display: grid; gap: 8px; }
+/* the add flow sits in the list as one child (2026-12-13): its own rows keep the list's 8px between them, not stacked edge to edge */
+.acct-add, .acct-login { display: grid; gap: 8px; } .acct-add > h3 { margin-bottom: 0; } .acct-login > p { margin: 0; }
+.acct-login .cx-code { font-family: var(--mono, monospace); font-size: var(--fs-xl); font-weight: 600; letter-spacing: .08em; background: var(--code); border-radius: var(--r-s); padding: 4px 12px; user-select: all; }   /* the one-time code to type: big enough to read off from a phone's distance (2026-12-14) */
   /* the account/queue editor on a phone: its rows wrap instead of squeezing the name and the buttons
      into one line - scoped to this block, the 記住的授權 rows above keep their shape (2026-12-11) */
   @media (max-width: 720px) { .acct-list .auth-row, .acct-list .pathrow { flex-wrap: wrap; } .acct-list .pathrow input { flex: 1 1 160px; } }
+  /* (2026-12-14) at any width: the words keep at least 180px and the buttons go to the next line before they squeeze
+     them - a queue row's handle and four buttons left the name and status 82px wide at an 824px window, and every
+     status folded behind 更多 */
+  .acct-list .auth-row { flex-wrap: wrap; } .acct-list .auth-row > .ar-t { min-width: min(180px, 100%); }
+  /* a narrow settings column (a phone, or a window the side list leaves ~400px): the words take the whole first line
+     beside the handle and the buttons all go under them together - not two beside and three under */
+  .acct-list { container-type: inline-size; }
+  @container (max-width: 560px) { .acct-list .auth-row > .ar-t { flex-basis: calc(100% - 72px); } }
 .auth-row { display: flex; gap: 12px; align-items: flex-start; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-m, 8px); }
 .auth-row .ar-t { flex: 1; min-width: 0; } .auth-row .ar-x { overflow-wrap: anywhere; }
+.auth-row .ar-who { font-size: var(--fs-sm); color: var(--ink); overflow-wrap: anywhere; margin-top: 2px; }   /* who is signed in (2026-12-14): read before the status under it */
   /* a drag handle that is its own button (the relay queue's, 2026-12-11; generic name 2026-12-12):
      pointer events through dragReorder, as the side nav's drag, because the office rooms' HTML5
      dragging never fires from a finger; only the handle has touch-action none, so the page still
@@ -6171,7 +6193,7 @@ async function drawSettings() {
           let x; try { x = await api('/api/authrules', { remove: r.id }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
           del.disabled = false;
           if (!x.ok) return say('沒刪成：' + ((x.data && x.data.error) || '看板沒有回應'), true);
-          draw(x.data.rules || [], x.data.over); say('已刪除這條授權：之後看板開的對話遇到這個動作會再被擋');
+          keptRules = x.data.rules || []; draw(x.data.rules || [], x.data.over); say('已刪除這條授權：之後看板開的對話遇到這個動作會再被擋');
         });
         row.append(t, del); box.append(row);
       }
@@ -6181,11 +6203,218 @@ async function drawSettings() {
   {
     // the account queue (lib/accounts.js, 2026-12-10): one paid plan used up, then relay to the next
     const h2 = el('h2', '', '帳號'); h2.style.marginTop = '40px'; h2.id = 'setAccounts'; pane.append(h2);
-    pane.append(el('p', 'lead', 'Claude 帳號、Codex、Copilot 排成一條你自己組裝的接力佇列：目前位置的額度快用完、而且下一個可用時，看板會提醒你接力到誰。同是 Claude 帳號先壓縮活著的對話再切；接到另一家（例如 Codex 或 Copilot）會先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）；Codex 或 Copilot 額度用完時也會這樣提醒。沒有下一個可用項目就不提醒。登入由你自己在終端機完成，看板不碰憑證。Codex 和 Copilot 的方案（Plus、API key、Free、Pro）只是標籤，不切換登入：切到那一項，用的還是你現在登入的那個帳號。Claude 帳號之間換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用；settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步——只有一邊改了才同步過去，兩邊都改了就不覆蓋任何一邊、下面會說，刪掉的檔案也會跟著刪（刪之前先備份）；你自己加的 MCP 伺服器也會跟著過去。'));
-    pane.append(el('p', 'lead', '換到 Codex 或 Copilot 時，你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式放好（個人層級的位置，你在終端機自己開 Codex／Copilot 也會用到同一份）。其中 hooks 預設是開的：轉過去之後，那邊的對話就會跑你個人層級的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'));
-    pane.append(el('p', 'lead', 'Codex、Copilot 沒有逐項核可卡，所以權限先說清楚：規劃模式只讀不寫；一般模式下，Copilot 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Codex「全部不問」也仍只限這個資料夾，連網和資料夾外照樣被擋，做不到全碟放行。'));   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
+    // One short line always shown, the rest behind one 「接力、換家和權限怎麼運作」 (asked 2026-12-13: three
+    // paragraphs each folded behind its own 更多 - three cut-off sentences and three buttons for one block)
+    { const one = el('p', 'lead', '把 Claude 帳號、Codex、Copilot 排成一條接力佇列：目前這個的額度快用完時，看板提醒你接到下一個。'); one.dataset.fold = '1'; pane.append(one); }   /* (never folded: the details below is this block's one way to more) */
+    {
+      const more = el('details', 'acct-more'); more.append(el('summary', '', '接力、換家和權限怎麼運作'));
+      const ul = el('ul');
+      for (const [t, d] of [
+        ['接力', '目前位置的額度快用完、而且下一個可用時才提醒，沒有下一個可用項目就不提醒；Codex 或 Copilot 額度用完時也一樣。同是 Claude 帳號，先壓縮活著的對話再切；接到另一家，先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）。'],
+        ['登入', '加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好；用的是 Claude Code 自己的登入，看板不經手密碼和憑證。Codex 和 Copilot 的方案（Plus、API key、Free、Pro）只是標籤，不切換登入：切到那一項，用的還是你現在登入的那個帳號。'],
+        ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份。'],
+        ['換家時帶過去的設定', '你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式放好（個人層級的位置，你在終端機自己開 Codex／Copilot 也會用到同一份）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你個人層級的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
+        ['Codex、Copilot 的權限', '它們沒有逐項核可卡，所以先說清楚：規劃模式只讀不寫；一般模式下，Copilot 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Codex「全部不問」也仍只限這個資料夾，連網和資料夾外照樣被擋，做不到全碟放行。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
+      ]) { const li = el('li'); li.append(el('b', '', t), '：' + d); ul.append(li); }
+      more.append(ul); pane.append(more);
+    }
     const box = el('div', 'auth-list acct-list'); pane.append(box);   // acct-list: the phone wrap rules are this block's alone (2026-12-11)
-    const draw = (d, focus) => {
+    // Adding an account is one flow (asked 2026-12-13): 「＋ 加入帳號」, then which kind; a Claude account is
+    // signed in by the board right there (lib/acctlogin.js) and joins the queue when the sign-in ends - no
+    // name to type, no command to copy. adding: null | 'pick' | 'claude' | 'codex' | 'copilot'.
+    // loginJob: the sign-in under way (the board's job view); codeDraft: the code being typed, kept
+    // across redraws so a look coming back does not wipe it.
+    let adding = null, loginJob = null, codeDraft = '', lastD = null, loginTimer = 0;
+    const loginLook = async () => {
+      loginTimer = 0;
+      if (!loginJob || !box.isConnected) return;
+      const x = await api('/api/accounts', Object.assign({ login: 'look', job: loginJob.id }, cxOf(loginJob))).catch(() => null);
+      if (!x || !box.isConnected || !loginJob) { if (box.isConnected && loginJob) loginTimer = setTimeout(loginLook, 3000); return; }
+      if (!x.ok) { loginJob = Object.assign({}, loginJob, { state: 'failed', error: (x.data && x.data.error) || '這個登入已經結束' }); draw(x.data && x.data.accounts ? x.data : lastD); return; }
+      const was = loginJob.state + '|' + loginJob.url + '|' + (loginJob.code || '');
+      loginJob = x.data.job;
+      if (loginJob.state === 'done' && loginJob.provider === 'codex') {
+        // Codex signed in: the board asks Codex again who it is (who was forgotten), so the row
+        // shows the email once that answer is in - the GET waits for it (2026-12-14)
+        say('Codex 已經登入');
+        loginJob = null; adding = null;
+        draw(x.data); api('/api/accounts').then((y) => { if (y.ok && box.isConnected) draw(y.data); }).catch(() => {}); loadSideQuota(); return;
+      }
+      if (loginJob.state === 'done') {
+        const a = loginJob.account || {}, note = copiedNote(loginJob.shared);
+        say(loginJob.isNew ? '已加入「' + a.name + (a.plan ? ' · ' + a.plan : '') + '」，排在接力佇列最後' + note : '「' + a.name + '」已經登入', false, note ? 9000 : 0);
+        loginJob = null; adding = null; codeDraft = '';
+        draw(x.data); loadSideQuota(); return;
+      }
+      if (loginJob.state + '|' + loginJob.url + '|' + (loginJob.code || '') !== was || loginJob.state !== 'waiting') draw(x.data);
+      if (loginJob && (loginJob.state === 'waiting' || loginJob.state === 'checking')) loginTimer = setTimeout(loginLook, 2000);
+    };
+    // Codex's own sign-in (lib/codexlogin.js, 2026-12-14): a link and a one-time code, typed on any device
+    const cxOf = (j) => (j && j.provider === 'codex' ? { provider: 'codex' } : {});
+    const loginBusy = () => !!(loginJob && (loginJob.state === 'waiting' || loginJob.state === 'checking' || loginJob.state === 'starting'));
+    const startCodexLogin = async () => {
+      adding = 'codexlogin'; loginJob = { state: 'starting', provider: 'codex' }; const mine = loginJob; draw(lastD);
+      const x = await api('/api/accounts', { login: 'start', provider: 'codex' }).catch(() => ({ ok: false, data: {} }));
+      if (loginJob !== mine) { if (x.ok && x.data.job && !x.data.already) api('/api/accounts', { login: 'cancel', job: x.data.job.id, provider: 'codex' }).catch(() => null); return; }   /* (取消 pressed before it had begun: not left running) */
+      if (!x.ok) { loginJob = { state: 'failed', provider: 'codex', error: (x.data && x.data.error) || 'Codex 登入開不起來' }; draw(lastD); return; }
+      loginJob = x.data.job; draw(x.data);
+      clearTimeout(loginTimer); loginTimer = setTimeout(loginLook, 600);
+    };
+    // the 登入 button on a Codex row that Codex says is signed out (the queue, and the add list)
+    const cxGo = (item) => {
+      if (item.provider !== 'codex' || !item.who || item.who.loggedIn !== false) return null;
+      const go = el('button', 'btn', '登入'); go.type = 'button'; go.setAttribute('aria-label', '登入 Codex'); go.dataset.cxlogin = '1';
+      go.disabled = loginBusy();
+      go.addEventListener('click', () => startCodexLogin());
+      return go;
+    };
+    const startLogin = async (accountId) => {
+      adding = 'claude'; loginJob = { state: 'starting' }; codeDraft = ''; const mine = loginJob; draw(lastD);
+      const x = await api('/api/accounts', Object.assign({ login: 'start' }, accountId ? { accountId } : {})).catch(() => ({ ok: false, data: {} }));
+      if (loginJob !== mine) { if (x.ok && x.data.job && !x.data.already) api('/api/accounts', { login: 'cancel', job: x.data.job.id }).catch(() => null); return; }   /* (取消 pressed before it had begun: not left running) */
+      if (!x.ok) { loginJob = { state: 'failed', error: (x.data && x.data.error) || '登入開不起來' }; draw(lastD); return; }
+      loginJob = x.data.job; draw(x.data);
+      clearTimeout(loginTimer); loginTimer = setTimeout(loginLook, 600);
+    };
+    const drawAdd = (d) => {
+      const area = el('div', 'acct-add');
+      const head = (t) => { const h = el('h3', '', t); h.style.marginTop = '16px'; area.append(h); };
+      const back = (label, to) => { const b = el('button', 'btn', label); b.type = 'button'; b.addEventListener('click', () => { adding = to; draw(lastD); }); return b; };
+      if (!adding) {
+        const b = el('button', 'btn', '＋ 加入帳號'); b.type = 'button';   /* a block's own action: secondary, as before (DESIGN) */
+        b.addEventListener('click', () => { adding = 'pick'; draw(lastD, null, 'pick'); });
+        const row = el('div', 'pathrow'); row.style.marginTop = '12px'; row.append(b); area.append(row);
+        return area;
+      }
+      if (adding === 'pick') {
+        head('加入哪一種帳號？');
+        const kinds = [
+          ['claude', 'Claude 帳號', '打開登入頁，登入完自動加入'],
+          ['codex', 'Codex', 'Plus、API key，只是標籤不切換登入'],
+          ['copilot', 'Copilot', 'Free、Pro，只是標籤不切換登入'],
+        ];
+        for (const [k, name, what] of kinds) {
+          const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+          t.append(el('div', 'ar-x', name), el('div', 'hint', what));
+          const b = el('button', 'btn', k === 'claude' ? '登入並加入' : '選方案'); b.type = 'button';
+          b.dataset.addkind = k; b.setAttribute('aria-label', (k === 'claude' ? '登入並加入：' : '選方案：') + name);
+          b.addEventListener('click', () => { if (k === 'claude') startLogin(''); else { adding = k; draw(lastD); } });
+          row.append(t, b); area.append(row);
+        }
+        const row = el('div', 'pathrow'); row.append(back('取消', null)); area.append(row);
+        return area;
+      }
+      if (adding === 'codex' || adding === 'copilot') {
+        const name = adding === 'codex' ? 'Codex' : 'Copilot';
+        head('加入 ' + name + ' 的方案');
+        const addable = (d.sources || []).filter((i) => i.provider === adding && !i.inQueue);
+        if (!addable.length) area.append(el('p', 'hint', name + ' 的方案都已經在接力佇列裡了。'));
+        for (const item of addable) {
+          const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+          { const wl = whoLine(item.who, item.display, item.provider === 'codex'); t.append(el('div', 'ar-x', item.display)); if (wl) t.append(wl); }
+          t.append(el('div', 'hint', stat(item) + (item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '') + (labelOnly(item) ? (stat(item) ? '。' : '') + '只是方案標籤，不切換登入' : '')));
+          const cg = cxGo(item);   /* signed out: sign in first, right here (2026-12-14) */
+          const b = el('button', 'btn', '加入佇列'); b.type = 'button';
+          b.setAttribute('aria-label', '加入佇列：' + item.display);
+          b.addEventListener('click', async () => {
+            const x = await api('/api/accounts', { queue: d.queue.concat([Object.assign({}, item, { enabled: true })]).map((i) => ({ provider: i.provider, accountId: i.accountId, label: i.label, enabled: i.enabled })) }).catch(() => ({ ok: false, data: {} }));
+            if (!x.ok) return say((x.data && x.data.error) || '佇列存不起來', true);
+            say('已加入「' + item.display + '」，排在接力佇列最後');
+            adding = null; draw(x.data); loadSideQuota();
+          });
+          row.append(t); if (cg) row.append(cg); row.append(b); area.append(row);
+        }
+        const row = el('div', 'pathrow'); row.append(back('返回', 'pick')); area.append(row);
+        return area;
+      }
+      if (adding === 'codexlogin') {
+        const j = loginJob || { state: 'starting', provider: 'codex' };
+        head('登入 Codex');
+        const live = el('div', 'acct-login'); live.setAttribute('role', 'status');
+        if (j.state === 'starting' || (j.state === 'waiting' && !j.code)) live.append(el('p', 'hint', '正在向 Codex 要登入代碼…'));
+        else if (j.state === 'waiting') {
+          live.append(el('p', '', '在這台電腦或手機打開登入頁，用要給 Codex 用的 ChatGPT 帳號登入，再輸入下面這組代碼。代碼 15 分鐘內有效，輸入完這裡會自動完成。'));   /* (plain text, not .hint: the steps to take are never folded) */
+          const p = el('p', '');
+          if (j.url) { const a = el('a', '', '打開登入頁'); a.href = j.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; p.append(a, el('span', 'hint', '　' + j.url.replace(/^https:\/\//, ''))); }
+          live.append(p);
+          const row = el('div', 'pathrow'), code = el('code', 'cx-code', j.code), cp = el('button', 'btn', '複製代碼');
+          code.dataset.cxcode = '1'; cp.type = 'button';
+          cp.addEventListener('click', async () => { try { await copyText(j.code); say('已複製代碼 ' + j.code); } catch (e) { say('複製不了，請照著打：' + j.code, true); } });
+          row.append(code, cp); live.append(row);
+        } else if (j.state === 'failed') live.append(el('div', 'banner warn', '⚠ ' + (j.error || 'Codex 沒登入成功')));
+        else if (j.state === 'cancelled') live.append(el('p', 'hint', '已取消，Codex 的登入狀態沒有改變。'));
+        area.append(live);
+        const row = el('div', 'pathrow');
+        if (j.state === 'waiting' || j.state === 'starting') {
+          const c = el('button', 'btn', '取消'); c.type = 'button';
+          c.addEventListener('click', async () => {
+            clearTimeout(loginTimer);
+            if (j.id) await api('/api/accounts', { login: 'cancel', job: j.id, provider: 'codex' }).catch(() => null);
+            loginJob = null; adding = null; draw(lastD);
+          });
+          row.append(c);
+        } else {
+          if (j.state === 'failed') { const again = el('button', 'btn', '再試一次'); again.type = 'button'; again.addEventListener('click', () => startCodexLogin()); row.append(again); }
+          row.append(back('關閉', null));
+        }
+        area.append(row);
+        return area;
+      }
+      // adding === 'claude': the sign-in under way
+      const j = loginJob || { state: 'starting' };
+      const named = j.accountId && !j.isNew && (d.accounts || []).find((a) => a.id === j.accountId);
+      head(named ? '登入「' + named.name + '」' : '加入 Claude 帳號');
+      const live = el('div', 'acct-login'); live.setAttribute('role', 'status');
+      if (j.state === 'starting') live.append(el('p', 'hint', '正在打開 Claude 登入頁…'));
+      else if (j.state === 'waiting') {
+        live.append(el('p', '', '已經在這台電腦的瀏覽器打開 Claude 登入頁。用' + (named ? '這個帳號' : '要加入的那個帳號') + '登入，完成後會自動' + (named ? '更新這個帳號。' : '加進接力佇列，名稱和方案照登入的帳號自動帶入。')));
+        live.append(el('p', '', '登入頁要選帳號時，選要加入的那一個，不是你現在用的這個。沒看到登入頁、或你在手機上：'));   /* (plain text, not .hint: the page folds a long hint behind 更多, and this is the step to take) */
+        if (j.url) {
+          const a = el('a', '', '打開登入頁'); a.href = j.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+          const p = el('p', ''); p.append(a, el('span', 'hint', '　登入後頁面會給一段代碼，貼到下面。')); live.append(p);
+        } else live.append(el('p', 'hint', '登入頁網址還沒拿到，等一下會出現在這裡。'));
+        const row = el('div', 'pathrow'), inp = noMic(el('input')), go = el('button', 'btn', '送出代碼');
+        inp.placeholder = '貼上登入頁給的代碼'; inp.setAttribute('aria-label', '登入頁給的代碼'); inp.autocomplete = 'off'; inp.spellcheck = false;
+        inp.value = codeDraft; inp.dataset.logincode = '1';
+        inp.addEventListener('input', () => { codeDraft = inp.value; });
+        go.type = 'button';
+        const send = async () => {
+          if (!inp.value.trim()) return say('先把登入頁給的代碼貼上', true);
+          go.disabled = true;
+          const x = await api('/api/accounts', { login: 'code', job: j.id, code: inp.value }).catch(() => ({ ok: false, data: {} }));
+          go.disabled = false;
+          if (!x.ok) return say((x.data && x.data.error) || '代碼送不進去', true);
+          codeDraft = ''; inp.value = ''; say('代碼送出了，正在確認登入');
+          clearTimeout(loginTimer); loginTimer = setTimeout(loginLook, 800);
+        };
+        go.addEventListener('click', send);
+        inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) send(); });
+        row.append(inp, go); live.append(row);
+      } else if (j.state === 'checking') live.append(el('p', 'hint', '登入完成，正在確認登入的是哪個帳號…'));
+      else if (j.state === 'failed') live.append(el('div', 'banner warn', '⚠ ' + (j.error || '沒登入成功')));   /* (a banner, as the 授權 block's warning: never folded) */
+      else if (j.state === 'cancelled') live.append(el('p', 'hint', '已取消，沒有加入任何帳號。'));
+      area.append(live);
+      const row = el('div', 'pathrow');
+      if (j.state === 'waiting' || j.state === 'checking' || j.state === 'starting') {
+        const c = el('button', 'btn', '取消'); c.type = 'button';
+        c.addEventListener('click', async () => {
+          clearTimeout(loginTimer);
+          if (j.id) await api('/api/accounts', { login: 'cancel', job: j.id }).catch(() => null);
+          loginJob = null; adding = null; codeDraft = ''; draw(lastD);
+        });
+        row.append(c);
+      } else {
+        const again = el('button', 'btn', '再試一次'); again.type = 'button';
+        again.addEventListener('click', () => startLogin(named ? named.id : ''));
+        row.append(again, back('關閉', null));
+        if (j.state !== 'failed') row.firstChild.remove();
+      }
+      area.append(row);
+      return area;
+    };
+    const draw = (d, focus, focusAdd) => {
+      if (!d) return;
+      lastD = d;
       box.textContent = '';
       // a copied settings file changed on both sides at once is not overwritten; it is said here,
       // where the accounts are, not left silent (2026-12-15)
@@ -6213,18 +6442,23 @@ async function drawSettings() {
         });
         l.append(cb, t); box.append(l);
       }
+      // signed in: what Claude Code itself says (who, lib/whoami.js) when known, else the board's own look at the folder
+      const signed = (a) => !a.sameAs && (a.who ? !!a.who.loggedIn : !!a.signedIn);   /* sameAs: signed in as an account already here (2026-12-15) */
       for (const a of d.accounts || []) {
         const row = el('div', 'auth-row'), t = el('div', 'ar-t');
         const ws = [a.quota.fiveHour, a.quota.sevenDay].filter(Boolean);
         const ax = el('div', 'ar-x'); const am = el('span', '', a.current ? '● ' : '○ '); am.setAttribute('aria-hidden', 'true');   /* (the dot is for the eye; 目前 is said in words - 2026-12-11) */
         ax.append(am, a.name + (a.plan ? ' · ' + a.plan : '') + (a.current ? '（目前）' : ''));
         t.append(ax,
-          el('div', 'hint', a.signedIn ? (ws.length ? '額度已用 ' + Math.max(...ws.map((w) => w.pct)) + '%' : '已登入，額度還沒查到') : '還沒登入：在終端機跑下面這行'));
+          el('div', 'hint', signed(a) ? (ws.length ? '額度已用 ' + Math.max(...ws.map((w) => w.pct)) + '%' : '已登入，額度還沒查到') : a.sameAs ? '跟「' + a.sameAs + '」是同一個帳號，不會接力到這裡；按「登入」換成另一個帳號' : '還沒登入'));
+        { const wl = whoLine(a.who, ax.textContent); if (wl) t.insertBefore(wl, t.children[1]); }   /* which account this is, under its name (2026-12-14) */
         row.append(t);
-        if (!a.signedIn && a.loginCmd) {
-          const cp = el('button', 'btn', '複製登入指令'); cp.type = 'button';
-          cp.addEventListener('click', async () => { try { await copyText(a.loginCmd); say('已複製：貼到終端機執行，用那個帳號登入'); } catch (e) { say('複製不了，指令是：' + a.loginCmd, true); } });
-          row.append(cp);
+        if (!signed(a) && a.id !== 'default') {
+          // signed in by the board itself, as a new account is (2026-12-13) - no command to copy
+          const go = el('button', 'btn', '登入'); go.type = 'button'; go.setAttribute('aria-label', '登入：' + a.name);
+          go.disabled = loginBusy();
+          go.addEventListener('click', () => startLogin(a.id));
+          row.append(go);
         }
         if (a.id !== 'default' && !a.current) {
           const del = el('button', 'btn', '移出佇列'); del.type = 'button';
@@ -6237,21 +6471,6 @@ async function drawSettings() {
         }
         box.append(row);
       }
-      const add = el('div', 'pathrow'), name = el('input'), plan = el('input'), btn = el('button', 'btn', '新增帳號')   /* a block's own action is secondary; the page's one primary is 儲存設定 (DESIGN, 2026-12-11) */;
-      name.placeholder = '帳號名稱，例如 公司'; name.setAttribute('aria-label', '帳號名稱');
-      plan.placeholder = '方案，例如 Max（可留空）'; plan.setAttribute('aria-label', '方案');
-      btn.type = 'button';
-      btn.addEventListener('click', async () => {
-        if (!name.value.trim()) return say('先給帳號一個名稱', true);
-        btn.disabled = true;
-        const x = await api('/api/accounts', { add: { name: name.value, plan: plan.value } }).catch(() => ({ ok: false, data: {} }));
-        btn.disabled = false;
-        if (!x.ok) return say((x.data && x.data.error) || '新增不了', true);
-        const note = copiedNote(x.data && x.data.shared);
-        say('已加入佇列：按「複製登入指令」到終端機登入那個帳號' + note, false, note ? 9000 : 0);
-        draw(x.data); loadSideQuota();
-      });
-      add.append(name, plan, btn); box.append(add);
       // The unified relay queue editor (2026-12-11): the assembled list, then what can still be added.
       // Every change sends the whole list and redraws from the board's answer, so the page never shows a
       // queue the board refused. The current item cannot be removed or disabled here (switch first).
@@ -6262,7 +6481,7 @@ async function drawSettings() {
           draw(x.data, focus); loadSideQuota();
         };
         const cur = d.queue.find((i) => i.current), next = d.queue.find((i) => i.next);
-        const qh = el('h3', '', '接力佇列'); qh.style.marginTop = '16px'; box.append(qh);   /* (a heading, as 可加入佇列 below - not a hint doing a heading's job, 2026-12-11) */
+        const qh = el('h3', '', '接力佇列'); qh.style.marginTop = '16px'; box.append(qh);   /* (a heading, as the add flow's below - not a hint doing a heading's job, 2026-12-11) */
         box.append(el('div', 'hint', '目前：' + (cur ? cur.display : '—') + (next ? ' · 下一個接力到：' + next.display : ' · 沒有下一個可用項目（額度到門檻也不會提醒）') + '。由上往下用，不跳回；新對話預設用目前位置。拖曳每一列左邊的把手可以排序，也可以用往上移、往下移按鈕。'));
         const qRows = [];   // every queue row, for the drag's landing mark (2026-12-11)
         d.queue.forEach((item, at) => {
@@ -6271,7 +6490,8 @@ async function drawSettings() {
           const qx = el('div', 'ar-x'), qm = el('span', '', item.current ? '● ' : '○ '); qm.setAttribute('aria-hidden', 'true');
           qx.append(qm, item.display + (item.current ? '（目前）' : item.next ? '（下一個）' : '') + (item.enabled ? '' : '（已停用）'));
           t.append(qx,
-            el('div', 'hint', item.status + ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '') + (labelOnly(item) ? '。只是方案標籤，不切換登入' : '')));   /* the board's install hint, not a hand-written copy, its own full stop taken off so the label words after it do not double it (2026-12-11); a plan label said to be only a label (2026-12-11) */
+            el('div', 'hint', stat(item) + ((item.provider === 'codex' || item.provider === 'copilot') && item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '') + (labelOnly(item) ? (stat(item) ? '。' : '') + '只是方案標籤，不切換登入' : '')));   /* the board's install hint, not a hand-written copy, its own full stop taken off so the label words after it do not double it (2026-12-11); a plan label said to be only a label (2026-12-11) */
+          { const wl = whoLine(item.who, item.display, item.provider === 'codex'); if (wl) t.insertBefore(wl, t.children[1]); }   /* which account this item runs as (2026-12-14) */
           // Drag to reorder (2026-12-11), with the pointer's own events as the side nav's drag does, so a
           // finger works too; the ↑↓ buttons stay for anyone who would rather press. Only the handle
           // starts it, so the row's buttons and the page's scrolling are untouched. Letting go sends the
@@ -6304,6 +6524,7 @@ async function drawSettings() {
             onAlt: (dir) => saveQueue(queueMoved(d.queue, item.id, dir), [item.id, 'grip']),
           });
           row.append(hg, t);
+          { const cg = cxGo(item); if (cg) row.append(cg); }   /* Codex signed out: 登入 before the order buttons (2026-12-14) */
           const mk = (label, title, fn, off, act) => { const b = el('button', 'btn', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; if (act) { b.dataset.qid = item.id; b.dataset.qact = act; } b.addEventListener('click', fn); row.append(b); };   /* the regular button, as the account rows above: one editor, one height (DESIGN 設定裡的來源列, 2026-12-11) */
           mk('↑', '往上移', () => saveQueue(queueMoved(d.queue, item.id, -1), [item.id, 'up']), at === 0, 'up');
           mk('↓', '往下移', () => saveQueue(queueMoved(d.queue, item.id, 1), [item.id, 'down']), at === d.queue.length - 1, 'down');
@@ -6311,19 +6532,9 @@ async function drawSettings() {
           mk('移出', '移出佇列', () => saveQueue(d.queue.filter((i) => i.id !== item.id)), item.current);
           box.append(row);
         });
-        const addable = (d.sources || []).filter((i) => !i.inQueue);
-        if (addable.length) {
-          const ah = el('h3', '', '可加入佇列'); ah.style.marginTop = '16px'; box.append(ah);   /* (the same heading level as 接力佇列 above it, 2026-12-11) */
-          for (const item of addable) {
-            const row = el('div', 'auth-row'), t = el('div', 'ar-t');
-            t.append(el('div', 'ar-x', item.display), el('div', 'hint', item.status + (labelOnly(item) ? '。只是方案標籤，不切換登入' : '')));
-            const b = el('button', 'btn', '加入佇列'); b.type = 'button';
-            b.setAttribute('aria-label', '加入佇列：' + item.display);
-            b.addEventListener('click', () => saveQueue(d.queue.concat([Object.assign({}, item, { enabled: true })])));
-            row.append(t, b); box.append(row);
-          }
-        }
       }
+      box.append(drawAdd(d));
+      if (focusAdd) { const f = box.querySelector('.acct-add button'); if (f) f.focus({ preventScroll: true }); }
       const thr = el('div', 'pathrow'), lab = el('span', 'hint', '接力提醒門檻（%）'), num = el('input');
       num.type = 'number'; num.min = '50'; num.max = '100'; num.value = d.threshold || 98; num.setAttribute('aria-label', '接力提醒門檻');
       num.addEventListener('change', async () => {
@@ -12145,13 +12356,38 @@ function deniedCard(it) {
   c.append(b);
   // Remembered (asked 2026-12-08: 應該是你要記得我的授權啊): from then on the board's conversations are not stopped for it
   // again - in this project, or in all. A terminal's conversation reads only your own settings file: not changed from here.
-  if (!term) {
+  if (!term && keptFor(what)) c.append(keptNote());
+  else if (!term) {
     const keep = el('button', 'btn', '永久授權'); keep.type = 'button';
     keep.title = '這一次放行，之後看板開的對話遇到同樣的動作也不會再被 auto 模式擋下。可以在設定的「記住的授權」刪掉';
     keep.addEventListener('click', () => { keep.hidden = true; c.append(rememberForm(it, what, () => { keep.hidden = false; drawDeniedBar(); }, c)); drawDeniedBar(); });
     c.append(keep);
   } else c.append(el('div', 'hint', '「永久授權」只對看板開的對話有效；終端機的對話只讀你自己的設定檔（~/.claude/settings.json），看板不會去改它。'));
   return c;
+}
+// The authorizations remembered (asked 2026-12-14: 我已經授權了啊，為什麼又顯示永久授權的按紐): a card drawn again - the
+// page reloaded, the conversation opened again - asks the board what is kept, so a step kept already shows that instead
+// of its 永久授權 again. Read once when the page opens and again after one is kept or taken away (設定 → 記住的授權).
+let keptRules = null;
+const samePath = (a, b) => String(a || '').replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase() === String(b || '').replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
+// a step's authorization kept where this conversation is (all projects, or this one): as the card's form or the bar keeps it
+function keptFor(what) {
+  if (!what || !Array.isArray(keptRules)) return false;
+  const s = cur(), text = keepText(what);
+  return keptRules.some((r) => r && String(r.text || '').trim() === text.trim() && (!r.cwd || (s && samePath(r.cwd, s.cwd))));
+}
+const keptNote = () => el('div', 'hint ra-ok', '這一步已經永久授權過了：之後看板開的對話遇到同樣的動作不會再被擋。要改或刪掉到設定的「記住的授權」。');
+async function loadKept() {
+  let x; try { x = await api('/api/authrules'); } catch (e) { return; }
+  if (!x.ok) return;
+  keptRules = x.data.rules || [];
+  const col = $('col'); if (!col) return;
+  for (const c of col.querySelectorAll('.card.denied')) {
+    if (!c._dn || c.querySelector(':scope > .ra-ok') || c.querySelector(':scope > .remember-auth')) continue;
+    const keep = [...c.querySelectorAll(':scope > .btn:not(.primary)')].find((b) => b.textContent === '永久授權');
+    if (keep && keptFor(c._dn.what)) { keep.remove(); c.append(keptNote()); }
+  }
+  drawDeniedBar();
 }
 // the sentence that authorizes a stopped step this once
 const authText = (what) => '我授權你執行剛才被 auto 模式擋下的這一步' + (what ? '：' + what.slice(0, 300) : '') + '。這是我要的，照原本的做法執行。';
@@ -12256,6 +12492,7 @@ function rememberForm(it, what, done, card) {
 }
 // the sentence kept for the classifier, as the form starts it and as the bar keeps it
 const keepText = (what) => '使用者已經授權、不用再擋：' + (what ? what.slice(0, 300) : '（寫出是什麼動作、對象是誰）');
+loadKept();   // (what is kept, for the cards: read when the page opens)
 // Keep an authorization (in this project or all) and, when the card still waits for you, authorize this once too - from
 // the card's form or at one press from the bar. -> true: kept (the card shows so, its 永久授權 gone); false: not kept.
 // This once is sent to the conversation as a message of yours, not through the box - what is in the box (words you were
@@ -12267,6 +12504,7 @@ async function keepAuth(card, it, what, text, all) {
   if (!folder) all = true;
   let x; try { x = await api('/api/authrules', { add: { text, cwd: all ? '' : folder } }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
   if (!x.ok) { say('沒記住：' + ((x.data && x.data.error) || '看板沒有回應'), true); return false; }
+  if (Array.isArray(x.data.rules)) keptRules = x.data.rules; else loadKept();
   const now = deniedOpenCard(card);
   let sent = false, failed = '';
   if (now && s) {
@@ -15502,6 +15740,14 @@ function quotaGap(pct, timePct, span) {
 // so in data (planLabelOnly); an older board's item is read by its provider (2026-12-11). Only an item
 // carrying a plan label (accountId) is called one: with no label there is nothing to warn about, and
 // 「只是標籤」 beside a bare Codex/Copilot named a label that is not there (review 2026-12-11).
+// Who is signed in there (lib/whoami.js, 2026-12-14): 'aa@x.com · Max 20x', Codex 'j@x.com（ChatGPT · Plus）';
+// '' while not known yet. Asked of each CLI by the board; a Copilot item has none.
+const whoText = (w) => !w ? '' : !w.loggedIn ? '還沒登入' : w.kind !== undefined ? (w.email || w.kind || '已登入') + (w.email && (w.kind || w.plan) ? '（' + [w.kind, w.plan].filter(Boolean).join(' · ') + '）' : '') : (w.email || '已登入') + (w.plan ? ' · ' + w.plan : '');
+// the 登入 line under a row's name: its own line (.ar-who, not a .hint - never folded behind 更多), and left out
+// when the name already says it (an account named after its email, with its plan)
+// a row's status words; a Codex its who line already says is signed out does not say 未登入 twice (2026-12-14)
+const stat = (item) => (item.provider === 'codex' && item.who && item.who.loggedIn === false && item.status === '未登入' ? '' : item.status);
+const whoLine = (w, name, isCodex) => { if (!w) return null; const t = w.loggedIn ? '登入：' + whoText(w) : isCodex ? 'Codex 還沒登入' : ''; if (!t || (w.loggedIn && w.email && String(name || '').includes(w.email) && (!w.plan || String(name).includes(w.plan)))) return null; return el('div', 'ar-who', t); };
 const labelOnly = (i) => !!i && !!i.accountId && (i.planLabelOnly === true || (i.planLabelOnly === undefined && i.provider !== 'claude'));
 function queueMoved(list, id, dir) {
   const out = (list || []).slice(), at = out.findIndex((i) => i.id === id), to = at + dir;
@@ -15561,17 +15807,24 @@ function acctPop(line, queue, swap) {
   pop._close = close;
   const esc = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); if (swap) swap.focus(); } };
   const off = (e) => { if (!pop.contains(e.target) && !(swap && swap.contains(e.target))) close(); };
+  // Laid out as an account switcher people know (asked 2026-12-14: "three blocks, all pressable? the point is
+  // the middle one"): a small title, then one row per item - its name, and under it who is signed in or why it
+  // cannot be picked. The current one is marked ✓ and is not a button; only what can be switched to looks
+  // pressable. The note is a quiet line under a divider, not a third block.
+  pop.append(el('div', 'ap-title', '切換到'));
   for (const item of queue) {
-    const r = el('button', 'ap-row'); r.type = 'button';
-    // why it cannot be picked, whole: a disabled Copilot that is also not installed said only 已停用
-    // before, and the install was the thing to fix (2026-12-11)
-    const why = item.current ? '目前' : [item.next ? '下一個' : '', !item.enabled ? '已停用' : '', item.status].filter(Boolean).join(' · ');   /* 下一個 in the row's own words too, not only beside the name: the aria-label below replaces both for a screen reader (2026-12-11) */
-    const name = el('span'), mark = el('span', '', item.current ? '● ' : '○ '); mark.setAttribute('aria-hidden', 'true');
-    name.append(mark, item.display + (item.next ? '（下一個）' : '') + (labelOnly(item) ? '（只是標籤）' : ''));
-    r.append(name, el('span', 'ap-q', why));
-    r.setAttribute('aria-label', item.display + '，' + why + (labelOnly(item) ? '，只是方案標籤，不切換登入' : ''));
-    r.disabled = item.current || !item.enabled
-      || ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable) || (item.provider === 'claude' && !item.signedIn);
+    const blocked = !item.current && (!item.enabled || ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable) || (item.provider === 'claude' && !item.signedIn));
+    const w = item.who && item.who.loggedIn && !(item.provider === 'claude' && !item.signedIn) ? whoText(item.who) : '';   /* cannot be picked: the reason, not the email */
+    const sub = item.current ? ['目前', w].filter(Boolean).join(' · ')
+      : [item.next ? '下一個' : '', !item.enabled ? '已停用' : '', w || item.status, labelOnly(item) ? '只是方案標籤' : ''].filter(Boolean).join(' · ');
+    const r = el(item.current ? 'div' : 'button', 'ap-row' + (item.current ? ' cur' : ''));
+    if (!item.current) r.type = 'button';
+    const mark = el('span', 'ap-mark', item.current ? '✓' : ''); mark.setAttribute('aria-hidden', 'true');
+    const t = el('span', 'ap-t'); t.append(el('span', 'ap-name', item.display), el('span', 'ap-sub', sub));
+    r.append(mark, t);
+    r.setAttribute('aria-label', item.display + '，' + sub + (labelOnly(item) ? '，不切換登入' : ''));
+    if (item.current) { r.setAttribute('aria-current', 'true'); pop.append(r); continue; }
+    r.disabled = blocked;
     r.addEventListener('click', async () => {
       close();
       const x = await api('/api/accounts', { switchItem: item.id }).catch(() => ({ ok: false, data: {} }));
@@ -15582,7 +15835,7 @@ function acctPop(line, queue, swap) {
     });
     pop.append(r);
   }
-  pop.append(el('div', 'ap-note', (queue.some(labelOnly) ? 'Codex／Copilot 的方案只是標籤，不切換登入。' : '') + '切換不重啟對話。組裝佇列、新增帳號在 設定 →「帳號」。'));
+  pop.append(el('div', 'ap-note', '切換不重啟對話。' + (queue.some(labelOnly) ? 'Codex／Copilot 的方案只是標籤，不切換登入。' : '') + '加入帳號、排順序在 設定 →「帳號」。'));
   line.append(pop);
   document.addEventListener('pointerdown', off, true);
   document.addEventListener('keydown', esc, true);
@@ -15887,9 +16140,11 @@ function noKey() {
   const box = el('div', 'pane'); box.style.padding = '48px 28px'; box.style.maxWidth = '640px';
   if (appRedeeming) { box.append(el('p', 'lead', '正在用登入碼登入…')); main.append(box); const l = $('list'); if (l) { l.textContent = ''; l.append(box.cloneNode(true)); } return new Promise(() => {}); }
   box.append(el('h2', '', '這個瀏覽器沒有看板的金鑰'));
-  if (appRefused) box.append(el('p', 'lead', '從手機主畫面打開的看板：' + appRefused + '。在手機瀏覽器用帶金鑰的網址打開看板，刪掉主畫面上舊的看板圖示，再從瀏覽器重新「加入主畫面」。'));
-  box.append(el('p', 'lead', '看板只回應帶著金鑰的請求。金鑰第一次是放在網址裡帶進來的，之後記在瀏覽器裡；這個瀏覽器沒有記到（第一次用這個瀏覽器開，或它的網站資料被清掉了）。'));
-  box.append(el('p', 'lead', '怎麼進來：用帶金鑰的網址開一次就好。在 Claude Code 裡請 Claude「開啟 session 看板」，或在終端機執行這個外掛的 scripts/start.js，它會印出那個網址；點任何一則看板的 Windows 通知也可以。'));
+  // (these lines are the way in: none folded behind 更多 - data-fold set up front, 2026-12-13)
+  const keep = (p) => { p.dataset.fold = '1'; return p; };
+  if (appRefused) box.append(keep(el('p', 'lead', '從手機主畫面打開的看板：' + appRefused + '。在手機瀏覽器用帶金鑰的網址打開看板，刪掉主畫面上舊的看板圖示，再從瀏覽器重新「加入主畫面」。')));
+  box.append(keep(el('p', 'lead', '看板只回應帶著金鑰的請求。金鑰第一次是放在網址裡帶進來的，之後記在瀏覽器裡；這個瀏覽器沒有記到（第一次用這個瀏覽器開，或它的網站資料被清掉了）。')));
+  box.append(keep(el('p', 'lead', '怎麼進來：用帶金鑰的網址開一次就好。在 Claude Code 裡請 Claude「開啟 session 看板」，或在終端機執行這個外掛的 scripts/start.js，它會印出那個網址；點任何一則看板的 Windows 通知也可以。')));
   main.append(box);
   // a phone shows the list, not this pane: said there too (it only said 讀取對話清單中… for ever)
   const list = $('list'); if (list) { list.textContent = ''; list.append(box.cloneNode(true)); }

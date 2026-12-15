@@ -42,6 +42,9 @@ const { limitFor } = require('./lib/ctxlimit');
 const config = require('./lib/config');
 const { readQuota, waitFor, refreshQuota, fileFor: quotaFileFor } = require('./lib/quota');
 const { Accounts } = require('./lib/accounts');   // the account queue: one paid plan used up, then relay (2026-12-10)
+const { AccountLogin } = require('./lib/acctlogin');   // signing an account in from the board (2026-12-13)
+const { CodexLogin } = require('./lib/codexlogin');   // signing Codex in from the board (2026-12-14)
+const { WhoAmI } = require('./lib/whoami');   // who is signed in where: the email and plan shown (2026-12-14)
 const Relay = require('./lib/relay');
 const Handoff = require('./lib/handoff');   // cross-provider relay: summary + continuation conversation (2026-12-11)
 const Codex = require('./lib/codex');   // the second provider: Codex conversations (2026-12-11)
@@ -551,6 +554,8 @@ function createServer(token, port, deps = {}) {
     quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? accounts.profileDir(a.id) : '')),
     codexInstalled: () => !!codexBin(),   // a Codex queue item is usable only with the CLI there (2026-12-11)
     copilotInstalled: () => !!copilotBin(),   // and a Copilot item likewise; its quota stays unknown
+    // a Codex known to be signed out is not relayed to (2026-12-14); `who` is made below - asked later only
+    codexSignedIn: () => { const w = who.codex(); return w ? !!w.loggedIn : null; },
     onSwitch: (e) => useAccount(e),
   });
   // The board's own env follows the Claude account in use, so every other Claude it starts (btw, 說明,
@@ -564,6 +569,30 @@ function createServer(token, port, deps = {}) {
     else process.env.CLAUDE_CONFIG_DIR = BOOT_CONFIG_DIR;
   }
   useAccount(accounts.envFor());
+  // signing a Claude account in from the board (lib/acctlogin.js, 2026-12-13): no terminal, no command to copy
+  const acctLogin = deps.acctLogin || new AccountLogin({
+    accounts, bin: process.env.SESSION_BOARD_CLAUDE || 'claude',
+    plan: (bin, args) => Codex.spawnPlan(Codex.findBin(bin) || bin, args),   // (a .cmd, where npm put it: through cmd.exe)
+    env: () => K.cleanEnv(process.env),
+    defaultEnv: () => withBootConfig(K.cleanEnv(process.env)),
+    onSignedIn: (dir) => who.forgetClaude(dir),
+  });
+  // who is signed in: each Claude account's email and plan, and Codex's (lib/whoami.js) - asked of the CLIs
+  // themselves, kept a few minutes. The default account is asked in the env the board started with ('').
+  // (tests, noTimers: nothing is asked of the CLIs of the machine running them unless a who is handed in)
+  const who = deps.who || (deps.noTimers ? { claude: () => null, codex: () => null, settle: () => Promise.resolve(), forget() {}, forgetClaude() {} } : null) || new WhoAmI({
+    claudeStatus: (dir) => acctLogin.status(dir),
+    codexBin: () => codexBin(), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args),
+  });
+  // signing Codex in from the board (lib/codexlogin.js, 2026-12-14): Codex's device code, typed on any device
+  const cxLogin = deps.cxLogin || new CodexLogin({
+    codexBin: () => codexBin(), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args),
+    onSignedIn: () => who.forget('codex'),
+  });
+  // a sign-in still waiting ends with the board: its program stopped, the folder put aside for it removed
+  const stopSignIns = () => { for (const L of [acctLogin, cxLogin]) { try { const j = L.active && L.active(); if (j) L.cancel(j.id, true); } catch (e) {} } };
+  const whoDir = (id) => (id && id !== 'default' ? accounts.profileDir(id) : '');
+  const withWho = (x) => Object.assign({}, x, { who: x.provider === 'codex' ? who.codex() : x.provider === 'copilot' ? null : who.claude(whoDir(x.provider === 'claude' ? x.accountId : x.id)) });
   // a confirmed relay: {id, from, to, phase, kind, done, total, title, result, error, at (when it ended)}.
   // id: this relay's own, so the page says its end once however its looks come back (review 2026-12-10)
   let relayJob = null;
@@ -1122,7 +1151,7 @@ function createServer(token, port, deps = {}) {
         spawn(process.execPath, [path.join(plan.root, 'scripts', 'start.js'), '--after', String(process.pid), '--port', String(port)],
           { detached: true, stdio: 'ignore', windowsHide: true, cwd: plan.root }).on('error', () => {}).unref();
       } catch (e) { off(); console.error('session-board: restart helper did not start: ' + String(e.message || e).slice(0, 200)); return; }
-      channels.shutdown(); osExit(0);
+      stopSignIns(); channels.shutdown(); osExit(0);
     }, 300);
   };
   // the queued one: looked at again until nothing is in the way, the time is up, or there is no longer a version to go to
@@ -1265,8 +1294,8 @@ function createServer(token, port, deps = {}) {
   const quota = () => readQuota(quotaFileFor(accounts.envFor().configDir));   // gathered by cc-statusline, only read here; the current account's figures
   // accounts: the Claude registry (war room, settings); queue/sources/currentItem: the unified relay queue
   // the user assembled (2026-12-11), with availability and the relay preview worked out server-side
-  const accountsView = () => ({ accounts: accounts.view(), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob: relayJobView(),
-    queue: accounts.queueView(), sources: accounts.sourcesView(), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider(),
+  const accountsView = () => ({ accounts: accounts.view().map(withWho), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob: relayJobView(),
+    queue: accounts.queueView().map(withWho), sources: accounts.sourcesView().map(withWho), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider(),
     sharedSync: accounts.sharedSync || [] });   // copied settings/MCP reconciled at start and before a switch; conflicts are said in settings (2026-12-15)
 
   // ── schedules: what the runner needs from the board ──
@@ -2048,7 +2077,8 @@ function createServer(token, port, deps = {}) {
           return send(res, 200, Object.assign({ ok: true, text, size, truncated }, info));
         }
         if (p === '/api/authrules') return send(res, 200, { ok: true, rules: AuthRules.list(config.value), over: AuthRules.overLimit(config.value) });
-        if (p === '/api/accounts') return send(res, 200, Object.assign({ ok: true }, accountsView()));
+        // (a first look waits a moment for who is signed in, so the emails are there on the first draw)
+        if (p === '/api/accounts') { accountsView(); return who.settle(4000).then(() => send(res, 200, Object.assign({ ok: true }, accountsView()))); }
         if (p === '/api/config') return send(res, 200, { config: config.load(), file: config.CONFIG_FILE, keepAlive: Keepalive.isOn(), keepAliveEvery: Keepalive.EVERY_MIN, autoStart: autostart.isOn(), autoStartFile: autostart.fileShown ? autostart.fileShown() : path.join(autostart.startupDir(), autostart.NAME),
           notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered(), notifyOwnChain: Notify.ownChainPresent(), showFork: config.value('showFork', false) === true, autoHideDays: autoHideDays(), prefs: prefs(), integrations: integrationsNow(),
           httpsUrl: config.value('remoteTailscale', false) === true ? await httpsUrl() : '',
@@ -2957,7 +2987,26 @@ function createServer(token, port, deps = {}) {
       // crossing to Codex hands each active conversation over with a summary (lib/handoff.js).
       if (p === '/api/accounts') {
         let r;
-        if (body.add && typeof body.add === 'object') r = accounts.add(body.add.name, body.add.plan);
+        // signing in from the board (2026-12-13): login 'start' (accountId: sign that one in again; none:
+        // a new account, made only when the sign-in ends well) / 'look' / 'code' (from the sign-in page,
+        // typed on another device) / 'cancel'. The job is sent back with the view, so one look draws both.
+        // provider 'codex': Codex's own sign-in (lib/codexlogin.js, 2026-12-14) - start / look / cancel, no code
+        if (typeof body.login === 'string' && body.provider === 'codex') {
+          const lj = typeof body.job === 'string' ? body.job : '';
+          r = body.login === 'start' ? cxLogin.start()
+            : body.login === 'look' ? (cxLogin.view(lj) ? { ok: true, job: cxLogin.view(lj) } : { ok: false, error: '這個登入已經結束，請重新按登入' })
+            : body.login === 'cancel' ? cxLogin.cancel(lj)
+            : { ok: false, error: '不認得的登入動作' };
+        }
+        else if (typeof body.login === 'string') {
+          const lj = typeof body.job === 'string' ? body.job : '';
+          r = body.login === 'start' ? acctLogin.start({ accountId: typeof body.accountId === 'string' ? body.accountId : '' })
+            : body.login === 'look' ? (acctLogin.view(lj) ? { ok: true, job: acctLogin.view(lj) } : { ok: false, error: '這個登入已經結束，請重新加入' })
+            : body.login === 'code' ? acctLogin.code(lj, body.code)
+            : body.login === 'cancel' ? acctLogin.cancel(lj)
+            : { ok: false, error: '不認得的登入動作' };
+        }
+        else if (body.add && typeof body.add === 'object') r = accounts.add(body.add.name, body.add.plan);
         else if (typeof body.remove === 'string') r = accounts.remove(body.remove);
         else if (Array.isArray(body.reorder)) r = accounts.reorder(body.reorder);
         else if (typeof body.switch === 'string' || typeof body.switchItem === 'string') {
@@ -3677,7 +3726,7 @@ function createServer(token, port, deps = {}) {
         if (active.length && body.force !== true) return send(res, 409, { ok: false, active });
         stopping = true; restartCancel();   // a restart waiting, or in its last 300 ms, does not start it again
         send(res, 200, { ok: true });
-        channels.shutdown();
+        stopSignIns(); channels.shutdown();
         setTimeout(() => osExit(0), 100);
         return;
       }
@@ -3754,6 +3803,7 @@ function createServer(token, port, deps = {}) {
     return once;
   };
   server.on('close', () => { if (remoteTimer) { clearInterval(remoteTimer); remoteTimer = null; } });
+  server.on('close', stopSignIns);
   server.on('close', () => { if (remote) { try { remote.server.close(); } catch (e) {} remote = null; } });
   return server;
 }
