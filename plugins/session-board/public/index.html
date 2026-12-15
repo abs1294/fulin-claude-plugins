@@ -13735,7 +13735,7 @@ async function openPeek(f) {
   };
   try {
     if (f.kind === 'dir') return note(REMOTE ? '這是看板那台電腦上的一個資料夾，從這台裝置不能打開。' : '這是一個資料夾。按上面的「在檔案總管開啟」。');
-    if (f.kind === 'other') return note(REMOTE ? '這種檔案不能在這裡預覽。可以按上面的「下載」。' : '這種檔案不能在這裡預覽。可以按上面的按鈕在檔案總管找到它。');
+    if (f.kind === 'other') return note(REMOTE ? '這種檔案不能在這裡預覽。可以按上面的「下載」。' : f.canOpen ? '這種檔案不能在這裡預覽。可以按上面的「用預設程式開啟」，或在檔案總管找到它。' : '這種檔案不能在這裡預覽。為了安全，看板不直接開啟這種檔案；可以按上面的按鈕在檔案總管找到它。');
     body.textContent = ''; const wait = ldBox(f.kind === 'office' ? '開啟中…' : '讀取中…'); body.append(wait);
     // said only when it is so: converted already, it is being sent here; not yet, Office is at work on it (2026-11-23: the
     // words said "converting" every time)
@@ -15417,11 +15417,14 @@ const QUOTA_SPAN = { '5 小時': 5 * 3600e3, '7 天': 7 * 86400e3 };
 const quotaTimePct = (w, span) => { if (!w || !span || !Number.isFinite(w.resetsAt)) return null; const left = w.resetsAt - Date.now(); return left <= 0 ? null : left >= span ? 0 : (1 - left / span) * 100; };
 // green / warm / hot by pace alone (2026-12-15: the 70% / 90% used thresholds removed - a high share
 // late in the period is not a warning): used past the time gone is warm, 20 points past it or more hot.
+// The one exception is 100% (2026-12-15): used up is not a warning threshold, it is unusable, so it is
+// hot even at the period's start or with no reset time to pace against. cc-statusline judges the same.
 // (pct: whole numbers - lib/quota.js rounds it, as the status line rounds its own; the time is not rounded on either side)
 // Not while under a tenth of the period has gone (asked 2026-12-04, 「加寬限」): any use at its start is ahead of the time.
 const QUOTA_AHEAD_HOT = 20, QUOTA_GRACE = 10;
 const quotaPaced = (timePct) => timePct != null && timePct >= QUOTA_GRACE;
 function quotaHeat(pct, timePct) {
+  if (pct >= 100) return 'hot';
   if (!quotaPaced(timePct)) return '';
   return pct - timePct >= QUOTA_AHEAD_HOT ? 'hot' : pct > timePct ? 'warm' : '';
 }

@@ -1,7 +1,8 @@
 'use strict';
 // The side limits colored by pace (2026-12-04, a coworker's idea: two days of seven gone and 88% used should be red):
 // warm once the share used passes the share of the period gone, hot 20 points past it or more;
-// pace alone (2026-12-15: no 70% / 90% used thresholds). The page's own functions, taken out of public/index.html and run here.
+// pace alone (2026-12-15: no 70% / 90% used thresholds; 100% alone is always hot - used up, not a
+// warning). The page's own functions, taken out of public/index.html and run here.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs'), path = require('path');
@@ -43,12 +44,15 @@ test('used faster than time: warm, 20 points past it or more: hot - pace alone, 
   assert.strictEqual(quotaHeat(95, 96), '');
   assert.strictEqual(quotaHeat(50, null), '');      // not counting down: no pace to judge
   assert.strictEqual(quotaHeat(95, null), '');
+  assert.strictEqual(quotaHeat(100, 99), 'hot');     // used up: hot even level with the time
+  assert.strictEqual(quotaHeat(100, null), 'hot');   // used up, no reset time to pace against
 });
 
 test('under a tenth of the period gone: not judged yet (asked 2026-12-04: 加寬限)', () => {
   assert.strictEqual(quotaHeat(30, 6.7), '');       // 20 minutes into 5 hours, 30% used: not yet judged by time
   assert.strictEqual(quotaHeat(40, 9.99), '');
   assert.strictEqual(quotaHeat(75, 5), '');         // grace: even 75% used is not judged yet
+  assert.strictEqual(quotaHeat(100, 5), 'hot');      // but used up is hot even in the grace
   assert.strictEqual(quotaHeat(30, 10), 'hot');     // a tenth gone: judged by time (20 ahead)
   assert.strictEqual(quotaHeat(15, 10), 'warm');
 });

@@ -670,9 +670,12 @@ process.stdin.on('end', () => {
     const r5h = Math.round(agg5h?.pct ?? 0);
     const r7d = Math.round(agg7d?.pct ?? 0);
     // A limit used faster than its time goes (asked 2026-12-04, a coworker's idea: two days of seven gone and 88% used
-    // should be red): yellow once the share used passes the share of the period gone, red 20 points past it or more -
-    // or by the share used alone as before (cc), whichever is worse. Only while it counts down (resets_at ahead), and
-    // not while under a tenth of the period has gone (asked 2026-12-04, 「加寬限」: any use at its start is ahead of the time).
+    // should be red): yellow once the share used passes the share of the period gone, red 20 points past it or more.
+    // Pace alone (2026-12-15: the 50% yellow / 80% red by share alone removed, matching session-board's quotaHeat -
+    // a high share late in the period is not a warning). The one exception is 100%: used up is not a warning
+    // threshold, it is unusable, so it is red even at the period's start or with no reset time to pace against.
+    // Only while it counts down (resets_at ahead), and not while under a tenth of the period has gone
+    // (asked 2026-12-04, 「加寬限」: any use at its start is ahead of the time).
     // (pct is the rounded figure, as session-board's lib/quota.js rounds it; the time is not rounded on either side)
     // (in milliseconds, as session-board's page: resets_at is in seconds)
     const timePct = (resetAt, periodSec) => {
@@ -681,10 +684,10 @@ process.stdin.on('end', () => {
       return left <= 0 ? null : left >= span ? 0 : (1 - left / span) * 100;
     };
     const ccQuota = (pct, resetAt, periodSec) => {
-      const rank = (c) => (c === RED ? 2 : c === YELLOW ? 1 : 0);
+      if (pct >= 100) return RED;
       const t = timePct(resetAt, periodSec);
       const ahead = t == null || t < 10 ? 0 : pct - t >= 20 ? 2 : pct > t ? 1 : 0;
-      return [GREEN, YELLOW, RED][Math.max(rank(cc(pct)), ahead)];
+      return [GREEN, YELLOW, RED][ahead];
     };
     const cc5h = ccQuota(r5h, agg5h?.resets_at, 5 * 3600), cc7d = ccQuota(r7d, agg7d?.resets_at, 7 * 86400);
     const added = cum.add.settled + cum.add.peak;

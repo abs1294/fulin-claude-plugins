@@ -4,7 +4,8 @@
 // Run: node hooks/tests/quota-pace.test.js
 //
 // Yellow once the share used passes the share of the period gone, red 20 points past it or more;
-// the share used alone (50% yellow, 80% red) still counts, the worse of the two.
+// pace alone (2026-12-15: no 50% yellow / 80% red by share alone, matching session-board; 100% alone
+// is always red - used up, not a warning).
 // Everything runs in a home of its own.
 'use strict';
 const fs = require('fs');
@@ -35,20 +36,24 @@ function colors(five, seven, layout) {
 
 console.log('7 days (5 days left: 29% of the time gone)');
 let c = colors(null, [88, 5 * DAY]); check(c.seven === 'red', '88% used: red', c);
-c = colors(null, [60, 5 * DAY]); check(c.seven === 'red', '60% used, 31 points ahead: red (by its share alone it was yellow)', c);
-c = colors(null, [45, 5 * DAY]); check(c.seven === 'yellow', '45% used, 16 points ahead: yellow (by its share alone it was green)', c);
+c = colors(null, [60, 5 * DAY]); check(c.seven === 'red', '60% used, 31 points ahead: red', c);
+c = colors(null, [45, 5 * DAY]); check(c.seven === 'yellow', '45% used, 16 points ahead: yellow', c);
 c = colors(null, [25, 5 * DAY]); check(c.seven === 'green', '25% used, behind the time: green', c);
-c = colors(null, [60, 1 * H]); check(c.seven === 'yellow', 'near the end (99% gone), 60% used: yellow by its share, as before', c);
-c = colors(null, [85, 1 * H]); check(c.seven === 'red', 'near the end, 85% used: red by its share, as before', c);
+c = colors(null, [60, 1 * H]); check(c.seven === 'green', 'near the end (99% gone), 60% used: green, pace alone', c);
+c = colors(null, [95, 1 * H]); check(c.seven === 'green', 'near the end, 95% used, time further gone: green, pace alone', c);
+c = colors(null, [100, 1 * H]); check(c.seven === 'red', 'used up near the end: red', c);
 console.log('5 hours (4 hours left: 20% of the time gone)');
 c = colors([30, 4 * H], [10, 6 * DAY]); check(c.five === 'yellow', '30% used, 10 points ahead: yellow', c);
 c = colors([45, 4 * H], [10, 6 * DAY]); check(c.five === 'red', '45% used, 25 points ahead: red', c);
 c = colors([10, 4 * H], [10, 6 * DAY]); check(c.five === 'green', '10% used: green', c);
 console.log('the other layout (stacked)');
 c = colors([45, 4 * H], [45, 5 * DAY], 'stacked'); check(c.five === 'red' && c.seven === 'yellow', '5h 45% (25 ahead) red, 7d 45% (16 ahead) yellow', c);
-console.log('under a tenth of the period gone: by the share used alone');
+console.log('under a tenth of the period gone: not judged yet');
 c = colors([30, 4 * H + 40 * 60], [40, 6.5 * DAY]); check(c.five === 'green' && c.seven === 'green', '5h 30% at 6.7% gone, 7d 40% at 7.1% gone: green', c);
-c = colors([60, 4 * H + 40 * 60], [10, 6 * DAY]); check(c.five === 'yellow', '5h 60% at 6.7% gone: yellow by its share, as before', c);
+c = colors([60, 4 * H + 40 * 60], [10, 6 * DAY]); check(c.five === 'green', '5h 60% at 6.7% gone: green, grace', c);
+c = colors([100, 4 * H + 40 * 60], [100, 6.5 * DAY]); check(c.five === 'red' && c.seven === 'red', 'used up in the grace: red', c);
+// (no reset time: aggMax shows no window at all, so there is no 100% bar to color - the red rule
+// for a missing reset lives in ccQuota and on the board, where a figure can arrive without one)
 c = colors([30, 4 * H + 29 * 60], [10, 6 * DAY]); check(c.five === 'yellow', '5h 30% at 10.33% gone: judged by time again, 19.67 ahead: yellow', c);
 c = colors([31, 4 * H + 29 * 60], [10, 6 * DAY]); check(c.five === 'red', '5h 31% at 10.33% gone: 20.67 ahead: red', c);
 console.log('near the 20-point line (a share with a fraction: 3h59m left of 5h, 20.33% gone)');
