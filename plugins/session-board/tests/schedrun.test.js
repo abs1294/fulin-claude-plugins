@@ -205,3 +205,17 @@ test('only a conversation the schedule opened itself is told as opened by it, no
   b.open.push({ sessionId: SID, owner: 'terminal', cwd: d });
   await R.fire(s, 2000, 2000, 'fork'); assert.deepStrictEqual(b.ops.openedList, [['copy-1', 'schedule', '接著做']], 'a copy of it');
 });
+
+
+test('a scheduled health check runs the before-send hook first (review 2026-12-15)', async () => {
+  const d = tmp(); const S = new Schedules(path.join(d, 'b.db')); const b = fakeBoard(d);
+  const order = [];
+  b.ops.beforeSend = (text) => order.push(['before', text]);
+  const send = b.ops.channels.send;
+  b.ops.channels.send = (sid, text) => { order.push(['send', text]); return send(sid, text); };
+  const R = new Runner(S, b.ops);
+  const saved = at(2026, 11, 14, 8, 0);
+  S.save(clean({ kind: 'daily', at: '09:00', name: '健檢', target: 'folder', cwd: d, prompt: '/harness:review' }, () => true).value, null, saved);
+  await R.tick(at(2026, 11, 14, 9, 0) + 20000);
+  assert.deepStrictEqual(order, [['before', '/harness:review'], ['send', '/harness:review']], 'accounts sync before the review is sent');
+});

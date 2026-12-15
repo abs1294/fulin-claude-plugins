@@ -14,8 +14,11 @@
 // mcpServers section of .claude.json, synced into each profile below, because MCP servers are setup, not
 // sign-in, and a profile without them silently loses tools (2026-12-15, measured on the user's machine).
 // A link that cannot be made (Windows file links need a privilege) falls back to a copy for files; a copy
-// is not a snapshot any more: syncShared() runs when the board starts, before a switch and at a health check, and the newer
-// copy wins either way (2026-12-15).
+// is not a snapshot any more: syncShared() runs when the board starts, before a switch and at a health check.
+// Copies reconcile three ways against the fingerprint of the last sync (2026-12-15 review: newer-wins by
+// mtime alone silently overwrote the older of two edits made hours apart, and a deleted file came back):
+// only the side that changed since then propagates, both changed is a conflict that overwrites neither,
+// and a deletion propagates the same way. Overwriting or deleting first leaves a .bak.
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -99,6 +102,12 @@ class Accounts {
       relayNoticed: j && Array.isArray(j.relayNoticed) ? j.relayNoticed.filter((x) => typeof x === 'string').slice(-50)
         : j && typeof j.relayNoticed === 'string' && j.relayNoticed ? [j.relayNoticed] : [],
       relayOpen: j && typeof j.relayOpen === 'string' ? j.relayOpen : '',
+      // last-synced fingerprint per profile per copied file (2026-12-15): {accountId: {name: hash|null}},
+      // null = the file was absent at the last sync, so a later absence is a deletion, not a new file
+      sharedBase: j && j.sharedBase && typeof j.sharedBase === 'object' && !Array.isArray(j.sharedBase) ? j.sharedBase : {},
+      // a copied JSON file last seen broken (2026-12-15): deleting the broken copy restores the good
+      // one instead of propagating the deletion onto it, so which side was broken is remembered
+      sharedInvalid: j && j.sharedInvalid && typeof j.sharedInvalid === 'object' && !Array.isArray(j.sharedInvalid) ? j.sharedInvalid : {},
     };
   }
   _save() {
@@ -396,7 +405,7 @@ class Accounts {
     const a = { id, name, plan: String(plan || '').trim().slice(0, 20) };
     const made = this._makeProfile(id);
     this.state.accounts.push(a);
-    this.sharedSync = this.syncShared(id);   // the MCP section too, from the start (2026-12-15)
+    this.sharedSync = this.syncShared(id, true);   // the MCP section too, from the start; seeded: the profile as just made is the baseline (2026-12-15)
     // a new account joins the relay queue at the end, as it joined the account queue in 0.61; taking it out
     // again is the editor's business
     if (!this.state.queue.some((x) => x.id === RQ.itemId('claude', id))) this.state.queue.push(RQ.normalizeItem({ provider: 'claude', accountId: id, label: name }, this.queue()));
@@ -411,6 +420,8 @@ class Accounts {
     if (this.state.accounts.length === n) return { ok: false, error: '沒有這個帳號' };
     this.state.queue = this.state.queue.filter((x) => x.id !== RQ.itemId('claude', id));
     if (this.state.current === id) this.state.current = DEFAULT_ID;   // the queue sits elsewhere (Codex): Claude falls back to the default account
+    delete this.state.sharedBase[id];   // its sync fingerprints go with it; the folder and sign-in stay
+    delete this.state.sharedInvalid[id];
     this._save();   // the profile folder is left on disk: removing from the queue is not deleting a sign-in
     return { ok: true };
   }
@@ -428,10 +439,11 @@ class Accounts {
     return { ok: true };
   }
   // the profile folder, with the shared parts linked in. -> [{name, how: 'link'|'copy'|'kept'|'missing'}]
-  _makeProfile(id) {
+  _makeProfile(id, o = {}) {
     const dir = this.profileDir(id), from = this.defaultDir(), out = [];
     fs.mkdirSync(dir, { recursive: true });
     const link = (name, isDir) => {
+      if (o.skip && o.skip.has(name)) { out.push({ name, how: 'kept' }); return; }   // a deletion the sync must see first (2026-12-15)
       const src = path.join(from, name), dst = path.join(dir, name);
       let st = null;
       try { st = fs.lstatSync(dst); } catch (e) {}
@@ -440,10 +452,14 @@ class Accounts {
       if (isDir && !fs.existsSync(src)) { try { fs.mkdirSync(src, { recursive: true }); } catch (e) {} }
       if (!fs.existsSync(src)) { out.push({ name, how: 'missing' }); return; }
       try {
-        fs.symlinkSync(src, dst, isDir && this.platform === 'win32' ? 'junction' : undefined);   // Windows: junction for folders, file links need a privilege and fall back to copies; macOS: plain symlinks
+        // The link kind the host filesystem can actually make (2026-12-15 review: on a Windows host
+        // simulating darwin, a plain folder symlink needs a privilege and the shared folder never
+        // appeared; a junction there, a symlink elsewhere). The injected platform still governs the
+        // rules being tested - login command, copy fallback - only the syscall follows the host.
+        fs.symlinkSync(src, dst, isDir && process.platform === 'win32' ? 'junction' : undefined);
         out.push({ name, how: 'link' });
       } catch (e) {
-        if (!isDir) {
+        if (!isDir && o.copyFiles !== false) {
           try { fs.copyFileSync(src, dst); out.push({ name, how: 'copy' }); return; } catch (x) {}
         }
         out.push({ name, how: 'missing' });
@@ -457,31 +473,46 @@ class Accounts {
   // Where a link could not be made (Windows file links need a privilege), settings.json and CLAUDE.md
   // are copies. They used to be the snapshot from the day the account was added: plugins toggled,
   // hooks or the output style changed under one account never reached the other. syncShared runs when
-  // the board starts and before a switch, for every profile (or one): missing links are made (a
-  // profile from before output-styles was shared gets it), copies are reconciled newer-wins either
-  // way, and the user-level MCP servers are carried into the profile's .claude.json.
-  // Newer-wins by mtime, with a guard: mtimes are only as honest as the last writer, so two copies
-  // that differ but were written within two seconds of each other are a conflict, not a race to win -
-  // neither is overwritten and the report says so. A copy written by the sync keeps the source's
-  // mtime, so the next sync sees them equal instead of flip-flopping. Sign-in data is in neither
+  // the board starts, before a switch and at a health check, for every profile (or one): missing links
+  // are made (a profile from before output-styles was shared gets it), copies are reconciled, and the
+  // user-level MCP servers are carried into the profile's .claude.json.
+  // Reconciled three ways (review 2026-12-15): the fingerprint of each copied file at the last sync is
+  // remembered (state.sharedBase), so only the side that changed since then propagates - both sides
+  // changed is a conflict that overwrites neither, however far apart the edits were, and a file deleted
+  // on one side is deleted on the other instead of coming back. With no fingerprint yet (a profile from
+  // before this), differing copies are a conflict too: which side is newer is not evidence of which one
+  // the user meant. Overwriting or deleting a file first leaves its old content in <name>.bak. A
+  // settings.json that does not parse never propagates over a good one. Sign-in data is in neither
   // settings.json nor CLAUDE.md, and .claude.json is touched only in its mcpServers section.
-  // -> [{id, name, how: 'link'|'to-profile'|'to-default'|'mcp'|'conflict'|'kept'|'failed'}]
-  syncShared(onlyId) {
+  // -> [{id, name, how: 'link'|'to-profile'|'to-default'|'deleted-profile'|'deleted-default'|'mcp'|
+  //      'conflict'|'invalid'|'kept'|'failed'}]
+  syncShared(onlyId, seed) {
     const out = [];
+    let baseChanged = false;
     for (const a of this.state.accounts) {
       if (onlyId && a.id !== onlyId) continue;
+      // One file failing (locked, unreadable) never stops the rest of this account - the MCP
+      // section included (review 2026-12-15) - so each item carries its own guard.
+      const item = (name, fn) => {
+        try { const r = fn(); if (r && r !== 'same') out.push({ id: a.id, name, how: r }); }
+        catch (e) { out.push({ id: a.id, name, how: 'failed' }); }
+      };
+      // Missing links are made, but a copied file is not re-copied here: that would resurrect one
+      // the user deleted under the profile before _syncFile can see the deletion (2026-12-15).
       try {
-        for (const m of this._makeProfile(a.id)) if (m.how === 'link') out.push({ id: a.id, name: m.name, how: 'link' });
-        for (const f of SHARED_FILES) {
-          const r = this._syncPair(path.join(this.defaultDir(), f), path.join(this.profileDir(a.id), f));
-          if (r !== 'same') out.push({ id: a.id, name: f, how: r });
-        }
-        const styles = this._syncDirCopy(path.join(this.defaultDir(), 'output-styles'), path.join(this.profileDir(a.id), 'output-styles'));
-        if (styles) out.push({ id: a.id, name: 'output-styles', how: styles });
-        const mcp = this._syncMcp(a.id);
-        if (mcp !== 'same') out.push({ id: a.id, name: 'mcpServers', how: mcp });
+        // A copied file (or the output-styles folder) with a remembered fingerprint is not re-linked
+        // or re-copied here: its absence may be a deletion _syncFile has to judge first.
+        const known = this.state.sharedBase[a.id] || {};
+        const skip = new Set(SHARED_FILES.filter((f) => f in known));
+        if (Object.keys(known).some((k) => k.startsWith('output-styles/'))) skip.add('output-styles');
+        for (const m of this._makeProfile(a.id, { copyFiles: false, skip })) if (m.how === 'link') out.push({ id: a.id, name: m.name, how: 'link' });
       } catch (e) { out.push({ id: a.id, name: '', how: 'failed' }); }
+      for (const f of SHARED_FILES) item(f, () => this._syncFile(a.id, f, path.join(this.defaultDir(), f), path.join(this.profileDir(a.id), f), seed));
+      item('output-styles', () => this._syncDirCopy(a.id, 'output-styles', path.join(this.defaultDir(), 'output-styles'), path.join(this.profileDir(a.id), 'output-styles'), seed));
+      item('mcpServers', () => this._syncMcp(a.id));
+      if (this._baseDirty) { baseChanged = true; this._baseDirty = false; }
     }
+    if (baseChanged) this._save();
     return out;
   }
   // A health check is the third sync moment (asked 2026-12-15): however many accounts exist, each
@@ -495,11 +526,14 @@ class Accounts {
     const nameOf = (id) => ((this.state.accounts || []).find((a) => a.id === id) || {}).name || id || '帳號';
     const lines = [];
     for (const r of results) {
-      if (r.how === 'conflict') lines.push('「' + nameOf(r.id) + '」的 ' + r.name + ' 和預設帳號同時被改過，沒有覆蓋任何一邊（設定 →「帳號」有說明怎麼解）');
+      if (r.how === 'conflict') lines.push('「' + nameOf(r.id) + '」的 ' + r.name + ' 和預設帳號都改過、內容不一樣，沒有覆蓋任何一邊（設定 →「帳號」有說明怎麼解）');
+      else if (r.how === 'invalid') lines.push('「' + nameOf(r.id) + '」的 ' + r.name + ' 有一邊讀不懂（JSON 壞了），沒有同步過去，好的那份沒有被蓋掉');
       else if (r.how === 'failed' || r.how === 'kept') lines.push('「' + nameOf(r.id) + '」的 ' + (r.name || '共用設定') + ' 這次沒同步過去，原檔沒有被動到');
       else if (r.how === 'mcp') lines.push('「' + nameOf(r.id) + '」的 MCP 伺服器已同步');
-      else if (r.how === 'to-profile') lines.push('「' + nameOf(r.id) + '」的 ' + r.name + ' 已同步較新的那份過去');
-      else if (r.how === 'to-default') lines.push('預設帳號的 ' + r.name + ' 已同步「' + nameOf(r.id) + '」較新的那份回來');
+      else if (r.how === 'to-profile') lines.push('「' + nameOf(r.id) + '」的 ' + r.name + ' 已同步過去');
+      else if (r.how === 'to-default') lines.push('預設帳號的 ' + r.name + ' 已同步「' + nameOf(r.id) + '」那份回來');
+      else if (r.how === 'deleted-profile') lines.push('「' + nameOf(r.id) + '」的 ' + r.name + ' 已跟著刪掉（刪之前有備份成 .bak）');
+      else if (r.how === 'deleted-default') lines.push('預設帳號的 ' + r.name + ' 已跟著刪掉（刪之前有備份成 .bak）');
       else if (r.how === 'link') lines.push('「' + nameOf(r.id) + '」的 ' + r.name + ' 已共用（捷徑）');
     }
     if (!lines.length) lines.push(this.state.accounts.length
@@ -508,44 +542,122 @@ class Accounts {
     return { results, lines };
   }
   _isLink(p) { try { return fs.lstatSync(p).isSymbolicLink(); } catch (e) { return false; } }
-  // one file, two places: a link on either side already shares it. -> 'same'|'to-profile'|'to-default'|'conflict'
-  _syncPair(def, prof) {
-    if (this._isLink(def) || this._isLink(prof)) return 'same';
-    let ds = null, ps = null;
-    try { ds = fs.statSync(def); } catch (e) {}
-    try { ps = fs.statSync(prof); } catch (e) {}
-    if (!ds && !ps) return 'same';
-    if (ds && !ps) { this._copyKeepTime(def, prof, ds); return 'to-profile'; }
-    if (!ds && ps) { this._copyKeepTime(prof, def, ps); return 'to-default'; }
-    if (fs.readFileSync(def).equals(fs.readFileSync(prof))) return 'same';
-    const gap = ds.mtimeMs - ps.mtimeMs;
-    if (Math.abs(gap) <= 2000) return 'conflict';   // both changed at once, or a clock lied: keep both, say so
-    if (gap > 0) { this._copyKeepTime(def, prof, ds); return 'to-profile'; }
-    this._copyKeepTime(prof, def, ps); return 'to-default';
+  _fingerprint(file) {
+    try { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
+    catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null; throw e; }
   }
-  // atomic (tmp + rename, as _save does) and the destination keeps the source's mtime
+  _baseOf(id, name) {
+    const mine = this.state.sharedBase[id];
+    return mine && Object.prototype.hasOwnProperty.call(mine, name) ? mine[name] : undefined;
+  }
+  _setBase(id, name, hash) {
+    if (!this.state.sharedBase[id]) this.state.sharedBase[id] = {};
+    if (this.state.sharedBase[id][name] !== hash) { this.state.sharedBase[id][name] = hash; this._baseDirty = true; }
+  }
+  // one copied file, two places, against the last sync's fingerprint. A link on either side already
+  // shares it, and the fingerprint is dropped so a later unlink starts clean.
+  _syncFile(id, name, def, prof, seed) {
+    if (this._isLink(def) || this._isLink(prof)) {
+      if (this._baseOf(id, name) !== undefined) { delete this.state.sharedBase[id][name]; this._baseDirty = true; }
+      return 'same';
+    }
+    let base = this._baseOf(id, name);
+    const dHash = this._fingerprint(def), pHash = this._fingerprint(prof);
+    if (base === undefined && seed) base = pHash;   // a profile just made: as it stands is the baseline, the default side fills any gap
+    const json = name.endsWith('.json');
+    const parses = (file) => { try { JSON.parse(fs.readFileSync(file, 'utf8')); return true; } catch (e) { return false; } };
+    const invalidOf = () => (this.state.sharedInvalid[id] || {})[name];
+    const setInvalid = (side) => {
+      if (!this.state.sharedInvalid[id]) this.state.sharedInvalid[id] = {};
+      if (this.state.sharedInvalid[id][name] !== side) { this.state.sharedInvalid[id][name] = side; this._baseDirty = true; }
+    };
+    const clearInvalid = () => {
+      if (invalidOf() !== undefined) { delete this.state.sharedInvalid[id][name]; this._baseDirty = true; }
+    };
+    if (dHash === pHash) {
+      this._setBase(id, name, dHash);
+      if (json && dHash !== null && !parses(def)) { setInvalid('both'); return 'invalid'; }   // both the same broken file: said, and fixing either side propagates from here
+      clearInvalid();
+      return 'same';
+    }
+    // The broken copy was deleted: restore the good one over the gap, never delete the good one.
+    if (json && invalidOf() && (dHash === null) !== (pHash === null)) {
+      const goodDef = pHash === null;
+      if (parses(goodDef ? def : prof)) {
+        this._copyKeepTime(goodDef ? def : prof, goodDef ? prof : def, fs.statSync(goodDef ? def : prof));
+        this._setBase(id, name, goodDef ? dHash : pHash);
+        clearInvalid();
+        return goodDef ? 'to-profile' : 'to-default';
+      }
+    }
+    if (base === undefined) {
+      if (json && ((dHash !== null && !parses(def)) || (pHash !== null && !parses(prof)))) { setInvalid(dHash !== null && !parses(def) ? 'default' : 'profile'); return 'invalid'; }
+      return 'conflict';   // never synced: differing copies, no evidence which was meant
+    }
+    const dChanged = dHash !== base, pChanged = pHash !== base;
+    if (dChanged && pChanged) {
+      if (json && ((dHash !== null && !parses(def)) || (pHash !== null && !parses(prof)))) { setInvalid(dHash !== null && !parses(def) ? 'default' : 'profile'); return 'invalid'; }
+      clearInvalid();
+      return 'conflict';
+    }
+    if (!dChanged && !pChanged) return 'same';   // unreachable while the hashes differ, kept for the reader
+    const fromDef = dChanged;
+    const src = fromDef ? def : prof, dst = fromDef ? prof : def, srcHash = fromDef ? dHash : pHash;
+    if (srcHash === null) {   // deleted on the changed side, untouched on the other: the deletion propagates
+      this._backup(dst);
+      fs.unlinkSync(dst);
+      this._setBase(id, name, null);
+      return fromDef ? 'deleted-profile' : 'deleted-default';
+    }
+    if (json && !parses(src)) { setInvalid(fromDef ? 'default' : 'profile'); return 'invalid'; }   // a half-written settings.json never overwrites a good one
+    this._backup(dst);
+    this._copyKeepTime(src, dst, fs.statSync(src));
+    this._setBase(id, name, srcHash);
+    clearInvalid();
+    return fromDef ? 'to-profile' : 'to-default';
+  }
+  // the old content before an overwrite or a propagated deletion, beside the file (the repo's .bak
+  // convention); a backup that cannot be made stops the overwrite, never the other way round
+  _backup(file) {
+    if (!fs.existsSync(file)) return;
+    fs.copyFileSync(file, file + '.bak');
+  }
+  // atomic (tmp + rename, as _save does), the destination keeps the source's mtime, and a failure
+  // leaves no tmp behind (review 2026-12-15: a locked destination left settings.json.tmp-… files)
   _copyKeepTime(src, dst, st) {
     fs.mkdirSync(path.dirname(dst), { recursive: true });
-    const tmp = dst + '.tmp-' + process.pid;
-    fs.copyFileSync(src, tmp);
-    fs.renameSync(tmp, dst);
+    const tmp = dst + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
+    try {
+      fs.copyFileSync(src, tmp);
+      fs.renameSync(tmp, dst);
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch (x) {}
+      throw e;
+    }
     try { fs.utimesSync(dst, st.atime, st.mtime); } catch (e) {}
   }
   // output-styles where the junction could not be made and a real folder stands instead: reconcile
-  // file by file, newer wins. A linked folder needs nothing. -> '' | 'to-profile'|'to-default'|'conflict'
-  _syncDirCopy(def, prof) {
+  // file by file, three ways as _syncFile does, deletions included. A linked folder needs nothing.
+  // Files known from the last sync but gone from both folders are still visited, so a deletion on
+  // one side is not mistaken for a file that never existed. -> '' | the worst result seen
+  _syncDirCopy(id, rel, def, prof, seed) {
     if (this._isLink(prof) || this._isLink(def)) return '';
-    let names;
-    try { names = fs.readdirSync(def); } catch (e) { names = []; }
-    try { for (const n of fs.readdirSync(prof)) if (!names.includes(n)) names.push(n); } catch (e) {}
+    const names = new Set();
+    try { for (const n of fs.readdirSync(def)) names.add(n); } catch (e) {}
+    try { for (const n of fs.readdirSync(prof)) names.add(n); } catch (e) {}
+    for (const key of Object.keys(this.state.sharedBase[id] || {})) {
+      if (key.startsWith(rel + '/')) names.add(key.slice(rel.length + 1).split('/')[0]);
+    }
     let how = '';
+    const rank = { conflict: 4, invalid: 3, failed: 2 };
     for (const n of names) {
       const d = path.join(def, n), p = path.join(prof, n);
       let isDir = false;
       try { isDir = fs.statSync(d).isDirectory(); } catch (e) { try { isDir = fs.statSync(p).isDirectory(); } catch (x) {} }
-      const r = isDir ? this._syncDirCopy(d, p) : this._syncPair(d, p);
-      if (r === 'conflict') how = 'conflict';
-      else if (r && r !== 'same' && how !== 'conflict') how = r;
+      let r;
+      try { r = isDir ? this._syncDirCopy(id, rel + '/' + n, d, p, seed) : this._syncFile(id, rel + '/' + n, d, p, seed); }
+      catch (e) { r = 'failed'; }
+      if (r && r !== 'same' && (rank[r] || 1) >= (rank[how] || (how ? 1 : 0))) how = r;
     }
     return how;
   }
@@ -555,10 +667,12 @@ class Accounts {
   // a name clash, a server added under the profile alone is kept (so a deletion in the default
   // account does not propagate - keeping a server is recoverable, silently losing one is not).
   // The profile file is backed up to .bak before it changes, written atomically, and an unreadable
-  // profile file is left exactly as it is. -> 'same'|'mcp'|'kept'
+  // file on either side is left exactly as it is and said. -> 'same'|'mcp'|'kept'|'invalid'
   _syncMcp(id) {
+    const defFile = path.join(this.homeDir, '.claude.json');
     let def = null;
-    try { def = JSON.parse(fs.readFileSync(path.join(this.homeDir, '.claude.json'), 'utf8')); } catch (e) {}
+    try { def = JSON.parse(fs.readFileSync(defFile, 'utf8')); }
+    catch (e) { if (fs.existsSync(defFile)) return 'invalid'; }
     const servers = def && def.mcpServers && typeof def.mcpServers === 'object' && !Array.isArray(def.mcpServers) ? def.mcpServers : null;
     if (!servers || !Object.keys(servers).length) return 'same';
     const file = path.join(this.profileDir(id), '.claude.json');
@@ -571,9 +685,14 @@ class Accounts {
     if (exists) { try { fs.copyFileSync(file, file + '.bak'); } catch (e) { return 'kept'; } }
     const next = Object.assign({}, prof || {}, { mcpServers: merged });
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = file + '.tmp-' + process.pid;
-    fs.writeFileSync(tmp, JSON.stringify(next, null, 2));
-    fs.renameSync(tmp, file);
+    const tmp = file + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2));
+      fs.renameSync(tmp, file);
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch (x) {}
+      throw e;
+    }
     return 'mcp';
   }
   noteRelay(entry) {

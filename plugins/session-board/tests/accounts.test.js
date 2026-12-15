@@ -394,6 +394,7 @@ function asCopy(acc, id, name) {
   fs.rmSync(dst, { force: true });
   fs.copyFileSync(src, dst);
   const st = fs.statSync(src); fs.utimesSync(dst, st.atime, st.mtime);
+  acc.syncShared();   // the copies agree: this is the last-sync fingerprint later edits are judged against
   return dst;
 }
 const setTime = (file, ms) => fs.utimesSync(file, new Date(ms), new Date(ms));
@@ -410,7 +411,7 @@ test('output-styles is shared, and a profile made before it was gets it on the n
   assert.ok(fs.existsSync(path.join(acc.profileDir(id), 'output-styles', 'fulin.md')), 'linked in by the sync, not only at add time');
 });
 
-test('copied settings.json/CLAUDE.md: the newer copy wins either way, at start and before a switch', () => {
+test('copied settings.json/CLAUDE.md: the side that changed since the last sync wins, at start and before a switch', () => {
   const { acc, home, data } = setup();
   const id = acc.add('公司', '').account.id;
   const profSettings = asCopy(acc, id, 'settings.json'), profMd = asCopy(acc, id, 'CLAUDE.md');
@@ -505,7 +506,7 @@ test('platform rules are injectable: Windows copy/login path, macOS symlink/logi
     const id = acc.add('公司', '').account.id;
     assert.match(acc.loginCmd(id), login, platform + ' login command');
     // whichever link kind the platform makes, the shared folder resolves to the same content,
-    // and a copied settings file reconciles newer-wins the same way on both
+    // and a copied settings file reconciles the same way on both
     assert.ok(fs.existsSync(path.join(acc.profileDir(id), 'projects')), platform + ' shared folder present');
     const prof = asCopy(acc, id, 'CLAUDE.md'), def = path.join(home, '.claude', 'CLAUDE.md');
     const t0 = Date.now() - 60000;
@@ -514,4 +515,105 @@ test('platform rules are injectable: Windows copy/login path, macOS symlink/logi
     assert.strictEqual(fs.readFileSync(prof, 'utf8'), '# newer on ' + platform);
     assert.strictEqual(fs.existsSync(path.join(acc.profileDir(id), '.credentials.json')), false, 'sign-in never made or copied on ' + platform);
   }
+});
+
+
+test('both sides changed hours apart: a conflict, neither overwritten, the old content kept (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'settings.json'), def = path.join(home, '.claude', 'settings.json');
+  const t0 = Date.now() - 7200000;
+  fs.writeFileSync(def, '{"hooks":{"a":1}}'); setTime(def, t0);            // hooks added under the default account
+  fs.writeFileSync(prof, '{"enabledPlugins":{"x":true}}'); setTime(prof, t0 + 3600000);   // a plugin toggled an hour later under the profile
+  const report = acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '{"hooks":{"a":1}}', 'the older edit is not silently overwritten');
+  assert.strictEqual(fs.readFileSync(prof, 'utf8'), '{"enabledPlugins":{"x":true}}');
+  assert.ok(report.some((r) => r.name === 'settings.json' && r.how === 'conflict'), 'and it is reported as a conflict');
+  // resolving by making both the same records a fresh baseline; the next one-sided edit propagates
+  fs.copyFileSync(def, prof);
+  acc.syncShared();
+  fs.writeFileSync(prof, '{"hooks":{"a":1},"outputStyle":"Fulin"}');
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '{"hooks":{"a":1},"outputStyle":"Fulin"}');
+  assert.strictEqual(fs.readFileSync(def + '.bak', 'utf8'), '{"hooks":{"a":1}}', 'the overwritten side was backed up first');
+});
+
+test('two profiles changed differently: the second conflicts instead of overwriting the first (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const a = acc.add('公司', '').account.id, b = acc.add('家裡', '').account.id;
+  const pa = asCopy(acc, a, 'CLAUDE.md'), pb = asCopy(acc, b, 'CLAUDE.md');
+  const def = path.join(home, '.claude', 'CLAUDE.md');
+  fs.writeFileSync(pa, '# from 公司');
+  fs.writeFileSync(pb, '# from 家裡');
+  const report = acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '# from 公司', 'the first profile reached the default account');
+  assert.strictEqual(fs.readFileSync(pb, 'utf8'), '# from 家裡', 'the second was not overwritten by it');
+  assert.ok(report.some((r) => r.id === b && r.how === 'conflict'));
+});
+
+test('a broken settings.json never propagates over a good one (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'settings.json'), def = path.join(home, '.claude', 'settings.json');
+  fs.writeFileSync(prof, '{"enabledPlugins":');   // half-written, and newer
+  const { lines } = acc.syncForHealthCheck();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '{}', 'the good file stands');
+  assert.ok(lines.some((l) => l.includes('settings.json') && l.includes('讀不懂')), 'said in the health-check report: ' + lines.join(' / '));
+  // fixing it propagates from the same baseline
+  fs.writeFileSync(prof, '{"enabledPlugins":{"x":true}}');
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '{"enabledPlugins":{"x":true}}');
+  // deleting a broken copy restores the good one instead of deleting it
+  fs.writeFileSync(prof, '{ broken again');
+  acc.syncShared();
+  fs.rmSync(prof);
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(def, 'utf8'), '{"enabledPlugins":{"x":true}}', 'the good file was not deleted');
+  assert.strictEqual(fs.readFileSync(prof, 'utf8'), '{"enabledPlugins":{"x":true}}', 'and the gap was filled from it');
+});
+
+test('output-styles as a copied folder: a deleted style file does not come back (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  fs.mkdirSync(path.join(home, '.claude', 'output-styles'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'output-styles', 'fulin.md'), '# style');
+  const id = acc.add('公司', '').account.id;
+  const profDir = path.join(acc.profileDir(id), 'output-styles');
+  fs.rmSync(profDir, { recursive: true, force: true });
+  fs.mkdirSync(profDir);
+  fs.copyFileSync(path.join(home, '.claude', 'output-styles', 'fulin.md'), path.join(profDir, 'fulin.md'));
+  acc.syncShared();   // copies agree: the baseline
+  fs.rmSync(path.join(home, '.claude', 'output-styles', 'fulin.md'));
+  acc.syncShared();
+  assert.strictEqual(fs.existsSync(path.join(profDir, 'fulin.md')), false, 'the deletion propagated into the copied folder');
+});
+
+test('a deleted copied file stays deleted, either side (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'CLAUDE.md'), def = path.join(home, '.claude', 'CLAUDE.md');
+  fs.rmSync(def);
+  acc.syncShared();
+  assert.strictEqual(fs.existsSync(def), false, 'not resurrected from the profile');
+  assert.strictEqual(fs.existsSync(prof), false, 'the deletion propagated');
+  assert.ok(fs.existsSync(prof + '.bak'), 'backed up before the propagated deletion');
+  // and from the profile side, once it exists again on both
+  fs.writeFileSync(def, '# back');
+  acc.syncShared();
+  assert.strictEqual(fs.readFileSync(prof, 'utf8'), '# back', 'a new file propagates as a new file');
+  fs.rmSync(prof);
+  acc.syncShared();
+  assert.strictEqual(fs.existsSync(def), false, 'deleted under the profile, deleted under the default too');
+});
+
+test('one file failing does not stop the MCP sync, and leaves no tmp behind (review 2026-12-15)', () => {
+  const { acc, home } = setup();
+  const id = acc.add('公司', '').account.id;
+  const prof = asCopy(acc, id, 'settings.json');
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { skillsmp: { command: 'npx' } } }));
+  fs.rmSync(prof); fs.mkdirSync(prof);   // unreadable as a file, as a locked one is unwritable
+  const report = acc.syncShared();
+  assert.ok(report.some((r) => r.name === 'settings.json' && r.how === 'failed'));
+  assert.ok(JSON.parse(fs.readFileSync(path.join(acc.profileDir(id), '.claude.json'), 'utf8')).mcpServers.skillsmp, 'MCP still synced');
+  const leftovers = fs.readdirSync(acc.profileDir(id)).filter((n) => n.includes('.tmp-'));
+  assert.deepStrictEqual(leftovers, [], 'no tmp files left behind');
 });
