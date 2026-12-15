@@ -287,3 +287,23 @@ test('a folder left by a board that stopped half-way is cleared by the next; one
   assert.deepStrictEqual([left, running, real, plain].map((r) => fs.existsSync(r.dir)), [false, true, true, true]);
   sharedIntact(home);
 });
+
+test('cancelled while checking who signed in: the duplicate is still marked, a new account is not adopted (2026-12-15)', async () => {
+  const { acc } = setup();
+  const old = acc.add('公司', '').account;
+  const f = fakeClaude((d) => d ? { loggedIn: true, email: 'me@home.test', subscriptionType: 'pro' } : { loggedIn: true, email: 'me@home.test' });
+  const L = new AccountLogin({ accounts: acc, spawn: f.spawn, env: () => ({}), defaultEnv: () => ({}) });
+  let job = L.start({ accountId: old.id }).job;
+  await tick(); f.logins[0].finish(0);   // sign-in done, checking who it was
+  assert.strictEqual(L.cancel(job.id).job.state, 'cancelled');
+  await until(() => acc.queue().find((x) => x.id === old.id).sameAs === '預設帳號');
+  assert.strictEqual(L.view(job.id).state, 'cancelled', 'the end stays the cancel');
+  // a new account cancelled at the same moment: not adopted, folder gone
+  job = L.start({}).job;
+  const dir = acc.profileDir(job.accountId);
+  await tick(); f.logins[1].finish(0);
+  L.cancel(job.id);
+  await tick(); await tick();
+  assert.strictEqual(acc.queue().length, 2, 'not adopted');
+  assert.strictEqual(fs.existsSync(dir), false, 'no folder left behind');
+});

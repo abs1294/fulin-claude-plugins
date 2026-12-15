@@ -18,7 +18,7 @@
 // Copies reconcile three ways against the fingerprint of the last sync (2026-12-15 review: newer-wins by
 // mtime alone silently overwrote the older of two edits made hours apart, and a deleted file came back):
 // only the side that changed since then propagates, both changed is a conflict that overwrites neither,
-// and a deletion propagates the same way. Overwriting or deleting first leaves a timestamped .bak backup.
+// and a deletion propagates the same way. Overwriting or deleting first leaves a .bak-board-… backup.
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -36,6 +36,8 @@ const acctKeyOf = (dir) => crypto.createHash('md5').update(path.resolve(String(d
 
 const SHARED_DIRS = ['projects', 'sessions', 'skills', 'agents', 'commands', 'plugins', 'output-styles'];
 const SHARED_FILES = ['settings.json', 'CLAUDE.md'];
+const BACKUP_KEEP = 10;   // board-made timestamped sync backups kept per file (2026-12-15)
+const BACKUP_KEEP_MS = 30 * 86400000;
 const DEFAULT_ID = 'default';
 const RESERVED_MARK = '.signing-in';   // in a profile folder put aside for a sign-in not finished yet (reserve)
 const idOk = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
@@ -159,7 +161,7 @@ class Accounts {
     }
     const a = this.queue().find((x) => x.id === item.accountId) || { id: item.accountId };
     const q = this.quotaOf(a), full = this._fullest(q), signedIn = this.signedIn(item.accountId);
-    if (!signedIn) return { usable: false, status: a.sameAs ? '登入成跟「' + a.sameAs + '」同一個帳號，要重新登入' : '未登入', quotaKnown: !!full, fullest: full, signedIn: false, usedUp: this._usedUp(q) };
+    if (!signedIn) return { usable: false, status: this._duplicateBlocked(a) ? '登入成跟「' + a.sameAs + '」同一個帳號，要重新登入' : '未登入', quotaKnown: !!full, fullest: full, signedIn: false, usedUp: this._usedUp(q) };
     if (this._usedUp(q)) return { usable: false, status: '額度用完', quotaKnown: true, fullest: full, signedIn: true, usedUp: true };
     return { usable: true, status: full ? '額度已用 ' + full.pct + '%' : '已登入，額度未知', quotaKnown: !!full, fullest: full, signedIn: true, usedUp: false };
   }
@@ -201,6 +203,10 @@ class Accounts {
     if (!cur) return { ok: false, error: '目前正在用的那一項不能移出佇列，先切到別的再移' };
     if (!cur.enabled) return { ok: false, error: '目前正在用的那一項不能停用，先切到別的再停用' };
     this.state.queue = items;
+    // A duplicate mark is NOT cleared here (review 2026-12-15): taking the duplicated account out
+    // of the queue and putting it back used to unblock both rows for good. The mark stays; whether
+    // it blocks is judged where usability is (_duplicateBlocked) by whether the duplicated account
+    // is in the queue right now.
     this._save();
     return { ok: true };
   }
@@ -244,10 +250,24 @@ class Accounts {
   // 2.1.337: with a credential stored for the default account, CLAUDE_CONFIG_DIR=<other dir> reports
   // loggedIn false / no_credential; two added profiles against each other not tried there), or
   // cc-statusline has answered for this profile.
+  // The account a duplicate mark points at, or null. The mark names it, as the sign-in flow found it.
+  _sameTarget(a) {
+    if (!a || !a.sameAs) return null;
+    if (a.sameAs === '預設帳號') return DEFAULT_ID;
+    return (this.state.accounts.find((x) => x.name === a.sameAs) || {}).id || null;
+  }
+  // A duplicate blocks relaying to it only while the account it duplicates is also in the queue
+  // (review 2026-12-15): out of the queue there is no second row to land on, so it may run; back
+  // in the queue, the mark that was kept blocks it again without any re-sign-in.
+  _duplicateBlocked(a) {
+    const target = this._sameTarget(a);
+    return !!target && this.state.queue.some((x) => x.provider === 'claude' && x.accountId === target);
+  }
   signedIn(id) {
     if (id === DEFAULT_ID) return true;
-    // signed in again as an account already here (noteSame): the same limits twice, so not one to relay to
-    if ((this.state.accounts.find((x) => x.id === id) || {}).sameAs) return false;
+    // signed in again as an account already here (noteSame): the same limits twice, so not one to
+    // relay to while that account is in the queue too
+    if (this._duplicateBlocked(this.state.accounts.find((x) => x.id === id))) return false;
     try { if (fs.existsSync(path.join(this.profileDir(id), '.credentials.json'))) return true; } catch (e) {}
     if (this._accountNamed(path.join(this.profileDir(id), '.claude.json'))) return true;
     const q = this.quotaOf(this.queue().find((a) => a.id === id) || { id });
@@ -284,6 +304,7 @@ class Accounts {
         acctKey: acctKeyOf(this.profileDir(a.id)),
         current: a.id === this.state.current,
         signedIn: this.signedIn(a.id),
+        duplicateBlocked: this._duplicateBlocked(a),   // sameAs, and that account is in the queue too (review 2026-12-15)
         quota: { fiveHour: q.fiveHour || null, sevenDay: q.sevenDay || null, seenAt: q.seenAt || 0, from: q.from || '' },
         usedUp: this._usedUp(q),
         loginCmd: a.id === DEFAULT_ID ? '' : this.loginCmd(a.id),
@@ -484,6 +505,62 @@ class Accounts {
     a.sameAs = String(name || '').slice(0, 40);
     this._save();
   }
+  // A duplicate mark comes off by itself once it is no longer true (2026-12-15): signed in again in a
+  // terminal as its own account, or signed out there. whoById: id -> {loggedIn, email, plan} | null
+  // (lib/whoami.js answers, 'default' included); null is "not known yet" and decides nothing. Only a
+  // conclusive answer clears it: this account signed out, or signed in as an email no other account
+  // here has (another account whose email is not known yet keeps the mark - it might be that one).
+  recheckSame(whoById) {
+    let cleared = false, marked = false;
+    const emailOf = (a) => {
+      const w = whoById[a.id];
+      if (w) return w.loggedIn ? String(w.email || '').trim().toLowerCase() : '';
+      return String(a.email || '').trim().toLowerCase();
+    };
+    for (const a of this.state.accounts) {
+      if (!a.sameAs) continue;
+      const w = whoById[a.id];
+      if (!w) continue;
+      if (!w.loggedIn) { a.sameAs = ''; cleared = true; continue; }
+      const email = String(w.email || '').trim().toLowerCase();
+      if (!email) continue;
+      const others = [{ id: DEFAULT_ID, email: '' }].concat(this.state.accounts).filter((x) => x.id !== a.id);
+      if (others.some((x) => !whoById[x.id] && !x.email)) continue;   // one not known yet: not conclusive
+      if (others.some((x) => emailOf(x) === email)) continue;          // still the same as another
+      a.email = String(w.email || '').slice(0, 120); a.sameAs = '';
+      if (w.plan) a.plan = String(w.plan).slice(0, 20);
+      cleared = true;
+    }
+    // And the other way (review 2026-12-15): two rows conclusively signed in as the same email
+    // with no mark between them - an older build cleared it when the queue was edited - get marked
+    // again, so putting the duplicated account back in the queue cannot relay onto the same limits.
+    // The keeper is a marked row's target, else the row whose remembered email this already was,
+    // else the one earlier in the queue; a row already marked stays the duplicate.
+    const rows = [{ id: DEFAULT_ID, name: '預設帳號', sameAs: '' }].concat(this.state.accounts);
+    const queueAt = (id) => { const i = this.state.queue.findIndex((x) => x.provider === 'claude' && x.accountId === id); return i < 0 ? 1e9 : i; };
+    const byEmail = new Map();
+    for (const r of rows) {
+      const w = whoById[r.id];
+      if (!w || !w.loggedIn) continue;
+      const email = String(w.email || '').trim().toLowerCase();
+      if (!email) continue;
+      if (!byEmail.has(email)) byEmail.set(email, []);
+      byEmail.get(email).push(r);
+    }
+    for (const group of byEmail.values()) {
+      if (group.length < 2) continue;
+      const email = String(whoById[group[0].id].email || '').trim().toLowerCase();
+      const keeper = group.find((r) => group.some((x) => x.sameAs && x.sameAs === r.name))
+        || group.find((r) => String(r.email || '').trim().toLowerCase() === email)
+        || group.slice().sort((x, y) => queueAt(x.id) - queueAt(y.id) || rows.indexOf(x) - rows.indexOf(y))[0];
+      for (const r of group) {
+        if (r === keeper || r.id === DEFAULT_ID || r.sameAs) continue;
+        r.sameAs = keeper.name; r.email = String(whoById[r.id].email || '').slice(0, 120); marked = true;
+      }
+    }
+    if (cleared || marked) this._save();
+    return cleared || marked;
+  }
   // a reserved profile given up: its folder goes (the links in it are removed as links - never what
   // they point to). Only a folder reserve() made in this run, never an account's.
   discard(id) {
@@ -513,8 +590,11 @@ class Accounts {
     if (id === DEFAULT_ID) return { ok: false, error: '預設帳號不能移除' };
     if (this.state.currentItem === RQ.itemId('claude', id)) return { ok: false, error: '目前正在用這個帳號，先切到別的再移除' };
     const n = this.state.accounts.length;
+    const gone = this.state.accounts.find((a) => a.id === id);
     this.state.accounts = this.state.accounts.filter((a) => a.id !== id);
     if (this.state.accounts.length === n) return { ok: false, error: '沒有這個帳號' };
+    // a duplicate mark pointing at the removed account stays (review 2026-12-15): with its target
+    // gone it blocks nothing (_duplicateBlocked), and if that account is added back it blocks again
     this.state.queue = this.state.queue.filter((x) => x.id !== RQ.itemId('claude', id));
     if (this.state.current === id) this.state.current = DEFAULT_ID;   // the queue sits elsewhere (Codex): Claude falls back to the default account
     this.sharedSync = (this.sharedSync || []).filter((r) => r.id !== id);   // its notices go with it
@@ -579,7 +659,7 @@ class Accounts {
   // changed is a conflict that overwrites neither, however far apart the edits were, and a file deleted
   // on one side is deleted on the other instead of coming back. With no fingerprint yet (a profile from
   // before this), differing copies are a conflict too: which side is newer is not evidence of which one
-  // the user meant. Overwriting or deleting a file first leaves its old content in a timestamped <name>.bak-… backup. A
+  // the user meant. Overwriting or deleting a file first leaves its old content in a <name>.bak-board-… backup. A
   // settings.json that does not parse never propagates over a good one. Sign-in data is in neither
   // settings.json nor CLAUDE.md, and .claude.json is touched only in its mcpServers section.
   // -> [{id, name, how: 'link'|'to-profile'|'to-default'|'deleted-profile'|'deleted-default'|'mcp'|
@@ -604,6 +684,13 @@ class Accounts {
       const profDir = this.profileDir(a.id);
       const folderGone = !fs.existsSync(profDir);
       const bothGone = SHARED_FILES.every((f) => !fs.existsSync(path.join(profDir, f)));
+      // The mirror image (2026-12-15): both copied files gone under the DEFAULT account at
+      // once is likewise not a pair of deliberate deletions to propagate into every profile.
+      // Reset this profile's baseline to "not there" and its copies fill the default side
+      // back in. Judged again for each profile, so once the first has restored the default
+      // files the next reconciles normally (and can still conflict, not silently win).
+      const defaultBothGone = SHARED_FILES.every((f) => !fs.existsSync(path.join(this.defaultDir(), f)));
+      if (defaultBothGone && !bothGone) for (const f of SHARED_FILES) this._setBase(a.id, f, null);
       if (folderGone || bothGone) {
         for (const f of SHARED_FILES) this._setBase(a.id, f, null);
         if (folderGone) for (const k of Object.keys(this.state.sharedBase[a.id] || {})) if (k.startsWith('output-styles/')) this._setBase(a.id, k, null);
@@ -621,6 +708,14 @@ class Accounts {
       for (const f of SHARED_FILES) item(f, () => this._syncFile(a.id, f, path.join(this.defaultDir(), f), path.join(this.profileDir(a.id), f), seed));
       item('output-styles', () => this._syncDirCopy(a.id, 'output-styles', path.join(this.defaultDir(), 'output-styles'), path.join(this.profileDir(a.id), 'output-styles'), seed));
       item('mcpServers', () => this._syncMcp(a.id));
+      // Old board-made backups are swept at the same sync moments, not only when a new
+      // backup happens to be made (2026-12-15); a sweep that fails never fails the sync.
+      try {
+        for (const f of SHARED_FILES) { this._pruneBackups(path.join(this.defaultDir(), f)); this._pruneBackups(path.join(profDir, f)); }
+        this._pruneBackups(path.join(profDir, '.claude.json'));
+        this._pruneBackupTree(path.join(this.defaultDir(), 'output-styles'));
+        this._pruneBackupTree(path.join(profDir, 'output-styles'));
+      } catch (e) {}
       if (this._baseDirty) { baseChanged = true; this._baseDirty = false; }
     }
     if (baseChanged) this._save();
@@ -727,17 +822,69 @@ class Accounts {
     clearInvalid();
     return fromDef ? 'to-profile' : 'to-default';
   }
-  // the old content before an overwrite or a propagated deletion, beside the file, timestamped
-  // (review 2026-12-15: a fixed <name>.bak overwrote a backup of the user's own with that name);
+  // the old content before an overwrite or a propagated deletion, beside the file, named
+  // <name>.bak-board-<stamp> (review 2026-12-15: a fixed <name>.bak overwrote a backup of the
+  // user's own, and a plain .bak-<stamp> is a name the user may already have used themselves -
+  // the board's own backups carry -board- so pruning can tell them from anyone else's);
   // a backup that cannot be made stops the overwrite, never the other way round
   _backup(file) {
     if (!fs.existsSync(file)) return;
     const d = new Date(this.now()), p = (n) => String(n).padStart(2, '0');
     const stamp = d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
     for (let n = 0; ; n++) {
-      try { fs.copyFileSync(file, file + '.bak-' + stamp + (n ? '-' + n : ''), fs.constants.COPYFILE_EXCL); return; }
+      try { fs.copyFileSync(file, file + '.bak-board-' + stamp + (n ? '-' + n : ''), fs.constants.COPYFILE_EXCL); break; }
       catch (e) { if (e.code !== 'EEXIST') throw e; }
     }
+    try { this._pruneBackups(file); } catch (e) {}   // tidying never undoes a backup just made
+  }
+  // Board-made backups do not pile up forever (2026-12-15): per file the newest BACKUP_KEEP
+  // within BACKUP_KEEP_MS stay, the rest go. Only the board's own
+  // <name>.bak-board-YYYYMMDD-HHMMSS shape (with its same-second -N tail) is ever touched - a
+  // .bak of the user's own, an older .bak-<stamp> of theirs, or any other suffix is not ours.
+  _pruneBackupList(list) {
+    const at = (stamp) => new Date(+stamp.slice(0, 4), +stamp.slice(4, 6) - 1, +stamp.slice(6, 8),
+      +stamp.slice(9, 11), +stamp.slice(11, 13), +stamp.slice(13, 15)).getTime();
+    list.sort((x, y) => y.stamp.localeCompare(x.stamp) || y.n - x.n);
+    list.forEach((b, i) => {
+      if (i < BACKUP_KEEP && this.now() - at(b.stamp) <= BACKUP_KEEP_MS) return;
+      try { fs.unlinkSync(b.file); } catch (e) {}
+    });
+  }
+  _backupOf(dir, name) {
+    const m = /^(.+)\.bak-board-(\d{8}-\d{6})(?:-(\d+))?$/.exec(name);
+    if (!m) return null;
+    const file = path.join(dir, name);
+    try { if (!fs.lstatSync(file).isFile()) return null; } catch (e) { return null; }
+    return { file, base: m[1], stamp: m[2], n: m[3] ? +m[3] : 0 };
+  }
+  _pruneBackups(file) {
+    const dir = path.dirname(file), base = path.basename(file), list = [];
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch (e) { return; }
+    for (const name of names) {
+      const b = this._backupOf(dir, name);
+      if (b && b.base === base) list.push(b);
+    }
+    this._pruneBackupList(list);
+  }
+  _pruneBackupTree(dir) {
+    const groups = new Map();
+    const walk = (d) => {
+      let entries = [];
+      try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+      for (const e of entries) {
+        if (e.isDirectory()) walk(path.join(d, e.name));
+        else if (e.isFile()) {
+          const b = this._backupOf(d, e.name);
+          if (!b) continue;
+          const key = d + '\0' + b.base;
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(b);
+        }
+      }
+    };
+    walk(dir);
+    for (const list of groups.values()) this._pruneBackupList(list);
   }
   // atomic (tmp + rename, as _save does), the destination keeps the source's mtime, and a failure
   // leaves no tmp behind (review 2026-12-15: a locked destination left settings.json.tmp-… files)

@@ -466,7 +466,7 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.ok(a > 0 && b > a, 'the relay queue words are there');
   const g = {};
   vm.createContext(g);
-  vm.runInContext(page.slice(a, b) + '\n;this.queueMoved = queueMoved; this.queueDropped = queueDropped; this.relayAskText = relayAskText; this.relayDoneText = relayDoneText; this.labelOnly = labelOnly;', g);
+  vm.runInContext(page.slice(a, b) + '\n;this.queueMoved = queueMoved; this.queueDropped = queueDropped; this.relayAskText = relayAskText; this.relayDoneText = relayDoneText;', g);
   const due = (provider, name) => ({ from: { provider: 'claude', name: '預設帳號', label: '5 小時', pct: 99 }, to: { provider, name, status: '已安裝，額度未知', fullest: null } });
   const cross = g.relayAskText(due('codex', 'Codex · Plus'));
   assert.strictEqual(cross.title, '目前帳號快用完，要接力到「Codex · Plus」嗎？');
@@ -527,18 +527,11 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.strictEqual(g.relayDoneText({ kind: 'switch', to: { provider: 'copilot', name: 'Copilot · Pro' }, result: {} }), '已接力到「Copilot · Pro」');
   assert.ok(!page.includes('npm install'), 'no hand-written install command in the page');
   assert.match(g.relayAskText(due('codex', 'Codex · Plus')).msg, /活著的對話/, 'the handoff words say 活著的對話, as the compact ones do');
-  // a plan label relay says it is only a label, and the ask stays short enough for a phone (2026-12-11)
+  // a same-CLI relay just continues, and the ask stays short enough for a phone (2026-12-11)
   const lab = g.relayAskText({ from: { provider: 'codex', name: 'Codex · Plus', exhausted: true }, to: { provider: 'codex', name: 'Codex · API key', status: '已安裝，額度未知' } });
-  assert.match(lab.msg, /只是換方案標籤，不切換登入/);
+  assert.match(lab.msg, /對話直接接著用，不用交接/); assert.ok(!/標籤|不切換登入/.test(lab.msg), 'no label explanation (2026-12-15)');
   assert.ok(lab.title.length + lab.msg.length < 90, 'the ask is short: ' + lab.title + lab.msg);
   assert.ok(cross.title.length + cross.msg.length < 110, 'the cross ask is short: ' + cross.title + cross.msg);
-  assert.strictEqual(g.labelOnly({ provider: 'codex', accountId: 'plus', planLabelOnly: true }), true);
-  assert.strictEqual(g.labelOnly({ provider: 'claude', accountId: 'default', planLabelOnly: false }), false);
-  assert.strictEqual(g.labelOnly({ provider: 'copilot', accountId: 'free' }), true, 'an older board: read by provider');
-  assert.strictEqual(g.labelOnly({ provider: 'claude', accountId: 'default' }), false);
-  // no plan label carried: nothing is called 「只是標籤」 (review 2026-12-11)
-  assert.strictEqual(g.labelOnly({ provider: 'codex', accountId: '', planLabelOnly: true }), false, 'a bare Codex has no label to warn about');
-  assert.strictEqual(g.labelOnly({ provider: 'copilot', planLabelOnly: true }), false, 'no accountId, no label words');
   for (const needle of ['接力佇列', '加入哪一種帳號？', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
     "row('copilot', 'Copilot'", 'installHint', "['Copilot', 'term']", 'Copilot 一般模式', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
@@ -592,7 +585,7 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.ok(page.includes('r.data.notice) say(r.data.notice'), 'the fallback notice is shown');
   // settings: no English provider, label-only said, one button height, headings at one level
   assert.ok(!page.includes('跨 provider'), 'settings no longer says provider in English');
-  assert.ok(page.includes('只是方案標籤，不切換登入'), 'a plan label is said to be only a label');
+  assert.ok(!page.includes('只是方案標籤') && !page.includes('不切換登入'), 'no plan-label explanation anywhere (2026-12-15)');
   assert.ok(!/btn small', '(加入佇列|↑|↓)/.test(page) && page.includes("el('button', 'btn', '加入佇列')"), 'the queue editor\'s buttons are the regular height');
   // adding is one flow (2026-12-13): 「＋ 加入帳號」, then the kind; its steps are headings, as 接力佇列 is
   assert.ok(page.includes("head('加入哪一種帳號？')") && page.includes("const h = el('h3', '', t)"), 'the add flow\'s steps are headings, as 接力佇列 is');
