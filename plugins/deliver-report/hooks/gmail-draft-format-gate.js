@@ -20,6 +20,7 @@
  *   (3) 瀏覽器打字類工具（Chrome 擴充 javascript_tool／computer／form_input／browser_batch、
  *       Playwright browser_type／browser_evaluate／browser_fill_form／browser_run_code_unsafe）：
  *       參數裡某個字串像一封信（有 Hi／Hello／Hey／Dear 起頭的行，或「王經理 您好：」這類中文稱謂行）且手打序號列點 ≥2 處 → deny。
+ *       打字的分頁是信件網站（lib/browser-tabs.js）時不必有稱謂行；是別的網站不擋；不知道網站才看稱謂行。
  *       （2026-12-16 實案：Gmail 工具被擋、改在 Gmail 網頁鍵入，列點全是手打，這條路原本沒有閘。）
  *
  * ★ 最高原則：FAIL-OPEN。解析不了輸入、載不到判準 → 放行。
@@ -27,9 +28,10 @@
 
 const path = require('path');
 
-let C;
+let C, T;
 try {
   C = require(path.join(__dirname, 'lib', 'draft-checks.core.js'));
+  T = require(path.join(__dirname, 'lib', 'browser-tabs.js'));
 } catch (_) {
   process.exit(0);
 }
@@ -62,6 +64,24 @@ function sourceMsg(phrases, tool) {
     '改在對話裡告訴使用者，由他決定寫不寫。整封信一併掃：凡是「依／據…顯示／介紹／所述」都照此改。（SKILL.md 第三步之三 口吻）';
 }
 
+// 打字的分頁是信件網站 → 內文有手打清單就擋；是別的網站 → 不擋；不知道是哪個網站 → 退回看稱謂行
+function browserLists(sessionId, toolName, ti) {
+  const batch = /browser_batch$/.test(toolName) && Array.isArray(ti.actions);
+  const navigated = {};   // 同一批裡先 navigate 再打字，回傳還沒回來
+  for (const step of batch ? ti.actions : [{ name: toolName, input: ti }]) {
+    const args = (step && step.input && typeof step.input === 'object') ? step.input : {};
+    if (/navigate$/.test(C.safeStr(step && step.name)) && args.url) {
+      navigated[args.tabId] = /^(?:back|forward)$/i.test(args.url) ? null : args.url;
+      continue;
+    }
+    const mail = T.isMailTab(sessionId, args.tabId, navigated[args.tabId]);
+    if (mail === false) continue;
+    const found = C.handTypedListsInStrings(args, mail === true);
+    if (found && found.length) return found;
+  }
+  return null;
+}
+
 function main(raw) {
   let input;
   try { input = JSON.parse(raw); } catch (_) { return process.exit(0); }
@@ -72,7 +92,7 @@ function main(raw) {
   // (3) 瀏覽器打字類工具：Gmail 工具斷線或被擋、改在網頁編輯器鍵入內文時，同樣不准手打序號列點
   if (BROWSER_TYPE_TOOL.test(toolName)) {
     const ti0 = (input.tool_input && typeof input.tool_input === 'object') ? input.tool_input : {};
-    const lists = C.handTypedListsInStrings(ti0);
+    const lists = browserLists(input.session_id, toolName, ti0);
     if (!lists || !lists.length) {
       const src0 = C.sourceAttributionInStrings(ti0);
       return src0 && src0.length ? deny(sourceMsg(src0, toolName.split('__').pop())) : process.exit(0);

@@ -186,6 +186,8 @@ check('PostToolUseFailure：中文找不到草稿 → 銷帳', stateHas('stale:r
 post('create_draft', { subject: 'RE: 失敗事件刪除案', htmlBody: '<div>x</div>' }, { id: 'rH', messageId: 'mH', threadId: 'tH' });
 failure('delete_draft', { draftId: 'rH' }, 'The requested draft could not be found.');
 check('PostToolUseFailure：delete_draft 失敗不銷帳（只有 get_draft 找不到才銷）', stateHas('stale:rH'), true);
+run(POST, { hook_event_name: 'PostToolUseFailure', tool_name: 'mcp__claude_ai_Gmail__create_draft', tool_input: { subject: 'RE: 不覆蓋案', htmlBody: '<div>x</div>' }, tool_use_id: 'uI', tool_response: { type: 'text', text: JSON.stringify({ id: 'rI', messageId: 'mI', threadId: 'tI' }) }, error: 'x' });
+check('已有 tool_response 時不因 error 欄位被覆蓋成失敗（照常記帳）', stateHas('stale:rI'), true);
 check('hooks.json 掛了 PostToolUseFailure → posttool 閘', (() => {
   const h = JSON.parse(fs.readFileSync(path.join(HOOKS, 'hooks.json'), 'utf8')).hooks.PostToolUseFailure || [];
   return h.some((e) => /get_draft/.test(e.matcher) && e.hooks.some((x) => /gmail-draft-posttool-gate\.js/.test(x.command)));

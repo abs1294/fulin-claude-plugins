@@ -2,6 +2,17 @@
 
 本檔記錄 deliver-report 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [2.7.9] - 2026-12-16
+### Changed
+- 瀏覽器鍵入的手打清單閘改以「打字的分頁是哪個網站」為主：新增 PostToolUse 的 browser-tab-recorder 記下 Claude in Chrome 各分頁的主機名稱；信件網站（mail.google.com、outlook.live.com、outlook.office.com、outlook.office365.com、outlook.cloud.microsoft）的分頁打 ≥2 行手打清單就擋，不必有稱謂行；別的網站不擋；不知道網站（含 Playwright）才看稱謂行。2.7.8 靠稱謂行判斷，帶逗號的中文稱謂（「王經理，您好：」）與無稱謂的回信都漏掉。已知限制：清單拆成一行一次打擋不到；在 Gmail 分頁執行的 JavaScript 若有兩行以上以「- 」「* 」開頭（例如區塊註解、換行排版的乘法）也會被擋。清單以外的網頁信箱（Yahoo、公司自架 webmail 等）一旦知道網站就不再擋，2.7.8 有稱謂行時會擋。browser-site.test.js 23 例。
+### Fixed
+- 2.7.7 的「轉述資料來源」片語閘補審（兩軌，審查在推送之後才補做）抓到的缺陷：①誤擋叫對方照做的指示句（「請依官網說明完成設定」「請依照網站介紹填表」「麻煩您依照…」）、「參照／對照／拍照」的「照」、名詞複合詞（介紹頁、介紹影片、說明會）、技術敘述（依該網站顯示）；②漏擋被空白或 `<b>` 切斷的寫法、「依他網站上的介紹」。判準改為結構式：引導詞只認完整的根據／依據／依照／按照／依／據；依限定詞（第三者／其該／無）分別限制名詞與轉述動詞；同一子句命中點前有「請／煩」一律不擋（先切子句再比對，不設字數上限）；「數據／收據／佔據」的「據」不當引導詞。SKILL.md 改為描述性質、不再逐組列舉判準。source-attribution.test.js 29→95 例。
+- 擋信閘的標籤正規式二次方最壞情況（`<` 或 `<div `、`<br ` 大量重複而沒有 `>` 時，單支閘卡 15～25 秒）：`draft-checks.core.js` 的剝標籤、區塊標籤、`handTypedLists` 切段、`stripSignature`，`gmail-draft-link-gate.js` 的 `stripSignature`／`handTypedLists` 副本、`daily-draft-gate.js` 的剝標籤，屬性段改 `[^<>]`。新增 gate-timing.test.js：hooks.json 裡掛在 create_draft 的每支 PreToolUse 閘，各以 7 種病態輸入端對端計時並確認正常結束。已量到仍存在的既有慢路徑（本版不處理，清單不保證完整）：未閉合的 `<!--`／`<pre`／`<blockquote` 大量重複時的剝除（約 5 秒內）；大量成對閉合的 `<ol>`（10 萬字元即超過 attachment 閘的 timeout 而放行）；只做提醒的 PostToolUse 路徑（超時只少掉提醒）。區塊標籤清單補 `<hr>`、`<h1>`～`<h6>`。
+- gmail-draft-posttool-gate：PostToolUseFailure 整形改成只在沒有 tool_response 時才做，已有的不覆蓋（實測 harness 失敗事件只有 error、沒有 tool_response，行為不變）。stale-draft.test.js 補 1 例。
+### Verified
+- PostToolUseFailure 以全新 headless `claude -p` 實測：Read 失敗與 Gmail get_draft 失敗（error 為 "The requested draft could not be found."）都只送 PostToolUseFailure、payload 沒有 tool_response、不同時送 PostToolUse。2.7.7 CHANGELOG 的 HYPOTHESIS 至此已驗證。
+
+
 ## [2.7.8] - 2026-12-16
 ### Fixed
 - 瀏覽器鍵入格式閘（2.7.6）判斷「像一封信」只認 Hi／Hello／Hey／Dear 起頭，中文稱謂開頭的信（「王經理 您好：」「您好，」）手打列點直接放行，跟稱謂閘認「X 您好／你好」的定義不一致。MAIL_GREETING_LINE_RE 補中文稱謂行判準：整行短、結尾是「您好／你好」加可選標點；YAML 的「greeting: 您好」、程式碼「您好世界」、文件句子「您好這是文件」不誤傷。代筆口吻閘的瀏覽器版共用同一判準，一併受惠。browser-list-gate.test.js 新增 11 例（36 例）、source-attribution.test.js 新增 1 例（29 例）。

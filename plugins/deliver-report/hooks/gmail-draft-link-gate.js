@@ -669,7 +669,7 @@ function handTypedLists(html) {
     s = s.replace(/<!--[\s\S]*?-->/g, '')
          .replace(/<pre\b[\s\S]*?<\/pre\s*>/gi, '')
          .replace(/<blockquote\b[\s\S]*?<\/blockquote\s*>/gi, '');
-    const segs = s.split(/<br\s*\/?>|<div\b[^>]*>|<li\b[^>]*>|<\/(?:ul|ol|li|table|div)\s*>|\n/i);
+    const segs = s.split(/<br\s*\/?>|<div\b[^<>]*>|<li\b[^<>]*>|<\/(?:ul|ol|li|table|div)\s*>|\n/i);
     const NUM = /^(?:\d{1,2}[.．、)）](?!\d)|[（(]\d{1,2}[)）]|[①-⑳])/;
     const BUL = /^(?:[・•●▪◦‧]|[-－*]\s)/;
     const num = [], bul = [];
@@ -677,7 +677,7 @@ function handTypedLists(html) {
       const t = seg.replace(/^(?:\s|&nbsp;|<\/?(?:b|i|u|strong|em)\s*>)+/i, '');
       const isNum = NUM.test(t);
       if (!isNum && !BUL.test(t)) continue;
-      const sample = t.replace(/<[^>]*>/g, '').slice(0, 12);
+      const sample = t.replace(/<[^<>]*>/g, '').slice(0, 12);
       if (isNum) num.push(sample); else bul.push(sample);
     }
     const out = [];
@@ -825,7 +825,7 @@ function visibleTextHasMark(html) {
     text = text.replace(/<(script|style)\b[\s\S]*$/i, ' ');            // 未閉合的 script/style
     // 完整標籤：屬性值用引號包住時，允許其中出現 `>`
     text = text.replace(/<\/?[A-Za-z!?][^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>/g, ' ');
-    text = text.replace(/<[^>]*$/, ' ');                               // 尾端未閉合的殘缺標籤
+    text = text.replace(/<[^<>]*$/, ' ');                               // 尾端未閉合的殘缺標籤
   } catch (_) { return false; }
   // &amp; 在顯示文字裡會還原成 &，特徵字前綴本身不含 &，不受影響。
   return text.indexOf(REWRITE_MARK) !== -1;
@@ -954,9 +954,9 @@ function stripSignature(html) {
   let s = safeStr(html);
   // 每輪剝掉一份、s 一定變短，所以迴圈必然結束；上限只是保險
   for (let guard = 0; guard < 1000; guard++) {
-    const m = /<div\b[^>]*class\s*=\s*["'][^"']*\bgmail_signature\b[^>]*>/i.exec(s);
+    const m = /<div\b[^<>]*class\s*=\s*["'][^"'<]*\bgmail_signature\b[^<>]*>/i.exec(s);
     if (!m) break;
-    const re = /<\/?div\b[^>]*>/gi;
+    const re = /<\/?div\b[^<>]*>/gi;
     re.lastIndex = m.index;
     let depth = 0, end = -1, t;
     while ((t = re.exec(s))) {

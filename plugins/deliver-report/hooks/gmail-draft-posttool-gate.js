@@ -158,7 +158,8 @@ function main(raw) {
   // 只掛在 PostToolUse、又只認 tool_response.isError，get_draft 回「The requested draft could not be found.」
   // 時這支根本沒被呼叫，stale 記號沒銷，同信 create_draft 照樣死結（warned.json 裡 stale 記號仍在）。
   // 這裡把失敗事件整形成 isToolError() 認得的樣子，讓下面既有的銷帳邏輯照常跑。
-  if (input.hook_event_name === 'PostToolUseFailure' || (input.tool_response === undefined && typeof input.error === 'string')) {
+  // 已經有 tool_response 的（一般 PostToolUse）一律不動。2026-12-16 實測：失敗事件實際只有 error、沒有 tool_response。
+  if (input.tool_response === undefined && (input.hook_event_name === 'PostToolUseFailure' || typeof input.error === 'string')) {
     input.tool_response = { isError: true, content: [{ type: 'text', text: C.safeStr(input.error) }] };
   }
 
@@ -447,7 +448,7 @@ function main(raw) {
     // (A2) 沒有 http／www、但會被 Gmail 當成網址的點號字串（2026-11-13 實案：logging.file.name）
     {
       const own = C.stripQuotedRegions(C.safeStr(toolInput.htmlBody));
-      const bare = C.bareDomains(own.replace(/<a\b[^>]*>/gi, ''));
+      const bare = C.bareDomains(own.replace(/<a\b[^<>]*>/gi, ''));
       if (bare.length) {
         once(draftId ? 'bare:' + draftId : null, () =>
           '■ 正文有會被 Gmail 當成網址的字串：' + bare.join('、') + '\n' +

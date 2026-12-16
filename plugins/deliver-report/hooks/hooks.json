@@ -51,6 +51,16 @@
     ],
     "PostToolUse": [
       {
+        "matcher": "mcp__claude-in-chrome__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/browser-tab-recorder.js\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "mcp__claude_ai_Gmail__(create_draft|update_draft|get_draft|delete_draft)",
         "hooks": [
           {

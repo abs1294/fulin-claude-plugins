@@ -177,7 +177,7 @@ function main(raw) {
 const { scan, scanFile, checkToc, readDocXml, SUPPORTED, NeedsPython, PythonFailed } = require('./lib/readability-scan.core.js');
 
 function hasTocField(file) {
-  try { return /<w:instrText[^>]*>\s*TOC\b|w:instr="\s*TOC\b/.test(readDocXml(file) || ''); } catch (_) { return false; }
+  try { return /<w:instrText[^<>]*>\s*TOC\b|w:instr="\s*TOC\b/.test(readDocXml(file) || ''); } catch (_) { return false; }
 }
 
 /**

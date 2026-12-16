@@ -140,8 +140,8 @@ function ownBodyLines(html) {
   try {
     let s = stripQuotedRegions(String(html).slice(0, 200000));
     s = s.replace(/<!--[\s\S]*?-->/g, '');
-    const parts = s.split(/<br\s*\/?>|<\/?(?:div|li|ul|ol|pre|table|tr|td|th)\b[^>]*>|\r?\n/i);
-    return parts.map((p) => p.replace(/<[^>]*>/g, '')
+    const parts = s.split(/<br\s*\/?>|<\/?(?:div|li|ul|ol|pre|table|tr|td|th)\b[^<>]*>|\r?\n/i);
+    return parts.map((p) => p.replace(/<[^<>]*>/g, '')
       .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
       .replace(/&#39;/g, "'").replace(/&amp;/g, '&').trim()).filter(Boolean);
   } catch (_) { return []; }
@@ -153,10 +153,10 @@ function ownAnchorTexts(html) {
   try {
     const s = stripQuotedRegions(String(html).slice(0, 200000));
     const out = [];
-    const re = /<a\b[^>]*>([\s\S]*?)<\/a\s*>/gi;
+    const re = /<a\b[^<>]*>([\s\S]*?)<\/a\s*>/gi;
     let m;
     while ((m = re.exec(s)) !== null) {
-      out.push(m[1].replace(/<[^>]*>/g, '').trim());
+      out.push(m[1].replace(/<[^<>]*>/g, '').trim());
       if (out.length >= 50) break;
     }
     return out;
@@ -590,7 +590,7 @@ function handTypedLists(html) {
     s = s.replace(/<!--[\s\S]*?-->/g, '')
          .replace(/<pre\b[\s\S]*?<\/pre\s*>/gi, '')
          .replace(/<blockquote\b[\s\S]*?<\/blockquote\s*>/gi, '');
-    const segs = s.split(/<br\s*\/?>|<div\b[^>]*>|<li\b[^>]*>|<\/(?:ul|ol|li|table|div)\s*>|\n/i);
+    const segs = s.split(/<br\s*\/?>|<div\b[^<>]*>|<li\b[^<>]*>|<\/(?:ul|ol|li|table|div)\s*>|\n/i);
     const NUM = /^(?:\d{1,2}[.．、)）](?!\d)|[（(]\d{1,2}[)）]|[①-⑳])/;
     const BUL = /^(?:[・•●▪◦‧]|[-－*]\s)/;
     const num = [], bul = [];
@@ -598,7 +598,7 @@ function handTypedLists(html) {
       const t = seg.replace(/^(?:\s|&nbsp;|<\/?(?:b|i|u|strong|em)\s*>)+/i, '');
       const isNum = NUM.test(t);
       if (!isNum && !BUL.test(t)) continue;
-      const sample = t.replace(/<[^>]*>/g, '').slice(0, 12);
+      const sample = t.replace(/<[^<>]*>/g, '').slice(0, 12);
       if (isNum) num.push(sample); else bul.push(sample);
     }
     const out = [];
@@ -629,7 +629,7 @@ function attachmentClaimWithoutFiles(input) {
       const lt = html.lastIndexOf('<', q);
       html = html.slice(0, lt === -1 ? q : lt);
     }
-    html = html.replace(/<blockquote\b[\s\S]*?<\/blockquote\s*>/gi, '').replace(/<[^>]*>/g, ' ');
+    html = html.replace(/<blockquote\b[\s\S]*?<\/blockquote\s*>/gi, '').replace(/<[^<>]*>/g, ' ');
     let body = typeof input.body === 'string' ? input.body : '';
     const w = body.search(/\nOn [^\n]{0,200}wrote:|\n-{2,}\s*Original Message|\n寄件者[:：]/i);
     if (w !== -1) body = body.slice(0, w);
@@ -777,7 +777,7 @@ function visibleTextHasMark(html) {
     text = text.replace(/<(script|style)\b[\s\S]*$/i, ' ');            // 未閉合的 script/style
     // 完整標籤：屬性值用引號包住時，允許其中出現 `>`
     text = text.replace(/<\/?[A-Za-z!?][^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>/g, ' ');
-    text = text.replace(/<[^>]*$/, ' ');                               // 尾端未閉合的殘缺標籤
+    text = text.replace(/<[^<>]*$/, ' ');                               // 尾端未閉合的殘缺標籤
   } catch (_) { return false; }
   // &amp; 在顯示文字裡會還原成 &，特徵字前綴本身不含 &，不受影響。
   return text.indexOf(REWRITE_MARK) !== -1;
@@ -922,7 +922,7 @@ function decodeEntities(s) {
   return s.replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
           .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
 }
-function visible(s) { return decodeEntities(String(s).replace(/<[^>]*>/g, '')); }
+function visible(s) { return decodeEntities(String(s).replace(/<[^<>]*>/g, '')); }
 
 function parseCount(label) {
   const m = /(\d{1,2}|[一兩二三四五六七八九十]+)\s*(?:份|個|件|支|項|檔)/.exec(label);
@@ -952,7 +952,7 @@ function parseAttachmentList(html) {
   const raw = [];
   let labelCount = null;
   let found = false;
-  const listOpen = /<(ol|ul)\b[^>]*>/gi;
+  const listOpen = /<(ol|ul)\b[^<>]*>/gi;
   let m;
   while ((m = listOpen.exec(s))) {
     const before = s.slice(0, m.index);
@@ -960,13 +960,13 @@ function parseAttachmentList(html) {
     const depthBefore = (before.match(/<(?:ol|ul)\b/gi) || []).length - (before.match(/<\/(?:ol|ul)\s*>/gi) || []).length;
     if (depthBefore > 0) continue;
     // 標題列＝清單開頭之前最後一個非空的行（行界：<br>、<div>、清單／表格結束）
-    const lines = before.split(/<br\s*\/?>|<div\b[^>]*>|<\/(?:ol|ul|li|div|table)\s*>/i);
+    const lines = before.split(/<br\s*\/?>|<div\b[^<>]*>|<\/(?:ol|ul|li|div|table)\s*>/i);
     let label = '';
     for (let i = lines.length - 1; i >= 0 && !label; i--) label = visible(lines[i]).trim();
     if (!LIST_LABEL.test(label)) continue;
 
     // 走到配對的結束標籤，收第一層 <li> 的內容
-    const tagRe = /<(\/?)(ol|ul|li)\b[^>]*>/gi;
+    const tagRe = /<(\/?)(ol|ul|li)\b[^<>]*>/gi;
     tagRe.lastIndex = m.index + m[0].length;
     let depth = 1, liStart = -1, t, end = s.length;
     while ((t = tagRe.exec(s))) {
@@ -995,7 +995,7 @@ function parseAttachmentList(html) {
     return {
       html: h,
       text: text.trim().slice(0, 60),
-      isLink: /<a\b[^>]*href=/i.test(h),
+      isLink: /<a\b[^<>]*href=/i.test(h),
       files: (text.match(FILE_TOKEN) || []).map((x) => x.toLowerCase()),
       lower: text.toLowerCase(),
     };
@@ -1108,15 +1108,14 @@ function hasSignature(html) { return SIGNATURE_MARK.test(safeStr(html)); }
 // 內容掃描（機敏字、佔位符、標籤白名單、日報內容閘）掃的是「這次寫的正文」——簽名檔是使用者
 // 自己在 Gmail 設定的固定內容，裡面的電話、email、<span style> 不是本次產出，不該被報。
 // （本函式與 gmail-draft-link-gate.js 的副本逐字相同，由 tests/signature-gate.test.js 比對，所以不改寫。
-//   它是正則版：輸入裡沒有 '>' 時 [^>]* 會二次方回溯（'<div '.repeat(50000) 要 11 秒）；
-//   段落閘不呼叫它，改用下方 scanTags 線性剝。這裡只服務內容閘（timeout 90）與 PostToolUse 提醒。）
+//   屬性段用 [^<>]，大量 '<div ' 沒有 '>' 時不會二次方回溯。段落閘不呼叫它，改用下方 scanTags。）
 function stripSignature(html) {
   let s = safeStr(html);
   // 每輪剝掉一份、s 一定變短，所以迴圈必然結束；上限只是保險
   for (let guard = 0; guard < 1000; guard++) {
-    const m = /<div\b[^>]*class\s*=\s*["'][^"']*\bgmail_signature\b[^>]*>/i.exec(s);
+    const m = /<div\b[^<>]*class\s*=\s*["'][^"'<]*\bgmail_signature\b[^<>]*>/i.exec(s);
     if (!m) break;
-    const re = /<\/?div\b[^>]*>/gi;
+    const re = /<\/?div\b[^<>]*>/gi;
     re.lastIndex = m.index;
     let depth = 0, end = -1, t;
     while ((t = re.exec(s))) {
@@ -1422,7 +1421,8 @@ function greetingGapInStrings(obj) {
  * 字面 \\n（程式碼字串裡的跳脫）先還原成真換行再判。
  */
 const MAIL_GREETING_LINE_RE = /(?:^|[\n"'`>])[ \t]*(?:(?:Hi|Hello|Hey|Dear)(?![A-Za-z])|[^ \t\n"'`<>,，:：;；。！!？?\-—=.()[\]{}#*+/\\|]{0,12}?(?:[ \t][^ \t\n"'`<>,，:：;；。！!？?\-—=.()[\]{}#*+/\\|]{0,12}?)?[ \t]*(?:您好|你好)[ \t]*[,，:：。！!]?(?=[ \t]*(?:\n|$|["'`<>])))/i;
-function handTypedListsInStrings(obj) {
+// anyText=true：呼叫端已知打字的地方是信件網站，不必再靠稱謂行判斷是不是信
+function handTypedListsInStrings(obj, anyText) {
   let found = null;
   let budget = 300000;
   const walk = (v, depth) => {
@@ -1430,7 +1430,7 @@ function handTypedListsInStrings(obj) {
     if (typeof v === 'string') {
       budget -= v.length;
       const s = v.slice(0, 200000).replace(/(?:\\r)?\\n/g, '\n');
-      if (!MAIL_GREETING_LINE_RE.test(s)) return;
+      if (!anyText && !MAIL_GREETING_LINE_RE.test(s)) return;
       const r = handTypedLists(s);
       if (r.length) found = r;
     } else if (Array.isArray(v)) {
@@ -1438,7 +1438,7 @@ function handTypedListsInStrings(obj) {
       if (v.length && v.every((x) => typeof x === 'string')) {
         const joined = v.join('\n');
         budget -= joined.length;
-        if (MAIL_GREETING_LINE_RE.test(joined)) { const r = handTypedLists(joined); if (r.length) { found = r; return; } }
+        if (anyText || MAIL_GREETING_LINE_RE.test(joined)) { const r = handTypedLists(joined); if (r.length) { found = r; return; } }
       }
       for (const x of v) walk(x, depth + 1);
     } else if (v && typeof v === 'object') { for (const key of Object.keys(v)) walk(v[key], depth + 1); }
@@ -1462,26 +1462,54 @@ function handTypedListsInStrings(obj) {
  *   那類事實要在對話裡跟使用者說，由他決定寫不寫。
  * 只看我方寫的內文：htmlBody 剝掉引用區與簽名檔、去標籤；body 原樣。回傳命中的片語（最多 3 個），空陣列＝沒問題。
  */
+// 判準分三個部分（寫太寬會誤擋正常信件，逐字補例外又永遠補不完，所以用結構排除）：
+//  開頭：根據／依據／依照／按照／依／據。單字的「按」「照」不當開頭（參照、對照、拍照、按數量計價都不是轉述）
+//  P1 明指第三者（他的／她的／對方／顧問）＋任何來源名詞＋轉述動詞：「依他的網站介紹」
+//  P2 「其／該」只接人物類來源（個人網站、履歷、簡介）：「依其個人網站所載」；「依該網站顯示的錯誤訊息」是技術句
+//  P3 沒有限定詞：網站／官網／頁面／簡介＋介紹（實案原句「依網站介紹」）
+//  P4 沒有限定詞：履歷／簡歷／公開資料＋所載／所述／顯示／介紹／說明
+//  P5 「其／該／他的…網站上寫／提到／所載」；「寫入」「寫成」不算
+// 「介紹頁／介紹區塊／介紹影片／說明會／說明文件」是名詞，不算。
+// 指示句（同一個子句裡出現「請」或「煩」）不算，由 sourceAttribution() 排除。
+const SRC_LEAD = '(?:根據|依據|依照|按照|依|(?<![根依數收單票憑佔占])據)';
+const SRC_PERSON = '(?:他的?|她的?|對方的?|顧問的?)';
+const SRC_VERB = '(?:所載|所述|所示|顯示|寫的|寫道|的?介紹(?![頁區影文欄])|說明(?![會文頁書欄]))';
 const SOURCE_ATTRIBUTION_RE = new RegExp(
-  '(?:[依據按照]|根據)(?:其|該|他的|她的|對方的?|顧問的?)?(?:個人)?' +
-  '(?:網站|網頁|官網|履歷表?|簡歷|簡介|公開資料|頁面)(?:上的?|中的?)?' +
-  '(?:所載|所述|所示|顯示|的介紹|介紹|說明|寫的|寫道)' +
-  '|(?:其|該|他的|她的)?(?:個人)?(?:網站|網頁)上(?:寫|提到|所載|所述)', 'g');
+  SRC_LEAD + SRC_PERSON + '(?:個人)?(?:網站|網頁|官網|履歷表?|簡歷|簡介|公開資料|頁面)(?:上的?|中的?)?' + SRC_VERB +
+  '|' + SRC_LEAD + '[其該](?:個人(?:網站|網頁)|履歷表?|簡歷|簡介)(?:上的?|中的?)?' + SRC_VERB +
+  '|' + SRC_LEAD + '(?:個人)?(?:網站|網頁|官網|頁面|簡介)(?:上的?|中的?)?的?介紹(?![頁區影文欄])' +
+  '|' + SRC_LEAD + '(?:個人)?(?:履歷表?|簡歷|公開資料)(?:上的?|中的?)?(?:所載|所述|所示|顯示|的?介紹(?![頁區影文欄])|說明(?![會文頁書欄]))' +
+  '|(?:其|該|他的?|她的?|對方的?|顧問的?)(?:個人)?(?:網站|網頁)上(?:寫(?![入作成])|提到|所載|所述)', 'g');
+const SRC_CLAUSE_BREAK = /[\n。，、；：！？,;:!?()（）「」]/;
 function sourceAttribution(text, isHtml) {
   try {
     let s = String(text || '');
     if (s.length > 200000) s = s.slice(0, 200000);
     if (isHtml) {
-      s = stripSignature(stripQuotedRegions(s)).replace(/<[^>]*>/g, ' ');
+      // 區塊標籤換成換行、行內標籤（<b> 等）直接拿掉：「依<b>網站介紹</b>」不能被標籤切開
+      s = stripSignature(stripQuotedRegions(s))
+        // 先只認「完整的標籤」並把引號當一個整體：屬性值裡的 '<'、'>' 不會留下半個開標籤，
+        // 正文裡不成對的引號在標籤外，碰不到。認不出來的殘缺標籤交給下一步。
+        .replace(/<\/?([A-Za-z][A-Za-z0-9:-]*)(?![A-Za-z0-9:-])(?:[^<>"']|"[^"]*"|'[^']*')*>/g,
+          (m, name) => (/^(?:br|hr|div|li|p|ul|ol|tr|td|th|table|blockquote|h[1-6])$/i.test(name) ? '\n' : ''))
+        .replace(/<[^<>]*>/g, '');   // [^<>]：遇到下一個 < 就停，避免大量 < 沒有 > 時每個起點都掃到結尾（二次方）
     } else {
       const cut = s.search(/\n[ \t]*On .{0,200}wrote:|\n[ \t]*>/);
       if (cut !== -1) s = s.slice(0, cut);
     }
     s = s.replace(/(?:\\r)?\\n/g, '\n');
+    // 中文字之間的空白不影響語意：「依 網站 介紹」視同「依網站介紹」
+    s = s.replace(/&nbsp;/g, ' ').replace(/([一-鿿])[ \t 　]+(?=[一-鿿])/g, '$1');
     const out = [];
-    for (const m of s.matchAll(SOURCE_ATTRIBUTION_RE)) {
-      if (!out.includes(m[0])) out.push(m[0]);
-      if (out.length >= 3) break;
+    // 先按標點切成子句再比對：同一子句裡、命中點之前有「請／煩」＝叫對方照做的指示句
+    // （請依…、麻煩您依照…、煩請參考依…）。整個子句都算，不設回看字數上限。
+    for (const clause of s.split(SRC_CLAUSE_BREAK)) {
+      const ask = clause.search(/[請煩]/);
+      for (const m of clause.matchAll(SOURCE_ATTRIBUTION_RE)) {
+        if (ask !== -1 && ask < m.index) break;
+        if (!out.includes(m[0])) out.push(m[0]);
+        if (out.length >= 3) return out;
+      }
     }
     return out;
   } catch (_) { return []; }
