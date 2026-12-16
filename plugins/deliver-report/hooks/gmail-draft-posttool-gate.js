@@ -153,6 +153,15 @@ function main(raw) {
   try { input = JSON.parse(raw); } catch (_) { return allow(); }
   if (!input || typeof input !== 'object') return allow();
 
+  // 失敗的工具呼叫：Claude Code 不觸發 PostToolUse，改觸發 PostToolUseFailure，
+  // 輸入沒有 tool_response、只有字串欄位 error。2026-12-16 實案：11/24 補的「讀回找不到就銷帳」
+  // 只掛在 PostToolUse、又只認 tool_response.isError，get_draft 回「The requested draft could not be found.」
+  // 時這支根本沒被呼叫，stale 記號沒銷，同信 create_draft 照樣死結（warned.json 裡 stale 記號仍在）。
+  // 這裡把失敗事件整形成 isToolError() 認得的樣子，讓下面既有的銷帳邏輯照常跑。
+  if (input.hook_event_name === 'PostToolUseFailure' || (input.tool_response === undefined && typeof input.error === 'string')) {
+    input.tool_response = { isError: true, content: [{ type: 'text', text: C.safeStr(input.error) }] };
+  }
+
   const toolName = C.safeStr(input.tool_name);
   const isWrite = C.isGmailTool(toolName, C.WRITE_TOOLS);
   const isRead = C.isGmailTool(toolName, C.READ_TOOL);

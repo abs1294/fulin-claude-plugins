@@ -1443,6 +1443,65 @@ function handTypedListsInStrings(obj) {
 }
 
 /**
+ * 信裡把「資料來源」當轉述寫給客戶：「依網站介紹，曾任…」「據履歷顯示…」（gmail-draft-format-gate）。
+ *
+ * ★ 為什麼要有：2026-12-16 實案——使用者要把一位顧問推薦給客戶，我整理的內文寫成
+ *   「依網站介紹，曾任 Shopee…」。信是以使用者的名義寄給客戶，使用者是在「推薦並擔保」這位人選，
+ *   不是在轉述某個網頁；「依網站介紹」把推薦寫成旁觀者的轉述，等於當著客戶的面說「這些是網頁寫的，我沒確認」。
+ *   使用者原話：「我是要給客戶講耶，你要代替我寫。」
+ * 判準（窄，避免誤傷）：「依／據／根據／按／照」＋（其／該／對方…）＋（個人）網站／履歷／簡介／公開資料／頁面，
+ *   後面緊接「介紹／所載／所述／所示／顯示／說明／寫的」；另有「網站上寫／提到」。
+ *   「依您提供的履歷」「依官網公告」不算（中間有別的字、或後面不是這組詞）。
+ * 做法：改成肯定句直述事實（「曾任 Shopee 新加坡的…」），來源只在需要讓客戶自己查證時附連結
+ *   （「個人網站：https://…」）。查不到、沒把握的事實不要寫進信，而不是加「依…」來卸責——
+ *   那類事實要在對話裡跟使用者說，由他決定寫不寫。
+ * 只看我方寫的內文：htmlBody 剝掉引用區與簽名檔、去標籤；body 原樣。回傳命中的片語（最多 3 個），空陣列＝沒問題。
+ */
+const SOURCE_ATTRIBUTION_RE = new RegExp(
+  '(?:[依據按照]|根據)(?:其|該|他的|她的|對方的?|顧問的?)?(?:個人)?' +
+  '(?:網站|網頁|官網|履歷表?|簡歷|簡介|公開資料|頁面)(?:上的?|中的?)?' +
+  '(?:所載|所述|所示|顯示|的介紹|介紹|說明|寫的|寫道)' +
+  '|(?:其|該|他的|她的)?(?:個人)?(?:網站|網頁)上(?:寫|提到|所載|所述)', 'g');
+function sourceAttribution(text, isHtml) {
+  try {
+    let s = String(text || '');
+    if (s.length > 200000) s = s.slice(0, 200000);
+    if (isHtml) {
+      s = stripSignature(stripQuotedRegions(s)).replace(/<[^>]*>/g, ' ');
+    } else {
+      const cut = s.search(/\n[ \t]*On .{0,200}wrote:|\n[ \t]*>/);
+      if (cut !== -1) s = s.slice(0, cut);
+    }
+    s = s.replace(/(?:\\r)?\\n/g, '\n');
+    const out = [];
+    for (const m of s.matchAll(SOURCE_ATTRIBUTION_RE)) {
+      if (!out.includes(m[0])) out.push(m[0]);
+      if (out.length >= 3) break;
+    }
+    return out;
+  } catch (_) { return []; }
+}
+/** 瀏覽器鍵入版：字串要「像一封信」（有 Hi／Dear 起頭的行）才判，同 handTypedListsInStrings。 */
+function sourceAttributionInStrings(obj) {
+  let found = null;
+  let budget = 300000;
+  const walk = (v, depth) => {
+    if (found || depth > 12 || budget <= 0) return;
+    if (typeof v === 'string') {
+      budget -= v.length;
+      const s = v.slice(0, 200000).replace(/(?:\\r)?\\n/g, '\n');
+      if (!MAIL_GREETING_LINE_RE.test(s)) return;
+      const r = sourceAttribution(s, false);
+      if (r.length) found = r;
+    } else if (Array.isArray(v)) {
+      for (const x of v) walk(x, depth + 1);
+    } else if (v && typeof v === 'object') { for (const key of Object.keys(v)) walk(v[key], depth + 1); }
+  };
+  try { walk(obj, 0); } catch (_) { return null; }
+  return found;
+}
+
+/**
  * ── 「開新草稿再刪舊的」繞過 stale 閘（gmail-draft-stale-gate 的延伸）──
  *
  * 2026-11-13 實案：使用者在 Gmail 介面刪掉草稿開頭的稱謂，模型要改另一處時沒有
@@ -1540,6 +1599,8 @@ module.exports = {
   isGreeting, greetingGapText, greetingGapHtml, greetingGapInStrings,
   // 瀏覽器鍵入的手打序號列點（gmail-draft-format-gate 瀏覽器分支）
   handTypedListsInStrings,
+  // 轉述資料來源的語氣（gmail-draft-format-gate）
+  sourceAttribution, sourceAttributionInStrings,
   // 常數
   REWRITE_MARK, WRITE_TOOLS, READ_TOOL, BANNED, STATE_DIR,
   // 工具名 / 取值

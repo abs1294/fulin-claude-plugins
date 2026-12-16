@@ -168,6 +168,29 @@ check('錯誤訊息含 404／not found 但不是草稿不存在 → 不銷帳', 
 }
 check('中文「找不到這份草稿」→ 銷帳', stateHas('stale:rQ'), false);
 
+process.stdout.write('=== 2026-12-16 實案：失敗的呼叫走 PostToolUseFailure（只有 error 字串、沒有 tool_response）===\n');
+function failure(tool, toolInput, errorText) {
+  run(POST, { hook_event_name: 'PostToolUseFailure', tool_name: 'mcp__claude_ai_Gmail__' + tool, tool_input: toolInput, tool_use_id: 'f' + Math.random(), error: errorText });
+}
+post('create_draft', { replyToMessageId: 'orig10', subject: 'RE: 失敗事件案', htmlBody: '<div>x</div>' }, { id: 'rF', messageId: 'mF', threadId: 'orig10' });
+check('rF 建立後同信 create → deny（死結前提）', preWith('create_draft', { replyToMessageId: 'orig10', subject: 'RE: 失敗事件案' }), 'deny');
+failure('get_draft', { draftId: 'rF', messageFormat: 'FULL_CONTENT' }, 'The requested draft could not be found.');
+check('PostToolUseFailure：get_draft 找不到 → stale:rF 已銷', stateHas('stale:rF'), false);
+check('PostToolUseFailure：get_draft 找不到 → staleref 已銷', stateHas('staleref:rF|subj=失敗事件案'), false);
+check('銷帳後同信 create_draft → allow', preWith('create_draft', { replyToMessageId: 'orig10', subject: 'RE: 失敗事件案' }), 'allow');
+post('create_draft', { subject: 'RE: 失敗事件配額案', htmlBody: '<div>x</div>' }, { id: 'rG', messageId: 'mG', threadId: 'tG' });
+failure('get_draft', { draftId: 'rG' }, 'Request failed with status 404: quota exceeded, resource not found for project');
+check('PostToolUseFailure：配額錯誤含 404 → 不銷帳', stateHas('stale:rG'), true);
+failure('get_draft', { draftId: 'rG' }, '找不到這份草稿');
+check('PostToolUseFailure：中文找不到草稿 → 銷帳', stateHas('stale:rG'), false);
+post('create_draft', { subject: 'RE: 失敗事件刪除案', htmlBody: '<div>x</div>' }, { id: 'rH', messageId: 'mH', threadId: 'tH' });
+failure('delete_draft', { draftId: 'rH' }, 'The requested draft could not be found.');
+check('PostToolUseFailure：delete_draft 失敗不銷帳（只有 get_draft 找不到才銷）', stateHas('stale:rH'), true);
+check('hooks.json 掛了 PostToolUseFailure → posttool 閘', (() => {
+  const h = JSON.parse(fs.readFileSync(path.join(HOOKS, 'hooks.json'), 'utf8')).hooks.PostToolUseFailure || [];
+  return h.some((e) => /get_draft/.test(e.matcher) && e.hooks.some((x) => /gmail-draft-posttool-gate\.js/.test(x.command)));
+})(), true);
+
 console.log('=== 狀態檔壞掉 → 放行（fail-open） ===');
 fs.writeFileSync(path.join(home, '.claude', 'deliver-report', 'draft-link-gate', 'warned.json'), '\uFEFF{broken', 'utf8');
 check('狀態檔不是 JSON → update_draft r1 放行', pre('r1'), 'allow');

@@ -2,6 +2,14 @@
 
 本檔記錄 deliver-report 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [2.7.7] - 2026-12-16
+### Fixed
+- 草稿已被使用者寄出後的防覆蓋閘死結（stale 閘）：get_draft 讀不到已寄出的草稿時，失敗事件是 PostToolUseFailure（只有 error 字串、沒有 tool_response），而 11-24 的「找不到就銷帳」只掛在 PostToolUse 且只認 tool_response.isError，所以記號永遠沒銷、同信 create_draft 一直被擋（2026-12-16 實案，草稿 r81174813665267251 已於 12/10 寄出）。gmail-draft-posttool-gate 現在把 PostToolUseFailure 的 error 轉成同一套判斷，hooks.json 新增 PostToolUseFailure matcher（get_draft／delete_draft）；配額等其他失敗與 delete_draft 失敗不銷帳。stale-draft.test.js 新增 5 例（49 例全綠；換回舊版閘門時 5 例失敗）。**真實 harness 是否送 PostToolUseFailure 待新 session 驗證（HYPOTHESIS）。**
+### Added
+- gmail-draft-format-gate 第 (4) 條：信件內文（htmlBody 剝掉引用區與簽名檔、或 body；瀏覽器鍵入的信件字串）含「依／據／根據／按／照＋網站、履歷、簡介、公開資料＋介紹／所載／所述／顯示／說明」或「網站上寫／提到」就 deny，訊息帶修法。新增 sourceAttribution()、sourceAttributionInStrings()、source-attribution.test.js（28 例）。起因：2026-12-16 推薦顧問的信寫成「依網站介紹，曾任 Shopee…」，使用者「我是要給客戶講耶，你要代替我寫」。「依您提供的履歷」「依官網公告」「網站上有多篇文章」不擋。
+### Changed
+- SKILL.md 第三步之三：新增「代筆＝寫的人就是使用者本人，不是第三者」規則——第一人稱／「我們」口吻、不站在旁觀者位置轉述（依網站介紹／據履歷顯示／團隊回覆如下／對方表示）、不寫我方作業過程、沒把握的事實不寫進信而在對話裡告訴使用者、被指出一句時整封信一次掃完。片語閘只是輔助，旁觀者口吻其餘變體仍靠此規則。
+
 ## [2.7.6] - 2026-12-16
 ### Fixed
 - gmail-draft-format-gate 新增瀏覽器鍵入分支：Chrome／Playwright 打字類工具鍵入的信件內文（含 Hi／Dear 起頭行）手打序號或列點 ≥2 處即 deny，附 Ctrl+Shift+7／8 修法；新增 handTypedListsInStrings()、hooks.json matcher、browser-list-gate.test.js（25 例）、SKILL.md 補一條。起因：2026-12-16 Gmail 工具被擋改用網頁鍵入，列點全是手打、閘沒看到

@@ -51,6 +51,17 @@ function deny(reason) {
   } catch (_) { process.exit(0); }
 }
 
+function sourceMsg(phrases, tool) {
+  return `信的內文把資料來源當轉述寫給對方（${phrases.map((p) => '「' + p + '」').join('、')}），已先擋下這次 ${tool}。\n` +
+    '你是在代筆：寫的人就是使用者本人，這封信每一句都是他對客戶說的話，不是第三者在轉述某個網頁；\n' +
+    '他推薦、擔保的人選與內容，要用第一人稱／「我們」的口吻直接說；\n' +
+    '「依網站介紹…」「據履歷顯示…」讀起來像「這些是網頁寫的、我沒確認」\n' +
+    '（2026-12-16 實案：推薦顧問的信寫成「依網站介紹，曾任 Shopee…」，使用者「我是要給客戶講耶，你要代替我寫」）。\n' +
+    '修法：改成肯定句直述事實（「曾任 Shopee 新加坡的數據追蹤與 SEO 技術…」）；客戶需要自己查證才附連結\n' +
+    '（「個人網站：https://…」）。沒把握、查不到的事實不要寫進信，也不要用「依…」卸責，\n' +
+    '改在對話裡告訴使用者，由他決定寫不寫。整封信一併掃：凡是「依／據…顯示／介紹／所述」都照此改。（SKILL.md 第三步之三 口吻）';
+}
+
 function main(raw) {
   let input;
   try { input = JSON.parse(raw); } catch (_) { return process.exit(0); }
@@ -62,7 +73,10 @@ function main(raw) {
   if (BROWSER_TYPE_TOOL.test(toolName)) {
     const ti0 = (input.tool_input && typeof input.tool_input === 'object') ? input.tool_input : {};
     const lists = C.handTypedListsInStrings(ti0);
-    if (!lists || !lists.length) return process.exit(0);
+    if (!lists || !lists.length) {
+      const src0 = C.sourceAttributionInStrings(ti0);
+      return src0 && src0.length ? deny(sourceMsg(src0, toolName.split('__').pop())) : process.exit(0);
+    }
     return deny(
       `要鍵進頁面的信件內文手打序號或列點（${lists.join('、')}），已先擋下這次 ${toolName.split('__').pop()}。\n` +
       '手打的「1.」「- 」在 Gmail 編輯器裡只是文字，不是清單，使用者增刪一項得自己重編號\n' +
@@ -109,6 +123,10 @@ function main(raw) {
       );
     }
   }
+
+  // (4) 把資料來源當轉述寫給對方（「依網站介紹…」）
+  const src = C.sourceAttribution(html.trim() ? html : body, !!html.trim());
+  if (src.length) return deny(sourceMsg(src, suffix));
 
   return process.exit(0);
 }
