@@ -41,6 +41,7 @@ ok(C.sourceAttribution(null, true).length === 0, 'null 不炸');
 
 console.log('=== core：sourceAttributionInStrings ===');
 ok(!!C.sourceAttributionInStrings({ text: 'Hi Jerry,\n工程顧問依網站介紹，曾任主管' }), '瀏覽器鍵入：像信＋命中');
+ok(!!C.sourceAttributionInStrings({ text: '王經理 您好：\n工程顧問依網站介紹，曾任主管' }), '瀏覽器鍵入：中文稱謂也算像信');
 ok(!C.sourceAttributionInStrings({ text: '依網站介紹，曾任主管' }), '沒有稱謂：不像信，不判');
 ok(!!C.sourceAttributionInStrings({ actions: [{ name: 'computer', input: { action: 'type', text: 'Hi X,\n據履歷顯示，曾任主管' } }] }), 'browser_batch 巢狀');
 

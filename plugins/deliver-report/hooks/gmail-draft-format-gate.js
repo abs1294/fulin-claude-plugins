@@ -19,7 +19,7 @@
  *
  *   (3) 瀏覽器打字類工具（Chrome 擴充 javascript_tool／computer／form_input／browser_batch、
  *       Playwright browser_type／browser_evaluate／browser_fill_form／browser_run_code_unsafe）：
- *       參數裡某個字串像一封信（有 Hi／Hello／Hey／Dear 起頭的行）且手打序號列點 ≥2 處 → deny。
+ *       參數裡某個字串像一封信（有 Hi／Hello／Hey／Dear 起頭的行，或「王經理 您好：」這類中文稱謂行）且手打序號列點 ≥2 處 → deny。
  *       （2026-12-16 實案：Gmail 工具被擋、改在 Gmail 網頁鍵入，列點全是手打，這條路原本沒有閘。）
  *
  * ★ 最高原則：FAIL-OPEN。解析不了輸入、載不到判準 → 放行。

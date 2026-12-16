@@ -1411,12 +1411,17 @@ function greetingGapInStrings(obj) {
  *   「- 」「1.」全是手打；gmail-draft-format-gate 只掛 create_draft／update_draft，瀏覽器這條路沒人看，
  *   信就帶著手打列點寄出（使用者原話「為什麼不用 ol li」）。greeting-gate 早就把瀏覽器路徑納入，
  *   格式閘漏了同一件事。
- * 判準：字串必須「像一封信」（某行以 Hi／Hello／Hey／Dear 起頭），再用 handTypedLists() 的同一套判準
- *   （同類 ≥2 處才報）。不要求有稱謂就擋會誤傷在網頁裡鍵入的程式碼、YAML、Markdown。
+ * 判準：字串必須「像一封信」（某行以 Hi／Hello／Hey／Dear 起頭，或中文稱謂行），再用 handTypedLists()
+ *   的同一套判準（同類 ≥2 處才報）。不要求有稱謂就擋會誤傷在網頁裡鍵入的程式碼、YAML、Markdown。
+ * 中文稱謂行（2026-12-16 補：2.7.6 只認英文起頭，「王經理 您好：」「您好，」開頭的中文信手打列點
+ *   直接放行，跟稱謂閘 GREETING_LINE_RE 認「X 您好／你好」的定義不一致）：整行短（稱呼至多兩段、每段 ≤12 字），
+ *   結尾是「您好／你好」加可選標點，後面就是換行／字串結尾／引號／標籤。稱呼裡不准有冒號、等號、
+ *   引號、列點符號等——YAML 的「greeting: 您好」、程式碼的「您好世界」、文件句子「您好這是文件」
+ *   都不算（後兩者「您好」後面還接著字，不是稱謂行結尾）。
  * 限制：每個字串各算各的——把每一行拆成很多次 type 呼叫就看不到；這是防手滑，不是沙箱。
  * 字面 \\n（程式碼字串裡的跳脫）先還原成真換行再判。
  */
-const MAIL_GREETING_LINE_RE = /(?:^|[\n"'`>])[ \t]*(?:Hi|Hello|Hey|Dear)(?![A-Za-z])/i;
+const MAIL_GREETING_LINE_RE = /(?:^|[\n"'`>])[ \t]*(?:(?:Hi|Hello|Hey|Dear)(?![A-Za-z])|[^ \t\n"'`<>,，:：;；。！!？?\-—=.()[\]{}#*+/\\|]{0,12}?(?:[ \t][^ \t\n"'`<>,，:：;；。！!？?\-—=.()[\]{}#*+/\\|]{0,12}?)?[ \t]*(?:您好|你好)[ \t]*[,，:：。！!]?(?=[ \t]*(?:\n|$|["'`<>])))/i;
 function handTypedListsInStrings(obj) {
   let found = null;
   let budget = 300000;
@@ -1481,7 +1486,7 @@ function sourceAttribution(text, isHtml) {
     return out;
   } catch (_) { return []; }
 }
-/** 瀏覽器鍵入版：字串要「像一封信」（有 Hi／Dear 起頭的行）才判，同 handTypedListsInStrings。 */
+/** 瀏覽器鍵入版：字串要「像一封信」（英文稱謂起頭或中文稱謂行）才判，同 handTypedListsInStrings。 */
 function sourceAttributionInStrings(obj) {
   let found = null;
   let budget = 300000;
