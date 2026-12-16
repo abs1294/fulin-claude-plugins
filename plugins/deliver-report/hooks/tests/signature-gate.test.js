@@ -141,7 +141,8 @@ check('回覆草稿：簽名剝掉、引用原信保留',
 check('非字串 → 空字串', C.stripSignature(null), '');
 const linkSrc = fs.readFileSync(path.join(HOOKS, 'gmail-draft-link-gate.js'), 'utf8');
 const coreSrc = fs.readFileSync(path.join(HOOKS, 'lib', 'draft-checks.core.js'), 'utf8');
-const fnOf = (src) => { const i = src.indexOf('function stripSignature(html) {'); return src.slice(i, src.indexOf('\n}\n', i) + 2); };
+// 安裝端 git core.autocrlf=true 會把原始碼轉成 CRLF，比對前統一成 LF
+const fnOf = (raw) => { const src = raw.replace(/\r\n/g, '\n'); const i = src.indexOf('function stripSignature(html) {'); return src.slice(i, src.indexOf('\n}\n', i) + 2); };
 check('Stop 閘副本與 core 逐字一致（不漂移）', fnOf(linkSrc) === fnOf(coreSrc) && fnOf(coreSrc).length > 50, true);
 
 console.log('=== 5. 不相干的輸入 ===');

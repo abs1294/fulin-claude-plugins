@@ -2,6 +2,10 @@
 
 本檔記錄 deliver-report 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [2.7.10] - 2026-12-16
+### Fixed
+- signature-gate.test.js 的「Stop 閘副本與 core 逐字一致」在 CRLF 安裝副本（git core.autocrlf=true）一定失敗：用 \n}\n 找函式結尾找不到。比對前先把換行統一成 LF。只改測試，閘的行為不變。
+
 ## [2.7.9] - 2026-12-16
 ### Changed
 - 瀏覽器鍵入的手打清單閘改以「打字的分頁是哪個網站」為主：新增 PostToolUse 的 browser-tab-recorder 記下 Claude in Chrome 各分頁的主機名稱；信件網站（mail.google.com、outlook.live.com、outlook.office.com、outlook.office365.com、outlook.cloud.microsoft）的分頁打 ≥2 行手打清單就擋，不必有稱謂行；別的網站不擋；不知道網站（含 Playwright）才看稱謂行。2.7.8 靠稱謂行判斷，帶逗號的中文稱謂（「王經理，您好：」）與無稱謂的回信都漏掉。已知限制：清單拆成一行一次打擋不到；在 Gmail 分頁執行的 JavaScript 若有兩行以上以「- 」「* 」開頭（例如區塊註解、換行排版的乘法）也會被擋。清單以外的網頁信箱（Yahoo、公司自架 webmail 等）一旦知道網站就不再擋，2.7.8 有稱謂行時會擋。browser-site.test.js 23 例。
