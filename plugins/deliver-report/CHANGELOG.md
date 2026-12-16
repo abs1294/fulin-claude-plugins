@@ -2,6 +2,10 @@
 
 本檔記錄 deliver-report 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [2.7.8] - 2026-12-16
+### Fixed
+- 瀏覽器鍵入格式閘（2.7.6）判斷「像一封信」只認 Hi／Hello／Hey／Dear 起頭，中文稱謂開頭的信（「王經理 您好：」「您好，」）手打列點直接放行，跟稱謂閘認「X 您好／你好」的定義不一致。MAIL_GREETING_LINE_RE 補中文稱謂行判準：整行短、結尾是「您好／你好」加可選標點；YAML 的「greeting: 您好」、程式碼「您好世界」、文件句子「您好這是文件」不誤傷。代筆口吻閘的瀏覽器版共用同一判準，一併受惠。browser-list-gate.test.js 新增 11 例（36 例）、source-attribution.test.js 新增 1 例（29 例）。
+
 ## [2.7.7] - 2026-12-16
 ### Fixed
 - 草稿已被使用者寄出後的防覆蓋閘死結（stale 閘）：get_draft 讀不到已寄出的草稿時，失敗事件是 PostToolUseFailure（只有 error 字串、沒有 tool_response），而 11-24 的「找不到就銷帳」只掛在 PostToolUse 且只認 tool_response.isError，所以記號永遠沒銷、同信 create_draft 一直被擋（2026-12-16 實案，草稿 r81174813665267251 已於 12/10 寄出）。gmail-draft-posttool-gate 現在把 PostToolUseFailure 的 error 轉成同一套判斷，hooks.json 新增 PostToolUseFailure matcher（get_draft／delete_draft）；配額等其他失敗與 delete_draft 失敗不銷帳。stale-draft.test.js 新增 5 例（49 例全綠；換回舊版閘門時 5 例失敗）。**真實 harness 是否送 PostToolUseFailure 待新 session 驗證（HYPOTHESIS）。**

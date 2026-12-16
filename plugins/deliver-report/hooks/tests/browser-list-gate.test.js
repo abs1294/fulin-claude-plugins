@@ -30,6 +30,16 @@ const CORE = [
   [{ lines: ['Hi X,', '- 甲', '- 乙'] }, true, '逐行陣列'],
   [{ text: 'Dear Jen,\n1. 甲\n2. 乙' }, true, 'Dear + 序號'],
   [{ text: 'Hi X,\n・甲\n・乙' }, true, '全形列點'],
+  [{ text: '王經理 您好：\n- 甲\n- 乙' }, true, '中文稱謂行（王經理 您好：）+ 列點'],
+  [{ text: '您好，\n1. 甲\n2. 乙' }, true, '中文稱謂行（您好，）+ 序號'],
+  [{ text: '王經理您好\n- 甲\n- 乙' }, true, '中文稱謂無標點'],
+  [{ lines: ['王經理 您好：', '- 甲', '- 乙'] }, true, '中文稱謂逐行陣列'],
+  [{ code: 'el.innerText = "您好，\\n- 甲\\n- 乙"' }, true, '中文稱謂字面 \\n 跳脫'],
+  [{ text: 'greeting: 您好\nitems:\n  - a\n  - b' }, false, 'YAML 值是您好：不是稱謂行，不誤傷'],
+  [{ text: 'const s = "您好世界";\n- a\n- b' }, false, '程式碼您好世界：不誤傷'],
+  [{ text: '您好這是文件\n- 甲\n- 乙' }, false, '文件句子您好這是文件：不誤傷'],
+  [{ text: '# 您好\n- 甲\n- 乙' }, false, 'Markdown 標題您好：不誤傷'],
+  [{ text: '1. 您好\n2. 甲' }, false, '序號項目本身是您好：不誤傷'],
   [{ text: 'Hi X,\n正文\n- 只有一處' }, false, '只有一處不報'],
   [{ text: 'Hi X,\n約 1.5 小時\n2.0 版' }, false, '小數不算'],
   [{ text: '- a\n- b\n- c' }, false, '沒有稱謂：不像信，不擋（YAML／Markdown 誤傷防護）'],
@@ -58,6 +68,8 @@ r = run({ tool_name: T + 'browser_batch', tool_input: { actions: [{ name: 'compu
 ok(r.deny, '實案：browser_batch 巢狀 type → deny', r.stdout);
 r = run({ tool_name: 'mcp__playwright__browser_type', tool_input: { text: CASE_TEXT } });
 ok(r.deny, 'Playwright browser_type → deny', r.stdout);
+r = run({ tool_name: T + 'computer', tool_input: { action: 'type', text: '王經理 您好：\n附件如下\n- 甲\n- 乙' } });
+ok(r.deny, '中文稱謂 computer type 手打列點 → deny', r.stdout);
 r = run({ tool_name: T + 'computer', tool_input: { action: 'type', text: 'Hi Jerry & Lisa,\n正文一行\n\n正文二' } });
 ok(!r.deny && r.status === 0, '沒有列點的信 → 放行', r.stdout);
 r = run({ tool_name: T + 'computer', tool_input: { action: 'type', text: '一項文字' } });
