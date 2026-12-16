@@ -2,6 +2,10 @@
 
 本檔記錄 deliver-report 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [2.7.6] - 2026-12-16
+### Fixed
+- gmail-draft-format-gate 新增瀏覽器鍵入分支：Chrome／Playwright 打字類工具鍵入的信件內文（含 Hi／Dear 起頭行）手打序號或列點 ≥2 處即 deny，附 Ctrl+Shift+7／8 修法；新增 handTypedListsInStrings()、hooks.json matcher、browser-list-gate.test.js（25 例）、SKILL.md 補一條。起因：2026-12-16 Gmail 工具被擋改用網頁鍵入，列點全是手打、閘沒看到
+
 ## [2.7.5] - 2026-11-24
 ### Fixed
 - 草稿被使用者在 Gmail 介面寄出（或刪掉）後，防覆蓋閘死結：該草稿的 `stale:<id>`／`staleref:` 記號還在，get_draft 回「The requested draft could not be found.」卻被 gmail-draft-posttool-gate 的 isToolError 直接放行、沒銷帳，於是同信 create_draft 永遠被擋、讀回又讀不到（2026-11-24 實案，回信草稿 r1700707986834566493）。現在 get_draft 失敗且訊息是找不到（could not be found／not found／404／找不到）就銷該草稿的 stale 與 staleref；配額等其他失敗不銷。stale-draft.test.js 新增 5 例（39 例全綠，其餘測試檔 exit 0）。

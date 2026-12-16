@@ -17,6 +17,11 @@
  *   (2) htmlBody 正文（剝掉引用區與簽名檔）手打序號或列點 ≥2 處 → deny。
  *       判準沿用 draft-checks.core.js 的 handTypedLists()（<pre> 與引用區不算）。
  *
+ *   (3) 瀏覽器打字類工具（Chrome 擴充 javascript_tool／computer／form_input／browser_batch、
+ *       Playwright browser_type／browser_evaluate／browser_fill_form／browser_run_code_unsafe）：
+ *       參數裡某個字串像一封信（有 Hi／Hello／Hey／Dear 起頭的行）且手打序號列點 ≥2 處 → deny。
+ *       （2026-12-16 實案：Gmail 工具被擋、改在 Gmail 網頁鍵入，列點全是手打，這條路原本沒有閘。）
+ *
  * ★ 最高原則：FAIL-OPEN。解析不了輸入、載不到判準 → 放行。
  */
 
@@ -36,6 +41,8 @@ process.stdin.on('end', () => {
 });
 process.stdin.on('error', () => process.exit(0));
 
+const BROWSER_TYPE_TOOL = /(?:^|__)(?:javascript_tool|computer|form_input|browser_batch|browser_type|browser_evaluate|browser_fill_form|browser_run_code_unsafe)$/;
+
 function deny(reason) {
   try {
     process.stdout.write(JSON.stringify({
@@ -50,6 +57,23 @@ function main(raw) {
   if (!input || typeof input !== 'object') return process.exit(0);
 
   const toolName = C.safeStr(input.tool_name);
+
+  // (3) 瀏覽器打字類工具：Gmail 工具斷線或被擋、改在網頁編輯器鍵入內文時，同樣不准手打序號列點
+  if (BROWSER_TYPE_TOOL.test(toolName)) {
+    const ti0 = (input.tool_input && typeof input.tool_input === 'object') ? input.tool_input : {};
+    const lists = C.handTypedListsInStrings(ti0);
+    if (!lists || !lists.length) return process.exit(0);
+    return deny(
+      `要鍵進頁面的信件內文手打序號或列點（${lists.join('、')}），已先擋下這次 ${toolName.split('__').pop()}。\n` +
+      '手打的「1.」「- 」在 Gmail 編輯器裡只是文字，不是清單，使用者增刪一項得自己重編號\n' +
+      '（2026-12-16 實案：Gmail 工具被擋、改用網頁鍵入，列點全是手打的「- 」，信已寄出，使用者問「為什麼不用 ol li」）。\n' +
+      '修法（網頁編輯器）：條列前先按工具列的「項目符號清單」（Ctrl+Shift+8）或「編號清單」（Ctrl+Shift+7），\n' +
+      '再逐項鍵入內容、項與項之間按 Enter、不要自己打「1.」「- 」；清單結束按兩次 Enter 跳出。\n' +
+      '有順序用編號清單、沒順序用項目符號清單；附件清單用編號清單，一項一檔。\n' +
+      '鍵入時把每個清單項目拆成獨立的 type 呼叫（先按清單鈕或快速鍵、再 type 該項文字）。（SKILL.md 第三步之三 格式）'
+    );
+  }
+
   const suffix = C.isGmailTool(toolName, 'create_draft') ? 'create_draft'
     : C.isGmailTool(toolName, 'update_draft') ? 'update_draft' : '';
   if (!suffix) return process.exit(0);

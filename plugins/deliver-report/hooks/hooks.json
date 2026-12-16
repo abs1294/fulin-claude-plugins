@@ -114,6 +114,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "mcp__claude-in-chrome__(javascript_tool|computer|form_input|browser_batch)|mcp__playwright__browser_(type|evaluate|fill_form|run_code_unsafe)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/gmail-draft-format-gate.js\"",
+            "timeout": 15
+          }
+        ]
       }
     ]
   }

@@ -1405,6 +1405,44 @@ function greetingGapInStrings(obj) {
 }
 
 /**
+ * 瀏覽器打字類工具的參數裡，某個字串是「信的內文」且手打序號／列點（gmail-draft-format-gate 的瀏覽器分支）。
+ *
+ * ★ 為什麼要有：2026-12-16 實案——Gmail 工具被擋，改在 Gmail 網頁用 computer type 鍵入內文，
+ *   「- 」「1.」全是手打；gmail-draft-format-gate 只掛 create_draft／update_draft，瀏覽器這條路沒人看，
+ *   信就帶著手打列點寄出（使用者原話「為什麼不用 ol li」）。greeting-gate 早就把瀏覽器路徑納入，
+ *   格式閘漏了同一件事。
+ * 判準：字串必須「像一封信」（某行以 Hi／Hello／Hey／Dear 起頭），再用 handTypedLists() 的同一套判準
+ *   （同類 ≥2 處才報）。不要求有稱謂就擋會誤傷在網頁裡鍵入的程式碼、YAML、Markdown。
+ * 限制：每個字串各算各的——把每一行拆成很多次 type 呼叫就看不到；這是防手滑，不是沙箱。
+ * 字面 \\n（程式碼字串裡的跳脫）先還原成真換行再判。
+ */
+const MAIL_GREETING_LINE_RE = /(?:^|[\n"'`>])[ \t]*(?:Hi|Hello|Hey|Dear)(?![A-Za-z])/i;
+function handTypedListsInStrings(obj) {
+  let found = null;
+  let budget = 300000;
+  const walk = (v, depth) => {
+    if (found || depth > 12 || budget <= 0) return;
+    if (typeof v === 'string') {
+      budget -= v.length;
+      const s = v.slice(0, 200000).replace(/(?:\\r)?\\n/g, '\n');
+      if (!MAIL_GREETING_LINE_RE.test(s)) return;
+      const r = handTypedLists(s);
+      if (r.length) found = r;
+    } else if (Array.isArray(v)) {
+      // 逐行陣列 ["Hi X,","- 甲","- 乙"]：串成多行再判
+      if (v.length && v.every((x) => typeof x === 'string')) {
+        const joined = v.join('\n');
+        budget -= joined.length;
+        if (MAIL_GREETING_LINE_RE.test(joined)) { const r = handTypedLists(joined); if (r.length) { found = r; return; } }
+      }
+      for (const x of v) walk(x, depth + 1);
+    } else if (v && typeof v === 'object') { for (const key of Object.keys(v)) walk(v[key], depth + 1); }
+  };
+  try { walk(obj, 0); } catch (_) { return null; }
+  return found;
+}
+
+/**
  * ── 「開新草稿再刪舊的」繞過 stale 閘（gmail-draft-stale-gate 的延伸）──
  *
  * 2026-11-13 實案：使用者在 Gmail 介面刪掉草稿開頭的稱謂，模型要改另一處時沒有
@@ -1500,6 +1538,8 @@ module.exports = {
   scanTags, stripQuotedRegions, paragraphTags,
   // 稱謂行後不留空行（greeting-gate）
   isGreeting, greetingGapText, greetingGapHtml, greetingGapInStrings,
+  // 瀏覽器鍵入的手打序號列點（gmail-draft-format-gate 瀏覽器分支）
+  handTypedListsInStrings,
   // 常數
   REWRITE_MARK, WRITE_TOOLS, READ_TOOL, BANNED, STATE_DIR,
   // 工具名 / 取值
