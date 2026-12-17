@@ -5310,7 +5310,9 @@ function startTour(seg0) {
     absent.hidden = exact;
     if (!exact) absent.textContent = note || '你現在的畫面還沒有這個東西，亮的是它會出現的位置附近。';
     const k = VP.rectPerCss, W = innerWidth / k, H = innerHeight / k, pad = 6, gap = 12;
-    tip.style.maxHeight = '';
+    // let out to its own height to be measured; not a phone's capped card: placed again (each second) it would jump to its
+    // top under the reader, and put back, WebKit tells of a scroll each time, round and round (review 2026-12-17)
+    if (!phoneWide() || !tourVis(e)) tip.style.maxHeight = '';
     const tw = Math.min(360, W - 24); tip.style.width = tw + 'px';
     const th = tip.offsetHeight;
     if (!tourVis(e)) { hole.hidden = true; tip.style.left = (W - tw) / 2 + 'px'; tip.style.top = Math.max(16, (H - th) / 2) + 'px'; return; }
@@ -5342,6 +5344,7 @@ function startTour(seg0) {
     else { top = Math.min(Math.max(16, (r.top + r.bottom) / 2 - th / 2), H - th - 16); left = r.right + gap + tw <= W - 16 ? r.right + gap : Math.max(16, r.left - gap - tw); }
     tip.style.left = left + 'px'; tip.style.top = top + 'px';
   };
+  const onScroll = (e) => { if (e.target !== tip) place(); };   // (the page moved, not the card's own words)
   const show = () => {
     const steps = segs[seg], step = steps[idx], last = idx === steps.length - 1;
     tourGo(step);
@@ -5377,7 +5380,7 @@ function startTour(seg0) {
       place();
       timer = setTimeout(settle, ++tries < 8 ? 300 : 1000);   // (kept placing while open: poll redraws replace the lit element)
     };
-    clearTimeout(timer); settle();
+    tip.scrollTop = 0; clearTimeout(timer); settle();
     next.focus({ preventScroll: true });
   };
   const goNext = () => {
@@ -5397,7 +5400,7 @@ function startTour(seg0) {
     tourGoSeq++; tourNavUntil = 0;
     tourDone = true; try { localStorage.setItem(TOUR_SEEN, '1'); } catch (e) {}
     clearTimeout(timer);
-    document.removeEventListener('keydown', keys, true); removeEventListener('resize', place); removeEventListener('scroll', place, true);
+    document.removeEventListener('keydown', keys, true); removeEventListener('resize', place); removeEventListener('scroll', onScroll, true);
     if (tour && tour.peekOpened) closePeek();
     wrap.remove(); tour = null;
     if (!quiet && before && before.isConnected && before !== document.body) before.focus({ preventScroll: true });
@@ -5416,7 +5419,7 @@ function startTour(seg0) {
       e.preventDefault(); bs[(i + (e.shiftKey ? bs.length - 1 : 1) + bs.length) % bs.length].focus();
     }
   };
-  document.addEventListener('keydown', keys, true); addEventListener('resize', place); addEventListener('scroll', place, true);
+  document.addEventListener('keydown', keys, true); addEventListener('resize', place); addEventListener('scroll', onScroll, true);
   tour = { place, end, peekOpened: false, peekKind: '' };
   show();
 }

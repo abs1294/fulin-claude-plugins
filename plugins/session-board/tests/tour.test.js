@@ -106,11 +106,11 @@ const out = {
   Notify: { register: () => ({ ok: true }), unregister: () => ({ ok: true }), isRegistered: () => false, ownChainPresent: () => false },
   shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
 };
-for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 }]) test('the tour walks all 62 steps on the real board (' + view.w + 'x' + view.h + ')', async (t) => {
+for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 }, { w: 390, h: 844, engine: 'webkit' }]) test('the tour walks all 62 steps on the real board (' + view.w + 'x' + view.h + (view.engine ? ' ' + view.engine : '') + ')', async (t) => {
   let b, server;
   if (!pw) return t.skip('no playwright');
-  for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
-  if (!b) return t.skip('no Chromium / Chrome / Edge here');
+  for (const o of view.engine ? [{}] : [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw[view.engine || 'chromium'].launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
+  if (!b) return t.skip(view.engine ? 'no ' + view.engine + ' here' : 'no Chromium / Chrome / Edge here');
   try {
     const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels.json'), { spawn: out.spawn, transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir) });
     const port = await new Promise((r) => { const x = require('net').createServer(); x.listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => r(p)); }); });
@@ -142,7 +142,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 }]
       };
     });
     const PANEL = { 20: 'note.md', 21: 'clip.mp4', 22: 'clip.mp4', 23: '改了什麼', 24: '改了什麼', 25: '外掛分析', 26: 'Claude 怎麼做事' };
-    const covered = [], wrongPanel = [];
+    const covered = [], wrongPanel = [], snapsBack = [], startsDown = [], endless = []; let scrolled = 0;
     for (let step = 1; step <= 62; step++) {
       await p.waitForTimeout(650);
       if (PANEL[step]) await p.waitForFunction((want) => !document.querySelector('#peek').hidden && document.querySelector('#peekName').textContent.includes(want), PANEL[step], { timeout: 6000 }).catch(() => {});
@@ -156,10 +156,24 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 }]
       if (PANEL[step] && !c.peek.includes(PANEL[step])) wrongPanel.push(step + ' want ' + PANEL[step] + ' got ' + (c.peek || '(no panel)') + ' absent=' + c.absent);
       if ([52, 56, 60, 61].includes(step)) assert.ok(c.holeShare < 0.4, 'step ' + step + ' lights a place, not the screen: ' + Math.round(c.holeShare * 100) + '%');
       if (step === 44) assert.ok(c.coopMsgs, 'step 44 really entered the collaboration');
+      // a card whose words are longer than its room: they scroll to their end and stay there when the card is placed
+      // again (every 300 ms, then every second; each scroll too), and the next step starts at its top
+      const down = await p.evaluate(async () => {
+        const tip = document.querySelector('.tour-tip'), from = tip.scrollTop, max = tip.scrollHeight - tip.clientHeight; if (max <= 1) return { from, max: 0 };
+        let told = 0; const on = () => told++; tip.addEventListener('scroll', on);
+        tip.scrollTop = max; await new Promise((r) => setTimeout(r, 1100)); tip.removeEventListener('scroll', on); return { from, max, at: tip.scrollTop, told };
+      });
+      if (down.from > 1) startsDown.push(step + ' at ' + Math.round(down.from));
+      if (down.told > 3) endless.push(step + ' ' + down.told);   // (WebKit, an iPhone's: placed by its own scroll it went round, about 100 in 3 s)
+      if (down.max) { scrolled++; if (down.at < down.max - 2) snapsBack.push(step + ' ' + c.title + ' ' + Math.round(down.at) + '/' + down.max); }
       if (step < 62) await p.click('.tour-acts .btn.primary');
     }
     assert.deepStrictEqual(covered, [], 'the card does not cover what it lights');
     assert.deepStrictEqual(wrongPanel, [], 'each panel step lights its own panel');
+    assert.deepStrictEqual(snapsBack, [], 'the words in the card scroll to their end and stay there');
+    assert.deepStrictEqual(startsDown, [], 'each step starts at the top of its card');
+    assert.deepStrictEqual(endless, [], 'one scroll of the card is one scroll, not a round of them');
+    if (view.w === 390) assert.ok(scrolled > 5, 'the phone has cards that scroll, or the check above checked nothing: ' + scrolled);
     // nothing the tour opened was marked seen
     assert.strictEqual(channels.unread(channels.get(SID)), true, 'the conversation is still unread after the tour opened it');
     assert.strictEqual(inbox.inbox.threads({}).find((x) => x.thread_id === 'gmail:t1').unread, 1, 'the inbox thread is still unread');
