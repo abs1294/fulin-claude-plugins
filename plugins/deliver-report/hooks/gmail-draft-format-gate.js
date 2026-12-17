@@ -22,7 +22,9 @@
  *       參數裡某個字串像一封信（有 Hi／Hello／Hey／Dear 起頭的行，或「王經理 您好：」這類中文稱謂行）且手打序號列點 ≥2 處 → deny；
  *       同一判準也管 (4) 的轉述片語（「依網站介紹…」）。
  *       打字的分頁是信件網站（lib/browser-tabs.js）時不必有稱謂行；是別的網站不擋；不知道網站才看稱謂行。
- *       同一批裡先 click（可能點到連結換頁）再打字，已知網站作廢、退回看稱謂行；mouse_move、key 不作廢。
+ *       同一批裡先 click 再打字：已知是信件網站時仍當信件網站（先點內文框再打是很自然的操作，
+ *       作廢會讓這道閘在它要擋的情境失效）；已知是別的網站或不知道，才退回看稱謂行
+ *       （click 可能點到連結換去信件網站）。mouse_move、key 不作廢。
  *       （2026-12-16 實案：Gmail 工具被擋、改在 Gmail 網頁鍵入，列點全是手打，這條路原本沒有閘。
  *        2026-12-17：片語閘原本只認稱謂行、不看分頁，Gmail 續打正文漏擋、Docs 帶稱謂誤擋，比照清單閘接上。）
  *
@@ -72,6 +74,7 @@ function sourceMsg(phrases, tool) {
 function browserChecks(sessionId, toolName, ti) {
   const batch = /browser_batch$/.test(toolName) && Array.isArray(ti.actions);
   const moved = {};   // 同一批裡先換頁再打字，回傳還沒回來：tabId → 目的網址，null＝跳到哪裡還不知道
+  const clickedMail = {};   // 已知信件網站的分頁被 click 過：之後的打字仍當信件網站
   let lists = null;
   let phrases = null;
   for (const step of batch ? ti.actions : [{ name: toolName, input: ti }]) {
@@ -79,16 +82,22 @@ function browserChecks(sessionId, toolName, ti) {
     const args = (step && step.input && typeof step.input === 'object') ? step.input : {};
     if (/navigate$/.test(name) && args.url) {
       moved[args.tabId] = /^(?:back|forward)$/i.test(args.url) ? null : args.url;
+      delete clickedMail[args.tabId];
       continue;
     }
-    // click 可能點到連結換頁：已知網站作廢，之後的打字退回看稱謂行
+    // click：已知信件網站仍當信件網站（多半是點內文框）；別的網站／不知道可能點到連結
+    // 換去信件網站，作廢已知網站、之後的打字退回看稱謂行
     if (T.isClickStep(name, args)) {
-      moved[args.tabId] = null;
+      if (clickedMail[args.tabId] || T.isMailTab(sessionId, args.tabId, moved[args.tabId]) === true) {
+        clickedMail[args.tabId] = true;
+      } else {
+        moved[args.tabId] = null;
+      }
       continue;
     }
     // computer 的非打字動作（mouse_move、key、scroll…）不鍵入文字、不換頁：不掃、也不作廢已知網站
     if (/computer$/.test(name) && args.action && args.action !== 'type') continue;
-    const mail = T.isMailTab(sessionId, args.tabId, moved[args.tabId]);
+    const mail = clickedMail[args.tabId] ? true : T.isMailTab(sessionId, args.tabId, moved[args.tabId]);
     if (mail === false) continue;
     if (!lists) lists = C.handTypedListsInStrings(args, mail === true);
     if (!phrases) phrases = C.sourceAttributionInStrings(args, mail === true);

@@ -5,7 +5,7 @@
 ## [2.7.11] - 2026-12-17
 ### Fixed
 - 「轉述資料來源」片語閘的瀏覽器版比照手打清單閘改看打字的分頁是哪個網站：信件網站（Gmail、Outlook 網頁版）的分頁鍵入「依網站介紹…」不必有稱謂行就擋（續打正文、稱謂前一次已打完也擋得到）；別的網站（Docs 等）帶稱謂也不擋；不知道網站才退回看稱謂行。原本片語閘只認稱謂行，2.7.9 清單閘改看分頁時沒跟上，兩邊都判錯。
-- click 可能點到連結換頁，已知網站不再沿用：browser_batch 裡先 click（left／double／right／triple click、拖放）再打字，該分頁的已知網站作廢、退回稱謂判準；單獨 click 的回傳認不出該分頁的新網站時，recorder 丟掉舊紀錄（回傳認得出就更新）。mouse_move、key 不換頁，不作廢。取捨：Gmail 分頁先 click 再打無稱謂的清單／片語會放行，那是退回稱謂判準的必然結果。browser-site.test.js 23→51 例、source-attribution.test.js 95→98 例。
+- click 後的已知網站處置分兩邊：已知是信件網站時仍當信件網站——browser_batch 裡先 click（left／double／right／triple click、拖放）再打字照擋（先點內文框再打是很自然的操作，作廢會讓清單閘在它要擋的情境失效），單獨 click 的回傳認不出新網站時 recorder 也留著信件網站紀錄；已知是別的網站或不知道，click 可能點到連結換去信件網站，作廢已知網站、退回稱謂判準（Docs 先 click 再打帶稱謂清單會擋，接受）。回傳認得出新網站時一律以回傳為準；navigate 換頁照舊作廢。mouse_move、key 不換頁，不作廢。取捨：click 真的點連結離開信件網站、同一批在別站打清單／片語會誤擋。browser-site.test.js 23→58 例、source-attribution.test.js 95→98 例。
 
 ## [2.7.10] - 2026-12-16
 ### Fixed
