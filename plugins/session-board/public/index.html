@@ -1375,22 +1375,37 @@
      margin of its own: the figures above already end with room, and the chart follows it. */
   .mtable.accts { margin-top: 0; }
   :root[data-skin] .war .mtable.accts { margin-top: 0; }
-  :root[data-skin] .war .mexplain.table-note { margin: 8px 12px 12px; }   /* the note under a war-room table: one spacing for the account and provider tables alike (2026-12-12) */
+  :root[data-skin] .war .mexplain.table-note { margin: 8px 12px 12px; }   /* the note under a war-room table: one spacing for the account table and the provider page alike (2026-12-12) */
   .mtable.accts .trow { grid-template-columns: minmax(0, 1fr) 196px 92px 88px; }
   .mtable.accts .t, .mtable.accts .q { min-width: 0; }
   .mtable.accts .q { color: var(--dim); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
   .mtable.accts .q span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mtable.accts .q b { color: var(--ink); font-weight: 600; }
   .mtable.accts .q b.used { color: var(--red); }
-  /* The per-provider rows (2026-12-11): same table shape as the account table, four columns
-     that all stay on a phone - the unknown/partial words are the point, not a detail to hide. */
+  /* The cards that pick Claude / Codex / Copilot (2026-12-17), over the figures they change: the one picked in the tint
+     with the main colour round it */
+  .wprovs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 260px); gap: 12px; margin: 0 0 16px; }
+  .wprov { font: inherit; text-align: left; color: var(--ink); border: 0; border-radius: var(--r-l); background: var(--fill); padding: 12px 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; cursor: pointer; }
+  .wprov .nm { font-size: var(--fs-sm); font-weight: 600; }
+  .wprov .n { font-size: var(--fs-lg); font-weight: 700; font-variant-numeric: tabular-nums; }
+  .wprov .n small { font-size: var(--fs-xs); font-weight: 400; color: var(--dim); }
+  .wprov .sub { font-size: var(--fs-xs); color: var(--dim); font-variant-numeric: tabular-nums; }
+  .wprov:hover { background: var(--btn-h); }
+  .wprov.on { background: var(--tint); box-shadow: inset 0 0 0 2px var(--accent); }
+  .wprov:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (max-width: 720px) { .wprovs { grid-auto-columns: minmax(0, 1fr); gap: 8px; } .wprov { padding: 10px; } .wprov .n { font-size: var(--fs-md); } }
+  /* Codex's or Copilot's conversations (2026-12-11): the columns all stay on a phone - the unknown/partial words are the
+     point, not a detail to hide. .two: Codex, with no credits column */
   .mtable.providers { margin-top: 0; }
   :root[data-skin] .war .mtable.providers { margin-top: 0; }
   .mtable.providers .trow { grid-template-columns: minmax(0, 1fr) 92px 88px 88px; }
+  .mtable.providers .trow .t { white-space: normal; overflow-wrap: anywhere; }   /* (a conversation's name whole, on the lines it needs) */
+  .mtable.providers.two .trow { grid-template-columns: minmax(0, 1fr) 92px 88px; }
   @media (max-width: 720px) {
+    .mtable.providers.two .trow { grid-template-columns: minmax(0, 1fr) 64px 64px; }
     /* the figures a size down on a phone: 「至少 12.3 點」/「至少 123 回合」 at the table's
        own size are wider than their columns and would run over the next one (2026-12-11) */
-    .mtable.providers .trow { grid-template-columns: minmax(0, 1fr) 64px 60px 64px; }   /* measured at 360px (2026-12-12): war padding 16 a side, card 10, row 8, gaps 24, fixed columns 188 - the name keeps 72px, enough for Copilot and its second line; the wider columns left it 44 */
+    .mtable.providers .trow { grid-template-columns: minmax(0, 1fr) 64px 60px 64px; }   /* measured at 360px (2026-12-12): war padding 16 a side, card 10, row 8, gaps 24, fixed columns 188 - the name keeps 72px and wraps; the wider columns left it 44 */
     .mtable.providers .trow .n { font-size: var(--fs-sm); white-space: normal; }   /* a long figure wraps in its column instead of running over the next one */
     .mtable.providers .trow .n:last-child { display: block; }   /* the turns column stays: the generic phone rule drops a table's last column */
   }
@@ -2682,6 +2697,9 @@
   .tour-dot::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
   .tour-dot.cur::after { background: var(--accent); }
   .tour-second, .tour-acts { display: flex; gap: 8px; }
+  /* the buttons stay at the card's foot while its words scroll (phone: the card is capped to the room beside
+     what it lights, review 2026-12-17) */
+  .tour-foot { position: sticky; bottom: -16px; display: grid; gap: 8px; padding: 8px 0 16px; background: var(--sheet, var(--bg)); }
   .tour-second .btn, .tour-acts .btn { flex: 1; min-height: 40px; }
   @media (pointer: coarse) { .tour-second .btn, .tour-acts .btn { min-height: 44px; } }
   .tour-hint { position: fixed; left: 50%; transform: translateX(-50%); bottom: 20px; z-index: 9000; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: center; max-width: min(680px, calc(100vw - 24px)); padding: 12px 16px; border-radius: var(--r-l); background: var(--sheet, var(--bg)); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); color: var(--ink); border: 1px solid var(--line); box-shadow: var(--sh-pop); }
@@ -4985,7 +5003,7 @@ const TOUR_CHAPTERS=[
 ["war-kpi", "war", "", "這個月用了多少，一頁看完", "戰情室最上面是「每月用量與 API 等值費用」：這台電腦所有 session 都算，含已關閉的與子代理。API 等值費用是照官方 API 牌價換算的，不是你訂閱方案實際被收的錢；旁邊有總 tokens、每天平均、照這個速度到月底。想控制的話按「設定預算」，費用到門檻看板會跳通知。", "戰情室最上面"],
 ["war-bars", "war", "", "每天一根長條，點兩根選區間", "中間是每天的費用長條。滑鼠停在長條上看每天的數字和摘要；點兩根長條選起訖（或拖曳），下面就只算那幾天，選了哪幾天、花多少、佔本月幾 % 都寫在長條下面。下方有點的是已經有摘要的日子。", "戰情室中間的長條圖"],
 ["war-tables", "war", "", "花在哪：各專案、各模型都拆得出來", "下面用分頁拆：各模型、各專案（session 啟動的資料夾）、各角色（誰做的）、各 session。點欄位名稱可以排序。整份數字也能按上面的「匯出 CSV」存成檔案，用 Excel 開；數字舊了按「重新計算」。", "長條圖下面的明細分頁"],
-["war-accts", "war", "", "每個帳號用了多少，也分得出來", "佇列裡有兩個以上帳號時，這裡照佇列順序列出每個帳號現在的額度、這個月的費用和 tokens；下面「本月分家用量」把 Claude、Codex、Copilot 分開列，三家不加總。分不出來的會寫「未知」，不會假裝是 0。", "戰情室的「帳號（佇列順序）」"]]],
+["war-accts", "war", "", "每一家、每個帳號用了多少", "戰情室最上面是分家用量卡片：Claude、Codex、Copilot 這個月有用量的各一張，寫 tokens 和呼叫或回合數（Copilot 另寫點數和高階模型請求），按哪一張下面整頁就看哪一家，三家不加總；用量是 0 的不出現，只剩一家有用量時整排卡片都不出現。佇列裡有兩個以上帳號時，下面還有「帳號（佇列順序）」照佇列順序列出每個帳號現在的額度、這個月的費用和 tokens。分不出來的會寫「未知」，不會假裝是 0。", "戰情室最上面的用量卡片"]]],
 ["office", "辦公室與舊對話", "每個資料夾一間，舊對話搜得到、關機後開得回來", "約 90 秒",[
 ["office-search", "office", "", "舊對話搜得到", "進「辦公室」，上面的搜尋框寫著「搜尋標題、資料夾、說過的話」：記得關鍵字就搜得到以前的對話，開著的、沒開著的一起找，搜到點開就能接著聊。", "辦公室上面的搜尋框"],
 ["office-rooms", "office", "", "每個資料夾，就是一間辦公室", "辦公室裡每個資料夾一間：開著的對話在忙什麼、要你做什麼，沒開著的可以接回來。上面還能照狀態篩：等你回應、執行中、做完了、閒置。", "辦公室的房間與狀態篩選"],
@@ -5107,7 +5125,7 @@ function tourTarget(step) {
     case 'war-kpi': r = exact(tourQ('#month .pulse')); if (!r) r = [main, false]; break;
     case 'war-bars': r = exact(tourQ('#month .mchart')); if (!r) r = [main, false]; break;
     case 'war-tables': r = exact(tourQ('#month .mtabs-wrap')); if (!r) r = [main, false]; break;
-    case 'war-accts': r = exact(first(tourQ('#month .mtable.accts'), tourQ('#month .mtable.providers'))); if (!r) r = [main, false]; break;
+    case 'war-accts': r = exact(tourQ('#month .wprovs')); if (!r) { const near = first(tourQ('#month .mtable.accts'), tourQ('#month .pulse')); r = near ? [near, false, '現在最上面沒有分家用量卡片（只剩一家有用量時整排不出現），亮的是用量數字的位置附近。'] : [main, false]; } break;
     case 'office-search': r = exact(tourQ('#ofSearch')); break;
     case 'office-rooms': r = exact(first(tourQ('#ofGrid .room'), tourQ('#ofGrid'))); if (!r) r = [main, false]; break;
     case 'office-restore': r = exact(tourQ('#main .of-restore')); if (!r) r = [first(tourQ('#main .of-sticky'), main), false]; break;
@@ -5278,12 +5296,12 @@ function startTour(seg0) {
   const wrap = el('div', 'tour'); wrap.setAttribute('role', 'dialog'); wrap.setAttribute('aria-modal', 'true'); wrap.setAttribute('aria-labelledby', 'tourT'); wrap.setAttribute('aria-describedby', 'tourS');
   const hole = el('div', 'tour-hole'), tip = el('div', 'tour-tip'), n = el('div', 'tour-n'), t = el('h3', 'tour-t'), d = el('p', 'tour-s'),
     where = el('div', 'tour-where'), absent = el('div', 'tour-absent'), hint = el('div', 'tour-nextup'), dots = el('div', 'tour-dots'),
-    second = el('div', 'tour-second'), acts = el('div', 'tour-acts');
+    second = el('div', 'tour-second'), acts = el('div', 'tour-acts'), foot = el('div', 'tour-foot');
   t.id = 'tourT'; d.id = 'tourS'; n.setAttribute('aria-live', 'polite');
   const secA = el('button', 'btn'), secB = el('button', 'btn'), back = el('button', 'btn', '上一步'), next = el('button', 'btn primary', '下一步');
   for (const b of [secA, secB, back, next]) b.type = 'button';
-  second.append(secA, secB); acts.append(back, next);
-  tip.append(n, t, d, where, absent, hint, dots, second, acts); wrap.append(hole, tip); document.body.append(wrap);
+  second.append(secA, secB); acts.append(back, next); foot.append(second, acts);
+  tip.append(n, t, d, where, absent, hint, dots, foot); wrap.append(hole, tip); document.body.append(wrap);
   const before = document.activeElement;
   let timer = 0;
   const place = () => {
@@ -5292,6 +5310,7 @@ function startTour(seg0) {
     absent.hidden = exact;
     if (!exact) absent.textContent = note || '你現在的畫面還沒有這個東西，亮的是它會出現的位置附近。';
     const k = VP.rectPerCss, W = innerWidth / k, H = innerHeight / k, pad = 6, gap = 12;
+    tip.style.maxHeight = '';
     const tw = Math.min(360, W - 24); tip.style.width = tw + 'px';
     const th = tip.offsetHeight;
     if (!tourVis(e)) { hole.hidden = true; tip.style.left = (W - tw) / 2 + 'px'; tip.style.top = Math.max(16, (H - th) / 2) + 'px'; return; }
@@ -5301,13 +5320,20 @@ function startTour(seg0) {
     hole.hidden = false;
     Object.assign(hole.style, { left: r.left + 'px', top: r.top + 'px', width: Math.max(0, r.right - r.left) + 'px', height: Math.max(0, r.bottom - r.top) + 'px' });
     if (phoneWide()) {
-      // the card avoids what it lights (review 2026-12-17: fixed at the bottom it covered steps 3/7/36/38/51/53/54
-      // by 88-100%): target in the lower half -> card at the top; upper half -> card above the tab bar; whichever
-      // overlaps less wins when the target spans both
+      // the card never covers what it lights (review 2026-12-17: at its natural 420-495px it covered the lit
+      // place by 56-100% on 11 steps, whichever end it sat at, when the target was mid-screen): it is capped to
+      // the larger of the room above / below the lit place and its words scroll inside, buttons stuck to its
+      // foot. A lit place too tall to leave that room is lit only in its top part, so the room exists.
       tip.style.left = '12px'; tip.style.width = (W - 24) + 'px';
-      const th2 = tip.offsetHeight, topAt = 12, botAt = Math.max(12, H - th2 - 108);
-      const overlap = (y) => Math.max(0, Math.min(r.bottom, y + th2) - Math.max(r.top, y));
-      tip.style.top = (overlap(topAt) <= overlap(botAt) ? topAt : botAt) + 'px';
+      const floorY = H - 108;   // above the tab bar
+      let above = r.top - gap - 12, below = floorY - r.bottom - gap;
+      if (Math.max(above, below) < 240 && r.bottom > floorY - gap - 240 && floorY - gap - 240 > r.top + 60) {
+        r.bottom = floorY - gap - 240;
+        hole.style.height = Math.max(0, r.bottom - r.top) + 'px';
+        below = 240;
+      }
+      if (above >= below) { tip.style.maxHeight = Math.max(140, above) + 'px'; tip.style.top = '12px'; }
+      else { tip.style.maxHeight = Math.max(140, below) + 'px'; tip.style.top = (r.bottom + gap) + 'px'; }
       return;
     }
     let top, left = Math.min(Math.max(16, (r.left + r.right) / 2 - tw / 2), W - tw - 16);
@@ -15368,50 +15394,75 @@ function acctTable(d, cur, mo) {
   return [t, ...notes];
 }
 
-// This month by provider (2026-12-11): Claude / Codex / Copilot in separate rows, never added
-// together (lib/provider-usage.js aggregates; the figures ride along with /api/usage). Unknown
-// is said as 未知 and a partly-known figure as 至少 X - never dressed up as 0. The note under it
-// is not `long`: it says what the rows cover and what 未知 means, which a phone keeps (DESIGN).
-function providerTable(d, cur, mo) {
-  const rows = d.providers && Array.isArray(d.providers.rows) ? d.providers.rows : null;
-  if (!rows || !rows.length) return null;
-  const t = el('div', 'mtable providers');
-  t.append(el('h4', '', (cur ? '本月' : mo + ' 月') + '分家用量'));   /* a noun, as the other tables' titles (2026-12-12) */
-  const h = el('div', 'trow cols');
-  for (const [i, c] of ['來源', 'tokens', '點數', '回合／呼叫'].entries()) h.append(el('span', i ? 'n' : '', c));
-  t.append(h);
-  const fig = (v, partial, fmt) => (v == null ? '未知' : (partial ? '至少 ' : '') + fmt(v));
-  const names = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' };
-  let legacy = 0;
-  for (const r of rows) {
-    legacy += r.legacy || 0;
-    const row = el('div', 'trow');
-    const credits = r.provider !== 'copilot' ? '—'
-      : r.credits != null ? fig(r.credits, r.creditsPartial, (v) => sep(v, Number.isInteger(v) ? 0 : 2).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')) + ' 點'   /* trailing zeros only after the point: 10 stays 10, 2.50 becomes 2.5 */
-      : r.premiumRequests != null ? fig(r.premiumRequests, r.premiumRequestsPartial, (v) => sep(v)) + ' 次高階模型請求'
-      : '未知';
-    const turns = r.provider === 'claude'
-      ? (r.calls == null ? '未知' : sep(r.calls) + ' 次呼叫')
-      : fig(r.turns, r.turnsPartial, (v) => sep(v) + ' 回合');
-    const nm = el('span', 't', names[r.provider] || r.provider);
-    nm.append(el('span', 'tsub', r.provider === 'claude' ? '這台機器全部對話 · 模型呼叫次數'
-      : '只算看板上開的對話' + (r.conversations ? ' · ' + sep(r.conversations) + ' 個對話' : '') + ' · 回合數'
-        + (r.provider === 'copilot' && r.credits != null && r.premiumRequests != null ? ' · ' + (r.premiumRequestsPartial ? '至少 ' : '') + sep(r.premiumRequests) + ' 次高階模型請求' : '')));   /* what the title alone said, visible on a phone too (2026-12-12) */
-    row.append(nm,
-      el('span', 'n', fig(r.tokens, r.tokensPartial, bigNum)),
-      el('span', 'n', credits),
-      el('span', 'n', turns));
-    row.title = r.provider === 'claude'
-      ? 'Claude：這台機器全部對話' + (r.tokens != null ? '，' + sep(r.tokens) + ' tokens' : '') + (r.calls != null ? '，' + sep(r.calls) + ' 次模型呼叫（不是回合數）' : '')
-      : names[r.provider] + '：只算看板上開的對話' + (r.conversations ? '，' + sep(r.conversations) + ' 個對話' + (cur ? '這個月' : mo + ' 月') + '有用量' : '')
-        + (r.tokens != null ? '，' + sep(r.tokens) + ' tokens' + (r.tokensPartial ? '起（有一部分沒回報或分不出月份）' : '') : '，tokens 未知（沒有回報，或舊用量分不出月份）')
-        + (r.provider === 'copilot' && r.credits != null && r.premiumRequests != null ? '，' + (r.premiumRequestsPartial ? '至少 ' : '') + sep(r.premiumRequests) + ' 次高階模型請求' : '')
-        + (r.legacy ? '。有 ' + sep(r.legacy) + ' 個對話的舊用量分不出是哪個月，所以這一列只會少、不會多' : '');
-    t.append(row);
+// This month by provider (2026-12-11; as cards that filter the page, asked 2026-12-17: 「應該會變成篩選的卡片在上方呈現，
+// 而且如果都是0的話就不用出現」「如果只剩一種用量的話，也不用出現」): one card for each of Claude / Codex / Copilot with any use
+// this month, pressed to have the page show that one; never added together (lib/provider-usage.js aggregates, the figures
+// ride along with /api/usage). Unknown is said as 未知 and a partly-known figure as 至少 X - never dressed up as 0, and not
+// left out as 0 either.
+let warProv = 'claude';   // the one picked
+const PROV_NAMES = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' };
+const provUsed = (r) => ['tokens', 'credits', 'premiumRequests', 'turns', 'calls', 'conversations', 'legacy'].some((k) => r[k] > 0)
+  || r.tokens === null || (r.provider !== 'claude' && r.turns === null);   // (unknown is not 0; a null in the others can just mean this provider has no such figure)
+const provFig = (v, partial, fmt) => (v == null ? '未知' : (partial ? '至少 ' : '') + (fmt || sep)(v));
+const creditNum = (v) => sep(v, Number.isInteger(v) ? 0 : 2).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');   /* trailing zeros only after the point: 10 stays 10, 2.50 becomes 2.5 */
+// what a card says: the tokens, and under them the calls or turns, and Copilot's credits and premium requests, each when reported (neither: 點數未知)
+function provCard(r) {
+  const sub = [r.provider === 'claude' ? (r.calls == null ? '呼叫次數未知' : sep(r.calls) + ' 次呼叫') : r.turns == null ? '回合數未知' : provFig(r.turns, r.turnsPartial) + ' 回合'];
+  if (r.provider === 'copilot') {
+    if (r.credits != null || r.premiumRequests == null) sub.push(r.credits == null ? '點數未知' : provFig(r.credits, r.creditsPartial, creditNum) + ' 點');
+    if (r.premiumRequests != null) sub.push(provFig(r.premiumRequests, r.premiumRequestsPartial) + ' 次高階模型請求');
   }
-  const note = el('div', 'mexplain table-note', '整月，不跟著長條圖選的日子變。Claude 是這台機器全部對話；Codex／Copilot 只算看板上開的對話，終端機自己跑的不在裡面，對話刪掉後它的用量也不在列裡。三家不加總。「未知」是那家沒有回報、或舊用量分不出是哪個月，看板不估計；「至少」是只算到有回報的部分。Claude 那列是模型呼叫次數，另外兩家是回合數。點數是 Copilot 算用量的點數；高階模型請求是它用比較高階的模型時另外算的次數。'
-    + (legacy ? '有 ' + sep(legacy) + ' 個對話的舊用量分不出月份，之後的用量就會分得出來了。' : ''));
-  return [t, note];
+  return { name: PROV_NAMES[r.provider] || r.provider, n: provFig(r.tokens, r.tokensPartial, bigNum), sub };
+}
+// the ones with use this month, and the one the page shows: the one picked, when it has any
+function provPick(d) {
+  const used = ((d.providers && d.providers.rows) || []).filter(provUsed);
+  return { used, on: used.find((r) => r.provider === warProv) || used[0] || null };
+}
+function provCards(used, on) {
+  const g = el('div', 'wprovs'); g.setAttribute('role', 'group'); g.setAttribute('aria-label', '看哪一家的用量');
+  for (const r of used) {
+    const c = provCard(r), b = el('button', 'wprov' + (r === on ? ' on' : '')); b.type = 'button'; b.setAttribute('aria-pressed', String(r === on));
+    const n = el('span', 'n', c.n); n.append(el('small', '', ' tokens'));
+    b.append(el('span', 'nm', c.name), n, el('span', 'sub', c.sub.join(' · ')));
+    b.addEventListener('click', () => { warProv = r.provider; drawMonth(); const now = document.querySelector('#month .wprov.on'); if (now) now.focus({ preventScroll: true }); });
+    g.append(b);
+  }
+  return g;
+}
+// The page for Codex or Copilot: its figures, its conversations, and what they cover. No cost and no days: neither reports them
+function provPage(box, r, cur, mo) {
+  const name = PROV_NAMES[r.provider] || r.provider, cop = r.provider === 'copilot';
+  const kp = el('div', 'pulse'); kp.style.borderBottom = '0'; kp.style.padding = '8px 8px 4px';
+  const kpi = (n, label) => { const k = el('div', 'kpi'); k.append(el('div', 'n', n), el('div', 'l', label)); kp.append(k); };
+  kpi(provFig(r.tokens, r.tokensPartial, bigNum), name + ' 的 tokens');
+  if (cop) { kpi(provFig(r.credits, r.creditsPartial, creditNum), '點數'); if (r.premiumRequests != null) kpi(provFig(r.premiumRequests, r.premiumRequestsPartial), '高階模型請求'); }
+  kpi(provFig(r.turns, r.turnsPartial), '回合');
+  kpi(provFig(r.legacy && !r.conversations ? null : r.conversations || 0, !!r.legacy), '對話');   // (one whose use cannot be told by month may be of this one)
+  box.append(kp);
+  const list = Array.isArray(r.list) ? r.list : [];
+  if (list.length) {
+    const t = el('div', 'mtable providers' + (cop ? '' : ' two')), h = el('div', 'trow cols'), open = new Map(sessions.map((s) => [s.sessionId, s]));
+    t.append(el('h4', '', '各對話（' + (cur ? '本月' : mo + ' 月') + ' tokens 由高到低，共 ' + sep(list.length) + ' 個）'));
+    for (const [i, c] of ['對話', 'tokens', ...(cop ? ['點數'] : []), '回合'].entries()) h.append(el('span', i ? 'n' : '', c));
+    t.append(h);
+    for (const c of list) {
+      const s = open.get(c.sessionId), row = el(s ? 'button' : 'div', 'trow');
+      if (s) { row.type = 'button'; row.title = '打開這個對話'; row.addEventListener('click', () => openChat(c.sessionId)); }
+      const t1 = el('span', 't', (s && s.title) || c.title || '對話 ' + String(c.sessionId).slice(0, 8));
+      if (cop && c.premiumRequests != null) t1.append(el('span', 'tsub', sep(c.premiumRequests) + ' 次高階模型請求'));   // (under the name: a fifth column does not fit a phone)
+      row.append(t1, el('span', 'n', provFig(c.tokens, false, bigNum)));
+      if (cop) row.append(el('span', 'n', provFig(c.credits, false, creditNum)));
+      row.append(el('span', 'n', sep(c.turns)));
+      t.append(row);
+    }
+    box.append(t);
+  }
+  const some = (f) => ['tokens', 'turns', ...(cop ? ['credits', 'premiumRequests'] : [])].some(f);
+  box.append(el('div', 'mexplain table-note', '只算看板上開的 ' + name + ' 對話，終端機自己跑的不在裡面，對話刪掉後它的用量也不在裡面。' + name + ' 不回報費用和每天的明細，所以這裡沒有金額和長條圖。'
+    + (some((k) => k !== 'premiumRequests' && r[k] == null) || list.some((c) => c.tokens == null || (cop && c.credits == null)) ? '「未知」是沒有回報，或舊用量分不出是哪個月，看板不估計。' : '') + (some((k) => r[k + 'Partial']) ? '「至少」是只算到有回報的部分。' : '')
+    + (cop ? '點數是 Copilot 算用量的單位；高階模型請求是它用比較高階的模型時另外算的次數。' : '')
+    + (r.legacy ? '有 ' + sep(r.legacy) + ' 個對話的舊用量分不出月份，之後的用量就會分得出來。' : '')));
 }
 // This month's figures as one CSV file: a section a block, a blank line between them. With a byte-order mark, so Excel reads the Chinese.
 // Picking days on the bars: one is pressed, then another - the start and the end (asked 2026-11-23: 點兩根長條圖不就是起訖了嗎);
@@ -15479,7 +15530,7 @@ function drawWar() {
   const scroll = el('div', 'scroll');
   const box = el('div', 'war');
   const sec = (title, id) => { const d = el('div'); d.id = id; box.append(el('h3', '', title), d); };
-  sec('每月用量與 API 等值費用（這台電腦所有 session，含已關閉的與子代理）', 'month');
+  sec(WAR_MONTH, 'month');
   scroll.append(box);
   main.append(head, scroll);
   pageTitleA(head, box);
@@ -15631,6 +15682,7 @@ async function openDaily(date, make) {
 /* ── war room: the month ── */
 const thisMonth = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); };
 let warMonth = thisMonth();
+const WAR_MONTH = '每月用量與 API 等值費用（這台電腦所有 session，含已關閉的與子代理）';
 let showAllSessions = false;
 const TOP_SESSIONS = 15;
 // how each war-room table is sorted: {key: [column, 1 up / -1 down]}; a table not in it keeps its own order (cost, high first)
@@ -15702,8 +15754,11 @@ function drawMonth() {
   if (!PH) head.append(side);
   const again = el('button', 'btn', '重新計算'); again.type = 'button'; again.disabled = !!d.loading; again.addEventListener('click', () => loadUsage(true));
   if (PH) phoneActs.push(again); else head.append(again);
-  if (d.ok && !d.loading) { const csv = el('button', 'btn', R ? '匯出 CSV（' + span + '）' : '匯出 CSV'); csv.type = 'button'; csv.title = '把' + (R ? span : '這個月') + '的每日、各模型、各專案、各角色、各 session 的數字存成一個 CSV 檔，可以用 Excel 開'; csv.addEventListener('click', () => exportUsage(Object.assign({}, d, f), ym, R ? R.a + '-' + R.b : '')); if (PH) phoneActs.push(csv); else head.append(csv); }
-  const budgetHere = cur && d.ok && d.priced, hasBudget = !!(budget && budget.monthly);
+  // which of Claude / Codex / Copilot the page shows; everything from the budget down to the tables is Claude's
+  const pv = d.ok ? provPick(d) : { used: [], on: null }, other = pv.on && pv.on.provider !== 'claude' ? pv.on : null;
+  const over = box.previousElementSibling; if ((d.ok || !d.loading) && over && over.tagName === 'H3') over.textContent = other ? '每月用量（看板上開的 ' + PROV_NAMES[other.provider] + ' 對話）' : WAR_MONTH;
+  if (d.ok && !d.loading && !other) { const csv = el('button', 'btn', R ? '匯出 CSV（' + span + '）' : '匯出 CSV'); csv.type = 'button'; csv.title = '把' + (R ? span : '這個月') + '的每日、各模型、各專案、各角色、各 session 的數字存成一個 CSV 檔，可以用 Excel 開'; csv.addEventListener('click', () => exportUsage(Object.assign({}, d, f), ym, R ? R.a + '-' + R.b : '')); if (PH) phoneActs.push(csv); else head.append(csv); }
+  const budgetHere = cur && d.ok && d.priced && !other, hasBudget = !!(budget && budget.monthly);
   if (PH) {
     if (budgetHere) { const bt = el('button', 'btn', hasBudget ? '改預算' : '設定預算'); bt.type = 'button'; bt.addEventListener('click', () => { budgetOpen = !budgetOpen; drawMonth(); }); phoneActs.push(bt); }
     // (not while there is nothing to press in it: the first working out)
@@ -15712,11 +15767,13 @@ function drawMonth() {
   box.append(head);
   // (a phone: being worked out again is said right under the month, not inside the folded 用量細項)
   if (PH && d.loading && side.textContent) { side.classList.add('mnote-ph'); box.append(side); }
+  if (pv.used.length > 1) box.append(provCards(pv.used, pv.on));
   // (a phone: the budget line only once there is a budget, or its form is open - 設定預算 itself is in the ⋯)
   if (budgetHere && (!PH || hasBudget || budgetOpen)) box.append(budgetLine(d));
 
   if (!d.ok) { box.append(d.loading ? ldBox('計算中…第一次算一個月大約要幾秒到二十秒') : el('div', 'quiet', '算不出來：' + (d.error || '未知的原因'))); return; }
   if (d.stale) box.append(el('div', 'bad', '這次重新計算失敗（' + (d.error || '') + '），下面是上一次算出的數字。'));
+  if (other) return provPage(box, other, cur, mo);
   if (!d.priced) box.append(el('div', 'bad', 'cc-statusline 還沒有這些模型的單價，所以只有 token 數、沒有金額。它會自己去查，晚一點再看。'));
 
   // The headline figures.
@@ -15744,10 +15801,6 @@ function drawMonth() {
   // second account in the queue; the figures are the whole month's, whatever days are picked below.
   const acct = acctTable(d, cur, mo);
   if (acct) box.append(...acct);
-  // The month by provider (2026-12-11): with the account table under the headline figures,
-  // whole month whatever days are picked below, like the account rows.
-  const prov = providerTable(d, cur, mo);
-  if (prov) box.append(...prov);
 
   // One bar per day of the month.
   const max = Math.max(1e-9, ...d.days.map((x) => (d.priced ? x.cost : x.tok)));

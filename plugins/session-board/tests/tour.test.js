@@ -52,7 +52,8 @@ test('the next-stop hint names page, panel and chapter changes, and stays quiet 
   assert.strictEqual(g.tourNextHint(step('chat'), null, null), '');
 });
 
-// The walk in a real browser, on the real board: all 62 steps in order, desktop and phone (390) - the card never
+// The walk in a real browser, on the real board: all 62 steps in order, desktop and phone (390x844 and
+// 390x900 - the taller phone caught steps 7/38 the shorter missed, review 2026-12-17) - the card never
 // covers what it lights, the panel lit is the step's own (not the last step's), a collaboration is really entered
 // (jumping straight to step 44, and back from 45, does not close the tour), and nothing the tour opens is marked
 // seen (the conversation's unread and the inbox thread's unread survive the walk). Review 2026-12-17.
@@ -105,7 +106,7 @@ const out = {
   Notify: { register: () => ({ ok: true }), unregister: () => ({ ok: true }), isRegistered: () => false, ownChainPresent: () => false },
   shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
 };
-for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }]) test('the tour walks all 62 steps on the real board (' + view.w + ')', async (t) => {
+for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 }]) test('the tour walks all 62 steps on the real board (' + view.w + 'x' + view.h + ')', async (t) => {
   let b, server;
   if (!pw) return t.skip('no playwright');
   for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
@@ -151,7 +152,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }]) test('the tour wal
       assert.ok(c.holeShown, 'something lit at step ' + step + ' (' + c.title + ')');
       if (step === 1) assert.strictEqual(c.back, true, 'first step: 上一步 disabled');
       if (step === 62) assert.strictEqual(c.next, true, 'last step: 下一步 disabled');
-      if (c.cover > 0.5) covered.push(step + ' ' + c.title + ' ' + Math.round(c.cover * 100) + '%');
+      if (c.cover > 0.1) covered.push(step + ' ' + c.title + ' ' + Math.round(c.cover * 100) + '%');
       if (PANEL[step] && !c.peek.includes(PANEL[step])) wrongPanel.push(step + ' want ' + PANEL[step] + ' got ' + (c.peek || '(no panel)') + ' absent=' + c.absent);
       if ([52, 56, 60, 61].includes(step)) assert.ok(c.holeShare < 0.4, 'step ' + step + ' lights a place, not the screen: ' + Math.round(c.holeShare * 100) + '%');
       if (step === 44) assert.ok(c.coopMsgs, 'step 44 really entered the collaboration');
