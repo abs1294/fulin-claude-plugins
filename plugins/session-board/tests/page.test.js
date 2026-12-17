@@ -387,75 +387,38 @@ test('acctRows: queue order kept, unknown usage apart, an old month has no figur
   assert.strictEqual(noN.unknown.n, null, 'the unknown row likewise');
 });
 
-// the war room's per-provider rows (2026-12-11): unknown said as 未知, a partly-known figure as
-// 至少 X, and the note under the table is not `long` - a phone keeps it (DESIGN 戰情室分家用量表)
-test('providerTable: three rows, unknown/partial words, note not hidden on a phone', () => {
-  const a = page.indexOf('function providerTable(');
-  assert.ok(a > 0, 'providerTable is there');
-  const el = (tag, cls, text) => ({ tag, cls: cls || '', text: text || '', children: [], title: '',
-    append(...kids) { this.children.push(...kids); } });
-  const g = { el, sep: (v) => String(v), bigNum: (v) => String(v) };
-  vm.createContext(g);
-  vm.runInContext(page.slice(a, page.indexOf('\n}\n', a) + 3) + '\n;this.providerTable = providerTable;', g);
-  const d = { providers: { month: '2026-12', rows: [
-    { provider: 'claude', tokens: 9000, tokensPartial: false, credits: null, premiumRequests: null, turns: null, calls: 42, conversations: 0, legacy: 0 },
-    { provider: 'codex', tokens: 90, tokensPartial: true, credits: null, premiumRequests: null, turns: 1, turnsPartial: true, calls: null, conversations: 1, legacy: 1 },
-    { provider: 'copilot', tokens: null, tokensPartial: false, credits: null, creditsPartial: false, premiumRequests: null, premiumRequestsPartial: false, turns: 2, turnsPartial: false, calls: null, conversations: 1, legacy: 0 },
-  ] } };
-  const [t, note] = g.providerTable(d, true, 12);
-  assert.strictEqual(t.children[0].text, '本月分家用量', 'a noun title, as the other tables');
-  assert.deepStrictEqual(t.children[1].children.map((c) => c.text), ['來源', 'tokens', '點數', '回合／呼叫']);
-  const cells = t.children.slice(2).map((r) => r.children.map((c) => c.text));
-  // what the title alone said is a visible second line now (a phone shows no title)
-  assert.deepStrictEqual(t.children.slice(2).map((r) => r.children[0].children[0].text),
-    ['這台機器全部對話 · 模型呼叫次數', '只算看板上開的對話 · 1 個對話 · 回合數', '只算看板上開的對話 · 1 個對話 · 回合數']);
-  assert.ok(t.children.slice(2).every((r) => r.children[0].children[0].cls === 'tsub'));
-  assert.deepStrictEqual(cells, [
-    ['Claude', '9000', '—', '42 次呼叫'],
-    ['Codex', '至少 90', '—', '至少 1 回合'],
-    ['Copilot', '未知', '未知', '2 回合'],
-  ]);
-  assert.strictEqual(note.cls, 'mexplain table-note', 'not mexplain long: a phone shows what 未知 means and what the rows cover; table-note: the account table note spacing');
-  assert.match(note.text, /只算看板上開的對話/);
-  assert.match(note.text, /三家不加總/);
-  assert.strictEqual(g.providerTable({}, true, 12), null, 'an old board without providers: no table, no crash');
-  // an old month: Claude calls unknown are said as 未知, never 0; premium alone is plain words
-  const old = g.providerTable({ providers: { rows: [
-    { provider: 'claude', tokens: 500, calls: null },
-    { provider: 'copilot', tokens: null, credits: null, premiumRequests: 3, premiumRequestsPartial: true, turns: 2, conversations: 1 },
-    { provider: 'copilot', tokens: 10, credits: 1.5, premiumRequests: 4, premiumRequestsPartial: true, turns: 2, conversations: 1 },
-  ] } }, false, 11);
-  assert.strictEqual(old[0].children[0].text, '11 月分家用量');
-  assert.deepStrictEqual(old[0].children.slice(2).map((r) => r.children.map((c) => c.text)), [
-    ['Claude', '500', '—', '未知'],
-    ['Copilot', '未知', '至少 3 次高階模型請求', '2 回合'],
-    ['Copilot', '10', '1.5 點', '2 回合'],
-  ]);
-  assert.match(old[0].children[4].children[0].children[0].text, /至少 4 次高階模型請求/, 'premium beside credits is visible, not title-only, and partial says 至少');
-  assert.match(note.text, /高階模型請求是它用比較高階的模型時另外算的次數/);
-});
-
-
-// Copilot credits with the page's REAL sep (2026-12-12): the providerTable
-// test above substitutes sep with String(v), which cannot see the real
-// formatter - sep(10) is "10", and stripping a trailing zero meant for
-// decimals ("2.50" -> "2.5") turned 10 credits into "1 點", 100 into "10",
-// 1,000 into "1,00". Extract sep/bigNum/big from the page itself.
-test('providerTable credits: real sep, trailing zeros are not eaten', () => {
-  const el = (tag, cls, text) => ({ tag, cls: cls || '', text: text || '', children: [], title: '',
-    append(...kids) { this.children.push(...kids); } });
-  const g = { el };
-  vm.createContext(g);
-  const sepAt = page.indexOf('const sep = ');
-  const bigEnd = page.indexOf('\n}\n', page.indexOf('function big(n)')) + 3;
-  assert.ok(sepAt > 0 && bigEnd > sepAt, 'real sep/bigNum/big are there');
+// the war room's provider cards (2026-12-17): only those with use, unknown said as 未知 and a partly-known figure as 至少 X.
+// With the page's real sep: trailing zeros of a credit are not eaten (10 credits were once "1 點")
+test('provider cards: who is shown, which one is picked, the words', () => {
+  const g = {}; vm.createContext(g);
+  const sepAt = page.indexOf('const sep = '), bigEnd = page.indexOf('\n}\n', page.indexOf('function big(n)')) + 3;
   vm.runInContext(page.slice(sepAt, bigEnd), g);
-  const a = page.indexOf('function providerTable(');
-  vm.runInContext(page.slice(a, page.indexOf('\n}\n', a) + 3) + '\n;this.providerTable = providerTable;', g);
-  const creditsOf = (credits) => g.providerTable({ providers: { rows: [
-    { provider: 'copilot', tokens: 10, credits, premiumRequests: null, turns: 1, conversations: 1 },
-  ] } }, true, 12)[0].children[2].children[2].text;
-  assert.deepStrictEqual([10, 100, 1000, 20, 2.5, 10.5, 0.5, 1].map(creditsOf),
+  const a = page.indexOf("let warProv = 'claude';"), b = page.indexOf('function provCards(', a); assert.ok(a > 0 && b > a);
+  vm.runInContext(page.slice(a, b) + '\n;this.provPick = provPick; this.provCard = provCard; this.pick = (p) => { warProv = p; };', g);
+  const cl = { provider: 'claude', tokens: 9000, calls: 42 }, none = { tokens: 0, credits: null, premiumRequests: null, turns: 0, conversations: 0, legacy: 0 };
+  const cx = Object.assign({}, none, { provider: 'codex' }), cp = Object.assign({}, none, { provider: 'copilot', credits: 0, premiumRequests: 0 });
+  const used0 = Object.assign({}, cx, { tokens: 5 });
+  const of = (...rows) => { const r = g.provPick({ providers: { rows } }); return [r.used.map((x) => x.provider).join(), r.on && r.on.provider]; };
+  assert.deepStrictEqual(of(cl, cx, cp), ['claude', 'claude'], 'the ones at 0 are left out');
+  const used = Object.assign({}, cx, { tokens: 90, turns: 1, conversations: 1 });
+  assert.deepStrictEqual(of(cl, used, cp), ['claude,codex', 'claude']);
+  assert.deepStrictEqual(of(cl, Object.assign({}, cx, { tokens: null, turns: null, legacy: 1 }), cp), ['claude,codex', 'claude'], 'unknown is not 0');
+  // nothing known at all, not even that a conversation was there: still not 0
+  assert.deepStrictEqual(of(cl, Object.assign({}, cx, { tokens: null }), cp), ['claude,codex', 'claude']);
+  assert.deepStrictEqual(of(cl, cx, Object.assign({}, cp, { credits: null, premiumRequests: null, turns: null })), ['claude,copilot', 'claude']);
+  assert.deepStrictEqual(of({ provider: 'claude', tokens: null, calls: null }, used0, cp), ['claude,codex', 'claude']);
+  g.pick('codex'); assert.deepStrictEqual(of(cl, used, cp), ['claude,codex', 'codex']);
+  assert.deepStrictEqual(of(cl, cx, cp), ['claude', 'claude'], 'a month in which the one picked has none');
+  assert.deepStrictEqual(of(Object.assign({}, cl, { tokens: 0, calls: 0 }), used, cp), ['codex', 'codex']);
+  assert.deepStrictEqual([g.provPick({}).used.length, g.provPick({}).on], [0, null], 'an old board without providers');
+  const words = (r) => { const c = g.provCard(r); return [c.name, c.n, ...c.sub]; };
+  assert.deepStrictEqual(words(cl), ['Claude', '9,000', '42 次呼叫']);
+  assert.deepStrictEqual(words({ provider: 'claude', tokens: 500, calls: null }), ['Claude', '500', '呼叫次數未知']);
+  assert.deepStrictEqual(words({ provider: 'codex', tokens: 90, tokensPartial: true, turns: 1, turnsPartial: true }), ['Codex', '至少 90', '至少 1 回合']);
+  assert.deepStrictEqual(words({ provider: 'copilot', tokens: null, credits: null, premiumRequests: null, turns: 2 }), ['Copilot', '未知', '2 回合', '點數未知']);
+  assert.deepStrictEqual(words({ provider: 'copilot', tokens: 7, credits: 2.5, premiumRequests: 3, turns: 2 }), ['Copilot', '7', '2 回合', '2.5 點', '3 次高階模型請求'], 'both reported: both said');
+  assert.deepStrictEqual(words({ provider: 'copilot', tokens: null, credits: null, premiumRequests: 3, premiumRequestsPartial: true, turns: 2 }), ['Copilot', '未知', '2 回合', '至少 3 次高階模型請求']);
+  assert.deepStrictEqual([10, 100, 1000, 20, 2.5, 10.5, 0.5, 1].map((credits) => g.provCard({ provider: 'copilot', tokens: 10, credits, turns: 1 }).sub[1]),
     ['10 點', '100 點', '1,000 點', '20 點', '2.5 點', '10.5 點', '0.5 點', '1 點']);
 });
 

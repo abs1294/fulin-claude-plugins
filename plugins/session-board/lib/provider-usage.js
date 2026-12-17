@@ -152,7 +152,7 @@ function aggregate(convs, ym, claudeTotal) {
     credits: null, creditsPartial: false,
     premiumRequests: null, premiumRequestsPartial: false,
     turns: null, turnsPartial: false, calls: null, callsPartial: false,
-    conversations: 0, legacy: 0,
+    conversations: 0, legacy: 0, list: [],
   });
   const claude = Object.assign(row('claude'), {
     tokens: claudeTotal ? knownNum(claudeTotal.tok) : null,
@@ -162,6 +162,10 @@ function aggregate(convs, ym, claudeTotal) {
     calls: claudeTotal ? knownNum(claudeTotal.n) : null,
   });
 
+  // row.list (2026-12-17): the month's conversations one by one, most tokens first, unknown ones last
+  const conv = (c, tokens, b, credits = null, premiumRequests = null) => ({ sessionId: c.sessionId, title: typeof c.title === 'string' ? c.title : '', tokens, credits, premiumRequests, turns: num(b.turns) });
+  const byTokens = (x, y) => (x.tokens === null) - (y.tokens === null) || y.tokens - x.tokens || y.turns - x.turns;
+
   // Codex: bucket tokens are input + output (cached is part of input, reasoning part of
   // output - the same reading the conversation header already shows).
   const codex = row('codex');
@@ -170,7 +174,10 @@ function aggregate(convs, ym, claudeTotal) {
     for (const c of list) {
       if (!c || c.provider !== 'codex' || !c.codexUsage) continue;
       const u = c.codexUsage, b = bucketOf(u, ym);
-      if (b) { tok += num(b.input) + num(b.output); turns += num(b.turns); if (num(b.turns) > 0) codex.conversations++; }
+      if (b) {
+        tok += num(b.input) + num(b.output); turns += num(b.turns);
+        if (num(b.turns) > 0) { codex.conversations++; codex.list.push(conv(c, num(b.input) + num(b.output), b)); }
+      }
       const legacyTok = num(u.input) + num(u.output) - sumBuckets(u, (x) => num(x.input) + num(x.output));
       const legacyTurns = num(u.turns) - sumBuckets(u, (x) => num(x.turns));
       if ((legacyTok > 0 || legacyTurns > 0) && legacyMayBelong(c, from, to)) {
@@ -196,8 +203,10 @@ function aggregate(convs, ym, claudeTotal) {
       const u = c.copilotUsage, b = bucketOf(u, ym);
       if (b) {
         turns += num(b.turns);
-        if (num(b.turns) > 0) {
+        // (a run stopped before its result: its tokens came, its turn was never counted - still one that was used)
+        if (num(b.turns) > 0 || num(b.input) + num(b.output) > 0) {
           copilot.conversations++;
+          copilot.list.push(conv(c, b.tokReported ? num(b.input) + num(b.output) : null, b, knownNum(b.credits), premiumOf(b)));
           if (typeof b.credits === 'number') credits += b.credits; else unknownCredits = true;
           if (premiumOf(b) !== null) premium += premiumOf(b); else unknownPremium = true;
           if (!b.tokReported) unknownTok = true;
@@ -227,6 +236,7 @@ function aggregate(convs, ym, claudeTotal) {
     });
   }
 
+  codex.list.sort(byTokens); copilot.list.sort(byTokens);
   return { month: validYm(ym) ? ym : '', rows: [claude, codex, copilot] };
 }
 

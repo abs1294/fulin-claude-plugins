@@ -42,8 +42,8 @@ test('aggregate: three rows apart, month filtered, Claude calls are not turns', 
   P.noteCopilotCall(copilot, { input: 10, output: 2 }, at(2026, 12, 10));
   P.noteCopilotResult(copilot, { credits: 3 }, at(2026, 12, 10));
   const convs = [
-    { provider: 'codex', codexUsage: codex, createdAt: at(2026, 11, 1), lastResultAt: at(2026, 12, 15), log: [] },
-    { provider: 'copilot', copilotUsage: copilot, createdAt: at(2026, 12, 1), lastResultAt: at(2026, 12, 10), log: [] },
+    { sessionId: 'x1', title: 'one', provider: 'codex', codexUsage: codex, createdAt: at(2026, 11, 1), lastResultAt: at(2026, 12, 15), log: [] },
+    { sessionId: 'p1', provider: 'copilot', copilotUsage: copilot, createdAt: at(2026, 12, 1), lastResultAt: at(2026, 12, 10), log: [] },
     { provider: undefined, createdAt: at(2026, 12, 1) },   // a Claude conversation: not counted here, its row is the month total
   ];
   const dec = P.aggregate(convs, '2026-12', { tok: 9999, n: 42 });
@@ -53,6 +53,11 @@ test('aggregate: three rows apart, month filtered, Claude calls are not turns', 
   assert.deepStrictEqual([cx.tokens, cx.turns, cx.tokensPartial, cx.conversations], [90, 1, false, 1], 'December only: (160-100)+(50-20)');
   assert.deepStrictEqual([cp.tokens, cp.turns, cp.credits, cp.premiumRequests], [12, 1, 3, null],
     'premium never reported: unknown, while credits were');
+  assert.deepStrictEqual([cx.list, cp.list].map((l) => l.map((c) => [c.sessionId, c.title, c.tokens, c.credits, c.turns])), [[['x1', 'one', 90, null, 1]], [['p1', '', 12, 3, 1]]], 'the conversations one by one (2026-12-17)');
+  const more = [100, 300, 200].map((n, i) => ({ sessionId: 's' + i, provider: 'codex', codexUsage: P.noteCodex(undefined, { input: n, output: 0 }, at(2026, 12, 2)), createdAt: at(2026, 12, 1), log: [] }));
+  assert.deepStrictEqual(P.aggregate(more, '2026-12', null).rows[1].list.map((c) => c.tokens), [300, 200, 100], 'most tokens first');
+  const cut = P.aggregate([{ sessionId: 'cut', provider: 'copilot', title: 'x', createdAt: at(2026, 12, 1), log: [], copilotUsage: { input: 500, output: 20, turns: 0, months: { '2026-12': { input: 500, output: 20, turns: 0, credits: null, premiumRequests: null, tokReported: true } } } }], '2026-12', null).rows[2];
+  assert.deepStrictEqual([cut.tokens, cut.conversations, cut.list.map((c) => [c.tokens, c.credits, c.turns])], [520, 1, [[520, null, 0]]], 'stopped before its result: listed, as its tokens are counted');
   const nov = P.aggregate(convs, '2026-11', { tok: 500, n: 5 });
   assert.deepStrictEqual([nov.rows[1].tokens, nov.rows[1].turns], [120, 1], 'November keeps its own share');
   assert.deepStrictEqual([nov.rows[2].tokens, nov.rows[2].turns, nov.rows[2].credits], [0, 0, 0],
