@@ -52,25 +52,45 @@ test('the next-stop hint names page, panel and chapter changes, and stays quiet 
   assert.strictEqual(g.tourNextHint(step('chat'), null, null), '');
 });
 
-// The walk in a real browser, on the real board with one real conversation: the catalog in the main area, layer 1
-// from the first step (上一步 disabled) across into chapter 1, back across the seam, skip -> hint bar with both
-// buttons on one row, and the last chapter's last step (下一步 disabled). Pages really switch under the card.
+// The walk in a real browser, on the real board: all 62 steps in order, desktop and phone (390) - the card never
+// covers what it lights, the panel lit is the step's own (not the last step's), a collaboration is really entered
+// (jumping straight to step 44, and back from 45, does not close the tour), and nothing the tour opens is marked
+// seen (the conversation's unread and the inbox thread's unread survive the walk). Review 2026-12-17.
 const { tmpDir, inTmpDir } = require('./_tmp');
 const SB = path.join(__dirname, '..');
-const os = require('os');
 const HOME = tmpDir('session-board-tour-');
 const REAL = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
 process.env.USERPROFILE = HOME; process.env.HOME = HOME;
 const CLAUDE = path.join(HOME, '.claude');
 for (const d of ['session-board', 'sessions', 'projects/work']) fs.mkdirSync(path.join(CLAUDE, d), { recursive: true });
 const WORK = path.join(HOME, 'work'); fs.mkdirSync(WORK);
-const SID = '22222222-3333-4444-5555-666666666666';
-fs.writeFileSync(path.join(CLAUDE, 'session-board', 'channels.json'), JSON.stringify([{ sessionId: SID, cwd: WORK, title: 'tour test', createdAt: Date.now() - 60000 }]));
+fs.writeFileSync(path.join(WORK, 'note.md'), '# 筆記\n');
+fs.writeFileSync(path.join(WORK, 'clip.mp4'), 'not really a video');
+const SID = '22222222-3333-4444-5555-666666666666', SID2 = '22222222-3333-4444-5555-777777777777';
+fs.writeFileSync(path.join(CLAUDE, 'session-board', 'channels.json'), JSON.stringify([
+  { sessionId: SID, cwd: WORK, title: 'tour test', createdAt: Date.now() - 60000, lastResultAt: Date.now() - 30000, lastSeenAt: 0 },
+  { sessionId: SID2, cwd: WORK, title: 'tour mate', createdAt: Date.now() - 60000 },
+]));
 const ts = new Date(Date.now() - 50000).toISOString();
 fs.writeFileSync(path.join(CLAUDE, 'projects', 'work', SID + '.jsonl'), [
   { type: 'user', uuid: 'u1', sessionId: SID, timestamp: ts, message: { role: 'user', content: '看一下' } },
-  { type: 'assistant', uuid: 'u2', sessionId: SID, timestamp: ts, message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: '好了。\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |' }] } },
+  { type: 'assistant', uuid: 'u2', sessionId: SID, timestamp: ts, message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: '好了。\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n\n筆記在 `note.md`，影片在 `clip.mp4`。' }] } },
 ].map((x) => JSON.stringify(x)).join('\n') + '\n');
+// one collaboration on record, with its ledger
+const config = require(SB + '/lib/config');
+fs.mkdirSync(path.join(WORK, '.claude', 'collab'), { recursive: true });
+const LEDGER = path.join(WORK, '.claude', 'collab', '1.md');
+fs.writeFileSync(LEDGER, '# 合作 #1\n\n## 目標\n一起做完\n\n## 成員與分工\n- ALPHA\n- BETA\n\n## 介面清單\n| 介面 | 提供方 | 版本／最後改動 | ALPHA | BETA |\n|---|---|---|---|---|\n\n## 承諾清單\n- [ ] 一件\n\n## 待你裁定\n\n## 使用者裁定\n\n## 驗證紀錄\n');
+config.setValue('collabs', [{ id: 1, goal: '一起做完', createdAt: Date.now() - 60000, folder: WORK, ledger: LEDGER, state: 'active', bypass: false,
+  members: [
+    { sessionId: SID, cwd: WORK, owner: 'board', role: 'ALPHA', short: 'ALPHA', does: '一半', name: '合作1-ALPHA' },
+    { sessionId: SID2, cwd: WORK, owner: 'board', role: 'BETA', short: 'BETA', does: '另一半', name: '合作1-BETA' },
+  ] }]);
+// one unread inbox thread, inbox on
+const { InboxService } = require(SB + '/lib/inbox');
+const inbox = new InboxService({ fetch: async () => ({ ok: false, status: 500, json: async () => ({}), text: async () => '' }), triageRun: async () => ({ ok: true, items: [] }) });
+config.setValue('inbox', { enabled: true, sourcesByConnection: true });
+inbox.inbox.ingest({ source: 'gmail', threadId: 'gmail:t1', sourceMsgId: 'gmail:m1', refs: ['INBOX'], from: 'a@x.com', subject: '登入失敗', bodyText: '客戶說登不進去', ts: Date.now() });
 const { execSync } = require('child_process');
 const pw = (() => { try { return require('playwright'); } catch (e) {} try { const root = execSync('npm root -g', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 }).trim(); return require(path.join(root, 'playwright')); } catch (e) { return null; } })();
 const { createServer } = require(SB + '/server');
@@ -85,7 +105,7 @@ const out = {
   Notify: { register: () => ({ ok: true }), unregister: () => ({ ok: true }), isRegistered: () => false, ownChainPresent: () => false },
   shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
 };
-for (const view of [{ w: 1300 }, { w: 400 }]) test('the tour walks the real board (' + view.w + ')', async (t) => {
+for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }]) test('the tour walks all 62 steps on the real board (' + view.w + ')', async (t) => {
   let b, server;
   if (!pw) return t.skip('no playwright');
   for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
@@ -93,49 +113,74 @@ for (const view of [{ w: 1300 }, { w: 400 }]) test('the tour walks the real boar
   try {
     const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels.json'), { spawn: out.spawn, transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir) });
     const port = await new Promise((r) => { const x = require('net').createServer(); x.listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => r(p)); }); });
-    server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
+    server = createServer(TOKEN, port, { channels, inbox, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
     await new Promise((r) => server.listen(port, '127.0.0.1', r));
-    const ctx = await b.newContext({ viewport: { width: view.w, height: 900 }, serviceWorkers: 'block' });
+    const ctx = await b.newContext({ viewport: { width: view.w, height: view.h }, serviceWorkers: 'block' });
     const p = await ctx.newPage(); const errs = []; p.on('pageerror', (e) => errs.push(String(e)));
     await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN + '#tour', { waitUntil: 'domcontentloaded' });
     await p.waitForSelector('.tour-cat-row', { timeout: 20000 });
-    const cat = await p.evaluate(() => ({ rows: document.querySelectorAll('.tour-cat-row').length, side: !!document.querySelector('.side'), hash: location.hash }));
-    assert.strictEqual(cat.rows, 12, '12 chapters in the catalog');
-    assert.strictEqual(cat.hash, '#tour');
+    assert.strictEqual(await p.evaluate(() => document.querySelectorAll('.tour-cat-row').length), 12, '12 chapters in the catalog');
     await p.click('.tour-cat-l1 .btn.primary');
     await p.waitForSelector('.tour-tip');
-    const card = () => p.evaluate(() => ({
-      n: document.querySelector('.tour-n').textContent, title: document.querySelector('.tour-t').textContent,
-      back: document.querySelector('.tour-acts .btn:not(.primary)').disabled,
-      next: document.querySelector('.tour-acts .btn.primary').disabled,
-      hint: document.querySelector('.tour-nextup').hidden ? '' : document.querySelector('.tour-nextup').textContent,
-      hole: !document.querySelector('.tour-hole').hidden, hash: location.hash,
-    }));
-    let c = await card();
-    assert.match(c.n, /第一層.*1 \/ 7/); assert.strictEqual(c.back, true, 'first step: 上一步 disabled'); assert.strictEqual(c.next, false);
-    // walk layer 1 into chapter 1 (7 presses), pages really switching (home -> chat -> war -> inbox -> chat)
-    const hashes = [];
-    for (let i = 0; i < 7; i++) { await p.click('.tour-acts .btn.primary'); await p.waitForTimeout(500); hashes.push((await card()).hash); }
-    c = await card();
-    assert.match(c.n, /對話畫面.*1 \/ 8/, 'crossed into chapter 1: ' + c.n);
-    assert.ok(hashes.some((h) => h === '#war') && hashes.some((h) => h === '#inbox'), 'war room and inbox really shown: ' + hashes.join(','));
-    await p.click('.tour-acts .btn:not(.primary)'); await p.waitForTimeout(500);
-    c = await card(); assert.match(c.n, /第一層.*7 \/ 7/, 'back across the seam');
+    const card = () => p.evaluate(() => {
+      const tip = document.querySelector('.tour-tip'), hole = document.querySelector('.tour-hole');
+      if (!tip || !hole) return { gone: true };
+      const tr = tip.getBoundingClientRect(), hr = hole.getBoundingClientRect();
+      const ix = Math.max(0, Math.min(tr.right, hr.right) - Math.max(tr.left, hr.left));
+      const iy = Math.max(0, Math.min(tr.bottom, hr.bottom) - Math.max(tr.top, hr.top));
+      return {
+        n: document.querySelector('.tour-n').textContent, title: document.querySelector('.tour-t').textContent,
+        back: document.querySelector('.tour-acts .btn:not(.primary)').disabled,
+        next: document.querySelector('.tour-acts .btn.primary').disabled,
+        holeShown: !hole.hidden, hash: location.hash,
+        peek: document.querySelector('#peek').hidden ? '' : document.querySelector('#peekName').textContent,
+        absent: document.querySelector('.tour-absent').hidden ? '' : document.querySelector('.tour-absent').textContent,
+        cover: hr.width * hr.height ? (ix * iy) / (hr.width * hr.height) : 1,
+        holeShare: (hr.width * hr.height) / (innerWidth * innerHeight),
+        coopMsgs: [...document.querySelectorAll('#main h2')].some((h) => h.textContent.includes('它們之間的訊息')),
+      };
+    });
+    const PANEL = { 20: 'note.md', 21: 'clip.mp4', 22: 'clip.mp4', 23: '改了什麼', 24: '改了什麼', 25: '外掛分析', 26: 'Claude 怎麼做事' };
+    const covered = [], wrongPanel = [];
+    for (let step = 1; step <= 62; step++) {
+      await p.waitForTimeout(650);
+      if (PANEL[step]) await p.waitForFunction((want) => !document.querySelector('#peek').hidden && document.querySelector('#peekName').textContent.includes(want), PANEL[step], { timeout: 6000 }).catch(() => {});
+      if (step === 44) await p.waitForFunction(() => [...document.querySelectorAll('#main h2')].some((h) => h.textContent.includes('它們之間的訊息')), null, { timeout: 6000 }).catch(() => {});
+      const c = await card();
+      assert.ok(!c.gone, 'tour still open at step ' + step);
+      assert.ok(c.holeShown, 'something lit at step ' + step + ' (' + c.title + ')');
+      if (step === 1) assert.strictEqual(c.back, true, 'first step: 上一步 disabled');
+      if (step === 62) assert.strictEqual(c.next, true, 'last step: 下一步 disabled');
+      if (c.cover > 0.5) covered.push(step + ' ' + c.title + ' ' + Math.round(c.cover * 100) + '%');
+      if (PANEL[step] && !c.peek.includes(PANEL[step])) wrongPanel.push(step + ' want ' + PANEL[step] + ' got ' + (c.peek || '(no panel)') + ' absent=' + c.absent);
+      if ([52, 56, 60, 61].includes(step)) assert.ok(c.holeShare < 0.4, 'step ' + step + ' lights a place, not the screen: ' + Math.round(c.holeShare * 100) + '%');
+      if (step === 44) assert.ok(c.coopMsgs, 'step 44 really entered the collaboration');
+      if (step < 62) await p.click('.tour-acts .btn.primary');
+    }
+    assert.deepStrictEqual(covered, [], 'the card does not cover what it lights');
+    assert.deepStrictEqual(wrongPanel, [], 'each panel step lights its own panel');
+    // nothing the tour opened was marked seen
+    assert.strictEqual(channels.unread(channels.get(SID)), true, 'the conversation is still unread after the tour opened it');
+    assert.strictEqual(inbox.inbox.threads({}).find((x) => x.thread_id === 'gmail:t1').unread, 1, 'the inbox thread is still unread');
+    await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row');
+    // jump straight to step 44 (schedule chapter, 4th dot): the tour stays and enters the collaboration;
+    // next to 45, back to 44: same
+    await p.evaluate(() => document.querySelectorAll('.tour-cat-row')[7].click());
+    await p.waitForSelector('.tour-tip');
+    await p.evaluate(() => document.querySelectorAll('.tour-dot')[3].click());
+    await p.waitForFunction(() => [...document.querySelectorAll('#main h2')].some((h) => h.textContent.includes('它們之間的訊息')), null, { timeout: 8000 });
+    let c = await card(); assert.ok(!c.gone && c.coopMsgs, 'jumped to 44: tour open, inside the collaboration');
+    await p.click('.tour-acts .btn.primary'); await p.waitForTimeout(650);
+    await p.click('.tour-acts .btn:not(.primary)');
+    await p.waitForFunction(() => [...document.querySelectorAll('#main h2')].some((h) => h.textContent.includes('它們之間的訊息')), null, { timeout: 8000 });
+    c = await card(); assert.ok(!c.gone && c.coopMsgs, 'back from 45 to 44: tour open, inside the collaboration');
+    await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row');
     // skip layer 1: hint bar, both buttons on one row
+    await p.click('.tour-cat-l1 .btn.primary'); await p.waitForSelector('.tour-tip');
     await p.click('.tour-second .btn'); await p.waitForSelector('.tour-hint');
     const hint = await p.evaluate(() => { const bs = [...document.querySelectorAll('.tour-hint-acts .btn')]; return { labels: bs.map((x) => x.textContent), sameRow: Math.abs(bs[0].getBoundingClientRect().top - bs[1].getBoundingClientRect().top) <= 2 }; });
     assert.deepStrictEqual(hint.labels.slice(0, 2), ['看章節目錄', '重新打開導覽']);
     assert.strictEqual(hint.sameRow, true, 'both buttons on one row');
-    await p.click('.tour-hint-acts .btn.primary'); await p.waitForSelector('.tour-cat-row');
-    // last chapter, last step: 下一步 disabled; Esc back to the catalog
-    await p.evaluate(() => document.querySelectorAll('.tour-cat-row')[11].click());
-    await p.waitForSelector('.tour-tip');
-    for (let i = 0; i < 4; i++) { await p.click('.tour-acts .btn.primary'); await p.waitForTimeout(500); }
-    c = await card();
-    assert.match(c.n, /不用一直盯著.*5 \/ 5/); assert.strictEqual(c.next, true, 'last step: 下一步 disabled');
-    await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row');
-    const seen = await p.evaluate(() => document.querySelectorAll('.tour-cat-row.done').length);
-    assert.strictEqual(seen, 1, 'the finished chapter is ticked');
     assert.deepStrictEqual(errs, [], 'no page errors');
   } finally { if (b) await b.close().catch(() => {}); if (server) await new Promise((r) => server.close(r)); }
 });

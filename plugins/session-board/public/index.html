@@ -2670,7 +2670,7 @@
   .tour { position: fixed; inset: 0; z-index: 9000; }
   .tour-hole { position: fixed; border-radius: var(--r-m); box-shadow: 0 0 0 2px var(--accent), 0 0 0 200vmax rgba(8, 10, 16, .55); pointer-events: none; transition: left .25s ease-out, top .25s ease-out, width .25s ease-out, height .25s ease-out; }
   .tour-hole[hidden] { display: block; box-shadow: 0 0 0 200vmax rgba(8, 10, 16, .55); width: 0 !important; height: 0 !important; }
-  .tour-tip { position: fixed; display: grid; gap: 8px; padding: 16px; border-radius: var(--r-l); background: var(--sheet, var(--bg)); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); color: var(--ink); border: 1px solid var(--line); box-shadow: var(--sh-pop); transition: left .25s ease-out, top .25s ease-out; }
+  .tour-tip { position: fixed; display: grid; gap: 8px; padding: 16px; max-height: calc(100dvh - 132px); overflow-y: auto; border-radius: var(--r-l); background: var(--sheet, var(--bg)); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); color: var(--ink); border: 1px solid var(--line); box-shadow: var(--sh-pop); transition: left .25s ease-out, top .25s ease-out; }
   .tour-n { font-size: var(--fs-xs); font-weight: 600; color: var(--dim); }
   .tour-t { margin: 0; font-size: var(--fs-lg); font-weight: 700; }
   .tour-s { margin: 0; color: var(--dim); line-height: 1.6; }
@@ -4942,7 +4942,8 @@ function drawHome(x) {
 // 上一步/下一步 stay on one row across chapters, disabled only at the two ends of the whole sequence. Esc: layer 1
 // closes (with the hint bar), a chapter goes back to the catalog. Shown by itself once, to a newcomer on the home page.
 const TOUR_SEEN = 'sb.tour', TOUR_CH_SEEN = 'sb.tourChapters';
-let tour = null, tourWait = 0, tourDone = false, tourNav = false;   // the tour open: { place, end }; a start waiting; ended on this page; the tour itself is switching pages (setPlace must not end it)
+let tour = null, tourWait = 0, tourDone = false, tourNav = false, tourNavUntil = 0, tourGoSeq = 0;   // the tour open: { place, end }; a start waiting; ended on this page; the tour itself is switching pages (setPlace must not end it - tourNav for the press itself, tourNavUntil for what that switch finishes asynchronously: a collaboration opened after its list loads, a thread after its rows; review 2026-12-17: jumping to step 44 closed the tour)
+const tourNavWrap = (fn) => { tourNav = true; tourNavUntil = Date.now() + 6000; try { return fn(); } finally { tourNav = false; } };
 const tourSeenCh = () => { try { return new Set(JSON.parse(localStorage.getItem(TOUR_CH_SEEN) || '[]')); } catch (e) { return new Set(); } };
 const tourMarkCh = (id) => { try { const s = tourSeenCh(); s.add(id); localStorage.setItem(TOUR_CH_SEEN, JSON.stringify([...s])); } catch (e) {} };
 // [target, page, peek, title, body, where] - the words are the approved mockup's, checked against the real board.
@@ -5040,12 +5041,33 @@ function tourNextHint(cur, next, nextChapter) {
 const tourVis = (e) => !!(e && e.isConnected && e.getClientRects().length);
 const tourQ = (sel, root) => { const e = (root || document).querySelector(sel); return tourVis(e) ? e : null; };
 const tourText = (sel, text, root) => { for (const e of (root || document).querySelectorAll(sel)) if (tourVis(e) && e.textContent.includes(text)) return e; return null; };
-// a settings section by its heading words: the heading and what follows it, as one lit block when it is not too tall
-function tourSection(words) {
-  const h = tourText('#main h2, #main h3', words);
-  if (!h) return null;
-  const box = h.closest('section');
-  return box && box.getBoundingClientRect().height <= innerHeight * 1.2 ? box : h;
+// a settings section by its heading words: the heading itself, never the whole section (review 2026-12-17: steps
+// 52/56/60/61 lit 71-86% of the screen - the section is most of the settings page; the switch or heading is the place)
+function tourSection(words) { return tourText('#main h2, #main h3', words); }
+const tourSwitch = (words) => { const b = tourText('#main label.switch b', words); return b ? b.closest('label.switch') : null; };
+// a button that opens a panel, wherever it sits: shown, or folded into a ⋯ menu (a room's 外掛分析/怎麼做事, a
+// conversation's 改了什麼 on a phone). The menu's own ⋯ is what can be lit when the panel cannot be opened.
+function tourPanelBtn(words) {
+  const cs = [...document.querySelectorAll('#main button')].filter((b) => b.textContent.trim().includes(words));
+  cs.sort((a, b) => ((b.textContent.trim() === words) - (a.textContent.trim() === words)) || (tourVis(b) - tourVis(a)));
+  return cs[0] || null;
+}
+const tourPanelBtnLit = (words) => { const b = tourPanelBtn(words); if (!b) return null; if (tourVis(b)) return b; const menu = b.closest('.more-menu'); const btn = (menu && menu.parentElement && menu.parentElement.querySelector('.more-btn')) || tourQ('#main .head .more-btn'); return btn && tourVis(btn) ? btn : null; };
+// which panel is open, by its title row - never light whatever panel the last step left (review 2026-12-17)
+const tourPeekName = () => $('peek').hidden ? '' : $('peekName').textContent;
+const TOUR_MEDIA_EXT = ['mp4','m4v','mov','mkv','webm','avi','wmv','mpg','mpeg','mp3','m4a','wav','flac','aac','ogg','opus','wma','zip','7z','rar','tar','gz','tgz','bz2','xz','ttf','otf','woff','woff2','epub','mobi'];
+const TOUR_VIEW_EXT = ['md','markdown','txt','log','json','jsonl','csv','tsv','xml','yml','yaml','toml','ini','png','jpg','jpeg','gif','webp','bmp','ico','pdf','doc','docx','xls','xlsx','ppt','pptx','js','mjs','cjs','ts','tsx','jsx','vue','css','scss','py','cs','java','go','rs','php','rb','sh','ps1','sql','html','htm'];
+const tourFileExt = (e) => { const m = /\.([A-Za-z0-9]{1,8})(?::\d+(?::\d+)?)?(?:\s|$)/.exec((e.title || '') + ' ' + e.textContent.trim() + ' '); return m ? m[1].toLowerCase() : ''; };
+const tourFileLink = (exts) => [...document.querySelectorAll('#col .fp')].find((e) => tourVis(e) && exts.includes(tourFileExt(e))) || null;
+function tourPeekIs(peek) {
+  const name = tourPeekName(); if (!name) return false;
+  if (peek === 'changes') return name.startsWith('改了什麼');
+  if (peek === 'fit') return name.startsWith('外掛分析');
+  if (peek === 'claudemd') return name.startsWith('Claude 怎麼做事');
+  const ext = (name.match(/\.([A-Za-z0-9]{1,8})$/) || [])[1];
+  if (peek === 'file-mp4') return !!ext && TOUR_MEDIA_EXT.includes(ext.toLowerCase());
+  if (peek === 'file-md') return !!ext && TOUR_VIEW_EXT.includes(ext.toLowerCase());
+  return false;
 }
 // the real element a step lights, on the page the step switched to; [element, exact] - exact false: the nearest real
 // place, because the thing itself is not on this board right now (said on the card, never faked)
@@ -5075,10 +5097,11 @@ function tourTarget(step) {
     case 'auth-card': r = exact(tourQ('#col .card.denied, #col .card.perm:not(.ask)')); if (!r) r = [tourQ('#col'), false]; break;
     case 'auth-btns': { const c = tourQ('#col .card.denied, #col .card.perm:not(.ask)'); r = c ? [c, true] : [tourQ('#col'), false]; break; }
     case 'denied-bar': r = exact(tourQ('#deniedBar:not([hidden])')); if (!r) r = [first(tourQ('#foot'), tourQ('#col')), false]; break;
-    case 'peek-body': r = exact(tourQ('#peekBody')); if (!r || $('peek').hidden) r = [tourQ('#col'), false]; break;
-    case 'peek-acts': r = exact(tourQ('#peek .peek-head')); if (!r || $('peek').hidden) r = [tourQ('#col'), false]; break;
-    case 'chg-git': case 'chg-ask': r = exact(tourQ('#peekBody')); if (!r || $('peek').hidden) r = [tourQ('#col'), false]; break;
-    case 'panel-fit': case 'panel-claudemd': r = exact(tourQ('#peekBody')); if (!r || $('peek').hidden) r = [main, false]; break;
+    case 'peek-body': r = tourPeekIs('file-md') ? exact(tourQ('#peekBody')) : [tourFileLink(TOUR_VIEW_EXT) || tourQ('#col .msg.assistant') || tourQ('#col'), false, '這個對話裡沒有能預覽的檔案連結，亮的是它會出現的位置附近。']; break;
+    case 'peek-acts': r = tourPeekIs('file-mp4') ? exact(tourQ('#peek .peek-head')) : [tourFileLink(TOUR_MEDIA_EXT) || tourQ('#col .msg.assistant') || tourQ('#col'), false, '這個對話裡沒有 MP4 這種不能預覽的檔案連結，不拿別的檔案充數；亮的是它會出現的位置附近。']; break;
+    case 'chg-git': case 'chg-ask': r = tourPeekIs('changes') ? exact(tourQ('#peekBody')) : [tourPanelBtnLit('改了什麼') || tourQ('#main .head.chat') || tourQ('#col'), false, '「改了什麼」面板現在沒打開，亮的是打開它的按鈕（手機上收在對話上方的 ⋯ 裡）。']; break;
+    case 'panel-fit': r = tourPeekIs('fit') ? exact(tourQ('#peekBody')) : [tourPanelBtnLit('外掛分析') || tourQ('#ofGrid .room') || main, false, '外掛分析面板現在沒打開，亮的是打開它的按鈕（房間的 ⋯ 裡）。']; break;
+    case 'panel-claudemd': r = tourPeekIs('claudemd') ? exact(tourQ('#peekBody')) : [tourPanelBtnLit('怎麼做事') || tourQ('#ofGrid .room') || main, false, '「Claude 怎麼做事」面板現在沒打開，亮的是打開它的按鈕（房間的 ⋯ 裡）。']; break;
     case 'goal-form': r = exact(tourText('#main .pl-card .pl-h b', 'goal2')); if (r) r[0] = r[0].closest('.pl-card'); if (!r) r = [main, false]; break;
     case 'harness-card': r = exact(tourText('#main .pl-card .pl-h b', 'harness')); if (r) r[0] = r[0].closest('.pl-card'); if (!r) r = [main, false]; break;
     case 'war-kpi': r = exact(tourQ('#month .pulse')); if (!r) r = [main, false]; break;
@@ -5096,57 +5119,104 @@ function tourTarget(step) {
     case 'sched-row-quota': r = exact(tourText('#main .sc-row', '額度')); if (!r) r = [main, false]; break;
     case 'coop-form': r = exact(tourQ('#main .collab-new')); if (!r) r = [main, false]; break;
     case 'coop-msgs': r = exact(first(tourText('#main h2', '它們之間的訊息'), tourQ('#main .collab-msg'))); if (!r) r = [main, false]; break;
-    case 'acct-portable': r = exact(tourSection('帳號')); break;
+    case 'acct-portable': r = exact(first(tourText('#main .acct-more summary', '接力、換家和權限怎麼運作'), tourSection('帳號'))); break;
     case 'acct-hooks': r = exact(tourText('#main label.switch b', '轉過去的 hooks')); if (r) r[0] = r[0].closest('label.switch'); if (!r) r = [tourSection('帳號') || main, false]; if (!r) r = [main, false]; break;
-    case 'voice-sec': r = exact(tourSection('語音輸入')); break;
+    case 'voice-sec': r = exact(first(tourQ('#main select[aria-label="語音辨識"]'), tourSection('語音輸入'))); break;
     case 'voice-vocab': r = exact(tourText('#main h3', '詞庫')); if (!r) r = [tourSection('語音輸入') || main, false]; if (!r) r = [main, false]; break;
     case 'notify-top': r = exact(tourText('#main label.switch b', '做完或等你時跳通知')); if (r) r[0] = r[0].closest('label.switch'); if (!r) r = [tourSection('通知') || main, false]; break;
-    case 'notify-auto': r = exact(tourSection('停住的 session 自動處理')); if (!r) r = [main, false]; break;
-    case 'notify-machine': r = exact(tourSection('電腦負載示警')); if (!r) r = [main, false]; break;
-    case 'remote-sec': r = exact(tourSection('從另一台電腦操作')); if (!r) r = [main, false]; break;
+    case 'notify-auto': r = exact(first(tourSwitch('卡住時通知我'), tourSection('停住的 session 自動處理'))); if (!r) r = [main, false]; break;
+    case 'notify-machine': r = exact(first(tourSwitch('記憶體或 CPU 太高時通知我'), tourSection('電腦負載示警'))); if (!r) r = [main, false]; break;
+    case 'remote-sec': r = exact(first(tourSwitch('允許從 Tailscale 連進來'), tourSection('從另一台電腦操作'))); if (!r) r = [main, false]; break;
     case 'line-digest': r = exact(tourQ('#main .dg-row')); if (!r) r = [main, false]; break;
     default: r = [main, false];
   }
-  if (!r || !tourVis(r[0])) r = [main, false];
+  if (!r || !tourVis(r[0])) r = [tourQ('#main .head') || tourQ('#main h2') || main, false];
+  // a whole page is not a place: when the fallback is #main/#col itself, light its heading or first row instead
+  if ((r[0] === main || r[0].id === 'col') && r[0].getBoundingClientRect().height > innerHeight * 0.7) {
+    const near = tourQ('#main .head, #main h2, #col .msg.assistant, #main .pane > .lead, #main .pane > *', r[0] === main ? document : r[0]);
+    if (near && near !== r[0]) r = [near, false, r[2]];
+  }
   return r;
 }
 // switch the board itself to the step's page (the user's own pages and conversation), opening the real panel when the
 // step is about one. Panels that need something the user may not have (a file link in this reply) are left closed and
 // the card says the thing is not here right now - nothing is invented to stand in for it.
 function tourGo(step) {
-  const page = step[1] || 'home', peek = step[2];
-  tourNav = true;
-  try {
+  const page = step[1] || 'home', peek = step[2], mine = ++tourGoSeq;
+  const alive = () => !!tour && mine === tourGoSeq;
+  tourNavWrap(() => {
     if (page === 'home') { if (view !== 'home') drawHomeDaily(); }
     else if (page === 'chat') {
-      const mine = sessions.filter((s) => !s.hidden && !s.headless);
-      const pick = mine.find((s) => s.sessionId === active) || mine.find((s) => s.owner === 'board') || mine[0];
-      if (pick && active !== pick.sessionId) openChat(pick.sessionId);
+      const mineS = sessions.filter((x) => !x.hidden && !x.headless);
+      const pick = mineS.find((x) => x.sessionId === active) || mineS.find((x) => x.owner === 'board') || mineS[0];
+      // peek: opening it for the tour does not mark it seen (review 2026-12-17: the tour cleared 「做完了，來看」)
+      if (pick && active !== pick.sessionId) openChat(pick.sessionId, null, { peek: true });
       else if (!pick && view !== 'home') drawHomeDaily();
     }
     else if (page === 'war') { if (view !== 'war') drawWar(); }
     else if (page === 'office') { if (view !== 'office') drawOffice(); }
     else if (page === 'inbox') { if (view !== 'inbox' || inboxOpen) drawInbox(); }
-    else if (page === 'thread') { if (view !== 'inbox') drawInbox(); setTimeout(() => { const th = tourQ('#thrRows .thr'); if (th && !inboxOpen) th.click(); }, 500); }
+    else if (page === 'thread') { if (view !== 'inbox') drawInbox(); }
     else if (page === 'sched') { if (view !== 'sched') drawSched(); }
     else if (page === 'coop') { if (view !== 'collab' || !document.querySelector('.collab-new')) drawCollab(null, true); }
-    else if (page === 'coopOne') { if (view !== 'collab') drawCollab(); setTimeout(() => { const it = tourQ('#main .cb-item, #main .collab-item'); if (it && !tourText('#main h2', '它們之間的訊息')) it.click(); }, 400); }
+    else if (page === 'coopOne') { if (view !== 'collab') drawCollab(); }
     else if (page === 'plugins') { if (view !== 'plugins') drawPlugins(); }
     else if (page === 'settings') { if (view !== 'settings') drawSettings(); }
-  } finally { tourNav = false; }
-  // the panel this step stands in front of, opened the real way when it can be
-  setTimeout(() => {
-    if (!tour) return;
-    if (!peek) { if (!$('peek').hidden && tour.peekOpened) { closePeek(); tour.peekOpened = false; } return; }
-    if (!$('peek').hidden && tour.peekKind === peek) return;
-    let opened = false;
-    if (peek === 'changes') { const b = tourText('#main .head button, #main button', '改了什麼'); if (b) { b.click(); opened = true; } }
-    else if (peek === 'fit') { const b = tourText('#main button.fit, #main button', '外掛分析'); if (b) { b.click(); opened = true; } }
-    else if (peek === 'claudemd') { const b = tourText('#main button.fit, #main button', '怎麼做事'); if (b) { b.click(); opened = true; } }
-    else if (peek === 'file-md' || peek === 'file-mp4') { const a = tourQ('#col .fp'); if (a) { a.click(); opened = true; } }
-    if (opened) { tour.peekOpened = true; tour.peekKind = peek; }
-    setTimeout(() => { if (tour) tour.place(); }, 350);
-  }, 60);
+  });
+  // pages whose inside loads after the switch (a thread's rows, a collaboration's list): keep trying while this
+  // step is current, each press wrapped as the tour's own move so setPlace does not end the tour (step 44/45)
+  if (page === 'thread' || page === 'coopOne') {
+    let tries = 0;
+    const go = () => {
+      if (!alive()) return;
+      tourNavWrap(() => {
+        if (page === 'thread') {
+          if (inboxOpen) return;
+          const row = tourQ('#thrRows .thr');
+          if (row && row.dataset.threadId) drawThread(row.dataset.threadId, true);   // peek: unread stays unread
+          else if (row) row.click();
+        } else {
+          if (tourText('#main h2', '它們之間的訊息')) return;
+          const it = tourQ('#main .cb-item:not(.on), #main .collab-item') || tourQ('#main .cb-item');
+          if (it) it.click();
+          else if (view === 'collab' && document.querySelector('.collab-new')) drawCollab();
+        }
+      });
+      if (tour) tour.place();
+      if (++tries < 14) setTimeout(go, 400);
+    };
+    setTimeout(go, 250);
+  }
+  // the panel this step stands in front of, opened the real way when it can be - and verified by its title, so a
+  // panel the last step left is never lit as this step's (review 2026-12-17: step 25 lit 「改了什麼」, phone 23-26
+  // lit the file preview). A button folded into a ⋯ menu is pressed through the menu. Retried while the page
+  // under it is still loading (a conversation's file links, the office rooms).
+  let peekTries = 0;
+  const pressPanel = () => {
+    if (!alive()) return;
+    if (!peek) { if (!$('peek').hidden && tour.peekOpened) { closePeek(); tour.peekOpened = false; tour.peekKind = ''; } return; }
+    if (tourPeekIs(peek)) { tour.peekOpened = true; tour.peekKind = peek; tour.place(); return; }
+    if (!$('peek').hidden) { closePeek(); tour.peekOpened = false; tour.peekKind = ''; }   // the wrong panel: gone, not lit
+    let pressed = false;
+    const pressBtn = (words) => {
+      const b = tourPanelBtn(words); if (!b) return false;
+      const menu = b.closest('.more-menu');
+      if (menu && menu.hidden) { const btn = menu.parentElement && menu.parentElement.querySelector('.more-btn'); if (btn) btn.click(); }
+      b.click(); return true;
+    };
+    if (peek === 'changes') pressed = pressBtn('改了什麼');
+    else if (peek === 'fit') pressed = pressBtn('外掛分析');
+    else if (peek === 'claudemd') pressed = pressBtn('怎麼做事');
+    else if (peek === 'file-md' || peek === 'file-mp4') {
+      const a = tourFileLink(peek === 'file-mp4' ? TOUR_MEDIA_EXT : TOUR_VIEW_EXT);
+      if (a) { a.click(); pressed = true; }
+    }
+    if (pressed && tourPeekIs(peek)) { tour.peekOpened = true; tour.peekKind = peek; }
+    tour.place();
+    if (!tourPeekIs(peek) && ++peekTries < 14) setTimeout(pressPanel, 400);
+    else if (!tourPeekIs(peek) && !$('peek').hidden) { closePeek(); tour.peekOpened = false; tour.peekKind = ''; tour.place(); }
+  };
+  setTimeout(pressPanel, 60);
 }
 function tourMaybe() {
   if (tour || tourWait || tourDone || view !== 'home' || hmVeteran()) return;
@@ -5218,18 +5288,28 @@ function startTour(seg0) {
   let timer = 0;
   const place = () => {
     const step = segs[seg][idx];
-    const [e, exact] = tourTarget(step);
+    const [e, exact, note] = tourTarget(step);
     absent.hidden = exact;
-    if (!exact) absent.textContent = '你現在的畫面還沒有這個東西，亮的是它會出現的位置附近。';
+    if (!exact) absent.textContent = note || '你現在的畫面還沒有這個東西，亮的是它會出現的位置附近。';
     const k = VP.rectPerCss, W = innerWidth / k, H = innerHeight / k, pad = 6, gap = 12;
     const tw = Math.min(360, W - 24); tip.style.width = tw + 'px';
     const th = tip.offsetHeight;
     if (!tourVis(e)) { hole.hidden = true; tip.style.left = (W - tw) / 2 + 'px'; tip.style.top = Math.max(16, (H - th) / 2) + 'px'; return; }
     const b = e.getBoundingClientRect(), r = { left: b.left / k - pad, top: b.top / k - pad, right: b.right / k + pad, bottom: b.bottom / k + pad };
     r.top = Math.max(r.top, 4); r.bottom = Math.min(r.bottom, H - 4); r.left = Math.max(r.left, 4); r.right = Math.min(r.right, W - 4);
+    if (r.bottom - r.top > H * 0.62) r.bottom = r.top + H * 0.62;   // a taller-than-screen place: light its top part, the card gets the rest
     hole.hidden = false;
     Object.assign(hole.style, { left: r.left + 'px', top: r.top + 'px', width: Math.max(0, r.right - r.left) + 'px', height: Math.max(0, r.bottom - r.top) + 'px' });
-    if (phoneWide()) { tip.style.left = '12px'; tip.style.width = (W - 24) + 'px'; tip.style.top = Math.max(12, H - tip.offsetHeight - 108) + 'px'; return; }   // above the tab bar
+    if (phoneWide()) {
+      // the card avoids what it lights (review 2026-12-17: fixed at the bottom it covered steps 3/7/36/38/51/53/54
+      // by 88-100%): target in the lower half -> card at the top; upper half -> card above the tab bar; whichever
+      // overlaps less wins when the target spans both
+      tip.style.left = '12px'; tip.style.width = (W - 24) + 'px';
+      const th2 = tip.offsetHeight, topAt = 12, botAt = Math.max(12, H - th2 - 108);
+      const overlap = (y) => Math.max(0, Math.min(r.bottom, y + th2) - Math.max(r.top, y));
+      tip.style.top = (overlap(topAt) <= overlap(botAt) ? topAt : botAt) + 'px';
+      return;
+    }
     let top, left = Math.min(Math.max(16, (r.left + r.right) / 2 - tw / 2), W - tw - 16);
     if (r.bottom + gap + th <= H - 8) top = r.bottom + gap;
     else if (r.top - gap - th >= 8) top = r.top - gap - th;
@@ -5263,7 +5343,11 @@ function startTour(seg0) {
     const settle = () => {
       if (!tour) return;
       const [e] = tourTarget(step);
-      if (tourVis(e) && tries < 2) e.scrollIntoView({ block: 'nearest' });
+      if (tourVis(e) && tries < 2) {
+        // on a phone, bring the lit thing to the half the card will not be in
+        const r0 = e.getBoundingClientRect(), lower = r0.top + r0.height / 2 > innerHeight / 2;
+        e.scrollIntoView({ block: phoneWide() ? (lower ? 'end' : 'start') : 'nearest' });
+      }
       place();
       timer = setTimeout(settle, ++tries < 8 ? 300 : 1000);   // (kept placing while open: poll redraws replace the lit element)
     };
@@ -5284,6 +5368,7 @@ function startTour(seg0) {
     show();
   };
   const end = (quiet) => {
+    tourGoSeq++; tourNavUntil = 0;
     tourDone = true; try { localStorage.setItem(TOUR_SEEN, '1'); } catch (e) {}
     clearTimeout(timer);
     document.removeEventListener('keydown', keys, true); removeEventListener('resize', place); removeEventListener('scroll', place, true);
@@ -6119,16 +6204,17 @@ function drawThreadRows() {
     b.append(p);
     p.append((t.root_folder ? '→ ' + folderName(t.root_folder) : '待分派') + (t.customer ? ' · ' + t.customer + (t.system ? '／' + t.system : '') : '') + ' · ' + (t.sender || '') + ' · ' + t.messages + ' 則 · ' + (t.latest || '').replace(/\s+/g, ' '));
     b.title = (t.subject || '') + '\n' + (t.sender || '') + (t.triage_summary ? '\n判讀：' + t.triage_summary : '');
+    b.dataset.threadId = t.thread_id;
     b.addEventListener('click', () => drawThread(t.thread_id));
     rows.append(b);
   }
   if (!list.length) rows.append(el('div', 'hint', inboxQ ? '全部分頁裡都沒有符合「' + inboxQ + '」的訊息。' : inboxSource ? '沒有符合的訊息。' : inboxTab === 'done' ? '還沒有標成完成的。' : inboxTab === 'valid' ? '目前沒有要你處理的訊息。' : inboxTab === 'pending' ? '都判讀過了。' : '沒有被判成無效的訊息。'));
 }
-async function drawThread(id) {
+async function drawThread(id, peek) {   // peek: the tour showing it - not seen, unread stays
   view = 'inbox'; inboxOpen = id;
   // the list gives way to the message's own page: until it is here, the wait where it will be
   { const main = $('main'), sc = main.querySelector('.scroll'); if (sc) { const v = ldBox(); v.classList.add('ld-veil'); sc.append(v); setTimeout(() => v.remove(), 31000); } }
-  let r; try { r = await api('/api/inbox/thread?id=' + encodeURIComponent(id)); } catch (e) { r = { ok: false }; }
+  let r; try { r = await api('/api/inbox/thread?id=' + encodeURIComponent(id) + (peek ? '&peek=1' : '')); } catch (e) { r = { ok: false }; }
   if (inboxOpen !== id) return;
   if (!r.ok) { say('讀不到這串訊息', true); for (const v of document.querySelectorAll('.ld-veil')) v.remove(); return drawInbox(); }
   const t = r.data;
@@ -10478,8 +10564,8 @@ addEventListener('scroll', (e) => { if (pick.box && !(e.target instanceof Node &
 // Resolves true when it is still this opening that is on screen once its messages are in - what a caller does next in it
 // waits for that answer, not for the conversation id, which the same conversation opened again also has (review
 // 2026-11-29: A, then B, then A again while the first was still loading)
-async function openChat(sid, at) {
-  api('/api/notices/seen-session', { sessionId: sid }).catch(() => {});   // looked at: "finished, have a look" is over
+async function openChat(sid, at, opts) {
+  if (!(opts && opts.peek)) api('/api/notices/seen-session', { sessionId: sid }).catch(() => {});   // looked at: "finished, have a look" is over (not when the tour opens it to show it)
   closeStream(sid);
   // another conversation: the file preview belonged to the one left, so it closes
   if (active !== sid && !$('peek').hidden) closePeek();
@@ -13925,7 +14011,7 @@ const SEEN_PX = 24;   // (all of the newest on screen: 120 left up to its last l
 const atNewest = () => { const sc = document.querySelector('#main .scrollwrap .scroll'); return !sc || sc.scrollHeight - sc.scrollTop - sc.clientHeight <= SEEN_PX; };
 let atScreenAt = 0, seeing = false;
 function sawIt(sid) {
-  if (seeing || document.hidden || Date.now() - atScreenAt > 5000 || !atNewest()) return;
+  if (tour || seeing || document.hidden || Date.now() - atScreenAt > 5000 || !atNewest()) return;
   seeing = true;
   const done = () => { seeing = false; };
   api('/api/seen', { sessionId: sid }).then(() => poll()).then(done, done);
@@ -16140,7 +16226,7 @@ function newPageAvailable() {
 const setPlace = (hash) => { setTimeout(syncTabbar, 0);
   // a move the user makes (not the tour switching to the page a step talks about): the tour ends, and one waiting
   // does not start (review 2026-11-30: the browser's back from the tour left it over the settings, holding the keyboard)
-  if (!tourNav && hash && hash !== 'welcome' && hash !== 'tour') { clearTimeout(tourWait); tourWait = 0; if (tour) tour.end(); } let at = location.hash.replace(/^#/, ""); try { at = decodeURIComponent(at); } catch (e) {} if (at !== String(hash || "")) closeBell();   // another page (not a redraw of the same one): the notices box does not stay over it
+  if (!tourNav && Date.now() > tourNavUntil && hash && hash !== 'welcome' && hash !== 'tour') { clearTimeout(tourWait); tourWait = 0; if (tour) tour.end(); } let at = location.hash.replace(/^#/, ""); try { at = decodeURIComponent(at); } catch (e) {} if (at !== String(hash || "")) closeBell();   // another page (not a redraw of the same one): the notices box does not stay over it
  const url = location.pathname + location.search + (hash ? '#' + hash : '');
   // another page: a new entry in the browser's history, so its back button comes back here (a redraw of the same page,
   // the first page drawn, or a page reached through the history itself: the entry is only rewritten)
@@ -16151,6 +16237,7 @@ let placeDepth = (history.state && history.state.sb) || 0, placeQuiet = true;
 // The page's ← : the page before, as the browser's back button would - or, when this tab came straight here, the given one.
 function goBack(fallback) { if (placeDepth > 0) history.back(); else fallback(); }
 window.addEventListener('popstate', (e) => {
+  if (tour) tour.end();   // the browser's back is the user's move, not the tour's (its async grace must not keep it)
   placeDepth = (e.state && e.state.sb) || 0;
   let at = ''; try { at = decodeURIComponent(location.hash.slice(1)); } catch (x) {}
   placeQuiet = true; try { goPlace(at); } finally { placeQuiet = false; }
