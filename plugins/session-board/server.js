@@ -2029,7 +2029,7 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/inbox/thread') {
           const t = inbox && inbox.inbox.thread(String(q.get('id') || ''));
           if (!t) return send(res, 404, { error: '找不到這串訊息' });
-          inbox.inbox.markSeen(t.thread_id);
+          if (q.get('peek') !== '1') inbox.inbox.markSeen(t.thread_id);   // peek: the tour showing it, not the user reading it
           return send(res, 200, t);
         }
         if (p === '/api/messages') {

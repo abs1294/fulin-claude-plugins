@@ -2208,7 +2208,10 @@ test('inbox', async () => {
   inbox.inbox.ingest({ source: 'gmail', threadId: 'gmail:t2', sourceMsgId: 'gmail:m2', refs: ['INBOX'], from: 'b@x.com', subject: '沒分派', bodyText: '另一件', ts: Date.now() });
   const all = (await get('/api/inbox')).json.threads; assert.strictEqual(all.length, 2);
   assert.strictEqual((await get('/api/inbox?q=' + enc('登入'))).json.threads.length, 1);
+  const peeked = await get('/api/inbox/thread?id=' + enc('gmail:t1') + '&peek=1'); assert.strictEqual(peeked.status, 200);
+  assert.strictEqual((await get('/api/inbox')).json.threads.find((x) => x.thread_id === 'gmail:t1').unread, 1, 'peek (the tour showing it) does not mark it seen');
   const th = await get('/api/inbox/thread?id=' + enc('gmail:t1')); assert.strictEqual(th.status, 200);
+  assert.strictEqual((await get('/api/inbox')).json.threads.find((x) => x.thread_id === 'gmail:t1').unread, 0, 'opening it for real marks it seen');
   assert.strictEqual((await get('/api/inbox/thread?id=nope')).status, 404);
 
   assert.strictEqual((await post('/api/inbox/assign', { id: 'gmail:t2', folder: path.join(HOME, 'no-such') })).status, 400);

@@ -2681,17 +2681,43 @@
     html body.list-tab #sideChips .of-chip { min-height: 28px; padding-top: 2px; padding-bottom: 2px; position: relative; }
     html body.list-tab #sideChips .of-chip::after { content: ''; position: absolute; left: 0; right: 0; top: -8px; bottom: -8px; }
   }
-  /* the tour (startTour): the screen dimmed around one part, lit; a card beside it with a line and the way on */
+  /* the tour (startTour): the board itself switched to the step's page, dimmed around one real part, lit; a card beside it */
   .tour { position: fixed; inset: 0; z-index: 9000; }
   .tour-hole { position: fixed; border-radius: var(--r-m); box-shadow: 0 0 0 2px var(--accent), 0 0 0 200vmax rgba(8, 10, 16, .55); pointer-events: none; transition: left .25s ease-out, top .25s ease-out, width .25s ease-out, height .25s ease-out; }
   .tour-hole[hidden] { display: block; box-shadow: 0 0 0 200vmax rgba(8, 10, 16, .55); width: 0 !important; height: 0 !important; }
-  .tour-tip { position: fixed; display: grid; gap: 8px; padding: 16px; border-radius: var(--r-l); background: var(--sheet, var(--bg)); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); color: var(--ink); border: 1px solid var(--line); box-shadow: var(--sh-pop); transition: left .25s ease-out, top .25s ease-out; }
+  .tour-tip { position: fixed; display: grid; gap: 8px; padding: 16px; max-height: calc(100dvh - 132px); overflow-y: auto; border-radius: var(--r-l); background: var(--sheet, var(--bg)); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); color: var(--ink); border: 1px solid var(--line); box-shadow: var(--sh-pop); transition: left .25s ease-out, top .25s ease-out; }
   .tour-n { font-size: var(--fs-xs); font-weight: 600; color: var(--dim); }
   .tour-t { margin: 0; font-size: var(--fs-lg); font-weight: 700; }
   .tour-s { margin: 0; color: var(--dim); line-height: 1.6; }
-  .tour-acts { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
-  .tour-acts .tour-skip { margin-right: auto; background: none; border-color: transparent; color: var(--dim); }
-  .tour-acts .btn { min-height: 40px; }
+  .tour-where { font-size: var(--fs-sm); color: var(--dim); }
+  .tour-absent { font-size: var(--fs-sm); color: var(--amber); }
+  .tour-nextup { font-size: var(--fs-sm); color: var(--accent); font-weight: 600; }
+  .tour-dots { display: flex; gap: 2px; justify-content: center; }
+  .tour-dot { width: 22px; height: 22px; padding: 0; border: 0; background: none; display: grid; place-items: center; cursor: pointer; }
+  .tour-dot::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+  .tour-dot.cur::after { background: var(--accent); }
+  .tour-second, .tour-acts { display: flex; gap: 8px; }
+  /* the buttons stay at the card's foot while its words scroll (phone: the card is capped to the room beside
+     what it lights, review 2026-12-17) */
+  .tour-foot { position: sticky; bottom: -16px; display: grid; gap: 8px; padding: 8px 0 16px; background: var(--sheet, var(--bg)); }
+  .tour-second .btn, .tour-acts .btn { flex: 1; min-height: 40px; }
+  @media (pointer: coarse) { .tour-second .btn, .tour-acts .btn { min-height: 44px; } }
+  .tour-hint { position: fixed; left: 50%; transform: translateX(-50%); bottom: 20px; z-index: 9000; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: center; max-width: min(680px, calc(100vw - 24px)); padding: 12px 16px; border-radius: var(--r-l); background: var(--sheet, var(--bg)); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); color: var(--ink); border: 1px solid var(--line); box-shadow: var(--sh-pop); }
+  .tour-hint-acts { display: flex; gap: 8px; align-items: center; }
+  .tour-hint .btn { min-height: 40px; }
+  .tour-cat-head { display: flex; gap: 16px; align-items: start; justify-content: space-between; }
+  .tour-cat-l1 { display: flex; gap: 16px; align-items: center; justify-content: space-between; margin: 16px 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--fill, var(--hover)); }
+  .tour-cat-l1 b { display: block; }
+  .tour-cat-l1 span { color: var(--dim); font-size: var(--fs-sm); }
+  .tour-cat-list { display: grid; gap: 8px; }
+  .tour-cat-row { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--bg); color: var(--ink); font: inherit; cursor: pointer; min-height: 56px; }
+  .tour-cat-row:hover { background: var(--hover); }
+  .tour-cat-num { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--fill, var(--hover)); font-weight: 600; }
+  .tour-cat-row.done .tour-cat-num { color: var(--green); }
+  .tour-cat-mid { flex: 1; min-width: 0; display: grid; gap: 2px; }
+  .tour-cat-mid span { color: var(--dim); font-size: var(--fs-sm); }
+  .tour-cat-meta { flex: none; color: var(--dim); font-size: var(--fs-sm); white-space: nowrap; }
+  @media (max-width: 720px) { .tour-cat-meta { white-space: normal; text-align: right; } .tour-hint { bottom: 108px; } }
   @media (prefers-reduced-motion: reduce) { .tour-hole, .tour-tip { transition: none; } }
   /* 更多 (a phone): the sheet's groups and rows - a name, what it holds now, a dot when it has something for you, › */
   .more-drawer .more-g { padding: 8px 16px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--dim); }
@@ -4415,6 +4441,7 @@ function drawList() {
   $('schedBtn').classList.toggle('active', view === 'sched');
   $('collabBtn').classList.toggle('active', view === 'collab');
   $('plugBtn').classList.toggle('active', view === 'plugins');
+  $('tourBtn').classList.toggle('active', view === 'tour');
   $('plugBtn').hidden = true;   // 2026-11-17: no longer in the left column - a page to look at sped nothing up; reached from the settings
   drawRailNav();   // the folded rail's page icons follow the page you are on
   navArrows(); navShowActive();
@@ -4905,7 +4932,7 @@ function drawHomeDaily() {
   drawList();
 }
 // The first page is the new conversation, for everybody (2026-11-30: the newcomers' page and its demo are gone; a newcomer
-// is shown the board itself, a part at a time: startTour, below). drawHome(true) (#welcome, 新手導覽 in 更多 and the side) shows the tour again.
+// is shown the board itself, a part at a time: startTour, below). 新手導覽 in 更多 and the side opens the chapter catalog (drawTourCatalog); #welcome too.
 // what the poll compares with. Only what changes how it is laid out (review 2026-11-30: any session changing state drew it
 // all again, closing what was opened and scrolling it back to the top): which state chips there are, whether there is a
 // session to go on in, and whether there is a folder to start in. A count that changes is put in its chip
@@ -4920,92 +4947,478 @@ function drawHome(x) {
   if (homeCarry) { const back = mergeHeld(HOME_SID, homeCarry, homeDraft); homeDraft = homeDraft.trim() ? homeDraft.replace(/\s+$/, '') + '\n' + back : back; homeAt = null; homeCarry = null; }   // (not taken: back in this box, shown)
   drawHomeDaily();
   if (tour) tour.place();   // (redrawn under the tour: what it lights is a new element)
-  else if (x === true) setTimeout(() => startTour(), 0);   // (after the bar at the bottom of a phone is drawn)
+  else if (x === true) setTimeout(() => drawTourCatalog(), 0);
   else tourMaybe();
 }
-// The tour (asked 2026-11-30, instead of the newcomers' page: "the map kind, a highlight, a press for the next step"): the
-// board's own parts lit one at a time, a line on each. Shown once by itself to a newcomer on the first page; again from
-// 新手導覽 (更多 on a phone, the side on a computer) or the address #welcome. Esc or 略過 ends it, and it is not shown by itself again.
-const TOUR_SEEN = 'sb.tour';
-let tour = null, tourWait = 0, tourDone = false;   // the tour open: { place, end }; a start waiting for the page to be laid out; ended on this page
-function tourSteps() {
-  const tab = (k) => document.querySelector('#tabbar [data-tab="' + k + '"]');
-  const ask = { at: () => $('homeAsk'), t: '從這裡開始', s: '打一句要它做的事，按 Enter，就在選好的資料夾開一個新對話。' };
-  const all = phoneWide() ? [ask,
-    { at: () => tab('list'), t: '你所有的對話', s: '每個對話一行，看得到它在做事、做完了，還是在等你回應。點一下就打開。' },
-    { at: () => tab('office'), t: '辦公室', s: '每個資料夾一間。關掉的舊對話也在這裡，搜得到、接得回來。' },
-    { at: () => tab('war'), t: '戰情室', s: '這個月用了多少、花了多少，一頁看完。' },
-    { at: () => tab('more'), t: '更多', s: '收件、合作、排程、設定和外掛都收在這裡。' },
-  ] : [ask,
-    { at: () => $('list'), t: '你的對話都在左邊', s: '每個對話一行，看得到它在做事、做完了，還是在等你回應。點一下就打開。' },
-    { at: () => $('officeBtn'), t: '辦公室', s: '每個資料夾一間。關掉的舊對話也在這裡，搜得到、接得回來。' },
-    { at: () => $('schedBtn'), t: '排程', s: '到點自動做一件事，也能排到額度回來再跑。' },
-    { at: () => $('warBtn'), t: '戰情室', s: '這個月用了多少、花了多少，一頁看完。' },
-    { at: () => $('bellBtn'), t: '通知', s: '還沒處理的事都在這裡，點開就看得到是哪幾件。' },
-  ];
-  return all.filter((x) => { const e = x.at(); return e && e.getClientRects().length; });   // (a folded side column: its parts are not shown)
+// The tour (2026-12-17 redesign, from the mockup the user approved): two layers on the user's own board - no fake page,
+// no fake data. Layer 1 is 7 steps of core value; then 12 chapters, all one continuous sequence in one walking route
+// (home -> the conversation -> files/changes -> the side pages in order -> the settings), the same page finished before
+// moving on. Every step switches the board itself to the page it talks about (the user's own conversation, war room,
+// inbox, settings...) and lights the real element there; when that element is not on their board right now (no denied
+// step waiting, no table in this reply), the nearest real place is lit and the card says so plainly. The catalog is a
+// page in the main area (the side column stays), reached from 新手導覽 in the side / 更多, or after skipping layer 1.
+// 上一步/下一步 stay on one row across chapters, disabled only at the two ends of the whole sequence. Esc: layer 1
+// closes (with the hint bar), a chapter goes back to the catalog. Shown by itself once, to a newcomer on the home page.
+const TOUR_SEEN = 'sb.tour', TOUR_CH_SEEN = 'sb.tourChapters';
+let tour = null, tourWait = 0, tourDone = false, tourNav = false, tourNavUntil = 0, tourGoSeq = 0;   // the tour open: { place, end }; a start waiting; ended on this page; the tour itself is switching pages (setPlace must not end it - tourNav for the press itself, tourNavUntil for what that switch finishes asynchronously: a collaboration opened after its list loads, a thread after its rows; review 2026-12-17: jumping to step 44 closed the tour)
+const tourNavWrap = (fn) => { tourNav = true; tourNavUntil = Date.now() + 6000; try { return fn(); } finally { tourNav = false; } };
+const tourSeenCh = () => { try { return new Set(JSON.parse(localStorage.getItem(TOUR_CH_SEEN) || '[]')); } catch (e) { return new Set(); } };
+const tourMarkCh = (id) => { try { const s = tourSeenCh(); s.add(id); localStorage.setItem(TOUR_CH_SEEN, JSON.stringify([...s])); } catch (e) {} };
+// [target, page, peek, title, body, where] - the words are the approved mockup's, checked against the real board.
+const TOUR_LAYER1=[
+["list", "home", "", "整台電腦的對話，都在這一頁", "不用再一個一個終端機視窗翻。所有對話排在左邊，圓點一眼看出誰在等你、誰在跑、誰做完了，點開就能接著做。", "左欄清單 · 想深入看「辦公室與舊對話」"],
+["term", "home", "", "終端機開的對話，也能搬進來看", "在終端機開的對話這裡看得到：可以先唯讀看它在做什麼、把它切到最前，或整段搬到看板接著聊；看板對話也能移回終端機。同一個對話不會兩邊同時跑。", "左欄 · 標著「終端機」的那列"],
+["folder", "home", "", "不只 Claude，三家都能開對話", "輸入框下方那顆寫著「新對話 · Claude · 資料夾」，按下去可以選用誰開新對話：Claude、Codex 或 Copilot，Copilot 免費版也能當備援。換家的時候，你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式。", "輸入框下方那顆 · 想深入看「換一家也不丟東西」"],
+["chat-head", "chat", "", "對話本身，比終端機好讀好點", "回覆排版成頁面，不是一坨純文字：檔案路徑和連結直接點、表格能複製、程式碼有複製鈕。上面一排是「改了什麼／＋ 同資料夾開新對話／＋ 合作／釘選／結束對話／移到終端機」，下面 context 和花費一眼看得到。", "對話上方那排按鈕 · 想深入看「對話畫面」"],
+["quota", "chat", "", "額度快用完，自己接力換下一個", "把你的 Claude 帳號、Codex、Copilot 排成一條佇列。快用完時看板會先提醒你，你點頭才準備切換，不會偷偷換掉。", "左下額度卡 · 想深入看「帳號與接力」"],
+["war-kpi", "war", "", "用量花在哪，戰情室一頁看清", "這個月用了多少、換算成 API 費用是多少、哪個專案和模型用最多，還有每個帳號各用了多少，都在戰情室。", "「戰情室」頁最上面 · 想深入看「戰情室」"],
+["inbox-rows", "inbox", "", "信和訊息，先收進「收件」判讀", "Gmail、Slack、Teams 收到的訊息，看板先判讀哪些要你處理、分派標上資料夾；要處理時你自己按「帶整封信開新對話」，信引用在輸入框上方，不會自動送出。這個入口預設關，開啟後才出現在左欄。", "收件頁的訊息清單（入口開啟後才出現在左欄）· 想深入看「收件」"]];
+const TOUR_CHAPTERS=[
+["chat", "對話畫面", "路徑連結直接點、表格能複製、輸入框也能暫存貼圖", "約 2 分半鐘",[
+["chat-msg", "chat", "", "回覆排版成頁面，不是純文字", "標題、清單、粗體、引用、程式碼都照 markdown 排好，程式碼還上色、右上角有「複製這段」。框選一段文字，會跳出「引用回覆」，把那段放進輸入框上方再回它；在選取的文字上按右鍵直接複製。", "對話裡的回覆"],
+["chat-path", "chat", "", "路徑和連結，自動變成可點的", "回覆裡提到的檔案路徑和網址，看板會自動變成可點：檔案點開就在旁邊預覽，資料夾點開進去看，路徑後面帶行號還會跳到那一行。不用自己複製路徑去檔案總管找。", "回覆裡底線的那顆路徑"],
+["chat-table", "chat", "", "表格排好，還能整張複製走", "回覆裡的表格會排成真正的表格，不用在終端機裡數直線。滑鼠移到表格上會出現「複製表格」，複製成乾淨的表格，直接貼進 Teams、Outlook、Word、Excel。", "回覆裡的表格"],
+["chat-info", "chat", "", "context 和花費，一眼看得到", "標題下面這一列：ID（按了複製這個 session 的名字與 ID）、花費（照官方牌價換算的等值金額）、用量、模型（按「模型」可以換，下一則訊息起生效）、context 用了幾 %、壓縮幾次、訊息幾則。快滿了不用猜。", "標題下面那一列數字"],
+["chat-next", "chat", "", "做完一輪，下一步按鈕自己出現", "這輪改了檔案，下面就會出現「下一步」：commit、對抗審查、跑 QA；做了文件有「寫交付訊息」，還有沒做完的事有「交給 goal2 做完」。按下去就送出對應指令，不用自己打。", "回覆下面的「下一步」"],
+["chat-jump", "chat", "", "長對話，捲動定位不用拉捲軸", "右下角這排：↑ 最舊、↑ 我上一則、↓ 我下一則、↓ 最新，只出現從現在位置跳得到的那幾顆。往上捲會自動載入更早的對話，不用按任何按鈕。", "對話右下角"],
+["chat-input", "chat", "", "輸入框：暫存、指令、貼截圖拖檔案", "打到一半想先說別的，按 Ctrl+S 把框裡的收起來（上面會出現「已暫存」），再按一次拿回來。打「/」會跳出這個資料夾能用的指令清單，選了就填進去。截圖直接 Ctrl+V 貼上，圖檔、檔案拖進來也可以；左邊的＋是「加入圖片、檔案或指令」。", "對話下面的輸入框"],
+["chat-ask", "chat", "", "它在跑也能插話，有問題它會出表單", "它執行到一半，你照樣可以送訊息：輸入框會寫「Claude 正在執行。現在送出，它做完手上這個動作就會讀到」，不用等這一輪結束。它需要你決定時，會跳出這種提問卡：選一個、或在「其他（自己寫）」自己寫，按「送出回答」；不想答按「不回答」，它會照實知道你跳過了。", "對話裡的提問卡"]]],
+["auth", "授權不用一直點", "授權卡、被擋提示、記住你的決定", "約 90 秒",[
+["auth-card", "chat", "", "被擋下來的步驟，會跳這張卡", "auto 模式擋下某一步時，對話裡會出現這張卡：寫清楚擋了什麼、為什麼，你授權了它才會照做。", "對話裡的授權卡"],
+["auth-btns", "chat", "", "本次授權，還是永久授權", "「本次授權」只放行這一次，下次同樣的動作還會再問。「永久授權」記住之後，看板開的對話遇到同樣的動作就不再被擋；要改或刪掉到設定的「記住的授權」。", "授權卡的兩個按鈕"],
+["denied-bar", "chat", "", "輸入框上方也會提醒你", "有步驟被擋下、等你授權時，輸入框上方會出現這條：「查看」捲到被擋的那一步，也可以直接在這裡按永久授權或本次授權，不用先捲回去找卡。", "輸入框上方的提示條"],
+["bell", "chat", "", "不在畫面前也收得到", "等你授權、做完、額度快到，通知鈴鐺都會記下來，點開就能跳回那個對話處理。", "左欄上方的鈴鐺"]]],
+["files", "檔案預覽與開啟", "圖片、PDF、Office 直接看，影片用預設程式開", "約 1 分鐘",[
+["peek-body", "chat", "file-md", "檔案不用下載就能看", "對話裡提到的檔案點開，右邊就打開預覽：圖片、PDF、Office 直接看，文字檔排版好給你讀，不用另外存下來找程式開。", "對話右邊的檔案預覽"],
+["peek-acts", "chat", "file-mp4", "不能預覽的，用預設程式開啟", "像 MP4 這種不能在這裡播的，一顆按鈕就能用你電腦的預設程式打開，不用先去檔案總管翻。", "預覽上方的按鈕"],
+["peek-acts", "chat", "file-mp4", "也能直接在檔案總管找到它", "想看檔案本人在哪，按「在檔案總管顯示」，會直接開到它所在的位置並選好。", "預覽上方的按鈕"]]],
+["changes", "改了什麼與外掛", "沒 commit 的改動、goal2 交辦、harness 健檢", "約 3 分鐘",[
+["chg-git", "chat", "changes", "「改了什麼」：沒 commit 的也看得到", "在對話上方按「改了什麼」，右邊打開面板，有三頁：這個 session 改的、回覆裡的連結、資料夾裡未提交的。最後一頁列的是這個資料夾所在的 git 倉庫目前還沒 commit 的全部變更，不分是哪個 session 改的，也包含你自己改的。點檔案展開看每一行改了什麼。", "對話右邊「改了什麼」面板"],
+["chg-ask", "chat", "changes", "框選幾行，請它就改那幾行", "在變更裡框選一段，下面會出現輸入框，寫一句要怎麼改（例如「這段改回原本的寫法」），按「送給這個對話」就送回原對話，它正在做事也會在這一輪中途讀到。改完按上面的「重新讀取」看新的變更。", "變更裡框選的那幾行"],
+["panel-fit", "office", "fit", "外掛分析：這個專案該裝哪些", "辦公室每個房間有「外掛分析」：它讀這個專案的 CLAUDE.md、README 和檔案類型，從你的 plugin 庫和推薦清單挑適合的，建議裝哪些、勾選後按「套用」才裝。清單裡沒有想要的，在追問裡許願，「找外掛」會到外面的 skill 庫幫你找。", "辦公室房間按「外掛分析」打開的右邊面板"],
+["panel-claudemd", "office", "claudemd", "「Claude 怎麼做事」：規則、口吻、語言", "每個專案和全域都有「Claude 怎麼做事」：它會載入的 CLAUDE.md 和規則列在這裡，每份都檢查過（行數、壞掉的引用、重複的句子），也能按「綜合評估」請 Claude 讀過提建議。口吻和回答語言只能在全域那頁改（寫進你的全域設定，新開的對話用新的）；專案頁只顯示這個專案實際生效的值和它從哪來，專案自己有指定時會蓋過你的全域設定，在專案頁改不了。", "右邊「Claude 怎麼做事」面板（改口吻、語言到全域那頁）"],
+["goal-form", "plugins", "", "goal2：交辦一件跑到完成為止的事", "「外掛」頁不在左欄，從設定裡「外掛自動處理」那段按「看各外掛的狀態」進去，裡面有 goal2：填資料夾、要它做什麼、完成條件（做到什麼程度算完成，最好能檢查），按「現在交辦」它就在背景跑到條件達成；也可以「排到之後（額度重置後、每天…）」。跑的進度和結果都在這一頁看得到。", "設定 →「看各外掛的狀態」→ goal2"],
+["harness-card", "plugins", "", "harness：健檢、流程圖、待核可", "裝了 harness 的專案在這裡列出來：上次健檢什麼時候、該不該健檢了。點進去可以「現在跑健檢」或「排定期健檢」，看「流程圖」知道這個專案的 harness 怎麼跑；它建議改的規則會列在「等你核可的學習項目」，你勾選後按「核可」或「駁回」，不會自己改。", "設定 →「看各外掛的狀態」→ harness"]]],
+["war", "戰情室", "每月用量、API 等值費用、各專案／模型／帳號", "約 2 分鐘",[
+["war-kpi", "war", "", "這個月用了多少，一頁看完", "戰情室最上面是「每月用量與 API 等值費用」：這台電腦所有 session 都算，含已關閉的與子代理。API 等值費用是照官方 API 牌價換算的，不是你訂閱方案實際被收的錢；旁邊有總 tokens、每天平均、照這個速度到月底。想控制的話按「設定預算」，費用到門檻看板會跳通知。", "戰情室最上面"],
+["war-bars", "war", "", "每天一根長條，點兩根選區間", "中間是每天的費用長條。滑鼠停在長條上看每天的數字和摘要；點兩根長條選起訖（或拖曳），下面就只算那幾天，選了哪幾天、花多少、佔本月幾 % 都寫在長條下面。下方有點的是已經有摘要的日子。", "戰情室中間的長條圖"],
+["war-tables", "war", "", "花在哪：各專案、各模型都拆得出來", "下面用分頁拆：各模型、各專案（session 啟動的資料夾）、各角色（誰做的）、各 session。點欄位名稱可以排序。整份數字也能按上面的「匯出 CSV」存成檔案，用 Excel 開；數字舊了按「重新計算」。", "長條圖下面的明細分頁"],
+["war-accts", "war", "", "每一家、每個帳號用了多少", "戰情室最上面是分家用量卡片：Claude、Codex、Copilot 這個月有用量的各一張，寫 tokens 和呼叫或回合數（Copilot 另寫點數和高階模型請求），按哪一張下面整頁就看哪一家，三家不加總；用量是 0 的不出現，只剩一家有用量時整排卡片都不出現。佇列裡有兩個以上帳號時，下面還有「帳號（佇列順序）」照佇列順序列出每個帳號現在的額度、這個月的費用和 tokens。分不出來的會寫「未知」，不會假裝是 0。", "戰情室最上面的用量卡片"]]],
+["office", "辦公室與舊對話", "每個資料夾一間，舊對話搜得到、關機後開得回來", "約 90 秒",[
+["office-search", "office", "", "舊對話搜得到", "進「辦公室」，上面的搜尋框寫著「搜尋標題、資料夾、說過的話」：記得關鍵字就搜得到以前的對話，開著的、沒開著的一起找，搜到點開就能接著聊。", "辦公室上面的搜尋框"],
+["office-rooms", "office", "", "每個資料夾，就是一間辦公室", "辦公室裡每個資料夾一間：開著的對話在忙什麼、要你做什麼，沒開著的可以接回來。上面還能照狀態篩：等你回應、執行中、做完了、閒置。", "辦公室的房間與狀態篩選"],
+["office-restore", "office", "", "關機後，session 開得回來", "開著的終端機 session 預設都是「常駐」：關機或重開機後，辦公室最上面會列出「上次看板停止時還開著的終端機 session」，勾選要還原的按「還原」，各開回一個終端機視窗、對話從原本的地方接續；做到一半被打斷的可以自動請它接著做完。設定裡還能開「登入 Windows 時自動啟動看板」和「看板啟動時自動把常駐的 session 開回終端機」，兩個都開就是重開機後全部自己回來。", "辦公室最上面的還原清單"],
+["folder", "home", "", "開新對話先選資料夾", "輸入框下方那顆寫著「新對話 · Claude · 資料夾」，按下去選好資料夾（也能選用誰開），對話就開在對的專案裡，之後找起來、分派都對得上。", "輸入框下方那顆"]]],
+["inbox", "收件", "Gmail／Slack／Teams 收到的訊息，分派到資料夾", "約 90 秒",[
+["inbox", "inbox", "", "三個地方的訊息，收在同一處", "Gmail、Slack、Teams 收到的訊息會抓進看板的「收件」，先判讀哪些要你處理（要你做／等你回／知會／雜訊），不用三個程式來回切。這個入口預設關：到設定 →「收件」打開「使用收件」後，左欄才會出現「收件」；沒開時左邊不顯示，也不會抓任何信件或訊息。", "收件頁「每天上班統整」"],
+["inbox-rows", "inbox", "", "分派只是標上資料夾", "路由比對到、或你自己指定資料夾，只是把這串訊息標成那個資料夾的事，不會自己開對話，也不會送出任何東西。判讀和分派都不會跳通知——左欄「收件」那列會寫幾件要你處理，要看就自己進來，看有效／無效／已完成那幾頁。", "收件頁清單裡標的資料夾"],
+["thread-open", "thread", "", "要處理，自己按「帶整封信開新對話」", "點進一串訊息，按「帶整封信開新對話」（Slack／Teams 是先點選訊息，再按「帶選取的 N 則開新對話」），才會在分派的資料夾開新對話。信的內容引用在輸入框上方，不會自動送出——寫下你要它做的事，再自己送出。", "點進一串訊息後，上方的按鈕"],
+["thread-done", "thread", "", "做完標成完成，沒有另外的總覽", "處理完回到這串按「標成完成」；對方再傳新訊息，它會自己回到未完成。開出來的對話就是一般對話，回到左欄跟其他對話排在一起看狀態；收件本身沒有另外的進度總覽，也不會因為有新訊息跳通知吵你。", "這串訊息上方的「標成完成」"]]],
+["schedule", "排程與合作", "到點自動做、多個對話一起完成目標", "約 2 分鐘",[
+["sched-list", "sched", "", "排程：到點它自己做", "按右上「＋ 新增排程」把事情排好時間，到點看板會自動開對話去做，做完通知你。半夜跑、早上看結果也可以。", "排程頁的清單"],
+["sched-row-quota", "sched", "", "額度用完，就排到重置後", "事情可以排到之後做：額度重置後、或每天固定時間，不用你守著等額度回來。", "排程頁裡那一筆"],
+["coop-form", "coop", "", "合作：多個對話一起做一件事", "在「開一個合作」寫共同目標、選成員，大目標就拆給幾個對話同時進行，各做各的部份，最後彙整，不用一個對話慢慢啃。", "合作頁「開一個合作」"],
+["coop-msgs", "coopOne", "", "對話之間可以傳話", "合作中的對話能互相傳訊息交代進度，你在旁邊看得到誰跟誰說了什麼，隨時插手。", "合作頁「它們之間的訊息」"],
+["list", "home", "", "誰在忙，一眼看清", "合作跑起來之後，左欄圓點就是你的總覽：誰在跑、誰在等你、誰做完了。", "左欄清單"]]],
+["relay", "帳號與接力", "多帳號排成佇列，額度用完順順換下一個", "約 2 分鐘",[
+["quota", "home", "", "先看現在用的是哪個帳號", "左下這張卡是目前帳號和額度。條子只看速度：用量超過時間比例變橘，超過 20 點變紅；期間前 10% 有寬限，用到 100% 一律紅。", "左下額度卡"],
+["queue", "home", "", "接力佇列自己組", "在設定裡把帳號排好順序：先用完第一個，再換第二個，Codex 和 Copilot 也能排進來。額度卡第一列右邊的小圓點就是目前排到哪一個，旁邊的 ⇄ 按下去可以看整條佇列、手動切換；手動切只是換目前位置，不會交接對話。", "額度卡第一列右邊的小圓點和 ⇄"],
+["toast", "home", "", "快用完會先問你，不會偷偷換", "額度到門檻（預設 98%）時，畫面上方會跳出這個提醒。佇列後面沒有可用的來源，就不會跳，不吵你。", "額度到門檻時畫面上方的深色提醒"],
+["toast", "home", "", "你點頭，才先壓縮或交接準備", "下一個是同家的帳號，按「確認，先壓縮」後看板趁舊帳號還有額度，先把進行中的對話壓縮好，換過去才接得順；下一個是另一家（Codex／Copilot），按鈕會寫「確認，先交接」，先寫交接摘要、開接續對話，原對話保留並標記已交接。按「稍後」就這輪不再提醒；你沒確認，就算到 100% 也不會自動切。", "提醒裡的兩個按鈕（現在亮的是左下額度卡）"],
+["input", "home", "", "下一句話，才真的換過去", "同家切換不用重開對話：你下一次送出訊息，就自動用新帳號送，沒在用的對話不會被白白重建。跨家交接的，接續對話已經開好，摘要在裡面，直接接著聊。", "首頁輸入框"]]],
+["portable", "換一家也不丟東西", "切到 Codex／Copilot，你的裝備跟著過去", "約 90 秒",[
+["folder", "home", "", "新對話先選要用哪一家", "按輸入框下方那顆「新對話 · Claude · 資料夾」，在「用誰開新對話」裡選 Claude、Codex 或 Copilot。Copilot 免費版可以當額度用完時的備援，不用另外付費才接得上。", "輸入框下方那顆"],
+["acct-portable", "settings", "", "你的裝備會轉成對方的格式", "agents、commands、hooks 和 CLAUDE.md，換家的時候會轉成對方看得懂的格式放好，不用在另一家重新養一套。", "設定 →「帳號」"],
+["acct-hooks", "settings", "", "手寫的設定檔，交給 AI 自主整合", "如果你自己手寫過對方的設定檔，看板不會整份蓋掉或跳過，而是切換當下由 AI 把兩邊整合好。", "設定 →「帳號」的「轉過去的 hooks」"],
+["input", "home", "", "交接只在確認接力跨家時發生", "交接只走額度提醒那條路：目前帳號快用完、提醒跳出來，你按「確認，先交接」接力到另一家時，看板才會寫交接摘要、開接續對話，原對話保留並標記已交接，不用你重講一次。自己按額度卡的 ⇄ 手動切，只是換佇列目前位置（新對話預設用它），不會交接，也不會重啟對話。", "首頁輸入框"]]],
+["voice", "語音輸入", "輸入框能用講的，主輸入框更正還會學詞庫", "約 1 分鐘",[
+["mic", "home", "", "每個輸入框都有麥克風", "不想打字就按麥克風用講的，講完自動變文字填進輸入框，確認沒問題再送出。", "輸入框右邊的麥克風"],
+["voice-sec", "settings", "", "三種辨識方式自己選", "三種方式自己選：瀏覽器內建（邊聽邊出字）、這台電腦的 Whisper（聲音不離開這台電腦）、OpenAI 轉錄。在設定裡切換，挑你順手的。", "設定 →「語音輸入」"],
+["voice-vocab", "settings", "", "講錯的字，它會學起來", "在主輸入框把辨識錯的字改對，看板會記進詞庫，下次同樣的詞就辨識得準。其他輸入框的麥克風不學詞庫。", "設定 →「語音輸入」的詞庫"]]],
+["watch", "不用一直盯著", "通知、卡住提醒、自動接著做、LINE 與手機", "約 2 分鐘",[
+["notify-top", "settings", "", "做完或等你，桌面和手機都會通知", "設定裡開「session 做完或等你時跳通知」，終端機開的 session 和看板裡的對話，做完一輪或需要你核准時就跳 Windows 通知，點通知切到那個 session。手機通知只在你離開電腦時推：有對話在等你、而這台電腦已經一段時間沒人碰鍵盤滑鼠，才通知手機，你在用電腦時不吵你。", "設定裡的通知開關"],
+["notify-auto", "settings", "", "卡住、額度、錯誤，它自己處理", "「停住的 session 自動處理」裡有這幾個開關：卡住時通知我（顯示執行中卻很久沒動靜，只通知、不中斷）；額度回來後，自動請它接著做（額度重置後自動把沒做完的做完）；被 API 的暫時性錯誤中斷時，自動再試一次（伺服器過載、5xx 這類，兩分鐘後請它接著做）。後面兩個預設都是關的，要自己到設定打開才會自動做；沒開的話，額度用完或被錯誤中斷只通知你。", "設定 →「停住的 session 自動處理」"],
+["notify-machine", "settings", "", "電腦快被吃滿，也會示警", "「電腦負載示警」盯著整台電腦的記憶體和 CPU：連續超過你設的門檻，就在頁面最上面、鈴鐺和桌面通知你，並查出誰用最多，按「看誰用最多」就看到是哪個程序。降下來它自己收掉，不用你一直開工作管理員。", "設定 →「電腦負載示警」"],
+["remote-sec", "settings", "", "手機連進來：用 Tailscale 開", "設定裡的「從另一台電腦操作」：打開「允許從 Tailscale 連進來」，只有你 Tailscale 帳號裡的裝置連得進來，連線全程加密。手機裝 Tailscale、用同一個帳號登入，再用「手機用這個網址」那個網址開看板、加入主畫面，就能收通知、用麥克風，離開電腦也接得上。", "設定 →「從另一台電腦操作」"],
+["line-digest", "inbox", "", "LINE 小秘書與每天上班統整", "連上 LINE 後，你在 LINE 裡交代的事，小秘書會替你開對話去做，做完在 LINE 告訴你。「每天上班統整」在收件頁開關：上班時用 LINE 告訴你今天要做什麼、還有什麼沒做，送之前先核對你做了沒（預設週一到週五 09:30），也能按「現在送一次」。", "收件頁「每天上班統整」（收件開啟後才有）"]]]];
+const tourSegs = () => [TOUR_LAYER1, ...TOUR_CHAPTERS.map((c) => c[4])];
+const TOUR_PAGE_LABEL = { home: '首頁', chat: '對話畫面', war: '戰情室', office: '辦公室', inbox: '收件', thread: '收件裡的一串訊息', sched: '排程', coop: '合作', coopOne: '合作裡面', plugins: '外掛頁', settings: '設定' };
+const TOUR_PEEK_LABEL = { 'file-md': '檔案預覽', 'file-mp4': '檔案預覽', changes: '「改了什麼」面板', fit: '外掛分析面板', claudemd: '「Claude 怎麼做事」面板' };
+// the small line before a move: what the next press does, when it changes page/panel/chapter (mockup nextHint)
+function tourNextHint(cur, next, nextChapter) {
+  if (!next) return '';
+  const cp = cur[1] || 'home', np = next[1] || 'home', parts = [];
+  if (np !== cp) parts.push(np === 'home' ? '接著回首頁' : np === 'thread' ? '接著點進一串訊息' : np === 'coopOne' ? '接著點進一個合作' : '接著到' + TOUR_PAGE_LABEL[np]);
+  if (next[2] && TOUR_PEEK_LABEL[next[2]] !== TOUR_PEEK_LABEL[cur[2]]) parts.push((np !== cp ? '打開' : '接著打開') + TOUR_PEEK_LABEL[next[2]]);
+  else if (!next[2] && cur[2] && np === cp) parts.push('接著關掉' + TOUR_PEEK_LABEL[cur[2]]);
+  if (nextChapter && nextChapter !== TOUR_PAGE_LABEL[np]) parts.push('下一章「' + nextChapter + '」');
+  if (!parts.length) return '';
+  if (np === cp && !next[2] && !cur[2] && nextChapter) parts.push('還在' + TOUR_PAGE_LABEL[np]);
+  return '下一步：' + parts.join('，');
+}
+const tourVis = (e) => !!(e && e.isConnected && e.getClientRects().length);
+const tourQ = (sel, root) => { const e = (root || document).querySelector(sel); return tourVis(e) ? e : null; };
+const tourText = (sel, text, root) => { for (const e of (root || document).querySelectorAll(sel)) if (tourVis(e) && e.textContent.includes(text)) return e; return null; };
+// a settings section by its heading words: the heading itself, never the whole section (review 2026-12-17: steps
+// 52/56/60/61 lit 71-86% of the screen - the section is most of the settings page; the switch or heading is the place)
+function tourSection(words) { return tourText('#main h2, #main h3', words); }
+const tourSwitch = (words) => { const b = tourText('#main label.switch b', words); return b ? b.closest('label.switch') : null; };
+// a button that opens a panel, wherever it sits: shown, or folded into a ⋯ menu (a room's 外掛分析/怎麼做事, a
+// conversation's 改了什麼 on a phone). The menu's own ⋯ is what can be lit when the panel cannot be opened.
+function tourPanelBtn(words) {
+  const cs = [...document.querySelectorAll('#main button')].filter((b) => b.textContent.trim().includes(words));
+  cs.sort((a, b) => ((b.textContent.trim() === words) - (a.textContent.trim() === words)) || (tourVis(b) - tourVis(a)));
+  return cs[0] || null;
+}
+const tourPanelBtnLit = (words) => { const b = tourPanelBtn(words); if (!b) return null; if (tourVis(b)) return b; const menu = b.closest('.more-menu'); const btn = (menu && menu.parentElement && menu.parentElement.querySelector('.more-btn')) || tourQ('#main .head .more-btn'); return btn && tourVis(btn) ? btn : null; };
+// which panel is open, by its title row - never light whatever panel the last step left (review 2026-12-17)
+const tourPeekName = () => $('peek').hidden ? '' : $('peekName').textContent;
+const TOUR_MEDIA_EXT = ['mp4','m4v','mov','mkv','webm','avi','wmv','mpg','mpeg','mp3','m4a','wav','flac','aac','ogg','opus','wma','zip','7z','rar','tar','gz','tgz','bz2','xz','ttf','otf','woff','woff2','epub','mobi'];
+const TOUR_VIEW_EXT = ['md','markdown','txt','log','json','jsonl','csv','tsv','xml','yml','yaml','toml','ini','png','jpg','jpeg','gif','webp','bmp','ico','pdf','doc','docx','xls','xlsx','ppt','pptx','js','mjs','cjs','ts','tsx','jsx','vue','css','scss','py','cs','java','go','rs','php','rb','sh','ps1','sql','html','htm'];
+const tourFileExt = (e) => { const m = /\.([A-Za-z0-9]{1,8})(?::\d+(?::\d+)?)?(?:\s|$)/.exec((e.title || '') + ' ' + e.textContent.trim() + ' '); return m ? m[1].toLowerCase() : ''; };
+const tourFileLink = (exts) => [...document.querySelectorAll('#col .fp')].find((e) => tourVis(e) && exts.includes(tourFileExt(e))) || null;
+function tourPeekIs(peek) {
+  const name = tourPeekName(); if (!name) return false;
+  if (peek === 'changes') return name.startsWith('改了什麼');
+  if (peek === 'fit') return name.startsWith('外掛分析');
+  if (peek === 'claudemd') return name.startsWith('Claude 怎麼做事');
+  const ext = (name.match(/\.([A-Za-z0-9]{1,8})$/) || [])[1];
+  if (peek === 'file-mp4') return !!ext && TOUR_MEDIA_EXT.includes(ext.toLowerCase());
+  if (peek === 'file-md') return !!ext && TOUR_VIEW_EXT.includes(ext.toLowerCase());
+  return false;
+}
+// the real element a step lights, on the page the step switched to; [element, exact] - exact false: the nearest real
+// place, because the thing itself is not on this board right now (said on the card, never faked)
+function tourTarget(step) {
+  const t = step[0], main = $('main');
+  const tab = (k) => tourQ('#tabbar [data-tab="' + k + '"]');
+  const first = (...es) => { for (const e of es) if (tourVis(e)) return e; return null; };
+  const exact = (e) => e ? [e, true] : null;
+  let r = null;
+  switch (t) {
+    case 'list': r = exact(first($('list'), tab('list'))); break;
+    case 'term': { const row = [...document.querySelectorAll('#list .item')].find((e) => tourVis(e) && e.querySelector('.by.term') && e.querySelector('.by.term').textContent === '終端機'); r = row ? [row, true] : exact(first($('list'), tab('list'))); if (r && !row) r[1] = false; break; }
+    case 'folder': r = exact(first(tourQ('.home-folder'), tourQ('.home-ask'))); break;
+    case 'input': r = exact(first(tourQ('.home-ask'), tourQ('#foot .composer'))); break;
+    case 'mic': r = exact(first(tourQ('.home-ask .micbtn'), tourQ('#foot .micbtn'), tourQ('button.micbtn.fmic:not([hidden])'))); if (!r) r = [tourQ('#homeAsk'), false]; break;
+    case 'quota': case 'queue': case 'toast': r = exact(first($('sideQuota') && tourVis($('sideQuota')) ? $('sideQuota') : null, tab('more'))); if (r && t === 'toast') r[1] = false; break;
+    case 'bell': r = exact(first($('bellBtn'), tab('more'))); break;
+    case 'chat-head': r = exact(first(tourQ('#main .head.chat'), tourQ('#main .head'))); break;
+    case 'chat-msg': r = exact(tourQ('#col .msg.assistant') || tourQ('#col')); break;
+    case 'chat-path': r = exact(tourQ('#col .fp, #col a[href]')); if (!r) r = [tourQ('#col'), false]; break;
+    case 'chat-table': r = exact(tourQ('#col .tw')); if (!r) r = [tourQ('#col'), false]; break;
+    case 'chat-info': r = exact(tourQ('#info')); break;
+    case 'chat-next': r = exact(tourQ('#col .nextbar')); if (!r) r = [first(tourQ('#foot'), tourQ('#col')), false]; break;
+    case 'chat-jump': r = exact(tourQ('#main .jump')); if (!r) r = [tourQ('#col'), false]; break;
+    case 'chat-input': r = exact(first(tourQ('#foot .composer'), tourQ('#foot'))); break;
+    case 'chat-ask': r = exact(tourQ('#col .card.ask')); if (!r) r = [first(tourQ('#foot'), tourQ('#col')), false]; break;
+    case 'auth-card': r = exact(tourQ('#col .card.denied, #col .card.perm:not(.ask)')); if (!r) r = [tourQ('#col'), false]; break;
+    case 'auth-btns': { const c = tourQ('#col .card.denied, #col .card.perm:not(.ask)'); r = c ? [c, true] : [tourQ('#col'), false]; break; }
+    case 'denied-bar': r = exact(tourQ('#deniedBar:not([hidden])')); if (!r) r = [first(tourQ('#foot'), tourQ('#col')), false]; break;
+    case 'peek-body': r = tourPeekIs('file-md') ? exact(tourQ('#peekBody')) : [tourFileLink(TOUR_VIEW_EXT) || tourQ('#col .msg.assistant') || tourQ('#col'), false, '這個對話裡沒有能預覽的檔案連結，亮的是它會出現的位置附近。']; break;
+    case 'peek-acts': r = tourPeekIs('file-mp4') ? exact(tourQ('#peek .peek-head')) : [tourFileLink(TOUR_MEDIA_EXT) || tourQ('#col .msg.assistant') || tourQ('#col'), false, '這個對話裡沒有 MP4 這種不能預覽的檔案連結，不拿別的檔案充數；亮的是它會出現的位置附近。']; break;
+    case 'chg-git': case 'chg-ask': r = tourPeekIs('changes') ? exact(tourQ('#peekBody')) : [tourPanelBtnLit('改了什麼') || tourQ('#main .head.chat') || tourQ('#col'), false, '「改了什麼」面板現在沒打開，亮的是打開它的按鈕（手機上收在對話上方的 ⋯ 裡）。']; break;
+    case 'panel-fit': r = tourPeekIs('fit') ? exact(tourQ('#peekBody')) : [tourPanelBtnLit('外掛分析') || tourQ('#ofGrid .room') || main, false, '外掛分析面板現在沒打開，亮的是打開它的按鈕（房間的 ⋯ 裡）。']; break;
+    case 'panel-claudemd': r = tourPeekIs('claudemd') ? exact(tourQ('#peekBody')) : [tourPanelBtnLit('怎麼做事') || tourQ('#ofGrid .room') || main, false, '「Claude 怎麼做事」面板現在沒打開，亮的是打開它的按鈕（房間的 ⋯ 裡）。']; break;
+    case 'goal-form': r = exact(tourText('#main .pl-card .pl-h b', 'goal2')); if (r) r[0] = r[0].closest('.pl-card'); if (!r) r = [main, false]; break;
+    case 'harness-card': r = exact(tourText('#main .pl-card .pl-h b', 'harness')); if (r) r[0] = r[0].closest('.pl-card'); if (!r) r = [main, false]; break;
+    case 'war-kpi': r = exact(tourQ('#month .pulse')); if (!r) r = [main, false]; break;
+    case 'war-bars': r = exact(tourQ('#month .mchart')); if (!r) r = [main, false]; break;
+    case 'war-tables': r = exact(tourQ('#month .mtabs-wrap')); if (!r) r = [main, false]; break;
+    case 'war-accts': r = exact(tourQ('#month .wprovs')); if (!r) { const near = first(tourQ('#month .mtable.accts'), tourQ('#month .pulse')); r = near ? [near, false, '現在最上面沒有分家用量卡片（只剩一家有用量時整排不出現），亮的是用量數字的位置附近。'] : [main, false]; } break;
+    case 'office-search': r = exact(tourQ('#ofSearch')); break;
+    case 'office-rooms': r = exact(first(tourQ('#ofGrid .room'), tourQ('#ofGrid'))); if (!r) r = [main, false]; break;
+    case 'office-restore': r = exact(tourQ('#main .of-restore')); if (!r) r = [first(tourQ('#main .of-sticky'), main), false]; break;
+    case 'inbox': r = exact(first(tourQ('#main .dg-row'), tourQ('#inboxBox'), tourQ('#main .pane'))); if (r && !tourQ('#main .dg-row')) r[1] = false; break;
+    case 'inbox-rows': r = exact(tourQ('#thrRows .thr')); if (!r) r = [main, false]; break;
+    case 'thread-open': r = exact(tourText('#main .tb-row button', '開新對話')); if (!r) r = [main, false]; break;
+    case 'thread-done': r = exact(tourText('#main .tb-row button', '標成完成')); if (!r) r = [main, false]; break;
+    case 'sched-list': r = exact(first(tourQ('#main .sc-row'), tourQ('#main .pane'))); break;
+    case 'sched-row-quota': r = exact(tourText('#main .sc-row', '額度')); if (!r) r = [main, false]; break;
+    case 'coop-form': r = exact(tourQ('#main .collab-new')); if (!r) r = [main, false]; break;
+    case 'coop-msgs': r = exact(first(tourText('#main h2', '它們之間的訊息'), tourQ('#main .collab-msg'))); if (!r) r = [main, false]; break;
+    case 'acct-portable': r = exact(first(tourText('#main .acct-more summary', '接力、換家和權限怎麼運作'), tourSection('帳號'))); break;
+    case 'acct-hooks': r = exact(tourText('#main label.switch b', '轉過去的 hooks')); if (r) r[0] = r[0].closest('label.switch'); if (!r) r = [tourSection('帳號') || main, false]; if (!r) r = [main, false]; break;
+    case 'voice-sec': r = exact(first(tourQ('#main select[aria-label="語音辨識"]'), tourSection('語音輸入'))); break;
+    case 'voice-vocab': r = exact(tourText('#main h3', '詞庫')); if (!r) r = [tourSection('語音輸入') || main, false]; if (!r) r = [main, false]; break;
+    case 'notify-top': r = exact(tourText('#main label.switch b', '做完或等你時跳通知')); if (r) r[0] = r[0].closest('label.switch'); if (!r) r = [tourSection('通知') || main, false]; break;
+    case 'notify-auto': r = exact(first(tourSwitch('卡住時通知我'), tourSection('停住的 session 自動處理'))); if (!r) r = [main, false]; break;
+    case 'notify-machine': r = exact(first(tourSwitch('記憶體或 CPU 太高時通知我'), tourSection('電腦負載示警'))); if (!r) r = [main, false]; break;
+    case 'remote-sec': r = exact(first(tourSwitch('允許從 Tailscale 連進來'), tourSection('從另一台電腦操作'))); if (!r) r = [main, false]; break;
+    case 'line-digest': r = exact(tourQ('#main .dg-row')); if (!r) r = [main, false]; break;
+    default: r = [main, false];
+  }
+  if (!r || !tourVis(r[0])) r = [tourQ('#main .head') || tourQ('#main h2') || main, false];
+  // a whole page is not a place: when the fallback is #main/#col itself, light its heading or first row instead
+  if ((r[0] === main || r[0].id === 'col') && r[0].getBoundingClientRect().height > innerHeight * 0.7) {
+    const near = tourQ('#main .head, #main h2, #col .msg.assistant, #main .pane > .lead, #main .pane > *', r[0] === main ? document : r[0]);
+    if (near && near !== r[0]) r = [near, false, r[2]];
+  }
+  return r;
+}
+// switch the board itself to the step's page (the user's own pages and conversation), opening the real panel when the
+// step is about one. Panels that need something the user may not have (a file link in this reply) are left closed and
+// the card says the thing is not here right now - nothing is invented to stand in for it.
+function tourGo(step) {
+  const page = step[1] || 'home', peek = step[2], mine = ++tourGoSeq;
+  const alive = () => !!tour && mine === tourGoSeq;
+  tourNavWrap(() => {
+    if (page === 'home') { if (view !== 'home') drawHomeDaily(); }
+    else if (page === 'chat') {
+      const mineS = sessions.filter((x) => !x.hidden && !x.headless);
+      const pick = mineS.find((x) => x.sessionId === active) || mineS.find((x) => x.owner === 'board') || mineS[0];
+      // peek: opening it for the tour does not mark it seen (review 2026-12-17: the tour cleared 「做完了，來看」)
+      if (pick && active !== pick.sessionId) openChat(pick.sessionId, null, { peek: true });
+      else if (!pick && view !== 'home') drawHomeDaily();
+    }
+    else if (page === 'war') { if (view !== 'war') drawWar(); }
+    else if (page === 'office') { if (view !== 'office') drawOffice(); }
+    else if (page === 'inbox') { if (view !== 'inbox' || inboxOpen) drawInbox(); }
+    else if (page === 'thread') { if (view !== 'inbox') drawInbox(); }
+    else if (page === 'sched') { if (view !== 'sched') drawSched(); }
+    else if (page === 'coop') { if (view !== 'collab' || !document.querySelector('.collab-new')) drawCollab(null, true); }
+    else if (page === 'coopOne') { if (view !== 'collab') drawCollab(); }
+    else if (page === 'plugins') { if (view !== 'plugins') drawPlugins(); }
+    else if (page === 'settings') { if (view !== 'settings') drawSettings(); }
+  });
+  // pages whose inside loads after the switch (a thread's rows, a collaboration's list): keep trying while this
+  // step is current, each press wrapped as the tour's own move so setPlace does not end the tour (step 44/45)
+  if (page === 'thread' || page === 'coopOne') {
+    let tries = 0;
+    const go = () => {
+      if (!alive()) return;
+      tourNavWrap(() => {
+        if (page === 'thread') {
+          if (inboxOpen) return;
+          const row = tourQ('#thrRows .thr');
+          if (row && row.dataset.threadId) drawThread(row.dataset.threadId, true);   // peek: unread stays unread
+          else if (row) row.click();
+        } else {
+          if (tourText('#main h2', '它們之間的訊息')) return;
+          const it = tourQ('#main .cb-item:not(.on), #main .collab-item') || tourQ('#main .cb-item');
+          if (it) it.click();
+          else if (view === 'collab' && document.querySelector('.collab-new')) drawCollab();
+        }
+      });
+      if (tour) tour.place();
+      if (++tries < 14) setTimeout(go, 400);
+    };
+    setTimeout(go, 250);
+  }
+  // the panel this step stands in front of, opened the real way when it can be - and verified by its title, so a
+  // panel the last step left is never lit as this step's (review 2026-12-17: step 25 lit 「改了什麼」, phone 23-26
+  // lit the file preview). A button folded into a ⋯ menu is pressed through the menu. Retried while the page
+  // under it is still loading (a conversation's file links, the office rooms).
+  let peekTries = 0;
+  const pressPanel = () => {
+    if (!alive()) return;
+    if (!peek) { if (!$('peek').hidden && tour.peekOpened) { closePeek(); tour.peekOpened = false; tour.peekKind = ''; } return; }
+    if (tourPeekIs(peek)) { tour.peekOpened = true; tour.peekKind = peek; tour.place(); return; }
+    if (!$('peek').hidden) { closePeek(); tour.peekOpened = false; tour.peekKind = ''; }   // the wrong panel: gone, not lit
+    let pressed = false;
+    const pressBtn = (words) => {
+      const b = tourPanelBtn(words); if (!b) return false;
+      const menu = b.closest('.more-menu');
+      if (menu && menu.hidden) { const btn = menu.parentElement && menu.parentElement.querySelector('.more-btn'); if (btn) btn.click(); }
+      b.click(); return true;
+    };
+    if (peek === 'changes') pressed = pressBtn('改了什麼');
+    else if (peek === 'fit') pressed = pressBtn('外掛分析');
+    else if (peek === 'claudemd') pressed = pressBtn('怎麼做事');
+    else if (peek === 'file-md' || peek === 'file-mp4') {
+      const a = tourFileLink(peek === 'file-mp4' ? TOUR_MEDIA_EXT : TOUR_VIEW_EXT);
+      if (a) { a.click(); pressed = true; }
+    }
+    if (pressed && tourPeekIs(peek)) { tour.peekOpened = true; tour.peekKind = peek; }
+    tour.place();
+    if (!tourPeekIs(peek) && ++peekTries < 14) setTimeout(pressPanel, 400);
+    else if (!tourPeekIs(peek) && !$('peek').hidden) { closePeek(); tour.peekOpened = false; tour.peekKind = ''; tour.place(); }
+  };
+  setTimeout(pressPanel, 60);
 }
 function tourMaybe() {
   if (tour || tourWait || tourDone || view !== 'home' || hmVeteran()) return;
   try { if (localStorage.getItem(TOUR_SEEN)) return; } catch (e) { return; }   // (nowhere to remember it: not shown by itself)
-  tourWait = setTimeout(() => { tourWait = 0; const a = document.activeElement; if (a && a.matches('input, textarea') && a.value) return; if (!tour && view === 'home' && !active) startTour(); }, 400);   // (not over somebody already typing: the next redraw tries again)
+  tourWait = setTimeout(() => { tourWait = 0; const a = document.activeElement; if (a && a.matches('input, textarea') && a.value) return; if (!tour && view === 'home' && !active) startTour(0); }, 400);   // (not over somebody already typing: the next redraw tries again)
 }
-function startTour() {
-  if (tour || view !== 'home') return;
-  const steps = tourSteps(); if (!steps.length) return;
+// the hint bar after skipping/closing layer 1: where the rest lives, both buttons on one row
+function tourHint(msg) {
+  document.querySelectorAll('.tour-hint').forEach((e) => e.remove());
+  const bar = el('div', 'tour-hint'); bar.setAttribute('role', 'status');
+  const tx = el('span', 'tour-hint-t', msg);
+  const acts = el('span', 'tour-hint-acts');
+  const cat = el('button', 'btn primary', '看章節目錄'), again = el('button', 'btn', '重新打開導覽'), x = el('button', 'btn tour-hint-x', '×');
+  for (const b of [cat, again, x]) b.type = 'button';
+  x.setAttribute('aria-label', '關閉這個提示');
+  cat.addEventListener('click', () => { bar.remove(); drawTourCatalog(); });
+  again.addEventListener('click', () => { bar.remove(); startTour(0); });
+  x.addEventListener('click', () => bar.remove());
+  acts.append(cat, again, x); bar.append(tx, acts); document.body.append(bar);
+}
+// the catalog: a page in the main area, the side column stays (mobile: the content area, the tab bar stays)
+function drawTourCatalog() {
+  tourDone = true;   // (reaching the catalog is seeing the tour: 回看板 must not start layer 1 by itself)
+  if (tour) tour.end(true);
+  view = 'tour'; active = null; closeStream(); setPlace('tour');
+  const main = $('main'); main.textContent = '';
+  const seen = tourSeenCh();
+  const scroll = el('div', 'scroll'), pane = el('div', 'pane tour-cat');
+  pane.setAttribute('role', 'region'); pane.setAttribute('aria-label', '新手導覽章節目錄');
+  const head = el('div', 'tour-cat-head');
+  const ht = el('div', '');
+  ht.append(el('h2', '', '新手導覽'), el('p', 'lead', '先花 60 秒看懂核心，想深入再挑章節。章節照一條動線排（對話→檔案與改了什麼→左欄各頁→設定），照順序走不會跳來跳去；每章幾分鐘內走完，隨時可以回來重看。導覽走的是你自己的頁面和對話，一次亮一個真位置。'));
+  const back = el('button', 'btn', '回看板'); back.type = 'button'; back.addEventListener('click', () => drawHome());
+  head.append(ht, back);
+  const l1 = el('div', 'tour-cat-l1');
+  const l1t = el('div', ''); l1t.append(el('b', '', '60 秒看懂看板'), el('span', '', TOUR_LAYER1.length + ' 步 · 約 1 分鐘 · 第一次打開會先走這層'));
+  const l1b = el('button', 'btn primary', '重看第一層'); l1b.type = 'button'; l1b.addEventListener('click', () => startTour(0));
+  l1.append(l1t, l1b);
+  const list = el('div', 'tour-cat-list');
+  TOUR_CHAPTERS.forEach((c, i) => {
+    const done = seen.has(c[0]);
+    const row = el('button', 'tour-cat-row' + (done ? ' done' : '')); row.type = 'button';
+    row.setAttribute('aria-label', (done ? '重看' : '開始') + '「' + c[1] + '」');
+    const mid = el('span', 'tour-cat-mid'); mid.append(el('b', '', c[1]), el('span', '', c[2]));
+    const meta = el('span', 'tour-cat-meta', c[4].length + ' 步 · ' + c[3] + (done ? ' · 已看過' : ''));
+    row.append(el('span', 'tour-cat-num', done ? '✓' : String(i + 1)), mid, meta, el('span', 'btn' + (done ? '' : ' primary'), done ? '重看' : '開始'));
+    row.addEventListener('click', () => startTour(i + 1));
+    list.append(row);
+  });
+  pane.append(head, l1, list, el('p', 'hint', '已看過 ' + seen.size + ' / ' + TOUR_CHAPTERS.length + ' 章。看過的章節隨時可以重看，不用照順序。'));
+  scroll.append(pane); main.append(scroll);
+  drawList();
+}
+function startTour(seg0) {
+  if (tour) tour.end(true);
+  document.querySelectorAll('.tour-hint').forEach((e) => e.remove());
+  const segs = tourSegs();
+  let seg = seg0 || 0, idx = 0;
   const wrap = el('div', 'tour'); wrap.setAttribute('role', 'dialog'); wrap.setAttribute('aria-modal', 'true'); wrap.setAttribute('aria-labelledby', 'tourT'); wrap.setAttribute('aria-describedby', 'tourS');
-  const hole = el('div', 'tour-hole'), tip = el('div', 'tour-tip'), n = el('div', 'tour-n'), t = el('h3', 'tour-t'), d = el('p', 'tour-s'), acts = el('div', 'tour-acts');
+  const hole = el('div', 'tour-hole'), tip = el('div', 'tour-tip'), n = el('div', 'tour-n'), t = el('h3', 'tour-t'), d = el('p', 'tour-s'),
+    where = el('div', 'tour-where'), absent = el('div', 'tour-absent'), hint = el('div', 'tour-nextup'), dots = el('div', 'tour-dots'),
+    second = el('div', 'tour-second'), acts = el('div', 'tour-acts'), foot = el('div', 'tour-foot');
   t.id = 'tourT'; d.id = 'tourS'; n.setAttribute('aria-live', 'polite');
-  const skip = el('button', 'btn tour-skip', '略過'), back = el('button', 'btn', '上一步'), next = el('button', 'btn primary', '下一步');
-  for (const b of [skip, back, next]) b.type = 'button';
-  acts.append(skip, back, next); tip.append(n, t, d, acts); wrap.append(hole, tip); document.body.append(wrap);
+  const secA = el('button', 'btn'), secB = el('button', 'btn'), back = el('button', 'btn', '上一步'), next = el('button', 'btn primary', '下一步');
+  for (const b of [secA, secB, back, next]) b.type = 'button';
+  second.append(secA, secB); acts.append(back, next); foot.append(second, acts);
+  tip.append(n, t, d, where, absent, hint, dots, foot); wrap.append(hole, tip); document.body.append(wrap);
   const before = document.activeElement;
-  let at = 0;
+  let timer = 0;
   const place = () => {
-    const k = VP.rectPerCss, W = innerWidth / k, H = innerHeight / k, e = steps[at].at(), pad = 6, gap = 12;
-    const tw = Math.min(340, W - 32); tip.style.width = tw + 'px';
+    const step = segs[seg][idx];
+    const [e, exact, note] = tourTarget(step);
+    absent.hidden = exact;
+    if (!exact) absent.textContent = note || '你現在的畫面還沒有這個東西，亮的是它會出現的位置附近。';
+    const k = VP.rectPerCss, W = innerWidth / k, H = innerHeight / k, pad = 6, gap = 12;
+    tip.style.maxHeight = '';
+    const tw = Math.min(360, W - 24); tip.style.width = tw + 'px';
     const th = tip.offsetHeight;
-    if (!e || !e.getClientRects().length) { hole.hidden = true; tip.style.left = (W - tw) / 2 + 'px'; tip.style.top = Math.max(16, (H - th) / 2) + 'px'; return; }
+    if (!tourVis(e)) { hole.hidden = true; tip.style.left = (W - tw) / 2 + 'px'; tip.style.top = Math.max(16, (H - th) / 2) + 'px'; return; }
     const b = e.getBoundingClientRect(), r = { left: b.left / k - pad, top: b.top / k - pad, right: b.right / k + pad, bottom: b.bottom / k + pad };
-    r.top = Math.max(r.top, 4); r.bottom = Math.min(r.bottom, H - 4);   // (a tall list: lit as far as the screen goes)
+    r.top = Math.max(r.top, 4); r.bottom = Math.min(r.bottom, H - 4); r.left = Math.max(r.left, 4); r.right = Math.min(r.right, W - 4);
+    if (r.bottom - r.top > H * 0.62) r.bottom = r.top + H * 0.62;   // a taller-than-screen place: light its top part, the card gets the rest
     hole.hidden = false;
-    Object.assign(hole.style, { left: r.left + 'px', top: r.top + 'px', width: (r.right - r.left) + 'px', height: (r.bottom - r.top) + 'px' });
-    // under it when there is room, above it when not, beside it (a tall part, the list) when neither
+    Object.assign(hole.style, { left: r.left + 'px', top: r.top + 'px', width: Math.max(0, r.right - r.left) + 'px', height: Math.max(0, r.bottom - r.top) + 'px' });
+    if (phoneWide()) {
+      // the card never covers what it lights (review 2026-12-17: at its natural 420-495px it covered the lit
+      // place by 56-100% on 11 steps, whichever end it sat at, when the target was mid-screen): it is capped to
+      // the larger of the room above / below the lit place and its words scroll inside, buttons stuck to its
+      // foot. A lit place too tall to leave that room is lit only in its top part, so the room exists.
+      tip.style.left = '12px'; tip.style.width = (W - 24) + 'px';
+      const floorY = H - 108;   // above the tab bar
+      let above = r.top - gap - 12, below = floorY - r.bottom - gap;
+      if (Math.max(above, below) < 240 && r.bottom > floorY - gap - 240 && floorY - gap - 240 > r.top + 60) {
+        r.bottom = floorY - gap - 240;
+        hole.style.height = Math.max(0, r.bottom - r.top) + 'px';
+        below = 240;
+      }
+      if (above >= below) { tip.style.maxHeight = Math.max(140, above) + 'px'; tip.style.top = '12px'; }
+      else { tip.style.maxHeight = Math.max(140, below) + 'px'; tip.style.top = (r.bottom + gap) + 'px'; }
+      return;
+    }
     let top, left = Math.min(Math.max(16, (r.left + r.right) / 2 - tw / 2), W - tw - 16);
     if (r.bottom + gap + th <= H - 8) top = r.bottom + gap;
     else if (r.top - gap - th >= 8) top = r.top - gap - th;
     else { top = Math.min(Math.max(16, (r.top + r.bottom) / 2 - th / 2), H - th - 16); left = r.right + gap + tw <= W - 16 ? r.right + gap : Math.max(16, r.left - gap - tw); }
     tip.style.left = left + 'px'; tip.style.top = top + 'px';
   };
-  const show = (i) => {
-    at = i; const x = steps[i];
-    n.textContent = (i + 1) + ' / ' + steps.length; t.textContent = x.t; d.textContent = x.s;
-    back.hidden = i === 0; next.textContent = i === steps.length - 1 ? '開始用' : '下一步';
-    const e = x.at(); if (e) e.scrollIntoView({ block: 'nearest' });
-    place(); next.focus({ preventScroll: true });
+  const show = () => {
+    const steps = segs[seg], step = steps[idx], last = idx === steps.length - 1;
+    tourGo(step);
+    n.textContent = (seg === 0 ? '第一層 · 60 秒看懂看板' : TOUR_CHAPTERS[seg - 1][1]) + '　' + (idx + 1) + ' / ' + steps.length;
+    t.textContent = step[3]; d.textContent = step[4];
+    where.textContent = step[5] ? '位置：' + step[5] : ''; where.hidden = !step[5];
+    const nextStep = idx < steps.length - 1 ? steps[idx + 1] : (seg < segs.length - 1 ? segs[seg + 1][0] : null);
+    const nextChapter = last && seg < segs.length - 1 ? TOUR_CHAPTERS[seg][1] : null;
+    hint.textContent = tourNextHint(step, nextStep, nextChapter); hint.hidden = !hint.textContent;
+    dots.textContent = '';
+    steps.forEach((_, i) => {
+      const dot = el('button', 'tour-dot' + (i === idx ? ' cur' : '')); dot.type = 'button';
+      dot.setAttribute('aria-label', '跳到第 ' + (i + 1) + ' 步');
+      dot.addEventListener('click', () => { idx = i; show(); });
+      dots.append(dot);
+    });
+    if (seg === 0) { secA.textContent = '略過導覽'; secB.textContent = '看章節目錄'; secB.disabled = false; }
+    else { secA.textContent = '回目錄'; secB.textContent = '跳過本章'; secB.disabled = last; }
+    back.disabled = seg === 0 && idx === 0;
+    next.disabled = seg === segs.length - 1 && last;
+    if (seg > 0 && last) tourMarkCh(TOUR_CHAPTERS[seg - 1][0]);
+    // the page just switched (and may still be loading): scroll the lit element into sight, then place; keep placing
+    // while open so redraws under the tour (poll, a conversation loading) do not leave the light behind
+    let tries = 0;
+    const settle = () => {
+      if (!tour) return;
+      const [e] = tourTarget(step);
+      if (tourVis(e) && tries < 2) {
+        // on a phone, bring the lit thing to the half the card will not be in
+        const r0 = e.getBoundingClientRect(), lower = r0.top + r0.height / 2 > innerHeight / 2;
+        e.scrollIntoView({ block: phoneWide() ? (lower ? 'end' : 'start') : 'nearest' });
+      }
+      place();
+      timer = setTimeout(settle, ++tries < 8 ? 300 : 1000);   // (kept placing while open: poll redraws replace the lit element)
+    };
+    clearTimeout(timer); settle();
+    next.focus({ preventScroll: true });
   };
+  const goNext = () => {
+    const steps = segs[seg];
+    if (seg === segs.length - 1 && idx === steps.length - 1) return;
+    if (idx < steps.length - 1) idx++;
+    else { if (seg > 0) tourMarkCh(TOUR_CHAPTERS[seg - 1][0]); seg++; idx = 0; }
+    show();
+  };
+  const goPrev = () => {
+    if (seg === 0 && idx === 0) return;
+    if (idx > 0) idx--;
+    else { seg--; idx = segs[seg].length - 1; }
+    show();
+  };
+  const end = (quiet) => {
+    tourGoSeq++; tourNavUntil = 0;
+    tourDone = true; try { localStorage.setItem(TOUR_SEEN, '1'); } catch (e) {}
+    clearTimeout(timer);
+    document.removeEventListener('keydown', keys, true); removeEventListener('resize', place); removeEventListener('scroll', place, true);
+    if (tour && tour.peekOpened) closePeek();
+    wrap.remove(); tour = null;
+    if (!quiet && before && before.isConnected && before !== document.body) before.focus({ preventScroll: true });
+  };
+  const closeLayer1 = (msg) => { end(); tourNav = true; try { drawHomeDaily(); } finally { tourNav = false; } tourHint(msg); };
+  secA.addEventListener('click', () => { if (seg === 0) closeLayer1('已略過導覽。之後想看，點左欄「新手導覽」進章節目錄。'); else { end(true); drawTourCatalog(); } });
+  secB.addEventListener('click', () => { end(true); drawTourCatalog(); });
+  back.addEventListener('click', goPrev);
+  next.addEventListener('click', goNext);
   const keys = (e) => {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end(); }
-    else if (e.key === 'ArrowRight') { e.preventDefault(); next.click(); }
-    else if (e.key === 'ArrowLeft' && at > 0) { e.preventDefault(); show(at - 1); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (seg === 0) closeLayer1('已關閉導覽。之後想看，點左欄「新手導覽」進章節目錄。'); else { end(true); drawTourCatalog(); } }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); goNext(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); goPrev(); }
     else if (e.key === 'Tab') {   // (the keyboard stays in the tour while it is open)
-      const bs = [skip, back, next].filter((b) => !b.hidden), i = bs.indexOf(document.activeElement);
+      const bs = [...tip.querySelectorAll('button:not([disabled])')], i = bs.indexOf(document.activeElement);
       e.preventDefault(); bs[(i + (e.shiftKey ? bs.length - 1 : 1) + bs.length) % bs.length].focus();
     }
   };
-  const onMove = () => place();
-  const end = () => {
-    tourDone = true; try { localStorage.setItem(TOUR_SEEN, '1'); } catch (e) {}
-    document.removeEventListener('keydown', keys, true); removeEventListener('resize', onMove); removeEventListener('scroll', onMove, true);
-    wrap.remove(); tour = null;
-    if (before && before.isConnected && before !== document.body) before.focus({ preventScroll: true });
-  };
-  skip.addEventListener('click', end);
-  back.addEventListener('click', () => show(at - 1));
-  next.addEventListener('click', () => { if (at < steps.length - 1) show(at + 1); else end(); });
-  document.addEventListener('keydown', keys, true); addEventListener('resize', onMove); addEventListener('scroll', onMove, true);
-  tour = { place, end };
-  show(0);
+  document.addEventListener('keydown', keys, true); addEventListener('resize', place); addEventListener('scroll', place, true);
+  tour = { place, end, peekOpened: false, peekKind: '' };
+  show();
 }
 // The first page (asked 2026-11-28, of a list of what is installed: "what rubbish of a first page - somebody I talked into
 // using the board, with nobody to explain it to them: does it make them curious, does it lead them anywhere?"): what it
@@ -5160,7 +5573,7 @@ function drawSetup(box, items) {
 // Five (asked 2026-11-27): 戰情室, 辦公室, 新對話 in the middle (round, the main colour: the one thing the board is for),
 // 排程, 更多. 更多 is a sheet from the bottom, not a page (asked 2026-11-28: quicker to pick, and more will be added):
 // 收件 and 合作, which are work, then 設定 and 外掛, then the use bars. 辦公室 lists every conversation.
-const TAB_VIEWS = new Set(['home', 'office', 'list', 'inbox', 'settings', 'sched', 'collab', 'war', 'plugins']);
+const TAB_VIEWS = new Set(['home', 'office', 'list', 'inbox', 'settings', 'sched', 'collab', 'war', 'plugins', 'tour']);
 const ICON_TAB = {
   war: '<path d="M4 19h16"/><path d="M7 16v-5M12 16V6M17 16v-8"/>',
   office: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>',
@@ -5169,7 +5582,7 @@ const ICON_TAB = {
   collab: '<circle cx="9" cy="8" r="3"/><path d="M3 19c0-3.3 2.7-5 6-5s6 1.7 6 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14c2.6.2 4.5 1.9 4.5 4.5"/>',
   more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
 };
-const TAB_OF = { war: 'war', office: 'office', home: 'home', list: 'list', sched: 'more', collab: 'more', inbox: 'more', settings: 'more', plugins: 'more' };
+const TAB_OF = { war: 'war', office: 'office', home: 'home', list: 'list', sched: 'more', collab: 'more', inbox: 'more', settings: 'more', plugins: 'more', tour: 'more' };
 // (the side list's dot for a conversation waiting goes on 對話, where they are; 排程's on 更多 - 2026-11-30)
 const TAB_DOTS = { list: ['officeDot'], more: ['inboxDot', 'collabDot', 'schedDot'] };   // a dot on a tab while one of these says something wants you
 function syncTabbar() {
@@ -5252,7 +5665,7 @@ function openMoreSheet(btn) {
   menu.append(el('div', 'sheet-x more-g', '工作'), row('收件', $('inboxSub').textContent, yours('inboxDot'), drawInbox), row('合作', $('collabSub').textContent, yours('collabDot'), () => drawCollab()), row('排程', $('schedSub').textContent, yours('schedDot'), drawSched));
   menu.append(el('div', 'sheet-x more-g', '設定'), row('設定', '字級、外觀、通知、自動隱藏', false, drawSettings), row('外掛', $('plugSub').textContent, false, drawPlugins));
   // the tour shows itself once, to a newcomer; again from here (2026-11-30: not in the settings, asked)
-  menu.append(el('div', 'sheet-x more-g', '說明'), row('新手導覽', '一次亮一個地方，說它是做什麼的', false, () => drawHome(true)));
+  menu.append(el('div', 'sheet-x more-g', '說明'), row('新手導覽', '一次亮一個地方，說它是做什麼的', false, () => drawTourCatalog()));
   const c = moreQuota(); if (c) menu.append(c);
   const scrim = el('div', 'sheet-scrim'); scrim.setAttribute('aria-hidden', 'true');
   document.body.append(scrim, menu);
@@ -5817,16 +6230,17 @@ function drawThreadRows() {
     b.append(p);
     p.append((t.root_folder ? '→ ' + folderName(t.root_folder) : '待分派') + (t.customer ? ' · ' + t.customer + (t.system ? '／' + t.system : '') : '') + ' · ' + (t.sender || '') + ' · ' + t.messages + ' 則 · ' + (t.latest || '').replace(/\s+/g, ' '));
     b.title = (t.subject || '') + '\n' + (t.sender || '') + (t.triage_summary ? '\n判讀：' + t.triage_summary : '');
+    b.dataset.threadId = t.thread_id;
     b.addEventListener('click', () => drawThread(t.thread_id));
     rows.append(b);
   }
   if (!list.length) rows.append(el('div', 'hint', inboxQ ? '全部分頁裡都沒有符合「' + inboxQ + '」的訊息。' : inboxSource ? '沒有符合的訊息。' : inboxTab === 'done' ? '還沒有標成完成的。' : inboxTab === 'valid' ? '目前沒有要你處理的訊息。' : inboxTab === 'pending' ? '都判讀過了。' : '沒有被判成無效的訊息。'));
 }
-async function drawThread(id) {
+async function drawThread(id, peek) {   // peek: the tour showing it - not seen, unread stays
   view = 'inbox'; inboxOpen = id;
   // the list gives way to the message's own page: until it is here, the wait where it will be
   { const main = $('main'), sc = main.querySelector('.scroll'); if (sc) { const v = ldBox(); v.classList.add('ld-veil'); sc.append(v); setTimeout(() => v.remove(), 31000); } }
-  let r; try { r = await api('/api/inbox/thread?id=' + encodeURIComponent(id)); } catch (e) { r = { ok: false }; }
+  let r; try { r = await api('/api/inbox/thread?id=' + encodeURIComponent(id) + (peek ? '&peek=1' : '')); } catch (e) { r = { ok: false }; }
   if (inboxOpen !== id) return;
   if (!r.ok) { say('讀不到這串訊息', true); for (const v of document.querySelectorAll('.ld-veil')) v.remove(); return drawInbox(); }
   const t = r.data;
@@ -10176,8 +10590,8 @@ addEventListener('scroll', (e) => { if (pick.box && !(e.target instanceof Node &
 // Resolves true when it is still this opening that is on screen once its messages are in - what a caller does next in it
 // waits for that answer, not for the conversation id, which the same conversation opened again also has (review
 // 2026-11-29: A, then B, then A again while the first was still loading)
-async function openChat(sid, at) {
-  api('/api/notices/seen-session', { sessionId: sid }).catch(() => {});   // looked at: "finished, have a look" is over
+async function openChat(sid, at, opts) {
+  if (!(opts && opts.peek)) api('/api/notices/seen-session', { sessionId: sid }).catch(() => {});   // looked at: "finished, have a look" is over (not when the tour opens it to show it)
   closeStream(sid);
   // another conversation: the file preview belonged to the one left, so it closes
   if (active !== sid && !$('peek').hidden) closePeek();
@@ -13623,7 +14037,7 @@ const SEEN_PX = 24;   // (all of the newest on screen: 120 left up to its last l
 const atNewest = () => { const sc = document.querySelector('#main .scrollwrap .scroll'); return !sc || sc.scrollHeight - sc.scrollTop - sc.clientHeight <= SEEN_PX; };
 let atScreenAt = 0, seeing = false;
 function sawIt(sid) {
-  if (seeing || document.hidden || Date.now() - atScreenAt > 5000 || !atNewest()) return;
+  if (tour || seeing || document.hidden || Date.now() - atScreenAt > 5000 || !atNewest()) return;
   seeing = true;
   const done = () => { seeing = false; };
   api('/api/seen', { sessionId: sid }).then(() => poll()).then(done, done);
@@ -15863,9 +16277,9 @@ function newPageAvailable() {
   if (!pageNewer) { pageNewer = true; updateFab.draw(); }
 }
 const setPlace = (hash) => { setTimeout(syncTabbar, 0);
-  // another page than the first one: the tour (which lights the first page's parts) ends, and one waiting does not start
-  // (review 2026-11-30: the browser's back from the tour left it over the settings, holding the keyboard)
-  if (hash && hash !== 'welcome') { clearTimeout(tourWait); tourWait = 0; if (tour) tour.end(); } let at = location.hash.replace(/^#/, ""); try { at = decodeURIComponent(at); } catch (e) {} if (at !== String(hash || "")) closeBell();   // another page (not a redraw of the same one): the notices box does not stay over it
+  // a move the user makes (not the tour switching to the page a step talks about): the tour ends, and one waiting
+  // does not start (review 2026-11-30: the browser's back from the tour left it over the settings, holding the keyboard)
+  if (!tourNav && Date.now() > tourNavUntil && hash && hash !== 'welcome' && hash !== 'tour') { clearTimeout(tourWait); tourWait = 0; if (tour) tour.end(); } let at = location.hash.replace(/^#/, ""); try { at = decodeURIComponent(at); } catch (e) {} if (at !== String(hash || "")) closeBell();   // another page (not a redraw of the same one): the notices box does not stay over it
  const url = location.pathname + location.search + (hash ? '#' + hash : '');
   // another page: a new entry in the browser's history, so its back button comes back here (a redraw of the same page,
   // the first page drawn, or a page reached through the history itself: the entry is only rewritten)
@@ -15876,6 +16290,7 @@ let placeDepth = (history.state && history.state.sb) || 0, placeQuiet = true;
 // The page's ← : the page before, as the browser's back button would - or, when this tab came straight here, the given one.
 function goBack(fallback) { if (placeDepth > 0) history.back(); else fallback(); }
 window.addEventListener('popstate', (e) => {
+  if (tour) tour.end();   // the browser's back is the user's move, not the tour's (its async grace must not keep it)
   placeDepth = (e.state && e.state.sb) || 0;
   let at = ''; try { at = decodeURIComponent(location.hash.slice(1)); } catch (x) {}
   placeQuiet = true; try { goPlace(at); } finally { placeQuiet = false; }
@@ -16295,7 +16710,7 @@ navSetup();
 navRoller();
 $('warBtn').addEventListener('click', drawWar);
 $('setBtn').addEventListener('click', drawSettings);
-$('tourBtn').addEventListener('click', () => drawHome(true));
+$('tourBtn').addEventListener('click', () => drawTourCatalog());
 $('bellBtn').addEventListener('click', () => { if ($('bellPop').hidden) { bellAnchor = null; drawNotices(); } else closeBell(); });
 // the phone's bells carry the same count as the side's
 // (as the side's: its picture, its count - a copy with no id, the page had two #bellN - and amber while something is
@@ -16352,7 +16767,7 @@ function goPlace(at) {
   else if (at === 'notices') { redrawLists(); drawNotices(); }
   else if (at === 'new') drawNew();
   else if (at && sessions.some((s) => s.sessionId === at)) openChat(at);
-  else if (at === 'welcome') drawHome(true);
+  else if (at === 'welcome' || at === 'tour') drawTourCatalog();
   else if (at === 'list') drawSessions();
   else if (at === '' && view !== 'home') drawHome();
   else redrawLists();

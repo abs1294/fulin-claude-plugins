@@ -10,7 +10,7 @@ const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'),
 const from = page.indexOf('const SEEN_PX'), end = page.indexOf('\n/* ── files mentioned', from);
 const make = () => {
   // (sc: the conversation's scroll box - at its end unless a test moves it)
-  const g = { now: 1000000, calls: [], polls: 0, sc: { scrollHeight: 5000, scrollTop: 4600, clientHeight: 400 }, active: 'A', row: { owner: 'board', group: 'yours', status: 'idle' }, ok: true, Promise };
+  const g = { tour: null, now: 1000000, calls: [], polls: 0, sc: { scrollHeight: 5000, scrollTop: 4600, clientHeight: 400 }, active: 'A', row: { owner: 'board', group: 'yours', status: 'idle' }, ok: true, Promise };
   g.document = { hidden: false, querySelector: () => g.sc };
   g.Date = { now: () => g.now }; g.cur = () => g.row; g.poll = async () => { g.polls++; };
   g.api = (p, b) => { g.calls.push(b.sessionId); return g.ok ? Promise.resolve({}) : Promise.reject(new Error('x')); };
@@ -22,7 +22,8 @@ const settle = () => new Promise((r) => setTimeout(r, 5));
 test('a reply that came while nobody was at the page stays new, until somebody is', async () => {
   const g = make();
   g.sawIt('A'); assert.deepStrictEqual(g.calls, [], 'the page merely stands open on it');
-  g.now += 3600000; g.atScreen(); await settle(); assert.deepStrictEqual([g.calls, g.polls], [['A'], 1], 'back: read');
+  g.tour = {}; g.now += 3600000; g.atScreen(); await settle(); assert.deepStrictEqual(g.calls, [], 'the tour showing it is not you reading it');
+  g.tour = null; g.atScreen(); await settle(); assert.deepStrictEqual([g.calls, g.polls], [['A'], 1], 'back: read');
   g.row = { owner: 'board', group: 'quiet', status: 'idle' }; for (let i = 0; i < 100; i++) g.atScreen(); await settle();
   assert.strictEqual(g.calls.length, 1, 'nothing new: nothing asked, however much the mouse moves');
 });
