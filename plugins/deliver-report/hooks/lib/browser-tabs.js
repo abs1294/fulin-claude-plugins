@@ -58,7 +58,17 @@ function tabsIn(res) {
   return found;
 }
 
-// stale＝這次呼叫換了網址的分頁（navigate）：回傳裡認不出它的新網站，就刪掉舊紀錄、當作不知道
+// 會點到連結、可能換頁的點擊：left／double／right／triple click 與拖放。
+// mouse_move、key 不換頁，不算。PreToolUse 閘（batch 內作廢已知網站）與
+// PostToolUse recorder（回傳認不出新網站就丟舊紀錄）共用同一判準，免得兩邊漂移。
+const CLICK_ACTIONS = /^(?:left_click|double_click|right_click|triple_click|left_click_drag|click)$/;
+function isClickStep(name, input) {
+  const action = input && typeof input === 'object' ? String(input.action || '') : '';
+  return CLICK_ACTIONS.test(action) || /(?:^|__)(?:browser_click|left_click|double_click|right_click|triple_click|left_click_drag)$/.test(String(name || ''));
+}
+
+// stale＝這次呼叫可能換了網址的分頁（navigate，或點到連結的 click）：
+// 回傳裡認不出它的新網站，就刪掉舊紀錄、當作不知道
 function record(sessionId, response, stale) {
   try {
     if (!sessionId) return;
@@ -84,7 +94,8 @@ function record(sessionId, response, stale) {
 
 /**
  * 回傳 true＝信件網站、false＝別的網站、null＝不知道。
- * url：同一批呼叫裡先 navigate 再打字時的目的網址；給 null 表示跳到哪裡還不知道（上一頁／下一頁）。
+ * url：同一批呼叫裡先 navigate 再打字時的目的網址；給 null 表示跳到哪裡還不知道
+ * （上一頁／下一頁，或同批先 click 可能點了連結換頁）。
  */
 function isMailTab(sessionId, tabId, url) {
   try {
@@ -96,4 +107,4 @@ function isMailTab(sessionId, tabId, url) {
   } catch (_) { return null; }
 }
 
-module.exports = { record, isMailTab, tabsIn, hostOf };
+module.exports = { record, isMailTab, tabsIn, hostOf, isClickStep };

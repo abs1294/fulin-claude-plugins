@@ -1514,8 +1514,13 @@ function sourceAttribution(text, isHtml) {
     return out;
   } catch (_) { return []; }
 }
-/** 瀏覽器鍵入版：字串要「像一封信」（英文稱謂起頭或中文稱謂行）才判，同 handTypedListsInStrings。 */
-function sourceAttributionInStrings(obj) {
+/**
+ * 瀏覽器鍵入版：字串要「像一封信」（英文稱謂起頭或中文稱謂行）才判，同 handTypedListsInStrings。
+ * anyText=true：呼叫端已知打字的地方是信件網站，不必再靠稱謂行判斷是不是信
+ * （2026-12-17 補：片語閘原本只認稱謂行，Gmail 分頁續打正文無稱謂就漏、Docs 分頁帶稱謂反而誤擋；
+ * 清單閘 2.7.9 已改看分頁網站，片語閘比照）。
+ */
+function sourceAttributionInStrings(obj, anyText) {
   let found = null;
   let budget = 300000;
   const walk = (v, depth) => {
@@ -1523,10 +1528,19 @@ function sourceAttributionInStrings(obj) {
     if (typeof v === 'string') {
       budget -= v.length;
       const s = v.slice(0, 200000).replace(/(?:\\r)?\\n/g, '\n');
-      if (!MAIL_GREETING_LINE_RE.test(s)) return;
+      if (!anyText && !MAIL_GREETING_LINE_RE.test(s)) return;
       const r = sourceAttribution(s, false);
       if (r.length) found = r;
     } else if (Array.isArray(v)) {
+      // 逐行陣列 ["王經理 您好：","依網站介紹…"]：串成多行再判，同 handTypedListsInStrings
+      if (v.length && v.every((x) => typeof x === 'string')) {
+        const joined = v.join('\n');
+        budget -= joined.length;
+        if (anyText || MAIL_GREETING_LINE_RE.test(joined)) {
+          const r = sourceAttribution(joined, false);
+          if (r.length) { found = r; return; }
+        }
+      }
       for (const x of v) walk(x, depth + 1);
     } else if (v && typeof v === 'object') { for (const key of Object.keys(v)) walk(v[key], depth + 1); }
   };

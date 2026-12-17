@@ -2,6 +2,11 @@
 
 本檔記錄 deliver-report 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [2.7.11] - 2026-12-17
+### Fixed
+- 「轉述資料來源」片語閘的瀏覽器版比照手打清單閘改看打字的分頁是哪個網站：信件網站（Gmail、Outlook 網頁版）的分頁鍵入「依網站介紹…」不必有稱謂行就擋（續打正文、稱謂前一次已打完也擋得到）；別的網站（Docs 等）帶稱謂也不擋；不知道網站才退回看稱謂行。原本片語閘只認稱謂行，2.7.9 清單閘改看分頁時沒跟上，兩邊都判錯。
+- click 可能點到連結換頁，已知網站不再沿用：browser_batch 裡先 click（left／double／right／triple click、拖放）再打字，該分頁的已知網站作廢、退回稱謂判準；單獨 click 的回傳認不出該分頁的新網站時，recorder 丟掉舊紀錄（回傳認得出就更新）。mouse_move、key 不換頁，不作廢。取捨：Gmail 分頁先 click 再打無稱謂的清單／片語會放行，那是退回稱謂判準的必然結果。browser-site.test.js 23→51 例、source-attribution.test.js 95→98 例。
+
 ## [2.7.10] - 2026-12-16
 ### Fixed
 - signature-gate.test.js 的「Stop 閘副本與 core 逐字一致」在 CRLF 安裝副本（git core.autocrlf=true）一定失敗：用 \n}\n 找函式結尾找不到。比對前先把換行統一成 LF。只改測試，閘的行為不變。

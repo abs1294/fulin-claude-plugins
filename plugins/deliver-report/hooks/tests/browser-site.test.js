@@ -62,6 +62,90 @@ run('browser-tab-recorder.js', { tool_response: ctx(7, 'https://mail.google.com/
 const noId = run('gmail-draft-format-gate.js', { tool_name: 'mcp__claude-in-chrome__computer', tool_input: type(7, list) });
 check('缺 session_id → 不記也不擋', /"deny"/.test(noId.stdout || ''), false);
 check('batch：上一頁之後打字 → 不沿用舊網站', denied({ actions: [{ name: 'navigate', input: { tabId: 4, url: 'back' } }, { name: 'computer', input: type(4, list) }] }, 'browser_batch'), false);
+// 片語閘比照清單閘看分頁網站（2026-12-17：原本只認稱謂行，Gmail 續打漏、Docs 誤擋）
+seen(ctx(11, 'https://mail.google.com/mail/u/0/#inbox'));
+seen(ctx(12, 'https://docs.google.com/document/d/y/edit'));
+const phrase = '依網站介紹，曾任主管';
+check('Gmail 分頁、沒有稱謂的轉述片語 → 擋', denied(type(11, phrase)), true);
+check('Gmail 分頁、有稱謂的轉述片語 → 擋', denied(type(11, '王經理 您好：\n' + phrase)), true);
+check('文件網站分頁、帶稱謂的轉述片語 → 放行', denied(type(12, '王經理 您好：\n' + phrase)), false);
+check('不知道的分頁、帶稱謂的轉述片語 → 擋（備援）', denied(type(99, '王經理 您好：\n' + phrase)), true);
+check('不知道的分頁、沒有稱謂的轉述片語 → 放行', denied(type(99, phrase)), false);
+
+// batch 裡先 click（可能點到連結換頁）再打字：已知網站作廢，退回看稱謂行
+const clickThen = (tabId, action, text) => ({ actions: [
+  { name: 'computer', input: { action, tabId, coordinate: [1, 2] } },
+  { name: 'computer', input: type(tabId, text) },
+] });
+for (const action of ['left_click', 'double_click', 'right_click', 'left_click_drag']) {
+  check('batch：文件分頁先 ' + action + ' 再打帶稱謂清單 → 擋（退回稱謂判準）',
+    denied(clickThen(12, action, '王經理 您好：\n' + list), 'browser_batch'), true);
+}
+check('batch：文件分頁先 click 再打帶稱謂片語 → 擋', denied(clickThen(12, 'left_click', '王經理 您好：\n' + phrase), 'browser_batch'), true);
+check('batch：Gmail 分頁先 click 再打無稱謂清單 → 放行（已知網站已作廢）', denied(clickThen(11, 'left_click', list), 'browser_batch'), false);
+check('batch：Gmail 分頁先 click 再打無稱謂片語 → 放行（已知網站已作廢）', denied(clickThen(11, 'left_click', phrase), 'browser_batch'), false);
+check('batch：先 navigate 到 Gmail 再 click 再打帶稱謂清單 → 擋', denied({ actions: [
+  { name: 'navigate', input: { tabId: 12, url: 'https://mail.google.com/mail/' } },
+  { name: 'computer', input: { action: 'left_click', tabId: 12, coordinate: [1, 2] } },
+  { name: 'computer', input: type(12, '王經理 您好：\n' + list) },
+] }, 'browser_batch'), true);
+check('batch：click 別的分頁不作廢打字分頁', denied({ actions: [
+  { name: 'computer', input: { action: 'left_click', tabId: 12, coordinate: [1, 2] } },
+  { name: 'computer', input: type(11, list) },
+] }, 'browser_batch'), true);
+// mouse_move、key 不換頁：不作廢已知網站
+check('batch：文件分頁先 mouse_move 再打帶稱謂清單 → 放行', denied(clickThen(12, 'mouse_move', '王經理 您好：\n' + list), 'browser_batch'), false);
+check('batch：文件分頁先 key 再打帶稱謂片語 → 放行', denied({ actions: [
+  { name: 'computer', input: { action: 'key', tabId: 12, text: 'ctrl+shift+8' } },
+  { name: 'computer', input: type(12, '王經理 您好：\n' + phrase) },
+] }, 'browser_batch'), false);
+check('batch：Gmail 分頁先 mouse_move 再打無稱謂清單 → 擋', denied(clickThen(11, 'mouse_move', list), 'browser_batch'), true);
+check('batch：Gmail 分頁先 key 再打無稱謂片語 → 擋', denied({ actions: [
+  { name: 'computer', input: { action: 'key', tabId: 11, text: 'Enter' } },
+  { name: 'computer', input: type(11, phrase) },
+] }, 'browser_batch'), true);
+
+// 單獨 click 的回傳認不出新網站 → 丟舊紀錄，之後退回稱謂判準
+const act = (tabId, action, res, tool) => run('browser-tab-recorder.js', {
+  session_id: 's', tool_name: 'mcp__claude-in-chrome__' + (tool || 'computer'),
+  tool_input: { action, tabId, coordinate: [1, 2] }, tool_response: res,
+});
+seen(ctx(13, 'https://mail.google.com/mail/'));
+act(13, 'left_click', [{ type: 'text', text: 'Clicked' }]);
+check('單獨 click 回傳認不出網站 → 丟舊紀錄（無稱謂放行）', denied(type(13, list)), false);
+check('單獨 click 丟紀錄後帶稱謂仍擋（備援）', denied(type(13, '王經理 您好：\n' + list)), true);
+seen(ctx(14, 'https://docs.google.com/document/d/z/edit'));
+act(14, 'left_click', ctx(14, 'https://docs.google.com/document/d/z/edit'));
+check('單獨 click 回傳認得出仍是文件網站 → 不誤擋', denied(type(14, '王經理 您好：\n' + list)), false);
+seen(ctx(15, 'https://mail.google.com/mail/'));
+act(15, 'mouse_move', [{ type: 'text', text: 'Moved' }]);
+check('單獨 mouse_move 不作廢已知網站', denied(type(15, list)), true);
+seen(ctx(16, 'https://mail.google.com/mail/'));
+act(16, 'key', [{ type: 'text', text: 'Pressed' }]);
+check('單獨 key 不作廢已知網站', denied(type(16, phrase)), true);
+seen(ctx(17, 'https://docs.google.com/document/d/w/edit'));
+act(17, 'double_click', ctx(17, 'https://mail.google.com/mail/'));
+check('單獨 click 換到 Gmail（回傳認得出）→ 之後無稱謂也擋', denied(type(17, phrase)), true);
+seen(ctx(18, 'https://mail.google.com/mail/'));
+run('browser-tab-recorder.js', { session_id: 's', tool_name: 'mcp__claude-in-chrome__browser_batch',
+  tool_input: { actions: [{ name: 'computer', input: { action: 'right_click', tabId: 18, coordinate: [1, 2] } }] },
+  tool_response: [{ type: 'text', text: 'Done' }] });
+check('batch click 回傳認不出網站 → 丟舊紀錄', denied(type(18, list)), false);
+seen(ctx(19, 'https://mail.google.com/mail/'));
+act(19, 'left_click_drag', ctx(20, 'https://docs.google.com/document/d/v/edit'));
+check('單獨 drag 回傳只認得出別的分頁 → 本分頁舊紀錄丟掉', denied(type(19, list)), false);
+
+check('batch：click 後 navigate 到文件網站再打帶稱謂清單 → 放行', denied({ actions: [
+  { name: 'computer', input: { action: 'left_click', tabId: 11, coordinate: [1, 2] } },
+  { name: 'navigate', input: { tabId: 11, url: 'https://docs.google.com/document/d/u/edit' } },
+  { name: 'computer', input: type(11, '王經理 您好：\n' + list) },
+] }, 'browser_batch'), false);
+check('batch：click 後 navigate 到 Gmail 再打無稱謂片語 → 擋', denied({ actions: [
+  { name: 'computer', input: { action: 'left_click', tabId: 12, coordinate: [1, 2] } },
+  { name: 'navigate', input: { tabId: 12, url: 'https://mail.google.com/mail/' } },
+  { name: 'computer', input: type(12, phrase) },
+] }, 'browser_batch'), true);
+
 const { spawn } = require('child_process');
 const many = Array.from({ length: 8 }, (_, i) => new Promise((done) => {
   const p = spawn(process.execPath, [path.join(HOOKS, 'browser-tab-recorder.js')], { env });
