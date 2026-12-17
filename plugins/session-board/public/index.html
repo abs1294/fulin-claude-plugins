@@ -2561,6 +2561,14 @@
   .home-greet { margin: 0; font-size: var(--fs-2xl); font-weight: 700; text-align: center; text-wrap: balance; }
   .home-ask { width: 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3) var(--sp-3) var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-l); background: var(--bg); box-shadow: var(--sh-card); transition: box-shadow .25s; }
   .home-ask { box-shadow: var(--sh-pop); }
+  .home-wrap { position: relative; width: 100%; }
+  .home-ask .imgstrip { margin: 4px 8px 0; }
+  /* ＋: a conversation's box's, the size of the send button beside it */
+  .home-row .imgbtn { flex: none; width: 34px; height: 34px; min-height: 0; padding: 0; border-radius: 50%; border-color: transparent; display: inline-flex; align-items: center; justify-content: center; color: var(--ink); }
+  :root[data-skin] .home-row .imgbtn { padding: 0; border-radius: 50%; background-color: var(--fill); }
+  :root[data-skin] .home-row .imgbtn:is(:hover, [aria-expanded="true"]) { background-color: var(--active); }
+  .home-row .imgbtn .lbl { display: none; }
+  .home-row .imgbtn .ico { display: block; width: 18px; height: 18px; margin: 0; }
   .home-ask:focus-within { box-shadow: var(--sh-pop), var(--sh-ring); }
   :root[data-skin] .home-ask textarea { border: 0; outline: 0; box-shadow: none; background: none; resize: none; font: inherit; font-size: var(--fs-lg); line-height: 1.5; color: var(--ink); padding: 4px 8px; min-height: 48px; width: 100%; box-sizing: border-box; }
   :root[data-skin] .home-ask textarea:focus-visible { outline: 0; }
@@ -2620,7 +2628,7 @@
     /* the box's row: all 44 px, the same height (要交給誰, send) */
     .home-row .home-folder { height: 44px; box-sizing: border-box; }
     :root[data-skin] .home-row .home-folder input, .home-row .home-to { height: 42px; }
-    :root[data-skin] .home-row .btn.home-start { width: 44px; height: 44px; min-height: 44px; }
+    :root[data-skin] .home-row .btn:is(.home-start, .imgbtn) { width: 44px; height: 44px; min-height: 44px; }
   }
   /* the list group (lgroup): rows in one rounded box, a hairline between them; each row a state dot, a name, a line under
      it (the state in its colour, then where), and ›. One component wherever a short list leads somewhere */
@@ -2818,6 +2826,7 @@
   /* less transparency asked: the same tint laid on the thick glass it sits in (solid then, themeOf), not see-through */
   @media (prefers-reduced-transparency: reduce) { :root[data-glass] .lrow:hover { background: color-mix(in srgb, var(--ink) 5%, var(--glass-thick)); } }
   :root[data-glass] :is(.home-ask, .home-cap, .tabbar) { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-color: var(--glass-edge); }
+  :root[data-skin] .home-ask.drop, :root[data-glass] .home-ask.drop { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }   /* (as the conversation's box; over the glass's own edge) */
   /* A phone's conversation heading, tighter (asked 2026-11-30: "the buttons up here have too much padding"): the back,
      ⋯, ID and model buttons drawn smaller, each still pressed anywhere in a 44px square (the ::after reaches out to it), and less
      room above and below the two lines */
@@ -4543,6 +4552,75 @@ function tickList() {
 let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' / 'copilot' (2026-12-11)
 const homeProv = () => homeProvider !== null ? homeProvider : (features.defaultProvider === 'codex' || features.defaultProvider === 'copilot' ? features.defaultProvider : '');
 const provWord = (p) => p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : 'Claude';
+// Its pictures and files, kept as a conversation's are (pendingImgs, pendingFiles, marksGone), under a name of their own
+const HOME_SID = '@home';
+const heldList = (m, sid) => { let l = m.get(sid); if (!l) m.set(sid, l = []); return l; };
+// the strip and the send button as things are now
+function homeSync() {
+  const ta = $('homeAsk'), strip = $('homeStrip'), go = document.querySelector('.home-start'); if (!ta || !strip || !go) return;
+  const imgs = heldList(pendingImgs, HOME_SID), files = heldList(pendingFiles, HOME_SID);
+  fillStrip(strip, HOME_SID, imgs, files, () => $('homeAsk'), homeSync);
+  go.disabled = homeBusy || !!uploading.get(HOME_SID) || !(ta.value.trim() || imgs.length || files.length);
+}
+// Where the cursor is in it, kept here: Chromium puts the cursor of a box that is not focused back to 0 when something
+// else is pressed (seen 2026-12-17: the second file's mark went before the words). Never typed in: at the end
+let homeAt = null;
+document.addEventListener('selectionchange', () => { const t = document.activeElement; if (t && t.id === 'homeAsk') homeAt = [t.selectionStart, t.selectionEnd]; });   // (a tap moves it after pointerup)
+const homeCaret = () => { const n = homeDraft.length; return homeAt ? homeAt.map((x) => Math.min(x, n)) : [n, n]; };
+// a mark where the cursor is, also with the page left meanwhile (homeDraft is what the box has)
+function homePut(t) {
+  const [a, b] = homeCaret(), ta = $('homeAsk'); if (voiceMark(ta, t)) return;
+  homeDraft = homeDraft.slice(0, a) + t + homeDraft.slice(b); homeAt = [a + t.length, a + t.length];
+  if (!ta) return;
+  if (!onTouch()) ta.focus({ preventScroll: true });   // (a phone: its keyboard does not come up for a picture)
+  ta.value = homeDraft; ta.setSelectionRange(homeAt[0], homeAt[1]); ta.dispatchEvent(new Event('input', { bubbles: true }));
+}
+async function homeAdd(list) {
+  if (homeBusy) return say('正在開新對話，開好後在那邊再加', true);
+  if (voiceInto($('homeAsk'))) return say('語音輸入完成後再加檔案', true);
+  const words = () => ($('homeAsk') ? $('homeAsk').value : homeDraft);
+  uploading.set(HOME_SID, (uploading.get(HOME_SID) || 0) + 1); homeSync();   // (送出 waits for them)
+  try {
+    for (const f of list) {
+      if (/^image\/(png|jpeg|gif|webp|bmp)$/.test(f.type)) {
+        if (heldList(pendingImgs, HOME_SID).length >= 8) { say('一則訊息最多 8 張圖', true); continue; }
+        let x; try { x = await readImage(f); } catch (e) { say('這張圖讀不進來：' + String(e.message || e).slice(0, 60), true); continue; }
+        const imgs = heldList(pendingImgs, HOME_SID); if (imgs.length >= 8) { say('一則訊息最多 8 張圖', true); continue; }   // (another lot picked meanwhile)
+        x.tag = nextTag(HOME_SID, 'img', imgs, words()); imgs.push(x); homePut(markOf('img', x.tag));
+        continue;
+      }
+      const got = await filePathOf(f); if (!got) continue;
+      const files = heldList(pendingFiles, HOME_SID);
+      if (files.some((x) => x.path === got.path)) { say('「' + f.name + '」已經在這則訊息裡了'); continue; }   // the same file twice in one message is one card, one mark
+      goneFile(HOME_SID, got.path);
+      const tag = nextTag(HOME_SID, 'file', files, words()); files.push({ tag, name: f.name, path: got.path }); homePut(markOf('file', tag));
+      say(got.done);
+    }
+  } finally { const n = (uploading.get(HOME_SID) || 1) - 1; if (n > 0) uploading.set(HOME_SID, n); else uploading.delete(HOME_SID); homeSync(); }
+}
+// what is in the first page's box, taken out of it: { text, imgs, files }
+function homeTake() {
+  const c = { text: homeDraft.trim(), imgs: pendingImgs.get(HOME_SID) || [], files: pendingFiles.get(HOME_SID) || [] };
+  homeDraft = ''; homeAt = null; for (const m of [pendingImgs, pendingFiles, marksGone]) m.delete(HOME_SID);
+  return c;
+}
+// Pictures and files of c put with sid's own, numbered after them -> c's words with the new numbers. have: the words there
+function mergeHeld(sid, c, have) {
+  const to = new Map(), over = [];
+  for (const [kind, from, m] of [['img', c.imgs, pendingImgs], ['file', c.files, pendingFiles]]) for (const x of from) {
+    const list = heldList(m, sid), same = kind === 'file' && list.find((y) => y.path === x.path);
+    if (same) { to.set(markOf(kind, x.tag), markOf(kind, same.tag)); continue; }   // waiting there already: one card, sent once
+    if (kind === 'file') goneFile(sid, x.path);
+    if (kind === 'img' && list.length >= 8) { over.push(x); to.set(markOf(kind, x.tag), ''); continue; }
+    const tag = nextTag(sid, kind, list, have); list.push(Object.assign({}, x, { tag, markSeen: false })); to.set(markOf(kind, x.tag), markOf(kind, tag));
+  }
+  if (over.length && sid !== HOME_SID) {   // what did not fit stays on the first page, with its marks
+    const list = heldList(pendingImgs, HOME_SID);
+    for (const x of over.slice(0, 8 - list.length)) { const tag = nextTag(HOME_SID, 'img', list, homeDraft); list.push(Object.assign({}, x, { tag, markSeen: false })); homeDraft += markOf('img', tag); }
+    homeAt = null; say('一則訊息最多 8 張圖，有 ' + over.length + ' 張留在首頁的輸入框', true);
+  } else if (over.length) say('一則訊息最多 8 張圖，有 ' + over.length + ' 張沒帶過來', true);
+  return c.text.replace(/［[圖檔]\d+］/g, (m) => (to.has(m) ? to.get(m) : m));
+}
 let homeBusy = false;   // a start under way: Enter, the button and the examples all wait for it (review 2026-11-29)
 const phoneWide = () => window.matchMedia('(max-width: 720px)').matches;
 const ICON_FOLDER = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
@@ -4574,19 +4652,22 @@ const homeFolders = () => [...new Map(sessions.filter((s) => s.cwd && !s.hidden 
 const homeMine = () => sessions.filter((s) => !s.hidden && !s.headless);
 // a conversation picked: opened, with what was typed on the first page put in its own box (sent from there)
 function homeGoOn(sid) {
-  const text = homeDraft.trim(); homeTypePath = false; moreClose();
+  if (uploading.get(HOME_SID)) { moreClose(); return say('檔案還在處理，好了再選對話', true); }
+  if (voiceInto($('homeAsk'))) { moreClose(); return say('語音輸入完成後再選對話', true); }
+  homeTypePath = false; moreClose();
+  const c = homeTake();
   openChat(sid);
-  if (!text) return;
+  if (!c.text && !c.imgs.length && !c.files.length) return;
   const t = $('foot') && $('foot').querySelector('textarea');
   // (words already waiting in that box stay, the new ones under them)
-  if (t) { homeDraft = ''; homeCarryInto(t, text); t.focus(); return; }
+  if (t) { homeCarryInto(t, sid, c); if (c.imgs.length || c.files.length) drawFoot(); const t2 = $('foot').querySelector('textarea'); if (t2) t2.focus(); return; }   // (drawn again: the cards show)
   // no box for it here (one open in a terminal window): the words wait for it. Moved here with 搬到這裡對話, they go into
   // its box; back on the first page instead, they are in the box there again
-  homeCarry = { sid, text }; homeDraft = '';
-  say('你打的字先留著，按「搬到這裡對話」就放進輸入框');
+  homeCarry = Object.assign({ sid }, c);
+  say((c.imgs.length || c.files.length ? '你打的字和附件' : '你打的字') + '先留著，按「搬到這裡對話」就放進輸入框');
 }
-let homeCarry = null;   // words from the first page waiting for a conversation's box: { sid, text }
-function homeCarryInto(t, text) { const had = t.value.replace(/\s+$/, ''); t.value = had ? had + '\n' + text : text; t.dispatchEvent(new Event('input')); }
+let homeCarry = null;   // words from the first page waiting for a conversation's box: { sid, text, imgs, files }
+function homeCarryInto(t, sid, c) { boxAppend(t, mergeHeld(sid, c, t.value)); }
 let homeTypePath = false;   // 輸入資料夾路徑… picked: the box shows the path field instead of 要交給誰
 // 輸入資料夾路徑… (asked 2026-11-30: not a list dropped under a field - on a phone it scrolled with the page behind it):
 // 要交給誰 goes a level in - its own sheet or menu - with a field at the top and the folders the board finds for it under
@@ -4729,6 +4810,9 @@ function drawHomeDaily() {
   if (!homeCwd && folders[0]) homeCwd = folders[0][0];   // a folder picked by hand stays, listed first
   const box = el('div', 'home-ask');
   const ta = el('textarea'); ta.id = 'homeAsk'; ta.rows = 2; ta.value = homeDraft;
+  { const [a, b] = homeCaret(); ta.setSelectionRange(a, b); }   // (drawn again: the cursor stays where it was)
+  ta.addEventListener('focus', () => { const [a, b] = homeCaret(); if (!ta.selectionStart && !ta.selectionEnd && b) ta.setSelectionRange(a, b); });   // (put back to 0 while it was not focused; a press on the words still puts it where pressed)
+  for (const k of ['input', 'keyup', 'pointerup', 'click', 'select']) ta.addEventListener(k, () => { if (document.activeElement === ta) homeAt = [ta.selectionStart, ta.selectionEnd]; });
   ta.placeholder = '跟 ' + provWord(homeProv()) + ' 說要做什麼，按 Enter 開始'; ta.setAttribute('aria-label', ta.placeholder);
   // where it goes, one control (asked 2026-11-30: 接著做 and 接續 session were two lists of the same thing): a new
   // conversation in a folder, or a conversation open on the board. Pressed, a sheet from the bottom (a computer: under it)
@@ -4750,11 +4834,29 @@ function drawHomeDaily() {
   }
   const go = el('button', 'btn primary home-start'); go.type = 'button'; go.innerHTML = ICON_UP; go.setAttribute('aria-label', '開新對話'); go.disabled = !homeDraft.trim();
   const bad = el('div', 'bad');
-  ta.addEventListener('input', () => { homeDraft = ta.value; go.disabled = !ta.value.trim(); });
+  // ＋ at the left, as in a conversation's box (asked 2026-12-17: 「為什麼沒有左邊的+號 我怎麼加檔案」): a picture or a file
+  // to go with the first message; pasted and dragged in as well
+  const strip = el('div', 'imgstrip'); strip.id = 'homeStrip'; strip.hidden = true;
+  for (const [m, kind] of [[pendingImgs, 'img'], [pendingFiles, 'file']]) for (const x of m.get(HOME_SID) || []) x.markSeen = homeDraft.includes(markOf(kind, x.tag));
+  const kit = addKit('加入圖片或檔案'), imgPick = picInput(), filePick = fileInput();
+  for (const i of [imgPick, filePick]) i.addEventListener('change', () => { const fs = [...i.files]; i.value = ''; homeAdd(fs); });
+  kit.menu.append(kit.item('pic', '上傳圖片', onTouch() ? '從相簿或相機' : '從這台電腦選', () => imgPick.click()),
+    kit.item('file', '上傳檔案', 'PDF、Word、Excel…（Claude 照路徑讀，30 天後自動刪）', () => filePick.click()));
+  if (!onTouch()) kit.menu.append(el('div', 'am-tip', keyWord('也可以在輸入框按 Ctrl+V 貼上截圖，或把圖檔、檔案拖進來')));
+  ta.addEventListener('paste', (e) => {
+    const cd = e.clipboardData, pics = [...((cd && cd.items) || [])].filter((it) => it.kind === 'file' && /^image\//.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
+    if (!pics.length || (cd.getData('text/plain') || '').trim()) return;   // (words with a picture of them beside, as a spreadsheet gives: the words)
+    e.preventDefault(); homeAdd(pics);
+  });
+  ta.addEventListener('input', () => { homeDraft = ta.value; syncMarks(HOME_SID, ta.value); if (bad.dataset.pic && !heldList(pendingImgs, HOME_SID).length) { bad.textContent = ''; delete bad.dataset.pic; } homeSync(); });
   const start = async () => {
     if (homeBusy) return;
-    const text = ta.value.trim();
-    if (!text) { ta.focus(); return; }
+    const text = ta.value.trim(), imgs = (pendingImgs.get(HOME_SID) || []).slice(), files = (pendingFiles.get(HOME_SID) || []).slice();
+    if (uploading.get(HOME_SID)) return say('檔案還在處理，好了再送出', true);
+    if (voiceInto(ta)) return say(voice.state === 'tidying' ? '自動排版還沒好，排好再送' : '還在聽寫，先再按一次麥克風結束', true);
+    if (!text && !imgs.length && !files.length) { ta.focus(); return; }
+    // (said before a conversation is opened for it: lib/chat.js refuses the picture, and an empty conversation is left)
+    if (imgs.length && homeProv()) { bad.textContent = provWord(homeProv()) + ' 還不支援傳圖片。把圖片拿掉，或在「要交給誰」改選 Claude。'; bad.dataset.pic = '1'; return; }
     homeBusy = true; go.disabled = true; bad.textContent = '';
     ta.readOnly = true;   // (what goes is what is in the box now: nothing typed meanwhile is cleared with it)
     try {
@@ -4777,24 +4879,28 @@ function drawHomeDaily() {
       // the queue sat on a CLI that is not installed, so this one opened with Claude (2026-12-11): said,
       // not silent - the chip still names the queue's position, which is where the next one would go too
       if (r.data && r.data.notice) say(r.data.notice, false, 9000);
-      let x; try { x = await api('/api/send', { sessionId: r.data.sessionId, text }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
-      homeDraft = '';
+      let x; try { x = await api('/api/send', Object.assign({ sessionId: r.data.sessionId, text: withFiles(text, files) }, imgs.length ? { images: picsToSend(imgs) } : {})); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
+      homeTake();
+      if (!x.ok) { if (imgs.length) pendingImgs.set(r.data.sessionId, imgs); if (files.length) pendingFiles.set(r.data.sessionId, files); }   // (not gone: with the words, in that conversation's box)
       await poll(); openChat(r.data.sessionId);
       if (!x.ok) {   // the conversation is there but the first message did not go: put in its box, not lost
         const t2 = $('foot') && $('foot').querySelector('textarea');
         if (t2 && !t2.value.trim()) { t2.value = text; t2.dispatchEvent(new Event('input')); }
         say('開了新對話，但第一句沒送出（' + ((x.data && x.data.error) || '看板沒有回應') + '）；那句話放在輸入框，按送出再試', true);
       }
-    } finally { homeBusy = false; ta.readOnly = false; }
+    } finally { homeBusy = false; ta.readOnly = false; homeSync(); }
   };
   go.addEventListener('click', start);
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); start(); } });
-  const row = el('div', 'home-row'); row.append(chip, go);
-  box.append(ta, row);
+  const row = el('div', 'home-row'); row.append(kit.btn, chip, go);
+  box.append(strip, ta, row, imgPick, filePick);
+  const wrap = el('div', 'home-wrap'); wrap.append(kit.menu, box);   // (the menu beside the box, not in it: no glass on glass)
+  box.addEventListener('dragover', (e) => { if (draggingFiles(e)) box.classList.add('drop'); });
+  for (const k of ['dragleave', 'drop']) box.addEventListener(k, () => box.classList.remove('drop'));
   // what this computer still lacks to run it (lib/setup.js), only when something is missing
   const fix = el('div', 'home-fix');
   if (!hmVeteran()) pane.querySelector('.home-greet').after(el('p', 'home-pitch', '同時讓好幾個 Claude 做事，你只管回答和驗收'));
-  pane.append(box, bad, fix);
+  pane.append(wrap, bad, fix);
   hmLoad(fix);
   if (keep.restorable.length) {   // after a restart: the terminal sessions to bring back (main's line, at the top)
     const r = el('div', 'setup-ready'), b = el('button', 'btn primary', '到辦公室還原'); b.type = 'button'; b.addEventListener('click', () => drawOffice());
@@ -4803,6 +4909,7 @@ function drawHomeDaily() {
   const homeScroll = el('div', 'scroll home-scroll'); homeScroll.style.scrollbarGutter = 'stable';
   homeScroll.append(pane);
   main.append(homeScroll);
+  homeSync();
   listShape = '';
   drawList();
 }
@@ -4819,7 +4926,7 @@ function homeNumbers() {
   for (const b of document.querySelectorAll('#homeChips button[data-k]')) { const k = b.dataset.k, n = b.querySelector('b'); if (n && n.textContent !== String(c[k])) n.textContent = String(c[k]); b.title = '到辦公室看' + DESK[k] + '的 ' + c[k] + ' 個'; }
 }
 function drawHome(x) {
-  if (homeCarry) { homeDraft = homeDraft.trim() ? homeDraft.replace(/\s+$/, '') + '\n' + homeCarry.text : homeCarry.text; homeCarry = null; }   // (not taken: back in this box, shown)
+  if (homeCarry) { const back = mergeHeld(HOME_SID, homeCarry, homeDraft); homeDraft = homeDraft.trim() ? homeDraft.replace(/\s+$/, '') + '\n' + back : back; homeAt = null; homeCarry = null; }   // (not taken: back in this box, shown)
   drawHomeDaily();
   if (tour) tour.place();   // (redrawn under the tour: what it lights is a new element)
   else if (x === true) setTimeout(() => drawTourCatalog(), 0);
@@ -9676,7 +9783,7 @@ const sendingNow = new Set();   // conversations with a send / "!" / "/btw" on i
 function giveBack(s, text) {
   const b = active === s.sessionId && $('foot') ? $('foot').querySelector('textarea') : null;
   // something typed meanwhile stays first, the words that came back after it - neither is lost
-  if (b) { b.value = b.value.trim() ? b.value.replace(/\s+$/, '') + '\n' + text : text; b.dispatchEvent(new Event('input', { bubbles: true })); return; }
+  if (b) return boxAppend(b, text);
   // not on screen: after what it holds as a draft already (typed meanwhile), not over it
   if (s.owner === 'board') { const had = String(s.draft || '').replace(/\s+$/, ''); saveDraft(s.sessionId, had ? had + '\n' + text : text); }
 }
@@ -9763,7 +9870,7 @@ const toldHeld = new Map();   // sessionId -> {n, at}: what the board was last t
 let heldReq = Promise.resolve();
 function heldOf(sid) { const x = stashMem.get(sid); return (pendingImgs.get(sid) || []).length + (pendingFiles.get(sid) || []).length + (uploading.get(sid) || 0) + (x ? x.imgs.length + x.files.length + (x.only && x.plain && x.plain.trim() ? 1 : 0) : 0); }
 // of every conversation still there
-function heldAnywhere() { let n = 0; for (const s of sessions.concat(unstarted)) n += heldOf(s.sessionId) + (carry.has(s.sessionId) ? 1 : 0); return n; }   // (a message brought from the inbox, too)
+function heldAnywhere() { let n = heldOf(HOME_SID) + (homeCarry ? homeCarry.imgs.length + homeCarry.files.length : 0); for (const s of sessions.concat(unstarted)) n += heldOf(s.sessionId) + (carry.has(s.sessionId) ? 1 : 0); return n; }   // (a message brought from the inbox, too)
 function tellHeld(sid) {
   const n = heldOf(sid), was = toldHeld.get(sid);
   if ((was ? was.n : 0) === n && (!n || Date.now() - was.at < 60000)) return heldReq;
@@ -9771,7 +9878,7 @@ function tellHeld(sid) {
   heldReq = heldReq.then(() => api('/api/held', { sessionId: sid, page: PAGE_ID, n })).then((r) => { if (!r.ok && r.status !== 404) toldHeld.set(sid, { n: -1, at: 0 }); }).catch(() => { toldHeld.set(sid, { n: -1, at: 0 }); });   // (not taken: said again, also that there is none)
   return heldReq;
 }
-function syncHeld() { for (const sid of new Set([...pendingImgs.keys(), ...pendingFiles.keys(), ...uploading.keys(), ...stashMem.keys(), ...toldHeld.keys()])) tellHeld(sid); }
+function syncHeld() { for (const sid of new Set([...pendingImgs.keys(), ...pendingFiles.keys(), ...uploading.keys(), ...stashMem.keys(), ...toldHeld.keys()])) if (sid !== HOME_SID) tellHeld(sid); }   // (the first page's box is no conversation)
 // the page goes for good (not only put away by the browser, from where it can come back): it holds nothing any more
 addEventListener('pagehide', (e) => { if (e.persisted) return; for (const [sid, x] of toldHeld) if (x.n) { try { fetch('/api/held', { method: 'POST', keepalive: true, headers: { 'x-board-token': TOKEN, 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: sid, page: PAGE_ID, n: 0 }) }).catch(() => {}); } catch (err) {} } });
 // A conversation that goes on as another one: what was in the box below and not sent goes along (a draft saved to the one
@@ -10722,6 +10829,8 @@ const uploading = new Map();   // sessionId -> files still going up for its next
 // comes back (undo, the words cut and pasted back), so moving a mark round loses nothing.
 const marksGone = new Map();
 const markOf = (kind, tag) => (kind === 'img' ? '［圖' : '［檔') + tag + '］';
+// (the same file again: a new card, not the old one back as well)
+function goneFile(sid, fpath) { const g = marksGone.get(sid); if (!g) return; const k = g.findIndex((y) => y.kind === 'file' && y.x.path === fpath); if (k >= 0) g.splice(k, 1); if (!g.length) marksGone.delete(sid); }
 // The words of a box against its pictures and files: one whose mark has been in these words and is not any more is taken
 // off; one taken off whose mark is back is put back. (One whose mark was never in this box - the box drawn again with the
 // words kept without their marks - is left alone.) -> whether anything changed
@@ -10751,13 +10860,99 @@ function syncMarks(sid, text) {
 const GONE_MAX = 16;
 // (and past every mark of its kind still written in the box: one whose picture is no longer kept is not given to another -
 // review 2026-11-30)
-const nextTag = (sid, kind, list) => {
-  const box = active === sid && $('foot') ? $('foot').querySelector('textarea') : null, re = kind === 'img' ? /［圖(\d+)］/g : /［檔(\d+)］/g;
+const nextTag = (sid, kind, list, words) => {
+  const box = words !== undefined ? { value: words } : active === sid && $('foot') ? $('foot').querySelector('textarea') : null, re = kind === 'img' ? /［圖(\d+)］/g : /［檔(\d+)］/g;
   const used = new Set([...list.map((x) => x.tag || 0), ...(marksGone.get(sid) || []).filter((g) => g.kind === kind).map((g) => g.x.tag || 0), ...[...String(box ? box.value : '').matchAll(re)].map((m) => Number(m[1]))]);
   let n = 1; while (used.has(n)) n++; return n;
 };
 // one more taken off: the oldest of them let go past GONE_MAX
 const goneAdd = (sid, kind, x) => { const g = [...(marksGone.get(sid) || []), { kind, x }]; marksGone.set(sid, g.slice(-GONE_MAX)); };
+// The previews above the words (a conversation's box, and the first page's): the pictures and files waiting for sid's next
+// message, each with its × . boxOf() -> the text box on the page now; again() draws the strip again
+function fillStrip(strip, sid, imgs, files, boxOf, again) {
+  const up = uploading.get(sid) || 0;
+  strip.textContent = ''; strip.hidden = !imgs.length && !files.length && !up;
+  if (up) { const w = ldAdd(el('span', 'thumb file up-now', '處理 ' + up + ' 個檔案中…')); w.style.display = 'inline-flex'; w.style.alignItems = 'center'; strip.append(w); }
+  const off = (kind, x) => {
+    if (voiceInto(boxOf())) return say('語音輸入完成後再拿掉', true);
+    const list = kind === 'img' ? imgs : files, k = list.indexOf(x); if (k < 0) return;   // (by the picture, not where it stood: once only)
+    list.splice(k, 1); (kind === 'img' ? pendingImgs : pendingFiles).set(sid, list);
+    if (x.tag) {
+      goneAdd(sid, kind, x);   // (taken off with ×: its mark put back brings it back too, as one taken off by its mark)
+      const t = boxOf(), m = markOf(kind, x.tag);
+      if (t && sid === HOME_SID && homeAt) homeAt = homeAt.map((p) => t.value.slice(0, p).split(m).join('').length);
+      if (t && t.value.includes(m)) { t.value = t.value.split(m).join(''); t.dispatchEvent(new Event('input', { bubbles: true })); }   // its mark goes with it
+    }
+    again();
+  };
+  const rmBtn = (name, kind, x) => { const rm = el('button', '', '×'); rm.type = 'button'; rm.setAttribute('aria-label', name); rm.addEventListener('click', () => off(kind, x)); return rm; };
+  imgs.forEach((x, i) => {
+    const w = el('span', 'thumb'); const im = el('img'); im.src = x.url; im.alt = '要送出的圖片 ' + (i + 1); im.title = x.name + '（' + Math.round(x.data.length * 0.75 / 1024) + ' KB）' + (x.tag ? '。它在文字裡的位置是「［圖' + x.tag + '］」那個記號' : '。沒有指定位置，會排在文字前面');
+    w.append(im, rmBtn('拿掉第 ' + (i + 1) + ' 張圖', 'img', x)); if (x.tag) w.append(el('span', 'tag', '圖' + x.tag)); strip.append(w);
+  });
+  for (const x of files) {
+    const w = el('span', 'thumb file'); w.title = x.path + '\n它在文字裡的位置是「［檔' + x.tag + '］」那個記號';
+    w.append(el('span', 'fk', fileKind(x.name)), el('span', 'fn', x.name), rmBtn('拿掉「' + x.name + '」', 'file', x), el('span', 'tag', '檔' + x.tag)); strip.append(w);
+  }
+}
+// A file that is not a picture -> { path: where it is on the board's computer, done: what to say }, or null (why is said).
+// Uploaded; too big for that, it is looked for where files are kept on this computer and its path is given instead.
+async function filePathOf(f) {
+  if (f.size > 30 * 1024 * 1024) {
+    const paste = '，可以把它在這台電腦上的完整路徑直接貼進訊息';
+    if (REMOTE) { say('「' + f.name + '」太大（上限 30 MB），從這台裝置傳不了；檔案若在看板那台電腦上' + paste, true); return null; }
+    say('「' + f.name + '」超過 30 MB，在這台電腦上找它的位置…');
+    let r;
+    // (not waited for past 15 seconds - the board answers within a few - so 送出 is not held for ever)
+    try { r = await Promise.race([api('/api/locate', { name: f.name, size: f.size, mtime: f.lastModified }), new Promise((ok) => setTimeout(() => ok({ ok: false, data: { why: 'cut' } }), 15000))]); } catch (e) { r = { ok: false, data: {} }; }
+    if (!r.ok || !r.data || !r.data.path) { say('「' + f.name + '」超過 30 MB，' + (r.data && r.data.why === 'cut' ? '在桌面、文件、下載、影片、圖片、OneDrive 裡沒找完（資料太多）' : '也沒在桌面、文件、下載、影片、圖片、OneDrive 裡找到它') + paste, true); return null; }
+    return { path: r.data.path, done: '「' + f.name + '」超過 30 MB，不上傳，改給 Claude 它在這台電腦上的路徑' };
+  }
+  say('上傳「' + f.name + '」中…');
+  let data;
+  try { data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).replace(/^data:[^,]*,/, '')); fr.onerror = () => rej(fr.error); fr.readAsDataURL(f); }); }
+  catch (e) { say('讀不到「' + f.name + '」', true); return null; }
+  let r; try { r = await api('/api/upload', { name: f.name, data }); } catch (e) { r = { ok: false, data: {} }; }
+  if (!r.ok) { say('「' + f.name + '」沒有上傳成功：' + ((r.data && r.data.error) || '看板沒有回應'), true); return null; }
+  return { path: r.data.path, done: r.data.reused ? '「' + f.name + '」之前傳過，沿用同一份（沒有多存一份）' : '已上傳「' + f.name + '」（存在看板那台電腦，30 天後自動刪掉）' };
+}
+// What is sent for the words and the files: a line each at the end, "［檔N］ <path>" - what Claude reads them by (the marks
+// stay where you put them)
+function withFiles(words, files) {
+  const tail = files.length ? '\n\n' + files.map((x) => '［檔' + x.tag + '］ ' + x.path).join('\n') : '';
+  return tail ? (words.trim() ? words.replace(/\s+$/, '') + tail : tail.replace(/^\n+/, '')) : words;
+}
+const picsToSend = (imgs) => imgs.map((x) => (x.tag ? { mime: x.mime, data: x.data, tag: x.tag } : { mime: x.mime, data: x.data }));
+// The round + at a box's left and its menu: {btn, menu, item(icon, name, what it is, run)}
+const ADD_ICON = { pic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>',
+  cmd: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 4 9 20"/></svg>',
+  file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  stash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/><path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>' };
+function addKit(label) {
+  const btn = el('button', 'btn imgbtn'); btn.type = 'button';
+  btn.innerHTML = '<span class="lbl">圖片</span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>';
+  btn.setAttribute('aria-label', label); btn.title = label; btn.setAttribute('aria-haspopup', 'menu'); btn.setAttribute('aria-expanded', 'false');
+  // + opens a short menu above the box (as the chat apps do): a picture or a file from this device, or the / commands
+  const menu = el('div', 'addmenu'); menu.hidden = true; menu.setAttribute('role', 'menu');
+  const outside = (e) => { if (!menu.contains(e.target) && !btn.contains(e.target)) close(); };
+  const esc = (e) => { if (e.key === 'Escape') { close(); btn.focus(); } };
+  function close() { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', esc, true); }
+  btn.addEventListener('click', () => {
+    if (!menu.hidden) return close();
+    menu.hidden = false; btn.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', esc, true);
+    menu.querySelector('button').focus();
+  });
+  const item = (icon, t, sub, run) => {
+    const b = el('button'); b.type = 'button'; b.setAttribute('role', 'menuitem'); b.innerHTML = ADD_ICON[icon];
+    const w = el('span'); w.append(el('span', 'am-t', t), document.createTextNode('  '), el('span', 'am-s', sub)); b.append(w);
+    b.addEventListener('click', () => { close(); run(); }); return b;
+  };
+  return { btn, menu, item };
+}
+const picInput = () => { const i = el('input'); i.type = 'file'; i.accept = 'image/png,image/jpeg,image/gif,image/webp'; i.multiple = true; i.hidden = true; return i; };
+const fileInput = () => { const i = el('input'); i.type = 'file'; i.multiple = true; i.hidden = true; return i; };
 const FILE_LINES = /(?:^|\n\n)((?:［檔\d+］ [^\n]+(?:\n|$))+)$/;   // at the end, or the whole message (files sent with no words)
 const fileKind = (name) => { const m = /\.([a-z0-9]{1,5})$/i.exec(name || ''); return m ? m[1].toUpperCase() : '檔案'; };
 const fileBase = (p) => String(p || '').split(/[\\/]/).pop();
@@ -10930,6 +11125,28 @@ const voiceAt = (ta) => (ta ? { base: ta.value.slice(0, ta.selectionStart), tail
 const voiceFull = (t) => { const tl = voice.tail || ''; return !tl ? t : t + (/[A-Za-z0-9]$/.test(t) && /^[A-Za-z0-9]/.test(tl) ? ' ' : '') + tl; };
 // (the conversation's box only: the mic speaking into a question card's 其他 box (voice.target) leaves it free)
 const voiceBusy = (sid) => !!voice.state && voice.sid === sid && !voice.target;
+// Whether the mic is speaking into ta now (listening, recording or tidying): its words are written from what was round the
+// caret, so nothing else is changed in it meanwhile - no card taken off, not sent, not carried elsewhere (review 2026-12-17)
+function voiceInto(ta) {
+  const f = $('foot'), s = cur();
+  return !!(voice.state && ta && (voice.target ? voice.target === ta : s && s.sessionId === voice.sid && f && f.querySelector('textarea') === ta));
+}
+// A mark put into a box the mic is speaking into (a file that was still going up when the mic was pressed): the mic writes
+// the box again from what was before and after the caret, so the mark goes with what is after it, behind marks put there
+// already - else the next words heard take it out, and its card with it (review 2026-12-17). -> whether it was put so
+function voiceMark(ta, t) {
+  if (!voiceInto(ta)) return false;
+  const tl = voice.tail || '', k = /^(?:［[圖檔]\d+］)*/.exec(tl)[0].length, at = ta.value.length - tl.length + k;
+  voice.tail = tl.slice(0, k) + t + tl.slice(k);
+  ta.setRangeText(t, at, at, 'preserve'); ta.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
+}
+// Words put under what is in a box. The mic speaking into it: they go with what is after it, which it writes back each time
+function boxAppend(ta, text) {
+  if (voiceInto(ta)) { const add = (ta.value ? '\n' : '') + text; voice.tail = (voice.tail || '') + add; ta.value += add; }
+  else { const had = ta.value.replace(/\s+$/, ''); ta.value = had ? had + '\n' + text : text; }
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+}
 // the line that says what the mic is doing (the conversation's box and a question card's say the same)
 const voiceStText = () => voice.state === 'listening' ? (voice.mode === 'record' ? '錄音中（' + (voice.engine === 'local' ? '這台電腦的 Whisper' : 'OpenAI 轉錄') + '）…說完再按一次麥克風，字會在說完後出現' : '聽寫中…說完再按一次麥克風。這段期間不能打字或送出') : voice.state === 'tidying' ? (voice.mode === 'record' && !voice.heard ? '轉錄中…' : '自動排版中…排好之前不能編輯或送出') : '';
 // (only spaces are trimmed: the words put at the start of a line stay on that line - review 2026-12-01: the line break before
@@ -11656,9 +11873,10 @@ document.addEventListener('drop', (e) => {
   const files = droppedFiles(e.dataTransfer);
   if (!files.length && !draggingFiles(e) && e.target && e.target.closest && e.target.closest('textarea, input')) return;   // text into a text box
   e.preventDefault();
-  if (view !== 'chat' || !composerDrop) { if (files.length) say('打開一個對話，再把圖拖進來', true); return; }
+  const toHome = view === 'home' && $('homeAsk');
+  if (!toHome && (view !== 'chat' || !composerDrop)) { if (files.length) say('打開一個對話，再把圖拖進來', true); return; }
   if (!files.length) { if (draggingFiles(e)) say('這個瀏覽器拿不到拖進來的檔案。Mac 截圖可以改用 ⌘⌃⇧4（圖會進剪貼簿），再到輸入框按 ⌘V 貼上', true); return; }
-  composerDrop(files);
+  if (toHome) homeAdd(files); else composerDrop(files);
 });
 // What a Codex/Copilot conversation may do, by the board's permission mode (lib/codex.js sandboxFor,
 // lib/copilot.js toolsFor): plan reads only; in the ordinary mode neither asks first inside its
@@ -11773,7 +11991,7 @@ function drawFoot() {
     // nothing behind it), and one added with nothing typed is not writing - leaving still closes it
     ta.addEventListener('input', () => { const t = ta.value.replace(/［[檔圖]\d+］/g, ''), sid = s.sessionId; draftNow.set(sid, t); clearTimeout(draftTimers.get(sid)); draftTimers.set(sid, setTimeout(() => { draftTimers.delete(sid); saveDraft(sid, t); }, 800)); });   /* one after another: an older save cannot land after a newer one */
   }
-  if (homeCarry && homeCarry.sid === s.sessionId) { const w = homeCarry.text; homeCarry = null; homeCarryInto(ta, w); }   // words from the first page waiting for this box
+  if (homeCarry && homeCarry.sid === s.sessionId) { const c = homeCarry; homeCarry = null; homeCarryInto(ta, s.sessionId, c); }   // words from the first page waiting for this box
   const sendBtn = el('button', 'btn primary sendbtn'); sendBtn.type = 'button'; sendBtn.setAttribute('aria-label', '送出');
   sendBtn.innerHTML = '<span class="lbl">送出</span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>';
   // Never blocked: a message sent while Claude is working or waiting for a card is handed to it at once (lib/chat.js).
@@ -11859,11 +12077,9 @@ function drawFoot() {
       stashBack(s.sessionId);
       return;
     }
-    // the files: a line each at the end, "［檔N］ <path>" - what Claude reads them by (the marks stay where you put them)
-    const fileTail = files.length ? '\n\n' + files.map((x) => '［檔' + x.tag + '］ ' + x.path).join('\n') : '';
     const body0 = q ? quoteWrap(text, q) : text;
-    const payload = fileTail ? (body0.trim() ? body0.replace(/\s+$/, '') + fileTail : fileTail.replace(/^\n+/, '')) : body0;
-    const sending = imgs.map((x) => (x.tag ? { mime: x.mime, data: x.data, tag: x.tag } : { mime: x.mime, data: x.data })), thumbs = imgs.map((x) => x.url);
+    const payload = withFiles(body0, files);
+    const sending = picsToSend(imgs), thumbs = imgs.map((x) => x.url);
     // Empty the box BEFORE the request. The "busy" event comes back over the
     // stream while the request is still in flight and redraws this footer with
     // whatever the box holds; clearing afterwards cleared the old, detached box
@@ -11971,63 +12187,16 @@ function drawFoot() {
   const strip = el('div', 'imgstrip');
   for (const x of [...imgs, ...files]) if (x.tag) x.markSeen = ta.value.includes(markOf(imgs.includes(x) ? 'img' : 'file', x.tag));   // (drawn again: only marks in this box count)
   ta.addEventListener('input', () => { if (syncMarks(s.sessionId, ta.value)) drawImgs(); });
-  const drawImgs = () => {
-    const up = uploading.get(s.sessionId) || 0;
-    strip.textContent = ''; strip.hidden = !imgs.length && !files.length && !up;
-    if (up) { const w = ldAdd(el('span', 'thumb file up-now', '處理 ' + up + ' 個檔案中…')); w.style.display = 'inline-flex'; w.style.alignItems = 'center'; strip.append(w); }
-    imgs.forEach((x, i) => {
-      const w = el('span', 'thumb'); const im = el('img'); im.src = x.url; im.alt = '要送出的圖片 ' + (i + 1); im.title = x.name + '（' + Math.round(x.data.length * 0.75 / 1024) + ' KB）' + (x.tag ? '。它在文字裡的位置是「［圖' + x.tag + '］」那個記號' : '。沒有指定位置，會排在文字前面');
-      const rm = el('button', '', '×'); rm.type = 'button'; rm.setAttribute('aria-label', '拿掉第 ' + (i + 1) + ' 張圖');
-      rm.addEventListener('click', () => {
-        { const k = imgs.indexOf(x); if (k < 0) return; imgs.splice(k, 1); } pendingImgs.set(s.sessionId, imgs);   // (by the picture, not where it stood: once only)
-        if (x.tag) goneAdd(s.sessionId, 'img', x);   // (taken off with ×: its mark put back brings it back too, as one taken off by its mark)
-        if (x.tag) { const t = $('foot') && $('foot').querySelector('textarea'); if (t && t.value.includes('［圖' + x.tag + '］')) { t.value = t.value.split('［圖' + x.tag + '］').join(''); t.dispatchEvent(new Event('input', { bubbles: true })); } }   // its mark goes with it
-        drawImgs();
-      });
-      w.append(im, rm); if (x.tag) w.append(el('span', 'tag', '圖' + x.tag)); strip.append(w);
-    });
-    files.forEach((x, i) => {
-      const w = el('span', 'thumb file'); w.title = x.path + '\n它在文字裡的位置是「［檔' + x.tag + '］」那個記號';
-      const rm = el('button', '', '×'); rm.type = 'button'; rm.setAttribute('aria-label', '拿掉「' + x.name + '」');
-      rm.addEventListener('click', () => {
-        { const k = files.indexOf(x); if (k < 0) return; files.splice(k, 1); } pendingFiles.set(s.sessionId, files);
-        goneAdd(s.sessionId, 'file', x);   // (the same)
-        const t = $('foot') && $('foot').querySelector('textarea'); if (t && t.value.includes('［檔' + x.tag + '］')) { t.value = t.value.split('［檔' + x.tag + '］').join(''); t.dispatchEvent(new Event('input', { bubbles: true })); }   // its mark goes with it
-        drawImgs();
-      });
-      w.append(el('span', 'fk', fileKind(x.name)), el('span', 'fn', x.name), rm, el('span', 'tag', '檔' + x.tag)); strip.append(w);
-    });
-  };
+  const drawImgs = () => fillStrip(strip, s.sessionId, imgs, files, () => $('foot') && $('foot').querySelector('textarea'), drawImgs);
   // tagged: each picture gets a number, to be marked in the text where it belongs. -> the numbers given, one per file (0 = not added)
   // A file that is not a picture: kept on this computer by the board (/api/upload), and its path put into the message
   // for Claude to read - from the phone as well, where the file would not be on this computer otherwise.
   const uploadFile = (f) => holdOn(s.sessionId, async (at) => {
-    // too big to upload: on this computer, the file is looked for where it is kept and its path goes in instead
-    if (f.size > 30 * 1024 * 1024) {
-      const paste = '，可以把它在這台電腦上的完整路徑直接貼進訊息';
-      if (REMOTE) return say('「' + f.name + '」太大（上限 30 MB），從這台裝置傳不了；檔案若在看板那台電腦上' + paste, true);
-      say('「' + f.name + '」超過 30 MB，在這台電腦上找它的位置…');
-      // looked for like an upload is waited for: 送出 waits until it is found (or not), so the message does not go without it
-      uploading.set(s.sessionId, (uploading.get(s.sessionId) || 0) + 1); drawImgs();
-      let r;
-      // (not waited for past 15 seconds - the board answers within a few - so 送出 is not held for ever)
-      try { r = await Promise.race([api('/api/locate', { name: f.name, size: f.size, mtime: f.lastModified }), new Promise((ok) => setTimeout(() => ok({ ok: false, data: { why: 'cut' } }), 15000))]); } catch (e) { r = { ok: false, data: {} }; }
-      finally { const sid = at.sid, n = (uploading.get(sid) || 1) - 1; if (n > 0) uploading.set(sid, n); else uploading.delete(sid); drawImgs(); if (sid !== s.sessionId && active === sid) drawFoot(); if (!uploading.get(sid)) for (const x of document.querySelectorAll('#foot .up-now')) x.remove(); }
-      if (!r.ok || !r.data || !r.data.path) return say('「' + f.name + '」超過 30 MB，' + (r.data && r.data.why === 'cut' ? '在桌面、文件、下載、影片、圖片、OneDrive 裡沒找完（資料太多）' : '也沒在桌面、文件、下載、影片、圖片、OneDrive 裡找到它') + paste, true);
-      return addPath(f.name, r.data.path, at, '「' + f.name + '」超過 30 MB，不上傳，改給 Claude 它在這台電腦上的路徑');
-    }
-    say('上傳「' + f.name + '」中…');
-    uploading.set(s.sessionId, (uploading.get(s.sessionId) || 0) + 1); drawImgs();
-    try { return await uploadOne(f, at); } finally { const sid = at.sid, n = (uploading.get(sid) || 1) - 1; if (n > 0) uploading.set(sid, n); else uploading.delete(sid); drawImgs(); if (sid !== s.sessionId && active === sid) drawFoot(); if (!uploading.get(sid)) for (const x of document.querySelectorAll('#foot .up-now')) x.remove(); }   // (the strip on the page now may not be the one drawn here)
+    uploading.set(s.sessionId, (uploading.get(s.sessionId) || 0) + 1); drawImgs();   // (送出 waits until it is up, or found, so the message does not go without it)
+    let got;
+    try { got = await filePathOf(f); } finally { const sid = at.sid, n = (uploading.get(sid) || 1) - 1; if (n > 0) uploading.set(sid, n); else uploading.delete(sid); drawImgs(); if (sid !== s.sessionId && active === sid) drawFoot(); if (!uploading.get(sid)) for (const x of document.querySelectorAll('#foot .up-now')) x.remove(); }   // (the strip on the page now may not be the one drawn here)
+    if (got) addPath(f.name, got.path, at, got.done);
   });
-  const uploadOne = async (f, at) => {
-    let data;
-    try { data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).replace(/^data:[^,]*,/, '')); fr.onerror = () => rej(fr.error); fr.readAsDataURL(f); }); }
-    catch (e) { return say('讀不到「' + f.name + '」', true); }
-    let r; try { r = await api('/api/upload', { name: f.name, data }); } catch (e) { r = { ok: false, data: {} }; }
-    if (!r.ok) return say('「' + f.name + '」沒有上傳成功：' + ((r.data && r.data.error) || '看板沒有回應'), true);
-    addPath(f.name, r.data.path, at, r.data.reused ? '「' + f.name + '」之前傳過，沿用同一份（沒有多存一份）' : '已上傳「' + f.name + '」（存在看板那台電腦，30 天後自動刪掉）');
-  };
   // a file's path into the message: a card in the strip and its ［檔N］ mark where the cursor is (an upload, or a file found)
   const addPath = (name, fpath, at, done) => {
     // The upload takes a moment, and the box may be drawn again meanwhile (a poll, the stream): what is changed is the
@@ -12037,10 +12206,10 @@ function drawFoot() {
     const had = list.find((x) => x.path === fpath);   // the same file twice in one message is one card, one mark
     const box2 = active === sid && $('foot') ? $('foot').querySelector('textarea') : null;
     if (!had) {
-      { const g = marksGone.get(sid); if (g) { const k = g.findIndex((y) => y.kind === 'file' && y.x.path === fpath); if (k >= 0) g.splice(k, 1); if (!g.length) marksGone.delete(sid); } }   // (the same file again: a new card, not the old one back as well)
+      goneFile(sid, fpath);
       const tag = nextTag(sid, 'file', list);
       list.push({ tag, name, path: fpath });
-      if (box2) { const a = box2.selectionStart, b = box2.selectionEnd; box2.setRangeText('［檔' + tag + '］', a, b, 'end'); box2.dispatchEvent(new Event('input', { bubbles: true })); box2.focus(); }
+      if (box2 && !voiceMark(box2, '［檔' + tag + '］')) { const a = box2.selectionStart, b = box2.selectionEnd; box2.setRangeText('［檔' + tag + '］', a, b, 'end'); box2.dispatchEvent(new Event('input', { bubbles: true })); box2.focus(); }
     }
     if (active === sid) drawFoot();   // the box drawn again from the list: its cards, and the words in it kept
     say(had ? '「' + name + '」已經在這則訊息裡了' : done);
@@ -12059,7 +12228,7 @@ function drawFoot() {
     return tags;
   });
   // text put where the caret was (from, to: kept before the pictures were read - the box may be drawn again meanwhile)
-  const putAt = (t, from, to) => { const box2 = ta.isConnected ? ta : (active === s.sessionId && $('foot') && $('foot').querySelector('textarea')); if (!box2 || !t) return;   // (another conversation open meanwhile: not into its box)
+  const putAt = (t, from, to) => { const box2 = ta.isConnected ? ta : (active === s.sessionId && $('foot') && $('foot').querySelector('textarea')); if (!box2 || !t || voiceMark(box2, t)) return;   // (another conversation open meanwhile: not into its box)
     const a = Math.min(from, box2.value.length), b = Math.min(to, box2.value.length); box2.setRangeText(t, a, b, 'end'); box2.dispatchEvent(new Event('input', { bubbles: true })); box2.focus(); };
   // pictures dragged in or picked with +: each leaves its ［圖N］ mark at the caret, as a pasted one does (asked 2026-12-04:
   // 「拖曳的拉圖進去，沒有在輸入框顯示［圖1］」 - only pasting did); a file among them puts its own ［檔N］ (addPath)
@@ -12088,25 +12257,10 @@ function drawFoot() {
   box.addEventListener('dragover', (e) => { if (draggingFiles(e)) box.classList.add('drop'); });
   box.addEventListener('dragleave', () => box.classList.remove('drop'));
   composerDrop = (files) => { box.classList.remove('drop'); if (voiceBusy(s.sessionId)) return say('語音輸入完成後再加檔案', true); return addMarked(files); };   // the page-wide drop hands files here
-  const imgPick = el('input'); imgPick.type = 'file'; imgPick.accept = 'image/png,image/jpeg,image/gif,image/webp'; imgPick.multiple = true; imgPick.hidden = true;
+  const imgPick = picInput(), filePick = fileInput();
   imgPick.addEventListener('change', () => { const fs2 = [...imgPick.files]; imgPick.value = ''; addMarked(fs2); });
-  const filePick = el('input'); filePick.type = 'file'; filePick.multiple = true; filePick.hidden = true;
   filePick.addEventListener('change', async () => { const fs = [...filePick.files]; filePick.value = ''; for (const f of fs) await uploadFile(f); });
-  const pickBtn = el('button', 'btn imgbtn'); pickBtn.type = 'button';
-  pickBtn.innerHTML = '<span class="lbl">圖片</span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>';
-  pickBtn.setAttribute('aria-label', '加入圖片、檔案或指令'); pickBtn.title = '加入圖片、檔案或指令'; pickBtn.setAttribute('aria-haspopup', 'menu'); pickBtn.setAttribute('aria-expanded', 'false');
-  // + opens a short menu above the box (as the chat apps do): a picture from this device, or the / commands
-  const addMenu = el('div', 'addmenu'); addMenu.hidden = true; addMenu.setAttribute('role', 'menu');
-  const ICON = { pic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>',
-    cmd: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 4 9 20"/></svg>',
-    file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
-    mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
-    stash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/><path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>' };
-  const menuItem = (icon, t, sub, run) => {
-    const b = el('button'); b.type = 'button'; b.setAttribute('role', 'menuitem'); b.innerHTML = ICON[icon];
-    const w = el('span'); w.append(el('span', 'am-t', t), document.createTextNode('  '), el('span', 'am-s', sub)); b.append(w);
-    b.addEventListener('click', () => { closeAdd(); run(); }); return b;
-  };
+  const { btn: pickBtn, menu: addMenu, item: menuItem } = addKit('加入圖片、檔案或指令');
   const stashItem = s.owner === 'board' ? menuItem('stash', '暫存', keyWord('把框裡的收起來，先說別的；再按一次拿回來（Ctrl+S）'), () => stashKey(s.sessionId)) : null;
   addMenu.append(
     menuItem('pic', '上傳圖片', onTouch() ? '從相簿或相機' : '從這台電腦選', () => imgPick.click()),
@@ -12116,15 +12270,6 @@ function drawFoot() {
     menuItem('mic', '語音對照表', '這個專案的詞、聽錯改成什麼；可以加、可以刪', () => openVocab(s)));
   if (stashItem) addMenu.append(stashItem);
   if (!onTouch()) addMenu.append(el('div', 'am-tip', keyWord('也可以在輸入框按 Ctrl+V 貼上截圖，或把圖檔、檔案拖進來')));
-  const outside = (e) => { if (!addMenu.contains(e.target) && !pickBtn.contains(e.target)) closeAdd(); };
-  const escAdd = (e) => { if (e.key === 'Escape') { closeAdd(); pickBtn.focus(); } };
-  function closeAdd() { addMenu.hidden = true; pickBtn.setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', escAdd, true); }
-  pickBtn.addEventListener('click', () => {
-    if (!addMenu.hidden) return closeAdd();
-    addMenu.hidden = false; pickBtn.setAttribute('aria-expanded', 'true');
-    document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', escAdd, true);
-    addMenu.querySelector('button').focus();
-  });
   col.append(addMenu);
   // the mic (beside send): press to speak, press again to finish
   const micBtn = el('button', 'btn micbtn'); micBtn.type = 'button';
@@ -16409,7 +16554,8 @@ async function poll() {
       // a button in the middle of installing and where it was scrolled to. Not while you are typing in it either.
       const shape = homeShapeNow();
       const typing = document.activeElement && (document.activeElement.type === 'search' || document.activeElement.id === 'homeAsk' || !!document.activeElement.closest('.home-folder') || !!(moreOpen && moreOpen.menu.classList.contains('home-pick')) || document.activeElement.classList.contains('rename-in'));
-      if ((shape !== homeShape && !typing) || !$('main').firstChild) { homeShape = shape; drawHome(); } else homeNumbers();
+      const adding = !!document.querySelector('.home-wrap .addmenu:not([hidden])');   // (＋ open)
+      if ((shape !== homeShape && !typing && !adding) || !$('main').firstChild) { homeShape = shape; drawHome(); } else homeNumbers();
     }
   } catch (e) {
     if (!down) { down = true; $('sideFoot').className = 'side-foot down'; $('sideFootText').textContent = '看板程序沒有回應，畫面是舊的。輸入 /session-board 重新啟動'; }
