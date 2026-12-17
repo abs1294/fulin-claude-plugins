@@ -19,9 +19,14 @@
  *
  *   (3) 瀏覽器打字類工具（Chrome 擴充 javascript_tool／computer／form_input／browser_batch、
  *       Playwright browser_type／browser_evaluate／browser_fill_form／browser_run_code_unsafe）：
- *       參數裡某個字串像一封信（有 Hi／Hello／Hey／Dear 起頭的行，或「王經理 您好：」這類中文稱謂行）且手打序號列點 ≥2 處 → deny。
+ *       參數裡某個字串像一封信（有 Hi／Hello／Hey／Dear 起頭的行，或「王經理 您好：」這類中文稱謂行）且手打序號列點 ≥2 處 → deny；
+ *       同一判準也管 (4) 的轉述片語（「依網站介紹…」）。
  *       打字的分頁是信件網站（lib/browser-tabs.js）時不必有稱謂行；是別的網站不擋；不知道網站才看稱謂行。
- *       （2026-12-16 實案：Gmail 工具被擋、改在 Gmail 網頁鍵入，列點全是手打，這條路原本沒有閘。）
+ *       同一批裡先 click 再打字：已知是信件網站時仍當信件網站（先點內文框再打是很自然的操作，
+ *       作廢會讓這道閘在它要擋的情境失效）；已知是別的網站或不知道，才退回看稱謂行
+ *       （click 可能點到連結換去信件網站）。mouse_move、key 不作廢。
+ *       （2026-12-16 實案：Gmail 工具被擋、改在 Gmail 網頁鍵入，列點全是手打，這條路原本沒有閘。
+ *        2026-12-17：片語閘原本只認稱謂行、不看分頁，Gmail 續打正文漏擋、Docs 帶稱謂誤擋，比照清單閘接上。）
  *
  * ★ 最高原則：FAIL-OPEN。解析不了輸入、載不到判準 → 放行。
  */
@@ -64,22 +69,41 @@ function sourceMsg(phrases, tool) {
     '改在對話裡告訴使用者，由他決定寫不寫。整封信一併掃：凡是「依／據…顯示／介紹／所述」都照此改。（SKILL.md 第三步之三 口吻）';
 }
 
-// 打字的分頁是信件網站 → 內文有手打清單就擋；是別的網站 → 不擋；不知道是哪個網站 → 退回看稱謂行
-function browserLists(sessionId, toolName, ti) {
+// 打字的分頁是信件網站 → 內文有手打清單／轉述片語就擋（不必稱謂行）；
+// 是別的網站 → 不擋；不知道是哪個網站 → 退回看稱謂行。清單與片語共用同一套分頁判準。
+function browserChecks(sessionId, toolName, ti) {
   const batch = /browser_batch$/.test(toolName) && Array.isArray(ti.actions);
-  const navigated = {};   // 同一批裡先 navigate 再打字，回傳還沒回來
+  const moved = {};   // 同一批裡先換頁再打字，回傳還沒回來：tabId → 目的網址，null＝跳到哪裡還不知道
+  const clickedMail = {};   // 已知信件網站的分頁被 click 過：之後的打字仍當信件網站
+  let lists = null;
+  let phrases = null;
   for (const step of batch ? ti.actions : [{ name: toolName, input: ti }]) {
+    const name = C.safeStr(step && step.name);
     const args = (step && step.input && typeof step.input === 'object') ? step.input : {};
-    if (/navigate$/.test(C.safeStr(step && step.name)) && args.url) {
-      navigated[args.tabId] = /^(?:back|forward)$/i.test(args.url) ? null : args.url;
+    if (/navigate$/.test(name) && args.url) {
+      moved[args.tabId] = /^(?:back|forward)$/i.test(args.url) ? null : args.url;
+      delete clickedMail[args.tabId];
       continue;
     }
-    const mail = T.isMailTab(sessionId, args.tabId, navigated[args.tabId]);
+    // click：已知信件網站仍當信件網站（多半是點內文框）；別的網站／不知道可能點到連結
+    // 換去信件網站，作廢已知網站、之後的打字退回看稱謂行
+    if (T.isClickStep(name, args)) {
+      if (clickedMail[args.tabId] || T.isMailTab(sessionId, args.tabId, moved[args.tabId]) === true) {
+        clickedMail[args.tabId] = true;
+      } else {
+        moved[args.tabId] = null;
+      }
+      continue;
+    }
+    // computer 的非打字動作（mouse_move、key、scroll…）不鍵入文字、不換頁：不掃、也不作廢已知網站
+    if (/computer$/.test(name) && args.action && args.action !== 'type') continue;
+    const mail = clickedMail[args.tabId] ? true : T.isMailTab(sessionId, args.tabId, moved[args.tabId]);
     if (mail === false) continue;
-    const found = C.handTypedListsInStrings(args, mail === true);
-    if (found && found.length) return found;
+    if (!lists) lists = C.handTypedListsInStrings(args, mail === true);
+    if (!phrases) phrases = C.sourceAttributionInStrings(args, mail === true);
+    if (lists && phrases) break;
   }
-  return null;
+  return { lists, phrases };
 }
 
 function main(raw) {
@@ -89,13 +113,13 @@ function main(raw) {
 
   const toolName = C.safeStr(input.tool_name);
 
-  // (3) 瀏覽器打字類工具：Gmail 工具斷線或被擋、改在網頁編輯器鍵入內文時，同樣不准手打序號列點
+  // (3) 瀏覽器打字類工具：Gmail 工具斷線或被擋、改在網頁編輯器鍵入內文時，
+  //     同樣不准手打序號列點、也不准轉述資料來源；兩道都看打字的分頁是哪個網站
   if (BROWSER_TYPE_TOOL.test(toolName)) {
     const ti0 = (input.tool_input && typeof input.tool_input === 'object') ? input.tool_input : {};
-    const lists = browserLists(input.session_id, toolName, ti0);
+    const { lists, phrases } = browserChecks(input.session_id, toolName, ti0);
     if (!lists || !lists.length) {
-      const src0 = C.sourceAttributionInStrings(ti0);
-      return src0 && src0.length ? deny(sourceMsg(src0, toolName.split('__').pop())) : process.exit(0);
+      return phrases && phrases.length ? deny(sourceMsg(phrases, toolName.split('__').pop())) : process.exit(0);
     }
     return deny(
       `要鍵進頁面的信件內文手打序號或列點（${lists.join('、')}），已先擋下這次 ${toolName.split('__').pop()}。\n` +

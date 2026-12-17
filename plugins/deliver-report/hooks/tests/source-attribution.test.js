@@ -96,6 +96,9 @@ console.log('=== core：sourceAttributionInStrings ===');
 ok(!!C.sourceAttributionInStrings({ text: 'Hi Jerry,\n工程顧問依網站介紹，曾任主管' }), '瀏覽器鍵入：像信＋命中');
 ok(!!C.sourceAttributionInStrings({ text: '王經理 您好：\n工程顧問依網站介紹，曾任主管' }), '瀏覽器鍵入：中文稱謂也算像信');
 ok(!C.sourceAttributionInStrings({ text: '依網站介紹，曾任主管' }), '沒有稱謂：不像信，不判');
+ok(!!C.sourceAttributionInStrings({ text: '依網站介紹，曾任主管' }, true), '已知信件網站（anyText）：沒有稱謂也判');
+ok(!C.sourceAttributionInStrings({ text: '曾任主管，負責追蹤' }, true), '已知信件網站：肯定句不誤擋');
+ok(!!C.sourceAttributionInStrings({ text: ['王經理 您好：', '依網站介紹，曾任主管'] }, false), '逐行陣列：稱謂與片語分行也判');
 ok(!!C.sourceAttributionInStrings({ actions: [{ name: 'computer', input: { action: 'type', text: 'Hi X,\n據履歷顯示，曾任主管' } }] }), 'browser_batch 巢狀');
 
 console.log('=== 第 2 輪審查：子句範圍、詞中的「據」、切段正規式 ===');

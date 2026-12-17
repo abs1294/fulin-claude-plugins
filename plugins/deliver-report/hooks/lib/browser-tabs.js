@@ -58,12 +58,32 @@ function tabsIn(res) {
   return found;
 }
 
-// stale＝這次呼叫換了網址的分頁（navigate）：回傳裡認不出它的新網站，就刪掉舊紀錄、當作不知道
-function record(sessionId, response, stale) {
+// 會點到連結、可能換頁的點擊：left／double／right／triple click 與拖放。
+// mouse_move、key 不換頁，不算。PreToolUse 閘與 PostToolUse recorder 共用同一判準，免得兩邊漂移。
+// 兩邊對 click 的處置一致：已知信件網站仍當信件網站（多半是點內文框），
+// 別的網站／不知道才作廢、退回稱謂判準（可能點到連結換去信件網站）。
+const CLICK_ACTIONS = /^(?:left_click|double_click|right_click|triple_click|left_click_drag|click)$/;
+function isClickStep(name, input) {
+  const action = input && typeof input === 'object' ? String(input.action || '') : '';
+  return CLICK_ACTIONS.test(action) || /(?:^|__)(?:browser_click|left_click|double_click|right_click|triple_click|left_click_drag)$/.test(String(name || ''));
+}
+
+// stale＝這次呼叫 navigate 換了網址的分頁：回傳裡認不出它的新網站，就刪掉舊紀錄、當作不知道。
+// clicked＝這次呼叫 click 過的分頁：回傳認不出新網站時，已知信件網站的紀錄留著
+// （多半是點內文框，丟掉會讓下一次打字退回稱謂判準而漏擋），別的網站才刪掉退回稱謂判準。
+// 同一分頁同時 navigate 又 click，以 navigate 為準。回傳認得出新網站時一律以回傳為準。
+function record(sessionId, response, stale, clicked) {
   try {
     if (!sessionId) return;
     const found = tabsIn(response);
-    for (const id of (stale || []).map(String)) {
+    const staleIds = (stale || []).map(String);
+    for (const id of (clicked || []).map(String)) {
+      if (found[id] || staleIds.includes(id)) continue;
+      let host = '';
+      try { host = fs.readFileSync(tabFile(sessionId, id), 'utf8').trim(); } catch (_) { /* 沒紀錄 */ }
+      if (!MAIL_HOSTS.test(host)) fs.rmSync(tabFile(sessionId, id), { force: true });
+    }
+    for (const id of staleIds) {
       if (!found[id]) fs.rmSync(tabFile(sessionId, id), { force: true });
     }
     if (!Object.keys(found).length) return;
@@ -84,7 +104,8 @@ function record(sessionId, response, stale) {
 
 /**
  * 回傳 true＝信件網站、false＝別的網站、null＝不知道。
- * url：同一批呼叫裡先 navigate 再打字時的目的網址；給 null 表示跳到哪裡還不知道（上一頁／下一頁）。
+ * url：同一批呼叫裡先 navigate 再打字時的目的網址；給 null 表示跳到哪裡還不知道
+ * （上一頁／下一頁，或同批在別的網站先 click 可能點了連結換頁）。
  */
 function isMailTab(sessionId, tabId, url) {
   try {
@@ -96,4 +117,4 @@ function isMailTab(sessionId, tabId, url) {
   } catch (_) { return null; }
 }
 
-module.exports = { record, isMailTab, tabsIn, hostOf };
+module.exports = { record, isMailTab, tabsIn, hostOf, isClickStep };
