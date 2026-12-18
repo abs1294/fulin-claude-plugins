@@ -5304,6 +5304,9 @@ function startTour(seg0) {
   tip.append(n, t, d, where, absent, hint, dots, foot); wrap.append(hole, tip); document.body.append(wrap);
   const before = document.activeElement;
   let timer = 0;
+  // put the card and the light straight where they belong, not gliding there over the lit place
+  const snap = () => { tip.style.transition = 'none'; hole.style.transition = 'none'; requestAnimationFrame(() => { tip.style.transition = ''; hole.style.transition = ''; }); };
+  let placedEl = null, placedStep = null;
   const place = () => {
     const step = segs[seg][idx];
     const [e, exact, note] = tourTarget(step);
@@ -5316,11 +5319,21 @@ function startTour(seg0) {
     const tw = Math.min(360, W - 24); tip.style.width = tw + 'px';
     const th = tip.offsetHeight;
     if (!tourVis(e)) { hole.hidden = true; tip.style.left = (W - tw) / 2 + 'px'; tip.style.top = Math.max(16, (H - th) / 2) + 'px'; return; }
+    // the lit place has just appeared, or swapped for the real one while its page loaded: no glide over it
+    if (hole.hidden || (placedStep === step && placedEl && e !== placedEl)) snap();
+    placedEl = e; placedStep = step;
     const b = e.getBoundingClientRect(), r = { left: b.left / k - pad, top: b.top / k - pad, right: b.right / k + pad, bottom: b.bottom / k + pad };
     r.top = Math.max(r.top, 4); r.bottom = Math.min(r.bottom, H - 4); r.left = Math.max(r.left, 4); r.right = Math.min(r.right, W - 4);
     if (r.bottom - r.top > H * 0.62) r.bottom = r.top + H * 0.62;   // a taller-than-screen place: light its top part, the card gets the rest
     hole.hidden = false;
     Object.assign(hole.style, { left: r.left + 'px', top: r.top + 'px', width: Math.max(0, r.right - r.left) + 'px', height: Math.max(0, r.bottom - r.top) + 'px' });
+    // moving the card to the other side of the lit place, or out from over it, is a jump, not a glide over it
+    const moveTip = (left, top) => {
+      const o = tip.getBoundingClientRect(), ot = o.top / k, ob = o.bottom / k;
+      if ((o.left / k < r.right && o.right / k > r.left && ot < r.bottom && ob > r.top) ||
+          (ob <= r.top && top >= r.bottom) || (ot >= r.bottom && top + th <= r.top)) snap();
+      tip.style.left = left + 'px'; tip.style.top = top + 'px';
+    };
     if (phoneWide()) {
       // the card never covers what it lights (review 2026-12-17: at its natural 420-495px it covered the lit
       // place by 56-100% on 11 steps, whichever end it sat at, when the target was mid-screen): it is capped to
@@ -5334,17 +5347,64 @@ function startTour(seg0) {
         hole.style.height = Math.max(0, r.bottom - r.top) + 'px';
         below = 240;
       }
-      if (above >= below) { tip.style.maxHeight = Math.max(140, above) + 'px'; tip.style.top = '12px'; }
-      else { tip.style.maxHeight = Math.max(140, below) + 'px'; tip.style.top = (r.bottom + gap) + 'px'; }
+      if (above >= below) { tip.style.maxHeight = Math.max(140, above) + 'px'; moveTip(12, 12); }
+      else { tip.style.maxHeight = Math.max(140, below) + 'px'; moveTip(12, r.bottom + gap); }
       return;
     }
     let top, left = Math.min(Math.max(16, (r.left + r.right) / 2 - tw / 2), W - tw - 16);
     if (r.bottom + gap + th <= H - 8) top = r.bottom + gap;
     else if (r.top - gap - th >= 8) top = r.top - gap - th;
     else { top = Math.min(Math.max(16, (r.top + r.bottom) / 2 - th / 2), H - th - 16); left = r.right + gap + tw <= W - 16 ? r.right + gap : Math.max(16, r.left - gap - tw); }
-    tip.style.left = left + 'px'; tip.style.top = top + 'px';
+    moveTip(left, top);
   };
   const onScroll = (e) => { if (e.target !== tip) place(); };   // (the page moved, not the card's own words)
+  // scroll the lit element to about the middle of the room it can be seen in (asked 2026-12-18: it kept ending
+  // up flush with the bottom, or flush with the top under the fixed header). The room is its scroll area, less
+  // any sticky bar standing over that area's top (設定's 「跳到」, 辦公室's search, a panel's head) and, on a
+  // phone, the tab bar. A taller-than-screen place is centred by the top part that gets lit. On a computer the
+  // centre is pulled up enough for the card to sit under it when it can, so centring never puts the card over
+  // a wide lit place. What cannot scroll (the quota card, the tab bar, a page head) is left where it is.
+  const centerLit = (e) => {
+    if (!tourVis(e)) return;
+    const k = VP.rectPerCss || 1, H = innerHeight / k;
+    const scrollers = [];
+    for (let a = e.parentElement; a; a = a.parentElement) {
+      const cs = getComputedStyle(a);
+      if (/(auto|scroll)/.test(cs.overflowY) && a.scrollHeight > a.clientHeight + 1) scrollers.push(a);
+    }
+    for (const sc of scrollers) {
+      const sr = sc.getBoundingClientRect(), b = e.getBoundingClientRect();
+      let top = Math.max(sr.top / k, 0), bottom = Math.min(sr.bottom / k, H);
+      for (const s of sc.querySelectorAll('.set-jump, .of-sticky, .chg-top, .tbar.held, .hp-all')) {
+        if (!tourVis(s) || s.contains(e)) continue;
+        const r = s.getBoundingClientRect();
+        if (r.top / k <= top + 2 && r.bottom / k > top) top = Math.max(top, r.bottom / k);
+      }
+      // the small title bar floats over the scroll area (position:absolute, opaque once scrolled): its height
+      // is not room, or a place scrolled to the top sits under it
+      for (const s of document.querySelectorAll('#main > .head')) {
+        if (!tourVis(s) || s.contains(e) || !sc.contains(e)) continue;
+        const cs = getComputedStyle(s), r = s.getBoundingClientRect();
+        if ((cs.position === 'absolute' || cs.position === 'fixed') && r.top / k <= top + 2 && r.bottom / k > top && r.right > b.left && r.left < b.right) top = Math.max(top, r.bottom / k);
+      }
+      if (phoneWide()) bottom = Math.min(bottom, H - 108);   // above the tab bar, as place() has it
+      if (bottom - top < 160) continue;
+      const litH = Math.min(b.height / k, H * 0.62);
+      let want = top + (bottom - top) * 0.44;   // a little above the middle: the card usually sits under it
+      if (!phoneWide()) {
+        const cardH = tip.offsetHeight, gap = 12;
+        const under = H - 20 - gap - cardH - litH / 2;   // centre low enough and the card still fits under it
+        if (under >= top + litH / 2 + 16) want = Math.min(want, under);
+        else {
+          const over = 20 + gap + cardH + litH / 2;   // or high enough for the card over it
+          if (over <= bottom - litH / 2 - 16) want = Math.max(want, over);
+        }
+      }
+      want = Math.min(Math.max(want, top + Math.min(litH, bottom - top) / 2), bottom - Math.min(litH, bottom - top) / 2);
+      const delta = b.top / k + litH / 2 - want;
+      if (Math.abs(delta) > 2) sc.scrollTop += delta;
+    }
+  };
   const show = () => {
     const steps = segs[seg], step = steps[idx], last = idx === steps.length - 1;
     tourGo(step);
@@ -5368,15 +5428,17 @@ function startTour(seg0) {
     if (seg > 0 && last) tourMarkCh(TOUR_CHAPTERS[seg - 1][0]);
     // the page just switched (and may still be loading): scroll the lit element into sight, then place; keep placing
     // while open so redraws under the tour (poll, a conversation loading) do not leave the light behind
-    let tries = 0;
+    let tries = 0, litEl = null, litVis = false;
     const settle = () => {
       if (!tour) return;
       const [e] = tourTarget(step);
-      if (tourVis(e) && tries < 2) {
-        // on a phone, bring the lit thing to the half the card will not be in
-        const r0 = e.getBoundingClientRect(), lower = r0.top + r0.height / 2 > innerHeight / 2;
-        e.scrollIntoView({ block: phoneWide() ? (lower ? 'end' : 'start') : 'nearest' });
+      if (tourVis(e) && tries < 5) {
+        // the page under the step was still loading and the lit element is a different one now (or has only
+        // just appeared): put the card and the light straight there, not gliding over it (measured covering 98%)
+        if (litEl && (e !== litEl || !litVis)) snap();
+        place(); centerLit(e);   // place first: the card's height is part of where the middle is
       }
+      litEl = e; litVis = tourVis(e);
       place();
       timer = setTimeout(settle, ++tries < 8 ? 300 : 1000);   // (kept placing while open: poll redraws replace the lit element)
     };

@@ -129,6 +129,28 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 },
       const tr = tip.getBoundingClientRect(), hr = hole.getBoundingClientRect();
       const ix = Math.max(0, Math.min(tr.right, hr.right) - Math.max(tr.left, hr.left));
       const iy = Math.max(0, Math.min(tr.bottom, hr.bottom) - Math.max(tr.top, hr.top));
+      // where the lit place sits (2026-12-18: it kept ending up flush with the bottom, or flush with the top
+      // under the fixed header): its centre as a share of the screen, whether anything scrollable could have
+      // centred it, and whether a sticky bar stands over its top edge
+      const wrap = document.querySelector('.tour'); wrap.style.visibility = 'hidden';
+      const cx = hr.left + hr.width / 2, cy = hr.top + hr.height / 2;
+      const under = document.elementFromPoint(cx, cy);
+      const atTop = document.elementFromPoint(cx, hr.top + 4);
+      wrap.style.visibility = '';
+      // could a scroll actually move it toward the middle? (at the very top/bottom of its page it cannot:
+      // the first heading on a page sits where it sits)
+      let canScroll = false;
+      for (let a = under && under.parentElement; a; a = a.parentElement) {
+        const cs = getComputedStyle(a);
+        if (!/(auto|scroll)/.test(cs.overflowY) || a.scrollHeight <= a.clientHeight + 1) continue;
+        if (cy < innerHeight * 0.44 && a.scrollTop > 1) canScroll = true;
+        if (cy > innerHeight * 0.56 && a.scrollTop < a.scrollHeight - a.clientHeight - 1) canScroll = true;
+        if (canScroll) break;
+      }
+      const stickyOver = !!(atTop && atTop.closest && atTop.closest('.set-jump, .chg-top, .tbar.held, .hp-all') && !atTop.closest('.tour'));
+      const head = document.querySelector('#main .head'), main = document.querySelector('#main');
+      // the floating title bar is transparent until the page scrolls; only then can it stand over the lit place
+      const headOver = !!(head && main && (!head.classList.contains('pt-a') || head.classList.contains('scrolled')) && cx > main.getBoundingClientRect().left && hr.top < head.getBoundingClientRect().bottom - 2 && hr.bottom > head.getBoundingClientRect().bottom);
       return {
         n: document.querySelector('.tour-n').textContent, title: document.querySelector('.tour-t').textContent,
         back: document.querySelector('.tour-acts .btn:not(.primary)').disabled,
@@ -138,11 +160,14 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 },
         absent: document.querySelector('.tour-absent').hidden ? '' : document.querySelector('.tour-absent').textContent,
         cover: hr.width * hr.height ? (ix * iy) / (hr.width * hr.height) : 1,
         holeShare: (hr.width * hr.height) / (innerWidth * innerHeight),
+        holeTop: hr.top, holeBottom: hr.bottom, holeH: hr.height, centre: cy / innerHeight, vh: innerHeight,
+        tipTop: tr.top, tipBottom: tr.bottom,
+        canScroll, stickyOver, headOver,
         coopMsgs: [...document.querySelectorAll('#main h2')].some((h) => h.textContent.includes('它們之間的訊息')),
       };
     });
     const PANEL = { 20: 'note.md', 21: 'clip.mp4', 22: 'clip.mp4', 23: '改了什麼', 24: '改了什麼', 25: '外掛分析', 26: 'Claude 怎麼做事' };
-    const covered = [], wrongPanel = [], snapsBack = [], startsDown = [], endless = []; let scrolled = 0;
+    const covered = [], wrongPanel = [], snapsBack = [], startsDown = [], endless = [], atEdge = []; let scrolled = 0;
     for (let step = 1; step <= 62; step++) {
       await p.waitForTimeout(650);
       if (PANEL[step]) await p.waitForFunction((want) => !document.querySelector('#peek').hidden && document.querySelector('#peekName').textContent.includes(want), PANEL[step], { timeout: 6000 }).catch(() => {});
@@ -152,7 +177,11 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 },
       assert.ok(c.holeShown, 'something lit at step ' + step + ' (' + c.title + ')');
       if (step === 1) assert.strictEqual(c.back, true, 'first step: 上一步 disabled');
       if (step === 62) assert.strictEqual(c.next, true, 'last step: 下一步 disabled');
-      if (c.cover > 0.1) covered.push(step + ' ' + c.title + ' ' + Math.round(c.cover * 100) + '%');
+      if (c.cover > 0.1) covered.push(step + ' ' + c.title + ' ' + Math.round(c.cover * 100) + '% hole ' + Math.round(c.holeTop) + '-' + Math.round(c.holeBottom) + ' tip ' + Math.round(c.tipTop) + '-' + Math.round(c.tipBottom) + '/' + c.vh);
+      // a lit place that could have been scrolled to the middle is not flush with an edge, and no fixed or
+      // sticky header stands over it (a taller-than-screen place is lit in its top part, so it may run long)
+      if (c.canScroll && c.holeH < c.vh * 0.55 && (c.centre < 0.2 || c.centre > 0.8 || c.holeTop < 12 || c.holeBottom > c.vh - 12 || c.stickyOver || c.headOver))
+        atEdge.push(step + ' ' + c.title + ' centre ' + Math.round(c.centre * 100) + '% top ' + Math.round(c.holeTop) + ' bottom ' + Math.round(c.holeBottom) + '/' + c.vh + (c.stickyOver ? ' sticky-over' : '') + (c.headOver ? ' head-over' : ''));
       if (PANEL[step] && !c.peek.includes(PANEL[step])) wrongPanel.push(step + ' want ' + PANEL[step] + ' got ' + (c.peek || '(no panel)') + ' absent=' + c.absent);
       if ([52, 56, 60, 61].includes(step)) assert.ok(c.holeShare < 0.4, 'step ' + step + ' lights a place, not the screen: ' + Math.round(c.holeShare * 100) + '%');
       if (step === 44) assert.ok(c.coopMsgs, 'step 44 really entered the collaboration');
@@ -169,6 +198,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 },
       if (step < 62) await p.click('.tour-acts .btn.primary');
     }
     assert.deepStrictEqual(covered, [], 'the card does not cover what it lights');
+    assert.deepStrictEqual(atEdge, [], 'what it lights sits about the middle, not flush with an edge or under a header');
     assert.deepStrictEqual(wrongPanel, [], 'each panel step lights its own panel');
     assert.deepStrictEqual(snapsBack, [], 'the words in the card scroll to their end and stay there');
     assert.deepStrictEqual(startsDown, [], 'each step starts at the top of its card');
