@@ -55,6 +55,56 @@ function contentOf(text, images) {
 
 
 
+// Pictures for a Codex/Copilot turn (2026-12-18, real Codex run): the sandbox
+// is workspace-write, so a screenshot path outside the folder (D:\...\Screenshots\
+// *.png pasted into the message, or an upload under the board's data folder)
+// cannot be read by the CLI - it said so and asked for the picture again.
+// Attached pictures and image paths named in the text are copied into
+// <cwd>/.session-board/attachments/ (content-named, so the same picture is
+// one file) and the text is pointed at the copy. Only files that exist, are
+// images by extension, and sit outside the workspace are copied; a path that
+// does not exist is left as written. Returns the text to send.
+const IMG_EXT = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
+function stageImages(cwd, text, images) {
+  let out = String(text || '');
+  const dir = path.join(cwd, '.session-board', 'attachments');
+  const put = (buf, ext) => {
+    const name = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16) + ext;
+    const dest = path.join(dir, name);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const gi = path.join(dir, '.gitignore');   // staged copies are not project files: keep git status clean
+      if (!fs.existsSync(gi)) fs.writeFileSync(gi, '*\n');
+      if (!fs.existsSync(dest)) fs.writeFileSync(dest, buf);
+      return dest;
+    } catch (e) { return ''; }
+  };
+  const staged = [];
+  for (const x of Array.isArray(images) ? images : []) {
+    try {
+      const buf = Buffer.from(String(x.data || ''), 'base64');
+      if (!buf.length) continue;
+      const ext = '.' + (String(x.mime || 'image/png').split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '');
+      const dest = put(buf, IMG_EXT.test(ext) ? ext : '.png');
+      if (dest) staged.push(dest);
+    } catch (e) {}
+  }
+  if (staged.length) out += '\n\n（看板已把附上的圖片複製到工作區裡，請直接看這些檔案：' + staged.join('、') + '）';
+  // image paths named in the text: quoted (spaces allowed) or bare absolute
+  const inside = (p) => { const r = path.relative(cwd, p); return r && !r.startsWith('..') && !path.isAbsolute(r); };
+  out = out.replace(/"([^"\n]+\.(?:png|jpe?g|gif|webp|bmp))"|'([^'\n]+\.(?:png|jpe?g|gif|webp|bmp))'|((?:[A-Za-z]:[\\/]|\/)[^\s"'<>|]+\.(?:png|jpe?g|gif|webp|bmp))/gi, (whole, dq, sq, bare) => {
+    const p = dq || sq || bare;
+    try {
+      if (!path.isAbsolute(p) || inside(p)) return whole;
+      const st = fs.statSync(p);
+      if (!st.isFile() || st.size > 30 * 1024 * 1024) return whole;
+      const dest = put(fs.readFileSync(p), path.extname(p).toLowerCase());
+      return dest ? '"' + dest + '"' : whole;
+    } catch (e) { return whole; }
+  });
+  return out;
+}
+
 // A role's name as Claude Code writes it: letters, digits, '-', '_', '.', and ':' between a plugin and its role.
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];   // claude --effort
 const KEPT_MAX = 150000;   // characters of a draft, or of what is put aside (what one request to the board may hold)
@@ -935,9 +985,13 @@ class Channels {
     // could not be started), it stays kept for the next - review 2026-12-02: it was cleared first, and marked as gone)
     const notesWith = o.yours && Array.isArray(c.shellNotes) && c.shellNotes.length ? c.shellNotes : null;
     if (notesWith) text = Shell.noteText(notesWith) + '\n' + String(text || '');
-    const imgs = Array.isArray(images) && images.length ? images : null;
-    // Codex/Copilot runs take no picture blocks the way Claude does (2026-12-11): refused with a reason, not dropped
-    if ((c.provider === 'codex' || c.provider === 'copilot') && imgs) return { ok: false, error: (c.provider === 'codex' ? 'Codex' : 'Copilot') + ' 對話還不支援傳圖片，先用文字說明，或把圖片存成檔案告訴它路徑' };
+    let imgs = Array.isArray(images) && images.length ? images : null;
+    // Codex/Copilot take no picture blocks the way Claude does, and their
+    // sandbox cannot read a screenshot path outside the workspace (real run
+    // 2026-12-18): attached pictures and image paths named in the text are
+    // copied into the workspace and pointed at there (stageImages above).
+    const imgCount = imgs ? imgs.length : 0;
+    if (c.provider === 'codex' || c.provider === 'copilot') { text = stageImages(c.cwd, text, imgs); imgs = null; }
     // A message can be sent at any time, and it is handed to Claude Code at once - also while Claude is working, and
     // while an approval or a question is open. Claude Code takes it in as soon as the action in hand is done, in the
     // SAME turn: it does not wait for the turn to end. Measured 2026-11-16 on 2.1.325: a message written while the
@@ -953,7 +1007,7 @@ class Channels {
     // Every page showing this conversation is told what was said, whoever said it: a message sent by the board itself (a
     // room's 處理, an approval, a schedule, a message from another session) was not shown until the transcript was read
     // again - the conversation stood empty under its first reply (asked 2026-11-21)
-    if (r.ok) this._emit(c, { type: 'user', text: said, images: imgs ? imgs.length : 0, echo: typeof echo === 'string' ? echo.slice(0, 40) : '' });
+    if (r.ok) this._emit(c, { type: 'user', text: said, images: imgCount, echo: typeof echo === 'string' ? echo.slice(0, 40) : '' });
     return r.ok ? Object.assign(r, { mid }) : r;
   }
 
@@ -1102,6 +1156,12 @@ class Channels {
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
         else if (ev.type === 'tool') this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
+        else if (ev.type === 'notice') {
+          // a provider warning, not a failure (2026-12-18): said once per
+          // conversation - Codex repeats it every turn, the log already has it
+          if ((c.log || []).some((x) => x.role === 'notice' && x.text === ev.text)) continue;
+          this._turnLog(c, { role: 'notice', text: ev.text });
+        }
         else if (ev.type === 'error') { this._turnLog(c, { role: 'error', text: ev.text }); if (ev.quotaExhausted) quota(ev.text); }
         else if (ev.type === 'result') {
           sawResult = true;
@@ -1526,4 +1586,4 @@ class Channels {
   }
 }
 
-module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, contentOf, claudeEnv, trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS, LOG_MAX_CHARS };
+module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, contentOf, stageImages, claudeEnv, trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS, LOG_MAX_CHARS };

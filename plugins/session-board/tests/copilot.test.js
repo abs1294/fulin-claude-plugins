@@ -195,15 +195,17 @@ test('copilot not installed, pictures, queue while busy, stop, and a quota error
     onQuotaExhausted: (conv, text) => quotaSeen.push([conv.provider, text]),
   });
   const c = ch.create(d, undefined, { provider: 'copilot' });
-  assert.match(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).error, /不支援傳圖片/);
-  assert.strictEqual(ch.send(c.sessionId, '一').ok, true);
+  assert.strictEqual(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).ok, true, 'pictures staged into the workspace (2026-12-18)');
   await new Promise((r) => setImmediate(r));
-  const q = ch.send(c.sessionId, '二');   // while busy: queued by the board, sent as the next turn
+  assert.match(fake.calls[0].input, /\.session-board[\\/]attachments[\\/]/);
+  const q = ch.send(c.sessionId, '一');   // while busy: queued by the board, sent as the next turn
   assert.strictEqual(q.queued, true);
   release();
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(fake.calls.length, 2);
-  assert.strictEqual(fake.calls[1].input, '二');
+  assert.strictEqual(fake.calls[1].input, '一');
+  ch.send(c.sessionId, '二');
+  await new Promise((r) => setImmediate(r));
   assert.ok(c.log.some((x) => x.role === 'error' && /AI Credits/.test(x.text)), 'the quota error is in the log');
   assert.ok(quotaSeen.length >= 1 && quotaSeen[0][0] === 'copilot', 'the board is told the quota ran out');
   assert.strictEqual(ch.status(c), 'idle');

@@ -56,6 +56,30 @@ test('normalize: thread, message, tools, usage, failure, unknown kinds', () => {
   assert.strictEqual(Codex.normalize({ type: 'item.completed', item: { id: 'i3', type: 'todo_list' } })[0].tool, 'todo_list');
 });
 
+test('normalize: Codex warnings are notices, not errors (2026-12-18 real run)', () => {
+  const clamp = Codex.normalize({ type: 'item.completed', item: { id: 'w1', type: 'error', message: 'clamping SessionEnd hook timeout to 3s in C:\\Users\\User\\.codex\\hooks.json' } });
+  assert.strictEqual(clamp[0].type, 'notice'); assert.match(clamp[0].text, /上限是 3 秒/);
+  const skills = Codex.normalize({ type: 'error', message: 'Skill descriptions were shortened to fit the skills context budget. Codex can still see every skill' });
+  assert.strictEqual(skills[0].type, 'notice'); assert.match(skills[0].text, /skill 太多/);
+  const real = Codex.normalize({ type: 'error', message: 'stream disconnected' });
+  assert.strictEqual(real[0].type, 'error', 'a real failure stays an error');
+});
+
+test('stageImages: attached pictures and outside image paths copied into the workspace (2026-12-18)', () => {
+  const { stageImages } = require('../lib/chat');
+  const cwd = tmp(), outside = tmp();
+  const shot = path.join(outside, '螢幕擷取畫面 2026-12-19 013509.png');
+  fs.writeFileSync(shot, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const out = stageImages(cwd, '看這張 "' + shot + '"', [{ mime: 'image/png', data: Buffer.from([1, 2, 3]).toString('base64') }]);
+  assert.ok(!out.includes(shot), 'the outside path is rewritten');
+  const copies = fs.readdirSync(path.join(cwd, '.session-board', 'attachments')).filter((f) => f !== '.gitignore');
+  assert.strictEqual(copies.length, 2, 'the named screenshot and the attachment, one file each');
+  for (const f of copies) assert.ok(out.includes(f), 'the sent text points at ' + f);
+  const inside = path.join(cwd, 'a.png'); fs.writeFileSync(inside, 'x');
+  assert.ok(stageImages(cwd, inside, null).includes(inside), 'a path already in the workspace is left alone');
+  assert.ok(stageImages(cwd, '"' + path.join(outside, 'nope.png') + '"', null).includes('nope.png'), 'a missing path is left as written');
+});
+
 test('findCodex: PATH search, .cmd on Windows, missing is empty', () => {
   const d = tmp();
   const home = tmp();
@@ -198,15 +222,17 @@ test('codex not installed, pictures, queue while busy, stop, and a failed turn',
   });
   const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
   const c = ch.create(d, undefined, { provider: 'codex' });
-  assert.match(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).error, /不支援傳圖片/);
-  assert.strictEqual(ch.send(c.sessionId, '一').ok, true);
+  assert.strictEqual(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).ok, true, 'pictures are staged into the workspace, not refused (2026-12-18)');
   await new Promise((r) => setImmediate(r));
-  const q = ch.send(c.sessionId, '二');   // while busy: queued by the board, sent as the next turn
+  assert.match(fake.calls[0].input, /\.session-board[\\/]attachments[\\/]/, 'the turn is pointed at the staged copy');
+  const q = ch.send(c.sessionId, '一');   // while busy: queued by the board, sent as the next turn
   assert.strictEqual(q.queued, true);
   release();
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(fake.calls.length, 2);
-  assert.strictEqual(fake.calls[1].input, '二');
+  assert.strictEqual(fake.calls[1].input, '一');
+  ch.send(c.sessionId, '二');
+  await new Promise((r) => setImmediate(r));
   assert.ok(c.log.some((x) => x.role === 'error' && /額度沒了/.test(x.text)), 'failed turn is in the log');
   assert.strictEqual(ch.status(c), 'idle');
 

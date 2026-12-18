@@ -497,7 +497,7 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.ok(lab.title.length + lab.msg.length < 90, 'the ask is short: ' + lab.title + lab.msg);
   assert.ok(cross.title.length + cross.msg.length < 110, 'the cross ask is short: ' + cross.title + cross.msg);
   for (const needle of ['接力佇列', '加入哪一種帳號？', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
-    "row('copilot', 'Copilot'", 'installHint', "['Copilot', 'term']", 'Copilot 一般模式', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
+    "row('copilot', 'Copilot'", 'installHint', "['Copilot', 'prov copilot']", 'Copilot 一般模式', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
   }
 });
