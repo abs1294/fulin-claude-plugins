@@ -59,11 +59,14 @@ function contentOf(text, images) {
 // is workspace-write, so a screenshot path outside the folder (D:\...\Screenshots\
 // *.png pasted into the message, or an upload under the board's data folder)
 // cannot be read by the CLI - it said so and asked for the picture again.
-// Attached pictures and image paths named in the text are copied into
-// <cwd>/.session-board/attachments/ (content-named, so the same picture is
-// one file) and the text is pointed at the copy. Only files that exist, are
-// images by extension, and sit outside the workspace are copied; a path that
-// does not exist is left as written. Returns the text to send.
+// Attached pictures and image paths named in the text are staged as files
+// under <cwd>/.session-board/attachments/ (content-named, so the same
+// picture is one file) and handed to the CLI's native image input
+// (Codex --image=, Copilot --attachment=, 2026-12-18): the model sees the
+// picture itself, the board never tells it to go read a path, and the user
+// never has to supply one - pasting/attaching in the box is enough. A path
+// named in the text is only the fallback trigger: that file is attached the
+// same way. Returns {text, files}.
 const IMG_EXT = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
 function stageImages(cwd, text, images) {
   let out = String(text || '');
@@ -89,20 +92,21 @@ function stageImages(cwd, text, images) {
       if (dest) staged.push(dest);
     } catch (e) {}
   }
-  if (staged.length) out += '\n\n（看板已把附上的圖片複製到工作區裡，請直接看這些檔案：' + staged.join('、') + '）';
+  const files = staged.slice();
   // image paths named in the text: quoted (spaces allowed) or bare absolute
   const inside = (p) => { const r = path.relative(cwd, p); return r && !r.startsWith('..') && !path.isAbsolute(r); };
   out = out.replace(/"([^"\n]+\.(?:png|jpe?g|gif|webp|bmp))"|'([^'\n]+\.(?:png|jpe?g|gif|webp|bmp))'|((?:[A-Za-z]:[\\/]|\/)[^\s"'<>|]+\.(?:png|jpe?g|gif|webp|bmp))/gi, (whole, dq, sq, bare) => {
     const p = dq || sq || bare;
     try {
-      if (!path.isAbsolute(p) || inside(p)) return whole;
+      if (!path.isAbsolute(p)) return whole;
       const st = fs.statSync(p);
       if (!st.isFile() || st.size > 30 * 1024 * 1024) return whole;
-      const dest = put(fs.readFileSync(p), path.extname(p).toLowerCase());
-      return dest ? '"' + dest + '"' : whole;
+      const dest = inside(p) ? p : put(fs.readFileSync(p), path.extname(p).toLowerCase());
+      if (dest && !files.includes(dest)) files.push(dest);
+      return whole;   // the path stays as written; the picture itself is attached
     } catch (e) { return whole; }
   });
-  return out;
+  return { text: out, files };
 }
 
 // A role's name as Claude Code writes it: letters, digits, '-', '_', '.', and ':' between a plugin and its role.
@@ -991,7 +995,8 @@ class Channels {
     // 2026-12-18): attached pictures and image paths named in the text are
     // copied into the workspace and pointed at there (stageImages above).
     const imgCount = imgs ? imgs.length : 0;
-    if (c.provider === 'codex' || c.provider === 'copilot') { text = stageImages(c.cwd, text, imgs); imgs = null; }
+    let imgFiles = null;
+    if (c.provider === 'codex' || c.provider === 'copilot') { const st = stageImages(c.cwd, text, imgs); text = st.text; imgFiles = st.files.length ? st.files : null; imgs = null; }
     // A message can be sent at any time, and it is handed to Claude Code at once - also while Claude is working, and
     // while an approval or a question is open. Claude Code takes it in as soon as the action in hand is done, in the
     // SAME turn: it does not wait for the turn to end. Measured 2026-11-16 on 2.1.325: a message written while the
@@ -1001,7 +1006,7 @@ class Channels {
     // belief that Claude Code would only merge them into the next turn. It does not.)
     // -> {ok, queued: false, mid}   mid: it went in while a turn was running
     const mid = !!c.proc && (c.state === 'busy' || c.pending.size > 0);
-    const r = this._deliver(c, text, imgs, !!o.yours && !o.keepBox);
+    const r = this._deliver(c, text, imgs, !!o.yours && !o.keepBox, imgFiles);
     if (r.ok && notesWith) { const went = new Set(notesWith.map((x) => x.id)); const left = (Array.isArray(c.shellNotes) ? c.shellNotes : []).filter((x) => !went.has(x.id)); if (left.length !== (c.shellNotes || []).length) { c.shellNotes = left; this._shellChanged(c); } }   // (only those that went)
     if (r.ok && c.provider !== 'codex' && c.provider !== 'copilot') this._track(c, said, String(text || ''), imgs, mid);   // codex: the log below is the record, no transcript to settle against
     // Every page showing this conversation is told what was said, whoever said it: a message sent by the board itself (a
@@ -1011,8 +1016,8 @@ class Channels {
     return r.ok ? Object.assign(r, { mid }) : r;
   }
 
-  _deliver(c, text, images, yours) {
-    if (c.provider === 'codex' || c.provider === 'copilot') return this._turnDeliver(c, text, yours);
+  _deliver(c, text, images, yours, imgFiles) {
+    if (c.provider === 'codex' || c.provider === 'copilot') return this._turnDeliver(c, text, yours, imgFiles);
     // Lazy account switch (2026-12-10): the board's account changed while this process was running under the
     // old one. An idle process is ended now and this message starts it under the new account (the same
     // session resumed - the transcripts are shared between profiles); a busy one finishes its turn under the
@@ -1046,12 +1051,12 @@ class Channels {
   _adapter(c) {
     if (c.provider === 'copilot') return {
       word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(c.cwd), hint: Copilot.INSTALL_HINT,
-      args: (mode) => Copilot.argsFor({ sessionId: c.copilotSessionId, mode }),
+      args: (mode, files) => Copilot.argsFor({ sessionId: c.copilotSessionId, mode, images: files }),
       normalize: (e, pending) => Copilot.normalize(e, pending), spawnPlan: Copilot.spawnPlan, isQuotaError: Copilot.isQuotaError, idField: 'copilotSessionId',
     };
     return {
       word: 'Codex', bin: () => this.codexBin(), sync: () => this.codexSync(c.cwd), hint: Codex.INSTALL_HINT,
-      args: (mode) => Codex.argsFor({ threadId: c.threadId, mode, model: c.model, effort: c.effort }),
+      args: (mode, files) => Codex.argsFor({ threadId: c.threadId, mode, model: c.model, effort: c.effort, images: files }),
       normalize: (e) => Codex.normalize(e), spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
     };
   }
@@ -1072,7 +1077,7 @@ class Channels {
     if (lost.length) { c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
     return lost.length;
   }
-  _turnDeliver(c, text, yours) {
+  _turnDeliver(c, text, yours, imgFiles) {
     const ad = this._adapter(c), bin = ad.bin();
     if (!bin) return { ok: false, error: ad.hint };
     if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
@@ -1085,14 +1090,14 @@ class Channels {
     if (c.proc) {
       const q = c.turnQueue = Array.isArray(c.turnQueue) ? c.turnQueue : [];
       if (q.length >= 20) return { ok: false, error: '排隊等這一輪做完的訊息已經很多了，等它做完再送' };
-      q.push({ id: crypto.randomUUID(), text: String(text), at: Date.now() });
+      q.push({ id: crypto.randomUUID(), text: String(text), images: imgFiles || undefined, at: Date.now() });
       this._save(); return { ok: true, queued: true };
     }
-    this._turnRun(c, bin, String(text));
+    this._turnRun(c, bin, String(text), imgFiles);
     this._save();
     return { ok: true, queued: false };
   }
-  _turnRun(c, bin, text) {
+  _turnRun(c, bin, text, imgFiles) {
     const ad = this._adapter(c);
     this._turnLog(c, { role: 'user', text: String(text) });   // logged when the turn starts, in queue order (2026-12-11)
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
@@ -1133,7 +1138,7 @@ class Channels {
     // spawnPlan, not shell:true (2026-12-11): a .cmd under a folder with a space in its name is
     // quoted into the cmd.exe command line. Off Windows the turn gets its own process group, so
     // stop can end the whole tree (lib/shell.js killTree).
-    const plan = ad.spawnPlan(bin, ad.args(mode));
+    const plan = ad.spawnPlan(bin, ad.args(mode, imgFiles));
     let p;
     try { p = this.spawn(plan.file, plan.args, Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }, plan.opts)); }
     catch (e) {
@@ -1213,7 +1218,7 @@ class Channels {
       const next = Array.isArray(c.turnQueue) && c.turnQueue.length ? c.turnQueue.shift() : undefined;
       if (next !== undefined && this.map.get(c.sessionId) === c) {
         const b2 = ad.bin();
-        if (b2) { this._save(); this._turnRun(c, b2, typeof next === 'string' ? next : next.text); }
+        if (b2) { this._save(); this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'string' ? null : next.images); }
         else { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); }
       }
     };

@@ -6,8 +6,10 @@
 // (JSONL events on stdout, prompt on stdin via "-"), and the next turn is
 // `codex exec resume <thread_id>`. Approvals are not per-tool cards either:
 // the sandbox mode chosen at spawn is the whole permission story, so the
-// board maps its permission mode onto a sandbox (sandboxFor) and never
-// defaults to danger-full-access.
+// board maps its permission mode onto a sandbox (sandboxFor): bypass
+// (全部不問) is danger-full-access, the same whole-machine access Claude
+// gets under bypass - the board does not quietly downgrade it (2026-12-18,
+// user: 為什麼給唯讀/受限權限，這樣人家要做甚麼事).
 //
 // Flags verified 2026-12-11 against a real CLI on this machine (codex-cli
 // 0.164.0-alpha.9, `codex exec --help` / `codex exec resume --help`, help only,
@@ -78,18 +80,18 @@ function spawnPlan(bin, args, platform = process.platform, env = process.env) {
   return { file: bin, args: args || [], opts: {} };
 }
 
-// Board permission mode -> Codex sandbox (2026-12-11). plan is the board's read-only mode; every
-// other mode, bypassPermissions included, is workspace-write - never danger-full-access. Said
-// honestly, because exec has no approvals (header): in workspace-write a Codex turn edits files
-// and runs commands inside the folder without asking first, whatever the board mode says, and a
-// step reaching outside it (the network, another folder) is stopped by the sandbox and fails in
-// the turn. So "do not ask" cannot be widened to the whole disk and network from here, and
-// default cannot be narrowed to asking - the sandbox line is the whole of it. --approve-for-me
-// exists on a local 0.164 alpha but is unconfirmed on the user's 0.153.4, and an unknown flag
-// fails the whole turn, so it is not sent (evaluated 2026-12-11; revisit when it is in a release
-// the user runs).
+// Board permission mode -> Codex sandbox. plan is read-only; bypassPermissions
+// (全部不問) is danger-full-access - the same whole-machine, network-included
+// access Claude gets under bypass, because downgrading it to workspace-write
+// silently broke real work (2026-12-18: screenshots outside the folder,
+// network, other folders all refused). The user chose bypass; the board
+// honours that choice instead of second-guessing it. Other modes are
+// workspace-write: edits and commands inside the folder without asking
+// (exec has no approvals to give), outside it stopped by the sandbox.
 function sandboxFor(mode) {
-  return mode === 'plan' ? 'read-only' : 'workspace-write';
+  if (mode === 'plan') return 'read-only';
+  if (mode === 'bypassPermissions') return 'danger-full-access';
+  return 'workspace-write';
 }
 // A thread id is argv (resume <id>): only the characters Codex ids use, the
 // same check Copilot's session id gets, so a stored or reported id can never
@@ -103,6 +105,11 @@ function argsFor(o = {}) {
   const args = ['exec', '--json', '-s', o.sandbox || sandboxFor(o.mode), '--skip-git-repo-check'];
   if (o.model && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(o.model)) args.push('-m', o.model);
   if (o.effort && ['low', 'medium', 'high', 'xhigh'].includes(o.effort)) args.push('-c', 'model_reasoning_effort=' + o.effort);
+  // Native image input (2026-12-18): --image=<file> attaches the picture to
+  // the prompt itself, so the model sees it - the board never tells it to go
+  // read a path. Equals form: bare -i takes several values and would swallow
+  // what follows. exec and exec resume both accept it.
+  for (const f of Array.isArray(o.images) ? o.images : []) if (typeof f === 'string' && f) args.push('--image=' + f);
   if (o.threadId && THREAD_ID.test(String(o.threadId))) args.push('resume', String(o.threadId));
   args.push('-');
   return args;

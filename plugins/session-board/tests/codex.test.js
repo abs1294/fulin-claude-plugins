@@ -16,9 +16,10 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-codex-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('sandbox mapping: plan read-only, everything else workspace-write, no approval policy (2026-12-11)', () => {
+test('sandbox mapping: plan read-only, bypass danger-full-access, else workspace-write (2026-12-18)', () => {
   assert.strictEqual(Codex.sandboxFor('plan'), 'read-only');
-  for (const m of ['default', 'acceptEdits', 'auto', 'bypassPermissions', '']) assert.strictEqual(Codex.sandboxFor(m), 'workspace-write', m + ': never danger-full-access, bypass included');
+  for (const m of ['default', 'acceptEdits', 'auto', '']) assert.strictEqual(Codex.sandboxFor(m), 'workspace-write', m);
+  assert.strictEqual(Codex.sandboxFor('bypassPermissions'), 'danger-full-access', '全部不問 = whole machine, same as Claude bypass, no quiet downgrade');
   // exec does not honour an approval policy (0.153.4 on Windows ran as never, 2026-12-11):
   // none is offered, so nothing claims a narrowing that is not there
   assert.strictEqual(Codex.approvalFor, undefined);
@@ -65,19 +66,19 @@ test('normalize: Codex warnings are notices, not errors (2026-12-18 real run)', 
   assert.strictEqual(real[0].type, 'error', 'a real failure stays an error');
 });
 
-test('stageImages: attached pictures and outside image paths copied into the workspace (2026-12-18)', () => {
+test('stageImages: pictures staged for native image input, not pointed at (2026-12-18)', () => {
   const { stageImages } = require('../lib/chat');
   const cwd = tmp(), outside = tmp();
   const shot = path.join(outside, '螢幕擷取畫面 2026-12-19 013509.png');
   fs.writeFileSync(shot, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   const out = stageImages(cwd, '看這張 "' + shot + '"', [{ mime: 'image/png', data: Buffer.from([1, 2, 3]).toString('base64') }]);
-  assert.ok(!out.includes(shot), 'the outside path is rewritten');
-  const copies = fs.readdirSync(path.join(cwd, '.session-board', 'attachments')).filter((f) => f !== '.gitignore');
-  assert.strictEqual(copies.length, 2, 'the named screenshot and the attachment, one file each');
-  for (const f of copies) assert.ok(out.includes(f), 'the sent text points at ' + f);
+  assert.strictEqual(out.files.length, 2, 'the named screenshot and the attachment, both attached natively');
+  assert.ok(!/請直接看這些檔案/.test(out.text), 'the model is not told to go read a path');
+  for (const f of out.files) assert.ok(fs.existsSync(f), f);
+  assert.ok(Codex.argsFor({ images: out.files }).filter((a) => a.startsWith('--image=')).length === 2, 'codex --image= per picture');
   const inside = path.join(cwd, 'a.png'); fs.writeFileSync(inside, 'x');
-  assert.ok(stageImages(cwd, inside, null).includes(inside), 'a path already in the workspace is left alone');
-  assert.ok(stageImages(cwd, '"' + path.join(outside, 'nope.png') + '"', null).includes('nope.png'), 'a missing path is left as written');
+  assert.deepStrictEqual(stageImages(cwd, inside, null).files, [inside], 'a workspace picture attaches as itself');
+  assert.deepStrictEqual(stageImages(cwd, '"' + path.join(outside, 'nope.png') + '"', null).files, [], 'a missing path attaches nothing');
 });
 
 test('findCodex: PATH search, .cmd on Windows, missing is empty', () => {
@@ -224,7 +225,7 @@ test('codex not installed, pictures, queue while busy, stop, and a failed turn',
   const c = ch.create(d, undefined, { provider: 'codex' });
   assert.strictEqual(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).ok, true, 'pictures are staged into the workspace, not refused (2026-12-18)');
   await new Promise((r) => setImmediate(r));
-  assert.match(fake.calls[0].input, /\.session-board[\\/]attachments[\\/]/, 'the turn is pointed at the staged copy');
+  assert.ok(fake.calls[0].args.some((a) => a.startsWith('--image=') && /attachments/.test(a)), 'native image input: --image= staged file'); assert.ok(!/attachments/.test(fake.calls[0].input), 'prompt does not point at a path');
   const q = ch.send(c.sessionId, '一');   // while busy: queued by the board, sent as the next turn
   assert.strictEqual(q.queued, true);
   release();

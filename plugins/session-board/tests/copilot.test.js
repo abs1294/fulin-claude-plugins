@@ -16,15 +16,15 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-copilot-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('tool whitelist: plan read-only, default read+write without shell, only bypass gets shell (2026-12-11)', () => {
+test('tool whitelist: plan read-only, default read+write without shell, bypass allow-all (2026-12-18)', () => {
   assert.deepStrictEqual(Copilot.toolsFor('plan'), ['--allow-tool=read', '--deny-tool=write,shell,url,memory']);
   for (const m of ['default', 'acceptEdits', 'auto', '']) {
     assert.deepStrictEqual(Copilot.toolsFor(m), ['--allow-tool=read,write', '--deny-tool=shell,url,memory'], m + ': no shell without bypass');
   }
-  assert.deepStrictEqual(Copilot.toolsFor('bypassPermissions'), ['--allow-tool=read,write,shell']);
-  for (const m of ['plan', 'default', 'bypassPermissions']) {
+  assert.deepStrictEqual(Copilot.toolsFor('bypassPermissions'), ['--allow-all'], '全部不問 = tools+paths+urls, same as Claude bypass');
+  for (const m of ['plan', 'default']) {
     const args = Copilot.argsFor({ mode: m, sessionId: 's-1' });
-    assert.ok(!args.some((a) => /allow-all|yolo/.test(a)), 'never blanket permissions');
+    assert.ok(!args.some((a) => /allow-all|yolo/.test(a)), 'no blanket permissions without bypass');
     assert.ok(!args.some((a) => a.startsWith('--model')), 'no model chosen: the free plan auto-selects');
   }
 });
@@ -197,7 +197,7 @@ test('copilot not installed, pictures, queue while busy, stop, and a quota error
   const c = ch.create(d, undefined, { provider: 'copilot' });
   assert.strictEqual(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).ok, true, 'pictures staged into the workspace (2026-12-18)');
   await new Promise((r) => setImmediate(r));
-  assert.match(fake.calls[0].input, /\.session-board[\\/]attachments[\\/]/);
+  assert.ok(fake.calls[0].args.some((a) => a.startsWith('--attachment=') && /attachments/.test(a)), 'native image input'); assert.ok(!/attachments/.test(fake.calls[0].input), 'prompt does not point at a path');
   const q = ch.send(c.sessionId, '一');   // while busy: queued by the board, sent as the next turn
   assert.strictEqual(q.queued, true);
   release();
