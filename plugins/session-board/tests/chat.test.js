@@ -101,6 +101,38 @@ test('messages between conversations are drawn as messages, from and to whom; a 
   ]);
 });
 
+// One of this conversation's own subagents writing to it while it works (asked 2026-12-18: 這個應該是 subagent 傳過來的 -
+// it was drawn as 另一個對話傳來). The shapes Claude Code writes, seen 2026-12-18: senderTaskId, <agent-message>; by its id,
+// or by the name it was given
+const subIn = (from, name, body, extra) => ({ type: 'user', isMeta: true, origin: Object.assign({ kind: 'peer', from, senderTaskId: from, name, body }, extra), message: { role: 'user', content: 'Another Claude session sent a message:\n<agent-message from="' + from + '">\n' + body + '\n</agent-message>' } });
+test('a message from this conversation\'s own subagent is marked sub (子代理傳來), one from another conversation is not', () => {
+  const f = path.join(tmp(), 't.jsonl');
+  const at = (o, n) => JSON.stringify(Object.assign({ uuid: 'q' + n, timestamp: '2026-12-18T03:1' + n + ':00.000Z' }, o));
+  fs.writeFileSync(f, [
+    at(subIn('ae5b8bf2d2d395257', 'qa-engineer', '環境阻擋：8395 轉發到 8094'), 1),
+    at(subIn('be-ext-todo-core', 'be-ext-todo-core', '用名字叫的子代理回報'), 2),
+    // no body: its own text, between its tags
+    at(Object.assign(subIn('ae5b8bf2d2d395258', 'x', '只在標籤裡'), { origin: { kind: 'peer', from: 'ae5b8bf2d2d395258', senderTaskId: 'ae5b8bf2d2d395258', name: 'x' } }), 3),
+    // another conversation's: as before
+    at({ type: 'user', isMeta: true, origin: { kind: 'peer', from: 'uds:\\\\.\\pipe\\LOCAL\\cc-msg-ab', name: 'Supplier_Code-fdae55e7', body: 'BPM 說明' }, message: { role: 'user', content: '<cross-session-message from="uds:x">BPM 說明</cross-session-message>' } }, 4),
+    // the wrapper decides: another conversation's with a senderTaskId is still another conversation's; no wrapper, the
+    // senderTaskId (review 2026-12-18)
+    at({ type: 'user', isMeta: true, origin: { kind: 'peer', from: 'uds:y', senderTaskId: 't1', name: 'HJ-9e804dfa', body: '帶 senderTaskId 的別的對話' }, message: { role: 'user', content: '<cross-session-message from="uds:y">帶 senderTaskId 的別的對話</cross-session-message>' } }, 6),
+    at({ type: 'user', isMeta: true, origin: { kind: 'peer', from: 'ae5b8bf2d2d395259', senderTaskId: 'ae5b8bf2d2d395259', name: 'y', body: '沒有外層標記' }, message: { role: 'user', content: '沒有外層標記' } }, 7),
+    // its report at the end (handback): left out, as before
+    at(subIn('ae5b8bf2d2d395257', 'qa-engineer', '最後報告', { handback: true }), 5),
+  ].join('\n') + '\n');
+  const r = H.readHistory(f);
+  assert.deepStrictEqual(r.items.filter((i) => i.role === 'peer').map((i) => [i.dir, i.name, i.text, !!i.sub]), [
+    ['in', 'qa-engineer', '環境阻擋：8395 轉發到 8094', true],
+    ['in', 'be-ext-todo-core', '用名字叫的子代理回報', true],
+    ['in', 'x', '只在標籤裡', true],
+    ['in', 'Supplier_Code-fdae55e7', 'BPM 說明', false],
+    ['in', 'HJ-9e804dfa', '帶 senderTaskId 的別的對話', false],
+    ['in', 'y', '沒有外層標記', true],
+  ]);
+});
+
 test('a message to this conversation\'s own subagent is marked sub (交代給子代理), one to another conversation is not', () => {
   // (the shapes Claude Code writes, seen 2026-12-13: recipient_kind on the transcript's line, not on every one; a subagent
   // called by its name told only by the answer)
@@ -486,6 +518,10 @@ test('a message from another conversation is drawn as it comes in', () => {
   const got = res.events.filter((e) => e.type === 'peer');
   assert.deepStrictEqual(got.map((e) => [e.dir, e.name || e.to, e.text, typeof e.ts]), [['in', 'Supplier_Code-fdae55e7', 'BPM 說明', 'number'], ['out', 'x', '主對話的', 'number']]);
   assert.strictEqual(c.peerAt, undefined, 'not kept running for it any more (asked 2026-12-11): woken when one comes - /api/peer-wake');
+  // from this conversation's own subagent while it works, as it comes in: marked sub (asked 2026-12-18)
+  p.out(subIn('ae5b8bf2d2d395257', 'qa-engineer', '環境阻擋'));
+  const si = res.events.filter((e) => e.type === 'peer').pop();
+  assert.deepStrictEqual([si.dir, si.name, si.text, si.sub], ['in', 'qa-engineer', '環境阻擋', true]);
   // to this conversation's subagent (asked 2026-12-13): marked as it goes by its id; one called by its name, by its answer
   const n2 = res.events.length;
   p.out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'sa1', name: 'SendMessage', input: { to: 'ae8496e35e346a963', message: '交代' } }] } });

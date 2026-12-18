@@ -49,6 +49,8 @@ const L = [
   { type: 'user', uuid: id(), sessionId: SID, timestamp: ts(12), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_s1', content: [{ type: 'text', text: '{"success":true,"message":"Message queued for delivery to ae8496e35e346a963 at its next tool round."}' }] }] } },
   { type: 'assistant', uuid: id(), sessionId: SID, timestamp: ts(13), message: { id: 'm8', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_s2', name: 'SendMessage', input: { to: 'odsap-be', message: '追加一項：實測排序。' } }] } },
   { type: 'user', uuid: id(), sessionId: SID, timestamp: ts(14), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_s2', content: '{"success":true,"message":"Message sent to odsap-be\'s inbox"}' }] } },
+  // from this conversation's own subagent while it works (asked 2026-12-18: it was drawn as 另一個對話傳來): as quiet, 子代理傳來
+  { type: 'user', isMeta: true, uuid: id(), sessionId: SID, timestamp: ts(15), origin: { kind: 'peer', from: 'ae5b8bf2d2d395257', senderTaskId: 'ae5b8bf2d2d395257', name: 'qa-engineer', body: '環境阻擋：外站轉發到 8094。' }, message: { role: 'user', content: 'Another Claude session sent a message:\n<agent-message from="ae5b8bf2d2d395257">\n環境阻擋：外站轉發到 8094。\n</agent-message>' } },
 ];
 fs.writeFileSync(path.join(CLAUDE, 'projects', 'work', SID + '.jsonl'), L.map((x) => JSON.stringify(x)).join('\n') + '\n');
 fs.writeFileSync(path.join(CLAUDE, 'projects', 'sc', SID2 + '.jsonl'), JSON.stringify({ type: 'user', uuid: 'v1', sessionId: SID2, cwd: OTHER, timestamp: ts(0), message: { role: 'user', content: '統一分頁' } }) + '\n');
@@ -96,8 +98,9 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('a m
     // to a subagent: one quiet folded line each, not a card - no face, no 前往對話; the id Claude Code made not shown, a name given is
     const subs = await p.evaluate(() => [...document.querySelectorAll('#col details.peer-sub')].map((d) => { const s = d.querySelector('summary'), cs = getComputedStyle(s); return { open: d.open, sum: s.textContent, to: d.querySelector('.ps-to') ? d.querySelector('.ps-to').textContent : null, card: !!d.querySelector('.pm-ava, .pm-go'), h: Math.round(s.getBoundingClientRect().height), color: cs.color, fs: cs.fontSize, ws: cs.whiteSpace }; }));
     const toolSum = await p.evaluate(() => { const s = document.querySelector('#col details.tools > summary'); return s ? { color: getComputedStyle(s).color, fs: getComputedStyle(s).fontSize } : null; });
-    check(subs.length === 2, 'two messages to subagents, drawn apart from the four between conversations', subs);
-    const [s1, s2] = subs;
+    check(subs.length === 3, 'two messages to subagents and one from one, drawn apart from the four between conversations', subs);
+    const [s1, s2, s3] = subs;
+    check(s3 && !s3.open && /^子代理傳來qa-engineer 環境阻擋/.test(s3.sum) && s3.to === 'qa-engineer' && !s3.card, 'from a subagent: 子代理傳來, its name, folded, no card', s3);
     check(s1 && !s1.open && /^交代給子代理 主對話即將改 wt\/crs-be/.test(s1.sum) && s1.to === null && !/ae8496e35e346a963/.test(s1.sum) && !s1.card && s1.ws === 'nowrap', 'by its id: 交代給子代理 and the start of it, folded, no id, no card', s1);
     check(s2 && /^交代給子代理odsap-be 追加一項/.test(s2.sum) && s2.to === 'odsap-be' && !s2.card, 'by its name (told by the answer): the name shown', s2);
     check(s1 && s1.h < 60, 'one line, not a card', s1 && s1.h);

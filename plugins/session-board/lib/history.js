@@ -169,12 +169,19 @@ function peerIn(e) {
   // conversation: left out as before)
   const o = e && e.type === 'user' && !subLine(e) && e.origin && typeof e.origin === 'object' && e.origin.kind === 'peer' && e.origin.handback !== true ? e.origin : null;
   if (!o) return null;
+  const c = e.message && e.message.content, raw = typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('') : '';
+  // One of this conversation's own subagents writing to it while it works (SendMessage to "main"), not another
+  // conversation (asked 2026-12-18: 這個應該是 subagent 傳過來的 - it was drawn as 另一個對話傳來): Claude Code marks it
+  // senderTaskId and wraps it in <agent-message>; another conversation's has neither (<cross-session-message>, from an
+  // address) - every one in 30 days of this computer's transcripts was one or the other (2026-12-18). The wrapper
+  // decides; senderTaskId only when there is none (review 2026-12-18: one of the two alone is not taken for the other)
+  const tag = (/^\s*(?:Another Claude session sent a message:\s*)?<(agent-message|cross-session-message)\b/.exec(raw) || [])[1];
+  const sub = tag ? tag === 'agent-message' : !!o.senderTaskId;
   let text = typeof o.body === 'string' ? o.body : '';
-  if (!text && e.message) {   // (no body: the message's own text, between its tags)
-    const c = e.message.content, t = typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('') : '';
-    const m = /<cross-session-message\b[^>]*>([\s\S]*?)(?:<\/cross-session-message>|$)/.exec(t); text = m ? m[1].trim() : '';
+  if (!text && raw) {   // (no body: the message's own text, between its tags)
+    const m = /<(cross-session-message|agent-message)\b[^>]*>([\s\S]*?)(?:<\/\1>|$)/.exec(raw); text = m ? m[2].trim() : '';
   }
-  return text.trim() ? { name: String(o.name || '').slice(0, 120), text: text.slice(0, 20000) } : null;   // (nothing in it: nothing to draw)
+  return text.trim() ? Object.assign({ name: String(o.name || '').slice(0, 120), text: text.slice(0, 20000) }, sub ? { sub: true } : {}) : null;   // (nothing in it: nothing to draw)
 }
 // the name of whom it went to: a name as it was given; an address (uds:…) is no name to show
 const peerTo = (to) => (/^[a-z]+:/i.test(String(to || '')) ? '' : String(to || '').slice(0, 120));
@@ -265,7 +272,7 @@ function itemsOf(e, unasked, subs) {
   }
   if (!e || !e.message) return [];
   const pin = peerIn(e);
-  if (pin) return [{ id: typeof e.uuid === 'string' ? e.uuid : '', role: 'peer', dir: 'in', name: pin.name, text: pin.text, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 }];
+  if (pin) return [Object.assign({ id: typeof e.uuid === 'string' ? e.uuid : '', role: 'peer', dir: 'in', name: pin.name, text: pin.text, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 }, pin.sub ? { sub: true } : {})];
   // not the main conversation's own (offMain): not drawn - except a compaction's summary, which becomes the marker below
   // (Claude Code also marks it transcript-only)
   if (subLine(e) || (offMain(e) && !(e.type === 'user' && e.isCompactSummary === true && e.isSidechain !== true && e.isMeta !== true))) return [];   // (subLine: as chat.js leaves out what comes in)

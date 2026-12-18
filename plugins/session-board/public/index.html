@@ -12875,16 +12875,18 @@ const peerHue = (t) => { let h = 0; for (const c of String(t)) h = (h * 31 + c.c
 // A message to this conversation's own subagent (asked 2026-12-13: 標成「交代給子代理」、跟對話之間的訊息分開，比較不重要):
 // one folded line, as quiet as the 「N 個動作」 fold - no face, no 前往對話 (a subagent is not a conversation on the board).
 // Opened: the whole message. Its name when it was given one; the id Claude Code made for it ("a" and 16 hex) is not shown.
+// One from a subagent while it works is drawn the same, 子代理傳來 (asked 2026-12-18: it was drawn as 另一個對話傳來).
 function subNode(it) {
   const d = el('details', 'collab-msg peer-sub'); if (it.id) d.dataset.id = it.id; if (it.useId) d.dataset.use = it.useId;
-  const name = /^a[0-9a-f]{16}$/.test(it.to || '') ? '' : String(it.to || ''), text = String(it.text || '');
-  const sm = el('summary'); sm.append(el('b', '', '交代給子代理'), name ? el('span', 'ps-to', name) : '', ' ' + text.replace(/\s+/g, ' ').slice(0, 200));
-  sm.title = '按一下看整段交代的內容';
+  const inn = it.dir === 'in', who = String((inn ? it.name : it.to) || '');
+  const name = /^a[0-9a-f]{16}$/.test(who) ? '' : who, text = String(it.text || '');
+  const sm = el('summary'); sm.append(el('b', '', inn ? '子代理傳來' : '交代給子代理'), name ? el('span', 'ps-to', name) : '', ' ' + text.replace(/\s+/g, ' ').slice(0, 200));
+  sm.title = inn ? '按一下看子代理傳來的整段內容' : '按一下看整段交代的內容';
   const t = el('div', 'cmt', text); d.append(sm, t); linkFiles(t, active);
   return d;
 }
 function peerNode(it) {
-  if (it.sub && it.dir !== 'in') return subNode(it);
+  if (it.sub) return subNode(it);
   const m = el('div', 'collab-msg peer-msg ' + (it.dir === 'in' ? 'in' : 'out')); if (it.id) m.dataset.id = it.id; if (it.useId) m.dataset.use = it.useId;
   const name = it.dir === 'in' ? it.name || '' : it.to || '';
   const s = peerSession(name), folder = s ? folderName(s.cwd) : (/^(.+)-[0-9a-f]{8}$/i.exec(name) || [])[1] || '';
