@@ -30,6 +30,7 @@ function setup(quotas = {}, o = {}) {
     quotaOf: (a) => quotas[a.id] || quota(null),
     codexInstalled: () => !!o.codex,
     copilotInstalled: () => !!o.copilot,
+    geminiInstalled: () => !!o.gemini,
   });
   return { home, data, acc, quotas };
 }
@@ -52,7 +53,7 @@ test('migration: a 0.61 accounts.json becomes the queue, same order and current;
   assert.ok(!acc.items().some((i) => i.provider !== 'claude'), 'Codex/Copilot are added by the user, not by migration');
   // sources offer them, with plan labels
   assert.deepStrictEqual(acc.sourcesView().map((i) => i.id),
-    ['claude:default', 'claude:work', 'claude:side', 'codex:plus', 'codex:api-key', 'copilot:free', 'copilot:pro']);
+    ['claude:default', 'claude:work', 'claude:side', 'codex:plus', 'codex:api-key', 'copilot:free', 'copilot:pro', 'gemini:code-assist', 'gemini:api-key']);
 });
 
 test('assembly: add, reorder, disable, remove - persisted; the current item and duplicates are protected', () => {
@@ -285,4 +286,25 @@ test('copilot in the queue: preview, switch, exhausted error offers the next ite
   solo.switchItem('copilot:free');
   solo.noteExhausted('copilot', 'AI Credits exhausted');
   assert.strictEqual(solo.relayDue(), null, 'nothing after Copilot: no reminder');
+});
+
+test('gemini in the queue: labels say what can sign in, availability by install, exhausted offers the next', () => {
+  // no free label: the free personal account left Gemini CLI (2026-12-18)
+  assert.deepStrictEqual(RQ.sources([{ id: 'default', name: '預設帳號' }]).filter((i) => i.provider === 'gemini').map((i) => i.label),
+    ['Gemini · Code Assist', 'Gemini · API key']);
+  const { acc } = setup({ default: quota(99) }, { gemini: false });
+  const av = (a) => acc.availability(RQ.normalizeItem({ provider: 'gemini', accountId: a }, acc.queue()));
+  assert.deepStrictEqual([av('code-assist').usable, av('code-assist').status], [false, '未安裝']);
+  acc.setQueue([item('claude', 'default'), item('gemini', 'code-assist'), item('claude', 'default')].slice(0, 2));
+  assert.strictEqual(acc.switchItem('gemini:code-assist').ok, false, 'uninstalled Gemini cannot be switched to');
+  assert.match(acc.switchItem('gemini:code-assist').error, /還沒裝 Gemini CLI/);
+  const { acc: acc2 } = setup({ default: quota(99) }, { gemini: true, codex: true });
+  acc2.setQueue([item('claude', 'default'), item('gemini', 'api-key'), item('codex', 'plus')]);
+  assert.strictEqual(acc2.nextItem().id, 'gemini:api-key', 'installed Gemini is the relay preview');
+  assert.deepStrictEqual([acc2.relayDue().to.provider, acc2.relayDue().to.name], ['gemini', 'Gemini · API key']);
+  assert.strictEqual(acc2.switchItem('gemini:api-key', 'relay').ok, true);
+  assert.strictEqual(acc2.defaultProvider(), 'gemini', 'new conversations default to Gemini');
+  assert.strictEqual(acc2.relayDue(), null, 'no figures and no error yet: no reminder invented');
+  assert.strictEqual(acc2.noteExhausted('gemini', '429 RESOURCE_EXHAUSTED'), true);
+  assert.deepStrictEqual([acc2.relayDue().from.provider, acc2.relayDue().to.name], ['gemini', 'Codex · Plus']);
 });

@@ -416,6 +416,7 @@ test('provider cards: who is shown, which one is picked, the words', () => {
   assert.deepStrictEqual(words(cl), ['Claude', '9,000', '42 次呼叫']);
   assert.deepStrictEqual(words({ provider: 'claude', tokens: 500, calls: null }), ['Claude', '500', '呼叫次數未知']);
   assert.deepStrictEqual(words({ provider: 'codex', tokens: 90, tokensPartial: true, turns: 1, turnsPartial: true }), ['Codex', '至少 90', '至少 1 回合']);
+  assert.deepStrictEqual(words({ provider: 'gemini', tokens: 70, turns: 1 }), ['Gemini', '70', '1 回合'], 'the fourth card (2026-12-18)');
   assert.deepStrictEqual(words({ provider: 'copilot', tokens: null, credits: null, premiumRequests: null, turns: 2 }), ['Copilot', '未知', '2 回合', '點數未知']);
   assert.deepStrictEqual(words({ provider: 'copilot', tokens: 7, credits: 2.5, premiumRequests: 3, turns: 2 }), ['Copilot', '7', '2 回合', '2.5 點', '3 次高階模型請求'], 'both reported: both said');
   assert.deepStrictEqual(words({ provider: 'copilot', tokens: null, credits: null, premiumRequests: 3, premiumRequestsPartial: true, turns: 2 }), ['Copilot', '未知', '2 回合', '至少 3 次高階模型請求']);
@@ -497,14 +498,14 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.ok(lab.title.length + lab.msg.length < 90, 'the ask is short: ' + lab.title + lab.msg);
   assert.ok(cross.title.length + cross.msg.length < 110, 'the cross ask is short: ' + cross.title + cross.msg);
   for (const needle of ['接力佇列', '加入哪一種帳號？', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
-    "row('copilot', 'Copilot'", 'installHint', "['Copilot', 'term']", 'Copilot 一般模式', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
+    "row('copilot', 'Copilot'", "row('gemini', 'Gemini'", 'installHint', "['Copilot', 'term']", "['Gemini', 'term']", 'Copilot 一般模式', 'Gemini 一般模式', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
   }
 });
 
 // the new-conversation provider choice (2026-12-11): Claude / Codex / Copilot, the queue's
 // current item as the default, a hand pick winning over it
-test('home provider: queue position decides, hand pick wins, Copilot is a choice', () => {
+test('home provider: queue position decides, hand pick wins, Copilot and Gemini are choices', () => {
   const a = page.indexOf("let homeDraft"), b = page.indexOf('const provWord', a);
   assert.ok(a > 0 && b > a, 'the home provider state is there');
   const line = page.slice(b, page.indexOf('\n', b));
@@ -517,6 +518,10 @@ test('home provider: queue position decides, hand pick wins, Copilot is a choice
   assert.strictEqual(g.homeProv(), '', 'hand-picked Claude wins');
   g.pick('codex');
   assert.strictEqual(g.provWord(g.homeProv()), 'Codex');
+  g.pick('gemini');
+  assert.strictEqual(g.provWord(g.homeProv()), 'Gemini');
+  g.features.defaultProvider = 'gemini'; g.pick(null);
+  assert.strictEqual(g.homeProv(), 'gemini', 'queue sits on Gemini: new conversations are Gemini');
   g.features.defaultProvider = 'claude'; g.pick(null);
   assert.strictEqual(g.homeProv(), '');
 });
@@ -580,6 +585,7 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   for (const [prov, mode, want] of [
     ['codex', 'plan', /只讀/], ['codex', 'default', /改檔、跑指令不先問你；連網和資料夾外會被擋下/], ['codex', 'bypassPermissions', /全部不問，但仍只限這個資料夾；連網和資料夾外照樣被擋/],
     ['copilot', 'plan', /只讀/], ['copilot', 'default', /改檔不先問你；不能跑指令或連網/], ['copilot', 'bypassPermissions', /跑指令/],
+    ['gemini', 'plan', /只讀/], ['gemini', 'default', /改檔不先問你；不能跑指令或連網/], ['gemini', 'bypassPermissions', /在這個資料夾裡改檔、跑指令都不逐項問你/],
   ]) {
     const [line, title] = g.provModeText(prov, mode);
     assert.match(line, want, prov + ' ' + mode + ': ' + line);
@@ -595,6 +601,8 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.ok(!page.includes("s.mode ? '' : '（依這台電腦"), 'not by an s.mode that is never empty');
   assert.ok(page.includes("provModeText(s.provider, s.mode || 'default')"), 'provModeText reads s.mode');
   assert.ok(page.includes('Codex「全部不問」也仍只限這個資料夾'), 'settings says the same as the title line');
+  assert.ok(page.includes('Gemini「全部不問」在這個資料夾裡改檔、跑指令都不問'), 'settings says Gemini bypass the same way');
+  assert.ok(!/Gemini[^']*免費版也可以/.test(page), 'Gemini is never sold as free (2026-12-18)');
   // the install hint joined to what follows does not double its full stop
   assert.ok(page.includes("installHint.replace(/。+$/, '')"), 'queue row: hint full stop taken off before the label words');
   assert.ok(page.includes("replace(/。+$/, '') + '。已經先幫你改選 Claude"), 'new conversation: same join, one full stop');

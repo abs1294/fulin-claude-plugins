@@ -92,11 +92,18 @@ const BOARD_NOTE = '你在 session 看板（瀏覽器網頁）裡執行，不是
 const { DENIED } = require('./history');
 const Codex = require('./codex');   // the second provider (2026-12-11): one exec run per turn, no resident process
 const Copilot = require('./copilot');   // the third provider (2026-12-11): the same one-run-per-turn shape, free plan first
-const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.md converted for both (2026-12-11)
+const Gemini = require('./gemini');   // the fourth provider (2026-12-18): the same shape, Code Assist / paid API key only
+const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.md converted for the others (2026-12-11)
+// The providers that run one headless process per turn (no resident process, no Claude
+// transcript): every branch that treats them alike asks this, so a fourth one cannot fall
+// through a ternary into another provider's handling (2026-12-18).
+const TURN_PROVIDERS = ['codex', 'copilot', 'gemini'];
+const isTurnProvider = (provider) => TURN_PROVIDERS.includes(provider);
+const PROVIDER_WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
 const Shell = require('./shell');   // killTree: ending a turn ends what it started, too (2026-12-11)
 const ProviderUsage = require('./provider-usage');   // each turn's share by month, for the war room's per-provider rows (2026-12-11)
 
-// The board-kept log of a Codex/Copilot conversation lives inside channels.json, which is rewritten
+// The board-kept log of a Codex/Copilot/Gemini conversation lives inside channels.json, which is rewritten
 // whole on every save (2026-12-11): bounded by count, by each item, and in total, or a long
 // conversation makes every save of every conversation carry megabytes. What is cut says so.
 const LOG_MAX_ITEMS = 200, LOG_MAX_ITEM_CHARS = 20000, LOG_MAX_CHARS = 400000;
@@ -121,7 +128,7 @@ class Channels {
     // taskkill / group kill on it ends a stranger's process on the machine running the tests.
     this.killTree = opts.killTree || (opts.spawn ? Shell.killOnly : (proc) => Shell.killTree(proc));
     // The permission mode a conversation with none of its own runs in (the user's Claude Code
-    // defaultMode, server.js): one source for the page and for a Codex/Copilot turn alike, or the
+    // defaultMode, server.js): one source for the page and for a Codex/Copilot/Gemini turn alike, or the
     // page said read-only while the turn ran workspace-write (2026-12-11, effectiveMode below).
     this.defaultMode = opts.defaultMode || (() => '');
     this.defaultModeSet = !!opts.defaultMode;   // server.js fills it in for an injected Channels too
@@ -147,7 +154,7 @@ class Channels {
     for (const c of this._load()) { for (const x of Object.values(c.held || {})) if (x) x.at = Date.now(); this.map.set(c.sessionId, this._wrap(c)); }   // (what pages hold counts from now: they say so again, or go)
     // a board that ended while a conversation worked: what was sent and had not been taken in is told as such
     for (const c of this.map.values()) if (Array.isArray(c.said) && c.said.length) this._settle(c, new Set(c.said.map((x) => x.id)));
-    // ... and a Codex/Copilot message that was queued for the next turn when the board ended: it is
+    // ... and a Codex/Copilot/Gemini message that was queued for the next turn when the board ended: it is
     // not run by itself on the way back up, and not dropped either - it is told as unsent, to send
     // again or throw away, exactly as a Claude message the process never took in (2026-12-11)
     let queuedBack = false;
@@ -171,7 +178,7 @@ class Channels {
     // Skills plus the portability conversion, one merged report, for the
     // provider the turn is actually for (2026-12-12: the merging lives in
     // lib/portability.js syncAll now - as a closure here it could not pass
-    // the provider on, so a Codex turn also rewrote Copilot's setup).
+    // the provider on, so a Codex turn also rewrote another provider's setup).
     // Converted hooks are on unless the portabilityHooks setting says off
     // (server.js); the folder rides along for the project CLAUDE.md mirror.
     // Both halves only ever report, never block.
@@ -188,6 +195,10 @@ class Channels {
     // Copilot has no quota figures to poll (lib/copilot.js isQuotaError).
     this.copilotBin = opts.copilotBin || (() => Copilot.findCopilot());
     this.copilotSync = opts.copilotSync || syncFor('copilot');
+    // Gemini conversations (provider: 'gemini', 2026-12-18): the same again; its quota
+    // death is an error event too (lib/gemini.js isQuotaError), nothing to poll.
+    this.geminiBin = opts.geminiBin || (() => Gemini.findGemini());
+    this.geminiSync = opts.geminiSync || syncFor('gemini');
     this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
     // Hand-written hooks.json/AGENTS.md integration results (2026-12-12): the
     // server turns failures into a bell notice; success is said in the
@@ -229,10 +240,11 @@ class Channels {
       // itself keeps (there is no Claude transcript to read back), and its token usage so far
       provider: c.provider || undefined, threadId: c.threadId || undefined,
       log: c.log && c.log.length ? trimLog(c.log) : undefined, codexUsage: c.codexUsage || undefined,
-      // messages queued for the next Codex/Copilot turn (2026-12-11): kept with the conversation, so
+      // messages queued for the next Codex/Copilot/Gemini turn (2026-12-11): kept with the conversation, so
       // a restart tells them as unsent instead of losing them; the log gets them only when they run
       turnQueue: c.turnQueue && c.turnQueue.length ? c.turnQueue.slice(-20) : undefined,
       copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined,   // a Copilot conversation's session to resume, and its usage (credits unknown unless reported)
+      geminiSessionId: c.geminiSessionId || undefined, geminiUsage: c.geminiUsage || undefined,   // a Gemini conversation's session to resume, and its token usage as reported
       // a cross-provider handoff (lib/handoff.js, 2026-12-11): the original is marked handed off (and to
       // which continuation), the continuation remembers where it came from - both shown in the list, both
       // kept across a restart so a handed-off conversation is not handed off again
@@ -279,7 +291,7 @@ class Channels {
   list() { return [...this.map.values()]; }
 
   create(cwd, sessionId, opts = {}) {
-    const c = this._wrap({ sessionId: sessionId || crypto.randomUUID(), cwd, provider: opts.provider === 'codex' || opts.provider === 'copilot' ? opts.provider : undefined,
+    const c = this._wrap({ sessionId: sessionId || crypto.randomUUID(), cwd, provider: isTurnProvider(opts.provider) ? opts.provider : undefined,
       title: typeof opts.title === 'string' ? opts.title.slice(0, 120) : undefined,
       handedFrom: opts.handedFrom && typeof opts.handedFrom === 'object' ? opts.handedFrom : undefined });
     this.map.set(c.sessionId, c);
@@ -339,7 +351,7 @@ class Channels {
   // a message typed in its box, and the message went with it).
   isEmpty(c) {
     if (c.title || c.draft || c.stash || this.held(c) || (c.unsent && c.unsent.length) || (c.turnQueue && c.turnQueue.length) || c.proc || c.lastResultAt || c.pending.size || c.tasks.size || (c.shellNotes && c.shellNotes.length)) return false;
-    if (c.provider === 'codex' || c.provider === 'copilot') return !(c.threadId || c.copilotSessionId) && !(c.log && c.log.length);   // no transcript of its own: the board's log is the record
+    if (isTurnProvider(c.provider)) return !(c.threadId || c.copilotSessionId || c.geminiSessionId) && !(c.log && c.log.length);   // no transcript of its own: the board's log is the record
     return !this.transcriptOf(c.sessionId, c.cwd);
   }
 
@@ -549,7 +561,7 @@ class Channels {
 
   // Switch-time AI integration of hand-written hooks.json/AGENTS.md with the
   // converted output (2026-12-12, lib/portability.js integrateConflicts): run
-  // when a relay/manual switch lands on Codex/Copilot and on the first turn
+  // when a relay/manual switch lands on Codex/Copilot/Gemini and on the first turn
   // that needs one of them. The asking is done by a throwaway conversation
   // under the TARGET provider - it is that provider's file being integrated,
   // and the conversation is removed afterwards so the board is not littered.
@@ -559,7 +571,7 @@ class Channels {
   // blocks the switch: failures keep the hand-written file and are reported.
   // -> {merged: [{dest, backup}], failed: [{dest, why}], conflicts: n}
   integratePortability(provider, cwd, o = {}) {
-    if (provider !== 'codex' && provider !== 'copilot') return Promise.resolve({ merged: [], failed: [], conflicts: 0 });
+    if (!isTurnProvider(provider)) return Promise.resolve({ merged: [], failed: [], conflicts: 0 });
     // One at a time, but each (provider, folder) its own: the same pair in flight is shared;
     // another pair waits its turn behind it instead of being handed the first one's result
     // (review 2026-12-12: a manual switch to Copilot during a Codex integration got the
@@ -936,8 +948,8 @@ class Channels {
     const notesWith = o.yours && Array.isArray(c.shellNotes) && c.shellNotes.length ? c.shellNotes : null;
     if (notesWith) text = Shell.noteText(notesWith) + '\n' + String(text || '');
     const imgs = Array.isArray(images) && images.length ? images : null;
-    // Codex/Copilot runs take no picture blocks the way Claude does (2026-12-11): refused with a reason, not dropped
-    if ((c.provider === 'codex' || c.provider === 'copilot') && imgs) return { ok: false, error: (c.provider === 'codex' ? 'Codex' : 'Copilot') + ' 對話還不支援傳圖片，先用文字說明，或把圖片存成檔案告訴它路徑' };
+    // Codex/Copilot/Gemini runs take no picture blocks the way Claude does (2026-12-11; Gemini could take an @path reference, not wired up - refused the same honest way, 2026-12-18): refused with a reason, not dropped
+    if (isTurnProvider(c.provider) && imgs) return { ok: false, error: PROVIDER_WORD[c.provider] + ' 對話還不支援傳圖片，先用文字說明，或把圖片存成檔案告訴它路徑' };
     // A message can be sent at any time, and it is handed to Claude Code at once - also while Claude is working, and
     // while an approval or a question is open. Claude Code takes it in as soon as the action in hand is done, in the
     // SAME turn: it does not wait for the turn to end. Measured 2026-11-16 on 2.1.325: a message written while the
@@ -949,7 +961,7 @@ class Channels {
     const mid = !!c.proc && (c.state === 'busy' || c.pending.size > 0);
     const r = this._deliver(c, text, imgs, !!o.yours && !o.keepBox);
     if (r.ok && notesWith) { const went = new Set(notesWith.map((x) => x.id)); const left = (Array.isArray(c.shellNotes) ? c.shellNotes : []).filter((x) => !went.has(x.id)); if (left.length !== (c.shellNotes || []).length) { c.shellNotes = left; this._shellChanged(c); } }   // (only those that went)
-    if (r.ok && c.provider !== 'codex' && c.provider !== 'copilot') this._track(c, said, String(text || ''), imgs, mid);   // codex: the log below is the record, no transcript to settle against
+    if (r.ok && !isTurnProvider(c.provider)) this._track(c, said, String(text || ''), imgs, mid);   // a turn provider: the log below is the record, no transcript to settle against
     // Every page showing this conversation is told what was said, whoever said it: a message sent by the board itself (a
     // room's 處理, an approval, a schedule, a message from another session) was not shown until the transcript was read
     // again - the conversation stood empty under its first reply (asked 2026-11-21)
@@ -958,7 +970,7 @@ class Channels {
   }
 
   _deliver(c, text, images, yours) {
-    if (c.provider === 'codex' || c.provider === 'copilot') return this._turnDeliver(c, text, yours);
+    if (isTurnProvider(c.provider)) return this._turnDeliver(c, text, yours);
     // Lazy account switch (2026-12-10): the board's account changed while this process was running under the
     // old one. An idle process is ended now and this message starts it under the new account (the same
     // session resumed - the transcripts are shared between profiles); a busy one finishes its turn under the
@@ -983,13 +995,18 @@ class Channels {
     return { ok: true, queued: false };
   }
 
-  // ── Codex / Copilot conversations (2026-12-11) ──
+  // ── Codex / Copilot / Gemini conversations (2026-12-11) ──
   // One process per turn, for both: a message sent while a turn runs waits in the board's own
   // queue (neither CLI has a mid-turn inbox to merge into, unlike Claude) and goes as the next
   // turn when this one ends. What differs per provider is only the adapter row below - where the
   // executable is, how a turn's argv is built, how its JSONL events normalize, and which field
   // holds the id to resume - so the turn machinery itself is written once.
   _adapter(c) {
+    if (c.provider === 'gemini') return {
+      word: 'Gemini', bin: () => this.geminiBin(), sync: () => this.geminiSync(c.cwd), hint: Gemini.INSTALL_HINT,
+      args: (mode) => Gemini.argsFor({ sessionId: c.geminiSessionId, mode, model: c.model && c.model.startsWith('gemini') ? c.model : '' }),   // a Claude model name stored on it is not Gemini's to run
+      normalize: (e, pending) => Gemini.normalize(e, pending), spawnPlan: Gemini.spawnPlan, isQuotaError: Gemini.isQuotaError, idField: 'geminiSessionId',
+    };
     if (c.provider === 'copilot') return {
       word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(c.cwd), hint: Copilot.INSTALL_HINT,
       args: (mode) => Copilot.argsFor({ sessionId: c.copilotSessionId, mode }),
@@ -1091,7 +1108,7 @@ class Channels {
     c.proc = p; c.stderr = ''; c.procAt = Date.now();
     this._setState(c, 'busy');
     let buf = '', sawResult = false;
-    const pending = new Map();   // a tool's start joined to its completion (Copilot; Codex ignores it)
+    const pending = new Map();   // a tool's start joined to its completion (Copilot/Gemini; Codex ignores it)
     const quota = (text) => { if (this.onQuotaExhausted) { try { this.onQuotaExhausted(c, text); } catch (e) {} } };
     const onEvent = (e) => {
       for (const ev of ad.normalize(e, pending)) {
@@ -1115,15 +1132,21 @@ class Channels {
             ProviderUsage.noteCodex(u, ev.usage);   // replace, and the difference is this month's share (2026-12-11)
             ev.codexUsage = Object.assign({}, u);
           }
-          if (c.provider === 'codex' && ev.quotaExhausted) quota(ev.text);   // Codex quota detection (2026-12-11)
+          if (c.provider === 'gemini' && ev.usage) {
+            // stats may be the session's running total on a resume (unverified, lib/gemini.js):
+            // replace, never add, and the difference is this month's share - Codex's rule.
+            const u = c.geminiUsage = c.geminiUsage || ProviderUsage.emptyGemini();
+            ProviderUsage.noteGemini(u, ev.usage);
+            ev.geminiUsage = Object.assign({}, u);
+          }
           if (c.provider === 'copilot') {
             // credits/premiumRequests stay null (shown as unknown) until a run actually reports
             // a number - the free plan's allowance is not published, so nothing is estimated
             const u = c.copilotUsage = c.copilotUsage || ProviderUsage.emptyCopilot();   // the shape lives in lib/provider-usage.js (2026-12-12)
             ProviderUsage.noteCopilotResult(u, ev);   // added as reported, cumulative and this month's share (2026-12-11)
             ev.copilotUsage = Object.assign({}, u);
-            if (ev.quotaExhausted) quota(ev.text);
           }
+          if (ev.quotaExhausted) quota(ev.text);   // whichever provider reported it (2026-12-18: one call, not one per branch)
           if (ev.isError && ev.text) this._turnLog(c, { role: 'error', text: ev.text });
           if (!ev.isError) c.lastResultAt = Date.now();
         }
@@ -1465,12 +1488,12 @@ class Channels {
   bypasses(c) { if (c.skipPermissions) return true; try { return !!this.mustBypass(c.sessionId); } catch (e) { return false; } }
   // The permission mode this conversation runs in, the one answer (2026-12-11): bypass, else the mode
   // its process last said, else the computer's defaultMode, else Claude's own 'default'. The sessions
-  // list, a collaboration's mode check and a Codex/Copilot turn's sandbox all read this - before, the
+  // list, a collaboration's mode check and a Codex/Copilot/Gemini turn's sandbox all read this - before, the
   // page fell back to defaultMode while the turn fell back to '' (workspace-write), so a plan default
   // showed read-only and ran writable.
   effectiveMode(c) {
     // The board's own integration conversation only answers with text: read-only by the
-    // sandbox itself (Codex -s read-only, Copilot read tools only), whatever bypass or
+    // sandbox itself (Codex -s read-only, Copilot read tools only, Gemini plan), whatever bypass or
     // default the computer has - not by a "do not touch files" line in the prompt
     // (review 2026-12-12: it ran -s workspace-write in the home folder).
     if (c.boardInternal) return 'plan';
@@ -1484,7 +1507,7 @@ class Channels {
   // A command of the board's own to an idle process (/rename): your draft, what you ran with "!" and what is unread are left
   // as they are, and its result is no reply.
   quietly(sid, text) {
-    const c = this.map.get(sid); if (!c || c.provider === 'codex' || c.provider === 'copilot' || !c.proc || this.status(c) !== 'idle') return false;   // codex has no resident process to whisper to
+    const c = this.map.get(sid); if (!c || isTurnProvider(c.provider) || !c.proc || this.status(c) !== 'idle') return false;   // a turn provider has no resident process to whisper to
     c.quiet = true; c.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n'); this._setState(c, 'busy');
     return true;
   }
@@ -1510,7 +1533,7 @@ class Channels {
   // done in it since the last time (one that keeps ending).
   wake(sid, now = Date.now()) {
     const c = this.map.get(sid);
-    if (!c || c.provider === 'codex' || c.provider === 'copilot' || c.proc || this.isEmpty(c) || !fs.existsSync(c.cwd)) return false;   // codex starts per turn, nothing to wake
+    if (!c || isTurnProvider(c.provider) || c.proc || this.isEmpty(c) || !fs.existsSync(c.cwd)) return false;   // a turn provider starts per turn, nothing to wake
     if (c.lastResultAt > (c.wokenAt || 0)) c.wakeFails = 0;   // worked since: not one that keeps ending
     if (now - (c.wokenAt || 0) < WAKE_MS * 2 ** (c.wakeFails || 0)) return false;
     c.wakeFails = c.wokenAt && !(c.lastResultAt > c.wokenAt) ? Math.min((c.wakeFails || 0) + 1, 4) : 0;   // (at most 80 minutes: a schedule waits on it - review 2026-12-02)

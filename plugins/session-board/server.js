@@ -49,6 +49,13 @@ const Relay = require('./lib/relay');
 const Handoff = require('./lib/handoff');   // cross-provider relay: summary + continuation conversation (2026-12-11)
 const Codex = require('./lib/codex');   // the second provider: Codex conversations (2026-12-11)
 const Copilot = require('./lib/copilot');   // the third provider: Copilot conversations, free plan first (2026-12-11)
+const Gemini = require('./lib/gemini');   // the fourth provider: Gemini conversations (2026-12-18)
+// The one-run-per-turn providers (lib/chat.js TURN_PROVIDERS) and their names:
+// every branch that treats them alike asks here, so none falls through a
+// ternary into another provider's handling (2026-12-18).
+const TURN_PROVIDERS = ['codex', 'copilot', 'gemini'];
+const isTurnProvider = (provider) => TURN_PROVIDERS.includes(provider);
+const PROVIDER_WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
 // the first page: what this computer has of what the board works with (asked 2026-11-28)
 const Setup = require('./lib/setup');
 const { Monthly, ymOf } = require('./lib/monthly');
@@ -547,6 +554,7 @@ function createServer(token, port, deps = {}) {
   // working - the server's own cached wrapper around it went (2026-12-11, one cache, not two).
   const codexBin = deps.codexBin || (() => Codex.findCodex());
   const copilotBin = deps.copilotBin || (() => Copilot.findCopilot());
+  const geminiBin = deps.geminiBin || (() => Gemini.findGemini());
   const accounts = deps.accounts || new Accounts(path.join(DATA_DIR, 'accounts.json'), {
     dataDir: DATA_DIR,
     // the profile folder is accounts.profileDir's to name, not re-spelled here (2026-12-11); the
@@ -554,6 +562,7 @@ function createServer(token, port, deps = {}) {
     quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? accounts.profileDir(a.id) : '')),
     codexInstalled: () => !!codexBin(),   // a Codex queue item is usable only with the CLI there (2026-12-11)
     copilotInstalled: () => !!copilotBin(),   // and a Copilot item likewise; its quota stays unknown
+    geminiInstalled: () => !!geminiBin(),   // and a Gemini item likewise (2026-12-18)
     // a Codex known to be signed out is not relayed to (2026-12-14); `who` is made below - asked later only
     codexSignedIn: () => { const w = who.codex(); return w ? !!w.loggedIn : null; },
     onSwitch: (e) => useAccount(e),
@@ -592,23 +601,23 @@ function createServer(token, port, deps = {}) {
   // a sign-in still waiting ends with the board: its program stopped, the folder put aside for it removed
   const stopSignIns = () => { for (const L of [acctLogin, cxLogin]) { try { const j = L.active && L.active(); if (j) L.cancel(j.id, true); } catch (e) {} } };
   const whoDir = (id) => (id && id !== 'default' ? accounts.profileDir(id) : '');
-  const withWho = (x) => Object.assign({}, x, { who: x.provider === 'codex' ? who.codex() : x.provider === 'copilot' ? null : who.claude(whoDir(x.provider === 'claude' ? x.accountId : x.id)) });
+  const withWho = (x) => Object.assign({}, x, { who: x.provider === 'codex' ? who.codex() : !x.provider || x.provider === 'claude' ? who.claude(whoDir(x.provider === 'claude' ? x.accountId : x.id)) : null });   // Copilot/Gemini: no sign-in asked (2026-12-18); no provider = a Claude account row
   // a confirmed relay: {id, from, to, phase, kind, done, total, title, result, error, at (when it ended)}.
   // id: this relay's own, so the page says its end once however its looks come back (review 2026-12-10)
   let relayJob = null;
   // sent with how long ago it ended, by this machine's clock: a page on another device need not share it
   const relayJobView = () => relayJob && Object.assign({}, relayJob, relayJob.at ? { endedAgo: Date.now() - relayJob.at } : {});
   // defaultMode is defined further down; the closure only reads it when a mode is asked for, by
-  // then it exists (2026-12-11). One source: the list below, memberMode and a Codex/Copilot
+  // then it exists (2026-12-11). One source: the list below, memberMode and a Codex/Copilot/Gemini
   // turn's sandbox all take channels.effectiveMode, so what the page says is what runs.
   const channels = deps.channels || new Channels(path.join(DATA_DIR, 'channels.json'),
-    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, defaultMode: () => defaultMode(),
+    { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, geminiBin, defaultMode: () => defaultMode(),
       // converted hooks on/off (the portabilityHooks pref below; the closure
       // only reads it when a turn syncs, by then PREFS exists - 2026-12-12)
       portabilityHooks: () => pref('portabilityHooks') });
   if (!channels.defaultModeSet) channels.defaultMode = () => defaultMode();   // an injected Channels gets the same source
   if (!channels.portabilityHooksSet) channels.portabilityHooks = () => pref('portabilityHooks');
-  // A Copilot (or Codex) turn that ends on the quota used up: there are no figures to poll, so
+  // A turn-provider turn that ends on the quota used up: there are no figures to poll, so
   // the error is the signal - remembered on the queue, and the relay reminder (toast + bell,
   // only when a next usable item exists) is relayDue's, exactly as for a Claude account at 98%.
   // The bell's relay notice, opened/closed through accounts.relayNotice's dedupe and with ONE
@@ -720,7 +729,7 @@ function createServer(token, port, deps = {}) {
     outboundUpdates: { def: true, ok: isBool, why: '只能是開或關' },    // new versions: asked of GitHub, plugins brought up to date
     outboundPlugins: { def: true, ok: isBool, why: '只能是開或關' },    // plugins installed from here, 找外掛, the recommendations filled from GitHub
     outboundHolidays: { def: true, ok: isBool, why: '只能是開或關' },   // the working-day calendars fetched
-    // Claude hooks converted for Codex/Copilot at personal level (lib/portability.js):
+    // Claude hooks converted for Codex/Copilot/Gemini at personal level (lib/portability.js):
     // on by default, as they have run since 2026-12-11, but switchable off -
     // off removes the generated hook config, never a hand-written one (2026-12-12)
     portabilityHooks: { def: true, ok: isBool, why: '只能是開或關' },
@@ -1196,7 +1205,7 @@ function createServer(token, port, deps = {}) {
         if (s.owner === 'board' && channels.isEmpty) { const c = channels.get(s.sessionId); if (c && channels.isEmpty(c)) s.notStarted = true; if (c && c.draft) { s.draft = c.draft; if (!c.title) s.title = '草稿：' + c.draft.replace(/\s+/g, ' ').trim().slice(0, 40); } if (c && c.stash) { s.stash = c.stash; if (!c.title && !c.draft) s.title = '暫存：' + c.stash.replace(/\s+/g, ' ').trim().slice(0, 40); } const hn = c && channels.held ? channels.held(c) : 0; if (hn) { s.held = hn; if (!c.title && !c.draft && !c.stash) s.title = '還沒送出：' + hn + ' 個附件'; } }
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.handedOff) s.handedOff = c.handedOff; if (c && c.handedFrom) s.handedFrom = c.handedFrom; }   // cross-provider handoff marks, shown in the list (2026-12-11)
-        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && (c.provider === 'codex' || c.provider === 'copilot')) { s.provider = c.provider; s.codexUsage = c.codexUsage || null; s.copilotUsage = c.copilotUsage || null; const last = [...(c.log || [])].reverse().find((x) => x.role === 'user'); if (last) { s.lastUser = String(last.text || '').slice(0, 200); s.saidAt = last.ts || s.saidAt; s.activeAt = Math.max(s.activeAt || 0, (c.log[c.log.length - 1] || {}).ts || 0); } } }
+        if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && isTurnProvider(c.provider)) { s.provider = c.provider; s.codexUsage = c.codexUsage || null; s.copilotUsage = c.copilotUsage || null; s.geminiUsage = c.geminiUsage || null; s.modelSeen = c.modelSeen || s.modelSeen || ''; const last = [...(c.log || [])].reverse().find((x) => x.role === 'user'); if (last) { s.lastUser = String(last.text || '').slice(0, 200); s.saidAt = last.ts || s.saidAt; s.activeAt = Math.max(s.activeAt || 0, (c.log[c.log.length - 1] || {}).ts || 0); } } }
         // the schedules it made that are still to come (kept running for them - keptForCrons); a terminal's conversation's
         // too (asked 2026-12-03: listed on the 排程 page) - they run while its window stays open, the board cannot keep it
         { const c = s.owner === 'board' ? channels.get(s.sessionId) : null; if (c || (s.owner !== 'board' && s.cwd)) { const cr = cronsOf(s.sessionId, c ? c.cwd : s.cwd); if (cr.length) s.crons = cr.map((x) => ({ id: x.id, next: x.next, recurring: x.recurring, cron: String(x.cron || ''), prompt: String(x.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000) })); } }
@@ -2019,9 +2028,9 @@ function createServer(token, port, deps = {}) {
         // opened before the file changed sees a different value and reloads
         // itself; otherwise it keeps running old code until someone presses F5
         // (which is how "the links still are not clickable" happened, 2026-11-13).
-        // features.codex/copilot.installHint: the one install wording (lib/codex.js, lib/copilot.js),
+        // features.<provider>.installHint: the one install wording (lib/codex.js, lib/copilot.js, lib/gemini.js),
         // sent to the page so it never hand-writes the npm commands again (2026-12-11)
-        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, defaultProvider: accounts.defaultProvider() }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
+        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, defaultProvider: accounts.defaultProvider() }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -2036,7 +2045,7 @@ function createServer(token, port, deps = {}) {
           const s = find(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
           const ch0 = channels.get(s.sessionId);
-          if (ch0 && (ch0.provider === 'codex' || ch0.provider === 'copilot')) {
+          if (ch0 && isTurnProvider(ch0.provider)) {
             // The board-kept log, paged like a transcript (2026-12-11: before/after were ignored and
             // the whole log came back, and an error was relabelled 'assistant' so it read as a
             // reply). before/after are item offsets here: before=N is the 120 items before N,
@@ -2284,7 +2293,7 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/commands') {
           const c = channels.get(String(q.get('sid') || ''));
           if (!c) return send(res, 404, { commands: [], error: '這不是看板裡的對話' });
-          if (c.provider === 'codex' || c.provider === 'copilot') return send(res, 200, { commands: [], usage: {} });   // Claude slash commands do not exist there
+          if (isTurnProvider(c.provider)) return send(res, 200, { commands: [], usage: {} });   // Claude slash commands do not exist there
           const list = await channels.commandsFor(c.cwd);
           // the board running (not a test), not counted yet (just started): counted now and waited for, up to 5 s (measured
           // 2026-11-19: 2.1 s for 300 records) - answered with no counts, the list came in name order and stayed so
@@ -2377,7 +2386,7 @@ function createServer(token, port, deps = {}) {
           const ym = String(q.get('month') || ymOf(new Date()));
           const r = await monthly.get(ym, q.get('force') === '1');
           // The per-provider rows ride along with the month they describe (2026-12-11): Claude's
-          // row is this month's total above, Codex/Copilot are the board's own conversations
+          // row is this month's total above, the others are the board's own conversations
           // only - added beside the cached month, never into it.
           if (r.ok) return send(res, 200, Object.assign({}, r, { providers: ProviderUsage.aggregate(channels.list(), ym, r.total) }));
           return send(res, 400, r);
@@ -2417,7 +2426,7 @@ function createServer(token, port, deps = {}) {
       // 2026-12-11). A name counts where it stands on its own: not with a letter, digit, "_", "." or "-" just before it
       // ("跟fulin-…說", "Session：…" are fine), nor an ASCII letter or digit, "_", ".", "+" or "-" just after it (a longer
       // name, or more of an id). -> found: [{ name, sessionId, state: up (running) | waking | none (not to be started here:
-      // it runs in a terminal now, a Codex or Copilot one, its folder gone) }]
+      // it runs in a terminal now, a Codex/Copilot/Gemini one, its folder gone) }]
       if (p === '/api/peer-wake') {
         const text = typeof body.text === 'string' ? body.text.slice(0, 20000) : '';
         if (!text.trim()) return send(res, 400, { ok: false, error: '要給 text' });
@@ -3056,7 +3065,7 @@ function createServer(token, port, deps = {}) {
             const onProgress = (done, total, title) => { if (relayJob) Object.assign(relayJob, { done, total, title }); };
             let result, sw;
             if (!cross && !compact) {
-              // same CLI, another plan label (Copilot Free -> Pro, Codex Plus -> API key): the
+              // same CLI, another plan label (Copilot Free -> Pro, Codex Plus -> API key, Gemini Code Assist -> API key): the
               // conversations already run on that CLI, so only the queue position moves
               result = { handed: [], failed: [] };
               sw = accounts.switchItem(due.to.itemId, 'relay');
@@ -3094,7 +3103,7 @@ function createServer(token, port, deps = {}) {
                   return f ? cachedHistory(f, { max: 30 }).items.filter((x) => (x.role === 'user' || x.role === 'assistant') && x.text) : [];
                 },
                 onProgress,
-              }, { toProvider: due.to.provider, fromProvider: due.from.provider, fromWord: { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' }[due.from.provider] || 'Claude', toWord: { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' }[due.to.provider] || 'Claude' });
+              }, { toProvider: due.to.provider, fromProvider: due.from.provider, fromWord: PROVIDER_WORD[due.from.provider] || 'Claude', toWord: PROVIDER_WORD[due.to.provider] || 'Claude' });
               sw = accounts.switchItem(due.to.itemId, 'relay');
               accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, handed: result.handed.length, failed: result.failed.length, switched: sw.ok });
               if (result.failed.length) notices.open({ key: 'relay-handoff', kind: 'limit', title: '接力到「' + due.to.name + '」：' + result.failed.length + ' 個對話沒交接成功', text: result.failed.map((x) => '「' + x.title + '」' + x.why).join('；').slice(0, 500) });
@@ -3117,12 +3126,12 @@ function createServer(token, port, deps = {}) {
       }
       // A board conversation's model and effort, from its next message on (lib/chat.js setModel).
       if (p === '/api/model') {
-        // A Codex/Copilot conversation's model is not Claude's to set (2026-12-11): Copilot chooses
-        // its own (the free plan auto-selects) and Codex model names are not the Claude names this
+        // A turn provider's model is not Claude's to set (2026-12-11): Copilot chooses
+        // its own (the free plan auto-selects) and Codex/Gemini model names are not the Claude names this
         // route validates, so it is refused with the reason instead of storing a name that then
         // either does nothing or breaks the next turn's argv.
         const mc = channels.get(sid);
-        if (mc && (mc.provider === 'codex' || mc.provider === 'copilot')) return send(res, 409, { ok: false, error: (mc.provider === 'codex' ? 'Codex' : 'Copilot') + ' 對話的模型由它自己決定，看板這裡不能換' });
+        if (mc && isTurnProvider(mc.provider)) return send(res, 409, { ok: false, error: PROVIDER_WORD[mc.provider] + ' 對話的模型由它自己決定，看板這裡不能換' });
         const model = body.model === undefined ? undefined : String(body.model), effort = body.effort === undefined ? undefined : String(body.effort);
         if (model !== undefined && !/^(|fable|opus|sonnet|haiku|claude-[a-z0-9.-]{1,40})$/.test(model)) return send(res, 400, { ok: false, error: '模型只能是 fable、opus、sonnet、haiku，或留空用預設' });
         if (effort !== undefined && !/^(|low|medium|high|xhigh|max)$/.test(effort)) return send(res, 400, { ok: false, error: 'effort 只能是 low、medium、high、xhigh、max，或留空用預設' });
@@ -3627,11 +3636,12 @@ function createServer(token, port, deps = {}) {
         // LINE; and a queue sitting on a CLI that is not installed must not make every new
         // conversation fail - an unnamed provider falls back to Claude and says so, while a
         // hand-picked uninstalled one is refused with a code the page can act on.
-        const named = body.provider === 'codex' || body.provider === 'copilot' ? body.provider : body.provider === 'claude' ? '' : null;
+        const named = isTurnProvider(body.provider) ? body.provider : body.provider === 'claude' ? '' : null;
         let provider = body.by === 'line' ? '' : named !== null ? named : accounts.defaultProvider() === 'claude' ? '' : accounts.defaultProvider();
         let fallbackFrom = '';
-        if (provider && !(provider === 'codex' ? codexBin() : copilotBin())) {
-          const hint = provider === 'codex' ? Codex.INSTALL_HINT : Copilot.INSTALL_HINT;
+        const binOf = { codex: codexBin, copilot: copilotBin, gemini: geminiBin }[provider];
+        if (provider && !(binOf && binOf())) {
+          const hint = { codex: Codex.INSTALL_HINT, copilot: Copilot.INSTALL_HINT, gemini: Gemini.INSTALL_HINT }[provider];
           if (named !== null) return send(res, 400, { ok: false, code: 'provider-not-installed', provider, fallback: 'claude', installHint: hint, error: hint });
           fallbackFrom = provider; provider = '';
         }
@@ -3639,7 +3649,7 @@ function createServer(token, port, deps = {}) {
         if (body.by === 'line') { setSecretary(c.sessionId, true); noteOpened(c.sessionId, 'line'); }
         fresh();
         return send(res, 200, { ok: true, sessionId: c.sessionId, provider: provider || 'claude',
-          ...(fallbackFrom ? { fallbackFrom, notice: '接力佇列目前停在還沒安裝的 ' + (fallbackFrom === 'codex' ? 'Codex' : 'Copilot') + '，這次先用 Claude 開新對話；裝好之後，或在設定 →「接力佇列」切回來，就會用它。' } : {}) });
+          ...(fallbackFrom ? { fallbackFrom, notice: '接力佇列目前停在還沒安裝的 ' + PROVIDER_WORD[fallbackFrom] + '，這次先用 Claude 開新對話；裝好之後，或在設定 →「接力佇列」切回來，就會用它。' } : {}) });
       }
       // Terminal -> board: end the terminal's process, then run the same session here.
       if (p === '/api/takeover') {
@@ -3673,7 +3683,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/to-terminal') {
         const c = channels.get(sid);
         if (!c) return send(res, 404, { ok: false, error: '這不是看板裡的對話' });
-        if (c.provider === 'codex' || c.provider === 'copilot') return send(res, 409, { ok: false, error: (c.provider === 'codex' ? 'Codex' : 'Copilot') + ' 對話不能移到 Claude Code 的終端機視窗；它留在看板裡，用同一個 session 接著聊' });
+        if (isTurnProvider(c.provider)) return send(res, 409, { ok: false, error: PROVIDER_WORD[c.provider] + ' 對話不能移到 Claude Code 的終端機視窗；它留在看板裡，用同一個 session 接著聊' });
         if (channels.status(c) !== 'idle') return send(res, 409, { ok: false, error: channels.status(c) === 'waiting' ? '它在等你核准或回答，先處理再移過去' : channels.status(c) === 'background' ? '它還有背景工作在跑，移過去會中斷它。等它做完或先按停止' : '它還在執行，等它做完或先按停止' });
         // a terminal has no place for these: they would be gone with the board's record of it
         const kept = [c.draft ? '還沒送出的字' : '', c.stash ? '暫存的內容' : '', channels.held && channels.held(c, HELD_MS) ? '還沒送出的附件（或只留在某一頁的暫存）' : '', c.unsent && c.unsent.length ? c.unsent.length + ' 則 Claude 沒讀到的訊息' : ''].filter(Boolean);

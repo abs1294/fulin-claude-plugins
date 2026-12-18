@@ -1,6 +1,6 @@
 'use strict';
 // Plugin portability conversion (2026-12-11): the user's Claude assets - agents,
-// commands, hooks, CLAUDE.md - converted for Codex and Copilot, following the
+// commands, hooks, CLAUDE.md - converted for Codex, Copilot and Gemini (2026-12-18), following the
 // skills sync's rules (lib/codex.js syncSkills): only outputs this sync marked
 // are ever overwritten, fingerprints in a manifest keep repeat runs from
 // rewriting everything, and failure only ever reports - it never blocks a
@@ -21,14 +21,15 @@
 // A sync writes only the provider it is for (2026-12-12): a Codex turn used to
 // also rewrite Copilot's agents/hooks/instructions, so merely opening Codex
 // changed Copilot's setup (and a hand-written Copilot file became a conflict
-// nobody asked about). Shared destinations both providers read - the skills
-// folder, command-skills, the project AGENTS.md, the hook shim - are written
-// either way. The other provider's outputs are left exactly as they were,
+// nobody asked about). Shared destinations the providers read - the skills
+// folder (all three), command-skills, the hook shim - are written either way;
+// the project AGENTS.md is Codex/Copilot's, the project GEMINI.md is Gemini's,
+// and a Gemini sync writes neither of the other two's files (2026-12-18). The other provider's outputs are left exactly as they were,
 // manifest entries included, until a sync for that provider runs. Converted
 // hooks are on by default at personal level, as before, but can be switched
 // off (the portabilityHooks setting, server.js): off means no hook config is
-// written for the target provider, and switching it off removes both
-// providers' generated hook configs there and then (removeGeneratedHooks -
+// written for the target provider, and switching it off removes every
+// provider's generated hook config there and then (removeGeneratedHooks -
 // waiting for the next sync would leave them running in a terminal the user
 // opens themselves, which is exactly what off is for), while a hand-written
 // or AI-integrated hooks file is never touched.
@@ -48,6 +49,23 @@
 //               every entry pointing at the payload shim below
 //   CLAUDE.md-> ~/.codex/AGENTS.md + ~/.copilot/copilot-instructions.md
 //               (personal), <cwd>/AGENTS.md (project)
+// Gemini (2026-12-18, its docs; not yet run against a real CLI):
+//   agents   -> ~/.gemini/agents/<name>.md (name/description frontmatter)
+//   commands -> ~/.gemini/commands/<name>.toml (description + prompt, {{args}}),
+//               beside the shared command-skill Gemini reads via ~/.agents/skills
+//   hooks    -> merged into ~/.gemini/settings.json's hooks, BeforeTool /
+//               AfterTool / SessionStart / BeforeAgent / AfterAgent /
+//               PreCompress / SessionEnd / Notification. That file is Gemini's
+//               own settings (MCP servers, auth choices live there too), so it
+//               is never emitted whole: only the entries this sync wrote (the
+//               shim command naming --provider gemini) are replaced or removed,
+//               everything else in the file is left exactly as it was, and a
+//               file that does not parse is left alone and reported.
+//   CLAUDE.md-> ~/.gemini/GEMINI.md (personal), <cwd>/GEMINI.md (project);
+//               AGENTS.md is not read by Gemini without a context.fileName
+//               setting, so the mirror is GEMINI.md, not a settings edit.
+//   MCP      -> not converted: Claude's user MCP servers are named in the
+//               report instead of being written into Gemini's settings.
 //
 // What cannot cross, said plainly and recorded in the manifest's skipped /
 // degraded lists rather than silently dropped: Claude model names (opus etc.
@@ -236,24 +254,41 @@ function toCopilotPrompt(src, text, report) {
   return fm + '---\n<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
     + commandBody(body, src.root, '${input:arguments}') + '\n';
 }
+function toGeminiAgent(src, text, report) {
+  const { fields, body } = parseFrontmatter(text);
+  droppedAgentFields(fields, report, src.outName);
+  return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(fields.description || src.outName) + '\n---\n'
+    + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
+    + agentBody(fields, body, src.root) + '\n';
+}
+function toGeminiCommand(src, text, report) {
+  const { fields, body } = parseFrontmatter(text);
+  droppedCommandFields(fields, report, src.outName);
+  if (/!`/.test(body)) report.degraded.push('command ' + src.outName + '：裡面的 !`指令` 是 Claude 的寫法，Gemini 的 command 不會先跑它，轉過去的只是那行字');
+  const desc = String(fields.description || src.outName) + (fields['argument-hint'] ? '（參數：' + fields['argument-hint'] + '）' : '');
+  // TOML basic strings take JSON's escapes; the mark rides in a comment line.
+  return '# ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file\n'
+    + 'description = ' + JSON.stringify(desc) + '\n'
+    + 'prompt = ' + JSON.stringify(commandBody(body, src.root, '{{args}}')) + '\n';
+}
 function toAgentsMd(srcFile, text) {
   return '<!-- ' + MARK + ': generated from ' + srcFile + ' - edit the CLAUDE.md original, not this file -->\n\n' + String(text).trim() + '\n';
 }
 
 // ---- hooks ----
-// Claude event -> {codex, copilot} event names; absent = no counterpart.
+// Claude event -> {codex, copilot, gemini} event names; absent = no counterpart.
 const HOOK_EVENTS = {
-  SessionStart: { codex: 'SessionStart', copilot: 'sessionStart' },
-  SessionEnd: { codex: 'SessionEnd', copilot: 'sessionEnd' },
-  UserPromptSubmit: { codex: 'UserPromptSubmit', copilot: 'userPromptSubmitted' },
-  PreToolUse: { codex: 'PreToolUse', copilot: 'preToolUse' },
-  PermissionRequest: { codex: 'PermissionRequest', copilot: 'permissionRequest' },
-  PostToolUse: { codex: 'PostToolUse', copilot: 'postToolUse' },
-  PreCompact: { codex: 'PreCompact', copilot: 'preCompact' },
+  SessionStart: { codex: 'SessionStart', copilot: 'sessionStart', gemini: 'SessionStart' },
+  SessionEnd: { codex: 'SessionEnd', copilot: 'sessionEnd', gemini: 'SessionEnd' },
+  UserPromptSubmit: { codex: 'UserPromptSubmit', copilot: 'userPromptSubmitted', gemini: 'BeforeAgent' },
+  PreToolUse: { codex: 'PreToolUse', copilot: 'preToolUse', gemini: 'BeforeTool' },
+  PermissionRequest: { codex: 'PermissionRequest', copilot: 'permissionRequest' },   // Gemini has no permission-request hook (2026-12-18)
+  PostToolUse: { codex: 'PostToolUse', copilot: 'postToolUse', gemini: 'AfterTool' },
+  PreCompact: { codex: 'PreCompact', copilot: 'preCompact', gemini: 'PreCompress' },
   SubagentStart: { codex: 'SubagentStart', copilot: 'subagentStart' },
   SubagentStop: { codex: 'SubagentStop', copilot: 'subagentStop' },
-  Stop: { codex: 'Stop', copilot: 'agentStop' },
-  Notification: { copilot: 'notification' },   // Codex has no Notification event (2026-12-11 docs)
+  Stop: { codex: 'Stop', copilot: 'agentStop', gemini: 'AfterAgent' },
+  Notification: { copilot: 'notification', gemini: 'Notification' },   // Codex has no Notification event (2026-12-11 docs)
 };
 function hookSources(homeDir) {
   const out = [];
@@ -300,12 +335,13 @@ function shimCommand(shimFile, provider, event, matcher, command, root) {
 function convertHooks(homeDir, shimFile, report, provider = '') {
   const wantCodex = !provider || provider === 'codex';
   const wantCopilot = !provider || provider === 'copilot';
-  const codex = {}, copilot = {};
+  const wantGemini = provider === 'gemini';   // '' is the old both, not all three (syncPortability)
+  const codex = {}, copilot = {}, gemini = {};
   const seen = new Set();
   for (const h of hookSources(homeDir)) {
     const label = 'hook ' + h.label + ' ' + h.event + (h.matcher ? '（' + h.matcher + '）' : '');
     const map = HOOK_EVENTS[h.event];
-    if (!map) { report.skipped.push(label + '：事件沒有 Codex/Copilot 對應，跳過'); continue; }
+    if (!map) { report.skipped.push(label + '：事件沒有對應，跳過'); continue; }
     if (h.handler.type !== 'command' || !h.handler.command) {
       report.skipped.push(label + '：handler 型態「' + (h.handler.type || '?') + '」不是 command，跳過（prompt/agent/http 型態不轉）');
       continue;
@@ -326,8 +362,14 @@ function convertHooks(homeDir, shimFile, report, provider = '') {
       (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeoutSec: timeout } : {}) });
       if (h.event === 'UserPromptSubmit') report.degraded.push(label + '：Copilot 的 userPromptSubmitted 不處理 hook 輸出，阻擋/注入在 Copilot 上降為只觀察');
     } else if (wantCopilot) report.skipped.push(label + '：Copilot 沒有對應事件' + (wantCodex ? '，只接 Codex' : ''));
+    if (wantGemini && map.gemini) {
+      // Gemini's timeout is milliseconds where Claude's is seconds (its docs,
+      // unverified on a real CLI): converted, not copied, or a 30s hook would
+      // be cut at 30ms.
+      (gemini[map.gemini] = gemini[map.gemini] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'gemini', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeout: timeout * 1000 } : {}) }] });
+    } else if (wantGemini) report.skipped.push(label + '：Gemini 沒有對應事件，跳過');
   }
-  return { codex, copilot };
+  return { codex, copilot, gemini };
 }
 
 // ---- the payload shim (written out, run by the providers) ----
@@ -338,7 +380,7 @@ function convertHooks(homeDir, shimFile, report, provider = '') {
 // decision:block, additionalContext, systemMessage, and exit code 2 as block.
 const SHIM_SOURCE = `'use strict';
 // ${MARK} hook shim (2026-12-11): generated by session-board lib/portability.js.
-// Runs one original Claude hook command under Codex/Copilot: provider payload
+// Runs one original Claude hook command under Codex/Copilot/Gemini: provider payload
 // in -> Claude-shaped payload to the hook -> its decision translated back.
 const { spawnSync } = require('child_process');
 const args = {};
@@ -357,7 +399,7 @@ process.stdin.on('end', () => {
   try { p = JSON.parse(raw) || {}; } catch (e) {}
   const pick = (...keys) => { for (const k of keys) if (p[k] !== undefined && p[k] !== null && p[k] !== '') return p[k]; return undefined; };
   // Provider tool names -> the Claude names the original matcher and hook expect.
-  const TOOL = { bash: 'Bash', powershell: 'Bash', shell: 'Bash', apply_patch: 'Edit', edit: 'Edit', create: 'Write', write: 'Write', view: 'Read', read: 'Read', grep: 'Grep', rg: 'Grep', glob: 'Glob', web_fetch: 'WebFetch', web_search: 'WebSearch', task: 'Task', skill: 'Skill', ask_user: 'AskUserQuestion' };
+  const TOOL = { bash: 'Bash', powershell: 'Bash', shell: 'Bash', run_shell_command: 'Bash', apply_patch: 'Edit', edit: 'Edit', replace: 'Edit', create: 'Write', write: 'Write', write_file: 'Write', view: 'Read', read: 'Read', read_file: 'Read', read_many_files: 'Read', grep: 'Grep', rg: 'Grep', grep_search: 'Grep', glob: 'Glob', list_directory: 'Glob', web_fetch: 'WebFetch', web_search: 'WebSearch', google_web_search: 'WebSearch', task: 'Task', skill: 'Skill', ask_user: 'AskUserQuestion' };
   const rawTool = String(pick('tool_name', 'toolName') || '');
   const toolName = TOOL[rawTool] || rawTool;
   let toolInput = pick('tool_input', 'toolArgs', 'tool_input_json');
@@ -421,7 +463,10 @@ process.stdin.on('end', () => {
   const emit = (o) => { if (o && Object.keys(o).length) process.stdout.write(JSON.stringify(o) + '\\n'); };
   const block = (reason) => {
     if (event === 'PreToolUse' || event === 'PermissionRequest') {
-      emit(provider === 'copilot'
+      // Gemini's BeforeTool answer is {decision: 'block', reason} (its docs,
+      // unverified on a real CLI, 2026-12-18); Copilot's is flat, Codex's nested.
+      emit(provider === 'gemini' ? { decision: 'block', reason }
+        : provider === 'copilot'
         ? { permissionDecision: 'deny', permissionDecisionReason: reason }
         : { hookSpecificOutput: { hookEventName: event, permissionDecision: 'deny', permissionDecisionReason: reason } });
     } else if (provider === 'copilot' && event === 'UserPromptSubmit') {
@@ -436,7 +481,7 @@ process.stdin.on('end', () => {
     // not noise: pass it on as additionalContext instead of dropping it.
     if (stdout && (event === 'SessionStart' || event === 'UserPromptSubmit')) {
       emit(provider === 'copilot' ? { additionalContext: stdout }
-        : { hookSpecificOutput: { hookEventName: event, additionalContext: stdout } });
+        : { hookSpecificOutput: { hookEventName: event, additionalContext: stdout } });   // Gemini reads hookSpecificOutput.additionalContext too (its docs)
     }
     if (stderr) process.stderr.write(stderr + '\\n');
     process.exit(0);
@@ -445,7 +490,12 @@ process.stdin.on('end', () => {
   const decision = hso.permissionDecision || out.permissionDecision;
   const reason = hso.permissionDecisionReason || out.permissionDecisionReason || out.reason || '';
   if (decision) {
-    if (provider === 'copilot') {
+    if (provider === 'gemini') {
+      const o = { decision: decision === 'deny' ? 'block' : 'allow', reason };
+      const updated = hso.updatedInput || out.updatedInput;
+      if (updated) o.hookSpecificOutput = { tool_input: updated };
+      emit(o);
+    } else if (provider === 'copilot') {
       const o = { permissionDecision: decision, permissionDecisionReason: reason };
       const updated = hso.updatedInput || out.updatedInput;
       if (updated) o.modifiedArgs = updated;
@@ -475,9 +525,12 @@ process.stdin.on('end', () => {
 // ---- AI integration of hand-written files (2026-12-12) ----
 // Which destinations the AI integrates instead of the sync skipping them: the
 // two the user named, hooks.json and AGENTS.md, plus Copilot's instructions
-// file, which is the same thing under another name. Everything else
+// file and Gemini's GEMINI.md, which are the same thing under other names.
+// Gemini's settings.json is NOT here: it holds more than hooks, so the sync
+// merges only its own entries into it (emitGeminiHooks) and never hands the
+// whole file to an integration. Everything else
 // hand-written keeps the old rule (skipped, reported, never overwritten).
-const MERGEABLE = new Set(['hooks.json', 'AGENTS.md', 'copilot-instructions.md']);
+const MERGEABLE = new Set(['hooks.json', 'AGENTS.md', 'copilot-instructions.md', 'GEMINI.md']);
 // A file the AI integrated holds the user's hand-written half from then on - also after a
 // later re-integration failed (that record says failed but keeps mergedFp). Every place that
 // would overwrite, sweep or remove a marked file asks this, not status === 'merged': a failed
@@ -698,14 +751,64 @@ async function integrateConflicts(homeDir, cwd, ask, o = {}) {
   return out;
 }
 
+// ---- Gemini's settings.json hooks (2026-12-18) ----
+// The one destination that is a shared settings file, not ours to emit whole
+// (header): our entries are the groups whose handler command is the shim
+// naming --provider gemini. Replacing/removing touches only those; every
+// other key and hand-written hook stays. A file that does not parse, or whose
+// hooks is not an object, is left exactly as it is and reported - never
+// overwritten to make room for converted hooks.
+const geminiSettings = (homeDir) => path.join(homeDir, '.gemini', 'settings.json');
+const isGeminiOurs = (h) => !!(h && typeof h.command === 'string' && h.command.includes('hook-shim.js') && h.command.includes('--provider gemini'));
+function stripGeminiOurs(hooks) {
+  const out = {};
+  for (const [event, groups] of Object.entries(hooks || {})) {
+    if (!Array.isArray(groups)) { out[event] = groups; continue; }   // a shape we do not understand is the user's, kept
+    const kept = [];
+    for (const g of groups) {
+      if (!g || typeof g !== 'object' || !Array.isArray(g.hooks)) { kept.push(g); continue; }
+      const hs = g.hooks.filter((h) => !isGeminiOurs(h));
+      if (hs.length) kept.push(Object.assign({}, g, { hooks: hs }));
+    }
+    if (kept.length) out[event] = kept;
+  }
+  return out;
+}
+// -> {state: 'absent'|'bad'|'ok', obj, existing} - bad: present but unusable
+function readGeminiSettings(homeDir) {
+  let existing = null;
+  try { existing = fs.readFileSync(geminiSettings(homeDir), 'utf8'); } catch (e) { return { state: 'absent', obj: {}, existing: null }; }
+  let obj = null;
+  try { obj = JSON.parse(existing); } catch (e) {}
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)
+    || (obj.hooks !== undefined && (!obj.hooks || typeof obj.hooks !== 'object' || Array.isArray(obj.hooks)))) {
+    return { state: 'bad', obj: null, existing };
+  }
+  return { state: 'ok', obj, existing };
+}
+function writeGeminiSettings(homeDir, obj, hadFile) {
+  const dest = geminiSettings(homeDir);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  // The first time the board edits a settings file the user already had, the
+  // original is kept beside it (once - a backup per sync is litter, and the
+  // entries changed after that are only ever our own).
+  if (hadFile && !fs.existsSync(dest + '.bak')) { try { fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL); } catch (e) {} }
+  const tmp = dest + '.' + MARK + '.tmp';
+  try { fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n'); fs.renameSync(tmp, dest); }
+  catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
+}
+
 // ---- sync engine ----
-// o.provider: 'codex' | 'copilot' | '' (both, the old behaviour, for callers
-// with no target). o.hooks: false switches converted hooks off for the target
-// provider (default on). See the header for why both exist (2026-12-12).
+// o.provider: 'codex' | 'copilot' | 'gemini' | '' (codex+copilot, the old
+// behaviour, for callers with no target - a no-target sync does not start
+// writing a third provider's setup by itself, 2026-12-18). o.hooks: false
+// switches converted hooks off for the target provider (default on). See the
+// header for why both exist (2026-12-12).
 function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
-  const provider = o.provider === 'codex' || o.provider === 'copilot' ? o.provider : '';
+  const provider = ['codex', 'copilot', 'gemini'].includes(o.provider) ? o.provider : '';
   const wantCodex = !provider || provider === 'codex';
   const wantCopilot = !provider || provider === 'copilot';
+  const wantGemini = provider === 'gemini';
   const hooksOn = o.hooks !== false;
   migrateState(homeDir);
   const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], errors: [], conflicts: [], provider, hooksOff: !hooksOn };
@@ -773,6 +876,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
       if (wantCopilot) emit(path.join(homeDir, '.copilot', 'agents', s.outName + '.agent.md'), toCopilotAgent(s, text, report), s.file, 'home', 'copilot');
       if (wantCodex) emit(path.join(homeDir, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(s, text, report), s.file, 'home', 'codex');
+      if (wantGemini) emit(path.join(homeDir, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(s, text, report), s.file, 'home', 'gemini');
     }
     // commands
     for (const s of claimNames(mdSources(homeDir, 'commands', report), report, 'command')) {
@@ -791,6 +895,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         } catch (e) {}
       }
       if (wantCopilot) emit(path.join(homeDir, '.copilot', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(s, text, report), s.file, 'home', 'copilot');
+      if (wantGemini) emit(path.join(homeDir, '.gemini', 'commands', s.outName + '.toml'), toGeminiCommand(s, text, report), s.file, 'home', 'gemini');
     }
     // hooks + shim
     // The shim is emitted even with hooks off: a hand-written or integrated
@@ -805,6 +910,54 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         JSON.stringify({ description: MARK + ': generated from Claude hooks - edit the Claude originals, not this file', hooks: hooks.codex }, null, 2) + '\n', 'claude hooks', 'home', 'codex');
       if (wantCopilot) emit(path.join(homeDir, '.copilot', 'hooks', MARK + '.json'),
         JSON.stringify({ version: 1, hooks: hooks.copilot }, null, 2) + '\n', 'claude hooks', 'home', 'copilot');
+      if (wantGemini) {
+        // merged into Gemini's own settings, only our entries replaced (header)
+        const dest = geminiSettings(homeDir);
+        planned[dest] = { fp: sha1(JSON.stringify(hooks.gemini)), scope: 'home', from: 'claude hooks', provider: 'gemini' };
+        const cur = readGeminiSettings(homeDir);
+        if (cur.state === 'bad') {
+          report.skipped.push(dest + '：Gemini 的 settings.json 讀不懂（JSON 壞了，或 hooks 不是物件），轉過去的 hooks 沒有寫進去，原檔不動');
+          delete planned[dest]; kept.add(dest);
+        } else {
+          const merged = stripGeminiOurs(cur.obj.hooks || {});
+          for (const [event, groups] of Object.entries(hooks.gemini)) merged[event] = (merged[event] || []).concat(groups);
+          if (stable(merged) === stable(cur.obj.hooks || {})) report.unchanged.push(dest);
+          else {
+            try {
+              const next = Object.assign({}, cur.obj);
+              if (Object.keys(merged).length) next.hooks = merged; else delete next.hooks;
+              writeGeminiSettings(homeDir, next, cur.state === 'ok');
+              report.synced.push(dest);
+              if (Object.keys(hooks.gemini).length) report.degraded.push('Gemini hooks 已寫進 ~/.gemini/settings.json（只動看板轉過去的那幾條，你自己的設定和 hooks 不動；第一次改之前原檔會備份成 settings.json.bak，已有那個檔就不覆蓋）。格式照 Gemini 文件，還沒在真 Gemini CLI 上驗證過');
+            } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+          }
+        }
+      }
+    } else if (wantGemini) {
+      // hooks off for Gemini: our entries come out of its settings now, the
+      // rest of the file stays (the sweep below must never take the file)
+      const dest = geminiSettings(homeDir);
+      const cur = readGeminiSettings(homeDir);
+      if (cur.state === 'ok' && cur.obj.hooks) {
+        const stripped = stripGeminiOurs(cur.obj.hooks);
+        if (stable(stripped) !== stable(cur.obj.hooks)) {
+          try {
+            const next = Object.assign({}, cur.obj);
+            if (Object.keys(stripped).length) next.hooks = stripped; else delete next.hooks;
+            writeGeminiSettings(homeDir, next, true);
+            report.removed.push(dest);
+          } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+        }
+      } else if (cur.state === 'bad') report.skipped.push(dest + '：Gemini 的 settings.json 讀不懂，轉過去的 hooks 停不掉，原檔不動');
+    }
+    if (wantGemini) {
+      // MCP servers do not cross (header): named, so "my setup followed" is
+      // not over-read, instead of written into Gemini's settings unasked.
+      try {
+        const mcp = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude.json'), 'utf8')).mcpServers;
+        const names = mcp && typeof mcp === 'object' ? Object.keys(mcp) : [];
+        if (names.length) report.degraded.push('MCP servers（' + names.join('、') + '）：沒有轉到 Gemini（它的 MCP 在 ~/.gemini/settings.json 的 mcpServers，是 Gemini 自己的設定檔，看板不自動寫）。Gemini 對話要用，自己加過去');
+      } catch (e) {}
     }
     // CLAUDE.md mirrors: personal, then the conversation folder's project copy.
     // An @import line is Claude's own inclusion syntax; the mirror carries the
@@ -818,6 +971,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       noteImports(personal, text);
       if (wantCodex) emit(path.join(homeDir, '.codex', 'AGENTS.md'), toAgentsMd(personal, text), personal, 'home', 'codex');
       if (wantCopilot) emit(path.join(homeDir, '.copilot', 'copilot-instructions.md'), toAgentsMd(personal, text), personal, 'home', 'copilot');
+      if (wantGemini) emit(path.join(homeDir, '.gemini', 'GEMINI.md'), toAgentsMd(personal, text), personal, 'home', 'gemini');
     } catch (e) {}
     if (cwd) {
       // Project hooks stay project hooks: this sync writes personal destinations,
@@ -829,12 +983,15 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
           if (j && j.hooks && Object.keys(j.hooks).length) report.skipped.push('專案 hooks（' + path.join(cwd, '.claude', f) + '）：同步是個人層級，專案的 hook 不轉，跳過');
         } catch (e) {}
       }
+      // the project mirror each provider reads: AGENTS.md for Codex/Copilot,
+      // GEMINI.md for Gemini - a sync writes only its own provider's (2026-12-18)
+      const mirrors = [...(wantCodex || wantCopilot ? ['AGENTS.md'] : []), ...(wantGemini ? ['GEMINI.md'] : [])];
       let projectSource = false;
       for (const cand of [path.join(cwd, 'CLAUDE.md'), path.join(cwd, '.claude', 'CLAUDE.md')]) {
         try {
           const text = fs.readFileSync(cand, 'utf8');
           noteImports(cand, text);
-          emit(path.join(cwd, 'AGENTS.md'), toAgentsMd(cand, text), cand, 'project');
+          for (const name of mirrors) emit(path.join(cwd, name), toAgentsMd(cand, text), cand, 'project', name === 'GEMINI.md' ? 'gemini' : 'shared');
           projectSource = true;
           break;
         } catch (e) {}
@@ -847,13 +1004,15 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         // mark, and never a merged file (it holds the user's hand-written
         // half) or a hand-written one - the same promise as everywhere else.
         // Another folder's mirror is still not this sync's to delete.
-        const dest = path.join(cwd, 'AGENTS.md');
-        if ((prev.outputs || {})[dest] && !holdsHand(merges[dest])) {
-          try {
-            const existing = fs.readFileSync(dest, 'utf8');
-            if (ours(dest, existing)) { fs.rmSync(dest, { force: true }); report.removed.push(dest); }
-            else kept.add(dest);
-          } catch (e) {}
+        for (const name of mirrors) {
+          const dest = path.join(cwd, name);
+          if ((prev.outputs || {})[dest] && !holdsHand(merges[dest])) {
+            try {
+              const existing = fs.readFileSync(dest, 'utf8');
+              if (ours(dest, existing)) { fs.rmSync(dest, { force: true }); report.removed.push(dest); }
+              else kept.add(dest);
+            } catch (e) {}
+          }
         }
       }
     }
@@ -871,13 +1030,13 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // generated files as orphans it no longer recognises (2026-12-12).
     // Entries from before outputs were tagged are recognised by their folder.
     const tagOf = (dest, info) => (info && info.provider)
-      || (/[\\/]\.codex[\\/]/.test(dest) ? 'codex' : /[\\/]\.copilot[\\/]/.test(dest) ? 'copilot' : 'shared');
+      || (/[\\/]\.codex[\\/]/.test(dest) ? 'codex' : /[\\/]\.copilot[\\/]/.test(dest) ? 'copilot' : /[\\/]\.gemini[\\/]/.test(dest) ? 'gemini' : 'shared');
     const retained = {};
     for (const [dest, info] of Object.entries(prev.outputs || {})) {
       if (planned[dest]) continue;
       const tag = tagOf(dest, info);
       if (provider && tag !== provider && tag !== 'shared') { retained[dest] = info; continue; }
-      if (info && info.scope === 'project' && (!cwd || path.resolve(dest) !== path.resolve(path.join(cwd, 'AGENTS.md')))) retained[dest] = info;
+      if (info && info.scope === 'project' && (!cwd || !['AGENTS.md', 'GEMINI.md'].some((n) => path.resolve(dest) === path.resolve(path.join(cwd, n))))) retained[dest] = info;
       else if (kept.has(dest)) retained[dest] = info;
     }
     for (const [dest, info] of Object.entries(prev.outputs || {})) {
@@ -886,6 +1045,10 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // A merged file carries the user's hand-written half (2026-12-12): the
       // Claude source vanishing must not sweep it away like a plain output.
       if (holdsHand(merges[dest])) continue;
+      // Gemini's settings.json is a shared settings file, never swept whole
+      // (2026-12-18): our hook entries are stripped by the hooks-off path and
+      // removeGeneratedHooks, the file itself is the user's.
+      if (path.resolve(dest) === path.resolve(geminiSettings(homeDir))) continue;
       const resolved = path.resolve(dest);
       const inside = process.platform === 'win32'
         ? resolved.toLowerCase().startsWith(homeResolved.toLowerCase() + path.sep)
@@ -923,8 +1086,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   return report;
 }
 
-// Switching converted hooks off (2026-12-12): remove both providers'
-// generated hook configs now, not at each provider's next sync - the switch
+// Switching converted hooks off (2026-12-12): remove every provider's
+// generated hook config now, not at each provider's next sync - the switch
 // says "already converted ones are disabled too", and a terminal Codex/Copilot
 // opened before any board turn would still run them. Only the two hook
 // configs, only while they still carry our mark, and never a hand-written or
@@ -948,6 +1111,24 @@ function removeGeneratedHooks(homeDir = os.homedir()) {
       if (man.outputs && dest in man.outputs) { delete man.outputs[dest]; dirty = true; }
     } catch (e) { out.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
   }
+  // Gemini's share lives inside its settings.json: our entries come out, the
+  // rest of the file (the user's settings and hooks) stays (2026-12-18).
+  {
+    const dest = geminiSettings(homeDir), cur = readGeminiSettings(homeDir);
+    if (cur.state === 'bad') out.kept.push(dest);
+    else if (cur.state === 'ok' && cur.obj.hooks) {
+      const stripped = stripGeminiOurs(cur.obj.hooks);
+      if (stable(stripped) !== stable(cur.obj.hooks)) {
+        try {
+          const next = Object.assign({}, cur.obj);
+          if (Object.keys(stripped).length) next.hooks = stripped; else delete next.hooks;
+          writeGeminiSettings(homeDir, next, true);
+          out.removed.push(dest);
+          if (man.outputs && dest in man.outputs) { delete man.outputs[dest]; dirty = true; }
+        } catch (e) { out.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+      }
+    }
+  }
   if (dirty) {
     const { manifestFile } = statePaths(homeDir);
     try {
@@ -964,7 +1145,7 @@ function removeGeneratedHooks(homeDir = os.homedir()) {
 // for could not reach the conversion - so every sync wrote both providers).
 // Each half on its own: one throwing must not skip the other, and the failure
 // is reported in the merged report, not swallowed by the caller. The skills
-// sync itself stays in lib/codex.js (both providers read ~/.agents/skills);
+// sync itself stays in lib/codex.js (all three read ~/.agents/skills);
 // o.skills substitutes it in tests.
 function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
   const half = (fn) => {
@@ -981,6 +1162,6 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
 
 module.exports = {
   syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths,
-  parseFrontmatter, toCopilotAgent, toCodexAgent,
-  toCodexCommandSkill, toCopilotPrompt, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK,
+  parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
+  toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK,
 };
