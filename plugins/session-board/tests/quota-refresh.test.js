@@ -64,3 +64,101 @@ test('readProviderQuota: Codex windows read like Claude, unknown reason carried 
   assert.deepStrictEqual([Q.readProviderQuota('copilot', f, now).windows.length, Q.readProviderQuota('copilot', f, now).unknown], [0, '查不到的原因']);
   assert.strictEqual(Q.readProviderQuota('codex', path.join(d, 'nope.json'), now).from, '');
 });
+
+
+test('readProviderQuota: monthly windows, duplicates, 99.6, reached/credits, future at (2026-12-19 review)', async () => {
+  const d = tmpDir('sb-pq-'), f = path.join(d, 'codex-limits.json'), now = Date.now();
+  const sec = Math.floor(now / 1000);
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, plan: 'plus' + 'x'.repeat(100),
+    reached: 'primary', credits: { has_credits: false, unlimited: false, balance: '0' }, windows: [
+      { used_percentage: 30, resets_at: sec + 3600, window_minutes: 300 },
+      { used_percentage: 99.6, resets_at: sec + 3600, window_minutes: 300 },
+      { used_percentage: 55, resets_at: sec + 20 * 86400, window_minutes: 43200 },
+      { used_percentage: 10, resets_at: sec + 400 * 86400, window_minutes: 60 }] }));
+  const q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual(q.windows.map((w) => w.minutes), [300, 43200], 'monthly window kept (>8 days), absurd reset dropped');
+  assert.deepStrictEqual([q.fiveHour.pct, q.fiveHour.rawPct], [100, 99.6], 'duplicate keeps highest; shown 100, judged 99.6');
+  assert.strictEqual(q.plan.length, 40);
+  assert.strictEqual(q.reached, 'primary');
+  assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [false, '0']);
+  // stamped in the future: not believed, and no unknown reason pasted over it
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now + 3600000, unknown: '不該出現', windows: [
+    { used_percentage: 1, resets_at: sec + 3600, window_minutes: 300 }] }));
+  const fut = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([fut.windows.length, fut.seenAt, fut.unknown], [0, 0, '']);
+  // all windows over/idle: figures exist, nothing running, no unknown reason
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, windows: [
+    { used_percentage: 90, resets_at: sec - 10, window_minutes: 300 },
+    { used_percentage: 0, resets_at: null, window_minutes: 10080 }] }));
+  const over = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([over.windows.length, over.seenAt > 0, over.unknown], [0, true, '']);
+  // the id is a whitelist, not a path
+  assert.strictEqual(Q.providerFile('../evil'), null);
+  assert.strictEqual(Q.providerFile('codex'), path.join(os.homedir(), '.claude', 'cc-statusline', 'state', 'codex-limits.json'));
+  const bad = await Q.refreshProviderQuota('../evil', { tool: '/x/provider-limits.js', run: () => { throw new Error('must not spawn'); } });
+  assert.strictEqual(bad.ok, false);
+  assert.match(bad.error, /不認得的 provider/);
+});
+
+test('readQuota: 99.6 shows 100 but rawPct is what is judged (2026-12-19 review)', () => {
+  const d = tmpDir('sb-rq-'), f = path.join(d, 'account-limits.json'), now = Date.now();
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000,
+    five_hour: { used_percentage: 99.6, resets_at: Math.floor(now / 1000) + 3600 }, seven_day: null }));
+  const q = Q.readQuota(f, now);
+  assert.deepStrictEqual([q.fiveHour.pct, q.fiveHour.rawPct], [100, 99.6]);
+});
+
+test('second review L: windows empty falls back, pct range, running duplicate first, Copilot first reason', () => {
+  const d = tmpDir('sb-pq2-'), f = path.join(d, 'codex-limits.json'), now = Date.now();
+  const sec = Math.floor(now / 1000);
+  // windows: [] but five_hour/seven_day picks present: the picks are read
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, plan: ' Plus ', windows: [],
+    five_hour: { used_percentage: 42, resets_at: sec + 3600 },
+    seven_day: { used_percentage: 18, resets_at: sec + 345600 } }));
+  let q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.fiveHour.pct, q.sevenDay.pct, q.plan], [42, 18, 'plus'],
+    'empty windows falls back to the picks; plan normalized');
+  // duplicate length: over 100 does not shadow running 40; absurd pct dropped
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, plan: 'plus', windows: [
+    { used_percentage: 100, resets_at: sec - 10, window_minutes: 300 },
+    { used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 },
+    { used_percentage: 9999, resets_at: sec + 3600, window_minutes: 60 },
+    { used_percentage: -5, resets_at: sec + 3600, window_minutes: 120 }] }));
+  q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual(q.windows.map((w) => [w.minutes, w.pct]), [[300, 40]]);
+  // Copilot before any gathering: the reason is said from the first look
+  q = Q.readProviderQuota('copilot', path.join(d, 'nope.json'), now);
+  assert.match(q.unknown, /AI Credits 查不到/);
+  assert.strictEqual(Q.readProviderQuota('codex', path.join(d, 'nope.json'), now).unknown, '');
+});
+
+test('third review: copilot future at keeps its reason; reached history dropped; shell credits/blank reached', () => {
+  const d = tmpDir('sb-pq3-'), f = path.join(d, 'copilot-limits.json'), now = Date.now();
+  const sec = Math.floor(now / 1000);
+  // a future-stamped copilot file: figures not believed, but the standing
+  // reason there are none is still said, not a bare unknown
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now + 3600000, windows: [
+    { used_percentage: 1, resets_at: sec + 3600, window_minutes: 300 }] }));
+  let q = Q.readProviderQuota('copilot', f, now);
+  assert.deepStrictEqual([q.windows.length, q.seenAt], [0, 0]);
+  assert.match(q.unknown, /AI Credits 查不到/, 'future at: copilot reason kept');
+  // reached from a snapshot whose windows have all reset is history
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: 'primary', windows: [
+    { used_percentage: 100, resets_at: sec - 10, window_minutes: 300 }] }));
+  q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.windows.length, q.reached], [0, null], 'windows over: reached dropped with them');
+  // reached with no windows reported at all stands (a reached-only plan)
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: ' primary ', windows: [] }));
+  q = Q.readProviderQuota('codex', f, now);
+  assert.strictEqual(q.reached, 'primary', 'no windows reported: reached kept, trimmed');
+  // an empty-shell credits and a whitespace reached are no figures
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: '   ',
+    credits: { has_credits: false, unlimited: false, balance: null }, windows: [] }));
+  q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.reached, q.credits], [null, null], 'shell credits and blank reached read as nothing');
+  // a non-numeric balance was not reported
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, windows: [],
+    credits: { has_credits: true, unlimited: false, balance: 'abc' } }));
+  q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [true, null]);
+});

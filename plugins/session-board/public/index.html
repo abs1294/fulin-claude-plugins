@@ -16419,7 +16419,13 @@ function acctPop(line, queue, swap) {
   // pressable. The note is a quiet line under a divider, not a third block.
   pop.append(el('div', 'ap-title', '切換到'));
   for (const item of queue) {
-    const blocked = !item.current && (!item.enabled || ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable) || (item.provider === 'claude' && !item.signedIn));
+    // used up is not blocked by hand, any provider (its window may have reset
+    // since the figures, as a Claude account always could); only what cannot
+    // run at all is: disabled, not installed, Codex signed out, Claude unsigned
+    const blocked = !item.current && (!item.enabled
+      || (item.provider === 'codex' && (item.installed === false || item.signedIn === false || (item.installed === undefined && !item.usable && !item.usedUp)))
+      || (item.provider === 'copilot' && (item.installed === false || (item.installed === undefined && !item.usable && !item.usedUp)))
+      || (item.provider === 'claude' && !item.signedIn));
     const w = item.who && item.who.loggedIn && !(item.provider === 'claude' && !item.signedIn) ? whoText(item.who) : '';   /* cannot be picked: the reason, not the email */
     const sub = item.current ? ['目前', w].filter(Boolean).join(' · ')
       : [item.next ? '下一個' : '', !item.enabled ? '已停用' : '', w || item.status].filter(Boolean).join(' · ');
@@ -16455,16 +16461,38 @@ function quotaQueue(q) {
 }
 // Whose figures the bars under the account line are: cc-statusline gathers
 // per provider (hooks/limits/, 2026-12-19) - Claude's from Claude Code itself,
-// Codex's from its own session logs, Copilot/Gemini none (no source that does
-// not need their credentials). Sitting on another provider, its own figures
-// are drawn; with none, the card says unknown and why, never Claude's bars
-// under the other name (2026-12-19: switched to Codex · Plus and the card
-// kept showing Claude's 7-day 42%, 8 hours old).
-function quotaCardUnknown(q) {
+// Codex's from its own session logs, Copilot none (no source that does not
+// need its credentials; the queue holds no Gemini item, so no Gemini figures
+// are claimed). Sitting on another provider, its own figures are drawn; with
+// none, the card says unknown and why, never Claude's bars under the other
+// name (2026-12-19: switched to Codex · Plus and the card kept showing
+// Claude's 7-day 42%, 8 hours old).
+// The provider figures that may be drawn for the current item, or null: the
+// provider must be the current item's own. A switch merges the answer into
+// the data already here, so the previous provider's figures can still be
+// sitting in providerQuota at the instant of the switch -- drawn only when
+// they are this provider's (2026-12-19 review).
+function quotaProviderFigures(q) {
   const queue = quotaQueue(q || {}), cur = queue.find((i) => i.current) || queue[0];
   if (!cur || cur.provider === 'claude') return null;
   const pq = q && q.providerQuota;
-  return pq && pq.provider === cur.provider && pq.windows && pq.windows.length ? null : cur;
+  if (!pq || pq.provider !== cur.provider) return null;
+  // Another known plan's figures are not this item's bars (2026-12-19 second
+  // review): sitting on the API-key label while Plus is signed in, Plus's
+  // bars are not drawn under the API-key name. The server strips them too;
+  // this is the same check for data merged across a switch. An unrecognized
+  // plan is not a mismatch -- its figures apply.
+  if (cur.planMismatch || pq.planMismatch) return null;
+  const norm = (p) => String(p == null ? '' : p).trim().toLowerCase().replace(/_/g, '-');
+  const known = { codex: ['plus', 'api-key'], copilot: ['free', 'pro'] }[cur.provider] || [];
+  if (cur.accountId && known.includes(norm(pq.plan)) && norm(pq.plan) !== norm(cur.accountId)) return null;
+  return pq;
+}
+function quotaCardUnknown(q) {
+  const queue = quotaQueue(q || {}), cur = queue.find((i) => i.current) || queue[0];
+  if (!cur || cur.provider === 'claude') return null;
+  const pq = quotaProviderFigures(q);
+  return pq && pq.windows && pq.windows.length ? null : cur;
 }
 const quotaWindowLabel = (mins) => mins === 300 ? '5 小時' : mins === 10080 ? '7 天' : mins % 1440 === 0 ? (mins / 1440) + ' 天' : mins % 60 === 0 ? (mins / 60) + ' 小時' : mins + ' 分鐘';
 // ⇄, bound to the line it sits in: drawn for the side card and re-bound for the 更多 copy, whose clone
@@ -16520,7 +16548,7 @@ function relayCheck(q) {
     }], ['稍後', false, async () => {
       const x = await api('/api/accounts', { relay: 'snooze', expect: due.id }).catch(() => ({ ok: false, data: {} }));
       if (!x.ok) { relayAskedFor = ''; loadSideQuota(); return say((x.data && x.data.error) || '沒有記下稍後', true); }
-      say(ask.exhausted ? '好，這次不再提醒；額度卡的 ⇄ 隨時可以手動切' : '好，這個額度窗不再提醒；額度卡的 ⇄ 隨時可以手動切');
+      say(due.from.resetsAt ? '好，這個額度窗不再提醒；額度卡的 ⇄ 隨時可以手動切' : '好，額度回來之前不再提醒；額度卡的 ⇄ 隨時可以手動切');
     }]]);
 }
 function drawSideQuota() {
@@ -16545,11 +16573,32 @@ function drawSideQuota() {
     box.append(line);
   }
   const unknown = quotaCardUnknown(q);
-  const pq = !unknown && q.providerQuota && q.providerQuota.windows && q.providerQuota.windows.length ? q.providerQuota : null;
+  const pqAll = quotaProviderFigures(q);   // this provider's figures only, never the previous one's
+  const pq = !unknown && pqAll && pqAll.windows && pqAll.windows.length ? pqAll : null;
   if (unknown) {
-    const why = q.providerQuota && q.providerQuota.unknown;
-    const d = el('div', 'sr', '額度未知' + (why ? '：' + why : ''));
-    d.title = why || ('還沒有收集到 ' + unknown.display + ' 的額度數字。切回 Claude 就看得到 Claude 的額度條');
+    // the reason, too, only when it is this provider's own; a plan mismatch
+    // says so in the queue row's status (another plan's bars are not drawn)
+    const why = (pqAll && pqAll.unknown) || (unknown.planMismatch ? unknown.status : '');
+    // figures were gathered but every window is over or idle: that is not
+    // "unknown", it is nothing running to show -- said so, with how old
+    // those figures are (an old snapshot's windows being over says nothing
+    // about now), and ↻ either way
+    const noneRunning = !why && pqAll && pqAll.seenAt;
+    const noneAge = noneRunning ? ago(Date.now() - pqAll.seenAt) : '';
+    // no window to draw, but the figures say the limit was reached (or the
+    // credits are gone): that is used up, said as such -- not "nothing to
+    // show" beside a relay question saying it is used up (2026-12-19 third
+    // review)
+    const usedUpNoWindow = noneRunning && unknown.usedUp;
+    const d = el('div', 'sr', usedUpNoWindow
+      ? '額度用完（' + (noneAge === '剛剛' ? '剛剛' : noneAge + '前') + '的數字）· '
+      : noneRunning
+      ? '目前沒有可顯示的額度（' + (noneAge === '剛剛' ? '剛剛' : noneAge + '前') + '的數字）· '
+      : '額度未知' + (why ? '：' + why : '') + ' ');
+    d.title = usedUpNoWindow ? '查到的數字說額度已經用完（已達上限，或點數用完），但沒有額度窗可畫，所以不知道什麼時候重置。數字是' + (noneAge === '剛剛' ? '剛剛' : noneAge + '前') + '的。按 ↻ 可以請 cc-statusline 現在再查一次'
+      : noneRunning ? '上次查到的額度窗都已經重置或沒在計時，所以沒有條子可畫。數字是' + (noneAge === '剛剛' ? '剛剛' : noneAge + '前') + '的，之後沒有新的回覆就一直是這樣。按 ↻ 可以請 cc-statusline 現在再查一次'
+      : why || ('還沒有收集到 ' + unknown.display + ' 的額度數字。切回 Claude 就看得到 Claude 的額度條');
+    d.append(quotaAskBtn());
     box.append(d);
   }
   const row = (label, w) => {
@@ -16579,9 +16628,15 @@ function drawSideQuota() {
   // Always said, with ↻ beside it (asked 2026-11-28): cc-statusline asks Claude Code again at once, not after its 5 minutes.
   // (just 「剛剛」 / 「27 分鐘前」 on the card - asked 2026-12-05; the title says what it is)
   const seenAt = pq ? pq.seenAt : q.seenAt;
-  const age = () => { const a = ago(Date.now() - seenAt), t = a === '剛剛' ? a : a + '前', e = el('span', 'sq-age', t); e.title = '額度是' + (a === '剛剛' ? '' : ' ') + t + '查到的數字'; return e; };
-  if (!unknown && box.firstChild && seenAt) {
-    const lines = [...box.querySelectorAll('.sq .sr')];
+  // whose clock the age is: Claude's figures are when Claude Code answered a
+  // asking; Codex's are when its last reply came back -- the title says which,
+  // so an old Codex number is not read as a fresh check (2026-12-19 review)
+  const age = () => { const a = ago(Date.now() - seenAt), t = a === '剛剛' ? a : a + '前', e = el('span', 'sq-age', t);
+    e.title = pq ? 'Codex 額度是' + (a === '剛剛' ? '' : ' ') + t + '那次 Codex 回覆帶回來的數字，之後沒有回覆就一直是這個數字'
+      : '額度是' + (a === '剛剛' ? '' : ' ') + t + '查到的數字'; return e; };
+  const quotaLines = [...box.querySelectorAll('.sq .sr')];
+  if (!unknown && quotaLines.length && seenAt) {
+    const lines = quotaLines;
     const at = phoneMq.matches && lines.length > 1 ? box.appendChild(el('div', 'sr')) : lines.pop();
     // (after when it runs out - a line of its own on a phone - the dot is hidden there with it: the next line began with it)
     if (at.textContent) at.append(at.lastChild && at.lastChild.classList && at.lastChild.classList.contains('sq-out') ? el('span', 'sq-sep', ' · ') : ' · ');
@@ -16623,7 +16678,7 @@ let quotaAsking = false;
 function quotaAskBtn() {
   const b = el('button', 'btn sq-ask' + (quotaAsking ? ' busy' : '')); b.type = 'button'; b.append(icon('↻'));
   b.setAttribute('aria-label', quotaAsking ? '正在重查額度' : '立即重查額度');
-  b.title = quotaAsking ? '正在重查額度…' : '立即重查額度：請 cc-statusline 馬上查一次目前這家的額度（不花 token）。30 秒內剛查過就不再查';
+  b.title = quotaAsking ? '正在重查額度…' : '立即重查額度：請 cc-statusline 現在蒐集一次目前這家的額度（不花 token；查不到的家會說明原因）。30 秒內剛蒐集過就不再蒐集';
   b.disabled = quotaAsking; if (quotaAsking) b.setAttribute('aria-busy', 'true');
   b.addEventListener('click', (ev) => { ev.stopPropagation(); askSideQuota(); });
   return b;
@@ -16639,7 +16694,8 @@ async function askSideQuota() {
   if (d.quota) sideQuotaData = d.quota;
   drawSideQuota();
   if (!r.ok || d.ok === false) say('額度沒有重查到：' + (d.error || '看板沒有回應'), true);
-  else if (d.asked === false) say('30 秒內剛查過，顯示的就是那次查到的數字');
+  else if (d.note) say(d.note);   // gathered, nothing new: the old figures stand, said as such
+  else if (d.asked === false) say('30 秒內剛蒐集過，這次沒有再蒐集；數字的新舊看卡片上的時間');
   // (the first page's 「這台電腦還缺一點東西」 says to press this: asked again, so it goes once the limits are in - review 2026-12-01)
   if (r.ok && d.ok !== false && view === 'home') { const fix = document.querySelector('.home-fix'); if (fix) hmLoad(fix); }
 }

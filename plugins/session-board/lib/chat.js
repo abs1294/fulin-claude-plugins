@@ -189,6 +189,7 @@ class Channels {
     this.copilotBin = opts.copilotBin || (() => Copilot.findCopilot());
     this.copilotSync = opts.copilotSync || syncFor('copilot');
     this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
+    this.onTurnEnd = opts.onTurnEnd || null;   // (conv) a Codex/Copilot turn ended, however it ended - set by the server (Codex quota gathering, 2026-12-19)
     // Hand-written hooks.json/AGENTS.md integration results (2026-12-12): the
     // server turns failures into a bell notice; success is said in the
     // conversation that triggered it. Injectable ask for tests (opts.portabilityAsk).
@@ -1144,6 +1145,10 @@ class Channels {
       // and only on the narrow exhaustion wording, so a transient rate-limit line on stderr does
       // not mark the queue item used up (2026-12-11).
       if (errText && !sawResult && ad.isQuotaError(errText)) quota(errText);
+      // The turn is over: the server is told once (finish runs once -- a second
+      // call finds c.proc already gone), so a Codex turn's fresh rate_limits
+      // snapshot is gathered now instead of at the next Claude reply or ↻.
+      if (this.onTurnEnd) { try { this.onTurnEnd(c); } catch (e) {} }
       if (errText) { this._turnLog(c, { role: 'error', text: errText }); this._emit(c, { type: 'error', text: errText }); }
       if (!sawResult) this._emit(c, { type: 'result', isError: !!errText, text: errText || '' });
       this._setState(c, 'off');
