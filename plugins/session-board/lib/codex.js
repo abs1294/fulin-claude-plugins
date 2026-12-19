@@ -89,9 +89,12 @@ function spawnPlan(bin, args, platform = process.platform, env = process.env) {
 // workspace-write: edits and commands inside the folder without asking
 // (exec has no approvals to give), outside it stopped by the sandbox.
 function sandboxFor(mode) {
-  if (mode === 'plan') return 'read-only';
   if (mode === 'bypassPermissions') return 'danger-full-access';
-  return 'workspace-write';
+  if (mode === 'default' || mode === 'acceptEdits' || mode === 'auto') return 'workspace-write';
+  // plan, dontAsk (deny what was not pre-approved - workspace-write would
+  // silently widen it to editing and running commands, red-team 2026-12-19),
+  // and any mode the board does not know: read-only, never widened by default.
+  return 'read-only';
 }
 // A thread id is argv (resume <id>): only the characters Codex ids use, the
 // same check Copilot's session id gets, so a stored or reported id can never
@@ -102,15 +105,23 @@ const THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 // subcommand (resume itself does not take -s); the prompt is "-" (stdin).
 // No approval policy is sent: exec does not honour one (header, 2026-12-11).
 function argsFor(o = {}) {
-  const args = ['exec', '--json', '-s', o.sandbox || sandboxFor(o.mode), '--skip-git-repo-check'];
+  // o.sandbox is only ever one of the three real values: anything else falls
+  // back to the mode's sandbox, so no caller can widen a turn by passing one.
+  const sandbox = ['read-only', 'workspace-write', 'danger-full-access'].includes(o.sandbox) ? o.sandbox : sandboxFor(o.mode);
+  const args = ['exec', '--json', '-s', sandbox, '--skip-git-repo-check'];
   if (o.model && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(o.model)) args.push('-m', o.model);
   if (o.effort && ['low', 'medium', 'high', 'xhigh'].includes(o.effort)) args.push('-c', 'model_reasoning_effort=' + o.effort);
+  if (o.threadId && THREAD_ID.test(String(o.threadId))) args.push('resume', String(o.threadId));
   // Native image input (2026-12-18): --image=<file> attaches the picture to
   // the prompt itself, so the model sees it - the board never tells it to go
   // read a path. Equals form: bare -i takes several values and would swallow
-  // what follows. exec and exec resume both accept it.
-  for (const f of Array.isArray(o.images) ? o.images : []) if (typeof f === 'string' && f) args.push('--image=' + f);
-  if (o.threadId && THREAD_ID.test(String(o.threadId))) args.push('resume', String(o.threadId));
+  // what follows (measured on 0.164 alpha: -i before resume eats the word
+  // resume). After the resume id, where exec resume's own --image sits
+  // (its help: "attach to the prompt sent after resuming"); an exec-level
+  // --image before resume is not documented to carry into the resumed turn.
+  // Codex splits an --image value on commas, so a path with a comma in it
+  // must never reach here - lib/chat.js stages such pictures elsewhere.
+  for (const f of Array.isArray(o.images) ? o.images : []) if (typeof f === 'string' && f && !f.includes(',')) args.push('--image=' + f);
   args.push('-');
   return args;
 }
@@ -129,7 +140,11 @@ const isQuotaError = (text) => QUOTA_RE.test(String(text || ''));
 // descriptions were shortened to fit the skills context budget..." were drawn
 // as red 出錯了 cards, again every turn). They become notices: said once per
 // conversation (lib/chat.js dedupes), in plain words, never quota, never red.
-const WARNING_RE = /^clamping\b|descriptions were shortened|^warning[: ]|were shortened to fit/i;
+// Only the two known degradations are notices. A generic "Warning: ..." or
+// "clamping ..." stays an error (red-team 2026-12-19): auth failures, rate
+// limits and sandbox clamps arrive in that shape too, and reclassifying them
+// hid real failures behind a once-per-conversation yellow card.
+const WARNING_RE = /^clamping SessionEnd hook timeout\b|^skill descriptions were shortened\b/i;
 function warningText(text) {
   const t = String(text || '');
   if (/^clamping SessionEnd hook timeout/i.test(t)) return 'Codex 提醒：SessionEnd hook 的 timeout 上限是 3 秒，超過的已自動夾到 3 秒，不影響對話。';

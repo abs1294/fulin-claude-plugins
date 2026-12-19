@@ -17,8 +17,8 @@ const tmp = () => { const d = tmpDir('session-board-copilot-'); made.push(d); re
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
 test('tool whitelist: plan read-only, default read+write without shell, bypass allow-all (2026-12-18)', () => {
-  assert.deepStrictEqual(Copilot.toolsFor('plan'), ['--allow-tool=read', '--deny-tool=write,shell,url,memory']);
-  for (const m of ['default', 'acceptEdits', 'auto', '']) {
+  for (const m of ['plan', 'dontAsk', '', 'weird']) assert.deepStrictEqual(Copilot.toolsFor(m), ['--allow-tool=read', '--deny-tool=write,shell,url,memory'], m + ': read-only, never widened by default');
+  for (const m of ['default', 'acceptEdits', 'auto']) {
     assert.deepStrictEqual(Copilot.toolsFor(m), ['--allow-tool=read,write', '--deny-tool=shell,url,memory'], m + ': no shell without bypass');
   }
   assert.deepStrictEqual(Copilot.toolsFor('bypassPermissions'), ['--allow-all'], '全部不問 = tools+paths+urls, same as Claude bypass');
@@ -30,7 +30,7 @@ test('tool whitelist: plan read-only, default read+write without shell, bypass a
 });
 
 test('args: json output, no-ask-user, resume by id, prompt on stdin', () => {
-  assert.deepStrictEqual(Copilot.argsFor({}),
+  assert.deepStrictEqual(Copilot.argsFor({ mode: 'default' }),
     ['--output-format=json', '--no-ask-user', '--allow-tool=read,write', '--deny-tool=shell,url,memory']);
   assert.deepStrictEqual(Copilot.argsFor({ sessionId: 'abc-123', mode: 'plan' }).slice(-1), ['--resume=abc-123']);
   assert.ok(!Copilot.argsFor({ sessionId: '--yolo' }).some((a) => a.includes('yolo')), 'a session id is never an option');
@@ -58,6 +58,7 @@ test('normalize: session, message, tool start+complete joined, result, unknown k
   assert.strictEqual(Copilot.normalize({ type: 'subagent.started', data: { name: 'explore' } }, pending)[0].tool, 'subagent.started');
   assert.deepStrictEqual(Copilot.normalize({ type: 'user.message', data: { content: 'x' } }, pending), []);
   assert.deepStrictEqual(Copilot.normalize(null, pending), []);
+  assert.strictEqual(Copilot.normalize({ type: 'session.warning', data: { message: 'something degraded' } }, pending)[0].type, 'notice', 'a warning event is a notice, not a red error or a tool line');
 });
 
 test('quota errors are told from ordinary failures', () => {
@@ -195,7 +196,7 @@ test('copilot not installed, pictures, queue while busy, stop, and a quota error
     onQuotaExhausted: (conv, text) => quotaSeen.push([conv.provider, text]),
   });
   const c = ch.create(d, undefined, { provider: 'copilot' });
-  assert.strictEqual(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).ok, true, 'pictures staged into the workspace (2026-12-18)');
+  assert.strictEqual(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'iVBORw==' }]).ok, true, 'pictures staged into the workspace (2026-12-18)');
   await new Promise((r) => setImmediate(r));
   assert.ok(fake.calls[0].args.some((a) => a.startsWith('--attachment=') && /attachments/.test(a)), 'native image input'); assert.ok(!/attachments/.test(fake.calls[0].input), 'prompt does not point at a path');
   const q = ch.send(c.sessionId, '一');   // while busy: queued by the board, sent as the next turn

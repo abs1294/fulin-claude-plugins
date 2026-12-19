@@ -43,9 +43,11 @@ const spawnPlan = Codex.spawnPlan;
 // choice (2026-12-18, same line as Codex danger-full-access). Trade-off, said
 // plainly: in default mode a Copilot turn cannot run tests or git; bypass is the way to allow it.
 function toolsFor(mode) {
-  if (mode === 'plan') return ['--allow-tool=read', '--deny-tool=write,shell,url,memory'];
   if (mode === 'bypassPermissions') return ['--allow-all'];   // 全部不問 = tools+paths+urls, same as Claude bypass (2026-12-18); GitHub docs: --allow-all = --allow-all-tools --allow-all-paths --allow-all-urls
-  return ['--allow-tool=read,write', '--deny-tool=shell,url,memory'];
+  if (mode === 'default' || mode === 'acceptEdits' || mode === 'auto') return ['--allow-tool=read,write', '--deny-tool=shell,url,memory'];
+  // plan, dontAsk, and any unknown mode: read-only, never widened by default
+  // (red-team 2026-12-19, same line as lib/codex.js sandboxFor).
+  return ['--allow-tool=read', '--deny-tool=write,shell,url,memory'];
 }
 
 // One turn's argv; the prompt itself is stdin. No --model ever (free plan auto-selects, above).
@@ -114,6 +116,13 @@ function normalize(e, pending = new Map()) {
     }
     case 'assistant.usage':   // per model call, when a CLI version lets it through (some filter it out)
       return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0 }];
+    case 'session.warning':
+    case 'warning': {
+      // a warning event is a notice, not a failure (2026-12-19, as Codex's):
+      // said once per conversation by lib/chat.js, never quota, never red
+      const text = str(d.message || e.message || d.error, 1000);
+      return text ? [{ type: 'notice', text: 'Copilot 提醒：' + text }] : [];
+    }
     case 'session.error':
     case 'assistant.error':
     case 'error': {

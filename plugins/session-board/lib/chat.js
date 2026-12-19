@@ -66,47 +66,110 @@ function contentOf(text, images) {
 // picture itself, the board never tells it to go read a path, and the user
 // never has to supply one - pasting/attaching in the box is enough. A path
 // named in the text is only the fallback trigger: that file is attached the
-// same way. Returns {text, files}.
+// same way. Returns {text, files, failed} - failed counts attached pictures
+// that could not go, which the caller refuses with a reason.
 const IMG_EXT = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
+const IMG_MAX = 8;                       // the same cap /api/send puts on attached pictures
+const IMG_BYTES = 30 * 1024 * 1024;
+// The bytes must be the picture the name claims: a renamed text file handed
+// to --image/--attachment fails the whole turn in the CLI, where refusing or
+// skipping it here keeps the message itself alive (red-team 2026-12-19).
+function imgMagic(buf, ext) {
+  if (!buf || buf.length < 4) return false;
+  if (ext === '.png') return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  if (ext === '.jpg' || ext === '.jpeg') return buf[0] === 0xff && buf[1] === 0xd8;
+  if (ext === '.gif') return buf.toString('latin1', 0, 4) === 'GIF8';
+  if (ext === '.webp') return buf.length >= 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP';
+  if (ext === '.bmp') return buf[0] === 0x42 && buf[1] === 0x4d;
+  return false;
+}
 function stageImages(cwd, text, images, scanPaths) {
-  let out = String(text || '');
-  const dir = path.join(cwd, '.session-board', 'attachments');
+  const out = String(text || '');
+  // Where staged copies go: <cwd>/.session-board/attachments/, unless that
+  // path carries a comma (Codex splits an --image value on commas, so the
+  // picture would arrive as two missing files) or a symlink planted in the
+  // project points it elsewhere - then the system temp folder, whose path
+  // the project does not control. A comma there too: staging fails and the
+  // caller says so, rather than sending a path Codex will cut in half.
+  const linked = (f) => { try { return fs.lstatSync(f).isSymbolicLink(); } catch (e) { return false; } };
+  let dir = path.join(cwd, '.session-board', 'attachments');
+  if (dir.includes(',') || linked(path.join(cwd, '.session-board')) || linked(dir)) dir = path.join(os.tmpdir(), 'session-board-attachments');
   const put = (buf, ext) => {
+    if (dir.includes(',')) return '';
     const name = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16) + ext;
-    const dest = path.join(dir, name);
     try {
       fs.mkdirSync(dir, { recursive: true });
       const gi = path.join(dir, '.gitignore');   // staged copies are not project files: keep git status clean
-      if (!fs.existsSync(gi)) fs.writeFileSync(gi, '*\n');
-      if (!fs.existsSync(dest)) fs.writeFileSync(dest, buf);
+      if (!fs.existsSync(gi) && !linked(gi)) { try { fs.writeFileSync(gi, '*\n', { flag: 'wx' }); } catch (e) {} }
+      let dest = path.join(dir, name);
+      try {
+        const st = fs.lstatSync(dest);
+        // already staged, the same picture: reuse. A symlink or a different
+        // file under the content name is not ours to hand over: a fresh name.
+        if (!st.isSymbolicLink() && st.isFile() && st.size === buf.length && fs.readFileSync(dest).equals(buf)) return dest;
+        dest = path.join(dir, name.slice(0, 16) + '-' + crypto.randomBytes(4).toString('hex') + ext);
+      } catch (e) {}
+      fs.writeFileSync(dest, buf, { flag: 'wx' });
       return dest;
     } catch (e) { return ''; }
   };
-  const staged = [];
+  const files = [], seen = new Set();
+  const add = (f) => { if (f && !seen.has(f) && files.length < IMG_MAX) { seen.add(f); files.push(f); } };
+  // Attached pictures are explicit: one that cannot go is counted in
+  // `failed`, and the caller refuses the message with a reason instead of
+  // sending it pictureless without a word (red-team 2026-12-19).
+  let failed = 0;
+  const MIME_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/bmp': '.bmp' };
   for (const x of Array.isArray(images) ? images : []) {
     try {
-      const buf = Buffer.from(String(x.data || ''), 'base64');
-      if (!buf.length || buf.length > 30 * 1024 * 1024) continue;
-      const ext = '.' + (String(x.mime || 'image/png').split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '');
-      const dest = put(buf, IMG_EXT.test(ext) ? ext : '.png');
-      if (dest) staged.push(dest);
-    } catch (e) {}
+      const ext = MIME_EXT[String((x && x.mime) || '').toLowerCase()];
+      const buf = Buffer.from(String((x && x.data) || ''), 'base64');
+      if (!ext || !buf.length || buf.length > IMG_BYTES || !imgMagic(buf, ext) || files.length >= IMG_MAX) { failed++; continue; }
+      const dest = put(buf, ext);
+      if (dest) add(dest); else failed++;
+    } catch (e) { failed++; }
   }
-  const files = staged.slice();
-  // image paths named in the text: quoted (spaces allowed) or bare absolute
+  // Image paths named in the text (the fallback trigger): quoted, or bare
+  // absolute / UNC / ~/ - spaces allowed in both, because a Windows
+  // screenshot path is "D:\...\螢幕擷取畫面 2026-12-19 013509.png" and the
+  // bare form is how it gets pasted. A candidate only counts when the file
+  // is really there and really is that picture, so prose mentioning a path
+  // that does not exist attaches nothing. Relative quoted paths resolve
+  // against the conversation's folder.
   const inside = (p) => { const r = path.relative(cwd, p); return r && !r.startsWith('..') && !path.isAbsolute(r); };
-  if (scanPaths) out = out.replace(/"([^"\n]+\.(?:png|jpe?g|gif|webp|bmp))"|'([^'\n]+\.(?:png|jpe?g|gif|webp|bmp))'|((?:[A-Za-z]:[\\/]|\/)[^\s"'<>|]+\.(?:png|jpe?g|gif|webp|bmp))/gi, (whole, dq, sq, bare) => {
-    const p = dq || sq || bare;
+  const takePath = (raw) => {
+    if (files.length >= IMG_MAX) return false;
+    let p = String(raw || '').trim();
+    if (p.startsWith('~/') || p.startsWith('~\\')) p = path.join(os.homedir(), p.slice(2));
+    else if (!path.isAbsolute(p)) p = path.join(cwd, p);
     try {
-      if (!path.isAbsolute(p)) return whole;
       const st = fs.statSync(p);
-      if (!st.isFile() || st.size > 30 * 1024 * 1024) return whole;
-      const dest = inside(p) ? p : put(fs.readFileSync(p), path.extname(p).toLowerCase());
-      if (dest && !files.includes(dest)) files.push(dest);
-      return whole;   // the path stays as written; the picture itself is attached
-    } catch (e) { return whole; }
-  });
-  return { text: out, files };
+      if (!st.isFile() || !st.size || st.size > IMG_BYTES) return false;
+      const ext = path.extname(p).toLowerCase();
+      const fd = fs.openSync(p, 'r'), head = Buffer.alloc(12);
+      try { fs.readSync(fd, head, 0, 12, 0); } finally { fs.closeSync(fd); }
+      if (!imgMagic(head, ext)) return false;
+      // a workspace picture attaches as itself, unless its path has a comma
+      // Codex would split on - then a staged copy, like an outside picture
+      add(inside(p) && !p.includes(',') ? p : put(fs.readFileSync(p), ext === '.jpeg' ? '.jpg' : ext));
+      return true;
+    } catch (e) { return false; }
+  };
+  if (scanPaths) {
+    const quoted = /"([^"\n]+?\.(?:png|jpe?g|gif|webp|bmp))"|'([^'\n]+?\.(?:png|jpe?g|gif|webp|bmp))'/gi;
+    for (let m; (m = quoted.exec(out));) takePath(m[1] || m[2]);
+    // bare: from each absolute-path start, try every image extension ending
+    // after it on the line, shortest first; the first candidate that is a
+    // real picture wins, so trailing words are not swallowed into the path
+    const startRe = /(?:[A-Za-z]:[\\/]|\\\\[^\s\\]+\\[^\s\\]+\\|~[\\/]|\/)/g;
+    for (let m; (m = startRe.exec(out));) {
+      if (files.length >= IMG_MAX) break;
+      const line = out.slice(m.index, out.indexOf('\n', m.index) < 0 ? undefined : out.indexOf('\n', m.index));
+      const extRe = /\.(?:png|jpe?g|gif|webp|bmp)(?=$|[\s"'<>|)\]}，。；：、])/gi;
+      for (let e; (e = extRe.exec(line));) if (takePath(line.slice(0, e.index + e[0].length))) break;
+    }
+  }
+  return { text: out, files, failed };
 }
 
 // A role's name as Claude Code writes it: letters, digits, '-', '_', '.', and ':' between a plugin and its role.
@@ -115,7 +178,7 @@ const KEPT_MAX = 150000;   // characters of a draft, or of what is put aside (wh
 const ROLE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
 const BUILT_IN_ROLES = new Set(['claude', 'Plan', 'Explore', 'general-purpose', 'statusline-setup', 'claude-code-guide']);
 
-const bare = (x) => ({ id: x.id, text: x.text, pre: x.pre || undefined, n: x.n || 0, at: x.at, from: x.from || 0, mid: x.mid || undefined });
+const bare = (x) => ({ id: x.id, text: x.text, pre: x.pre || undefined, n: x.n || 0, at: x.at, from: x.from || 0, mid: x.mid || undefined, files: Array.isArray(x.files) && x.files.length ? x.files.slice(0, 8) : undefined });   // files: a Codex/Copilot message's staged pictures (lib/chat.js stageImages), kept so a restart does not lose them
 // the pictures of a message not taken in yet, in a file of their own until it is (the board may be started again)
 const picFile = (dir, id) => path.join(dir, 'unsent', String(id).replace(/[^0-9a-f-]/gi, '') + '.json');
 const tight = (t) => String(t || '').replace(/\s+/g, '');
@@ -992,12 +1055,25 @@ class Channels {
     let imgs = Array.isArray(images) && images.length ? images : null;
     // Codex/Copilot take no picture blocks the way Claude does, and their
     // sandbox cannot read a screenshot path outside the workspace (real run
-    // 2026-12-18): attached pictures and image paths named in the text are
-    // copied into the workspace and pointed at there (stageImages above).
-    const imgCount = imgs ? imgs.length : 0;
+    // 2026-12-18): attached pictures and image paths named in the text go
+    // through the CLI's native image input (stageImages above).
+    let imgCount = imgs ? imgs.length : 0;
     let imgFiles = null;
-    // a path named in the text is only followed for the user's own message, never board-internal text
-    if (c.provider === 'codex' || c.provider === 'copilot') { const st = stageImages(c.cwd, text, imgs, !!o.yours); text = st.text; imgFiles = st.files.length ? st.files : null; imgs = null; }
+    if (c.provider === 'codex' || c.provider === 'copilot') {
+      // o.imgFiles: staged pictures carried back by an unsent resend - the
+      // files themselves, already staged; one gone missing is said, not dropped
+      const carried = Array.isArray(o.imgFiles) ? o.imgFiles.filter((f) => typeof f === 'string' && f) : [];
+      if (carried.length && carried.some((f) => !fs.existsSync(f))) return { ok: false, error: '附的圖已經不在了，重新貼一次再送' };
+      // a path named in the text is only followed for the user's own words
+      // (said - not the shell notes or other text put in front of them, and
+      // never board-internal text)
+      const st = stageImages(c.cwd, said, imgs, !!o.yours);
+      if (st.failed) return { ok: false, error: '有 ' + st.failed + ' 張圖附不上去（格式不支援、太大，或存不下來），訊息沒有送出' };
+      imgFiles = carried.concat(st.files).slice(0, IMG_MAX);
+      imgCount = imgFiles.length;
+      imgFiles = imgFiles.length ? imgFiles : null;
+      imgs = null;
+    }
     // A message can be sent at any time, and it is handed to Claude Code at once - also while Claude is working, and
     // while an approval or a question is open. Claude Code takes it in as soon as the action in hand is done, in the
     // SAME turn: it does not wait for the turn to end. Measured 2026-11-16 on 2.1.325: a message written while the
@@ -1073,8 +1149,10 @@ class Channels {
     const q = Array.isArray(c.turnQueue) ? c.turnQueue : [];
     c.turnQueue = [];
     if (!q.length) return 0;
-    const lost = q.map((x) => (typeof x === 'string' ? { id: crypto.randomUUID(), text: x, at: Date.now() } : { id: x.id || crypto.randomUUID(), text: String(x.text || ''), at: x.at || Date.now() }))
-      .filter((x) => x.text).map((x) => Object.assign(x, { n: 0, from: 0 }));
+    const lost = q.map((x) => (typeof x === 'string' ? { id: crypto.randomUUID(), text: x, at: Date.now() } : { id: x.id || crypto.randomUUID(), text: String(x.text || ''), at: x.at || Date.now(), files: Array.isArray(x.images) && x.images.length ? x.images.slice(0, IMG_MAX) : undefined }))
+      // an image-only queued message is a message too: kept, with its pictures,
+      // not filtered away for having no words (red-team 2026-12-19)
+      .filter((x) => x.text || x.files).map((x) => Object.assign(x, { n: x.files ? x.files.length : 0, from: 0 }));
     if (lost.length) { c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
     return lost.length;
   }
@@ -1100,7 +1178,7 @@ class Channels {
   }
   _turnRun(c, bin, text, imgFiles) {
     const ad = this._adapter(c);
-    this._turnLog(c, { role: 'user', text: String(text) });   // logged when the turn starts, in queue order (2026-12-11)
+    this._turnLog(c, Object.assign({ role: 'user', text: String(text) }, imgFiles && imgFiles.length ? { images: imgFiles.length } : {}));   // logged when the turn starts, in queue order (2026-12-11)
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
     // Not for the board's own integration conversation (integratePortability): its sync
     // notes are 'error' events, which its ask() takes as the turn failing before any
@@ -1399,17 +1477,17 @@ class Channels {
   // its process has ended: what Claude never took in is told now, not in a moment (a conversation about to be gone) -> Promise
   async settled(sid) { const c = this.map.get(sid); if (!c || !(c.said || []).length) return; const ids = new Set(c.said.map((x) => x.id)); await new Promise((r) => setTimeout(r, this.settleMs)); this._settle(c, ids); }
   _dropPics(x) { if (x.n) { try { fs.unlinkSync(picFile(path.dirname(this.file), x.id)); } catch (e) {} } }
-  _unsentList(c) { return (Array.isArray(c.unsent) ? c.unsent : []).map((x) => ({ id: x.id, text: x.text, images: x.n || 0, kept: !!this._pics(x), at: x.at })); }
+  _unsentList(c) { return (Array.isArray(c.unsent) ? c.unsent : []).map((x) => ({ id: x.id, text: x.text, images: x.n || (Array.isArray(x.files) ? x.files.length : 0), kept: !!this._pics(x) || (Array.isArray(x.files) && x.files.length > 0), at: x.at })); }
   // One that was never taken in: sent again (text: changed first), or thrown away. -> {ok, error?}
   unsent(sid, id, what, text) {
     const c = this.map.get(sid), list = c && Array.isArray(c.unsent) ? c.unsent : [], x = list.find((y) => y.id === id);
     if (!x) return { ok: false, error: '這則已經處理過了' };
     if (what !== 'drop' && what !== 'resend') return { ok: false, error: '不認得的動作' };
     const words = typeof text === 'string' ? text : x.text, pics = this._pics(x);
-    if (what === 'resend' && !words.trim() && !pics) return { ok: false, error: '訊息是空的' };
+    if (what === 'resend' && !words.trim() && !pics && !(Array.isArray(x.files) && x.files.length)) return { ok: false, error: '訊息是空的' };
     c.unsent = list.filter((y) => y !== x);
     if (what === 'resend') {
-      const r = this.send(sid, words, pics || undefined, '', x.pre, { yours: true });
+      const r = this.send(sid, words, pics || undefined, '', x.pre, { yours: true, imgFiles: Array.isArray(x.files) ? x.files : undefined });
       if (!r.ok) { c.unsent = list; return r; }
       this.seen(sid);   // your own press
     }
