@@ -1070,7 +1070,7 @@ class Channels {
       // never blocking the turn (2026-12-11).
       const left = r ? (r.skipped || []).length + (r.degraded || []).length : 0;
       const failed = r && r.errors && r.errors.length ? '同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '）' : '';
-      const partial = left ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（清單在 ~/.claude/session-board/portability/manifest.json）' : '';
+      const partial = left ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（逐項原因在設定 →「帳號」的資產轉換清冊，點這裡看）' : '';
       // A hand-written hooks.json/AGENTS.md is integrated by the AI at switch
       // time, not skipped (2026-12-12): this turn is the first that needs the
       // provider, so it starts the integration in the background and goes on -
@@ -1496,7 +1496,7 @@ class Channels {
     // sandbox itself (Codex -s read-only, Copilot read tools only, Gemini plan), whatever bypass or
     // default the computer has - not by a "do not touch files" line in the prompt
     // (review 2026-12-12: it ran -s workspace-write in the home folder).
-    if (c.boardInternal) return 'plan';
+    if (c.boardInternal && !c.verifyMode) return 'plan';   // verifyMode: the smoke-verification conversation must actually run tools/hooks (2026-12-18), still boardInternal so its sync note cannot fail the ask
     if (this.bypasses(c)) return 'bypassPermissions';
     let d = ''; try { d = String(this.defaultMode() || ''); } catch (e) {}
     return c.mode || d || 'default';

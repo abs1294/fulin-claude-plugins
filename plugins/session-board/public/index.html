@@ -7089,6 +7089,82 @@ async function drawSettings() {
       if (focus) { const find = (act) => box.querySelector('[data-qid="' + CSS.escape(focus[0]) + '"][data-qact="' + act + '"]'); const el2 = find(focus[1]); const to = el2 && !el2.disabled ? el2 : find('grip'); if (to && !to.disabled) to.focus({ preventScroll: true }); }   /* moved to an end: that arrow is disabled now, the handle takes the focus */
     };
     api('/api/accounts').then((x) => { if (x.ok) draw(x.data); else box.append(el('p', 'hint', '讀不到帳號佇列')); }).catch(() => box.append(el('p', 'hint', '看板沒有回應')));
+    // The asset ledger (2026-12-18): every Claude asset, per-provider status.
+    // Red = cannot cross, yellow = crosses degraded; said here and before a
+    // switch/relay, not discovered after.
+    {
+      const lh = el('h3', '', '資產轉換清冊'); lh.style.marginTop = '16px'; lh.id = 'setAssets'; box.append(lh);
+      box.append(el('div', 'hint', '你的 skills、agents、commands、hooks、MCP、settings、輸出風格和 CLAUDE.md，逐項登記轉到 Codex／Copilot／Gemini 的狀態：綠＝冒煙驗證通過、藍＝轉了未驗、黃＝降級、紅＝轉不過去。點一列看原因。'));
+      const lbox = el('div'); box.append(lbox);
+      const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+      const DOT = { verified: 'var(--green)', converted: 'var(--accent)', degraded: 'var(--amber)', blocked: 'var(--red)' };
+      const STAT = { verified: '驗證通過', converted: '轉了未驗', degraded: '降級', blocked: '轉不過去' };
+      const KIND = { skill: 'Skills', agent: 'Agents', command: 'Commands', hook: 'Hooks', mcp: 'MCP', settings: 'Settings', 'output-style': '輸出風格', 'claude-md': 'CLAUDE.md', plugin: 'Plugins' };
+      const drawLedger = async () => {
+        lbox.textContent = '讀取清冊中…';
+        const x = await api('/api/assets').catch(() => ({ ok: false, data: {} }));
+        lbox.textContent = '';
+        if (!x.ok) { lbox.append(el('p', 'hint', '清冊讀不到')); return; }
+        const d = x.data;
+        const sum = el('div', 'hint', '共 ' + d.total + ' 項' + (d.cwd ? '（專案層看的是 ' + d.cwd + '）' : '') + '。' + ['codex', 'copilot', 'gemini'].map((p) => {
+          const s = d.summary[p];
+          return WORD[p] + '：驗證通過 ' + s.verified + '、轉了未驗 ' + s.converted + '、降級 ' + s.degraded + '、轉不過去 ' + s.blocked;
+        }).join('；') + '。');
+        lbox.append(sum);
+        // smoke verification: one short conversation per provider, said plainly
+        const vrow = el('div', 'pathrow');
+        for (const p of ['codex', 'copilot', 'gemini']) {
+          const v = d.verify && d.verify[p];
+          const b = el('button', 'btn', '驗證 ' + WORD[p] + (v ? '（上次 ' + new Date(v.at).toLocaleString('zh-TW', { hour12: false }) + '）' : ''));
+          b.type = 'button';
+          b.title = '種測試 skill／agent／deny hook／MCP／注入，開臨時對話逐項驗，會花一小段 ' + WORD[p] + ' 額度（幾千 token）';
+          b.addEventListener('click', async () => {
+            b.disabled = true; say('驗證 ' + WORD[p] + ' 中：種測試資產、同步、開臨時對話逐項驗，會花一小段額度');
+            const r = await api('/api/assets/verify', { provider: p }).catch(() => ({ ok: false, data: {} }));
+            b.disabled = false;
+            if (!r.ok) return say((r.data && r.data.error) || '驗證沒跑完', true);
+            const checks = r.data.result.checks || {};
+            const failed = Object.values(checks).filter((c) => c.status !== 'pass');
+            say(failed.length ? WORD[p] + ' 驗證：' + failed.map((c) => c.label + ' 沒過').join('、') + '，詳情在清冊' : WORD[p] + ' 驗證全過：skill、agent、deny hook、MCP、注入都真的觸發了', !!failed.length);
+            drawLedger();
+          });
+          vrow.append(b);
+        }
+        lbox.append(vrow);
+        lbox.append(el('div', 'hint', '驗證會花一小段該家的額度（幾千 token），不按就不跑。驗的是轉換機制（測試資產真的觸發），不是逐項實跑你的每一項。'));
+        for (const kind of Object.keys(KIND)) {
+          const rows = (d.rows || []).filter((r) => r.kind === kind);
+          if (!rows.length) continue;
+          const det = el('details', 'acct-more');
+          const red = rows.filter((r) => ['codex', 'copilot', 'gemini'].some((p) => r.providers[p].status === 'blocked')).length;
+          const yellow = rows.filter((r) => ['codex', 'copilot', 'gemini'].some((p) => r.providers[p].status === 'degraded')).length;
+          det.append(el('summary', '', KIND[kind] + '（' + rows.length + ' 項' + (red ? '，' + red + ' 項有轉不過去' : '') + (yellow ? '，' + yellow + ' 項有降級' : '') + '）'));
+          let built = false;
+          det.addEventListener('toggle', () => {
+            if (!det.open || built) return; built = true;
+            for (const r of rows) {
+            const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+            const head = el('div', 'ar-x', r.name + '（' + r.scope + '）');
+            t.append(head);
+            for (const p of ['codex', 'copilot', 'gemini']) {
+              const st = r.providers[p];
+              const line = el('div', 'hint');
+              const dot = el('span', '', '● '); dot.style.color = DOT[st.status]; dot.setAttribute('aria-hidden', 'true');
+              line.append(dot, WORD[p] + ' ' + STAT[st.status]
+                + (st.verifiedAt ? '（' + new Date(st.verifiedAt).toLocaleString('zh-TW', { hour12: false }) + (st.cliVersion ? '，' + st.cliVersion : '') + '）' : '')
+                + (st.reasons.length ? '：' + st.reasons.join('；') : '')
+                + (st.notes.length ? '（' + st.notes.join('；') + '）' : ''));
+              t.append(line);
+            }
+            t.append(el('div', 'hint', r.source));
+            row.append(t); det.append(row);
+            }
+          });
+          lbox.append(det);
+        }
+      };
+      drawLedger();
+    }
   }
   {
     const h2 = el('h2', '', '小模型判斷'); h2.style.marginTop = '40px'; pane.append(h2);
@@ -12861,7 +12937,18 @@ function node(it) {
     for (const p of it.answers) { const row = el('div', 'ar'), ans = String(p.answer || ''), skip = SKIPPED_WORDS.has(ans) || !ans.trim(); row.append(el('span', 'aq2', p.question), skip ? el('span', 'skip-ans', '已跳過，沒有回答') : el('b', '', p.answer)); a.append(row); }   // (a question skipped: the same label as on the form)
     return a;
   }
-  if (it.role === 'error') { const c = el('div', 'card err'); c.append(el('div', 'q', '出錯了'), el('div', '', it.text)); return c; }
+  if (it.role === 'error') {
+    const c = el('div', 'card err'); c.append(el('div', 'q', '出錯了'));
+    const body = el('div', '');
+    const at = String(it.text || '').indexOf('資產轉換清冊');
+    if (at >= 0) {
+      body.append(String(it.text).slice(0, at));
+      const b = el('button', 'btn', '資產轉換清冊'); b.type = 'button';
+      b.addEventListener('click', async () => { await drawSettings(); const h = document.getElementById('setAssets'); if (h) h.scrollIntoView({ block: 'start' }); });
+      body.append(b, String(it.text).slice(at + '資產轉換清冊'.length));
+    } else body.append(String(it.text || ''));
+    c.append(body); return c;
+  }
   if (it.role === 'denied') return deniedCard(it);
   if (it.role === 'peer') return peerNode(it);
   // (on a folded 交代給子代理 line: said on the line itself, seen without opening it)
@@ -16385,6 +16472,13 @@ function queueDropped(list, id, targetId, after) {
   out.splice(out.findIndex((i) => i.id === targetId) + (after ? 1 : 0), 0, item);
   return out;
 }
+// Red/yellow asset counts for the provider being switched/relayed to, said
+// before confirming (2026-12-18): from the server's cached ledger summary.
+function assetWarn(provider) {
+  const s = typeof sideQuotaData !== 'undefined' && sideQuotaData && sideQuotaData.assetSummary && sideQuotaData.assetSummary[provider];
+  if (!s || (!s.blocked && !s.degraded)) return '';
+  return '資產清冊：' + (s.blocked ? s.blocked + ' 項轉不過去' : '') + (s.blocked && s.degraded ? '、' : '') + (s.degraded ? s.degraded + ' 項降級' : '') + '（設定 →「帳號」的資產轉換清冊）。';
+}
 function relayAskText(due) {
   const cross = due.to.provider !== due.from.provider;
   const exhausted = !!due.from.exhausted;
@@ -16393,7 +16487,7 @@ function relayAskText(due) {
   const toQ = due.to.fullest ? '它的' + due.to.fullest.label + '額度已用 ' + due.to.fullest.pct + '%。' : due.to.status ? '它' + due.to.status + '。' : '';
   return {
     title: exhausted ? '「' + due.from.name + '」額度用完了，要接力到「' + due.to.name + '」嗎？' : '目前帳號快用完，要接力到「' + due.to.name + '」嗎？',
-    msg: (exhausted ? '' : '「' + due.from.name + '」' + due.from.label + '額度已用 ' + due.from.pct + '%。') + toQ
+    msg: (exhausted ? '' : '「' + due.from.name + '」' + due.from.label + '額度已用 ' + due.from.pct + '%。') + toQ + assetWarn(due.to.provider)
       + (cross ? '確認後先交接活著的對話：寫交接摘要、開接續對話，原對話保留並標記已交接。'
                : due.from.provider === 'claude' ? '確認後先壓縮活著的對話再切，比較便宜。'
                : '對話直接接著用，不用交接。'),
@@ -16437,7 +16531,7 @@ function acctPop(line, queue, swap) {
     const blocked = !item.current && (!item.enabled || (item.provider !== 'claude' && !item.usable) || (item.provider === 'claude' && !item.signedIn));
     const w = item.who && item.who.loggedIn && !(item.provider === 'claude' && !item.signedIn) ? whoText(item.who) : '';   /* cannot be picked: the reason, not the email */
     const sub = item.current ? ['目前', w].filter(Boolean).join(' · ')
-      : [item.next ? '下一個' : '', !item.enabled ? '已停用' : '', w || item.status].filter(Boolean).join(' · ');
+      : [item.next ? '下一個' : '', !item.enabled ? '已停用' : '', w || item.status, item.provider !== 'claude' ? assetWarn(item.provider).replace(/。$/, '') : ''].filter(Boolean).join(' · ');
     const r = el(item.current ? 'div' : 'button', 'ap-row' + (item.current ? ' cur' : ''));
     if (!item.current) r.type = 'button';
     const mark = el('span', 'ap-mark', item.current ? '✓' : ''); mark.setAttribute('aria-hidden', 'true');

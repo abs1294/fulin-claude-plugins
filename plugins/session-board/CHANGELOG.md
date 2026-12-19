@@ -2,6 +2,11 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.78.0] - 2026-12-18
+### Added
+- **資產轉換清冊：換家之前先看清楚什麼帶得過去。** 設定 →「帳號」多一段「資產轉換清冊」：你的 skills、agents、commands、hooks、MCP、settings、輸出風格、CLAUDE.md 和 plugin 逐項登記，每項在 Codex／Copilot／Gemini 各是什麼狀態——綠＝冒煙驗證通過、藍＝轉了未驗、黃＝降級（帶得過去但有東西變寬或失效）、紅＝轉不過去，點開每一列看原因。以前有些類別（settings、輸出風格、專案層資產）轉不過去連說都不說，現在清冊總數就是盤點總數，沒有靜默遺失。手動切換（⇄ 選單）和額度接力提醒也會在你確認之前先講目標那家有幾項轉不過去、幾項降級；對話裡「有 N 項跳過或降級」那句話可以點，直接跳到清冊。
+- **冒煙驗證：按一顆按鈕，真的驗轉過去的東西會不會觸發。** 清冊上方每家一顆「驗證」按鈕：看板種一組標記過的測試資產（skill、agent、擋指令的 hook、MCP echo、注入 hook），同步過去，開臨時對話逐項驗真的載入、真的擋下、真的呼叫，驗完種子清掉、你的設定檔原封不動，結果記進清冊（附時間和 CLI 版本，版本變了會標要重驗）。會花一小段該家的額度（幾千 token），不按就不跑；驗的是轉換機制，不是逐項實跑你的每一項，清冊上照實這樣寫。
+
 ## [0.77.0] - 2026-12-18
 ### Added
 - **MCP servers 也跟著換家。** 以前換到 Codex／Copilot／Gemini，Claude 的 MCP 工具（例如 playwright、skillsmp）不會過去，Codex／Copilot 甚至連說都不說。現在個人層級（`~/.claude.json` 的 mcpServers）和專案層級（專案的 `.mcp.json`）分開轉：Codex 寫進 `~/.codex/config.toml`／專案 `.codex/config.toml` 的 `[mcp_servers.…]`（`${VAR}` 環境變數改成 Codex 的 env_vars／bearer_token_env_var，不把值抄過去）；Copilot 寫進 `~/.copilot/mcp-config.json`，專案的 `.mcp.json` 它本來就自己讀（資料夾要先信任）；Gemini 寫進 `~/.gemini/settings.json`／專案 `.gemini/settings.json` 的 mcpServers。只動看板自己寫的那幾條：你手寫的同名 server 不覆寫、改過的看板條目不刪、目的地檔案壞了原檔不動，第一次改你既有的檔案會先備份成 `.bak`；Claude 那邊拿掉的 server，下次同步會把看板寫的那條一起拿掉。轉不過去的逐台明說（Codex 沒有 SSE、ws 三家都沒有、OAuth 登入要到那邊重登、本機專案 scope 和 plugin 宣告的 MCP 還不轉），清單在 `~/.claude/session-board/portability/manifest.json`，三家同一份報告。格式照各家文件，還沒在真 CLI 上驗證過。
