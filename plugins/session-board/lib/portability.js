@@ -68,17 +68,22 @@
 //               <cwd>/.gemini/settings.json for project scope; see the MCP
 //               section below for all three providers.
 //
-// What cannot cross, said plainly and recorded in the manifest's skipped /
-// degraded lists rather than silently dropped: Claude model names (opus etc.
-// mean nothing to the other providers, so no model is pinned), agent tool
-// allowlists (tool names do not map one-to-one; dropping one widens what the
-// agent may use, so it is reported), non-command hook handlers (prompt/agent/
-// http), hook events with no counterpart (Notification on Codex), Copilot's
-// userPromptSubmitted output being ignored (a blocking/injecting
-// UserPromptSubmit hook degrades to observe-only there), and hooks that read
+// What cannot cross natively, said plainly and recorded in the manifest's
+// skipped / degraded lists rather than silently dropped: Claude model names
+// (opus etc. mean nothing to the other providers, so no model is pinned),
+// non-command hook handlers (prompt/agent/http), and hooks that read
 // transcript_path - the shim passes through whatever path the provider gives,
 // but the transcript FORMAT is the provider's own, so a hook parsing Claude
 // transcript lines will not find what it expects (flagged by a static scan).
+// Phase 1 board proxy (2026-12-18): what a provider cannot do itself, the
+// board does around the turn it launches - Copilot UserPromptSubmit hooks run
+// in the board before the prompt is sent (Copilot's own event ignores hook
+// output, so that event is no longer converted there, or it would run twice),
+// PostToolUseFailure fires from the board's event stream for all three, and
+// Codex Notification fires from the board when a turn ends. Agent tools /
+// disallowedTools travel as a board guard hook in the shim (PreToolUse /
+// BeforeTool): it can only enforce when the provider's payload names the
+// agent, and only inside board-launched conversations - said in the ledger.
 // One more host rule no conversion can bypass: Codex runs a non-managed hook
 // only after the user reviews/trusts its exact definition (/hooks in the CLI),
 // so converted hooks may sit idle until trusted once - and again whenever the
@@ -200,12 +205,11 @@ function agentBody(fields, body, root) {
 function droppedAgentFields(fields, report, name) {
   if (fields.model) report.degraded.push('agent ' + name + '：model「' + fields.model + '」是 Claude 型號名，不帶過去（用該 provider 的預設）');
   const tools = fields.tools || fields['allowed-tools'];
-  if (tools) report.degraded.push('agent ' + name + '：tools 限制（' + (Array.isArray(tools) ? tools.join(', ') : tools) + '）工具名無法一對一對照，不帶過去——轉過去的 agent 工具範圍比原本寬');
-  // The mirror image of tools, and permissionMode beside it: dropping either also
-  // widens what the converted agent may do, so both are said, not just tools
-  // (self-review 2026-12-11).
+  if (tools) (report.proxy = report.proxy || []).push('agent ' + name + '：tools 限制（' + (Array.isArray(tools) ? tools.join(', ') : tools) + '）由看板 guard hook 在 PreToolUse 代行攔截（payload 要有 agent 名稱才認得出是哪個 agent）');
+  // The mirror image of tools, enforced by the same guard; permissionMode
+  // beside it still widens when dropped, so that one stays degraded.
   const dis = fields.disallowedTools || fields['disallowed-tools'];
-  if (dis) report.degraded.push('agent ' + name + '：disallowedTools 禁用清單（' + (Array.isArray(dis) ? dis.join(', ') : dis) + '）不帶過去——轉過去的 agent 工具範圍比原本寬');
+  if (dis) (report.proxy = report.proxy || []).push('agent ' + name + '：disallowedTools 禁用清單（' + (Array.isArray(dis) ? dis.join(', ') : dis) + '）由看板 guard hook 在 PreToolUse 代行攔截（payload 要有 agent 名稱才認得出是哪個 agent）');
   if (fields.permissionMode) report.degraded.push('agent ' + name + '：permissionMode「' + fields.permissionMode + '」不帶過去（用該 provider 的預設權限）');
   const known = ['name', 'description', 'model', 'skills', 'tools', 'allowed-tools', 'disallowedTools', 'disallowed-tools', 'permissionMode', 'color'];
   const rest = Object.keys(fields).filter((k) => !known.includes(k));
@@ -276,6 +280,103 @@ function toAgentsMd(srcFile, text) {
   return '<!-- ' + MARK + ': generated from ' + srcFile + ' - edit the CLAUDE.md original, not this file -->\n\n' + String(text).trim() + '\n';
 }
 
+// ---- tool names ----
+// Provider tool names -> the Claude names matchers and agent restrictions are
+// written against. One table, interpolated into the shim below and used by
+// lib/boardhooks.js, so the two cannot drift. MCP tools keep Claude's
+// mcp__<server>__<tool> shape: the other spellings (mcp_<server>_<tool>,
+// <server>/<tool>, <server>:<tool>, <server>__<tool>) fold into it. A name in
+// neither table is unknown: the shim records it (unknown-tools.jsonl beside
+// the manifest) and the ledger lists it, instead of a matcher silently never
+// firing (2026-12-18).
+const TOOL_MAP = {
+  // shell
+  bash: 'Bash', powershell: 'Bash', shell: 'Bash', run_shell_command: 'Bash', exec_command: 'Bash', terminal: 'Bash',
+  bash_output: 'BashOutput', kill_shell: 'KillShell', kill_bash: 'KillShell',
+  // files
+  view: 'Read', read: 'Read', read_file: 'Read', read_many_files: 'Read', cat: 'Read',
+  create: 'Write', write: 'Write', write_file: 'Write',
+  edit: 'Edit', replace: 'Edit', apply_patch: 'Edit', str_replace: 'Edit', multi_edit: 'MultiEdit',
+  notebook_edit: 'NotebookEdit', notebook_read: 'NotebookRead',
+  glob: 'Glob', list_directory: 'Glob', ls: 'LS', list_files: 'LS',
+  grep: 'Grep', rg: 'Grep', grep_search: 'Grep', search_file_content: 'Grep', search: 'Grep',
+  // web
+  web_fetch: 'WebFetch', fetch: 'WebFetch', web_search: 'WebSearch', google_web_search: 'WebSearch',
+  // agents / tasks / interaction
+  task: 'Task', spawn_agent: 'Agent', delegate_to_agent: 'Agent', subagent: 'Agent',
+  send_input: 'SendMessage', send_message: 'SendMessage', resume_agent: 'SendMessage',
+  wait_agent: 'TaskOutput', close_agent: 'TaskStop',
+  skill: 'Skill', activate_skill: 'Skill', slash_command: 'SlashCommand',
+  ask_user: 'AskUserQuestion', request_user_input: 'AskUserQuestion',
+  update_plan: 'TodoWrite', write_todos: 'TodoWrite', todo_write: 'TodoWrite',
+  enter_plan_mode: 'EnterPlanMode', exit_plan_mode: 'ExitPlanMode',
+  // misc provider built-ins with a Claude counterpart
+  view_image: 'Read', save_memory: 'Write', store_memory: 'Write',
+  list_mcp_resources: 'ListMcpResources', read_mcp_resource: 'ReadMcpResource',
+  tool_search: 'ToolSearch', lsp: 'LSP',
+};
+const CLAUDE_TOOLS = ['Agent', 'Task', 'Bash', 'BashOutput', 'KillShell', 'KillBash', 'Read', 'Write', 'Edit',
+  'MultiEdit', 'NotebookEdit', 'NotebookRead', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite',
+  'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate', 'TaskOutput', 'TaskStop', 'AskUserQuestion', 'Skill',
+  'SlashCommand', 'SendMessage', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree',
+  'CronCreate', 'CronDelete', 'CronList', 'Monitor', 'PushNotification', 'RemoteTrigger', 'ScheduleWakeup',
+  'Workflow', 'ToolSearch', 'ListMcpResources', 'ReadMcpResource', 'LSP'];
+function normalizeToolName(raw) {
+  const name = String(raw || '');
+  if (!name) return { name: '', known: true };
+  if (TOOL_MAP[name]) return { name: TOOL_MAP[name], known: true };
+  if (CLAUDE_TOOLS.includes(name)) return { name, known: true };
+  let m = /^mcp__(.+)__(.+)$/.exec(name);
+  if (m) return { name, known: true };
+  m = /^mcp_([^_]+)_(.+)$/.exec(name) || /^([^/:]+)[/:](.+)$/.exec(name) || /^([^_]+)__(.+)$/.exec(name);
+  if (m) return { name: 'mcp__' + m[1] + '__' + m[2], known: true };
+  return { name, known: false };
+}
+// A tools / disallowedTools value -> spec list. Entries may carry a scope in
+// parentheses (Bash(git *), Agent(reviewer)); the guard matches the tool name
+// and, for Bash, the command against the scope glob when it can see it.
+function parseToolList(v) {
+  if (Array.isArray(v)) return v.map((x) => String(x).trim()).filter(Boolean);
+  const out = []; let cur = '', depth = 0;
+  for (const ch of String(v || '')) {
+    if (ch === '(') depth++;
+    if (ch === ')') depth = Math.max(0, depth - 1);
+    if (ch === ',' && depth === 0) { if (cur.trim()) out.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+const globRe = (pat) => new RegExp('^' + String(pat).split('*').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
+function toolSpecMatches(spec, toolName, toolInput) {
+  const m = /^([^(]+)(?:\((.*)\))?$/.exec(String(spec).trim());
+  if (!m) return false;
+  const base = m[1].trim();
+  if (base !== '*' && !globRe(base).test(toolName)) return false;
+  const scope = (m[2] || '').trim();
+  if (!scope || scope === '*') return true;
+  const cmd = toolInput && typeof toolInput === 'object' ? String(toolInput.command || '') : '';
+  if (toolName === 'Bash' && cmd) return globRe(scope).test(cmd) || cmd.startsWith(scope.replace(/\*.*$/, ''));
+  return false;   // a scope the guard cannot see does not match (allowlist: blocked; denylist: not blocked - said in the ledger)
+}
+// Every converted agent carrying a tool restriction, for the guard hook.
+// Names cover the converted name, the original, and Claude's plugin:name.
+function agentRestrictions(homeDir) {
+  const report = { skipped: [], degraded: [], proxy: [] };
+  const out = [];
+  for (const s of claimNames(mdSources(homeDir, 'agents', null), report, 'agent')) {
+    let text = ''; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { continue; }
+    const { fields } = parseFrontmatter(text);
+    const tools = parseToolList(fields.tools || fields['allowed-tools']);
+    const disallowed = parseToolList(fields.disallowedTools || fields['disallowed-tools']);
+    if (!tools.length && !disallowed.length) continue;
+    const names = [s.outName, s.name];
+    if (s.plugin) names.push(s.plugin + ':' + s.name, s.plugin + '-' + s.name);
+    out.push({ names: [...new Set(names)], tools, disallowed });
+  }
+  return out;
+}
+
 // ---- hooks ----
 // Claude event -> {codex, copilot, gemini} event names; absent = no counterpart.
 const HOOK_EVENTS = {
@@ -285,6 +386,7 @@ const HOOK_EVENTS = {
   PreToolUse: { codex: 'PreToolUse', copilot: 'preToolUse', gemini: 'BeforeTool' },
   PermissionRequest: { codex: 'PermissionRequest', copilot: 'permissionRequest' },   // Gemini has no permission-request hook (2026-12-18)
   PostToolUse: { codex: 'PostToolUse', copilot: 'postToolUse', gemini: 'AfterTool' },
+  PostToolUseFailure: {},   // no counterpart anywhere: the board fires it from its event stream (lib/boardhooks.js)
   PreCompact: { codex: 'PreCompact', copilot: 'preCompact', gemini: 'PreCompress' },
   SubagentStart: { codex: 'SubagentStart', copilot: 'subagentStart' },
   SubagentStop: { codex: 'SubagentStop', copilot: 'subagentStop' },
@@ -320,7 +422,7 @@ function readsTranscript(command) {
   return false;
 }
 const b64 = (s) => Buffer.from(String(s), 'utf8').toString('base64');
-function shimCommand(shimFile, provider, event, matcher, command, root) {
+function shimCommand(shimFile, provider, event, matcher, command, root, guard) {
   // The original command and matcher travel base64: quoting a shell command
   // inside a shell command is exactly where Windows paths break (2026-12-11).
   // No host-side matcher is emitted - tool names differ per provider, so the
@@ -331,7 +433,8 @@ function shimCommand(shimFile, provider, event, matcher, command, root) {
   // silent (self-review 2026-12-11, measured).
   return 'node "' + shimFile + '" --provider ' + provider + ' --event ' + event
     + ' --matcher ' + (b64(matcher || '') || '-') + ' --root ' + (b64(root || '') || '-')
-    + ' --command ' + b64(command);
+    + (guard ? ' --guard ' + b64(JSON.stringify(guard)) : '')
+    + ' --command ' + (b64(command || '') || '-');
 }
 function convertHooks(homeDir, shimFile, report, provider = '') {
   const wantCodex = !provider || provider === 'codex';
@@ -353,15 +456,24 @@ function convertHooks(homeDir, shimFile, report, provider = '') {
     seen.add(key);
     if (readsTranscript(command)) report.degraded.push(label + '：腳本讀 transcript——shim 只傳路徑，transcript 格式是各 provider 自己的，解析 Claude 格式的部分不會照常運作');
     const timeout = Number.isFinite(h.handler.timeout) && h.handler.timeout > 0 ? Math.round(h.handler.timeout) : undefined;
+    // Board-proxied events (2026-12-18): not converted natively, or they
+    // would run twice (Copilot UPS) / never (PostToolUseFailure, Codex
+    // Notification). lib/boardhooks.js fires them around board turns.
+    if (h.event === 'PostToolUseFailure') {
+      (report.proxy = report.proxy || []).push(label + '：三家都沒有這個事件，看板從事件流看到工具失敗時在看板端代行觸發（注入的上下文併進下一則訊息）');
+      continue;
+    }
     // Only the target provider's side is built and reported (2026-12-12): a
     // Codex sync saying a hook was skipped for Copilot is noise about a
     // provider nobody is switching to.
     if (wantCodex && map.codex) {
       (codex[map.codex] = codex[map.codex] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'codex', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeout } : {}) }] });
-    } else if (wantCodex) report.skipped.push(label + '：Codex 沒有對應事件' + (wantCopilot ? '，只接 Copilot' : ''));
-    if (wantCopilot && map.copilot) {
+    } else if (wantCodex && h.event === 'Notification') (report.proxy = report.proxy || []).push(label + '：Codex 沒有 Notification 事件，一輪結束或出錯時看板在看板端代行觸發');
+    else if (wantCodex) report.skipped.push(label + '：Codex 沒有對應事件' + (wantCopilot ? '，只接 Copilot' : ''));
+    if (wantCopilot && h.event === 'UserPromptSubmit') {
+      (report.proxy = report.proxy || []).push(label + '：Copilot 的 userPromptSubmitted 不處理 hook 輸出，看板送出前在看板端代行（阻擋就不送、注入併進 prompt），不轉原生免得跑兩次');
+    } else if (wantCopilot && map.copilot) {
       (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeoutSec: timeout } : {}) });
-      if (h.event === 'UserPromptSubmit') report.degraded.push(label + '：Copilot 的 userPromptSubmitted 不處理 hook 輸出，阻擋/注入在 Copilot 上降為只觀察');
     } else if (wantCopilot) report.skipped.push(label + '：Copilot 沒有對應事件' + (wantCodex ? '，只接 Codex' : ''));
     if (wantGemini && map.gemini) {
       // Gemini's timeout is milliseconds where Claude's is seconds (its docs,
@@ -369,6 +481,16 @@ function convertHooks(homeDir, shimFile, report, provider = '') {
       // be cut at 30ms.
       (gemini[map.gemini] = gemini[map.gemini] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'gemini', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeout: timeout * 1000 } : {}) }] });
     } else if (wantGemini) report.skipped.push(label + '：Gemini 沒有對應事件，跳過');
+  }
+  // The agent tool guard (2026-12-18): one board PreToolUse hook carrying
+  // every converted agent's tools/disallowedTools. The shim enforces it only
+  // when the payload names that agent; a payload with no agent name cannot be
+  // told apart from the main conversation, so it is left alone (ledger says).
+  const guard = agentRestrictions(homeDir);
+  if (guard.length) {
+    if (wantCodex) (codex.PreToolUse = codex.PreToolUse || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'codex', 'PreToolUse', '', '', '', guard) }] });
+    if (wantCopilot) (copilot.preToolUse = copilot.preToolUse || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', 'PreToolUse', '', '', '', guard) });
+    if (wantGemini) (gemini.BeforeTool = gemini.BeforeTool || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'gemini', 'PreToolUse', '', '', '', guard) }] });
   }
   return { codex, copilot, gemini };
 }
@@ -392,6 +514,8 @@ const event = args.event || '';
 const matcher = unb64(args.matcher);
 const root = unb64(args.root);
 const command = unb64(args.command);
+let guard = null;
+try { guard = args.guard ? JSON.parse(unb64(args.guard)) : null; } catch (e) {}
 let raw = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => { raw += d; });
@@ -399,10 +523,34 @@ process.stdin.on('end', () => {
   let p = {};
   try { p = JSON.parse(raw) || {}; } catch (e) {}
   const pick = (...keys) => { for (const k of keys) if (p[k] !== undefined && p[k] !== null && p[k] !== '') return p[k]; return undefined; };
-  // Provider tool names -> the Claude names the original matcher and hook expect.
-  const TOOL = { bash: 'Bash', powershell: 'Bash', shell: 'Bash', run_shell_command: 'Bash', apply_patch: 'Edit', edit: 'Edit', replace: 'Edit', create: 'Write', write: 'Write', write_file: 'Write', view: 'Read', read: 'Read', read_file: 'Read', read_many_files: 'Read', grep: 'Grep', rg: 'Grep', grep_search: 'Grep', glob: 'Glob', list_directory: 'Glob', web_fetch: 'WebFetch', web_search: 'WebSearch', google_web_search: 'WebSearch', task: 'Task', skill: 'Skill', ask_user: 'AskUserQuestion' };
-  const rawTool = String(pick('tool_name', 'toolName') || '');
-  const toolName = TOOL[rawTool] || rawTool;
+  // Provider tool names -> the Claude names the original matcher and hook
+  // expect: the one table in lib/portability.js, interpolated here.
+  const TOOL = ${JSON.stringify(TOOL_MAP)};
+  const CLAUDE_TOOLS = ${JSON.stringify(CLAUDE_TOOLS)};
+  const normalizeTool = (raw) => {
+    if (!raw) return { name: '', known: true };
+    if (TOOL[raw]) return { name: TOOL[raw], known: true };
+    if (CLAUDE_TOOLS.includes(raw)) return { name: raw, known: true };
+    let m = /^mcp__(.+)__(.+)$/.exec(raw);
+    if (m) return { name: raw, known: true };
+    m = /^mcp_([^_]+)_(.+)$/.exec(raw) || /^([^/:]+)[/:](.+)$/.exec(raw) || /^([^_]+)__(.+)$/.exec(raw);
+    if (m) return { name: 'mcp__' + m[1] + '__' + m[2], known: true };
+    return { name: raw, known: false };
+  };
+  const rawTool = String(pick('tool_name', 'toolName', 'tool') || '');
+  const norm = normalizeTool(rawTool);
+  const toolName = norm.name;
+  if (rawTool && !norm.known) {
+    // Unknown tool: recorded beside the manifest for the ledger, append-only
+    // so concurrent hooks cannot lose each other's lines (2026-12-18).
+    try {
+      const fs0 = require('fs'), path0 = require('path');
+      const uf = path0.join(path0.dirname(process.argv[1]), 'unknown-tools.jsonl');
+      try { if (fs0.statSync(uf).size > 1024 * 1024) throw new Error('full'); } catch (e) { if (e.message === 'full') throw e; }
+      fs0.appendFileSync(uf,
+        JSON.stringify({ provider, tool: rawTool, event, at: new Date().toISOString() }) + '\\n');
+    } catch (e) {}
+  }
   let toolInput = pick('tool_input', 'toolArgs', 'tool_input_json');
   if (typeof toolInput === 'string') { try { toolInput = JSON.parse(toolInput); } catch (e) { toolInput = { command: toolInput }; } }
   const payload = {
@@ -420,7 +568,7 @@ process.stdin.on('end', () => {
   const source = pick('source');
   if (source !== undefined) payload.source = String(source);
   if (p.stop_hook_active !== undefined || p.stopHookActive !== undefined) payload.stop_hook_active = !!(p.stop_hook_active ?? p.stopHookActive);
-  const agentType = pick('agent_type', 'agentType', 'agent_name');
+  const agentType = pick('agent_type', 'agentType', 'agent_name', 'agentName', 'subagent_type', 'subagentType');
   if (agentType !== undefined) payload.agent_type = String(agentType);
   const agentId = pick('agent_id', 'agentId');
   if (agentId !== undefined) payload.agent_id = String(agentId);
@@ -447,6 +595,47 @@ process.stdin.on('end', () => {
     try { ok = new RegExp('^(?:' + matcher + ')$').test(subject); } catch (e) { ok = subject === matcher; }
     if (!ok) process.exit(0);
   }
+  const emit = (o) => { if (o && Object.keys(o).length) process.stdout.write(JSON.stringify(o) + '\\n'); };
+  const block = (reason) => {
+    if (event === 'PreToolUse' || event === 'PermissionRequest') {
+      emit(provider === 'gemini' ? { decision: 'block', reason }
+        : provider === 'copilot'
+        ? { permissionDecision: 'deny', permissionDecisionReason: reason }
+        : { hookSpecificOutput: { hookEventName: event, permissionDecision: 'deny', permissionDecisionReason: reason } });
+    } else if (provider === 'copilot' && event === 'UserPromptSubmit') {
+      process.stderr.write(reason + '\\n');   // legacy converted copies only; the board proxies this event now
+    } else {
+      emit({ decision: 'block', reason });
+    }
+  };
+  // The agent tool guard (2026-12-18): enforce a converted agent's tools /
+  // disallowedTools. Only when the payload names the agent - without a name
+  // this could be the main conversation, which the restriction never bound.
+  if (guard && Array.isArray(guard) && rawTool && agentType) {
+    const globRe = (pat) => new RegExp('^' + String(pat).split('*').map((s) => s.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&')).join('.*') + '$');
+    const specHit = (spec) => {
+      const m = /^([^(]+)(?:\\((.*)\\))?$/.exec(String(spec).trim());
+      if (!m) return false;
+      const base = m[1].trim();
+      if (base !== '*' && !globRe(base).test(toolName)) return false;
+      const scope = (m[2] || '').trim();
+      if (!scope || scope === '*') return true;
+      const cmd = payload.tool_input && typeof payload.tool_input === 'object' ? String(payload.tool_input.command || '') : '';
+      if (toolName === 'Bash' && cmd) return globRe(scope).test(cmd) || cmd.startsWith(scope.replace(/\\*.*$/, ''));
+      return false;
+    };
+    const who = String(agentType);
+    const mine = guard.find((g) => g && Array.isArray(g.names) && g.names.includes(who));
+    if (mine) {
+      const denied = (mine.disallowed || []).find(specHit);
+      if (denied) { block('agent「' + who + '」的 disallowedTools 禁用 ' + denied + '（看板 guard 代行攔截）'); process.exit(0); }
+      if (Array.isArray(mine.tools) && mine.tools.length && !mine.tools.some(specHit)) {
+        block('agent「' + who + '」的 tools 只允許 ' + mine.tools.join(', ') + '，' + toolName + ' 不在裡面（看板 guard 代行攔截）');
+        process.exit(0);
+      }
+    }
+  }
+  if (!command) process.exit(0);   // guard-only hook, nothing else to run
   const env = Object.assign({}, process.env, {
     CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR || payload.cwd,
     SESSION_BOARD_HOOK_PROVIDER: provider,
@@ -461,21 +650,6 @@ process.stdin.on('end', () => {
   // The whole stdout first (a hook may pretty-print its JSON), then the last line
   // (a hook may log before its answer) - last-line-only dropped pretty JSON whole.
   if (stdout) { try { out = JSON.parse(stdout); } catch (e) { try { out = JSON.parse(stdout.split('\\n').filter(Boolean).pop()); } catch (e2) {} } }
-  const emit = (o) => { if (o && Object.keys(o).length) process.stdout.write(JSON.stringify(o) + '\\n'); };
-  const block = (reason) => {
-    if (event === 'PreToolUse' || event === 'PermissionRequest') {
-      // Gemini's BeforeTool answer is {decision: 'block', reason} (its docs,
-      // unverified on a real CLI, 2026-12-18); Copilot's is flat, Codex's nested.
-      emit(provider === 'gemini' ? { decision: 'block', reason }
-        : provider === 'copilot'
-        ? { permissionDecision: 'deny', permissionDecisionReason: reason }
-        : { hookSpecificOutput: { hookEventName: event, permissionDecision: 'deny', permissionDecisionReason: reason } });
-    } else if (provider === 'copilot' && event === 'UserPromptSubmit') {
-      process.stderr.write(reason + '\\n');   // Copilot ignores this event's output: observe-only there
-    } else {
-      emit({ decision: 'block', reason });
-    }
-  };
   if (run.status === 2) { block(stderr || stdout || 'hook blocked'); process.exit(0); }
   if (!out || typeof out !== 'object') {
     // Plain-text stdout on SessionStart / UserPromptSubmit is context in Claude,
@@ -1188,7 +1362,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const wantGemini = provider === 'gemini';
   const hooksOn = o.hooks !== false;
   migrateState(homeDir);
-  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], errors: [], conflicts: [], provider, hooksOff: !hooksOn, mcp: { converted: [], native: [] } };
+  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], proxy: [], errors: [], conflicts: [], provider, hooksOff: !hooksOn, mcp: { converted: [], native: [] } };
   const { manifestFile, shimFile } = statePaths(homeDir);
   let prev = { outputs: {} };
   try { prev = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) || prev; } catch (e) {}
@@ -1535,7 +1709,7 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
   const b = half(() => syncPortability(homeDir, cwd || '', { provider: o.provider, hooks: o.hooks }));
   const cat = (k) => (a[k] || []).concat(b[k] || []);
   return { synced: cat('synced'), unchanged: cat('unchanged'), removed: cat('removed'),
-    skipped: cat('skipped'), degraded: cat('degraded'), errors: cat('errors'),
+    skipped: cat('skipped'), degraded: cat('degraded'), proxy: cat('proxy'), errors: cat('errors'),
     conflicts: cat('conflicts'), provider: b.provider || o.provider || '', hooksOff: !!b.hooksOff,
     mcp: b.mcp || { converted: [], native: [] } };
 }
@@ -1544,4 +1718,5 @@ module.exports = {
   syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths,
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp,
+  hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, agentRestrictions, resolveRoot,
 };

@@ -89,11 +89,12 @@ test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 plac
   assert.strictEqual(copilotHooks.hooks.preToolUse[0].timeoutSec, 10);
   assert.ok(copilotHooks.hooks.notification && copilotHooks.hooks.agentStop === undefined, 'prompt-type Stop skipped, Notification only on Copilot');
   assert.ok(r.skipped.some((s) => /prompt/.test(s) && /Stop/.test(s)), 'non-command handler listed: ' + r.skipped);
-  assert.ok(r.skipped.some((s) => /Notification/.test(s) && /Codex/.test(s)));
+  assert.ok(r.proxy.some((s) => /Notification/.test(s) && /Codex/.test(s)), 'Codex Notification is board-proxied: ' + r.proxy);
   assert.ok(r.degraded.some((s) => /transcript/.test(s)), 'transcript-reading hook flagged');
   assert.ok(r.degraded.some((s) => /model/.test(s) && /opus/.test(s)));
-  assert.ok(r.degraded.some((s) => /tools/.test(s)), 'dropped tool allowlist reported');
-  assert.ok(r.degraded.some((s) => /userPromptSubmitted/.test(s)));
+  assert.ok(r.proxy.some((s) => /tools/.test(s)), 'tool allowlist guard reported: ' + r.proxy);
+  assert.ok(r.proxy.some((s) => /userPromptSubmitted/.test(s)), 'Copilot UPS proxied: ' + r.proxy);
+  assert.ok(!copilotHooks.hooks.userPromptSubmitted, 'Copilot UPS not converted natively (would run twice)');
   // CLAUDE.md mirrors, marked
   assert.match(read(path.join(home, '.codex', 'AGENTS.md')), /session-board-portability[\s\S]*講中文/);
   assert.match(read(path.join(home, '.copilot', 'copilot-instructions.md')), /講中文/);
@@ -205,7 +206,7 @@ test('sync: empty-matcher hook runs; hand-replaced output kept; disabled plugin 
     JSON.stringify({ plugins: { 'off@m': [{ installPath: off, scope: 'user' }] } }));
   const r = P.syncPortability(home, '');
   assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'offagent.toml')), 'disabled plugin not converted');
-  assert.ok(r.degraded.some((s) => /disallowedTools/.test(s)), 'dropped disallowedTools said: ' + r.degraded);
+  assert.ok(r.proxy.some((s) => /disallowedTools/.test(s)), 'disallowedTools guard said: ' + r.proxy);
   assert.ok(r.degraded.some((s) => /permissionMode/.test(s)), 'dropped permissionMode said');
   // the generated Stop command, run the way the provider runs it (through a shell)
   const cmd = JSON.parse(read(path.join(home, '.codex', 'hooks.json'))).hooks.Stop[0].hooks[0].command;

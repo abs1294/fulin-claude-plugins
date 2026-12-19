@@ -51,19 +51,19 @@ test('ledger: every asset one row, statuses per provider, nothing silent', () =>
   assert.strictEqual(inv.total, inv.rows.length);
   for (const p of A.PROVIDERS) {
     const s = inv.summary[p];
-    assert.strictEqual(s.verified + s.converted + s.degraded + s.blocked, inv.total, p + ' summary adds up');
+    assert.strictEqual(s.verified + s.converted + s.proxy + s.degraded + s.blocked, inv.total, p + ' summary adds up');
   }
   assert.strictEqual(row(inv, 'skill', 's1').providers.codex.status, 'degraded');       // disable-model-invocation
   assert.strictEqual(row(inv, 'agent', 'a1').providers.gemini.status, 'degraded');      // model/tools dropped
   assert.strictEqual(row(inv, 'agent', 'a2').providers.codex.status, 'blocked');        // nested
   assert.strictEqual(row(inv, 'command', 'c1').providers.codex.status, 'converted');
   const notif = inv.rows.find((r) => r.kind === 'hook' && /Notification/.test(r.name));
-  assert.strictEqual(notif.providers.codex.status, 'blocked');
+  assert.strictEqual(notif.providers.codex.status, 'proxy');   // board fires it at turn end
   assert.strictEqual(notif.providers.copilot.status, 'converted');
   const fail = inv.rows.find((r) => r.kind === 'hook' && /PostToolUseFailure/.test(r.name));
-  for (const p of A.PROVIDERS) assert.strictEqual(fail.providers[p].status, 'blocked');
+  for (const p of A.PROVIDERS) assert.strictEqual(fail.providers[p].status, 'proxy');   // board fires it from the event stream
   const ups = inv.rows.find((r) => r.kind === 'hook' && /UserPromptSubmit/.test(r.name));
-  assert.strictEqual(ups.providers.copilot.status, 'degraded');
+  assert.strictEqual(ups.providers.copilot.status, 'proxy');   // board runs it before sending
   assert.strictEqual(row(inv, 'mcp', 'pw').providers.codex.status, 'converted');
   assert.strictEqual(row(inv, 'mcp', 'bad').providers.gemini.status, 'blocked');
   assert.strictEqual(row(inv, 'mcp', 'local1').providers.codex.status, 'blocked');

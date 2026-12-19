@@ -168,7 +168,7 @@ function normalize(e, pending = new Map()) {
         : e.output && typeof e.output === 'object' ? str(e.output.content || e.output.output || e.output.error, 2000) : '';
       detail = str(detail, 2000).trim();
       if (e.status && e.status !== 'success' && !detail) detail = '失敗';
-      out.push({ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, text: toolText(was.args), detail });
+      out.push({ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: was.args && typeof was.args === 'object' ? was.args : {}, toolFailed: !!(e.status && e.status !== 'success'), text: toolText(was.args), detail });
       return out;
     }
     case 'error': {

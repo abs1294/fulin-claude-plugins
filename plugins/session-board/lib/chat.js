@@ -94,6 +94,7 @@ const Codex = require('./codex');   // the second provider (2026-12-11): one exe
 const Copilot = require('./copilot');   // the third provider (2026-12-11): the same one-run-per-turn shape, free plan first
 const Gemini = require('./gemini');   // the fourth provider (2026-12-18): the same shape, Code Assist / paid API key only
 const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.md converted for the others (2026-12-11)
+const BoardHooks = require('./boardhooks');   // events a provider cannot do itself, fired by the board (2026-12-18)
 // The providers that run one headless process per turn (no resident process, no Claude
 // transcript): every branch that treats them alike asks this, so a fourth one cannot fall
 // through a ternary into another provider's handling (2026-12-18).
@@ -243,6 +244,7 @@ class Channels {
       // messages queued for the next Codex/Copilot/Gemini turn (2026-12-11): kept with the conversation, so
       // a restart tells them as unsent instead of losing them; the log gets them only when they run
       turnQueue: c.turnQueue && c.turnQueue.length ? c.turnQueue.slice(-20) : undefined,
+      hookContext: c.hookContext && c.hookContext.length ? c.hookContext.slice(-10) : undefined,   // proxied-hook context waiting for the next prompt (lib/boardhooks.js)
       copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined,   // a Copilot conversation's session to resume, and its usage (credits unknown unless reported)
       geminiSessionId: c.geminiSessionId || undefined, geminiUsage: c.geminiUsage || undefined,   // a Gemini conversation's session to resume, and its token usage as reported
       // a cross-provider handoff (lib/handoff.js, 2026-12-11): the original is marked handed off (and to
@@ -1035,11 +1037,46 @@ class Channels {
     if (lost.length) { c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
     return lost.length;
   }
+  // Board-proxied hooks (2026-12-18, lib/boardhooks.js): Copilot's
+  // UserPromptSubmit runs here, before the prompt is sent - every entrance
+  // (page, schedule, LINE, collaboration, handoff) comes through send(), so
+  // this one place covers them all. The board's own integration conversation
+  // is exempt (a hook must not block the merge that fixes its own config);
+  // the smoke-verification conversation is not, its injection check is
+  // exactly this path. Converted-hooks off means proxy off too.
+  _proxyPrompt(c, text) {
+    if (c.provider !== 'copilot' || this.portabilityHooks() === false) return { contexts: [] };
+    if (c.boardInternal && !c.verifyMode) return { contexts: [] };
+    try {
+      return BoardHooks.runHooksSync(this.homeDir, 'UserPromptSubmit', {
+        session_id: c.copilotSessionId || c.sessionId, transcript_path: '', cwd: c.cwd,
+        hook_event_name: 'UserPromptSubmit', permission_mode: this.effectiveMode(c), prompt: String(text),
+      }, { provider: 'copilot' });
+    } catch (e) { return { contexts: [], errors: [String((e && e.message) || e).slice(0, 160)] }; }
+  }
+  // PostToolUseFailure (all three) and Codex Notification: fired async from
+  // the event stream; injected context joins the NEXT prompt, since the
+  // running turn's process cannot take it in mid-turn (ledger says so).
+  _proxyEvent(c, event, payload) {
+    if (this.portabilityHooks() === false || (c.boardInternal && !c.verifyMode)) return;
+    const job = BoardHooks.runHooks(this.homeDir, event, Object.assign({
+      session_id: c.threadId || c.copilotSessionId || c.geminiSessionId || c.sessionId,
+      transcript_path: '', cwd: c.cwd, hook_event_name: event, permission_mode: this.effectiveMode(c),
+    }, payload), { provider: c.provider }).then((r) => {
+      if (r.contexts.length) {
+        c.hookContext = (Array.isArray(c.hookContext) ? c.hookContext : []).concat(r.contexts).slice(-10);
+        this._save();
+      }
+      const said = r.systemMessages.concat(r.errors).filter(Boolean);
+      if (said.length && this.map.get(c.sessionId) === c) this._emit(c, { type: 'error', text: said.join('；') });
+      return r;
+    }).catch(() => null);
+    c._hookJobs = (c._hookJobs || []).concat([job]);
+    return job;
+  }
   _turnDeliver(c, text, yours) {
     const ad = this._adapter(c), bin = ad.bin();
     if (!bin) return { ok: false, error: ad.hint };
-    if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
-    if (yours) c.draft = '';
     c.lastActivity = Date.now();
     // Busy: queued, and NOT logged yet (2026-12-11). Logging it now put it in the record before the
     // running turn's reply - the conversation read out of order after a reload - and a stop then
@@ -1048,16 +1085,16 @@ class Channels {
     if (c.proc) {
       const q = c.turnQueue = Array.isArray(c.turnQueue) ? c.turnQueue : [];
       if (q.length >= 20) return { ok: false, error: '排隊等這一輪做完的訊息已經很多了，等它做完再送' };
-      q.push({ id: crypto.randomUUID(), text: String(text), at: Date.now() });
+      q.push({ id: crypto.randomUUID(), text: String(text), at: Date.now(), yours: !!yours });
+      if (yours) c.draft = '';
       this._save(); return { ok: true, queued: true };
     }
-    this._turnRun(c, bin, String(text));
+    const r = this._turnRun(c, bin, String(text), yours);
     this._save();
-    return { ok: true, queued: false };
+    return r && r.blocked ? { ok: false, error: r.error, blockedByHook: true } : { ok: true, queued: false };
   }
-  _turnRun(c, bin, text) {
+  _turnRun(c, bin, text, yours) {
     const ad = this._adapter(c);
-    this._turnLog(c, { role: 'user', text: String(text) });   // logged when the turn starts, in queue order (2026-12-11)
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
     // Not for the board's own integration conversation (integratePortability): its sync
     // notes are 'error' events, which its ask() takes as the turn failing before any
@@ -1091,6 +1128,31 @@ class Channels {
         }).catch(() => {});
       }
     } catch (e) {}
+    // Copilot UserPromptSubmit, proxied by the board (2026-12-18): a block
+    // means this prompt is not sent at all - not logged as sent, the draft
+    // stays - and the reason is shown here and returned to the caller
+    // (schedule/LINE entrances get it as their send failure). Injected
+    // context, plus any a proxied PostToolUseFailure/Notification left for
+    // the next prompt, rides in front of what the CLI receives; the log and
+    // the page keep the user's own words.
+    const proxy = this._proxyPrompt(c, text);
+    const proxySaid = (proxy.systemMessages || []).concat(proxy.errors || []).filter(Boolean);
+    if (proxySaid.length) this._emit(c, { type: 'error', text: proxySaid.join('；') });
+    if (proxy.blocked) {
+      const why = '訊息被 UserPromptSubmit hook 擋下，沒有送出：' + proxy.reason;
+      this._turnLog(c, { role: 'error', text: why });
+      this._emit(c, { type: 'error', text: why });
+      this._setState(c, 'off');
+      return { blocked: true, error: why };
+    }
+    const contexts = (Array.isArray(c.hookContext) ? c.hookContext : []).concat(proxy.contexts || []);
+    c.hookContext = [];
+    const promptText = contexts.length
+      ? '<hook-additional-context>\n' + contexts.join('\n') + '\n</hook-additional-context>\n\n' + String(text)
+      : String(text);
+    if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
+    if (yours) c.draft = '';
+    this._turnLog(c, { role: 'user', text: String(text) });   // logged when the turn starts, in queue order (2026-12-11)
     const mode = this.effectiveMode(c);   // the one mode source: the page shows this, the turn runs this (2026-12-11)
     c.restartWhenIdle = false;   // a fresh turn process, as _start: nothing owed to a flag set on an earlier one (2026-12-11)
     // spawnPlan, not shell:true (2026-12-11): a .cmd under a folder with a space in its name is
@@ -1118,7 +1180,17 @@ class Channels {
           ProviderUsage.noteCopilotCall(u, ev); continue;   // cumulative and this month's share, one place (2026-12-11)
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
-        else if (ev.type === 'tool') this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
+        else if (ev.type === 'tool') {
+          this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
+          if (ev.rawTool) BoardHooks.recordUnknownTool(this.homeDir, c.provider, ev.rawTool, 'PostToolUse');
+          // PostToolUseFailure has no counterpart on any provider: the
+          // board fires it from here (2026-12-18, lib/boardhooks.js)
+          if (ev.toolFailed) this._proxyEvent(c, 'PostToolUseFailure', {
+            tool_name: Portability.normalizeToolName(ev.rawTool || ev.tool).name,
+            tool_input: ev.toolInput && typeof ev.toolInput === 'object' ? ev.toolInput : {},
+            tool_response: ev.detail || '', error: ev.detail || '工具失敗',
+          });
+        }
         else if (ev.type === 'error') { this._turnLog(c, { role: 'error', text: ev.text }); if (ev.quotaExhausted) quota(ev.text); }
         else if (ev.type === 'result') {
           sawResult = true;
@@ -1171,13 +1243,30 @@ class Channels {
       if (!sawResult) this._emit(c, { type: 'result', isError: !!errText, text: errText || '' });
       this._setState(c, 'off');
       this._save();
+      // Codex has no Notification event: the board fires it as the turn ends
+      // (2026-12-18). Copilot/Gemini run their native one, not proxied.
+      if (c.provider === 'codex') this._proxyEvent(c, 'Notification', {
+        notification_type: errText ? 'error' : 'idle_prompt',
+        message: errText || 'Codex 做完一輪，等你指示',
+      });
       // the next queued message, in the order they were sent; the CLI gone meanwhile: what waited
-      // is told as unsent, not dropped with the shift (2026-12-11)
-      const next = Array.isArray(c.turnQueue) && c.turnQueue.length ? c.turnQueue.shift() : undefined;
-      if (next !== undefined && this.map.get(c.sessionId) === c) {
+      // is told as unsent, not dropped with the shift (2026-12-11). A queued
+      // message a proxied hook blocks is told as unsent too, and the one
+      // after it still goes (2026-12-18).
+      while (Array.isArray(c.turnQueue) && c.turnQueue.length && this.map.get(c.sessionId) === c) {
+        const next = c.turnQueue.shift();
         const b2 = ad.bin();
-        if (b2) { this._save(); this._turnRun(c, b2, typeof next === 'string' ? next : next.text); }
-        else { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); }
+        if (!b2) { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); break; }
+        this._save();
+        const r = this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'object' && next.yours);
+        if (r && r.blocked) {
+          const text = typeof next === 'string' ? next : next.text;
+          c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat([{ id: (next && next.id) || crypto.randomUUID(), text, at: Date.now(), n: 0, from: 0 }]));
+          this._emit(c, { type: 'unsent', list: this._unsentList(c) });
+          this._save();
+          continue;
+        }
+        break;
       }
     };
     p.on('error', (e) => finish(e && e.code === 'ENOENT' ? ad.hint : '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300)));
@@ -1188,7 +1277,7 @@ class Channels {
       finish(code && !sawResult ? ad.word + ' 這一輪中途結束了（結束碼 ' + code + '）。' + (c.stderr ? '最後的錯誤輸出：' + c.stderr.trim().slice(-400) : '') : '');
     });
     p.stdin.on('error', () => {});
-    try { p.stdin.end(text); } catch (e) {}
+    try { p.stdin.end(promptText); } catch (e) {}
   }
 
   // answers: for a question form, {question text: chosen label(s) or typed text}.
