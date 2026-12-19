@@ -7112,7 +7112,7 @@ async function drawSettings() {
       const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
       const DOT = { verified: 'var(--green)', converted: 'var(--accent)', proxy: 'var(--blue)', degraded: 'var(--amber)', blocked: 'var(--red)' };
       const STAT = { verified: '驗證通過', converted: '轉了未驗', proxy: '看板代行', degraded: '降級', blocked: '轉不過去' };
-      const KIND = { skill: 'Skills', agent: 'Agents', command: 'Commands', hook: 'Hooks', mcp: 'MCP', settings: 'Settings', 'output-style': '輸出風格', 'claude-md': 'CLAUDE.md', plugin: 'Plugins', 'unknown-tool': '未知工具名', transcript: 'Transcript 翻譯' };
+      const KIND = { skill: 'Skills', agent: 'Agents', command: 'Commands', hook: 'Hooks', mcp: 'MCP', settings: 'Settings', 'output-style': '輸出風格', 'claude-md': 'CLAUDE.md', memory: 'Memory', plugin: 'Plugins', 'unknown-tool': '未知工具名', transcript: 'Transcript 翻譯' };
       const drawLedger = async () => {
         lbox.textContent = '讀取清冊中…';
         const x = await api('/api/assets').catch(() => ({ ok: false, data: {} }));
