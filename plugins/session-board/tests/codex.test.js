@@ -64,6 +64,8 @@ test('normalize: Codex warnings are notices, not errors (2026-12-18 real run)', 
   assert.strictEqual(skills[0].type, 'notice'); assert.match(skills[0].text, /skill 太多/);
   const real = Codex.normalize({ type: 'error', message: 'stream disconnected' });
   assert.strictEqual(real[0].type, 'error', 'a real failure stays an error');
+  const qw = Codex.normalize({ type: 'error', message: 'Warning: usage limit reached' });
+  assert.deepStrictEqual([qw[0].type, qw[0].quotaExhausted], ['error', true], 'quota wording wins over warning shape, relay still fires');
 });
 
 test('stageImages: pictures staged for native image input, not pointed at (2026-12-18)', () => {
@@ -71,14 +73,14 @@ test('stageImages: pictures staged for native image input, not pointed at (2026-
   const cwd = tmp(), outside = tmp();
   const shot = path.join(outside, '螢幕擷取畫面 2026-12-19 013509.png');
   fs.writeFileSync(shot, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-  const out = stageImages(cwd, '看這張 "' + shot + '"', [{ mime: 'image/png', data: Buffer.from([1, 2, 3]).toString('base64') }]);
+  const out = stageImages(cwd, '看這張 "' + shot + '"', [{ mime: 'image/png', data: Buffer.from([1, 2, 3]).toString('base64') }], true);
   assert.strictEqual(out.files.length, 2, 'the named screenshot and the attachment, both attached natively');
   assert.ok(!/請直接看這些檔案/.test(out.text), 'the model is not told to go read a path');
   for (const f of out.files) assert.ok(fs.existsSync(f), f);
   assert.ok(Codex.argsFor({ images: out.files }).filter((a) => a.startsWith('--image=')).length === 2, 'codex --image= per picture');
   const inside = path.join(cwd, 'a.png'); fs.writeFileSync(inside, 'x');
-  assert.deepStrictEqual(stageImages(cwd, inside, null).files, [inside], 'a workspace picture attaches as itself');
-  assert.deepStrictEqual(stageImages(cwd, '"' + path.join(outside, 'nope.png') + '"', null).files, [], 'a missing path attaches nothing');
+  assert.deepStrictEqual(stageImages(cwd, inside, null, true).files, [inside], 'a workspace picture attaches as itself');
+  assert.deepStrictEqual(stageImages(cwd, '"' + path.join(outside, 'nope.png') + '"', null, true).files, [], 'a missing path attaches nothing');
 });
 
 test('findCodex: PATH search, .cmd on Windows, missing is empty', () => {

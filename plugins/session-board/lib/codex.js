@@ -170,7 +170,7 @@ function normalize(e) {
       }
       if (it.type === 'web_search') return [{ type: 'tool', useId: str(it.id, 80), tool: 'WebSearch', text: str(it.query, 300), detail: '' }];
       if (it.type === 'mcp_tool_call') return [{ type: 'tool', useId: str(it.id, 80), tool: str(it.tool, 80) || 'MCP', text: str(it.server, 120), detail: '' }];
-      if (it.type === 'error') { const text = str(it.message, 1000) || 'Codex 出錯了'; return isWarning(text) ? [{ type: 'notice', text: warningText(text) }] : [{ type: 'error', text, quotaExhausted: isQuotaError(text) }]; }
+      if (it.type === 'error') { const text = str(it.message, 1000) || 'Codex 出錯了'; return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }] : [{ type: 'error', text, quotaExhausted: isQuotaError(text) }]; }
       // anything else Codex did (todo lists, collab calls, kinds added later): one line, not silence
       return it.type && it.type !== 'user_message' ? [{ type: 'tool', useId: str(it.id, 80), tool: str(it.type, 80), text: '', detail: '' }] : [];
     }
@@ -184,7 +184,7 @@ function normalize(e) {
     }
     case 'error': {
       const text = str(e.message, 1000) || 'Codex 出錯了';
-      return isWarning(text) ? [{ type: 'notice', text: warningText(text) }] : [{ type: 'error', text, quotaExhausted: isQuotaError(text) }];
+      return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }] : [{ type: 'error', text, quotaExhausted: isQuotaError(text) }];
     }
     default:
       return [];

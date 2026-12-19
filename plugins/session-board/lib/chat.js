@@ -68,7 +68,7 @@ function contentOf(text, images) {
 // named in the text is only the fallback trigger: that file is attached the
 // same way. Returns {text, files}.
 const IMG_EXT = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
-function stageImages(cwd, text, images) {
+function stageImages(cwd, text, images, scanPaths) {
   let out = String(text || '');
   const dir = path.join(cwd, '.session-board', 'attachments');
   const put = (buf, ext) => {
@@ -86,7 +86,7 @@ function stageImages(cwd, text, images) {
   for (const x of Array.isArray(images) ? images : []) {
     try {
       const buf = Buffer.from(String(x.data || ''), 'base64');
-      if (!buf.length) continue;
+      if (!buf.length || buf.length > 30 * 1024 * 1024) continue;
       const ext = '.' + (String(x.mime || 'image/png').split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '');
       const dest = put(buf, IMG_EXT.test(ext) ? ext : '.png');
       if (dest) staged.push(dest);
@@ -95,7 +95,7 @@ function stageImages(cwd, text, images) {
   const files = staged.slice();
   // image paths named in the text: quoted (spaces allowed) or bare absolute
   const inside = (p) => { const r = path.relative(cwd, p); return r && !r.startsWith('..') && !path.isAbsolute(r); };
-  out = out.replace(/"([^"\n]+\.(?:png|jpe?g|gif|webp|bmp))"|'([^'\n]+\.(?:png|jpe?g|gif|webp|bmp))'|((?:[A-Za-z]:[\\/]|\/)[^\s"'<>|]+\.(?:png|jpe?g|gif|webp|bmp))/gi, (whole, dq, sq, bare) => {
+  if (scanPaths) out = out.replace(/"([^"\n]+\.(?:png|jpe?g|gif|webp|bmp))"|'([^'\n]+\.(?:png|jpe?g|gif|webp|bmp))'|((?:[A-Za-z]:[\\/]|\/)[^\s"'<>|]+\.(?:png|jpe?g|gif|webp|bmp))/gi, (whole, dq, sq, bare) => {
     const p = dq || sq || bare;
     try {
       if (!path.isAbsolute(p)) return whole;
@@ -996,7 +996,8 @@ class Channels {
     // copied into the workspace and pointed at there (stageImages above).
     const imgCount = imgs ? imgs.length : 0;
     let imgFiles = null;
-    if (c.provider === 'codex' || c.provider === 'copilot') { const st = stageImages(c.cwd, text, imgs); text = st.text; imgFiles = st.files.length ? st.files : null; imgs = null; }
+    // a path named in the text is only followed for the user's own message, never board-internal text
+    if (c.provider === 'codex' || c.provider === 'copilot') { const st = stageImages(c.cwd, text, imgs, !!o.yours); text = st.text; imgFiles = st.files.length ? st.files : null; imgs = null; }
     // A message can be sent at any time, and it is handed to Claude Code at once - also while Claude is working, and
     // while an approval or a question is open. Claude Code takes it in as soon as the action in hand is done, in the
     // SAME turn: it does not wait for the turn to end. Measured 2026-11-16 on 2.1.325: a message written while the
