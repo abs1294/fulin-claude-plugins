@@ -68,15 +68,15 @@ test('ledger: every asset one row, statuses per provider, nothing silent', () =>
   assert.strictEqual(row(inv, 'mcp', 'bad').providers.gemini.status, 'blocked');
   assert.strictEqual(row(inv, 'mcp', 'local1').providers.codex.status, 'blocked');
   assert.strictEqual(row(inv, 'mcp', 'proj1').providers.copilot.status, 'converted');  // native
-  assert.strictEqual(row(inv, 'settings', 'model').providers.codex.status, 'blocked');
-  assert.strictEqual(row(inv, 'settings', 'env').providers.gemini.status, 'blocked');
-  assert.strictEqual(row(inv, 'output-style', 'mine').providers.copilot.status, 'blocked');
-  assert.strictEqual(row(inv, 'claude-md', 'CLAUDE.md').providers.codex.status, 'degraded');  // @import
-  assert.strictEqual(row(inv, 'claude-md', 'CLAUDE.local.md').providers.codex.status, 'blocked');
-  assert.strictEqual(row(inv, 'skill', 'ps').providers.codex.status, 'blocked');        // project skill
+  assert.strictEqual(row(inv, 'settings', 'model').providers.codex.status, 'degraded');   // claude model name not pinned
+  assert.strictEqual(row(inv, 'settings', 'env').providers.gemini.status, 'proxy');   // board injection + .env file
+  assert.strictEqual(row(inv, 'output-style', 'mine').providers.copilot.status, 'converted');   // selected style merged into mirror
+  assert.strictEqual(row(inv, 'claude-md', 'CLAUDE.md').providers.codex.status, 'degraded');  // @import other.md missing
+  assert.strictEqual(row(inv, 'claude-md', 'CLAUDE.local.md').providers.codex.status, 'converted');   // git-excluded mirror
+  assert.strictEqual(row(inv, 'skill', 'ps').providers.codex.status, 'converted');        // project skill synced
   assert.strictEqual(row(inv, 'skill', 'ps').providers.copilot.status, 'converted');
   const projHook = inv.rows.find((r) => r.kind === 'hook' && r.scope === '專案');
-  assert.strictEqual(projHook.providers.codex.status, 'blocked');
+  assert.strictEqual(projHook.providers.codex.status, 'converted');   // project hooks converted
   // every blocked/degraded row says why, for every provider in that state
   for (const r of inv.rows) for (const p of A.PROVIDERS) {
     const st = r.providers[p];

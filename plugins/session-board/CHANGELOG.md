@@ -2,6 +2,12 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.80.0] - 2026-12-19
+### Added
+- **資產轉換第 2 期：專案層與 settings 也跟著換家。** 以前只有個人層級轉得過去，專案的 agents／commands／skills／hooks 換家就沒了。現在專案資產轉到各家的專案目的地（Codex `.codex/`＋`.agents/skills`、Copilot `.github/`、Gemini `.gemini/`，專案 skills 三家都同步，裝在這個專案的 plugin 資產也納入），只寫目標那一家、只動看板標記的產物：手寫檔不覆寫（hooks.json／AGENTS.md／GEMINI.md 照舊切換時由 AI 自主整合），來源消失就清掉自己產的那份，別的資料夾的不碰。看板在專案裡產生的檔案一律寫進 `.git/info/exclude`（不改你的 `.gitignore`）：`git status` 不會出現、不會被 commit，要分享給團隊用 `git add -f`。
+- **CLAUDE.md 的 @import 展開、CLAUDE.local.md 安全併入。** 鏡像（個人＋專案＋子資料夾）裡的 @import 遞迴展開（最多四層，跟 Claude 一樣），循環引用和缺檔會在鏡像裡標明並進報告，憑證形狀的檔案（.env、金鑰）拒絕展開。CLAUDE.local.md 併進鏡像並標明來源，鏡像同時 git 排除，所以不會被 commit；如果鏡像檔已經被 git 追蹤，local 內容絕不寫進去，改由看板在送出第一則訊息時注入。
+- **settings 保守對映。** env：看板開對話時注入程序環境，三家都到；另外 Codex 寫進 config.toml 的 shell_environment_policy、Gemini 寫進 .gemini/.env（0600，專案的 git 排除），Copilot 沒有 env 設定檔、終端機自己開的不會有，清冊明說。Claude／Anthropic 自己的變數不複製過去，env 的值不進報告。permissions 的 deny／ask 轉成看板 guard hook 攔截（範圍看不到的整支工具擋下，寧可全擋不放寬），allow 不帶過去（對面照自己的規則，不會變寬），defaultMode plan 對 Codex 寫 read-only、其他放寬型預設不帶。model 是 Claude 型號名不釘過去（對映表第 4 期，介面先留），statusLine／enabledPlugins 等無對應的在清冊逐項明說。選用的 output style 內容併進說明檔一段並標來源。專案 hooks 的看板代行事件（Copilot 送出前、工具失敗、Codex 通知）也涵蓋專案層。格式照各家文件，還沒在真 CLI 上驗證過。
+
 ## [0.79.0] - 2026-12-18
 ### Added
 - **資產轉換第 1 期：對面做不到的，看板代行。** Copilot 的 UserPromptSubmit hook 以前轉過去只觀察、擋不住也注入不了；現在看板送出前先在看板端跑它——擋下就不送、原因顯示在對話裡，注入的上下文併進 prompt，排程、LINE、合作交接送的訊息都走同一條路。PostToolUseFailure 三家都沒有這個事件，現在看板從事件流看到工具失敗就代行觸發，注入併進下一則訊息；Codex 沒有 Notification 事件，一輪結束或出錯時看板代行。agent 的 tools／disallowedTools 限制以前不帶過去、範圍變寬，現在轉成看板 guard hook 在工具執行前攔截（對面 payload 要有 agent 名稱才認得出是哪個 agent，只涵蓋看板開的對話，清冊照實寫）。matcher 的工具名對映補齊三家寫法（MCP 的幾種寫法摺回同一形狀），跑到不認得的工具名會記進清冊，不再默默不觸發。清冊多一個紫色「看板代行」狀態。格式照各家文件，還沒在真 CLI 上驗證過。

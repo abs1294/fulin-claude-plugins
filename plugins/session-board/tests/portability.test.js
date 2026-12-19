@@ -823,3 +823,208 @@ test('mcp: hand-written same name kept, bad destination untouched, report unifie
   assert.strictEqual(read(bad), '{not json');
   assert.ok(r2.skipped.some((x) => x.includes('settings.json') && x.includes('原檔不動')));
 });
+
+// ---- phase 2 (2026-12-19): project assets, @imports, local, settings ----
+function projectFixture() {
+  const home = tmp(), proj = tmp();
+  mk(path.join(proj, '.claude', 'agents', 'pa.md'), '---\nname: pa\ndescription: 專案 agent\ntools: Read\n---\n做專案事。\n');
+  mk(path.join(proj, '.claude', 'commands', 'pc.md'), '---\ndescription: 專案 command\n---\n跑 $ARGUMENTS\n');
+  mk(path.join(proj, '.claude', 'skills', 'ps', 'SKILL.md'), '---\nname: ps\ndescription: 專案 skill\n---\n技能內容\n');
+  mk(path.join(proj, '.claude', 'skills', 'ps', 'extra.txt'), '附檔\n');
+  mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({
+    hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo proj-hook' }] }] },
+  }));
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n');
+  // project-scope plugin
+  const plug = path.join(home, 'projplug');
+  mk(path.join(plug, 'agents', 'plug-agent.md'), '---\nname: plug-agent\ndescription: plugin agent\n---\nplugin 做事。\n');
+  mk(path.join(plug, 'skills', 'plug-skill', 'SKILL.md'), '---\nname: plug-skill\ndescription: d\n---\nx\n');
+  mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'projplug@m': [{ scope: 'project', projectPath: proj, installPath: plug }] } }));
+  return { home, proj, plug };
+}
+
+test('phase2: project agents/commands/skills/hooks land per provider, only the target', () => {
+  const { home, proj } = projectFixture();
+  let r = P.syncPortability(home, proj, { provider: 'codex' });
+  assert.deepStrictEqual(r.errors, []);
+  assert.match(read(path.join(proj, '.codex', 'agents', 'pa.toml')), /name = "pa"/);
+  assert.match(read(path.join(proj, '.codex', 'agents', 'plug-agent.toml')), /plug-agent/, 'project plugin agent converted');
+  assert.match(read(path.join(proj, '.agents', 'skills', 'pc', 'SKILL.md')), /專案 command/);
+  assert.match(read(path.join(proj, '.agents', 'skills', 'ps', 'SKILL.md')), /技能內容/);
+  assert.strictEqual(read(path.join(proj, '.agents', 'skills', 'ps', 'extra.txt')), '附檔\n');
+  assert.match(read(path.join(proj, '.agents', 'skills', 'plug-skill', 'SKILL.md')), /plug-skill/);
+  const hooks = JSON.parse(read(path.join(proj, '.codex', 'hooks.json')));
+  assert.match(JSON.stringify(hooks), /hook-shim\.js/);
+  assert.ok(!fs.existsSync(path.join(proj, '.github')), 'copilot project files not written by a codex sync');
+  assert.ok(!fs.existsSync(path.join(proj, '.gemini')), 'gemini project files not written by a codex sync');
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'pa.toml')), 'project agent not made personal');
+
+  r = P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.match(read(path.join(proj, '.github', 'agents', 'pa.agent.md')), /專案 agent/);
+  assert.match(read(path.join(proj, '.github', 'prompts', 'pc.prompt.md')), /專案 command/);
+  assert.match(read(path.join(proj, '.github', 'skills', 'ps', 'SKILL.md')), /技能內容/);
+  assert.ok(fs.existsSync(path.join(proj, '.github', 'hooks', 'session-board-portability.json')));
+
+  r = P.syncPortability(home, proj, { provider: 'gemini' });
+  assert.match(read(path.join(proj, '.gemini', 'agents', 'pa.md')), /專案 agent/);
+  assert.match(read(path.join(proj, '.gemini', 'commands', 'pc.toml')), /專案 command/);
+  assert.match(read(path.join(proj, '.gemini', 'skills', 'ps', 'SKILL.md')), /技能內容/);
+  const gs = JSON.parse(read(path.join(proj, '.gemini', 'settings.json')));
+  assert.match(JSON.stringify(gs.hooks), /hook-shim\.js/);
+  // second runs are no-ops
+  assert.deepStrictEqual(P.syncPortability(home, proj, { provider: 'codex' }).synced, []);
+});
+
+test('phase2: hand-written project outputs kept; vanished sources swept, other folder untouched', () => {
+  const { home, proj } = projectFixture();
+  mk(path.join(proj, '.github', 'agents', 'pa.agent.md'), '我手寫的 agent');
+  mk(path.join(proj, '.agents', 'skills', 'ps', 'SKILL.md'), '我手寫的 skill');
+  const r = P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.strictEqual(read(path.join(proj, '.github', 'agents', 'pa.agent.md')), '我手寫的 agent');
+  assert.ok(r.skipped.some((s) => /pa\.agent\.md/.test(s)));
+  P.syncPortability(home, proj, { provider: 'codex' });
+  assert.strictEqual(read(path.join(proj, '.agents', 'skills', 'ps', 'SKILL.md')), '我手寫的 skill', 'hand-written skill folder kept');
+  assert.ok(fs.existsSync(path.join(proj, '.codex', 'agents', 'pa.toml')));
+  // source vanishes: marked copy swept by its own provider/folder sync
+  fs.rmSync(path.join(proj, '.claude', 'agents', 'pa.md'));
+  const other = tmp();
+  P.syncPortability(home, other, { provider: 'codex' });
+  assert.ok(fs.existsSync(path.join(proj, '.codex', 'agents', 'pa.toml')), 'another folder sync does not sweep it');
+  const gone = P.syncPortability(home, proj, { provider: 'codex' });
+  assert.ok(!fs.existsSync(path.join(proj, '.codex', 'agents', 'pa.toml')), 'swept when its folder syncs');
+  assert.ok(gone.removed.some((f) => f.endsWith('pa.toml')));
+  // project skill source vanishes
+  fs.rmSync(path.join(proj, '.claude', 'skills', 'ps'), { recursive: true });
+  P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.ok(!fs.existsSync(path.join(proj, '.github', 'skills', 'ps')), 'marked skill copy swept');
+  assert.strictEqual(read(path.join(proj, '.agents', 'skills', 'ps', 'SKILL.md')), '我手寫的 skill', 'hand-written still kept');
+});
+
+test('phase2: @import expands recursively; cycle, missing, sensitive refused and reported', () => {
+  const home = tmp(), proj = tmp();
+  mk(path.join(proj, 'docs', 'a.md'), 'A 內容\n@b.md\n');
+  mk(path.join(proj, 'docs', 'b.md'), 'B 內容\n@a.md\n');
+  mk(path.join(proj, 'CLAUDE.md'), '# 規則\n@docs/a.md\n@missing.md\n@.env\n```\n@docs/b.md\n```\n');
+  mk(path.join(proj, '.env'), 'SECRET=1\n');
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  const agents = read(path.join(proj, 'AGENTS.md'));
+  assert.match(agents, /A 內容/);
+  assert.match(agents, /B 內容/, 'nested import expanded');
+  assert.match(agents, /循環引用/, 'cycle marked, not a hang');
+  assert.match(agents, /檔案不存在/, 'missing marked');
+  assert.ok(!agents.includes('SECRET=1'), 'sensitive file not expanded');
+  assert.ok(r.degraded.some((s) => /循環/.test(s)) && r.degraded.some((s) => /不存在/.test(s)));
+  assert.ok(r.skipped.some((s) => /憑證/.test(s)));
+  // personal mirror expands too
+  mk(path.join(home, '.claude', 'extra.md'), '個人補充\n');
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '個人規則\n@extra.md\n');
+  P.syncPortability(home, '', { provider: 'codex' });
+  assert.match(read(path.join(home, '.codex', 'AGENTS.md')), /個人補充/);
+});
+
+test('phase2: CLAUDE.local.md merges into git-excluded mirror; git status stays clean', () => {
+  const home = tmp(), proj = tmp();
+  const git = (args) => spawnSync('git', ['-C', proj].concat(args), { encoding: 'utf8' });
+  if (git(['init', '-q']).status !== 0) return;   // no git on this machine: nothing to verify
+  git(['config', 'user.email', 't@example.com']); git(['config', 'user.name', 't']);
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n');
+  mk(path.join(proj, '.claude', 'agents', 'pa.md'), '---\nname: pa\ndescription: d\n---\nx\n');
+  mk(path.join(proj, '.claude', 'settings.local.json'), JSON.stringify({
+    env: { LOCAL_TOKEN: 'shh-secret' },
+    hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo local-hook' }] }] },
+  }));
+  git(['add', 'CLAUDE.md']); git(['commit', '-qm', 'init']);
+  mk(path.join(proj, 'CLAUDE.local.md'), '# 只有我\n本機密語\n');
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  assert.deepStrictEqual(r.errors, []);
+  const agents = read(path.join(proj, 'AGENTS.md'));
+  assert.match(agents, /專案規則/);
+  assert.match(agents, /只有你（CLAUDE\.local\.md/);
+  assert.match(agents, /本機密語/);
+  const status = git(['status', '--porcelain']).stdout;
+  assert.ok(!/AGENTS\.md|\.codex/.test(status), 'no board product in git status: ' + status);
+  assert.ok(!fs.existsSync(path.join(proj, '.gitignore')), '.gitignore not created/edited');
+  assert.match(read(path.join(proj, '.git', 'info', 'exclude')), /AGENTS\.md/);
+  // env secret: in the excluded config, never in the report
+  assert.ok(!JSON.stringify(r).includes('shh-secret'), 'secret not in report');
+  assert.match(read(path.join(proj, '.codex', 'config.toml')), /LOCAL_TOKEN/);
+});
+
+test('phase2: tracked mirror never receives local content; board injection instead', () => {
+  const home = tmp(), proj = tmp();
+  const git = (args) => spawnSync('git', ['-C', proj].concat(args), { encoding: 'utf8' });
+  if (git(['init', '-q']).status !== 0) return;
+  git(['config', 'user.email', 't@example.com']); git(['config', 'user.name', 't']);
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n');
+  mk(path.join(proj, 'AGENTS.md'), 'session-board-portability: generated\n舊鏡像\n');
+  git(['add', 'CLAUDE.md', 'AGENTS.md']); git(['commit', '-qm', 'init']);
+  mk(path.join(proj, 'CLAUDE.local.md'), '本機密語\n');
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  assert.ok(!read(path.join(proj, 'AGENTS.md')).includes('本機密語'), 'local content not in tracked file');
+  assert.match(P.localInjection(home, proj, 'codex'), /本機密語/);
+  assert.ok(r.degraded.some((s) => /已被 git 追蹤/.test(s)));
+  const st = fs.statSync(path.join(home, '.claude', 'session-board', 'portability', 'local',
+    fs.readdirSync(path.join(home, '.claude', 'session-board', 'portability', 'local'))[0]));
+  if (process.platform !== 'win32') assert.strictEqual(st.mode & 0o777, 0o600);
+});
+
+test('phase2: settings env/permissions/model/output-style map conservatively', () => {
+  const home = tmp(), proj = tmp();
+  mk(path.join(home, '.claude', 'output-styles', 'mine.md'), '---\nname: Mine\n---\n用我的口吻。\n');
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '個人規則\n');
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({
+    model: 'opus', outputStyle: 'Mine', statusLine: { type: 'command', command: 'x' },
+    env: { MY_TOKEN: 'sekrit-value', ANTHROPIC_API_KEY: 'nope', CLAUDE_CODE_X: '1' },
+    permissions: { allow: ['Bash(git *)'], deny: ['Bash(rm *)', 'Read(/etc/**)'], ask: ['WebFetch'], defaultMode: 'plan' },
+  }));
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  assert.deepStrictEqual(r.errors, []);
+  assert.ok(!JSON.stringify(r).includes('sekrit-value') && !JSON.stringify(r).includes('nope'), 'values never in report');
+  const cfg = read(path.join(home, '.codex', 'config.toml'));
+  assert.match(cfg, /\[shell_environment_policy\.set\][\s\S]*MY_TOKEN = "sekrit-value"/);
+  assert.ok(!cfg.includes('ANTHROPIC_API_KEY'), 'anthropic credential not copied');
+  assert.match(cfg, /^sandbox_mode = "read-only"$/m, 'plan defaultMode mapped, never wider');
+  assert.ok(!/^model =/m.test(cfg), 'claude model not pinned');
+  assert.ok(r.degraded.some((s) => /model/.test(s) && /opus/.test(s)));
+  assert.ok(r.degraded.some((s) => /statusLine/.test(s)));
+  assert.ok(r.degraded.some((s) => /allow/.test(s)), 'allow not carried, said');
+  assert.ok(r.proxy.some((s) => /deny/.test(s)), 'deny guard reported as proxy');
+  // guard hook carries deny/ask; shim blocks deny, unseen scope, and ask
+  const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const guardCmd = hooks.hooks.PreToolUse.map((g) => g.hooks[0].command).find((c) => c.includes('--guard'));
+  assert.ok(guardCmd, 'guard hook present');
+  const run = (payload) => spawnSync(guardCmd, { shell: true, input: JSON.stringify(payload), encoding: 'utf8' });
+  let out = run({ cwd: proj, tool_name: 'Bash', tool_input: { command: 'rm -rf x' } });
+  assert.match(out.stdout, /deny.*Bash\(rm \*\)|permissions\.deny/, 'deny blocks: ' + out.stdout);
+  out = run({ cwd: proj, tool_name: 'Bash', tool_input: { command: 'git status' } });
+  assert.strictEqual(out.stdout.trim(), '', 'allow-listed command not blocked by guard (allow itself not carried)');
+  out = run({ cwd: proj, tool_name: 'Read', tool_input: { file_path: '/tmp/x' } });
+  assert.match(out.stdout, /deny/, 'unseen path scope blocks whole tool, conservative');
+  out = run({ cwd: proj, tool_name: 'WebFetch', tool_input: { url: 'https://x' } });
+  assert.match(out.stdout, /ask/, 'ask blocks with reason instead of widening');
+  // output style merged into personal mirror with source
+  const agents = read(path.join(home, '.codex', 'AGENTS.md'));
+  assert.match(agents, /輸出風格（output style：Mine/);
+  assert.match(agents, /用我的口吻/);
+  // envFor: board injection values, anthropic/claude vars filtered
+  assert.deepStrictEqual(P.envFor(home, proj), { MY_TOKEN: 'sekrit-value' });
+  // gemini env file 0600; copilot env is proxy-only
+  P.syncPortability(home, proj, { provider: 'gemini' });
+  const envFile = path.join(home, '.gemini', '.env');
+  assert.match(read(envFile), /MY_TOKEN="sekrit-value"/);
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(envFile).mode & 0o777, 0o600);
+  const rc = P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.ok(rc.proxy.some((s) => /env/.test(s) && /Copilot 沒有 env/.test(s)));
+  // hand-written codex sandbox_mode / env table are never overwritten
+  const home2 = tmp();
+  mk(path.join(home2, '.codex', 'config.toml'), 'sandbox_mode = "workspace-write"\n\n[shell_environment_policy.set]\nA = "1"\n');
+  mk(path.join(home2, '.claude', 'settings.json'), JSON.stringify({
+    env: { B: '2' }, permissions: { defaultMode: 'plan' },
+  }));
+  const r2 = P.syncPortability(home2, '', { provider: 'codex' });
+  const cfg2 = read(path.join(home2, '.codex', 'config.toml'));
+  assert.match(cfg2, /workspace-write/, 'hand-written sandbox kept');
+  assert.ok(!cfg2.includes('B = "2"'), 'hand-written env table not duplicated');
+  assert.ok(r2.degraded.some((s) => /sandbox_mode/.test(s)) && r2.degraded.some((s) => /shell_environment_policy/.test(s)));
+});
