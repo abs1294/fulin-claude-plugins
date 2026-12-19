@@ -130,3 +130,32 @@ test('verify: a failing check is recorded as fail, cleanup still happens', async
   const inv = A.inventory(home, proj);
   assert.strictEqual(row(inv, 'mcp', 'pw').providers.gemini.status, 'converted');
 });
+
+// Phase 3 (2026-12-19): transcript hooks are proxy rows with the write-back
+// limit stated, plugin rows carry snapshot state, and a recorded
+// translation failure is its own degraded row.
+test('ledger phase 3: transcript proxy, snapshot note, translation failure row', () => {
+  const home = tmp();
+  const plug = path.join(home, 'plugT');
+  mk(path.join(plug, 'hooks', 'read.js'),
+    "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const p=JSON.parse(s);require('fs').readFileSync(p.transcript_path,'utf8');});\n");
+  mk(path.join(plug, 'hooks', 'hooks.json'), JSON.stringify({ hooks: {
+    Stop: [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/read.js"' }] }],
+  } }));
+  mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'plugT@m': [{ installPath: plug, scope: 'user' }] } }));
+  mk(path.join(home, '.claude', 'session-board', 'portability', 'transcript-errors.jsonl'),
+    JSON.stringify({ provider: 'gemini', src: '/x/session-1.json', why: '翻不出', at: '2026-12-19T00:00:00Z' }) + '\n');
+  const inv = A.inventory(home, '');
+  const hook = inv.rows.find((r) => r.kind === 'hook' && /Stop/.test(r.name));
+  assert.strictEqual(hook.providers.codex.status, 'proxy');
+  assert.ok(hook.providers.codex.reasons.some((s) => /翻譯副本/.test(s) && /寫回 transcript 不支援/.test(s)),
+    'proxy reason states the limit: ' + hook.providers.codex.reasons);
+  assert.ok(hook.providers.codex.notes.some((s) => /快照副本/.test(s)), 'snapshot note on the hook row');
+  const plugin = row(inv, 'plugin', 'plugT');
+  assert.ok(plugin.providers.codex.notes.some((s) => /整包快照/.test(s)), 'snapshot state on the plugin row: ' + plugin.providers.codex.notes);
+  const terr = inv.rows.find((r) => r.kind === 'transcript');
+  assert.ok(terr, 'translation failure is a row');
+  assert.strictEqual(terr.providers.gemini.status, 'degraded');
+  assert.strictEqual(terr.providers.codex.status, 'converted');
+});

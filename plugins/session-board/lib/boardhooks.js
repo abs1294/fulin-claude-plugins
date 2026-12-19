@@ -76,13 +76,31 @@ function parseAnswer(stdout, stderr, status) {
   return out;
 }
 
-function hookEnv(h, payload, provider) {
+// A plugin hook runs from the board's snapshot of the plugin (phase 3,
+// lib/portability.js), same as the converted native hooks: the source
+// plugin being deleted or renamed must not break the proxied run either.
+function snapshotRoot(homeDir, h, report) {
+  if (!h.plugin || !h.root) return h.root;
+  try { return P.snapshotPlugin(homeDir, h.label, h.root, report || { degraded: [] }); }
+  catch (e) { return h.root; }
+}
+function hookCommand(homeDir, h, report) {
+  const root = snapshotRoot(homeDir, h, report);
+  let command = P.resolveRoot(h.handler.command, root);
+  if (root !== h.root) {
+    command = command.split(h.root).join(root)
+      .split(h.root.split(path.sep).join('/')).join(root.split(path.sep).join('/'));
+  }
+  return { command, root };
+}
+function hookEnv(h, payload, provider, root) {
   const env = Object.assign({}, process.env, {
     CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR || payload.cwd || '',
     SESSION_BOARD_HOOK_PROVIDER: provider || '',
     SESSION_BOARD_HOOK_PROXY: '1',
   });
-  if (h.plugin && h.root && !env.CLAUDE_PLUGIN_ROOT) env.CLAUDE_PLUGIN_ROOT = h.root;
+  const effRoot = root || h.root;
+  if (h.plugin && effRoot && !env.CLAUDE_PLUGIN_ROOT) env.CLAUDE_PLUGIN_ROOT = effRoot;
   return env;
 }
 const timeoutOf = (h) => {
@@ -100,12 +118,12 @@ function runHooksSync(homeDir, event, payload, o = {}) {
   const out = { blocked: false, reason: '', contexts: [], systemMessages: [], errors: [], ran: 0 };
   for (const h of hooksFor(homeDir, event, payload.cwd || '')) {
     if (event !== 'UserPromptSubmit' && !matcherHit(h.matcher, subjectOf(event, payload))) continue;
-    const command = P.resolveRoot(h.handler.command, h.root);
+    const { command, root } = hookCommand(homeDir, h);
     let run;
     try {
       run = spawnSync(command, {
         shell: true, input: JSON.stringify(payload), encoding: 'utf8',
-        env: hookEnv(h, payload, o.provider), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
+        env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
         timeout: timeoutOf(h), maxBuffer: 16 * 1024 * 1024, windowsHide: true,
       });
     } catch (e) {
@@ -132,11 +150,11 @@ function runHooks(homeDir, event, payload, o = {}) {
   const jobs = hooksFor(homeDir, event, payload.cwd || '')
     .filter((h) => matcherHit(h.matcher, subjectOf(event, payload)))
     .map((h) => new Promise((resolve) => {
-      const command = P.resolveRoot(h.handler.command, h.root);
+      const { command, root } = hookCommand(homeDir, h);
       let p;
       try {
         p = spawn(command, {
-          shell: true, env: hookEnv(h, payload, o.provider),
+          shell: true, env: hookEnv(h, payload, o.provider, root),
           cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
           windowsHide: true,
         });

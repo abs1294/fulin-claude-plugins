@@ -87,11 +87,22 @@
 //
 // What cannot cross natively, said plainly and recorded in the manifest's
 // skipped / degraded lists rather than silently dropped: Claude model names
-// (opus etc. mean nothing to the other providers, so no model is pinned),
-// non-command hook handlers (prompt/agent/http), and hooks that read
-// transcript_path - the shim passes through whatever path the provider gives,
-// but the transcript FORMAT is the provider's own, so a hook parsing Claude
-// transcript lines will not find what it expects (flagged by a static scan).
+// (opus etc. mean nothing to the other providers, so no model is pinned) and
+// non-command hook handlers (prompt/agent/http).
+// Phase 3 (2026-12-19): hooks that read transcript_path (flagged by a static
+// scan) get a Claude-shaped copy instead of the provider's own format - the
+// shim rewrites transcript_path to a translation in the state folder
+// (lib/transcript.js, emitted beside the shim): a board conversation's copy
+// is generated live from the board's message log, a terminal session's is
+// translated from that provider's transcript file by a defensive parser,
+// and a file that yields nothing falls back to the original path and is
+// recorded for the ledger. The copy is read-only for hooks: writing back
+// into transcript_path is not supported, said in the ledger. Plugin scripts
+// a converted hook/skill/agent/command references are snapshotted whole
+// into the state folder (fingerprinted, versioned, size-capped) and the
+// references rewritten to the snapshot, so deleting or renaming the source
+// plugin does not break the converted side; over the cap, or a hand-written
+// folder in the way, the original path stays and the report says why.
 // Phase 1 board proxy (2026-12-18): what a provider cannot do itself, the
 // board does around the turn it launches - Copilot UserPromptSubmit hooks run
 // in the board before the prompt is sent (Copilot's own event ignores hook
@@ -488,8 +499,9 @@ function hookSources(homeDir, cwd = '', scope = 'personal') {
   }
   return out;
 }
-// A hook whose script reads the transcript: wired anyway, but flagged - the
-// shim can pass a path through, not translate the transcript format inside.
+// A hook whose script reads the transcript (static scan): the shim rewrites
+// transcript_path to a Claude-shaped translation for exactly these hooks
+// (phase 3, lib/transcript.js), so the flag travels in the shim command.
 function readsTranscript(command) {
   const files = String(command).match(/"([^"]+\.(?:js|sh|py))"|'([^']+\.(?:js|sh|py))'|(\S+\.(?:js|sh|py))/g) || [];
   for (const raw of files) {
@@ -498,8 +510,157 @@ function readsTranscript(command) {
   }
   return false;
 }
+// ---- plugin scripts snapshot (phase 3, 2026-12-19) ----
+// A converted hook/skill/agent/command referencing ${CLAUDE_PLUGIN_ROOT}
+// used to resolve to the plugin's install folder: deleting, renaming or
+// updating that plugin broke (or silently changed) the converted side. Now
+// the whole plugin folder is copied into the portability state folder,
+// versioned by fingerprint (relative path + size + mtime of every file, the
+// skills sync's rule), and references point at the copy - relative
+// references between scripts keep working because the package travels
+// whole. Source unchanged, snapshot reused; source changed, a new version
+// folder is copied and the previous one kept (a terminal session may still
+// hold the old hook definition), older ones swept. Only marked snapshot
+// folders are ever removed; a hand-written folder at the destination is
+// left alone and the original path stays. Over the size/file cap there is
+// no snapshot - the original path stays and the report names the size, so
+// the limit is a stated degradation, not a silent one. Links are never
+// followed (lstat, as everywhere here) and .git is not copied. Snapshot
+// files keep their execute bits but lose group/other access: a plugin may
+// carry config a hook reads, and the copy is the board's, not shared.
+const SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024;
+const SNAPSHOT_MAX_FILES = 5000;
+const SNAPSHOT_KEEP = 2;   // versions per plugin root
+function pluginSnapshotInfo(root) {
+  const entries = [];
+  let bytes = 0, files = 0, links = 0, overCap = false;
+  const walk = (dir, rel) => {
+    let names = []; try { names = fs.readdirSync(dir).sort(); } catch (e) { return; }
+    for (const n of names) {
+      if (n === '.git') continue;
+      const f = path.join(dir, n), r = rel ? rel + '/' + n : n;
+      let st; try { st = fs.lstatSync(f); } catch (e) { continue; }
+      if (st.isDirectory()) walk(f, r);
+      else if (st.isFile()) {
+        files++; bytes += st.size;
+        entries.push(r + ':' + st.size + ':' + Math.round(st.mtimeMs));
+        if (bytes > SNAPSHOT_MAX_BYTES || files > SNAPSHOT_MAX_FILES) overCap = true;
+      } else links++;
+      if (overCap) return;
+    }
+  };
+  walk(root, '');
+  const fp = crypto.createHash('sha1').update(String(root) + '\n' + entries.join('\n')).digest('hex');
+  return { root, fp, bytes, files, links, overCap };
+}
+const snapshotDirFor = (homeDir, plugin, fp) => path.join(statePaths(homeDir).stateDir, 'plugin-snapshots',
+  (NAME_RE.test(String(plugin || '')) ? String(plugin) : 'plugin') + '-' + fp.slice(0, 12));
+const snapshotMark = (dir) => {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, '.' + MARK + '.json'), 'utf8')); } catch (e) { return null; }
+};
+function copySnapshotTree(src, dst) {
+  fs.mkdirSync(dst, { recursive: true, mode: 0o700 });
+  for (const n of fs.readdirSync(src)) {
+    if (n === '.git') continue;
+    const s = path.join(src, n), d = path.join(dst, n), st = fs.lstatSync(s);
+    if (st.isDirectory()) copySnapshotTree(s, d);
+    else if (st.isFile()) {
+      fs.copyFileSync(s, d);
+      try { fs.chmodSync(d, st.mode & 0o700); } catch (e) {}
+    }   // links skipped, never followed
+  }
+}
+function sweepSnapshots(homeDir, root, keepDir) {
+  const base = path.join(statePaths(homeDir).stateDir, 'plugin-snapshots');
+  let names = []; try { names = fs.readdirSync(base); } catch (e) { return; }
+  const mine = [];
+  for (const n of names) {
+    const dir = path.join(base, n);
+    const mark = snapshotMark(dir);
+    if (!mark || mark.root !== root) continue;   // only our marked copies of THIS root
+    let mtimeMs = 0; try { mtimeMs = fs.statSync(dir).mtimeMs; } catch (e) {}
+    mine.push({ dir, at: String(mark.at || ''), mtimeMs });
+  }
+  mine.sort((a, b) => (b.at + b.mtimeMs).localeCompare(a.at + a.mtimeMs));
+  mine.forEach((x, i) => {
+    if (i >= SNAPSHOT_KEEP && x.dir !== keepDir) { try { fs.rmSync(x.dir, { recursive: true, force: true }); } catch (e) {} }
+  });
+}
+// -> the snapshot folder, or the original root when no snapshot could be
+// made (over cap / hand-written folder in the way / copy failed - each
+// reported, never thrown into a conversation).
+function snapshotPlugin(homeDir, plugin, root, report) {
+  if (!root) return root;
+  // One walk per plugin per sync, however many hooks/skills reference it.
+  const memo = report ? (report._snapshotMemo = report._snapshotMemo || new Map()) : null;
+  if (memo && memo.has(root)) return memo.get(root);
+  const done = (dir) => { if (memo) memo.set(root, dir); return dir; };
+  const label = 'plugin ' + (plugin || path.basename(root));
+  try {
+    const info = pluginSnapshotInfo(root);
+    if (!info.files) return done(root);
+    if (info.overCap) {
+      if (report) report.degraded.push(label + '：整個 plugin 超過快照上限（' + Math.round(info.bytes / 1024 / 1024) + ' MB／' + info.files
+        + ' 個檔，上限 ' + Math.round(SNAPSHOT_MAX_BYTES / 1024 / 1024) + ' MB／' + SNAPSHOT_MAX_FILES + ' 個檔），scripts 不快照、引用原地檔案，來源刪掉或改名後轉過去的 hook／skill 就會失效');
+      return done(root);
+    }
+    const dir = snapshotDirFor(homeDir, plugin, info.fp);
+    const mark = snapshotMark(dir);
+    if (mark && mark.root === root && mark.fingerprint === info.fp) {
+      if (report && !(report.snapshots || []).some((x) => x.dir === dir)) {
+        (report.snapshots = report.snapshots || []).push({ plugin: plugin || '', root, dir, fingerprint: info.fp, bytes: info.bytes, files: info.files });
+      }
+      return done(dir);
+    }
+    if (fs.existsSync(dir)) {
+      if (report) report.degraded.push(label + '：快照目的地 ' + dir + ' 已存在且不是看板的快照（手寫檔不覆寫），scripts 引用原地檔案');
+      return done(root);
+    }
+    const base = path.dirname(dir);
+    fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+    const tmp = dir + '.' + MARK + '.tmp-' + process.pid + '-' + crypto.randomBytes(4).toString('hex');
+    try {
+      copySnapshotTree(root, tmp);
+      fs.writeFileSync(path.join(tmp, '.' + MARK + '.json'),
+        JSON.stringify({ plugin: plugin || '', root, fingerprint: info.fp, bytes: info.bytes, files: info.files, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
+      fs.renameSync(tmp, dir);   // whole or not at all: a half-copied package must never be pointed at
+    } catch (e) {
+      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (x) {}
+      const raced = snapshotMark(dir);   // another sync copied the same version first
+      if (!(raced && raced.root === root && raced.fingerprint === info.fp)) throw e;
+    }
+    if (info.links && report) report.degraded.push(label + '：快照不跟連結，' + info.links + ' 個連結沒有複製過去，靠連結讀檔的 script 在副本裡會找不到');
+    if (report && !(report.snapshots || []).some((x) => x.dir === dir)) {
+      (report.snapshots = report.snapshots || []).push({ plugin: plugin || '', root, dir, fingerprint: info.fp, bytes: info.bytes, files: info.files });
+    }
+    sweepSnapshots(homeDir, root, dir);
+    return done(dir);
+  } catch (e) {
+    if (report) report.degraded.push(label + '：scripts 快照失敗（' + String((e && e.message) || e).slice(0, 120) + '），引用原地檔案');
+    return done(root);
+  }
+}
+// Dry view for the ledger: would a snapshot exist, and is it over the cap?
+function snapshotInfo(homeDir, plugin, root) {
+  try {
+    const info = pluginSnapshotInfo(root);
+    const dir = snapshotDirFor(homeDir, plugin, info.fp);
+    const mark = snapshotMark(dir);
+    return Object.assign({}, info, { dir, present: !!(mark && mark.root === root && mark.fingerprint === info.fp) });
+  } catch (e) { return null; }
+}
+// The root a converted agent/command/skill body should resolve
+// ${CLAUDE_PLUGIN_ROOT} to: the snapshot, when the source is a plugin and
+// the text actually references it. Personal assets (root ~/.claude) are
+// never snapshotted - that folder holds far more than scripts.
+function effectiveRoot(homeDir, src, text, report) {
+  if (!src || !src.plugin || !src.root) return src ? src.root : '';
+  if (!String(text || '').includes('CLAUDE_PLUGIN_ROOT') && !String(text || '').includes(src.root)) return src.root;
+  return snapshotPlugin(homeDir, src.plugin, src.root, report);
+}
+
 const b64 = (s) => Buffer.from(String(s), 'utf8').toString('base64');
-function shimCommand(shimFile, provider, event, matcher, command, root, guard) {
+function shimCommand(shimFile, provider, event, matcher, command, root, guard, transcript) {
   // The original command and matcher travel base64: quoting a shell command
   // inside a shell command is exactly where Windows paths break (2026-12-11).
   // No host-side matcher is emitted - tool names differ per provider, so the
@@ -511,6 +672,7 @@ function shimCommand(shimFile, provider, event, matcher, command, root, guard) {
   return 'node "' + shimFile + '" --provider ' + provider + ' --event ' + event
     + ' --matcher ' + (b64(matcher || '') || '-') + ' --root ' + (b64(root || '') || '-')
     + (guard ? ' --guard ' + b64(JSON.stringify(guard)) : '')
+    + (transcript ? ' --transcript 1' : '')
     + ' --command ' + (b64(command || '') || '-');
 }
 function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
@@ -527,11 +689,21 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
       report.skipped.push(label + '：handler 型態「' + (h.handler.type || '?') + '」不是 command，跳過（prompt/agent/http 型態不轉）');
       continue;
     }
-    const command = resolveRoot(h.handler.command, h.root);
-    const key = h.event + '|' + h.matcher + '|' + command;
+    const original = resolveRoot(h.handler.command, h.root);
+    const key = h.event + '|' + h.matcher + '|' + original;
     if (seen.has(key)) continue;   // the same hook listed twice runs once
     seen.add(key);
-    if (readsTranscript(command)) report.degraded.push(label + '：腳本讀 transcript——shim 只傳路徑，transcript 格式是各 provider 自己的，解析 Claude 格式的部分不會照常運作');
+    // Plugin scripts snapshot (phase 3): references and CLAUDE_PLUGIN_ROOT
+    // point at the board's copy, so the source plugin can be deleted,
+    // renamed or updated without breaking the converted hook.
+    const effRoot = h.plugin ? snapshotPlugin(homeDir, h.label, h.root, report) : h.root;
+    let command = resolveRoot(h.handler.command, effRoot);
+    if (effRoot !== h.root) {
+      command = command.split(h.root).join(effRoot)
+        .split(h.root.split(path.sep).join('/')).join(effRoot.split(path.sep).join('/'));
+    }
+    const readsT = readsTranscript(original);
+    if (readsT) (report.proxy = report.proxy || []).push(label + '：腳本讀 transcript——shim 把 transcript_path 改指向 Claude 格式的翻譯副本（看板對話由看板 log 即時產生，終端機 session 翻譯該家的 transcript 檔，翻不出來退回原路徑並記進清冊）；副本是唯讀視圖，hook 寫回 transcript 不支援');
     const timeout = Number.isFinite(h.handler.timeout) && h.handler.timeout > 0 ? Math.round(h.handler.timeout) : undefined;
     // Board-proxied events (2026-12-18): not converted natively, or they
     // would run twice (Copilot UPS) / never (PostToolUseFailure, Codex
@@ -544,19 +716,19 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     // Codex sync saying a hook was skipped for Copilot is noise about a
     // provider nobody is switching to.
     if (wantCodex && map.codex) {
-      (codex[map.codex] = codex[map.codex] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'codex', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeout } : {}) }] });
+      (codex[map.codex] = codex[map.codex] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'codex', h.event, h.matcher, command, h.plugin ? effRoot : '', null, readsT), ...(timeout ? { timeout } : {}) }] });
     } else if (wantCodex && h.event === 'Notification') (report.proxy = report.proxy || []).push(label + '：Codex 沒有 Notification 事件，一輪結束或出錯時看板在看板端代行觸發');
     else if (wantCodex) report.skipped.push(label + '：Codex 沒有對應事件' + (wantCopilot ? '，只接 Copilot' : ''));
     if (wantCopilot && h.event === 'UserPromptSubmit') {
       (report.proxy = report.proxy || []).push(label + '：Copilot 的 userPromptSubmitted 不處理 hook 輸出，看板送出前在看板端代行（阻擋就不送、注入併進 prompt），不轉原生免得跑兩次');
     } else if (wantCopilot && map.copilot) {
-      (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeoutSec: timeout } : {}) });
+      (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', h.event, h.matcher, command, h.plugin ? effRoot : '', null, readsT), ...(timeout ? { timeoutSec: timeout } : {}) });
     } else if (wantCopilot) report.skipped.push(label + '：Copilot 沒有對應事件' + (wantCodex ? '，只接 Codex' : ''));
     if (wantGemini && map.gemini) {
       // Gemini's timeout is milliseconds where Claude's is seconds (its docs,
       // unverified on a real CLI): converted, not copied, or a 30s hook would
       // be cut at 30ms.
-      (gemini[map.gemini] = gemini[map.gemini] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'gemini', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeout: timeout * 1000 } : {}) }] });
+      (gemini[map.gemini] = gemini[map.gemini] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'gemini', h.event, h.matcher, command, h.plugin ? effRoot : '', null, readsT), ...(timeout ? { timeout: timeout * 1000 } : {}) }] });
     } else if (wantGemini) report.skipped.push(label + '：Gemini 沒有對應事件，跳過');
   }
   // The agent tool guard (2026-12-18): one board PreToolUse hook carrying
@@ -664,6 +836,41 @@ process.stdin.on('end', () => {
     ['model', 'model'], ['agent_transcript_path', 'agentTranscriptPath']]) {
     const v = pick(snake, camel);
     if (v !== undefined) payload[snake] = v;
+  }
+  // Transcript translation (phase 3, 2026-12-19): only for hooks whose
+  // script reads the transcript (--transcript, set by the static scan).
+  // A board conversation's copy is generated live from the board's log and
+  // named by SESSION_BOARD_TRANSCRIPT; a terminal session's provider
+  // transcript is translated here by the module emitted beside this shim.
+  // Any failure keeps the original path and records it for the ledger -
+  // the hook still runs, it just sees the provider's own format.
+  if (args.transcript) {
+    const fs1 = require('fs'), path1 = require('path');
+    const stateDir = path1.dirname(process.argv[1]);
+    const recordFail = (src, why) => {
+      try {
+        const ef = path1.join(stateDir, 'transcript-errors.jsonl');
+        try { if (fs1.statSync(ef).size > 1024 * 1024) return; } catch (e) {}
+        fs1.appendFileSync(ef, JSON.stringify({ provider, event, src: String(src || ''), why: String(why || '').slice(0, 160), at: new Date().toISOString() }) + '\\n');
+      } catch (e) {}
+    };
+    let T = null;
+    try { T = require(path1.join(stateDir, 'transcript-translate.js')); } catch (e) {}
+    const translate = (src, useBoard) => {
+      if (useBoard && process.env.SESSION_BOARD_TRANSCRIPT && fs1.existsSync(process.env.SESSION_BOARD_TRANSCRIPT)) {
+        return process.env.SESSION_BOARD_TRANSCRIPT;
+      }
+      if (!src) return src;
+      if (!T) { recordFail(src, '翻譯模組不在'); return src; }
+      try {
+        const r = T.translateFile({ provider, srcPath: src, stateDir, sessionId: payload.session_id, cwd: payload.cwd, toolMap: TOOL, claudeTools: CLAUDE_TOOLS });
+        if (r && r.path) return r.path;
+        recordFail(src, '翻不出 Claude 格式（格式不認得或沒有訊息）');
+      } catch (e) { recordFail(src, String((e && e.message) || e)); }
+      return src;
+    };
+    payload.transcript_path = translate(payload.transcript_path, true);
+    if (payload.agent_transcript_path) payload.agent_transcript_path = translate(String(payload.agent_transcript_path), false);
   }
   // Matcher filtering lives here, not in the host config: the host matches on
   // ITS tool names, the matcher was written against Claude's.
@@ -824,8 +1031,15 @@ const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
 // outputs, and losing it would re-integrate or orphan them.
 const statePaths = (homeDir) => {
   const stateDir = path.join(homeDir, '.claude', 'session-board', 'portability');
-  return { stateDir, manifestFile: path.join(stateDir, 'manifest.json'), shimFile: path.join(stateDir, 'hook-shim.js') };
+  return { stateDir, manifestFile: path.join(stateDir, 'manifest.json'), shimFile: path.join(stateDir, 'hook-shim.js'),
+    transcriptFile: path.join(stateDir, 'transcript-translate.js') };
 };
+// The transcript translator, emitted beside the shim so the shim can require
+// it inside a provider process (phase 3). Read from this package's own lib;
+// if it is somehow absent the shim falls back to the original transcript
+// path and records it - a missing translator must not break hooks.
+let TRANSCRIPT_SOURCE = '';
+try { TRANSCRIPT_SOURCE = fs.readFileSync(path.join(__dirname, 'transcript.js'), 'utf8'); } catch (e) {}
 const legacyStateDir = (homeDir) => path.join(homeDir, '.session-board', 'portability');
 function migrateState(homeDir) {
   const { stateDir } = statePaths(homeDir);
@@ -1856,8 +2070,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const wantGemini = provider === 'gemini';
   const hooksOn = o.hooks !== false;
   migrateState(homeDir);
-  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], proxy: [], errors: [], conflicts: [], provider, hooksOff: !hooksOn, mcp: { converted: [], native: [] } };
-  const { manifestFile, shimFile } = statePaths(homeDir);
+  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], proxy: [], errors: [], conflicts: [], snapshots: [], provider, hooksOff: !hooksOn, mcp: { converted: [], native: [] } };
+  const { manifestFile, shimFile, transcriptFile } = statePaths(homeDir);
   let prev = { outputs: {} };
   try { prev = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) || prev; } catch (e) {}
   const merges = (prev && prev.merges) || {};
@@ -1981,17 +2195,19 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // agents
     for (const s of claimNames(mdSources(homeDir, 'agents', report), report, 'agent')) {
       let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
-      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'agents', s.outName + '.agent.md'), toCopilotAgent(s, text, report), s.file, 'home', 'copilot');
-      if (wantCodex) emit(path.join(homeDir, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(s, text, report), s.file, 'home', 'codex');
-      if (wantGemini) emit(path.join(homeDir, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(s, text, report), s.file, 'home', 'gemini');
+      const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'agents', s.outName + '.agent.md'), toCopilotAgent(src, text, report), s.file, 'home', 'copilot');
+      if (wantCodex) emit(path.join(homeDir, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(src, text, report), s.file, 'home', 'codex');
+      if (wantGemini) emit(path.join(homeDir, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(src, text, report), s.file, 'home', 'gemini');
     }
     // commands
     for (const s of claimNames(mdSources(homeDir, 'commands', report), report, 'command')) {
       let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
+      const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
       // A different mark file than the skills sync's, so that sync never
       // removes a command-skill it does not know about (2026-12-11).
       const skillDir = path.join(homeDir, '.agents', 'skills', s.outName);
-      emit(path.join(skillDir, 'SKILL.md'), toCodexCommandSkill(s, text, report), s.file);
+      emit(path.join(skillDir, 'SKILL.md'), toCodexCommandSkill(src, text, report), s.file);
       if (planned[path.join(skillDir, 'SKILL.md')]) {
         // Written only when it changes: syncing runs before every turn, and a mark
         // rewritten each time is churn the fingerprint rule exists to avoid.
@@ -2001,8 +2217,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
           if (!mark || mark.from !== s.file) fs.writeFileSync(markFile, JSON.stringify({ from: s.file, at: new Date().toISOString() }) + '\n');
         } catch (e) {}
       }
-      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(s, text, report), s.file, 'home', 'copilot');
-      if (wantGemini) emit(path.join(homeDir, '.gemini', 'commands', s.outName + '.toml'), toGeminiCommand(s, text, report), s.file, 'home', 'gemini');
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(src, text, report), s.file, 'home', 'copilot');
+      if (wantGemini) emit(path.join(homeDir, '.gemini', 'commands', s.outName + '.toml'), toGeminiCommand(src, text, report), s.file, 'home', 'gemini');
     }
     // hooks + shim
     // The shim is emitted even with hooks off: a hand-written or integrated
@@ -2011,6 +2227,10 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // lets the orphan sweep below remove the generated copy, which is what
     // "off" has to mean, while hand-written/merged files stay (2026-12-12).
     emit(shimFile, SHIM_SOURCE, 'lib/portability.js');
+    // The transcript translator beside it (phase 3): the shim requires it
+    // to rewrite transcript_path; emitted even with hooks off, like the shim.
+    if (TRANSCRIPT_SOURCE) emit(transcriptFile, TRANSCRIPT_SOURCE, 'lib/transcript.js');
+    else report.degraded.push('transcript 翻譯模組讀不到，讀 transcript 的 hook 會拿到該家原格式');
     if (hooksOn) {
       const hooks = convertHooks(homeDir, shimFile, report, provider);
       if (wantCodex) emit(path.join(homeDir, '.codex', 'hooks.json'),
@@ -2032,20 +2252,22 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     if (cwd) {
       for (const s of claimNames(projectMdSources(homeDir, cwd, 'agents', report), report, '專案 agent')) {
         let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
-        if (wantCopilot) emit(path.join(cwd, '.github', 'agents', s.outName + '.agent.md'), toCopilotAgent(s, text, report), s.file, 'project', 'copilot');
-        if (wantCodex) emit(path.join(cwd, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(s, text, report), s.file, 'project', 'codex');
-        if (wantGemini) emit(path.join(cwd, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(s, text, report), s.file, 'project', 'gemini');
+        const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
+        if (wantCopilot) emit(path.join(cwd, '.github', 'agents', s.outName + '.agent.md'), toCopilotAgent(src, text, report), s.file, 'project', 'copilot');
+        if (wantCodex) emit(path.join(cwd, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(src, text, report), s.file, 'project', 'codex');
+        if (wantGemini) emit(path.join(cwd, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(src, text, report), s.file, 'project', 'gemini');
       }
       const projSkills = projectSkillSources(homeDir, cwd);
       const projSkillNames = new Set(projSkills.map((x) => x.name));
       for (const s of claimNames(projectMdSources(homeDir, cwd, 'commands', report), report, '專案 command')) {
         let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
+        const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
         if (wantCodex) {
           if (projSkillNames.has(s.outName)) {
             report.skipped.push('專案 command ' + s.outName + ' → Codex：專案 skill 已占用 .agents/skills/' + s.outName + '，command 版跳過（Copilot/Gemini 的 prompt/command 照轉）');
           } else {
             const skillDir = path.join(cwd, '.agents', 'skills', s.outName);
-            emit(path.join(skillDir, 'SKILL.md'), toCodexCommandSkill(s, text, report), s.file, 'project', 'codex');
+            emit(path.join(skillDir, 'SKILL.md'), toCodexCommandSkill(src, text, report), s.file, 'project', 'codex');
             if (planned[path.join(skillDir, 'SKILL.md')]) {
               try {
                 const markFile = path.join(skillDir, SKILL_MARK);
@@ -2055,8 +2277,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
             }
           }
         }
-        if (wantCopilot) emit(path.join(cwd, '.github', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(s, text, report), s.file, 'project', 'copilot');
-        if (wantGemini) emit(path.join(cwd, '.gemini', 'commands', s.outName + '.toml'), toGeminiCommand(s, text, report), s.file, 'project', 'gemini');
+        if (wantCopilot) emit(path.join(cwd, '.github', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(src, text, report), s.file, 'project', 'copilot');
+        if (wantGemini) emit(path.join(cwd, '.gemini', 'commands', s.outName + '.toml'), toGeminiCommand(src, text, report), s.file, 'project', 'gemini');
       }
       // project skills to all three (Copilot also reads .claude/skills
       // natively, but the explicit copy is the one the board can keep in
@@ -2081,11 +2303,11 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
             let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
             if (fs.existsSync(dst) && !mark) { report.skipped.push(dst + '：已存在且不是同步產物（手寫 skill 不覆寫），跳過'); delete plannedDirs[dst]; kept.add(dst); continue; }
             if (mark && mark.from !== sk.dir) { report.skipped.push(dst + '：是另一份 skill 的同步產物（' + mark.from + '），不覆寫，跳過'); delete plannedDirs[dst]; kept.add(dst); continue; }
-            const fp = skillDirFingerprint(sk.dir, sk.root);
+            const fp = skillDirFingerprint(sk.dir, sk.plugin ? snapshotPlugin(homeDir, sk.plugin, sk.root, report) : sk.root);
             if (mark && mark.fingerprint === fp) { report.unchanged.push(dst); excludePrivate(dst); continue; }
             const tmpDir = dst + '.' + MARK + '.tmp';
             fs.rmSync(tmpDir, { recursive: true, force: true });
-            copySkillDir(sk.dir, tmpDir, sk.root);
+            copySkillDir(sk.dir, tmpDir, sk.plugin ? snapshotPlugin(homeDir, sk.plugin, sk.root, report) : sk.root);
             fs.writeFileSync(path.join(tmpDir, SKILL_MARK), JSON.stringify({ from: sk.dir, fingerprint: fp, at: new Date().toISOString() }) + '\n');
             if (mark) fs.rmSync(dst, { recursive: true, force: true });
             fs.mkdirSync(base, { recursive: true });
@@ -2331,11 +2553,18 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // report is one place for all three providers (2026-12-18).
       mcp: mcpOwnership, mcpReport: report.mcp,
       settings: settingsOwnership, dirs: Object.assign({}, retainedDirs, plannedDirs),
+      // Plugin scripts snapshots (phase 3): which copy each plugin root
+      // resolved to. Previous records ride along while their folder is
+      // still there (another provider's sync must not forget them).
+      snapshots: Object.assign({},
+        Object.fromEntries(Object.entries(prev.snapshots || {}).filter(([, v]) => v && v.dir && fs.existsSync(v.dir))),
+        Object.fromEntries((report.snapshots || []).map((x) => [x.root, x]))),
       skipped: report.skipped, degraded: report.degraded, errors: report.errors,
     }, null, 2) + '\n');
   } catch (e) {
     report.errors.push('portability：' + String((e && e.message) || e).slice(0, 160));
   }
+  delete report._snapshotMemo;
   return report;
 }
 
@@ -2434,7 +2663,9 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
   const cat = (k) => (a[k] || []).concat(b[k] || []);
   return { synced: cat('synced'), unchanged: cat('unchanged'), removed: cat('removed'),
     skipped: cat('skipped'), degraded: cat('degraded'), proxy: cat('proxy'), errors: cat('errors'),
-    conflicts: cat('conflicts'), provider: b.provider || o.provider || '', hooksOff: !!b.hooksOff,
+    conflicts: cat('conflicts'),
+    snapshots: [...new Map(cat('snapshots').map((x) => [x.dir, x])).values()],
+    provider: b.provider || o.provider || '', hooksOff: !!b.hooksOff,
     mcp: b.mcp || { converted: [], native: [] } };
 }
 
@@ -2445,4 +2676,5 @@ module.exports = {
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, agentRestrictions, resolveRoot,
   expandImports, envFor, localInjection, mapModel, MODEL_MAP, projectPluginRoots, projectMdSources, projectSkillSources,
   settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection,
+  snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,
 };

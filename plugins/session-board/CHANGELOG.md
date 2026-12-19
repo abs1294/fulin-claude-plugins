@@ -2,6 +2,11 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.81.0] - 2026-12-19
+### Added
+- **資產轉換第 3 期：讀 transcript 的 hook 在對面也讀得到 Claude 格式。** 以前轉過去的 hook 如果會讀 `transcript_path` 並解析 Claude 的 JSONL 形狀，到了 Codex／Copilot／Gemini 拿到的是該家自己的格式，解析不到東西。現在 shim 會把 `transcript_path` 改指向一份 Claude 格式的翻譯副本：看板開的對話由看板自己的訊息 log 即時產生（user／assistant／tool_use／tool_result 形狀照 Claude 的，更新到最後完成的一項）；你在終端機自己開的對面 session，看板沒有 log，就翻譯該家的 transcript 檔（三家格式防禦解析，認不得的段落跳過）。翻不出來就退回原路徑、hook 照跑，並在資產清冊多一列明說哪一家的哪個檔翻不出來，不默默失效。副本是唯讀視圖：hook 寫回 transcript 不支援，清冊照實寫。副本放在看板 portability 目錄、權限 0600，數量／總體積／保留期限都有上限、舊的自動清，不會無限長。三家 transcript 格式照已知形狀防禦解析，還沒在真 CLI 上驗證過。
+- **plugin scripts 整包快照，來源刪掉照跑。** 以前轉過去的 hook／skill／agent／command 引用 plugin scripts 是指向 plugin 安裝資料夾的絕對路徑，plugin 一刪、一改名、一更新，對面就壞或默默換版。現在被引用的 plugin 整包複製到看板 portability 目錄（指紋版本化、來源更新才換新版副本、只留最近兩版），引用和 `CLAUDE_PLUGIN_ROOT` 都改指向副本，scripts 之間的相對引用整包帶過去；驗收方式就是把來源 plugin 刪掉或改名後副本 hook 照跑。整個 plugin 超過快照上限（32 MB／5000 個檔）就不快照、引用原地檔案並在報告和清冊明說體積；目的地有手寫檔不覆寫；連結不跟。個人 `~/.claude` 永遠不快照。
+
 ## [0.80.0] - 2026-12-19
 ### Added
 - **資產轉換第 2 期：專案層與 settings 也跟著換家。** 以前只有個人層級轉得過去，專案的 agents／commands／skills／hooks 換家就沒了。現在專案資產轉到各家的專案目的地（Codex `.codex/`＋`.agents/skills`、Copilot `.github/`、Gemini `.gemini/`，專案 skills 三家都同步，裝在這個專案的 plugin 資產也納入），只寫目標那一家、只動看板標記的產物：手寫檔不覆寫（hooks.json／AGENTS.md／GEMINI.md 照舊切換時由 AI 自主整合），來源消失就清掉自己產的那份，別的資料夾的不碰。看板在專案裡產生的檔案一律寫進 `.git/info/exclude`（不改你的 `.gitignore`）：`git status` 不會出現、不會被 commit，要分享給團隊用 `git add -f`。
