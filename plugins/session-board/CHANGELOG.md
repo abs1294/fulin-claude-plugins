@@ -2,6 +2,10 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.84.0] - 2026-12-19
+### Added
+- **資產轉換漏項補齊：plugin 的 LSP／monitors／workflows／bin／themes／channels／settings／userConfig，加上 keybindings、.worktreeinclude、statusLine 腳本、plugin 資料目錄、settings.local.json，全部進清冊，能轉的轉、不能的看板代行、物理限制紅字明說。** LSP：Copilot 有原生 LSP client，寫進 `~/.copilot/lsp-config.json`（專案的 `.github/lsp.json`），只動看板寫的那幾條、手寫同名不覆寫；Codex／Gemini 沒有 LSP client，看板用 MCP 橋接代行（diagnostics／definition／references／hover／document_symbols 五個工具，橋是那家的子程序、結束就結束；Claude 編輯後自動注入診斷沒有對應，要它自己呼叫）。monitors 和 channels 三家都沒有，看板在看板開的對話期間代跑，輸出／推播併進下一則訊息，終端機自己開的對面不會跑，清冊明說。workflows 轉成 skill 帶著腳本（對面沒有 workflow 執行環境，照腳本用 subagent 逐步執行）。plugin 的 `bin/` 看板開對話時把快照的 bin 加進 PATH。themes：Gemini 轉成 extension theme（對不上的顏色欄位逐項明說），Codex／Copilot 只有內建 theme 名稱、沒有自訂 theme 檔，紅字明說。plugin settings.json 的 agent／subagentStatusLine 對面沒有對應，明說（agent 本身有轉）。userConfig 非敏感值代入轉過去的 MCP／LSP 設定（值不進報告和清冊），敏感值在系統憑證庫、看板不讀也不轉交，紅字明說。plugin 資料目錄兩邊共用同一份原地資料（不複製，複製了狀態就分叉）。keybindings 三家都是固定快捷鍵、.worktreeinclude 對面建 worktree 不讀、statusLine 腳本對面沒有自訂狀態列指令，都是物理限制紅字明說。settings.local.json 的 hooks／env／permissions／model 照轉，衍生產物只進 git 排除目的地。格式照各家文件，還沒在真 CLI 上驗證過。
+
 ## [0.83.0] - 2026-12-19
 ### Added
 - **memory 也跟著換家（資產轉換漏掉的一類，補上）。** 以前 skills／agents／commands／hooks／MCP／settings 都轉，Claude 記住的事沒帶過去。現在 auto memory（`~/.claude/projects/<專案>/memory/` 的 MEMORY.md 索引＋主題筆記）、`.claude/rules/`（個人＋專案，含巢狀）、agent 專屬 memory（`agent-memory/<agent>/`）都轉：auto memory 和 rules 併進對面的說明檔鏡像一段並標來源（Codex 的 AGENTS.md、Copilot 的 copilot-instructions、Gemini 的 GEMINI.md），agent memory 併進那個 agent 的本體、範圍不放大。auto memory 是私人筆記，只進 git 排除的鏡像；鏡像已被 git 追蹤時改看板送出第一則訊息時注入，絕不被 commit。說明檔有總量上限（Codex 的 AGENTS.md 32 KiB），memory 段有 24 KB 預算，超出的檔逐名明說、不默默丟。rules 的 `paths:` 條件對面沒有對應，轉過去變成永遠載入，清冊標降級。`autoMemoryEnabled: false` 或自訂 `autoMemoryDirectory` 照設定讀。

@@ -458,6 +458,8 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   };
   addStyles(path.join(claudeDir, 'output-styles'), '個人');
   if (cwd) addStyles(path.join(cwd, '.claude', 'output-styles'), '專案');
+  { const roots = P.partsRoots ? P.partsRoots(homeDir, cwd) : { personalAll: [], project: [] };
+    for (const r of (roots.personalAll || []).concat(roots.project || [])) addStyles(path.join(r.root, 'output-styles'), 'plugin ' + r.plugin); }
 
   // CLAUDE.md family
   const addClaudeMd = (file, scope, blockedWhy) => {
@@ -555,6 +557,159 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       block(row, 'Copilot Memory 存在 GitHub 雲端（repo 事實＋個人偏好，會過期），沒有本機檔、也沒有看板能呼叫的匯出介面，帶不回 Claude（物理限制）；Claude 的 memory 併進 copilot-instructions 鏡像那方向是通的', ['copilot']);
       note(row, '這列是 Copilot 的回寫限制', ['codex', 'gemini']);
       rows.push(row);
+    }
+  }
+
+  // Plugin parts + personal/project leftovers (2026-12-19): LSP, monitors,
+  // workflows, bin/, themes, channels, plugin settings.json, userConfig,
+  // plugin data folders, keybindings, .worktreeinclude, the statusLine
+  // script. Every one a row; red is a physical limit with its reason.
+  {
+    const parts = P.partsCollect(homeDir, cwd);
+    const scopeWord = (s) => (s === 'personal' ? '個人' : '專案');
+    for (const pl of parts.plugins) {
+      const sc = scopeWord(pl.scope);
+      for (const l of pl.lsp) {
+        const row = makeRow('lsp', pl.plugin + ':' + l.name, l.file, sc);
+        if (l.bad || !l.command) block(row, 'LSP 設定讀不懂或沒有 command，轉不過去');
+        else {
+          note(row, '寫進 ~/.copilot/lsp-config.json（專案的寫 .github/lsp.json），Copilot 原生 LSP client 直接用；language server 本體要在 PATH 上', ['copilot']);
+          proxy(row, '這家沒有 LSP client，看板用 MCP 橋接代行：diagnostics/definition/references/hover/document_symbols 五個工具；Claude 編輯後自動注入診斷沒有對應，要它自己呼叫', ['codex', 'gemini']);
+        }
+        rows.push(row);
+      }
+      for (const m of pl.hereOff ? [] : pl.monitors) {
+        const row = makeRow('monitor', pl.plugin + ':' + m.name, m.file, sc);
+        if (m.bad) block(row, 'monitor 設定讀不懂，轉不過去');
+        else if (m.when && !['always', 'session-start', 'sessionStart'].includes(m.when)) degrade(row, '觸發條件是 ' + m.when + '，看板代行只跑常駐型，這條不代跑（不拿掉條件變常駐）');
+        else proxy(row, '三家都沒有 monitor，看板在看板開的對話期間代跑，輸出併進下一則訊息；在終端機自己開的對面不會跑');
+        rows.push(row);
+      }
+      for (const wf of pl.workflows) {
+        const row = makeRow('workflow', pl.plugin + ':' + wf.name, wf.file, sc);
+        degrade(row, '轉成 skill 帶著腳本；這家沒有 workflow 執行環境（agent()/parallel()/pipeline() 那套，物理限制），照腳本用 subagent 逐步執行，結構化回傳要自己檢查');
+        rows.push(row);
+      }
+      for (const b of pl.hereOff ? [] : pl.bins) {
+        const row = makeRow('bin', pl.plugin + ':' + b.name, b.file, sc);
+        if (!b.executable) degrade(row, '這個 bin 檔沒有執行權限，進 PATH 也執行不了');
+        else proxy(row, '看板開對話時把 plugin 快照的 bin/ 加進整個 provider 程序的 PATH（排在系統 PATH 前面，CLI 自己起的子程序也會先吃到同名檔，比 Claude 只影響 Bash 工具更廣）；在終端機自己開的對面沒有這個 PATH；Windows 上沒有 .exe/.cmd/.bat 副檔名的檔案進 PATH 也執行不了');
+        rows.push(row);
+      }
+      for (const t of pl.themes) {
+        const row = makeRow('theme', pl.plugin + ':' + t.name, t.file, sc);
+        if (t.bad) block(row, 'theme 檔讀不懂，轉不過去');
+        else {
+          block(row, '這家只有內建 theme 名稱、沒有自訂 theme 檔（物理限制），顏色不帶過去', ['codex', 'copilot']);
+          const g = P.PluginParts.geminiTheme(t);
+          if (g) { note(row, '轉成 Gemini extension theme（session-board-themes）' + (g.dropped ? '，' + g.dropped + ' 個顏色欄位沒有對應沒帶' : ''), ['gemini']); if (g.dropped) degrade(row, g.dropped + ' 個顏色欄位沒有對應', ['gemini']); }
+          else block(row, '顏色欄位沒有一個對得上 Gemini 的 theme 格式，不轉', ['gemini']);
+        }
+        rows.push(row);
+      }
+      for (const c of pl.hereOff ? [] : pl.channels) {
+        const row = makeRow('channel', pl.plugin + ':' + c.name, c.file, sc);
+        let entry = null;
+        for (const f of [path.join(pl.root, '.claude-plugin', 'plugin.json'), path.join(pl.root, '.mcp.json')]) {
+          try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if ((j.mcpServers || {})[c.server]) entry = j.mcpServers[c.server]; } catch (e) {}
+        }
+        let chanOn = false;
+        try { const st = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8'));
+          chanOn = st.channelsEnabled === true || (Array.isArray(st.allowedChannelPlugins) && st.allowedChannelPlugins.some((x) => x === pl.id || (!String(x).includes('@') && x === pl.plugin))); } catch (e) {}
+        if (!entry) block(row, 'channel server「' + c.server + '」找不到，不代跑');
+        else if (entry.disabled) block(row, 'channel server 在 Claude 是停用的，不代跑（停用的不復活）');
+        else if (!entry.command) block(row, 'channel server 不是 stdio 型（http/ws），看板代跑不了，推播不會進來');
+        else if (!chanOn) block(row, 'Claude channel 是逐次啟用的（--channels），看板不自動代跑；settings.json 開 channelsEnabled 或 allowedChannelPlugins 列入才代跑');
+        else proxy(row, '三家都沒有 channel，看板代跑它的 MCP server（同一資料夾只跑一份，不同時註冊給對面，免得雙跑搶 port），推播併進下一則訊息；只涵蓋看板開的對話，channel 的回覆工具因此在對面不可用');
+        if (c.userConfig.length) degrade(row, 'channel 自己的 userConfig（' + c.userConfig.join('、') + '）敏感值看板不讀，推播 server 可能起不來');
+        rows.push(row);
+      }
+      if (pl.pluginSettings) {
+        const row = makeRow('plugin-settings', pl.plugin + '/settings.json', pl.pluginSettings.file, sc);
+        if (pl.pluginSettings.bad) block(row, 'plugin settings.json 讀不懂，轉不過去');
+        else {
+          const o = pl.pluginSettings.obj;
+          if (o.agent) degrade(row, 'agent「' + o.agent + '」：對面沒有「plugin 指定主 agent」（物理限制），那個 agent 本身有轉過去，要用時自己派');
+          if (o.subagentStatusLine) block(row, 'subagentStatusLine 對面沒有對應狀態列（物理限制），不帶過去');
+          for (const k of Object.keys(o)) if (!['agent', 'subagentStatusLine'].includes(k)) degrade(row, k + '：plugin settings 文件只列 agent/subagentStatusLine，這個鍵不帶過去');
+          if (!Object.keys(o).length) note(row, '是空的');
+        }
+        rows.push(row);
+      }
+      for (const u of pl.userConfig) {
+        const row = makeRow('user-config', pl.plugin + ':' + u.key, path.join(pl.root, '.claude-plugin', 'plugin.json'), sc);
+        if (u.sensitive) block(row, '敏感值存在系統憑證庫，看板不讀也不轉交（物理限制）；用到它的 MCP/LSP/hook 在對面可能起不來，要在對面自己填');
+        else if (u.hasValue || u.fromDefault) proxy(row, '值' + (u.fromDefault ? '（預設值）' : '') + '代入轉過去的 MCP/LSP 設定（值不進清冊）；shell 型 hook 的 ${user_config.*} Claude 自己也拒絕代入');
+        else degrade(row, '還沒填也沒有預設值，用到它的設定在對面可能起不來');
+        rows.push(row);
+      }
+      if (pl.dataDir) {
+        const row = makeRow('plugin-data', pl.plugin + ' 資料目錄', pl.dataDir, sc);
+        proxy(row, '轉過去的 hook/MCP 指向同一份原地資料目錄，狀態兩邊共用；不複製（複製了兩邊狀態就分叉）。CLAUDE_PLUGIN_DATA 變數本身不注入對面程序');
+        rows.push(row);
+      }
+    }
+    for (const sk of parts.skipped || []) {
+      const row = makeRow('plugin-part', sk.name, sk.file, scopeWord(sk.scope || 'personal'));
+      block(row, sk.why);
+      rows.push(row);
+    }
+    for (const pl of parts.plugins) for (const sk of pl.skipped || []) {
+      const row = makeRow('plugin-part', pl.plugin + ' ' + sk.name, sk.file, scopeWord(pl.scope));
+      block(row, sk.why);
+      rows.push(row);
+    }
+    for (const wf of parts.workflows) {
+      const row = makeRow('workflow', wf.name, wf.file, scopeWord(wf.scope));
+      degrade(row, '轉成 skill 帶著腳本；這家沒有 workflow 執行環境（物理限制），照腳本用 subagent 逐步執行');
+      rows.push(row);
+    }
+    for (const t of parts.themes) {
+      const row = makeRow('theme', t.name, t.file, scopeWord(t.scope));
+      if (t.bad) block(row, 'theme 檔讀不懂，轉不過去');
+      else {
+        block(row, '這家只有內建 theme 名稱（物理限制），顏色不帶過去', ['codex', 'copilot']);
+        const g = P.PluginParts.geminiTheme(t);
+        if (g) note(row, '轉成 Gemini extension theme' + (g.dropped ? '，' + g.dropped + ' 個顏色欄位沒帶' : ''), ['gemini']);
+        else block(row, '顏色欄位對不上 Gemini theme 格式，不轉', ['gemini']);
+      }
+      rows.push(row);
+    }
+    // keybindings / .worktreeinclude / statusLine script / settings.local
+    const kb = path.join(claudeDir, 'keybindings.json');
+    if (isFile(kb)) {
+      const row = makeRow('keybindings', 'keybindings.json', kb, '個人');
+      block(row, '三家的快捷鍵都是固定的、沒有自訂 keybindings 檔（物理限制），不帶過去；看板自己的快捷鍵也不受它影響');
+      rows.push(row);
+    }
+    const wtFile = cwd ? [path.join(cwd, '.worktreeinclude'),
+      ...((P.gitInfo(cwd) || {}).top ? [path.join(P.gitInfo(cwd).top, '.worktreeinclude')] : [])].find((f) => isFile(f)) : '';
+    if (wtFile) {
+      const row = makeRow('worktreeinclude', '.worktreeinclude', wtFile, '專案');
+      block(row, '這是 Claude 建 worktree 時複製 gitignored 檔的清單；對面建 worktree 不讀它、看板也不建 worktree（物理限制），不帶過去');
+      rows.push(row);
+    }
+    if (cwd && isFile(path.join(cwd, '.claude', 'settings.local.json'))) {
+      const row = makeRow('settings', 'settings.local.json（檔案本身）', path.join(cwd, '.claude', 'settings.local.json'), '專案本機');
+      proxy(row, '裡面的 hooks/env/permissions/model 逐項另列並照轉；衍生產物只進 git 排除的目的地或看板注入，不會被 commit');
+      rows.push(row);
+    }
+    {
+      const seenScripts = new Set();
+      for (const f of [path.join(claudeDir, 'settings.json'), ...(cwd ? [path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')] : [])]) {
+        const j = readJson(f);
+        const sl = j.obj && j.obj.statusLine;
+        const cmd = sl && typeof sl === 'object' ? String(sl.command || '') : '';
+        if (!cmd) continue;
+        const m = /"([^"]+\.(?:js|sh|py))"|'([^']+\.(?:js|sh|py))'|(\S+\.(?:js|sh|py))/.exec(cmd);
+        let script = m ? (m[1] || m[2] || m[3]) : '(指令型 statusLine)';
+        if (script.startsWith('~/')) script = path.join(homeDir, script.slice(2));
+        if (seenScripts.has(script)) continue;
+        seenScripts.add(script);
+        const row = makeRow('statusline-script', path.basename(script), script, cwd && path.resolve(f).startsWith(path.resolve(cwd) + path.sep) ? '專案' : '個人');
+        block(row, 'statusLine 腳本本身：對面沒有自訂狀態列指令的設定（物理限制，Codex/Copilot 只有內建欄位開關），腳本不帶過去');
+        rows.push(row);
+      }
     }
   }
 
