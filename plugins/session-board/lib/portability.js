@@ -85,6 +85,12 @@
 //               <cwd>/.gemini/settings.json for project scope; see the MCP
 //               section below for all three providers.
 //
+// Memory (2026-12-19, lib/memory.js): auto memory, .claude/rules and
+// agent-memory ride in the mirrors / agent bodies (budgeted, private parts
+// git-excluded or board-injected, paths:-conditioned rules become always-on
+// and are said); what Codex/Gemini learned harvests back into Claude auto
+// memory once per change, hand edits protected; Copilot Memory is cloud-only
+// and cannot come back - a physical limit on its ledger row.
 // Phase 4 (2026-12-19, the last phase): prompt/agent/http hook handlers cross
 // through the shim (lib/hookhandlers.js - the target CLI judges headless for
 // prompt/agent, costing its tokens and switchable off; http is POSTed by the
@@ -135,6 +141,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const HookHandlers = require('./hookhandlers');   // prompt/agent/http handlers (phase 4)
+const Memory = require('./memory');   // Claude memory/rules/agent-memory conversion + round trip (2026-12-19)
 
 const MARK = 'session-board-portability';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -401,7 +408,7 @@ function toCopilotAgent(src, text, report, o) {
   return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(fields.description || src.outName)
     + (model ? '\nmodel: ' + yamlStr(model) : '') + '\n---\n'
     + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
-    + agentBody(fields, body, src.root) + '\n';
+    + agentBody(fields, body, src.root) + (src.memoryText || '') + '\n';
 }
 function toCodexAgent(src, text, report, o) {
   const { fields, body } = parseFrontmatter(text);
@@ -411,7 +418,7 @@ function toCodexAgent(src, text, report, o) {
     + 'name = ' + JSON.stringify(src.outName) + '\n'
     + 'description = ' + JSON.stringify(String(fields.description || src.outName)) + '\n'
     + (model ? 'model = ' + JSON.stringify(model) + '\n' : '')
-    + 'developer_instructions = ' + JSON.stringify(agentBody(fields, body, src.root)) + '\n';
+    + 'developer_instructions = ' + JSON.stringify(agentBody(fields, body, src.root) + (src.memoryText || '')) + '\n';
 }
 function commandBody(body, root, argWord) {
   return resolveRoot(body, root).trim()
@@ -443,7 +450,7 @@ function toGeminiAgent(src, text, report, o) {
   return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(fields.description || src.outName)
     + (model ? '\nmodel: ' + yamlStr(model) : '') + '\n---\n'
     + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
-    + agentBody(fields, body, src.root) + '\n';
+    + agentBody(fields, body, src.root) + (src.memoryText || '') + '\n';
 }
 function toGeminiCommand(src, text, report, o) {
   const { fields, body } = parseFrontmatter(text);
@@ -2654,6 +2661,14 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const kept = new Set();   // dests left alone this run (hand-written): the orphan sweep must not take them either
   const ours = isOurs;
   const gi = cwd ? gitInfo(cwd) : null;
+  // Memory (2026-12-19): harvest what the target provider learned back into
+  // Claude first, so this same sync carries the merged memory across.
+  const memHarvest = Object.assign({}, prev.memoryHarvest || {});
+  if (provider && cwd) {
+    const rec = Memory.harvest(homeDir, cwd, gi && gi.top, provider, memHarvest[provider], report);
+    if (rec) memHarvest[provider] = rec; else delete memHarvest[provider];
+  }
+  const mem = Memory.collect(homeDir, cwd, gi && gi.top);
   const excludePrivate = (file) => gitExclude(gi, file);
   const writeAtomic = (dest, content) => {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -2770,7 +2785,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // agents
     for (const s of claimNames(mdSources(homeDir, 'agents', report), report, 'agent')) {
       let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
-      const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
+      const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report), memoryText: Memory.agentSection(mem, s.name, '個人', report) });
       if (wantCopilot) emit(path.join(homeDir, '.copilot', 'agents', s.outName + '.agent.md'), toCopilotAgent(src, text, report, convOpts), s.file, 'home', 'copilot');
       if (wantCodex) emit(path.join(homeDir, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(src, text, report, convOpts), s.file, 'home', 'codex');
       if (wantGemini) emit(path.join(homeDir, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(src, text, report, convOpts), s.file, 'home', 'gemini');
@@ -2845,7 +2860,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     if (cwd) {
       for (const s of claimNames(projectMdSources(homeDir, cwd, 'agents', report), report, '專案 agent')) {
         let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
-        const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
+        const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report), memoryText: Memory.agentSection(mem, s.name, '專案', report) });
         if (wantCopilot) emit(path.join(cwd, '.github', 'agents', s.outName + '.agent.md'), toCopilotAgent(src, text, report, convOpts), s.file, 'project', 'copilot');
         if (wantCodex) emit(path.join(cwd, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(src, text, report, convOpts), s.file, 'project', 'codex');
         if (wantGemini) emit(path.join(cwd, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(src, text, report, convOpts), s.file, 'project', 'gemini');
@@ -2983,11 +2998,25 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // never receives it - the board injects it at send time instead.
     const personal = path.join(homeDir, '.claude', 'CLAUDE.md');
     try {
-      const text = fs.readFileSync(personal, 'utf8');
-      const body = expandImports(text, personal, homeDir, cwd, report) + styleSection(homeDir, cwd, 'personal', report);
+      let text = ''; try { text = fs.readFileSync(personal, 'utf8'); } catch (e) {}
+      // Personal rules ride in the personal mirror (2026-12-19) even when
+      // there is no personal CLAUDE.md - rules are memory too.
+      const body = (text ? expandImports(text, personal, homeDir, cwd, report) : '')
+        + styleSection(homeDir, cwd, 'personal', report)
+        + Memory.rulesSection(mem.personalRules, report, '個人 rules');
+      if (!body.trim()) throw new Error('nothing');
       if (wantCodex) emit(path.join(homeDir, '.codex', 'AGENTS.md'), toAgentsMd(personal, body), personal, 'home', 'codex');
       if (wantCopilot) emit(path.join(homeDir, '.copilot', 'copilot-instructions.md'), toAgentsMd(personal, body), personal, 'home', 'copilot');
-      if (wantGemini) emit(path.join(homeDir, '.gemini', 'GEMINI.md'), toAgentsMd(personal, body), personal, 'home', 'gemini');
+      if (wantGemini) {
+        // Gemini writes its own saved facts into this same file (Added
+        // Memories): the mirror rewrite must carry that section over, or
+        // syncing would erase what Gemini learned (self-review 2026-12-19).
+        let kept = '';
+        try { kept = Memory.extractSection(fs.readFileSync(path.join(homeDir, '.gemini', 'GEMINI.md'), 'utf8'), 'Gemini Added Memories'); } catch (e) {}
+        emit(path.join(homeDir, '.gemini', 'GEMINI.md'),
+          toAgentsMd(personal, body + (kept && !body.includes(kept) ? '\n\n## Gemini Added Memories\n\n' + kept + '\n' : '')),
+          personal, 'home', 'gemini');
+      }
     } catch (e) {}
     if (cwd) {
       const mirrors = [...(wantCodex || wantCopilot ? [['AGENTS.md', 'shared']] : []), ...(wantGemini ? [['GEMINI.md', 'gemini']] : [])];
@@ -2999,19 +3028,24 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       let localText = '';
       try { localText = fs.readFileSync(localFile, 'utf8'); } catch (e) {}
       const style = styleSection(homeDir, cwd, 'project', report);
-      if (srcFile || localText) {
+      const projRules = Memory.rulesSection(mem.projectRules, report, '專案 rules');
+      if (projRules && wantCopilot) report.degraded.push('專案 rules：Copilot 本來就自己讀 .claude/rules，鏡像裡又有一份，內容會重複載入（AGENTS.md 是 Codex／Copilot 共用檔，分不開）');
+      const autoMem = Memory.autoSection(mem, report);
+      if (srcFile || localText || projRules || autoMem) {
         const base = srcFile ? expandImports(srcText, srcFile, homeDir, cwd, report) : '';
-        const localSection = localText
+        // Private content: CLAUDE.local.md and auto memory (machine-local
+        // personal notes) - same rule, never into a committable mirror.
+        const localSection = (localText
           ? '\n\n## 只有你（CLAUDE.local.md，來源 ' + localFile + '；不進 git）\n\n'
             + expandImports(localText, localFile, homeDir, cwd, report).trim() + '\n'
-          : '';
+          : '') + autoMem;
         for (const [name, tag] of mirrors) {
           const dest = path.join(cwd, name);
-          let content = base + style;
+          let content = base + style + projRules;
           if (localSection) {
             if (excludePrivate(dest)) {
               content += localSection;
-              if (gi) report.degraded.push('CLAUDE.local.md 已併進 ' + dest + ' 並寫入 .git/info/exclude（不會被 commit；.gitignore 沒有被改）');
+              if (gi) report.degraded.push('CLAUDE.local.md／auto memory 已併進 ' + dest + ' 並寫入 .git/info/exclude（不會被 commit；.gitignore 沒有被改）');
             } else {
               // Tracked mirror: private content stays out of it entirely.
               const providers = name === 'GEMINI.md' ? ['gemini'] : ['codex', 'copilot'].filter((x) => x === 'codex' ? wantCodex : wantCopilot);
@@ -3025,7 +3059,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
                   try { fs.chmodSync(inj, 0o600); } catch (e) {}
                 } catch (e) { report.errors.push(inj + '：' + String((e && e.message) || e).slice(0, 120)); }
               }
-              report.degraded.push(dest + ' 已被 git 追蹤，CLAUDE.local.md 的內容不寫進去（會被 commit）；看板開對話送出第一則訊息時注入');
+              report.degraded.push(dest + ' 已被 git 追蹤，CLAUDE.local.md／auto memory 的內容不寫進去（會被 commit）；看板開對話送出第一則訊息時注入');
             }
           }
           if (!localSection) {
@@ -3033,7 +3067,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
               try { fs.rmSync(localInjectionFile(homeDir, cwd, prov), { force: true }); } catch (e) {}
             }
           }
-          emit(dest, toAgentsMd(srcFile || localFile, content), srcFile || localFile, 'project', tag);
+          emit(dest, toAgentsMd(srcFile || localFile, content), srcFile || (localText ? localFile : (mem.autoDir || path.join(cwd, '.claude', 'rules'))), 'project', tag);
         }
       } else {
         // Source gone: this folder's marked mirror is stale instructions.
@@ -3167,7 +3201,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // by content hash) and the last run's converted/native list, so the
       // report is one place for all three providers (2026-12-18).
       mcp: mcpOwnership, mcpReport: report.mcp,
-      settings: settingsOwnership, dirs: Object.assign({}, retainedDirs, plannedDirs),
+      settings: settingsOwnership, memoryHarvest: memHarvest, dirs: Object.assign({}, retainedDirs, plannedDirs),
       // Plugin scripts snapshots (phase 3): which copy each plugin root
       // resolved to. Previous records ride along while their folder is
       // still there (another provider's sync must not forget them).
@@ -3297,5 +3331,5 @@ module.exports = {
   expandImports, envFor, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
   projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,
   settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection,
-  snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,
+  Memory, snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,
 };

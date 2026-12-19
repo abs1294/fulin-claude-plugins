@@ -501,6 +501,63 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
   }
 
+  // memory (2026-12-19): auto memory, rules, agent memory - the category
+  // the first four phases missed. Rides in the mirrors (budgeted, private
+  // parts git-excluded or board-injected); round trip per provider stated.
+  {
+    const mem = P.Memory.collect(homeDir, cwd, cwd ? (P.gitInfo(cwd) || {}).top : '');
+    const mirrorNote = (row) => {
+      note(row, '併進 AGENTS.md 鏡像一段（Codex 自己的 memories 是 opt-in 背景生成、寫入格式非公開介面，所以走每次都載入的 AGENTS.md；總量上限 32 KiB，memory 段有預算，超出的檔名會明說）', ['codex']);
+      note(row, '併進 copilot-instructions 鏡像一段（Copilot Memory 本身是 GitHub 雲端儲存、沒有本機檔可寫，物理限制）', ['copilot']);
+      note(row, '併進 GEMINI.md 鏡像一段（GEMINI.md 階層就是 Gemini 的 memory）', ['gemini']);
+    };
+    if (mem.autoDisabled) {
+      const row = makeRow('memory', 'auto memory（已關閉）', path.join(claudeDir, 'settings.json'), '專案');
+      block(row, 'settings 的 autoMemoryEnabled 是 false，Claude 自己也不讀寫 auto memory，沒有東西可帶');
+      rows.push(row);
+    }
+    for (const f of mem.autoFiles) {
+      const row = makeRow('memory', path.basename(f.file), f.file, '專案');
+      mirrorNote(row);
+      note(row, '私人筆記：只進 git 排除的鏡像，鏡像已被追蹤時改看板送出第一則訊息時注入，不會被 commit');
+      rows.push(row);
+    }
+    for (const [files, scope, label] of [[mem.personalRules, '個人', '個人 rules'], [mem.projectRules, '專案', '專案 rules']]) {
+      for (const f of files) {
+        const row = makeRow('memory', f.rel, f.file, scope);
+        mirrorNote(row);
+        if (/^---[\s\S]*?^paths\s*:/m.test(readText(f.file))) degrade(row, 'paths 條件對面沒有對應，轉過去變成永遠載入（範圍變寬）');
+        rows.push(row);
+      }
+    }
+    for (const a of mem.agentMemory) {
+      for (const f of a.files) {
+        const row = makeRow('memory', a.agent + '/' + f.rel, f.file, a.scope);
+        note(row, '併進轉過去的 agent 本體，範圍維持只有這個 agent');
+        rows.push(row);
+      }
+    }
+    // Round trip rows: what each provider learned, back into Claude.
+    const rt = [
+      ['codex', 'Codex memories（~/.codex/memories）', '同步 Codex 時把它的 MEMORY.md／memory_summary.md 帶回 Claude auto memory（from-codex.md＋索引一行，指紋去重、手寫不覆寫）；memories 預設關閉、背景生成，沒開就沒有東西可帶回'],
+      ['gemini', 'Gemini Added Memories', '同步 Gemini 時把 GEMINI.md 的 Gemini Added Memories 段與私人專案 memory 帶回 Claude auto memory（from-gemini.md＋索引一行）；私人專案資料夾對不回專案時明說不帶'],
+    ];
+    for (const [prov, name, why] of rt) {
+      const row = makeRow('memory', name, prov === 'codex' ? path.join(homeDir, '.codex', 'memories') : path.join(homeDir, '.gemini', 'GEMINI.md'), '回寫');
+      for (const p of PROVIDERS) {
+        if (p === prov) proxy(row, why, [p]);
+        else note(row, '這列是 ' + WORD[prov] + ' 的回寫', [p]);
+      }
+      rows.push(row);
+    }
+    {
+      const row = makeRow('memory', 'Copilot Memory（雲端）', 'github.com/settings/copilot/memory', '回寫');
+      block(row, 'Copilot Memory 存在 GitHub 雲端（repo 事實＋個人偏好，會過期），沒有本機檔、也沒有看板能呼叫的匯出介面，帶不回 Claude（物理限制）；Claude 的 memory 併進 copilot-instructions 鏡像那方向是通的', ['copilot']);
+      note(row, '這列是 Copilot 的回寫限制', ['codex', 'gemini']);
+      rows.push(row);
+    }
+  }
+
   // transcript translation failures the shim recorded (phase 3): the hook
   // ran with the provider's own format instead of the Claude-shaped copy.
   {

@@ -2,6 +2,11 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.83.0] - 2026-12-19
+### Added
+- **memory 也跟著換家（資產轉換漏掉的一類，補上）。** 以前 skills／agents／commands／hooks／MCP／settings 都轉，Claude 記住的事沒帶過去。現在 auto memory（`~/.claude/projects/<專案>/memory/` 的 MEMORY.md 索引＋主題筆記）、`.claude/rules/`（個人＋專案，含巢狀）、agent 專屬 memory（`agent-memory/<agent>/`）都轉：auto memory 和 rules 併進對面的說明檔鏡像一段並標來源（Codex 的 AGENTS.md、Copilot 的 copilot-instructions、Gemini 的 GEMINI.md），agent memory 併進那個 agent 的本體、範圍不放大。auto memory 是私人筆記，只進 git 排除的鏡像；鏡像已被 git 追蹤時改看板送出第一則訊息時注入，絕不被 commit。說明檔有總量上限（Codex 的 AGENTS.md 32 KiB），memory 段有 24 KB 預算，超出的檔逐名明說、不默默丟。rules 的 `paths:` 條件對面沒有對應，轉過去變成永遠載入，清冊標降級。`autoMemoryEnabled: false` 或自訂 `autoMemoryDirectory` 照設定讀。
+- **對面新學到的 memory 帶回 Claude。** 同步 Codex 時把它的 memories（`~/.codex/memories/`，預設關閉、背景生成）帶回 Claude auto memory；同步 Gemini 時把 GEMINI.md 的「Gemini Added Memories」段和私人專案 memory 帶回。帶回的寫成 `from-codex.md`／`from-gemini.md` 主題檔加索引一行，指紋去重（沒變不重寫）、手寫改過就不覆寫並明說，看板自己產生的鏡像段不會被誤帶回來造成回音。Copilot Memory 存在 GitHub 雲端、沒有本機檔也沒有能呼叫的匯出，帶不回來是物理限制，清冊紅字明說（Claude → Copilot 那方向經鏡像是通的）。清冊多「Memory」類別逐檔登記，每列寫明三家各怎麼處理。
+
 ## [0.82.0] - 2026-12-19
 ### Added
 - **資產轉換第 4 期（最後一期）：prompt／agent／http 型 hook 也轉得過去。** 以前只有 command 型 hook 轉，prompt／agent／http 型直接跳過。現在 prompt 型由 shim 請目標 CLI headless 判斷（不使用工具）、agent 型請它唯讀查證後判斷（不能改檔），每次觸發花一小段那家的 token，設定 →「帳號」多一個「prompt／agent 型 hooks」開關可以關（關了這類不轉也不代行，command／http 不受影響）；判斷失敗、逾時、CLI 不在都不擋，照 Claude 的規則。http 型由 shim 直接 POST 你設定的網址：headers 只插值 allowedEnvVars 列的變數、不跟轉址、metadata 位址拒絕、密鑰只放在看板 portability 目錄的 0600 規格檔、不進報告和清冊；連不上或回非 2xx 不擋。個人與專案 hooks 都涵蓋，看板代行的事件（Copilot 送出前、工具失敗、Codex 通知）也涵蓋這三型。hook 的 if／once／async／powershell shell 一併帶過去，statusMessage 和 asyncRewake 的喚醒對面沒有對應，清冊明說。
