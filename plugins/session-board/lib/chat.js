@@ -413,6 +413,7 @@ class Channels {
   remove(sid) {
     const c = this.map.get(sid);
     if (!c) return false;
+    this._stopMonitors(c);
     this.stop(sid);
     for (const res of c.listeners) { try { res.end(); } catch (e) {} }
     this.map.delete(sid);
@@ -1105,6 +1106,190 @@ class Channels {
     c._hookJobs = (c._hookJobs || []).concat([job]);
     return job;
   }
+  // Monitors + channels (2026-12-19): Claude plugin monitors are background
+  // commands whose stdout lines reach the session; channels are MCP servers
+  // pushing notifications/claude/channel. No provider has either, so the
+  // board runs them around board conversations: started on the first turn,
+  // output joins the next prompt as hook context (the running turn cannot
+  // take it mid-turn - the ledger says so), killed on shutdown/stop-all.
+  // Only for turn providers (Claude runs its own), never for the board's
+  // internal/verify conversations, and a monitor that dies is said once.
+  _startMonitors(c) {
+    if (!isTurnProvider(c.provider) || c.boardInternal || c.verifyMode) return;
+    this._reapMonitorOrphans();
+    let specs;
+    try { specs = Portability.monitorSpecs(this.homeDir, c.cwd); } catch (e) { return; }
+    // Reconcile with the spec every turn: disabled/removed monitors stop,
+    // new ones start, signal-killed ones (exitCode null, signalCode set)
+    // restart. Only-add was red team round 4.
+    const keyOf = (kind, name, cmd) => kind + ' ' + name + '|' + require('crypto').createHash('sha1').update(String(cmd)).digest('hex').slice(0, 8);
+    const wanted = new Set((specs.monitors || []).map((m) => keyOf('monitor', m.name, m.command))
+      .concat((specs.channels || []).map((m) => keyOf('channel', m.name, m.server + '|' + (m.entryFp || '')))));
+    const alive = [];
+    for (const x of c._monitors || []) {
+      const dead = x.exitCode !== null || x.signalCode || x.killed;
+      if (!dead && wanted.has(x._boardName)) alive.push(x);
+      else if (!dead) { try { this.killTree(x); } catch (e) {} }
+    }
+    const aliveNames = new Set(alive.map((x) => x._boardName));
+    const procs = alive.slice();   // only the dead restart; a live monitor is not re-run
+    const push = (label, line) => {
+      const safeLabel = String(label).replace(/[^A-Za-z0-9 _:\-]/g, '').slice(0, 80) || 'monitor';
+      const text = String(line || '').trim().slice(0, 2000)
+        .replace(/<\/(monitor|channel|hook-additional-context|claude-local)[^>]*>/gi, '<\\/$1>');   // cannot close its tag or the outer wrapper and inject
+      if (!text || this.map.get(c.sessionId) !== c) return;
+      c.hookContext = (Array.isArray(c.hookContext) ? c.hookContext : [])
+        .concat(['<' + safeLabel + '>\n' + text + '\n</' + safeLabel + '>']).slice(-10);
+      if (!c._monitorSaveAt || Date.now() - c._monitorSaveAt > 1000) { c._monitorSaveAt = Date.now(); this._save(); }
+    };
+    const track = (proc) => {
+      proc.on('exit', () => {
+        if (c._monitors && c._monitors.every((x) => x.exitCode !== null || x.killed)) c._monitors = null;   // next turn may restart
+      });
+      return proc;
+    };
+    for (const m of specs.monitors || []) {
+      if (aliveNames.has(keyOf('monitor', m.name, m.command))) continue;
+      aliveNames.add(keyOf('monitor', m.name, m.command));   // same-name duplicates spawn once
+      try {
+        const sh = Shell.findShell();
+        const p = spawn(sh.file, sh.args(m.command), { cwd: m.cwd || c.cwd, windowsHide: true,
+          detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
+          env: Object.assign({}, process.env, Portability.envFor(this.homeDir, c.cwd)) });
+        if (process.platform !== 'win32') p._boardGroup = true;
+        let buf = '';
+        p.stdout.setEncoding('utf8');
+        p.stdout.on('data', (d) => { buf += d; if (buf.length > 65536) buf = buf.slice(-65536); let i; while ((i = buf.indexOf('\n')) >= 0) { push('monitor ' + m.name, buf.slice(0, i)); buf = buf.slice(i + 1); } });
+        p.stderr.on('data', () => {});   // drain
+        p.on('error', () => {});
+        p.on('exit', (code) => { if (this.map.get(c.sessionId) === c) this._emit(c, { type: 'error', text: 'monitor「' + m.name + '」結束了（exit ' + code + '），下一則訊息會重新啟動' }); });
+        p._boardName = keyOf('monitor', m.name, m.command); procs.push(track(p)); this._recordMonitorPid(p, m.command);
+      } catch (e) {}
+    }
+    for (const ch of specs.channels || []) {
+      if (aliveNames.has(keyOf('channel', ch.name, ch.server + '|' + (ch.entryFp || '')))) continue;
+      aliveNames.add(keyOf('channel', ch.name, ch.server + '|' + (ch.entryFp || '')));
+      // The channel's MCP server entry, from the plugin's own declaration.
+      let entry = null;
+      for (const f of [path.join(ch.root, '.claude-plugin', 'plugin.json'), path.join(ch.root, '.mcp.json')]) {
+        try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if ((j.mcpServers || {})[ch.server]) entry = j.mcpServers[ch.server]; } catch (e) {}
+      }
+      if (entry && entry.disabled) continue;   // disabled in Claude: not revived on the other side
+      if (!entry || !entry.command) {
+        if (!c._channelSaid) c._channelSaid = new Set();
+        if (!c._channelSaid.has(ch.name)) {
+          c._channelSaid.add(ch.name);
+          this._emit(c, { type: 'error', text: 'channel「' + ch.name + '」的 server 不是 stdio 型（http/ws）或找不到，看板代跑不了，推播不會進來' });
+        }
+        continue;
+      }
+      // One channel server per folder across conversations (polling
+      // channels fight each other when doubled): the first conversation
+      // owns it and its pushes land there; others are told once.
+      this._channelOwners = this._channelOwners || new Map();
+      const chanKey = (() => { try { return fs.realpathSync(c.cwd); } catch (e) { return path.resolve(c.cwd); } })() + '|' + ch.name;
+      const chanKey2 = ch.scope === 'personal' ? 'personal|' + ch.name : chanKey;
+      const owner = this._channelOwners.get(chanKey2);
+      const ownerConv = owner && this.map.get(owner);
+      const ownerAlive = ownerConv && (ownerConv._monitors || []).some((x) => String(x._boardName || '').startsWith('channel ' + ch.name + '|') && x.exitCode === null && !x.signalCode && !x.killed);
+      if (owner && owner !== c.sessionId && ownerAlive) {
+        if (!c._channelSaid) c._channelSaid = new Set();
+        if (!c._channelSaid.has(chanKey2)) {
+          c._channelSaid.add(chanKey2);
+          this._emit(c, { type: 'error', text: 'channel「' + ch.name + '」已在另一個對話代跑（同一資料夾只跑一份），推播進那個對話' });
+        }
+        continue;
+      }
+      this._channelOwners.set(chanKey2, c.sessionId);
+      c._channelKeys = (c._channelKeys || []).concat([chanKey2]);
+      try {
+        const root = ch.root.includes('plugin-snapshots') ? ch.root
+          : Portability.snapshotPlugin(this.homeDir, ch.plugin, ch.root, null);
+        const resolve = (v) => {
+          let out = Portability.resolveRoot(String(v), root);
+          if (ch.dataDir) out = out.split('${CLAUDE_PLUGIN_DATA}').join(ch.dataDir).split('$CLAUDE_PLUGIN_DATA').join(ch.dataDir);
+          return Portability.PluginParts.substituteUserConfig(out, ch.userConfig || []).text;
+        };
+        const p = spawn(resolve(entry.command), (Array.isArray(entry.args) ? entry.args : []).map(resolve),
+          { cwd: entry.cwd ? resolve(entry.cwd) : c.cwd, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
+            env: Object.assign({}, process.env, { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: ch.dataDir || '' }, Object.fromEntries(Object.entries(entry.env || {}).map(([k, v]) => [k, resolve(v)]))) });
+        if (process.platform !== 'win32') p._boardGroup = true;
+        let buf = '';
+        p.stdout.setEncoding('utf8');
+        p.stderr.on('data', () => {});
+        p.stdin.on('error', () => {});
+        p.stdout.on('data', (d) => {
+          buf += d; if (buf.length > 262144) buf = buf.slice(-262144); let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i); buf = buf.slice(i + 1);
+            let msg; try { msg = JSON.parse(line); } catch (e) { continue; }
+            if (msg.method === 'notifications/claude/channel' && msg.params) {
+              push('channel ' + ch.name, msg.params.content || JSON.stringify(msg.params));
+            } else if (msg.id !== undefined && msg.method) {
+              try { p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: null }) + '\n'); } catch (e) {}
+            }
+          }
+        });
+        p.on('error', () => {});
+        p.on('exit', (code) => { if (this.map.get(c.sessionId) === c) this._emit(c, { type: 'error', text: 'channel「' + ch.name + '」結束了（exit ' + code + '），下一則訊息會重新啟動' }); });
+        try {
+          p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+            params: { protocolVersion: '2024-11-05', capabilities: { experimental: { 'claude/channel': {} } }, clientInfo: { name: 'session-board', version: '1' } } }) + '\n');
+          p.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+        } catch (e) {}
+        p._boardName = keyOf('channel', ch.name, ch.server + '|' + (ch.entryFp || '')); procs.push(track(p)); this._recordMonitorPid(p, [resolve(entry.command)].concat((Array.isArray(entry.args) ? entry.args : []).map(resolve)).join(' '));
+      } catch (e) {}
+    }
+    if (procs.length) c._monitors = procs;
+  }
+  _monitorPidFile() { return path.join(this.homeDir, '.claude', 'session-board', 'portability', 'monitor-pids.json'); }
+  _recordMonitorPid(p, cmd) {
+    try {
+      const f = this._monitorPidFile();
+      let list = []; try { list = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) {}
+      list = list.filter((x) => x && x.pid !== p.pid).concat([{ pid: p.pid, cmd: String(cmd).slice(0, 2000), at: Date.now() }]).slice(-50);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, JSON.stringify(list), { mode: 0o600 });
+    } catch (e) {}
+  }
+  // A crashed board leaves detached monitors/channels polling; the next
+  // board kills the recorded pids (cmdline-checked where readable, so a
+  // reused pid is not killed) before starting its own (red team round 3).
+  _reapMonitorOrphans() {
+    if (this._orphansReaped) return;
+    this._orphansReaped = true;
+    try {
+      const f = this._monitorPidFile();
+      const list = JSON.parse(fs.readFileSync(f, 'utf8'));
+      for (const x of Array.isArray(list) ? list : []) {
+        if (!x || !x.pid || x.pid === process.pid) continue;
+        try {
+          const cmdline = fs.readFileSync('/proc/' + x.pid + '/cmdline', 'utf8');
+          // Exact argv token sequence match (shell wrapper or direct):
+          // a reused pid merely mentioning the path must not be killed.
+          const argv = cmdline.split('\0').filter(Boolean);
+          const want = String(x.cmd || '').split(/\s+/).filter(Boolean);
+          const seq = (a, b) => b.length && a.some((_, i) => b.every((w, j) => a[i + j] === w));
+          const shellSeq = argv.length >= 3 && argv[1] === '-c' && argv[2] === x.cmd;
+          if (!seq(argv, want) && !shellSeq) continue;
+        } catch (e) { continue; }   // no /proc (mac/win): cannot verify, do not kill blind
+        try { process.kill(-x.pid, 'SIGKILL'); } catch (e) { try { process.kill(x.pid, 'SIGKILL'); } catch (e2) {} }
+      }
+      fs.writeFileSync(f, '[]', { mode: 0o600 });
+    } catch (e) {}
+  }
+  _stopMonitors(c) {
+    const pids = new Set((c._monitors || []).map((x) => x.pid));
+    for (const p of c._monitors || []) { try { this.killTree(p); } catch (e) {} }
+    try { const f = this._monitorPidFile();
+      const list = JSON.parse(fs.readFileSync(f, 'utf8')).filter((x) => x && !pids.has(x.pid));
+      fs.writeFileSync(f, JSON.stringify(list), { mode: 0o600 }); } catch (e) {}
+    c._monitors = null;
+    if (this._channelOwners) for (const k of c._channelKeys || []) {
+      if (this._channelOwners.get(k) === c.sessionId) this._channelOwners.delete(k);
+    }
+    c._channelKeys = [];
+  }
   _turnDeliver(c, text, yours) {
     const ad = this._adapter(c), bin = ad.bin();
     if (!bin) return { ok: false, error: ad.hint };
@@ -1166,6 +1351,7 @@ class Channels {
     // context, plus any a proxied PostToolUseFailure/Notification left for
     // the next prompt, rides in front of what the CLI receives; the log and
     // the page keep the user's own words.
+    this._startMonitors(c);
     const proxy = this._proxyPrompt(c, text);
     const proxySaid = (proxy.systemMessages || []).concat(proxy.errors || []).filter(Boolean);
     if (proxySaid.length) this._emit(c, { type: 'error', text: proxySaid.join('；') });
@@ -1187,7 +1373,7 @@ class Channels {
       } catch (e) {}
     }
     const promptText = contexts.length
-      ? '<hook-additional-context>\n' + contexts.join('\n') + '\n</hook-additional-context>\n\n' + String(text)
+      ? '<hook-additional-context>\n' + contexts.join('\n').replace(/<\/hook-additional-context>/gi, '<\\/hook-additional-context>') + '\n</hook-additional-context>\n\n' + String(text)
       : String(text);
     if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
     if (yours) c.draft = '';
@@ -1207,6 +1393,10 @@ class Channels {
     try {
       const extra = Portability.envFor(this.homeDir, c.cwd);
       if (Object.keys(extra).length) { spawnEnv = Object.assign({}, process.env, extra); spawnEnv.PATH = process.env.PATH; }
+      // Plugin bin/ (2026-12-19): on the Bash PATH in Claude while enabled;
+      // here the snapshot bin folders ride PATH for board-launched turns.
+      const bins = Portability.binPathFor(this.homeDir, c.cwd);
+      if (bins.length) spawnEnv = Object.assign({}, spawnEnv, { PATH: bins.join(path.delimiter) + path.delimiter + (process.env.PATH || '') });
     } catch (e) {}
     // Hooks that read transcript_path: the shim rewrites it to this
     // Claude-shaped copy of the board log (phase 3). The copy is rewritten
@@ -1408,7 +1598,9 @@ class Channels {
 
   stop(sid) {
     const c = this.map.get(sid);
-    if (!c || !c.proc) return false;
+    if (!c) return false;
+    this._stopMonitors(c);   // stop means stop: monitors/channels too, even between turns
+    if (!c.proc) return false;
     this._endedByHand(c);
     const p = c.proc;
     c.proc = null;
@@ -1696,7 +1888,7 @@ class Channels {
 
   shutdown() {
     clearInterval(this.timer);
-    for (const c of this.map.values()) if (c.proc) this.killTree(c.proc);
+    for (const c of this.map.values()) { if (c.proc) this.killTree(c.proc); this._stopMonitors(c); }
   }
 }
 
