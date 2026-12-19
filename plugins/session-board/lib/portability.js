@@ -64,8 +64,9 @@
 //   CLAUDE.md-> ~/.gemini/GEMINI.md (personal), <cwd>/GEMINI.md (project);
 //               AGENTS.md is not read by Gemini without a context.fileName
 //               setting, so the mirror is GEMINI.md, not a settings edit.
-//   MCP      -> not converted: Claude's user MCP servers are named in the
-//               report instead of being written into Gemini's settings.
+//   MCP      -> mcpServers in the same settings file (user scope), and
+//               <cwd>/.gemini/settings.json for project scope; see the MCP
+//               section below for all three providers.
 //
 // What cannot cross, said plainly and recorded in the manifest's skipped /
 // degraded lists rather than silently dropped: Claude model names (opus etc.
@@ -798,6 +799,382 @@ function writeGeminiSettings(homeDir, obj, hadFile) {
   catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
 }
 
+// ---- MCP servers (2026-12-18) ----
+// Claude's MCP servers cross too, user scope (~/.claude.json mcpServers) and
+// project scope (<cwd>/.mcp.json) separately, because scope is part of the
+// setup: a project server becoming personal would run everywhere, and a
+// personal one written into a project file could be committed with its env.
+// Destinations, from each provider's docs (checked 2026-12-18; no real CLI
+// has run these yet):
+//   Codex   ~/.codex/config.toml [mcp_servers.<name>] (command/args/env/
+//           env_vars/cwd, or url/http_headers/env_http_headers/
+//           bearer_token_env_var/http_headers_helper); project scope is
+//           <cwd>/.codex/config.toml, loaded only for trusted projects.
+//           Codex has stdio and streamable HTTP only - no SSE, no ws.
+//   Copilot ~/.copilot/mcp-config.json mcpServers (type local/http/sse,
+//           command/args/env/cwd or url/headers, tools, timeout). Project
+//           scope needs no conversion: Copilot CLI reads the project's own
+//           .mcp.json natively (type stdio is accepted there), after folder
+//           trust - so it is reported as native, never rewritten.
+//   Gemini  mcpServers in ~/.gemini/settings.json (user) and
+//           <cwd>/.gemini/settings.json (project): command/args/env/cwd,
+//           httpUrl for streamable HTTP, url for SSE, headers, timeout.
+// Only entries this sync wrote are ever replaced or removed, tracked by
+// content hash in the manifest's mcp section: a same-name entry the user
+// wrote (or edited after we wrote it) is kept and reported, never
+// overwritten. A destination that does not parse is left exactly as it is.
+// The first edit of a file the user already had backs it up to <file>.bak
+// (once, never over an older backup), as Gemini's settings already did.
+// What cannot cross is named per server in the report, for every provider -
+// before this, Codex/Copilot lost MCP silently and only Gemini named it.
+const MCP_WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+function readJsonState(file) {
+  let text = null;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return { state: 'absent', obj: null, text: null }; }
+  let obj = null;
+  try { obj = JSON.parse(text); } catch (e) {}
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { state: 'bad', obj: null, text };
+  return { state: 'ok', obj, text };
+}
+const strMap = (v) => {
+  if (v === undefined) return {};
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) { if (typeof x !== 'string') return null; out[k] = x; }
+  return out;
+};
+// One Claude entry -> the target provider's entry, or null (reported).
+// scopeLabel is 個人/專案, for the report's wording.
+function convertMcp(name, entry, provider, scopeLabel, report) {
+  const word = MCP_WORD[provider];
+  const label = 'MCP ' + scopeLabel + '「' + name + '」→ ' + word;
+  if (!NAME_RE.test(name)) { report.skipped.push(label + '：名稱有看板不轉的字元，跳過'); return null; }
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { report.skipped.push(label + '：設定不是物件，跳過'); return null; }
+  let type = String(entry.type || (entry.command ? 'stdio' : '')).toLowerCase();
+  if (type === 'local') type = 'stdio';
+  if (type === 'streamable-http') type = 'http';
+  const known = ['type', 'command', 'args', 'env', 'cwd', 'url', 'headers', 'timeout', 'oauth', 'headersHelper', 'disabled'];
+  const rest = Object.keys(entry).filter((k) => !known.includes(k));
+  if (rest.length) report.degraded.push(label + '：欄位 ' + rest.join(', ') + ' 沒有對應，不帶過去');
+  if (entry.disabled) { report.skipped.push(label + '：Claude 那邊是停用的，不轉（轉過去反而會啟用）'); return null; }
+  if (entry.oauth) report.degraded.push(label + '：OAuth 登入不跟著過去，到 ' + word + ' 第一次用要重新登入授權');
+  const env = strMap(entry.env), headers = strMap(entry.headers);
+  if (env === null || headers === null) { report.skipped.push(label + '：env/headers 裡有不是文字的值，跳過'); return null; }
+  const timeout = Number.isFinite(entry.timeout) && entry.timeout > 0 ? Math.round(entry.timeout) : undefined;
+  if (type === 'stdio') {
+    if (!entry.command || typeof entry.command !== 'string') { report.skipped.push(label + '：stdio 型沒有 command，跳過'); return null; }
+    const args = entry.args === undefined ? [] : entry.args;
+    if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) { report.skipped.push(label + '：args 不是文字陣列，跳過'); return null; }
+    if (provider === 'codex') {
+      // Codex env values are literal; a whole-value ${VAR} becomes env_vars
+      // (forwarded from the environment), an embedded one would stay literal.
+      const out = { command: entry.command };
+      if (args.length) out.args = args;
+      const lit = {}, fwd = [];
+      for (const [k, v] of Object.entries(env)) {
+        const m = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$|^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(v);
+        if (m) fwd.push(m[1] || m[2]);
+        else { lit[k] = v; if (/\$\{?[A-Za-z_]/.test(v)) report.degraded.push(label + '：env ' + k + ' 裡的變數引用 Codex 不會展開，轉過去的是原字串'); }
+      }
+      if (fwd.length) out.env_vars = fwd;
+      if (Object.keys(lit).length) out.env = lit;
+      if (entry.cwd) out.cwd = String(entry.cwd);
+      if (timeout) report.degraded.push(label + '：timeout 不帶過去（Codex 的逾時欄位語意不同）');
+      return out;
+    }
+    const out = provider === 'copilot'
+      ? { type: 'local', command: entry.command, args, env, tools: ['*'] }
+      : { command: entry.command, args, env };
+    if (entry.cwd) out.cwd = String(entry.cwd);
+    if (timeout) out.timeout = timeout;
+    return out;
+  }
+  if (type === 'http' || type === 'sse') {
+    if (!entry.url || typeof entry.url !== 'string') { report.skipped.push(label + '：' + type + ' 型沒有 url，跳過'); return null; }
+    if (provider === 'codex' && type === 'sse') { report.skipped.push(label + '：Codex 只支援 stdio 和 streamable HTTP，SSE 轉不過去'); return null; }
+    if (entry.headersHelper && provider !== 'codex') report.degraded.push(label + '：headersHelper（動態產生 headers 的指令）' + word + ' 沒有對應，只帶靜態 headers，認證可能要自己補');
+    if (provider === 'codex') {
+      const out = { url: entry.url };
+      const lit = {}, fromEnv = {};
+      for (const [k, v] of Object.entries(headers)) {
+        const bearer = /^Bearer\s+\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/i.exec(v);
+        const whole = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(v);
+        if (k.toLowerCase() === 'authorization' && bearer) out.bearer_token_env_var = bearer[1];
+        else if (whole) fromEnv[k] = whole[1];
+        else { lit[k] = v; if (/\$\{?[A-Za-z_]/.test(v)) report.degraded.push(label + '：header ' + k + ' 裡的變數引用 Codex 不會展開，轉過去的是原字串'); }
+      }
+      if (Object.keys(lit).length) out.http_headers = lit;
+      if (Object.keys(fromEnv).length) out.env_http_headers = fromEnv;
+      if (entry.headersHelper) out.http_headers_helper = String(entry.headersHelper);
+      if (timeout) report.degraded.push(label + '：timeout 不帶過去（Codex 的逾時欄位語意不同）');
+      return out;
+    }
+    if (provider === 'copilot') {
+      const out = { type, url: entry.url, headers, tools: ['*'] };
+      if (timeout) out.timeout = timeout;
+      return out;
+    }
+    const out = type === 'http' ? { httpUrl: entry.url, headers } : { url: entry.url, headers };
+    if (timeout) out.timeout = timeout;
+    return out;
+  }
+  report.skipped.push(label + '：型態「' + (entry.type || '?') + '」' + word + ' 沒有對應（ws 等），跳過');
+  return null;
+}
+// Sources: user scope and project scope, each {state, servers, file}.
+// Local scope (~/.claude.json projects[<cwd>]) is named, not converted:
+// writing it into a project file could commit a private setup, and widening
+// it to personal would run it everywhere - both change what the user chose.
+function mcpSources(homeDir, cwd, report) {
+  const userFile = path.join(homeDir, '.claude.json');
+  const user = readJsonState(userFile);
+  const out = {
+    user: { state: user.state, file: userFile, servers: user.state === 'ok' && user.obj.mcpServers && typeof user.obj.mcpServers === 'object' && !Array.isArray(user.obj.mcpServers) ? user.obj.mcpServers : {} },
+    project: { state: 'absent', file: cwd ? path.join(cwd, '.mcp.json') : '', servers: {} },
+  };
+  if (user.state === 'bad') report.skipped.push('MCP 個人（' + userFile + '）：檔案讀不懂，個人 MCP 這次不轉，原檔不動');
+  if (cwd && user.state === 'ok') {
+    const local = user.obj.projects && user.obj.projects[cwd] && user.obj.projects[cwd].mcpServers;
+    const names = local && typeof local === 'object' ? Object.keys(local) : [];
+    if (names.length) report.degraded.push('MCP 本機專案（' + names.join('、') + '）：只在這個資料夾、只給你自己的設定，不轉——寫進專案檔可能被 commit 帶出去，放大成個人層級又會到處跑。要在別家用，自己加');
+  }
+  if (cwd) {
+    const proj = readJsonState(out.project.file);
+    out.project.state = proj.state;
+    if (proj.state === 'bad') report.skipped.push('MCP 專案（' + out.project.file + '）：檔案讀不懂，專案 MCP 這次不轉，原檔不動');
+    else if (proj.state === 'ok') {
+      if (proj.obj.mcpServers && typeof proj.obj.mcpServers === 'object' && !Array.isArray(proj.obj.mcpServers)) out.project.servers = proj.obj.mcpServers;
+      else if (proj.obj.mcpServers !== undefined) { out.project.state = 'bad'; report.skipped.push('MCP 專案（' + out.project.file + '）：mcpServers 不是物件，專案 MCP 這次不轉'); }
+    }
+  }
+  // Plugin-declared MCP is named, not converted yet (2026-12-18 inventory:
+  // none of the user's plugins declare any, so this is a stated gap, not a
+  // silent one).
+  for (const p of pluginRoots(homeDir)) {
+    let names = [];
+    try { const j = JSON.parse(fs.readFileSync(path.join(p.root, '.mcp.json'), 'utf8')); names = Object.keys(j.mcpServers || {}); } catch (e) {}
+    if (!names.length) {
+      try { const j = JSON.parse(fs.readFileSync(path.join(p.root, '.claude-plugin', 'plugin.json'), 'utf8')); names = Object.keys(j.mcpServers || {}); } catch (e) {}
+    }
+    if (names.length) report.degraded.push('MCP plugin「' + p.plugin + '」（' + names.join('、') + '）：plugin 宣告的 MCP 還不轉，要在別家用自己加');
+  }
+  return out;
+}
+function writeSharedFile(dest, content, hadFile) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  if (hadFile && !fs.existsSync(dest + '.bak')) { try { fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL); } catch (e) {} }
+  let mode = 0o600;   // env/headers may hold secrets: a new file starts private
+  try { mode = fs.statSync(dest).mode & 0o777; } catch (e) {}
+  const tmp = dest + '.' + MARK + '.tmp';
+  try { fs.writeFileSync(tmp, content, { mode }); fs.renameSync(tmp, dest); }
+  catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
+}
+const entryHash = (entry) => sha1(stable(entry));
+// Merge desired {name: entry} into a JSON file's mcpServers, touching only
+// board-owned entries (hash-tracked in prevNames). -> {names: {name: hash}}
+function syncMcpJson(dest, desired, prevNames, provider, scopeLabel, report) {
+  const cur = readJsonState(dest);
+  if (cur.state === 'bad') {
+    report.skipped.push('MCP → ' + MCP_WORD[provider] + '（' + dest + '）：目的地檔案讀不懂，MCP 沒有寫進去，原檔不動');
+    return { names: prevNames, kept: true };
+  }
+  const obj = cur.state === 'ok' ? cur.obj : {};
+  if (obj.mcpServers !== undefined && (!obj.mcpServers || typeof obj.mcpServers !== 'object' || Array.isArray(obj.mcpServers))) {
+    report.skipped.push('MCP → ' + MCP_WORD[provider] + '（' + dest + '）：mcpServers 不是物件，MCP 沒有寫進去，原檔不動');
+    return { names: prevNames, kept: true };
+  }
+  const existing = obj.mcpServers || {};
+  const next = Object.assign({}, existing);
+  const names = {};
+  for (const [name, entry] of Object.entries(desired)) {
+    if (name in existing) {
+      if (prevNames[name] && entryHash(existing[name]) === prevNames[name]) {
+        next[name] = entry; names[name] = entryHash(entry);
+      } else if (stable(existing[name]) === stable(entry)) {
+        report.mcp.converted.push(provider + ' ' + scopeLabel + ' ' + name + '（那邊已經有一模一樣的，不接管）');
+      } else {
+        report.skipped.push('MCP ' + scopeLabel + '「' + name + '」→ ' + MCP_WORD[provider] + '：' + dest + ' 裡已經有同名的（手寫或改過），不覆寫，跳過');
+      }
+    } else { next[name] = entry; names[name] = entryHash(entry); }
+  }
+  for (const name of Object.keys(prevNames)) {
+    if (name in desired || !(name in existing)) continue;
+    if (entryHash(existing[name]) === prevNames[name]) delete next[name];
+    else report.degraded.push('MCP ' + scopeLabel + '「' + name + '」→ ' + MCP_WORD[provider] + '：Claude 那邊已經拿掉了，但 ' + dest + ' 裡那條被改過，保留不刪');
+  }
+  for (const name of Object.keys(names)) report.mcp.converted.push(provider + ' ' + scopeLabel + ' ' + name);
+  if (stable(next) !== stable(existing)) {
+    const outObj = Object.assign({}, obj);
+    if (Object.keys(next).length) outObj.mcpServers = next; else delete outObj.mcpServers;
+    try { writeSharedFile(dest, JSON.stringify(outObj, null, 2) + '\n', cur.state === 'ok'); report.synced.push(dest); }
+    catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); return { names: prevNames, kept: true }; }
+  } else if (Object.keys(desired).length) report.unchanged.push(dest);
+  return { names };
+}
+// ---- Codex config.toml: edit only [mcp_servers.<name>] tables ----
+// A line-level editor, not a TOML parser: everything outside the board's own
+// tables stays byte-for-byte, and a shape it cannot prove safe (inline
+// mcp_servers, a bare [mcp_servers] table, malformed headers) is reported
+// and left alone instead of guessed at.
+function tomlKey(name) { return /^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name); }
+function tomlValue(v) {
+  if (typeof v === 'string') return JSON.stringify(v);
+  if (Array.isArray(v)) return '[' + v.map(tomlValue).join(', ') + ']';
+  if (v && typeof v === 'object') return '{ ' + Object.entries(v).map(([k, x]) => tomlKey(k) + ' = ' + tomlValue(x)).join(', ') + ' }';
+  return JSON.stringify(v);
+}
+function mcpTomlBlock(name, entry) {
+  const lines = ['[mcp_servers.' + tomlKey(name) + ']'];
+  for (const k of ['command', 'args', 'env_vars', 'cwd', 'url', 'bearer_token_env_var', 'http_headers', 'env_http_headers', 'http_headers_helper']) {
+    if (entry[k] !== undefined) lines.push(k + ' = ' + tomlValue(entry[k]));
+  }
+  if (entry.env && Object.keys(entry.env).length) {
+    lines.push('', '[mcp_servers.' + tomlKey(name) + '.env]');
+    for (const [k, v] of Object.entries(entry.env)) lines.push(tomlKey(k) + ' = ' + tomlValue(v));
+  }
+  return lines.join('\n') + '\n';
+}
+// Split TOML into segments: preamble + one per [table] header. A segment
+// knows its mcp server name when it is [mcp_servers.<name>(.<sub>)].
+function tomlSegments(text) {
+  const lines = String(text).split('\n');
+  const segs = [{ header: null, lines: [] }];
+  for (const line of lines) {
+    const m = /^\s*\[([^\]]+)\]\s*(#.*)?$/.exec(line);
+    if (m) segs.push({ header: m[1].trim(), lines: [line] });
+    else if (/^\s*\[/.test(line)) return null;   // a header we cannot read: do not guess
+    else segs[segs.length - 1].lines.push(line);
+  }
+  // The split's trailing '' is the file's final newline, not a blank line in
+  // the last segment - kept there, every rewrite would grow the file by one.
+  const last = segs[segs.length - 1];
+  if (last.lines.length && last.lines[last.lines.length - 1] === '') last.lines.pop();
+  const keyPath = (h) => {
+    const parts = []; let cur = '', quote = '';
+    for (const ch of h) {
+      if (quote) { cur += ch; if (ch === quote) quote = ''; }
+      else if (ch === '"' || ch === "'") { quote = ch; cur += ch; }
+      else if (ch === '.') { parts.push(cur.trim()); cur = ''; }
+      else cur += ch;
+    }
+    parts.push(cur.trim());
+    return parts.map((p) => { try { return JSON.parse(p); } catch (e) { return p; } });
+  };
+  for (const s of segs) {
+    s.text = s.lines.join('\n') + (s.lines.length ? '\n' : '');
+    s.mcpName = null;
+    if (s.header) {
+      const parts = keyPath(s.header);
+      if (parts[0] === 'mcp_servers' && parts.length >= 2) s.mcpName = String(parts[1]);
+      s.bareMcp = parts.length === 1 && parts[0] === 'mcp_servers';
+    }
+  }
+  return segs;
+}
+function syncMcpToml(dest, desired, prevNames, scopeLabel, report) {
+  let text = null;
+  try { text = fs.readFileSync(dest, 'utf8'); } catch (e) {}
+  const segs = tomlSegments(text || '');
+  if (!segs || segs.some((s) => s.bareMcp) || /^\s*mcp_servers\s*=/m.test(text || '')) {
+    report.skipped.push('MCP → Codex（' + dest + '）：config.toml 的形狀看板不敢安全編輯（inline mcp_servers 或讀不懂的表頭），MCP 沒有寫進去，原檔不動');
+    return { names: prevNames, kept: true };
+  }
+  const blockOf = (name) => segs.filter((s) => s.mcpName === name).map((s) => s.text).join('');
+  const names = {};
+  const drop = new Set(), insertAt = new Map();   // segment index -> block text
+  const append = [];
+  for (const [name, entry] of Object.entries(desired)) {
+    const block = mcpTomlBlock(name, entry);
+    const existing = blockOf(name);
+    if (existing) {
+      if (prevNames[name] && sha1(existing.trim() + '\n') === prevNames[name]) {   // trailing blank separators belong to the next append, not the block
+        // Unchanged board block: leave the bytes exactly as they are, or the
+        // blank separator before the next table is lost and every sync
+        // rewrites the file (measured 2026-12-18).
+        if (existing.trim() !== block.trim()) {
+          segs.forEach((s, i) => { if (s.mcpName === name) { if (!insertAt.has(i) && ![...insertAt.values()].includes(block)) insertAt.set(i, block); drop.add(i); } });
+        }
+        names[name] = sha1(block);
+      } else if (existing.trim() === block.trim()) {
+        report.mcp.converted.push('codex ' + scopeLabel + ' ' + name + '（那邊已經有一模一樣的，不接管）');
+      } else {
+        report.skipped.push('MCP ' + scopeLabel + '「' + name + '」→ Codex：' + dest + ' 裡已經有同名的（手寫或改過），不覆寫，跳過');
+      }
+    } else { append.push(block); names[name] = sha1(block); }
+  }
+  for (const name of Object.keys(prevNames)) {
+    if (name in desired) continue;
+    const existing = blockOf(name);
+    if (!existing) continue;
+    if (sha1(existing.trim() + '\n') === prevNames[name]) segs.forEach((s, i) => { if (s.mcpName === name) drop.add(i); });
+    else report.degraded.push('MCP ' + scopeLabel + '「' + name + '」→ Codex：Claude 那邊已經拿掉了，但 ' + dest + ' 裡那條被改過，保留不刪');
+  }
+  for (const name of Object.keys(names)) report.mcp.converted.push('codex ' + scopeLabel + ' ' + name);
+  let out = '';
+  segs.forEach((s, i) => {
+    if (insertAt.has(i)) out += insertAt.get(i);
+    if (!drop.has(i)) out += s.text;
+  });
+  for (const block of append) { if (out && !out.endsWith('\n\n')) out += out.endsWith('\n') ? '\n' : '\n\n'; out += block; }
+  if (out !== (text || '')) {
+    try { writeSharedFile(dest, out, text !== null); report.synced.push(dest); }
+    catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); return { names: prevNames, kept: true }; }
+  } else if (Object.keys(desired).length) report.unchanged.push(dest);
+  return { names };
+}
+// Run MCP for the target provider(s). prevMcp is the manifest's ownership
+// map; returns the new one (other providers'/folders' entries retained).
+function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
+  const sources = mcpSources(homeDir, cwd, report);
+  const ownership = Object.assign({}, prevMcp || {});
+  const desiredFor = (provider, scope) => {
+    const src = sources[scope];
+    const desired = {};
+    if (src.state === 'bad') return null;   // unknown: leave destinations exactly as they are
+    for (const [name, entry] of Object.entries(src.servers)) {
+      const converted = convertMcp(name, entry, provider, scope === 'user' ? '個人' : '專案', report);
+      if (converted) desired[name] = converted;
+    }
+    return desired;
+  };
+  const run = (provider, scope, dest, kind) => {
+    const desired = desiredFor(provider, scope);
+    if (desired === null) return;
+    const prev = (ownership[dest] && ownership[dest].names) || {};
+    const r = kind === 'toml'
+      ? syncMcpToml(dest, desired, prev, scope === 'user' ? '個人' : '專案', report)
+      : syncMcpJson(dest, desired, prev, provider, scope === 'user' ? '個人' : '專案', report);
+    if (Object.keys(r.names).length || ownership[dest]) ownership[dest] = { provider, scope, names: r.names };
+    planned[dest] = { fp: sha1(stable(r.names)), scope: scope === 'user' ? 'home' : 'project', from: 'claude mcp', provider };
+  };
+  if (want.codex) {
+    run('codex', 'user', path.join(homeDir, '.codex', 'config.toml'), 'toml');
+    if (cwd) {
+      run('codex', 'project', path.join(cwd, '.codex', 'config.toml'), 'toml');
+      if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Codex：寫進 .codex/config.toml，Codex 只在你信任這個專案後才載入它');
+    }
+  }
+  if (want.copilot) {
+    run('copilot', 'user', path.join(homeDir, '.copilot', 'mcp-config.json'), 'json');
+    if (cwd && sources.project.state === 'ok') {
+      // Native: Copilot reads .mcp.json itself. Still validate each entry so
+      // what it cannot use is named, not assumed carried.
+      for (const [name, entry] of Object.entries(sources.project.servers)) {
+        if (convertMcp(name, entry, 'copilot', '專案', report)) report.mcp.native.push('copilot 專案 ' + name);
+      }
+      if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Copilot：Copilot 自己讀專案的 .mcp.json（不用轉），但資料夾要先信任過才載入');
+    }
+  }
+  if (want.gemini) {
+    run('gemini', 'user', geminiSettings(homeDir), 'json');
+    if (cwd) {
+      run('gemini', 'project', path.join(cwd, '.gemini', 'settings.json'), 'json');
+      if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Gemini：寫進 .gemini/settings.json，Gemini 只在信任這個資料夾時才啟動 stdio server');
+    }
+  }
+  return ownership;
+}
+
 // ---- sync engine ----
 // o.provider: 'codex' | 'copilot' | 'gemini' | '' (codex+copilot, the old
 // behaviour, for callers with no target - a no-target sync does not start
@@ -811,7 +1188,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const wantGemini = provider === 'gemini';
   const hooksOn = o.hooks !== false;
   migrateState(homeDir);
-  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], errors: [], conflicts: [], provider, hooksOff: !hooksOn };
+  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], errors: [], conflicts: [], provider, hooksOff: !hooksOn, mcp: { converted: [], native: [] } };
   const { manifestFile, shimFile } = statePaths(homeDir);
   let prev = { outputs: {} };
   try { prev = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) || prev; } catch (e) {}
@@ -950,15 +1327,10 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         }
       } else if (cur.state === 'bad') report.skipped.push(dest + '：Gemini 的 settings.json 讀不懂，轉過去的 hooks 停不掉，原檔不動');
     }
-    if (wantGemini) {
-      // MCP servers do not cross (header): named, so "my setup followed" is
-      // not over-read, instead of written into Gemini's settings unasked.
-      try {
-        const mcp = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude.json'), 'utf8')).mcpServers;
-        const names = mcp && typeof mcp === 'object' ? Object.keys(mcp) : [];
-        if (names.length) report.degraded.push('MCP servers（' + names.join('、') + '）：沒有轉到 Gemini（它的 MCP 在 ~/.gemini/settings.json 的 mcpServers，是 Gemini 自己的設定檔，看板不自動寫）。Gemini 對話要用，自己加過去');
-      } catch (e) {}
-    }
+    // MCP servers (2026-12-18): after hooks, so Gemini's settings.json is
+    // re-read with the hook entries already in it and neither write clobbers
+    // the other. Independent of the hooks switch: MCP is not a hook.
+    const mcpOwnership = syncMcp(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini }, report, prev.mcp || {}, planned);
     // CLAUDE.md mirrors: personal, then the conversation folder's project copy.
     // An @import line is Claude's own inclusion syntax; the mirror carries the
     // line, not the imported text, so it is said rather than silently thinner.
@@ -1049,6 +1421,9 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // (2026-12-18): our hook entries are stripped by the hooks-off path and
       // removeGeneratedHooks, the file itself is the user's.
       if (path.resolve(dest) === path.resolve(geminiSettings(homeDir))) continue;
+      // Shared MCP config files likewise (2026-12-18): only the board's own
+      // entries are removed, by syncMcp, never the file.
+      if (prev.mcp && prev.mcp[dest]) continue;
       const resolved = path.resolve(dest);
       const inside = process.platform === 'win32'
         ? resolved.toLowerCase().startsWith(homeResolved.toLowerCase() + path.sep)
@@ -1078,6 +1453,10 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // this sync was running, and its record is newer than the one read above.
       merges: Object.assign({}, merges, readManifest(homeDir).merges || {}),
       conflicts: report.conflicts.map((c) => c.dest),
+      // MCP ownership (which entries in shared config files are the board's,
+      // by content hash) and the last run's converted/native list, so the
+      // report is one place for all three providers (2026-12-18).
+      mcp: mcpOwnership, mcpReport: report.mcp,
       skipped: report.skipped, degraded: report.degraded, errors: report.errors,
     }, null, 2) + '\n');
   } catch (e) {
@@ -1157,11 +1536,12 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
   const cat = (k) => (a[k] || []).concat(b[k] || []);
   return { synced: cat('synced'), unchanged: cat('unchanged'), removed: cat('removed'),
     skipped: cat('skipped'), degraded: cat('degraded'), errors: cat('errors'),
-    conflicts: cat('conflicts'), provider: b.provider || o.provider || '', hooksOff: !!b.hooksOff };
+    conflicts: cat('conflicts'), provider: b.provider || o.provider || '', hooksOff: !!b.hooksOff,
+    mcp: b.mcp || { converted: [], native: [] } };
 }
 
 module.exports = {
   syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths,
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
-  toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK,
+  toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp,
 };

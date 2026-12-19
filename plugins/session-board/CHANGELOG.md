@@ -2,6 +2,11 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.77.0] - 2026-12-18
+### Added
+- **MCP servers 也跟著換家。** 以前換到 Codex／Copilot／Gemini，Claude 的 MCP 工具（例如 playwright、skillsmp）不會過去，Codex／Copilot 甚至連說都不說。現在個人層級（`~/.claude.json` 的 mcpServers）和專案層級（專案的 `.mcp.json`）分開轉：Codex 寫進 `~/.codex/config.toml`／專案 `.codex/config.toml` 的 `[mcp_servers.…]`（`${VAR}` 環境變數改成 Codex 的 env_vars／bearer_token_env_var，不把值抄過去）；Copilot 寫進 `~/.copilot/mcp-config.json`，專案的 `.mcp.json` 它本來就自己讀（資料夾要先信任）；Gemini 寫進 `~/.gemini/settings.json`／專案 `.gemini/settings.json` 的 mcpServers。只動看板自己寫的那幾條：你手寫的同名 server 不覆寫、改過的看板條目不刪、目的地檔案壞了原檔不動，第一次改你既有的檔案會先備份成 `.bak`；Claude 那邊拿掉的 server，下次同步會把看板寫的那條一起拿掉。轉不過去的逐台明說（Codex 沒有 SSE、ws 三家都沒有、OAuth 登入要到那邊重登、本機專案 scope 和 plugin 宣告的 MCP 還不轉），清單在 `~/.claude/session-board/portability/manifest.json`，三家同一份報告。格式照各家文件，還沒在真 CLI 上驗證過。
+- **設定頁與新手導覽的換家說明補上 MCP。** 「換家時帶過去的設定」和導覽「換一家也不丟東西」現在寫 agents、commands、hooks、MCP 和 CLAUDE.md。
+
 ## [0.76.0] - 2026-12-18
 ### Added
 - **第四家：Gemini 也能開對話、排進接力佇列。** 首頁「用誰開新對話」多一列 Gemini，設定 →「帳號」加入流程多一列（方案是 Code Assist、API key），接力佇列、額度用完提醒、跨家交接、戰情室分家用量卡片都照 Codex／Copilot 的形狀接上。先說清楚：Gemini CLI 的免費個人帳號已在 2026-06-18 遷移到 Antigravity，現在要用 Gemini CLI 需要 Code Assist Standard／Enterprise，或付費 API key／Vertex——畫面照實這樣寫，不宣傳免費。沒裝時那一列照列、寫安裝方式（`npm install -g @google/gemini-cli`）；佇列停在還沒安裝的 Gemini 時，新對話先用 Claude 開並明說，不默默換。

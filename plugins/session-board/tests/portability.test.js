@@ -734,3 +734,91 @@ test('an integration conversation left behind by a crash is dropped at the next 
     assert.deepStrictEqual(b.list().map((c) => c.sessionId), [keep.sessionId], 'not brought back as an ordinary writable conversation');
   } finally { clearInterval(b.timer); }
 });
+
+// MCP servers (2026-12-18): user scope (~/.claude.json) and project scope
+// (<cwd>/.mcp.json) convert per provider; only board entries are touched.
+function mcpFixture() {
+  const home = tmp(), proj = tmp();
+  mk(path.join(home, '.claude.json'), JSON.stringify({
+    mcpServers: {
+      playwright: { command: 'npx', args: ['@playwright/mcp@latest'], env: { TOKEN: '${PW_TOKEN}', PLAIN: 'x' } },
+      docs: { type: 'http', url: 'https://mcp.example.com', headers: { Authorization: 'Bearer ${DOCS_TOKEN}' } },
+      old: { type: 'sse', url: 'https://sse.example.com' },
+      sock: { type: 'ws', url: 'wss://x.example.com' },
+    },
+    projects: { [proj]: { mcpServers: { localonly: { command: 'node', args: ['s.js'] } } } },
+  }));
+  mk(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { projtool: { command: 'node', args: ['p.js'] } } }));
+  return { home, proj };
+}
+
+test('mcp: codex gets TOML tables, env_vars/bearer mapping, sse+ws named skipped', () => {
+  const { home, proj } = mcpFixture();
+  mk(path.join(home, '.codex', 'config.toml'), 'model = "gpt-x"\n\n[mcp_servers.hand]\ncommand = "mine"\n');
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  const toml = read(path.join(home, '.codex', 'config.toml'));
+  assert.match(toml, /model = "gpt-x"/);
+  assert.match(toml, /\[mcp_servers\.hand\]\ncommand = "mine"/, 'hand-written kept');
+  assert.match(toml, /\[mcp_servers\.playwright\][\s\S]*env_vars = \["PW_TOKEN"\]/);
+  assert.match(toml, /\[mcp_servers\.playwright\.env\]\nPLAIN = "x"/);
+  assert.match(toml, /bearer_token_env_var = "DOCS_TOKEN"/);
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'config.toml.bak')), 'first edit backed up');
+  assert.match(read(path.join(proj, '.codex', 'config.toml')), /\[mcp_servers\.projtool\]/);
+  assert.ok(r.skipped.some((x) => x.includes('old') && x.includes('SSE')), 'sse named');
+  assert.ok(r.skipped.some((x) => x.includes('sock')), 'ws named');
+  assert.ok(r.degraded.some((x) => x.includes('localonly')), 'local scope named, not converted');
+  assert.ok(r.mcp.converted.includes('codex 個人 playwright'));
+  // idempotent, then source removal removes only the board entry
+  assert.deepStrictEqual(P.syncPortability(home, proj, { provider: 'codex' }).synced, []);
+  const cj = JSON.parse(read(path.join(home, '.claude.json')));
+  delete cj.mcpServers.playwright;
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify(cj));
+  P.syncPortability(home, proj, { provider: 'codex' });
+  const after = read(path.join(home, '.codex', 'config.toml'));
+  assert.ok(!after.includes('playwright') && after.includes('mcp_servers.hand') && after.includes('mcp_servers.docs'));
+});
+
+test('mcp: copilot user file merged, project .mcp.json native and named', () => {
+  const { home, proj } = mcpFixture();
+  mk(path.join(home, '.copilot', 'mcp-config.json'),
+    JSON.stringify({ mcpServers: { hand: { type: 'local', command: 'mine', tools: ['*'] } }, other: 1 }));
+  const r = P.syncPortability(home, proj, { provider: 'copilot' });
+  const cfg = JSON.parse(read(path.join(home, '.copilot', 'mcp-config.json')));
+  assert.strictEqual(cfg.other, 1);
+  assert.strictEqual(cfg.mcpServers.hand.command, 'mine');
+  assert.deepStrictEqual(cfg.mcpServers.playwright.tools, ['*']);
+  assert.strictEqual(cfg.mcpServers.old.type, 'sse');
+  assert.ok(r.mcp.native.includes('copilot 專案 projtool'));
+  assert.ok(r.skipped.some((x) => x.includes('sock')), 'ws named for copilot too');
+});
+
+test('mcp: gemini settings merged with hooks intact, httpUrl for http', () => {
+  const { home, proj } = mcpFixture();
+  mk(path.join(home, '.gemini', 'settings.json'),
+    JSON.stringify({ theme: 'dark', mcpServers: { hand: { command: 'mine' } } }));
+  const r = P.syncPortability(home, proj, { provider: 'gemini' });
+  const cfg = JSON.parse(read(path.join(home, '.gemini', 'settings.json')));
+  assert.strictEqual(cfg.theme, 'dark');
+  assert.strictEqual(cfg.mcpServers.hand.command, 'mine');
+  assert.strictEqual(cfg.mcpServers.docs.httpUrl, 'https://mcp.example.com');
+  assert.strictEqual(cfg.mcpServers.old.url, 'https://sse.example.com');
+  assert.ok(JSON.parse(read(path.join(proj, '.gemini', 'settings.json'))).mcpServers.projtool);
+  assert.ok(r.mcp.converted.includes('gemini 個人 playwright'));
+});
+
+test('mcp: hand-written same name kept, bad destination untouched, report unified in manifest', () => {
+  const { home, proj } = mcpFixture();
+  mk(path.join(home, '.copilot', 'mcp-config.json'),
+    JSON.stringify({ mcpServers: { playwright: { type: 'local', command: 'mine', tools: ['*'] } } }));
+  const r = P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.strictEqual(JSON.parse(read(path.join(home, '.copilot', 'mcp-config.json'))).mcpServers.playwright.command, 'mine');
+  assert.ok(r.skipped.some((x) => x.includes('playwright') && x.includes('不覆寫')));
+  const man = JSON.parse(read(path.join(home, '.claude', 'session-board', 'portability', 'manifest.json')));
+  assert.ok(man.mcpReport.converted.length && man.mcp[path.join(home, '.copilot', 'mcp-config.json')]);
+  // bad destination: left byte-for-byte, named
+  const bad = path.join(home, '.gemini', 'settings.json');
+  mk(bad, '{not json');
+  const r2 = P.syncPortability(home, proj, { provider: 'gemini' });
+  assert.strictEqual(read(bad), '{not json');
+  assert.ok(r2.skipped.some((x) => x.includes('settings.json') && x.includes('原檔不動')));
+});
