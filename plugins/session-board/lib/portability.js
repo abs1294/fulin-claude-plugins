@@ -13,10 +13,27 @@
 // leaves the hand-written file untouched and says why. Other hand-written
 // outputs (an agent, a command) are still skipped and reported.
 //
-// Why personal-level destinations: the skills sync is personal (~/.agents/skills)
-// and runs before a turn with only the home folder known; agents/commands/hooks
-// follow suit. CLAUDE.md is the exception - the project copy mirrors into the
-// conversation's folder, because that is where both other providers look.
+// Personal assets go to personal destinations; project assets (phase 2,
+// 2026-12-19) stay project-scoped in the conversation's folder - a project's
+// hooks/agents/skills becoming personal would run them everywhere, and a
+// personal asset written into a project file could be committed. Project
+// destinations: Codex .codex/agents, .agents/skills (skills and commands),
+// .codex/hooks.json; Copilot .github/agents, .github/prompts, .github/skills,
+// .github/hooks; Gemini .gemini/agents, .gemini/commands, .gemini/skills,
+// hooks merged into .gemini/settings.json. Only board-marked outputs are
+// overwritten or swept; hand-written files follow the same rules as personal
+// ones (hooks.json/AGENTS.md/GEMINI.md/copilot-instructions.md conflicts go
+// to switch-time AI integration, the rest are skipped and reported).
+// CLAUDE.local.md and settings.local.json are private: their content never
+// lands in a file git could commit - a mirror carrying local content is put
+// in .git/info/exclude (never the tracked .gitignore), and when the mirror
+// is already tracked the local part is injected by the board at send time
+// instead (lib/chat.js). @imports are expanded recursively (cycle/missing
+// reported, sensitive files refused). Settings map conservatively: env goes
+// to board spawn injection plus each provider's safe file (0600), deny/ask
+// permissions become a board guard hook (never widened), allow is not
+// carried, model names are not pinned (phase 4 mapping table interface),
+// and keys with no counterpart are named in the report/ledger.
 //
 // A sync writes only the provider it is for (2026-12-12): a Codex turn used to
 // also rewrite Copilot's agents/hooks/instructions, so merely opening Codex
@@ -92,6 +109,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const MARK = 'session-board-portability';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -150,6 +168,30 @@ function pluginRoots(homeDir) {
   } catch (e) {}
   return out;
 }
+// Plugins installed for THIS project only (scope project/local, projectPath
+// = the conversation folder): their assets are project assets, converted to
+// project destinations - never personal ones, or they would run everywhere.
+// A plugin disabled in personal or project settings does not run in Claude
+// here, so it does not cross either.
+function projectPluginRoots(homeDir, cwd) {
+  const out = [];
+  if (!cwd) return out;
+  try {
+    const installed = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
+    const off = {};
+    for (const f of [path.join(homeDir, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')]) {
+      try { Object.assign(off, JSON.parse(fs.readFileSync(f, 'utf8')).enabledPlugins || {}); } catch (e) {}
+    }
+    const norm = (x) => path.resolve(String(x || '')).replace(/[\\/]+$/, '').toLowerCase();
+    for (const [id, list] of Object.entries(installed)) {
+      if (off[id] === false) continue;
+      const entries = (Array.isArray(list) ? list : []).filter((x) => x && x.installPath
+        && (x.scope === 'project' || x.scope === 'local') && x.projectPath && norm(x.projectPath) === norm(cwd));
+      if (entries.length) out.push({ plugin: String(id).split('@')[0], root: entries[0].installPath });
+    }
+  } catch (e) {}
+  return out;
+}
 // .md files of one kind: personal first (it wins a name), then each plugin's.
 // Nested folders (Claude namespaces those as folder:name) are not converted -
 // said in the report, not silently dropped (self-review 2026-12-11).
@@ -170,6 +212,27 @@ function mdSources(homeDir, kind, report) {
   };
   scan(path.join(homeDir, '.claude', kind), path.join(homeDir, '.claude'), '');
   for (const p of pluginRoots(homeDir)) scan(path.join(p.root, kind), p.root, p.plugin);
+  return out;
+}
+// Project .md sources: the project's own .claude/<kind> first (it wins a
+// name), then project-scope plugins'.
+function projectMdSources(homeDir, cwd, kind, report) {
+  const out = [];
+  const scan = (dir, root, plugin) => {
+    let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
+    for (const n of names.sort()) {
+      if (!n.endsWith('.md')) {
+        if (report) { try { if (fs.lstatSync(path.join(dir, n)).isDirectory()) report.skipped.push('專案 ' + kind + ' 子資料夾 ' + n + '（' + (plugin || '專案') + '）：巢狀的 agents/commands 不轉，跳過'); } catch (e) {} }
+        continue;
+      }
+      const name = n.slice(0, -3);
+      if (!NAME_RE.test(name)) continue;
+      const f = path.join(dir, n);
+      try { if (fs.lstatSync(f).isFile()) out.push({ name, file: f, root, plugin }); } catch (e) {}
+    }
+  };
+  scan(path.join(cwd, '.claude', kind), path.join(cwd, '.claude'), '');
+  for (const p of projectPluginRoots(homeDir, cwd)) scan(path.join(p.root, kind), p.root, p.plugin);
   return out;
 }
 // Flat namespaces on the other side: a name only one source claims stays bare;
@@ -361,10 +424,11 @@ function toolSpecMatches(spec, toolName, toolInput) {
 }
 // Every converted agent carrying a tool restriction, for the guard hook.
 // Names cover the converted name, the original, and Claude's plugin:name.
-function agentRestrictions(homeDir) {
+function agentRestrictions(homeDir, cwd = '', scope = 'personal') {
   const report = { skipped: [], degraded: [], proxy: [] };
   const out = [];
-  for (const s of claimNames(mdSources(homeDir, 'agents', null), report, 'agent')) {
+  const sources = scope === 'project' ? projectMdSources(homeDir, cwd, 'agents', null) : mdSources(homeDir, 'agents', null);
+  for (const s of claimNames(sources, report, 'agent')) {
     let text = ''; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { continue; }
     const { fields } = parseFrontmatter(text);
     const tools = parseToolList(fields.tools || fields['allowed-tools']);
@@ -393,21 +457,34 @@ const HOOK_EVENTS = {
   Stop: { codex: 'Stop', copilot: 'agentStop', gemini: 'AfterAgent' },
   Notification: { copilot: 'notification', gemini: 'Notification' },   // Codex has no Notification event (2026-12-11 docs)
 };
-function hookSources(homeDir) {
+// scope: 'personal' (personal settings + user plugins), 'project' (the
+// folder's .claude/settings.json + settings.local.json + project plugins),
+// or 'all' (board proxy: both, project hooks fire for that folder's turns).
+function hookSources(homeDir, cwd = '', scope = 'personal') {
   const out = [];
-  const add = (hooks, root, label, plugin) => {
+  const add = (hooks, root, label, plugin, sc) => {
     if (!hooks || typeof hooks !== 'object') return;
     for (const [event, groups] of Object.entries(hooks)) {
       for (const g of Array.isArray(groups) ? groups : []) {
         for (const h of (g && Array.isArray(g.hooks)) ? g.hooks : []) {
-          out.push({ event, matcher: (g && g.matcher) || '', handler: h || {}, root, label, plugin: !!plugin });
+          out.push({ event, matcher: (g && g.matcher) || '', handler: h || {}, root, label, plugin: !!plugin, scope: sc });
         }
       }
     }
   };
-  try { add(JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8')).hooks, path.join(homeDir, '.claude'), '個人 settings'); } catch (e) {}
-  for (const p of pluginRoots(homeDir)) {
-    try { add(JSON.parse(fs.readFileSync(path.join(p.root, 'hooks', 'hooks.json'), 'utf8')).hooks, p.root, p.plugin, true); } catch (e) {}
+  if (scope !== 'project') {
+    try { add(JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8')).hooks, path.join(homeDir, '.claude'), '個人 settings', false, 'personal'); } catch (e) {}
+    for (const p of pluginRoots(homeDir)) {
+      try { add(JSON.parse(fs.readFileSync(path.join(p.root, 'hooks', 'hooks.json'), 'utf8')).hooks, p.root, p.plugin, true, 'personal'); } catch (e) {}
+    }
+  }
+  if (scope !== 'personal' && cwd && path.resolve(cwd) !== path.resolve(homeDir)) {
+    for (const [f, label] of [['settings.json', '專案 settings'], ['settings.local.json', '專案本機 settings']]) {
+      try { add(JSON.parse(fs.readFileSync(path.join(cwd, '.claude', f), 'utf8')).hooks, path.join(cwd, '.claude'), label, false, 'project'); } catch (e) {}
+    }
+    for (const p of projectPluginRoots(homeDir, cwd)) {
+      try { add(JSON.parse(fs.readFileSync(path.join(p.root, 'hooks', 'hooks.json'), 'utf8')).hooks, p.root, p.plugin, true, 'project'); } catch (e) {}
+    }
   }
   return out;
 }
@@ -436,13 +513,13 @@ function shimCommand(shimFile, provider, event, matcher, command, root, guard) {
     + (guard ? ' --guard ' + b64(JSON.stringify(guard)) : '')
     + ' --command ' + (b64(command || '') || '-');
 }
-function convertHooks(homeDir, shimFile, report, provider = '') {
+function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
   const wantCodex = !provider || provider === 'codex';
   const wantCopilot = !provider || provider === 'copilot';
   const wantGemini = provider === 'gemini';   // '' is the old both, not all three (syncPortability)
   const codex = {}, copilot = {}, gemini = {};
   const seen = new Set();
-  for (const h of hookSources(homeDir)) {
+  for (const h of hookSources(homeDir, o.cwd || '', o.scope || 'personal')) {
     const label = 'hook ' + h.label + ' ' + h.event + (h.matcher ? '（' + h.matcher + '）' : '');
     const map = HOOK_EVENTS[h.event];
     if (!map) { report.skipped.push(label + '：事件沒有對應，跳過'); continue; }
@@ -486,7 +563,13 @@ function convertHooks(homeDir, shimFile, report, provider = '') {
   // every converted agent's tools/disallowedTools. The shim enforces it only
   // when the payload names that agent; a payload with no agent name cannot be
   // told apart from the main conversation, so it is left alone (ledger says).
-  const guard = agentRestrictions(homeDir);
+  const guard = agentRestrictions(homeDir, o.cwd || '', o.scope || 'personal');
+  // permissions deny/ask (phase 2): a global guard entry. The shim blocks a
+  // deny match outright; an ask match is blocked with its reason too - the
+  // other providers cannot ask the board's user from a hook, and letting it
+  // through would widen what Claude would have stopped to ask about.
+  const perm = permissionGuard(homeDir, o.cwd || '', o.scope || 'personal', report);
+  if (perm) guard.push(perm);
   if (guard.length) {
     if (wantCodex) (codex.PreToolUse = codex.PreToolUse || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'codex', 'PreToolUse', '', '', '', guard) }] });
     if (wantCopilot) (copilot.preToolUse = copilot.preToolUse || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', 'PreToolUse', '', '', '', guard) });
@@ -611,7 +694,7 @@ process.stdin.on('end', () => {
   // The agent tool guard (2026-12-18): enforce a converted agent's tools /
   // disallowedTools. Only when the payload names the agent - without a name
   // this could be the main conversation, which the restriction never bound.
-  if (guard && Array.isArray(guard) && rawTool && agentType) {
+  if (guard && Array.isArray(guard) && rawTool) {
     const globRe = (pat) => new RegExp('^' + String(pat).split('*').map((s) => s.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&')).join('.*') + '$');
     const specHit = (spec) => {
       const m = /^([^(]+)(?:\\((.*)\\))?$/.exec(String(spec).trim());
@@ -624,8 +707,29 @@ process.stdin.on('end', () => {
       if (toolName === 'Bash' && cmd) return globRe(scope).test(cmd) || cmd.startsWith(scope.replace(/\\*.*$/, ''));
       return false;
     };
-    const who = String(agentType);
-    const mine = guard.find((g) => g && Array.isArray(g.names) && g.names.includes(who));
+    const who = String(agentType || '');
+    // Global permissions guard (deny/ask from settings): applies with or
+    // without an agent name. A scope the guard cannot see (a path, a domain)
+    // blocks the whole tool - conservative, never wider than Claude.
+    const specHitWide = (spec) => {
+      const m = /^([^(]+)(?:\((.*)\))?$/.exec(String(spec).trim());
+      if (!m) return false;
+      const base = m[1].trim();
+      if (base !== '*' && !globRe(base).test(toolName)) return false;
+      const scope = (m[2] || '').trim();
+      if (!scope || scope === '*') return true;
+      if (specHit(spec)) return true;
+      const cmd = payload.tool_input && typeof payload.tool_input === 'object' ? String(payload.tool_input.command || '') : '';
+      return !(toolName === 'Bash' && cmd);   // Bash scopes are visible and already judged; anything else unseen blocks
+    };
+    for (const g of guard) {
+      if (!g || !g.global) continue;
+      const denied = (g.deny || []).find(specHitWide);
+      if (denied) { block('Claude settings 的 permissions.deny 禁用 ' + denied + '（看板 guard 代行攔截）'); process.exit(0); }
+      const asked = (g.ask || []).find(specHitWide);
+      if (asked) { block('Claude settings 的 permissions.ask 要求先問過才能用 ' + asked + '；這家沒辦法在 hook 裡問你，先擋下（看板 guard 代行）'); process.exit(0); }
+    }
+    const mine = who ? guard.find((g) => g && Array.isArray(g.names) && g.names.includes(who)) : null;
     if (mine) {
       const denied = (mine.disallowed || []).find(specHit);
       if (denied) { block('agent「' + who + '」的 disallowedTools 禁用 ' + denied + '（看板 guard 代行攔截）'); process.exit(0); }
@@ -1349,6 +1453,396 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
   return ownership;
 }
 
+// ---- phase 2: project assets, @imports, local files, settings (2026-12-19) ----
+// Settings sources in Claude's precedence order. settings.local.json is
+// private (never committed by design): anything derived from it is kept out
+// of committable files the same way CLAUDE.local.md is (gitExclude below).
+function settingsSources(homeDir, cwd) {
+  const out = [];
+  const add = (scope, file) => {
+    const r = readJsonState(file);
+    out.push({ scope, file, state: r.state, obj: r.state === 'ok' ? r.obj : null });
+  };
+  add('personal', path.join(homeDir, '.claude', 'settings.json'));
+  if (cwd) {
+    add('project', path.join(cwd, '.claude', 'settings.json'));
+    add('local', path.join(cwd, '.claude', 'settings.local.json'));
+  }
+  return out;
+}
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Claude/Anthropic's own variables are not carried to another provider: they
+// mean nothing there, and a credential copied to a second config is pure
+// leak surface. Names are reported, values never are.
+const envCarried = (k) => ENV_NAME_RE.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k);
+function envFrom(sources, scopes) {
+  const env = {}, skipped = [];
+  for (const s of sources) {
+    if (!scopes.includes(s.scope) || !s.obj || !s.obj.env || typeof s.obj.env !== 'object' || Array.isArray(s.obj.env)) continue;
+    for (const [k, v] of Object.entries(s.obj.env)) {
+      if (typeof v !== 'string') { skipped.push(k); continue; }
+      if (!envCarried(k)) { skipped.push(k); continue; }
+      env[k] = v;
+    }
+  }
+  return { env, skipped: [...new Set(skipped)] };
+}
+// The env a board-launched provider turn runs with (lib/chat.js): personal,
+// then project, then local - Claude's precedence. Board injection is the one
+// channel that reaches all three providers without writing secrets to a
+// file; the file mappings below are for terminal use.
+function envFor(homeDir, cwd) {
+  return envFrom(settingsSources(homeDir, cwd || ''), ['personal', 'project', 'local']).env;
+}
+// permissions deny/ask -> one global guard entry for the shim (convertHooks).
+// allow is deliberately not converted: carrying it would pre-approve on the
+// other side; not carrying it only ever asks/blocks more, never wider.
+function permissionGuard(homeDir, cwd, scope, report) {
+  const scopes = scope === 'project' ? ['project', 'local'] : ['personal'];
+  const deny = [], ask = [];
+  let allow = 0;
+  for (const s of settingsSources(homeDir, cwd)) {
+    if (!scopes.includes(s.scope) || !s.obj || !s.obj.permissions || typeof s.obj.permissions !== 'object') continue;
+    const p = s.obj.permissions;
+    for (const x of Array.isArray(p.deny) ? p.deny : []) if (typeof x === 'string' && x.trim()) deny.push(x.trim());
+    for (const x of Array.isArray(p.ask) ? p.ask : []) if (typeof x === 'string' && x.trim()) ask.push(x.trim());
+    allow += (Array.isArray(p.allow) ? p.allow : []).length;
+  }
+  const label = scope === 'project' ? '專案' : '個人';
+  if (allow && report) report.degraded.push('settings ' + label + ' permissions.allow（' + allow + ' 條）不帶過去：對面照自己的規則問或擋，不會比 Claude 寬');
+  if (!deny.length && !ask.length) return null;
+  if (report) (report.proxy = report.proxy || []).push('settings ' + label + ' permissions'
+    + (deny.length ? ' deny（' + deny.join('、') + '）' : '') + (ask.length ? ' ask（' + ask.join('、') + '）' : '')
+    + ' 由看板 guard hook 在工具執行前代行攔截；範圍看不到的（路徑、網域）整支工具擋下，不放寬');
+  return { global: true, deny: [...new Set(deny)], ask: [...new Set(ask)] };
+}
+// Model mapping interface (phase 4 fills the table): a Claude model name is
+// never pinned on another provider unmapped - it would be an unknown model
+// there, and guessing an equivalent could silently change cost/capability.
+const MODEL_MAP = { codex: {}, copilot: {}, gemini: {} };
+const mapModel = (name, provider) => (MODEL_MAP[provider] || {})[String(name || '')] || '';
+
+// @import expansion (2026-12-19): recursive, Claude's own syntax rules as
+// lib/claudemd.js reads them (relative to the importing file, ~ allowed, not
+// inside fences or code spans, a bare @name is not a path). A cycle or a
+// missing file becomes a visible marker plus a report line, never a silent
+// hole or a hang. Imports outside the home folder and the project, and
+// credential-shaped files, are refused: the mirror may be committed, and
+// expanding ~/.ssh or a .env into it would publish them.
+const IMPORT_SENSITIVE = /(^|[\\/])(\.env[^\\/]*|id_rsa[^\\/]*|id_ed25519[^\\/]*|credentials[^\\/]*|.*\.(pem|key|p12))$/i;
+function expandImports(text, file, homeDir, cwd, report, stack = [], depth = 0) {
+  const label = file;
+  let budget = 512 * 1024;
+  const expand = (txt, fromFile, seen, d) => {
+    const lines = String(txt).split(/\r?\n/);
+    let fence = false;
+    return lines.map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) { fence = !fence; return line; }
+      if (fence) return line;
+      // tokens outside inline code spans
+      const spans = [];
+      const masked = line.replace(/(`+)([^`]+?)\1/g, (m) => { spans.push(m); return '\u0001' + (spans.length - 1) + '\u0002'; });
+      const done = masked.replace(/(^|\s)@((?:\\ |[^\s`])+)/g, (m, pre, raw0) => {
+        const raw = raw0.replace(/[.,;:!?)\\]）】、，。；：]+$/, '');
+        const tail = raw0.slice(raw.length);
+        if (!raw || /^["']/.test(raw) || !/[\\/ .]/.test(raw.replace(/\\ /g, ' ')) || !/[\\/.]/.test(raw)) return m;
+        const p = raw.replace(/\\ /g, ' ');
+        const abs = path.normalize(/^~[\\/]/.test(p) ? path.join(homeDir, p.slice(2))
+          : path.isAbsolute(p) ? p : path.join(path.dirname(fromFile), p));
+        const mark = (why) => pre + '<!-- ' + MARK + ': @import ' + raw + ' ' + why + ' -->' + tail;
+        if (d >= 4) { if (report) report.degraded.push(label + '：@import ' + raw + ' 超過四層（Claude 也不再往下讀），沒有展開'); return mark('超過四層，沒有展開'); }
+        if (seen.includes(abs)) { if (report) report.degraded.push(label + '：@import ' + raw + ' 繞回來了（循環引用），停在這裡'); return mark('循環引用，停在這裡'); }
+        const inside = (dir) => { const r = path.relative(path.resolve(dir), path.resolve(abs)); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
+        if (!inside(homeDir) && !(cwd && inside(cwd))) { if (report) report.skipped.push(label + '：@import ' + raw + ' 在家目錄和專案外，不展開（鏡像可能被 commit）'); return mark('在專案外，不展開'); }
+        if (IMPORT_SENSITIVE.test(abs)) { if (report) report.skipped.push(label + '：@import ' + raw + ' 看起來是憑證檔，不展開進鏡像'); return mark('憑證檔，不展開'); }
+        let body = null;
+        try { const st = fs.lstatSync(abs); if (st.isFile() && st.size <= 512 * 1024) body = fs.readFileSync(abs, 'utf8'); } catch (e) {}
+        if (body === null) { if (report) report.degraded.push(label + '：@import ' + raw + ' 的檔案不存在或讀不到，轉過去的鏡像缺這一段'); return mark('檔案不存在，缺這一段'); }
+        budget -= body.length;
+        if (budget < 0) { if (report) report.degraded.push(label + '：@import 展開太大，後面的沒有展開'); return mark('展開太大，停在這裡'); }
+        return pre + '\n<!-- ' + MARK + ': @import ' + raw + ' 展開（來源 ' + abs + '） -->\n'
+          + expand(body.trim(), abs, seen.concat(abs), d + 1)
+          + '\n<!-- /@import ' + raw + ' -->' + tail;
+      });
+      return done.replace(/\u0001(\d+)\u0002/g, (m, i) => spans[Number(i)]);
+    }).join('\n');
+  };
+  return expand(text, file, stack.length ? stack : [path.resolve(file)], depth);
+}
+
+// The selected output style, as a mirror section. Only the style actually
+// selected (outputStyle in settings) is merged - merging every style file
+// would hand the other provider contradictory instructions. Built-in styles
+// have no file to carry; said, not invented.
+const BUILTIN_STYLES = ['default', 'concise', 'proactive', 'explanatory', 'learning'];
+function styleSection(homeDir, cwd, scope, report) {
+  const sources = settingsSources(homeDir, cwd);
+  const scopes = scope === 'project' ? ['project', 'local'] : ['personal'];
+  let name = '';
+  for (const s of sources) if (scopes.includes(s.scope) && s.obj && typeof s.obj.outputStyle === 'string' && s.obj.outputStyle.trim()) name = s.obj.outputStyle.trim();
+  if (!name || name.toLowerCase() === 'default') return '';
+  const dirs = scope === 'project'
+    ? [path.join(cwd, '.claude', 'output-styles'), path.join(homeDir, '.claude', 'output-styles')]
+    : [path.join(homeDir, '.claude', 'output-styles')];
+  for (const dir of dirs) {
+    let names = []; try { names = fs.readdirSync(dir).sort(); } catch (e) { continue; }
+    for (const n of names) {
+      if (!n.endsWith('.md')) continue;
+      const f = path.join(dir, n);
+      let text = ''; try { if (!fs.lstatSync(f).isFile()) continue; text = fs.readFileSync(f, 'utf8'); } catch (e) { continue; }
+      const { fields, body } = parseFrontmatter(text);
+      if (String(fields.name || n.slice(0, -3)).toLowerCase() !== name.toLowerCase() && n.slice(0, -3).toLowerCase() !== name.toLowerCase()) continue;
+      return '\n\n## 輸出風格（output style：' + name + '，來源 ' + f + '）\n\n' + body.trim() + '\n';
+    }
+  }
+  if (report) report.degraded.push('outputStyle「' + name + '」' + (BUILTIN_STYLES.includes(name.toLowerCase())
+    ? '是 Claude 內建風格，沒有檔案可以帶過去，對面照自己的預設'
+    : '找不到對應的 output-styles 檔案，沒有併進鏡像'));
+  return '';
+}
+
+// ---- git privacy for private-derived outputs ----
+// A file carrying CLAUDE.local.md / settings.local.json content must never
+// be committable. .git/info/exclude is per-clone and untracked, so excluding
+// there never edits a tracked file (the user's .gitignore stays theirs).
+// Already-tracked files cannot be excluded - the caller then keeps private
+// content out of them entirely. Not a git repo: nothing can be committed.
+function gitRun(cwd, args) {
+  try {
+    return execFileSync('git', ['-C', cwd].concat(args), { encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch (e) { return null; }
+}
+function gitInfo(cwd) {
+  if (!cwd) return null;
+  const top = gitRun(cwd, ['rev-parse', '--show-toplevel']);
+  if (!top) return null;
+  const gitDir = gitRun(cwd, ['rev-parse', '--absolute-git-dir']);
+  return gitDir ? { top, gitDir } : null;
+}
+const gitTracked = (info, file) => {
+  if (!info) return false;
+  const rel = path.relative(info.top, path.resolve(file));
+  if (!rel || rel.startsWith('..')) return false;
+  return gitRun(info.top, ['ls-files', '--error-unmatch', '--', rel]) !== null;
+};
+// -> true when the file is safe from committing (excluded, or no repo).
+function gitExclude(info, file) {
+  if (!info) return true;
+  if (gitTracked(info, file)) return false;
+  const rel = path.relative(info.top, path.resolve(file)).split(path.sep).join('/');
+  if (!rel || rel.startsWith('../')) return true;
+  const pattern = '/' + rel.replace(/([#\s])/g, '\\$1');
+  try {
+    const excludeFile = path.join(info.gitDir, 'info', 'exclude');
+    let cur = ''; try { cur = fs.readFileSync(excludeFile, 'utf8'); } catch (e) {}
+    if (!cur.split(/\r?\n/).includes(pattern)) {
+      fs.mkdirSync(path.dirname(excludeFile), { recursive: true });
+      fs.appendFileSync(excludeFile, (cur && !cur.endsWith('\n') ? '\n' : '') + '# ' + MARK + ': private-derived output, not for commit\n' + pattern + '\n');
+    }
+    return true;
+  } catch (e) { return false; }
+}
+// Where a CLAUDE.local.md that cannot ride in the (tracked) mirror goes:
+// board state, 0600, injected by lib/chat.js on the conversation's first
+// prompt for that provider.
+const localInjectionFile = (homeDir, cwd, provider) => path.join(statePaths(homeDir).stateDir, 'local',
+  sha1(path.resolve(cwd || '')) + '-' + provider + '.md');
+function localInjection(homeDir, cwd, provider) {
+  try { return fs.readFileSync(localInjectionFile(homeDir, cwd, provider), 'utf8'); } catch (e) { return ''; }
+}
+
+// ---- project skills: whole-folder copies, marked, swept when gone ----
+const SKILL_MARK = '.' + MARK + '.json';
+function skillDirFingerprint(dir, root, rel = '', out = []) {
+  let names = []; try { names = fs.readdirSync(dir); } catch (e) { return out; }
+  for (const n of names.sort()) {
+    if (n === SKILL_MARK) continue;
+    const f = path.join(dir, n), r = rel ? rel + '/' + n : n;
+    let st; try { st = fs.lstatSync(f); } catch (e) { continue; }
+    if (st.isDirectory()) skillDirFingerprint(f, root, r, out);
+    else if (st.isFile()) out.push(r + ':' + st.size + ':' + Math.round(st.mtimeMs));
+  }
+  return rel ? out : sha1(root + '\n' + out.join('\n'));
+}
+function copySkillDir(src, dst, root) {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const n of fs.readdirSync(src)) {
+    if (n === SKILL_MARK || n === '.session-board-sync.json') continue;
+    const s = path.join(src, n), d = path.join(dst, n), st = fs.lstatSync(s);
+    if (st.isDirectory()) copySkillDir(s, d, root);
+    else if (st.isFile() && st.size <= 2 * 1024 * 1024) {
+      const raw = fs.readFileSync(s);
+      if (!raw.includes(0)) fs.writeFileSync(d, resolveRoot(raw.toString('utf8'), root));
+      else fs.writeFileSync(d, raw);
+      try { fs.chmodSync(d, st.mode); } catch (e) {}
+    }
+  }
+}
+function projectSkillSources(homeDir, cwd) {
+  const out = [];
+  const scan = (dir, root, plugin) => {
+    let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
+    for (const n of names.sort()) {
+      if (!NAME_RE.test(n)) continue;
+      const d = path.join(dir, n);
+      try { if (fs.lstatSync(d).isDirectory() && fs.existsSync(path.join(d, 'SKILL.md'))) out.push({ name: n, dir: d, root, plugin }); } catch (e) {}
+    }
+  };
+  scan(path.join(cwd, '.claude', 'skills'), path.join(cwd, '.claude'), '');
+  for (const p of projectPluginRoots(homeDir, cwd)) scan(path.join(p.root, 'skills'), p.root, p.plugin);
+  return out;
+}
+
+// ---- settings file mapping (env / model / defaultMode), conservative ----
+// Codex: env as a marked [shell_environment_policy.set] block in config.toml
+// (a hand-written table of that name is never duplicated - TOML would be
+// invalid - the env then rides board injection only, and says so);
+// defaultMode plan as sandbox_mode = "read-only" (board-owned line, hash
+// tracked; a hand-written sandbox_mode is never overwritten). Model only via
+// MODEL_MAP. Gemini: env as a marked block in .gemini/.env (0600, project
+// one git-excluded). Copilot: no documented env file - board injection,
+// reported as proxy. Values never appear in reports.
+const ENV_BLOCK_BEGIN = '# ' + MARK + ': settings env begin (generated from Claude settings - edit there, not here)';
+const ENV_BLOCK_END = '# ' + MARK + ': settings env end';
+function stripMarkedBlock(text) {
+  const lines = String(text || '').split('\n');
+  const out = [];
+  let inside = false;
+  for (const line of lines) {
+    if (line.trim() === ENV_BLOCK_BEGIN) { inside = true; continue; }
+    if (line.trim() === ENV_BLOCK_END) { inside = false; continue; }
+    if (!inside) out.push(line);
+  }
+  return out.join('\n');
+}
+function syncCodexSettings(dest, env, sandbox, prevRec, scopeLabel, report) {
+  let text = null;
+  try { text = fs.readFileSync(dest, 'utf8'); } catch (e) {}
+  const base = stripMarkedBlock(text || '');
+  const segs = tomlSegments(base);
+  if (!segs || /^\s*mcp_servers\s*=/m.test(base)) {
+    report.skipped.push('settings ' + scopeLabel + ' → Codex（' + dest + '）：config.toml 的形狀看板不敢安全編輯，env 沒有寫進去（看板開的對話仍會注入），原檔不動');
+    return { rec: prevRec || {}, kept: true };
+  }
+  let out = base;
+  const rec = {};
+  // sandbox_mode: top-level, before any table. Only ever read-only (plan);
+  // a wider Claude defaultMode is never written.
+  const pre = segs[0].lines.slice();
+  const sbIdx = pre.findIndex((l) => /^\s*sandbox_mode\s*=/.test(l));
+  const sbLine = sandbox ? 'sandbox_mode = "read-only"' : '';
+  if (sbIdx >= 0) {
+    const cur = pre[sbIdx].trim();
+    if (prevRec && prevRec.sandbox === sha1(cur)) {
+      if (sbLine) { pre[sbIdx] = sbLine; rec.sandbox = sha1(sbLine); }
+      else pre.splice(sbIdx, 1);
+    } else {
+      rec.sandbox = prevRec && prevRec.sandbox;
+      if (sandbox) report.degraded.push('settings ' + scopeLabel + ' defaultMode 是 plan，但 ' + dest + ' 已有手寫的 sandbox_mode，不覆寫');
+    }
+  } else if (sbLine) { pre.push(sbLine); rec.sandbox = sha1(sbLine); }
+  out = pre.join('\n') + (pre.length && !pre[pre.length - 1].endsWith('\n') ? '\n' : '')
+    + segs.slice(1).map((s) => s.text).join('');
+  // env block at the end (its own table, so position is safe)
+  const keys = Object.keys(env).sort();
+  if (keys.length) {
+    if (/^\s*\[shell_environment_policy(\.set)?\]/m.test(base)) {
+      report.degraded.push('settings ' + scopeLabel + ' env → Codex：' + dest + ' 已有手寫的 shell_environment_policy，不重複寫表（看板開的對話仍會注入 env）');
+    } else {
+      const block = ENV_BLOCK_BEGIN + '\n[shell_environment_policy.set]\n'
+        + keys.map((k) => tomlKey(k) + ' = ' + tomlValue(env[k])).join('\n') + '\n' + ENV_BLOCK_END + '\n';
+      if (out && !out.endsWith('\n\n')) out += out.endsWith('\n') ? '\n' : '\n\n';
+      out += block;
+      rec.env = sha1(block);
+    }
+  }
+  if (out !== (text || '')) {
+    try { writeSharedFile(dest, out, text !== null); report.synced.push(dest); }
+    catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); return { rec: prevRec || {}, kept: true }; }
+  } else if (keys.length || sandbox) report.unchanged.push(dest);
+  return { rec };
+}
+function syncGeminiEnv(dest, env, scopeLabel, report) {
+  let text = null;
+  try { text = fs.readFileSync(dest, 'utf8'); } catch (e) {}
+  const base = stripMarkedBlock(text || '');
+  const handKeys = new Set();
+  for (const line of base.split('\n')) { const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line); if (m) handKeys.add(m[1]); }
+  const keys = Object.keys(env).sort().filter((k) => {
+    if (handKeys.has(k)) { report.degraded.push('settings ' + scopeLabel + ' env ' + k + ' → Gemini：' + dest + ' 已有手寫的同名變數，不覆寫'); return false; }
+    return true;
+  });
+  let out = base;
+  if (keys.length) {
+    const block = ENV_BLOCK_BEGIN + '\n' + keys.map((k) => k + '=' + JSON.stringify(env[k])).join('\n') + '\n' + ENV_BLOCK_END + '\n';
+    if (out && !out.endsWith('\n')) out += '\n';
+    out += block;
+  }
+  if (out !== (text || '')) {
+    try {
+      writeSharedFile(dest, out, text !== null);
+      try { fs.chmodSync(dest, 0o600); } catch (e) {}   // env may hold secrets
+      report.synced.push(dest);
+    } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+  } else if (keys.length) report.unchanged.push(dest);
+}
+// Report + file-map settings for the target provider(s). prevSettings is the
+// manifest ownership map; returns the new one. exclude(file) git-excludes a
+// private-derived project file (returns false when tracked).
+function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude, hooksOn) {
+  const sources = settingsSources(homeDir, cwd);
+  const ownership = Object.assign({}, prevSettings || {});
+  const word = want.codex && !want.copilot && !want.gemini ? 'Codex' : want.gemini ? 'Gemini' : want.copilot && !want.codex ? 'Copilot' : '對面';
+  for (const s of sources) {
+    if (s.state === 'bad') { report.skipped.push('settings ' + s.scope + '（' + s.file + '）：檔案讀不懂，這份 settings 不轉，原檔不動'); continue; }
+    if (!s.obj) continue;
+    const label = s.scope === 'personal' ? '個人' : s.scope === 'project' ? '專案' : '專案本機';
+    for (const key of Object.keys(s.obj)) {
+      if (key === 'hooks' || key === 'outputStyle' || key === 'env' || key === 'permissions') continue;   // handled elsewhere
+      if (key === 'model') {
+        const mapped = ['codex', 'copilot', 'gemini'].filter((p) => want[p]).map((p) => mapModel(s.obj.model, p)).filter(Boolean);
+        if (!mapped.length) report.degraded.push('settings ' + label + ' model「' + String(s.obj.model) + '」是 Claude 型號名，不帶過去（用 ' + word + ' 的預設；型號對映表是第 4 期）');
+      } else if (key === 'enabledPlugins') report.degraded.push('settings ' + label + ' enabledPlugins：對面沒有 plugin 單位，啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
+      else if (key === 'statusLine') report.degraded.push('settings ' + label + ' statusLine：' + word + ' 沒有對應的狀態列設定，不帶過去');
+      else report.degraded.push('settings ' + label + ' ' + key + '：沒有對應，不帶過去');
+    }
+    const perm = s.obj.permissions && typeof s.obj.permissions === 'object' ? s.obj.permissions : null;
+    if (perm) {
+      if (!hooksOn && ((perm.deny || []).length || (perm.ask || []).length)) {
+        report.degraded.push('settings ' + label + ' permissions deny/ask：轉過去的 hooks 目前是關的，guard 沒有在跑，這些限制在 ' + word + ' 那邊不生效');
+      }
+      const dm = perm.defaultMode;
+      if (dm && dm !== 'plan' && dm !== 'default') report.degraded.push('settings ' + label + ' permissions.defaultMode「' + dm + '」不帶過去：看板不會把對面的預設權限放寬');
+      for (const k of Object.keys(perm)) if (!['allow', 'deny', 'ask', 'defaultMode'].includes(k)) {
+        report.degraded.push('settings ' + label + ' permissions.' + k + '：沒有對應，不帶過去');
+      }
+    }
+  }
+  const planOf = (scopes) => sources.some((s) => scopes.includes(s.scope) && s.obj && s.obj.permissions && s.obj.permissions.defaultMode === 'plan')
+    && !sources.some((s) => scopes.includes(s.scope) && s.obj && s.obj.permissions && s.obj.permissions.defaultMode && s.obj.permissions.defaultMode !== 'plan');
+  const runScope = (scopes, label, codexDest, geminiDest, isProject) => {
+    const { env, skipped } = envFrom(sources, scopes);
+    if (skipped.length) report.degraded.push('settings ' + label + ' env 的 ' + skipped.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數，或值不是文字）');
+    const keys = Object.keys(env).sort();
+    if (keys.length) (report.proxy = report.proxy || []).push('settings ' + label + ' env（' + keys.join('、') + '）看板開 ' + word + ' 對話時注入程序環境（值不進報告）'
+      + (want.copilot && !want.codex && !want.gemini ? '；Copilot 沒有 env 設定檔，你在終端機自己開的 Copilot 不會有這幾個變數' : ''));
+    if (want.codex) {
+      const r = syncCodexSettings(codexDest, env, planOf(scopes), ownership[codexDest], label, report);
+      if (Object.keys(r.rec).length || ownership[codexDest]) ownership[codexDest] = r.rec;
+      planned[codexDest] = { fp: sha1(stable(r.rec)), scope: isProject ? 'project' : 'home', from: 'claude settings', provider: 'codex', ...(isProject ? { cwd } : {}) };
+      if (isProject && keys.length && scopes.includes('local')) exclude(codexDest);
+    }
+    if (want.gemini) {
+      syncGeminiEnv(geminiDest, env, label, report);
+      planned[geminiDest] = { fp: sha1(keys.join(',')), scope: isProject ? 'project' : 'home', from: 'claude settings', provider: 'gemini', ...(isProject ? { cwd } : {}) };
+      if (isProject && keys.length) exclude(geminiDest);
+    }
+  };
+  runScope(['personal'], '個人', path.join(homeDir, '.codex', 'config.toml'), path.join(homeDir, '.gemini', '.env'), false);
+  if (cwd) runScope(['project', 'local'], '專案', path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.gemini', '.env'), true);
+  return ownership;
+}
+
 // ---- sync engine ----
 // o.provider: 'codex' | 'copilot' | 'gemini' | '' (codex+copilot, the old
 // behaviour, for callers with no target - a no-target sync does not start
@@ -1370,6 +1864,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const planned = {};   // dest -> {fp, scope}
   const kept = new Set();   // dests left alone this run (hand-written): the orphan sweep must not take them either
   const ours = isOurs;
+  const gi = cwd ? gitInfo(cwd) : null;
+  const excludePrivate = (file) => gitExclude(gi, file);
   const writeAtomic = (dest, content) => {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     const tmp = dest + '.' + MARK + '.tmp';
@@ -1387,7 +1883,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     const fp = crypto.createHash('sha1').update(content).digest('hex');
     // Which provider an output belongs to ('shared' = both read it), so a
     // provider-scoped sync neither sweeps nor forgets the other's outputs.
-    planned[dest] = { fp, scope: scope || 'home', from, provider: tag || 'shared' };
+    planned[dest] = { fp, scope: scope || 'home', from, provider: tag || 'shared', ...(scope === 'project' && cwd ? { cwd } : {}) };
     try {
       let existing = null;
       try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) {}
@@ -1416,9 +1912,69 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         kept.add(dest);
         return;
       }
-      if (existing !== null && crypto.createHash('sha1').update(existing).digest('hex') === fp) { report.unchanged.push(dest); return; }
+      if (existing !== null && crypto.createHash('sha1').update(existing).digest('hex') === fp) {
+        report.unchanged.push(dest);
+        if (scope === 'project' && cwd) excludePrivate(dest);
+        return;
+      }
       writeAtomic(dest, content);
       report.synced.push(dest);
+      // Generated project outputs are git-excluded by default (phase 2):
+      // they are copies of the Claude originals, and a sync must not dirty
+      // the user's git status or risk committing private-derived content.
+      // Hand-written and AI-integrated files never reach here (kept above),
+      // so nothing of the user's own is hidden. Force-add to share.
+      if (scope === 'project' && cwd) excludePrivate(dest);
+    } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+  };
+  const plannedDirs = {};   // project skill folders (whole-dir copies)
+  // Gemini hooks merged into a settings.json (personal or project): only our
+  // shim entries are replaced; a bad file is left alone and reported.
+  const emitGeminiHooks = (dest, hooksObj, scope) => {
+    planned[dest] = { fp: sha1(JSON.stringify(hooksObj)), scope, from: 'claude hooks', provider: 'gemini', ...(scope === 'project' ? { cwd } : {}) };
+    let existing = null;
+    try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) {}
+    let obj = {};
+    if (existing !== null) { try { obj = JSON.parse(existing); } catch (e) { obj = null; } }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)
+      || (obj.hooks !== undefined && (!obj.hooks || typeof obj.hooks !== 'object' || Array.isArray(obj.hooks)))) {
+      report.skipped.push(dest + '：Gemini 的 settings.json 讀不懂，轉過去的 hooks 沒有寫進去，原檔不動');
+      delete planned[dest]; kept.add(dest);
+      return;
+    }
+    const merged = stripGeminiOurs(obj.hooks || {});
+    for (const [event, groups] of Object.entries(hooksObj)) merged[event] = (merged[event] || []).concat(groups);
+    if (stable(merged) === stable(obj.hooks || {})) { report.unchanged.push(dest); return false; }
+    try {
+      const next = Object.assign({}, obj);
+      if (Object.keys(merged).length) next.hooks = merged; else delete next.hooks;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (existing !== null && !fs.existsSync(dest + '.bak')) { try { fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL); } catch (e) {} }
+      const tmp = dest + '.' + MARK + '.tmp';
+      try { fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n'); fs.renameSync(tmp, dest); }
+      catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
+      report.synced.push(dest);
+      return true;
+    } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); return false; }
+  };
+  const stripGeminiHooksFile = (dest) => {
+    let existing = null;
+    try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) { return; }
+    let obj = null; try { obj = JSON.parse(existing); } catch (e) {}
+    if (!obj || typeof obj !== 'object' || !obj.hooks) {
+      if (existing !== null && !obj) report.skipped.push(dest + '：Gemini 的 settings.json 讀不懂，轉過去的 hooks 停不掉，原檔不動');
+      return;
+    }
+    const stripped = stripGeminiOurs(obj.hooks);
+    if (stable(stripped) === stable(obj.hooks)) return;
+    try {
+      const next = Object.assign({}, obj);
+      if (Object.keys(stripped).length) next.hooks = stripped; else delete next.hooks;
+      if (!fs.existsSync(dest + '.bak')) { try { fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL); } catch (e) {} }
+      const tmp = dest + '.' + MARK + '.tmp';
+      try { fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n'); fs.renameSync(tmp, dest); }
+      catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
+      report.removed.push(dest);
     } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
   };
   try {
@@ -1462,95 +2018,191 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       if (wantCopilot) emit(path.join(homeDir, '.copilot', 'hooks', MARK + '.json'),
         JSON.stringify({ version: 1, hooks: hooks.copilot }, null, 2) + '\n', 'claude hooks', 'home', 'copilot');
       if (wantGemini) {
-        // merged into Gemini's own settings, only our entries replaced (header)
-        const dest = geminiSettings(homeDir);
-        planned[dest] = { fp: sha1(JSON.stringify(hooks.gemini)), scope: 'home', from: 'claude hooks', provider: 'gemini' };
-        const cur = readGeminiSettings(homeDir);
-        if (cur.state === 'bad') {
-          report.skipped.push(dest + '：Gemini 的 settings.json 讀不懂（JSON 壞了，或 hooks 不是物件），轉過去的 hooks 沒有寫進去，原檔不動');
-          delete planned[dest]; kept.add(dest);
-        } else {
-          const merged = stripGeminiOurs(cur.obj.hooks || {});
-          for (const [event, groups] of Object.entries(hooks.gemini)) merged[event] = (merged[event] || []).concat(groups);
-          if (stable(merged) === stable(cur.obj.hooks || {})) report.unchanged.push(dest);
-          else {
-            try {
-              const next = Object.assign({}, cur.obj);
-              if (Object.keys(merged).length) next.hooks = merged; else delete next.hooks;
-              writeGeminiSettings(homeDir, next, cur.state === 'ok');
-              report.synced.push(dest);
-              if (Object.keys(hooks.gemini).length) report.degraded.push('Gemini hooks 已寫進 ~/.gemini/settings.json（只動看板轉過去的那幾條，你自己的設定和 hooks 不動；第一次改之前原檔會備份成 settings.json.bak，已有那個檔就不覆蓋）。格式照 Gemini 文件，還沒在真 Gemini CLI 上驗證過');
-            } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
-          }
-        }
+        const wroteGeminiHooks = emitGeminiHooks(geminiSettings(homeDir), hooks.gemini, 'home');
+        if (wroteGeminiHooks && Object.keys(hooks.gemini).length) report.degraded.push('Gemini hooks 已寫進 ~/.gemini/settings.json（只動看板轉過去的那幾條，你自己的設定和 hooks 不動；第一次改之前原檔會備份成 settings.json.bak，已有那個檔就不覆蓋）。格式照 Gemini 文件，還沒在真 Gemini CLI 上驗證過');
       }
     } else if (wantGemini) {
-      // hooks off for Gemini: our entries come out of its settings now, the
-      // rest of the file stays (the sweep below must never take the file)
-      const dest = geminiSettings(homeDir);
-      const cur = readGeminiSettings(homeDir);
-      if (cur.state === 'ok' && cur.obj.hooks) {
-        const stripped = stripGeminiOurs(cur.obj.hooks);
-        if (stable(stripped) !== stable(cur.obj.hooks)) {
-          try {
-            const next = Object.assign({}, cur.obj);
-            if (Object.keys(stripped).length) next.hooks = stripped; else delete next.hooks;
-            writeGeminiSettings(homeDir, next, true);
-            report.removed.push(dest);
-          } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+      stripGeminiHooksFile(geminiSettings(homeDir));
+    }
+    // ---- project assets (phase 2, 2026-12-19): project scope stays project
+    // scope. Agents/commands/skills/hooks from .claude/ and project-scope
+    // plugins, to each provider's project destination; only the target
+    // provider's files are written, hand-written ones follow the personal
+    // rules, and a vanished source's marked copy is swept below.
+    if (cwd) {
+      for (const s of claimNames(projectMdSources(homeDir, cwd, 'agents', report), report, '專案 agent')) {
+        let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
+        if (wantCopilot) emit(path.join(cwd, '.github', 'agents', s.outName + '.agent.md'), toCopilotAgent(s, text, report), s.file, 'project', 'copilot');
+        if (wantCodex) emit(path.join(cwd, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(s, text, report), s.file, 'project', 'codex');
+        if (wantGemini) emit(path.join(cwd, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(s, text, report), s.file, 'project', 'gemini');
+      }
+      const projSkills = projectSkillSources(homeDir, cwd);
+      const projSkillNames = new Set(projSkills.map((x) => x.name));
+      for (const s of claimNames(projectMdSources(homeDir, cwd, 'commands', report), report, '專案 command')) {
+        let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
+        if (wantCodex) {
+          if (projSkillNames.has(s.outName)) {
+            report.skipped.push('專案 command ' + s.outName + ' → Codex：專案 skill 已占用 .agents/skills/' + s.outName + '，command 版跳過（Copilot/Gemini 的 prompt/command 照轉）');
+          } else {
+            const skillDir = path.join(cwd, '.agents', 'skills', s.outName);
+            emit(path.join(skillDir, 'SKILL.md'), toCodexCommandSkill(s, text, report), s.file, 'project', 'codex');
+            if (planned[path.join(skillDir, 'SKILL.md')]) {
+              try {
+                const markFile = path.join(skillDir, SKILL_MARK);
+                let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
+                if (!mark || mark.from !== s.file) fs.writeFileSync(markFile, JSON.stringify({ from: s.file, at: new Date().toISOString() }) + '\n');
+              } catch (e) {}
+            }
+          }
         }
-      } else if (cur.state === 'bad') report.skipped.push(dest + '：Gemini 的 settings.json 讀不懂，轉過去的 hooks 停不掉，原檔不動');
+        if (wantCopilot) emit(path.join(cwd, '.github', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(s, text, report), s.file, 'project', 'copilot');
+        if (wantGemini) emit(path.join(cwd, '.gemini', 'commands', s.outName + '.toml'), toGeminiCommand(s, text, report), s.file, 'project', 'gemini');
+      }
+      // project skills to all three (Copilot also reads .claude/skills
+      // natively, but the explicit copy is the one the board can keep in
+      // sync and sweep; a hand-written folder at the destination is kept)
+      const skillDests = [
+        ...(wantCodex ? [['codex', path.join(cwd, '.agents', 'skills')]] : []),
+        ...(wantCopilot ? [['copilot', path.join(cwd, '.github', 'skills')]] : []),
+        ...(wantGemini ? [['gemini', path.join(cwd, '.gemini', 'skills')]] : []),
+      ];
+      const seenSkill = new Set();
+      for (const sk of projSkills) {
+        if (seenSkill.has(sk.name)) { report.skipped.push('專案 skill ' + sk.name + '（' + (sk.plugin || '專案') + '）：同名 skill 已先到，這份跳過'); continue; }
+        seenSkill.add(sk.name);
+        const { fields } = parseFrontmatter((() => { try { return fs.readFileSync(path.join(sk.dir, 'SKILL.md'), 'utf8'); } catch (e) { return ''; } })());
+        if (fields['disable-model-invocation'] !== undefined) report.degraded.push('專案 skill ' + sk.name + '：disable-model-invocation 限制不帶過去，對面可能自動觸發');
+        if (fields['allowed-tools'] !== undefined) report.degraded.push('專案 skill ' + sk.name + '：allowed-tools 限制不帶過去，工具範圍變寬');
+        for (const [tag, base] of skillDests) {
+          const dst = path.join(base, sk.name);
+          plannedDirs[dst] = { provider: tag, cwd, from: sk.dir };
+          try {
+            const markFile = path.join(dst, SKILL_MARK);
+            let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
+            if (fs.existsSync(dst) && !mark) { report.skipped.push(dst + '：已存在且不是同步產物（手寫 skill 不覆寫），跳過'); delete plannedDirs[dst]; kept.add(dst); continue; }
+            if (mark && mark.from !== sk.dir) { report.skipped.push(dst + '：是另一份 skill 的同步產物（' + mark.from + '），不覆寫，跳過'); delete plannedDirs[dst]; kept.add(dst); continue; }
+            const fp = skillDirFingerprint(sk.dir, sk.root);
+            if (mark && mark.fingerprint === fp) { report.unchanged.push(dst); excludePrivate(dst); continue; }
+            const tmpDir = dst + '.' + MARK + '.tmp';
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+            copySkillDir(sk.dir, tmpDir, sk.root);
+            fs.writeFileSync(path.join(tmpDir, SKILL_MARK), JSON.stringify({ from: sk.dir, fingerprint: fp, at: new Date().toISOString() }) + '\n');
+            if (mark) fs.rmSync(dst, { recursive: true, force: true });
+            fs.mkdirSync(base, { recursive: true });
+            fs.renameSync(tmpDir, dst);
+            report.synced.push(dst);
+            excludePrivate(dst);
+          } catch (e) { report.errors.push(dst + '：' + String((e && e.message) || e).slice(0, 120)); }
+        }
+      }
+      // project hooks (settings.json + settings.local.json + project
+      // plugins). Local hooks are private: a destination carrying them is
+      // git-excluded, never committable.
+      let localHooks = false;
+      try {
+        const j = JSON.parse(fs.readFileSync(path.join(cwd, '.claude', 'settings.local.json'), 'utf8'));
+        localHooks = !!(j && j.hooks && Object.keys(j.hooks).length);
+      } catch (e) {}
+      if (hooksOn) {
+        const hooks = convertHooks(homeDir, shimFile, report, provider, { cwd, scope: 'project' });
+        if (wantCodex) {
+          const dest = path.join(cwd, '.codex', 'hooks.json');
+          emit(dest, JSON.stringify({ description: MARK + ': generated from project Claude hooks - edit the Claude originals, not this file', hooks: hooks.codex }, null, 2) + '\n', 'project claude hooks', 'project', 'codex');
+          if (localHooks) excludePrivate(dest);
+        }
+        if (wantCopilot) {
+          const dest = path.join(cwd, '.github', 'hooks', MARK + '.json');
+          emit(dest, JSON.stringify({ version: 1, hooks: hooks.copilot }, null, 2) + '\n', 'project claude hooks', 'project', 'copilot');
+          if (localHooks) excludePrivate(dest);
+        }
+        if (wantGemini) {
+          const dest = path.join(cwd, '.gemini', 'settings.json');
+          emitGeminiHooks(dest, hooks.gemini, 'project');
+          if (localHooks) excludePrivate(dest);
+        }
+      } else if (wantGemini) {
+        stripGeminiHooksFile(path.join(cwd, '.gemini', 'settings.json'));
+      }
     }
     // MCP servers (2026-12-18): after hooks, so Gemini's settings.json is
     // re-read with the hook entries already in it and neither write clobbers
     // the other. Independent of the hooks switch: MCP is not a hook.
+    const sharedBefore = new Set(cwd ? [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.gemini', 'settings.json'), path.join(cwd, '.gemini', '.env')].filter((f) => fs.existsSync(f)) : []);
     const mcpOwnership = syncMcp(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini }, report, prev.mcp || {}, planned);
-    // CLAUDE.md mirrors: personal, then the conversation folder's project copy.
-    // An @import line is Claude's own inclusion syntax; the mirror carries the
-    // line, not the imported text, so it is said rather than silently thinner.
-    const noteImports = (file, text) => {
-      if (/^@[^\s]/m.test(text)) report.degraded.push(file + '：裡面的 @import 沒有展開，轉過去的只有那一行字，被 import 的內容不在裡面');
-    };
+    // Settings mapping (phase 2): after MCP, so Codex's config.toml is
+    // re-read with the MCP tables in it and neither write clobbers the other.
+    const settingsOwnership = syncSettings(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini },
+      report, prev.settings || {}, planned, excludePrivate, hooksOn);
+    if (cwd) for (const f of [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.gemini', 'settings.json'), path.join(cwd, '.gemini', '.env')]) {
+      if (!sharedBefore.has(f) && fs.existsSync(f)) excludePrivate(f);
+    }
+    if (gi && report.synced.some((f) => path.resolve(f).startsWith(path.resolve(cwd) + path.sep))) {
+      report.degraded.push('專案目的地裡看板產生的檔案已寫入 .git/info/exclude（git status 不會出現、不會被 commit；.gitignore 沒有被改，要分享給團隊用 git add -f）');
+    }
+    // CLAUDE.md mirrors: personal, then the project copy. @imports are
+    // expanded (phase 2), the selected output style rides as a labelled
+    // section, and CLAUDE.local.md is merged into the project mirror only
+    // when that mirror cannot be committed (git-excluded); a tracked mirror
+    // never receives it - the board injects it at send time instead.
     const personal = path.join(homeDir, '.claude', 'CLAUDE.md');
     try {
       const text = fs.readFileSync(personal, 'utf8');
-      noteImports(personal, text);
-      if (wantCodex) emit(path.join(homeDir, '.codex', 'AGENTS.md'), toAgentsMd(personal, text), personal, 'home', 'codex');
-      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'copilot-instructions.md'), toAgentsMd(personal, text), personal, 'home', 'copilot');
-      if (wantGemini) emit(path.join(homeDir, '.gemini', 'GEMINI.md'), toAgentsMd(personal, text), personal, 'home', 'gemini');
+      const body = expandImports(text, personal, homeDir, cwd, report) + styleSection(homeDir, cwd, 'personal', report);
+      if (wantCodex) emit(path.join(homeDir, '.codex', 'AGENTS.md'), toAgentsMd(personal, body), personal, 'home', 'codex');
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'copilot-instructions.md'), toAgentsMd(personal, body), personal, 'home', 'copilot');
+      if (wantGemini) emit(path.join(homeDir, '.gemini', 'GEMINI.md'), toAgentsMd(personal, body), personal, 'home', 'gemini');
     } catch (e) {}
     if (cwd) {
-      // Project hooks stay project hooks: this sync writes personal destinations,
-      // and a folder's hooks becoming personal would run them everywhere. Said
-      // in the report so "my hooks followed" is not over-read (2026-12-11).
-      for (const f of ['settings.json', 'settings.local.json']) {
-        try {
-          const j = JSON.parse(fs.readFileSync(path.join(cwd, '.claude', f), 'utf8'));
-          if (j && j.hooks && Object.keys(j.hooks).length) report.skipped.push('專案 hooks（' + path.join(cwd, '.claude', f) + '）：同步是個人層級，專案的 hook 不轉，跳過');
-        } catch (e) {}
-      }
-      // the project mirror each provider reads: AGENTS.md for Codex/Copilot,
-      // GEMINI.md for Gemini - a sync writes only its own provider's (2026-12-18)
-      const mirrors = [...(wantCodex || wantCopilot ? ['AGENTS.md'] : []), ...(wantGemini ? ['GEMINI.md'] : [])];
-      let projectSource = false;
+      const mirrors = [...(wantCodex || wantCopilot ? [['AGENTS.md', 'shared']] : []), ...(wantGemini ? [['GEMINI.md', 'gemini']] : [])];
+      let srcFile = '', srcText = '';
       for (const cand of [path.join(cwd, 'CLAUDE.md'), path.join(cwd, '.claude', 'CLAUDE.md')]) {
-        try {
-          const text = fs.readFileSync(cand, 'utf8');
-          noteImports(cand, text);
-          for (const name of mirrors) emit(path.join(cwd, name), toAgentsMd(cand, text), cand, 'project', name === 'GEMINI.md' ? 'gemini' : 'shared');
-          projectSource = true;
-          break;
-        } catch (e) {}
+        try { srcText = fs.readFileSync(cand, 'utf8'); srcFile = cand; break; } catch (e) {}
       }
-      if (!projectSource) {
-        // The project's CLAUDE.md is gone, so its generated AGENTS.md mirror
-        // is stale instructions the other providers would keep obeying: this
-        // folder's own mirror is removed (2026-12-12). Only the mirror this
-        // sync recorded for THIS folder, only while it still carries our
-        // mark, and never a merged file (it holds the user's hand-written
-        // half) or a hand-written one - the same promise as everywhere else.
-        // Another folder's mirror is still not this sync's to delete.
-        for (const name of mirrors) {
+      const localFile = path.join(cwd, 'CLAUDE.local.md');
+      let localText = '';
+      try { localText = fs.readFileSync(localFile, 'utf8'); } catch (e) {}
+      const style = styleSection(homeDir, cwd, 'project', report);
+      if (srcFile || localText) {
+        const base = srcFile ? expandImports(srcText, srcFile, homeDir, cwd, report) : '';
+        const localSection = localText
+          ? '\n\n## 只有你（CLAUDE.local.md，來源 ' + localFile + '；不進 git）\n\n'
+            + expandImports(localText, localFile, homeDir, cwd, report).trim() + '\n'
+          : '';
+        for (const [name, tag] of mirrors) {
+          const dest = path.join(cwd, name);
+          let content = base + style;
+          if (localSection) {
+            if (excludePrivate(dest)) {
+              content += localSection;
+              if (gi) report.degraded.push('CLAUDE.local.md 已併進 ' + dest + ' 並寫入 .git/info/exclude（不會被 commit；.gitignore 沒有被改）');
+            } else {
+              // Tracked mirror: private content stays out of it entirely.
+              const providers = name === 'GEMINI.md' ? ['gemini'] : ['codex', 'copilot'].filter((x) => x === 'codex' ? wantCodex : wantCopilot);
+              for (const prov of providers) {
+                const inj = localInjectionFile(homeDir, cwd, prov);
+                try {
+                  fs.mkdirSync(path.dirname(inj), { recursive: true });
+                  const tmp = inj + '.' + MARK + '.tmp';
+                  fs.writeFileSync(tmp, localSection, { mode: 0o600 });
+                  fs.renameSync(tmp, inj);
+                  try { fs.chmodSync(inj, 0o600); } catch (e) {}
+                } catch (e) { report.errors.push(inj + '：' + String((e && e.message) || e).slice(0, 120)); }
+              }
+              report.degraded.push(dest + ' 已被 git 追蹤，CLAUDE.local.md 的內容不寫進去（會被 commit）；看板開對話送出第一則訊息時注入');
+            }
+          }
+          if (!localSection) {
+            for (const prov of ['codex', 'copilot', 'gemini']) {
+              try { fs.rmSync(localInjectionFile(homeDir, cwd, prov), { force: true }); } catch (e) {}
+            }
+          }
+          emit(dest, toAgentsMd(srcFile || localFile, content), srcFile || localFile, 'project', tag);
+        }
+      } else {
+        // Source gone: this folder's marked mirror is stale instructions.
+        // Only the recorded mirror for THIS folder, still marked, never a
+        // merged or hand-written file. Another folder's is not ours to delete.
+        for (const [name] of mirrors) {
           const dest = path.join(cwd, name);
           if ((prev.outputs || {})[dest] && !holdsHand(merges[dest])) {
             try {
@@ -1560,6 +2212,23 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
             } catch (e) {}
           }
         }
+        for (const prov of ['codex', 'copilot', 'gemini']) {
+          try { fs.rmSync(localInjectionFile(homeDir, cwd, prov), { force: true }); } catch (e) {}
+        }
+      }
+      // One level down: a subfolder's CLAUDE.md mirrors beside it, where the
+      // providers look when working in that subfolder (phase 2).
+      let subs = []; try { subs = fs.readdirSync(cwd).sort(); } catch (e) {}
+      for (const n of subs) {
+        if (n.startsWith('.') || n === 'node_modules') continue;
+        const sub = path.join(cwd, n);
+        const cand = path.join(sub, 'CLAUDE.md');
+        let text = null;
+        try { if (fs.lstatSync(sub).isDirectory()) text = fs.readFileSync(cand, 'utf8'); } catch (e) {}
+        if (text === null) continue;
+        const body = expandImports(text, cand, homeDir, cwd, report);
+        if (wantCodex || wantCopilot) emit(path.join(sub, 'AGENTS.md'), toAgentsMd(cand, body), cand, 'project', 'shared');
+        if (wantGemini) emit(path.join(sub, 'GEMINI.md'), toAgentsMd(cand, body), cand, 'project', 'gemini');
       }
     }
     // Outputs whose source vanished: remove our marked copy. Project-scope
@@ -1582,12 +2251,23 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       if (planned[dest]) continue;
       const tag = tagOf(dest, info);
       if (provider && tag !== provider && tag !== 'shared') { retained[dest] = info; continue; }
-      if (info && info.scope === 'project' && (!cwd || !['AGENTS.md', 'GEMINI.md'].some((n) => path.resolve(dest) === path.resolve(path.join(cwd, n))))) retained[dest] = info;
+      // Shared outputs are Codex/Copilot's (AGENTS.md): a Gemini sync neither
+      // produces nor sweeps them.
+      if (provider === 'gemini' && tag === 'shared') { retained[dest] = info; continue; }
+      const mineProject = info && info.scope === 'project' && cwd
+        && (info.cwd ? path.resolve(info.cwd) === path.resolve(cwd)
+          : ['AGENTS.md', 'GEMINI.md'].some((n) => path.resolve(dest) === path.resolve(path.join(cwd, n))));
+      if (info && info.scope === 'project' && !mineProject) retained[dest] = info;
       else if (kept.has(dest)) retained[dest] = info;
+      else if (holdsHand(merges[dest])) retained[dest] = info;
     }
     for (const [dest, info] of Object.entries(prev.outputs || {})) {
-      if (planned[dest] || kept.has(dest) || (info && info.scope === 'project')) continue;
+      if (planned[dest] || kept.has(dest)) continue;
+      // Project outputs of THIS folder are swept when their source vanishes;
+      // another folder's never are.
+      if (info && info.scope === 'project' && !(cwd && info.cwd && path.resolve(info.cwd) === path.resolve(cwd))) continue;
       if (provider && tagOf(dest, info) !== provider && tagOf(dest, info) !== 'shared') continue;   // the other provider's: not this sync's to sweep
+      if (provider === 'gemini' && tagOf(dest, info) === 'shared') continue;
       // A merged file carries the user's hand-written half (2026-12-12): the
       // Claude source vanishing must not sweep it away like a plain output.
       if (holdsHand(merges[dest])) continue;
@@ -1598,10 +2278,14 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // Shared MCP config files likewise (2026-12-18): only the board's own
       // entries are removed, by syncMcp, never the file.
       if (prev.mcp && prev.mcp[dest]) continue;
+      if (prev.settings && prev.settings[dest]) continue;   // shared config: only board entries removed, by syncSettings
+      if (cwd && path.resolve(dest) === path.resolve(path.join(cwd, '.gemini', 'settings.json'))) continue;
+      if (cwd && path.resolve(dest) === path.resolve(path.join(cwd, '.codex', 'config.toml'))) continue;
       const resolved = path.resolve(dest);
-      const inside = process.platform === 'win32'
-        ? resolved.toLowerCase().startsWith(homeResolved.toLowerCase() + path.sep)
-        : resolved.startsWith(homeResolved + path.sep);
+      const insideOf = (dir) => process.platform === 'win32'
+        ? resolved.toLowerCase().startsWith(path.resolve(dir).toLowerCase() + path.sep)
+        : resolved.startsWith(path.resolve(dir) + path.sep);
+      const inside = insideOf(homeResolved) || (info && info.scope === 'project' && cwd && insideOf(cwd));
       if (!inside) continue;
       try {
         const existing = fs.readFileSync(dest, 'utf8');
@@ -1616,8 +2300,23 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         }
       } catch (e) {}
     }
+    // Project skill folders whose source vanished: marked copies only, this
+    // folder and this provider only; other folders'/providers' are retained.
+    const retainedDirs = {};
+    for (const [dst, info] of Object.entries(prev.dirs || {})) {
+      if (plannedDirs[dst]) continue;
+      const mine = cwd && info.cwd && path.resolve(info.cwd) === path.resolve(cwd)
+        && (!provider || info.provider === provider);
+      if (!mine || kept.has(dst)) { retainedDirs[dst] = info; continue; }
+      try {
+        const mark = JSON.parse(fs.readFileSync(path.join(dst, SKILL_MARK), 'utf8'));
+        if (mark && mark.from === info.from) { fs.rmSync(dst, { recursive: true, force: true }); report.removed.push(dst); }
+        else retainedDirs[dst] = info;
+      } catch (e) { /* already gone */ }
+    }
     report.skipped = [...new Set(report.skipped)];     // one source converted for two providers reports once
     report.degraded = [...new Set(report.degraded)];
+    report.proxy = [...new Set(report.proxy || [])];
     // The manifest is the record: what was written, what was skipped/degraded.
     writeAtomic(manifestFile, JSON.stringify({
       at: new Date().toISOString(), outputs: Object.assign({}, retained, planned),
@@ -1631,6 +2330,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // by content hash) and the last run's converted/native list, so the
       // report is one place for all three providers (2026-12-18).
       mcp: mcpOwnership, mcpReport: report.mcp,
+      settings: settingsOwnership, dirs: Object.assign({}, retainedDirs, plannedDirs),
       skipped: report.skipped, degraded: report.degraded, errors: report.errors,
     }, null, 2) + '\n');
   } catch (e) {
@@ -1653,8 +2353,14 @@ function removeGeneratedHooks(homeDir = os.homedir()) {
   const out = { removed: [], kept: [], errors: [] };
   const man = readManifest(homeDir), merges = man.merges || {};
   let dirty = false;
+  // Personal configs, plus every project hooks file the manifest records
+  // (phase 2): switching off must not leave project hooks running either.
+  const projectHookFiles = Object.entries(man.outputs || {})
+    .filter(([dest, info]) => info && info.scope === 'project'
+      && (path.basename(dest) === 'hooks.json' || path.basename(dest) === MARK + '.json'))
+    .map(([dest]) => dest);
   for (const dest of [path.join(homeDir, '.codex', 'hooks.json'),
-                      path.join(homeDir, '.copilot', 'hooks', MARK + '.json')]) {
+                      path.join(homeDir, '.copilot', 'hooks', MARK + '.json')].concat(projectHookFiles)) {
     let existing = null;
     try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) { continue; }
     if (holdsHand(merges[dest]) || !isOurs(dest, existing)) { out.kept.push(dest); continue; }
@@ -1681,6 +2387,24 @@ function removeGeneratedHooks(homeDir = os.homedir()) {
         } catch (e) { out.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
       }
     }
+  }
+  for (const [dest, info] of Object.entries(man.outputs || {})) {
+    if (!info || info.scope !== 'project' || path.basename(dest) !== 'settings.json' || !/[\\/]\.gemini[\\/]/.test(dest)) continue;
+    let existing = null;
+    try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) { continue; }
+    let obj = null; try { obj = JSON.parse(existing); } catch (e) {}
+    if (!obj || !obj.hooks) { if (!obj) out.kept.push(dest); continue; }
+    const stripped = stripGeminiOurs(obj.hooks);
+    if (stable(stripped) === stable(obj.hooks)) continue;
+    try {
+      const next = Object.assign({}, obj);
+      if (Object.keys(stripped).length) next.hooks = stripped; else delete next.hooks;
+      if (!fs.existsSync(dest + '.bak')) { try { fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL); } catch (e) {} }
+      const tmp = dest + '.' + MARK + '.tmp';
+      try { fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n'); fs.renameSync(tmp, dest); }
+      catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
+      out.removed.push(dest);
+    } catch (e) { out.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
   }
   if (dirty) {
     const { manifestFile } = statePaths(homeDir);
@@ -1719,4 +2443,6 @@ module.exports = {
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp,
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, agentRestrictions, resolveRoot,
+  expandImports, envFor, localInjection, mapModel, MODEL_MAP, projectPluginRoots, projectMdSources, projectSkillSources,
+  settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection,
 };

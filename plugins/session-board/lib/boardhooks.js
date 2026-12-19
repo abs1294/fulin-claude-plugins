@@ -37,10 +37,12 @@ const matcherHit = (matcher, subject) => {
   catch (e) { return subject === matcher; }
 };
 
-// The command hooks for one event, personal + enabled plugins (the same
-// sources conversion reads). Project hooks are phase 2, as in the ledger.
-function hooksFor(homeDir, event) {
-  return P.hookSources(homeDir).filter((h) => h.event === event
+// The command hooks for one event: personal + enabled plugins, plus the
+// conversation folder's project hooks (phase 2, 2026-12-19) - the same
+// sources conversion reads, so a proxied project hook fires exactly where a
+// converted one would.
+function hooksFor(homeDir, event, cwd = '') {
+  return P.hookSources(homeDir, cwd, cwd ? 'all' : 'personal').filter((h) => h.event === event
     && h.handler && h.handler.type === 'command' && h.handler.command);
 }
 
@@ -96,7 +98,7 @@ const subjectOf = (event, payload) => event === 'PostToolUseFailure' ? String(pa
 // errors:[why]} - errors are hooks that failed/timed out; they do not block.
 function runHooksSync(homeDir, event, payload, o = {}) {
   const out = { blocked: false, reason: '', contexts: [], systemMessages: [], errors: [], ran: 0 };
-  for (const h of hooksFor(homeDir, event)) {
+  for (const h of hooksFor(homeDir, event, payload.cwd || '')) {
     if (event !== 'UserPromptSubmit' && !matcherHit(h.matcher, subjectOf(event, payload))) continue;
     const command = P.resolveRoot(h.handler.command, h.root);
     let run;
@@ -127,7 +129,7 @@ function runHooksSync(homeDir, event, payload, o = {}) {
 // going (or just ended), so the board's main thread must not wait on a hook.
 // Contexts come back to the caller, which merges them into the next prompt.
 function runHooks(homeDir, event, payload, o = {}) {
-  const jobs = hooksFor(homeDir, event)
+  const jobs = hooksFor(homeDir, event, payload.cwd || '')
     .filter((h) => matcherHit(h.matcher, subjectOf(event, payload)))
     .map((h) => new Promise((resolve) => {
       const command = P.resolveRoot(h.handler.command, h.root);

@@ -234,6 +234,7 @@ class Channels {
       model: c.model || undefined, effort: c.effort || undefined, modelSeen: c.modelSeen || undefined,   // the model it was switched to (setModel); none = Claude Code's default
       mode: c.mode || undefined,   // the permission mode its process last said it runs in
       boardInternal: c.boardInternal || undefined,   // the board's own integration conversation (integratePortability): dropped at the next load
+      localInjected: c.localInjected || undefined,   // CLAUDE.local.md already injected into this conversation (phase 2)
       draft: c.draft || undefined, stash: c.stash || undefined, held: c.held && Object.keys(c.held).length ? c.held : undefined,   // what you typed in its box and have not sent (setDraft)
       // what was sent and is not in the transcript yet, and what Claude never took in (_track, _settle); no pictures
       said: c.said && c.said.length ? c.said.map(bare) : undefined, unsent: c.unsent && c.unsent.length ? c.unsent.map(bare) : undefined,
@@ -1147,6 +1148,14 @@ class Channels {
     }
     const contexts = (Array.isArray(c.hookContext) ? c.hookContext : []).concat(proxy.contexts || []);
     c.hookContext = [];
+    // CLAUDE.local.md that could not ride in a tracked mirror (phase 2):
+    // injected once, on this conversation's first prompt for the provider.
+    if (!c.localInjected && !c.boardInternal) {
+      try {
+        const local = Portability.localInjection(this.homeDir, c.cwd, c.provider);
+        if (local) { contexts.unshift('<claude-local>\n' + local.trim() + '\n</claude-local>'); c.localInjected = true; }
+      } catch (e) {}
+    }
     const promptText = contexts.length
       ? '<hook-additional-context>\n' + contexts.join('\n') + '\n</hook-additional-context>\n\n' + String(text)
       : String(text);
@@ -1160,7 +1169,16 @@ class Channels {
     // stop can end the whole tree (lib/shell.js killTree).
     const plan = ad.spawnPlan(bin, ad.args(mode));
     let p;
-    try { p = this.spawn(plan.file, plan.args, Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }, plan.opts)); }
+    // Settings env (phase 2): Claude settings env rides into the provider
+    // process - the one channel reaching all three without writing secrets
+    // to a config file. PATH stays the board's own, or the CLI spawn itself
+    // could break on a settings PATH meant for Claude's shell.
+    let spawnEnv = process.env;
+    try {
+      const extra = Portability.envFor(this.homeDir, c.cwd);
+      if (Object.keys(extra).length) { spawnEnv = Object.assign({}, process.env, extra); spawnEnv.PATH = process.env.PATH; }
+    } catch (e) {}
+    try { p = this.spawn(plan.file, plan.args, Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32', env: spawnEnv }, plan.opts)); }
     catch (e) {
       this._turnLog(c, { role: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) });
       this._emit(c, { type: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) });
