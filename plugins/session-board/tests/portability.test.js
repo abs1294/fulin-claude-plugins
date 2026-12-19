@@ -39,6 +39,7 @@ function fixture() {
     Stop: [{ matcher: '', hooks: [{ type: 'prompt', prompt: '檢查一下' }] }],
     Notification: [{ matcher: '', hooks: [{ type: 'command', command: 'echo hi' }] }],
     UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/gate.js"' }] }],
+    SessionEnd: [{ matcher: '', hooks: [{ type: 'command', command: 'echo bye', timeout: 30 }] }],
   } }));
   mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
     JSON.stringify({ plugins: { 'plugA@m': [{ installPath: plugA }], 'plugB@m': [{ installPath: plugB }] } }));
@@ -82,11 +83,13 @@ test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 plac
   assert.match(codexHooks.description, /session-board-portability/);
   assert.match(codexHooks.hooks.PreToolUse[0].hooks[0].command, /hook-shim\.js" --provider codex --event PreToolUse/);
   assert.strictEqual(codexHooks.hooks.PreToolUse[0].hooks[0].timeout, 10);
+  assert.strictEqual(codexHooks.hooks.SessionEnd[0].hooks[0].timeout, 3, 'Codex caps SessionEnd at 3s: clamped in the file, no warning (2026-12-18)');
   assert.ok(!codexHooks.hooks.Notification, 'Codex has no Notification');
   const copilotHooks = JSON.parse(read(path.join(home, '.copilot', 'hooks', 'session-board-portability.json')));
   assert.strictEqual(copilotHooks.version, 1);
   assert.match(copilotHooks.hooks.preToolUse[0].command, /--provider copilot --event PreToolUse/);
   assert.strictEqual(copilotHooks.hooks.preToolUse[0].timeoutSec, 10);
+  assert.strictEqual(copilotHooks.hooks.sessionEnd[0].timeoutSec, 30, 'Copilot keeps the written timeout');
   assert.ok(copilotHooks.hooks.notification && copilotHooks.hooks.agentStop === undefined, 'prompt-type Stop skipped, Notification only on Copilot');
   assert.ok(r.skipped.some((s) => /prompt/.test(s) && /Stop/.test(s)), 'non-command handler listed: ' + r.skipped);
   assert.ok(r.skipped.some((s) => /Notification/.test(s) && /Codex/.test(s)));

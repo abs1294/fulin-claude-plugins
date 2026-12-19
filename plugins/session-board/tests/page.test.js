@@ -497,7 +497,7 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.ok(lab.title.length + lab.msg.length < 90, 'the ask is short: ' + lab.title + lab.msg);
   assert.ok(cross.title.length + cross.msg.length < 110, 'the cross ask is short: ' + cross.title + cross.msg);
   for (const needle of ['接力佇列', '加入哪一種帳號？', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
-    "row('copilot', 'Copilot'", 'installHint', "['Copilot', 'term']", 'Copilot 一般模式', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
+    "row('copilot', 'Copilot'", 'installHint', "['Copilot', 'prov copilot']", 'Copilot 一般模式', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
   }
 });
@@ -578,23 +578,23 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   const g = {}; vm.createContext(g);
   vm.runInContext(page.slice(a, b) + '\n;this.provModeText = provModeText;', g);
   for (const [prov, mode, want] of [
-    ['codex', 'plan', /只讀/], ['codex', 'default', /改檔、跑指令不先問你；連網和資料夾外會被擋下/], ['codex', 'bypassPermissions', /全部不問，但仍只限這個資料夾；連網和資料夾外照樣被擋/],
+    ['codex', 'plan', /只讀/], ['codex', 'default', /改檔、跑指令不先問你；連網和資料夾外會被擋下/], ['codex', 'bypassPermissions', /全部不問：改檔、跑指令、連網、資料夾外，全部不問/],
     ['copilot', 'plan', /只讀/], ['copilot', 'default', /改檔不先問你；不能跑指令或連網/], ['copilot', 'bypassPermissions', /跑指令/],
   ]) {
     const [line, title] = g.provModeText(prov, mode);
     assert.match(line, want, prov + ' ' + mode + ': ' + line);
     assert.ok(!/workspace-write|sandbox|白名單/.test(line + title), 'no codenames: ' + line);
   }
-  // honest permission words (review 2026-12-11): Codex bypass never promises past the folder,
+  // honest permission words (2026-12-18): bypass is whole-machine for every provider,
   // and the mode shown has one source - the effective mode the board sends
-  assert.match(g.provModeText('codex', 'bypassPermissions')[1], /做不到全碟放行/);
-  assert.ok(!/要連網或碰資料夾外也不先問|全部不問.{0,4}才放寬/.test(page), 'no promise Codex cannot keep');
+  assert.match(g.provModeText('codex', 'bypassPermissions')[1], /整台電腦放行/);
+  assert.ok(!/仍只限這個資料夾|做不到全碟放行/.test(page), 'bypass is whole-machine, no downgrade wording left');
   assert.ok(!page.includes('modeDefault'), 'the mode shown is s.mode alone, no second source');
   // s.mode is never empty now, so the 「computer setting」 note goes by its own flag (2026-12-11)
   assert.ok(page.includes("s.modeInherited ? '（依這台電腦的 Claude Code 設定）'"), 'the inherited-mode note is shown by modeInherited');
   assert.ok(!page.includes("s.mode ? '' : '（依這台電腦"), 'not by an s.mode that is never empty');
   assert.ok(page.includes("provModeText(s.provider, s.mode || 'default')"), 'provModeText reads s.mode');
-  assert.ok(page.includes('Codex「全部不問」也仍只限這個資料夾'), 'settings says the same as the title line');
+  assert.ok(page.includes('「全部不問」就是全部不問'), 'settings says the same as the title line');
   // the install hint joined to what follows does not double its full stop
   assert.ok(page.includes("installHint.replace(/。+$/, '')"), 'queue row: hint full stop taken off before the label words');
   assert.ok(page.includes("replace(/。+$/, '') + '。已經先幫你改選 Claude"), 'new conversation: same join, one full stop');

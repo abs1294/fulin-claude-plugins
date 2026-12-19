@@ -16,9 +16,10 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-codex-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('sandbox mapping: plan read-only, everything else workspace-write, no approval policy (2026-12-11)', () => {
-  assert.strictEqual(Codex.sandboxFor('plan'), 'read-only');
-  for (const m of ['default', 'acceptEdits', 'auto', 'bypassPermissions', '']) assert.strictEqual(Codex.sandboxFor(m), 'workspace-write', m + ': never danger-full-access, bypass included');
+test('sandbox mapping: plan/dontAsk read-only, bypass danger-full-access, general workspace-write (2026-12-18/19)', () => {
+  for (const m of ['plan', 'dontAsk', '', 'weird']) assert.strictEqual(Codex.sandboxFor(m), 'read-only', m + ': never widened by default');
+  for (const m of ['default', 'acceptEdits', 'auto']) assert.strictEqual(Codex.sandboxFor(m), 'workspace-write', m);
+  assert.strictEqual(Codex.sandboxFor('bypassPermissions'), 'danger-full-access', '全部不問 = whole machine, same as Claude bypass, no quiet downgrade');
   // exec does not honour an approval policy (0.153.4 on Windows ran as never, 2026-12-11):
   // none is offered, so nothing claims a narrowing that is not there
   assert.strictEqual(Codex.approvalFor, undefined);
@@ -39,6 +40,9 @@ test('args: exec flags before resume, prompt on stdin', () => {
   const r = Codex.argsFor({ threadId: 'th-1', model: 'gpt-x', effort: 'high' });
   assert.ok(r.indexOf('-s') < r.indexOf('resume'), 'sandbox flag must precede the resume subcommand');
   assert.deepStrictEqual(r.slice(-3), ['resume', 'th-1', '-']);
+  const ri = Codex.argsFor({ threadId: 'th-1', images: ['/tmp/a.png', '/tmp/b,c.png'] });
+  assert.deepStrictEqual(ri.slice(-3), ['th-1', '--image=/tmp/a.png', '-'], 'image after the resume id, where resume takes it; a comma path never reaches --image (Codex splits on commas)');
+  assert.ok(Codex.argsFor({ mode: 'plan', sandbox: 'danger-full-access; rm' }).includes('read-only'), 'a sandbox value that is not one of the three widens nothing');
 });
 
 test('normalize: thread, message, tools, usage, failure, unknown kinds', () => {
@@ -54,6 +58,50 @@ test('normalize: thread, message, tools, usage, failure, unknown kinds', () => {
   assert.strictEqual(Codex.normalize({ type: 'turn.failed', error: { message: '額度沒了' } })[0].isError, true);
   assert.deepStrictEqual(Codex.normalize({ type: 'something.new' }), []);
   assert.strictEqual(Codex.normalize({ type: 'item.completed', item: { id: 'i3', type: 'todo_list' } })[0].tool, 'todo_list');
+});
+
+test('normalize: Codex warnings are notices, not errors (2026-12-18 real run)', () => {
+  const clamp = Codex.normalize({ type: 'item.completed', item: { id: 'w1', type: 'error', message: 'clamping SessionEnd hook timeout to 3s in C:\\Users\\User\\.codex\\hooks.json' } });
+  assert.strictEqual(clamp[0].type, 'notice'); assert.match(clamp[0].text, /上限是 3 秒/);
+  const skills = Codex.normalize({ type: 'error', message: 'Skill descriptions were shortened to fit the skills context budget. Codex can still see every skill' });
+  assert.strictEqual(skills[0].type, 'notice'); assert.match(skills[0].text, /skill 太多/);
+  const real = Codex.normalize({ type: 'error', message: 'stream disconnected' });
+  assert.strictEqual(real[0].type, 'error', 'a real failure stays an error');
+  const qw = Codex.normalize({ type: 'error', message: 'Warning: usage limit reached' });
+  assert.deepStrictEqual([qw[0].type, qw[0].quotaExhausted], ['error', true], 'quota wording wins over warning shape, relay still fires');
+  for (const t of ['Warning: authentication failed, continuing without hooks', 'Warning: rate limit exceeded', 'clamping sandbox to read-only: workspace is not trusted']) {
+    assert.strictEqual(Codex.normalize({ type: 'error', message: t })[0].type, 'error', 'only the two known degradations are notices: ' + t);
+  }
+});
+
+test('stageImages: pictures staged for native image input, not pointed at (2026-12-18)', () => {
+  const { stageImages } = require('../lib/chat');
+  const cwd = tmp(), outside = tmp();
+  const shot = path.join(outside, '螢幕擷取畫面 2026-12-19 013509.png');
+  fs.writeFileSync(shot, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+  const out = stageImages(cwd, '看這張 "' + shot + '"', [{ mime: 'image/png', data: png.toString('base64') }], true);
+  assert.strictEqual(out.files.length, 2, 'the named screenshot and the attachment, both attached natively');
+  assert.ok(!/請直接看這些檔案/.test(out.text), 'the model is not told to go read a path');
+  for (const f of out.files) assert.ok(fs.existsSync(f), f);
+  assert.ok(Codex.argsFor({ images: out.files }).filter((a) => a.startsWith('--image=')).length === 2, 'codex --image= per picture');
+  const inside = path.join(cwd, 'a.png'); fs.writeFileSync(inside, png);
+  assert.deepStrictEqual(stageImages(cwd, inside, null, true).files, [inside], 'a workspace picture attaches as itself');
+  assert.deepStrictEqual(stageImages(cwd, '"' + path.join(outside, 'nope.png') + '"', null, true).files, [], 'a missing path attaches nothing');
+  // red-team 2026-12-19: the bare pasted screenshot path (spaces, no quotes) attaches too
+  assert.strictEqual(stageImages(cwd, '看這張 ' + shot + ' 謝謝', null, true).files.length, 1, 'bare spaced path');
+  assert.deepStrictEqual(stageImages(cwd, '看 "a.png"', null, true).files, [inside], 'a relative quoted path resolves against the folder');
+  const fake = path.join(outside, 'fake.png'); fs.writeFileSync(fake, 'not a picture');
+  assert.deepStrictEqual(stageImages(cwd, fake, null, true).files, [], 'a renamed text file attaches nothing');
+  assert.strictEqual(stageImages(cwd, 'x', [{ mime: 'image/heic', data: png.toString('base64') }], true).failed, 1, 'an unsupported attached picture is counted, not silently dropped');
+  assert.strictEqual(stageImages(cwd, 'x', [{ mime: 'image/png', data: Buffer.from('hello').toString('base64') }], true).failed, 1, 'bytes that are not the claimed picture fail');
+  const dup = stageImages(cwd, 'x', [{ mime: 'image/png', data: png.toString('base64') }, { mime: 'image/png', data: png.toString('base64') }], true);
+  assert.strictEqual(dup.files.length, 1, 'the same picture twice attaches once');
+  const many = Array.from({ length: 12 }, (_, i) => { const p = path.join(outside, 'm' + i + '.png'); fs.writeFileSync(p, Buffer.concat([png, Buffer.from([i])])); return p; }).join(' ');
+  assert.strictEqual(stageImages(cwd, many, null, true).files.length, 8, 'path-named pictures are capped like attached ones');
+  const comma = path.join(cwd, 'a,b.png'); fs.writeFileSync(comma, png);
+  const cf = stageImages(cwd, comma, null, true).files;
+  assert.strictEqual(cf.length, 1); assert.ok(!cf[0].includes(','), 'a comma path is staged to a comma-free copy: ' + cf[0]);
 });
 
 test('findCodex: PATH search, .cmd on Windows, missing is empty', () => {
@@ -198,15 +246,17 @@ test('codex not installed, pictures, queue while busy, stop, and a failed turn',
   });
   const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
   const c = ch.create(d, undefined, { provider: 'codex' });
-  assert.match(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).error, /不支援傳圖片/);
-  assert.strictEqual(ch.send(c.sessionId, '一').ok, true);
+  assert.strictEqual(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'iVBORw==' }]).ok, true, 'pictures are staged into the workspace, not refused (2026-12-18)');
   await new Promise((r) => setImmediate(r));
-  const q = ch.send(c.sessionId, '二');   // while busy: queued by the board, sent as the next turn
+  assert.ok(fake.calls[0].args.some((a) => a.startsWith('--image=') && /attachments/.test(a)), 'native image input: --image= staged file'); assert.ok(!/attachments/.test(fake.calls[0].input), 'prompt does not point at a path');
+  const q = ch.send(c.sessionId, '一');   // while busy: queued by the board, sent as the next turn
   assert.strictEqual(q.queued, true);
   release();
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(fake.calls.length, 2);
-  assert.strictEqual(fake.calls[1].input, '二');
+  assert.strictEqual(fake.calls[1].input, '一');
+  ch.send(c.sessionId, '二');
+  await new Promise((r) => setImmediate(r));
   assert.ok(c.log.some((x) => x.role === 'error' && /額度沒了/.test(x.text)), 'failed turn is in the log');
   assert.strictEqual(ch.status(c), 'idle');
 
@@ -222,6 +272,21 @@ test('codex not installed, pictures, queue while busy, stop, and a failed turn',
   assert.strictEqual(fake2.calls.length, 1, 'queued message did not go after stop');
   assert.deepStrictEqual((c3.unsent || []).map((x) => x.text), ['排隊的'], 'and it is told as unsent, not dropped (2026-12-11)');
   assert.ok(!(c3.log || []).some((x) => x.text === '排隊的'), 'it was never logged as if sent');
+  // an image-only message queued while busy, then stopped: told as unsent WITH
+  // its picture, and resending carries the picture (red-team 2026-12-19)
+  ch3.send(c3.sessionId, '再跑'); await new Promise((r) => setImmediate(r));
+  assert.strictEqual(ch3.send(c3.sessionId, '', [{ mime: 'image/png', data: 'iVBORw==' }]).queued, true);
+  assert.strictEqual(ch3.stop(c3.sessionId), true);
+  await new Promise((r) => setImmediate(r));
+  const un = (c3.unsent || []).find((x) => x.files && x.files.length);
+  assert.ok(un, 'the image-only queued message is unsent, not vanished: ' + JSON.stringify(c3.unsent));
+  assert.strictEqual(ch3._unsentList(c3).find((x) => x.id === un.id).images, 1);
+  assert.strictEqual(ch3.unsent(c3.sessionId, un.id, 'resend').ok, true);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fake2.calls[fake2.calls.length - 1].args.some((a) => a.startsWith('--image=')), 'resent with its picture attached');
+  // an attached picture that cannot go refuses the message, picture and all
+  const bad = ch3.send(c3.sessionId, '看圖', [{ mime: 'image/heic', data: 'iVBORw==' }]);
+  assert.strictEqual(bad.ok, false); assert.match(bad.error, /附不上去/);
   ch.shutdown(); ch3.shutdown();
 });
 

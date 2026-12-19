@@ -55,13 +55,130 @@ function contentOf(text, images) {
 
 
 
+// Pictures for a Codex/Copilot turn (2026-12-18, real Codex run): the sandbox
+// is workspace-write, so a screenshot path outside the folder (D:\...\Screenshots\
+// *.png pasted into the message, or an upload under the board's data folder)
+// cannot be read by the CLI - it said so and asked for the picture again.
+// Attached pictures and image paths named in the text are staged as files
+// under <cwd>/.session-board/attachments/ (content-named, so the same
+// picture is one file) and handed to the CLI's native image input
+// (Codex --image=, Copilot --attachment=, 2026-12-18): the model sees the
+// picture itself, the board never tells it to go read a path, and the user
+// never has to supply one - pasting/attaching in the box is enough. A path
+// named in the text is only the fallback trigger: that file is attached the
+// same way. Returns {text, files, failed} - failed counts attached pictures
+// that could not go, which the caller refuses with a reason.
+const IMG_EXT = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
+const IMG_MAX = 8;                       // the same cap /api/send puts on attached pictures
+const IMG_BYTES = 30 * 1024 * 1024;
+// The bytes must be the picture the name claims: a renamed text file handed
+// to --image/--attachment fails the whole turn in the CLI, where refusing or
+// skipping it here keeps the message itself alive (red-team 2026-12-19).
+function imgMagic(buf, ext) {
+  if (!buf || buf.length < 4) return false;
+  if (ext === '.png') return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  if (ext === '.jpg' || ext === '.jpeg') return buf[0] === 0xff && buf[1] === 0xd8;
+  if (ext === '.gif') return buf.toString('latin1', 0, 4) === 'GIF8';
+  if (ext === '.webp') return buf.length >= 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP';
+  if (ext === '.bmp') return buf[0] === 0x42 && buf[1] === 0x4d;
+  return false;
+}
+function stageImages(cwd, text, images, scanPaths) {
+  const out = String(text || '');
+  // Where staged copies go: <cwd>/.session-board/attachments/, unless that
+  // path carries a comma (Codex splits an --image value on commas, so the
+  // picture would arrive as two missing files) or a symlink planted in the
+  // project points it elsewhere - then the system temp folder, whose path
+  // the project does not control. A comma there too: staging fails and the
+  // caller says so, rather than sending a path Codex will cut in half.
+  const linked = (f) => { try { return fs.lstatSync(f).isSymbolicLink(); } catch (e) { return false; } };
+  let dir = path.join(cwd, '.session-board', 'attachments');
+  if (dir.includes(',') || linked(path.join(cwd, '.session-board')) || linked(dir)) dir = path.join(os.tmpdir(), 'session-board-attachments');
+  const put = (buf, ext) => {
+    if (dir.includes(',')) return '';
+    const name = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16) + ext;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const gi = path.join(dir, '.gitignore');   // staged copies are not project files: keep git status clean
+      if (!fs.existsSync(gi) && !linked(gi)) { try { fs.writeFileSync(gi, '*\n', { flag: 'wx' }); } catch (e) {} }
+      let dest = path.join(dir, name);
+      try {
+        const st = fs.lstatSync(dest);
+        // already staged, the same picture: reuse. A symlink or a different
+        // file under the content name is not ours to hand over: a fresh name.
+        if (!st.isSymbolicLink() && st.isFile() && st.size === buf.length && fs.readFileSync(dest).equals(buf)) return dest;
+        dest = path.join(dir, name.slice(0, 16) + '-' + crypto.randomBytes(4).toString('hex') + ext);
+      } catch (e) {}
+      fs.writeFileSync(dest, buf, { flag: 'wx' });
+      return dest;
+    } catch (e) { return ''; }
+  };
+  const files = [], seen = new Set();
+  const add = (f) => { if (f && !seen.has(f) && files.length < IMG_MAX) { seen.add(f); files.push(f); } };
+  // Attached pictures are explicit: one that cannot go is counted in
+  // `failed`, and the caller refuses the message with a reason instead of
+  // sending it pictureless without a word (red-team 2026-12-19).
+  let failed = 0;
+  const MIME_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/bmp': '.bmp' };
+  for (const x of Array.isArray(images) ? images : []) {
+    try {
+      const ext = MIME_EXT[String((x && x.mime) || '').toLowerCase()];
+      const buf = Buffer.from(String((x && x.data) || ''), 'base64');
+      if (!ext || !buf.length || buf.length > IMG_BYTES || !imgMagic(buf, ext) || files.length >= IMG_MAX) { failed++; continue; }
+      const dest = put(buf, ext);
+      if (dest) add(dest); else failed++;
+    } catch (e) { failed++; }
+  }
+  // Image paths named in the text (the fallback trigger): quoted, or bare
+  // absolute / UNC / ~/ - spaces allowed in both, because a Windows
+  // screenshot path is "D:\...\螢幕擷取畫面 2026-12-19 013509.png" and the
+  // bare form is how it gets pasted. A candidate only counts when the file
+  // is really there and really is that picture, so prose mentioning a path
+  // that does not exist attaches nothing. Relative quoted paths resolve
+  // against the conversation's folder.
+  const inside = (p) => { const r = path.relative(cwd, p); return r && !r.startsWith('..') && !path.isAbsolute(r); };
+  const takePath = (raw) => {
+    if (files.length >= IMG_MAX) return false;
+    let p = String(raw || '').trim();
+    if (p.startsWith('~/') || p.startsWith('~\\')) p = path.join(os.homedir(), p.slice(2));
+    else if (!path.isAbsolute(p)) p = path.join(cwd, p);
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile() || !st.size || st.size > IMG_BYTES) return false;
+      const ext = path.extname(p).toLowerCase();
+      const fd = fs.openSync(p, 'r'), head = Buffer.alloc(12);
+      try { fs.readSync(fd, head, 0, 12, 0); } finally { fs.closeSync(fd); }
+      if (!imgMagic(head, ext)) return false;
+      // a workspace picture attaches as itself, unless its path has a comma
+      // Codex would split on - then a staged copy, like an outside picture
+      add(inside(p) && !p.includes(',') ? p : put(fs.readFileSync(p), ext === '.jpeg' ? '.jpg' : ext));
+      return true;
+    } catch (e) { return false; }
+  };
+  if (scanPaths) {
+    const quoted = /"([^"\n]+?\.(?:png|jpe?g|gif|webp|bmp))"|'([^'\n]+?\.(?:png|jpe?g|gif|webp|bmp))'/gi;
+    for (let m; (m = quoted.exec(out));) takePath(m[1] || m[2]);
+    // bare: from each absolute-path start, try every image extension ending
+    // after it on the line, shortest first; the first candidate that is a
+    // real picture wins, so trailing words are not swallowed into the path
+    const startRe = /(?:[A-Za-z]:[\\/]|\\\\[^\s\\]+\\[^\s\\]+\\|~[\\/]|\/)/g;
+    for (let m; (m = startRe.exec(out));) {
+      if (files.length >= IMG_MAX) break;
+      const line = out.slice(m.index, out.indexOf('\n', m.index) < 0 ? undefined : out.indexOf('\n', m.index));
+      const extRe = /\.(?:png|jpe?g|gif|webp|bmp)(?=$|[\s"'<>|)\]}，。；：、])/gi;
+      for (let e; (e = extRe.exec(line));) if (takePath(line.slice(0, e.index + e[0].length))) break;
+    }
+  }
+  return { text: out, files, failed };
+}
+
 // A role's name as Claude Code writes it: letters, digits, '-', '_', '.', and ':' between a plugin and its role.
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];   // claude --effort
 const KEPT_MAX = 150000;   // characters of a draft, or of what is put aside (what one request to the board may hold)
 const ROLE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
 const BUILT_IN_ROLES = new Set(['claude', 'Plan', 'Explore', 'general-purpose', 'statusline-setup', 'claude-code-guide']);
 
-const bare = (x) => ({ id: x.id, text: x.text, pre: x.pre || undefined, n: x.n || 0, at: x.at, from: x.from || 0, mid: x.mid || undefined });
+const bare = (x) => ({ id: x.id, text: x.text, pre: x.pre || undefined, n: x.n || 0, at: x.at, from: x.from || 0, mid: x.mid || undefined, files: Array.isArray(x.files) && x.files.length ? x.files.slice(0, 8) : undefined });   // files: a Codex/Copilot message's staged pictures (lib/chat.js stageImages), kept so a restart does not lose them
 // the pictures of a message not taken in yet, in a file of their own until it is (the board may be started again)
 const picFile = (dir, id) => path.join(dir, 'unsent', String(id).replace(/[^0-9a-f-]/gi, '') + '.json');
 const tight = (t) => String(t || '').replace(/\s+/g, '');
@@ -935,9 +1052,28 @@ class Channels {
     // could not be started), it stays kept for the next - review 2026-12-02: it was cleared first, and marked as gone)
     const notesWith = o.yours && Array.isArray(c.shellNotes) && c.shellNotes.length ? c.shellNotes : null;
     if (notesWith) text = Shell.noteText(notesWith) + '\n' + String(text || '');
-    const imgs = Array.isArray(images) && images.length ? images : null;
-    // Codex/Copilot runs take no picture blocks the way Claude does (2026-12-11): refused with a reason, not dropped
-    if ((c.provider === 'codex' || c.provider === 'copilot') && imgs) return { ok: false, error: (c.provider === 'codex' ? 'Codex' : 'Copilot') + ' 對話還不支援傳圖片，先用文字說明，或把圖片存成檔案告訴它路徑' };
+    let imgs = Array.isArray(images) && images.length ? images : null;
+    // Codex/Copilot take no picture blocks the way Claude does, and their
+    // sandbox cannot read a screenshot path outside the workspace (real run
+    // 2026-12-18): attached pictures and image paths named in the text go
+    // through the CLI's native image input (stageImages above).
+    let imgCount = imgs ? imgs.length : 0;
+    let imgFiles = null;
+    if (c.provider === 'codex' || c.provider === 'copilot') {
+      // o.imgFiles: staged pictures carried back by an unsent resend - the
+      // files themselves, already staged; one gone missing is said, not dropped
+      const carried = Array.isArray(o.imgFiles) ? o.imgFiles.filter((f) => typeof f === 'string' && f) : [];
+      if (carried.length && carried.some((f) => !fs.existsSync(f))) return { ok: false, error: '附的圖已經不在了，重新貼一次再送' };
+      // a path named in the text is only followed for the user's own words
+      // (said - not the shell notes or other text put in front of them, and
+      // never board-internal text)
+      const st = stageImages(c.cwd, said, imgs, !!o.yours);
+      if (st.failed) return { ok: false, error: '有 ' + st.failed + ' 張圖附不上去（格式不支援、太大，或存不下來），訊息沒有送出' };
+      imgFiles = carried.concat(st.files).slice(0, IMG_MAX);
+      imgCount = imgFiles.length;
+      imgFiles = imgFiles.length ? imgFiles : null;
+      imgs = null;
+    }
     // A message can be sent at any time, and it is handed to Claude Code at once - also while Claude is working, and
     // while an approval or a question is open. Claude Code takes it in as soon as the action in hand is done, in the
     // SAME turn: it does not wait for the turn to end. Measured 2026-11-16 on 2.1.325: a message written while the
@@ -947,18 +1083,18 @@ class Channels {
     // belief that Claude Code would only merge them into the next turn. It does not.)
     // -> {ok, queued: false, mid}   mid: it went in while a turn was running
     const mid = !!c.proc && (c.state === 'busy' || c.pending.size > 0);
-    const r = this._deliver(c, text, imgs, !!o.yours && !o.keepBox);
+    const r = this._deliver(c, text, imgs, !!o.yours && !o.keepBox, imgFiles);
     if (r.ok && notesWith) { const went = new Set(notesWith.map((x) => x.id)); const left = (Array.isArray(c.shellNotes) ? c.shellNotes : []).filter((x) => !went.has(x.id)); if (left.length !== (c.shellNotes || []).length) { c.shellNotes = left; this._shellChanged(c); } }   // (only those that went)
     if (r.ok && c.provider !== 'codex' && c.provider !== 'copilot') this._track(c, said, String(text || ''), imgs, mid);   // codex: the log below is the record, no transcript to settle against
     // Every page showing this conversation is told what was said, whoever said it: a message sent by the board itself (a
     // room's 處理, an approval, a schedule, a message from another session) was not shown until the transcript was read
     // again - the conversation stood empty under its first reply (asked 2026-11-21)
-    if (r.ok) this._emit(c, { type: 'user', text: said, images: imgs ? imgs.length : 0, echo: typeof echo === 'string' ? echo.slice(0, 40) : '' });
+    if (r.ok) this._emit(c, { type: 'user', text: said, images: imgCount, echo: typeof echo === 'string' ? echo.slice(0, 40) : '' });
     return r.ok ? Object.assign(r, { mid }) : r;
   }
 
-  _deliver(c, text, images, yours) {
-    if (c.provider === 'codex' || c.provider === 'copilot') return this._turnDeliver(c, text, yours);
+  _deliver(c, text, images, yours, imgFiles) {
+    if (c.provider === 'codex' || c.provider === 'copilot') return this._turnDeliver(c, text, yours, imgFiles);
     // Lazy account switch (2026-12-10): the board's account changed while this process was running under the
     // old one. An idle process is ended now and this message starts it under the new account (the same
     // session resumed - the transcripts are shared between profiles); a busy one finishes its turn under the
@@ -992,12 +1128,12 @@ class Channels {
   _adapter(c) {
     if (c.provider === 'copilot') return {
       word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(c.cwd), hint: Copilot.INSTALL_HINT,
-      args: (mode) => Copilot.argsFor({ sessionId: c.copilotSessionId, mode }),
+      args: (mode, files) => Copilot.argsFor({ sessionId: c.copilotSessionId, mode, images: files }),
       normalize: (e, pending) => Copilot.normalize(e, pending), spawnPlan: Copilot.spawnPlan, isQuotaError: Copilot.isQuotaError, idField: 'copilotSessionId',
     };
     return {
       word: 'Codex', bin: () => this.codexBin(), sync: () => this.codexSync(c.cwd), hint: Codex.INSTALL_HINT,
-      args: (mode) => Codex.argsFor({ threadId: c.threadId, mode, model: c.model, effort: c.effort }),
+      args: (mode, files) => Codex.argsFor({ threadId: c.threadId, mode, model: c.model, effort: c.effort, images: files }),
       normalize: (e) => Codex.normalize(e), spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
     };
   }
@@ -1013,12 +1149,14 @@ class Channels {
     const q = Array.isArray(c.turnQueue) ? c.turnQueue : [];
     c.turnQueue = [];
     if (!q.length) return 0;
-    const lost = q.map((x) => (typeof x === 'string' ? { id: crypto.randomUUID(), text: x, at: Date.now() } : { id: x.id || crypto.randomUUID(), text: String(x.text || ''), at: x.at || Date.now() }))
-      .filter((x) => x.text).map((x) => Object.assign(x, { n: 0, from: 0 }));
+    const lost = q.map((x) => (typeof x === 'string' ? { id: crypto.randomUUID(), text: x, at: Date.now() } : { id: x.id || crypto.randomUUID(), text: String(x.text || ''), at: x.at || Date.now(), files: Array.isArray(x.images) && x.images.length ? x.images.slice(0, IMG_MAX) : undefined }))
+      // an image-only queued message is a message too: kept, with its pictures,
+      // not filtered away for having no words (red-team 2026-12-19)
+      .filter((x) => x.text || x.files).map((x) => Object.assign(x, { n: x.files ? x.files.length : 0, from: 0 }));
     if (lost.length) { c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
     return lost.length;
   }
-  _turnDeliver(c, text, yours) {
+  _turnDeliver(c, text, yours, imgFiles) {
     const ad = this._adapter(c), bin = ad.bin();
     if (!bin) return { ok: false, error: ad.hint };
     if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
@@ -1031,16 +1169,16 @@ class Channels {
     if (c.proc) {
       const q = c.turnQueue = Array.isArray(c.turnQueue) ? c.turnQueue : [];
       if (q.length >= 20) return { ok: false, error: '排隊等這一輪做完的訊息已經很多了，等它做完再送' };
-      q.push({ id: crypto.randomUUID(), text: String(text), at: Date.now() });
+      q.push({ id: crypto.randomUUID(), text: String(text), images: imgFiles || undefined, at: Date.now() });
       this._save(); return { ok: true, queued: true };
     }
-    this._turnRun(c, bin, String(text));
+    this._turnRun(c, bin, String(text), imgFiles);
     this._save();
     return { ok: true, queued: false };
   }
-  _turnRun(c, bin, text) {
+  _turnRun(c, bin, text, imgFiles) {
     const ad = this._adapter(c);
-    this._turnLog(c, { role: 'user', text: String(text) });   // logged when the turn starts, in queue order (2026-12-11)
+    this._turnLog(c, Object.assign({ role: 'user', text: String(text) }, imgFiles && imgFiles.length ? { images: imgFiles.length } : {}));   // logged when the turn starts, in queue order (2026-12-11)
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
     // Not for the board's own integration conversation (integratePortability): its sync
     // notes are 'error' events, which its ask() takes as the turn failing before any
@@ -1079,7 +1217,7 @@ class Channels {
     // spawnPlan, not shell:true (2026-12-11): a .cmd under a folder with a space in its name is
     // quoted into the cmd.exe command line. Off Windows the turn gets its own process group, so
     // stop can end the whole tree (lib/shell.js killTree).
-    const plan = ad.spawnPlan(bin, ad.args(mode));
+    const plan = ad.spawnPlan(bin, ad.args(mode, imgFiles));
     let p;
     try { p = this.spawn(plan.file, plan.args, Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }, plan.opts)); }
     catch (e) {
@@ -1102,6 +1240,12 @@ class Channels {
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
         else if (ev.type === 'tool') this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
+        else if (ev.type === 'notice') {
+          // a provider warning, not a failure (2026-12-18): said once per
+          // conversation - Codex repeats it every turn, the log already has it
+          if ((c.log || []).some((x) => x.role === 'notice' && x.text === ev.text)) continue;
+          this._turnLog(c, { role: 'notice', text: ev.text });
+        }
         else if (ev.type === 'error') { this._turnLog(c, { role: 'error', text: ev.text }); if (ev.quotaExhausted) quota(ev.text); }
         else if (ev.type === 'result') {
           sawResult = true;
@@ -1153,7 +1297,7 @@ class Channels {
       const next = Array.isArray(c.turnQueue) && c.turnQueue.length ? c.turnQueue.shift() : undefined;
       if (next !== undefined && this.map.get(c.sessionId) === c) {
         const b2 = ad.bin();
-        if (b2) { this._save(); this._turnRun(c, b2, typeof next === 'string' ? next : next.text); }
+        if (b2) { this._save(); this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'string' ? null : next.images); }
         else { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); }
       }
     };
@@ -1333,17 +1477,17 @@ class Channels {
   // its process has ended: what Claude never took in is told now, not in a moment (a conversation about to be gone) -> Promise
   async settled(sid) { const c = this.map.get(sid); if (!c || !(c.said || []).length) return; const ids = new Set(c.said.map((x) => x.id)); await new Promise((r) => setTimeout(r, this.settleMs)); this._settle(c, ids); }
   _dropPics(x) { if (x.n) { try { fs.unlinkSync(picFile(path.dirname(this.file), x.id)); } catch (e) {} } }
-  _unsentList(c) { return (Array.isArray(c.unsent) ? c.unsent : []).map((x) => ({ id: x.id, text: x.text, images: x.n || 0, kept: !!this._pics(x), at: x.at })); }
+  _unsentList(c) { return (Array.isArray(c.unsent) ? c.unsent : []).map((x) => ({ id: x.id, text: x.text, images: x.n || (Array.isArray(x.files) ? x.files.length : 0), kept: !!this._pics(x) || (Array.isArray(x.files) && x.files.length > 0), at: x.at })); }
   // One that was never taken in: sent again (text: changed first), or thrown away. -> {ok, error?}
   unsent(sid, id, what, text) {
     const c = this.map.get(sid), list = c && Array.isArray(c.unsent) ? c.unsent : [], x = list.find((y) => y.id === id);
     if (!x) return { ok: false, error: '這則已經處理過了' };
     if (what !== 'drop' && what !== 'resend') return { ok: false, error: '不認得的動作' };
     const words = typeof text === 'string' ? text : x.text, pics = this._pics(x);
-    if (what === 'resend' && !words.trim() && !pics) return { ok: false, error: '訊息是空的' };
+    if (what === 'resend' && !words.trim() && !pics && !(Array.isArray(x.files) && x.files.length)) return { ok: false, error: '訊息是空的' };
     c.unsent = list.filter((y) => y !== x);
     if (what === 'resend') {
-      const r = this.send(sid, words, pics || undefined, '', x.pre, { yours: true });
+      const r = this.send(sid, words, pics || undefined, '', x.pre, { yours: true, imgFiles: Array.isArray(x.files) ? x.files : undefined });
       if (!r.ok) { c.unsent = list; return r; }
       this.seen(sid);   // your own press
     }
@@ -1526,4 +1670,4 @@ class Channels {
   }
 }
 
-module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, contentOf, claudeEnv, trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS, LOG_MAX_CHARS };
+module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, contentOf, stageImages, claudeEnv, trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS, LOG_MAX_CHARS };

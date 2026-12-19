@@ -292,7 +292,9 @@
   .item.yours .t { font-weight: 600; }
   /* where it is open, or what opened it: a coloured label, not words (asked 2026-11-23). Opened by the board itself: filled,
      in a colour no state uses (amber waits for you, red may be stuck, green runs) */
-  .item .m .by { --c: var(--dim); display: inline-block; font-family: var(--sans); font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; margin-right: 6px; border-radius: var(--r-m); vertical-align: top; background: color-mix(in srgb, var(--c) 18%, var(--bg)); color: color-mix(in srgb, var(--c) 60%, var(--ink)); }
+  .item .m .by { --c: var(--dim); display: inline-block; font-family: var(--sans); font-size: var(--fs-xs); font-weight: 600; line-height: 18px; padding: 0 8px; margin-right: 6px; border-radius: var(--r-m); vertical-align: top; background: color-mix(in srgb, var(--c) 16%, var(--bg)); color: var(--c); }
+  .item .m .by.prov.codex { --c: var(--green); }
+  .item .m .by.prov.copilot { --c: var(--accent); }
   .item .m .by.auto { background: #7650BE; color: #fff; }
   .item .m:has(.by) { line-height: 20px; }
   .item .m .fold { font-weight: 600; color: var(--ink); opacity: .75; }
@@ -1031,6 +1033,7 @@
   .card.shell.failed { border-color: var(--red); }
   .card.perm { border-color: var(--amber); background: var(--amber-soft); }
   .card.err { border-color: var(--red); background: var(--red-soft); }
+  .card.notice { border-color: var(--amber); background: var(--amber-soft); }
   .card.denied { border-color: var(--amber); background: var(--amber-soft); }
   .selbar { position: fixed; z-index: 60; display: flex; gap: 6px; padding: 6px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); background: var(--bg); box-shadow: var(--sh-pop); }
   .selbar .btn { min-height: 32px; padding: 4px 12px; }
@@ -4429,7 +4432,7 @@ function fitHow(x) {
 const OPENED = { schedule: ['排程開的', '排程'], health: ['健檢開的', '健檢'], line: ['小秘書開的', '小秘書'] };
 const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.openedBy.by][0] : '');
 // (one you opened on the board is the usual kind: nothing said - 2026-11-23)
-const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'term'] : s.provider === 'copilot' ? ['Copilot', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11)
+const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'prov codex'] : s.provider === 'copilot' ? ['Copilot', 'prov copilot'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11)
 const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
 function drawList() {
   if (swipeHold) { swipeDirty = true; return; }   // (a row being slid, or held open: drawn again once it is let go)
@@ -4873,8 +4876,7 @@ function drawHomeDaily() {
     if (uploading.get(HOME_SID)) return say('檔案還在處理，好了再送出', true);
     if (voiceInto(ta)) return say(voice.state === 'tidying' ? '自動排版還沒好，排好再送' : '還在聽寫，先再按一次麥克風結束', true);
     if (!text && !imgs.length && !files.length) { ta.focus(); return; }
-    // (said before a conversation is opened for it: lib/chat.js refuses the picture, and an empty conversation is left)
-    if (imgs.length && homeProv()) { bad.textContent = provWord(homeProv()) + ' 還不支援傳圖片。把圖片拿掉，或在「要交給誰」改選 Claude。'; bad.dataset.pic = '1'; return; }
+    // pictures for Codex/Copilot are staged into the workspace by lib/chat.js (2026-12-18)
     homeBusy = true; go.disabled = true; bad.textContent = '';
     ta.readOnly = true;   // (what goes is what is in the box now: nothing typed meanwhile is cleared with it)
     try {
@@ -6755,7 +6757,7 @@ async function drawSettings() {
         ['登入', '加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好；用的是 Claude Code 自己的登入，看板不經手密碼和憑證。'],
         ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份；兩個檔案同時不見會從其他帳號補回，不會跟著刪。備份只留最近 10 份、30 天內的。'],
         ['換家時帶過去的設定', '你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式放好（個人層級的位置，你在終端機自己開 Codex／Copilot 也會用到同一份）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你個人層級的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
-        ['Codex、Copilot 的權限', '它們沒有逐項核可卡，所以先說清楚：規劃模式只讀不寫；一般模式下，Copilot 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Codex「全部不問」也仍只限這個資料夾，連網和資料夾外照樣被擋，做不到全碟放行。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
+        ['Codex、Copilot 的權限', '它們沒有逐項核可卡，所以先說清楚：規劃和不問模式只讀不寫；一般模式下，Copilot 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；「全部不問」就是全部不問：Codex 和 Copilot 都跟 Claude 一樣整台電腦放行，連網、資料夾外都不擋。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
       ]) { const li = el('li'); li.append(el('b', '', t), '：' + d); ul.append(li); }
       more.append(ul); pane.append(more);
     }
@@ -11997,17 +11999,17 @@ document.addEventListener('drop', (e) => {
 // lib/copilot.js toolsFor): plan reads only; in the ordinary mode neither asks first inside its
 // allowance - Copilot edits files but cannot run commands or reach the network, Codex edits and runs
 // commands in this folder while the network and anything outside it are refused, never asked about.
-// Codex 全部不問 cannot widen past that folder either, so it is not promised as whole-disk access.
+// 全部不問 means whole-machine for every provider (2026-12-18): Codex danger-full-access, Copilot --allow-all.
 // Said plainly, no codenames (2026-12-11). -> [the line under the title, its hover words]
 function provModeText(provider, mode) {
   const tail = '不會逐項跳核可卡。額度卡與終端機互通是 Claude 的，不適用於這個對話。';
   if (provider === 'codex') {
-    if (mode === 'plan') return ['Codex 規劃模式：只讀，不改檔、不跑指令', 'Codex 規劃模式只能讀這個資料夾：不改檔案、不跑指令、不連網。' + tail];
-    if (mode === 'bypassPermissions') return ['Codex 全部不問：全部不問，但仍只限這個資料夾；連網和資料夾外照樣被擋', 'Codex 全部不問模式：在這個資料夾裡改檔、跑指令全部不問，但仍只限這個資料夾，連網和資料夾外照樣被擋（做不到全碟放行）。' + tail];
+    if (mode === 'plan' || mode === 'dontAsk') return ['Codex ' + (mode === 'plan' ? '規劃' : '不問') + '模式：只讀，不改檔、不跑指令', 'Codex 在這個模式只能讀這個資料夾：不改檔案、不跑指令、不連網。' + tail];
+    if (mode === 'bypassPermissions') return ['Codex 全部不問：改檔、跑指令、連網、資料夾外，全部不問', 'Codex 全部不問模式：跟 Claude 的全部不問一樣，整台電腦放行，改檔、跑指令、連網、碰資料夾外都不先問你。' + tail];
     return ['Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下', 'Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下，不會跳卡片問你。' + tail];
   }
-  if (mode === 'plan') return ['Copilot 規劃模式：只讀，不改檔、不跑指令', 'Copilot 規劃模式只能讀檔案：不改檔案、不跑指令、不連網。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
-  if (mode === 'bypassPermissions') return ['Copilot 全部不問：可讀寫檔案、跑指令，不逐項問你', 'Copilot 全部不問模式可以讀寫檔案、跑指令；沒有給它整台電腦的權限。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
+  if (mode === 'plan' || mode === 'dontAsk') return ['Copilot ' + (mode === 'plan' ? '規劃' : '不問') + '模式：只讀，不改檔、不跑指令', 'Copilot 在這個模式只能讀檔案：不改檔案、不跑指令、不連網。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
+  if (mode === 'bypassPermissions') return ['Copilot 全部不問：改檔、跑指令、連網、資料夾外，全部不問', 'Copilot 全部不問模式：跟 Claude 的全部不問一樣，整台電腦放行。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
   return ['Copilot 一般模式：改檔不先問你；不能跑指令或連網', 'Copilot 一般模式改檔不先問你；不能跑指令（跑測試、git 都不行）或連網；要放寬，把核可模式改成「全部不問」。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
 }
 const MODE_TEXT = {
@@ -12854,6 +12856,7 @@ function node(it) {
     return a;
   }
   if (it.role === 'error') { const c = el('div', 'card err'); c.append(el('div', 'q', '出錯了'), el('div', '', it.text)); return c; }
+  if (it.role === 'notice') { const c = el('div', 'card notice'); c.append(el('div', 'q', '提醒'), el('div', '', it.text)); return c; }
   if (it.role === 'denied') return deniedCard(it);
   if (it.role === 'peer') return peerNode(it);
   // (on a folded 交代給子代理 line: said on the line itself, seen without opening it)
@@ -14009,6 +14012,7 @@ function onLive(ev) {
   else if (ev.type === 'peersub') { const it = ev.useId && items.find((x) => x.role === 'peer' && x.useId === ev.useId); if (it && !it.sub) { it.sub = true; const old = document.querySelector('.collab-msg[data-use="' + CSS.escape(ev.useId) + '"]'); if (old) old.replaceWith(peerNode(it)); } }
   else if (ev.type === 'peerfail') append({ role: 'peerfail', useId: ev.useId, reason: ev.reason });
   else if (ev.type === 'error') append({ role: 'error', text: ev.text });
+  else if (ev.type === 'notice') append({ role: 'notice', text: ev.text });
   else if (ev.type === 'permission') { pending.set(ev.requestId, ev); const stick = nearBottom(); drawExtras(); if (stick) toBottom(); }
   else if (ev.type === 'permission-done') { pending.delete(ev.requestId); drawExtras(); }
   else if (ev.type === 'state') {

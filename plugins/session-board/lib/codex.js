@@ -6,8 +6,10 @@
 // (JSONL events on stdout, prompt on stdin via "-"), and the next turn is
 // `codex exec resume <thread_id>`. Approvals are not per-tool cards either:
 // the sandbox mode chosen at spawn is the whole permission story, so the
-// board maps its permission mode onto a sandbox (sandboxFor) and never
-// defaults to danger-full-access.
+// board maps its permission mode onto a sandbox (sandboxFor): bypass
+// (全部不問) is danger-full-access, the same whole-machine access Claude
+// gets under bypass - the board does not quietly downgrade it (2026-12-18,
+// user: 為什麼給唯讀/受限權限，這樣人家要做甚麼事).
 //
 // Flags verified 2026-12-11 against a real CLI on this machine (codex-cli
 // 0.164.0-alpha.9, `codex exec --help` / `codex exec resume --help`, help only,
@@ -78,18 +80,21 @@ function spawnPlan(bin, args, platform = process.platform, env = process.env) {
   return { file: bin, args: args || [], opts: {} };
 }
 
-// Board permission mode -> Codex sandbox (2026-12-11). plan is the board's read-only mode; every
-// other mode, bypassPermissions included, is workspace-write - never danger-full-access. Said
-// honestly, because exec has no approvals (header): in workspace-write a Codex turn edits files
-// and runs commands inside the folder without asking first, whatever the board mode says, and a
-// step reaching outside it (the network, another folder) is stopped by the sandbox and fails in
-// the turn. So "do not ask" cannot be widened to the whole disk and network from here, and
-// default cannot be narrowed to asking - the sandbox line is the whole of it. --approve-for-me
-// exists on a local 0.164 alpha but is unconfirmed on the user's 0.153.4, and an unknown flag
-// fails the whole turn, so it is not sent (evaluated 2026-12-11; revisit when it is in a release
-// the user runs).
+// Board permission mode -> Codex sandbox. plan is read-only; bypassPermissions
+// (全部不問) is danger-full-access - the same whole-machine, network-included
+// access Claude gets under bypass, because downgrading it to workspace-write
+// silently broke real work (2026-12-18: screenshots outside the folder,
+// network, other folders all refused). The user chose bypass; the board
+// honours that choice instead of second-guessing it. Other modes are
+// workspace-write: edits and commands inside the folder without asking
+// (exec has no approvals to give), outside it stopped by the sandbox.
 function sandboxFor(mode) {
-  return mode === 'plan' ? 'read-only' : 'workspace-write';
+  if (mode === 'bypassPermissions') return 'danger-full-access';
+  if (mode === 'default' || mode === 'acceptEdits' || mode === 'auto') return 'workspace-write';
+  // plan, dontAsk (deny what was not pre-approved - workspace-write would
+  // silently widen it to editing and running commands, red-team 2026-12-19),
+  // and any mode the board does not know: read-only, never widened by default.
+  return 'read-only';
 }
 // A thread id is argv (resume <id>): only the characters Codex ids use, the
 // same check Copilot's session id gets, so a stored or reported id can never
@@ -100,10 +105,23 @@ const THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 // subcommand (resume itself does not take -s); the prompt is "-" (stdin).
 // No approval policy is sent: exec does not honour one (header, 2026-12-11).
 function argsFor(o = {}) {
-  const args = ['exec', '--json', '-s', o.sandbox || sandboxFor(o.mode), '--skip-git-repo-check'];
+  // o.sandbox is only ever one of the three real values: anything else falls
+  // back to the mode's sandbox, so no caller can widen a turn by passing one.
+  const sandbox = ['read-only', 'workspace-write', 'danger-full-access'].includes(o.sandbox) ? o.sandbox : sandboxFor(o.mode);
+  const args = ['exec', '--json', '-s', sandbox, '--skip-git-repo-check'];
   if (o.model && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(o.model)) args.push('-m', o.model);
   if (o.effort && ['low', 'medium', 'high', 'xhigh'].includes(o.effort)) args.push('-c', 'model_reasoning_effort=' + o.effort);
   if (o.threadId && THREAD_ID.test(String(o.threadId))) args.push('resume', String(o.threadId));
+  // Native image input (2026-12-18): --image=<file> attaches the picture to
+  // the prompt itself, so the model sees it - the board never tells it to go
+  // read a path. Equals form: bare -i takes several values and would swallow
+  // what follows (measured on 0.164 alpha: -i before resume eats the word
+  // resume). After the resume id, where exec resume's own --image sits
+  // (its help: "attach to the prompt sent after resuming"); an exec-level
+  // --image before resume is not documented to carry into the resumed turn.
+  // Codex splits an --image value on commas, so a path with a comma in it
+  // must never reach here - lib/chat.js stages such pictures elsewhere.
+  for (const f of Array.isArray(o.images) ? o.images : []) if (typeof f === 'string' && f && !f.includes(',')) args.push('--image=' + f);
   args.push('-');
   return args;
 }
@@ -116,6 +134,24 @@ function argsFor(o = {}) {
 // lib/copilot.js now draws.
 const QUOTA_RE = /usage limit (?:reached|exceeded|hit)|hit your usage limit|quota (?:exceeded|exhausted|reached)|insufficient[_ ]quota|credits (?:exhausted|insufficient)|out of credits|billing (?:limit|quota)|額度(?:用完|不足|已滿)|用量(?:上限|用完)/i;
 const isQuotaError = (text) => QUOTA_RE.test(String(text || ''));
+
+// Some Codex "error" items are warnings, not failures (real run 2026-12-18:
+// "clamping SessionEnd hook timeout to 3s in ...\hooks.json" and "Skill
+// descriptions were shortened to fit the skills context budget..." were drawn
+// as red 出錯了 cards, again every turn). They become notices: said once per
+// conversation (lib/chat.js dedupes), in plain words, never quota, never red.
+// Only the two known degradations are notices. A generic "Warning: ..." or
+// "clamping ..." stays an error (red-team 2026-12-19): auth failures, rate
+// limits and sandbox clamps arrive in that shape too, and reclassifying them
+// hid real failures behind a once-per-conversation yellow card.
+const WARNING_RE = /^clamping SessionEnd hook timeout\b|^skill descriptions were shortened\b/i;
+function warningText(text) {
+  const t = String(text || '');
+  if (/^clamping SessionEnd hook timeout/i.test(t)) return 'Codex 提醒：SessionEnd hook 的 timeout 上限是 3 秒，超過的已自動夾到 3 秒，不影響對話。';
+  if (/Skill descriptions were shortened/i.test(t)) return 'Codex 提醒：skill 太多，描述被縮短以符合它的 context 預算；每個 skill 還是看得到，只是說明變短。停用用不到的 skill 或 plugin 可以騰出空間。';
+  return 'Codex 提醒：' + t;
+}
+const isWarning = (text) => WARNING_RE.test(String(text || '').trim());
 
 // a string field of an event, capped; anything else is '' (shared with lib/copilot.js, 2026-12-11)
 const str = (v, n) => (typeof v === 'string' ? v.slice(0, n || 4000) : '');
@@ -149,7 +185,7 @@ function normalize(e) {
       }
       if (it.type === 'web_search') return [{ type: 'tool', useId: str(it.id, 80), tool: 'WebSearch', text: str(it.query, 300), detail: '' }];
       if (it.type === 'mcp_tool_call') return [{ type: 'tool', useId: str(it.id, 80), tool: str(it.tool, 80) || 'MCP', text: str(it.server, 120), detail: '' }];
-      if (it.type === 'error') { const text = str(it.message, 1000) || 'Codex 出錯了'; return [{ type: 'error', text, quotaExhausted: isQuotaError(text) }]; }
+      if (it.type === 'error') { const text = str(it.message, 1000) || 'Codex 出錯了'; return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }] : [{ type: 'error', text, quotaExhausted: isQuotaError(text) }]; }
       // anything else Codex did (todo lists, collab calls, kinds added later): one line, not silence
       return it.type && it.type !== 'user_message' ? [{ type: 'tool', useId: str(it.id, 80), tool: str(it.type, 80), text: '', detail: '' }] : [];
     }
@@ -163,7 +199,7 @@ function normalize(e) {
     }
     case 'error': {
       const text = str(e.message, 1000) || 'Codex 出錯了';
-      return [{ type: 'error', text, quotaExhausted: isQuotaError(text) }];
+      return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }] : [{ type: 'error', text, quotaExhausted: isQuotaError(text) }];
     }
     default:
       return [];
@@ -266,4 +302,4 @@ function syncSkills(homeDir = os.homedir()) {
   return report;
 }
 
-module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, sandboxFor, argsFor, normalize, isQuotaError, syncSkills, skillSources };
+module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, sandboxFor, argsFor, normalize, isQuotaError, isWarning, warningText, syncSkills, skillSources };

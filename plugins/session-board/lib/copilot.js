@@ -37,20 +37,25 @@ const spawnPlan = Codex.spawnPlan;
 // the page, so default / acceptEdits / auto get read + write and NO shell (denied outright, so a
 // saved approval in Copilot's config does not quietly grant it either). Said plainly (2026-12-11):
 // write being allowed means a default-mode Copilot turn edits files without asking first - the
-// narrowing is the shell, not the editing. Only bypassPermissions -
-// "do not ask" - gets shell, and even it never gets --allow-all/--yolo/--allow-all-tools, so path
-// verification stays on and URL fetching and MCP servers are still denied in headless runs (not
-// asking is not handing over the whole disk and network, the Codex sandbox line). Trade-off, said
+// narrowing is the shell, not the editing. bypassPermissions - "do not ask" -
+// gets --allow-all (tools, paths and URLs), the same whole-machine access
+// Claude gets under bypass; the board does not quietly downgrade the user's
+// choice (2026-12-18, same line as Codex danger-full-access). Trade-off, said
 // plainly: in default mode a Copilot turn cannot run tests or git; bypass is the way to allow it.
 function toolsFor(mode) {
-  if (mode === 'plan') return ['--allow-tool=read', '--deny-tool=write,shell,url,memory'];
-  if (mode === 'bypassPermissions') return ['--allow-tool=read,write,shell'];
-  return ['--allow-tool=read,write', '--deny-tool=shell,url,memory'];
+  if (mode === 'bypassPermissions') return ['--allow-all'];   // 全部不問 = tools+paths+urls, same as Claude bypass (2026-12-18); GitHub docs: --allow-all = --allow-all-tools --allow-all-paths --allow-all-urls
+  if (mode === 'default' || mode === 'acceptEdits' || mode === 'auto') return ['--allow-tool=read,write', '--deny-tool=shell,url,memory'];
+  // plan, dontAsk, and any unknown mode: read-only, never widened by default
+  // (red-team 2026-12-19, same line as lib/codex.js sandboxFor).
+  return ['--allow-tool=read', '--deny-tool=write,shell,url,memory'];
 }
 
 // One turn's argv; the prompt itself is stdin. No --model ever (free plan auto-selects, above).
 function argsFor(o = {}) {
   const args = ['--output-format=json', '--no-ask-user'].concat(toolsFor(o.mode));
+  // Native image input (2026-12-18): --attachment=<file> (GitHub docs,
+  // non-interactive runs) attaches the picture to the prompt itself.
+  for (const f of Array.isArray(o.images) ? o.images : []) if (typeof f === 'string' && f) args.push('--attachment=' + f);
   if (o.sessionId && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(String(o.sessionId))) args.push('--resume=' + o.sessionId);
   return args;
 }
@@ -111,6 +116,13 @@ function normalize(e, pending = new Map()) {
     }
     case 'assistant.usage':   // per model call, when a CLI version lets it through (some filter it out)
       return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0 }];
+    case 'session.warning':
+    case 'warning': {
+      // a warning event is a notice, not a failure (2026-12-19, as Codex's):
+      // said once per conversation by lib/chat.js, never quota, never red
+      const text = str(d.message || e.message || d.error, 1000);
+      return text ? [{ type: 'notice', text: 'Copilot 提醒：' + text }] : [];
+    }
     case 'session.error':
     case 'assistant.error':
     case 'error': {
