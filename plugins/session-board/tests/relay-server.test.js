@@ -269,5 +269,6 @@ test('sitting on Codex, /api/quota names whose figures they are: the Claude acco
   assert.strictEqual(r.status, 200, JSON.stringify(r.json));
   assert.strictEqual(r.json.currentItem, 'codex:plus', 'the queue sits on Codex');
   assert.deepStrictEqual(r.json.quotaFor, { provider: 'claude', accountId: 'default' }, 'the figures are the Claude account\'s, said so');
-  assert.strictEqual(r.json.queue.find((i) => i.current).quotaKnown, false, 'Codex quota unknown, never estimated');
+  assert.strictEqual(r.json.providerQuota.provider, 'codex', 'Codex figures ride along as providerQuota');
+  assert.strictEqual(r.json.queue.find((i) => i.current).quotaKnown, r.json.providerQuota.windows.length > 0, 'known exactly when gathered figures exist, never estimated');
 });

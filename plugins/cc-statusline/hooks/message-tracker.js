@@ -54,6 +54,7 @@ process.stdin.on('end', () => {
       if (text.length > 2) pushUnique('u', text);
     } else if (i.hook_event_name === 'Stop') {
       try { require('./account-limits').kick(); } catch (e) {}   // the account's limits, in the background (at most every 5 minutes)
+      try { require('./codex-limits').kick(); } catch (e) {}   // Codex's limits from its logs, likewise (2026-12-19)
       // Read last assistant message from transcript tail
       const tp = i.transcript_path;
       if (tp && fs.existsSync(tp)) {

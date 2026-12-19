@@ -40,7 +40,7 @@ const Locate = require('./lib/locate');
 const { sessionStats } = require('./lib/stats');
 const { limitFor } = require('./lib/ctxlimit');
 const config = require('./lib/config');
-const { readQuota, waitFor, refreshQuota, fileFor: quotaFileFor } = require('./lib/quota');
+const { readQuota, readProviderQuota, waitFor, refreshQuota, refreshProviderQuota, fileFor: quotaFileFor } = require('./lib/quota');
 const { Accounts } = require('./lib/accounts');   // the account queue: one paid plan used up, then relay (2026-12-10)
 const { AccountLogin } = require('./lib/acctlogin');   // signing an account in from the board (2026-12-13)
 const { CodexLogin } = require('./lib/codexlogin');   // signing Codex in from the board (2026-12-14)
@@ -553,7 +553,8 @@ function createServer(token, port, deps = {}) {
     // closure reads `accounts` only once it exists - the constructor never asks for quota
     quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? accounts.profileDir(a.id) : '')),
     codexInstalled: () => !!codexBin(),   // a Codex queue item is usable only with the CLI there (2026-12-11)
-    copilotInstalled: () => !!copilotBin(),   // and a Copilot item likewise; its quota stays unknown
+    copilotInstalled: () => !!copilotBin(),   // and a Copilot item likewise
+    providerQuotaOf: (id) => readProviderQuota(id),   // gathered by cc-statusline's provider modules (2026-12-19)
     // a Codex known to be signed out is not relayed to (2026-12-14); `who` is made below - asked later only
     codexSignedIn: () => { const w = who.codex(); return w ? !!w.loggedIn : null; },
     onSwitch: (e) => useAccount(e),
@@ -1294,7 +1295,15 @@ function createServer(token, port, deps = {}) {
   // gathered by cc-statusline, only read here. Always the current *Claude* account's figures, even
   // while the queue sits on Codex/Copilot (their quota is not gathered - the data boundary), so
   // quotaFor names whose they are and the card does not draw them under the other name (2026-12-19).
-  const quota = () => Object.assign(readQuota(quotaFileFor(accounts.envFor().configDir)), { quotaFor: { provider: 'claude', accountId: accounts.envFor().id } });
+  const quota = () => {
+    const cur = accounts.currentItem();
+    return Object.assign(readQuota(quotaFileFor(accounts.envFor().configDir)), {
+      quotaFor: { provider: 'claude', accountId: accounts.envFor().id },
+      // the figures for whoever the queue sits on, when that is not Claude:
+      // Codex's real windows, or Copilot/Gemini's unknown with its reason
+      providerQuota: cur && cur.provider !== 'claude' ? Object.assign({ provider: cur.provider }, readProviderQuota(cur.provider)) : null,
+    });
+  };
   // accounts: the Claude registry (war room, settings); queue/sources/currentItem: the unified relay queue
   // the user assembled (2026-12-11), with availability and the relay preview worked out server-side
   const accountsView = () => {
@@ -2411,7 +2420,10 @@ function createServer(token, port, deps = {}) {
       if (onThisScreen && !isLocal(req)) return send(res, 403, { ok: false, error: '這個動作會發生在看板那台電腦的螢幕上，從別台電腦不能用' });
       // the 額度 card's ↻: cc-statusline asks Claude Code now (lib/quota.js); the figures as they are afterwards come back with it
       if (p === '/api/quota/refresh') {
-        const r = await (deps.refreshQuota || refreshQuota)({ configDir: accounts.envFor().configDir });
+        const cur = accounts.currentItem();
+        const r = cur && cur.provider !== 'claude'
+          ? await (deps.refreshProviderQuota || refreshProviderQuota)(cur.provider)
+          : await (deps.refreshQuota || refreshQuota)({ configDir: accounts.envFor().configDir });
         return send(res, 200, Object.assign({}, r, { quota: Object.assign(quota(), { wait: waitFor(quotaFileFor(accounts.envFor().configDir)) }, accountsView()) }));
       }
       // A board conversation asleep, woken because a message is coming to it by its name (scripts/peer-wake-hook.js; asked

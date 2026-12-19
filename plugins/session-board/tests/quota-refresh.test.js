@@ -49,3 +49,18 @@ test('no cc-statusline with it, or no answer: said so', async () => {
   const next = await Q.refreshQuota({ tool: '/x/a.js', run: (b, a, o, cb) => cb(null, '{"ok":true,"asked":true,"at":7,"tried":6}') });
   assert.strictEqual(next.asked, true);
 });
+
+test('readProviderQuota: Codex windows read like Claude, unknown reason carried (2026-12-19)', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-quota-')), f = path.join(d, 'codex-limits.json'), now = Date.now();
+  const sec = Math.floor(now / 1000);
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, plan: 'plus', windows: [
+    { used_percentage: 42.4, resets_at: sec + 3600, window_minutes: 300 },
+    { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 },
+    { used_percentage: 99, resets_at: sec - 10, window_minutes: 60 }] }));
+  const q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.fiveHour.pct, q.sevenDay.pct, q.windows.length, q.plan], [42, 18, 2, 'plus'], 'running windows only, over one dropped');
+  fs.writeFileSync(f, JSON.stringify({ v: 1, tried: now, unknown: '查不到的原因' }));
+  assert.deepStrictEqual([Q.readProviderQuota('copilot', f, now).windows.length, Q.readProviderQuota('copilot', f, now).unknown], [0, '查不到的原因']);
+  assert.strictEqual(Q.readProviderQuota('codex', path.join(d, 'nope.json'), now).from, '');
+});

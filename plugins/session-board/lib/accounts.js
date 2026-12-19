@@ -56,6 +56,10 @@ class Accounts {
     // The same for Copilot (2026-12-11, stage 3): installed = usable, quota unknown (no figures
     // are gathered for it; the free plan's AI Credits total is not even published).
     this.copilotInstalled = o.copilotInstalled || (() => false);
+    // A non-Claude provider's gathered limits (lib/quota.js readProviderQuota
+    // shape), by provider id: Codex has figures (cc-statusline reads its logs,
+    // 2026-12-19), Copilot/Gemini answer unknown with a reason.
+    this.providerQuotaOf = o.providerQuotaOf || (() => null);
     // Whether Codex is signed in (server.js: lib/whoami.js, Codex's own app-server): true / false /
     // null = not known yet. Only a known "not signed in" makes a Codex item unusable - not knowing
     // stays usable, as before it was asked at all (2026-12-14).
@@ -155,9 +159,11 @@ class Accounts {
       const planLabelOnly = !!item.accountId;
       let cxIn = null; if (installed && item.provider === 'codex') try { cxIn = this.codexSignedIn(); } catch (e) {}
       if (cxIn === false) return { usable: false, status: '未登入', quotaKnown: false, fullest: null, installed: true, signedIn: false, credentialSwitch: false, planLabelOnly };
-      return installed
-        ? { usable: true, status: '已安裝，額度未知', quotaKnown: false, fullest: null, installed: true, credentialSwitch: false, planLabelOnly }
-        : { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, credentialSwitch: false, planLabelOnly };
+      if (!installed) return { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, credentialSwitch: false, planLabelOnly };
+      let pq = null; try { pq = this.providerQuotaOf(item.provider); } catch (e) {}
+      const full = pq ? this._fullest(pq) : null;
+      if (pq && this._usedUp(pq)) return { usable: false, status: '額度用完', quotaKnown: true, fullest: full, installed: true, signedIn: true, usedUp: true, credentialSwitch: false, planLabelOnly };
+      return { usable: true, status: full ? '額度已用 ' + full.pct + '%' : '已安裝，額度未知', quotaKnown: !!full, fullest: full, installed: true, credentialSwitch: false, planLabelOnly };
     }
     const a = this.queue().find((x) => x.id === item.accountId) || { id: item.accountId };
     const q = this.quotaOf(a), full = this._fullest(q), signedIn = this.signedIn(item.accountId);

@@ -67,10 +67,31 @@ function waitFor(file = FILE, now = Date.now()) {
 // does not ask again within 30 seconds of the last asking, and waits for one under way; here, presses while one is under
 // way are that one.
 const TOOL = path.join('hooks', 'account-limits.js');
+const PROVIDER_TOOL = path.join('hooks', 'provider-limits.js');
+// One limits file per quota provider (cc-statusline hooks/limits/, 2026-12-19):
+// state/<id>-limits.json, same window shape whoever gathered it. Claude's is
+// account-limits.json (per account profile); the rest sit beside it.
+const providerFile = (id) => path.join(os.homedir(), '.claude', 'cc-statusline', 'state', id + '-limits.json');
+// A non-Claude provider's figures, read the same way as Claude's: running
+// windows only, seenAt is when the provider last said so, unknown carries the
+// gatherer's reason in words when there are no figures.
+function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
+  let a = null; try { a = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
+  const none = { fiveHour: null, sevenDay: null, windows: [], seenAt: 0, from: '', plan: '', unknown: '' };
+  if (!a || typeof a !== 'object' || Array.isArray(a) || !(a.v >= 1)) return none;
+  if (!Number.isFinite(a.at) || a.at <= 0 || a.at > now + 60000) return Object.assign(none, { unknown: typeof a.unknown === 'string' ? a.unknown : '' });
+  const win = (w) => (w && stateOf(w, now / 1000) === 'running'
+    ? { pct: Math.round(w.used_percentage), resetsAt: w.resets_at * 1000, minutes: w.window_minutes } : null);
+  const windows = (Array.isArray(a.windows) ? a.windows : [a.five_hour, a.seven_day]).map(win).filter(Boolean)
+    .sort((x, y) => x.minutes - y.minutes);
+  return { fiveHour: windows.find((w) => w.minutes === 300) || null, sevenDay: windows.find((w) => w.minutes === 10080) || null,
+    windows, seenAt: a.at, from: id, plan: typeof a.plan === 'string' ? a.plan : '', unknown: '' };
+}
 const vnum = (v) => String(v || '0').split('.').map((x) => Number(x) || 0).reduce((a, x) => a * 1000 + x, 0);
 // Where a cc-statusline that has it is: beside this plugin (the plugins' own folder) or wherever Claude Code installed it,
 // the newest first. -> its account-limits.js, or null
-function findLimits(o = {}) {
+function findLimits(o = {}) { return findTool(TOOL, o); }
+function findTool(tool, o = {}) {
   const has = o.has || ((f) => { try { return fs.readFileSync(f, 'utf8').includes("'--refresh'"); } catch (e) { return false; } });
   const cands = [path.join(o.here || path.join(__dirname, '..'), '..', 'cc-statusline')];
   try {
@@ -78,7 +99,7 @@ function findLimits(o = {}) {
     const list = ((j && j.plugins) || {})['cc-statusline@fulin-plugins'] || [];
     for (const e of list.slice().sort((a, b) => vnum(b.version) - vnum(a.version))) if (e && e.installPath) cands.push(e.installPath);
   } catch (e) {}
-  for (const c of cands) if (has(path.join(c, TOOL))) return path.normalize(path.join(c, TOOL));
+  for (const c of cands) if (has(path.join(c, tool))) return path.normalize(path.join(c, tool));
   return null;
 }
 // (70 seconds: cc-statusline waits up to about 28 for an asking under way, and its own takes up to about 23)
@@ -102,4 +123,22 @@ function refreshQuota(o = {}) {
   return job;
 }
 
-module.exports = { readQuota, waitFor, stateOf, refreshQuota, findLimits, FILE, fileFor };
+// The same ↻ for a non-Claude provider: cc-statusline's provider runner
+// gathers that provider now (Codex re-reads its logs; Copilot/Gemini answer
+// with why there are no figures). One asking per provider at a time.
+function refreshProviderQuota(id, o = {}) {
+  const key = 'provider:' + id;
+  if (busy.has(key)) return busy.get(key);
+  const tool = o.tool !== undefined ? o.tool : findTool(PROVIDER_TOOL, o);
+  if (!tool) return Promise.resolve({ ok: false, asked: false, error: '這台電腦的 cc-statusline 還不會蒐集 ' + id + ' 的額度，需要更新' });
+  const job = new Promise((resolve) => {
+    try { (o.run || execFile)(process.execPath, [tool, '--refresh', id], { windowsHide: true, timeout: 70000, encoding: 'utf8' }, (err, stdout) => {
+      let j = null; try { j = JSON.parse(String(stdout || '').trim().split(/\r?\n/).pop()); } catch (e) {}
+      resolve(j && typeof j === 'object' && typeof j.ok === 'boolean' ? j : { ok: false, asked: false, error: 'cc-statusline 沒有回應' });
+    }); } catch (e) { resolve({ ok: false, asked: false, error: 'cc-statusline 沒有啟動：' + String((e && e.message) || e).slice(0, 160) }); }
+  }).finally(() => { busy.delete(key); });
+  busy.set(key, job);
+  return job;
+}
+
+module.exports = { readQuota, readProviderQuota, providerFile, waitFor, stateOf, refreshQuota, refreshProviderQuota, findLimits, findTool, FILE, fileFor };

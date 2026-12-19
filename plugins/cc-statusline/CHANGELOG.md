@@ -2,6 +2,11 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.16.0] - 2026-12-19
+### Added
+- **Codex 的帳號額度也由 cc-statusline 蒐集。** 讀 Codex 自己 session log（`~/.codex/sessions/` 底下的 rollout 檔）尾端的 `rate_limits` 快照，只取額度數字，不讀對話內容，寫成公開介面 `state/codex-limits.json`（5 小時／7 天視窗、重置時間、方案、`at` 是那次回覆的時間）。回覆完在背景蒐集（最多 5 分鐘一次），`node hooks/provider-limits.js --refresh codex` 立即蒐集。session-board 切到 Codex 時額度卡畫的是 Codex 真的額度條，不再是「額度未知」。
+- **額度蒐集做成可插拔的 provider 模組**（`hooks/limits/`，一家一個檔，統一介面：蒐集、回傳視窗與重置、或查不到的原因）。Claude 沿用既有查法、Codex 新做；Copilot 和 Gemini 查過了：剩餘額度都要讀使用者在那家登入檔裡的憑證去打未公開端點，不讀別人的憑證，所以明寫查不到的原因。未來新增一家只要加一個模組，步驟寫在 docs/data-boundary.md。
+
 ## [1.15.3] - 2026-12-15
 ### Changed
 - **5h-quota 與 7d-quota 的顏色只看用得比時間快不快，跟看板同一套。** 以前用量到 50% 就黃、80% 就紅，再跟速度取較嚴的那個，週期快結束時用量本來就高，看起來像警告，跟看板左下額度條的顏色也會不一致。現在只看速度：用量超過這個週期已經過去的時間比例變黃，高出 20 個百分點以上變紅；週期剛開始、時間還沒過 10% 時先不判斷，沒有重置時間也不判斷。唯一的例外是用到 100%：那不是預警，是已經不能用了，所以一律紅色。context 那條的顏色沒變，照舊只看用量。
