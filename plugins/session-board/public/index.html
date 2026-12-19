@@ -5297,67 +5297,97 @@ function startTour(seg0) {
   const hole = el('div', 'tour-hole'), tip = el('div', 'tour-tip'), n = el('div', 'tour-n'), t = el('h3', 'tour-t'), d = el('p', 'tour-s'),
     where = el('div', 'tour-where'), absent = el('div', 'tour-absent'), hint = el('div', 'tour-nextup'), dots = el('div', 'tour-dots'),
     second = el('div', 'tour-second'), acts = el('div', 'tour-acts'), foot = el('div', 'tour-foot');
-  t.id = 'tourT'; d.id = 'tourS'; n.setAttribute('aria-live', 'polite');
+  t.id = 'tourT'; d.id = 'tourS'; n.setAttribute('aria-live', 'polite'); t.setAttribute('aria-live', 'polite');   // a step change is read out: where in the tour, then what it is about
   const secA = el('button', 'btn'), secB = el('button', 'btn'), back = el('button', 'btn', '上一步'), next = el('button', 'btn primary', '下一步');
   for (const b of [secA, secB, back, next]) b.type = 'button';
   second.append(secA, secB); acts.append(back, next); foot.append(second, acts);
   tip.append(n, t, d, where, absent, hint, dots, foot); wrap.append(hole, tip); document.body.append(wrap);
   const before = document.activeElement;
+  // the board behind the tour is not to be typed into or tabbed to while it is open (a conversation the tour
+  // opens puts the cursor in its ask box by itself - measured focus TEXTAREA under the card, review 2026-12-19);
+  // the tour's own presses on it are programmatic and still land. Let go again in end(), before focus goes back.
+  const behind = [$('app'), $('peek'), document.querySelector('.tabbar')].filter(Boolean);
+  for (const x of behind) x.inert = true;
   let timer = 0;
-  // put the card and the light straight where they belong, not gliding there over the lit place
-  const snap = () => { tip.style.transition = 'none'; hole.style.transition = 'none'; requestAnimationFrame(() => { tip.style.transition = ''; hole.style.transition = ''; }); };
-  let placedEl = null, placedStep = null;
+  // put the card and the light straight where they belong, not gliding there over the lit place. The transition
+  // comes back after two frames, not one: restored in the first frame, before the new place is painted, the
+  // browser still glides there from the old one (measured covering 89% of the lit place, review 2026-12-19)
+  let snapSeq = 0;
+  const snap = () => { const mine = ++snapSeq; tip.style.transition = 'none'; hole.style.transition = 'none'; requestAnimationFrame(() => requestAnimationFrame(() => { if (mine === snapSeq) { tip.style.transition = ''; hole.style.transition = ''; } })); };
+  let placedEl = null, placedStep = null, placedExact = false, capMax = Infinity;   // the card's height cap for this step: only ever shrinks while placing, or the card grows under the reader and its words jump
   const place = () => {
     const step = segs[seg][idx];
     const [e, exact, note] = tourTarget(step);
     absent.hidden = exact;
     if (!exact) absent.textContent = note || '你現在的畫面還沒有這個東西，亮的是它會出現的位置附近。';
     const k = VP.rectPerCss, W = innerWidth / k, H = innerHeight / k, pad = 6, gap = 12;
-    // let out to its own height to be measured; not a phone's capped card: placed again (each second) it would jump to its
-    // top under the reader, and put back, WebKit tells of a scroll each time, round and round (review 2026-12-17)
-    if (!phoneWide() || !tourVis(e)) tip.style.maxHeight = '';
+    // the card's height is let out to its own only when a step starts (show()); placing it again must not let it
+    // out and cap it back, or it jumps to its top under the reader and WebKit tells of a scroll each time, round
+    // and round (review 2026-12-17). Every placing below caps it to the room it is put in, so a height measured
+    // capped last time can only make the choice of room cautious, never put the card over the lit place.
     const tw = Math.min(360, W - 24); tip.style.width = tw + 'px';
     const th = tip.offsetHeight;
-    if (!tourVis(e)) { hole.hidden = true; tip.style.left = (W - tw) / 2 + 'px'; tip.style.top = Math.max(16, (H - th) / 2) + 'px'; return; }
-    // the lit place has just appeared, or swapped for the real one while its page loaded: no glide over it
-    if (hole.hidden || (placedStep === step && placedEl && e !== placedEl)) snap();
-    placedEl = e; placedStep = step;
+    if (!tourVis(e)) { hole.hidden = true; tip.style.maxHeight = Math.max(140, H - 32) + 'px'; tip.style.left = (W - tw) / 2 + 'px'; tip.style.top = Math.max(16, Math.min((H - tip.offsetHeight) / 2, H - tip.offsetHeight - 16)) + 'px'; return; }
+    // a new step, the lit place just appeared, or it swapped for the real one while its page loaded: straight
+    // there, no glide over it (the glide between steps covered 91% of the next lit place on its way)
+    if (!placedEl || hole.hidden || placedStep !== step || e !== placedEl) snap();
+    if (exact && !placedExact && placedStep === step) capMax = Infinity;   // the real lit place arrived: the fallback's small room no longer binds the card
+    placedEl = e; placedStep = step; placedExact = exact;
     const b = e.getBoundingClientRect(), r = { left: b.left / k - pad, top: b.top / k - pad, right: b.right / k + pad, bottom: b.bottom / k + pad };
-    r.top = Math.max(r.top, 4); r.bottom = Math.min(r.bottom, H - 4); r.left = Math.max(r.left, 4); r.right = Math.min(r.right, W - 4);
+    // clamped into the screen whole: a place the page has moved away from (still loading, redrawn, the window
+    // resized) must not take the light and the card off the screen with it (measured hole at y=4066 in a 900px
+    // window, buttons unreachable, review 2026-12-19); settle() scrolls it back to the middle
+    r.top = Math.min(Math.max(r.top, 4), H - 4); r.bottom = Math.min(Math.max(r.bottom, 4), H - 4);
+    r.left = Math.min(Math.max(r.left, 4), W - 4); r.right = Math.min(Math.max(r.right, 4), W - 4);
+    if (r.bottom - r.top < 24) { if (r.top > H / 2) r.top = Math.max(4, r.bottom - 24); else r.bottom = Math.min(H - 4, r.top + 24); }
+    if (r.right - r.left < 24) { if (r.left > W / 2) r.left = Math.max(4, r.right - 24); else r.right = Math.min(W - 4, r.left + 24); }
     if (r.bottom - r.top > H * 0.62) r.bottom = r.top + H * 0.62;   // a taller-than-screen place: light its top part, the card gets the rest
     hole.hidden = false;
-    Object.assign(hole.style, { left: r.left + 'px', top: r.top + 'px', width: Math.max(0, r.right - r.left) + 'px', height: Math.max(0, r.bottom - r.top) + 'px' });
-    // moving the card to the other side of the lit place, or out from over it, is a jump, not a glide over it
+    const drawHole = () => Object.assign(hole.style, { left: r.left + 'px', top: r.top + 'px', width: Math.max(0, r.right - r.left) + 'px', height: Math.max(0, r.bottom - r.top) + 'px' });
+    drawHole();
+    const setCap = (room) => { capMax = Math.min(capMax, room); tip.style.maxHeight = capMax + 'px'; };
+    // a move whose path crosses the lit place, or out from over it, is a jump, not a glide over it: the box the
+    // card sweeps through (old place and new together) meeting the lit place is the test - checking only the
+    // two ends let a diagonal move cover 89% of it on the way (review 2026-12-19)
     const moveTip = (left, top) => {
-      const o = tip.getBoundingClientRect(), ot = o.top / k, ob = o.bottom / k;
-      if ((o.left / k < r.right && o.right / k > r.left && ot < r.bottom && ob > r.top) ||
-          (ob <= r.top && top >= r.bottom) || (ot >= r.bottom && top + th <= r.top)) snap();
+      const o = tip.getBoundingClientRect(), ol = o.left / k, ot = o.top / k, orr = o.right / k, ob = o.bottom / k;
+      const nl = left, nt = top, nr = left + tip.offsetWidth, nb = top + tip.offsetHeight;
+      if (Math.min(ol, nl) < r.right && Math.max(orr, nr) > r.left && Math.min(ot, nt) < r.bottom && Math.max(ob, nb) > r.top &&
+          !(ol >= r.right && nl >= r.right) && !(orr <= r.left && nr <= r.left) && !(ob <= r.top && nb <= r.top) && !(ot >= r.bottom && nt >= r.bottom)) snap();
       tip.style.left = left + 'px'; tip.style.top = top + 'px';
     };
-    if (phoneWide()) {
-      // the card never covers what it lights (review 2026-12-17: at its natural 420-495px it covered the lit
-      // place by 56-100% on 11 steps, whichever end it sat at, when the target was mid-screen): it is capped to
-      // the larger of the room above / below the lit place and its words scroll inside, buttons stuck to its
-      // foot. A lit place too tall to leave that room is lit only in its top part, so the room exists.
-      tip.style.left = '12px'; tip.style.width = (W - 24) + 'px';
-      const floorY = H - 108;   // above the tab bar
+    // the card capped to the larger of the room above / below the lit place, its words scrolling inside, buttons
+    // stuck to its foot: a phone always (review 2026-12-17: at its natural 420-495px it covered the lit place by
+    // 56-100% on 11 steps), and any window too short or narrow for the card beside, above or below it whole
+    // (800x600 covered 96%, a landscape phone put it off the screen, review 2026-12-19). A lit place too tall to
+    // leave that room is lit only in the part nearest the card, so the room exists; the cap is the room itself,
+    // never a minimum taller than the room (that minimum covered 22% on a 390x568 phone).
+    const capped = () => {
+      const phone = phoneWide(), cw = phone ? W - 24 : Math.min(560, W - 24), cl = phone ? 12 : (W - cw) / 2;
+      tip.style.width = cw + 'px';
+      const floorY = phone ? H - 108 : H - 12;   // above the tab bar on a phone
+      const room = Math.min(240, Math.max(140, floorY - 12 - gap - 40));
       let above = r.top - gap - 12, below = floorY - r.bottom - gap;
-      if (Math.max(above, below) < 240 && r.bottom > floorY - gap - 240 && floorY - gap - 240 > r.top + 60) {
-        r.bottom = floorY - gap - 240;
-        hole.style.height = Math.max(0, r.bottom - r.top) + 'px';
-        below = 240;
+      if (Math.max(above, below) < room) {
+        if (below >= above || r.top < floorY / 2) { r.bottom = Math.min(r.bottom, floorY - gap - room); if (r.bottom - r.top < 40) r.top = Math.max(4, r.bottom - 40); below = room; }
+        else { r.top = Math.max(r.top, 12 + gap + room); if (r.bottom - r.top < 40) r.bottom = Math.min(H - 4, r.top + 40); above = room; }
+        drawHole();
       }
-      if (above >= below) { tip.style.maxHeight = Math.max(140, above) + 'px'; moveTip(12, 12); }
-      else { tip.style.maxHeight = Math.max(140, below) + 'px'; moveTip(12, r.bottom + gap); }
-      return;
-    }
-    let top, left = Math.min(Math.max(16, (r.left + r.right) / 2 - tw / 2), W - tw - 16);
-    if (r.bottom + gap + th <= H - 8) top = r.bottom + gap;
-    else if (r.top - gap - th >= 8) top = r.top - gap - th;
-    else { top = Math.min(Math.max(16, (r.top + r.bottom) / 2 - th / 2), H - th - 16); left = r.right + gap + tw <= W - 16 ? r.right + gap : Math.max(16, r.left - gap - tw); }
-    moveTip(left, top);
+      if (above >= below) { setCap(Math.max(120, above)); moveTip(cl, 12); }
+      else { setCap(Math.max(120, below)); moveTip(cl, r.bottom + gap); }
+    };
+    if (phoneWide()) { capped(); return; }
+    const left = Math.min(Math.max(16, (r.left + r.right) / 2 - tw / 2), W - tw - 16);
+    if (r.bottom + gap + th <= H - 8) { setCap(H - 8 - r.bottom - gap); moveTip(left, r.bottom + gap); }
+    else if (r.top - gap - th >= 8) { setCap(r.top - gap - 8); moveTip(left, Math.max(8, r.top - gap - tip.offsetHeight)); }
+    else if (r.right + gap + tw <= W - 16 || r.left - gap - tw >= 16) {
+      setCap(Math.max(140, H - 32));
+      const sl = r.right + gap + tw <= W - 16 ? r.right + gap : r.left - gap - tw;
+      moveTip(sl, Math.min(Math.max(16, (r.top + r.bottom) / 2 - tip.offsetHeight / 2), Math.max(16, H - tip.offsetHeight - 16)));
+    } else capped();
   };
   const onScroll = (e) => { if (e.target !== tip) place(); };   // (the page moved, not the card's own words)
+  const onResize = () => { capMax = Infinity; place(); const [e] = tourTarget(segs[seg][idx]); if (tourVis(e)) { centerLit(e); place(); } };   // turned or resized: the middle moved too
   // scroll the lit element to about the middle of the room it can be seen in (asked 2026-12-18: it kept ending
   // up flush with the bottom, or flush with the top under the fixed header). The room is its scroll area, less
   // any sticky bar standing over that area's top (設定's 「跳到」, 辦公室's search, a panel's head) and, on a
@@ -5388,7 +5418,11 @@ function startTour(seg0) {
         if ((cs.position === 'absolute' || cs.position === 'fixed') && r.top / k <= top + 2 && r.bottom / k > top && r.right > b.left && r.left < b.right) top = Math.max(top, r.bottom / k);
       }
       if (phoneWide()) bottom = Math.min(bottom, H - 108);   // above the tab bar, as place() has it
-      if (bottom - top < 160) continue;
+      // a small scroll area is left alone only while the lit place is already inside it: a short landscape
+      // window's conversation area is under 160 tall once the title bar is taken off, and skipping it left the
+      // lit message off the screen altogether (review 2026-12-19)
+      if (bottom - top < 160 && b.top / k >= top - 2 && b.bottom / k <= bottom + 2) continue;
+      if (bottom - top < 48) continue;
       const litH = Math.min(b.height / k, H * 0.62);
       let want = top + (bottom - top) * 0.44;   // a little above the middle: the card usually sits under it
       if (!phoneWide()) {
@@ -5417,7 +5451,7 @@ function startTour(seg0) {
     dots.textContent = '';
     steps.forEach((_, i) => {
       const dot = el('button', 'tour-dot' + (i === idx ? ' cur' : '')); dot.type = 'button';
-      dot.setAttribute('aria-label', '跳到第 ' + (i + 1) + ' 步');
+      dot.setAttribute('aria-label', '跳到第 ' + (i + 1) + ' 步'); if (i === idx) dot.setAttribute('aria-current', 'step');
       dot.addEventListener('click', () => { idx = i; show(); });
       dots.append(dot);
     });
@@ -5432,18 +5466,28 @@ function startTour(seg0) {
     const settle = () => {
       if (!tour) return;
       const [e] = tourTarget(step);
-      if (tourVis(e) && tries < 5) {
-        // the page under the step was still loading and the lit element is a different one now (or has only
-        // just appeared): put the card and the light straight there, not gliding over it (measured covering 98%)
-        if (litEl && (e !== litEl || !litVis)) snap();
-        place(); centerLit(e);   // place first: the card's height is part of where the middle is
+      if (tourVis(e)) {
+        // centred when the step starts, and again whenever the lit place turns out to be a different element
+        // (its page finished loading after the first tries, a poll redraw replaced it), has only just appeared,
+        // or has drifted to an edge or off the screen (content above it grew, the window was resized or the
+        // phone turned): the first five tries alone left it flush, or the light and card off the screen
+        // altogether, on anything slower than that (review 2026-12-19)
+        const b = e.getBoundingClientRect(), mid = (b.top + Math.min(b.height, innerHeight * 0.62)) / innerHeight;
+        if (tries < 5 || e !== litEl || !litVis || mid < 0.12 || mid > 0.92) {
+          if (litEl && (e !== litEl || !litVis)) snap();
+          place(); centerLit(e);   // place first: the card's height is part of where the middle is
+        }
       }
       litEl = e; litVis = tourVis(e);
+      const tb = $('tabbar'); if (tb && !tb.inert) { tb.inert = true; if (!behind.includes(tb)) behind.push(tb); }   // the tab bar is made on first use, which may be under the tour
       place();
+      // the keyboard stays in the card: a page the tour switches to may put the cursor in its own box as it
+      // loads (inert behind should stop it; this is the net for where inert is not understood)
+      if (!tip.contains(document.activeElement)) (next.disabled ? back : next).focus({ preventScroll: true });
       timer = setTimeout(settle, ++tries < 8 ? 300 : 1000);   // (kept placing while open: poll redraws replace the lit element)
     };
-    tip.scrollTop = 0; clearTimeout(timer); settle();
-    next.focus({ preventScroll: true });
+    capMax = Infinity; placedExact = false; tip.style.maxHeight = ''; tip.scrollTop = 0; clearTimeout(timer); settle();
+    (next.disabled ? back : next).focus({ preventScroll: true });   // the last step: 下一步 is disabled, focus must not fall out of the card
   };
   const goNext = () => {
     const steps = segs[seg];
@@ -5462,7 +5506,8 @@ function startTour(seg0) {
     tourGoSeq++; tourNavUntil = 0;
     tourDone = true; try { localStorage.setItem(TOUR_SEEN, '1'); } catch (e) {}
     clearTimeout(timer);
-    document.removeEventListener('keydown', keys, true); removeEventListener('resize', place); removeEventListener('scroll', onScroll, true);
+    document.removeEventListener('keydown', keys, true); removeEventListener('resize', onResize); removeEventListener('scroll', onScroll, true);
+    for (const x of behind) x.inert = false;
     if (tour && tour.peekOpened) closePeek();
     wrap.remove(); tour = null;
     if (!quiet && before && before.isConnected && before !== document.body) before.focus({ preventScroll: true });
@@ -5481,7 +5526,7 @@ function startTour(seg0) {
       e.preventDefault(); bs[(i + (e.shiftKey ? bs.length - 1 : 1) + bs.length) % bs.length].focus();
     }
   };
-  document.addEventListener('keydown', keys, true); addEventListener('resize', place); addEventListener('scroll', onScroll, true);
+  document.addEventListener('keydown', keys, true); addEventListener('resize', onResize); addEventListener('scroll', onScroll, true);
   tour = { place, end, peekOpened: false, peekKind: '' };
   show();
 }
@@ -10671,7 +10716,7 @@ async function openChat(sid, at, opts) {
   const scroll = el('div', 'scroll'); scroll.id = 'scroll';
   // Scrolling up toward the start of what is loaded fetches what came before it, with nothing to press.
   // Not during the first moment after opening: placing the view then would count as scrolling.
-  scroll.addEventListener('scroll', () => { if (Date.now() > histReadyAt && scroll.scrollTop < 600) loadEarlier(); }, { passive: true });
+  scroll.addEventListener('scroll', () => { if (!tour && Date.now() > histReadyAt && scroll.scrollTop < 600) loadEarlier(); }, { passive: true });   // not the tour scrolling the lit message to the middle: that is not the reader asking for earlier ones
   const col = el('div', 'col'); col.id = 'col';
   scroll.append(col);
   const foot = el('div', 'foot'); foot.id = 'foot';
