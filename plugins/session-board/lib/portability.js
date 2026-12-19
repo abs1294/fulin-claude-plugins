@@ -265,6 +265,13 @@ function toGeminiCommand(src, text, report) {
   const { fields, body } = parseFrontmatter(text);
   droppedCommandFields(fields, report, src.outName);
   if (/!`/.test(body)) report.degraded.push('command ' + src.outName + '：裡面的 !`指令` 是 Claude 的寫法，Gemini 的 command 不會先跑它，轉過去的只是那行字');
+  // The mirror image (red-team 2026-12-19): !{...} and @{...} are Gemini's own
+  // command syntax (run a shell command / inline a file when the command is
+  // invoked), and a {{args}} already in the body takes the user's arguments
+  // there too. In the Claude original all three are plain text, so carrying
+  // them over silently would make the converted command do more than the
+  // original - said, not rewritten (rewriting the user's words is its own lie).
+  if (/!\{/.test(body) || /@\{/.test(body) || body.includes('{{args}}')) report.degraded.push('command ' + src.outName + '：裡面有 !{…}、@{…} 或 {{args}}，在 Claude 只是文字，到了 Gemini 的 command 會被當成跑指令／讀檔案／代入參數，呼叫這個 command 前先確認那是你想要的');
   const desc = String(fields.description || src.outName) + (fields['argument-hint'] ? '（參數：' + fields['argument-hint'] + '）' : '');
   // TOML basic strings take JSON's escapes; the mark rides in a comment line.
   return '# ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file\n'
@@ -388,6 +395,11 @@ for (let i = 2; i + 1 < process.argv.length; i += 2) args[process.argv[i].replac
 const unb64 = (s) => (s === '-' || !s ? '' : Buffer.from(String(s), 'base64').toString('utf8'));   // '-' is how an empty value survives the shell
 const provider = args.provider || '';
 const event = args.event || '';
+// Answers name the event in the provider's own words: Gemini's are not
+// Claude's (BeforeAgent, not UserPromptSubmit - red-team 2026-12-19, the
+// Claude name in hookEventName is not one Gemini recognises).
+const GEMINI_EVENT = { UserPromptSubmit: 'BeforeAgent', PreToolUse: 'BeforeTool', PostToolUse: 'AfterTool', PreCompact: 'PreCompress', Stop: 'AfterAgent' };
+const answerEvent = provider === 'gemini' ? (GEMINI_EVENT[event] || event) : event;
 const matcher = unb64(args.matcher);
 const root = unb64(args.root);
 const command = unb64(args.command);
@@ -481,7 +493,7 @@ process.stdin.on('end', () => {
     // not noise: pass it on as additionalContext instead of dropping it.
     if (stdout && (event === 'SessionStart' || event === 'UserPromptSubmit')) {
       emit(provider === 'copilot' ? { additionalContext: stdout }
-        : { hookSpecificOutput: { hookEventName: event, additionalContext: stdout } });   // Gemini reads hookSpecificOutput.additionalContext too (its docs)
+        : { hookSpecificOutput: { hookEventName: answerEvent, additionalContext: stdout } });   // Gemini reads hookSpecificOutput.additionalContext too (its docs)
     }
     if (stderr) process.stderr.write(stderr + '\\n');
     process.exit(0);
@@ -491,7 +503,10 @@ process.stdin.on('end', () => {
   const reason = hso.permissionDecisionReason || out.permissionDecisionReason || out.reason || '';
   if (decision) {
     if (provider === 'gemini') {
-      const o = { decision: decision === 'deny' ? 'block' : 'allow', reason };
+      // Only an explicit allow allows (red-team 2026-12-19): Claude's 'ask'
+      // means prompt the user, and a headless Gemini run has no one to ask -
+      // mapping it to allow widened the hook's restriction into permission.
+      const o = { decision: decision === 'allow' ? 'allow' : 'block', reason: reason || (decision === 'allow' ? '' : 'hook 沒有放行（' + decision + '），無人可問，先擋下') };
       const updated = hso.updatedInput || out.updatedInput;
       if (updated) o.hookSpecificOutput = { tool_input: updated };
       emit(o);
@@ -513,7 +528,7 @@ process.stdin.on('end', () => {
   const ctx = hso.additionalContext || out.additionalContext;
   if (ctx) {
     if (provider === 'copilot') result.additionalContext = ctx;
-    else result.hookSpecificOutput = { hookEventName: event, additionalContext: ctx };
+    else result.hookSpecificOutput = { hookEventName: answerEvent, additionalContext: ctx };
   }
   if (out.systemMessage) result.systemMessage = out.systemMessage;
   if (out.continue === false && provider !== 'copilot') { result.continue = false; if (out.stopReason) result.stopReason = out.stopReason; }
@@ -774,12 +789,20 @@ function stripGeminiOurs(hooks) {
   }
   return out;
 }
-// -> {state: 'absent'|'bad'|'ok', obj, existing} - bad: present but unusable
+// -> {state: 'absent'|'bad'|'ok', obj, existing} - bad: present but unusable.
+// Absence is only a confirmed ENOENT with nothing at the path (red-team
+// 2026-12-19): a file that exists but cannot be read, or a dangling symlink
+// (a dotfiles link whose target is not there yet), read as 'absent' and the
+// write then replaced the user's settings - or their link - wholesale.
 function readGeminiSettings(homeDir) {
+  const dest = geminiSettings(homeDir);
   let existing = null;
-  try { existing = fs.readFileSync(geminiSettings(homeDir), 'utf8'); } catch (e) { return { state: 'absent', obj: {}, existing: null }; }
+  try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) {
+    let there = false; try { fs.lstatSync(dest); there = true; } catch (x) {}
+    return there ? { state: 'bad', obj: null, existing: null } : { state: 'absent', obj: {}, existing: null };
+  }
   let obj = null;
-  try { obj = JSON.parse(existing); } catch (e) {}
+  try { obj = JSON.parse(existing.replace(/^\uFEFF/, '')); } catch (e) {}   // a BOM is not broken JSON
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)
     || (obj.hooks !== undefined && (!obj.hooks || typeof obj.hooks !== 'object' || Array.isArray(obj.hooks)))) {
     return { state: 'bad', obj: null, existing };
@@ -787,12 +810,22 @@ function readGeminiSettings(homeDir) {
   return { state: 'ok', obj, existing };
 }
 function writeGeminiSettings(homeDir, obj, hadFile) {
-  const dest = geminiSettings(homeDir);
+  let dest = geminiSettings(homeDir);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
+  // A symlinked settings file (dotfiles) is written through to its target:
+  // renaming over the path replaced the link with a plain file and left the
+  // real settings untouched (red-team 2026-12-19).
+  try { if (fs.lstatSync(dest).isSymbolicLink()) dest = fs.realpathSync(dest); } catch (e) {}
   // The first time the board edits a settings file the user already had, the
   // original is kept beside it (once - a backup per sync is litter, and the
-  // entries changed after that are only ever our own).
-  if (hadFile && !fs.existsSync(dest + '.bak')) { try { fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL); } catch (e) {} }
+  // entries changed after that are only ever our own). A backup that cannot
+  // be made stops the write instead of being swallowed: editing the user's
+  // only copy with no way back is the failure the backup exists for. A .bak
+  // already there (the user's own) is left, as the report says.
+  if (hadFile) {
+    let bakThere = false; try { fs.lstatSync(dest + '.bak'); bakThere = true; } catch (e) {}
+    if (!bakThere) fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL);
+  }
   const tmp = dest + '.' + MARK + '.tmp';
   try { fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n'); fs.renameSync(tmp, dest); }
   catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
@@ -810,6 +843,9 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const wantCopilot = !provider || provider === 'copilot';
   const wantGemini = provider === 'gemini';
   const hooksOn = o.hooks !== false;
+  // the project mirror each provider reads: AGENTS.md for Codex/Copilot,
+  // GEMINI.md for Gemini - a sync writes only its own provider's (2026-12-18)
+  const mirrors = [...(wantCodex || wantCopilot ? ['AGENTS.md'] : []), ...(wantGemini ? ['GEMINI.md'] : [])];
   migrateState(homeDir);
   const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], errors: [], conflicts: [], provider, hooksOff: !hooksOn };
   const { manifestFile, shimFile } = statePaths(homeDir);
@@ -916,11 +952,22 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         planned[dest] = { fp: sha1(JSON.stringify(hooks.gemini)), scope: 'home', from: 'claude hooks', provider: 'gemini' };
         const cur = readGeminiSettings(homeDir);
         if (cur.state === 'bad') {
-          report.skipped.push(dest + '：Gemini 的 settings.json 讀不懂（JSON 壞了，或 hooks 不是物件），轉過去的 hooks 沒有寫進去，原檔不動');
+          report.skipped.push(dest + '：Gemini 的 settings.json 讀不懂（JSON 壞了、hooks 不是物件，或檔案在但讀不到），轉過去的 hooks 沒有寫進去，原檔不動');
           delete planned[dest]; kept.add(dest);
         } else {
           const merged = stripGeminiOurs(cur.obj.hooks || {});
-          for (const [event, groups] of Object.entries(hooks.gemini)) merged[event] = (merged[event] || []).concat(groups);
+          for (const [event, groups] of Object.entries(hooks.gemini)) {
+            // A hooks event whose value is not a list is a shape we do not
+            // understand - the user's, kept exactly, and ours for that event
+            // are not written (red-team 2026-12-19: concat on a string value
+            // wrote "mine[object Object]" over it, on an object it threw and
+            // aborted the whole sync after other files were already written).
+            if (merged[event] !== undefined && !Array.isArray(merged[event])) {
+              report.skipped.push(dest + '：hooks.' + event + ' 不是清單形狀，原值不動，轉過去的 ' + event + ' hooks 沒有寫進去');
+              continue;
+            }
+            merged[event] = (merged[event] || []).concat(groups);
+          }
           if (stable(merged) === stable(cur.obj.hooks || {})) report.unchanged.push(dest);
           else {
             try {
@@ -983,9 +1030,6 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
           if (j && j.hooks && Object.keys(j.hooks).length) report.skipped.push('專案 hooks（' + path.join(cwd, '.claude', f) + '）：同步是個人層級，專案的 hook 不轉，跳過');
         } catch (e) {}
       }
-      // the project mirror each provider reads: AGENTS.md for Codex/Copilot,
-      // GEMINI.md for Gemini - a sync writes only its own provider's (2026-12-18)
-      const mirrors = [...(wantCodex || wantCopilot ? ['AGENTS.md'] : []), ...(wantGemini ? ['GEMINI.md'] : [])];
       let projectSource = false;
       for (const cand of [path.join(cwd, 'CLAUDE.md'), path.join(cwd, '.claude', 'CLAUDE.md')]) {
         try {
@@ -1036,7 +1080,11 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       if (planned[dest]) continue;
       const tag = tagOf(dest, info);
       if (provider && tag !== provider && tag !== 'shared') { retained[dest] = info; continue; }
-      if (info && info.scope === 'project' && (!cwd || !['AGENTS.md', 'GEMINI.md'].some((n) => path.resolve(dest) === path.resolve(path.join(cwd, n))))) retained[dest] = info;
+      // Only a mirror THIS sync writes may drop its entry here (red-team
+      // 2026-12-19): a Gemini sync in a folder dropped the shared AGENTS.md
+      // entry, and when the project's CLAUDE.md later vanished the stale
+      // AGENTS.md was no longer recognised as ours and never removed.
+      if (info && info.scope === 'project' && (!cwd || !mirrors.some((n) => path.resolve(dest) === path.resolve(path.join(cwd, n))))) retained[dest] = info;
       else if (kept.has(dest)) retained[dest] = info;
     }
     for (const [dest, info] of Object.entries(prev.outputs || {})) {

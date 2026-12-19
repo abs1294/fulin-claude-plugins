@@ -123,10 +123,24 @@ function usageOf(stats) {
 // or result (or when a non-delta message lands). Anything unknown becomes a
 // tool line named by its type, so a new CLI version's events are seen.
 const TEXT_KEY = '\0text';
+const TEXT_MAX = 200000;   // delta chunks accumulate here: capped as they arrive, not only at flush
 function flushText(pending, out) {
   const t = pending.get(TEXT_KEY) || '';
   pending.delete(TEXT_KEY);
-  if (t.trim()) out.push({ type: 'assistant', text: str(t, 200000) });
+  if (t.trim()) out.push({ type: 'assistant', text: str(t, TEXT_MAX) });
+}
+// The turn ended without a result event (the CLI died, or the user stopped it):
+// what already arrived is still the conversation's - the accumulated delta text
+// and any tool that never reported back - instead of vanishing with the process
+// (red-team 2026-12-19: a quota death mid-reply lost the whole reply).
+function flushPending(pending = new Map()) {
+  const out = [];
+  flushText(pending, out);
+  for (const [id, was] of [...pending.entries()]) {
+    pending.delete(id);
+    out.push({ type: 'tool', useId: id, tool: TOOL_WORD[was.name] || was.name || 'tool', text: toolText(was.args), detail: '' });
+  }
+  return out;
 }
 function normalize(e, pending = new Map()) {
   if (!e || typeof e !== 'object' || typeof e.type !== 'string') return [];
@@ -140,9 +154,9 @@ function normalize(e, pending = new Map()) {
     }
     case 'message': {
       if (e.role !== 'assistant' && e.role !== 'model') return [];   // the user's own words echoed back are not a reply
-      const content = str(e.content, 200000);
+      const content = str(e.content, TEXT_MAX);
       if (e.delta) {
-        if (content) pending.set(TEXT_KEY, (pending.get(TEXT_KEY) || '') + content);
+        if (content) pending.set(TEXT_KEY, ((pending.get(TEXT_KEY) || '') + content).slice(0, TEXT_MAX));
         return [];
       }
       // a whole message: if it repeats what the deltas already said, it is
@@ -156,11 +170,18 @@ function normalize(e, pending = new Map()) {
     case 'tool_use': {
       flushText(pending, out);
       const id = str(e.tool_id, 80), name = str(e.tool_name, 80);
-      if (id) pending.set(id, { name, args: e.parameters || {} });
+      if (id) {
+        // the same id again: the earlier tool never reported back - drawn as it
+        // stands instead of being overwritten and lost (red-team 2026-12-19)
+        const was = pending.get(id);
+        if (was) out.push({ type: 'tool', useId: id, tool: TOOL_WORD[was.name] || was.name || 'tool', text: toolText(was.args), detail: '' });
+        pending.set(id, { name, args: e.parameters || {} });
+      }
       else if (name) out.push({ type: 'tool', useId: '', tool: TOOL_WORD[name] || name, text: toolText(e.parameters), detail: '' });
       return out;
     }
     case 'tool_result': {
+      flushText(pending, out);   // text said before this tool lands before it, even with no tool_use seen
       const id = str(e.tool_id, 80), was = pending.get(id) || {};
       pending.delete(id);
       const name = was.name || str(e.tool_name, 80) || 'tool';
@@ -180,13 +201,7 @@ function normalize(e, pending = new Map()) {
       return out;
     }
     case 'result': {
-      flushText(pending, out);
-      // a tool that never reported back is still drawn, without an outcome
-      for (const [id, was] of [...pending.entries()]) {
-        if (id === TEXT_KEY) continue;
-        pending.delete(id);
-        out.push({ type: 'tool', useId: id, tool: TOOL_WORD[was.name] || was.name || 'tool', text: toolText(was.args), detail: '' });
-      }
+      out.push(...flushPending(pending));   // delta text, and a tool that never reported back, still drawn
       const isError = e.status !== undefined && e.status !== 'success';
       const text = str(e.message || (e.error && e.error.message) || e.error, 1000);
       const sid = str(e.session_id, 80);
@@ -199,7 +214,9 @@ function normalize(e, pending = new Map()) {
       return out;
     }
     default:
-      return [{ type: 'tool', useId: '', tool: str(e.type, 80), text: str(e.message || e.name || e.model, 300), detail: '' }];
+      flushText(pending, out);
+      out.push({ type: 'tool', useId: '', tool: str(e.type, 80), text: str(e.message || e.name || e.model, 300), detail: '' });
+      return out;
   }
 }
 
@@ -212,4 +229,4 @@ function syncSkills(homeDir) {
   return Codex.syncSkills(homeDir);
 }
 
-module.exports = { BIN, INSTALL_HINT, PROMPT_TAIL, findGemini, spawnPlan, approvalFor, argsFor, normalize, isQuotaError, syncSkills };
+module.exports = { BIN, INSTALL_HINT, PROMPT_TAIL, findGemini, spawnPlan, approvalFor, argsFor, normalize, flushPending, isQuotaError, syncSkills };

@@ -317,3 +317,127 @@ test('portability for gemini: GEMINI.md mirrors, agents/commands, hooks merged i
   assert.ok(rm.removed.some((x) => x.endsWith(path.join('.gemini', 'settings.json'))));
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8')), { theme: 'dark' });
 });
+
+test('red-team 2026-12-19: a reply that never completes is kept, and a last line needs no newline', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeGemini((p, n) => {
+    if (n === 1) {   // delta text, then the CLI dies with no result event
+      lines(p, [{ type: 'init', session_id: 'gm-3' }, { type: 'message', role: 'assistant', content: '寫到一半', delta: true }]);
+      p.emit('exit', 1);
+    } else if (n === 2) {   // the result is the last line, with no trailing newline
+      p.stdout.emit('data', JSON.stringify({ type: 'message', role: 'assistant', content: '第二答' }) + '\n'
+        + JSON.stringify({ type: 'result', status: 'success', stats: { models: { m: { tokens: { prompt: 1, candidates: 2, total: 3 } } } } }));
+      p.emit('exit', 0);
+    } else {   // stopped mid-reply
+      lines(p, [{ type: 'message', role: 'assistant', content: '停之前寫的', delta: true }]);
+    }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'gemini' });
+  ch.send(c.sessionId, '一');
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(c.log.map((x) => [x.role, x.text]),
+    [['user', '一'], ['assistant', '寫到一半'], ['error', 'Gemini 這一輪中途結束了（結束碼 1）。']],
+    'the delta text arrived, so it is in the record before the death is');
+  ch.send(c.sessionId, '二');
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(c.geminiUsage.total, 3, 'a result with no trailing newline still counts');
+  ch.send(c.sessionId, '三');
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(ch.stop(c.sessionId), true);
+  assert.ok(c.log.some((x) => x.role === 'assistant' && x.text === '停之前寫的'), 'stop keeps what was written');
+  ch.shutdown();
+
+  // normalize order: text before an orphan tool_result, and a reused tool id
+  const p1 = new Map();
+  Gemini.normalize({ type: 'message', role: 'assistant', content: '先說', delta: true }, p1);
+  assert.deepStrictEqual(Gemini.normalize({ type: 'tool_result', tool_id: 't', status: 'success', output: 'o' }, p1).map((x) => x.type),
+    ['assistant', 'tool']);
+  const p2 = new Map();
+  Gemini.normalize({ type: 'tool_use', tool_name: 'read_file', tool_id: 't', parameters: { file_path: 'a' } }, p2);
+  const again = Gemini.normalize({ type: 'tool_use', tool_name: 'write_file', tool_id: 't', parameters: { file_path: 'b' } }, p2);
+  assert.deepStrictEqual(again.map((x) => [x.tool, x.text]), [['Read', 'a']], 'the first tool is drawn, not overwritten');
+});
+
+test('red-team 2026-12-19: settings.json shapes we do not understand are kept, never written over', () => {
+  const mk = (p, body) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
+  const setup = (settings) => {
+    const home = tmp(), cwd = path.join(home, 'proj');
+    fs.mkdirSync(cwd, { recursive: true });
+    mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node guard.js' }] }] } }));
+    if (settings !== undefined) mk(path.join(home, '.gemini', 'settings.json'), settings);
+    return { home, cwd, dest: path.join(home, '.gemini', 'settings.json') };
+  };
+  // a hooks event that is not a list: kept exactly, ours for it not written, said
+  for (const bad of ['"mine"', '{"hooks":[]}', 'null']) {
+    const { home, cwd, dest } = setup('{"theme":"dark","hooks":{"BeforeTool":' + bad + '}}');
+    const r = Portability.syncPortability(home, cwd, { provider: 'gemini' });
+    assert.deepStrictEqual(r.errors, [], bad + ': no throw, no aborted sync');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(dest, 'utf8')).hooks.BeforeTool, JSON.parse(bad), bad + ': the user value stands');
+    assert.ok(r.skipped.some((x) => /hooks\.BeforeTool 不是清單形狀/.test(x)), bad + ': said');
+  }
+  // a BOM is not broken JSON
+  {
+    const { home, cwd, dest } = setup('\uFEFF{"theme":"dark"}');
+    Portability.syncPortability(home, cwd, { provider: 'gemini' });
+    const s = JSON.parse(fs.readFileSync(dest, 'utf8'));
+    assert.strictEqual(s.theme, 'dark');
+    assert.ok(s.hooks.BeforeTool[0].hooks[0].command.includes('--provider gemini'), 'hooks landed past the BOM');
+  }
+  // a symlinked settings file is written through, the link stands
+  if (process.platform !== 'win32') {
+    const { home, cwd, dest } = setup(undefined);
+    const real = path.join(home, 'elsewhere.json');
+    mk(real, JSON.stringify({ theme: 'dark' }));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.symlinkSync(real, dest);
+    Portability.syncPortability(home, cwd, { provider: 'gemini' });
+    assert.ok(fs.lstatSync(dest).isSymbolicLink(), 'the link is not replaced by a plain file');
+    assert.ok(JSON.parse(fs.readFileSync(real, 'utf8')).hooks.BeforeTool, 'the real file got the hooks');
+    // a dangling link is not absence: left alone, said
+    const s2 = setup(undefined);
+    fs.mkdirSync(path.dirname(s2.dest), { recursive: true });
+    fs.symlinkSync(path.join(s2.home, 'not-there.json'), s2.dest);
+    const r = Portability.syncPortability(s2.home, s2.cwd, { provider: 'gemini' });
+    assert.ok(fs.lstatSync(s2.dest).isSymbolicLink(), 'the dangling link stands');
+    assert.ok(r.skipped.some((x) => /settings\.json 讀不懂/.test(x)), 'and it is said');
+  }
+  // a Gemini sync does not drop the project AGENTS.md entry: when CLAUDE.md
+  // later vanishes, the stale mirror is still recognised and removed
+  {
+    const home = tmp(), cwd = path.join(home, 'proj');
+    fs.mkdirSync(cwd, { recursive: true });
+    mk(path.join(cwd, 'CLAUDE.md'), '專案規則');
+    Portability.syncPortability(home, cwd, { provider: 'codex' });
+    Portability.syncPortability(home, cwd, { provider: 'gemini' });
+    fs.rmSync(path.join(cwd, 'CLAUDE.md'));
+    Portability.syncPortability(home, cwd, { provider: 'codex' });
+    assert.ok(!fs.existsSync(path.join(cwd, 'AGENTS.md')), 'the stale AGENTS.md is removed, not orphaned');
+  }
+});
+
+test('red-team 2026-12-19: the shim never widens a hook, and a command says what Gemini would run', () => {
+  const { spawnSync } = require('child_process');
+  const home = tmp();
+  const shim = path.join(home, 'hook-shim.js'), hook = path.join(home, 'hook.js');
+  fs.writeFileSync(shim, Portability.SHIM_SOURCE);
+  const b64 = (s) => Buffer.from(s).toString('base64');
+  const runShim = (event, payload) => spawnSync(process.execPath,
+    [shim, '--provider', 'gemini', '--event', event, '--matcher', '-', '--root', '-', '--command', b64(process.execPath + ' "' + hook + '"')],
+    { input: JSON.stringify(payload), encoding: 'utf8' }).stdout.trim();
+  // Claude's 'ask' is not an allow: headless has no one to ask, so it blocks
+  fs.writeFileSync(hook, "console.log(JSON.stringify({hookSpecificOutput:{permissionDecision:'ask',permissionDecisionReason:'ask user'}}))");
+  assert.deepStrictEqual(JSON.parse(runShim('PreToolUse', { tool_name: 'run_shell_command', tool_input: { command: 'rm x' } })),
+    { decision: 'block', reason: 'ask user' });
+  fs.writeFileSync(hook, "console.log(JSON.stringify({hookSpecificOutput:{permissionDecision:'allow'}}))");
+  assert.strictEqual(JSON.parse(runShim('PreToolUse', { tool_name: 'run_shell_command', tool_input: {} })).decision, 'allow');
+  // additionalContext names Gemini's event, not Claude's
+  fs.writeFileSync(hook, "console.log(JSON.stringify({hookSpecificOutput:{additionalContext:'ctx'}}))");
+  assert.strictEqual(JSON.parse(runShim('UserPromptSubmit', { prompt: 'hi' })).hookSpecificOutput.hookEventName, 'BeforeAgent');
+  // !{...} / @{...} / a literal {{args}}: plain text in Claude, live syntax in Gemini - degraded, said
+  const report = { degraded: [], skipped: [] };
+  Portability.toGeminiCommand({ outName: 'x', file: 'x.md', root: home },
+    '---\ndescription: d\n---\nrun !{rm -rf x} and @{secret.txt}', report);
+  assert.ok(report.degraded.some((x) => /!\{…\}/.test(x)), 'the live syntax is named, not carried silently');
+});

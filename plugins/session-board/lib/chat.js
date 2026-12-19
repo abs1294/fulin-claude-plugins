@@ -1005,7 +1005,8 @@ class Channels {
     if (c.provider === 'gemini') return {
       word: 'Gemini', bin: () => this.geminiBin(), sync: () => this.geminiSync(c.cwd), hint: Gemini.INSTALL_HINT,
       args: (mode) => Gemini.argsFor({ sessionId: c.geminiSessionId, mode, model: c.model && c.model.startsWith('gemini') ? c.model : '' }),   // a Claude model name stored on it is not Gemini's to run
-      normalize: (e, pending) => Gemini.normalize(e, pending), spawnPlan: Gemini.spawnPlan, isQuotaError: Gemini.isQuotaError, idField: 'geminiSessionId',
+      normalize: (e, pending) => Gemini.normalize(e, pending), flush: (pending) => Gemini.flushPending(pending),
+      spawnPlan: Gemini.spawnPlan, isQuotaError: Gemini.isQuotaError, idField: 'geminiSessionId',
     };
     if (c.provider === 'copilot') return {
       word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(c.cwd), hint: Copilot.INSTALL_HINT,
@@ -1159,8 +1160,29 @@ class Channels {
       while ((k = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) { try { onEvent(JSON.parse(line)); } catch (x) {} } }
     });
     p.stderr.on('data', (d) => { if (c.proc === p) c.stderr = (c.stderr + d).slice(-2000); });
+    // A last line with no trailing newline is still a line (red-team 2026-12-19:
+    // Gemini's result, usage and all, sat in buf unparsed and the turn ended as
+    // if nothing had been reported). Drained before the exit is judged, so a
+    // result in it is not also reported as a death.
+    const drainBuf = () => { const line = buf; buf = ''; if (line.trim()) { try { onEvent(JSON.parse(line)); } catch (x) {} } };
+    // What arrived but was never completed - Gemini's delta text accumulates in
+    // pending until a tool/error/result flushes it, so a death or a stop lost
+    // the whole reply (red-team 2026-12-19). stop() reaches it through
+    // c._turnFlush, because stop takes c.proc away before finish can run.
+    const flushPending = () => {
+      if (!ad.flush) return;
+      for (const ev of ad.flush(pending)) {
+        if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
+        else if (ev.type === 'tool') this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
+        this._emit(c, ev);
+      }
+    };
+    c._turnFlush = flushPending;
     const finish = (errText) => {
       if (c.proc !== p) return;
+      drainBuf();
+      if (c._turnFlush === flushPending) c._turnFlush = null;
+      if (!sawResult) flushPending();
       c.proc = null;
       // A quota error that only reached stderr (no JSONL error event) is still the relay signal -
       // but only from a turn that actually died (errText is set only then, never after a result),
@@ -1185,6 +1207,7 @@ class Channels {
       if (Number.isInteger(p.pid)) this.deadPids.add(p.pid);
       // Copilot exits nonzero when interrupted or the reply is empty; a result record already
       // said how the turn ended, so only a death with no result is reported here
+      if (c.proc === p) drainBuf();   // a result in the last line counts before this exit is judged a death
       finish(code && !sawResult ? ad.word + ' 這一輪中途結束了（結束碼 ' + code + '）。' + (c.stderr ? '最後的錯誤輸出：' + c.stderr.trim().slice(-400) : '') : '');
     });
     p.stdin.on('error', () => {});
@@ -1261,6 +1284,9 @@ class Channels {
     this._endedByHand(c);
     const p = c.proc;
     c.proc = null;
+    // a turn provider's unfinished reply (Gemini delta text) is kept, not lost
+    // with the process stop is about to end (red-team 2026-12-19, _turnRun)
+    if (c._turnFlush) { const f = c._turnFlush; c._turnFlush = null; try { f(); } catch (e) {} }
     this._queueToUnsent(c);   // stopped: what waited does not go by itself, and is not dropped either - told as unsent (2026-12-11)
     c.pending.clear();
     if (c.tasks.size) { c.tasks.clear(); this._emit(c, { type: 'tasks', tasks: [] }); }
