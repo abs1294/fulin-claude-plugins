@@ -15,6 +15,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const P = require('./portability');
+const BoardHooks = require('./boardhooks');
 
 const PROVIDERS = ['codex', 'copilot', 'gemini'];
 const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
@@ -62,6 +63,10 @@ function makeRow(kind, name, source, scope) {
 }
 const block = (row, why, only) => { for (const p of only || PROVIDERS) { row.providers[p].status = 'blocked'; row.providers[p].reasons.push(why); } };
 const degrade = (row, why, only) => { for (const p of only || PROVIDERS) { if (row.providers[p].status !== 'blocked') row.providers[p].status = 'degraded'; row.providers[p].reasons.push(why); } };
+// Board-proxied (2026-12-18): not converted natively, the board does it around
+// board-launched turns. Degraded/blocked still win the status; the proxy
+// reason stays on the row either way.
+const proxy = (row, why, only) => { for (const p of only || PROVIDERS) { if (row.providers[p].status === 'converted') row.providers[p].status = 'proxy'; row.providers[p].reasons.push(why); } };
 const note = (row, why, only) => { for (const p of only || PROVIDERS) row.providers[p].notes.push(why); };
 
 function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
@@ -129,8 +134,8 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
             const { fields, body } = P.parseFrontmatter(readText(f));
             if (label === 'agent') {
               if (fields.model) degrade(row, 'model「' + fields.model + '」是 Claude 型號名，不帶過去');
-              if (fields.tools || fields['allowed-tools']) degrade(row, 'tools 限制不帶過去，工具範圍變寬');
-              if (fields.disallowedTools || fields['disallowed-tools']) degrade(row, 'disallowedTools 不帶過去，工具範圍變寬');
+              if (fields.tools || fields['allowed-tools']) proxy(row, 'tools 限制由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）');
+              if (fields.disallowedTools || fields['disallowed-tools']) proxy(row, 'disallowedTools 由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）');
               if (fields.permissionMode) degrade(row, 'permissionMode 不帶過去');
               if (fields.skills) degrade(row, '預載 skills 改成內文一句提醒，靠它自己載入');
             } else {
@@ -161,8 +166,12 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
           const map = P.HOOK_EVENTS[event];
           if (!map) { block(row, '事件 ' + event + ' 三家都沒有對應'); rows.push(row); continue; }
           if (!h || h.type !== 'command' || !h.command) { block(row, 'handler 型態「' + ((h && h.type) || '?') + '」不是 command，不轉'); rows.push(row); continue; }
-          for (const p of PROVIDERS) if (!map[p]) block(row, WORD[p] + ' 沒有 ' + event + ' 對應事件', [p]);
-          if (event === 'UserPromptSubmit') degrade(row, 'Copilot 只觀察，阻擋／注入降級', ['copilot']);
+          if (event === 'PostToolUseFailure') proxy(row, '三家都沒有這個事件，看板看到工具失敗時在看板端代行觸發，注入併進下一則訊息（只涵蓋看板開的對話）');
+          else for (const p of PROVIDERS) if (!map[p]) {
+            if (event === 'Notification' && p === 'codex') proxy(row, 'Codex 沒有 Notification 事件，一輪結束或出錯時看板在看板端代行觸發（只涵蓋看板開的對話）', [p]);
+            else block(row, WORD[p] + ' 沒有 ' + event + ' 對應事件', [p]);
+          }
+          if (event === 'UserPromptSubmit') proxy(row, 'Copilot 原生只觀察，看板送出前在看板端代行：阻擋就不送、注入併進 prompt（所有送出入口都走看板）', ['copilot']);
           if (/transcript/.test(String(h.command))) degrade(row, '指令提到 transcript：格式各家不同，解析 Claude 格式的部分可能失效');
           else {
             // static scan like portability's: script file mentioning transcript
@@ -172,7 +181,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
               try { if (fs.statSync(f).size <= 512 * 1024 && /transcript/.test(readText(f))) { degrade(row, '腳本讀 transcript：格式各家不同，解析 Claude 格式的部分可能失效'); break; } } catch (e) {}
             }
           }
-          if (/mcp__/.test(matcher)) degrade(row, 'matcher 是 MCP 工具名：工具名對映未驗證，可能不觸發');
+          if (/mcp__/.test(matcher)) note(row, 'matcher 是 MCP 工具名：各家寫法會摺回 mcp__server__tool 對映，未知工具名會記進清冊');
           note(row, 'Codex 第一次要在 /hooks 信任過才會跑，定義變了要再信任', ['codex']);
           rows.push(row);
         }
@@ -269,6 +278,18 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
   }
 
+  // unknown tool names the shim / board recorded while running (2026-12-18):
+  // a matcher written against Claude names may never fire for these, so they
+  // are ledger rows, not silence.
+  for (const u of (o.unknownTools || BoardHooks.unknownTools(homeDir))) {
+    const row = makeRow('unknown-tool', u.tool, P.statePaths(homeDir).stateDir + '/unknown-tools.jsonl', '實測');
+    for (const p of PROVIDERS) {
+      if (p === u.provider) degrade(row, WORD[p] + ' 出現過不認得的工具名「' + u.tool + '」（' + u.count + ' 次）：matcher 對映不到，寫給它的 hook 可能不觸發', [p]);
+      else note(row, '還沒在這家看過這個工具名', [p]);
+    }
+    rows.push(row);
+  }
+
   // verification overlay: a passed category check on the current CLI version
   // lifts converted rows of that kind to verified (mechanism, said on the row)
   const verify = (o.verify || readManifest(homeDir).verify || {});
@@ -294,7 +315,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
 
   const summary = {};
   for (const p of PROVIDERS) {
-    summary[p] = { verified: 0, converted: 0, degraded: 0, blocked: 0 };
+    summary[p] = { verified: 0, converted: 0, proxy: 0, degraded: 0, blocked: 0 };
     for (const row of rows) summary[p][row.providers[p].status]++;
   }
   return { at: new Date().toISOString(), cwd: cwd || '', total: rows.length, rows, summary, verify };

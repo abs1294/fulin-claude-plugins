@@ -51,7 +51,7 @@ test('normalize: init, delta text joined, tool use+result joined, result usage s
   assert.deepStrictEqual(Gemini.normalize({ type: 'tool_use', tool_name: 'read_file', tool_id: 't1', parameters: { file_path: 'a.js' } }, pending),
     [{ type: 'assistant', text: '第一答' }]);
   assert.deepStrictEqual(Gemini.normalize({ type: 'tool_result', tool_id: 't1', status: 'success', output: 'code' }, pending),
-    [{ type: 'tool', useId: 't1', tool: 'Read', text: 'a.js', detail: 'code' }]);
+    [{ type: 'tool', useId: 't1', tool: 'Read', rawTool: 'read_file', toolInput: { file_path: 'a.js' }, toolFailed: false, text: 'a.js', detail: 'code' }]);
   const done = Gemini.normalize({ type: 'result', status: 'success', stats: { models: {
     'gemini-2.5-pro': { tokens: { prompt: 100, candidates: 20, total: 125, cached: 10, thoughts: 5 } },
     'gemini-2.5-flash': { tokens: { prompt: 10, candidates: 2, total: 12, cached: 0, thoughts: 0 } },

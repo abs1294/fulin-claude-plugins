@@ -140,18 +140,18 @@ function normalize(e) {
       if (!done) return [];   // tool lines are drawn once, when the item lands with its outcome
       if (it.type === 'command_execution') {
         const out = str(it.aggregated_output, 2000).trim();
-        return [{ type: 'tool', useId: str(it.id, 80), tool: 'Bash', text: str(it.command, 300), detail: out + (Number.isInteger(it.exit_code) && it.exit_code ? '\n（結束碼 ' + it.exit_code + '）' : '') }];
+        return [{ type: 'tool', useId: str(it.id, 80), tool: 'Bash', rawTool: 'shell', toolInput: { command: str(it.command, 4000) }, toolFailed: Number.isInteger(it.exit_code) && it.exit_code !== 0, text: str(it.command, 300), detail: out + (Number.isInteger(it.exit_code) && it.exit_code ? '\n（結束碼 ' + it.exit_code + '）' : '') }];
       }
       if (it.type === 'file_change') {
         const changes = Array.isArray(it.changes) ? it.changes : [];
         const text = changes.map((c) => (c && c.path ? String(c.path) : '')).filter(Boolean).join('、').slice(0, 300);
-        return [{ type: 'tool', useId: str(it.id, 80), tool: 'Edit', text: text || '改了檔案', detail: '' }];
+        return [{ type: 'tool', useId: str(it.id, 80), tool: 'Edit', rawTool: 'apply_patch', toolInput: { changes: it.changes }, toolFailed: it.status === 'failed' || !!it.error, text: text || '改了檔案', detail: str(it.error && it.error.message, 1000) }];
       }
-      if (it.type === 'web_search') return [{ type: 'tool', useId: str(it.id, 80), tool: 'WebSearch', text: str(it.query, 300), detail: '' }];
-      if (it.type === 'mcp_tool_call') return [{ type: 'tool', useId: str(it.id, 80), tool: str(it.tool, 80) || 'MCP', text: str(it.server, 120), detail: '' }];
+      if (it.type === 'web_search') return [{ type: 'tool', useId: str(it.id, 80), tool: 'WebSearch', rawTool: 'web_search', toolInput: { query: str(it.query, 1000) }, toolFailed: it.status === 'failed' || !!it.error, text: str(it.query, 300), detail: '' }];
+      if (it.type === 'mcp_tool_call') return [{ type: 'tool', useId: str(it.id, 80), tool: str(it.tool, 80) || 'MCP', rawTool: 'mcp__' + str(it.server, 80) + '__' + str(it.tool, 80), toolInput: it.arguments || {}, toolFailed: it.status === 'failed' || !!it.error, text: str(it.server, 120), detail: str(it.error && it.error.message, 1000) }];
       if (it.type === 'error') { const text = str(it.message, 1000) || 'Codex 出錯了'; return [{ type: 'error', text, quotaExhausted: isQuotaError(text) }]; }
       // anything else Codex did (todo lists, collab calls, kinds added later): one line, not silence
-      return it.type && it.type !== 'user_message' ? [{ type: 'tool', useId: str(it.id, 80), tool: str(it.type, 80), text: '', detail: '' }] : [];
+      return it.type && it.type !== 'user_message' ? [{ type: 'tool', useId: str(it.id, 80), tool: str(it.type, 80), rawTool: str(it.type, 80), toolFailed: it.status === 'failed' || !!it.error, text: '', detail: str(it.error && it.error.message, 1000) }] : [];
     }
     case 'turn.completed': {
       const u = e.usage || {};

@@ -7094,12 +7094,12 @@ async function drawSettings() {
     // switch/relay, not discovered after.
     {
       const lh = el('h3', '', '資產轉換清冊'); lh.style.marginTop = '16px'; lh.id = 'setAssets'; box.append(lh);
-      box.append(el('div', 'hint', '你的 skills、agents、commands、hooks、MCP、settings、輸出風格和 CLAUDE.md，逐項登記轉到 Codex／Copilot／Gemini 的狀態：綠＝冒煙驗證通過、藍＝轉了未驗、黃＝降級、紅＝轉不過去。點一列看原因。'));
+      box.append(el('div', 'hint', '你的 skills、agents、commands、hooks、MCP、settings、輸出風格和 CLAUDE.md，逐項登記轉到 Codex／Copilot／Gemini 的狀態：綠＝冒煙驗證通過、藍＝轉了未驗、紫＝看板代行、黃＝降級、紅＝轉不過去。點一列看原因。'));
       const lbox = el('div'); box.append(lbox);
       const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
-      const DOT = { verified: 'var(--green)', converted: 'var(--accent)', degraded: 'var(--amber)', blocked: 'var(--red)' };
-      const STAT = { verified: '驗證通過', converted: '轉了未驗', degraded: '降級', blocked: '轉不過去' };
-      const KIND = { skill: 'Skills', agent: 'Agents', command: 'Commands', hook: 'Hooks', mcp: 'MCP', settings: 'Settings', 'output-style': '輸出風格', 'claude-md': 'CLAUDE.md', plugin: 'Plugins' };
+      const DOT = { verified: 'var(--green)', converted: 'var(--accent)', proxy: 'var(--blue)', degraded: 'var(--amber)', blocked: 'var(--red)' };
+      const STAT = { verified: '驗證通過', converted: '轉了未驗', proxy: '看板代行', degraded: '降級', blocked: '轉不過去' };
+      const KIND = { skill: 'Skills', agent: 'Agents', command: 'Commands', hook: 'Hooks', mcp: 'MCP', settings: 'Settings', 'output-style': '輸出風格', 'claude-md': 'CLAUDE.md', plugin: 'Plugins', 'unknown-tool': '未知工具名' };
       const drawLedger = async () => {
         lbox.textContent = '讀取清冊中…';
         const x = await api('/api/assets').catch(() => ({ ok: false, data: {} }));
@@ -7108,7 +7108,7 @@ async function drawSettings() {
         const d = x.data;
         const sum = el('div', 'hint', '共 ' + d.total + ' 項' + (d.cwd ? '（專案層看的是 ' + d.cwd + '）' : '') + '。' + ['codex', 'copilot', 'gemini'].map((p) => {
           const s = d.summary[p];
-          return WORD[p] + '：驗證通過 ' + s.verified + '、轉了未驗 ' + s.converted + '、降級 ' + s.degraded + '、轉不過去 ' + s.blocked;
+          return WORD[p] + '：驗證通過 ' + s.verified + '、轉了未驗 ' + s.converted + '、看板代行 ' + (s.proxy || 0) + '、降級 ' + s.degraded + '、轉不過去 ' + s.blocked;
         }).join('；') + '。');
         lbox.append(sum);
         // smoke verification: one short conversation per provider, said plainly
