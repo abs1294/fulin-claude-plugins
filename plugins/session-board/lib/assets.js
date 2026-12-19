@@ -1,5 +1,10 @@
 'use strict';
 // Asset ledger + conversion smoke verification, phase 0 (2026-12-18).
+// Phase 3 (2026-12-19): transcript-reading hooks are proxy rows (the shim
+// rewrites transcript_path to a Claude-shaped copy; write-back is not
+// supported), plugin scripts snapshot state is on the plugin/skill/hook
+// rows, and transcript translation failures the shim recorded are rows of
+// their own - a fallback to the provider's format is never silent.
 //
 // Why: the portability sync (lib/portability.js) reports skipped/degraded as
 // prose lines, but there was no per-asset register - some categories (settings,
@@ -82,9 +87,15 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     const row = makeRow('plugin', p.plugin, p.root, p.scope === 'user' ? '個人' : '專案');
     const thisProject = cwd && (p.scope === 'project' || p.scope === 'local') && p.projectPath && normPath(p.projectPath) === normPath(cwd);
     if (p.disabled) block(row, '這個 plugin 在 Claude 是關閉的，不轉（轉過去反而會跑）');
-    else if (thisProject) degrade(row, '專案 plugin 本身沒有對應單位，只有裡面的 skills／agents／commands／hooks 被拆出來轉到這個專案的目的地；它宣告的 MCP 還不轉，scripts 靠絕對路徑引用原地檔案');
+    else if (thisProject) degrade(row, '專案 plugin 本身沒有對應單位，只有裡面的 skills／agents／commands／hooks 被拆出來轉到這個專案的目的地；它宣告的 MCP 還不轉');
     else if (!activeIds.has(p.id + '|' + p.root)) block(row, p.scope === 'user' ? '不是目前用的版本，不轉' : '裝在別的專案（' + (p.projectPath || '未登記路徑') + '），不在這個資料夾轉');
-    else degrade(row, 'plugin 本身沒有對應單位，只有裡面的 skills／agents／commands／hooks／MCP 被拆出來轉；scripts 靠絕對路徑引用原地檔案');
+    else degrade(row, 'plugin 本身沒有對應單位，只有裡面的 skills／agents／commands／hooks／MCP 被拆出來轉');
+    if (!p.disabled && (thisProject || activeIds.has(p.id + '|' + p.root))) {
+      const snap = P.snapshotInfo(homeDir, p.plugin, p.root);
+      if (snap && snap.overCap) degrade(row, '整個 plugin 超過 scripts 快照上限（' + Math.round(snap.bytes / 1024 / 1024) + ' MB／' + snap.files + ' 個檔），不快照、引用原地檔案，來源刪掉或改名後轉過去的 hook／skill 就會失效');
+      else if (snap && snap.files) note(row, 'scripts 整包快照到看板 portability 目錄（' + snap.files + ' 個檔、' + Math.round(snap.bytes / 1024) + ' KB，指紋版本化），引用改指向副本，來源刪掉或改名照跑；來源更新下次同步換新版副本');
+      if (snap && snap.links) degrade(row, '快照不跟連結，' + snap.links + ' 個連結沒有複製過去');
+    }
     rows.push(row);
   }
   const projectPlugins = cwd ? P.projectPluginRoots(homeDir, cwd) : [];
@@ -99,6 +110,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     else if (scope !== '專案' && skillSeen.has(name)) block(row, '同名 skill 已有「' + skillSeen.get(name) + '」先到，這份跳過');
     else {
       if (scope !== '專案') skillSeen.set(name, scope + (plugin ? ' ' + plugin : ''));
+      if (plugin) note(row, '引用 plugin scripts 時指向看板快照副本，來源 plugin 刪掉或改名照跑');
       const { fields } = P.parseFrontmatter(readText(path.join(dir, 'SKILL.md')));
       if (fields['disable-model-invocation'] !== undefined) degrade(row, 'disable-model-invocation 限制不帶過去，對面可能自動觸發');
       if (fields['allowed-tools'] !== undefined) degrade(row, 'allowed-tools 限制不帶過去，工具範圍變寬');
@@ -145,6 +157,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
           else {
             seen.set(outName, f);
             const { fields, body } = P.parseFrontmatter(readText(f));
+            if (plugin && body.includes('CLAUDE_PLUGIN_ROOT')) note(row, '內文引用的 plugin scripts 改指向看板快照副本，來源刪掉或改名照跑');
             if (label === 'agent') {
               if (fields.model) degrade(row, 'model「' + fields.model + '」是 Claude 型號名，不帶過去');
               if (fields.tools || fields['allowed-tools']) proxy(row, 'tools 限制由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）');
@@ -187,15 +200,17 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
             else block(row, WORD[p] + ' 沒有 ' + event + ' 對應事件', [p]);
           }
           if (event === 'UserPromptSubmit') proxy(row, 'Copilot 原生只觀察，看板送出前在看板端代行：阻擋就不送、注入併進 prompt（所有送出入口都走看板）', ['copilot']);
-          if (/transcript/.test(String(h.command))) degrade(row, '指令提到 transcript：格式各家不同，解析 Claude 格式的部分可能失效');
-          else {
+          let readsT = /transcript/.test(String(h.command));
+          if (!readsT) {
             // static scan like portability's: script file mentioning transcript
             const files = String(h.command).match(/"([^"]+\.(?:js|sh|py))"|'([^']+\.(?:js|sh|py))'|(\S+\.(?:js|sh|py))/g) || [];
             for (const raw of files) {
-              const f = raw.replace(/^[\"']|[\"']$/g, '').split('${CLAUDE_PLUGIN_ROOT}').join(path.dirname(source));
-              try { if (fs.statSync(f).size <= 512 * 1024 && /transcript/.test(readText(f))) { degrade(row, '腳本讀 transcript：格式各家不同，解析 Claude 格式的部分可能失效'); break; } } catch (e) {}
+              const f = raw.replace(/^[\"']|[\"']$/g, '').split('${CLAUDE_PLUGIN_ROOT}').join(path.dirname(path.dirname(source)));
+              try { if (fs.statSync(f).size <= 512 * 1024 && /transcript/.test(readText(f))) { readsT = true; break; } } catch (e) {}
             }
           }
+          if (readsT) proxy(row, '腳本讀 transcript：shim 把 transcript_path 改指向 Claude 格式翻譯副本（看板對話由看板 log 即時產生，只到最後完成的一項；終端機 session 翻譯該家 transcript 檔，翻不出來退回原路徑並記進清冊）；副本是唯讀視圖，hook 寫回 transcript 不支援');
+          if (label !== '個人' && label !== '專案' && label !== '專案本機') note(row, 'plugin scripts 指向看板快照副本，來源 plugin 刪掉或改名照跑');
           if (/mcp__/.test(matcher)) note(row, 'matcher 是 MCP 工具名：各家寫法會摺回 mcp__server__tool 對映，未知工具名會記進清冊');
           note(row, 'Codex 第一次要在 /hooks 信任過才會跑，定義變了要再信任', ['codex']);
           rows.push(row);
@@ -369,6 +384,29 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       if (n === '.claude' || n === 'node_modules' || n.startsWith('.')) continue;
       const sub = path.join(cwd, n);
       if (isDir(sub)) addClaudeMd(path.join(sub, 'CLAUDE.md'), '專案');
+    }
+  }
+
+  // transcript translation failures the shim recorded (phase 3): the hook
+  // ran with the provider's own format instead of the Claude-shaped copy.
+  {
+    const byKey = new Map();
+    for (const line of readText(path.join(P.statePaths(homeDir).stateDir, 'transcript-errors.jsonl')).split('\n')) {
+      if (!line.trim()) continue;
+      let j; try { j = JSON.parse(line); } catch (e) { continue; }
+      if (!j || !j.src) continue;
+      const key = (j.provider || '') + '|' + j.src;
+      const cur = byKey.get(key) || { provider: j.provider || '', src: String(j.src), why: String(j.why || ''), count: 0 };
+      cur.count++;
+      byKey.set(key, cur);
+    }
+    for (const t of byKey.values()) {
+      const row = makeRow('transcript', path.basename(t.src), t.src, '實測');
+      for (const prov of PROVIDERS) {
+        if (prov === t.provider) degrade(row, WORD[prov] + ' 的 transcript 翻不出 Claude 格式（' + t.count + ' 次' + (t.why ? '：' + t.why : '') + '），讀 transcript 的 hook 當時拿到的是該家原格式', [prov]);
+        else note(row, '還沒在這家發生', [prov]);
+      }
+      rows.push(row);
     }
   }
 

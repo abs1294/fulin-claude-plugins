@@ -95,6 +95,7 @@ const Copilot = require('./copilot');   // the third provider (2026-12-11): the 
 const Gemini = require('./gemini');   // the fourth provider (2026-12-18): the same shape, Code Assist / paid API key only
 const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.md converted for the others (2026-12-11)
 const BoardHooks = require('./boardhooks');   // events a provider cannot do itself, fired by the board (2026-12-18)
+const Transcript = require('./transcript');   // Claude-shaped transcript copy for hooks that read transcript_path (phase 3, 2026-12-19)
 // The providers that run one headless process per turn (no resident process, no Claude
 // transcript): every branch that treats them alike asks this, so a fourth one cannot fall
 // through a ternary into another provider's handling (2026-12-18).
@@ -114,8 +115,11 @@ function trimLog(log) {
     if (!x || typeof x.text !== 'string' || x.text.length <= LOG_MAX_ITEM_CHARS) return x;
     return Object.assign({}, x, { text: x.text.slice(0, LOG_MAX_ITEM_CHARS) + LOG_CUT, truncated: true });
   }).slice(-LOG_MAX_ITEMS);
-  let total = out.reduce((n, x) => n + String((x && x.text) || '').length, 0);
-  while (out.length > 20 && total > LOG_MAX_CHARS) total -= String((out.shift() || {}).text || '').length;
+  // detail (a tool call's result, phase 3) counts toward the total too, or
+  // 200 tool items would carry their results past the cap channels.json pays
+  const sizeOfItem = (x) => String((x && x.text) || '').length + String((x && x.detail) || '').length;
+  let total = out.reduce((n, x) => n + sizeOfItem(x), 0);
+  while (out.length > 20 && total > LOG_MAX_CHARS) total -= sizeOfItem(out.shift());
   return out;
 }
 
@@ -1025,6 +1029,23 @@ class Channels {
     if (!Array.isArray(c.log)) c.log = [];
     c.log.push(Object.assign({ id: crypto.randomUUID(), ts: Date.now() }, item));
     c.log = trimLog(c.log);   // count / item / total caps (trimLog above, 2026-12-11)
+    this._boardTranscript(c);   // hooks reading transcript_path see the log so far, Claude-shaped (phase 3)
+  }
+  // The Claude-shaped transcript copy of a board conversation, generated
+  // from its log (lib/transcript.js): the shim is pointed at it by
+  // SESSION_BOARD_TRANSCRIPT, and board-proxied hooks get it as
+  // transcript_path. Best-effort - a failure returns '' and hooks fall back
+  // to the provider's own path; it never blocks a turn.
+  _boardTranscript(c) {
+    if (!isTurnProvider(c.provider)) return '';
+    try {
+      return Transcript.writeBoardTranscript({
+        stateDir: Portability.statePaths(this.homeDir).stateDir,
+        provider: c.provider, sessionId: c.sessionId, cwd: c.cwd, log: c.log || [],
+        entrySessionId: c.threadId || c.copilotSessionId || c.geminiSessionId || c.sessionId,
+        toolMap: Portability.TOOL_MAP, claudeTools: Portability.CLAUDE_TOOLS,
+      });
+    } catch (e) { return ''; }
   }
   // Queued messages that will not run after all (stop, a restart, the CLI gone): told as unsent -
   // the same list, edit/resend/drop, as a Claude message never taken in - never silently dropped
@@ -1050,7 +1071,7 @@ class Channels {
     if (c.boardInternal && !c.verifyMode) return { contexts: [] };
     try {
       return BoardHooks.runHooksSync(this.homeDir, 'UserPromptSubmit', {
-        session_id: c.copilotSessionId || c.sessionId, transcript_path: '', cwd: c.cwd,
+        session_id: c.copilotSessionId || c.sessionId, transcript_path: this._boardTranscript(c), cwd: c.cwd,
         hook_event_name: 'UserPromptSubmit', permission_mode: this.effectiveMode(c), prompt: String(text),
       }, { provider: 'copilot' });
     } catch (e) { return { contexts: [], errors: [String((e && e.message) || e).slice(0, 160)] }; }
@@ -1062,7 +1083,7 @@ class Channels {
     if (this.portabilityHooks() === false || (c.boardInternal && !c.verifyMode)) return;
     const job = BoardHooks.runHooks(this.homeDir, event, Object.assign({
       session_id: c.threadId || c.copilotSessionId || c.geminiSessionId || c.sessionId,
-      transcript_path: '', cwd: c.cwd, hook_event_name: event, permission_mode: this.effectiveMode(c),
+      transcript_path: this._boardTranscript(c), cwd: c.cwd, hook_event_name: event, permission_mode: this.effectiveMode(c),
     }, payload), { provider: c.provider }).then((r) => {
       if (r.contexts.length) {
         c.hookContext = (Array.isArray(c.hookContext) ? c.hookContext : []).concat(r.contexts).slice(-10);
@@ -1178,6 +1199,14 @@ class Channels {
       const extra = Portability.envFor(this.homeDir, c.cwd);
       if (Object.keys(extra).length) { spawnEnv = Object.assign({}, process.env, extra); spawnEnv.PATH = process.env.PATH; }
     } catch (e) {}
+    // Hooks that read transcript_path: the shim rewrites it to this
+    // Claude-shaped copy of the board log (phase 3). The copy is rewritten
+    // as the log grows during the turn, so a mid-turn hook sees the log
+    // up to the last completed item.
+    try {
+      const tp = this._boardTranscript(c);
+      if (tp) spawnEnv = Object.assign({}, spawnEnv, { SESSION_BOARD_TRANSCRIPT: tp });
+    } catch (e) {}
     try { p = this.spawn(plan.file, plan.args, Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32', env: spawnEnv }, plan.opts)); }
     catch (e) {
       this._turnLog(c, { role: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) });
@@ -1199,7 +1228,13 @@ class Channels {
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
         else if (ev.type === 'tool') {
-          this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
+          // detail/input ride in the log (capped) so the transcript copy
+          // carries a real tool_use/tool_result pair, not just a summary
+          this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text,
+            detail: ev.detail ? String(ev.detail).slice(0, 4000) : undefined,
+            useId: ev.useId || undefined, toolFailed: ev.toolFailed || undefined,
+            toolInput: ev.toolInput && typeof ev.toolInput === 'object'
+              && JSON.stringify(ev.toolInput).length <= 4000 ? ev.toolInput : undefined });
           if (ev.rawTool) BoardHooks.recordUnknownTool(this.homeDir, c.provider, ev.rawTool, 'PostToolUse');
           // PostToolUseFailure has no counterpart on any provider: the
           // board fires it from here (2026-12-18, lib/boardhooks.js)

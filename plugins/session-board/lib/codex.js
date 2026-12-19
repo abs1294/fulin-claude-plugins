@@ -174,27 +174,29 @@ function normalize(e) {
 // Agent Skills from ~/.agents/skills/<name>/SKILL.md (verified against the
 // Codex skills docs write-ups, 2026-12-10); the user's skills live in
 // ~/.claude/skills and in installed Claude plugins. Copy each one over,
-// replacing ${CLAUDE_PLUGIN_ROOT} with the folder it came from, so scripts
-// the skill names still resolve. Only folders this sync created (marked) are
+// replacing ${CLAUDE_PLUGIN_ROOT} with the board's snapshot of that plugin
+// (phase 3, lib/portability.js snapshotPlugin), so scripts the skill names
+// still resolve after the source plugin is deleted or renamed; a personal
+// skill's root stays ~/.claude, which is never snapshotted. Only folders this sync created (marked) are
 // ever overwritten - a skill the user put in ~/.agents/skills by hand, or a
 // name two sources share, is left alone and reported. Failure never blocks a
 // conversation: the caller shows the report and goes on.
 const MARK = '.session-board-sync.json';
 function skillSources(homeDir) {
   const out = [];
-  const scan = (dir, root) => {
+  const scan = (dir, root, plugin) => {
     let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
     for (const n of names) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(n)) continue;
       const d = path.join(dir, n);
-      try { if (fs.lstatSync(d).isDirectory() && fs.existsSync(path.join(d, 'SKILL.md'))) out.push({ name: n, dir: d, root }); } catch (e) {}   // lstat: a linked folder is not followed into the sync (2026-12-11)
+      try { if (fs.lstatSync(d).isDirectory() && fs.existsSync(path.join(d, 'SKILL.md'))) out.push({ name: n, dir: d, root, plugin: plugin || '' }); } catch (e) {}   // lstat: a linked folder is not followed into the sync (2026-12-11)
     }
   };
   scan(path.join(homeDir, '.claude', 'skills'), path.join(homeDir, '.claude'));
   try {
     const installed = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
-    for (const list of Object.values(installed)) for (const x of Array.isArray(list) ? list : []) {
-      if (x && x.installPath) scan(path.join(x.installPath, 'skills'), x.installPath);
+    for (const [id, list] of Object.entries(installed)) for (const x of Array.isArray(list) ? list : []) {
+      if (x && x.installPath) scan(path.join(x.installPath, 'skills'), x.installPath, String(id).split('@')[0]);
     }
   } catch (e) {}
   return out;
@@ -233,7 +235,7 @@ function copySkill(src, dst, root) {
   }
 }
 function syncSkills(homeDir = os.homedir()) {
-  const report = { synced: [], unchanged: [], removed: [], skipped: [], errors: [] };
+  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], snapshots: [], errors: [] };
   const dest = path.join(homeDir, '.agents', 'skills');
   const seen = new Set();
   for (const s of skillSources(homeDir)) {
@@ -243,12 +245,17 @@ function syncSkills(homeDir = os.homedir()) {
     try {
       const markFile = path.join(dst, MARK);
       if (fs.existsSync(dst) && !fs.existsSync(markFile)) { report.skipped.push(s.name); continue; }
-      const fp = skillFingerprint(s.dir, s.root);
+      // Plugin skill: references resolve to the snapshot, not the install
+      // folder (phase 3). The fingerprint carries the snapshot path, so a
+      // new snapshot version recopies the skill with fresh references.
+      const root = s.root === path.join(homeDir, '.claude') ? s.root
+        : require('./portability').snapshotPlugin(homeDir, s.plugin || '', s.root, report);
+      const fp = skillFingerprint(s.dir, root);
       let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
       if (mark && mark.fingerprint === fp && mark.from === s.dir) { report.unchanged.push(s.name); continue; }
       // ours to replace whole: a file deleted from the source must not linger in the copy
       if (mark) fs.rmSync(dst, { recursive: true, force: true });
-      copySkill(s.dir, dst, s.root);
+      copySkill(s.dir, dst, root);
       fs.writeFileSync(markFile, JSON.stringify({ from: s.dir, fingerprint: fp, at: new Date().toISOString() }) + '\n');
       report.synced.push(s.name);
     } catch (e) { report.errors.push(s.name + '：' + String((e && e.message) || e).slice(0, 120)); }

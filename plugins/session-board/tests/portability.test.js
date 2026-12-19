@@ -73,7 +73,7 @@ test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 plac
   // commands: Codex skill + Copilot prompt file, arguments translated
   const skill = read(path.join(home, '.agents', 'skills', 'qa-run', 'SKILL.md'));
   assert.match(skill, /name: "qa-run"/);
-  assert.ok(skill.includes('<使用者給的參數>') && skill.includes(plugA + '/run.sh'));
+  assert.ok(skill.includes('<使用者給的參數>') && skill.includes('plugin-snapshots') && skill.includes('/run.sh') && !skill.includes(plugA + '/run.sh'), 'plugin root resolves to the snapshot (phase 3): ' + skill);
   const prompt = read(path.join(home, '.copilot', 'prompts', 'qa-run.prompt.md'));
   assert.match(prompt, /argument-hint: "<範圍>"/);
   assert.ok(prompt.includes('${input:arguments}'));
@@ -90,7 +90,7 @@ test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 plac
   assert.ok(copilotHooks.hooks.notification && copilotHooks.hooks.agentStop === undefined, 'prompt-type Stop skipped, Notification only on Copilot');
   assert.ok(r.skipped.some((s) => /prompt/.test(s) && /Stop/.test(s)), 'non-command handler listed: ' + r.skipped);
   assert.ok(r.proxy.some((s) => /Notification/.test(s) && /Codex/.test(s)), 'Codex Notification is board-proxied: ' + r.proxy);
-  assert.ok(r.degraded.some((s) => /transcript/.test(s)), 'transcript-reading hook flagged');
+  assert.ok(r.proxy.some((s) => /transcript/.test(s) && /翻譯副本/.test(s)), 'transcript-reading hook proxied to a translated copy: ' + r.proxy);
   assert.ok(r.degraded.some((s) => /model/.test(s) && /opus/.test(s)));
   assert.ok(r.proxy.some((s) => /tools/.test(s)), 'tool allowlist guard reported: ' + r.proxy);
   assert.ok(r.proxy.some((s) => /userPromptSubmitted/.test(s)), 'Copilot UPS proxied: ' + r.proxy);
@@ -1027,4 +1027,123 @@ test('phase2: settings env/permissions/model/output-style map conservatively', (
   assert.match(cfg2, /workspace-write/, 'hand-written sandbox kept');
   assert.ok(!cfg2.includes('B = "2"'), 'hand-written env table not duplicated');
   assert.ok(r2.degraded.some((s) => /sandbox_mode/.test(s)) && r2.degraded.some((s) => /shell_environment_policy/.test(s)));
+});
+
+// Phase 3 (2026-12-19): plugin scripts snapshot + transcript translation.
+function snapshotFixture() {
+  const home = tmp();
+  const plug = path.join(home, 'plugS');
+  // the hook script reads a sibling file by relative path: the whole
+  // package has to travel, not just the entry script
+  mk(path.join(plug, 'hooks', 'gate.js'),
+    "const fs=require('fs'),path=require('path');let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{"
+    + "const word=fs.readFileSync(path.join(__dirname,'word.txt'),'utf8').trim();"
+    + "const p=JSON.parse(s);let seen='';try{seen=fs.readFileSync(p.transcript_path,'utf8')}catch(e){}"
+    + "console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',"
+    + "permissionDecisionReason:word+'|'+(process.env.CLAUDE_PLUGIN_ROOT||'')+'|'+seen.includes('\"type\":\"user\"')}}));});\n");
+  mk(path.join(plug, 'hooks', 'word.txt'), '快照裡的字');
+  mk(path.join(plug, 'hooks', 'hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/gate.js"' }] }],
+  } }));
+  mk(path.join(plug, 'skills', 'sk1', 'SKILL.md'),
+    '---\nname: sk1\ndescription: 跑 script\n---\n跑 ${CLAUDE_PLUGIN_ROOT}/hooks/gate.js\n');
+  mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'plugS@m': [{ installPath: plug, scope: 'user' }] } }));
+  return { home, plug };
+}
+
+test('snapshot: references point at the copy; source deleted, hook still runs', () => {
+  const { home, plug } = snapshotFixture();
+  const r = P.syncAll(home, '', { provider: 'codex' });
+  assert.ok(r.snapshots.length >= 1, 'snapshot recorded: ' + JSON.stringify(r.snapshots));
+  const snap = r.snapshots[0].dir;
+  assert.ok(snap.startsWith(path.join(home, '.claude', 'session-board', 'portability', 'plugin-snapshots')), snap);
+  assert.ok(fs.existsSync(path.join(snap, 'hooks', 'word.txt')), 'relative sibling travelled');
+  // skill reference rewritten to the snapshot
+  const skill = read(path.join(home, '.agents', 'skills', 'sk1', 'SKILL.md'));
+  assert.ok(skill.includes(snap), 'skill points at snapshot');
+  assert.ok(!skill.includes(plug), 'skill no longer points at the install folder');
+  // a Codex rollout transcript for the shim to translate
+  const rollout = path.join(home, 'rollout.jsonl');
+  mk(rollout, JSON.stringify({ timestamp: '2026-12-19T00:00:00Z', type: 'response_item',
+    payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '你好' }] } }) + '\n');
+  // delete the source plugin entirely: the converted hook must still run
+  fs.rmSync(plug, { recursive: true, force: true });
+  const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const out = spawnSync(hooks.hooks.PreToolUse[0].hooks[0].command,
+    { shell: true, input: JSON.stringify({ session_id: 's', transcript_path: rollout, cwd: home, tool_name: 'Bash', tool_input: { command: 'ls' } }), encoding: 'utf8' });
+  assert.strictEqual(out.status, 0, out.stderr);
+  const reason = JSON.parse(out.stdout).hookSpecificOutput.permissionDecisionReason;
+  assert.ok(reason.startsWith('快照裡的字|'), 'snapshot script + sibling ran: ' + reason);
+  assert.ok(reason.includes(snap), 'CLAUDE_PLUGIN_ROOT is the snapshot: ' + reason);
+  assert.ok(reason.endsWith('|true'), 'transcript_path was a Claude-shaped copy: ' + reason);
+  // second sync with the source gone does not sweep the snapshot
+  P.syncPortability(home, '', { provider: 'codex' });
+  assert.ok(fs.existsSync(path.join(snap, 'hooks', 'gate.js')), 'snapshot kept');
+});
+
+test('snapshot: source update recopies to a new version, old kept once', () => {
+  const { home, plug } = snapshotFixture();
+  const first = P.syncPortability(home, '', { provider: 'codex' }).snapshots[0].dir;
+  const again = P.syncPortability(home, '', { provider: 'codex' }).snapshots[0].dir;
+  assert.strictEqual(again, first, 'unchanged source reuses the snapshot');
+  mk(path.join(plug, 'hooks', 'word.txt'), '新版的字');
+  // fingerprint is size+mtime: make the change unmissable
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(path.join(plug, 'hooks', 'word.txt'), later, later);
+  const next = P.syncPortability(home, '', { provider: 'codex' }).snapshots[0].dir;
+  assert.notStrictEqual(next, first, 'changed source, new version folder');
+  assert.strictEqual(read(path.join(next, 'hooks', 'word.txt')), '新版的字');
+  assert.ok(fs.existsSync(first), 'previous version kept for sessions still holding it');
+  const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const cmd = Buffer.from(/--command (\S+)/.exec(hooks.hooks.PreToolUse[0].hooks[0].command)[1], 'base64').toString('utf8');
+  assert.ok(cmd.includes(next), 'hook reference moved to the new snapshot: ' + cmd);
+});
+
+test('snapshot: over the cap stays on the original path and says the size', () => {
+  const home = tmp();
+  const plug = path.join(home, 'plugBig');
+  mk(path.join(plug, 'hooks', 'gate.js'), 'console.log(1);\n');
+  // sparse file past the cap without writing 32MB of real data
+  fs.mkdirSync(path.join(plug, 'data'), { recursive: true });
+  const fd = fs.openSync(path.join(plug, 'data', 'big.bin'), 'w');
+  fs.ftruncateSync(fd, P.SNAPSHOT_MAX_BYTES + 1024);
+  fs.closeSync(fd);
+  mk(path.join(plug, 'hooks', 'hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/gate.js"' }] }],
+  } }));
+  mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'plugBig@m': [{ installPath: plug, scope: 'user' }] } }));
+  const r = P.syncPortability(home, '', { provider: 'codex' });
+  assert.ok(r.degraded.some((s) => /快照上限/.test(s)), 'cap reported: ' + r.degraded);
+  assert.deepStrictEqual(r.snapshots, []);
+  const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const cmd = Buffer.from(/--command (\S+)/.exec(hooks.hooks.PreToolUse[0].hooks[0].command)[1], 'base64').toString('utf8');
+  assert.ok(cmd.includes(plug), 'reference stays on the original: ' + cmd);
+});
+
+test('shim transcript: board copy wins; untranslatable falls back and records', () => {
+  const { home } = snapshotFixture();
+  P.syncPortability(home, '', { provider: 'codex' });
+  const stateDir = path.join(home, '.claude', 'session-board', 'portability');
+  assert.ok(fs.existsSync(path.join(stateDir, 'transcript-translate.js')), 'translator emitted beside the shim');
+  const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const cmd = hooks.hooks.PreToolUse[0].hooks[0].command;
+  assert.match(cmd, /--transcript 1/, 'transcript-reading hook flagged');
+  const boardCopy = path.join(home, 'board-copy.jsonl');
+  mk(boardCopy, JSON.stringify({ type: 'user', message: { role: 'user', content: 'hi' } }) + '\n');
+  let out = spawnSync(cmd, { shell: true, encoding: 'utf8',
+    env: Object.assign({}, process.env, { SESSION_BOARD_TRANSCRIPT: boardCopy }),
+    input: JSON.stringify({ session_id: 's', transcript_path: '/no/such.jsonl', cwd: home, tool_name: 'Bash', tool_input: { command: 'ls' } }) });
+  assert.ok(JSON.parse(out.stdout).hookSpecificOutput.permissionDecisionReason.endsWith('|true'),
+    'board copy used: ' + out.stdout + out.stderr);
+  // no board copy, provider file unrecognisable: original path kept, failure recorded
+  const junk = path.join(home, 'junk.jsonl');
+  mk(junk, 'not a transcript\n');
+  out = spawnSync(cmd, { shell: true, encoding: 'utf8',
+    input: JSON.stringify({ session_id: 's', transcript_path: junk, cwd: home, tool_name: 'Bash', tool_input: { command: 'ls' } }) });
+  assert.ok(JSON.parse(out.stdout).hookSpecificOutput.permissionDecisionReason.endsWith('|false'),
+    'hook still ran with the original path: ' + out.stdout);
+  const errs = read(path.join(stateDir, 'transcript-errors.jsonl'));
+  assert.match(errs, /junk\.jsonl/, 'failure recorded for the ledger');
 });

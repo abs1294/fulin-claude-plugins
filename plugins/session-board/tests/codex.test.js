@@ -99,7 +99,9 @@ test('syncSkills: copies user + plugin skills, resolves plugin root, never overw
   assert.deepStrictEqual(r.synced, ['fromplug']);
   assert.deepStrictEqual(r.skipped, ['mine']);
   assert.strictEqual(fs.readFileSync(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'utf8'), 'hand-written, keep me');
-  assert.match(fs.readFileSync(path.join(home, '.agents', 'skills', 'fromplug', 'SKILL.md'), 'utf8'), new RegExp(plug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/go'));
+  const fromplug = fs.readFileSync(path.join(home, '.agents', 'skills', 'fromplug', 'SKILL.md'), 'utf8');
+  assert.ok(fromplug.includes('plugin-snapshots') && fromplug.includes('/go') && !fromplug.includes(plug + '/go'),
+    'plugin root resolves to the snapshot, not the install folder (phase 3): ' + fromplug);
   // second run, nothing changed: not copied again (fingerprint cache, 2026-12-11)
   const again = Codex.syncSkills(home);
   assert.deepStrictEqual(again.synced, []);
