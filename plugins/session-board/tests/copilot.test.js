@@ -97,7 +97,8 @@ test('syncSkills: personal + plugin skills land in ~/.agents/skills (Copilot rea
   mk(path.join(home, '.claude', 'skills', 'mine', 'SKILL.md'), '---\nname: mine\n---\nrun ${CLAUDE_PLUGIN_ROOT}/x.sh');
   mk(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'hand-written, keep me');
   const r = Copilot.syncSkills(home);
-  assert.deepStrictEqual(r.skipped, ['mine']);
+  assert.deepStrictEqual(r.skipped, ['mine（目的地已有手寫或 command 轉成的同名 skill，不覆寫）'],
+    'kept, with the reason said (phase 4)');
   assert.strictEqual(fs.readFileSync(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'utf8'), 'hand-written, keep me');
 });
 

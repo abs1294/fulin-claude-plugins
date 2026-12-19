@@ -285,7 +285,7 @@ test('portability for gemini: GEMINI.md mirrors, agents/commands, hooks merged i
   assert.match(before[1].hooks[0].command, /--provider gemini/);
   assert.strictEqual(before[1].hooks[0].timeout, 30000, 'Claude seconds become Gemini milliseconds');
   assert.ok(fs.existsSync(path.join(home, '.gemini', 'settings.json.bak')), 'the first edit keeps the original beside it');
-  assert.ok(r.skipped.some((x) => /PermissionRequest：Gemini 沒有對應事件/.test(x)), 'no counterpart: said, not dropped');
+  assert.ok(r.skipped.some((x) => /Gemini 沒有 PermissionRequest 對應事件（物理限制/.test(x)), 'no counterpart: said, not dropped');
   assert.ok(r.mcp.converted.includes('gemini 個人 skillsmp'), 'MCP converted: named in the unified report');
 
   // a second sync changes nothing and does not re-report the hooks note

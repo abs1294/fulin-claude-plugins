@@ -85,10 +85,23 @@
 //               <cwd>/.gemini/settings.json for project scope; see the MCP
 //               section below for all three providers.
 //
-// What cannot cross natively, said plainly and recorded in the manifest's
-// skipped / degraded lists rather than silently dropped: Claude model names
-// (opus etc. mean nothing to the other providers, so no model is pinned) and
-// non-command hook handlers (prompt/agent/http).
+// Phase 4 (2026-12-19, the last phase): prompt/agent/http hook handlers cross
+// through the shim (lib/hookhandlers.js - the target CLI judges headless for
+// prompt/agent, costing its tokens and switchable off; http is POSTed by the
+// shim itself, headers interpolated only for allowedEnvVars, redirects never
+// followed, metadata endpoints refused, secrets never in a report). Nested
+// agents/commands/skills flatten with a folder- prefix and a name collision
+// renames instead of skipping, the mapping said in the report and ledger.
+// Claude model tiers map through MODEL_MAP below (user-editable in settings,
+// capability never claimed equivalent; an unknown or cleared mapping pins
+// nothing and says so). MCP ws (all three), Codex SSE, and headersHelper
+// where the provider cannot run it cross through a stdio bridge proxy
+// (lib/mcpproxy.js, spec file 0600 in the state folder); plugin-declared
+// and local-scope MCP cross too, the local ones only into git-excluded
+// destinations. What is left red in the ledger is a physical limit with its
+// reason on the row: Gemini SubagentStart/Stop and PermissionRequest, OAuth
+// re-login, statusLine, disable-model-invocation outside Codex, model
+// equivalence, and settings keys with no counterpart.
 // Phase 3 (2026-12-19): hooks that read transcript_path (flagged by a static
 // scan) get a Claude-shaped copy instead of the provider's own format - the
 // shim rewrites transcript_path to a translation in the state folder
@@ -121,6 +134,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const HookHandlers = require('./hookhandlers');   // prompt/agent/http handlers (phase 4)
 
 const MARK = 'session-board-portability';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -204,63 +218,133 @@ function projectPluginRoots(homeDir, cwd) {
   return out;
 }
 // .md files of one kind: personal first (it wins a name), then each plugin's.
-// Nested folders (Claude namespaces those as folder:name) are not converted -
-// said in the report, not silently dropped (self-review 2026-12-11).
+// Nested folders (Claude namespaces those as folder:name) flatten with a
+// folder- prefix (phase 4, 2026-12-19); the mapping is reported by
+// claimNames and recorded in the ledger, never a silent rename. Links are
+// not followed (lstat, as skills sync).
+function scanMd(dir, root, plugin, folders, out, depth) {
+  if (depth > 6) return;
+  let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
+  for (const n of names.sort()) {
+    if (n.startsWith('.') || n === 'node_modules') continue;   // a namespace folder's .git is not agents
+    const f = path.join(dir, n);
+    let st; try { st = fs.lstatSync(f); } catch (e) { continue; }
+    if (st.isDirectory()) { scanMd(f, root, plugin, folders.concat(n), out, depth + 1); continue; }
+    if (!n.endsWith('.md') || !st.isFile()) continue;
+    const name = n.slice(0, -3);
+    out.push({ name, file: f, root, plugin, folders,
+      invocation: (plugin ? plugin + ':' : '') + folders.concat(name).join(':') });
+  }
+}
 function mdSources(homeDir, kind, report) {
   const out = [];
-  const scan = (dir, root, plugin) => {
-    let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
-    for (const n of names.sort()) {
-      if (!n.endsWith('.md')) {
-        if (report) { try { if (fs.lstatSync(path.join(dir, n)).isDirectory()) report.skipped.push(kind + ' 子資料夾 ' + n + '（' + (plugin || '個人') + '）：巢狀的 agents/commands 不轉，跳過'); } catch (e) {} }
-        continue;
-      }
-      const name = n.slice(0, -3);
-      if (!NAME_RE.test(name)) continue;
-      const f = path.join(dir, n);
-      try { if (fs.lstatSync(f).isFile()) out.push({ name, file: f, root, plugin }); } catch (e) {}   // lstat: links not followed, as skills sync
-    }
-  };
-  scan(path.join(homeDir, '.claude', kind), path.join(homeDir, '.claude'), '');
-  for (const p of pluginRoots(homeDir)) scan(path.join(p.root, kind), p.root, p.plugin);
+  scanMd(path.join(homeDir, '.claude', kind), path.join(homeDir, '.claude'), '', [], out, 0);
+  for (const p of pluginRoots(homeDir)) scanMd(path.join(p.root, kind), p.root, p.plugin, [], out, 0);
   return out;
 }
 // Project .md sources: the project's own .claude/<kind> first (it wins a
 // name), then project-scope plugins'.
 function projectMdSources(homeDir, cwd, kind, report) {
   const out = [];
-  const scan = (dir, root, plugin) => {
-    let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
-    for (const n of names.sort()) {
-      if (!n.endsWith('.md')) {
-        if (report) { try { if (fs.lstatSync(path.join(dir, n)).isDirectory()) report.skipped.push('專案 ' + kind + ' 子資料夾 ' + n + '（' + (plugin || '專案') + '）：巢狀的 agents/commands 不轉，跳過'); } catch (e) {} }
-        continue;
-      }
-      const name = n.slice(0, -3);
-      if (!NAME_RE.test(name)) continue;
-      const f = path.join(dir, n);
-      try { if (fs.lstatSync(f).isFile()) out.push({ name, file: f, root, plugin }); } catch (e) {}
-    }
-  };
-  scan(path.join(cwd, '.claude', kind), path.join(cwd, '.claude'), '');
-  for (const p of projectPluginRoots(homeDir, cwd)) scan(path.join(p.root, kind), p.root, p.plugin);
+  scanMd(path.join(cwd, '.claude', kind), path.join(cwd, '.claude'), '', [], out, 0);
+  for (const p of projectPluginRoots(homeDir, cwd)) scanMd(path.join(p.root, kind), p.root, p.plugin, [], out, 0);
   return out;
 }
-// Flat namespaces on the other side: a name only one source claims stays bare;
-// colliding plugin names get their plugin prefixed (Claude namespaces them as
-// plugin:name), and a personal file always keeps the bare name.
-function claimNames(sources, report, kind) {
-  const byName = new Map();
-  for (const s of sources) { if (!byName.has(s.name)) byName.set(s.name, []); byName.get(s.name).push(s); }
-  const out = [], used = new Set();
-  for (const s of sources) {
-    let name = s.name;
-    if (byName.get(s.name).length > 1 && s.plugin) name = s.plugin + '-' + s.name;
-    if (!NAME_RE.test(name) || used.has(name)) { report.skipped.push(kind + ' ' + s.name + '（' + (s.plugin || '個人') + '）：名稱衝突，跳過'); continue; }
-    used.add(name);
-    out.push(Object.assign({}, s, { outName: name }));
+// A name the other providers accept: characters outside the set become '-',
+// runs collapse, and an over-long name is truncated with a hash suffix so
+// two long names that share a prefix still land apart.
+const sanitizeName = (raw) => {
+  let name = String(raw || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/-{2,}/g, '-')
+    .replace(/^[^A-Za-z0-9]+/, '').replace(/[-.]+$/, '');
+  if (name.length > 80) name = name.slice(0, 71).replace(/[-.]+$/, '') + '-' + sha1ish(raw).slice(0, 8);
+  return name;
+};
+const sha1ish = (v) => crypto.createHash('sha1').update(String(v)).digest('hex');
+// Flat namespaces on the other side (phase 4): a nested source flattens to
+// folder-name, a colliding plugin name gets its plugin prefixed (Claude
+// namespaces them as plugin:name), a personal/project file keeps the bare
+// name - and a name still taken after that is renamed with a -2/-3 suffix
+// and reported, never skipped silently. `reserved` names (a skill folder a
+// command-skill would land on) are treated as taken the same way.
+function claimNames(sources, report, kind, reserved) {
+  const flatOf = (src) => sanitizeName((src.folders || []).concat(src.name).join('-'));
+  const byFlat = new Map();
+  for (const src of sources) { const f = flatOf(src).toLowerCase(); if (!byFlat.has(f)) byFlat.set(f, []); byFlat.get(f).push(src); }
+  // Taken is judged case-insensitively: Windows/macOS destinations are, so
+  // Review and review are one file there and must rename, not overwrite.
+  // Windows device names (con, nul, com1…) cannot be a folder at all.
+  const device = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+  const out = [], used = new Set([...(reserved || [])].map((x) => String(x).toLowerCase()));
+  for (const src of sources) {
+    const flat = flatOf(src);
+    if (!flat) { report.skipped.push(kind + ' ' + (src.invocation || src.name) + '（' + (src.plugin || '個人') + '）：名稱整理後是空的，跳過'); continue; }
+    let name = flat;
+    if (byFlat.get(flat.toLowerCase()).length > 1 && src.plugin) name = sanitizeName(src.plugin + '-' + flat);
+    if (used.has(name.toLowerCase()) || device.test(name)) {
+      const base = src.plugin && !name.toLowerCase().startsWith(String(src.plugin).toLowerCase() + '-') ? sanitizeName(src.plugin + '-' + flat) : name;
+      name = base;
+      for (let i = 2; used.has(name.toLowerCase()) || device.test(name); i++) name = sanitizeName(base.slice(0, 76) + '-' + i);
+    }
+    used.add(name.toLowerCase());
+    const renamed = name !== src.name;
+    if (renamed && report) (report.mappings = report.mappings || []).push({ kind, from: src.invocation || src.name, to: name, plugin: src.plugin || '' });
+    if (renamed && report) {
+      report.degraded.push(kind + ' ' + (src.invocation || src.name) + '（' + (src.plugin || '個人') + '）轉過去叫「' + name + '」'
+        + ((src.folders || []).length ? '（巢狀攤平：資料夾變前綴）' : '（同名衝突改名，兩份並存）'));
+    }
+    out.push(Object.assign({}, src, { outName: name, flatName: flat, renamed }));
   }
   return out;
+}
+
+// ---- model mapping (phase 4, 2026-12-19) ----
+// A Claude model tier (opus/sonnet/haiku/fable, or a full claude-<tier>-*
+// name) maps to a model on each provider. The defaults are a starting
+// point the user confirms or edits in settings (the modelMap pref, passed
+// in as overrides; an empty string there means "pin nothing"); capability
+// and cost are NOT equivalent across providers, and the ledger says so on
+// every mapped row. An unknown model name, 'inherit'/'default', or a
+// cleared mapping pins nothing - guessing would silently change what runs.
+const MODEL_TIERS = ['opus', 'sonnet', 'haiku', 'fable'];
+const MODEL_MAP = {
+  codex: { opus: 'gpt-6.3-astra', sonnet: 'gpt-6.3-astra', haiku: 'gpt-6.3-astra', fable: 'gpt-6.3-astra' },
+  copilot: { opus: 'claude-opus-5.5', sonnet: 'claude-sonnet-4.6', haiku: 'claude-haiku-5.5', fable: 'claude-fable-5.1' },
+  gemini: { opus: 'gemini-2.5-pro', sonnet: 'gemini-2.5-pro', haiku: 'gemini-2.5-flash', fable: 'gemini-2.5-pro' },
+};
+function modelTier(name) {
+  const n = String(name || '').trim().toLowerCase();
+  if (!n || n === 'inherit' || n === 'default') return '';
+  if (MODEL_TIERS.includes(n)) return n;
+  const m = /^claude-(opus|sonnet|haiku|fable)(?:[-.].*)?$/.exec(n);
+  return m ? m[1] : null;   // null: a name we do not know, said not guessed
+}
+// -> the model to pin on that provider, or '' to pin nothing.
+function mapModel(name, provider, overrides) {
+  const tier = modelTier(name);
+  if (!tier) return '';
+  const user = overrides && overrides[provider];
+  if (user && Object.prototype.hasOwnProperty.call(user, tier)) {
+    const v = String(user[tier] || '').trim();
+    return /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/.test(v) ? v : '';
+  }
+  return (MODEL_MAP[provider] || {})[tier] || '';
+}
+// The report line for one model field, and the model to pin ('' = none).
+function modelNote(kindLabel, name, provider, overrides, report) {
+  const word = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[provider] || provider;
+  const tier = modelTier(name);
+  if (tier === '') return '';
+  if (tier === null) {
+    report.degraded.push(kindLabel + '：model「' + String(name) + '」不是認得的 Claude 型號（opus/sonnet/haiku/fable），不釘過去（用 ' + word + ' 的預設）');
+    return '';
+  }
+  const mapped = mapModel(name, provider, overrides);
+  if (!mapped) {
+    report.degraded.push(kindLabel + '：model「' + String(name) + '」的對映在設定裡被清空，不釘過去（用 ' + word + ' 的預設）');
+    return '';
+  }
+  report.degraded.push(kindLabel + '：model「' + String(name) + '」對映成 ' + word + ' 的 ' + mapped + '（能力與費用不等價，可在設定 →「帳號」的模型對映改）');
+  return mapped;
 }
 
 // ---- converters (pure: source text in, output text out) ----
@@ -276,8 +360,8 @@ function agentBody(fields, body, root) {
   }
   return text;
 }
-function droppedAgentFields(fields, report, name) {
-  if (fields.model) report.degraded.push('agent ' + name + '：model「' + fields.model + '」是 Claude 型號名，不帶過去（用該 provider 的預設）');
+function droppedAgentFields(fields, report, name, provider, o) {
+  const mappedModel = fields.model ? modelNote('agent ' + name, fields.model, provider, o && o.modelMap, report) : '';
   const tools = fields.tools || fields['allowed-tools'];
   if (tools) (report.proxy = report.proxy || []).push('agent ' + name + '：tools 限制（' + (Array.isArray(tools) ? tools.join(', ') : tools) + '）由看板 guard hook 在 PreToolUse 代行攔截（payload 要有 agent 名稱才認得出是哪個 agent）');
   // The mirror image of tools, enforced by the same guard; permissionMode
@@ -288,27 +372,45 @@ function droppedAgentFields(fields, report, name) {
   const known = ['name', 'description', 'model', 'skills', 'tools', 'allowed-tools', 'disallowedTools', 'disallowed-tools', 'permissionMode', 'color'];
   const rest = Object.keys(fields).filter((k) => !known.includes(k));
   if (rest.length) report.degraded.push('agent ' + name + '：frontmatter 欄位 ' + rest.join(', ') + ' 沒有對應，不帶過去');
+  return mappedModel;
 }
-function droppedCommandFields(fields, report, name) {
+function droppedCommandFields(fields, report, name, provider, o) {
   if (fields['allowed-tools']) report.degraded.push('command ' + name + '：allowed-tools 不帶過去（工具名無法對照）');
-  const known = ['name', 'description', 'argument-hint', 'allowed-tools'];
+  // context:fork / agent: no forked-subagent command on the other side; the
+  // instruction travels in the body (commandBodyNote) and the loss is said.
+  if (fields.context) report.degraded.push('command ' + name + '：context「' + fields.context + '」沒有對應，轉過去在主對話跑（內文有提醒）');
+  if (fields.agent) report.degraded.push('command ' + name + '：agent「' + fields.agent + '」沒有對應，轉過去在主對話跑（內文有提醒要先派那個 agent）');
+  if (fields['disable-model-invocation'] !== undefined) {
+    report.degraded.push('command ' + name + '：disable-model-invocation 不帶過去，對面可能自動觸發'
+      + (provider === 'codex' ? '（Codex skill 的 allow_implicit_invocation 會關掉自動觸發）' : ''));
+  }
+  const known = ['name', 'description', 'argument-hint', 'allowed-tools', 'model', 'context', 'agent', 'disable-model-invocation'];
   const rest = Object.keys(fields).filter((k) => !known.includes(k));
-  if (rest.length) report.degraded.push('command ' + name + '：frontmatter 欄位 ' + rest.join(', ') + '（model/context/agent 等）沒有對應，不帶過去');
+  if (rest.length) report.degraded.push('command ' + name + '：frontmatter 欄位 ' + rest.join(', ') + ' 沒有對應，不帶過去');
+  return fields.model ? modelNote('command ' + name, fields.model, provider, o && o.modelMap, report) : '';
 }
-function toCopilotAgent(src, text, report) {
+function commandBodyNote(fields) {
+  const notes = [];
+  if (fields.context === 'fork') notes.push('原 Claude command 是 context: fork（在子代理裡跑）；這邊沒有對應，請先派一個子代理來做下面的事，不要在主對話直接做。');
+  if (fields.agent) notes.push('原 Claude command 指定用 agent「' + fields.agent + '」跑；這邊沒有對應，請先派同名 agent 來做下面的事。');
+  return notes.length ? '（' + notes.join('') + '）\n\n' : '';
+}
+function toCopilotAgent(src, text, report, o) {
   const { fields, body } = parseFrontmatter(text);
-  droppedAgentFields(fields, report, src.outName);
-  return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(fields.description || src.outName) + '\n---\n'
+  const model = droppedAgentFields(fields, report, src.outName, 'copilot', o);
+  return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(fields.description || src.outName)
+    + (model ? '\nmodel: ' + yamlStr(model) : '') + '\n---\n'
     + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
     + agentBody(fields, body, src.root) + '\n';
 }
-function toCodexAgent(src, text, report) {
+function toCodexAgent(src, text, report, o) {
   const { fields, body } = parseFrontmatter(text);
-  droppedAgentFields(fields, report, src.outName);
+  const model = droppedAgentFields(fields, report, src.outName, 'codex', o);
   // JSON strings are valid TOML basic strings for the escapes JSON emits.
   return '# ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file\n'
     + 'name = ' + JSON.stringify(src.outName) + '\n'
     + 'description = ' + JSON.stringify(String(fields.description || src.outName)) + '\n'
+    + (model ? 'model = ' + JSON.stringify(model) + '\n' : '')
     + 'developer_instructions = ' + JSON.stringify(agentBody(fields, body, src.root)) + '\n';
 }
 function commandBody(body, root, argWord) {
@@ -316,39 +418,43 @@ function commandBody(body, root, argWord) {
     .split('$ARGUMENTS').join(argWord)
     .replace(/\$([1-9])\b/g, (m, n) => argWord === '${input:arguments}' ? '${input:arg' + n + '}' : '<第 ' + n + ' 個參數>');
 }
-function toCodexCommandSkill(src, text, report) {
+function toCodexCommandSkill(src, text, report, o) {
   const { fields, body } = parseFrontmatter(text);
-  droppedCommandFields(fields, report, src.outName);
+  const model = droppedCommandFields(fields, report, src.outName, 'codex', o);
+  if (model) report.degraded.push('command ' + src.outName + '：Codex 的 skill 沒有 model 欄位，對映的 ' + model + ' 釘不上去（用 Codex 的預設）');
   const desc = String(fields.description || src.outName) + (fields['argument-hint'] ? '（參數：' + fields['argument-hint'] + '）' : '');
   return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(desc) + '\n---\n'
     + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
-    + '（這是原 Claude command /' + src.name + ' 轉成的 skill。使用者呼叫時給的參數就是下方「<使用者給的參數>」的位置。）\n\n'
-    + commandBody(body, src.root, '<使用者給的參數>') + '\n';
+    + '（這是原 Claude command /' + (src.invocation || src.name) + ' 轉成的 skill。使用者呼叫時給的參數就是下方「<使用者給的參數>」的位置。）\n\n'
+    + commandBodyNote(fields) + commandBody(body, src.root, '<使用者給的參數>') + '\n';
 }
-function toCopilotPrompt(src, text, report) {
+function toCopilotPrompt(src, text, report, o) {
   const { fields, body } = parseFrontmatter(text);
-  droppedCommandFields(fields, report, src.outName);
+  const model = droppedCommandFields(fields, report, src.outName, 'copilot', o);
   let fm = '---\ndescription: ' + yamlStr(fields.description || src.outName) + '\n';
+  if (model) fm += 'model: ' + yamlStr(model) + '\n';
   if (fields['argument-hint']) fm += 'argument-hint: ' + yamlStr(fields['argument-hint']) + '\n';
   return fm + '---\n<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
-    + commandBody(body, src.root, '${input:arguments}') + '\n';
+    + commandBodyNote(fields) + commandBody(body, src.root, '${input:arguments}') + '\n';
 }
-function toGeminiAgent(src, text, report) {
+function toGeminiAgent(src, text, report, o) {
   const { fields, body } = parseFrontmatter(text);
-  droppedAgentFields(fields, report, src.outName);
-  return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(fields.description || src.outName) + '\n---\n'
+  const model = droppedAgentFields(fields, report, src.outName, 'gemini', o);
+  return '---\nname: ' + yamlStr(src.outName) + '\ndescription: ' + yamlStr(fields.description || src.outName)
+    + (model ? '\nmodel: ' + yamlStr(model) : '') + '\n---\n'
     + '<!-- ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file -->\n\n'
     + agentBody(fields, body, src.root) + '\n';
 }
-function toGeminiCommand(src, text, report) {
+function toGeminiCommand(src, text, report, o) {
   const { fields, body } = parseFrontmatter(text);
-  droppedCommandFields(fields, report, src.outName);
+  const model = droppedCommandFields(fields, report, src.outName, 'gemini', o);
+  if (model) report.degraded.push('command ' + src.outName + '：Gemini 的 command 沒有 model 欄位，對映的 ' + model + ' 釘不上去（用 Gemini 的預設）');
   if (/!`/.test(body)) report.degraded.push('command ' + src.outName + '：裡面的 !`指令` 是 Claude 的寫法，Gemini 的 command 不會先跑它，轉過去的只是那行字');
   const desc = String(fields.description || src.outName) + (fields['argument-hint'] ? '（參數：' + fields['argument-hint'] + '）' : '');
   // TOML basic strings take JSON's escapes; the mark rides in a comment line.
   return '# ' + MARK + ': generated from ' + src.file + ' - edit the Claude original, not this file\n'
     + 'description = ' + JSON.stringify(desc) + '\n'
-    + 'prompt = ' + JSON.stringify(commandBody(body, src.root, '{{args}}')) + '\n';
+    + 'prompt = ' + JSON.stringify(commandBodyNote(fields) + commandBody(body, src.root, '{{args}}')) + '\n';
 }
 function toAgentsMd(srcFile, text) {
   return '<!-- ' + MARK + ': generated from ' + srcFile + ' - edit the CLAUDE.md original, not this file -->\n\n' + String(text).trim() + '\n';
@@ -445,7 +551,7 @@ function agentRestrictions(homeDir, cwd = '', scope = 'personal') {
     const tools = parseToolList(fields.tools || fields['allowed-tools']);
     const disallowed = parseToolList(fields.disallowedTools || fields['disallowed-tools']);
     if (!tools.length && !disallowed.length) continue;
-    const names = [s.outName, s.name];
+    const names = [s.outName, s.name, s.flatName, s.invocation];
     if (s.plugin) names.push(s.plugin + ':' + s.name, s.plugin + '-' + s.name);
     out.push({ names: [...new Set(names)], tools, disallowed });
   }
@@ -660,7 +766,7 @@ function effectiveRoot(homeDir, src, text, report) {
 }
 
 const b64 = (s) => Buffer.from(String(s), 'utf8').toString('base64');
-function shimCommand(shimFile, provider, event, matcher, command, root, guard, transcript) {
+function shimCommand(shimFile, provider, event, matcher, command, root, guard, transcript, extra) {
   // The original command and matcher travel base64: quoting a shell command
   // inside a shell command is exactly where Windows paths break (2026-12-11).
   // No host-side matcher is emitted - tool names differ per provider, so the
@@ -669,11 +775,91 @@ function shimCommand(shimFile, provider, event, matcher, command, root, guard, t
   // entirely, leaving the shim reading '--command' as the matcher and no
   // command at all - every matcher-less hook (Stop, SessionStart, ...) sat
   // silent (self-review 2026-12-11, measured).
+  // A non-command handler travels as a spec FILE path (phase 4), never
+  // inline: an http handler's headers can hold secrets, and the generated
+  // hooks.json is not the place for them - the spec is 0600 in the state
+  // folder (writeHandlerSpec below).
+  const x = extra || {};
   return 'node "' + shimFile + '" --provider ' + provider + ' --event ' + event
     + ' --matcher ' + (b64(matcher || '') || '-') + ' --root ' + (b64(root || '') || '-')
     + (guard ? ' --guard ' + b64(JSON.stringify(guard)) : '')
     + (transcript ? ' --transcript 1' : '')
+    + (x.handlerFile ? ' --handler ' + b64(x.handlerFile) : '')
+    + (x.ifSpec ? ' --if ' + b64(x.ifSpec) : '')
+    + (x.onceKey ? ' --once ' + x.onceKey : '')
+    + (x.async ? ' --async 1' : '')
+    + (x.shell ? ' --shell ' + x.shell : '')
     + ' --command ' + (b64(command || '') || '-');
+}
+// One handler spec file per (provider, handler) in the state folder,
+// content-addressed, written atomically at 0600. Returns the path, or ''
+// when it could not be written (reported; the hook is then not converted,
+// never converted without its spec).
+function writeHandlerSpec(homeDir, spec, report) {
+  try {
+    const dir = path.join(statePaths(homeDir).stateDir, 'handlers');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const body = JSON.stringify(Object.assign({ mark: MARK }, spec), null, 2) + '\n';
+    const file = path.join(dir, crypto.createHash('sha1').update(body).digest('hex').slice(0, 24) + '.json');
+    let existing = null;
+    try { existing = fs.readFileSync(file, 'utf8'); } catch (e) {}
+    if (existing !== body) {
+      const tmp = file + '.' + MARK + '.tmp-' + process.pid;
+      try { fs.writeFileSync(tmp, body, { mode: 0o600 }); fs.renameSync(tmp, file); }
+      catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
+      try { fs.chmodSync(file, 0o600); } catch (e) {}
+    }
+    if (report) (report._handlerSpecs = report._handlerSpecs || new Set()).add(file);
+    return file;
+  } catch (e) {
+    if (report) report.errors.push('handler spec 寫不進去：' + String((e && e.message) || e).slice(0, 120));
+    return '';
+  }
+}
+// Spec files still named by a hooks/config file on disk (a hand-written or
+// AI-integrated file may point at one): those are never swept, or keeping
+// the file would break it.
+function referencedSpecs(homeDir, dirName) {
+  const keep = new Set();
+  const man = readManifest(homeDir);
+  const files = new Set([...Object.keys(man.outputs || {}), ...Object.keys(man.mcp || {}), ...Object.keys(man.settings || {})]);
+  files.add(path.join(homeDir, '.codex', 'hooks.json'));
+  files.add(path.join(homeDir, '.copilot', 'hooks', MARK + '.json'));
+  files.add(geminiSettings(homeDir));
+  const re = new RegExp(dirName + '[\\\\/]([A-Za-z0-9]+\\.json)', 'g');
+  for (const f of files) {
+    let text = '';
+    try { if (fs.statSync(f).size > 4 * 1024 * 1024) continue; text = fs.readFileSync(f, 'utf8'); } catch (e) { continue; }
+    for (const m of text.matchAll(re)) keep.add(path.join(statePaths(homeDir).stateDir, dirName, m[1]));
+    // A handler spec's path travels base64 in the shim command (--handler),
+    // never plain, so decode those too or a kept hand-written hooks file
+    // would lose the spec it still points at.
+    for (const m of text.matchAll(/--handler ([A-Za-z0-9+/=]+)/g)) {
+      let decoded = '';
+      try { decoded = Buffer.from(m[1], 'base64').toString('utf8'); } catch (e) {}
+      const hit = new RegExp(dirName + '[\\\\/]([A-Za-z0-9]+\\.json)$').exec(decoded);
+      if (hit) keep.add(path.join(statePaths(homeDir).stateDir, dirName, hit[1]));
+    }
+  }
+  return keep;
+}
+// Spec files whose hook vanished (or hooks were switched off) are removed:
+// they can hold http headers, so an orphan spec is a secret left behind.
+// Only files carrying our mark, and only the providers this sync owns
+// (providers null = all, for hooks-off), are ever touched.
+function sweepHandlerSpecs(homeDir, keep, providers, scopes) {
+  const dir = path.join(statePaths(homeDir).stateDir, 'handlers');
+  let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
+  for (const n of names) {
+    const file = path.join(dir, n);
+    if (keep && keep.has(file)) continue;
+    let spec = null;
+    try { spec = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { continue; }
+    if (!spec || spec.mark !== MARK) continue;   // hand-written: not ours
+    if (providers && !providers.includes(spec.provider)) continue;
+    if (scopes && spec.scope && !scopes.includes(spec.scope)) continue;   // another folder's project hooks still point here
+    try { fs.rmSync(file, { force: true }); } catch (e) {}
+  }
 }
 function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
   const wantCodex = !provider || provider === 'codex';
@@ -684,52 +870,117 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
   for (const h of hookSources(homeDir, o.cwd || '', o.scope || 'personal')) {
     const label = 'hook ' + h.label + ' ' + h.event + (h.matcher ? '（' + h.matcher + '）' : '');
     const map = HOOK_EVENTS[h.event];
-    if (!map) { report.skipped.push(label + '：事件沒有對應，跳過'); continue; }
-    if (h.handler.type !== 'command' || !h.handler.command) {
-      report.skipped.push(label + '：handler 型態「' + (h.handler.type || '?') + '」不是 command，跳過（prompt/agent/http 型態不轉）');
+    if (!map) { report.skipped.push(label + '：事件 ' + h.event + ' 三家都沒有對應事件，看板也代行不了，跳過'); continue; }
+    const type = h.handler.type || 'command';
+    if (type === 'command' && !h.handler.command) {
+      report.skipped.push(label + '：command 型沒有 command，跳過');
       continue;
     }
-    const original = resolveRoot(h.handler.command, h.root);
-    const key = h.event + '|' + h.matcher + '|' + original;
+    if (!['command', 'prompt', 'agent', 'http'].includes(type)) {
+      report.skipped.push(label + '：handler 型態「' + type + '」不認得，跳過');
+      continue;
+    }
+    if (type !== 'command') {
+      const bad = HookHandlers.handlerError(h.handler);
+      if (bad) { report.skipped.push(label + '：' + bad + '，跳過'); continue; }
+    }
+    if ((type === 'prompt' || type === 'agent') && o.promptHooks === false) {
+      report.degraded.push(label + '：' + type + ' 型 hook 要請目標 CLI 判斷、會花它的 token，設定裡「prompt／agent 型 hooks」目前是關的，這條不轉');
+      continue;
+    }
+    const original = type === 'command' ? resolveRoot(h.handler.command, h.root) : '';
+    const key = h.event + '|' + h.matcher + '|' + type + '|' + (original || stable(h.handler));
     if (seen.has(key)) continue;   // the same hook listed twice runs once
     seen.add(key);
     // Plugin scripts snapshot (phase 3): references and CLAUDE_PLUGIN_ROOT
     // point at the board's copy, so the source plugin can be deleted,
     // renamed or updated without breaking the converted hook.
     const effRoot = h.plugin ? snapshotPlugin(homeDir, h.label, h.root, report) : h.root;
-    let command = resolveRoot(h.handler.command, effRoot);
-    if (effRoot !== h.root) {
+    let command = type === 'command' ? resolveRoot(h.handler.command, effRoot) : '';
+    if (type === 'command' && effRoot !== h.root) {
       command = command.split(h.root).join(effRoot)
         .split(h.root.split(path.sep).join('/')).join(effRoot.split(path.sep).join('/'));
     }
-    const readsT = readsTranscript(original);
+    const readsT = type === 'command' && readsTranscript(original);
     if (readsT) (report.proxy = report.proxy || []).push(label + '：腳本讀 transcript——shim 把 transcript_path 改指向 Claude 格式的翻譯副本（看板對話由看板 log 即時產生，終端機 session 翻譯該家的 transcript 檔，翻不出來退回原路徑並記進清冊）；副本是唯讀視圖，hook 寫回 transcript 不支援');
-    const timeout = Number.isFinite(h.handler.timeout) && h.handler.timeout > 0 ? Math.round(h.handler.timeout) : undefined;
+    if (type === 'prompt' || type === 'agent') {
+      (report.proxy = report.proxy || []).push(label + '：' + type + ' 型 hook 由 shim 請目標 CLI headless 判斷（'
+        + (type === 'agent' ? '可唯讀查證、不能改檔' : '不使用工具') + '），每次觸發花一小段該家的 token；判斷失敗或逾時不擋（照 Claude 規則）。不想花這個 token，到設定 →「帳號」關「prompt／agent 型 hooks」');
+    }
+    if (type === 'http') {
+      (report.proxy = report.proxy || []).push(label + '：http 型 hook 由 shim 直接 POST 到你設定的網址（headers 只插值 allowedEnvVars 列的變數、不跟轉址、metadata 位址拒絕、密鑰不進報告）；連不上或回非 2xx 不擋（照 Claude 規則）');
+    }
+    // Handler fields beyond the basics: carried where the shim can, said
+    // where it cannot - none of them silently dropped (phase 4).
+    const extra = {};
+    if (typeof h.handler.if === 'string' && h.handler.if.trim()) extra.ifSpec = h.handler.if.trim();
+    if (h.handler.once) extra.onceKey = crypto.createHash('sha1').update(key).digest('hex').slice(0, 16);
+    if (h.handler.async || h.handler.asyncRewake) {
+      extra.async = true;
+      report.degraded.push(label + '：async hook 轉過去在背景跑、輸出不能擋也不能注入'
+        + (h.handler.asyncRewake ? '；asyncRewake 的喚醒對面沒有對應，不會喚醒' : ''));
+    }
+    if (h.handler.shell === 'powershell') extra.shell = 'powershell';
+    else if (h.handler.shell && h.handler.shell !== 'bash') report.degraded.push(label + '：shell「' + h.handler.shell + '」不認得，用預設 shell 跑');
+    if (h.handler.statusMessage) report.degraded.push(label + '：statusMessage（執行中顯示的字）對面沒有對應，不顯示');
+    const timeout = type === 'command'
+      ? (Number.isFinite(h.handler.timeout) && h.handler.timeout > 0 ? Math.round(h.handler.timeout) : undefined)
+      : HookHandlers.timeoutOf(h.handler) + 10;   // host grace: the shim reports its own timeout as non-blocking
     // Board-proxied events (2026-12-18): not converted natively, or they
     // would run twice (Copilot UPS) / never (PostToolUseFailure, Codex
-    // Notification). lib/boardhooks.js fires them around board turns.
+    // Notification). lib/boardhooks.js fires them around board turns, for
+    // every handler type (phase 4).
     if (h.event === 'PostToolUseFailure') {
       (report.proxy = report.proxy || []).push(label + '：三家都沒有這個事件，看板從事件流看到工具失敗時在看板端代行觸發（注入的上下文併進下一則訊息）');
       continue;
     }
+    // The spec for one provider: model mapped per provider, prompt's plugin
+    // root resolved to the snapshot. Written once per provider that wants it.
+    const specFor = (prov) => {
+      if (type === 'command') return '';
+      const spec = { provider: prov, type, timeout: HookHandlers.timeoutOf(h.handler), scope: (o.scope || 'personal') === 'project' ? 'project:' + crypto.createHash('sha1').update(path.resolve(o.cwd || '')).digest('hex').slice(0, 12) : 'personal' };
+      if (h.plugin) spec.root = effRoot;
+      if (type === 'http') {
+        spec.url = h.handler.url;
+        if (h.handler.headers) spec.headers = h.handler.headers;
+        if (h.handler.allowedEnvVars) spec.allowedEnvVars = h.handler.allowedEnvVars;
+      } else {
+        spec.prompt = resolveRoot(h.handler.prompt, effRoot);
+        if (h.handler.model) {
+          const mapped = modelNote(label + '（' + type + ' 型）', h.handler.model, prov, o.modelMap, report);
+          if (mapped) spec.model = mapped;
+          if (prov === 'copilot' && mapped) report.degraded.push(label + '：Copilot 判斷時不釘 model（免費版自動選，釘了會跑不起來），用它自己選的');
+        }
+      }
+      return writeHandlerSpec(homeDir, spec, report);
+    };
+    const shimFor = (prov) => {
+      const handlerFile = specFor(prov);
+      if (type !== 'command' && !handlerFile) return '';
+      return shimCommand(shimFile, prov, h.event, h.matcher, command, h.plugin ? effRoot : '', null, readsT,
+        Object.assign({}, extra, handlerFile ? { handlerFile } : {}));
+    };
     // Only the target provider's side is built and reported (2026-12-12): a
     // Codex sync saying a hook was skipped for Copilot is noise about a
     // provider nobody is switching to.
     if (wantCodex && map.codex) {
-      (codex[map.codex] = codex[map.codex] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'codex', h.event, h.matcher, command, h.plugin ? effRoot : '', null, readsT), ...(timeout ? { timeout } : {}) }] });
+      const cmd = shimFor('codex');
+      if (cmd) (codex[map.codex] = codex[map.codex] || []).push({ hooks: [{ type: 'command', command: cmd, ...(timeout ? { timeout } : {}) }] });
     } else if (wantCodex && h.event === 'Notification') (report.proxy = report.proxy || []).push(label + '：Codex 沒有 Notification 事件，一輪結束或出錯時看板在看板端代行觸發');
-    else if (wantCodex) report.skipped.push(label + '：Codex 沒有對應事件' + (wantCopilot ? '，只接 Copilot' : ''));
+    else if (wantCodex) report.skipped.push(label + '：Codex 沒有 ' + h.event + ' 對應事件' + (wantCopilot ? '，只接 Copilot' : '（物理限制：該家沒有這個事件）'));
     if (wantCopilot && h.event === 'UserPromptSubmit') {
       (report.proxy = report.proxy || []).push(label + '：Copilot 的 userPromptSubmitted 不處理 hook 輸出，看板送出前在看板端代行（阻擋就不送、注入併進 prompt），不轉原生免得跑兩次');
     } else if (wantCopilot && map.copilot) {
-      (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', h.event, h.matcher, command, h.plugin ? effRoot : '', null, readsT), ...(timeout ? { timeoutSec: timeout } : {}) });
-    } else if (wantCopilot) report.skipped.push(label + '：Copilot 沒有對應事件' + (wantCodex ? '，只接 Codex' : ''));
+      const cmd = shimFor('copilot');
+      if (cmd) (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: cmd, ...(timeout ? { timeoutSec: timeout } : {}) });
+    } else if (wantCopilot) report.skipped.push(label + '：Copilot 沒有 ' + h.event + ' 對應事件' + (wantCodex ? '，只接 Codex' : '（物理限制：該家沒有這個事件）'));
     if (wantGemini && map.gemini) {
       // Gemini's timeout is milliseconds where Claude's is seconds (its docs,
       // unverified on a real CLI): converted, not copied, or a 30s hook would
       // be cut at 30ms.
-      (gemini[map.gemini] = gemini[map.gemini] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'gemini', h.event, h.matcher, command, h.plugin ? effRoot : '', null, readsT), ...(timeout ? { timeout: timeout * 1000 } : {}) }] });
-    } else if (wantGemini) report.skipped.push(label + '：Gemini 沒有對應事件，跳過');
+      const cmd = shimFor('gemini');
+      if (cmd) (gemini[map.gemini] = gemini[map.gemini] || []).push({ hooks: [{ type: 'command', command: cmd, ...(timeout ? { timeout: timeout * 1000 } : {}) }] });
+    } else if (wantGemini) report.skipped.push(label + '：Gemini 沒有 ' + h.event + ' 對應事件（物理限制：Gemini 沒有這個事件，看板也看不到它發生），跳過');
   }
   // The agent tool guard (2026-12-18): one board PreToolUse hook carrying
   // every converted agent's tools/disallowedTools. The shim enforces it only
@@ -760,7 +1011,7 @@ const SHIM_SOURCE = `'use strict';
 // ${MARK} hook shim (2026-12-11): generated by session-board lib/portability.js.
 // Runs one original Claude hook command under Codex/Copilot/Gemini: provider payload
 // in -> Claude-shaped payload to the hook -> its decision translated back.
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const args = {};
 for (let i = 2; i + 1 < process.argv.length; i += 2) args[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
 const unb64 = (s) => (s === '-' || !s ? '' : Buffer.from(String(s), 'base64').toString('utf8'));   // '-' is how an empty value survives the shell
@@ -769,12 +1020,17 @@ const event = args.event || '';
 const matcher = unb64(args.matcher);
 const root = unb64(args.root);
 const command = unb64(args.command);
+const handlerFile = unb64(args.handler);
+const ifSpec = unb64(args.if);
 let guard = null;
 try { guard = args.guard ? JSON.parse(unb64(args.guard)) : null; } catch (e) {}
 let raw = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => { raw += d; });
 process.stdin.on('end', () => {
+  // A prompt/agent hook's judge run (lib/hookhandlers.js) must not fire the
+  // converted hooks again inside itself, or it would judge its own judging.
+  if (process.env.SESSION_BOARD_HOOK_JUDGE) process.exit(0);
   let p = {};
   try { p = JSON.parse(raw) || {}; } catch (e) {}
   const pick = (...keys) => { for (const k of keys) if (p[k] !== undefined && p[k] !== null && p[k] !== '') return p[k]; return undefined; };
@@ -885,6 +1141,39 @@ process.stdin.on('end', () => {
     try { ok = new RegExp('^(?:' + matcher + ')$').test(subject); } catch (e) { ok = subject === matcher; }
     if (!ok) process.exit(0);
   }
+  // The handler if condition (Claude: a permission-rule spec like
+  // Bash(git *)): run only when the tool call matches. A scope the shim
+  // cannot see counts as matching - skipping a deny hook it could not judge
+  // would widen what Claude would have stopped.
+  if (ifSpec && rawTool) {
+    const globHit = (pat, str) => { const parts = String(pat).split('*'); let at = 0; for (let i = 0; i < parts.length; i++) { const part = parts[i]; if (!part) continue; const found = str.indexOf(part, at); if (found < 0 || (i === 0 && found !== 0)) return false; at = found + part.length; } return parts[parts.length - 1] === '' || at === str.length; };
+    const m2 = /^([^(]+)(?:\((.*)\))?$/.exec(ifSpec.trim());
+    let hit = true;
+    if (m2) {
+      const base = m2[1].trim(), scope = (m2[2] || '').trim();
+      hit = base === '*' || globHit(base, toolName);
+      if (hit && scope && scope !== '*') {
+        const cmd = payload.tool_input && typeof payload.tool_input === 'object' ? String(payload.tool_input.command || '') : '';
+        if (toolName === 'Bash' && cmd) hit = globHit(scope, cmd) || cmd.startsWith(scope.split('*')[0]);
+      }
+    }
+    if (!hit) process.exit(0);
+  }
+  // once: true - run once per session. Recorded beside the shim, keyed by
+  // the handler and the session; a record file that grows past 1 MB starts
+  // over (old sessions are forgotten, never the current one).
+  if (args.once) {
+    try {
+      const fs2 = require('fs'), path2 = require('path');
+      const of = path2.join(path2.dirname(process.argv[1]), 'hook-once.jsonl');
+      const key = args.once + '|' + payload.session_id;
+      let seen = '';
+      try { seen = fs2.readFileSync(of, 'utf8'); } catch (e) {}
+      if (seen.split('\\n').includes(key)) process.exit(0);
+      if (seen.length > 1024 * 1024) fs2.writeFileSync(of, key + '\\n', { mode: 0o600 });
+      else fs2.appendFileSync(of, key + '\\n', { mode: 0o600 });
+    } catch (e) {}
+  }
   const emit = (o) => { if (o && Object.keys(o).length) process.stdout.write(JSON.stringify(o) + '\\n'); };
   const block = (reason) => {
     if (event === 'PreToolUse' || event === 'PermissionRequest') {
@@ -946,7 +1235,6 @@ process.stdin.on('end', () => {
       }
     }
   }
-  if (!command) process.exit(0);   // guard-only hook, nothing else to run
   const env = Object.assign({}, process.env, {
     CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR || payload.cwd,
     SESSION_BOARD_HOOK_PROVIDER: provider,
@@ -954,7 +1242,53 @@ process.stdin.on('end', () => {
   if (root && !env.CLAUDE_PLUGIN_ROOT) env.CLAUDE_PLUGIN_ROOT = root;   // scripts read it from the env, not only from the command line
   const fs = require('fs');
   const cwd = payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd();
-  const run = spawnSync(command, { shell: true, input: JSON.stringify(payload), encoding: 'utf8', env, cwd, timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
+  // async: fire and forget, for every handler type - the output cannot
+  // block or inject (said in the ledger at conversion time). Re-spawn this
+  // shim without --async (and without --once: recorded above already) in
+  // the background and answer at once.
+  if (args.async) {
+    try {
+      const rest = [];
+      for (let i = 2; i + 1 < process.argv.length; i += 2) {
+        if (process.argv[i] === '--async' || process.argv[i] === '--once') continue;
+        rest.push(process.argv[i], process.argv[i + 1]);
+      }
+      const child = spawn(process.execPath, [process.argv[1]].concat(rest),
+        { env, cwd, detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+      child.on('error', () => {});
+      try { child.stdin.end(raw); } catch (e) {}
+      child.unref();
+    } catch (e) {}
+    process.exit(0);
+  }
+  // Non-command handlers (phase 4): the spec file names the type; the
+  // runner beside this shim does the judging / POSTing. Its failure is
+  // said on stderr and never blocks (Claude's rule).
+  if (handlerFile) {
+    let answer = null;
+    try {
+      const path3 = require('path');
+      const H = require(path3.join(path3.dirname(process.argv[1]), 'hook-handlers.js'));
+      const spec = JSON.parse(fs.readFileSync(handlerFile, 'utf8'));
+      answer = H.runHandlerSync(spec, payload, { provider, cwd, env });
+    } catch (e) { answer = { error: 'handler 執行模組或 spec 讀不到，這次不擋' }; }
+    if (answer && answer.error) process.stderr.write(answer.error + '\\n');
+    if (answer && answer.blocked) { block(answer.reason || 'hook 擋下了'); process.exit(0); }
+    const result = {};
+    const ctx = answer && answer.contexts && answer.contexts.join('\\n');
+    if (ctx) {
+      if (provider === 'copilot') result.additionalContext = ctx;
+      else result.hookSpecificOutput = { hookEventName: event, additionalContext: ctx };
+    }
+    if (answer && answer.systemMessages && answer.systemMessages.length) result.systemMessage = answer.systemMessages.join('\\n');
+    emit(result);
+    process.exit(0);
+  }
+  if (!command) process.exit(0);   // guard-only hook, nothing else to run
+  const run = args.shell === 'powershell'
+    ? spawnSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', command],
+      { input: JSON.stringify(payload), encoding: 'utf8', env, cwd, timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024, windowsHide: true })
+    : spawnSync(command, { shell: true, input: JSON.stringify(payload), encoding: 'utf8', env, cwd, timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
   const stdout = String(run.stdout || '').trim();
   const stderr = String(run.stderr || '').trim();
   let out = null;
@@ -1032,7 +1366,9 @@ const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
 const statePaths = (homeDir) => {
   const stateDir = path.join(homeDir, '.claude', 'session-board', 'portability');
   return { stateDir, manifestFile: path.join(stateDir, 'manifest.json'), shimFile: path.join(stateDir, 'hook-shim.js'),
-    transcriptFile: path.join(stateDir, 'transcript-translate.js') };
+    transcriptFile: path.join(stateDir, 'transcript-translate.js'),
+    handlersFile: path.join(stateDir, 'hook-handlers.js'),
+    mcpProxyFile: path.join(stateDir, 'mcp-proxy.js') };
 };
 // The transcript translator, emitted beside the shim so the shim can require
 // it inside a provider process (phase 3). Read from this package's own lib;
@@ -1040,6 +1376,12 @@ const statePaths = (homeDir) => {
 // path and records it - a missing translator must not break hooks.
 let TRANSCRIPT_SOURCE = '';
 try { TRANSCRIPT_SOURCE = fs.readFileSync(path.join(__dirname, 'transcript.js'), 'utf8'); } catch (e) {}
+// The non-command handler runner and the MCP bridge proxy, emitted beside
+// the shim the same way (phase 4). If either is somehow absent the shim /
+// converted MCP entry fails non-blocking and the sync says so.
+let HANDLERS_SOURCE = '', MCP_PROXY_SOURCE = '';
+try { HANDLERS_SOURCE = fs.readFileSync(path.join(__dirname, 'hookhandlers.js'), 'utf8'); } catch (e) {}
+try { MCP_PROXY_SOURCE = fs.readFileSync(path.join(__dirname, 'mcpproxy.js'), 'utf8'); } catch (e) {}
 const legacyStateDir = (homeDir) => path.join(homeDir, '.session-board', 'portability');
 function migrateState(homeDir) {
   const { stateDir } = statePaths(homeDir);
@@ -1193,7 +1535,7 @@ function backupPath(dest) {
 async function integrateConflicts(homeDir, cwd, ask, o = {}) {
   const out = { merged: [], failed: [], conflicts: 0 };
   migrateState(homeDir);
-  const report = o.report || syncPortability(homeDir, cwd || '', { provider: o.provider, hooks: o.hooks });
+  const report = o.report || syncPortability(homeDir, cwd || '', { provider: o.provider, hooks: o.hooks, modelMap: o.modelMap, promptHooks: o.promptHooks });
   const conflicts = report.conflicts || [];
   out.conflicts = conflicts.length;
   if (!conflicts.length) return out;
@@ -1337,7 +1679,67 @@ const strMap = (v) => {
 };
 // One Claude entry -> the target provider's entry, or null (reported).
 // scopeLabel is 個人/專案, for the report's wording.
-function convertMcp(name, entry, provider, scopeLabel, report) {
+// One MCP proxy spec file (phase 4): the URL, headers and headersHelper
+// command live here at 0600, never in the provider's config or a report.
+// Content-addressed and atomic, like handler specs. Dry runs (the ledger)
+// compute the path without writing.
+function mcpSpecFile(homeDir, spec) {
+  const body = JSON.stringify(Object.assign({ mark: MARK }, spec), null, 2) + '\n';
+  return { body, file: path.join(statePaths(homeDir).stateDir, 'mcp-proxy-specs',
+    crypto.createHash('sha1').update(body).digest('hex').slice(0, 24) + '.json') };
+}
+function writeMcpSpec(homeDir, spec, report, dry) {
+  const { body, file } = mcpSpecFile(homeDir, spec);
+  if (report) (report._mcpSpecs = report._mcpSpecs || new Set()).add(file);
+  if (dry) return file;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    let existing = null;
+    try { existing = fs.readFileSync(file, 'utf8'); } catch (e) {}
+    if (existing !== body) {
+      const tmp = file + '.' + MARK + '.tmp-' + process.pid;
+      try { fs.writeFileSync(tmp, body, { mode: 0o600 }); fs.renameSync(tmp, file); }
+      catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
+      try { fs.chmodSync(file, 0o600); } catch (e) {}
+    }
+    return file;
+  } catch (e) {
+    if (report) report.errors.push('MCP proxy spec 寫不進去：' + String((e && e.message) || e).slice(0, 120));
+    return '';
+  }
+}
+// Proxy specs whose server vanished are removed (they can hold headers);
+// only our marked files, only the providers this sync owns.
+function sweepMcpSpecs(homeDir, keep, providers, scopes) {
+  const dir = path.join(statePaths(homeDir).stateDir, 'mcp-proxy-specs');
+  let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
+  for (const n of names) {
+    const file = path.join(dir, n);
+    if (keep && keep.has(file)) continue;
+    let spec = null;
+    try { spec = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { continue; }
+    if (!spec || spec.mark !== MARK) continue;
+    if (providers && !providers.includes(spec.provider)) continue;
+    if (scopes && spec.scope && !scopes.includes(spec.scope)) continue;
+    try { fs.rmSync(file, { force: true }); } catch (e) {}
+  }
+}
+// Codex env: a whole-value ${VAR} becomes env_vars (forwarded), the rest
+// literal - shared by stdio and proxy entries.
+function codexEnv(env, label, report) {
+  const lit = {}, fwd = [];
+  for (const [k, v] of Object.entries(env)) {
+    const m = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$|^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(v);
+    if (m) fwd.push(m[1] || m[2]);
+    else { lit[k] = v; if (/\$\{?[A-Za-z_]/.test(v)) report.degraded.push(label + '：env ' + k + ' 裡的變數引用 Codex 不會展開，轉過去的是原字串'); }
+  }
+  return { lit, fwd };
+}
+// One Claude entry -> the target provider's entry, or null (reported).
+// scopeLabel is 個人/專案/…, for the report's wording. o: {homeDir, dry,
+// pluginRoot, pluginName} - a plugin server's ${CLAUDE_PLUGIN_ROOT}
+// resolves to the board's snapshot of that plugin (phase 3 rule).
+function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
   const word = MCP_WORD[provider];
   const label = 'MCP ' + scopeLabel + '「' + name + '」→ ' + word;
   if (!NAME_RE.test(name)) { report.skipped.push(label + '：名稱有看板不轉的字元，跳過'); return null; }
@@ -1345,46 +1747,81 @@ function convertMcp(name, entry, provider, scopeLabel, report) {
   let type = String(entry.type || (entry.command ? 'stdio' : '')).toLowerCase();
   if (type === 'local') type = 'stdio';
   if (type === 'streamable-http') type = 'http';
+  if (type === 'websocket') type = 'ws';
   const known = ['type', 'command', 'args', 'env', 'cwd', 'url', 'headers', 'timeout', 'oauth', 'headersHelper', 'disabled'];
   const rest = Object.keys(entry).filter((k) => !known.includes(k));
   if (rest.length) report.degraded.push(label + '：欄位 ' + rest.join(', ') + ' 沒有對應，不帶過去');
   if (entry.disabled) { report.skipped.push(label + '：Claude 那邊是停用的，不轉（轉過去反而會啟用）'); return null; }
-  if (entry.oauth) report.degraded.push(label + '：OAuth 登入不跟著過去，到 ' + word + ' 第一次用要重新登入授權');
+  if (entry.oauth) report.degraded.push(label + '：OAuth 登入是物理限制，不跟著過去（看板不讀也不轉交 Claude 的憑證），到 ' + word + ' 第一次用要重新登入授權，登入後才連得上');
+  const effRoot = o.pluginRoot
+    ? (o.dry || !o.homeDir ? o.pluginRoot : snapshotPlugin(o.homeDir, o.pluginName || '', o.pluginRoot, report))
+    : '';
+  const resolve = (v) => (effRoot && typeof v === 'string' ? resolveRoot(v, effRoot) : v);
   const env = strMap(entry.env), headers = strMap(entry.headers);
   if (env === null || headers === null) { report.skipped.push(label + '：env/headers 裡有不是文字的值，跳過'); return null; }
+  for (const k of Object.keys(env)) env[k] = resolve(env[k]);
   const timeout = Number.isFinite(entry.timeout) && entry.timeout > 0 ? Math.round(entry.timeout) : undefined;
   if (type === 'stdio') {
     if (!entry.command || typeof entry.command !== 'string') { report.skipped.push(label + '：stdio 型沒有 command，跳過'); return null; }
     const args = entry.args === undefined ? [] : entry.args;
     if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) { report.skipped.push(label + '：args 不是文字陣列，跳過'); return null; }
+    if (entry.headersHelper) report.degraded.push(label + '：stdio 型帶 headersHelper 沒有意義，不帶過去');
     if (provider === 'codex') {
-      // Codex env values are literal; a whole-value ${VAR} becomes env_vars
-      // (forwarded from the environment), an embedded one would stay literal.
-      const out = { command: entry.command };
-      if (args.length) out.args = args;
-      const lit = {}, fwd = [];
-      for (const [k, v] of Object.entries(env)) {
-        const m = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$|^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(v);
-        if (m) fwd.push(m[1] || m[2]);
-        else { lit[k] = v; if (/\$\{?[A-Za-z_]/.test(v)) report.degraded.push(label + '：env ' + k + ' 裡的變數引用 Codex 不會展開，轉過去的是原字串'); }
-      }
+      const out = { command: resolve(entry.command) };
+      if (args.length) out.args = args.map(resolve);
+      const { lit, fwd } = codexEnv(env, label, report);
       if (fwd.length) out.env_vars = fwd;
       if (Object.keys(lit).length) out.env = lit;
-      if (entry.cwd) out.cwd = String(entry.cwd);
+      if (entry.cwd) out.cwd = resolve(String(entry.cwd));
       if (timeout) report.degraded.push(label + '：timeout 不帶過去（Codex 的逾時欄位語意不同）');
       return out;
     }
     const out = provider === 'copilot'
-      ? { type: 'local', command: entry.command, args, env, tools: ['*'] }
-      : { command: entry.command, args, env };
-    if (entry.cwd) out.cwd = String(entry.cwd);
+      ? { type: 'local', command: resolve(entry.command), args: args.map(resolve), env, tools: ['*'] }
+      : { command: resolve(entry.command), args: args.map(resolve), env };
+    if (entry.cwd) out.cwd = resolve(String(entry.cwd));
     if (timeout) out.timeout = timeout;
     return out;
   }
-  if (type === 'http' || type === 'sse') {
+  if (type === 'http' || type === 'sse' || type === 'ws') {
     if (!entry.url || typeof entry.url !== 'string') { report.skipped.push(label + '：' + type + ' 型沒有 url，跳過'); return null; }
-    if (provider === 'codex' && type === 'sse') { report.skipped.push(label + '：Codex 只支援 stdio 和 streamable HTTP，SSE 轉不過去'); return null; }
-    if (entry.headersHelper && provider !== 'codex') report.degraded.push(label + '：headersHelper（動態產生 headers 的指令）' + word + ' 沒有對應，只帶靜態 headers，認證可能要自己補');
+    let u = null;
+    try { u = new URL(entry.url); } catch (e) {}
+    const schemes = type === 'ws' ? ['ws:', 'wss:'] : ['http:', 'https:'];
+    if (!u || !schemes.includes(u.protocol)) { report.skipped.push(label + '：url 型態跟 ' + type + ' 不合，跳過'); return null; }
+    if (u.username || u.password) { report.skipped.push(label + '：url 裡帶帳號密碼，不轉（密鑰不進轉換產物；改用 headers）'); return null; }
+    // Through the board's stdio bridge (phase 4) when the provider cannot
+    // speak the transport or run the headersHelper itself.
+    const needProxy = type === 'ws' || (type === 'sse' && provider === 'codex')
+      || (!!entry.headersHelper && provider !== 'codex');
+    if (needProxy) {
+      if (!o.homeDir) { report.skipped.push(label + '：要走看板 proxy 但不知道看板資料夾，跳過'); return null; }
+      const spec = { provider, name, type, url: entry.url, scope: o.scopeKey || 'personal' };
+      if (Object.keys(headers).length) spec.headers = headers;
+      if (entry.headersHelper) spec.headersHelper = resolve(String(entry.headersHelper));
+      const specFile = writeMcpSpec(o.homeDir, spec, report, o.dry);
+      if (!specFile) return null;
+      (report.proxy = report.proxy || []).push(label + '：' + (type === 'ws' ? 'ws 三家都不支援' : type === 'sse' && provider === 'codex' ? 'Codex 沒有 SSE' : 'headersHelper ' + word + ' 不能自己跑')
+        + '，由看板 stdio proxy 橋接（proxy 是 ' + word + ' 的子程序，' + word + ' 結束它就結束，不留孤兒；'
+        + (entry.headersHelper ? 'headersHelper 由 proxy 啟動時執行、認證被拒時重跑一次，產生的 headers 可能過期，過期會連不上並在 stderr 說明；' : '')
+        + 'url／headers 只存在看板 state 的 0600 spec 檔，不進 ' + word + ' 設定也不進報告）');
+      const proxyFile = statePaths(o.homeDir).mcpProxyFile;
+      if (provider === 'codex') {
+        const out = { command: 'node', args: [proxyFile, specFile] };
+        const { lit, fwd } = codexEnv(env, label, report);
+        if (fwd.length) out.env_vars = fwd;
+        if (Object.keys(lit).length) out.env = lit;
+        if (entry.cwd) out.cwd = resolve(String(entry.cwd));
+        if (timeout) report.degraded.push(label + '：timeout 不帶過去（Codex 的逾時欄位語意不同）');
+        return out;
+      }
+      const out = provider === 'copilot'
+        ? { type: 'local', command: 'node', args: [proxyFile, specFile], env, tools: ['*'] }
+        : { command: 'node', args: [proxyFile, specFile], env };
+      if (entry.cwd) out.cwd = resolve(String(entry.cwd));
+      if (timeout) out.timeout = timeout;
+      return out;
+    }
     if (provider === 'codex') {
       const out = { url: entry.url };
       const lit = {}, fromEnv = {};
@@ -1397,7 +1834,7 @@ function convertMcp(name, entry, provider, scopeLabel, report) {
       }
       if (Object.keys(lit).length) out.http_headers = lit;
       if (Object.keys(fromEnv).length) out.env_http_headers = fromEnv;
-      if (entry.headersHelper) out.http_headers_helper = String(entry.headersHelper);
+      if (entry.headersHelper) out.http_headers_helper = resolve(String(entry.headersHelper));
       if (timeout) report.degraded.push(label + '：timeout 不帶過去（Codex 的逾時欄位語意不同）');
       return out;
     }
@@ -1410,25 +1847,28 @@ function convertMcp(name, entry, provider, scopeLabel, report) {
     if (timeout) out.timeout = timeout;
     return out;
   }
-  report.skipped.push(label + '：型態「' + (entry.type || '?') + '」' + word + ' 沒有對應（ws 等），跳過');
+  report.skipped.push(label + '：型態「' + (entry.type || '?') + '」不認得，跳過');
   return null;
 }
-// Sources: user scope and project scope, each {state, servers, file}.
-// Local scope (~/.claude.json projects[<cwd>]) is named, not converted:
-// writing it into a project file could commit a private setup, and widening
-// it to personal would run it everywhere - both change what the user chose.
+// Sources: user / project / local scope, plus plugin-declared servers
+// (personal plugins and this project's plugins, phase 4). Local scope
+// (~/.claude.json projects[<cwd>]) is private to this folder: it crosses
+// only into destinations the board git-excludes, never into a tracked or
+// shared file (syncMcp decides, per provider).
 function mcpSources(homeDir, cwd, report) {
   const userFile = path.join(homeDir, '.claude.json');
   const user = readJsonState(userFile);
+  const serversOf = (obj) => (obj && obj.mcpServers && typeof obj.mcpServers === 'object' && !Array.isArray(obj.mcpServers) ? obj.mcpServers : {});
   const out = {
-    user: { state: user.state, file: userFile, servers: user.state === 'ok' && user.obj.mcpServers && typeof user.obj.mcpServers === 'object' && !Array.isArray(user.obj.mcpServers) ? user.obj.mcpServers : {} },
+    user: { state: user.state, file: userFile, servers: user.state === 'ok' ? serversOf(user.obj) : {} },
     project: { state: 'absent', file: cwd ? path.join(cwd, '.mcp.json') : '', servers: {} },
+    local: { state: 'absent', file: userFile, servers: {} },
+    pluginUser: [], pluginProject: [],
   };
   if (user.state === 'bad') report.skipped.push('MCP 個人（' + userFile + '）：檔案讀不懂，個人 MCP 這次不轉，原檔不動');
   if (cwd && user.state === 'ok') {
     const local = user.obj.projects && user.obj.projects[cwd] && user.obj.projects[cwd].mcpServers;
-    const names = local && typeof local === 'object' ? Object.keys(local) : [];
-    if (names.length) report.degraded.push('MCP 本機專案（' + names.join('、') + '）：只在這個資料夾、只給你自己的設定，不轉——寫進專案檔可能被 commit 帶出去，放大成個人層級又會到處跑。要在別家用，自己加');
+    if (local && typeof local === 'object' && !Array.isArray(local)) out.local = { state: 'ok', file: userFile, servers: local };
   }
   if (cwd) {
     const proj = readJsonState(out.project.file);
@@ -1439,16 +1879,21 @@ function mcpSources(homeDir, cwd, report) {
       else if (proj.obj.mcpServers !== undefined) { out.project.state = 'bad'; report.skipped.push('MCP 專案（' + out.project.file + '）：mcpServers 不是物件，專案 MCP 這次不轉'); }
     }
   }
-  // Plugin-declared MCP is named, not converted yet (2026-12-18 inventory:
-  // none of the user's plugins declare any, so this is a stated gap, not a
-  // silent one).
-  for (const p of pluginRoots(homeDir)) {
-    let names = [];
-    try { const j = JSON.parse(fs.readFileSync(path.join(p.root, '.mcp.json'), 'utf8')); names = Object.keys(j.mcpServers || {}); } catch (e) {}
-    if (!names.length) {
-      try { const j = JSON.parse(fs.readFileSync(path.join(p.root, '.claude-plugin', 'plugin.json'), 'utf8')); names = Object.keys(j.mcpServers || {}); } catch (e) {}
+  const pluginServers = (root) => {
+    let servers = {};
+    try { servers = serversOf(JSON.parse(fs.readFileSync(path.join(root, '.mcp.json'), 'utf8'))); } catch (e) {}
+    if (!Object.keys(servers).length) {
+      try { servers = serversOf(JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8'))); } catch (e) {}
     }
-    if (names.length) report.degraded.push('MCP plugin「' + p.plugin + '」（' + names.join('、') + '）：plugin 宣告的 MCP 還不轉，要在別家用自己加');
+    return servers;
+  };
+  for (const p of pluginRoots(homeDir)) {
+    const servers = pluginServers(p.root);
+    if (Object.keys(servers).length) out.pluginUser.push({ plugin: p.plugin, root: p.root, servers });
+  }
+  if (cwd) for (const p of projectPluginRoots(homeDir, cwd)) {
+    const servers = pluginServers(p.root);
+    if (Object.keys(servers).length) out.pluginProject.push({ plugin: p.plugin, root: p.root, servers });
   }
   return out;
 }
@@ -1619,30 +2064,77 @@ function syncMcpToml(dest, desired, prevNames, scopeLabel, report) {
 function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
   const sources = mcpSources(homeDir, cwd, report);
   const ownership = Object.assign({}, prevMcp || {});
-  const desiredFor = (provider, scope) => {
-    const src = sources[scope];
-    const desired = {};
-    if (src.state === 'bad') return null;   // unknown: leave destinations exactly as they are
-    for (const [name, entry] of Object.entries(src.servers)) {
-      const converted = convertMcp(name, entry, provider, scope === 'user' ? '個人' : '專案', report);
-      if (converted) desired[name] = converted;
+  // The server list for one destination, in claim order: the scope's own
+  // servers first (local before project, Claude's precedence), then plugin
+  // servers. A name collision renames (plugin- prefix, then -2) and is
+  // reported - two servers never silently become one (phase 4).
+  const listFor = (scope, includeLocal) => {
+    const list = [];
+    const add = (servers, label, plugin, root) => {
+      for (const [name, entry] of Object.entries(servers || {})) list.push({ name, entry, label, plugin: plugin || '', root: root || '' });
+    };
+    if (scope === 'user') {
+      if (sources.user.state === 'bad') return null;
+      add(sources.user.servers, '個人');
+      for (const p of sources.pluginUser) add(p.servers, 'plugin「' + p.plugin + '」', p.plugin, p.root);
+    } else {
+      if (sources.project.state === 'bad') return null;
+      if (includeLocal) add(sources.local.servers, '本機專案');
+      add(sources.project.servers, '專案');
+      for (const p of sources.pluginProject) add(p.servers, '專案 plugin「' + p.plugin + '」', p.plugin, p.root);
+    }
+    return list;
+  };
+  const desiredFor = (provider, scope, includeLocal) => {
+    const list = listFor(scope, includeLocal);
+    if (list === null) return null;   // unknown: leave destinations exactly as they are
+    const desired = {}, used = new Set();
+    for (const item of list) {
+      const converted = convertMcp(item.name, item.entry, provider, item.label, report,
+        { homeDir, pluginRoot: item.root, pluginName: item.plugin,
+          scopeKey: scope === 'user' ? 'personal' : 'project:' + crypto.createHash('sha1').update(path.resolve(cwd || '')).digest('hex').slice(0, 12) });
+      if (!converted) continue;
+      let outName = item.name;
+      if (used.has(outName)) {
+        const base = item.plugin ? sanitizeName(item.plugin + '-' + item.name) : item.name;
+        outName = base;
+        for (let i = 2; used.has(outName); i++) outName = sanitizeName(base.slice(0, 76) + '-' + i);
+        report.degraded.push('MCP ' + item.label + '「' + item.name + '」→ ' + MCP_WORD[provider]
+          + '：同名 server 已先到，改名叫「' + outName + '」並存');
+        (report.mappings = report.mappings || []).push({ kind: 'mcp', from: item.name, to: outName, plugin: item.plugin || '' });
+      }
+      used.add(outName);
+      desired[outName] = converted;
     }
     return desired;
   };
-  const run = (provider, scope, dest, kind) => {
-    const desired = desiredFor(provider, scope);
+  const run = (provider, scope, dest, kind, includeLocal) => {
+    const desired = desiredFor(provider, scope, includeLocal);
     if (desired === null) return;
     const prev = (ownership[dest] && ownership[dest].names) || {};
     const r = kind === 'toml'
       ? syncMcpToml(dest, desired, prev, scope === 'user' ? '個人' : '專案', report)
       : syncMcpJson(dest, desired, prev, provider, scope === 'user' ? '個人' : '專案', report);
     if (Object.keys(r.names).length || ownership[dest]) ownership[dest] = { provider, scope, names: r.names };
-    planned[dest] = { fp: sha1(stable(r.names)), scope: scope === 'user' ? 'home' : 'project', from: 'claude mcp', provider };
+    planned[dest] = { fp: sha1(stable(r.names)), scope: scope === 'user' ? 'home' : 'project', from: 'claude mcp', provider, ...(scope === 'project' && cwd ? { cwd } : {}) };
+  };
+  // Local-scope servers are private to this folder: they cross only into a
+  // destination git does not track (the board git-excludes what it creates
+  // there); into a tracked file their env could be committed, so they stay.
+  const localOk = (dest, provider) => {
+    if (!Object.keys(sources.local.servers).length) return false;
+    if (cwd && gitTracked(gitInfo(cwd), dest)) {
+      report.skipped.push('MCP 本機專案（' + Object.keys(sources.local.servers).join('、') + '）→ ' + MCP_WORD[provider]
+        + '：目的地 ' + dest + ' 已被 git 追蹤，本機私人的設定不寫進去（會被 commit），跳過');
+      return false;
+    }
+    return true;
   };
   if (want.codex) {
     run('codex', 'user', path.join(homeDir, '.codex', 'config.toml'), 'toml');
     if (cwd) {
-      run('codex', 'project', path.join(cwd, '.codex', 'config.toml'), 'toml');
+      const dest = path.join(cwd, '.codex', 'config.toml');
+      run('codex', 'project', dest, 'toml', localOk(dest, 'codex'));
       if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Codex：寫進 .codex/config.toml，Codex 只在你信任這個專案後才載入它');
     }
   }
@@ -1650,17 +2142,35 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
     run('copilot', 'user', path.join(homeDir, '.copilot', 'mcp-config.json'), 'json');
     if (cwd && sources.project.state === 'ok') {
       // Native: Copilot reads .mcp.json itself. Still validate each entry so
-      // what it cannot use is named, not assumed carried.
+      // what it cannot use is named, not assumed carried. A ws /
+      // headersHelper entry is not native-usable and Copilot has no
+      // project MCP file the board may write without widening scope, so
+      // those stay named as blocked for this scope (the ledger says why).
       for (const [name, entry] of Object.entries(sources.project.servers)) {
-        if (convertMcp(name, entry, 'copilot', '專案', report)) report.mcp.native.push('copilot 專案 ' + name);
+        const t = String((entry && entry.type) || '').toLowerCase();
+        if (t === 'ws' || t === 'websocket' || (entry && entry.headersHelper)) {
+          report.skipped.push('MCP 專案「' + name + '」→ Copilot：Copilot 自己讀 .mcp.json，但 ' + (t === 'ws' || t === 'websocket' ? 'ws' : 'headersHelper')
+            + ' 它用不了，專案層又沒有看板能寫的 Copilot MCP 檔（寫個人層會放大範圍），跳過');
+          continue;
+        }
+        if (convertMcp(name, entry, 'copilot', '專案', report, { homeDir, dry: true })) report.mcp.native.push('copilot 專案 ' + name);
       }
       if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Copilot：Copilot 自己讀專案的 .mcp.json（不用轉），但資料夾要先信任過才載入');
+      for (const p of sources.pluginProject) {
+        report.skipped.push('MCP 專案 plugin「' + p.plugin + '」（' + Object.keys(p.servers).join('、')
+          + '）→ Copilot：專案層沒有看板能寫的 Copilot MCP 檔（寫個人層會放大範圍），跳過');
+      }
+      if (Object.keys(sources.local.servers).length) {
+        report.skipped.push('MCP 本機專案（' + Object.keys(sources.local.servers).join('、')
+          + '）→ Copilot：本機私人的設定不寫進共用的 .mcp.json，專案層也沒有別的 Copilot MCP 檔，跳過');
+      }
     }
   }
   if (want.gemini) {
     run('gemini', 'user', geminiSettings(homeDir), 'json');
     if (cwd) {
-      run('gemini', 'project', path.join(cwd, '.gemini', 'settings.json'), 'json');
+      const dest = path.join(cwd, '.gemini', 'settings.json');
+      run('gemini', 'project', dest, 'json', localOk(dest, 'gemini'));
       if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Gemini：寫進 .gemini/settings.json，Gemini 只在信任這個資料夾時才啟動 stdio server');
     }
   }
@@ -1730,11 +2240,6 @@ function permissionGuard(homeDir, cwd, scope, report) {
     + ' 由看板 guard hook 在工具執行前代行攔截；範圍看不到的（路徑、網域）整支工具擋下，不放寬');
   return { global: true, deny: [...new Set(deny)], ask: [...new Set(ask)] };
 }
-// Model mapping interface (phase 4 fills the table): a Claude model name is
-// never pinned on another provider unmapped - it would be an unknown model
-// there, and guessing an equivalent could silently change cost/capability.
-const MODEL_MAP = { codex: {}, copilot: {}, gemini: {} };
-const mapModel = (name, provider) => (MODEL_MAP[provider] || {})[String(name || '')] || '';
 
 // @import expansion (2026-12-19): recursive, Claude's own syntax rules as
 // lib/claudemd.js reads them (relative to the importing file, ~ allowed, not
@@ -1878,33 +2383,69 @@ function skillDirFingerprint(dir, root, rel = '', out = []) {
   }
   return rel ? out : sha1(root + '\n' + out.join('\n'));
 }
-function copySkillDir(src, dst, root) {
+function copySkillDir(src, dst, root, o = {}, rel = '') {
   fs.mkdirSync(dst, { recursive: true });
   for (const n of fs.readdirSync(src)) {
     if (n === SKILL_MARK || n === '.session-board-sync.json') continue;
     const s = path.join(src, n), d = path.join(dst, n), st = fs.lstatSync(s);
-    if (st.isDirectory()) copySkillDir(s, d, root);
+    if (st.isDirectory()) copySkillDir(s, d, root, o, rel ? rel + '/' + n : n);
     else if (st.isFile() && st.size <= 2 * 1024 * 1024) {
       const raw = fs.readFileSync(s);
-      if (!raw.includes(0)) fs.writeFileSync(d, resolveRoot(raw.toString('utf8'), root));
-      else fs.writeFileSync(d, raw);
+      if (!raw.includes(0)) {
+        let text = resolveRoot(raw.toString('utf8'), root);
+        // A renamed skill's SKILL.md name must match its folder, or the
+        // other providers refuse/ignore it (phase 4 flattening).
+        if (!rel && n === 'SKILL.md' && o.rename) {
+          text = /^---\r?\n[\s\S]*?\r?\nname:[^\n]*/.test(text)
+            ? text.replace(/^(---\r?\n[\s\S]*?\r?\n)name:[^\n]*/, '$1name: ' + o.rename)
+            : text.replace(/^---\r?\n/, '---\nname: ' + o.rename + '\n');
+        }
+        fs.writeFileSync(d, text);
+      } else fs.writeFileSync(d, raw);
       try { fs.chmodSync(d, st.mode); } catch (e) {}
     }
+  }
+  // disable-model-invocation, Codex's way (phase 4): agents/openai.yaml
+  // policy.allow_implicit_invocation: false. Only when the source has no
+  // such file of its own - a hand-written one is copied as it stands.
+  if (!rel && o.codexYaml) {
+    const yaml = path.join(dst, 'agents', 'openai.yaml');
+    if (!fs.existsSync(path.join(src, 'agents', 'openai.yaml')) && !fs.existsSync(yaml)) {
+      fs.mkdirSync(path.dirname(yaml), { recursive: true });
+      fs.writeFileSync(yaml, '# ' + MARK + ': disable-model-invocation, converted\npolicy:\n  allow_implicit_invocation: false\n');
+    }
+  }
+}
+// Skill folders, nested ones included (phase 4): a folder with a SKILL.md
+// is a skill; a folder without one is a namespace and its children are
+// scanned with it as a name prefix. Links are not followed.
+function scanSkills(dir, root, plugin, folders, out, depth) {
+  if (depth > 6) return;
+  let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
+  for (const n of names.sort()) {
+    if (n.startsWith('.') || n === 'node_modules') continue;
+    const d = path.join(dir, n);
+    let st; try { st = fs.lstatSync(d); } catch (e) { continue; }
+    if (!st.isDirectory()) continue;
+    if (fs.existsSync(path.join(d, 'SKILL.md'))) {
+      out.push({ name: n, dir: d, root, plugin, folders, invocation: (plugin ? plugin + ':' : '') + folders.concat(n).join(':') });
+    } else scanSkills(d, root, plugin, folders.concat(n), out, depth + 1);
   }
 }
 function projectSkillSources(homeDir, cwd) {
   const out = [];
-  const scan = (dir, root, plugin) => {
-    let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
-    for (const n of names.sort()) {
-      if (!NAME_RE.test(n)) continue;
-      const d = path.join(dir, n);
-      try { if (fs.lstatSync(d).isDirectory() && fs.existsSync(path.join(d, 'SKILL.md'))) out.push({ name: n, dir: d, root, plugin }); } catch (e) {}
-    }
-  };
-  scan(path.join(cwd, '.claude', 'skills'), path.join(cwd, '.claude'), '');
-  for (const p of projectPluginRoots(homeDir, cwd)) scan(path.join(p.root, 'skills'), p.root, p.plugin);
+  scanSkills(path.join(cwd, '.claude', 'skills'), path.join(cwd, '.claude'), '', [], out, 0);
+  for (const p of projectPluginRoots(homeDir, cwd)) scanSkills(path.join(p.root, 'skills'), p.root, p.plugin, [], out, 0);
   return out;
+}
+// Personal skill names as they land in ~/.agents/skills (flattened), so a
+// command-skill of the same name can rename instead of colliding.
+function personalSkillNames(homeDir) {
+  const out = [];
+  scanSkills(path.join(homeDir, '.claude', 'skills'), path.join(homeDir, '.claude'), '', [], out, 0);
+  for (const p of pluginRoots(homeDir)) scanSkills(path.join(p.root, 'skills'), p.root, p.plugin, [], out, 0);
+  const report = { skipped: [], degraded: [] };
+  return new Set(claimNames(out, report, 'skill').map((x) => x.outName.toLowerCase()));   // lowercased: destinations are case-insensitive on Windows/macOS
 }
 
 // ---- settings file mapping (env / model / defaultMode), conservative ----
@@ -1929,7 +2470,7 @@ function stripMarkedBlock(text) {
   }
   return out.join('\n');
 }
-function syncCodexSettings(dest, env, sandbox, prevRec, scopeLabel, report) {
+function syncCodexSettings(dest, env, sandbox, prevRec, scopeLabel, report, model) {
   let text = null;
   try { text = fs.readFileSync(dest, 'utf8'); } catch (e) {}
   const base = stripMarkedBlock(text || '');
@@ -1955,6 +2496,20 @@ function syncCodexSettings(dest, env, sandbox, prevRec, scopeLabel, report) {
       if (sandbox) report.degraded.push('settings ' + scopeLabel + ' defaultMode 是 plan，但 ' + dest + ' 已有手寫的 sandbox_mode，不覆寫');
     }
   } else if (sbLine) { pre.push(sbLine); rec.sandbox = sha1(sbLine); }
+  // model: top-level, board-owned line like sandbox_mode (phase 4). Only a
+  // mapped model is ever written; a hand-written model line is kept.
+  const modelIdx = pre.findIndex((l) => /^\s*model\s*=/.test(l));
+  const modelLine = model ? 'model = ' + JSON.stringify(model) : '';
+  if (modelIdx >= 0) {
+    const cur = pre[modelIdx].trim();
+    if (prevRec && prevRec.model === sha1(cur)) {
+      if (modelLine) { pre[modelIdx] = modelLine; rec.model = sha1(modelLine); }
+      else pre.splice(modelIdx, 1);
+    } else {
+      rec.model = prevRec && prevRec.model;
+      if (modelLine) report.degraded.push('settings ' + scopeLabel + ' model 對映成 ' + model + '，但 ' + dest + ' 已有手寫的 model，不覆寫');
+    }
+  } else if (modelLine) { pre.push(modelLine); rec.model = sha1(modelLine); }
   out = pre.join('\n') + (pre.length && !pre[pre.length - 1].endsWith('\n') ? '\n' : '')
     + segs.slice(1).map((s) => s.text).join('');
   // env block at the end (its own table, so position is safe)
@@ -1973,7 +2528,7 @@ function syncCodexSettings(dest, env, sandbox, prevRec, scopeLabel, report) {
   if (out !== (text || '')) {
     try { writeSharedFile(dest, out, text !== null); report.synced.push(dest); }
     catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); return { rec: prevRec || {}, kept: true }; }
-  } else if (keys.length || sandbox) report.unchanged.push(dest);
+  } else if (keys.length || sandbox || model) report.unchanged.push(dest);
   return { rec };
 }
 function syncGeminiEnv(dest, env, scopeLabel, report) {
@@ -2003,7 +2558,7 @@ function syncGeminiEnv(dest, env, scopeLabel, report) {
 // Report + file-map settings for the target provider(s). prevSettings is the
 // manifest ownership map; returns the new one. exclude(file) git-excludes a
 // private-derived project file (returns false when tracked).
-function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude, hooksOn) {
+function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude, hooksOn, modelMap) {
   const sources = settingsSources(homeDir, cwd);
   const ownership = Object.assign({}, prevSettings || {});
   const word = want.codex && !want.copilot && !want.gemini ? 'Codex' : want.gemini ? 'Gemini' : want.copilot && !want.codex ? 'Copilot' : '對面';
@@ -2014,11 +2569,15 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
     for (const key of Object.keys(s.obj)) {
       if (key === 'hooks' || key === 'outputStyle' || key === 'env' || key === 'permissions') continue;   // handled elsewhere
       if (key === 'model') {
-        const mapped = ['codex', 'copilot', 'gemini'].filter((p) => want[p]).map((p) => mapModel(s.obj.model, p)).filter(Boolean);
-        if (!mapped.length) report.degraded.push('settings ' + label + ' model「' + String(s.obj.model) + '」是 Claude 型號名，不帶過去（用 ' + word + ' 的預設；型號對映表是第 4 期）');
-      } else if (key === 'enabledPlugins') report.degraded.push('settings ' + label + ' enabledPlugins：對面沒有 plugin 單位，啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
-      else if (key === 'statusLine') report.degraded.push('settings ' + label + ' statusLine：' + word + ' 沒有對應的狀態列設定，不帶過去');
-      else report.degraded.push('settings ' + label + ' ' + key + '：沒有對應，不帶過去');
+        for (const prov of ['codex', 'copilot', 'gemini'].filter((x) => want[x])) {
+          const mapped = modelNote('settings ' + label, s.obj.model, prov, modelMap, report);
+          if (mapped && prov === 'copilot') report.degraded.push('settings ' + label + ' model → Copilot：Copilot 沒有 model 設定檔、看板也不釘 --model（免費版自動選），對映只用在 agent／prompt 檔');
+          if (mapped && prov === 'codex') report.degraded.push('settings ' + label + ' model → Codex：寫進 config.toml 的 model（手寫的 model 不覆寫）');
+          if (mapped && prov === 'gemini') report.degraded.push('settings ' + label + ' model → Gemini：寫進 .gemini/.env 的 GEMINI_MODEL（0600，手寫的同名變數不覆寫）');
+        }
+      } else if (key === 'enabledPlugins') report.degraded.push('settings ' + label + ' enabledPlugins：對面沒有 plugin 單位（物理限制），啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
+      else if (key === 'statusLine') report.degraded.push('settings ' + label + ' statusLine：' + word + ' 沒有對應的狀態列設定（物理限制），不帶過去');
+      else report.degraded.push('settings ' + label + ' ' + key + '：對面沒有對應設定（物理限制），不帶過去');
     }
     const perm = s.obj.permissions && typeof s.obj.permissions === 'object' ? s.obj.permissions : null;
     if (perm) {
@@ -2034,28 +2593,43 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
   }
   const planOf = (scopes) => sources.some((s) => scopes.includes(s.scope) && s.obj && s.obj.permissions && s.obj.permissions.defaultMode === 'plan')
     && !sources.some((s) => scopes.includes(s.scope) && s.obj && s.obj.permissions && s.obj.permissions.defaultMode && s.obj.permissions.defaultMode !== 'plan');
+  const modelOf = (scopes) => {
+    let model = '';
+    for (const s of sources) if (scopes.includes(s.scope) && s.obj && s.obj.model) model = s.obj.model;
+    return model;
+  };
   const runScope = (scopes, label, codexDest, geminiDest, isProject) => {
     const { env, skipped } = envFrom(sources, scopes);
+    const claudeModel = modelOf(scopes);
     if (skipped.length) report.degraded.push('settings ' + label + ' env 的 ' + skipped.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數，或值不是文字）');
     const keys = Object.keys(env).sort();
     if (keys.length) (report.proxy = report.proxy || []).push('settings ' + label + ' env（' + keys.join('、') + '）看板開 ' + word + ' 對話時注入程序環境（值不進報告）'
       + (want.copilot && !want.codex && !want.gemini ? '；Copilot 沒有 env 設定檔，你在終端機自己開的 Copilot 不會有這幾個變數' : ''));
     if (want.codex) {
-      const r = syncCodexSettings(codexDest, env, planOf(scopes), ownership[codexDest], label, report);
+      const r = syncCodexSettings(codexDest, env, planOf(scopes), ownership[codexDest], label, report,
+        claudeModel ? mapModel(claudeModel, 'codex', modelMap) : '');
       if (Object.keys(r.rec).length || ownership[codexDest]) ownership[codexDest] = r.rec;
       planned[codexDest] = { fp: sha1(stable(r.rec)), scope: isProject ? 'project' : 'home', from: 'claude settings', provider: 'codex', ...(isProject ? { cwd } : {}) };
       if (isProject && keys.length && scopes.includes('local')) exclude(codexDest);
     }
     if (want.gemini) {
-      syncGeminiEnv(geminiDest, env, label, report);
-      planned[geminiDest] = { fp: sha1(keys.join(',')), scope: isProject ? 'project' : 'home', from: 'claude settings', provider: 'gemini', ...(isProject ? { cwd } : {}) };
-      if (isProject && keys.length) exclude(geminiDest);
+      const geminiModel = claudeModel ? mapModel(claudeModel, 'gemini', modelMap) : '';
+      syncGeminiEnv(geminiDest, geminiModel ? Object.assign({}, env, { GEMINI_MODEL: geminiModel }) : env, label, report);
+      planned[geminiDest] = { fp: sha1(keys.join(',') + '|' + (claudeModel ? mapModel(claudeModel, 'gemini', modelMap) : '')), scope: isProject ? 'project' : 'home', from: 'claude settings', provider: 'gemini', ...(isProject ? { cwd } : {}) };
+      if (isProject && (keys.length || claudeModel)) exclude(geminiDest);
     }
   };
   runScope(['personal'], '個人', path.join(homeDir, '.codex', 'config.toml'), path.join(homeDir, '.gemini', '.env'), false);
   if (cwd) runScope(['project', 'local'], '專案', path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.gemini', '.env'), true);
   return ownership;
 }
+
+// A command-skill's disable-model-invocation, Codex's way: the yaml beside
+// its SKILL.md, marked like every other generated file.
+const commandYaml = (fields) => (fields && fields['disable-model-invocation'] !== undefined
+  && String(fields['disable-model-invocation']) !== 'false')
+  ? '# ' + MARK + ': disable-model-invocation, converted from the Claude command\npolicy:\n  allow_implicit_invocation: false\n'
+  : '';
 
 // ---- sync engine ----
 // o.provider: 'codex' | 'copilot' | 'gemini' | '' (codex+copilot, the old
@@ -2070,8 +2644,9 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const wantGemini = provider === 'gemini';
   const hooksOn = o.hooks !== false;
   migrateState(homeDir);
-  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], proxy: [], errors: [], conflicts: [], snapshots: [], provider, hooksOff: !hooksOn, mcp: { converted: [], native: [] } };
-  const { manifestFile, shimFile, transcriptFile } = statePaths(homeDir);
+  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], proxy: [], errors: [], conflicts: [], snapshots: [], mappings: [], provider, hooksOff: !hooksOn, mcp: { converted: [], native: [] } };
+  const convOpts = { modelMap: o.modelMap };
+  const { manifestFile, shimFile, transcriptFile, handlersFile, mcpProxyFile } = statePaths(homeDir);
   let prev = { outputs: {} };
   try { prev = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) || prev; } catch (e) {}
   const merges = (prev && prev.merges) || {};
@@ -2196,18 +2771,30 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     for (const s of claimNames(mdSources(homeDir, 'agents', report), report, 'agent')) {
       let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
       const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
-      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'agents', s.outName + '.agent.md'), toCopilotAgent(src, text, report), s.file, 'home', 'copilot');
-      if (wantCodex) emit(path.join(homeDir, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(src, text, report), s.file, 'home', 'codex');
-      if (wantGemini) emit(path.join(homeDir, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(src, text, report), s.file, 'home', 'gemini');
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'agents', s.outName + '.agent.md'), toCopilotAgent(src, text, report, convOpts), s.file, 'home', 'copilot');
+      if (wantCodex) emit(path.join(homeDir, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(src, text, report, convOpts), s.file, 'home', 'codex');
+      if (wantGemini) emit(path.join(homeDir, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(src, text, report, convOpts), s.file, 'home', 'gemini');
     }
     // commands
+    const personalSkills = personalSkillNames(homeDir);
     for (const s of claimNames(mdSources(homeDir, 'commands', report), report, 'command')) {
       let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
       const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
+      // A command-skill landing on a real skill's folder renames instead of
+      // colliding (phase 4); Copilot/Gemini keep the claimed name.
+      let skillName = s.outName;
+      if (personalSkills.has(skillName.toLowerCase())) {
+        for (let i = 2; personalSkills.has(skillName.toLowerCase()); i++) skillName = sanitizeName(s.outName.slice(0, 76) + '-' + i);
+        report.degraded.push('command ' + (s.invocation || s.name) + ' → Codex skill：skill 資料夾 ' + s.outName + ' 已被同名 skill 占用，改名叫「' + skillName + '」並存');
+        (report.mappings = report.mappings || []).push({ kind: 'command', from: s.invocation || s.name, to: skillName, plugin: s.plugin || '' });
+      }
+      personalSkills.add(skillName.toLowerCase());
       // A different mark file than the skills sync's, so that sync never
       // removes a command-skill it does not know about (2026-12-11).
-      const skillDir = path.join(homeDir, '.agents', 'skills', s.outName);
-      emit(path.join(skillDir, 'SKILL.md'), toCodexCommandSkill(src, text, report), s.file);
+      const skillDir = path.join(homeDir, '.agents', 'skills', skillName);
+      emit(path.join(skillDir, 'SKILL.md'), toCodexCommandSkill(Object.assign({}, src, { outName: skillName }), text, report, convOpts), s.file);
+      { const yaml = commandYaml(parseFrontmatter(text).fields);
+        if (yaml) emit(path.join(skillDir, 'agents', 'openai.yaml'), yaml, s.file); }
       if (planned[path.join(skillDir, 'SKILL.md')]) {
         // Written only when it changes: syncing runs before every turn, and a mark
         // rewritten each time is churn the fingerprint rule exists to avoid.
@@ -2217,8 +2804,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
           if (!mark || mark.from !== s.file) fs.writeFileSync(markFile, JSON.stringify({ from: s.file, at: new Date().toISOString() }) + '\n');
         } catch (e) {}
       }
-      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(src, text, report), s.file, 'home', 'copilot');
-      if (wantGemini) emit(path.join(homeDir, '.gemini', 'commands', s.outName + '.toml'), toGeminiCommand(src, text, report), s.file, 'home', 'gemini');
+      if (wantCopilot) emit(path.join(homeDir, '.copilot', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(src, text, report, convOpts), s.file, 'home', 'copilot');
+      if (wantGemini) emit(path.join(homeDir, '.gemini', 'commands', s.outName + '.toml'), toGeminiCommand(src, text, report, convOpts), s.file, 'home', 'gemini');
     }
     // hooks + shim
     // The shim is emitted even with hooks off: a hand-written or integrated
@@ -2231,8 +2818,14 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // to rewrite transcript_path; emitted even with hooks off, like the shim.
     if (TRANSCRIPT_SOURCE) emit(transcriptFile, TRANSCRIPT_SOURCE, 'lib/transcript.js');
     else report.degraded.push('transcript 翻譯模組讀不到，讀 transcript 的 hook 會拿到該家原格式');
+    // The prompt/agent/http runner and the MCP bridge proxy beside the shim
+    // (phase 4), emitted even with hooks off for the same reason.
+    if (HANDLERS_SOURCE) emit(handlersFile, HANDLERS_SOURCE, 'lib/hookhandlers.js');
+    else report.degraded.push('prompt/agent/http hook 執行模組讀不到，這類 hook 觸發時不擋、不判斷');
+    if (MCP_PROXY_SOURCE) emit(mcpProxyFile, MCP_PROXY_SOURCE, 'lib/mcpproxy.js');
+    else report.degraded.push('MCP proxy 模組讀不到，ws／SSE／headersHelper 的 MCP 連不上');
     if (hooksOn) {
-      const hooks = convertHooks(homeDir, shimFile, report, provider);
+      const hooks = convertHooks(homeDir, shimFile, report, provider, { modelMap: o.modelMap, promptHooks: o.promptHooks });
       if (wantCodex) emit(path.join(homeDir, '.codex', 'hooks.json'),
         JSON.stringify({ description: MARK + ': generated from Claude hooks - edit the Claude originals, not this file', hooks: hooks.codex }, null, 2) + '\n', 'claude hooks', 'home', 'codex');
       if (wantCopilot) emit(path.join(homeDir, '.copilot', 'hooks', MARK + '.json'),
@@ -2253,21 +2846,28 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       for (const s of claimNames(projectMdSources(homeDir, cwd, 'agents', report), report, '專案 agent')) {
         let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
         const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
-        if (wantCopilot) emit(path.join(cwd, '.github', 'agents', s.outName + '.agent.md'), toCopilotAgent(src, text, report), s.file, 'project', 'copilot');
-        if (wantCodex) emit(path.join(cwd, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(src, text, report), s.file, 'project', 'codex');
-        if (wantGemini) emit(path.join(cwd, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(src, text, report), s.file, 'project', 'gemini');
+        if (wantCopilot) emit(path.join(cwd, '.github', 'agents', s.outName + '.agent.md'), toCopilotAgent(src, text, report, convOpts), s.file, 'project', 'copilot');
+        if (wantCodex) emit(path.join(cwd, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(src, text, report, convOpts), s.file, 'project', 'codex');
+        if (wantGemini) emit(path.join(cwd, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(src, text, report, convOpts), s.file, 'project', 'gemini');
       }
-      const projSkills = projectSkillSources(homeDir, cwd);
-      const projSkillNames = new Set(projSkills.map((x) => x.name));
+      const projSkills = claimNames(projectSkillSources(homeDir, cwd), report, '專案 skill');
+      const projSkillNames = new Set(projSkills.map((x) => x.outName.toLowerCase()));
       for (const s of claimNames(projectMdSources(homeDir, cwd, 'commands', report), report, '專案 command')) {
         let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
         const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
         if (wantCodex) {
-          if (projSkillNames.has(s.outName)) {
-            report.skipped.push('專案 command ' + s.outName + ' → Codex：專案 skill 已占用 .agents/skills/' + s.outName + '，command 版跳過（Copilot/Gemini 的 prompt/command 照轉）');
-          } else {
-            const skillDir = path.join(cwd, '.agents', 'skills', s.outName);
-            emit(path.join(skillDir, 'SKILL.md'), toCodexCommandSkill(src, text, report), s.file, 'project', 'codex');
+          {
+            let skillName = s.outName;
+            if (projSkillNames.has(skillName.toLowerCase())) {
+              for (let i = 2; projSkillNames.has(skillName.toLowerCase()); i++) skillName = sanitizeName(s.outName.slice(0, 76) + '-' + i);
+              report.degraded.push('專案 command ' + (s.invocation || s.name) + ' → Codex skill：專案 skill 已占用 .agents/skills/' + s.outName + '，改名叫「' + skillName + '」並存（Copilot/Gemini 照用原名）');
+              (report.mappings = report.mappings || []).push({ kind: '專案 command', from: s.invocation || s.name, to: skillName, plugin: s.plugin || '' });
+            }
+            projSkillNames.add(skillName.toLowerCase());
+            const skillDir = path.join(cwd, '.agents', 'skills', skillName);
+            emit(path.join(skillDir, 'SKILL.md'), toCodexCommandSkill(Object.assign({}, src, { outName: skillName }), text, report, convOpts), s.file, 'project', 'codex');
+            { const yaml = commandYaml(parseFrontmatter(text).fields);
+              if (yaml) emit(path.join(skillDir, 'agents', 'openai.yaml'), yaml, s.file, 'project', 'codex'); }
             if (planned[path.join(skillDir, 'SKILL.md')]) {
               try {
                 const markFile = path.join(skillDir, SKILL_MARK);
@@ -2277,8 +2877,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
             }
           }
         }
-        if (wantCopilot) emit(path.join(cwd, '.github', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(src, text, report), s.file, 'project', 'copilot');
-        if (wantGemini) emit(path.join(cwd, '.gemini', 'commands', s.outName + '.toml'), toGeminiCommand(src, text, report), s.file, 'project', 'gemini');
+        if (wantCopilot) emit(path.join(cwd, '.github', 'prompts', s.outName + '.prompt.md'), toCopilotPrompt(src, text, report, convOpts), s.file, 'project', 'copilot');
+        if (wantGemini) emit(path.join(cwd, '.gemini', 'commands', s.outName + '.toml'), toGeminiCommand(src, text, report, convOpts), s.file, 'project', 'gemini');
       }
       // project skills to all three (Copilot also reads .claude/skills
       // natively, but the explicit copy is the one the board can keep in
@@ -2288,33 +2888,39 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         ...(wantCopilot ? [['copilot', path.join(cwd, '.github', 'skills')]] : []),
         ...(wantGemini ? [['gemini', path.join(cwd, '.gemini', 'skills')]] : []),
       ];
-      const seenSkill = new Set();
       for (const sk of projSkills) {
-        if (seenSkill.has(sk.name)) { report.skipped.push('專案 skill ' + sk.name + '（' + (sk.plugin || '專案') + '）：同名 skill 已先到，這份跳過'); continue; }
-        seenSkill.add(sk.name);
         const { fields } = parseFrontmatter((() => { try { return fs.readFileSync(path.join(sk.dir, 'SKILL.md'), 'utf8'); } catch (e) { return ''; } })());
-        if (fields['disable-model-invocation'] !== undefined) report.degraded.push('專案 skill ' + sk.name + '：disable-model-invocation 限制不帶過去，對面可能自動觸發');
-        if (fields['allowed-tools'] !== undefined) report.degraded.push('專案 skill ' + sk.name + '：allowed-tools 限制不帶過去，工具範圍變寬');
+        const noAuto = fields['disable-model-invocation'] !== undefined && String(fields['disable-model-invocation']) !== 'false';
+        if (noAuto) {
+          if (wantCodex) (report.proxy = report.proxy || []).push('專案 skill ' + sk.outName + '：disable-model-invocation 在 Codex 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發');
+          if (wantCopilot || wantGemini) report.degraded.push('專案 skill ' + sk.outName + '：disable-model-invocation 在 Copilot／Gemini 沒有對應（物理限制），對面可能自動觸發');
+        }
+        if (fields['allowed-tools'] !== undefined) report.degraded.push('專案 skill ' + sk.outName + '：allowed-tools 限制不帶過去，工具範圍變寬');
         for (const [tag, base] of skillDests) {
-          const dst = path.join(base, sk.name);
+          const dst = path.join(base, sk.outName);
           plannedDirs[dst] = { provider: tag, cwd, from: sk.dir };
           try {
             const markFile = path.join(dst, SKILL_MARK);
             let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
             if (fs.existsSync(dst) && !mark) { report.skipped.push(dst + '：已存在且不是同步產物（手寫 skill 不覆寫），跳過'); delete plannedDirs[dst]; kept.add(dst); continue; }
             if (mark && mark.from !== sk.dir) { report.skipped.push(dst + '：是另一份 skill 的同步產物（' + mark.from + '），不覆寫，跳過'); delete plannedDirs[dst]; kept.add(dst); continue; }
-            const fp = skillDirFingerprint(sk.dir, sk.plugin ? snapshotPlugin(homeDir, sk.plugin, sk.root, report) : sk.root);
+            const fp = skillDirFingerprint(sk.dir, sk.plugin ? snapshotPlugin(homeDir, sk.plugin, sk.root, report) : sk.root)
+              + ':' + sk.outName + ':' + tag;   // a rename or the Codex yaml must recopy
             if (mark && mark.fingerprint === fp) { report.unchanged.push(dst); excludePrivate(dst); continue; }
             const tmpDir = dst + '.' + MARK + '.tmp';
             fs.rmSync(tmpDir, { recursive: true, force: true });
-            copySkillDir(sk.dir, tmpDir, sk.plugin ? snapshotPlugin(homeDir, sk.plugin, sk.root, report) : sk.root);
+            copySkillDir(sk.dir, tmpDir, sk.plugin ? snapshotPlugin(homeDir, sk.plugin, sk.root, report) : sk.root,
+              { rename: sk.outName, codexYaml: tag === 'codex' && noAuto });
             fs.writeFileSync(path.join(tmpDir, SKILL_MARK), JSON.stringify({ from: sk.dir, fingerprint: fp, at: new Date().toISOString() }) + '\n');
             if (mark) fs.rmSync(dst, { recursive: true, force: true });
             fs.mkdirSync(base, { recursive: true });
             fs.renameSync(tmpDir, dst);
             report.synced.push(dst);
             excludePrivate(dst);
-          } catch (e) { report.errors.push(dst + '：' + String((e && e.message) || e).slice(0, 120)); }
+          } catch (e) {
+            try { fs.rmSync(dst + '.' + MARK + '.tmp', { recursive: true, force: true }); } catch (x) {}
+            report.errors.push(dst + '：' + String((e && e.message) || e).slice(0, 120));
+          }
         }
       }
       // project hooks (settings.json + settings.local.json + project
@@ -2326,7 +2932,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         localHooks = !!(j && j.hooks && Object.keys(j.hooks).length);
       } catch (e) {}
       if (hooksOn) {
-        const hooks = convertHooks(homeDir, shimFile, report, provider, { cwd, scope: 'project' });
+        const hooks = convertHooks(homeDir, shimFile, report, provider, { cwd, scope: 'project', modelMap: o.modelMap, promptHooks: o.promptHooks });
         if (wantCodex) {
           const dest = path.join(cwd, '.codex', 'hooks.json');
           emit(dest, JSON.stringify({ description: MARK + ': generated from project Claude hooks - edit the Claude originals, not this file', hooks: hooks.codex }, null, 2) + '\n', 'project claude hooks', 'project', 'codex');
@@ -2354,7 +2960,16 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // Settings mapping (phase 2): after MCP, so Codex's config.toml is
     // re-read with the MCP tables in it and neither write clobbers the other.
     const settingsOwnership = syncSettings(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini },
-      report, prev.settings || {}, planned, excludePrivate, hooksOn);
+      report, prev.settings || {}, planned, excludePrivate, hooksOn, o.modelMap);
+    // Handler/MCP proxy specs whose hook/server vanished go now (they can
+    // hold secrets); only this sync's providers and scopes are swept, so
+    // another provider's or another folder's specs stay.
+    {
+      const providers = [...(wantCodex ? ['codex'] : []), ...(wantCopilot ? ['copilot'] : []), ...(wantGemini ? ['gemini'] : [])];
+      const scopes = ['personal', ...(cwd ? ['project:' + crypto.createHash('sha1').update(path.resolve(cwd)).digest('hex').slice(0, 12)] : [])];
+      sweepHandlerSpecs(homeDir, new Set([...(hooksOn ? (report._handlerSpecs || []) : []), ...referencedSpecs(homeDir, 'handlers')]), providers, scopes);
+      sweepMcpSpecs(homeDir, new Set([...(report._mcpSpecs || []), ...referencedSpecs(homeDir, 'mcp-proxy-specs')]), providers, scopes);
+    }
     if (cwd) for (const f of [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.gemini', 'settings.json'), path.join(cwd, '.gemini', '.env')]) {
       if (!sharedBefore.has(f) && fs.existsSync(f)) excludePrivate(f);
     }
@@ -2559,12 +3174,14 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       snapshots: Object.assign({},
         Object.fromEntries(Object.entries(prev.snapshots || {}).filter(([, v]) => v && v.dir && fs.existsSync(v.dir))),
         Object.fromEntries((report.snapshots || []).map((x) => [x.root, x]))),
-      skipped: report.skipped, degraded: report.degraded, errors: report.errors,
+      skipped: report.skipped, degraded: report.degraded, proxy: report.proxy || [], errors: report.errors, mappings: report.mappings || [],
     }, null, 2) + '\n');
   } catch (e) {
     report.errors.push('portability：' + String((e && e.message) || e).slice(0, 160));
   }
   delete report._snapshotMemo;
+  delete report._handlerSpecs;
+  delete report._mcpSpecs;
   return report;
 }
 
@@ -2635,6 +3252,9 @@ function removeGeneratedHooks(homeDir = os.homedir()) {
       out.removed.push(dest);
     } catch (e) { out.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
   }
+  // Handler specs can hold http headers: hooks off removes them all, so a
+  // secret does not outlive the hooks that used it (phase 4).
+  sweepHandlerSpecs(homeDir, referencedSpecs(homeDir, 'handlers'), null, null);
   if (dirty) {
     const { manifestFile } = statePaths(homeDir);
     try {
@@ -2659,11 +3279,11 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
     catch (e) { return { errors: [String((e && e.message) || e).slice(0, 120)] }; }
   };
   const a = half(() => (o.skills || require('./codex').syncSkills)(homeDir));
-  const b = half(() => syncPortability(homeDir, cwd || '', { provider: o.provider, hooks: o.hooks }));
+  const b = half(() => syncPortability(homeDir, cwd || '', { provider: o.provider, hooks: o.hooks, modelMap: o.modelMap, promptHooks: o.promptHooks }));
   const cat = (k) => (a[k] || []).concat(b[k] || []);
   return { synced: cat('synced'), unchanged: cat('unchanged'), removed: cat('removed'),
     skipped: cat('skipped'), degraded: cat('degraded'), proxy: cat('proxy'), errors: cat('errors'),
-    conflicts: cat('conflicts'),
+    conflicts: cat('conflicts'), mappings: cat('mappings'),
     snapshots: [...new Map(cat('snapshots').map((x) => [x.dir, x])).values()],
     provider: b.provider || o.provider || '', hooksOff: !!b.hooksOff,
     mcp: b.mcp || { converted: [], native: [] } };
@@ -2674,7 +3294,8 @@ module.exports = {
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp,
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, agentRestrictions, resolveRoot,
-  expandImports, envFor, localInjection, mapModel, MODEL_MAP, projectPluginRoots, projectMdSources, projectSkillSources,
+  expandImports, envFor, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
+  projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,
   settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection,
   snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,
 };

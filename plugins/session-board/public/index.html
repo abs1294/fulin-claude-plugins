@@ -6985,6 +6985,19 @@ async function drawSettings() {
         });
         l.append(cb, t); box.append(l);
       }
+      if ('portabilityPromptHooks' in prefs()) {
+        const l = el('label', 'switch'), cb = el('input'); cb.type = 'checkbox'; cb.checked = prefs().portabilityPromptHooks !== false;
+        const t = el('div'); t.append(el('b', '', 'prompt／agent 型 hooks'), el('span', '', '這類 hook 在 Claude 是請模型判斷；轉過去後每次觸發會請 Codex／Copilot／Gemini 用它自己的 CLI 判斷一次，花一小段那家的 token（判斷失敗或逾時不擋，照 Claude 規則）。關掉：這類 hook 不轉、也不在看板端代行；command／http 型不受影響。'));
+        cb.addEventListener('change', async () => {
+          cb.disabled = true;
+          let x; try { x = await api('/api/config', { portabilityPromptHooks: cb.checked }); } catch (e) { x = { ok: false, data: { error: '看板程序沒有回應' } }; }
+          cb.disabled = false;
+          if (!x.ok) { cb.checked = !cb.checked; return say((x.data && x.data.error) || '存不進去', true); }
+          features.prefs = Object.assign({}, prefs(), { portabilityPromptHooks: cb.checked });
+          say(cb.checked ? '已開啟：下次同步起，prompt／agent 型 hooks 會轉過去，每次觸發花一小段目標家的 token 判斷' : '已關閉：prompt／agent 型 hooks 之後不轉、也不代行（command／http 型照常）');
+        });
+        l.append(cb, t); box.append(l);
+      }
       // signed in: what Claude Code itself says (who, lib/whoami.js) when known, else the board's own look at the folder
       const signed = (a) => !a.duplicateBlocked && (a.who ? !!a.who.loggedIn : !!a.signedIn);   /* duplicateBlocked: sameAs, and that account is in the queue too (2026-12-15) */
       for (const a of d.accounts || []) {
@@ -7094,7 +7107,7 @@ async function drawSettings() {
     // switch/relay, not discovered after.
     {
       const lh = el('h3', '', '資產轉換清冊'); lh.style.marginTop = '16px'; lh.id = 'setAssets'; box.append(lh);
-      box.append(el('div', 'hint', '你的 skills、agents、commands、hooks、MCP、settings、輸出風格和 CLAUDE.md，逐項登記轉到 Codex／Copilot／Gemini 的狀態：綠＝冒煙驗證通過、藍＝轉了未驗、紫＝看板代行、黃＝降級、紅＝轉不過去。點一列看原因。'));
+      box.append(el('div', 'hint', '你的 skills、agents、commands、hooks、MCP、settings、輸出風格和 CLAUDE.md，逐項登記轉到 Codex／Copilot／Gemini 的狀態：綠＝冒煙驗證通過、藍＝轉了未驗、紫＝看板代行、黃＝降級、紅＝轉不過去（紅的都是物理限制：那家沒有這個事件／設定，或要重新登入，原因寫在列裡）。巢狀的 agents／commands／skills 會攤平加前綴、同名改名並存，對映寫在列裡。點一列看原因。'));
       const lbox = el('div'); box.append(lbox);
       const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
       const DOT = { verified: 'var(--green)', converted: 'var(--accent)', proxy: 'var(--blue)', degraded: 'var(--amber)', blocked: 'var(--red)' };
@@ -7132,6 +7145,49 @@ async function drawSettings() {
         }
         lbox.append(vrow);
         lbox.append(el('div', 'hint', '驗證會花一小段該家的額度（幾千 token），不按就不跑。驗的是轉換機制（測試資產真的觸發），不是逐項實跑你的每一項。'));
+        // Model mapping (phase 4): Claude tiers to each provider's model,
+        // editable here; capability and cost are not equivalent, an empty
+        // box pins nothing, an unknown Claude model is never pinned.
+        if (d.modelMap && d.modelMap.effective) {
+          const mh = el('h3', '', '模型對映'); mh.style.marginTop = '16px'; lbox.append(mh);
+          lbox.append(el('div', 'hint', 'settings／agent／command／hook 裡的 Claude 型號，轉過去用下面對映的模型（能力與費用不等價）。格子清空＝不釘、用那家的預設；認不得的 Claude 型號一律不釘。改完按「儲存對映」，下次同步生效。'));
+          const inputs = {};
+          for (const tier of d.modelMap.tiers || ['opus', 'sonnet', 'haiku', 'fable']) {
+            const row = el('div', 'pathrow');
+            const lab = el('span', '', tier + ' →'); lab.style.alignSelf = 'center'; row.append(lab);
+            inputs[tier] = {};
+            for (const p of ['codex', 'copilot', 'gemini']) {
+              const inp = el('input'); inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false;
+              inp.value = (d.modelMap.effective[p] || {})[tier] || '';
+              inp.placeholder = WORD[p] + ' 預設';
+              inp.setAttribute('aria-label', tier + ' 對映到 ' + WORD[p] + ' 的模型（清空＝不釘）');
+              inp.title = WORD[p];
+              inputs[tier][p] = inp; row.append(inp);
+            }
+            lbox.append(row);
+          }
+          const srow = el('div', 'pathrow');
+          const sb = el('button', 'btn', '儲存對映'); sb.type = 'button';
+          sb.addEventListener('click', async () => {
+            const overrides = {};
+            for (const p of ['codex', 'copilot', 'gemini']) {
+              overrides[p] = {};
+              for (const tier of Object.keys(inputs)) {
+                const v = inputs[tier][p].value.trim();
+                if (v !== ((d.modelMap.defaults[p] || {})[tier] || '')) overrides[p][tier] = v;
+              }
+              if (!Object.keys(overrides[p]).length) delete overrides[p];
+            }
+            sb.disabled = true;
+            const x = await api('/api/config', { modelMap: overrides }).catch(() => ({ ok: false, data: {} }));
+            sb.disabled = false;
+            if (!x.ok) return say((x.data && x.data.error) || '對映存不進去', true);
+            features.prefs = Object.assign({}, prefs(), { modelMap: overrides });
+            say('模型對映已儲存：下次用 Codex／Copilot／Gemini 開對話同步時生效');
+            drawLedger();
+          });
+          srow.append(sb); lbox.append(srow);
+        }
         for (const kind of Object.keys(KIND)) {
           const rows = (d.rows || []).filter((r) => r.kind === kind);
           if (!rows.length) continue;

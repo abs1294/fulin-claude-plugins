@@ -1,0 +1,337 @@
+'use strict';
+// Non-command hook handlers (phase 4, 2026-12-19): Claude's prompt / agent /
+// http hook types, run on the other providers through the board's shim.
+//
+//   prompt - the target provider's own CLI is asked headless to judge, with
+//            the hook's prompt and the event payload ($ARGUMENTS, Claude's
+//            placeholder). It costs that provider's tokens on every trigger -
+//            said in the ledger and switchable off in settings
+//            (portabilityPromptHooks). The judge runs read-only / plan /
+//            read-tools-only, and SESSION_BOARD_HOOK_JUDGE=1 stops the
+//            converted hooks from firing inside the judge run itself (the
+//            shim exits at once when it sees the flag, or a prompt hook would
+//            judge its own judging, burning quota until the timeout).
+//   agent  - same, but the judge may use read/search tools to investigate
+//            before answering, as Claude's agent hooks do. It still may not
+//            write or run shell commands: a hook verdict is not a licence to
+//            change files, and Claude's agent hooks are read-only too.
+//   http   - the shim POSTs the Claude-shaped payload to the configured URL
+//            itself and reads the answer as hook output. Headers interpolate
+//            $VAR / ${VAR} only for names in allowedEnvVars (Claude's rule);
+//            header values never appear in reports, errors or argv (the spec
+//            file the shim reads is 0600 in the portability state folder).
+//            Redirects are not followed and cloud-metadata endpoints are
+//            refused: the URL is the user's own configuration, so a private
+//            or localhost address they wrote is honoured, but a redirect
+//            must not be able to bounce the payload (and its headers) to an
+//            address nobody configured.
+//
+// Failure never blocks (Claude's own rule for hook errors): a missing CLI, a
+// timeout, a non-2xx answer, or a verdict that does not parse all come back
+// as {error} with blocked:false. Only an explicit ok:false verdict, a
+// decision:block, or a permissionDecision:deny blocks.
+//
+// This file is emitted beside the hook shim (hook-handlers.js in the
+// portability state folder) so the shim can require it inside a provider
+// process, exactly as lib/transcript.js is; lib/boardhooks.js requires it
+// directly for the board-proxied events. It must stay dependency-free and
+// must not require other board modules - in the state folder there are none.
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const HANDLER_TYPES = ['prompt', 'agent', 'http'];
+const DEFAULT_TIMEOUT = { prompt: 30, agent: 60, http: 30 };   // seconds, Claude's defaults
+const MAX_TIMEOUT = 600;
+const timeoutOf = (spec) => {
+  const t = Number(spec && spec.timeout);
+  return (Number.isFinite(t) && t > 0 ? Math.min(Math.round(t), MAX_TIMEOUT)
+    : DEFAULT_TIMEOUT[spec && spec.type] || 30);
+};
+
+// Cloud metadata endpoints: never a legitimate hook target, and the classic
+// SSRF prize. The configured host itself is the user's choice (localhost and
+// LAN hooks are real), so only these are refused outright.
+const METADATA_HOSTS = new Set(['169.254.169.254', '169.254.170.2', 'fd00:ec2::254',
+  'metadata.google.internal', 'metadata']);
+function httpUrlError(raw) {
+  let u;
+  try { u = new URL(String(raw || '')); } catch (e) { return 'url 不是合法網址'; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'url 只接受 http/https';
+  if (u.username || u.password) return 'url 裡帶帳號密碼，不轉（密鑰不進轉換產物；改用 headers + allowedEnvVars）';
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (METADATA_HOSTS.has(host)) return 'url 指向雲端 metadata 位址，拒絕（SSRF 防護）';
+  return '';
+}
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+// -> '' when the handler can cross, else why not (said in the report/ledger).
+// Never echoes a header value or a URL query: either can carry a secret.
+function handlerError(h) {
+  if (!h || typeof h !== 'object') return 'handler 不是物件';
+  if (!HANDLER_TYPES.includes(h.type)) return '';
+  if (h.type === 'http') {
+    if (!h.url || typeof h.url !== 'string') return 'http 型沒有 url';
+    const e = httpUrlError(h.url);
+    if (e) return e;
+    if (h.headers !== undefined) {
+      if (!h.headers || typeof h.headers !== 'object' || Array.isArray(h.headers)) return 'headers 不是物件';
+      for (const [k, v] of Object.entries(h.headers)) {
+        if (!HEADER_NAME_RE.test(k)) return 'header 名稱「' + k.slice(0, 40) + '」不合法';
+        if (typeof v !== 'string') return 'header ' + k + ' 的值不是文字';
+        if (/[\r\n]/.test(v)) return 'header ' + k + ' 的值含換行（header 注入），不轉';
+      }
+    }
+    if (h.allowedEnvVars !== undefined
+      && (!Array.isArray(h.allowedEnvVars) || h.allowedEnvVars.some((x) => typeof x !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(x)))) {
+      return 'allowedEnvVars 不是環境變數名陣列';
+    }
+    return '';
+  }
+  if (!h.prompt || typeof h.prompt !== 'string' || !h.prompt.trim()) return h.type + ' 型沒有 prompt';
+  return '';
+}
+// Header values with $VAR / ${VAR} interpolated for allowed names only; an
+// unlisted variable is left empty rather than sent literally or expanded -
+// expanding it would leak whatever the provider process happens to hold.
+function interpolateHeaders(headers, allowedEnvVars, env) {
+  const allowed = new Set(Array.isArray(allowedEnvVars) ? allowedEnvVars : []);
+  const out = {};
+  for (const [k, v] of Object.entries(headers || {})) {
+    out[k] = String(v).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g,
+      (m, a, b) => { const name = a || b; return allowed.has(name) ? String((env || process.env)[name] || '') : ''; });
+  }
+  return out;
+}
+
+// ---- finding and running the target CLI (the judge) ----
+// The board's adapters search PATH their own way (lib/pluginfit.js); in the
+// state folder that module is not there, so this is the same search in
+// miniature: an explicit SESSION_BOARD_<PROVIDER> override first, then PATH
+// (PATHEXT on Windows), then the usual npm-global folders.
+const BIN_ENV = { codex: 'SESSION_BOARD_CODEX', copilot: 'SESSION_BOARD_COPILOT', gemini: 'SESSION_BOARD_GEMINI' };
+const BIN_NAME = { codex: 'codex', copilot: 'copilot', gemini: 'gemini' };
+function findCli(provider, env) {
+  const e = env || process.env;
+  const wanted = e[BIN_ENV[provider]] || BIN_NAME[provider];
+  if (!wanted) return '';
+  const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch (x) { return false; } };
+  if (String(wanted).includes('/') || String(wanted).includes('\\')) return isFile(wanted) ? wanted : '';
+  const win = process.platform === 'win32';
+  const exts = win ? String(e.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [''];
+  const dirs = String(e.PATH || '').split(path.delimiter).filter(Boolean);
+  if (win && e.APPDATA) dirs.push(path.join(e.APPDATA, 'npm'));
+  if (!win) dirs.push('/opt/homebrew/bin', '/usr/local/bin');
+  for (const d of dirs) {
+    for (const ext of exts) {
+      const f = path.join(d.replace(/^"|"$/g, ''), wanted + (win && !/\.[A-Za-z]+$/.test(wanted) ? ext.toLowerCase() : ''));
+      if (isFile(f)) {
+        if (!win) { try { fs.accessSync(f, fs.constants.X_OK); } catch (x) { continue; } }
+        return f;
+      }
+    }
+  }
+  return '';
+}
+// A .cmd/.bat can only start through cmd.exe, with one verbatim quoted line
+// (lib/codex.js spawnPlan's rule, duplicated small for the state folder).
+// The judge prompt travels on stdin, never argv.
+function spawnPlan(bin, args, env) {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(String(bin || ''))) {
+    const quote = (a) => {
+      const s = String(a);
+      if (/^[A-Za-z0-9_@+=:,.\\/\\-]+$/.test(s)) return s;
+      return '"' + s.replace(/%/g, '%%').replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
+    };
+    const line = '"' + [quote(bin)].concat((args || []).map(quote)).join(' ') + '"';
+    return { file: (env && (env.ComSpec || env.COMSPEC)) || 'cmd.exe', args: ['/d', '/s', '/c', line], opts: { windowsVerbatimArguments: true } };
+  }
+  return { file: bin, args: args || [], opts: {} };
+}
+// One headless judge run's argv. Read-only everywhere: prompt hooks judge,
+// agent hooks investigate with read/search tools - neither writes.
+// Copilot's model is never pinned (the free plan auto-selects; pinning one
+// there fails the run - lib/copilot.js's standing rule), so a mapped model
+// is carried in agent/prompt files but not on this argv.
+function judgeArgs(provider, spec) {
+  const model = spec && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/.test(String(spec.model || '')) ? String(spec.model) : '';
+  if (provider === 'codex') {
+    const args = ['exec', '--json', '-s', 'read-only', '--skip-git-repo-check'];
+    if (model) args.push('-m', model);
+    args.push('-');
+    return args;
+  }
+  if (provider === 'gemini') {
+    const args = ['-p', '請依照上面輸入的內容回應。', '--output-format', 'stream-json',
+      '--approval-mode', 'plan', '--skip-trust'];
+    if (model) args.push('-m', model);
+    return args;
+  }
+  // copilot
+  return ['--output-format=json', '--no-ask-user',
+    '--allow-tool=read', '--deny-tool=write,shell,url,memory'];
+}
+// The judge's reply text out of each CLI's JSONL (defensive: plain text is
+// taken as-is, unknown event shapes are ignored, never thrown on).
+function judgeText(provider, stdout) {
+  const texts = [];
+  for (const line of String(stdout || '').split('\n')) {
+    if (!line.trim()) continue;
+    let j; try { j = JSON.parse(line); } catch (e) { continue; }
+    if (!j || typeof j !== 'object') continue;
+    if (provider === 'codex') {
+      if (j.type === 'item.completed' && j.item && j.item.type === 'agent_message' && typeof j.item.text === 'string') texts.push(j.item.text);
+    } else if (provider === 'gemini') {
+      if (j.type === 'message' && j.role === 'assistant' && typeof j.content === 'string') texts.push(j.content);
+    } else if (j.type === 'assistant.message' && j.data && typeof j.data.content === 'string') texts.push(j.data.content);
+  }
+  return texts.length ? texts.join('\n') : String(stdout || '');
+}
+// {"ok": false, "reason": "..."} anywhere in the reply; the last verdict
+// wins (an agent judge may reason first and answer last). No verdict = an
+// error, and an error never blocks.
+function parseVerdict(text) {
+  const s = String(text || '');
+  let found = null;
+  const re = /\{[^{}]*"ok"\s*:\s*(true|false)[^{}]*\}/g;
+  let m;
+  while ((m = re.exec(s))) {
+    try {
+      const j = JSON.parse(m[0]);
+      if (typeof j.ok === 'boolean') found = { ok: j.ok, reason: String(j.reason || '').slice(0, 1000) };
+    } catch (e) {}
+  }
+  return found;
+}
+function judgePrompt(spec, payload) {
+  const body = JSON.stringify(payload || {});
+  const capped = body.length > 512 * 1024 ? body.slice(0, 512 * 1024) + '…（payload 太長，已截斷）' : body;
+  const ask = String(spec.prompt || '').includes('$ARGUMENTS')
+    ? String(spec.prompt).split('$ARGUMENTS').join(capped)
+    : String(spec.prompt) + '\n\n事件資料（JSON）：' + capped;
+  const tools = spec.type === 'agent'
+    ? '你可以先用唯讀／搜尋工具查證（不要改檔案、不要跑會改變狀態的指令），查完再下判斷。'
+    : '不要使用任何工具，只依下面的要求和事件資料判斷。';
+  return '你是一個 hook 的判斷者。' + tools
+    + '最後只回覆一行 JSON：符合要求回 {"ok": true}，不符合回 {"ok": false, "reason": "原因"}，不要加別的字。\n\n'
+    + ask;
+}
+
+// ---- http: a child node does the request, so this stays synchronous for
+// the shim and the board's send path. The spec (headers included) travels
+// on the child's stdin, never argv. Redirects are manual: a 3xx is an
+// error, not a bounce to an unconfigured address with the headers attached.
+const HTTP_RUNNER = `'use strict';
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (d) => { raw += d; });
+process.stdin.on('end', async () => {
+  const done = (o) => { process.stdout.write(JSON.stringify(o)); };
+  let spec;
+  try { spec = JSON.parse(raw); } catch (e) { done({ error: 'spec 讀不懂' }); return; }
+  try {
+    const res = await fetch(spec.url, {
+      method: 'POST', redirect: 'manual',
+      headers: spec.headers, body: spec.body,
+      signal: AbortSignal.timeout(spec.timeoutMs),
+    });
+    let text = '';
+    try { text = (await res.text()).slice(0, 1024 * 1024); } catch (e) {}
+    done({ status: res.status, text });
+  } catch (e) {
+    done({ error: String((e && e.name) === 'TimeoutError' || (e && e.name) === 'AbortError' ? '逾時' : '連不上') });
+  }
+});
+`;
+function runHttp(spec, payload, o) {
+  const headers = interpolateHeaders(spec.headers, spec.allowedEnvVars, o.env);
+  if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
+  const timeoutMs = timeoutOf(spec) * 1000;
+  let run;
+  try {
+    run = spawnSync(process.execPath, ['-e', HTTP_RUNNER], {
+      input: JSON.stringify({ url: spec.url, headers, body: JSON.stringify(payload || {}), timeoutMs }),
+      encoding: 'utf8', timeout: timeoutMs + 5000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
+    });
+  } catch (e) { return { error: 'http hook 跑不起來' }; }
+  if (run.error && run.error.code === 'ETIMEDOUT') return { error: 'http hook 逾時（' + timeoutOf(spec) + ' 秒），這次不擋' };
+  let answer = null;
+  try { answer = JSON.parse(String(run.stdout || '')); } catch (e) {}
+  if (!answer) return { error: 'http hook 沒有回應，這次不擋' };
+  if (answer.error) return { error: 'http hook ' + answer.error + '，這次不擋' };
+  if (answer.status >= 300 && answer.status < 400) return { error: 'http hook 回了轉址（' + answer.status + '），不跟轉址，這次不擋' };
+  if (answer.status < 200 || answer.status >= 300) return { error: 'http hook 回了 ' + answer.status + '，這次不擋' };
+  return hookOutput(String(answer.text || ''));
+}
+// A hook answer in Claude's shape (http responses, and the verdict shape
+// prompt/agent judges are asked for) -> the board's answer shape.
+function hookOutput(text) {
+  const out = { blocked: false, reason: '', contexts: [], systemMessages: [], error: '' };
+  const t = String(text || '').trim();
+  if (!t) return out;
+  let j = null;
+  try { j = JSON.parse(t); } catch (e) { try { j = JSON.parse(t.split('\n').filter(Boolean).pop()); } catch (e2) {} }
+  if (!j || typeof j !== 'object') return out;   // plain text from an http hook is not context in Claude
+  if (j.ok === false) { out.blocked = true; out.reason = String(j.reason || 'hook 擋下了').slice(0, 1000); return out; }
+  const hso = j.hookSpecificOutput && typeof j.hookSpecificOutput === 'object' ? j.hookSpecificOutput : {};
+  const decision = hso.permissionDecision || j.permissionDecision;
+  if (j.decision === 'block' || decision === 'deny') {
+    out.blocked = true;
+    out.reason = String(hso.permissionDecisionReason || j.permissionDecisionReason || j.reason || 'hook 擋下了').slice(0, 1000);
+  }
+  const ctx = hso.additionalContext || j.additionalContext;
+  if (ctx) out.contexts.push(String(ctx));
+  if (j.systemMessage) out.systemMessages.push(String(j.systemMessage));
+  if (j.continue === false && j.stopReason) out.systemMessages.push(String(j.stopReason));
+  return out;
+}
+
+function runJudge(spec, payload, o) {
+  const provider = o.provider || '';
+  const bin = o.bin || findCli(provider, o.env);
+  const word = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[provider] || provider;
+  if (!bin) return { error: spec.type + ' hook 要請 ' + word + ' 判斷，但找不到 ' + word + ' CLI，這次不擋' };
+  const plan = spawnPlan(bin, judgeArgs(provider, spec), o.env);
+  const env = Object.assign({}, o.env || process.env, {
+    SESSION_BOARD_HOOK_JUDGE: '1',   // converted hooks must not fire inside the judge run
+    SESSION_BOARD_HOOK_PROVIDER: provider,
+    CLAUDE_PROJECT_DIR: (o.env && o.env.CLAUDE_PROJECT_DIR) || (payload && payload.cwd) || '',
+  });
+  if (spec.root && !env.CLAUDE_PLUGIN_ROOT) env.CLAUDE_PLUGIN_ROOT = spec.root;
+  let run;
+  try {
+    run = spawnSync(plan.file, plan.args, Object.assign({}, plan.opts, {
+      input: judgePrompt(spec, payload), encoding: 'utf8', env,
+      cwd: o.cwd && fs.existsSync(o.cwd) ? o.cwd : process.cwd(),
+      timeout: timeoutOf(spec) * 1000, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+    }));
+  } catch (e) { return { error: spec.type + ' hook 的判斷跑不起來，這次不擋' }; }
+  if (run.error && run.error.code === 'ETIMEDOUT') {
+    return { error: spec.type + ' hook 判斷逾時（' + timeoutOf(spec) + ' 秒），這次不擋' };
+  }
+  const verdict = parseVerdict(judgeText(provider, run.stdout));
+  if (!verdict) return { error: spec.type + ' hook 沒有回出可讀的判斷（ok/reason），這次不擋' };
+  return verdict.ok
+    ? { blocked: false, reason: '', contexts: [], systemMessages: [], error: '' }
+    : { blocked: true, reason: verdict.reason || 'hook 判斷不通過', contexts: [], systemMessages: [], error: '' };
+}
+
+// Run one non-command handler. -> {blocked, reason, contexts,
+// systemMessages, error}; error is a non-blocking failure, said by the
+// caller, never a block by itself.
+function runHandlerSync(spec, payload, o = {}) {
+  const base = { blocked: false, reason: '', contexts: [], systemMessages: [], error: '' };
+  if (!spec || !HANDLER_TYPES.includes(spec.type)) return Object.assign(base, { error: 'handler 型態不認得，這次不擋' });
+  const bad = handlerError(spec);
+  if (bad) return Object.assign(base, { error: bad + '，這次不擋' });
+  try {
+    const r = spec.type === 'http' ? runHttp(spec, payload, o) : runJudge(spec, payload, o);
+    return Object.assign(base, r);
+  } catch (e) {
+    return Object.assign(base, { error: spec.type + ' hook 失敗，這次不擋' });
+  }
+}
+
+module.exports = {
+  HANDLER_TYPES, timeoutOf, handlerError, httpUrlError, interpolateHeaders,
+  findCli, judgeArgs, judgeText, parseVerdict, judgePrompt, hookOutput, runHandlerSync,
+};

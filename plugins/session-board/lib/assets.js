@@ -1,5 +1,14 @@
 'use strict';
 // Asset ledger + conversion smoke verification, phase 0 (2026-12-18).
+// Phase 4 (2026-12-19): prompt/agent/http hooks are proxy rows (target CLI
+// judges / shim POSTs, token cost and the off switch said), nested
+// agents/commands/skills are flattened rows with their name mapping, model
+// tiers map per provider (capability not equivalent), MCP ws/SSE/
+// headersHelper/plugin/local cross through the proxy or their scope's
+// destination. A red row is a physical limit and says which: Gemini
+// SubagentStart/Stop/PermissionRequest, OAuth re-login, statusLine,
+// disable-model-invocation outside Codex, settings keys with no
+// counterpart, a hand-written destination, a disabled/other-project plugin.
 // Phase 3 (2026-12-19): transcript-reading hooks are proxy rows (the shim
 // rewrites transcript_path to a Claude-shaped copy; write-back is not
 // supported), plugin scripts snapshot state is on the plugin/skill/hook
@@ -21,6 +30,7 @@ const os = require('os');
 const crypto = require('crypto');
 const P = require('./portability');
 const BoardHooks = require('./boardhooks');
+const HookHandlers = require('./hookhandlers');
 
 const PROVIDERS = ['codex', 'copilot', 'gemini'];
 const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
@@ -80,6 +90,21 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   const active = activeRoots(plugins);
   const activeIds = new Set(active.map((p) => p.id + '|' + p.root));
   const claudeDir = path.join(homeDir, '.claude');
+  const modelMap = o.modelMap || {};
+  const promptHooksOn = o.promptHooks !== false;
+  // One model field on one row, per provider: mapped is degraded (capability
+  // and cost are not equivalent), unknown/cleared pins nothing and says so.
+  const modelRow = (row, model, kindLabel) => {
+    if (!model) return;
+    for (const prov of PROVIDERS) {
+      const tier = P.modelTier(model);
+      if (tier === '') continue;
+      if (tier === null) { degrade(row, 'model「' + model + '」不是認得的 Claude 型號（opus/sonnet/haiku/fable），不釘過去（用 ' + WORD[prov] + ' 的預設）', [prov]); continue; }
+      const mapped = P.mapModel(model, prov, modelMap);
+      if (!mapped) degrade(row, 'model「' + model + '」的對映在設定裡被清空，不釘過去（用 ' + WORD[prov] + ' 的預設）', [prov]);
+      else degrade(row, 'model「' + model + '」對映成 ' + WORD[prov] + ' 的 ' + mapped + '（能力與費用不等價，可在設定改對映）', [prov]);
+    }
+  };
 
   // plugins themselves: no plugin unit crosses, only the parts inside
   const normPath = (x) => path.resolve(String(x || '')).replace(/[\\/]+$/, '').toLowerCase();
@@ -87,9 +112,9 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     const row = makeRow('plugin', p.plugin, p.root, p.scope === 'user' ? '個人' : '專案');
     const thisProject = cwd && (p.scope === 'project' || p.scope === 'local') && p.projectPath && normPath(p.projectPath) === normPath(cwd);
     if (p.disabled) block(row, '這個 plugin 在 Claude 是關閉的，不轉（轉過去反而會跑）');
-    else if (thisProject) degrade(row, '專案 plugin 本身沒有對應單位，只有裡面的 skills／agents／commands／hooks 被拆出來轉到這個專案的目的地；它宣告的 MCP 還不轉');
+    else if (thisProject) degrade(row, '專案 plugin 本身沒有對應單位（物理限制），只有裡面的 skills／agents／commands／hooks／MCP 被拆出來轉到這個專案的目的地');
     else if (!activeIds.has(p.id + '|' + p.root)) block(row, p.scope === 'user' ? '不是目前用的版本，不轉' : '裝在別的專案（' + (p.projectPath || '未登記路徑') + '），不在這個資料夾轉');
-    else degrade(row, 'plugin 本身沒有對應單位，只有裡面的 skills／agents／commands／hooks／MCP 被拆出來轉');
+    else degrade(row, 'plugin 本身沒有對應單位（物理限制），只有裡面的 skills／agents／commands／hooks／MCP 被拆出來轉');
     if (!p.disabled && (thisProject || activeIds.has(p.id + '|' + p.root))) {
       const snap = P.snapshotInfo(homeDir, p.plugin, p.root);
       if (snap && snap.overCap) degrade(row, '整個 plugin 超過 scripts 快照上限（' + Math.round(snap.bytes / 1024 / 1024) + ' MB／' + snap.files + ' 個檔），不快照、引用原地檔案，來源刪掉或改名後轉過去的 hook／skill 就會失效');
@@ -100,86 +125,117 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   }
   const projectPlugins = cwd ? P.projectPluginRoots(homeDir, cwd) : [];
 
-  // skills: personal + active plugins + project
-  const skillSeen = new Map();
-  const addSkill = (name, dir, scope, plugin) => {
-    const row = makeRow('skill', name, dir, scope);
-    if (!NAME_RE.test(name)) block(row, '名稱有轉換不接受的字元');
-    else if (!isDir(dir)) block(row, '是連結資料夾，同步不跟連結');
-    else if (!isFile(path.join(dir, 'SKILL.md'))) block(row, '資料夾裡沒有 SKILL.md');
-    else if (scope !== '專案' && skillSeen.has(name)) block(row, '同名 skill 已有「' + skillSeen.get(name) + '」先到，這份跳過');
-    else {
-      if (scope !== '專案') skillSeen.set(name, scope + (plugin ? ' ' + plugin : ''));
-      if (plugin) note(row, '引用 plugin scripts 時指向看板快照副本，來源 plugin 刪掉或改名照跑');
-      const { fields } = P.parseFrontmatter(readText(path.join(dir, 'SKILL.md')));
-      if (fields['disable-model-invocation'] !== undefined) degrade(row, 'disable-model-invocation 限制不帶過去，對面可能自動觸發');
+  // skills: personal + active plugins + project, nested flattened (phase 4)
+  const skillGroup = (sources, scope) => {
+    const report = { skipped: [], degraded: [], mappings: [] };
+    const claimed = P.claimNames(sources, report, 'skill');
+    for (const sk of claimed) {
+      const row = makeRow('skill', sk.invocation || sk.name, sk.dir, scope);
+      if (sk.renamed) degrade(row, '轉過去叫「' + sk.outName + '」' + ((sk.folders || []).length ? '（巢狀攤平：資料夾變前綴）' : '（同名衝突改名，兩份並存）'));
+      if (sk.plugin) note(row, '引用 plugin scripts 時指向看板快照副本，來源 plugin 刪掉或改名照跑');
+      const { fields } = P.parseFrontmatter(readText(path.join(sk.dir, 'SKILL.md')));
+      if (fields['disable-model-invocation'] !== undefined && String(fields['disable-model-invocation']) !== 'false') {
+        proxy(row, 'disable-model-invocation 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發', ['codex']);
+        degrade(row, 'disable-model-invocation 在這家沒有對應（物理限制），可能自動觸發', ['copilot', 'gemini']);
+      }
       if (fields['allowed-tools'] !== undefined) degrade(row, 'allowed-tools 限制不帶過去，工具範圍變寬');
       if (scope === '專案') {
         note(row, '同步到專案 .agents/skills', ['codex']);
         note(row, '同步到專案 .github/skills（Copilot 本來也自己讀 .claude/skills）', ['copilot']);
         note(row, '同步到專案 .gemini/skills', ['gemini']);
-        const dests = { codex: path.join(cwd, '.agents', 'skills', name), copilot: path.join(cwd, '.github', 'skills', name), gemini: path.join(cwd, '.gemini', 'skills', name) };
+        const dests = { codex: path.join(cwd, '.agents', 'skills', sk.outName), copilot: path.join(cwd, '.github', 'skills', sk.outName), gemini: path.join(cwd, '.gemini', 'skills', sk.outName) };
         for (const prov of PROVIDERS) {
           const dst = dests[prov];
           if (fs.existsSync(dst) && !fs.existsSync(path.join(dst, '.session-board-portability.json'))) block(row, '目的地已有手寫的同名 skill，不覆寫', [prov]);
         }
       } else {
-        const dst = path.join(homeDir, '.agents', 'skills', name);
+        const dst = path.join(homeDir, '.agents', 'skills', sk.outName);
         if (fs.existsSync(dst) && !fs.existsSync(path.join(dst, '.session-board-sync.json'))
           && !fs.existsSync(path.join(dst, '.session-board-portability.json'))) block(row, '目的地已有手寫的同名 skill，不覆寫');
       }
+      rows.push(row);
     }
-    rows.push(row);
+    // Entries the claim could not name at all still get a row.
+    for (const src of sources) {
+      if (!claimed.some((x) => x.dir === src.dir)) {
+        const row = makeRow('skill', src.invocation || src.name, src.dir, scope);
+        block(row, '名稱整理後是空的，轉不過去');
+        rows.push(row);
+      }
+    }
   };
-  for (const n of ls(path.join(claudeDir, 'skills'))) addSkill(n, path.join(claudeDir, 'skills', n), '個人', '');
-  for (const p of active) for (const n of ls(path.join(p.root, 'skills'))) addSkill(n, path.join(p.root, 'skills', n), '個人', p.plugin);
-  if (cwd) {
-    for (const n of ls(path.join(cwd, '.claude', 'skills'))) addSkill(n, path.join(cwd, '.claude', 'skills', n), '專案', '');
-    for (const p of projectPlugins) for (const n of ls(path.join(p.root, 'skills'))) addSkill(n, path.join(p.root, 'skills', n), '專案', p.plugin);
+  {
+    const personal = [];
+    P.scanSkills(path.join(claudeDir, 'skills'), claudeDir, '', [], personal, 0);
+    for (const p of active) P.scanSkills(path.join(p.root, 'skills'), p.root, p.plugin, [], personal, 0);
+    skillGroup(personal, '個人');
+    // Top-level entries that are not skills at all (a link, a folder with no
+    // SKILL.md anywhere under it) are rows too, not silence.
+    const straySkills = (dir, scope) => {
+      for (const n of ls(dir)) {
+        const d = path.join(dir, n);
+        if (!isDir(d)) {
+          const row = makeRow('skill', n, d, scope);
+          block(row, '是連結或檔案，不是 skill 資料夾，同步不跟連結');
+          rows.push(row);
+        }
+      }
+    };
+    straySkills(path.join(claudeDir, 'skills'), '個人');
+    if (cwd) {
+      const project = [];
+      P.scanSkills(path.join(cwd, '.claude', 'skills'), path.join(cwd, '.claude'), '', [], project, 0);
+      for (const p of projectPlugins) P.scanSkills(path.join(p.root, 'skills'), p.root, p.plugin, [], project, 0);
+      skillGroup(project, '專案');
+      straySkills(path.join(cwd, '.claude', 'skills'), '專案');
+    }
   }
 
-  // agents / commands: personal + active plugins + project, nested included
+  // agents / commands: personal + active plugins + project, nested
+  // flattened with the name mapping on the row (phase 4)
   for (const kind of ['agents', 'commands']) {
     const label = kind === 'agents' ? 'agent' : 'command';
-    const seen = new Map();
-    const scan = (dir, scope, plugin, nested) => {
-      for (const n of ls(dir)) {
-        const f = path.join(dir, n);
-        if (isDir(f)) { scan(f, scope, plugin, true); continue; }
-        if (!n.endsWith('.md') || !isFile(f)) continue;
-        const name = n.slice(0, -3);
-        const row = makeRow(label, name, f, scope);
-        if (nested) block(row, '巢狀的 ' + kind + ' 還不轉（第 4 期攤平）');
-        else if (!NAME_RE.test(name)) block(row, '名稱有轉換不接受的字元');
-        else {
-          const outName = seen.has(name) && plugin ? plugin + '-' + name : name;
-          if (seen.has(outName)) block(row, '名稱衝突（' + outName + ' 已被占用），跳過');
-          else {
-            seen.set(outName, f);
-            const { fields, body } = P.parseFrontmatter(readText(f));
-            if (plugin && body.includes('CLAUDE_PLUGIN_ROOT')) note(row, '內文引用的 plugin scripts 改指向看板快照副本，來源刪掉或改名照跑');
-            if (label === 'agent') {
-              if (fields.model) degrade(row, 'model「' + fields.model + '」是 Claude 型號名，不帶過去');
-              if (fields.tools || fields['allowed-tools']) proxy(row, 'tools 限制由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）');
-              if (fields.disallowedTools || fields['disallowed-tools']) proxy(row, 'disallowedTools 由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）');
-              if (fields.permissionMode) degrade(row, 'permissionMode 不帶過去');
-              if (fields.skills) degrade(row, '預載 skills 改成內文一句提醒，靠它自己載入');
-            } else {
-              if (fields['allowed-tools']) degrade(row, 'allowed-tools 不帶過去');
-              if (fields.model || fields.context || fields.agent) degrade(row, 'model／context／agent 欄位不帶過去');
-              if (/!`/.test(body)) degrade(row, '裡面的 !`指令` 在 Gemini 不會先跑', ['gemini']);
-            }
+    const group = (sources, scope) => {
+      const report = { skipped: [], degraded: [], mappings: [] };
+      const claimed = P.claimNames(sources, report, label);
+      for (const src of claimed) {
+        const row = makeRow(label, src.invocation || src.name, src.file, scope);
+        if (src.renamed) degrade(row, '轉過去叫「' + src.outName + '」' + ((src.folders || []).length ? '（巢狀攤平：資料夾變前綴）' : '（同名衝突改名，兩份並存）'));
+        const { fields, body } = P.parseFrontmatter(readText(src.file));
+        if (src.plugin && body.includes('CLAUDE_PLUGIN_ROOT')) note(row, '內文引用的 plugin scripts 改指向看板快照副本，來源刪掉或改名照跑');
+        if (label === 'agent') {
+          modelRow(row, fields.model, 'agent');
+          if (fields.tools || fields['allowed-tools']) proxy(row, 'tools 限制由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）');
+          if (fields.disallowedTools || fields['disallowed-tools']) proxy(row, 'disallowedTools 由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）');
+          if (fields.permissionMode) degrade(row, 'permissionMode「' + fields.permissionMode + '」不帶過去（用該家的預設權限）');
+          if (fields.skills) degrade(row, '預載 skills 改成內文一句提醒，靠它自己載入');
+        } else {
+          modelRow(row, fields.model, 'command');
+          if (fields.model) {
+            degrade(row, 'Codex 的 skill 沒有 model 欄位，對映的模型釘不上去（用 Codex 的預設）', ['codex']);
+            degrade(row, 'Gemini 的 command 沒有 model 欄位，對映的模型釘不上去（用 Gemini 的預設）', ['gemini']);
           }
+          if (fields['allowed-tools']) degrade(row, 'allowed-tools 不帶過去，工具範圍變寬');
+          if (fields.context) degrade(row, 'context「' + fields.context + '」沒有對應，轉過去在主對話跑（內文有提醒）');
+          if (fields.agent) degrade(row, 'agent「' + fields.agent + '」沒有對應，轉過去在主對話跑（內文有提醒要先派那個 agent）');
+          if (fields['disable-model-invocation'] !== undefined && String(fields['disable-model-invocation']) !== 'false') {
+            proxy(row, 'disable-model-invocation 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發', ['codex']);
+            degrade(row, 'disable-model-invocation 在這家沒有對應（物理限制），可能自動觸發', ['copilot', 'gemini']);
+          }
+          if (/!`/.test(body)) degrade(row, '裡面的 !`指令` 在 Gemini 不會先跑', ['gemini']);
         }
         rows.push(row);
       }
+      for (const src of sources) {
+        if (!claimed.some((x) => x.file === src.file)) {
+          const row = makeRow(label, src.invocation || src.name, src.file, scope);
+          block(row, '名稱整理後是空的，轉不過去');
+          rows.push(row);
+        }
+      }
     };
-    scan(path.join(claudeDir, kind), '個人', '', false);
-    for (const p of active) scan(path.join(p.root, kind), '個人', p.plugin, false);
-    if (cwd) {
-      scan(path.join(cwd, '.claude', kind), '專案', '', false);
-      for (const p of projectPlugins) scan(path.join(p.root, kind), '專案', p.plugin, false);
-    }
+    group(P.mdSources(homeDir, kind, null), '個人');
+    if (cwd) group(P.projectMdSources(homeDir, cwd, kind, null), '專案');
   }
 
   // hooks: personal settings + active plugins + project settings
@@ -192,20 +248,41 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
           const row = makeRow('hook', event + (matcher ? '（' + matcher + '）' : ''), source, scope);
           row.name = label + ' ' + row.name;
           const map = P.HOOK_EVENTS[event];
-          if (!map) { block(row, '事件 ' + event + ' 三家都沒有對應'); rows.push(row); continue; }
-          if (!h || h.type !== 'command' || !h.command) { block(row, 'handler 型態「' + ((h && h.type) || '?') + '」不是 command，不轉'); rows.push(row); continue; }
+          if (!map) { block(row, '事件 ' + event + ' 三家都沒有對應事件（物理限制），看板也代行不了'); rows.push(row); continue; }
+          const type = (h && h.type) || 'command';
+          if (type === 'command' && !(h && h.command)) { block(row, 'command 型沒有 command，轉不過去'); rows.push(row); continue; }
+          if (!['command', 'prompt', 'agent', 'http'].includes(type)) { block(row, 'handler 型態「' + type + '」不認得，轉不過去'); rows.push(row); continue; }
+          if (type !== 'command') {
+            const bad = HookHandlers.handlerError(h);
+            if (bad) { block(row, bad + '，轉不過去'); rows.push(row); continue; }
+          }
           if (event === 'PostToolUseFailure') proxy(row, '三家都沒有這個事件，看板看到工具失敗時在看板端代行觸發，注入併進下一則訊息（只涵蓋看板開的對話）');
           else for (const p of PROVIDERS) if (!map[p]) {
             if (event === 'Notification' && p === 'codex') proxy(row, 'Codex 沒有 Notification 事件，一輪結束或出錯時看板在看板端代行觸發（只涵蓋看板開的對話）', [p]);
-            else block(row, WORD[p] + ' 沒有 ' + event + ' 對應事件', [p]);
+            else block(row, WORD[p] + ' 沒有 ' + event + ' 對應事件（物理限制：該家沒有這個事件，看板也看不到它發生）', [p]);
           }
           if (event === 'UserPromptSubmit') proxy(row, 'Copilot 原生只觀察，看板送出前在看板端代行：阻擋就不送、注入併進 prompt（所有送出入口都走看板）', ['copilot']);
-          let readsT = /transcript/.test(String(h.command));
-          if (!readsT) {
-            // static scan like portability's: script file mentioning transcript
+          if (type === 'prompt' || type === 'agent') {
+            if (!promptHooksOn) degrade(row, type + ' 型 hook 要請目標 CLI 判斷、會花它的 token，設定裡「prompt／agent 型 hooks」目前是關的，這條不轉');
+            else {
+              proxy(row, type + ' 型 hook 由 shim 請目標 CLI headless 判斷（' + (type === 'agent' ? '可唯讀查證、不能改檔' : '不使用工具')
+                + '），每次觸發花一小段該家的 token；判斷失敗或逾時不擋（照 Claude 規則）。不想花這個 token，到設定 →「帳號」關「prompt／agent 型 hooks」');
+              if (h.model) {
+                modelRow(row, h.model, 'hook');
+                degrade(row, 'Copilot 判斷時不釘 model（免費版自動選，釘了會跑不起來），用它自己選的', ['copilot']);
+              }
+            }
+          }
+          if (type === 'http') proxy(row, 'http 型 hook 由 shim 直接 POST 到你設定的網址（headers 只插值 allowedEnvVars 列的變數、不跟轉址、metadata 位址拒絕、密鑰不進清冊）；連不上或回非 2xx 不擋（照 Claude 規則）');
+          if (h.async || h.asyncRewake) degrade(row, 'async hook 轉過去在背景跑、輸出不能擋也不能注入' + (h.asyncRewake ? '；asyncRewake 的喚醒對面沒有對應，不會喚醒' : ''));
+          if (h.if) note(row, 'if 條件（' + h.if + '）由 shim 對照工具名與指令判斷，範圍看不到時照跑不跳過');
+          if (h.once) note(row, 'once：同一 session 只跑一次，看板記在 portability 目錄');
+          if (h.statusMessage) degrade(row, 'statusMessage（執行中顯示的字）對面沒有對應，不顯示');
+          let readsT = type === 'command' && /transcript/.test(String(h.command));
+          if (type === 'command' && !readsT) {
             const files = String(h.command).match(/"([^"]+\.(?:js|sh|py))"|'([^']+\.(?:js|sh|py))'|(\S+\.(?:js|sh|py))/g) || [];
             for (const raw of files) {
-              const f = raw.replace(/^[\"']|[\"']$/g, '').split('${CLAUDE_PLUGIN_ROOT}').join(path.dirname(path.dirname(source)));
+              const f = raw.replace(/^["']|["']$/g, '').split('${CLAUDE_PLUGIN_ROOT}').join(path.dirname(path.dirname(source)));
               try { if (fs.statSync(f).size <= 512 * 1024 && /transcript/.test(readText(f))) { readsT = true; break; } } catch (e) {}
             }
           }
@@ -235,16 +312,45 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
   }
 
-  // MCP: user / project / local / plugin, judged by the real converter (dry)
-  const mcpRow = (name, entry, source, scope) => {
+  // MCP: user / project / local / plugin, judged by the real converter
+  // (dry: the ledger never writes a proxy spec)
+  const mcpRow = (name, entry, source, scope, plugin) => {
     const row = makeRow('mcp', name, source, scope);
-    if (scope === '本機專案' || scope === 'plugin') { block(row, scope === 'plugin' ? 'plugin 宣告的 MCP 還不轉' : '本機專案 scope 不轉（寫進專案檔可能被 commit）'); rows.push(row); return; }
     for (const p of PROVIDERS) {
-      const report = { skipped: [], degraded: [] };
-      const converted = P.convertMcp(name, entry, p, scope, report);
-      if (!converted && !(scope === '專案' && p === 'copilot')) block(row, report.skipped.join('；') || '轉不過去', [p]);
+      if (scope === '本機專案' && p === 'copilot') {
+        block(row, '本機私人的設定不寫進共用的 .mcp.json，專案層也沒有別的 Copilot MCP 檔（範圍限制），轉不過去', [p]);
+        continue;
+      }
+      if (scope === '專案 plugin' && p === 'copilot') {
+        block(row, '專案層沒有看板能寫的 Copilot MCP 檔（寫個人層會放大範圍），轉不過去', [p]);
+        continue;
+      }
+      if (scope === '專案' && p === 'copilot') {
+        const t = String((entry && entry.type) || '').toLowerCase();
+        if (t === 'ws' || t === 'websocket' || (entry && entry.headersHelper)) {
+          block(row, 'Copilot 自己讀 .mcp.json，但 ' + (t === 'ws' || t === 'websocket' ? 'ws' : 'headersHelper')
+            + ' 它用不了，專案層又沒有看板能寫的 Copilot MCP 檔（寫個人層會放大範圍），轉不過去', [p]);
+          continue;
+        }
+        note(row, 'Copilot 自己讀專案 .mcp.json，資料夾要先信任', [p]);
+      }
+      if (scope === '本機專案' && cwd) {
+        const dest = p === 'codex' ? path.join(cwd, '.codex', 'config.toml') : path.join(cwd, '.gemini', 'settings.json');
+        if (P.gitTracked(P.gitInfo(cwd), dest)) {
+          block(row, '目的地 ' + dest + ' 已被 git 追蹤，本機私人的設定不寫進去（會被 commit），轉不過去', [p]);
+          continue;
+        }
+        note(row, '本機專案 scope 寫進 git 排除的專案目的地，不會被 commit', [p]);
+      }
+      const report = { skipped: [], degraded: [], proxy: [] };
+      const converted = P.convertMcp(name, entry, p, scope, report,
+        { homeDir, dry: true, pluginRoot: plugin ? plugin.root : '', pluginName: plugin ? plugin.plugin : '' });
+      if (!converted) block(row, report.skipped.map((x) => x.replace(/^MCP [^：]*：/, '')).join('；') || '轉不過去', [p]);
+      for (const d of report.proxy) proxy(row, d.replace(/^MCP [^：]*：/, ''), [p]);
       for (const d of report.degraded) degrade(row, d.replace(/^MCP [^：]*：/, ''), [p]);
-      if (scope === '專案' && p === 'copilot') note(row, 'Copilot 自己讀專案 .mcp.json，資料夾要先信任', [p]);
+      if (entry && entry.oauth && converted) {
+        block(row, 'OAuth 登入是物理限制：看板不讀也不轉交 Claude 的憑證，要在 ' + WORD[p] + ' 重新登入授權，登入後才連得上', [p]);
+      }
     }
     rows.push(row);
   };
@@ -260,12 +366,17 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     const proj = readJson(path.join(cwd, '.mcp.json'));
     if (proj.obj) for (const [n, e] of Object.entries(proj.obj.mcpServers || {})) mcpRow(n, e, path.join(cwd, '.mcp.json'), '專案');
   }
-  for (const p of active) {
+  const pluginMcp = (p, scope) => {
     const j = readJson(path.join(p.root, '.mcp.json'));
-    if (j.obj) for (const [n, e] of Object.entries(j.obj.mcpServers || {})) mcpRow(n, e, path.join(p.root, '.mcp.json'), 'plugin');
+    if (j.obj && j.obj.mcpServers && Object.keys(j.obj.mcpServers).length) {
+      for (const [n, e] of Object.entries(j.obj.mcpServers)) mcpRow(n, e, path.join(p.root, '.mcp.json'), scope, p);
+      return;
+    }
     const pj = readJson(path.join(p.root, '.claude-plugin', 'plugin.json'));
-    if (pj.obj && pj.obj.mcpServers) for (const [n, e] of Object.entries(pj.obj.mcpServers)) mcpRow(n, e, path.join(p.root, '.claude-plugin', 'plugin.json'), 'plugin');
-  }
+    if (pj.obj && pj.obj.mcpServers) for (const [n, e] of Object.entries(pj.obj.mcpServers)) mcpRow(n, e, path.join(p.root, '.claude-plugin', 'plugin.json'), scope, p);
+  };
+  for (const p of active) pluginMcp(p, 'plugin');
+  for (const p of projectPlugins) pluginMcp(p, '專案 plugin');
 
   // settings keys (personal + project + local): mapped conservatively
   // (phase 2) - env by board injection + safe files, deny/ask by guard hook,
@@ -310,18 +421,21 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         for (const k of Object.keys(perm)) if (!['allow', 'deny', 'ask', 'defaultMode'].includes(k)) degrade(row, 'permissions.' + k + ' 沒有對應，不帶過去');
         if (!Object.keys(perm).length) note(row, 'permissions 是空的');
       } else if (key === 'model') {
+        modelRow(row, String(v), 'settings');
         for (const prov of PROVIDERS) {
-          const mapped = P.mapModel(v, prov);
-          if (mapped) note(row, 'model 對映成 ' + mapped, [prov]);
-          else degrade(row, 'model「' + String(v) + '」是 Claude 型號名，不帶過去（用該家的預設；型號對映表是第 4 期）', [prov]);
+          const mapped = P.mapModel(v, prov, modelMap);
+          if (!mapped) continue;
+          if (prov === 'codex') note(row, '寫進 config.toml 的 model（手寫的 model 不覆寫）', [prov]);
+          else if (prov === 'gemini') note(row, '寫進 .gemini/.env 的 GEMINI_MODEL（0600，手寫的同名變數不覆寫）', [prov]);
+          else degrade(row, 'Copilot 沒有 model 設定檔、看板也不釘 --model（免費版自動選），對映只用在 agent／prompt 檔', [prov]);
         }
       } else if (key === 'outputStyle') {
         const sec = P.styleSection(homeDir, cwd, scope === '個人' ? 'personal' : 'project', null);
         if (sec) note(row, '選用的 output style 內容併進說明檔一段（標明來源）');
         else degrade(row, 'outputStyle「' + String(v) + '」是內建風格或找不到檔案，沒有內容併進說明檔');
-      } else if (key === 'enabledPlugins') degrade(row, '對面沒有 plugin 單位，啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
-      else if (key === 'statusLine') block(row, 'statusLine 在對面沒有對應的狀態列設定，不帶過去');
-      else block(row, 'settings 的 ' + key + ' 沒有對應，不帶過去');
+      } else if (key === 'enabledPlugins') degrade(row, '對面沒有 plugin 單位（物理限制），啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
+      else if (key === 'statusLine') block(row, 'statusLine 在對面沒有對應的狀態列設定（物理限制），不帶過去');
+      else block(row, 'settings 的 ' + key + ' 在對面沒有對應設定（物理限制），不帶過去');
       rows.push(row);
     }
   };
@@ -450,7 +564,18 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     summary[p] = { verified: 0, converted: 0, proxy: 0, degraded: 0, blocked: 0 };
     for (const row of rows) summary[p][row.providers[p].status]++;
   }
-  return { at: new Date().toISOString(), cwd: cwd || '', total: rows.length, rows, summary, verify };
+  const effectiveModelMap = {};
+  for (const prov of PROVIDERS) {
+    effectiveModelMap[prov] = {};
+    for (const tier of P.MODEL_TIERS) {
+      const user = modelMap[prov];
+      effectiveModelMap[prov][tier] = user && Object.prototype.hasOwnProperty.call(user, tier)
+        ? String(user[tier] || '') : P.MODEL_MAP[prov][tier];
+    }
+  }
+  return { at: new Date().toISOString(), cwd: cwd || '', total: rows.length, rows, summary, verify,
+    modelMap: { tiers: P.MODEL_TIERS, defaults: P.MODEL_MAP, overrides: modelMap, effective: effectiveModelMap },
+    promptHooks: promptHooksOn };
 }
 
 function readManifest(homeDir) {
@@ -538,7 +663,7 @@ async function runVerify(o) {
   const provider = o.provider;
   if (!PROVIDERS.includes(provider)) throw new Error('provider 不對');
   if (typeof o.ask !== 'function') throw new Error('沒有 ask，驗證跑不了');
-  const sync = o.sync || ((cwd) => P.syncAll(homeDir, cwd || '', { provider, hooks: o.hooks !== false }));
+  const sync = o.sync || ((cwd) => P.syncAll(homeDir, cwd || '', { provider, hooks: o.hooks !== false, modelMap: o.modelMap, promptHooks: o.promptHooks }));
   const checks = {};
   let cleanup = null;
   try {

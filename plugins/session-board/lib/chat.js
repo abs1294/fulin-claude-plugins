@@ -189,11 +189,18 @@ class Channels {
     // Both halves only ever report, never block.
     this.portabilityHooks = opts.portabilityHooks || (() => true);
     this.portabilityHooksSet = !!opts.portabilityHooks;   // server.js fills it in for an injected Channels too
+    // Prompt/agent hooks and the model mapping (phase 4, 2026-12-19): asked
+    // at sync/proxy time like the switch above; defaults on / built-in map.
+    this.portabilityPromptHooks = opts.portabilityPromptHooks || (() => true);
+    this.portabilityPromptHooksSet = !!opts.portabilityPromptHooks;
+    this.portabilityModelMap = opts.portabilityModelMap || (() => ({}));
+    this.portabilityModelMapSet = !!opts.portabilityModelMap;
     // Switching the setting off removes the generated hook configs at once
     // (server.js calls this; lib/portability.js removeGeneratedHooks).
     this.disablePortabilityHooks = () => Portability.removeGeneratedHooks(this.homeDir);
     const syncFor = (provider) => (cwd) => Portability.syncAll(this.homeDir, cwd || '',
-      { provider, hooks: this.portabilityHooks() !== false });
+      { provider, hooks: this.portabilityHooks() !== false,
+        promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} });
     this.codexSync = opts.codexSync || syncFor('codex');
     // Copilot conversations (provider: 'copilot', 2026-12-11): the same, plus who is told when a
     // turn ends on the quota running out - the board turns that into the relay reminder, since
@@ -603,7 +610,9 @@ class Channels {
           if (!temp) { temp = this.create(cwd || this.homeDir, undefined, { provider, title: '（看板）設定整合' }); temp.boardInternal = true; }   // read-only, no sync of its own (effectiveMode, _turnRun)
           return this.ask(temp.sessionId, prompt, { timeoutMs: o.timeoutMs === undefined ? 5 * 60000 : o.timeoutMs });
         });
-        const result = await Portability.integrateConflicts(this.homeDir, cwd || '', ask, { report, provider, hooks: this.portabilityHooks() !== false, force: !!o.force });
+        const result = await Portability.integrateConflicts(this.homeDir, cwd || '', ask,
+          { report, provider, hooks: this.portabilityHooks() !== false, force: !!o.force,
+            promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} });
         if (this.onPortabilityMerge) { try { this.onPortabilityMerge(result, provider); } catch (e) {} }
         return result;
       } catch (e) {
@@ -1073,7 +1082,7 @@ class Channels {
       return BoardHooks.runHooksSync(this.homeDir, 'UserPromptSubmit', {
         session_id: c.copilotSessionId || c.sessionId, transcript_path: this._boardTranscript(c), cwd: c.cwd,
         hook_event_name: 'UserPromptSubmit', permission_mode: this.effectiveMode(c), prompt: String(text),
-      }, { provider: 'copilot' });
+      }, { provider: 'copilot', promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} });
     } catch (e) { return { contexts: [], errors: [String((e && e.message) || e).slice(0, 160)] }; }
   }
   // PostToolUseFailure (all three) and Codex Notification: fired async from
@@ -1084,7 +1093,7 @@ class Channels {
     const job = BoardHooks.runHooks(this.homeDir, event, Object.assign({
       session_id: c.threadId || c.copilotSessionId || c.geminiSessionId || c.sessionId,
       transcript_path: this._boardTranscript(c), cwd: c.cwd, hook_event_name: event, permission_mode: this.effectiveMode(c),
-    }, payload), { provider: c.provider }).then((r) => {
+    }, payload), { provider: c.provider, promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} }).then((r) => {
       if (r.contexts.length) {
         c.hookContext = (Array.isArray(c.hookContext) ? c.hookContext : []).concat(r.contexts).slice(-10);
         this._save();
