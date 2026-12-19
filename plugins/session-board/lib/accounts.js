@@ -42,6 +42,36 @@ const DEFAULT_ID = 'default';
 const RESERVED_MARK = '.signing-in';   // in a profile folder put aside for a sign-in not finished yet (reserve)
 const idOk = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
 
+// Provider figures older than this are said as unknown in availability
+// (2026-12-19 review): usage inside a running window only grows, so a stale
+// 100% still blocks, but a stale 40% proves nothing about now.
+const PROVIDER_STALE_MS = 24 * 3600000;
+const ageWord = (seenAt, now) => {
+  if (!Number.isFinite(seenAt) || seenAt <= 0) return '';
+  const ms = Math.max(0, now - seenAt), m = Math.floor(ms / 60000);
+  if (m < 1) return '剛剛的數字';
+  if (m < 60) return m + ' 分鐘前的數字';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + ' 小時前的數字';
+  return Math.floor(h / 24) + ' 天前的數字';
+};
+// Plan values as compared (2026-12-19 second review): trimmed, lower-cased,
+// underscores as hyphens -- " Plus " and "api_key" are the labels they name,
+// not a different plan. Only a plan the queue itself offers for that provider
+// can establish a mismatch: an unrecognized plan (Codex Pro/Team, say -- the
+// queue offers Plus/API key) is not a different intended sign-in the user
+// picked, so its figures simply apply to the item instead of making every
+// label item a mismatch that is skipped as a relay target.
+const normPlan = (plan) => String(plan == null ? '' : plan).trim().toLowerCase().replace(/_/g, '-').slice(0, 40);
+const KNOWN_PLANS = { codex: ['plus', 'api-key'], copilot: ['free', 'pro'] };
+const planMismatchOf = (item, pq) => {
+  if (!item || !pq) return false;
+  const plan = normPlan(pq.plan), label = normPlan(item.accountId);
+  return !!label && (KNOWN_PLANS[item.provider] || []).includes(plan) && plan !== label;
+};
+const planWord = (plan) => ({ plus: 'Plus', 'api-key': 'API key', free: 'Free', pro: 'Pro' })[normPlan(plan)]
+  || String(plan).trim().slice(0, 40);
+
 class Accounts {
   // o: {homeDir, dataDir, quotaOf(account) -> readQuota() shape, now, codexInstalled() -> bool, copilotInstalled() -> bool}
   constructor(file, o = {}) {
@@ -56,6 +86,12 @@ class Accounts {
     // The same for Copilot (2026-12-11, stage 3): installed = usable, quota unknown (no figures
     // are gathered for it; the free plan's AI Credits total is not even published).
     this.copilotInstalled = o.copilotInstalled || (() => false);
+    // A non-Claude provider's gathered limits (lib/quota.js readProviderQuota
+    // shape), by provider id: Codex has figures (cc-statusline reads its logs,
+    // 2026-12-19), Copilot answers unknown with a reason. (Gemini has a
+    // gatherer module in cc-statusline but no queue item here, so no figures
+    // of its are ever asked for or claimed.)
+    this.providerQuotaOf = o.providerQuotaOf || (() => null);
     // Whether Codex is signed in (server.js: lib/whoami.js, Codex's own app-server): true / false /
     // null = not known yet. Only a known "not signed in" makes a Codex item unusable - not knowing
     // stays usable, as before it was asked at all (2026-12-14).
@@ -104,7 +140,8 @@ class Accounts {
       switches: j && Array.isArray(j.switches) ? j.switches.slice(-100) : [],
       relayLog: j && Array.isArray(j.relayLog) ? j.relayLog.slice(-20) : [],
       // the current item reported its quota used up (a Copilot/Codex error event, 2026-12-11):
-      // {itemId, at, why} - the relay reminder's trigger where no quota figures exist to poll
+      // {itemId, at, why} - the relay reminder's trigger where no quota figures
+      // exist to poll (Copilot), or beside the figures (Codex, 2026-12-19)
       exhausted: j && j.exhausted && typeof j.exhausted.itemId === 'string' ? j.exhausted : null,
       snoozedExhausted: j && typeof j.snoozedExhausted === 'string' ? j.snoozedExhausted : '',
       // the bell's relay notice, once per relay (review 2026-12-10, relayNotice below): a list, kept as one
@@ -143,8 +180,10 @@ class Accounts {
   // The provider a new conversation opens with when the user did not pick one: the queue's current item.
   defaultProvider() { const c = this.currentItem(); return c && (c.provider === 'codex' || c.provider === 'copilot') ? c.provider : 'claude'; }
   // Can this item take over right now, and what to say about it? Claude: signed in and not used up (quota
-  // unknown is usable, said as unknown - cc-statusline may simply not have answered yet). Codex/Copilot:
-  // the CLI is installed (their quota is not gathered, so unknown - said as unknown, never estimated).
+  // unknown is usable, said as unknown - cc-statusline may simply not have answered yet). Codex: installed,
+  // signed in, and not used up by its gathered figures (cc-statusline reads its logs, 2026-12-19; unknown
+  // or too-old figures are usable, said as unknown with their age, never estimated). Copilot: installed,
+  // quota unknown (no source that does not need its credentials).
   availability(item) {
     if (!item) return { usable: false, status: '不在佇列裡', quotaKnown: false, fullest: null };
     if (item.provider === 'codex' || item.provider === 'copilot') {
@@ -155,9 +194,39 @@ class Accounts {
       const planLabelOnly = !!item.accountId;
       let cxIn = null; if (installed && item.provider === 'codex') try { cxIn = this.codexSignedIn(); } catch (e) {}
       if (cxIn === false) return { usable: false, status: '未登入', quotaKnown: false, fullest: null, installed: true, signedIn: false, credentialSwitch: false, planLabelOnly };
-      return installed
-        ? { usable: true, status: '已安裝，額度未知', quotaKnown: false, fullest: null, installed: true, credentialSwitch: false, planLabelOnly }
-        : { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, credentialSwitch: false, planLabelOnly };
+      if (!installed) return { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, signedIn: cxIn, credentialSwitch: false, planLabelOnly };
+      let pq = null; try { pq = this.providerQuotaOf(item.provider); } catch (e) {}
+      const full = pq ? this._fullest(pq) : null;
+      const seenAt = pq && Number.isFinite(pq.seenAt) ? pq.seenAt : 0;
+      const age = ageWord(seenAt, this.now());
+      const stale = !!seenAt && this.now() - seenAt > PROVIDER_STALE_MS;
+      // signedIn is what is actually known (Codex asked of its CLI; Copilot
+      // nobody asks, so null) -- never hard-written true because figures
+      // exist: figures say who was signed in when they were gathered, and
+      // stale ones do not even say that about now (2026-12-19 second review).
+      const signedIn = item.provider === 'codex' ? cxIn : null;
+      // The figures are the signed-in plan's. A queue item naming another
+      // known plan (Codex Plus signed in, this item is API key) is a
+      // different intended sign-in: the current plan being used up must not
+      // block it as collateral, and its own quota is unknown until that
+      // sign-in is the one in use. It is still not a relay target (nextItem
+      // skips it): moving the queue position does not change the sign-in,
+      // so relaying there would land on the same used-up quota. A hand
+      // switch stays allowed. Stale figures do not claim who is signed in
+      // now -- they only say what the old numbers were.
+      if (planMismatchOf(item, pq)) {
+        return { usable: true, status: stale
+            ? '上次數字是 ' + planWord(pq.plan) + ' 方案（' + age.replace('的數字', '的') + '，太舊），這一項的額度未知'
+            : '目前登入的是 ' + planWord(pq.plan) + '，這一項的額度未知',
+          quotaKnown: false, fullest: null,
+          installed: true, signedIn, usedUp: false, planMismatch: true, plan: normPlan(pq.plan), seenAt, stale, credentialSwitch: false, planLabelOnly };
+      }
+      // this item's own figures showing the quota back end a no-window
+      // snooze episode, whoever looks first (queue view, relay preview)
+      if (pq) this._clearRecoveredSnooze(item, pq, full);
+      if (pq && this._usedUp(pq)) return { usable: false, status: '額度用完' + (age ? '（' + age + '）' : ''), quotaKnown: true, fullest: full, installed: true, signedIn, usedUp: true, seenAt, stale, credentialSwitch: false, planLabelOnly };
+      if (stale && full) return { usable: true, status: '已安裝，額度未知（數字是' + age.replace('的數字', '的') + '，太舊）', quotaKnown: false, fullest: null, installed: true, signedIn, usedUp: false, seenAt, stale: true, credentialSwitch: false, planLabelOnly };
+      return { usable: true, status: full ? '額度已用 ' + full.pct + '%' + (age ? '（' + age + '）' : '') : '已安裝，額度未知', quotaKnown: !!full, fullest: full, installed: true, signedIn, usedUp: false, seenAt, credentialSwitch: false, planLabelOnly };
     }
     const a = this.queue().find((x) => x.id === item.accountId) || { id: item.accountId };
     const q = this.quotaOf(a), full = this._fullest(q), signedIn = this.signedIn(item.accountId);
@@ -169,7 +238,16 @@ class Accounts {
   // used in order, and going back is a choice made by hand in the popover (as the account queue always was).
   nextItem() {
     const q = this.state.queue, at = q.findIndex((x) => x.id === this.state.currentItem);
-    for (const item of q.slice(at + 1)) if (item.enabled && this.availability(item).usable) return item;
+    for (const item of q.slice(at + 1)) {
+      if (!item.enabled) continue;
+      const av = this.availability(item);
+      // A plan-label mismatch is not a relay target (2026-12-19 second
+      // review): relaying moves the queue position only, the CLI sign-in
+      // stays the used-up plan, so the reminder would promise a fresh quota
+      // that is not there. It stays hand-switchable (switchItem), for when
+      // the user changes the sign-in themselves.
+      if (av.usable && !av.planMismatch) return item;
+    }
     return null;
   }
   queueView() {
@@ -219,8 +297,12 @@ class Accounts {
     if (item.id === this.state.currentItem) return { ok: true, current: item.id, currentItem: item.id, provider: item.provider, already: true };
     if (!item.enabled) return { ok: false, error: '「' + RQ.displayOf(item) + '」已停用，先在設定 →「接力佇列」啟用' };
     const av = this.availability(item);
-    if (item.provider === 'codex' && !av.usable) return { ok: false, error: av.installed ? 'Codex 還沒登入：先到 設定 →「帳號」在 Codex 那一列按「登入」' : '這台電腦還沒裝 Codex CLI，裝好登入後再切' };
-    if (item.provider === 'copilot' && !av.usable) return { ok: false, error: '這台電腦還沒裝 Copilot CLI，裝好登入後再切' };
+    // Used up does not block a hand switch, for any provider (2026-12-19
+    // review): as with a Claude account, its window may have reset since the
+    // figures. Only what cannot run at all is refused -- not installed, or
+    // Codex known to be signed out -- and the refusal says which.
+    if (item.provider === 'codex' && (!av.installed || av.signedIn === false)) return { ok: false, error: av.installed ? 'Codex 還沒登入：先到 設定 →「帳號」在 Codex 那一列按「登入」' : '這台電腦還沒裝 Codex CLI，裝好登入後再切' };
+    if (item.provider === 'copilot' && !av.installed) return { ok: false, error: '這台電腦還沒裝 Copilot CLI，裝好登入後再切' };
     if (item.provider === 'claude' && !av.signedIn) return { ok: false, error: '「' + item.label + '」還沒登入：先到 設定 →「帳號」按「登入」' };
     // Before the switch lands (2026-12-15): copied settings/CLAUDE.md and the MCP section catch up,
     // so the next message under the new account runs with the same setup. Both ways - a change made
@@ -284,15 +366,66 @@ class Accounts {
     this._named.set(file, { tag, yes });
     return yes;
   }
-  // a window used up: at 100, or over and not yet reset (readQuota only returns running windows)
+  // Every running window a quota shape carries, whatever its length
+  // (2026-12-19 review): the windows list when there is one, fiveHour/sevenDay
+  // beside it. Duplicates of one length: a running one first (an over/idle
+  // duplicate at 100% must not shadow the running 40% of the same length --
+  // second review), then the highest reading among running ones. A pct
+  // outside 0..1000 is not a reading at all. pct is shown (rounded, capped
+  // at 100); rawPct is judged by, so 99.6% -- shown as 100% -- is not used
+  // up and does not cross a 100% threshold.
+  _windowsOf(q) {
+    if (!q) return [];
+    const labelOf = (mins) => mins === 300 ? '5 小時' : mins === 10080 ? '7 天'
+      : mins % 1440 === 0 ? (mins / 1440) + ' 天' : mins % 60 === 0 ? (mins / 60) + ' 小時' : mins + ' 分鐘';
+    const byMins = new Map(), now = this.now();
+    const put = (w, mins) => {
+      if (!w || typeof w !== 'object') return;
+      const raw = Number.isFinite(w.rawPct) ? w.rawPct : w.pct;
+      if (!Number.isFinite(raw) || raw < 0 || raw > 1000) return;
+      if (Number.isFinite(w.resetsAt) && w.resetsAt <= now) return;   // over: history, not a running window
+      const key = Number.isFinite(mins) ? mins : 'label:' + (w.label || '');
+      const running = Number.isFinite(w.resetsAt) && w.resetsAt > now;
+      const had = byMins.get(key);
+      if (!had || (running && !had._running) || (running === had._running && raw > had.rawPct)) byMins.set(key, {
+        label: Number.isFinite(mins) ? labelOf(mins) : (w.label || '額度'),
+        pct: Math.min(100, Math.max(0, Math.round(raw))), rawPct: raw,
+        resetsAt: w.resetsAt, minutes: Number.isFinite(mins) ? mins : null, _running: running,
+      });
+    };
+    if (Array.isArray(q.windows)) for (const w of q.windows) put(w, w && w.minutes);
+    put(q.fiveHour, 300); put(q.sevenDay, 10080);
+    return [...byMins.values()].map(({ _running, ...w }) => w);
+  }
+  // Used up: a running window at a raw 100, a limit the provider says was
+  // reached while a window still runs, or -- with no window to name -- a
+  // reached limit, or no credits left, in figures fresh enough to believe
+  // (2026-12-19 third review: a fresh reached with no window used to read
+  // as "額度未知" and usable while the gatherer had recorded the limit hit
+  // -- wording and behavior now agree, as credits-only already did). A
+  // reached claim from a snapshot whose windows have all reset is history,
+  // not a block: readProviderQuota drops exactly that reached, so one that
+  // arrives here with no window is a provider that reports none.
   _usedUp(q) {
-    return [q && q.fiveHour, q && q.sevenDay].some((w) => w && w.pct >= 100);
+    if (!q) return false;
+    const ws = this._windowsOf(q);
+    if (ws.some((w) => w.rawPct >= 100)) return true;
+    const fresh = !Number.isFinite(q.seenAt) || !q.seenAt || this.now() - q.seenAt <= PROVIDER_STALE_MS;
+    if (typeof q.reached === 'string' && q.reached.trim() && (ws.length || fresh)) return true;
+    const c = q.credits;
+    if (!ws.length && c && !c.unlimited && c.has_credits === false) {
+      // balance null/''/absent is "not reported", never 0 (Number(null) is 0:
+      // second review) -- only a number, or a non-empty numeric string, counts
+      const bal = typeof c.balance === 'number' ? c.balance
+        : typeof c.balance === 'string' && c.balance.trim() !== '' ? Number(c.balance) : NaN;
+      if (Number.isFinite(bal) && bal <= 0 && fresh) return true;
+    }
+    return false;
   }
   _fullest(q) {
-    const ws = [['5 小時', q && q.fiveHour], ['7 天', q && q.sevenDay]].filter(([, w]) => w);
+    const ws = this._windowsOf(q);
     if (!ws.length) return null;
-    const [label, w] = ws.sort((a, b) => b[1].pct - a[1].pct)[0];
-    return { label, pct: w.pct, resetsAt: w.resetsAt };
+    return ws.sort((a, b) => b.rawPct - a.rawPct)[0];
   }
   view() {
     return this.queue().map((a) => {
@@ -354,12 +487,82 @@ class Accounts {
     const av = this.availability(to);
     return { id: to.provider === 'claude' ? to.accountId : to.id, itemId: to.id, provider: to.provider, accountId: to.accountId, name: RQ.displayOf(to), label: to.label, status: av.status, quotaKnown: av.quotaKnown, fullest: av.fullest };
   }
+  // The snooze key for a provider's figures: the fullest window's reset, or
+  // -- no window to name (credits gone, a reached limit, an idle window at
+  // the threshold) -- one stable key for the whole used-up episode. It used
+  // to be when the figures were seen, so every new gathering changed the
+  // key and a snoozed credits reminder asked again at the next collect
+  // (2026-12-19 third review). The episode ends when figures show the
+  // quota back (_clearRecoveredSnooze below), and only then does a later
+  // used-up ask again.
+  _providerSnoozeKey(pq, full) { return full && Number.isFinite(full.resetsAt) ? full.resetsAt : 'used-up'; }
+  // Is this key the one snoozed for the item? A 'seen:<ms>' key from before
+  // the stable key is the same episode's snooze: honored, and rewritten to
+  // the stable key so the upgrade does not ask once more.
+  _isSnoozed(item, key) {
+    const had = this.state.snoozed[item.id];
+    if (had === key) return true;
+    if (key === 'used-up' && typeof had === 'string' && had.startsWith('seen:')) {
+      this.state.snoozed[item.id] = key; this._save();
+      return true;
+    }
+    return false;
+  }
+  // Figures that positively show the quota back -- credits reported again,
+  // no reached limit, no window at the threshold -- end a no-window snooze
+  // episode, so the next time the credits run out the reminder asks again
+  // (2026-12-19 third review). No figures, or figures still saying used up
+  // (however stale), clear nothing: unknown is not recovery. A window key
+  // (a reset time) is never cleared early -- that window stays snoozed.
+  _clearRecoveredSnooze(item, pq, full) {
+    if (!pq) return;
+    const c = pq.credits;
+    const bal = c && typeof c.balance === 'number' ? c.balance
+      : c && typeof c.balance === 'string' && c.balance.trim() !== '' ? Number(c.balance) : NaN;
+    const creditsGone = !!(c && !c.unlimited && c.has_credits === false && Number.isFinite(bal) && bal <= 0);
+    const creditsBack = !!(c && (c.unlimited || c.has_credits === true || (Number.isFinite(bal) && bal > 0)));
+    const reached = typeof pq.reached === 'string' && !!pq.reached.trim();
+    if (creditsGone || reached) return;   // still saying used up
+    if (full && full.rawPct >= this.state.threshold) return;   // still asking territory; the window key governs
+    if (!full && !creditsBack) return;   // nothing in the figures says the quota is back
+    // recovered: the snooze goes, and so does the bell's memory of this
+    // episode's relay id (item:used-up>...) -- the id is stable across
+    // gatherings by design, so without this the next episode's notice
+    // would be deduped away as the same relay
+    let changed = false;
+    const had = this.state.snoozed[item.id];
+    if (had === 'used-up' || (typeof had === 'string' && had.startsWith('seen:'))) {
+      delete this.state.snoozed[item.id]; changed = true;
+    }
+    const prefix = item.id + ':used-up>';
+    const kept = this.state.relayNoticed.filter((x) => !x.startsWith(prefix));
+    if (kept.length !== this.state.relayNoticed.length) { this.state.relayNoticed = kept; changed = true; }
+    // relayOpen is left for relayNotice('') to close: clearing it here would
+    // eat the close signal and the bell would keep the stale notice
+    if (changed) this._save();
+  }
+  _providerFigures(item) {
+    let pq = null; try { pq = this.providerQuotaOf(item.provider); } catch (e) {}
+    return { pq, full: pq ? this._fullest(pq) : null };
+  }
   relayDue() {
     const curItem = this.currentItem();
     if (!curItem) return null;
-    // Used up, reported by an error event (no figures to poll for Codex/Copilot): the same
-    // reminder, only when a next usable item exists, snoozed the same way (2026-12-11).
+    // Used up, reported by an error event (Copilot has no figures to poll;
+    // Codex's error is the same signal beside its figures): the same
+    // reminder, only when a next usable item exists, snoozed the same way
+    // (2026-12-11). One snooze silences both triggers for that window
+    // (2026-12-19 second review): snoozing the exhausted question used to
+    // fall through to the threshold question at once -- asked twice for the
+    // same quota -- and a fresh exhausted report in a window already
+    // snoozed does not ask again either. A new window asks again.
     const ex = this.state.exhausted;
+    if (curItem.provider !== 'claude') {
+      const { pq, full } = this._providerFigures(curItem);
+      if (pq && !planMismatchOf(curItem, pq)) this._clearRecoveredSnooze(curItem, pq, full);
+      if (pq && (full || this._usedUp(pq)) && !planMismatchOf(curItem, pq)
+        && this._isSnoozed(curItem, this._providerSnoozeKey(pq, full))) return null;
+    }
     if (ex && ex.itemId === curItem.id && this.state.snoozedExhausted !== ex.itemId + ':' + ex.at) {
       const to = this.nextItem();
       if (!to) return null;
@@ -372,12 +575,36 @@ class Accounts {
         threshold: this.state.threshold,
       };
     }
-    // Only a Claude item has quota figures to cross a threshold with; sitting on Codex/Copilot
-    // with no used-up report, nothing is known about its quota, so no reminder is invented.
-    if (curItem.provider !== 'claude') return null;
+    // A non-Claude item with gathered figures crosses the same threshold the
+    // same way (2026-12-19 review: Codex at 99% offered no relay until an
+    // error event said used up), and figures that say used up -- a reached
+    // limit, or credits gone with no window -- remind the same way
+    // availability blocks (second review: the two disagreed, so an item
+    // could be unusable yet never offer relay). Another known plan's
+    // figures are not this item's numbers and trigger nothing here. A stale
+    // reading inside a running window is a floor, so it still counts. No
+    // figures (Copilot) invents no reminder.
+    if (curItem.provider !== 'claude') {
+      const { pq, full } = this._providerFigures(curItem);
+      if (!pq || planMismatchOf(curItem, pq)) return null;
+      const usedUp = this._usedUp(pq);
+      if (!usedUp && (!full || full.rawPct < this.state.threshold)) return null;
+      const key = this._providerSnoozeKey(pq, full);
+      if (this._isSnoozed(curItem, key)) return null;
+      const to = this.nextItem();
+      if (!to) return null;
+      return {
+        id: curItem.id + ':' + key + '>' + to.id,
+        from: { id: curItem.id, itemId: curItem.id, provider: curItem.provider, name: RQ.displayOf(curItem), display: RQ.displayOf(curItem),
+          pct: full ? full.pct : null, rawPct: full ? full.rawPct : null, label: full ? full.label : '額度',
+          resetsAt: full ? full.resetsAt : 0, exhausted: usedUp, plan: normPlan(pq.plan), seenAt: pq.seenAt || 0 },
+        to: this._relayTo(to),
+        threshold: this.state.threshold,
+      };
+    }
     const cur = this.queue().find((a) => a.id === curItem.accountId) || this.current();
     const q = this.quotaOf(cur), full = this._fullest(q);
-    if (!full || full.pct < this.state.threshold) return null;
+    if (!full || full.rawPct < this.state.threshold) return null;
     if (this.state.snoozed[cur.id] === full.resetsAt) return null;
     const to = this.nextItem();
     if (!to) return null;
@@ -405,9 +632,24 @@ class Accounts {
   }
   snooze() {
     const ex = this.state.exhausted, curItem = this.currentItem();
-    if (ex && curItem && ex.itemId === curItem.id) { this.state.snoozedExhausted = ex.itemId + ':' + ex.at; this._save(); return { ok: true }; }
+    // Both triggers, one snooze (2026-12-19 second review): the exhausted
+    // report AND the figures window/credits key are remembered together, so
+    // answering 稍後 to either question does not bring the other one up at
+    // once for the same quota.
+    if (ex && curItem && ex.itemId === curItem.id) this.state.snoozedExhausted = ex.itemId + ':' + ex.at;
+    // the window snoozed, whichever provider's it is: a provider item's under
+    // its queue id, a Claude account's under its account id (relayDue's keys)
+    if (curItem && curItem.provider !== 'claude') {
+      const { pq, full } = this._providerFigures(curItem);
+      if (pq && (full || this._usedUp(pq)) && !planMismatchOf(curItem, pq)) {
+        this.state.snoozed[curItem.id] = this._providerSnoozeKey(pq, full);
+      }
+      this._save();
+      return { ok: true };
+    }
     const cur = this.current(), full = this._fullest(this.quotaOf(cur));   // the Claude account whose window was snoozed
-    if (full) { this.state.snoozed[cur.id] = full.resetsAt; this._save(); }
+    if (full) this.state.snoozed[cur.id] = full.resetsAt;
+    this._save();
     return { ok: true };
   }
   setThreshold(n) {
@@ -972,4 +1214,4 @@ class Accounts {
   }
 }
 
-module.exports = { Accounts, DEFAULT_ID, SHARED_DIRS, SHARED_FILES, idOk, acctKeyOf };
+module.exports = { Accounts, DEFAULT_ID, SHARED_DIRS, SHARED_FILES, idOk, acctKeyOf, normPlan, planMismatchOf };

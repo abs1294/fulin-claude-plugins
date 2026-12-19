@@ -90,7 +90,11 @@ for (let k = 0; k < 4; k++) hook(h, 'Stop'); sleep(800); check(asked(h).length =
 h = home(); hook(h, 'Stop', { CC_STATUSLINE_ASKING: '1' }); sleep(800); check(asked(h).length === 0, 'not from within an asking', asked(h).length);
 
 console.log('the status line');
-const line = (hm, sid, limits, layout) => { fs.writeFileSync(path.join(hm, '.claude', 'cc-statusline-rows.json'), JSON.stringify({ layout: layout || 'columns' })); const x = spawnSync(process.execPath, [path.join(ROOT, 'statusline.js')], { input: JSON.stringify({ session_id: sid, cwd: W, model: { id: 'claude-opus-5-5', display_name: 'x' }, cost: {}, rate_limits: limits }), env: Object.assign(envOf(hm, {}), { NODE_OPTIONS: '', COLUMNS: '200' }), encoding: 'utf8', timeout: 60000 }); return (x.stdout || '').replace(/\x1b\[[0-9;]*m/g, ''); };
+// cwd: W, so the status line's git branch is the tmp folder's (none), not
+// this repo's -- a branch named e.g. fix/session-board-codex-quota put
+// "-quota" in the output and the no-quota-row assertions failed on the
+// branch name, not on a quota row (2026-12-19 third review)
+const line = (hm, sid, limits, layout) => { fs.writeFileSync(path.join(hm, '.claude', 'cc-statusline-rows.json'), JSON.stringify({ layout: layout || 'columns' })); const x = spawnSync(process.execPath, [path.join(ROOT, 'statusline.js')], { cwd: W, input: JSON.stringify({ session_id: sid, cwd: W, model: { id: 'claude-opus-5-5', display_name: 'x' }, cost: {}, rate_limits: limits }), env: Object.assign(envOf(hm, {}), { NODE_OPTIONS: '', COLUMNS: '200' }), encoding: 'utf8', timeout: 60000 }); return (x.stdout || '').replace(/\x1b\[[0-9;]*m/g, ''); };
 const w = (pct, inSec) => ({ used_percentage: pct, resets_at: sec() + inSec });
 const snap = (hm) => JSON.parse(fs.readFileSync(path.join(hm, '.claude', 'rate-limit-snapshots.json'), 'utf8'));
 const R5 = sec() + 3600, R7 = sec() + 345600, lim = (five, seven) => ({ five_hour: five === null ? null : { used_percentage: five, resets_at: R5 }, seven_day: { used_percentage: seven, resets_at: R7 } });
@@ -113,8 +117,8 @@ check(/7d-quota .* 0%/.test(out) && !/ 3%| \d+d\d+h\d+m/.test(out), 'neither win
 { const g = home(); line(g, 'c', lim(50, 44)); put(g, { none: true, none_at: Date.now() - 60000, tried: Date.now() }); out = line(g, 'c', lim(50, 44));
   // both layouts keep every other row, with a quota row or without
   fs.writeFileSync(path.join(g, '.claude', 'CLAUDE.md'), '# x\n'); const full = fileOf(g), was = fs.readFileSync(full, 'utf8');
-  for (const lay of ['columns', 'stacked']) { const no = line(g, 'c', lim(50, 44), lay); fs.rmSync(full); const yes = line(g, 'c', lim(50, 44), lay); fs.writeFileSync(full, was); check(/memory/.test(no) && /memory/.test(yes) && !/-quota/.test(no) && /-quota/.test(yes), lay + ': without a quota row no other row is lost', [no, yes]); } }
-check(!/44%|50%|-quota/.test(out), 'an account without limits: no quota at all', out);
+  for (const lay of ['columns', 'stacked']) { const no = line(g, 'c', lim(50, 44), lay); fs.rmSync(full); const yes = line(g, 'c', lim(50, 44), lay); fs.writeFileSync(full, was); check(/memory/.test(no) && /memory/.test(yes) && !/[57][dh]-quota/.test(no) && /[57][dh]-quota/.test(yes), lay + ': without a quota row no other row is lost', [no, yes]); } }
+check(!/44%|50%|[57][dh]-quota/.test(out), 'an account without limits: no quota at all', out);
 put(h, { at: Date.now() - 60000, five_hour: w(9, -5), seven_day: w(9, -5), tried: Date.now() }); out = line(h, 'a', lim(50, 36));
 check(/7d-quota .*36%/.test(out) && /5h-quota .*50%/.test(out), 'an answer whose windows are over: as before', out);
 check(['five_hour', 'seven_day', 't'].every((k) => k in snap(h).a) && snap(h).a.five_hour.resets_at === R5, 'the fields there were are as they were', snap(h));
@@ -135,13 +139,18 @@ console.log('asked for by hand (--refresh, session-board\'s button)');
   const many = spawnSync(process.execPath, ['-e', `const {spawn}=require('child_process');const out=[];let d=0;for(let i=0;i<3;i++){const p=spawn(process.execPath,[${JSON.stringify(ASK)},'--refresh'],{env:process.env});let s='';p.stdout.on('data',c=>s+=c);p.on('exit',()=>{out.push(s.trim());if(++d===3){console.log(JSON.stringify(out));}});}`], { env: envOf(g, { FAKE_ANSWER: answer(5, 38) }), encoding: 'utf8', timeout: 90000 });
   let rs = []; try { rs = JSON.parse(many.stdout).map((x) => JSON.parse(x)); } catch (e) { rs = [many.stdout, many.stderr]; }
   check(rs.length === 3 && rs.filter((x) => x.asked).length === 1 && rs.every((x) => x.ok && x.at === get(g).at) && asked(g).length === 3 && get(g).seven_day.used_percentage === 38, 'three at once: one asking, one answer for all', rs);
-  // no answer: said so, what was there stays
+  // no answer, but older figures stand: ok with a note saying so, figures stay
+  // (the shared refresh contract, 2026-12-19 review)
   ago(g, 31000); const kept = get(g);
   r = refresh(JSON.stringify({ type: 'control_response', response: { subtype: 'error', error: 'x' } }));
-  check(r.ok === false && r.asked === true && /沒有回答/.test(r.error) && get(g).at === kept.at && get(g).seven_day.used_percentage === 38, 'no answer: said so, the figures stay', [r, get(g)]);
-  // pressed again within 30 seconds of that: not asked again, and not passed off as an answer
+  check(r.ok === true && r.asked === true && /沒有回答/.test(r.note || '') && /上次的數字/.test(r.note || '') && get(g).at === kept.at && get(g).seven_day.used_percentage === 38, 'no answer: ok with a note, the figures stay', [r, get(g)]);
+  // pressed again within 30 seconds of that: not asked again, same honest note
   r = refresh(answer(6, 39));
-  check(r.ok === false && r.asked === false && /沒有回答/.test(r.error) && r.at === kept.at && asked(g).length === 4, 'again right after no answer: not asked, said it had none', [r, asked(g).length]);
+  check(r.ok === true && r.asked === false && /沒有回答/.test(r.note || '') && r.at === kept.at && asked(g).length === 4, 'again right after no answer: not asked, note says the figures are the old ones', [r, asked(g).length]);
+  // future-stamped figures heal: asked afresh despite a fresh tried, real figures replace them
+  put(g, Object.assign({}, get(g), { at: Date.now() + 3600000, tried: Date.now() }));
+  r = refresh(answer(8, 42));
+  check(r.ok === true && r.asked === true && get(g).seven_day.used_percentage === 42 && get(g).at <= Date.now(), 'future at in the file is repaired, not throttled over', [r, get(g)]);
 }
 
 console.log('another account profile (CLAUDE_CONFIG_DIR, 2026-12-10)');

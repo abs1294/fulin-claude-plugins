@@ -302,6 +302,48 @@ test('the relay question follows what is due: another relay due now takes the pl
   assert.ok(/交接對話中/.test(said.textContent), 'and the progress said - ' + said.textContent);
 });
 
+test('sitting on Codex, the quota card draws Codex figures; without them, unknown with why, never Claude bars (2026-12-19)', () => {
+  const a = page.indexOf('function quotaQueue'), b = page.indexOf('// ⇄, bound to the line', a);
+  assert.ok(a > 0 && b > a, 'quotaQueue and quotaCardUnknown are there');
+  const g = {}; vm.createContext(g); vm.runInContext(page.slice(a, b) + ';this.quotaCardUnknown = quotaCardUnknown; this.quotaProviderFigures = quotaProviderFigures;', g);
+  const q = (cur) => ({ sevenDay: { pct: 42, resetsAt: 1 }, seenAt: 1, queue: [
+    { id: 'claude:default', provider: 'claude', display: 'Claude · 預設帳號', current: cur === 'claude' },
+    { id: 'codex:plus', provider: 'codex', display: 'Codex · Plus', current: cur === 'codex' },
+    { id: 'copilot:free', provider: 'copilot', display: 'Copilot · Free', current: cur === 'copilot' }] });
+  assert.strictEqual(g.quotaCardUnknown(q('claude')), null, 'on Claude: its own bars');
+  assert.strictEqual(g.quotaCardUnknown(q('codex')).display, 'Codex · Plus', 'on Codex with no figures yet: unknown, not Claude 42% under its name');
+  const withCodex = Object.assign(q('codex'), { providerQuota: { provider: 'codex', windows: [{ minutes: 300, pct: 42, resetsAt: 1 }, { minutes: 10080, pct: 18, resetsAt: 2 }], seenAt: 1 } });
+  assert.strictEqual(g.quotaCardUnknown(withCodex), null, 'on Codex with its figures: its own bars drawn');
+  const wrongProvider = Object.assign(q('copilot'), { providerQuota: { provider: 'codex', windows: [{ minutes: 300, pct: 1, resetsAt: 1 }] } });
+  assert.strictEqual(g.quotaCardUnknown(wrongProvider).provider, 'copilot', 'another provider figures never drawn under this name');
+  assert.strictEqual(g.quotaCardUnknown(q('copilot')).provider, 'copilot', 'on Copilot: unknown too');
+  assert.strictEqual(g.quotaCardUnknown({ accounts: [{ id: 'default', name: '預設帳號', current: true, signedIn: true }] }), null, 'an older board shape: Claude, as before');
+  assert.strictEqual(g.quotaCardUnknown({}), null, 'nothing yet: no claim either way');
+  // the instant of a switch: the previous provider's figures still sitting in
+  // the merged data are never drawn for the new current item (2026-12-19 review)
+  const switchedToClaude = Object.assign(q('claude'), { providerQuota: { provider: 'codex', windows: [{ minutes: 300, pct: 42, resetsAt: 1 }], seenAt: 1 } });
+  assert.strictEqual(g.quotaProviderFigures(switchedToClaude), null, 'Codex figures are not drawn under Claude after switching back');
+  const switchedToCopilot = Object.assign(q('copilot'), { providerQuota: { provider: 'codex', unknown: 'Codex 的原因', windows: [] } });
+  assert.strictEqual(g.quotaProviderFigures(switchedToCopilot), null, 'nor is another provider\'s unknown reason shown');
+  assert.strictEqual(g.quotaProviderFigures(withCodex).provider, 'codex');
+  // and the drawing really branches on it: bars, age and the no-data line are all behind !unknown
+  const draw = page.slice(page.indexOf('function drawSideQuota'), page.indexOf('function moreQuota'));
+  assert.match(draw, /額度未知/);
+  assert.match(draw, /if \(pq\) for \(const w of pq\.windows\)/);
+  assert.match(draw, /if \(!pq && !unknown && q\.sevenDay\)/);
+  assert.match(draw, /額度未知.*why/);
+  // unknown gets a ↻ too, and figures with every window over/idle say so
+  assert.match(draw, /目前沒有可顯示的額度/);
+  assert.match(draw, /noneRunning[\s\S]*quotaAskBtn\(\)/, 'the unknown / nothing-running line carries the refresh button');
+  assert.match(draw, /pqAll && pqAll\.unknown/, 'the unknown reason is read only from this provider\'s figures');
+  assert.match(draw, /那次 Codex 回覆帶回來的數字/, 'the age title says whose clock it is');
+  // the popover does not block a hand switch to a used-up item
+  const pop = page.slice(page.indexOf('function acctPop'), page.indexOf('function quotaQueue'));
+  assert.match(pop, /!item\.usedUp/, 'used up is switchable by hand in the popover');
+  assert.doesNotMatch(pop, /\(item\.provider === 'codex' \|\| item\.provider === 'copilot'\) && !item\.usable/,
+    'the old blanket unusable block is gone');
+});
+
 test('quota looks coming back out of order: an older one than the one used is dropped (review 2026-12-10)', async () => {
   const a = page.indexOf('let sideQuotaAsked'), b = page.indexOf('/* ── polling', a);
   assert.ok(a > 0 && b > a, 'loadSideQuota is there');
@@ -728,4 +770,24 @@ test('下一步: the setting nextGoal off - the small model is not asked and 「
   const off = await run({ nextGoal: false });
   assert.deepStrictEqual(off.asked, [], 'off: not asked');
   assert.ok(!off.labels.includes('交給 goal2 做完'), 'off: not offered - ' + off.labels.join(','));
+});
+
+test('second review B/H/L: another plan\'s bars not drawn, none-running carries its age, refresh wording truthful', () => {
+  const a = page.indexOf('function quotaQueue'), b = page.indexOf('// ⇄, bound to the line', a);
+  const g = {}; vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + ';this.quotaCardUnknown = quotaCardUnknown; this.quotaProviderFigures = quotaProviderFigures;', g);
+  const q = (plan, accountId, extra) => Object.assign({ queue: [
+    { id: 'codex:' + accountId, provider: 'codex', accountId, display: 'Codex', current: true, status: '目前登入的是 Plus，這一項的額度未知' }],
+    providerQuota: { provider: 'codex', plan, windows: [{ minutes: 300, pct: 99, resetsAt: 1 }], seenAt: 1 } }, extra || {});
+  assert.strictEqual(g.quotaProviderFigures(q('plus', 'api-key')), null, 'Plus bars not drawn under the API-key label');
+  assert.strictEqual(g.quotaCardUnknown(q('plus', 'api-key')).accountId, 'api-key', 'said unknown instead');
+  assert.ok(g.quotaProviderFigures(q(' Plus ', 'plus')), 'normalized plan matches its own item');
+  assert.ok(g.quotaProviderFigures(q('pro', 'plus')), 'an unrecognized plan is not a mismatch: figures apply');
+  assert.strictEqual(g.quotaProviderFigures(q('plus', 'api-key', {})), null);
+  const draw = page.slice(page.indexOf('function drawSideQuota'), page.indexOf('function moreQuota'));
+  assert.match(draw, /目前沒有可顯示的額度（' \+ \(noneAge/, 'none-running says how old the figures are');
+  assert.match(draw, /usedUpNoWindow[\s\S]{0,200}額度用完（/, 'no window but used up (reached/credits): the card says used up, like the relay question');
+  assert.match(draw, /unknown\.planMismatch \? unknown\.status/, 'mismatch reason from the queue row status');
+  assert.doesNotMatch(page, /顯示的就是那次查到的數字/, 'asked:false does not claim the figures are that asking\'s');
+  assert.match(page, /30 秒內剛蒐集過，這次沒有再蒐集；數字的新舊看卡片上的時間/);
 });

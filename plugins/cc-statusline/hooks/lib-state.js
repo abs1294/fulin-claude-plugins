@@ -28,16 +28,19 @@ const path = require('path');
 // (rename(2)) and Windows (MoveFileEx with REPLACE_EXISTING) this is a single
 // atomic filesystem op, so concurrent readers never see a half-written file.
 // Creates the parent directory if it does not exist yet.
+// -> true when the file now holds data, false when the write failed (callers
+// that report success to a user must check it; most state writers ignore it)
 const atomicWrite = (f, data) => {
-  const tmp = `${f}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${f}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   for (let attempt = 0; attempt < 2; attempt++) {
-    try { fs.writeFileSync(tmp, data); fs.renameSync(tmp, f); return; }
+    try { fs.writeFileSync(tmp, data); fs.renameSync(tmp, f); return true; }
     catch (e) {
       try { fs.unlinkSync(tmp); } catch (_) {}
-      if (e.code !== 'ENOENT' || attempt) return;
+      if (e.code !== 'ENOENT' || attempt) return false;
       try { fs.mkdirSync(path.dirname(f), { recursive: true }); } catch (_) {}
     }
   }
+  return false;
 };
 
 const pidAlive = (pid) => {
@@ -204,4 +207,4 @@ const pruneState = (maxAgeMs = PRUNE_AGE_MS) => {
   } catch (e) {}
 };
 
-module.exports = { atomicWrite, withFileLock, casMerge, acquireLock, ownsLock, releaseLock, pidAlive, stateFile, pruneState, STATE_DIR };
+module.exports = { atomicWrite, withFileLock, casMerge, acquireLock, ownsLock, releaseLock, pidAlive, sleepMs, stateFile, pruneState, STATE_DIR };

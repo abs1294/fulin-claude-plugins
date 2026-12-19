@@ -1,0 +1,398 @@
+#!/usr/bin/env node
+// Codex limits gathering (2026-12-19): rollout rate_limits -> codex-limits.json,
+// and the pluggable provider modules around it. Run: node hooks/tests/codex-limits.test.js
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const CL = require('../codex-limits');
+const PL = require('../provider-limits');
+
+const now = Date.now();
+const line = (rl, atMs = now - 60000) => JSON.stringify({ timestamp: new Date(atMs).toISOString(), type: 'event_msg', payload: { type: 'token_count', info: {}, rate_limits: rl } });
+const rl = (five, seven, more = {}) => Object.assign({ limit_id: 'codex', plan_type: 'plus',
+  primary: five === null ? null : { used_percent: five, window_minutes: 300, resets_at: Math.floor(now / 1000) + 3600 },
+  secondary: seven === null ? null : { used_percent: seven, window_minutes: 10080, resets_at: Math.floor(now / 1000) + 345600 },
+  credits: { has_credits: true, unlimited: false, balance: '12.5' }, rate_limit_reached_type: null }, more);
+
+test('figures: 5h/7d picked by window length, plan and credits kept', () => {
+  const f = CL.figures(rl(42, 18), now);
+  assert.strictEqual(f.five_hour.used_percentage, 42);
+  assert.strictEqual(f.seven_day.used_percentage, 18);
+  assert.strictEqual(f.plan, 'plus');
+  assert.strictEqual(f.credits.balance, '12.5');
+  assert.deepStrictEqual(f.windows.map((w) => w.window_minutes), [300, 10080]);
+});
+
+test('figures: weekly-only plan (primary is the week), old resets_in_seconds', () => {
+  const f = CL.figures({ limit_id: 'codex', primary: { used_percent: 10, window_minutes: 10080, resets_in_seconds: 7200 }, secondary: null }, now);
+  assert.strictEqual(f.five_hour, null);
+  assert.strictEqual(f.seven_day.used_percentage, 10);
+  assert.strictEqual(f.seven_day.resets_at, Math.round(now / 1000) + 7200);
+});
+
+test('figures: another model bucket and garbage yield nothing', () => {
+  assert.strictEqual(CL.figures(rl(0, 0, { limit_id: 'codex_spark' }), now), null);
+  assert.strictEqual(CL.figures(null, now), null);
+  assert.strictEqual(CL.figures({ primary: { used_percent: 'x', window_minutes: 300 } }, now), null);
+});
+
+test('fromText: newest token_count snapshot wins, other lines ignored', () => {
+  const text = [line(rl(10, 5), now - 3600000), '{"type":"response_item","payload":{"type":"message","content":"rate_limits token_count"}}',
+    'not json "rate_limits" "token_count"', line(rl(42, 18), now - 60000)].join('\n');
+  const f = CL.fromText(text);
+  assert.strictEqual(f.five_hour.used_percentage, 42);
+  assert.strictEqual(f.at, now - 60000);
+});
+
+test('gather + refresh: newest log snapshot written to the interface file', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-home-'));
+  const d0 = new Date(), dir = path.join(home, 'sessions', String(d0.getUTCFullYear()), String(d0.getUTCMonth() + 1).padStart(2, '0'), String(d0.getUTCDate()).padStart(2, '0'));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'rollout-old.jsonl'), line(rl(10, 5), now - 3600000) + '\n');
+  fs.writeFileSync(path.join(dir, 'rollout-new.jsonl'), '{"timestamp":"x"}\n' + line(rl(42, 18)) + '\n');
+  const file = path.join(home, 'codex-limits.json');
+  const r = await CL.refresh({ home, file });
+  assert.strictEqual(r.ok, true);
+  const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.strictEqual(j.v, 1);
+  assert.strictEqual(j.five_hour.used_percentage, 42);
+  assert.strictEqual(j.seven_day.used_percentage, 18);
+  const again = await CL.refresh({ home, file });
+  assert.strictEqual(again.asked, false, 'within 30s: not gathered again');
+});
+
+test('refresh with no Codex logs: said, no figures invented', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-none-'));
+  const r = await CL.refresh({ home, file: path.join(home, 'x.json') });
+  assert.strictEqual(r.ok, false);
+  assert.match(r.error, /找不到 Codex 的額度紀錄/);
+});
+
+test('provider modules: registry shape, copilot/gemini unknown with reason', async () => {
+  assert.deepStrictEqual(PL.providers.map((p) => p.id), ['claude', 'codex', 'copilot', 'gemini']);
+  for (const p of PL.providers) { assert.strictEqual(typeof p.collect, 'function'); assert.ok(p.unknownReason); }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-limits-'));
+  for (const id of ['copilot', 'gemini']) {
+    const r = await PL.refreshProvider(id, { dir });
+    assert.strictEqual(r.ok, false);
+    const j = JSON.parse(fs.readFileSync(path.join(dir, id + '-limits.json'), 'utf8'));
+    assert.ok(j.unknown.length > 5, id + ' unknown reason written');
+    assert.strictEqual(j.at, undefined);
+  }
+  assert.strictEqual((await PL.refreshProvider('nope', { dir })).ok, false);
+});
+
+
+test('gather scans every candidate log: the newest snapshot by at wins, no early break (2026-12-19 review)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-scan-'));
+  const a = path.join(home, 'rollout-a.jsonl'), b = path.join(home, 'rollout-b.jsonl');
+  // a's snapshot is fresh (< 5 min) but b's is newer: the old early break kept a's
+  fs.writeFileSync(a, line(rl(10, 5), now - 120000) + '\n');
+  fs.writeFileSync(b, line(rl(42, 18), now - 60000) + '\n');
+  const f = CL.gather({ files: [a, b], now: () => now });
+  assert.strictEqual(f.five_hour.used_percentage, 42);
+  assert.strictEqual(f.at, now - 60000);
+  assert.ok(CL.MAX_FILES >= 48 && CL.TAIL_MAX_BYTES >= 8 * 1024 * 1024, 'scan bounds are the widened ones');
+});
+
+test('logs: only recent date folders are scanned (2026-12-19 review)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-logs-'));
+  const put = (when, name) => {
+    const d = new Date(when), dir = path.join(home, 'sessions', String(d.getUTCFullYear()),
+      String(d.getUTCMonth() + 1).padStart(2, '0'), String(d.getUTCDate()).padStart(2, '0'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, name), line(rl(1, 1), when) + '\n');
+    return path.join(dir, name);
+  };
+  const recent = put(now - 86400000, 'rollout-recent.jsonl');
+  put(now - 60 * 86400000, 'rollout-ancient.jsonl');
+  fs.mkdirSync(path.join(home, 'sessions', 'junk'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'sessions', 'junk', 'rollout-junk.jsonl'), line(rl(2, 2)) + '\n');
+  assert.deepStrictEqual(CL.logs(home, now), [recent]);
+});
+
+test('fromText: a future-stamped snapshot is refused, an older true one stands (2026-12-19 review)', () => {
+  const text = [line(rl(42, 18), now - 60000), line(rl(99, 99), now + 3600000)].join('\n');
+  const f = CL.fromText(text, now);
+  assert.strictEqual(f.five_hour.used_percentage, 42);
+  assert.strictEqual(CL.fromText(line(rl(99, 99), now + 3600000), now), null);
+});
+
+test('figures: duplicate windows keep the highest; plan/reached/credits are capped and typed', () => {
+  const f = CL.figures({ limit_id: 'codex', plan_type: 'p'.repeat(100),
+    primary: { used_percent: 30, window_minutes: 300, resets_at: Math.floor(now / 1000) + 3600 },
+    secondary: { used_percent: 80, window_minutes: 300, resets_at: Math.floor(now / 1000) + 3600 },
+    rate_limit_reached_type: 'r'.repeat(200),
+    credits: { has_credits: 1, unlimited: 0, balance: 'b'.repeat(100) } }, now);
+  assert.strictEqual(f.windows.length, 1);
+  assert.strictEqual(f.five_hour.used_percentage, 80, 'the higher duplicate, not the last');
+  assert.strictEqual(f.plan.length, 40);
+  assert.strictEqual(f.reached.length, 80);
+  // third review: a non-numeric balance was not reported (null), however long
+  assert.deepStrictEqual([f.credits.has_credits, f.credits.unlimited, f.credits.balance], [true, false, null]);
+  const g = CL.figures(rl(10, 5, { credits: { has_credits: true, balance: { evil: 1 } } }), now);
+  assert.strictEqual(g.credits.balance, null, 'a balance of the wrong type is not kept');
+});
+
+test('codexHome: CODEX_HOME resolves the same whoever asks (2026-12-19 review)', () => {
+  assert.strictEqual(CL.codexHome({}), path.join(os.homedir(), '.codex'));
+  assert.strictEqual(CL.codexHome({ CODEX_HOME: '  ' }), path.join(os.homedir(), '.codex'));
+  assert.strictEqual(CL.codexHome({ CODEX_HOME: '~/cx' }), path.join(os.homedir(), 'cx'));
+  assert.strictEqual(CL.codexHome({ CODEX_HOME: 'relative/cx' }), path.join(os.homedir(), 'relative/cx'),
+    'relative is from home, never from the asker cwd');
+  assert.strictEqual(CL.codexHome({ CODEX_HOME: '/abs/cx' }), '/abs/cx');
+});
+
+test('fromFile reads backwards in segments when the tail has no snapshot', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-seg-'));
+  const f = path.join(home, 'rollout-big.jsonl');
+  fs.writeFileSync(f, line(rl(42, 18)) + '\n' + ('x'.repeat(500) + '\n').repeat(20));
+  const got = CL.fromFile(f, now, { tailBytes: 1024, tailMaxBytes: 16384 });
+  assert.strictEqual(got.five_hour.used_percentage, 42);
+  assert.strictEqual(CL.fromFile(f, now, { tailBytes: 1024, tailMaxBytes: 2048 }), null, 'bounded: past the cap, nothing');
+});
+
+test('refresh: old figures standing is ok with a note; a future tried does not bypass the throttle', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-old-'));
+  const file = path.join(home, 'codex-limits.json');
+  fs.writeFileSync(file, JSON.stringify({ v: 1, at: now - 3600000, plan: 'plus', tried: now - 3600000,
+    windows: [{ used_percentage: 42, resets_at: Math.floor(now / 1000) + 3600, window_minutes: 300 }] }));
+  const r = await CL.refresh({ home, file });   // no logs: nothing new found
+  assert.deepStrictEqual([r.ok, r.asked], [true, true]);
+  assert.match(r.note, /上次的數字/);
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).at, now - 3600000, 'old figures not wiped');
+  // tried stamped ahead of this clock: still throttled, not a free gathering
+  fs.writeFileSync(file, JSON.stringify({ v: 1, at: now - 60000, tried: Date.now() + 60000, windows: [] }));
+  const t = await CL.refresh({ home, file });
+  assert.deepStrictEqual([t.ok, t.asked], [true, false]);
+  assert.strictEqual(CL.throttled({ tried: now + 60000 }, now), true);
+  assert.strictEqual(CL.throttled({ tried: now + 3600000 }, now), false, 'absurdly far ahead: a gathering may repair it');
+  const AL = require('../account-limits');
+  assert.strictEqual(AL.throttled({ tried: now + 60000 }, now), true, 'the Claude gatherer throttles the same way');
+});
+
+test('refresh: figures that cannot be written are an error, not a success', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-nowrite-'));
+  const dirAsFile = path.join(home, 'a-directory');
+  fs.mkdirSync(dirAsFile);
+  const r = await CL.refresh({ home, file: dirAsFile });
+  assert.strictEqual(r.ok, false);
+  assert.match(r.error, /寫不進去/);
+});
+
+test('kick claims before spawning: a burst spawns one gatherer, and --ask gathers the claim', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-kick-'));
+  const d0 = new Date(), dir = path.join(home, 'sessions', String(d0.getUTCFullYear()),
+    String(d0.getUTCMonth() + 1).padStart(2, '0'), String(d0.getUTCDate()).padStart(2, '0'));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'rollout-a.jsonl'), line(rl(42, 18)) + '\n');
+  const file = path.join(home, 'codex-limits.json');
+  let spawned = 0;
+  const fakeSpawn = () => { spawned++; return { on() { return this; }, unref() {} }; };
+  assert.strictEqual(CL.kick({ file, spawn: fakeSpawn }), true);
+  assert.strictEqual(CL.kick({ file, spawn: fakeSpawn }), false, 'the claim is on disk: no second spawn');
+  assert.strictEqual(spawned, 1);
+  const claimed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.ok(claimed.kick_at && claimed.next > Date.now(), 'next/kick_at written before spawning');
+  assert.strictEqual(await CL.main({ home, file }), true, 'the claimed gathering runs despite next');
+  const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.strictEqual(j.five_hour.used_percentage, 42);
+  assert.strictEqual(j.kick_at, undefined, 'the claim is spent');
+  assert.strictEqual(CL.kick({ file, spawn: fakeSpawn }), false, 'gathered just now: not due');
+});
+
+test('provider refresh: 30s throttle, old figures kept with a note, refreshAll shares no file', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-throttle-'));
+  const r1 = await PL.refreshProvider('copilot', { dir });
+  assert.deepStrictEqual([r1.ok, r1.asked], [false, true]);
+  const r2 = await PL.refreshProvider('copilot', { dir });
+  assert.deepStrictEqual([r2.ok, r2.asked], [false, false], 'within 30s: not gathered again');
+  assert.match(r2.error, /AI Credits/);
+  // older figures standing when collect finds nothing: kept, ok with a note
+  const file = path.join(dir, 'copilot-limits.json');
+  fs.writeFileSync(file, JSON.stringify({ v: 1, at: now - 3600000, tried: now - 3600000, plan: 'free',
+    windows: [{ used_percentage: 10, resets_at: Math.floor(now / 1000) + 3600, window_minutes: 300 }] }));
+  const r3 = await PL.refreshProvider('copilot', { dir });
+  assert.deepStrictEqual([r3.ok, r3.asked], [true, true]);
+  assert.match(r3.note, /上次的數字/);
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).at, now - 3600000);
+  // refreshAll: o.file is one provider's, never every provider's
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-all-'));
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-empty-'));
+  const shared = path.join(dir2, 'shared.json');
+  const all = await PL.refreshAll({ dir: dir2, file: shared, home: emptyHome });
+  assert.strictEqual(fs.existsSync(shared), false, 'the shared file was never written');
+  for (const id of ['codex', 'copilot', 'gemini']) {
+    assert.ok(fs.existsSync(path.join(dir2, id + '-limits.json')), id + ' has its own file');
+    assert.ok(all.providers[id], id + ' reported');
+  }
+  assert.strictEqual(PL.fileFor('../evil', dir2), null, 'provider id is a whitelist, not a path');
+  assert.strictEqual(PL.fileFor('codex', dir2), path.join(dir2, 'codex-limits.json'));
+});
+
+test('second review D/H: future at in the interface file heals; kept figures carry a note', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-future-'));
+  const d0 = new Date(), dir = path.join(home, 'sessions', String(d0.getUTCFullYear()), String(d0.getUTCMonth() + 1).padStart(2, '0'), String(d0.getUTCDate()).padStart(2, '0'));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'rollout-a.jsonl'), line(rl(42, 18)) + '\n');
+  const file = path.join(home, 'codex-limits.json');
+  // future figures + a fresh tried: refresh must repair, not throttle over them
+  fs.writeFileSync(file, JSON.stringify({ v: 1, at: now + 3600000, tried: now, plan: 'plus',
+    windows: [{ used_percentage: 99, resets_at: Math.floor(now / 1000) + 3600, window_minutes: 300 }] }));
+  const r = await CL.refresh({ home, file });
+  assert.deepStrictEqual([r.ok, r.asked], [true, true], 'future at does not freeze the file');
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).five_hour.used_percentage, 42, 'real figures replace the future ones');
+  // future figures and nothing to gather: honest empty, not future figures kept
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-future2-'));
+  fs.writeFileSync(file, JSON.stringify({ v: 1, at: now + 3600000, tried: now - 3600000, windows: [] }));
+  const r2 = await CL.refresh({ home: emptyHome, file });
+  assert.strictEqual(r2.ok, false);
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).at, undefined, 'future at dropped');
+  // gathering finds only an older snapshot: ok, with a note saying old figures stand
+  fs.writeFileSync(file, JSON.stringify({ v: 1, at: now - 60000, tried: now - 3600000, plan: 'plus',
+    windows: [{ used_percentage: 42, resets_at: Math.floor(now / 1000) + 3600, window_minutes: 300 }] }));
+  const r3 = await CL.refresh({ home, file });
+  assert.strictEqual(r3.ok, true);
+  assert.match(r3.note || '', /上次的數字/, 'kept figures are said as kept, not as freshly found');
+  // throttled with figures older than the last gathering: note says so
+  fs.writeFileSync(file, JSON.stringify({ v: 1, at: now - 3600000, tried: Date.now(), windows: [] }));
+  const r4 = await CL.refresh({ home, file });
+  assert.deepStrictEqual([r4.ok, r4.asked], [true, false]);
+  assert.match(r4.note || '', /上次的數字/);
+});
+
+test('second review G/I/J: running duplicate first, drive-relative CODEX_HOME, monthly log scan', () => {
+  const sec = Math.floor(now / 1000);
+  const f = CL.figures({ limit_id: 'codex', plan_type: ' Plus ',
+    primary: { used_percent: 100, window_minutes: 300, resets_at: sec - 10 },
+    secondary: { used_percent: 40, window_minutes: 300, resets_at: sec + 3600 } }, now);
+  assert.strictEqual(f.five_hour.used_percentage, 40, 'over duplicate does not shadow the running one');
+  assert.strictEqual(f.plan, 'plus', 'plan normalized at gather time');
+  // drive-relative and root-relative Windows forms
+  assert.strictEqual(CL.codexHome({ CODEX_HOME: 'C:cx' }, 'C:\\Users\\x'), 'C:\\Users\\x\\cx');
+  assert.strictEqual(CL.codexHome({ CODEX_HOME: 'D:cx' }, 'C:\\Users\\x'), 'D:\\cx');
+  assert.strictEqual(CL.codexHome({ CODEX_HOME: '\\cx' }, 'C:\\Users\\x'), 'C:\\cx');
+  assert.strictEqual(CL.codexHome({ CODEX_HOME: 'C:\\cx' }, 'C:\\Users\\x'), 'C:\\cx');
+  assert.strictEqual(CL.codexHome({ CODEX_HOME: '\\\\srv\\share\\cx' }, 'C:\\Users\\x'), '\\\\srv\\share\\cx');
+  // a monthly window's snapshot 20 days old is inside the scan; 40 days is not
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-month-'));
+  const put = (when, name) => {
+    const d = new Date(when), dir = path.join(home, 'sessions', String(d.getUTCFullYear()),
+      String(d.getUTCMonth() + 1).padStart(2, '0'), String(d.getUTCDate()).padStart(2, '0'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, name), line(rl(1, 1), when) + '\n');
+    return path.join(dir, name);
+  };
+  const monthly = put(now - 20 * 86400000, 'rollout-monthly.jsonl');
+  put(now - 40 * 86400000, 'rollout-ancient.jsonl');
+  assert.deepStrictEqual(CL.logs(home, now), [monthly], '31-day scan covers a monthly window');
+  assert.strictEqual(CL.LOG_DAYS, 31);
+});
+
+test('second review K: kick spawn failure clears the claim; lock contention retries', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-kickfail-'));
+  const file = path.join(home, 'codex-limits.json');
+  const boom = () => { throw new Error('spawn EINVAL'); };
+  assert.strictEqual(CL.kick({ file, spawn: boom }), false, 'spawn threw: kick reports false');
+  const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.strictEqual(after.kick_at, undefined, 'claim cleared after spawn failure');
+  assert.strictEqual(after.next, undefined, 'next restored: gathering not held off');
+  // async spawn error also clears
+  let onError = null;
+  const asyncBoom = () => ({ on(ev, cb) { if (ev === 'error') onError = cb; return this; }, unref() {} });
+  assert.strictEqual(CL.kick({ file, spawn: asyncBoom }), true);
+  assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).kick_at, 'claim on disk');
+  onError(new Error('spawn ENOENT'));
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).kick_at, undefined, 'async error clears the claim');
+  // a lock held briefly by a live process: kick retries and claims once free
+  // (a child removes it -- kick's retry sleep blocks this process's timers).
+  // The child says it is up (ready file) before the clock starts: spawning
+  // node can take longer than the old 200 ms retry window on a loaded
+  // machine, and the test flaked on the spawn, not on the lock (third
+  // review, K). The window itself is a second now.
+  let spawned = 0;
+  const okSpawn = () => { spawned++; return { on() { return this; }, unref() {} }; };
+  fs.writeFileSync(file + '.kick', String(process.ppid));
+  const ready = path.join(home, 'lock-child-ready');
+  require('child_process').spawn(process.execPath,
+    ['-e', 'const fs=require("fs");fs.writeFileSync(process.argv[2],"1");setTimeout(() => { try { fs.unlinkSync(process.argv[1]); } catch (e) {} }, 60)', file + '.kick', ready],
+    { detached: true, stdio: 'ignore' }).unref();
+  for (let i = 0; i < 200 && !fs.existsSync(ready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  assert.ok(fs.existsSync(ready), 'the lock child is up before kick starts waiting');
+  assert.strictEqual(CL.kick({ file, spawn: okSpawn }), true, 'kick waited out the brief lock');
+  assert.strictEqual(spawned, 1);
+});
+
+test('second review L/D/H: generic collect contract enforced, older collect kept with note', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-contract-'));
+  const file = path.join(dir, 'copilot-limits.json');
+  const good = { at: now - 60000, plan: ' Free ', windows: [{ window_minutes: 300, used_percentage: 42, resets_at: Math.floor(now / 1000) + 3600 }] };
+  let r = await PL.refreshProvider('copilot', { dir, collect: () => good });
+  assert.strictEqual(r.ok, true);
+  let j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepStrictEqual([j.plan, j.five_hour.used_percentage], ['free', 42], 'plan normalized, figures written');
+  // garbage collects count as finding nothing: old figures stand with a note
+  for (const bad of [
+    () => Promise.resolve(good),
+    () => ({ at: now + 3600000, windows: good.windows }),
+    () => ({ at: now, windows: 'nope' }),
+    () => ({ at: now, windows: [{ window_minutes: 300, used_percentage: 9999, resets_at: Math.floor(now / 1000) + 3600 }] }),
+    () => ({ windows: good.windows }),
+    () => { throw new Error('boom'); },
+  ]) {
+    fs.writeFileSync(file, JSON.stringify({ v: 1, at: now - 60000, tried: now - 3600000, plan: 'free', windows: good.windows }));
+    r = await PL.refreshProvider('copilot', { dir, collect: bad });
+    assert.strictEqual(r.ok, true, 'old figures stand');
+    assert.match(r.note || '', /上次的數字/);
+    assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).at, now - 60000, 'not overwritten by garbage');
+  }
+  // an older collect does not replace newer figures
+  fs.writeFileSync(file, JSON.stringify({ v: 1, at: now - 60000, tried: now - 3600000, plan: 'free', windows: good.windows }));
+  r = await PL.refreshProvider('copilot', { dir, collect: () => Object.assign({}, good, { at: now - 3600000 }) });
+  assert.match(r.note || '', /上次的數字/);
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).at, now - 60000);
+  // future at in the file heals through a provider refresh too
+  fs.writeFileSync(file, JSON.stringify({ v: 1, at: now + 3600000, tried: now, windows: good.windows }));
+  r = await PL.refreshProvider('copilot', { dir, collect: () => null });
+  assert.strictEqual(r.ok, false);
+  j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.strictEqual(j.at, undefined, 'future figures dropped, unknown written');
+  assert.ok(j.unknown.length > 5);
+  // duplicate windows in collect: running first
+  const v = PL.validateCollect({ at: now, windows: [
+    { window_minutes: 300, used_percentage: 100, resets_at: Math.floor(now / 1000) - 10 },
+    { window_minutes: 300, used_percentage: 40, resets_at: Math.floor(now / 1000) + 3600 }] }, now);
+  assert.strictEqual(v.windows[0].used_percentage, 40);
+});
+
+test('third review: validateCollect refuses empty-shell credits and blank reached', () => {
+  // no windows and nothing but a shell: not a credits-only plan, no figures
+  for (const shell of [
+    { credits: {} },
+    { credits: { has_credits: false, unlimited: false, balance: null } },
+    { credits: { has_credits: false, balance: 'abc' } },
+    { credits: { balance: '' } },
+    { reached: '   ' },
+    { reached: ' \t ', credits: {} },
+  ]) {
+    assert.strictEqual(PL.validateCollect(Object.assign({ at: now, windows: [] }, shell), now), null,
+      JSON.stringify(shell) + ' is not figures');
+  }
+  // real credits/reached with no windows still stand, trimmed and typed
+  let v = PL.validateCollect({ at: now, windows: [], credits: { has_credits: false, unlimited: false, balance: '0' } }, now);
+  assert.deepStrictEqual([v.credits.has_credits, v.credits.balance], [false, '0'], 'balance 0 is figures');
+  v = PL.validateCollect({ at: now, windows: [], reached: ' primary ' }, now);
+  assert.strictEqual(v.reached, 'primary', 'reached trimmed');
+  v = PL.validateCollect({ at: now, windows: [], credits: { has_credits: true, balance: 'abc' } }, now);
+  assert.deepStrictEqual([v.credits.has_credits, v.credits.balance], [true, null], 'non-numeric balance not reported');
+  // a shell beside real windows is dropped, the windows stand
+  v = PL.validateCollect({ at: now, credits: {}, reached: '  ', windows: [
+    { window_minutes: 300, used_percentage: 40, resets_at: Math.floor(now / 1000) + 3600 }] }, now);
+  assert.deepStrictEqual([v.windows.length, v.credits, v.reached], [1, null, null]);
+  // the same shell in a Codex snapshot reads as no credits, blank reached as none
+  const f = CL.figures(rl(42, 18, { credits: {}, rate_limit_reached_type: '   ' }), now);
+  assert.deepStrictEqual([f.credits, f.reached], [null, null]);
+});

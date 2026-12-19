@@ -40,8 +40,8 @@ const Locate = require('./lib/locate');
 const { sessionStats } = require('./lib/stats');
 const { limitFor } = require('./lib/ctxlimit');
 const config = require('./lib/config');
-const { readQuota, waitFor, refreshQuota, fileFor: quotaFileFor } = require('./lib/quota');
-const { Accounts } = require('./lib/accounts');   // the account queue: one paid plan used up, then relay (2026-12-10)
+const { readQuota, readProviderQuota, waitFor, refreshQuota, refreshProviderQuota, fileFor: quotaFileFor } = require('./lib/quota');
+const { Accounts, planMismatchOf } = require('./lib/accounts');   // the account queue: one paid plan used up, then relay (2026-12-10)
 const { AccountLogin } = require('./lib/acctlogin');   // signing an account in from the board (2026-12-13)
 const { CodexLogin } = require('./lib/codexlogin');   // signing Codex in from the board (2026-12-14)
 const { WhoAmI } = require('./lib/whoami');   // who is signed in where: the email and plan shown (2026-12-14)
@@ -553,7 +553,8 @@ function createServer(token, port, deps = {}) {
     // closure reads `accounts` only once it exists - the constructor never asks for quota
     quotaOf: (a) => readQuota(quotaFileFor(a && a.id !== 'default' ? accounts.profileDir(a.id) : '')),
     codexInstalled: () => !!codexBin(),   // a Codex queue item is usable only with the CLI there (2026-12-11)
-    copilotInstalled: () => !!copilotBin(),   // and a Copilot item likewise; its quota stays unknown
+    copilotInstalled: () => !!copilotBin(),   // and a Copilot item likewise
+    providerQuotaOf: (id) => readProviderQuota(id),   // gathered by cc-statusline's provider modules (2026-12-19)
     // a Codex known to be signed out is not relayed to (2026-12-14); `who` is made below - asked later only
     codexSignedIn: () => { const w = who.codex(); return w ? !!w.loggedIn : null; },
     onSwitch: (e) => useAccount(e),
@@ -608,9 +609,11 @@ function createServer(token, port, deps = {}) {
       portabilityHooks: () => pref('portabilityHooks') });
   if (!channels.defaultModeSet) channels.defaultMode = () => defaultMode();   // an injected Channels gets the same source
   if (!channels.portabilityHooksSet) channels.portabilityHooks = () => pref('portabilityHooks');
-  // A Copilot (or Codex) turn that ends on the quota used up: there are no figures to poll, so
+  // A Copilot (or Codex) turn that ends on the quota used up: Copilot has no figures to poll, so
   // the error is the signal - remembered on the queue, and the relay reminder (toast + bell,
   // only when a next usable item exists) is relayDue's, exactly as for a Claude account at 98%.
+  // Codex has figures (cc-statusline gathers them from its logs); its error is the same signal
+  // beside them, and a Codex turn ending is what asks for fresh figures below.
   // The bell's relay notice, opened/closed through accounts.relayNotice's dedupe and with ONE
   // wording, whichever trigger asked (2026-12-11: onQuotaExhausted opened it directly with its own
   // copy of the words, bypassing the dedupe - a notice closed by hand came back, and the two
@@ -626,6 +629,46 @@ function createServer(token, port, deps = {}) {
     if (!accounts.noteExhausted(conv.provider, text)) return;
     relayNoticeCheck();
     fresh();
+  };
+  // A board Codex turn ended: its reply just wrote a fresh rate_limits
+  // snapshot into Codex's log, so cc-statusline is asked to gather it now
+  // (the data-boundary entry, docs/data-boundary.md) -- otherwise the figures
+  // wait for a Claude reply's Stop hook or a hand ↻, and the threshold relay
+  // reminder fires late. Throttled here to one asking per 30 seconds
+  // (cc-statusline throttles the same way), never waited for. A turn ending
+  // inside the throttle is not dropped: one trailing asking is scheduled
+  // for when the window opens, so its snapshot is gathered too; a failed
+  // asking retries (twice, a throttle window apart) instead of waiting for
+  // the next turn. The board's own integration conversation does not eat
+  // the slot -- a real turn right after it still gathers at once. Tests
+  // hand in their own refreshProviderQuota, or noTimers, and nothing real
+  // is spawned for them.
+  const kickProviderQuota = deps.refreshProviderQuota || (deps.noTimers ? null : refreshProviderQuota);
+  const quotaKickMs = deps.codexQuotaKickMs || 30000;
+  const quotaRetryMs = deps.codexQuotaRetryMs || quotaKickMs;
+  let lastCodexQuotaKick = 0, quotaKickTimer = null, quotaKickInFlight = false;
+  const scheduleQuotaKick = (delay, retries) => {
+    if (quotaKickTimer) return;   // one trailing/retry asking already owed
+    quotaKickTimer = setTimeout(() => { quotaKickTimer = null; doQuotaKick(retries); }, Math.max(0, delay));
+    if (quotaKickTimer.unref) quotaKickTimer.unref();
+  };
+  const doQuotaKick = (retries) => {
+    if (quotaKickInFlight) { scheduleQuotaKick(1000, retries); return; }   // one gathering at a time; the owed one follows it
+    quotaKickInFlight = true;
+    lastCodexQuotaKick = Date.now();
+    Promise.resolve().then(() => kickProviderQuota('codex'))
+      .then((r) => {
+        quotaKickInFlight = false;
+        try { relayNoticeCheck(); fresh(); } catch (e) {}
+        if (r && r.ok === false && retries > 0) scheduleQuotaKick(quotaRetryMs, retries - 1);
+      })
+      .catch(() => { quotaKickInFlight = false; if (retries > 0) scheduleQuotaKick(quotaRetryMs, retries - 1); });
+  };
+  channels.onTurnEnd = (conv) => {
+    if (!conv || conv.provider !== 'codex' || conv.boardInternal || !kickProviderQuota) return;
+    const wait = quotaKickMs - (Date.now() - lastCodexQuotaKick);
+    if (wait > 0) { scheduleQuotaKick(wait, 2); return; }
+    doQuotaKick(2);
   };
   // Switch-time AI integration of hand-written hooks.json/AGENTS.md (2026-12-12):
   // a failure needs the user (the converted settings did not land), so it goes
@@ -1291,7 +1334,31 @@ function createServer(token, port, deps = {}) {
   }
   const monthly = deps.monthly || new Monthly();
   const statsExtra = (cwd) => ({ windows: channels.modelWindows, limit: (model) => limitFor(cwd, model) });
-  const quota = () => readQuota(quotaFileFor(accounts.envFor().configDir));   // gathered by cc-statusline, only read here; the current account's figures
+  // gathered by cc-statusline, only read here. The top-level figures are always the current
+  // *Claude* account's, even while the queue sits on Codex/Copilot, so quotaFor names whose
+  // they are and the card does not draw them under the other name (2026-12-19); the current
+  // provider's own figures ride along as providerQuota below.
+  const quota = () => {
+    const cur = accounts.currentItem();
+    // the figures for whoever the queue sits on, when that is not Claude:
+    // Codex's real windows, or Copilot's unknown with its reason (the queue
+    // holds no Gemini item, so no Gemini figures are claimed here). Another
+    // known plan's figures are not this item's: no windows ride along to be
+    // drawn under its name, only the mismatch said in words (the queue
+    // row's own status, stale-aware).
+    let providerQuota = null;
+    if (cur && cur.provider !== 'claude') {
+      const pq = readProviderQuota(cur.provider);
+      providerQuota = planMismatchOf(cur, pq)
+        ? Object.assign({}, pq, { provider: cur.provider, fiveHour: null, sevenDay: null, windows: [],
+            planMismatch: true, unknown: accounts.availability(cur).status })
+        : Object.assign({ provider: cur.provider }, pq);
+    }
+    return Object.assign(readQuota(quotaFileFor(accounts.envFor().configDir)), {
+      quotaFor: { provider: 'claude', accountId: accounts.envFor().id },
+      providerQuota,
+    });
+  };
   // accounts: the Claude registry (war room, settings); queue/sources/currentItem: the unified relay queue
   // the user assembled (2026-12-11), with availability and the relay preview worked out server-side
   const accountsView = () => {
@@ -2408,7 +2475,10 @@ function createServer(token, port, deps = {}) {
       if (onThisScreen && !isLocal(req)) return send(res, 403, { ok: false, error: '這個動作會發生在看板那台電腦的螢幕上，從別台電腦不能用' });
       // the 額度 card's ↻: cc-statusline asks Claude Code now (lib/quota.js); the figures as they are afterwards come back with it
       if (p === '/api/quota/refresh') {
-        const r = await (deps.refreshQuota || refreshQuota)({ configDir: accounts.envFor().configDir });
+        const cur = accounts.currentItem();
+        const r = cur && cur.provider !== 'claude'
+          ? await (deps.refreshProviderQuota || refreshProviderQuota)(cur.provider)
+          : await (deps.refreshQuota || refreshQuota)({ configDir: accounts.envFor().configDir });
         return send(res, 200, Object.assign({}, r, { quota: Object.assign(quota(), { wait: waitFor(quotaFileFor(accounts.envFor().configDir)) }, accountsView()) }));
       }
       // A board conversation asleep, woken because a message is coming to it by its name (scripts/peer-wake-hook.js; asked

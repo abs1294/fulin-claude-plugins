@@ -22,7 +22,8 @@ const fileFor = (configDir) => configDir ? path.join(configDir, 'cc-statusline',
 // (its time has passed), '' (not a window, or one absurdly far ahead).
 function stateOf(w, nowSec) {
   if (w === null || w === undefined) return 'none';
-  if (typeof w !== 'object' || typeof w.used_percentage !== 'number') return '';
+  if (typeof w !== 'object' || typeof w.used_percentage !== 'number' || !Number.isFinite(w.used_percentage)
+    || w.used_percentage < 0 || w.used_percentage > 1000) return '';
   if (w.resets_at === null) return 'idle';
   if (typeof w.resets_at !== 'number' || w.resets_at - nowSec > 8 * 86400) return '';
   return w.resets_at > nowSec ? 'running' : 'over';
@@ -38,7 +39,9 @@ const load = (file, now) => {
 //     never), from: 'asked' | 'none' (no such limits) | '' (nothing there)}
 function readQuota(file = FILE, now = Date.now()) {
   const a = load(file, now); if (!a || a.none) return { fiveHour: null, sevenDay: null, seenAt: 0, from: a ? 'none' : '' };
-  const win = (w, st) => (st === 'running' ? { pct: Math.round(w.used_percentage), resetsAt: w.resets_at * 1000 } : null);
+  // pct is what is shown (rounded, never over 100); rawPct is what is judged
+  // by (99.6% shows 100% but is not used up, 2026-12-19 review)
+  const win = (w, st) => (st === 'running' ? { pct: Math.min(100, Math.max(0, Math.round(w.used_percentage))), rawPct: w.used_percentage, resetsAt: w.resets_at * 1000 } : null);
   return { fiveHour: win(a.w5, a.s5), sevenDay: win(a.w7, a.s7), seenAt: a.at, from: 'asked' };
 }
 
@@ -67,10 +70,109 @@ function waitFor(file = FILE, now = Date.now()) {
 // does not ask again within 30 seconds of the last asking, and waits for one under way; here, presses while one is under
 // way are that one.
 const TOOL = path.join('hooks', 'account-limits.js');
+const PROVIDER_TOOL = path.join('hooks', 'provider-limits.js');
+// One limits file per quota provider (cc-statusline hooks/limits/, 2026-12-19):
+// state/<id>-limits.json, same window shape whoever gathered it. Claude's is
+// account-limits.json (per account profile); the rest sit beside it. The id
+// is a file name, so it is checked against the same whitelist cc-statusline
+// writes by -- anything else names no file at all.
+const PROVIDER_ID_OK = /^[a-z][a-z0-9-]{0,31}$/;
+const providerFile = (id) => PROVIDER_ID_OK.test(String(id || ''))
+  ? path.join(os.homedir(), '.claude', 'cc-statusline', 'state', id + '-limits.json') : null;
+// A provider window's state, by its own length: stateOf's 8-day ceiling is
+// Claude's (its longest window is 7 days); a provider with a monthly window
+// resets legitimately up to a month out, and dropping it would hide the very
+// limit that binds (2026-12-19 review). The ceiling is the window's own
+// length plus a day, and a window length itself must be sane.
+function providerStateOf(w, nowSec) {
+  if (w === null || w === undefined) return 'none';
+  // a pct outside 0..1000 is not a reading (the gatherer's own bound)
+  if (typeof w !== 'object' || typeof w.used_percentage !== 'number' || !Number.isFinite(w.used_percentage)
+    || w.used_percentage < 0 || w.used_percentage > 1000) return '';
+  if (typeof w.window_minutes !== 'number' || !Number.isFinite(w.window_minutes) || w.window_minutes <= 0 || w.window_minutes > 366 * 1440) return '';
+  if (w.resets_at === null) return 'idle';
+  if (typeof w.resets_at !== 'number' || !Number.isFinite(w.resets_at) || w.resets_at - nowSec > w.window_minutes * 60 + 86400) return '';
+  return w.resets_at > nowSec ? 'running' : 'over';
+}
+const shortStr = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, n) : '';
+function cleanCredits(c) {
+  if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
+  const b = c.balance;
+  // as the gatherer keeps it (cc-statusline cleanCredits): a balance that is
+  // not numeric was not reported, and an empty shell -- no flag, no balance
+  // -- is no figures at all, not a credits-only plan (2026-12-19 third review)
+  const balance = typeof b === 'number' && Number.isFinite(b) ? b
+    : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? shortStr(b.trim(), 40) : null;
+  const out = { has_credits: !!c.has_credits, unlimited: !!c.unlimited, balance };
+  if (!out.has_credits && !out.unlimited && out.balance === null) return null;
+  return out;
+}
+// A non-Claude provider's figures, read the same way as Claude's: running
+// windows only (every length reported, duplicates keeping the highest
+// reading), seenAt is when the provider last said so, unknown carries the
+// gatherer's reason in words when there are no figures. Figures stamped in
+// the future are not believed, and an unknown reason is only carried from a
+// file that holds no figures -- never pasted over real ones.
+function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
+  // Copilot before cc-statusline ever gathered: no file yet, but the reason
+  // there are no figures is already known and said from the first look, not
+  // only after a ↻ writes it (2026-12-19 second review). The gatherer's own
+  // unknown, once written, is the one carried.
+  const firstUnknown = id === 'copilot' ? 'GitHub 沒有公開的本機額度來源，剩餘 AI Credits 查不到' : '';
+  const none = { fiveHour: null, sevenDay: null, windows: [], seenAt: 0, from: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
+  if (!file) return none;
+  let a = null; try { a = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
+  if (!a || typeof a !== 'object' || Array.isArray(a) || !(a.v >= 1)) return none;
+  if (!Number.isFinite(a.at) || a.at <= 0) {
+    return Object.assign({}, none, { unknown: shortStr(a.unknown, 300) || firstUnknown });
+  }
+  // stamped ahead of this clock: not figures to plan by, and no unknown
+  // reason pasted over them -- but Copilot's standing reason (no local
+  // source at all) is still the answer, not a bare unknown (2026-12-19
+  // third review: a future-stamped copilot file lost the reason)
+  if (a.at > now + 60000) return Object.assign({}, none, { unknown: firstUnknown });
+  const byMins = new Map();
+  // windows[] and the five_hour/seven_day picks together: an empty windows
+  // list falls back to the picks (second review), and duplicates of one
+  // length keep a running one first, then the highest running reading --
+  // an over/idle duplicate never shadows the running one.
+  const reported = (Array.isArray(a.windows) ? a.windows : []).concat([
+    a.five_hour && Object.assign({}, a.five_hour, { window_minutes: 300 }),
+    a.seven_day && Object.assign({}, a.seven_day, { window_minutes: 10080 }),
+  ]);
+  let reportedValid = 0;
+  for (const w of reported) {
+    const st = providerStateOf(w, now / 1000);
+    if (st !== 'running' && st !== 'over' && st !== 'idle') continue;
+    reportedValid++;
+    const running = st === 'running';
+    const had = byMins.get(w.window_minutes);
+    if (!had || (running && !had._running) || (running === had._running && w.used_percentage > had.rawPct)) {
+      byMins.set(w.window_minutes, {
+        pct: Math.min(100, Math.max(0, Math.round(w.used_percentage))),
+        rawPct: w.used_percentage, resetsAt: w.resets_at === null ? null : w.resets_at * 1000,
+        minutes: w.window_minutes, _running: running,
+      });
+    }
+  }
+  const windows = [...byMins.values()].filter((w) => w._running)
+    .map(({ _running, ...w }) => w).sort((x, y) => x.minutes - y.minutes);
+  return { fiveHour: windows.find((w) => w.minutes === 300) || null, sevenDay: windows.find((w) => w.minutes === 10080) || null,
+    windows, seenAt: a.at, from: id,
+    plan: shortStr(a.plan, 40).trim().toLowerCase().replace(/_/g, '-'),
+    // reached stands only while a window runs, or when the provider reports
+    // no windows at all (a reached-only plan, judged fresh in accounts.js):
+    // a snapshot whose windows have all reset is history, and its reached
+    // must not block the item for a day after the reset (2026-12-19 third
+    // review). Whitespace names no limit.
+    reached: reportedValid && !windows.length ? null : shortStr(a.reached, 80).trim() || null,
+    credits: cleanCredits(a.credits), unknown: '' };
+}
 const vnum = (v) => String(v || '0').split('.').map((x) => Number(x) || 0).reduce((a, x) => a * 1000 + x, 0);
 // Where a cc-statusline that has it is: beside this plugin (the plugins' own folder) or wherever Claude Code installed it,
 // the newest first. -> its account-limits.js, or null
-function findLimits(o = {}) {
+function findLimits(o = {}) { return findTool(TOOL, o); }
+function findTool(tool, o = {}) {
   const has = o.has || ((f) => { try { return fs.readFileSync(f, 'utf8').includes("'--refresh'"); } catch (e) { return false; } });
   const cands = [path.join(o.here || path.join(__dirname, '..'), '..', 'cc-statusline')];
   try {
@@ -78,7 +180,7 @@ function findLimits(o = {}) {
     const list = ((j && j.plugins) || {})['cc-statusline@fulin-plugins'] || [];
     for (const e of list.slice().sort((a, b) => vnum(b.version) - vnum(a.version))) if (e && e.installPath) cands.push(e.installPath);
   } catch (e) {}
-  for (const c of cands) if (has(path.join(c, TOOL))) return path.normalize(path.join(c, TOOL));
+  for (const c of cands) if (has(path.join(c, tool))) return path.normalize(path.join(c, tool));
   return null;
 }
 // (70 seconds: cc-statusline waits up to about 28 for an asking under way, and its own takes up to about 23)
@@ -102,4 +204,29 @@ function refreshQuota(o = {}) {
   return job;
 }
 
-module.exports = { readQuota, waitFor, stateOf, refreshQuota, findLimits, FILE, fileFor };
+// The same ↻ for a non-Claude provider: cc-statusline's provider runner
+// gathers that provider now (Codex re-reads its logs; Copilot answers with
+// why there are no figures). One asking per provider at a time. The queue
+// holds Claude/Codex/Copilot only -- Gemini has a gatherer module in
+// cc-statusline but no queue item, so nothing here claims its figures.
+function refreshProviderQuota(id, o = {}) {
+  if (!PROVIDER_ID_OK.test(String(id || ''))) return Promise.resolve({ ok: false, asked: false, error: '不認得的 provider：' + String(id).slice(0, 40) });
+  const key = 'provider:' + id;
+  if (busy.has(key)) return busy.get(key);
+  const tool = o.tool !== undefined ? o.tool : findTool(PROVIDER_TOOL, o);
+  if (!tool) return Promise.resolve({ ok: false, asked: false, error: '這台電腦的 cc-statusline 還不會蒐集 ' + id + ' 的額度，需要更新' });
+  const job = new Promise((resolve) => {
+    // the board's own env goes with it, so an absolute CODEX_HOME names the
+    // same folder the board's Codex turns use; a relative one is resolved
+    // by cc-statusline from the home folder, which Codex itself may not do
+    // (docs/data-boundary.md says so plainly)
+    try { (o.run || execFile)(process.execPath, [tool, '--refresh', id], { windowsHide: true, timeout: 70000, encoding: 'utf8', env: o.env || process.env }, (err, stdout) => {
+      let j = null; try { j = JSON.parse(String(stdout || '').trim().split(/\r?\n/).pop()); } catch (e) {}
+      resolve(j && typeof j === 'object' && typeof j.ok === 'boolean' ? j : { ok: false, asked: false, error: 'cc-statusline 沒有回應' });
+    }); } catch (e) { resolve({ ok: false, asked: false, error: 'cc-statusline 沒有啟動：' + String((e && e.message) || e).slice(0, 160) }); }
+  }).finally(() => { busy.delete(key); });
+  busy.set(key, job);
+  return job;
+}
+
+module.exports = { readQuota, readProviderQuota, providerFile, providerStateOf, waitFor, stateOf, refreshQuota, refreshProviderQuota, findLimits, findTool, FILE, fileFor };

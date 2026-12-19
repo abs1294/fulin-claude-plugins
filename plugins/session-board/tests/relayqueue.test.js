@@ -30,6 +30,9 @@ function setup(quotas = {}, o = {}) {
     quotaOf: (a) => quotas[a.id] || quota(null),
     codexInstalled: () => !!o.codex,
     copilotInstalled: () => !!o.copilot,
+    codexSignedIn: o.codexSignedIn || (() => null),
+    providerQuotaOf: o.providerQuotaOf || (() => null),
+    now: o.now,
   });
   return { home, data, acc, quotas };
 }
@@ -285,4 +288,254 @@ test('copilot in the queue: preview, switch, exhausted error offers the next ite
   solo.switchItem('copilot:free');
   solo.noteExhausted('copilot', 'AI Credits exhausted');
   assert.strictEqual(solo.relayDue(), null, 'nothing after Copilot: no reminder');
+});
+
+
+test('Codex figures: threshold relay, plan label not collateral, used-up hand switch, age and stale (2026-12-19 review)', () => {
+  const now = Date.now();
+  let pq = { provider: 'codex', plan: 'plus', seenAt: now - 12 * 60000, reached: null, credits: null,
+    windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + 3600000 }] };
+  const { acc } = setup({}, { codex: true, copilot: true, providerQuotaOf: (id) => id === 'codex' ? pq : null, now: () => now });
+  acc.setQueue([item('codex', 'plus'), item('codex', 'api-key'), item('claude', 'default')]);
+  assert.strictEqual(acc.switchItem('codex:plus', 'manual').ok, true);
+  // at the threshold, the relay reminder fires from the figures alone. The
+  // API-key label item is not the target (second review): relaying there
+  // moves the queue position only, the sign-in stays the used-up Plus, so
+  // the reminder goes to the next item that can actually take over.
+  let due = acc.relayDue();
+  assert.ok(due, 'Codex at 99% offers relay without waiting for an error event');
+  assert.deepStrictEqual([due.from.provider, due.from.pct, due.from.label, due.to.itemId], ['codex', 99, '5 小時', 'claude:default']);
+  const apiAv = acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'api-key' }, acc.queue()));
+  assert.deepStrictEqual([apiAv.usable, apiAv.planMismatch], [true, true]);
+  assert.match(apiAv.status, /目前登入的是 Plus，這一項的額度未知/);
+  const plusAv = acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc.queue()));
+  assert.match(plusAv.status, /額度已用 99%（12 分鐘前的數字）/, 'availability carries the age');
+  acc.snooze();
+  assert.strictEqual(acc.relayDue(), null, 'snoozed for this window');
+  pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + 7200000 }] });
+  assert.ok(acc.relayDue(), 'a new window asks again');
+  // truly used up: the Plus item and its mismatch label sibling are both
+  // skipped by nextItem (the label is not blocked as collateral -- it stays
+  // usable by hand -- but it is not a relay target), and a hand switch to
+  // the used-up item still works, as Claude always could
+  pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 100, rawPct: 100, resetsAt: now + 3600000 }] });
+  assert.strictEqual(acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc.queue())).usable, false);
+  assert.strictEqual(acc.switchItem('claude:default', 'manual').ok, true);
+  acc.setQueue([item('claude', 'default'), item('codex', 'plus'), item('codex', 'api-key')]);
+  assert.strictEqual(acc.nextItem(), null, 'nextItem skips the used-up plan and its mismatch label sibling');
+  assert.strictEqual(acc.switchItem('codex:api-key', 'manual').ok, true, 'mismatch label: hand switch still allowed');
+  assert.strictEqual(acc.switchItem('claude:default', 'manual').ok, true);
+  assert.strictEqual(acc.switchItem('codex:plus', 'manual').ok, true, 'used up: hand switch allowed');
+  // stale figures: unknown, said with their age; a stale 100% still blocks
+  pq = Object.assign({}, pq, { seenAt: now - 2 * 86400000, windows: [{ minutes: 300, pct: 40, rawPct: 40, resetsAt: now + 3600000 }] });
+  const staleAv = acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc.queue()));
+  assert.deepStrictEqual([staleAv.usable, staleAv.quotaKnown], [true, false]);
+  assert.match(staleAv.status, /額度未知（數字是2 天前的，太舊）/);
+  pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 100, rawPct: 100, resetsAt: now + 3600000 }] });
+  assert.strictEqual(acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc.queue())).usable, false,
+    'a stale 100% inside a running window is a floor, still used up');
+});
+
+test('usedUp/fullest judge every window by rawPct, reached and credits (2026-12-19 review)', () => {
+  const now = Date.now();
+  const { acc } = setup({}, { codex: true, copilot: true, now: () => now });
+  const monthly = { seenAt: now, windows: [{ minutes: 43200, pct: 100, rawPct: 100, resetsAt: now + 86400000 }] };
+  assert.strictEqual(acc._usedUp(monthly), true, 'a non-300/10080 window counts');
+  assert.strictEqual(acc._fullest(monthly).label, '30 天');
+  assert.strictEqual(acc._usedUp({ seenAt: now, windows: [{ minutes: 300, pct: 100, rawPct: 99.6, resetsAt: now + 3600000 }] }), false,
+    '99.6 shown as 100 is not used up');
+  assert.strictEqual(acc._usedUp({ seenAt: now, reached: 'primary', windows: [{ minutes: 300, pct: 10, rawPct: 10, resetsAt: now + 3600000 }] }), true,
+    'reached while a window runs');
+  // third review: a fresh reached with no window is used up (the history
+  // case -- windows reported, all reset -- is dropped in readProviderQuota,
+  // tested in quota-refresh.test.js, so it never reaches here)
+  assert.strictEqual(acc._usedUp({ seenAt: now, reached: 'primary', windows: [] }), true,
+    'fresh reached, no window reported: used up');
+  assert.strictEqual(acc._usedUp({ seenAt: now, windows: [], credits: { has_credits: false, unlimited: false, balance: '0' } }), true,
+    'credits-only, none left, fresh figures');
+  assert.strictEqual(acc._usedUp({ seenAt: now - 2 * 86400000, windows: [], credits: { has_credits: false, unlimited: false, balance: 0 } }), false,
+    'stale credits prove nothing');
+  assert.strictEqual(acc._usedUp({ seenAt: now, windows: [{ minutes: 300, pct: 10, rawPct: 10, resetsAt: now + 3600000 }],
+    credits: { has_credits: false, unlimited: false, balance: 0 } }), false,
+    'no extra credits while plan windows remain is not used up');
+  // duplicate lengths in one shape keep the highest for the fullest
+  const dup = acc._fullest({ windows: [
+    { minutes: 300, pct: 30, rawPct: 30, resetsAt: now + 3600000 },
+    { minutes: 300, pct: 80, rawPct: 80, resetsAt: now + 3600000 }] });
+  assert.strictEqual(dup.pct, 80);
+});
+
+test('switch refusals say the true reason; Copilot used-up hand switch works (2026-12-19 review)', () => {
+  const now = Date.now();
+  const cpPq = { provider: 'copilot', plan: 'free', seenAt: now, windows: [{ minutes: 300, pct: 100, rawPct: 100, resetsAt: now + 3600000 }] };
+  const { acc } = setup({}, { codex: true, copilot: true, providerQuotaOf: (id) => id === 'copilot' ? cpPq : null, now: () => now });
+  acc.setQueue([item('claude', 'default'), item('copilot', 'free')]);
+  assert.strictEqual(acc.switchItem('copilot:free', 'manual').ok, true, 'used up Copilot: hand switch allowed, not "not installed"');
+  const { acc: noCp } = setup({}, { copilot: false });
+  noCp.setQueue([item('claude', 'default'), item('copilot', 'free')]);
+  assert.match(noCp.switchItem('copilot:free', 'manual').error, /還沒裝 Copilot/);
+  const { acc: signedOut } = setup({}, { codex: true, codexSignedIn: () => false });
+  signedOut.setQueue([item('claude', 'default'), item('codex', 'plus')]);
+  assert.match(signedOut.switchItem('codex:plus', 'manual').error, /還沒登入/);
+});
+
+test('a Codex turn ending tells the server once (quota gathering trigger, 2026-12-19 review)', async () => {
+  const d = tmp(), fake = fakeProviders();
+  const ended = [];
+  const ch = new Channels(path.join(d, 'channels.json'), {
+    spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d,
+    onTurnEnd: (conv) => ended.push(conv.provider),
+  });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  ch.send(c.sessionId, '做事');
+  await settle(); await settle(); await settle();
+  assert.deepStrictEqual(ended, ['codex'], 'one turn end, one telling');
+  ch.shutdown();
+});
+
+test('second review A/F: exhausted snooze does not re-ask as threshold; reached/credits relayDue matches usedUp', () => {
+  const now = Date.now();
+  let pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: null, credits: null,
+    windows: [{ minutes: 300, pct: 100, rawPct: 100, resetsAt: now + 3600000 }] };
+  const { acc } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc.switchItem('codex:plus', 'manual');
+  assert.strictEqual(acc.noteExhausted('codex', 'usage limit reached'), true);
+  assert.ok(acc.relayDue().from.exhausted, 'exhausted question first');
+  acc.snooze();
+  assert.strictEqual(acc.relayDue(), null, 'snoozed once: the threshold question does not ask again at once');
+  // a fresh exhausted report in the same snoozed window does not re-ask
+  acc.noteExhausted('codex', 'usage limit reached again');
+  assert.strictEqual(acc.relayDue(), null, 'same window, still snoozed');
+  // a new window asks again
+  pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 100, rawPct: 100, resetsAt: now + 7200000 }] });
+  assert.ok(acc.relayDue(), 'new window: asked again');
+  // threshold snoozed first, then exhausted in that window: still one question
+  const { acc: acc2 } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc2.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc2.switchItem('codex:plus', 'manual');
+  assert.ok(acc2.relayDue());
+  acc2.snooze();
+  acc2.noteExhausted('codex', 'usage limit reached');
+  assert.strictEqual(acc2.relayDue(), null, 'window snoozed: exhausted does not ask a second time');
+  // reached below the threshold: usedUp and relayDue agree
+  pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: 'primary', credits: null,
+    windows: [{ minutes: 300, pct: 80, rawPct: 80, resetsAt: now + 3600000 }] };
+  const { acc: acc3 } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc3.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc3.switchItem('codex:plus', 'manual');
+  assert.strictEqual(acc3._usedUp(pq), true);
+  assert.ok(acc3.relayDue() && acc3.relayDue().from.exhausted, 'reached at 80% offers relay like usedUp blocks');
+  acc3.snooze();
+  assert.strictEqual(acc3.relayDue(), null, 'reached reminder snoozes');
+  // credits-only, no window: relayDue fires and snoozes (stable key, third review below)
+  pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: null, windows: [],
+    credits: { has_credits: false, unlimited: false, balance: 0 } };
+  const { acc: acc4 } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc4.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc4.switchItem('codex:plus', 'manual');
+  assert.ok(acc4.relayDue() && acc4.relayDue().from.exhausted, 'credits gone offers relay');
+  acc4.snooze();
+  assert.strictEqual(acc4.relayDue(), null, 'credits reminder snoozes');
+  // balance null/empty is not 0
+  for (const balance of [null, '', undefined, 'abc']) {
+    assert.strictEqual(acc4._usedUp({ seenAt: now, windows: [], credits: { has_credits: false, unlimited: false, balance } }), false,
+      'balance ' + JSON.stringify(balance) + ' is not judged 0');
+  }
+});
+
+test('third review: credits-only snooze survives new gatherings; credits back clears it; reached with no window', () => {
+  const now = Date.now();
+  let pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: null, windows: [],
+    credits: { has_credits: false, unlimited: false, balance: 0 } };
+  const { acc } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc.switchItem('codex:plus', 'manual');
+  assert.ok(acc.relayDue(), 'credits gone: asked');
+  assert.strictEqual(acc.relayNotice(acc.relayDue().id).open, true, 'the bell takes this episode once');
+  acc.snooze();
+  // a new gathering of the same episode (newer seenAt, still no credits)
+  // must not ask again -- the snooze key is the episode, not the sighting
+  pq = Object.assign({}, pq, { seenAt: now + 60000 });
+  assert.strictEqual(acc.relayDue(), null, 'collect updated, still snoozed: not asked again');
+  pq = Object.assign({}, pq, { seenAt: now + 3600000, credits: { has_credits: false, unlimited: false, balance: '0' } });
+  assert.strictEqual(acc.relayDue(), null, 'still gone an hour of gatherings later: still snoozed');
+  // unknown figures in between are not recovery: the snooze stands
+  const gone = pq;
+  pq = { provider: 'codex', plan: 'plus', seenAt: 0, reached: null, windows: [], credits: null, unknown: '查不到' };
+  assert.strictEqual(acc.relayDue(), null, 'no figures: no question, and no clearing either');
+  pq = gone;
+  assert.strictEqual(acc.relayDue(), null, 'figures back still gone: the snooze was not cleared by the gap');
+  // credits come back: the episode ends (seen through availability too)
+  pq = Object.assign({}, pq, { seenAt: now + 7200000, credits: { has_credits: true, unlimited: false, balance: '12.5' } });
+  assert.strictEqual(acc.relayDue(), null, 'credits back: nothing to ask');
+  assert.strictEqual(acc.availability(acc.currentItem()).usable, true, 'credits back: usable again');
+  // and running out again is a new episode: asked again
+  pq = Object.assign({}, pq, { seenAt: now + 10800000, credits: { has_credits: false, unlimited: false, balance: 0 } });
+  assert.ok(acc.relayDue() && acc.relayDue().from.exhausted, 'gone again after recovery: asked again');
+  assert.strictEqual(acc.relayNotice(acc.relayDue().id).open, true, 'and the bell takes the new episode too, same stable id notwithstanding');
+  // a legacy seen:<ms> snooze from 0.75.6 is the same episode, not a re-ask
+  acc.state.snoozed['codex:plus'] = 'seen:' + now;
+  assert.strictEqual(acc.relayDue(), null, 'legacy snooze honored');
+  assert.strictEqual(acc.state.snoozed['codex:plus'], 'used-up', 'and rewritten to the stable key');
+  // reached with no window, fresh: used up everywhere -- availability says
+  // so and relayDue offers, and it snoozes stably across gatherings
+  pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: 'primary', windows: [], credits: null };
+  const { acc: acc2 } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc2.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc2.switchItem('codex:plus', 'manual');
+  assert.strictEqual(acc2._usedUp(pq), true, 'fresh reached, no window: used up');
+  const av = acc2.availability(acc2.currentItem());
+  assert.deepStrictEqual([av.usable, av.usedUp], [false, true], 'availability agrees: not usable');
+  assert.match(av.status, /額度用完/, 'and says used up, not unknown');
+  assert.ok(acc2.relayDue() && acc2.relayDue().from.exhausted, 'relay offered');
+  acc2.snooze();
+  pq = Object.assign({}, pq, { seenAt: now + 60000 });
+  assert.strictEqual(acc2.relayDue(), null, 'reached snooze survives a new gathering');
+  // reached gone in newer figures (windows back below the threshold): the
+  // episode ends, a later reached asks again
+  pq = { provider: 'codex', plan: 'plus', seenAt: now + 120000, reached: null, credits: null,
+    windows: [{ minutes: 300, pct: 40, rawPct: 40, resetsAt: now + 3600000 }] };
+  assert.strictEqual(acc2.relayDue(), null, 'recovered: nothing to ask');
+  pq = { provider: 'codex', plan: 'plus', seenAt: now + 180000, reached: 'primary', windows: [], credits: null };
+  assert.ok(acc2.relayDue(), 'reached again after recovery: asked again');
+  // a stale reached with no window is too old to believe, like stale credits
+  assert.strictEqual(acc2._usedUp({ seenAt: now - 2 * 86400000, reached: 'primary', windows: [] }), false, 'stale reached: not a block');
+  assert.strictEqual(acc2._usedUp({ seenAt: now, reached: '   ', windows: [] }), false, 'whitespace reached names no limit');
+});
+
+test('second review B/E: plan normalization, unknown plan, stale mismatch, signedIn not hard-written', () => {
+  const now = Date.now();
+  let pq = { provider: 'codex', plan: ' Plus ', seenAt: now, windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + 3600000 }] };
+  const { acc } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc.setQueue([item('codex', 'api-key'), item('claude', 'default')]);
+  acc.switchItem('codex:api-key', 'manual');
+  assert.strictEqual(acc.relayDue(), null, 'another plan\'s 99% is not this item\'s number: no relayDue');
+  const av = acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'api-key' }, acc.queue()));
+  assert.deepStrictEqual([av.planMismatch, av.plan, av.signedIn], [true, 'plus', null],
+    'plan normalized; signedIn is unknown, not hard-written true');
+  assert.match(av.status, /目前登入的是 Plus/);
+  // stale mismatch figures do not claim who is signed in now
+  pq = Object.assign({}, pq, { seenAt: now - 2 * 86400000 });
+  const staleAv = acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'api-key' }, acc.queue()));
+  assert.doesNotMatch(staleAv.status, /目前登入的是/);
+  assert.match(staleAv.status, /上次數字是 Plus 方案.*太舊/);
+  // an unrecognized plan (Codex Pro: not a queue label) is not a mismatch:
+  // its figures apply, the item stays a relay target and threshold counts
+  pq = { provider: 'codex', plan: 'pro', seenAt: now, windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + 3600000 }] };
+  const { acc: acc2 } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc2.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc2.switchItem('codex:plus', 'manual');
+  assert.strictEqual(acc2.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc2.queue())).planMismatch, undefined);
+  assert.ok(acc2.relayDue(), 'unknown plan figures still count for the item');
+  // api_key spelling is the api-key label
+  pq = Object.assign({}, pq, { plan: 'API_KEY' });
+  const { acc: acc3 } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  assert.strictEqual(acc3.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'api-key' }, acc3.queue())).planMismatch, undefined);
+  // duplicate windows: running first, over does not shadow; pct out of range dropped
+  const dup = acc._windowsOf({ windows: [
+    { minutes: 300, pct: 100, rawPct: 100, resetsAt: now - 1000 },
+    { minutes: 300, pct: 40, rawPct: 40, resetsAt: now + 3600000 },
+    { minutes: 60, pct: 9999, rawPct: 9999, resetsAt: now + 3600000 }] });
+  assert.deepStrictEqual(dup.map((w) => [w.minutes, w.pct]), [[300, 40]], 'running duplicate wins, absurd pct dropped');
 });
