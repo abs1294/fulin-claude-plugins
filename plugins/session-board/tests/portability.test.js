@@ -67,7 +67,7 @@ test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 plac
   const toml = read(path.join(home, '.codex', 'agents', 'mine.toml'));
   assert.match(toml, /^name = "mine"$/m);
   assert.match(toml, /^developer_instructions = "/m);
-  assert.ok(!/opus/.test(toml), 'Claude model name not carried');
+  assert.ok(!/opus/.test(toml) && /model = "gpt-/.test(toml), 'opus mapped to a codex model, claude name not carried: ' + toml);
   assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'plugA-reviewer.toml')));
   assert.ok(fs.existsSync(path.join(home, '.copilot', 'agents', 'plugB-reviewer.agent.md')));
   // commands: Codex skill + Copilot prompt file, arguments translated
@@ -87,8 +87,8 @@ test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 plac
   assert.strictEqual(copilotHooks.version, 1);
   assert.match(copilotHooks.hooks.preToolUse[0].command, /--provider copilot --event PreToolUse/);
   assert.strictEqual(copilotHooks.hooks.preToolUse[0].timeoutSec, 10);
-  assert.ok(copilotHooks.hooks.notification && copilotHooks.hooks.agentStop === undefined, 'prompt-type Stop skipped, Notification only on Copilot');
-  assert.ok(r.skipped.some((s) => /prompt/.test(s) && /Stop/.test(s)), 'non-command handler listed: ' + r.skipped);
+  assert.ok(copilotHooks.hooks.notification && copilotHooks.hooks.agentStop, 'prompt-type Stop converted to the shim (phase 4)');
+  assert.ok(r.proxy.some((s) => /prompt/.test(s) && /token/.test(s)), 'prompt hook proxy + token cost listed: ' + r.proxy);
   assert.ok(r.proxy.some((s) => /Notification/.test(s) && /Codex/.test(s)), 'Codex Notification is board-proxied: ' + r.proxy);
   assert.ok(r.proxy.some((s) => /transcript/.test(s) && /翻譯副本/.test(s)), 'transcript-reading hook proxied to a translated copy: ' + r.proxy);
   assert.ok(r.degraded.some((s) => /model/.test(s) && /opus/.test(s)));
@@ -102,7 +102,7 @@ test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 plac
   // manifest records outputs + the skipped/degraded lists
   const manifest = JSON.parse(read(path.join(home, '.claude', 'session-board', 'portability', 'manifest.json')));
   assert.ok(Object.keys(manifest.outputs).length >= 10);
-  assert.ok(manifest.skipped.length && manifest.degraded.length);
+  assert.ok(manifest.degraded.length && manifest.proxy.length, 'degraded/proxy recorded (nothing skipped in this fixture now)');
   // second run: fingerprints make it a no-op
   const again = P.syncPortability(home, proj);
   assert.deepStrictEqual(again.synced, []);
@@ -753,7 +753,7 @@ function mcpFixture() {
   return { home, proj };
 }
 
-test('mcp: codex gets TOML tables, env_vars/bearer mapping, sse+ws named skipped', () => {
+test('mcp: codex gets TOML tables, env_vars/bearer mapping, sse+ws via proxy', () => {
   const { home, proj } = mcpFixture();
   mk(path.join(home, '.codex', 'config.toml'), 'model = "gpt-x"\n\n[mcp_servers.hand]\ncommand = "mine"\n');
   const r = P.syncPortability(home, proj, { provider: 'codex' });
@@ -765,9 +765,10 @@ test('mcp: codex gets TOML tables, env_vars/bearer mapping, sse+ws named skipped
   assert.match(toml, /bearer_token_env_var = "DOCS_TOKEN"/);
   assert.ok(fs.existsSync(path.join(home, '.codex', 'config.toml.bak')), 'first edit backed up');
   assert.match(read(path.join(proj, '.codex', 'config.toml')), /\[mcp_servers\.projtool\]/);
-  assert.ok(r.skipped.some((x) => x.includes('old') && x.includes('SSE')), 'sse named');
-  assert.ok(r.skipped.some((x) => x.includes('sock')), 'ws named');
-  assert.ok(r.degraded.some((x) => x.includes('localonly')), 'local scope named, not converted');
+  assert.match(toml, /\[mcp_servers\.old\][\s\S]*mcp-proxy\.js/, 'sse bridged by the proxy');
+  assert.match(toml, /\[mcp_servers\.sock\][\s\S]*mcp-proxy\.js/, 'ws bridged by the proxy');
+  assert.ok(r.proxy.some((x) => x.includes('old') && x.includes('橋接')), 'sse proxy named');
+  assert.match(read(path.join(proj, '.codex', 'config.toml')), /\[mcp_servers\.localonly\]/, 'local scope converted to the git-excluded project dest');
   assert.ok(r.mcp.converted.includes('codex 個人 playwright'));
   // idempotent, then source removal removes only the board entry
   assert.deepStrictEqual(P.syncPortability(home, proj, { provider: 'codex' }).synced, []);
@@ -790,7 +791,8 @@ test('mcp: copilot user file merged, project .mcp.json native and named', () => 
   assert.deepStrictEqual(cfg.mcpServers.playwright.tools, ['*']);
   assert.strictEqual(cfg.mcpServers.old.type, 'sse');
   assert.ok(r.mcp.native.includes('copilot 專案 projtool'));
-  assert.ok(r.skipped.some((x) => x.includes('sock')), 'ws named for copilot too');
+  assert.ok(cfg.mcpServers.sock && JSON.stringify(cfg.mcpServers.sock).includes('mcp-proxy.js'), 'ws bridged for copilot too');
+  assert.ok(r.skipped.some((x) => x.includes('localonly')), 'local scope named for copilot (no private dest)');
 });
 
 test('mcp: gemini settings merged with hooks intact, httpUrl for http', () => {
@@ -985,7 +987,8 @@ test('phase2: settings env/permissions/model/output-style map conservatively', (
   assert.match(cfg, /\[shell_environment_policy\.set\][\s\S]*MY_TOKEN = "sekrit-value"/);
   assert.ok(!cfg.includes('ANTHROPIC_API_KEY'), 'anthropic credential not copied');
   assert.match(cfg, /^sandbox_mode = "read-only"$/m, 'plan defaultMode mapped, never wider');
-  assert.ok(!/^model =/m.test(cfg), 'claude model not pinned');
+  assert.match(cfg, /^model = "gpt-[^"]*"$/m, 'opus mapped and pinned as a board-owned line');
+  assert.ok(!cfg.includes('opus'), 'claude model name not carried');
   assert.ok(r.degraded.some((s) => /model/.test(s) && /opus/.test(s)));
   assert.ok(r.degraded.some((s) => /statusLine/.test(s)));
   assert.ok(r.degraded.some((s) => /allow/.test(s)), 'allow not carried, said');

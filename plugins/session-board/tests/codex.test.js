@@ -97,7 +97,7 @@ test('syncSkills: copies user + plugin skills, resolves plugin root, never overw
   mk(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'hand-written, keep me');
   const r = Codex.syncSkills(home);
   assert.deepStrictEqual(r.synced, ['fromplug']);
-  assert.deepStrictEqual(r.skipped, ['mine']);
+  assert.ok(r.skipped.some((x) => x.startsWith('mine') && /不覆寫/.test(x)), 'hand-written named: ' + r.skipped);
   assert.strictEqual(fs.readFileSync(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'utf8'), 'hand-written, keep me');
   const fromplug = fs.readFileSync(path.join(home, '.agents', 'skills', 'fromplug', 'SKILL.md'), 'utf8');
   assert.ok(fromplug.includes('plugin-snapshots') && fromplug.includes('/go') && !fromplug.includes(plug + '/go'),

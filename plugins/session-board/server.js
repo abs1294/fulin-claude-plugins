@@ -615,9 +615,13 @@ function createServer(token, port, deps = {}) {
     { transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir), accountEnv: () => accounts.envFor(), codexBin, copilotBin, geminiBin, defaultMode: () => defaultMode(),
       // converted hooks on/off (the portabilityHooks pref below; the closure
       // only reads it when a turn syncs, by then PREFS exists - 2026-12-12)
-      portabilityHooks: () => pref('portabilityHooks') });
+      portabilityHooks: () => pref('portabilityHooks'),
+      portabilityPromptHooks: () => pref('portabilityPromptHooks'),
+      portabilityModelMap: () => pref('modelMap') || {} });
   if (!channels.defaultModeSet) channels.defaultMode = () => defaultMode();   // an injected Channels gets the same source
   if (!channels.portabilityHooksSet) channels.portabilityHooks = () => pref('portabilityHooks');
+  if (!channels.portabilityPromptHooksSet) channels.portabilityPromptHooks = () => pref('portabilityPromptHooks');
+  if (!channels.portabilityModelMapSet) channels.portabilityModelMap = () => pref('modelMap') || {};
   // A turn-provider turn that ends on the quota used up: there are no figures to poll, so
   // the error is the signal - remembered on the queue, and the relay reminder (toast + bell,
   // only when a next usable item exists) is relayDue's, exactly as for a Claude account at 98%.
@@ -734,6 +738,18 @@ function createServer(token, port, deps = {}) {
     // on by default, as they have run since 2026-12-11, but switchable off -
     // off removes the generated hook config, never a hand-written one (2026-12-12)
     portabilityHooks: { def: true, ok: isBool, why: '只能是開或關' },
+    // Prompt/agent hooks (phase 4): they ask the target CLI to judge and spend
+    // its tokens, so they have their own switch, on by default.
+    portabilityPromptHooks: { def: true, ok: isBool, why: '只能是開或關' },
+    // The model mapping overrides (phase 4): {codex:{opus:'',…},…}; an empty
+    // string pins nothing. Only the three providers, the four tiers, and
+    // model-name-shaped values are accepted.
+    modelMap: { def: {}, ok: (v) => !!v && typeof v === 'object' && !Array.isArray(v)
+      && Object.entries(v).every(([prov, tiers]) => ['codex', 'copilot', 'gemini'].includes(prov)
+        && tiers && typeof tiers === 'object' && !Array.isArray(tiers)
+        && Object.entries(tiers).every(([tier, m]) => ['opus', 'sonnet', 'haiku', 'fable'].includes(tier)
+          && typeof m === 'string' && (m === '' || /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/.test(m)))),
+      why: '模型對映要是 {codex/copilot/gemini: {opus/sonnet/haiku/fable: 模型名或空字串}}' },
     decideModel: { def: 'haiku', ok: (v) => typeof v === 'string' && /^(haiku|sonnet|opus|fable|claude-[a-z0-9.-]{1,40})$/.test(v), why: '模型只能是 haiku、sonnet、opus、fable 或 claude- 開頭的名稱' },
   };
   const pref = (k) => { const v = config.value(k, PREFS[k].def); return PREFS[k].ok(v) ? v : PREFS[k].def; };
@@ -1310,7 +1326,8 @@ function createServer(token, port, deps = {}) {
   let assetCache = { at: 0, summary: null };
   const assetSummary = () => {
     if (Date.now() - assetCache.at < 60000 && assetCache.summary) return assetCache.summary;
-    try { assetCache = { at: Date.now(), summary: Assets.inventory(channels.homeDir || os.homedir(), '').summary }; }
+    try { assetCache = { at: Date.now(), summary: Assets.inventory(channels.homeDir || os.homedir(), '',
+      { modelMap: pref('modelMap') || {}, promptHooks: pref('portabilityPromptHooks') !== false }).summary }; }
     catch (e) { assetCache = { at: Date.now(), summary: null }; }
     return assetCache.summary;
   };
@@ -2111,7 +2128,8 @@ function createServer(token, port, deps = {}) {
           // project layer: the folder of the most recent board conversation,
           // unless the caller names one - the ledger says which folder it used
           const cwd = String(q.get('cwd') || '') || (channels.list().filter((c) => c.cwd && !c.boardInternal).sort((a, b) => (b.lastActivity || 0) - (a.lastActivity || 0))[0] || {}).cwd || '';
-          try { return send(res, 200, Object.assign({ ok: true }, Assets.inventory(channels.homeDir || os.homedir(), cwd))); }
+          try { return send(res, 200, Object.assign({ ok: true }, Assets.inventory(channels.homeDir || os.homedir(), cwd,
+            { modelMap: pref('modelMap') || {}, promptHooks: pref('portabilityPromptHooks') !== false }))); }
           catch (e) { return send(res, 500, { ok: false, error: '清冊讀不到：' + String((e && e.message) || e).slice(0, 160) }); }
         }
         if (p === '/api/config') return send(res, 200, { config: config.load(), file: config.CONFIG_FILE, keepAlive: Keepalive.isOn(), keepAliveEvery: Keepalive.EVERY_MIN, autoStart: autostart.isOn(), autoStartFile: autostart.fileShown ? autostart.fileShown() : path.join(autostart.startupDir(), autostart.NAME),
@@ -3160,6 +3178,8 @@ function createServer(token, port, deps = {}) {
           const result = await Assets.runVerify({
             homeDir: channels.homeDir || os.homedir(), cwd, provider, cliVersion,
             hooks: pref('portabilityHooks') !== false,
+            promptHooks: pref('portabilityPromptHooks') !== false,
+            modelMap: pref('modelMap') || {},
             ask: (prompt) => {
               if (!temp) { temp = channels.create(cwd, undefined, { provider, title: '（看板）轉換驗證' }); temp.boardInternal = true; temp.verifyMode = true; }
               return channels.ask(temp.sessionId, prompt, { timeoutMs: 5 * 60000 });

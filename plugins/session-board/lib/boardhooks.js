@@ -19,6 +19,10 @@
 //     Codex turn ends (idle_prompt) or dies (error). Copilot/Gemini have a
 //     native event and are not proxied.
 //
+// Every handler type is proxied (phase 4): prompt/agent hooks are judged by
+// the target CLI headless (its tokens, switchable off), http hooks are
+// POSTed by the board - lib/hookhandlers.js does both, here and in the shim.
+//
 // Only board-launched conversations are covered: a provider CLI the user
 // opens in a terminal themselves does not pass through here. The ledger
 // marks these rows proxy, with that limit. Hooks run with a Claude-shaped
@@ -28,8 +32,10 @@
 // fails or times out never blocks a send by itself - Claude's own rule.
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const P = require('./portability');
+const HookHandlers = require('./hookhandlers');   // prompt/agent/http handlers (phase 4)
 
 const matcherHit = (matcher, subject) => {
   if (!matcher || matcher === '*') return true;
@@ -41,9 +47,75 @@ const matcherHit = (matcher, subject) => {
 // conversation folder's project hooks (phase 2, 2026-12-19) - the same
 // sources conversion reads, so a proxied project hook fires exactly where a
 // converted one would.
-function hooksFor(homeDir, event, cwd = '') {
-  return P.hookSources(homeDir, cwd, cwd ? 'all' : 'personal').filter((h) => h.event === event
-    && h.handler && h.handler.type === 'command' && h.handler.command);
+function hooksFor(homeDir, event, cwd = '', o = {}) {
+  return P.hookSources(homeDir, cwd, cwd ? 'all' : 'personal').filter((h) => {
+    if (h.event !== event || !h.handler) return false;
+    const type = h.handler.type || 'command';
+    if (type === 'command') return !!h.handler.command;
+    if (!HookHandlers.HANDLER_TYPES.includes(type)) return false;
+    if ((type === 'prompt' || type === 'agent') && o.promptHooks === false) return false;
+    return !HookHandlers.handlerError(h.handler);
+  });
+}
+// The handler if condition, as the shim judges it: a scope the board cannot
+// see counts as matching, so a deny hook is never skipped unjudged.
+function ifHit(h, payload) {
+  const spec = typeof h.handler.if === 'string' ? h.handler.if.trim() : '';
+  if (!spec || !payload.tool_name) return true;
+  const m = /^([^(]+)(?:\((.*)\))?$/.exec(spec);
+  if (!m) return true;
+  const base = m[1].trim(), scope = (m[2] || '').trim();
+  const glob = (pat, str) => {
+    const parts = String(pat).split('*'); let at = 0;
+    for (let i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      const found = str.indexOf(parts[i], at);
+      if (found < 0 || (i === 0 && found !== 0)) return false;
+      at = found + parts[i].length;
+    }
+    return parts[parts.length - 1] === '' || at === str.length;
+  };
+  if (base !== '*' && !glob(base, String(payload.tool_name))) return false;
+  if (!scope || scope === '*') return true;
+  const cmd = payload.tool_input && typeof payload.tool_input === 'object' ? String(payload.tool_input.command || '') : '';
+  if (payload.tool_name === 'Bash' && cmd) return glob(scope, cmd) || cmd.startsWith(scope.split('*')[0]);
+  return true;
+}
+// once: true, per session - the same record file the shim keeps.
+function onceSeen(homeDir, h, payload) {
+  if (!h.handler.once) return false;
+  try {
+    const dir = P.statePaths(homeDir).stateDir;
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'hook-once.jsonl');
+    const key = crypto.createHash('sha1')
+      .update(h.event + '|' + h.matcher + '|' + JSON.stringify(h.handler)).digest('hex').slice(0, 16)
+      + '|' + String(payload.session_id || '');
+    let seen = '';
+    try { seen = fs.readFileSync(file, 'utf8'); } catch (e) {}
+    if (seen.split('\n').includes(key)) return true;
+    if (seen.length > 1024 * 1024) fs.writeFileSync(file, key + '\n', { mode: 0o600 });
+    else fs.appendFileSync(file, key + '\n', { mode: 0o600 });
+  } catch (e) {}
+  return false;
+}
+// The spec a non-command handler runs as, model mapped for the provider.
+function handlerSpec(homeDir, h, o) {
+  const root = snapshotRoot(homeDir, h);
+  const spec = { type: h.handler.type, timeout: HookHandlers.timeoutOf(h.handler) };
+  if (h.plugin) spec.root = root;
+  if (h.handler.type === 'http') {
+    spec.url = h.handler.url;
+    if (h.handler.headers) spec.headers = h.handler.headers;
+    if (h.handler.allowedEnvVars) spec.allowedEnvVars = h.handler.allowedEnvVars;
+  } else {
+    spec.prompt = P.resolveRoot(h.handler.prompt, root);
+    if (h.handler.model) {
+      const mapped = P.mapModel(h.handler.model, o.provider || '', o.modelMap);
+      if (mapped) spec.model = mapped;
+    }
+  }
+  return spec;
 }
 
 function parseAnswer(stdout, stderr, status) {
@@ -105,27 +177,84 @@ function hookEnv(h, payload, provider, root) {
 }
 const timeoutOf = (h) => {
   const t = Number(h.handler && h.handler.timeout);
-  return (Number.isFinite(t) && t > 0 ? Math.min(t, 600) : 60) * 1000;
+  if (Number.isFinite(t) && t > 0) return Math.min(t, 600) * 1000;
+  return ((h.handler && h.handler.type && h.handler.type !== 'command')
+    ? HookHandlers.timeoutOf(h.handler) : 60) * 1000;
 };
 const subjectOf = (event, payload) => event === 'PostToolUseFailure' ? String(payload.tool_name || '')
   : event === 'Notification' ? String(payload.notification_type || '')
   : '';   // UserPromptSubmit: Claude does not matcher-filter it
+
+// A non-command handler in a child (judge/POST off the board's thread);
+// detached for async hooks, whose output cannot block or inject.
+const HANDLER_RUNNER = 'let raw="";process.stdin.setEncoding("utf8");process.stdin.on("data",d=>raw+=d);'
+  + 'process.stdin.on("end",()=>{const j=JSON.parse(raw);'
+  + 'const H=require(' + JSON.stringify(path.join(__dirname, 'hookhandlers.js')) + ');'
+  + 'process.stdout.write(JSON.stringify(H.runHandlerSync(j.spec,j.payload,{provider:j.provider,cwd:j.cwd})));});';
+function spawnHandler(homeDir, h, event, payload, o, detached) {
+  const p = spawn(process.execPath, ['-e', HANDLER_RUNNER], {
+    env: hookEnv(h, payload, o.provider, snapshotRoot(homeDir, h)),
+    cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
+    windowsHide: true, ...(detached ? { detached: true, stdio: ['pipe', 'ignore', 'ignore'] } : {}),
+  });
+  p.stdin.on('error', () => {});
+  try { p.stdin.end(JSON.stringify({ spec: handlerSpec(homeDir, h, o), payload, provider: o.provider || '', cwd: payload.cwd || '' })); } catch (e) {}
+  if (detached) { p.on('error', () => {}); p.unref(); }
+  return p;
+}
 
 // Synchronous run, for UserPromptSubmit: the send waits for the verdict, as
 // it does in Claude. Returns {blocked, reason, contexts, systemMessages,
 // errors:[why]} - errors are hooks that failed/timed out; they do not block.
 function runHooksSync(homeDir, event, payload, o = {}) {
   const out = { blocked: false, reason: '', contexts: [], systemMessages: [], errors: [], ran: 0 };
-  for (const h of hooksFor(homeDir, event, payload.cwd || '')) {
+  for (const h of hooksFor(homeDir, event, payload.cwd || '', o)) {
     if (event !== 'UserPromptSubmit' && !matcherHit(h.matcher, subjectOf(event, payload))) continue;
+    if (!ifHit(h, payload) || onceSeen(homeDir, h, payload)) continue;
+    const type = h.handler.type || 'command';
+    if (type !== 'command') {
+      if (h.handler.async || h.handler.asyncRewake) {
+        // Background, output cannot block or inject (ledger says so).
+        try { spawnHandler(homeDir, h, event, payload, o, true); out.ran++; } catch (e) {}
+        continue;
+      }
+      const a = HookHandlers.runHandlerSync(handlerSpec(homeDir, h, o), payload,
+        { provider: o.provider, cwd: payload.cwd, env: hookEnv(h, payload, o.provider, snapshotRoot(homeDir, h)) });
+      out.ran++;
+      if (a.error) out.errors.push('hook ' + h.label + ' ' + event + '：' + a.error);
+      out.contexts.push(...a.contexts);
+      out.systemMessages.push(...a.systemMessages);
+      if (a.blocked) { out.blocked = true; out.reason = a.reason; break; }
+      continue;
+    }
     const { command, root } = hookCommand(homeDir, h);
+    if (h.handler.async || h.handler.asyncRewake) {
+      // Background, output cannot block or inject (ledger says so).
+      try {
+        const child = h.handler.shell === 'powershell'
+          ? spawn(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', command],
+            { env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
+          : spawn(command, { shell: true, env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+        child.on('error', () => {});
+        try { child.stdin.end(JSON.stringify(payload)); } catch (e) {}
+        child.unref();
+        out.ran++;
+      } catch (e) {}
+      continue;
+    }
     let run;
     try {
-      run = spawnSync(command, {
-        shell: true, input: JSON.stringify(payload), encoding: 'utf8',
-        env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
-        timeout: timeoutOf(h), maxBuffer: 16 * 1024 * 1024, windowsHide: true,
-      });
+      run = h.handler.shell === 'powershell'
+        ? spawnSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', command], {
+          input: JSON.stringify(payload), encoding: 'utf8',
+          env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
+          timeout: timeoutOf(h), maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+        })
+        : spawnSync(command, {
+          shell: true, input: JSON.stringify(payload), encoding: 'utf8',
+          env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
+          timeout: timeoutOf(h), maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+        });
     } catch (e) {
       out.errors.push('hook ' + h.label + ' ' + event + ' 跑不起來：' + String((e && e.message) || e).slice(0, 160));
       continue;
@@ -147,9 +276,50 @@ function runHooksSync(homeDir, event, payload, o = {}) {
 // going (or just ended), so the board's main thread must not wait on a hook.
 // Contexts come back to the caller, which merges them into the next prompt.
 function runHooks(homeDir, event, payload, o = {}) {
-  const jobs = hooksFor(homeDir, event, payload.cwd || '')
-    .filter((h) => matcherHit(h.matcher, subjectOf(event, payload)))
+  const jobs = hooksFor(homeDir, event, payload.cwd || '', o)
+    .filter((h) => matcherHit(h.matcher, subjectOf(event, payload)) && ifHit(h, payload) && !onceSeen(homeDir, h, payload))
     .map((h) => new Promise((resolve) => {
+      const type = h.handler.type || 'command';
+      if (type !== 'command') {
+        if (h.handler.async || h.handler.asyncRewake) {
+          try { spawnHandler(homeDir, h, event, payload, o, true); } catch (e) {}
+          resolve({ blocked: false, reason: '', contexts: [], systemMessages: [], error: '' });
+          return;
+        }
+        // In a child, so a slow judge/POST does not stall the board.
+        let p;
+        try { p = spawnHandler(homeDir, h, event, payload, o, false); }
+        catch (e) { resolve({ error: 'hook ' + h.label + ' ' + event + ' 跑不起來' }); return; }
+        let stdout = '', done = false;
+        const finish = (answer, why) => {
+          if (done) return; done = true; clearTimeout(timer);
+          if (why) { resolve({ error: 'hook ' + h.label + ' ' + event + ' ' + why }); return; }
+          resolve(answer);
+        };
+        const timer = setTimeout(() => { try { p.kill(); } catch (e) {} finish(null, '超時（' + Math.round(timeoutOf(h) / 1000) + ' 秒），這次不擋'); }, timeoutOf(h) + 5000);
+        if (timer.unref) timer.unref();
+        p.stdout.on('data', (d) => { stdout = (stdout + d).slice(-1024 * 1024); });
+        p.on('error', () => finish(null, '跑不起來，這次不擋'));
+        p.on('close', () => {
+          let a = null;
+          try { a = JSON.parse(stdout); } catch (e) {}
+          finish(a && typeof a === 'object'
+            ? { blocked: !!a.blocked, reason: a.reason || '', contexts: a.contexts || [], systemMessages: a.systemMessages || [], error: a.error ? 'hook ' + h.label + ' ' + event + '：' + a.error : '' }
+            : { blocked: false, reason: '', contexts: [], systemMessages: [], error: 'hook ' + h.label + ' ' + event + ' 沒有回應，這次不擋' });
+        });
+        return;
+      }
+      if (h.handler.async || h.handler.asyncRewake) {
+        const { command, root } = hookCommand(homeDir, h);
+        try {
+          const child = spawn(command, { shell: true, env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+          child.on('error', () => {});
+          try { child.stdin.end(JSON.stringify(payload)); } catch (e) {}
+          child.unref();
+        } catch (e) {}
+        resolve({ blocked: false, reason: '', contexts: [], systemMessages: [], error: '' });
+        return;
+      }
       const { command, root } = hookCommand(homeDir, h);
       let p;
       try {

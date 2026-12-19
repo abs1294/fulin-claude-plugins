@@ -2,6 +2,14 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.82.0] - 2026-12-19
+### Added
+- **資產轉換第 4 期（最後一期）：prompt／agent／http 型 hook 也轉得過去。** 以前只有 command 型 hook 轉，prompt／agent／http 型直接跳過。現在 prompt 型由 shim 請目標 CLI headless 判斷（不使用工具）、agent 型請它唯讀查證後判斷（不能改檔），每次觸發花一小段那家的 token，設定 →「帳號」多一個「prompt／agent 型 hooks」開關可以關（關了這類不轉也不代行，command／http 不受影響）；判斷失敗、逾時、CLI 不在都不擋，照 Claude 的規則。http 型由 shim 直接 POST 你設定的網址：headers 只插值 allowedEnvVars 列的變數、不跟轉址、metadata 位址拒絕、密鑰只放在看板 portability 目錄的 0600 規格檔、不進報告和清冊；連不上或回非 2xx 不擋。個人與專案 hooks 都涵蓋，看板代行的事件（Copilot 送出前、工具失敗、Codex 通知）也涵蓋這三型。hook 的 if／once／async／powershell shell 一併帶過去，statusMessage 和 asyncRewake 的喚醒對面沒有對應，清冊明說。
+- **巢狀 agents／commands／skills 攤平，同名改名並存。** 以前巢狀的直接跳過、同名衝突也跳過。現在巢狀攤平加前綴（folder-name），同名衝突改名（先加 plugin 名、再加 -2、-3）兩份並存，名稱對映寫進清冊每一列和 manifest，不再靜默跳過。skill 改名時 SKILL.md 的 name 一起改。command 和 skill 同名時 Codex 那份 skill 改名並存。
+- **模型對映表：opus／sonnet／haiku／fable 對映三家模型，可改。** settings、agent、command、prompt／agent hook 裡的 Claude 型號，轉過去用對映的模型，清冊標明能力與費用不等價；對映在清冊下方「模型對映」直接改（清空＝不釘、用那家預設），認不得的 Claude 型號一律不釘並明說。Codex 寫進 config.toml 的 model（手寫的不覆寫）、Gemini 寫進 .gemini/.env 的 GEMINI_MODEL（0600）；Copilot 沒有 model 設定檔、看板也不釘 --model（免費版自動選），對映只用在 agent／prompt 檔。Codex／Gemini 的 command 沒有 model 欄位，釘不上去，清冊明說。
+- **MCP 橋接 proxy：ws、Codex 的 SSE、headersHelper 都通了。** 以前 ws 三家都跳過、Codex 沒有 SSE、Copilot／Gemini 的 headersHelper 降級。現在這些經看板 state 目錄的 stdio 橋接 proxy 連（目標 CLI 開 MCP 時才起、stdin 關了就結束、不開 port、不留孤兒程序）：headersHelper 由 proxy 啟動時代行、401／403 時重跑一次再連，產生的 headers 不落盤、不進報告；proxy 規格檔 0600，網址和 headers 不進那家的設定檔。plugin 宣告的 MCP（個人與專案）和本機專案 scope 的 MCP 也轉了：本機的只寫 git 排除的目的地，目的地已被 git 追蹤就不寫並明說；Copilot 專案層沒有看板能寫的 MCP 檔（寫個人層會放大範圍），那幾種在清冊紅字明說。OAuth 登入是物理限制：看板不讀也不轉交 Claude 的憑證，要在那家重新登入，清冊逐台明說。
+- **清冊紅項只剩物理限制，逐項寫原因。** Gemini 沒有 SubagentStart／SubagentStop／PermissionRequest 事件、OAuth 要重登、statusLine 和無對應的 settings 鍵、disable-model-invocation 在 Copilot／Gemini 沒有對應（Codex 寫成 agents/openai.yaml 真的關掉自動觸發）、手寫目的地不覆寫——每一項紅的都寫明是哪一種限制，切換和接力確認前的警告照樣涵蓋紅黃項數。三家 CLI 的 headless 判斷與 MCP proxy 格式照已知文件與防禦解析，還沒在真 CLI／真 ws／SSE server 上驗證過（測試用假 CLI 與假 server）。
+
 ## [0.81.0] - 2026-12-19
 ### Added
 - **資產轉換第 3 期：讀 transcript 的 hook 在對面也讀得到 Claude 格式。** 以前轉過去的 hook 如果會讀 `transcript_path` 並解析 Claude 的 JSONL 形狀，到了 Codex／Copilot／Gemini 拿到的是該家自己的格式，解析不到東西。現在 shim 會把 `transcript_path` 改指向一份 Claude 格式的翻譯副本：看板開的對話由看板自己的訊息 log 即時產生（user／assistant／tool_use／tool_result 形狀照 Claude 的，更新到最後完成的一項）；你在終端機自己開的對面 session，看板沒有 log，就翻譯該家的 transcript 檔（三家格式防禦解析，認不得的段落跳過）。翻不出來就退回原路徑、hook 照跑，並在資產清冊多一列明說哪一家的哪個檔翻不出來，不默默失效。副本是唯讀視圖：hook 寫回 transcript 不支援，清冊照實寫。副本放在看板 portability 目錄、權限 0600，數量／總體積／保留期限都有上限、舊的自動清，不會無限長。三家 transcript 格式照已知形狀防禦解析，還沒在真 CLI 上驗證過。

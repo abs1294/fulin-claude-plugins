@@ -53,9 +53,12 @@ test('ledger: every asset one row, statuses per provider, nothing silent', () =>
     const s = inv.summary[p];
     assert.strictEqual(s.verified + s.converted + s.proxy + s.degraded + s.blocked, inv.total, p + ' summary adds up');
   }
-  assert.strictEqual(row(inv, 'skill', 's1').providers.codex.status, 'degraded');       // disable-model-invocation
+  assert.strictEqual(row(inv, 'skill', 's1').providers.codex.status, 'proxy');          // disable-model-invocation -> openai.yaml
+  assert.strictEqual(row(inv, 'skill', 's1').providers.copilot.status, 'degraded');     // no counterpart there (physical)
   assert.strictEqual(row(inv, 'agent', 'a1').providers.gemini.status, 'degraded');      // model/tools dropped
-  assert.strictEqual(row(inv, 'agent', 'a2').providers.codex.status, 'blocked');        // nested
+  const nested = row(inv, 'agent', 'sub:a2');
+  assert.strictEqual(nested.providers.codex.status, 'degraded');                        // nested flattened, renamed
+  assert.ok(nested.providers.codex.reasons.some((x) => x.includes('sub-a2')), 'mapping on the row');
   assert.strictEqual(row(inv, 'command', 'c1').providers.codex.status, 'converted');
   const notif = inv.rows.find((r) => r.kind === 'hook' && /Notification/.test(r.name));
   assert.strictEqual(notif.providers.codex.status, 'proxy');   // board fires it at turn end
@@ -65,10 +68,18 @@ test('ledger: every asset one row, statuses per provider, nothing silent', () =>
   const ups = inv.rows.find((r) => r.kind === 'hook' && /UserPromptSubmit/.test(r.name));
   assert.strictEqual(ups.providers.copilot.status, 'proxy');   // board runs it before sending
   assert.strictEqual(row(inv, 'mcp', 'pw').providers.codex.status, 'converted');
-  assert.strictEqual(row(inv, 'mcp', 'bad').providers.gemini.status, 'blocked');
-  assert.strictEqual(row(inv, 'mcp', 'local1').providers.codex.status, 'blocked');
+  assert.strictEqual(row(inv, 'mcp', 'bad').providers.gemini.status, 'proxy');          // ws via the stdio bridge
+  assert.strictEqual(row(inv, 'mcp', 'local1').providers.codex.status, 'converted');    // local scope, git-excluded dest
+  assert.strictEqual(row(inv, 'mcp', 'local1').providers.copilot.status, 'blocked');    // private scope, no copilot dest
+  const promptHook = inv.rows.find((r) => r.kind === 'hook' && /Stop/.test(r.name) && r.scope === '個人');
+  for (const p of A.PROVIDERS) assert.strictEqual(promptHook.providers[p].status, 'proxy', 'prompt hook judged by target CLI: ' + p);
+  assert.ok(promptHook.providers.codex.reasons.some((x) => /token/.test(x)), 'token cost said');
+  const off = A.inventory(home, proj, { promptHooks: false });
+  assert.strictEqual(off.rows.find((r) => r.kind === 'hook' && /Stop/.test(r.name) && r.scope === '個人').providers.codex.status, 'degraded');
+  assert.ok(inv.modelMap && inv.modelMap.effective.codex.opus, 'model mapping rides the ledger for the editor');
   assert.strictEqual(row(inv, 'mcp', 'proj1').providers.copilot.status, 'converted');  // native
-  assert.strictEqual(row(inv, 'settings', 'model').providers.codex.status, 'degraded');   // claude model name not pinned
+  assert.strictEqual(row(inv, 'settings', 'model').providers.codex.status, 'degraded');   // mapped, capability not equivalent
+  assert.ok(row(inv, 'settings', 'model').providers.codex.reasons.some((x) => /不等價/.test(x)));
   assert.strictEqual(row(inv, 'settings', 'env').providers.gemini.status, 'proxy');   // board injection + .env file
   assert.strictEqual(row(inv, 'output-style', 'mine').providers.copilot.status, 'converted');   // selected style merged into mirror
   assert.strictEqual(row(inv, 'claude-md', 'CLAUDE.md').providers.codex.status, 'degraded');  // @import other.md missing

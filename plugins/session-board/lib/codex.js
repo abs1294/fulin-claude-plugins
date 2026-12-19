@@ -184,19 +184,34 @@ function normalize(e) {
 const MARK = '.session-board-sync.json';
 function skillSources(homeDir) {
   const out = [];
-  const scan = (dir, root, plugin) => {
+  // Nested skills flatten (phase 4): a folder with a SKILL.md is a skill, a
+  // folder without one is a namespace scanned with it as a name prefix.
+  const scan = (dir, root, plugin, folders, depth) => {
+    if (depth > 6) return;
     let names = []; try { names = fs.readdirSync(dir); } catch (e) { return; }
-    for (const n of names) {
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(n)) continue;
+    for (const n of names.sort()) {
+      if (n.startsWith('.') || n === 'node_modules') continue;
       const d = path.join(dir, n);
-      try { if (fs.lstatSync(d).isDirectory() && fs.existsSync(path.join(d, 'SKILL.md'))) out.push({ name: n, dir: d, root, plugin: plugin || '' }); } catch (e) {}   // lstat: a linked folder is not followed into the sync (2026-12-11)
+      let st; try { st = fs.lstatSync(d); } catch (e) { continue; }   // lstat: a linked folder is not followed
+      if (!st.isDirectory()) continue;
+      if (fs.existsSync(path.join(d, 'SKILL.md'))) {
+        out.push({ name: n, dir: d, root, plugin: plugin || '', folders,
+          invocation: (plugin ? plugin + ':' : '') + folders.concat(n).join(':') });
+      } else scan(d, root, plugin, folders.concat(n), depth + 1);
     }
   };
-  scan(path.join(homeDir, '.claude', 'skills'), path.join(homeDir, '.claude'));
+  scan(path.join(homeDir, '.claude', 'skills'), path.join(homeDir, '.claude'), '', [], 0);
   try {
     const installed = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
-    for (const [id, list] of Object.entries(installed)) for (const x of Array.isArray(list) ? list : []) {
-      if (x && x.installPath) scan(path.join(x.installPath, 'skills'), x.installPath, String(id).split('@')[0]);
+    // A plugin switched off in Claude does not cross; one root per plugin
+    // (the user-scope install), as lib/portability.js pluginRoots reads it.
+    let off = {};
+    try { off = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8')).enabledPlugins || {}; } catch (e) {}
+    for (const [id, list] of Object.entries(installed)) {
+      if (off[id] === false) continue;
+      const entries = (Array.isArray(list) ? list : []).filter((x) => x && x.installPath);
+      const pick = entries.find((x) => x.scope === 'user') || entries.find((x) => !x.scope);
+      if (pick) scan(path.join(pick.installPath, 'skills'), pick.installPath, String(id).split('@')[0], [], 0);
     }
   } catch (e) {}
   return out;
@@ -219,46 +234,89 @@ function skillFingerprint(dir, root, rel = '', out = []) {
   }
   return crypto.createHash('sha1').update(root + '\n' + out.join('\n')).digest('hex');
 }
-function copySkill(src, dst, root) {
+function copySkill(src, dst, root, o = {}, rel = '') {
   fs.mkdirSync(dst, { recursive: true });
   for (const n of fs.readdirSync(src)) {
     if (n === MARK) continue;
     const s = path.join(src, n), d = path.join(dst, n), st = fs.lstatSync(s);   // lstat: a link is skipped, never followed (2026-12-11)
-    if (st.isDirectory()) copySkill(s, d, root);
+    if (st.isDirectory()) copySkill(s, d, root, o, rel ? rel + '/' + n : n);
     else if (st.isFile() && st.size <= 2 * 1024 * 1024) {
       const raw = fs.readFileSync(s);
       // text files get the plugin-root variable resolved; binaries copied as they are
-      if (!raw.includes(0)) fs.writeFileSync(d, raw.toString('utf8').split('${CLAUDE_PLUGIN_ROOT}').join(root));
-      else fs.writeFileSync(d, raw);
+      if (!raw.includes(0)) {
+        let text = raw.toString('utf8').split('${CLAUDE_PLUGIN_ROOT}').join(root);
+        if (!rel && n === 'SKILL.md' && o.rename) {
+          text = /^---\r?\n[\s\S]*?\r?\nname:[^\n]*/.test(text)
+            ? text.replace(/^(---\r?\n[\s\S]*?\r?\n)name:[^\n]*/, '$1name: ' + o.rename)
+            : text.replace(/^---\r?\n/, '---\nname: ' + o.rename + '\n');
+        }
+        fs.writeFileSync(d, text);
+      } else fs.writeFileSync(d, raw);
       try { fs.chmodSync(d, st.mode); } catch (e) {}
+    }
+  }
+  // disable-model-invocation, Codex's way (phase 4): agents/openai.yaml
+  // policy.allow_implicit_invocation: false, unless the source has its own.
+  if (!rel && o.codexYaml) {
+    const yaml = path.join(dst, 'agents', 'openai.yaml');
+    if (!fs.existsSync(path.join(src, 'agents', 'openai.yaml')) && !fs.existsSync(yaml)) {
+      fs.mkdirSync(path.dirname(yaml), { recursive: true });
+      fs.writeFileSync(yaml, '# session-board-portability: disable-model-invocation, converted\npolicy:\n  allow_implicit_invocation: false\n');
     }
   }
 }
 function syncSkills(homeDir = os.homedir()) {
-  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], snapshots: [], errors: [] };
+  const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], proxy: [], mappings: [], snapshots: [], errors: [] };
   const dest = path.join(homeDir, '.agents', 'skills');
-  const seen = new Set();
-  for (const s of skillSources(homeDir)) {
-    if (seen.has(s.name)) { report.skipped.push(s.name); continue; }
-    seen.add(s.name);
-    const dst = path.join(dest, s.name);
+  // Flatten + rename on collision (phase 4), the same claim rule as
+  // agents/commands: personal keeps the bare name, a plugin skill gets its
+  // plugin prefixed, a still-taken name gets -2 - reported, never skipped.
+  const P = require('./portability');
+  const claimed = P.claimNames(skillSources(homeDir), report, 'skill');
+  const seen = new Set(claimed.map((x) => x.outName));
+  for (const s of claimed) {
+    const dst = path.join(dest, s.outName);
     try {
       const markFile = path.join(dst, MARK);
-      if (fs.existsSync(dst) && !fs.existsSync(markFile)) { report.skipped.push(s.name); continue; }
+      if (fs.existsSync(dst) && !fs.existsSync(markFile)) {
+        // A command-skill's folder carries the portability mark instead:
+        // that is the command sync's, not this one's to overwrite.
+        report.skipped.push(s.outName + '（目的地已有手寫或 command 轉成的同名 skill，不覆寫）');
+        continue;
+      }
       // Plugin skill: references resolve to the snapshot, not the install
       // folder (phase 3). The fingerprint carries the snapshot path, so a
       // new snapshot version recopies the skill with fresh references.
       const root = s.root === path.join(homeDir, '.claude') ? s.root
-        : require('./portability').snapshotPlugin(homeDir, s.plugin || '', s.root, report);
-      const fp = skillFingerprint(s.dir, root);
+        : P.snapshotPlugin(homeDir, s.plugin || '', s.root, report);
+      let skillText = '';
+      try { skillText = fs.readFileSync(path.join(s.dir, 'SKILL.md'), 'utf8'); } catch (e) {}
+      const { fields } = P.parseFrontmatter(skillText);
+      const noAuto = fields['disable-model-invocation'] !== undefined
+        && String(fields['disable-model-invocation']) !== 'false';
+      if (noAuto) report.proxy.push('skill ' + s.outName + '：disable-model-invocation 在 Codex 寫成 agents/openai.yaml 的 allow_implicit_invocation: false（Copilot／Gemini 讀同一份 skill 資料夾，沒有對應、可能自動觸發）');
+      if (fields['allowed-tools'] !== undefined) report.degraded.push('skill ' + s.outName + '：allowed-tools 限制不帶過去，工具範圍變寬');
+      const fp = skillFingerprint(s.dir, root) + ':' + s.outName + ':' + (noAuto ? 'noauto' : '');
       let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
-      if (mark && mark.fingerprint === fp && mark.from === s.dir) { report.unchanged.push(s.name); continue; }
-      // ours to replace whole: a file deleted from the source must not linger in the copy
+      if (mark && mark.fingerprint === fp && mark.from === s.dir) { report.unchanged.push(s.outName); continue; }
+      if (mark && mark.from !== s.dir && fs.existsSync(path.join(mark.from || '', 'SKILL.md'))) {
+        report.skipped.push(s.outName + '（目的地是另一份 skill 的同步產物，不覆寫）');
+        continue;
+      }
+      // ours to replace whole: a file deleted from the source must not linger in the copy.
+      // Copy to a temp folder and rename, so a crash never leaves half a skill.
+      const tmpDir = dst + '.session-board-sync.tmp';
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      copySkill(s.dir, tmpDir, root, { rename: s.outName, codexYaml: noAuto });
+      fs.writeFileSync(path.join(tmpDir, MARK), JSON.stringify({ from: s.dir, fingerprint: fp, at: new Date().toISOString() }) + '\n');
       if (mark) fs.rmSync(dst, { recursive: true, force: true });
-      copySkill(s.dir, dst, root);
-      fs.writeFileSync(markFile, JSON.stringify({ from: s.dir, fingerprint: fp, at: new Date().toISOString() }) + '\n');
-      report.synced.push(s.name);
-    } catch (e) { report.errors.push(s.name + '：' + String((e && e.message) || e).slice(0, 120)); }
+      fs.mkdirSync(dest, { recursive: true });
+      fs.renameSync(tmpDir, dst);
+      report.synced.push(s.outName);
+    } catch (e) {
+      try { fs.rmSync(dst + '.session-board-sync.tmp', { recursive: true, force: true }); } catch (x) {}
+      report.errors.push(s.outName + '：' + String((e && e.message) || e).slice(0, 120));
+    }
   }
   // a skill deleted at the source: its marked copy goes too, or the other
   // provider keeps offering a skill that no longer exists (2026-12-11).
@@ -270,6 +328,9 @@ function syncSkills(homeDir = os.homedir()) {
       try { if (fs.lstatSync(dst).isDirectory() && fs.existsSync(path.join(dst, MARK))) { fs.rmSync(dst, { recursive: true, force: true }); report.removed.push(n); } } catch (e) {}
     }
   } catch (e) {}
+  report.skipped = [...new Set(report.skipped)];
+  report.degraded = [...new Set(report.degraded)];
+  report.proxy = [...new Set(report.proxy)];
   return report;
 }
 
