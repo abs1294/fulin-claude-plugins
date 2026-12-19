@@ -50,6 +50,7 @@ const Handoff = require('./lib/handoff');   // cross-provider relay: summary + c
 const Codex = require('./lib/codex');   // the second provider: Codex conversations (2026-12-11)
 const Copilot = require('./lib/copilot');   // the third provider: Copilot conversations, free plan first (2026-12-11)
 const Gemini = require('./lib/gemini');   // the fourth provider: Gemini conversations (2026-12-18)
+const Assets = require('./lib/assets');   // asset ledger + conversion smoke verification (2026-12-18)
 // The one-run-per-turn providers (lib/chat.js TURN_PROVIDERS) and their names:
 // every branch that treats them alike asks here, so none falls through a
 // ternary into another provider's handling (2026-12-18).
@@ -1303,6 +1304,16 @@ function createServer(token, port, deps = {}) {
   const quota = () => readQuota(quotaFileFor(accounts.envFor().configDir));   // gathered by cc-statusline, only read here; the current account's figures
   // accounts: the Claude registry (war room, settings); queue/sources/currentItem: the unified relay queue
   // the user assembled (2026-12-11), with availability and the relay preview worked out server-side
+  // Asset ledger summary for switch/relay warnings (2026-12-18): red/yellow
+  // counts per provider, cached a minute - inventory scans plugin folders and
+  // accountsView rides the quota poll. The full ledger is /api/assets.
+  let assetCache = { at: 0, summary: null };
+  const assetSummary = () => {
+    if (Date.now() - assetCache.at < 60000 && assetCache.summary) return assetCache.summary;
+    try { assetCache = { at: Date.now(), summary: Assets.inventory(channels.homeDir || os.homedir(), '').summary }; }
+    catch (e) { assetCache = { at: Date.now(), summary: null }; }
+    return assetCache.summary;
+  };
   const accountsView = () => {
     // a duplicate mark whose account was signed in again in a terminal comes off at this look
     // (2026-12-15, lib/accounts.js recheckSame): who is asked of the CLIs, a few minutes apart
@@ -1311,7 +1322,7 @@ function createServer(token, port, deps = {}) {
     if (accounts.recheckSame(whoById)) { /* view below reads the cleared state */ }
     return { accounts: accounts.view().map(withWho), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob: relayJobView(),
     queue: accounts.queueView().map(withWho), sources: accounts.sourcesView().map(withWho), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider(),
-    sharedSync: accounts.sharedSync || [] };   // copied settings/MCP reconciled at start and before a switch; conflicts are said in settings (2026-12-15)
+    sharedSync: accounts.sharedSync || [], assetSummary: assetSummary() };   // copied settings/MCP reconciled at start and before a switch; conflicts are said in settings (2026-12-15)
   };
 
   // ── schedules: what the runner needs from the board ──
@@ -2095,6 +2106,14 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/authrules') return send(res, 200, { ok: true, rules: AuthRules.list(config.value), over: AuthRules.overLimit(config.value) });
         // (a first look waits a moment for who is signed in, so the emails are there on the first draw)
         if (p === '/api/accounts') { accountsView(); return who.settle(4000).then(() => send(res, 200, Object.assign({ ok: true }, accountsView()))); }
+        // The asset ledger (2026-12-18): every Claude asset, per-provider status
+        if (p === '/api/assets') {
+          // project layer: the folder of the most recent board conversation,
+          // unless the caller names one - the ledger says which folder it used
+          const cwd = String(q.get('cwd') || '') || (channels.list().filter((c) => c.cwd && !c.boardInternal).sort((a, b) => (b.lastActivity || 0) - (a.lastActivity || 0))[0] || {}).cwd || '';
+          try { return send(res, 200, Object.assign({ ok: true }, Assets.inventory(channels.homeDir || os.homedir(), cwd))); }
+          catch (e) { return send(res, 500, { ok: false, error: '清冊讀不到：' + String((e && e.message) || e).slice(0, 160) }); }
+        }
         if (p === '/api/config') return send(res, 200, { config: config.load(), file: config.CONFIG_FILE, keepAlive: Keepalive.isOn(), keepAliveEvery: Keepalive.EVERY_MIN, autoStart: autostart.isOn(), autoStartFile: autostart.fileShown ? autostart.fileShown() : path.join(autostart.startupDir(), autostart.NAME),
           notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered(), notifyOwnChain: Notify.ownChainPresent(), showFork: config.value('showFork', false) === true, autoHideDays: autoHideDays(), prefs: prefs(), integrations: integrationsNow(),
           httpsUrl: config.value('remoteTailscale', false) === true ? await httpsUrl() : '',
@@ -3123,6 +3142,34 @@ function createServer(token, port, deps = {}) {
         } else return send(res, 400, { ok: false, error: '要給 add、remove、reorder、switch、queue、switchItem、threshold 或 relay' });
         fresh();
         return send(res, r.ok ? 200 : 400, Object.assign({}, r, accountsView()));
+      }
+      // Smoke-verify conversion for one provider (2026-12-18, lib/assets.js):
+      // seeds marked test assets, syncs, asks a throwaway conversation, cleans
+      // up, records the result in the manifest. Costs one short conversation.
+      if (p === '/api/assets/verify') {
+        const provider = String(body.provider || '');
+        if (!isTurnProvider(provider)) return send(res, 400, { ok: false, error: '要給 provider：codex、copilot 或 gemini' });
+        const bin = provider === 'codex' ? codexBin() : provider === 'copilot' ? copilotBin() : geminiBin();
+        if (!bin) return send(res, 409, { ok: false, error: PROVIDER_WORD[provider] + ' 還沒安裝，驗證跑不了' });
+        const cwd = typeof body.cwd === 'string' && body.cwd ? body.cwd : os.homedir();
+        let temp = null;
+        try {
+          const { execFileSync } = require('child_process');
+          let cliVersion = '';
+          try { cliVersion = String(execFileSync(bin, ['--version'], { timeout: 10000, windowsHide: true })).trim().split('\n')[0].slice(0, 80); } catch (e) {}
+          const result = await Assets.runVerify({
+            homeDir: channels.homeDir || os.homedir(), cwd, provider, cliVersion,
+            hooks: pref('portabilityHooks') !== false,
+            ask: (prompt) => {
+              if (!temp) { temp = channels.create(cwd, undefined, { provider, title: '（看板）轉換驗證' }); temp.boardInternal = true; temp.verifyMode = true; }
+              return channels.ask(temp.sessionId, prompt, { timeoutMs: 5 * 60000 });
+            },
+          });
+          assetCache = { at: 0, summary: null };
+          return send(res, 200, { ok: true, result });
+        } catch (e) {
+          return send(res, 500, { ok: false, error: '驗證沒跑完：' + String((e && e.message) || e).slice(0, 200) });
+        } finally { if (temp) { try { channels.remove(temp.sessionId); } catch (e) {} } }
       }
       // A board conversation's model and effort, from its next message on (lib/chat.js setModel).
       if (p === '/api/model') {

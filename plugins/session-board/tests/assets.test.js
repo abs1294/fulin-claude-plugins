@@ -1,0 +1,132 @@
+'use strict';
+// node --test plugins/session-board/tests/assets.test.js
+// Asset ledger phase 0 (2026-12-18): every scanned asset is one row with a
+// per-provider status (nothing silently missing), and the smoke verification
+// seeds, asks, records, and cleans up after itself.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { tmpDir } = require('./_tmp');
+const A = require('../lib/assets');
+
+const made = [];
+const tmp = () => { const d = tmpDir('session-board-assets-'); made.push(d); return d; };
+test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
+const mk = (p, body) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
+
+function fixture() {
+  const home = tmp(), proj = tmp();
+  mk(path.join(home, '.claude', 'skills', 's1', 'SKILL.md'), '---\nname: s1\ndisable-model-invocation: true\n---\nx\n');
+  mk(path.join(home, '.claude', 'agents', 'a1.md'), '---\nname: a1\nmodel: opus\ntools: Read\n---\nx\n');
+  mk(path.join(home, '.claude', 'agents', 'sub', 'a2.md'), '---\nname: a2\n---\nx\n');
+  mk(path.join(home, '.claude', 'commands', 'c1.md'), '---\ndescription: c\n---\n$ARGUMENTS\n');
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({
+    model: 'opus', env: { A: '1' }, outputStyle: 'mine',
+    hooks: {
+      Notification: [{ hooks: [{ type: 'command', command: 'echo hi' }] }],
+      PostToolUseFailure: [{ hooks: [{ type: 'command', command: 'echo x' }] }],
+      UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'echo y' }] }],
+      Stop: [{ hooks: [{ type: 'prompt', prompt: 'check' }] }],
+    },
+  }));
+  mk(path.join(home, '.claude', 'output-styles', 'mine.md'), 'style\n');
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '@other.md\nrule\n');
+  mk(path.join(home, '.claude.json'), JSON.stringify({
+    mcpServers: { pw: { command: 'npx', args: ['x'] }, bad: { type: 'ws', url: 'ws://x' } },
+    projects: { [proj]: { mcpServers: { local1: { command: 'node' } } } },
+  }));
+  mk(path.join(proj, 'CLAUDE.md'), '# proj\n');
+  mk(path.join(proj, 'CLAUDE.local.md'), '# local\n');
+  mk(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { proj1: { command: 'node', args: ['s.js'] } } }));
+  mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo p' }] }] } }));
+  mk(path.join(proj, '.claude', 'skills', 'ps', 'SKILL.md'), '---\nname: ps\n---\nx\n');
+  return { home, proj };
+}
+const row = (inv, kind, name) => inv.rows.find((r) => r.kind === kind && r.name === name);
+
+test('ledger: every asset one row, statuses per provider, nothing silent', () => {
+  const { home, proj } = fixture();
+  const inv = A.inventory(home, proj);
+  assert.strictEqual(inv.total, inv.rows.length);
+  for (const p of A.PROVIDERS) {
+    const s = inv.summary[p];
+    assert.strictEqual(s.verified + s.converted + s.degraded + s.blocked, inv.total, p + ' summary adds up');
+  }
+  assert.strictEqual(row(inv, 'skill', 's1').providers.codex.status, 'degraded');       // disable-model-invocation
+  assert.strictEqual(row(inv, 'agent', 'a1').providers.gemini.status, 'degraded');      // model/tools dropped
+  assert.strictEqual(row(inv, 'agent', 'a2').providers.codex.status, 'blocked');        // nested
+  assert.strictEqual(row(inv, 'command', 'c1').providers.codex.status, 'converted');
+  const notif = inv.rows.find((r) => r.kind === 'hook' && /Notification/.test(r.name));
+  assert.strictEqual(notif.providers.codex.status, 'blocked');
+  assert.strictEqual(notif.providers.copilot.status, 'converted');
+  const fail = inv.rows.find((r) => r.kind === 'hook' && /PostToolUseFailure/.test(r.name));
+  for (const p of A.PROVIDERS) assert.strictEqual(fail.providers[p].status, 'blocked');
+  const ups = inv.rows.find((r) => r.kind === 'hook' && /UserPromptSubmit/.test(r.name));
+  assert.strictEqual(ups.providers.copilot.status, 'degraded');
+  assert.strictEqual(row(inv, 'mcp', 'pw').providers.codex.status, 'converted');
+  assert.strictEqual(row(inv, 'mcp', 'bad').providers.gemini.status, 'blocked');
+  assert.strictEqual(row(inv, 'mcp', 'local1').providers.codex.status, 'blocked');
+  assert.strictEqual(row(inv, 'mcp', 'proj1').providers.copilot.status, 'converted');  // native
+  assert.strictEqual(row(inv, 'settings', 'model').providers.codex.status, 'blocked');
+  assert.strictEqual(row(inv, 'settings', 'env').providers.gemini.status, 'blocked');
+  assert.strictEqual(row(inv, 'output-style', 'mine').providers.copilot.status, 'blocked');
+  assert.strictEqual(row(inv, 'claude-md', 'CLAUDE.md').providers.codex.status, 'degraded');  // @import
+  assert.strictEqual(row(inv, 'claude-md', 'CLAUDE.local.md').providers.codex.status, 'blocked');
+  assert.strictEqual(row(inv, 'skill', 'ps').providers.codex.status, 'blocked');        // project skill
+  assert.strictEqual(row(inv, 'skill', 'ps').providers.copilot.status, 'converted');
+  const projHook = inv.rows.find((r) => r.kind === 'hook' && r.scope === '專案');
+  assert.strictEqual(projHook.providers.codex.status, 'blocked');
+  // every blocked/degraded row says why, for every provider in that state
+  for (const r of inv.rows) for (const p of A.PROVIDERS) {
+    const st = r.providers[p];
+    if (st.status === 'blocked' || st.status === 'degraded') assert.ok(st.reasons.length, r.kind + ' ' + r.name + ' ' + p + ' has a reason');
+  }
+});
+
+test('verify: seeds, asks, records, cleans up; ledger lifts converted rows', async () => {
+  const { home, proj } = fixture();
+  const settingsBefore = fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8');
+  const claudeJsonBefore = fs.readFileSync(path.join(home, '.claude.json'), 'utf8');
+  const asked = [];
+  const result = await A.runVerify({
+    homeDir: home, cwd: proj, provider: 'codex', cliVersion: 'codex 1.0',
+    sync: () => ({ synced: [] }),
+    ask: async (prompt) => {
+      asked.push(prompt);
+      // the seeds are in place while asking
+      assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'session-board-verify', 'SKILL.md')));
+      const check = A.VERIFY_CHECKS.find((c) => c.prompt === prompt);
+      return 'reply ' + check.expect;
+    },
+  });
+  assert.strictEqual(asked.length, A.VERIFY_CHECKS.length);
+  for (const c of A.VERIFY_CHECKS) assert.strictEqual(result.checks[c.id].status, 'pass', c.id);
+  // seeds gone, user files byte-identical
+  assert.ok(!fs.existsSync(path.join(home, '.claude', 'skills', 'session-board-verify')));
+  assert.ok(!fs.existsSync(path.join(home, '.claude', 'agents', 'session-board-verify.md')));
+  assert.strictEqual(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'), settingsBefore);
+  assert.strictEqual(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'), claudeJsonBefore);
+  // recorded in the manifest; converted rows of checked kinds become verified
+  const inv = A.inventory(home, proj, { cliVersions: { codex: 'codex 1.0' } });
+  assert.strictEqual(row(inv, 'mcp', 'pw').providers.codex.status, 'verified');
+  assert.ok(row(inv, 'mcp', 'pw').providers.codex.verifiedAt);
+  assert.strictEqual(row(inv, 'command', 'c1').providers.codex.status, 'converted');   // no check covers commands
+  // a different CLI version: verification is stale, said not hidden
+  const stale = A.inventory(home, proj, { cliVersions: { codex: 'codex 2.0' } });
+  assert.strictEqual(row(stale, 'mcp', 'pw').providers.codex.status, 'converted');
+  assert.ok(row(stale, 'mcp', 'pw').providers.codex.notes.some((n) => /舊版 CLI/.test(n)));
+});
+
+test('verify: a failing check is recorded as fail, cleanup still happens', async () => {
+  const { home, proj } = fixture();
+  const result = await A.runVerify({
+    homeDir: home, cwd: proj, provider: 'gemini', cliVersion: 'gemini 1',
+    sync: () => ({}),
+    ask: async () => 'no token here',
+  });
+  for (const c of A.VERIFY_CHECKS) assert.strictEqual(result.checks[c.id].status, 'fail', c.id);
+  assert.ok(!fs.existsSync(path.join(home, '.claude', 'skills', 'session-board-verify')));
+  const inv = A.inventory(home, proj);
+  assert.strictEqual(row(inv, 'mcp', 'pw').providers.gemini.status, 'converted');
+});

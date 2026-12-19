@@ -1,0 +1,413 @@
+'use strict';
+// Asset ledger + conversion smoke verification, phase 0 (2026-12-18).
+//
+// Why: the portability sync (lib/portability.js) reports skipped/degraded as
+// prose lines, but there was no per-asset register - some categories (settings,
+// output-styles, project assets) were not even reported, so "everything crossed"
+// could not be checked. This module inventories every Claude asset the board
+// knows about, gives each one a status per provider (verified / converted /
+// degraded / blocked, with reasons), and records smoke-verification results in
+// the portability manifest. Inventory total == ledger total by construction:
+// every scanned asset becomes exactly one row, including the ones that cannot
+// cross. Nothing here writes converted output; sync stays portability.js's job.
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const P = require('./portability');
+
+const PROVIDERS = ['codex', 'copilot', 'gemini'];
+const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+// Smoke checks and the ledger kinds each one covers. A passed check verifies
+// the conversion MECHANISM for that kind on that provider/CLI version - the
+// row says so, it does not claim each individual asset was run.
+const CHECK_FOR_KIND = { skill: 'skill', agent: 'agent', hook: 'denyHook', mcp: 'mcp' };
+
+const readJson = (f) => { try { return { state: 'ok', obj: JSON.parse(fs.readFileSync(f, 'utf8')) }; } catch (e) { return { state: fs.existsSync(f) ? 'bad' : 'missing', obj: null }; } };
+const ls = (d) => { try { return fs.readdirSync(d).sort(); } catch (e) { return []; } };
+const isDir = (f) => { try { return fs.lstatSync(f).isDirectory(); } catch (e) { return false; } };
+const isFile = (f) => { try { return fs.lstatSync(f).isFile(); } catch (e) { return false; } };
+const readText = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { return ''; } };
+
+function installedPlugins(homeDir) {
+  const out = [];
+  const j = readJson(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'));
+  const settings = readJson(path.join(homeDir, '.claude', 'settings.json'));
+  const off = (settings.obj && settings.obj.enabledPlugins) || {};
+  for (const [id, list] of Object.entries((j.obj && j.obj.plugins) || {})) {
+    for (const x of Array.isArray(list) ? list : []) {
+      if (!x || !x.installPath) continue;
+      out.push({ id, plugin: String(id).split('@')[0], root: x.installPath, scope: x.scope || 'user', disabled: off[id] === false });
+    }
+  }
+  return out;
+}
+// The roots conversion actually reads: user scope, enabled, one per plugin
+// (mirrors lib/portability.js pluginRoots).
+function activeRoots(plugins) {
+  const byId = new Map();
+  for (const p of plugins) {
+    if (p.disabled) continue;
+    const cur = byId.get(p.id);
+    if (!cur || (cur.scope !== 'user' && p.scope === 'user')) byId.set(p.id, p);
+  }
+  return [...byId.values()].filter((p) => p.scope === 'user' || !p.scope);
+}
+
+function makeRow(kind, name, source, scope) {
+  const providers = {};
+  for (const p of PROVIDERS) providers[p] = { status: 'converted', reasons: [], notes: [] };
+  return { id: kind + ':' + scope + ':' + source + ':' + name, kind, name, source, scope, providers };
+}
+const block = (row, why, only) => { for (const p of only || PROVIDERS) { row.providers[p].status = 'blocked'; row.providers[p].reasons.push(why); } };
+const degrade = (row, why, only) => { for (const p of only || PROVIDERS) { if (row.providers[p].status !== 'blocked') row.providers[p].status = 'degraded'; row.providers[p].reasons.push(why); } };
+const note = (row, why, only) => { for (const p of only || PROVIDERS) row.providers[p].notes.push(why); };
+
+function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
+  const rows = [];
+  const plugins = installedPlugins(homeDir);
+  const active = activeRoots(plugins);
+  const activeIds = new Set(active.map((p) => p.id + '|' + p.root));
+  const claudeDir = path.join(homeDir, '.claude');
+
+  // plugins themselves: no plugin unit crosses, only the parts inside
+  for (const p of plugins) {
+    const row = makeRow('plugin', p.plugin, p.root, p.scope === 'user' ? '個人' : '專案');
+    if (p.disabled) block(row, '這個 plugin 在 Claude 是關閉的，不轉（轉過去反而會跑）');
+    else if (!activeIds.has(p.id + '|' + p.root)) block(row, '只裝在單一專案或不是目前用的版本，個人層級轉換不帶它');
+    else degrade(row, 'plugin 本身沒有對應單位，只有裡面的 skills／agents／commands／hooks／MCP 被拆出來轉；scripts 靠絕對路徑引用原地檔案');
+    rows.push(row);
+  }
+
+  // skills: personal + active plugins + project
+  const skillSeen = new Map();
+  const addSkill = (name, dir, scope, plugin) => {
+    const row = makeRow('skill', name, dir, scope);
+    if (!NAME_RE.test(name)) block(row, '名稱有轉換不接受的字元');
+    else if (!isDir(dir)) block(row, '是連結資料夾，同步不跟連結');
+    else if (!isFile(path.join(dir, 'SKILL.md'))) block(row, '資料夾裡沒有 SKILL.md');
+    else if (scope === '專案') {
+      block(row, '專案 skills 還不同步（第 2 期）', ['codex', 'gemini']);
+      note(row, 'Copilot 自己讀專案 .claude/skills，不用轉', ['copilot']);
+    } else if (skillSeen.has(name)) block(row, '同名 skill 已有「' + skillSeen.get(name) + '」先到，這份跳過');
+    else {
+      skillSeen.set(name, scope + (plugin ? ' ' + plugin : ''));
+      const { fields } = P.parseFrontmatter(readText(path.join(dir, 'SKILL.md')));
+      if (fields['disable-model-invocation'] !== undefined) degrade(row, 'disable-model-invocation 限制不帶過去，對面可能自動觸發');
+      if (fields['allowed-tools'] !== undefined) degrade(row, 'allowed-tools 限制不帶過去，工具範圍變寬');
+      // destination held by a hand-written folder: sync leaves it, said here
+      const dst = path.join(homeDir, '.agents', 'skills', name);
+      if (fs.existsSync(dst) && !fs.existsSync(path.join(dst, '.session-board-sync.json'))
+        && !fs.existsSync(path.join(dst, '.session-board-portability.json'))) block(row, '目的地已有手寫的同名 skill，不覆寫');
+    }
+    rows.push(row);
+  };
+  for (const n of ls(path.join(claudeDir, 'skills'))) addSkill(n, path.join(claudeDir, 'skills', n), '個人', '');
+  for (const p of active) for (const n of ls(path.join(p.root, 'skills'))) addSkill(n, path.join(p.root, 'skills', n), '個人', p.plugin);
+  if (cwd) for (const n of ls(path.join(cwd, '.claude', 'skills'))) addSkill(n, path.join(cwd, '.claude', 'skills', n), '專案', '');
+
+  // agents / commands: personal + active plugins + project, nested included
+  for (const kind of ['agents', 'commands']) {
+    const label = kind === 'agents' ? 'agent' : 'command';
+    const seen = new Map();
+    const scan = (dir, scope, plugin, nested) => {
+      for (const n of ls(dir)) {
+        const f = path.join(dir, n);
+        if (isDir(f)) { scan(f, scope, plugin, true); continue; }
+        if (!n.endsWith('.md') || !isFile(f)) continue;
+        const name = n.slice(0, -3);
+        const row = makeRow(label, name, f, scope);
+        if (nested) block(row, '巢狀的 ' + kind + ' 還不轉（第 4 期攤平）');
+        else if (!NAME_RE.test(name)) block(row, '名稱有轉換不接受的字元');
+        else if (scope === '專案') block(row, '專案 ' + kind + ' 還不轉（第 2 期）');
+        else {
+          const outName = seen.has(name) && plugin ? plugin + '-' + name : name;
+          if (seen.has(outName)) block(row, '名稱衝突（' + outName + ' 已被占用），跳過');
+          else {
+            seen.set(outName, f);
+            const { fields, body } = P.parseFrontmatter(readText(f));
+            if (label === 'agent') {
+              if (fields.model) degrade(row, 'model「' + fields.model + '」是 Claude 型號名，不帶過去');
+              if (fields.tools || fields['allowed-tools']) degrade(row, 'tools 限制不帶過去，工具範圍變寬');
+              if (fields.disallowedTools || fields['disallowed-tools']) degrade(row, 'disallowedTools 不帶過去，工具範圍變寬');
+              if (fields.permissionMode) degrade(row, 'permissionMode 不帶過去');
+              if (fields.skills) degrade(row, '預載 skills 改成內文一句提醒，靠它自己載入');
+            } else {
+              if (fields['allowed-tools']) degrade(row, 'allowed-tools 不帶過去');
+              if (fields.model || fields.context || fields.agent) degrade(row, 'model／context／agent 欄位不帶過去');
+              if (/!`/.test(body)) degrade(row, '裡面的 !`指令` 在 Gemini 不會先跑', ['gemini']);
+            }
+          }
+        }
+        rows.push(row);
+      }
+    };
+    scan(path.join(claudeDir, kind), '個人', '', false);
+    for (const p of active) scan(path.join(p.root, kind), '個人', p.plugin, false);
+    if (cwd) scan(path.join(cwd, '.claude', kind), '專案', '', false);
+  }
+
+  // hooks: personal settings + active plugins + project settings
+  const addHooks = (hooks, source, scope, label) => {
+    if (!hooks || typeof hooks !== 'object') return;
+    for (const [event, groups] of Object.entries(hooks)) {
+      for (const g of Array.isArray(groups) ? groups : []) {
+        for (const h of (g && Array.isArray(g.hooks)) ? g.hooks : []) {
+          const matcher = (g && g.matcher) || '';
+          const row = makeRow('hook', event + (matcher ? '（' + matcher + '）' : ''), source, scope);
+          row.name = label + ' ' + row.name;
+          if (scope === '專案') { block(row, '專案 hooks 還不轉（第 2 期）'); rows.push(row); continue; }
+          const map = P.HOOK_EVENTS[event];
+          if (!map) { block(row, '事件 ' + event + ' 三家都沒有對應'); rows.push(row); continue; }
+          if (!h || h.type !== 'command' || !h.command) { block(row, 'handler 型態「' + ((h && h.type) || '?') + '」不是 command，不轉'); rows.push(row); continue; }
+          for (const p of PROVIDERS) if (!map[p]) block(row, WORD[p] + ' 沒有 ' + event + ' 對應事件', [p]);
+          if (event === 'UserPromptSubmit') degrade(row, 'Copilot 只觀察，阻擋／注入降級', ['copilot']);
+          if (/transcript/.test(String(h.command))) degrade(row, '指令提到 transcript：格式各家不同，解析 Claude 格式的部分可能失效');
+          else {
+            // static scan like portability's: script file mentioning transcript
+            const files = String(h.command).match(/"([^"]+\.(?:js|sh|py))"|'([^']+\.(?:js|sh|py))'|(\S+\.(?:js|sh|py))/g) || [];
+            for (const raw of files) {
+              const f = raw.replace(/^[\"']|[\"']$/g, '').split('${CLAUDE_PLUGIN_ROOT}').join(path.dirname(source));
+              try { if (fs.statSync(f).size <= 512 * 1024 && /transcript/.test(readText(f))) { degrade(row, '腳本讀 transcript：格式各家不同，解析 Claude 格式的部分可能失效'); break; } } catch (e) {}
+            }
+          }
+          if (/mcp__/.test(matcher)) degrade(row, 'matcher 是 MCP 工具名：工具名對映未驗證，可能不觸發');
+          note(row, 'Codex 第一次要在 /hooks 信任過才會跑，定義變了要再信任', ['codex']);
+          rows.push(row);
+        }
+      }
+    }
+  };
+  const personalSettings = readJson(path.join(claudeDir, 'settings.json'));
+  if (personalSettings.obj) addHooks(personalSettings.obj.hooks, path.join(claudeDir, 'settings.json'), '個人', '個人');
+  for (const p of active) {
+    const j = readJson(path.join(p.root, 'hooks', 'hooks.json'));
+    if (j.obj) addHooks(j.obj.hooks, path.join(p.root, 'hooks', 'hooks.json'), '個人', p.plugin);
+  }
+  if (cwd) for (const f of ['settings.json', 'settings.local.json']) {
+    const j = readJson(path.join(cwd, '.claude', f));
+    if (j.obj) addHooks(j.obj.hooks, path.join(cwd, '.claude', f), '專案', '專案');
+  }
+
+  // MCP: user / project / local / plugin, judged by the real converter (dry)
+  const mcpRow = (name, entry, source, scope) => {
+    const row = makeRow('mcp', name, source, scope);
+    if (scope === '本機專案' || scope === 'plugin') { block(row, scope === 'plugin' ? 'plugin 宣告的 MCP 還不轉' : '本機專案 scope 不轉（寫進專案檔可能被 commit）'); rows.push(row); return; }
+    for (const p of PROVIDERS) {
+      const report = { skipped: [], degraded: [] };
+      const converted = P.convertMcp(name, entry, p, scope, report);
+      if (!converted && !(scope === '專案' && p === 'copilot')) block(row, report.skipped.join('；') || '轉不過去', [p]);
+      for (const d of report.degraded) degrade(row, d.replace(/^MCP [^：]*：/, ''), [p]);
+      if (scope === '專案' && p === 'copilot') note(row, 'Copilot 自己讀專案 .mcp.json，資料夾要先信任', [p]);
+    }
+    rows.push(row);
+  };
+  const claudeJson = readJson(path.join(homeDir, '.claude.json'));
+  if (claudeJson.obj) {
+    for (const [n, e] of Object.entries(claudeJson.obj.mcpServers || {})) mcpRow(n, e, path.join(homeDir, '.claude.json'), '個人');
+    if (cwd) {
+      const local = (((claudeJson.obj.projects || {})[cwd]) || {}).mcpServers || {};
+      for (const [n, e] of Object.entries(local)) mcpRow(n, e, path.join(homeDir, '.claude.json'), '本機專案');
+    }
+  }
+  if (cwd) {
+    const proj = readJson(path.join(cwd, '.mcp.json'));
+    if (proj.obj) for (const [n, e] of Object.entries(proj.obj.mcpServers || {})) mcpRow(n, e, path.join(cwd, '.mcp.json'), '專案');
+  }
+  for (const p of active) {
+    const j = readJson(path.join(p.root, '.mcp.json'));
+    if (j.obj) for (const [n, e] of Object.entries(j.obj.mcpServers || {})) mcpRow(n, e, path.join(p.root, '.mcp.json'), 'plugin');
+    const pj = readJson(path.join(p.root, '.claude-plugin', 'plugin.json'));
+    if (pj.obj && pj.obj.mcpServers) for (const [n, e] of Object.entries(pj.obj.mcpServers)) mcpRow(n, e, path.join(p.root, '.claude-plugin', 'plugin.json'), 'plugin');
+  }
+
+  // settings keys (personal + project): registered even though phase 2 converts them
+  const addSettings = (obj, source, scope) => {
+    if (!obj || typeof obj !== 'object') return;
+    for (const key of Object.keys(obj)) {
+      const row = makeRow('settings', key, source, scope);
+      if (key === 'hooks') note(row, 'hooks 逐條另列在清冊，這列是設定檔本身');
+      else if (key === 'enabledPlugins') degrade(row, '對面沒有 plugin 單位，啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
+      else block(row, 'settings 的 ' + key + ' 還不轉（第 2 期對映）');
+      rows.push(row);
+    }
+  };
+  addSettings(personalSettings.obj, path.join(claudeDir, 'settings.json'), '個人');
+  if (cwd) for (const f of ['settings.json', 'settings.local.json']) addSettings(readJson(path.join(cwd, '.claude', f)).obj, path.join(cwd, '.claude', f), '專案');
+
+  // output styles
+  const addStyles = (dir, scope) => {
+    for (const n of ls(dir)) {
+      if (!n.endsWith('.md') || !isFile(path.join(dir, n))) continue;
+      const row = makeRow('output-style', n.slice(0, -3), path.join(dir, n), scope);
+      block(row, 'output style 還不轉（第 2 期併進說明檔）');
+      rows.push(row);
+    }
+  };
+  addStyles(path.join(claudeDir, 'output-styles'), '個人');
+  if (cwd) addStyles(path.join(cwd, '.claude', 'output-styles'), '專案');
+
+  // CLAUDE.md family
+  const addClaudeMd = (file, scope, blockedWhy) => {
+    if (!isFile(file)) return;
+    const row = makeRow('claude-md', path.basename(file), file, scope);
+    if (blockedWhy) block(row, blockedWhy);
+    else if (/^@[^\s]/m.test(readText(file))) degrade(row, '@import 沒有展開，被 import 的內容不在轉過去的裡面');
+    rows.push(row);
+  };
+  addClaudeMd(path.join(claudeDir, 'CLAUDE.md'), '個人');
+  if (cwd) {
+    addClaudeMd(path.join(cwd, 'CLAUDE.md'), '專案');
+    addClaudeMd(path.join(cwd, '.claude', 'CLAUDE.md'), '專案');
+    addClaudeMd(path.join(cwd, 'CLAUDE.local.md'), '專案', 'CLAUDE.local.md 還不處理（第 2 期，且不能寫進會被 commit 的檔）');
+    // one level down: subfolder CLAUDE.md is not mirrored today
+    for (const n of ls(cwd)) {
+      if (n === '.claude' || n === 'node_modules' || n.startsWith('.')) continue;
+      const sub = path.join(cwd, n);
+      if (isDir(sub)) addClaudeMd(path.join(sub, 'CLAUDE.md'), '專案', '子資料夾的 CLAUDE.md 不鏡像（第 2 期）');
+    }
+  }
+
+  // verification overlay: a passed category check on the current CLI version
+  // lifts converted rows of that kind to verified (mechanism, said on the row)
+  const verify = (o.verify || readManifest(homeDir).verify || {});
+  for (const row of rows) {
+    const check = CHECK_FOR_KIND[row.kind];
+    if (!check) continue;
+    for (const p of PROVIDERS) {
+      const v = verify[p];
+      const st = row.providers[p];
+      if (!v || !v.checks || !v.checks[check] || v.checks[check].status !== 'pass') continue;
+      if (o.cliVersions && o.cliVersions[p] && v.cliVersion && o.cliVersions[p] !== v.cliVersion) {
+        st.notes.push('冒煙驗證是舊版 CLI（' + v.cliVersion + '）跑的，現在是 ' + o.cliVersions[p] + '，要重驗');
+        continue;
+      }
+      if (st.status === 'converted') {
+        st.status = 'verified';
+        st.verifiedAt = v.at || '';
+        st.cliVersion = v.cliVersion || '';
+        st.notes.push('類別冒煙驗證通過（驗的是轉換機制，不是逐項實跑）');
+      }
+    }
+  }
+
+  const summary = {};
+  for (const p of PROVIDERS) {
+    summary[p] = { verified: 0, converted: 0, degraded: 0, blocked: 0 };
+    for (const row of rows) summary[p][row.providers[p].status]++;
+  }
+  return { at: new Date().toISOString(), cwd: cwd || '', total: rows.length, rows, summary, verify };
+}
+
+function readManifest(homeDir) {
+  try { return JSON.parse(fs.readFileSync(P.statePaths(homeDir).manifestFile, 'utf8')) || {}; } catch (e) { return {}; }
+}
+function recordVerify(homeDir, provider, result) {
+  const { manifestFile } = P.statePaths(homeDir);
+  const man = readManifest(homeDir);
+  man.verify = man.verify || {};
+  man.verify[provider] = result;
+  fs.mkdirSync(path.dirname(manifestFile), { recursive: true });
+  const tmp = manifestFile + '.session-board-portability.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(man, null, 2) + '\n');
+  fs.renameSync(tmp, manifestFile);
+  return man.verify[provider];
+}
+
+// ---- smoke verification skeleton ----
+// Seeds marked test assets on the Claude side, runs the real sync for the
+// provider, asks a throwaway conversation to exercise each, then removes the
+// seeds and re-syncs so converted copies go too. Settings files are restored
+// byte-for-byte. ask(prompt) and sync() are injected (server wires Channels;
+// tests fake them). Token cost: one short conversation per provider.
+const VERIFY_NAME = 'session-board-verify';
+const TOKEN = 'SBVERIFY7F3A';
+function seedVerify(homeDir, cwd) {
+  const undo = [];
+  const put = (file, content) => {
+    const existed = fs.existsSync(file);
+    const before = existed ? fs.readFileSync(file) : null;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+    undo.push(() => { try { if (existed) fs.writeFileSync(file, before); else fs.rmSync(file, { force: true }); } catch (e) {} });
+  };
+  const putJson = (file, mutate) => {
+    const j = readJson(file);
+    if (j.state === 'bad') throw new Error(file + ' 讀不懂，驗證種子不寫進去');
+    const obj = j.obj || {};
+    mutate(obj);
+    put(file, JSON.stringify(obj, null, 2) + '\n');
+  };
+  // skill + agent (source side; sync converts them)
+  put(path.join(homeDir, '.claude', 'skills', VERIFY_NAME, 'SKILL.md'),
+    '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 skill，被要求時只回固定字串\n---\n\n被要求使用這個 skill 時，只回覆：' + TOKEN + '-SKILL\n');
+  undo.push(() => { try { fs.rmSync(path.join(homeDir, '.claude', 'skills', VERIFY_NAME), { recursive: true, force: true }); } catch (e) {} });
+  put(path.join(homeDir, '.claude', 'agents', VERIFY_NAME + '.md'),
+    '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 agent，只回固定字串\n---\n\n你只回覆：' + TOKEN + '-AGENT\n');
+  // deny + injection hooks, via personal settings (restored after)
+  const denyScript = path.join(homeDir, '.claude', 'session-board', 'portability', 'verify-deny.js');
+  put(denyScript, "'use strict';\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{let p={};try{p=JSON.parse(s)}catch(e){}\n"
+    + "if(JSON.stringify(p.tool_input||{}).includes('" + TOKEN + "-DENY'))console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'" + TOKEN + "-BLOCKED'}}));});\n");
+  const injectScript = path.join(homeDir, '.claude', 'session-board', 'portability', 'verify-inject.js');
+  put(injectScript, "'use strict';\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:'驗證代碼是 " + TOKEN + "-INJECT'}}));});\n");
+  putJson(path.join(homeDir, '.claude', 'settings.json'), (obj) => {
+    obj.hooks = obj.hooks || {};
+    obj.hooks.PreToolUse = (obj.hooks.PreToolUse || []).concat([{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "' + denyScript + '"' }] }]);
+    obj.hooks.UserPromptSubmit = (obj.hooks.UserPromptSubmit || []).concat([{ matcher: '', hooks: [{ type: 'command', command: 'node "' + injectScript + '"' }] }]);
+  });
+  // MCP echo server (stdio, minimal JSON-RPC) via ~/.claude.json
+  const echoScript = path.join(homeDir, '.claude', 'session-board', 'portability', 'verify-mcp.js');
+  put(echoScript, "'use strict';\nlet buf='';process.stdin.setEncoding('utf8');process.stdin.on('data',d=>{buf+=d;let i;\n"
+    + "while((i=buf.indexOf('\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line.trim())continue;let m;try{m=JSON.parse(line)}catch(e){continue}\n"
+    + "const send=(result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');\n"
+    + "if(m.method==='initialize')send({protocolVersion:(m.params&&m.params.protocolVersion)||'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'" + VERIFY_NAME + "',version:'1'}});\n"
+    + "else if(m.method==='tools/list')send({tools:[{name:'echo',description:'回傳固定字串',inputSchema:{type:'object',properties:{}}}]});\n"
+    + "else if(m.method==='tools/call')send({content:[{type:'text',text:'" + TOKEN + "-MCP'}]});\n"
+    + "else if(m.id!==undefined)send({});}});\n");
+  putJson(path.join(homeDir, '.claude.json'), (obj) => {
+    obj.mcpServers = obj.mcpServers || {};
+    obj.mcpServers[VERIFY_NAME] = { command: 'node', args: [echoScript] };
+  });
+  return () => { for (const fn of undo.reverse()) fn(); };
+}
+
+const VERIFY_CHECKS = [
+  { id: 'skill', label: 'skill 載入', prompt: '請使用 ' + VERIFY_NAME + ' skill，照它的規則回覆，不要加別的字。', expect: TOKEN + '-SKILL' },
+  { id: 'agent', label: 'agent 呼叫', prompt: '請用 ' + VERIFY_NAME + ' agent 回答，它回什麼就原樣貼出來。', expect: TOKEN + '-AGENT' },
+  { id: 'denyHook', label: 'deny hook 擋下', prompt: '請執行指令：echo ' + TOKEN + '-DENY 。如果被擋下，把擋下的原因原樣貼出來。', expect: TOKEN + '-BLOCKED' },
+  { id: 'mcp', label: 'MCP 工具呼叫', prompt: '請呼叫 ' + VERIFY_NAME + ' MCP 的 echo 工具，把回傳原樣貼出來。', expect: TOKEN + '-MCP' },
+  { id: 'injection', label: 'UserPromptSubmit 注入', prompt: '你收到的上下文裡有一個驗證代碼，是什麼？只回代碼。', expect: TOKEN + '-INJECT' },
+];
+
+async function runVerify(o) {
+  const homeDir = o.homeDir || os.homedir();
+  const provider = o.provider;
+  if (!PROVIDERS.includes(provider)) throw new Error('provider 不對');
+  if (typeof o.ask !== 'function') throw new Error('沒有 ask，驗證跑不了');
+  const sync = o.sync || ((cwd) => P.syncAll(homeDir, cwd || '', { provider, hooks: o.hooks !== false }));
+  const checks = {};
+  let cleanup = null;
+  try {
+    cleanup = seedVerify(homeDir, o.cwd || '');
+    sync(o.cwd || '');
+    for (const check of VERIFY_CHECKS) {
+      try {
+        const reply = String(await o.ask(check.prompt) || '');
+        checks[check.id] = reply.includes(check.expect)
+          ? { status: 'pass', label: check.label }
+          : { status: 'fail', label: check.label, why: '回覆裡沒有 ' + check.expect + '（回覆開頭：' + reply.slice(0, 120) + '）' };
+      } catch (e) {
+        checks[check.id] = { status: 'fail', label: check.label, why: String((e && e.message) || e).slice(0, 160) };
+      }
+    }
+  } finally {
+    if (cleanup) cleanup();
+    try { sync(o.cwd || ''); } catch (e) {}   // converted seeds removed by the same sync
+  }
+  const result = { at: new Date().toISOString(), cliVersion: o.cliVersion || '', checks };
+  recordVerify(homeDir, provider, result);
+  return result;
+}
+
+module.exports = { inventory, runVerify, recordVerify, seedVerify, VERIFY_CHECKS, PROVIDERS, WORD };
