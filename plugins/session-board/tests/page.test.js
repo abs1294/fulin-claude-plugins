@@ -302,6 +302,26 @@ test('the relay question follows what is due: another relay due now takes the pl
   assert.ok(/交接對話中/.test(said.textContent), 'and the progress said - ' + said.textContent);
 });
 
+test('sitting on Codex/Copilot, the quota card says unknown instead of drawing the Claude figures (2026-12-19)', () => {
+  const a = page.indexOf('function quotaQueue'), b = page.indexOf('// ⇄, bound to the line', a);
+  assert.ok(a > 0 && b > a, 'quotaQueue and quotaCardUnknown are there');
+  const g = {}; vm.createContext(g); vm.runInContext(page.slice(a, b) + ';this.quotaCardUnknown = quotaCardUnknown;', g);
+  const q = (cur) => ({ sevenDay: { pct: 42, resetsAt: 1 }, seenAt: 1, queue: [
+    { id: 'claude:default', provider: 'claude', display: 'Claude · 預設帳號', current: cur === 'claude' },
+    { id: 'codex:plus', provider: 'codex', display: 'Codex · Plus', current: cur === 'codex' },
+    { id: 'copilot:free', provider: 'copilot', display: 'Copilot · Free', current: cur === 'copilot' }] });
+  assert.strictEqual(g.quotaCardUnknown(q('claude')), null, 'on Claude: its own bars');
+  assert.strictEqual(g.quotaCardUnknown(q('codex')).display, 'Codex · Plus', 'on Codex: unknown, not Claude 42% under its name');
+  assert.strictEqual(g.quotaCardUnknown(q('copilot')).provider, 'copilot', 'on Copilot: unknown too');
+  assert.strictEqual(g.quotaCardUnknown({ accounts: [{ id: 'default', name: '預設帳號', current: true, signedIn: true }] }), null, 'an older board shape: Claude, as before');
+  assert.strictEqual(g.quotaCardUnknown({}), null, 'nothing yet: no claim either way');
+  // and the drawing really branches on it: bars, age and the no-data line are all behind !unknown
+  const draw = page.slice(page.indexOf('function drawSideQuota'), page.indexOf('function moreQuota'));
+  assert.match(draw, /額度未知/);
+  assert.match(draw, /if \(!unknown && q\.sevenDay\)/);
+  assert.match(draw, /if \(!unknown && box\.firstChild && q\.seenAt\)/);
+});
+
 test('quota looks coming back out of order: an older one than the one used is dropped (review 2026-12-10)', async () => {
   const a = page.indexOf('let sideQuotaAsked'), b = page.indexOf('/* ── polling', a);
   assert.ok(a > 0 && b > a, 'loadSideQuota is there');

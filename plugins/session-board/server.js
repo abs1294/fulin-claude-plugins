@@ -1291,7 +1291,10 @@ function createServer(token, port, deps = {}) {
   }
   const monthly = deps.monthly || new Monthly();
   const statsExtra = (cwd) => ({ windows: channels.modelWindows, limit: (model) => limitFor(cwd, model) });
-  const quota = () => readQuota(quotaFileFor(accounts.envFor().configDir));   // gathered by cc-statusline, only read here; the current account's figures
+  // gathered by cc-statusline, only read here. Always the current *Claude* account's figures, even
+  // while the queue sits on Codex/Copilot (their quota is not gathered - the data boundary), so
+  // quotaFor names whose they are and the card does not draw them under the other name (2026-12-19).
+  const quota = () => Object.assign(readQuota(quotaFileFor(accounts.envFor().configDir)), { quotaFor: { provider: 'claude', accountId: accounts.envFor().id } });
   // accounts: the Claude registry (war room, settings); queue/sources/currentItem: the unified relay queue
   // the user assembled (2026-12-11), with availability and the relay preview worked out server-side
   const accountsView = () => {

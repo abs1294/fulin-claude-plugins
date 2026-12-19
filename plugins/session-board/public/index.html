@@ -16436,6 +16436,7 @@ function acctPop(line, queue, swap) {
       const x = await api('/api/accounts', { switchItem: item.id }).catch(() => ({ ok: false, data: {} }));
       if (!x.ok) return say((x.data && x.data.error) || '切不過去', true);
       sideQuotaData = Object.assign({}, sideQuotaData, x.data);
+      drawSideQuota();   // the card follows the switch at once, not at the next poll (2026-12-19)
       say('已切到「' + item.display + '」：新對話預設用它' + (item.provider === 'claude' ? '，對話下次送訊息時用這個帳號接著聊' : ''));
       loadSideQuota();
     });
@@ -16451,6 +16452,15 @@ function acctPop(line, queue, swap) {
 function quotaQueue(q) {
   return Array.isArray(q.queue) && q.queue.length ? q.queue
     : (q.accounts || []).map((a) => ({ id: 'claude:' + a.id, provider: 'claude', accountId: a.id, label: a.name, display: 'Claude · ' + a.name, enabled: true, current: a.current, usable: a.signedIn && !a.usedUp, signedIn: a.signedIn, status: a.usedUp ? '額度用完' : a.signedIn ? '已登入' : '未登入' }));
+}
+// Whose figures the bars under the account line would be: only Claude's are gathered (cc-statusline,
+// lib/quota.js; the board does not read Codex's rollout or ask either CLI for its quota - the data
+// boundary). Sitting on Codex/Copilot, the figures that came back are still the Claude account's, so
+// the card says unknown instead of drawing them under the other name (2026-12-19: switched to
+// Codex · Plus and the card kept showing Claude's 7-day 42%, 8 hours old).
+function quotaCardUnknown(q) {
+  const queue = quotaQueue(q || {}), cur = queue.find((i) => i.current) || queue[0];
+  return cur && cur.provider !== 'claude' ? cur : null;
 }
 // ⇄, bound to the line it sits in: drawn for the side card and re-bound for the 更多 copy, whose clone
 // carries no presses of its own (2026-12-11: on a phone the cloned ⇄ did nothing)
@@ -16529,6 +16539,12 @@ function drawSideQuota() {
     line.append(dots, quotaSwapBtn(line, queue, cur, q.relay));
     box.append(line);
   }
+  const unknown = quotaCardUnknown(q);
+  if (unknown) {
+    const d = el('div', 'sr', '額度未知');
+    d.title = '看板沒有收集 ' + unknown.display + ' 的額度數字，所以不顯示。額度條是 Claude 帳號的，切回 Claude 就看得到';
+    box.append(d);
+  }
   const row = (label, w) => {
     const r = el('div', 'sq');
     const tp = quotaTimePct(w, QUOTA_SPAN[label]), heat = quotaHeat(w.pct, tp);
@@ -16547,26 +16563,26 @@ function drawSideQuota() {
     r.title = label + '額度已用 ' + w.pct + '%' + pace + '；' + left(w.resetsAt) + '後重置。直線是時間走到的位置，整個帳號所有 session 共用';
     box.append(r);
   };
-  if (q.fiveHour) row('5 小時', q.fiveHour);
-  if (q.sevenDay) row('7 天', q.sevenDay);
+  if (!unknown && q.fiveHour) row('5 小時', q.fiveHour);
+  if (!unknown && q.sevenDay) row('7 天', q.sevenDay);
   box.classList.toggle('one', box.querySelectorAll('.sq').length === 1);   // one limit only (the 5-hour one is not always reported): the whole row
   // how old it is, and what is missing for it to be kept up to date (cc-statusline gathers it, the board only reads)
   // - after the last limit's own line, not a line of its own (asked 2026-11-25); two side by side on a phone have no room for it.
   // Always said, with ↻ beside it (asked 2026-11-28): cc-statusline asks Claude Code again at once, not after its 5 minutes.
   // (just 「剛剛」 / 「27 分鐘前」 on the card - asked 2026-12-05; the title says what it is)
   const age = () => { const a = ago(Date.now() - q.seenAt), t = a === '剛剛' ? a : a + '前', e = el('span', 'sq-age', t); e.title = '額度是' + (a === '剛剛' ? '' : ' ') + t + '查到的數字'; return e; };
-  if (box.firstChild && q.seenAt) {
+  if (!unknown && box.firstChild && q.seenAt) {
     const lines = [...box.querySelectorAll('.sq .sr')];
     const at = phoneMq.matches && lines.length > 1 ? box.appendChild(el('div', 'sr')) : lines.pop();
     // (after when it runs out - a line of its own on a phone - the dot is hidden there with it: the next line began with it)
     if (at.textContent) at.append(at.lastChild && at.lastChild.classList && at.lastChild.classList.contains('sq-out') ? el('span', 'sq-sep', ' · ') : ' · ');
     at.append(age(), quotaAskBtn());
-  } else if (q.from === 'asked' && q.seenAt) {
+  } else if (!unknown && q.from === 'asked' && q.seenAt) {
     // an answer with no window to show (none running, just reset, or one not understood): said so, and it can be asked again
     const d = el('div', 'sr', '目前沒有可顯示的額度 · '); d.append(age(), quotaAskBtn()); box.append(d);
   }
   // nothing gathered yet (just installed, or the file gone): ↻ asks cc-statusline for it now, where it has that (1.11.0 on)
-  if (q.from === '') { const d = el('div', 'sr', '沒有額度資料：需要 cc-statusline'); d.title = '額度由 cc-statusline 這個 plugin 收集（1.9.0 以上），看板只讀。裝好或更新之後，下一次問答結束就會出現；按 ↻ 可以請它現在就查（1.11.0 以上）。'; d.append(quotaAskBtn()); box.append(d); }
+  if (!unknown && q.from === '') { const d = el('div', 'sr', '沒有額度資料：需要 cc-statusline'); d.title = '額度由 cc-statusline 這個 plugin 收集（1.9.0 以上），看板只讀。裝好或更新之後，下一次問答結束就會出現；按 ↻ 可以請它現在就查（1.11.0 以上）。'; d.append(quotaAskBtn()); box.append(d); }
   // on a phone: the version there (CSS shows the floating one only where there is room for it)
   if (boardVersion && phoneMq.matches) {
     let last = [...box.querySelectorAll('.sq .sr')].pop();

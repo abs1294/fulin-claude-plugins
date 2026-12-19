@@ -259,3 +259,15 @@ test('a relay confirm for a stale reminder answers 409 with the current accounts
   r = await ask('/api/accounts', { relay: 'snooze' });
   assert.strictEqual(r.status, 200);
 });
+
+test('sitting on Codex, /api/quota names whose figures they are: the Claude account, not Codex (2026-12-19)', async () => {
+  let r = await ask('/api/accounts', { queue: [{ provider: 'codex', accountId: 'plus', enabled: true }, { provider: 'claude', accountId: 'default', enabled: true }] });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  r = await ask('/api/accounts', { switchItem: 'codex:plus' });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  r = await ask('/api/quota');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  assert.strictEqual(r.json.currentItem, 'codex:plus', 'the queue sits on Codex');
+  assert.deepStrictEqual(r.json.quotaFor, { provider: 'claude', accountId: 'default' }, 'the figures are the Claude account\'s, said so');
+  assert.strictEqual(r.json.queue.find((i) => i.current).quotaKnown, false, 'Codex quota unknown, never estimated');
+});
