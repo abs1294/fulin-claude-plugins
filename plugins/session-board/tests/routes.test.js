@@ -203,7 +203,7 @@ test('reading: sessions, one conversation, its figures', async () => {
   assert.strictEqual((await get('/api/quota')).status, 200);
   const w = await get('/api/warroom'); assert.strictEqual(w.status, 200); assert.ok('quota' in w.json);
   const us = await get('/api/usage?month=2026-10'); assert.strictEqual(us.status, 200); assert.strictEqual(us.json.total.cost, 12.5);
-  assert.deepStrictEqual(us.json.providers.rows.map((r) => r.provider), ['claude', 'codex', 'copilot'], 'the per-provider rows ride with the month (2026-12-11)');
+  assert.deepStrictEqual(us.json.providers.rows.map((r) => r.provider), ['claude', 'codex', 'copilot', 'gemini'], 'the per-provider rows ride with the month (2026-12-11, gemini 2026-12-18)');
   assert.strictEqual(us.json.providers.month, '2026-10');
   assert.strictEqual((await get('/api/usage?month=nonsense')).status, 400);
   assert.strictEqual((await get('/api/task?sid=' + T1 + '&id=1')).status, 404);

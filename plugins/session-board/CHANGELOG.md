@@ -2,6 +2,13 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.76.0] - 2026-12-18
+### Added
+- **第四家：Gemini 也能開對話、排進接力佇列。** 首頁「用誰開新對話」多一列 Gemini，設定 →「帳號」加入流程多一列（方案是 Code Assist、API key），接力佇列、額度用完提醒、跨家交接、戰情室分家用量卡片都照 Codex／Copilot 的形狀接上。先說清楚：Gemini CLI 的免費個人帳號已在 2026-06-18 遷移到 Antigravity，現在要用 Gemini CLI 需要 Code Assist Standard／Enterprise，或付費 API key／Vertex——畫面照實這樣寫，不宣傳免費。沒裝時那一列照列、寫安裝方式（`npm install -g @google/gemini-cli`）；佇列停在還沒安裝的 Gemini 時，新對話先用 Claude 開並明說，不默默換。
+- **Gemini 對話的權限照模式白話寫在標題下。** 規劃模式只讀；一般模式改檔不先問你、不能跑指令或連網；全部不問在這個資料夾裡改檔、跑指令都不逐項問。沒有逐項核可卡，這是它實際跑的邊界。圖片還不支援傳（跟 Codex／Copilot 一樣明說拒絕，不默默丟掉）；模型由 Gemini 自己決定，看板不能換；用量照它回報的 token 顯示，沒回報寫未知。
+- **換到 Gemini 時，你的裝備跟著過去。** skills 本來就共用同一份；agents 轉到 `~/.gemini/agents/`、commands 轉到 `~/.gemini/commands/`、CLAUDE.md 鏡像成 GEMINI.md（個人和專案各一份；手寫的 GEMINI.md 不覆寫，切換當下由 AI 自主整合，原檔先備份）；hooks 併進 `~/.gemini/settings.json`，只動看板轉過去的那幾條，你自己的設定、MCP 和手寫 hooks 不動，第一次改之前原檔備份成 `settings.json.bak`，關掉「轉過去的 hooks」也只拿掉看板那幾條。轉不過去的（例如 MCP servers、沒有對應事件的 hook）會在清單裡明說，不默默丟。同步只寫 Gemini 的目的地，不會順手改 Codex／Copilot 的設定。
+- **新手導覽與戰情室文案改四家。** 導覽講跨家、接力、戰情室的地方都把 Gemini 算進去，並照實寫它需要 Code Assist 或付費 API key；戰情室分家卡片多 Gemini 一張（有用量才出現），四家不加總。
+
 ## [0.75.1] - 2026-12-18
 ### Fixed
 - **子代理在工作途中傳回來的訊息，不再標成「另一個對話傳來」。** 對話派出去的子代理做到一半用 SendMessage 回報主對話（例如測試卡在環境問題），以前看板把它畫成別的對話傳來的卡片，有頭像，標題是子代理的名字。現在跟「交代給子代理」一樣是一行灰字：寫「子代理傳來」、子代理的名字（系統給的代號不寫）和開頭幾個字，按一下展開全文；沒有頭像，也沒有「前往對話」。真的從別的對話傳來的照舊。子代理做完交回的報告照舊不顯示。

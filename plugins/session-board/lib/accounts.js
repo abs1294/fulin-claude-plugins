@@ -23,7 +23,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const RQ = require('./relayqueue');   // the unified relay queue model (2026-12-11): Claude + Codex + Copilot in one user-assembled queue
+const RQ = require('./relayqueue');   // the unified relay queue model (2026-12-11): Claude + Codex + Copilot + Gemini in one user-assembled queue
 
 // The key cc-statusline stamps on a usage record to say which account ran it (2026-12-10): the first 12
 // characters of the md5 (base64) of the account's config dir. Both sides hash path.resolve() of the dir -
@@ -43,7 +43,7 @@ const RESERVED_MARK = '.signing-in';   // in a profile folder put aside for a si
 const idOk = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
 
 class Accounts {
-  // o: {homeDir, dataDir, quotaOf(account) -> readQuota() shape, now, codexInstalled() -> bool, copilotInstalled() -> bool}
+  // o: {homeDir, dataDir, quotaOf(account) -> readQuota() shape, now, codexInstalled() -> bool, copilotInstalled() -> bool, geminiInstalled() -> bool}
   constructor(file, o = {}) {
     this.file = file;
     this.homeDir = o.homeDir || os.homedir();
@@ -56,6 +56,9 @@ class Accounts {
     // The same for Copilot (2026-12-11, stage 3): installed = usable, quota unknown (no figures
     // are gathered for it; the free plan's AI Credits total is not even published).
     this.copilotInstalled = o.copilotInstalled || (() => false);
+    // The same for Gemini (2026-12-18): installed = usable, quota unknown (no figures are
+    // gathered for it; a quota death arrives as an error event, lib/gemini.js isQuotaError).
+    this.geminiInstalled = o.geminiInstalled || (() => false);
     // Whether Codex is signed in (server.js: lib/whoami.js, Codex's own app-server): true / false /
     // null = not known yet. Only a known "not signed in" makes a Codex item unusable - not knowing
     // stays usable, as before it was asked at all (2026-12-14).
@@ -141,16 +144,17 @@ class Accounts {
   items() { return this.state.queue.map((x) => Object.assign({}, x)); }
   currentItem() { return this.state.queue.find((x) => x.id === this.state.currentItem) || this.state.queue[0] || null; }
   // The provider a new conversation opens with when the user did not pick one: the queue's current item.
-  defaultProvider() { const c = this.currentItem(); return c && (c.provider === 'codex' || c.provider === 'copilot') ? c.provider : 'claude'; }
+  defaultProvider() { const c = this.currentItem(); return c && ['codex', 'copilot', 'gemini'].includes(c.provider) ? c.provider : 'claude'; }
   // Can this item take over right now, and what to say about it? Claude: signed in and not used up (quota
-  // unknown is usable, said as unknown - cc-statusline may simply not have answered yet). Codex/Copilot:
+  // unknown is usable, said as unknown - cc-statusline may simply not have answered yet). The others:
   // the CLI is installed (their quota is not gathered, so unknown - said as unknown, never estimated).
   availability(item) {
     if (!item) return { usable: false, status: '不在佇列裡', quotaKnown: false, fullest: null };
-    if (item.provider === 'codex' || item.provider === 'copilot') {
-      let installed = false; try { installed = !!(item.provider === 'codex' ? this.codexInstalled() : this.copilotInstalled()); } catch (e) {}
+    if (item.provider !== 'claude') {
+      const detect = { codex: this.codexInstalled, copilot: this.copilotInstalled, gemini: this.geminiInstalled }[item.provider];
+      let installed = false; try { installed = !!(detect && detect()); } catch (e) {}
       // credentialSwitch/planLabelOnly ride along (lib/relayqueue.js, 2026-12-11): the plan label
-      // (Plus / API key / Free / Pro) does not change which sign-in the CLI uses - and with no plan
+      // (Plus / API key / Free / Pro / Code Assist) does not change which sign-in the CLI uses - and with no plan
       // picked there is no label, so planLabelOnly is false, as normalizeItem has it (2026-12-11)
       const planLabelOnly = !!item.accountId;
       let cxIn = null; if (installed && item.provider === 'codex') try { cxIn = this.codexSignedIn(); } catch (e) {}
@@ -211,7 +215,7 @@ class Accounts {
     return { ok: true };
   }
   // Move the queue's current position by hand (the quota card's popover) or by a confirmed relay. A disabled
-  // item is skipped by design, an unsigned Claude account / uninstalled Codex or Copilot cannot run anything;
+  // item is skipped by design, an unsigned Claude account / an uninstalled other CLI cannot run anything;
   // a used-up Claude account may still be chosen by hand (its window may have reset since the figures).
   switchItem(id, why) {
     const item = this.state.queue.find((x) => x.id === id);
@@ -221,6 +225,7 @@ class Accounts {
     const av = this.availability(item);
     if (item.provider === 'codex' && !av.usable) return { ok: false, error: av.installed ? 'Codex 還沒登入：先到 設定 →「帳號」在 Codex 那一列按「登入」' : '這台電腦還沒裝 Codex CLI，裝好登入後再切' };
     if (item.provider === 'copilot' && !av.usable) return { ok: false, error: '這台電腦還沒裝 Copilot CLI，裝好登入後再切' };
+    if (item.provider === 'gemini' && !av.usable) return { ok: false, error: '這台電腦還沒裝 Gemini CLI，裝好登入後再切' };
     if (item.provider === 'claude' && !av.signedIn) return { ok: false, error: '「' + item.label + '」還沒登入：先到 設定 →「帳號」按「登入」' };
     // Before the switch lands (2026-12-15): copied settings/CLAUDE.md and the MCP section catch up,
     // so the next message under the new account runs with the same setup. Both ways - a change made
@@ -331,7 +336,7 @@ class Accounts {
   // Should the relay reminder show? Only when there is somewhere to relay to (asked 2026-12-10: with no other
   // account the reminder should not even appear), the current account is at the threshold, and this window
   // was not snoozed. -> null, or {from, to, window, threshold}
-  // A turn on the current item ended with the quota used up (Copilot AI Credits, 2026-12-11):
+  // A turn on the current item ended with the quota used up (Copilot AI Credits, Gemini 429, 2026-12-11):
   // remembered, so relayDue can offer the next item. Only the current item's report counts - a
   // conversation still running on an old provider by hand does not move the queue's reminder.
   noteExhausted(provider, why) {
@@ -357,7 +362,7 @@ class Accounts {
   relayDue() {
     const curItem = this.currentItem();
     if (!curItem) return null;
-    // Used up, reported by an error event (no figures to poll for Codex/Copilot): the same
+    // Used up, reported by an error event (no figures to poll for the other CLIs): the same
     // reminder, only when a next usable item exists, snoozed the same way (2026-12-11).
     const ex = this.state.exhausted;
     if (ex && ex.itemId === curItem.id && this.state.snoozedExhausted !== ex.itemId + ':' + ex.at) {
@@ -372,7 +377,7 @@ class Accounts {
         threshold: this.state.threshold,
       };
     }
-    // Only a Claude item has quota figures to cross a threshold with; sitting on Codex/Copilot
+    // Only a Claude item has quota figures to cross a threshold with; sitting on another CLI
     // with no used-up report, nothing is known about its quota, so no reminder is invented.
     if (curItem.provider !== 'claude') return null;
     const cur = this.queue().find((a) => a.id === curItem.accountId) || this.current();

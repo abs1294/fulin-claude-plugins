@@ -68,21 +68,21 @@
 
 ## 非 Claude provider 的用量（2026-12-11；邊界變更的理由補記 2026-12-12）
 
-**這是一次明示的邊界變更，不是既有例外的自然延伸。** 原本的界線是「用量只由 cc-statusline 蒐集」；戰情室要把 Codex／Copilot 跟 Claude 並排分家列，是使用者批准的新需求（批准戰情室 provider 用量列），而 cc-statusline 蒐集的是 Claude Code 的用量、目前不收 Codex／Copilot，所以這一段在過渡期間讓 session-board 保有「自己啟動回合的回報」的累計與按月分桶。過渡的條件與退場方式寫死在這裡，免得例外慢慢長成第二套蒐集：
+**這是一次明示的邊界變更，不是既有例外的自然延伸。** 原本的界線是「用量只由 cc-statusline 蒐集」；戰情室要把 Codex／Copilot／Gemini（2026-12-18 加入）跟 Claude 並排分家列，是使用者批准的新需求（批准戰情室 provider 用量列），而 cc-statusline 蒐集的是 Claude Code 的用量、目前不收 Codex／Copilot／Gemini，所以這一段在過渡期間讓 session-board 保有「自己啟動回合的回報」的累計與按月分桶。過渡的條件與退場方式寫死在這裡，免得例外慢慢長成第二套蒐集：
 
-- **範圍只到看板自己啟動的回合**：不讀 Codex 的 rollout jsonl、不讀 Copilot 的任何原始紀錄、不向任何一家查額度；終端機自己跑的用量不在裡面，畫面要明說。
+- **範圍只到看板自己啟動的回合**：不讀 Codex 的 rollout jsonl、不讀 Copilot／Gemini 的任何原始紀錄、不向任何一家查額度；終端機自己跑的用量不在裡面，畫面要明說。
 - **只供看板自己的畫面**：不寫公開介面、不作其他 plugin 的來源、不跟 Claude 加總成一個總數、不計價（下面逐條）。
-- **退場**：哪天要「這台機器全部的 Codex／Copilot 用量」或跨 plugin 的合計，就由 cc-statusline 去收原始來源、在這份另開介面，session-board 改讀介面、刪掉自己的累計；在那之前，任何擴大（新欄位、新來源、跨對話合計超出分家列）都要先改這份、經使用者同意，不可以靠「已經有例外了」往外推。
+- **退場**：哪天要「這台機器全部的 Codex／Copilot／Gemini 用量」或跨 plugin 的合計，就由 cc-statusline 去收原始來源、在這份另開介面，session-board 改讀介面、刪掉自己的累計；在那之前，任何擴大（新欄位、新來源、跨對話合計超出分家列）都要先改這份、經使用者同意，不可以靠「已經有例外了」往外推。
 
-session-board 自己啟動的 Codex／Copilot 回合（`lib/codex.js`、`lib/copilot.js` 讀那一次執行的回報，`lib/chat.js` 累計、`public/index.html` 顯示），歸屬照「自己啟動的那一次執行」的例外，再加三條：
+session-board 自己啟動的 Codex／Copilot／Gemini 回合（`lib/codex.js`、`lib/copilot.js`、`lib/gemini.js` 讀那一次執行的回報，`lib/chat.js` 累計、`public/index.html` 顯示），歸屬照「自己啟動的那一次執行」的例外，再加三條：
 
-- 只做**該對話的累計顯示**（Codex 的 token、Copilot 有回報時的 AI Credits／premium requests；沒回報就是未知，不估計），以及下面戰情室的分家列。這是為了讓人看得出用了多少，不是帳。
-- **加總方式照各 CLI 回報的語意，不照「自己啟動的那一次執行」例外硬套**（2026-12-11）：Codex `turn.completed` 的 usage，resume 回報**可能**已含先前回合（未實測真 CLI 前不宣稱它的語意是整個 thread 累計），所以看板**取代**不加總——這是防重複算的保守作法：若回報含先前回合，加總會把早期回合重複算很多次，正是上面例外禁止 resume 累計加總的同一件事；若其實只是該回合，取代會少算，寧可少算不重複算。實測真 CLI 確認語意後，再改這份。Copilot 的 result usage（credits／premium requests）與 `assistant.usage` 是**該次執行／該次呼叫**的回報，才逐次加總；哪天查到它也是累計，就改成取代並改這份。
-- **戰情室分家列**（2026-12-11）：戰情室可以把看板自己啟動的 Codex／Copilot 對話用量按月分家列出，跟 Claude 列並排（Claude 列照舊只讀 cc-statusline 的每則用量紀錄匯總）。三家**不加總成一個總數**、Codex／Copilot 不計價、不寫進任何公開介面；畫面要說清楚只算看板上開的對話（終端機自己跑的不在裡面；對話從看板刪掉後，它的累計與 `months` 一起消失，那一列就不再含它——這是「只算看板上開的對話」的另一面，畫面也要說）。月份歸屬靠新欄位 `months`（在 `channels.json` 的 `codexUsage`／`copilotUsage` 裡，`lib/provider-usage.js` 寫、`lib/chat.js` 在回合結束時呼叫）：`months['YYYY-MM']`（本機時間的月，跟戰情室月用量同一個月界）只從**同一次自己啟動的回報**長出來，不收新的原始用量——Codex 記的是取代後累計跟取代前的**正差額**（沿用上面取代防重複算的結論，差額不會把先前回合再算一次；回報若其實只是該回合，差額會少算，寧可少算）加回合數；Copilot 記該次執行的 credits／premiumRequests（欄位名全程統一 `premiumRequests`，2026-12-12；舊 bucket 的 `premium` 讀得到、寫入時遷移；沒回報就是 null，未知）和該次呼叫回報的 token（有回報才標 `tokReported`，沒回報不假裝 0）加回合數。Claude 列的呼叫次數同理：舊月份的總計沒有記呼叫次數時是未知（null），不假裝 0（2026-12-12）。回合記在結束的那個月。**沒有 `months` 的舊累計分不出月份**：匯總時當未知（該月數字標未知或「至少」），不整包塞進本月，也不當 0；只有能確定舊用量都在該月之前（對話最後活動早於該月）或之後（對話在該月之後才建）才不影響該月。
-- **戰情室的來源卡片與各對話清單**（2026-12-17，使用者同意的擴大）：分家列改用卡片呈現，有用量的各一張，用量是 0 的不出現，只剩一家有用量時整排不出現；未知不當 0，照樣出現。按 Codex／Copilot 的卡片時，可以逐筆列出那個月**看板上開的各對話**用了多少：對話名稱、token、回合數，Copilot 另有 credits／premium requests。數字全部取自上面同一份 `months`，不新增來源、不讀對話內容、不計價、不估計；沒回報的寫未知（premium requests 沒回報就不寫那一行），分不出月份的舊累計不列進清單。清單是 `lib/provider-usage.js` 回傳的 `list` 欄，只給看板自己的畫面用，其他限制（不加總三家、不寫公開介面、從看板刪掉的對話不再出現）照分家列。
-- **不作其他 plugin 的來源**：別的 plugin 要 Codex／Copilot 用量，先來這份提需求，不讀看板的累計或 `months`。
+- 只做**該對話的累計顯示**（Codex／Gemini 的 token、Copilot 有回報時的 AI Credits／premium requests；沒回報就是未知，不估計），以及下面戰情室的分家列。這是為了讓人看得出用了多少，不是帳。
+- **加總方式照各 CLI 回報的語意，不照「自己啟動的那一次執行」例外硬套**（2026-12-11）：Codex `turn.completed` 的 usage，resume 回報**可能**已含先前回合（未實測真 CLI 前不宣稱它的語意是整個 thread 累計），所以看板**取代**不加總——這是防重複算的保守作法：若回報含先前回合，加總會把早期回合重複算很多次，正是上面例外禁止 resume 累計加總的同一件事；若其實只是該回合，取代會少算，寧可少算不重複算。實測真 CLI 確認語意後，再改這份。Copilot 的 result usage（credits／premium requests）與 `assistant.usage` 是**該次執行／該次呼叫**的回報，才逐次加總；哪天查到它也是累計，就改成取代並改這份。Gemini 的 result `stats.models[].tokens`（2026-12-18）：未實測真 CLI 前不宣稱它在 `--resume` 時是該回合還是整個 session 累計，照 Codex 的保守作法**取代**不加總、月份記正差額；實測確認是該回合的，才改成逐次加總並改這份。
+- **戰情室分家列**（2026-12-11）：戰情室可以把看板自己啟動的 Codex／Copilot／Gemini 對話用量按月分家列出，跟 Claude 列並排（Claude 列照舊只讀 cc-statusline 的每則用量紀錄匯總）。四家**不加總成一個總數**、Codex／Copilot／Gemini 不計價、不寫進任何公開介面；畫面要說清楚只算看板上開的對話（終端機自己跑的不在裡面；對話從看板刪掉後，它的累計與 `months` 一起消失，那一列就不再含它——這是「只算看板上開的對話」的另一面，畫面也要說）。月份歸屬靠新欄位 `months`（在 `channels.json` 的 `codexUsage`／`copilotUsage`／`geminiUsage` 裡，`lib/provider-usage.js` 寫、`lib/chat.js` 在回合結束時呼叫）：`months['YYYY-MM']`（本機時間的月，跟戰情室月用量同一個月界）只從**同一次自己啟動的回報**長出來，不收新的原始用量——Codex 記的是取代後累計跟取代前的**正差額**（沿用上面取代防重複算的結論，差額不會把先前回合再算一次；回報若其實只是該回合，差額會少算，寧可少算）加回合數；Gemini 記取代後累計跟取代前的**正差額**（input／cached／output／thoughts／total，沿用上面取代防重複算的結論）加回合數；Copilot 記該次執行的 credits／premiumRequests（欄位名全程統一 `premiumRequests`，2026-12-12；舊 bucket 的 `premium` 讀得到、寫入時遷移；沒回報就是 null，未知）和該次呼叫回報的 token（有回報才標 `tokReported`，沒回報不假裝 0）加回合數。Claude 列的呼叫次數同理：舊月份的總計沒有記呼叫次數時是未知（null），不假裝 0（2026-12-12）。回合記在結束的那個月。**沒有 `months` 的舊累計分不出月份**：匯總時當未知（該月數字標未知或「至少」），不整包塞進本月，也不當 0；只有能確定舊用量都在該月之前（對話最後活動早於該月）或之後（對話在該月之後才建）才不影響該月。
+- **戰情室的來源卡片與各對話清單**（2026-12-17，使用者同意的擴大）：分家列改用卡片呈現，有用量的各一張，用量是 0 的不出現，只剩一家有用量時整排不出現；未知不當 0，照樣出現。按 Codex／Copilot／Gemini 的卡片時，可以逐筆列出那個月**看板上開的各對話**用了多少：對話名稱、token、回合數，Copilot 另有 credits／premium requests。數字全部取自上面同一份 `months`，不新增來源、不讀對話內容、不計價、不估計；沒回報的寫未知（premium requests 沒回報就不寫那一行），分不出月份的舊累計不列進清單。清單是 `lib/provider-usage.js` 回傳的 `list` 欄，只給看板自己的畫面用，其他限制（不加總四家、不寫公開介面、從看板刪掉的對話不再出現）照分家列。
+- **不作其他 plugin 的來源**：別的 plugin 要 Codex／Copilot／Gemini 用量，先來這份提需求，不讀看板的累計或 `months`。
 
-理由：cc-statusline 蒐集的是 Claude Code 的用量。Codex 其實有原始來源——它自己的 rollout jsonl（`~/.codex/sessions` 底下的 rollout 檔）——但看板只顯示自己啟動回合的回報、不讀 rollout，cc-statusline 目前也不收它，所以「這台機器全部的 Codex／Copilot 用量」還沒有來源，戰情室分家列也只算看板自己啟動的。哪天要跨 plugin 的合計，就在這份另開介面、由 cc-statusline 去收 rollout，不從看板的顯示數字長出來。
+理由：cc-statusline 蒐集的是 Claude Code 的用量。Codex 其實有原始來源——它自己的 rollout jsonl（`~/.codex/sessions` 底下的 rollout 檔）——但看板只顯示自己啟動回合的回報、不讀 rollout，cc-statusline 目前也不收它，所以「這台機器全部的 Codex／Copilot／Gemini 用量」還沒有來源，戰情室分家列也只算看板自己啟動的。哪天要跨 plugin 的合計，就在這份另開介面、由 cc-statusline 去收 rollout，不從看板的顯示數字長出來。
 
 ## 公開介面
 
@@ -131,6 +131,7 @@ session-board/lib/decide.js | own-run | 單次執行的花費
 session-board/lib/inbox/triage.js | own-run | 單次執行的花費
 session-board/lib/codex.js | own-run | 看板自己啟動的 Codex 回合回報的 token，只做該對話累計顯示（見「非 Claude provider 的用量」）
 session-board/lib/copilot.js | own-run | 看板自己啟動的 Copilot 回合回報的 AI Credits／premium requests，只做該對話累計顯示（見「非 Claude provider 的用量」）
+session-board/lib/gemini.js | own-run | 看板自己啟動的 Gemini 回合回報的 token，只做該對話累計顯示（見「非 Claude provider 的用量」）
 session-board/lib/provider-usage.js | own-run | 自己啟動回合回報的累計形狀、按月分桶與戰情室分家匯總（lib/chat.js 只呼叫它，2026-12-12 起不再自己碰用量欄位），不讀 rollout（見「非 Claude provider 的用量」）
 session-board/lib/line.js | own-run | 單次執行的 token
 harness/hooks/templates/compact-handoff.js | own-run | 單次執行的花費

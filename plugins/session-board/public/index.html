@@ -1382,7 +1382,7 @@
   .mtable.accts .q span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mtable.accts .q b { color: var(--ink); font-weight: 600; }
   .mtable.accts .q b.used { color: var(--red); }
-  /* The cards that pick Claude / Codex / Copilot (2026-12-17), over the figures they change: the one picked in the tint
+  /* The cards that pick Claude / Codex / Copilot / Gemini (2026-12-17), over the figures they change: the one picked in the tint
      with the main colour round it */
   .wprovs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 260px); gap: 12px; margin: 0 0 16px; }
   .wprov { font: inherit; text-align: left; color: var(--ink); border: 0; border-radius: var(--r-l); background: var(--fill); padding: 12px 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; cursor: pointer; }
@@ -1394,7 +1394,7 @@
   .wprov.on { background: var(--tint); box-shadow: inset 0 0 0 2px var(--accent); }
   .wprov:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   @media (max-width: 720px) { .wprovs { grid-auto-columns: minmax(0, 1fr); gap: 8px; } .wprov { padding: 10px; } .wprov .n { font-size: var(--fs-md); } }
-  /* Codex's or Copilot's conversations (2026-12-11): the columns all stay on a phone - the unknown/partial words are the
+  /* Codex's, Copilot's or Gemini's conversations (2026-12-11): the columns all stay on a phone - the unknown/partial words are the
      point, not a detail to hide. .two: Codex, with no credits column */
   .mtable.providers { margin-top: 0; }
   :root[data-skin] .war .mtable.providers { margin-top: 0; }
@@ -4429,7 +4429,7 @@ function fitHow(x) {
 const OPENED = { schedule: ['排程開的', '排程'], health: ['健檢開的', '健檢'], line: ['小秘書開的', '小秘書'] };
 const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.openedBy.by][0] : '');
 // (one you opened on the board is the usual kind: nothing said - 2026-11-23)
-const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'term'] : s.provider === 'copilot' ? ['Copilot', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11)
+const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'term'] : s.provider === 'copilot' ? ['Copilot', 'term'] : s.provider === 'gemini' ? ['Gemini', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11)
 const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
 function drawList() {
   if (swipeHold) { swipeDirty = true; return; }   // (a row being slid, or held open: drawn again once it is let go)
@@ -4567,9 +4567,9 @@ function tickList() {
 // which state on one line (a press goes to the office with that state picked), then a box to say what to do and the
 // folder to do it in. Below it the sessions to go on with: the ones waiting for you first, then the latest. The
 // closed ones and the last 30 days are on the office page. What is typed stays when the page is drawn again.
-let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' / 'copilot' (2026-12-11)
-const homeProv = () => homeProvider !== null ? homeProvider : (features.defaultProvider === 'codex' || features.defaultProvider === 'copilot' ? features.defaultProvider : '');
-const provWord = (p) => p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : 'Claude';
+let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' / 'copilot' / 'gemini' (2026-12-11)
+const homeProv = () => homeProvider !== null ? homeProvider : (['codex', 'copilot', 'gemini'].includes(features.defaultProvider) ? features.defaultProvider : '');
+const provWord = (p) => p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : p === 'gemini' ? 'Gemini' : 'Claude';
 // Its pictures and files, kept as a conversation's are (pendingImgs, pendingFiles, marksGone), under a name of their own
 const HOME_SID = '@home';
 const heldList = (m, sid) => { let l = m.get(sid); if (!l) m.set(sid, l = []); return l; };
@@ -4749,8 +4749,8 @@ function homePick(btn) {
   const rows = fl.map(([cwd, name]) => ({ kind: 'folder', title: name, where: cwd, on: !typing && cwd === homeCwd, go: () => { homeCwd = cwd; done(); } }));
   rows.push({ kind: 'folder', title: '輸入資料夾路徑…', on: typing, go: () => homePathLevel(menu) });
   if (!REMOTE) rows.push({ kind: 'folder', title: '選其他資料夾…', go: async () => { moreClose(); try { const r = await api('/api/pick-folder', {}); if (r.data.path) { homeCwd = r.data.path; homeTypePath = false; drawHome(); } } catch (e) { say('看板程序沒有回應', true); } } });
-  // who runs the new conversation: Claude, Codex, or Copilot (not installed: shown, with how, not hidden)
-  { const cx = features.codex && features.codex.installed, cp = features.copilot && features.copilot.installed;
+  // who runs the new conversation: Claude, Codex, Copilot, or Gemini (not installed: shown, with how, not hidden)
+  { const cx = features.codex && features.codex.installed, cp = features.copilot && features.copilot.installed, gm = features.gemini && features.gemini.installed;
     // the install hint is the board's one wording (lib/codex.js / lib/copilot.js INSTALL_HINT, sent in
     // features), never hand-written again here - three copies drift (2026-12-11)
     const hint = (p) => (features[p] && features[p].installHint) || '這台電腦還沒裝，裝好登入後再回來';
@@ -4767,6 +4767,7 @@ function homePick(btn) {
       row('claude', 'Claude', 'Anthropic 的 Claude Code', true, () => { homeProvider = ''; done(); }),
       row('codex', 'Codex', 'OpenAI 的 Codex', cx, () => { if (!cx) return say(hint('codex') + '。也可以先選 Claude 開新對話。', true, 9000); homeProvider = 'codex'; done(); }),
       row('copilot', 'Copilot', 'GitHub 的 Copilot，免費版也可以', cp, () => { if (!cp) return say(hint('copilot') + '。也可以先選 Claude 開新對話。', true, 9000); homeProvider = 'copilot'; done(); }),
+      row('gemini', 'Gemini', 'Google 的 Gemini，需要 Code Assist 或付費 API key', gm, () => { if (!gm) return say(hint('gemini') + '。也可以先選 Claude 開新對話。', true, 9000); homeProvider = 'gemini'; done(); }),
     ];
     menu.append(el('div', 'more-g', '用誰開新對話'), lgroup(prov)); }
   if (rows.length) menu.append(el('div', 'more-g', '開新對話在'), lgroup(rows));
@@ -4968,9 +4969,9 @@ const tourMarkCh = (id) => { try { const s = tourSeenCh(); s.add(id); localStora
 const TOUR_LAYER1=[
 ["list", "home", "", "整台電腦的對話，都在這一頁", "不用再一個一個終端機視窗翻。所有對話排在左邊，圓點一眼看出誰在等你、誰在跑、誰做完了，點開就能接著做。", "左欄清單 · 想深入看「辦公室與舊對話」"],
 ["term", "home", "", "終端機開的對話，也能搬進來看", "在終端機開的對話這裡看得到：可以先唯讀看它在做什麼、把它切到最前，或整段搬到看板接著聊；看板對話也能移回終端機。同一個對話不會兩邊同時跑。", "左欄 · 標著「終端機」的那列"],
-["folder", "home", "", "不只 Claude，三家都能開對話", "輸入框下方那顆寫著「新對話 · Claude · 資料夾」，按下去可以選用誰開新對話：Claude、Codex 或 Copilot，Copilot 免費版也能當備援。換家的時候，你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式。", "輸入框下方那顆 · 想深入看「換一家也不丟東西」"],
+["folder", "home", "", "不只 Claude，四家都能開對話", "輸入框下方那顆寫著「新對話 · Claude · 資料夾」，按下去可以選用誰開新對話：Claude、Codex、Copilot 或 Gemini，Copilot 免費版也能當備援；Gemini 需要 Code Assist 或付費 API key。換家的時候，你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式。", "輸入框下方那顆 · 想深入看「換一家也不丟東西」"],
 ["chat-head", "chat", "", "對話本身，比終端機好讀好點", "回覆排版成頁面，不是一坨純文字：檔案路徑和連結直接點、表格能複製、程式碼有複製鈕。上面一排是「改了什麼／＋ 同資料夾開新對話／＋ 合作／釘選／結束對話／移到終端機」，下面 context 和花費一眼看得到。", "對話上方那排按鈕 · 想深入看「對話畫面」"],
-["quota", "chat", "", "額度快用完，自己接力換下一個", "把你的 Claude 帳號、Codex、Copilot 排成一條佇列。快用完時看板會先提醒你，你點頭才準備切換，不會偷偷換掉。", "左下額度卡 · 想深入看「帳號與接力」"],
+["quota", "chat", "", "額度快用完，自己接力換下一個", "把你的 Claude 帳號、Codex、Copilot、Gemini 排成一條佇列。快用完時看板會先提醒你，你點頭才準備切換，不會偷偷換掉。", "左下額度卡 · 想深入看「帳號與接力」"],
 ["war-kpi", "war", "", "用量花在哪，戰情室一頁看清", "這個月用了多少、換算成 API 費用是多少、哪個專案和模型用最多，還有每個帳號各用了多少，都在戰情室。", "「戰情室」頁最上面 · 想深入看「戰情室」"],
 ["inbox-rows", "inbox", "", "信和訊息，先收進「收件」判讀", "Gmail、Slack、Teams 收到的訊息，看板先判讀哪些要你處理、分派標上資料夾；要處理時你自己按「帶整封信開新對話」，信引用在輸入框上方，不會自動送出。這個入口預設關，開啟後才出現在左欄。", "收件頁的訊息清單（入口開啟後才出現在左欄）· 想深入看「收件」"]];
 const TOUR_CHAPTERS=[
@@ -5003,7 +5004,7 @@ const TOUR_CHAPTERS=[
 ["war-kpi", "war", "", "這個月用了多少，一頁看完", "戰情室最上面是「每月用量與 API 等值費用」：這台電腦所有 session 都算，含已關閉的與子代理。API 等值費用是照官方 API 牌價換算的，不是你訂閱方案實際被收的錢；旁邊有總 tokens、每天平均、照這個速度到月底。想控制的話按「設定預算」，費用到門檻看板會跳通知。", "戰情室最上面"],
 ["war-bars", "war", "", "每天一根長條，點兩根選區間", "中間是每天的費用長條。滑鼠停在長條上看每天的數字和摘要；點兩根長條選起訖（或拖曳），下面就只算那幾天，選了哪幾天、花多少、佔本月幾 % 都寫在長條下面。下方有點的是已經有摘要的日子。", "戰情室中間的長條圖"],
 ["war-tables", "war", "", "花在哪：各專案、各模型都拆得出來", "下面用分頁拆：各模型、各專案（session 啟動的資料夾）、各角色（誰做的）、各 session。點欄位名稱可以排序。整份數字也能按上面的「匯出 CSV」存成檔案，用 Excel 開；數字舊了按「重新計算」。", "長條圖下面的明細分頁"],
-["war-accts", "war", "", "每一家、每個帳號用了多少", "戰情室最上面是分家用量卡片：Claude、Codex、Copilot 這個月有用量的各一張，寫 tokens 和呼叫或回合數（Copilot 另寫點數和高階模型請求），按哪一張下面整頁就看哪一家，三家不加總；用量是 0 的不出現，只剩一家有用量時整排卡片都不出現。佇列裡有兩個以上帳號時，下面還有「帳號（佇列順序）」照佇列順序列出每個帳號現在的額度、這個月的費用和 tokens。分不出來的會寫「未知」，不會假裝是 0。", "戰情室最上面的用量卡片"]]],
+["war-accts", "war", "", "每一家、每個帳號用了多少", "戰情室最上面是分家用量卡片：Claude、Codex、Copilot、Gemini 這個月有用量的各一張，寫 tokens 和呼叫或回合數（Copilot 另寫點數和高階模型請求），按哪一張下面整頁就看哪一家，四家不加總；用量是 0 的不出現，只剩一家有用量時整排卡片都不出現。佇列裡有兩個以上帳號時，下面還有「帳號（佇列順序）」照佇列順序列出每個帳號現在的額度、這個月的費用和 tokens。分不出來的會寫「未知」，不會假裝是 0。", "戰情室最上面的用量卡片"]]],
 ["office", "辦公室與舊對話", "每個資料夾一間，舊對話搜得到、關機後開得回來", "約 90 秒",[
 ["office-search", "office", "", "舊對話搜得到", "進「辦公室」，上面的搜尋框寫著「搜尋標題、資料夾、說過的話」：記得關鍵字就搜得到以前的對話，開著的、沒開著的一起找，搜到點開就能接著聊。", "辦公室上面的搜尋框"],
 ["office-rooms", "office", "", "每個資料夾，就是一間辦公室", "辦公室裡每個資料夾一間：開著的對話在忙什麼、要你做什麼，沒開著的可以接回來。上面還能照狀態篩：等你回應、執行中、做完了、閒置。", "辦公室的房間與狀態篩選"],
@@ -5022,12 +5023,12 @@ const TOUR_CHAPTERS=[
 ["list", "home", "", "誰在忙，一眼看清", "合作跑起來之後，左欄圓點就是你的總覽：誰在跑、誰在等你、誰做完了。", "左欄清單"]]],
 ["relay", "帳號與接力", "多帳號排成佇列，額度用完順順換下一個", "約 2 分鐘",[
 ["quota", "home", "", "先看現在用的是哪個帳號", "左下這張卡是目前帳號和額度。條子只看速度：用量超過時間比例變橘，超過 20 點變紅；期間前 10% 有寬限，用到 100% 一律紅。", "左下額度卡"],
-["queue", "home", "", "接力佇列自己組", "在設定裡把帳號排好順序：先用完第一個，再換第二個，Codex 和 Copilot 也能排進來。額度卡第一列右邊的小圓點就是目前排到哪一個，旁邊的 ⇄ 按下去可以看整條佇列、手動切換；手動切只是換目前位置，不會交接對話。", "額度卡第一列右邊的小圓點和 ⇄"],
+["queue", "home", "", "接力佇列自己組", "在設定裡把帳號排好順序：先用完第一個，再換第二個，Codex、Copilot 和 Gemini 也能排進來。額度卡第一列右邊的小圓點就是目前排到哪一個，旁邊的 ⇄ 按下去可以看整條佇列、手動切換；手動切只是換目前位置，不會交接對話。", "額度卡第一列右邊的小圓點和 ⇄"],
 ["toast", "home", "", "快用完會先問你，不會偷偷換", "額度到門檻（預設 98%）時，畫面上方會跳出這個提醒。佇列後面沒有可用的來源，就不會跳，不吵你。", "額度到門檻時畫面上方的深色提醒"],
-["toast", "home", "", "你點頭，才先壓縮或交接準備", "下一個是同家的帳號，按「確認，先壓縮」後看板趁舊帳號還有額度，先把進行中的對話壓縮好，換過去才接得順；下一個是另一家（Codex／Copilot），按鈕會寫「確認，先交接」，先寫交接摘要、開接續對話，原對話保留並標記已交接。按「稍後」就這輪不再提醒；你沒確認，就算到 100% 也不會自動切。", "提醒裡的兩個按鈕（現在亮的是左下額度卡）"],
+["toast", "home", "", "你點頭，才先壓縮或交接準備", "下一個是同家的帳號，按「確認，先壓縮」後看板趁舊帳號還有額度，先把進行中的對話壓縮好，換過去才接得順；下一個是另一家（Codex／Copilot／Gemini），按鈕會寫「確認，先交接」，先寫交接摘要、開接續對話，原對話保留並標記已交接。按「稍後」就這輪不再提醒；你沒確認，就算到 100% 也不會自動切。", "提醒裡的兩個按鈕（現在亮的是左下額度卡）"],
 ["input", "home", "", "下一句話，才真的換過去", "同家切換不用重開對話：你下一次送出訊息，就自動用新帳號送，沒在用的對話不會被白白重建。跨家交接的，接續對話已經開好，摘要在裡面，直接接著聊。", "首頁輸入框"]]],
-["portable", "換一家也不丟東西", "切到 Codex／Copilot，你的裝備跟著過去", "約 90 秒",[
-["folder", "home", "", "新對話先選要用哪一家", "按輸入框下方那顆「新對話 · Claude · 資料夾」，在「用誰開新對話」裡選 Claude、Codex 或 Copilot。Copilot 免費版可以當額度用完時的備援，不用另外付費才接得上。", "輸入框下方那顆"],
+["portable", "換一家也不丟東西", "切到 Codex／Copilot／Gemini，你的裝備跟著過去", "約 90 秒",[
+["folder", "home", "", "新對話先選要用哪一家", "按輸入框下方那顆「新對話 · Claude · 資料夾」，在「用誰開新對話」裡選 Claude、Codex、Copilot 或 Gemini。Copilot 免費版可以當額度用完時的備援，不用另外付費才接得上；Gemini 需要 Code Assist 或付費 API key。", "輸入框下方那顆"],
 ["acct-portable", "settings", "", "你的裝備會轉成對方的格式", "agents、commands、hooks 和 CLAUDE.md，換家的時候會轉成對方看得懂的格式放好，不用在另一家重新養一套。", "設定 →「帳號」"],
 ["acct-hooks", "settings", "", "手寫的設定檔，交給 AI 自主整合", "如果你自己手寫過對方的設定檔，看板不會整份蓋掉或跳過，而是切換當下由 AI 把兩邊整合好。", "設定 →「帳號」的「轉過去的 hooks」"],
 ["input", "home", "", "交接只在確認接力跨家時發生", "交接只走額度提醒那條路：目前帳號快用完、提醒跳出來，你按「確認，先交接」接力到另一家時，看板才會寫交接摘要、開接續對話，原對話保留並標記已交接，不用你重講一次。自己按額度卡的 ⇄ 手動切，只是換佇列目前位置（新對話預設用它），不會交接，也不會重啟對話。", "首頁輸入框"]]],
@@ -6746,23 +6747,23 @@ async function drawSettings() {
     const h2 = el('h2', '', '帳號'); h2.style.marginTop = '40px'; h2.id = 'setAccounts'; pane.append(h2);
     // One short line always shown, the rest behind one 「接力、換家和權限怎麼運作」 (asked 2026-12-13: three
     // paragraphs each folded behind its own 更多 - three cut-off sentences and three buttons for one block)
-    { const one = el('p', 'lead', '把 Claude 帳號、Codex、Copilot 排成一條接力佇列：目前這個的額度快用完時，看板提醒你接到下一個。'); one.dataset.fold = '1'; pane.append(one); }   /* (never folded: the details below is this block's one way to more) */
+    { const one = el('p', 'lead', '把 Claude 帳號、Codex、Copilot、Gemini 排成一條接力佇列：目前這個的額度快用完時，看板提醒你接到下一個。'); one.dataset.fold = '1'; pane.append(one); }   /* (never folded: the details below is this block's one way to more) */
     {
       const more = el('details', 'acct-more'); more.append(el('summary', '', '接力、換家和權限怎麼運作'));
       const ul = el('ul');
       for (const [t, d] of [
-        ['接力', '目前位置的額度快用完、而且下一個可用時才提醒，沒有下一個可用項目就不提醒；Codex 或 Copilot 額度用完時也一樣。同是 Claude 帳號，先壓縮活著的對話再切；接到另一家，先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）。'],
+        ['接力', '目前位置的額度快用完、而且下一個可用時才提醒，沒有下一個可用項目就不提醒；Codex、Copilot 或 Gemini 額度用完時也一樣。同是 Claude 帳號，先壓縮活著的對話再切；接到另一家，先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）。'],
         ['登入', '加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好；用的是 Claude Code 自己的登入，看板不經手密碼和憑證。'],
         ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份；兩個檔案同時不見會從其他帳號補回，不會跟著刪。備份只留最近 10 份、30 天內的。'],
-        ['換家時帶過去的設定', '你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式放好（個人層級的位置，你在終端機自己開 Codex／Copilot 也會用到同一份）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你個人層級的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
-        ['Codex、Copilot 的權限', '它們沒有逐項核可卡，所以先說清楚：規劃模式只讀不寫；一般模式下，Copilot 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Codex「全部不問」也仍只限這個資料夾，連網和資料夾外照樣被擋，做不到全碟放行。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
+        ['換家時帶過去的設定', '你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式放好（個人層級的位置，你在終端機自己開 Codex／Copilot／Gemini 也會用到同一份）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你個人層級的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
+        ['Codex、Copilot、Gemini 的權限', '它們沒有逐項核可卡，所以先說清楚：規劃模式只讀不寫；一般模式下，Copilot 和 Gemini 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Codex「全部不問」也仍只限這個資料夾，連網和資料夾外照樣被擋，做不到全碟放行。Gemini「全部不問」在這個資料夾裡改檔、跑指令都不問。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
       ]) { const li = el('li'); li.append(el('b', '', t), '：' + d); ul.append(li); }
       more.append(ul); pane.append(more);
     }
     const box = el('div', 'auth-list acct-list'); pane.append(box);   // acct-list: the phone wrap rules are this block's alone (2026-12-11)
     // Adding an account is one flow (asked 2026-12-13): 「＋ 加入帳號」, then which kind; a Claude account is
     // signed in by the board right there (lib/acctlogin.js) and joins the queue when the sign-in ends - no
-    // name to type, no command to copy. adding: null | 'pick' | 'claude' | 'codex' | 'copilot'.
+    // name to type, no command to copy. adding: null | 'pick' | 'claude' | 'codex' | 'copilot' | 'gemini'.
     // loginJob: the sign-in under way (the board's job view); codeDraft: the code being typed, kept
     // across redraws so a look coming back does not wipe it.
     let adding = null, loginJob = null, codeDraft = '', lastD = null, loginTimer = 0;
@@ -6833,6 +6834,7 @@ async function drawSettings() {
           ['claude', 'Claude 帳號', '打開登入頁，登入完自動加入'],
           ['codex', 'Codex', 'Plus、API key'],
           ['copilot', 'Copilot', 'Free、Pro'],
+          ['gemini', 'Gemini', 'Code Assist、API key（沒有免費版）'],
         ];
         for (const [k, name, what] of kinds) {
           const row = el('div', 'auth-row'), t = el('div', 'ar-t');
@@ -6845,8 +6847,8 @@ async function drawSettings() {
         const row = el('div', 'pathrow'); row.append(back('取消', null)); area.append(row);
         return area;
       }
-      if (adding === 'codex' || adding === 'copilot') {
-        const name = adding === 'codex' ? 'Codex' : 'Copilot';
+      if (adding === 'codex' || adding === 'copilot' || adding === 'gemini') {
+        const name = provWord(adding);
         head('加入 ' + name + ' 的方案');
         const addable = (d.sources || []).filter((i) => i.provider === adding && !i.inQueue);
         if (!addable.length) area.append(el('p', 'hint', name + ' 的方案都已經在接力佇列裡了。'));
@@ -6969,7 +6971,7 @@ async function drawSettings() {
       }
       if ('portabilityHooks' in prefs()) {
         const l = el('label', 'switch'), cb = el('input'); cb.type = 'checkbox'; cb.checked = prefs().portabilityHooks !== false;
-        const t = el('div'); t.append(el('b', '', '轉過去的 hooks'), el('span', '', '開著：你個人層級的 hooks 轉到 Codex／Copilot 後預設會跑（Codex 第一次要在 Codex 裡信任過才會跑），終端機自己開的也一樣。關掉：之後同步不再帶 hooks，已經轉過去的也會停用；你自己手寫或整合過的那份不會被動到。'));
+        const t = el('div'); t.append(el('b', '', '轉過去的 hooks'), el('span', '', '開著：你個人層級的 hooks 轉到 Codex／Copilot／Gemini 後預設會跑（Codex 第一次要在 Codex 裡信任過才會跑），終端機自己開的也一樣。關掉：之後同步不再帶 hooks，已經轉過去的也會停用；你自己手寫或整合過的那份不會被動到。'));
         cb.addEventListener('change', async () => {
           cb.disabled = true;
           let x; try { x = await api('/api/config', { portabilityHooks: cb.checked }); } catch (e) { x = { ok: false, data: { error: '看板程序沒有回應' } }; }
@@ -6977,7 +6979,7 @@ async function drawSettings() {
           if (!x.ok) { cb.checked = !cb.checked; return say((x.data && x.data.error) || '存不進去', true); }
           features.prefs = Object.assign({}, prefs(), { portabilityHooks: cb.checked });
           const offErr = !cb.checked && x.data.hooksOff && x.data.hooksOff.errors && x.data.hooksOff.errors.length;
-          say(cb.checked ? '已開啟：下次用 Codex／Copilot 開對話時，hooks 會同步過去並開始跑（Codex 第一次要先信任）'
+          say(cb.checked ? '已開啟：下次用 Codex／Copilot／Gemini 開對話時，hooks 會同步過去並開始跑（Codex 第一次要先信任）'
             : offErr ? '已關閉，但已經轉過去的 hooks 移除失敗（' + x.data.hooksOff.errors[0] + '），它們可能還會跑'
             : '已關閉：之後同步不再帶 hooks，已經轉過去的也移除了', !!offErr);
         });
@@ -7031,7 +7033,7 @@ async function drawSettings() {
           const qx = el('div', 'ar-x'), qm = el('span', '', item.current ? '● ' : '○ '); qm.setAttribute('aria-hidden', 'true');
           qx.append(qm, item.display + (item.current ? '（目前）' : item.next ? '（下一個）' : '') + (item.enabled ? '' : '（已停用）'));
           t.append(qx,
-            el('div', 'hint', stat(item) + ((item.provider === 'codex' || item.provider === 'copilot') && item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '')));   /* the board's install hint, not a hand-written copy, its own full stop taken off so the label words after it do not double it (2026-12-11) */
+            el('div', 'hint', stat(item) + (item.provider !== 'claude' && item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '')));   /* the board's install hint, not a hand-written copy, its own full stop taken off so the label words after it do not double it (2026-12-11) */
           { const wl = whoLine(item.who, item.display, item.provider === 'codex'); if (wl) t.insertBefore(wl, t.children[1]); }   /* which account this item runs as (2026-12-14) */
           // Drag to reorder (2026-12-11), with the pointer's own events as the side nav's drag does, so a
           // finger works too; the ↑↓ buttons stay for anyone who would rather press. Only the handle
@@ -10711,11 +10713,11 @@ function drawHeadNow() {
   const sch = st !== 'busy' && st !== 'background' && st !== 'waiting' && onSchedule(s);   // (排程中, as on the left - asked 2026-12-03)
   const b = el('b', st === 'busy' || st === 'background' ? 'running' : st === 'waiting' || s.blocked ? 'yours' : s.group === 'yours' && st === 'idle' ? 'review' : sch ? 'sched' : '',
     st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : st === 'waiting' ? '等你回應' : s.blocked ? '等你授權' : s.group === 'yours' && st === 'idle' ? '做完了' : sch ? statusText(s) : '閒置');
-  sub.append(b, ' · ' + (s.provider === 'codex' || s.provider === 'copilot' ? provWord(s.provider) + ' · 在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
+  sub.append(b, ' · ' + (['codex', 'copilot', 'gemini'].includes(s.provider) ? provWord(s.provider) + ' · 在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
-  if (s.owner === 'board' && (s.provider === 'codex' || s.provider === 'copilot')) {
-    // Codex/Copilot have no approval cards, so what each mode may do is said in plain words, by mode -
+  if (s.owner === 'board' && ['codex', 'copilot', 'gemini'].includes(s.provider)) {
+    // Codex/Copilot/Gemini have no approval cards, so what each mode may do is said in plain words, by mode -
     // no sandbox codenames (2026-12-11). s.mode alone is read: the board sends the effective mode, so
     // the words cannot promise a mode the run does not use (a second source here said plan while the
     // run used the ordinary mode - review 2026-12-11)
@@ -10742,7 +10744,7 @@ function drawHeadNow() {
   // (the list used to have a "+" beside each folder's name; it is one list now, so the way in is here)
   { const cb = add('改了什麼', '', () => openChanges(s)); cb.title = '這個 session 改過哪些檔案、每個檔案改了什麼；以及它的資料夾裡還沒 commit 的變更'; }
   if (s.cwd) { const nb = add('＋ 同資料夾開新對話', '', () => createIn(s.cwd)); nb.title = '在同一個資料夾開新對話：' + s.cwd; }
-  if (!s.headless && s.provider !== 'codex' && s.provider !== 'copilot') { const cb2 = add('＋ 合作', '', () => drawCollab(s.sessionId)); cb2.title = '跟其他 session 一起完成一個目標：它們直接互傳訊息、共用一份帳本'; }
+  if (!s.headless && !['codex', 'copilot', 'gemini'].includes(s.provider)) { const cb2 = add('＋ 合作', '', () => drawCollab(s.sessionId)); cb2.title = '跟其他 session 一起完成一個目標：它們直接互傳訊息、共用一份帳本'; }
   // Off the list, or back on it. Nothing is ended or deleted.
   // Hiding is not done by hand any more: a session with nothing new for the number of days in the settings leaves the
   // list by itself. What is left here is the way back.
@@ -10776,7 +10778,7 @@ function drawHeadNow() {
   // not a link of the chain above, which shows one way back for a hidden one (review 2026-12-01). A hidden one: only the way off.
   if (!s.hidden || s.pinned) add(s.pinned ? '取消釘選' : '釘選', '', () => pinIt(s, !s.pinned)).title = s.pinned ? '不再排在左邊清單的最上面' : '排在左邊清單的最上面（手機與電腦一樣）';
   // (off unless switched on in the settings: then there is no button)
-  (features.fork && s.provider !== 'codex' && s.provider !== 'copilot' ? add : () => ({}))('開分身', '', async () => {
+  (features.fork && !['codex', 'copilot', 'gemini'].includes(s.provider) ? add : () => ({}))('開分身', '', async () => {
     const r = await api('/api/fork', { sessionId: s.sessionId });
     if (!r.ok) return say(r.data.error || '開不了分身', true);
     say('已開一個分身：從「' + s.title + '」現在的內容接下去，原本的不受影響'); await poll(); openChat(r.data.sessionId);
@@ -10820,7 +10822,7 @@ function drawHeadNow() {
     });
     endC.title = '結束這個對話：停止它的程序，並從看板拿掉。對話紀錄保留，之後可以從辦公室開回來。跟「隱藏」不同：隱藏只是不列在清單上，它還開著';
     // (opens a window on the board's own screen: not from another device - what the board refuses there is not offered, asked 2026-11-23)
-    if (!REMOTE && s.provider !== 'codex' && s.provider !== 'copilot') add('移到終端機', '', async () => {
+    if (!REMOTE && !['codex', 'copilot', 'gemini'].includes(s.provider)) add('移到終端機', '', async () => {
       await tellHeld(s.sessionId);
       const r = await api('/api/to-terminal', { sessionId: s.sessionId });
       if (!r.ok) return say(r.data.error || '移不過去', true);
@@ -11993,11 +11995,12 @@ document.addEventListener('drop', (e) => {
   if (!files.length) { if (draggingFiles(e)) say('這個瀏覽器拿不到拖進來的檔案。Mac 截圖可以改用 ⌘⌃⇧4（圖會進剪貼簿），再到輸入框按 ⌘V 貼上', true); return; }
   if (toHome) homeAdd(files); else composerDrop(files);
 });
-// What a Codex/Copilot conversation may do, by the board's permission mode (lib/codex.js sandboxFor,
-// lib/copilot.js toolsFor): plan reads only; in the ordinary mode neither asks first inside its
-// allowance - Copilot edits files but cannot run commands or reach the network, Codex edits and runs
-// commands in this folder while the network and anything outside it are refused, never asked about.
-// Codex 全部不問 cannot widen past that folder either, so it is not promised as whole-disk access.
+// What a Codex/Copilot/Gemini conversation may do, by the board's permission mode (lib/codex.js
+// sandboxFor, lib/copilot.js toolsFor, lib/gemini.js approvalFor): plan reads only; in the ordinary
+// mode none asks first inside its allowance - Copilot and Gemini edit files but cannot run commands
+// or reach the network, Codex edits and runs commands in this folder while the network and anything
+// outside it are refused, never asked about. Codex 全部不問 cannot widen past that folder either,
+// so it is not promised as whole-disk access; Gemini 全部不問 approves everything in the folder.
 // Said plainly, no codenames (2026-12-11). -> [the line under the title, its hover words]
 function provModeText(provider, mode) {
   const tail = '不會逐項跳核可卡。額度卡與終端機互通是 Claude 的，不適用於這個對話。';
@@ -12005,6 +12008,11 @@ function provModeText(provider, mode) {
     if (mode === 'plan') return ['Codex 規劃模式：只讀，不改檔、不跑指令', 'Codex 規劃模式只能讀這個資料夾：不改檔案、不跑指令、不連網。' + tail];
     if (mode === 'bypassPermissions') return ['Codex 全部不問：全部不問，但仍只限這個資料夾；連網和資料夾外照樣被擋', 'Codex 全部不問模式：在這個資料夾裡改檔、跑指令全部不問，但仍只限這個資料夾，連網和資料夾外照樣被擋（做不到全碟放行）。' + tail];
     return ['Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下', 'Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下，不會跳卡片問你。' + tail];
+  }
+  if (provider === 'gemini') {
+    if (mode === 'plan') return ['Gemini 規劃模式：只讀，不改檔、不跑指令', 'Gemini 規劃模式只能讀檔案：不改檔案、不跑指令、不連網。額度未知。' + tail];
+    if (mode === 'bypassPermissions') return ['Gemini 全部不問：在這個資料夾裡改檔、跑指令都不逐項問你', 'Gemini 全部不問模式在這個資料夾裡改檔、跑指令都不逐項問你。額度未知。' + tail];
+    return ['Gemini 一般模式：改檔不先問你；不能跑指令或連網', 'Gemini 一般模式改檔不先問你；不能跑指令（跑測試、git 都不行）或連網；要放寬，把核可模式改成「全部不問」。額度未知。' + tail];
   }
   if (mode === 'plan') return ['Copilot 規劃模式：只讀，不改檔、不跑指令', 'Copilot 規劃模式只能讀檔案：不改檔案、不跑指令、不連網。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
   if (mode === 'bypassPermissions') return ['Copilot 全部不問：可讀寫檔案、跑指令，不逐項問你', 'Copilot 全部不問模式可以讀寫檔案、跑指令；沒有給它整台電腦的權限。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
@@ -15104,6 +15112,13 @@ async function loadStats(sid) {
       else if (u && u.turns && typeof u.premiumRequests === 'number') chip('用量', u.premiumRequests + ' 次高階模型請求', '共 ' + u.turns + ' 輪。高階模型請求（premium requests）是 Copilot 用比較高階的模型時另外算的次數，Copilot 自己回報的，不進戰情室的 Claude 帳', 'tok');
       else chip('用量', '未知', 'Copilot 沒有回報這個對話用了多少 credits（免費版的每月總量也沒有公開），看板不估計', 'tok');
       return;
+    }
+    if (s1 && s1.provider === 'gemini') {
+      chip('Gemini', s1.modelSeen || '預設模型', '這個對話由 Gemini CLI 執行，模型是 Gemini 的預設（看板還不能在這裡換）', 'model');
+      const u = s1.geminiUsage;
+      if (u && u.turns) chip('用量', big(u.total || u.input + u.output + u.thoughts) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Gemini 回報的數字，不進戰情室的 Claude 帳', 'tok');
+      else chip('用量', '未知', 'Gemini 還沒回報這個對話用了多少，看板不估計', 'tok');
+      return;
     } }
   // A share of a limit: label, a bar filled to that share, the percentage, and a note after it. Blue below 70%, amber from 70%, red from 90%.
   const gauge = (label, pct, note, title) => {
@@ -15400,12 +15415,12 @@ function acctTable(d, cur, mo) {
 }
 
 // This month by provider (2026-12-11; as cards that filter the page, asked 2026-12-17: 「應該會變成篩選的卡片在上方呈現，
-// 而且如果都是0的話就不用出現」「如果只剩一種用量的話，也不用出現」): one card for each of Claude / Codex / Copilot with any use
+// 而且如果都是0的話就不用出現」「如果只剩一種用量的話，也不用出現」): one card for each of Claude / Codex / Copilot / Gemini with any use
 // this month, pressed to have the page show that one; never added together (lib/provider-usage.js aggregates, the figures
 // ride along with /api/usage). Unknown is said as 未知 and a partly-known figure as 至少 X - never dressed up as 0, and not
 // left out as 0 either.
 let warProv = 'claude';   // the one picked
-const PROV_NAMES = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' };
+const PROV_NAMES = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
 const provUsed = (r) => ['tokens', 'credits', 'premiumRequests', 'turns', 'calls', 'conversations', 'legacy'].some((k) => r[k] > 0)
   || r.tokens === null || (r.provider !== 'claude' && r.turns === null);   // (unknown is not 0; a null in the others can just mean this provider has no such figure)
 const provFig = (v, partial, fmt) => (v == null ? '未知' : (partial ? '至少 ' : '') + (fmt || sep)(v));
@@ -15435,7 +15450,7 @@ function provCards(used, on) {
   }
   return g;
 }
-// The page for Codex or Copilot: its figures, its conversations, and what they cover. No cost and no days: neither reports them
+// The page for Codex, Copilot or Gemini: its figures, its conversations, and what they cover. No cost and no days: neither reports them
 function provPage(box, r, cur, mo) {
   const name = PROV_NAMES[r.provider] || r.provider, cop = r.provider === 'copilot';
   const kp = el('div', 'pulse'); kp.style.borderBottom = '0'; kp.style.padding = '8px 8px 4px';
@@ -15759,7 +15774,7 @@ function drawMonth() {
   if (!PH) head.append(side);
   const again = el('button', 'btn', '重新計算'); again.type = 'button'; again.disabled = !!d.loading; again.addEventListener('click', () => loadUsage(true));
   if (PH) phoneActs.push(again); else head.append(again);
-  // which of Claude / Codex / Copilot the page shows; everything from the budget down to the tables is Claude's
+  // which of Claude / Codex / Copilot / Gemini the page shows; everything from the budget down to the tables is Claude's
   const pv = d.ok ? provPick(d) : { used: [], on: null }, other = pv.on && pv.on.provider !== 'claude' ? pv.on : null;
   const over = box.previousElementSibling; if ((d.ok || !d.loading) && over && over.tagName === 'H3') over.textContent = other ? '每月用量（看板上開的 ' + PROV_NAMES[other.provider] + ' 對話）' : WAR_MONTH;
   if (d.ok && !d.loading && !other) { const csv = el('button', 'btn', R ? '匯出 CSV（' + span + '）' : '匯出 CSV'); csv.type = 'button'; csv.title = '把' + (R ? span : '這個月') + '的每日、各模型、各專案、各角色、各 session 的數字存成一個 CSV 檔，可以用 Excel 開'; csv.addEventListener('click', () => exportUsage(Object.assign({}, d, f), ym, R ? R.a + '-' + R.b : '')); if (PH) phoneActs.push(csv); else head.append(csv); }
@@ -16344,11 +16359,11 @@ function quotaGap(pct, timePct, span) {
 // Relay queue words and moves (2026-12-11): pure, so the page tests can slice them out and check the
 // toast says who the relay goes to and what confirming will do - compact within Claude, hand over across
 // providers - without a browser.
-// A Codex/Copilot queue item's plan (Plus / API key / Free / Pro) is only a label in data
+// A non-Claude queue item's plan (Plus / API key / Free / Pro / Code Assist) is only a label in data
 // (planLabelOnly): those CLIs hold one sign-in each. The page does not explain this to the user
 // (2026-12-15: removed as unnecessary).
 // Who is signed in there (lib/whoami.js, 2026-12-14): 'aa@x.com · Max 20x', Codex 'j@x.com（ChatGPT · Plus）';
-// '' while not known yet. Asked of each CLI by the board; a Copilot item has none.
+// '' while not known yet. Asked of each CLI by the board; a Copilot/Gemini item has none.
 const whoText = (w) => !w ? '' : !w.loggedIn ? '還沒登入' : w.kind !== undefined ? (w.email || w.kind || '已登入') + (w.email && (w.kind || w.plan) ? '（' + [w.kind, w.plan].filter(Boolean).join(' · ') + '）' : '') : (w.email || '已登入') + (w.plan ? ' · ' + w.plan : '');
 // the 登入 line under a row's name: its own line (.ar-who, not a .hint - never folded behind 更多), and left out
 // when the name already says it (an account named after its email, with its plan)
@@ -16419,7 +16434,7 @@ function acctPop(line, queue, swap) {
   // pressable. The note is a quiet line under a divider, not a third block.
   pop.append(el('div', 'ap-title', '切換到'));
   for (const item of queue) {
-    const blocked = !item.current && (!item.enabled || ((item.provider === 'codex' || item.provider === 'copilot') && !item.usable) || (item.provider === 'claude' && !item.signedIn));
+    const blocked = !item.current && (!item.enabled || (item.provider !== 'claude' && !item.usable) || (item.provider === 'claude' && !item.signedIn));
     const w = item.who && item.who.loggedIn && !(item.provider === 'claude' && !item.signedIn) ? whoText(item.who) : '';   /* cannot be picked: the reason, not the email */
     const sub = item.current ? ['目前', w].filter(Boolean).join(' · ')
       : [item.next ? '下一個' : '', !item.enabled ? '已停用' : '', w || item.status].filter(Boolean).join(' · ');

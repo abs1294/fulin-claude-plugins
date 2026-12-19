@@ -1,6 +1,6 @@
 'use strict';
 // node --test plugins/session-board/tests/provider-usage.test.js
-// The war room's per-provider month rows (2026-12-11, lib/provider-usage.js): three providers
+// The war room's per-provider month rows (2026-12-11, lib/provider-usage.js): four providers
 // in separate rows, the month filter, and unknown never dressed up as 0. The boundary these
 // figures live inside is cc-statusline's docs/data-boundary.md (non-Claude provider usage).
 const test = require('node:test');
@@ -34,26 +34,31 @@ test('noteCopilot: unreported stays unknown; reported credits/tokens land in the
   assert.deepStrictEqual(u.months['2026-12'], { turns: 2, credits: 2.5, premiumRequests: 1, input: 30, output: 7, tokReported: true });
 });
 
-test('aggregate: three rows apart, month filtered, Claude calls are not turns', () => {
+test('aggregate: four rows apart, month filtered, Claude calls are not turns', () => {
   const codex = { input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 };
   P.noteCodex(codex, { input: 100, output: 20 }, at(2026, 11, 15));
   P.noteCodex(codex, { input: 160, output: 50 }, at(2026, 12, 15));
   const copilot = { turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 };
   P.noteCopilotCall(copilot, { input: 10, output: 2 }, at(2026, 12, 10));
   P.noteCopilotResult(copilot, { credits: 3 }, at(2026, 12, 10));
+  const gemini = P.emptyGemini();
+  P.noteGemini(gemini, { input: 100, cached: 10, output: 20, thoughts: 5, total: 125 }, at(2026, 11, 20));
+  P.noteGemini(gemini, { input: 160, cached: 40, output: 30, thoughts: 5, total: 195 }, at(2026, 12, 20));
   const convs = [
     { sessionId: 'x1', title: 'one', provider: 'codex', codexUsage: codex, createdAt: at(2026, 11, 1), lastResultAt: at(2026, 12, 15), log: [] },
     { sessionId: 'p1', provider: 'copilot', copilotUsage: copilot, createdAt: at(2026, 12, 1), lastResultAt: at(2026, 12, 10), log: [] },
+    { sessionId: 'g1', title: 'gem', provider: 'gemini', geminiUsage: gemini, createdAt: at(2026, 11, 1), lastResultAt: at(2026, 12, 20), log: [] },
     { provider: undefined, createdAt: at(2026, 12, 1) },   // a Claude conversation: not counted here, its row is the month total
   ];
   const dec = P.aggregate(convs, '2026-12', { tok: 9999, n: 42 });
-  assert.deepStrictEqual(dec.rows.map((r) => r.provider), ['claude', 'codex', 'copilot']);
-  const [cl, cx, cp] = dec.rows;
+  assert.deepStrictEqual(dec.rows.map((r) => r.provider), ['claude', 'codex', 'copilot', 'gemini']);
+  const [cl, cx, cp, gm] = dec.rows;
   assert.deepStrictEqual([cl.tokens, cl.calls, cl.turns, cl.credits], [9999, 42, null, null]);
   assert.deepStrictEqual([cx.tokens, cx.turns, cx.tokensPartial, cx.conversations], [90, 1, false, 1], 'December only: (160-100)+(50-20)');
   assert.deepStrictEqual([cp.tokens, cp.turns, cp.credits, cp.premiumRequests], [12, 1, 3, null],
     'premium never reported: unknown, while credits were');
-  assert.deepStrictEqual([cx.list, cp.list].map((l) => l.map((c) => [c.sessionId, c.title, c.tokens, c.credits, c.turns])), [[['x1', 'one', 90, null, 1]], [['p1', '', 12, 3, 1]]], 'the conversations one by one (2026-12-17)');
+  assert.deepStrictEqual([gm.tokens, gm.turns, gm.conversations], [70, 1, 1], 'Gemini December: the total difference 195-125, replaced not added (2026-12-18)');
+  assert.deepStrictEqual([cx.list, cp.list, gm.list].map((l) => l.map((c) => [c.sessionId, c.title, c.tokens, c.credits, c.turns])), [[['x1', 'one', 90, null, 1]], [['p1', '', 12, 3, 1]], [['g1', 'gem', 70, null, 1]]], 'the conversations one by one (2026-12-17)');
   const more = [100, 300, 200].map((n, i) => ({ sessionId: 's' + i, provider: 'codex', codexUsage: P.noteCodex(undefined, { input: n, output: 0 }, at(2026, 12, 2)), createdAt: at(2026, 12, 1), log: [] }));
   assert.deepStrictEqual(P.aggregate(more, '2026-12', null).rows[1].list.map((c) => c.tokens), [300, 200, 100], 'most tokens first');
   const cut = P.aggregate([{ sessionId: 'cut', provider: 'copilot', title: 'x', createdAt: at(2026, 12, 1), log: [], copilotUsage: { input: 500, output: 20, turns: 0, months: { '2026-12': { input: 500, output: 20, turns: 0, credits: null, premiumRequests: null, tokReported: true } } } }], '2026-12', null).rows[2];
