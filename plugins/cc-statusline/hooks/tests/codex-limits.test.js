@@ -39,6 +39,24 @@ test('figures: another model bucket and garbage yield nothing', () => {
   assert.strictEqual(CL.figures({ primary: { used_percent: 'x', window_minutes: 300 } }, now), null);
 });
 
+test('figures: credits/reached with no windows is still figures; ms resets and numeric stamps read (review 2026-12-20)', () => {
+  const creditsOnly = CL.figures({ limit_id: 'codex', primary: null, secondary: null,
+    credits: { has_credits: false, unlimited: false, balance: 0 }, rate_limit_reached_type: null }, now);
+  assert.deepStrictEqual([creditsOnly.windows, creditsOnly.credits.balance], [[], 0], 'a credits-only plan is not nothing');
+  const reachedOnly = CL.figures({ limit_id: 'codex', primary: null, secondary: null,
+    credits: { has_credits: false, unlimited: false, balance: null }, rate_limit_reached_type: 'primary' }, now);
+  assert.strictEqual(reachedOnly.reached, 'primary');
+  assert.strictEqual(CL.figures({ limit_id: 'codex', primary: null, secondary: null,
+    credits: { has_credits: false, unlimited: false, balance: null }, rate_limit_reached_type: null }, now), null,
+    'an empty credits shell with no windows is still nothing');
+  const msReset = CL.figures({ limit_id: 'codex', secondary: null,
+    primary: { used_percent: 42, window_minutes: 300, resets_at: now + 3600000 } }, now);
+  assert.strictEqual(msReset.five_hour.resets_at, Math.round((now + 3600000) / 1000), 'a millisecond resets_at is read as milliseconds, not dropped');
+  const numeric = JSON.stringify({ timestamp: now - 60000, type: 'event_msg',
+    payload: { type: 'token_count', info: {}, rate_limits: rl(42, 18) } });
+  assert.strictEqual(CL.fromText(numeric, now).at, now - 60000, 'an epoch-ms timestamp is a stamp, not garbage');
+});
+
 test('fromText: newest token_count snapshot wins, other lines ignored', () => {
   const text = [line(rl(10, 5), now - 3600000), '{"type":"response_item","payload":{"type":"message","content":"rate_limits token_count"}}',
     'not json "rate_limits" "token_count"', line(rl(42, 18), now - 60000)].join('\n');

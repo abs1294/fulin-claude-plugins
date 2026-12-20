@@ -197,7 +197,13 @@ function win(w, atMs) {
   if (typeof pct !== 'number' || !Number.isFinite(pct) || pct < 0 || pct > 1000) return null;
   if (typeof mins !== 'number' || !Number.isFinite(mins) || mins <= 0 || mins > 366 * 1440) return null;
   let resets = null;
-  if (typeof w.resets_at === 'number' && Number.isFinite(w.resets_at)) resets = Math.round(w.resets_at);
+  if (typeof w.resets_at === 'number' && Number.isFinite(w.resets_at)) {
+    resets = Math.round(w.resets_at);
+    // a resets_at in milliseconds (a shape other Codex surfaces write):
+    // as seconds it is absurdly far out and the window was dropped whole;
+    // divided, it lands inside the window it names (review 2026-12-20)
+    if (resets - atMs / 1000 > mins * 60 + 86400 && resets / 1000 - atMs / 1000 <= mins * 60 + 86400 && resets / 1000 > atMs / 1000 - mins * 60 - 86400) resets = Math.round(resets / 1000);
+  }
   else if (typeof w.resets_in_seconds === 'number' && Number.isFinite(w.resets_in_seconds)) resets = Math.round(atMs / 1000 + w.resets_in_seconds);
   // a reset further out than the window itself (plus a day's slack) is not a
   // window anyone can plan by; the reader would only have to drop it
@@ -249,14 +255,20 @@ function figures(rl, atMs) {
   if (!rl || typeof rl !== 'object' || Array.isArray(rl)) return null;
   if (rl.limit_id !== undefined && rl.limit_id !== null && rl.limit_id !== 'codex') return null;   // one model's own bucket
   const windows = dedupeWindows([win(rl.primary, atMs), win(rl.secondary, atMs)], atMs);
-  if (!windows.length) return null;
+  const reached = shortStr(rl.rate_limit_reached_type, 80).trim() || null;
+  const credits = cleanCredits(rl.credits);
+  // No windows is still figures when credits or a reached limit say so (a
+  // credits-only plan, primary/secondary null): the runner's validateCollect
+  // and the board's reader both already stand on that shape, and dropping
+  // the snapshot here made the gatherer the one place that called it
+  // nothing (review 2026-12-20). An empty credits shell is already null.
+  if (!windows.length && !credits && !reached) return null;
   const pick = (mins) => windows.find((w) => w.window_minutes === mins) || null;
   return {
     at: atMs,
     plan: normPlan(rl.plan_type),
     five_hour: pick(FIVE_HOUR_MINUTES), seven_day: pick(SEVEN_DAY_MINUTES), windows,
-    reached: shortStr(rl.rate_limit_reached_type, 80).trim() || null,
-    credits: cleanCredits(rl.credits),
+    reached, credits,
   };
 }
 
@@ -271,7 +283,12 @@ function fromText(text, now = Date.now()) {
     let e; try { e = JSON.parse(line); } catch (x) { continue; }
     const p = e && e.payload;
     if (!p || p.type !== 'token_count') continue;
-    const atMs = Date.parse(e.timestamp);
+    // the event time as an ISO string (what Codex writes), or as epoch
+    // milliseconds/seconds in a number - Date.parse of a number is NaN, and
+    // the snapshot was skipped for its stamp alone (review 2026-12-20)
+    const atMs = typeof e.timestamp === 'number' && Number.isFinite(e.timestamp)
+      ? (e.timestamp > 1e12 ? e.timestamp : e.timestamp * 1000)
+      : Date.parse(e.timestamp);
     if (!Number.isFinite(atMs) || atMs <= 0 || atMs > now + FUTURE_MS) continue;
     const f = figures(p.rate_limits, atMs);
     if (f && (!best || f.at > best.at)) best = f;
