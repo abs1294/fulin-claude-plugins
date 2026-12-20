@@ -54,7 +54,7 @@ test('normalize: init, delta text joined, tool use+result joined, result usage s
   assert.deepStrictEqual(Gemini.normalize({ type: 'tool_use', tool_name: 'read_file', tool_id: 't1', parameters: { file_path: 'a.js' } }, pending),
     [{ type: 'assistant', text: '第一答' }]);
   assert.deepStrictEqual(Gemini.normalize({ type: 'tool_result', tool_id: 't1', status: 'success', output: 'code' }, pending),
-    [{ type: 'tool', useId: 't1', tool: 'Read', text: 'a.js', detail: 'code' }]);
+    [{ type: 'tool', useId: 't1', tool: 'Read', rawTool: 'read_file', toolInput: { file_path: 'a.js' }, toolFailed: false, text: 'a.js', detail: 'code' }]);
   const done = Gemini.normalize({ type: 'result', status: 'success', stats: { models: {
     'gemini-2.5-pro': { tokens: { prompt: 100, candidates: 20, total: 125, cached: 10, thoughts: 5 } },
     'gemini-2.5-flash': { tokens: { prompt: 10, candidates: 2, total: 12, cached: 0, thoughts: 0 } },
@@ -267,7 +267,7 @@ test('portability for gemini: GEMINI.md mirrors, agents/commands, hooks merged i
   } }));
   mk(path.join(home, '.gemini', 'settings.json'),
     JSON.stringify({ mcpServers: { mine: { command: 'x' } }, hooks: { BeforeTool: [{ hooks: [{ type: 'command', command: 'my-own' }] }] } }, null, 2));
-  mk(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { skillsmp: {} } }));
+  mk(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { skillsmp: { command: 'npx', args: ['-y', 'skillsmp-mcp-server'] } } }));
 
   const r = Portability.syncPortability(home, cwd, { provider: 'gemini' });
   assert.deepStrictEqual(r.errors, []);
@@ -281,14 +281,15 @@ test('portability for gemini: GEMINI.md mirrors, agents/commands, hooks merged i
   assert.ok(!fs.existsSync(path.join(cwd, 'AGENTS.md')), 'Gemini does not read AGENTS.md; the mirror is GEMINI.md');
   // hooks merged: the user's settings, MCP and hand hook stay; ours joins them
   const settings = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8'));
-  assert.deepStrictEqual(settings.mcpServers, { mine: { command: 'x' } });
+  assert.deepStrictEqual(settings.mcpServers.mine, { command: 'x' }, 'hand MCP stays');
+  assert.deepStrictEqual(settings.mcpServers.skillsmp, { command: 'npx', args: ['-y', 'skillsmp-mcp-server'], env: {} }, 'Claude MCP converted in (2026-12-18)');
   const before = settings.hooks.BeforeTool;
   assert.strictEqual(before[0].hooks[0].command, 'my-own', 'the hand-written hook stays');
   assert.match(before[1].hooks[0].command, /--provider gemini/);
   assert.strictEqual(before[1].hooks[0].timeout, 30000, 'Claude seconds become Gemini milliseconds');
   assert.ok(fs.existsSync(path.join(home, '.gemini', 'settings.json.bak')), 'the first edit keeps the original beside it');
-  assert.ok(r.skipped.some((x) => /PermissionRequest：Gemini 沒有對應事件/.test(x)), 'no counterpart: said, not dropped');
-  assert.ok(r.degraded.some((x) => /MCP servers（skillsmp）/.test(x)), 'MCP not converted: named in the report');
+  assert.ok(r.skipped.some((x) => /Gemini 沒有 PermissionRequest 對應事件（物理限制/.test(x)), 'no counterpart: said, not dropped');
+  assert.ok(r.mcp.converted.includes('gemini 個人 skillsmp'), 'MCP converted: named in the unified report');
 
   // a second sync changes nothing and does not re-report the hooks note
   const r2 = Portability.syncPortability(home, cwd, { provider: 'gemini' });
@@ -299,7 +300,8 @@ test('portability for gemini: GEMINI.md mirrors, agents/commands, hooks merged i
   Portability.syncPortability(home, cwd, { provider: 'gemini', hooks: false });
   const off = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8'));
   assert.deepStrictEqual(off.hooks.BeforeTool.map((g) => g.hooks[0].command), ['my-own']);
-  assert.deepStrictEqual(off.mcpServers, { mine: { command: 'x' } });
+  assert.deepStrictEqual(off.mcpServers.mine, { command: 'x' });
+  assert.ok(off.mcpServers.skillsmp, 'hooks off does not remove converted MCP');
 
   // a hand-written GEMINI.md is a conflict for AI integration, never overwritten
   mk(path.join(home, '.gemini', 'GEMINI.md'), '手寫的');
@@ -318,7 +320,10 @@ test('portability for gemini: GEMINI.md mirrors, agents/commands, hooks merged i
   Portability.syncPortability(home, cwd, { provider: 'gemini' });
   const rm = Portability.removeGeneratedHooks(home);
   assert.ok(rm.removed.some((x) => x.endsWith(path.join('.gemini', 'settings.json'))));
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8')), { theme: 'dark' });
+  const stripped = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8'));
+  assert.strictEqual(stripped.theme, 'dark');
+  assert.ok(!stripped.hooks, 'generated hooks stripped');
+  assert.ok(stripped.mcpServers.skillsmp, 'converted MCP is not a hook: stays');
 });
 
 test('red-team 2026-12-19: a reply that never completes is kept, and a last line needs no newline', async () => {

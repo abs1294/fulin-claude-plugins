@@ -4969,7 +4969,7 @@ const tourMarkCh = (id) => { try { const s = tourSeenCh(); s.add(id); localStora
 const TOUR_LAYER1=[
 ["list", "home", "", "整台電腦的對話，都在這一頁", "不用再一個一個終端機視窗翻。所有對話排在左邊，圓點一眼看出誰在等你、誰在跑、誰做完了，點開就能接著做。", "左欄清單 · 想深入看「辦公室與舊對話」"],
 ["term", "home", "", "終端機開的對話，也能搬進來看", "在終端機開的對話這裡看得到：可以先唯讀看它在做什麼、把它切到最前，或整段搬到看板接著聊；看板對話也能移回終端機。同一個對話不會兩邊同時跑。", "左欄 · 標著「終端機」的那列"],
-["folder", "home", "", "不只 Claude，四家都能開對話", "輸入框下方那顆寫著「新對話 · Claude · 資料夾」，按下去可以選用誰開新對話：Claude、Codex、Copilot 或 Gemini，Copilot 免費版也能當備援；Gemini 需要 Code Assist 或付費 API key。換家的時候，你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式。", "輸入框下方那顆 · 想深入看「換一家也不丟東西」"],
+["folder", "home", "", "不只 Claude，四家都能開對話", "輸入框下方那顆寫著「新對話 · Claude · 資料夾」，按下去可以選用誰開新對話：Claude、Codex、Copilot 或 Gemini，Copilot 免費版也能當備援；Gemini 需要 Code Assist 或付費 API key。換家的時候，你的 agents、commands、hooks、MCP 和 CLAUDE.md 會轉成對方看得懂的格式。", "輸入框下方那顆 · 想深入看「換一家也不丟東西」"],
 ["chat-head", "chat", "", "對話本身，比終端機好讀好點", "回覆排版成頁面，不是一坨純文字：檔案路徑和連結直接點、表格能複製、程式碼有複製鈕。上面一排是「改了什麼／＋ 同資料夾開新對話／＋ 合作／釘選／結束對話／移到終端機」，下面 context 和花費一眼看得到。", "對話上方那排按鈕 · 想深入看「對話畫面」"],
 ["quota", "chat", "", "額度快用完，自己接力換下一個", "把你的 Claude 帳號、Codex、Copilot、Gemini 排成一條佇列。快用完時看板會先提醒你，你點頭才準備切換，不會偷偷換掉。", "左下額度卡 · 想深入看「帳號與接力」"],
 ["war-kpi", "war", "", "用量花在哪，戰情室一頁看清", "這個月用了多少、換算成 API 費用是多少、哪個專案和模型用最多，還有每個帳號各用了多少，都在戰情室。", "「戰情室」頁最上面 · 想深入看「戰情室」"],
@@ -5029,7 +5029,7 @@ const TOUR_CHAPTERS=[
 ["input", "home", "", "下一句話，才真的換過去", "同家切換不用重開對話：你下一次送出訊息，就自動用新帳號送，沒在用的對話不會被白白重建。跨家交接的，接續對話已經開好，摘要在裡面，直接接著聊。", "首頁輸入框"]]],
 ["portable", "換一家也不丟東西", "切到 Codex／Copilot／Gemini，你的裝備跟著過去", "約 90 秒",[
 ["folder", "home", "", "新對話先選要用哪一家", "按輸入框下方那顆「新對話 · Claude · 資料夾」，在「用誰開新對話」裡選 Claude、Codex、Copilot 或 Gemini。Copilot 免費版可以當額度用完時的備援，不用另外付費才接得上；Gemini 需要 Code Assist 或付費 API key。", "輸入框下方那顆"],
-["acct-portable", "settings", "", "你的裝備會轉成對方的格式", "agents、commands、hooks 和 CLAUDE.md，換家的時候會轉成對方看得懂的格式放好，不用在另一家重新養一套。", "設定 →「帳號」"],
+["acct-portable", "settings", "", "你的裝備會轉成對方的格式", "agents、commands、hooks、MCP 和 CLAUDE.md，換家的時候會轉成對方看得懂的格式放好，不用在另一家重新養一套。", "設定 →「帳號」"],
 ["acct-hooks", "settings", "", "手寫的設定檔，交給 AI 自主整合", "如果你自己手寫過對方的設定檔，看板不會整份蓋掉或跳過，而是切換當下由 AI 把兩邊整合好。", "設定 →「帳號」的「轉過去的 hooks」"],
 ["input", "home", "", "交接只在確認接力跨家時發生", "交接只走額度提醒那條路：目前帳號快用完、提醒跳出來，你按「確認，先交接」接力到另一家時，看板才會寫交接摘要、開接續對話，原對話保留並標記已交接，不用你重講一次。自己按額度卡的 ⇄ 手動切，只是換佇列目前位置（新對話預設用它），不會交接，也不會重啟對話。", "首頁輸入框"]]],
 ["voice", "語音輸入", "輸入框能用講的，主輸入框更正還會學詞庫", "約 1 分鐘",[
@@ -6755,7 +6755,7 @@ async function drawSettings() {
         ['接力', '目前位置的額度快用完、而且下一個可用時才提醒，沒有下一個可用項目就不提醒；Codex、Copilot 或 Gemini 額度用完時也一樣。同是 Claude 帳號，先壓縮活著的對話再切；接到另一家，先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）。'],
         ['登入', '加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好；用的是 Claude Code 自己的登入，看板不經手密碼和憑證。'],
         ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份；兩個檔案同時不見會從其他帳號補回，不會跟著刪。備份只留最近 10 份、30 天內的。'],
-        ['換家時帶過去的設定', '你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式放好（個人層級的位置，你在終端機自己開 Codex／Copilot／Gemini 也會用到同一份）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你個人層級的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
+        ['換家時帶過去的設定', '你的 agents、commands、hooks、MCP、CLAUDE.md 和 settings 會轉成對方看得懂的格式放好（個人層級放個人位置、專案的放專案裡，你在終端機自己開 Codex／Copilot／Gemini 也會用到同一份；看板在專案裡產生的檔案不會進 git）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
         ['Codex、Copilot、Gemini 的權限', '它們沒有逐項核可卡，所以先說清楚：規劃模式只讀不寫；一般模式下，Copilot 和 Gemini 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Gemini「全部不問」是整台放行：改檔、跑指令、連網、碰資料夾外都不逐項問；Codex「全部不問」仍只限這個資料夾，連網和資料夾外照樣被擋；Copilot「全部不問」可讀寫檔案、跑指令，不逐項問你，沒有給它整台電腦的權限。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
       ]) { const li = el('li'); li.append(el('b', '', t), '：' + d); ul.append(li); }
       more.append(ul); pane.append(more);
@@ -6985,6 +6985,19 @@ async function drawSettings() {
         });
         l.append(cb, t); box.append(l);
       }
+      if ('portabilityPromptHooks' in prefs()) {
+        const l = el('label', 'switch'), cb = el('input'); cb.type = 'checkbox'; cb.checked = prefs().portabilityPromptHooks !== false;
+        const t = el('div'); t.append(el('b', '', 'prompt／agent 型 hooks'), el('span', '', '這類 hook 在 Claude 是請模型判斷；轉過去後每次觸發會請 Codex／Copilot／Gemini 用它自己的 CLI 判斷一次，花一小段那家的 token（判斷失敗或逾時不擋，照 Claude 規則）。關掉：這類 hook 不轉、也不在看板端代行；command／http 型不受影響。'));
+        cb.addEventListener('change', async () => {
+          cb.disabled = true;
+          let x; try { x = await api('/api/config', { portabilityPromptHooks: cb.checked }); } catch (e) { x = { ok: false, data: { error: '看板程序沒有回應' } }; }
+          cb.disabled = false;
+          if (!x.ok) { cb.checked = !cb.checked; return say((x.data && x.data.error) || '存不進去', true); }
+          features.prefs = Object.assign({}, prefs(), { portabilityPromptHooks: cb.checked });
+          say(cb.checked ? '已開啟：下次同步起，prompt／agent 型 hooks 會轉過去，每次觸發花一小段目標家的 token 判斷' : '已關閉：prompt／agent 型 hooks 之後不轉、也不代行（command／http 型照常）');
+        });
+        l.append(cb, t); box.append(l);
+      }
       // signed in: what Claude Code itself says (who, lib/whoami.js) when known, else the board's own look at the folder
       const signed = (a) => !a.duplicateBlocked && (a.who ? !!a.who.loggedIn : !!a.signedIn);   /* duplicateBlocked: sameAs, and that account is in the queue too (2026-12-15) */
       for (const a of d.accounts || []) {
@@ -7089,6 +7102,135 @@ async function drawSettings() {
       if (focus) { const find = (act) => box.querySelector('[data-qid="' + CSS.escape(focus[0]) + '"][data-qact="' + act + '"]'); const el2 = find(focus[1]); const to = el2 && !el2.disabled ? el2 : find('grip'); if (to && !to.disabled) to.focus({ preventScroll: true }); }   /* moved to an end: that arrow is disabled now, the handle takes the focus */
     };
     api('/api/accounts').then((x) => { if (x.ok) draw(x.data); else box.append(el('p', 'hint', '讀不到帳號佇列')); }).catch(() => box.append(el('p', 'hint', '看板沒有回應')));
+    // The asset ledger (2026-12-18): every Claude asset, per-provider status.
+    // Red = cannot cross, yellow = crosses degraded; said here and before a
+    // switch/relay, not discovered after.
+    {
+      const lh = el('h3', '', '資產轉換清冊'); lh.style.marginTop = '16px'; lh.id = 'setAssets'; box.append(lh);
+      box.append(el('div', 'hint', '你的 skills、agents、commands、hooks、MCP、settings、輸出風格和 CLAUDE.md，逐項登記來源和轉換狀態。來源由資產原始出處判定（手寫在哪家、哪家就是來源），轉換產物不回寫來源：例如手寫的 Codex skill 來源是 Codex，會轉去 Claude／Copilot／Gemini，每列都明說來源。狀態：綠＝冒煙驗證通過、藍＝轉了未驗、紫＝看板代行、黃＝降級、紅＝轉不過去（紅的都是物理限制：那家沒有這個事件／設定，或要重新登入，原因寫在列裡）。巢狀的 agents／commands／skills 會攤平加前綴、同名改名並存，對映寫在列裡。點一列看原因。'));
+      const lbox = el('div'); box.append(lbox);
+      const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+      const DOT = { verified: 'var(--green)', converted: 'var(--accent)', proxy: 'var(--blue)', degraded: 'var(--amber)', blocked: 'var(--red)' };
+      const STAT = { verified: '驗證通過', converted: '轉了未驗', proxy: '看板代行', degraded: '降級', blocked: '轉不過去' };
+      const KIND = { skill: 'Skills', agent: 'Agents', command: 'Commands', hook: 'Hooks', mcp: 'MCP', settings: 'Settings', 'output-style': '輸出風格', 'claude-md': 'CLAUDE.md', memory: 'Memory', plugin: 'Plugins', 'unknown-tool': '未知工具名', transcript: 'Transcript 翻譯', lsp: 'LSP', monitor: 'Monitors', workflow: 'Workflows', bin: 'bin 執行檔', theme: 'Themes', channel: 'Channels', 'plugin-settings': 'Plugin settings', 'user-config': 'userConfig', 'plugin-data': 'Plugin 資料', keybindings: 'Keybindings', worktreeinclude: '.worktreeinclude', 'statusline-script': 'StatusLine 腳本', 'plugin-part': 'Plugin 零件（跳過）' };
+      const drawLedger = async () => {
+        lbox.textContent = '讀取清冊中…';
+        const x = await api('/api/assets').catch(() => ({ ok: false, data: {} }));
+        lbox.textContent = '';
+        if (!x.ok) { lbox.append(el('p', 'hint', '清冊讀不到')); return; }
+        const d = x.data;
+        const sum = el('div', 'hint', '共 ' + d.total + ' 項' + (d.cwd ? '（專案層看的是 ' + d.cwd + '）' : '') + '。' + ['codex', 'copilot', 'gemini'].map((p) => {
+          const s = d.summary[p];
+          return WORD[p] + '：驗證通過 ' + s.verified + '、轉了未驗 ' + s.converted + '、看板代行 ' + (s.proxy || 0) + '、降級 ' + s.degraded + '、轉不過去 ' + s.blocked;
+        }).join('；') + '。');
+        lbox.append(sum);
+        // smoke verification: one short conversation per provider, said plainly
+        const vrow = el('div', 'pathrow');
+        for (const p of ['codex', 'copilot', 'gemini']) {
+          const v = d.verify && d.verify[p];
+          const b = el('button', 'btn', '驗證 ' + WORD[p] + (v ? '（上次 ' + new Date(v.at).toLocaleString('zh-TW', { hour12: false }) + '）' : ''));
+          b.type = 'button';
+          b.title = '種測試 skill／agent／deny hook／MCP／注入，開臨時對話逐項驗，會花一小段 ' + WORD[p] + ' 額度（幾千 token）';
+          b.addEventListener('click', async () => {
+            b.disabled = true; say('驗證 ' + WORD[p] + ' 中：種測試資產、同步、開臨時對話逐項驗，會花一小段額度');
+            const r = await api('/api/assets/verify', { provider: p }).catch(() => ({ ok: false, data: {} }));
+            b.disabled = false;
+            if (!r.ok) return say((r.data && r.data.error) || '驗證沒跑完', true);
+            const checks = r.data.result.checks || {};
+            const failed = Object.values(checks).filter((c) => c.status !== 'pass');
+            say(failed.length ? WORD[p] + ' 驗證：' + failed.map((c) => c.label + ' 沒過').join('、') + '，詳情在清冊' : WORD[p] + ' 驗證全過：skill、agent、deny hook、MCP、注入都真的觸發了', !!failed.length);
+            drawLedger();
+          });
+          vrow.append(b);
+        }
+        lbox.append(vrow);
+        lbox.append(el('div', 'hint', '驗證會花一小段該家的額度（幾千 token），不按就不跑。驗的是轉換機制（測試資產真的觸發），不是逐項實跑你的每一項。'));
+        // Model mapping (phase 4): Claude tiers to each provider's model,
+        // editable here; capability and cost are not equivalent, an empty
+        // box pins nothing, an unknown Claude model is never pinned.
+        if (d.modelMap && d.modelMap.effective) {
+          const mh = el('h3', '', '模型對映'); mh.style.marginTop = '16px'; lbox.append(mh);
+          lbox.append(el('div', 'hint', 'settings／agent／command／hook 裡的 Claude 型號，轉過去用下面對映的模型（能力與費用不等價）。格子清空＝不釘、用那家的預設；認不得的 Claude 型號一律不釘。改完按「儲存對映」，下次同步生效。'));
+          const inputs = {};
+          for (const tier of d.modelMap.tiers || ['opus', 'sonnet', 'haiku', 'fable']) {
+            const row = el('div', 'pathrow');
+            const lab = el('span', '', tier + ' →'); lab.style.alignSelf = 'center'; row.append(lab);
+            inputs[tier] = {};
+            for (const p of ['codex', 'copilot', 'gemini']) {
+              const inp = el('input'); inp.type = 'text'; inp.autocomplete = 'off'; inp.spellcheck = false;
+              inp.value = (d.modelMap.effective[p] || {})[tier] || '';
+              inp.placeholder = WORD[p] + ' 預設';
+              inp.setAttribute('aria-label', tier + ' 對映到 ' + WORD[p] + ' 的模型（清空＝不釘）');
+              inp.title = WORD[p];
+              inputs[tier][p] = inp; row.append(inp);
+            }
+            lbox.append(row);
+          }
+          const srow = el('div', 'pathrow');
+          const sb = el('button', 'btn', '儲存對映'); sb.type = 'button';
+          sb.addEventListener('click', async () => {
+            const overrides = {};
+            for (const p of ['codex', 'copilot', 'gemini']) {
+              overrides[p] = {};
+              for (const tier of Object.keys(inputs)) {
+                const v = inputs[tier][p].value.trim();
+                if (v !== ((d.modelMap.defaults[p] || {})[tier] || '')) overrides[p][tier] = v;
+              }
+              if (!Object.keys(overrides[p]).length) delete overrides[p];
+            }
+            sb.disabled = true;
+            const x = await api('/api/config', { modelMap: overrides }).catch(() => ({ ok: false, data: {} }));
+            sb.disabled = false;
+            if (!x.ok) return say((x.data && x.data.error) || '對映存不進去', true);
+            features.prefs = Object.assign({}, prefs(), { modelMap: overrides });
+            say('模型對映已儲存：下次用 Codex／Copilot／Gemini 開對話同步時生效');
+            drawLedger();
+          });
+          srow.append(sb); lbox.append(srow);
+        }
+        for (const kind of Object.keys(KIND)) {
+          const rows = (d.rows || []).filter((r) => r.kind === kind);
+          if (!rows.length) continue;
+          const det = el('details', 'acct-more');
+          const red = rows.filter((r) => ['codex', 'copilot', 'gemini'].some((p) => r.providers[p].status === 'blocked')).length;
+          const yellow = rows.filter((r) => ['codex', 'copilot', 'gemini'].some((p) => r.providers[p].status === 'degraded')).length;
+          det.append(el('summary', '', KIND[kind] + '（' + rows.length + ' 項' + (red ? '，' + red + ' 項有轉不過去' : '') + (yellow ? '，' + yellow + ' 項有降級' : '') + '）'));
+          let built = false;
+          det.addEventListener('toggle', () => {
+            if (!det.open || built) return; built = true;
+            for (const r of rows) {
+            const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+            const head = el('div', 'ar-x', r.name + '（' + r.scope + '）');
+            t.append(head);
+            if (r.direction) t.append(el('div', 'hint', r.direction));
+            if (r.providers.claude && r.origin !== 'claude') {
+              const st = r.providers.claude;
+              const line = el('div', 'hint');
+              const dot = el('span', '', '● '); dot.style.color = DOT[st.status]; dot.setAttribute('aria-hidden', 'true');
+              line.append(dot, 'Claude ' + STAT[st.status]
+                + (st.reasons.length ? '：' + st.reasons.join('；') : '')
+                + (st.notes.length ? '（' + st.notes.join('；') + '）' : ''));
+              t.append(line);
+            }
+            for (const p of ['codex', 'copilot', 'gemini']) {
+              const st = r.providers[p];
+              const line = el('div', 'hint');
+              const dot = el('span', '', '● '); dot.style.color = DOT[st.status]; dot.setAttribute('aria-hidden', 'true');
+              line.append(dot, WORD[p] + ' ' + STAT[st.status]
+                + (st.verifiedAt ? '（' + new Date(st.verifiedAt).toLocaleString('zh-TW', { hour12: false }) + (st.cliVersion ? '，' + st.cliVersion : '') + '）' : '')
+                + (st.reasons.length ? '：' + st.reasons.join('；') : '')
+                + (st.notes.length ? '（' + st.notes.join('；') + '）' : ''));
+              t.append(line);
+            }
+            t.append(el('div', 'hint', r.source));
+            row.append(t); det.append(row);
+            }
+          });
+          lbox.append(det);
+        }
+      };
+      drawLedger();
+    }
   }
   {
     const h2 = el('h2', '', '小模型判斷'); h2.style.marginTop = '40px'; pane.append(h2);
@@ -12863,7 +13005,18 @@ function node(it) {
     for (const p of it.answers) { const row = el('div', 'ar'), ans = String(p.answer || ''), skip = SKIPPED_WORDS.has(ans) || !ans.trim(); row.append(el('span', 'aq2', p.question), skip ? el('span', 'skip-ans', '已跳過，沒有回答') : el('b', '', p.answer)); a.append(row); }   // (a question skipped: the same label as on the form)
     return a;
   }
-  if (it.role === 'error') { const c = el('div', 'card err'); c.append(el('div', 'q', '出錯了'), el('div', '', it.text)); return c; }
+  if (it.role === 'error') {
+    const c = el('div', 'card err'); c.append(el('div', 'q', '出錯了'));
+    const body = el('div', '');
+    const at = String(it.text || '').indexOf('資產轉換清冊');
+    if (at >= 0) {
+      body.append(String(it.text).slice(0, at));
+      const b = el('button', 'btn', '資產轉換清冊'); b.type = 'button';
+      b.addEventListener('click', async () => { await drawSettings(); const h = document.getElementById('setAssets'); if (h) h.scrollIntoView({ block: 'start' }); });
+      body.append(b, String(it.text).slice(at + '資產轉換清冊'.length));
+    } else body.append(String(it.text || ''));
+    c.append(body); return c;
+  }
   if (it.role === 'denied') return deniedCard(it);
   if (it.role === 'peer') return peerNode(it);
   // (on a folded 交代給子代理 line: said on the line itself, seen without opening it)
@@ -16387,6 +16540,13 @@ function queueDropped(list, id, targetId, after) {
   out.splice(out.findIndex((i) => i.id === targetId) + (after ? 1 : 0), 0, item);
   return out;
 }
+// Red/yellow asset counts for the provider being switched/relayed to, said
+// before confirming (2026-12-18): from the server's cached ledger summary.
+function assetWarn(provider) {
+  const s = typeof sideQuotaData !== 'undefined' && sideQuotaData && sideQuotaData.assetSummary && sideQuotaData.assetSummary[provider];
+  if (!s || (!s.blocked && !s.degraded)) return '';
+  return '資產清冊：' + (s.blocked ? s.blocked + ' 項轉不過去' : '') + (s.blocked && s.degraded ? '、' : '') + (s.degraded ? s.degraded + ' 項降級' : '') + '（設定 →「帳號」的資產轉換清冊）。';
+}
 function relayAskText(due) {
   const cross = due.to.provider !== due.from.provider;
   const exhausted = !!due.from.exhausted;
@@ -16395,7 +16555,7 @@ function relayAskText(due) {
   const toQ = due.to.fullest ? '它的' + due.to.fullest.label + '額度已用 ' + due.to.fullest.pct + '%。' : due.to.status ? '它' + due.to.status + '。' : '';
   return {
     title: exhausted ? '「' + due.from.name + '」額度用完了，要接力到「' + due.to.name + '」嗎？' : '目前帳號快用完，要接力到「' + due.to.name + '」嗎？',
-    msg: (exhausted ? '' : '「' + due.from.name + '」' + due.from.label + '額度已用 ' + due.from.pct + '%。') + toQ
+    msg: (exhausted ? '' : '「' + due.from.name + '」' + due.from.label + '額度已用 ' + due.from.pct + '%。') + toQ + assetWarn(due.to.provider)
       + (cross ? '確認後先交接活著的對話：寫交接摘要、開接續對話，原對話保留並標記已交接。'
                : due.from.provider === 'claude' ? '確認後先壓縮活著的對話再切，比較便宜。'
                : '對話直接接著用，不用交接。'),
@@ -16439,7 +16599,7 @@ function acctPop(line, queue, swap) {
     const blocked = !item.current && (!item.enabled || (item.provider !== 'claude' && !item.usable) || (item.provider === 'claude' && !item.signedIn));
     const w = item.who && item.who.loggedIn && !(item.provider === 'claude' && !item.signedIn) ? whoText(item.who) : '';   /* cannot be picked: the reason, not the email */
     const sub = item.current ? ['目前', w].filter(Boolean).join(' · ')
-      : [item.next ? '下一個' : '', !item.enabled ? '已停用' : '', w || item.status].filter(Boolean).join(' · ');
+      : [item.next ? '下一個' : '', !item.enabled ? '已停用' : '', w || item.status, item.provider !== 'claude' ? assetWarn(item.provider).replace(/。$/, '') : ''].filter(Boolean).join(' · ');
     const r = el(item.current ? 'div' : 'button', 'ap-row' + (item.current ? ' cur' : ''));
     if (!item.current) r.type = 'button';
     const mark = el('span', 'ap-mark', item.current ? '✓' : ''); mark.setAttribute('aria-hidden', 'true');

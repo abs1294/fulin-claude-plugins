@@ -46,9 +46,10 @@ test('normalize: session, message, tool start+complete joined, result, unknown k
   assert.deepStrictEqual(Copilot.normalize({ type: 'assistant.message', data: { content: '', toolRequests: [{ name: 'bash' }] } }, pending), []);
   assert.deepStrictEqual(Copilot.normalize({ type: 'tool.execution_start', data: { toolCallId: 't1', toolName: 'bash', arguments: { command: 'ls' } } }, pending), []);
   const tool = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 't1', success: true, result: { content: 'a.txt' } } }, pending);
-  assert.deepStrictEqual(tool, [{ type: 'tool', useId: 't1', tool: 'Bash', text: 'ls', detail: 'a.txt' }]);
+  assert.deepStrictEqual(tool, [{ type: 'tool', useId: 't1', tool: 'Bash', rawTool: 'bash', toolInput: { command: 'ls' }, toolFailed: false, text: 'ls', detail: 'a.txt' }]);
   const edit = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 't2', toolName: 'edit', success: false, result: { content: 'denied' } } }, pending);
   assert.strictEqual(edit[0].tool, 'Edit');
+  assert.strictEqual(edit[0].toolFailed, true, 'failed tool marked for PostToolUseFailure proxy');
   // usage absent is unknown (null), never zero-filled as if measured
   const done = Copilot.normalize({ type: 'result', sessionId: 's-9', exitCode: 0, usage: {} }, pending);
   assert.deepStrictEqual([done[0].isError, done[0].credits, done[0].premiumRequests, done[0].sessionId], [false, null, null, 's-9']);
@@ -96,7 +97,8 @@ test('syncSkills: personal + plugin skills land in ~/.agents/skills (Copilot rea
   mk(path.join(home, '.claude', 'skills', 'mine', 'SKILL.md'), '---\nname: mine\n---\nrun ${CLAUDE_PLUGIN_ROOT}/x.sh');
   mk(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'hand-written, keep me');
   const r = Copilot.syncSkills(home);
-  assert.deepStrictEqual(r.skipped, ['mine']);
+  assert.deepStrictEqual(r.skipped, ['mine（目的地已有手寫或 command 轉成的同名 skill，不覆寫）'],
+    'kept, with the reason said (phase 4)');
   assert.strictEqual(fs.readFileSync(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'utf8'), 'hand-written, keep me');
 });
 

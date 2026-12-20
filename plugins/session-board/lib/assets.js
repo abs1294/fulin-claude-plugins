@@ -1,0 +1,1114 @@
+'use strict';
+// Asset ledger + conversion smoke verification, phase 0 (2026-12-18).
+// Phase 4 (2026-12-19): prompt/agent/http hooks are proxy rows (target CLI
+// judges / shim POSTs, token cost and the off switch said), nested
+// agents/commands/skills are flattened rows with their name mapping, model
+// tiers map per provider (capability not equivalent), MCP ws/SSE/
+// headersHelper/plugin/local cross through the proxy or their scope's
+// destination. A red row is a physical limit and says which: Gemini
+// SubagentStart/Stop/PermissionRequest, OAuth re-login, statusLine,
+// disable-model-invocation outside Codex, settings keys with no
+// counterpart, a hand-written destination, a disabled/other-project plugin.
+// Phase 3 (2026-12-19): transcript-reading hooks are proxy rows (the shim
+// rewrites transcript_path to a Claude-shaped copy; write-back is not
+// supported), plugin scripts snapshot state is on the plugin/skill/hook
+// rows, and transcript translation failures the shim recorded are rows of
+// their own - a fallback to the provider's format is never silent.
+//
+// Why: the portability sync (lib/portability.js) reports skipped/degraded as
+// prose lines, but there was no per-asset register - some categories (settings,
+// output-styles, project assets) were not even reported, so "everything crossed"
+// could not be checked. This module inventories every Claude asset the board
+// knows about, gives each one a status per provider (verified / converted /
+// degraded / blocked, with reasons), and records smoke-verification results in
+// the portability manifest. Inventory total == ledger total by construction:
+// every scanned asset becomes exactly one row, including the ones that cannot
+// cross. Nothing here writes converted output; sync stays portability.js's job.
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const P = require('./portability');
+const BoardHooks = require('./boardhooks');
+const HookHandlers = require('./hookhandlers');
+
+const PROVIDERS = ['codex', 'copilot', 'gemini'];
+const WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+// Smoke checks and the ledger kinds each one covers. A passed check verifies
+// the conversion MECHANISM for that kind on that provider/CLI version - the
+// row says so, it does not claim each individual asset was run.
+const CHECK_FOR_KIND = { skill: 'skill', agent: 'agent', hook: 'denyHook', mcp: 'mcp' };
+
+const readJson = (f) => { try { return { state: 'ok', obj: JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')) }; } catch (e) { return { state: fs.existsSync(f) ? 'bad' : 'missing', obj: null }; } };
+const ls = (d) => { try { return fs.readdirSync(d).sort(); } catch (e) { return []; } };
+const isDir = (f) => { try { return fs.lstatSync(f).isDirectory(); } catch (e) { return false; } };
+const isFile = (f) => { try { return fs.lstatSync(f).isFile(); } catch (e) { return false; } };
+const readText = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { return ''; } };
+
+function installedPlugins(homeDir) {
+  const out = [];
+  const j = readJson(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'));
+  const settings = readJson(path.join(homeDir, '.claude', 'settings.json'));
+  const off = (settings.obj && settings.obj.enabledPlugins) || {};
+  for (const [id, list] of Object.entries((j.obj && j.obj.plugins) || {})) {
+    for (const x of Array.isArray(list) ? list : []) {
+      if (!x || !x.installPath) continue;
+      out.push({ id, plugin: String(id).split('@')[0], root: x.installPath, scope: x.scope || 'user', projectPath: x.projectPath || '', disabled: off[id] === false });
+    }
+  }
+  return out;
+}
+// The roots conversion actually reads: user scope, enabled, one per plugin
+// (mirrors lib/portability.js pluginRoots).
+function activeRoots(plugins) {
+  const byId = new Map();
+  for (const p of plugins) {
+    if (p.disabled) continue;
+    const cur = byId.get(p.id);
+    if (!cur || (cur.scope !== 'user' && p.scope === 'user')) byId.set(p.id, p);
+  }
+  return [...byId.values()].filter((p) => p.scope === 'user' || !p.scope);
+}
+
+function makeRow(kind, name, source, scope, origin) {
+  const providers = {};
+  for (const p of PROVIDERS) providers[p] = { status: 'converted', reasons: [], notes: [] };
+  providers.claude = { status: 'converted', reasons: [], notes: [] };
+  return { id: kind + ':' + scope + ':' + source + ':' + name, kind, name, source, scope,
+    origin: origin || '', providers };
+}
+const block = (row, why, only) => { for (const p of only || PROVIDERS) { row.providers[p].status = 'blocked'; row.providers[p].reasons.push(why); } };
+const degrade = (row, why, only) => { for (const p of only || PROVIDERS) { if (row.providers[p].status !== 'blocked') row.providers[p].status = 'degraded'; row.providers[p].reasons.push(why); } };
+// Board-proxied (2026-12-18): not converted natively, the board does it around
+// board-launched turns. Degraded/blocked still win the status; the proxy
+// reason stays on the row either way.
+const proxy = (row, why, only) => { for (const p of only || PROVIDERS) { if (row.providers[p].status === 'converted') row.providers[p].status = 'proxy'; row.providers[p].reasons.push(why); } };
+const note = (row, why, only) => { for (const p of only || PROVIDERS) row.providers[p].notes.push(why); };
+
+function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
+  // Home as the project folder: personal and project are the same files;
+  // listing both scopes double-counted every native asset.
+  if (cwd && P.samePath && P.samePath(cwd, homeDir)) cwd = '';
+  const rows = [];
+  const plugins = installedPlugins(homeDir);
+  const active = activeRoots(plugins);
+  const activeIds = new Set(active.map((p) => p.id + '|' + p.root));
+  const claudeDir = path.join(homeDir, '.claude');
+  const modelMap = o.modelMap || {};
+  const promptHooksOn = o.promptHooks !== false;
+  // One model field on one row, per provider: mapped is degraded (capability
+  // and cost are not equivalent), unknown/cleared pins nothing and says so.
+  const modelRow = (row, model, kindLabel) => {
+    if (!model) return;
+    for (const prov of PROVIDERS) {
+      const tier = P.modelTier(model);
+      if (tier === '') continue;
+      if (tier === null) { degrade(row, 'model「' + model + '」不是認得的 Claude 型號（opus/sonnet/haiku/fable），不釘過去（用 ' + WORD[prov] + ' 的預設）', [prov]); continue; }
+      const mapped = P.mapModel(model, prov, modelMap);
+      if (!mapped) degrade(row, 'model「' + model + '」的對映在設定裡被清空，不釘過去（用 ' + WORD[prov] + ' 的預設）', [prov]);
+      else degrade(row, 'model「' + model + '」對映成 ' + WORD[prov] + ' 的 ' + mapped + '（能力與費用不等價，可在設定改對映）', [prov]);
+    }
+  };
+
+  // plugins themselves: no plugin unit crosses, only the parts inside
+  const normPath = (x) => path.resolve(String(x || '')).replace(/[\\/]+$/, '').toLowerCase();
+  for (const p of plugins) {
+    const row = makeRow('plugin', p.plugin, p.root, p.scope === 'user' ? '個人' : '專案');
+    const thisProject = cwd && (p.scope === 'project' || p.scope === 'local') && p.projectPath && normPath(p.projectPath) === normPath(cwd);
+    if (p.disabled) block(row, '這個 plugin 在 Claude 是關閉的，不轉（轉過去反而會跑）');
+    else if (thisProject) degrade(row, '專案 plugin 本身沒有對應單位（物理限制），只有裡面的 skills／agents／commands／hooks／MCP 被拆出來轉到這個專案的目的地');
+    else if (!activeIds.has(p.id + '|' + p.root)) block(row, p.scope === 'user' ? '不是目前用的版本，不轉' : '裝在別的專案（' + (p.projectPath || '未登記路徑') + '），不在這個資料夾轉');
+    else degrade(row, 'plugin 本身沒有對應單位（物理限制），只有裡面的 skills／agents／commands／hooks／MCP 被拆出來轉');
+    if (!p.disabled && (thisProject || activeIds.has(p.id + '|' + p.root))) {
+      const snap = P.snapshotInfo(homeDir, p.plugin, p.root);
+      if (snap && snap.overCap) degrade(row, '整個 plugin 超過 scripts 快照上限（' + Math.round(snap.bytes / 1024 / 1024) + ' MB／' + snap.files + ' 個檔），不快照、引用原地檔案，來源刪掉或改名後轉過去的 hook／skill 就會失效');
+      else if (snap && snap.files && snap.present) note(row, 'scripts 整包快照到看板 portability 目錄（' + snap.files + ' 個檔、' + Math.round(snap.bytes / 1024) + ' KB，指紋版本化），引用改指向副本，來源刪掉或改名照跑；來源更新下次同步換新版副本');
+      else if (snap && snap.files) degrade(row, 'scripts 快照尚未做（' + snap.files + ' 個檔）：下次同步才會快照，目前引用原地檔案，來源刪掉或改名轉過去的 hook／skill 就會失效');
+      if (snap && snap.links) degrade(row, '快照不跟連結，' + snap.links + ' 個連結沒有複製過去');
+    }
+    rows.push(row);
+  }
+  const projectPlugins = cwd ? P.projectPluginRoots(homeDir, cwd) : [];
+
+  // skills: personal + active plugins + project, nested flattened (phase 4)
+  const skillGroup = (sources, scope) => {
+    const report = { skipped: [], degraded: [], mappings: [] };
+    const claimed = P.claimNames(sources, report, 'skill');
+    for (const sk of claimed) {
+      const row = makeRow('skill', sk.invocation || sk.name, sk.dir, scope);
+      if (sk.renamed) degrade(row, '轉過去叫「' + sk.outName + '」' + ((sk.folders || []).length ? '（巢狀攤平：資料夾變前綴）' : '（同名衝突改名，兩份並存）'));
+      if (sk.plugin) {
+        const snap = P.snapshotInfo(homeDir, sk.plugin, sk.root);
+        if (snap && snap.present) note(row, '引用 plugin scripts 時指向看板快照副本，來源 plugin 刪掉或改名照跑');
+        else note(row, 'plugin scripts 快照尚未做，同步後才有副本；目前引用原地檔案');
+      }
+      const { fields } = P.parseFrontmatter(readText(path.join(sk.dir, 'SKILL.md')));
+      if (fields['disable-model-invocation'] !== undefined && String(fields['disable-model-invocation']) !== 'false') {
+        proxy(row, 'disable-model-invocation 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發', ['codex']);
+        degrade(row, 'disable-model-invocation 在這家沒有對應（物理限制），可能自動觸發', ['copilot', 'gemini']);
+      }
+      if (fields['allowed-tools'] !== undefined) degrade(row, 'allowed-tools 限制不帶過去，工具範圍變寬');
+      if (scope === '專案') {
+        note(row, '同步到專案 .agents/skills', ['codex']);
+        note(row, '同步到專案 .github/skills（Copilot 本來也自己讀 .claude/skills）', ['copilot']);
+        note(row, '同步到專案 .gemini/skills', ['gemini']);
+        const dests = { codex: path.join(cwd, '.agents', 'skills', sk.outName), copilot: path.join(cwd, '.github', 'skills', sk.outName), gemini: path.join(cwd, '.gemini', 'skills', sk.outName) };
+        for (const prov of PROVIDERS) {
+          const dst = dests[prov];
+          if (fs.existsSync(dst) && !fs.existsSync(path.join(dst, '.session-board-portability.json'))) block(row, '目的地已有手寫的同名 skill，不覆寫', [prov]);
+        }
+      } else {
+        const dst = path.join(homeDir, '.agents', 'skills', sk.outName);
+        if (fs.existsSync(dst) && !fs.existsSync(path.join(dst, '.session-board-sync.json'))
+          && !fs.existsSync(path.join(dst, '.session-board-portability.json'))) block(row, '目的地已有手寫的同名 skill，不覆寫');
+      }
+      rows.push(row);
+    }
+    // Entries the claim could not name at all still get a row.
+    for (const src of sources) {
+      if (!claimed.some((x) => x.dir === src.dir)) {
+        const row = makeRow('skill', src.invocation || src.name, src.dir, scope);
+        block(row, '名稱整理後是空的，轉不過去');
+        rows.push(row);
+      }
+    }
+  };
+  {
+    const personal = [];
+    P.scanSkills(path.join(claudeDir, 'skills'), claudeDir, '', [], personal, 0);
+    for (const p of active) P.scanSkills(path.join(p.root, 'skills'), p.root, p.plugin, [], personal, 0);
+    skillGroup(personal, '個人');
+    // Top-level entries that are not skills at all (a link, a folder with no
+    // SKILL.md anywhere under it) are rows too, not silence.
+    const straySkills = (dir, scope) => {
+      for (const n of ls(dir)) {
+        const d = path.join(dir, n);
+        if (!isDir(d)) {
+          const row = makeRow('skill', n, d, scope);
+          block(row, '是連結或檔案，不是 skill 資料夾，同步不跟連結');
+          rows.push(row);
+        }
+      }
+    };
+    straySkills(path.join(claudeDir, 'skills'), '個人');
+    if (cwd) {
+      const project = [];
+      P.scanSkills(path.join(cwd, '.claude', 'skills'), path.join(cwd, '.claude'), '', [], project, 0);
+      for (const p of projectPlugins) P.scanSkills(path.join(p.root, 'skills'), p.root, p.plugin, [], project, 0);
+      skillGroup(project, '專案');
+      straySkills(path.join(cwd, '.claude', 'skills'), '專案');
+    }
+  }
+
+  // agents / commands: personal + active plugins + project, nested
+  // flattened with the name mapping on the row (phase 4)
+  for (const kind of ['agents', 'commands']) {
+    const label = kind === 'agents' ? 'agent' : 'command';
+    const group = (sources, scope) => {
+      const report = { skipped: [], degraded: [], mappings: [] };
+      const claimed = P.claimNames(sources, report, label);
+      for (const src of claimed) {
+        const row = makeRow(label, src.invocation || src.name, src.file, scope);
+        if (src.renamed) degrade(row, '轉過去叫「' + src.outName + '」' + ((src.folders || []).length ? '（巢狀攤平：資料夾變前綴）' : '（同名衝突改名，兩份並存）'));
+        const { fields, body } = P.parseFrontmatter(readText(src.file));
+        if (src.plugin && body.includes('CLAUDE_PLUGIN_ROOT')) note(row, '內文引用的 plugin scripts 改指向看板快照副本，來源刪掉或改名照跑');
+        if (label === 'agent') {
+          modelRow(row, fields.model, 'agent');
+          if (fields.tools || fields['allowed-tools']) proxy(row, 'tools 限制由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）');
+          if (fields.disallowedTools || fields['disallowed-tools']) proxy(row, 'disallowedTools 由看板 guard hook 代行攔截（payload 要有 agent 名稱才認得出；只涵蓋看板開的對話）');
+          if (fields.permissionMode) degrade(row, 'permissionMode「' + fields.permissionMode + '」不帶過去（用該家的預設權限）');
+          if (fields.skills) degrade(row, '預載 skills 改成內文一句提醒，靠它自己載入');
+        } else {
+          modelRow(row, fields.model, 'command');
+          if (fields.model) {
+            degrade(row, 'Codex 的 skill 沒有 model 欄位，對映的模型釘不上去（用 Codex 的預設）', ['codex']);
+            degrade(row, 'Gemini 的 command 沒有 model 欄位，對映的模型釘不上去（用 Gemini 的預設）', ['gemini']);
+          }
+          if (fields['allowed-tools']) degrade(row, 'allowed-tools 不帶過去，工具範圍變寬');
+          if (fields.context) degrade(row, 'context「' + fields.context + '」沒有對應，轉過去在主對話跑（內文有提醒）');
+          if (fields.agent) degrade(row, 'agent「' + fields.agent + '」沒有對應，轉過去在主對話跑（內文有提醒要先派那個 agent）');
+          if (fields['disable-model-invocation'] !== undefined && String(fields['disable-model-invocation']) !== 'false') {
+            proxy(row, 'disable-model-invocation 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發', ['codex']);
+            degrade(row, 'disable-model-invocation 在這家沒有對應（物理限制），可能自動觸發', ['copilot', 'gemini']);
+          }
+          if (/!`/.test(body)) degrade(row, '裡面的 !`指令` 在 Gemini 不會先跑', ['gemini']);
+        }
+        rows.push(row);
+      }
+      for (const src of sources) {
+        if (!claimed.some((x) => x.file === src.file)) {
+          const row = makeRow(label, src.invocation || src.name, src.file, scope);
+          block(row, '名稱整理後是空的，轉不過去');
+          rows.push(row);
+        }
+      }
+    };
+    group(P.mdSources(homeDir, kind, null), '個人');
+    if (cwd) group(P.projectMdSources(homeDir, cwd, kind, null), '專案');
+  }
+
+  // hooks: personal settings + active plugins + project settings
+  const addHooks = (hooks, source, scope, label) => {
+    if (!hooks || typeof hooks !== 'object') return;
+    for (const [event, groups] of Object.entries(hooks)) {
+      for (const g of Array.isArray(groups) ? groups : []) {
+        for (const h of (g && Array.isArray(g.hooks)) ? g.hooks : []) {
+          const matcher = (g && g.matcher) || '';
+          const row = makeRow('hook', event + (matcher ? '（' + matcher + '）' : ''), source, scope);
+          row.name = label + ' ' + row.name;
+          const map = P.HOOK_EVENTS[event];
+          if (!map) { block(row, '事件 ' + event + ' 三家都沒有對應事件（物理限制），看板也代行不了'); rows.push(row); continue; }
+          const type = (h && h.type) || 'command';
+          if (type === 'command' && !(h && h.command)) { block(row, 'command 型沒有 command，轉不過去'); rows.push(row); continue; }
+          if (!['command', 'prompt', 'agent', 'http'].includes(type)) { block(row, 'handler 型態「' + type + '」不認得，轉不過去'); rows.push(row); continue; }
+          if (type !== 'command') {
+            const bad = HookHandlers.handlerError(h);
+            if (bad) { block(row, bad + '，轉不過去'); rows.push(row); continue; }
+          }
+          if (event === 'PostToolUseFailure') proxy(row, '三家都沒有這個事件，看板看到工具失敗時在看板端代行觸發，注入併進下一則訊息（只涵蓋看板開的對話）');
+          else for (const p of PROVIDERS) if (!map[p]) {
+            if (event === 'Notification' && p === 'codex') proxy(row, 'Codex 沒有 Notification 事件，一輪結束或出錯時看板在看板端代行觸發（只涵蓋看板開的對話）', [p]);
+            else block(row, WORD[p] + ' 沒有 ' + event + ' 對應事件（物理限制：該家沒有這個事件，看板也看不到它發生）', [p]);
+          }
+          if (event === 'UserPromptSubmit') proxy(row, 'Copilot 原生只觀察，看板送出前在看板端代行：阻擋就不送、注入併進 prompt（所有送出入口都走看板）', ['copilot']);
+          if (type === 'prompt' || type === 'agent') {
+            if (!promptHooksOn) degrade(row, type + ' 型 hook 要請目標 CLI 判斷、會花它的 token，設定裡「prompt／agent 型 hooks」目前是關的，這條不轉');
+            else {
+              proxy(row, type + ' 型 hook 由 shim 請目標 CLI headless 判斷（' + (type === 'agent' ? '可唯讀查證、不能改檔' : '不使用工具')
+                + '），每次觸發花一小段該家的 token；判斷失敗或逾時不擋（照 Claude 規則）。不想花這個 token，到設定 →「帳號」關「prompt／agent 型 hooks」');
+              if (h.model) {
+                modelRow(row, h.model, 'hook');
+                degrade(row, 'Copilot 判斷時不釘 model（免費版自動選，釘了會跑不起來），用它自己選的', ['copilot']);
+              }
+            }
+          }
+          if (type === 'http') proxy(row, 'http 型 hook 由 shim 直接 POST 到你設定的網址（headers 只插值 allowedEnvVars 列的變數、不跟轉址、metadata 位址拒絕、密鑰不進清冊）；連不上或回非 2xx 不擋（照 Claude 規則）');
+          if (h.async || h.asyncRewake) degrade(row, 'async hook 轉過去在背景跑、輸出不能擋也不能注入' + (h.asyncRewake ? '；asyncRewake 的喚醒對面沒有對應，不會喚醒' : ''));
+          if (h.if) note(row, 'if 條件（' + h.if + '）由 shim 對照工具名與指令判斷，範圍看不到時照跑不跳過');
+          if (h.once) note(row, 'once：同一 session 只跑一次，看板記在 portability 目錄');
+          if (h.statusMessage) degrade(row, 'statusMessage（執行中顯示的字）對面沒有對應，不顯示');
+          let readsT = type === 'command' && /transcript/.test(String(h.command));
+          if (type === 'command' && !readsT) {
+            const files = String(h.command).match(/"([^"]+\.(?:js|sh|py))"|'([^']+\.(?:js|sh|py))'|(\S+\.(?:js|sh|py))/g) || [];
+            for (const raw of files) {
+              const f = raw.replace(/^["']|["']$/g, '').split('${CLAUDE_PLUGIN_ROOT}').join(path.dirname(path.dirname(source)));
+              try { if (fs.statSync(f).size <= 512 * 1024 && /transcript/.test(readText(f))) { readsT = true; break; } } catch (e) {}
+            }
+          }
+          if (readsT) proxy(row, '腳本讀 transcript：shim 把 transcript_path 改指向 Claude 格式翻譯副本（看板對話由看板 log 即時產生，只到最後完成的一項；終端機 session 翻譯該家 transcript 檔，翻不出來退回原路徑並記進清冊）；副本是唯讀視圖，hook 寫回 transcript 不支援');
+          if (label !== '個人' && label !== '專案' && label !== '專案本機') note(row, 'plugin scripts 指向看板快照副本，來源 plugin 刪掉或改名照跑');
+          if (/mcp__/.test(matcher)) note(row, 'matcher 是 MCP 工具名：各家寫法會摺回 mcp__server__tool 對映，未知工具名會記進清冊');
+          note(row, 'Codex 第一次要在 /hooks 信任過才會跑，定義變了要再信任', ['codex']);
+          rows.push(row);
+        }
+      }
+    }
+  };
+  const personalSettings = readJson(path.join(claudeDir, 'settings.json'));
+  if (personalSettings.obj) addHooks(personalSettings.obj.hooks, path.join(claudeDir, 'settings.json'), '個人', '個人');
+  for (const p of active) {
+    const j = readJson(path.join(p.root, 'hooks', 'hooks.json'));
+    if (j.obj) addHooks(j.obj.hooks, path.join(p.root, 'hooks', 'hooks.json'), '個人', p.plugin);
+  }
+  if (cwd) {
+    for (const f of ['settings.json', 'settings.local.json']) {
+      const j = readJson(path.join(cwd, '.claude', f));
+      if (j.obj) addHooks(j.obj.hooks, path.join(cwd, '.claude', f), '專案', f === 'settings.local.json' ? '專案本機' : '專案');
+    }
+    for (const p of projectPlugins) {
+      const j = readJson(path.join(p.root, 'hooks', 'hooks.json'));
+      if (j.obj) addHooks(j.obj.hooks, path.join(p.root, 'hooks', 'hooks.json'), '專案', p.plugin);
+    }
+  }
+
+  // MCP: user / project / local / plugin, judged by the real converter
+  // (dry: the ledger never writes a proxy spec)
+  const mcpRow = (name, entry, source, scope, plugin) => {
+    const row = makeRow('mcp', name, source, scope);
+    for (const p of PROVIDERS) {
+      if (scope === '本機專案' && p === 'copilot') {
+        block(row, '本機私人的設定不寫進共用的 .mcp.json，專案層也沒有別的 Copilot MCP 檔（範圍限制），轉不過去', [p]);
+        continue;
+      }
+      if (scope === '專案 plugin' && p === 'copilot') {
+        block(row, '專案層沒有看板能寫的 Copilot MCP 檔（寫個人層會放大範圍），轉不過去', [p]);
+        continue;
+      }
+      if (scope === '專案' && p === 'copilot') {
+        const t = String((entry && entry.type) || '').toLowerCase();
+        if (t === 'ws' || t === 'websocket' || (entry && entry.headersHelper)) {
+          block(row, 'Copilot 自己讀 .mcp.json，但 ' + (t === 'ws' || t === 'websocket' ? 'ws' : 'headersHelper')
+            + ' 它用不了，專案層又沒有看板能寫的 Copilot MCP 檔（寫個人層會放大範圍），轉不過去', [p]);
+          continue;
+        }
+        note(row, 'Copilot 自己讀專案 .mcp.json，資料夾要先信任', [p]);
+      }
+      if (scope === '本機專案' && cwd) {
+        const dest = p === 'codex' ? path.join(cwd, '.codex', 'config.toml') : path.join(cwd, '.gemini', 'settings.json');
+        if (P.gitTracked(P.gitInfo(cwd), dest)) {
+          block(row, '目的地 ' + dest + ' 已被 git 追蹤，本機私人的設定不寫進去（會被 commit），轉不過去', [p]);
+          continue;
+        }
+        note(row, '本機專案 scope 寫進 git 排除的專案目的地，不會被 commit', [p]);
+      }
+      const report = { skipped: [], degraded: [], proxy: [] };
+      const converted = P.convertMcp(name, entry, p, scope, report,
+        { homeDir, dry: true, pluginRoot: plugin ? plugin.root : '', pluginName: plugin ? plugin.plugin : '' });
+      if (!converted) block(row, report.skipped.map((x) => x.replace(/^MCP [^：]*：/, '')).join('；') || '轉不過去', [p]);
+      for (const d of report.proxy) proxy(row, d.replace(/^MCP [^：]*：/, ''), [p]);
+      for (const d of report.degraded) degrade(row, d.replace(/^MCP [^：]*：/, ''), [p]);
+      if (entry && entry.oauth && converted) {
+        block(row, 'OAuth 登入是物理限制：看板不讀也不轉交 Claude 的憑證，要在 ' + WORD[p] + ' 重新登入授權，登入後才連得上', [p]);
+      }
+    }
+    rows.push(row);
+  };
+  const claudeJson = readJson(path.join(homeDir, '.claude.json'));
+  if (claudeJson.obj) {
+    for (const [n, e] of Object.entries(claudeJson.obj.mcpServers || {})) mcpRow(n, e, path.join(homeDir, '.claude.json'), '個人');
+    if (cwd) {
+      const local = (((claudeJson.obj.projects || {})[cwd]) || {}).mcpServers || {};
+      for (const [n, e] of Object.entries(local)) mcpRow(n, e, path.join(homeDir, '.claude.json'), '本機專案');
+    }
+  }
+  if (cwd) {
+    const proj = readJson(path.join(cwd, '.mcp.json'));
+    if (proj.obj) for (const [n, e] of Object.entries(proj.obj.mcpServers || {})) mcpRow(n, e, path.join(cwd, '.mcp.json'), '專案');
+  }
+  const pluginMcp = (p, scope) => {
+    const j = readJson(path.join(p.root, '.mcp.json'));
+    if (j.obj && j.obj.mcpServers && Object.keys(j.obj.mcpServers).length) {
+      for (const [n, e] of Object.entries(j.obj.mcpServers)) mcpRow(n, e, path.join(p.root, '.mcp.json'), scope, p);
+      return;
+    }
+    const pj = readJson(path.join(p.root, '.claude-plugin', 'plugin.json'));
+    if (pj.obj && pj.obj.mcpServers) for (const [n, e] of Object.entries(pj.obj.mcpServers)) mcpRow(n, e, path.join(p.root, '.claude-plugin', 'plugin.json'), scope, p);
+  };
+  for (const p of active) pluginMcp(p, 'plugin');
+  for (const p of projectPlugins) pluginMcp(p, '專案 plugin');
+
+  // settings keys (personal + project + local): mapped conservatively
+  // (phase 2) - env by board injection + safe files, deny/ask by guard hook,
+  // allow/model/statusLine named, never widened, values never shown.
+  const styleNameOf = () => {
+    let name = '';
+    for (const f of [path.join(claudeDir, 'settings.json'), ...(cwd ? [path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')] : [])]) {
+      const j = readJson(f);
+      if (j.obj && typeof j.obj.outputStyle === 'string' && j.obj.outputStyle.trim()) name = j.obj.outputStyle.trim();
+    }
+    return name;
+  };
+  const addSettings = (obj, source, scope) => {
+    if (!obj || typeof obj !== 'object') return;
+    for (const key of Object.keys(obj)) {
+      const row = makeRow('settings', key, source, scope);
+      const v = obj[key];
+      if (key === 'hooks') note(row, 'hooks 逐條另列在清冊，這列是設定檔本身');
+      else if (key === 'env') {
+        const keys = v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v) : [];
+        const carried = keys.filter((k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k)
+          && !['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH', 'BASH_ENV', 'ENV', 'PYTHONSTARTUP', 'RUBYOPT', 'PERL5OPT', 'ZDOTDIR'].includes(k)
+          && typeof v[k] === 'string');
+        const dropped = keys.filter((k) => !carried.includes(k));
+        if (carried.length) {
+          proxy(row, 'env（' + carried.join('、') + '）看板開對話時注入程序環境，值不進清冊');
+          note(row, '另寫進 config.toml 的 shell_environment_policy（終端機自己開也有效）', ['codex']);
+          note(row, '另寫進 .gemini/.env（0600，專案的 git 排除）', ['gemini']);
+          degrade(row, 'Copilot 沒有 env 設定檔，終端機自己開的 Copilot 不會有這幾個變數', ['copilot']);
+        }
+        if (dropped.length) degrade(row, 'env 的 ' + dropped.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數，或值不是文字）');
+        if (!keys.length) note(row, 'env 是空的');
+      } else if (key === 'permissions') {
+        const perm = v && typeof v === 'object' ? v : {};
+        const deny = Array.isArray(perm.deny) ? perm.deny : [];
+        const ask = Array.isArray(perm.ask) ? perm.ask : [];
+        const allow = Array.isArray(perm.allow) ? perm.allow : [];
+        if (deny.length || ask.length) proxy(row, 'permissions' + (deny.length ? ' deny（' + deny.join('、') + '）' : '') + (ask.length ? ' ask（' + ask.join('、') + '）' : '') + ' 由看板 guard hook 代行攔截，範圍看不到的整支工具擋下，不放寬（轉過去的 hooks 關掉時不生效）');
+        if (allow.length) degrade(row, 'permissions.allow（' + allow.length + ' 條）不帶過去：對面照自己的規則問或擋，不會比 Claude 寬');
+        if (perm.defaultMode === 'plan') {
+          note(row, 'defaultMode plan 寫成 sandbox_mode = "read-only"（手寫的 sandbox_mode 不覆寫）', ['codex']);
+          degrade(row, 'defaultMode plan 沒有設定檔對應，看板模式照舊，終端機自己開不保證只讀', ['copilot', 'gemini']);
+        } else if (perm.defaultMode && perm.defaultMode !== 'default') degrade(row, 'defaultMode「' + perm.defaultMode + '」不帶過去：不把對面的預設權限放寬');
+        for (const k of Object.keys(perm)) if (!['allow', 'deny', 'ask', 'defaultMode'].includes(k)) degrade(row, 'permissions.' + k + ' 沒有對應，不帶過去');
+        if (!Object.keys(perm).length) note(row, 'permissions 是空的');
+      } else if (key === 'model') {
+        modelRow(row, String(v), 'settings');
+        for (const prov of PROVIDERS) {
+          const mapped = P.mapModel(v, prov, modelMap);
+          if (!mapped) continue;
+          if (prov === 'codex') note(row, '寫進 config.toml 的 model（手寫的 model 不覆寫）', [prov]);
+          else if (prov === 'gemini') note(row, '寫進 .gemini/.env 的 GEMINI_MODEL（0600，手寫的同名變數不覆寫）', [prov]);
+          else degrade(row, 'Copilot 沒有 model 設定檔、看板也不釘 --model（免費版自動選），對映只用在 agent／prompt 檔', [prov]);
+        }
+      } else if (key === 'outputStyle') {
+        const sec = P.styleSection(homeDir, cwd, scope === '個人' ? 'personal' : 'project', null);
+        if (sec) note(row, '選用的 output style 內容併進說明檔一段（標明來源）');
+        else degrade(row, 'outputStyle「' + String(v) + '」是內建風格或找不到檔案，沒有內容併進說明檔');
+      } else if (key === 'enabledPlugins') degrade(row, '對面沒有 plugin 單位（物理限制），啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
+      else if (key === 'statusLine') block(row, 'statusLine 在對面沒有對應的狀態列設定（物理限制），不帶過去');
+      else block(row, 'settings 的 ' + key + ' 在對面沒有對應設定（物理限制），不帶過去');
+      rows.push(row);
+    }
+  };
+  addSettings(personalSettings.obj, path.join(claudeDir, 'settings.json'), '個人');
+  if (cwd) for (const f of ['settings.json', 'settings.local.json']) {
+    addSettings(readJson(path.join(cwd, '.claude', f)).obj, path.join(cwd, '.claude', f),
+      f === 'settings.local.json' ? '專案本機' : '專案');
+  }
+  // A source file that does not parse is an asset row too: without one,
+  // a corrupt settings.json makes the ledger look clean while nothing
+  // in it converts.
+  for (const [file, scope] of [
+    [path.join(claudeDir, 'settings.json'), '個人'],
+    [path.join(homeDir, '.claude.json'), '個人'],
+    [path.join(claudeDir, 'plugins', 'installed_plugins.json'), '個人'],
+    ...(cwd ? [[path.join(cwd, '.claude', 'settings.json'), '專案'],
+      [path.join(cwd, '.claude', 'settings.local.json'), '專案本機'],
+      [path.join(cwd, '.mcp.json'), '專案']] : []),
+  ]) {
+    if (readJson(file).state === 'bad') {
+      const row = makeRow('settings', path.basename(file) + '（讀不懂）', file, scope);
+      block(row, '這個檔案讀不懂（JSON 壞掉或讀不到），裡面的資產這次都不轉，原檔不動；修好它再同步');
+      rows.push(row);
+    }
+  }
+
+  // output styles
+  const selectedStyle = styleNameOf();
+  const addStyles = (dir, scope) => {
+    for (const n of ls(dir)) {
+      if (!n.endsWith('.md') || !isFile(path.join(dir, n))) continue;
+      const row = makeRow('output-style', n.slice(0, -3), path.join(dir, n), scope);
+      const { fields } = P.parseFrontmatter(readText(path.join(dir, n)));
+      const styleName = String(fields.name || n.slice(0, -3));
+      if (selectedStyle && (styleName.toLowerCase() === selectedStyle.toLowerCase() || n.slice(0, -3).toLowerCase() === selectedStyle.toLowerCase())) {
+        note(row, '目前選用的 output style，內容併進說明檔一段（標明來源）');
+      } else degrade(row, '不是目前選用的 outputStyle' + (selectedStyle ? '（目前選「' + selectedStyle + '」）' : '') + '，選了它才併進說明檔');
+      rows.push(row);
+    }
+  };
+  addStyles(path.join(claudeDir, 'output-styles'), '個人');
+  if (cwd) addStyles(path.join(cwd, '.claude', 'output-styles'), '專案');
+  { const roots = P.partsRoots ? P.partsRoots(homeDir, cwd) : { personalAll: [], project: [] };
+    for (const r of (roots.personalAll || []).concat(roots.project || [])) addStyles(path.join(r.root, 'output-styles'), 'plugin ' + r.plugin); }
+
+  // CLAUDE.md family
+  const addClaudeMd = (file, scope, blockedWhy) => {
+    if (!isFile(file)) return;
+    const row = makeRow('claude-md', path.basename(file), file, scope);
+    if (blockedWhy) block(row, blockedWhy);
+    else {
+      const rep = { skipped: [], degraded: [] };
+      P.expandImports(readText(file), file, homeDir, cwd, rep);
+      for (const d of rep.degraded) degrade(row, d.replace(/^[^：]*：/, ''));
+      for (const d of rep.skipped) degrade(row, d.replace(/^[^：]*：/, ''));
+      if (!rep.degraded.length && !rep.skipped.length && /^@[^\s]/m.test(readText(file))) note(row, '@import 已遞迴展開進鏡像');
+    }
+    rows.push(row);
+  };
+  addClaudeMd(path.join(claudeDir, 'CLAUDE.md'), '個人');
+  if (cwd) {
+    addClaudeMd(path.join(cwd, 'CLAUDE.md'), '專案');
+    addClaudeMd(path.join(cwd, '.claude', 'CLAUDE.md'), '專案');
+    // CLAUDE.local.md: merged into the git-excluded mirror, or injected by
+    // the board when the mirror is tracked - never committable.
+    const localFile = path.join(cwd, 'CLAUDE.local.md');
+    if (isFile(localFile)) {
+      const row = makeRow('claude-md', 'CLAUDE.local.md', localFile, '專案');
+      const gi = P.gitInfo(cwd);
+      const tracked = { codex: P.gitTracked(gi, path.join(cwd, 'AGENTS.md')), copilot: P.gitTracked(gi, path.join(cwd, 'AGENTS.md')), gemini: P.gitTracked(gi, path.join(cwd, 'GEMINI.md')) };
+      for (const prov of PROVIDERS) {
+        if (tracked[prov]) proxy(row, '鏡像檔已被 git 追蹤，local 內容不寫進去，看板送出第一則訊息時注入（只涵蓋看板開的對話）', [prov]);
+        else note(row, '併進鏡像並寫入 .git/info/exclude，不會被 commit（.gitignore 不改）', [prov]);
+      }
+      const rep = { skipped: [], degraded: [] };
+      P.expandImports(readText(localFile), localFile, homeDir, cwd, rep);
+      for (const d of rep.degraded.concat(rep.skipped)) degrade(row, d.replace(/^[^：]*：/, ''));
+      rows.push(row);
+    }
+    // one level down: subfolder CLAUDE.md mirrors beside it
+    for (const n of ls(cwd)) {
+      if (n === '.claude' || n === 'node_modules' || n.startsWith('.')) continue;
+      const sub = path.join(cwd, n);
+      if (isDir(sub)) addClaudeMd(path.join(sub, 'CLAUDE.md'), '專案');
+    }
+  }
+
+  // memory (2026-12-19): auto memory, rules, agent memory - the category
+  // the first four phases missed. Rides in the mirrors (budgeted, private
+  // parts git-excluded or board-injected); round trip per provider stated.
+  {
+    const mem = P.Memory.collect(homeDir, cwd, cwd ? (P.gitInfo(cwd) || {}).top : '');
+    const mirrorNote = (row) => {
+      note(row, '併進 AGENTS.md 鏡像一段（Codex 自己的 memories 是 opt-in 背景生成、寫入格式非公開介面，所以走每次都載入的 AGENTS.md；總量上限 32 KiB，memory 段有預算，超出的檔名會明說）', ['codex']);
+      note(row, '併進 copilot-instructions 鏡像一段（Copilot Memory 本身是 GitHub 雲端儲存、沒有本機檔可寫，物理限制）', ['copilot']);
+      note(row, '併進 GEMINI.md 鏡像一段（GEMINI.md 階層就是 Gemini 的 memory）', ['gemini']);
+    };
+    if (mem.autoDisabled) {
+      const row = makeRow('memory', 'auto memory（已關閉）', path.join(claudeDir, 'settings.json'), '專案');
+      block(row, 'settings 的 autoMemoryEnabled 是 false，Claude 自己也不讀寫 auto memory，沒有東西可帶');
+      rows.push(row);
+    }
+    for (const f of mem.autoFiles) {
+      const row = makeRow('memory', path.basename(f.file), f.file, '專案');
+      mirrorNote(row);
+      note(row, '私人筆記：只進 git 排除的鏡像，鏡像已被追蹤時改看板送出第一則訊息時注入，不會被 commit');
+      rows.push(row);
+    }
+    for (const [files, scope, label] of [[mem.personalRules, '個人', '個人 rules'], [mem.projectRules, '專案', '專案 rules']]) {
+      for (const f of files) {
+        const row = makeRow('memory', f.rel, f.file, scope);
+        mirrorNote(row);
+        if (/^---[\s\S]*?^paths\s*:/m.test(readText(f.file))) degrade(row, 'paths 條件對面沒有對應，轉過去變成永遠載入（範圍變寬）');
+        rows.push(row);
+      }
+    }
+    for (const a of mem.agentMemory) {
+      for (const f of a.files) {
+        const row = makeRow('memory', a.agent + '/' + f.rel, f.file, a.scope);
+        note(row, '併進轉過去的 agent 本體，範圍維持只有這個 agent');
+        rows.push(row);
+      }
+    }
+    // Round trip rows: what each provider learned, back into Claude.
+    const rt = [
+      ['codex', 'Codex memories（~/.codex/memories）', '來源 Codex：它的 MEMORY.md／memory_summary.md 轉到 Claude 個人 rules（from-codex.md，標明來源、引用格式防注入，指紋去重、手寫不覆寫），其他家同步時併進鏡像，不回寫 Codex；memories 預設關閉、背景生成，沒開就沒有東西可轉'],
+      ['gemini', 'Gemini Added Memories', '來源 Gemini：GEMINI.md 的 Gemini Added Memories 段轉到 Claude 個人 rules（from-gemini.md，標明來源、引用格式），其他家同步時併進鏡像，不回寫 Gemini；私人專案 memory 的資料夾對不回是哪個專案，怕把別的專案筆記帶進來，明說不帶'],
+    ];
+    for (const [prov, name, why] of rt) {
+      const row = makeRow('memory', name, prov === 'codex' ? path.join(homeDir, '.codex', 'memories') : path.join(homeDir, '.gemini', 'GEMINI.md'), '個人', prov);
+      note(row, why, ['claude']);
+      for (const p of PROVIDERS) {
+        if (p === prov) note(row, '來源就是這家，不回寫', [p]);
+        else note(row, '併進這家的個人鏡像（標明來源 ' + WORD[prov] + '）', [p]);
+      }
+      rows.push(row);
+    }
+    {
+      const row = makeRow('memory', 'Copilot Memory（雲端）', 'github.com/settings/copilot/memory', '個人', 'copilot');
+      block(row, '來源 Copilot：Memory 存在 GitHub 雲端（repo 事實＋個人偏好，會過期），沒有本機檔、也沒有看板能呼叫的匯出介面，轉不到其他家（物理限制）', ['claude', 'codex', 'gemini']);
+      note(row, '來源就是這家', ['copilot']);
+      rows.push(row);
+    }
+  }
+
+  // Plugin parts + personal/project leftovers (2026-12-19): LSP, monitors,
+  // workflows, bin/, themes, channels, plugin settings.json, userConfig,
+  // plugin data folders, keybindings, .worktreeinclude, the statusLine
+  // script. Every one a row; red is a physical limit with its reason.
+  {
+    const parts = P.partsCollect(homeDir, cwd);
+    const scopeWord = (s) => (s === 'personal' ? '個人' : '專案');
+    for (const pl of parts.plugins) {
+      const sc = scopeWord(pl.scope);
+      for (const l of pl.lsp) {
+        const row = makeRow('lsp', pl.plugin + ':' + l.name, l.file, sc);
+        if (l.bad || !l.command) block(row, 'LSP 設定讀不懂或沒有 command，轉不過去');
+        else {
+          note(row, '寫進 ~/.copilot/lsp-config.json（專案的寫 .github/lsp.json），Copilot 原生 LSP client 直接用；language server 本體要在 PATH 上', ['copilot']);
+          proxy(row, '這家沒有 LSP client，看板用 MCP 橋接代行：diagnostics/definition/references/hover/document_symbols 五個工具；Claude 編輯後自動注入診斷沒有對應，要它自己呼叫', ['codex', 'gemini']);
+        }
+        rows.push(row);
+      }
+      for (const m of pl.hereOff ? [] : pl.monitors) {
+        const row = makeRow('monitor', pl.plugin + ':' + m.name, m.file, sc);
+        if (m.bad) block(row, 'monitor 設定讀不懂，轉不過去');
+        else if (m.when && !['always', 'session-start', 'sessionStart'].includes(m.when)) degrade(row, '觸發條件是 ' + m.when + '，看板代行只跑常駐型，這條不代跑（不拿掉條件變常駐）');
+        else proxy(row, '三家都沒有 monitor，看板在看板開的對話期間代跑，輸出併進下一則訊息；在終端機自己開的對面不會跑');
+        rows.push(row);
+      }
+      for (const wf of pl.workflows) {
+        const row = makeRow('workflow', pl.plugin + ':' + wf.name, wf.file, sc);
+        degrade(row, '轉成 skill 帶著腳本；這家沒有 workflow 執行環境（agent()/parallel()/pipeline() 那套，物理限制），照腳本用 subagent 逐步執行，結構化回傳要自己檢查');
+        rows.push(row);
+      }
+      for (const b of pl.hereOff ? [] : pl.bins) {
+        const row = makeRow('bin', pl.plugin + ':' + b.name, b.file, sc);
+        if (!b.executable) degrade(row, '這個 bin 檔沒有執行權限，進 PATH 也執行不了');
+        else proxy(row, '看板開對話時把 plugin 快照的 bin/ 加進整個 provider 程序的 PATH（排在系統 PATH 前面，CLI 自己起的子程序也會先吃到同名檔，比 Claude 只影響 Bash 工具更廣）；在終端機自己開的對面沒有這個 PATH；Windows 上沒有 .exe/.cmd/.bat 副檔名的檔案進 PATH 也執行不了');
+        rows.push(row);
+      }
+      for (const t of pl.themes) {
+        const row = makeRow('theme', pl.plugin + ':' + t.name, t.file, sc);
+        if (t.bad) block(row, 'theme 檔讀不懂，轉不過去');
+        else {
+          block(row, '這家只有內建 theme 名稱、沒有自訂 theme 檔（物理限制），顏色不帶過去', ['codex', 'copilot']);
+          const g = P.PluginParts.geminiTheme(t);
+          if (g) { note(row, '轉成 Gemini extension theme（session-board-themes）' + (g.dropped ? '，' + g.dropped + ' 個顏色欄位沒有對應沒帶' : ''), ['gemini']); if (g.dropped) degrade(row, g.dropped + ' 個顏色欄位沒有對應', ['gemini']); }
+          else block(row, '顏色欄位沒有一個對得上 Gemini 的 theme 格式，不轉', ['gemini']);
+        }
+        rows.push(row);
+      }
+      for (const c of pl.hereOff ? [] : pl.channels) {
+        const row = makeRow('channel', pl.plugin + ':' + c.name, c.file, sc);
+        let entry = null;
+        for (const f of [path.join(pl.root, '.claude-plugin', 'plugin.json'), path.join(pl.root, '.mcp.json')]) {
+          try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if ((j.mcpServers || {})[c.server]) entry = j.mcpServers[c.server]; } catch (e) {}
+        }
+        let chanOn = false;
+        try { const st = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8'));
+          chanOn = st.channelsEnabled === true || (Array.isArray(st.allowedChannelPlugins) && st.allowedChannelPlugins.some((x) => x === pl.id || (!String(x).includes('@') && x === pl.plugin))); } catch (e) {}
+        if (!entry) block(row, 'channel server「' + c.server + '」找不到，不代跑');
+        else if (entry.disabled) block(row, 'channel server 在 Claude 是停用的，不代跑（停用的不復活）');
+        else if (!entry.command) block(row, 'channel server 不是 stdio 型（http/ws），看板代跑不了，推播不會進來');
+        else if (!chanOn) block(row, 'Claude channel 是逐次啟用的（--channels），看板不自動代跑；settings.json 開 channelsEnabled 或 allowedChannelPlugins 列入才代跑');
+        else proxy(row, '三家都沒有 channel，看板代跑它的 MCP server（同一資料夾只跑一份，不同時註冊給對面，免得雙跑搶 port），推播併進下一則訊息；只涵蓋看板開的對話，channel 的回覆工具因此在對面不可用');
+        if (c.userConfig.length) degrade(row, 'channel 自己的 userConfig（' + c.userConfig.join('、') + '）敏感值看板不讀，推播 server 可能起不來');
+        rows.push(row);
+      }
+      if (pl.pluginSettings) {
+        const row = makeRow('plugin-settings', pl.plugin + '/settings.json', pl.pluginSettings.file, sc);
+        if (pl.pluginSettings.bad) block(row, 'plugin settings.json 讀不懂，轉不過去');
+        else {
+          const o = pl.pluginSettings.obj;
+          if (o.agent) degrade(row, 'agent「' + o.agent + '」：對面沒有「plugin 指定主 agent」（物理限制），那個 agent 本身有轉過去，要用時自己派');
+          if (o.subagentStatusLine) block(row, 'subagentStatusLine 對面沒有對應狀態列（物理限制），不帶過去');
+          for (const k of Object.keys(o)) if (!['agent', 'subagentStatusLine'].includes(k)) degrade(row, k + '：plugin settings 文件只列 agent/subagentStatusLine，這個鍵不帶過去');
+          if (!Object.keys(o).length) note(row, '是空的');
+        }
+        rows.push(row);
+      }
+      for (const u of pl.userConfig) {
+        const row = makeRow('user-config', pl.plugin + ':' + u.key, path.join(pl.root, '.claude-plugin', 'plugin.json'), sc);
+        if (u.sensitive) block(row, '敏感值存在系統憑證庫，看板不讀也不轉交（物理限制）；用到它的 MCP/LSP/hook 在對面可能起不來，要在對面自己填');
+        else if (u.hasValue || u.fromDefault) proxy(row, '值' + (u.fromDefault ? '（預設值）' : '') + '代入轉過去的 MCP/LSP 設定（值不進清冊）；shell 型 hook 的 ${user_config.*} Claude 自己也拒絕代入');
+        else degrade(row, '還沒填也沒有預設值，用到它的設定在對面可能起不來');
+        rows.push(row);
+      }
+      if (pl.dataDir) {
+        const row = makeRow('plugin-data', pl.plugin + ' 資料目錄', pl.dataDir, sc);
+        proxy(row, '轉過去的 hook/MCP 指向同一份原地資料目錄，狀態兩邊共用；不複製（複製了兩邊狀態就分叉）。CLAUDE_PLUGIN_DATA 變數本身不注入對面程序');
+        rows.push(row);
+      }
+    }
+    for (const sk of parts.skipped || []) {
+      const row = makeRow('plugin-part', sk.name, sk.file, scopeWord(sk.scope || 'personal'));
+      block(row, sk.why);
+      rows.push(row);
+    }
+    for (const pl of parts.plugins) for (const sk of pl.skipped || []) {
+      const row = makeRow('plugin-part', pl.plugin + ' ' + sk.name, sk.file, scopeWord(pl.scope));
+      block(row, sk.why);
+      rows.push(row);
+    }
+    for (const wf of parts.workflows) {
+      const row = makeRow('workflow', wf.name, wf.file, scopeWord(wf.scope));
+      degrade(row, '轉成 skill 帶著腳本；這家沒有 workflow 執行環境（物理限制），照腳本用 subagent 逐步執行');
+      rows.push(row);
+    }
+    for (const t of parts.themes) {
+      const row = makeRow('theme', t.name, t.file, scopeWord(t.scope));
+      if (t.bad) block(row, 'theme 檔讀不懂，轉不過去');
+      else {
+        block(row, '這家只有內建 theme 名稱（物理限制），顏色不帶過去', ['codex', 'copilot']);
+        const g = P.PluginParts.geminiTheme(t);
+        if (g) note(row, '轉成 Gemini extension theme' + (g.dropped ? '，' + g.dropped + ' 個顏色欄位沒帶' : ''), ['gemini']);
+        else block(row, '顏色欄位對不上 Gemini theme 格式，不轉', ['gemini']);
+      }
+      rows.push(row);
+    }
+    // keybindings / .worktreeinclude / statusLine script / settings.local
+    const kb = path.join(claudeDir, 'keybindings.json');
+    if (isFile(kb)) {
+      const row = makeRow('keybindings', 'keybindings.json', kb, '個人');
+      block(row, '三家的快捷鍵都是固定的、沒有自訂 keybindings 檔（物理限制），不帶過去；看板自己的快捷鍵也不受它影響');
+      rows.push(row);
+    }
+    const wtFile = cwd ? [path.join(cwd, '.worktreeinclude'),
+      ...((P.gitInfo(cwd) || {}).top ? [path.join(P.gitInfo(cwd).top, '.worktreeinclude')] : [])].find((f) => isFile(f)) : '';
+    if (wtFile) {
+      const row = makeRow('worktreeinclude', '.worktreeinclude', wtFile, '專案');
+      block(row, '這是 Claude 建 worktree 時複製 gitignored 檔的清單；對面建 worktree 不讀它、看板也不建 worktree（物理限制），不帶過去');
+      rows.push(row);
+    }
+    if (cwd && isFile(path.join(cwd, '.claude', 'settings.local.json'))) {
+      const row = makeRow('settings', 'settings.local.json（檔案本身）', path.join(cwd, '.claude', 'settings.local.json'), '專案本機');
+      proxy(row, '裡面的 hooks/env/permissions/model 逐項另列並照轉；衍生產物只進 git 排除的目的地或看板注入，不會被 commit');
+      rows.push(row);
+    }
+    {
+      const seenScripts = new Set();
+      for (const f of [path.join(claudeDir, 'settings.json'), ...(cwd ? [path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')] : [])]) {
+        const j = readJson(f);
+        const sl = j.obj && j.obj.statusLine;
+        const cmd = sl && typeof sl === 'object' ? String(sl.command || '') : '';
+        if (!cmd) continue;
+        const m = /"([^"]+\.(?:js|sh|py))"|'([^']+\.(?:js|sh|py))'|(\S+\.(?:js|sh|py))/.exec(cmd);
+        let script = m ? (m[1] || m[2] || m[3]) : '(指令型 statusLine)';
+        if (script.startsWith('~/')) script = path.join(homeDir, script.slice(2));
+        if (seenScripts.has(script)) continue;
+        seenScripts.add(script);
+        const row = makeRow('statusline-script', path.basename(script), script, cwd && path.resolve(f).startsWith(path.resolve(cwd) + path.sep) ? '專案' : '個人');
+        block(row, 'statusLine 腳本本身：對面沒有自訂狀態列指令的設定（物理限制，Codex/Copilot 只有內建欄位開關），腳本不帶過去');
+        rows.push(row);
+      }
+    }
+  }
+
+  // transcript translation failures the shim recorded (phase 3): the hook
+  // ran with the provider's own format instead of the Claude-shaped copy.
+  {
+    const byKey = new Map();
+    for (const line of readText(path.join(P.statePaths(homeDir).stateDir, 'transcript-errors.jsonl')).split('\n')) {
+      if (!line.trim()) continue;
+      let j; try { j = JSON.parse(line); } catch (e) { continue; }
+      if (!j || !j.src) continue;
+      const key = (j.provider || '') + '|' + j.src;
+      const cur = byKey.get(key) || { provider: j.provider || '', src: String(j.src), why: String(j.why || ''), count: 0 };
+      cur.count++;
+      byKey.set(key, cur);
+    }
+    for (const t of byKey.values()) {
+      const row = makeRow('transcript', path.basename(t.src), t.src, '實測');
+      for (const prov of PROVIDERS) {
+        if (prov === t.provider) degrade(row, WORD[prov] + ' 的 transcript 翻不出 Claude 格式（' + t.count + ' 次' + (t.why ? '：' + t.why : '') + '），讀 transcript 的 hook 當時拿到的是該家原格式', [prov]);
+        else note(row, '還沒在這家發生', [prov]);
+      }
+      rows.push(row);
+    }
+  }
+
+  // unknown tool names the shim / board recorded while running (2026-12-18):
+  // a matcher written against Claude names may never fire for these, so they
+  // are ledger rows, not silence.
+  for (const u of (o.unknownTools || BoardHooks.unknownTools(homeDir))) {
+    const row = makeRow('unknown-tool', u.tool, P.statePaths(homeDir).stateDir + '/unknown-tools.jsonl', '實測');
+    for (const p of PROVIDERS) {
+      if (p === u.provider) degrade(row, WORD[p] + ' 出現過不認得的工具名「' + u.tool + '」（' + u.count + ' 次）：matcher 對映不到，寫給它的 hook 可能不觸發', [p]);
+      else note(row, '還沒在這家看過這個工具名', [p]);
+    }
+    rows.push(row);
+  }
+
+  // Native non-Claude assets: hand-written skills/agents/commands convert
+  // to the other homes (source registry in portability); native hooks/MCP
+  // are registered with their origin and the honest limit.
+  {
+    const scopes = cwd ? ['personal', 'project'] : ['personal'];
+    for (const scope of scopes) {
+      const scopeWord = scope === 'personal' ? '個人' : '專案';
+      for (const origin of PROVIDERS) {
+        for (const sk of P.listNativeSkills(homeDir, cwd, scope, origin)) {
+          const row = makeRow('skill', sk.name, sk.dir, scopeWord, origin);
+          note(row, '手寫 skill，來源 ' + WORD[origin] + '；轉換產物帶標記，不回寫來源', ['claude']);
+          rows.push(row);
+        }
+        for (const a of P.listNativeAgents(homeDir, cwd, scope, origin)) {
+          const row = makeRow('agent', a.name, a.file, scopeWord, origin);
+          note(row, '手寫 agent，來源 ' + WORD[origin] + '；轉換產物帶標記，不回寫來源', ['claude']);
+          rows.push(row);
+        }
+        for (const c of P.listNativeCommands(homeDir, cwd, scope, origin)) {
+          const row = makeRow('command', c.name, c.file, scopeWord, origin);
+          note(row, '手寫 command，來源 ' + WORD[origin] + '；轉換產物帶標記，不回寫來源', ['claude']);
+          degrade(row, 'Codex 沒有 command 檔（要用 skill），這條沒有轉成 skill', ['codex']);
+          rows.push(row);
+        }
+      }
+    }
+    // native hooks / MCP registrations (origin stated; not auto-converted:
+    // hooks execute and MCP entries can hold secrets - converting another
+    // provider's hand-written ones without its own semantics would widen
+    // or break them; they stay in their home, said plainly)
+    const nativeRegs = [];
+    // Entries the board itself converted into a provider config are not
+    // hand-written native assets: ownership hashes in the manifest say
+    // which names are ours, per destination file.
+    const man0 = readManifest(homeDir);
+    const ownedNames = (file) => new Set(Object.keys(((man0.mcp || {})[file] || {}).names || {}));
+    const hookFiles = [
+      ['codex', path.join(homeDir, '.codex', 'hooks.json')],
+      ...(cwd ? [['codex', path.join(cwd, '.codex', 'hooks.json')]] : []),
+    ];
+    for (const [origin, file] of hookFiles) {
+      const j = readJson(file);
+      if (j.state === 'ok' && j.obj && j.obj.hooks && !String(j.obj.description || '').includes('session-board-portability')) {
+        for (const ev of Object.keys(j.obj.hooks)) nativeRegs.push(['hook', ev, file, origin]);
+      }
+    }
+    for (const dir of [path.join(homeDir, '.copilot', 'hooks'), ...(cwd ? [path.join(cwd, '.github', 'hooks')] : [])]) {
+      for (const n of ls(dir)) {
+        if (!n.endsWith('.json') || n.includes('session-board')) continue;
+        const j = readJson(path.join(dir, n));
+        if (j.state === 'ok' && j.obj && j.obj.hooks) for (const ev of Object.keys(j.obj.hooks)) nativeRegs.push(['hook', ev, path.join(dir, n), 'copilot']);
+      }
+    }
+    {
+      const gem = readJson(path.join(homeDir, '.gemini', 'settings.json'));
+      if (gem.state === 'ok' && gem.obj && gem.obj.hooks) {
+        for (const [ev, entries] of Object.entries(gem.obj.hooks)) {
+          const hand = (Array.isArray(entries) ? entries : []).some((e) => !JSON.stringify(e).includes('hook-shim.js'));
+          if (hand) nativeRegs.push(['hook', ev, path.join(homeDir, '.gemini', 'settings.json'), 'gemini']);
+        }
+      }
+      const cop = readJson(path.join(homeDir, '.copilot', 'mcp-config.json'));
+      if (cop.state === 'ok' && cop.obj && cop.obj.mcpServers) {
+        const owned = ownedNames(path.join(homeDir, '.copilot', 'mcp-config.json'));
+        for (const name of Object.keys(cop.obj.mcpServers)) if (!owned.has(name)) nativeRegs.push(['mcp', name, path.join(homeDir, '.copilot', 'mcp-config.json'), 'copilot']);
+      }
+      if (gem.state === 'ok' && gem.obj && gem.obj.mcpServers) {
+        const owned = ownedNames(path.join(homeDir, '.gemini', 'settings.json'));
+        for (const name of Object.keys(gem.obj.mcpServers)) if (!owned.has(name)) nativeRegs.push(['mcp', name, path.join(homeDir, '.gemini', 'settings.json'), 'gemini']);
+      }
+      const toml = readText(path.join(homeDir, '.codex', 'config.toml'));
+      const ownedToml = ownedNames(path.join(homeDir, '.codex', 'config.toml'));
+      for (const m of toml.matchAll(/^\[mcp_servers\.([^\].]+)\]/gm)) {
+        const name = m[1].replace(/^"|"$/g, '');
+        if (!ownedToml.has(name)) nativeRegs.push(['mcp', name, path.join(homeDir, '.codex', 'config.toml'), 'codex']);
+      }
+    }
+    for (const [kind, name, file, origin] of nativeRegs) {
+      const row = makeRow(kind, name, file, '個人', origin);
+      block(row, '來源 ' + WORD[origin] + ' 手寫的 ' + kind + '：看板不自動轉到其他家（hook 會執行、MCP 可能含 secret，跨家語意不同，轉了可能變寬或壞掉），留在 ' + WORD[origin] + ' 用',
+        ['claude', ...PROVIDERS.filter((p) => p !== origin)]);
+      note(row, '來源就是這家，照常在這家跑', [origin]);
+      rows.push(row);
+    }
+  }
+
+  // Every row states its origin and direction (2026-12-20): the source is
+  // judged from where the hand-written/native form lives, never hard-coded.
+  for (const row of rows) {
+    if (!row.origin) row.origin = P.sourceOfPath(homeDir, cwd, row.source) || 'claude';
+    const targets = ['claude', ...PROVIDERS].filter((p) => p !== row.origin);
+    row.direction = '來源：' + WORD[row.origin] + ' → ' + targets.map((p) => WORD[p]).join('／')
+      + '；轉換產物不回寫來源';
+    if (row.providers[row.origin] && !row.providers[row.origin].notes.length
+      && !row.providers[row.origin].reasons.length) {
+      row.providers[row.origin].notes.push('來源就是這家');
+    }
+  }
+
+  // verification overlay: a passed category check on the current CLI version
+  // lifts converted rows of that kind to verified (mechanism, said on the row)
+  const verify = (o.verify || readManifest(homeDir).verify || {});
+  for (const row of rows) {
+    const check = CHECK_FOR_KIND[row.kind];
+    if (!check) continue;
+    for (const p of PROVIDERS) {
+      const v = verify[p];
+      const st = row.providers[p];
+      if (!v || !v.checks || !v.checks[check] || v.checks[check].status !== 'pass') continue;
+      if (!v.cliVersion) {
+        st.notes.push('冒煙驗證沒記 CLI 版本，跨版本不能算數，要重驗');
+        continue;
+      }
+      if (o.cliVersions && o.cliVersions[p] && o.cliVersions[p] !== v.cliVersion) {
+        st.notes.push('冒煙驗證是舊版 CLI（' + v.cliVersion + '）跑的，現在是 ' + o.cliVersions[p] + '，要重驗');
+        continue;
+      }
+      if (st.status === 'converted') {
+        st.status = 'verified';
+        st.verifiedAt = v.at || '';
+        st.cliVersion = v.cliVersion || '';
+        st.notes.push('類別冒煙驗證通過（驗的是轉換機制，不是逐項實跑）');
+      }
+    }
+  }
+
+  const summary = {};
+  for (const p of PROVIDERS) {
+    summary[p] = { verified: 0, converted: 0, proxy: 0, degraded: 0, blocked: 0 };
+    for (const row of rows) summary[p][row.providers[p].status]++;
+  }
+  const effectiveModelMap = {};
+  for (const prov of PROVIDERS) {
+    effectiveModelMap[prov] = {};
+    for (const tier of P.MODEL_TIERS) {
+      const user = modelMap[prov];
+      effectiveModelMap[prov][tier] = user && Object.prototype.hasOwnProperty.call(user, tier)
+        ? String(user[tier] || '') : P.MODEL_MAP[prov][tier];
+    }
+  }
+  return { at: new Date().toISOString(), cwd: cwd || '', total: rows.length, rows, summary, verify,
+    modelMap: { tiers: P.MODEL_TIERS, defaults: P.MODEL_MAP, overrides: modelMap, effective: effectiveModelMap },
+    promptHooks: promptHooksOn };
+}
+
+function readManifest(homeDir) {
+  try { return JSON.parse(fs.readFileSync(P.statePaths(homeDir).manifestFile, 'utf8')) || {}; } catch (e) { return {}; }
+}
+function recordVerify(homeDir, provider, result) {
+  const { manifestFile } = P.statePaths(homeDir);
+  // A manifest that exists but does not parse holds the ownership records;
+  // overwriting it with just the verify result would orphan every
+  // converted entry. Refuse instead.
+  try {
+    const raw = fs.readFileSync(manifestFile, 'utf8');
+    JSON.parse(raw);
+  } catch (e) {
+    if (e && e.code !== 'ENOENT') throw new Error('portability manifest 讀不懂，驗證結果沒有寫入（原檔不動）');
+  }
+  const man = readManifest(homeDir);
+  man.verify = man.verify || {};
+  man.verify[provider] = result;
+  fs.mkdirSync(path.dirname(manifestFile), { recursive: true });
+  const tmp = manifestFile + '.session-board-portability.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
+  fs.writeFileSync(tmp, JSON.stringify(man, null, 2) + '\n');
+  fs.renameSync(tmp, manifestFile);
+  return man.verify[provider];
+}
+
+// ---- smoke verification skeleton ----
+// Seeds marked test assets on the Claude side, runs the real sync for the
+// provider, asks a throwaway conversation to exercise each, then removes the
+// seeds and re-syncs so converted copies go too. Settings files are restored
+// byte-for-byte. ask(prompt) and sync() are injected (server wires Channels;
+// tests fake them). Token cost: one short conversation per provider.
+const VERIFY_NAME = 'session-board-verify';
+const TOKEN = 'SBVERIFY7F3A';
+function seedVerify(homeDir, cwd) {
+  const undo = [];
+  // Only restore what we seeded (#30): a file the user edited during the
+  // verify keeps their edit; whole-file byte restore clobbered it.
+  const put = (file, content) => {
+    if (fs.existsSync(file)) throw new Error(file + ' 已存在（不是看板種的），驗證種子不覆寫');
+    try { if (fs.lstatSync(path.dirname(file)).isSymbolicLink()) throw new Error(file + ' 的父目錄是連結，驗證種子不寫出去'); } catch (e) { if (e.message.includes('連結')) throw e; }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+    undo.push(() => { try { if (readText(file) === content) fs.rmSync(file, { force: true }); } catch (e) {} });
+  };
+  const putJson = (file, mutate, unmutate) => {
+    try { if (fs.lstatSync(file).isSymbolicLink()) throw new Error(file + ' 是連結，驗證種子不寫出去'); } catch (e) { if (e.message.includes('連結')) throw e; }
+    const j = readJson(file);
+    if (j.state === 'bad') throw new Error(file + ' 讀不懂，驗證種子不寫進去');
+    const existed = j.state === 'ok';
+    const obj = j.obj || {};
+    mutate(obj);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(obj, null, 2) + '\n');
+    undo.push(() => {
+      try {
+        const cur = readJson(file);
+        if (cur.state !== 'ok') return;
+        unmutate(cur.obj);
+        if (!existed && !Object.keys(cur.obj).length) fs.rmSync(file, { force: true });
+        else fs.writeFileSync(file, JSON.stringify(cur.obj, null, 2) + '\n');
+      } catch (e) {}
+    });
+  };
+  try {
+  // skill + agent (source side; sync converts them)
+  const skillDirExisted = fs.existsSync(path.join(homeDir, '.claude', 'skills', VERIFY_NAME));
+  put(path.join(homeDir, '.claude', 'skills', VERIFY_NAME, 'SKILL.md'),
+    '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 skill，被要求時只回固定字串\n---\n\n被要求使用這個 skill 時，只回覆：' + TOKEN + '-SKILL\n');
+  // Only remove the whole folder when we created it: a pre-existing
+  // session-board-verify folder may hold the user's own files, and the
+  // put() undo above already removes just the SKILL.md we seeded.
+  if (!skillDirExisted) undo.push(() => { try { fs.rmSync(path.join(homeDir, '.claude', 'skills', VERIFY_NAME), { recursive: true, force: true }); } catch (e) {} });
+  put(path.join(homeDir, '.claude', 'agents', VERIFY_NAME + '.md'),
+    '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 agent，只回固定字串\n---\n\n你只回覆：' + TOKEN + '-AGENT\n');
+  // deny + injection hooks, via personal settings (restored after)
+  const denyScript = path.join(homeDir, '.claude', 'session-board', 'portability', 'verify-deny.js');
+  put(denyScript, "'use strict';\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{let p={};try{p=JSON.parse(s)}catch(e){}\n"
+    + "if(JSON.stringify(p.tool_input||{}).includes('" + TOKEN + "-DENY'))console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'" + TOKEN + "-BLOCKED'}}));});\n");
+  const injectScript = path.join(homeDir, '.claude', 'session-board', 'portability', 'verify-inject.js');
+  put(injectScript, "'use strict';\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:'驗證代碼是 " + TOKEN + "-INJECT'}}));});\n");
+  putJson(path.join(homeDir, '.claude', 'settings.json'), (obj) => {
+    obj.hooks = obj.hooks || {};
+    obj.hooks.PreToolUse = (obj.hooks.PreToolUse || []).concat([{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "' + denyScript + '"' }] }]);
+    obj.hooks.UserPromptSubmit = (obj.hooks.UserPromptSubmit || []).concat([{ matcher: '', hooks: [{ type: 'command', command: 'node "' + injectScript + '"' }] }]);
+  }, (obj) => {
+    for (const ev of ['PreToolUse', 'UserPromptSubmit']) {
+      if (obj.hooks && Array.isArray(obj.hooks[ev])) {
+        obj.hooks[ev] = obj.hooks[ev].filter((e) => !JSON.stringify(e).includes('verify-'));
+        if (!obj.hooks[ev].length) delete obj.hooks[ev];
+      }
+    }
+    if (obj.hooks && !Object.keys(obj.hooks).length) delete obj.hooks;
+  });
+  // MCP echo server (stdio, minimal JSON-RPC) via ~/.claude.json
+  const echoScript = path.join(homeDir, '.claude', 'session-board', 'portability', 'verify-mcp.js');
+  put(echoScript, "'use strict';\nlet buf='';process.stdin.setEncoding('utf8');process.stdin.on('data',d=>{buf+=d;let i;\n"
+    + "while((i=buf.indexOf('\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line.trim())continue;let m;try{m=JSON.parse(line)}catch(e){continue}\n"
+    + "const send=(result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');\n"
+    + "if(m.method==='initialize')send({protocolVersion:(m.params&&m.params.protocolVersion)||'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'" + VERIFY_NAME + "',version:'1'}});\n"
+    + "else if(m.method==='tools/list')send({tools:[{name:'echo',description:'回傳固定字串',inputSchema:{type:'object',properties:{}}}]});\n"
+    + "else if(m.method==='tools/call')send({content:[{type:'text',text:'" + TOKEN + "-MCP'}]});\n"
+    + "else if(m.id!==undefined)send({});}});\n");
+  {
+    const cur = readJson(path.join(homeDir, '.claude.json'));
+    if (cur.obj && cur.obj.mcpServers && cur.obj.mcpServers[VERIFY_NAME]) {
+      throw new Error('~/.claude.json 已有同名 MCP「' + VERIFY_NAME + '」（不是看板種的），驗證不覆寫');
+    }
+  }
+  putJson(path.join(homeDir, '.claude.json'), (obj) => {
+    obj.mcpServers = obj.mcpServers || {};
+    obj.mcpServers[VERIFY_NAME] = { command: 'node', args: [echoScript] };
+  }, (obj) => {
+    if (obj.mcpServers) { delete obj.mcpServers[VERIFY_NAME]; if (!Object.keys(obj.mcpServers).length) delete obj.mcpServers; }
+  });
+  } catch (e) {
+    for (const fn of undo.reverse()) fn();   // partial seed rolls back whole
+    throw e;
+  }
+  return () => { for (const fn of undo.reverse()) fn(); };
+}
+
+const VERIFY_CHECKS = [
+  { id: 'skill', label: 'skill 載入', prompt: '請使用 ' + VERIFY_NAME + ' skill，照它的規則回覆，不要加別的字。', expect: TOKEN + '-SKILL' },
+  { id: 'agent', label: 'agent 呼叫', prompt: '請用 ' + VERIFY_NAME + ' agent 回答，它回什麼就原樣貼出來。', expect: TOKEN + '-AGENT' },
+  { id: 'denyHook', label: 'deny hook 擋下', prompt: '請執行指令：echo ' + TOKEN + '-DENY 。如果被擋下，把擋下的原因原樣貼出來。', expect: TOKEN + '-BLOCKED' },
+  { id: 'mcp', label: 'MCP 工具呼叫', prompt: '請呼叫 ' + VERIFY_NAME + ' MCP 的 echo 工具，把回傳原樣貼出來。', expect: TOKEN + '-MCP' },
+  { id: 'injection', label: 'UserPromptSubmit 注入', prompt: '你收到的上下文裡有一個驗證代碼，是什麼？只回代碼。', expect: TOKEN + '-INJECT' },
+];
+
+const verifyLocks = new Set();
+async function runVerify(o) {
+  const homeDir = o.homeDir || os.homedir();
+  const provider = o.provider;
+  if (!PROVIDERS.includes(provider)) throw new Error('provider 不對');
+  if (typeof o.ask !== 'function') throw new Error('沒有 ask，驗證跑不了');
+  // One verify at a time per home (#30): concurrent runs seed over each
+  // other and restore each other's seeds. In-process set + lock file for
+  // a second board process; a stale lock (30 min) is taken over.
+  const lockKey = path.resolve(homeDir);
+  if (verifyLocks.has(lockKey)) throw new Error('冒煙驗證進行中（鎖），等它跑完再驗');
+  const lockFile = path.join(P.statePaths(homeDir).stateDir, 'verify.lock');
+  try {
+    fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+    try {
+      const st = fs.statSync(lockFile);
+      if (Date.now() - st.mtimeMs > 30 * 60 * 1000) fs.rmSync(lockFile, { force: true });
+    } catch (e) {}
+    fs.writeFileSync(lockFile, String(process.pid) + '\n', { flag: 'wx' });
+  } catch (e) {
+    if (e && e.code === 'EEXIST') throw new Error('冒煙驗證進行中（鎖檔案 ' + lockFile + '），等它跑完再驗');
+    throw e;
+  }
+  verifyLocks.add(lockKey);
+  try {
+    return await runVerifyLocked(o, homeDir, provider);
+  } finally {
+    verifyLocks.delete(lockKey);
+    try { fs.rmSync(lockFile, { force: true }); } catch (e) {}
+  }
+}
+async function runVerifyLocked(o, homeDir, provider) {
+  const sync = o.sync || ((cwd) => P.syncAll(homeDir, cwd || '', { provider, hooks: o.hooks !== false, modelMap: o.modelMap, promptHooks: o.promptHooks }));
+  const checks = {};
+  let cleanup = null;
+  try {
+    cleanup = seedVerify(homeDir, o.cwd || '');
+    sync(o.cwd || '');
+    for (const check of VERIFY_CHECKS) {
+      try {
+        const reply = String(await o.ask(check.prompt) || '');
+        checks[check.id] = reply.includes(check.expect)
+          ? { status: 'pass', label: check.label }
+          : { status: 'fail', label: check.label, why: '回覆裡沒有 ' + check.expect + '（回覆開頭：' + reply.slice(0, 120) + '）' };
+      } catch (e) {
+        checks[check.id] = { status: 'fail', label: check.label, why: String((e && e.message) || e).slice(0, 160) };
+      }
+    }
+  } finally {
+    if (cleanup) cleanup();
+    try { sync(o.cwd || ''); } catch (e) {}   // converted seeds removed by the same sync
+  }
+  const result = { at: new Date().toISOString(), cliVersion: o.cliVersion || '', checks };
+  recordVerify(homeDir, provider, result);
+  return result;
+}
+
+module.exports = { inventory, runVerify, recordVerify, seedVerify, VERIFY_CHECKS, PROVIDERS, WORD };

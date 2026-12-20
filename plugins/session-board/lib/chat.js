@@ -94,6 +94,8 @@ const Codex = require('./codex');   // the second provider (2026-12-11): one exe
 const Copilot = require('./copilot');   // the third provider (2026-12-11): the same one-run-per-turn shape, free plan first
 const Gemini = require('./gemini');   // the fourth provider (2026-12-18): the same shape, Code Assist / paid API key only
 const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.md converted for the others (2026-12-11)
+const BoardHooks = require('./boardhooks');   // events a provider cannot do itself, fired by the board (2026-12-18)
+const Transcript = require('./transcript');   // Claude-shaped transcript copy for hooks that read transcript_path (phase 3, 2026-12-19)
 // The providers that run one headless process per turn (no resident process, no Claude
 // transcript): every branch that treats them alike asks this, so a fourth one cannot fall
 // through a ternary into another provider's handling (2026-12-18).
@@ -113,8 +115,11 @@ function trimLog(log) {
     if (!x || typeof x.text !== 'string' || x.text.length <= LOG_MAX_ITEM_CHARS) return x;
     return Object.assign({}, x, { text: x.text.slice(0, LOG_MAX_ITEM_CHARS) + LOG_CUT, truncated: true });
   }).slice(-LOG_MAX_ITEMS);
-  let total = out.reduce((n, x) => n + String((x && x.text) || '').length, 0);
-  while (out.length > 20 && total > LOG_MAX_CHARS) total -= String((out.shift() || {}).text || '').length;
+  // detail (a tool call's result, phase 3) counts toward the total too, or
+  // 200 tool items would carry their results past the cap channels.json pays
+  const sizeOfItem = (x) => String((x && x.text) || '').length + String((x && x.detail) || '').length;
+  let total = out.reduce((n, x) => n + sizeOfItem(x), 0);
+  while (out.length > 20 && total > LOG_MAX_CHARS) total -= sizeOfItem(out.shift());
   return out;
 }
 
@@ -184,11 +189,18 @@ class Channels {
     // Both halves only ever report, never block.
     this.portabilityHooks = opts.portabilityHooks || (() => true);
     this.portabilityHooksSet = !!opts.portabilityHooks;   // server.js fills it in for an injected Channels too
+    // Prompt/agent hooks and the model mapping (phase 4, 2026-12-19): asked
+    // at sync/proxy time like the switch above; defaults on / built-in map.
+    this.portabilityPromptHooks = opts.portabilityPromptHooks || (() => true);
+    this.portabilityPromptHooksSet = !!opts.portabilityPromptHooks;
+    this.portabilityModelMap = opts.portabilityModelMap || (() => ({}));
+    this.portabilityModelMapSet = !!opts.portabilityModelMap;
     // Switching the setting off removes the generated hook configs at once
     // (server.js calls this; lib/portability.js removeGeneratedHooks).
     this.disablePortabilityHooks = () => Portability.removeGeneratedHooks(this.homeDir);
     const syncFor = (provider) => (cwd) => Portability.syncAll(this.homeDir, cwd || '',
-      { provider, hooks: this.portabilityHooks() !== false });
+      { provider, hooks: this.portabilityHooks() !== false,
+        promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} });
     this.codexSync = opts.codexSync || syncFor('codex');
     // Copilot conversations (provider: 'copilot', 2026-12-11): the same, plus who is told when a
     // turn ends on the quota running out - the board turns that into the relay reminder, since
@@ -199,6 +211,7 @@ class Channels {
     // death is an error event too (lib/gemini.js isQuotaError), nothing to poll.
     this.geminiBin = opts.geminiBin || (() => Gemini.findGemini());
     this.geminiSync = opts.geminiSync || syncFor('gemini');
+    this.claudeSync = opts.claudeSync || syncFor('claude');
     this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
     // Hand-written hooks.json/AGENTS.md integration results (2026-12-12): the
     // server turns failures into a bell notice; success is said in the
@@ -233,6 +246,7 @@ class Channels {
       model: c.model || undefined, effort: c.effort || undefined, modelSeen: c.modelSeen || undefined,   // the model it was switched to (setModel); none = Claude Code's default
       mode: c.mode || undefined,   // the permission mode its process last said it runs in
       boardInternal: c.boardInternal || undefined,   // the board's own integration conversation (integratePortability): dropped at the next load
+      localInjected: c.localInjected || undefined,   // CLAUDE.local.md already injected into this conversation (phase 2)
       draft: c.draft || undefined, stash: c.stash || undefined, held: c.held && Object.keys(c.held).length ? c.held : undefined,   // what you typed in its box and have not sent (setDraft)
       // what was sent and is not in the transcript yet, and what Claude never took in (_track, _settle); no pictures
       said: c.said && c.said.length ? c.said.map(bare) : undefined, unsent: c.unsent && c.unsent.length ? c.unsent.map(bare) : undefined,
@@ -243,6 +257,7 @@ class Channels {
       // messages queued for the next Codex/Copilot/Gemini turn (2026-12-11): kept with the conversation, so
       // a restart tells them as unsent instead of losing them; the log gets them only when they run
       turnQueue: c.turnQueue && c.turnQueue.length ? c.turnQueue.slice(-20) : undefined,
+      hookContext: c.hookContext && c.hookContext.length ? c.hookContext.slice(-10) : undefined,   // proxied-hook context waiting for the next prompt (lib/boardhooks.js)
       copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined,   // a Copilot conversation's session to resume, and its usage (credits unknown unless reported)
       geminiSessionId: c.geminiSessionId || undefined, geminiUsage: c.geminiUsage || undefined,   // a Gemini conversation's session to resume, and its token usage as reported
       // a cross-provider handoff (lib/handoff.js, 2026-12-11): the original is marked handed off (and to
@@ -399,6 +414,7 @@ class Channels {
   remove(sid) {
     const c = this.map.get(sid);
     if (!c) return false;
+    this._stopMonitors(c);
     this.stop(sid);
     for (const res of c.listeners) { try { res.end(); } catch (e) {} }
     this.map.delete(sid);
@@ -596,7 +612,9 @@ class Channels {
           if (!temp) { temp = this.create(cwd || this.homeDir, undefined, { provider, title: '（看板）設定整合' }); temp.boardInternal = true; }   // read-only, no sync of its own (effectiveMode, _turnRun)
           return this.ask(temp.sessionId, prompt, { timeoutMs: o.timeoutMs === undefined ? 5 * 60000 : o.timeoutMs });
         });
-        const result = await Portability.integrateConflicts(this.homeDir, cwd || '', ask, { report, provider, hooks: this.portabilityHooks() !== false, force: !!o.force });
+        const result = await Portability.integrateConflicts(this.homeDir, cwd || '', ask,
+          { report, provider, hooks: this.portabilityHooks() !== false, force: !!o.force,
+            promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} });
         if (this.onPortabilityMerge) { try { this.onPortabilityMerge(result, provider); } catch (e) {} }
         return result;
       } catch (e) {
@@ -971,6 +989,13 @@ class Channels {
 
   _deliver(c, text, images, yours) {
     if (isTurnProvider(c.provider)) return this._turnDeliver(c, text, yours);
+    // Native assets whose origin is another provider convert INTO Claude
+    // before a Claude turn (throttled; a running Claude process picks new
+    // skills/agents up on its next start, files are in place either way).
+    if (!c.boardInternal && Date.now() - (c._claudeSyncAt || 0) > 60000) {
+      c._claudeSyncAt = Date.now();
+      try { this.claudeSync(c.cwd); } catch (e) {}
+    }
     // Lazy account switch (2026-12-10): the board's account changed while this process was running under the
     // old one. An idle process is ended now and this message starts it under the new account (the same
     // session resumed - the transcripts are shared between profiles); a busy one finishes its turn under the
@@ -1023,6 +1048,23 @@ class Channels {
     if (!Array.isArray(c.log)) c.log = [];
     c.log.push(Object.assign({ id: crypto.randomUUID(), ts: Date.now() }, item));
     c.log = trimLog(c.log);   // count / item / total caps (trimLog above, 2026-12-11)
+    this._boardTranscript(c);   // hooks reading transcript_path see the log so far, Claude-shaped (phase 3)
+  }
+  // The Claude-shaped transcript copy of a board conversation, generated
+  // from its log (lib/transcript.js): the shim is pointed at it by
+  // SESSION_BOARD_TRANSCRIPT, and board-proxied hooks get it as
+  // transcript_path. Best-effort - a failure returns '' and hooks fall back
+  // to the provider's own path; it never blocks a turn.
+  _boardTranscript(c) {
+    if (!isTurnProvider(c.provider)) return '';
+    try {
+      return Transcript.writeBoardTranscript({
+        stateDir: Portability.statePaths(this.homeDir).stateDir,
+        provider: c.provider, sessionId: c.sessionId, cwd: c.cwd, log: c.log || [],
+        entrySessionId: c.threadId || c.copilotSessionId || c.geminiSessionId || c.sessionId,
+        toolMap: Portability.TOOL_MAP, claudeTools: Portability.CLAUDE_TOOLS,
+      });
+    } catch (e) { return ''; }
   }
   // Queued messages that will not run after all (stop, a restart, the CLI gone): told as unsent -
   // the same list, edit/resend/drop, as a Claude message never taken in - never silently dropped
@@ -1036,29 +1078,271 @@ class Channels {
     if (lost.length) { c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
     return lost.length;
   }
+  // Board-proxied hooks (2026-12-18, lib/boardhooks.js): Copilot's
+  // UserPromptSubmit runs here, before the prompt is sent - every entrance
+  // (page, schedule, LINE, collaboration, handoff) comes through send(), so
+  // this one place covers them all. The board's own integration conversation
+  // is exempt (a hook must not block the merge that fixes its own config);
+  // the smoke-verification conversation is not, its injection check is
+  // exactly this path. Converted-hooks off means proxy off too.
+  // Async (#31): a slow UserPromptSubmit hook must not freeze the board's
+  // main thread in spawnSync. Sequential, first block decides.
+  async _proxyPrompt(c, text) {
+    if (c.provider !== 'copilot' || this.portabilityHooks() === false) return { contexts: [] };
+    if (c.boardInternal && !c.verifyMode) return { contexts: [] };
+    try {
+      return await BoardHooks.runHooks(this.homeDir, 'UserPromptSubmit', {
+        session_id: c.copilotSessionId || c.sessionId, transcript_path: this._boardTranscript(c), cwd: c.cwd,
+        hook_event_name: 'UserPromptSubmit', permission_mode: this.effectiveMode(c), prompt: String(text),
+      }, { provider: 'copilot', sequential: true, promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} });
+    } catch (e) { return { contexts: [], errors: [String((e && e.message) || e).slice(0, 160)] }; }
+  }
+  // PostToolUseFailure (all three) and Codex Notification: fired async from
+  // the event stream; injected context joins the NEXT prompt, since the
+  // running turn's process cannot take it in mid-turn (ledger says so).
+  _proxyEvent(c, event, payload) {
+    if (this.portabilityHooks() === false || (c.boardInternal && !c.verifyMode)) return;
+    const job = BoardHooks.runHooks(this.homeDir, event, Object.assign({
+      session_id: c.threadId || c.copilotSessionId || c.geminiSessionId || c.sessionId,
+      transcript_path: this._boardTranscript(c), cwd: c.cwd, hook_event_name: event, permission_mode: this.effectiveMode(c),
+    }, payload), { provider: c.provider, promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} }).then((r) => {
+      if (r.contexts.length) {
+        c.hookContext = (Array.isArray(c.hookContext) ? c.hookContext : []).concat(r.contexts).slice(-10);
+        this._save();
+      }
+      const said = r.systemMessages.concat(r.errors).filter(Boolean);
+      if (said.length && this.map.get(c.sessionId) === c) this._emit(c, { type: 'error', text: said.join('；') });
+      return r;
+    }).catch(() => null);
+    c._hookJobs = (c._hookJobs || []).concat([job]);
+    return job;
+  }
+  // Monitors + channels (2026-12-19): Claude plugin monitors are background
+  // commands whose stdout lines reach the session; channels are MCP servers
+  // pushing notifications/claude/channel. No provider has either, so the
+  // board runs them around board conversations: started on the first turn,
+  // output joins the next prompt as hook context (the running turn cannot
+  // take it mid-turn - the ledger says so), killed on shutdown/stop-all.
+  // Only for turn providers (Claude runs its own), never for the board's
+  // internal/verify conversations, and a monitor that dies is said once.
+  _startMonitors(c) {
+    if (!isTurnProvider(c.provider) || c.boardInternal || c.verifyMode) return;
+    this._reapMonitorOrphans();
+    let specs;
+    try { specs = Portability.monitorSpecs(this.homeDir, c.cwd); } catch (e) { return; }
+    // Reconcile with the spec every turn: disabled/removed monitors stop,
+    // new ones start, signal-killed ones (exitCode null, signalCode set)
+    // restart. Only-add was red team round 4.
+    const keyOf = (kind, name, cmd) => kind + ' ' + name + '|' + require('crypto').createHash('sha1').update(String(cmd)).digest('hex').slice(0, 8);
+    const wanted = new Set((specs.monitors || []).map((m) => keyOf('monitor', m.name, m.command))
+      .concat((specs.channels || []).map((m) => keyOf('channel', m.name, m.server + '|' + (m.entryFp || '')))));
+    const alive = [];
+    for (const x of c._monitors || []) {
+      const dead = x.exitCode !== null || x.signalCode || x.killed;
+      if (!dead && wanted.has(x._boardName)) alive.push(x);
+      else if (!dead) { try { this.killTree(x); } catch (e) {} }
+    }
+    const aliveNames = new Set(alive.map((x) => x._boardName));
+    const procs = alive.slice();   // only the dead restart; a live monitor is not re-run
+    const push = (label, line) => {
+      const safeLabel = String(label).replace(/[^A-Za-z0-9 _:\-]/g, '').slice(0, 80) || 'monitor';
+      const text = String(line || '').trim().slice(0, 2000)
+        .replace(/<\/(monitor|channel|hook-additional-context|claude-local)[^>]*>/gi, '<\\/$1>');   // cannot close its tag or the outer wrapper and inject
+      if (!text || this.map.get(c.sessionId) !== c) return;
+      c.hookContext = (Array.isArray(c.hookContext) ? c.hookContext : [])
+        .concat(['<' + safeLabel + '>\n' + text + '\n</' + safeLabel + '>']).slice(-10);
+      if (!c._monitorSaveAt || Date.now() - c._monitorSaveAt > 1000) { c._monitorSaveAt = Date.now(); this._save(); }
+    };
+    const track = (proc) => {
+      proc.on('exit', () => {
+        if (c._monitors && c._monitors.every((x) => x.exitCode !== null || x.killed)) c._monitors = null;   // next turn may restart
+      });
+      return proc;
+    };
+    for (const m of specs.monitors || []) {
+      if (aliveNames.has(keyOf('monitor', m.name, m.command))) continue;
+      aliveNames.add(keyOf('monitor', m.name, m.command));   // same-name duplicates spawn once
+      try {
+        const sh = Shell.findShell();
+        const p = spawn(sh.file, sh.args(m.command), { cwd: m.cwd || c.cwd, windowsHide: true,
+          detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
+          env: Object.assign({}, process.env, Portability.envFor(this.homeDir, c.cwd)) });
+        if (process.platform !== 'win32') p._boardGroup = true;
+        let buf = '';
+        p.stdout.setEncoding('utf8');
+        p.stdout.on('data', (d) => { buf += d; if (buf.length > 65536) buf = buf.slice(-65536); let i; while ((i = buf.indexOf('\n')) >= 0) { push('monitor ' + m.name, buf.slice(0, i)); buf = buf.slice(i + 1); } });
+        p.stderr.on('data', () => {});   // drain
+        p.on('error', () => {});
+        p.on('exit', (code) => { if (this.map.get(c.sessionId) === c) this._emit(c, { type: 'error', text: 'monitor「' + m.name + '」結束了（exit ' + code + '），下一則訊息會重新啟動' }); });
+        p._boardName = keyOf('monitor', m.name, m.command); procs.push(track(p)); this._recordMonitorPid(p, m.command);
+      } catch (e) {}
+    }
+    for (const ch of specs.channels || []) {
+      if (aliveNames.has(keyOf('channel', ch.name, ch.server + '|' + (ch.entryFp || '')))) continue;
+      aliveNames.add(keyOf('channel', ch.name, ch.server + '|' + (ch.entryFp || '')));
+      // The channel's MCP server entry, from the plugin's own declaration.
+      let entry = null;
+      for (const f of [path.join(ch.root, '.claude-plugin', 'plugin.json'), path.join(ch.root, '.mcp.json')]) {
+        try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if ((j.mcpServers || {})[ch.server]) entry = j.mcpServers[ch.server]; } catch (e) {}
+      }
+      if (entry && entry.disabled) continue;   // disabled in Claude: not revived on the other side
+      if (!entry || !entry.command) {
+        if (!c._channelSaid) c._channelSaid = new Set();
+        if (!c._channelSaid.has(ch.name)) {
+          c._channelSaid.add(ch.name);
+          this._emit(c, { type: 'error', text: 'channel「' + ch.name + '」的 server 不是 stdio 型（http/ws）或找不到，看板代跑不了，推播不會進來' });
+        }
+        continue;
+      }
+      // One channel server per folder across conversations (polling
+      // channels fight each other when doubled): the first conversation
+      // owns it and its pushes land there; others are told once.
+      this._channelOwners = this._channelOwners || new Map();
+      const chanKey = (() => { try { return fs.realpathSync(c.cwd); } catch (e) { return path.resolve(c.cwd); } })() + '|' + ch.name;
+      const chanKey2 = ch.scope === 'personal' ? 'personal|' + ch.name : chanKey;
+      const owner = this._channelOwners.get(chanKey2);
+      const ownerConv = owner && this.map.get(owner);
+      const ownerAlive = ownerConv && (ownerConv._monitors || []).some((x) => String(x._boardName || '').startsWith('channel ' + ch.name + '|') && x.exitCode === null && !x.signalCode && !x.killed);
+      if (owner && owner !== c.sessionId && ownerAlive) {
+        if (!c._channelSaid) c._channelSaid = new Set();
+        if (!c._channelSaid.has(chanKey2)) {
+          c._channelSaid.add(chanKey2);
+          this._emit(c, { type: 'error', text: 'channel「' + ch.name + '」已在另一個對話代跑（同一資料夾只跑一份），推播進那個對話' });
+        }
+        continue;
+      }
+      this._channelOwners.set(chanKey2, c.sessionId);
+      c._channelKeys = (c._channelKeys || []).concat([chanKey2]);
+      try {
+        const root = ch.root.includes('plugin-snapshots') ? ch.root
+          : Portability.snapshotPlugin(this.homeDir, ch.plugin, ch.root, null);
+        const resolve = (v) => {
+          let out = Portability.resolveRoot(String(v), root);
+          if (ch.dataDir) out = out.split('${CLAUDE_PLUGIN_DATA}').join(ch.dataDir).split('$CLAUDE_PLUGIN_DATA').join(ch.dataDir);
+          return Portability.PluginParts.substituteUserConfig(out, ch.userConfig || []).text;
+        };
+        const p = spawn(resolve(entry.command), (Array.isArray(entry.args) ? entry.args : []).map(resolve),
+          { cwd: entry.cwd ? resolve(entry.cwd) : c.cwd, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
+            env: Object.assign({}, process.env, { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: ch.dataDir || '' }, Object.fromEntries(Object.entries(entry.env || {}).map(([k, v]) => [k, resolve(v)]))) });
+        if (process.platform !== 'win32') p._boardGroup = true;
+        let buf = '';
+        p.stdout.setEncoding('utf8');
+        p.stderr.on('data', () => {});
+        p.stdin.on('error', () => {});
+        p.stdout.on('data', (d) => {
+          buf += d; if (buf.length > 262144) buf = buf.slice(-262144); let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i); buf = buf.slice(i + 1);
+            let msg; try { msg = JSON.parse(line); } catch (e) { continue; }
+            if (msg.method === 'notifications/claude/channel' && msg.params) {
+              push('channel ' + ch.name, msg.params.content || JSON.stringify(msg.params));
+            } else if (msg.id !== undefined && msg.method) {
+              try { p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: null }) + '\n'); } catch (e) {}
+            }
+          }
+        });
+        p.on('error', () => {});
+        p.on('exit', (code) => { if (this.map.get(c.sessionId) === c) this._emit(c, { type: 'error', text: 'channel「' + ch.name + '」結束了（exit ' + code + '），下一則訊息會重新啟動' }); });
+        try {
+          p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+            params: { protocolVersion: '2024-11-05', capabilities: { experimental: { 'claude/channel': {} } }, clientInfo: { name: 'session-board', version: '1' } } }) + '\n');
+          p.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+        } catch (e) {}
+        p._boardName = keyOf('channel', ch.name, ch.server + '|' + (ch.entryFp || '')); procs.push(track(p)); this._recordMonitorPid(p, [resolve(entry.command)].concat((Array.isArray(entry.args) ? entry.args : []).map(resolve)).join(' '));
+      } catch (e) {}
+    }
+    if (procs.length) c._monitors = procs;
+  }
+  _monitorPidFile() { return path.join(this.homeDir, '.claude', 'session-board', 'portability', 'monitor-pids.json'); }
+  _recordMonitorPid(p, cmd) {
+    try {
+      const f = this._monitorPidFile();
+      let list = []; try { list = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) {}
+      list = list.filter((x) => x && x.pid !== p.pid).concat([{ pid: p.pid, cmd: String(cmd).slice(0, 2000), at: Date.now() }]).slice(-50);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, JSON.stringify(list), { mode: 0o600 });
+    } catch (e) {}
+  }
+  // A crashed board leaves detached monitors/channels polling; the next
+  // board kills the recorded pids (cmdline-checked where readable, so a
+  // reused pid is not killed) before starting its own (red team round 3).
+  _reapMonitorOrphans() {
+    if (this._orphansReaped) return;
+    this._orphansReaped = true;
+    try {
+      const f = this._monitorPidFile();
+      const list = JSON.parse(fs.readFileSync(f, 'utf8'));
+      for (const x of Array.isArray(list) ? list : []) {
+        if (!x || !x.pid || x.pid === process.pid) continue;
+        try {
+          const cmdline = fs.readFileSync('/proc/' + x.pid + '/cmdline', 'utf8');
+          // Exact argv token sequence match (shell wrapper or direct):
+          // a reused pid merely mentioning the path must not be killed.
+          const argv = cmdline.split('\0').filter(Boolean);
+          const want = String(x.cmd || '').split(/\s+/).filter(Boolean);
+          const seq = (a, b) => b.length && a.some((_, i) => b.every((w, j) => a[i + j] === w));
+          const shellSeq = argv.length >= 3 && argv[1] === '-c' && argv[2] === x.cmd;
+          if (!seq(argv, want) && !shellSeq) continue;
+        } catch (e) { continue; }   // no /proc (mac/win): cannot verify, do not kill blind
+        try { process.kill(-x.pid, 'SIGKILL'); } catch (e) { try { process.kill(x.pid, 'SIGKILL'); } catch (e2) {} }
+      }
+      fs.writeFileSync(f, '[]', { mode: 0o600 });
+    } catch (e) {}
+  }
+  _stopMonitors(c) {
+    const pids = new Set((c._monitors || []).map((x) => x.pid));
+    for (const p of c._monitors || []) { try { this.killTree(p); } catch (e) {} }
+    try { const f = this._monitorPidFile();
+      const list = JSON.parse(fs.readFileSync(f, 'utf8')).filter((x) => x && !pids.has(x.pid));
+      fs.writeFileSync(f, JSON.stringify(list), { mode: 0o600 }); } catch (e) {}
+    c._monitors = null;
+    if (this._channelOwners) for (const k of c._channelKeys || []) {
+      if (this._channelOwners.get(k) === c.sessionId) this._channelOwners.delete(k);
+    }
+    c._channelKeys = [];
+  }
   _turnDeliver(c, text, yours) {
     const ad = this._adapter(c), bin = ad.bin();
     if (!bin) return { ok: false, error: ad.hint };
-    if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
-    if (yours) c.draft = '';
     c.lastActivity = Date.now();
     // Busy: queued, and NOT logged yet (2026-12-11). Logging it now put it in the record before the
     // running turn's reply - the conversation read out of order after a reload - and a stop then
     // dropped it without a word. The queue is saved with the conversation; the log gets the message
     // when its turn actually starts (_turnRun), in order.
-    if (c.proc) {
+    if (c.proc || c._proxyPending) {
       const q = c.turnQueue = Array.isArray(c.turnQueue) ? c.turnQueue : [];
       if (q.length >= 20) return { ok: false, error: '排隊等這一輪做完的訊息已經很多了，等它做完再送' };
-      q.push({ id: crypto.randomUUID(), text: String(text), at: Date.now() });
+      q.push({ id: crypto.randomUUID(), text: String(text), at: Date.now(), yours: !!yours });
+      if (yours) c.draft = '';
       this._save(); return { ok: true, queued: true };
     }
-    this._turnRun(c, bin, String(text));
+    const r = this._turnRun(c, bin, String(text), yours);
     this._save();
-    return { ok: true, queued: false };
+    if (r && typeof r.then === 'function') {
+      // The proxied-hook verdict is async now; a block is emitted on the
+      // conversation (and logged) when it lands.
+      r.catch(() => {});
+      return { ok: true, queued: false };
+    }
+    return r && r.blocked ? { ok: false, error: r.error, blockedByHook: true } : { ok: true, queued: false };
   }
-  _turnRun(c, bin, text) {
+  _turnRun(c, bin, text, yours) {
+    // Only the Copilot prompt proxy is async (#31); other providers keep
+    // the synchronous turn start their callers expect.
+    if (c.provider === 'copilot' && this.portabilityHooks() !== false && !(c.boardInternal && !c.verifyMode)
+      && BoardHooks.hooksFor(this.homeDir, 'UserPromptSubmit', c.cwd || '',
+        { promptHooks: this.portabilityPromptHooks() !== false }).length) {
+      c._proxyPending = true;
+      return this._proxyPrompt(c, text).then((proxy) => {
+        c._proxyPending = false;
+        if (this.map.get(c.sessionId) !== c) return { blocked: true, error: '對話已關閉' };
+        return this._turnRunBody(c, bin, text, yours, proxy);
+      });
+    }
+    return this._turnRunBody(c, bin, text, yours, { contexts: [] });
+  }
+  _turnRunBody(c, bin, text, yours, proxy) {
     const ad = this._adapter(c);
-    this._turnLog(c, { role: 'user', text: String(text) });   // logged when the turn starts, in queue order (2026-12-11)
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
     // Not for the board's own integration conversation (integratePortability): its sync
     // notes are 'error' events, which its ask() takes as the turn failing before any
@@ -1071,7 +1355,7 @@ class Channels {
       // never blocking the turn (2026-12-11).
       const left = r ? (r.skipped || []).length + (r.degraded || []).length : 0;
       const failed = r && r.errors && r.errors.length ? '同步有 ' + r.errors.length + ' 個失敗（' + r.errors[0] + '）' : '';
-      const partial = left ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（清單在 ~/.claude/session-board/portability/manifest.json）' : '';
+      const partial = left ? 'Claude 設定同步有 ' + left + ' 項跳過或降級、無法完整轉到 ' + ad.word + '（逐項原因在設定 →「帳號」的資產轉換清冊，點這裡看）' : '';
       // A hand-written hooks.json/AGENTS.md is integrated by the AI at switch
       // time, not skipped (2026-12-12): this turn is the first that needs the
       // provider, so it starts the integration in the background and goes on -
@@ -1092,6 +1376,39 @@ class Channels {
         }).catch(() => {});
       }
     } catch (e) {}
+    // Copilot UserPromptSubmit, proxied by the board (2026-12-18): a block
+    // means this prompt is not sent at all - not logged as sent, the draft
+    // stays - and the reason is shown here and returned to the caller
+    // (schedule/LINE entrances get it as their send failure). Injected
+    // context, plus any a proxied PostToolUseFailure/Notification left for
+    // the next prompt, rides in front of what the CLI receives; the log and
+    // the page keep the user's own words.
+    this._startMonitors(c);
+    const proxySaid = (proxy.systemMessages || []).concat(proxy.errors || []).filter(Boolean);
+    if (proxySaid.length) this._emit(c, { type: 'error', text: proxySaid.join('；') });
+    if (proxy.blocked) {
+      const why = '訊息被 UserPromptSubmit hook 擋下，沒有送出：' + proxy.reason;
+      this._turnLog(c, { role: 'error', text: why });
+      this._emit(c, { type: 'error', text: why });
+      this._setState(c, 'off');
+      return { blocked: true, error: why };
+    }
+    const contexts = (Array.isArray(c.hookContext) ? c.hookContext : []).concat(proxy.contexts || []);
+    c.hookContext = [];
+    // CLAUDE.local.md that could not ride in a tracked mirror (phase 2):
+    // injected once, on this conversation's first prompt for the provider.
+    if (!c.localInjected && !c.boardInternal) {
+      try {
+        const local = Portability.localInjection(this.homeDir, c.cwd, c.provider);
+        if (local) { contexts.unshift('<claude-local>\n' + local.trim() + '\n</claude-local>'); c.localInjected = true; }
+      } catch (e) {}
+    }
+    const promptText = contexts.length
+      ? '<hook-additional-context>\n' + contexts.join('\n').replace(/<\/hook-additional-context>/gi, '<\\/hook-additional-context>') + '\n</hook-additional-context>\n\n' + String(text)
+      : String(text);
+    if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
+    if (yours) c.draft = '';
+    this._turnLog(c, { role: 'user', text: String(text) });   // logged when the turn starts, in queue order (2026-12-11)
     const mode = this.effectiveMode(c);   // the one mode source: the page shows this, the turn runs this (2026-12-11)
     c.restartWhenIdle = false;   // a fresh turn process, as _start: nothing owed to a flag set on an earlier one (2026-12-11)
     // spawnPlan, not shell:true (2026-12-11): a .cmd under a folder with a space in its name is
@@ -1099,7 +1416,28 @@ class Channels {
     // stop can end the whole tree (lib/shell.js killTree).
     const plan = ad.spawnPlan(bin, ad.args(mode));
     let p;
-    try { p = this.spawn(plan.file, plan.args, Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }, plan.opts)); }
+    // Settings env (phase 2): Claude settings env rides into the provider
+    // process - the one channel reaching all three without writing secrets
+    // to a config file. PATH stays the board's own, or the CLI spawn itself
+    // could break on a settings PATH meant for Claude's shell.
+    let spawnEnv = process.env;
+    try {
+      const extra = Portability.envFor(this.homeDir, c.cwd);
+      if (Object.keys(extra).length) { spawnEnv = Object.assign({}, process.env, extra); spawnEnv.PATH = process.env.PATH; }
+      // Plugin bin/ (2026-12-19): on the Bash PATH in Claude while enabled;
+      // here the snapshot bin folders ride PATH for board-launched turns.
+      const bins = Portability.binPathFor(this.homeDir, c.cwd);
+      if (bins.length) spawnEnv = Object.assign({}, spawnEnv, { PATH: bins.join(path.delimiter) + path.delimiter + (process.env.PATH || '') });
+    } catch (e) {}
+    // Hooks that read transcript_path: the shim rewrites it to this
+    // Claude-shaped copy of the board log (phase 3). The copy is rewritten
+    // as the log grows during the turn, so a mid-turn hook sees the log
+    // up to the last completed item.
+    try {
+      const tp = this._boardTranscript(c);
+      if (tp) spawnEnv = Object.assign({}, spawnEnv, { SESSION_BOARD_TRANSCRIPT: tp });
+    } catch (e) {}
+    try { p = this.spawn(plan.file, plan.args, Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32', env: spawnEnv }, plan.opts)); }
     catch (e) {
       this._turnLog(c, { role: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) });
       this._emit(c, { type: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) });
@@ -1119,7 +1457,23 @@ class Channels {
           ProviderUsage.noteCopilotCall(u, ev); continue;   // cumulative and this month's share, one place (2026-12-11)
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
-        else if (ev.type === 'tool') this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
+        else if (ev.type === 'tool') {
+          // detail/input ride in the log (capped) so the transcript copy
+          // carries a real tool_use/tool_result pair, not just a summary
+          this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text,
+            detail: ev.detail ? String(ev.detail).slice(0, 4000) : undefined,
+            useId: ev.useId || undefined, toolFailed: ev.toolFailed || undefined,
+            toolInput: ev.toolInput && typeof ev.toolInput === 'object'
+              && JSON.stringify(ev.toolInput).length <= 4000 ? ev.toolInput : undefined });
+          if (ev.rawTool) BoardHooks.recordUnknownTool(this.homeDir, c.provider, ev.rawTool, 'PostToolUse');
+          // PostToolUseFailure has no counterpart on any provider: the
+          // board fires it from here (2026-12-18, lib/boardhooks.js)
+          if (ev.toolFailed) this._proxyEvent(c, 'PostToolUseFailure', {
+            tool_name: Portability.normalizeToolName(ev.rawTool || ev.tool).name,
+            tool_input: ev.toolInput && typeof ev.toolInput === 'object' ? ev.toolInput : {},
+            tool_response: ev.detail || '', error: ev.detail || '工具失敗',
+          });
+        }
         else if (ev.type === 'error') { this._turnLog(c, { role: 'error', text: ev.text }); if (ev.quotaExhausted) quota(ev.text); }
         else if (ev.type === 'result') {
           sawResult = true;
@@ -1178,7 +1532,7 @@ class Channels {
       }
     };
     c._turnFlush = flushPending;
-    const finish = (errText) => {
+    const finish = async (errText) => {
       if (c.proc !== p) return;
       drainBuf();
       if (c._turnFlush === flushPending) c._turnFlush = null;
@@ -1193,13 +1547,30 @@ class Channels {
       if (!sawResult) this._emit(c, { type: 'result', isError: !!errText, text: errText || '' });
       this._setState(c, 'off');
       this._save();
+      // Codex has no Notification event: the board fires it as the turn ends
+      // (2026-12-18). Copilot/Gemini run their native one, not proxied.
+      if (c.provider === 'codex') this._proxyEvent(c, 'Notification', {
+        notification_type: errText ? 'error' : 'idle_prompt',
+        message: errText || 'Codex 做完一輪，等你指示',
+      });
       // the next queued message, in the order they were sent; the CLI gone meanwhile: what waited
-      // is told as unsent, not dropped with the shift (2026-12-11)
-      const next = Array.isArray(c.turnQueue) && c.turnQueue.length ? c.turnQueue.shift() : undefined;
-      if (next !== undefined && this.map.get(c.sessionId) === c) {
+      // is told as unsent, not dropped with the shift (2026-12-11). A queued
+      // message a proxied hook blocks is told as unsent too, and the one
+      // after it still goes (2026-12-18).
+      while (Array.isArray(c.turnQueue) && c.turnQueue.length && this.map.get(c.sessionId) === c) {
+        const next = c.turnQueue.shift();
         const b2 = ad.bin();
-        if (b2) { this._save(); this._turnRun(c, b2, typeof next === 'string' ? next : next.text); }
-        else { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); }
+        if (!b2) { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); break; }
+        this._save();
+        const r = await this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'object' && next.yours);
+        if (r && r.blocked) {
+          const text = typeof next === 'string' ? next : next.text;
+          c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat([{ id: (next && next.id) || crypto.randomUUID(), text, at: Date.now(), n: 0, from: 0 }]));
+          this._emit(c, { type: 'unsent', list: this._unsentList(c) });
+          this._save();
+          continue;
+        }
+        break;
       }
     };
     p.on('error', (e) => finish(e && e.code === 'ENOENT' ? ad.hint : '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300)));
@@ -1211,7 +1582,7 @@ class Channels {
       finish(code && !sawResult ? ad.word + ' 這一輪中途結束了（結束碼 ' + code + '）。' + (c.stderr ? '最後的錯誤輸出：' + c.stderr.trim().slice(-400) : '') : '');
     });
     p.stdin.on('error', () => {});
-    try { p.stdin.end(text); } catch (e) {}
+    try { p.stdin.end(promptText); } catch (e) {}
   }
 
   // answers: for a question form, {question text: chosen label(s) or typed text}.
@@ -1280,7 +1651,9 @@ class Channels {
 
   stop(sid) {
     const c = this.map.get(sid);
-    if (!c || !c.proc) return false;
+    if (!c) return false;
+    this._stopMonitors(c);   // stop means stop: monitors/channels too, even between turns
+    if (!c.proc) return false;
     this._endedByHand(c);
     const p = c.proc;
     c.proc = null;
@@ -1522,7 +1895,7 @@ class Channels {
     // sandbox itself (Codex -s read-only, Copilot read tools only, Gemini plan), whatever bypass or
     // default the computer has - not by a "do not touch files" line in the prompt
     // (review 2026-12-12: it ran -s workspace-write in the home folder).
-    if (c.boardInternal) return 'plan';
+    if (c.boardInternal && !c.verifyMode) return 'plan';   // verifyMode: the smoke-verification conversation must actually run tools/hooks (2026-12-18), still boardInternal so its sync note cannot fail the ask
     if (this.bypasses(c)) return 'bypassPermissions';
     let d = ''; try { d = String(this.defaultMode() || ''); } catch (e) {}
     return c.mode || d || 'default';
@@ -1571,7 +1944,7 @@ class Channels {
 
   shutdown() {
     clearInterval(this.timer);
-    for (const c of this.map.values()) if (c.proc) this.killTree(c.proc);
+    for (const c of this.map.values()) { if (c.proc) this.killTree(c.proc); this._stopMonitors(c); }
   }
 }
 
