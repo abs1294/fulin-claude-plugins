@@ -145,6 +145,9 @@ class Accounts {
       // exist to poll (Copilot), or beside the figures (Codex, 2026-12-19)
       exhausted: j && j.exhausted && typeof j.exhausted.itemId === 'string' ? j.exhausted : null,
       snoozedExhausted: j && typeof j.snoozedExhausted === 'string' ? j.snoozedExhausted : '',
+      // whether the quota was already used up when 稍後 was answered (item/account id -> bool): a snooze given
+      // while only over the threshold does not cover a window that then runs out (review 2026-12-20, third round)
+      snoozedUsedUp: j && j.snoozedUsedUp && typeof j.snoozedUsedUp === 'object' && !Array.isArray(j.snoozedUsedUp) ? j.snoozedUsedUp : {},
       // the bell's relay notice, once per relay (review 2026-12-10, relayNotice below): a list, kept as one
       // text in a build tried before it - that one taken as a list of it
       relayNoticed: j && Array.isArray(j.relayNoticed) ? j.relayNoticed.filter((x) => typeof x === 'string').slice(-50)
@@ -529,6 +532,11 @@ class Accounts {
   // key from before the stable key is the same episode's snooze: honored,
   // and rewritten to the stable key.
   _isSnoozed(item, q, full) {
+    // snoozed while merely over the threshold, now used up (a new 5-hour window run out inside the 7-day
+    // horizon the snooze named): that is a different question - the item can no longer be used - so it asks
+    // again, and the CLI's own used-up report is not swallowed by the earlier snooze either. A snooze stored
+    // before this was recorded (no entry) keeps its old reach.
+    if (this.state.snoozedUsedUp && this.state.snoozedUsedUp[item.id] === false && this._usedUp(q)) return false;
     const had = this.state.snoozed[item.id], key = this._snoozeKeyOf(q, full);
     if (had === key) return true;
     if (typeof had === 'number' && this._overWindows(q).some((w) => w.resetsAt === had)) return true;
@@ -590,8 +598,11 @@ class Accounts {
     if (curItem.provider !== 'claude') {
       const { pq, full } = this._providerFigures(curItem);
       if (pq && !planMismatchOf(curItem, pq)) this._clearRecoveredSnooze(curItem, pq, full);
+      // a fresh used-up report from the CLI after a snooze given only over the threshold is the new question
+      // _isSnoozed asks again for (review 2026-12-20, third round): the figures may still read 99%
+      const freshEx = !!(ex && ex.itemId === curItem.id && this.state.snoozedExhausted !== ex.itemId + ':' + ex.at);
       if (pq && (full || this._usedUp(pq)) && !planMismatchOf(curItem, pq)
-        && this._isSnoozed(curItem, pq, full)) return null;
+        && this._isSnoozed(curItem, pq, full) && !(freshEx && this.state.snoozedUsedUp[curItem.id] === false)) return null;
     }
     if (ex && ex.itemId === curItem.id && this.state.snoozedExhausted !== ex.itemId + ':' + ex.at) {
       const to = this.nextItem();
@@ -631,7 +642,9 @@ class Accounts {
       const to = this.nextItem();
       if (!to) return null;
       return {
-        id: curItem.id + ':' + key + '>' + to.id,
+        // used up is another relay than over the threshold in the same window: the bell puts it in again (the
+        // no-window 'used-up' key says so already, and clearing a recovered episode looks for it as it is)
+        id: curItem.id + ':' + key + (usedUp && key !== 'used-up' ? '!' : '') + '>' + to.id,
         from: { id: curItem.id, itemId: curItem.id, provider: curItem.provider, name: RQ.displayOf(curItem), display: RQ.displayOf(curItem),
           pct: full ? full.pct : null, rawPct: full ? full.rawPct : null, label: full ? full.label : '額度',
           resetsAt: full ? full.resetsAt : 0, exhausted: usedUp, plan: normPlan(pq.plan), seenAt: pq.seenAt || 0 },
@@ -653,7 +666,8 @@ class Accounts {
     if (!to) return null;
     return {
       // Claude to Claude keeps the 0.61 shape (account ids); anything else names the queue items
-      id: (to.provider === 'claude' ? cur.id : curItem.id) + ':' + this._snoozeKeyOf(q, full) + '>' + (to.provider === 'claude' ? to.accountId : to.id),
+      // used up is another relay than over the threshold in the same window: the bell puts it in again
+      id: (to.provider === 'claude' ? cur.id : curItem.id) + ':' + this._snoozeKeyOf(q, full) + (this._usedUp(q) ? '!' : '') + '>' + (to.provider === 'claude' ? to.accountId : to.id),
       from: { id: cur.id, itemId: curItem.id, provider: 'claude', name: cur.name, display: RQ.displayOf(curItem), pct: full.pct, label: full.label, resetsAt: full.resetsAt },
       to: this._relayTo(to),
       threshold: this.state.threshold,
@@ -675,6 +689,9 @@ class Accounts {
   }
   snooze() {
     const ex = this.state.exhausted, curItem = this.currentItem();
+    // a CLI used-up report not yet snoozed is the one being answered now; an older one already snoozed in an
+    // earlier episode stays in state.exhausted until a switch and says nothing about this one
+    const freshEx = !!(ex && curItem && ex.itemId === curItem.id && this.state.snoozedExhausted !== ex.itemId + ':' + ex.at);
     // Both triggers, one snooze (2026-12-19 second review): the exhausted
     // report AND the figures window/credits key are remembered together, so
     // answering 稍後 to either question does not bring the other one up at
@@ -686,12 +703,14 @@ class Accounts {
       const { pq, full } = this._providerFigures(curItem);
       if (pq && (full || this._usedUp(pq)) && !planMismatchOf(curItem, pq)) {
         this.state.snoozed[curItem.id] = this._snoozeKeyOf(pq, full);
+        // the CLI's own used-up report counts as used up, so the figures reaching 100% later do not ask again
+        this.state.snoozedUsedUp[curItem.id] = this._usedUp(pq) || freshEx;
       }
       this._save();
       return { ok: true };
     }
     const cur = this.current(), q = this.quotaOf(cur), full = this._fullest(q);   // the Claude account whose window was snoozed
-    if (full) this.state.snoozed[cur.id] = this._snoozeKeyOf(q, full);
+    if (full) { this.state.snoozed[cur.id] = this._snoozeKeyOf(q, full); this.state.snoozedUsedUp[cur.id] = this._usedUp(q); }
     this._save();
     return { ok: true };
   }

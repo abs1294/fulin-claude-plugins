@@ -402,6 +402,94 @@ test('snooze binds to the latest over-threshold window: the 5-hour reset does no
   assert.ok(acc2.relayDue(), 'a new 7-day window asks again');
 });
 
+test('a snooze given while only over the threshold does not cover running out later in its horizon (review 2026-12-20, third round)', () => {
+  const now = Date.now(), h = 3600000, d = 86400000;
+  let pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: null, credits: null,
+    windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + h }, { minutes: 10080, pct: 96, rawPct: 96, resetsAt: now + 3 * d }] };
+  const { acc } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc.setThreshold(95);
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc.switchItem('codex:plus', 'manual');
+  assert.ok(acc.relayDue(), 'over the threshold: asks');
+  acc.snooze();
+  assert.strictEqual(acc.state.snoozedUsedUp['codex:plus'], false, 'snoozed while not used up');
+  assert.strictEqual(acc.relayDue(), null, 'snoozed');
+  // the 5-hour window resets, then a new one runs out inside the 7-day horizon
+  pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 100, rawPct: 100, resetsAt: now + 6 * h }, { minutes: 10080, pct: 97, rawPct: 97, resetsAt: now + 3 * d }] });
+  assert.ok(acc.relayDue(), 'used up now: asks again, the earlier snooze does not cover it');
+  acc.snooze();
+  assert.strictEqual(acc.state.snoozedUsedUp['codex:plus'], true);
+  assert.strictEqual(acc.relayDue(), null, 'snoozed while used up: not asked again in that horizon');
+  // Claude: the same
+  const quotas = { default: { fiveHour: { pct: 99, rawPct: 99, resetsAt: now + h }, sevenDay: { pct: 96, rawPct: 96, resetsAt: now + 3 * d }, seenAt: now, from: 'asked' } };
+  const { acc: acc2 } = setup(quotas, { codex: true, now: () => now });
+  acc2.setThreshold(95);
+  acc2.setQueue([item('claude', 'default'), item('codex', 'plus')]);
+  assert.ok(acc2.relayDue());
+  acc2.snooze();
+  assert.strictEqual(acc2.relayDue(), null);
+  quotas.default = { fiveHour: { pct: 100, rawPct: 100, resetsAt: now + 6 * h }, sevenDay: { pct: 97, rawPct: 97, resetsAt: now + 3 * d }, seenAt: now, from: 'asked' };
+  assert.ok(acc2.relayDue(), 'Claude: used up after a threshold snooze asks again');
+});
+
+test('after a threshold snooze, the CLI saying used up asks again even while the figures read 99% (review 2026-12-20, third round)', () => {
+  const now = Date.now(), h = 3600000, d = 86400000;
+  const pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: null, credits: null,
+    windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + h }, { minutes: 10080, pct: 96, rawPct: 96, resetsAt: now + 3 * d }] };
+  const { acc } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc.setThreshold(95);
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc.switchItem('codex:plus', 'manual');
+  const first = acc.relayDue();
+  assert.ok(first);
+  acc.snooze();
+  assert.strictEqual(acc.relayDue(), null);
+  assert.strictEqual(acc.noteExhausted('codex', 'usage limit reached'), true);
+  const again = acc.relayDue();
+  assert.ok(again && again.from.exhausted, 'the CLI report asks');
+  assert.notStrictEqual(again.id, first.id, 'another relay id, so the bell puts it in again');
+  acc.snooze();
+  assert.strictEqual(acc.state.snoozedUsedUp['codex:plus'], true, 'the CLI report counts as used up');
+  assert.strictEqual(acc.relayDue(), null, 'snoozed after the report');
+  pq.windows = [{ minutes: 300, pct: 100, rawPct: 100, resetsAt: now + h }, pq.windows[1]];
+  assert.strictEqual(acc.relayDue(), null, 'the figures reaching 100% later in the same horizon do not ask again');
+});
+
+test('an old CLI report already snoozed does not count as used up for a later threshold snooze (review 2026-12-20, third round)', () => {
+  const now = Date.now(), h = 3600000, d = 86400000;
+  const pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: null, credits: null,
+    windows: [{ minutes: 300, pct: 10, rawPct: 10, resetsAt: now + h }, { minutes: 10080, pct: 10, rawPct: 10, resetsAt: now + 3 * d }] };
+  const { acc } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc.setThreshold(95);
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc.switchItem('codex:plus', 'manual');
+  acc.noteExhausted('codex', 'usage limit reached');
+  assert.ok(acc.relayDue());
+  acc.snooze();
+  assert.strictEqual(acc.relayDue(), null);
+  // a new 7-day window later: over the threshold, snoozed while not used up
+  pq.windows = [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + 8 * d }, { minutes: 10080, pct: 96, rawPct: 96, resetsAt: now + 10 * d }];
+  assert.ok(acc.relayDue());
+  acc.snooze();
+  assert.strictEqual(acc.state.snoozedUsedUp['codex:plus'], false, 'the old, snoozed report does not count');
+  pq.windows = [{ minutes: 300, pct: 100, rawPct: 100, resetsAt: now + 9 * d }, { minutes: 10080, pct: 97, rawPct: 97, resetsAt: now + 10 * d }];
+  assert.ok(acc.relayDue(), 'used up after that threshold snooze asks');
+});
+
+test('a Claude account used up after a threshold snooze gets a new relay id (the bell asks again)', () => {
+  const now = Date.now(), h = 3600000, d = 86400000;
+  const quotas = { default: { fiveHour: { pct: 99, rawPct: 99, resetsAt: now + h }, sevenDay: { pct: 96, rawPct: 96, resetsAt: now + 3 * d }, seenAt: now, from: 'asked' } };
+  const { acc } = setup(quotas, { codex: true, now: () => now });
+  acc.setThreshold(95);
+  acc.setQueue([item('claude', 'default'), item('codex', 'plus')]);
+  const first = acc.relayDue();
+  acc.snooze();
+  quotas.default = { fiveHour: { pct: 100, rawPct: 100, resetsAt: now + 6 * h }, sevenDay: { pct: 97, rawPct: 97, resetsAt: now + 3 * d }, seenAt: now, from: 'asked' };
+  const again = acc.relayDue();
+  assert.ok(again);
+  assert.notStrictEqual(again.id, first.id);
+});
+
 test('usedUp/fullest judge every window by rawPct, reached and credits (2026-12-19 review)', () => {
   const now = Date.now();
   const { acc } = setup({}, { codex: true, copilot: true, now: () => now });
