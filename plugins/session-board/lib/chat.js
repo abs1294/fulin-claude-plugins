@@ -107,8 +107,12 @@ function pruneStaged(dir, now = Date.now()) {
     try { fs.unlinkSync(x.p); bytes -= x.size; left--; } catch (e) {}
   }
 }
-function stageImages(cwd, text, images, scanPaths) {
+function stageImages(cwd, text, images, scanPaths, tmpRoot) {
   const out = String(text || '');
+  // The fallback staging folder under the system temp folder; tmpRoot is
+  // injectable so tests stage into their own temp folder and never write
+  // into the real TEMP (review 2026-12-20)
+  const fallbackDir = path.join(tmpRoot || os.tmpdir(), 'session-board-attachments');
   // Where staged copies go: <cwd>/.session-board/attachments/, unless that
   // path carries a comma (Codex splits an --image value on commas, so the
   // picture would arrive as two missing files) or a symlink planted in the
@@ -124,7 +128,7 @@ function stageImages(cwd, text, images, scanPaths) {
   // path that reached the CLI named no file. So a %-carrying folder stages
   // in the temp folder instead, and a %-named workspace picture is staged
   // as a copy below, exactly as a comma path is.
-  if (dir.includes(',') || dir.includes('%') || linked(path.join(cwd, '.session-board')) || linked(dir)) dir = path.join(os.tmpdir(), 'session-board-attachments');
+  if (dir.includes(',') || dir.includes('%') || linked(path.join(cwd, '.session-board')) || linked(dir)) dir = fallbackDir;
   const putOnce = (buf, ext) => {
     if (dir.includes(',') || dir.includes('%')) return '';   // even the temp folder carries one: staging fails and the caller says so
     const name = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16) + ext;
@@ -156,8 +160,8 @@ function stageImages(cwd, text, images, scanPaths) {
   // honest refusal the caller already words.
   const put = (buf, ext) => {
     const got = putOnce(buf, ext);
-    if (got || dir === path.join(os.tmpdir(), 'session-board-attachments')) return got;
-    dir = path.join(os.tmpdir(), 'session-board-attachments');
+    if (got || dir === fallbackDir) return got;
+    dir = fallbackDir;
     return putOnce(buf, ext);
   };
   const files = [], seen = new Set();

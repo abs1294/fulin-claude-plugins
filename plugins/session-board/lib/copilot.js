@@ -66,7 +66,14 @@ function argsFor(o = {}) {
 // on the wording, kept narrow so a context-length or tool error does not cry relay. A bare
 // "rate limit" is NOT here (2026-12-11): that is a short throttle that clears by itself, and
 // treating it as exhausted offered a relay - and marked the queue item used up - for a pause.
-const QUOTA_RE = /ai credits|out of credits|credits (?:exhausted|insufficient|remaining)|insufficient (?:credits|quota)|quota (?:exceeded|reached|exhausted)|usage limit|monthly limit|premium requests? (?:exhausted|used up|limit)|allowance (?:exceeded|exhausted)|billing (?:limit|quota)|額度(?:用完|不足|已滿)|用量(?:上限|用完)/i;
+// Only wording that says it is actually used up counts (review 2026-12-20): a warning that it is
+// merely approaching - "used 80% of your AI Credits", "approaching your monthly limit" - is a
+// notice, not the relay signal, so the bare nouns (ai credits / usage limit / monthly limit /
+// credits remaining) are not enough on their own; an exhausted / used up / reached / exceeded
+// verb, no credits left, or 100% used has to be there. The limit / 100% wordings must
+// name a quota noun (usage / monthly / credits / quota …): a bare "You hit your limit"
+// or "100% of context window used" is not the quota running out (red-team 2026-12-20).
+const QUOTA_RE = /(?:exhausted|used up|depleted|out of)\s+(?:your\s+|the\s+)?(?:monthly\s+)?(?:ai\s+)?(?:credits?|premium requests?|quota|allowance)|(?:ai\s+)?credits?\s+(?:exhausted|depleted|insufficient|used up)|premium requests?\s+(?:exhausted|depleted|used up)|(?:quota|allowance)\s+(?:exceeded|reached|exhausted|depleted|used up)|insufficient\s+(?:ai\s+)?(?:credits?|quota)|(?:usage|monthly|billing|premium requests?|quota)\s+limit\s+(?:reached|exceeded|hit)|(?:reached|exceeded|hit)\s+(?:your\s+|the\s+)?(?:monthly\s+)?(?:usage\s+|billing\s+|premium requests?\s+|quota\s+|ai credits?\s+)limit|(?:reached|exceeded|hit)\s+(?:your\s+|the\s+)?monthly\s+limit|no\s+(?:ai\s+)?credits?\s+(?:remaining|left)|(?:ai\s+)?credits?\s+remaining:?\s*0(?![\d.])|100%\s+of\s+(?:your\s+|the\s+)?(?:monthly\s+)?(?:ai\s+)?(?:credits?|premium requests?|quota|allowance|usage)\b[^.]{0,20}?\bused\b|額度(?:已)?(?:用完|不足|已滿|耗盡|沒了)|用量(?:用完|耗盡|已達上限|達到上限|超過上限)|(?:ai\s+)?credits?\s*(?:用完|耗盡)/i;
 const isQuotaError = (text) => QUOTA_RE.test(String(text || ''));
 
 const str = Codex.str;   // shared cap (lib/codex.js)

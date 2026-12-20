@@ -111,11 +111,13 @@ test('stageImages: a % in the path stages a clean copy; staged copies are pruned
   // the path, so the picture arrives as a staged copy with no % in it
   const cwd = path.join(tmp(), '100% 專案'); fs.mkdirSync(cwd, { recursive: true });
   const inside = path.join(cwd, '圖 100%.png'); fs.writeFileSync(inside, png);
-  const out = stageImages(cwd, inside, null, true);
+  const fallback = tmp();   // injected: the fallback staging never writes the real TEMP
+  const out = stageImages(cwd, inside, null, true, fallback);
   assert.strictEqual(out.files.length, 1);
+  assert.ok(out.files[0].startsWith(fallback), 'staged under the injected temp folder: ' + out.files[0]);
   assert.ok(!out.files[0].includes('%'), 'no % reaches the .cmd argv: ' + out.files[0]);
   assert.ok(fs.readFileSync(out.files[0]).equals(png));
-  const att = stageImages(cwd, 'x', [{ mime: 'image/png', data: png.toString('base64') }], true);
+  const att = stageImages(cwd, 'x', [{ mime: 'image/png', data: png.toString('base64') }], true, fallback);
   assert.ok(att.files.length === 1 && !att.files[0].includes('%'), 'an attached picture in a % folder stages clean too');
   // pruning: only the board's own content-named copies, old ones and over
   // the cap; a user's file, a symlink and a fresh copy stay
@@ -149,9 +151,11 @@ test('stageImages: a % in the path stages a clean copy; staged copies are pruned
   // message being refused for it
   const ro = path.join(tmp(), 'readonly-proj'); fs.mkdirSync(ro, { recursive: true });
   fs.writeFileSync(path.join(ro, '.session-board'), 'not a folder');
-  const staged = stageImages(ro, 'x', [{ mime: 'image/png', data: png.toString('base64') }], true);
+  const roFallback = tmp();   // injected: this test must not write into the real TEMP
+  const staged = stageImages(ro, 'x', [{ mime: 'image/png', data: png.toString('base64') }], true, roFallback);
   assert.strictEqual(staged.failed, 0, 'not refused');
   assert.strictEqual(staged.files.length, 1);
+  assert.ok(staged.files[0].startsWith(path.join(roFallback, 'session-board-attachments')), 'staged under the injected temp folder, not the real TEMP: ' + staged.files[0]);
   assert.ok(!staged.files[0].startsWith(ro), 'staged outside the unwritable folder: ' + staged.files[0]);
   assert.ok(fs.readFileSync(staged.files[0]).equals(png));
 });

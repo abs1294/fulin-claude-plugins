@@ -61,15 +61,29 @@ test('normalize: session, message, tool start+complete joined, result, unknown k
   assert.strictEqual(Copilot.normalize({ type: 'session.warning', data: { message: 'something degraded' } }, pending)[0].type, 'notice', 'a warning event is a notice, not a red error or a tool line');
   const qw = Copilot.normalize({ type: 'session.warning', data: { message: 'You have exhausted your AI Credits for this month' } }, pending)[0];
   assert.deepStrictEqual([qw.type, qw.quotaExhausted], ['error', true], 'a warning naming the quota used up stays the relay signal, not a yellow card');
+  // approaching is not used up (review 2026-12-20): an 80% / approaching warning
+  // stays a yellow notice and must not fire the relay as quotaExhausted
+  for (const t of ['You have used 80% of your AI Credits', 'Approaching your monthly AI Credits limit', 'Warning: approaching your usage limit (80% used)', '80% of your premium requests used']) {
+    const w = Copilot.normalize({ type: 'session.warning', data: { message: t } }, pending)[0];
+    assert.deepStrictEqual([w.type, w.quotaExhausted], ['notice', undefined], 'approaching, not exhausted: ' + t);
+  }
 });
 
 test('quota errors are told from ordinary failures', () => {
-  for (const t of ['You have exhausted your AI Credits for this month', 'quota exceeded', 'insufficient credits', 'monthly limit reached', '額度用完了']) {
+  for (const t of ['You have exhausted your AI Credits for this month', 'quota exceeded', 'insufficient credits', 'monthly limit reached', '額度用完了', 'You have used up your AI Credits', 'AI Credits exhausted', 'no AI Credits remaining', '100% of your AI Credits used', 'premium requests limit reached', 'You hit your usage limit', 'You reached your monthly limit', '100% of your quota used']) {
     assert.strictEqual(Copilot.isQuotaError(t), true, t);
     assert.strictEqual(Copilot.normalize({ type: 'session.error', data: { message: t } })[0].quotaExhausted, true, t);
   }
-  for (const t of ['context length exceeded', 'tool bash failed with exit code 1', 'network timeout', 'Rate limit reached, retry in 30s', '429 too many requests', '']) {
+  // only actually used up counts: approaching / 80% / remaining figures are not
+  // exhaustion, on a warning or an error alike (review 2026-12-20)
+  for (const t of ['context length exceeded', 'tool bash failed with exit code 1', 'network timeout', 'Rate limit reached, retry in 30s', '429 too many requests', '',
+    'You have used 80% of your AI Credits', 'Approaching your monthly limit', 'Approaching your AI Credits limit: 80% used',
+    'AI Credits remaining: 120', '接近額度上限，已用 80%', '額度快用完了',
+    // a bare limit / 100% with no quota noun is not exhaustion (red-team 2026-12-20):
+    // the context window filling up, or hitting some other limit, must not cry relay
+    '100% of context window used', '100% of the context window is used', 'You hit your limit', 'You have hit your limit for this tool']) {
     assert.strictEqual(Copilot.isQuotaError(t), false, t);
+    assert.strictEqual(Copilot.normalize({ type: 'session.error', data: { message: t } })[0].quotaExhausted, false, t);
   }
   const failed = Copilot.normalize({ type: 'result', sessionId: 's-1', exitCode: 1, data: { message: 'AI Credits exhausted' } });
   assert.deepStrictEqual([failed[0].isError, failed[0].quotaExhausted], [true, true]);
