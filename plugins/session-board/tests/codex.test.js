@@ -104,6 +104,47 @@ test('stageImages: pictures staged for native image input, not pointed at (2026-
   assert.strictEqual(cf.length, 1); assert.ok(!cf[0].includes(','), 'a comma path is staged to a comma-free copy: ' + cf[0]);
 });
 
+test('stageImages: a % in the path stages a clean copy; staged copies are pruned (review 2026-12-20)', () => {
+  const { stageImages, pruneStaged } = require('../lib/chat');
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+  // workspace folder and picture name both carry %: cmd.exe would rewrite
+  // the path, so the picture arrives as a staged copy with no % in it
+  const cwd = path.join(tmp(), '100% 專案'); fs.mkdirSync(cwd, { recursive: true });
+  const inside = path.join(cwd, '圖 100%.png'); fs.writeFileSync(inside, png);
+  const out = stageImages(cwd, inside, null, true);
+  assert.strictEqual(out.files.length, 1);
+  assert.ok(!out.files[0].includes('%'), 'no % reaches the .cmd argv: ' + out.files[0]);
+  assert.ok(fs.readFileSync(out.files[0]).equals(png));
+  const att = stageImages(cwd, 'x', [{ mime: 'image/png', data: png.toString('base64') }], true);
+  assert.ok(att.files.length === 1 && !att.files[0].includes('%'), 'an attached picture in a % folder stages clean too');
+  // pruning: only the board's own content-named copies, old ones and over
+  // the cap; a user's file, a symlink and a fresh copy stay
+  const dir = path.join(tmp(), 'attachments'); fs.mkdirSync(dir, { recursive: true });
+  const old = new Date(Date.now() - 31 * 86400000), fresh = new Date();
+  const mk = (name, when) => { const p = path.join(dir, name); fs.writeFileSync(p, png); fs.utimesSync(p, when, when); return p; };
+  const gone = mk('0123456789abcdef.png', old);
+  const keptFresh = mk('0123456789abcde0.png', fresh);
+  const userFile = mk('我的圖.png', old);
+  const link = path.join(dir, '0123456789abcde1.png');
+  try { fs.symlinkSync(userFile, link); fs.lutimesSync(link, old, old); } catch (e) {}
+  pruneStaged(dir);
+  assert.ok(!fs.existsSync(gone), 'a staged copy over 30 days goes');
+  assert.ok(fs.existsSync(keptFresh) && fs.existsSync(userFile), 'fresh copies and the user\'s own files stay');
+  if (fs.existsSync(link)) assert.ok(fs.existsSync(userFile), 'a symlink under a staged name is not followed or removed');
+  // over the count cap: oldest beyond 200 go, but never one from the last day
+  const dir2 = path.join(tmp(), 'attachments'); fs.mkdirSync(dir2, { recursive: true });
+  const twoDays = new Date(Date.now() - 2 * 86400000);
+  for (let i = 0; i < 205; i++) {
+    const p = path.join(dir2, i.toString(16).padStart(16, '0') + '.png');
+    fs.writeFileSync(p, png); const t = new Date(twoDays.getTime() + i * 1000); fs.utimesSync(p, t, t);
+  }
+  const freshOne = path.join(dir2, 'ffffffffffffffff.png'); fs.writeFileSync(freshOne, png);
+  pruneStaged(dir2);
+  const left = fs.readdirSync(dir2).filter((n) => n.endsWith('.png'));
+  assert.strictEqual(left.length, 200, 'capped at 200, oldest first');
+  assert.ok(left.includes('ffffffffffffffff.png'), 'the fresh one is never the one pruned');
+});
+
 test('findCodex: PATH search, .cmd on Windows, missing is empty', () => {
   const d = tmp();
   const home = tmp();
@@ -288,6 +329,27 @@ test('codex not installed, pictures, queue while busy, stop, and a failed turn',
   const bad = ch3.send(c3.sessionId, '看圖', [{ mime: 'image/heic', data: 'iVBORw==' }]);
   assert.strictEqual(bad.ok, false); assert.match(bad.error, /附不上去/);
   ch.shutdown(); ch3.shutdown();
+});
+
+test('resend: the same picture carried back and named in the text attaches once (review 2026-12-20)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodex((p) => { lines(p, [{ type: 'thread.started', thread_id: 'th-dup' }, { type: 'turn.completed', usage: {} }]); p.emit('exit', 0); });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  const shot = path.join(d, 'shot.png');
+  fs.writeFileSync(shot, Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 9]));
+  // first send names the workspace picture: it attaches as itself
+  assert.strictEqual(ch.send(c.sessionId, '看 ' + shot, null, '', '', { yours: true }).ok, true);
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(fake.calls[0].args.filter((a) => a.startsWith('--image=')).length, 1);
+  // the unsent resend of that message: carried file + the path still in the
+  // text must not hand the CLI the same picture twice
+  c.unsent = [{ id: 'u1', text: '看 ' + shot, files: [shot], n: 1, at: Date.now() }];
+  assert.strictEqual(ch.unsent(c.sessionId, 'u1', 'resend').ok, true);
+  await new Promise((r) => setImmediate(r));
+  const last = fake.calls[fake.calls.length - 1];
+  assert.strictEqual(last.args.filter((a) => a.startsWith('--image=')).length, 1, 'one picture, once: ' + last.args.join(' '));
+  ch.shutdown();
 });
 
 test('queued messages keep their order in the log, survive a restart as unsent, and quota is detected (2026-12-11)', async () => {

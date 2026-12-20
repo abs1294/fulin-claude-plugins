@@ -83,6 +83,30 @@ function imgMagic(buf, ext) {
   if (ext === '.bmp') return buf[0] === 0x42 && buf[1] === 0x4d;
   return false;
 }
+// Staged copies do not pile up for good (review 2026-12-20): a copy older
+// than 30 days goes, and past 200 copies or 500MB in all the oldest go
+// first -- but never one from the last day, which a queued or unsent
+// message may still resend by path (its resend touches it first, send()).
+// Only files carrying the board's own content name are ever touched; a
+// user's own file in the folder, a symlink, and .gitignore stay.
+const STAGED_KEEP_MS = 30 * 86400000, STAGED_FRESH_MS = 86400000, STAGED_MAX_FILES = 200, STAGED_MAX_BYTES = 500 * 1024 * 1024;
+const STAGED_NAME = /^[0-9a-f]{16}(?:-[0-9a-f]{8})?\.(?:png|jpg|gif|webp|bmp)$/;
+function pruneStaged(dir, now = Date.now()) {
+  let names; try { names = fs.readdirSync(dir); } catch (e) { return; }
+  const mine = [];
+  for (const n of names) {
+    if (!STAGED_NAME.test(n)) continue;
+    try { const st = fs.lstatSync(path.join(dir, n)); if (st.isFile() && !st.isSymbolicLink()) mine.push({ p: path.join(dir, n), at: st.mtimeMs, size: st.size }); } catch (e) {}
+  }
+  mine.sort((a, b) => a.at - b.at);
+  let bytes = mine.reduce((s, x) => s + x.size, 0), left = mine.length;
+  for (const x of mine) {
+    const tooOld = now - x.at > STAGED_KEEP_MS;
+    const overCap = (left > STAGED_MAX_FILES || bytes > STAGED_MAX_BYTES) && now - x.at > STAGED_FRESH_MS;
+    if (!tooOld && !overCap) continue;
+    try { fs.unlinkSync(x.p); bytes -= x.size; left--; } catch (e) {}
+  }
+}
 function stageImages(cwd, text, images, scanPaths) {
   const out = String(text || '');
   // Where staged copies go: <cwd>/.session-board/attachments/, unless that
@@ -93,9 +117,16 @@ function stageImages(cwd, text, images, scanPaths) {
   // caller says so, rather than sending a path Codex will cut in half.
   const linked = (f) => { try { return fs.lstatSync(f).isSymbolicLink(); } catch (e) { return false; } };
   let dir = path.join(cwd, '.session-board', 'attachments');
-  if (dir.includes(',') || linked(path.join(cwd, '.session-board')) || linked(dir)) dir = path.join(os.tmpdir(), 'session-board-attachments');
+  // A % in the path is the comma's sibling (review 2026-12-20): on Windows
+  // the CLI is a .cmd run through cmd.exe, whose %VAR% expansion rewrites
+  // an argument carrying % even inside quotes (doubling %% is batch-file
+  // escaping; on a cmd /c line it arrives as two percents) - the picture
+  // path that reached the CLI named no file. So a %-carrying folder stages
+  // in the temp folder instead, and a %-named workspace picture is staged
+  // as a copy below, exactly as a comma path is.
+  if (dir.includes(',') || dir.includes('%') || linked(path.join(cwd, '.session-board')) || linked(dir)) dir = path.join(os.tmpdir(), 'session-board-attachments');
   const put = (buf, ext) => {
-    if (dir.includes(',')) return '';
+    if (dir.includes(',') || dir.includes('%')) return '';   // even the temp folder carries one: staging fails and the caller says so
     const name = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16) + ext;
     try {
       fs.mkdirSync(dir, { recursive: true });
@@ -106,10 +137,14 @@ function stageImages(cwd, text, images, scanPaths) {
         const st = fs.lstatSync(dest);
         // already staged, the same picture: reuse. A symlink or a different
         // file under the content name is not ours to hand over: a fresh name.
-        if (!st.isSymbolicLink() && st.isFile() && st.size === buf.length && fs.readFileSync(dest).equals(buf)) return dest;
+        if (!st.isSymbolicLink() && st.isFile() && st.size === buf.length && fs.readFileSync(dest).equals(buf)) {
+          try { const t = new Date(); fs.utimesSync(dest, t, t); } catch (e) {}   // in use again: not an old copy for the cleanup below
+          return dest;
+        }
         dest = path.join(dir, name.slice(0, 16) + '-' + crypto.randomBytes(4).toString('hex') + ext);
       } catch (e) {}
       fs.writeFileSync(dest, buf, { flag: 'wx' });
+      pruneStaged(dir);
       return dest;
     } catch (e) { return ''; }
   };
@@ -150,8 +185,12 @@ function stageImages(cwd, text, images, scanPaths) {
       try { fs.readSync(fd, head, 0, 12, 0); } finally { fs.closeSync(fd); }
       if (!imgMagic(head, ext)) return false;
       // a workspace picture attaches as itself, unless its path has a comma
-      // Codex would split on - then a staged copy, like an outside picture
-      add(inside(p) && !p.includes(',') ? p : put(fs.readFileSync(p), ext === '.jpeg' ? '.jpg' : ext));
+      // Codex would split on or a % cmd.exe would rewrite (above) - then a
+      // staged copy, like an outside picture. Staging that failed attaches
+      // nothing and says so by returning false, not a silent true.
+      const dest = inside(p) && !p.includes(',') && !p.includes('%') ? p : put(fs.readFileSync(p), ext === '.jpeg' ? '.jpg' : ext);
+      if (!dest) return false;
+      add(dest);
       return true;
     } catch (e) { return false; }
   };
@@ -1064,12 +1103,41 @@ class Channels {
       // files themselves, already staged; one gone missing is said, not dropped
       const carried = Array.isArray(o.imgFiles) ? o.imgFiles.filter((f) => typeof f === 'string' && f) : [];
       if (carried.length && carried.some((f) => !fs.existsSync(f))) return { ok: false, error: '附的圖已經不在了，重新貼一次再送' };
+      // carried back for a resend: in use again, so the staged-copy cleanup
+      // (pruneStaged) does not take one this very message is about to send
+      for (const f of carried) if (STAGED_NAME.test(path.basename(f))) { try { const t = new Date(); fs.utimesSync(f, t, t); } catch (e) {} }
       // a path named in the text is only followed for the user's own words
       // (said - not the shell notes or other text put in front of them, and
       // never board-internal text)
+      // a carried path cmd.exe/Codex would rewrite or split (staged before
+      // the % fix, or a workspace original): its bytes are staged afresh
+      // instead of handing the CLI that path
+      const restage = carried.filter((f) => f.includes('%') || f.includes(','));
+      const MIME_OF = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp' };
+      const extra = restage.map((f) => { try { return { mime: MIME_OF[path.extname(f).toLowerCase()] || '', data: fs.readFileSync(f).toString('base64') }; } catch (e) { return { mime: '', data: '' }; } });
       const st = stageImages(c.cwd, said, imgs, !!o.yours);
-      if (st.failed) return { ok: false, error: '有 ' + st.failed + ' 張圖附不上去（格式不支援、太大，或存不下來），訊息沒有送出' };
-      imgFiles = carried.concat(st.files).slice(0, IMG_MAX);
+      const re = extra.length ? stageImages(c.cwd, '', extra, false) : { files: [], failed: 0 };
+      if (st.failed || re.failed) return { ok: false, error: '有 ' + (st.failed + re.failed) + ' 張圖附不上去（格式不支援、太大，或存不下來），訊息沒有送出' };
+      st.files = re.files.concat(st.files);
+      // One picture once (review 2026-12-20): a resend carries the staged
+      // file back AND its text may name the same picture's path, which
+      // stageImages attaches again - the same file, or the same bytes
+      // under the workspace original's path. Dedupe by resolved path, then
+      // by content, so the CLI is handed each picture a single time.
+      imgFiles = [];
+      const seenPath = new Set(), seenBytes = new Set();
+      for (const f of carried.filter((x) => !restage.includes(x)).concat(st.files)) {
+        let key = f; try { key = fs.realpathSync(f); } catch (e) {}
+        if (seenPath.has(key)) continue;
+        seenPath.add(key);
+        try {
+          const h = crypto.createHash('sha1').update(fs.readFileSync(f)).digest('hex');
+          if (seenBytes.has(h)) continue;
+          seenBytes.add(h);
+        } catch (e) {}
+        imgFiles.push(f);
+        if (imgFiles.length >= IMG_MAX) break;
+      }
       imgCount = imgFiles.length;
       imgFiles = imgFiles.length ? imgFiles : null;
       imgs = null;
@@ -1670,4 +1738,4 @@ class Channels {
   }
 }
 
-module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, contentOf, stageImages, claudeEnv, trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS, LOG_MAX_CHARS };
+module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, contentOf, stageImages, pruneStaged, claudeEnv, trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS, LOG_MAX_CHARS };

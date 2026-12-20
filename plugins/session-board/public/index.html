@@ -8811,7 +8811,7 @@ async function drawCollab(preselect, fresh) {   // fresh: the form asked for (�
   const go = el('button', 'btn primary', '開始合作'); go.type = 'button';
   // 開始合作 in the page's own head, as every page's main button (2026-11-24: 別人的按鈕都在 fixed header): the form is under the list
   const byLine = el('div', 'cp-line'); byLine.append(by, byl); head.append(go);
-  const byRow = el('div', 'cp-opt'); byRow.append(byLine, el('div', 'hint', '成員的權限模式要一樣，訊息才送得到：模式不同時，收到的一方會把訊息扣住等它的使用者核可，看板對話沒有人能核可，就永遠送不到（實測）。終端機 session 的模式看板改不了，模式不一致時下面會警告。'));
+  const byRow = el('div', 'cp-opt'); byRow.append(byLine, el('div', 'hint', '成員的權限模式要一樣，訊息才送得到：模式不同時，收到的一方會把訊息扣住等它的使用者核可，看板對話沒有人能核可，就永遠送不到（實測）。終端機 session 的模式看板改不了，模式不一致時下面會警告。勾著「全部不問」時，成員裡的 Codex／Copilot 對話也連帶全部不問、整台電腦放行（連網、資料夾外都不擋），跟 Claude 成員一樣；不想放行就把勾拿掉。'));
   form.append(byRow);
   const msg = el('div', 'hint');
   go.addEventListener('click', async () => {
