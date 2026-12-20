@@ -298,6 +298,7 @@ test('the tour in a short window, moved under, turned, and at its last step', as
       } else if (step < 7) await p.click('.tour-acts .btn.primary');
     }
     await p.keyboard.press('Escape'); await p.waitForSelector('.tour-hint');
+    assert.strictEqual(await p.evaluate(() => [$('app'), $('peek')].some((x) => x && x.inert) || !!document.querySelector('.tabbar[inert]')), false, 'the board behind is let go when the tour ends');
     await p.click('.tour-hint-acts .btn.primary'); await p.waitForSelector('.tour-cat-row');
     // deep in the settings (voice chapter, step 2), then the page is scrolled away under the tour long after
     // the step started - a late load or a redraw doing the same must not strand the light off the screen

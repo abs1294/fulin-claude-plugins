@@ -5476,6 +5476,7 @@ function startTour(seg0) {
         if (tries < 5 || e !== litEl || !litVis || mid < 0.12 || mid > 0.92) {
           if (litEl && (e !== litEl || !litVis)) snap();
           place(); centerLit(e);   // place first: the card's height is part of where the middle is
+          capMax = Infinity;   // the cap place() just set was for where the lit place stood before centring: kept, it left the card capped to a room that no longer binds it, its words scrolling in a short card for the rest of the step (review 2026-12-20). The place() below caps it to the centred room.
         }
       }
       litEl = e; litVis = tourVis(e);
