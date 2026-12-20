@@ -70,7 +70,12 @@ test('normalize: session, message, tool start+complete joined, result, unknown k
 });
 
 test('quota errors are told from ordinary failures', () => {
-  for (const t of ['You have exhausted your AI Credits for this month', 'quota exceeded', 'insufficient credits', 'monthly limit reached', '額度用完了', 'You have used up your AI Credits', 'AI Credits exhausted', 'no AI Credits remaining', '100% of your AI Credits used', 'premium requests limit reached', 'You hit your usage limit', 'You reached your monthly limit', '100% of your quota used']) {
+  for (const t of ['AI Credits exhausted (resets in 12 hours)', 'Monthly limit reached, resets in 3 days', 'AI Credits exhausted: 0% remaining',
+    "AI Credits exhausted, you can't use premium models until they reset.", "Quota exceeded: you won't be able to use premium models until next month.",
+    'You have exhausted your AI Credits for this month', 'quota exceeded', 'insufficient credits', 'monthly limit reached', '額度用完了', 'You have used up your AI Credits', 'AI Credits exhausted', 'no AI Credits remaining', '100% of your AI Credits used', 'premium requests limit reached', 'You hit your usage limit', 'You reached your monthly limit', '100% of your quota used',
+    // passive and reworded used-up (review 2026-12-20, third round)
+    'Your AI Credits have been exhausted', 'Your monthly AI Credits are used up', 'Your usage limit has been reached', 'You have used all of your AI Credits',
+    "You've used 100% of your AI Credits", 'You have 0 AI Credits remaining', 'You have no premium requests remaining', 'Your credits are exhausted. They will reset on Jan 1', 'Your AI Credits have been exhausted and will be reset on Jan 1', 'AI Credits exhausted until Jan 1', 'Your monthly limit has been reached and resets after Jan 1', 'Credits remaining: 0 (resets Jan 1)']) {
     assert.strictEqual(Copilot.isQuotaError(t), true, t);
     assert.strictEqual(Copilot.normalize({ type: 'session.error', data: { message: t } })[0].quotaExhausted, true, t);
   }
@@ -81,10 +86,35 @@ test('quota errors are told from ordinary failures', () => {
     'AI Credits remaining: 120', '接近額度上限，已用 80%', '額度快用完了',
     // a bare limit / 100% with no quota noun is not exhaustion (red-team 2026-12-20):
     // the context window filling up, or hitting some other limit, must not cry relay
-    '100% of context window used', '100% of the context window is used', 'You hit your limit', 'You have hit your limit for this tool']) {
+    '100% of context window used', '100% of the context window is used', 'You hit your limit', 'You have hit your limit for this tool',
+    // looking ahead is a warning, not used up (review 2026-12-20, third round)
+    'Running out of quota soon', 'You will be out of credits soon', 'You are about to run out of AI Credits', 'You have used 99.5% of your AI Credits',
+    // a count that merely ends in 0, a rate limit, a negation, or an ordinary failure that happens to name
+    // credits / quota is not used up either (review 2026-12-20, third round)
+    'You have 10 premium requests remaining', 'Used 50 of 300 premium requests', 'Rate limit exceeded for premium requests, retry in 60s',
+    'Rate limit hit on premium requests endpoint', 'Your quota is not exhausted', 'Monthly limit not reached yet', 'Your premium requests did not run out',
+    'No AI Credits were used for this request', 'Error: maximum retries reached while checking quota', 'Timeout reached when fetching quota',
+    'Insufficient permissions to read credits', 'Reached end of file while reading credits.json',
+    // a decimal left is not 0; a condition or an explanation is not a report; a bare quota is a disk's or another
+    // API's; a rate limit anywhere makes it a throttle
+    'AI Credits remaining: 0.5', 'Credits remaining: 0.25 of 300', 'Once your premium requests have been used up, you\'ll fall back to the base model',
+    'If your AI Credits are exhausted, additional usage is billed', 'When your monthly limit has been reached, Copilot switches to the included model',
+    'Check whether your quota has been exceeded', 'Secondary rate limit; your quota was exceeded for this minute', 'The file quota was exceeded on disk', 'Your AI Credits have been exhausted?', '額度用完了？',
+    // asides, predictions, throttles and other quotas (review 2026-12-20, third round)
+    'You can keep using premium models until your AI Credits are exhausted.', 'Before your AI Credits are exhausted, consider enabling additional usage.',
+    'By the time your AI Credits are exhausted, you will be notified', 'At your current pace, you will have used 100% of your AI Credits by Jan 15.',
+    'Your AI Credits are exhausted in 3 days at this rate', 'Your usage limit has been reached. Please retry after 30 seconds.',
+    'Throttled: your premium requests have been exhausted for this minute.', '磁碟額度已達上限', 'The usage limit has been reached for this tool',
+    'You have used 100% of your monthly limit for uploads', '0 credits left', 'Your AI Credits were exhausted last month and have been reset.']) {
     assert.strictEqual(Copilot.isQuotaError(t), false, t);
     assert.strictEqual(Copilot.normalize({ type: 'session.error', data: { message: t } })[0].quotaExhausted, false, t);
   }
+  // a warning counts as used up only in the list's own wordings; the passive forms an error also takes stay a
+  // heads-up on a warning (a real run-out still ends the turn in an error, which asks)
+  const warn = (t) => Copilot.normalize({ type: 'session.warning', data: { message: t } }, new Map())[0];
+  assert.deepStrictEqual([warn('AI Credits exhausted').type, warn('AI Credits exhausted').quotaExhausted], ['error', true]);
+  assert.strictEqual(Copilot.isQuotaError('Your AI Credits have been exhausted'), true);
+  assert.deepStrictEqual([warn('Your AI Credits have been exhausted').type, warn('Your AI Credits have been exhausted').quotaExhausted], ['notice', undefined]);
   const failed = Copilot.normalize({ type: 'result', sessionId: 's-1', exitCode: 1, data: { message: 'AI Credits exhausted' } });
   assert.deepStrictEqual([failed[0].isError, failed[0].quotaExhausted], [true, true]);
 });

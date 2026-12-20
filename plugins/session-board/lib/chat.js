@@ -143,6 +143,7 @@ function stageImages(cwd, text, images, scanPaths, tmpRoot) {
         // file under the content name is not ours to hand over: a fresh name.
         if (!st.isSymbolicLink() && st.isFile() && st.size === buf.length && fs.readFileSync(dest).equals(buf)) {
           try { const t = new Date(); fs.utimesSync(dest, t, t); } catch (e) {}   // in use again: not an old copy for the cleanup below
+          pruneStaged(dir);   // a reuse is a use too: the folder is tidied whenever a picture goes through it, not only on a new copy
           return dest;
         }
         dest = path.join(dir, name.slice(0, 16) + '-' + crypto.randomBytes(4).toString('hex') + ext);
@@ -1141,12 +1142,14 @@ class Channels {
       // under the workspace original's path. Dedupe by resolved path, then
       // by content, so the CLI is handed each picture a single time.
       imgFiles = [];
-      const seenPath = new Set(), seenBytes = new Set();
+      const seenPath = new Set(), seenBytes = new Set(), sizes = new Map();
+      for (const f of carried.filter((x) => !restage.includes(x)).concat(st.files)) { try { const n = fs.statSync(f).size; sizes.set(n, (sizes.get(n) || 0) + 1); } catch (e) {} }
       for (const f of carried.filter((x) => !restage.includes(x)).concat(st.files)) {
         let key = f; try { key = fs.realpathSync(f); } catch (e) {}
         if (seenPath.has(key)) continue;
         seenPath.add(key);
         try {
+          if ((sizes.get(fs.statSync(f).size) || 0) < 2) throw 0;   // no other picture this size: nothing to compare, nothing read
           const h = crypto.createHash('sha1').update(fs.readFileSync(f)).digest('hex');
           if (seenBytes.has(h)) continue;
           seenBytes.add(h);

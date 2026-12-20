@@ -73,8 +73,33 @@ function argsFor(o = {}) {
 // verb, no credits left, or 100% used has to be there. The limit / 100% wordings must
 // name a quota noun (usage / monthly / credits / quota …): a bare "You hit your limit"
 // or "100% of context window used" is not the quota running out (red-team 2026-12-20).
-const QUOTA_RE = /(?:exhausted|used up|depleted|out of)\s+(?:your\s+|the\s+)?(?:monthly\s+)?(?:ai\s+)?(?:credits?|premium requests?|quota|allowance)|(?:ai\s+)?credits?\s+(?:exhausted|depleted|insufficient|used up)|premium requests?\s+(?:exhausted|depleted|used up)|(?:quota|allowance)\s+(?:exceeded|reached|exhausted|depleted|used up)|insufficient\s+(?:ai\s+)?(?:credits?|quota)|(?:usage|monthly|billing|premium requests?|quota)\s+limit\s+(?:reached|exceeded|hit)|(?:reached|exceeded|hit)\s+(?:your\s+|the\s+)?(?:monthly\s+)?(?:usage\s+|billing\s+|premium requests?\s+|quota\s+|ai credits?\s+)limit|(?:reached|exceeded|hit)\s+(?:your\s+|the\s+)?monthly\s+limit|no\s+(?:ai\s+)?credits?\s+(?:remaining|left)|(?:ai\s+)?credits?\s+remaining:?\s*0(?![\d.])|100%\s+of\s+(?:your\s+|the\s+)?(?:monthly\s+)?(?:ai\s+)?(?:credits?|premium requests?|quota|allowance|usage)\b[^.]{0,20}?\bused\b|額度(?:已)?(?:用完|不足|已滿|耗盡|沒了)|用量(?:用完|耗盡|已達上限|達到上限|超過上限)|(?:ai\s+)?credits?\s*(?:用完|耗盡)/i;
-const isQuotaError = (text) => QUOTA_RE.test(String(text || ''));
+// Two strengths (review 2026-12-20, third round). A WARNING is only a heads-up - the turn goes on - so it
+// counts as used up only in the list's own wordings above and nothing wider: a warning wrongly taken as
+// used up marks the item used up and offers a relay for nothing, while a real run-out still ends the turn
+// in an error event, which asks. An ERROR (the turn failed) also takes the passive forms the list misses -
+// "your AI Credits have been exhausted", "your usage limit has been reached", "used all of / 100% of your
+// AI Credits", "0 / no AI Credits remaining" - naming whose quota it is (your ..., or Copilot's own
+// nouns). Both are vetoed per clause by a look ahead (soon, about to, approaching, will have, in N days, under
+// 100%; a reset countdown is not one), a negation up to or just after the wording (not a consequence
+// after a comma - "exhausted, you can't use ..." is still used up), a condition or an aside (once / after / before / until / if / when / in case / by the
+// time ... your), a question; and a throttle anywhere in the message (rate limit, 429, for this minute, retry
+// in N seconds) is never used up.
+const QUOTA_LIST = new RegExp(String.raw`(?:exhausted|used up|depleted|out of)\s+(?:your\s+|the\s+)?(?:monthly\s+)?(?:ai\s+)?(?:credits?|premium requests?|quota|allowance)|(?:ai\s+)?credits?\s+(?:exhausted|depleted|insufficient|used up)|premium requests?\s+(?:exhausted|depleted|used up)|(?:quota|allowance)\s+(?:exceeded|reached|exhausted|depleted|used up)|insufficient\s+(?:ai\s+)?(?:credits?|quota)|(?:usage|monthly|billing|premium requests?|quota)\s+limit\s+(?:reached|exceeded|hit)|(?:reached|exceeded|hit)\s+(?:your\s+|the\s+)?(?:monthly\s+)?(?:usage\s+|billing\s+|premium requests?\s+|quota\s+|ai credits?\s+)limit|(?:reached|exceeded|hit)\s+(?:your\s+|the\s+)?monthly\s+limit|no\s+(?:ai\s+)?credits?\s+(?:remaining|left)|(?:ai\s+)?credits?\s+remaining:?\s*0(?![\d.])|100%\s+of\s+(?:your\s+|the\s+)?(?:monthly\s+)?(?:ai\s+)?(?:credits?|premium requests?|quota|allowance|usage)\b[^.]{0,20}?\bused\b|額度(?:已)?(?:用完|不足|已滿|耗盡|沒了)|用量(?:用完|耗盡|已達上限|達到上限|超過上限)|(?:ai\s+)?credits?\s*(?:用完|耗盡)`, 'i');
+const QUOTA_YOURS = String.raw`(?:your\s+)?(?:monthly\s+)?(?:ai\s+credits?|premium\s+requests?)|your\s+(?:monthly\s+)?(?:quota|allowance|usage\s+limit|monthly\s+limit|credits?)`;
+const QUOTA_MORE = new RegExp('(?:' + QUOTA_YOURS + String.raw`)\s+(?:have|has|are|is)\s+(?:been\s+)?(?:fully\s+|all\s+)?(?:exhausted|depleted|used\s+up|reached|exceeded|run\s+out)` +
+  String.raw`|used\s+(?:all|100\s*%)\s+of\s+(?:(?:your\s+)?(?:monthly\s+)?(?:ai\s+credits?|premium\s+requests?)|your\s+(?:monthly\s+)?quota)\b` +
+  String.raw`|(?:^|[^\d.])(?:0|no)\s+(?:ai\s+credits?|premium\s+requests?)\s+(?:remaining|left)\b`, 'i');
+const QUOTA_AHEAD = /\b(?:soon|about\s+to|approaching|nearly|almost|close\s+to|going\s+to|will\s+(?:soon|have|be\s+(?:out|exhausted|used\s+up|depleted|reached)|run\s+out)|at\s+(?:this|your\s+current)\s+(?:rate|pace)|(?<!resets?\s|reset\s)in\s+\d+\s+(?:days?|hours?|minutes?|weeks?))\b|(?:^|[^\d.])(?:[1-9]\d?(?:\.\d+)?|0\.\d+)\s*%|快|即將|接近|將要/i;
+const QUOTA_NEG = /\b(?:not|never|no\s+longer)\b|n't\b/i;
+const QUOTA_NOT = /^\W*(?:once|after|before|until|if|when|whether|unless|in\s+case|by\s+the\s+time)\b|\b(?:once|after|before|until|if|when|whether|unless|in\s+case|by\s+the\s+time)\s+(?:your|the|you)\b|\b(?:last|previous)\s+(?:month|week|cycle)\b|[?？]|沒有用完|未用完|如果|一旦/i;
+const QUOTA_THROTTLE = /rate[\s-]?limit|too many requests|\b429\b|throttl|\bfor\s+this\s+(?:minute|hour)\b|(?:retry|try\s+again)\s+(?:after|in)\s+\d+\s*(?:s|secs?|seconds?|mins?|minutes?)\b|try\s+again\s+shortly/i;
+// clauses end at ; ! a line, the CJK stops, a full stop that ends a sentence (followed by a space or the
+// end) - not a decimal point, so 'remaining: 0.5' stays one clause and is not read as 0 - or after a
+// question mark, which stays with its clause so the question vetoes it
+const quotaSays = (text, re) => { const t = String(text || ''); return !QUOTA_THROTTLE.test(t) && t.split(/[;!\n。；！]+|\.(?=\s|$)|(?<=[?？])/).some((c) => !QUOTA_AHEAD.test(c) && !QUOTA_NOT.test(c)
+  && re.some((r) => { const m = r.exec(c); return m && !QUOTA_NEG.test(c.slice(0, m.index + m[0].length) + c.slice(m.index + m[0].length).split(/[,:(]/)[0].split(/\s+/).slice(0, 4).join(' ')); })); };
+const isQuotaError = (text) => quotaSays(text, [QUOTA_LIST, QUOTA_MORE]);     // the turn failed: the list and the passive forms
+const isQuotaWarning = (text) => quotaSays(text, [QUOTA_LIST]);             // a heads-up: the list's wordings only
 
 const str = Codex.str;   // shared cap (lib/codex.js)
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
@@ -132,7 +157,7 @@ function normalize(e, pending = new Map()) {
       // a warning naming the quota running out is the relay signal, not a
       // once-per-conversation yellow card (review 2026-12-20, the same gate
       // lib/codex.js puts on its known warnings)
-      return isQuotaError(text) ? [{ type: 'error', text, quotaExhausted: true }]
+      return isQuotaWarning(text) ? [{ type: 'error', text, quotaExhausted: true }]
         : [{ type: 'notice', text: 'Copilot 提醒：' + text }];
     }
     case 'session.error':
@@ -175,4 +200,4 @@ function syncSkills(homeDir) {
   return Codex.syncSkills(homeDir);
 }
 
-module.exports = { BIN, INSTALL_HINT, findCopilot, spawnPlan, toolsFor, argsFor, normalize, isQuotaError, syncSkills };
+module.exports = { BIN, INSTALL_HINT, findCopilot, spawnPlan, toolsFor, argsFor, normalize, isQuotaError, isQuotaWarning, syncSkills };
