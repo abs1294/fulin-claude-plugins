@@ -5321,22 +5321,21 @@ function startTour(seg0) {
     absent.hidden = exact;
     if (!exact) absent.textContent = note || '你現在的畫面還沒有這個東西，亮的是它會出現的位置附近。';
     const k = VP.rectPerCss, W = innerWidth / k, H = innerHeight / k, pad = 6, gap = 12;
-    // the card is let out to its own height for the measuring, every placing: measured still capped from the
-    // last placing, it looks short enough to sit where a short card fits, then grows into that room when the
-    // cap is set - and the next placing, measuring it capped wide-and-short, puts it back narrow, its words
-    // reflowing taller under the reader (at 800x600 the words scrolled to their end snapped back on 12 steps,
-    // review 2026-12-20). Letting it out clamps where the reader has scrolled its words to, so that place is
-    // put back once it is capped again below - the end if they were at the end - in the same task, nothing
-    // painted in between: no jump to its top, and no scroll for WebKit to tell of round and round (the
-    // 2026-12-17 round was letting it out and leaving the words where the clamp dropped them; onScroll also
-    // ignores the card's own scrolling). capMax still only ever shrinks between the resets in settle(),
-    // onResize and the real lit place arriving, so the card itself does not grow under the reader.
+    // the card is measured at its own height, every placing: measured as capped from the last placing, it
+    // looked short enough to sit where a short card fits, then grew into that room when the cap was set - and
+    // the next placing, measuring it capped wide-and-short, put it back narrow, its words reflowing taller under
+    // the reader (at 800x600 the words scrolled to their end snapped back on 12 steps, review 2026-12-20). Where
+    // the reader has scrolled its words to is put back after the cap below - the end if they were at the end.
+    // capMax still only ever shrinks between the resets in settle(), onResize and the real lit place arriving,
+    // so the card itself does not grow under the reader.
     const wordsAt = tip.scrollTop, wordsRange = tip.scrollHeight - tip.clientHeight;
     const wordsEnd = wordsRange > 2 && wordsAt >= wordsRange - 2;   // (let out at a step's start there is no range and wordsAt is 0: that is the top, not the end)
     const wordsBack = () => { tip.scrollTop = wordsEnd ? tip.scrollHeight - tip.clientHeight : wordsAt; };
-    tip.style.maxHeight = '';
+    // its own height is read off its content (scrollHeight is the words' full height even capped, plus the
+    // border and any scrollbar), not by letting the cap go: letting it go and back each placing made WebKit
+    // tell of a card scroll every time, a round of them the reader never made (review 2026-12-20).
     const tw = Math.min(360, W - 24); tip.style.width = tw + 'px';
-    const th = tip.offsetHeight;
+    const th = tip.scrollHeight + (tip.offsetHeight - tip.clientHeight);
     if (!tourVis(e)) { hole.hidden = true; tip.style.maxHeight = Math.max(140, H - 32) + 'px'; tip.style.left = (W - tw) / 2 + 'px'; tip.style.top = Math.max(16, Math.min((H - tip.offsetHeight) / 2, H - tip.offsetHeight - 16)) + 'px'; wordsBack(); return; }
     // a new step, the lit place just appeared, or it swapped for the real one while its page loaded: straight
     // there, no glide over it (the glide between steps covered 91% of the next lit place on its way)
