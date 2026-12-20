@@ -2,6 +2,11 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.75.11] - 2026-12-20
+### Fixed
+- **接力佇列停在 Gemini 時，首頁也照 Gemini 開。** 首頁判斷「用誰開」漏了 Gemini，佇列停在 Gemini 時首頁的附圖說明還寫 Claude；補上，跟其他地方的名字一致。
+- **Codex、Copilot 對話不再寫「Claude 正在思考…」。** 對話頁的思考中／執行中那一行、輸入框「正在執行」的提示、核可卡（「想要執行」）、提問卡、還沒交出去的指令卡（「不交給…」）、沒被讀到的訊息、交給你的檔案、被擋下後改用別的方式、引用回覆的標示、「改了什麼」面板的交付檔與連結說明，全部照這個對話是哪一家顯示（Claude／Codex／Copilot，Gemini 的名字也先備好）。沒登入的提示也照家別講：Claude 對話照舊說去終端機 /login，其他家說到設定 →「接力佇列」登入。其他寫死 Claude 的泛用文案一併改掉（首頁上傳檔案照路徑讀的是誰、等待圖示、自動隱藏、導覽引用的輸入框文字等）；真正 Claude 專屬的不動：「Claude 怎麼做事」（CLAUDE.md）、Claude 帳號與登入、請 Claude 畫的等待圖示、外掛分析與綜合評估、搜尋索引裡的「Claude 說過」（索引的是 Claude 的對話紀錄）。
+
 ## [0.75.10] - 2026-12-20
 ### Fixed
 - **Copilot 的警告分清楚「已經用完」和「快用完」。** Copilot 的警告明講額度已經用完（「AI Credits exhausted」「usage limit reached」這類固定說法），看板當額度用完處理、跳接力提醒；快用完、預估會用完、限流、條件說明（用了 80%、接近上限、about to run out、until／before your credits are exhausted、retry in 30 seconds）都是黃色提醒，不會誤觸接力。對話失敗的錯誤訊息另外也認被動說法（「your AI Credits have been exhausted」「your usage limit has been reached」）。
