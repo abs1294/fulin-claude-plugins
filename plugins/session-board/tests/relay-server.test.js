@@ -96,6 +96,7 @@ const fakeSpawn = (bin, args, opts) => {
 };
 
 let server, port, accounts, channels;
+const codexQuotaKicks = [];   // board Codex turn ends asking cc-statusline to gather (2026-12-19 review)
 const binState = { codex: true, copilot: true };   // flipped by the uninstalled-CLI test (2026-12-11)
 const ask = (p, body) => new Promise((resolve, reject) => {
   const data = body === undefined ? null : Buffer.from(JSON.stringify(body), 'utf8');
@@ -128,6 +129,7 @@ test.before(async () => {
     accounts, channels, notices: new Notices(path.join(data, 'notices.db')),
     noTimers: true, noSchedules: true, out: { spawn: fakeSpawn },
     codexBin: () => (binState.codex ? FAKE_CODEX : ''), copilotBin: () => (binState.copilot ? FAKE_COPILOT : ''),
+    refreshProviderQuota: (id) => { codexQuotaKicks.push(id); return Promise.resolve({ ok: true, asked: true }); },
   });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
 });
@@ -207,6 +209,11 @@ test('a Copilot quota error offers relay to the next item; confirming hands back
   assert.ok(cont.handedOff && cont.handedOff.toProvider === 'codex', 'the Copilot original is marked');
   assert.match(codexInputs.join('\n'), /交接摘要：Copilot 進度到一半/, 'the Codex continuation got the Copilot summary');
   assert.strictEqual(r.json.relay, null, 'moved on: no reminder left');
+  // the Codex continuation's turn ending asked cc-statusline to gather fresh
+  // figures (throttled server-side; the stub counts the askings that got through)
+  await settle();
+  assert.ok(codexQuotaKicks.length >= 1 && codexQuotaKicks.every((id) => id === 'codex'),
+    'a board Codex turn end triggers quota gathering: ' + JSON.stringify(codexQuotaKicks));
 });
 
 test('LINE stays Claude, an uninstalled queue position falls back with a notice, /api/model and messages (2026-12-11)', async () => {
@@ -258,4 +265,60 @@ test('a relay confirm for a stale reminder answers 409 with the current accounts
   assert.ok(Array.isArray(r.json.queue) && r.json.relay, 'the 409 carries accountsView, as snooze already did');
   r = await ask('/api/accounts', { relay: 'snooze' });
   assert.strictEqual(r.status, 200);
+});
+
+test('sitting on Codex, /api/quota names whose figures they are: the Claude account, not Codex (2026-12-19)', async () => {
+  let r = await ask('/api/accounts', { queue: [{ provider: 'codex', accountId: 'plus', enabled: true }, { provider: 'claude', accountId: 'default', enabled: true }] });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  r = await ask('/api/accounts', { switchItem: 'codex:plus' });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  r = await ask('/api/quota');
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  assert.strictEqual(r.json.currentItem, 'codex:plus', 'the queue sits on Codex');
+  assert.deepStrictEqual(r.json.quotaFor, { provider: 'claude', accountId: 'default' }, 'the figures are the Claude account\'s, said so');
+  assert.strictEqual(r.json.providerQuota.provider, 'codex', 'Codex figures ride along as providerQuota');
+  assert.strictEqual(r.json.queue.find((i) => i.current).quotaKnown, r.json.providerQuota.windows.length > 0, 'known exactly when gathered figures exist, never estimated');
+});
+
+test('second review C: onTurnEnd trailing retry, failure retry, boardInternal does not eat the slot', async () => {
+  const data = path.join(HOME, '.claude', 'session-board');
+  const acc2 = new Accounts(path.join(data, 'accounts2.json'), {
+    homeDir: HOME, dataDir: data, quotaOf: () => quota99,
+    codexInstalled: () => true, copilotInstalled: () => true,
+  });
+  const ch2 = new Channels(path.join(data, 'channels2.json'), {
+    spawn: fakeSpawn, codexBin: () => FAKE_CODEX, copilotBin: () => FAKE_COPILOT,
+    codexSync: require('./_fake').noSync, copilotSync: require('./_fake').noSync,
+    homeDir: HOME, transcriptOf: () => 'x', accountEnv: () => acc2.envFor(),
+  });
+  let calls = 0;
+  const srv2 = createServer(TOKEN, 0, {
+    accounts: acc2, channels: ch2, notices: new Notices(path.join(data, 'notices2.db')),
+    noTimers: true, noSchedules: true, out: { spawn: fakeSpawn },
+    codexBin: () => FAKE_CODEX, copilotBin: () => FAKE_COPILOT,
+    codexQuotaKickMs: 80, codexQuotaRetryMs: 80,
+    refreshProviderQuota: () => { calls++; return Promise.resolve(calls === 1 ? { ok: false, asked: true, error: 'x' } : { ok: true, asked: true }); },
+  });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    // the board's own integration conversation does not eat the slot
+    ch2.onTurnEnd({ provider: 'codex', boardInternal: true });
+    await sleep(20);
+    assert.strictEqual(calls, 0, 'boardInternal turn end: no kick, slot untouched');
+    // a real turn kicks at once; it fails, so it retries by itself
+    ch2.onTurnEnd({ provider: 'codex' });
+    await sleep(20);
+    assert.strictEqual(calls, 1, 'real turn end kicks immediately after boardInternal');
+    // another turn inside the throttle: one trailing asking, not dropped
+    ch2.onTurnEnd({ provider: 'codex' });
+    ch2.onTurnEnd({ provider: 'codex' });
+    await sleep(300);
+    assert.ok(calls >= 2, 'failure retried / trailing asking ran: calls=' + calls);
+    const settledCalls = calls;
+    await sleep(250);
+    assert.strictEqual(calls, settledCalls, 'no endless retrying once it succeeds');
+  } finally {
+    try { ch2.shutdown(); } catch (e) {}
+    try { srv2.close(); } catch (e) {}
+  }
 });

@@ -20,6 +20,7 @@
 | 資料 | 原始來源 |
 | --- | --- |
 | 帳號額度（5 小時、7 天） | 向 Claude Code 查（get_usage）、狀態列收到的額度 |
+| Codex 帳號額度（5 小時、7 天） | Codex 自己 session log（rollout jsonl）裡的 `rate_limits` 快照（2026-12-19 起，見「非 Claude provider 的額度」） |
 | token 用量、花費 | 對話紀錄裡每則回應的 usage、牌價表 |
 | context 用掉多少 | 最近一則回應的 usage |
 | 對話活動（訊息數、壓縮次數、子代理、skill、MCP、改過的檔、排程、摘要） | hook 收到的內容 |
@@ -70,7 +71,7 @@
 
 **這是一次明示的邊界變更，不是既有例外的自然延伸。** 原本的界線是「用量只由 cc-statusline 蒐集」；戰情室要把 Codex／Copilot 跟 Claude 並排分家列，是使用者批准的新需求（批准戰情室 provider 用量列），而 cc-statusline 蒐集的是 Claude Code 的用量、目前不收 Codex／Copilot，所以這一段在過渡期間讓 session-board 保有「自己啟動回合的回報」的累計與按月分桶。過渡的條件與退場方式寫死在這裡，免得例外慢慢長成第二套蒐集：
 
-- **範圍只到看板自己啟動的回合**：不讀 Codex 的 rollout jsonl、不讀 Copilot 的任何原始紀錄、不向任何一家查額度；終端機自己跑的用量不在裡面，畫面要明說。
+- **範圍只到看板自己啟動的回合**：看板不讀 Codex 的 rollout jsonl、不讀 Copilot 的任何原始紀錄、不向任何一家查額度；終端機自己跑的用量不在裡面，畫面要明說。（Codex 額度是另一回事：由 cc-statusline 蒐集，見下一節。）
 - **只供看板自己的畫面**：不寫公開介面、不作其他 plugin 的來源、不跟 Claude 加總成一個總數、不計價（下面逐條）。
 - **退場**：哪天要「這台機器全部的 Codex／Copilot 用量」或跨 plugin 的合計，就由 cc-statusline 去收原始來源、在這份另開介面，session-board 改讀介面、刪掉自己的累計；在那之前，任何擴大（新欄位、新來源、跨對話合計超出分家列）都要先改這份、經使用者同意，不可以靠「已經有例外了」往外推。
 
@@ -84,6 +85,60 @@ session-board 自己啟動的 Codex／Copilot 回合（`lib/codex.js`、`lib/cop
 
 理由：cc-statusline 蒐集的是 Claude Code 的用量。Codex 其實有原始來源——它自己的 rollout jsonl（`~/.codex/sessions` 底下的 rollout 檔）——但看板只顯示自己啟動回合的回報、不讀 rollout，cc-statusline 目前也不收它，所以「這台機器全部的 Codex／Copilot 用量」還沒有來源，戰情室分家列也只算看板自己啟動的。哪天要跨 plugin 的合計，就在這份另開介面、由 cc-statusline 去收 rollout，不從看板的顯示數字長出來。
 
+## 非 Claude provider 的額度（2026-12-19，使用者批准）
+
+額度蒐集是**可插拔的 provider 模組**：`hooks/limits/<id>.js` 一家一個，統一介面
+`{id, label, collect(o), unknownReason}`。`collect` 回傳
+`{at, plan, windows: [{window_minutes, used_percentage, resets_at}], reached, credits}`，
+或回傳 null 表示這家查不到、`unknownReason` 用使用者看得懂的話寫明為什麼。
+runner（`hooks/provider-limits.js`）把每家寫成公開介面檔 `S/<id>-limits.json`；
+讀的人（session-board 額度卡）只認這個形狀，不認得任何一家的原始來源。
+
+**新增一家 provider 的步驟**：(1) 先在這份登記它的原始來源與介面檔；
+(2) 寫 `hooks/limits/<id>.js` 實作 `collect`（同步函式；只碰原始來源、只寫
+數字/名稱/時間、不讀對話內容、不讀別人的憑證、不花 token）；(3) 在
+`hooks/limits/index.js` 登記；(4) 加測試（假的原始來源）。讀取端不用改。
+`collect` 的回傳由 runner 驗（`provider-limits.js` 的 `validateCollect`）：
+`at` 要是真的過去時間、`windows` 要是陣列且每窗的百分比在 0–1000、重置
+不超過視窗長度加一天、`plan` 正規化（去空白、小寫）；不合形狀（包括回傳
+Promise、未來的 `at`）一律當這次沒查到，舊數字留著或寫 `unknownReason`，
+不寫壞掉的介面檔。同長度視窗重複出現時，先取還在計時的，其次取最高讀數。
+沒有視窗時要靠 `credits` 或 `reached` 站得住：空殼 `credits`（沒有
+`has_credits`／`unlimited`、餘額也不是數字）跟只有空白的 `reached`
+都不算數字，當這次沒查到；餘額不是數字字串就當沒回報。
+
+各家現況：
+
+- **Claude**：`hooks/account-limits.js` 向 Claude Code 查（既有），介面檔 `S/account-limits.json`（分 profile）。
+- **Codex**：`hooks/codex-limits.js` 讀 Codex 自己 session log
+  （`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`，`$CODEX_HOME` 換位置）尾端
+  `token_count` 事件的 `rate_limits` 快照，只取那個物件，不讀對話內容、不記 token 數。
+  `CODEX_HOME` 的解讀要說清楚：蒐集端把相對路徑一律從家目錄算（`~` 也是家目錄；
+  Windows 的 `C:cx` 這種 drive-relative、`\cx` 這種 root-relative 從家目錄所在
+  磁碟算），所以每次蒐集看的是同一個資料夾；但 Codex 本人可能把相對路徑從它
+  執行時的工作資料夾算，看板或終端機的 Codex 回合就可能把 log 寫到別的地方、
+  蒐集不到。兩邊保證一致的只有絕對路徑（或 `~` 開頭），相對路徑不保證。
+  `limit_id` 不是 `codex` 的是單一模型的額度桶，跳過。`at` 是那次回覆的時間——
+  數字跟這台電腦上最後一次 Codex 回覆一樣新，畫面要寫幾分鐘前。格式不是 OpenAI
+  公開介面，解析防禦式：認不得就當沒有，不給錯數字；時間戳在未來的快照不採，
+  介面檔裡若有未來的 `at`（時鐘被調過、檔案從別台複製來），下一次蒐集會修掉，
+  不會被它凍住。掃最近 31 天的日期資料夾（月視窗的最後一份快照可能幾週前，
+  還在計時），其中依檔案修改時間最新的 48 個 log 全部看完、取 `at` 最新的一份
+  （檔案修改時間不代表快照新舊，不提早停；每檔先讀尾端一小段、找不到快照才
+  往前擴段，已找到更新快照後不可能贏的行只看時間戳跳過，省的是讀取與解析
+  成本，不是少看 log）；48 個上限是真的上限——快照若只在
+  更舊的 log 裡，這次蒐集看不到，數字就停在上次的並寫明年齡。介面檔
+  `S/codex-limits.json`。
+- **Copilot**：查不到。剩餘 AI Credits 只有 GitHub 未公開的內部端點，要讀使用者
+  在 Copilot 登入檔裡的 OAuth token——不讀別人的憑證，所以不做，`unknownReason` 明說。
+- **Gemini**：查不到。它的 `/stats` 向 Google Code Assist 端點查，要用使用者的
+  OAuth access token——同上不做，`unknownReason` 明說。
+
+哪天 Copilot/Gemini 出了不用憑證的本機來源，就在它們的模組裡實作 `collect`，
+其他都不用改。（Gemini 模組在 cc-statusline 備著，但 session-board 的接力佇列
+只有 Claude／Codex／Copilot，沒有 Gemini 項目，所以看板不會顯示 Gemini 額度，
+文件與畫面都不宣稱它查得到或查不到——佇列哪天加了 Gemini 才算數。）
+
 ## 公開介面
 
 位置：`S`＝`~/.claude/cc-statusline/state`，`U`＝`~/.claude/usage-data`；`<sid>`＝session id 去掉非英數字後的前 24 字。
@@ -93,6 +148,7 @@ session-board 自己啟動的 Codex／Copilot 回合（`lib/codex.js`、`lib/cop
 | 介面 | 檔案 | 欄位 | 多久更新 | 產生者 |
 | --- | --- | --- | --- | --- |
 | 帳號額度 | `S/account-limits.json` | `v:1`、`at`、`tried`、`none`、`five_hour`、`seven_day`；視窗是 `{used_percentage, resets_at(秒或 null)}` 或 null。null＝帳號沒有這個額度；`resets_at` 是 null＝有、目前沒在計時；`none:true`＝這個帳號沒有這種額度（API key） | 每次回覆完，最多 5 分鐘一次 | `hooks/account-limits.js`（1.9.0 起） |
+| Codex 帳號額度 | `S/codex-limits.json` | `v:1`、`at`（那次 Codex 回覆的時間）、`plan`、`five_hour`、`seven_day`、`windows`（全部視窗，`{used_percentage, resets_at(秒或 null), window_minutes}`，短到長；同長度重複出現先取還在計時的、其次最高的那個）、`reached`、`credits`、`tried`；視窗 null＝方案沒有這個視窗。其他 provider 同形狀：`S/<id>-limits.json`，查不到時是 `{v:1, tried, unknown: 原因}` | Claude 回覆完（Stop hook 觸發，最多 5 分鐘一次）、看板 Codex 回合結束（看板請 cc-statusline 重查，見「入口」）、按 ↻ 立即 | `hooks/codex-limits.js`／`hooks/provider-limits.js`（1.16.0 起） |
 | 單一對話用量 | `S/claude-toksum2-<sid>.json` | `v:1`、`at`、`total`：`cost`、`tok`、`mainCost`、`mainTok`、`agentCost`、`agentTok`、`agentRuns`、`unpricedTok`、`approxTok`（後兩個大於 0＝有一部分沒有單價或是暫估單價）；`context`：`{tokens, model, effort, at}`，最近一則回覆送進模型的量，還沒回覆過是 null | 回覆完、送出訊息、子代理結束、狀態列刷新 | `scripts/lib-session-usage.js`（1.10.0 起） |
 | 每則用量紀錄 | `U/records/meta.json`、`U/records/<yyyy-mm>/<專案>.jsonl`（專案＝對話紀錄的資料夾名，超過 180 字的縮短，跟 `meta.projects` 同名） | 一行一則，已去重、已計價，只增不減：`id`、`ts`、`sid`、`agent`、`role`、`team`、`file`、`line`、`model`、`key`、`in`、`out`、`cw5`、`cw1`、`rd`、`think`、`cost`、`flag`、`entry`、`acct`；0 與空字串省略；月份照 `ts` 的 UTC。`acct`（1.15.0 起，2026-12-10）＝產生該則的帳號 profile 識別：該 profile 設定目錄絕對路徑的 md5 base64 前 12 字（`scripts/lib-records.js` 的 `acctKey(dir)`；預設帳號算 `~/.claude` 的，所以每個帳號都有值可對應；路徑本身不寫進紀錄）。只在 hook 指名該對話來收集時蓋章——那時收集程序的 `CLAUDE_CONFIG_DIR` 就是該對話跑的帳號；指名收集同時觸發全掃時，也只有被指名那個對話（含其子代理）的紀錄蓋章。全掃收集到的不蓋：全掃程序的環境不代表那些對話的帳號，蓋了會歸錯。沒有 `acct`＝不知道是哪個帳號（舊紀錄、全掃先收到的、複製對話帶過來後由全掃定案的），匯總時當未知，不要當預設帳號。`meta.json`：`v:1`、`at`、`prices`、`modelIds`、`projects`、`months`、`records`、`unread`（上次全部看過時有幾份讀不到，不是 0 就代表可能少算）。逐欄說明在 `scripts/lib-records.js` 檔頭。Claude Code 清掉對話紀錄之後仍留著 | 該對話回覆完、送出訊息、子代理結束；全部對話最多 10 分鐘一次（`meta.at`＝上次全部看過的時間） | `scripts/lib-records.js`（1.10.0 起） |
 | 全機用量明細 | `U/cc-statusline-usage-detail.json` | `v:1`、`at`、`sig`、`tz`、`prices`、`modelIds`、`byDay`、`byModel`、`byProject`、`sessions`、`sessionsTotal`、`sessionsRest` | 最多 15 分鐘一次（1.9.x 是 6 小時） | `scripts/all-usage-refresh.js`：從每則用量紀錄匯總（1.9.0 起） |
@@ -111,7 +167,13 @@ session-board 自己啟動的 Codex／Copilot 回合（`lib/codex.js`、`lib/cop
 
 | 入口 | 指令 | 做什麼 | 限制 | 版本 |
 | --- | --- | --- | --- | --- |
-| 立即重查額度 | `node <cc-statusline>/hooks/account-limits.js --refresh` | 不等平常的 5 分鐘，馬上向 Claude Code 查一次額度、寫進 `S/account-limits.json`，查完印一行 `{ok, asked, at, tried, error}`（`asked`＝這次有沒有真的去查）。帶 `CLAUDE_CONFIG_DIR` 跑，就是查那個 profile 帳號的額度、寫進它自己的那份（2026-12-10） | 30 秒內查過（含別人觸發的）就不再查、直接回那次的結果；正在查就等它查完。不花 token，約 2 秒 | 1.11.0 起；舊版不印任何東西 |
+| 立即重查 provider 額度 | `node <cc-statusline>/hooks/provider-limits.js --refresh <provider-id>` | 馬上蒐集那一家的額度、寫進 `S/<id>-limits.json`，印一行 `{ok, asked, at, tried, error?, note?}`（契約與下面 Claude 的一樣）。Codex 是重讀它的 session log；查不到的家回 `ok:false` 加原因。Claude 不走這條：它分 profile 查（下面那條），在這裡問只回報現有數字（`asked:false`）、不寫檔 | 30 秒內蒐集過就不再蒐集（每一家各自算，`tried` 在未來也算剛蒐集過，不繞節流）。不花 token | 1.16.0 起 |
+| 看板 Codex 回合結束 | 看板呼叫上面那條 `--refresh codex`（不是新入口） | 看板自己啟動的 Codex 回合結束時，那次回覆剛把新快照寫進 Codex 的 log，看板請 cc-statusline 現在蒐集，額度卡與接力提醒不用等下一次 Claude 回覆或按 ↻。看板只觸發、不讀 log | 看板端 30 秒節流（節流內結束的回合排一次 trailing 蒐集、不丟掉；蒐集失敗自動重試兩次；看板自己的整合對話不占名額），cc-statusline 端同樣 30 秒節流；不花 token、不等它查完 | 1.16.1 起 |
+| 立即重查額度 | `node <cc-statusline>/hooks/account-limits.js --refresh` | 不等平常的 5 分鐘，馬上向 Claude Code 查一次額度、寫進 `S/account-limits.json`，查完印一行 `{ok, asked, at, tried, error?, note?}`（`asked`＝這次有沒有真的去查）。帶 `CLAUDE_CONFIG_DIR` 跑，就是查那個 profile 帳號的額度、寫進它自己的那份（2026-12-10） | 30 秒內查過（含別人觸發的）就不再查、直接回那次的結果；正在查就等它查完。不花 token，約 2 秒 | 1.11.0 起；舊版不印任何東西 |
+
+三條重查入口同一個契約：這次沒查到新數字但舊數字還在，是 `ok:true` 加 `note`
+明說顯示的是舊數字（舊數字不被「查不到」蓋掉）；完全沒有數字、或查到了但
+寫不進介面檔，是 `ok:false` 加 `error`。
 
 「單一對話用量」與「每則用量紀錄」的同一個對話，合計相同；例外是 2.1.32x 之前複製出來的對話：前者把帶過來的舊內容也算進去，後者算原本那個對話的。
 
