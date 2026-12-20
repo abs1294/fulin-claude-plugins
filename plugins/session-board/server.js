@@ -3094,7 +3094,7 @@ function createServer(token, port, deps = {}) {
                   return f ? cachedHistory(f, { max: 30 }).items.filter((x) => (x.role === 'user' || x.role === 'assistant') && x.text) : [];
                 },
                 onProgress,
-              }, { toProvider: due.to.provider, fromProvider: due.from.provider, fromWord: { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' }[due.from.provider] || 'Claude', toWord: { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' }[due.to.provider] || 'Claude' });
+              }, { toProvider: due.to.provider, fromProvider: due.from.provider, fromWord: { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[due.from.provider] || 'Claude', toWord: { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[due.to.provider] || 'Claude' });
               sw = accounts.switchItem(due.to.itemId, 'relay');
               accounts.noteRelay({ from: due.from.itemId, to: due.to.itemId, handed: result.handed.length, failed: result.failed.length, switched: sw.ok });
               if (result.failed.length) notices.open({ key: 'relay-handoff', kind: 'limit', title: '接力到「' + due.to.name + '」：' + result.failed.length + ' 個對話沒交接成功', text: result.failed.map((x) => '「' + x.title + '」' + x.why).join('；').slice(0, 500) });
@@ -3639,7 +3639,7 @@ function createServer(token, port, deps = {}) {
         if (body.by === 'line') { setSecretary(c.sessionId, true); noteOpened(c.sessionId, 'line'); }
         fresh();
         return send(res, 200, { ok: true, sessionId: c.sessionId, provider: provider || 'claude',
-          ...(fallbackFrom ? { fallbackFrom, notice: '接力佇列目前停在還沒安裝的 ' + (fallbackFrom === 'codex' ? 'Codex' : 'Copilot') + '，這次先用 Claude 開新對話；裝好之後，或在設定 →「接力佇列」切回來，就會用它。' } : {}) });
+          ...(fallbackFrom ? { fallbackFrom, notice: '接力佇列目前停在還沒安裝的 ' + ({ codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[fallbackFrom] || 'Claude') + '，這次先用 Claude 開新對話；裝好之後，或在設定 →「接力佇列」切回來，就會用它。' } : {}) });
       }
       // Terminal -> board: end the terminal's process, then run the same session here.
       if (p === '/api/takeover') {

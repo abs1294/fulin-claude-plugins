@@ -3610,7 +3610,7 @@ async function httpAppNote(force) {
   const bar = el('div', 'banner http-note'), acts = el('div', 'hd-btns');
   // (in words anybody uses - asked 2026-11-30: "http", "https", "VPN" meant nothing to the people this is for)
   const OPEN_HOW = '按「用新網址打開」，在打開的頁面按分享 →「加入主畫面」，以後從新的圖示開；舊的看板圖示可以刪掉。';
-  const say1 = el('span', '', '現在的開法，手機沒連上 Tailscale 時只會看到一片空白，也收不到「Claude 在等你」的通知。' + (url ? OPEN_HOW : '按「幫我設定好」，看板會準備一個新網址。')), first = say1.textContent;   // (first: what it says until something else is to be said - back to it when a later try fails some other way)
+  const say1 = el('span', '', '現在的開法，手機沒連上 Tailscale 時只會看到一片空白，也收不到「對話在等你」的通知。' + (url ? OPEN_HOW : '按「幫我設定好」，看板會準備一個新網址。')), first = say1.textContent;   // (first: what it says until something else is to be said - back to it when a later try fails some other way)
   bar.append(el('b', '', '換個網址開看板，手機才收得到通知'), say1);
   const openBtn = (u) => { const go = el('a', 'btn primary', '用新網址打開'); go.href = u; go.target = '_blank'; go.rel = 'noopener'; return go; };
   if (url) acts.append(openBtn(url));
@@ -4429,7 +4429,7 @@ function fitHow(x) {
 const OPENED = { schedule: ['排程開的', '排程'], health: ['健檢開的', '健檢'], line: ['小秘書開的', '小秘書'] };
 const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.openedBy.by][0] : '');
 // (one you opened on the board is the usual kind: nothing said - 2026-11-23)
-const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'term'] : s.provider === 'copilot' ? ['Copilot', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11)
+const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'term'] : s.provider === 'copilot' ? ['Copilot', 'term'] : s.provider === 'gemini' ? ['Gemini', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11)
 const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
 function drawList() {
   if (swipeHold) { swipeDirty = true; return; }   // (a row being slid, or held open: drawn again once it is let go)
@@ -4567,9 +4567,15 @@ function tickList() {
 // which state on one line (a press goes to the office with that state picked), then a box to say what to do and the
 // folder to do it in. Below it the sessions to go on with: the ones waiting for you first, then the latest. The
 // closed ones and the last 30 days are on the office page. What is typed stays when the page is drawn again.
-let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' / 'copilot' (2026-12-11)
+let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' / 'copilot' / 'gemini' (2026-12-11)
 const homeProv = () => homeProvider !== null ? homeProvider : (features.defaultProvider === 'codex' || features.defaultProvider === 'copilot' ? features.defaultProvider : '');
-const provWord = (p) => p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : 'Claude';
+const provWord = (p) => p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : p === 'gemini' ? 'Gemini' : 'Claude';
+// Who runs the conversation on screen, by name - its working/thinking lines and cards say this, never a
+// hardcoded Claude (2026-12-20: a Codex conversation said 「Claude 正在思考…」)
+const curWord = () => provWord(cur() && cur().provider);
+// Not signed in on this computer: how to sign in is each provider's own (Claude Code in a terminal,
+// the others from the relay queue in settings) - never Claude's words in a Codex conversation
+const notLoggedHint = () => { const p = cur() && cur().provider; return p ? '這台電腦的 ' + provWord(p) + ' 還沒有登入，看板沒辦法替你登入。到設定 →「接力佇列」登入，再回到這裡把訊息送一次。' : '這台電腦的 Claude Code 還沒有登入，看板沒辦法替你登入。請開一個終端機執行 claude，輸入 /login 完成登入，再回到這裡把訊息送一次。'; };
 // Its pictures and files, kept as a conversation's are (pendingImgs, pendingFiles, marksGone), under a name of their own
 const HOME_SID = '@home';
 const heldList = (m, sid) => { let l = m.get(sid); if (!l) m.set(sid, l = []); return l; };
@@ -4859,7 +4865,7 @@ function drawHomeDaily() {
   const kit = addKit('加入圖片或檔案'), imgPick = picInput(), filePick = fileInput();
   for (const i of [imgPick, filePick]) i.addEventListener('change', () => { const fs = [...i.files]; i.value = ''; homeAdd(fs); });
   kit.menu.append(kit.item('pic', '上傳圖片', onTouch() ? '從相簿或相機' : '從這台電腦選', () => imgPick.click()),
-    kit.item('file', '上傳檔案', 'PDF、Word、Excel…（Claude 照路徑讀，30 天後自動刪）', () => filePick.click()));
+    kit.item('file', '上傳檔案', 'PDF、Word、Excel…（' + provWord(homeProv()) + ' 照路徑讀，30 天後自動刪）', () => filePick.click()));
   if (!onTouch()) kit.menu.append(el('div', 'am-tip', keyWord('也可以在輸入框按 Ctrl+V 貼上截圖，或把圖檔、檔案拖進來')));
   ta.addEventListener('paste', (e) => {
     const cd = e.clipboardData, pics = [...((cd && cd.items) || [])].filter((it) => it.kind === 'file' && /^image\//.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
@@ -4917,7 +4923,7 @@ function drawHomeDaily() {
   for (const k of ['dragleave', 'drop']) box.addEventListener(k, () => box.classList.remove('drop'));
   // what this computer still lacks to run it (lib/setup.js), only when something is missing
   const fix = el('div', 'home-fix');
-  if (!hmVeteran()) pane.querySelector('.home-greet').after(el('p', 'home-pitch', '同時讓好幾個 Claude 做事，你只管回答和驗收'));
+  if (!hmVeteran()) pane.querySelector('.home-greet').after(el('p', 'home-pitch', '同時讓好幾個 AI 做事，你只管回答和驗收'));
   pane.append(wrap, bad, fix);
   hmLoad(fix);
   if (keep.restorable.length) {   // after a restart: the terminal sessions to bring back (main's line, at the top)
@@ -4982,7 +4988,7 @@ const TOUR_CHAPTERS=[
 ["chat-next", "chat", "", "做完一輪，下一步按鈕自己出現", "這輪改了檔案，下面就會出現「下一步」：commit、對抗審查、跑 QA；做了文件有「寫交付訊息」，還有沒做完的事有「交給 goal2 做完」。按下去就送出對應指令，不用自己打。", "回覆下面的「下一步」"],
 ["chat-jump", "chat", "", "長對話，捲動定位不用拉捲軸", "右下角這排：↑ 最舊、↑ 我上一則、↓ 我下一則、↓ 最新，只出現從現在位置跳得到的那幾顆。往上捲會自動載入更早的對話，不用按任何按鈕。", "對話右下角"],
 ["chat-input", "chat", "", "輸入框：暫存、指令、貼截圖拖檔案", "打到一半想先說別的，按 Ctrl+S 把框裡的收起來（上面會出現「已暫存」），再按一次拿回來。打「/」會跳出這個資料夾能用的指令清單，選了就填進去。截圖直接 Ctrl+V 貼上，圖檔、檔案拖進來也可以；左邊的＋是「加入圖片、檔案或指令」。", "對話下面的輸入框"],
-["chat-ask", "chat", "", "它在跑也能插話，有問題它會出表單", "它執行到一半，你照樣可以送訊息：輸入框會寫「Claude 正在執行。現在送出，它做完手上這個動作就會讀到」，不用等這一輪結束。它需要你決定時，會跳出這種提問卡：選一個、或在「其他（自己寫）」自己寫，按「送出回答」；不想答按「不回答」，它會照實知道你跳過了。", "對話裡的提問卡"]]],
+["chat-ask", "chat", "", "它在跑也能插話，有問題它會出表單", "它執行到一半，你照樣可以送訊息：輸入框會寫「正在執行。現在送出，它做完手上這個動作就會讀到」，不用等這一輪結束。它需要你決定時，會跳出這種提問卡：選一個、或在「其他（自己寫）」自己寫，按「送出回答」；不想答按「不回答」，它會照實知道你跳過了。", "對話裡的提問卡"]]],
 ["auth", "授權不用一直點", "授權卡、被擋提示、記住你的決定", "約 90 秒",[
 ["auth-card", "chat", "", "被擋下來的步驟，會跳這張卡", "auto 模式擋下某一步時，對話裡會出現這張卡：寫清楚擋了什麼、為什麼，你授權了它才會照做。", "對話裡的授權卡"],
 ["auth-btns", "chat", "", "本次授權，還是永久授權", "「本次授權」只放行這一次，下次同樣的動作還會再問。「永久授權」記住之後，看板開的對話遇到同樣的動作就不再被擋；要改或刪掉到設定的「記住的授權」。", "授權卡的兩個按鈕"],
@@ -5857,7 +5863,7 @@ function drawNew() {
   main.textContent = '';
   const head = el('div', 'head');
   const back = el('button', 'btn back', '←'); back.type = 'button'; back.setAttribute('aria-label', '回到清單'); back.addEventListener('click', () => goBack(drawHome));
-  const who = el('div', 'who'); who.append(el('div', 't', '新對話'), el('div', 's', '選一個資料夾，Claude 會在那裡工作'));
+  const who = el('div', 'who'); who.append(el('div', 't', '新對話'), el('div', 's', '選一個資料夾，它會在那裡工作'));
   head.append(back, who);
   const scroll = el('div', 'scroll');
   const pane = el('div', 'pane');
@@ -6567,7 +6573,7 @@ async function drawSettings() {
       b.addEventListener('click', async () => { const was = ldChosen; syncLoad(set[0]); mark(); if (!(await savePref({ loadIcon: set[0] }))) { syncLoad(was); mark(); } });
       lb.append(b);
     }
-    lb.append(drawCard(mark)); mark(); pane.append(el('h3', '', '等待時的圖示'), el('p', 'hint', '看板在讀取、計算、等 Claude 回答的時候出現。所有裝置共用。'), old, lb);
+    lb.append(drawCard(mark)); mark(); pane.append(el('h3', '', '等待時的圖示'), el('p', 'hint', '看板在讀取、計算、等它回答的時候出現。所有裝置共用。'), old, lb);
   }
     const gap = el('div'); gap.style.height = '28px'; pane.append(gap);
   }
@@ -6633,7 +6639,7 @@ async function drawSettings() {
 
   {
     const h2 = el('h2', '', '自動隱藏'); h2.style.marginTop = '40px'; pane.append(h2);
-    pane.append(el('p', 'lead', '一個 session 連續這麼多天沒有新動作（沒有人說話、Claude 沒有做事、狀態沒有變），就自動從左欄隱藏。它還開著，清單最下面的「已隱藏」可以再看到；有新動作就會自己回來。正在執行或等你回應的不會被隱藏。填 0 表示不自動隱藏。'));
+    pane.append(el('p', 'lead', '一個 session 連續這麼多天沒有新動作（沒有人說話、它沒有做事、狀態沒有變），就自動從左欄隱藏。它還開著，清單最下面的「已隱藏」可以再看到；有新動作就會自己回來。正在執行或等你回應的不會被隱藏。填 0 表示不自動隱藏。'));
     const row = el('div', 'pathrow'), inp = el('input'), btn = el('button', 'btn', '儲存'); btn.type = 'button';
     inp.type = 'number'; inp.min = '0'; inp.max = '365'; inp.step = '1'; inp.value = String(r.data.autoHideDays == null ? 7 : r.data.autoHideDays); inp.style.maxWidth = '110px'; inp.setAttribute('aria-label', '幾天沒有新動作就自動隱藏');
     row.append(inp, el('span', '', '天'), btn); pane.append(row);
@@ -7094,7 +7100,7 @@ async function drawSettings() {
     const uses = el('ul', 'set-uses');
     for (const [t, d] of [['下一步', '這一輪有沒有說要做、還沒做完的事，有才出現「交給 goal2 做完」（下面的開關可以關掉）'], ['收件', '新進來的訊息是不是要你處理、要做什麼'], ['推薦的外部 plugin', '貼上網址時，先寫好說明和標籤']]) { const li = el('li'); li.append(el('b', '', t), '：' + d); uses.append(li); }
     pane.append(uses);
-    sw('下一步：判斷要不要交給 goal2', '每一輪結束後，請小模型看 Claude 最後一段話有沒有還沒做完的事，有才在「下一步」多一顆「交給 goal2 做完」。關掉就不再判斷（不花這筆 token），這顆按鈕也不會出現；commit、對抗審查、跑 QA、寫交付訊息照常。', (r.data.prefs || {}).nextGoal !== false,
+    sw('下一步：判斷要不要交給 goal2', '每一輪結束後，請小模型看它最後一段話有沒有還沒做完的事，有才在「下一步」多一顆「交給 goal2 做完」。關掉就不再判斷（不花這筆 token），這顆按鈕也不會出現；commit、對抗審查、跑 QA、寫交付訊息照常。', (r.data.prefs || {}).nextGoal !== false,
       (v) => ({ nextGoal: v }), (v) => { features.prefs = Object.assign({}, prefs(), { nextGoal: v }); drawNext(); return v ? '已開啟：一輪結束會判斷要不要交給 goal2' : '已關閉：不判斷，也不出現「交給 goal2 做完」'; });
     const row = el('div', 'pathrow'), sel = el('select'); sel.setAttribute('aria-label', '判斷用的模型');
     for (const m of ['haiku', 'sonnet', 'opus']) { const o = el('option', '', m); o.value = m; sel.append(o); }
@@ -10711,7 +10717,7 @@ function drawHeadNow() {
   const sch = st !== 'busy' && st !== 'background' && st !== 'waiting' && onSchedule(s);   // (排程中, as on the left - asked 2026-12-03)
   const b = el('b', st === 'busy' || st === 'background' ? 'running' : st === 'waiting' || s.blocked ? 'yours' : s.group === 'yours' && st === 'idle' ? 'review' : sch ? 'sched' : '',
     st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : st === 'waiting' ? '等你回應' : s.blocked ? '等你授權' : s.group === 'yours' && st === 'idle' ? '做完了' : sch ? statusText(s) : '閒置');
-  sub.append(b, ' · ' + (s.provider === 'codex' || s.provider === 'copilot' ? provWord(s.provider) + ' · 在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
+  sub.append(b, ' · ' + (s.provider === 'codex' || s.provider === 'copilot' || s.provider === 'gemini' ? provWord(s.provider) + ' · 在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
   if (s.owner === 'board' && (s.provider === 'codex' || s.provider === 'copilot')) {
@@ -11021,7 +11027,7 @@ async function filePathOf(f) {
     // (not waited for past 15 seconds - the board answers within a few - so 送出 is not held for ever)
     try { r = await Promise.race([api('/api/locate', { name: f.name, size: f.size, mtime: f.lastModified }), new Promise((ok) => setTimeout(() => ok({ ok: false, data: { why: 'cut' } }), 15000))]); } catch (e) { r = { ok: false, data: {} }; }
     if (!r.ok || !r.data || !r.data.path) { say('「' + f.name + '」超過 30 MB，' + (r.data && r.data.why === 'cut' ? '在桌面、文件、下載、影片、圖片、OneDrive 裡沒找完（資料太多）' : '也沒在桌面、文件、下載、影片、圖片、OneDrive 裡找到它') + paste, true); return null; }
-    return { path: r.data.path, done: '「' + f.name + '」超過 30 MB，不上傳，改給 Claude 它在這台電腦上的路徑' };
+    return { path: r.data.path, done: '「' + f.name + '」超過 30 MB，不上傳，改給 ' + (view === 'home' ? provWord(homeProv()) : curWord()) + ' 它在這台電腦上的路徑' };
   }
   say('上傳「' + f.name + '」中…');
   let data;
@@ -12095,7 +12101,7 @@ function drawFoot() {
   const ta = el('textarea'); ta.rows = 1; ta.value = typed;
   const touch = onTouch();
   ta.placeholder = touch ? (st === 'busy' ? '它在執行，可以接著說' : st === 'waiting' ? '上面的卡片等你回覆' : '輸入訊息')
-    : st === 'busy' ? 'Claude 正在執行。現在送出，它做完手上這個動作就會讀到，不用等這一輪結束' : st === 'waiting' ? '上面有卡片等你回覆。也可以直接送訊息，它處理完這個動作就會讀到' : st === 'background' ? '背景工作還在跑，你仍然可以先說話' : '輸入訊息，Enter 送出，Shift+Enter 換行';
+    : st === 'busy' ? provWord(s.provider) + ' 正在執行。現在送出，它做完手上這個動作就會讀到，不用等這一輪結束' : st === 'waiting' ? '上面有卡片等你回覆。也可以直接送訊息，它處理完這個動作就會讀到' : st === 'background' ? '背景工作還在跑，你仍然可以先說話' : '輸入訊息，Enter 送出，Shift+Enter 換行';
   ta.setAttribute('aria-label', '訊息');
   // What you type and have not sent is kept by the board (a board conversation): leaving does not lose it, and it is put
   // back here when you return - the first time this box is drawn for it; after that the box keeps its own words.
@@ -12151,7 +12157,7 @@ function drawFoot() {
       const col = $('col'), stick = nearBottom();
       const card = el('div', 'card aside'), top = el('div', 'ah'), x = el('button', '', '✕'), body = ld(el('div', 'ab', '回答中…（會把整個對話讀一遍，通常十幾秒）')), foot = el('div', 'foot');
       x.type = 'button'; x.title = '關掉這張卡'; x.setAttribute('aria-label', '關掉這張卡'); x.addEventListener('click', () => card.remove());
-      top.append(el('b', '', '順便問'), el('span', '', '不記進這個對話，Claude 之後不會知道你問過'), x);
+      top.append(el('b', '', '順便問'), el('span', '', '不記進這個對話，' + provWord(s.provider) + ' 之後不會知道你問過'), x);
       card.append(top, el('div', 'aq', question), body, foot); if (col) { col.append(card); if (stick) toBottom(); }
       sendingNow.add(s.sessionId);
       let r; try { r = await api('/api/btw', { sessionId: s.sessionId, question }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
@@ -12268,10 +12274,10 @@ function drawFoot() {
       b.addEventListener('mousedown', (e) => { e.preventDefault(); pick(c); });
       pop.append(b);
     });
-    if (!info) pop.append(ld(el('div', 'cmd-note', '正在向 Claude Code 問這個資料夾有哪些指令…')));
+    if (!info) pop.append(ld(el('div', 'cmd-note', s.provider ? '正在讀這個資料夾的指令…' : '正在向 Claude Code 問這個資料夾有哪些指令…')));
     else if (info.error && !info.commands.length) pop.append(el('div', 'cmd-note', '問不到這個資料夾的指令清單：' + info.error));
     else if (!shown.length) pop.append(el('div', 'cmd-note', '沒有符合的指令'));
-    if (mid) pop.append(el('div', 'cmd-note', '寫在句子裡是請 Claude 去用它（skill 可以）；/compact、/clear 這類要放在訊息最前面才會執行'));
+    if (mid) pop.append(el('div', 'cmd-note', '寫在句子裡是請 ' + provWord(s.provider) + ' 去用它（skill 可以）；/compact、/clear 這類要放在訊息最前面才會執行'));
     const cur = pop.querySelector('.sel'); if (cur) cur.scrollIntoView({ block: 'nearest' });
   }
   ta.addEventListener('input', () => { sel = 0; fit(); showCmds(); });
@@ -12379,7 +12385,7 @@ function drawFoot() {
   const stashItem = s.owner === 'board' ? menuItem('stash', '暫存', keyWord('把框裡的收起來，先說別的；再按一次拿回來（Ctrl+S）'), () => stashKey(s.sessionId)) : null;
   addMenu.append(
     menuItem('pic', '上傳圖片', onTouch() ? '從相簿或相機' : '從這台電腦選', () => imgPick.click()),
-    menuItem('file', '上傳檔案', 'PDF、Word、Excel…（Claude 照路徑讀，30 天後自動刪）', () => filePick.click()),
+    menuItem('file', '上傳檔案', 'PDF、Word、Excel…（' + curWord() + ' 照路徑讀，30 天後自動刪）', () => filePick.click()),
     menuItem('cmd', '指令', '這個資料夾能用的 / 指令', () => { ta.value = '/'; ta.focus(); showCmds(); fit(); }),
     // the mic's own words and what it learned from your corrections, open beside the conversation (asked 2026-11-21)
     menuItem('mic', '語音對照表', '這個專案的詞、聽錯改成什麼；可以加、可以刪', () => openVocab(s)));
@@ -12712,11 +12718,12 @@ function shellCard(o) {
 // The card of a command you ran and have not sent on yet. d: {id, command, stdout, stderr, code, ran?, ms?, error?, cut?}
 function pendingShell(sid, d) {
   const ran = d.ran !== false;
-  const drop = el('button', 'btn', '不交給 Claude'); drop.type = 'button'; drop.title = '指令或輸出裡有密碼之類不想讓 Claude 看到的東西時按這個。按了以後它只留在這個畫面上';
-  const tellNote = el('span', 'tell', '下一則訊息會連同這段一起交給 Claude');
+  const who = curWord();   // who the next message hands it to: this conversation's provider
+  const drop = el('button', 'btn', '不交給 ' + who); drop.type = 'button'; drop.title = '指令或輸出裡有密碼之類不想讓 ' + who + ' 看到的東西時按這個。按了以後它只留在這個畫面上';
+  const tellNote = el('span', 'tell', '下一則訊息會連同這段一起交給 ' + who);
   const card = shellCard({ command: d.command, stdout: d.stdout, stderr: d.stderr, failed: !ran || (d.code !== 0 && d.code != null), note: [el('span', '', ran ? '結束碼 ' + d.code + (d.ms ? ' · ' + (d.ms / 1000).toFixed(1) + ' 秒' : '') : (d.error || '沒有正常結束')), tellNote, drop].concat(d.cut ? [el('span', '', '輸出太長，只留最後一段')] : []) });
   card.dataset.shell = String(d.id);
-  drop.onclick = async () => { const x = await api('/api/shell/drop', { sessionId: sid, id: d.id }); if (x.ok && x.data.ok) { card.dataset.gone = '1'; tellNote.textContent = '不會交給 Claude，只留在這個畫面（重新整理後就不見）'; drop.remove(); } else say('已經交給 Claude 了，收不回來', true); };
+  drop.onclick = async () => { const x = await api('/api/shell/drop', { sessionId: sid, id: d.id }); if (x.ok && x.data.ok) { card.dataset.gone = '1'; tellNote.textContent = '不會交給 ' + who + '，只留在這個畫面（重新整理後就不見）'; drop.remove(); } else say('已經交給 ' + who + ' 了，收不回來', true); };
   return card;
 }
 // What the board holds of them for the conversation on screen (told over the stream, also right after opening it).
@@ -12727,7 +12734,7 @@ function drawShell() {
   for (const c of col.querySelectorAll('.card.shell[data-shell]')) {
     if (ids.has(c.dataset.shell) || c.dataset.gone) continue;
     // no longer held: it went to Claude with the message you just sent
-    c.dataset.gone = '1'; const b = c.querySelector('.foot button'); if (b) b.remove(); const t = c.querySelector('.foot .tell'); if (t) t.textContent = '已經隨訊息交給 Claude';
+    c.dataset.gone = '1'; const b = c.querySelector('.foot button'); if (b) b.remove(); const t = c.querySelector('.foot .tell'); if (t) t.textContent = '已經隨訊息交給 ' + curWord();
   }
   for (const n of liveShell) { if (col.querySelector('.card.shell[data-shell="' + CSS.escape(String(n.id)) + '"]')) continue; col.append(pendingShell(s.sessionId, n)); }
 }
@@ -12754,7 +12761,7 @@ function unsentCard(sid, u) {
     const bubble = verbatim('div', 'un-t', u.text || '（圖片）'), row = el('div', 'un-a');
     const b = (label, cls, fn) => { const x = el('button', 'btn' + (cls ? ' ' + cls : ''), label); x.type = 'button'; x.addEventListener('click', () => fn(x)); return x; };
     row.append(b('編輯', '', edit), b('再送一次', 'primary', (x) => act({ action: 'resend' }, x)), b('拿掉', '', (x) => act({ action: 'drop' }, x)));
-    m.append(bubble, el('div', 'un-n', 'Claude 沒有讀到這則：停止的時候它還在排隊' + (u.images ? (u.kept ? '（附的 ' + u.images + ' 張圖會一起再送）' : '（附的 ' + u.images + ' 張圖已經不在，要重貼）') : '')), row);
+    m.append(bubble, el('div', 'un-n', curWord() + ' 沒有讀到這則：停止的時候它還在排隊' + (u.images ? (u.kept ? '（附的 ' + u.images + ' 張圖會一起再送）' : '（附的 ' + u.images + ' 張圖已經不在，要重貼）') : '')), row);
   };
   const edit = () => {
     m.textContent = ''; m.classList.add('editing');
@@ -12773,7 +12780,7 @@ function node(it) {
   // opens in the preview panel, from where it can be opened or shown in Explorer.
   if (it.role === 'files') {
     const c = el('div', 'card handed'); if (it.id) c.dataset.id = it.id;
-    c.append(el('div', 'q', 'Claude 交給你 ' + it.files.length + ' 個檔案'));
+    c.append(el('div', 'q', curWord() + ' 交給你 ' + it.files.length + ' 個檔案'));
     if (it.caption) c.append(el('div', 'hc', it.caption));
     const list = el('div', 'hl'); for (const p of it.files) list.append(el('div', '', p)); c.append(list);
     const dirs = [...new Set(it.files.map((p) => p.replace(/[\\/][^\\/]*$/, '')))];
@@ -12839,7 +12846,7 @@ function node(it) {
   if (it.role === 'assistant') {
     const m = el('div', 'msg assistant'); if (it.id) m.dataset.id = it.id; m.innerHTML = md(it.text); linkFiles(m, active);
     // Claude Code's own line when nobody is signed in on this computer: said in its words, with what to do about it here.
-    if (it.text.length < 80 && it.text.indexOf('Not logged in') === 0) m.append(el('div', 'hint', '這台電腦的 Claude Code 還沒有登入，看板沒辦法替你登入。請開一個終端機執行 claude，輸入 /login 完成登入，再回到這裡把訊息送一次。'));
+    if (it.text.length < 80 && it.text.indexOf('Not logged in') === 0) m.append(el('div', 'hint', notLoggedHint()));
     return m;
   }
   if (it.role === 'ask') return askCard(it);
@@ -13003,7 +13010,7 @@ function drawDeniedBar() {
     if (c.classList.contains('bypassed') || !c._dn || !deniedOpenCard(c)) continue;
     const by = bypassOf(c._dn.it); if (!by) continue;
     c.classList.add('bypassed'); c._by = by.useId;
-    c.append(el('div', 'hint dn-by', '之後 Claude 改用別的方式做了這件事，不用你授權了：' + ((by.tool || '') + ' ' + (by.text || '')).trim()));
+    c.append(el('div', 'hint dn-by', '之後 ' + curWord() + ' 改用別的方式做了這件事，不用你授權了：' + ((by.tool || '') + ' ' + (by.text || '')).trim()));
   }
   const card = cards.reverse().find(deniedOpenCard);
   // (drawn again only when what it shows changes: an open ▾ menu is not taken away under you)
@@ -13266,7 +13273,7 @@ function pickedText(range) {
     const host = elOf(range.commonAncestorContainer);
     // what is quoted: the words read, not the page's own (a message's 「編輯」, a row of steps' summary - review 2026-12-01)
     const text = pickedText(range); if (!text) return hide();
-    const one = host.closest('.msg'), who = one ? (one.classList.contains('user') ? '我說的' : 'Claude 的回覆') : '對話內容', sid = active;
+    const one = host.closest('.msg'), who = one ? (one.classList.contains('user') ? '我說的' : curWord() + ' 的回覆') : '對話內容', sid = active;
     hide();
     bar = el('div', 'selbar'); bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', '選取的文字');
     bar.addEventListener('mousedown', (e) => e.preventDefault());   // pressing a button keeps the selection
@@ -13471,7 +13478,7 @@ function dropAskedLive() {
 function askCard(it) {
   const c = el('div', 'card ask');
   c.dataset.ask = askKey(it.questions);
-  c.append(el('div', 'q', 'Claude 問了你 ' + it.questions.length + ' 個問題'));
+  c.append(el('div', 'q', curWord() + ' 問了你 ' + it.questions.length + ' 個問題'));
   for (const q of it.questions) {
     const box = questionBlock(q);
     for (const o of q.options) { const row = el('div', 'opt'); row.dataset.label = o.label; const t = el('div'); t.append(el('b', '', o.label)); if (o.description) t.append(rich('div', 'od', o.description)); row.append(el('span', 'ob', '•'), t); box.append(row); }
@@ -13505,7 +13512,7 @@ function markAnswered(it) {
     if (!hit || parts.length > hit) { const own = el('div', 'own-ans'); own.append(el('span', '', '你的回答：'), el('b', '', ans)); box.append(own); }
   }
   c.classList.add('done');
-  const head = c.querySelector('.q'); if (head) head.textContent = 'Claude 問了你 ' + it.answers.length + ' 個問題 · 已回答';
+  const head = c.querySelector('.q'); if (head) head.textContent = curWord() + ' 問了你 ' + it.answers.length + ' 個問題 · 已回答';
   return true;
 }
 
@@ -13533,7 +13540,7 @@ function markPendingAsk() {
 function askForm(p) {
   const c = el('div', 'card perm ask pending');
   c.dataset.rid = p.requestId;
-  c.append(el('div', 'q', 'Claude 想先問你 ' + p.questions.length + ' 個問題'));
+  c.append(el('div', 'q', curWord() + ' 想先問你 ' + p.questions.length + ' 個問題'));
   const send = el('button', 'btn primary', '送出回答'); send.type = 'button';
   const skip = el('button', 'btn', '不回答'); skip.type = 'button';
   const groups = [];
@@ -13579,7 +13586,7 @@ function askForm(p) {
   });
   const left = el('div', 'hint');
   // (both off while the mic speaks into one of its boxes, or while it is being sent)
-  function check() { const n = groups.filter((g) => !g()).length, held = !!c.dataset.sending || (!!voice.state && !!voice.target && c.contains(voice.target)); send.disabled = held || n === groups.length; skip.disabled = held; left.textContent = n && n < groups.length ? '還有 ' + n + ' 題沒答：會照實告訴 Claude 你跳過了，不替你選' : ''; left.hidden = !left.textContent; }
+  function check() { const n = groups.filter((g) => !g()).length, held = !!c.dataset.sending || (!!voice.state && !!voice.target && c.contains(voice.target)); send.disabled = held || n === groups.length; skip.disabled = held; left.textContent = n && n < groups.length ? '還有 ' + n + ' 題沒答：會照實告訴 ' + curWord() + ' 你跳過了，不替你選' : ''; left.hidden = !left.textContent; }
   // (a question left is said to be left and nothing more: you may have answered it already, or not be sure how to -
   // telling it to go with its own recommendation sent it off in a direction you had not chosen)
   const LEFT_TO_CLAUDE = '（這題跳過，沒有回答）';
@@ -13606,7 +13613,7 @@ function askForm(p) {
 function permCard(p) {
   const c = el('div', 'card perm');
   c.dataset.rid = p.requestId;
-  c.append(el('div', 'q', 'Claude 想要執行：' + (p.tool || '一個動作')), el('div', 'd', p.text || ''));
+  c.append(el('div', 'q', curWord() + ' 想要執行：' + (p.tool || '一個動作')), el('div', 'd', p.text || ''));
   const row = el('div', 'row');
   const yes = el('button', 'btn primary', '允許'); yes.type = 'button';
   const no = el('button', 'btn danger', '拒絕'); no.type = 'button';
@@ -13630,7 +13637,7 @@ function drawExtras() {
   const writing = liveNode && liveNode.isConnected;   // the reply itself is on screen: no need to also say "working"
   const st = liveOrListed();
   if (!writing && cur() && cur().owner === 'board') {
-    const line = st === 'busy' ? 'Claude 正在執行…'
+    const line = st === 'busy' ? curWord() + ' 正在執行…'
       : st === 'background' ? '這一輪說完了，但它啟動的背景工作還在跑（見下方）。做完後它會自己接著回報，不用你再說話。' : '';
     if (line) col.insertBefore(ldAdd(el('div', 'typing', line)), col.querySelector('.card.perm'));
   }
@@ -13999,7 +14006,7 @@ function onLive(ev) {
     const col = $('col'); if (col && Array.isArray(ev.took)) for (const k of ev.took) { const c = col.querySelector('.card.shell[data-shell="' + CSS.escape(String(k)) + '"]'); if (c) c.remove(); }
     drawShell(); drawExtras(); if (stick) toBottom(); return;
   }
-  if (ev.type === 'thinking') { const t = $('col') && $('col').querySelector('.typing'); if (t) { const sp = t.querySelector('.ld'); t.textContent = 'Claude 正在思考…'; t.prepend(sp || ldIcon()); } return; }
+  if (ev.type === 'thinking') { const t = $('col') && $('col').querySelector('.typing'); if (t) { const sp = t.querySelector('.ld'); t.textContent = curWord() + ' 正在思考…'; t.prepend(sp || ldIcon()); } return; }
   if (ev.type === 'assistant') { liveDone(); append({ role: 'assistant', text: ev.text }); }
   else if (ev.type === 'tool') { append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran }); drawExtras(); queueDeniedBar(); }   // (a step into a fold of steps: not a row of the conversation - the bar is told here)
   else if (ev.type === 'toolerr') { if (ev.useId) failedSteps.add(String(ev.useId)); queueDeniedBar(); }
@@ -14020,7 +14027,7 @@ function onLive(ev) {
     // "I stopped it, why can I not edit and send it again")
     if (was === 'busy' && liveStatus !== 'busy') { const sid = active; for (const wait of [800, 4000]) setTimeout(() => { if (sid === active && liveStatus !== 'busy') loadHistory(false, true); }, wait); }
   } else if (ev.type === 'result') {
-    if (ev.isError && ev.text) append({ role: 'error', text: ev.text + (/not logged in|please run .login/i.test(ev.text) ? '　｜　這台電腦的 Claude Code 還沒有登入，看板沒辦法替你登入。請開一個終端機執行 claude，輸入 /login 完成登入，再回到這裡把訊息送一次。' : '') });
+    if (ev.isError && ev.text) append({ role: 'error', text: ev.text + (/not logged in|please run .login/i.test(ev.text) ? '　｜　' + notLoggedHint() : '') });
     // The transcript now holds this turn: redraw from it, so what is shown is what was saved.
     const sid = active;
     sawIt(sid);
@@ -14380,7 +14387,7 @@ async function openChanges(s) {
     const givenKeys = new Set(allGiven.map((x) => key(x.abs)));
     const edits = new Map(d.files.map((x) => [key(x.path), x]));
     const stamp = (t) => (t ? new Date(t).toLocaleString('zh-TW', { hour12: false }) : '');
-    list.append(el('div', 'chg-note', '上面是交付檔：Claude 在回覆裡交給你的文件、表格、簡報、PDF、圖片等。下面收起來的是回覆順帶提到的程式碼與資料夾，以及它做事中途寫過的其他檔。回覆裡的網址在「回覆裡的連結」那一頁。'));
+    list.append(el('div', 'chg-note', '上面是交付檔：' + provWord(s.provider) + ' 在回覆裡交給你的文件、表格、簡報、PDF、圖片等。下面收起來的是回覆順帶提到的程式碼與資料夾，以及它做事中途寫過的其他檔。回覆裡的網址在「回覆裡的連結」那一頁。'));
     // the page is read anew on each load, the server only when the board starts: a board still running the older server
     // does not send what the replies handed you
     if (!d.given) list.append(el('div', 'chg-note', '看板還在跑舊的程式，列不出交付檔。重啟看板後就會出現。'));
@@ -14439,7 +14446,7 @@ async function openChanges(s) {
     const restTouched = touchedFiles.filter((x) => !givenKeys.has(key(x.path)));
     const n = restEdits.length + restTouched.length;
     if (n) {
-      const fold = el('details', 'chg-helpers'); fold.append(el('summary', 'chg-group', '過程檔：Claude 做事中途寫過的其他檔（' + n + '）'));
+      const fold = el('details', 'chg-helpers'); fold.append(el('summary', 'chg-group', '過程檔：' + provWord(s.provider) + ' 做事中途寫過的其他檔（' + n + '）'));
       for (const x of restEdits) {
         const p = el('span', 'p', x.rel); p.title = x.path;
         const tags = [x.created ? '新檔' : '', x.changes > 1 ? '改了 ' + x.changes + ' 次' : '', x.bySubagent ? '子代理 ' + x.bySubagent + ' 次' : '', x.exists ? '' : '現在已不存在'].filter(Boolean).join(' · ');
@@ -14466,7 +14473,7 @@ async function openChanges(s) {
     const d = r.data, links = d.links || [], total = d.linksTotal || links.length;
     if (!d.links) { list.append(el('div', 'chg-note', '看板還在跑舊的程式，列不出回覆裡的連結。重啟看板後就會出現。')); return; }
     sum.textContent = links.length ? total + ' 個連結' : '';
-    list.append(el('div', 'chg-note', 'Claude 在回覆裡給你的網址，最近提到的在上面。' + (total > links.length ? '共 ' + total + ' 個，這裡列最近 ' + links.length + ' 個。' : '')));
+    list.append(el('div', 'chg-note', provWord(s.provider) + ' 在回覆裡給你的網址，最近提到的在上面。' + (total > links.length ? '共 ' + total + ' 個，這裡列最近 ' + links.length + ' 個。' : '')));
     if (!links.length) { list.append(el('div', 'chg-note', '回覆裡沒有網址。')); return; }
     for (const l of links) {
       const row = el('div', 'chg-file chg-linkrow'), a = el('a', 'chg-link', l.url); a.href = l.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
@@ -15405,7 +15412,7 @@ function acctTable(d, cur, mo) {
 // ride along with /api/usage). Unknown is said as 未知 and a partly-known figure as 至少 X - never dressed up as 0, and not
 // left out as 0 either.
 let warProv = 'claude';   // the one picked
-const PROV_NAMES = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot' };
+const PROV_NAMES = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
 const provUsed = (r) => ['tokens', 'credits', 'premiumRequests', 'turns', 'calls', 'conversations', 'legacy'].some((k) => r[k] > 0)
   || r.tokens === null || (r.provider !== 'claude' && r.turns === null);   // (unknown is not 0; a null in the others can just mean this provider has no such figure)
 const provFig = (v, partial, fmt) => (v == null ? '未知' : (partial ? '至少 ' : '') + (fmt || sep)(v));
