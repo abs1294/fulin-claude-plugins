@@ -1398,7 +1398,7 @@ process.stdin.on('end', () => {
     const allowHit = (specs) => {
       const cmd = cmdOf();
       if (toolName !== 'Bash' || !cmd) return specs.some(specHit);
-      const segs = bashSegs(cmd);
+      const segs = bashSegs(cmd, 0, true);   // the first reading only: what runs (lib/cmdwords.js step 5)
       return segs.every((seg) => specs.some((spec) => {
         const parts = specParts(spec);
         if (!parts || (parts.base !== '*' && !globRe(parts.base).test(toolName))) return false;

@@ -238,8 +238,30 @@ test('fix: deny Bash(rm:*) and Bash(git push:*) see through quoting, escapes, ke
   for (const c of ['git -C x push', 'git -c a=b --no-pager push origin', 'git --git-dir=.git push', '\\git push'])
     assert.strictEqual(P.toolSpecMatches('Bash(git push:*)', 'Bash', { command: c }), true, c);
   // and what it must not see as rm / git push
-  for (const c of ['rmdir x', 'echo rm', 'git status', 'git -C push status', 'echo "a; rm x"'])
+  for (const c of ['rmdir x', 'echo rm', 'git status', 'git -C push status', 'echo "rm -rf /"', 'git commit -m "rm old"'])
     assert.strictEqual(P.toolSpecMatches('Bash(rm:*)', 'Bash', { command: c }) || P.toolSpecMatches('Bash(git push:*)', 'Bash', { command: c }), false, c);
+  // a quoted text that holds a ; and a command after it is held up too: the quote-blind second reading (lib/cmdwords.js
+  // step 5) errs to blocking, so no misread string end can hide a command
+  assert.strictEqual(P.toolSpecMatches('Bash(rm:*)', 'Bash', { command: 'echo "a; rm x"' }), true);
+  // nested backquotes, a closed descriptor before the program, and wrappers that run text they are given
+  const BQ = String.fromCharCode(96), BS = String.fromCharCode(92);
+  for (const c of ['echo ' + BQ + 'echo ' + BS + BQ + 'rm z' + BS + BQ + BQ, 'echo "' + BQ + 'echo ' + BS + BQ + 'rm z' + BS + BQ + BQ + '"', '2>&- rm z', '<&- rm z',
+    "trap 'rm z' EXIT", 'coproc rm z', 'watch -n 1 rm z', "su -c 'rm z' root", 'flock /tmp/l rm z', "flock /tmp/l -c 'rm z'", "flock -c 'rm z' /tmp/l", "flock /tmp/l -n -c 'rm z'"])
+    assert.strictEqual(P.toolSpecMatches('Bash(rm:*)', 'Bash', { command: c }), true, c);
+  assert.strictEqual(P.toolSpecMatches('Bash(rm:*)', 'Bash', { command: 'flock /tmp/l grep -c rm logfile' }), false);
+  // an allow list reads only what runs: quoted ( | ; and line breaks are text there
+  const C = require('../lib/cmdwords');
+  for (const c of ['git commit -m "feat(board): add mic"', 'git log --grep="a|b"', "npm run 'a;b'", 'git commit -m "first\n\nsecond (x)"'])
+    assert.strictEqual(C.commandSegments(c, 0, true).length, 1, c);
+  // a # inside quotes is text, not a comment that would hide what follows from the second reading
+  for (const c of ['echo "${MSG:-"no # given"}"; rm z', 'echo "a #"; cat <(echo a)#x; rm z'])
+    assert.strictEqual(P.toolSpecMatches('Bash(rm:*)', 'Bash', { command: c }), true, c);
+  // and a # in a here-document body is text: what $( ) or a backquote after it runs is seen
+  for (const c of ['cat <<EOF\n# $(rm z)\nEOF', 'cat <<EOF\nx # $(rm z)\nEOF', 'cat <<EOF\n#' + BQ + 'rm z' + BQ + '\nEOF', 'cat <<EOF\n# ${x:-$(rm z)}\nEOF'])
+    assert.strictEqual(P.toolSpecMatches('Bash(rm:*)', 'Bash', { command: c }), true, c);
+  // but a comment is not a command, in either reading
+  for (const c of ['cat > x.sh <<EOF\n# rm old cache\nls\nEOF', "cat <<'EOF'\n# rm old cache\nEOF", '# rm old files\nls', 'echo ok; # rm old files', 'ls  # then rm the rest', 'echo ok;# rm x', '(ls # rm x\n)'])
+    assert.strictEqual(P.toolSpecMatches('Bash(rm:*)', 'Bash', { command: c }), false, c);
 });
 
 test('fix: the shim guard a provider runs blocks the same spellings', () => {
@@ -549,6 +571,11 @@ test('fix2: command -v rm / type rm is a question, command rm runs; a here-docum
   for (const x of ['command rm x', 'command -p rm x', 'command rm -v x']) assert.ok(hit(x, 'rm:*'), x);
   for (const t of ['cat <<EOF | bash\nrm -rf /\nEOF', 'cat <<EOF | sh -s\nrm x\nEOF', 'source /dev/stdin <<EOF\nrm x\nEOF', '. /dev/stdin <<EOF\nrm x\nEOF', 'eval "$(cat <<EOF\nrm x\nEOF\n)"', 'cat <<EOF\n$(rm x)\nEOF', 'cat <<-EOF\n\trm x\n\tEOF']) assert.ok(hit(t, 'rm:*'), JSON.stringify(t));
   for (const t of ['command -v x; rm -rf /', 'command -v x && rm -rf /', 'if command -v x; then rm -rf /; fi']) assert.ok(hit(t, 'rm:*'), 'a question does not hide what follows it: ' + t);
+  // a quote inside a comment opens nothing; a here-string's text may be run
+  for (const t of ["# don't\nrm -rf /", "ls # it's here\nrm x", "bash <<EOF\nls # it's\nrm x\nEOF", "cat <<EOF | bash\n# don't\nrm x\nEOF", 'bash <<<"rm x"', "bash <<< 'rm x'", 'sh <<<rm']) assert.ok(hit(t, 'rm:*'), JSON.stringify(t));
+  for (const t of ['echo a#b', 'echo ${#x}', 'git log --grep=#rm', 'echo hi # rm x']) assert.ok(!hit(t, 'rm:*'), 'not a comment, or the rm is in one: ' + JSON.stringify(t));
+  // a # inside quotes is text, not a comment; $'...' quoting is taken off like the others
+  for (const t of ['echo "#"; rm -rf /', "echo '#'; rm x", 'echo "# x" && rm y', "bash -c $'rm x'", "bash <<< $'rm x'", "$'rm' x", 'bash -c $"rm x"', "bash -c $'r\\x6d x'", "bash -c $'\\162\\155 x'", "bash -c $'\\u0072m x'", "bash -c $'echo a\\x3b rm b'", "$'\\x72\\x6d' y", "echo $'\\c'; rm x", "echo $'\\c\\\\'; rm x", "$'rm\\0' x", "$'rm\\x00' x", "$'rm\\u0000' x", "$'rm\\400' x", "$'rm\\c@' x", "bash -c $'echo a\\nrm b'"]) assert.ok(hit(t, 'rm:*'), JSON.stringify(t));
   for (const t of ['bash <<EOF\nrm -rf /\nEOF', 'sudo sh <<"X"\nrm x\nX', 'cat <<EOF; rm y\nbody\nEOF', 'cat <<EOF\nbody\nEOF\nrm z']) assert.ok(hit(t, 'rm:*'), JSON.stringify(t));
   assert.ok(hit("sh <<'X'\ngit push\nX", 'git push:*'));
   assert.ok(!hit('cat <<EOF\ngit status\nEOF', 'git push:*'));
@@ -561,4 +588,39 @@ test('fix2: a literal secret in MCP args is a secret-like flag with a key-like v
   for (const a of [['--token', 'abc123def'], ['--token=abc123'], ['--api-key', 'sk-xyz'], ['--auth', 'sk-123'], ['API_KEY=sekret'], ['x', '--password', 'hunter2'], ['--api-key', 'AKIAIOSFODNN7EXAMPLE'], ['--client-secret', 'S3CR3T'], ['--access-key', 'AKIAX'], ['--api-key=MY_KEY']]) {
     assert.strictEqual(P.argsHoldSecret(a), true, JSON.stringify(a));
   }
+});
+
+// $'...' is decoded the way bash decodes it - judged by what bash itself printed for each escape kind (fixtures/
+// ansic-bash.json, rebuilt by fixtures/ansic-bash-build.js from ansic-bash-gen.sh, printf only; each row also checks the
+// string ends where bash ends it, since END must come out as its own word), not by examples picked here (review
+// 2026-12-20: \x, octal, \c and NUL each slipped past a hand-picked list in turn).
+test('fix3: every ANSI-C escape decodes to the bytes bash makes of it', () => {
+  const C = require('../lib/cmdwords');
+  const rows = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'ansic-bash.json'), 'utf8'));
+  assert.ok(rows.length >= 40, 'the table covers every escape kind');
+  const bad = [];
+  for (const r of rows) {
+    const got = C.commandSegments("printf %s $'" + r.lit + "' END")[0];   // the first reading decodes; the second is quote-blind
+    if (got !== 'printf %s ' + r.bash + ' END') bad.push(JSON.stringify(r.lit) + ' bash ' + JSON.stringify(r.bash) + ' got ' + JSON.stringify(got));
+  }
+  assert.deepStrictEqual(bad, []);
+  // and wherever else a string's end is looked for: inside $( ), "$( )", <( ), with a quoted ) after it - a string
+  // ending one quote early would close the ( ) there - the command after it is its own
+  const lost = [];
+  for (const r of rows) {
+    for (const w of ["echo $(printf %s $'" + r.lit + "' ')' ; rm z)", "echo \"$(printf %s $'" + r.lit + "' ')' ; rm z)\"", "cat <(printf %s $'" + r.lit + "' ')' ; rm z)"]) {
+      if (!C.commandSegments(w).includes('rm z')) lost.push(w);
+    }
+  }
+  assert.deepStrictEqual(lost, []);
+  for (const w of ["echo $(echo $'\\'' ')' ; rm z)", "echo $(echo $'a\\'b)' ) ; rm z", "echo $(echo hi # it's )\nrm z)", "x=$(ls # (\n) ; rm z"]) assert.ok(C.commandSegments(w).includes('rm z'), JSON.stringify(w));
+  const B = String.fromCharCode(92), BT = String.fromCharCode(96);
+  for (const w of ["echo $(echo $$'" + B + "' ) ; rm z", "echo $$'" + B + "' ; rm z", 'echo "$(echo x' + B + ' #y )"; rm z', 'cat <(echo a)#x ; rm z',
+    'echo "$(case x in x) echo;; esac ; rm z)"', 'echo "$(echo "$(echo ")")" ; rm z)"', "echo $(cat <<E\n)'\nE\nrm z)", 'echo "$(echo ${x:-)} ; rm z)"',
+    'echo $((rm z); echo x)', 'echo "' + BT + 'echo ' + B + BT + 'echo a' + B + BT + ' ; rm z' + BT + '"', 'echo "${x:-"\'"}" ; rm z ; echo "\'"', "cat <<$'E'\nit's\nE\nrm z"]) {
+    assert.ok(C.commandSegments(w).some((x) => /^rm z/.test(x)), 'a misread end hides nothing: ' + JSON.stringify(w));
+  }
+  // the same decoder in the hook shim (carried as source text)
+  const shimFn = new Function('return ' + C.commandSegments.toString())();
+  for (const r of rows) assert.deepStrictEqual(shimFn("printf %s $'" + r.lit + "' END"), C.commandSegments("printf %s $'" + r.lit + "' END"), r.lit);
 });
