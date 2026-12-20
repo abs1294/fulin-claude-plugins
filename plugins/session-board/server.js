@@ -3066,14 +3066,17 @@ function createServer(token, port, deps = {}) {
           // a relay being prepared switches when it is done: switched by hand now, that would put it
           // back over this choice (review 2026-12-10)
           if (relayJob && (relayJob.phase === 'compacting' || relayJob.phase === 'handing')) return send(res, 409, Object.assign({ ok: false, error: '接力正在準備中，準備完會自動切到「' + relayJob.to.name + '」；等它完成再手動切' }, accountsView()));
+          const beforeItem = accounts.currentItem && accounts.currentItem();
           r = typeof body.switch === 'string' ? accounts.switchTo(body.switch, 'manual') : accounts.switchItem(body.switchItem, 'manual');
           if (r.ok) {
             notices.close('account-relay', 'switched');
             // A manual switch is a switch too (2026-12-12): hand-written
             // hooks.json/AGENTS.md are integrated by the target provider's AI
             // now, in the background - the switch itself does not wait.
+            // Same provider, another account/plan (2026-12-20): no asset
+            // conversion at all - conversion is only for crossing providers.
             const landed = accounts.currentItem && accounts.currentItem();
-            if (landed && channels.integratePortability) channels.integratePortability(landed.provider, '').catch(() => {});
+            if (landed && (!beforeItem || beforeItem.provider !== landed.provider) && channels.integratePortability) channels.integratePortability(landed.provider, '').catch(() => {});
           }
         }
         else if (Array.isArray(body.queue)) r = accounts.setQueue(body.queue);
