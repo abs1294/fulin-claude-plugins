@@ -40,7 +40,7 @@ const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 // row says so, it does not claim each individual asset was run.
 const CHECK_FOR_KIND = { skill: 'skill', agent: 'agent', hook: 'denyHook', mcp: 'mcp' };
 
-const readJson = (f) => { try { return { state: 'ok', obj: JSON.parse(fs.readFileSync(f, 'utf8')) }; } catch (e) { return { state: fs.existsSync(f) ? 'bad' : 'missing', obj: null }; } };
+const readJson = (f) => { try { return { state: 'ok', obj: JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')) }; } catch (e) { return { state: fs.existsSync(f) ? 'bad' : 'missing', obj: null }; } };
 const ls = (d) => { try { return fs.readdirSync(d).sort(); } catch (e) { return []; } };
 const isDir = (f) => { try { return fs.lstatSync(f).isDirectory(); } catch (e) { return false; } };
 const isFile = (f) => { try { return fs.lstatSync(f).isFile(); } catch (e) { return false; } };
@@ -87,6 +87,9 @@ const proxy = (row, why, only) => { for (const p of only || PROVIDERS) { if (row
 const note = (row, why, only) => { for (const p of only || PROVIDERS) row.providers[p].notes.push(why); };
 
 function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
+  // Home as the project folder: personal and project are the same files;
+  // listing both scopes double-counted every native asset.
+  if (cwd && P.samePath && P.samePath(cwd, homeDir)) cwd = '';
   const rows = [];
   const plugins = installedPlugins(homeDir);
   const active = activeRoots(plugins);
@@ -809,6 +812,11 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     // provider's hand-written ones without its own semantics would widen
     // or break them; they stay in their home, said plainly)
     const nativeRegs = [];
+    // Entries the board itself converted into a provider config are not
+    // hand-written native assets: ownership hashes in the manifest say
+    // which names are ours, per destination file.
+    const man0 = readManifest(homeDir);
+    const ownedNames = (file) => new Set(Object.keys(((man0.mcp || {})[file] || {}).names || {}));
     const hookFiles = [
       ['codex', path.join(homeDir, '.codex', 'hooks.json')],
       ...(cwd ? [['codex', path.join(cwd, '.codex', 'hooks.json')]] : []),
@@ -830,20 +838,24 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       const gem = readJson(path.join(homeDir, '.gemini', 'settings.json'));
       if (gem.state === 'ok' && gem.obj && gem.obj.hooks) {
         for (const [ev, entries] of Object.entries(gem.obj.hooks)) {
-          const hand = (Array.isArray(entries) ? entries : []).some((e) => !JSON.stringify(e).includes('session-board-portability'));
+          const hand = (Array.isArray(entries) ? entries : []).some((e) => !JSON.stringify(e).includes('hook-shim.js'));
           if (hand) nativeRegs.push(['hook', ev, path.join(homeDir, '.gemini', 'settings.json'), 'gemini']);
         }
       }
       const cop = readJson(path.join(homeDir, '.copilot', 'mcp-config.json'));
       if (cop.state === 'ok' && cop.obj && cop.obj.mcpServers) {
-        for (const name of Object.keys(cop.obj.mcpServers)) nativeRegs.push(['mcp', name, path.join(homeDir, '.copilot', 'mcp-config.json'), 'copilot']);
+        const owned = ownedNames(path.join(homeDir, '.copilot', 'mcp-config.json'));
+        for (const name of Object.keys(cop.obj.mcpServers)) if (!owned.has(name)) nativeRegs.push(['mcp', name, path.join(homeDir, '.copilot', 'mcp-config.json'), 'copilot']);
       }
       if (gem.state === 'ok' && gem.obj && gem.obj.mcpServers) {
-        for (const name of Object.keys(gem.obj.mcpServers)) nativeRegs.push(['mcp', name, path.join(homeDir, '.gemini', 'settings.json'), 'gemini']);
+        const owned = ownedNames(path.join(homeDir, '.gemini', 'settings.json'));
+        for (const name of Object.keys(gem.obj.mcpServers)) if (!owned.has(name)) nativeRegs.push(['mcp', name, path.join(homeDir, '.gemini', 'settings.json'), 'gemini']);
       }
       const toml = readText(path.join(homeDir, '.codex', 'config.toml'));
+      const ownedToml = ownedNames(path.join(homeDir, '.codex', 'config.toml'));
       for (const m of toml.matchAll(/^\[mcp_servers\.([^\].]+)\]/gm)) {
-        nativeRegs.push(['mcp', m[1], path.join(homeDir, '.codex', 'config.toml'), 'codex']);
+        const name = m[1].replace(/^"|"$/g, '');
+        if (!ownedToml.has(name)) nativeRegs.push(['mcp', name, path.join(homeDir, '.codex', 'config.toml'), 'codex']);
       }
     }
     for (const [kind, name, file, origin] of nativeRegs) {
@@ -878,7 +890,11 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       const v = verify[p];
       const st = row.providers[p];
       if (!v || !v.checks || !v.checks[check] || v.checks[check].status !== 'pass') continue;
-      if (o.cliVersions && o.cliVersions[p] && v.cliVersion && o.cliVersions[p] !== v.cliVersion) {
+      if (!v.cliVersion) {
+        st.notes.push('冒煙驗證沒記 CLI 版本，跨版本不能算數，要重驗');
+        continue;
+      }
+      if (o.cliVersions && o.cliVersions[p] && o.cliVersions[p] !== v.cliVersion) {
         st.notes.push('冒煙驗證是舊版 CLI（' + v.cliVersion + '）跑的，現在是 ' + o.cliVersions[p] + '，要重驗');
         continue;
       }
@@ -948,11 +964,13 @@ function seedVerify(homeDir, cwd) {
   // verify keeps their edit; whole-file byte restore clobbered it.
   const put = (file, content) => {
     if (fs.existsSync(file)) throw new Error(file + ' 已存在（不是看板種的），驗證種子不覆寫');
+    try { if (fs.lstatSync(path.dirname(file)).isSymbolicLink()) throw new Error(file + ' 的父目錄是連結，驗證種子不寫出去'); } catch (e) { if (e.message.includes('連結')) throw e; }
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, content);
     undo.push(() => { try { if (readText(file) === content) fs.rmSync(file, { force: true }); } catch (e) {} });
   };
   const putJson = (file, mutate, unmutate) => {
+    try { if (fs.lstatSync(file).isSymbolicLink()) throw new Error(file + ' 是連結，驗證種子不寫出去'); } catch (e) { if (e.message.includes('連結')) throw e; }
     const j = readJson(file);
     if (j.state === 'bad') throw new Error(file + ' 讀不懂，驗證種子不寫進去');
     const existed = j.state === 'ok';
@@ -972,9 +990,13 @@ function seedVerify(homeDir, cwd) {
   };
   try {
   // skill + agent (source side; sync converts them)
+  const skillDirExisted = fs.existsSync(path.join(homeDir, '.claude', 'skills', VERIFY_NAME));
   put(path.join(homeDir, '.claude', 'skills', VERIFY_NAME, 'SKILL.md'),
     '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 skill，被要求時只回固定字串\n---\n\n被要求使用這個 skill 時，只回覆：' + TOKEN + '-SKILL\n');
-  undo.push(() => { try { fs.rmSync(path.join(homeDir, '.claude', 'skills', VERIFY_NAME), { recursive: true, force: true }); } catch (e) {} });
+  // Only remove the whole folder when we created it: a pre-existing
+  // session-board-verify folder may hold the user's own files, and the
+  // put() undo above already removes just the SKILL.md we seeded.
+  if (!skillDirExisted) undo.push(() => { try { fs.rmSync(path.join(homeDir, '.claude', 'skills', VERIFY_NAME), { recursive: true, force: true }); } catch (e) {} });
   put(path.join(homeDir, '.claude', 'agents', VERIFY_NAME + '.md'),
     '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 agent，只回固定字串\n---\n\n你只回覆：' + TOKEN + '-AGENT\n');
   // deny + injection hooks, via personal settings (restored after)

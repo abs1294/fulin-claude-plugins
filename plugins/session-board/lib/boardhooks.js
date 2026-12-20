@@ -58,7 +58,7 @@ function hooksFor(homeDir, event, cwd = '', o = {}) {
     if (type !== 'command' && HookHandlers.handlerError(h.handler)) return false;
     // The same hook listed in personal and project settings runs once,
     // as conversion already dedupes it - twice would inject twice.
-    const key = h.event + '|' + h.matcher + '|' + JSON.stringify(h.handler);
+    const key = h.event + '|' + h.matcher + '|' + (h.plugin ? h.root || '' : '') + '|' + JSON.stringify(h.handler);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

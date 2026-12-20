@@ -435,7 +435,10 @@ function translateFile(o) {
   if (!st.isFile()) return null;
   const dest = path.join(transcriptsDir(o.stateDir),
     safeSeg(o.provider) + '-' + sha1(path.resolve(src)).slice(0, 12) + '.jsonl');
-  const fp = st.size + ':' + Math.round(st.mtimeMs);
+  // Parser version + inode in the fingerprint: a board upgrade that
+  // changes translation, or a same-size/same-mtime replacement file,
+  // must not be served the old cached copy forever.
+  const fp = 'v2:' + st.size + ':' + Math.round(st.mtimeMs) + ':' + (st.ino || 0);
   try {
     const meta = JSON.parse(fs.readFileSync(dest + '.meta.json', 'utf8'));
     if (meta && meta.fp === fp && meta.src === path.resolve(src) && fs.existsSync(dest)) return { path: dest, cached: true };

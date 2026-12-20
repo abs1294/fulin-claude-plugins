@@ -20,7 +20,7 @@ const crypto = require('crypto');
 const ls = (d) => { try { return fs.readdirSync(d).sort(); } catch (e) { return []; } };
 const isDir = (f) => { try { return fs.lstatSync(f).isDirectory(); } catch (e) { return false; } };
 const isFile = (f) => { try { return fs.lstatSync(f).isFile(); } catch (e) { return false; } };
-const readJson = (f) => { try { return { state: 'ok', obj: JSON.parse(fs.readFileSync(f, 'utf8')) }; } catch (e) { return { state: fs.existsSync(f) ? 'bad' : 'missing', obj: null }; } };
+const readJson = (f) => { try { return { state: 'ok', obj: JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')) }; } catch (e) { return { state: fs.existsSync(f) ? 'bad' : 'missing', obj: null }; } };
 const readText = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { return ''; } };
 const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
 

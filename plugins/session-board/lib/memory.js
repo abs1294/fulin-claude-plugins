@@ -61,7 +61,7 @@ function claudeSettings(homeDir, cwd) {
   const out = {};
   for (const f of [path.join(homeDir, '.claude', 'settings.json'),
     ...(cwd ? [path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')] : [])]) {
-    try { Object.assign(out, JSON.parse(fs.readFileSync(f, 'utf8'))); } catch (e) {}
+    try { Object.assign(out, JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, ''))); } catch (e) {}
   }
   return out;
 }
@@ -233,12 +233,15 @@ function harvestSources(homeDir, cwd, provider) {
   return [];
 }
 
-function extractSection(text, heading) {
+function extractSection(text, heading, toEof) {
   const lines = String(text).split(/\r?\n/);
   const start = lines.findIndex((l) => new RegExp('^##\\s+' + heading + '\\s*$').test(l));
   if (start < 0) return '';
   const rest = lines.slice(start + 1);
-  const end = rest.findIndex((l) => /^##\s+/.test(l));
+  // In the board's own mirror the Added Memories section is last and a
+  // note may itself contain a ## heading: cutting there and rewriting
+  // the mirror would delete the rest of what Gemini learned.
+  const end = toEof ? -1 : rest.findIndex((l) => /^##\s+/.test(l));
   return (end < 0 ? rest : rest.slice(0, end)).join('\n').trim();
 }
 
@@ -265,7 +268,22 @@ function harvest(homeDir, cwd, gitTop, provider, prev, report) {
     if (!text) continue;
     parts.push('### ' + s.label + '（來源 ' + s.file + '）\n\n' + text);
   }
-  if (!parts.length) return prev || null;
+  const destDir0 = path.join(homeDir, '.claude', 'rules');
+  const topic0 = path.join(destDir0, 'from-' + provider + '.md');
+  if (!parts.length) {
+    // Source notes gone: the harvested copy is stale private notes and
+    // must not live on in Claude rules / mirrors forever. Only a file
+    // still carrying our origin mark (and unedited since we wrote it,
+    // when a record exists) is removed.
+    const existing0 = readText(topic0);
+    if (existing0 !== null && existing0.includes('session-board-portability: origin=' + provider)
+      && (!prev || !prev.fileFp || prev.fileFp === sha1(existing0))) {
+      try { fs.rmSync(topic0, { force: true }); } catch (e) {}
+      if (report) report.degraded.push(provider + ' 來源的 memory 已消失，轉過去的 ' + topic0 + ' 一併移除');
+      return null;
+    }
+    return prev || null;
+  }
   // Global destination for global notes (#35): Claude's personal rules
   // folder, marked with its origin. Never the current project's auto
   // memory - that leaked global notes into one project and hid them from
@@ -276,7 +294,12 @@ function harvest(homeDir, cwd, gitTop, provider, prev, report) {
   const fp = sha1(body);
   const existing = readText(topic);
   if (prev && prev.fp === fp && existing !== null && prev.fileFp === sha1(existing)) return prev;
-  if (existing !== null && !(prev && prev.fileFp === sha1(existing))) {
+  // Our own marked product is ours even when the manifest record is
+  // gone (cache cleared / older version): without this, harvest was
+  // blocked forever by its own previous output.
+  const ownMark = existing !== null && existing.includes('session-board-portability: origin=' + provider)
+    && (!prev || !prev.fileFp || prev.fileFp === sha1(existing));
+  if (existing !== null && !ownMark && !(prev && prev.fileFp === sha1(existing))) {
     if (report) report.degraded.push(provider + ' 來源的 memory 寫不進 ' + topic
       + '：那個檔已經存在且不是看板上次寫的（手寫不覆寫），' + provider + ' 的筆記留在原地');
     return prev || null;

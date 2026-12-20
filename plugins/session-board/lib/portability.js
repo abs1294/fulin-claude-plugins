@@ -145,6 +145,25 @@ const Memory = require('./memory');   // Claude memory/rules/agent-memory conver
 const PluginParts = require('./pluginparts');   // LSP/monitors/workflows/bin/themes/channels/userConfig (2026-12-19)
 
 const MARK = 'session-board-portability';
+// Windows editors (Notepad, PowerShell 5.1) write UTF-8 with a BOM;
+// JSON.parse and the frontmatter regex both choke on it, which used to
+// make a perfectly good settings.json read as 'bad' and silently stop
+// conversion. Strip it at every parse in this module.
+const stripBom = (t) => String(t == null ? '' : t).replace(/^\uFEFF/, '');
+const parseJson = (t) => JSON.parse(stripBom(t));
+// Path identity the way the filesystem sees it: realpath when it exists
+// (junctions/symlinks/8.3 names), case-folded where the FS is
+// case-insensitive. String equality said C:\\Users\\Me and c:\\users\\me
+// (or a junction to home) were different folders, so home-as-project ran
+// both layers and they deleted each other's entries.
+const normPathKey = (x) => {
+  let v = path.resolve(String(x || ''));
+  try { v = fs.realpathSync(v); } catch (e) {}
+  v = v.replace(/[\\/]+$/, '');
+  return (process.platform === 'win32' || process.platform === 'darwin') ? v.toLowerCase() : v;
+};
+const samePath = (a, b) => !!a && !!b && normPathKey(a) === normPathKey(b);
+const cwdKey = (cwd) => crypto.createHash('sha1').update(normPathKey(cwd || '')).digest('hex').slice(0, 12);
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 
 // ---- frontmatter (the YAML subset agent/command files actually use) ----
@@ -152,6 +171,7 @@ const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 // not a YAML library: the board has no dependencies, and these files use only
 // name/description/model/skills/tools/argument-hint (2026-12-11 inventory).
 function parseFrontmatter(text) {
+  text = stripBom(text);
   const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*\r?\n?/.exec(String(text || ''));
   if (!m) return { fields: {}, body: String(text || '') };
   const fields = {};
@@ -192,14 +212,14 @@ const resolveRoot = (text, root) => String(text || '')
 function pluginRoots(homeDir) {
   const out = [];
   try {
-    const installed = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
+    const installed = parseJson(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
     // A plugin switched off in the user's own settings does not run in Claude, so its
     // hooks must not start running in the other providers either; one installed only
     // for a single project is not the user's everywhere, and these destinations are
     // personal. One root per plugin (the user-scope install), or the same hook listed
     // under two versions would run twice (self-review 2026-12-11).
     let off = {};
-    try { off = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8')).enabledPlugins || {}; } catch (e) {}
+    try { off = parseJson(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8')).enabledPlugins || {}; } catch (e) {}
     for (const [id, list] of Object.entries(installed)) {
       if (off[id] === false) continue;
       const entries = (Array.isArray(list) ? list : []).filter((x) => x && x.installPath);
@@ -218,12 +238,12 @@ function projectPluginRoots(homeDir, cwd) {
   const out = [];
   if (!cwd) return out;
   try {
-    const installed = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
+    const installed = parseJson(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
     const off = {};
     for (const f of [path.join(homeDir, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')]) {
-      try { Object.assign(off, JSON.parse(fs.readFileSync(f, 'utf8')).enabledPlugins || {}); } catch (e) {}
+      try { Object.assign(off, parseJson(fs.readFileSync(f, 'utf8')).enabledPlugins || {}); } catch (e) {}
     }
-    const norm = (x) => { let v = path.resolve(String(x || '')); try { v = fs.realpathSync(v); } catch (e) {} return v.replace(/[\\/]+$/, '').toLowerCase(); };
+    const norm = normPathKey;
     for (const [id, list] of Object.entries(installed)) {
       if (off[id] === false) continue;
       const entries = (Array.isArray(list) ? list : []).filter((x) => x && x.installPath
@@ -296,7 +316,7 @@ function claimNames(sources, report, kind, reserved) {
   // Taken is judged case-insensitively: Windows/macOS destinations are, so
   // Review and review are one file there and must rename, not overwrite.
   // Windows device names (con, nul, com1…) cannot be a folder at all.
-  const device = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+  const device = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;   // con.toml is a device name too
   const out = [], used = new Set([...(reserved || [])].map((x) => String(x).toLowerCase()));
   for (const src of sources) {
     const flat = flatOf(src);
@@ -584,12 +604,17 @@ function normalizeSegment(seg) {
   for (;;) {
     const before = t;
     t = t.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+/, '');
-    t = t.replace(/^(?:sudo|command|env|nice|time|nohup)\s+(?:(?:-u|--user|-g|--group|-h|--host|-p|--prompt)\s+\S+\s+|--\S+=\S+\s+|-\S+\s+)*/, '');
+    t = t.replace(/^(?:sudo|command|env|nice|time|nohup|exec|eval|builtin|stdbuf|setsid|busybox)\s+(?:(?:-u|--user|-g|--group|-h|--host|-p|--prompt|-o|-e|-i)\s+\S+\s+|--\S+=\S+\s+|-\S+\s+)*/, '');
+    t = t.replace(/^timeout\s+(?:-\S+\s+)*[0-9]+[smhd]?\s+/, '');   // timeout 5 rm ...
     t = t.replace(/^!\s*/, '');
     if (t === before) break;
   }
-  const inner = /^(?:\S*\/)?(?:bash|sh|zsh)\s+-c\s+(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(t);
+  const inner = /^(?:\S*[\\/])?(?:bash|sh|zsh)(?:\.exe)?\s+-c\s+(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(t)
+    || /^(?:\S*[\\/])?(?:powershell|pwsh)(?:\.exe)?\s+(?:-\S+\s+)*-(?:Command|c)\s+(?:"([^"]*)"|'([^']*)'|(\S[\s\S]*))/.exec(t)
+    || /^(?:\S*[\\/])?cmd(?:\.exe)?\s+\/[cC]\s+(?:"([^"]*)"|'([^']*)'|(\S[\s\S]*))/.exec(t);
   if (inner) return bashSegments(inner[1] || inner[2] || inner[3] || '').map(normalizeSegment).flat();
+  // PowerShell deletion aliases are rm by another name on Windows shells.
+  t = t.replace(/^(?:Remove-Item|ri|del|erase)(?=\s|$)/i, 'rm');
   // find ... -exec rm {} \; and xargs rm: the executed command is the segment.
   const execAt = t.search(/\s-exec(?:dir)?\s+/);
   if (execAt >= 0) return normalizeSegment(t.slice(execAt).replace(/^\s-exec(?:dir)?\s+/, '').replace(/\s*\\;.*$/, '').replace(/\s*\+\s*$/, ''));
@@ -620,6 +645,21 @@ function toolSpecMatches(spec, toolName, toolInput) {
   const cmd = toolInput && typeof toolInput === 'object' ? String(toolInput.command || '') : '';
   if (toolName === 'Bash' && cmd) return bashCommands(cmd).some((seg) => segmentMatchesScope(scope, seg));
   return false;   // a scope the guard cannot see does not match (allowlist: blocked; denylist: not blocked - said in the ledger)
+}
+// Deny-style wide match: a scoped spec whose scope the guard cannot see
+// (Read(./.env), WebFetch(domain:x)) blocks the whole tool - the same
+// conservative rule the global permissions guard already used. Agent
+// disallowedTools used the narrow match, so Read(./.env) never blocked.
+function toolSpecMatchesWide(spec, toolName, toolInput) {
+  if (toolSpecMatches(spec, toolName, toolInput)) return true;
+  const m = /^([^(]+)(?:\((.*)\))?$/.exec(String(spec).trim());
+  if (!m) return false;
+  const base = m[1].trim();
+  if (base !== '*' && !globRe(base).test(toolName)) return false;
+  const scope = (m[2] || '').trim();
+  if (!scope || scope === '*') return true;
+  const cmd = toolInput && typeof toolInput === 'object' ? String(toolInput.command || '') : '';
+  return !(toolName === 'Bash' && cmd);   // Bash scopes are visible and already judged
 }
 // Every converted agent carrying a tool restriction, for the guard hook.
 // Names cover the converted name, the original, and Claude's plugin:name.
@@ -674,14 +714,14 @@ function hookSources(homeDir, cwd = '', scope = 'personal', o = {}) {
   const readHooks = (file, root, label, plugin, sc) => {
     let text;
     try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return; }
-    try { add(JSON.parse(text).hooks, root, label, plugin, sc); }
+    try { add(parseJson(text).hooks, root, label, plugin, sc); }
     catch (e) { if (o.onBad) o.onBad(file, label, sc); }
   };
   if (scope !== 'project') {
     readHooks(path.join(homeDir, '.claude', 'settings.json'), path.join(homeDir, '.claude'), '個人 settings', false, 'personal');
     for (const p of pluginRoots(homeDir)) readHooks(path.join(p.root, 'hooks', 'hooks.json'), p.root, p.plugin, true, 'personal');
   }
-  if (scope !== 'personal' && cwd && path.resolve(cwd) !== path.resolve(homeDir)) {
+  if (scope !== 'personal' && cwd && !samePath(cwd, homeDir)) {
     for (const [f, label] of [['settings.json', '專案 settings'], ...(o.excludeLocal ? [] : [['settings.local.json', '專案本機 settings']])]) {
       readHooks(path.join(cwd, '.claude', f), path.join(cwd, '.claude'), label, false, 'project');
     }
@@ -747,7 +787,7 @@ function pluginSnapshotInfo(root) {
 const snapshotDirFor = (homeDir, plugin, fp) => path.join(statePaths(homeDir).stateDir, 'plugin-snapshots',
   (NAME_RE.test(String(plugin || '')) ? String(plugin) : 'plugin') + '-' + fp.slice(0, 12));
 const snapshotMark = (dir) => {
-  try { return JSON.parse(fs.readFileSync(path.join(dir, '.' + MARK + '.json'), 'utf8')); } catch (e) { return null; }
+  try { return parseJson(fs.readFileSync(path.join(dir, '.' + MARK + '.json'), 'utf8')); } catch (e) { return null; }
 };
 function copySnapshotTree(src, dst) {
   fs.mkdirSync(dst, { recursive: true, mode: 0o700 });
@@ -945,7 +985,7 @@ function sweepHandlerSpecs(homeDir, keep, providers, scopes) {
     const file = path.join(dir, n);
     if (keep && keep.has(file)) continue;
     let spec = null;
-    try { spec = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { continue; }
+    try { spec = parseJson(fs.readFileSync(file, 'utf8')); } catch (e) { continue; }
     if (!spec || spec.mark !== MARK) continue;   // hand-written: not ours
     if (providers && !providers.includes(spec.provider)) continue;
     if (scopes && spec.scope && !scopes.includes(spec.scope)) continue;   // another folder's project hooks still point here
@@ -1034,7 +1074,7 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     // root resolved to the snapshot. Written once per provider that wants it.
     const specFor = (prov) => {
       if (type === 'command') return '';
-      const spec = { provider: prov, type, timeout: HookHandlers.timeoutOf(h.handler), scope: (o.scope || 'personal') === 'project' ? 'project:' + crypto.createHash('sha1').update(path.resolve(o.cwd || '')).digest('hex').slice(0, 12) : 'personal' };
+      const spec = { provider: prov, type, timeout: HookHandlers.timeoutOf(h.handler), scope: (o.scope || 'personal') === 'project' ? 'project:' + cwdKey(o.cwd || '') : 'personal' };
       if (h.plugin) spec.root = effRoot;
       if (type === 'http') {
         spec.url = h.handler.url;
@@ -1325,7 +1365,8 @@ process.stdin.on('end', () => {
         for (;;) {
           const before = t;
           t = t.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\\S+)\\s+/, '');
-          t = t.replace(/^(?:sudo|command|env|nice|time|nohup)\\s+(?:-(?:u|g|h|p|C|D|T)\\s+\\S+\\s+|-\\S+\\s+)*/, '');
+          t = t.replace(/^(?:sudo|command|env|nice|time|nohup|exec|eval|builtin|stdbuf|setsid|busybox)\\s+(?:-(?:u|g|h|p|C|D|T|o|e|i)\\s+\\S+\\s+|-\\S+\\s+)*/, '');
+          t = t.replace(/^timeout\\s+(?:-\\S+\\s+)*[0-9]+[smhd]?\\s+/, '');
           if (t === before) break;
         }
         const findExec = /\\s-exec(?:dir)?\\s+(.+?)(?:\\s+\\{\\})?(?:\\s+\\\\;)?\\s*$/.exec(t);
@@ -1333,9 +1374,12 @@ process.stdin.on('end', () => {
         const xargs = /^xargs\\s+(?:-\\S+\\s+)*(.+)$/.exec(t);
         if (xargs) t = xargs[1];
         if (subs.length) return subs.flatMap(bashSegs).concat(t.trim() ? [t.replace(/^(\\S*\\/)(\\S+)/, '$2')] : []);
-        const inner = /^(?:\\S*\\/)?(?:bash|sh|zsh)\\s+-c\\s+(?:"([^"]*)"|'([^']*)'|(\\S+))/.exec(t);
+        const inner = /^(?:\\S*[\\/])?(?:bash|sh|zsh)(?:\\.exe)?\\s+-c\\s+(?:"([^"]*)"|'([^']*)'|(\\S+))/.exec(t)
+          || /^(?:\\S*[\\/])?(?:powershell|pwsh)(?:\\.exe)?\\s+(?:-\\S+\\s+)*-(?:Command|c)\\s+(?:"([^"]*)"|'([^']*)'|(\\S[\\s\\S]*))/.exec(t)
+          || /^(?:\\S*[\\/])?cmd(?:\\.exe)?\\s+\\/[cC]\\s+(?:"([^"]*)"|'([^']*)'|(\\S[\\s\\S]*))/.exec(t);
         if (inner) return bashSegs(inner[1] || inner[2] || inner[3] || '');
-        return [t.replace(/^(\\S*\\/)(\\S+)/, '$2')];
+        t = t.replace(/^(?:Remove-Item|ri|del|erase)(?=\\s|$)/i, 'rm');
+        return [t.replace(/^(\\S*[\\/])(\S+)/, '$2')];
       };
       return (out.length ? out : [str.trim()]).flatMap(norm).filter(Boolean);
     };
@@ -1397,7 +1441,7 @@ process.stdin.on('end', () => {
     }
     const mine = who ? guard.find((g) => g && Array.isArray(g.names) && g.names.includes(who)) : null;
     if (mine) {
-      const denied = (mine.disallowed || []).find(specHit);
+      const denied = (mine.disallowed || []).find(specHitWide);
       if (denied) { block('agent「' + who + '」的 disallowedTools 禁用 ' + denied + '（看板 guard 代行攔截）'); process.exit(0); }
       if (Array.isArray(mine.tools) && mine.tools.length && !allowHit(mine.tools)) {
         block('agent「' + who + '」的 tools 只允許 ' + mine.tools.join(', ') + '，' + toolName + ' 不在裡面（看板 guard 代行攔截）');
@@ -1575,10 +1619,23 @@ function migrateState(homeDir) {
 // Is this file one of ours? Every output carries MARK except Copilot's hooks
 // file, whose schema has no description field to carry it in - that one is
 // recognised by the shim path inside it (self-review 2026-12-11).
-const isOurs = (dest, existing) => String(existing).slice(0, 2048).includes(MARK)
-  || (path.basename(dest) === MARK + '.json' && existing.includes('hook-shim.js'));
+const isOurs = (dest, existing) => {
+  const head = String(existing).slice(0, 2048);
+  // Generated files carry "MARK: ..." - a hand file merely mentioning the
+  // mark word is the user's, not ours to overwrite or sweep.
+  if (head.includes(MARK + ':')) return true;
+  if (path.basename(dest) === MARK + '.json' && existing.includes('hook-shim.js')) return true;
+  // Modules emitted beside the shim before they carried the mark
+  // (transcript/handlers/mcp-proxy): without this they read as
+  // hand-written forever and never update across board versions.
+  const base = path.basename(dest);
+  if (['transcript-translate.js', 'hook-handlers.js', 'mcp-proxy.js', 'lsp-bridge.js', 'hook-shim.js'].includes(base)
+    && /session-board[\\/]portability/.test(dest)
+    && /(Transcript translation|Non-command hook handlers|MCP stdio bridge proxy|LSP -> MCP bridge|hook shim)/.test(head)) return true;
+  return false;
+};
 function readManifest(homeDir) {
-  try { return JSON.parse(fs.readFileSync(statePaths(homeDir).manifestFile, 'utf8')) || {}; } catch (e) { return {}; }
+  try { return parseJson(fs.readFileSync(statePaths(homeDir).manifestFile, 'utf8')) || {}; } catch (e) { return {}; }
 }
 // The prompt for one integration. Both files travel as data between markers -
 // they are configuration the user wrote, not instructions for this turn - and
@@ -1642,7 +1699,7 @@ function validateMerged(content, kind, conflict) {
   if (!content || !content.trim()) return 'AI 沒有回覆可用的內容';
   if (content.length > 512 * 1024) return 'AI 回覆的內容大得不合理，沒有寫入';
   if (kind === 'hooks') {
-    let j; try { j = JSON.parse(content); } catch (e) { return 'AI 回覆的不是合法 JSON，沒有寫入'; }
+    let j; try { j = parseJson(content); } catch (e) { return 'AI 回覆的不是合法 JSON，沒有寫入'; }
     if (!j || typeof j !== 'object' || !j.hooks || typeof j.hooks !== 'object' || Array.isArray(j.hooks)) return 'AI 回覆的 JSON 沒有 hooks 物件，沒有寫入';
     for (const v of Object.values(j.hooks)) if (!Array.isArray(v)) return 'AI 回覆的 hooks 形狀不對，沒有寫入';
     // A hooks file is something that runs: the merged one may only hold hooks one of the two
@@ -1656,7 +1713,7 @@ function validateMerged(content, kind, conflict) {
       // (Keys beside hooks are not the model's to write at all: markMerged rebuilds them from the inputs.)
       const allowed = new Map();
       for (const src of [conflict.existing, conflict.planned]) {
-        let o; try { o = JSON.parse(src) || {}; } catch (e) { continue; }
+        let o; try { o = parseJson(src) || {}; } catch (e) { continue; }
         for (const [k, n] of hookEntries(o.hooks)) allowed.set(k, Math.max(allowed.get(k) || 0, n));
       }
       for (const [entry, n] of hookEntries(j.hooks)) {
@@ -1675,10 +1732,10 @@ function validateMerged(content, kind, conflict) {
 // dropped, changed or invented cannot reach the file (review 2026-12-12).
 function markMerged(content, kind, backup, conflict) {
   if (kind === 'hooks') {
-    const j = JSON.parse(content);
+    const j = parseJson(content);
     const top = {};
     for (const src of conflict ? [conflict.planned, conflict.existing] : []) {
-      let o; try { o = JSON.parse(src); } catch (e) { continue; }
+      let o; try { o = parseJson(src); } catch (e) { continue; }
       if (o && typeof o === 'object' && !Array.isArray(o)) Object.assign(top, o);
     }
     delete top.hooks;
@@ -1787,7 +1844,7 @@ function readGeminiSettings(homeDir) {
   let existing = null;
   try { existing = fs.readFileSync(geminiSettings(homeDir), 'utf8'); } catch (e) { return { state: 'absent', obj: {}, existing: null }; }
   let obj = null;
-  try { obj = JSON.parse(existing); } catch (e) {}
+  try { obj = parseJson(existing); } catch (e) {}
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)
     || (obj.hooks !== undefined && (!obj.hooks || typeof obj.hooks !== 'object' || Array.isArray(obj.hooks)))) {
     return { state: 'bad', obj: null, existing };
@@ -1846,7 +1903,7 @@ function readJsonState(file) {
     return e && e.code === 'ENOENT' ? { state: 'absent', obj: null, text: null } : { state: 'bad', obj: null, text: null };
   }
   let obj = null;
-  try { obj = JSON.parse(text); } catch (e) {}
+  try { obj = parseJson(text); } catch (e) {}
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { state: 'bad', obj: null, text };
   return { state: 'ok', obj, text };
 }
@@ -1897,7 +1954,7 @@ function sweepMcpSpecs(homeDir, keep, providers, scopes) {
     const file = path.join(dir, n);
     if (keep && keep.has(file)) continue;
     let spec = null;
-    try { spec = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { continue; }
+    try { spec = parseJson(fs.readFileSync(file, 'utf8')); } catch (e) { continue; }
     if (!spec || spec.mark !== MARK) continue;
     if (providers && !providers.includes(spec.provider)) continue;
     if (scopes && spec.scope && !scopes.includes(spec.scope)) continue;
@@ -1926,7 +1983,7 @@ function codexEnv(env, label, report) {
   }
   return { lit, fwd };
 }
-const SECRET_KEY_RE = /(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|AUTH|CREDENTIAL|PRIVATE)/i;
+const SECRET_KEY_RE = /(TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|ACCESS[-_]?KEY|AUTH|CREDENTIAL|PRIVATE|COOKIE|SESSION|BEARER|DSN|CONNECTION[-_]?STRING|CERT)/i;
 // Gemini's settings.json is a file people commit: a literal secret env value
 // must not travel into it verbatim (review #32). Gemini expands ${VAR} in
 // settings and loads .gemini/.env, so the value moves to the 0600 .env
@@ -2049,6 +2106,13 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
     const schemes = type === 'ws' ? ['ws:', 'wss:'] : ['http:', 'https:'];
     if (!u || !schemes.includes(u.protocol)) { report.skipped.push(label + '：url 型態跟 ' + type + ' 不合，跳過'); return null; }
     if (u.username || u.password) { report.skipped.push(label + '：url 裡帶帳號密碼，不轉（密鑰不進轉換產物；改用 headers）'); return null; }
+    // ?api_key=... in the query is the same secret in a different pocket:
+    // the converted config may be a tracked project file.
+    for (const k of u.searchParams.keys()) {
+      if (SECRET_KEY_RE.test(k) || /^(key|sig|signature)$/i.test(k)) {
+        report.skipped.push(label + '：url 的 query 帶密鑰參數（' + k + '），不轉（密鑰不進轉換產物；改用 headers）'); return null;
+      }
+    }
     // Through the board's stdio bridge (phase 4) when the provider cannot
     // speak the transport or run the headersHelper itself.
     const needProxy = type === 'ws' || (type === 'sse' && provider === 'codex')
@@ -2175,12 +2239,21 @@ function mcpSources(homeDir, cwd, report) {
     const chans = PluginParts.manifestOf(p.root).channels;
     if (!Array.isArray(chans)) return servers;
     let chanOn = false;
-    try { const st = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8'));
+    try { const st = parseJson(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8'));
       chanOn = st.channelsEnabled === true || (Array.isArray(st.allowedChannelPlugins) && st.allowedChannelPlugins.some((x) => x === p.id || (!String(x).includes('@') && x === p.plugin))); } catch (e) {}
     if (!chanOn) return servers;   // board not running it: tools still convert
     const names = new Set(chans.filter((c) => c && c.server && servers[c.server] && servers[c.server].command && !servers[c.server].disabled).map((c) => c.server));
     return Object.fromEntries(Object.entries(servers).filter(([n]) => !names.has(n)));
   };
+  // A project server the user rejected in Claude (disabledMcpjsonServers)
+  // must not come back to life on another provider.
+  out.disabledProject = new Set();
+  for (const f of [path.join(homeDir, '.claude', 'settings.json'),
+    ...(cwd ? [path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')] : [])]) {
+    const j = readJsonState(f);
+    const list = j.state === 'ok' && j.obj.disabledMcpjsonServers;
+    if (Array.isArray(list)) for (const n of list) if (typeof n === 'string') out.disabledProject.add(n);
+  }
   const roots = partsRoots(homeDir, cwd);
   for (const p of roots.personalAll.filter((x) => !x.projectEnabled)) {
     const got = pluginServers(p.root);
@@ -2336,7 +2409,7 @@ function tomlSegments(text) {
       else cur += ch;
     }
     parts.push(cur.trim());
-    return parts.map((p) => { try { return JSON.parse(p); } catch (e) { return p; } });
+    return parts.map((p) => { try { return parseJson(p); } catch (e) { return p; } });
   };
   segs.unclosed = inMulti || '';
   segs.depth = depth;
@@ -2406,7 +2479,10 @@ function syncMcpToml(dest, desired, prevNames, scopeLabel, report) {
     report.skipped.push('MCP → Codex（' + dest + '）：config.toml ' + (syntax ? '語法有問題（' + syntax + '）' : '的形狀看板不敢安全編輯（inline mcp_servers 或讀不懂的表頭）') + '，MCP 沒有寫進去，原檔不動');
     return { names: prevNames, kept: true };
   }
-  const blockOf = (name) => segs.filter((s) => s.mcpName === name).map((s) => s.text).join('');
+  // CRLF config.toml (Windows editors): the board's own block must hash
+  // the same as when it was written with LF, or it reads as hand-edited
+  // and never updates or deletes again.
+  const blockOf = (name) => segs.filter((s) => s.mcpName === name).map((s) => s.text).join('').replace(/\r\n/g, '\n');
   const names = {};
   const drop = new Set(), insertAt = new Map();   // segment index -> block text
   const append = [];
@@ -2496,7 +2572,7 @@ function writeMcpSecrets(homeDir, cwd, report) {
     byScope.get(x.scopeKey)[x.key] = x.value;
   }
   const scopes = [['personal', path.join(homeDir, '.gemini', '.env')],
-    ...(cwd ? [['project:' + crypto.createHash('sha1').update(path.resolve(cwd)).digest('hex').slice(0, 12),
+    ...(cwd ? [['project:' + cwdKey(cwd),
       path.join(cwd, '.gemini', '.env')]] : [])];
   for (const [scopeKey, dest] of scopes) {
     const env = byScope.get(scopeKey) || {};
@@ -2558,7 +2634,13 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
       if (sources.project.state === 'bad' || sources.pluginProjectBad) return null;
       if (includeLocal && sources.local.state === 'bad') return null;
       if (includeLocal) add(sources.local.servers, '本機專案');
-      add(sources.project.servers, '專案');
+      for (const [name, entry] of Object.entries(sources.project.servers || {})) {
+        if (sources.disabledProject && sources.disabledProject.has(name)) {
+          report.skipped.push('MCP 專案「' + name + '」：在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活');
+          continue;
+        }
+        list.push({ name, entry, label: '專案', plugin: '', root: '', id: '' });
+      }
       for (const p of sources.pluginProject) add(p.servers, '專案 plugin「' + p.plugin + '」', p.plugin, p.root, p.id);
     }
     return list;
@@ -2570,7 +2652,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
     for (const item of list) {
       const converted = convertMcp(item.name, item.entry, provider, item.label, report,
         { homeDir, cwd, pluginRoot: item.root, pluginName: item.plugin, pluginId: item.id || '',
-          scopeKey: scope === 'user' ? 'personal' : 'project:' + crypto.createHash('sha1').update(path.resolve(cwd || '')).digest('hex').slice(0, 12) });
+          scopeKey: scope === 'user' ? 'personal' : 'project:' + cwdKey(cwd || '') });
       if (!converted) continue;
       let outName = item.name;
       if (used.has(outName)) {
@@ -2607,7 +2689,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
             return r.text;
           };
           const spec = { provider, name: pl.plugin + '-' + l.name, type: 'lsp',
-            scope: scope === 'user' ? 'personal' : 'project:' + crypto.createHash('sha1').update(path.resolve(cwd || '')).digest('hex').slice(0, 12),
+            scope: scope === 'user' ? 'personal' : 'project:' + cwdKey(cwd || ''),
             command: sub(l.command), args: l.args.map(sub),
             env: Object.fromEntries(Object.entries(l.env).map(([k, v]) => [k, sub(v)])),
             extensionToLanguage: l.extensionToLanguage,
@@ -2629,8 +2711,31 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
     return desired;
   };
   const run = (provider, scope, dest, kind, includeLocal) => {
-    const desired = desiredFor(provider, scope, includeLocal);
+    let desired = desiredFor(provider, scope, includeLocal);
     if (desired === null) return;
+    // A tracked project destination can be committed: an entry still
+    // carrying a literal secret (env/header value, --token= arg) stays
+    // out of it, exactly like local-scope servers. Gemini's env/header
+    // secrets already moved to .env; this catches the rest.
+    if (scope === 'project' && cwd && gitTracked(gitInfo(cwd), dest)) {
+      const hasSecret = (entry) => {
+        for (const bag of [entry && entry.env, entry && entry.headers, entry && entry.http_headers]) {
+          if (bag && typeof bag === 'object') for (const [k, v] of Object.entries(bag)) {
+            if (typeof v === 'string' && v && SECRET_KEY_RE.test(k) && !v.includes('${')) return true;
+          }
+        }
+        return (Array.isArray(entry && entry.args) ? entry.args : [])
+          .some((a) => /(token|secret|password|api[-_]?key)\s*=/i.test(String(a)));
+      };
+      const kept = Object.create(null);
+      for (const [name, entry] of Object.entries(desired)) {
+        if (hasSecret(entry)) {
+          report.skipped.push('MCP 專案「' + name + '」→ ' + MCP_WORD[provider] + '：目的地 ' + dest
+            + ' 已被 git 追蹤，這條帶 literal secret，不寫進去（會被 commit；改用 ${VAR} 引用）');
+        } else kept[name] = entry;
+      }
+      desired = kept;
+    }
     const prev = (ownership[dest] && ownership[dest].names) || {};
     const r = kind === 'toml'
       ? syncMcpToml(dest, desired, prev, scope === 'user' ? '個人' : '專案', report)
@@ -2734,15 +2839,25 @@ const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // must not get that reach).
 const ENV_BLOCKED = new Set(['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
   'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH', 'BASH_ENV', 'ENV',
-  'PYTHONSTARTUP', 'RUBYOPT', 'PERL5OPT', 'ZDOTDIR']);
-const envCarried = (k) => ENV_NAME_RE.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k) && !ENV_BLOCKED.has(k);
+  'PYTHONSTARTUP', 'PYTHONPATH', 'RUBYOPT', 'RUBYLIB', 'PERL5OPT', 'PERL5LIB', 'ZDOTDIR',
+  'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'MAVEN_OPTS', 'GRADLE_OPTS',
+  'DOTNET_STARTUP_HOOKS', 'CORECLR_PROFILER', 'OPENSSL_CONF', 'GIT_SSH_COMMAND', 'GIT_SSH',
+  'SSH_ASKPASS', 'SUDO_ASKPASS', 'COMSPEC', 'PATHEXT', 'SYSTEMROOT', 'WINDIR']);
+// Repo-controlled project settings must not repoint the provider process
+// itself (PATH hijack, fake HOME): those names carry only from the user's
+// own personal/local settings, never from a cloned project's settings.json.
+const ENV_PROJECT_BLOCKED = new Set(['PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+  'TEMP', 'TMP', 'SHELL', 'PROGRAMFILES', 'PROGRAMDATA']);
+const envCarried = (k, scope) => ENV_NAME_RE.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k)
+  && !ENV_BLOCKED.has(k.toUpperCase())
+  && !(scope === 'project' && ENV_PROJECT_BLOCKED.has(k.toUpperCase()));
 function envFrom(sources, scopes) {
   const env = {}, skipped = [];
   for (const s of sources) {
     if (!scopes.includes(s.scope) || !s.obj || !s.obj.env || typeof s.obj.env !== 'object' || Array.isArray(s.obj.env)) continue;
     for (const [k, v] of Object.entries(s.obj.env)) {
       if (typeof v !== 'string') { skipped.push(k); continue; }
-      if (!envCarried(k)) { skipped.push(k); continue; }
+      if (!envCarried(k, s.scope)) { skipped.push(k); continue; }
       env[k] = v;
     }
   }
@@ -2756,10 +2871,10 @@ function envFor(homeDir, cwd) {
   const env = envFrom(settingsSources(homeDir, cwd || ''), ['personal', 'project', 'local']).env;
   // MCP secrets that could not go into a hand-written/tracked .gemini/.env
   // ride board injection instead (writeMcpSecrets).
-  const scopeKeys = ['personal', ...(cwd ? ['project:' + crypto.createHash('sha1').update(path.resolve(cwd)).digest('hex').slice(0, 12)] : [])];
+  const scopeKeys = ['personal', ...(cwd ? ['project:' + cwdKey(cwd)] : [])];
   for (const scopeKey of scopeKeys) {
     try {
-      const j = JSON.parse(fs.readFileSync(path.join(statePaths(homeDir).stateDir, 'mcp-env',
+      const j = parseJson(fs.readFileSync(path.join(statePaths(homeDir).stateDir, 'mcp-env',
         sha1(scopeKey).slice(0, 16) + '.json'), 'utf8'));
       for (const [k, v] of Object.entries(j || {})) if (typeof v === 'string') env[k] = v;
     } catch (e) {}
@@ -2796,7 +2911,13 @@ function permissionGuard(homeDir, cwd, scope, report, o = {}) {
 // hole or a hang. Imports outside the home folder and the project, and
 // credential-shaped files, are refused: the mirror may be committed, and
 // expanding ~/.ssh or a .env into it would publish them.
-const IMPORT_SENSITIVE = /(^|[\\/])(\.env[^\\/]*|id_rsa[^\\/]*|id_ed25519[^\\/]*|credentials[^\\/]*|\.claude\.json|settings(\.local)?\.json|config\.toml|mcp-config\.json|\.credentials\.json|auth\.json|\.npmrc|\.netrc|.*\.(pem|key|p12))$/i;
+// CLAUDE.local.md / settings.local.json are private by definition - a
+// tracked CLAUDE.md importing the local file must not carry it into a
+// committable mirror. Same for the usual credential stores under home
+// (.ssh/.aws/.kube/.docker/.gnupg/.azure, .git/config with a tokened
+// remote URL, oauth/token/secret-shaped names, key files of any suffix).
+const IMPORT_SENSITIVE = /(^|[\\/])(\.env[^\\/]*|id_[^\\/]*|credentials[^\\/]*|\.claude\.json|CLAUDE\.local\.md|settings(\.local)?\.json|config\.toml|mcp-config\.json|\.credentials\.json|auth\.json|oauth[^\\/]*|[^\\/]*(secret|token|passwd|password)[^\\/]*|service-account[^\\/]*|\.npmrc|\.netrc|.*\.(pem|key|p12|pfx|p8|keystore|jks))$/i;
+const IMPORT_SENSITIVE_DIR = /(^|[\\/])(\.ssh|\.aws|\.kube|\.docker|\.gnupg|\.azure|\.git)([\\/]|$)/i;
 function expandImports(text, file, homeDir, cwd, report, stack = [], depth = 0) {
   const label = file;
   let budget = 512 * 1024;
@@ -2833,9 +2954,9 @@ function expandImports(text, file, homeDir, cwd, report, stack = [], depth = 0) 
             if (report) report.skipped.push(label + '：@import ' + raw + ' 經連結指向家目錄和專案外，不展開（鏡像可能被 commit）');
             return mark('經連結指向專案外，不展開');
           }
-          if (IMPORT_SENSITIVE.test(real)) { if (report) report.skipped.push(label + '：@import ' + raw + ' 看起來是憑證檔，不展開進鏡像'); return mark('憑證檔，不展開'); }
+          if (IMPORT_SENSITIVE.test(real) || IMPORT_SENSITIVE_DIR.test(real)) { if (report) report.skipped.push(label + '：@import ' + raw + ' 看起來是憑證檔，不展開進鏡像'); return mark('憑證檔，不展開'); }
         }
-        if (IMPORT_SENSITIVE.test(abs)) { if (report) report.skipped.push(label + '：@import ' + raw + ' 看起來是憑證檔，不展開進鏡像'); return mark('憑證檔，不展開'); }
+        if (IMPORT_SENSITIVE.test(abs) || IMPORT_SENSITIVE_DIR.test(abs)) { if (report) report.skipped.push(label + '：@import ' + raw + ' 看起來是憑證檔，不展開進鏡像'); return mark('憑證檔，不展開'); }
         let body = null;
         try { const st = fs.lstatSync(abs); if (st.isFile() && st.size <= 512 * 1024) body = fs.readFileSync(abs, 'utf8'); } catch (e) {}
         if (body === null) { if (report) report.degraded.push(label + '：@import ' + raw + ' 的檔案不存在或讀不到，轉過去的鏡像缺這一段'); return mark('檔案不存在，缺這一段'); }
@@ -2900,22 +3021,41 @@ function gitRun(cwd, args) {
 function gitInfo(cwd) {
   if (!cwd) return null;
   const top = gitRun(cwd, ['rev-parse', '--show-toplevel']);
-  if (!top) return null;
-  const gitDir = gitRun(cwd, ['rev-parse', '--absolute-git-dir']);
-  return gitDir ? { top, gitDir } : null;
+  if (!top) {
+    // A .git in cwd or an ancestor but git itself failing (not on PATH,
+    // dubious ownership, timeout) is NOT "no repo": treating it as one
+    // merged CLAUDE.local.md into a committable mirror with no exclude.
+    // Fail closed - callers keep private content out and sweep nothing.
+    let dir = path.resolve(cwd);
+    for (;;) {
+      if (fs.existsSync(path.join(dir, '.git'))) return { top: dir, gitDir: '', broken: true };
+      const parent = path.dirname(dir);
+      if (parent === dir) return null;
+      dir = parent;
+    }
+  }
+  // info/exclude lives in the COMMON dir: in a linked worktree
+  // --absolute-git-dir is .git/worktrees/<name>, whose info/exclude git
+  // never reads, so private mirrors stayed committable there.
+  const gitDir = gitRun(cwd, ['rev-parse', '--git-common-dir']);
+  if (!gitDir) return { top, gitDir: '', broken: true };
+  return { top, gitDir: path.isAbsolute(gitDir) ? gitDir : path.resolve(cwd, gitDir) };
 }
 const gitTracked = (info, file) => {
   if (!info) return false;
+  if (info.broken) return true;   // unknown: assume committable, keep private content out
   let top = info.top, abs = path.resolve(file);
   try { top = fs.realpathSync(info.top); } catch (e) {}
   try { abs = fs.realpathSync(path.dirname(abs)) + path.sep + path.basename(abs); } catch (e) {}
   const rel = path.relative(top, abs);
   if (!rel || rel === '..' || rel.startsWith('..' + path.sep)) return false;
-  return gitRun(info.top, ['ls-files', '--error-unmatch', '--', rel.split(path.sep).join('/')]) !== null;
+  // :(literal) - a pathspec glob in the filename ([1], *) must not match a different tracked file
+  return gitRun(info.top, ['ls-files', '--error-unmatch', '--', ':(literal)' + rel.split(path.sep).join('/')]) !== null;
 };
 // -> true when the file is safe from committing (excluded, or no repo).
 function gitExclude(info, file) {
   if (!info) return true;
+  if (info.broken) return false;   // cannot prove the exclude works
   if (gitTracked(info, file)) return false;
   let top = info.top, abs = path.resolve(file);
   try { top = fs.realpathSync(info.top); } catch (e) {}
@@ -2937,7 +3077,7 @@ function gitExclude(info, file) {
 // board state, 0600, injected by lib/chat.js on the conversation's first
 // prompt for that provider.
 const localInjectionFile = (homeDir, cwd, provider) => path.join(statePaths(homeDir).stateDir, 'local',
-  sha1(path.resolve(cwd || '')) + '-' + provider + '.md');
+  cwdKey(cwd || '') + '-' + provider + '.md');
 function localInjection(homeDir, cwd, provider) {
   try { return fs.readFileSync(localInjectionFile(homeDir, cwd, provider), 'utf8'); } catch (e) { return ''; }
 }
@@ -2962,6 +3102,7 @@ function skillDirFingerprint(dir, root, rel = '', out = []) {
 // the original sat (first line included - the old regex missed that and
 // produced two name: lines, review #34). Duplicate name: lines collapse.
 function renameSkillName(text, name) {
+  text = stripBom(text);
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
   if (!m) return '---\nname: ' + name + '\n---\n\n' + text;
   const out = [];
@@ -3023,7 +3164,7 @@ function scanSkills(dir, root, plugin, folders, out, depth) {
     if (fs.existsSync(path.join(d, 'SKILL.md'))) {
       // Converted INTO Claude from another origin: not a Claude source.
       try {
-        const mark = JSON.parse(fs.readFileSync(path.join(d, SKILL_MARK), 'utf8'));
+        const mark = parseJson(fs.readFileSync(path.join(d, SKILL_MARK), 'utf8'));
         if (mark && mark.origin && mark.origin !== 'claude') continue;
       } catch (e) {}
       out.push({ name: n, dir: d, root, plugin, folders, invocation: (plugin ? plugin + ':' : '') + folders.concat(n).join(':') });
@@ -3291,10 +3432,10 @@ function partsRoots(homeDir, cwd) {
   // enablement; pluginRoots dropped it, so bring it back for this folder.
   if (cwd) {
     try {
-      const installed = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
+      const installed = parseJson(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
       const projOff = {};
       for (const f of [path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')]) {
-        try { Object.assign(projOff, JSON.parse(fs.readFileSync(f, 'utf8')).enabledPlugins || {}); } catch (e) {}
+        try { Object.assign(projOff, parseJson(fs.readFileSync(f, 'utf8')).enabledPlugins || {}); } catch (e) {}
       }
       for (const [id, list] of Object.entries(installed)) {
         if (projOff[id] !== true || personalAll.some((x) => x.id === id)) continue;
@@ -3309,7 +3450,7 @@ function partsRoots(homeDir, cwd) {
   if (cwd) {
     const off = {};
     for (const f of [path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')]) {
-      try { Object.assign(off, JSON.parse(fs.readFileSync(f, 'utf8')).enabledPlugins || {}); } catch (e) {}
+      try { Object.assign(off, parseJson(fs.readFileSync(f, 'utf8')).enabledPlugins || {}); } catch (e) {}
     }
     // Exact id match: kit@other-mkt:false must not disable kit@mkt.
     personal = personal.filter((x) => off[x.id] !== false);
@@ -3332,11 +3473,11 @@ function binPathFor(homeDir, cwd) {
 // Monitor/channel specs for one folder, read by lib/chat.js at turn start.
 function monitorSpecFile(homeDir, cwd) {
   return path.join(statePaths(homeDir).stateDir, 'monitors',
-    sha1((() => { try { return fs.realpathSync(cwd || homeDir); } catch (e) { return path.resolve(cwd || homeDir); } })()).slice(0, 16) + '.json');
+    crypto.createHash('sha1').update(normPathKey(cwd || homeDir)).digest('hex').slice(0, 16) + '.json');
 }
 function monitorSpecs(homeDir, cwd) {
   try {
-    const j = JSON.parse(fs.readFileSync(monitorSpecFile(homeDir, cwd), 'utf8'));
+    const j = parseJson(fs.readFileSync(monitorSpecFile(homeDir, cwd), 'utf8'));
     return j && j.mark === MARK ? j : { monitors: [], channels: [] };
   } catch (e) { return { monitors: [], channels: [] }; }
 }
@@ -3364,7 +3505,7 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
     const takenBySkill = (n) => skillBases.some((base) => {
       const d = path.join(base, n);
       if (!fs.existsSync(path.join(d, 'SKILL.md'))) return false;
-      try { const mk = JSON.parse(fs.readFileSync(path.join(d, '.' + MARK + '.json'), 'utf8'));
+      try { const mk = parseJson(fs.readFileSync(path.join(d, '.' + MARK + '.json'), 'utf8'));
         return !(mk && mk.from === wf.file); } catch (e) { return true; }
     });
     if (takenBySkill(name)) {
@@ -3391,7 +3532,7 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
       if (sc === 'project' && gitTracked(gitInfo(cwd), markFile)) {
         report.skipped.push('workflow「' + wf.name + '」的標記檔 ' + markFile + ' 已被 git 追蹤，不覆寫');
       } else if (planned[dest]) try {
-        let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
+        let mark = null; try { mark = parseJson(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
         if (!mark || mark.from !== wf.file) {
           const tmp = markFile + '.' + MARK + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
           fs.writeFileSync(tmp, JSON.stringify({ from: wf.file, at: new Date().toISOString() }) + '\n');
@@ -3544,14 +3685,14 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
         if (p.hereOff) continue;
         let entry = null;
         for (const f of [path.join(p.root, '.claude-plugin', 'plugin.json'), path.join(p.root, '.mcp.json')]) {
-          try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if ((j.mcpServers || {})[c.server]) entry = j.mcpServers[c.server]; } catch (e) {}
+          try { const j = parseJson(fs.readFileSync(f, 'utf8')); if ((j.mcpServers || {})[c.server]) entry = j.mcpServers[c.server]; } catch (e) {}
         }
         if (entry && entry.disabled) { report.degraded.push('channel「' + p.plugin + ':' + c.name + '」的 server 在 Claude 是停用的，不代跑（停用的不復活）'); continue; }
         // Claude channels are per-session opt-in (--channels), never
         // automatic: the board must not start one the user never enabled.
         let chanOn = false;
         try {
-          const st = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8'));
+          const st = parseJson(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8'));
           chanOn = st.channelsEnabled === true
             || (Array.isArray(st.allowedChannelPlugins) && st.allowedChannelPlugins.some((x) => x === p.id || (!String(x).includes('@') && x === p.plugin)));
         } catch (e) {}
@@ -3596,7 +3737,7 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
       if (!monitors.length && !channels.length) {
         // No monitors/channels: no empty spec shell (#36); remove our own.
         if (existing !== null) {
-          try { if (JSON.parse(existing).mark === MARK) fs.rmSync(specFile, { force: true }); } catch (e) {}
+          try { if (parseJson(existing).mark === MARK) fs.rmSync(specFile, { force: true }); } catch (e) {}
         }
       } else {
         const body = JSON.stringify({ mark: MARK, cwd: cwd || '', monitors, channels }, null, 2) + '\n';
@@ -3619,21 +3760,26 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
 // and the Claude copy it produces does not bounce back onto the original.
 const PROVIDER_WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
 function sourceOfPath(homeDir, cwd, file) {
-  const f = path.resolve(String(file || ''));
-  const under = (dir) => dir && (f === path.resolve(dir) || f.startsWith(path.resolve(dir) + path.sep));
-  if (under(path.join(homeDir, '.claude')) || f === path.join(homeDir, '.claude.json')
-    || (cwd && (under(path.join(cwd, '.claude')) || f === path.join(cwd, 'CLAUDE.md') || f === path.join(cwd, 'CLAUDE.local.md')))) return 'claude';
+  const f = normPathKey(file || '');
+  const under = (dir) => { if (!dir) return false; const d = normPathKey(dir);
+    return f === d || f.startsWith(d + path.sep); };
+  const eq = (x) => f === normPathKey(x);
+  if (under(path.join(homeDir, '.claude')) || eq(path.join(homeDir, '.claude.json'))
+    || (cwd && (under(path.join(cwd, '.claude')) || eq(path.join(cwd, 'CLAUDE.md')) || eq(path.join(cwd, 'CLAUDE.local.md'))))) return 'claude';
   if (under(path.join(homeDir, '.codex')) || under(path.join(homeDir, '.agents'))
     || (cwd && (under(path.join(cwd, '.codex')) || under(path.join(cwd, '.agents'))))) return 'codex';
   if (under(path.join(homeDir, '.copilot')) || (cwd && under(path.join(cwd, '.github')))) return 'copilot';
-  if (under(path.join(homeDir, '.gemini')) || (cwd && (under(path.join(cwd, '.gemini')) || f === path.join(cwd, 'GEMINI.md')))) return 'gemini';
-  if (cwd && f === path.join(cwd, 'AGENTS.md')) return 'codex';
+  if (under(path.join(homeDir, '.gemini')) || (cwd && (under(path.join(cwd, '.gemini')) || eq(path.join(cwd, 'GEMINI.md'))))) return 'gemini';
+  if (cwd && eq(path.join(cwd, 'AGENTS.md'))) return 'codex';
   return '';
 }
 function boardProductOrigin(content) {
-  const m = new RegExp(MARK + ':\\s*origin=(\\w+)').exec(String(content || ''));
+  // The mark sits at the top of a generated file; a hand-written asset
+  // that merely mentions it deep in its body is still a source.
+  const head = String(content || '').slice(0, 1024);
+  const m = new RegExp(MARK + ':\\s*origin=(\\w+)').exec(head);
   if (m) return m[1];
-  if (String(content || '').includes(MARK + ': generated from')) return 'board';
+  if (head.includes(MARK + ': generated from')) return 'board';
   return '';
 }
 const skillDestDir = (homeDir, cwd, scope, provider) => scope === 'project'
@@ -3668,6 +3814,25 @@ function listNativeSkills(homeDir, cwd, scope, origin) {
   }
   return out;
 }
+// A TOML string value in any of its real shapes: basic "...", literal
+// '...', and the multiline forms real Codex/Gemini files use for
+// developer_instructions/prompt ("""...""" / '''...'''). The single-line
+// double-quote-only read silently dropped those agents/commands whole.
+function tomlString(text, key) {
+  const src = stripBom(text);
+  let m = new RegExp('^' + key + '\\s*=\\s*"""([\\s\\S]*?)"""', 'm').exec(src);
+  if (m) {
+    let v = m[1].replace(/^\r?\n/, '');
+    try { v = parseJson('"' + v.replace(/"/g, '\\"').replace(/\r?\n/g, '\\n') + '"'); } catch (e) {}
+    return v;
+  }
+  m = new RegExp("^" + key + "\\s*=\\s*'''([\\s\\S]*?)'''", 'm').exec(src);
+  if (m) return m[1].replace(/^\r?\n/, '');
+  m = new RegExp('^' + key + '\\s*=\\s*("(?:[^"\\\\]|\\\\.)*")', 'm').exec(src);
+  if (m) { try { return parseJson(m[1]); } catch (e) { return ''; } }
+  m = new RegExp("^" + key + "\\s*=\\s*'([^']*)'", 'm').exec(src);
+  return m ? m[1] : '';
+}
 function listNativeAgents(homeDir, cwd, scope, origin) {
   const out = [];
   const base = scope === 'project'
@@ -3678,21 +3843,24 @@ function listNativeAgents(homeDir, cwd, scope, origin) {
     const file = path.join(base, n);
     let st; try { st = fs.lstatSync(file); } catch (e) { continue; }
     if (!st.isFile()) continue;
-    let name = '', description = '', body = '';
+    let name = '', description = '', body = '', dropped = [];
     let text = ''; try { text = fs.readFileSync(file, 'utf8'); } catch (e) { continue; }
     if (boardProductOrigin(text)) continue;
     if (origin === 'codex') {
       if (!n.endsWith('.toml')) continue;
-      const get = (k) => { const m = new RegExp('^' + k + '\\s*=\\s*("(?:[^"\\\\]|\\\\.)*")', 'm').exec(text); try { return m ? JSON.parse(m[1]) : ''; } catch (e) { return ''; } };
-      name = get('name') || n.slice(0, -5); description = get('description'); body = get('developer_instructions');
+      name = tomlString(text, 'name') || n.slice(0, -5); description = tomlString(text, 'description');
+      body = tomlString(text, 'developer_instructions');
+      dropped = ['sandbox_mode', 'model', 'nickname_candidates', 'mcp_servers', 'skills']
+        .filter((k) => new RegExp('^' + k + '\\s*=', 'm').test(text));
     } else {
       if (origin === 'copilot' ? !n.endsWith('.agent.md') : !n.endsWith('.md')) continue;
       const parsed = parseFrontmatter(text);
       name = parsed.fields.name || n.replace(/\.agent\.md$/, '').replace(/\.md$/, '');
       description = parsed.fields.description || ''; body = parsed.body;
+      dropped = Object.keys(parsed.fields).filter((k) => !['name', 'description'].includes(k));
     }
     if (!name || !body.trim()) continue;
-    out.push({ name: sanitizeName(name), description: String(description || name), body: body.trim(), file, origin, scope });
+    out.push({ name: sanitizeName(name), description: String(description || name), body: body.trim(), file, origin, scope, dropped });
   }
   return out;
 }
@@ -3704,6 +3872,7 @@ function listNativeCommands(homeDir, cwd, scope, origin) {
     for (const n of names) {
       if (!n.endsWith('.prompt.md')) continue;
       const file = path.join(base, n);
+      try { if (!fs.lstatSync(file).isFile()) continue; } catch (e) { continue; }   // a linked prompt must not smuggle an outside file in
       let text = ''; try { text = fs.readFileSync(file, 'utf8'); } catch (e) { continue; }
       if (boardProductOrigin(text)) continue;
       const parsed = parseFrontmatter(text);
@@ -3716,10 +3885,11 @@ function listNativeCommands(homeDir, cwd, scope, origin) {
     for (const n of names) {
       if (!n.endsWith('.toml')) continue;
       const file = path.join(base, n);
+      try { if (!fs.lstatSync(file).isFile()) continue; } catch (e) { continue; }
       let text = ''; try { text = fs.readFileSync(file, 'utf8'); } catch (e) { continue; }
       if (boardProductOrigin(text)) continue;
-      const get = (k) => { const m = new RegExp('^' + k + '\\s*=\\s*("(?:[^"\\\\]|\\\\.)*")', 'm').exec(text); try { return m ? JSON.parse(m[1]) : ''; } catch (e) { return ''; } };
-      const prompt = get('prompt');
+      const prompt = tomlString(text, 'prompt');
+      const get = (k) => tomlString(text, k);
       if (!prompt) continue;
       out.push({ name: sanitizeName(n.slice(0, -5)), description: get('description') || n.slice(0, -5),
         body: prompt, file, origin, scope });
@@ -3731,7 +3901,7 @@ function listNativeCommands(homeDir, cwd, scope, origin) {
 // the sync's emit/planned/kept/report so products join the same ownership
 // and sweep rules. Returns the source registry for the manifest.
 function syncNativeAssets(homeDir, cwd, targets, ctx) {
-  const { emit, planned, kept, report, prevSources, convOpts } = ctx;
+  const { emit, planned, kept, report, prevSources, convOpts, excludePrivate } = ctx;
   const registry = {};
   const scopes = cwd ? ['personal', 'project'] : ['personal'];
   const allTargets = [...new Set(['claude', ...targets])];
@@ -3744,13 +3914,14 @@ function syncNativeAssets(homeDir, cwd, targets, ctx) {
         const products = [];
         for (const target of dests) {
           const dst = path.join(skillDestDir(homeDir, cwd, scope, target), s.name);
-          if (planned[path.join(dst, 'SKILL.md')]) {
+          if (planned[path.join(dst, 'SKILL.md')]
+            || Object.keys(planned).some((k) => k.toLowerCase() === path.join(dst, 'SKILL.md').toLowerCase())) {
             report.degraded.push('skill ' + s.name + '（來源 ' + PROVIDER_WORD[origin] + '）→ ' + PROVIDER_WORD[target]
               + '：同名 skill 已由另一來源轉過去，這份不覆寫');
             continue;
           }
           let mark = null;
-          try { mark = JSON.parse(fs.readFileSync(path.join(dst, SKILL_MARK), 'utf8')); } catch (e) {}
+          try { mark = parseJson(fs.readFileSync(path.join(dst, SKILL_MARK), 'utf8')); } catch (e) {}
           if (fs.existsSync(dst) && !(mark && mark.from === s.dir)) {
             report.skipped.push('skill ' + s.name + '（來源 ' + PROVIDER_WORD[origin] + '）→ ' + PROVIDER_WORD[target]
               + '：目的地已有同名手寫 skill，不覆寫');
@@ -3771,6 +3942,10 @@ function syncNativeAssets(homeDir, cwd, targets, ctx) {
               ...(scope === 'project' ? { cwd } : {}) };
             products.push(dst);
             report.synced.push(dst);
+            // A project skill copy is a generated file in a repo: exclude
+            // it like every other project output, or it pollutes git
+            // status and can be committed with whatever the skill holds.
+            if (scope === 'project' && excludePrivate) excludePrivate(dst);
           } catch (e) { report.errors.push(dst + '：' + String((e && e.message) || e).slice(0, 120)); }
         }
         registry[key] = { kind: 'skill', name: s.name, origin, scope, path: s.dir, targets: dests, products };
@@ -3784,7 +3959,9 @@ function syncNativeAssets(homeDir, cwd, targets, ctx) {
         const md = '---\nname: ' + yamlStr(a.name) + '\ndescription: ' + yamlStr(a.description) + '\n---\n'
           + '<!-- ' + MARK + ': origin=' + origin + ' generated from ' + a.file + ' - edit the '
           + PROVIDER_WORD[origin] + ' original, not this file -->\n\n' + a.body + '\n';
-        const src = { name: a.name, outName: a.name, file: a.file, root: path.dirname(a.file), origin };
+        if (a.dropped && a.dropped.length) report.degraded.push('agent ' + a.name + '（來源 ' + PROVIDER_WORD[origin]
+        + '）：欄位 ' + a.dropped.join(', ') + ' 沒有帶過去（工具/權限限制可能因此變寬）');
+      const src = { name: a.name, outName: a.name, file: a.file, root: path.dirname(a.file), origin };
         for (const target of dests) {
           const base = scope === 'project'
             ? path.join(cwd, { claude: '.claude', codex: '.codex', copilot: '.github', gemini: '.gemini' }[target], 'agents')
@@ -3792,7 +3969,10 @@ function syncNativeAssets(homeDir, cwd, targets, ctx) {
           const dest = target === 'codex' ? path.join(base, a.name + '.toml')
             : target === 'copilot' ? path.join(base, a.name + '.agent.md')
             : path.join(base, a.name + '.md');
-          if (planned[dest] || (fs.existsSync(dest) && !boardProductOrigin(fs.readFileSync(dest, 'utf8')))) {
+          let destHand = false;
+          try { destHand = fs.existsSync(dest) && !boardProductOrigin(fs.readFileSync(dest, 'utf8')); }
+          catch (e) { destHand = true; }   // a directory/unreadable dest is not ours to write over
+          if (planned[dest] || Object.keys(planned).some((k) => k.toLowerCase() === dest.toLowerCase()) || destHand) {
             report.degraded.push('agent ' + a.name + '（來源 ' + PROVIDER_WORD[origin] + '）→ ' + PROVIDER_WORD[target]
               + '：同名 agent 已存在（另一來源），兩份同名分不出，這份不覆寫');
             continue;
@@ -3850,7 +4030,7 @@ function syncNativeAssets(homeDir, cwd, targets, ctx) {
     for (const prod of rec.products || []) {
       try {
         if (rec.kind === 'skill') {
-          const mark = JSON.parse(fs.readFileSync(path.join(prod, SKILL_MARK), 'utf8'));
+          const mark = parseJson(fs.readFileSync(path.join(prod, SKILL_MARK), 'utf8'));
           if (mark && mark.from === rec.path) { fs.rmSync(prod, { recursive: true, force: true }); report.removed.push(prod); }
         } else {
           const text = fs.readFileSync(prod, 'utf8');
@@ -3878,7 +4058,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   // same files, and running both layers made them delete each other's
   // entries (review #29). The personal layer alone covers it.
   let homeCwd = false;
-  if (cwd && path.resolve(cwd) === path.resolve(homeDir)) { homeCwd = true; cwd = ''; }
+  if (cwd && samePath(cwd, homeDir)) { homeCwd = true; cwd = ''; }
   const hooksOn = o.hooks !== false;
   migrateState(homeDir);
   const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], proxy: [], errors: [], conflicts: [], snapshots: [], mappings: [], provider, hooksOff: !hooksOn, mcp: { converted: [], native: [] } };
@@ -3886,7 +4066,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const convOpts = { modelMap: o.modelMap };
   const { manifestFile, shimFile, transcriptFile, handlersFile, mcpProxyFile, lspBridgeFile } = statePaths(homeDir);
   let prev = { outputs: {} };
-  try { prev = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) || prev; } catch (e) {}
+  try { prev = parseJson(fs.readFileSync(manifestFile, 'utf8')) || prev; } catch (e) {}
   const merges = (prev && prev.merges) || {};
   const planned = {};   // dest -> {fp, scope}
   const kept = new Set();   // dests left alone this run (hand-written): the orphan sweep must not take them either
@@ -3918,8 +4098,12 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     const tmp = dest + '.' + MARK + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
     try {
-      fs.writeFileSync(tmp, content);
+      // 0600: generated files can carry private-derived content (memory,
+      // CLAUDE.local.md, hook commands with inline secrets). Same user
+      // reads them either way; other local users should not.
+      fs.writeFileSync(tmp, content, { mode: 0o600 });
       fs.renameSync(tmp, dest);   // a crash mid-write must not leave a half-written hooks.json behind
+      try { fs.chmodSync(dest, 0o600); } catch (e) {}
     } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
   };
   // One output: write only when changed, never over a file we did not mark. The
@@ -4006,7 +4190,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       }
     }
     let obj = {};
-    if (existing !== null) { try { obj = JSON.parse(existing); } catch (e) { obj = null; } }
+    if (existing !== null) { try { obj = parseJson(existing); } catch (e) { obj = null; } }
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)
       || (obj.hooks !== undefined && (!obj.hooks || typeof obj.hooks !== 'object' || Array.isArray(obj.hooks)))) {
       report.skipped.push(dest + '：Gemini 的 settings.json 讀不懂，轉過去的 hooks 沒有寫進去，原檔不動');
@@ -4033,7 +4217,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const stripGeminiHooksFile = (dest) => {
     let existing = null;
     try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) { return; }
-    let obj = null; try { obj = JSON.parse(existing); } catch (e) {}
+    let obj = null; try { obj = parseJson(existing); } catch (e) {}
     if (!obj || typeof obj !== 'object' || !obj.hooks) {
       if (existing !== null && !obj) report.skipped.push(dest + '：Gemini 的 settings.json 讀不懂，轉過去的 hooks 停不掉，原檔不動');
       return;
@@ -4084,7 +4268,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         // rewritten each time is churn the fingerprint rule exists to avoid.
         try {
           const markFile = path.join(skillDir, '.' + MARK + '.json');
-          let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
+          let mark = null; try { mark = parseJson(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
           if (!mark || mark.from !== s.file) if (!fs.existsSync(markFile) || !fs.lstatSync(markFile).isSymbolicLink()) fs.writeFileSync(markFile, JSON.stringify({ from: s.file, at: new Date().toISOString() }) + '\n');
         } catch (e) {}
       }
@@ -4100,13 +4284,13 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     emit(shimFile, SHIM_SOURCE, 'lib/portability.js');
     // The transcript translator beside it (phase 3): the shim requires it
     // to rewrite transcript_path; emitted even with hooks off, like the shim.
-    if (TRANSCRIPT_SOURCE) emit(transcriptFile, TRANSCRIPT_SOURCE, 'lib/transcript.js');
+    if (TRANSCRIPT_SOURCE) emit(transcriptFile, '// ' + MARK + ': generated from lib/transcript.js - do not edit\n' + TRANSCRIPT_SOURCE, 'lib/transcript.js');
     else report.degraded.push('transcript 翻譯模組讀不到，讀 transcript 的 hook 會拿到該家原格式');
     // The prompt/agent/http runner and the MCP bridge proxy beside the shim
     // (phase 4), emitted even with hooks off for the same reason.
-    if (HANDLERS_SOURCE) emit(handlersFile, HANDLERS_SOURCE, 'lib/hookhandlers.js');
+    if (HANDLERS_SOURCE) emit(handlersFile, '// ' + MARK + ': generated from lib/hookhandlers.js - do not edit\n' + HANDLERS_SOURCE, 'lib/hookhandlers.js');
     else report.degraded.push('prompt/agent/http hook 執行模組讀不到，這類 hook 觸發時不擋、不判斷');
-    if (MCP_PROXY_SOURCE) emit(mcpProxyFile, MCP_PROXY_SOURCE, 'lib/mcpproxy.js');
+    if (MCP_PROXY_SOURCE) emit(mcpProxyFile, '// ' + MARK + ': generated from lib/mcpproxy.js - do not edit\n' + MCP_PROXY_SOURCE, 'lib/mcpproxy.js');
     else report.degraded.push('MCP proxy 模組讀不到，ws／SSE／headersHelper 的 MCP 連不上');
     emit(lspBridgeFile, PluginParts.LSP_BRIDGE_SOURCE, 'lib/pluginparts.js');
     if (hooksOn) {
@@ -4163,7 +4347,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
             if (planned[path.join(skillDir, 'SKILL.md')]) {
               try {
                 const markFile = path.join(skillDir, SKILL_MARK);
-                let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
+                let mark = null; try { mark = parseJson(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
                 if (!mark || mark.from !== s.file) if (!fs.existsSync(markFile) || !fs.lstatSync(markFile).isSymbolicLink()) fs.writeFileSync(markFile, JSON.stringify({ from: s.file, at: new Date().toISOString() }) + '\n');
               } catch (e) {}
             }
@@ -4194,7 +4378,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
           plannedDirs[dst] = { provider: tag, cwd, from: sk.dir };
           try {
             const markFile = path.join(dst, SKILL_MARK);
-            let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
+            let mark = null; try { mark = parseJson(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
             if (fs.existsSync(dst) && !mark) { report.skipped.push(dst + '：已存在且不是同步產物（手寫 skill 不覆寫），跳過'); delete plannedDirs[dst]; kept.add(dst); continue; }
             if (mark && mark.from !== sk.dir) { report.skipped.push(dst + '：是另一份 skill 的同步產物（' + mark.from + '），不覆寫，跳過'); delete plannedDirs[dst]; kept.add(dst); continue; }
             const fp = skillDirFingerprint(sk.dir, sk.plugin ? snapshotPlugin(homeDir, sk.plugin, sk.root, report) : sk.root)
@@ -4221,7 +4405,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // git-excluded, never committable.
       let localHooks = false;
       try {
-        const j = JSON.parse(fs.readFileSync(path.join(cwd, '.claude', 'settings.local.json'), 'utf8'));
+        const j = parseJson(fs.readFileSync(path.join(cwd, '.claude', 'settings.local.json'), 'utf8'));
         localHooks = !!(j && j.hooks && Object.keys(j.hooks).length);
       } catch (e) {}
       if (hooksOn) {
@@ -4275,7 +4459,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     const nativeTargets = [...(wantCodex ? ['codex'] : []), ...(wantCopilot ? ['copilot'] : []),
       ...(wantGemini ? ['gemini'] : []), ...(wantClaude ? ['claude'] : [])];
     const sourceRegistry = syncNativeAssets(homeDir, cwd, nativeTargets,
-      { emit, planned, kept, report, prevSources: prev.sources || {}, convOpts });
+      { emit, planned, kept, report, prevSources: prev.sources || {}, convOpts, excludePrivate });
     // MCP servers (2026-12-18): after hooks, so Gemini's settings.json is
     // re-read with the hook entries already in it and neither write clobbers
     // the other. Independent of the hooks switch: MCP is not a hook.
@@ -4292,7 +4476,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // another provider's or another folder's specs stay.
     {
       const providers = [...(wantCodex ? ['codex'] : []), ...(wantCopilot ? ['copilot'] : []), ...(wantGemini ? ['gemini'] : [])];
-      const scopes = ['personal', ...(cwd ? ['project:' + crypto.createHash('sha1').update(path.resolve(cwd)).digest('hex').slice(0, 12)] : [])];
+      const scopes = ['personal', ...(cwd ? ['project:' + cwdKey(cwd)] : [])];
       sweepHandlerSpecs(homeDir, new Set([...(hooksOn ? (report._handlerSpecs || []) : []), ...referencedSpecs(homeDir, 'handlers')]), providers, scopes);
       sweepMcpSpecs(homeDir, new Set([...(report._mcpSpecs || []), ...referencedSpecs(homeDir, 'mcp-proxy-specs')]), providers, scopes);
     }
@@ -4337,7 +4521,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         // Claude body became empty - then the file is kept for that
         // section alone, and the orphan sweep must not take it).
         let keptMem = '';
-        try { keptMem = Memory.extractSection(fs.readFileSync(path.join(homeDir, '.gemini', 'GEMINI.md'), 'utf8'), 'Gemini Added Memories'); } catch (e) {}
+        try { const gemText = fs.readFileSync(path.join(homeDir, '.gemini', 'GEMINI.md'), 'utf8');
+          keptMem = Memory.extractSection(gemText, 'Gemini Added Memories', gemText.includes(MARK + ':')); } catch (e) {}
         const gemBody = body + harvestedFor('gemini');
         if (gemBody.trim() || keptMem) {
           emit(path.join(homeDir, '.gemini', 'GEMINI.md'),
@@ -4419,7 +4604,11 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
           if ((prev.outputs || {})[dest] && !holdsHand(merges[dest])) {
             try {
               const existing = fs.readFileSync(dest, 'utf8');
-              if (ours(dest, existing)) { fs.rmSync(dest, { force: true }); report.removed.push(dest); }
+              // A mirror the user committed is theirs now (same rule as
+              // the orphan sweep): source vanishing must not delete a
+              // tracked file out of the repo.
+              if (gitTracked(gi, dest)) kept.add(dest);
+              else if (ours(dest, existing)) { fs.rmSync(dest, { force: true }); report.removed.push(dest); }
               else kept.add(dest);
             } catch (e) {}
           }
@@ -4468,7 +4657,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       if (provider === 'gemini' && tag === 'shared') { retained[dest] = info; continue; }
       if (provider === 'claude' && tag !== 'claude') { retained[dest] = info; continue; }
       const mineProject = info && info.scope === 'project' && cwd
-        && (info.cwd ? path.resolve(info.cwd) === path.resolve(cwd)
+        && (info.cwd ? samePath(info.cwd, cwd)
           : ['AGENTS.md', 'GEMINI.md'].some((n) => path.resolve(dest) === path.resolve(path.join(cwd, n))));
       if (info && info.scope === 'project' && !mineProject) retained[dest] = info;
       else if (kept.has(dest)) retained[dest] = info;
@@ -4478,7 +4667,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       if (planned[dest] || kept.has(dest)) continue;
       // Project outputs of THIS folder are swept when their source vanishes;
       // another folder's never are.
-      if (info && info.scope === 'project' && !(cwd && info.cwd && path.resolve(info.cwd) === path.resolve(cwd))) continue;
+      if (info && info.scope === 'project' && !(cwd && info.cwd && samePath(info.cwd, cwd))) continue;
       if (provider && tagOf(dest, info) !== provider && tagOf(dest, info) !== 'shared') continue;   // the other provider's: not this sync's to sweep
       if (provider === 'gemini' && tagOf(dest, info) === 'shared') continue;
       if (provider === 'claude' && tagOf(dest, info) !== 'claude') continue;
@@ -4528,11 +4717,11 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     const retainedDirs = {};
     for (const [dst, info] of Object.entries(prev.dirs || {})) {
       if (plannedDirs[dst]) continue;
-      const mine = cwd && info.cwd && path.resolve(info.cwd) === path.resolve(cwd)
+      const mine = cwd && info.cwd && samePath(info.cwd, cwd)
         && (!provider || info.provider === provider);
       if (!mine || kept.has(dst)) { retainedDirs[dst] = info; continue; }
       try {
-        const mark = JSON.parse(fs.readFileSync(path.join(dst, SKILL_MARK), 'utf8'));
+        const mark = parseJson(fs.readFileSync(path.join(dst, SKILL_MARK), 'utf8'));
         if (mark && mark.from === info.from) { fs.rmSync(dst, { recursive: true, force: true }); report.removed.push(dst); }
         else retainedDirs[dst] = info;
       } catch (e) { /* already gone */ }
@@ -4626,7 +4815,7 @@ function removeGeneratedHooks(homeDir = os.homedir()) {
     if (!info || info.scope !== 'project' || path.basename(dest) !== 'settings.json' || !/[\\/]\.gemini[\\/]/.test(dest)) continue;
     let existing = null;
     try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) { continue; }
-    let obj = null; try { obj = JSON.parse(existing); } catch (e) {}
+    let obj = null; try { obj = parseJson(existing); } catch (e) {}
     if (!obj || !obj.hooks) { if (!obj) out.kept.push(dest); continue; }
     const stripped = stripGeminiOurs(obj.hooks);
     if (stable(stripped) === stable(obj.hooks)) continue;
@@ -4681,7 +4870,7 @@ module.exports = {
   syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths,
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp,
-  hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot,
+  hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot,
   expandImports, envFor, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
   projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,
   settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection,
