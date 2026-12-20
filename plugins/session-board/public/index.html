@@ -4568,7 +4568,7 @@ function tickList() {
 // folder to do it in. Below it the sessions to go on with: the ones waiting for you first, then the latest. The
 // closed ones and the last 30 days are on the office page. What is typed stays when the page is drawn again.
 let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' / 'copilot' / 'gemini' (2026-12-11)
-const homeProv = () => homeProvider !== null ? homeProvider : (features.defaultProvider === 'codex' || features.defaultProvider === 'copilot' ? features.defaultProvider : '');
+const homeProv = () => homeProvider !== null ? homeProvider : (['codex', 'copilot', 'gemini'].includes(features.defaultProvider) ? features.defaultProvider : '');   // gemini named too, as provWord/rowTag already are: a queue sitting on Gemini must not open the first page saying Claude (review 2026-12-20)
 const provWord = (p) => p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : p === 'gemini' ? 'Gemini' : 'Claude';
 // Who runs the conversation on screen, by name - its working/thinking lines and cards say this, never a
 // hardcoded Claude (2026-12-20: a Codex conversation said 「Claude 正在思考…」)

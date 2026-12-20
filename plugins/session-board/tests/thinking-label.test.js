@@ -68,7 +68,9 @@ test('working/thinking labels name the conversation provider (2026-12-20)', asyn
         const perm = permCard({ requestId: 'x', tool: 'Bash', text: '' }).textContent;
         const shell = pendingShell(active, { id: 1, command: 'ls', stdout: 'a', stderr: '' }).textContent;
         const unsent = unsentCard(active, { id: 'u', text: 'hi' }).textContent;
-        return { busy, ph, thinking, perm, shell, unsent, prov: provWord('gemini') };
+        const wasDefault = features.defaultProvider; features.defaultProvider = 'gemini';
+        const homeGemini = homeProv(); features.defaultProvider = wasDefault;
+        return { busy, ph, thinking, perm, shell, unsent, prov: provWord('gemini'), homeGemini };
       });
     };
     for (const [sid, name] of [[SID, 'Claude'], [CID, 'Codex'], [PID, 'Copilot']]) {
@@ -81,6 +83,7 @@ test('working/thinking labels name the conversation provider (2026-12-20)', asyn
       assert.ok(w.unsent.includes(name + ' 沒有讀到這則'), name + ' unsent card: ' + w.unsent);
       if (name !== 'Claude') assert.ok(!/Claude/.test(w.busy + w.thinking + w.ph + w.perm + w.shell + w.unsent), name + ' page still says Claude: ' + JSON.stringify(w));
       assert.strictEqual(w.prov, 'Gemini', 'gemini word ready for its provider');
+      assert.strictEqual(w.homeGemini, 'gemini', 'a queue sitting on Gemini opens the first page as Gemini, not Claude');
     }
     assert.deepStrictEqual(errs, [], 'no page errors');
   } finally {
