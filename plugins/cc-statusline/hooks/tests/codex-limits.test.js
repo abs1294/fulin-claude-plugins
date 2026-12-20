@@ -173,6 +173,28 @@ test('fromFile reads backwards in segments when the tail has no snapshot', () =>
   assert.strictEqual(CL.fromFile(f, now, { tailBytes: 1024, tailMaxBytes: 2048 }), null, 'bounded: past the cap, nothing');
 });
 
+test('gather cost: small first tail, doubling segments, floor skips parses not snapshots (review 2026-12-20)', () => {
+  assert.ok(CL.TAIL_BYTES <= 256 * 1024, 'first tail segment is small: 48 logs are not 96 MB a gathering');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-cost-'));
+  const filler = ('x'.repeat(1023) + '\n').repeat(400);   // ~400 KB with no snapshot
+  // snapshot beyond the first tail segment: the doubled second segment reaches it
+  const deep = path.join(home, 'rollout-deep.jsonl');
+  fs.writeFileSync(deep, line(rl(42, 18)) + '\n' + filler);
+  assert.strictEqual(CL.fromFile(deep, now).five_hour.used_percentage, 42, 'doubling segments still find it');
+  // a valid snapshot no newer than the floor ends the read: nothing beats the floor here
+  assert.strictEqual(CL.fromFile(deep, now, { floor: now }), null, 'floor: older snapshot does not win');
+  // out-of-order lines: the newest by at still wins, floor or not -- a line
+  // stamped newer than the best is parsed, not skipped by its position
+  const a = path.join(home, 'rollout-a.jsonl'), b = path.join(home, 'rollout-b.jsonl');
+  fs.writeFileSync(a, line(rl(42, 18), now - 60000) + '\n');
+  fs.writeFileSync(b, [line(rl(77, 18), now - 30000), line(rl(10, 5), now - 3600000)].join('\n') + '\n');
+  const f = CL.gather({ files: [a, b], now: () => now });
+  assert.deepStrictEqual([f.five_hour.used_percentage, f.at], [77, now - 30000],
+    'the out-of-order newer snapshot in the second log still wins');
+  assert.strictEqual(CL.fromText([line(rl(77, 18), now - 30000), line(rl(10, 5), now - 3600000)].join('\n'), now).five_hour.used_percentage, 77,
+    'fromText keeps newest-by-at, not last-in-file');
+});
+
 test('refresh: old figures standing is ok with a note; a future tried does not bypass the throttle', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-old-'));
   const file = path.join(home, 'codex-limits.json');

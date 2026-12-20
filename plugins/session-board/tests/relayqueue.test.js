@@ -331,20 +331,75 @@ test('Codex figures: threshold relay, plan label not collateral, used-up hand sw
   const staleAv = acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc.queue()));
   assert.deepStrictEqual([staleAv.usable, staleAv.quotaKnown], [true, false]);
   assert.match(staleAv.status, /額度未知（數字是2 天前的，太舊）/);
-  pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 100, rawPct: 100, resetsAt: now + 3600000 }] });
-  assert.strictEqual(acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc.queue())).usable, false,
+  pq = Object.assign({}, pq, { windows: [{ minutes: 10080, pct: 100, rawPct: 100, resetsAt: now + 3 * 86400000 }] });
+  const staleFullAv = acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc.queue()));
+  assert.strictEqual(staleFullAv.usable, false,
     'a stale 100% inside a running window is a floor, still used up');
+  assert.match(staleFullAv.status, /額度用完（數字是2 天前的，太舊）/,
+    'and the queue says the numbers are old, not current (review 2026-12-20)');
+  assert.deepStrictEqual([staleFullAv.usedUp, staleFullAv.quotaKnown, staleFullAv.stale], [true, false, true]);
   // but stale figures raise no relay reminder and no bell entry (review
-  // 2026-12-20): the queue calls them unknown, the toast must not disagree.
-  // Sitting on the stale item itself, at 99% and at 100% alike.
+  // 2026-12-20), at 99% and at 100% alike -- with a usable item after the
+  // current one, so the null is the staleness judgment and not merely
+  // "nothing to relay to" (the earlier form of this scenario had only a
+  // plan-mismatch label after it and guarded nothing).
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);   // a usable next item after the current one
   assert.strictEqual(acc.switchItem('codex:plus', 'manual').ok, true);
+  assert.strictEqual(acc.nextItem().id, 'claude:default', 'there is somewhere to relay to');
   assert.strictEqual(acc.relayDue(), null, 'stale 100%: no reminder off old numbers');
   pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + 3600000 }] });
   assert.strictEqual(acc.relayDue(), null, 'stale 99%: no reminder off old numbers');
   assert.deepStrictEqual(acc.relayNotice(acc.relayDue() ? acc.relayDue().id : ''), { close: false, open: false }, 'and nothing enters the bell');
-  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);   // a usable next item after the current one
   pq = Object.assign({}, pq, { seenAt: now - 60000, windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + 10800000 }] });
   assert.ok(acc.relayDue(), 'the same figures fresh ask again');
+});
+
+test('snooze binds to the latest over-threshold window: the 5-hour reset does not re-ask while the snoozed 7-day is still over (review 2026-12-20)', () => {
+  const now = Date.now(), h = 3600000, d = 86400000;
+  // Codex: 5-hour fullest (99%, resets first), 7-day also over (98.5%).
+  let pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: null, credits: null,
+    windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + h },
+      { minutes: 10080, pct: 99, rawPct: 98.5, resetsAt: now + 3 * d }] };
+  const { acc } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc.switchItem('codex:plus', 'manual');
+  assert.ok(acc.relayDue(), 'both windows over: reminder fires');
+  acc.snooze();
+  assert.strictEqual(acc.state.snoozed['codex:plus'], now + 3 * d, 'snoozed until the 7-day reset, not the earlier 5-hour one');
+  assert.strictEqual(acc.relayDue(), null, 'snoozed');
+  // the 5-hour window resets; the 7-day one the user snoozed is still over
+  pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 4, rawPct: 4, resetsAt: now + 6 * h },
+    { minutes: 10080, pct: 99, rawPct: 98.5, resetsAt: now + 3 * d }] });
+  assert.strictEqual(acc.relayDue(), null, '5-hour reset alone does not ask again');
+  // a window crossing only after the snooze does not break the snooze
+  // early; once the snoozed windows have ended and it is still over, it asks
+  pq = Object.assign({}, pq, { windows: [{ minutes: 43200, pct: 99, rawPct: 99, resetsAt: now + 20 * d },
+    { minutes: 10080, pct: 99, rawPct: 98.5, resetsAt: now + 3 * d }] });
+  assert.strictEqual(acc.relayDue(), null, 'still inside the snoozed horizon');
+  pq = Object.assign({}, pq, { windows: [{ minutes: 43200, pct: 99, rawPct: 99, resetsAt: now + 20 * d },
+    { minutes: 10080, pct: 4, rawPct: 4, resetsAt: now + 10 * d }] });
+  assert.ok(acc.relayDue(), 'snoozed windows ended, the monthly one still over: asks again');
+  // a snooze stored by an older build names the fullest (5-hour) reset:
+  // honored while that window is still over, so the upgrade asks no extra time
+  pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: null, credits: null,
+    windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + h },
+      { minutes: 10080, pct: 99, rawPct: 98.5, resetsAt: now + 3 * d }] };
+  acc.state.snoozed['codex:plus'] = now + h;
+  assert.strictEqual(acc.relayDue(), null, 'legacy earliest-window snooze still honored');
+  // Claude: the same binding on the account's two windows
+  const quotas = { default: { fiveHour: { pct: 99, rawPct: 99, resetsAt: now + h },
+    sevenDay: { pct: 99, rawPct: 98.5, resetsAt: now + 3 * d }, seenAt: now, from: 'asked' } };
+  const { acc: acc2 } = setup(quotas, { codex: true, now: () => now });
+  acc2.setQueue([item('claude', 'default'), item('codex', 'plus')]);
+  assert.ok(acc2.relayDue(), 'Claude both windows over: reminder fires');
+  acc2.snooze();
+  assert.strictEqual(acc2.state.snoozed.default, now + 3 * d, 'Claude snooze also binds to the 7-day reset');
+  quotas.default = { fiveHour: { pct: 4, rawPct: 4, resetsAt: now + 6 * h },
+    sevenDay: { pct: 99, rawPct: 98.5, resetsAt: now + 3 * d }, seenAt: now, from: 'asked' };
+  assert.strictEqual(acc2.relayDue(), null, 'Claude 5-hour reset alone does not ask again');
+  quotas.default = { fiveHour: { pct: 4, rawPct: 4, resetsAt: now + 6 * h },
+    sevenDay: { pct: 99, rawPct: 98.5, resetsAt: now + 10 * d }, seenAt: now, from: 'asked' };
+  assert.ok(acc2.relayDue(), 'a new 7-day window asks again');
 });
 
 test('usedUp/fullest judge every window by rawPct, reached and credits (2026-12-19 review)', () => {

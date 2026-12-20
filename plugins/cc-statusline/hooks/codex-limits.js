@@ -63,15 +63,18 @@ const { atomicWrite, acquireLock, releaseLock, sleepMs, STATE_DIR } = require('.
 const FILE = path.join(STATE_DIR, 'codex-limits.json');
 const EVERY_MS = 5 * 60000;          // not more often than this, failures included
 const REFRESH_MIN_MS = 30000;        // asked for by hand: not gathered again within this
-const TAIL_BYTES = 2 * 1024 * 1024;  // one segment of a log's end: snapshots come after every reply
+const TAIL_BYTES = 256 * 1024;       // first segment of a log's end: a snapshot follows every reply, so the
+                                     // newest one is almost always in this much (review 2026-12-20: 48 logs
+                                     // at 2 MB a tail was up to 96 MB read per gathering; segments double
+                                     // from here only while a log's tail has no snapshot)
 const TAIL_MAX_BYTES = 8 * 1024 * 1024;   // segments are read backwards up to this when a log's tail has no snapshot
 const MAX_FILES = 48;                // newest logs (by mtime) looked at, all of them: the newest snapshot by `at` wins.
                                      // A snapshot only in an older log than those 48 is not seen (docs say so).
 const LOG_DAYS = 31;                 // date folders this recent are scanned: a monthly window's last snapshot
                                      // can be weeks old and still running (14 days missed it, second review)
 const FUTURE_MS = 60000;             // a snapshot stamped further ahead than this is not believed (clock moved)
-const LOCK_HARD_MS = 180000;
-const FIVE_HOUR_MINUTES = 300, SEVEN_DAY_MINUTES = 7 * 24 * 60;   // the two windows by length, in minutes         // a gathering lock older than this is orphaned (a live scan is far quicker)
+const LOCK_HARD_MS = 180000;         // a gathering lock older than this is orphaned (a live scan is far quicker)
+const FIVE_HOUR_MINUTES = 300, SEVEN_DAY_MINUTES = 7 * 24 * 60;   // the two windows by length, in minutes
 
 // $CODEX_HOME as the gatherer resolves it (2026-12-19 review, second review
 // for the honest part): '~' is the home folder; a relative path is taken
@@ -272,43 +275,82 @@ function figures(rl, atMs) {
   };
 }
 
+// The event time as an ISO string (what Codex writes), or as epoch
+// milliseconds/seconds in a number - Date.parse of a number is NaN, and
+// the snapshot was skipped for its stamp alone (review 2026-12-20).
+const stampMs = (v) => typeof v === 'number' && Number.isFinite(v)
+  ? (v > 1e12 ? v : v * 1000)
+  : Date.parse(v);
+// A candidate line's stamp without parsing the whole line (a rollout line
+// can carry a whole reply): the timestamp is the first field Codex writes,
+// so an anchored match reads it cheaply. No match -> null, and the line is
+// parsed in full as before; the parsed stamp is what figures() is judged
+// by either way, so a stamp this misses costs a parse, never a snapshot.
+const stampOfLine = (line) => {
+  const m = /^\{\s*"timestamp"\s*:\s*(?:"([^"]*)"|(-?[\d.]+(?:[eE][+-]?\d+)?))/.exec(line);
+  return m ? stampMs(m[1] !== undefined ? m[1] : Number(m[2])) : null;
+};
+
 // The newest snapshot in one log's text, or null. Only lines carrying a
 // token_count event are parsed; of those, only rate_limits is taken. A
 // snapshot stamped in the future is refused: it would win every comparison
 // and freeze the figures at whatever it claims.
-function fromText(text, now = Date.now()) {
-  let best = null;
-  for (const line of String(text).split('\n')) {
-    if (!line.includes('"rate_limits"') || !line.includes('"token_count"')) continue;
+// Cost (review 2026-12-20): gathering looks at 48 logs, and parsing every
+// token_count line in every tail was the bulk of it. Lines are scanned
+// newest first; once a valid snapshot is found, a line whose stamp cannot
+// beat it (or `floor`, the best `at` another log already gave) is skipped
+// by its stamp alone, unparsed. The newest-by-`at` result is unchanged:
+// an out-of-order line stamped newer than the best is still parsed.
+// -> {best: the newest snapshot newer than floor, or null,
+//     found: any valid snapshot in the text at all} -- fromFile stops
+//     reading backwards on `found`: earlier segments are older still.
+function scanText(text, now, floor) {
+  let best = null, found = false;
+  const lines = String(text).split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!line.includes('"token_count"')) continue;
+    const hinted = stampOfLine(line);
+    // Only a stamp that plainly cannot win skips the parse; an unreadable
+    // or future hint falls through to the full parse and its judgment.
+    if (found && hinted !== null && Number.isFinite(hinted) && hinted > 0
+      && hinted <= Math.max(floor, best ? best.at : 0)) continue;
+    if (!line.includes('"rate_limits"')) continue;
     let e; try { e = JSON.parse(line); } catch (x) { continue; }
     const p = e && e.payload;
     if (!p || p.type !== 'token_count') continue;
-    // the event time as an ISO string (what Codex writes), or as epoch
-    // milliseconds/seconds in a number - Date.parse of a number is NaN, and
-    // the snapshot was skipped for its stamp alone (review 2026-12-20)
-    const atMs = typeof e.timestamp === 'number' && Number.isFinite(e.timestamp)
-      ? (e.timestamp > 1e12 ? e.timestamp : e.timestamp * 1000)
-      : Date.parse(e.timestamp);
+    const atMs = stampMs(e.timestamp);
     if (!Number.isFinite(atMs) || atMs <= 0 || atMs > now + FUTURE_MS) continue;
     const f = figures(p.rate_limits, atMs);
-    if (f && (!best || f.at > best.at)) best = f;
+    if (!f) continue;
+    found = true;
+    if (f.at > floor && (!best || f.at > best.at)) best = f;
   }
-  return best;
+  return { best, found };
 }
+function fromText(text, now = Date.now()) { return scanText(text, now, 0).best; }
 
-// The newest snapshot in one log, reading backwards in segments: the tail
-// first (a snapshot follows every reply, so it is almost always there), then
-// earlier segments only while none has been found, up to TAIL_MAX_BYTES. A
-// segment boundary can split a line; the earlier segment is prepended whole,
-// so the split line is whole again when it is parsed.
+// The newest snapshot in one log, reading backwards in segments: a small
+// tail first (a snapshot follows every reply, so it is almost always
+// there), then earlier segments -- each twice the last -- only while none
+// has been found, up to TAIL_MAX_BYTES in all. Only the segment just read
+// is scanned, plus the first line of the part already read: a segment
+// boundary can split a line, and that line is whole again with the earlier
+// segment in front of it (the rest was scanned when it was read; scanning
+// the accumulated text again each time was quadratic, review 2026-12-20).
+// o.floor: a snapshot no newer than this cannot win the gathering, so
+// lines that cannot beat it are not parsed (scanText); a valid snapshot
+// at or under the floor still ends the backward read -- earlier segments
+// are older -- and answers null, "nothing here beats the floor".
 function fromFile(file, now = Date.now(), o = {}) {
-  const seg = o.tailBytes || TAIL_BYTES, max = o.tailMaxBytes || TAIL_MAX_BYTES;
+  let seg = o.tailBytes || TAIL_BYTES;
+  const max = o.tailMaxBytes || TAIL_MAX_BYTES, floor = o.floor || 0;
   let fd = null;
   try {
     const size = fs.statSync(file).size;
     if (!size) return null;
     fd = fs.openSync(file, 'r');
-    let end = size, text = '';
+    let end = size, head = '';   // first line of the part already read (possibly split at its start)
     while (end > 0 && size - end < max) {
       const len = Math.min(seg, end, max - (size - end));
       const b = Buffer.allocUnsafe(len);
@@ -322,10 +364,14 @@ function fromFile(file, now = Date.now(), o = {}) {
         gotBytes += n;
       }
       if (!gotBytes) break;
-      text = b.toString('utf8', 0, gotBytes) + text;
+      const text = b.toString('utf8', 0, gotBytes) + head;
       end -= len;
-      const got = fromText(text, now);
-      if (got) return got;
+      seg *= 2;
+      const { best, found } = scanText(text, now, floor);
+      if (best) return best;
+      if (found) return null;   // a valid snapshot, none newer than the floor: earlier is older
+      const nl = text.indexOf('\n');
+      head = nl === -1 ? text : text.slice(0, nl);
     }
     return null;
   } catch (e) { return null; } finally { if (fd !== null) try { fs.closeSync(fd); } catch (e) {} }
@@ -373,13 +419,16 @@ function logs(home, now = Date.now()) {
 // or no log carries a snapshot yet: a session with no reply has none). Every
 // candidate log is looked at: file mtimes do not order snapshots (a copied or
 // clock-shifted log can hold the newest reply), so there is no early break --
-// the newest `at` across all of them wins.
+// the newest `at` across all of them wins. The best `at` so far rides along
+// as a floor (review 2026-12-20): each later log is still opened and its
+// tail read, but snapshot lines that cannot beat the floor are skipped by
+// their stamp instead of parsed, which was most of the cost of 48 logs.
 function gather(o = {}) {
   const home = o.home || codexHome(o.env);
   const now = o.now ? o.now() : Date.now();
   let best = null;
   for (const f of (o.files || logs(home, now))) {
-    const got = fromFile(f, now, o);
+    const got = fromFile(f, now, Object.assign({}, o, { floor: best ? best.at : 0 }));
     if (got && (!best || got.at > best.at)) best = got;
   }
   return best;

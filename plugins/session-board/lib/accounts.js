@@ -225,7 +225,13 @@ class Accounts {
       // this item's own figures showing the quota back end a no-window
       // snooze episode, whoever looks first (queue view, relay preview)
       if (pq) this._clearRecoveredSnooze(item, pq, full);
-      if (pq && this._usedUp(pq)) return { usable: false, status: '額度用完' + (age ? '（' + age + '）' : ''), quotaKnown: true, fullest: full, installed: true, signedIn, usedUp: true, seenAt, stale, credentialSwitch: false, planLabelOnly };
+      // Used up is judged before staleness, here and in relayDue alike
+      // (review 2026-12-20): a stale 100% inside a window still running is
+      // a floor -- usage in that window only grows -- so as a relay target
+      // it stays blocked, and the status says the figures are old instead
+      // of presenting them as current. relayDue draws the other half of
+      // the same judgment: stale figures raise no reminder (below).
+      if (pq && this._usedUp(pq)) return { usable: false, status: stale ? '額度用完（數字是' + age.replace('的數字', '的') + '，太舊）' : '額度用完' + (age ? '（' + age + '）' : ''), quotaKnown: !stale, fullest: full, installed: true, signedIn, usedUp: true, seenAt, stale, credentialSwitch: false, planLabelOnly };
       if (stale && full) return { usable: true, status: '已安裝，額度未知（數字是' + age.replace('的數字', '的') + '，太舊）', quotaKnown: false, fullest: null, installed: true, signedIn, usedUp: false, seenAt, stale: true, credentialSwitch: false, planLabelOnly };
       return { usable: true, status: full ? '額度已用 ' + full.pct + '%' + (age ? '（' + age + '）' : '') : '已安裝，額度未知', quotaKnown: !!full, fullest: full, installed: true, signedIn, usedUp: false, seenAt, credentialSwitch: false, planLabelOnly };
     }
@@ -488,21 +494,44 @@ class Accounts {
     const av = this.availability(to);
     return { id: to.provider === 'claude' ? to.accountId : to.id, itemId: to.id, provider: to.provider, accountId: to.accountId, name: RQ.displayOf(to), label: to.label, status: av.status, quotaKnown: av.quotaKnown, fullest: av.fullest };
   }
-  // The snooze key for a provider's figures: the fullest window's reset, or
-  // -- no window to name (credits gone, a reached limit, an idle window at
-  // the threshold) -- one stable key for the whole used-up episode. It used
-  // to be when the figures were seen, so every new gathering changed the
-  // key and a snoozed credits reminder asked again at the next collect
-  // (2026-12-19 third review). The episode ends when figures show the
-  // quota back (_clearRecoveredSnooze below), and only then does a later
-  // used-up ask again.
-  _providerSnoozeKey(pq, full) { return full && Number.isFinite(full.resetsAt) ? full.resetsAt : 'used-up'; }
-  // Is this key the one snoozed for the item? A 'seen:<ms>' key from before
-  // the stable key is the same episode's snooze: honored, and rewritten to
-  // the stable key so the upgrade does not ask once more.
-  _isSnoozed(item, key) {
-    const had = this.state.snoozed[item.id];
+  // The windows at or over the threshold right now -- the ones a relay
+  // reminder is about, whichever provider's figures they are.
+  _overWindows(q) { return this._windowsOf(q).filter((w) => w.rawPct >= this.state.threshold); }
+  // The snooze key for a quota shape: the LATEST reset among the windows
+  // already at the threshold, or -- no such window to name (credits gone,
+  // a reached limit, an idle window at the threshold) -- one stable key
+  // for the whole used-up episode. It used to be the fullest window's
+  // reset: with the 5-hour window fullest at 99% and the 7-day also over
+  // the threshold, snoozing bound to the 5-hour reset, so the reminder
+  // asked again the moment that window reset even though the 7-day one
+  // the user had already snoozed was still over (review 2026-12-20). The
+  // latest reset is when the last of those windows ends; a window that
+  // crosses only after the snooze asks once that horizon has passed and
+  // it is still over, not by breaking the snooze early.
+  // The no-window key used to be when the figures were seen, so every new
+  // gathering changed it and a snoozed credits reminder asked again at
+  // the next collect (2026-12-19 third review); that episode ends when
+  // figures show the quota back (_clearRecoveredSnooze below), and only
+  // then does a later used-up ask again.
+  _snoozeKeyOf(q, full) {
+    const resets = this._overWindows(q).map((w) => w.resetsAt).filter(Number.isFinite);
+    if (resets.length) return Math.max(...resets);
+    // No window over the threshold: the fullest window's reset still names
+    // the episode a reached limit / exhausted report belongs to, as it
+    // always did; with no window at all, the stable episode key.
+    return full && Number.isFinite(full.resetsAt) ? full.resetsAt : 'used-up';
+  }
+  // Is the current episode the one snoozed for the item? The stored key
+  // is the latest over-threshold reset (above); a key stored by an older
+  // build names the fullest window's reset instead, so any over-threshold
+  // window's reset counts while that window is still over -- the upgrade
+  // does not ask once more for a window already snoozed. A 'seen:<ms>'
+  // key from before the stable key is the same episode's snooze: honored,
+  // and rewritten to the stable key.
+  _isSnoozed(item, q, full) {
+    const had = this.state.snoozed[item.id], key = this._snoozeKeyOf(q, full);
     if (had === key) return true;
+    if (typeof had === 'number' && this._overWindows(q).some((w) => w.resetsAt === had)) return true;
     if (key === 'used-up' && typeof had === 'string' && had.startsWith('seen:')) {
       this.state.snoozed[item.id] = key; this._save();
       return true;
@@ -562,7 +591,7 @@ class Accounts {
       const { pq, full } = this._providerFigures(curItem);
       if (pq && !planMismatchOf(curItem, pq)) this._clearRecoveredSnooze(curItem, pq, full);
       if (pq && (full || this._usedUp(pq)) && !planMismatchOf(curItem, pq)
-        && this._isSnoozed(curItem, this._providerSnoozeKey(pq, full))) return null;
+        && this._isSnoozed(curItem, pq, full)) return null;
     }
     if (ex && ex.itemId === curItem.id && this.state.snoozedExhausted !== ex.itemId + ':' + ex.at) {
       const to = this.nextItem();
@@ -582,20 +611,23 @@ class Accounts {
     // limit, or credits gone with no window -- remind the same way
     // availability blocks (second review: the two disagreed, so an item
     // could be unusable yet never offer relay). Another known plan's
-    // figures are not this item's numbers and trigger nothing here. Stale
-    // figures trigger nothing either (review 2026-12-20): the queue calls
-    // them 額度未知 (太舊) and usable, so a toast and a bell entry off the
-    // same old numbers would say the opposite of the queue. A fresh
-    // gathering, or the CLI's own used-up error above, is what asks. No
-    // figures (Copilot) invents no reminder.
+    // figures are not this item's numbers and trigger nothing here. The
+    // judgment order is availability's (review 2026-12-20): used up first,
+    // then staleness -- stale figures trigger no reminder and no bell
+    // entry, even when they say used up, while the queue still blocks the
+    // item as a relay target and says the numbers are old (a stale 100%
+    // in a running window is a floor; nagging off day-old numbers is not
+    // the same act as refusing to relay into them). A fresh gathering, or
+    // the CLI's own used-up error above, is what asks. No figures
+    // (Copilot) invents no reminder.
     if (curItem.provider !== 'claude') {
       const { pq, full } = this._providerFigures(curItem);
       if (!pq || planMismatchOf(curItem, pq)) return null;
-      if (Number.isFinite(pq.seenAt) && pq.seenAt > 0 && this.now() - pq.seenAt > PROVIDER_STALE_MS) return null;
       const usedUp = this._usedUp(pq);
       if (!usedUp && (!full || full.rawPct < this.state.threshold)) return null;
-      const key = this._providerSnoozeKey(pq, full);
-      if (this._isSnoozed(curItem, key)) return null;
+      if (Number.isFinite(pq.seenAt) && pq.seenAt > 0 && this.now() - pq.seenAt > PROVIDER_STALE_MS) return null;
+      const key = this._snoozeKeyOf(pq, full);
+      if (this._isSnoozed(curItem, pq, full)) return null;
       const to = this.nextItem();
       if (!to) return null;
       return {
@@ -610,12 +642,18 @@ class Accounts {
     const cur = this.queue().find((a) => a.id === curItem.accountId) || this.current();
     const q = this.quotaOf(cur), full = this._fullest(q);
     if (!full || full.rawPct < this.state.threshold) return null;
-    if (this.state.snoozed[cur.id] === full.resetsAt) return null;
+    // The snooze key is the latest over-threshold reset, as for a provider
+    // item (_snoozeKeyOf): snoozing with both windows over the threshold
+    // does not ask again when the 5-hour one resets and the 7-day one the
+    // user already snoozed is still over (review 2026-12-20). The relay
+    // id carries the same key, so the bell's dedupe is stable across that
+    // reset too.
+    if (this._isSnoozed(cur, q, full)) return null;
     const to = this.nextItem();
     if (!to) return null;
     return {
       // Claude to Claude keeps the 0.61 shape (account ids); anything else names the queue items
-      id: (to.provider === 'claude' ? cur.id : curItem.id) + ':' + full.resetsAt + '>' + (to.provider === 'claude' ? to.accountId : to.id),
+      id: (to.provider === 'claude' ? cur.id : curItem.id) + ':' + this._snoozeKeyOf(q, full) + '>' + (to.provider === 'claude' ? to.accountId : to.id),
       from: { id: cur.id, itemId: curItem.id, provider: 'claude', name: cur.name, display: RQ.displayOf(curItem), pct: full.pct, label: full.label, resetsAt: full.resetsAt },
       to: this._relayTo(to),
       threshold: this.state.threshold,
@@ -647,13 +685,13 @@ class Accounts {
     if (curItem && curItem.provider !== 'claude') {
       const { pq, full } = this._providerFigures(curItem);
       if (pq && (full || this._usedUp(pq)) && !planMismatchOf(curItem, pq)) {
-        this.state.snoozed[curItem.id] = this._providerSnoozeKey(pq, full);
+        this.state.snoozed[curItem.id] = this._snoozeKeyOf(pq, full);
       }
       this._save();
       return { ok: true };
     }
-    const cur = this.current(), full = this._fullest(this.quotaOf(cur));   // the Claude account whose window was snoozed
-    if (full) this.state.snoozed[cur.id] = full.resetsAt;
+    const cur = this.current(), q = this.quotaOf(cur), full = this._fullest(q);   // the Claude account whose window was snoozed
+    if (full) this.state.snoozed[cur.id] = this._snoozeKeyOf(q, full);
     this._save();
     return { ok: true };
   }
