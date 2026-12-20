@@ -107,7 +107,16 @@ function substituteUserConfig(text, configs) {
 }
 
 // One plugin's missed parts. scope: 'personal' | 'project'.
-function partsOf(homeDir, p, scope, cwd) {
+// Executable judgment is platform-shaped (#36): Windows decides by
+// extension (PATHEXT), not Unix mode bits - a .cmd with mode 644 runs, an
+// extensionless script with mode 755 does not.
+function isExecutable(file, platform) {
+  if ((platform || process.platform) === 'win32') {
+    return /\.(exe|cmd|bat|com)$/i.test(file);
+  }
+  try { return (fs.lstatSync(file).mode & 0o111) !== 0; } catch (e) { return false; }
+}
+function partsOf(homeDir, p, scope, cwd, o) {
   const root = p.root, manifest = manifestOf(root);
   const exp = manifest.experimental && typeof manifest.experimental === 'object' ? manifest.experimental : {};
   const out = { plugin: p.plugin, id: p.id || '', root, scope, manifest,
@@ -165,7 +174,7 @@ function partsOf(homeDir, p, scope, cwd) {
     out.skipped.push({ name: 'bin/ 目錄', file: path.join(root, 'bin'), why: 'bin 目錄是連結，不跟出去、不進 PATH' });
   } else for (const n of ls(path.join(root, 'bin'))) {
     const f = path.join(root, 'bin', n);
-    if (isFile(f)) out.bins.push({ name: n, file: f, executable: (fs.lstatSync(f).mode & 0o111) !== 0 });
+    if (isFile(f)) out.bins.push({ name: n, file: f, executable: isExecutable(f, o && o.platform) });
     else out.skipped.push({ name: 'bin/' + n, file: f, why: '是連結或不是一般檔案，同步不跟連結，不進 PATH' });
   }
   for (const f of componentFiles(root, exp.themes, 'themes', '.json', out.skipped, 'theme')) {
@@ -246,7 +255,7 @@ function binDirs(homeDir, cwd, personalRoots, projectRoots) {
   const dirs = [];
   for (const p of (personalRoots || []).concat(projectRoots || [])) {
     const d = path.join(p.root, 'bin');
-    if (isDir(d) && ls(d).some((n) => isFile(path.join(d, n)))) dirs.push({ dir: d, plugin: p.plugin, root: p.root });
+    if (isDir(d) && ls(d).some((n) => isFile(path.join(d, n)) && isExecutable(path.join(d, n)))) dirs.push({ dir: d, plugin: p.plugin, root: p.root });
   }
   return dirs;
 }
@@ -429,5 +438,5 @@ process.stdin.on('data', (d) => {
 process.stdin.on('end', () => { try { if (lsp) lsp.kill(); } catch (e) {} process.exit(0); });
 `;
 
-module.exports = { collect, partsOf, binDirs, workflowSkill, geminiTheme, substituteUserConfig,
+module.exports = { isExecutable, collect, partsOf, binDirs, workflowSkill, geminiTheme, substituteUserConfig,
   userConfigOf, manifestOf, LSP_BRIDGE_SOURCE, sha1 };

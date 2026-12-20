@@ -82,27 +82,28 @@ test('section budget truncates with names, never silently', () => {
   assert.ok(r.degraded.some((d) => d.includes('big.md') && d.includes('預算')), r.degraded.join('\n'));
 });
 
-test('harvest: codex + gemini notes back into Claude once; hand edit protected', () => {
-  const { home, proj, auto } = fixture();
+test('harvest: codex + gemini notes convert by origin into Claude rules once; hand edit protected', () => {
+  const { home, proj } = fixture();
+  const rules = path.join(home, '.claude', 'rules');
   mk(path.join(home, '.codex', 'memories', 'MEMORY.md'), 'codex learned Y\n');
   P.syncPortability(home, proj, { provider: 'codex' });
-  assert.match(read(path.join(auto, 'from-codex.md')), /codex learned Y/);
-  assert.match(read(path.join(auto, 'MEMORY.md')), /from-codex\.md/);
-  // Second sync: no duplicate index line, file unchanged.
-  const before = read(path.join(auto, 'from-codex.md'));
+  // Global notes land in the global rules folder, source-labelled and
+  // quoted - never in whichever project synced first (#35).
+  assert.match(read(path.join(rules, 'from-codex.md')), /> codex learned Y/);
+  assert.match(read(path.join(rules, 'from-codex.md')), /來源：Codex/);
+  const before = read(path.join(rules, 'from-codex.md'));
   P.syncPortability(home, proj, { provider: 'codex' });
-  assert.equal(read(path.join(auto, 'from-codex.md')), before);
-  assert.equal(read(path.join(auto, 'MEMORY.md')).split('from-codex.md').length - 1, 1);
+  assert.equal(read(path.join(rules, 'from-codex.md')), before);
   // Hand edit + new codex note: not overwritten, said.
-  mk(path.join(auto, 'from-codex.md'), 'my own edit\n');
+  mk(path.join(rules, 'from-codex.md'), 'my own edit\n');
   mk(path.join(home, '.codex', 'memories', 'MEMORY.md'), 'codex learned Z\n');
   const r = P.syncPortability(home, proj, { provider: 'codex' });
-  assert.equal(read(path.join(auto, 'from-codex.md')), 'my own edit\n');
+  assert.equal(read(path.join(rules, 'from-codex.md')), 'my own edit\n');
   assert.ok(r.degraded.some((d) => d.includes('手寫不覆寫')));
   // Gemini Added Memories section only, not the board mirror around it.
   mk(path.join(home, '.gemini', 'GEMINI.md'), '# mine\n\n## Gemini Added Memories\n\n- gemini fact\n\n## Other\n\nnope\n');
   P.syncPortability(home, proj, { provider: 'gemini' });
-  const g = read(path.join(auto, 'from-gemini.md'));
+  const g = read(path.join(rules, 'from-gemini.md'));
   assert.match(g, /gemini fact/);
   assert.ok(!g.includes('nope'));
 });
@@ -115,10 +116,12 @@ test('ledger: memory rows per file + round-trip limits stated', () => {
   assert.ok(mem.some((x) => x.name === 'style.md'));
   assert.ok(mem.some((x) => x.name === 'rev/MEMORY.md'));
   const cop = mem.find((x) => x.name.includes('Copilot Memory'));
-  assert.equal(cop.providers.copilot.status, 'blocked');
-  assert.match(cop.providers.copilot.reasons.join(' '), /物理限制/);
+  assert.equal(cop.origin, 'copilot');
+  assert.equal(cop.providers.claude.status, 'blocked');
+  assert.match(cop.providers.claude.reasons.join(' '), /物理限制/);
   const rt = mem.find((x) => x.name.includes('Codex memories'));
-  assert.equal(rt.providers.codex.status, 'proxy');
+  assert.equal(rt.origin, 'codex');
+  assert.match(rt.direction, /來源：Codex/);
   const paths = mem.find((x) => x.name === 'nested/api.md');
   assert.equal(paths.providers.codex.status, 'degraded');
 });

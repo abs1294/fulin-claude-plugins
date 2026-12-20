@@ -87,11 +87,11 @@ test('chat: Copilot send is proxied - block not sent, injection merged, log keep
   const seen = [];
   ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
 
-  // blocked: not sent, no CLI call, draft kept, reason returned and shown
+  // blocked: not sent, no CLI call, draft kept, reason shown (the verdict
+  // is async since #31: spawnSync froze the board's main thread)
   c.draft = '禁字草稿';
-  const r1 = ch.send(c.sessionId, '禁字', undefined, '', undefined, { yours: true });
-  assert.strictEqual(r1.ok, false);
-  assert.match(r1.error, /不准送/);
+  ch.send(c.sessionId, '禁字', undefined, '', undefined, { yours: true });
+  for (let i = 0; i < 100 && !seen.some((e) => e.type === 'error'); i++) await new Promise((r) => setTimeout(r, 20));
   assert.strictEqual(fake.calls.length, 0, 'blocked prompt never reached the CLI');
   assert.strictEqual(c.draft, '禁字草稿', 'draft stays');
   assert.ok(seen.some((e) => e.type === 'error' && /不准送/.test(e.text)), 'reason shown in the conversation');
@@ -99,7 +99,7 @@ test('chat: Copilot send is proxied - block not sent, injection merged, log keep
 
   // allowed: injection rides in front of what the CLI gets, log is own words
   assert.strictEqual(ch.send(c.sessionId, '第一問', undefined, '', undefined, { yours: true }).ok, true);
-  await tick();
+  for (let i = 0; i < 100 && !fake.calls.length; i++) await new Promise((r) => setTimeout(r, 20));
   assert.match(fake.calls[0].input, /<hook-additional-context>\n注入內容\n<\/hook-additional-context>\n\n第一問/);
   assert.deepStrictEqual(c.log.filter((x) => x.role === 'user').map((x) => x.text), ['第一問']);
   assert.strictEqual(c.draft, '');
@@ -117,7 +117,7 @@ test('chat: Copilot send is proxied - block not sent, injection merged, log keep
   ch2.send(c2.sessionId, '先跑');
   assert.strictEqual(ch2.send(c2.sessionId, '禁字排隊').queued, true);
   assert.strictEqual(ch2.send(c2.sessionId, '後面這則').queued, true);
-  await new Promise((r) => setTimeout(r, 120));
+  for (let i = 0; i < 150 && slow.calls.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
   assert.strictEqual(slow.calls.length, 2, 'first and third ran, blocked middle did not: ' + slow.calls.map((x) => x.input));
   assert.match(slow.calls[1].input, /後面這則/);
   assert.ok((c2.unsent || []).some((x) => x.text === '禁字排隊'), 'blocked queued message told as unsent');

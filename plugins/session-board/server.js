@@ -3174,7 +3174,13 @@ function createServer(token, port, deps = {}) {
         try {
           const { execFileSync } = require('child_process');
           let cliVersion = '';
-          try { cliVersion = String(execFileSync(bin, ['--version'], { timeout: 10000, windowsHide: true })).trim().split('\n')[0].slice(0, 80); } catch (e) {}
+          // Windows .cmd/.bat cannot execFile directly (#30): spawnPlan
+          // routes it through cmd.exe with verbatim quoting.
+          try {
+            const plan = require('./lib/codex').spawnPlan(bin, ['--version']);
+            cliVersion = String(execFileSync(plan.file, plan.args,
+              Object.assign({ timeout: 10000, windowsHide: true }, plan.opts))).trim().split('\n')[0].slice(0, 80);
+          } catch (e) {}
           const result = await Assets.runVerify({
             homeDir: channels.homeDir || os.homedir(), cwd, provider, cliVersion,
             hooks: pref('portabilityHooks') !== false,

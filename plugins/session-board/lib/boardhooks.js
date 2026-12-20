@@ -48,13 +48,20 @@ const matcherHit = (matcher, subject) => {
 // sources conversion reads, so a proxied project hook fires exactly where a
 // converted one would.
 function hooksFor(homeDir, event, cwd = '', o = {}) {
+  const seen = new Set();
   return P.hookSources(homeDir, cwd, cwd ? 'all' : 'personal').filter((h) => {
     if (h.event !== event || !h.handler) return false;
     const type = h.handler.type || 'command';
-    if (type === 'command') return !!h.handler.command;
-    if (!HookHandlers.HANDLER_TYPES.includes(type)) return false;
+    if (type === 'command' && !h.handler.command) return false;
+    if (type !== 'command' && !HookHandlers.HANDLER_TYPES.includes(type)) return false;
     if ((type === 'prompt' || type === 'agent') && o.promptHooks === false) return false;
-    return !HookHandlers.handlerError(h.handler);
+    if (type !== 'command' && HookHandlers.handlerError(h.handler)) return false;
+    // The same hook listed in personal and project settings runs once,
+    // as conversion already dedupes it - twice would inject twice.
+    const key = h.event + '|' + h.matcher + '|' + JSON.stringify(h.handler);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
 }
 // The handler if condition, as the shim judges it: a scope the board cannot
@@ -78,7 +85,11 @@ function ifHit(h, payload) {
   if (base !== '*' && !glob(base, String(payload.tool_name))) return false;
   if (!scope || scope === '*') return true;
   const cmd = payload.tool_input && typeof payload.tool_input === 'object' ? String(payload.tool_input.command || '') : '';
-  if (payload.tool_name === 'Bash' && cmd) return glob(scope, cmd) || cmd.startsWith(scope.split('*')[0]);
+  if (payload.tool_name === 'Bash' && cmd) {
+    // Segment-level, colon scopes included (Bash(rm:*)): a compound
+    // command's later segment counts, a longer name does not.
+    return P.bashCommands(cmd).some((seg) => P.segmentMatchesScope(scope, seg));
+  }
   return true;
 }
 // once: true, per session - the same record file the shim keeps.
@@ -144,7 +155,11 @@ function parseAnswer(stdout, stderr, status) {
   const ctx = hso.additionalContext || obj.additionalContext;
   if (ctx) out.contexts.push(String(ctx));
   if (obj.systemMessage) out.systemMessages.push(String(obj.systemMessage));
-  if (obj.continue === false && obj.stopReason) out.systemMessages.push(String(obj.stopReason));
+  // continue:false is a stop, not a note (#31): it blocks.
+  if (obj.continue === false) {
+    out.blocked = true;
+    out.reason = String(obj.stopReason || out.reason || 'hook 以 continue:false 擋下了');
+  }
   return out;
 }
 
@@ -172,7 +187,10 @@ function hookEnv(h, payload, provider, root) {
     SESSION_BOARD_HOOK_PROXY: '1',
   });
   const effRoot = root || h.root;
-  if (h.plugin && effRoot && !env.CLAUDE_PLUGIN_ROOT) env.CLAUDE_PLUGIN_ROOT = effRoot;
+  // The hook's own root wins over any inherited one; a non-plugin hook
+  // must not inherit another plugin's root (#30).
+  if (h.plugin && effRoot) env.CLAUDE_PLUGIN_ROOT = effRoot;
+  else delete env.CLAUDE_PLUGIN_ROOT;
   return env;
 }
 const timeoutOf = (h) => {
@@ -278,7 +296,7 @@ function runHooksSync(homeDir, event, payload, o = {}) {
 function runHooks(homeDir, event, payload, o = {}) {
   const jobs = hooksFor(homeDir, event, payload.cwd || '', o)
     .filter((h) => matcherHit(h.matcher, subjectOf(event, payload)) && ifHit(h, payload) && !onceSeen(homeDir, h, payload))
-    .map((h) => new Promise((resolve) => {
+    .map((h) => () => new Promise((resolve) => {
       const type = h.handler.type || 'command';
       if (type !== 'command') {
         if (h.handler.async || h.handler.asyncRewake) {
@@ -312,7 +330,10 @@ function runHooks(homeDir, event, payload, o = {}) {
       if (h.handler.async || h.handler.asyncRewake) {
         const { command, root } = hookCommand(homeDir, h);
         try {
-          const child = spawn(command, { shell: true, env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+          const child = h.handler.shell === 'powershell'
+            ? spawn(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', command],
+              { env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
+            : spawn(command, { shell: true, env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
           child.on('error', () => {});
           try { child.stdin.end(JSON.stringify(payload)); } catch (e) {}
           child.unref();
@@ -323,11 +344,17 @@ function runHooks(homeDir, event, payload, o = {}) {
       const { command, root } = hookCommand(homeDir, h);
       let p;
       try {
-        p = spawn(command, {
-          shell: true, env: hookEnv(h, payload, o.provider, root),
-          cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
-          windowsHide: true,
-        });
+        p = h.handler.shell === 'powershell'
+          ? spawn(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', command], {
+            env: hookEnv(h, payload, o.provider, root),
+            cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
+            windowsHide: true,
+          })
+          : spawn(command, {
+            shell: true, env: hookEnv(h, payload, o.provider, root),
+            cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
+            windowsHide: true,
+          });
       } catch (e) { resolve({ error: String((e && e.message) || e).slice(0, 160) }); return; }
       let stdout = '', stderr = '', done = false;
       const finish = (status, why) => {
@@ -344,7 +371,14 @@ function runHooks(homeDir, event, payload, o = {}) {
       p.stdin.on('error', () => {});
       try { p.stdin.end(JSON.stringify(payload)); } catch (e) {}
     }));
-  return Promise.all(jobs).then((answers) => {
+  const runAll = o.sequential
+    ? jobs.reduce((chain, job) => chain.then(async (answers) => {
+        if (answers.some((a) => a.blocked)) return answers;   // first block decides
+        answers.push(await job());
+        return answers;
+      }), Promise.resolve([]))
+    : Promise.all(jobs.map((job) => job()));
+  return runAll.then((answers) => {
     const out = { blocked: false, reason: '', contexts: [], systemMessages: [], errors: [], ran: answers.length };
     for (const a of answers) {
       if (a.error) { out.errors.push(a.error); continue; }
@@ -388,4 +422,4 @@ function recordUnknownTool(homeDir, provider, tool, event) {
   } catch (e) { return false; }
 }
 
-module.exports = { hooksFor, runHooksSync, runHooks, parseAnswer, unknownTools, recordUnknownTool };
+module.exports = { hooksFor, runHooksSync, runHooks, parseAnswer, unknownTools, recordUnknownTool, hookEnv };

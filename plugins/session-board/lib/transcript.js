@@ -78,7 +78,15 @@ function toolName(raw, o = {}) {
   return name;
 }
 const inputOf = (v) => {
-  if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    // A tool input can be megabytes (a whole file write); the copy is
+    // bounded like every other entry text, or one call blows the cap.
+    try {
+      const raw = JSON.stringify(v);
+      if (raw.length > MAX_TEXT) return { _truncated: cut(raw) };
+    } catch (e) { return {}; }
+    return v;
+  }
   if (typeof v === 'string' && v.trim()) {
     try { const j = JSON.parse(v); if (j && typeof j === 'object' && !Array.isArray(j)) return j; } catch (e) {}
     return { command: cut(v, 4000) };
@@ -109,10 +117,15 @@ function entriesToClaude(entries, o = {}) {
   const lines = [];
   let parent = null;
   const list = (Array.isArray(entries) ? entries : []).slice(-MAX_ENTRIES);
+  const seenUuid = new Set();
   list.forEach((e, i) => {
     if (!e || typeof e !== 'object') return;
-    const uuid = /^[0-9a-f-]{36}$/i.test(String(e.uuid || '')) ? String(e.uuid)
+    let uuid = /^[0-9a-f-]{36}$/i.test(String(e.uuid || '')) ? String(e.uuid)
       : uuidOf(sessionId + '|' + i + '|' + (e.role || '') + '|' + String(e.text || '').slice(0, 200));
+    // One source message can split into several entries sharing its uuid;
+    // duplicates break the parent chain hooks walk.
+    if (seenUuid.has(uuid)) uuid = uuidOf(uuid + '|' + i);
+    seenUuid.add(uuid);
     const base = {
       parentUuid: parent, isSidechain: false, userType: 'external',
       cwd, sessionId, version: 'session-board', gitBranch: '',
@@ -375,8 +388,9 @@ function cleanupTranscripts(stateDir, keepFile = '', o = {}) {
   return { removed };
 }
 
+const safeSeg = (v) => String(v || 'x').replace(/[^A-Za-z0-9._-]/g, '-').replace(/\.{2,}/g, '-').slice(0, 40) || 'x';
 const boardTranscriptPath = (stateDir, provider, sessionId) =>
-  path.join(transcriptsDir(stateDir), 'board-' + String(provider || 'x') + '-' + sha1(String(sessionId || '')).slice(0, 12) + '.jsonl');
+  path.join(transcriptsDir(stateDir), 'board-' + safeSeg(provider) + '-' + sha1(String(sessionId || '')).slice(0, 12) + '.jsonl');
 
 // The board's copy for one conversation, rewritten as its log grows.
 // Unchanged content is not rewritten (a meta sidecar holds the hash).
@@ -390,6 +404,17 @@ function writeBoardTranscript(o) {
     let meta = null;
     try { meta = JSON.parse(fs.readFileSync(dest + '.meta.json', 'utf8')); } catch (e) {}
     if (meta && meta.fp === fp && fs.existsSync(dest)) return dest;
+    // Append-only fast path (#33): a growing conversation's new transcript
+    // starts with the old bytes, so only the delta is written instead of
+    // rewriting the whole file on every message. Same inode, no meta
+    // rewrite (meta is advisory), no cleanup scan per message.
+    let existing = null;
+    try { existing = fs.readFileSync(dest, 'utf8'); } catch (e) {}
+    if (existing !== null && content.length > existing.length && content.startsWith(existing)) {
+      fs.appendFileSync(dest, content.slice(existing.length));
+      return dest;
+    }
+    if (existing === content) return dest;
     writeAtomic600(dest, content);
     writeAtomic600(dest + '.meta.json', JSON.stringify({ fp, at: new Date().toISOString() }) + '\n');
     cleanupTranscripts(o.stateDir, dest);
@@ -409,7 +434,7 @@ function translateFile(o) {
   try { st = fs.statSync(src); } catch (e) { return null; }
   if (!st.isFile()) return null;
   const dest = path.join(transcriptsDir(o.stateDir),
-    String(o.provider || 'x') + '-' + sha1(path.resolve(src)).slice(0, 12) + '.jsonl');
+    safeSeg(o.provider) + '-' + sha1(path.resolve(src)).slice(0, 12) + '.jsonl');
   const fp = st.size + ':' + Math.round(st.mtimeMs);
   try {
     const meta = JSON.parse(fs.readFileSync(dest + '.meta.json', 'utf8'));

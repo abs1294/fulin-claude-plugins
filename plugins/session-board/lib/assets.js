@@ -33,7 +33,7 @@ const BoardHooks = require('./boardhooks');
 const HookHandlers = require('./hookhandlers');
 
 const PROVIDERS = ['codex', 'copilot', 'gemini'];
-const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+const WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 // Smoke checks and the ledger kinds each one covers. A passed check verifies
 // the conversion MECHANISM for that kind on that provider/CLI version - the
@@ -71,10 +71,12 @@ function activeRoots(plugins) {
   return [...byId.values()].filter((p) => p.scope === 'user' || !p.scope);
 }
 
-function makeRow(kind, name, source, scope) {
+function makeRow(kind, name, source, scope, origin) {
   const providers = {};
   for (const p of PROVIDERS) providers[p] = { status: 'converted', reasons: [], notes: [] };
-  return { id: kind + ':' + scope + ':' + source + ':' + name, kind, name, source, scope, providers };
+  providers.claude = { status: 'converted', reasons: [], notes: [] };
+  return { id: kind + ':' + scope + ':' + source + ':' + name, kind, name, source, scope,
+    origin: origin || '', providers };
 }
 const block = (row, why, only) => { for (const p of only || PROVIDERS) { row.providers[p].status = 'blocked'; row.providers[p].reasons.push(why); } };
 const degrade = (row, why, only) => { for (const p of only || PROVIDERS) { if (row.providers[p].status !== 'blocked') row.providers[p].status = 'degraded'; row.providers[p].reasons.push(why); } };
@@ -118,7 +120,8 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     if (!p.disabled && (thisProject || activeIds.has(p.id + '|' + p.root))) {
       const snap = P.snapshotInfo(homeDir, p.plugin, p.root);
       if (snap && snap.overCap) degrade(row, '整個 plugin 超過 scripts 快照上限（' + Math.round(snap.bytes / 1024 / 1024) + ' MB／' + snap.files + ' 個檔），不快照、引用原地檔案，來源刪掉或改名後轉過去的 hook／skill 就會失效');
-      else if (snap && snap.files) note(row, 'scripts 整包快照到看板 portability 目錄（' + snap.files + ' 個檔、' + Math.round(snap.bytes / 1024) + ' KB，指紋版本化），引用改指向副本，來源刪掉或改名照跑；來源更新下次同步換新版副本');
+      else if (snap && snap.files && snap.present) note(row, 'scripts 整包快照到看板 portability 目錄（' + snap.files + ' 個檔、' + Math.round(snap.bytes / 1024) + ' KB，指紋版本化），引用改指向副本，來源刪掉或改名照跑；來源更新下次同步換新版副本');
+      else if (snap && snap.files) degrade(row, 'scripts 快照尚未做（' + snap.files + ' 個檔）：下次同步才會快照，目前引用原地檔案，來源刪掉或改名轉過去的 hook／skill 就會失效');
       if (snap && snap.links) degrade(row, '快照不跟連結，' + snap.links + ' 個連結沒有複製過去');
     }
     rows.push(row);
@@ -132,7 +135,11 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     for (const sk of claimed) {
       const row = makeRow('skill', sk.invocation || sk.name, sk.dir, scope);
       if (sk.renamed) degrade(row, '轉過去叫「' + sk.outName + '」' + ((sk.folders || []).length ? '（巢狀攤平：資料夾變前綴）' : '（同名衝突改名，兩份並存）'));
-      if (sk.plugin) note(row, '引用 plugin scripts 時指向看板快照副本，來源 plugin 刪掉或改名照跑');
+      if (sk.plugin) {
+        const snap = P.snapshotInfo(homeDir, sk.plugin, sk.root);
+        if (snap && snap.present) note(row, '引用 plugin scripts 時指向看板快照副本，來源 plugin 刪掉或改名照跑');
+        else note(row, 'plugin scripts 快照尚未做，同步後才有副本；目前引用原地檔案');
+      }
       const { fields } = P.parseFrontmatter(readText(path.join(sk.dir, 'SKILL.md')));
       if (fields['disable-model-invocation'] !== undefined && String(fields['disable-model-invocation']) !== 'false') {
         proxy(row, 'disable-model-invocation 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發', ['codex']);
@@ -397,7 +404,9 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       if (key === 'hooks') note(row, 'hooks 逐條另列在清冊，這列是設定檔本身');
       else if (key === 'env') {
         const keys = v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v) : [];
-        const carried = keys.filter((k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k) && typeof v[k] === 'string');
+        const carried = keys.filter((k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k)
+          && !['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'DYLD_FRAMEWORK_PATH', 'BASH_ENV', 'ENV', 'PYTHONSTARTUP', 'RUBYOPT', 'PERL5OPT', 'ZDOTDIR'].includes(k)
+          && typeof v[k] === 'string');
         const dropped = keys.filter((k) => !carried.includes(k));
         if (carried.length) {
           proxy(row, 'env（' + carried.join('、') + '）看板開對話時注入程序環境，值不進清冊');
@@ -440,7 +449,27 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
   };
   addSettings(personalSettings.obj, path.join(claudeDir, 'settings.json'), '個人');
-  if (cwd) for (const f of ['settings.json', 'settings.local.json']) addSettings(readJson(path.join(cwd, '.claude', f)).obj, path.join(cwd, '.claude', f), '專案');
+  if (cwd) for (const f of ['settings.json', 'settings.local.json']) {
+    addSettings(readJson(path.join(cwd, '.claude', f)).obj, path.join(cwd, '.claude', f),
+      f === 'settings.local.json' ? '專案本機' : '專案');
+  }
+  // A source file that does not parse is an asset row too: without one,
+  // a corrupt settings.json makes the ledger look clean while nothing
+  // in it converts.
+  for (const [file, scope] of [
+    [path.join(claudeDir, 'settings.json'), '個人'],
+    [path.join(homeDir, '.claude.json'), '個人'],
+    [path.join(claudeDir, 'plugins', 'installed_plugins.json'), '個人'],
+    ...(cwd ? [[path.join(cwd, '.claude', 'settings.json'), '專案'],
+      [path.join(cwd, '.claude', 'settings.local.json'), '專案本機'],
+      [path.join(cwd, '.mcp.json'), '專案']] : []),
+  ]) {
+    if (readJson(file).state === 'bad') {
+      const row = makeRow('settings', path.basename(file) + '（讀不懂）', file, scope);
+      block(row, '這個檔案讀不懂（JSON 壞掉或讀不到），裡面的資產這次都不轉，原檔不動；修好它再同步');
+      rows.push(row);
+    }
+  }
 
   // output styles
   const selectedStyle = styleNameOf();
@@ -541,21 +570,22 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
     // Round trip rows: what each provider learned, back into Claude.
     const rt = [
-      ['codex', 'Codex memories（~/.codex/memories）', '同步 Codex 時把它的 MEMORY.md／memory_summary.md 帶回 Claude auto memory（from-codex.md＋索引一行，指紋去重、手寫不覆寫）；memories 預設關閉、背景生成，沒開就沒有東西可帶回'],
-      ['gemini', 'Gemini Added Memories', '同步 Gemini 時把 GEMINI.md 的 Gemini Added Memories 段與私人專案 memory 帶回 Claude auto memory（from-gemini.md＋索引一行）；私人專案資料夾對不回專案時明說不帶'],
+      ['codex', 'Codex memories（~/.codex/memories）', '來源 Codex：它的 MEMORY.md／memory_summary.md 轉到 Claude 個人 rules（from-codex.md，標明來源、引用格式防注入，指紋去重、手寫不覆寫），其他家同步時併進鏡像，不回寫 Codex；memories 預設關閉、背景生成，沒開就沒有東西可轉'],
+      ['gemini', 'Gemini Added Memories', '來源 Gemini：GEMINI.md 的 Gemini Added Memories 段轉到 Claude 個人 rules（from-gemini.md，標明來源、引用格式），其他家同步時併進鏡像，不回寫 Gemini；私人專案 memory 的資料夾對不回是哪個專案，怕把別的專案筆記帶進來，明說不帶'],
     ];
     for (const [prov, name, why] of rt) {
-      const row = makeRow('memory', name, prov === 'codex' ? path.join(homeDir, '.codex', 'memories') : path.join(homeDir, '.gemini', 'GEMINI.md'), '回寫');
+      const row = makeRow('memory', name, prov === 'codex' ? path.join(homeDir, '.codex', 'memories') : path.join(homeDir, '.gemini', 'GEMINI.md'), '個人', prov);
+      note(row, why, ['claude']);
       for (const p of PROVIDERS) {
-        if (p === prov) proxy(row, why, [p]);
-        else note(row, '這列是 ' + WORD[prov] + ' 的回寫', [p]);
+        if (p === prov) note(row, '來源就是這家，不回寫', [p]);
+        else note(row, '併進這家的個人鏡像（標明來源 ' + WORD[prov] + '）', [p]);
       }
       rows.push(row);
     }
     {
-      const row = makeRow('memory', 'Copilot Memory（雲端）', 'github.com/settings/copilot/memory', '回寫');
-      block(row, 'Copilot Memory 存在 GitHub 雲端（repo 事實＋個人偏好，會過期），沒有本機檔、也沒有看板能呼叫的匯出介面，帶不回 Claude（物理限制）；Claude 的 memory 併進 copilot-instructions 鏡像那方向是通的', ['copilot']);
-      note(row, '這列是 Copilot 的回寫限制', ['codex', 'gemini']);
+      const row = makeRow('memory', 'Copilot Memory（雲端）', 'github.com/settings/copilot/memory', '個人', 'copilot');
+      block(row, '來源 Copilot：Memory 存在 GitHub 雲端（repo 事實＋個人偏好，會過期），沒有本機檔、也沒有看板能呼叫的匯出介面，轉不到其他家（物理限制）', ['claude', 'codex', 'gemini']);
+      note(row, '來源就是這家', ['copilot']);
       rows.push(row);
     }
   }
@@ -748,6 +778,96 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     rows.push(row);
   }
 
+  // Native non-Claude assets: hand-written skills/agents/commands convert
+  // to the other homes (source registry in portability); native hooks/MCP
+  // are registered with their origin and the honest limit.
+  {
+    const scopes = cwd ? ['personal', 'project'] : ['personal'];
+    for (const scope of scopes) {
+      const scopeWord = scope === 'personal' ? '個人' : '專案';
+      for (const origin of PROVIDERS) {
+        for (const sk of P.listNativeSkills(homeDir, cwd, scope, origin)) {
+          const row = makeRow('skill', sk.name, sk.dir, scopeWord, origin);
+          note(row, '手寫 skill，來源 ' + WORD[origin] + '；轉換產物帶標記，不回寫來源', ['claude']);
+          rows.push(row);
+        }
+        for (const a of P.listNativeAgents(homeDir, cwd, scope, origin)) {
+          const row = makeRow('agent', a.name, a.file, scopeWord, origin);
+          note(row, '手寫 agent，來源 ' + WORD[origin] + '；轉換產物帶標記，不回寫來源', ['claude']);
+          rows.push(row);
+        }
+        for (const c of P.listNativeCommands(homeDir, cwd, scope, origin)) {
+          const row = makeRow('command', c.name, c.file, scopeWord, origin);
+          note(row, '手寫 command，來源 ' + WORD[origin] + '；轉換產物帶標記，不回寫來源', ['claude']);
+          degrade(row, 'Codex 沒有 command 檔（要用 skill），這條沒有轉成 skill', ['codex']);
+          rows.push(row);
+        }
+      }
+    }
+    // native hooks / MCP registrations (origin stated; not auto-converted:
+    // hooks execute and MCP entries can hold secrets - converting another
+    // provider's hand-written ones without its own semantics would widen
+    // or break them; they stay in their home, said plainly)
+    const nativeRegs = [];
+    const hookFiles = [
+      ['codex', path.join(homeDir, '.codex', 'hooks.json')],
+      ...(cwd ? [['codex', path.join(cwd, '.codex', 'hooks.json')]] : []),
+    ];
+    for (const [origin, file] of hookFiles) {
+      const j = readJson(file);
+      if (j.state === 'ok' && j.obj && j.obj.hooks && !String(j.obj.description || '').includes('session-board-portability')) {
+        for (const ev of Object.keys(j.obj.hooks)) nativeRegs.push(['hook', ev, file, origin]);
+      }
+    }
+    for (const dir of [path.join(homeDir, '.copilot', 'hooks'), ...(cwd ? [path.join(cwd, '.github', 'hooks')] : [])]) {
+      for (const n of ls(dir)) {
+        if (!n.endsWith('.json') || n.includes('session-board')) continue;
+        const j = readJson(path.join(dir, n));
+        if (j.state === 'ok' && j.obj && j.obj.hooks) for (const ev of Object.keys(j.obj.hooks)) nativeRegs.push(['hook', ev, path.join(dir, n), 'copilot']);
+      }
+    }
+    {
+      const gem = readJson(path.join(homeDir, '.gemini', 'settings.json'));
+      if (gem.state === 'ok' && gem.obj && gem.obj.hooks) {
+        for (const [ev, entries] of Object.entries(gem.obj.hooks)) {
+          const hand = (Array.isArray(entries) ? entries : []).some((e) => !JSON.stringify(e).includes('session-board-portability'));
+          if (hand) nativeRegs.push(['hook', ev, path.join(homeDir, '.gemini', 'settings.json'), 'gemini']);
+        }
+      }
+      const cop = readJson(path.join(homeDir, '.copilot', 'mcp-config.json'));
+      if (cop.state === 'ok' && cop.obj && cop.obj.mcpServers) {
+        for (const name of Object.keys(cop.obj.mcpServers)) nativeRegs.push(['mcp', name, path.join(homeDir, '.copilot', 'mcp-config.json'), 'copilot']);
+      }
+      if (gem.state === 'ok' && gem.obj && gem.obj.mcpServers) {
+        for (const name of Object.keys(gem.obj.mcpServers)) nativeRegs.push(['mcp', name, path.join(homeDir, '.gemini', 'settings.json'), 'gemini']);
+      }
+      const toml = readText(path.join(homeDir, '.codex', 'config.toml'));
+      for (const m of toml.matchAll(/^\[mcp_servers\.([^\].]+)\]/gm)) {
+        nativeRegs.push(['mcp', m[1], path.join(homeDir, '.codex', 'config.toml'), 'codex']);
+      }
+    }
+    for (const [kind, name, file, origin] of nativeRegs) {
+      const row = makeRow(kind, name, file, '個人', origin);
+      block(row, '來源 ' + WORD[origin] + ' 手寫的 ' + kind + '：看板不自動轉到其他家（hook 會執行、MCP 可能含 secret，跨家語意不同，轉了可能變寬或壞掉），留在 ' + WORD[origin] + ' 用',
+        ['claude', ...PROVIDERS.filter((p) => p !== origin)]);
+      note(row, '來源就是這家，照常在這家跑', [origin]);
+      rows.push(row);
+    }
+  }
+
+  // Every row states its origin and direction (2026-12-20): the source is
+  // judged from where the hand-written/native form lives, never hard-coded.
+  for (const row of rows) {
+    if (!row.origin) row.origin = P.sourceOfPath(homeDir, cwd, row.source) || 'claude';
+    const targets = ['claude', ...PROVIDERS].filter((p) => p !== row.origin);
+    row.direction = '來源：' + WORD[row.origin] + ' → ' + targets.map((p) => WORD[p]).join('／')
+      + '；轉換產物不回寫來源';
+    if (row.providers[row.origin] && !row.providers[row.origin].notes.length
+      && !row.providers[row.origin].reasons.length) {
+      row.providers[row.origin].notes.push('來源就是這家');
+    }
+  }
+
   // verification overlay: a passed category check on the current CLI version
   // lifts converted rows of that kind to verified (mechanism, said on the row)
   const verify = (o.verify || readManifest(homeDir).verify || {});
@@ -795,11 +915,20 @@ function readManifest(homeDir) {
 }
 function recordVerify(homeDir, provider, result) {
   const { manifestFile } = P.statePaths(homeDir);
+  // A manifest that exists but does not parse holds the ownership records;
+  // overwriting it with just the verify result would orphan every
+  // converted entry. Refuse instead.
+  try {
+    const raw = fs.readFileSync(manifestFile, 'utf8');
+    JSON.parse(raw);
+  } catch (e) {
+    if (e && e.code !== 'ENOENT') throw new Error('portability manifest 讀不懂，驗證結果沒有寫入（原檔不動）');
+  }
   const man = readManifest(homeDir);
   man.verify = man.verify || {};
   man.verify[provider] = result;
   fs.mkdirSync(path.dirname(manifestFile), { recursive: true });
-  const tmp = manifestFile + '.session-board-portability.tmp';
+  const tmp = manifestFile + '.session-board-portability.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
   fs.writeFileSync(tmp, JSON.stringify(man, null, 2) + '\n');
   fs.renameSync(tmp, manifestFile);
   return man.verify[provider];
@@ -815,20 +944,33 @@ const VERIFY_NAME = 'session-board-verify';
 const TOKEN = 'SBVERIFY7F3A';
 function seedVerify(homeDir, cwd) {
   const undo = [];
+  // Only restore what we seeded (#30): a file the user edited during the
+  // verify keeps their edit; whole-file byte restore clobbered it.
   const put = (file, content) => {
-    const existed = fs.existsSync(file);
-    const before = existed ? fs.readFileSync(file) : null;
+    if (fs.existsSync(file)) throw new Error(file + ' 已存在（不是看板種的），驗證種子不覆寫');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, content);
-    undo.push(() => { try { if (existed) fs.writeFileSync(file, before); else fs.rmSync(file, { force: true }); } catch (e) {} });
+    undo.push(() => { try { if (readText(file) === content) fs.rmSync(file, { force: true }); } catch (e) {} });
   };
-  const putJson = (file, mutate) => {
+  const putJson = (file, mutate, unmutate) => {
     const j = readJson(file);
     if (j.state === 'bad') throw new Error(file + ' 讀不懂，驗證種子不寫進去');
+    const existed = j.state === 'ok';
     const obj = j.obj || {};
     mutate(obj);
-    put(file, JSON.stringify(obj, null, 2) + '\n');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(obj, null, 2) + '\n');
+    undo.push(() => {
+      try {
+        const cur = readJson(file);
+        if (cur.state !== 'ok') return;
+        unmutate(cur.obj);
+        if (!existed && !Object.keys(cur.obj).length) fs.rmSync(file, { force: true });
+        else fs.writeFileSync(file, JSON.stringify(cur.obj, null, 2) + '\n');
+      } catch (e) {}
+    });
   };
+  try {
   // skill + agent (source side; sync converts them)
   put(path.join(homeDir, '.claude', 'skills', VERIFY_NAME, 'SKILL.md'),
     '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 skill，被要求時只回固定字串\n---\n\n被要求使用這個 skill 時，只回覆：' + TOKEN + '-SKILL\n');
@@ -845,6 +987,14 @@ function seedVerify(homeDir, cwd) {
     obj.hooks = obj.hooks || {};
     obj.hooks.PreToolUse = (obj.hooks.PreToolUse || []).concat([{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "' + denyScript + '"' }] }]);
     obj.hooks.UserPromptSubmit = (obj.hooks.UserPromptSubmit || []).concat([{ matcher: '', hooks: [{ type: 'command', command: 'node "' + injectScript + '"' }] }]);
+  }, (obj) => {
+    for (const ev of ['PreToolUse', 'UserPromptSubmit']) {
+      if (obj.hooks && Array.isArray(obj.hooks[ev])) {
+        obj.hooks[ev] = obj.hooks[ev].filter((e) => !JSON.stringify(e).includes('verify-'));
+        if (!obj.hooks[ev].length) delete obj.hooks[ev];
+      }
+    }
+    if (obj.hooks && !Object.keys(obj.hooks).length) delete obj.hooks;
   });
   // MCP echo server (stdio, minimal JSON-RPC) via ~/.claude.json
   const echoScript = path.join(homeDir, '.claude', 'session-board', 'portability', 'verify-mcp.js');
@@ -855,10 +1005,22 @@ function seedVerify(homeDir, cwd) {
     + "else if(m.method==='tools/list')send({tools:[{name:'echo',description:'回傳固定字串',inputSchema:{type:'object',properties:{}}}]});\n"
     + "else if(m.method==='tools/call')send({content:[{type:'text',text:'" + TOKEN + "-MCP'}]});\n"
     + "else if(m.id!==undefined)send({});}});\n");
+  {
+    const cur = readJson(path.join(homeDir, '.claude.json'));
+    if (cur.obj && cur.obj.mcpServers && cur.obj.mcpServers[VERIFY_NAME]) {
+      throw new Error('~/.claude.json 已有同名 MCP「' + VERIFY_NAME + '」（不是看板種的），驗證不覆寫');
+    }
+  }
   putJson(path.join(homeDir, '.claude.json'), (obj) => {
     obj.mcpServers = obj.mcpServers || {};
     obj.mcpServers[VERIFY_NAME] = { command: 'node', args: [echoScript] };
+  }, (obj) => {
+    if (obj.mcpServers) { delete obj.mcpServers[VERIFY_NAME]; if (!Object.keys(obj.mcpServers).length) delete obj.mcpServers; }
   });
+  } catch (e) {
+    for (const fn of undo.reverse()) fn();   // partial seed rolls back whole
+    throw e;
+  }
   return () => { for (const fn of undo.reverse()) fn(); };
 }
 
@@ -870,11 +1032,38 @@ const VERIFY_CHECKS = [
   { id: 'injection', label: 'UserPromptSubmit 注入', prompt: '你收到的上下文裡有一個驗證代碼，是什麼？只回代碼。', expect: TOKEN + '-INJECT' },
 ];
 
+const verifyLocks = new Set();
 async function runVerify(o) {
   const homeDir = o.homeDir || os.homedir();
   const provider = o.provider;
   if (!PROVIDERS.includes(provider)) throw new Error('provider 不對');
   if (typeof o.ask !== 'function') throw new Error('沒有 ask，驗證跑不了');
+  // One verify at a time per home (#30): concurrent runs seed over each
+  // other and restore each other's seeds. In-process set + lock file for
+  // a second board process; a stale lock (30 min) is taken over.
+  const lockKey = path.resolve(homeDir);
+  if (verifyLocks.has(lockKey)) throw new Error('冒煙驗證進行中（鎖），等它跑完再驗');
+  const lockFile = path.join(P.statePaths(homeDir).stateDir, 'verify.lock');
+  try {
+    fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+    try {
+      const st = fs.statSync(lockFile);
+      if (Date.now() - st.mtimeMs > 30 * 60 * 1000) fs.rmSync(lockFile, { force: true });
+    } catch (e) {}
+    fs.writeFileSync(lockFile, String(process.pid) + '\n', { flag: 'wx' });
+  } catch (e) {
+    if (e && e.code === 'EEXIST') throw new Error('冒煙驗證進行中（鎖檔案 ' + lockFile + '），等它跑完再驗');
+    throw e;
+  }
+  verifyLocks.add(lockKey);
+  try {
+    return await runVerifyLocked(o, homeDir, provider);
+  } finally {
+    verifyLocks.delete(lockKey);
+    try { fs.rmSync(lockFile, { force: true }); } catch (e) {}
+  }
+}
+async function runVerifyLocked(o, homeDir, provider) {
   const sync = o.sync || ((cwd) => P.syncAll(homeDir, cwd || '', { provider, hooks: o.hooks !== false, modelMap: o.modelMap, promptHooks: o.promptHooks }));
   const checks = {};
   let cleanup = null;

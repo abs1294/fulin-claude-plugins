@@ -61,7 +61,9 @@ function helperHeaders(spec, env) {
     const j = JSON.parse(String(run.stdout || '').trim());
     if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('shape');
     const out = {};
-    for (const [k, v] of Object.entries(j)) if (typeof v === 'string' && !/[\r\n]/.test(v)) out[k] = v;
+    for (const [k, v] of Object.entries(j)) {
+      if (typeof v === 'string' && !/[\r\n]/.test(v) && /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(k)) out[k] = v;
+    }
     return out;
   } catch (e) { log('headersHelper 回的不是 JSON headers，改用靜態 headers'); return {}; }
 }
@@ -106,6 +108,7 @@ function wsConnect(url, headers, onMessage, onClose) {
         if (op === 0x9) { sendFrame(0xA, payload); continue; }   // ping -> pong
         if (op === 0xA) continue;
         frags.push(payload);
+        if (frags.reduce((n, f) => n + f.length, 0) > 64 * 1024 * 1024) { close('訊息太大'); return; }
         if (fin) { const whole = Buffer.concat(frags); frags = []; onMessage(whole.toString('utf8')); }
       }
     });
@@ -155,6 +158,10 @@ function sseConnect(url, headers, onMessage, onClose) {
     if (!endpoint) { queue.push(text); return; }
     let u;
     try { u = new URL(endpoint, url); } catch (e) { log('SSE endpoint 不合法'); return; }
+    // The endpoint event is server-controlled: a cross-origin endpoint
+    // would receive the configured headers (Authorization included) at an
+    // address nobody configured. Same origin only.
+    if (u.origin !== new URL(url).origin) { log('SSE endpoint 指向別的 origin，拒絕（headers 不外送）'); close('SSE endpoint 跨 origin'); return; }
     const body = Buffer.from(text, 'utf8');
     const r = (u.protocol === 'https:' ? https : http).request({
       hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80),
@@ -195,7 +202,18 @@ function sseConnect(url, headers, onMessage, onClose) {
         }
         if (!data.length) continue;
         if (event === 'endpoint') {
-          endpoint = data.join('\n');
+          const raw = data.join('\n').trim();
+          let u = null;
+          try { u = new URL(raw, url); } catch (e) {}
+          // Server-controlled: only http(s), same origin, no embedded
+          // credentials - anything else would send our headers elsewhere.
+          if (!u || !['http:', 'https:'].includes(u.protocol) || u.username || u.password
+            || u.origin !== new URL(url).origin) {
+            log('SSE endpoint 不合法或跨 origin，拒絕（headers 不外送）');
+            close('SSE endpoint 不合法');
+            return;
+          }
+          endpoint = raw;
           while (queue.length) post(queue.shift());
         } else if (event === 'message') onMessage(data.join('\n'));
       }
@@ -211,8 +229,9 @@ function sseConnect(url, headers, onMessage, onClose) {
 // ---- streamable HTTP (only for headersHelper servers Copilot/Gemini
 // cannot run natively): POST each message, relay a JSON answer or the
 // message events of an SSE answer, carry mcp-session-id both ways. ----
-function httpConnect(url, headers, onMessage, onClose) {
-  let sessionId = '', closed = false;
+function httpConnect(url, headers, onMessage, onClose, session) {
+  const state = session || { id: '' };
+  let closed = false;
   const send = (text) => {
     const u = new URL(url);
     const body = Buffer.from(text, 'utf8');
@@ -223,10 +242,10 @@ function httpConnect(url, headers, onMessage, onClose) {
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
         'Content-Length': body.length,
-        ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
+        ...(state.id ? { 'mcp-session-id': state.id } : {}),
       }),
     }, (res) => {
-      if (res.headers['mcp-session-id']) sessionId = String(res.headers['mcp-session-id']);
+      if (res.headers['mcp-session-id']) state.id = String(res.headers['mcp-session-id']);
       let data = '';
       res.setEncoding('utf8');
       res.on('data', (d) => { data = (data + d).slice(-4 * 1024 * 1024); });
@@ -264,9 +283,23 @@ function runProxy(spec, io = {}) {
   // were not processed, so the one retry replays them instead of losing the
   // request that discovered the stale token.
   let pending = [];
+  const session = { id: '' };   // mcp-session-id survives the auth reconnect (#34)
   const onMessage = (text) => {
-    const line = String(text).trim();
-    if (line) { pending = []; try { stdout.write(line + '\n'); } catch (e) {} }
+    let line = String(text).trim();
+    // Stdio MCP is one JSON object per line: a pretty-printed ws/SSE
+    // message would break the provider's line parser, so compact it.
+    if (line.includes('\n')) { try { line = JSON.stringify(JSON.parse(line)); } catch (e) {} }
+    if (line) {
+      // Only a response to a pending request clears it; a notification
+      // must not drop the request an auth retry needs to replay.
+      try {
+        const j = JSON.parse(line);
+        if (j && j.id !== undefined && (j.result !== undefined || j.error !== undefined)) {
+          pending = pending.filter((p) => { try { return JSON.parse(p).id !== j.id; } catch (e) { return true; } });
+        }
+      } catch (e) {}
+      try { stdout.write(line + '\n'); } catch (e) {}
+    }
   };
   let transport = null;
   const connect = () => {
@@ -286,7 +319,7 @@ function runProxy(spec, io = {}) {
     try {
       transport = spec.type === 'ws' ? wsConnect(spec.url, headers, onMessage, onClose)
         : spec.type === 'sse' ? sseConnect(spec.url, headers, onMessage, onClose)
-        : httpConnect(spec.url, headers, onMessage, onClose);
+        : httpConnect(spec.url, headers, onMessage, onClose, session);
     } catch (e) { finish(1, 'proxy 連線設定不合法'); }
   };
   connect();

@@ -127,8 +127,9 @@ test('sync: hand-written outputs are never overwritten, stale marked ones remove
   // a deleted source's marked copy goes; the hand-written one stays
   fs.rmSync(path.join(home, '.claude', 'agents', 'mine.md'));
   const gone = P.syncPortability(home, proj);
-  assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')));
-  assert.ok(gone.removed.some((p) => p.endsWith('mine.toml')));
+  // The hand-written Copilot agent is its own origin: mine.toml is now
+  // that agent converted to Codex, not the stale Claude copy.
+  assert.match(read(path.join(home, '.codex', 'agents', 'mine.toml')), /hand-written agent/);
   assert.strictEqual(read(path.join(home, '.copilot', 'agents', 'mine.agent.md')), 'hand-written agent');
   // project AGENTS.md of another folder is not deleted by a sync elsewhere
   const proj2 = tmp();
@@ -760,7 +761,11 @@ test('mcp: codex gets TOML tables, env_vars/bearer mapping, sse+ws via proxy', (
   const toml = read(path.join(home, '.codex', 'config.toml'));
   assert.match(toml, /model = "gpt-x"/);
   assert.match(toml, /\[mcp_servers\.hand\]\ncommand = "mine"/, 'hand-written kept');
-  assert.match(toml, /\[mcp_servers\.playwright\][\s\S]*env_vars = \["PW_TOKEN"\]/);
+  // TOKEN=${PW_TOKEN} is a rename: Codex env_vars forwards a variable
+  // under its own name only, so forwarding PW_TOKEN would not give the
+  // server TOKEN - degraded and named instead (#29).
+  assert.ok(!/env_vars = \["PW_TOKEN"\]/.test(toml), 'renamed var not forwarded under the wrong name');
+  assert.ok(r.degraded.some((x) => /TOKEN/.test(x) && /env_vars/.test(x)), 'rename loss named: ' + r.degraded);
   assert.match(toml, /\[mcp_servers\.playwright\.env\]\nPLAIN = "x"/);
   assert.match(toml, /bearer_token_env_var = "DOCS_TOKEN"/);
   assert.ok(fs.existsSync(path.join(home, '.codex', 'config.toml.bak')), 'first edit backed up');
@@ -894,8 +899,11 @@ test('phase2: hand-written project outputs kept; vanished sources swept, other f
   P.syncPortability(home, other, { provider: 'codex' });
   assert.ok(fs.existsSync(path.join(proj, '.codex', 'agents', 'pa.toml')), 'another folder sync does not sweep it');
   const gone = P.syncPortability(home, proj, { provider: 'codex' });
-  assert.ok(!fs.existsSync(path.join(proj, '.codex', 'agents', 'pa.toml')), 'swept when its folder syncs');
-  assert.ok(gone.removed.some((f) => f.endsWith('pa.toml')));
+  // The hand-written Copilot agent pa.agent.md is its own origin: once the
+  // Claude agent vanishes, pa.toml is the Copilot agent converted, not a
+  // stale Claude copy (source judged by provenance, 2026-12-20).
+  assert.ok(fs.existsSync(path.join(proj, '.codex', 'agents', 'pa.toml')), 'copilot-origin agent converts to codex');
+  assert.match(read(path.join(proj, '.codex', 'agents', 'pa.toml')), /origin=copilot|我手寫的 agent/);
   // project skill source vanishes
   fs.rmSync(path.join(proj, '.claude', 'skills', 'ps'), { recursive: true });
   P.syncPortability(home, proj, { provider: 'copilot' });

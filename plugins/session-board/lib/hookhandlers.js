@@ -59,8 +59,16 @@ function httpUrlError(raw) {
   try { u = new URL(String(raw || '')); } catch (e) { return 'url 不是合法網址'; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'url 只接受 http/https';
   if (u.username || u.password) return 'url 裡帶帳號密碼，不轉（密鑰不進轉換產物；改用 headers + allowedEnvVars）';
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (METADATA_HOSTS.has(host)) return 'url 指向雲端 metadata 位址，拒絕（SSRF 防護）';
+  let host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  // IPv4-mapped IPv6 in hex form (::ffff:a9fe:a9fe) is 169.254.169.254.
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (mapped) {
+    const hi = parseInt(mapped[1], 16), lo = parseInt(mapped[2], 16);
+    host = [hi >> 8, hi & 255, lo >> 8, lo & 255].join('.');
+  }
+  if (METADATA_HOSTS.has(host) || /^169\.254\./.test(host) || /^fe[89ab][0-9a-f]:/.test(host)) {
+    return 'url 指向雲端 metadata／link-local 位址，拒絕（SSRF 防護）';
+  }
   return '';
 }
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -166,9 +174,13 @@ function judgeArgs(provider, spec) {
     if (model) args.push('-m', model);
     return args;
   }
-  // copilot
+  // copilot: a prompt hook judges without tools; only an agent hook may read
+  if (spec && spec.type === 'agent') {
+    return ['--output-format=json', '--no-ask-user',
+      '--allow-tool=read', '--deny-tool=write,shell,url,memory'];
+  }
   return ['--output-format=json', '--no-ask-user',
-    '--allow-tool=read', '--deny-tool=write,shell,url,memory'];
+    '--deny-tool=read,write,shell,url,memory'];
 }
 // The judge's reply text out of each CLI's JSONL (defensive: plain text is
 // taken as-is, unknown event shapes are ignored, never thrown on).
@@ -281,7 +293,7 @@ function hookOutput(text) {
   const ctx = hso.additionalContext || j.additionalContext;
   if (ctx) out.contexts.push(String(ctx));
   if (j.systemMessage) out.systemMessages.push(String(j.systemMessage));
-  if (j.continue === false && j.stopReason) out.systemMessages.push(String(j.stopReason));
+  if (j.continue === false) { out.blocked = true; out.reason = String(j.stopReason || out.reason || 'hook 以 continue:false 擋下了'); }
   return out;
 }
 

@@ -195,6 +195,12 @@ function skillSources(homeDir) {
       let st; try { st = fs.lstatSync(d); } catch (e) { continue; }   // lstat: a linked folder is not followed
       if (!st.isDirectory()) continue;
       if (fs.existsSync(path.join(d, 'SKILL.md'))) {
+        // A skill converted INTO Claude from another origin is not a
+        // Claude source; syncing it to Codex would bounce it back.
+        try {
+          const mark = JSON.parse(fs.readFileSync(path.join(d, '.session-board-portability.json'), 'utf8'));
+          if (mark && mark.origin && mark.origin !== 'claude') continue;
+        } catch (e) {}
         out.push({ name: n, dir: d, root, plugin: plugin || '', folders,
           invocation: (plugin ? plugin + ':' : '') + folders.concat(n).join(':') });
       } else scan(d, root, plugin, folders.concat(n), depth + 1);
@@ -234,6 +240,24 @@ function skillFingerprint(dir, root, rel = '', out = []) {
   }
   return crypto.createHash('sha1').update(root + '\n' + out.join('\n')).digest('hex');
 }
+// Frontmatter name: rewrite: exactly one name: line afterwards, wherever
+// the original sat (first line included - the old regex missed that and
+// produced two name: lines, review #34). Duplicate name: lines collapse.
+function renameSkillName(text, name) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  if (!m) return '---\nname: ' + name + '\n---\n\n' + text;
+  const out = [];
+  let done = false;
+  for (const line of m[1].split(/\r?\n/)) {
+    if (/^name\s*:/.test(line)) {
+      if (!done) { out.push('name: ' + name); done = true; }
+      continue;
+    }
+    out.push(line);
+  }
+  if (!done) out.unshift('name: ' + name);
+  return '---\n' + out.join('\n') + '\n---' + text.slice(m[0].length);
+}
 function copySkill(src, dst, root, o = {}, rel = '') {
   fs.mkdirSync(dst, { recursive: true });
   for (const n of fs.readdirSync(src)) {
@@ -246,9 +270,7 @@ function copySkill(src, dst, root, o = {}, rel = '') {
       if (!raw.includes(0)) {
         let text = raw.toString('utf8').split('${CLAUDE_PLUGIN_ROOT}').join(root);
         if (!rel && n === 'SKILL.md' && o.rename) {
-          text = /^---\r?\n[\s\S]*?\r?\nname:[^\n]*/.test(text)
-            ? text.replace(/^(---\r?\n[\s\S]*?\r?\n)name:[^\n]*/, '$1name: ' + o.rename)
-            : text.replace(/^---\r?\n/, '---\nname: ' + o.rename + '\n');
+          text = renameSkillName(text, o.rename);
         }
         fs.writeFileSync(d, text);
       } else fs.writeFileSync(d, raw);

@@ -94,7 +94,10 @@ test('judge argv: read-only everywhere, copilot model never pinned', () => {
   assert.ok(H.judgeArgs('codex', { model: 'gpt-x' }).includes('gpt-x'));
   assert.ok(H.judgeArgs('gemini', { model: 'gemini-x' }).join(' ').includes('--approval-mode plan'));
   assert.ok(!H.judgeArgs('copilot', { model: 'claude-x' }).join(' ').includes('claude-x'));
-  assert.ok(H.judgeArgs('copilot', {}).join(' ').includes('--deny-tool=write,shell,url,memory'));
+  assert.ok(H.judgeArgs('copilot', { type: 'prompt' }).join(' ').includes('--deny-tool=read,write,shell,url,memory'),
+    'prompt judge gets no tools at all');
+  assert.ok(H.judgeArgs('copilot', { type: 'agent' }).join(' ').includes('--allow-tool=read'),
+    'agent judge may read');
 });
 
 test('prompt/agent judge: verdict blocks, failure and timeout never block', (t) => {

@@ -113,11 +113,12 @@ test('verify: seeds, asks, records, cleans up; ledger lifts converted rows', asy
   });
   assert.strictEqual(asked.length, A.VERIFY_CHECKS.length);
   for (const c of A.VERIFY_CHECKS) assert.strictEqual(result.checks[c.id].status, 'pass', c.id);
-  // seeds gone, user files byte-identical
+  // seeds gone; user settings content identical (selective seed removal
+  // preserves concurrent edits, so formatting may normalize)
   assert.ok(!fs.existsSync(path.join(home, '.claude', 'skills', 'session-board-verify')));
   assert.ok(!fs.existsSync(path.join(home, '.claude', 'agents', 'session-board-verify.md')));
-  assert.strictEqual(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'), settingsBefore);
-  assert.strictEqual(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'), claudeJsonBefore);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')), JSON.parse(settingsBefore));
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8')), JSON.parse(claudeJsonBefore));
   // recorded in the manifest; converted rows of checked kinds become verified
   const inv = A.inventory(home, proj, { cliVersions: { codex: 'codex 1.0' } });
   assert.strictEqual(row(inv, 'mcp', 'pw').providers.codex.status, 'verified');
@@ -162,9 +163,9 @@ test('ledger phase 3: transcript proxy, snapshot note, translation failure row',
   assert.strictEqual(hook.providers.codex.status, 'proxy');
   assert.ok(hook.providers.codex.reasons.some((s) => /翻譯副本/.test(s) && /寫回 transcript 不支援/.test(s)),
     'proxy reason states the limit: ' + hook.providers.codex.reasons);
-  assert.ok(hook.providers.codex.notes.some((s) => /快照副本/.test(s)), 'snapshot note on the hook row');
+  assert.ok(hook.providers.codex.notes.some((s) => /快照/.test(s)), 'snapshot note on the hook row');
   const plugin = row(inv, 'plugin', 'plugT');
-  assert.ok(plugin.providers.codex.notes.some((s) => /整包快照/.test(s)), 'snapshot state on the plugin row: ' + plugin.providers.codex.notes);
+  assert.ok(plugin.providers.codex.reasons.some((s) => /快照尚未做/.test(s)), 'snapshot not-yet-made stated, not claimed: ' + plugin.providers.codex.reasons);
   const terr = inv.rows.find((r) => r.kind === 'transcript');
   assert.ok(terr, 'translation failure is a row');
   assert.strictEqual(terr.providers.gemini.status, 'degraded');

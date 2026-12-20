@@ -211,6 +211,7 @@ class Channels {
     // death is an error event too (lib/gemini.js isQuotaError), nothing to poll.
     this.geminiBin = opts.geminiBin || (() => Gemini.findGemini());
     this.geminiSync = opts.geminiSync || syncFor('gemini');
+    this.claudeSync = opts.claudeSync || syncFor('claude');
     this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
     // Hand-written hooks.json/AGENTS.md integration results (2026-12-12): the
     // server turns failures into a bell notice; success is said in the
@@ -988,6 +989,13 @@ class Channels {
 
   _deliver(c, text, images, yours) {
     if (isTurnProvider(c.provider)) return this._turnDeliver(c, text, yours);
+    // Native assets whose origin is another provider convert INTO Claude
+    // before a Claude turn (throttled; a running Claude process picks new
+    // skills/agents up on its next start, files are in place either way).
+    if (!c.boardInternal && Date.now() - (c._claudeSyncAt || 0) > 60000) {
+      c._claudeSyncAt = Date.now();
+      try { this.claudeSync(c.cwd); } catch (e) {}
+    }
     // Lazy account switch (2026-12-10): the board's account changed while this process was running under the
     // old one. An idle process is ended now and this message starts it under the new account (the same
     // session resumed - the transcripts are shared between profiles); a busy one finishes its turn under the
@@ -1076,14 +1084,16 @@ class Channels {
   // is exempt (a hook must not block the merge that fixes its own config);
   // the smoke-verification conversation is not, its injection check is
   // exactly this path. Converted-hooks off means proxy off too.
-  _proxyPrompt(c, text) {
+  // Async (#31): a slow UserPromptSubmit hook must not freeze the board's
+  // main thread in spawnSync. Sequential, first block decides.
+  async _proxyPrompt(c, text) {
     if (c.provider !== 'copilot' || this.portabilityHooks() === false) return { contexts: [] };
     if (c.boardInternal && !c.verifyMode) return { contexts: [] };
     try {
-      return BoardHooks.runHooksSync(this.homeDir, 'UserPromptSubmit', {
+      return await BoardHooks.runHooks(this.homeDir, 'UserPromptSubmit', {
         session_id: c.copilotSessionId || c.sessionId, transcript_path: this._boardTranscript(c), cwd: c.cwd,
         hook_event_name: 'UserPromptSubmit', permission_mode: this.effectiveMode(c), prompt: String(text),
-      }, { provider: 'copilot', promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} });
+      }, { provider: 'copilot', sequential: true, promptHooks: this.portabilityPromptHooks() !== false, modelMap: this.portabilityModelMap() || {} });
     } catch (e) { return { contexts: [], errors: [String((e && e.message) || e).slice(0, 160)] }; }
   }
   // PostToolUseFailure (all three) and Codex Notification: fired async from
@@ -1298,7 +1308,7 @@ class Channels {
     // running turn's reply - the conversation read out of order after a reload - and a stop then
     // dropped it without a word. The queue is saved with the conversation; the log gets the message
     // when its turn actually starts (_turnRun), in order.
-    if (c.proc) {
+    if (c.proc || c._proxyPending) {
       const q = c.turnQueue = Array.isArray(c.turnQueue) ? c.turnQueue : [];
       if (q.length >= 20) return { ok: false, error: '排隊等這一輪做完的訊息已經很多了，等它做完再送' };
       q.push({ id: crypto.randomUUID(), text: String(text), at: Date.now(), yours: !!yours });
@@ -1307,9 +1317,30 @@ class Channels {
     }
     const r = this._turnRun(c, bin, String(text), yours);
     this._save();
+    if (r && typeof r.then === 'function') {
+      // The proxied-hook verdict is async now; a block is emitted on the
+      // conversation (and logged) when it lands.
+      r.catch(() => {});
+      return { ok: true, queued: false };
+    }
     return r && r.blocked ? { ok: false, error: r.error, blockedByHook: true } : { ok: true, queued: false };
   }
   _turnRun(c, bin, text, yours) {
+    // Only the Copilot prompt proxy is async (#31); other providers keep
+    // the synchronous turn start their callers expect.
+    if (c.provider === 'copilot' && this.portabilityHooks() !== false && !(c.boardInternal && !c.verifyMode)
+      && BoardHooks.hooksFor(this.homeDir, 'UserPromptSubmit', c.cwd || '',
+        { promptHooks: this.portabilityPromptHooks() !== false }).length) {
+      c._proxyPending = true;
+      return this._proxyPrompt(c, text).then((proxy) => {
+        c._proxyPending = false;
+        if (this.map.get(c.sessionId) !== c) return { blocked: true, error: '對話已關閉' };
+        return this._turnRunBody(c, bin, text, yours, proxy);
+      });
+    }
+    return this._turnRunBody(c, bin, text, yours, { contexts: [] });
+  }
+  _turnRunBody(c, bin, text, yours, proxy) {
     const ad = this._adapter(c);
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
     // Not for the board's own integration conversation (integratePortability): its sync
@@ -1352,7 +1383,6 @@ class Channels {
     // the next prompt, rides in front of what the CLI receives; the log and
     // the page keep the user's own words.
     this._startMonitors(c);
-    const proxy = this._proxyPrompt(c, text);
     const proxySaid = (proxy.systemMessages || []).concat(proxy.errors || []).filter(Boolean);
     if (proxySaid.length) this._emit(c, { type: 'error', text: proxySaid.join('；') });
     if (proxy.blocked) {
@@ -1483,7 +1513,7 @@ class Channels {
       while ((k = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) { try { onEvent(JSON.parse(line)); } catch (x) {} } }
     });
     p.stderr.on('data', (d) => { if (c.proc === p) c.stderr = (c.stderr + d).slice(-2000); });
-    const finish = (errText) => {
+    const finish = async (errText) => {
       if (c.proc !== p) return;
       c.proc = null;
       // A quota error that only reached stderr (no JSONL error event) is still the relay signal -
@@ -1510,7 +1540,7 @@ class Channels {
         const b2 = ad.bin();
         if (!b2) { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); break; }
         this._save();
-        const r = this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'object' && next.yours);
+        const r = await this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'object' && next.yours);
         if (r && r.blocked) {
           const text = typeof next === 'string' ? next : next.text;
           c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat([{ id: (next && next.id) || crypto.randomUUID(), text, at: Date.now(), n: 0, from: 0 }]));

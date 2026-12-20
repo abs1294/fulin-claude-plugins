@@ -7107,7 +7107,7 @@ async function drawSettings() {
     // switch/relay, not discovered after.
     {
       const lh = el('h3', '', '資產轉換清冊'); lh.style.marginTop = '16px'; lh.id = 'setAssets'; box.append(lh);
-      box.append(el('div', 'hint', '你的 skills、agents、commands、hooks、MCP、settings、輸出風格和 CLAUDE.md，逐項登記轉到 Codex／Copilot／Gemini 的狀態：綠＝冒煙驗證通過、藍＝轉了未驗、紫＝看板代行、黃＝降級、紅＝轉不過去（紅的都是物理限制：那家沒有這個事件／設定，或要重新登入，原因寫在列裡）。巢狀的 agents／commands／skills 會攤平加前綴、同名改名並存，對映寫在列裡。點一列看原因。'));
+      box.append(el('div', 'hint', '你的 skills、agents、commands、hooks、MCP、settings、輸出風格和 CLAUDE.md，逐項登記來源和轉換狀態。來源由資產原始出處判定（手寫在哪家、哪家就是來源），轉換產物不回寫來源：例如手寫的 Codex skill 來源是 Codex，會轉去 Claude／Copilot／Gemini，每列都明說來源。狀態：綠＝冒煙驗證通過、藍＝轉了未驗、紫＝看板代行、黃＝降級、紅＝轉不過去（紅的都是物理限制：那家沒有這個事件／設定，或要重新登入，原因寫在列裡）。巢狀的 agents／commands／skills 會攤平加前綴、同名改名並存，對映寫在列裡。點一列看原因。'));
       const lbox = el('div'); box.append(lbox);
       const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
       const DOT = { verified: 'var(--green)', converted: 'var(--accent)', proxy: 'var(--blue)', degraded: 'var(--amber)', blocked: 'var(--red)' };
@@ -7202,6 +7202,16 @@ async function drawSettings() {
             const row = el('div', 'auth-row'), t = el('div', 'ar-t');
             const head = el('div', 'ar-x', r.name + '（' + r.scope + '）');
             t.append(head);
+            if (r.direction) t.append(el('div', 'hint', r.direction));
+            if (r.providers.claude && r.origin !== 'claude') {
+              const st = r.providers.claude;
+              const line = el('div', 'hint');
+              const dot = el('span', '', '● '); dot.style.color = DOT[st.status]; dot.setAttribute('aria-hidden', 'true');
+              line.append(dot, 'Claude ' + STAT[st.status]
+                + (st.reasons.length ? '：' + st.reasons.join('；') : '')
+                + (st.notes.length ? '（' + st.notes.join('；') + '）' : ''));
+              t.append(line);
+            }
             for (const p of ['codex', 'copilot', 'gemini']) {
               const st = r.providers[p];
               const line = el('div', 'hint');
