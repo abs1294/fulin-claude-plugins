@@ -73,7 +73,15 @@ fs.writeFileSync(path.join(CLAUDE, 'session-board', 'channels.json'), JSON.strin
   { sessionId: SID2, cwd: WORK, title: 'tour mate', createdAt: Date.now() - 60000 },
 ]));
 const ts = new Date(Date.now() - 50000).toISOString();
+// a long conversation: more than the newest 120 the board loads at once, so there really are earlier messages
+// for the tour's scrolling to wrongly fetch (asserted in the walk: it must not - that is the reader scrolling up)
+const earlier = [];
+for (let i = 0; i < 70; i++) {
+  earlier.push({ type: 'user', uuid: 'eu' + i, sessionId: SID, timestamp: ts, message: { role: 'user', content: '更早的一則 ' + i } });
+  earlier.push({ type: 'assistant', uuid: 'ea' + i, sessionId: SID, timestamp: ts, message: { id: 'em' + i, role: 'assistant', content: [{ type: 'text', text: '更早的回覆 ' + i + '。' }] } });
+}
 fs.writeFileSync(path.join(CLAUDE, 'projects', 'work', SID + '.jsonl'), [
+  ...earlier,
   { type: 'user', uuid: 'u1', sessionId: SID, timestamp: ts, message: { role: 'user', content: '看一下' } },
   { type: 'assistant', uuid: 'u2', sessionId: SID, timestamp: ts, message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: '好了。\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n\n筆記在 `note.md`，影片在 `clip.mp4`。' }] } },
 ].map((x) => JSON.stringify(x)).join('\n') + '\n');
@@ -106,7 +114,7 @@ const out = {
   Notify: { register: () => ({ ok: true }), unregister: () => ({ ok: true }), isRegistered: () => false, ownChainPresent: () => false },
   shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
 };
-for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 }, { w: 390, h: 844, engine: 'webkit' }]) test('the tour walks all 62 steps on the real board (' + view.w + 'x' + view.h + (view.engine ? ' ' + view.engine : '') + ')', async (t) => {
+for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 }, { w: 390, h: 900 }, { w: 390, h: 844, engine: 'webkit' }]) test('the tour walks all 62 steps on the real board (' + view.w + 'x' + view.h + (view.engine ? ' ' + view.engine : '') + ')', async (t) => {
   let b, server;
   if (!pw) return t.skip('no playwright');
   for (const o of view.engine ? [{}] : [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw[view.engine || 'chromium'].launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
@@ -129,6 +137,28 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 },
       const tr = tip.getBoundingClientRect(), hr = hole.getBoundingClientRect();
       const ix = Math.max(0, Math.min(tr.right, hr.right) - Math.max(tr.left, hr.left));
       const iy = Math.max(0, Math.min(tr.bottom, hr.bottom) - Math.max(tr.top, hr.top));
+      // where the lit place sits (2026-12-18: it kept ending up flush with the bottom, or flush with the top
+      // under the fixed header): its centre as a share of the screen, whether anything scrollable could have
+      // centred it, and whether a sticky bar stands over its top edge
+      const wrap = document.querySelector('.tour'); wrap.style.visibility = 'hidden';
+      const cx = hr.left + hr.width / 2, cy = hr.top + hr.height / 2;
+      const under = document.elementFromPoint(cx, cy);
+      const atTop = document.elementFromPoint(cx, hr.top + 4);
+      wrap.style.visibility = '';
+      // could a scroll actually move it toward the middle? (at the very top/bottom of its page it cannot:
+      // the first heading on a page sits where it sits)
+      let canScroll = false;
+      for (let a = under && under.parentElement; a; a = a.parentElement) {
+        const cs = getComputedStyle(a);
+        if (!/(auto|scroll)/.test(cs.overflowY) || a.scrollHeight <= a.clientHeight + 1) continue;
+        if (cy < innerHeight * 0.44 && a.scrollTop > 1) canScroll = true;
+        if (cy > innerHeight * 0.56 && a.scrollTop < a.scrollHeight - a.clientHeight - 1) canScroll = true;
+        if (canScroll) break;
+      }
+      const stickyOver = !!(atTop && atTop.closest && atTop.closest('.set-jump, .chg-top, .tbar.held, .hp-all') && !atTop.closest('.tour'));
+      const head = document.querySelector('#main .head'), main = document.querySelector('#main');
+      // the floating title bar is transparent until the page scrolls; only then can it stand over the lit place
+      const headOver = !!(head && main && (!head.classList.contains('pt-a') || head.classList.contains('scrolled')) && cx > main.getBoundingClientRect().left && hr.top < head.getBoundingClientRect().bottom - 2 && hr.bottom > head.getBoundingClientRect().bottom);
       return {
         n: document.querySelector('.tour-n').textContent, title: document.querySelector('.tour-t').textContent,
         back: document.querySelector('.tour-acts .btn:not(.primary)').disabled,
@@ -138,11 +168,16 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 },
         absent: document.querySelector('.tour-absent').hidden ? '' : document.querySelector('.tour-absent').textContent,
         cover: hr.width * hr.height ? (ix * iy) / (hr.width * hr.height) : 1,
         holeShare: (hr.width * hr.height) / (innerWidth * innerHeight),
+        holeTop: hr.top, holeBottom: hr.bottom, holeH: hr.height, centre: cy / innerHeight, vh: innerHeight,
+        tipTop: tr.top, tipBottom: tr.bottom,
+        canScroll, stickyOver, headOver,
         coopMsgs: [...document.querySelectorAll('#main h2')].some((h) => h.textContent.includes('它們之間的訊息')),
+        focusIn: tip.contains(document.activeElement),
+        dotCur: document.querySelectorAll('.tour-dot[aria-current="step"]').length,
       };
     });
     const PANEL = { 20: 'note.md', 21: 'clip.mp4', 22: 'clip.mp4', 23: '改了什麼', 24: '改了什麼', 25: '外掛分析', 26: 'Claude 怎麼做事' };
-    const covered = [], wrongPanel = [], snapsBack = [], startsDown = [], endless = []; let scrolled = 0;
+    const covered = [], wrongPanel = [], snapsBack = [], startsDown = [], endless = [], atEdge = []; let scrolled = 0;
     for (let step = 1; step <= 62; step++) {
       await p.waitForTimeout(650);
       if (PANEL[step]) await p.waitForFunction((want) => !document.querySelector('#peek').hidden && document.querySelector('#peekName').textContent.includes(want), PANEL[step], { timeout: 6000 }).catch(() => {});
@@ -150,9 +185,15 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 },
       const c = await card();
       assert.ok(!c.gone, 'tour still open at step ' + step);
       assert.ok(c.holeShown, 'something lit at step ' + step + ' (' + c.title + ')');
+      assert.ok(c.focusIn, 'the keyboard stays in the card at step ' + step + ' (' + c.title + ')');
+      assert.strictEqual(c.dotCur, 1, 'one dot says it is the current step at step ' + step);
       if (step === 1) assert.strictEqual(c.back, true, 'first step: 上一步 disabled');
       if (step === 62) assert.strictEqual(c.next, true, 'last step: 下一步 disabled');
-      if (c.cover > 0.1) covered.push(step + ' ' + c.title + ' ' + Math.round(c.cover * 100) + '%');
+      if (c.cover > 0.1) covered.push(step + ' ' + c.title + ' ' + Math.round(c.cover * 100) + '% hole ' + Math.round(c.holeTop) + '-' + Math.round(c.holeBottom) + ' tip ' + Math.round(c.tipTop) + '-' + Math.round(c.tipBottom) + '/' + c.vh);
+      // a lit place that could have been scrolled to the middle is not flush with an edge, and no fixed or
+      // sticky header stands over it (a taller-than-screen place is lit in its top part, so it may run long)
+      if (c.canScroll && c.holeH < c.vh * 0.55 && (c.centre < 0.2 || c.centre > 0.8 || c.holeTop < 12 || c.holeBottom > c.vh - 12 || c.stickyOver || c.headOver))
+        atEdge.push(step + ' ' + c.title + ' centre ' + Math.round(c.centre * 100) + '% top ' + Math.round(c.holeTop) + ' bottom ' + Math.round(c.holeBottom) + '/' + c.vh + (c.stickyOver ? ' sticky-over' : '') + (c.headOver ? ' head-over' : ''));
       if (PANEL[step] && !c.peek.includes(PANEL[step])) wrongPanel.push(step + ' want ' + PANEL[step] + ' got ' + (c.peek || '(no panel)') + ' absent=' + c.absent);
       if ([52, 56, 60, 61].includes(step)) assert.ok(c.holeShare < 0.4, 'step ' + step + ' lights a place, not the screen: ' + Math.round(c.holeShare * 100) + '%');
       if (step === 44) assert.ok(c.coopMsgs, 'step 44 really entered the collaboration');
@@ -161,14 +202,28 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 },
       const down = await p.evaluate(async () => {
         const tip = document.querySelector('.tour-tip'), from = tip.scrollTop, max = tip.scrollHeight - tip.clientHeight; if (max <= 1) return { from, max: 0 };
         let told = 0; const on = () => told++; tip.addEventListener('scroll', on);
-        tip.scrollTop = max; await new Promise((r) => setTimeout(r, 1100)); tip.removeEventListener('scroll', on); return { from, max, at: tip.scrollTop, told };
+        tip.scrollTop = max; await new Promise((r) => setTimeout(r, 1100)); tip.removeEventListener('scroll', on); return { from, max, at: tip.scrollTop, atEnd: tip.scrollTop >= tip.scrollHeight - tip.clientHeight - 2, told };
       });
       if (down.from > 1) startsDown.push(step + ' at ' + Math.round(down.from));
       if (down.told > 3) endless.push(step + ' ' + down.told);   // (WebKit, an iPhone's: placed by its own scroll it went round, about 100 in 3 s)
-      if (down.max) { scrolled++; if (down.at < down.max - 2) snapsBack.push(step + ' ' + c.title + ' ' + Math.round(down.at) + '/' + down.max); }
+      if (down.max) { scrolled++; if (!down.atEnd) snapsBack.push(step + ' ' + c.title + ' ' + Math.round(down.at) + '/' + down.max); }
+      if (step === 8) {
+        // the tour scrolling the lit message to the middle is not the reader asking for earlier messages: with
+        // earlier ones really there to fetch (histMore), the conversation scrolled to its very top under the
+        // open tour - past the just-opened grace, settle re-centring it meanwhile - loads none of them
+        const probe = await p.evaluate(async () => {
+          while (Date.now() <= histReadyAt) await new Promise((r) => setTimeout(r, 100));
+          const sc = document.querySelector('#scroll'); sc.scrollTop = 0;
+          await new Promise((r) => setTimeout(r, 1600));
+          return { older: histOlder.length, more: histMore };
+        });
+        assert.strictEqual(probe.more, true, 'earlier messages really are there to fetch, or the next line checked nothing');
+        assert.strictEqual(probe.older, 0, 'the tour does not load earlier messages');
+      }
       if (step < 62) await p.click('.tour-acts .btn.primary');
     }
     assert.deepStrictEqual(covered, [], 'the card does not cover what it lights');
+    assert.deepStrictEqual(atEdge, [], 'what it lights sits about the middle, not flush with an edge or under a header');
     assert.deepStrictEqual(wrongPanel, [], 'each panel step lights its own panel');
     assert.deepStrictEqual(snapsBack, [], 'the words in the card scroll to their end and stay there');
     assert.deepStrictEqual(startsDown, [], 'each step starts at the top of its card');
@@ -196,6 +251,116 @@ for (const view of [{ w: 1300, h: 900 }, { w: 390, h: 844 }, { w: 390, h: 900 },
     const hint = await p.evaluate(() => { const bs = [...document.querySelectorAll('.tour-hint-acts .btn')]; return { labels: bs.map((x) => x.textContent), sameRow: Math.abs(bs[0].getBoundingClientRect().top - bs[1].getBoundingClientRect().top) <= 2 }; });
     assert.deepStrictEqual(hint.labels.slice(0, 2), ['看章節目錄', '重新打開導覽']);
     assert.strictEqual(hint.sameRow, true, 'both buttons on one row');
+    // and with no tour open, scrolling that same conversation to its top does load the earlier messages -
+    // the step-8 line above is the tour holding it back, not a conversation with nothing earlier to load
+    await p.evaluate((sid) => { openChat(sid, null, { peek: true }); }, SID);
+    await p.waitForFunction(() => histMore === true && !!document.querySelector('#scroll'), null, { timeout: 8000 });
+    await p.evaluate(async () => {
+      while (Date.now() <= histReadyAt) await new Promise((r) => setTimeout(r, 100));
+      document.querySelector('#scroll').scrollTop = 0;
+    });
+    await p.waitForFunction(() => histOlder.length > 0, null, { timeout: 8000 });
+    // opening it as the reader marked it seen; put the unread back for the next viewport's walk
+    channels.get(SID).lastSeenAt = 0; channels._save();
+    assert.deepStrictEqual(errs, [], 'no page errors');
+  } finally { if (b) await b.close().catch(() => {}); if (server) await new Promise((r) => server.close(r)); }
+});
+
+// The places the walk's own viewports do not reach (review 2026-12-19): a short, narrow window where the card
+// fits neither above, below nor beside the lit place whole (800x600 covered 96% of it); the lit place moving
+// after the first tries (its page still loading, a redraw, the window resized or the phone turned - the light
+// and card ended up off the screen, hole at y=4066 in a 900px window); the card gliding over the lit place on
+// its way to the next step (89% covered mid-move); and the last step, where 下一步 is disabled and focus fell
+// out of the card altogether.
+test('the tour in a short window, moved under, turned, and at its last step', async (t) => {
+  let b, server;
+  if (!pw) return t.skip('no playwright');
+  for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
+  if (!b) return t.skip('no Chromium / Chrome / Edge here');
+  try {
+    const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels.json'), { spawn: out.spawn, transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir) });
+    const port = await new Promise((r) => { const x = require('net').createServer(); x.listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => r(p)); }); });
+    server = createServer(TOKEN, port, { channels, inbox, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
+    await new Promise((r) => server.listen(port, '127.0.0.1', r));
+    const ctx = await b.newContext({ viewport: { width: 800, height: 600 }, serviceWorkers: 'block' });
+    const p = await ctx.newPage(); const errs = []; p.on('pageerror', (e) => errs.push(String(e)));
+    const measure = () => p.evaluate(() => {
+      const tip = document.querySelector('.tour-tip'), hole = document.querySelector('.tour-hole');
+      const tr = tip.getBoundingClientRect(), hr = hole.getBoundingClientRect();
+      const ix = Math.max(0, Math.min(tr.right, hr.right) - Math.max(tr.left, hr.left));
+      const iy = Math.max(0, Math.min(tr.bottom, hr.bottom) - Math.max(tr.top, hr.top));
+      return { title: document.querySelector('.tour-t').textContent,
+        cover: hr.width * hr.height ? ix * iy / (hr.width * hr.height) : 1,
+        holeTop: hr.top, holeBottom: hr.bottom, centre: (hr.top + hr.height / 2) / innerHeight,
+        tipTop: tr.top, tipBottom: tr.bottom, vh: innerHeight,
+        focus: document.activeElement ? document.activeElement.textContent : '',
+        focusIn: tip.contains(document.activeElement) };
+    });
+    const fits = (m, what) => {
+      assert.ok(m.cover <= 0.1, what + ': the card does not cover what it lights (' + m.title + ', ' + Math.round(m.cover * 100) + '%)');
+      assert.ok(m.holeTop >= -2 && m.holeBottom <= m.vh + 2, what + ': the lit place is on the screen (' + m.title + ', hole ' + Math.round(m.holeTop) + '-' + Math.round(m.holeBottom) + '/' + m.vh + ')');
+      assert.ok(m.tipTop >= -2 && m.tipBottom <= m.vh + 2, what + ': the card and its buttons are on the screen (' + m.title + ', card ' + Math.round(m.tipTop) + '-' + Math.round(m.tipBottom) + '/' + m.vh + ')');
+      assert.ok(m.focusIn, what + ': the keyboard stays in the card (' + m.title + ')');
+    };
+    await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN + '#tour', { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('.tour-cat-row', { timeout: 20000 });
+    await p.click('.tour-cat-l1 .btn.primary');
+    await p.waitForSelector('.tour-tip');
+    for (let step = 1; step <= 7; step++) {
+      await p.waitForTimeout(900);
+      fits(await measure(), '800x600 layer 1 step ' + step);
+      if (step === 4) {
+        // the move to the next step, frame by frame: neither card nor light glides over the lit place
+        const worst = await p.evaluate(async () => {
+          let worst = 0; const t0 = performance.now();
+          document.querySelector('.tour-acts .btn.primary').click();
+          await new Promise((done) => { const tick = () => {
+            const tip = document.querySelector('.tour-tip'), hole = document.querySelector('.tour-hole');
+            if (tip && hole && !hole.hidden) {
+              const tr = tip.getBoundingClientRect(), hr = hole.getBoundingClientRect();
+              const ix = Math.max(0, Math.min(tr.right, hr.right) - Math.max(tr.left, hr.left));
+              const iy = Math.max(0, Math.min(tr.bottom, hr.bottom) - Math.max(tr.top, hr.top));
+              if (hr.width * hr.height) worst = Math.max(worst, ix * iy / (hr.width * hr.height));
+            }
+            if (performance.now() - t0 < 700) requestAnimationFrame(tick); else done();
+          }; requestAnimationFrame(tick); });
+          return worst;
+        });
+        assert.ok(worst <= 0.1, 'the move to step 5 does not glide over the lit place (worst ' + Math.round(worst * 100) + '%)');
+      } else if (step < 7) await p.click('.tour-acts .btn.primary');
+    }
+    await p.keyboard.press('Escape'); await p.waitForSelector('.tour-hint');
+    assert.strictEqual(await p.evaluate(() => [$('app'), $('peek')].some((x) => x && x.inert) || !!document.querySelector('.tabbar[inert]')), false, 'the board behind is let go when the tour ends');
+    await p.click('.tour-hint-acts .btn.primary'); await p.waitForSelector('.tour-cat-row');
+    // deep in the settings (voice chapter, step 2), then the page is scrolled away under the tour long after
+    // the step started - a late load or a redraw doing the same must not strand the light off the screen
+    await p.evaluate(() => document.querySelectorAll('.tour-cat-row')[10].click());
+    await p.waitForSelector('.tour-tip');
+    await p.evaluate(() => document.querySelectorAll('.tour-dot')[1].click());
+    await p.waitForTimeout(1800);
+    fits(await measure(), 'voice step 2');
+    await p.evaluate(() => { const sc = document.querySelector('#main .scroll'); if (sc) sc.scrollTop = 0; });
+    await p.waitForTimeout(2600);
+    const back = await measure();
+    fits(back, 'scrolled away under the tour, then centred again');
+    assert.ok(back.centre > 0.15 && back.centre < 0.85, 'centred again, not flush with an edge (centre ' + Math.round(back.centre * 100) + '%)');
+    // turned: phone portrait, then landscape - the card still fits and covers nothing
+    await p.setViewportSize({ width: 390, height: 844 }); await p.waitForTimeout(1600);
+    fits(await measure(), 'resized to a phone');
+    await p.setViewportSize({ width: 844, height: 390 }); await p.waitForTimeout(1600);
+    fits(await measure(), 'turned landscape');
+    await p.setViewportSize({ width: 1300, height: 900 }); await p.waitForTimeout(1200);
+    await p.keyboard.press('Escape'); await p.waitForSelector('.tour-cat-row');
+    // the last step of the last chapter: 下一步 disabled, focus on 上一步, the step read out
+    await p.evaluate(() => document.querySelectorAll('.tour-cat-row')[11].click());
+    await p.waitForSelector('.tour-tip');
+    const dots = await p.evaluate(() => document.querySelectorAll('.tour-dot').length);
+    await p.evaluate((i) => document.querySelectorAll('.tour-dot')[i].click(), dots - 1);
+    await p.waitForTimeout(1500);
+    const last = await measure();
+    fits(last, 'the last step');
+    assert.strictEqual(last.focus, '上一步', 'focus lands on 上一步 when 下一步 is disabled');
+    assert.strictEqual(await p.evaluate(() => document.querySelector('.tour-t').getAttribute('aria-live')), 'polite', 'the step title is read out');
     assert.deepStrictEqual(errs, [], 'no page errors');
   } finally { if (b) await b.close().catch(() => {}); if (server) await new Promise((r) => server.close(r)); }
 });
