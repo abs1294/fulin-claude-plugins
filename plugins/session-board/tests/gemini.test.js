@@ -473,6 +473,19 @@ test('home as the project, and settings.json shapes/permissions kept (review 202
   assert.match(fs.readFileSync(path.join(home, '.gemini', 'GEMINI.md'), 'utf8'), /個人規則/, 'personal mirror still written');
   assert.ok(!fs.existsSync(path.join(home, 'GEMINI.md')), 'the personal file is not mirrored again into the home folder itself');
   assert.ok(!fs.existsSync(path.join(home, 'AGENTS.md')), 'nor an AGENTS.md there');
+  // the home folder reached through a symlink is still the home folder
+  // (realpath), and on a Mac its spelling's case does not matter either
+  const link = path.join(tmp(), 'home-link');
+  try { fs.symlinkSync(home, link, 'junction'); } catch (e) {}
+  if (fs.existsSync(link)) {
+    assert.ok(Portability.sameFolder(link, home), 'a link to home is home');
+    Portability.syncPortability(home, link, { provider: 'gemini' });
+    assert.ok(!fs.existsSync(path.join(home, 'GEMINI.md')), 'no second mirror via the symlink spelling');
+  }
+  assert.ok(Portability.sameFolder('/Users/Foo', '/users/foo', 'darwin'), 'macOS: case does not split the home folder');
+  assert.ok(Portability.sameFolder('C:\\Users\\Foo', 'c:\\users\\foo', 'win32'), 'Windows: same');
+  assert.ok(!Portability.sameFolder('/home/Foo', '/home/foo', 'linux'), 'Linux: case still matters');
+  assert.ok(!Portability.sameFolder(home, path.join(home, 'sub')), 'a folder inside home is not home');
   const after = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
   assert.deepStrictEqual(after['__proto__'], { mine: 1 }, 'a __proto__ key survives the rewrite as a key');
   assert.strictEqual(after.apiKey, 'secret');

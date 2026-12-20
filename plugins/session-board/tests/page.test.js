@@ -586,6 +586,9 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
     ['codex', 'plan', /只讀/], ['codex', 'default', /改檔、跑指令不先問你；連網和資料夾外會被擋下/], ['codex', 'bypassPermissions', /全部不問，但仍只限這個資料夾；連網和資料夾外照樣被擋/],
     ['copilot', 'plan', /只讀/], ['copilot', 'default', /改檔不先問你；不能跑指令或連網/], ['copilot', 'bypassPermissions', /跑指令/],
     ['gemini', 'plan', /只讀/], ['gemini', 'default', /改檔不先問你；不能跑指令或連網/], ['gemini', 'bypassPermissions', /整台放行，改檔、跑指令、連網都不逐項問你/],
+    // dontAsk and a mode the board does not know run read-only on Gemini
+    // (lib/gemini.js approvalFor): the title line says 只讀, not 一般模式
+    ['gemini', 'dontAsk', /只讀，不改檔、不跑指令/], ['gemini', 'someFutureMode', /只讀，不改檔、不跑指令/],
   ]) {
     const [line, title] = g.provModeText(prov, mode);
     assert.match(line, want, prov + ' ' + mode + ': ' + line);
@@ -600,8 +603,11 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.ok(page.includes("s.modeInherited ? '（依這台電腦的 Claude Code 設定）'"), 'the inherited-mode note is shown by modeInherited');
   assert.ok(!page.includes("s.mode ? '' : '（依這台電腦"), 'not by an s.mode that is never empty');
   assert.ok(page.includes("provModeText(s.provider, s.mode || 'default')"), 'provModeText reads s.mode');
-  assert.ok(page.includes('Codex「全部不問」也仍只限這個資料夾'), 'settings says the same as the title line');
-  assert.ok(page.includes('Gemini「全部不問」是整台放行'), 'settings says Gemini bypass is whole-machine (yolo), not folder-only');
+  // settings: 全部不問 is whole-machine for all three (Codex danger-full-access
+  // and Copilot --allow-all since the full-access change, Gemini yolo) - the
+  // old folder-only Codex wording must not come back
+  assert.ok(page.includes('Codex、Copilot、Gemini「全部不問」都是整台放行'), 'settings says bypass is whole-machine for all three');
+  assert.ok(!page.includes('Codex「全部不問」也仍只限這個資料夾'), 'settings no longer shrinks Codex bypass to the folder');
   assert.ok(!page.includes('Gemini 全部不問：在這個資料夾裡'), 'the title line does not shrink yolo to the folder');
   assert.ok(!/Gemini[^']*免費版也可以/.test(page), 'Gemini is never sold as free (2026-12-18)');
   // the install hint joined to what follows does not double its full stop

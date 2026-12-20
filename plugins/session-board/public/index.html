@@ -6756,7 +6756,7 @@ async function drawSettings() {
         ['登入', '加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好；用的是 Claude Code 自己的登入，看板不經手密碼和憑證。'],
         ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份；兩個檔案同時不見會從其他帳號補回，不會跟著刪。備份只留最近 10 份、30 天內的。'],
         ['換家時帶過去的設定', '你的 agents、commands、hooks 和 CLAUDE.md 會轉成對方看得懂的格式放好（個人層級的位置，你在終端機自己開 Codex／Copilot／Gemini 也會用到同一份）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你個人層級的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
-        ['Codex、Copilot、Gemini 的權限', '它們沒有逐項核可卡，所以先說清楚：規劃模式只讀不寫；一般模式下，Copilot 和 Gemini 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Codex「全部不問」也仍只限這個資料夾，連網和資料夾外照樣被擋，做不到全碟放行。Gemini「全部不問」是整台放行：改檔、跑指令、連網、碰資料夾外都不逐項問。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
+        ['Codex、Copilot、Gemini 的權限', '它們沒有逐項核可卡，所以先說清楚：規劃模式只讀不寫；一般模式下，Copilot 和 Gemini 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；Codex、Copilot、Gemini「全部不問」都是整台放行：改檔、跑指令、連網、碰資料夾外都不逐項問。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
       ]) { const li = el('li'); li.append(el('b', '', t), '：' + d); ul.append(li); }
       more.append(ul); pane.append(more);
     }
@@ -12010,9 +12010,11 @@ function provModeText(provider, mode) {
     return ['Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下', 'Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下，不會跳卡片問你。' + tail];
   }
   if (provider === 'gemini') {
-    if (mode === 'plan' || mode === 'dontAsk') return ['Gemini ' + (mode === 'plan' ? '規劃' : '不問') + '模式：只讀，不改檔、不跑指令', 'Gemini 在這個模式只能讀檔案：不改檔案、不跑指令、不連網。額度未知。' + tail];
     if (mode === 'bypassPermissions') return ['Gemini 全部不問：整台放行，改檔、跑指令、連網都不逐項問你', 'Gemini 全部不問模式是整台放行：改檔、跑指令、連網、碰這個資料夾外都不逐項問你。額度未知。' + tail];
-    return ['Gemini 一般模式：改檔不先問你；不能跑指令或連網', 'Gemini 一般模式改檔不先問你；不能跑指令（跑測試、git 都不行）或連網；要放寬，把核可模式改成「全部不問」。額度未知。' + tail];
+    if (mode === 'default' || mode === 'acceptEdits' || mode === 'auto') return ['Gemini 一般模式：改檔不先問你；不能跑指令或連網', 'Gemini 一般模式改檔不先問你；不能跑指令（跑測試、git 都不行）或連網；要放寬，把核可模式改成「全部不問」。額度未知。' + tail];
+    // plan, dontAsk and any mode the board does not know run read-only
+    // (lib/gemini.js approvalFor): the line says 只讀, never 一般模式
+    return ['Gemini ' + (mode === 'plan' ? '規劃' : mode === 'dontAsk' ? '不問' : '只讀') + '模式：只讀，不改檔、不跑指令', 'Gemini 在這個模式只能讀檔案：不改檔案、不跑指令、不連網。額度未知。' + tail];
   }
   if (mode === 'plan') return ['Copilot 規劃模式：只讀，不改檔、不跑指令', 'Copilot 規劃模式只能讀檔案：不改檔案、不跑指令、不連網。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
   if (mode === 'bypassPermissions') return ['Copilot 全部不問：可讀寫檔案、跑指令，不逐項問你', 'Copilot 全部不問模式可以讀寫檔案、跑指令；沒有給它整台電腦的權限。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];

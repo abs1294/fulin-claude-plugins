@@ -734,3 +734,20 @@ test('an integration conversation left behind by a crash is dropped at the next 
     assert.deepStrictEqual(b.list().map((c) => c.sessionId), [keep.sessionId], 'not brought back as an ordinary writable conversation');
   } finally { clearInterval(b.timer); }
 });
+
+test('sync: a generated AGENTS.md left in the home folder is removed, hand-written kept', () => {
+  const { home } = fixture();
+  // a CLAUDE.md in the home folder itself mirrors there, as in any project
+  mk(path.join(home, 'CLAUDE.md'), '# 家目錄專案規則\n');
+  P.syncPortability(home, home, { provider: 'codex' });
+  assert.ok(fs.existsSync(path.join(home, 'AGENTS.md')), 'home CLAUDE.md mirrored to ~/AGENTS.md');
+  // the source goes: the generated mirror is stale instructions, removed
+  fs.rmSync(path.join(home, 'CLAUDE.md'));
+  const r = P.syncPortability(home, home, { provider: 'codex' });
+  assert.ok(!fs.existsSync(path.join(home, 'AGENTS.md')), 'stale generated ~/AGENTS.md removed');
+  assert.ok(r.removed.includes(path.join(home, 'AGENTS.md')), 'and said in the report');
+  // a hand-written one in its place is never the sync's to delete
+  mk(path.join(home, 'AGENTS.md'), '我自己寫的，不要動');
+  P.syncPortability(home, home, { provider: 'codex' });
+  assert.strictEqual(read(path.join(home, 'AGENTS.md')), '我自己寫的，不要動');
+});

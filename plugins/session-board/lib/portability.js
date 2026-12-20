@@ -551,6 +551,19 @@ const MERGEABLE = new Set(['hooks.json', 'AGENTS.md', 'copilot-instructions.md',
 // would overwrite, sweep or remove a marked file asks this, not status === 'merged': a failed
 // retry used to flip the record and the next sync overwrote the user's hooks (review 2026-12-12).
 const holdsHand = (rec) => !!(rec && (rec.status === 'merged' || rec.mergedFp));
+// Is this folder that folder? Through symlinks (realpath both sides: a
+// conversation opened via a link to the home folder, or /private/... on a
+// Mac, is still the home folder) and, on the case-insensitive filesystems
+// (Windows, and macOS by default), whatever case the path was spelled in -
+// /Users/Foo and /users/foo are one folder there, and treating them as two
+// mirrored the personal CLAUDE.md into the home folder a second time
+// (review 2026-12-20). A path that does not exist yet falls back to its
+// resolved spelling.
+function sameFolder(a, b, platform = process.platform) {
+  const real = (x) => { try { return fs.realpathSync.native(x); } catch (e) { return path.resolve(x); } };
+  const x = real(a), y = real(b);
+  return platform === 'win32' || platform === 'darwin' ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
 const mergeKind = (dest) => path.basename(dest) === 'hooks.json' ? 'hooks' : 'agents';
 const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
 // The board's state lives under ~/.claude/session-board/, with everything
@@ -1053,10 +1066,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // CLAUDE.md in the home folder itself is a different file and still
       // mirrors, as in any project; a stale mirror an older sync left at
       // home is removed below by the same recorded-and-marked rule.
-      const atHome = (() => {
-        const a = path.resolve(cwd), b = path.resolve(homeDir);
-        return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
-      })();
+      const atHome = sameFolder(cwd, homeDir);
       let projectSource = false;
       for (const cand of atHome ? [path.join(cwd, 'CLAUDE.md')] : [path.join(cwd, 'CLAUDE.md'), path.join(cwd, '.claude', 'CLAUDE.md')]) {
         try {
@@ -1236,7 +1246,7 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
 }
 
 module.exports = {
-  syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths,
+  syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths, sameFolder,
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK,
 };
