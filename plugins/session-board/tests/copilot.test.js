@@ -16,21 +16,21 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-copilot-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('tool whitelist: plan read-only, default read+write without shell, only bypass gets shell (2026-12-11)', () => {
-  assert.deepStrictEqual(Copilot.toolsFor('plan'), ['--allow-tool=read', '--deny-tool=write,shell,url,memory']);
-  for (const m of ['default', 'acceptEdits', 'auto', '']) {
+test('tool whitelist: plan read-only, default read+write without shell, bypass allow-all (2026-12-18)', () => {
+  for (const m of ['plan', 'dontAsk', '', 'weird']) assert.deepStrictEqual(Copilot.toolsFor(m), ['--allow-tool=read', '--deny-tool=write,shell,url,memory'], m + ': read-only, never widened by default');
+  for (const m of ['default', 'acceptEdits', 'auto']) {
     assert.deepStrictEqual(Copilot.toolsFor(m), ['--allow-tool=read,write', '--deny-tool=shell,url,memory'], m + ': no shell without bypass');
   }
-  assert.deepStrictEqual(Copilot.toolsFor('bypassPermissions'), ['--allow-tool=read,write,shell']);
-  for (const m of ['plan', 'default', 'bypassPermissions']) {
+  assert.deepStrictEqual(Copilot.toolsFor('bypassPermissions'), ['--allow-all'], '全部不問 = tools+paths+urls, same as Claude bypass');
+  for (const m of ['plan', 'default']) {
     const args = Copilot.argsFor({ mode: m, sessionId: 's-1' });
-    assert.ok(!args.some((a) => /allow-all|yolo/.test(a)), 'never blanket permissions');
+    assert.ok(!args.some((a) => /allow-all|yolo/.test(a)), 'no blanket permissions without bypass');
     assert.ok(!args.some((a) => a.startsWith('--model')), 'no model chosen: the free plan auto-selects');
   }
 });
 
 test('args: json output, no-ask-user, resume by id, prompt on stdin', () => {
-  assert.deepStrictEqual(Copilot.argsFor({}),
+  assert.deepStrictEqual(Copilot.argsFor({ mode: 'default' }),
     ['--output-format=json', '--no-ask-user', '--allow-tool=read,write', '--deny-tool=shell,url,memory']);
   assert.deepStrictEqual(Copilot.argsFor({ sessionId: 'abc-123', mode: 'plan' }).slice(-1), ['--resume=abc-123']);
   assert.ok(!Copilot.argsFor({ sessionId: '--yolo' }).some((a) => a.includes('yolo')), 'a session id is never an option');
@@ -58,16 +58,63 @@ test('normalize: session, message, tool start+complete joined, result, unknown k
   assert.strictEqual(Copilot.normalize({ type: 'subagent.started', data: { name: 'explore' } }, pending)[0].tool, 'subagent.started');
   assert.deepStrictEqual(Copilot.normalize({ type: 'user.message', data: { content: 'x' } }, pending), []);
   assert.deepStrictEqual(Copilot.normalize(null, pending), []);
+  assert.strictEqual(Copilot.normalize({ type: 'session.warning', data: { message: 'something degraded' } }, pending)[0].type, 'notice', 'a warning event is a notice, not a red error or a tool line');
+  const qw = Copilot.normalize({ type: 'session.warning', data: { message: 'You have exhausted your AI Credits for this month' } }, pending)[0];
+  assert.deepStrictEqual([qw.type, qw.quotaExhausted], ['error', true], 'a warning naming the quota used up stays the relay signal, not a yellow card');
+  // approaching is not used up (review 2026-12-20): an 80% / approaching warning
+  // stays a yellow notice and must not fire the relay as quotaExhausted
+  for (const t of ['You have used 80% of your AI Credits', 'Approaching your monthly AI Credits limit', 'Warning: approaching your usage limit (80% used)', '80% of your premium requests used']) {
+    const w = Copilot.normalize({ type: 'session.warning', data: { message: t } }, pending)[0];
+    assert.deepStrictEqual([w.type, w.quotaExhausted], ['notice', undefined], 'approaching, not exhausted: ' + t);
+  }
 });
 
 test('quota errors are told from ordinary failures', () => {
-  for (const t of ['You have exhausted your AI Credits for this month', 'quota exceeded', 'insufficient credits', 'monthly limit reached', '額度用完了']) {
+  for (const t of ['AI Credits exhausted (resets in 12 hours)', 'Monthly limit reached, resets in 3 days', 'AI Credits exhausted: 0% remaining',
+    "AI Credits exhausted, you can't use premium models until they reset.", "Quota exceeded: you won't be able to use premium models until next month.",
+    'You have exhausted your AI Credits for this month', 'quota exceeded', 'insufficient credits', 'monthly limit reached', '額度用完了', 'You have used up your AI Credits', 'AI Credits exhausted', 'no AI Credits remaining', '100% of your AI Credits used', 'premium requests limit reached', 'You hit your usage limit', 'You reached your monthly limit', '100% of your quota used',
+    // passive and reworded used-up (review 2026-12-20, third round)
+    'Your AI Credits have been exhausted', 'Your monthly AI Credits are used up', 'Your usage limit has been reached', 'You have used all of your AI Credits',
+    "You've used 100% of your AI Credits", 'You have 0 AI Credits remaining', 'You have no premium requests remaining', 'Your credits are exhausted. They will reset on Jan 1', 'Your AI Credits have been exhausted and will be reset on Jan 1', 'AI Credits exhausted until Jan 1', 'Your monthly limit has been reached and resets after Jan 1', 'Credits remaining: 0 (resets Jan 1)']) {
     assert.strictEqual(Copilot.isQuotaError(t), true, t);
     assert.strictEqual(Copilot.normalize({ type: 'session.error', data: { message: t } })[0].quotaExhausted, true, t);
   }
-  for (const t of ['context length exceeded', 'tool bash failed with exit code 1', 'network timeout', 'Rate limit reached, retry in 30s', '429 too many requests', '']) {
+  // only actually used up counts: approaching / 80% / remaining figures are not
+  // exhaustion, on a warning or an error alike (review 2026-12-20)
+  for (const t of ['context length exceeded', 'tool bash failed with exit code 1', 'network timeout', 'Rate limit reached, retry in 30s', '429 too many requests', '',
+    'You have used 80% of your AI Credits', 'Approaching your monthly limit', 'Approaching your AI Credits limit: 80% used',
+    'AI Credits remaining: 120', '接近額度上限，已用 80%', '額度快用完了',
+    // a bare limit / 100% with no quota noun is not exhaustion (red-team 2026-12-20):
+    // the context window filling up, or hitting some other limit, must not cry relay
+    '100% of context window used', '100% of the context window is used', 'You hit your limit', 'You have hit your limit for this tool',
+    // looking ahead is a warning, not used up (review 2026-12-20, third round)
+    'Running out of quota soon', 'You will be out of credits soon', 'You are about to run out of AI Credits', 'You have used 99.5% of your AI Credits',
+    // a count that merely ends in 0, a rate limit, a negation, or an ordinary failure that happens to name
+    // credits / quota is not used up either (review 2026-12-20, third round)
+    'You have 10 premium requests remaining', 'Used 50 of 300 premium requests', 'Rate limit exceeded for premium requests, retry in 60s',
+    'Rate limit hit on premium requests endpoint', 'Your quota is not exhausted', 'Monthly limit not reached yet', 'Your premium requests did not run out',
+    'No AI Credits were used for this request', 'Error: maximum retries reached while checking quota', 'Timeout reached when fetching quota',
+    'Insufficient permissions to read credits', 'Reached end of file while reading credits.json',
+    // a decimal left is not 0; a condition or an explanation is not a report; a bare quota is a disk's or another
+    // API's; a rate limit anywhere makes it a throttle
+    'AI Credits remaining: 0.5', 'Credits remaining: 0.25 of 300', 'Once your premium requests have been used up, you\'ll fall back to the base model',
+    'If your AI Credits are exhausted, additional usage is billed', 'When your monthly limit has been reached, Copilot switches to the included model',
+    'Check whether your quota has been exceeded', 'Secondary rate limit; your quota was exceeded for this minute', 'The file quota was exceeded on disk', 'Your AI Credits have been exhausted?', '額度用完了？',
+    // asides, predictions, throttles and other quotas (review 2026-12-20, third round)
+    'You can keep using premium models until your AI Credits are exhausted.', 'Before your AI Credits are exhausted, consider enabling additional usage.',
+    'By the time your AI Credits are exhausted, you will be notified', 'At your current pace, you will have used 100% of your AI Credits by Jan 15.',
+    'Your AI Credits are exhausted in 3 days at this rate', 'Your usage limit has been reached. Please retry after 30 seconds.',
+    'Throttled: your premium requests have been exhausted for this minute.', '磁碟額度已達上限', 'The usage limit has been reached for this tool',
+    'You have used 100% of your monthly limit for uploads', '0 credits left', 'Your AI Credits were exhausted last month and have been reset.']) {
     assert.strictEqual(Copilot.isQuotaError(t), false, t);
+    assert.strictEqual(Copilot.normalize({ type: 'session.error', data: { message: t } })[0].quotaExhausted, false, t);
   }
+  // a warning counts as used up only in the list's own wordings; the passive forms an error also takes stay a
+  // heads-up on a warning (a real run-out still ends the turn in an error, which asks)
+  const warn = (t) => Copilot.normalize({ type: 'session.warning', data: { message: t } }, new Map())[0];
+  assert.deepStrictEqual([warn('AI Credits exhausted').type, warn('AI Credits exhausted').quotaExhausted], ['error', true]);
+  assert.strictEqual(Copilot.isQuotaError('Your AI Credits have been exhausted'), true);
+  assert.deepStrictEqual([warn('Your AI Credits have been exhausted').type, warn('Your AI Credits have been exhausted').quotaExhausted], ['notice', undefined]);
   const failed = Copilot.normalize({ type: 'result', sessionId: 's-1', exitCode: 1, data: { message: 'AI Credits exhausted' } });
   assert.deepStrictEqual([failed[0].isError, failed[0].quotaExhausted], [true, true]);
 });
@@ -195,15 +242,17 @@ test('copilot not installed, pictures, queue while busy, stop, and a quota error
     onQuotaExhausted: (conv, text) => quotaSeen.push([conv.provider, text]),
   });
   const c = ch.create(d, undefined, { provider: 'copilot' });
-  assert.match(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).error, /不支援傳圖片/);
-  assert.strictEqual(ch.send(c.sessionId, '一').ok, true);
+  assert.strictEqual(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'iVBORw==' }]).ok, true, 'pictures staged into the workspace (2026-12-18)');
   await new Promise((r) => setImmediate(r));
-  const q = ch.send(c.sessionId, '二');   // while busy: queued by the board, sent as the next turn
+  assert.ok(fake.calls[0].args.some((a) => a.startsWith('--attachment=') && /attachments/.test(a)), 'native image input'); assert.ok(!/attachments/.test(fake.calls[0].input), 'prompt does not point at a path');
+  const q = ch.send(c.sessionId, '一');   // while busy: queued by the board, sent as the next turn
   assert.strictEqual(q.queued, true);
   release();
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(fake.calls.length, 2);
-  assert.strictEqual(fake.calls[1].input, '二');
+  assert.strictEqual(fake.calls[1].input, '一');
+  ch.send(c.sessionId, '二');
+  await new Promise((r) => setImmediate(r));
   assert.ok(c.log.some((x) => x.role === 'error' && /AI Credits/.test(x.text)), 'the quota error is in the log');
   assert.ok(quotaSeen.length >= 1 && quotaSeen[0][0] === 'copilot', 'the board is told the quota ran out');
   assert.strictEqual(ch.status(c), 'idle');

@@ -320,7 +320,11 @@ function convertHooks(homeDir, shimFile, report, provider = '') {
     // Codex sync saying a hook was skipped for Copilot is noise about a
     // provider nobody is switching to.
     if (wantCodex && map.codex) {
-      (codex[map.codex] = codex[map.codex] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'codex', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeout } : {}) }] });
+      // Codex caps SessionEnd hook timeout at 3s and warns on every run when
+      // the file says more (real run 2026-12-18: "clamping SessionEnd hook
+      // timeout to 3s" as a red card each turn): clamp here, in the file.
+      const cxTimeout = map.codex === 'SessionEnd' && timeout ? Math.min(timeout, 3) : timeout;   // no written timeout: none invented (Codex's own default is already capped)
+      (codex[map.codex] = codex[map.codex] || []).push({ hooks: [{ type: 'command', command: shimCommand(shimFile, 'codex', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(cxTimeout ? { timeout: cxTimeout } : {}) }] });
     } else if (wantCodex) report.skipped.push(label + '：Codex 沒有對應事件' + (wantCopilot ? '，只接 Copilot' : ''));
     if (wantCopilot && map.copilot) {
       (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: shimCommand(shimFile, 'copilot', h.event, h.matcher, command, h.plugin ? h.root : ''), ...(timeout ? { timeoutSec: timeout } : {}) });

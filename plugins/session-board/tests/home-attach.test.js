@@ -102,10 +102,7 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true }, { w: 320, touch: true 
     assert.strictEqual((await box()).cards.length, before + 1, 'its card stays, and the one picked while it listened was not taken');
     await p.evaluate((l) => { const t = document.getElementById('homeAsk'); t.value = t.value.replace('聽到的字', '').replace('［' + l + '］', ''); t.dispatchEvent(new Event('input')); t.focus(); t.setSelectionRange(t.value.length, t.value.length); }, late);
     assert.strictEqual((await box()).cards.length, before);
-    // Codex picked with a picture in it: said before a conversation is opened for it
-    await p.evaluate(() => { homeProvider = 'codex'; drawHome(); }); await p.click('.home-start'); await p.waitForTimeout(300);
-    assert.match(await p.evaluate(() => document.querySelector('.home .bad, #main .bad').textContent), /Codex 還不支援傳圖片/); assert.ok(await p.$('#homeAsk')); assert.strictEqual(sends.length, 0);
-    await p.evaluate(() => { homeProvider = null; drawHome(); });
+    // Codex picked with a picture in it: no longer refused - lib/chat.js stages it (2026-12-18, covered in codex.test.js)
     // × on a card before the cursor: the cursor stays by the same word
     assert.deepStrictEqual(await p.evaluate(() => { const keep = [homeDraft, homeAt]; homeAt = [homeDraft.length, homeDraft.length]; const t = document.getElementById('homeAsk'); t.blur(); document.querySelector('#homeStrip .thumb button').click(); const r = homeCaret()[0] === homeDraft.length && homeDraft.length < keep[0].length; t.value = keep[0]; t.dispatchEvent(new Event('input')); return [r, homeDraft === keep[0]]; }), [true, true]);
     // a tap in the words moves where the next mark goes
