@@ -12010,7 +12010,7 @@ function provModeText(provider, mode) {
     return ['Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下', 'Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下，不會跳卡片問你。' + tail];
   }
   if (provider === 'gemini') {
-    if (mode === 'plan') return ['Gemini 規劃模式：只讀，不改檔、不跑指令', 'Gemini 規劃模式只能讀檔案：不改檔案、不跑指令、不連網。額度未知。' + tail];
+    if (mode === 'plan' || mode === 'dontAsk') return ['Gemini ' + (mode === 'plan' ? '規劃' : '不問') + '模式：只讀，不改檔、不跑指令', 'Gemini 在這個模式只能讀檔案：不改檔案、不跑指令、不連網。額度未知。' + tail];
     if (mode === 'bypassPermissions') return ['Gemini 全部不問：整台放行，改檔、跑指令、連網都不逐項問你', 'Gemini 全部不問模式是整台放行：改檔、跑指令、連網、碰這個資料夾外都不逐項問你。額度未知。' + tail];
     return ['Gemini 一般模式：改檔不先問你；不能跑指令或連網', 'Gemini 一般模式改檔不先問你；不能跑指令（跑測試、git 都不行）或連網；要放寬，把核可模式改成「全部不問」。額度未知。' + tail];
   }

@@ -19,8 +19,11 @@ test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true,
 
 test('approval mapping: plan read-only, default auto_edit, only bypass gets yolo (2026-12-18)', () => {
   assert.strictEqual(Gemini.approvalFor('plan'), 'plan');
-  for (const m of ['default', 'acceptEdits', 'auto', 'dontAsk', '']) {
+  for (const m of ['default', 'acceptEdits', 'auto']) {
     assert.strictEqual(Gemini.approvalFor(m), 'auto_edit', m + ': edits unasked, shell refused headless');
+  }
+  for (const m of ['dontAsk', '', 'whatever']) {
+    assert.strictEqual(Gemini.approvalFor(m), 'plan', m + ': never widened to editing by default');
   }
   assert.strictEqual(Gemini.approvalFor('bypassPermissions'), 'yolo');
 });
@@ -451,4 +454,32 @@ test('red-team 2026-12-19: the shim never widens a hook, and a command says what
   Portability.toGeminiCommand({ outName: 'x', file: 'x.md', root: home },
     '---\ndescription: d\n---\nrun !{rm -rf x} and @{secret.txt}', report);
   assert.ok(report.degraded.some((x) => /!\{…\}/.test(x)), 'the live syntax is named, not carried silently');
+});
+
+test('home as the project, and settings.json shapes/permissions kept (review 2026-12-20)', () => {
+  const home = tmp();
+  const mk = (p, body) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '個人規則');
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node guard.js' }] }],
+  } }));
+  // a settings file locked down (it can hold an API key), with keys whose
+  // shape a plain-object copy would eat
+  const settingsFile = path.join(home, '.gemini', 'settings.json');
+  mk(settingsFile, '{"__proto__":{"mine":1},"apiKey":"secret","hooks":{"__proto__":[{"hooks":[{"type":"command","command":"my-own"}]}]}}');
+  if (process.platform !== 'win32') fs.chmodSync(settingsFile, 0o600);
+  const r = Portability.syncPortability(home, home, { provider: 'gemini' });
+  assert.deepStrictEqual(r.errors, []);
+  assert.match(fs.readFileSync(path.join(home, '.gemini', 'GEMINI.md'), 'utf8'), /個人規則/, 'personal mirror still written');
+  assert.ok(!fs.existsSync(path.join(home, 'GEMINI.md')), 'the personal file is not mirrored again into the home folder itself');
+  assert.ok(!fs.existsSync(path.join(home, 'AGENTS.md')), 'nor an AGENTS.md there');
+  const after = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+  assert.deepStrictEqual(after['__proto__'], { mine: 1 }, 'a __proto__ key survives the rewrite as a key');
+  assert.strictEqual(after.apiKey, 'secret');
+  assert.strictEqual(after.hooks['__proto__'][0].hooks[0].command, 'my-own', 'a __proto__ hook event is kept');
+  assert.ok(after.hooks.BeforeTool.some((g) => /--provider gemini/.test(g.hooks[0].command)), 'our hook still merged in');
+  if (process.platform !== 'win32') {
+    assert.strictEqual(fs.statSync(settingsFile).mode & 0o777, 0o600, 'the rewritten settings keep 0600');
+    assert.strictEqual(fs.statSync(settingsFile + '.bak').mode & 0o777, 0o600, 'and so does the backup copy of it');
+  }
 });

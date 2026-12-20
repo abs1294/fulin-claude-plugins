@@ -4,6 +4,9 @@
 
 ## [0.76.0] - 2026-12-18
 ### Added
+- **Gemini 的「不問」模式只讀，不放寬。** 以前 Gemini 對話在「不問」模式（沒有事先允許的動作直接拒絕）被對應成可以改檔的模式，跟 Codex／Copilot 的只讀不一致；現在規劃和不問都只讀，標題下也照實寫。
+- **在家目錄開 Gemini 對話，不在家目錄多放一份 GEMINI.md。** 以前專案就是家目錄時，個人 CLAUDE.md 除了鏡像到 `~/.gemini/GEMINI.md`，還會在 `~/GEMINI.md` 再放一份（dotfiles 有追蹤家目錄的就多一個產生的檔案，Gemini 也讀兩遍）。現在個人檔只鏡像到個人位置；家目錄裡自己放的 CLAUDE.md 照舊鏡像。
+- **`~/.gemini/settings.json` 的備份跟原檔一樣鎖權限。** 原檔鎖 0600（裡面可能有 API key）時，第一次改它留的 `settings.json.bak` 以前是一般權限；現在備份和改寫後的檔案都照原檔權限。設定裡形狀特殊的鍵（例如 `__proto__`）改寫後也原樣保留，不消失。
 - **第四家：Gemini 也能開對話、排進接力佇列。** 首頁「用誰開新對話」多一列 Gemini，設定 →「帳號」加入流程多一列（方案是 Code Assist、API key），接力佇列、額度用完提醒、跨家交接、戰情室分家用量卡片都照 Codex／Copilot 的形狀接上。先說清楚：Gemini CLI 的免費個人帳號已在 2026-06-18 遷移到 Antigravity，現在要用 Gemini CLI 需要 Code Assist Standard／Enterprise，或付費 API key／Vertex——畫面照實這樣寫，不宣傳免費。沒裝時那一列照列、寫安裝方式（`npm install -g @google/gemini-cli`）；佇列停在還沒安裝的 Gemini 時，新對話先用 Claude 開並明說，不默默換。
 - **Gemini 對話的權限照模式白話寫在標題下。** 規劃模式只讀；一般模式改檔不先問你、不能跑指令或連網；全部不問是整台放行——改檔、跑指令、連網、碰資料夾外都不逐項問，照實這樣寫，不寫成只限這個資料夾。沒有逐項核可卡，這是它實際跑的邊界。圖片還不支援傳（跟 Codex／Copilot 一樣明說拒絕，不默默丟掉）；模型由 Gemini 自己決定，看板不能換；用量照它回報的 token 顯示，沒回報寫未知。
 - **換到 Gemini 時，你的裝備跟著過去。** skills 本來就共用同一份；agents 轉到 `~/.gemini/agents/`、commands 轉到 `~/.gemini/commands/`、CLAUDE.md 鏡像成 GEMINI.md（個人和專案各一份；手寫的 GEMINI.md 不覆寫，切換當下由 AI 自主整合，原檔先備份）；hooks 併進 `~/.gemini/settings.json`，只動看板轉過去的那幾條，你自己的設定、MCP 和手寫 hooks 不動，第一次改之前原檔備份成 `settings.json.bak`，關掉「轉過去的 hooks」也只拿掉看板那幾條。轉不過去的（例如 MCP servers、沒有對應事件的 hook）會在清單裡明說，不默默丟。同步只寫 Gemini 的目的地，不會順手改 Codex／Copilot 的設定。

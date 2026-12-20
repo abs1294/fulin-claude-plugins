@@ -42,18 +42,21 @@ const spawnPlan = Codex.spawnPlan;
 // Board permission mode -> Gemini's --approval-mode (2026-12-18). plan is the
 // board's read-only mode and Gemini's plan is read-only too. Claude's default
 // asks before shell commands; a headless Gemini run cannot ask the page, so
-// default / acceptEdits / auto / dontAsk get auto_edit: edits are approved
+// default / acceptEdits / auto get auto_edit: edits are approved
 // without asking, and a shell command that would need approval is refused in
-// headless (said plainly on the page, as Copilot's default is). Only
+// headless (said plainly on the page, as Copilot's default is). dontAsk
+// (deny what was not pre-approved) and any mode the board does not know get
+// plan, read-only: auto_edit would silently widen them to editing (review
+// 2026-12-20, the same line lib/codex.js sandboxFor draws). Only
 // bypassPermissions - "do not ask" - gets yolo, which approves everything
 // on the whole machine (edits, shell, network, outside the folder) - the
 // page words say 整台放行, never folder-only. --skip-trust rides along in every mode: the user picked
 // this folder on the board, and a trust prompt would only hang a headless run;
 // the approval mode above is still the boundary for what may run.
 function approvalFor(mode) {
-  if (mode === 'plan') return 'plan';
   if (mode === 'bypassPermissions') return 'yolo';
-  return 'auto_edit';
+  if (mode === 'default' || mode === 'acceptEdits' || mode === 'auto') return 'auto_edit';
+  return 'plan';   // plan, dontAsk, unknown: read-only, never widened by default
 }
 
 // The fixed -p tail (header): stdin is the prompt, this only tells Gemini the

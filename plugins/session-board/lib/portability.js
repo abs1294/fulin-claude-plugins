@@ -776,7 +776,7 @@ async function integrateConflicts(homeDir, cwd, ask, o = {}) {
 const geminiSettings = (homeDir) => path.join(homeDir, '.gemini', 'settings.json');
 const isGeminiOurs = (h) => !!(h && typeof h.command === 'string' && h.command.includes('hook-shim.js') && h.command.includes('--provider gemini'));
 function stripGeminiOurs(hooks) {
-  const out = {};
+  const out = Object.create(null);   // an event key like "__proto__" is the user's shape, kept as a key - on a plain {} it set the prototype and vanished from the written file (review 2026-12-20)
   for (const [event, groups] of Object.entries(hooks || {})) {
     if (!Array.isArray(groups)) { out[event] = groups; continue; }   // a shape we do not understand is the user's, kept
     const kept = [];
@@ -822,18 +822,25 @@ function writeGeminiSettings(homeDir, obj, hadFile) {
   // be made stops the write instead of being swallowed: editing the user's
   // only copy with no way back is the failure the backup exists for. A .bak
   // already there (the user's own) is left, as the report says.
+  // Keep the original file's permissions on everything derived from it
+  // (review 2026-12-20): a settings.json the user locked to 0600 (it can
+  // hold an API key) came back 0644 from the tmp+rename, and its .bak copy
+  // was 0644 from the start. The mode is read off the file being replaced -
+  // through the symlink target above - and set on the backup and the tmp
+  // before either lands. (Windows ACLs are the folder's, not the mode's.)
+  let mode = null;
+  if (hadFile) { try { mode = fs.statSync(dest).mode & 0o7777; } catch (e) {} }
   if (hadFile) {
     let bakThere = false; try { fs.lstatSync(dest + '.bak'); bakThere = true; } catch (e) {}
-    if (!bakThere) fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL);
+    if (!bakThere) {
+      fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL);
+      if (mode !== null) { try { fs.chmodSync(dest + '.bak', mode); } catch (e) {} }
+    }
   }
   const tmp = dest + '.' + MARK + '.tmp';
   try {
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n');
-    // Keep the original file's permissions (review 2026-12-20): a settings.json
-    // the user locked to 0600 (it can hold an API key) came back 0644 from the
-    // tmp+rename. The mode is read off the file being replaced - through the
-    // symlink target above - and set on the tmp before it lands.
-    if (hadFile) { try { fs.chmodSync(tmp, fs.statSync(dest).mode & 0o7777); } catch (e) {} }
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', mode !== null ? { mode } : undefined);
+    if (mode !== null) { try { fs.chmodSync(tmp, mode); } catch (e) {} }   // writeFileSync's mode is masked by umask; set it outright
     fs.renameSync(tmp, dest);
   }
   catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
@@ -979,7 +986,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
           if (stable(merged) === stable(cur.obj.hooks || {})) report.unchanged.push(dest);
           else {
             try {
-              const next = Object.assign({}, cur.obj);
+              const next = { ...cur.obj };   // spread, not assign: a __proto__ key in the user's settings survives as a key
               if (Object.keys(merged).length) next.hooks = merged; else delete next.hooks;
               writeGeminiSettings(homeDir, next, cur.state === 'ok');
               report.synced.push(dest);
@@ -997,7 +1004,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         const stripped = stripGeminiOurs(cur.obj.hooks);
         if (stable(stripped) !== stable(cur.obj.hooks)) {
           try {
-            const next = Object.assign({}, cur.obj);
+            const next = { ...cur.obj };   // spread, not assign: a __proto__ key in the user's settings survives as a key
             if (Object.keys(stripped).length) next.hooks = stripped; else delete next.hooks;
             writeGeminiSettings(homeDir, next, true);
             report.removed.push(dest);
@@ -1038,8 +1045,20 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
           if (j && j.hooks && Object.keys(j.hooks).length) report.skipped.push('專案 hooks（' + path.join(cwd, '.claude', f) + '）：同步是個人層級，專案的 hook 不轉，跳過');
         } catch (e) {}
       }
+      // The home folder as the project (review 2026-12-20): ~/.claude/CLAUDE.md
+      // is the personal file, already mirrored to each provider's personal
+      // place above. Mirroring it again to ~/AGENTS.md / ~/GEMINI.md put a
+      // generated file in the home folder itself (tracked, for a dotfiles
+      // repo) and made the provider read the same instructions twice. A
+      // CLAUDE.md in the home folder itself is a different file and still
+      // mirrors, as in any project; a stale mirror an older sync left at
+      // home is removed below by the same recorded-and-marked rule.
+      const atHome = (() => {
+        const a = path.resolve(cwd), b = path.resolve(homeDir);
+        return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+      })();
       let projectSource = false;
-      for (const cand of [path.join(cwd, 'CLAUDE.md'), path.join(cwd, '.claude', 'CLAUDE.md')]) {
+      for (const cand of atHome ? [path.join(cwd, 'CLAUDE.md')] : [path.join(cwd, 'CLAUDE.md'), path.join(cwd, '.claude', 'CLAUDE.md')]) {
         try {
           const text = fs.readFileSync(cand, 'utf8');
           noteImports(cand, text);
@@ -1176,7 +1195,7 @@ function removeGeneratedHooks(homeDir = os.homedir()) {
       const stripped = stripGeminiOurs(cur.obj.hooks);
       if (stable(stripped) !== stable(cur.obj.hooks)) {
         try {
-          const next = Object.assign({}, cur.obj);
+          const next = { ...cur.obj };   // spread, not assign: a __proto__ key in the user's settings survives as a key
           if (Object.keys(stripped).length) next.hooks = stripped; else delete next.hooks;
           writeGeminiSettings(homeDir, next, true);
           out.removed.push(dest);
