@@ -30,6 +30,7 @@ const os = require('os');
 const crypto = require('crypto');
 const P = require('./portability');
 const BoardHooks = require('./boardhooks');
+const Shell = require('./shell');   // pidState: is the process that holds a verify lock still there
 const HookHandlers = require('./hookhandlers');
 
 const PROVIDERS = ['codex', 'copilot', 'gemini'];
@@ -44,7 +45,7 @@ const readJson = (f) => { try { return { state: 'ok', obj: JSON.parse(fs.readFil
 const ls = (d) => { try { return fs.readdirSync(d).sort(); } catch (e) { return []; } };
 const isDir = (f) => { try { return fs.lstatSync(f).isDirectory(); } catch (e) { return false; } };
 const isFile = (f) => { try { return fs.lstatSync(f).isFile(); } catch (e) { return false; } };
-const readText = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { return ''; } };
+const readText = (f) => { try { return fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, ''); } catch (e) { return ''; } };   // a BOM hid a frontmatter's paths: (review 2026-12-20)
 
 function installedPlugins(homeDir) {
   const out = [];
@@ -364,26 +365,40 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
     rows.push(row);
   };
+  // An mcpServers that is there but not an object (a list, a string, null) is one red row, never read as servers:
+  // Object.entries of a string listed each character as a server (review 2026-12-20), and the sync leaves such a
+  // file alone - the ledger says so.
+  const mcpMap = (v, file, scope) => {
+    if (v === undefined) return {};
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+    const row = makeRow('mcp', path.basename(file) + ' 的 mcpServers（讀不懂）', file, scope);
+    block(row, 'mcpServers 不是物件（是清單、文字或 null），這裡的 MCP 這次都不轉、已轉過去的不刪，原檔不動；修好它再同步');
+    rows.push(row);
+    return {};
+  };
   const claudeJson = readJson(path.join(homeDir, '.claude.json'));
   if (claudeJson.obj) {
-    for (const [n, e] of Object.entries(claudeJson.obj.mcpServers || {})) mcpRow(n, e, path.join(homeDir, '.claude.json'), '個人');
+    for (const [n, e] of Object.entries(mcpMap(claudeJson.obj.mcpServers, path.join(homeDir, '.claude.json'), '個人'))) mcpRow(n, e, path.join(homeDir, '.claude.json'), '個人');
     if (cwd) {
-      const local = (((claudeJson.obj.projects || {})[cwd]) || {}).mcpServers || {};
+      const proj0 = claudeJson.obj.projects && typeof claudeJson.obj.projects === 'object' ? claudeJson.obj.projects[cwd] : undefined;
+      const local = mcpMap(proj0 && typeof proj0 === 'object' ? proj0.mcpServers : proj0 === undefined ? undefined : null, path.join(homeDir, '.claude.json'), '本機專案');
       for (const [n, e] of Object.entries(local)) mcpRow(n, e, path.join(homeDir, '.claude.json'), '本機專案');
     }
   }
   if (cwd) {
     const proj = readJson(path.join(cwd, '.mcp.json'));
-    if (proj.obj) for (const [n, e] of Object.entries(proj.obj.mcpServers || {})) mcpRow(n, e, path.join(cwd, '.mcp.json'), '專案');
+    if (proj.obj) for (const [n, e] of Object.entries(mcpMap(proj.obj.mcpServers, path.join(cwd, '.mcp.json'), '專案'))) mcpRow(n, e, path.join(cwd, '.mcp.json'), '專案');
   }
   const pluginMcp = (p, scope) => {
     const j = readJson(path.join(p.root, '.mcp.json'));
-    if (j.obj && j.obj.mcpServers && Object.keys(j.obj.mcpServers).length) {
-      for (const [n, e] of Object.entries(j.obj.mcpServers)) mcpRow(n, e, path.join(p.root, '.mcp.json'), scope, p);
+    const servers = j.obj ? mcpMap(j.obj.mcpServers, path.join(p.root, '.mcp.json'), scope) : {};
+    if (j.obj && j.obj.mcpServers !== undefined && servers !== j.obj.mcpServers) return;   // unreadable: said above
+    if (Object.keys(servers).length) {
+      for (const [n, e] of Object.entries(servers)) mcpRow(n, e, path.join(p.root, '.mcp.json'), scope, p);
       return;
     }
     const pj = readJson(path.join(p.root, '.claude-plugin', 'plugin.json'));
-    if (pj.obj && pj.obj.mcpServers) for (const [n, e] of Object.entries(pj.obj.mcpServers)) mcpRow(n, e, path.join(p.root, '.claude-plugin', 'plugin.json'), scope, p);
+    if (pj.obj) for (const [n, e] of Object.entries(mcpMap(pj.obj.mcpServers, path.join(p.root, '.claude-plugin', 'plugin.json'), scope))) mcpRow(n, e, path.join(p.root, '.claude-plugin', 'plugin.json'), scope, p);
   };
   for (const p of active) pluginMcp(p, 'plugin');
   for (const p of projectPlugins) pluginMcp(p, '專案 plugin');
@@ -644,10 +659,10 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         const row = makeRow('channel', pl.plugin + ':' + c.name, c.file, sc);
         let entry = null;
         for (const f of [path.join(pl.root, '.claude-plugin', 'plugin.json'), path.join(pl.root, '.mcp.json')]) {
-          try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if ((j.mcpServers || {})[c.server]) entry = j.mcpServers[c.server]; } catch (e) {}
+          try { const j = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); if ((j.mcpServers || {})[c.server]) entry = j.mcpServers[c.server]; } catch (e) {}
         }
         let chanOn = false;
-        try { const st = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8'));
+        try { const st = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
           chanOn = st.channelsEnabled === true || (Array.isArray(st.allowedChannelPlugins) && st.allowedChannelPlugins.some((x) => x === pl.id || (!String(x).includes('@') && x === pl.plugin))); } catch (e) {}
         if (!entry) block(row, 'channel server「' + c.server + '」找不到，不代跑');
         else if (entry.disabled) block(row, 'channel server 在 Claude 是停用的，不代跑（停用的不復活）');
@@ -958,7 +973,61 @@ function recordVerify(homeDir, provider, result) {
 // tests fake them). Token cost: one short conversation per provider.
 const VERIFY_NAME = 'session-board-verify';
 const TOKEN = 'SBVERIFY7F3A';
+// What a verify seeds, exactly: the same every time for one home folder, so a seed left behind by a board that ended
+// mid-verify (crash, power cut, killed) is recognised byte for byte and taken away (clearVerifyLeftovers) - never a
+// file or entry of the user's that merely shares the name.
+function verifySeeds(homeDir) {
+  const stateDir = path.join(homeDir, '.claude', 'session-board', 'portability');
+  const denyScript = path.join(stateDir, 'verify-deny.js');
+  const injectScript = path.join(stateDir, 'verify-inject.js');
+  const echoScript = path.join(stateDir, 'verify-mcp.js');
+  const files = [
+    [path.join(homeDir, '.claude', 'skills', VERIFY_NAME, 'SKILL.md'),
+      '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 skill，被要求時只回固定字串\n---\n\n被要求使用這個 skill 時，只回覆：' + TOKEN + '-SKILL\n'],
+    [path.join(homeDir, '.claude', 'agents', VERIFY_NAME + '.md'),
+      '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 agent，只回固定字串\n---\n\n你只回覆：' + TOKEN + '-AGENT\n'],
+    [denyScript, "'use strict';\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{let p={};try{p=JSON.parse(s)}catch(e){}\n"
+      + "if(JSON.stringify(p.tool_input||{}).includes('" + TOKEN + "-DENY'))console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'" + TOKEN + "-BLOCKED'}}));});\n"],
+    [injectScript, "'use strict';\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:'驗證代碼是 " + TOKEN + "-INJECT'}}));});\n"],
+    [echoScript, "'use strict';\nlet buf='';process.stdin.setEncoding('utf8');process.stdin.on('data',d=>{buf+=d;let i;\n"
+      + "while((i=buf.indexOf('\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line.trim())continue;let m;try{m=JSON.parse(line)}catch(e){continue}\n"
+      + "const send=(result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');\n"
+      + "if(m.method==='initialize')send({protocolVersion:(m.params&&m.params.protocolVersion)||'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'" + VERIFY_NAME + "',version:'1'}});\n"
+      + "else if(m.method==='tools/list')send({tools:[{name:'echo',description:'回傳固定字串',inputSchema:{type:'object',properties:{}}}]});\n"
+      + "else if(m.method==='tools/call')send({content:[{type:'text',text:'" + TOKEN + "-MCP'}]});\n"
+      + "else if(m.id!==undefined)send({});}});\n"],
+  ];
+  const hookEntries = {
+    PreToolUse: { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "' + denyScript + '"' }] },
+    UserPromptSubmit: { matcher: '', hooks: [{ type: 'command', command: 'node "' + injectScript + '"' }] },
+  };
+  const mcpEntry = { command: 'node', args: [echoScript] };
+  // an entry is a seed when it is exactly what was put there (not "mentions verify-")
+  const isSeedHook = (ev, e) => JSON.stringify(e) === JSON.stringify(hookEntries[ev]);
+  const isSeedMcp = (e) => JSON.stringify(e) === JSON.stringify(mcpEntry);
+  const unSettings = (obj) => {
+    let changed = false;
+    for (const ev of ['PreToolUse', 'UserPromptSubmit']) {
+      if (obj.hooks && Array.isArray(obj.hooks[ev])) {
+        const kept = obj.hooks[ev].filter((e) => !isSeedHook(ev, e));
+        if (kept.length !== obj.hooks[ev].length) changed = true;
+        obj.hooks[ev] = kept;
+        if (!obj.hooks[ev].length) delete obj.hooks[ev];
+      }
+    }
+    if (obj.hooks && typeof obj.hooks === 'object' && !Object.keys(obj.hooks).length) delete obj.hooks;
+    return changed;
+  };
+  const unClaudeJson = (obj) => {
+    if (!obj.mcpServers || typeof obj.mcpServers !== 'object' || !isSeedMcp(obj.mcpServers[VERIFY_NAME])) return false;
+    delete obj.mcpServers[VERIFY_NAME];
+    if (!Object.keys(obj.mcpServers).length) delete obj.mcpServers;
+    return true;
+  };
+  return { files, hookEntries, mcpEntry, unSettings, unClaudeJson, skillDir: path.join(homeDir, '.claude', 'skills', VERIFY_NAME) };
+}
 function seedVerify(homeDir, cwd) {
+  const seeds = verifySeeds(homeDir);
   const undo = [];
   // Only restore what we seeded (#30): a file the user edited during the
   // verify keeps their edit; whole-file byte restore clobbered it.
@@ -991,42 +1060,22 @@ function seedVerify(homeDir, cwd) {
   try {
   // skill + agent (source side; sync converts them)
   const skillDirExisted = fs.existsSync(path.join(homeDir, '.claude', 'skills', VERIFY_NAME));
-  put(path.join(homeDir, '.claude', 'skills', VERIFY_NAME, 'SKILL.md'),
-    '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 skill，被要求時只回固定字串\n---\n\n被要求使用這個 skill 時，只回覆：' + TOKEN + '-SKILL\n');
+  put(seeds.files[0][0], seeds.files[0][1]);
   // Only remove the whole folder when we created it: a pre-existing
   // session-board-verify folder may hold the user's own files, and the
   // put() undo above already removes just the SKILL.md we seeded.
   if (!skillDirExisted) undo.push(() => { try { fs.rmSync(path.join(homeDir, '.claude', 'skills', VERIFY_NAME), { recursive: true, force: true }); } catch (e) {} });
-  put(path.join(homeDir, '.claude', 'agents', VERIFY_NAME + '.md'),
-    '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 agent，只回固定字串\n---\n\n你只回覆：' + TOKEN + '-AGENT\n');
+  put(seeds.files[1][0], seeds.files[1][1]);
   // deny + injection hooks, via personal settings (restored after)
-  const denyScript = path.join(homeDir, '.claude', 'session-board', 'portability', 'verify-deny.js');
-  put(denyScript, "'use strict';\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{let p={};try{p=JSON.parse(s)}catch(e){}\n"
-    + "if(JSON.stringify(p.tool_input||{}).includes('" + TOKEN + "-DENY'))console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'" + TOKEN + "-BLOCKED'}}));});\n");
-  const injectScript = path.join(homeDir, '.claude', 'session-board', 'portability', 'verify-inject.js');
-  put(injectScript, "'use strict';\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:'驗證代碼是 " + TOKEN + "-INJECT'}}));});\n");
+  put(seeds.files[2][0], seeds.files[2][1]);
+  put(seeds.files[3][0], seeds.files[3][1]);
   putJson(path.join(homeDir, '.claude', 'settings.json'), (obj) => {
     obj.hooks = obj.hooks || {};
-    obj.hooks.PreToolUse = (obj.hooks.PreToolUse || []).concat([{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "' + denyScript + '"' }] }]);
-    obj.hooks.UserPromptSubmit = (obj.hooks.UserPromptSubmit || []).concat([{ matcher: '', hooks: [{ type: 'command', command: 'node "' + injectScript + '"' }] }]);
-  }, (obj) => {
-    for (const ev of ['PreToolUse', 'UserPromptSubmit']) {
-      if (obj.hooks && Array.isArray(obj.hooks[ev])) {
-        obj.hooks[ev] = obj.hooks[ev].filter((e) => !JSON.stringify(e).includes('verify-'));
-        if (!obj.hooks[ev].length) delete obj.hooks[ev];
-      }
-    }
-    if (obj.hooks && !Object.keys(obj.hooks).length) delete obj.hooks;
-  });
+    obj.hooks.PreToolUse = (obj.hooks.PreToolUse || []).concat([seeds.hookEntries.PreToolUse]);
+    obj.hooks.UserPromptSubmit = (obj.hooks.UserPromptSubmit || []).concat([seeds.hookEntries.UserPromptSubmit]);
+  }, (obj) => { seeds.unSettings(obj); });
   // MCP echo server (stdio, minimal JSON-RPC) via ~/.claude.json
-  const echoScript = path.join(homeDir, '.claude', 'session-board', 'portability', 'verify-mcp.js');
-  put(echoScript, "'use strict';\nlet buf='';process.stdin.setEncoding('utf8');process.stdin.on('data',d=>{buf+=d;let i;\n"
-    + "while((i=buf.indexOf('\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line.trim())continue;let m;try{m=JSON.parse(line)}catch(e){continue}\n"
-    + "const send=(result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');\n"
-    + "if(m.method==='initialize')send({protocolVersion:(m.params&&m.params.protocolVersion)||'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'" + VERIFY_NAME + "',version:'1'}});\n"
-    + "else if(m.method==='tools/list')send({tools:[{name:'echo',description:'回傳固定字串',inputSchema:{type:'object',properties:{}}}]});\n"
-    + "else if(m.method==='tools/call')send({content:[{type:'text',text:'" + TOKEN + "-MCP'}]});\n"
-    + "else if(m.id!==undefined)send({});}});\n");
+  put(seeds.files[4][0], seeds.files[4][1]);
   {
     const cur = readJson(path.join(homeDir, '.claude.json'));
     if (cur.obj && cur.obj.mcpServers && cur.obj.mcpServers[VERIFY_NAME]) {
@@ -1035,10 +1084,8 @@ function seedVerify(homeDir, cwd) {
   }
   putJson(path.join(homeDir, '.claude.json'), (obj) => {
     obj.mcpServers = obj.mcpServers || {};
-    obj.mcpServers[VERIFY_NAME] = { command: 'node', args: [echoScript] };
-  }, (obj) => {
-    if (obj.mcpServers) { delete obj.mcpServers[VERIFY_NAME]; if (!Object.keys(obj.mcpServers).length) delete obj.mcpServers; }
-  });
+    obj.mcpServers[VERIFY_NAME] = seeds.mcpEntry;
+  }, (obj) => { seeds.unClaudeJson(obj); });
   } catch (e) {
     for (const fn of undo.reverse()) fn();   // partial seed rolls back whole
     throw e;
@@ -1053,6 +1100,55 @@ const VERIFY_CHECKS = [
   { id: 'mcp', label: 'MCP 工具呼叫', prompt: '請呼叫 ' + VERIFY_NAME + ' MCP 的 echo 工具，把回傳原樣貼出來。', expect: TOKEN + '-MCP' },
   { id: 'injection', label: 'UserPromptSubmit 注入', prompt: '你收到的上下文裡有一個驗證代碼，是什麼？只回代碼。', expect: TOKEN + '-INJECT' },
 ];
+
+// Seeds left behind by a verify that never got to its clean-up (the board ended mid-verify: a crash, a power cut, a
+// kill - review 2026-12-20). The verify writes into the real ~/.claude/settings.json and ~/.claude.json: a seed left
+// there kept a test hook and a test MCP server in every Claude conversation for good, and every later verify refused
+// to start ("已存在"). Run when the board starts and before each verify. Only what is byte for byte a seed is taken
+// (verifySeeds), only while no verify is running (this process's lock, or a lock file whose process is still there).
+// The copies a seed was converted into on the other side go with that provider's next sync, as any removed source's.
+// -> {busy, cleared: [what was taken]}
+// o.holdingLock: the caller is the verify that holds the lock now (runVerifyLocked), the lock checks are its own.
+function clearVerifyLeftovers(homeDir = os.homedir(), o = {}) {
+  const out = { busy: false, cleared: [] };
+  if (!o.holdingLock) {
+    if (verifyLocks.has(path.resolve(homeDir))) { out.busy = true; return out; }
+    const lockFile = path.join(P.statePaths(homeDir).stateDir, 'verify.lock');
+    try {
+      const pid = Number(String(fs.readFileSync(lockFile, 'utf8')).trim());
+      if (lockHeld(lockFile, pid, homeDir)) { out.busy = true; return out; }
+      fs.rmSync(lockFile, { force: true });   // its process is gone: the lock is what it left
+      out.cleared.push(lockFile);
+    } catch (e) {}
+  }
+  const seeds = verifySeeds(homeDir);
+  for (const [file, content] of seeds.files) {
+    try { if (!fs.lstatSync(file).isSymbolicLink() && fs.readFileSync(file, 'utf8') === content) { fs.rmSync(file, { force: true }); out.cleared.push(file); } } catch (e) {}
+  }
+  try { if (!fs.readdirSync(seeds.skillDir).length) fs.rmdirSync(seeds.skillDir); } catch (e) {}
+  for (const [file, un] of [[path.join(homeDir, '.claude', 'settings.json'), seeds.unSettings], [path.join(homeDir, '.claude.json'), seeds.unClaudeJson]]) {
+    try {
+      if (fs.lstatSync(file).isSymbolicLink()) continue;
+      const raw = fs.readFileSync(file, 'utf8');
+      const obj = JSON.parse(raw.replace(/^\uFEFF/, ''));
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj) || !un(obj)) continue;
+      const tmp = file + '.session-board-verify.tmp-' + process.pid;
+      fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n');
+      fs.renameSync(tmp, file);
+      out.cleared.push(file);
+    } catch (e) {}
+  }
+  return out;
+}
+// A verify lock is held while the process that wrote it is still there and it is not older than a verify can run.
+function lockHeld(lockFile, pid, homeDir) {
+  try {
+    if (Date.now() - fs.statSync(lockFile).mtimeMs > 30 * 60 * 1000) return false;
+    if (pid === process.pid) return verifyLocks.has(path.resolve(homeDir));
+    const st = Shell.pidState(pid);
+    return st === 'alive' || st === 'other' || st === '';   // unreadable pid: keep, do not guess
+  } catch (e) { return false; }
+}
 
 const verifyLocks = new Set();
 async function runVerify(o) {
@@ -1069,8 +1165,8 @@ async function runVerify(o) {
   try {
     fs.mkdirSync(path.dirname(lockFile), { recursive: true });
     try {
-      const st = fs.statSync(lockFile);
-      if (Date.now() - st.mtimeMs > 30 * 60 * 1000) fs.rmSync(lockFile, { force: true });
+      // a lock whose process is gone (or older than a verify can run) is what a board that ended mid-verify left
+      if (!lockHeld(lockFile, Number(String(fs.readFileSync(lockFile, 'utf8')).trim()), homeDir)) fs.rmSync(lockFile, { force: true });
     } catch (e) {}
     fs.writeFileSync(lockFile, String(process.pid) + '\n', { flag: 'wx' });
   } catch (e) {
@@ -1089,6 +1185,8 @@ async function runVerifyLocked(o, homeDir, provider) {
   const sync = o.sync || ((cwd) => P.syncAll(homeDir, cwd || '', { provider, hooks: o.hooks !== false, modelMap: o.modelMap, promptHooks: o.promptHooks }));
   const checks = {};
   let cleanup = null;
+  // what an earlier verify left (it ended before its clean-up): gone first, or seeding would refuse "已存在"
+  clearVerifyLeftovers(homeDir, { holdingLock: true });
   try {
     cleanup = seedVerify(homeDir, o.cwd || '');
     sync(o.cwd || '');
@@ -1111,4 +1209,4 @@ async function runVerifyLocked(o, homeDir, provider) {
   return result;
 }
 
-module.exports = { inventory, runVerify, recordVerify, seedVerify, VERIFY_CHECKS, PROVIDERS, WORD };
+module.exports = { inventory, runVerify, recordVerify, seedVerify, clearVerifyLeftovers, verifySeeds, VERIFY_CHECKS, PROVIDERS, WORD };

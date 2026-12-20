@@ -35,7 +35,10 @@ function fixture() {
   }));
   mk(path.join(root, 'monitors', 'monitors.json'), JSON.stringify([{ name: 'watch', command: 'tail -f app.log' }]));
   mk(path.join(root, 'workflows', 'audit.js'), "export const meta = { name: 'audit', description: 'audit routes' };\nconst r = await agent('check');\n");
+  // Windows runs a PATH file only by its extension (.exe/.cmd/.bat/.com): the runnable tool there is kit-tool.cmd,
+  // and an extensionless kit-tool beside it is what the ledger must call not runnable (lib/pluginparts.js isExecutable)
   mk(path.join(root, 'bin', 'kit-tool'), '#!/bin/sh\necho kit\n'); fs.chmodSync(path.join(root, 'bin', 'kit-tool'), 0o755);
+  if (process.platform === 'win32') mk(path.join(root, 'bin', BIN), '@echo kit\r\n');
   mk(path.join(root, 'themes', 'pager.json'), JSON.stringify({ name: 'pager', base: 'dark', colors: { text: '#fff', background: '#000', weird: '#123' } }));
   mk(path.join(root, 'settings.json'), JSON.stringify({ agent: 'kit:main', subagentStatusLine: 'x' }));
   mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({
@@ -53,6 +56,7 @@ function fixture() {
   return { home, proj, root };
 }
 const row = (inv, kind, name) => inv.rows.find((r) => r.kind === kind && r.name === name);
+const BIN = process.platform === 'win32' ? 'kit-tool.cmd' : 'kit-tool';   // the runnable bin on this platform
 
 test('ledger registers every missed part with per-provider status', () => {
   const { home, proj } = fixture();
@@ -63,7 +67,8 @@ test('ledger registers every missed part with per-provider status', () => {
   assert.strictEqual(row(inv, 'monitor', 'kit:watch').providers.codex.status, 'proxy');
   assert.strictEqual(row(inv, 'workflow', 'kit:audit').providers.gemini.status, 'degraded');
   assert.strictEqual(row(inv, 'workflow', 'ship').providers.codex.status, 'degraded');
-  assert.strictEqual(row(inv, 'bin', 'kit:kit-tool').providers.copilot.status, 'proxy');
+  assert.strictEqual(row(inv, 'bin', 'kit:' + BIN).providers.copilot.status, 'proxy');
+  if (process.platform === 'win32') assert.strictEqual(row(inv, 'bin', 'kit:kit-tool').providers.copilot.status, 'degraded', 'Windows: no extension, not runnable from PATH');
   assert.strictEqual(row(inv, 'theme', 'kit:pager').providers.codex.status, 'blocked');
   assert.strictEqual(row(inv, 'theme', 'kit:pager').providers.gemini.status, 'degraded');   // weird color dropped
   assert.strictEqual(row(inv, 'channel', 'kit:chat').providers.codex.status, 'proxy');

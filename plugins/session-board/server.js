@@ -984,6 +984,8 @@ function createServer(token, port, deps = {}) {
   };
   const Wish = deps.skillwish || SkillWish;
   if (!deps.skillwish && !deps.noTimers) Wish.sweep();   // a key file a search left when the board ended mid-way
+  // test seeds a conversion verify left in ~/.claude when the board ended mid-verify (lib/assets.js, review 2026-12-20)
+  if (!deps.noTimers) { try { Assets.clearVerifyLeftovers(channels.homeDir || os.homedir()); } catch (e) {} }
   // 找外掛 (lib/skillwish.js): one wish at a time per folder, the others waiting their turn (three at most). What is
   // found is written into the folder's finished analysis (wished: candidates for later questions too; put among the
   // ones to install unless the list or the folder has it); one that comes back while there is none waits for the next

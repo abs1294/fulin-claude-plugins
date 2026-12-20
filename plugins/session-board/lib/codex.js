@@ -208,11 +208,11 @@ function skillSources(homeDir) {
   };
   scan(path.join(homeDir, '.claude', 'skills'), path.join(homeDir, '.claude'), '', [], 0);
   try {
-    const installed = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')).plugins || {};
+    const installed = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'plugins', 'installed_plugins.json'), 'utf8').replace(/^\uFEFF/, '')).plugins || {};
     // A plugin switched off in Claude does not cross; one root per plugin
     // (the user-scope install), as lib/portability.js pluginRoots reads it.
     let off = {};
-    try { off = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8')).enabledPlugins || {}; } catch (e) {}
+    try { off = JSON.parse(fs.readFileSync(path.join(homeDir, '.claude', 'settings.json'), 'utf8').replace(/^\uFEFF/, '')).enabledPlugins || {}; } catch (e) {}   // a BOM is not a broken file: it hid every plugin turned off
     for (const [id, list] of Object.entries(installed)) {
       if (off[id] === false) continue;
       const entries = (Array.isArray(list) ? list : []).filter((x) => x && x.installPath);
@@ -244,6 +244,8 @@ function skillFingerprint(dir, root, rel = '', out = []) {
 // the original sat (first line included - the old regex missed that and
 // produced two name: lines, review #34). Duplicate name: lines collapse.
 function renameSkillName(text, name) {
+  // a BOM (Notepad, PowerShell 5.1) before the --- hid the frontmatter: a second one was put on top (review 2026-12-20)
+  text = String(text == null ? '' : text).replace(/^\uFEFF/, '');
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
   if (!m) return '---\nname: ' + name + '\n---\n\n' + text;
   const out = [];
@@ -356,4 +358,4 @@ function syncSkills(homeDir = os.homedir()) {
   return report;
 }
 
-module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, sandboxFor, argsFor, normalize, isQuotaError, syncSkills, skillSources };
+module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, sandboxFor, argsFor, normalize, isQuotaError, syncSkills, skillSources, renameSkillName };

@@ -6971,7 +6971,7 @@ async function drawSettings() {
       }
       if ('portabilityHooks' in prefs()) {
         const l = el('label', 'switch'), cb = el('input'); cb.type = 'checkbox'; cb.checked = prefs().portabilityHooks !== false;
-        const t = el('div'); t.append(el('b', '', '轉過去的 hooks'), el('span', '', '開著：你個人層級的 hooks 轉到 Codex／Copilot／Gemini 後預設會跑（Codex 第一次要在 Codex 裡信任過才會跑），終端機自己開的也一樣。關掉：之後同步不再帶 hooks，已經轉過去的也會停用；你自己手寫或整合過的那份不會被動到。'));
+        const t = el('div'); t.append(el('b', '', '轉過去的 hooks'), el('span', '', '開著：你個人和專案的 hooks 轉到 Codex／Copilot／Gemini 後預設會跑（Codex 第一次要在 Codex 裡信任過才會跑），終端機自己開的也一樣。關掉：之後同步不再帶 hooks，已經轉過去的也會停用；你自己手寫或整合過的那份不會被動到。'));
         cb.addEventListener('change', async () => {
           cb.disabled = true;
           let x; try { x = await api('/api/config', { portabilityHooks: cb.checked }); } catch (e) { x = { ok: false, data: { error: '看板程序沒有回應' } }; }

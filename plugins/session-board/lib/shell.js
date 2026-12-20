@@ -15,6 +15,31 @@ const TIME_LIMIT_MS = 120000;
 const OUT_LIMIT = 200 * 1024;      // of each of the two outputs, the end is kept
 const NOTE_LIMIT = 20000;          // characters of each output handed to Claude
 
+// How a Claude hook's command is run (2026-12-20 review): Claude Code runs a hook's command with bash - Git Bash on
+// Windows - or with PowerShell when the hook says shell: "powershell". Running it with spawn's shell: true put it under
+// cmd.exe on Windows, where bash quoting is not quoting (echo '{"a":1}' printed the quotes too, so a JSON answer was
+// never read as one). -> {file, args, shell}: shell true only where no Git Bash is found (cmd.exe, as before).
+// Self-contained - it needs nothing else from this file - because the hook shim (lib/portability.js) carries a copy.
+function hookShellPlan(kind, command, env, platform, exists) {
+  const fs0 = require('fs'), path0 = require('path');
+  env = env || process.env; platform = platform || process.platform; exists = exists || fs0.existsSync;
+  if (kind === 'powershell') return { file: platform === 'win32' ? 'powershell.exe' : 'pwsh', args: ['-NoProfile', '-Command', command], shell: false };
+  if (platform !== 'win32') return { file: command, args: [], shell: true };
+  const cands = [];
+  if (env.CLAUDE_CODE_GIT_BASH_PATH) cands.push(env.CLAUDE_CODE_GIT_BASH_PATH);
+  for (const dir of String(env.PATH || env.Path || '').split(';')) {
+    const d = dir.trim().replace(/[\\/]+$/, '');
+    if (!d || /[\\/]system32$/i.test(d)) continue;
+    // ...\Git\cmd (where git.exe is) -> ...\Git\bin\bash.exe ; or a folder that holds bash.exe itself
+    if (/[\\/]cmd$/i.test(d)) cands.push(path0.win32.join(path0.win32.dirname(d), 'bin', 'bash.exe'));
+    if (/git/i.test(d)) cands.push(path0.win32.join(d, 'bash.exe'));
+  }
+  for (const root of [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path0.win32.join(env.LOCALAPPDATA, 'Programs')]) if (root) cands.push(path0.win32.join(root, 'Git', 'bin', 'bash.exe'));
+  // Never C:\Windows\System32\bash.exe - that one starts the Linux subsystem.
+  for (const f of cands) { try { if (f && !/[\\/]system32[\\/]/i.test(f) && exists(f)) return { file: f, args: ['-c', command], shell: false }; } catch (e) {} }
+  return { file: command, args: [], shell: true };
+}
+
 // The shell: Git Bash where there is one (what Claude Code itself uses on Windows), else PowerShell; sh elsewhere.
 // Never C:\Windows\System32\bash.exe - that one starts the Linux subsystem.
 function findShell(env = process.env, exists = fs.existsSync, platform = process.platform) {
@@ -24,17 +49,8 @@ function findShell(env = process.env, exists = fs.existsSync, platform = process
   // 2026-11-16: the `sleep` of `sleep 8; echo late` had a parent that no longer existed, and taskkill /T on the shell
   // left it running), while `timeout` stops the whole group through bash's own signals. 124 is what it ends with then.
   const bash = (file) => ({ kind: 'bash', file, args: (c, secs) => (secs ? ['-c', 'exec timeout -k 2 "$1" bash -c "$2"', 'bash', String(secs), c] : ['-c', c]), ownLimit: true });
-  const cands = [];
-  if (env.CLAUDE_CODE_GIT_BASH_PATH) cands.push(env.CLAUDE_CODE_GIT_BASH_PATH);
-  for (const dir of String(env.PATH || env.Path || '').split(';')) {
-    const d = dir.trim().replace(/[\\/]+$/, '');
-    if (!d || /[\\/]system32$/i.test(d)) continue;
-    // ...\Git\cmd (where git.exe is) -> ...\Git\bin\bash.exe ; or a folder that holds bash.exe itself
-    if (/[\\/]cmd$/i.test(d)) cands.push(path.join(path.dirname(d), 'bin', 'bash.exe'));
-    if (/git/i.test(d)) cands.push(path.join(d, 'bash.exe'));
-  }
-  for (const root of [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs')]) if (root) cands.push(path.join(root, 'Git', 'bin', 'bash.exe'));
-  for (const f of cands) { try { if (f && !/[\\/]system32[\\/]/i.test(f) && exists(f)) return bash(f); } catch (e) {} }
+  const found = hookShellPlan('bash', '', env, platform, exists);   // the one Git Bash search
+  if (!found.shell) return bash(found.file);
   return { kind: 'powershell', file: 'powershell.exe', args: (c) => ['-NoProfile', '-NonInteractive', '-Command', c] };
 }
 
@@ -104,9 +120,46 @@ function killOnly(p) {
   return true;
 }
 
+// Is a process with this pid there (2026-12-20)? signal 0 checks without sending anything, the same on Windows, macOS
+// and Linux. EPERM: there, but another user's.  -> 'alive' | 'gone' | 'other' (another user's) | '' (not a pid)
+function pidState(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return '';
+  try { process.kill(pid, 0); return 'alive'; } catch (e) { return e && e.code === 'EPERM' ? 'other' : 'gone'; }
+}
+
+// What the system says of some running processes: its command line and when it started (2026-12-20). The same
+// question on all three: PowerShell's Win32_Process on Windows, ps elsewhere (macOS has no /proc, and the reaper that
+// read /proc emptied its pid list there without ending anything). -> Map pid -> {cmd, startMs}; a pid that is not
+// running is absent; null when the system could not be asked at all (then nothing can be told, nothing is decided).
+function procInfo(pids, o = {}) {
+  const list = [...new Set((pids || []).filter((p) => Number.isInteger(p) && p > 0))];
+  const out = new Map();
+  if (!list.length) return out;
+  const platform = o.platform || process.platform, run = o.execFileSync || require('child_process').execFileSync;
+  try {
+    if (platform === 'win32') {
+      const ps = "Get-CimInstance Win32_Process -Filter '" + list.map((p) => 'ProcessId=' + p).join(' OR ') + "' | ForEach-Object { "
+        + "[pscustomobject]@{ pid = $_.ProcessId; cmd = $_.CommandLine; start = ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } } | ConvertTo-Json -Compress";
+      const text = String(run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 20000, windowsHide: true })).trim();
+      if (!text) return out;
+      let j = JSON.parse(text); if (!Array.isArray(j)) j = [j];
+      for (const x of j) if (x && Number.isInteger(x.pid)) out.set(x.pid, { cmd: String(x.cmd || ''), startMs: Number(x.start) });
+      return out;
+    }
+    let text = '';
+    try { text = String(run('ps', ['-o', 'pid=,lstart=,command=', '-p', list.join(',')], { encoding: 'utf8', timeout: 10000 })); }
+    catch (e) { if (e && e.status === 1) return out; throw e; }   // ps ends 1 when none of them is running
+    for (const line of text.split('\n')) {
+      const m = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/.exec(line);
+      if (m) out.set(Number(m[1]), { cmd: m[3], startMs: Date.parse(m[2]) });
+    }
+    return out;
+  } catch (e) { return null; }
+}
+
 // What is handed to Claude with the next message: the same form a terminal session's transcript uses.
 function noteText(notes) {
   return (notes || []).map((n) => '<bash-input>' + n.command + '</bash-input>\n<bash-stdout>' + tail(String(n.stdout || ''), NOTE_LIMIT) + '</bash-stdout><bash-stderr>' + tail(String(n.stderr || ''), NOTE_LIMIT) + '</bash-stderr>').join('\n');
 }
 
-module.exports = { findShell, run, noteText, killTree, killOnly, TIME_LIMIT_MS, OUT_LIMIT, NOTE_LIMIT };
+module.exports = { findShell, hookShellPlan, pidState, procInfo, run, noteText, killTree, killOnly, TIME_LIMIT_MS, OUT_LIMIT, NOTE_LIMIT };

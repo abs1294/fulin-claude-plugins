@@ -4,6 +4,7 @@
 // private leaks (@import, MCP secrets, env injection), cross-version
 // caches, real config shapes (multiline TOML, disabled MCP), provenance.
 const test = require('node:test');
+const { linkOrSkip } = require('./_link');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -64,12 +65,12 @@ test('native Codex agent / Gemini command in multiline TOML convert', () => {
   assert.ok(cmds[0].body.includes('do it'));
 });
 
-test('native command symlink does not smuggle an outside file', () => {
+test('native command symlink does not smuggle an outside file', (t) => {
   const home = mk();
   w(path.join(home, 'secret.txt'), 'TOPSECRET');
   fs.mkdirSync(path.join(home, '.copilot', 'prompts'), { recursive: true });
-  fs.symlinkSync(path.join(home, 'secret.txt'),
-    path.join(home, '.copilot', 'prompts', 'leak.prompt.md'));
+  if (!linkOrSkip(t, path.join(home, 'secret.txt'),
+    path.join(home, '.copilot', 'prompts', 'leak.prompt.md'), 'file')) return;
   assert.deepStrictEqual(P.listNativeCommands(home, '', 'personal', 'copilot'), []);
 });
 

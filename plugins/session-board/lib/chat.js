@@ -328,7 +328,7 @@ class Channels {
     for (const n of user) if (!out.has(n)) out.set(n, 'user');
     for (const n of seen) if (!out.has(n) && n.includes(':')) out.set(n, 'plugin');
     // What each is for: the description line at the top of its role file. A plugin's role file is in that plugin's installed folder.
-    const desc = (file) => { try { const fd = fs.openSync(file, 'r'); const b = Buffer.alloc(8192); const n = fs.readSync(fd, b, 0, 8192, 0); fs.closeSync(fd); const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(b.toString('utf8', 0, n)); const m = head && /^description:\s*(.+)$/m.exec(head[1]); return m ? m[1].trim().replace(/^["'>|]+\s*|["']+$/g, '').replace(/\s+/g, ' ').slice(0, 200) : ''; } catch (e) { return ''; } };
+    const desc = (file) => { try { const fd = fs.openSync(file, 'r'); const b = Buffer.alloc(8192); const n = fs.readSync(fd, b, 0, 8192, 0); fs.closeSync(fd); const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(b.toString('utf8', 0, n).replace(/^\uFEFF/, '')); const m = head && /^description:\s*(.+)$/m.exec(head[1]); return m ? m[1].trim().replace(/^["'>|]+\s*|["']+$/g, '').replace(/\s+/g, ' ').slice(0, 200) : ''; } catch (e) { return ''; } };
     let installed = null;
     const pluginFile = (name) => {
       const [plugin, role] = name.split(':');
@@ -1166,7 +1166,7 @@ class Channels {
         const sh = Shell.findShell();
         const p = spawn(sh.file, sh.args(m.command), { cwd: m.cwd || c.cwd, windowsHide: true,
           detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
-          env: Object.assign({}, process.env, Portability.envFor(this.homeDir, c.cwd)) });
+          env: Object.assign({}, process.env, Portability.envFor(this.homeDir, c.cwd, 'monitor')) });   // settings env, never a provider's MCP secrets
         if (process.platform !== 'win32') p._boardGroup = true;
         let buf = '';
         p.stdout.setEncoding('utf8');
@@ -1258,35 +1258,47 @@ class Channels {
     try {
       const f = this._monitorPidFile();
       let list = []; try { list = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) {}
+      if (!Array.isArray(list)) list = [];
+      // at: just after it started - the reaper takes only a process that started by then (a pid reused later did not)
       list = list.filter((x) => x && x.pid !== p.pid).concat([{ pid: p.pid, cmd: String(cmd).slice(0, 2000), at: Date.now() }]).slice(-50);
       fs.mkdirSync(path.dirname(f), { recursive: true });
       fs.writeFileSync(f, JSON.stringify(list), { mode: 0o600 });
     } catch (e) {}
   }
   // A crashed board leaves detached monitors/channels polling; the next
-  // board kills the recorded pids (cmdline-checked where readable, so a
-  // reused pid is not killed) before starting its own (red team round 3).
+  // board kills the recorded pids before starting its own (red team round 3).
+  // Cross-platform (review 2026-12-20): the old check read /proc, which
+  // macOS and Windows do not have - there it killed nothing and then emptied
+  // the list, so the orphans ran on for good. Now, on all three: a pid that
+  // is gone (or another user's) is dropped; a running one is killed only
+  // when it is provably the one recorded - it started no later than it was
+  // recorded and its command line holds the recorded command (a reused pid
+  // started later, or runs something else); when the system cannot be
+  // asked, nothing is killed and the entry stays for the next board.
   _reapMonitorOrphans() {
     if (this._orphansReaped) return;
     this._orphansReaped = true;
     try {
       const f = this._monitorPidFile();
-      const list = JSON.parse(fs.readFileSync(f, 'utf8'));
-      for (const x of Array.isArray(list) ? list : []) {
-        if (!x || !x.pid || x.pid === process.pid) continue;
-        try {
-          const cmdline = fs.readFileSync('/proc/' + x.pid + '/cmdline', 'utf8');
-          // Exact argv token sequence match (shell wrapper or direct):
-          // a reused pid merely mentioning the path must not be killed.
-          const argv = cmdline.split('\0').filter(Boolean);
-          const want = String(x.cmd || '').split(/\s+/).filter(Boolean);
-          const seq = (a, b) => b.length && a.some((_, i) => b.every((w, j) => a[i + j] === w));
-          const shellSeq = argv.length >= 3 && argv[1] === '-c' && argv[2] === x.cmd;
-          if (!seq(argv, want) && !shellSeq) continue;
-        } catch (e) { continue; }   // no /proc (mac/win): cannot verify, do not kill blind
-        try { process.kill(-x.pid, 'SIGKILL'); } catch (e) { try { process.kill(x.pid, 'SIGKILL'); } catch (e2) {} }
+      let list = []; try { list = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return; }
+      if (!Array.isArray(list)) list = [];
+      const procInfo = this._procInfo || Shell.procInfo;
+      const pidState = this._pidState || Shell.pidState;
+      const running = list.filter((x) => x && Number.isInteger(x.pid) && x.pid !== process.pid && pidState(x.pid) === 'alive');
+      const info = running.length ? procInfo(running.map((x) => x.pid)) : new Map();
+      const flat = (t) => String(t || '').replace(/\\(?=")/g, '').replace(/["']/g, '').replace(/\s+/g, ' ').trim();
+      const keep = [];
+      for (const x of running) {
+        const i = info && info.get(x.pid);
+        if (!info) { keep.push(x); continue; }   // could not ask the system: leave it, decide next time
+        if (!i) continue;                         // ended between the two questions
+        const startedInTime = Number.isFinite(i.startMs) && Number.isFinite(x.at) && i.startMs <= x.at + 2000;
+        const same = !!flat(x.cmd) && flat(i.cmd).includes(flat(x.cmd));
+        if (!startedInTime || !same) continue;    // a reused pid: not ours, not killed, not kept
+        const pid = x.pid;
+        try { (this._killPid || ((n) => Shell.killTree({ pid: n, _boardGroup: process.platform !== 'win32', kill() { try { process.kill(n, 'SIGKILL'); } catch (e) {} } })))(pid); } catch (e) { keep.push(x); }
       }
-      fs.writeFileSync(f, '[]', { mode: 0o600 });
+      fs.writeFileSync(f, JSON.stringify(keep), { mode: 0o600 });
     } catch (e) {}
   }
   _stopMonitors(c) {
@@ -1422,7 +1434,7 @@ class Channels {
     // could break on a settings PATH meant for Claude's shell.
     let spawnEnv = process.env;
     try {
-      const extra = Portability.envFor(this.homeDir, c.cwd);
+      const extra = Portability.envFor(this.homeDir, c.cwd, c.provider);   // MCP secrets only for the provider they were written for
       if (Object.keys(extra).length) { spawnEnv = Object.assign({}, process.env, extra); spawnEnv.PATH = process.env.PATH; }
       // Plugin bin/ (2026-12-19): on the Bash PATH in Claude while enabled;
       // here the snapshot bin folders ride PATH for board-launched turns.

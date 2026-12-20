@@ -2,6 +2,7 @@
 // Red/blue team over the asset stack PR #29-#35 (0.77-0.83), fixes
 // accumulated at the 0.84 top. One test per finding, grouped by phase.
 const test = require('node:test');
+const { linkOrSkip } = require('./_link');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -125,10 +126,10 @@ test('0.80: settings.local env and hooks stay out of tracked destinations', () =
   assert.ok(!hooks.includes(Buffer.from('echo LOCAL-HOOK-CMD').toString('base64')));
 });
 
-test('0.80: @import cannot escape through a symlinked folder or read settings', () => {
+test('0.80: @import cannot escape through a symlinked folder or read settings', (t) => {
   const home = mk(), cwd = mk(), outside = mk();
   w(path.join(outside, 'notes.md'), 'OUTSIDE\n');
-  fs.symlinkSync(outside, path.join(cwd, 'link'), 'dir');
+  if (!linkOrSkip(t, outside, path.join(cwd, 'link'), 'dir')) return;
   w(path.join(home, '.claude', 'settings.json'), JSON.stringify({ env: { TOKEN: 'abc' } }));
   const rep = { skipped: [], degraded: [] };
   assert.ok(!P.expandImports('@link/notes.md', path.join(cwd, 'CLAUDE.md'), home, cwd, rep).includes('OUTSIDE'));

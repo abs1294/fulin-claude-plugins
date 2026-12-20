@@ -1125,7 +1125,8 @@ test('snapshot: source update recopies to a new version, old kept once', () => {
   assert.ok(fs.existsSync(first), 'previous version kept for sessions still holding it');
   const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
   const cmd = Buffer.from(/--command (\S+)/.exec(hooks.hooks.PreToolUse[0].hooks[0].command)[1], 'base64').toString('utf8');
-  assert.ok(cmd.includes(next), 'hook reference moved to the new snapshot: ' + cmd);
+  // a folder put into a command line goes in with forward slashes (lib/portability.js shellResolve)
+  assert.ok(cmd.includes(next.split(path.sep).join('/')), 'hook reference moved to the new snapshot: ' + cmd);
 });
 
 test('snapshot: over the cap stays on the original path and says the size', () => {
@@ -1147,7 +1148,7 @@ test('snapshot: over the cap stays on the original path and says the size', () =
   assert.deepStrictEqual(r.snapshots, []);
   const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
   const cmd = Buffer.from(/--command (\S+)/.exec(hooks.hooks.PreToolUse[0].hooks[0].command)[1], 'base64').toString('utf8');
-  assert.ok(cmd.includes(plug), 'reference stays on the original: ' + cmd);
+  assert.ok(cmd.includes(plug.split(path.sep).join('/')), 'reference stays on the original: ' + cmd);
 });
 
 test('shim transcript: board copy wins; untranslatable falls back and records', () => {

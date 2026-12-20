@@ -8,6 +8,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./_tmp');
+const { linkOrSkip } = require('./_link');
 const { fakeCli, lines, noSync } = require('./_fake');
 const Gemini = require('../lib/gemini');
 const Portability = require('../lib/portability');
@@ -367,7 +368,7 @@ test('red-team 2026-12-19: a reply that never completes is kept, and a last line
   assert.deepStrictEqual(again.map((x) => [x.tool, x.text]), [['Read', 'a']], 'the first tool is drawn, not overwritten');
 });
 
-test('red-team 2026-12-19: settings.json shapes we do not understand are kept, never written over', () => {
+test('red-team 2026-12-19: settings.json shapes we do not understand are kept, never written over', (t) => {
   const mk = (p, body) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
   const setup = (settings) => {
     const home = tmp(), cwd = path.join(home, 'proj');
@@ -394,22 +395,23 @@ test('red-team 2026-12-19: settings.json shapes we do not understand are kept, n
     assert.ok(s.hooks.BeforeTool[0].hooks[0].command.includes('--provider gemini'), 'hooks landed past the BOM');
   }
   // a symlinked settings file is written through, the link stands
-  if (process.platform !== 'win32') {
-    const { home, cwd, dest } = setup(undefined);
-    const real = path.join(home, 'elsewhere.json');
-    mk(real, JSON.stringify({ theme: 'dark' }));
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.symlinkSync(real, dest);
+  const { home: lh, cwd: lc, dest: ld } = setup(undefined);
+  const lreal = path.join(lh, 'elsewhere.json');
+  mk(lreal, JSON.stringify({ theme: 'dark' }));
+  fs.mkdirSync(path.dirname(ld), { recursive: true });
+  if (linkOrSkip(t, lreal, ld, 'file', { partial: 'symlink 的 settings.json 寫穿、斷掉的連結' })) {
+    const home = lh, cwd = lc, dest = ld, real = lreal;
     Portability.syncPortability(home, cwd, { provider: 'gemini' });
     assert.ok(fs.lstatSync(dest).isSymbolicLink(), 'the link is not replaced by a plain file');
     assert.ok(JSON.parse(fs.readFileSync(real, 'utf8')).hooks.BeforeTool, 'the real file got the hooks');
     // a dangling link is not absence: left alone, said
     const s2 = setup(undefined);
     fs.mkdirSync(path.dirname(s2.dest), { recursive: true });
-    fs.symlinkSync(path.join(s2.home, 'not-there.json'), s2.dest);
-    const r = Portability.syncPortability(s2.home, s2.cwd, { provider: 'gemini' });
-    assert.ok(fs.lstatSync(s2.dest).isSymbolicLink(), 'the dangling link stands');
-    assert.ok(r.skipped.some((x) => /settings\.json 讀不懂/.test(x)), 'and it is said');
+    if (linkOrSkip(t, path.join(s2.home, 'not-there.json'), s2.dest, 'file', { partial: '斷掉的連結' })) {
+      const r = Portability.syncPortability(s2.home, s2.cwd, { provider: 'gemini' });
+      assert.ok(fs.lstatSync(s2.dest).isSymbolicLink(), 'the dangling link stands');
+      assert.ok(r.skipped.some((x) => /settings\.json 讀不懂/.test(x)), 'and it is said');
+    }
   }
   // rewriting keeps the original file's permissions: a 0600 settings.json
   // (it can hold an API key) must not come back 0644 (review 2026-12-20)

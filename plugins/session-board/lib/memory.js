@@ -48,7 +48,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
-const readText = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { return null; } };
+const readText = (f) => { try { return fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, ''); } catch (e) { return null; } };   // a BOM hid a rule's paths: frontmatter (review 2026-12-20)
 const isDir = (f) => { try { return fs.lstatSync(f).isDirectory(); } catch (e) { return false; } };
 const isFile = (f) => { try { return fs.lstatSync(f).isFile(); } catch (e) { return false; } };
 const ls = (d) => { try { return fs.readdirSync(d).sort(); } catch (e) { return []; } };

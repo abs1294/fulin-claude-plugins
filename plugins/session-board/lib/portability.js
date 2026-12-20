@@ -142,6 +142,8 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const HookHandlers = require('./hookhandlers');   // prompt/agent/http handlers (phase 4)
 const Memory = require('./memory');   // Claude memory/rules/agent-memory conversion + round trip (2026-12-19)
+const Shell = require('./shell');   // hookShellPlan, carried into the hook shim (2026-12-20)
+const CmdWords = require('./cmdwords');   // a command line -> the commands it runs (deny/allow scopes), carried into the shim too
 const PluginParts = require('./pluginparts');   // LSP/monitors/workflows/bin/themes/channels/userConfig (2026-12-19)
 
 const MARK = 'session-board-portability';
@@ -207,6 +209,45 @@ function parseFrontmatter(text) {
 const yamlStr = (v) => JSON.stringify(String(v == null ? '' : v));   // a JSON string is a valid YAML double-quoted scalar
 const resolveRoot = (text, root) => String(text || '')
   .split('${CLAUDE_PLUGIN_ROOT}').join(root).split('$CLAUDE_PLUGIN_ROOT').join(root);
+// The same, for a command line a shell will parse (2026-12-20 review): a hook's command, a monitor, a headersHelper.
+// The rule: every place a folder of ours is put into text a shell reads goes through here, never resolveRoot.
+//  - On Windows the folder goes in with forward slashes (C:/Users/x/...): the hook now runs under Git Bash as in
+//    Claude Code, and bash takes the backslashes of an unquoted C:\Users\x as escapes and drops them (node
+//    ${CLAUDE_PLUGIN_ROOT}/hooks/x.js ran C:Usersx...hooks/x.js - "Cannot find module", nothing else said).
+//    node, Git Bash, cmd.exe and PowerShell all take C:/x/y.
+//  - Written where no quotes are, a folder holding a space or another character a shell splits on is put in double
+//    quotes (understood by bash, cmd.exe and PowerShell alike); inside "..." it goes in with bash's escapes for
+//    " $ ` and backslash; inside '...' as it is (a ' in it closed and reopened).
+// vars: {NAME: value} - ${NAME} and $NAME are replaced; a value of null/undefined leaves that name alone.
+// Values that do not go through a shell (MCP/LSP command and args, spawned as an array; env values; skill and
+// prompt text) keep resolveRoot.
+function shellResolve(text, vars, platform) {
+  const s = String(text || '');
+  const win = (platform || process.platform) === 'win32';
+  const names = Object.keys(vars || {}).filter((k) => vars[k] !== null && vars[k] !== undefined)
+    .flatMap((k) => ['${' + k + '}', '$' + k]).sort((a, b) => b.length - a.length);
+  if (!names.length) return s;
+  const valueOf = (tok) => { const k = tok.replace(/^\$\{?|\}$/g, ''); const v = String(vars[k]); return win ? v.replace(/\\/g, '/') : v; };
+  let out = '', q = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    const tok = names.find((t) => s.startsWith(t, i) && (t.endsWith('}') || !/[A-Za-z0-9_]/.test(s[i + t.length] || '')));
+    if (tok && q !== "'") {
+      const v = valueOf(tok);
+      if (q === '"') out += v.replace(/["$`\\]/g, '\\$&');
+      else if (/^[A-Za-z0-9_./:@%+=,~-]*$/.test(v)) out += v;
+      else out += '"' + v.replace(/["$`\\]/g, '\\$&') + '"';
+      i += tok.length - 1; continue;
+    }
+    if (tok && q === "'") { out += valueOf(tok).replace(/'/g, "'\\''"); i += tok.length - 1; continue; }
+    if (q === "'") { if (c === "'") q = ''; out += c; continue; }
+    if (c === '\\' && i + 1 < s.length) { out += c + s[i + 1]; i++; continue; }
+    if (q === '"') { if (c === '"') q = ''; out += c; continue; }
+    if (c === "'" || c === '"') q = c;
+    out += c;
+  }
+  return out;
+}
 
 // ---- sources ----
 function pluginRoots(homeDir) {
@@ -580,56 +621,10 @@ function parseToolList(v) {
 const globRe = (pat) => new RegExp('^' + String(pat).split('*').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$');
 // A compound shell command is several commands: Bash(git *) must not bless
 // `git status; rm -rf /` (allowlist) and Bash(rm *) must still catch
-// `echo hi; rm -rf /` (denylist). Split on ; & | and newlines outside
-// quotes, then normalise each segment (env assignments, sudo/command/env
-// prefixes, /bin/rm -> rm, bash -c '...' unwrapped once) before matching.
-function bashSegments(cmd) {
-  const out = []; let cur = '', quote = '';
-  const s = String(cmd || '');
-  // Command substitution runs too: echo $(rm -rf /) and `rm -rf /` are
-  // compound commands a deny scope must see inside (review #31).
-  for (const m of s.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)) {
-    for (const seg of bashSegments(m[1] || m[2] || '')) out.push(seg);
-  }
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (quote) { cur += ch; if (ch === quote && s[i - 1] !== '\\') quote = ''; continue; }
-    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
-    if (ch === ';' || ch === '\n' || ch === '|' || ch === '&') {
-      if (s[i + 1] === ch && (ch === '|' || ch === '&')) i++;
-      if (cur.trim()) out.push(cur.trim());
-      cur = ''; continue;
-    }
-    cur += ch;
-  }
-  if (cur.trim()) out.push(cur.trim());
-  return out.length ? out : [s.trim()];
-}
-function normalizeSegment(seg) {
-  let t = String(seg || '').trim();
-  if (t.startsWith('(') && t.endsWith(')')) t = t.slice(1, -1).trim();
-  for (;;) {
-    const before = t;
-    t = t.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+/, '');
-    t = t.replace(/^(?:sudo|command|env|nice|time|nohup|exec|eval|builtin|stdbuf|setsid|busybox)\s+(?:(?:-u|--user|-g|--group|-h|--host|-p|--prompt|-o|-e|-i)\s+\S+\s+|--\S+=\S+\s+|-\S+\s+)*/, '');
-    t = t.replace(/^timeout\s+(?:-\S+\s+)*[0-9]+[smhd]?\s+/, '');   // timeout 5 rm ...
-    t = t.replace(/^!\s*/, '');
-    if (t === before) break;
-  }
-  const inner = /^(?:\S*[\\/])?(?:bash|sh|zsh)(?:\.exe)?\s+-c\s+(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(t)
-    || /^(?:\S*[\\/])?(?:powershell|pwsh)(?:\.exe)?\s+(?:-\S+\s+)*-(?:Command|c)\s+(?:"([^"]*)"|'([^']*)'|(\S[\s\S]*))/.exec(t)
-    || /^(?:\S*[\\/])?cmd(?:\.exe)?\s+\/[cC]\s+(?:"([^"]*)"|'([^']*)'|(\S[\s\S]*))/.exec(t);
-  if (inner) return bashSegments(inner[1] || inner[2] || inner[3] || '').map(normalizeSegment).flat();
-  // PowerShell deletion aliases are rm by another name on Windows shells.
-  t = t.replace(/^(?:Remove-Item|ri|del|erase)(?=\s|$)/i, 'rm');
-  // find ... -exec rm {} \; and xargs rm: the executed command is the segment.
-  const execAt = t.search(/\s-exec(?:dir)?\s+/);
-  if (execAt >= 0) return normalizeSegment(t.slice(execAt).replace(/^\s-exec(?:dir)?\s+/, '').replace(/\s*\\;.*$/, '').replace(/\s*\+\s*$/, ''));
-  const xargs = /^xargs\s+(?:-\S+\s+)*(\S[\s\S]*)$/.exec(t);
-  if (xargs) return normalizeSegment(xargs[1]);
-  return [t.replace(/^(\S*\/)(\S+)/, '$2')];
-}
-const bashCommands = (cmd) => bashSegments(cmd).flatMap(normalizeSegment).filter(Boolean);
+// `echo hi; rm -rf /` (denylist). lib/cmdwords.js takes the line apart into
+// the commands it runs, each led by its program (2026-12-20: one rule for
+// every spelling, not a list of known ones - see there).
+const bashCommands = (cmd) => CmdWords.commandSegments(cmd);
 // Claude's legacy scope spelling Bash(rm:*) means rm with any arguments.
 const normalizeScope = (scope) => String(scope || '').replace(/:\*$/, ' *');
 function segmentMatchesScope(scope0, seg) {
@@ -721,8 +716,12 @@ function hookSources(homeDir, cwd = '', scope = 'personal', o = {}) {
   const readHooks = (file, root, label, plugin, sc) => {
     let text;
     try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return; }
-    try { add(parseJson(text).hooks, root, label, plugin, sc); }
-    catch (e) { if (o.onBad) o.onBad(file, label, sc); }
+    let j;
+    try { j = parseJson(text); } catch (e) { if (o.onBad) o.onBad(file, label, sc); return; }
+    // not an object, or hooks there but not an object: unreadable, not "no
+    // hooks" - that would remove what was converted from it (review 2026-12-20)
+    if (!j || typeof j !== 'object' || Array.isArray(j) || badMap(j.hooks)) { if (o.onBad) o.onBad(file, label, sc); return; }
+    add(j.hooks, root, label, plugin, sc);
   };
   if (scope !== 'project') {
     readHooks(path.join(homeDir, '.claude', 'settings.json'), path.join(homeDir, '.claude'), '個人 settings', false, 'personal');
@@ -964,7 +963,9 @@ function referencedSpecs(homeDir, dirName) {
   files.add(path.join(homeDir, '.codex', 'hooks.json'));
   files.add(path.join(homeDir, '.copilot', 'hooks', MARK + '.json'));
   files.add(geminiSettings(homeDir));
-  const re = new RegExp(dirName + '[\\\\/]([A-Za-z0-9]+\\.json)', 'g');
+  // [\\/]+: in a JSON or TOML string a Windows path's backslash is written doubled (mcp-proxy-specs\\x.json) - with
+  // one only, every spec a Gemini/Codex entry pointed at read as unreferenced and was swept (2026-12-20 review)
+  const re = new RegExp(dirName + '[\\\\/]+([A-Za-z0-9]+\\.json)', 'g');
   for (const f of files) {
     let text = '';
     try { if (fs.statSync(f).size > 4 * 1024 * 1024) continue; text = fs.readFileSync(f, 'utf8'); } catch (e) { continue; }
@@ -1039,7 +1040,7 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     // point at the board's copy, so the source plugin can be deleted,
     // renamed or updated without breaking the converted hook.
     const effRoot = h.plugin ? snapshotPlugin(homeDir, h.label, h.root, report) : h.root;
-    let command = type === 'command' ? resolveRoot(h.handler.command, effRoot) : '';
+    let command = type === 'command' ? shellResolve(h.handler.command, { CLAUDE_PLUGIN_ROOT: effRoot }) : '';
     if (type === 'command' && effRoot !== h.root) {
       command = command.split(h.root).join(effRoot)
         .split(h.root.split(path.sep).join('/')).join(effRoot.split(path.sep).join('/'));
@@ -1134,6 +1135,20 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
   // deny match outright; an ask match is blocked with its reason too - the
   // other providers cannot ask the board's user from a hook, and letting it
   // through would widen what Claude would have stopped to ask about.
+  // permissions (or its deny/ask) there but not the shape Claude reads:
+  // unreadable, not "no rules" - the guard built from them last sync must
+  // not be dropped, that would let through what was denied (review 2026-12-20)
+  {
+    const scopes = (o.scope || 'personal') === 'project' ? (o.excludeLocal ? ['project'] : ['project', 'local']) : ['personal'];
+    for (const s of settingsSources(homeDir, o.cwd || '')) {
+      if (!scopes.includes(s.scope) || !s.obj) continue;
+      const pm = s.obj.permissions;
+      if (badMap(pm) || (pm && ['deny', 'ask'].some((k) => pm[k] !== undefined && !Array.isArray(pm[k])))) {
+        badSource = true;
+        report.skipped.push('settings ' + s.file + '：permissions 的形狀讀不懂（不是物件，或 deny／ask 不是清單），hooks 和 deny 守門這次不轉、已轉的不刪');
+      }
+    }
+  }
   const perm = permissionGuard(homeDir, o.cwd || '', o.scope || 'personal', report, o);
   if (perm) guard.push(perm);
   if (guard.length) {
@@ -1155,6 +1170,8 @@ const SHIM_SOURCE = `'use strict';
 // Runs one original Claude hook command under Codex/Copilot/Gemini: provider payload
 // in -> Claude-shaped payload to the hook -> its decision translated back.
 const { spawn, spawnSync } = require('child_process');
+const hookShellPlan = ${Shell.hookShellPlan.toString()};
+const commandSegments = ${CmdWords.commandSegments.toString()};
 const args = {};
 for (let i = 2; i + 1 < process.argv.length; i += 2) args[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
 const unb64 = (s) => (s === '-' || !s ? '' : Buffer.from(String(s), 'base64').toString('utf8'));   // '-' is how an empty value survives the shell
@@ -1299,7 +1316,7 @@ process.stdin.on('end', () => {
   // would widen what Claude would have stopped.
   if (ifSpec && rawTool) {
     const globHit = (pat, str) => { const parts = String(pat).split('*'); let at = 0; for (let i = 0; i < parts.length; i++) { const part = parts[i]; if (!part) continue; const found = str.indexOf(part, at); if (found < 0 || (i === 0 && found !== 0)) return false; at = found + part.length; } return parts[parts.length - 1] === '' || at === str.length; };
-    const m2 = /^([^(]+)(?:\((.*)\))?$/.exec(ifSpec.trim());
+    const m2 = /^([^(]+)(?:\\((.*)\\))?$/.exec(ifSpec.trim());
     let hit = true;
     if (m2) {
       const base = m2[1].trim(), scope = (m2[2] || '').trim();
@@ -1307,11 +1324,10 @@ process.stdin.on('end', () => {
       if (hit && scope && scope !== '*') {
         const cmd = payload.tool_input && typeof payload.tool_input === 'object' ? String(payload.tool_input.command || '') : '';
         if (toolName === 'Bash' && cmd) {
-          let sc = scope;
-          const colon = /^([^\\s:*]+):\\*$/.exec(sc);
-          if (colon) sc = colon[1] + ' *';
+          const sc = scope.replace(/:\\*$/, ' *');
           const prefix = sc.replace(/\\s*\\*.*$/, '').trim();
-          hit = cmd.split(/&&|\\|\\||[;|\\n]/).map((x) => x.trim()).filter(Boolean)
+          // the command taken apart the same way as the deny guard (lib/cmdwords.js)
+          hit = commandSegments(cmd)
             .some((seg) => globHit(sc, seg) || seg === prefix || seg.startsWith(prefix + ' '));
         }
       }
@@ -1355,46 +1371,7 @@ process.stdin.on('end', () => {
     // lib/portability.js bashCommands): a deny hits when ANY segment
     // matches, an allowlist only passes when EVERY segment matches some
     // allowed spec - Bash(git *) must not bless a git command chained to rm.
-    const bashSegs = (cmd) => {
-      const out = []; let cur = '', quote = '';
-      const str = String(cmd || '');
-      for (let i = 0; i < str.length; i++) {
-        const ch = str[i];
-        if (quote) { cur += ch; if (ch === quote && str[i - 1] !== '\\\\') quote = ''; continue; }
-        if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
-        if (ch === ';' || ch === '\\n' || ch === '|' || ch === '&') {
-          if (str[i + 1] === ch && (ch === '|' || ch === '&')) i++;
-          if (cur.trim()) out.push(cur.trim());
-          cur = ''; continue;
-        }
-        cur += ch;
-      }
-      if (cur.trim()) out.push(cur.trim());
-      const norm = (seg) => {
-        let t = String(seg || '').trim().replace(/^!\\s*/, ''); if (t.startsWith('(') && t.endsWith(')')) t = t.slice(1, -1).trim();
-        const subs = [];
-        t = t.replace(/\\\$\\(([^()]*)\\)|\x60([^\x60]*)\x60/g, (m, a, b) => { subs.push(a || b || ''); return ' '; });
-        for (;;) {
-          const before = t;
-          t = t.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\\S+)\\s+/, '');
-          t = t.replace(/^(?:sudo|command|env|nice|time|nohup|exec|eval|builtin|stdbuf|setsid|busybox)\\s+(?:-(?:u|g|h|p|C|D|T|o|e|i)\\s+\\S+\\s+|-\\S+\\s+)*/, '');
-          t = t.replace(/^timeout\\s+(?:-\\S+\\s+)*[0-9]+[smhd]?\\s+/, '');
-          if (t === before) break;
-        }
-        const findExec = /\\s-exec(?:dir)?\\s+(.+?)(?:\\s+\\{\\})?(?:\\s+\\\\;)?\\s*$/.exec(t);
-        if (findExec) return subs.flatMap(bashSegs).concat(bashSegs(findExec[1]));
-        const xargs = /^xargs\\s+(?:-\\S+\\s+)*(.+)$/.exec(t);
-        if (xargs) t = xargs[1];
-        if (subs.length) return subs.flatMap(bashSegs).concat(t.trim() ? [t.replace(/^(\\S*\\/)(\\S+)/, '$2')] : []);
-        const inner = /^(?:\\S*[\\/])?(?:bash|sh|zsh)(?:\\.exe)?\\s+-c\\s+(?:"([^"]*)"|'([^']*)'|(\\S+))/.exec(t)
-          || /^(?:\\S*[\\/])?(?:powershell|pwsh)(?:\\.exe)?\\s+(?:-\\S+\\s+)*-(?:Command|c)\\s+(?:"([^"]*)"|'([^']*)'|(\\S[\\s\\S]*))/.exec(t)
-          || /^(?:\\S*[\\/])?cmd(?:\\.exe)?\\s+\\/[cC]\\s+(?:"([^"]*)"|'([^']*)'|(\\S[\\s\\S]*))/.exec(t);
-        if (inner) return bashSegs(inner[1] || inner[2] || inner[3] || '');
-        t = t.replace(/^(?:Remove-Item|ri|del|erase)(?=\\s|$)/i, 'rm');
-        return [t.replace(/^(\\S*[\\/])(\S+)/, '$2')];
-      };
-      return (out.length ? out : [str.trim()]).flatMap(norm).filter(Boolean);
-    };
+    const bashSegs = commandSegments;   // lib/cmdwords.js, carried whole (see the top of this file)
     const cmdOf = () => payload.tool_input && typeof payload.tool_input === 'object' ? String(payload.tool_input.command || '') : '';
     const specParts = (spec) => {
       const m = /^([^(]+)(?:\\((.*)\\))?$/.exec(String(spec).trim());
@@ -1402,9 +1379,9 @@ process.stdin.on('end', () => {
       return { base: m[1].trim(), scope: (m[2] || '').trim() };
     };
     const segHit = (scope0, seg) => {
-      let scope = String(scope0 || '').trim();
-      const colon = /^([^\\s:*]+):\\*$/.exec(scope);
-      if (colon) scope = colon[1] + ' *';
+      // Claude's legacy Bash(git push:*) is git push with any arguments - a scope
+      // with a space in it too (the same rule as normalizeScope in lib/portability.js)
+      const scope = String(scope0 || '').trim().replace(/:\\*$/, ' *');
       if (globRe(scope).test(seg)) return true;
       const prefix = scope.replace(/\\s*\\*.*$/, '').trim();
       return !!prefix && (seg === prefix || seg.startsWith(prefix + ' '));
@@ -1434,7 +1411,7 @@ process.stdin.on('end', () => {
     // without an agent name. A scope the guard cannot see (a path, a domain)
     // blocks the whole tool - conservative, never wider than Claude.
     const specHitWide = (spec) => {
-      const m = /^([^(]+)(?:\((.*)\))?$/.exec(String(spec).trim());
+      const m = /^([^(]+)(?:\\((.*)\\))?$/.exec(String(spec).trim());
       if (!m) return false;
       const base = m[1].trim();
       if (base !== '*' && !globRe(base).test(toolName)) return false;
@@ -1513,12 +1490,28 @@ process.stdin.on('end', () => {
     process.exit(0);
   }
   if (!command) process.exit(0);   // guard-only hook, nothing else to run
-  const run = args.shell === 'powershell'
-    ? spawnSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', command],
-      { input: JSON.stringify(payload), encoding: 'utf8', env, cwd, timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024, windowsHide: true })
-    : spawnSync(command, { shell: true, input: JSON.stringify(payload), encoding: 'utf8', env, cwd, timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
+  // bash (Git Bash on Windows, not cmd.exe) or PowerShell, as Claude Code runs a hook (lib/shell.js hookShellPlan)
+  const plan = hookShellPlan(args.shell === 'powershell' ? 'powershell' : 'bash', command);
+  const run = spawnSync(plan.file, plan.args,
+    { shell: plan.shell, input: JSON.stringify(payload), encoding: 'utf8', env, cwd, timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
   const stdout = String(run.stdout || '').trim();
   const stderr = String(run.stderr || '').trim();
+  if (run.status !== 0 && run.status !== 2) {
+    // Failed: ended with another code, could not start, or ran out of time (2026-12-20 review: "Cannot find module"
+    // answered exit 0 and nothing, a hook silently gone). As in Claude Code a failure does not block and its output
+    // is not read as an answer; it is said on stderr. The shim still ends 0: how Codex/Copilot/Gemini read another
+    // code is not measured, and one reading it as a refusal would turn a broken hook into one that blocks every tool
+    // call. A command written for cmd.exe (a bare C:\\x path, %VAR%) is named as the likely reason.
+    const why = run.error ? (run.error.code === 'ETIMEDOUT' ? '逾時' : '跑不起來：' + String(run.error.message || run.error).slice(0, 160))
+      : '結束碼 ' + (run.status === null ? (run.signal || '?') : run.status);
+    const lines = stderr.split(/\\r?\\n/).map((l) => l.trim()).filter(Boolean);
+    const tail = (lines.find((l) => /error|not found|no such file|cannot|denied/i.test(l)) || lines[lines.length - 1] || '').slice(0, 300);
+    const cmdExe = process.platform === 'win32' && args.shell !== 'powershell'
+      && (/(^|[\\s=])[A-Za-z]:\\\\/.test(command) || /%[A-Za-z_][A-Za-z0-9_()]*%/.test(command));
+    process.stderr.write('[session-board] hook ' + event + ' 失敗（' + why + '）' + (tail ? '：' + tail : '')
+      + (cmdExe ? '（這條指令像是寫給 cmd.exe 的：hook 用 Git Bash 跑，沒加引號的 C:\\\\… 路徑改成 C:/… 或加引號，%變數% 改成 $變數）' : '') + '\\n');
+    process.exit(0);
+  }
   let out = null;
   // The whole stdout first (a hook may pretty-print its JSON), then the last line
   // (a hook may log before its answer) - last-line-only dropped pretty JSON whole.
@@ -2045,10 +2038,42 @@ function codexEnv(env, label, report) {
   return { lit, fwd };
 }
 const SECRET_KEY_RE = /(TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|ACCESS[-_]?KEY|AUTH|CREDENTIAL|PRIVATE|COOKIE|SESSION|BEARER|DSN|CONNECTION[-_]?STRING|CERT)/i;
+// A literal secret in a server's arguments: --token=abc, and the same written
+// as two arguments, --token abc (review 2026-12-20: only the = form was seen).
+// A value that is a ${VAR} reference is not a literal.
+// The rule (2026-12-20 review: --no-auth, --auth oauth, --api-key-env MY_KEY were all called secrets): a flag whose
+// name is secret-like (and not a negation --no-..., nor one naming where the secret is: ...-file/-path/-env/-var ...)
+// with a value that looks like a key - not a ${VAR} or $VAR reference, not one of the plain words such flags take
+// (oauth, none, true, ...), not another flag. An all-capitals value is a key too (AKIAIOSFODNN7EXAMPLE, S3CR3T):
+// a flag that takes a variable's name says so (-env/-var), and erring here only keeps the server out of a tracked file.
+const SECRET_FLAG_NAME = /^-{0,2}[A-Za-z0-9_.-]*(token|secret|password|passwd|api[-_]?key|access[-_]?key|auth|credential|cookie|bearer)[A-Za-z0-9_.-]*$/i;
+const NOT_SECRET_FLAG = /^-{1,2}no[-_]|(?:file|path|dir|url|type|mode|header|env|var|name|method|provider|scheme|kind|flow|strategy)$/i;
+const PLAIN_WORD = /^(?:oauth2?|none|true|false|yes|no|on|off|auto|basic|bearer|token|apikey|api-key|disabled|enabled|null|default|required|optional|[01])$/i;
+const secretLike = (v) => v !== '' && !v.startsWith('-') && !v.includes('${') && !/^\$[A-Za-z_]/.test(v)
+  && !PLAIN_WORD.test(v);
+function argsHoldSecret(args) {
+  const a = Array.isArray(args) ? args.map((x) => String(x)) : [];
+  return a.some((x, i) => {
+    const eq = /^([^=\s]+)\s*=(.*)$/.exec(x);
+    if (eq) return SECRET_FLAG_NAME.test(eq[1]) && !NOT_SECRET_FLAG.test(eq[1]) && secretLike(eq[2]);
+    return /^-/.test(x) && SECRET_FLAG_NAME.test(x) && !NOT_SECRET_FLAG.test(x) && i + 1 < a.length && secretLike(a[i + 1]);
+  });
+}
 // Gemini's settings.json is a file people commit: a literal secret env value
 // must not travel into it verbatim (review #32). Gemini expands ${VAR} in
 // settings and loads .gemini/.env, so the value moves to the 0600 .env
 // (syncMcp writes it) and settings keeps only the reference.
+// The .env variable a server's secret moves to: named by server AND key
+// (review 2026-12-20, measured: two servers with an env API_KEY each wrote
+// one API_KEY line, and the second server's value reached both). The name
+// part carries a short hash of the exact server name, so servers whose
+// names clean up the same (a-b, a_b, A-B) never share a variable either.
+function geminiEnvKey(server, key) {
+  const up = (x) => String(x).toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  const k = up(key);
+  return 'SB_MCP_' + up(server) + '_' + sha1(String(server)).slice(0, 6).toUpperCase() + '_'
+    + (k === String(key) ? k : k + '_' + sha1(String(key)).slice(0, 4).toUpperCase());
+}
 function geminiSecretEnv(name, env, headers, report, o) {
   const outEnv = Object.assign({}, env);
   const outHeaders = headers ? Object.assign({}, headers) : headers;
@@ -2060,16 +2085,16 @@ function geminiSecretEnv(name, env, headers, report, o) {
   };
   for (const [k, v] of Object.entries(outEnv)) {
     if (SECRET_KEY_RE.test(k) && v && !/^\$\{?[A-Za-z_]/.test(v)) {
-      collect(k, v);
-      outEnv[k] = '${' + k + '}';
-      if (report) report.degraded.push('MCP「' + name + '」→ Gemini：env ' + k + ' 的值不原文寫進 settings.json，改放 .gemini/.env（0600）並以 ${' + k + '} 引用');
+      const envKey = geminiEnvKey(name, k);
+      collect(envKey, v);
+      outEnv[k] = '${' + envKey + '}';
+      if (report) report.degraded.push('MCP「' + name + '」→ Gemini：env ' + k + ' 的值不原文寫進 settings.json，改放 .gemini/.env（0600）並以 ${' + envKey + '} 引用');
     }
   }
   if (outHeaders) for (const [k, v] of Object.entries(outHeaders)) {
     const bearer = /^Bearer\s+(\S+)$/i.exec(v);
     if ((SECRET_KEY_RE.test(k) || k.toLowerCase() === 'authorization') && v && !v.includes('${')) {
-      const envKey = 'SB_MCP_' + String(name).toUpperCase().replace(/[^A-Z0-9]+/g, '_') + '_'
-        + k.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+      const envKey = geminiEnvKey(name, k);
       collect(envKey, bearer ? bearer[1] : v);
       outHeaders[k] = bearer ? 'Bearer ${' + envKey + '}' : '${' + envKey + '}';
       if (report) report.degraded.push('MCP「' + name + '」→ Gemini：header ' + k + ' 的值不原文寫進 settings.json，改放 .gemini/.env（0600）並以 ${' + envKey + '} 引用');
@@ -2183,8 +2208,7 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
       const spec = { provider, name, type, url: entryUrl, scope: o.scopeKey || 'personal' };
       if (Object.keys(headers).length) spec.headers = headers;
       if (entry.headersHelper) {
-        spec.headersHelper = effRoot ? resolveRoot(String(entry.headersHelper), effRoot) : String(entry.headersHelper);
-        if (dataDir) spec.headersHelper = spec.headersHelper.split('${CLAUDE_PLUGIN_DATA}').join(dataDir).split('$CLAUDE_PLUGIN_DATA').join(dataDir);
+        spec.headersHelper = shellResolve(String(entry.headersHelper), { CLAUDE_PLUGIN_ROOT: effRoot || null, CLAUDE_PLUGIN_DATA: dataDir || null });
         if (spec.headersHelper.includes('${user_config.')) report.degraded.push(label + '：headersHelper 是 shell 指令，userConfig 值不代入指令字串（值裡的特殊字元會改變指令），${user_config.*} 原樣留著、可能跑不起來');
       }
       const specFile = writeMcpSpec(o.homeDir, spec, report, o.dry);
@@ -2223,8 +2247,7 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
       if (Object.keys(lit).length) out.http_headers = lit;
       if (Object.keys(fromEnv).length) out.env_http_headers = fromEnv;
       if (entry.headersHelper) {
-        out.http_headers_helper = effRoot ? resolveRoot(String(entry.headersHelper), effRoot) : String(entry.headersHelper);
-        if (dataDir) out.http_headers_helper = out.http_headers_helper.split('${CLAUDE_PLUGIN_DATA}').join(dataDir).split('$CLAUDE_PLUGIN_DATA').join(dataDir);
+        out.http_headers_helper = shellResolve(String(entry.headersHelper), { CLAUDE_PLUGIN_ROOT: effRoot || null, CLAUDE_PLUGIN_DATA: dataDir || null });
         if (out.http_headers_helper.includes('${user_config.')) report.degraded.push(label + '：headersHelper 是 shell 指令，userConfig 值不代入指令字串，${user_config.*} 原樣留著、可能跑不起來');
       }
       if (timeout) report.degraded.push(label + '：timeout 不帶過去（Codex 的逾時欄位語意不同）');
@@ -2249,18 +2272,27 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
 // (~/.claude.json projects[<cwd>]) is private to this folder: it crosses
 // only into destinations the board git-excludes, never into a tracked or
 // shared file (syncMcp decides, per provider).
+// A map field (mcpServers, env, lspServers ...) that is there but is not a
+// plain object - a list, a string, null - is unreadable, never empty: empty
+// would delete everything converted from it last sync (review 2026-12-20:
+// a personal mcpServers of [] removed the board's Gemini/Copilot entries).
+const badMap = (v) => v !== undefined && (!v || typeof v !== 'object' || Array.isArray(v));
 function mcpSources(homeDir, cwd, report) {
   const userFile = path.join(homeDir, '.claude.json');
   const user = readJsonState(userFile);
   const serversOf = (obj) => (obj && obj.mcpServers && typeof obj.mcpServers === 'object' && !Array.isArray(obj.mcpServers) ? obj.mcpServers : {});
+  if (user.state === 'ok' && badMap(user.obj.mcpServers)) {
+    user.state = 'bad';
+    report.skipped.push('MCP 個人（' + userFile + '）：mcpServers 不是物件，個人 MCP 這次不轉、已轉的條目不刪');
+  }
   const out = {
     user: { state: user.state, file: userFile, servers: user.state === 'ok' ? serversOf(user.obj) : {} },
     project: { state: 'absent', file: cwd ? path.join(cwd, '.mcp.json') : '', servers: {} },
     local: { state: 'absent', file: userFile, servers: {} },
     pluginUser: [], pluginProject: [],
   };
-  if (user.state === 'bad') report.skipped.push('MCP 個人（' + userFile + '）：檔案讀不懂，個人 MCP 這次不轉，原檔不動');
-  if (cwd && user.state === 'ok') {
+  if (user.state === 'bad' && !user.obj) report.skipped.push('MCP 個人（' + userFile + '）：檔案讀不懂，個人 MCP 這次不轉，原檔不動');
+  if (cwd && user.obj) {
     const local = user.obj.projects && user.obj.projects[cwd] && user.obj.projects[cwd].mcpServers;
     if (local && typeof local === 'object' && !Array.isArray(local)) out.local = { state: 'ok', file: userFile, servers: local };
     else if (local !== undefined) {
@@ -2284,10 +2316,12 @@ function mcpSources(homeDir, cwd, report) {
   const pluginServers = (root) => {
     const mcpFile = readJsonState(path.join(root, '.mcp.json'));
     if (mcpFile.state === 'bad') return { servers: {}, bad: true };
+    if (mcpFile.state === 'ok' && badMap(mcpFile.obj.mcpServers)) return { servers: {}, bad: true };
     let servers = mcpFile.state === 'ok' ? serversOf(mcpFile.obj) : {};
     if (!Object.keys(servers).length) {
       const manifest = readJsonState(path.join(root, '.claude-plugin', 'plugin.json'));
       if (manifest.state === 'bad' && mcpFile.state !== 'ok') return { servers: {}, bad: true };
+      if (manifest.state === 'ok' && badMap(manifest.obj.mcpServers)) return { servers: {}, bad: true };
       if (manifest.state === 'ok') servers = serversOf(manifest.obj);
     }
     return { servers, bad: false };
@@ -2428,8 +2462,9 @@ function tomlSegments(text) {
   for (const line of lines) {
     const wasMulti = !!inMulti;
     if (!inMulti && depth === 0) {
-      const m = /^\s*\[\[([^\]]+)\]\]\s*(#.*)?$/.exec(line) || /^\s*\[([^\]]+)\]\s*(#.*)?$/.exec(line);
-      if (m) { segs.push({ header: m[1].trim(), lines: [line], codeLines: [line] }); continue; }
+      const arr = /^\s*\[\[([^\]]+)\]\]\s*(#.*)?$/.exec(line);
+      const m = arr || /^\s*\[([^\]]+)\]\s*(#.*)?$/.exec(line);
+      if (m) { segs.push({ header: m[1].trim(), array: !!arr, lines: [line], codeLines: [line] }); continue; }
       // A line starting with [ that is not a whole header is an array value
       // (or already-invalid TOML); it is content, not a reason to refuse
       // the whole file - [[array]] tables and nested arrays are ordinary
@@ -2495,12 +2530,24 @@ function tomlSyntaxError(text) {
   const segs = tomlSegments(text || '');
   if (segs.unclosed) return '有多行字串沒有關閉';
   if (segs.depth !== 0) return '有陣列／inline table 沒有關閉';
-  const tables = new Set();
+  // [[name]] is an array of tables: each one adds an element, so the same
+  // header again is legal TOML (review 2026-12-20: it was refused as a
+  // repeated table, and with it every MCP/settings edit of the file). Its
+  // sub-tables ([name.x]) belong to the latest element and may come again
+  // under the next one. A plain [name] and a [[name]] for the same name, or
+  // a plain table twice, is still an error.
+  const tables = new Set(), arrays = new Set();
   for (const seg of segs) {
     if (seg.header) {
       const norm = seg.header.replace(/\s+/g, '');
-      if (tables.has(norm)) return '表 [' + seg.header + '] 重複定義';
-      tables.add(norm);
+      if (seg.array) {
+        if (tables.has(norm)) return '表 [' + seg.header + '] 和陣列表 [[' + seg.header + ']] 重複定義';
+        arrays.add(norm);
+        for (const t of [...tables]) if (t.startsWith(norm + '.')) tables.delete(t);   // a new element: its sub-tables start over
+      } else {
+        if (tables.has(norm) || arrays.has(norm)) return '表 [' + seg.header + '] 重複定義';
+        tables.add(norm);
+      }
     }
     const keys = new Set();
     let cont = 0;   // bracket depth of a multiline value within this table
@@ -2624,9 +2671,20 @@ function stripBlock(text, begin, end, knownKeys) {
 // Gemini MCP secrets into .gemini/.env (0600). A hand-written .env is not
 // appended to and never git-excluded by us: the values then live in board
 // state and ride board injection (envFor), said in the report.
-function writeMcpSecrets(homeDir, cwd, report) {
+const mcpEnvStateFile = (homeDir, scopeKey) => path.join(statePaths(homeDir).stateDir, 'mcp-env', sha1(scopeKey).slice(0, 16) + '.json');
+// Whose lines are whose in .gemini/.env (2026-12-20 review): the file can hold two blocks the board wrote - this MCP
+// block and the settings env block (syncGeminiEnv) - and the user's own lines. The board's lines are told by its own
+// begin/end markers AND the keys the manifest records it wrote there (ownership[dest].envKeys here, the settings
+// record for the other block), never guessed from "is anything else in the file": the settings block counted as
+// hand-written, the file was then treated as the user's, and the second sync took the secrets out of it.
+// A .env with no MCP record is from before keys were recorded: a marked block holding only assignments is the
+// board's (taken whole, as before); from then on the record decides.
+function writeMcpSecrets(homeDir, cwd, report, ownership, prevSettings) {
+  ownership = ownership || {}; prevSettings = prevSettings || {};
   const secrets = report._mcpSecrets || [];
   delete report._mcpSecrets;
+  const hold = report._mcpHold || new Set();
+  delete report._mcpHold;
   const byScope = new Map();
   for (const x of secrets) {
     if (!byScope.has(x.scopeKey)) byScope.set(x.scopeKey, {});
@@ -2636,18 +2694,26 @@ function writeMcpSecrets(homeDir, cwd, report) {
     ...(cwd ? [['project:' + cwdKey(cwd),
       path.join(cwd, '.gemini', '.env')]] : [])];
   for (const [scopeKey, dest] of scopes) {
+    // the scope's source could not be read: its .env lines and board-state copy stay exactly as they are
+    if (hold.has(scopeKey)) continue;
     const env = byScope.get(scopeKey) || {};
     let text = null;
     try { text = fs.readFileSync(dest, 'utf8'); } catch (e) { if (e && e.code !== 'ENOENT') continue; }
-    const base = stripBlock(text || '', MCP_ENV_BEGIN, MCP_ENV_END);
-    const hand = base.trim() !== '';
+    const rec = ownership[dest];
+    const base = stripBlock(text || '', MCP_ENV_BEGIN, MCP_ENV_END, rec && Array.isArray(rec.envKeys) ? rec.envKeys : null);
+    // the user's part: what is left once the settings env block's own lines are out too
+    const hand = stripMarkedBlock(base, ownedEnvKeys(prevSettings[dest])).trim() !== '';
+    const own = (keys) => {
+      if (keys.length || rec) ownership[dest] = { provider: 'gemini', scope: scopeKey === 'personal' ? 'user' : 'project', envKeys: keys };
+    };
     const tracked = cwd && scopeKey !== 'personal' && gitTracked(gitInfo(cwd), dest);
+    const stateFile = mcpEnvStateFile(homeDir, scopeKey);
     if (Object.keys(env).length && (hand || tracked)) {
       // Board state + injection instead of touching the user's .env.
       try {
-        const dir = path.join(statePaths(homeDir).stateDir, 'mcp-env');
+        const dir = path.dirname(stateFile);
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const file = path.join(dir, sha1(scopeKey).slice(0, 16) + '.json');
+        const file = stateFile;
         const tmp = file + '.tmp-' + process.pid;
         fs.writeFileSync(tmp, JSON.stringify(env) + '\n', { mode: 0o600 });
         fs.renameSync(tmp, file);
@@ -2655,8 +2721,19 @@ function writeMcpSecrets(homeDir, cwd, report) {
       } catch (e) {}
       report.degraded.push('MCP → Gemini：' + dest + (tracked ? ' 已被 git 追蹤' : ' 是手寫的')
         + '，secret 不寫進去也不把它 git 排除；值放看板 state（0600），看板開的 Gemini 對話會注入，終端機自己開的要自己設這幾個變數');
+      // A block of ours already in that file (written before it became
+      // hand-written/tracked, or in the old shared-name format) still comes
+      // out: it is the board's own marked lines - secrets - and nothing else.
+      if (text !== null && base !== text) {
+        try { writeSharedFile(dest, base, true); try { fs.chmodSync(dest, 0o600); } catch (e) {} report.synced.push(dest); own([]); }
+        catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+      } else own([]);
       continue;
     }
+    // Not (or no longer) held in board state: a copy left there from an
+    // earlier sync is a secret of a server that may be gone (review
+    // 2026-12-20: it stayed, and was still injected).
+    try { fs.rmSync(stateFile, { force: true }); } catch (e) {}
     let out = base;
     if (Object.keys(env).length) {
       const block = MCP_ENV_BEGIN + '\n'
@@ -2667,15 +2744,16 @@ function writeMcpSecrets(homeDir, cwd, report) {
     }
     if (out !== (text || '')) {
       try {
-        if (!out.trim() && text !== null && !hand) { fs.rmSync(dest, { force: true }); continue; }
+        if (!out.trim() && text !== null && !hand) { fs.rmSync(dest, { force: true }); own([]); continue; }
         writeSharedFile(dest, out, text !== null);
         try { fs.chmodSync(dest, 0o600); } catch (e) {}
         report.synced.push(dest);
+        own(Object.keys(env).sort());
       } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
-    }
+    } else own(Object.keys(env).sort());
   }
 }
-function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
+function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings) {
   const sources = mcpSources(homeDir, cwd, report);
   const ownership = Object.assign({}, prevMcp || {});
   // The server list for one destination, in claim order: the scope's own
@@ -2709,6 +2787,16 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
   const desiredFor = (provider, scope, includeLocal) => {
     const list = listFor(scope, includeLocal);
     if (list === null) return null;   // unknown: leave destinations exactly as they are
+    // A plugin's LSP config there but unreadable: its bridge entries are this scope's MCP too, so the scope is
+    // unknown the same way (2026-12-20 review: the entry was removed and its spec swept).
+    if (provider === 'codex' || provider === 'gemini') {
+      const badLsp = partsCollect(homeDir, cwd).plugins.filter((x) => x.lspBad && x.scope === (scope === 'user' ? 'personal' : 'project'));
+      if (badLsp.length) {
+        report.skipped.push('MCP ' + (scope === 'user' ? '個人' : '專案') + ' → ' + MCP_WORD[provider] + '：plugin「' + badLsp.map((x) => x.plugin).join('、')
+          + '」的 LSP 設定讀不懂，這個範圍的 MCP（含 LSP 橋接）這次不轉、已轉的條目不刪');
+        return null;
+      }
+    }
     const desired = Object.create(null), used = new Set();
     for (const item of list) {
       const converted = convertMcp(item.name, item.entry, provider, item.label, report,
@@ -2773,7 +2861,12 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
   };
   const run = (provider, scope, dest, kind, includeLocal) => {
     let desired = desiredFor(provider, scope, includeLocal);
-    if (desired === null) return;
+    if (desired === null) {
+      // Unknown source: the whole set stays as it was - entries (by returning here), and for Gemini the secrets
+      // those entries reference too: the .env lines and the board-state copy (writeMcpSecrets holds the scope).
+      if (provider === 'gemini') (report._mcpHold = report._mcpHold || new Set()).add(scope === 'user' ? 'personal' : 'project:' + cwdKey(cwd || ''));
+      return;
+    }
     // A tracked project destination can be committed: an entry still
     // carrying a literal secret (env/header value, --token= arg) stays
     // out of it, exactly like local-scope servers. Gemini's env/header
@@ -2785,8 +2878,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
             if (typeof v === 'string' && v && SECRET_KEY_RE.test(k) && !v.includes('${')) return true;
           }
         }
-        return (Array.isArray(entry && entry.args) ? entry.args : [])
-          .some((a) => /(token|secret|password|api[-_]?key)\s*=/i.test(String(a)));
+        return argsHoldSecret(entry && entry.args);
       };
       const kept = Object.create(null);
       for (const [name, entry] of Object.entries(desired)) {
@@ -2867,7 +2959,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned) {
       run('gemini', 'project', dest, 'json', localOk(dest, 'gemini'));
       if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Gemini：寫進 .gemini/settings.json，Gemini 只在信任這個資料夾時才啟動 stdio server');
     }
-    writeMcpSecrets(homeDir, cwd, report);
+    writeMcpSecrets(homeDir, cwd, report, ownership, prevSettings || {});
   }
   return ownership;
 }
@@ -2928,15 +3020,18 @@ function envFrom(sources, scopes) {
 // then project, then local - Claude's precedence. Board injection is the one
 // channel that reaches all three providers without writing secrets to a
 // file; the file mappings below are for terminal use.
-function envFor(homeDir, cwd) {
+// provider: whose process it is. The MCP secrets below are Gemini's alone
+// (review 2026-12-20: every provider's turn, and the board's monitors, got
+// them - a secret of a Gemini MCP server in Codex's and Copilot's process).
+function envFor(homeDir, cwd, provider) {
   const env = envFrom(settingsSources(homeDir, cwd || ''), ['personal', 'project', 'local']).env;
+  if (provider !== 'gemini') return env;
   // MCP secrets that could not go into a hand-written/tracked .gemini/.env
   // ride board injection instead (writeMcpSecrets).
   const scopeKeys = ['personal', ...(cwd ? ['project:' + cwdKey(cwd)] : [])];
   for (const scopeKey of scopeKeys) {
     try {
-      const j = parseJson(fs.readFileSync(path.join(statePaths(homeDir).stateDir, 'mcp-env',
-        sha1(scopeKey).slice(0, 16) + '.json'), 'utf8'));
+      const j = parseJson(fs.readFileSync(mcpEnvStateFile(homeDir, scopeKey), 'utf8'));
       for (const [k, v] of Object.entries(j || {})) if (typeof v === 'string') env[k] = v;
     } catch (e) {}
   }
@@ -3259,6 +3354,14 @@ function personalSkillNames(homeDir) {
 // reported as proxy. Values never appear in reports.
 const ENV_BLOCK_BEGIN = '# ' + MARK + ': settings env begin (generated from Claude settings - edit there, not here)';
 const ENV_BLOCK_END = '# ' + MARK + ': settings env end';
+// Which lines of a marked env block are the board's, from its ownership
+// record of the file: the keys it wrote. No record at all: the board never
+// wrote this file, so a block there is hand-copied and none of it is ours
+// ([], #32). A record from before envKeys were kept (review 2026-12-20):
+// null - the block is the board's own, removed whole when it holds only
+// assignments; [] there left the board's old lines (secrets included) in
+// the file for good, as if hand-written.
+const ownedEnvKeys = (rec) => (!rec ? [] : Array.isArray(rec.envKeys) ? rec.envKeys : null);
 function stripMarkedBlock(text, knownKeys) {
   return stripBlock(text, ENV_BLOCK_BEGIN, ENV_BLOCK_END, knownKeys);
 }
@@ -3270,7 +3373,7 @@ function syncCodexSettings(dest, env, sandbox, prevRec, scopeLabel, report, mode
       return { rec: prevRec || {}, kept: true };
     }
   }
-  const base = stripMarkedBlock(text || '', (prevRec && prevRec.envKeys) || []);
+  const base = stripMarkedBlock(text || '', ownedEnvKeys(prevRec));
   const segs = tomlSegments(base);
   const syntax = tomlSyntaxError(base);
   if (syntax || !segs || segs.some((s) => s.codeLines.some((l) => /^\s*mcp_servers\s*=/.test(l)))) {
@@ -3343,7 +3446,7 @@ function syncGeminiEnv(dest, env, scopeLabel, report, prevKeys) {
       return;
     }
   }
-  const base = stripMarkedBlock(text || '', prevKeys || []);
+  const base = stripMarkedBlock(text || '', prevKeys);   // ownedEnvKeys: [] none of ours, null an older record of ours
   const handKeys = new Set();
   for (const line of base.split('\n')) { const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line); if (m) handKeys.add(m[1]); }
   const keys = Object.keys(env).sort().filter((k) => {
@@ -3419,6 +3522,12 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
       report.skipped.push('settings ' + label + '：有來源檔讀不懂，這個範圍的 env/model 這次不寫、已寫的不刪');
       return;
     }
+    // env there but not an object: unreadable, not "no env" - that would
+    // remove every variable written from it last sync (review 2026-12-20)
+    if (sources.some((s) => scopes.includes(s.scope) && s.obj && badMap(s.obj.env))) {
+      report.skipped.push('settings ' + label + '：env 不是物件，這個範圍的 env/model 這次不寫、已寫的不刪');
+      return;
+    }
     const { env, skipped } = envFrom(sources, scopes);
     const claudeModel = modelOf(scopes);
     // A tracked destination can be committed: settings.local.json values
@@ -3445,7 +3554,7 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
       const lf = localFree(geminiDest);
       const geminiModel = (lf ? lf.model : claudeModel) ? mapModel(lf ? lf.model : claudeModel, 'gemini', modelMap) : '';
       const writtenKeys = syncGeminiEnv(geminiDest, geminiModel ? Object.assign({}, lf ? lf.env : env, { GEMINI_MODEL: geminiModel }) : (lf ? lf.env : env), label, report,
-        (ownership[geminiDest] && ownership[geminiDest].envKeys) || []);
+        ownedEnvKeys(ownership[geminiDest]));
       if (writtenKeys && (writtenKeys.length || ownership[geminiDest])) {
         ownership[geminiDest] = { provider: 'gemini', scope: isProject ? 'project' : 'personal', envKeys: writtenKeys };
       }
@@ -3610,6 +3719,12 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
   // Copilot native LSP, hash-owned entries like MCP
   if (want.copilot) {
     const runLsp = (dest, scope, isProject) => {
+      // a plugin's LSP config there but unreadable: this destination stays exactly as it is (2026-12-20 review)
+      const badLsp = parts.plugins.filter((x) => x.lspBad && x.scope === scope);
+      if (badLsp.length) {
+        report.skipped.push('LSP → Copilot（' + dest + '）：plugin「' + badLsp.map((x) => x.plugin).join('、') + '」的 LSP 設定讀不懂，這次不轉、已轉的不刪');
+        return;
+      }
       if (isProject && gitTracked(gitInfo(cwd), dest)) {
         report.skipped.push('LSP → Copilot：目的地 ' + dest + ' 已被 git 追蹤，看板產物（含代入的 userConfig 值）不寫進去（會被 commit），跳過');
         return;
@@ -3659,7 +3774,7 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
       }
       if (cur.state === 'bad') { report.skipped.push('LSP → Copilot（' + dest + '）：檔案讀不懂，原檔不動'); return; }
       const obj = cur.obj && typeof cur.obj === 'object' ? cur.obj : {};
-      if (obj.lspServers !== undefined && (typeof obj.lspServers !== 'object' || Array.isArray(obj.lspServers))) {
+      if (badMap(obj.lspServers)) {
         report.skipped.push('LSP → Copilot（' + dest + '）：lspServers 形狀看不懂，原檔不動'); return;
       }
       const servers = obj.lspServers && typeof obj.lspServers === 'object' ? Object.assign({}, obj.lspServers) : {};
@@ -3737,8 +3852,7 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
           report.degraded.push('monitor「' + p.plugin + ':' + m.name + '」的觸發條件是 ' + m.when + '，看板代行只跑常駐型，這條不代跑（不拿掉條件變常駐）');
           continue;
         }
-        let cmd = resolveRoot(m.command, root);
-        if (p.dataDir) cmd = cmd.split('${CLAUDE_PLUGIN_DATA}').join(p.dataDir).split('$CLAUDE_PLUGIN_DATA').join(p.dataDir);
+        const cmd = shellResolve(m.command, { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: p.dataDir || null });
         if (cmd.includes('${user_config.')) report.degraded.push('monitor「' + p.plugin + ':' + m.name + '」：指令是 shell 字串，userConfig 值不代入（特殊字元會改變指令），${user_config.*} 原樣留著、可能跑不起來');
         monitors.push({ name: p.plugin + ':' + m.name, command: cmd, cwd: p.scope === 'project' ? cwd : '', scope: p.scope });
       }
@@ -4117,16 +4231,22 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const wantClaude = provider === 'claude';
   // Home as the project folder: personal and project destinations are the
   // same files, and running both layers made them delete each other's
-  // entries (review #29). The personal layer alone covers it.
+  // entries (review #29). The personal layer alone covers settings, MCP,
+  // hooks and the other project assets. The one exception is the project
+  // CLAUDE.md mirror (#26): ~/CLAUDE.md is a file of its own (not the
+  // personal ~/.claude/CLAUDE.md) and still mirrors to ~/AGENTS.md /
+  // ~/GEMINI.md, its stale mirror removed the same way - that part runs
+  // with the home folder as its folder (mirrorCwd), nothing else does.
   let homeCwd = false;
   if (cwd && samePath(cwd, homeDir)) { homeCwd = true; cwd = ''; }
+  const mirrorCwd = homeCwd ? homeDir : cwd;
   const hooksOn = o.hooks !== false;
   // the project mirror each provider reads: AGENTS.md for Codex/Copilot,
   // GEMINI.md for Gemini - a sync writes only its own provider's (2026-12-18)
   const mirrors = [...(wantCodex || wantCopilot ? ['AGENTS.md'] : []), ...(wantGemini ? ['GEMINI.md'] : [])];
   migrateState(homeDir);
   const report = { synced: [], unchanged: [], removed: [], skipped: [], degraded: [], proxy: [], errors: [], conflicts: [], snapshots: [], mappings: [], provider, hooksOff: !hooksOn, mcp: { converted: [], native: [] } };
-  if (homeCwd) report.degraded.push('專案資料夾就是家目錄：個人層和專案層目的地相同，只跑個人層，免得兩層互刪對方的條目');
+  if (homeCwd) report.degraded.push('專案資料夾就是家目錄：個人層和專案層目的地相同，只跑個人層，免得兩層互刪對方的條目（家目錄裡的 CLAUDE.md 照樣鏡像成 AGENTS.md／GEMINI.md）');
   const convOpts = { modelMap: o.modelMap };
   const { manifestFile, shimFile, transcriptFile, handlersFile, mcpProxyFile, lspBridgeFile } = statePaths(homeDir);
   let prev = { outputs: {} };
@@ -4136,6 +4256,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const kept = new Set();   // dests left alone this run (hand-written): the orphan sweep must not take them either
   const ours = isOurs;
   const gi = cwd ? gitInfo(cwd) : null;
+  const mirrorGi = homeCwd ? gitInfo(homeDir) : gi;   // the home folder may be a (dotfiles) repo of its own
   sharedWriteGuard = cwd ? (dest) => {
     const r = path.resolve(dest), c = path.resolve(cwd);
     return (r === c || r.startsWith(c + path.sep)) && parentEscapes(cwd, dest);
@@ -4158,6 +4279,12 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     if (report.conflicts.some((c) => c.dest === file)) return false;
     return gitExclude(gi, file);
   };
+  // the same, for the CLAUDE.md mirror's own folder (the home folder when it is the project)
+  const excludeMirror = (file) => {
+    if (kept.has(file)) return false;
+    if (report.conflicts.some((c) => c.dest === file)) return false;
+    return gitExclude(mirrorGi, file);
+  };
   const writeAtomic = (dest, content) => {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     const tmp = dest + '.' + MARK + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
@@ -4175,7 +4302,9 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   // replaced a generated file with their own since, and that hand-written file
   // is exactly the one the promise protects (self-review 2026-12-11, measured:
   // it was overwritten).
-  const emit = (dest, content, from, scope, tag) => {
+  const emit = (dest, content, from, scope, tag, ownCwd) => {
+    const cwd0 = cwd;
+    { const cwd = ownCwd || cwd0;   // the project folder this output belongs to (the home-as-project mirror names its own)
     if (scope === 'project' && cwd) {
       try {
         const rc = fs.realpathSync(cwd);
@@ -4228,7 +4357,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       }
       if (existing !== null && crypto.createHash('sha1').update(existing).digest('hex') === fp) {
         report.unchanged.push(dest);
-        if (scope === 'project' && cwd) excludePrivate(dest);
+        if (scope === 'project' && cwd) (ownCwd ? excludeMirror : excludePrivate)(dest);
         return;
       }
       writeAtomic(dest, content);
@@ -4238,8 +4367,9 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // the user's git status or risk committing private-derived content.
       // Hand-written and AI-integrated files never reach here (kept above),
       // so nothing of the user's own is hidden. Force-add to share.
-      if (scope === 'project' && cwd) excludePrivate(dest);
+      if (scope === 'project' && cwd) (ownCwd ? excludeMirror : excludePrivate)(dest);
     } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
+    }
   };
   const plannedDirs = {};   // project skill folders (whole-dir copies)
   // Gemini hooks merged into a settings.json (personal or project): only our
@@ -4524,7 +4654,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // re-read with the hook entries already in it and neither write clobbers
     // the other. Independent of the hooks switch: MCP is not a hook.
     const sharedBefore = new Set(cwd ? [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.gemini', 'settings.json'), path.join(cwd, '.gemini', '.env')].filter((f) => fs.existsSync(f)) : []);
-    const mcpOwnership = syncMcp(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini }, report, prev.mcp || {}, planned);
+    const mcpOwnership = syncMcp(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini }, report, prev.mcp || {}, planned, prev.settings || {});
     // Settings mapping (phase 2): after MCP, so Codex's config.toml is
     // re-read with the MCP tables in it and neither write clobbers the other.
     const settingsOwnership = syncSettings(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini },
@@ -4591,7 +4721,11 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         }
       }
     } catch (e) {}
-    if (cwd) {
+    if (mirrorCwd) {
+      // The mirror's own folder: the project, or the home folder when it is
+      // the project (only this block runs there - see mirrorCwd above).
+      const cwd = mirrorCwd, gi = mirrorGi, excludePrivate = excludeMirror;
+      const emitHere = (dest, content, from, scope, tag) => emit(dest, content, from, scope, tag, homeCwd ? cwd : undefined);
       // (named apart from the outer mirrors - file names only - which the retained rule below reads)
       const mirrorPairs = [...(wantCodex || wantCopilot ? [['AGENTS.md', 'shared']] : []), ...(wantGemini ? [['GEMINI.md', 'gemini']] : [])];
       // The home folder as the project (review 2026-12-20): ~/.claude/CLAUDE.md
@@ -4610,7 +4744,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       const localFile = path.join(cwd, 'CLAUDE.local.md');
       let localText = '';
       try { localText = fs.readFileSync(localFile, 'utf8'); } catch (e) {}
-      const style = styleSection(homeDir, cwd, 'project', report);
+      // at home the "project" settings are the personal ones: their output style already rides the personal mirror
+      const style = atHome ? '' : styleSection(homeDir, cwd, 'project', report);
       const projRules = Memory.rulesSection(mem.projectRules, report, '專案 rules');
       if (projRules && wantCopilot) report.degraded.push('專案 rules：Copilot 本來就自己讀 .claude/rules，鏡像裡又有一份，內容會重複載入（AGENTS.md 是 Codex／Copilot 共用檔，分不開）');
       const autoMem = Memory.autoSection(mem, report);
@@ -4663,7 +4798,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
               try { fs.rmSync(localInjectionFile(homeDir, cwd, prov), { force: true }); } catch (e) {}
             }
           }
-          emit(dest, toAgentsMd(srcFile || localFile, content), srcFile || (localText ? localFile : (mem.autoDir || path.join(cwd, '.claude', 'rules'))), 'project', tag);
+          emitHere(dest, toAgentsMd(srcFile || localFile, content), srcFile || (localText ? localFile : (mem.autoDir || path.join(cwd, '.claude', 'rules'))), 'project', tag);
         }
       } else {
         // Source gone: this folder's marked mirror is stale instructions.
@@ -4689,7 +4824,8 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       }
       // One level down: a subfolder's CLAUDE.md mirrors beside it, where the
       // providers look when working in that subfolder (phase 2).
-      let subs = []; try { subs = fs.readdirSync(cwd).sort(); } catch (e) {}
+      // Not from the home folder: its subfolders are projects of their own, each mirrored when worked in.
+      let subs = []; try { if (!atHome) subs = fs.readdirSync(cwd).sort(); } catch (e) {}
       for (const n of subs) {
         if (n.startsWith('.') || n === 'node_modules') continue;
         const sub = path.join(cwd, n);
@@ -4944,8 +5080,8 @@ module.exports = {
   syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths, sameFolder,
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp,
-  hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot,
-  expandImports, envFor, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
+  hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot, shellResolve,
+  expandImports, envFor, geminiEnvKey, argsHoldSecret, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
   projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,
   settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection,
   Memory, PluginParts, sourceOfPath, boardProductOrigin, listNativeSkills, listNativeAgents, listNativeCommands, PROVIDER_WORD, partsCollect, partsRoots, binPathFor, monitorSpecs, snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,

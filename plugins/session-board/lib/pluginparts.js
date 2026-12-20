@@ -133,8 +133,18 @@ function partsOf(homeDir, p, scope, cwd, o) {
         if (!f) out.skipped.push({ name: 'LSP ' + x, file: path.join(root, '.claude-plugin', 'plugin.json'), why: 'manifest 宣告的路徑在 plugin 資料夾外，看板不跟出去讀，跳過' });
         return f;
       }).filter(Boolean);
-    for (const f of files) { const j = readJson(f); if (j.obj) lspMaps.push({ file: f, map: j.obj });
-      else if (lspDecl !== undefined || j.state === 'bad') out.skipped.push({ name: 'LSP ' + path.basename(f), file: f, why: j.state === 'bad' ? 'LSP 設定檔讀不懂，跳過' : '宣告的 LSP 設定檔不存在，跳過' }); }
+    for (const f of files) {
+      const j = readJson(f);
+      // lspBad: there but unreadable (not JSON, or not a map of servers) - never "no LSP", which would remove what was
+      // converted from it last sync; the converters leave that scope's LSP exactly as it is (2026-12-20 review)
+      if (j.obj && typeof j.obj === 'object' && !Array.isArray(j.obj)) lspMaps.push({ file: f, map: j.obj });
+      else if (j.state === 'ok') { out.lspBad = true; out.skipped.push({ name: 'LSP ' + path.basename(f), file: f, why: 'LSP 設定檔的形狀讀不懂（不是物件），這次不轉、已轉的不刪' }); }
+      else if (lspDecl !== undefined || j.state === 'bad') {
+        if (j.state === 'bad') out.lspBad = true;
+        out.skipped.push({ name: 'LSP ' + path.basename(f), file: f, why: j.state === 'bad' ? 'LSP 設定檔讀不懂，這次不轉、已轉的不刪' : '宣告的 LSP 設定檔不存在，跳過' });
+      }
+    }
+    if (lspDecl !== undefined && typeof lspDecl !== 'string' && !Array.isArray(lspDecl)) out.lspBad = true;   // null, a number, true: unreadable
     if (Array.isArray(lspDecl)) for (const x of lspDecl) if (typeof x !== 'string') out.skipped.push({ name: 'LSP 宣告', file: path.join(root, '.claude-plugin', 'plugin.json'), why: 'lspServers 裡有不是路徑的項目，跳過' });
   }
   for (const { file, map } of lspMaps) {

@@ -102,8 +102,13 @@ test('#31 async hooks honour shell:powershell (spawn plan, not shell:true)', asy
     { matcher: '', hooks: [{ type: 'command', shell: 'powershell', command: 'Write-Output hi' }] }] } }));
   const r = await BH.runHooks(home, 'PostToolUseFailure',
     { cwd, session_id: 's', tool_name: 'Bash', tool_input: {} }, { provider: 'codex' });
-  // pwsh absent on this box: the hook must fail as powershell, not run under sh
-  assert.ok(r.errors.length || r.contexts.length === 0);
+  // Write-Output is a PowerShell command only: where the board's PowerShell is installed (powershell.exe on Windows,
+  // pwsh elsewhere) the hook's answer is its output, which proves it ran there; where it is not, the hook must fail
+  // as powershell - never run under sh/cmd.exe instead (there Write-Output is not a command either).
+  const ps = require('../lib/shell').hookShellPlan('powershell', 'exit 0');
+  const hasPs = cp.spawnSync(ps.file, ps.args, { windowsHide: true }).status === 0;
+  if (hasPs) assert.deepStrictEqual(r.contexts, ['hi'], 'ran under PowerShell');
+  else assert.ok(r.errors.length || r.contexts.length === 0, 'no PowerShell: failed, not run under sh');
 });
 
 // #32 project/settings
@@ -128,7 +133,8 @@ test('#32 gemini MCP secret env is not literal in settings.json', () => {
   P.syncPortability(home, cwd, { provider: 'gemini' });
   const settings = read(path.join(home, '.gemini', 'settings.json'));
   assert.ok(!settings.includes('literal-secret-value'), settings);
-  assert.ok(settings.includes('${API_TOKEN}'));
+  // namespaced by server (review 2026-12-20): two servers' API_TOKEN never share one .env line
+  assert.ok(settings.includes('"API_TOKEN": "${' + P.geminiEnvKey('s', 'API_TOKEN') + '}"'), settings);
   assert.ok(read(path.join(home, '.gemini', '.env')).includes('literal-secret-value'));
 });
 test('#32 hand .env lines between copied markers are not deleted', () => {

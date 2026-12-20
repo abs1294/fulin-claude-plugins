@@ -570,7 +570,10 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.ok(!page.includes('acct-note'), 'one table-note spacing for both war-room tables');
   assert.match(page, /\.mexplain \{[^}]*margin: 8px 8px 12px;/, 'mexplain spacing on the DESIGN scale');
   // hooks default-on is said where the queue is assembled, with its switch and where it lives
-  assert.ok(page.includes('hooks 預設是開的：轉過去之後，那邊的對話就會跑你個人層級的 hooks'), 'hooks default on, said on the page');
+  assert.ok(page.includes('hooks 預設是開的：轉過去之後，那邊的對話就會跑你的 hooks'), 'hooks default on, said on the page');
+  // since 0.80 project hooks convert too: no sentence on the page may still say only the personal ones do
+  assert.ok(!page.includes('個人層級的 hooks'), 'hooks are not said to be personal-only');
+  assert.ok(page.includes('開著：你個人和專案的 hooks 轉到 Codex／Copilot／Gemini 後預設會跑'), 'the switch says personal and project hooks');
   assert.ok(page.includes('把下面「轉過去的 hooks」關掉'), 'and where to turn them off');
   assert.ok(page.includes("if ('portabilityHooks' in prefs())"), 'the switch only when the board carries the flag');
   assert.ok(page.includes('Codex 第一次要在 Codex 裡信任過才會跑'), 'Codex trust said beside the switch');

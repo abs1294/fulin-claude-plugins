@@ -34,6 +34,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
+const Shell = require('./shell');   // hookShellPlan: how Claude Code runs a hook command
 const P = require('./portability');
 const HookHandlers = require('./hookhandlers');   // prompt/agent/http handlers (phase 4)
 
@@ -173,7 +174,7 @@ function snapshotRoot(homeDir, h, report) {
 }
 function hookCommand(homeDir, h, report) {
   const root = snapshotRoot(homeDir, h, report);
-  let command = P.resolveRoot(h.handler.command, root);
+  let command = P.shellResolve(h.handler.command, { CLAUDE_PLUGIN_ROOT: root });   // a shell reads it: forward slashes, quoted where needed
   if (root !== h.root) {
     command = command.split(h.root).join(root)
       .split(h.root.split(path.sep).join('/')).join(root.split(path.sep).join('/'));
@@ -209,6 +210,34 @@ const HANDLER_RUNNER = 'let raw="";process.stdin.setEncoding("utf8");process.std
   + 'process.stdin.on("end",()=>{const j=JSON.parse(raw);'
   + 'const H=require(' + JSON.stringify(path.join(__dirname, 'hookhandlers.js')) + ');'
   + 'process.stdout.write(JSON.stringify(H.runHandlerSync(j.spec,j.payload,{provider:j.provider,cwd:j.cwd})));});';
+// A command hook run as Claude Code runs it (lib/shell.js hookShellPlan): bash - Git Bash on Windows, not cmd.exe -
+// or PowerShell for shell: "powershell". Every command-hook run here goes through this one place.
+function hookProc(h, command, opts, sync) {
+  const plan = Shell.hookShellPlan(h.handler && h.handler.shell === 'powershell' ? 'powershell' : 'bash', command);
+  const o = Object.assign({}, opts, { shell: plan.shell, windowsHide: true });
+  return sync ? spawnSync(plan.file, plan.args, o) : spawn(plan.file, plan.args, o);
+}
+// A command hook that ended with a code other than 0 (success) or 2 (block) failed: Claude Code says so and goes on,
+// and so does the board (2026-12-20 review: "Cannot find module" ended 1 and the board said nothing at all).
+// When the command is written for cmd.exe - a bare C:\x\y path, a %VAR% - the reason is most likely that it now
+// runs under bash as in Claude Code: said in plain words, the command itself is never rewritten.
+function cmdExeHint(h) {
+  if (process.platform !== 'win32' || (h.handler && h.handler.shell === 'powershell')) return '';
+  const c = String((h.handler && h.handler.command) || '');
+  const backslashPath = /(^|[\s=])[A-Za-z]:\\|(^|[\s=])\.{0,2}\\[A-Za-z0-9_]/.test(c);
+  const percentVar = /%[A-Za-z_][A-Za-z0-9_()]*%/.test(c);
+  if (!backslashPath && !percentVar) return '';
+  return '（這條指令像是寫給 cmd.exe 的：看板和 Claude Code 一樣用 Git Bash 跑 hook，'
+    + (backslashPath ? '沒加引號的 C:\\… 反斜線路徑會被 bash 吃掉，改成 C:/… 或整段加引號' : '')
+    + (backslashPath && percentVar ? '；' : '')
+    + (percentVar ? '%變數% 在 bash 不會展開，改成 $變數' : '') + '）';
+}
+function failText(h, event, status, stderr) {
+  // the line that says what went wrong (Error: Cannot find module ..., command not found), else the last one
+  const lines = String(stderr || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const tail = (lines.find((l) => /error|not found|no such file|cannot|denied/i.test(l)) || lines[lines.length - 1] || '').slice(0, 200);
+  return 'hook ' + h.label + ' ' + event + ' 失敗（結束碼 ' + status + '）' + (tail ? '：' + tail : '') + cmdExeHint(h);
+}
 function spawnHandler(homeDir, h, event, payload, o, detached) {
   const p = spawn(process.execPath, ['-e', HANDLER_RUNNER], {
     env: hookEnv(h, payload, o.provider, snapshotRoot(homeDir, h)),
@@ -249,10 +278,7 @@ function runHooksSync(homeDir, event, payload, o = {}) {
     if (h.handler.async || h.handler.asyncRewake) {
       // Background, output cannot block or inject (ledger says so).
       try {
-        const child = h.handler.shell === 'powershell'
-          ? spawn(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', command],
-            { env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
-          : spawn(command, { shell: true, env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+        const child = hookProc(h, command, { env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
         child.on('error', () => {});
         try { child.stdin.end(JSON.stringify(payload)); } catch (e) {}
         child.unref();
@@ -262,17 +288,11 @@ function runHooksSync(homeDir, event, payload, o = {}) {
     }
     let run;
     try {
-      run = h.handler.shell === 'powershell'
-        ? spawnSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', command], {
-          input: JSON.stringify(payload), encoding: 'utf8',
-          env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
-          timeout: timeoutOf(h), maxBuffer: 16 * 1024 * 1024, windowsHide: true,
-        })
-        : spawnSync(command, {
-          shell: true, input: JSON.stringify(payload), encoding: 'utf8',
-          env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
-          timeout: timeoutOf(h), maxBuffer: 16 * 1024 * 1024, windowsHide: true,
-        });
+      run = hookProc(h, command, {
+        input: JSON.stringify(payload), encoding: 'utf8',
+        env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
+        timeout: timeoutOf(h), maxBuffer: 16 * 1024 * 1024,
+      }, true);
     } catch (e) {
       out.errors.push('hook ' + h.label + ' ' + event + ' 跑不起來：' + String((e && e.message) || e).slice(0, 160));
       continue;
@@ -282,6 +302,8 @@ function runHooksSync(homeDir, event, payload, o = {}) {
       out.errors.push('hook ' + h.label + ' ' + event + ' 超時（' + Math.round(timeoutOf(h) / 1000) + ' 秒），這次不擋');
       continue;
     }
+    if (run.error) { out.errors.push('hook ' + h.label + ' ' + event + ' 跑不起來：' + String(run.error.message || run.error).slice(0, 160) + cmdExeHint(h)); continue; }
+    if (run.status !== 0 && run.status !== 2) out.errors.push(failText(h, event, run.status === null ? (run.signal || '?') : run.status, run.stderr));
     const a = parseAnswer(run.stdout, run.stderr, run.status);
     out.contexts.push(...a.contexts);
     out.systemMessages.push(...a.systemMessages);
@@ -330,10 +352,7 @@ function runHooks(homeDir, event, payload, o = {}) {
       if (h.handler.async || h.handler.asyncRewake) {
         const { command, root } = hookCommand(homeDir, h);
         try {
-          const child = h.handler.shell === 'powershell'
-            ? spawn(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', command],
-              { env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
-            : spawn(command, { shell: true, env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+          const child = hookProc(h, command, { env: hookEnv(h, payload, o.provider, root), cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(), detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
           child.on('error', () => {});
           try { child.stdin.end(JSON.stringify(payload)); } catch (e) {}
           child.unref();
@@ -344,23 +363,18 @@ function runHooks(homeDir, event, payload, o = {}) {
       const { command, root } = hookCommand(homeDir, h);
       let p;
       try {
-        p = h.handler.shell === 'powershell'
-          ? spawn(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', command], {
-            env: hookEnv(h, payload, o.provider, root),
-            cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
-            windowsHide: true,
-          })
-          : spawn(command, {
-            shell: true, env: hookEnv(h, payload, o.provider, root),
-            cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
-            windowsHide: true,
-          });
+        p = hookProc(h, command, {
+          env: hookEnv(h, payload, o.provider, root),
+          cwd: payload.cwd && fs.existsSync(payload.cwd) ? payload.cwd : process.cwd(),
+        });
       } catch (e) { resolve({ error: String((e && e.message) || e).slice(0, 160) }); return; }
       let stdout = '', stderr = '', done = false;
       const finish = (status, why) => {
         if (done) return; done = true; clearTimeout(timer);
         if (why) { resolve({ error: 'hook ' + h.label + ' ' + event + ' ' + why }); return; }
-        resolve(parseAnswer(stdout, stderr, status));
+        const a = parseAnswer(stdout, stderr, status);
+        if (status !== 0 && status !== 2) a.error = failText(h, event, status === null ? '?' : status, stderr);
+        resolve(a);
       };
       const timer = setTimeout(() => { try { p.kill(); } catch (e) {} finish(null, '超時（' + Math.round(timeoutOf(h) / 1000) + ' 秒）'); }, timeoutOf(h));
       if (timer.unref) timer.unref();

@@ -3337,6 +3337,63 @@ test('/api/peer-wake: whatever its folder is called, a conversation is found by 
   }
 });
 
+test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/assets/verify checks, runs, records and leaves nothing behind', async () => {
+  // the ledger of the folder asked for: WORK's own agent is a row, with a status for each AI
+  const led = await get('/api/assets?cwd=' + enc(WORK));
+  assert.strictEqual(led.status, 200);
+  assert.strictEqual(led.json.ok, true);
+  assert.strictEqual(led.json.cwd, WORK, 'the folder it used is said');
+  const agent = led.json.rows.find((r) => r.kind === 'agent' && r.name === 'reviewer');
+  assert.ok(agent, 'the project agent is listed');
+  assert.deepStrictEqual(Object.keys(agent.providers).sort(), ['claude', 'codex', 'copilot', 'gemini']);
+  assert.strictEqual(led.json.total, led.json.rows.length, 'the total is the rows');
+  // the verify: only the three other AIs
+  const bad = await post('/api/assets/verify', { provider: 'claude' });
+  assert.deepStrictEqual([bad.status, bad.json.ok], [400, false]);
+  assert.match(bad.json.error, /codex、copilot 或 gemini/);
+  // a board of its own, so this verify touches a home folder of its own: Codex "installed" (this node, which answers
+  // --version), and conversations that are stand-ins answering each of the five checks
+  const H2 = tmpDir('sb-verify-home-');
+  fs.mkdirSync(path.join(H2, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(H2, '.claude', 'settings.json'), JSON.stringify({ theme: 'dark' }, null, 2) + '\n');
+  const Assets = require('../lib/assets');
+  const prompts = [];
+  const ch2 = Object.create(channels);
+  Object.assign(ch2, { homeDir: H2,
+    create: (cwd, x, o) => ({ sessionId: 'verify-' + o.provider, cwd }),
+    ask: async (sid, prompt) => { prompts.push(sid); const c = Assets.VERIFY_CHECKS.find((k) => k.prompt === prompt); return c ? '好的：' + c.expect : '?'; } });
+  const pp = await freePort();
+  const s2 = createServer(TOKEN, pp, { channels: ch2, noTimers: true, noSchedules: true, out, codexBin: () => process.execPath, copilotBin: () => '', geminiBin: () => '' });
+  await new Promise((r) => s2.listen(pp, '127.0.0.1', r));
+  const ask2 = (p, body) => new Promise((resolve, reject) => {
+    const b = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const req = http.request({ host: '127.0.0.1', port: pp, path: p, method: b ? 'POST' : 'GET', headers: Object.assign({ 'x-board-token': TOKEN }, b ? { 'content-type': 'application/json', 'content-length': b.length } : {}) }, (res) => {
+      let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(d) }));
+    });
+    req.on('error', reject); if (b) req.write(b); req.end();
+  });
+  try {
+    const none = await ask2('/api/assets/verify', { provider: 'gemini', cwd: H2 });
+    assert.deepStrictEqual([none.status, none.json.ok], [409, false], 'not installed: said, nothing run');
+    assert.match(none.json.error, /還沒安裝/);
+    const v = await ask2('/api/assets/verify', { provider: 'codex', cwd: H2 });
+    assert.strictEqual(v.status, 200, JSON.stringify(v.json));
+    assert.deepStrictEqual(Object.fromEntries(Object.entries(v.json.result.checks).map(([k, x]) => [k, x.status])),
+      { skill: 'pass', agent: 'pass', denyHook: 'pass', mcp: 'pass', injection: 'pass' });
+    assert.strictEqual(v.json.result.cliVersion, process.version, 'the CLI version it ran on is recorded');
+    assert.strictEqual(prompts.length, 5, 'one conversation, five questions');
+    // what it seeded is gone; the user's settings are as they were
+    assert.strictEqual(fs.readFileSync(path.join(H2, '.claude', 'settings.json'), 'utf8'), JSON.stringify({ theme: 'dark' }, null, 2) + '\n');
+    assert.ok(!fs.existsSync(path.join(H2, '.claude', 'skills', 'session-board-verify')));
+    assert.ok(!fs.existsSync(path.join(H2, '.claude', 'agents', 'session-board-verify.md')));
+    assert.ok(!fs.existsSync(path.join(H2, '.claude.json')) || !fs.readFileSync(path.join(H2, '.claude.json'), 'utf8').includes('session-board-verify'));
+    // and the ledger carries the result
+    const led2 = await ask2('/api/assets?cwd=' + enc(H2));
+    assert.strictEqual(led2.json.verify.codex.checks.skill.status, 'pass');
+    assert.strictEqual(led2.json.verify.codex.cliVersion, process.version);
+  } finally { s2.close(); if (s2.closeAllConnections) s2.closeAllConnections(); }
+});
+
 test('no address is left without a test', WIN_ONLY, () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8').split('\n');
   const postFrom = src.findIndex((l) => l.includes("if (req.method !== 'POST') return send(res, 405"));
