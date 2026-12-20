@@ -144,7 +144,8 @@ function normalize(e, pending = new Map()) {
       const name = was.name || str(d.toolName || d.name, 80) || 'tool';
       const res = d.result && typeof d.result === 'object' ? d.result : {};
       const detail = str(typeof d.result === 'string' ? d.result : res.content || res.output || d.output || d.error, 2000).trim();
-      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, text: toolText(name, was.args), detail }];   // (a ternary whose sides were the same went 2026-12-11)
+      const failed = d.success === false || res.success === false || !!d.error || !!res.error || (Number.isInteger(d.exitCode) && d.exitCode !== 0);
+      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: was.args && typeof was.args === 'object' ? was.args : {}, toolFailed: failed, text: toolText(name, was.args), detail }];
     }
     case 'assistant.usage':   // per model call, when a CLI version lets it through (some filter it out)
       return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0 }];

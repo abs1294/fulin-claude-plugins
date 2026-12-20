@@ -1,5 +1,6 @@
 'use strict';
 const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
+const { linkOrSkip } = require('./_link');   // a symlink, or a skip that says why (Windows without the right)
 // The default model and effort of new conversations, in Claude Code's own settings (lib/modeldefault.js).
 const test = require('node:test');
 const assert = require('node:assert');
@@ -52,7 +53,7 @@ test('a file that is not JSON is left alone; wrong values are refused; no file y
   assert.strictEqual(MD.set({ home: h3, effort: 'high' }).ok, false, 'no default model to put the effort under');
 });
 
-test('the same model as now: what is written stays (opus[1m], a version kept on purpose); a link stays a link', () => {
+test('the same model as now: what is written stays (opus[1m], a version kept on purpose); a link stays a link', (t) => {
   for (const was of ['opus[1m]', 'claude-opus-4-7', 'opusplan']) {
     const h = home(); fs.writeFileSync(file(h), JSON.stringify({ model: was }));
     assert.strictEqual(MD.set({ home: h, model: 'opus', effort: 'high' }).ok, true);
@@ -61,7 +62,7 @@ test('the same model as now: what is written stays (opus[1m], a version kept on 
   const h = home(); fs.writeFileSync(file(h), JSON.stringify({ model: 'opus[1m]' }));
   MD.set({ home: h, model: 'sonnet' }); assert.strictEqual(readJ(h).model, 'sonnet', 'another model: changed');
   const h2 = home(), real = path.join(h2, 'dotfiles.json'); fs.writeFileSync(real, JSON.stringify({ model: 'sonnet' }));
-  let linked = true; try { fs.symlinkSync(real, file(h2)); } catch (e) { linked = false; }   // Windows without the right to make links: not tested here
+  const linked = linkOrSkip(t, real, file(h2), 'file', { partial: '連結維持是連結' });   // Windows without the right to make links: said, not tested here
   if (linked) { MD.set({ home: h2, model: 'opus' }); assert.ok(fs.lstatSync(file(h2)).isSymbolicLink(), 'still a link'); assert.strictEqual(JSON.parse(fs.readFileSync(real, 'utf8')).model, 'opus'); }
 });
 

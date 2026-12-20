@@ -322,3 +322,22 @@ test('second review C: onTurnEnd trailing retry, failure retry, boardInternal do
     try { srv2.close(); } catch (e) {}
   }
 });
+
+test('a same-provider account switch runs no asset conversion; crossing providers does (2026-12-20)', async () => {
+  const calls = [];
+  const real = channels.integratePortability.bind(channels);
+  channels.integratePortability = (provider, cwd) => { calls.push(provider); return Promise.resolve({ merged: [], failed: [], conflicts: 0 }); };
+  try {
+    let r = await ask('/api/accounts', { queue: [{ provider: 'codex', accountId: 'plus', enabled: true }, { provider: 'codex', accountId: 'api-key', enabled: true }, { provider: 'claude', accountId: 'default', enabled: true }] });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+    r = await ask('/api/accounts', { switchItem: 'codex:plus' });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+    calls.length = 0;
+    r = await ask('/api/accounts', { switchItem: 'codex:api-key' });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+    assert.deepStrictEqual(calls, [], 'Codex Plus -> Codex API key: same AI, no conversion');
+    r = await ask('/api/accounts', { switchItem: 'claude:default' });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+    assert.deepStrictEqual(calls, ['claude'], 'crossing providers still integrates');
+  } finally { channels.integratePortability = real; }
+});

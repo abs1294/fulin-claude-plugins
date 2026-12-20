@@ -68,13 +68,13 @@ test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 plac
   const toml = read(path.join(home, '.codex', 'agents', 'mine.toml'));
   assert.match(toml, /^name = "mine"$/m);
   assert.match(toml, /^developer_instructions = "/m);
-  assert.ok(!/opus/.test(toml), 'Claude model name not carried');
+  assert.ok(!/opus/.test(toml) && /model = "gpt-/.test(toml), 'opus mapped to a codex model, claude name not carried: ' + toml);
   assert.ok(fs.existsSync(path.join(home, '.codex', 'agents', 'plugA-reviewer.toml')));
   assert.ok(fs.existsSync(path.join(home, '.copilot', 'agents', 'plugB-reviewer.agent.md')));
   // commands: Codex skill + Copilot prompt file, arguments translated
   const skill = read(path.join(home, '.agents', 'skills', 'qa-run', 'SKILL.md'));
   assert.match(skill, /name: "qa-run"/);
-  assert.ok(skill.includes('<使用者給的參數>') && skill.includes(plugA + '/run.sh'));
+  assert.ok(skill.includes('<使用者給的參數>') && skill.includes('plugin-snapshots') && skill.includes('/run.sh') && !skill.includes(plugA + '/run.sh'), 'plugin root resolves to the snapshot (phase 3): ' + skill);
   const prompt = read(path.join(home, '.copilot', 'prompts', 'qa-run.prompt.md'));
   assert.match(prompt, /argument-hint: "<範圍>"/);
   assert.ok(prompt.includes('${input:arguments}'));
@@ -90,13 +90,14 @@ test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 plac
   assert.match(copilotHooks.hooks.preToolUse[0].command, /--provider copilot --event PreToolUse/);
   assert.strictEqual(copilotHooks.hooks.preToolUse[0].timeoutSec, 10);
   assert.strictEqual(copilotHooks.hooks.sessionEnd[0].timeoutSec, 30, 'Copilot keeps the written timeout');
-  assert.ok(copilotHooks.hooks.notification && copilotHooks.hooks.agentStop === undefined, 'prompt-type Stop skipped, Notification only on Copilot');
-  assert.ok(r.skipped.some((s) => /prompt/.test(s) && /Stop/.test(s)), 'non-command handler listed: ' + r.skipped);
-  assert.ok(r.skipped.some((s) => /Notification/.test(s) && /Codex/.test(s)));
-  assert.ok(r.degraded.some((s) => /transcript/.test(s)), 'transcript-reading hook flagged');
+  assert.ok(copilotHooks.hooks.notification && copilotHooks.hooks.agentStop, 'prompt-type Stop converted to the shim (phase 4)');
+  assert.ok(r.proxy.some((s) => /prompt/.test(s) && /token/.test(s)), 'prompt hook proxy + token cost listed: ' + r.proxy);
+  assert.ok(r.proxy.some((s) => /Notification/.test(s) && /Codex/.test(s)), 'Codex Notification is board-proxied: ' + r.proxy);
+  assert.ok(r.proxy.some((s) => /transcript/.test(s) && /翻譯副本/.test(s)), 'transcript-reading hook proxied to a translated copy: ' + r.proxy);
   assert.ok(r.degraded.some((s) => /model/.test(s) && /opus/.test(s)));
-  assert.ok(r.degraded.some((s) => /tools/.test(s)), 'dropped tool allowlist reported');
-  assert.ok(r.degraded.some((s) => /userPromptSubmitted/.test(s)));
+  assert.ok(r.proxy.some((s) => /tools/.test(s)), 'tool allowlist guard reported: ' + r.proxy);
+  assert.ok(r.proxy.some((s) => /userPromptSubmitted/.test(s)), 'Copilot UPS proxied: ' + r.proxy);
+  assert.ok(!copilotHooks.hooks.userPromptSubmitted, 'Copilot UPS not converted natively (would run twice)');
   // CLAUDE.md mirrors, marked
   assert.match(read(path.join(home, '.codex', 'AGENTS.md')), /session-board-portability[\s\S]*講中文/);
   assert.match(read(path.join(home, '.copilot', 'copilot-instructions.md')), /講中文/);
@@ -104,7 +105,7 @@ test('sync: agents, commands, hooks, CLAUDE.md land in both providers\u2019 plac
   // manifest records outputs + the skipped/degraded lists
   const manifest = JSON.parse(read(path.join(home, '.claude', 'session-board', 'portability', 'manifest.json')));
   assert.ok(Object.keys(manifest.outputs).length >= 10);
-  assert.ok(manifest.skipped.length && manifest.degraded.length);
+  assert.ok(manifest.degraded.length && manifest.proxy.length, 'degraded/proxy recorded (nothing skipped in this fixture now)');
   // second run: fingerprints make it a no-op
   const again = P.syncPortability(home, proj);
   assert.deepStrictEqual(again.synced, []);
@@ -129,8 +130,9 @@ test('sync: hand-written outputs are never overwritten, stale marked ones remove
   // a deleted source's marked copy goes; the hand-written one stays
   fs.rmSync(path.join(home, '.claude', 'agents', 'mine.md'));
   const gone = P.syncPortability(home, proj);
-  assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'mine.toml')));
-  assert.ok(gone.removed.some((p) => p.endsWith('mine.toml')));
+  // The hand-written Copilot agent is its own origin: mine.toml is now
+  // that agent converted to Codex, not the stale Claude copy.
+  assert.match(read(path.join(home, '.codex', 'agents', 'mine.toml')), /hand-written agent/);
   assert.strictEqual(read(path.join(home, '.copilot', 'agents', 'mine.agent.md')), 'hand-written agent');
   // project AGENTS.md of another folder is not deleted by a sync elsewhere
   const proj2 = tmp();
@@ -208,7 +210,7 @@ test('sync: empty-matcher hook runs; hand-replaced output kept; disabled plugin 
     JSON.stringify({ plugins: { 'off@m': [{ installPath: off, scope: 'user' }] } }));
   const r = P.syncPortability(home, '');
   assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'offagent.toml')), 'disabled plugin not converted');
-  assert.ok(r.degraded.some((s) => /disallowedTools/.test(s)), 'dropped disallowedTools said: ' + r.degraded);
+  assert.ok(r.proxy.some((s) => /disallowedTools/.test(s)), 'disallowedTools guard said: ' + r.proxy);
   assert.ok(r.degraded.some((s) => /permissionMode/.test(s)), 'dropped permissionMode said');
   // the generated Stop command, run the way the provider runs it (through a shell)
   const cmd = JSON.parse(read(path.join(home, '.codex', 'hooks.json'))).hooks.Stop[0].hooks[0].command;
@@ -753,4 +755,427 @@ test('sync: a generated AGENTS.md left in the home folder is removed, hand-writt
   mk(path.join(home, 'AGENTS.md'), '我自己寫的，不要動');
   P.syncPortability(home, home, { provider: 'codex' });
   assert.strictEqual(read(path.join(home, 'AGENTS.md')), '我自己寫的，不要動');
+});
+
+// MCP servers (2026-12-18): user scope (~/.claude.json) and project scope
+// (<cwd>/.mcp.json) convert per provider; only board entries are touched.
+function mcpFixture() {
+  const home = tmp(), proj = tmp();
+  mk(path.join(home, '.claude.json'), JSON.stringify({
+    mcpServers: {
+      playwright: { command: 'npx', args: ['@playwright/mcp@latest'], env: { TOKEN: '${PW_TOKEN}', PLAIN: 'x' } },
+      docs: { type: 'http', url: 'https://mcp.example.com', headers: { Authorization: 'Bearer ${DOCS_TOKEN}' } },
+      old: { type: 'sse', url: 'https://sse.example.com' },
+      sock: { type: 'ws', url: 'wss://x.example.com' },
+    },
+    projects: { [proj]: { mcpServers: { localonly: { command: 'node', args: ['s.js'] } } } },
+  }));
+  mk(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { projtool: { command: 'node', args: ['p.js'] } } }));
+  return { home, proj };
+}
+
+test('mcp: codex gets TOML tables, env_vars/bearer mapping, sse+ws via proxy', () => {
+  const { home, proj } = mcpFixture();
+  mk(path.join(home, '.codex', 'config.toml'), 'model = "gpt-x"\n\n[mcp_servers.hand]\ncommand = "mine"\n');
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  const toml = read(path.join(home, '.codex', 'config.toml'));
+  assert.match(toml, /model = "gpt-x"/);
+  assert.match(toml, /\[mcp_servers\.hand\]\ncommand = "mine"/, 'hand-written kept');
+  // TOKEN=${PW_TOKEN} is a rename: Codex env_vars forwards a variable
+  // under its own name only, so forwarding PW_TOKEN would not give the
+  // server TOKEN - degraded and named instead (#29).
+  assert.ok(!/env_vars = \["PW_TOKEN"\]/.test(toml), 'renamed var not forwarded under the wrong name');
+  assert.ok(r.degraded.some((x) => /TOKEN/.test(x) && /env_vars/.test(x)), 'rename loss named: ' + r.degraded);
+  assert.match(toml, /\[mcp_servers\.playwright\.env\]\nPLAIN = "x"/);
+  assert.match(toml, /bearer_token_env_var = "DOCS_TOKEN"/);
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'config.toml.bak')), 'first edit backed up');
+  assert.match(read(path.join(proj, '.codex', 'config.toml')), /\[mcp_servers\.projtool\]/);
+  assert.match(toml, /\[mcp_servers\.old\][\s\S]*mcp-proxy\.js/, 'sse bridged by the proxy');
+  assert.match(toml, /\[mcp_servers\.sock\][\s\S]*mcp-proxy\.js/, 'ws bridged by the proxy');
+  assert.ok(r.proxy.some((x) => x.includes('old') && x.includes('橋接')), 'sse proxy named');
+  assert.match(read(path.join(proj, '.codex', 'config.toml')), /\[mcp_servers\.localonly\]/, 'local scope converted to the git-excluded project dest');
+  assert.ok(r.mcp.converted.includes('codex 個人 playwright'));
+  // idempotent, then source removal removes only the board entry
+  assert.deepStrictEqual(P.syncPortability(home, proj, { provider: 'codex' }).synced, []);
+  const cj = JSON.parse(read(path.join(home, '.claude.json')));
+  delete cj.mcpServers.playwright;
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify(cj));
+  P.syncPortability(home, proj, { provider: 'codex' });
+  const after = read(path.join(home, '.codex', 'config.toml'));
+  assert.ok(!after.includes('playwright') && after.includes('mcp_servers.hand') && after.includes('mcp_servers.docs'));
+});
+
+test('mcp: copilot user file merged, project .mcp.json native and named', () => {
+  const { home, proj } = mcpFixture();
+  mk(path.join(home, '.copilot', 'mcp-config.json'),
+    JSON.stringify({ mcpServers: { hand: { type: 'local', command: 'mine', tools: ['*'] } }, other: 1 }));
+  const r = P.syncPortability(home, proj, { provider: 'copilot' });
+  const cfg = JSON.parse(read(path.join(home, '.copilot', 'mcp-config.json')));
+  assert.strictEqual(cfg.other, 1);
+  assert.strictEqual(cfg.mcpServers.hand.command, 'mine');
+  assert.deepStrictEqual(cfg.mcpServers.playwright.tools, ['*']);
+  assert.strictEqual(cfg.mcpServers.old.type, 'sse');
+  assert.ok(r.mcp.native.includes('copilot 專案 projtool'));
+  assert.ok(cfg.mcpServers.sock && JSON.stringify(cfg.mcpServers.sock).includes('mcp-proxy.js'), 'ws bridged for copilot too');
+  assert.ok(r.skipped.some((x) => x.includes('localonly')), 'local scope named for copilot (no private dest)');
+});
+
+test('mcp: gemini settings merged with hooks intact, httpUrl for http', () => {
+  const { home, proj } = mcpFixture();
+  mk(path.join(home, '.gemini', 'settings.json'),
+    JSON.stringify({ theme: 'dark', mcpServers: { hand: { command: 'mine' } } }));
+  const r = P.syncPortability(home, proj, { provider: 'gemini' });
+  const cfg = JSON.parse(read(path.join(home, '.gemini', 'settings.json')));
+  assert.strictEqual(cfg.theme, 'dark');
+  assert.strictEqual(cfg.mcpServers.hand.command, 'mine');
+  assert.strictEqual(cfg.mcpServers.docs.httpUrl, 'https://mcp.example.com');
+  assert.strictEqual(cfg.mcpServers.old.url, 'https://sse.example.com');
+  assert.ok(JSON.parse(read(path.join(proj, '.gemini', 'settings.json'))).mcpServers.projtool);
+  assert.ok(r.mcp.converted.includes('gemini 個人 playwright'));
+});
+
+test('mcp: hand-written same name kept, bad destination untouched, report unified in manifest', () => {
+  const { home, proj } = mcpFixture();
+  mk(path.join(home, '.copilot', 'mcp-config.json'),
+    JSON.stringify({ mcpServers: { playwright: { type: 'local', command: 'mine', tools: ['*'] } } }));
+  const r = P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.strictEqual(JSON.parse(read(path.join(home, '.copilot', 'mcp-config.json'))).mcpServers.playwright.command, 'mine');
+  assert.ok(r.skipped.some((x) => x.includes('playwright') && x.includes('不覆寫')));
+  const man = JSON.parse(read(path.join(home, '.claude', 'session-board', 'portability', 'manifest.json')));
+  assert.ok(man.mcpReport.converted.length && man.mcp[path.join(home, '.copilot', 'mcp-config.json')]);
+  // bad destination: left byte-for-byte, named
+  const bad = path.join(home, '.gemini', 'settings.json');
+  mk(bad, '{not json');
+  const r2 = P.syncPortability(home, proj, { provider: 'gemini' });
+  assert.strictEqual(read(bad), '{not json');
+  assert.ok(r2.skipped.some((x) => x.includes('settings.json') && x.includes('原檔不動')));
+});
+
+// ---- phase 2 (2026-12-19): project assets, @imports, local, settings ----
+function projectFixture() {
+  const home = tmp(), proj = tmp();
+  mk(path.join(proj, '.claude', 'agents', 'pa.md'), '---\nname: pa\ndescription: 專案 agent\ntools: Read\n---\n做專案事。\n');
+  mk(path.join(proj, '.claude', 'commands', 'pc.md'), '---\ndescription: 專案 command\n---\n跑 $ARGUMENTS\n');
+  mk(path.join(proj, '.claude', 'skills', 'ps', 'SKILL.md'), '---\nname: ps\ndescription: 專案 skill\n---\n技能內容\n');
+  mk(path.join(proj, '.claude', 'skills', 'ps', 'extra.txt'), '附檔\n');
+  mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({
+    hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo proj-hook' }] }] },
+  }));
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n');
+  // project-scope plugin
+  const plug = path.join(home, 'projplug');
+  mk(path.join(plug, 'agents', 'plug-agent.md'), '---\nname: plug-agent\ndescription: plugin agent\n---\nplugin 做事。\n');
+  mk(path.join(plug, 'skills', 'plug-skill', 'SKILL.md'), '---\nname: plug-skill\ndescription: d\n---\nx\n');
+  mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'projplug@m': [{ scope: 'project', projectPath: proj, installPath: plug }] } }));
+  return { home, proj, plug };
+}
+
+test('phase2: project agents/commands/skills/hooks land per provider, only the target', () => {
+  const { home, proj } = projectFixture();
+  let r = P.syncPortability(home, proj, { provider: 'codex' });
+  assert.deepStrictEqual(r.errors, []);
+  assert.match(read(path.join(proj, '.codex', 'agents', 'pa.toml')), /name = "pa"/);
+  assert.match(read(path.join(proj, '.codex', 'agents', 'plug-agent.toml')), /plug-agent/, 'project plugin agent converted');
+  assert.match(read(path.join(proj, '.agents', 'skills', 'pc', 'SKILL.md')), /專案 command/);
+  assert.match(read(path.join(proj, '.agents', 'skills', 'ps', 'SKILL.md')), /技能內容/);
+  assert.strictEqual(read(path.join(proj, '.agents', 'skills', 'ps', 'extra.txt')), '附檔\n');
+  assert.match(read(path.join(proj, '.agents', 'skills', 'plug-skill', 'SKILL.md')), /plug-skill/);
+  const hooks = JSON.parse(read(path.join(proj, '.codex', 'hooks.json')));
+  assert.match(JSON.stringify(hooks), /hook-shim\.js/);
+  assert.ok(!fs.existsSync(path.join(proj, '.github')), 'copilot project files not written by a codex sync');
+  assert.ok(!fs.existsSync(path.join(proj, '.gemini')), 'gemini project files not written by a codex sync');
+  assert.ok(!fs.existsSync(path.join(home, '.codex', 'agents', 'pa.toml')), 'project agent not made personal');
+
+  r = P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.match(read(path.join(proj, '.github', 'agents', 'pa.agent.md')), /專案 agent/);
+  assert.match(read(path.join(proj, '.github', 'prompts', 'pc.prompt.md')), /專案 command/);
+  assert.match(read(path.join(proj, '.github', 'skills', 'ps', 'SKILL.md')), /技能內容/);
+  assert.ok(fs.existsSync(path.join(proj, '.github', 'hooks', 'session-board-portability.json')));
+
+  r = P.syncPortability(home, proj, { provider: 'gemini' });
+  assert.match(read(path.join(proj, '.gemini', 'agents', 'pa.md')), /專案 agent/);
+  assert.match(read(path.join(proj, '.gemini', 'commands', 'pc.toml')), /專案 command/);
+  assert.match(read(path.join(proj, '.gemini', 'skills', 'ps', 'SKILL.md')), /技能內容/);
+  const gs = JSON.parse(read(path.join(proj, '.gemini', 'settings.json')));
+  assert.match(JSON.stringify(gs.hooks), /hook-shim\.js/);
+  // second runs are no-ops
+  assert.deepStrictEqual(P.syncPortability(home, proj, { provider: 'codex' }).synced, []);
+});
+
+test('phase2: hand-written project outputs kept; vanished sources swept, other folder untouched', () => {
+  const { home, proj } = projectFixture();
+  mk(path.join(proj, '.github', 'agents', 'pa.agent.md'), '我手寫的 agent');
+  mk(path.join(proj, '.agents', 'skills', 'ps', 'SKILL.md'), '我手寫的 skill');
+  const r = P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.strictEqual(read(path.join(proj, '.github', 'agents', 'pa.agent.md')), '我手寫的 agent');
+  assert.ok(r.skipped.some((s) => /pa\.agent\.md/.test(s)));
+  P.syncPortability(home, proj, { provider: 'codex' });
+  assert.strictEqual(read(path.join(proj, '.agents', 'skills', 'ps', 'SKILL.md')), '我手寫的 skill', 'hand-written skill folder kept');
+  assert.ok(fs.existsSync(path.join(proj, '.codex', 'agents', 'pa.toml')));
+  // source vanishes: marked copy swept by its own provider/folder sync
+  fs.rmSync(path.join(proj, '.claude', 'agents', 'pa.md'));
+  const other = tmp();
+  P.syncPortability(home, other, { provider: 'codex' });
+  assert.ok(fs.existsSync(path.join(proj, '.codex', 'agents', 'pa.toml')), 'another folder sync does not sweep it');
+  const gone = P.syncPortability(home, proj, { provider: 'codex' });
+  // The hand-written Copilot agent pa.agent.md is its own origin: once the
+  // Claude agent vanishes, pa.toml is the Copilot agent converted, not a
+  // stale Claude copy (source judged by provenance, 2026-12-20).
+  assert.ok(fs.existsSync(path.join(proj, '.codex', 'agents', 'pa.toml')), 'copilot-origin agent converts to codex');
+  assert.match(read(path.join(proj, '.codex', 'agents', 'pa.toml')), /origin=copilot|我手寫的 agent/);
+  // project skill source vanishes
+  fs.rmSync(path.join(proj, '.claude', 'skills', 'ps'), { recursive: true });
+  P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.ok(!fs.existsSync(path.join(proj, '.github', 'skills', 'ps')), 'marked skill copy swept');
+  assert.strictEqual(read(path.join(proj, '.agents', 'skills', 'ps', 'SKILL.md')), '我手寫的 skill', 'hand-written still kept');
+});
+
+test('phase2: @import expands recursively; cycle, missing, sensitive refused and reported', () => {
+  const home = tmp(), proj = tmp();
+  mk(path.join(proj, 'docs', 'a.md'), 'A 內容\n@b.md\n');
+  mk(path.join(proj, 'docs', 'b.md'), 'B 內容\n@a.md\n');
+  mk(path.join(proj, 'CLAUDE.md'), '# 規則\n@docs/a.md\n@missing.md\n@.env\n```\n@docs/b.md\n```\n');
+  mk(path.join(proj, '.env'), 'SECRET=1\n');
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  const agents = read(path.join(proj, 'AGENTS.md'));
+  assert.match(agents, /A 內容/);
+  assert.match(agents, /B 內容/, 'nested import expanded');
+  assert.match(agents, /循環引用/, 'cycle marked, not a hang');
+  assert.match(agents, /檔案不存在/, 'missing marked');
+  assert.ok(!agents.includes('SECRET=1'), 'sensitive file not expanded');
+  assert.ok(r.degraded.some((s) => /循環/.test(s)) && r.degraded.some((s) => /不存在/.test(s)));
+  assert.ok(r.skipped.some((s) => /憑證/.test(s)));
+  // personal mirror expands too
+  mk(path.join(home, '.claude', 'extra.md'), '個人補充\n');
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '個人規則\n@extra.md\n');
+  P.syncPortability(home, '', { provider: 'codex' });
+  assert.match(read(path.join(home, '.codex', 'AGENTS.md')), /個人補充/);
+});
+
+test('phase2: CLAUDE.local.md merges into git-excluded mirror; git status stays clean', () => {
+  const home = tmp(), proj = tmp();
+  const git = (args) => spawnSync('git', ['-C', proj].concat(args), { encoding: 'utf8' });
+  if (git(['init', '-q']).status !== 0) return;   // no git on this machine: nothing to verify
+  git(['config', 'user.email', 't@example.com']); git(['config', 'user.name', 't']);
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n');
+  mk(path.join(proj, '.claude', 'agents', 'pa.md'), '---\nname: pa\ndescription: d\n---\nx\n');
+  mk(path.join(proj, '.claude', 'settings.local.json'), JSON.stringify({
+    env: { LOCAL_TOKEN: 'shh-secret' },
+    hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo local-hook' }] }] },
+  }));
+  git(['add', 'CLAUDE.md']); git(['commit', '-qm', 'init']);
+  mk(path.join(proj, 'CLAUDE.local.md'), '# 只有我\n本機密語\n');
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  assert.deepStrictEqual(r.errors, []);
+  const agents = read(path.join(proj, 'AGENTS.md'));
+  assert.match(agents, /專案規則/);
+  assert.match(agents, /只有你（CLAUDE\.local\.md/);
+  assert.match(agents, /本機密語/);
+  const status = git(['status', '--porcelain']).stdout;
+  assert.ok(!/AGENTS\.md|\.codex/.test(status), 'no board product in git status: ' + status);
+  assert.ok(!fs.existsSync(path.join(proj, '.gitignore')), '.gitignore not created/edited');
+  assert.match(read(path.join(proj, '.git', 'info', 'exclude')), /AGENTS\.md/);
+  // env secret: in the excluded config, never in the report
+  assert.ok(!JSON.stringify(r).includes('shh-secret'), 'secret not in report');
+  assert.match(read(path.join(proj, '.codex', 'config.toml')), /LOCAL_TOKEN/);
+});
+
+test('phase2: tracked mirror never receives local content; board injection instead', () => {
+  const home = tmp(), proj = tmp();
+  const git = (args) => spawnSync('git', ['-C', proj].concat(args), { encoding: 'utf8' });
+  if (git(['init', '-q']).status !== 0) return;
+  git(['config', 'user.email', 't@example.com']); git(['config', 'user.name', 't']);
+  mk(path.join(proj, 'CLAUDE.md'), '# 專案規則\n');
+  mk(path.join(proj, 'AGENTS.md'), 'session-board-portability: generated\n舊鏡像\n');
+  git(['add', 'CLAUDE.md', 'AGENTS.md']); git(['commit', '-qm', 'init']);
+  mk(path.join(proj, 'CLAUDE.local.md'), '本機密語\n');
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  assert.ok(!read(path.join(proj, 'AGENTS.md')).includes('本機密語'), 'local content not in tracked file');
+  assert.match(P.localInjection(home, proj, 'codex'), /本機密語/);
+  assert.ok(r.degraded.some((s) => /已被 git 追蹤/.test(s)));
+  const st = fs.statSync(path.join(home, '.claude', 'session-board', 'portability', 'local',
+    fs.readdirSync(path.join(home, '.claude', 'session-board', 'portability', 'local'))[0]));
+  if (process.platform !== 'win32') assert.strictEqual(st.mode & 0o777, 0o600);
+});
+
+test('phase2: settings env/permissions/model/output-style map conservatively', () => {
+  const home = tmp(), proj = tmp();
+  mk(path.join(home, '.claude', 'output-styles', 'mine.md'), '---\nname: Mine\n---\n用我的口吻。\n');
+  mk(path.join(home, '.claude', 'CLAUDE.md'), '個人規則\n');
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({
+    model: 'opus', outputStyle: 'Mine', statusLine: { type: 'command', command: 'x' },
+    env: { MY_TOKEN: 'sekrit-value', ANTHROPIC_API_KEY: 'nope', CLAUDE_CODE_X: '1' },
+    permissions: { allow: ['Bash(git *)'], deny: ['Bash(rm *)', 'Read(/etc/**)'], ask: ['WebFetch'], defaultMode: 'plan' },
+  }));
+  const r = P.syncPortability(home, proj, { provider: 'codex' });
+  assert.deepStrictEqual(r.errors, []);
+  assert.ok(!JSON.stringify(r).includes('sekrit-value') && !JSON.stringify(r).includes('nope'), 'values never in report');
+  const cfg = read(path.join(home, '.codex', 'config.toml'));
+  assert.match(cfg, /\[shell_environment_policy\.set\][\s\S]*MY_TOKEN = "sekrit-value"/);
+  assert.ok(!cfg.includes('ANTHROPIC_API_KEY'), 'anthropic credential not copied');
+  assert.match(cfg, /^sandbox_mode = "read-only"$/m, 'plan defaultMode mapped, never wider');
+  assert.match(cfg, /^model = "gpt-[^"]*"$/m, 'opus mapped and pinned as a board-owned line');
+  assert.ok(!cfg.includes('opus'), 'claude model name not carried');
+  assert.ok(r.degraded.some((s) => /model/.test(s) && /opus/.test(s)));
+  assert.ok(r.degraded.some((s) => /statusLine/.test(s)));
+  assert.ok(r.degraded.some((s) => /allow/.test(s)), 'allow not carried, said');
+  assert.ok(r.proxy.some((s) => /deny/.test(s)), 'deny guard reported as proxy');
+  // guard hook carries deny/ask; shim blocks deny, unseen scope, and ask
+  const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const guardCmd = hooks.hooks.PreToolUse.map((g) => g.hooks[0].command).find((c) => c.includes('--guard'));
+  assert.ok(guardCmd, 'guard hook present');
+  const run = (payload) => spawnSync(guardCmd, { shell: true, input: JSON.stringify(payload), encoding: 'utf8' });
+  let out = run({ cwd: proj, tool_name: 'Bash', tool_input: { command: 'rm -rf x' } });
+  assert.match(out.stdout, /deny.*Bash\(rm \*\)|permissions\.deny/, 'deny blocks: ' + out.stdout);
+  out = run({ cwd: proj, tool_name: 'Bash', tool_input: { command: 'git status' } });
+  assert.strictEqual(out.stdout.trim(), '', 'allow-listed command not blocked by guard (allow itself not carried)');
+  out = run({ cwd: proj, tool_name: 'Read', tool_input: { file_path: '/tmp/x' } });
+  assert.match(out.stdout, /deny/, 'unseen path scope blocks whole tool, conservative');
+  out = run({ cwd: proj, tool_name: 'WebFetch', tool_input: { url: 'https://x' } });
+  assert.match(out.stdout, /ask/, 'ask blocks with reason instead of widening');
+  // output style merged into personal mirror with source
+  const agents = read(path.join(home, '.codex', 'AGENTS.md'));
+  assert.match(agents, /輸出風格（output style：Mine/);
+  assert.match(agents, /用我的口吻/);
+  // envFor: board injection values, anthropic/claude vars filtered
+  assert.deepStrictEqual(P.envFor(home, proj), { MY_TOKEN: 'sekrit-value' });
+  // gemini env file 0600; copilot env is proxy-only
+  P.syncPortability(home, proj, { provider: 'gemini' });
+  const envFile = path.join(home, '.gemini', '.env');
+  assert.match(read(envFile), /MY_TOKEN="sekrit-value"/);
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(envFile).mode & 0o777, 0o600);
+  const rc = P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.ok(rc.proxy.some((s) => /env/.test(s) && /Copilot 沒有 env/.test(s)));
+  // hand-written codex sandbox_mode / env table are never overwritten
+  const home2 = tmp();
+  mk(path.join(home2, '.codex', 'config.toml'), 'sandbox_mode = "workspace-write"\n\n[shell_environment_policy.set]\nA = "1"\n');
+  mk(path.join(home2, '.claude', 'settings.json'), JSON.stringify({
+    env: { B: '2' }, permissions: { defaultMode: 'plan' },
+  }));
+  const r2 = P.syncPortability(home2, '', { provider: 'codex' });
+  const cfg2 = read(path.join(home2, '.codex', 'config.toml'));
+  assert.match(cfg2, /workspace-write/, 'hand-written sandbox kept');
+  assert.ok(!cfg2.includes('B = "2"'), 'hand-written env table not duplicated');
+  assert.ok(r2.degraded.some((s) => /sandbox_mode/.test(s)) && r2.degraded.some((s) => /shell_environment_policy/.test(s)));
+});
+
+// Phase 3 (2026-12-19): plugin scripts snapshot + transcript translation.
+function snapshotFixture() {
+  const home = tmp();
+  const plug = path.join(home, 'plugS');
+  // the hook script reads a sibling file by relative path: the whole
+  // package has to travel, not just the entry script
+  mk(path.join(plug, 'hooks', 'gate.js'),
+    "const fs=require('fs'),path=require('path');let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{"
+    + "const word=fs.readFileSync(path.join(__dirname,'word.txt'),'utf8').trim();"
+    + "const p=JSON.parse(s);let seen='';try{seen=fs.readFileSync(p.transcript_path,'utf8')}catch(e){}"
+    + "console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',"
+    + "permissionDecisionReason:word+'|'+(process.env.CLAUDE_PLUGIN_ROOT||'')+'|'+seen.includes('\"type\":\"user\"')}}));});\n");
+  mk(path.join(plug, 'hooks', 'word.txt'), '快照裡的字');
+  mk(path.join(plug, 'hooks', 'hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/gate.js"' }] }],
+  } }));
+  mk(path.join(plug, 'skills', 'sk1', 'SKILL.md'),
+    '---\nname: sk1\ndescription: 跑 script\n---\n跑 ${CLAUDE_PLUGIN_ROOT}/hooks/gate.js\n');
+  mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'plugS@m': [{ installPath: plug, scope: 'user' }] } }));
+  return { home, plug };
+}
+
+test('snapshot: references point at the copy; source deleted, hook still runs', () => {
+  const { home, plug } = snapshotFixture();
+  const r = P.syncAll(home, '', { provider: 'codex' });
+  assert.ok(r.snapshots.length >= 1, 'snapshot recorded: ' + JSON.stringify(r.snapshots));
+  const snap = r.snapshots[0].dir;
+  assert.ok(snap.startsWith(path.join(home, '.claude', 'session-board', 'portability', 'plugin-snapshots')), snap);
+  assert.ok(fs.existsSync(path.join(snap, 'hooks', 'word.txt')), 'relative sibling travelled');
+  // skill reference rewritten to the snapshot
+  const skill = read(path.join(home, '.agents', 'skills', 'sk1', 'SKILL.md'));
+  assert.ok(skill.includes(snap), 'skill points at snapshot');
+  assert.ok(!skill.includes(plug), 'skill no longer points at the install folder');
+  // a Codex rollout transcript for the shim to translate
+  const rollout = path.join(home, 'rollout.jsonl');
+  mk(rollout, JSON.stringify({ timestamp: '2026-12-19T00:00:00Z', type: 'response_item',
+    payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '你好' }] } }) + '\n');
+  // delete the source plugin entirely: the converted hook must still run
+  fs.rmSync(plug, { recursive: true, force: true });
+  const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const out = spawnSync(hooks.hooks.PreToolUse[0].hooks[0].command,
+    { shell: true, input: JSON.stringify({ session_id: 's', transcript_path: rollout, cwd: home, tool_name: 'Bash', tool_input: { command: 'ls' } }), encoding: 'utf8' });
+  assert.strictEqual(out.status, 0, out.stderr);
+  const reason = JSON.parse(out.stdout).hookSpecificOutput.permissionDecisionReason;
+  assert.ok(reason.startsWith('快照裡的字|'), 'snapshot script + sibling ran: ' + reason);
+  assert.ok(reason.includes(snap), 'CLAUDE_PLUGIN_ROOT is the snapshot: ' + reason);
+  assert.ok(reason.endsWith('|true'), 'transcript_path was a Claude-shaped copy: ' + reason);
+  // second sync with the source gone does not sweep the snapshot
+  P.syncPortability(home, '', { provider: 'codex' });
+  assert.ok(fs.existsSync(path.join(snap, 'hooks', 'gate.js')), 'snapshot kept');
+});
+
+test('snapshot: source update recopies to a new version, old kept once', () => {
+  const { home, plug } = snapshotFixture();
+  const first = P.syncPortability(home, '', { provider: 'codex' }).snapshots[0].dir;
+  const again = P.syncPortability(home, '', { provider: 'codex' }).snapshots[0].dir;
+  assert.strictEqual(again, first, 'unchanged source reuses the snapshot');
+  mk(path.join(plug, 'hooks', 'word.txt'), '新版的字');
+  // fingerprint is size+mtime: make the change unmissable
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(path.join(plug, 'hooks', 'word.txt'), later, later);
+  const next = P.syncPortability(home, '', { provider: 'codex' }).snapshots[0].dir;
+  assert.notStrictEqual(next, first, 'changed source, new version folder');
+  assert.strictEqual(read(path.join(next, 'hooks', 'word.txt')), '新版的字');
+  assert.ok(fs.existsSync(first), 'previous version kept for sessions still holding it');
+  const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const cmd = Buffer.from(/--command (\S+)/.exec(hooks.hooks.PreToolUse[0].hooks[0].command)[1], 'base64').toString('utf8');
+  // a folder put into a command line goes in with forward slashes (lib/portability.js shellResolve)
+  assert.ok(cmd.includes(next.split(path.sep).join('/')), 'hook reference moved to the new snapshot: ' + cmd);
+});
+
+test('snapshot: over the cap stays on the original path and says the size', () => {
+  const home = tmp();
+  const plug = path.join(home, 'plugBig');
+  mk(path.join(plug, 'hooks', 'gate.js'), 'console.log(1);\n');
+  // sparse file past the cap without writing 32MB of real data
+  fs.mkdirSync(path.join(plug, 'data'), { recursive: true });
+  const fd = fs.openSync(path.join(plug, 'data', 'big.bin'), 'w');
+  fs.ftruncateSync(fd, P.SNAPSHOT_MAX_BYTES + 1024);
+  fs.closeSync(fd);
+  mk(path.join(plug, 'hooks', 'hooks.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/gate.js"' }] }],
+  } }));
+  mk(path.join(home, '.claude', 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'plugBig@m': [{ installPath: plug, scope: 'user' }] } }));
+  const r = P.syncPortability(home, '', { provider: 'codex' });
+  assert.ok(r.degraded.some((s) => /快照上限/.test(s)), 'cap reported: ' + r.degraded);
+  assert.deepStrictEqual(r.snapshots, []);
+  const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const cmd = Buffer.from(/--command (\S+)/.exec(hooks.hooks.PreToolUse[0].hooks[0].command)[1], 'base64').toString('utf8');
+  assert.ok(cmd.includes(plug.split(path.sep).join('/')), 'reference stays on the original: ' + cmd);
+});
+
+test('shim transcript: board copy wins; untranslatable falls back and records', () => {
+  const { home } = snapshotFixture();
+  P.syncPortability(home, '', { provider: 'codex' });
+  const stateDir = path.join(home, '.claude', 'session-board', 'portability');
+  assert.ok(fs.existsSync(path.join(stateDir, 'transcript-translate.js')), 'translator emitted beside the shim');
+  const hooks = JSON.parse(read(path.join(home, '.codex', 'hooks.json')));
+  const cmd = hooks.hooks.PreToolUse[0].hooks[0].command;
+  assert.match(cmd, /--transcript 1/, 'transcript-reading hook flagged');
+  const boardCopy = path.join(home, 'board-copy.jsonl');
+  mk(boardCopy, JSON.stringify({ type: 'user', message: { role: 'user', content: 'hi' } }) + '\n');
+  let out = spawnSync(cmd, { shell: true, encoding: 'utf8',
+    env: Object.assign({}, process.env, { SESSION_BOARD_TRANSCRIPT: boardCopy }),
+    input: JSON.stringify({ session_id: 's', transcript_path: '/no/such.jsonl', cwd: home, tool_name: 'Bash', tool_input: { command: 'ls' } }) });
+  assert.ok(JSON.parse(out.stdout).hookSpecificOutput.permissionDecisionReason.endsWith('|true'),
+    'board copy used: ' + out.stdout + out.stderr);
+  // no board copy, provider file unrecognisable: original path kept, failure recorded
+  const junk = path.join(home, 'junk.jsonl');
+  mk(junk, 'not a transcript\n');
+  out = spawnSync(cmd, { shell: true, encoding: 'utf8',
+    input: JSON.stringify({ session_id: 's', transcript_path: junk, cwd: home, tool_name: 'Bash', tool_input: { command: 'ls' } }) });
+  assert.ok(JSON.parse(out.stdout).hookSpecificOutput.permissionDecisionReason.endsWith('|false'),
+    'hook still ran with the original path: ' + out.stdout);
+  const errs = read(path.join(stateDir, 'transcript-errors.jsonl'));
+  assert.match(errs, /junk\.jsonl/, 'failure recorded for the ledger');
 });

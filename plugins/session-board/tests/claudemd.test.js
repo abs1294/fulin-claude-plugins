@@ -1,5 +1,6 @@
 'use strict';
 const { tmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
+const { linkOrSkip } = require('./_link');   // a symlink, or a skip that says why (Windows without the right)
 // node --test plugins/session-board/tests/claudemd.test.js
 // The CLAUDE.md panel's own part (lib/claudemd.js): which files, in what order, the mechanical check, and writing a
 // change and taking it back. A made-up home and project in a temporary folder; nothing of this computer's is read.
@@ -274,9 +275,9 @@ test('layers: each file\'s sha is of the very bytes its text was read from (ç›´æ
   assert.strictEqual(real.sha, C.fileSha(g), 'the real reader too');
 });
 
-test('apply writes through a link: the link stays a link', { skip: process.platform === 'win32' && 'symlinks need rights on Windows' }, () => {
+test('apply writes through a link: the link stays a link', (t) => {
   const real = w(path.join(ROOT, 'g', 'real.md'), 'x\n'), link = path.join(ROOT, 'g', 'CLAUDE.md');
-  fs.symlinkSync(real, link);
+  if (!linkOrSkip(t, real, link, 'file')) return;
   assert.ok(C.apply({ abs: link, before: 'x', after: 'y', hash: C.sha('x\n') }, path.join(ROOT, 'bak2')).ok);
   assert.deepStrictEqual([fs.lstatSync(link).isSymbolicLink(), fs.readFileSync(real, 'utf8')], [true, 'y\n']);
 });

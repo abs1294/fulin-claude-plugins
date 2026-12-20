@@ -1,0 +1,226 @@
+[
+ {
+  "lit": "a\\nb",
+  "bash": "a\nb"
+ },
+ {
+  "lit": "a\\tb",
+  "bash": "a\tb"
+ },
+ {
+  "lit": "a\\rb",
+  "bash": "a\rb"
+ },
+ {
+  "lit": "a\\ab",
+  "bash": "a\u0007b"
+ },
+ {
+  "lit": "a\\bb",
+  "bash": "a\bb"
+ },
+ {
+  "lit": "a\\eb",
+  "bash": "a\u001bb"
+ },
+ {
+  "lit": "a\\Eb",
+  "bash": "a\u001bb"
+ },
+ {
+  "lit": "a\\fb",
+  "bash": "a\fb"
+ },
+ {
+  "lit": "a\\vb",
+  "bash": "a\u000bb"
+ },
+ {
+  "lit": "a\\\\b",
+  "bash": "a\\b"
+ },
+ {
+  "lit": "a\\'b",
+  "bash": "a'b"
+ },
+ {
+  "lit": "a\\\"b",
+  "bash": "a\"b"
+ },
+ {
+  "lit": "a\\?b",
+  "bash": "a?b"
+ },
+ {
+  "lit": "a\\zb",
+  "bash": "a\\zb"
+ },
+ {
+  "lit": "a\\qb",
+  "bash": "a\\qb"
+ },
+ {
+  "lit": "a\\9b",
+  "bash": "a\\9b"
+ },
+ {
+  "lit": "r\\x6d",
+  "bash": "rm"
+ },
+ {
+  "lit": "r\\x6",
+  "bash": "r\u0006"
+ },
+ {
+  "lit": "a\\xZ",
+  "bash": "a\\xZ"
+ },
+ {
+  "lit": "a\\x",
+  "bash": "a\\x"
+ },
+ {
+  "lit": "\\x72\\x6D",
+  "bash": "rm"
+ },
+ {
+  "lit": "\\162\\155",
+  "bash": "rm"
+ },
+ {
+  "lit": "\\0101",
+  "bash": "\b1"
+ },
+ {
+  "lit": "\\08",
+  "bash": ""
+ },
+ {
+  "lit": "\\7",
+  "bash": "\u0007"
+ },
+ {
+  "lit": "\\101b",
+  "bash": "Ab"
+ },
+ {
+  "lit": "rm",
+  "bash": "rm"
+ },
+ {
+  "lit": "\\u72m",
+  "bash": "rm"
+ },
+ {
+  "lit": "\\U00000072m",
+  "bash": "rm"
+ },
+ {
+  "lit": "\\U72m",
+  "bash": "rm"
+ },
+ {
+  "lit": "a\\u",
+  "bash": "a\\u"
+ },
+ {
+  "lit": "a\\U",
+  "bash": "a\\U"
+ },
+ {
+  "lit": "\\cA",
+  "bash": "\u0001"
+ },
+ {
+  "lit": "\\ca",
+  "bash": "\u0001"
+ },
+ {
+  "lit": "\\c1",
+  "bash": "\u0011"
+ },
+ {
+  "lit": "\\c?",
+  "bash": ""
+ },
+ {
+  "lit": "\\c[",
+  "bash": "\u001b"
+ },
+ {
+  "lit": "\\c\\\\",
+  "bash": "\u001c"
+ },
+ {
+  "lit": "rm\\0x",
+  "bash": "rm"
+ },
+ {
+  "lit": "rm\\x00x",
+  "bash": "rm"
+ },
+ {
+  "lit": "rm\\u0000x",
+  "bash": "rm"
+ },
+ {
+  "lit": "rm\\400x",
+  "bash": "rm"
+ },
+ {
+  "lit": "rm\\c@x",
+  "bash": "rm"
+ },
+ {
+  "lit": "ab\\c",
+  "bash": "ab\\c"
+ },
+ {
+  "lit": "x\\c\\ay",
+  "bash": "x\u001cay"
+ },
+ {
+  "lit": "x\\c\\zy",
+  "bash": "x\u001czy"
+ },
+ {
+  "lit": "x\\c\\xy",
+  "bash": "x\u001cxy"
+ },
+ {
+  "lit": "x\\c\\ny",
+  "bash": "x\u001cny"
+ },
+ {
+  "lit": "x\\c\\Ry",
+  "bash": "x\u001cRy"
+ },
+ {
+  "lit": "x\\c\\\\xy",
+  "bash": "x\u001cxy"
+ },
+ {
+  "lit": "x\\c\\162",
+  "bash": "x\u001c162"
+ },
+ {
+  "lit": "\\c\\'x",
+  "bash": "\u001c'x"
+ },
+ {
+  "lit": "a\\c\\'b",
+  "bash": "a\u001c'b"
+ },
+ {
+  "lit": "\\'\\c",
+  "bash": "'\\c"
+ },
+ {
+  "lit": "x\\\\\\'y",
+  "bash": "x\\'y"
+ },
+ {
+  "lit": "\\x41\\'",
+  "bash": "A'"
+ }
+]
