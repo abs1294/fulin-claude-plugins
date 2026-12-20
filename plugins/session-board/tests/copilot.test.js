@@ -59,6 +59,8 @@ test('normalize: session, message, tool start+complete joined, result, unknown k
   assert.deepStrictEqual(Copilot.normalize({ type: 'user.message', data: { content: 'x' } }, pending), []);
   assert.deepStrictEqual(Copilot.normalize(null, pending), []);
   assert.strictEqual(Copilot.normalize({ type: 'session.warning', data: { message: 'something degraded' } }, pending)[0].type, 'notice', 'a warning event is a notice, not a red error or a tool line');
+  const qw = Copilot.normalize({ type: 'session.warning', data: { message: 'You have exhausted your AI Credits for this month' } }, pending)[0];
+  assert.deepStrictEqual([qw.type, qw.quotaExhausted], ['error', true], 'a warning naming the quota used up stays the relay signal, not a yellow card');
 });
 
 test('quota errors are told from ordinary failures', () => {

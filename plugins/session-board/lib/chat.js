@@ -125,7 +125,7 @@ function stageImages(cwd, text, images, scanPaths) {
   // in the temp folder instead, and a %-named workspace picture is staged
   // as a copy below, exactly as a comma path is.
   if (dir.includes(',') || dir.includes('%') || linked(path.join(cwd, '.session-board')) || linked(dir)) dir = path.join(os.tmpdir(), 'session-board-attachments');
-  const put = (buf, ext) => {
+  const putOnce = (buf, ext) => {
     if (dir.includes(',') || dir.includes('%')) return '';   // even the temp folder carries one: staging fails and the caller says so
     const name = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 16) + ext;
     try {
@@ -147,6 +147,18 @@ function stageImages(cwd, text, images, scanPaths) {
       pruneStaged(dir);
       return dest;
     } catch (e) { return ''; }
+  };
+  // A project folder the board cannot write into (a read-only share, a
+  // folder locked down on Windows, a drive root) must not refuse the whole
+  // message for its picture: stage in the temp folder instead, as a comma/%
+  // path already does (review 2026-12-20). Only a write failure moves the
+  // staging folder, and only once - a temp folder that also fails is the
+  // honest refusal the caller already words.
+  const put = (buf, ext) => {
+    const got = putOnce(buf, ext);
+    if (got || dir === path.join(os.tmpdir(), 'session-board-attachments')) return got;
+    dir = path.join(os.tmpdir(), 'session-board-attachments');
+    return putOnce(buf, ext);
   };
   const files = [], seen = new Set();
   const add = (f) => { if (f && !seen.has(f) && files.length < IMG_MAX) { seen.add(f); files.push(f); } };

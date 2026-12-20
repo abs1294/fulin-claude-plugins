@@ -143,6 +143,17 @@ test('stageImages: a % in the path stages a clean copy; staged copies are pruned
   const left = fs.readdirSync(dir2).filter((n) => n.endsWith('.png'));
   assert.strictEqual(left.length, 200, 'capped at 200, oldest first');
   assert.ok(left.includes('ffffffffffffffff.png'), 'the fresh one is never the one pruned');
+  // a project folder the board cannot write into (.session-board is a file
+  // here; a read-only share or a locked-down Windows folder is the same
+  // shape): the picture stages in the temp folder instead of the whole
+  // message being refused for it
+  const ro = path.join(tmp(), 'readonly-proj'); fs.mkdirSync(ro, { recursive: true });
+  fs.writeFileSync(path.join(ro, '.session-board'), 'not a folder');
+  const staged = stageImages(ro, 'x', [{ mime: 'image/png', data: png.toString('base64') }], true);
+  assert.strictEqual(staged.failed, 0, 'not refused');
+  assert.strictEqual(staged.files.length, 1);
+  assert.ok(!staged.files[0].startsWith(ro), 'staged outside the unwritable folder: ' + staged.files[0]);
+  assert.ok(fs.readFileSync(staged.files[0]).equals(png));
 });
 
 test('findCodex: PATH search, .cmd on Windows, missing is empty', () => {

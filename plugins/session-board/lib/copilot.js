@@ -121,7 +121,12 @@ function normalize(e, pending = new Map()) {
       // a warning event is a notice, not a failure (2026-12-19, as Codex's):
       // said once per conversation by lib/chat.js, never quota, never red
       const text = str(d.message || e.message || d.error, 1000);
-      return text ? [{ type: 'notice', text: 'Copilot 提醒：' + text }] : [];
+      if (!text) return [];
+      // a warning naming the quota running out is the relay signal, not a
+      // once-per-conversation yellow card (review 2026-12-20, the same gate
+      // lib/codex.js puts on its known warnings)
+      return isQuotaError(text) ? [{ type: 'error', text, quotaExhausted: true }]
+        : [{ type: 'notice', text: 'Copilot 提醒：' + text }];
     }
     case 'session.error':
     case 'assistant.error':
