@@ -119,7 +119,9 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
   // there are no figures is already known and said from the first look, not
   // only after a ↻ writes it (2026-12-19 second review). The gatherer's own
   // unknown, once written, is the one carried.
-  const firstUnknown = id === 'copilot' ? 'GitHub 沒有公開的本機額度來源，剩餘 AI Credits 查不到' : '';
+  // (the words cc-statusline's limits/<id>.js would say, before anything was gathered)
+  const firstUnknown = id === 'copilot' ? 'GitHub 沒有公開的本機額度來源，剩餘 AI Credits 查不到'
+    : id === 'gemini' ? 'Gemini 額度要向 Google 查、需要它的登入憑證，看板不讀別人的憑證' : '';
   const none = { fiveHour: null, sevenDay: null, windows: [], seenAt: 0, from: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
   if (!file) return none;
   let a = null; try { a = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
@@ -207,9 +209,8 @@ function refreshQuota(o = {}) {
 
 // The same ↻ for a non-Claude provider: cc-statusline's provider runner
 // gathers that provider now (Codex re-reads its logs; Copilot answers with
-// why there are no figures). One asking per provider at a time. The queue
-// holds Claude/Codex/Copilot only -- Gemini has a gatherer module in
-// cc-statusline but no queue item, so nothing here claims its figures.
+// why there are no figures; Gemini the same). One asking per provider at a
+// time.
 function refreshProviderQuota(id, o = {}) {
   if (!PROVIDER_ID_OK.test(String(id || ''))) return Promise.resolve({ ok: false, asked: false, error: '不認得的 provider：' + String(id).slice(0, 40) });
   const key = 'provider:' + id;

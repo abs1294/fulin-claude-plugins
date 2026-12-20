@@ -1,5 +1,5 @@
 'use strict';
-// Per-provider usage by month for the war room (2026-12-11): Claude / Codex / Copilot in
+// Per-provider usage by month for the war room (2026-12-11): Claude / Codex / Copilot / Gemini in
 // separate rows, never added together. The boundary is docs/data-boundary.md in cc-statusline
 // ("non-Claude provider usage"): the board only ever counts runs it started itself, from the
 // figures those runs reported - no rollout files, no new raw collection, no pricing.
@@ -14,6 +14,8 @@
 //             report was really this turn only, the difference undercounts - never over).
 //   Copilot - that run's credits / premiumRequests added as reported (null stays unknown),
 //             and per-call tokens added only when a call actually reported them.
+//   Gemini  - like Codex (2026-12-18): a resumed run's stats may be the session's running
+//             total (unverified), so replace and leave the positive difference; never over.
 // Cumulative usage from before there were buckets cannot be told apart by month: aggregate()
 // calls it unknown for a month it could belong to, instead of dumping it into this month or
 // pretending it is 0. Claude's row is not computed here from anything new: the caller passes
@@ -38,6 +40,7 @@ const validYm = Monthly.valid;
 // next note* call, so no stored month is lost to a rename.
 const emptyCodex = () => ({ input: 0, cached: 0, output: 0, reasoning: 0, turns: 0 });
 const emptyCopilot = () => ({ turns: 0, credits: null, premiumRequests: null, input: 0, output: 0 });
+const emptyGemini = () => ({ input: 0, cached: 0, output: 0, thoughts: 0, total: 0, turns: 0 });
 const emptyCopilotBucket = () => Object.assign(emptyCopilot(), { tokReported: false });
 const premiumOf = (b) => (b && typeof b.premiumRequests === 'number' ? b.premiumRequests
   : b && typeof b.premium === 'number' ? b.premium : null);
@@ -63,11 +66,12 @@ function bucket(u, at, make) {
 }
 
 // One Codex turn ended and reported usage: replace the cumulative total (never add - see
-// above), and leave this turn's share - the difference - in the month it ended in.
-function noteCodex(u, usage, at = Date.now()) {
-  u = shape(u, emptyCodex);
-  const b = bucket(u, at, emptyCodex);
-  for (const k of ['input', 'cached', 'output', 'reasoning']) {
+// above), and leave this turn's share - the difference - in the month it ended in. Gemini's
+// stats get the same treatment (noteGemini): one replace rule, two field lists.
+function noteReplaced(u, usage, at, empty, fields) {
+  u = shape(u, empty);
+  const b = bucket(u, at, empty);
+  for (const k of fields) {
     const next = Math.max(num(u[k]), num(usage && usage[k]));
     b[k] = num(b[k]) + (next - num(u[k]));
     u[k] = next;
@@ -76,6 +80,8 @@ function noteCodex(u, usage, at = Date.now()) {
   b.turns = num(b.turns) + 1;
   return u;
 }
+const noteCodex = (u, usage, at = Date.now()) => noteReplaced(u, usage, at, emptyCodex, ['input', 'cached', 'output', 'reasoning']);
+const noteGemini = (u, usage, at = Date.now()) => noteReplaced(u, usage, at, emptyGemini, ['input', 'cached', 'output', 'thoughts', 'total']);
 
 // One Copilot model call reported its tokens (assistant.usage, when the CLI lets it through).
 // Counted as reported and marked reported: a month with turns but no such report has unknown
@@ -138,7 +144,7 @@ const sumBuckets = (u, f) => Object.values(monthsOf(u)).reduce((n, b) => n + (b 
 
 // convs: the board's conversations (channels.list()); claudeTotal: the month's {tok, n} from
 // cc-statusline's records as lib/monthly.js already added them up, or null when there is none.
-// -> {month, rows: [claude, codex, copilot]}; each row's figures are numbers, or null for
+// -> {month, rows: [claude, codex, copilot, gemini]}; each row's figures are numbers, or null for
 // unknown, with *Partial saying the number is only the part that was reported / attributable.
 function aggregate(convs, ym, claudeTotal) {
   const list = Array.isArray(convs) ? convs : [];
@@ -236,8 +242,36 @@ function aggregate(convs, ym, claudeTotal) {
     });
   }
 
-  codex.list.sort(byTokens); copilot.list.sort(byTokens);
-  return { month: validYm(ym) ? ym : '', rows: [claude, codex, copilot] };
+  // Gemini: the codex shape (replace, difference in the month). Its token figure is the
+  // reported total when there is one (prompt + candidates + thoughts, as Gemini counts
+  // it), else input + output + thoughts - cached is part of input either way.
+  const gemini = row('gemini');
+  {
+    const tokOf = (x) => (num(x && x.total) > 0 ? num(x.total) : num(x && x.input) + num(x && x.output) + num(x && x.thoughts));
+    let tok = 0, turns = 0, unknownTok = false, unknownTurns = false;
+    for (const c of list) {
+      if (!c || c.provider !== 'gemini' || !c.geminiUsage) continue;
+      const u = c.geminiUsage, b = bucketOf(u, ym);
+      if (b) {
+        tok += tokOf(b); turns += num(b.turns);
+        if (num(b.turns) > 0) { gemini.conversations++; gemini.list.push(conv(c, tokOf(b), b)); }
+      }
+      const legacyTok = tokOf(u) - sumBuckets(u, tokOf);
+      const legacyTurns = num(u.turns) - sumBuckets(u, (x) => num(x.turns));
+      if ((legacyTok > 0 || legacyTurns > 0) && legacyMayBelong(c, from, to)) {
+        gemini.legacy++;
+        if (legacyTok > 0) unknownTok = true;
+        if (legacyTurns > 0) unknownTurns = true;
+      }
+    }
+    const t = figure(tok, unknownTok), n = figure(turns, unknownTurns);
+    Object.assign(gemini, {
+      tokens: t.value, tokensPartial: t.partial, turns: n.value, turnsPartial: n.partial,
+    });
+  }
+
+  codex.list.sort(byTokens); copilot.list.sort(byTokens); gemini.list.sort(byTokens);
+  return { month: validYm(ym) ? ym : '', rows: [claude, codex, copilot, gemini] };
 }
 
-module.exports = { ymOf, emptyCodex, emptyCopilot, noteCodex, noteCopilotCall, noteCopilotResult, aggregate };
+module.exports = { ymOf, emptyCodex, emptyCopilot, emptyGemini, noteCodex, noteCopilotCall, noteCopilotResult, noteGemini, aggregate };

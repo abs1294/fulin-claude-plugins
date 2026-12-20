@@ -2,6 +2,16 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.76.0] - 2026-12-20
+### Added
+- **Gemini 的「不問」模式只讀，不放寬。** 以前 Gemini 對話在「不問」模式（沒有事先允許的動作直接拒絕）被對應成可以改檔的一般模式，等於把「沒事先允許就拒絕」放寬成改檔不先問；現在規劃和不問都只讀，看板不認得的模式也只讀，標題下照實寫只讀，不寫成一般模式。
+- **在家目錄開對話，不在家目錄多放一份 AGENTS.md／GEMINI.md，舊的那份會清掉。** 以前專案就是家目錄時，個人 CLAUDE.md 除了鏡像到個人位置（`~/.codex/AGENTS.md`、`~/.gemini/GEMINI.md`），還會在 `~/AGENTS.md`／`~/GEMINI.md` 再放一份（dotfiles 有追蹤家目錄的就多一個產生的檔案，對方也讀兩遍）。現在個人檔只鏡像到個人位置；家目錄裡沒有你自己放的 CLAUDE.md 時，以前看板在家目錄放的那份產生的 AGENTS.md／GEMINI.md，下次同步會移除——只刪看板自己產生、還帶看板標記的那份，你手寫或整合過的不動。家目錄裡自己放的 CLAUDE.md 照舊鏡像。Mac 上家目錄路徑大小寫寫法不同、或經連結（symlink）進來，也認得是家目錄，不會重複放。
+- **`~/.gemini/settings.json` 的備份跟原檔一樣鎖權限。** 原檔鎖 0600（裡面可能有 API key）時，第一次改它留的 `settings.json.bak` 以前是一般權限；現在備份和改寫後的檔案都照原檔權限。設定裡形狀特殊的鍵（例如 `__proto__`）改寫後也原樣保留，不消失。
+- **第四家：Gemini 也能開對話、排進接力佇列。** 首頁「用誰開新對話」多一列 Gemini，設定 →「帳號」加入流程多一列（方案是 Code Assist、API key），接力佇列、額度用完提醒、跨家交接、戰情室分家用量卡片都照 Codex／Copilot 的形狀接上。先說清楚：Gemini CLI 的免費個人帳號已在 2026-06-18 遷移到 Antigravity，現在要用 Gemini CLI 需要 Code Assist Standard／Enterprise，或付費 API key／Vertex——畫面照實這樣寫，不宣傳免費。沒裝時那一列照列、寫安裝方式（`npm install -g @google/gemini-cli`）；佇列停在還沒安裝的 Gemini 時，新對話先用 Claude 開並明說，不默默換。
+- **Gemini 對話的權限照模式白話寫在標題下。** 規劃模式只讀；一般模式改檔不先問你、不能跑指令或連網；全部不問是整台放行——改檔、跑指令、連網、碰資料夾外都不逐項問，照實這樣寫，不寫成只限這個資料夾。沒有逐項核可卡，這是它實際跑的邊界。圖片還不支援傳（明說拒絕，不默默丟掉；Codex／Copilot 已經能傳圖）；模型由 Gemini 自己決定，看板不能換；用量照它回報的 token 顯示，沒回報寫未知。
+- **換到 Gemini 時，你的裝備跟著過去。** skills 本來就共用同一份；agents 轉到 `~/.gemini/agents/`、commands 轉到 `~/.gemini/commands/`、CLAUDE.md 鏡像成 GEMINI.md（個人和專案各一份；手寫的 GEMINI.md 不覆寫，切換當下由 AI 自主整合，原檔先備份）；hooks 併進 `~/.gemini/settings.json`，只動看板轉過去的那幾條，你自己的設定、MCP 和手寫 hooks 不動，第一次改之前原檔備份成 `settings.json.bak`，關掉「轉過去的 hooks」也只拿掉看板那幾條。轉不過去的（例如 MCP servers、沒有對應事件的 hook）會在清單裡明說，不默默丟。同步只寫 Gemini 的目的地，不會順手改 Codex／Copilot 的設定。
+- **新手導覽與戰情室文案改四家。** 導覽講跨家、接力、戰情室的地方都把 Gemini 算進去，並照實寫它需要 Code Assist 或付費 API key；戰情室分家卡片多 Gemini 一張（有用量才出現），四家不加總。
+
 ## [0.75.12] - 2026-12-20
 ### Fixed
 - **按了「稍後」之後額度真的用完，照樣提醒。** 稍後是在「到門檻、還沒用完」時按的，之後同一段期間裡新的 5 小時窗用完了（或 Codex 自己回報用完），接力提醒會再問一次（Codex 自己回報用完時，就算蒐集到的數字還停在 99% 也會問），鈴鐺也會再放一則，不會被先前的稍後蓋掉。用完時按的稍後照舊一直有效到那段期間結束。

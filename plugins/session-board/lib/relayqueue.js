@@ -1,26 +1,27 @@
 'use strict';
 // The unified relay queue's item model (2026-12-11, stage 2 of the cross-provider plan): one queue the user
-// assembles themselves, holding Claude accounts, Codex and Copilot (stage 3 landed 2026-12-11), used in
+// assembles themselves, holding Claude accounts, Codex, Copilot and Gemini (2026-12-18), used in
 // order - one item until it runs out, then relay to the next, never wrapping back. This file is the pure
 // model (shapes, migration, sources); lib/accounts.js owns persistence and availability, because the Claude
 // account registry, quota and the 98% reminder already live there and must not drift from the queue.
 //
-// An item: {id, provider: 'claude'|'codex'|'copilot', accountId, label, enabled}
+// An item: {id, provider: 'claude'|'codex'|'copilot'|'gemini', accountId, label, enabled}
 //   claude:  accountId is the accounts-registry id ('default' or an added profile)
-//   codex / copilot: accountId is a plan label ('plus', 'api-key', 'free', 'pro', or ''), because those CLIs
+//   codex / copilot / gemini: accountId is a plan label ('plus', 'api-key', 'free', 'pro',
+//   'code-assist', or ''), because those CLIs
 //   hold one sign-in each - the label says which plan the user means, it does not switch credentials.
 //   Every item says so in data (credentialSwitch / planLabelOnly, 2026-12-11), so no screen has to
 //   guess: relaying Codex Plus -> API key moves the queue position only, the CLI's sign-in is the
 //   same until the user changes it in a terminal. A Claude item does switch (its profile).
-const PROVIDERS = ['claude', 'codex', 'copilot'];
+const PROVIDERS = ['claude', 'codex', 'copilot', 'gemini'];
 const PLAN_OK = /^[a-z0-9][a-z0-9-]{0,19}$/;
 
 const itemId = (provider, accountId) => provider + ':' + (accountId || 'default');
 
-const PLAN_WORD = { plus: 'Plus', 'api-key': 'API key', free: 'Free', pro: 'Pro' };
+const PLAN_WORD = { plus: 'Plus', 'api-key': 'API key', free: 'Free', pro: 'Pro', 'code-assist': 'Code Assist' };
 function defaultLabel(provider, accountId, accountName) {
   if (provider === 'claude') return String(accountName || accountId || '預設帳號').slice(0, 40);
-  const base = provider === 'codex' ? 'Codex' : 'Copilot';
+  const base = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[provider] || 'Copilot';
   return PLAN_WORD[accountId] ? base + ' · ' + PLAN_WORD[accountId] : base;
 }
 // What the quota card's one line and the toast call an item: 'Claude · 帳號A', 'Codex', 'Copilot · Free'.
@@ -41,7 +42,7 @@ function normalizeItem(raw, claudeAccounts) {
     accountName = a.name;
   } else if (accountId && !PLAN_OK.test(accountId)) return null;
   const label = String(raw.label || '').trim().slice(0, 40) || defaultLabel(raw.provider, accountId, accountName);
-  // planLabelOnly only when a plan was actually picked (2026-12-11): a Codex/Copilot item with no
+  // planLabelOnly only when a plan was actually picked (2026-12-11): a non-Claude item with no
   // accountId has no label to explain, and the "just a label" line under it said nothing.
   return { id: itemId(raw.provider, accountId), provider: raw.provider, accountId, label, enabled: raw.enabled !== false, credentialSwitch: raw.provider === 'claude', planLabelOnly: raw.provider !== 'claude' && !!accountId };
 }
@@ -65,13 +66,17 @@ function migrateQueue(claudeAccounts) {
   return (claudeAccounts || []).map((a) => normalizeItem({ provider: 'claude', accountId: a.id, label: a.name, enabled: true }, claudeAccounts));
 }
 
-// Everything that can be put in the queue, for the settings editor's source list. Codex and Copilot each
-// offer their plan labels; whether one is usable right now is accounts.js's call, not the model's.
+// Everything that can be put in the queue, for the settings editor's source list. Codex, Copilot
+// and Gemini each offer their plan labels; whether one is usable right now is accounts.js's call,
+// not the model's. Gemini's labels say what can actually sign in (2026-12-18): Code Assist
+// Standard/Enterprise or a paid API key - no free label, the free personal account left
+// Gemini CLI for Antigravity on 2026-06-18.
 function sources(claudeAccounts) {
   const claude = (claudeAccounts || []).map((a) => normalizeItem({ provider: 'claude', accountId: a.id, label: a.name }, claudeAccounts));
   const rest = [
     { provider: 'codex', accountId: 'plus' }, { provider: 'codex', accountId: 'api-key' },
     { provider: 'copilot', accountId: 'free' }, { provider: 'copilot', accountId: 'pro' },
+    { provider: 'gemini', accountId: 'code-assist' }, { provider: 'gemini', accountId: 'api-key' },
   ].map((x) => normalizeItem(x, claudeAccounts));
   return claude.concat(rest);
 }
