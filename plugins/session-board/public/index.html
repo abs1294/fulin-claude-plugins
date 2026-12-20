@@ -5321,13 +5321,23 @@ function startTour(seg0) {
     absent.hidden = exact;
     if (!exact) absent.textContent = note || '你現在的畫面還沒有這個東西，亮的是它會出現的位置附近。';
     const k = VP.rectPerCss, W = innerWidth / k, H = innerHeight / k, pad = 6, gap = 12;
-    // the card's height is let out to its own only when a step starts (show()); placing it again must not let it
-    // out and cap it back, or it jumps to its top under the reader and WebKit tells of a scroll each time, round
-    // and round (review 2026-12-17). Every placing below caps it to the room it is put in, so a height measured
-    // capped last time can only make the choice of room cautious, never put the card over the lit place.
+    // the card is let out to its own height for the measuring, every placing: measured still capped from the
+    // last placing, it looks short enough to sit where a short card fits, then grows into that room when the
+    // cap is set - and the next placing, measuring it capped wide-and-short, puts it back narrow, its words
+    // reflowing taller under the reader (at 800x600 the words scrolled to their end snapped back on 12 steps,
+    // review 2026-12-20). Letting it out clamps where the reader has scrolled its words to, so that place is
+    // put back once it is capped again below - the end if they were at the end - in the same task, nothing
+    // painted in between: no jump to its top, and no scroll for WebKit to tell of round and round (the
+    // 2026-12-17 round was letting it out and leaving the words where the clamp dropped them; onScroll also
+    // ignores the card's own scrolling). capMax still only ever shrinks between the resets in settle(),
+    // onResize and the real lit place arriving, so the card itself does not grow under the reader.
+    const wordsAt = tip.scrollTop, wordsRange = tip.scrollHeight - tip.clientHeight;
+    const wordsEnd = wordsRange > 2 && wordsAt >= wordsRange - 2;   // (let out at a step's start there is no range and wordsAt is 0: that is the top, not the end)
+    const wordsBack = () => { tip.scrollTop = wordsEnd ? tip.scrollHeight - tip.clientHeight : wordsAt; };
+    tip.style.maxHeight = '';
     const tw = Math.min(360, W - 24); tip.style.width = tw + 'px';
     const th = tip.offsetHeight;
-    if (!tourVis(e)) { hole.hidden = true; tip.style.maxHeight = Math.max(140, H - 32) + 'px'; tip.style.left = (W - tw) / 2 + 'px'; tip.style.top = Math.max(16, Math.min((H - tip.offsetHeight) / 2, H - tip.offsetHeight - 16)) + 'px'; return; }
+    if (!tourVis(e)) { hole.hidden = true; tip.style.maxHeight = Math.max(140, H - 32) + 'px'; tip.style.left = (W - tw) / 2 + 'px'; tip.style.top = Math.max(16, Math.min((H - tip.offsetHeight) / 2, H - tip.offsetHeight - 16)) + 'px'; wordsBack(); return; }
     // a new step, the lit place just appeared, or it swapped for the real one while its page loaded: straight
     // there, no glide over it (the glide between steps covered 91% of the next lit place on its way)
     if (!placedEl || hole.hidden || placedStep !== step || e !== placedEl) snap();
@@ -5376,7 +5386,7 @@ function startTour(seg0) {
       if (above >= below) { setCap(Math.max(120, above)); moveTip(cl, 12); }
       else { setCap(Math.max(120, below)); moveTip(cl, r.bottom + gap); }
     };
-    if (phoneWide()) { capped(); return; }
+    if (phoneWide()) { capped(); wordsBack(); return; }
     const left = Math.min(Math.max(16, (r.left + r.right) / 2 - tw / 2), W - tw - 16);
     if (r.bottom + gap + th <= H - 8) { setCap(H - 8 - r.bottom - gap); moveTip(left, r.bottom + gap); }
     else if (r.top - gap - th >= 8) { setCap(r.top - gap - 8); moveTip(left, Math.max(8, r.top - gap - tip.offsetHeight)); }
@@ -5385,6 +5395,7 @@ function startTour(seg0) {
       const sl = r.right + gap + tw <= W - 16 ? r.right + gap : r.left - gap - tw;
       moveTip(sl, Math.min(Math.max(16, (r.top + r.bottom) / 2 - tip.offsetHeight / 2), Math.max(16, H - tip.offsetHeight - 16)));
     } else capped();
+    wordsBack();
   };
   const onScroll = (e) => { if (e.target !== tip) place(); };   // (the page moved, not the card's own words)
   const onResize = () => { capMax = Infinity; place(); const [e] = tourTarget(segs[seg][idx]); if (tourVis(e)) { centerLit(e); place(); } };   // turned or resized: the middle moved too
@@ -5476,7 +5487,7 @@ function startTour(seg0) {
         if (tries < 5 || e !== litEl || !litVis || mid < 0.12 || mid > 0.92) {
           if (litEl && (e !== litEl || !litVis)) snap();
           place(); centerLit(e);   // place first: the card's height is part of where the middle is
-          capMax = Infinity;   // the cap place() just set was for where the lit place stood before centring: kept, it left the card capped to a room that no longer binds it, its words scrolling in a short card for the rest of the step (review 2026-12-20). The place() below caps it to the centred room.
+          capMax = Infinity;   // the cap place() just set was for where the lit place stood before centring: kept, it left the card capped to a room that no longer binds it, its words scrolling in a short card for the rest of the step (review 2026-12-20). The place() below caps it to the centred room - it lets the card out to measure it, so this reset really does let it grow to that room, words staying where the reader left them.
         }
       }
       litEl = e; litVis = tourVis(e);

@@ -73,7 +73,15 @@ fs.writeFileSync(path.join(CLAUDE, 'session-board', 'channels.json'), JSON.strin
   { sessionId: SID2, cwd: WORK, title: 'tour mate', createdAt: Date.now() - 60000 },
 ]));
 const ts = new Date(Date.now() - 50000).toISOString();
+// a long conversation: more than the newest 120 the board loads at once, so there really are earlier messages
+// for the tour's scrolling to wrongly fetch (asserted in the walk: it must not - that is the reader scrolling up)
+const earlier = [];
+for (let i = 0; i < 70; i++) {
+  earlier.push({ type: 'user', uuid: 'eu' + i, sessionId: SID, timestamp: ts, message: { role: 'user', content: '更早的一則 ' + i } });
+  earlier.push({ type: 'assistant', uuid: 'ea' + i, sessionId: SID, timestamp: ts, message: { id: 'em' + i, role: 'assistant', content: [{ type: 'text', text: '更早的回覆 ' + i + '。' }] } });
+}
 fs.writeFileSync(path.join(CLAUDE, 'projects', 'work', SID + '.jsonl'), [
+  ...earlier,
   { type: 'user', uuid: 'u1', sessionId: SID, timestamp: ts, message: { role: 'user', content: '看一下' } },
   { type: 'assistant', uuid: 'u2', sessionId: SID, timestamp: ts, message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: '好了。\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n\n筆記在 `note.md`，影片在 `clip.mp4`。' }] } },
 ].map((x) => JSON.stringify(x)).join('\n') + '\n');
@@ -199,6 +207,19 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
       if (down.from > 1) startsDown.push(step + ' at ' + Math.round(down.from));
       if (down.told > 3) endless.push(step + ' ' + down.told);   // (WebKit, an iPhone's: placed by its own scroll it went round, about 100 in 3 s)
       if (down.max) { scrolled++; if (!down.atEnd) snapsBack.push(step + ' ' + c.title + ' ' + Math.round(down.at) + '/' + down.max); }
+      if (step === 8) {
+        // the tour scrolling the lit message to the middle is not the reader asking for earlier messages: with
+        // earlier ones really there to fetch (histMore), the conversation scrolled to its very top under the
+        // open tour - past the just-opened grace, settle re-centring it meanwhile - loads none of them
+        const probe = await p.evaluate(async () => {
+          while (Date.now() <= histReadyAt) await new Promise((r) => setTimeout(r, 100));
+          const sc = document.querySelector('#scroll'); sc.scrollTop = 0;
+          await new Promise((r) => setTimeout(r, 1600));
+          return { older: histOlder.length, more: histMore };
+        });
+        assert.strictEqual(probe.more, true, 'earlier messages really are there to fetch, or the next line checked nothing');
+        assert.strictEqual(probe.older, 0, 'the tour does not load earlier messages');
+      }
       if (step < 62) await p.click('.tour-acts .btn.primary');
     }
     assert.deepStrictEqual(covered, [], 'the card does not cover what it lights');
@@ -230,6 +251,17 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
     const hint = await p.evaluate(() => { const bs = [...document.querySelectorAll('.tour-hint-acts .btn')]; return { labels: bs.map((x) => x.textContent), sameRow: Math.abs(bs[0].getBoundingClientRect().top - bs[1].getBoundingClientRect().top) <= 2 }; });
     assert.deepStrictEqual(hint.labels.slice(0, 2), ['看章節目錄', '重新打開導覽']);
     assert.strictEqual(hint.sameRow, true, 'both buttons on one row');
+    // and with no tour open, scrolling that same conversation to its top does load the earlier messages -
+    // the step-8 line above is the tour holding it back, not a conversation with nothing earlier to load
+    await p.evaluate((sid) => { openChat(sid, null, { peek: true }); }, SID);
+    await p.waitForFunction(() => histMore === true && !!document.querySelector('#scroll'), null, { timeout: 8000 });
+    await p.evaluate(async () => {
+      while (Date.now() <= histReadyAt) await new Promise((r) => setTimeout(r, 100));
+      document.querySelector('#scroll').scrollTop = 0;
+    });
+    await p.waitForFunction(() => histOlder.length > 0, null, { timeout: 8000 });
+    // opening it as the reader marked it seen; put the unread back for the next viewport's walk
+    channels.get(SID).lastSeenAt = 0; channels._save();
     assert.deepStrictEqual(errs, [], 'no page errors');
   } finally { if (b) await b.close().catch(() => {}); if (server) await new Promise((r) => server.close(r)); }
 });
