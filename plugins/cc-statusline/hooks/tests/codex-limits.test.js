@@ -192,8 +192,8 @@ test('kick claims before spawning: a burst spawns one gatherer, and --ask gather
   const file = path.join(home, 'codex-limits.json');
   let spawned = 0;
   const fakeSpawn = () => { spawned++; return { on() { return this; }, unref() {} }; };
-  assert.strictEqual(CL.kick({ file, spawn: fakeSpawn }), true);
-  assert.strictEqual(CL.kick({ file, spawn: fakeSpawn }), false, 'the claim is on disk: no second spawn');
+  assert.strictEqual(CL.kick({ file, home, spawn: fakeSpawn }), true);
+  assert.strictEqual(CL.kick({ file, home, spawn: fakeSpawn }), false, 'the claim is on disk: no second spawn');
   assert.strictEqual(spawned, 1);
   const claimed = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.ok(claimed.kick_at && claimed.next > Date.now(), 'next/kick_at written before spawning');
@@ -201,7 +201,7 @@ test('kick claims before spawning: a burst spawns one gatherer, and --ask gather
   const j = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.strictEqual(j.five_hour.used_percentage, 42);
   assert.strictEqual(j.kick_at, undefined, 'the claim is spent');
-  assert.strictEqual(CL.kick({ file, spawn: fakeSpawn }), false, 'gathered just now: not due');
+  assert.strictEqual(CL.kick({ file, home, spawn: fakeSpawn }), false, 'gathered just now: not due');
 });
 
 test('provider refresh: 30s throttle, old figures kept with a note, refreshAll shares no file', async () => {
@@ -294,16 +294,17 @@ test('second review G/I/J: running duplicate first, drive-relative CODEX_HOME, m
 
 test('second review K: kick spawn failure clears the claim; lock contention retries', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-kickfail-'));
+  fs.mkdirSync(path.join(home, 'sessions'), { recursive: true });
   const file = path.join(home, 'codex-limits.json');
   const boom = () => { throw new Error('spawn EINVAL'); };
-  assert.strictEqual(CL.kick({ file, spawn: boom }), false, 'spawn threw: kick reports false');
+  assert.strictEqual(CL.kick({ file, home, spawn: boom }), false, 'spawn threw: kick reports false');
   const after = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.strictEqual(after.kick_at, undefined, 'claim cleared after spawn failure');
   assert.strictEqual(after.next, undefined, 'next restored: gathering not held off');
   // async spawn error also clears
   let onError = null;
   const asyncBoom = () => ({ on(ev, cb) { if (ev === 'error') onError = cb; return this; }, unref() {} });
-  assert.strictEqual(CL.kick({ file, spawn: asyncBoom }), true);
+  assert.strictEqual(CL.kick({ file, home, spawn: asyncBoom }), true);
   assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).kick_at, 'claim on disk');
   onError(new Error('spawn ENOENT'));
   assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).kick_at, undefined, 'async error clears the claim');
@@ -322,7 +323,7 @@ test('second review K: kick spawn failure clears the claim; lock contention retr
     { detached: true, stdio: 'ignore' }).unref();
   for (let i = 0; i < 200 && !fs.existsSync(ready); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
   assert.ok(fs.existsSync(ready), 'the lock child is up before kick starts waiting');
-  assert.strictEqual(CL.kick({ file, spawn: okSpawn }), true, 'kick waited out the brief lock');
+  assert.strictEqual(CL.kick({ file, home, spawn: okSpawn }), true, 'kick waited out the brief lock');
   assert.strictEqual(spawned, 1);
 });
 
@@ -395,4 +396,18 @@ test('third review: validateCollect refuses empty-shell credits and blank reache
   // the same shell in a Codex snapshot reads as no credits, blank reached as none
   const f = CL.figures(rl(42, 18, { credits: {}, rate_limit_reached_type: '   ' }), now);
   assert.deepStrictEqual([f.credits, f.reached], [null, null]);
+});
+
+test('kick: no Codex session logs, no gatherer process and no claim (review 2026-12-20)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-absent-'));
+  const file = path.join(home, 'codex-limits.json');
+  let spawned = 0;
+  const fakeSpawn = () => { spawned++; return { on() { return this; }, unref() {} }; };
+  assert.strictEqual(CL.kick({ file, home, spawn: fakeSpawn }), false, 'no sessions folder: kick does nothing');
+  assert.strictEqual(spawned, 0, 'no node process started');
+  assert.ok(!fs.existsSync(file), 'no claim written either');
+  // sessions present but a file, not a folder: still nothing to gather from
+  fs.writeFileSync(path.join(home, 'sessions'), 'x');
+  assert.strictEqual(CL.kick({ file, home, spawn: fakeSpawn }), false);
+  assert.strictEqual(spawned, 0);
 });

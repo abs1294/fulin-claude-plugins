@@ -46,6 +46,7 @@ const idOk = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(
 // (2026-12-19 review): usage inside a running window only grows, so a stale
 // 100% still blocks, but a stale 40% proves nothing about now.
 const PROVIDER_STALE_MS = 24 * 3600000;
+const FIVE_HOUR_MINUTES = 300, SEVEN_DAY_MINUTES = 7 * 24 * 60;   // the two windows by length, in minutes
 const ageWord = (seenAt, now) => {
   if (!Number.isFinite(seenAt) || seenAt <= 0) return '';
   const ms = Math.max(0, now - seenAt), m = Math.floor(ms / 60000);
@@ -376,7 +377,7 @@ class Accounts {
   // up and does not cross a 100% threshold.
   _windowsOf(q) {
     if (!q) return [];
-    const labelOf = (mins) => mins === 300 ? '5 小時' : mins === 10080 ? '7 天'
+    const labelOf = (mins) => mins === FIVE_HOUR_MINUTES ? '5 小時' : mins === SEVEN_DAY_MINUTES ? '7 天'
       : mins % 1440 === 0 ? (mins / 1440) + ' 天' : mins % 60 === 0 ? (mins / 60) + ' 小時' : mins + ' 分鐘';
     const byMins = new Map(), now = this.now();
     const put = (w, mins) => {
@@ -394,7 +395,7 @@ class Accounts {
       });
     };
     if (Array.isArray(q.windows)) for (const w of q.windows) put(w, w && w.minutes);
-    put(q.fiveHour, 300); put(q.sevenDay, 10080);
+    put(q.fiveHour, FIVE_HOUR_MINUTES); put(q.sevenDay, SEVEN_DAY_MINUTES);
     return [...byMins.values()].map(({ _running, ...w }) => w);
   }
   // Used up: a running window at a raw 100, a limit the provider says was
@@ -581,12 +582,16 @@ class Accounts {
     // limit, or credits gone with no window -- remind the same way
     // availability blocks (second review: the two disagreed, so an item
     // could be unusable yet never offer relay). Another known plan's
-    // figures are not this item's numbers and trigger nothing here. A stale
-    // reading inside a running window is a floor, so it still counts. No
+    // figures are not this item's numbers and trigger nothing here. Stale
+    // figures trigger nothing either (review 2026-12-20): the queue calls
+    // them 額度未知 (太舊) and usable, so a toast and a bell entry off the
+    // same old numbers would say the opposite of the queue. A fresh
+    // gathering, or the CLI's own used-up error above, is what asks. No
     // figures (Copilot) invents no reminder.
     if (curItem.provider !== 'claude') {
       const { pq, full } = this._providerFigures(curItem);
       if (!pq || planMismatchOf(curItem, pq)) return null;
+      if (Number.isFinite(pq.seenAt) && pq.seenAt > 0 && this.now() - pq.seenAt > PROVIDER_STALE_MS) return null;
       const usedUp = this._usedUp(pq);
       if (!usedUp && (!full || full.rawPct < this.state.threshold)) return null;
       const key = this._providerSnoozeKey(pq, full);

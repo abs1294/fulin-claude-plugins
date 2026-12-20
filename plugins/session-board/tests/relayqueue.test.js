@@ -334,6 +334,17 @@ test('Codex figures: threshold relay, plan label not collateral, used-up hand sw
   pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 100, rawPct: 100, resetsAt: now + 3600000 }] });
   assert.strictEqual(acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc.queue())).usable, false,
     'a stale 100% inside a running window is a floor, still used up');
+  // but stale figures raise no relay reminder and no bell entry (review
+  // 2026-12-20): the queue calls them unknown, the toast must not disagree.
+  // Sitting on the stale item itself, at 99% and at 100% alike.
+  assert.strictEqual(acc.switchItem('codex:plus', 'manual').ok, true);
+  assert.strictEqual(acc.relayDue(), null, 'stale 100%: no reminder off old numbers');
+  pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + 3600000 }] });
+  assert.strictEqual(acc.relayDue(), null, 'stale 99%: no reminder off old numbers');
+  assert.deepStrictEqual(acc.relayNotice(acc.relayDue() ? acc.relayDue().id : ''), { close: false, open: false }, 'and nothing enters the bell');
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);   // a usable next item after the current one
+  pq = Object.assign({}, pq, { seenAt: now - 60000, windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + 10800000 }] });
+  assert.ok(acc.relayDue(), 'the same figures fresh ask again');
 });
 
 test('usedUp/fullest judge every window by rawPct, reached and credits (2026-12-19 review)', () => {

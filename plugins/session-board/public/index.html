@@ -16494,7 +16494,8 @@ function quotaCardUnknown(q) {
   const pq = quotaProviderFigures(q);
   return pq && pq.windows && pq.windows.length ? null : cur;
 }
-const quotaWindowLabel = (mins) => mins === 300 ? '5 小時' : mins === 10080 ? '7 天' : mins % 1440 === 0 ? (mins / 1440) + ' 天' : mins % 60 === 0 ? (mins / 60) + ' 小時' : mins + ' 分鐘';
+const FIVE_HOUR_MINUTES = 300, SEVEN_DAY_MINUTES = 7 * 24 * 60;   // the two windows by length, in minutes
+const quotaWindowLabel = (mins) => mins === FIVE_HOUR_MINUTES ? '5 小時' : mins === SEVEN_DAY_MINUTES ? '7 天' : mins % 1440 === 0 ? (mins / 1440) + ' 天' : mins % 60 === 0 ? (mins / 60) + ' 小時' : mins + ' 分鐘';
 // ⇄, bound to the line it sits in: drawn for the side card and re-bound for the 更多 copy, whose clone
 // carries no presses of its own (2026-12-11: on a phone the cloned ⇄ did nothing)
 function quotaSwapBtn(line, queue, cur, relay) {

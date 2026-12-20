@@ -70,7 +70,8 @@ const MAX_FILES = 48;                // newest logs (by mtime) looked at, all of
 const LOG_DAYS = 31;                 // date folders this recent are scanned: a monthly window's last snapshot
                                      // can be weeks old and still running (14 days missed it, second review)
 const FUTURE_MS = 60000;             // a snapshot stamped further ahead than this is not believed (clock moved)
-const LOCK_HARD_MS = 180000;         // a gathering lock older than this is orphaned (a live scan is far quicker)
+const LOCK_HARD_MS = 180000;
+const FIVE_HOUR_MINUTES = 300, SEVEN_DAY_MINUTES = 7 * 24 * 60;   // the two windows by length, in minutes         // a gathering lock older than this is orphaned (a live scan is far quicker)
 
 // $CODEX_HOME as the gatherer resolves it (2026-12-19 review, second review
 // for the honest part): '~' is the home folder; a relative path is taken
@@ -143,6 +144,12 @@ const acquireRetry = (lock) => {
 };
 
 function kick(o = {}) {
+  // No Codex on this machine (no session logs to gather from): the Stop
+  // hook starts no node process at all (review 2026-12-20) -- not a claim
+  // written, not a gatherer spawned every five minutes to find nothing.
+  // o.home is the Codex home outright (tests); otherwise $CODEX_HOME/~/.codex.
+  const home = o.home || codexHome(o.env || process.env, o.homeDir);
+  try { if (!fs.statSync(path.join(home, 'sessions')).isDirectory()) return false; } catch (e) { return false; }
   const file = fileOf(o), now = o.now ? o.now() : Date.now();
   const lock = file + '.kick';
   let was = null;
@@ -247,7 +254,7 @@ function figures(rl, atMs) {
   return {
     at: atMs,
     plan: normPlan(rl.plan_type),
-    five_hour: pick(300), seven_day: pick(10080), windows,
+    five_hour: pick(FIVE_HOUR_MINUTES), seven_day: pick(SEVEN_DAY_MINUTES), windows,
     reached: shortStr(rl.rate_limit_reached_type, 80).trim() || null,
     credits: cleanCredits(rl.credits),
   };
@@ -428,7 +435,7 @@ async function refresh(o = {}) {
   } finally { releaseLock(lock); }
 }
 
-module.exports = { kick, read, due, throttled, futureAt, fileOf, figures, dedupeWindows, normPlan, fromText, fromFile, logs, gather, gatherAndKeep, main, refresh, codexHome, cleanCredits, shortStr, FILE, EVERY_MS, REFRESH_MIN_MS, MAX_FILES, TAIL_BYTES, TAIL_MAX_BYTES, LOG_DAYS, FUTURE_MS };
+module.exports = { kick, read, due, throttled, futureAt, fileOf, figures, dedupeWindows, normPlan, fromText, fromFile, logs, gather, gatherAndKeep, main, refresh, codexHome, cleanCredits, shortStr, FILE, EVERY_MS, REFRESH_MIN_MS, MAX_FILES, TAIL_BYTES, TAIL_MAX_BYTES, LOG_DAYS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES };
 if (require.main === module && process.argv[2] === '--ask') main().catch(() => {}).then(() => process.exit(0));
 if (require.main === module && process.argv[2] === '--refresh') {
   refresh().catch((e) => ({ ok: false, asked: false, error: String((e && e.message) || e).slice(0, 200) }))

@@ -13,6 +13,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 
 const FILE = path.join(os.homedir(), '.claude', 'cc-statusline', 'state', 'account-limits.json');
+const FIVE_HOUR_MINUTES = 300, SEVEN_DAY_MINUTES = 7 * 24 * 60;   // the two windows by length, in minutes
 // One file per account profile (2026-12-10, lib/accounts.js): cc-statusline keeps the figures for the account
 // a conversation ran under in that profile's own cc-statusline/state. No config dir = the default account,
 // the file it always was.
@@ -137,8 +138,8 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
   // length keep a running one first, then the highest running reading --
   // an over/idle duplicate never shadows the running one.
   const reported = (Array.isArray(a.windows) ? a.windows : []).concat([
-    a.five_hour && Object.assign({}, a.five_hour, { window_minutes: 300 }),
-    a.seven_day && Object.assign({}, a.seven_day, { window_minutes: 10080 }),
+    a.five_hour && Object.assign({}, a.five_hour, { window_minutes: FIVE_HOUR_MINUTES }),
+    a.seven_day && Object.assign({}, a.seven_day, { window_minutes: SEVEN_DAY_MINUTES }),
   ]);
   let reportedValid = 0;
   for (const w of reported) {
@@ -157,7 +158,7 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
   }
   const windows = [...byMins.values()].filter((w) => w._running)
     .map(({ _running, ...w }) => w).sort((x, y) => x.minutes - y.minutes);
-  return { fiveHour: windows.find((w) => w.minutes === 300) || null, sevenDay: windows.find((w) => w.minutes === 10080) || null,
+  return { fiveHour: windows.find((w) => w.minutes === FIVE_HOUR_MINUTES) || null, sevenDay: windows.find((w) => w.minutes === SEVEN_DAY_MINUTES) || null,
     windows, seenAt: a.at, from: id,
     plan: shortStr(a.plan, 40).trim().toLowerCase().replace(/_/g, '-'),
     // reached stands only while a window runs, or when the provider reports

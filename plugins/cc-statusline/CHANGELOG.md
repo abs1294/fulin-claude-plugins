@@ -2,6 +2,10 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.16.5] - 2026-12-20
+### Fixed
+- **沒裝 Codex（沒有 session log）時，Stop hook 不再起蒐集程序。** 以前每五分鐘起一個 node 程序去蒐集、找到空的就結束；現在先看 Codex 的 sessions 資料夾在不在，不在就什麼都不起、也不寫 claim。
+
 ## [1.16.4] - 2026-12-19
 ### Fixed
 - **Claude 額度蒐集 claim 鎖重試窗同樣加到一秒**，跟 Codex 蒐集一致。

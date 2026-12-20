@@ -28,7 +28,7 @@ const fs = require('fs');
 const path = require('path');
 const { atomicWrite, acquireLock, releaseLock, STATE_DIR } = require('./lib-state');
 const providers = require('./limits');
-const { cleanCredits, shortStr, throttled, futureAt, dedupeWindows, normPlan, REFRESH_MIN_MS, FUTURE_MS } = require('./codex-limits');
+const { cleanCredits, shortStr, throttled, futureAt, dedupeWindows, normPlan, REFRESH_MIN_MS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES } = require('./codex-limits');
 
 const ID_OK = /^[a-z][a-z0-9-]{0,31}$/;
 const fileFor = (id, dir = STATE_DIR) => ID_OK.test(String(id || '')) ? path.join(dir, id + '-limits.json') : null;
@@ -80,7 +80,7 @@ function shape(p, f, tried) {
   const v = validateCollect(f, tried);
   if (!v) return { v: 1, tried, unknown: p.unknownReason || '額度查不到' };
   const pick = (mins) => v.windows.find((w) => w.window_minutes === mins) || null;
-  return { v: 1, at: v.at, plan: v.plan, five_hour: pick(300), seven_day: pick(10080), windows: v.windows,
+  return { v: 1, at: v.at, plan: v.plan, five_hour: pick(FIVE_HOUR_MINUTES), seven_day: pick(SEVEN_DAY_MINUTES), windows: v.windows,
     reached: v.reached, credits: v.credits, tried };
 }
 
