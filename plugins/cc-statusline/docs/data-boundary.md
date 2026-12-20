@@ -68,7 +68,7 @@
 
 ## 非 Claude provider 的用量（2026-12-11；邊界變更的理由補記 2026-12-12）
 
-**這是一次明示的邊界變更，不是既有例外的自然延伸。** 原本的界線是「用量只由 cc-statusline 蒐集」；戰情室要把 Codex／Copilot／Gemini（2026-12-18 加入）跟 Claude 並排分家列，是使用者批准的新需求（批准戰情室 provider 用量列），而 cc-statusline 蒐集的是 Claude Code 的用量、目前不收 Codex／Copilot／Gemini，所以這一段在過渡期間讓 session-board 保有「自己啟動回合的回報」的累計與按月分桶。過渡的條件與退場方式寫死在這裡，免得例外慢慢長成第二套蒐集：
+**這是一次明示的邊界變更，不是既有例外的自然延伸。** 原本的界線是「用量只由 cc-statusline 蒐集」；戰情室要把 Codex／Copilot／Gemini 跟 Claude 並排分家列，是使用者批准的新需求（批准戰情室 provider 用量列）；其中 Gemini 用量是 2026-12-18 的擴大——使用者當天要求把 Gemini 加進來（「還是要幫我做 Gemini」），同意它照同一條界線進分家列，這次擴大是經使用者同意的，不是靠既有例外往外推，而 cc-statusline 蒐集的是 Claude Code 的用量、目前不收 Codex／Copilot／Gemini，所以這一段在過渡期間讓 session-board 保有「自己啟動回合的回報」的累計與按月分桶。過渡的條件與退場方式寫死在這裡，免得例外慢慢長成第二套蒐集：
 
 - **範圍只到看板自己啟動的回合**：不讀 Codex 的 rollout jsonl、不讀 Copilot／Gemini 的任何原始紀錄、不向任何一家查額度；終端機自己跑的用量不在裡面，畫面要明說。
 - **只供看板自己的畫面**：不寫公開介面、不作其他 plugin 的來源、不跟 Claude 加總成一個總數、不計價（下面逐條）。

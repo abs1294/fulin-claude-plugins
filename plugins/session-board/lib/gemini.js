@@ -46,7 +46,8 @@ const spawnPlan = Codex.spawnPlan;
 // without asking, and a shell command that would need approval is refused in
 // headless (said plainly on the page, as Copilot's default is). Only
 // bypassPermissions - "do not ask" - gets yolo, which approves everything
-// inside the folder. --skip-trust rides along in every mode: the user picked
+// on the whole machine (edits, shell, network, outside the folder) - the
+// page words say 整台放行, never folder-only. --skip-trust rides along in every mode: the user picked
 // this folder on the board, and a trust prompt would only hang a headless run;
 // the approval mode above is still the boundary for what may run.
 function approvalFor(mode) {

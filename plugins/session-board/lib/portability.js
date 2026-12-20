@@ -827,7 +827,15 @@ function writeGeminiSettings(homeDir, obj, hadFile) {
     if (!bakThere) fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL);
   }
   const tmp = dest + '.' + MARK + '.tmp';
-  try { fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n'); fs.renameSync(tmp, dest); }
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n');
+    // Keep the original file's permissions (review 2026-12-20): a settings.json
+    // the user locked to 0600 (it can hold an API key) came back 0644 from the
+    // tmp+rename. The mode is read off the file being replaced - through the
+    // symlink target above - and set on the tmp before it lands.
+    if (hadFile) { try { fs.chmodSync(tmp, fs.statSync(dest).mode & 0o7777); } catch (e) {} }
+    fs.renameSync(tmp, dest);
+  }
   catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} throw e; }
 }
 

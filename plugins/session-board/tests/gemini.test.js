@@ -403,6 +403,15 @@ test('red-team 2026-12-19: settings.json shapes we do not understand are kept, n
     assert.ok(fs.lstatSync(s2.dest).isSymbolicLink(), 'the dangling link stands');
     assert.ok(r.skipped.some((x) => /settings\.json 讀不懂/.test(x)), 'and it is said');
   }
+  // rewriting keeps the original file's permissions: a 0600 settings.json
+  // (it can hold an API key) must not come back 0644 (review 2026-12-20)
+  if (process.platform !== 'win32') {
+    const { home, cwd, dest } = setup(JSON.stringify({ theme: 'dark' }));
+    fs.chmodSync(dest, 0o600);
+    Portability.syncPortability(home, cwd, { provider: 'gemini' });
+    assert.strictEqual(fs.statSync(dest).mode & 0o777, 0o600, 'mode preserved across the rewrite');
+    assert.ok(JSON.parse(fs.readFileSync(dest, 'utf8')).hooks, 'and the hooks landed');
+  }
   // a Gemini sync does not drop the project AGENTS.md entry: when CLAUDE.md
   // later vanishes, the stale mirror is still recognised and removed
   {
@@ -423,8 +432,10 @@ test('red-team 2026-12-19: the shim never widens a hook, and a command says what
   const shim = path.join(home, 'hook-shim.js'), hook = path.join(home, 'hook.js');
   fs.writeFileSync(shim, Portability.SHIM_SOURCE);
   const b64 = (s) => Buffer.from(s).toString('base64');
+  // execPath quoted: on Windows it is C:\Program Files\...\node.exe and the
+  // shim runs the command through a shell, which would split it unquoted
   const runShim = (event, payload) => spawnSync(process.execPath,
-    [shim, '--provider', 'gemini', '--event', event, '--matcher', '-', '--root', '-', '--command', b64(process.execPath + ' "' + hook + '"')],
+    [shim, '--provider', 'gemini', '--event', event, '--matcher', '-', '--root', '-', '--command', b64('"' + process.execPath + '" "' + hook + '"')],
     { input: JSON.stringify(payload), encoding: 'utf8' }).stdout.trim();
   // Claude's 'ask' is not an allow: headless has no one to ask, so it blocks
   fs.writeFileSync(hook, "console.log(JSON.stringify({hookSpecificOutput:{permissionDecision:'ask',permissionDecisionReason:'ask user'}}))");
