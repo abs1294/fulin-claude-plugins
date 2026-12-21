@@ -153,6 +153,24 @@ for (const view of [{ w: 1300 }, { w: 400 }]) test('typing while the state chang
     check(strip2 === 0, 'after it: no picture waiting in the box', strip2);
     await p.fill('#foot textarea', ''); await p.click('#foot .sendbtn'); await p.waitForTimeout(400);
     check(bodies.length === 2, 'an empty box sends nothing', bodies.length);
+    // 9. The stop button coming or going changes the box's width (the box is kept now, not drawn again): a draft that
+    // just fits one line wraps when it narrows - fitted to its words again, not left to scroll inside a one-line box
+    await p.evaluate(() => onLive({ type: 'state', status: 'idle' })); await p.waitForTimeout(100);
+    const one = await p.evaluate(() => {
+      const ta = document.querySelector('#foot textarea'); ta.focus(); ta.value = 'x'; ta.dispatchEvent(new Event('input', { bubbles: true }));
+      const h1 = ta.clientHeight; let t = 'x';
+      for (let i = 0; i < 400; i++) { ta.value = t + 'x'; ta.dispatchEvent(new Event('input', { bubbles: true })); if (ta.clientHeight > h1) break; t += 'x'; }
+      ta.value = t; ta.dispatchEvent(new Event('input', { bubbles: true }));
+      return { h1, h: ta.clientHeight, n: t.length };
+    });
+    check(one.h === one.h1, 'a draft that just fits one line', one);
+    await p.evaluate(() => onLive({ type: 'state', status: 'busy' })); await p.waitForTimeout(150);
+    const narrow = await p.evaluate(() => { const ta = document.querySelector('#foot textarea'); return { stop: document.querySelectorAll('#foot .stopbtn').length, sh: ta.scrollHeight, ch: ta.clientHeight }; });
+    check(narrow.stop === 1 && narrow.sh <= narrow.ch + 1, 'the stop button narrows the box: fitted again, the words not hidden behind a scroll', narrow);
+    await p.evaluate(() => onLive({ type: 'state', status: 'idle' })); await p.waitForTimeout(150);
+    const wide = await p.evaluate(() => document.querySelector('#foot textarea').clientHeight);
+    check(wide === one.h1, 'the stop button gone: back to one line, no empty line left', { wide, one: one.h1 });
+    await p.evaluate(() => { const ta = document.querySelector('#foot textarea'); ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); });
     check(!errs.length, 'no page errors', errs);
     await ctx.close();
   } finally { try { await b.close(); } catch (e) {} try { server.close(); } catch (e) {} }

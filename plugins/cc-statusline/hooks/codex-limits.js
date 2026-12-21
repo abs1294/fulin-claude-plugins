@@ -2,18 +2,21 @@
 // Codex's usage limits (the 5-hour and 7-day windows), gathered from Codex's own
 // session logs and kept in state/codex-limits.json: THE place every other plugin
 // reads Codex's limits from (docs/data-boundary.md, 2026-12-19; session-board's
-// quota card). Fields are added, never changed; v goes up when one is added.
+// quota card). Fields are added, never changed, and adding one does not
+// raise v (readers ignore unknown fields; v only marks the file shape's
+// generation -- the same rule data-boundary.md states, unified
+// 2026-12-21 after this header and the `source` note disagreed).
 //
-// Why from the logs: Codex learns the numbers from the server's reply headers
-// and writes a rate_limits snapshot into every session's rollout file
+// Asked first, logs as the fallback (2026-12-21): the codex provider module
+// (hooks/limits/codex.js) asks Codex's own app-server
+// (account/rateLimits/read) for live figures -- no turn run, no quota spent,
+// no credentials read; Codex's own process answers. When that cannot be
+// asked (old CLI, not installed, silent), the newest rate_limits snapshot
+// Codex wrote into its session logs after a reply
 // (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl, $CODEX_HOME replaces ~/.codex)
-// after each reply, as a token_count event. There is no local command that
-// prints them without running a turn, and running one to ask would spend the
-// very quota being measured. So the newest snapshot in the newest logs is the
-// figure, and `at` is when that reply came back -- as fresh as the last Codex
-// reply on this machine, said as such wherever it is shown. The format is not
-// documented by OpenAI; parsing is defensive and an unrecognized shape yields
-// nothing rather than a wrong number.
+// is the figure, and `at` is when that reply came back. Either way the
+// shapes are not documented by OpenAI; parsing is defensive and an
+// unrecognized shape yields nothing rather than a wrong number.
 //
 // Only the rate_limits object is read out of a log line: no conversation text,
 // no token counts, nothing else leaves the file (data-boundary: content is not
@@ -38,9 +41,10 @@
 //                               with error when there are no figures at all,
 //                               or the figures could not be written.
 //
-// File: { v: 1, at, plan, five_hour, seven_day, windows, reached, credits, tried }
+// File: { v: 1, at, plan, five_hour, seven_day, windows, reached, credits, source, tried }
 //       our own: next, not gathered before (written before gathering);
-//                kick_at, when kick() claimed a gathering not yet done
+//                kick_at, when kick() claimed a gathering not yet done;
+//                ask_fails/ask_next, the app-server asking backoff
 //   at      ms, when the reply carrying these figures came back
 //   a window: { used_percentage, resets_at (seconds), window_minutes };
 //             null -- the plan has no such window (or Codex did not report one)
@@ -50,7 +54,13 @@
 //           still shown truthfully from this list
 //   plan    plan_type as Codex wrote it ("plus", "pro", ...), '' when absent
 //   reached rate_limit_reached_type, null when no limit is hit
-//   credits {has_credits, unlimited, balance} as reported, or null
+//   credits {has_credits, unlimited, balance} as reported, or null;
+//           has_credits false with balance null -- or balance "0" beside
+//           windows that have all reset/idle -- is an account that never
+//           bought add-on credits (the ordinary state), kept as null
+//   source  'asked' (app-server answer) or 'log' (session-log snapshot);
+//           added 2026-12-21 without a v bump: readers ignore unknown
+//           fields, and v>=1 readers already accept the file as-is
 //   tried   ms, the last gathering, found or not
 //   A window whose resets_at has passed is over: the reader tells.
 'use strict';
@@ -116,6 +126,10 @@ const fileOf = (o = {}) => o.file || (o.dir ? path.join(o.dir, 'codex-limits.jso
 const read = (file = FILE) => {
   try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return j && typeof j === 'object' && !Array.isArray(j) && j.v >= 1 ? j : {}; } catch (e) { return {}; }
 };
+// The v a rewrite carries: never lowered (a newer gatherer's shape
+// generation is not this one's to take back), never raised for a field
+// added (data-boundary's one rule, the same in every gatherer).
+const vOf = (j) => { const v = Number(j && j.v); return Number.isFinite(v) && v > 1 ? v : 1; };
 const due = (j, now = Date.now()) => !(Number.isFinite(j.next) && j.next > now && j.next - now <= EVERY_MS);
 // Written and read back: a gathering that cannot land its figures must say so,
 // not report success over a file that still holds the old ones.
@@ -165,7 +179,7 @@ function kick(o = {}) {
       try {
         const cur = read(file);
         if (cur.kick_at !== now) return;
-        const back = Object.assign({}, cur, { v: 1, tried: Number.isFinite(cur.tried) ? cur.tried : 0 });
+        const back = Object.assign({}, cur, { v: vOf(cur), tried: Number.isFinite(cur.tried) ? cur.tried : 0 });
         if (was && Number.isFinite(was.next)) back.next = was.next; else delete back.next;
         if (was && Number.isFinite(was.kick_at)) back.kick_at = was.kick_at; else delete back.kick_at;
         writeKept(file, back);
@@ -180,7 +194,7 @@ function kick(o = {}) {
       // Claim before spawning: `next` (and kick_at, so --ask knows this claim
       // is its to gather, not a gathering already done) is on disk first, so
       // the next hook in the burst sees it and spawns nothing.
-      if (!writeKept(file, Object.assign({}, was, { v: 1, tried: Number.isFinite(was.tried) ? was.tried : 0, next: now + EVERY_MS, kick_at: now }))) return false;
+      if (!writeKept(file, Object.assign({}, was, { v: vOf(was), tried: Number.isFinite(was.tried) ? was.tried : 0, next: now + EVERY_MS, kick_at: now }))) return false;
     } finally { releaseLock(lock); }
     let child;
     try {
@@ -218,18 +232,31 @@ function win(w, atMs) {
 // string or a number, the flags are booleans -- a log line is not trusted to
 // keep the interface file small or the reader's types straight.
 const shortStr = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, n) : '';
-function cleanCredits(c) {
+function cleanCredits(c, resetWindows) {
   if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
   const b = c.balance;
   // a balance that is not a number (or a numeric string) was not reported:
   // null, never a string nobody can judge (2026-12-19 third review)
+  // one type out, whatever came in (review 2026-12-21): a balance said
+  // as the string "0" and one said as the number 0 are the same figure,
+  // and keeping the string form let the two be judged differently
+  // downstream. A numeric string is kept as its number.
   const balance = typeof b === 'number' && Number.isFinite(b) ? b
-    : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? shortStr(b.trim(), 40) : null;
+    : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? Number(b) : null;
   const out = { has_credits: !!c.has_credits, unlimited: !!c.unlimited, balance };
-  // an empty shell -- no credits claimed, none unlimited, no balance -- says
-  // nothing at all; it is not figures, and must not let a collect with no
-  // windows pass as a credits-only plan (2026-12-19 third review)
+  // has_credits:false with no balance is an account that never bought
+  // add-on credits -- the ordinary state of a plan account, not
+  // exhaustion (review 2026-12-21: keeping it as a signal judged such
+  // accounts used up once their windows went idle). An empty shell like
+  // that is no figures at all; a numeric balance at zero is kept.
   if (!out.has_credits && !out.unlimited && out.balance === null) return null;
+  // The same account may report that state as balance:"0" (a string zero)
+  // instead of null. Beside windows that have all reset or gone idle that
+  // is still just "no add-on credits", never exhaustion -- the plan quota
+  // is back, so the shell is dropped like the null form (and like a
+  // reached limit from a reset snapshot). Only a credits-only plan (no
+  // windows reported at all) keeps a zero balance as figures.
+  if (resetWindows && !out.has_credits && !out.unlimited && Number(out.balance) <= 0) return null;
   return out;
 }
 
@@ -257,9 +284,15 @@ const normPlan = (v) => shortStr(v, 40).trim().toLowerCase().replace(/_/g, '-');
 function figures(rl, atMs) {
   if (!rl || typeof rl !== 'object' || Array.isArray(rl)) return null;
   if (rl.limit_id !== undefined && rl.limit_id !== null && rl.limit_id !== 'codex') return null;   // one model's own bucket
-  const windows = dedupeWindows([win(rl.primary, atMs), win(rl.secondary, atMs)], atMs);
+  // each window carries when it was said (review 2026-12-21): a merge
+  // that keeps an old window beside a fresh answer must age each row by
+  // its own time -- the fresh 5-hour figure wore the kept weekly
+  // window's "6 hours ago" when only the merged figures had one `at`.
+  const windows = dedupeWindows([win(rl.primary, atMs), win(rl.secondary, atMs)], atMs)
+    .map((w) => Object.assign({}, w, { at: atMs }));
   const reached = shortStr(rl.rate_limit_reached_type, 80).trim() || null;
-  const credits = cleanCredits(rl.credits);
+  const credits = cleanCredits(rl.credits,
+    windows.length > 0 && !windows.some((w) => typeof w.resets_at === 'number' && w.resets_at * 1000 > atMs));
   // No windows is still figures when credits or a reached limit say so (a
   // credits-only plan, primary/secondary null): the runner's validateCollect
   // and the board's reader both already stand on that shape, and dropping
@@ -273,6 +306,38 @@ function figures(rl, atMs) {
     five_hour: pick(FIVE_HOUR_MINUTES), seven_day: pick(SEVEN_DAY_MINUTES), windows,
     reached, credits,
   };
+}
+
+// The app-server's answer (camelCase) -> the same figures, through the one
+// judgment figures() makes. atMs: when the answer came back -- live figures,
+// so the gathering's own time.
+function figuresFromAppServer(rl, atMs) {
+  if (!rl || typeof rl !== 'object' || Array.isArray(rl)) return null;
+  // the whole account/rateLimits/read response, or a bare snapshot: the
+  // multi-bucket view's codex bucket wins over the single-bucket mirror,
+  // and ordinaryUsageAllowed=false is a reached limit in its own right
+  let snap = rl, ordinary = null;
+  if (rl.rateLimits && typeof rl.rateLimits === 'object') {
+    snap = rl.rateLimits;
+    const byId = rl.rateLimitsByLimitId;
+    if (byId && typeof byId === 'object' && byId.codex && typeof byId.codex === 'object') snap = byId.codex;
+    if (typeof rl.ordinaryUsageAllowed === 'boolean') ordinary = rl.ordinaryUsageAllowed;
+  }
+  const w = (x) => x && typeof x === 'object' ? {
+    used_percent: x.usedPercent, window_minutes: x.windowDurationMins,
+    resets_at: x.resetsAt === undefined ? null : x.resetsAt,
+  } : null;
+  const c = snap.credits && typeof snap.credits === 'object' ? {
+    has_credits: snap.credits.hasCredits, unlimited: snap.credits.unlimited, balance: snap.credits.balance,
+  } : null;
+  const reached = snap.rateLimitReachedType
+    || (snap.spendControlReached === true ? 'spend_control_reached' : null)
+    || (ordinary === false ? 'ordinary_usage_not_allowed' : null);
+  return figures({
+    limit_id: snap.limitId, plan_type: snap.planType,
+    primary: w(snap.primary), secondary: w(snap.secondary),
+    credits: c, rate_limit_reached_type: reached,
+  }, atMs);
 }
 
 // The event time as an ISO string (what Codex writes), or as epoch
@@ -447,15 +512,130 @@ async function gatherAndKeep(was, o = {}) {
   // nothing leaves an honest empty file, not future figures.
   const base = futureAt(was, tried) ? {} : was;
   // first: a failure is not retried at once. The claim kick() left is spent.
-  const claimed = Object.assign({}, base, { v: 1, tried, next: tried + EVERY_MS });
+  const claimed = Object.assign({}, base, { v: vOf(base), tried, next: tried + EVERY_MS });
   delete claimed.kick_at;
   if (!writeKept(file, claimed)) return { found: false, wrote: false };
-  const f = gather(o);
-  if (!f) return { found: false, wrote: true };
-  // an older snapshot never replaces a newer one (logs pruned, clock moved)
-  if (Number.isFinite(base.at) && base.at > f.at) return { found: true, wrote: true, kept: true };
-  if (Number.isFinite(base.at) && base.at === f.at) return { found: true, wrote: true, kept: true };
-  return { found: true, wrote: writeKept(file, Object.assign({ v: 1 }, f, { tried, next: tried + EVERY_MS })) };
+  // asked live first (the provider module asks Codex's app-server); the logs
+  // are the fallback, and a failed asking never loses the log snapshot.
+  // Asked by hand (o.live: ↻, a board Codex turn ending) always; the
+  // periodic kick asks only when the figures standing are missing or stale,
+  // so a Claude reply every five minutes does not spawn Codex each time.
+  let f = null, source = 'log', askTried = false;
+  const stale = !Number.isFinite(base.at) || tried - base.at > 30 * 60000;
+  // Asking backoff (review 2026-12-21): not signed in (or an old CLI),
+  // every 5-minute kick spawned an app-server that failed the same way.
+  // Consecutive failures push the next periodic asking out (10, 20, 40,
+  // then 60 minutes); the log fallback still gathers on schedule, and a
+  // hand-asked refresh (o.live) always asks. A usable answer clears it.
+  const askBackedOff = !o.live && Number.isFinite(base.ask_next) && base.ask_next > tried;
+  if ((o.live || stale) && !askBackedOff) {
+    askTried = true;
+    try {
+      const ask = o.askRateLimits || require('./limits/codex').askRateLimits;
+      f = figuresFromAppServer(await ask(Object.assign({}, o, { home: o.home || codexHome(o.env) })), o.now ? o.now() : Date.now());
+      if (f) source = 'asked';
+    } catch (e) { f = null; }
+  }
+  // an answer with no windows while windows stand (or the logs have them)
+  // is a shape drifted, not a credits-only plan discovered: never wash the
+  // windows away with it (red-blue 2026-12-21)
+  if (f && !f.windows.length) {
+    const log = gather(o);
+    if ((log && log.windows.length) || (Array.isArray(base.windows) && base.windows.length)) { f = log; source = 'log'; }
+  }
+  if (!f) { f = gather(o); source = 'log'; }
+  // Partial shape drift (red-blue 2026-12-21, narrowed by review the same
+  // day): an asked answer carrying only some window lengths must not wash
+  // away a still-running window it failed to report (the 5-hour row
+  // vanishing). Only a window still running is kept, from the log snapshot
+  // or the figures standing. The donor must not be another account's:
+  // a donor naming a different plan never carries, and an asked answer
+  // with no planType cannot prove any donor is its own account, so it
+  // carries no old window at all (planType missing must not bring
+  // another account's window in). A donor with no plan named -- figures
+  // gathered before the plan was recorded -- may carry when the answer
+  // names its plan (review 2026-12-21): requiring both sides to name it
+  // meant such a record could never give its 5-hour window back and the
+  // row vanished for good. An idle old window kept forever invented a
+  // 5-hour row for a weekly-only plan and rode across an account switch,
+  // and an over window is history. A kept window is an old figure: it
+  // keeps its donor's `at` (its row ages by that), and the merged
+  // figures carry the oldest donor's `at` too -- data-boundary rule 3:
+  // old numbers never wear a new timestamp (a 6-hour-old 40% read 剛剛),
+  // and a fresh window never wears the old one's age either.
+  if (f && source === 'asked' && f.windows.length) {
+    const have = new Set(f.windows.map((w) => w.window_minutes));
+    const log = gather(o);
+    const donors = [
+      log && { windows: log.windows, at: log.at, plan: log.plan },
+      { windows: base.windows, at: base.at, plan: base.plan },
+    ].filter((d) => d && Array.isArray(d.windows) && Number.isFinite(d.at)
+      && f.plan && (!d.plan || normPlan(d.plan) === f.plan));
+    const kept = [];
+    let keptAt = f.at;
+    for (const d of donors) for (const w of d.windows) {
+      if (!w || have.has(w.window_minutes)) continue;
+      if (!(typeof w.resets_at === 'number' && w.resets_at * 1000 > tried)) continue;   // running only
+      if (!Number.isFinite(w.used_percentage) || w.used_percentage < 0 || w.used_percentage > 1000) continue;
+      if (!Number.isFinite(w.window_minutes) || w.window_minutes <= 0) continue;
+      have.add(w.window_minutes);
+      // the kept window's own time: the donor's, unless it already
+      // carries an earlier one of its own (kept once before)
+      const wat = Number.isFinite(w.at) && w.at > 0 && w.at <= d.at ? w.at : d.at;
+      kept.push(Object.assign({}, w, { at: wat }));
+      if (wat < keptAt) keptAt = wat;
+    }
+    if (kept.length) {
+      f.windows = dedupeWindows(f.windows.concat(kept), f.at);
+      const pick = (mins) => f.windows.find((w) => w.window_minutes === mins) || null;
+      f.five_hour = pick(FIVE_HOUR_MINUTES); f.seven_day = pick(SEVEN_DAY_MINUTES);
+      f.at = keptAt;   // the oldest figure in the merge is the figures' age
+    }
+  }
+  // an asked answer with no planType does not inherit the old plan: the
+  // account may have changed under it (red-blue 2026-12-21). A log
+  // snapshot's missing plan still inherits - same logs, same account.
+  if (f && source === 'log' && !f.plan && base.plan) f.plan = base.plan;
+  // persist the backoff state on the paths that keep the claimed file:
+  // a failed asking counts, a usable answer clears, no asking changes
+  // nothing (the claimed write already carries base's fields)
+  const askState = () => {
+    if (!askTried) return null;
+    if (source === 'asked') return { ask_fails: 0, ask_next: 0 };
+    const fails = (Number.isFinite(base.ask_fails) ? base.ask_fails : 0) + 1;
+    return { ask_fails: fails, ask_next: tried + Math.min(3600000, EVERY_MS * Math.pow(2, fails)) };
+  };
+  const keepClaimed = (r) => {
+    const s = askState();
+    if (s) writeKept(file, Object.assign({}, claimed, s));
+    return r;
+  };
+  if (!f) return keepClaimed({ found: false, wrote: true });
+  // an older snapshot never replaces a newer one (logs pruned, clock moved);
+  // an asked answer is live knowledge even when a kept old window pulled
+  // its `at` back to the donor's, so it still lands
+  if (source !== 'asked' && Number.isFinite(base.at) && base.at >= f.at)
+    return keepClaimed({ found: true, wrote: true, kept: true });
+  // Fields a newer gatherer added ride along and v is never lowered
+  // (data-boundary: fields are only added, adding one does not raise v --
+  // an older gatherer rewriting the file must not strip what it does not
+  // know, or the next newer reader loses it for good).
+  const KNOWN = new Set(['v', 'at', 'plan', 'five_hour', 'seven_day', 'windows', 'reached', 'credits', 'source', 'tried', 'next', 'kick_at', 'ask_fails', 'ask_next']);
+  const carried = {};
+  for (const k of Object.keys(base)) if (!KNOWN.has(k)) carried[k] = base[k];
+  const out = Object.assign(carried, { v: vOf(base) }, f, { source, tried, next: tried + EVERY_MS });
+  const s = askState();
+  if (s && s.ask_fails) { out.ask_fails = s.ask_fails; out.ask_next = s.ask_next; }
+  // No asking this time (backed off, or the figures standing were fresh):
+  // the backoff state stands too. Dropping it here let a newer log
+  // snapshot wipe the backoff, so the failures never accumulated past
+  // the first step and a not-signed-in app-server was spawned again at
+  // the next stale kick (review 2026-12-21).
+  else if (!askTried && Number.isFinite(base.ask_fails) && base.ask_fails > 0) {
+    out.ask_fails = base.ask_fails;
+    if (Number.isFinite(base.ask_next)) out.ask_next = base.ask_next;
+  }
+  return { found: true, wrote: writeKept(file, out) };
 }
 
 async function main(o = {}) {
@@ -491,7 +671,7 @@ async function refresh(o = {}) {
       return of(was, false, Number.isFinite(was.at) ? '' : '剛剛查過但找不到 Codex 的額度紀錄（這台電腦還沒有 Codex 回覆過），30 秒後再試',
         stale ? '30 秒內剛蒐集過，這次沒有再蒐集；顯示的是上次的數字' : '');
     }
-    const got = await gatherAndKeep(was, o);
+    const got = await gatherAndKeep(was, Object.assign({}, o, { live: true }));
     const after = read(file);
     if (!got.wrote) return of(after, true, 'Codex 額度蒐集到了但寫不進去（' + file + '），顯示的還是舊數字');
     if (got.found) return of(after, true, '', got.kept ? '這次沒有找到比現有更新的 Codex 額度紀錄，顯示的是上次的數字' : '');
@@ -501,7 +681,7 @@ async function refresh(o = {}) {
   } finally { releaseLock(lock); }
 }
 
-module.exports = { kick, read, due, throttled, futureAt, fileOf, figures, dedupeWindows, normPlan, fromText, fromFile, logs, gather, gatherAndKeep, main, refresh, codexHome, cleanCredits, shortStr, FILE, EVERY_MS, REFRESH_MIN_MS, MAX_FILES, TAIL_BYTES, TAIL_MAX_BYTES, LOG_DAYS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES };
+module.exports = { kick, read, vOf, due, throttled, futureAt, fileOf, figures, figuresFromAppServer, dedupeWindows, normPlan, fromText, fromFile, logs, gather, gatherAndKeep, main, refresh, codexHome, cleanCredits, shortStr, FILE, EVERY_MS, REFRESH_MIN_MS, MAX_FILES, TAIL_BYTES, TAIL_MAX_BYTES, LOG_DAYS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES };
 if (require.main === module && process.argv[2] === '--ask') main().catch(() => {}).then(() => process.exit(0));
 if (require.main === module && process.argv[2] === '--refresh') {
   refresh().catch((e) => ({ ok: false, asked: false, error: String((e && e.message) || e).slice(0, 200) }))

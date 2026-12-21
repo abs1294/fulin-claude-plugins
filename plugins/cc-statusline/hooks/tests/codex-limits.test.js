@@ -22,7 +22,7 @@ test('figures: 5h/7d picked by window length, plan and credits kept', () => {
   assert.strictEqual(f.five_hour.used_percentage, 42);
   assert.strictEqual(f.seven_day.used_percentage, 18);
   assert.strictEqual(f.plan, 'plus');
-  assert.strictEqual(f.credits.balance, '12.5');
+  assert.strictEqual(f.credits.balance, 12.5, 'a numeric-string balance is kept as its number (one type out)');
   assert.deepStrictEqual(f.windows.map((w) => w.window_minutes), [300, 10080]);
 });
 
@@ -46,9 +46,13 @@ test('figures: credits/reached with no windows is still figures; ms resets and n
   const reachedOnly = CL.figures({ limit_id: 'codex', primary: null, secondary: null,
     credits: { has_credits: false, unlimited: false, balance: null }, rate_limit_reached_type: 'primary' }, now);
   assert.strictEqual(reachedOnly.reached, 'primary');
+  const noCredits = CL.figures({ limit_id: 'codex', primary: null, secondary: null,
+    credits: { has_credits: false, unlimited: false, balance: null }, rate_limit_reached_type: null }, now);
+  assert.strictEqual(noCredits, null,
+    'hasCredits:false/balance:null is an account that never bought add-on credits -- no figures, not exhaustion (review 2026-12-21)');
   assert.strictEqual(CL.figures({ limit_id: 'codex', primary: null, secondary: null,
-    credits: { has_credits: false, unlimited: false, balance: null }, rate_limit_reached_type: null }, now), null,
-    'an empty credits shell with no windows is still nothing');
+    credits: {}, rate_limit_reached_type: null }, now), null,
+    'a credits object saying nothing at all is still nothing');
   const msReset = CL.figures({ limit_id: 'codex', secondary: null,
     primary: { used_percent: 42, window_minutes: 300, resets_at: now + 3600000 } }, now);
   assert.strictEqual(msReset.five_hour.resets_at, Math.round((now + 3600000) / 1000), 'a millisecond resets_at is read as milliseconds, not dropped');
@@ -413,8 +417,6 @@ test('third review: validateCollect refuses empty-shell credits and blank reache
   // no windows and nothing but a shell: not a credits-only plan, no figures
   for (const shell of [
     { credits: {} },
-    { credits: { has_credits: false, unlimited: false, balance: null } },
-    { credits: { has_credits: false, balance: 'abc' } },
     { credits: { balance: '' } },
     { reached: '   ' },
     { reached: ' \t ', credits: {} },
@@ -424,7 +426,27 @@ test('third review: validateCollect refuses empty-shell credits and blank reache
   }
   // real credits/reached with no windows still stand, trimmed and typed
   let v = PL.validateCollect({ at: now, windows: [], credits: { has_credits: false, unlimited: false, balance: '0' } }, now);
-  assert.deepStrictEqual([v.credits.has_credits, v.credits.balance], [false, '0'], 'balance 0 is figures');
+  assert.deepStrictEqual([v.credits.has_credits, v.credits.balance], [false, 0], 'balance 0 is figures, as the number 0');
+  // balance "0" beside windows that have all reset/idle is the never-bought
+  // shell in string form, not exhaustion: dropped, the windows stand.
+  // Beside a running window it is kept as reported, like reached.
+  v = PL.validateCollect({ at: now, credits: { has_credits: false, unlimited: false, balance: '0' }, windows: [
+    { window_minutes: 300, used_percentage: 0, resets_at: null },
+    { window_minutes: 10080, used_percentage: 13, resets_at: Math.floor(now / 1000) - 10 }] }, now);
+  assert.deepStrictEqual([v.windows.length, v.credits], [2, null], 'idle/over windows + balance "0": no credits shell');
+  v = PL.validateCollect({ at: now, credits: { has_credits: false, unlimited: false, balance: '0' }, windows: [
+    { window_minutes: 300, used_percentage: 40, resets_at: Math.floor(now / 1000) + 3600 }] }, now);
+  assert.deepStrictEqual([v.credits.has_credits, v.credits.balance], [false, 0], 'running window: balance "0" kept, as the number 0');
+  // the same judgment in a Codex snapshot (log and app-server shapes)
+  const idleSnap = CL.figures({ limit_id: 'codex', plan_type: 'plus',
+    primary: { used_percent: 0, window_minutes: 300, resets_at: null },
+    secondary: { used_percent: 13, window_minutes: 10080, resets_at: null },
+    credits: { has_credits: false, unlimited: false, balance: '0' }, rate_limit_reached_type: null }, now);
+  assert.deepStrictEqual([idleSnap.windows.length, idleSnap.credits], [2, null], 'snapshot idle windows + balance "0": shell dropped');
+  const askedIdle = CL.figuresFromAppServer({ rateLimits: { limitId: 'codex', planType: 'plus',
+    primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: null }, secondary: null,
+    credits: { hasCredits: false, unlimited: false, balance: '0' }, rateLimitReachedType: null } }, now);
+  assert.strictEqual(askedIdle.credits, null, 'app-server idle window + balance "0": shell dropped');
   v = PL.validateCollect({ at: now, windows: [], reached: ' primary ' }, now);
   assert.strictEqual(v.reached, 'primary', 'reached trimmed');
   v = PL.validateCollect({ at: now, windows: [], credits: { has_credits: true, balance: 'abc' } }, now);
@@ -450,4 +472,328 @@ test('kick: no Codex session logs, no gatherer process and no claim (review 2026
   fs.writeFileSync(path.join(home, 'sessions'), 'x');
   assert.strictEqual(CL.kick({ file, home, spawn: fakeSpawn }), false);
   assert.strictEqual(spawned, 0);
+});
+
+test('app-server asking lives in the codex provider module; figures mapped, logs are the fallback (2026-12-21)', async () => {
+  const provider = require('../limits/codex');
+  const { EventEmitter } = require('events');
+  const sec = Math.floor(now / 1000);
+  const rateLimits = { limitId: 'codex', planType: 'plus',
+    primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: null },
+    secondary: { usedPercent: 13, windowDurationMins: 10080, resetsAt: sec + 345600 },
+    credits: { hasCredits: true, unlimited: false, balance: '12.5' }, rateLimitReachedType: null };
+  // a fake app-server: answers initialize, then account/rateLimits/read
+  const sent = [];
+  let killed = false;
+  const fakeSpawn = (file, args) => {
+    assert.deepStrictEqual(args, ['app-server']);
+    const child = new EventEmitter(); child.exitCode = null;
+    child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+    child.stdin = Object.assign(new EventEmitter(), { write(s) { sent.push(JSON.parse(s));
+      const m = sent[sent.length - 1];
+      if (m.method === 'initialize') setImmediate(() => child.stdout.emit('data', Buffer.from(JSON.stringify({ id: m.id, result: {} }) + '\n')));
+      if (m.method === 'account/rateLimits/read') setImmediate(() => child.stdout.emit('data',
+        Buffer.from(JSON.stringify({ method: 'account/rateLimits/updated', params: {} }) + '\n' + JSON.stringify({ id: m.id, result: { rateLimits } }) + '\n')));
+    }, end() {} });
+    child.kill = () => { killed = true; };
+    return child;
+  };
+  const got = await provider.askRateLimits({ bin: 'codex', spawn: fakeSpawn, timeoutMs: 2000, reapMs: 10 });
+  assert.deepStrictEqual(got, { rateLimits }, 'the provider asks Codex itself, whole response kept, notifications skipped');
+  assert.deepStrictEqual(sent.map((m) => m.method), ['initialize', 'initialized', 'account/rateLimits/read']);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(killed, 'the asking process is ended, not left running');
+  const f = CL.figuresFromAppServer(got, now);
+  assert.deepStrictEqual([f.plan, f.five_hour.used_percentage, f.five_hour.resets_at, f.seven_day.used_percentage, f.credits.balance],
+    ['plus', 0, null, 13, 12.5], 'camelCase answer mapped into the file shape; an idle 5h window is kept as reported');
+  // a silent app-server times out and is killed; gatherAndKeep then falls back to the logs
+  let killed2 = false;
+  const silent = () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
+    c.exitCode = null; c.stdin = Object.assign(new EventEmitter(), { write() {}, end() {} }); c.kill = () => { killed2 = true; }; return c; };
+  assert.strictEqual(await provider.askRateLimits({ bin: 'codex', spawn: silent, timeoutMs: 50 }), null);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(killed2, 'timeout kills the process');
+  // the timeout timer must be ref'd: beside a silent child it can be the
+  // only handle left, and unref'd the process exited before it fired --
+  // the promise never resolved (this test's flake, masked by the test
+  // runner's own handles). In a bare child process nothing masks it.
+  const bare = require('child_process').spawnSync(process.execPath, ['-e',
+    'const provider = require(' + JSON.stringify(path.join(__dirname, '..', 'limits', 'codex')) + ');'
+    + 'const { EventEmitter } = require("events");'
+    + 'const silent = () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter();'
+    + ' c.exitCode = null; c.stdin = Object.assign(new EventEmitter(), { write() {}, end() {} });'
+    + ' c.kill = () => { c.exitCode = 0; }; return c; };'
+    + 'provider.askRateLimits({ bin: "codex", spawn: silent, timeoutMs: 50 })'
+    + ' .then((v) => console.log("resolved", v));'],
+    { encoding: 'utf8', timeout: 10000 });
+  assert.strictEqual(bare.stdout.trim(), 'resolved null',
+    'a bare process stays alive until the asking timeout resolves it');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-ask-'));
+  const file = path.join(d, 'codex-limits.json');
+  const log = path.join(d, 'rollout-x.jsonl'); fs.writeFileSync(log, line(rl(42, 18)) + '\n');
+  const r = await CL.gatherAndKeep({}, { file, files: [log], now: () => now, askRateLimits: async () => null });
+  assert.strictEqual(r.found, true);
+  assert.strictEqual(CL.read(file).five_hour.used_percentage, 42, 'app-server silent: the log snapshot stands');
+  const r2 = await CL.gatherAndKeep(CL.read(file), { file, files: [log], live: true, now: () => now + 60000, askRateLimits: async () => rateLimits });
+  assert.strictEqual(r2.found, true);
+  assert.deepStrictEqual([CL.read(file).at, CL.read(file).seven_day.used_percentage], [now + 60000, 13],
+    'app-server answered: live figures replace the log snapshot');
+});
+
+test('a pipe breaking mid-asking resolves null, never crashes the gatherer (red-blue 2026-12-21)', async () => {
+  const provider = require('../limits/codex');
+  const { EventEmitter } = require('events');
+  const fakeSpawn = () => {
+    const child = new EventEmitter(); child.exitCode = null;
+    child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+    child.stdin = Object.assign(new EventEmitter(), {
+      write(s) { const m = JSON.parse(s);
+        if (m.method === 'initialize') setImmediate(() => child.stdout.emit('data', Buffer.from(JSON.stringify({ id: 1, result: {} }) + '\n')));
+        else setImmediate(() => child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })));
+      }, end() {} });
+    child.kill = () => { child.exitCode = 0; };
+    return child;
+  };
+  assert.strictEqual(await provider.askRateLimits({ bin: 'codex', spawn: fakeSpawn, timeoutMs: 2000 }), null);
+});
+
+test('a drifted app-server answer with no windows never washes the log windows away (red-blue 2026-12-21)', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-drift-'));
+  const file = path.join(d, 'codex-limits.json');
+  const log = path.join(d, 'rollout-x.jsonl'); fs.writeFileSync(log, line(rl(42, 18)) + '\n');
+  const drifted = { limitId: 'codex', planType: null,
+    primary: { used_percent: 42, window_minutes: 300 }, secondary: null,
+    credits: { hasCredits: true, unlimited: false, balance: '1' }, rateLimitReachedType: null };
+  const r = await CL.gatherAndKeep({}, { file, files: [log], live: true, now: () => now, askRateLimits: async () => drifted });
+  assert.strictEqual(r.found, true);
+  assert.deepStrictEqual([CL.read(file).five_hour.used_percentage, CL.read(file).source], [42, 'log'],
+    'windows from the log stand; the drifted answer is not adopted');
+});
+
+test('red-blue: partial drift keeps the missing window; bucket/spend/ordinary mapped; asked plan not inherited', async () => {
+  const sec = Math.floor(now / 1000);
+  // rateLimitsByLimitId codex bucket wins; spendControlReached is a reached
+  const wrapped = CL.figuresFromAppServer({
+    rateLimits: { limitId: 'codex', planType: 'plus', primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: sec + 3600 }, secondary: null },
+    rateLimitsByLimitId: { codex: { limitId: 'codex', planType: 'pro', spendControlReached: true,
+      primary: { usedPercent: 55, windowDurationMins: 300, resetsAt: sec + 3600 }, secondary: null },
+      spark: { limitId: 'spark', primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: sec + 3600 } } },
+    ordinaryUsageAllowed: true,
+  }, now);
+  assert.deepStrictEqual([wrapped.plan, wrapped.five_hour.used_percentage, wrapped.reached], ['pro', 55, 'spend_control_reached']);
+  const ordinary = CL.figuresFromAppServer({ rateLimits: { limitId: 'codex', primary: null, secondary: null }, ordinaryUsageAllowed: false }, now);
+  assert.strictEqual(ordinary.reached, 'ordinary_usage_not_allowed');
+  // partial drift with no planType: the answer cannot prove the standing
+  // figures are the same account, so no old window is carried in and no
+  // plan is inherited (planType missing must not bring another account's
+  // window in)
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-drift-'));
+  const file = path.join(d, 'codex-limits.json');
+  const base = { v: 1, at: now - 60000, plan: 'plus', source: 'asked', tried: now - 60000,
+    five_hour: { used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 },
+    seven_day: { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 },
+    windows: [{ used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 },
+      { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 }],
+    reached: null, credits: null };
+  const asked = { rateLimits: { limitId: 'codex', planType: null, primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  const r = await CL.gatherAndKeep(base, { file, files: [], live: true, now: () => now, askRateLimits: async () => asked });
+  assert.strictEqual(r.found, true);
+  const kept = CL.read(file);
+  assert.deepStrictEqual([kept.five_hour && kept.five_hour.used_percentage, kept.seven_day.used_percentage],
+    [null, 20], 'no planType: the other account\'s 5h window is not carried in');
+  assert.strictEqual(kept.plan, '', 'asked answer without planType does not inherit the old plan');
+  assert.strictEqual(kept.at, now, 'nothing kept, so the figures are as old as the asking');
+  // same plan named: the running 5h window standing is kept, not washed away
+  const askedPlus = { rateLimits: { limitId: 'codex', planType: 'plus', primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  await CL.gatherAndKeep(base, { file, files: [], live: true, now: () => now, askRateLimits: async () => askedPlus });
+  const keptPlus = CL.read(file);
+  assert.deepStrictEqual([keptPlus.five_hour && keptPlus.five_hour.used_percentage, keptPlus.seven_day.used_percentage, keptPlus.plan],
+    [40, 20, 'plus'], 'same plan: the missing 5h window is kept, not washed away');
+  assert.strictEqual(keptPlus.at, now - 60000, 'a kept old window makes the merged figures as old as the donor, never 剛剛 (review 2026-12-21)');
+});
+
+test('review 2026-12-21: idle old window not carried, plan-mismatch donor skipped, asking backs off, CODEX_BIN read, reaping before resolve', async () => {
+  const provider = require('../limits/codex');
+  const sec = Math.floor(now / 1000);
+  const weekly = { rateLimits: { limitId: 'codex', planType: 'pro', primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  const mkBase = (five, plan) => ({ v: 1, at: now - 6 * 3600000, plan, source: 'asked', tried: now - 6 * 3600000,
+    five_hour: five, seven_day: { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 },
+    windows: [five, { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 }].filter(Boolean),
+    reached: null, credits: null });
+  // weekly-only answer + an idle 5h window standing from before: no fake
+  // 5-hour row is carried forward, however often this gathers
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-review-'));
+  const file = path.join(d, 'codex-limits.json');
+  const idle5 = { used_percentage: 0, resets_at: null, window_minutes: 300 };
+  await CL.gatherAndKeep(mkBase(idle5, 'pro'), { file, files: [], live: true, now: () => now, askRateLimits: async () => weekly });
+  assert.deepStrictEqual([CL.read(file).five_hour, CL.read(file).windows.map((w) => w.window_minutes), CL.read(file).at],
+    [null, [10080], now], 'idle old 5h window not carried; weekly-only stays weekly-only');
+  // a running old window from another plan (account switched) is not
+  // carried under the new plan either
+  const running5 = { used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 };
+  await CL.gatherAndKeep(mkBase(running5, 'plus'), { file, files: [], live: true, now: () => now, askRateLimits: async () => weekly });
+  assert.strictEqual(CL.read(file).five_hour, null, 'another plan\'s running window does not ride across the switch');
+  // same plan, running: kept, and the merged at is the donor's (6h old),
+  // so the card ages it honestly instead of 剛剛
+  const weeklyPlus = { rateLimits: { limitId: 'codex', planType: 'plus', primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  await CL.gatherAndKeep(mkBase(running5, 'plus'), { file, files: [], live: true, now: () => now, askRateLimits: async () => weeklyPlus });
+  assert.deepStrictEqual([CL.read(file).five_hour.used_percentage, CL.read(file).at], [40, now - 6 * 3600000],
+    'kept running window carries its own age');
+  // asking backoff: a failed asking pushes the next periodic one out;
+  // before then the app-server is not spawned again, a hand refresh asks
+  let asks = 0;
+  const failAsk = async () => { asks++; return null; };
+  await CL.gatherAndKeep({}, { file, files: [], now: () => now, askRateLimits: failAsk });
+  const backed = CL.read(file);
+  assert.deepStrictEqual([asks, backed.ask_fails], [1, 1]);
+  assert.ok(backed.ask_next >= now + 10 * 60000, 'first failure already lengthens past the 5-minute kick');
+  await CL.gatherAndKeep(backed, { file, files: [], now: () => now + 5 * 60000, askRateLimits: failAsk });
+  assert.strictEqual(asks, 1, 'backed off: no app-server spawned at the next kick');
+  await CL.gatherAndKeep(CL.read(file), { file, files: [], live: true, now: () => now + 5 * 60000, askRateLimits: failAsk });
+  assert.strictEqual(asks, 2, 'asked by hand: backoff does not block ↻');
+  assert.strictEqual(CL.read(file).ask_fails, 2, 'failures accumulate');
+  await CL.gatherAndKeep(CL.read(file), { file, files: [], live: true, now: () => now + 6 * 60000, askRateLimits: async () => weeklyPlus });
+  assert.strictEqual(CL.read(file).ask_fails, undefined, 'a usable answer clears the backoff');
+  // $CODEX_BIN is read (the comment always said so), before the board's name
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bin-'));
+  const named = path.join(binDir, 'my-codex'); fs.writeFileSync(named, '#!/bin/sh\n'); fs.chmodSync(named, 0o755);
+  assert.strictEqual(provider.findCodex({ env: { CODEX_BIN: named, PATH: '' }, homeDir: binDir }), named);
+  assert.strictEqual(provider.findCodex({ bin: 'codex', env: { PATH: '' }, homeDir: binDir }), 'codex',
+    'a bin named outright is taken as it stands: injected fakes need no real codex on PATH');
+  // reaping: the promise resolves only after a stuck process is killed,
+  // so the gatherer's process.exit cannot orphan it
+  const { EventEmitter } = require('events');
+  let killedAt = 0;
+  const stuck = () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
+    c.exitCode = null; c.stdin = Object.assign(new EventEmitter(), { write(s) {
+      const m = JSON.parse(s);
+      if (m.method === 'initialize') setImmediate(() => c.stdout.emit('data', Buffer.from(JSON.stringify({ id: 1, result: {} }) + '\n')));
+      if (m.method === 'account/rateLimits/read') setImmediate(() => c.stdout.emit('data',
+        Buffer.from(JSON.stringify({ id: 2, result: { rateLimits: { limitId: 'codex' } } }) + '\n')));
+    }, end() {} });
+    c.kill = () => { killedAt = Date.now(); }; return c; };
+  const got = await provider.askRateLimits({ bin: 'codex', spawn: stuck, timeoutMs: 2000, reapMs: 10, killWaitMs: 10 });
+  assert.ok(got && got.rateLimits, 'the answer still comes back');
+  assert.ok(killedAt > 0 && killedAt <= Date.now(), 'and the stuck process was killed before the promise resolved');
+});
+
+test('review 2026-12-21 (suggestions): backoff survives a newer log, CODEX_BIN fallthrough, v never lowered', async () => {
+  const provider = require('../limits/codex');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-suggest-'));
+  const file = path.join(d, 'codex-limits.json'), log = path.join(d, 'rollout-x.jsonl');
+  let asks = 0; const failAsk = async () => { asks++; return null; };
+  fs.writeFileSync(log, line(rl(40, 10), now - 3600000) + '\n');
+  await CL.gatherAndKeep({}, { file, files: [log], now: () => now, askRateLimits: failAsk });
+  assert.deepStrictEqual([asks, CL.read(file).ask_fails], [1, 1]);
+  // backed off, and a newer log snapshot lands: the backoff state is not
+  // wiped by the log write, so failures keep accumulating (10 -> 20 -> 40)
+  fs.writeFileSync(log, line(rl(41, 10), now + 4 * 60000) + '\n');
+  await CL.gatherAndKeep(CL.read(file), { file, files: [log], now: () => now + 5 * 60000, askRateLimits: failAsk });
+  assert.strictEqual(asks, 1, 'backed off: not asked');
+  assert.deepStrictEqual([CL.read(file).ask_fails, CL.read(file).ask_next], [1, now + 10 * 60000],
+    'the newer log snapshot did not wipe the backoff');
+  // past the backoff horizon and stale again: asked, and the failure
+  // count continues from where it was, not from one
+  await CL.gatherAndKeep(CL.read(file), { file, files: [log], now: () => now + 40 * 60000, askRateLimits: failAsk });
+  assert.deepStrictEqual([asks, CL.read(file).ask_fails], [2, 2], 'failures accumulate across log writes');
+  assert.ok(CL.read(file).ask_next >= now + 40 * 60000 + 20 * 60000, 'the interval lengthened to 20 minutes');
+  // $CODEX_BIN: a stale one does not shadow a valid $SESSION_BOARD_CODEX,
+  // and '~' is the home folder
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bin2-'));
+  const good = path.join(binDir, 'good-codex'); fs.writeFileSync(good, '#!/bin/sh\n'); fs.chmodSync(good, 0o755);
+  assert.strictEqual(provider.findCodex({ env: { CODEX_BIN: path.join(binDir, 'gone'), SESSION_BOARD_CODEX: good, PATH: '' }, homeDir: binDir }), good,
+    'stale CODEX_BIN falls through to SESSION_BOARD_CODEX');
+  assert.strictEqual(provider.findCodex({ env: { CODEX_BIN: '~/good-codex', PATH: '' }, homeDir: binDir }), good,
+    'tilde CODEX_BIN is read from the home folder');
+  assert.strictEqual(provider.findCodex({ env: { CODEX_BIN: 'gone-name', SESSION_BOARD_CODEX: good, PATH: '' }, homeDir: binDir }), good,
+    'a bare CODEX_BIN not on PATH falls through too');
+  // v: a newer gatherer's file rewritten here keeps its v and its fields
+  const sec = Math.floor(now / 1000);
+  const base = { v: 2, at: now - 3600000, plan: 'plus', future_field: { x: 1 }, tried: now - 3600000,
+    five_hour: { used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 }, seven_day: null,
+    windows: [{ used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 }], reached: null, credits: null };
+  fs.writeFileSync(log, line(rl(42, 10), now - 60000) + '\n');
+  await CL.gatherAndKeep(base, { file, files: [log], live: true, now: () => now, askRateLimits: async () => null });
+  const after = CL.read(file);
+  assert.deepStrictEqual([after.v, after.future_field], [2, { x: 1 }], 'v not lowered, unknown fields carried');
+  assert.strictEqual(CL.vOf({ v: 1 }), 1); assert.strictEqual(CL.vOf({}), 1); assert.strictEqual(CL.vOf({ v: 'x' }), 1);
+});
+
+test('review 2026-12-21: old record with no plan named gives its window back; each window ages by its own time; balance one type', async () => {
+  const sec = Math.floor(now / 1000);
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-review2-'));
+  const file = path.join(d, 'codex-limits.json');
+  const base = (plan, at) => ({ v: 1, at, plan, source: 'log', tried: at,
+    five_hour: { used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 },
+    seven_day: { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 },
+    windows: [{ used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 },
+      { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 }],
+    reached: null, credits: null });
+  // figures gathered before the plan was recorded (plan ''), the answer
+  // names its plan and reports only the weekly window: the running
+  // 5-hour window standing is kept, not lost for good
+  const weeklyOnly = { rateLimits: { limitId: 'codex', planType: 'plus', primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  await CL.gatherAndKeep(base('', now - 6 * 3600000), { file, files: [], live: true, now: () => now, askRateLimits: async () => weeklyOnly });
+  let kept = CL.read(file);
+  assert.deepStrictEqual([kept.five_hour && kept.five_hour.used_percentage, kept.seven_day.used_percentage, kept.plan],
+    [40, 20, 'plus'], 'no plan on the old record, plan on the answer: the 5-hour window is kept');
+  // each window its own time: the kept 5-hour row is 6 hours old, the
+  // fresh weekly row is now -- neither wears the other's age
+  assert.deepStrictEqual([kept.five_hour.at, kept.seven_day.at, kept.at],
+    [now - 6 * 3600000, now, now - 6 * 3600000],
+    'per-window at; the merged figures still carry the oldest at');
+  // the answer naming no plan still carries nothing, planless donor or not
+  const noPlan = { rateLimits: { limitId: 'codex', planType: null, primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  await CL.gatherAndKeep(base('', now - 60000), { file, files: [], live: true, now: () => now, askRateLimits: async () => noPlan });
+  assert.strictEqual(CL.read(file).five_hour, null, 'answer with no planType: no window carried in');
+  // the other direction of the age rule: a fresh 5-hour answer beside a
+  // kept 6-hour-old weekly window -- the 5-hour figure is not "6 hours old"
+  const fiveOnly = { rateLimits: { limitId: 'codex', planType: 'plus',
+    primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: sec + 3600 }, secondary: null } };
+  await CL.gatherAndKeep(base('plus', now - 6 * 3600000), { file, files: [], live: true, now: () => now, askRateLimits: async () => fiveOnly });
+  kept = CL.read(file);
+  assert.deepStrictEqual([kept.five_hour.used_percentage, kept.five_hour.at, kept.seven_day.used_percentage, kept.seven_day.at],
+    [10, now, 18, now - 6 * 3600000], 'fresh window fresh, kept window old, each by its own at');
+  // validateCollect keeps a sane per-window at, repairs an insane one
+  const v = PL.validateCollect({ at: now, plan: 'plus', windows: [
+    { used_percentage: 10, resets_at: sec + 3600, window_minutes: 300, at: now - 3600000 },
+    { used_percentage: 20, resets_at: sec + 345600, window_minutes: 10080, at: now + 86400000 }] }, now);
+  assert.deepStrictEqual(v.windows.map((w) => w.at), [now - 3600000, now],
+    'a kept window’s at rides along; a future at is the figures’ time');
+  // balance: one type out. Has credits, balance 0, both windows idle:
+  // the string "0" and the number 0 are kept the same, as the number.
+  const idleWin = { primary: { used_percent: 0, window_minutes: 300, resets_at: null },
+    secondary: { used_percent: 0, window_minutes: 10080, resets_at: null } };
+  for (const balance of ['0', 0]) {
+    const f = CL.figures(Object.assign({ limit_id: 'codex', plan_type: 'plus',
+      credits: { has_credits: true, unlimited: false, balance }, rate_limit_reached_type: null }, idleWin), now);
+    assert.deepStrictEqual([f.credits.has_credits, f.credits.balance], [true, 0],
+      'has credits, idle windows, balance ' + JSON.stringify(balance) + ': kept, as the number 0');
+    // no credits, balance 0, idle windows: the standing judgment, either form
+    const g = CL.figures(Object.assign({ limit_id: 'codex', plan_type: 'plus',
+      credits: { has_credits: false, unlimited: false, balance }, rate_limit_reached_type: null }, idleWin), now);
+    assert.strictEqual(g.credits, null,
+      'no credits, idle windows, balance ' + JSON.stringify(balance) + ': shell dropped, as before');
+  }
+  // the asking reap timer is ref’d: answered, server stays, nothing else
+  // holds the bare process -- it must stay until the reap resolves it
+  const bare = require('child_process').spawnSync(process.execPath, ['-e',
+    'const provider = require(' + JSON.stringify(path.join(__dirname, '..', 'limits', 'codex')) + ');'
+    + 'const { EventEmitter } = require("events");'
+    + 'const fake = () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.exitCode = null;'
+    + ' c.stdin = Object.assign(new EventEmitter(), { write(s) { const m = JSON.parse(s);'
+    + '   if (m.method === "initialize") setImmediate(() => c.stdout.emit("data", Buffer.from(JSON.stringify({ id: 1, result: {} }) + "\\n")));'
+    + '   if (m.method === "account/rateLimits/read") setImmediate(() => c.stdout.emit("data", Buffer.from(JSON.stringify({ id: 2, result: { rateLimits: {} } }) + "\\n"))); }, end() {} });'
+    + ' c.kill = () => { console.log("killed"); c.exitCode = 0; }; return c; };'
+    + 'provider.askRateLimits({ bin: "codex", spawn: fake, timeoutMs: 5000, reapMs: 50, killWaitMs: 10 })'
+    + ' .then(() => console.log("resolved"));'],
+    { encoding: 'utf8', timeout: 10000 });
+  assert.strictEqual(bare.stdout.trim(), 'killed\nresolved',
+    'a bare process stays alive until the reap timer kills the server and resolves');
 });

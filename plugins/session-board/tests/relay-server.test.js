@@ -354,3 +354,20 @@ test('a same-provider account switch runs no asset conversion; crossing provider
     assert.deepStrictEqual(calls, ['claude'], 'crossing providers still integrates');
   } finally { channels.integratePortability = real; }
 });
+
+test('switching to Copilot answers with its quota reason at once, not after /api/quota (review 2026-12-21)', async () => {
+  let r = await ask('/api/accounts', { queue: [{ provider: 'claude', accountId: 'default', enabled: true }, { provider: 'copilot', accountId: 'free', enabled: true }] });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  r = await ask('/api/accounts', { switchItem: 'copilot:free' });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  assert.strictEqual(r.json.currentItem, 'copilot:free');
+  // the card is redrawn from this answer merged over the old data: without
+  // providerQuota here it said bare 「額度未知」 while the mode line promised
+  // the card would write the reason, until the next /api/quota poll
+  assert.ok(r.json.providerQuota, 'switch answer carries providerQuota');
+  assert.strictEqual(r.json.providerQuota.provider, 'copilot');
+  assert.match(r.json.providerQuota.unknown || '', /查不到|沒有公開/, 'the reason is there at the instant of the switch');
+  r = await ask('/api/accounts', { switchItem: 'claude:default' });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+  assert.strictEqual(r.json.providerQuota, null, 'switching back to Claude clears the other provider figures at once');
+});

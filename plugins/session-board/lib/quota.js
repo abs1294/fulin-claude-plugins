@@ -29,21 +29,42 @@ function stateOf(w, nowSec) {
   if (typeof w.resets_at !== 'number' || w.resets_at - nowSec > 8 * 86400) return '';
   return w.resets_at > nowSec ? 'running' : 'over';
 }
+// The parsed interface file, kept by size+mtime (review 2026-12-21): one
+// /api/quota poll asked for the same few small files over twenty times
+// (relayDue, quota, waitFor, accountsView's view/queue/sources each
+// re-reading every account's and provider's file), and every open page
+// polls it every 15 seconds. Only the parse is kept -- running/over/
+// future are still judged against `now` on every look, and a rewritten
+// file (new size or mtime; the gatherers write atomically) is re-read.
+// A file gone or unreadable clears its entry, never serves the old parse.
+const parsedCache = new Map();
+const parseFile = (file) => {
+  let st; try { st = fs.statSync(file); } catch (e) { parsedCache.delete(file); return null; }
+  const tag = st.ino + ':' + st.size + ':' + st.mtimeMs, seen = parsedCache.get(file);
+  if (seen && seen.tag === tag) return seen.j;
+  let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
+  if (parsedCache.size > 64) parsedCache.clear();
+  parsedCache.set(file, { tag, j });
+  return j;
+};
 const load = (file, now) => {
-  let a = null; try { a = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
+  const a = parseFile(file);
   if (!a || typeof a !== 'object' || Array.isArray(a) || !(a.v >= 1)) return null;   // (no v: of before cc-statusline 1.9.0, not kept up to date)
   if (a.none === true) return { none: true };
   if (!Number.isFinite(a.at) || a.at <= 0 || a.at > now + 60000) return null;
   return { at: a.at, w5: a.five_hour, w7: a.seven_day, s5: stateOf(a.five_hour, now / 1000), s7: stateOf(a.seven_day, now / 1000) };
 };
-// -> {fiveHour, sevenDay: {pct, resetsAt (ms)} | null (none, or not running, or over), seenAt: when Claude Code said so (ms, 0:
-//     never), from: 'asked' | 'none' (no such limits) | '' (nothing there)}
+// -> {fiveHour, sevenDay: {pct, resetsAt (ms)} | null (none, or not running, or over),
+//     fiveHourState: 'running' | 'idle' | 'over' | 'none' | '' -- whether the account has a
+//     5-hour window at all, so the card keeps its row (marked reset/idle) instead of the
+//     row vanishing and reading as "no 5-hour quota" (2026-12-21); 'none' invents no row,
+//     seenAt: when Claude Code said so (ms, 0: never), from: 'asked' | 'none' | ''}
 function readQuota(file = FILE, now = Date.now()) {
-  const a = load(file, now); if (!a || a.none) return { fiveHour: null, sevenDay: null, seenAt: 0, from: a ? 'none' : '' };
+  const a = load(file, now); if (!a || a.none) return { fiveHour: null, sevenDay: null, fiveHourState: a ? 'none' : '', sevenDayState: a ? 'none' : '', seenAt: 0, from: a ? 'none' : '' };
   // pct is what is shown (rounded, never over 100); rawPct is what is judged
   // by (99.6% shows 100% but is not used up, 2026-12-19 review)
   const win = (w, st) => (st === 'running' ? { pct: Math.min(100, Math.max(0, Math.round(w.used_percentage))), rawPct: w.used_percentage, resetsAt: w.resets_at * 1000 } : null);
-  return { fiveHour: win(a.w5, a.s5), sevenDay: win(a.w7, a.s7), seenAt: a.at, from: 'asked' };
+  return { fiveHour: win(a.w5, a.s5), sevenDay: win(a.w7, a.s7), fiveHourState: a.s5, sevenDayState: a.s7, seenAt: a.at, from: 'asked' };
 }
 
 // "After the limit resets": which one that is (2026-11-24: 帳號沒有 5 小時額度時也改等 7 天; the same in goal2's delaylocal).
@@ -96,16 +117,28 @@ function providerStateOf(w, nowSec) {
   return w.resets_at > nowSec ? 'running' : 'over';
 }
 const shortStr = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, n) : '';
-function cleanCredits(c) {
+function cleanCredits(c, resetWindows) {
   if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
   const b = c.balance;
   // as the gatherer keeps it (cc-statusline cleanCredits): a balance that is
   // not numeric was not reported, and an empty shell -- no flag, no balance
   // -- is no figures at all, not a credits-only plan (2026-12-19 third review)
+  // one type out, whatever came in (review 2026-12-21): a balance said
+  // as the string "0" and one said as the number 0 are the same figure,
+  // and keeping the string form let the two be judged differently
+  // downstream. A numeric string is kept as its number.
   const balance = typeof b === 'number' && Number.isFinite(b) ? b
-    : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? shortStr(b.trim(), 40) : null;
+    : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? Number(b) : null;
   const out = { has_credits: !!c.has_credits, unlimited: !!c.unlimited, balance };
+  // has_credits:false with no balance is an account that never bought
+  // add-on credits -- the ordinary state, not exhaustion (review
+  // 2026-12-21); an empty shell like that is no figures at all. The same
+  // state reported as balance:"0" beside windows that have all reset or
+  // gone idle is that shell too (an old file written while a window still
+  // ran reaches here exactly so) -- dropped, never judged used up; only
+  // a credits-only plan (no windows reported) keeps a zero balance.
   if (!out.has_credits && !out.unlimited && out.balance === null) return null;
+  if (resetWindows && !out.has_credits && !out.unlimited && Number(out.balance) <= 0) return null;
   return out;
 }
 // A non-Claude provider's figures, read the same way as Claude's: running
@@ -122,9 +155,9 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
   // (the words cc-statusline's limits/<id>.js would say, before anything was gathered)
   const firstUnknown = id === 'copilot' ? 'GitHub 沒有公開的本機額度來源，剩餘 AI Credits 查不到'
     : id === 'gemini' ? 'Gemini 額度要向 Google 查、需要它的登入憑證，看板不讀別人的憑證' : '';
-  const none = { fiveHour: null, sevenDay: null, windows: [], seenAt: 0, from: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
+  const none = { fiveHour: null, sevenDay: null, fiveHourState: '', sevenDayState: '', fiveHourSeenAt: 0, sevenDaySeenAt: 0, windows: [], seenAt: 0, from: '', source: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
   if (!file) return none;
-  let a = null; try { a = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
+  const a = parseFile(file);
   if (!a || typeof a !== 'object' || Array.isArray(a) || !(a.v >= 1)) return none;
   if (!Number.isFinite(a.at) || a.at <= 0) {
     return Object.assign({}, none, { unknown: shortStr(a.unknown, 300) || firstUnknown });
@@ -143,33 +176,46 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
     a.five_hour && Object.assign({}, a.five_hour, { window_minutes: FIVE_HOUR_MINUTES }),
     a.seven_day && Object.assign({}, a.seven_day, { window_minutes: SEVEN_DAY_MINUTES }),
   ]);
-  let reportedValid = 0;
+  let reportedValid = 0, fiveHourState = 'none', sevenDayState = 'none';
+  // each window's own time (a kept old window beside a fresh answer ages
+  // by its own, review 2026-12-21); a window with no sane `at` of its own
+  // is as old as the figures. The idle 5-hour row ages by its window too.
+  let fiveHourSeenAt = 0, sevenDaySeenAt = 0;
+  const seenAtOf = (w) => Number.isFinite(w.at) && w.at > 0 && w.at <= now + 60000 ? w.at : a.at;
   for (const w of reported) {
     const st = providerStateOf(w, now / 1000);
     if (st !== 'running' && st !== 'over' && st !== 'idle') continue;
     reportedValid++;
+    // the 5-hour window was reported, running or not: its row stays on the
+    // card (2026-12-21). A running one wins over an over/idle duplicate;
+    // never reported at all (a weekly-only plan) stays 'none', no fake row.
+    if (w.window_minutes === FIVE_HOUR_MINUTES && (fiveHourState === 'none' || st === 'running' || (st === 'idle' && fiveHourState === 'over'))) { fiveHourState = st; fiveHourSeenAt = seenAtOf(w); }
+    if (w.window_minutes === SEVEN_DAY_MINUTES && (sevenDayState === 'none' || st === 'running' || (st === 'idle' && sevenDayState === 'over'))) { sevenDayState = st; sevenDaySeenAt = seenAtOf(w); }
     const running = st === 'running';
     const had = byMins.get(w.window_minutes);
     if (!had || (running && !had._running) || (running === had._running && w.used_percentage > had.rawPct)) {
       byMins.set(w.window_minutes, {
         pct: Math.min(100, Math.max(0, Math.round(w.used_percentage))),
         rawPct: w.used_percentage, resetsAt: w.resets_at === null ? null : w.resets_at * 1000,
-        minutes: w.window_minutes, _running: running,
+        minutes: w.window_minutes, seenAt: seenAtOf(w), _running: running,
       });
     }
   }
   const windows = [...byMins.values()].filter((w) => w._running)
     .map(({ _running, ...w }) => w).sort((x, y) => x.minutes - y.minutes);
   return { fiveHour: windows.find((w) => w.minutes === FIVE_HOUR_MINUTES) || null, sevenDay: windows.find((w) => w.minutes === SEVEN_DAY_MINUTES) || null,
-    windows, seenAt: a.at, from: id,
+    fiveHourState, sevenDayState, fiveHourSeenAt, sevenDaySeenAt, windows, seenAt: a.at, from: id, source: shortStr(a.source, 20),
     plan: shortStr(a.plan, 40).trim().toLowerCase().replace(/_/g, '-'),
-    // reached stands only while a window runs, or when the provider reports
-    // no windows at all (a reached-only plan, judged fresh in accounts.js):
-    // a snapshot whose windows have all reset is history, and its reached
-    // must not block the item for a day after the reset (2026-12-19 third
-    // review). Whitespace names no limit.
+    // reached stands only while a window runs, or when the provider
+    // reports no windows at all (a reached-only plan, judged fresh in
+    // accounts.js): a snapshot whose windows have all reset/idle is
+    // history, and its reached must not judge the account used up for
+    // up to a day after the reset while the card says 已重置 (the
+    // 2026-12-19 rule, restored 2026-12-21 after a red-blue change
+    // dropped it). Whitespace names no limit.
     reached: reportedValid && !windows.length ? null : shortStr(a.reached, 80).trim() || null,
-    credits: cleanCredits(a.credits), unknown: '' };
+    // credits-gone beside reset/idle windows is the same history (above)
+    credits: cleanCredits(a.credits, reportedValid > 0 && !windows.length), unknown: '' };
 }
 const vnum = (v) => String(v || '0').split('.').map((x) => Number(x) || 0).reduce((a, x) => a * 1000 + x, 0);
 // Where a cc-statusline that has it is: beside this plugin (the plugins' own folder) or wherever Claude Code installed it,
@@ -208,7 +254,7 @@ function refreshQuota(o = {}) {
 }
 
 // The same ↻ for a non-Claude provider: cc-statusline's provider runner
-// gathers that provider now (Codex re-reads its logs; Copilot answers with
+// gathers that provider now (Codex asks its app-server, logs as fallback; Copilot answers with
 // why there are no figures; Gemini the same). One asking per provider at a
 // time.
 function refreshProviderQuota(id, o = {}) {
@@ -216,7 +262,7 @@ function refreshProviderQuota(id, o = {}) {
   const key = 'provider:' + id;
   if (busy.has(key)) return busy.get(key);
   const tool = o.tool !== undefined ? o.tool : findTool(PROVIDER_TOOL, o);
-  if (!tool) return Promise.resolve({ ok: false, asked: false, error: '這台電腦的 cc-statusline 還不會蒐集 ' + id + ' 的額度，需要更新' });
+  if (!tool) return Promise.resolve({ ok: false, asked: false, error: '這台電腦的 cc-statusline 還不會查 ' + id + ' 的額度，需要更新到 1.17.0 以上' });
   const job = new Promise((resolve) => {
     // the board's own env goes with it, so an absolute CODEX_HOME names the
     // same folder the board's Codex turns use; a relative one is resolved

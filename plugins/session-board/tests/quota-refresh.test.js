@@ -80,7 +80,7 @@ test('readProviderQuota: monthly windows, duplicates, 99.6, reached/credits, fut
   assert.deepStrictEqual([q.fiveHour.pct, q.fiveHour.rawPct], [100, 99.6], 'duplicate keeps highest; shown 100, judged 99.6');
   assert.strictEqual(q.plan.length, 40);
   assert.strictEqual(q.reached, 'primary');
-  assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [false, '0']);
+  assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [false, 0], 'balance "0" read as the number 0');
   // stamped in the future: not believed, and no unknown reason pasted over it
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now + 3600000, unknown: '不該出現', windows: [
     { used_percentage: 1, resets_at: sec + 3600, window_minutes: 300 }] }));
@@ -146,7 +146,7 @@ test('third review: copilot future at keeps its reason; reached history dropped;
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: 'primary', windows: [
     { used_percentage: 100, resets_at: sec - 10, window_minutes: 300 }] }));
   q = Q.readProviderQuota('codex', f, now);
-  assert.deepStrictEqual([q.windows.length, q.reached], [0, null], 'windows over: reached dropped with them');
+  assert.deepStrictEqual([q.windows.length, q.reached], [0, null], 'windows over: reached is history, dropped (2026-12-19 rule restored 2026-12-21) -- the card says 已重置, not used up for a day');
   // reached with no windows reported at all stands (a reached-only plan)
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: ' primary ', windows: [] }));
   q = Q.readProviderQuota('codex', f, now);
@@ -155,10 +155,123 @@ test('third review: copilot future at keeps its reason; reached history dropped;
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: '   ',
     credits: { has_credits: false, unlimited: false, balance: null }, windows: [] }));
   q = Q.readProviderQuota('codex', f, now);
-  assert.deepStrictEqual([q.reached, q.credits], [null, null], 'shell credits and blank reached read as nothing');
+  assert.deepStrictEqual([q.reached, q.credits], [null, null], 'blank reached is nothing; has_credits:false with no balance is an account that never bought add-on credits, not figures (review 2026-12-21)');
+  // the same shell as balance:"0" beside windows that have all reset/idle
+  // (an old file written while a window still ran): dropped like reached
+  // history, never judged used up; no windows at all keeps the zero
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, plan: 'plus',
+    credits: { has_credits: false, unlimited: false, balance: '0' }, windows: [
+      { used_percentage: 0, resets_at: null, window_minutes: 300 },
+      { used_percentage: 100, resets_at: sec - 10, window_minutes: 10080 }] }));
+  q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.windows.length, q.fiveHourState, q.credits], [0, 'idle', null],
+    'idle/over windows + balance "0": credits shell dropped');
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000,
+    credits: { has_credits: false, unlimited: false, balance: '0' }, windows: [] }));
+  q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [false, 0],
+    'credits-only, no window reported: balance "0" stands, as the number 0');
   // a non-numeric balance was not reported
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, windows: [],
     credits: { has_credits: true, unlimited: false, balance: 'abc' } }));
   q = Q.readProviderQuota('codex', f, now);
   assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [true, null]);
+});
+
+test('the 5-hour window state is reported even when it is not running, so the row can stay (2026-12-21)', () => {
+  const d = tmpDir('sb-5h-'), f = path.join(d, 'codex-limits.json'), now = Date.now(), sec = Math.floor(now / 1000);
+  const put = (j) => fs.writeFileSync(f, JSON.stringify(Object.assign({ v: 1, at: now - 60000, plan: 'plus' }, j)));
+  // 5h over, 7d running (the screenshot): the 5h window was reported, so its state says over
+  put({ windows: [{ used_percentage: 30, resets_at: sec - 3600, window_minutes: 300 },
+    { used_percentage: 13, resets_at: sec + 345600, window_minutes: 10080 }] });
+  let q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.fiveHour, q.fiveHourState, q.sevenDay.pct, q.sevenDayState], [null, 'over', 13, 'running']);
+  // 7-day idle/over is reported too, so the war-room column is not a bare dash
+  put({ windows: [{ used_percentage: 0, resets_at: null, window_minutes: 300 },
+    { used_percentage: 13, resets_at: null, window_minutes: 10080 }] });
+  assert.deepStrictEqual([Q.readProviderQuota('codex', f, now).sevenDay, Q.readProviderQuota('codex', f, now).sevenDayState], [null, 'idle']);
+  put({ windows: [{ used_percentage: 13, resets_at: sec - 3600, window_minutes: 10080 }] });
+  q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.fiveHourState, q.sevenDayState], ['none', 'over'], 'weekly-only: no 5h row invented, 7-day state still said');
+  // 5h idle (reported, none running): idle
+  put({ windows: [{ used_percentage: 0, resets_at: null, window_minutes: 300 },
+    { used_percentage: 13, resets_at: sec + 345600, window_minutes: 10080 }] });
+  q = Q.readProviderQuota('codex', f, now);
+  assert.strictEqual(q.fiveHourState, 'idle');
+  // weekly-only plan: no 5h window reported at all, no row invented
+  put({ plan: 'pro', windows: [{ used_percentage: 13, resets_at: sec + 345600, window_minutes: 10080 }] });
+  q = Q.readProviderQuota('codex', f, now);
+  assert.strictEqual(q.fiveHourState, 'none');
+  // Claude the same: idle/over reported, none when the account has no such limit
+  const cf = path.join(d, 'account-limits.json');
+  const cput = (five) => fs.writeFileSync(cf, JSON.stringify({ v: 1, at: now - 60000, five_hour: five,
+    seven_day: { used_percentage: 13, resets_at: sec + 345600 } }));
+  cput({ used_percentage: 0, resets_at: null });
+  assert.deepStrictEqual([Q.readQuota(cf, now).fiveHour, Q.readQuota(cf, now).fiveHourState], [null, 'idle']);
+  cput({ used_percentage: 30, resets_at: sec - 3600 });
+  assert.strictEqual(Q.readQuota(cf, now).fiveHourState, 'over');
+  cput(null);
+  assert.strictEqual(Q.readQuota(cf, now).fiveHourState, 'none');
+});
+
+test('quota files are parsed once per version, state still judged per look (review 2026-12-21)', () => {
+  const d = tmpDir('sb-qr-cache-');
+  try {
+    const f = path.join(d, 'account-limits.json'), now = Date.now(), sec = Math.floor(now / 1000);
+    const put = (pct, mtime) => {
+      fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, five_hour: { used_percentage: pct, resets_at: sec + 3600 }, seven_day: null }));
+      fs.utimesSync(f, new Date(mtime), new Date(mtime));
+    };
+    put(42, now - 10000);
+    assert.strictEqual(Q.readQuota(f, now).fiveHour.pct, 42);
+    assert.strictEqual(Q.readQuota(f, now).fiveHour.pct, 42, 'same version: the kept parse');
+    // judged per look, not cached as a result: after the reset the same
+    // parse reads as over, with no rewrite in between
+    assert.strictEqual(Q.readQuota(f, now + 3700000).fiveHour, null);
+    assert.strictEqual(Q.readQuota(f, now + 3700000).fiveHourState, 'over');
+    put(77, now - 5000);
+    assert.strictEqual(Q.readQuota(f, now).fiveHour.pct, 77, 'rewritten (new mtime): re-read, never the stale parse');
+    fs.rmSync(f);
+    assert.strictEqual(Q.readQuota(f, now).from, '', 'gone: nothing served from the cache');
+    // provider file the same
+    const pf = path.join(d, 'codex-limits.json');
+    fs.writeFileSync(pf, JSON.stringify({ v: 1, at: now - 60000, plan: 'plus', windows: [{ used_percentage: 42, resets_at: sec + 3600, window_minutes: 300 }] }));
+    assert.strictEqual(Q.readProviderQuota('codex', pf, now).fiveHour.pct, 42);
+    fs.writeFileSync(pf, JSON.stringify({ v: 1, at: now - 60000, plan: 'plus', windows: [{ used_percentage: 88, resets_at: sec + 3600, window_minutes: 300 }] }));
+    fs.utimesSync(pf, new Date(now - 1000), new Date(now - 1000));
+    assert.strictEqual(Q.readProviderQuota('codex', pf, now).fiveHour.pct, 88, 'provider rewrite re-read');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('readProviderQuota: each window ages by its own time (review 2026-12-21)', () => {
+  const d = tmpDir('sb-qr-age-');
+  try {
+    const file = path.join(d, 'codex-limits.json'), now = Date.now(), sec = Math.floor(now / 1000);
+    // a fresh 5-hour answer beside a kept 6-hour-old weekly window: the
+    // merged figures carry the oldest at, each row its own seenAt
+    fs.writeFileSync(file, JSON.stringify({ v: 1, at: now - 6 * 3600000, plan: 'plus', source: 'asked',
+      windows: [
+        { used_percentage: 10, resets_at: sec + 3600, window_minutes: 300, at: now },
+        { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080, at: now - 6 * 3600000 }],
+      five_hour: { used_percentage: 10, resets_at: sec + 3600, window_minutes: 300, at: now },
+      seven_day: { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080, at: now - 6 * 3600000 },
+      reached: null, credits: null }));
+    const q = Q.readProviderQuota('codex', file, now);
+    assert.deepStrictEqual(q.windows.map((w) => [w.minutes, w.seenAt]),
+      [[300, now], [10080, now - 6 * 3600000]], 'the fresh window does not inherit the old one’s age');
+    assert.deepStrictEqual([q.fiveHour.seenAt, q.sevenDay.seenAt, q.seenAt],
+      [now, now - 6 * 3600000, now - 6 * 3600000]);
+    // an idle 5-hour window ages by its own time too; a window with no
+    // at of its own (an old file) is as old as the figures
+    fs.writeFileSync(file, JSON.stringify({ v: 1, at: now - 6 * 3600000, plan: 'plus', source: 'asked',
+      windows: [
+        { used_percentage: 0, resets_at: null, window_minutes: 300, at: now },
+        { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 }],
+      five_hour: { used_percentage: 0, resets_at: null, window_minutes: 300, at: now },
+      seven_day: { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 },
+      reached: null, credits: null }));
+    const q2 = Q.readProviderQuota('codex', file, now);
+    assert.deepStrictEqual([q2.fiveHourState, q2.fiveHourSeenAt, q2.sevenDay.seenAt],
+      ['idle', now, now - 6 * 3600000], 'idle row fresh, at-less window as old as the figures');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });

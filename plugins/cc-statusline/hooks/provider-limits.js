@@ -7,7 +7,7 @@
 //
 //   node provider-limits.js --refresh [provider-id]
 //
-// With an id: gather that provider now (Codex re-reads its logs; a provider
+// With an id: gather that provider now (Codex asks its app-server, logs as fallback; a provider
 // with no gatherable source writes its unknownReason, so the board can say
 // why instead of a bare "unknown"). Without: all of them. Prints one line:
 // {ok, asked, at, tried, error?, note?} for the one asked -- the same
@@ -28,7 +28,7 @@ const fs = require('fs');
 const path = require('path');
 const { atomicWrite, acquireLock, releaseLock, STATE_DIR } = require('./lib-state');
 const providers = require('./limits');
-const { cleanCredits, shortStr, throttled, futureAt, dedupeWindows, normPlan, REFRESH_MIN_MS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES } = require('./codex-limits');
+const { cleanCredits, shortStr, throttled, futureAt, dedupeWindows, normPlan, vOf, REFRESH_MIN_MS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES } = require('./codex-limits');
 
 const ID_OK = /^[a-z][a-z0-9-]{0,31}$/;
 const fileFor = (id, dir = STATE_DIR) => ID_OK.test(String(id || '')) ? path.join(dir, id + '-limits.json') : null;
@@ -65,23 +65,33 @@ function validateCollect(f, t) {
       if (!Number.isFinite(w.resets_at) || w.resets_at <= 0 || w.resets_at - f.at / 1000 > mins * 60 + 86400) continue;
       resets = Math.round(w.resets_at);
     }
-    windows.push({ used_percentage: pct, resets_at: resets, window_minutes: mins });
+    // a window kept from an older gathering carries its own `at`; an
+    // unsane one (not a past time, ahead of these figures) is these
+    // figures' time, never a future the row would age backwards from
+    const wat = Number.isFinite(w.at) && w.at > 0 && w.at <= f.at + FUTURE_MS ? w.at : f.at;
+    windows.push({ used_percentage: pct, resets_at: resets, window_minutes: mins, at: wat });
   }
-  // cleanCredits drops an empty shell (no flag, no balance) to null, and a
+  // cleanCredits drops an empty shell (no credits flag, no balance -- an
+  // account that never bought add-on credits) to null, and a
   // reached of nothing but whitespace names no limit: neither is figures a
   // windows-less collect can stand on (2026-12-19 third review)
-  const credits = cleanCredits(f.credits);
+  const credits = cleanCredits(f.credits,
+    windows.length > 0 && !windows.some((w) => w.resets_at !== null && w.resets_at * 1000 > f.at));
   const reached = shortStr(f.reached, 80).trim() || null;
   if (!windows.length && !credits && !reached) return null;
   return { at: f.at, plan: normPlan(f.plan), windows: dedupeWindows(windows, f.at), reached, credits };
 }
 
-function shape(p, f, tried) {
+function shape(p, f, tried, was = {}) {
   const v = validateCollect(f, tried);
-  if (!v) return { v: 1, tried, unknown: p.unknownReason || '額度查不到' };
+  // fields a newer gatherer added ride along, v never lowered (the one
+  // v rule, codex-limits.js vOf); the known fields are this shape's own
+  const KNOWN = new Set(['v', 'at', 'plan', 'five_hour', 'seven_day', 'windows', 'reached', 'credits', 'tried', 'unknown', 'source', 'next', 'kick_at', 'ask_fails', 'ask_next']);
+  const carried = {}; for (const k of Object.keys(was)) if (!KNOWN.has(k)) carried[k] = was[k];
+  if (!v) return Object.assign(carried, { v: vOf(was), tried, unknown: p.unknownReason || '額度查不到' });
   const pick = (mins) => v.windows.find((w) => w.window_minutes === mins) || null;
-  return { v: 1, at: v.at, plan: v.plan, five_hour: pick(FIVE_HOUR_MINUTES), seven_day: pick(SEVEN_DAY_MINUTES), windows: v.windows,
-    reached: v.reached, credits: v.credits, tried };
+  return Object.assign(carried, { v: vOf(was), at: v.at, plan: v.plan, five_hour: pick(FIVE_HOUR_MINUTES), seven_day: pick(SEVEN_DAY_MINUTES), windows: v.windows,
+    reached: v.reached, credits: v.credits, tried });
 }
 
 // Gather one provider and write its file. Claude/Codex keep their own files
@@ -123,12 +133,12 @@ async function refreshProvider(id, o = {}) {
     if (wasFigures && (!f || f.at <= was.at)) {
       // nothing newer, but older figures stand: keep them, stamp the trying,
       // and say they are the old ones
-      const kept = Object.assign({}, was, { v: 1, tried: t });
+      const kept = Object.assign({}, was, { v: vOf(was), tried: t });
       delete kept.unknown;
       if (!writeKept(file, kept)) return of(was, true, p.label + ' 額度寫不進去（' + file + '），顯示的還是舊數字');
       return of(kept, true, '', '這次沒有查到更新的 ' + p.label + ' 額度，顯示的是上次的數字');
     }
-    const j = shape(p, f, t);
+    const j = shape(p, f, t, was);
     if (!writeKept(file, j)) return of(wasFigures ? was : {}, true, p.label + ' 額度蒐集到了但寫不進去（' + file + '）');
     return f ? of(j, true, '') : of(j, true, p.unknownReason || '額度查不到');
   } finally { releaseLock(lock); }
