@@ -267,11 +267,7 @@ test('a gemini conversation: first turn makes the session, second resumes it, us
   assert.deepStrictEqual(fake.calls[0].sent[2].params.prompt, [{ type: 'text', text: '第一問' }]);
   assert.strictEqual(fake.calls[0].cwd, d, 'cwd is the project folder (sessions are project-scoped)');
   assert.strictEqual(c.geminiSessionId, 'gm-1', 'the session/new result id is stored');
-  // ACP has no init event and lib/chat.js does not read the session/new
-  // result's models.currentModelId, so the model Gemini ran is not recorded
-  // (the stream-json init used to carry it) - pinned here so the gap is
-  // visible, not dressed up as a model the board never saw
-  assert.ok(!c.modelSeen, 'modelSeen stays unset over ACP until lib/chat.js records currentModelId');
+  assert.ok(c.modelSeen, 'modelSeen recorded from session/new models.currentModelId');
   assert.strictEqual(ch.status(c), 'idle');
   assert.deepStrictEqual(c.log.map((x) => [x.role, x.text]), [['user', '第一問'], ['assistant', '第一答']]);
   const ym = new Date().getFullYear() + '-' + String(new Date().getMonth() + 1).padStart(2, '0');

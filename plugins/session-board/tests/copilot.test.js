@@ -37,8 +37,8 @@ test('args: headless stdio server only, whatever access/session/images an old ca
 test('session/send params: user input declared, read-only is manual mode, pictures are attachments', () => {
   assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj' }), { interaction: { requestUserInput: true }, workingDirectory: '/proj' },
     'ordinary: no permissions mode, Copilot\'s own mode and saved approvals decide what asks');
-  assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj', access: 'full' }), { interaction: { requestUserInput: true }, workingDirectory: '/proj' },
-    'full is answered by policy on the card, not a mode');
+  assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj', access: 'full' }), { interaction: { requestUserInput: true }, workingDirectory: '/proj', permissions: { mode: 'allow-all' } },
+    '全部不問 is whole-machine allow-all, not policy on surfaced requests only');
   assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj', access: 'read-only' }),
     { interaction: { requestUserInput: true }, workingDirectory: '/proj', permissions: { mode: 'manual' } },
     'no read-only mode exists: manual makes every request surface for rejection');
@@ -343,8 +343,8 @@ test('own authorization in a turn: no allow/deny argv for ordinary or board-owne
   assert.deepStrictEqual(fake.calls[1].sent.find((m) => m.method === 'session.create').params.permissions, { mode: 'manual' });
   const verify = ch.create(d, undefined, { provider: 'copilot' }); verify.boardInternal = true; verify.verifyMode = true;
   ch.send(verify.sessionId, '驗證'); await new Promise((r) => setImmediate(r));
-  assert.deepStrictEqual(fake.calls[2].args, Copilot.argsFor(), 'smoke verification: no --allow-all, policy approval instead');
-  assert.ok(!('permissions' in fake.calls[2].sent.find((m) => m.method === 'session.create').params), 'full is policy on the card, not a mode');
+  assert.deepStrictEqual(fake.calls[2].args, Copilot.argsFor(), 'smoke verification: allow-all via session mode, not argv');
+  assert.deepStrictEqual(fake.calls[2].sent.find((m) => m.method === 'session.create').params.permissions, { mode: 'allow-all' }, 'full is allow-all mode');
   ch.shutdown();
 });
 

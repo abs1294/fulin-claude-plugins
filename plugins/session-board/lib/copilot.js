@@ -74,6 +74,7 @@ function sessionParams(o = {}) {
   if (o.sessionId && SESSION_ID.test(String(o.sessionId))) p.sessionId = String(o.sessionId);
   if (o.cwd) p.workingDirectory = String(o.cwd);
   if (o.access === 'read-only') p.permissions = { mode: 'manual' };
+  if (o.access === 'full') p.permissions = { mode: 'allow-all' };   // 全部不問 is whole-machine, not policy on surfaced requests only (red-team 2026-12-21)
   return p;
 }
 
