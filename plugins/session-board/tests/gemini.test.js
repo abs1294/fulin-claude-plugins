@@ -1,15 +1,19 @@
 'use strict';
 // node --test plugins/session-board/tests/gemini.test.js
-// Gemini conversations (2026-12-18, the fourth provider): the adapter's approval
-// mapping and stream-json normalization, and whole turns through Channels with a
-// fake gemini process emitting the documented events. No real CLI runs here.
+// Gemini conversations (2026-12-18, the fourth provider): the adapter's ACP
+// params, authorization card and session/update normalization (2026-12-21),
+// the old stream-json normalization it replaces, and whole turns through
+// Channels with a fake Gemini ACP agent (tests/_fake.js fakeGeminiRpc: the
+// old stream-json script shape, translated onto initialize ->
+// session/new|load -> session/prompt, session/update notifications and
+// session/request_permission cards). No real CLI runs here.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./_tmp');
 const { linkOrSkip } = require('./_link');
-const { fakeCli, lines, noSync } = require('./_fake');
+const { fakeGeminiRpc, lines, noSync } = require('./_fake');
 const Gemini = require('../lib/gemini');
 const Portability = require('../lib/portability');
 const { Channels } = require('../lib/chat');
@@ -18,23 +22,40 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-gemini-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('own authorization: ordinary turns carry no approval-mode, board-owned ones do (2026-12-21)', () => {
+test('own authorization: ordinary turns set no mode, board-owned ones do (2026-12-21)', () => {
   for (const m of ['plan', 'dontAsk', 'default', 'acceptEdits', 'auto', 'bypassPermissions', '', 'whatever']) {
-    assert.ok(!Gemini.argsFor({ mode: m }).includes('--approval-mode'), m + ': no approval flag');
+    assert.ok(!Gemini.argsFor({ mode: m }).includes('--approval-mode'), m + ': no approval flag on argv');
+    assert.strictEqual(Gemini.modeFor(m), null, m + ': and no session/set_mode - Gemini settings decide');
   }
   assert.strictEqual(Gemini.approvalFor, undefined, 'the board mapping is gone, not renamed');
-  assert.deepStrictEqual(Gemini.accessFlags('read-only'), ['--approval-mode', 'plan'], 'integration conversation stays read-only');
-  assert.deepStrictEqual(Gemini.accessFlags('full'), ['--approval-mode', 'yolo'], 'verify / opted-in bypass runs full');
-  assert.deepStrictEqual(Gemini.accessFlags('whatever'), [], 'an unknown access sends no flag');
+  assert.strictEqual(Gemini.modeFor('read-only'), 'plan', 'integration conversation stays read-only');
+  assert.strictEqual(Gemini.modeFor('full'), 'yolo', 'verify / opted-in bypass runs full');
+  assert.deepStrictEqual(Gemini.setModeParams({ sessionId: 'gm-1', access: 'read-only' }), { sessionId: 'gm-1', modeId: 'plan' });
+  assert.strictEqual(Gemini.setModeParams({ sessionId: 'gm-1', access: '' }), null, 'an ordinary turn sends no set_mode at all');
 });
 
-test('args: stream-json, skip-trust, resume by id, prompt never on argv', () => {
-  assert.deepStrictEqual(Gemini.argsFor({}),
-    ['-p', Gemini.PROMPT_TAIL, '--output-format', 'stream-json', '--skip-trust']);
-  assert.deepStrictEqual(Gemini.argsFor({ sessionId: 'abc-123' }).slice(-2), ['--resume', 'abc-123']);
-  assert.ok(!Gemini.argsFor({ sessionId: '--yolo' }).some((a) => a === '--resume'), 'a session id is never an option');
+test('args and ACP params: --acp, skip-trust, model checked, session/prompt in params never argv', () => {
+  assert.deepStrictEqual(Gemini.argsFor({}), ['--acp', '--skip-trust']);
+  assert.ok(!Gemini.argsFor({ sessionId: 'abc-123', access: 'full' }).some((a) => /resume|approval|yolo/.test(a)),
+    'resume and mode travel in JSON-RPC params, not argv');
   assert.ok(!Gemini.argsFor({ model: 'gemini-2.5-pro; rm' }).includes('-m'), 'a model name is checked before argv');
-  assert.deepStrictEqual(Gemini.argsFor({ model: 'gemini-2.5-pro' }).slice(-2), ['-m', 'gemini-2.5-pro']);
+  assert.deepStrictEqual(Gemini.argsFor({ model: 'gemini-2.5-pro' }), ['--acp', '--skip-trust', '-m', 'gemini-2.5-pro']);
+  assert.deepStrictEqual(Gemini.initializeParams(), {
+    protocolVersion: 1,
+    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    clientInfo: { name: 'session-board', title: 'Session Board', version: '1' },
+  }, 'no board fs/terminal offered: Gemini uses its own tools under its own modes');
+  assert.deepStrictEqual(Gemini.sessionParams({ cwd: '/proj' }), { cwd: '/proj', mcpServers: [] }, 'session/new');
+  assert.deepStrictEqual(Gemini.sessionParams({ cwd: '/proj', sessionId: 'gm-1' }),
+    { cwd: '/proj', mcpServers: [], sessionId: 'gm-1' }, 'session/load: the id came back, so load is the method');
+  assert.ok(!('sessionId' in Gemini.sessionParams({ cwd: '/proj', sessionId: '--yolo' })),
+    'a stored id that fails the check falls back to a new session, never sent as-is');
+  assert.deepStrictEqual(Gemini.promptParams({ sessionId: 'gm-1', text: '問' }),
+    { sessionId: 'gm-1', prompt: [{ type: 'text', text: '問' }] });
+  assert.deepStrictEqual(Gemini.promptParams({ sessionId: 'gm-1', text: '看圖', images: [{ data: 'iVBORw==', mimeType: 'image/png' }, { data: '', mimeType: 'image/png' }, null] }),
+    { sessionId: 'gm-1', prompt: [{ type: 'text', text: '看圖' }, { type: 'image', data: 'iVBORw==', mimeType: 'image/png' }] },
+    'pictures ride as ACP image blocks (2026-12-21), never a path');
+  assert.deepStrictEqual(Gemini.cancelParams({ sessionId: 'gm-1' }), { sessionId: 'gm-1' });
   assert.match(Gemini.INSTALL_HINT, /npm install -g @google\/gemini-cli/);
   assert.match(Gemini.INSTALL_HINT, /Code Assist/);
   assert.ok(!/免費版也可以|免費使用/.test(Gemini.INSTALL_HINT), 'the free personal account left Gemini CLI');
@@ -89,6 +110,106 @@ test('quota errors are told from ordinary failures and short throttles', () => {
   assert.deepStrictEqual([failed[0].isError, failed[0].quotaExhausted], [true, true]);
 });
 
+test('ACP authorization card: scopes only as offered, decision never wider than the card (2026-12-21)', () => {
+  const params = {
+    sessionId: 'gm-1',
+    options: [
+      { optionId: 'proceed_once', kind: 'allow_once', name: 'Allow once' },
+      { optionId: 'proceed_always', kind: 'allow_always', name: 'Allow always' },
+      { optionId: 'proceed_always_and_save', kind: 'allow_always', name: 'Allow always and save' },
+      { optionId: 'cancel', kind: 'reject_once', name: 'Cancel' },
+    ],
+    toolCall: { toolCallId: 't1', title: 'Run shell command', kind: 'execute', rawInput: { command: 'rm -rf build' } },
+  };
+  const card = Gemini.approvalCard(params);
+  assert.strictEqual(card.tool, 'Bash');
+  assert.match(card.text, /rm -rf build/, 'the command itself is on the card');
+  assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session', 'rule']);
+  assert.match(card.scopes[2].label, /寫入 Gemini 設定/, 'rule says it persists');
+  const sel = (optionId) => ({ outcome: { outcome: 'selected', optionId } });
+  assert.deepStrictEqual(Gemini.approvalDecision(params, 'once'), sel('proceed_once'));
+  assert.deepStrictEqual(Gemini.approvalDecision(params, 'session'), sel('proceed_always'),
+    'session is the allow_always that does not save');
+  assert.deepStrictEqual(Gemini.approvalDecision(params, 'rule'), sel('proceed_always_and_save'));
+  assert.deepStrictEqual(Gemini.approvalDecision(params, 'deny'), sel('cancel'), 'deny picks the reject option offered');
+
+  // only once offered: no session/rule on the card, and asking for them
+  // falls back to once - never wider than what was shown
+  const onceOnly = { options: [{ optionId: 'proceed_once', kind: 'allow_once', name: 'x' }],
+    toolCall: { title: 'Edit', kind: 'edit', rawInput: { file_path: 'a.js' },
+      content: [{ type: 'diff', path: 'a.js', oldText: 'a\nb', newText: 'a\nb\nc' }] } };
+  const card2 = Gemini.approvalCard(onceOnly);
+  assert.deepStrictEqual(card2.scopes.map((s) => s.id), ['once']);
+  assert.match(card2.text, /a\.js（\+3 −2 行）/, 'the diff size is on the card');
+  assert.deepStrictEqual(Gemini.approvalDecision(onceOnly, 'rule'), sel('proceed_once'));
+  assert.deepStrictEqual(Gemini.approvalDecision(onceOnly, 'whatever'), sel('proceed_once'));
+  assert.deepStrictEqual(Gemini.approvalDecision(onceOnly, 'deny'), { outcome: { outcome: 'cancelled' } },
+    'no reject option offered: cancelled, not an invented optionId');
+
+  // no once offered: a programmatic once (auto-approve) must not widen into
+  // the session allow the user never saw - cancelled instead
+  const alwaysOnly = { options: [{ optionId: 'proceed_always', kind: 'allow_always', name: 'x' },
+    { optionId: 'reject_always', kind: 'reject_always', name: 'y' }], toolCall: { title: 'Fetch', kind: 'fetch' } };
+  assert.deepStrictEqual(Gemini.approvalCard(alwaysOnly).scopes.map((s) => s.id), ['session']);
+  assert.deepStrictEqual(Gemini.approvalDecision(alwaysOnly, 'once'), { outcome: { outcome: 'cancelled' } });
+  assert.deepStrictEqual(Gemini.approvalDecision(alwaysOnly, 'deny'), { outcome: { outcome: 'cancelled' } },
+    'deny never selects reject_always: that refuses more than this step');
+  // a long command is capped and the cap said; an opaque input is shown raw
+  const long = Gemini.approvalCard({ options: [], toolCall: { kind: 'execute', rawInput: { command: 'x'.repeat(3000) } } });
+  assert.match(long.text, /指令太長，後面省略了 1000 個字/);
+  assert.deepStrictEqual(long.scopes, [], 'no options, no scopes invented');
+  assert.match(Gemini.approvalCard({ options: [], toolCall: { kind: 'other', rawInput: { odd: 1 } } }).text, /\{"odd":1\}/);
+  assert.strictEqual(Gemini.approvalCard(null).text, 'Gemini 想做一個動作');
+});
+
+test('normalizeAcp: chunks joined, tool joined to its update, usage and plan recorded (2026-12-21)', () => {
+  const pending = new Map();
+  const up = (update) => Gemini.normalizeAcp(update, pending);
+  assert.deepStrictEqual(up({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '想' } }), [{ type: 'thinking' }]);
+  assert.deepStrictEqual(up({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '再想' } }), [],
+    'one thinking sign per stretch, not per chunk');
+  assert.deepStrictEqual(up({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '問' } }), [],
+    'the user echo (and session/load replay) is not a reply');
+  assert.deepStrictEqual(up({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '第' } }), []);
+  assert.deepStrictEqual(up({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '一答' } }), []);
+  // the chunks flush whole before the tool line, in order
+  assert.deepStrictEqual(up({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read', kind: 'read',
+    status: 'pending', rawInput: { file_path: 'a.js' }, locations: [{ path: 'a.js' }] }),
+    [{ type: 'assistant', text: '第一答' }]);
+  assert.deepStrictEqual(up({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'in_progress' }), []);
+  assert.deepStrictEqual(up({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed',
+    content: [{ type: 'content', content: { type: 'text', text: 'code' } }] }),
+    [{ type: 'tool', useId: 't1', tool: 'Read', rawTool: 'Read', toolInput: { file_path: 'a.js' },
+      toolFailed: false, text: 'a.js', detail: 'code' }], 'fields the update omits stand from the tool_call');
+  // a failed tool with no output says so; an update with no tool_call still draws
+  assert.strictEqual(up({ sessionUpdate: 'tool_call_update', toolCallId: 't2', title: 'Run', kind: 'execute',
+    status: 'failed', rawInput: { command: 'false' } })[0].detail, '失敗');
+  // usage_update is context fill, its own fact - not a token bill
+  assert.deepStrictEqual(up({ sessionUpdate: 'usage_update', used: 1234, size: 1000000 }),
+    [{ type: 'usage-update', used: 1234, size: 1000000 }]);
+  assert.deepStrictEqual(up({ sessionUpdate: 'usage_update' }), [], 'unreported usage stays unknown');
+  // plan, bookkeeping, unknown kinds, whole-params unwrap, garbage
+  const plan = up({ sessionUpdate: 'plan', entries: [
+    { content: '看程式', status: 'completed', priority: 'high' }, { content: '改它', status: 'in_progress' }] });
+  assert.deepStrictEqual([plan[0].tool, plan[0].text], ['計畫', '✓ 看程式\n… 改它']);
+  for (const k of ['available_commands_update', 'current_mode_update', 'config_option_update', 'session_info_update']) {
+    assert.deepStrictEqual(up({ sessionUpdate: k }), [], k + ': bookkeeping, not noise');
+  }
+  assert.strictEqual(up({ sessionUpdate: 'something_new', title: 'hi' })[0].tool, 'something_new',
+    'unknown updates are shown, not swallowed');
+  assert.deepStrictEqual(Gemini.normalizeAcp({ sessionId: 'gm-1', update: { sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: '尾' } } }, pending), [], 'the whole notification params unwrap too');
+  assert.deepStrictEqual(Gemini.normalizeAcp(null, pending), []);
+  // turn end: accumulated text and a tool that never reported back are kept
+  assert.deepStrictEqual(up({ sessionUpdate: 'tool_call', toolCallId: 't9', title: 'Run', kind: 'execute',
+    status: 'pending', rawInput: { command: 'ls' } }), [{ type: 'assistant', text: '尾' }],
+    'text before the tool flushes at the tool_call, not merged with what follows');
+  const tail = Gemini.flushPending(pending);
+  assert.deepStrictEqual(tail.map((x) => [x.type, x.text]), [['tool', 'ls']],
+    'flushPending serves ACP pending too, internal marks not drawn as tools');
+  assert.strictEqual(pending.size, 0);
+});
+
 test('findGemini: PATH search, .cmd on Windows, missing is empty', () => {
   const d = tmp(), home = tmp();
   fs.writeFileSync(path.join(d, 'gemini'), '#!/bin/sh\n'); fs.chmodSync(path.join(d, 'gemini'), 0o755);
@@ -111,7 +232,9 @@ test('syncSkills: the shared ~/.agents/skills copy serves Gemini, unmarked kept'
   assert.match(fs.readFileSync(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'utf8'), /\.claude\/x\.sh/);
 });
 
-const fakeGemini = (script) => fakeCli(script, 6262);
+// A fake Gemini ACP agent: tests/_fake.js fakeGeminiRpc, playing the given
+// stream-json script as session/update notifications.
+const fakeGemini = (script) => fakeGeminiRpc(script, 6262);
 
 test('a gemini conversation: first turn makes the session, second resumes it, usage and log kept', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
@@ -136,12 +259,19 @@ test('a gemini conversation: first turn makes the session, second resumes it, us
   assert.strictEqual(ch.isEmpty(c), true);
   assert.deepStrictEqual(ch.send(c.sessionId, '第一問', undefined, '', undefined, { yours: true }), { ok: true, queued: false, mid: false });
   await new Promise((r) => setImmediate(r));
-  assert.strictEqual(fake.calls[0].input, '第一問', 'the prompt travels on stdin, not argv');
+  assert.strictEqual(fake.calls[0].input, '第一問', 'the prompt travels in session/prompt params, not argv');
   assert.ok(!fake.calls[0].args.includes('第一問'));
-  assert.ok(!fake.calls[0].args.includes('--resume'));
+  assert.deepStrictEqual(fake.calls[0].args, ['--acp', '--skip-trust'], 'ACP argv (2026-12-21)');
+  assert.deepStrictEqual(fake.calls[0].sent.map((m) => m.method), ['initialize', 'session/new', 'session/prompt'],
+    'the ACP handshake, no set_mode on an ordinary turn');
+  assert.deepStrictEqual(fake.calls[0].sent[2].params.prompt, [{ type: 'text', text: '第一問' }]);
   assert.strictEqual(fake.calls[0].cwd, d, 'cwd is the project folder (sessions are project-scoped)');
-  assert.strictEqual(c.geminiSessionId, 'gm-1');
-  assert.strictEqual(c.modelSeen, 'gemini-2.5-pro');
+  assert.strictEqual(c.geminiSessionId, 'gm-1', 'the session/new result id is stored');
+  // ACP has no init event and lib/chat.js does not read the session/new
+  // result's models.currentModelId, so the model Gemini ran is not recorded
+  // (the stream-json init used to carry it) - pinned here so the gap is
+  // visible, not dressed up as a model the board never saw
+  assert.ok(!c.modelSeen, 'modelSeen stays unset over ACP until lib/chat.js records currentModelId');
   assert.strictEqual(ch.status(c), 'idle');
   assert.deepStrictEqual(c.log.map((x) => [x.role, x.text]), [['user', '第一問'], ['assistant', '第一答']]);
   const ym = new Date().getFullYear() + '-' + String(new Date().getMonth() + 1).padStart(2, '0');
@@ -151,7 +281,10 @@ test('a gemini conversation: first turn makes the session, second resumes it, us
 
   assert.strictEqual(ch.send(c.sessionId, '第二問').ok, true);
   await new Promise((r) => setImmediate(r));
-  assert.deepStrictEqual(fake.calls[1].args.slice(-2), ['--resume', 'gm-1'], 'the second turn resumes the session');
+  assert.ok(!fake.calls[1].args.includes('--resume'),
+    'no --resume on argv: resuming is session/load with the stored id');
+  assert.deepStrictEqual(fake.calls[1].sent.map((m) => m.method), ['initialize', 'session/load', 'session/prompt']);
+  assert.strictEqual(fake.calls[1].sent[1].params.sessionId, 'gm-1', 'the stored session id is what loads');
   // replace, never add (stats may be the session total): the month keeps the difference
   assert.strictEqual(c.geminiUsage.total, 195);
   assert.strictEqual(c.geminiUsage.months[ym].total, 195);
@@ -168,25 +301,29 @@ test('a gemini conversation: first turn makes the session, second resumes it, us
   ch.shutdown(); ch2.shutdown();
 });
 
-test('own authorization in a turn: Claude defaultMode does not gate Gemini; board-owned stays controlled (2026-12-21)', async () => {
+test('own authorization in a turn: Claude defaultMode does not gate Gemini; board-owned maps to set_mode (2026-12-21)', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
   const fake = fakeGemini((p) => { lines(p, [{ type: 'result', status: 'success' }]); p.emit('exit', 0); });
   const ch = new Channels(file, { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d, defaultMode: () => 'plan' });
   const c = ch.create(d, undefined, { provider: 'gemini' });
   assert.strictEqual(ch.accessFor(c), '');
+  assert.strictEqual(Gemini.modeFor(ch.accessFor(c)), null, 'ordinary turn: no set_mode, Gemini settings decide');
   ch.send(c.sessionId, '看一下'); await new Promise((r) => setImmediate(r));
-  assert.ok(!fake.calls[0].args.includes('--approval-mode'), 'no board approval mode: ' + fake.calls[0].args.join(' '));
+  assert.deepStrictEqual(fake.calls[0].args, ['--acp', '--skip-trust'], 'no board approval mode on argv');
+  assert.ok(!fake.calls[0].sent.some((m) => m.method === 'session/set_mode'), 'ordinary turn: no set_mode sent, Gemini settings decide');
   const inner = ch.create(d, undefined, { provider: 'gemini' }); inner.boardInternal = true;
+  assert.strictEqual(Gemini.modeFor(ch.accessFor(inner)), 'plan', 'integration conversation read-only');
   ch.send(inner.sessionId, '整合'); await new Promise((r) => setImmediate(r));
-  const at = fake.calls[1].args.indexOf('--approval-mode');
-  assert.strictEqual(fake.calls[1].args[at + 1], 'plan', 'integration conversation read-only');
+  assert.deepStrictEqual(fake.calls[1].sent.find((m) => m.method === 'session/set_mode').params.modeId, 'plan',
+    'board-owned read-only reaches Gemini as session/set_mode plan');
   const verify = ch.create(d, undefined, { provider: 'gemini' }); verify.boardInternal = true; verify.verifyMode = true;
+  assert.strictEqual(Gemini.modeFor(ch.accessFor(verify)), 'yolo', 'smoke verification can actually run tools/hooks');
   ch.send(verify.sessionId, '驗證'); await new Promise((r) => setImmediate(r));
-  assert.ok(fake.calls[2].args.includes('yolo'), 'smoke verification can actually run tools/hooks');
+  assert.deepStrictEqual(fake.calls[2].sent.find((m) => m.method === 'session/set_mode').params.modeId, 'yolo');
   ch.shutdown();
 });
 
-test('gemini not installed, pictures, queue while busy, stop, and a quota death reaching the board', async () => {
+test('gemini not installed, queue while busy, stop, and a quota death reaching the board', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
   const noBin = new Channels(file, { spawn: () => { throw new Error('no'); }, geminiBin: () => '', homeDir: d });
   const c0 = noBin.create(d, undefined, { provider: 'gemini' });
@@ -209,7 +346,6 @@ test('gemini not installed, pictures, queue while busy, stop, and a quota death 
     onQuotaExhausted: (conv, text) => quotaSeen.push([conv.provider, text]),
   });
   const c = ch.create(d, undefined, { provider: 'gemini' });
-  assert.match(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'AA==' }]).error, /Gemini 對話還不支援傳圖片/);
   assert.strictEqual(ch.send(c.sessionId, '一').ok, true);
   await new Promise((r) => setImmediate(r));
   const q = ch.send(c.sessionId, '二');
@@ -504,4 +640,76 @@ test('home as the project, and settings.json shapes/permissions kept (review 202
     assert.strictEqual(fs.statSync(settingsFile).mode & 0o777, 0o600, 'the rewritten settings keep 0600');
     assert.strictEqual(fs.statSync(settingsFile + '.bak').mode & 0o777, 0o600, 'and so does the backup copy of it');
   }
+});
+
+test('request_permission becomes a card; the session scope returns proceed_always in-turn (2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  // Gemini asks before the shell step; what follows the ask in the script
+  // is what it does once the board's answer lands (tests/_fake.js)
+  const fake = fakeGemini((p) => {
+    lines(p, [
+      { type: 'init', session_id: 'gm-perm', model: 'gemini-2.5-pro' },
+      { type: 'request_permission',
+        options: [
+          { optionId: 'proceed_once', kind: 'allow_once', name: 'Allow once' },
+          { optionId: 'proceed_always', kind: 'allow_always', name: 'Allow always' },
+          { optionId: 'proceed_always_and_save', kind: 'allow_always', name: 'Allow always and save' },
+          { optionId: 'cancel', kind: 'reject_once', name: 'Cancel' },
+        ],
+        toolCall: { toolCallId: 't1', title: 'Run shell command', kind: 'execute', rawInput: { command: 'rm -rf build' } } },
+      { type: 'message', role: 'assistant', content: '跑完了' },
+      { type: 'result', status: 'success' },
+    ]);
+    p.emit('exit', 0);
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'gemini' });
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch.send(c.sessionId, '清掉建置產物');
+  await new Promise((r) => setImmediate(r));
+  const card = seen.find((e) => e.type === 'permission');
+  assert.ok(card, 'the session/request_permission request is a card on the page');
+  assert.strictEqual(card.tool, 'Bash');
+  assert.match(card.text, /rm -rf build/, 'the command itself is on the card');
+  assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session', 'rule'], 'only the scopes Gemini offered');
+  assert.strictEqual(ch.status(c), 'waiting', 'waiting on the user, as a Claude approval');
+  assert.ok(!c.log.some((x) => x.role === 'assistant'), 'the turn is paused at the ask, nothing after it has run');
+  assert.ok(!fake.calls[0].sent.some((m) => m.result && m.result.outcome), 'no answer sent before the user picks');
+  assert.deepStrictEqual(await ch.answer(c.sessionId, card.requestId, true, undefined, 'session'), { ok: true });
+  await new Promise((r) => setImmediate(r));
+  const answered = fake.calls[0].sent.find((m) => m.result && m.result.outcome);
+  assert.ok(answered, 'the answer went back to the same process, in-turn');
+  assert.deepStrictEqual(answered.result, { outcome: { outcome: 'selected', optionId: 'proceed_always' } },
+    '這次對話都允許 is proceed_always, not the save-it-forever option');
+  assert.ok(c.log.some((x) => x.role === 'assistant' && x.text === '跑完了'), 'the turn carried on after the answer');
+  assert.strictEqual(ch.status(c), 'idle', 'the prompt result completed the turn');
+  assert.strictEqual(c.geminiSessionId, 'gm-perm');
+  assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === card.requestId));
+  ch.shutdown();
+});
+
+test('pictures send as ACP image blocks, no longer refused (2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeGemini((p) => {
+    lines(p, [
+      { type: 'init', session_id: 'gm-img', model: 'gemini-2.5-pro' },
+      { type: 'message', role: 'assistant', content: '看到了' },
+      { type: 'result', status: 'success' },
+    ]);
+    p.emit('exit', 0);
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'gemini' });
+  const sent = ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'iVBORw==' }]);
+  assert.strictEqual(sent.ok, true, 'a picture is accepted now, not refused: ' + JSON.stringify(sent));
+  await new Promise((r) => setImmediate(r));
+  const prompt = fake.calls[0].sent.find((m) => m.method === 'session/prompt').params.prompt;
+  assert.deepStrictEqual(prompt, [
+    { type: 'text', text: '看圖' },
+    { type: 'image', data: 'iVBORw==', mimeType: 'image/png' },
+  ], 'the picture rides in the prompt as an image block, never a path for Gemini to go read');
+  assert.ok(c.log.some((x) => x.role === 'assistant' && x.text === '看到了'));
+  assert.strictEqual(ch.status(c), 'idle');
+  ch.shutdown();
 });

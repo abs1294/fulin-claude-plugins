@@ -1190,7 +1190,7 @@ class Channels {
     // through the CLI's native image input (stageImages above).
     let imgCount = imgs ? imgs.length : 0;
     let imgFiles = null;
-    if (c.provider === 'codex' || c.provider === 'copilot') {
+    if (isTurnProvider(c.provider)) {
       // o.imgFiles: staged pictures carried back by an unsent resend - the
       // files themselves, already staged; one gone missing is said, not dropped
       const carried = Array.isArray(o.imgFiles) ? o.imgFiles.filter((f) => typeof f === 'string' && f) : [];
@@ -1236,10 +1236,8 @@ class Channels {
       imgFiles = imgFiles.length ? imgFiles : null;
       imgs = null;
     }
-    // Gemini takes no picture blocks either and its native image input is not
-    // wired up (it could take an @path reference, 2026-12-18): refused with a
-    // reason, not dropped
-    if (c.provider === 'gemini' && imgs) return { ok: false, error: PROVIDER_WORD[c.provider] + ' 對話還不支援傳圖片，先用文字說明，或把圖片存成檔案告訴它路徑' };
+    // Gemini's pictures ride ACP image blocks (2026-12-21, promptParams);
+    // staged to files above like the other providers, read back at send.
     // A message can be sent at any time, and it is handed to Claude Code at once - also while Claude is working, and
     // while an approval or a question is open. Claude Code takes it in as soon as the action in hand is done, in the
     // SAME turn: it does not wait for the turn to end. Measured 2026-11-16 on 2.1.325: a message written while the
@@ -1301,13 +1299,13 @@ class Channels {
   _adapter(c) {
     if (c.provider === 'gemini') return {
       word: 'Gemini', bin: () => this.geminiBin(), sync: () => this.geminiSync(c.cwd), hint: Gemini.INSTALL_HINT,
-      args: (access) => Gemini.argsFor({ sessionId: c.geminiSessionId, access, model: c.model && c.model.startsWith('gemini') ? c.model : '' }),   // a Claude model name stored on it is not Gemini's to run
-      normalize: (e, pending) => Gemini.normalize(e, pending), flush: (pending) => Gemini.flushPending(pending),
+      rpc: 'gemini', args: () => Gemini.argsFor({ model: c.model && c.model.startsWith('gemini') ? c.model : '' }),   // a Claude model name stored on it is not Gemini's to run
+      normalize: (e, pending) => Gemini.normalizeAcp(e, pending), flush: (pending) => Gemini.flushPending(pending),
       spawnPlan: Gemini.spawnPlan, isQuotaError: Gemini.isQuotaError, idField: 'geminiSessionId',
     };
     if (c.provider === 'copilot') return {
       word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(c.cwd), hint: Copilot.INSTALL_HINT,
-      args: (access, files) => Copilot.argsFor({ sessionId: c.copilotSessionId, access, images: files }),
+      rpc: 'copilot', args: () => Copilot.argsFor(),
       normalize: (e, pending) => Copilot.normalize(e, pending), spawnPlan: Copilot.spawnPlan, isQuotaError: Copilot.isQuotaError, idField: 'copilotSessionId',
     };
     return {
@@ -1315,7 +1313,7 @@ class Channels {
       // app-server JSON-RPC (2026-12-21): authorization is Codex's own and
       // its approval requests come back as cards; _turnRunBody drives the
       // handshake instead of ending stdin with the prompt.
-      rpc: true, args: () => Codex.argsFor(),
+      rpc: 'codex', args: () => Codex.argsFor(),
       normalize: (method, params, pending) => Codex.normalize(method, params, pending),
       spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
     };
@@ -1848,9 +1846,9 @@ class Channels {
     // Codex waiting and the conversation busy for good (review 2026-12-21).
     const rpcSend = (msg) => {
       const stdin = p.stdin;
-      const lost = () => { if (c.proc === p && !sawResult) rpcFail('看板連不到 Codex 程序，這一輪先結束'); };
+      const lost = () => { if (c.proc === p && !sawResult) rpcFail('看板連不到 ' + ad.word + ' 程序，這一輪先結束'); };
       if (!stdin || stdin.destroyed || stdin.writableEnded || stdin.errored || stdin.writable === false) { lost(); return; }
-      try { stdin.write(JSON.stringify(msg) + '\n', (e) => { if (e) lost(); }); } catch (e) { lost(); }
+      try { stdin.write(ad.rpc === 'copilot' ? Copilot.frame(msg) : JSON.stringify(msg) + '\n', (e) => { if (e) lost(); }); } catch (e) { lost(); }
     };
     // A handshake that never answers (MCP startup stuck, config hanging)
     // must not leave the conversation busy and its queue stuck for good.
@@ -2168,10 +2166,166 @@ class Channels {
         }
       }
     };
-    const onEvent = (e) => { if (ad.rpc) onRpc(e); else applyEvents(ad.normalize(e, pending)); };
+
+    // Copilot SDK / Gemini ACP (2026-12-21): the same card machinery as
+    // Codex - a provider's own approval request becomes the board card,
+    // the decision returns in-turn. Board-owned turns answer by policy.
+    let rpcSessionId = '';
+    const makeCard = (rpcId, method, params, card, questions) => {
+      if ([...c.pending.values()].some((r) => r.provider === c.provider && r.proc === p && r.rpcId === rpcId)) return;
+      const requestId = c.provider + ':' + crypto.randomUUID();
+      const req = { request_id: requestId, provider: c.provider, proc: p, rpcId, method, params, card, questions, sessionId: rpcSessionId };
+      c.pending.set(requestId, req); c.changedAt = Date.now();
+      this._emit(c, this._permissionEvent(req));
+      this._emit(c, { type: 'state', status: this.status(c) });
+    };
+    const rpcRequest = (method, params) => rpcSend({ jsonrpc: '2.0', method, id: (rpcExpect = ++rpcId), params });
+    const onCopilot = (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.method === 'session.event') {
+        const ev = msg.params && msg.params.event;
+        if (!ev || typeof ev.type !== 'string') return;
+        if (ev.type === 'permission.requested') {
+          const d = ev.data || {};
+          if (d.resolvedByHook || !d.requestId) return;
+          const policy = Copilot.accessDecision(access, d.permissionRequest);
+          if (policy) { rpcSend({ jsonrpc: '2.0', method: 'session.permissions.handlePendingPermissionRequest', id: ++rpcId, params: { sessionId: rpcSessionId, requestId: d.requestId, result: policy } }); return; }
+          makeCard(d.requestId, 'permission.requested', d, Copilot.approvalCard(d.permissionRequest));
+          return;
+        }
+        if (ev.type === 'permission.completed') {
+          const entry = [...c.pending.entries()].find(([, r]) => r.provider === 'copilot' && r.proc === p && r.rpcId === (ev.data || {}).requestId);
+          if (entry && c.pending.delete(entry[0])) { entry[1]._dead = true; this._emit(c, { type: 'permission-done', requestId: entry[0], allow: false }); }
+          return;
+        }
+        if (ev.type === 'session.idle') {
+          applyEvents([{ type: 'result', isError: !!(ev.data && ev.data.aborted), text: ev.data && ev.data.aborted ? '這一輪被中止了' : '', sessionId: rpcSessionId }]);
+          rpcEnd(); return;
+        }
+        const evs = Copilot.normalize(ev, pending);
+        applyEvents(evs);
+        if (evs.some((e) => e.type === 'result')) rpcEnd();
+        return;
+      }
+      if (msg.method && msg.id !== undefined && msg.id !== null) {   // a server request
+        const params = msg.params || {};
+        if (msg.method === 'userInput.request' && params.question && !access) {
+          const choices = Array.isArray(params.choices) ? params.choices : [];
+          makeCard(msg.id, msg.method, params, null, [{ id: 'answer', question: String(params.question), header: '',
+            isSecret: false, isOther: params.allowFreeform !== false,
+            options: choices.map((x) => ({ label: String(x), description: '' })) }]);
+          return;
+        }
+        if (msg.method === 'userInput.request') { rpcSend({ jsonrpc: '2.0', id: msg.id, result: { answer: '', wasFreeform: true } }); return; }
+        const unsupported = 'Copilot 提出看板還不支援的請求（' + String(msg.method).slice(0, 80) + '），已回覆不支援，這一步可能失敗。';
+        this._noticeOnce(c, unsupported);
+        rpcSend({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'session-board does not support ' + String(msg.method).slice(0, 80) } });
+        return;
+      }
+      if (msg.id === undefined || msg.id === null || msg.id !== rpcExpect) return;
+      if (msg.error) {
+        const why = String((msg.error && msg.error.message) || '未知錯誤');
+        // a stored session the runtime no longer has: start fresh once
+        if (rpcStage === 'session' && c.copilotSessionId && !retriedStart) {
+          retriedStart = true; c.copilotSessionId = ''; this._save();
+          rpcStage = 'session'; rpcArm();
+          rpcRequest('session.create', Copilot.sessionParams({ cwd: c.cwd, access }));
+          return;
+        }
+        rpcFail('Copilot 這一輪失敗了：' + why.slice(0, 500)); return;
+      }
+      const r = msg.result || {};
+      if (rpcStage === 'ping') {
+        rpcStage = 'session'; rpcArm();
+        const sp = Copilot.sessionParams({ sessionId: c.copilotSessionId, cwd: c.cwd, access });
+        rpcRequest(sp.sessionId ? 'session.resume' : 'session.create', sp);
+      } else if (rpcStage === 'session') {
+        rpcSessionId = String(r.sessionId || c.copilotSessionId || '');
+        if (rpcSessionId && c.copilotSessionId !== rpcSessionId) { c.copilotSessionId = rpcSessionId; this._save(); }
+        rpcStage = 'send'; rpcArm();
+        rpcRequest('session.send', Copilot.sendParams({ sessionId: rpcSessionId, text: promptText, images: imgFiles }));
+      } else if (rpcStage === 'send') { rpcStage = 'running'; rpcDisarm(); }
+    };
+    const onGemini = (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.method === 'session/request_permission' && msg.id !== undefined && msg.id !== null) {
+        const params = msg.params || {};
+        if (access) {   // board-owned: yolo/plan already set, a request still asked is answered by policy
+          rpcSend({ jsonrpc: '2.0', id: msg.id, result: Gemini.approvalDecision(params, access === 'full' ? 'once' : 'deny') });
+          return;
+        }
+        makeCard(msg.id, msg.method, params, Gemini.approvalCard(params));
+        return;
+      }
+      if (msg.method === 'session/update') {
+        if (rpcStage !== 'prompt') return;   // session/load replays history; not drawn again
+        const evs = Gemini.normalizeAcp(msg.params, pending);
+        applyEvents(evs.filter((e) => e.type !== 'usage-update'));
+        return;
+      }
+      if (msg.method && msg.id !== undefined && msg.id !== null) {
+        const unsupported = 'Gemini 提出看板還不支援的請求（' + String(msg.method).slice(0, 80) + '），已回覆不支援，這一步可能失敗。';
+        this._noticeOnce(c, unsupported);
+        rpcSend({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'session-board does not support ' + String(msg.method).slice(0, 80) } });
+        return;
+      }
+      if (msg.id === undefined || msg.id === null || msg.id !== rpcExpect) return;
+      if (msg.error) {
+        const why = String((msg.error && msg.error.message) || '未知錯誤');
+        // an id from the stream-json era may not load over ACP: fresh once
+        if (rpcStage === 'session' && c.geminiSessionId && !retriedStart) {
+          retriedStart = true; c.geminiSessionId = ''; this._save();
+          rpcStage = 'session'; rpcArm();
+          rpcRequest('session/new', Gemini.sessionParams({ cwd: c.cwd }));
+          return;
+        }
+        if (rpcStage === 'prompt') {   // the prompt itself failed: flush what arrived, end the turn
+          applyEvents(Gemini.flushPending(pending));
+          applyEvents([{ type: 'result', isError: true, text: why.slice(0, 500), quotaExhausted: Gemini.isQuotaError(why) }]);
+          rpcEnd(); return;
+        }
+        rpcFail('Gemini 這一輪失敗了：' + why.slice(0, 500)); return;
+      }
+      const r = msg.result || {};
+      if (rpcStage === 'initialize') {
+        rpcStage = 'session'; rpcArm();
+        const sp = Gemini.sessionParams({ sessionId: c.geminiSessionId, cwd: c.cwd });
+        rpcRequest(sp.sessionId ? 'session/load' : 'session/new', sp);
+      } else if (rpcStage === 'session') {
+        rpcSessionId = String(r.sessionId || c.geminiSessionId || '');
+        if (rpcSessionId && c.geminiSessionId !== rpcSessionId) { c.geminiSessionId = rpcSessionId; this._save(); }
+        const mode = Gemini.setModeParams({ sessionId: rpcSessionId, access });
+        if (mode) { rpcStage = 'mode'; rpcArm(); rpcRequest('session/set_mode', mode); }
+        else sendGeminiPrompt();
+      } else if (rpcStage === 'mode') sendGeminiPrompt();
+      else if (rpcStage === 'prompt') {
+        applyEvents(Gemini.flushPending(pending));
+        const stop = String(r.stopReason || 'end_turn');
+        applyEvents([{ type: 'result', isError: stop !== 'end_turn' && stop !== 'cancelled',
+          text: stop === 'end_turn' || stop === 'cancelled' ? '' : 'Gemini 這一輪停在 ' + stop,
+          sessionId: rpcSessionId, usage: r.usage ? Gemini.normalize({ type: 'result', status: 'success', stats: r.usage }, new Map()).find((e) => e.type === 'result')?.usage : undefined }]);
+        rpcEnd();
+      }
+    };
+    const sendGeminiPrompt = () => {
+      rpcStage = 'prompt'; rpcDisarm();   // prompt resolves at turn end; the handshake clock must not kill a long turn
+      const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp' };
+      const images = (imgFiles || []).map((f) => { try { return { data: fs.readFileSync(f).toString('base64'), mimeType: MIME[path.extname(f).toLowerCase()] || 'image/png' }; } catch (e) { return null; } }).filter(Boolean);
+      rpcRequest('session/prompt', Gemini.promptParams({ sessionId: rpcSessionId, text: promptText, images }));
+    };
+    const onEvent = (e) => { if (ad.rpc === 'copilot') onCopilot(e); else if (ad.rpc === 'gemini') onGemini(e); else if (ad.rpc) onRpc(e); else applyEvents(ad.normalize(e, pending)); };
     const decoder = new (require('string_decoder').StringDecoder)('utf8');   // a multi-byte character split across chunks is not mangled
+    let frameBuf = Buffer.alloc(0);
     p.stdout.on('data', (d) => {
       if (c.proc !== p) return;
+      if (ad.rpc === 'copilot') {
+        frameBuf = Buffer.concat([frameBuf, Buffer.isBuffer(d) ? d : Buffer.from(String(d))]);
+        const parsed = Copilot.parseFrame(frameBuf);
+        frameBuf = parsed.rest;
+        for (const m of parsed.messages) onEvent(m);
+        if (parsed.error && !sawResult) rpcFail(parsed.error + '，這一輪先結束');
+        return;
+      }
       buf += decoder.write(Buffer.isBuffer(d) ? d : Buffer.from(String(d))); let k;
       while ((k = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) { try { onEvent(JSON.parse(line)); } catch (x) {} } }
     });
@@ -2261,7 +2415,13 @@ class Channels {
       finish(!sawResult ? ad.word + ' 這一輪中途結束了（結束碼 ' + code + '），沒有回報結果。' + (c.stderr ? '最後的錯誤輸出：' + c.stderr.trim().slice(-400) : '') : '');
     });
     p.stdin.on('error', () => {});
-    if (ad.rpc) {
+    if (ad.rpc === 'copilot') {
+      rpcStage = 'ping'; rpcArm();
+      rpcRequest('ping', { message: 'session-board' });
+    } else if (ad.rpc === 'gemini') {
+      rpcStage = 'initialize'; rpcArm();
+      rpcRequest('initialize', Gemini.initializeParams());
+    } else if (ad.rpc) {
       rpcStage = 'initialize'; rpcArm();
       rpcSend({ method: 'initialize', id: (rpcExpect = ++rpcId), params: { clientInfo: { name: 'session-board', title: 'Session Board', version: '1' } } });
     } else {
@@ -2287,7 +2447,7 @@ class Channels {
     const req = c && c.pending.get(requestId);
     if (!req) return { ok: false, error: 'no such request' };
     if (req._answering) return { ok: false, error: '授權正在送出，還沒確認送達，請等一下' };
-    const word = req.provider === 'codex' ? 'Codex' : 'Claude';
+    const word = PROVIDER_WORD[req.provider] || 'Claude';
     // The request's process is gone (or has exited but not been cleaned
     // up yet): honest failure in Chinese for either provider, and the
     // dead card comes down instead of lingering as if it could still be
@@ -2302,11 +2462,30 @@ class Channels {
       return { ok: false, error: word + ' 程序已經結束，授權沒有送出去，這張卡已經收下' };
     };
     if (procDead()) return gone();
-    if (req.provider === 'codex' && req.proc && req.proc !== c.proc) return gone();
+    if (req.provider && req.proc && req.proc !== c.proc) return gone();
     // Build the answer line first, so a malformed answer fails before
     // anything is written or taken down.
     let line;
-    if (req.provider === 'codex') {
+    if (req.provider === 'copilot' || req.provider === 'gemini') {
+      const offered = (req.card && req.card.scopes || []).map((x) => x.id);
+      const choice = allow ? (offered.includes(scope) ? scope : 'once') : 'deny';
+      if (req.provider === 'gemini') {
+        line = JSON.stringify({ jsonrpc: '2.0', id: req.rpcId, result: Gemini.approvalDecision(req.params, choice) }) + '\n';
+      } else if (req.questions) {
+        let answer = '';
+        if (allow && answers && typeof answers === 'object') {
+          const v = answers.answer !== undefined ? answers.answer : answers[req.questions[0].question];
+          if (typeof v === 'string') answer = v.trim().slice(0, 2000);
+        }
+        line = Copilot.frame({ jsonrpc: '2.0', id: req.rpcId, result: { answer, wasFreeform: !(req.questions[0].options || []).some((o) => o.label === answer) } });
+      } else {
+        // the decision is its own RPC; its id only has to not collide with
+        // the turn's, and the card's unique board id already settled which
+        // request this answers (requestId in params)
+        line = Copilot.frame({ jsonrpc: '2.0', id: 'board:' + crypto.randomUUID(), method: 'session.permissions.handlePendingPermissionRequest',
+          params: { sessionId: req.sessionId, requestId: req.rpcId, result: Copilot.approvalDecision(choice, (req.params || {}).permissionRequest) } });
+      }
+    } else if (req.provider === 'codex') {
       let result;
       if (req.questions) {
         const out = {};

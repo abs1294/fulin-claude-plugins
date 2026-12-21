@@ -665,8 +665,8 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
     assert.ok(!/一般模式|規劃模式|不問模式/.test(line + title), 'no board-divided mode words: ' + line);
   }
   assert.match(g.provModeText('codex', '')[0] + g.provModeText('codex', '')[1], /授權卡/, 'Codex asks on the board card, not silently refused');
-  assert.match(g.provModeText('copilot', '')[1], /被拒/, 'unconfigured Copilot default said honestly');
-  assert.match(g.provModeText('gemini', '')[1], /預設偏嚴/, 'unconfigured Gemini default said honestly');
+  assert.match(g.provModeText('copilot', '')[0] + g.provModeText('copilot', '')[1], /授權卡/, 'Copilot asks on the board card since 0.87.0');
+  assert.match(g.provModeText('gemini', '')[0] + g.provModeText('gemini', '')[1], /授權卡/, 'Gemini asks on the board card since 0.87.0');
   // quota card is per-provider: Codex shows its real bars (actively queried since
   // 0.86.0), so its mode words must not claim the card is Claude-only; Copilot/Gemini
   // say the card cannot read theirs, with the reason on the card (ported from #39)
