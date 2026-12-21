@@ -12405,6 +12405,8 @@ function provModeText(provider, access, source, detail) {
   // brought it back to the user's config (review 2026-12-21)
   if (provider === 'codex' && source === 'legacy') return ['Codex 授權還沒回到你自己的 Codex 設定，下一則訊息會先處理',
     '這個對話還帶著以前看板給它的授權（可能不跳授權卡、也可能唯讀），所以現在不保證會跳卡。下一則訊息送出時，看板會先把授權換回你 ~/.codex/config.toml 的設定，換不過去會在對話裡明說、不會默默照舊跑。' + tail];
+  if (source === 'legacy') return [name + ' 授權還沒回到你自己的 ' + name + ' 設定，下一則訊息會先處理',
+    '這個對話還帶著以前看板給它的授權（可能不跳授權卡、也可能唯讀），所以現在不保證會跳卡。下一則訊息送出時，看板會先處理它，換不過去會在對話裡明說、不會默默照舊跑。' + tail];
   // Codex reported values other than the config (its own downgrade, a
   // trusted-folder default, an unreadable config): the line shows the
   // actual values it reported, in every such case and for as long as
@@ -14125,7 +14127,11 @@ function permCard(p) {
     }
   };
   const scopes = Array.isArray(p.scopes) ? p.scopes.filter((s) => s && s.id && s.label) : [];
-  if (scopes.length) {
+  if (Array.isArray(p.scopes) && !scopes.length) {
+    // the provider offered no allow scope at all: a generic 允許 would
+    // cancel the step while looking approved (red-blue 2026-12-22)
+    c.append(el('div', 'hint', '這一家沒有提供可核准的選項，這一步只能拒絕。'));
+  } else if (scopes.length) {
     for (const s of scopes) {
       const b = el('button', 'btn' + (s.id === 'once' ? ' primary' : ''), s.label); b.type = 'button';
       b.addEventListener('click', () => answer(true, s.id, b));

@@ -545,3 +545,116 @@ test('permission.requested becomes a card; once and deny return in-turn and idle
   assert.strictEqual(ch.status(deny.c), 'idle');
   ch.shutdown();
 });
+
+test('red-blue 2026-12-22: a rejected decision keeps the card, unstick after 全部不問, missing request id, context loss said', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCopilot((p, n, call) => {
+    if (n === 1) {
+      lines(p, [
+        { type: 'session.start', data: { sessionId: 'cp-rb', selectedModel: 'auto-model' } },
+        { type: 'permission.requested', data: { requestId: 'perm-rb', permissionRequest: { kind: 'shell', fullCommandText: 'rm -rf build', canOfferSessionApproval: true } } },
+        { type: 'assistant.message', data: { content: '處理完了' } },
+        { type: 'result', sessionId: 'cp-rb', exitCode: 0, usage: {} },
+      ]);
+    } else lines(p, [
+      { type: 'assistant.message', data: { content: '第' + n + '答' } },
+      { type: 'result', sessionId: 'cp-rb', exitCode: 0, usage: {} },
+    ]);
+    p.emit('exit', 0);
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'copilot' });
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch.send(c.sessionId, '清掉');
+  await new Promise((r) => setImmediate(r));
+  const card = seen.find((e) => e.type === 'permission');
+  assert.ok(card, 'card up');
+  fake.calls[0].decisionError = 'unknown permission request';
+  const rejected = await ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+  assert.strictEqual(rejected.ok, false, 'a decision Copilot rejected is not reported approved');
+  assert.match(rejected.error, /沒有接受/);
+  assert.strictEqual(ch.status(c), 'waiting', 'the card stands, the permission is still pending server-side');
+  assert.ok(c.pending.has(card.requestId), 'same card, pressable again');
+  fake.calls[0].decisionError = '';
+  assert.deepStrictEqual(await ch.answer(c.sessionId, card.requestId, true, undefined, 'once'), { ok: true });
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(ch.status(c), 'idle', 'the retry landed and the turn completed');
+
+  // 全部不問 imposes allow-all; cancelling it unsticks in manual, marker persisted
+  c.skipPermissions = true;
+  ch.send(c.sessionId, '全部不問一輪');
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(fake.calls[1].sent.find((m) => m.method === 'session.resume').params.permissions, { mode: 'allow-all' });
+  assert.strictEqual(c.copilotAccess, 'full');
+  const ch2 = new Channels(file, { spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d });
+  assert.strictEqual(ch2.get(c.sessionId).copilotAccess, 'full', 'the unstick marker survives a board restart');
+  ch2.shutdown();
+  c.skipPermissions = false;
+  assert.strictEqual(ch.accessSourceFor(c), 'legacy', 'mode line must not promise a card while allow-all may still stand');
+  ch.send(c.sessionId, '取消後一輪');
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(fake.calls[2].sent.find((m) => m.method === 'session.resume').params.permissions, { mode: 'manual' },
+    'ordinary after 全部不問: manual, every request cards, not silent allow-all');
+  assert.strictEqual(c.copilotAccess, '', 'marker cleared once the unstick resume landed');
+  assert.ok(c.log.some((x) => /全部不問/.test(x.text || '') && /授權卡/.test(x.text || '')), 'the unstick turn is said, not a silent downgrade');
+  ch.shutdown();
+
+  // a permission.requested with no requestId cannot be answered: fail visibly, never hang
+  const fake2 = fakeCopilot((p) => {
+    lines(p, [{ type: 'permission.requested', data: { permissionRequest: { kind: 'shell', fullCommandText: 'ls' } } },
+      { type: 'result', sessionId: 'cp-x', exitCode: 0 }]);
+    p.emit('exit', 0);
+  });
+  const ch3 = new Channels(path.join(d, 'c3.json'), { spawn: fake2.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d });
+  const c3 = ch3.create(d, undefined, { provider: 'copilot' });
+  ch3.send(c3.sessionId, '跑');
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(ch3.status(c3), 'idle', 'the turn ended instead of waiting on an unanswerable ask');
+  assert.ok(c3.log.some((x) => x.role === 'error' && /沒有給請求編號/.test(x.text)), 'and said why');
+  ch3.shutdown();
+
+  // a stored id the board cannot resume by: fresh session, context loss said
+  const fake3 = fakeCopilot((p) => { lines(p, [{ type: 'result', sessionId: 'cp-new', exitCode: 0 }]); p.emit('exit', 0); });
+  const ch4 = new Channels(path.join(d, 'c4.json'), { spawn: fake3.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d });
+  const c4 = ch4.create(d, undefined, { provider: 'copilot' });
+  c4.copilotSessionId = 'bad id!';
+  ch4.send(c4.sessionId, '接著聊');
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fake3.calls[0].sent.some((m) => m.method === 'session.create'), 'fresh session created');
+  assert.ok(c4.log.some((x) => /接不回|不會記得前面/.test(x.text || '')), 'context loss is said, not silent');
+  ch4.shutdown();
+});
+
+test('red-blue 2026-12-22: policy decision rejected ends the turn visibly; resume not-found says context loss; Windows paths ride params', async () => {
+  assert.strictEqual(Copilot.sessionParams({ cwd: 'C:\\Users\\a b\\proj' }).workingDirectory, 'C:\\Users\\a b\\proj', 'a Windows path with spaces is a param, never argv');
+  assert.strictEqual(Copilot.sendParams({ sessionId: 'cp-1', text: 'x', images: ['C:\\Users\\a b\\圖 1.png'] }).attachments[0].path, 'C:\\Users\\a b\\圖 1.png');
+  const d = tmp();
+  const fake = fakeCopilot((p, n, call) => {
+    call.decisionError = 'permission service unavailable';
+    lines(p, [
+      { type: 'permission.requested', data: { requestId: 'perm-pol', permissionRequest: { kind: 'shell', fullCommandText: 'ls' } } },
+      { type: 'result', sessionId: 'cp-pol', exitCode: 0 },
+    ]);
+    p.emit('exit', 0);
+  });
+  const ch = new Channels(path.join(d, 'channels.json'), { spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d });
+  const inner = ch.create(d, undefined, { provider: 'copilot' }); inner.boardInternal = true;
+  ch.send(inner.sessionId, '整合', undefined, '', '', { internal: true });   // internal: as the board's ask() sends it
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(ch.status(inner), 'idle', 'a rejected policy decision does not hang the turn');
+  assert.ok(inner.log.some((x) => x.role === 'error' && /沒有接受看板的授權決定/.test(x.text)), 'said visibly');
+  ch.shutdown();
+
+  const script = (p) => { lines(p, [{ type: 'assistant.message', content: '新對話答' }, { type: 'result', sessionId: 'cp-fresh', exitCode: 0 }]); p.emit('exit', 0); };
+  script.sessionError = 'session not found';
+  const fake2 = fakeCopilot(script);
+  const ch2 = new Channels(path.join(d, 'c2.json'), { spawn: fake2.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d });
+  const c2 = ch2.create(d, undefined, { provider: 'copilot' });
+  c2.copilotSessionId = 'cp-gone';
+  ch2.send(c2.sessionId, '接著聊');
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fake2.calls[0].sent.some((m) => m.method === 'session.create'), 'fresh session after resume not-found');
+  assert.ok(c2.log.some((x) => /接不回來了/.test(x.text || '') && /不會記得前面/.test(x.text || '')), 'context loss said before the fresh answer');
+  ch2.shutdown();
+});
