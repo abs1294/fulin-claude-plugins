@@ -348,7 +348,7 @@ test('red-team 2026-12-19: a reply that never completes is kept, and a last line
   ch.send(c.sessionId, '一');
   await new Promise((r) => setImmediate(r));
   assert.deepStrictEqual(c.log.map((x) => [x.role, x.text]),
-    [['user', '一'], ['assistant', '寫到一半'], ['error', 'Gemini 這一輪中途結束了（結束碼 1）。']],
+    [['user', '一'], ['assistant', '寫到一半'], ['error', 'Gemini 這一輪中途結束了（結束碼 1），沒有回報結果。']],
     'the delta text arrived, so it is in the record before the death is');
   ch.send(c.sessionId, '二');
   await new Promise((r) => setImmediate(r));

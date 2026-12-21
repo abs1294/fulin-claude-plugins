@@ -106,7 +106,8 @@ function threadParams(o = {}) {
   const p = {};
   if (o.threadId && THREAD_ID.test(String(o.threadId))) p.threadId = String(o.threadId);
   if (o.cwd) p.cwd = String(o.cwd);
-  if (o.model && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(o.model)) p.model = o.model;
+  if (o.model === null) p.model = null;   // cleared: ask for Codex's default (schema-nullable; honored-as-clear unverified)
+  else if (o.model && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(o.model)) p.model = o.model;
   if (o.access === 'read-only') { p.sandbox = 'read-only'; p.approvalPolicy = 'never'; }
   else if (o.access === 'full') { p.sandbox = 'danger-full-access'; p.approvalPolicy = 'never'; }
   return p;
@@ -126,30 +127,52 @@ function turnParams(o = {}) {
   return p;
 }
 
-// The authorization Codex's own config files ask for (2026-12-21): user
-// ~/.codex/config.toml, overridden by the project's .codex/config.toml,
-// else Codex's defaults (workspace-write / on-request). Only the top-level
-// sandbox_mode / approval_policy lines are read - profiles and managed
-// requirements are Codex's to apply, and this is used only to unstick a
-// thread whose stored settings are the board's (or exec's) residue, never
-// to override a config the board cannot see whole (lib/chat.js).
-function configAuth(homeDir, cwd) {
-  const read = (file) => {
-    const out = {};
-    let text = ''; try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return out; }
-    for (const line of text.split(/\r?\n/)) {
-      if (/^\s*\[/.test(line)) break;   // top-level keys only
-      const m = /^\s*(sandbox_mode|approval_policy)\s*=\s*"([^"]+)"/.exec(line);
-      if (m) out[m[1]] = m[2];
-    }
-    return out;
-  };
-  const user = read(path.join(homeDir || os.homedir(), '.codex', 'config.toml'));
-  const proj = cwd ? read(path.join(cwd, '.codex', 'config.toml')) : {};
-  const sandbox = [proj.sandbox_mode, user.sandbox_mode].find((v) => ['read-only', 'workspace-write', 'danger-full-access'].includes(v)) || 'workspace-write';
-  let approval = [proj.approval_policy, user.approval_policy].find((v) => ['untrusted', 'on-request', 'never', 'on-failure'].includes(v)) || 'on-request';
-  if (approval === 'on-failure') approval = 'on-request';   // config-only value; the app-server enum has no on-failure
-  return { sandbox, approvalPolicy: approval };
+// The authorization the USER's own Codex config asks for (2026-12-21,
+// red-blue fix): only <codexHome>/config.toml top-level sandbox_mode /
+// approval_policy - codexHome from the initialize response (or $CODEX_HOME),
+// never the project's .codex/config.toml. A project config is the repo's,
+// not the user's: reading it to decide an override let a malicious repo
+// plant danger-full-access + never and get whole-machine access with no
+// card (project trust bypass). Codex itself may apply a trusted project's
+// config on thread/start; that is Codex's own trust decision, not the
+// board sending those values as an override.
+// -> {sandbox, approvalPolicy, fingerprint, unknown: [fields the board
+// cannot read whole]}. A field absent falls to Codex's default
+// (workspace-write / on-request). A field present but unreadable whole -
+// a profile in use, a granular approval table, default_permissions, an
+// unrecognized value, on-failure (config-only, no app-server enum; never
+// rewritten to on-request) - is null and named in unknown: the caller
+// must not guess an override for it (lib/chat.js says so instead).
+function configAuth(codexHome) {
+  const file = path.join(codexHome || path.join(os.homedir(), '.codex'), 'config.toml');
+  let text = null; try { text = fs.readFileSync(file, 'utf8'); } catch (e) {}
+  const fingerprint = crypto.createHash('sha1').update(text === null ? '<absent>' : text).digest('hex');
+  const top = {};
+  if (text !== null) for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) break;   // top-level keys only
+    const m = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*(?:#.*)?$/.exec(line);
+    if (m) top[m[1]] = m[2];
+  }
+  const quoted = (v) => { const m = /^"([^"]*)"$/.exec(v || ''); return m ? m[1] : null; };
+  const unknown = [];
+  // a profile / permission-profile selection can carry its own sandbox and
+  // approval values the top level does not show: unreadable whole
+  const profiled = top.profile !== undefined || top.default_permissions !== undefined;
+  let sandbox = 'workspace-write';
+  if (profiled) { sandbox = null; unknown.push('sandbox'); }
+  else if (top.sandbox_mode !== undefined) {
+    const v = quoted(top.sandbox_mode);
+    if (['read-only', 'workspace-write', 'danger-full-access'].includes(v)) sandbox = v;
+    else { sandbox = null; unknown.push('sandbox'); }
+  }
+  let approval = 'on-request';
+  if (profiled) { approval = null; unknown.push('approvalPolicy'); }
+  else if (top.approval_policy !== undefined) {
+    const v = quoted(top.approval_policy);
+    if (['untrusted', 'on-request', 'never'].includes(v)) approval = v;
+    else { approval = null; unknown.push('approvalPolicy'); }   // granular table, on-failure, anything else: not guessed, not rewritten
+  }
+  return { sandbox, approvalPolicy: approval, fingerprint, unknown };
 }
 
 // Is this error the quota running out, as opposed to an ordinary failure or a
@@ -253,7 +276,7 @@ function normalize(method, params, pending) {
       return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }]
         : [{ type: 'notice', text: 'Codex 提醒：' + text }];
     }
-    case 'windowsWorldWritableWarning': {
+    case 'windows/worldWritableWarning': {   // the method name the schema actually sends (2026-12-21 red-blue)
       const paths = (Array.isArray(p.samplePaths) ? p.samplePaths : []).map((x) => str(x, 200)).filter(Boolean).join('、');
       return [{ type: 'notice', text: 'Codex 提醒：有些資料夾是所有人可寫的，沙箱保護會打折' + (paths ? '（例如 ' + paths + '）' : '') }];
     }
@@ -271,35 +294,69 @@ function normalize(method, params, pending) {
 // about (the fileChange patch), when the caller has it.
 const APPROVAL_METHODS = ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval',
   'execCommandApproval', 'applyPatchApproval'];   // legacy names an older CLI may still send
-function approvalCard(method, params, item) {
+// A command shown on a card, capped - and the cap said, so a truncated
+// command is never approved as if it were whole (red-blue 2026-12-21).
+const shownCmd = (v, n = 2000) => {
+  const t = typeof v === 'string' ? v : '';
+  return t.length > n ? t.slice(0, n) + '\n（指令太長，後面省略了 ' + (t.length - n) + ' 個字，卡上看不到全部）' : t;
+};
+// What a fileChange patch does, per file: path, kind, lines added/removed
+// counted from the diff Codex sent (the started item carries it).
+function diffSummary(changes) {
+  return (Array.isArray(changes) ? changes : []).map((c) => {
+    if (!c || !c.path) return '';
+    const diff = typeof c.diff === 'string' ? c.diff : '';
+    let add = 0, del = 0;
+    for (const line of diff.split('\n')) {
+      if (line.startsWith('+') && !line.startsWith('+++')) add++;
+      else if (line.startsWith('-') && !line.startsWith('---')) del++;
+    }
+    const kind = { add: '新增', delete: '刪除', update: '修改' }[c.kind && c.kind.type || c.kind] || '';
+    return String(c.path).slice(0, 300) + (kind ? '（' + kind + (diff ? '，+' + add + ' −' + del + ' 行' : '') + '）' : diff ? '（+' + add + ' −' + del + ' 行）' : '');
+  }).filter(Boolean).join('\n').slice(0, 2000);
+}
+function approvalCard(method, params, item, o = {}) {
   const p = params && typeof params === 'object' ? params : {};
   const reason = str(p.reason, 500);
-  const scopes = [{ id: 'once', label: '本次授權' }, { id: 'session', label: '這次對話都允許' }];
-  if (method === 'execCommandApproval') {
-    const cmd = (Array.isArray(p.command) ? p.command.join(' ') : str(p.command, 2000));
-    return { tool: 'Bash', text: (cmd || '執行一個指令') + (p.cwd ? '\n在 ' + str(p.cwd, 500) : '') + (reason ? '\n' + reason : ''), scopes };
-  }
-  if (method === 'applyPatchApproval') {
-    const paths = Object.keys(p.fileChanges && typeof p.fileChanges === 'object' ? p.fileChanges : {}).join('、').slice(0, 1000);
+  // scope words say what they cover (red-blue 2026-12-21): session is this
+  // conversation's thread, not "this turn"; rule shows the rule itself below.
+  const scopes = [{ id: 'once', label: '本次授權' }, { id: 'session', label: '這次對話都允許（這個對話之後同類動作不再問）' }];
+  const sub = o.subagent ? '\n（這是 Codex 子代理在這個對話裡提出的要求，不是主對話本身）' : '';
+  if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
+    // legacy ReviewDecision has no plain deny: refusing aborts the turn -
+    // the card must say so before the user clicks 拒絕
+    const denyNote = '\n注意：這種舊格式沒有「只拒絕這一步」——按拒絕會中斷這一輪。';
+    if (method === 'execCommandApproval') {
+      const cmd = Array.isArray(p.command) ? p.command.join(' ') : p.command;
+      return { tool: 'Bash', text: (shownCmd(cmd) || '執行一個指令') + (p.cwd ? '\n在 ' + str(p.cwd, 500) : '') + (reason ? '\n' + reason : '') + denyNote + sub, scopes };
+    }
+    const fc = p.fileChanges && typeof p.fileChanges === 'object' ? p.fileChanges : {};
+    const paths = Object.entries(fc).map(([path2, ch]) => diffSummary([{ path: path2, kind: ch && ch.type, diff: ch && (ch.unified_diff || ch.diff) }]) || path2).join('\n').slice(0, 2000);
     return { tool: 'Edit', text: (paths || str(p.grantRoot, 500) || '修改檔案')
-      + (p.grantRoot ? '\n這次對話都允許的範圍：' + str(p.grantRoot, 500) + ' 底下' : '') + (reason ? '\n' + reason : ''), scopes };
+      + (p.grantRoot ? '\n這次對話都允許的範圍：' + str(p.grantRoot, 500) + ' 底下' : '') + (reason ? '\n' + reason : '') + denyNote + sub, scopes };
   }
   if (method === 'item/commandExecution/requestApproval') {
-    if (Array.isArray(p.proposedExecpolicyAmendment) && p.proposedExecpolicyAmendment.length) scopes.push({ id: 'rule', label: '永久允許（寫入 Codex 規則）' });
+    const rule = Array.isArray(p.proposedExecpolicyAmendment) && p.proposedExecpolicyAmendment.length
+      ? p.proposedExecpolicyAmendment.map((x) => String(x)).join(' ') : '';
+    if (rule) scopes.push({ id: 'rule', label: '永久允許（之後符合這條規則的指令都不再問）' });
+    const netRules = (Array.isArray(p.proposedNetworkPolicyAmendments) ? p.proposedNetworkPolicyAmendments : [])
+      .filter((x) => x && x.host && (x.action === 'allow' || x.action === 'deny'));
+    netRules.forEach((x, i) => scopes.push({ id: 'net' + i,
+      label: x.action === 'allow' ? '永久允許連到 ' + str(x.host, 200) + '（之後不再問）' : '永久禁止連到 ' + str(x.host, 200) }));
     const net = p.networkApprovalContext;
-    const cmd = str(p.command, 2000) || str(item && item.command, 2000);
+    const cmd = shownCmd(p.command) || shownCmd(item && item.command);
+    const ruleNote = rule ? '\n永久允許的規則：開頭符合「' + shownCmd(rule, 500) + '」的指令之後都不再問（寫入 Codex 自己的規則檔）。' : '';
     if (net && typeof net === 'object' && net.host) {
       return { tool: '連網', text: '連到 ' + str(net.host, 200) + (net.protocol ? '（' + str(net.protocol, 40) + '）' : '')
-        + (cmd ? '\n指令：' + cmd : '') + (reason ? '\n' + reason : ''), scopes };
+        + (cmd ? '\n指令：' + cmd : '') + (reason ? '\n' + reason : '') + ruleNote + sub, scopes };
     }
-    if (p.kind === 'writeStdin') return { tool: '終端機輸入', text: (cmd || '往執行中的終端機送輸入') + (reason ? '\n' + reason : ''), scopes };
-    return { tool: 'Bash', text: (cmd || '執行一個指令') + (p.cwd ? '\n在 ' + str(p.cwd, 500) : '') + (reason ? '\n' + reason : ''), scopes };
+    if (p.kind === 'writeStdin') return { tool: '終端機輸入', text: (cmd || '往執行中的終端機送輸入') + (reason ? '\n' + reason : '') + sub, scopes };
+    return { tool: 'Bash', text: (cmd || '執行一個指令') + (p.cwd ? '\n在 ' + str(p.cwd, 500) : '') + (reason ? '\n' + reason : '') + ruleNote + sub, scopes };
   }
   if (method === 'item/fileChange/requestApproval') {
-    const changes = item && Array.isArray(item.changes) ? item.changes : [];
-    const paths = changes.map((c) => (c && c.path ? String(c.path) : '')).filter(Boolean).join('、').slice(0, 1000);
-    return { tool: 'Edit', text: (paths || str(p.grantRoot, 500) || '修改檔案')
-      + (p.grantRoot ? '\n這次對話都允許的範圍：' + str(p.grantRoot, 500) + ' 底下' : '') + (reason ? '\n' + reason : ''), scopes };
+    const summary = diffSummary(item && item.changes);
+    return { tool: 'Edit', text: (summary || str(p.grantRoot, 500) || '修改檔案')
+      + (p.grantRoot ? '\n這次對話都允許的範圍：' + str(p.grantRoot, 500) + ' 底下的檔案修改' : '') + (reason ? '\n' + reason : '') + sub, scopes };
   }
   // item/permissions/requestApproval: widen the permission profile
   const perm = p.permissions && typeof p.permissions === 'object' ? p.permissions : {};
@@ -309,19 +366,29 @@ function approvalCard(method, params, item) {
   const SPECIAL = { root: '整台電腦根目錄', minimal: '系統最小路徑', tmpdir: '暫存資料夾', slash_tmp: '/tmp' };
   for (const e of Array.isArray(fsPerm.entries) ? fsPerm.entries : []) {
     if (!e || !e.path) continue;
-    const where = e.path.type === 'special'
-      ? (SPECIAL[e.path.value && e.path.value.kind] || ('特殊路徑 ' + str(e.path.value && e.path.value.kind, 40)))
-      : str(e.path.path || e.path.pattern || '', 300);
-    parts.push(str(e.access, 20) + ' ' + where);
+    let where;
+    if (e.path.type === 'special') {
+      const v = e.path.value && typeof e.path.value === 'object' ? e.path.value : {};
+      // project_roots / unknown carry the actual path in subpath/path -
+      // show it, not just the kind word (red-blue 2026-12-21)
+      if (v.kind === 'project_roots') where = '專案資料夾' + (v.subpath ? '底下的 ' + str(v.subpath, 300) : '') + (p.cwd ? '（' + str(p.cwd, 300) + '）' : '');
+      else if (v.kind === 'unknown') where = str(v.path, 300) + (v.subpath ? '/' + str(v.subpath, 200) : '');
+      else where = SPECIAL[v.kind] || ('特殊路徑 ' + str(v.kind, 40));
+    } else where = str(e.path.path || e.path.pattern || '', 300);
+    const accessWord = { read: '讀', write: '寫', deny: '禁止存取' }[e.access] || str(e.access, 20);
+    parts.push(accessWord + ' ' + where);
   }
   if (fsPerm.globScanMaxDepth) parts.push('掃描深度 ' + fsPerm.globScanMaxDepth);
   if (perm.network && perm.network.enabled) parts.push('連網');
-  return { tool: '權限', text: (parts.filter(Boolean).join('、') || '放寬這一輪的權限範圍') + (reason ? '\n' + reason : ''), scopes };
+  return { tool: '權限', text: (parts.filter(Boolean).join('、') || '放寬權限範圍')
+      + '\n本次授權只放寬這一輪；這次對話都允許是這個對話之後都放寬。'
+      + (reason ? '\n' + reason : '') + sub, scopes };
 }
 
 // The JSON-RPC result answering one approval request. choice is a scope id
 // from approvalCard, or 'deny'. A scope Codex did not offer falls back to
-// 'once' - never wider than what was on the card.
+// 'once' - never wider than what was on the card. net<i> is the i-th
+// proposedNetworkPolicyAmendment (allow/deny that host for good).
 function approvalDecision(method, params, choice) {
   const p = params && typeof params === 'object' ? params : {};
   if (method === 'item/permissions/requestApproval') {
@@ -339,6 +406,14 @@ function approvalDecision(method, params, choice) {
   if (choice === 'rule' && method === 'item/commandExecution/requestApproval'
     && Array.isArray(p.proposedExecpolicyAmendment) && p.proposedExecpolicyAmendment.length) {
     return { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: p.proposedExecpolicyAmendment } } };
+  }
+  const netM = /^net(\d+)$/.exec(String(choice || ''));
+  if (netM && method === 'item/commandExecution/requestApproval'
+    && Array.isArray(p.proposedNetworkPolicyAmendments) && p.proposedNetworkPolicyAmendments[Number(netM[1])]) {
+    const a = p.proposedNetworkPolicyAmendments[Number(netM[1])];
+    if (a && a.host && (a.action === 'allow' || a.action === 'deny')) {
+      return { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: { host: a.host, action: a.action } } } };
+    }
   }
   return { decision: 'accept' };
 }

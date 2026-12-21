@@ -136,6 +136,14 @@ test('killTree: Windows ends the whole tree with taskkill /T /F, elsewhere the g
   const p2 = { pid: 778, kill: () => { killed = true; } };
   Shell.killTree(p2, { platform: 'linux', spawn });
   assert.strictEqual(killed, true);
+  // already exited: pid may be reused - never taskkill it (red-blue 2026-12-21)
+  const dead = { pid: 777, exitCode: 0, kill: () => { killed = true; } };
+  killed = false; calls.length = 0;
+  assert.strictEqual(Shell.killTree(dead, { platform: 'win32', spawn }), false);
+  assert.deepStrictEqual(calls, [], 'no taskkill on an exited process');
+  assert.strictEqual(killed, false);
+  const signaled = { pid: 777, exitCode: null, signalCode: 'SIGTERM', kill: () => { killed = true; } };
+  assert.strictEqual(Shell.killTree(signaled, { platform: 'win32', spawn }), false);
   assert.strictEqual(Shell.killTree(null), false);
   assert.strictEqual(Shell.killOnly(null), false);
   // killOnly (2026-12-11): p.kill() and nothing else, synchronously - a fake's made-up pid is

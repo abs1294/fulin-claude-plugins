@@ -645,7 +645,12 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.match(g.provModeText('codex', '')[0] + g.provModeText('codex', '')[1], /授權卡/, 'Codex asks on the board card, not silently refused');
   assert.match(g.provModeText('copilot', '')[1], /被拒/, 'unconfigured Copilot default said honestly');
   assert.match(g.provModeText('gemini', '')[1], /預設偏嚴/, 'unconfigured Gemini default said honestly');
-  assert.ok(page.includes("provModeText(s.provider, s.access || '')"), 'provModeText reads the access the board spawns with');
+  assert.ok(page.includes("provModeText(s.provider, s.access || '', s.accessSource || '')"), 'provModeText reads the access and its source');
+  // read-only integration and verify full say whose choice they are (red-blue 2026-12-21)
+  assert.match(g.provModeText('codex', 'read-only', 'integration')[0], /看板唯讀.*不會跳授權卡/);
+  assert.match(g.provModeText('codex', 'full', 'verify')[1], /不是你勾的全部不問/);
+  assert.match(g.provModeText('codex', 'full', 'bypass')[1], /你勾了全部不問.*之後每一輪都一樣/);
+  assert.ok(!/這一輪整台/.test(g.provModeText('codex', 'full', 'bypass')[1]), 'full is not described as one turn only');
   assert.ok(page.includes('授權沿用各家自己的設定，看板不另外卡'), 'settings says the same as the title line');
   assert.ok(page.includes('Codex、Copilot、Gemini 的權限'), 'settings permissions cover all three');
   assert.ok(!/Gemini[^']*免費版也可以/.test(page), 'Gemini is never sold as free (2026-12-18)');
@@ -819,7 +824,7 @@ test('asset ledger survives the accounts redraw (2026-12-21: clicking the ledger
   assert.match(page, /lwrap\.append\(el\('div', 'hint', '你的 skills/, 'and its explanation');
   // and the link lands on the heading again after a section above fills in late
   // and pushes it down, until the reader touches the page
-  assert.match(page, /offOf\(\) > landed \+ 80\) h\.scrollIntoView\(\{ block: 'start' \}\)/, 'the link re-lands after a late fill pushes the heading away');
+  assert.match(page, /Math\.abs\(offOf\(\) - landed\) > 4\) h\.scrollIntoView\(\{ block: 'start' \}\)/, 'the link re-lands after a late fill pushes the heading away');
   assert.match(page, /for \(const t of \['pointerdown', 'wheel', 'touchstart', 'keydown'\]\) document\.addEventListener\(t, stop, true\)/, 'any touch of the page stops the re-landing');
   assert.match(page, /\.set-scroll #setAssets \{ scroll-margin-top/, 'the heading lands below the sticky jump bar, not under it');
 });

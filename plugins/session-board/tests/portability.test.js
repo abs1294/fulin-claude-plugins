@@ -1184,3 +1184,29 @@ test('shim transcript: board copy wins; untranslatable falls back and records', 
   const errs = read(path.join(stateDir, 'transcript-errors.jsonl'));
   assert.match(errs, /junk\.jsonl/, 'failure recorded for the ledger');
 });
+
+test('old board-written sandbox_mode line is cleaned by ownership; hash mismatch keeps the record (red-blue 2026-12-21)', () => {
+  const crypto = require('crypto');
+  const sha1 = (s) => crypto.createHash('sha1').update(s).digest('hex');
+  const home = tmp(), proj = tmp();
+  const dest = path.join(home, '.codex', 'config.toml');
+  const line = 'sandbox_mode = "read-only"';
+  mk(dest, line + '\n');
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({ permissions: { defaultMode: 'plan' } }));
+  const manifestFile = path.join(home, '.claude', 'session-board', 'portability', 'manifest.json');
+  mk(manifestFile, JSON.stringify({ settings: { [dest]: { sandbox: sha1(line) } } }));
+  P.syncPortability(home, proj, { provider: 'codex' });
+  assert.ok(!read(dest).includes('sandbox_mode'), 'the exact board-written line is removed');
+  // hash mismatch (user edited the line): kept, and the ownership record
+  // survives the sync instead of being dropped like the model line's twin
+  const home2 = tmp();
+  const dest2 = path.join(home2, '.codex', 'config.toml');
+  mk(dest2, 'sandbox_mode = "workspace-write"\n');
+  mk(path.join(home2, '.claude', 'settings.json'), JSON.stringify({ permissions: { defaultMode: 'plan' } }));
+  const mf2 = path.join(home2, '.claude', 'session-board', 'portability', 'manifest.json');
+  mk(mf2, JSON.stringify({ settings: { [dest2]: { sandbox: sha1(line) } } }));
+  P.syncPortability(home2, proj, { provider: 'codex' });
+  assert.match(read(dest2), /workspace-write/, 'edited line kept');
+  const man = JSON.parse(read(mf2));
+  assert.strictEqual(man.settings[dest2].sandbox, sha1(line), 'ownership record retained on hash mismatch');
+});

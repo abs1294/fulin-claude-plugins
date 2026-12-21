@@ -4994,7 +4994,7 @@ const TOUR_CHAPTERS=[
 ["chat-ask", "chat", "", "它在跑也能插話，有問題它會出表單", "它執行到一半，你照樣可以送訊息：輸入框會寫「正在執行。現在送出，它做完手上這個動作就會讀到」，不用等這一輪結束。它需要你決定時，會跳出這種提問卡：選一個、或在「其他（自己寫）」自己寫，按「送出回答」；不想答按「不回答」，它會照實知道你跳過了。", "對話裡的提問卡"]]],
 ["auth", "授權不用一直點", "授權卡、被擋提示、記住你的決定", "約 90 秒",[
 ["auth-card", "chat", "", "被擋下來的步驟，會跳這張卡", "auto 模式擋下某一步時，對話裡會出現這張卡：寫清楚擋了什麼、為什麼，你授權了它才會照做。", "對話裡的授權卡"],
-["auth-btns", "chat", "", "本次授權，還是永久授權", "「本次授權」只放行這一次，下次同樣的動作還會再問。「永久授權」記住之後，看板開的對話遇到同樣的動作就不再被擋；要改或刪掉到設定的「記住的授權」。", "授權卡的兩個按鈕"],
+["auth-btns", "chat", "", "本次授權，還是永久授權", "「本次授權」只放行這一次，下次同樣的動作還會再問。「永久授權」記住之後，看板開的對話遇到同樣的動作就不再被擋；要改或刪掉到設定的「記住的授權」。Codex 對話的授權卡也一樣：本次授權只放行這一步、這次對話都允許是這個對話之後同類動作不再問、永久允許會把規則寫在卡上給你看。", "授權卡的兩個按鈕"],
 ["denied-bar", "chat", "", "輸入框上方也會提醒你", "有步驟被擋下、等你授權時，輸入框上方會出現這條：「查看」捲到被擋的那一步，也可以直接在這裡按永久授權或本次授權，不用先捲回去找卡。", "輸入框上方的提示條"],
 ["bell", "chat", "", "不在畫面前也收得到", "等你授權、做完、額度快到，通知鈴鐺都會記下來，點開就能跳回那個對話處理。", "左欄上方的鈴鐺"]]],
 ["files", "檔案預覽與開啟", "圖片、PDF、Office 直接看，影片用預設程式開", "約 1 分鐘",[
@@ -6882,7 +6882,7 @@ async function drawSettings() {
         ['登入', '加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好；用的是 Claude Code 自己的登入，看板不經手密碼和憑證。'],
         ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份；兩個檔案同時不見會從其他帳號補回，不會跟著刪。備份只留最近 10 份、30 天內的。'],
         ['換家時帶過去的設定', '你的 agents、commands、hooks、MCP、CLAUDE.md 和 settings 會轉成對方看得懂的格式放好（個人層級放個人位置、專案的放專案裡，你在終端機自己開 Codex／Copilot／Gemini 也會用到同一份；看板在專案裡產生的檔案不會進 git）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
-        ['Codex、Copilot、Gemini 的權限', '授權沿用各家自己的設定，看板不另外卡、也不把 Claude 的模式套過去：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy（終端機打 /permissions 也能改），要核准時授權卡會出現在對話裡，按了當場繼續；Copilot 照它儲存的授權（終端機 /permissions），Gemini 照它設定裡的 defaultApprovalMode，這兩家還沒設定過的話非互動模式的預設偏嚴（沒預先核准的動作會被拒），到各家那邊放寬就好。Claude 對話照舊，授權卡是 Claude Code 自己跳的。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
+        ['Codex、Copilot、Gemini 的權限', '授權沿用各家自己的設定，看板不另外卡、也不把 Claude 的模式套過去：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy（終端機打 /permissions 也能改），要核准時授權卡會出現在對話裡，按了當場繼續；Copilot 照它儲存的授權（終端機 /permissions），Gemini 照它設定裡的 defaultApprovalMode，這兩家還沒設定過的話非互動模式的預設偏嚴（沒預先核准的動作會被拒），到各家那邊放寬就好。例外只有兩個：你勾的全部不問（合作／排程）就是整台電腦放行、之後每一輪都一樣；看板自己的整合對話唯讀、不跳卡。Claude 對話照舊，授權卡是 Claude Code 自己跳的。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
       ]) { const li = el('li'); li.append(el('b', '', t), '：' + d); ul.append(li); }
       more.append(ul); pane.append(more);
     }
@@ -10993,7 +10993,7 @@ function drawHeadNow() {
     // no sandbox codenames (2026-12-11). s.mode alone is read: the board sends the effective mode, so
     // the words cannot promise a mode the run does not use (a second source here said plan while the
     // run used the ordinary mode - review 2026-12-11)
-    const [modeLine, modeTitle] = provModeText(s.provider, s.access || '');
+    const [modeLine, modeTitle] = provModeText(s.provider, s.access || '', s.accessSource || '');
     const md = el('div', 's mode' + (s.access === 'full' ? ' loose' : ''), modeLine);
     md.title = modeTitle;
     md.id = 'modeLine';
@@ -12275,9 +12275,15 @@ document.addEventListener('drop', (e) => {
 // a bypass the user opted into (collaboration / schedule); the board's
 // own integration conversation never reaches this line.
 // -> [the line under the title, its hover words]
-function provModeText(provider, access) {
+function provModeText(provider, access, source) {
+  const name = provWord(provider);
   const tail = '額度卡與終端機互通是 Claude 的，不適用於這個對話。';
-  if (access === 'full') return [provWord(provider) + ' 全部不問：改檔、跑指令、連網、資料夾外都不問', '你勾了全部不問（合作或排程），這一輪整台電腦放行。' + tail];
+  if (access === 'read-only') return ['看板唯讀：' + name + ' 只能看，不能改檔、不能跑會改東西的指令，也不會跳授權卡',
+    '這是看板自己的整合對話，只負責回答文字，所以看板讓它唯讀。' + tail];
+  if (access === 'full' && source === 'verify') return [name + ' 冒煙驗證中：整台電腦放行，不跳授權卡',
+    '這是看板驗證設定轉換用的對話，要真的跑工具和 hook 才驗得到，所以整台放行；不是你勾的全部不問。' + tail];
+  if (access === 'full') return [name + ' 全部不問：改檔、跑指令、連網、資料夾外都不問',
+    '你勾了全部不問（合作或排程），這個對話整台電腦放行，之後每一輪都一樣，直到你取消。' + tail];
   if (provider === 'codex') return ['Codex 授權照它自己的設定（config.toml），要核准時會在這裡跳授權卡', '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
   if (provider === 'gemini') return ['Gemini 授權照它自己的設定', '看板不另外卡：Gemini 照它設定裡的 defaultApprovalMode 決定能做什麼。還沒設定過的話，非互動模式的預設偏嚴，沒預先核准的動作可能被拒。額度未知。' + tail];
   return ['Copilot 授權照它自己的設定（已儲存的授權）', '看板不另外卡：Copilot 照它儲存的授權決定能做什麼，終端機打 /permissions 能改。還沒核准過的工具在非互動模式會被拒。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
@@ -13150,7 +13156,7 @@ function node(it) {
         const stop = () => { if (done) return; done = true; mo.disconnect(); for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.removeEventListener(t, stop, true); };
         const mo = new MutationObserver(() => {
           if (view !== 'settings' || !h.isConnected) return stop();
-          if (offOf() > landed + 80) h.scrollIntoView({ block: 'start' });
+          if (Math.abs(offOf() - landed) > 4) h.scrollIntoView({ block: 'start' });   // even a small late shift re-lands (red-blue 2026-12-21)
         });
         mo.observe(paneEl, { childList: true, subtree: true });
         for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.addEventListener(t, stop, true);
@@ -13264,7 +13270,7 @@ function keptFor(what) {
   const s = cur(), text = keepText(what);
   return keptRules.some((r) => r && String(r.text || '').trim() === text.trim() && (!r.cwd || (s && samePath(r.cwd, s.cwd))));
 }
-const keptNote = () => el('div', 'hint ra-ok', '這一步已經永久授權過了：之後看板開的對話遇到同樣的動作不會再被擋。要改或刪掉到設定的「記住的授權」。');
+const keptNote = () => el('div', 'hint ra-ok', '這一步已經永久授權過了：之後看板開的對話遇到同樣的動作不會再被擋。要改或刪掉到設定的「記住的授權」。Codex 對話的授權卡也一樣：本次授權只放行這一步、這次對話都允許是這個對話之後同類動作不再問、永久允許會把規則寫在卡上給你看。');
 async function loadKept() {
   let x; try { x = await api('/api/authrules'); } catch (e) { return; }
   if (!x.ok) return;
@@ -13399,7 +13405,7 @@ async function keepAuth(card, it, what, text, all) {
     let r; try { r = await api('/api/send', { sessionId: s.sessionId, text: authText(what), keepBox: true }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
     sent = !!r.ok; if (!sent) failed = (r.data && r.data.error) || '送不出去';
   }
-  const note = el('div', 'hint ra-ok', '已記住（' + (all ? '所有專案' : '這個專案') + '）：之後看板開的對話遇到同樣的動作不會再被擋' + (sent ? '，這一次也已經授權送出' : '') + '。要改或刪掉到設定的「記住的授權」。');
+  const note = el('div', 'hint ra-ok', '已記住（' + (all ? '所有專案' : '這個專案') + '）：之後看板開的對話遇到同樣的動作不會再被擋' + (sent ? '，這一次也已經授權送出' : '') + '。要改或刪掉到設定的「記住的授權」。Codex 對話的授權卡也一樣：本次授權只放行這一步、這次對話都允許是這個對話之後同類動作不再問、永久允許會把規則寫在卡上給你看。');
   if (card) {
     const f = card.querySelector('.remember-auth'); if (f) f.replaceWith(note); else card.append(note);
     for (const b of card.querySelectorAll(':scope > .btn:not(.primary)')) if (b.textContent === '永久授權') b.hidden = true;
@@ -13854,7 +13860,8 @@ function askForm(p) {
       const t = el('div', 'ot');
       let text = null;
       if (isOther) {
-        text = growText('other', '其他（自己寫）'); text.setAttribute('aria-label', '其他回答');
+        text = growText('other', q.isSecret ? '自己寫（輸入會遮起來）' : '其他（自己寫）'); text.setAttribute('aria-label', '其他回答');
+        if (q.isSecret) { text.style.webkitTextSecurity = 'disc'; text.setAttribute('autocomplete', 'off'); }   // a secret answer is masked, never shown back
         text.addEventListener('input', () => { if (text.value.trim()) inp.checked = true; check(); });
         // the mic, as the conversation's box has (asked 2026-12-04: 「這個為什麼沒有麥克風點選的功能？」)
         const mic = el('button', 'btn micbtn'); mic.type = 'button';
@@ -13894,7 +13901,7 @@ function askForm(p) {
   const done = async (allow) => {
     c.dataset.sending = '1'; send.disabled = skip.disabled = true;
     const answers = {};
-    p.questions.forEach((q, i) => { answers[q.question] = groups[i]() || LEFT_TO_CLAUDE; });
+    p.questions.forEach((q, i) => { answers[q.id || q.question] = groups[i]() || LEFT_TO_CLAUDE; });   // Codex answers key by question id
     const sid = active, r = await api('/api/permission', { sessionId: sid, requestId: p.requestId, allow, answers });
     // answered: marked on the questions now, not when the turn is over (it can go on a long while after it: 2026-11-28,
     // 「我有回答啊，回答怎麼沒顯示」); read again from the transcript a moment later, where Claude Code writes it at once
@@ -13913,26 +13920,39 @@ function askForm(p) {
 function permCard(p) {
   const c = el('div', 'card perm');
   c.dataset.rid = p.requestId;
+  c.setAttribute('role', 'alertdialog');
+  c.setAttribute('aria-live', 'assertive');
+  c.setAttribute('aria-label', curWord() + ' 想要執行：' + (p.tool || '一個動作'));
   c.append(el('div', 'q', curWord() + ' 想要執行：' + (p.tool || '一個動作')), el('div', 'd', p.text || ''));
   const row = el('div', 'row');
   const btns = [];
   // A provider that offers scopes (Codex: 本次授權／這次對話都允許／永久允許)
   // gets one button per scope it offered; Claude's card stays 允許／拒絕.
-  const answer = async (allow, scope) => { for (const b of btns) b.disabled = true; const r = await api('/api/permission', { sessionId: active, requestId: p.requestId, allow, scope }); if (!r.ok) say('這個請求已經不在了', true); };
+  // A failed send says what actually failed (連不到看板 is not 請求不在了)
+  // and gives the buttons back, focus included (red-blue 2026-12-21).
+  const answer = async (allow, scope, btn) => {
+    for (const b of btns) b.disabled = true;
+    const r = await api('/api/permission', { sessionId: active, requestId: p.requestId, allow, scope });
+    if (!r.ok) {
+      for (const b of btns) b.disabled = false;
+      say(r.data && r.data.error === 'no such request' ? '這個請求已經不在了' : ((r.data && r.data.error) || '授權送不出去，請再按一次'), true);
+      if (btn) btn.focus();
+    }
+  };
   const scopes = Array.isArray(p.scopes) ? p.scopes.filter((s) => s && s.id && s.label) : [];
   if (scopes.length) {
     for (const s of scopes) {
       const b = el('button', 'btn' + (s.id === 'once' ? ' primary' : ''), s.label); b.type = 'button';
-      b.addEventListener('click', () => answer(true, s.id));
+      b.addEventListener('click', () => answer(true, s.id, b));
       btns.push(b); row.append(b);
     }
   } else {
     const yes = el('button', 'btn primary', '允許'); yes.type = 'button';
-    yes.addEventListener('click', () => answer(true));
+    yes.addEventListener('click', () => answer(true, undefined, yes));
     btns.push(yes); row.append(yes);
   }
   const no = el('button', 'btn danger', '拒絕'); no.type = 'button';
-  no.addEventListener('click', () => answer(false));
+  no.addEventListener('click', () => answer(false, undefined, no));
   btns.push(no); row.append(no);
   c.append(row);
   return c;
