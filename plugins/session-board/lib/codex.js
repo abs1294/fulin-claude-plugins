@@ -102,9 +102,19 @@ function argsFor() { return ['app-server']; }
 // bypass, both with approvalPolicy 'never' (no one is there to answer a
 // card; what the sandbox forbids just fails). Anything else sends neither
 // field, so no caller widens a turn by passing a mode.
+// A resume carries excludeTurns (2026-12-22, the user's CLI warned:
+// "Full-history hydration is deprecated for paginated threads; use
+// excludeTurns: true, then page with thread/turns/list and
+// thread/items/list"): the board never reads the turns a resume returns -
+// the conversation's history is the board's own log, and the resume answer
+// is read for the thread id, model and effective sandbox/approval only -
+// so there is nothing to page in, and asking for the whole history back
+// every turn was pure weight plus a deprecation notice in the user's face.
+// If a future feature needs the thread's turns, it pages them with
+// thread/turns/list + thread/items/list instead of hydrating whole.
 function threadParams(o = {}) {
   const p = {};
-  if (o.threadId && THREAD_ID.test(String(o.threadId))) p.threadId = String(o.threadId);
+  if (o.threadId && THREAD_ID.test(String(o.threadId))) { p.threadId = String(o.threadId); p.excludeTurns = true; }
   if (o.cwd) p.cwd = String(o.cwd);
   if (o.model === null) p.model = null;   // cleared: ask for Codex's default (schema-nullable; honored-as-clear unverified)
   else if (o.model && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(o.model)) p.model = o.model;
@@ -208,6 +218,18 @@ function warningText(text) {
 }
 const isWarning = (text) => WARNING_RE.test(String(text || '').trim());
 
+// A deprecation notice about the app-server protocol itself (2026-12-22:
+// "Full-history hydration is deprecated for paginated threads; use
+// excludeTurns: true, then page with thread/turns/list...") is addressed
+// to whoever wrote the client - the board - not to the user, who can do
+// nothing with it and should never see it in a conversation. The board
+// fixes its side (threadParams sends excludeTurns) and drops the notice.
+// Narrow on purpose: a deprecation the user CAN act on (a config key
+// renamed in their config.toml) still shows, so only protocol wording -
+// hydration, excludeTurns, the paging methods - is internal.
+const INTERNAL_DEPRECATION_RE = /full-history hydration|excludeTurns|thread\/(?:turns|items)\/list|paginated threads/i;
+const isInternalDeprecation = (text) => INTERNAL_DEPRECATION_RE.test(String(text || ''));
+
 // a string field of an event, capped; anything else is '' (shared with lib/copilot.js, 2026-12-11)
 const str = (v, n) => (typeof v === 'string' ? v.slice(0, n || 4000) : '');
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
@@ -266,6 +288,7 @@ function normalize(method, params, pending) {
       // it went, an error card now would be a false alarm (protocol research)
       if (p.willRetry) return [];
       const text = str(p.error && p.error.message, 1000) || 'Codex 出錯了';
+      if (isInternalDeprecation(text)) return [];   // however it arrives, protocol deprecation is not the user's (above)
       const info = p.error && p.error.codexErrorInfo;
       return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }]
         : [{ type: 'error', text, quotaExhausted: info === 'usageLimitExceeded' || isQuotaError(text) }];
@@ -279,6 +302,7 @@ function normalize(method, params, pending) {
       // silently dropped every config warning, skill-budget included
       const text = [str(p.summary, 500), str(p.details, 800), str(p.message, 1000)].filter(Boolean).join('：').slice(0, 1000);
       if (!text) return [];
+      if (isInternalDeprecation(text)) return [];   // protocol deprecation: the board's to fix, never shown (above)
       return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }]
         : [{ type: 'notice', text: 'Codex 提醒：' + text }];
     }
@@ -612,4 +636,4 @@ function syncSkills(homeDir = os.homedir()) {
   return report;
 }
 
-module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, argsFor, threadParams, turnParams, configAuth, normalize, APPROVAL_METHODS, approvalCard, approvalDecision, isQuotaError, isWarning, warningText, syncSkills, skillSources, renameSkillName };
+module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, argsFor, threadParams, turnParams, configAuth, normalize, APPROVAL_METHODS, approvalCard, approvalDecision, isQuotaError, isWarning, warningText, isInternalDeprecation, syncSkills, skillSources, renameSkillName };

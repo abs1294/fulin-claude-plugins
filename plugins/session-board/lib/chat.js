@@ -1839,7 +1839,7 @@ class Channels {
     // whether Codex asks at all is its own config's decision. Board-owned
     // turns (read-only integration, full verify/bypass) answer by policy,
     // never a card owed to nobody.
-    let rpcId = 0, rpcStage = '', rpcExpect = 0, pendingThreadId = '', retriedStart = false;
+    let rpcId = 0, rpcStage = '', rpcExpect = 0, pendingThreadId = '', retriedStart = false, droppedExcludeTurns = false;
     let codexHome = '', mainThreadId = c.threadId || '';   // codexHome from initialize (never discarded: configAuth reads the user's config there); mainThreadId filters subagent notifications
     // A write that never lands (pipe gone) must fail the turn visibly,
     // not hang it: an auto-answered approval buffered into nowhere left
@@ -1920,6 +1920,7 @@ class Channels {
     const sendThread = () => {
       rpcStage = 'thread'; rpcArm();
       const tp = Codex.threadParams({ threadId: pendingThreadId || c.threadId, cwd: c.cwd, model: codexModel || null, access });   // model:null - schema-nullable; clearing a chosen model asks for the default (whether Codex honors null as clear is unverified on a real CLI, DESIGN.md)
+      if (droppedExcludeTurns) delete tp.excludeTurns;   // an older CLI rejected the field (below): resume the old way, its deprecation notice is dropped in normalize
       if (!access && tp.threadId && alignExtra) Object.assign(tp, alignExtra);   // the unstick override, on this process's first resume only
       rpcSend({ method: tp.threadId ? 'thread/resume' : 'thread/start', id: (rpcExpect = ++rpcId), params: tp });
     };
@@ -2006,6 +2007,15 @@ class Channels {
           // A thread id whose rollout never landed (stopped mid-handshake
           // under an older board): forget it and start fresh once, instead
           // of bricking the conversation on the same error every message.
+          // An older CLI that does not know excludeTurns (2026-12-22)
+          // rejects the resume whole: resend once without it. The failed
+          // resume never took, so the unstick override on the resend is
+          // still this process's first successful resume.
+          if (rpcStage === 'thread' && !droppedExcludeTurns && /excludeTurns/i.test(why)) {
+            droppedExcludeTurns = true;
+            sendThread();
+            return;
+          }
           if (rpcStage === 'thread' && !retriedStart && /no rollout found/i.test(why)) {
             // the thread is gone, so its sticky settings are gone with it:
             // the fresh start sends no override and owes no unstick

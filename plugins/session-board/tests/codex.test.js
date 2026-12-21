@@ -39,6 +39,10 @@ test('params: thread resume id, model and effort checked; images are localImage 
   assert.ok(!('threadId' in Codex.threadParams({ threadId: '--yolo' })), 'a thread id is never an option');
   assert.ok(!JSON.stringify(Codex.threadParams({ threadId: 'th 1; rm' })).includes('rm'), 'nor a second word');
   assert.strictEqual(Codex.threadParams({ threadId: 'th-1', model: 'gpt-x' }).model, 'gpt-x');
+  assert.strictEqual(Codex.threadParams({ threadId: 'th-1' }).excludeTurns, true,
+    'a resume does not hydrate the whole history back (2026-12-22 deprecation): the board reads no turns from it');
+  assert.ok(!('excludeTurns' in Codex.threadParams({ cwd: '/x' })), 'thread/start has no turns to exclude');
+  assert.ok(!('excludeTurns' in Codex.threadParams({ threadId: '--yolo' })), 'no valid thread id, no resume fields at all');
   assert.ok(!('model' in Codex.threadParams({ model: 'gpt x; rm' })), 'a model name with other characters is not sent');
   const t = Codex.turnParams({ threadId: 'th-1', text: '看圖', effort: 'high', images: ['/tmp/a.png', '/tmp/b,c.png'] });
   assert.deepStrictEqual(t.input, [{ type: 'text', text: '看圖' }, { type: 'localImage', path: '/tmp/a.png' }, { type: 'localImage', path: '/tmp/b,c.png' }],
@@ -78,6 +82,14 @@ test('normalize: Codex warnings are notices, not errors (2026-12-18 real run)', 
   assert.strictEqual(real[0].type, 'error', 'a real failure stays an error');
   const qw = Codex.normalize('error', { error: { message: 'Warning: usage limit reached' } }, new Map());
   assert.deepStrictEqual([qw[0].type, qw[0].quotaExhausted], ['error', true], 'quota wording wins over warning shape, relay still fires');
+  // Protocol deprecation is addressed to the client (the board), not the
+  // user (2026-12-22, shown verbatim in a conversation): never a card.
+  const hydration = 'Full-history hydration is deprecated for paginated threads; use `excludeTurns: true`, then page with `thread/turns/list` and `thread/items/list`.';
+  assert.deepStrictEqual(Codex.normalize('deprecationNotice', { summary: hydration }, new Map()), [], 'hydration deprecation not shown');
+  assert.deepStrictEqual(Codex.normalize('warning', { message: hydration }, new Map()), [], 'however it arrives');
+  assert.deepStrictEqual(Codex.normalize('error', { error: { message: hydration } }, new Map()), [], 'even as an error item');
+  const cfgDep = Codex.normalize('deprecationNotice', { summary: 'config key `sandbox` is deprecated, use `sandbox_mode`' }, new Map());
+  assert.strictEqual(cfgDep[0].type, 'notice', 'a deprecation the user can act on still shows');
 });
 
 test('approval card and decision: scopes are Codex\'s own, never widened (2026-12-21)', () => {
@@ -637,6 +649,31 @@ test('a thread id is saved only once the turn really starts; no-rollout unbricks
   await ticks(12);
   assert.strictEqual(c.threadId, 'th-new', 'bricked id forgotten, fresh thread saved after turn/start');
   assert.ok(c.log.some((x) => x.role === 'user' && x.text === '還在嗎'));
+  ch.shutdown();
+});
+
+test('an older CLI rejecting excludeTurns gets one resend without it (2026-12-22)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodexRpc((p, msg) => {
+    if (msg.method === 'initialize') { lines(p, [{ id: msg.id, result: {} }]); return; }
+    if (msg.method === 'initialized') return;
+    if (msg.method === 'thread/resume') {
+      if (msg.params.excludeTurns) { lines(p, [{ id: msg.id, error: { code: -32602, message: 'unknown field `excludeTurns`' } }]); return; }
+      lines(p, [{ id: msg.id, result: { thread: { id: 'th-1' }, sandbox: { type: 'readOnly' }, approvalPolicy: 'on-request' } }]);
+      return;
+    }
+    if (msg.method === 'turn/start') { lines(p, [{ id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress' } } }]); turnDone(p, {}); }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  c.threadId = 'th-1'; c.codexAppServer = true;
+  ch.send(c.sessionId, '繼續');
+  await ticks(12);
+  const resumes = fake.calls[0].sent.filter((m) => m.method === 'thread/resume');
+  assert.strictEqual(resumes.length, 2, 'rejected once, resent once');
+  assert.strictEqual(resumes[0].params.excludeTurns, true);
+  assert.ok(!('excludeTurns' in resumes[1].params), 'the resend drops only the field the old CLI rejected');
+  assert.ok(!c.log.some((x) => x.role === 'error'), 'the turn ran; the rejection is not shown as a failure');
   ch.shutdown();
 });
 
