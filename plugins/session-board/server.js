@@ -645,6 +645,12 @@ function createServer(token, port, deps = {}) {
     relayNoticeCheck();
     fresh();
   };
+  // A recovered snooze episode ends here, on a housekeeping tick, and when
+  // figures are gathered (quota refresh, a Codex turn ending) - never on a
+  // read: the 3-second /api/sessions poll used to rewrite accounts.json
+  // clearing it (2026-12-21 review). A minute is soon enough: the next
+  // used-up episode is asked about by the poll after this tick.
+  if (!deps.noTimers) { const t = setInterval(() => { try { accounts.clearRecoveredSnoozes(); } catch (e) {} }, 60000); if (t.unref) t.unref(); }
   // A board Codex turn ended: its reply just wrote a fresh rate_limits
   // snapshot into Codex's log, so cc-statusline is asked to gather it now
   // (the data-boundary entry, docs/data-boundary.md) -- otherwise the figures
@@ -674,7 +680,7 @@ function createServer(token, port, deps = {}) {
     Promise.resolve().then(() => kickProviderQuota('codex'))
       .then((r) => {
         quotaKickInFlight = false;
-        try { relayNoticeCheck(); fresh(); } catch (e) {}
+        try { accounts.clearRecoveredSnoozes(); relayNoticeCheck(); fresh(); } catch (e) {}   // figures just gathered: the write path that ends a recovered snooze episode
         if (r && r.ok === false && retries > 0) scheduleQuotaKick(quotaRetryMs, retries - 1);
       })
       .catch(() => { quotaKickInFlight = false; if (retries > 0) scheduleQuotaKick(quotaRetryMs, retries - 1); });
@@ -2134,7 +2140,7 @@ function createServer(token, port, deps = {}) {
         // (which is how "the links still are not clickable" happened, 2026-11-13).
         // features.<provider>.installHint: the one install wording (lib/codex.js, lib/copilot.js, lib/gemini.js),
         // sent to the page so it never hand-writes the npm commands again (2026-12-11)
-        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, defaultProvider: accounts.defaultProvider() }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
+        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, defaultProvider: accounts.defaultProvider(), queue: accounts.queueView().map((i) => ({ provider: i.provider, display: i.display, enabled: i.enabled, current: i.current, runs: !!i.runs, usable: i.usable, status: i.status, installed: i.installed, signedIn: i.signedIn, usedUp: i.usedUp })), claudeDisplay: 'Claude · ' + accounts.current().name, claudeSignedIn: accounts.signedIn(accounts.state.current) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -2534,6 +2540,7 @@ function createServer(token, port, deps = {}) {
         const r = cur && cur.provider !== 'claude'
           ? await (deps.refreshProviderQuota || refreshProviderQuota)(cur.provider)
           : await (deps.refreshQuota || refreshQuota)({ configDir: accounts.envFor().configDir });
+        accounts.clearRecoveredSnoozes();   // figures just gathered: a recovered episode ends on this write path, not on a GET
         return send(res, 200, Object.assign({}, r, { quota: Object.assign(quota(), { wait: waitFor(quotaFileFor(accounts.envFor().configDir)) }, accountsView()) }));
       }
       // A board conversation asleep, woken because a message is coming to it by its name (scripts/peer-wake-hook.js; asked

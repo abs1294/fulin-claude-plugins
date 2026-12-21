@@ -562,7 +562,7 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.ok(lab.title.length + lab.msg.length < 90, 'the ask is short: ' + lab.title + lab.msg);
   assert.ok(cross.title.length + cross.msg.length < 110, 'the cross ask is short: ' + cross.title + cross.msg);
   for (const needle of ['接力佇列', '加入哪一種帳號？', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
-    "row('copilot', 'Copilot'", "row('gemini', 'Gemini'", 'installHint', "['Copilot', 'prov copilot']", "['Gemini', 'term']", 'Copilot 授權照它自己的設定', 'Gemini 授權照它自己的設定', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
+    'features.queue', '佇列裡沒有啟用的項目，先用 Claude', 'installHint', "['Copilot', 'prov copilot']", "['Gemini', 'term']", 'Copilot 授權照它自己的設定', 'Gemini 授權照它自己的設定', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
   }
 });
@@ -608,7 +608,7 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.ok(page.includes("'已停用' : '', w || item.status"), 'a disabled, uninstalled item says both reasons (the email takes the status\'s place only when signed in there, 2026-12-14)');
   // provider rows: state dots, one shape of words, the install hint wraps whole
   assert.ok(!page.includes("where('claude', '手選')"), 'Claude\'s row no longer says 手選');
-  assert.ok(page.includes("kind: here ? 'run' : 'idle'"), 'provider rows carry a state dot, not a folder');
+  assert.ok(page.includes("return { kind: cannot || state ? 'idle' : 'run', title, where,"), 'provider rows carry a state dot, not a folder');
   assert.match(page, /\.home-pick \.lrow \.tx small \{ white-space: normal/, 'the install hint wraps, not cut with …');
   assert.ok(page.includes("'要交給誰：用 ' + provWord(homeProv())"), 'the 要交給誰 name follows the provider');
   assert.ok(page.includes("aria: '用 ' + title + ' 開新對話：' + where"), 'each provider row is named whole');
@@ -885,6 +885,211 @@ test('asset ledger survives the accounts redraw (2026-12-21: clicking the ledger
   assert.match(page, /Math\.abs\(offOf\(\) - landed\) > 4\) \{ h\.scrollIntoView\(\{ block: 'start' \}\);/, 'the link re-lands after a late fill pushes the heading away');
   assert.match(page, /for \(const t of \['pointerdown', 'wheel', 'touchstart', 'keydown'\]\) document\.addEventListener\(t, stop, true\)/, 'any touch of the page stops the re-landing');
   assert.match(page, /\.set-scroll #setAssets \{ scroll-margin-top/, 'the heading lands below the sticky jump bar, not under it');
+});
+
+test('phone composers grow with the words (2026-12-21: home box two lines tall, text cut off, keyboard half the screen)', () => {
+  // the home box: fitted to its words on input and when drawn, capped by a share
+  // of the visible height (--app-h is the part above the keyboard), scrolling
+  // inside only past the cap -- never a fixed two-line box the words hide in
+  assert.match(page, /\.home-ask textarea \{[^}]*max-height: 320px; max-height: min\(320px, calc\(var\(--app-h, calc\(100dvh \/ var\(--zv, var\(--z, 1\)\)\)\) \* 0\.45\)\)/, 'home box cap is a share of the visible height, not two lines (the no---app-h fallback divided by the text size, as .app is, and a plain 320px under it for an engine without dvh)');
+  const home = page.slice(page.indexOf("ta.id = 'homeAsk'"), page.indexOf("const chip = el('div', 'home-folder')"));
+  assert.match(home, /const fitHome = \(\) => \{ if \(!ta\.isConnected\) return; ta\.style\.height = 'auto'; ta\.style\.height = ta\.scrollHeight \+ 'px'; ta\.style\.overflowY = 'auto';/, 'home box fitted to its words; overflow auto, never hidden - the keyboard shrinking the cap must not clip them unscrollably');
+  assert.match(page, /const over = go\.getBoundingClientRect\(\)\.bottom - sc\.getBoundingClientRect\(\)\.bottom; if \(over > 0\) sc\.scrollTop \+= over \/ \(VP\.rectPerCss \|\| 1\) \+ 8;/, 'grown past the visible part: the page scrolls so send stays in sight above the keyboard (rect px into CSS px, or a zoomed page overshoots)');
+  assert.match(home, /homeFitListen\(fitHome\);/, 'keyboard up or down, turned sideways: fitted again, not only on the next keystroke (the once-only listener itself is behaviour-tested below)');
+  assert.match(page, /ta\.addEventListener\('input', \(\) => \{ fitHome\(\); homeDraft = ta\.value;/, 'grows as you type or paste');
+  assert.match(page, /homeSync\(\); fitHome\(\);/, 'and when drawn with a draft already in it');
+  assert.match(page, /\.pane\.home-pane\.home-new::before, :root\[data-skin\] \.scroll > \.pane\.home-pane\.home-new::after \{ content: ""; flex: 1 1 auto; min-height: 0; \}/, 'centred by spacers: the last child is display:none when setup is complete, so its auto margin never centred anything (review 2026-12-21); spacers shrink so grown content scrolls');
+  assert.doesNotMatch(page, /\.home-new > :last-child \{ margin-bottom: auto/, 'no auto margin on the possibly-hidden last child');
+  assert.doesNotMatch(page, /\.pane\.home-pane\.home-new \{[^}]*justify-content: center/, 'not justify-content centring, whose overflow cannot be scrolled to');
+  // the conversation box: same cap, no 200px ceiling that leaves a phone box
+  // short while the keyboard takes half the screen
+  assert.match(page, /\.composer textarea \{[^}]*max-height: 320px; max-height: min\(320px, calc\(var\(--app-h, calc\(100dvh \/ var\(--zv, var\(--z, 1\)\)\)\) \* 0\.45\)\)/, 'conversation box cap likewise');
+  assert.doesNotMatch(page, /Math\.min\(200, ta\.scrollHeight\)/, 'no 200px ceiling left in the fit or the voice fill');
+  assert.match(page, /const fit = \(\) => \{ if \(!ta\.value\) \{ ta\.style\.height = ''; ta\.style\.overflowY = ''; return; \} ta\.style\.height = 'auto'; ta\.style\.height = ta\.scrollHeight \+ 'px'; ta\.style\.overflowY = 'auto'; \};/, 'conversation box fitted, overflow auto as the home box');
+});
+
+test('用誰開新對話 lists only the relay queue (2026-12-21: not everything installed on the machine)', () => {
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  assert.match(server, /queue: accounts\.queueView\(\)\.map\(\(i\) => \(\{ provider: i\.provider, display: i\.display, enabled: i\.enabled, current: i\.current, runs: !!i\.runs, usable: i\.usable, status: i\.status, installed: i\.installed, signedIn: i\.signedIn, usedUp: i\.usedUp \}\)\), claudeDisplay:/, 'the page is told the queue members, whether each can run, and which Claude account runs');
+  assert.match(page, /const homeQueue = \(\) => Array\.isArray\(features\.queue\) \? features\.queue\.filter\(\(i\) => i\.enabled !== false\) : null;/, 'rows come from the queue, enabled members only; no queue sent is unknown, not empty');
+  assert.match(page, /lgroup\(homeProvRows\(done\)\)/, 'the menu rows are homeProvRows, behaviour-tested below');
+  assert.doesNotMatch(page, /features\.(codex|copilot|gemini) && features\.\1\.installed/, 'installed-on-the-machine no longer decides the list');
+  assert.ok((page.match(/homeProvFix\(\);/g) || []).length >= 3, 'stale-pick reset run in the menu rows, when the page is drawn, and before sending');
+});
+
+test('用誰開新對話 rows behave: Claude account named is the one that runs, fallback kept, stale pick said (review 2026-12-21)', () => {
+  const a = page.indexOf('let homeDraft'), b = page.indexOf('// Who runs the conversation on screen', a);
+  assert.ok(a > 0 && b > a, 'home provider state and rows are there');
+  const said = [];
+  const g = { features: {}, say: (m) => said.push(m) };
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + ';this.homeProvRows = homeProvRows; this.homeProvFix = homeProvFix; this.homeProv = homeProv; this.setHome = (p, fb) => { homeProvider = p; homeClaudeFallback = !!fb; }; this.getHome = () => homeProvider;', g);
+  const item = (provider, display, extra) => Object.assign({ provider, display, enabled: true, usable: true, status: '已安裝', installed: true, signedIn: true }, extra || {});
+  // queue sits on Copilot; Claude B is first in the queue but A is the Claude
+  // account a Claude conversation actually runs under (runs) - the row names A
+  g.features = { defaultProvider: 'copilot', queue: [
+    item('copilot', 'Copilot · Free', { current: true }),
+    item('claude', 'Claude · B帳號'),
+    item('claude', 'Claude · A帳號', { runs: true }),
+  ] };
+  let rows = g.homeProvRows(() => {});
+  assert.deepStrictEqual(Array.from(rows, (r) => r.title), ['Copilot · Free', 'Claude · A帳號'], 'Claude row names the account that will run, not the first in the queue');
+  assert.match(rows[1].where, /會用這個帳號/, 'and says that account is the one used');
+  // the other direction: A first, B runs
+  g.features.queue = [item('copilot', 'Copilot · Free', { current: true }), item('claude', 'Claude · A帳號'), item('claude', 'Claude · B帳號', { runs: true })];
+  rows = g.homeProvRows(() => {});
+  assert.strictEqual(rows[1].title, 'Claude · B帳號', 'either order, the running account is named');
+  // running Claude account not in the queue at all: named from the board, said plainly
+  g.features = { defaultProvider: 'copilot', claudeDisplay: 'Claude · 預設帳號', queue: [item('copilot', 'Copilot · Free', { current: true }), item('claude', 'Claude · B帳號')] };
+  rows = g.homeProvRows(() => {});
+  assert.strictEqual(rows[1].title, 'Claude · 預設帳號', 'the account that runs is named even when it is not a queue member');
+  assert.match(rows[1].where, /不在佇列/, 'and that is said, not hidden');
+  // running account unsigned: the row is dead even though another Claude account is fine
+  g.features = { defaultProvider: 'copilot', queue: [item('copilot', 'Copilot · Free', { current: true }),
+    item('claude', 'Claude · B帳號'), item('claude', 'Claude · A帳號', { runs: true, usable: false, signedIn: false, status: '未登入' })] };
+  rows = g.homeProvRows(() => {});
+  assert.strictEqual(rows[1].kind, 'idle', 'unsigned running account does not wear the running dot');
+  g.setHome(null); rows[1].go();
+  assert.strictEqual(g.getHome(), null, 'pressing it does not pick a Claude that cannot run');
+  assert.match(said.pop(), /還沒登入/, 'it says how to fix it');
+  // displayed account not in the queue, signed in, while the Claude account
+  // that IS in the queue is unsigned: judged by the displayed one, so the
+  // row can be picked and does not wear the other account's 未登入
+  g.features = { defaultProvider: 'copilot', claudeDisplay: 'Claude · 預設帳號', claudeSignedIn: true, queue: [item('copilot', 'Copilot · Free', { current: true }),
+    item('claude', 'Claude · B帳號', { usable: false, signedIn: false, status: '未登入' })] };
+  g.setHome(null); rows = g.homeProvRows(() => {});
+  assert.strictEqual(rows[1].title, 'Claude · 預設帳號');
+  assert.strictEqual(rows[1].kind, 'run', 'the other account being unsigned does not grey out the displayed one');
+  assert.doesNotMatch(rows[1].where, /未登入/, 'nor is its status said in the displayed account\'s place: ' + rows[1].where);
+  rows[1].go();
+  assert.strictEqual(g.getHome(), '', 'pressing it picks Claude, the displayed account runs');
+  // the reverse: displayed account unsigned, queue Claude fine - still dead
+  g.features = { defaultProvider: 'copilot', claudeDisplay: 'Claude · 預設帳號', claudeSignedIn: false, queue: [item('copilot', 'Copilot · Free', { current: true }),
+    item('claude', 'Claude · B帳號')] };
+  g.setHome(null); rows = g.homeProvRows(() => {});
+  assert.strictEqual(rows[1].kind, 'idle', 'unsigned displayed account does not wear the running dot');
+  assert.match(rows[1].where, /未登入/, 'and that is said on the row: ' + rows[1].where);
+  rows[1].go();
+  assert.strictEqual(g.getHome(), null, 'pressing it does not pick a Claude that cannot run');
+  assert.match(said.pop(), /還沒登入/, 'it says how to fix it');
+  // provider-not-installed fallback: page said 已改選 Claude, so Claude stands
+  // even though Claude is not in the queue - the next press opens Claude
+  g.features = { defaultProvider: 'copilot', queue: [item('copilot', 'Copilot · Free', { current: true }), item('gemini', 'Gemini · API key', { installed: false, usable: false, status: '未安裝' })] };
+  g.setHome('', true); g.homeProvFix();
+  assert.strictEqual(g.homeProv(), '', 'fallback Claude is kept, not silently back to Copilot');
+  // a hand pick removed in another tab: cleared, and said out loud once
+  g.setHome('gemini'); g.features.queue = [item('copilot', 'Copilot · Free', { current: true })];
+  g.homeProvFix(); g.homeProvFix();
+  assert.strictEqual(g.getHome(), null, 'stale hand pick falls back to the queue position');
+  assert.strictEqual(said.filter((m) => /不在接力佇列/.test(m)).length, 1, 'said once, not silently, not repeatedly: ' + said.join(' | '));
+  // old board: no queue sent, sitting on Copilot - Claude is still offered
+  g.features = { defaultProvider: 'copilot' }; g.setHome(null);
+  rows = g.homeProvRows(() => {});
+  assert.deepStrictEqual(Array.from(rows, (r) => r.title), ['Claude', 'Copilot'], 'old board menu still has Claude beside the current provider');
+  assert.strictEqual(rows[1].on, true, 'current provider checked');
+  // no enabled member: the empty-queue guidance actually appears
+  g.features = { defaultProvider: 'claude', queue: [item('copilot', 'Copilot · Free', { enabled: false })] };
+  rows = g.homeProvRows(() => {});
+  assert.strictEqual(rows.length, 1);
+  assert.match(rows[0].where, /佇列.*沒有啟用|佇列是空的/, 'empty guidance shown: ' + rows[0].where);
+  assert.match(rows[0].where, /設定/, 'and where to add one');
+  // only Claude in the queue: how to add another provider is said on the row
+  g.features = { defaultProvider: 'claude', queue: [item('claude', 'Claude · 預設帳號', { current: true, runs: true })] };
+  rows = g.homeProvRows(() => {});
+  assert.match(rows[0].where, /要換一家.*設定/, 'single-provider guidance shown: ' + rows[0].where);
+  // the poll redraws the home page when who it opens with changes: the
+  // shape carries homeProv(), so the queue moving in another tab (or a
+  // stale hand pick cleared by the poll's homeProvFix) is not left saying
+  // the old provider until the menu or the send
+  Object.assign(g, { hmShape: () => 'hm', officeCounts: () => ({}), homeChipKinds: () => ['wait'], homeMine: () => [], homeFolders: () => [1] });
+  const shapeLine = page.slice(page.indexOf('const homeShapeNow'), page.indexOf('\n', page.indexOf('const homeShapeNow')));
+  vm.runInContext(shapeLine.split('   //')[0] + ';this.homeShapeNow = homeShapeNow;', g);   // (the line's own trailing comment would comment the export out)
+  g.features = { defaultProvider: 'claude', queue: [item('claude', 'Claude · 預設帳號', { current: true, runs: true })] };
+  g.setHome(null); const shapeClaude = g.homeShapeNow();
+  g.features = { defaultProvider: 'copilot', queue: [item('copilot', 'Copilot · Free', { current: true })] };
+  assert.notStrictEqual(g.homeShapeNow(), shapeClaude, 'queue position moved in another tab: the shape changes, the page redraws');
+  // resize refit listeners are registered once, however often the home
+  // page is drawn, and a resize fits the box drawn last - behaviour, run
+  // in a vm with counting listeners, not a string match on the source
+  const fa = page.indexOf('let homeFitNow'), fb = page.indexOf('function drawHomeDaily', fa);
+  assert.ok(fa > 0 && fb > fa, 'home fit listener is there');
+  const winL = [], vvL = []; let box = { isConnected: true };
+  const fg = { addEventListener: (t, fn) => winL.push([t, fn]), visualViewport: { addEventListener: (t, fn) => vvL.push([t, fn]) },
+    document: { getElementById: () => box } };
+  fg.window = fg;
+  vm.createContext(fg);
+  vm.runInContext(page.slice(fa, fb) + ';this.homeFitListen = homeFitListen;', fg);
+  const fitted = [];
+  for (let i = 0; i < 5; i++) fg.homeFitListen(() => fitted.push(i));   // five draws
+  assert.deepStrictEqual(winL.map((x) => x[0]), ['resize'], 'one window resize listener after five draws, not five');
+  assert.deepStrictEqual(vvL.map((x) => x[0]), ['resize'], 'one visualViewport resize listener likewise');
+  winL[0][1](); vvL[0][1]();
+  assert.deepStrictEqual(fitted, [4, 4], 'a resize fits the box drawn last, never a drawn-over one');
+  box = null; winL[0][1]();
+  assert.deepStrictEqual(fitted, [4, 4], 'no home box on the page: a resize does nothing');
+});
+
+
+test('已改選 Claude notice survives the poll redraw, queue stand-ins keep the board shape (review 2026-12-21)', () => {
+  const a = page.indexOf('let homeDraft'), b = page.indexOf('// Who runs the conversation on screen', a);
+  const said = [];
+  const g = { features: {}, say: (m) => said.push(m) };
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + ';this.homeProvRows = homeProvRows; this.homeProvFix = homeProvFix; this.homeQueueShape = homeQueueShape; this.setHome = (p, fb) => { homeProvider = p; homeClaudeFallback = !!fb; }; this.setBad = (t) => { homeBad = t; }; this.getBad = () => homeBad;', g);
+  // the stand-in shape is the board's shape: every field server.js cuts a queueView row to, no more
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const sent = server.match(/queue: accounts\.queueView\(\)\.map\(\(i\) => \(\{([^}]*)\}\)\)/);
+  assert.ok(sent, 'server sends the queue rows');
+  const sentKeys = [...sent[1].matchAll(/(\w+):/g)].map((m) => m[1]).sort();
+  assert.deepStrictEqual(Object.keys(g.homeQueueShape({})).sort(), sentKeys, 'homeQueueShape fields match the queueView rows the board sends - a field added there fails here until the stand-ins carry it');
+  assert.deepStrictEqual(Object.keys(g.homeQueueShape({ oldBoard: true })).sort(), [...sentKeys, 'oldBoard'].sort(), 'oldBoard is the one page-only mark');
+  // the notice is page state, put back on the redrawn line: a mouse press on send
+  // changed the pick codex -> Claude, the shape changed with it, and the poll's
+  // redraw washed the explanation away ~0.3s later (Enter held the redraw off)
+  assert.match(page, /const bad = el\('div', 'bad'\); bad\.textContent = homeBad;/, 'the redrawn line starts with the notice still on it');
+  assert.match(page, /sayBad\(String\(r\.data\.installHint/, 'provider-not-installed writes the notice through sayBad, into page state');
+  assert.doesNotMatch(page.slice(page.indexOf('const start = async'), page.indexOf('go.addEventListener', page.indexOf('const start = async'))), /bad\.textContent =/, 'no home-send notice written only to the element a redraw replaces');
+  // a fresh pick, or a stale pick cleared, takes the old notice with it
+  const item = (provider, display, extra) => Object.assign({ provider, display, enabled: true, usable: true, status: '已安裝', installed: true, signedIn: true }, extra || {});
+  g.features = { defaultProvider: 'claude', queue: [item('claude', 'Claude · 預設帳號', { current: true, runs: true }), item('codex', 'Codex · Plus')] };
+  g.setHome('', true); g.setBad('已經先幫你改選 Claude');
+  g.homeProvRows(() => {}).find((r) => r.title.startsWith('Codex')).go();
+  assert.strictEqual(g.getBad(), '', 'picking Codex again: the 改選 Claude notice goes');
+  g.setHome('gemini'); g.setBad('舊的說明'); g.homeProvFix();
+  assert.strictEqual(g.getBad(), '', 'a stale pick cleared by homeProvFix takes its notice too');
+});
+
+test('folded lines and page-wide element references are released when their element leaves (review 2026-12-21)', () => {
+  // foldLive/foldSweep: a redrawn page's folded lines are swept, their observers off
+  const fa = page.indexOf('const foldLive'), fb = page.indexOf('function foldOne', fa);
+  assert.ok(fa > 0 && fb > fa, 'fold sweep is there');
+  let watchCb = null, watchOff = false;
+  const fg = { document: { documentElement: {} },
+    MutationObserver: class { constructor(cb) { watchCb = cb; } observe() {} disconnect() { watchOff = true; } } };
+  vm.createContext(fg);
+  vm.runInContext(page.slice(fa, fb) + ';this.foldKeep = foldKeep; this.foldLive = foldLive;', fg);
+  const gone = { isConnected: false }, here = { isConnected: true }; const offs = [];
+  fg.foldKeep(gone, () => offs.push('gone')); fg.foldKeep(here, () => offs.push('here'));
+  watchCb([{ removedNodes: [1] }]);
+  assert.deepStrictEqual(offs, ['gone'], 'the line that left the page is released, the one still on it is not');
+  assert.strictEqual(fg.foldLive.size, 1);
+  here.isConnected = false; watchCb([{ removedNodes: [1] }]);
+  assert.deepStrictEqual(offs, ['gone', 'here'], 'leaving later releases it then');
+  assert.strictEqual(watchOff, true, 'nothing folded: the shared watcher itself goes');
+  // pageRefsSweep: pressed / mic / tooltip / home-fit references to a drawn-over element
+  const pa = page.indexOf('function pageRefsSweep()'), pb = page.indexOf("document.addEventListener('focusin'", pa);
+  assert.ok(pa > 0 && pb > pa, 'pageRefsSweep is there');
+  const elx = (on) => ({ isConnected: on });
+  const pg = { pressed: { el: elx(false), timer: 0 }, fmic: { at: elx(false) }, voice: { state: '', target: null },
+    tipFor: elx(false), tipBox: null, tipHeld: [Object.assign(elx(false), { dataset: {}, hasAttribute: () => false, setAttribute() {} }), elx(true)], homeFitNow: () => {}, document: { getElementById: () => null },
+    clearTimeout, fmicHide: () => { pg.fmic.at = null; }, tipHide: () => { pg.tipFor = null; } };
+  vm.createContext(pg);
+  vm.runInContext(page.slice(pa, pb) + ';this.pageRefsSweep = pageRefsSweep; this.get = () => ({ pressed, tipFor, tipHeld, homeFitNow });', pg);
+  pg.pageRefsSweep();
+  const got = pg.get();
+  assert.deepStrictEqual([got.pressed, pg.fmic.at, got.tipFor, got.tipHeld.length, got.homeFitNow], [null, null, null, 1, null],
+    'every reference to a gone element is dropped (the still-connected held title stays), so its tree is not kept alive');
+  assert.match(page, /async function poll\(\) \{\n  if \(!TOKEN\) return;[^\n]*\n  pageRefsSweep\(\);/, 'swept on the poll, not only when somebody remembers');
 });
 
 test('ledger landing: a programmatic scroll away is not pulled back (review 2026-12-21)', () => {

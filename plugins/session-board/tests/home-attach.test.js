@@ -156,6 +156,33 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true }, { w: 320, touch: true 
     const chat = await p.evaluate((sid) => { const t = document.querySelector('#foot .composer textarea'); t.value = '前後'; t.dispatchEvent(new Event('input')); t.focus(); t.setSelectionRange(1, 1); Object.assign(voice, { sid, state: 'listening', target: null }, voiceAt(t)); voicePut(voiceJoin(voice.base, '說'), false); const put = voiceMark(t, '［檔7］') && voiceMark(t, '［檔8］'); voicePut(voiceJoin(voice.base, '說完'), true); Object.assign(voice, { state: '', sid: '', base: '', heard: '', tail: '' }); return [put, t.value]; }, SID);
     assert.deepStrictEqual(chat, [true, '前說完［檔7］［檔8］後']);
     await p.evaluate(() => syncHeld()); await p.waitForTimeout(200); assert.ok(!held.includes('@home'), 'the board is not told of the first page as if it were a conversation');
+    // 已改選 Claude, said after a mouse press on send, survives the poll's redraw
+    // (review 2026-12-21: the pick changing codex -> Claude changed the home
+    // shape, the poll redrew ~0.3s later and washed the explanation away;
+    // Enter kept it only because the caret held the redraw off)
+    await home();
+    await p.route('**/api/new', async (r) => { await r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ ok: false, code: 'provider-not-installed', provider: 'codex', fallback: 'claude', installHint: '這台電腦還沒裝 Codex', error: '這台電腦還沒裝 Codex' }) }); });
+    await p.evaluate((d) => { features.queue = [{ provider: 'claude', display: 'Claude · 預設帳號', enabled: true, current: false, runs: true, usable: true, status: '已登入', installed: true, signedIn: true, usedUp: false }, { provider: 'codex', display: 'Codex · Plus', enabled: true, current: true, runs: false, usable: false, status: '未安裝', installed: false, signedIn: false, usedUp: false }]; features.defaultProvider = 'codex'; homeProvider = 'codex'; homeCwd = d; homeDraft = ''; drawHome(); }, SB);
+    await p.fill('#homeAsk', '做一件事');
+    await p.click('.home-start');   // the mouse: focus leaves the box, nothing holds the redraw off
+    await p.waitForFunction(() => document.querySelector('.home-pane .bad').textContent.includes('改選 Claude'), null, { timeout: 8000 });
+    await p.evaluate(async () => { if (document.activeElement) document.activeElement.blur(); await poll(); });   // the poll that used to wash it away
+    assert.match(await p.evaluate(() => document.querySelector('.home-pane .bad').textContent), /改選 Claude/, 'the explanation is still there after the redraw');
+    await p.unroute('**/api/new');
+    await p.evaluate(() => { homeProvider = null; homeClaudeFallback = false; homeBad = ''; homeDraft = ''; drawHome(); });
+    // coming back to the first page does not pile up its old boxes (review
+    // 2026-12-21: a detached #homeAsk kept per round): 15 rounds away and
+    // back, then gone for good - at most the one still referenced, never 15
+    await p.evaluate(() => { window.__homeRefs = []; });
+    for (let i = 0; i < 15; i++) {
+      await p.evaluate(() => { window.__homeRefs.push(new WeakRef(document.getElementById('homeAsk'))); drawOffice(); });
+      await p.evaluate(() => drawHome()); await p.waitForSelector('#homeAsk');
+    }
+    await p.evaluate(async () => { drawOffice(); await poll(); });
+    let gcDone = false;
+    try { const cdp = await ctx.newCDPSession(p); await cdp.send('HeapProfiler.enable'); await cdp.send('HeapProfiler.collectGarbage'); await p.waitForTimeout(150); await cdp.send('HeapProfiler.collectGarbage'); gcDone = true; } catch (e) {}
+    if (gcDone) assert.ok(await p.evaluate(() => window.__homeRefs.filter((r) => r.deref()).length) <= 1, 'old home boxes are let go, not kept a round at a time');
+    await home();
     assert.deepStrictEqual(errs, [], 'no page errors');
     await p.evaluate((sid) => { for (const k of [sid, '@home']) { pendingImgs.delete(k); pendingFiles.delete(k); } }, SID);
     await p.evaluate((sid) => { openChat(sid); const t = document.querySelector('#foot .composer textarea'); t.value = ''; t.dispatchEvent(new Event('input')); clearTimeout(draftTimers.get(sid)); return saveDraft(sid, ''); }, SID);   // (no draft left for the next width)
