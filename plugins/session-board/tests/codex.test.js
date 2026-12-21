@@ -388,6 +388,15 @@ test('own authorization in a turn: Claude defaultMode does not gate Codex; board
   assert.strictEqual(threadParamsOf().sandbox, 'danger-full-access', 'smoke verification can actually run tools/hooks');
   assert.ok(fake.calls[fake.calls.length - 1].args.includes('--dangerously-bypass-hook-trust'),
     'verify process bypasses hook trust for the untrusted seeds; ordinary turns above did not');
+  // ...but that scope never carries a message of the user's: the verify
+  // conversation is listed while it runs, and typing into it is refused
+  // rather than run full-access with hook trust bypassed (red-blue 2026-12-22)
+  const callsBefore = fake.calls.length;
+  const refused = ch.send(verify.sessionId, '我自己打的', undefined, '', undefined, { yours: true });
+  assert.strictEqual(refused.ok, false, 'a user message into the verify conversation is refused');
+  assert.match(refused.error, /不能在這裡送訊息/);
+  await ticks(4);
+  assert.strictEqual(fake.calls.length, callsBefore, 'and nothing was spawned for it');
   const collab = ch.create(d, undefined, { provider: 'codex' }); collab.skipPermissions = true;
   ch.send(collab.sessionId, '合作'); await ticks(6);
   assert.strictEqual(threadParamsOf().sandbox, 'danger-full-access', 'an opted-in bypass stays full');

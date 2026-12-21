@@ -148,6 +148,23 @@ test('verify: a failing check is recorded as fail, cleanup still happens', async
   assert.match(A.failWhy(A.VERIFY_CHECKS.find((c) => c.id === 'agent'), 'agent not found'), /找不到這個 agent/);
 });
 
+test('verify leftovers in an older seed wording are still taken away; the user\'s own file is not', () => {
+  const { home } = fixture();
+  A.seedVerify(home, '');   // ... and the board ended here, under an older wording
+  const dir = path.join(home, '.claude', 'session-board', 'portability');
+  const echo = path.join(dir, 'verify-mcp.js'), deny = path.join(dir, 'verify-deny.js');
+  fs.writeFileSync(echo, fs.readFileSync(echo, 'utf8').replace(',annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}', ''));
+  fs.writeFileSync(deny, fs.readFileSync(deny, 'utf8').replace('-BLOCKED-4D2', '-BLOCKED'));
+  const r = A.clearVerifyLeftovers(home);
+  assert.strictEqual(r.busy, false);
+  assert.ok(!fs.existsSync(echo), 'the pre-annotations echo seed is recognised and gone, not a permanent 已存在');
+  assert.ok(!fs.existsSync(deny), 'the old deny wording likewise');
+  // a file of the user's at a seed path is never a seed, whatever it says
+  fs.writeFileSync(echo, 'mine\n');
+  A.clearVerifyLeftovers(home);
+  assert.strictEqual(fs.readFileSync(echo, 'utf8'), 'mine\n');
+});
+
 test('verify seed MCP echo declares itself read-only (approval never refuses unannotated tools)', async () => {
   const { home } = fixture();
   const undo = A.seedVerify(home, '');

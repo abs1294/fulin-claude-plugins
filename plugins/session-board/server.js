@@ -3277,7 +3277,12 @@ function createServer(token, port, deps = {}) {
             promptHooks: pref('portabilityPromptHooks') !== false,
             modelMap: pref('modelMap') || {},
             ask: (prompt) => {
-              if (!temp) { temp = channels.create(cwd, undefined, { provider, title: '（看板）轉換驗證' }); temp.boardInternal = true; temp.verifyMode = true; }
+              // A fresh conversation per check (red-blue 2026-12-22): in one
+              // shared conversation each passed check teaches the token's
+              // pattern, and a later check could be "passed" by completing
+              // the pattern (TOKEN-INJECT) without its mechanism firing.
+              if (temp) { try { channels.remove(temp.sessionId); } catch (e) {} }
+              temp = channels.create(cwd, undefined, { provider, title: '（看板）轉換驗證' }); temp.boardInternal = true; temp.verifyMode = true;
               return channels.ask(temp.sessionId, prompt, { timeoutMs: 5 * 60000 });
             },
           });

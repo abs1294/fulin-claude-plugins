@@ -1176,6 +1176,12 @@ class Channels {
   send(sid, text, images, echo, pre, o = {}) {
     const c = this.map.get(sid);
     if (!c) return { ok: false, error: 'no such channel' };
+    // The board's own throwaway conversations (verify, integration) are
+    // listed while they run, but a message of the user's must never run in
+    // one: verify runs full-access with hook trust bypassed for its seeds
+    // (argsFor), and that scope is the board's automation only, never a
+    // turn the user typed (red-blue 2026-12-22). Board asks carry no yours.
+    if (c.boardInternal && o.yours) return { ok: false, error: '這是看板自己的驗證／整合對話，不能在這裡送訊息' };
     const said = String(text || '');   // what is shown: not the notes of commands run, put in front below
     if (pre) text = pre + said;
     c.fromHere = c.fromHereNext === true; c.fromHereNext = false;   // asked for at this computer: this message, not the one a schedule sends after it
