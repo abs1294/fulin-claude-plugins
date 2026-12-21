@@ -436,6 +436,7 @@ class Channels {
       // a restart tells them as unsent instead of losing them; the log gets them only when they run
       turnQueue: c.turnQueue && c.turnQueue.length ? c.turnQueue.slice(-20) : undefined,
       hookContext: c.hookContext && c.hookContext.length ? c.hookContext.slice(-10) : undefined,   // proxied-hook context waiting for the next prompt (lib/boardhooks.js)
+      ctxInfo: c.ctxInfo || undefined, compactCount: c.compactCount || undefined,   // context fill + compactions the provider reported (2026-12-22)
       copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined,   // a Copilot conversation's session to resume, and its usage (credits unknown unless reported)
       geminiSessionId: c.geminiSessionId || undefined, geminiUsage: c.geminiUsage || undefined,   // a Gemini conversation's session to resume, and its token usage as reported
       // a cross-provider handoff (lib/handoff.js, 2026-12-11): the original is marked handed off (and to
@@ -1747,7 +1748,17 @@ class Channels {
     const quota = (text) => { if (this.onQuotaExhausted) { try { this.onQuotaExhausted(c, text); } catch (e) {} } };
     const applyEvents = (evs) => {
       for (const ev of evs) {
+        if (ev.type === 'usage-update' || ev.type === 'compaction') {
+          // the info line's context gauge / compaction count (2026-12-22):
+          // recorded as reported, never estimated; not drawn as a message
+          if (ev.type === 'compaction') c.compactCount = (c.compactCount || 0) + 1;
+          else c.ctxInfo = { used: ev.used != null ? ev.used : (c.ctxInfo || {}).used ?? null,
+            size: ev.size != null ? ev.size : (c.ctxInfo || {}).size ?? null,
+            cost: ev.cost || (c.ctxInfo || {}).cost || undefined, at: Date.now() };
+          this._save(); continue;
+        }
         if (ev.type === 'usage-total') {
+          if (ev.ctx) { c.ctxInfo = { used: ev.ctx.used, size: ev.ctx.size, at: Date.now() }; this._save(); }
           // Codex thread total; attached to the result below. One that lands
           // after a successful result still counts (the next turn's total
           // would carry it, in the wrong month).
@@ -1761,7 +1772,7 @@ class Channels {
         if (ev.type === 'thread' || ev.type === 'session') { if (c[ad.idField] !== (ev.threadId || ev.sessionId)) { c[ad.idField] = ev.threadId || ev.sessionId; this._save(); } if (ev.model) c.modelSeen = ev.model; continue; }
         if (ev.type === 'usage') {   // Copilot per-call tokens, when reported: counted, never invented
           const u = c.copilotUsage = c.copilotUsage || ProviderUsage.emptyCopilot();   // the shape lives in lib/provider-usage.js (2026-12-12)
-          ProviderUsage.noteCopilotCall(u, ev); continue;   // cumulative and this month's share, one place (2026-12-11)
+          ProviderUsage.noteCopilotCall(u, ev); if (ev.model) c.modelSeen = ev.model; continue;   // cumulative and this month's share, one place (2026-12-11)
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
         else if (ev.type === 'tool') {
@@ -2267,7 +2278,7 @@ class Channels {
       if (msg.method === 'session/update') {
         if (rpcStage !== 'prompt') return;   // session/load replays history; not drawn again
         const evs = Gemini.normalizeAcp(msg.params, pending);
-        applyEvents(evs.filter((e) => e.type !== 'usage-update'));
+        applyEvents(evs);   // usage-update included: it is the context gauge's source (2026-12-22)
         return;
       }
       if (msg.method && msg.id !== undefined && msg.id !== null) {

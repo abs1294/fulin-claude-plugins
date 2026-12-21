@@ -2,6 +2,10 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.88.0] - 2026-12-22
+### Added
+- **Codex／Copilot／Gemini 對話也有標題下面那一列數字。** 以前只有 Claude 對話有 ID、花費、用量、模型、context、壓縮次數、訊息數，其他三家只有模型和用量。現在四家同一列：用量和模型是那一家自己回報的，context 是它回報的目前用量除以模型上限（Codex 看最後一次呼叫、Copilot 看它的 context 事件、Gemini 看 ACP 回報），壓縮次數 Codex／Copilot 數得到、Gemini 沒回報就明寫未知，花費只有 Gemini 回報金額、Copilot 回報點數時顯示，Codex 沒回報就明寫未知——看板不拿牌價估計，也不把 Claude 的數字掛到別家名下。
+
 ## [0.87.0] - 2026-12-21
 ### Added
 - **Copilot／Gemini 要核准時，授權卡出現在對話裡。** 以前這兩家照自己的設定跑，沒預先核准的動作直接被拒、沒有卡可按。現在 Copilot 走它 SDK 的雙向協定、Gemini 走 ACP，兩家要問的時候卡就跳在對話裡（本次授權／這次對話都允許／永久允許只在那一家有提供時出現，範圍寫在卡上），按了當場繼續，跟 Claude、Codex 一樣。授權還是各家自己的設定決定，看板不另外卡；你勾的全部不問照舊整台放行，看板自己的整合對話唯讀不跳卡。

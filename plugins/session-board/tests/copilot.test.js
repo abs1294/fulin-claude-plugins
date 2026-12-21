@@ -517,3 +517,11 @@ test('permission.requested becomes a card; once and deny return in-turn and idle
   assert.strictEqual(ch.status(deny.c), 'idle');
   ch.shutdown();
 });
+
+test('normalize: usage_info is the context gauge, compaction_complete counts (2026-12-22)', () => {
+  assert.deepStrictEqual(Copilot.normalize({ type: 'session.usage_info', data: { currentTokens: 50000, tokenLimit: 200000 } }),
+    [{ type: 'usage-update', used: 50000, size: 200000 }]);
+  assert.deepStrictEqual(Copilot.normalize({ type: 'session.usage_info', data: {} }), []);
+  assert.deepStrictEqual(Copilot.normalize({ type: 'session.compaction_complete', data: {} }), [{ type: 'compaction' }]);
+  assert.strictEqual(Copilot.normalize({ type: 'assistant.usage', data: { inputTokens: 10, outputTokens: 2, model: 'gpt-x' } })[0].model, 'gpt-x');
+});

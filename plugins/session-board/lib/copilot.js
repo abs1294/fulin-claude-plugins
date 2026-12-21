@@ -227,7 +227,13 @@ function normalize(e, pending = new Map()) {
       return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: was.args && typeof was.args === 'object' ? was.args : {}, toolFailed: failed, text: toolText(name, was.args), detail }];
     }
     case 'assistant.usage':   // per model call, when a CLI version lets it through (some filter it out)
-      return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0 }];
+      return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0, model: str(d.model, 60) || undefined }];
+    case 'session.usage_info': {   // context-window fill, live (Copilot SDK usage docs, 2026-12-22)
+      const used = num(d.currentTokens), size = num(d.tokenLimit);
+      return used !== null || size !== null ? [{ type: 'usage-update', used, size }] : [];
+    }
+    case 'session.compaction_complete':
+      return [{ type: 'compaction' }];
     case 'session.warning':
     case 'warning': {
       // a warning event is a notice, not a failure (2026-12-19, as Codex's):

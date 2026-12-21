@@ -15580,31 +15580,6 @@ async function loadStats(sid) {
   // (a mouse: its wheel moves the line sideways when there is more of it)
   chips.addEventListener('wheel', (e) => { const max = chips.scrollWidth - chips.clientWidth; if (max < 2 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * chips.clientWidth : e.deltaY; const to = Math.max(0, Math.min(max, chips.scrollLeft + dy)); if (Math.abs(to - chips.scrollLeft) < 1) return; e.preventDefault(); chips.scrollLeft = to; }, { passive: false });   // (folded on a phone: what does not fit slides into view under a finger)
   const chip = (label, value, title, k) => { const s = el('span'); s.append(label + ' ', el('b', '', value)); if (title) s.title = title; if (k) s.dataset.k = k; chips.append(s); };
-  // a Codex conversation: its usage is the board's own count from turn.completed (cc-statusline counts Claude only)
-  { const s1 = sessions.find((x) => x.sessionId === sid);
-    if (s1 && s1.provider === 'codex') {
-      chip('Codex', s1.model || '預設模型', '這個對話由 Codex CLI 執行，模型是 Codex 的預設（看板還不能在這裡換）', 'model');
-      const u = s1.codexUsage;
-      if (u && u.turns) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Codex 回報的數字，不進戰情室的 Claude 帳', 'tok');
-      return;
-    }
-    if (s1 && s1.provider === 'copilot') {
-      // Copilot picks its own model (the free plan only auto-selects) and reports no quota the
-      // board can show: usage is unknown unless a run reported credits (2026-12-11)
-      chip('Copilot', s1.modelSeen || '自動選模型', '這個對話由 Copilot CLI 執行，模型由 Copilot 自己選（免費版只能自動選，看板不指定）', 'model');
-      const u = s1.copilotUsage;
-      if (u && u.turns && typeof u.credits === 'number') chip('用量', u.credits + ' 點（AI Credits）', '共 ' + u.turns + ' 輪。AI Credits 是 Copilot 算用量的點數，Copilot 自己回報的，不進戰情室的 Claude 帳', 'tok');   /* (the unit explained, not left as English - 2026-12-11) */
-      else if (u && u.turns && typeof u.premiumRequests === 'number') chip('用量', u.premiumRequests + ' 次高階模型請求', '共 ' + u.turns + ' 輪。高階模型請求（premium requests）是 Copilot 用比較高階的模型時另外算的次數，Copilot 自己回報的，不進戰情室的 Claude 帳', 'tok');
-      else chip('用量', '未知', 'Copilot 沒有回報這個對話用了多少 credits（免費版的每月總量也沒有公開），看板不估計', 'tok');
-      return;
-    }
-    if (s1 && s1.provider === 'gemini') {
-      chip('Gemini', s1.modelSeen || '預設模型', '這個對話由 Gemini CLI 執行，模型是 Gemini 的預設（看板還不能在這裡換）', 'model');
-      const u = s1.geminiUsage;
-      if (u && u.turns) chip('用量', big(u.total || u.input + u.output + u.thoughts) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Gemini 回報的數字，不進戰情室的 Claude 帳', 'tok');
-      else chip('用量', '未知', 'Gemini 還沒回報這個對話用了多少，看板不估計', 'tok');
-      return;
-    } }
   // A share of a limit: label, a bar filled to that share, the percentage, and a note after it. Blue below 70%, amber from 70%, red from 90%.
   const gauge = (label, pct, note, title) => {
     const p = Math.max(0, Math.min(100, Number(pct) || 0));
@@ -15615,6 +15590,52 @@ async function loadStats(sid) {
     if (note) s.append(el('small', '', note));
     if (title) s.title = title; chips.append(s);
   };
+  // A non-Claude conversation gets the same info line as Claude's (asked
+  // 2026-12-22: Codex 這一列怎麼沒有): ID, 花費, 用量, 模型, context, 壓縮,
+  // 訊息 - each from what that provider actually reports (lib/chat.js
+  // ctxInfo/compactCount, its usage record), unknown said plainly, never
+  // estimated and never Claude's numbers under another name.
+  { const s1 = sessions.find((x) => x.sessionId === sid);
+    if (s1 && s1.provider && s1.provider !== 'claude') {
+      const word = provWord(s1.provider);
+      { const b = el('button', 'idbtn', ''); b.type = 'button'; b.dataset.k = 'id'; b.innerHTML = COPY_ICO; b.append('ID');
+        const pid = s1.providerId || sid;
+        b.title = word + ' 對話 ID：' + pid + '\n按一下複製';
+        b.setAttribute('aria-label', '複製這個 ' + word + ' 對話的 ID：' + pid);
+        b.addEventListener('click', async (ev) => { ev.stopPropagation(); try { await copyText(pid); say('已複製 ' + pid); } catch (e) { say('複製不了，請自己選取：' + pid, true); } });
+        chips.append(b); }
+      const u = s1.codexUsage || s1.copilotUsage || s1.geminiUsage;
+      // 花費: only Gemini's ACP reports a money amount; Copilot counts
+      // credits, Codex reports no price at all - said, not converted
+      const cost = s1.ctxInfo && s1.ctxInfo.cost;
+      if (cost && typeof cost.amount === 'number') chip('花費', (cost.currency === 'USD' ? '$' : (cost.currency || '') + ' ') + cost.amount.toFixed(2), word + ' 自己回報的金額，看板不換算');
+      else if (s1.provider === 'copilot' && u && typeof u.credits === 'number') chip('花費', u.credits + ' 點（AI Credits）', 'AI Credits 是 Copilot 算用量的點數，Copilot 自己回報的；換成錢多少它沒說，看板不估計');
+      else chip('花費', '未知', word + ' 沒有回報這個對話花了多少錢（訂閱額度扣多少看左下額度卡），看板不拿牌價估計');
+      if (s1.provider === 'codex') {
+        if (u && u.turns) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + (u.reasoning ? '（思考 ' + big(u.reasoning) + '）' : '') + '，共 ' + u.turns + ' 輪。Codex 回報的數字，不進戰情室的 Claude 帳', 'tok');
+        else chip('用量', '未知', 'Codex 還沒回報這個對話用了多少，看板不估計', 'tok');
+      } else if (s1.provider === 'gemini') {
+        if (u && u.turns) chip('用量', big(u.total || u.input + u.output + u.thoughts) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Gemini 回報的數字，不進戰情室的 Claude 帳', 'tok');
+        else chip('用量', '未知', 'Gemini 還沒回報這個對話用了多少，看板不估計', 'tok');
+      } else {
+        if (u && (u.input || u.output)) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '，輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Copilot 回報的數字，不進戰情室的 Claude 帳', 'tok');
+        else if (u && u.turns && typeof u.premiumRequests === 'number') chip('用量', u.premiumRequests + ' 次高階模型請求', '共 ' + u.turns + ' 輪。高階模型請求（premium requests）是 Copilot 用比較高階的模型時另外算的次數，Copilot 自己回報的', 'tok');
+        else chip('用量', '未知', 'Copilot 沒有回報這個對話用了多少 tokens 或 credits，看板不估計', 'tok');
+      }
+      chip('模型', s1.modelSeen || (s1.provider === 'copilot' ? '自動選模型' : '預設模型'),
+        '這個對話由 ' + word + ' 執行，模型是它自己回報的（' + (s1.provider === 'copilot' ? 'Copilot 自己選，免費版只能自動選' : '照它自己的設定') + '，看板不在這裡換）', 'model');
+      const cx = s1.ctxInfo;
+      if (cx && cx.used != null && cx.size) gauge('context', Math.round(cx.used / cx.size * 100), big(cx.used) + ' / ' + big(cx.size),
+        '最近一次回覆時 ' + word + ' 回報的 context 用量，除以這個模型的上限。快滿時它會自己壓縮');
+      else if (cx && cx.used != null) chip('context', big(cx.used) + ' tokens', word + ' 回報了目前的 context 量，但沒說上限，算不出百分比');
+      else chip('context', '未知', word + ' 還沒回報這個對話的 context 用量（回覆一輪後通常就會有），看板不估計');
+      // 壓縮: Codex/Copilot report compaction events the board counts;
+      // Gemini's ACP has no such event, so its count is honestly unknown
+      if (s1.provider === 'gemini') chip('壓縮', '未知', 'Gemini 沒有回報壓縮次數，看板數不到，不假裝是 0 次', 'cmp');
+      else chip('壓縮', sep(s1.compactCount || 0) + ' 次', '看板在這個對話裡數到的 ' + word + ' 壓縮次數（在看板外跑的輪次不算）', 'cmp');
+      if (s1.msgCount != null) chip('訊息', sep(s1.msgCount) + ' 則', '你和 ' + word + ' 在這個對話裡的訊息數（看板自己的紀錄）', 'msg');
+      return;
+    } }
   // its session id (asked 2026-11-29: to tell one session to send a message to another, it has to be named): the first
   // 8 shown, the whole copied. The first of the line, before 花費, and shown on a phone with the line folded too (asked
   // 2026-11-30: easy to find)
