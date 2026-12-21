@@ -12276,17 +12276,26 @@ document.addEventListener('drop', (e) => {
 // own integration conversation never reaches this line.
 // -> [the line under the title, its hover words]
 function provModeText(provider, access, source) {
+  // Plain words, no pronouns to guess at (user: 沒聽懂, 2026-12-21): the
+  // quota card shows the queue's current account; Codex figures appear
+  // when the queue is on Codex; Copilot/Gemini remaining quota cannot be
+  // looked up and the card says why. Moving to a terminal is Claude-only.
   const name = provWord(provider);
-  const tail = '額度卡與終端機互通是 Claude 的，不適用於這個對話。';
+  const tail = provider === 'codex'
+    ? '左下額度卡顯示佇列目前帳號的額度，佇列切到 Codex 時才會顯示 Codex 的。這個對話不能移到終端機。'
+    : '左下額度卡顯示佇列目前帳號的額度；' + name + ' 查不到剩餘額度，佇列切到 ' + name + ' 時，額度卡上會寫查不到的原因。這個對話不能移到終端機。';
   if (access === 'read-only') return ['看板唯讀：' + name + ' 只能看，不能改檔、不能跑會改東西的指令，也不會跳授權卡',
     '這是看板自己的整合對話，只負責回答文字，所以看板讓它唯讀。' + tail];
   if (access === 'full' && source === 'verify') return [name + ' 冒煙驗證中：整台電腦放行，不跳授權卡',
     '這是看板驗證設定轉換用的對話，要真的跑工具和 hook 才驗得到，所以整台放行；不是你勾的全部不問。' + tail];
   if (access === 'full') return [name + ' 全部不問：改檔、跑指令、連網、資料夾外都不問',
     '你勾了全部不問（合作或排程），這個對話整台電腦放行，之後每一輪都一樣，直到你取消。' + tail];
-  if (provider === 'codex') return ['Codex 授權照它自己的設定（config.toml），要核准時會在這裡跳授權卡', '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
-  if (provider === 'gemini') return ['Gemini 授權照它自己的設定', '看板不另外卡：Gemini 照它設定裡的 defaultApprovalMode 決定能做什麼。還沒設定過的話，非互動模式的預設偏嚴，沒預先核准的動作可能被拒。額度未知。' + tail];
-  return ['Copilot 授權照它自己的設定（已儲存的授權）', '看板不另外卡：Copilot 照它儲存的授權決定能做什麼，終端機打 /permissions 能改。還沒核准過的工具在非互動模式會被拒。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
+  if (provider === 'codex') return ['Codex 授權照它自己的設定（config.toml），要核准時會在這裡跳授權卡',
+    '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
+  if (provider === 'gemini') return ['Gemini 授權照它自己的設定',
+    '看板不另外卡：Gemini 照它設定裡的 defaultApprovalMode 決定能做什麼。還沒設定過的話，非互動模式的預設偏嚴，沒預先核准的動作可能被拒。' + tail];
+  return ['Copilot 授權照它自己的設定（已儲存的授權）',
+    '看板不另外卡：Copilot 照它儲存的授權決定能做什麼，終端機打 /permissions 能改。還沒核准過的工具在非互動模式會被拒。模型由 Copilot 自己選（免費版只能自動選）。' + tail];
 }
 const MODE_TEXT = {
   default: ['改檔、跑指令前會先問你', '每個會改東西的動作都會先出現核可卡片'],
