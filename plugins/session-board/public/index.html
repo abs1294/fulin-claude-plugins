@@ -13052,6 +13052,35 @@ function unsentCard(sid, u) {
   show();
   return m;
 }
+// Land on the asset ledger heading, and land again while sections above it
+// fill in late (the accounts queue waits on the board, seconds at worst) and
+// push it down out of view. Any press, wheel, touch or key hands the page
+// back to the reader; so does a scroll that is not this landing's own -
+// the program scrolling elsewhere (the tour, a jump, a redraw) fires no
+// input event, and a later mutation used to pull the page back to the
+// ledger (2026-12-21 review). Our own landing scroll is told apart by the
+// scroll position it leaves behind.
+function landOnLedger(h) {
+  h.scrollIntoView({ block: 'start' });
+  const paneEl = h.parentElement && h.parentElement.parentElement, sc = h.closest('.scroll');
+  if (!paneEl || typeof MutationObserver !== 'function') return;
+  const offOf = () => h.getBoundingClientRect().top - (sc ? sc.getBoundingClientRect().top : 0);
+  const landed = offOf();   // where the heading sits when landed on (below the bar and 「跳到」)
+  let expectTop = sc ? sc.scrollTop : 0, done = false;
+  const stop = () => { if (done) return; done = true; mo.disconnect();
+    for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.removeEventListener(t, stop, true);
+    if (sc) sc.removeEventListener('scroll', onScroll); };
+  const onScroll = () => { if (Math.abs(sc.scrollTop - expectTop) > 4) stop(); };
+  const mo = new MutationObserver(() => {
+    if (done) return;   // a mutation already queued when the landing stopped does not pull back
+    if (view !== 'settings' || !h.isConnected) return stop();
+    if (Math.abs(offOf() - landed) > 4) { h.scrollIntoView({ block: 'start' }); if (sc) expectTop = sc.scrollTop; }   // even a small late shift re-lands (red-blue 2026-12-21)
+  });
+  mo.observe(paneEl, { childList: true, subtree: true });
+  for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.addEventListener(t, stop, true);
+  if (sc) sc.addEventListener('scroll', onScroll);
+  setTimeout(stop, 30000);
+}
 function node(it) {
   // Files Claude handed over (SendUserFile). They are on this computer, where Claude wrote them: each is a line that
   // opens in the preview panel, from where it can be opened or shown in Explorer.
@@ -13146,23 +13175,8 @@ function node(it) {
       const b = el('button', 'btn', '資產轉換清冊'); b.type = 'button';
       b.addEventListener('click', async () => {
         await drawSettings();
-        const h = document.getElementById('setAssets'); if (!h) return;
-        h.scrollIntoView({ block: 'start' });
-        // sections above the ledger fill in late (the accounts queue waits on the
-        // board, seconds at worst) and push the heading down out of view: while
-        // the reader has not touched anything, land on the heading again whenever
-        // a late fill has pushed it away; any press, scroll or key hands the page
-        // back to the reader and stops the landing
-        const paneEl = h.parentElement && h.parentElement.parentElement, sc = h.closest('.scroll');
-        if (!paneEl || typeof MutationObserver !== 'function') return;
-        const offOf = () => h.getBoundingClientRect().top - (sc ? sc.getBoundingClientRect().top : 0);
-        const landed = offOf();   // where the heading sits when landed on (below the bar and 「跳到」)
-        let done = false;
-        const stop = () => { if (done) return; done = true; mo.disconnect(); for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.removeEventListener(t, stop, true); };
-        const mo = new MutationObserver(() => {
-          if (view !== 'settings' || !h.isConnected) return stop();
-          if (Math.abs(offOf() - landed) > 4) h.scrollIntoView({ block: 'start' });   // even a small late shift re-lands (red-blue 2026-12-21)
-        });
+        const h = document.getElementById('setAssets'); if (h) landOnLedger(h);
+      });
         mo.observe(paneEl, { childList: true, subtree: true });
         for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.addEventListener(t, stop, true);
         setTimeout(stop, 30000);
