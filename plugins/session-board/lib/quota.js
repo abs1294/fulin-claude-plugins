@@ -42,11 +42,11 @@ const load = (file, now) => {
 //     row vanishing and reading as "no 5-hour quota" (2026-12-21); 'none' invents no row,
 //     seenAt: when Claude Code said so (ms, 0: never), from: 'asked' | 'none' | ''}
 function readQuota(file = FILE, now = Date.now()) {
-  const a = load(file, now); if (!a || a.none) return { fiveHour: null, sevenDay: null, fiveHourState: a ? 'none' : '', seenAt: 0, from: a ? 'none' : '' };
+  const a = load(file, now); if (!a || a.none) return { fiveHour: null, sevenDay: null, fiveHourState: a ? 'none' : '', sevenDayState: a ? 'none' : '', seenAt: 0, from: a ? 'none' : '' };
   // pct is what is shown (rounded, never over 100); rawPct is what is judged
   // by (99.6% shows 100% but is not used up, 2026-12-19 review)
   const win = (w, st) => (st === 'running' ? { pct: Math.min(100, Math.max(0, Math.round(w.used_percentage))), rawPct: w.used_percentage, resetsAt: w.resets_at * 1000 } : null);
-  return { fiveHour: win(a.w5, a.s5), sevenDay: win(a.w7, a.s7), fiveHourState: a.s5, seenAt: a.at, from: 'asked' };
+  return { fiveHour: win(a.w5, a.s5), sevenDay: win(a.w7, a.s7), fiveHourState: a.s5, sevenDayState: a.s7, seenAt: a.at, from: 'asked' };
 }
 
 // "After the limit resets": which one that is (2026-11-24: 帳號沒有 5 小時額度時也改等 7 天; the same in goal2's delaylocal).
@@ -108,7 +108,7 @@ function cleanCredits(c) {
   const balance = typeof b === 'number' && Number.isFinite(b) ? b
     : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? shortStr(b.trim(), 40) : null;
   const out = { has_credits: !!c.has_credits, unlimited: !!c.unlimited, balance };
-  if (!out.has_credits && !out.unlimited && out.balance === null) return null;
+  if (c.has_credits === undefined && !out.unlimited && out.balance === null) return null;   // has_credits:false/balance:null means no credits - kept (red-blue 2026-12-21)
   return out;
 }
 // A non-Claude provider's figures, read the same way as Claude's: running
@@ -170,12 +170,11 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
   return { fiveHour: windows.find((w) => w.minutes === FIVE_HOUR_MINUTES) || null, sevenDay: windows.find((w) => w.minutes === SEVEN_DAY_MINUTES) || null,
     fiveHourState, windows, seenAt: a.at, from: id, source: shortStr(a.source, 20),
     plan: shortStr(a.plan, 40).trim().toLowerCase().replace(/_/g, '-'),
-    // reached stands only while a window runs, or when the provider reports
-    // no windows at all (a reached-only plan, judged fresh in accounts.js):
-    // a snapshot whose windows have all reset is history, and its reached
-    // must not block the item for a day after the reset (2026-12-19 third
-    // review). Whitespace names no limit.
-    reached: reportedValid && !windows.length ? null : shortStr(a.reached, 80).trim() || null,
+    // reached is presented even when its windows are idle/over (red-blue
+    // 2026-12-21): dropping it hid a limit the provider just reported.
+    // Blocking is accounts.js's call, and it only blocks on fresh figures,
+    // so an old snapshot's reached does not block for a day after a reset.
+    reached: shortStr(a.reached, 80).trim() || null,
     credits: cleanCredits(a.credits), unknown: '' };
 }
 const vnum = (v) => String(v || '0').split('.').map((x) => Number(x) || 0).reduce((a, x) => a * 1000 + x, 0);
@@ -223,7 +222,7 @@ function refreshProviderQuota(id, o = {}) {
   const key = 'provider:' + id;
   if (busy.has(key)) return busy.get(key);
   const tool = o.tool !== undefined ? o.tool : findTool(PROVIDER_TOOL, o);
-  if (!tool) return Promise.resolve({ ok: false, asked: false, error: '這台電腦的 cc-statusline 還不會蒐集 ' + id + ' 的額度，需要更新' });
+  if (!tool) return Promise.resolve({ ok: false, asked: false, error: '這台電腦的 cc-statusline 還不會查 ' + id + ' 的額度，需要更新到 1.17.0 以上' });
   const job = new Promise((resolve) => {
     // the board's own env goes with it, so an absolute CODEX_HOME names the
     // same folder the board's Codex turns use; a relative one is resolved

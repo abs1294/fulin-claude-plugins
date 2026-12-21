@@ -341,8 +341,8 @@ test('sitting on Codex, the quota card draws Codex figures; without them, unknow
   // (2026-12-21): vanishing read as "no 5-hour quota"
   const idleOnly = Object.assign(q('codex'), { providerQuota: { provider: 'codex', windows: [], fiveHourState: 'over', seenAt: 1 } });
   assert.strictEqual(g.quotaCardUnknown(idleOnly), null, 'a reported-but-reset 5h window is figures, not unknown');
-  assert.match(draw, /idleRow\(pq\.fiveHourState\)/);
-  assert.match(draw, /idleRow\(q\.fiveHourState\)/, 'Claude the same');
+  assert.match(draw, /idleRow\(pq\.fiveHourState, pq\.seenAt\)/, 'idle row carries the figures age');
+  assert.match(draw, /idleRow\(q\.fiveHourState, q\.seenAt\)/, 'Claude the same');
   assert.match(draw, /已重置' : '未計時'/);
   // the popover does not block a hand switch to a used-up item
   const pop = page.slice(page.indexOf('function acctPop'), page.indexOf('function quotaQueue'));
@@ -655,16 +655,21 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   // quota card is per-provider: Codex shows its real bars (actively queried since
   // 0.86.0), so its mode words must not claim the card is Claude-only; Copilot/Gemini
   // say the card cannot read theirs, with the reason on the card (ported from #39)
-  assert.match(g.provModeText('codex', '')[1], /佇列切到 Codex 時，左下額度卡看得到它的額度/);
-  assert.match(g.provModeText('codex', 'full')[1], /佇列切到 Codex 時，左下額度卡看得到它的額度/, 'full-access Codex says the same');
+  assert.match(g.provModeText('codex', '')[1], /左下額度卡顯示佇列目前帳號的額度，佇列切到 Codex 時才會顯示 Codex 的。這個對話不能移到終端機。/);
+  assert.match(g.provModeText('codex', 'full')[1], /佇列切到 Codex 時才會顯示 Codex 的/, 'full-access Codex says the same');
   assert.ok(!/額度卡與終端機互通是 Claude 的/.test(page), 'stale Claude-only quota wording gone');
   for (const prov of ['copilot', 'gemini']) {
-    assert.match(g.provModeText(prov, '')[1], /佇列切到這家時，左下額度卡查不到它的剩餘額度（卡上寫原因）/, prov);
-    assert.match(g.provModeText(prov, 'full')[1], /查不到它的剩餘額度（卡上寫原因）/, prov + ' full keeps the tail');
+    assert.match(g.provModeText(prov, '')[1], new RegExp('左下額度卡顯示佇列目前帳號的額度；' + (prov === 'copilot' ? 'Copilot' : 'Gemini') + ' 查不到剩餘額度'), prov);
+    assert.match(g.provModeText(prov, 'full')[1], /查不到剩餘額度，佇列切到/, prov + ' full keeps the tail');
     assert.ok(!/額度未知/.test(g.provModeText(prov, '')[1]), prov + ': no bare 額度未知 beside the reason');
   }
   for (const prov of ['codex', 'copilot', 'gemini']) assert.match(g.provModeText(prov, '')[1], /不能移到終端機/, prov);
-  assert.ok(page.includes("provModeText(s.provider, s.access || '')"), 'provModeText reads the access the board spawns with');
+  assert.ok(page.includes("provModeText(s.provider, s.access || '', s.accessSource || '')"), 'provModeText reads the access and its source');
+  // read-only integration and verify full say whose choice they are (red-blue 2026-12-21)
+  assert.match(g.provModeText('codex', 'read-only', 'integration')[0], /看板唯讀.*不會跳授權卡/);
+  assert.match(g.provModeText('codex', 'full', 'verify')[1], /不是你勾的全部不問/);
+  assert.match(g.provModeText('codex', 'full', 'bypass')[1], /你勾了全部不問.*之後每一輪都一樣/);
+  assert.ok(!/這一輪整台/.test(g.provModeText('codex', 'full', 'bypass')[1]), 'full is not described as one turn only');
   assert.ok(page.includes('授權沿用各家自己的設定，看板不另外卡'), 'settings says the same as the title line');
   assert.ok(page.includes('Codex、Copilot、Gemini 的權限'), 'settings permissions cover all three');
   assert.ok(!/Gemini[^']*免費版也可以/.test(page), 'Gemini is never sold as free (2026-12-18)');
@@ -838,7 +843,7 @@ test('asset ledger survives the accounts redraw (2026-12-21: clicking the ledger
   assert.match(page, /lwrap\.append\(el\('div', 'hint', '你的 skills/, 'and its explanation');
   // and the link lands on the heading again after a section above fills in late
   // and pushes it down, until the reader touches the page
-  assert.match(page, /offOf\(\) > landed \+ 80\) h\.scrollIntoView\(\{ block: 'start' \}\)/, 'the link re-lands after a late fill pushes the heading away');
+  assert.match(page, /Math\.abs\(offOf\(\) - landed\) > 4\) h\.scrollIntoView\(\{ block: 'start' \}\)/, 'the link re-lands after a late fill pushes the heading away');
   assert.match(page, /for \(const t of \['pointerdown', 'wheel', 'touchstart', 'keydown'\]\) document\.addEventListener\(t, stop, true\)/, 'any touch of the page stops the re-landing');
   assert.match(page, /\.set-scroll #setAssets \{ scroll-margin-top/, 'the heading lands below the sticky jump bar, not under it');
 });

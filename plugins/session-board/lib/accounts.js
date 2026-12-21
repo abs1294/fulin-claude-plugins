@@ -433,7 +433,7 @@ class Accounts {
       // second review) -- only a number, or a non-empty numeric string, counts
       const bal = typeof c.balance === 'number' ? c.balance
         : typeof c.balance === 'string' && c.balance.trim() !== '' ? Number(c.balance) : NaN;
-      if (Number.isFinite(bal) && bal <= 0 && fresh) return true;
+      if (((Number.isFinite(bal) && bal <= 0) || c.balance === null || c.balance === undefined) && fresh) return true;   // has_credits:false alone is the signal
     }
     return false;
   }
@@ -562,7 +562,7 @@ class Accounts {
     const c = pq.credits;
     const bal = c && typeof c.balance === 'number' ? c.balance
       : c && typeof c.balance === 'string' && c.balance.trim() !== '' ? Number(c.balance) : NaN;
-    const creditsGone = !!(c && !c.unlimited && c.has_credits === false && Number.isFinite(bal) && bal <= 0);
+    const creditsGone = !!(c && !c.unlimited && c.has_credits === false && (c.balance === null || c.balance === undefined || (Number.isFinite(bal) && bal <= 0)));   // has_credits:false with no balance still means no credits (red-blue 2026-12-21)
     const creditsBack = !!(c && (c.unlimited || c.has_credits === true || (Number.isFinite(bal) && bal > 0)));
     const reached = typeof pq.reached === 'string' && !!pq.reached.trim();
     if (creditsGone || reached) return;   // still saying used up

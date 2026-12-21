@@ -38,7 +38,7 @@
 //                               with error when there are no figures at all,
 //                               or the figures could not be written.
 //
-// File: { v: 1, at, plan, five_hour, seven_day, windows, reached, credits, tried }
+// File: { v: 1, at, plan, five_hour, seven_day, windows, reached, credits, source, tried }
 //       our own: next, not gathered before (written before gathering);
 //                kick_at, when kick() claimed a gathering not yet done
 //   at      ms, when the reply carrying these figures came back
@@ -50,7 +50,11 @@
 //           still shown truthfully from this list
 //   plan    plan_type as Codex wrote it ("plus", "pro", ...), '' when absent
 //   reached rate_limit_reached_type, null when no limit is hit
-//   credits {has_credits, unlimited, balance} as reported, or null
+//   credits {has_credits, unlimited, balance} as reported, or null;
+//           has_credits false with balance null is kept - it means no credits
+//   source  'asked' (app-server answer) or 'log' (session-log snapshot);
+//           added 2026-12-21 without a v bump: readers ignore unknown
+//           fields, and v>=1 readers already accept the file as-is
 //   tried   ms, the last gathering, found or not
 //   A window whose resets_at has passed is over: the reader tells.
 'use strict';
@@ -226,10 +230,10 @@ function cleanCredits(c) {
   const balance = typeof b === 'number' && Number.isFinite(b) ? b
     : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? shortStr(b.trim(), 40) : null;
   const out = { has_credits: !!c.has_credits, unlimited: !!c.unlimited, balance };
-  // an empty shell -- no credits claimed, none unlimited, no balance -- says
-  // nothing at all; it is not figures, and must not let a collect with no
-  // windows pass as a credits-only plan (2026-12-19 third review)
-  if (!out.has_credits && !out.unlimited && out.balance === null) return null;
+  // has_credits explicitly false (balance null) is a meaningful signal -
+  // no credits - not an empty shell (red-blue 2026-12-21). Only a credits
+  // object that says nothing at all (no flag either way, no balance) is null.
+  if (c.has_credits === undefined && !out.unlimited && out.balance === null) return null;
   return out;
 }
 
@@ -280,17 +284,30 @@ function figures(rl, atMs) {
 // so the gathering's own time.
 function figuresFromAppServer(rl, atMs) {
   if (!rl || typeof rl !== 'object' || Array.isArray(rl)) return null;
+  // the whole account/rateLimits/read response, or a bare snapshot: the
+  // multi-bucket view's codex bucket wins over the single-bucket mirror,
+  // and ordinaryUsageAllowed=false is a reached limit in its own right
+  let snap = rl, ordinary = null;
+  if (rl.rateLimits && typeof rl.rateLimits === 'object') {
+    snap = rl.rateLimits;
+    const byId = rl.rateLimitsByLimitId;
+    if (byId && typeof byId === 'object' && byId.codex && typeof byId.codex === 'object') snap = byId.codex;
+    if (typeof rl.ordinaryUsageAllowed === 'boolean') ordinary = rl.ordinaryUsageAllowed;
+  }
   const w = (x) => x && typeof x === 'object' ? {
     used_percent: x.usedPercent, window_minutes: x.windowDurationMins,
     resets_at: x.resetsAt === undefined ? null : x.resetsAt,
   } : null;
-  const c = rl.credits && typeof rl.credits === 'object' ? {
-    has_credits: rl.credits.hasCredits, unlimited: rl.credits.unlimited, balance: rl.credits.balance,
+  const c = snap.credits && typeof snap.credits === 'object' ? {
+    has_credits: snap.credits.hasCredits, unlimited: snap.credits.unlimited, balance: snap.credits.balance,
   } : null;
+  const reached = snap.rateLimitReachedType
+    || (snap.spendControlReached === true ? 'spend_control_reached' : null)
+    || (ordinary === false ? 'ordinary_usage_not_allowed' : null);
   return figures({
-    limit_id: rl.limitId, plan_type: rl.planType,
-    primary: w(rl.primary), secondary: w(rl.secondary),
-    credits: c, rate_limit_reached_type: rl.rateLimitReachedType,
+    limit_id: snap.limitId, plan_type: snap.planType,
+    primary: w(snap.primary), secondary: w(snap.secondary),
+    credits: c, rate_limit_reached_type: reached,
   }, atMs);
 }
 
@@ -491,7 +508,31 @@ async function gatherAndKeep(was, o = {}) {
     if ((log && log.windows.length) || (Array.isArray(base.windows) && base.windows.length)) { f = log; source = 'log'; }
   }
   if (!f) { f = gather(o); source = 'log'; }
-  if (f && !f.plan && base.plan) f.plan = base.plan;
+  // Partial shape drift (red-blue 2026-12-21): an asked answer carrying
+  // only some window lengths must not wash away a still-running window it
+  // failed to report (the 5-hour row vanishing). Missing lengths are kept
+  // from the log snapshot, else from the figures standing, while they run
+  // or idle; an over window is history and is not resurrected.
+  if (f && source === 'asked' && f.windows.length) {
+    const have = new Set(f.windows.map((w) => w.window_minutes));
+    const log = gather(o);
+    const donors = [log && log.windows, base.windows].filter(Array.isArray);
+    const kept = [];
+    for (const list of donors) for (const w of list) {
+      if (!w || have.has(w.window_minutes)) continue;
+      if (w.resets_at !== null && !(typeof w.resets_at === 'number' && w.resets_at * 1000 > tried)) continue;
+      have.add(w.window_minutes); kept.push(w);
+    }
+    if (kept.length) {
+      f.windows = dedupeWindows(f.windows.concat(kept), f.at);
+      const pick = (mins) => f.windows.find((w) => w.window_minutes === mins) || null;
+      f.five_hour = pick(FIVE_HOUR_MINUTES); f.seven_day = pick(SEVEN_DAY_MINUTES);
+    }
+  }
+  // an asked answer with no planType does not inherit the old plan: the
+  // account may have changed under it (red-blue 2026-12-21). A log
+  // snapshot's missing plan still inherits - same logs, same account.
+  if (f && source === 'log' && !f.plan && base.plan) f.plan = base.plan;
   if (!f) return { found: false, wrote: true };
   // an older snapshot never replaces a newer one (logs pruned, clock moved)
   if (Number.isFinite(base.at) && base.at > f.at) return { found: true, wrote: true, kept: true };

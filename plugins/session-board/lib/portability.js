@@ -3396,6 +3396,7 @@ function syncCodexSettings(dest, env, prevRec, scopeLabel, report, model) {
   const pre = segs[0].lines.slice();
   const sbIdx = pre.findIndex((l) => /^\s*sandbox_mode\s*=/.test(l));
   if (sbIdx >= 0 && prevRec && prevRec.sandbox === sha1(pre[sbIdx].trim())) pre.splice(sbIdx, 1);
+  else if (sbIdx >= 0 && prevRec && prevRec.sandbox) rec.sandbox = prevRec.sandbox;   // hash mismatch: ownership record kept, as the model line does - dropping it lost the trail
   // model: top-level, board-owned line like sandbox_mode (phase 4). Only a
   // mapped model is ever written; a hand-written model line is kept.
   const modelIdx = pre.findIndex((l) => /^\s*model\s*=/.test(l));
