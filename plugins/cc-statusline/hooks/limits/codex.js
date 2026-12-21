@@ -24,26 +24,41 @@ const ASK_TIMEOUT_MS = 15000;   // initialize + one read; a live app-server answ
 // seam tests use with a fake spawn, and it must not depend on a real codex
 // being on PATH (review 2026-12-21: the core asking tests failed on every
 // machine without one). A bin named by env ($CODEX_BIN, then the board's
-// $SESSION_BOARD_CODEX -- the board hands its env through) is checked as
-// it stands and falls back to PATH when stale; otherwise PATH (PATHEXT on
-// Windows, where the npm install is a .cmd), then installer places.
+// $SESSION_BOARD_CODEX -- the board hands its env through) is tried in
+// that order, each as it stands ('~' is the home folder, as $CODEX_HOME
+// reads it; a bare name is looked up on PATH); a stale one falls through
+// to the next name, never shadowing a valid one behind it (review
+// 2026-12-21: a gone $CODEX_BIN hid a working $SESSION_BOARD_CODEX).
+// Otherwise PATH (PATHEXT on Windows, where the npm install is a .cmd),
+// then installer places.
 function findCodex(o = {}) {
   if (o.bin) return o.bin;
   const env = o.env || process.env, platform = o.platform || process.platform, home = o.homeDir || os.homedir();
-  const named = env.CODEX_BIN || env.SESSION_BOARD_CODEX || '';
   const usable = (p) => {
     try { if (!fs.statSync(p).isFile()) return false; } catch (e) { return false; }
     if (platform !== 'win32') { try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { return false; } }
     return true;
   };
-  if (named && /[\\/]/.test(named) && usable(named)) return named;
-  const want = named && !/[\\/]/.test(named) ? named : 'codex';
   const exts = platform === 'win32' ? String(env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [''];
-  for (const dir of String(env.PATH || env.Path || '').split(path.delimiter)) {
-    const d = dir.trim().replace(/^"|"$/g, '');
-    if (!d) continue;
-    for (const ext of exts) { const p = path.join(d, want + ext.toLowerCase()); if (usable(p)) return p; }
+  const onPath = (want) => {
+    for (const dir of String(env.PATH || env.Path || '').split(path.delimiter)) {
+      const d = dir.trim().replace(/^"|"$/g, '');
+      if (!d) continue;
+      for (const ext of exts) { const p = path.join(d, want + ext.toLowerCase()); if (usable(p)) return p; }
+    }
+    return '';
+  };
+  for (const raw of [env.CODEX_BIN, env.SESSION_BOARD_CODEX]) {
+    const named = typeof raw === 'string' ? raw.trim() : '';
+    if (!named) continue;
+    const expanded = named === '~' ? home
+      : named.startsWith('~/') || named.startsWith('~\\') ? path.join(home, named.slice(2)) : named;
+    if (/[\\/]/.test(expanded)) { if (usable(expanded)) return expanded; continue; }
+    const found = onPath(expanded);
+    if (found) return found;
   }
+  const onPathCodex = onPath('codex');
+  if (onPathCodex) return onPathCodex;
   const spots = platform === 'win32'
     ? [env.APPDATA && path.join(env.APPDATA, 'npm', 'codex.cmd'), path.join(home, '.codex', 'bin', 'codex.exe')]
     : [path.join(home, '.codex', 'bin', 'codex'), path.join(home, '.local', 'bin', 'codex'),
@@ -115,7 +130,9 @@ function askRateLimits(o = {}) {
         } catch (e) { return settle(); }
         hardTimer = setTimeout(() => {
           try { if (child.exitCode === null) child.kill('SIGKILL'); } catch (e) {}
-          settle();
+          // and wait for the death itself (bounded): resolving in the
+          // same tick as SIGKILL still raced the gatherer's exit
+          hardTimer = setTimeout(settle, o.killWaitMs === undefined ? 200 : o.killWaitMs);
         }, o.killWaitMs === undefined ? 200 : o.killWaitMs);
       }, v ? (o.reapMs === undefined ? 500 : o.reapMs) : 0);
     };

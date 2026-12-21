@@ -566,7 +566,13 @@ class Accounts {
     if (this.state.snoozedUsedUp && this.state.snoozedUsedUp[item.id] === false && this._usedUp(q)) return false;
     const had = this.state.snoozed[item.id], key = this._snoozeKeyOf(q, full);
     if (had === key) return true;
-    if (typeof had === 'number' && this._overWindows(q).some((w) => w.resetsAt === had)) return true;
+    // A reset time that drifted a little between gatherings (a source
+    // rounding it differently, asked vs log) is the same window the user
+    // snoozed, not a new question (review 2026-12-21): exact-ms equality
+    // re-asked at the next gathering. Ten minutes cannot reach the next
+    // window of any length that binds (5 hours and up), so it never
+    // silences a window that was not snoozed.
+    if (typeof had === 'number' && this._overWindows(q).some((w) => Number.isFinite(w.resetsAt) && Math.abs(w.resetsAt - had) <= 600000)) return true;
     if (key === 'used-up' && typeof had === 'string' && had.startsWith('seen:')) {
       this.state.snoozed[item.id] = key; this._save();
       return true;

@@ -115,3 +115,15 @@ test('Codex set up with a provider of its own (no OpenAI sign-in needed): not kn
   w.codex(); await w.settle(2000);
   assert.strictEqual(w.codex(), null);
 });
+
+test('Codex answered but stays up after its input closes: reaped after the grace (review 2026-12-21)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fakeCodex({ type: 'chatgpt', email: 'j@x.test', planType: 'plus' }, { stayAfterEnd: true });
+  const w = new WhoAmI({ claudeStatus: async () => null, codexBin: () => 'codex', spawn: f.spawn });
+  w.codex();
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.strictEqual(f.runs[0].ended, true, 'input closed on the answer');
+  assert.strictEqual(f.runs[0].killed, false, 'given its grace first');
+  t.mock.timers.tick(3000);
+  assert.strictEqual(f.runs[0].killed, true, 'still running after the grace: killed, not left in the board');
+});

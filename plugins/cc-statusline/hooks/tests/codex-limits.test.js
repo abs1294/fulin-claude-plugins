@@ -583,8 +583,10 @@ test('red-blue: partial drift keeps the missing window; bucket/spend/ordinary ma
   assert.deepStrictEqual([wrapped.plan, wrapped.five_hour.used_percentage, wrapped.reached], ['pro', 55, 'spend_control_reached']);
   const ordinary = CL.figuresFromAppServer({ rateLimits: { limitId: 'codex', primary: null, secondary: null }, ordinaryUsageAllowed: false }, now);
   assert.strictEqual(ordinary.reached, 'ordinary_usage_not_allowed');
-  // partial drift: asked answer has only the 7-day window; the running 5h
-  // window standing must not be washed away, and no plan is inherited
+  // partial drift with no planType: the answer cannot prove the standing
+  // figures are the same account, so no old window is carried in and no
+  // plan is inherited (planType missing must not bring another account's
+  // window in)
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-drift-'));
   const file = path.join(d, 'codex-limits.json');
   const base = { v: 1, at: now - 60000, plan: 'plus', source: 'asked', tried: now - 60000,
@@ -599,9 +601,17 @@ test('red-blue: partial drift keeps the missing window; bucket/spend/ordinary ma
   assert.strictEqual(r.found, true);
   const kept = CL.read(file);
   assert.deepStrictEqual([kept.five_hour && kept.five_hour.used_percentage, kept.seven_day.used_percentage],
-    [40, 20], 'the missing 5h window is kept, not washed away');
+    [null, 20], 'no planType: the other account\'s 5h window is not carried in');
   assert.strictEqual(kept.plan, '', 'asked answer without planType does not inherit the old plan');
-  assert.strictEqual(kept.at, now - 60000, 'a kept old window makes the merged figures as old as the donor, never 剛剛 (review 2026-12-21)');
+  assert.strictEqual(kept.at, now, 'nothing kept, so the figures are as old as the asking');
+  // same plan named: the running 5h window standing is kept, not washed away
+  const askedPlus = { rateLimits: { limitId: 'codex', planType: 'plus', primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  await CL.gatherAndKeep(base, { file, files: [], live: true, now: () => now, askRateLimits: async () => askedPlus });
+  const keptPlus = CL.read(file);
+  assert.deepStrictEqual([keptPlus.five_hour && keptPlus.five_hour.used_percentage, keptPlus.seven_day.used_percentage, keptPlus.plan],
+    [40, 20, 'plus'], 'same plan: the missing 5h window is kept, not washed away');
+  assert.strictEqual(keptPlus.at, now - 60000, 'a kept old window makes the merged figures as old as the donor, never 剛剛 (review 2026-12-21)');
 });
 
 test('review 2026-12-21: idle old window not carried, plan-mismatch donor skipped, asking backs off, CODEX_BIN read, reaping before resolve', async () => {
@@ -669,4 +679,46 @@ test('review 2026-12-21: idle old window not carried, plan-mismatch donor skippe
   const got = await provider.askRateLimits({ bin: 'codex', spawn: stuck, timeoutMs: 2000, reapMs: 10, killWaitMs: 10 });
   assert.ok(got && got.rateLimits, 'the answer still comes back');
   assert.ok(killedAt > 0 && killedAt <= Date.now(), 'and the stuck process was killed before the promise resolved');
+});
+
+test('review 2026-12-21 (suggestions): backoff survives a newer log, CODEX_BIN fallthrough, v never lowered', async () => {
+  const provider = require('../limits/codex');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-suggest-'));
+  const file = path.join(d, 'codex-limits.json'), log = path.join(d, 'rollout-x.jsonl');
+  let asks = 0; const failAsk = async () => { asks++; return null; };
+  fs.writeFileSync(log, line(rl(40, 10), now - 3600000) + '\n');
+  await CL.gatherAndKeep({}, { file, files: [log], now: () => now, askRateLimits: failAsk });
+  assert.deepStrictEqual([asks, CL.read(file).ask_fails], [1, 1]);
+  // backed off, and a newer log snapshot lands: the backoff state is not
+  // wiped by the log write, so failures keep accumulating (10 -> 20 -> 40)
+  fs.writeFileSync(log, line(rl(41, 10), now + 4 * 60000) + '\n');
+  await CL.gatherAndKeep(CL.read(file), { file, files: [log], now: () => now + 5 * 60000, askRateLimits: failAsk });
+  assert.strictEqual(asks, 1, 'backed off: not asked');
+  assert.deepStrictEqual([CL.read(file).ask_fails, CL.read(file).ask_next], [1, now + 10 * 60000],
+    'the newer log snapshot did not wipe the backoff');
+  // past the backoff horizon and stale again: asked, and the failure
+  // count continues from where it was, not from one
+  await CL.gatherAndKeep(CL.read(file), { file, files: [log], now: () => now + 40 * 60000, askRateLimits: failAsk });
+  assert.deepStrictEqual([asks, CL.read(file).ask_fails], [2, 2], 'failures accumulate across log writes');
+  assert.ok(CL.read(file).ask_next >= now + 40 * 60000 + 20 * 60000, 'the interval lengthened to 20 minutes');
+  // $CODEX_BIN: a stale one does not shadow a valid $SESSION_BOARD_CODEX,
+  // and '~' is the home folder
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bin2-'));
+  const good = path.join(binDir, 'good-codex'); fs.writeFileSync(good, '#!/bin/sh\n'); fs.chmodSync(good, 0o755);
+  assert.strictEqual(provider.findCodex({ env: { CODEX_BIN: path.join(binDir, 'gone'), SESSION_BOARD_CODEX: good, PATH: '' }, homeDir: binDir }), good,
+    'stale CODEX_BIN falls through to SESSION_BOARD_CODEX');
+  assert.strictEqual(provider.findCodex({ env: { CODEX_BIN: '~/good-codex', PATH: '' }, homeDir: binDir }), good,
+    'tilde CODEX_BIN is read from the home folder');
+  assert.strictEqual(provider.findCodex({ env: { CODEX_BIN: 'gone-name', SESSION_BOARD_CODEX: good, PATH: '' }, homeDir: binDir }), good,
+    'a bare CODEX_BIN not on PATH falls through too');
+  // v: a newer gatherer's file rewritten here keeps its v and its fields
+  const sec = Math.floor(now / 1000);
+  const base = { v: 2, at: now - 3600000, plan: 'plus', future_field: { x: 1 }, tried: now - 3600000,
+    five_hour: { used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 }, seven_day: null,
+    windows: [{ used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 }], reached: null, credits: null };
+  fs.writeFileSync(log, line(rl(42, 10), now - 60000) + '\n');
+  await CL.gatherAndKeep(base, { file, files: [log], live: true, now: () => now, askRateLimits: async () => null });
+  const after = CL.read(file);
+  assert.deepStrictEqual([after.v, after.future_field], [2, { x: 1 }], 'v not lowered, unknown fields carried');
+  assert.strictEqual(CL.vOf({ v: 1 }), 1); assert.strictEqual(CL.vOf({}), 1); assert.strictEqual(CL.vOf({ v: 'x' }), 1);
 });

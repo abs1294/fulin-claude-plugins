@@ -308,6 +308,26 @@ test('answering a Claude card whose process is gone fails honestly in Chinese an
   ch.shutdown();
 });
 
+test('a duplicate Claude request id keeps the first card; one notice sentence is written once (review 2026-12-21)', () => {
+  const d = tmp();
+  const log = [];
+  const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null });
+  const c = ch.create(d);
+  const res = listener();
+  ch.subscribe(c.sessionId, res);
+  ch.send(c.sessionId, 'x');
+  const p = log[0].p;
+  p.out({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' } } });
+  p.out({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'rm -rf x' } } });
+  assert.strictEqual(c.pending.size, 1);
+  assert.strictEqual(res.events.filter((e) => e.type === 'permission').length, 1, 'the second same-id card is not shown over the first');
+  assert.match(res.events.find((e) => e.type === 'permission').text, /ls/);
+  assert.strictEqual(ch._noticeOnce(c, '同一句提示'), true);
+  assert.strictEqual(ch._noticeOnce(c, '同一句提示'), false, 'the same sentence is not written twice');
+  assert.strictEqual(c.log.filter((x) => x.role === 'notice' && x.text === '同一句提示').length, 1);
+  ch.shutdown();
+});
+
 test('a question form is read from the transcript, shown as a form, and answered with the choices', () => {
   const d = tmp();
   const f = path.join(d, 't.jsonl');

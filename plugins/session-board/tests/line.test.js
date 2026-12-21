@@ -125,7 +125,7 @@ test('a model that does not answer in JSON, or fails: still a reply', async () =
   const r = rig(['就是一般的話']);
   await hook(r, body(ev('x')));
   await hook(r, body(ev('y')));
-  assert.deepStrictEqual(r.said(), ['就是一般的話', '出錯了：小秘書想不出來（no more）']);
+  assert.deepStrictEqual(r.said(), ['就是一般的話', '出錯了：小秘書想不出來：想不出來，稍後再試。'], 'the model runner\'s English error is not said to LINE');
 });
 
 test('the reply token while it is fresh, a push after; long answers split', async () => {
@@ -472,4 +472,21 @@ test('a failed approval is said in Chinese whole, never an English board code (r
   }
   const r = rig([], { board: (m, p) => (p === '/api/permission' ? { status: 200, json: { ok: true } } : null) });
   assert.strictEqual(await r.sec.act({ type: 'answer', sid: 's2', requestId: 'r9', allow: true }), '已核准（只核准這一次）。');
+});
+
+test('LINE words are Chinese whole: a push refusal, an image that cannot be saved, an unknown message kind (review 2026-12-21)', async () => {
+  const pushed = await L.push('嗨', { config: { secret: SECRET, token: 't', userId: ME },
+    line: async () => ({ status: 400, json: { message: 'Invalid reply token' } }) });
+  assert.strictEqual(pushed.ok, false);
+  assert.match(pushed.error, /LINE 沒有收下（回覆碼 400）/);
+  assert.ok(!/Invalid/.test(pushed.error), 'LINE\'s English message does not reach the user: ' + pushed.error);
+  const r = rig([], { fetchImage: async () => ({ status: 200, buf: Buffer.from('x'), mime: 'image/png' }) });
+  const blocker = path.join(path.dirname(r.stateFile), 'not-a-folder');
+  fs.writeFileSync(blocker, 'x'); r.sec.imageDir = blocker;   // saving under a file fails, in English
+  await r.sec.gotImage({ id: 'img1', contentProvider: { type: 'line' } }, 'rt', Date.now());
+  assert.match(r.said()[0], /圖片沒收到：存不下來/);
+  assert.ok(!/ENOTDIR|EEXIST|not-a-folder/.test(r.said()[0]), 'no errno or path reaches LINE: ' + r.said()[0]);
+  await hook(r, body({ type: 'message', webhookEventId: 'w-beacon', replyToken: 'rt', source: { type: 'user', userId: ME }, message: { type: 'beacon', id: 'm9' } }));
+  assert.match(r.said()[1], /收到的是其他種類/);
+  assert.ok(!/beacon/.test(r.said()[1]));
 });

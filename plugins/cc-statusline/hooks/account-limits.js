@@ -3,7 +3,11 @@
 // after a conversation answered, and kept in state/account-limits.json: for the
 // status line, and THE place every other plugin reads the limits from
 // (session-board, goal2 -- nobody else gathers them). Fields are added to it,
-// never changed; v goes up when one is added.
+// never changed, and adding one does not raise v (readers ignore unknown
+// fields; v only marks the file shape's generation -- data-boundary.md's
+// one rule, the same as codex-limits.js; unified 2026-12-21 after this
+// header said the opposite). A rewrite carries fields it does not know
+// and never lowers v, so an older gatherer does not strip a newer one's.
 //
 // Why: rate-limit-snapshots.json holds what each terminal session was LAST TOLD.
 // A session rewrites that figure every 30s with the time of the writing, so an
@@ -65,6 +69,7 @@ const REFRESH_MIN_MS = 30000;        // asked for by hand: not asked again withi
 const read = () => {
   try { const j = JSON.parse(fs.readFileSync(FILE, 'utf8')); return j && typeof j === 'object' && !Array.isArray(j) && j.v >= 1 ? j : {}; } catch (e) { return {}; }
 };
+const vOf = (j) => { const v = Number(j && j.v); return Number.isFinite(v) && v > 1 ? v : 1; };   // never lowered, never raised for a field added (codex-limits.js vOf)
 const every = (j) => (Number.isFinite(j.none_at) ? NONE_EVERY_MS : EVERY_MS);
 // A time further ahead than it can be (the clock was set back) does not hold the asking off.
 const due = (j, now = Date.now()) => !(Number.isFinite(j.next) && j.next > now && j.next - now <= every(j));
@@ -104,7 +109,7 @@ function kick(o = {}) {
       try {
         const cur = read();
         if (cur.kick_at !== now) return;
-        const back = Object.assign({}, cur, { v: 1, tried: Number.isFinite(cur.tried) ? cur.tried : 0 });
+        const back = Object.assign({}, cur, { v: vOf(cur), tried: Number.isFinite(cur.tried) ? cur.tried : 0 });
         if (was && Number.isFinite(was.next)) back.next = was.next; else delete back.next;
         if (was && Number.isFinite(was.kick_at)) back.kick_at = was.kick_at; else delete back.kick_at;
         writeKept(back);
@@ -119,7 +124,7 @@ function kick(o = {}) {
       if (!due(was, now) && !futureAt(was, now)) return false;
       // Claim before spawning (next + kick_at on disk first), so a burst of
       // Stop hooks spawns one asker, not one each (2026-12-19 review).
-      if (!writeKept(Object.assign({}, was, { v: 1, tried: Number.isFinite(was.tried) ? was.tried : 0, next: now + every(was), kick_at: now }))) return false;
+      if (!writeKept(Object.assign({}, was, { v: vOf(was), tried: Number.isFinite(was.tried) ? was.tried : 0, next: now + every(was), kick_at: now }))) return false;
     } finally { releaseLock(lock); }
     let child;
     try {
@@ -191,8 +196,29 @@ function ask() {
       if (done) return;
       done = true; clearTimeout(timer);
       if (!p || p.exitCode !== null || p.signalCode !== null) return resolve(v);
-      const hard = setTimeout(() => { try { p.kill(); } catch (e) {} resolve(v); }, END_MS);
-      p.once('exit', () => { clearTimeout(hard); resolve(v); });
+      // Resolves only after the process is reaped (review 2026-12-21, the
+      // codex asking's rule): resolving right after kill() let the
+      // gatherer's process.exit(0) run first, and a claude that ignored
+      // SIGTERM was left orphaned. The timers are ref'd on purpose --
+      // unref'd, beside a silent child they can be the only handles left
+      // and the process exits before they fire.
+      let hard = null, harder = null;
+      const settle = () => { clearTimeout(hard); clearTimeout(harder); resolve(v); };
+      hard = setTimeout(() => {
+        if (p.exitCode !== null || p.signalCode !== null) return settle();
+        try {
+          if (process.platform === 'win32' && p.pid) {
+            require('child_process').spawnSync('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+            return settle();
+          }
+          p.kill();
+        } catch (e) { return settle(); }
+        harder = setTimeout(() => {
+          try { if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL'); } catch (e) {}
+          harder = setTimeout(settle, 500);   // wait for the death itself, bounded (the exit listener settles sooner)
+        }, 500);
+      }, END_MS);
+      p.once('exit', settle);
       try { p.stdin.end(); } catch (e) {}
     };
     const timer = setTimeout(() => finish(null), GIVE_UP_MS);
@@ -226,7 +252,7 @@ async function askAndKeep(was) {
     // Future-stamped figures are garbage an asking repairs, not figures to
     // keep (they would win every comparison and freeze the file).
     const base = futureAt(was, tried) ? {} : was;
-    const claimed = Object.assign({}, base, { v: 1, tried, next: tried + every(base) });   // first: one that fails is not tried again at once
+    const claimed = Object.assign({}, base, { v: vOf(base), tried, next: tried + every(base) });   // first: one that fails is not tried again at once
     delete claimed.kick_at;   // the claim kick() left is spent
     if (!writeKept(claimed)) return { answered: false, wrote: false };
     const w = windows(await ask());
@@ -234,11 +260,15 @@ async function askAndKeep(was) {
     const at = Date.now();
     // "No limits" is also what is said while nobody is signed in: it does not wipe out figures of today.
     if (w.none && Number.isFinite(base.at) && at - base.at < KEEP_MS) {
-      const kept = Object.assign({}, base, { v: 1, tried, none_at: at, next: tried + NONE_EVERY_MS });
+      const kept = Object.assign({}, base, { v: vOf(base), tried, none_at: at, next: tried + NONE_EVERY_MS });
       delete kept.kick_at;
       return { answered: true, wrote: writeKept(kept), kept: true };
     }
-    return { answered: true, wrote: writeKept(w.none ? { v: 1, none: true, none_at: at, tried, next: tried + NONE_EVERY_MS } : { v: 1, at, five_hour: w.five_hour, seven_day: w.seven_day, tried, next: tried + EVERY_MS }) };
+    const KNOWN = new Set(['v', 'at', 'five_hour', 'seven_day', 'tried', 'none', 'none_at', 'next', 'kick_at']);
+    const carried = {}; for (const k of Object.keys(base)) if (!KNOWN.has(k)) carried[k] = base[k];
+    return { answered: true, wrote: writeKept(w.none
+      ? Object.assign(carried, { v: vOf(base), none: true, none_at: at, tried, next: tried + NONE_EVERY_MS })
+      : Object.assign(carried, { v: vOf(base), at, five_hour: w.five_hour, seven_day: w.seven_day, tried, next: tried + EVERY_MS })) };
 }
 
 async function main() {

@@ -29,8 +29,26 @@ function stateOf(w, nowSec) {
   if (typeof w.resets_at !== 'number' || w.resets_at - nowSec > 8 * 86400) return '';
   return w.resets_at > nowSec ? 'running' : 'over';
 }
+// The parsed interface file, kept by size+mtime (review 2026-12-21): one
+// /api/quota poll asked for the same few small files over twenty times
+// (relayDue, quota, waitFor, accountsView's view/queue/sources each
+// re-reading every account's and provider's file), and every open page
+// polls it every 15 seconds. Only the parse is kept -- running/over/
+// future are still judged against `now` on every look, and a rewritten
+// file (new size or mtime; the gatherers write atomically) is re-read.
+// A file gone or unreadable clears its entry, never serves the old parse.
+const parsedCache = new Map();
+const parseFile = (file) => {
+  let st; try { st = fs.statSync(file); } catch (e) { parsedCache.delete(file); return null; }
+  const tag = st.ino + ':' + st.size + ':' + st.mtimeMs, seen = parsedCache.get(file);
+  if (seen && seen.tag === tag) return seen.j;
+  let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
+  if (parsedCache.size > 64) parsedCache.clear();
+  parsedCache.set(file, { tag, j });
+  return j;
+};
 const load = (file, now) => {
-  let a = null; try { a = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
+  const a = parseFile(file);
   if (!a || typeof a !== 'object' || Array.isArray(a) || !(a.v >= 1)) return null;   // (no v: of before cc-statusline 1.9.0, not kept up to date)
   if (a.none === true) return { none: true };
   if (!Number.isFinite(a.at) || a.at <= 0 || a.at > now + 60000) return null;
@@ -135,7 +153,7 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
     : id === 'gemini' ? 'Gemini 額度要向 Google 查、需要它的登入憑證，看板不讀別人的憑證' : '';
   const none = { fiveHour: null, sevenDay: null, fiveHourState: '', sevenDayState: '', windows: [], seenAt: 0, from: '', source: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
   if (!file) return none;
-  let a = null; try { a = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
+  const a = parseFile(file);
   if (!a || typeof a !== 'object' || Array.isArray(a) || !(a.v >= 1)) return none;
   if (!Number.isFinite(a.at) || a.at <= 0) {
     return Object.assign({}, none, { unknown: shortStr(a.unknown, 300) || firstUnknown });

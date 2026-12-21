@@ -12141,6 +12141,7 @@ function fmicFor(t) {
   if (t.closest('.composer') || (t.voiceMic && !t.voiceFree)) return false;
   // (a box with a list to pick from - folders, a date or a time: pickTake moves the browser's list to data-sugg)
   if (t.readOnly || t.dataset.nomic != null || t.hasAttribute('list') || t.dataset.sugg || t.dataset.pick || t.classList.contains('mono')) return false;
+  if (/^(current-password|new-password|one-time-code)$/.test(t.autocomplete || '')) return false;   // a secret box, whatever its type says (review 2026-12-21)
   return !t.disabled || voice.target === t;
 }
 // room for the mic at the end of each such box, given when it is put on the page (so its words do not move on hover)
@@ -13902,7 +13903,7 @@ function askForm(p) {
         t.append(otrow, vst);
         // drawn again while the mic speaks into this same box (the history read again redraws the card): it goes on into this one
         const was = voice.target;
-        if (voice.state && was && was !== text && !was.isConnected && was.dataset.vkey === text.dataset.vkey) { text.value = was.value; if (text.value.trim()) inp.checked = true; voice.target = text; setTimeout(voiceLockCard, 0); }
+        if (!q.isSecret && voice.state && was && was !== text && !was.isConnected && was.dataset.vkey === text.dataset.vkey) { text.value = was.value; if (text.value.trim()) inp.checked = true; voice.target = text; setTimeout(voiceLockCard, 0); }   // a secret box never inherits a running mic either
       } else { t.append(el('b', '', label)); if (description) t.append(rich('div', 'od', description)); }
       inp.addEventListener('change', check);
       row.append(inp, t);

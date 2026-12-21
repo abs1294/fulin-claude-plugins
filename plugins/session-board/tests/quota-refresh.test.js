@@ -213,3 +213,32 @@ test('the 5-hour window state is reported even when it is not running, so the ro
   cput(null);
   assert.strictEqual(Q.readQuota(cf, now).fiveHourState, 'none');
 });
+
+test('quota files are parsed once per version, state still judged per look (review 2026-12-21)', () => {
+  const d = tmpDir('sb-qr-cache-');
+  try {
+    const f = path.join(d, 'account-limits.json'), now = Date.now(), sec = Math.floor(now / 1000);
+    const put = (pct, mtime) => {
+      fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, five_hour: { used_percentage: pct, resets_at: sec + 3600 }, seven_day: null }));
+      fs.utimesSync(f, new Date(mtime), new Date(mtime));
+    };
+    put(42, now - 10000);
+    assert.strictEqual(Q.readQuota(f, now).fiveHour.pct, 42);
+    assert.strictEqual(Q.readQuota(f, now).fiveHour.pct, 42, 'same version: the kept parse');
+    // judged per look, not cached as a result: after the reset the same
+    // parse reads as over, with no rewrite in between
+    assert.strictEqual(Q.readQuota(f, now + 3700000).fiveHour, null);
+    assert.strictEqual(Q.readQuota(f, now + 3700000).fiveHourState, 'over');
+    put(77, now - 5000);
+    assert.strictEqual(Q.readQuota(f, now).fiveHour.pct, 77, 'rewritten (new mtime): re-read, never the stale parse');
+    fs.rmSync(f);
+    assert.strictEqual(Q.readQuota(f, now).from, '', 'gone: nothing served from the cache');
+    // provider file the same
+    const pf = path.join(d, 'codex-limits.json');
+    fs.writeFileSync(pf, JSON.stringify({ v: 1, at: now - 60000, plan: 'plus', windows: [{ used_percentage: 42, resets_at: sec + 3600, window_minutes: 300 }] }));
+    assert.strictEqual(Q.readProviderQuota('codex', pf, now).fiveHour.pct, 42);
+    fs.writeFileSync(pf, JSON.stringify({ v: 1, at: now - 60000, plan: 'plus', windows: [{ used_percentage: 88, resets_at: sec + 3600, window_minutes: 300 }] }));
+    fs.utimesSync(pf, new Date(now - 1000), new Date(now - 1000));
+    assert.strictEqual(Q.readProviderQuota('codex', pf, now).fiveHour.pct, 88, 'provider rewrite re-read');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
