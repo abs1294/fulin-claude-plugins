@@ -329,14 +329,21 @@ test('sitting on Codex, the quota card draws Codex figures; without them, unknow
   // and the drawing really branches on it: bars, age and the no-data line are all behind !unknown
   const draw = page.slice(page.indexOf('function drawSideQuota'), page.indexOf('function moreQuota'));
   assert.match(draw, /額度未知/);
-  assert.match(draw, /if \(pq\) for \(const w of pq\.windows\)/);
-  assert.match(draw, /if \(!pq && !unknown && q\.sevenDay\)/);
+  assert.match(draw, /for \(const w of pq\.windows\) row\(quotaWindowLabel/);
+  assert.match(draw, /if \(q\.sevenDay\) row\('7 天'/);
   assert.match(draw, /額度未知.*why/);
   // unknown gets a ↻ too, and figures with every window over/idle say so
   assert.match(draw, /目前沒有可顯示的額度/);
   assert.match(draw, /noneRunning[\s\S]*quotaAskBtn\(\)/, 'the unknown / nothing-running line carries the refresh button');
   assert.match(draw, /pqAll && pqAll\.unknown/, 'the unknown reason is read only from this provider\'s figures');
-  assert.match(draw, /那次 Codex 回覆帶回來的數字/, 'the age title says whose clock it is');
+  assert.match(draw, /查到的數字，按 ↻ 現在再查一次/, 'the age title says the figures were asked for');
+  // the 5-hour row stays when its window is idle/over, marked in words
+  // (2026-12-21): vanishing read as "no 5-hour quota"
+  const idleOnly = Object.assign(q('codex'), { providerQuota: { provider: 'codex', windows: [], fiveHourState: 'over', seenAt: 1 } });
+  assert.strictEqual(g.quotaCardUnknown(idleOnly), null, 'a reported-but-reset 5h window is figures, not unknown');
+  assert.match(draw, /idleRow\(pq\.fiveHourState\)/);
+  assert.match(draw, /idleRow\(q\.fiveHourState\)/, 'Claude the same');
+  assert.match(draw, /已重置' : '未計時'/);
   // the popover does not block a hand switch to a used-up item
   const pop = page.slice(page.indexOf('function acctPop'), page.indexOf('function quotaQueue'));
   assert.match(pop, /!item\.usedUp/, 'used up is switchable by hand in the popover');

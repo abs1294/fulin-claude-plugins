@@ -2,6 +2,10 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.17.0] - 2026-12-21
+### Added
+- **Codex 額度主動查：provider 模組向 Codex 自己的 app-server 問。** 以前只能讀 Codex session log 裡上次回覆的 `rate_limits` 快照，按 ↻ 也只是重讀舊紀錄。現在 `hooks/limits/codex.js` 先用 `account/rateLimits/read` 向 Codex 自己的程序查即時額度（不跑回合、不花額度、不讀它的憑證），寫回同一個 `codex-limits.json` 形狀；問不到（舊版 CLI、沒裝、逾時、管線斷掉）退回 log 快照，回答形狀漂移（沒窗）也不會洗掉舊窗；程序問完就結束、逾時強制結束。背景蒐集只在數字缺失或太舊時才問，不會每次回覆都啟動 Codex。查額度一律在 cc-statusline 的 provider 模組，看板只讀檔。
+
 ## [1.16.6] - 2026-12-20
 ### Fixed
 - **Codex 額度蒐集讀 log 的成本降下來。** 以前每個 log 先讀尾端 2MB，48 個 log 一次蒐集最多讀 96MB，還把尾端每一行額度快照都解析一遍；現在先讀尾端 256KB（快照跟著每次回覆寫，本來就在尾端附近），找不到才往前倍增擴段（上限照舊 8MB），而且已經找到更新的快照之後，其他 log 裡不可能贏的快照行只看時間戳就跳過、不再整行解析。48 個 log 照舊全部看完、取時間最新的一份，檔案修改時間不代表快照新舊的規則不變。

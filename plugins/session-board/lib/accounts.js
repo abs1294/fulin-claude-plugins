@@ -453,7 +453,7 @@ class Accounts {
         current: a.id === this.state.current,
         signedIn: this.signedIn(a.id),
         duplicateBlocked: this._duplicateBlocked(a),   // sameAs, and that account is in the queue too (review 2026-12-15)
-        quota: { fiveHour: q.fiveHour || null, sevenDay: q.sevenDay || null, seenAt: q.seenAt || 0, from: q.from || '' },
+        quota: { fiveHour: q.fiveHour || null, sevenDay: q.sevenDay || null, fiveHourState: q.fiveHourState || '', seenAt: q.seenAt || 0, from: q.from || '' },
         usedUp: this._usedUp(q),
         loginCmd: a.id === DEFAULT_ID ? '' : this.loginCmd(a.id),
       });

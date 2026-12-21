@@ -451,3 +451,84 @@ test('kick: no Codex session logs, no gatherer process and no claim (review 2026
   assert.strictEqual(CL.kick({ file, home, spawn: fakeSpawn }), false);
   assert.strictEqual(spawned, 0);
 });
+
+test('app-server asking lives in the codex provider module; figures mapped, logs are the fallback (2026-12-21)', async () => {
+  const provider = require('../limits/codex');
+  const { EventEmitter } = require('events');
+  const sec = Math.floor(now / 1000);
+  const rateLimits = { limitId: 'codex', planType: 'plus',
+    primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: null },
+    secondary: { usedPercent: 13, windowDurationMins: 10080, resetsAt: sec + 345600 },
+    credits: { hasCredits: true, unlimited: false, balance: '12.5' }, rateLimitReachedType: null };
+  // a fake app-server: answers initialize, then account/rateLimits/read
+  const sent = [];
+  let killed = false;
+  const fakeSpawn = (file, args) => {
+    assert.deepStrictEqual(args, ['app-server']);
+    const child = new EventEmitter(); child.exitCode = null;
+    child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+    child.stdin = Object.assign(new EventEmitter(), { write(s) { sent.push(JSON.parse(s));
+      const m = sent[sent.length - 1];
+      if (m.method === 'initialize') setImmediate(() => child.stdout.emit('data', Buffer.from(JSON.stringify({ id: m.id, result: {} }) + '\n')));
+      if (m.method === 'account/rateLimits/read') setImmediate(() => child.stdout.emit('data',
+        Buffer.from(JSON.stringify({ method: 'account/rateLimits/updated', params: {} }) + '\n' + JSON.stringify({ id: m.id, result: { rateLimits } }) + '\n')));
+    }, end() {} });
+    child.kill = () => { killed = true; };
+    return child;
+  };
+  const got = await provider.askRateLimits({ bin: 'codex', spawn: fakeSpawn, timeoutMs: 2000, reapMs: 10 });
+  assert.deepStrictEqual(got, rateLimits, 'the provider asks Codex itself, notifications skipped');
+  assert.deepStrictEqual(sent.map((m) => m.method), ['initialize', 'initialized', 'account/rateLimits/read']);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(killed, 'the asking process is ended, not left running');
+  const f = CL.figuresFromAppServer(got, now);
+  assert.deepStrictEqual([f.plan, f.five_hour.used_percentage, f.five_hour.resets_at, f.seven_day.used_percentage, f.credits.balance],
+    ['plus', 0, null, 13, '12.5'], 'camelCase answer mapped into the file shape; an idle 5h window is kept as reported');
+  // a silent app-server times out and is killed; gatherAndKeep then falls back to the logs
+  let killed2 = false;
+  const silent = () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
+    c.exitCode = null; c.stdin = Object.assign(new EventEmitter(), { write() {}, end() {} }); c.kill = () => { killed2 = true; }; return c; };
+  assert.strictEqual(await provider.askRateLimits({ bin: 'codex', spawn: silent, timeoutMs: 50 }), null);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(killed2, 'timeout kills the process');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-ask-'));
+  const file = path.join(d, 'codex-limits.json');
+  const log = path.join(d, 'rollout-x.jsonl'); fs.writeFileSync(log, line(rl(42, 18)) + '\n');
+  const r = await CL.gatherAndKeep({}, { file, files: [log], now: () => now, askRateLimits: async () => null });
+  assert.strictEqual(r.found, true);
+  assert.strictEqual(CL.read(file).five_hour.used_percentage, 42, 'app-server silent: the log snapshot stands');
+  const r2 = await CL.gatherAndKeep(CL.read(file), { file, files: [log], live: true, now: () => now + 60000, askRateLimits: async () => rateLimits });
+  assert.strictEqual(r2.found, true);
+  assert.deepStrictEqual([CL.read(file).at, CL.read(file).seven_day.used_percentage], [now + 60000, 13],
+    'app-server answered: live figures replace the log snapshot');
+});
+
+test('a pipe breaking mid-asking resolves null, never crashes the gatherer (red-blue 2026-12-21)', async () => {
+  const provider = require('../limits/codex');
+  const { EventEmitter } = require('events');
+  const fakeSpawn = () => {
+    const child = new EventEmitter(); child.exitCode = null;
+    child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+    child.stdin = Object.assign(new EventEmitter(), {
+      write(s) { const m = JSON.parse(s);
+        if (m.method === 'initialize') setImmediate(() => child.stdout.emit('data', Buffer.from(JSON.stringify({ id: 1, result: {} }) + '\n')));
+        else setImmediate(() => child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })));
+      }, end() {} });
+    child.kill = () => { child.exitCode = 0; };
+    return child;
+  };
+  assert.strictEqual(await provider.askRateLimits({ bin: 'codex', spawn: fakeSpawn, timeoutMs: 2000 }), null);
+});
+
+test('a drifted app-server answer with no windows never washes the log windows away (red-blue 2026-12-21)', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-drift-'));
+  const file = path.join(d, 'codex-limits.json');
+  const log = path.join(d, 'rollout-x.jsonl'); fs.writeFileSync(log, line(rl(42, 18)) + '\n');
+  const drifted = { limitId: 'codex', planType: null,
+    primary: { used_percent: 42, window_minutes: 300 }, secondary: null,
+    credits: { hasCredits: true, unlimited: false, balance: '1' }, rateLimitReachedType: null };
+  const r = await CL.gatherAndKeep({}, { file, files: [log], live: true, now: () => now, askRateLimits: async () => drifted });
+  assert.strictEqual(r.found, true);
+  assert.deepStrictEqual([CL.read(file).five_hour.used_percentage, CL.read(file).source], [42, 'log'],
+    'windows from the log stand; the drifted answer is not adopted');
+});

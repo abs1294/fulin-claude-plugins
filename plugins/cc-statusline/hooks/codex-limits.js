@@ -4,16 +4,16 @@
 // reads Codex's limits from (docs/data-boundary.md, 2026-12-19; session-board's
 // quota card). Fields are added, never changed; v goes up when one is added.
 //
-// Why from the logs: Codex learns the numbers from the server's reply headers
-// and writes a rate_limits snapshot into every session's rollout file
+// Asked first, logs as the fallback (2026-12-21): the codex provider module
+// (hooks/limits/codex.js) asks Codex's own app-server
+// (account/rateLimits/read) for live figures -- no turn run, no quota spent,
+// no credentials read; Codex's own process answers. When that cannot be
+// asked (old CLI, not installed, silent), the newest rate_limits snapshot
+// Codex wrote into its session logs after a reply
 // (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl, $CODEX_HOME replaces ~/.codex)
-// after each reply, as a token_count event. There is no local command that
-// prints them without running a turn, and running one to ask would spend the
-// very quota being measured. So the newest snapshot in the newest logs is the
-// figure, and `at` is when that reply came back -- as fresh as the last Codex
-// reply on this machine, said as such wherever it is shown. The format is not
-// documented by OpenAI; parsing is defensive and an unrecognized shape yields
-// nothing rather than a wrong number.
+// is the figure, and `at` is when that reply came back. Either way the
+// shapes are not documented by OpenAI; parsing is defensive and an
+// unrecognized shape yields nothing rather than a wrong number.
 //
 // Only the rate_limits object is read out of a log line: no conversation text,
 // no token counts, nothing else leaves the file (data-boundary: content is not
@@ -275,6 +275,25 @@ function figures(rl, atMs) {
   };
 }
 
+// The app-server's answer (camelCase) -> the same figures, through the one
+// judgment figures() makes. atMs: when the answer came back -- live figures,
+// so the gathering's own time.
+function figuresFromAppServer(rl, atMs) {
+  if (!rl || typeof rl !== 'object' || Array.isArray(rl)) return null;
+  const w = (x) => x && typeof x === 'object' ? {
+    used_percent: x.usedPercent, window_minutes: x.windowDurationMins,
+    resets_at: x.resetsAt === undefined ? null : x.resetsAt,
+  } : null;
+  const c = rl.credits && typeof rl.credits === 'object' ? {
+    has_credits: rl.credits.hasCredits, unlimited: rl.credits.unlimited, balance: rl.credits.balance,
+  } : null;
+  return figures({
+    limit_id: rl.limitId, plan_type: rl.planType,
+    primary: w(rl.primary), secondary: w(rl.secondary),
+    credits: c, rate_limit_reached_type: rl.rateLimitReachedType,
+  }, atMs);
+}
+
 // The event time as an ISO string (what Codex writes), or as epoch
 // milliseconds/seconds in a number - Date.parse of a number is NaN, and
 // the snapshot was skipped for its stamp alone (review 2026-12-20).
@@ -450,12 +469,34 @@ async function gatherAndKeep(was, o = {}) {
   const claimed = Object.assign({}, base, { v: 1, tried, next: tried + EVERY_MS });
   delete claimed.kick_at;
   if (!writeKept(file, claimed)) return { found: false, wrote: false };
-  const f = gather(o);
+  // asked live first (the provider module asks Codex's app-server); the logs
+  // are the fallback, and a failed asking never loses the log snapshot.
+  // Asked by hand (o.live: ↻, a board Codex turn ending) always; the
+  // periodic kick asks only when the figures standing are missing or stale,
+  // so a Claude reply every five minutes does not spawn Codex each time.
+  let f = null, source = 'log';
+  const stale = !Number.isFinite(base.at) || tried - base.at > 30 * 60000;
+  if (o.live || stale) {
+    try {
+      const ask = o.askRateLimits || require('./limits/codex').askRateLimits;
+      f = figuresFromAppServer(await ask(Object.assign({}, o, { home: o.home || codexHome(o.env) })), o.now ? o.now() : Date.now());
+      if (f) source = 'asked';
+    } catch (e) { f = null; }
+  }
+  // an answer with no windows while windows stand (or the logs have them)
+  // is a shape drifted, not a credits-only plan discovered: never wash the
+  // windows away with it (red-blue 2026-12-21)
+  if (f && !f.windows.length) {
+    const log = gather(o);
+    if ((log && log.windows.length) || (Array.isArray(base.windows) && base.windows.length)) { f = log; source = 'log'; }
+  }
+  if (!f) { f = gather(o); source = 'log'; }
+  if (f && !f.plan && base.plan) f.plan = base.plan;
   if (!f) return { found: false, wrote: true };
   // an older snapshot never replaces a newer one (logs pruned, clock moved)
   if (Number.isFinite(base.at) && base.at > f.at) return { found: true, wrote: true, kept: true };
   if (Number.isFinite(base.at) && base.at === f.at) return { found: true, wrote: true, kept: true };
-  return { found: true, wrote: writeKept(file, Object.assign({ v: 1 }, f, { tried, next: tried + EVERY_MS })) };
+  return { found: true, wrote: writeKept(file, Object.assign({ v: 1 }, f, { source, tried, next: tried + EVERY_MS })) };
 }
 
 async function main(o = {}) {
@@ -491,7 +532,7 @@ async function refresh(o = {}) {
       return of(was, false, Number.isFinite(was.at) ? '' : '剛剛查過但找不到 Codex 的額度紀錄（這台電腦還沒有 Codex 回覆過），30 秒後再試',
         stale ? '30 秒內剛蒐集過，這次沒有再蒐集；顯示的是上次的數字' : '');
     }
-    const got = await gatherAndKeep(was, o);
+    const got = await gatherAndKeep(was, Object.assign({}, o, { live: true }));
     const after = read(file);
     if (!got.wrote) return of(after, true, 'Codex 額度蒐集到了但寫不進去（' + file + '），顯示的還是舊數字');
     if (got.found) return of(after, true, '', got.kept ? '這次沒有找到比現有更新的 Codex 額度紀錄，顯示的是上次的數字' : '');
@@ -501,7 +542,7 @@ async function refresh(o = {}) {
   } finally { releaseLock(lock); }
 }
 
-module.exports = { kick, read, due, throttled, futureAt, fileOf, figures, dedupeWindows, normPlan, fromText, fromFile, logs, gather, gatherAndKeep, main, refresh, codexHome, cleanCredits, shortStr, FILE, EVERY_MS, REFRESH_MIN_MS, MAX_FILES, TAIL_BYTES, TAIL_MAX_BYTES, LOG_DAYS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES };
+module.exports = { kick, read, due, throttled, futureAt, fileOf, figures, figuresFromAppServer, dedupeWindows, normPlan, fromText, fromFile, logs, gather, gatherAndKeep, main, refresh, codexHome, cleanCredits, shortStr, FILE, EVERY_MS, REFRESH_MIN_MS, MAX_FILES, TAIL_BYTES, TAIL_MAX_BYTES, LOG_DAYS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES };
 if (require.main === module && process.argv[2] === '--ask') main().catch(() => {}).then(() => process.exit(0));
 if (require.main === module && process.argv[2] === '--refresh') {
   refresh().catch((e) => ({ ok: false, asked: false, error: String((e && e.message) || e).slice(0, 200) }))

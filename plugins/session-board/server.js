@@ -1379,7 +1379,7 @@ function createServer(token, port, deps = {}) {
     if (cur && cur.provider !== 'claude') {
       const pq = readProviderQuota(cur.provider);
       providerQuota = planMismatchOf(cur, pq)
-        ? Object.assign({}, pq, { provider: cur.provider, fiveHour: null, sevenDay: null, windows: [],
+        ? Object.assign({}, pq, { provider: cur.provider, fiveHour: null, sevenDay: null, fiveHourState: '', windows: [],
             planMismatch: true, unknown: accounts.availability(cur).status })
         : Object.assign({ provider: cur.provider }, pq);
     }

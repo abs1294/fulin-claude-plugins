@@ -20,7 +20,7 @@
 | 資料 | 原始來源 |
 | --- | --- |
 | 帳號額度（5 小時、7 天） | 向 Claude Code 查（get_usage）、狀態列收到的額度 |
-| Codex 帳號額度（5 小時、7 天） | Codex 自己 session log（rollout jsonl）裡的 `rate_limits` 快照（2026-12-19 起，見「非 Claude provider 的額度」） |
+| Codex 帳號額度（5 小時、7 天） | cc-statusline 的 codex provider 向 Codex 自己的 app-server 查（`account/rateLimits/read`，2026-12-21 起），問不到退回它 session log 裡的 `rate_limits` 快照（見「非 Claude provider 的額度」） |
 | token 用量、花費 | 對話紀錄裡每則回應的 usage、牌價表 |
 | context 用掉多少 | 最近一則回應的 usage |
 | 對話活動（訊息數、壓縮次數、子代理、skill、MCP、改過的檔、排程、摘要） | hook 收到的內容 |
@@ -110,7 +110,16 @@ Promise、未來的 `at`）一律當這次沒查到，舊數字留著或寫 `unk
 各家現況：
 
 - **Claude**：`hooks/account-limits.js` 向 Claude Code 查（既有），介面檔 `S/account-limits.json`（分 profile）。
-- **Codex**：`hooks/codex-limits.js` 讀 Codex 自己 session log
+- **Codex**：先由 provider 模組（`hooks/limits/codex.js`）向 Codex 自己的
+  app-server 查（`account/rateLimits/read`，2026-12-21 起，使用者要求 ↻ 要能
+  主動查）：不跑回合、不花額度、不讀 Codex 的憑證，是 Codex 自己的程序回答
+  自己帳號的數字；看板不自己問，只讀介面檔（跟 Copilot／Gemini 同一分工）。
+  啟動頻率界定：按 ↻／看板 Codex 回合結束時問一次；背景蒐集（最多 5 分鐘一次）
+  只在數字缺失或超過 30 分鐘舊時才問，不會每次 Claude 回覆都啟動 Codex 程序。
+  主動查用的 `CODEX_HOME` 跟 log 蒐集同一解讀（相對路徑從家目錄算、絕對化後
+  傳給 app-server），所以問的帳號跟 log 的帳號一致；跟看板回合的相對路徑
+  解讀可能不一致的 caveat 同下。
+  問不到（舊版 CLI、沒裝、沒回應）才退回讀 Codex 自己 session log
   （`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`，`$CODEX_HOME` 換位置）尾端
   `token_count` 事件的 `rate_limits` 快照，只取那個物件，不讀對話內容、不記 token 數。
   `CODEX_HOME` 的解讀要說清楚：蒐集端把相對路徑一律從家目錄算（`~` 也是家目錄；
@@ -118,8 +127,9 @@ Promise、未來的 `at`）一律當這次沒查到，舊數字留著或寫 `unk
   磁碟算），所以每次蒐集看的是同一個資料夾；但 Codex 本人可能把相對路徑從它
   執行時的工作資料夾算，看板或終端機的 Codex 回合就可能把 log 寫到別的地方、
   蒐集不到。兩邊保證一致的只有絕對路徑（或 `~` 開頭），相對路徑不保證。
-  `limit_id` 不是 `codex` 的是單一模型的額度桶，跳過。`at` 是那次回覆的時間——
-  數字跟這台電腦上最後一次 Codex 回覆一樣新，畫面要寫幾分鐘前。格式不是 OpenAI
+  `limit_id` 不是 `codex` 的是單一模型的額度桶，跳過。`at` 是查到的時間
+  （app-server 回答的時間；退回 log 時是那次回覆的時間），畫面要寫幾分鐘前。
+  格式不是 OpenAI
   公開介面，解析防禦式：認不得就當沒有，不給錯數字；時間戳在未來的快照不採，
   介面檔裡若有未來的 `at`（時鐘被調過、檔案從別台複製來），下一次蒐集會修掉，
   不會被它凍住。掃最近 31 天的日期資料夾（月視窗的最後一份快照可能幾週前，
@@ -147,7 +157,7 @@ Promise、未來的 `at`）一律當這次沒查到，舊數字留著或寫 `unk
 | 介面 | 檔案 | 欄位 | 多久更新 | 產生者 |
 | --- | --- | --- | --- | --- |
 | 帳號額度 | `S/account-limits.json` | `v:1`、`at`、`tried`、`none`、`five_hour`、`seven_day`；視窗是 `{used_percentage, resets_at(秒或 null)}` 或 null。null＝帳號沒有這個額度；`resets_at` 是 null＝有、目前沒在計時；`none:true`＝這個帳號沒有這種額度（API key） | 每次回覆完，最多 5 分鐘一次 | `hooks/account-limits.js`（1.9.0 起） |
-| Codex 帳號額度 | `S/codex-limits.json` | `v:1`、`at`（那次 Codex 回覆的時間）、`plan`、`five_hour`、`seven_day`、`windows`（全部視窗，`{used_percentage, resets_at(秒或 null), window_minutes}`，短到長；同長度重複出現先取還在計時的、其次最高的那個）、`reached`、`credits`、`tried`；視窗 null＝方案沒有這個視窗。其他 provider 同形狀：`S/<id>-limits.json`，查不到時是 `{v:1, tried, unknown: 原因}` | Claude 回覆完（Stop hook 觸發，最多 5 分鐘一次）、看板 Codex 回合結束（看板請 cc-statusline 重查，見「入口」）、按 ↻ 立即 | `hooks/codex-limits.js`／`hooks/provider-limits.js`（1.16.0 起） |
+| Codex 帳號額度 | `S/codex-limits.json` | `v:1`、`at`（查到的時間；退回 log 時是那次回覆的時間）、`plan`、`five_hour`、`seven_day`、`windows`（全部視窗，`{used_percentage, resets_at(秒或 null), window_minutes}`，短到長；同長度重複出現先取還在計時的、其次最高的那個）、`reached`、`credits`、`tried`；視窗 null＝方案沒有這個視窗。其他 provider 同形狀：`S/<id>-limits.json`，查不到時是 `{v:1, tried, unknown: 原因}` | Claude 回覆完（Stop hook 觸發，最多 5 分鐘一次）、看板 Codex 回合結束（看板請 cc-statusline 重查，見「入口」）、按 ↻ 立即 | `hooks/codex-limits.js`／`hooks/provider-limits.js`（1.16.0 起） |
 | 單一對話用量 | `S/claude-toksum2-<sid>.json` | `v:1`、`at`、`total`：`cost`、`tok`、`mainCost`、`mainTok`、`agentCost`、`agentTok`、`agentRuns`、`unpricedTok`、`approxTok`（後兩個大於 0＝有一部分沒有單價或是暫估單價）；`context`：`{tokens, model, effort, at}`，最近一則回覆送進模型的量，還沒回覆過是 null | 回覆完、送出訊息、子代理結束、狀態列刷新 | `scripts/lib-session-usage.js`（1.10.0 起） |
 | 每則用量紀錄 | `U/records/meta.json`、`U/records/<yyyy-mm>/<專案>.jsonl`（專案＝對話紀錄的資料夾名，超過 180 字的縮短，跟 `meta.projects` 同名） | 一行一則，已去重、已計價，只增不減：`id`、`ts`、`sid`、`agent`、`role`、`team`、`file`、`line`、`model`、`key`、`in`、`out`、`cw5`、`cw1`、`rd`、`think`、`cost`、`flag`、`entry`、`acct`；0 與空字串省略；月份照 `ts` 的 UTC。`acct`（1.15.0 起，2026-12-10）＝產生該則的帳號 profile 識別：該 profile 設定目錄絕對路徑的 md5 base64 前 12 字（`scripts/lib-records.js` 的 `acctKey(dir)`；預設帳號算 `~/.claude` 的，所以每個帳號都有值可對應；路徑本身不寫進紀錄）。只在 hook 指名該對話來收集時蓋章——那時收集程序的 `CLAUDE_CONFIG_DIR` 就是該對話跑的帳號；指名收集同時觸發全掃時，也只有被指名那個對話（含其子代理）的紀錄蓋章。全掃收集到的不蓋：全掃程序的環境不代表那些對話的帳號，蓋了會歸錯。沒有 `acct`＝不知道是哪個帳號（舊紀錄、全掃先收到的、複製對話帶過來後由全掃定案的），匯總時當未知，不要當預設帳號。`meta.json`：`v:1`、`at`、`prices`、`modelIds`、`projects`、`months`、`records`、`unread`（上次全部看過時有幾份讀不到，不是 0 就代表可能少算）。逐欄說明在 `scripts/lib-records.js` 檔頭。Claude Code 清掉對話紀錄之後仍留著 | 該對話回覆完、送出訊息、子代理結束；全部對話最多 10 分鐘一次（`meta.at`＝上次全部看過的時間） | `scripts/lib-records.js`（1.10.0 起） |
 | 全機用量明細 | `U/cc-statusline-usage-detail.json` | `v:1`、`at`、`sig`、`tz`、`prices`、`modelIds`、`byDay`、`byModel`、`byProject`、`sessions`、`sessionsTotal`、`sessionsRest` | 最多 15 分鐘一次（1.9.x 是 6 小時） | `scripts/all-usage-refresh.js`：從每則用量紀錄匯總（1.9.0 起） |

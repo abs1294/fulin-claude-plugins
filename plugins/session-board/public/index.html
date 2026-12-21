@@ -15691,10 +15691,11 @@ function acctTable(d, cur, mo) {
     if (!a) { q.append(el('span', '', '沒有額度資料')); return q; }
     if (!a.signedIn) { q.append(el('span', '', a.sameAs ? '跟「' + a.sameAs + '」是同一個帳號' : '沒有登入')); return q; }
     if (quota.from === 'none') { q.append(el('span', '', '沒有限制')); return q; }
-    if (!quota.fiveHour && !quota.sevenDay) { q.append(el('span', '', '沒有額度資料')); return q; }
+    if (!quota.fiveHour && !quota.sevenDay && quota.fiveHourState !== 'idle' && quota.fiveHourState !== 'over') { q.append(el('span', '', '沒有額度資料')); return q; }
     for (const [label, w] of [['5 小時', quota.fiveHour], ['7 天', quota.sevenDay]]) {
       const s = el('span', '');
-      s.append(label + ' ', el('b', w && w.pct >= 100 ? 'used' : '', w ? w.pct + '%' : '—'));
+      const idle = !w && label === '5 小時' && (quota.fiveHourState === 'idle' || quota.fiveHourState === 'over');
+      s.append(label + ' ', el('b', w && w.pct >= 100 ? 'used' : '', w ? w.pct + '%' : idle ? (quota.fiveHourState === 'over' ? '已重置' : '未計時') : '—'));
       if (w) s.append(' · ' + left(w.resetsAt) + '後重置');
       q.append(s);
     }
@@ -16826,7 +16827,9 @@ function quotaCardUnknown(q) {
   const queue = quotaQueue(q || {}), cur = queue.find((i) => i.current) || queue[0];
   if (!cur || cur.provider === 'claude') return null;
   const pq = quotaProviderFigures(q);
-  return pq && pq.windows && pq.windows.length ? null : cur;
+  // a reported 5-hour window that is idle/over still draws its row (marked
+  // reset/idle, 2026-12-21): figures, not unknown
+  return pq && ((pq.windows && pq.windows.length) || pq.fiveHourState === 'idle' || pq.fiveHourState === 'over') ? null : cur;
 }
 const FIVE_HOUR_MINUTES = 300, SEVEN_DAY_MINUTES = 7 * 24 * 60;   // the two windows by length, in minutes
 const quotaWindowLabel = (mins) => mins === FIVE_HOUR_MINUTES ? '5 小時' : mins === SEVEN_DAY_MINUTES ? '7 天' : mins % 1440 === 0 ? (mins / 1440) + ' 天' : mins % 60 === 0 ? (mins / 60) + ' 小時' : mins + ' 分鐘';
@@ -16909,7 +16912,7 @@ function drawSideQuota() {
   }
   const unknown = quotaCardUnknown(q);
   const pqAll = quotaProviderFigures(q);   // this provider's figures only, never the previous one's
-  const pq = !unknown && pqAll && pqAll.windows && pqAll.windows.length ? pqAll : null;
+  const pq = !unknown && pqAll && ((pqAll.windows && pqAll.windows.length) || pqAll.fiveHourState === 'idle' || pqAll.fiveHourState === 'over') ? pqAll : null;
   if (unknown) {
     // the reason, too, only when it is this provider's own; a plan mismatch
     // says so in the queue row's status (another plan's bars are not drawn)
@@ -16954,20 +16957,39 @@ function drawSideQuota() {
     r.title = label + '額度已用 ' + w.pct + '%' + pace + '；' + left(w.resetsAt) + '後重置。直線是時間走到的位置，整個帳號所有 session 共用';
     box.append(r);
   };
-  if (pq) for (const w of pq.windows) row(quotaWindowLabel(w.minutes), w);
-  else if (!unknown && q.fiveHour) row('5 小時', q.fiveHour);
-  if (!pq && !unknown && q.sevenDay) row('7 天', q.sevenDay);
+  // the 5-hour row stays even when its window is not running (2026-12-21):
+  // vanishing read as "no 5-hour quota". Marked reset/idle in words, no
+  // invented percentage; an account with no 5-hour window gets no row.
+  const idleRow = (state) => {
+    const r = el('div', 'sq');
+    const sl = el('span', 'sl', '5 小時'); sl.append(el('span', 'sx', '額度'));
+    const word = state === 'over' ? '已重置' : '未計時';
+    r.append(sl, el('div', 'mbar'), el('b', '', '—'), el('span', 'sr', word));   /* short: a phone half-row truncates the rest; the title carries it */
+    r.title = '5 小時額度' + word + '：這個帳號有 5 小時額度，現在沒有在計時，下次用才開始算，整個帳號所有 session 共用';
+    box.append(r);
+  };
+  if (pq) {
+    if (!pq.windows.some((w) => w.minutes === FIVE_HOUR_MINUTES)
+      && (pq.fiveHourState === 'idle' || pq.fiveHourState === 'over')) idleRow(pq.fiveHourState);
+    for (const w of pq.windows) row(quotaWindowLabel(w.minutes), w);
+  } else if (!unknown) {
+    if (q.fiveHour) row('5 小時', q.fiveHour);
+    else if (q.fiveHourState === 'idle' || q.fiveHourState === 'over') idleRow(q.fiveHourState);
+    if (q.sevenDay) row('7 天', q.sevenDay);
+  }
   box.classList.toggle('one', box.querySelectorAll('.sq').length === 1);   // one limit only (the 5-hour one is not always reported): the whole row
   // how old it is, and what is missing for it to be kept up to date (cc-statusline gathers it, the board only reads)
   // - after the last limit's own line, not a line of its own (asked 2026-11-25); two side by side on a phone have no room for it.
   // Always said, with ↻ beside it (asked 2026-11-28): cc-statusline asks Claude Code again at once, not after its 5 minutes.
   // (just 「剛剛」 / 「27 分鐘前」 on the card - asked 2026-12-05; the title says what it is)
   const seenAt = pq ? pq.seenAt : q.seenAt;
-  // whose clock the age is: Claude's figures are when Claude Code answered a
-  // asking; Codex's are when its last reply came back -- the title says which,
-  // so an old Codex number is not read as a fresh check (2026-12-19 review)
+  // whose clock the age is: when the figures were last asked for and
+  // answered (Codex is asked live through its app-server since 2026-12-21,
+  // its logs the fallback) -- the title says so either way
   const age = () => { const a = ago(Date.now() - seenAt), t = a === '剛剛' ? a : a + '前', e = el('span', 'sq-age', t);
-    e.title = pq ? 'Codex 額度是' + (a === '剛剛' ? '' : ' ') + t + '那次 Codex 回覆帶回來的數字，之後沒有回覆就一直是這個數字'
+    e.title = pq ? (pq.source === 'log'
+      ? 'Codex 額度是' + (a === '剛剛' ? '' : ' ') + t + '那次 Codex 回覆帶回來的數字，按 ↻ 現在主動查一次'
+      : 'Codex 額度是' + (a === '剛剛' ? '' : ' ') + t + '查到的數字，按 ↻ 現在再查一次')
       : '額度是' + (a === '剛剛' ? '' : ' ') + t + '查到的數字'; return e; };
   const quotaLines = [...box.querySelectorAll('.sq .sr')];
   if (!unknown && quotaLines.length && seenAt) {

@@ -162,3 +162,32 @@ test('third review: copilot future at keeps its reason; reached history dropped;
   q = Q.readProviderQuota('codex', f, now);
   assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [true, null]);
 });
+
+test('the 5-hour window state is reported even when it is not running, so the row can stay (2026-12-21)', () => {
+  const d = tmpDir('sb-5h-'), f = path.join(d, 'codex-limits.json'), now = Date.now(), sec = Math.floor(now / 1000);
+  const put = (j) => fs.writeFileSync(f, JSON.stringify(Object.assign({ v: 1, at: now - 60000, plan: 'plus' }, j)));
+  // 5h over, 7d running (the screenshot): the 5h window was reported, so its state says over
+  put({ windows: [{ used_percentage: 30, resets_at: sec - 3600, window_minutes: 300 },
+    { used_percentage: 13, resets_at: sec + 345600, window_minutes: 10080 }] });
+  let q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.fiveHour, q.fiveHourState, q.sevenDay.pct], [null, 'over', 13]);
+  // 5h idle (reported, none running): idle
+  put({ windows: [{ used_percentage: 0, resets_at: null, window_minutes: 300 },
+    { used_percentage: 13, resets_at: sec + 345600, window_minutes: 10080 }] });
+  q = Q.readProviderQuota('codex', f, now);
+  assert.strictEqual(q.fiveHourState, 'idle');
+  // weekly-only plan: no 5h window reported at all, no row invented
+  put({ plan: 'pro', windows: [{ used_percentage: 13, resets_at: sec + 345600, window_minutes: 10080 }] });
+  q = Q.readProviderQuota('codex', f, now);
+  assert.strictEqual(q.fiveHourState, 'none');
+  // Claude the same: idle/over reported, none when the account has no such limit
+  const cf = path.join(d, 'account-limits.json');
+  const cput = (five) => fs.writeFileSync(cf, JSON.stringify({ v: 1, at: now - 60000, five_hour: five,
+    seven_day: { used_percentage: 13, resets_at: sec + 345600 } }));
+  cput({ used_percentage: 0, resets_at: null });
+  assert.deepStrictEqual([Q.readQuota(cf, now).fiveHour, Q.readQuota(cf, now).fiveHourState], [null, 'idle']);
+  cput({ used_percentage: 30, resets_at: sec - 3600 });
+  assert.strictEqual(Q.readQuota(cf, now).fiveHourState, 'over');
+  cput(null);
+  assert.strictEqual(Q.readQuota(cf, now).fiveHourState, 'none');
+});

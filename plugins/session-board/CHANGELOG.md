@@ -2,6 +2,10 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.86.0] - 2026-12-21
+### Fixed
+- **Codex 額度按 ↻ 真的主動查，5 小時列固定顯示。** 以前 Codex 額度只能從它上次回覆的紀錄裡撿，按 ↻ 只是重讀舊紀錄，數字停在 8 小時前、5 小時窗重置後整列消失，看起來像沒有 5 小時額度。現在 cc-statusline 的 codex provider 向 Codex 自己的 app-server 查即時額度（不跑回合、不花額度、不讀它的憑證），問不到才退回讀紀錄；看板照舊只讀 cc-statusline 寫的檔案。5 小時列固定留著：正在計時照常畫條，已重置／未計時明寫「已重置／未計時 · 下次用才開始計時」，不畫假百分比；本來就沒有 5 小時窗的方案（例如只有週窗）不生假列。Claude 的 5 小時列同一做法，戰情室帳號表也照寫。
+
 ## [0.85.0] - 2026-12-21
 ### Changed
 - **Codex／Copilot／Gemini 的授權改沿用各家自己的設定，看板不再自己卡。** 以前看板把 Claude 的權限模式翻成各家的限制旗標（Codex 唯讀／只能寫資料夾、Copilot 工具白名單、Gemini 核可模式），一般模式的 Codex 就變唯讀、連自己技能檔都讀不到，而且看板根本沒有地方能改那個模式。現在一般對話看板不送任何權限旗標：Codex 照 `~/.codex/config.toml` 的 `sandbox_mode`／`approval_policy`，Copilot 照它儲存的授權，Gemini 照它設定裡的 `defaultApprovalMode`；Claude 對話照舊。資產轉換也不再把 Claude 的 `defaultMode` 寫進 Codex 的 `config.toml`（以前 plan 會寫 `sandbox_mode = "read-only"`，舊版看板寫的那行下次同步會清掉，你手寫的不動），清冊明說權限不轉、沿用各家設定。看板自己的整合對話維持唯讀、冒煙驗證維持能跑工具，你勾的全部不問（合作／排程）維持整台放行——那是你選的，不是看板分的。

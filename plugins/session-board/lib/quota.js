@@ -36,14 +36,17 @@ const load = (file, now) => {
   if (!Number.isFinite(a.at) || a.at <= 0 || a.at > now + 60000) return null;
   return { at: a.at, w5: a.five_hour, w7: a.seven_day, s5: stateOf(a.five_hour, now / 1000), s7: stateOf(a.seven_day, now / 1000) };
 };
-// -> {fiveHour, sevenDay: {pct, resetsAt (ms)} | null (none, or not running, or over), seenAt: when Claude Code said so (ms, 0:
-//     never), from: 'asked' | 'none' (no such limits) | '' (nothing there)}
+// -> {fiveHour, sevenDay: {pct, resetsAt (ms)} | null (none, or not running, or over),
+//     fiveHourState: 'running' | 'idle' | 'over' | 'none' | '' -- whether the account has a
+//     5-hour window at all, so the card keeps its row (marked reset/idle) instead of the
+//     row vanishing and reading as "no 5-hour quota" (2026-12-21); 'none' invents no row,
+//     seenAt: when Claude Code said so (ms, 0: never), from: 'asked' | 'none' | ''}
 function readQuota(file = FILE, now = Date.now()) {
-  const a = load(file, now); if (!a || a.none) return { fiveHour: null, sevenDay: null, seenAt: 0, from: a ? 'none' : '' };
+  const a = load(file, now); if (!a || a.none) return { fiveHour: null, sevenDay: null, fiveHourState: a ? 'none' : '', seenAt: 0, from: a ? 'none' : '' };
   // pct is what is shown (rounded, never over 100); rawPct is what is judged
   // by (99.6% shows 100% but is not used up, 2026-12-19 review)
   const win = (w, st) => (st === 'running' ? { pct: Math.min(100, Math.max(0, Math.round(w.used_percentage))), rawPct: w.used_percentage, resetsAt: w.resets_at * 1000 } : null);
-  return { fiveHour: win(a.w5, a.s5), sevenDay: win(a.w7, a.s7), seenAt: a.at, from: 'asked' };
+  return { fiveHour: win(a.w5, a.s5), sevenDay: win(a.w7, a.s7), fiveHourState: a.s5, seenAt: a.at, from: 'asked' };
 }
 
 // "After the limit resets": which one that is (2026-11-24: 帳號沒有 5 小時額度時也改等 7 天; the same in goal2's delaylocal).
@@ -122,7 +125,7 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
   // (the words cc-statusline's limits/<id>.js would say, before anything was gathered)
   const firstUnknown = id === 'copilot' ? 'GitHub 沒有公開的本機額度來源，剩餘 AI Credits 查不到'
     : id === 'gemini' ? 'Gemini 額度要向 Google 查、需要它的登入憑證，看板不讀別人的憑證' : '';
-  const none = { fiveHour: null, sevenDay: null, windows: [], seenAt: 0, from: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
+  const none = { fiveHour: null, sevenDay: null, fiveHourState: '', windows: [], seenAt: 0, from: '', source: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
   if (!file) return none;
   let a = null; try { a = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
   if (!a || typeof a !== 'object' || Array.isArray(a) || !(a.v >= 1)) return none;
@@ -143,11 +146,15 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
     a.five_hour && Object.assign({}, a.five_hour, { window_minutes: FIVE_HOUR_MINUTES }),
     a.seven_day && Object.assign({}, a.seven_day, { window_minutes: SEVEN_DAY_MINUTES }),
   ]);
-  let reportedValid = 0;
+  let reportedValid = 0, fiveHourState = 'none';
   for (const w of reported) {
     const st = providerStateOf(w, now / 1000);
     if (st !== 'running' && st !== 'over' && st !== 'idle') continue;
     reportedValid++;
+    // the 5-hour window was reported, running or not: its row stays on the
+    // card (2026-12-21). A running one wins over an over/idle duplicate;
+    // never reported at all (a weekly-only plan) stays 'none', no fake row.
+    if (w.window_minutes === FIVE_HOUR_MINUTES && (fiveHourState === 'none' || st === 'running' || (st === 'idle' && fiveHourState === 'over'))) fiveHourState = st;
     const running = st === 'running';
     const had = byMins.get(w.window_minutes);
     if (!had || (running && !had._running) || (running === had._running && w.used_percentage > had.rawPct)) {
@@ -161,7 +168,7 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
   const windows = [...byMins.values()].filter((w) => w._running)
     .map(({ _running, ...w }) => w).sort((x, y) => x.minutes - y.minutes);
   return { fiveHour: windows.find((w) => w.minutes === FIVE_HOUR_MINUTES) || null, sevenDay: windows.find((w) => w.minutes === SEVEN_DAY_MINUTES) || null,
-    windows, seenAt: a.at, from: id,
+    fiveHourState, windows, seenAt: a.at, from: id, source: shortStr(a.source, 20),
     plan: shortStr(a.plan, 40).trim().toLowerCase().replace(/_/g, '-'),
     // reached stands only while a window runs, or when the provider reports
     // no windows at all (a reached-only plan, judged fresh in accounts.js):
@@ -208,7 +215,7 @@ function refreshQuota(o = {}) {
 }
 
 // The same ↻ for a non-Claude provider: cc-statusline's provider runner
-// gathers that provider now (Codex re-reads its logs; Copilot answers with
+// gathers that provider now (Codex asks its app-server, logs as fallback; Copilot answers with
 // why there are no figures; Gemini the same). One asking per provider at a
 // time.
 function refreshProviderQuota(id, o = {}) {

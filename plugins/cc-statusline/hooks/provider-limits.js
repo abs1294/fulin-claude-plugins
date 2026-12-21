@@ -7,7 +7,7 @@
 //
 //   node provider-limits.js --refresh [provider-id]
 //
-// With an id: gather that provider now (Codex re-reads its logs; a provider
+// With an id: gather that provider now (Codex asks its app-server, logs as fallback; a provider
 // with no gatherable source writes its unknownReason, so the board can say
 // why instead of a bare "unknown"). Without: all of them. Prints one line:
 // {ok, asked, at, tried, error?, note?} for the one asked -- the same
