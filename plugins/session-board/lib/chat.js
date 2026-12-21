@@ -1315,7 +1315,7 @@ class Channels {
       // app-server JSON-RPC (2026-12-21): authorization is Codex's own and
       // its approval requests come back as cards; _turnRunBody drives the
       // handshake instead of ending stdin with the prompt.
-      rpc: true, args: () => Codex.argsFor(),
+      rpc: true, args: () => Codex.argsFor({ verify: !!c.verifyMode }),   // verify only: hook-trust bypass for the board's own seeds (lib/codex.js)
       normalize: (method, params, pending) => Codex.normalize(method, params, pending),
       spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
     };

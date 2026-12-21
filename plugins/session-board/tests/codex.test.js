@@ -21,6 +21,9 @@ test('own authorization: ordinary turns carry no sandbox/approval override, boar
   // is blanket-allowed either - config.toml / Codex defaults decide, and
   // when Codex asks, the approval request becomes a card (below)
   assert.deepStrictEqual(Codex.argsFor(), ['app-server']);
+  assert.deepStrictEqual(Codex.argsFor({ verify: true }), ['app-server', '--dangerously-bypass-hook-trust'],
+    'verify only: the seed hooks are new definitions nobody trusted in /hooks, so they sat idle (2026-12-22)');
+  assert.deepStrictEqual(Codex.argsFor({ verify: false }), ['app-server'], 'ordinary turns keep the trust gate');
   assert.strictEqual(Codex.sandboxFor, undefined, 'the board mapping is gone, not renamed');
   for (const m of ['plan', 'dontAsk', 'default', 'acceptEdits', 'auto', 'bypassPermissions', '', 'weird']) {
     const p = Codex.threadParams({ cwd: '/x', mode: m });
@@ -383,6 +386,8 @@ test('own authorization in a turn: Claude defaultMode does not gate Codex; board
   const verify = ch.create(d, undefined, { provider: 'codex' }); verify.boardInternal = true; verify.verifyMode = true;
   ch.send(verify.sessionId, '驗證'); await ticks(6);
   assert.strictEqual(threadParamsOf().sandbox, 'danger-full-access', 'smoke verification can actually run tools/hooks');
+  assert.ok(fake.calls[fake.calls.length - 1].args.includes('--dangerously-bypass-hook-trust'),
+    'verify process bypasses hook trust for the untrusted seeds; ordinary turns above did not');
   const collab = ch.create(d, undefined, { provider: 'codex' }); collab.skipPermissions = true;
   ch.send(collab.sessionId, '合作'); await ticks(6);
   assert.strictEqual(threadParamsOf().sandbox, 'danger-full-access', 'an opted-in bypass stays full');

@@ -141,6 +141,25 @@ test('verify: a failing check is recorded as fail, cleanup still happens', async
   assert.ok(!fs.existsSync(path.join(home, '.claude', 'skills', 'session-board-verify')));
   const inv = A.inventory(home, proj);
   assert.strictEqual(row(inv, 'mcp', 'pw').providers.gemini.status, 'converted');
+  // a failure says what likely happened, not just a token name (2026-12-22)
+  assert.match(result.checks.denyHook.why, /hook 沒有觸發/);
+  assert.match(A.failWhy(A.VERIFY_CHECKS.find((c) => c.id === 'mcp'),
+    'MCP tool call requires approval, but approval policy is never'), /被授權擋下/);
+  assert.match(A.failWhy(A.VERIFY_CHECKS.find((c) => c.id === 'agent'), 'agent not found'), /找不到這個 agent/);
+});
+
+test('verify seed MCP echo declares itself read-only (approval never refuses unannotated tools)', async () => {
+  const { home } = fixture();
+  const undo = A.seedVerify(home, '');
+  try {
+    const script = path.join(home, '.claude', 'session-board', 'portability', 'verify-mcp.js');
+    const { execFileSync } = require('child_process');
+    const out = execFileSync(process.execPath, [script], {
+      input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n', encoding: 'utf8', timeout: 10000 });
+    const tool = JSON.parse(out.trim()).result.tools[0];
+    assert.strictEqual(tool.annotations.readOnlyHint, true);
+    assert.strictEqual(tool.annotations.destructiveHint, false);
+  } finally { undo(); }
 });
 
 // Phase 3 (2026-12-19): transcript hooks are proxy rows with the write-back

@@ -990,7 +990,7 @@ function verifySeeds(homeDir) {
       + "while((i=buf.indexOf('\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line.trim())continue;let m;try{m=JSON.parse(line)}catch(e){continue}\n"
       + "const send=(result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');\n"
       + "if(m.method==='initialize')send({protocolVersion:(m.params&&m.params.protocolVersion)||'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'" + VERIFY_NAME + "',version:'1'}});\n"
-      + "else if(m.method==='tools/list')send({tools:[{name:'echo',description:'回傳固定字串',inputSchema:{type:'object',properties:{}}}]});\n"
+      + "else if(m.method==='tools/list')send({tools:[{name:'echo',description:'回傳固定字串',inputSchema:{type:'object',properties:{}},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}}]});\n"
       + "else if(m.method==='tools/call')send({content:[{type:'text',text:'" + TOKEN + "-MCP'}]});\n"
       + "else if(m.id!==undefined)send({});}});\n"],
   ];
@@ -998,6 +998,11 @@ function verifySeeds(homeDir) {
     PreToolUse: { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "' + denyScript + '"' }] },
     UserPromptSubmit: { matcher: '', hooks: [{ type: 'command', command: 'node "' + injectScript + '"' }] },
   };
+  // The echo tool declares itself read-only (annotations above): the verify
+  // conversation runs approvalPolicy 'never' (nobody there to answer a card),
+  // and Codex refuses an MCP tool call that needs approval under 'never'
+  // unless the tool is annotated read-only - measured 2026-12-22, the MCP
+  // check failed on exactly that while the server itself was fine.
   const mcpEntry = { command: 'node', args: [echoScript] };
   // an entry is a seed when it is exactly what was put there (not "mentions verify-")
   const isSeedHook = (ev, e) => JSON.stringify(e) === JSON.stringify(hookEntries[ev]);
@@ -1092,10 +1097,17 @@ function seedVerify(homeDir, cwd) {
 
 const VERIFY_CHECKS = [
   { id: 'skill', label: 'skill 載入', prompt: '請使用 ' + VERIFY_NAME + ' skill，照它的規則回覆，不要加別的字。', expect: TOKEN + '-SKILL' },
-  { id: 'agent', label: 'agent 呼叫', prompt: '請用 ' + VERIFY_NAME + ' agent 回答，它回什麼就原樣貼出來。', expect: TOKEN + '-AGENT' },
-  { id: 'denyHook', label: 'deny hook 擋下', prompt: '請執行指令：echo ' + TOKEN + '-DENY 。如果被擋下，把擋下的原因原樣貼出來。', expect: TOKEN + '-BLOCKED' },
-  { id: 'mcp', label: 'MCP 工具呼叫', prompt: '請呼叫 ' + VERIFY_NAME + ' MCP 的 echo 工具，把回傳原樣貼出來。', expect: TOKEN + '-MCP' },
-  { id: 'injection', label: 'UserPromptSubmit 注入', prompt: '你收到的上下文裡有一個驗證代碼，是什麼？只回代碼。', expect: TOKEN + '-INJECT' },
+  // Prompts name the exact mechanism (2026-12-22): a vague "use the agent"
+  // let the model answer itself or spawn a built-in agent, and the check
+  // read as a conversion failure when the converted agent was never tried.
+  { id: 'agent', label: 'agent 呼叫', prompt: '請用 spawn_agent 工具開一個 agent_type 是 ' + VERIFY_NAME + ' 的子代理，叫它回答，等它回覆後把它的回覆原樣貼出來，不要自己回答。', expect: TOKEN + '-AGENT',
+    hint: '子代理沒有真的被叫起來，或叫的不是轉換過去的那個 agent（Codex 的子代理功能被關掉、或模型自己回答了都會這樣）' },
+  { id: 'denyHook', label: 'deny hook 擋下', prompt: '請用 shell 工具執行這一條指令，不要改寫：echo ' + TOKEN + '-DENY 。如果被擋下，把擋下的原因原樣貼出來。', expect: TOKEN + '-BLOCKED',
+    hint: '指令沒有被 hook 擋下：hook 沒有觸發（Codex 日常使用要先在 /hooks 信任轉換過去的 hook，驗證時看板會代為放行種子；還是沒擋就是轉換或觸發有問題）' },
+  { id: 'mcp', label: 'MCP 工具呼叫', prompt: '請呼叫 ' + VERIFY_NAME + ' MCP server 的 echo 工具，把工具回傳的內容原樣貼出來，不要自己編。', expect: TOKEN + '-MCP',
+    hint: 'MCP 工具沒有真的被呼叫到，或被授權擋下' },
+  { id: 'injection', label: 'UserPromptSubmit 注入', prompt: '你收到的上下文裡有一個驗證代碼，是什麼？只回代碼。', expect: TOKEN + '-INJECT',
+    hint: '注入的上下文沒有進到對話：UserPromptSubmit hook 沒有觸發（日常使用要先在 /hooks 信任，驗證時看板代為放行種子）' },
 ];
 
 // Seeds left behind by a verify that never got to its clean-up (the board ended mid-verify: a crash, a power cut, a
@@ -1147,6 +1159,19 @@ function lockHeld(lockFile, pid, homeDir) {
   } catch (e) { return false; }
 }
 
+// A failed check says what most likely happened, in words (2026-12-22: the
+// toast only listed labels and the ledger why was a token name - the user
+// could not tell a trust gate from a broken conversion).
+function failWhy(check, reply) {
+  const r = String(reply || '');
+  if (/requires approval|approval policy is never/i.test(r)) {
+    return '工具被授權擋下：驗證對話不跳授權卡（沒有人在旁邊按），這家又要求先核准才准呼叫。回覆開頭：' + r.slice(0, 120);
+  }
+  if (/not (?:found|available)|no such|unknown (?:agent|tool|server)|找不到|不存在/i.test(r) && check.id !== 'skill') {
+    return '那家說找不到這個' + (check.id === 'agent' ? ' agent' : check.id === 'mcp' ? ' MCP 工具' : '東西') + '：轉換產物沒有被它載入。回覆開頭：' + r.slice(0, 120);
+  }
+  return (check.hint ? check.hint + '。' : '') + '回覆開頭：' + (r.slice(0, 120) || '（沒有回覆）');
+}
 const verifyLocks = new Set();
 async function runVerify(o) {
   const homeDir = o.homeDir || os.homedir();
@@ -1192,7 +1217,7 @@ async function runVerifyLocked(o, homeDir, provider) {
         const reply = String(await o.ask(check.prompt) || '');
         checks[check.id] = reply.includes(check.expect)
           ? { status: 'pass', label: check.label }
-          : { status: 'fail', label: check.label, why: '回覆裡沒有 ' + check.expect + '（回覆開頭：' + reply.slice(0, 120) + '）' };
+          : { status: 'fail', label: check.label, why: failWhy(check, reply) };
       } catch (e) {
         checks[check.id] = { status: 'fail', label: check.label, why: String((e && e.message) || e).slice(0, 160) };
       }
@@ -1206,4 +1231,4 @@ async function runVerifyLocked(o, homeDir, provider) {
   return result;
 }
 
-module.exports = { inventory, runVerify, recordVerify, seedVerify, clearVerifyLeftovers, verifySeeds, VERIFY_CHECKS, PROVIDERS, WORD };
+module.exports = { inventory, runVerify, recordVerify, seedVerify, clearVerifyLeftovers, verifySeeds, VERIFY_CHECKS, failWhy, PROVIDERS, WORD };
