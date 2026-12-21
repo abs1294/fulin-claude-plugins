@@ -826,7 +826,7 @@ test('asset ledger survives the accounts redraw (2026-12-21: clicking the ledger
   assert.match(page, /lwrap\.append\(el\('div', 'hint', '你的 skills/, 'and its explanation');
   // and the link lands on the heading again after a section above fills in late
   // and pushes it down, until the reader touches the page
-  assert.match(page, /offOf\(\) > landed \+ 80\) h\.scrollIntoView\(\{ block: 'start' \}\)/, 'the link re-lands after a late fill pushes the heading away');
+  assert.match(page, /Math\.abs\(offOf\(\) - landed\) > 4\) h\.scrollIntoView\(\{ block: 'start' \}\)/, 'the link re-lands after a late fill pushes the heading away');
   assert.match(page, /for \(const t of \['pointerdown', 'wheel', 'touchstart', 'keydown'\]\) document\.addEventListener\(t, stop, true\)/, 'any touch of the page stops the re-landing');
   assert.match(page, /\.set-scroll #setAssets \{ scroll-margin-top/, 'the heading lands below the sticky jump bar, not under it');
 });

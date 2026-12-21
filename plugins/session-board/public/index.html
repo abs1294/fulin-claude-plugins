@@ -13161,7 +13161,7 @@ function node(it) {
         const stop = () => { if (done) return; done = true; mo.disconnect(); for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.removeEventListener(t, stop, true); };
         const mo = new MutationObserver(() => {
           if (view !== 'settings' || !h.isConnected) return stop();
-          if (offOf() > landed + 80) h.scrollIntoView({ block: 'start' });
+          if (Math.abs(offOf() - landed) > 4) h.scrollIntoView({ block: 'start' });   // even a small late shift re-lands (red-blue 2026-12-21)
         });
         mo.observe(paneEl, { childList: true, subtree: true });
         for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.addEventListener(t, stop, true);
