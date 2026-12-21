@@ -22,7 +22,7 @@ test('figures: 5h/7d picked by window length, plan and credits kept', () => {
   assert.strictEqual(f.five_hour.used_percentage, 42);
   assert.strictEqual(f.seven_day.used_percentage, 18);
   assert.strictEqual(f.plan, 'plus');
-  assert.strictEqual(f.credits.balance, '12.5');
+  assert.strictEqual(f.credits.balance, 12.5, 'a numeric-string balance is kept as its number (one type out)');
   assert.deepStrictEqual(f.windows.map((w) => w.window_minutes), [300, 10080]);
 });
 
@@ -426,7 +426,7 @@ test('third review: validateCollect refuses empty-shell credits and blank reache
   }
   // real credits/reached with no windows still stand, trimmed and typed
   let v = PL.validateCollect({ at: now, windows: [], credits: { has_credits: false, unlimited: false, balance: '0' } }, now);
-  assert.deepStrictEqual([v.credits.has_credits, v.credits.balance], [false, '0'], 'balance 0 is figures');
+  assert.deepStrictEqual([v.credits.has_credits, v.credits.balance], [false, 0], 'balance 0 is figures, as the number 0');
   // balance "0" beside windows that have all reset/idle is the never-bought
   // shell in string form, not exhaustion: dropped, the windows stand.
   // Beside a running window it is kept as reported, like reached.
@@ -436,7 +436,7 @@ test('third review: validateCollect refuses empty-shell credits and blank reache
   assert.deepStrictEqual([v.windows.length, v.credits], [2, null], 'idle/over windows + balance "0": no credits shell');
   v = PL.validateCollect({ at: now, credits: { has_credits: false, unlimited: false, balance: '0' }, windows: [
     { window_minutes: 300, used_percentage: 40, resets_at: Math.floor(now / 1000) + 3600 }] }, now);
-  assert.deepStrictEqual([v.credits.has_credits, v.credits.balance], [false, '0'], 'running window: balance "0" kept as reported');
+  assert.deepStrictEqual([v.credits.has_credits, v.credits.balance], [false, 0], 'running window: balance "0" kept, as the number 0');
   // the same judgment in a Codex snapshot (log and app-server shapes)
   const idleSnap = CL.figures({ limit_id: 'codex', plan_type: 'plus',
     primary: { used_percent: 0, window_minutes: 300, resets_at: null },
@@ -505,7 +505,7 @@ test('app-server asking lives in the codex provider module; figures mapped, logs
   assert.ok(killed, 'the asking process is ended, not left running');
   const f = CL.figuresFromAppServer(got, now);
   assert.deepStrictEqual([f.plan, f.five_hour.used_percentage, f.five_hour.resets_at, f.seven_day.used_percentage, f.credits.balance],
-    ['plus', 0, null, 13, '12.5'], 'camelCase answer mapped into the file shape; an idle 5h window is kept as reported');
+    ['plus', 0, null, 13, 12.5], 'camelCase answer mapped into the file shape; an idle 5h window is kept as reported');
   // a silent app-server times out and is killed; gatherAndKeep then falls back to the logs
   let killed2 = false;
   const silent = () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
@@ -721,4 +721,79 @@ test('review 2026-12-21 (suggestions): backoff survives a newer log, CODEX_BIN f
   const after = CL.read(file);
   assert.deepStrictEqual([after.v, after.future_field], [2, { x: 1 }], 'v not lowered, unknown fields carried');
   assert.strictEqual(CL.vOf({ v: 1 }), 1); assert.strictEqual(CL.vOf({}), 1); assert.strictEqual(CL.vOf({ v: 'x' }), 1);
+});
+
+test('review 2026-12-21: old record with no plan named gives its window back; each window ages by its own time; balance one type', async () => {
+  const sec = Math.floor(now / 1000);
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-review2-'));
+  const file = path.join(d, 'codex-limits.json');
+  const base = (plan, at) => ({ v: 1, at, plan, source: 'log', tried: at,
+    five_hour: { used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 },
+    seven_day: { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 },
+    windows: [{ used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 },
+      { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 }],
+    reached: null, credits: null });
+  // figures gathered before the plan was recorded (plan ''), the answer
+  // names its plan and reports only the weekly window: the running
+  // 5-hour window standing is kept, not lost for good
+  const weeklyOnly = { rateLimits: { limitId: 'codex', planType: 'plus', primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  await CL.gatherAndKeep(base('', now - 6 * 3600000), { file, files: [], live: true, now: () => now, askRateLimits: async () => weeklyOnly });
+  let kept = CL.read(file);
+  assert.deepStrictEqual([kept.five_hour && kept.five_hour.used_percentage, kept.seven_day.used_percentage, kept.plan],
+    [40, 20, 'plus'], 'no plan on the old record, plan on the answer: the 5-hour window is kept');
+  // each window its own time: the kept 5-hour row is 6 hours old, the
+  // fresh weekly row is now -- neither wears the other's age
+  assert.deepStrictEqual([kept.five_hour.at, kept.seven_day.at, kept.at],
+    [now - 6 * 3600000, now, now - 6 * 3600000],
+    'per-window at; the merged figures still carry the oldest at');
+  // the answer naming no plan still carries nothing, planless donor or not
+  const noPlan = { rateLimits: { limitId: 'codex', planType: null, primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  await CL.gatherAndKeep(base('', now - 60000), { file, files: [], live: true, now: () => now, askRateLimits: async () => noPlan });
+  assert.strictEqual(CL.read(file).five_hour, null, 'answer with no planType: no window carried in');
+  // the other direction of the age rule: a fresh 5-hour answer beside a
+  // kept 6-hour-old weekly window -- the 5-hour figure is not "6 hours old"
+  const fiveOnly = { rateLimits: { limitId: 'codex', planType: 'plus',
+    primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: sec + 3600 }, secondary: null } };
+  await CL.gatherAndKeep(base('plus', now - 6 * 3600000), { file, files: [], live: true, now: () => now, askRateLimits: async () => fiveOnly });
+  kept = CL.read(file);
+  assert.deepStrictEqual([kept.five_hour.used_percentage, kept.five_hour.at, kept.seven_day.used_percentage, kept.seven_day.at],
+    [10, now, 18, now - 6 * 3600000], 'fresh window fresh, kept window old, each by its own at');
+  // validateCollect keeps a sane per-window at, repairs an insane one
+  const v = PL.validateCollect({ at: now, plan: 'plus', windows: [
+    { used_percentage: 10, resets_at: sec + 3600, window_minutes: 300, at: now - 3600000 },
+    { used_percentage: 20, resets_at: sec + 345600, window_minutes: 10080, at: now + 86400000 }] }, now);
+  assert.deepStrictEqual(v.windows.map((w) => w.at), [now - 3600000, now],
+    'a kept window’s at rides along; a future at is the figures’ time');
+  // balance: one type out. Has credits, balance 0, both windows idle:
+  // the string "0" and the number 0 are kept the same, as the number.
+  const idleWin = { primary: { used_percent: 0, window_minutes: 300, resets_at: null },
+    secondary: { used_percent: 0, window_minutes: 10080, resets_at: null } };
+  for (const balance of ['0', 0]) {
+    const f = CL.figures(Object.assign({ limit_id: 'codex', plan_type: 'plus',
+      credits: { has_credits: true, unlimited: false, balance }, rate_limit_reached_type: null }, idleWin), now);
+    assert.deepStrictEqual([f.credits.has_credits, f.credits.balance], [true, 0],
+      'has credits, idle windows, balance ' + JSON.stringify(balance) + ': kept, as the number 0');
+    // no credits, balance 0, idle windows: the standing judgment, either form
+    const g = CL.figures(Object.assign({ limit_id: 'codex', plan_type: 'plus',
+      credits: { has_credits: false, unlimited: false, balance }, rate_limit_reached_type: null }, idleWin), now);
+    assert.strictEqual(g.credits, null,
+      'no credits, idle windows, balance ' + JSON.stringify(balance) + ': shell dropped, as before');
+  }
+  // the asking reap timer is ref’d: answered, server stays, nothing else
+  // holds the bare process -- it must stay until the reap resolves it
+  const bare = require('child_process').spawnSync(process.execPath, ['-e',
+    'const provider = require(' + JSON.stringify(path.join(__dirname, '..', 'limits', 'codex')) + ');'
+    + 'const { EventEmitter } = require("events");'
+    + 'const fake = () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.exitCode = null;'
+    + ' c.stdin = Object.assign(new EventEmitter(), { write(s) { const m = JSON.parse(s);'
+    + '   if (m.method === "initialize") setImmediate(() => c.stdout.emit("data", Buffer.from(JSON.stringify({ id: 1, result: {} }) + "\\n")));'
+    + '   if (m.method === "account/rateLimits/read") setImmediate(() => c.stdout.emit("data", Buffer.from(JSON.stringify({ id: 2, result: { rateLimits: {} } }) + "\\n"))); }, end() {} });'
+    + ' c.kill = () => { console.log("killed"); c.exitCode = 0; }; return c; };'
+    + 'provider.askRateLimits({ bin: "codex", spawn: fake, timeoutMs: 5000, reapMs: 50, killWaitMs: 10 })'
+    + ' .then(() => console.log("resolved"));'],
+    { encoding: 'utf8', timeout: 10000 });
+  assert.strictEqual(bare.stdout.trim(), 'killed\nresolved',
+    'a bare process stays alive until the reap timer kills the server and resolves');
 });

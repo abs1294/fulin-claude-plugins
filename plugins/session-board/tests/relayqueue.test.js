@@ -776,3 +776,28 @@ test('snooze binds to the window, not the exact reset millisecond: a drifted res
   q = { fiveHour: { pct: 99, rawPct: 99, resetsAt: now + h }, sevenDay: { pct: 99, rawPct: 99, resetsAt: now + 10 * d }, seenAt: now, from: 'asked' };
   assert.ok(acc.relayDue(), 'new window: asks again');
 });
+
+test('age follows the binding window; snooze drift is the named ten minutes (review 2026-12-21)', () => {
+  const { SNOOZE_RESET_DRIFT_MS } = require('../lib/accounts');
+  assert.strictEqual(SNOOZE_RESET_DRIFT_MS, 10 * 60000, '±10 minutes, named');
+  const now = Date.now(), h = 3600000, d = 86400000;
+  // a fresh 5-hour figure beside a kept 6-hour-old weekly window: the
+  // status about the fullest (fresh) window does not read "6 hours old"
+  let pq = { provider: 'codex', plan: 'plus', seenAt: now - 6 * h, reached: null, credits: null,
+    windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + h, seenAt: now },
+      { minutes: 10080, pct: 18, rawPct: 18, resetsAt: now + 3 * d, seenAt: now - 6 * h }] };
+  const { acc } = setup({}, { codex: true, copilot: true, providerQuotaOf: (id) => id === 'codex' ? pq : null, now: () => now });
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  assert.strictEqual(acc.switchItem('codex:plus', 'manual').ok, true);
+  const av = acc.availability(RQ.normalizeItem({ provider: 'codex', accountId: 'plus' }, acc.queue()));
+  assert.match(av.status, /額度已用 99%（剛剛的數字）/, 'the fresh window ages by its own time');
+  assert.ok(acc.relayDue(), 'the fresh binding window asks');
+  acc.snooze();
+  assert.strictEqual(acc.relayDue(), null, 'snoozed');
+  // the same window, its reset drifted exactly the named ten minutes:
+  // still the snoozed window; a millisecond past it is a new question
+  pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + h + SNOOZE_RESET_DRIFT_MS, seenAt: now }] });
+  assert.strictEqual(acc.relayDue(), null, 'drifted by exactly ±10 minutes: same window');
+  pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + h + SNOOZE_RESET_DRIFT_MS + 1, seenAt: now }] });
+  assert.ok(acc.relayDue(), 'past the drift: a new window asks again');
+});

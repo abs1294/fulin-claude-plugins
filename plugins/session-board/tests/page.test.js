@@ -347,7 +347,13 @@ test('sitting on Codex, the quota card draws Codex figures; without them, unknow
   // (2026-12-21): vanishing read as "no 5-hour quota"
   const idleOnly = Object.assign(q('codex'), { providerQuota: { provider: 'codex', windows: [], fiveHourState: 'over', seenAt: 1 } });
   assert.strictEqual(g.quotaCardUnknown(idleOnly), null, 'a reported-but-reset 5h window is figures, not unknown');
-  assert.match(draw, /idleRow\(pq\.fiveHourState, pq\.seenAt\)/, 'idle row carries the figures age');
+  assert.match(draw, /idleRow\(pq\.fiveHourState, pq\.fiveHourSeenAt \|\| pq\.seenAt\)/, 'idle row carries its own window’s age');
+  // windows of different ages each say their own (review 2026-12-21): a
+  // fresh 5-hour figure beside a kept old weekly window is not "6 hours
+  // old", and no single card age is claimed for both
+  assert.match(draw, /mixedAges[\s\S]{0,300}row\(quotaWindowLabel\(w\.minutes\), w, mixedAges \? \(w\.seenAt \|\| pq\.seenAt\) : 0\)/,
+    'each row ages by its own window when the ages differ');
+  assert.match(draw, /if \(mixedAges\) at\.append\(quotaAskBtn\(\)\)/, 'mixed ages: no one card age, just the ↻');
   assert.match(draw, /idleRow\(q\.fiveHourState, q\.seenAt\)/, 'Claude the same');
   assert.match(draw, /已重置' : '未計時'/);
   // used up by the server's judgment with no bar at 100%: the card says
@@ -673,7 +679,7 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
     assert.ok(!/額度未知/.test(g.provModeText(prov, '')[1]), prov + ': no bare 額度未知 beside the reason');
   }
   for (const prov of ['codex', 'copilot', 'gemini']) assert.match(g.provModeText(prov, '')[1], /不能移到終端機/, prov);
-  assert.ok(page.includes("provModeText(s.provider, s.access || '', s.accessSource || '')"), 'provModeText reads the access and its source');
+  assert.ok(page.includes("provModeText(s.provider, s.access || '', s.accessSource || '', s.accessDetail || null)"), 'provModeText reads the access, its source and the reported detail');
   // read-only integration and verify full say whose choice they are (red-blue 2026-12-21)
   assert.match(g.provModeText('codex', 'read-only', 'integration')[0], /看板唯讀.*不會跳授權卡/);
   assert.match(g.provModeText('codex', 'full', 'verify')[1], /不是你勾的全部不問/);
@@ -682,6 +688,21 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   // a not-yet-unstuck Codex conversation is labelled as such, not as card-coming (review 2026-12-21)
   assert.match(g.provModeText('codex', '', 'legacy')[0], /還沒回到你自己的 Codex 設定/);
   assert.ok(!/會在這裡跳授權卡/.test(g.provModeText('codex', '', 'legacy')[0]), 'no card promised while stuck');
+  // a Codex downgrade shows the actual reported values in the mode line,
+  // in every shape, not 照它自己的設定 (review 2026-12-21)
+  for (const [detail, want] of [
+    [{ sandbox: 'read-only', approvalPolicy: 'on-request', wantSandbox: 'workspace-write', wantApproval: 'on-request', assumed: [] }, /Codex 回報為 read-only（只能看、不能改檔）.*跟你的設定 workspace-write/],
+    [{ sandbox: 'workspace-write', approvalPolicy: 'on-request', wantSandbox: 'danger-full-access', wantApproval: 'never', assumed: [] }, /Codex 回報為 workspace-write（只能寫這個資料夾）.*danger-full-access/],
+    [{ sandbox: 'workspace-write', approvalPolicy: 'on-request', wantSandbox: 'workspace-write', wantApproval: 'never', assumed: [] }, /Codex 回報為 workspace-write.*on-request.*跟你的設定 workspace-write／never/],
+    [{ sandbox: 'workspace-write', approvalPolicy: 'on-request', wantSandbox: 'read-only', wantApproval: 'on-request', assumed: ['sandbox'] }, /Codex 回報為 workspace-write.*你沒有在設定裡寫 sandbox/],
+  ]) {
+    const [line, title] = g.provModeText('codex', '', 'actual', detail);
+    assert.match(line, want, line);
+    assert.ok(!/照它自己的設定/.test(line), 'the config line does not stand over a downgrade: ' + line);
+    assert.match(line, /授權卡/, 'whether a card comes is still said: ' + line);
+    assert.match(title, /實際回報/, title);
+  }
+  assert.ok(page.includes("provModeText(s.provider, s.access || '', s.accessSource || '', s.accessDetail || null)"), 'the detail rides from the board, one source');
   // a secret answer box gets no mic (review 2026-12-21): speaking a secret into
   // a transcription service is not what the masked box promises
   assert.ok(page.includes("text.dataset.nomic = ''; }"), 'secret box marked no-mic for the shared mic');

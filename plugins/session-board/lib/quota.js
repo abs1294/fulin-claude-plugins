@@ -123,8 +123,12 @@ function cleanCredits(c, resetWindows) {
   // as the gatherer keeps it (cc-statusline cleanCredits): a balance that is
   // not numeric was not reported, and an empty shell -- no flag, no balance
   // -- is no figures at all, not a credits-only plan (2026-12-19 third review)
+  // one type out, whatever came in (review 2026-12-21): a balance said
+  // as the string "0" and one said as the number 0 are the same figure,
+  // and keeping the string form let the two be judged differently
+  // downstream. A numeric string is kept as its number.
   const balance = typeof b === 'number' && Number.isFinite(b) ? b
-    : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? shortStr(b.trim(), 40) : null;
+    : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? Number(b) : null;
   const out = { has_credits: !!c.has_credits, unlimited: !!c.unlimited, balance };
   // has_credits:false with no balance is an account that never bought
   // add-on credits -- the ordinary state, not exhaustion (review
@@ -151,7 +155,7 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
   // (the words cc-statusline's limits/<id>.js would say, before anything was gathered)
   const firstUnknown = id === 'copilot' ? 'GitHub 沒有公開的本機額度來源，剩餘 AI Credits 查不到'
     : id === 'gemini' ? 'Gemini 額度要向 Google 查、需要它的登入憑證，看板不讀別人的憑證' : '';
-  const none = { fiveHour: null, sevenDay: null, fiveHourState: '', sevenDayState: '', windows: [], seenAt: 0, from: '', source: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
+  const none = { fiveHour: null, sevenDay: null, fiveHourState: '', sevenDayState: '', fiveHourSeenAt: 0, sevenDaySeenAt: 0, windows: [], seenAt: 0, from: '', source: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
   if (!file) return none;
   const a = parseFile(file);
   if (!a || typeof a !== 'object' || Array.isArray(a) || !(a.v >= 1)) return none;
@@ -173,6 +177,11 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
     a.seven_day && Object.assign({}, a.seven_day, { window_minutes: SEVEN_DAY_MINUTES }),
   ]);
   let reportedValid = 0, fiveHourState = 'none', sevenDayState = 'none';
+  // each window's own time (a kept old window beside a fresh answer ages
+  // by its own, review 2026-12-21); a window with no sane `at` of its own
+  // is as old as the figures. The idle 5-hour row ages by its window too.
+  let fiveHourSeenAt = 0, sevenDaySeenAt = 0;
+  const seenAtOf = (w) => Number.isFinite(w.at) && w.at > 0 && w.at <= now + 60000 ? w.at : a.at;
   for (const w of reported) {
     const st = providerStateOf(w, now / 1000);
     if (st !== 'running' && st !== 'over' && st !== 'idle') continue;
@@ -180,22 +189,22 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
     // the 5-hour window was reported, running or not: its row stays on the
     // card (2026-12-21). A running one wins over an over/idle duplicate;
     // never reported at all (a weekly-only plan) stays 'none', no fake row.
-    if (w.window_minutes === FIVE_HOUR_MINUTES && (fiveHourState === 'none' || st === 'running' || (st === 'idle' && fiveHourState === 'over'))) fiveHourState = st;
-    if (w.window_minutes === SEVEN_DAY_MINUTES && (sevenDayState === 'none' || st === 'running' || (st === 'idle' && sevenDayState === 'over'))) sevenDayState = st;
+    if (w.window_minutes === FIVE_HOUR_MINUTES && (fiveHourState === 'none' || st === 'running' || (st === 'idle' && fiveHourState === 'over'))) { fiveHourState = st; fiveHourSeenAt = seenAtOf(w); }
+    if (w.window_minutes === SEVEN_DAY_MINUTES && (sevenDayState === 'none' || st === 'running' || (st === 'idle' && sevenDayState === 'over'))) { sevenDayState = st; sevenDaySeenAt = seenAtOf(w); }
     const running = st === 'running';
     const had = byMins.get(w.window_minutes);
     if (!had || (running && !had._running) || (running === had._running && w.used_percentage > had.rawPct)) {
       byMins.set(w.window_minutes, {
         pct: Math.min(100, Math.max(0, Math.round(w.used_percentage))),
         rawPct: w.used_percentage, resetsAt: w.resets_at === null ? null : w.resets_at * 1000,
-        minutes: w.window_minutes, _running: running,
+        minutes: w.window_minutes, seenAt: seenAtOf(w), _running: running,
       });
     }
   }
   const windows = [...byMins.values()].filter((w) => w._running)
     .map(({ _running, ...w }) => w).sort((x, y) => x.minutes - y.minutes);
   return { fiveHour: windows.find((w) => w.minutes === FIVE_HOUR_MINUTES) || null, sevenDay: windows.find((w) => w.minutes === SEVEN_DAY_MINUTES) || null,
-    fiveHourState, sevenDayState, windows, seenAt: a.at, from: id, source: shortStr(a.source, 20),
+    fiveHourState, sevenDayState, fiveHourSeenAt, sevenDaySeenAt, windows, seenAt: a.at, from: id, source: shortStr(a.source, 20),
     plan: shortStr(a.plan, 40).trim().toLowerCase().replace(/_/g, '-'),
     // reached stands only while a window runs, or when the provider
     // reports no windows at all (a reached-only plan, judged fresh in
