@@ -55,8 +55,8 @@ function contentOf(text, images) {
 
 
 
-// Pictures for a Codex/Copilot turn (2026-12-18, real Codex run): the sandbox
-// is workspace-write, so a screenshot path outside the folder (D:\...\Screenshots\
+// Pictures for a Codex/Copilot turn (2026-12-18, real Codex run): its own
+// sandbox may not read a screenshot path outside the folder (D:\...\Screenshots\
 // *.png pasted into the message, or an upload under the board's data folder)
 // cannot be read by the CLI - it said so and asked for the picture again.
 // Attached pictures and image paths named in the text are staged as files
@@ -305,9 +305,9 @@ class Channels {
     // without an injected killTree gets the fake-safe end - a test fake's pid is made up, and a real
     // taskkill / group kill on it ends a stranger's process on the machine running the tests.
     this.killTree = opts.killTree || (opts.spawn ? Shell.killOnly : (proc) => Shell.killTree(proc));
-    // The permission mode a conversation with none of its own runs in (the user's Claude Code
-    // defaultMode, server.js): one source for the page and for a Codex/Copilot/Gemini turn alike, or the
-    // page said read-only while the turn ran workspace-write (2026-12-11, effectiveMode below).
+    // The Claude permission mode a conversation with none of its own runs in (the user's Claude
+    // Code defaultMode, server.js): Claude turns and the page read it (effectiveMode below);
+    // provider turns follow their own authorization instead (accessFor, 2026-12-21).
     this.defaultMode = opts.defaultMode || (() => '');
     this.defaultModeSet = !!opts.defaultMode;   // server.js fills it in for an injected Channels too
     this.map = new Map();
@@ -427,6 +427,7 @@ class Channels {
       // a Codex conversation (2026-12-11): its provider, the thread to resume, the messages the board
       // itself keeps (there is no Claude transcript to read back), and its token usage so far
       provider: c.provider || undefined, threadId: c.threadId || undefined,
+      codexAccess: c.codexAccess || undefined, codexAppServer: c.codexAppServer || undefined,   // what the board last imposed on the thread, and that it runs app-server now (sticky-settings unstick, 2026-12-21)
       log: c.log && c.log.length ? trimLog(c.log) : undefined, codexUsage: c.codexUsage || undefined,
       // messages queued for the next Codex/Copilot/Gemini turn (2026-12-11): kept with the conversation, so
       // a restart tells them as unsent instead of losing them; the log gets them only when they run
@@ -851,7 +852,18 @@ class Channels {
     return true;
   }
 
+  // Approval cards still up when their process ends (stop, death, turn
+  // over): taken down on the page, not left asking about a dead request.
+  _clearPending(c) {
+    for (const id of c.pending.keys()) this._emit(c, { type: 'permission-done', requestId: id, allow: false });
+    c.pending.clear();
+  }
+
   _permissionEvent(p) {
+    // A provider's own approval request (Codex app-server, 2026-12-21): the
+    // card text and scopes were built by its adapter from what it asked.
+    if (p.card) return { type: 'permission', requestId: p.request_id, tool: p.card.tool, text: p.card.text, scopes: p.card.scopes };
+    if (p.questions) return { type: 'permission', requestId: p.request_id, tool: 'AskUserQuestion', questions: p.questions };
     const r = p.request || {};
     const { toolSummary, questionsOf } = require('./history');
     // Claude asking you to choose (AskUserQuestion) arrives through the same
@@ -1257,19 +1269,23 @@ class Channels {
   _adapter(c) {
     if (c.provider === 'gemini') return {
       word: 'Gemini', bin: () => this.geminiBin(), sync: () => this.geminiSync(c.cwd), hint: Gemini.INSTALL_HINT,
-      args: (mode) => Gemini.argsFor({ sessionId: c.geminiSessionId, mode, model: c.model && c.model.startsWith('gemini') ? c.model : '' }),   // a Claude model name stored on it is not Gemini's to run
+      args: (access) => Gemini.argsFor({ sessionId: c.geminiSessionId, access, model: c.model && c.model.startsWith('gemini') ? c.model : '' }),   // a Claude model name stored on it is not Gemini's to run
       normalize: (e, pending) => Gemini.normalize(e, pending), flush: (pending) => Gemini.flushPending(pending),
       spawnPlan: Gemini.spawnPlan, isQuotaError: Gemini.isQuotaError, idField: 'geminiSessionId',
     };
     if (c.provider === 'copilot') return {
       word: 'Copilot', bin: () => this.copilotBin(), sync: () => this.copilotSync(c.cwd), hint: Copilot.INSTALL_HINT,
-      args: (mode, files) => Copilot.argsFor({ sessionId: c.copilotSessionId, mode, images: files }),
+      args: (access, files) => Copilot.argsFor({ sessionId: c.copilotSessionId, access, images: files }),
       normalize: (e, pending) => Copilot.normalize(e, pending), spawnPlan: Copilot.spawnPlan, isQuotaError: Copilot.isQuotaError, idField: 'copilotSessionId',
     };
     return {
       word: 'Codex', bin: () => this.codexBin(), sync: () => this.codexSync(c.cwd), hint: Codex.INSTALL_HINT,
-      args: (mode, files) => Codex.argsFor({ threadId: c.threadId, mode, model: c.model, effort: c.effort, images: files }),
-      normalize: (e) => Codex.normalize(e), spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
+      // app-server JSON-RPC (2026-12-21): authorization is Codex's own and
+      // its approval requests come back as cards; _turnRunBody drives the
+      // handshake instead of ending stdin with the prompt.
+      rpc: true, args: () => Codex.argsFor(),
+      normalize: (method, params, pending) => Codex.normalize(method, params, pending),
+      spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
     };
   }
   _turnLog(c, item) {
@@ -1651,12 +1667,12 @@ class Channels {
     if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
     if (yours) c.draft = '';
     this._turnLog(c, Object.assign({ role: 'user', text: String(text) }, imgFiles && imgFiles.length ? { images: imgFiles.length } : {}));   // logged when the turn starts, in queue order (2026-12-11)
-    const mode = this.effectiveMode(c);   // the one mode source: the page shows this, the turn runs this (2026-12-11)
+    const access = this.accessFor(c);   // ordinary turns: no flag, the provider's own authorization decides (2026-12-21)
     c.restartWhenIdle = false;   // a fresh turn process, as _start: nothing owed to a flag set on an earlier one (2026-12-11)
     // spawnPlan, not shell:true (2026-12-11): a .cmd under a folder with a space in its name is
     // quoted into the cmd.exe command line. Off Windows the turn gets its own process group, so
     // stop can end the whole tree (lib/shell.js killTree).
-    const plan = ad.spawnPlan(bin, ad.args(mode, imgFiles));
+    const plan = ad.spawnPlan(bin, ad.args(access, imgFiles));
     let p;
     // Settings env (phase 2): Claude settings env rides into the provider
     // process - the one channel reaching all three without writing secrets
@@ -1688,11 +1704,21 @@ class Channels {
     if (process.platform !== 'win32') p._boardGroup = true;
     c.proc = p; c.stderr = ''; c.procAt = Date.now();
     this._setState(c, 'busy');
-    let buf = '', sawResult = false;
-    const pending = new Map();   // a tool's start joined to its completion (Copilot/Gemini; Codex ignores it)
+    let buf = '', sawResult = false, resultError = false, usageTotal = null;
+    const pending = new Map();   // a tool's start joined to its completion (all three providers)
     const quota = (text) => { if (this.onQuotaExhausted) { try { this.onQuotaExhausted(c, text); } catch (e) {} } };
-    const onEvent = (e) => {
-      for (const ev of ad.normalize(e, pending)) {
+    const applyEvents = (evs) => {
+      for (const ev of evs) {
+        if (ev.type === 'usage-total') {
+          // Codex thread total; attached to the result below. One that lands
+          // after a successful result still counts (the next turn's total
+          // would carry it, in the wrong month).
+          if (sawResult && !resultError && c.provider === 'codex') {
+            const u = c.codexUsage = c.codexUsage || ProviderUsage.emptyCodex();
+            ProviderUsage.noteCodex(u, ev.usage); this._save();
+          } else usageTotal = ev.usage;
+          continue;
+        }
         if (ev.type === 'thread' || ev.type === 'session') { if (c[ad.idField] !== (ev.threadId || ev.sessionId)) { c[ad.idField] = ev.threadId || ev.sessionId; this._save(); } if (ev.model) c.modelSeen = ev.model; continue; }
         if (ev.type === 'usage') {   // Copilot per-call tokens, when reported: counted, never invented
           const u = c.copilotUsage = c.copilotUsage || ProviderUsage.emptyCopilot();   // the shape lives in lib/provider-usage.js (2026-12-12)
@@ -1710,7 +1736,7 @@ class Channels {
           if (ev.rawTool) BoardHooks.recordUnknownTool(this.homeDir, c.provider, ev.rawTool, 'PostToolUse');
           // PostToolUseFailure has no counterpart on any provider: the
           // board fires it from here (2026-12-18, lib/boardhooks.js)
-          if (ev.toolFailed) this._proxyEvent(c, 'PostToolUseFailure', {
+          if (ev.toolFailed && !ev.declined) this._proxyEvent(c, 'PostToolUseFailure', {   // declined is the user saying no, not a failure
             tool_name: Portability.normalizeToolName(ev.rawTool || ev.tool).name,
             tool_input: ev.toolInput && typeof ev.toolInput === 'object' ? ev.toolInput : {},
             tool_response: ev.detail || '', error: ev.detail || '工具失敗',
@@ -1724,15 +1750,15 @@ class Channels {
         }
         else if (ev.type === 'error') { this._turnLog(c, { role: 'error', text: ev.text }); if (ev.quotaExhausted) quota(ev.text); }
         else if (ev.type === 'result') {
-          sawResult = true;
+          sawResult = true; resultError = !!ev.isError;
           if (ev.sessionId && c[ad.idField] !== ev.sessionId) { c[ad.idField] = ev.sessionId; }
-          if (c.provider === 'codex' && ev.usage) {
-            // turn.completed usage is the thread's RUNNING TOTAL, not this turn's (2026-12-11,
+          if (c.provider === 'codex' && !ev.isError && (ev.usage || usageTotal)) {   // a failed turn's replayed total is not a new turn
+            // The reported usage is the thread's RUNNING TOTAL, not this turn's (2026-12-11,
             // lib/codex.js header): a resumed run re-reports every earlier turn, so adding it
             // counted the early turns again and again. Replace, never add; per-field max so a
             // total that somehow goes backwards does not rewind the display either.
             const u = c.codexUsage = c.codexUsage || ProviderUsage.emptyCodex();   // the shape lives in lib/provider-usage.js (2026-12-12)
-            ProviderUsage.noteCodex(u, ev.usage);   // replace, and the difference is this month's share (2026-12-11)
+            ProviderUsage.noteCodex(u, ev.usage || usageTotal);   // replace, and the difference is this month's share (2026-12-11)
             ev.codexUsage = Object.assign({}, u);
           }
           if (c.provider === 'gemini' && ev.usage) {
@@ -1756,6 +1782,151 @@ class Channels {
         this._emit(c, ev);
       }
     };
+    // Codex app-server (2026-12-21): bidirectional JSON-RPC, one process per
+    // turn as before. initialize -> initialized -> thread/start|resume ->
+    // turn/start; notifications normalize as above; an approval request
+    // becomes the board's authorization card and the decision is written
+    // back to the same process, so the step continues in-turn. Ordinary
+    // turns send no sandbox/approval override (lib/codex.js threadParams):
+    // whether Codex asks at all is its own config's decision. Board-owned
+    // turns (read-only integration, full verify/bypass) answer by policy,
+    // never a card owed to nobody.
+    let rpcId = 0, rpcStage = '', rpcExpect = 0, pendingThreadId = '', unstuck = false, retriedStart = false;
+    const rpcSend = (msg) => { try { p.stdin.write(JSON.stringify(msg) + '\n'); } catch (e) {} };
+    // A handshake that never answers (MCP startup stuck, config hanging)
+    // must not leave the conversation busy and its queue stuck for good.
+    let rpcTimer = null;
+    const rpcArm = () => {
+      if (rpcTimer) clearTimeout(rpcTimer);
+      rpcTimer = setTimeout(() => { if (c.proc === p && !sawResult) rpcFail(ad.word + ' 啟動太久沒有回應，這一輪先結束'); }, 180000);
+      if (rpcTimer.unref) rpcTimer.unref();
+    };
+    const rpcDisarm = () => { if (rpcTimer) { clearTimeout(rpcTimer); rpcTimer = null; } };
+    const rpcEnd = () => {
+      rpcDisarm();
+      this._clearPending(c);   // cards die with the turn, not 3 seconds later at exit
+      try { p.stdin.end(); } catch (e) {}
+      const t = setTimeout(() => { try { this.killTree(p); } catch (e) {} }, 3000); if (t.unref) t.unref();
+    };
+    const rpcFail = (text) => {
+      if (sawResult) return;
+      applyEvents([{ type: 'result', isError: true, text, quotaExhausted: ad.isQuotaError(text) }]);
+      rpcEnd();
+    };
+    // A Claude model name stored on the conversation is not Codex's to run
+    // (it would error, or stick to the thread); Gemini has the same guard.
+    const codexModel = c.model && !/^(claude|opus|sonnet|haiku|fable)/i.test(c.model) ? c.model : '';
+    const sendThread = (extra) => {
+      rpcStage = 'thread'; rpcArm();
+      const tp = Codex.threadParams({ threadId: pendingThreadId || c.threadId, cwd: c.cwd, model: codexModel, access });
+      Object.assign(tp, extra || {});
+      rpcSend({ method: tp.threadId ? 'thread/resume' : 'thread/start', id: (rpcExpect = ++rpcId), params: tp });
+    };
+    const onRpc = (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.method && msg.id !== undefined && msg.id !== null) {   // a server request: it waits for an answer
+        if (Codex.APPROVAL_METHODS.includes(msg.method)) {
+          const params = msg.params || {};
+          if (access === 'full' || access === 'read-only') {
+            rpcSend({ id: msg.id, result: Codex.approvalDecision(msg.method, params, access === 'full' ? 'once' : 'deny') });
+            return;
+          }
+          const requestId = 'codex:' + msg.id;
+          const req = { request_id: requestId, provider: 'codex', proc: p, rpcId: msg.id, method: msg.method, params,
+            card: Codex.approvalCard(msg.method, params, pending.get(String(params.itemId || ''))) };
+          c.pending.set(requestId, req);
+          c.changedAt = Date.now();
+          this._emit(c, this._permissionEvent(req));
+          this._emit(c, { type: 'state', status: this.status(c) });
+          return;
+        }
+        if (msg.method === 'item/tool/requestUserInput') {
+          // Codex asking the user a question: the same form Claude's
+          // AskUserQuestion gets, answers returned in Codex's shape.
+          const params = msg.params || {};
+          const questions = (Array.isArray(params.questions) ? params.questions : []).map((q) => ({
+            id: String(q.id || ''), question: String(q.question || ''), header: String(q.header || ''),
+            options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ label: String(o.label || ''), description: String(o.description || '') })),
+          })).filter((q) => q.question);
+          if (questions.length && access !== 'full' && access !== 'read-only') {
+            const requestId = 'codex:' + msg.id;
+            const req = { request_id: requestId, provider: 'codex', proc: p, rpcId: msg.id, method: msg.method, params, questions };
+            c.pending.set(requestId, req);
+            c.changedAt = Date.now();
+            this._emit(c, this._permissionEvent(req));
+            this._emit(c, { type: 'state', status: this.status(c) });
+            return;
+          }
+          rpcSend({ id: msg.id, result: { answers: {} } });
+          return;
+        }
+        // Anything else the server asks (dynamic tools, elicitation, auth
+        // refresh): not supported yet, answered with an error so the turn
+        // fails visibly instead of hanging on a card nobody sees.
+        rpcSend({ id: msg.id, error: { code: -32601, message: 'session-board does not support ' + String(msg.method).slice(0, 80) } });
+        return;
+      }
+      if (msg.method) {   // a notification
+        const evs = ad.normalize(msg.method, msg.params, pending);
+        applyEvents(evs);
+        if (evs.some((ev) => ev.type === 'result')) rpcEnd();   // turn over: close stdin, the server exits on EOF
+        return;
+      }
+      if (msg.id !== undefined && msg.id !== null) {   // a response to one of ours
+        if (msg.id !== rpcExpect) return;   // not the stage we are in: a late or duplicate answer moves nothing
+        if (msg.error) {
+          const why = String((msg.error && msg.error.message) || '未知錯誤');
+          // A thread id whose rollout never landed (stopped mid-handshake
+          // under an older board): forget it and start fresh once, instead
+          // of bricking the conversation on the same error every message.
+          if (rpcStage === 'thread' && !retriedStart && /no rollout found/i.test(why)) {
+            retriedStart = true; pendingThreadId = ''; c.threadId = ''; this._save();
+            sendThread();
+            return;
+          }
+          rpcFail(ad.word + ' 這一輪失敗了：' + why.slice(0, 500));
+          return;
+        }
+        const r = msg.result || {};
+        if (rpcStage === 'initialize') {
+          rpcSend({ method: 'initialized' });
+          sendThread();
+        } else if (rpcStage === 'thread') {
+          const tid = r.thread && r.thread.id;
+          if (typeof tid === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(tid)) pendingThreadId = tid;
+          if (typeof r.model === 'string' && r.model) c.modelSeen = r.model.slice(0, 80);
+          // Thread settings stick (measured 2026-12-21): a sandbox/approval
+          // override from a board-owned turn, or exec's never/read-only,
+          // survives later resumes that send no override - config.toml
+          // edits do not dislodge it. An ordinary turn whose effective
+          // settings disagree with Codex's own config files, on a thread
+          // the board imposed on before (or one from the exec era), is
+          // resumed once more with the config's values said out loud.
+          if (!access && !unstuck && pendingThreadId) {
+            const want = Codex.configAuth(this.homeDir, c.cwd);
+            const effSandbox = { readOnly: 'read-only', workspaceWrite: 'workspace-write', dangerFullAccess: 'danger-full-access' }[r.sandbox && r.sandbox.type] || '';
+            const effApproval = typeof r.approvalPolicy === 'string' ? r.approvalPolicy : '';
+            const imposedBefore = c.codexAccess === 'read-only' || c.codexAccess === 'full' || !c.codexAppServer;
+            if (imposedBefore && (effSandbox !== want.sandbox || effApproval !== want.approvalPolicy)) {
+              unstuck = true;
+              sendThread({ sandbox: want.sandbox, approvalPolicy: want.approvalPolicy });
+              return;
+            }
+          }
+          rpcStage = 'turn'; rpcArm();
+          rpcSend({ method: 'turn/start', id: (rpcExpect = ++rpcId),
+            params: Codex.turnParams({ threadId: pendingThreadId || c.threadId, text: promptText, images: imgFiles, effort: c.effort }) });
+        } else if (rpcStage === 'turn') {
+          rpcStage = 'running'; rpcDisarm();
+          // Only now is the thread real (its rollout exists): saving the id
+          // at thread/start bricked conversations stopped mid-handshake.
+          if (pendingThreadId && c.threadId !== pendingThreadId) c.threadId = pendingThreadId;
+          c.codexAccess = access; c.codexAppServer = true;
+          this._save();
+        }
+      }
+    };
+    const onEvent = (e) => { if (ad.rpc) onRpc(e); else applyEvents(ad.normalize(e, pending)); };
     p.stdout.on('data', (d) => {
       if (c.proc !== p) return;
       buf += d; let k;
@@ -1786,6 +1957,8 @@ class Channels {
       if (c._turnFlush === flushPending) c._turnFlush = null;
       if (!sawResult) flushPending();
       c.proc = null;
+      rpcDisarm();
+      this._clearPending(c);   // an approval card whose process is gone must not linger on the page
       // A quota error that only reached stderr (no JSONL error event) is still the relay signal -
       // but only from a turn that actually died (errText is set only then, never after a result),
       // and only on the narrow exhaustion wording, so a transient rate-limit line on stderr does
@@ -1835,16 +2008,50 @@ class Channels {
       finish(code && !sawResult ? ad.word + ' 這一輪中途結束了（結束碼 ' + code + '）。' + (c.stderr ? '最後的錯誤輸出：' + c.stderr.trim().slice(-400) : '') : '');
     });
     p.stdin.on('error', () => {});
-    try { p.stdin.end(promptText); } catch (e) {}
+    if (ad.rpc) {
+      rpcStage = 'initialize'; rpcArm();
+      rpcSend({ method: 'initialize', id: (rpcExpect = ++rpcId), params: { clientInfo: { name: 'session-board', title: 'Session Board', version: '1' } } });
+    } else {
+      try { p.stdin.end(promptText); } catch (e) {}
+    }
   }
 
   // answers: for a question form, {question text: chosen label(s) or typed text}.
   // That is how Claude Code takes the reply to AskUserQuestion: the request is
   // allowed with the answers added to its input (measured 2026-11-12).
-  answer(sid, requestId, allow, answers) {
+  answer(sid, requestId, allow, answers, scope) {
     const c = this.map.get(sid);
     const req = c && c.pending.get(requestId);
     if (!req || !c.proc) return { ok: false, error: 'no such request' };
+    // A provider's own approval request (Codex app-server, 2026-12-21): the
+    // decision goes back to that process and the step continues in-turn.
+    // scope is one the card offered (once/session/rule); anything else is
+    // 'once' - never wider than the user picked.
+    if (req.provider === 'codex') {
+      if (req.proc && req.proc !== c.proc) { c.pending.delete(requestId); return { ok: false, error: 'no such request' }; }
+      let result;
+      if (req.questions) {
+        const out = {};
+        if (allow && answers && typeof answers === 'object' && !Array.isArray(answers)) {
+          for (const q of req.questions) {
+            const v = answers[q.question];
+            if (typeof v === 'string' && v.trim()) out[q.id] = { answers: [v.trim().slice(0, 2000)] };
+          }
+        }
+        result = { answers: out };
+      } else {
+        const offered = (req.card && req.card.scopes || []).map((s) => s.id);
+        const choice = allow ? (offered.includes(scope) ? scope : 'once') : 'deny';
+        result = Codex.approvalDecision(req.method, req.params, choice);
+      }
+      try { c.proc.stdin.write(JSON.stringify({ id: req.rpcId, result }) + '\n'); }
+      catch (e) { c.pending.delete(requestId); this._emit(c, { type: 'permission-done', requestId, allow: false }); return { ok: false, error: '這個請求已經不在了' }; }
+      c.pending.delete(requestId);
+      c.changedAt = Date.now();
+      this._emit(c, { type: 'permission-done', requestId, allow: !!allow });
+      this._emit(c, { type: 'state', status: this.status(c) });
+      return { ok: true };
+    }
     let input = req.request.input;
     if (allow && req.request.tool_name === 'AskUserQuestion') {
       const clean = {};
@@ -1914,7 +2121,7 @@ class Channels {
     // with the process stop is about to end (red-team 2026-12-19, _turnRun)
     if (c._turnFlush) { const f = c._turnFlush; c._turnFlush = null; try { f(); } catch (e) {} }
     this._queueToUnsent(c);   // stopped: what waited does not go by itself, and is not dropped either - told as unsent (2026-12-11)
-    c.pending.clear();
+    this._clearPending(c);
     if (c.tasks.size) { c.tasks.clear(); this._emit(c, { type: 'tasks', tasks: [] }); }
     this._settleSoon(c, p);
     this.killTree(p);   // the whole tree: the outer shim alone left the CLI running (2026-12-11)
@@ -2138,17 +2345,28 @@ class Channels {
   }
 
   bypasses(c) { if (c.skipPermissions) return true; try { return !!this.mustBypass(c.sessionId); } catch (e) { return false; } }
-  // The permission mode this conversation runs in, the one answer (2026-12-11): bypass, else the mode
-  // its process last said, else the computer's defaultMode, else Claude's own 'default'. The sessions
-  // list, a collaboration's mode check and a Codex/Copilot/Gemini turn's sandbox all read this - before, the
-  // page fell back to defaultMode while the turn fell back to '' (workspace-write), so a plan default
-  // showed read-only and ran writable.
+  // What access a Codex/Copilot/Gemini turn is spawned with (2026-12-21,
+  // user: 「這邊應該沿用各家的授權模式」): an ordinary conversation gets no
+  // permission flag at all - each CLI's own authorization settings decide,
+  // Claude's mode is not mapped onto them and nothing is blanket-allowed.
+  // The board only constrains its own conversations: the integration
+  // conversation read-only (it only answers with text; review 2026-12-12:
+  // it ran writable in the home folder), and full for smoke verification
+  // (must actually run tools/hooks) and for a bypass the user explicitly
+  // opted into (a collaboration's checkbox, a schedule's 不問核可 - kept,
+  // because that choice was the user's, not a board division).
+  accessFor(c) {
+    if (c.boardInternal && !c.verifyMode) return 'read-only';
+    if (c.verifyMode || this.bypasses(c)) return 'full';
+    return '';
+  }
+  // The Claude permission mode this conversation runs in, the one answer
+  // (2026-12-11): bypass, else the mode its process last said, else the
+  // computer's defaultMode, else Claude's own 'default'. Claude turns, the
+  // sessions list and a collaboration's mode check read this; provider
+  // turns no longer do (accessFor above).
   effectiveMode(c) {
-    // The board's own integration conversation only answers with text: read-only by the
-    // sandbox itself (Codex -s read-only, Copilot read tools only, Gemini plan), whatever bypass or
-    // default the computer has - not by a "do not touch files" line in the prompt
-    // (review 2026-12-12: it ran -s workspace-write in the home folder).
-    if (c.boardInternal && !c.verifyMode) return 'plan';   // verifyMode: the smoke-verification conversation must actually run tools/hooks (2026-12-18), still boardInternal so its sync note cannot fail the ask
+    if (c.boardInternal && !c.verifyMode) return 'plan';   // the integration conversation, as accessFor
     if (this.bypasses(c)) return 'bypassPermissions';
     let d = ''; try { d = String(this.defaultMode() || ''); } catch (e) {}
     return c.mode || d || 'default';

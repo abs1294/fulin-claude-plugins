@@ -441,10 +441,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         const allow = Array.isArray(perm.allow) ? perm.allow : [];
         if (deny.length || ask.length) proxy(row, 'permissions' + (deny.length ? ' deny（' + deny.join('、') + '）' : '') + (ask.length ? ' ask（' + ask.join('、') + '）' : '') + ' 由看板 guard hook 代行攔截，範圍看不到的整支工具擋下，不放寬（轉過去的 hooks 關掉時不生效）');
         if (allow.length) degrade(row, 'permissions.allow（' + allow.length + ' 條）不帶過去：對面照自己的規則問或擋，不會比 Claude 寬');
-        if (perm.defaultMode === 'plan') {
-          note(row, 'defaultMode plan 寫成 sandbox_mode = "read-only"（手寫的 sandbox_mode 不覆寫）', ['codex']);
-          degrade(row, 'defaultMode plan 沒有設定檔對應，看板模式照舊，終端機自己開不保證只讀', ['copilot', 'gemini']);
-        } else if (perm.defaultMode && perm.defaultMode !== 'default') degrade(row, 'defaultMode「' + perm.defaultMode + '」不帶過去：不把對面的預設權限放寬');
+        if (perm.defaultMode && perm.defaultMode !== 'default') degrade(row, 'defaultMode「' + perm.defaultMode + '」不轉：授權沿用各家自己的設定（Codex 的 config.toml sandbox_mode／approval_policy、Copilot 的已儲存授權、Gemini 的 defaultApprovalMode），看板不把 Claude 的模式寫過去、也不另外卡');
         for (const k of Object.keys(perm)) if (!['allow', 'deny', 'ask', 'defaultMode'].includes(k)) degrade(row, 'permissions.' + k + ' 沒有對應，不帶過去');
         if (!Object.keys(perm).length) note(row, 'permissions 是空的');
       } else if (key === 'model') {

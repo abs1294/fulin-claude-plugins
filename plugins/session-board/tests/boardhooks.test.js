@@ -14,7 +14,7 @@ const P = require('../lib/portability');
 const B = require('../lib/boardhooks');
 const A = require('../lib/assets');
 const { Channels } = require('../lib/chat');
-const { fakeCli, lines } = require('./_fake');
+const { fakeCli, fakeCodexRpc, codexHandshake, lines } = require('./_fake');
 
 const made = [];
 const tmp = () => { const d = tmpDir('session-board-test-'); made.push(d); return d; };
@@ -136,26 +136,24 @@ test('chat: PostToolUseFailure and Codex Notification fire from the board; conte
     PostToolUseFailure: [{ matcher: 'Bash', hooks: [{ type: 'command', command: hookCmd(home, 'fail.js') }] }],
     Notification: [{ hooks: [{ type: 'command', command: hookCmd(home, 'note.js') }] }],
   } }));
-  const fake = fakeCli((p, n) => {
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (!codexHandshake(p, msg, call, n, { threadId: 'th-1' }) || msg.method !== 'turn/start') return;
     if (n === 1) lines(p, [
-      { type: 'thread.started', thread_id: 'th-1' },
-      { type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: 'false', exit_code: 1, aggregated_output: 'boom' } },
-      { type: 'turn.completed', usage: {} },
+      { method: 'item/completed', params: { item: { id: 'i1', type: 'commandExecution', command: 'false', exitCode: 1, aggregatedOutput: 'boom', status: 'failed' } } },
     ]);
-    else lines(p, [{ type: 'turn.completed', usage: {} }]);
-    p.emit('exit', 0);
+    lines(p, [{ method: 'turn/completed', params: { turn: { id: 'turn-x', status: 'completed', error: null } } }]);
   });
   const ch = new Channels(path.join(home, 'channels.json'), {
     spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: home,
   });
   const c = ch.create(home, undefined, { provider: 'codex' });
   ch.send(c.sessionId, '跑指令');
-  await tick(); await tick();
+  for (let i = 0; i < 8; i++) await tick();
   await Promise.all(c._hookJobs || []);
   assert.deepStrictEqual(c.hookContext, ['失敗的是 Bash'], 'failure hook ran with the normalized tool name');
   assert.strictEqual(fs.readFileSync(path.join(home, 'notified.txt'), 'utf8'), 'idle_prompt\n', 'Codex Notification proxied at turn end');
   ch.send(c.sessionId, '下一則');
-  await tick();
+  for (let i = 0; i < 8; i++) await tick();
   assert.match(fake.calls[1].input, /失敗的是 Bash[\s\S]*下一則/, 'injected context joins the next prompt');
   assert.deepStrictEqual(c.hookContext, [], 'context spent once');
   ch.shutdown();

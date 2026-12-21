@@ -31,6 +31,51 @@ function fakeCli(script, pidBase = 4242) {
   };
   return { spawn, calls };
 }
+// A fake Codex app-server (2026-12-21): stdin stays open, each JSON-RPC line
+// the board writes is recorded and handed to script(p, msg, call) - call is
+// {bin, args, cwd, sent:[msgs], input} with input the turn/start text once
+// seen; script answers by lines() as the real server would. stdin.end (the
+// turn is over) ends the process, as the real one exits on EOF.
+function fakeCodexRpc(script, pidBase = 4242) {
+  const calls = [];
+  const spawn = (bin, args, opts) => {
+    const p = fakeProcess(pidBase + calls.length);
+    const call = { bin, args, cwd: opts.cwd, sent: [], input: '' };
+    calls.push(call);
+    let buf = '';
+    p.stdin = new EventEmitter();
+    p.stdin.write = (s) => {
+      buf += s; let k;
+      while ((k = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, k); buf = buf.slice(k + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        call.sent.push(msg);
+        if (msg.method === 'turn/start') call.input = ((msg.params.input || []).find((x) => x.type === 'text') || {}).text || '';
+        setImmediate(() => script(p, msg, call, calls.length));
+      }
+      return true;
+    };
+    p.stdin.end = () => { setImmediate(() => p.emit('exit', 0)); };
+    return p;
+  };
+  return { spawn, calls };
+}
+// The handshake every fake app-server answers the same way: initialize and
+// thread/start|resume succeed (thread id from o.threadId or 'th-<n>'),
+// turn/start succeeds; what the turn then does is the test's script.
+// Returns true when the message was handshake, handled here.
+function codexHandshake(p, msg, call, n, o = {}) {
+  if (msg.method === 'initialize') { lines(p, [{ id: msg.id, result: { userAgent: 'fake', codexHome: '/fake', platformFamily: 'unix', platformOs: 'linux' } }]); return true; }
+  if (msg.method === 'initialized') return true;
+  if (msg.method === 'thread/start' || msg.method === 'thread/resume') {
+    const tid = (msg.params && msg.params.threadId) || o.threadId || ('th-' + n);
+    lines(p, [{ id: msg.id, result: { thread: { id: tid, turns: [] }, model: 'gpt-fake', cwd: call.cwd, approvalPolicy: 'on-request', sandbox: { type: 'workspaceWrite' } } }]);
+    return true;
+  }
+  if (msg.method === 'turn/start') { lines(p, [{ id: msg.id, result: { turn: { id: 'turn-' + n, status: 'inProgress', items: [] } } }]); return true; }
+  return false;
+}
 // A fake Claude (stream-json in, assistant+result out) and a fake Codex (JSONL out) behind one spawn,
 // told apart by the binary name - the shape Channels really drives (the handoff tests).
 // o.failSummaryFor(sid): that conversation's summary turn fails, so the fallback summary is used.
@@ -39,21 +84,31 @@ function fakeProviders(o = {}) {
   const spawn = (bin, args, opts) => {
     const p = fakeProcess(5000 + calls.claude.length + calls.codex.length);
     if (String(bin).includes('codex')) {
-      let input = '';
+      const call = { bin, args, cwd: opts.cwd, sent: [], input: '' };
+      calls.codex.push(call);
+      let buf = '';
       p.stdin = new EventEmitter();
-      p.stdin.write = (s) => { input += s; };
-      p.stdin.end = (s) => {
-        if (s) input += s;
-        calls.codex.push({ bin, args, cwd: opts.cwd, input });
-        setImmediate(() => {
-          lines(p, [
-            { type: 'thread.started', thread_id: 'th-' + calls.codex.length },
-            { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: '接到了，我先確認進度。' } },
-            { type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } },
-          ]);
-          p.emit('exit', 0);
-        });
+      p.stdin.write = (s) => {
+        buf += s; let k;
+        while ((k = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, k); buf = buf.slice(k + 1);
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line);
+          call.sent.push(msg);
+          if (msg.method === 'turn/start') call.input = ((msg.params.input || []).find((x) => x.type === 'text') || {}).text || '';
+          setImmediate(() => {
+            if (codexHandshake(p, msg, call, calls.codex.length)) {
+              if (msg.method === 'turn/start') lines(p, [
+                { method: 'item/completed', params: { item: { id: 'i1', type: 'agentMessage', text: '接到了，我先確認進度。' } } },
+                { method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 5, reasoningOutputTokens: 0 } } } },
+                { method: 'turn/completed', params: { turn: { id: 'turn-1', status: 'completed', error: null } } },
+              ]);
+            }
+          });
+        }
+        return true;
       };
+      p.stdin.end = () => { setImmediate(() => p.emit('exit', 0)); };
       return p;
     }
     const sidAt = Math.max(args.indexOf('--session-id'), args.indexOf('--resume'));
@@ -84,4 +139,4 @@ function fakeProviders(o = {}) {
 // skills sync that does nothing, for tests that are not about skills
 const noSync = () => ({ synced: [], skipped: [], errors: [] });
 
-module.exports = { fakeProcess, fakeCli, fakeProviders, lines, noSync };
+module.exports = { fakeProcess, fakeCli, fakeCodexRpc, codexHandshake, fakeProviders, lines, noSync };

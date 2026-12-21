@@ -30,29 +30,24 @@ const INSTALL_HINT = '這台電腦還沒裝 Copilot CLI。安裝：npm install -
 function findCopilot(env = process.env, platform = process.platform, home) { return Codex.findBin(BIN, env, platform, home); }
 const spawnPlan = Codex.spawnPlan;
 
-// Board permission mode -> the --allow-tool whitelist (2026-12-11, narrowed the same day). plan is
-// the board's read-only mode: reads only, and write/shell/url/memory denied outright (a deny beats
-// any approval the user saved in Copilot's own config, so plan stays read-only even on a machine
-// set up loosely). Claude's default asks before shell commands; a headless Copilot run cannot ask
-// the page, so default / acceptEdits / auto get read + write and NO shell (denied outright, so a
-// saved approval in Copilot's config does not quietly grant it either). Said plainly (2026-12-11):
-// write being allowed means a default-mode Copilot turn edits files without asking first - the
-// narrowing is the shell, not the editing. bypassPermissions - "do not ask" -
-// gets --allow-all (tools, paths and URLs), the same whole-machine access
-// Claude gets under bypass; the board does not quietly downgrade the user's
-// choice (2026-12-18, same line as Codex danger-full-access). Trade-off, said
-// plainly: in default mode a Copilot turn cannot run tests or git; bypass is the way to allow it.
-function toolsFor(mode) {
-  if (mode === 'bypassPermissions') return ['--allow-all'];   // 全部不問 = tools+paths+urls, same as Claude bypass (2026-12-18); GitHub docs: --allow-all = --allow-all-tools --allow-all-paths --allow-all-urls
-  if (mode === 'default' || mode === 'acceptEdits' || mode === 'auto') return ['--allow-tool=read,write', '--deny-tool=shell,url,memory'];
-  // plan, dontAsk, and any unknown mode: read-only, never widened by default
-  // (red-team 2026-12-19, same line as lib/codex.js sandboxFor).
-  return ['--allow-tool=read', '--deny-tool=write,shell,url,memory'];
+// Authorization is Copilot's own (2026-12-21, user: 「這邊應該沿用各家的
+// 授權模式」): an ordinary turn passes no --allow-*/--deny-* flags, so
+// Copilot's saved approvals / permissions config decide (in a
+// non-interactive run, anything not pre-approved there is denied - that is
+// Copilot's own rule, said plainly on the page, not a board whitelist).
+// Only board-owned conversations get flags: the integration conversation
+// read-only (a deny beats any saved approval, so it stays read-only even
+// on a loosely set-up machine), smoke verification and an opted-in
+// bypass --allow-all (tools, paths and URLs; GitHub docs).
+function accessFlags(access) {
+  if (access === 'full') return ['--allow-all'];
+  if (access === 'read-only') return ['--allow-tool=read', '--deny-tool=write,shell,url,memory'];
+  return [];
 }
 
 // One turn's argv; the prompt itself is stdin. No --model ever (free plan auto-selects, above).
 function argsFor(o = {}) {
-  const args = ['--output-format=json', '--no-ask-user'].concat(toolsFor(o.mode));
+  const args = ['--output-format=json', '--no-ask-user'].concat(accessFlags(o.access));
   // Native image input (2026-12-18): --attachment=<file> (GitHub docs,
   // non-interactive runs) attaches the picture to the prompt itself.
   for (const f of Array.isArray(o.images) ? o.images : []) if (typeof f === 'string' && f) args.push('--attachment=' + f);
@@ -201,4 +196,4 @@ function syncSkills(homeDir) {
   return Codex.syncSkills(homeDir);
 }
 
-module.exports = { BIN, INSTALL_HINT, findCopilot, spawnPlan, toolsFor, argsFor, normalize, isQuotaError, isQuotaWarning, syncSkills };
+module.exports = { BIN, INSTALL_HINT, findCopilot, spawnPlan, accessFlags, argsFor, normalize, isQuotaError, isQuotaWarning, syncSkills };

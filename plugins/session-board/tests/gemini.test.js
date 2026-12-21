@@ -18,26 +18,23 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-gemini-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('approval mapping: plan read-only, default auto_edit, only bypass gets yolo (2026-12-18)', () => {
-  assert.strictEqual(Gemini.approvalFor('plan'), 'plan');
-  for (const m of ['default', 'acceptEdits', 'auto']) {
-    assert.strictEqual(Gemini.approvalFor(m), 'auto_edit', m + ': edits unasked, shell refused headless');
+test('own authorization: ordinary turns carry no approval-mode, board-owned ones do (2026-12-21)', () => {
+  for (const m of ['plan', 'dontAsk', 'default', 'acceptEdits', 'auto', 'bypassPermissions', '', 'whatever']) {
+    assert.ok(!Gemini.argsFor({ mode: m }).includes('--approval-mode'), m + ': no approval flag');
   }
-  for (const m of ['dontAsk', '', 'whatever']) {
-    assert.strictEqual(Gemini.approvalFor(m), 'plan', m + ': never widened to editing by default');
-  }
-  assert.strictEqual(Gemini.approvalFor('bypassPermissions'), 'yolo');
+  assert.strictEqual(Gemini.approvalFor, undefined, 'the board mapping is gone, not renamed');
+  assert.deepStrictEqual(Gemini.accessFlags('read-only'), ['--approval-mode', 'plan'], 'integration conversation stays read-only');
+  assert.deepStrictEqual(Gemini.accessFlags('full'), ['--approval-mode', 'yolo'], 'verify / opted-in bypass runs full');
+  assert.deepStrictEqual(Gemini.accessFlags('whatever'), [], 'an unknown access sends no flag');
 });
 
-test('args: stream-json, approval mode, skip-trust, resume by id, prompt never on argv', () => {
-  assert.deepStrictEqual(Gemini.argsFor({ mode: 'default' }),
-    ['-p', Gemini.PROMPT_TAIL, '--output-format', 'stream-json', '--approval-mode', 'auto_edit', '--skip-trust']);
-  assert.deepStrictEqual(Gemini.argsFor({ mode: 'plan', sessionId: 'abc-123' }).slice(-2), ['--resume', 'abc-123']);
-  assert.ok(Gemini.argsFor({ mode: 'bypassPermissions' }).includes('yolo'));
+test('args: stream-json, skip-trust, resume by id, prompt never on argv', () => {
+  assert.deepStrictEqual(Gemini.argsFor({}),
+    ['-p', Gemini.PROMPT_TAIL, '--output-format', 'stream-json', '--skip-trust']);
+  assert.deepStrictEqual(Gemini.argsFor({ sessionId: 'abc-123' }).slice(-2), ['--resume', 'abc-123']);
   assert.ok(!Gemini.argsFor({ sessionId: '--yolo' }).some((a) => a === '--resume'), 'a session id is never an option');
   assert.ok(!Gemini.argsFor({ model: 'gemini-2.5-pro; rm' }).includes('-m'), 'a model name is checked before argv');
   assert.deepStrictEqual(Gemini.argsFor({ model: 'gemini-2.5-pro' }).slice(-2), ['-m', 'gemini-2.5-pro']);
-  // the install hint says what can actually sign in - no free promise (2026-12-18)
   assert.match(Gemini.INSTALL_HINT, /npm install -g @google\/gemini-cli/);
   assert.match(Gemini.INSTALL_HINT, /Code Assist/);
   assert.ok(!/免費版也可以|免費使用/.test(Gemini.INSTALL_HINT), 'the free personal account left Gemini CLI');
@@ -171,16 +168,21 @@ test('a gemini conversation: first turn makes the session, second resumes it, us
   ch.shutdown(); ch2.shutdown();
 });
 
-test('a plan defaultMode runs plan: the mode shown is the mode that runs', async () => {
+test('own authorization in a turn: Claude defaultMode does not gate Gemini; board-owned stays controlled (2026-12-21)', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
   const fake = fakeGemini((p) => { lines(p, [{ type: 'result', status: 'success' }]); p.emit('exit', 0); });
   const ch = new Channels(file, { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d, defaultMode: () => 'plan' });
   const c = ch.create(d, undefined, { provider: 'gemini' });
-  assert.strictEqual(ch.effectiveMode(c), 'plan');
-  ch.send(c.sessionId, '看一下');
-  await new Promise((r) => setImmediate(r));
-  const at = fake.calls[0].args.indexOf('--approval-mode');
-  assert.strictEqual(fake.calls[0].args[at + 1], 'plan', 'read-only under a read-only label');
+  assert.strictEqual(ch.accessFor(c), '');
+  ch.send(c.sessionId, '看一下'); await new Promise((r) => setImmediate(r));
+  assert.ok(!fake.calls[0].args.includes('--approval-mode'), 'no board approval mode: ' + fake.calls[0].args.join(' '));
+  const inner = ch.create(d, undefined, { provider: 'gemini' }); inner.boardInternal = true;
+  ch.send(inner.sessionId, '整合'); await new Promise((r) => setImmediate(r));
+  const at = fake.calls[1].args.indexOf('--approval-mode');
+  assert.strictEqual(fake.calls[1].args[at + 1], 'plan', 'integration conversation read-only');
+  const verify = ch.create(d, undefined, { provider: 'gemini' }); verify.boardInternal = true; verify.verifyMode = true;
+  ch.send(verify.sessionId, '驗證'); await new Promise((r) => setImmediate(r));
+  assert.ok(fake.calls[2].args.includes('yolo'), 'smoke verification can actually run tools/hooks');
   ch.shutdown();
 });
 

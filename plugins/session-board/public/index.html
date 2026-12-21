@@ -1071,7 +1071,7 @@
   :root[data-skin] .denied-bar .db-in { background-color: var(--amber-soft); }
   .card .q { font-weight: 600; margin-bottom: 2px; }
   .card .d { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin-bottom: 10px; }
-  .card .row { display: flex; gap: 8px; }
+  .card .row { display: flex; gap: 8px; flex-wrap: wrap; }
   /* A form of questions Claude asked: read-only from a terminal session, fillable in a board conversation. */
   .card.ask.pending { border-color: var(--amber); background: var(--amber-soft); }
   .aq { margin-top: 12px; }
@@ -6882,7 +6882,7 @@ async function drawSettings() {
         ['登入', '加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好；用的是 Claude Code 自己的登入，看板不經手密碼和憑證。'],
         ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份；兩個檔案同時不見會從其他帳號補回，不會跟著刪。備份只留最近 10 份、30 天內的。'],
         ['換家時帶過去的設定', '你的 agents、commands、hooks、MCP、CLAUDE.md 和 settings 會轉成對方看得懂的格式放好（個人層級放個人位置、專案的放專案裡，你在終端機自己開 Codex／Copilot／Gemini 也會用到同一份；看板在專案裡產生的檔案不會進 git）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
-        ['Codex、Copilot、Gemini 的權限', '它們沒有逐項核可卡，所以先說清楚：規劃和不問模式只讀不寫；一般模式下，Copilot 和 Gemini 改檔不先問你、不能跑指令或連網，Codex 在這個資料夾裡改檔、跑指令不先問你，連網和資料夾外會被擋下（不會跳卡片問你）；「全部不問」就是全部不問：Codex、Copilot、Gemini 都跟 Claude 一樣整台電腦放行，改檔、跑指令、連網、資料夾外都不擋。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
+        ['Codex、Copilot、Gemini 的權限', '授權沿用各家自己的設定，看板不另外卡、也不把 Claude 的模式套過去：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy（終端機打 /permissions 也能改），要核准時授權卡會出現在對話裡，按了當場繼續；Copilot 照它儲存的授權（終端機 /permissions），Gemini 照它設定裡的 defaultApprovalMode，這兩家還沒設定過的話非互動模式的預設偏嚴（沒預先核准的動作會被拒），到各家那邊放寬就好。Claude 對話照舊，授權卡是 Claude Code 自己跳的。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
       ]) { const li = el('li'); li.append(el('b', '', t), '：' + d); ul.append(li); }
       more.append(ul); pane.append(more);
     }
@@ -10993,8 +10993,8 @@ function drawHeadNow() {
     // no sandbox codenames (2026-12-11). s.mode alone is read: the board sends the effective mode, so
     // the words cannot promise a mode the run does not use (a second source here said plan while the
     // run used the ordinary mode - review 2026-12-11)
-    const [modeLine, modeTitle] = provModeText(s.provider, s.mode || 'default');
-    const md = el('div', 's mode' + (s.mode === 'bypassPermissions' ? ' loose' : ''), modeLine);
+    const [modeLine, modeTitle] = provModeText(s.provider, s.access || '');
+    const md = el('div', 's mode' + (s.access === 'full' ? ' loose' : ''), modeLine);
     md.title = modeTitle;
     md.id = 'modeLine';
     const line = el('div', 'sline'); line.append(sub, md);
@@ -12267,31 +12267,20 @@ document.addEventListener('drop', (e) => {
   if (!files.length) { if (draggingFiles(e)) say('這個瀏覽器拿不到拖進來的檔案。Mac 截圖可以改用 ⌘⌃⇧4（圖會進剪貼簿），再到輸入框按 ⌘V 貼上', true); return; }
   if (toHome) homeAdd(files); else composerDrop(files);
 });
-// What a Codex/Copilot/Gemini conversation may do, by the board's permission mode (lib/codex.js
-// sandboxFor, lib/copilot.js toolsFor, lib/gemini.js approvalFor): plan reads only; in the ordinary
-// mode none asks first inside its allowance - Copilot and Gemini edit files but cannot run commands
-// or reach the network, Codex edits and runs commands in this folder while the network and anything
-// outside it are refused, never asked about.
-// 全部不問 means whole-machine for every provider (2026-12-18): Codex danger-full-access, Copilot
-// --allow-all, Gemini yolo.
-// Said plainly, no codenames (2026-12-11). -> [the line under the title, its hover words]
-function provModeText(provider, mode) {
-  const tail = '不會逐項跳核可卡。額度卡與終端機互通是 Claude 的，不適用於這個對話。';
-  if (provider === 'codex') {
-    if (mode === 'plan' || mode === 'dontAsk') return ['Codex ' + (mode === 'plan' ? '規劃' : '不問') + '模式：只讀，不改檔、不跑指令', 'Codex 在這個模式只能讀這個資料夾：不改檔案、不跑指令、不連網。' + tail];
-    if (mode === 'bypassPermissions') return ['Codex 全部不問：改檔、跑指令、連網、資料夾外，全部不問', 'Codex 全部不問模式：跟 Claude 的全部不問一樣，整台電腦放行，改檔、跑指令、連網、碰資料夾外都不先問你。' + tail];
-    return ['Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下', 'Codex 一般模式：在這個資料夾裡改檔、跑指令不先問你；連網和資料夾外會被擋下，不會跳卡片問你。' + tail];
-  }
-  if (provider === 'gemini') {
-    if (mode === 'bypassPermissions') return ['Gemini 全部不問：整台放行，改檔、跑指令、連網都不逐項問你', 'Gemini 全部不問模式是整台放行：改檔、跑指令、連網、碰這個資料夾外都不逐項問你。額度未知。' + tail];
-    if (mode === 'default' || mode === 'acceptEdits' || mode === 'auto') return ['Gemini 一般模式：改檔不先問你；不能跑指令或連網', 'Gemini 一般模式改檔不先問你；不能跑指令（跑測試、git 都不行）或連網；要放寬，把核可模式改成「全部不問」。額度未知。' + tail];
-    // plan, dontAsk and any mode the board does not know run read-only
-    // (lib/gemini.js approvalFor): the line says 只讀, never 一般模式
-    return ['Gemini ' + (mode === 'plan' ? '規劃' : mode === 'dontAsk' ? '不問' : '只讀') + '模式：只讀，不改檔、不跑指令', 'Gemini 在這個模式只能讀檔案：不改檔案、不跑指令、不連網。額度未知。' + tail];
-  }
-  if (mode === 'plan' || mode === 'dontAsk') return ['Copilot ' + (mode === 'plan' ? '規劃' : '不問') + '模式：只讀，不改檔、不跑指令', 'Copilot 在這個模式只能讀檔案：不改檔案、不跑指令、不連網。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
-  if (mode === 'bypassPermissions') return ['Copilot 全部不問：改檔、跑指令、連網、資料夾外，全部不問', 'Copilot 全部不問模式：跟 Claude 的全部不問一樣，整台電腦放行。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
-  return ['Copilot 一般模式：改檔不先問你；不能跑指令或連網', 'Copilot 一般模式改檔不先問你；不能跑指令（跑測試、git 都不行）或連網；要放寬，把核可模式改成「全部不問」。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
+// A Codex/Copilot/Gemini conversation's authorization is that provider's
+// own (2026-12-21, user: 「這邊應該沿用各家的授權模式」): the board sends
+// no permission flag for an ordinary conversation, so its own settings
+// decide - said plainly, with where to change them, and honestly that an
+// unconfigured headless default can be restrictive. access 'full' is only
+// a bypass the user opted into (collaboration / schedule); the board's
+// own integration conversation never reaches this line.
+// -> [the line under the title, its hover words]
+function provModeText(provider, access) {
+  const tail = '額度卡與終端機互通是 Claude 的，不適用於這個對話。';
+  if (access === 'full') return [provWord(provider) + ' 全部不問：改檔、跑指令、連網、資料夾外都不問', '你勾了全部不問（合作或排程），這一輪整台電腦放行。' + tail];
+  if (provider === 'codex') return ['Codex 授權照它自己的設定（config.toml），要核准時會在這裡跳授權卡', '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
+  if (provider === 'gemini') return ['Gemini 授權照它自己的設定', '看板不另外卡：Gemini 照它設定裡的 defaultApprovalMode 決定能做什麼。還沒設定過的話，非互動模式的預設偏嚴，沒預先核准的動作可能被拒。額度未知。' + tail];
+  return ['Copilot 授權照它自己的設定（已儲存的授權）', '看板不另外卡：Copilot 照它儲存的授權決定能做什麼，終端機打 /permissions 能改。還沒核准過的工具在非互動模式會被拒。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
 }
 const MODE_TEXT = {
   default: ['改檔、跑指令前會先問你', '每個會改東西的動作都會先出現核可卡片'],
@@ -13926,12 +13915,25 @@ function permCard(p) {
   c.dataset.rid = p.requestId;
   c.append(el('div', 'q', curWord() + ' 想要執行：' + (p.tool || '一個動作')), el('div', 'd', p.text || ''));
   const row = el('div', 'row');
-  const yes = el('button', 'btn primary', '允許'); yes.type = 'button';
+  const btns = [];
+  // A provider that offers scopes (Codex: 本次授權／這次對話都允許／永久允許)
+  // gets one button per scope it offered; Claude's card stays 允許／拒絕.
+  const answer = async (allow, scope) => { for (const b of btns) b.disabled = true; const r = await api('/api/permission', { sessionId: active, requestId: p.requestId, allow, scope }); if (!r.ok) say('這個請求已經不在了', true); };
+  const scopes = Array.isArray(p.scopes) ? p.scopes.filter((s) => s && s.id && s.label) : [];
+  if (scopes.length) {
+    for (const s of scopes) {
+      const b = el('button', 'btn' + (s.id === 'once' ? ' primary' : ''), s.label); b.type = 'button';
+      b.addEventListener('click', () => answer(true, s.id));
+      btns.push(b); row.append(b);
+    }
+  } else {
+    const yes = el('button', 'btn primary', '允許'); yes.type = 'button';
+    yes.addEventListener('click', () => answer(true));
+    btns.push(yes); row.append(yes);
+  }
   const no = el('button', 'btn danger', '拒絕'); no.type = 'button';
-  const answer = async (allow) => { yes.disabled = no.disabled = true; const r = await api('/api/permission', { sessionId: active, requestId: p.requestId, allow }); if (!r.ok) say('這個請求已經不在了', true); };
-  yes.addEventListener('click', () => answer(true));
   no.addEventListener('click', () => answer(false));
-  row.append(yes, no);
+  btns.push(no); row.append(no);
   c.append(row);
   return c;
 }

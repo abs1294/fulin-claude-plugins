@@ -543,7 +543,7 @@ test('a Codex turn ending tells the server once (quota gathering trigger, 2026-1
   });
   const c = ch.create(d, undefined, { provider: 'codex' });
   ch.send(c.sessionId, '做事');
-  await settle(); await settle(); await settle();
+  for (let i = 0; i < 10; i++) await settle();   // app-server handshake round trips, then the turn
   assert.deepStrictEqual(ended, ['codex'], 'one turn end, one telling');
   ch.shutdown();
 });

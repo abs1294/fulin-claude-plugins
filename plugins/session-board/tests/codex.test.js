@@ -8,7 +8,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./_tmp');
-const { fakeCli, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
+const { fakeCodexRpc, codexHandshake, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
 const Codex = require('../lib/codex');
 const { Channels } = require('../lib/chat');
 
@@ -16,62 +16,95 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-codex-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('sandbox mapping: plan/dontAsk read-only, bypass danger-full-access, general workspace-write (2026-12-18/19)', () => {
-  for (const m of ['plan', 'dontAsk', '', 'weird']) assert.strictEqual(Codex.sandboxFor(m), 'read-only', m + ': never widened by default');
-  for (const m of ['default', 'acceptEdits', 'auto']) assert.strictEqual(Codex.sandboxFor(m), 'workspace-write', m);
-  assert.strictEqual(Codex.sandboxFor('bypassPermissions'), 'danger-full-access', '全部不問 = whole machine, same as Claude bypass, no quiet downgrade');
-  // exec does not honour an approval policy (0.153.4 on Windows ran as never, 2026-12-11):
-  // none is offered, so nothing claims a narrowing that is not there
-  assert.strictEqual(Codex.approvalFor, undefined);
-  for (const m of ['plan', 'default', 'bypassPermissions']) assert.ok(!Codex.argsFor({ mode: m }).some((a) => a.includes('approval')), m + ': no approval flag sent');
+test('own authorization: ordinary turns carry no sandbox/approval override, board-owned ones do (2026-12-21)', () => {
+  // 沿用各家的授權模式: Claude's mode is not mapped onto Codex, and nothing
+  // is blanket-allowed either - config.toml / Codex defaults decide, and
+  // when Codex asks, the approval request becomes a card (below)
+  assert.deepStrictEqual(Codex.argsFor(), ['app-server']);
+  assert.strictEqual(Codex.sandboxFor, undefined, 'the board mapping is gone, not renamed');
+  for (const m of ['plan', 'dontAsk', 'default', 'acceptEdits', 'auto', 'bypassPermissions', '', 'weird']) {
+    const p = Codex.threadParams({ cwd: '/x', mode: m });
+    assert.ok(!('sandbox' in p) && !('approvalPolicy' in p), m + ': no authorization override: ' + JSON.stringify(p));
+  }
+  assert.deepStrictEqual(Codex.threadParams({ cwd: '/x', access: 'read-only' }),
+    { cwd: '/x', sandbox: 'read-only', approvalPolicy: 'never' }, 'integration conversation stays read-only, no card owed');
+  assert.deepStrictEqual(Codex.threadParams({ cwd: '/x', access: 'full' }),
+    { cwd: '/x', sandbox: 'danger-full-access', approvalPolicy: 'never' }, 'verify / opted-in bypass runs full');
+  const bad = Codex.threadParams({ cwd: '/x', access: 'danger-full-access; rm' });
+  assert.ok(!('sandbox' in bad), 'an access value that is not read-only/full sends no override');
   assert.ok(!Codex.INSTALL_HINT.endsWith('。'), 'the hint takes the next sentence joined onto it: no 。。');
 });
 
-test('args: exec flags before resume, prompt on stdin', () => {
-  // --ask-for-approval is not an exec flag and -c approval_policy is not honoured by exec
-  // (real CLI, 2026-12-11): neither is sent, the sandbox is the boundary
-  assert.deepStrictEqual(Codex.argsFor({ mode: 'plan' }),
-    ['exec', '--json', '-s', 'read-only', '--skip-git-repo-check', '-']);
-  assert.ok(!Codex.argsFor({ mode: 'bypassPermissions' }).includes('--ask-for-approval'));
-  assert.ok(!Codex.argsFor({ mode: 'bypassPermissions' }).includes('--approve-for-me'), 'unconfirmed on the user\'s CLI: an unknown flag fails the whole turn');
-  assert.ok(!Codex.argsFor({ threadId: '--yolo' }).includes('resume'), 'a thread id is never an option');
-  assert.ok(!Codex.argsFor({ threadId: 'th 1; rm' }).some((a) => a.includes('rm')), 'nor a second word');
-  assert.deepStrictEqual(Codex.normalize({ type: 'thread.started', thread_id: 'bad id!' }), [], 'a reported id with other characters is not kept');
-  const r = Codex.argsFor({ threadId: 'th-1', model: 'gpt-x', effort: 'high' });
-  assert.ok(r.indexOf('-s') < r.indexOf('resume'), 'sandbox flag must precede the resume subcommand');
-  assert.deepStrictEqual(r.slice(-3), ['resume', 'th-1', '-']);
-  const ri = Codex.argsFor({ threadId: 'th-1', images: ['/tmp/a.png', '/tmp/b,c.png'] });
-  assert.deepStrictEqual(ri.slice(-3), ['th-1', '--image=/tmp/a.png', '-'], 'image after the resume id, where resume takes it; a comma path never reaches --image (Codex splits on commas)');
-  assert.ok(Codex.argsFor({ mode: 'plan', sandbox: 'danger-full-access; rm' }).includes('read-only'), 'a sandbox value that is not one of the three widens nothing');
+test('params: thread resume id, model and effort checked; images are localImage inputs', () => {
+  assert.ok(!('threadId' in Codex.threadParams({ threadId: '--yolo' })), 'a thread id is never an option');
+  assert.ok(!JSON.stringify(Codex.threadParams({ threadId: 'th 1; rm' })).includes('rm'), 'nor a second word');
+  assert.strictEqual(Codex.threadParams({ threadId: 'th-1', model: 'gpt-x' }).model, 'gpt-x');
+  assert.ok(!('model' in Codex.threadParams({ model: 'gpt x; rm' })), 'a model name with other characters is not sent');
+  const t = Codex.turnParams({ threadId: 'th-1', text: '看圖', effort: 'high', images: ['/tmp/a.png', '/tmp/b,c.png'] });
+  assert.deepStrictEqual(t.input, [{ type: 'text', text: '看圖' }, { type: 'localImage', path: '/tmp/a.png' }, { type: 'localImage', path: '/tmp/b,c.png' }],
+    'native image input; a comma path is fine here, unlike exec --image');
+  assert.strictEqual(t.effort, 'high');
+  assert.ok(!('effort' in Codex.turnParams({ threadId: 'th-1', text: 'x', effort: 'max; rm' })));
+  assert.ok(!('sandboxPolicy' in t) && !('approvalPolicy' in t), 'no per-turn authorization override');
 });
 
-test('normalize: thread, message, tools, usage, failure, unknown kinds', () => {
-  assert.deepStrictEqual(Codex.normalize({ type: 'thread.started', thread_id: 'th-9' }), [{ type: 'thread', threadId: 'th-9' }]);
-  assert.deepStrictEqual(Codex.normalize({ type: 'item.completed', item: { type: 'agent_message', text: '好了' } }), [{ type: 'assistant', text: '好了' }]);
-  assert.deepStrictEqual(Codex.normalize({ type: 'item.started', item: { type: 'agent_message', text: '好' } }), []);
-  const cmd = Codex.normalize({ type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: 'ls', aggregated_output: 'a.txt', exit_code: 0 } });
+test('normalize: notifications become message, tools, usage total, failure; unknown kinds ignored', () => {
+  const pending = new Map();
+  assert.deepStrictEqual(Codex.normalize('item/completed', { item: { type: 'agentMessage', text: '好了' } }, pending), [{ type: 'assistant', text: '好了' }]);
+  assert.deepStrictEqual(Codex.normalize('item/started', { item: { id: 'i1', type: 'agentMessage', text: '' } }, pending), []);
+  const cmd = Codex.normalize('item/completed', { item: { id: 'i1', type: 'commandExecution', command: 'ls', aggregatedOutput: 'a.txt', exitCode: 0, status: 'completed' } }, pending);
   assert.strictEqual(cmd[0].tool, 'Bash'); assert.strictEqual(cmd[0].text, 'ls'); assert.match(cmd[0].detail, /a\.txt/);
-  const fc = Codex.normalize({ type: 'item.completed', item: { id: 'i2', type: 'file_change', changes: [{ path: 'x.js', kind: 'update' }] } });
+  const declined = Codex.normalize('item/completed', { item: { id: 'i2', type: 'commandExecution', command: 'rm x', status: 'declined' } }, pending);
+  assert.strictEqual(declined[0].toolFailed, true, 'a declined step is drawn as not done');
+  const fc = Codex.normalize('item/completed', { item: { id: 'i3', type: 'fileChange', changes: [{ path: 'x.js', kind: 'update' }], status: 'completed' } }, pending);
   assert.strictEqual(fc[0].text, 'x.js');
-  const done = Codex.normalize({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 25, reasoning_output_tokens: 5 } });
-  assert.deepStrictEqual(done[0].usage, { input: 100, cached: 40, output: 25, reasoning: 5 });
-  assert.strictEqual(Codex.normalize({ type: 'turn.failed', error: { message: '額度沒了' } })[0].isError, true);
-  assert.deepStrictEqual(Codex.normalize({ type: 'something.new' }), []);
-  assert.strictEqual(Codex.normalize({ type: 'item.completed', item: { id: 'i3', type: 'todo_list' } })[0].tool, 'todo_list');
+  const usage = Codex.normalize('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 25, reasoningOutputTokens: 5 } } }, pending);
+  assert.deepStrictEqual(usage, [{ type: 'usage-total', usage: { input: 100, cached: 40, output: 25, reasoning: 5 } }]);
+  const done = Codex.normalize('turn/completed', { turn: { status: 'completed', error: null } }, pending);
+  assert.deepStrictEqual([done[0].type, done[0].isError], ['result', false]);
+  const failed = Codex.normalize('turn/completed', { turn: { status: 'failed', error: { message: '額度沒了', codexErrorInfo: 'usageLimitExceeded' } } }, pending);
+  assert.deepStrictEqual([failed[0].isError, failed[0].quotaExhausted], [true, true]);
+  assert.deepStrictEqual(Codex.normalize('something/new', {}, pending), []);
+  assert.strictEqual(Codex.normalize('item/completed', { item: { id: 'i4', type: 'plan', text: '計畫' } }, pending)[0].tool, 'plan', 'unknown items still show as a line');
+  assert.deepStrictEqual(Codex.normalize('error', { willRetry: true, error: { message: 'stream disconnected' } }, pending), [], 'a retrying error is not a false alarm');
 });
 
 test('normalize: Codex warnings are notices, not errors (2026-12-18 real run)', () => {
-  const clamp = Codex.normalize({ type: 'item.completed', item: { id: 'w1', type: 'error', message: 'clamping SessionEnd hook timeout to 3s in C:\\Users\\User\\.codex\\hooks.json' } });
+  const clamp = Codex.normalize('warning', { message: 'clamping SessionEnd hook timeout to 3s in C:\\Users\\User\\.codex\\hooks.json' }, new Map());
   assert.strictEqual(clamp[0].type, 'notice'); assert.match(clamp[0].text, /上限是 3 秒/);
-  const skills = Codex.normalize({ type: 'error', message: 'Skill descriptions were shortened to fit the skills context budget. Codex can still see every skill' });
+  const skills = Codex.normalize('configWarning', { summary: 'Skill descriptions were shortened to fit the skills context budget', details: 'Codex can still see every skill', path: '/x/config.toml' }, new Map());
   assert.strictEqual(skills[0].type, 'notice'); assert.match(skills[0].text, /skill 太多/);
-  const real = Codex.normalize({ type: 'error', message: 'stream disconnected' });
+  const real = Codex.normalize('error', { error: { message: 'stream disconnected' } }, new Map());
   assert.strictEqual(real[0].type, 'error', 'a real failure stays an error');
-  const qw = Codex.normalize({ type: 'error', message: 'Warning: usage limit reached' });
+  const qw = Codex.normalize('error', { error: { message: 'Warning: usage limit reached' } }, new Map());
   assert.deepStrictEqual([qw[0].type, qw[0].quotaExhausted], ['error', true], 'quota wording wins over warning shape, relay still fires');
-  for (const t of ['Warning: authentication failed, continuing without hooks', 'Warning: rate limit exceeded', 'clamping sandbox to read-only: workspace is not trusted']) {
-    assert.strictEqual(Codex.normalize({ type: 'error', message: t })[0].type, 'error', 'only the two known degradations are notices: ' + t);
-  }
+});
+
+test('approval card and decision: scopes are Codex\'s own, never widened (2026-12-21)', () => {
+  const cmd = { itemId: 'i1', threadId: 't', turnId: 'u', command: 'rm -rf build', cwd: '/x', reason: '在沙箱外執行', proposedExecpolicyAmendment: ['rm', '-rf'] };
+  const card = Codex.approvalCard('item/commandExecution/requestApproval', cmd, null);
+  assert.strictEqual(card.tool, 'Bash'); assert.match(card.text, /rm -rf build/); assert.match(card.text, /在沙箱外執行/);
+  assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session', 'rule']);
+  assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', cmd, 'once'), { decision: 'accept' });
+  assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', cmd, 'session'), { decision: 'acceptForSession' });
+  assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', cmd, 'rule'),
+    { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['rm', '-rf'] } } });
+  assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', cmd, 'deny'), { decision: 'decline' });
+  const noRule = { ...cmd, proposedExecpolicyAmendment: null };
+  assert.deepStrictEqual(Codex.approvalCard('item/commandExecution/requestApproval', noRule, null).scopes.map((s) => s.id), ['once', 'session'], 'no amendment proposed, no permanent scope offered');
+  assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', noRule, 'rule'), { decision: 'accept' }, 'a scope not offered falls back to once, never wider');
+  const net = Codex.approvalCard('item/commandExecution/requestApproval',
+    { itemId: 'i2', networkApprovalContext: { host: 'example.com', protocol: 'https' }, command: 'curl …' }, null);
+  assert.strictEqual(net.tool, '連網'); assert.match(net.text, /example\.com/);
+  const fc = Codex.approvalCard('item/fileChange/requestApproval', { itemId: 'i3', grantRoot: '/x' },
+    { id: 'i3', type: 'fileChange', changes: [{ path: 'a.js' }, { path: 'b.js' }] });
+  assert.match(fc.text, /a\.js、b\.js/, 'the patch paths come from the started item');
+  const perm = { itemId: 'i4', cwd: '/x', permissions: { fileSystem: { write: ['/tmp/out'] }, network: { enabled: true } } };
+  const pcard = Codex.approvalCard('item/permissions/requestApproval', perm, null);
+  assert.match(pcard.text, /寫 \/tmp\/out/); assert.match(pcard.text, /連網/);
+  assert.deepStrictEqual(Codex.approvalDecision('item/permissions/requestApproval', perm, 'once'), { permissions: perm.permissions, scope: 'turn' });
+  assert.deepStrictEqual(Codex.approvalDecision('item/permissions/requestApproval', perm, 'session'), { permissions: perm.permissions, scope: 'session' });
+  assert.deepStrictEqual(Codex.approvalDecision('item/permissions/requestApproval', perm, 'deny'), { permissions: {}, scope: 'turn' });
 });
 
 test('stageImages: pictures staged for native image input, not pointed at (2026-12-18)', () => {
@@ -84,7 +117,7 @@ test('stageImages: pictures staged for native image input, not pointed at (2026-
   assert.strictEqual(out.files.length, 2, 'the named screenshot and the attachment, both attached natively');
   assert.ok(!/請直接看這些檔案/.test(out.text), 'the model is not told to go read a path');
   for (const f of out.files) assert.ok(fs.existsSync(f), f);
-  assert.ok(Codex.argsFor({ images: out.files }).filter((a) => a.startsWith('--image=')).length === 2, 'codex --image= per picture');
+  assert.strictEqual(Codex.turnParams({ threadId: 'th', text: 'x', images: out.files }).input.filter((x) => x.type === 'localImage').length, 2, 'one localImage input per picture');
   const inside = path.join(cwd, 'a.png'); fs.writeFileSync(inside, png);
   assert.deepStrictEqual(stageImages(cwd, inside, null, true).files, [inside], 'a workspace picture attaches as itself');
   assert.deepStrictEqual(stageImages(cwd, '"' + path.join(outside, 'nope.png') + '"', null, true).files, [], 'a missing path attaches nothing');
@@ -220,26 +253,33 @@ test('syncSkills: copies user + plugin skills, resolves plugin root, never overw
   assert.strictEqual(fs.readFileSync(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'utf8'), 'hand-written, keep me', 'the unmarked one is never touched');
 });
 
-// A fake codex: tests/_fake.js fakeCli, playing the given JSONL lines and exiting.
-const fakeCodex = (script) => fakeCli(script, 4242);
+// A fake codex app-server: tests/_fake.js fakeCodexRpc + codexHandshake;
+// turnFn(p, call, n) plays what the turn does after turn/start.
+const fakeCodex = (turnFn, o) => fakeCodexRpc((p, msg, call, n) => {
+  if (codexHandshake(p, msg, call, n, o) && msg.method === 'turn/start') turnFn(p, call, n);
+});
+const turnDone = (p, usage) => lines(p, [
+  ...(usage ? [{ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: usage } } }] : []),
+  { method: 'turn/completed', params: { turn: { id: 'turn-x', status: 'completed', error: null } } },
+]);
+const tick = () => new Promise((r) => setImmediate(r));
+async function ticks(n) { for (let i = 0; i < n; i++) await tick(); }
 
 test('a codex conversation: first turn makes the thread, second resumes it, usage and log kept', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
-  const fake = fakeCodex((p, n) => {
-    if (n === 1) lines(p, [
-      { type: 'thread.started', thread_id: 'th-1' },
-      { type: 'turn.started' },
-      { type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: 'ls', aggregated_output: 'a', exit_code: 0 } },
-      { type: 'item.completed', item: { id: 'i2', type: 'agent_message', text: '第一答' } },
-      { type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 2, output_tokens: 3, reasoning_output_tokens: 1 } },
-    ]);
-    else lines(p, [
-      { type: 'thread.started', thread_id: 'th-1' },
-      { type: 'item.completed', item: { id: 'i3', type: 'agent_message', text: '第二答' } },
-      { type: 'turn.completed', usage: { input_tokens: 20, output_tokens: 4 } },
-    ]);
-    p.emit('exit', 0);
-  });
+  const fake = fakeCodex((p, call, n) => {
+    if (n === 1) {
+      lines(p, [
+        { method: 'turn/started', params: { turn: { id: 'turn-1', status: 'inProgress' } } },
+        { method: 'item/completed', params: { item: { id: 'i1', type: 'commandExecution', command: 'ls', aggregatedOutput: 'a', exitCode: 0, status: 'completed' } } },
+        { method: 'item/completed', params: { item: { id: 'i2', type: 'agentMessage', text: '第一答' } } },
+      ]);
+      turnDone(p, { inputTokens: 10, cachedInputTokens: 2, outputTokens: 3, reasoningOutputTokens: 1 });
+    } else {
+      lines(p, [{ method: 'item/completed', params: { item: { id: 'i3', type: 'agentMessage', text: '第二答' } } }]);
+      turnDone(p, { inputTokens: 20, cachedInputTokens: 2, outputTokens: 4, reasoningOutputTokens: 1 });
+    }
+  }, { threadId: 'th-1' });
   const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
   const c = ch.create(d, undefined, { provider: 'codex' });
   const seen = [];
@@ -247,9 +287,12 @@ test('a codex conversation: first turn makes the thread, second resumes it, usag
   ch.subscribe(c.sessionId, res);
   assert.strictEqual(ch.isEmpty(c), true);
   assert.deepStrictEqual(ch.send(c.sessionId, '第一問', undefined, '', undefined, { yours: true }), { ok: true, queued: false, mid: false });
-  await new Promise((r) => setImmediate(r));
+  await ticks(6);
   assert.strictEqual(fake.calls[0].input, '第一問');
-  assert.ok(!fake.calls[0].args.includes('resume'));
+  assert.deepStrictEqual(fake.calls[0].args, ['app-server']);
+  assert.deepStrictEqual(fake.calls[0].sent.map((m) => m.method), ['initialize', 'initialized', 'thread/start', 'turn/start'], 'handshake order');
+  const tp = fake.calls[0].sent.find((m) => m.method === 'thread/start').params;
+  assert.ok(!('sandbox' in tp) && !('approvalPolicy' in tp), 'ordinary turn: no authorization override, Codex config decides');
   assert.strictEqual(c.threadId, 'th-1');
   assert.strictEqual(ch.status(c), 'idle');
   assert.deepStrictEqual(c.log.map((x) => [x.role, x.text]), [['user', '第一問'], ['tool', 'ls'], ['assistant', '第一答']]);
@@ -260,10 +303,11 @@ test('a codex conversation: first turn makes the thread, second resumes it, usag
   assert.ok(seen.some((e) => e.type === 'result' && e.codexUsage && e.codexUsage.turns === 1));
 
   assert.strictEqual(ch.send(c.sessionId, '第二問').ok, true);
-  await new Promise((r) => setImmediate(r));
-  assert.deepStrictEqual(fake.calls[1].args.slice(-3), ['resume', 'th-1', '-']);
+  await ticks(6);
+  const resume = fake.calls[1].sent.find((m) => m.method === 'thread/resume');
+  assert.ok(resume && resume.params.threadId === 'th-1', 'second turn resumes the thread');
   assert.strictEqual(c.codexUsage.turns, 2);
-  assert.strictEqual(c.codexUsage.input, 20, 'turn.completed usage is the thread total: replaced, not added (10 then 20 is 20, not 30)');
+  assert.strictEqual(c.codexUsage.input, 20, 'reported usage is the thread total: replaced, not added (10 then 20 is 20, not 30)');
 
   // survives a board restart: provider, thread, log, usage all read back
   const ch2 = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', homeDir: d });
@@ -276,15 +320,72 @@ test('a codex conversation: first turn makes the thread, second resumes it, usag
   ch.shutdown(); ch2.shutdown();
 });
 
-test('a plan defaultMode runs read-only: the mode shown is the mode that runs (2026-12-11)', async () => {
+test('approval request becomes a card; the decision returns in-turn (2026-12-21)', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
-  const fake = fakeCodex((p) => { lines(p, [{ type: 'turn.completed', usage: {} }]); p.emit('exit', 0); });
-  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d, defaultMode: () => 'plan' });
+  const decisions = [];
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (codexHandshake(p, msg, call, n, { threadId: 'th-a' })) {
+      if (msg.method === 'turn/start') lines(p, [
+        { method: 'item/started', params: { item: { id: 'i1', type: 'commandExecution', command: 'curl https://example.com', status: 'inProgress' } } },
+        { id: 99, method: 'item/commandExecution/requestApproval', params: { itemId: 'i1', threadId: 'th-a', turnId: 'turn-1', command: 'curl https://example.com', cwd: d, proposedExecpolicyAmendment: ['curl'] } },
+      ]);
+      return;
+    }
+    if (msg.id === 99 && msg.result) {   // the board's answer: the step continues in the same turn
+      decisions.push(msg.result);
+      lines(p, [
+        { method: 'item/completed', params: { item: { id: 'i1', type: 'commandExecution', command: 'curl https://example.com', aggregatedOutput: 'ok', exitCode: 0, status: 'completed' } } },
+        { method: 'item/completed', params: { item: { id: 'i2', type: 'agentMessage', text: '抓到了' } } },
+      ]);
+      turnDone(p, { inputTokens: 5, outputTokens: 2 });
+    }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
   const c = ch.create(d, undefined, { provider: 'codex' });
-  assert.strictEqual(ch.effectiveMode(c), 'plan');
-  ch.send(c.sessionId, '看一下');
-  await new Promise((r) => setImmediate(r));
-  assert.ok(fake.calls[0].args.includes('read-only'), 'not workspace-write under a read-only label: ' + fake.calls[0].args.join(' '));
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch.send(c.sessionId, '抓一下');
+  await ticks(6);
+  const card = seen.find((e) => e.type === 'permission');
+  assert.ok(card, 'the approval request is a card on the page');
+  assert.strictEqual(card.tool, 'Bash'); assert.match(card.text, /curl/);
+  assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session', 'rule']);
+  assert.strictEqual(ch.status(c), 'waiting', 'waiting on the user, as a Claude approval');
+  // a scope the card did not offer is never widened
+  assert.deepStrictEqual(ch.answer(c.sessionId, card.requestId, true, undefined, 'everything'), { ok: true });
+  await ticks(6);
+  assert.deepStrictEqual(decisions, [{ decision: 'accept' }], '本次授權, in-turn');
+  assert.ok(c.log.some((x) => x.role === 'assistant' && x.text === '抓到了'), 'the turn went on after the answer');
+  assert.strictEqual(ch.status(c), 'idle');
+  assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === card.requestId));
+  ch.shutdown();
+});
+
+test('own authorization in a turn: Claude defaultMode does not gate Codex; board-owned stays controlled (2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodex((p) => turnDone(p, {}));
+  for (const dm of ['plan', 'bypassPermissions']) {
+    const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d, defaultMode: () => dm });
+    const c = ch.create(d, undefined, { provider: 'codex' });
+    assert.strictEqual(ch.accessFor(c), '', dm + ': ordinary conversation, no board access');
+    ch.send(c.sessionId, '看一下');
+    await ticks(6);
+    const call = fake.calls[fake.calls.length - 1];
+    const tp = call.sent.find((m) => m.method === 'thread/start' || m.method === 'thread/resume').params;
+    assert.ok(!('sandbox' in tp) && !('approvalPolicy' in tp), dm + ' defaultMode sends no authorization override');
+    ch.shutdown();
+  }
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d, defaultMode: () => 'bypassPermissions' });
+  const threadParamsOf = () => fake.calls[fake.calls.length - 1].sent.find((m) => m.method === 'thread/start' || m.method === 'thread/resume').params;
+  const inner = ch.create(d, undefined, { provider: 'codex' }); inner.boardInternal = true;
+  ch.send(inner.sessionId, '整合'); await ticks(6);
+  assert.deepStrictEqual([threadParamsOf().sandbox, threadParamsOf().approvalPolicy], ['read-only', 'never'], 'integration conversation read-only whatever the default');
+  const verify = ch.create(d, undefined, { provider: 'codex' }); verify.boardInternal = true; verify.verifyMode = true;
+  ch.send(verify.sessionId, '驗證'); await ticks(6);
+  assert.strictEqual(threadParamsOf().sandbox, 'danger-full-access', 'smoke verification can actually run tools/hooks');
+  const collab = ch.create(d, undefined, { provider: 'codex' }); collab.skipPermissions = true;
+  ch.send(collab.sessionId, '合作'); await ticks(6);
+  assert.strictEqual(threadParamsOf().sandbox, 'danger-full-access', 'an opted-in bypass stays full');
   ch.shutdown();
 });
 
@@ -297,24 +398,26 @@ test('codex not installed, pictures, queue while busy, stop, and a failed turn',
   noBin.shutdown();
 
   let release;
-  const fake = fakeCodex((p, n) => {
-    if (n === 1) { release = () => { lines(p, [{ type: 'thread.started', thread_id: 'th-2' }, { type: 'turn.completed', usage: {} }]); p.emit('exit', 0); }; return; }
-    if (n === 2) { lines(p, [{ type: 'turn.failed', error: { message: '額度沒了' } }]); p.emit('exit', 1); return; }
-    p.emit('exit', 0);
-  });
+  const fake = fakeCodex((p, call, n) => {
+    if (n === 1) { release = () => turnDone(p, {}); return; }
+    if (n === 2) { lines(p, [{ method: 'turn/completed', params: { turn: { id: 'turn-2', status: 'failed', error: { message: '額度沒了', codexErrorInfo: 'usageLimitExceeded' } } } }]); return; }
+    turnDone(p, {});
+  }, { threadId: 'th-2' });
   const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
   const c = ch.create(d, undefined, { provider: 'codex' });
   assert.strictEqual(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'iVBORw==' }]).ok, true, 'pictures are staged into the workspace, not refused (2026-12-18)');
-  await new Promise((r) => setImmediate(r));
-  assert.ok(fake.calls[0].args.some((a) => a.startsWith('--image=') && /attachments/.test(a)), 'native image input: --image= staged file'); assert.ok(!/attachments/.test(fake.calls[0].input), 'prompt does not point at a path');
+  await ticks(6);
+  const turnStart = fake.calls[0].sent.find((m) => m.method === 'turn/start');
+  assert.ok(turnStart.params.input.some((x) => x.type === 'localImage' && /attachments/.test(x.path)), 'native image input: localImage staged file');
+  assert.ok(!/attachments/.test(fake.calls[0].input), 'prompt does not point at a path');
   const q = ch.send(c.sessionId, '一');   // while busy: queued by the board, sent as the next turn
   assert.strictEqual(q.queued, true);
   release();
-  await new Promise((r) => setImmediate(r));
+  await ticks(8);
   assert.strictEqual(fake.calls.length, 2);
   assert.strictEqual(fake.calls[1].input, '一');
   ch.send(c.sessionId, '二');
-  await new Promise((r) => setImmediate(r));
+  await ticks(8);
   assert.ok(c.log.some((x) => x.role === 'error' && /額度沒了/.test(x.text)), 'failed turn is in the log');
   assert.strictEqual(ch.status(c), 'idle');
 
@@ -323,25 +426,26 @@ test('codex not installed, pictures, queue while busy, stop, and a failed turn',
   const ch3 = new Channels(path.join(d, 'c3.json'), { spawn: fake2.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
   const c3 = ch3.create(d, undefined, { provider: 'codex' });
   ch3.send(c3.sessionId, '跑很久');
-  await new Promise((r) => setImmediate(r));
+  await ticks(6);
   ch3.send(c3.sessionId, '排隊的');
   assert.strictEqual(ch3.stop(c3.sessionId), true);
-  await new Promise((r) => setImmediate(r));
+  await ticks(4);
   assert.strictEqual(fake2.calls.length, 1, 'queued message did not go after stop');
   assert.deepStrictEqual((c3.unsent || []).map((x) => x.text), ['排隊的'], 'and it is told as unsent, not dropped (2026-12-11)');
   assert.ok(!(c3.log || []).some((x) => x.text === '排隊的'), 'it was never logged as if sent');
   // an image-only message queued while busy, then stopped: told as unsent WITH
   // its picture, and resending carries the picture (red-team 2026-12-19)
-  ch3.send(c3.sessionId, '再跑'); await new Promise((r) => setImmediate(r));
+  ch3.send(c3.sessionId, '再跑'); await ticks(6);
   assert.strictEqual(ch3.send(c3.sessionId, '', [{ mime: 'image/png', data: 'iVBORw==' }]).queued, true);
   assert.strictEqual(ch3.stop(c3.sessionId), true);
-  await new Promise((r) => setImmediate(r));
+  await ticks(4);
   const un = (c3.unsent || []).find((x) => x.files && x.files.length);
   assert.ok(un, 'the image-only queued message is unsent, not vanished: ' + JSON.stringify(c3.unsent));
   assert.strictEqual(ch3._unsentList(c3).find((x) => x.id === un.id).images, 1);
   assert.strictEqual(ch3.unsent(c3.sessionId, un.id, 'resend').ok, true);
-  await new Promise((r) => setImmediate(r));
-  assert.ok(fake2.calls[fake2.calls.length - 1].args.some((a) => a.startsWith('--image=')), 'resent with its picture attached');
+  await ticks(6);
+  const resent = fake2.calls[fake2.calls.length - 1].sent.find((m) => m.method === 'turn/start');
+  assert.ok(resent.params.input.some((x) => x.type === 'localImage'), 'resent with its picture attached');
   // an attached picture that cannot go refuses the message, picture and all
   const bad = ch3.send(c3.sessionId, '看圖', [{ mime: 'image/heic', data: 'iVBORw==' }]);
   assert.strictEqual(bad.ok, false); assert.match(bad.error, /附不上去/);
@@ -350,62 +454,137 @@ test('codex not installed, pictures, queue while busy, stop, and a failed turn',
 
 test('resend: the same picture carried back and named in the text attaches once (review 2026-12-20)', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
-  const fake = fakeCodex((p) => { lines(p, [{ type: 'thread.started', thread_id: 'th-dup' }, { type: 'turn.completed', usage: {} }]); p.emit('exit', 0); });
+  const fake = fakeCodex((p) => turnDone(p, {}), { threadId: 'th-dup' });
   const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
   const c = ch.create(d, undefined, { provider: 'codex' });
   const shot = path.join(d, 'shot.png');
   fs.writeFileSync(shot, Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 9]));
   // first send names the workspace picture: it attaches as itself
   assert.strictEqual(ch.send(c.sessionId, '看 ' + shot, null, '', '', { yours: true }).ok, true);
-  await new Promise((r) => setImmediate(r));
-  assert.strictEqual(fake.calls[0].args.filter((a) => a.startsWith('--image=')).length, 1);
+  await ticks(6);
+  const imagesOf = (call) => call.sent.find((m) => m.method === 'turn/start').params.input.filter((x) => x.type === 'localImage').length;
+  assert.strictEqual(imagesOf(fake.calls[0]), 1);
   // the unsent resend of that message: carried file + the path still in the
   // text must not hand the CLI the same picture twice
   c.unsent = [{ id: 'u1', text: '看 ' + shot, files: [shot], n: 1, at: Date.now() }];
   assert.strictEqual(ch.unsent(c.sessionId, 'u1', 'resend').ok, true);
-  await new Promise((r) => setImmediate(r));
-  const last = fake.calls[fake.calls.length - 1];
-  assert.strictEqual(last.args.filter((a) => a.startsWith('--image=')).length, 1, 'one picture, once: ' + last.args.join(' '));
+  await ticks(6);
+  assert.strictEqual(imagesOf(fake.calls[fake.calls.length - 1]), 1, 'one picture, once');
   ch.shutdown();
 });
 
 test('queued messages keep their order in the log, survive a restart as unsent, and quota is detected (2026-12-11)', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
   let release;
-  const fake = fakeCodex((p, n) => {
-    if (n === 1) { release = () => { lines(p, [{ type: 'thread.started', thread_id: 'th-q' }, { type: 'item.completed', item: { id: 'a', type: 'agent_message', text: '第一答' } }, { type: 'turn.completed', usage: { input_tokens: 5 } }]); p.emit('exit', 0); }; return; }
-    lines(p, [{ type: 'item.completed', item: { id: 'b', type: 'agent_message', text: '第二答' } }, { type: 'turn.completed', usage: { input_tokens: 9 } }]);
-    p.emit('exit', 0);
-  });
+  const fake = fakeCodex((p, call, n) => {
+    if (n === 1) { release = () => { lines(p, [{ method: 'item/completed', params: { item: { id: 'a', type: 'agentMessage', text: '第一答' } } }]); turnDone(p, { inputTokens: 5 }); }; return; }
+    lines(p, [{ method: 'item/completed', params: { item: { id: 'b', type: 'agentMessage', text: '第二答' } } }]);
+    turnDone(p, { inputTokens: 9 });
+  }, { threadId: 'th-q' });
   const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
   const c = ch.create(d, undefined, { provider: 'codex' });
   ch.send(c.sessionId, '第一問');
-  await new Promise((r) => setImmediate(r));
+  await ticks(6);
   assert.strictEqual(ch.send(c.sessionId, '第二問').queued, true);
   assert.deepStrictEqual(c.log.map((x) => x.text), ['第一問'], 'the queued message is not logged before the running reply');
   release();
-  await new Promise((r) => setImmediate(r));
+  await ticks(10);
   assert.deepStrictEqual(c.log.map((x) => [x.role, x.text]), [['user', '第一問'], ['assistant', '第一答'], ['user', '第二問'], ['assistant', '第二答']], 'log order is conversation order');
   assert.strictEqual(c.codexUsage.input, 9);
   ch.shutdown();
 
   // queued when the board ends: read back as unsent, in order, not run and not lost
   const fake2 = fakeCodex(() => {});
-  const ch2 = new Channels(file, { spawn: fake2.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const ch2 = new Channels(file, { spawn: fake2.spawn, codexBin: () => '/fake/codex', homeDir: d });
   const c2 = ch2.get(c.sessionId);
   ch2.send(c2.sessionId, '跑很久');
-  await new Promise((r) => setImmediate(r));
+  await ticks(6);
   ch2.send(c2.sessionId, '排隊一'); ch2.send(c2.sessionId, '排隊二');
   const saved = JSON.parse(fs.readFileSync(file, 'utf8')).find((x) => x.sessionId === c.sessionId);
   assert.deepStrictEqual(saved.turnQueue.map((x) => x.text), ['排隊一', '排隊二'], 'the queue is saved with the conversation');
-  const ch3 = new Channels(file, { spawn: fake2.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const ch3 = new Channels(file, { spawn: fake2.spawn, codexBin: () => '/fake/codex', homeDir: d });
   assert.deepStrictEqual((ch3.get(c.sessionId).unsent || []).map((x) => x.text), ['排隊一', '排隊二'], 'a restart tells them as unsent');
   ch2.shutdown(); ch3.shutdown();
 
   // quota wording: exhaustion yes, a transient rate limit no
   for (const t of ["You've hit your usage limit for this month", 'insufficient_quota', 'quota exceeded', '額度用完了']) assert.strictEqual(Codex.isQuotaError(t), true, t);
   for (const t of ['rate limit exceeded, retry later', '429', 'context length exceeded', '']) assert.strictEqual(Codex.isQuotaError(t), false, t);
-  assert.strictEqual(Codex.normalize({ type: 'turn.failed', error: { message: 'usage limit reached' } })[0].quotaExhausted, true);
+  assert.strictEqual(Codex.normalize('turn/completed', { turn: { status: 'failed', error: { message: 'usage limit reached' } } }, new Map())[0].quotaExhausted, true);
+});
+
+test('configAuth: user config, project override, defaults; top-level only', () => {
+  const home = tmp(), proj = tmp();
+  assert.deepStrictEqual(Codex.configAuth(home, proj), { sandbox: 'workspace-write', approvalPolicy: 'on-request' }, 'no config: Codex defaults');
+  fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.codex', 'config.toml'), 'sandbox_mode = "read-only"\napproval_policy = "untrusted"\n[projects."/x"]\nsandbox_mode = "danger-full-access"\n');
+  assert.deepStrictEqual(Codex.configAuth(home, proj), { sandbox: 'read-only', approvalPolicy: 'untrusted' }, 'table values are not top-level');
+  fs.mkdirSync(path.join(proj, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(proj, '.codex', 'config.toml'), 'approval_policy = "never"\n');
+  assert.deepStrictEqual(Codex.configAuth(home, proj), { sandbox: 'read-only', approvalPolicy: 'never' }, 'project config wins per key');
+});
+
+test('sticky thread settings are unstuck to the config values; a fresh thread is not touched', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  // resume reports exec-era readOnly/never; the board must re-resume with
+  // the config/default values said out loud before turn/start
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (msg.method === 'initialize') { lines(p, [{ id: msg.id, result: {} }]); return; }
+    if (msg.method === 'initialized') return;
+    if (msg.method === 'thread/resume' && !msg.params.sandbox) {
+      lines(p, [{ id: msg.id, result: { thread: { id: 'th-old' }, model: 'gpt-x', sandbox: { type: 'readOnly' }, approvalPolicy: 'never' } }]);
+      return;
+    }
+    if (msg.method === 'thread/resume') {
+      lines(p, [{ id: msg.id, result: { thread: { id: 'th-old' }, model: 'gpt-x', sandbox: { type: 'workspaceWrite' }, approvalPolicy: 'on-request' } }]);
+      return;
+    }
+    if (msg.method === 'turn/start') {
+      lines(p, [{ id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress' } } }]);
+      turnDone(p, {});
+    }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  c.threadId = 'th-old';   // an exec-era conversation
+  ch.send(c.sessionId, '繼續');
+  await ticks(10);
+  const resumes = fake.calls[0].sent.filter((m) => m.method === 'thread/resume');
+  assert.strictEqual(resumes.length, 2, 'resumed again to unstick');
+  assert.deepStrictEqual([resumes[1].params.sandbox, resumes[1].params.approvalPolicy], ['workspace-write', 'on-request'], 'config/default values, not read-only/never');
+  assert.strictEqual(c.codexAppServer, true);
+  assert.strictEqual(c.modelSeen, 'gpt-x');
+  ch.shutdown();
+});
+
+test('a thread id is saved only once the turn really starts; no-rollout unbricks', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (msg.method === 'initialize') { lines(p, [{ id: msg.id, result: {} }]); return; }
+    if (msg.method === 'initialized') return;
+    if (msg.method === 'thread/resume') { lines(p, [{ id: msg.id, error: { code: -32600, message: 'no rollout found for thread id th-gone' } }]); return; }
+    if (msg.method === 'thread/start') { lines(p, [{ id: msg.id, result: { thread: { id: 'th-new' }, sandbox: { type: 'workspaceWrite' }, approvalPolicy: 'on-request' } }]); return; }
+    if (msg.method === 'turn/start') { lines(p, [{ id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress' } } }]); turnDone(p, {}); }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  c.threadId = 'th-gone';
+  ch.send(c.sessionId, '還在嗎');
+  await ticks(12);
+  assert.strictEqual(c.threadId, 'th-new', 'bricked id forgotten, fresh thread saved after turn/start');
+  assert.ok(c.log.some((x) => x.role === 'user' && x.text === '還在嗎'));
+  ch.shutdown();
+});
+
+test('legacy approval methods still card; interrupted is not success', () => {
+  const card = Codex.approvalCard('execCommandApproval', { command: ['rm', '-rf', 'build'], cwd: '/x' }, null);
+  assert.match(card.text, /rm -rf build/);
+  assert.deepStrictEqual(Codex.approvalDecision('execCommandApproval', {}, 'once'), { decision: 'approved' });
+  assert.deepStrictEqual(Codex.approvalDecision('execCommandApproval', {}, 'session'), { decision: 'approved_for_session' });
+  assert.deepStrictEqual(Codex.approvalDecision('applyPatchApproval', {}, 'deny'), { decision: 'abort' });
+  const intr = Codex.normalize('turn/completed', { turn: { status: 'interrupted', error: null } }, new Map());
+  assert.deepStrictEqual([intr[0].isError, /被中斷/.test(intr[0].text)], [true, true]);
+  const decl = Codex.normalize('item/completed', { item: { id: 'i1', type: 'commandExecution', command: 'rm x', status: 'declined' } }, new Map());
+  assert.deepStrictEqual([decl[0].toolFailed, decl[0].declined], [true, true], 'declined drawn not-done, marked not-a-failure');
 });
 
 test('the kept log is bounded by count, item size and total, and says what was cut (2026-12-11)', () => {

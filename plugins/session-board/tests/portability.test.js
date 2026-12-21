@@ -546,14 +546,17 @@ test('syncAll: skills and conversion merged, provider passed through', () => {
 // failing - and it ran with -s workspace-write in the home folder.
 test('channels.integratePortability: the real ask path - read-only, no sync of its own, merged', async () => {
   const { Channels } = require('../lib/chat');
-  const { fakeCli, lines } = require('./_fake');
+  const { fakeCodexRpc, codexHandshake, lines } = require('./_fake');
   const home = tmp();
   mk(path.join(home, '.claude', 'CLAUDE.md'), '講中文。\n@other.md\n');   // @import: a degraded note, which used to fail the ask too
   mk(path.join(home, '.codex', 'AGENTS.md'), '手寫：先跑測試。\n');
-  const fake = fakeCli((p) => { lines(p, [
-    { type: 'thread.started', thread_id: 'th-1' },
-    { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: '```\n手寫：先跑測試。\n\n講中文。\n```' } },
-    { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }]); p.emit('exit', 0); });
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (!codexHandshake(p, msg, call, n, { threadId: 'th-1' }) || msg.method !== 'turn/start') return;
+    lines(p, [
+      { method: 'item/completed', params: { item: { id: 'i1', type: 'agentMessage', text: '```\n手寫：先跑測試。\n\n講中文。\n```' } } },
+      { method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 1, outputTokens: 1 } } } },
+      { method: 'turn/completed', params: { turn: { id: 'turn-x', status: 'completed', error: null } } }]);
+  });
   const ch = new Channels(path.join(home, 'channels.json'), { spawn: fake.spawn, codexBin: () => '/fake/codex', homeDir: home,
     mustBypass: () => true });   // even with every conversation set to bypass, this one stays read-only
   try {
@@ -562,8 +565,8 @@ test('channels.integratePortability: the real ask path - read-only, no sync of i
     assert.strictEqual(r.merged.length, 1);
     assert.match(read(path.join(home, '.codex', 'AGENTS.md')), /先跑測試[\s\S]*講中文/);
     assert.strictEqual(fake.calls.length, 1);
-    const args = fake.calls[0].args, s = args.indexOf('-s');
-    assert.strictEqual(args[s + 1], 'read-only', 'the integration conversation runs read-only: ' + args.join(' '));
+    const tp = fake.calls[0].sent.find((m) => m.method === 'thread/start' || m.method === 'thread/resume').params;
+    assert.deepStrictEqual([tp.sandbox, tp.approvalPolicy], ['read-only', 'never'], 'the integration conversation runs read-only, no card owed');
     assert.strictEqual(ch.list().length, 0, 'no throwaway conversation left behind');
   } finally { clearInterval(ch.timer); }
 });
@@ -1014,7 +1017,8 @@ test('phase2: settings env/permissions/model/output-style map conservatively', (
   const cfg = read(path.join(home, '.codex', 'config.toml'));
   assert.match(cfg, /\[shell_environment_policy\.set\][\s\S]*MY_TOKEN = "sekrit-value"/);
   assert.ok(!cfg.includes('ANTHROPIC_API_KEY'), 'anthropic credential not copied');
-  assert.match(cfg, /^sandbox_mode = "read-only"$/m, 'plan defaultMode mapped, never wider');
+  assert.ok(!/^sandbox_mode\s*=/m.test(cfg), 'Claude defaultMode plan is not written into Codex config (2026-12-21: each provider\'s own authorization)');
+  assert.ok(r.degraded.some((s) => /defaultMode/.test(s) && /不轉/.test(s)), 'defaultMode not converted, said in the ledger');
   assert.match(cfg, /^model = "gpt-[^"]*"$/m, 'opus mapped and pinned as a board-owned line');
   assert.ok(!cfg.includes('opus'), 'claude model name not carried');
   assert.ok(r.degraded.some((s) => /model/.test(s) && /opus/.test(s)));
@@ -1057,7 +1061,8 @@ test('phase2: settings env/permissions/model/output-style map conservatively', (
   const cfg2 = read(path.join(home2, '.codex', 'config.toml'));
   assert.match(cfg2, /workspace-write/, 'hand-written sandbox kept');
   assert.ok(!cfg2.includes('B = "2"'), 'hand-written env table not duplicated');
-  assert.ok(r2.degraded.some((s) => /sandbox_mode/.test(s)) && r2.degraded.some((s) => /shell_environment_policy/.test(s)));
+  assert.ok(r2.degraded.some((s) => /shell_environment_policy/.test(s)), 'hand-written env table still reported');
+  assert.ok(r2.degraded.some((s) => /defaultMode/.test(s) && /不轉/.test(s)), 'plan defaultMode not converted over the hand-written sandbox either');
 });
 
 // Phase 3 (2026-12-19): plugin scripts snapshot + transcript translation.
