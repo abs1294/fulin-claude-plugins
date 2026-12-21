@@ -293,7 +293,7 @@ test('a codex conversation: first turn makes the thread, second resumes it, usag
   await ticks(6);
   assert.strictEqual(fake.calls[0].input, '第一問');
   assert.deepStrictEqual(fake.calls[0].args, ['app-server']);
-  assert.deepStrictEqual(fake.calls[0].sent.map((m) => m.method), ['initialize', 'initialized', 'thread/start', 'turn/start'], 'handshake order');
+  assert.deepStrictEqual(fake.calls[0].sent.map((m) => m.method), ['initialize', 'initialized', 'hooks/list', 'thread/start', 'turn/start'], 'handshake order (hook trust asked alongside, not in the way)');
   const tp = fake.calls[0].sent.find((m) => m.method === 'thread/start').params;
   assert.ok(!('sandbox' in tp) && !('approvalPolicy' in tp), 'ordinary turn: no authorization override, Codex config decides');
   assert.strictEqual(c.threadId, 'th-1');
@@ -321,6 +321,58 @@ test('a codex conversation: first turn makes the thread, second resumes it, usag
   assert.strictEqual(c2.codexUsage.input, 20);
   assert.strictEqual(ch2.isEmpty(c2), false);
   ch.shutdown(); ch2.shutdown();
+});
+
+test('untrusted hooks: a card says where to trust them, the turn carries on (2026-12-22)', async () => {
+  // counted from Codex's own hooks/list shape: enabled untrusted/modified
+  // only - trusted, managed and disabled hooks are not the user's problem
+  assert.strictEqual(Codex.untrustedHookCount({ data: [{ hooks: [
+    { enabled: true, trustStatus: 'untrusted' }, { enabled: true, trustStatus: 'modified' },
+    { enabled: true, trustStatus: 'trusted' }, { enabled: true, trustStatus: 'managed' },
+    { enabled: false, trustStatus: 'untrusted' }] }] }), 2);
+  assert.strictEqual(Codex.untrustedHookCount(null), 0);
+  assert.strictEqual(Codex.untrustedHookCount({ data: 'junk' }), 0);
+  const note = Codex.hookTrustNotice(2);
+  assert.match(note.text, /2 個 hook 還沒信任/); assert.match(note.text, /終端機開 codex，輸入 \/hooks/);
+  assert.match(note.text, /輸入框照常可用/); assert.strictEqual(note.cmd, '/hooks');
+
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const hooksData = [{ cwd: d, hooks: [{ enabled: true, trustStatus: 'untrusted' }, { enabled: true, trustStatus: 'modified' }], warnings: [], errors: [] }];
+  const fake = fakeCodex((p) => {
+    lines(p, [{ method: 'item/completed', params: { item: { id: 'i1', type: 'agentMessage', text: '照常答' } } }]);
+    turnDone(p, null);
+  }, { threadId: 'th-hooks', hooksData });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  assert.strictEqual(ch.send(c.sessionId, '問', undefined, '', undefined, { yours: true }).ok, true);
+  await ticks(8);
+  const card = c.log.find((x) => x.role === 'notice');
+  assert.ok(card && /還沒信任/.test(card.text) && card.cmd === '/hooks', 'the card is in the log with its copyable command: ' + JSON.stringify(c.log));
+  assert.ok(seen.some((e) => e.type === 'notice' && e.cmd === '/hooks'), 'and sent live to the page');
+  assert.ok(c.log.some((x) => x.role === 'assistant' && x.text === '照常答'), 'the turn was not blocked by the card');
+  assert.strictEqual(ch.status(c), 'idle', 'not stuck busy');
+  ch.shutdown();
+});
+
+test('hooks/list unknown to an old CLI: no card, no stuck turn (2026-12-22)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (msg.method === 'hooks/list') { lines(p, [{ id: msg.id, error: { code: -32601, message: 'method not found' } }]); return; }
+    if (codexHandshake(p, msg, call, n, { threadId: 'th-old' }) && msg.method === 'turn/start') {
+      lines(p, [{ method: 'item/completed', params: { item: { id: 'i1', type: 'agentMessage', text: '好' } } }]);
+      turnDone(p, null);
+    }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  ch.send(c.sessionId, '問', undefined, '', undefined, { yours: true });
+  await ticks(8);
+  assert.ok(!c.log.some((x) => x.role === 'notice'), 'no card when the check itself is unavailable');
+  assert.ok(c.log.some((x) => x.role === 'assistant' && x.text === '好'));
+  assert.strictEqual(ch.status(c), 'idle');
+  ch.shutdown();
 });
 
 test('approval request becomes a card; the decision returns in-turn (2026-12-21)', async () => {

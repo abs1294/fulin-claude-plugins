@@ -216,6 +216,32 @@ function warningText(text) {
 }
 const isWarning = (text) => WARNING_RE.test(String(text || '').trim());
 
+// Hooks Codex will not run until the user trusts them (2026-12-22: the
+// smoke check failed and the board only said the items did not pass - the
+// user was left stuck with no next step). hooks/list is Codex's own word
+// on it (schema: data[].hooks[], trustStatus managed|untrusted|trusted|
+// modified, enabled): an enabled hook that is untrusted, or modified
+// since it was trusted, is skipped silently by Codex. The board cannot
+// trust it for the user - that confirmation is Codex's safety gate - so
+// the conversation says so on a card with the command to copy, and the
+// turn itself carries on (the input box never goes away for this).
+function untrustedHookCount(result) {
+  const data = result && Array.isArray(result.data) ? result.data : [];
+  let n = 0;
+  for (const entry of data) for (const h of (entry && Array.isArray(entry.hooks) ? entry.hooks : [])) {
+    if (h && h.enabled !== false && (h.trustStatus === 'untrusted' || h.trustStatus === 'modified')) n++;
+  }
+  return n;
+}
+function hookTrustNotice(count) {
+  return {
+    text: 'Codex 有 ' + count + ' 個 hook 還沒信任，現在不會跑（看板轉過去的 hook 也一樣，所以有些攔截和注入不會發生）。'
+      + '看板不能替你信任，這一步要你自己確認：請在終端機開 codex，輸入 /hooks，逐個看過後信任。'
+      + '信任前對話照常進行、輸入框照常可用；信任好之後，下一則訊息就會生效。',
+    cmd: '/hooks',
+  };
+}
+
 // a string field of an event, capped; anything else is '' (shared with lib/copilot.js, 2026-12-11)
 const str = (v, n) => (typeof v === 'string' ? v.slice(0, n || 4000) : '');
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
@@ -620,4 +646,4 @@ function syncSkills(homeDir = os.homedir()) {
   return report;
 }
 
-module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, argsFor, threadParams, turnParams, configAuth, normalize, APPROVAL_METHODS, approvalCard, approvalDecision, isQuotaError, isWarning, warningText, syncSkills, skillSources, renameSkillName };
+module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, argsFor, threadParams, turnParams, configAuth, normalize, APPROVAL_METHODS, approvalCard, approvalDecision, isQuotaError, isWarning, warningText, untrustedHookCount, hookTrustNotice, syncSkills, skillSources, renameSkillName };
