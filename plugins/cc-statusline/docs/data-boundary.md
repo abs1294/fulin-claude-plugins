@@ -190,7 +190,6 @@ session-board/public/index.html | own-run | 顯示 goal2 的 run 花費
 session-board/lib/aside.js | own-run | 單次執行的花費；接續對話的不顯示
 session-board/lib/decide.js | own-run | 單次執行的花費
 session-board/lib/inbox/triage.js | own-run | 單次執行的花費
-session-board/lib/codex.js | own-run | 看板自己啟動的 Codex 回合回報的 token，只做該對話累計顯示（見「非 Claude provider 的用量」）
 session-board/lib/copilot.js | own-run | 看板自己啟動的 Copilot 回合回報的 AI Credits／premium requests，只做該對話累計顯示（見「非 Claude provider 的用量」）
 session-board/lib/gemini.js | own-run | 看板自己啟動的 Gemini 回合回報的 token，只做該對話累計顯示（見「非 Claude provider 的用量」）
 session-board/lib/provider-usage.js | own-run | 自己啟動回合回報的累計形狀、按月分桶與戰情室分家匯總（lib/chat.js 只呼叫它，2026-12-12 起不再自己碰用量欄位），不讀 rollout（見「非 Claude provider 的用量」）
