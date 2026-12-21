@@ -83,7 +83,7 @@ test('normalize: Codex warnings are notices, not errors (2026-12-18 real run)', 
 test('approval card and decision: scopes are Codex\'s own, never widened (2026-12-21)', () => {
   const cmd = { itemId: 'i1', threadId: 't', turnId: 'u', command: 'rm -rf build', cwd: '/x', reason: '在沙箱外執行', proposedExecpolicyAmendment: ['rm', '-rf'] };
   const card = Codex.approvalCard('item/commandExecution/requestApproval', cmd, null);
-  assert.strictEqual(card.tool, 'Bash'); assert.strictEqual(card.text, 'rm -rf build', 'command alone, not squeezed with path/rule'); assert.strictEqual(card.where, '/x'); assert.deepStrictEqual(card.notes, ['在沙箱外執行']); assert.match(card.scopes[2].note, /以「rm -rf」開頭的指令都不再問/, 'permanent rule in plain words on its own line'); assert.strictEqual(card.scopes[2].label, '永久允許', 'short button like Claude card');
+  assert.strictEqual(card.tool, 'Bash'); assert.strictEqual(card.text, 'rm -rf build', 'command alone, not squeezed with path/rule'); assert.strictEqual(card.where, '/x'); assert.deepStrictEqual(card.notes, ['在沙箱外執行']); assert.strictEqual(card.scopes[0].label, '是', 'Claude Code prompt: Yes'); assert.strictEqual(card.scopes[2].label, '是，之後不要再問：以「rm -rf」開頭的指令', 'Claude Code prompt: Yes, and don\'t ask again for: …'); assert.match(card.scopes[2].note, /規則寫進 Codex/, 'where the rule is saved');
   assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session', 'rule']);
   assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', cmd, 'once'), { decision: 'accept' });
   assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', cmd, 'session'), { decision: 'acceptForSession' });
@@ -354,7 +354,7 @@ test('approval request becomes a card; the decision returns in-turn (2026-12-21)
   // a scope the card did not offer is never widened
   assert.deepStrictEqual(await ch.answer(c.sessionId, card.requestId, true, undefined, 'everything'), { ok: true });
   await ticks(6);
-  assert.deepStrictEqual(decisions, [{ decision: 'accept' }], '本次授權, in-turn');
+  assert.deepStrictEqual(decisions, [{ decision: 'accept' }], '是 (once), in-turn');
   assert.ok(c.log.some((x) => x.role === 'assistant' && x.text === '抓到了'), 'the turn went on after the answer');
   assert.strictEqual(ch.status(c), 'idle');
   assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === card.requestId));
@@ -550,10 +550,10 @@ test('approval card scope is visible: rule, network amendments, diff summary, tr
   const cmd = { itemId: 'i1', command: 'rm -rf build', proposedExecpolicyAmendment: ['rm', '-rf'],
     proposedNetworkPolicyAmendments: [{ host: 'example.com', action: 'allow' }, { host: 'evil.example', action: 'deny' }] };
   const card = Codex.approvalCard('item/commandExecution/requestApproval', cmd, null);
-  assert.match(card.scopes[2].note, /以「rm -rf」開頭/, 'the rule itself is on the card, as the scope note'); assert.ok(!card.text.includes('永久'), 'rule not squeezed into the command');
+  assert.match(card.scopes[2].label, /是，之後不要再問：以「rm -rf」開頭/, 'the rule itself is on the option, as Claude Code puts it'); assert.ok(!card.text.includes('永久'), 'rule not squeezed into the command');
   assert.deepStrictEqual(card.scopes.map((x) => x.id), ['once', 'session', 'rule', 'net0', 'net1']);
-  assert.strictEqual(card.scopes[1].label, '這次對話都允許'); assert.match(card.scopes[1].note, /這個對話之後同類動作不再問/, 'session scope said plainly, separate from button');
-  assert.match(card.scopes[3].label, /永久允許連到 example\.com/);
+  assert.strictEqual(card.scopes[1].label, '是，這次對話都不要再問'); assert.match(card.scopes[1].note, /這個對話之後同類動作不再問/, 'session scope said plainly, separate from button');
+  assert.match(card.scopes[3].label, /是，之後不要再問：連到 example\.com/);
   assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', cmd, 'net0'),
     { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action: 'allow' } } } });
   assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', cmd, 'net9'), { decision: 'accept' }, 'unoffered net scope falls back to once');
@@ -573,7 +573,7 @@ test('approval card scope is visible: rule, network amendments, diff summary, tr
   assert.match(perm.text, /讀 \/opt\/data\/x/, 'unknown shows its path');
   assert.match(perm.scopes[0].note, /只放寬這一輪/); assert.match(perm.scopes[1].note, /這個對話之後都放寬/);
   const legacy = Codex.approvalCard('execCommandApproval', { command: ['rm', 'x'] }, null);
-  assert.match(legacy.notes.join(' '), /按拒絕會中斷這一輪/, 'legacy deny=abort said on the card');
+  assert.match(legacy.notes.join(' '), /按否會中斷這一輪/, 'legacy deny=abort said on the card');
   const sub = Codex.approvalCard('item/commandExecution/requestApproval', { command: 'ls' }, null, { subagent: true });
   assert.match(sub.notes.join(' '), /子代理/, 'a subagent request is marked');
   assert.strictEqual(Codex.normalize('windows/worldWritableWarning', { samplePaths: ['C:\\x'] }, new Map())[0].type, 'notice',

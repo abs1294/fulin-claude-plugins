@@ -1032,6 +1032,7 @@
   .card.shell .foot { margin-top: 8px; font-size: var(--fs-sm); color: var(--dim); display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
   .card.shell.failed { border-color: var(--red); }
   .card.perm { border-color: var(--amber); background: var(--amber-soft); }
+  .card.perm .btn { white-space: normal; text-align: left; overflow-wrap: anywhere; }   /* Claude Code's own option words can be long (Yes, and don't ask again for: …): wrap, never overflow the card */
   .card.err { border-color: var(--red); background: var(--red-soft); }
   .card.notice { border-color: var(--amber); background: var(--amber-soft); }
   .card.denied { border-color: var(--amber); background: var(--amber-soft); }
@@ -5079,7 +5080,7 @@ const TOUR_CHAPTERS=[
 ["chat-ask", "chat", "", "它在跑也能插話，有問題它會出表單", "它執行到一半，你照樣可以送訊息：輸入框會寫「正在執行。現在送出，它做完手上這個動作就會讀到」，不用等這一輪結束。它需要你決定時，會跳出這種提問卡：選一個、或在「其他（自己寫）」自己寫，按「送出回答」；不想答按「不回答」，它會照實知道你跳過了。", "對話裡的提問卡"]]],
 ["auth", "授權不用一直點", "授權卡、被擋提示、記住你的決定", "約 90 秒",[
 ["auth-card", "chat", "", "被擋下來的步驟，會跳這張卡", "auto 模式擋下某一步時，對話裡會出現這張卡：寫清楚擋了什麼、為什麼，你授權了它才會照做。", "對話裡的授權卡"],
-["auth-btns", "chat", "", "本次授權，還是永久授權", "「本次授權」只放行這一次，下次同樣的動作還會再問。「永久授權」記住之後，看板開的對話遇到同樣的動作就不再被擋；要改或刪掉到設定的「記住的授權」。Codex／Copilot／Gemini 對話的授權卡也一樣：本次授權只放行這一步，這次對話都允許、永久允許只在那一家有提供時才出現，範圍寫在卡上給你看。", "授權卡的兩個按鈕"],
+["auth-btns", "chat", "", "本次授權，還是永久授權", "「本次授權」只放行這一次，下次同樣的動作還會再問。「永久授權」記住之後，看板開的對話遇到同樣的動作就不再被擋；要改或刪掉到設定的「記住的授權」。Codex／Copilot／Gemini 對話的授權卡照 Claude Code 自己的問法：「要繼續嗎？」是／是，這次對話都不要再問／是，之後不要再問：…／否，只在那一家有提供時才出現那個選項，範圍寫在選項上給你看。", "授權卡的兩個按鈕"],
 ["denied-bar", "chat", "", "輸入框上方也會提醒你", "有步驟被擋下、等你授權時，輸入框上方會出現這條：「查看」捲到被擋的那一步，也可以直接在這裡按永久授權或本次授權，不用先捲回去找卡。", "輸入框上方的提示條"],
 ["bell", "chat", "", "不在畫面前也收得到", "等你授權、做完、額度快到，通知鈴鐺都會記下來，點開就能跳回那個對話處理。", "左欄上方的鈴鐺"]]],
 ["files", "檔案預覽與開啟", "圖片、PDF、Office 直接看，影片用預設程式開", "約 1 分鐘",[
@@ -13422,7 +13423,7 @@ function keptFor(what) {
   const s = cur(), text = keepText(what);
   return keptRules.some((r) => r && String(r.text || '').trim() === text.trim() && (!r.cwd || (s && samePath(r.cwd, s.cwd))));
 }
-const keptNote = () => el('div', 'hint ra-ok', '這一步已經永久授權過了：之後看板開的對話遇到同樣的動作不會再被擋。要改或刪掉到設定的「記住的授權」。Codex 對話的授權卡也一樣：本次授權只放行這一步、這次對話都允許是這個對話之後同類動作不再問、永久允許會把規則寫在卡上給你看。');
+const keptNote = () => el('div', 'hint ra-ok', '這一步已經永久授權過了：之後看板開的對話遇到同樣的動作不會再被擋。要改或刪掉到設定的「記住的授權」。Codex 對話的授權卡照 Claude Code 自己的問法：「是」只放行這一步、「是，這次對話都不要再問」是這個對話之後同類動作不再問、「是，之後不要再問：…」會把規則寫在選項上給你看。');
 async function loadKept() {
   let x; try { x = await api('/api/authrules'); } catch (e) { return; }
   if (!x.ok) return;
@@ -13557,7 +13558,7 @@ async function keepAuth(card, it, what, text, all) {
     let r; try { r = await api('/api/send', { sessionId: s.sessionId, text: authText(what), keepBox: true }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
     sent = !!r.ok; if (!sent) failed = (r.data && r.data.error) || '送不出去';
   }
-  const note = el('div', 'hint ra-ok', '已記住（' + (all ? '所有專案' : '這個專案') + '）：之後看板開的對話遇到同樣的動作不會再被擋' + (sent ? '，這一次也已經授權送出' : '') + '。要改或刪掉到設定的「記住的授權」。Codex 對話的授權卡也一樣：本次授權只放行這一步、這次對話都允許是這個對話之後同類動作不再問、永久允許會把規則寫在卡上給你看。');
+  const note = el('div', 'hint ra-ok', '已記住（' + (all ? '所有專案' : '這個專案') + '）：之後看板開的對話遇到同樣的動作不會再被擋' + (sent ? '，這一次也已經授權送出' : '') + '。要改或刪掉到設定的「記住的授權」。Codex 對話的授權卡照 Claude Code 自己的問法：「是」只放行這一步、「是，這次對話都不要再問」是這個對話之後同類動作不再問、「是，之後不要再問：…」會把規則寫在選項上給你看。');
   if (card) {
     const f = card.querySelector('.remember-auth'); if (f) f.replaceWith(note); else card.append(note);
     for (const b of card.querySelectorAll(':scope > .btn:not(.primary)')) if (b.textContent === '永久授權') b.hidden = true;
@@ -14079,12 +14080,15 @@ function permCard(p) {
   if (p.text) c.append(verbatim('div', 'dn-step', p.text));
   if (p.where) c.append(el('div', 'hint', '在 ' + p.where));
   for (const n of (Array.isArray(p.notes) ? p.notes : [])) if (n) c.append(el('div', 'hint', n));
-  const scopeNotes = (Array.isArray(p.scopes) ? p.scopes : []).filter((s) => s && s.note);
-  for (const s of scopeNotes) c.append(el('div', 'hint', s.label + '：' + s.note));
+  // Claude Code's own permission prompt asks this, then Yes / Yes, and
+  // don't ask again for: … / No - the options carry their scope themselves,
+  // so no separate scope lines above the buttons.
+  c.append(el('div', 'hint', '要繼續嗎？'));
   const row = el('div', 'row');
   const btns = [];
-  // A provider that offers scopes (Codex: 本次授權／這次對話都允許／永久允許)
-  // gets one button per scope it offered; Claude's card stays 允許／拒絕.
+  // A provider that offers scopes gets one button per scope it offered,
+  // worded as Claude Code's prompt (是／是，這次對話都不要再問／
+  // 是，之後不要再問：…); Claude's own card is 是／否, the same prompt.
   // A failed send says what actually failed (連不到看板 is not 請求不在了)
   // and gives the buttons back, focus included (red-blue 2026-12-21).
   const answer = async (allow, scope, btn) => {
@@ -14104,11 +14108,11 @@ function permCard(p) {
       btns.push(b); row.append(b);
     }
   } else {
-    const yes = el('button', 'btn primary', '允許'); yes.type = 'button';
+    const yes = el('button', 'btn primary', '是'); yes.type = 'button';
     yes.addEventListener('click', () => answer(true, undefined, yes));
     btns.push(yes); row.append(yes);
   }
-  const no = el('button', 'btn danger', '拒絕'); no.type = 'button';
+  const no = el('button', 'btn danger', '否'); no.type = 'button';
   no.addEventListener('click', () => answer(false, undefined, no));
   btns.push(no); row.append(no);
   c.append(row);

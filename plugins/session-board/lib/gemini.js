@@ -344,9 +344,10 @@ function approvalCard(params) {
   const tc = p.toolCall && typeof p.toolCall === 'object' ? p.toolCall : {};
   const offered = permissionOptions(p);
   const scopes = [];
-  if (offered.once) scopes.push({ id: 'once', label: '本次授權', note: '只放行這一步，下次同樣的動作還會再問。' });
-  if (offered.session) scopes.push({ id: 'session', label: '這次對話都允許', note: '這個對話之後同類動作不再問，別的對話照常問。' });
-  if (offered.rule) scopes.push({ id: 'rule', label: '永久允許', note: '寫入 Gemini 設定，之後同類動作都不再問。' });
+  // worded as Claude Code's own permission prompt (Yes / Yes, and don't ask again for: … / No)
+  if (offered.once) scopes.push({ id: 'once', label: '是', note: '只放行這一步，下次同樣的動作還會再問。' });
+  if (offered.session) scopes.push({ id: 'session', label: '是，這次對話都不要再問', note: '這個對話之後同類動作不再問，別的對話照常問。' });
+  if (offered.rule) scopes.push({ id: 'rule', label: '是，之後不要再問：同類動作', note: '寫入 Gemini 設定。' });
   const args = tc.rawInput && typeof tc.rawInput === 'object' ? tc.rawInput : {};
   const parts = [];
   const title = str(tc.title, 300);

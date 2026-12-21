@@ -125,7 +125,7 @@ test('ACP authorization card: scopes only as offered, decision never wider than 
   assert.strictEqual(card.tool, 'Bash');
   assert.match(card.text, /rm -rf build/, 'the command itself is on the card');
   assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session', 'rule']);
-  assert.strictEqual(card.scopes[2].label, '永久允許'); assert.match(card.scopes[2].note, /寫入 Gemini 設定/, 'rule says it persists, in its note');
+  assert.strictEqual(card.scopes[0].label, '是'); assert.strictEqual(card.scopes[2].label, '是，之後不要再問：同類動作'); assert.match(card.scopes[2].note, /寫入 Gemini 設定/, 'rule says it persists, in its note');
   const sel = (optionId) => ({ outcome: { outcome: 'selected', optionId } });
   assert.deepStrictEqual(Gemini.approvalDecision(params, 'once'), sel('proceed_once'));
   assert.deepStrictEqual(Gemini.approvalDecision(params, 'session'), sel('proceed_always'),
@@ -677,7 +677,7 @@ test('request_permission becomes a card; the session scope returns proceed_alway
   const answered = fake.calls[0].sent.find((m) => m.result && m.result.outcome);
   assert.ok(answered, 'the answer went back to the same process, in-turn');
   assert.deepStrictEqual(answered.result, { outcome: { outcome: 'selected', optionId: 'proceed_always' } },
-    '這次對話都允許 is proceed_always, not the save-it-forever option');
+    '是，這次對話都不要再問 is proceed_always, not the save-it-forever option');
   assert.ok(c.log.some((x) => x.role === 'assistant' && x.text === '跑完了'), 'the turn carried on after the answer');
   assert.strictEqual(ch.status(c), 'idle', 'the prompt result completed the turn');
   assert.strictEqual(c.geminiSessionId, 'gm-perm');

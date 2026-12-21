@@ -96,7 +96,7 @@ test('approvalCard/approvalDecision/accessDecision: Copilot\'s scopes only, poli
   const card = Copilot.approvalCard(shell);
   assert.strictEqual(card.tool, 'Bash');
   assert.match(card.text, /rm -rf build/);
-  assert.deepStrictEqual(card.notes, ['清掉建置產物'], 'intention separate from command'); assert.strictEqual(card.scopes[1].label, '這次對話都允許');
+  assert.deepStrictEqual(card.notes, ['清掉建置產物'], 'intention separate from command'); assert.strictEqual(card.scopes[1].label, '是，這次對話都不要再問'); assert.strictEqual(card.scopes[0].label, '是');
   assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session'], 'session offered because Copilot offered it');
   assert.deepStrictEqual(Copilot.approvalCard({ ...shell, canOfferSessionApproval: false }).scopes.map((s) => s.id), ['once'],
     'no session scope Copilot did not offer');
@@ -498,7 +498,7 @@ test('permission.requested becomes a card; once and deny return in-turn and idle
   const handled = fake.calls[0].sent.find((m) => m.method === 'session.permissions.handlePendingPermissionRequest');
   assert.ok(handled, 'the decision went back to the same process, in-turn');
   assert.strictEqual(handled.params.requestId, 'perm-1', 'answering the request Copilot asked about');
-  assert.deepStrictEqual(handled.params.result, { kind: 'approve-once' }, '本次授權, in Copilot\'s own words');
+  assert.deepStrictEqual(handled.params.result, { kind: 'approve-once' }, '是 (once), in Copilot\'s own words');
   assert.strictEqual(handled.params.sessionId, fake.calls[0].sent.find((m) => m.method === 'session.send').params.sessionId);
   assert.ok(once.c.log.some((x) => x.role === 'assistant' && x.text === '處理完了'), 'the turn carried on after the answer');
   assert.strictEqual(ch.status(once.c), 'idle', 'session.idle completed the turn');

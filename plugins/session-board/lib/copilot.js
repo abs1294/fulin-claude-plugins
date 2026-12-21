@@ -284,7 +284,8 @@ function normalize(e, pending = new Map()) {
 // The authorization card for one permission.requested event (2026-12-21),
 // in the shape Codex's approvalCard returns ({tool, text, scopes}): what
 // Copilot wants to do, in plain words, and the scopes Copilot itself
-// offers - 本次授權 always, 這次對話都允許 only when the request says
+// offers, worded as Claude Code's own permission prompt (Yes / Yes, and
+// don't ask again / No) - 是 always, 是，這次對話都不要再問 only when the request says
 // canOfferSessionApproval. The board never offers a scope Copilot did
 // not, and approvalDecision never widens one the user did not pick.
 // A command or diff shown on a card, capped - and the cap said, so a
@@ -295,8 +296,8 @@ const shownText = (v, n = 2000) => {
 };
 function approvalCard(req) {
   const r = req && typeof req === 'object' ? req : {};
-  const scopes = [{ id: 'once', label: '本次授權', note: '只放行這一步，下次同樣的動作還會再問。' }];
-  if (r.canOfferSessionApproval === true) scopes.push({ id: 'session', label: '這次對話都允許', note: 'Copilot 記住這次的核准範圍，這個對話之後同類動作不再問。' });
+  const scopes = [{ id: 'once', label: '是', note: '只放行這一步，下次同樣的動作還會再問。' }];
+  if (r.canOfferSessionApproval === true) scopes.push({ id: 'session', label: '是，這次對話都不要再問', note: 'Copilot 記住這次的核准範圍，這個對話之後同類動作不再問。' });
   const intention = str(r.intention, 500);
   const notes = intention ? [intention] : [];
   const where = str(r.path || r.fileName, 500);
