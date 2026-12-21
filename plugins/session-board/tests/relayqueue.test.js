@@ -631,9 +631,11 @@ test('third review: credits-only snooze survives new gatherings; credits back cl
   assert.strictEqual(acc.relayDue(), null, 'no figures: no question, and no clearing either');
   pq = gone;
   assert.strictEqual(acc.relayDue(), null, 'figures back still gone: the snooze was not cleared by the gap');
-  // credits come back: the episode ends (seen through availability too)
+  // credits come back: the episode ends on the write path (a read alone
+  // clears nothing - 2026-12-21 review, /api/sessions GET rewrote the file)
   pq = Object.assign({}, pq, { seenAt: now + 7200000, credits: { has_credits: true, unlimited: false, balance: '12.5' } });
   assert.strictEqual(acc.relayDue(), null, 'credits back: nothing to ask');
+  acc.clearRecoveredSnoozes();
   assert.strictEqual(acc.availability(acc.currentItem()).usable, true, 'credits back: usable again');
   // and running out again is a new episode: asked again
   pq = Object.assign({}, pq, { seenAt: now + 10800000, credits: { has_credits: false, unlimited: false, balance: 0 } });
@@ -642,7 +644,9 @@ test('third review: credits-only snooze survives new gatherings; credits back cl
   // a legacy seen:<ms> snooze from 0.75.6 is the same episode, not a re-ask
   acc.state.snoozed['codex:plus'] = 'seen:' + now;
   assert.strictEqual(acc.relayDue(), null, 'legacy snooze honored');
-  assert.strictEqual(acc.state.snoozed['codex:plus'], 'used-up', 'and rewritten to the stable key');
+  assert.strictEqual(acc.state.snoozed['codex:plus'], 'seen:' + now, 'a read does not rewrite it');
+  acc.clearRecoveredSnoozes();
+  assert.strictEqual(acc.state.snoozed['codex:plus'], 'used-up', 'the write path rewrites it to the stable key');
   // reached with no window, fresh: used up everywhere -- availability says
   // so and relayDue offers, and it snoozes stably across gatherings
   pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: 'primary', windows: [], credits: null };
@@ -662,6 +666,7 @@ test('third review: credits-only snooze survives new gatherings; credits back cl
   pq = { provider: 'codex', plan: 'plus', seenAt: now + 120000, reached: null, credits: null,
     windows: [{ minutes: 300, pct: 40, rawPct: 40, resetsAt: now + 3600000 }] };
   assert.strictEqual(acc2.relayDue(), null, 'recovered: nothing to ask');
+  acc2.clearRecoveredSnoozes();   // the write path ends the episode, not the read above
   pq = { provider: 'codex', plan: 'plus', seenAt: now + 180000, reached: 'primary', windows: [], credits: null };
   assert.ok(acc2.relayDue(), 'reached again after recovery: asked again');
   // a stale reached with no window is too old to believe, like stale credits
@@ -726,6 +731,37 @@ test('gemini in the queue: labels say what can sign in, availability by install,
   assert.deepStrictEqual([acc2.relayDue().from.provider, acc2.relayDue().to.name], ['gemini', 'Codex · Plus']);
 });
 
+test('reading the queue writes nothing: recovered-snooze clearing is a write path, not a GET (review 2026-12-21)', () => {
+  const now = Date.now();
+  let pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: null, windows: [],
+    credits: { has_credits: false, unlimited: false, balance: 0 } };
+  const { acc, data } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc.switchItem('codex:plus', 'manual');
+  assert.ok(acc.relayDue(), 'credits gone: asked');
+  acc.snooze();
+  const file = path.join(data, 'accounts.json');
+  // credits come back; merely looking (queueView for /api/sessions, relayDue,
+  // availability) must not rewrite accounts.json or clear the snooze
+  pq = Object.assign({}, pq, { seenAt: now + 3600000, credits: { has_credits: true, unlimited: false, balance: '12.5' } });
+  const before = fs.readFileSync(file, 'utf8');
+  acc.queueView(); acc.availability(acc.currentItem()); acc.relayDue();
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'reads do not write accounts.json');
+  assert.strictEqual(acc.state.snoozed['codex:plus'], 'used-up', 'reads do not clear the snooze');
+  // the write path clears it, so running out again asks again
+  assert.strictEqual(typeof acc.clearRecoveredSnoozes, 'function', 'a named write path exists');
+  acc.clearRecoveredSnoozes();
+  assert.strictEqual(acc.state.snoozed['codex:plus'], undefined, 'write path ends the recovered episode');
+  assert.notStrictEqual(fs.readFileSync(file, 'utf8'), before, 'and persists it');
+  pq = Object.assign({}, pq, { seenAt: now + 7200000, credits: { has_credits: false, unlimited: false, balance: 0 } });
+  assert.ok(acc.relayDue(), 'gone again after the write-path clearing: asked again');
+  // queueView marks which Claude account actually runs (state.current), so
+  // the home menu can name it while the queue sits on another provider
+  const view = acc.queueView();
+  assert.strictEqual(view.find((i) => i.provider === 'claude').runs, true, 'the running Claude account is marked');
+  assert.strictEqual(view.find((i) => i.provider === 'codex').runs, undefined, 'only Claude carries the mark');
+});
+
 test('review 2026-12-21: no add-on credits is not used up; idle window clears the snooze; 7-day state reaches the view', () => {
   const now = Date.now();
   // the ordinary Plus account: windows idle/over, has_credits:false with
@@ -749,7 +785,9 @@ test('review 2026-12-21: no add-on credits is not used up; idle window clears th
   acc.state.snoozed['codex:plus'] = 'used-up';
   acc.state.relayNoticed = ['codex:plus:used-up>claude:default'];
   assert.strictEqual(acc.relayDue(), null, 'recovered figures: nothing to ask');
-  assert.strictEqual(acc.state.snoozed['codex:plus'], undefined, 'the used-up snooze cleared');
+  // reads write nothing (#45): the clearing itself is the write path's job
+  acc.clearRecoveredSnoozes();
+  assert.strictEqual(acc.state.snoozed['codex:plus'], undefined, 'the used-up snooze cleared by the write path');
   pq = Object.assign({}, pq, { fiveHourState: 'none', sevenDayState: 'none',
     credits: { has_credits: false, unlimited: false, balance: '0' } });
   assert.ok(acc.relayDue() && acc.relayDue().from.exhausted, 'credits-only balance "0" after recovery: asked again');
@@ -757,6 +795,25 @@ test('review 2026-12-21: no add-on credits is not used up; idle window clears th
   // one, or its 7-day column is a bare dash forever
   const { acc: acc2 } = setup({ default: { fiveHour: null, sevenDay: null, fiveHourState: 'idle', sevenDayState: 'over', seenAt: now, from: 'asked' } }, { now: () => now });
   assert.deepStrictEqual([acc2.view()[0].quota.fiveHourState, acc2.view()[0].quota.sevenDayState], ['idle', 'over']);
+});
+
+test('queueView works availability out once per item: it rides the 3-second poll (review 2026-12-21)', () => {
+  let claudeReads = 0, codexReads = 0;
+  const home = tmp(), data = path.join(home, '.claude', 'session-board');
+  fs.mkdirSync(path.join(home, '.claude', 'projects'), { recursive: true });
+  const acc = new Accounts(path.join(data, 'accounts.json'), {
+    homeDir: home, dataDir: data,
+    quotaOf: () => { claudeReads++; return quota(50); },
+    codexInstalled: () => true, copilotInstalled: () => true,
+    providerQuotaOf: () => { codexReads++; return null; },
+  });
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default'), item('copilot', 'free')]);
+  acc.switchItem('codex:plus', 'manual');   // Claude and Copilot sit after the current item, where the preview looks
+  claudeReads = 0; codexReads = 0;
+  const view = acc.queueView();
+  assert.strictEqual(view.find((i) => i.next).id, 'claude:default', 'the next preview still marks the same item');
+  assert.strictEqual(claudeReads, 1, 'the Claude quota file is read once a view, not once for the preview and once for the row');
+  assert.strictEqual(codexReads, 2, 'provider figures once per non-Claude item (Codex and Copilot), not again for the preview');
 });
 
 test('snooze binds to the window, not the exact reset millisecond: a drifted reset does not re-ask (review 2026-12-21)', () => {
