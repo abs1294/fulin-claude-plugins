@@ -1034,6 +1034,8 @@
   .card.perm { border-color: var(--amber); background: var(--amber-soft); }
   .card.err { border-color: var(--red); background: var(--red-soft); }
   .card.notice { border-color: var(--amber); background: var(--amber-soft); }
+  .card.notice .notice-cmd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .card.notice .notice-cmd code { font-family: var(--mono); font-size: var(--fs-sm); }
   .card.denied { border-color: var(--amber); background: var(--amber-soft); }
   .selbar { position: fixed; z-index: 60; display: flex; gap: 6px; padding: 6px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); background: var(--bg); box-shadow: var(--sh-pop); }
   .selbar .btn { min-height: 32px; padding: 4px 12px; }
@@ -13353,7 +13355,20 @@ function node(it) {
     } else body.append(String(it.text || ''));
     c.append(body); return c;
   }
-  if (it.role === 'notice') { const c = el('div', 'card notice'); c.append(el('div', 'q', '提醒'), el('div', '', it.text)); return c; }
+  if (it.role === 'notice') {
+    const c = el('div', 'card notice'); c.append(el('div', 'q', '提醒'), el('div', '', it.text));
+    // A notice with a command to run elsewhere (Codex hooks not trusted
+    // yet, 2026-12-22): the command and a copy button on the card itself,
+    // as the setup rows do - the conversation and its input box carry on
+    // underneath, nothing is modal and nothing waits on this card.
+    if (it.cmd === '/hooks') {   // only the board's own fixed command gets a copy button, never text a provider supplied
+      const row = el('div', 'notice-cmd'); row.append(el('code', '', it.cmd));
+      const b = el('button', 'btn', '複製指令'); b.type = 'button';
+      b.addEventListener('click', async () => { try { await copyText(it.cmd); say('已複製 ' + it.cmd + '，到終端機的 Codex 裡貼上'); } catch (e) { say('複製不了，請自己打：' + it.cmd, true); } });
+      row.append(b); c.append(row);
+    }
+    return c;
+  }
   if (it.role === 'denied') return deniedCard(it);
   if (it.role === 'peer') return peerNode(it);
   // (on a folded 交代給子代理 line: said on the line itself, seen without opening it)
@@ -14540,7 +14555,7 @@ function onLive(ev) {
   else if (ev.type === 'peersub') { const it = ev.useId && items.find((x) => x.role === 'peer' && x.useId === ev.useId); if (it && !it.sub) { it.sub = true; const old = document.querySelector('.collab-msg[data-use="' + CSS.escape(ev.useId) + '"]'); if (old) old.replaceWith(peerNode(it)); } }
   else if (ev.type === 'peerfail') append({ role: 'peerfail', useId: ev.useId, reason: ev.reason });
   else if (ev.type === 'error') append({ role: 'error', text: ev.text });
-  else if (ev.type === 'notice') append({ role: 'notice', text: ev.text });
+  else if (ev.type === 'notice') append({ role: 'notice', text: ev.text, cmd: ev.cmd });
   else if (ev.type === 'permission') { pending.set(ev.requestId, ev); const stick = nearBottom(); drawExtras(); if (stick) toBottom(); }
   else if (ev.type === 'permission-done') { pending.delete(ev.requestId); drawExtras(); }
   else if (ev.type === 'state') {

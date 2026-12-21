@@ -326,6 +326,7 @@ function fakeCodexRpc(script, pidBase = 4242) {
 function codexHandshake(p, msg, call, n, o = {}) {
   if (msg.method === 'initialize') { lines(p, [{ id: msg.id, result: { userAgent: 'fake', codexHome: '/fake', platformFamily: 'unix', platformOs: 'linux' } }]); return true; }
   if (msg.method === 'initialized') return true;
+  if (msg.method === 'hooks/list') { lines(p, [{ id: msg.id, result: { data: o.hooksData || [] } }]); return true; }
   if (msg.method === 'thread/start' || msg.method === 'thread/resume') {
     const tid = (msg.params && msg.params.threadId) || o.threadId || ('th-' + n);
     lines(p, [{ id: msg.id, result: { thread: { id: tid, turns: [] }, model: 'gpt-fake', cwd: call.cwd, approvalPolicy: 'on-request', sandbox: { type: 'workspaceWrite' } } }]);

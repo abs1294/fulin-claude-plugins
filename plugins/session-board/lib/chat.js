@@ -873,15 +873,24 @@ class Channels {
   // hour instead of following every turn. The event boundary is the turn
   // sequence (_turnRunBody/finish and a delivered answer advance it).
   // emit=false where the caller emits the event itself (applyEvents).
-  _noticeOnce(c, text, emit = true, scope = 'event') {
+  _noticeOnce(c, text, emit = true, scope = 'event', extra, keyText) {
     const seen = c._noticeSeen || (c._noticeSeen = new Map());
-    const key = scope + '\n' + text, prev = seen.get(key), now = Date.now();
+    // keyText: dedupe on what the notice is about, not its wording - the
+    // hook-trust card carries a count, and trusting one of three hooks
+    // changed the text and re-carded inside the cooldown (red-blue 2026-12-22)
+    const key = scope + '\n' + (keyText || text), prev = seen.get(key), now = Date.now();
     if (prev && (scope === 'warning' ? now - prev.at < 1800000
       : prev.seq === (c._noticeSeq || 0) && now - prev.at < 600000)) return false;
     seen.set(key, { at: now, seq: c._noticeSeq || 0 });
     if (seen.size > 100) seen.delete(seen.keys().next().value);   // bounded, as the log is
-    this._turnLog(c, { role: 'notice', text });
-    if (emit) this._emit(c, { type: 'notice', text });
+    // extra: a card's own fields (the Codex hook-trust card's copyable
+    // command, 2026-12-22) ride in the log and the event alike, so the
+    // button is still there after a reload, not only live. Only the board's
+    // own fixed command may ride: a provider-supplied cmd would be a
+    // copy-and-paste-into-your-terminal injection (red-blue 2026-12-22).
+    const more = extra && extra.cmd === '/hooks' ? { cmd: '/hooks' } : {};
+    this._turnLog(c, Object.assign({ role: 'notice', text }, more));
+    if (emit) this._emit(c, Object.assign({ type: 'notice', text }, more));
     return true;
   }
 
@@ -1793,7 +1802,7 @@ class Channels {
         else if (ev.type === 'notice') {
           // a provider warning, not a failure (2026-12-18): Codex repeats
           // it every turn, so it cools down (_noticeOnce 'warning')
-          if (!this._noticeOnce(c, ev.text, false, 'warning')) continue;   // the emit below is this event's; an ongoing warning cools down instead of following every turn
+          if (!this._noticeOnce(c, ev.text, false, 'warning', ev.cmd ? { cmd: ev.cmd } : undefined)) continue;   // the emit below is this event's; an ongoing warning cools down instead of following every turn
         }
         else if (ev.type === 'error') { this._turnLog(c, { role: 'error', text: ev.text }); if (ev.quotaExhausted) quota(ev.text); }
         else if (ev.type === 'result') {
@@ -1848,7 +1857,7 @@ class Channels {
     // whether Codex asks at all is its own config's decision. Board-owned
     // turns (read-only integration, full verify/bypass) answer by policy,
     // never a card owed to nobody.
-    let rpcId = 0, rpcStage = '', rpcExpect = 0, pendingThreadId = '', retriedStart = false;
+    let rpcId = 0, rpcStage = '', rpcExpect = 0, pendingThreadId = '', retriedStart = false, hooksExpect = 0;
     let codexHome = '', mainThreadId = c.threadId || '';   // codexHome from initialize (never discarded: configAuth reads the user's config there); mainThreadId filters subagent notifications
     // A write that never lands (pipe gone) must fail the turn visibly,
     // not hang it: an auto-answered approval buffered into nowhere left
@@ -2018,6 +2027,18 @@ class Channels {
         return;
       }
       if (msg.id !== undefined && msg.id !== null) {   // a response to one of ours
+        if (hooksExpect && msg.id === hooksExpect) {
+          // The hook-trust check (2026-12-22): asked alongside the thread,
+          // never in its way - an old CLI that does not know hooks/list,
+          // an error, or no answer at all just means no card this turn,
+          // never a stuck conversation. Untrusted hooks get the card
+          // with the command to copy; the turn carries on either way.
+          hooksExpect = 0;
+          if (c.proc !== p && !sawResult) return;   // stopped meanwhile: no card after the fact
+          const n = msg.error ? 0 : Codex.untrustedHookCount(msg.result);
+          if (n > 0) { const note = Codex.hookTrustNotice(n); this._noticeOnce(c, note.text, true, 'warning', { cmd: note.cmd }, 'codex-hook-trust'); }
+          return;
+        }
         if (msg.id !== rpcExpect) return;   // not the stage we are in: a late or duplicate answer moves nothing
         if (msg.error) {
           const why = String((msg.error && msg.error.message) || '未知錯誤');
@@ -2041,6 +2062,13 @@ class Channels {
           if (typeof r.codexHome === 'string' && r.codexHome) codexHome = r.codexHome;
           rpcSend({ method: 'initialized' });
           planAlign();   // before the first resume: the only resume an override takes effect on
+          // Are any hooks still untrusted (2026-12-22)? Asked in parallel
+          // with the thread, in every conversation of the user's - one
+          // they run 全部不問 too: an untrusted hook does not run there
+          // either (review 2026-12-22). The board's own conversations
+          // (verify trusts its seeds itself, integration is read-only) owe
+          // no card, and nothing waits on the answer.
+          if (!c.boardInternal && !c.verifyMode) rpcSend({ method: 'hooks/list', id: (hooksExpect = ++rpcId), params: { cwds: [c.cwd] } });
           sendThread();
         } else if (rpcStage === 'thread') {
           const tid = r.thread && r.thread.id;

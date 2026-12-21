@@ -2161,7 +2161,7 @@ function createServer(token, port, deps = {}) {
             // the whole log came back, and an error was relabelled 'assistant' so it read as a
             // reply). before/after are item offsets here: before=N is the 120 items before N,
             // after=N the items from N on (at most 1000); neither is the newest 120.
-            const all = (ch0.log || []).map((x) => ({ id: x.id, role: x.role, text: x.text || '', tool: x.tool || undefined, ts: x.ts || 0, truncated: x.truncated || undefined }));
+            const all = (ch0.log || []).map((x) => ({ id: x.id, role: x.role, text: x.text || '', tool: x.tool || undefined, ts: x.ts || 0, truncated: x.truncated || undefined, cmd: x.cmd || undefined }));   // cmd: a notice card's copyable command survives a reload (2026-12-22)
             const off0 = (k) => { const v = q.get(k); return v != null && /^\d{1,15}$/.test(v) ? Number(v) : undefined; };
             const before0 = off0('before'), after0 = off0('after');
             let from0, items0, max0;

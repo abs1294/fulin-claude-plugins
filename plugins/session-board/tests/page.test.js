@@ -1135,3 +1135,16 @@ test('ledger landing: a programmatic scroll away is not pulled back (review 2026
   push = 200; moCb();
   assert.strictEqual(landedScrolls, 3, 'not pulled back to the ledger');
 });
+
+test('a notice card with a command carries a copy button, and the composer is not its hostage (2026-12-22)', () => {
+  // Codex hooks not trusted yet: the card says where to trust them and
+  // offers the command to copy - in the conversation flow, not a modal,
+  // and drawing it never touches the foot/composer
+  const at = page.indexOf("if (it.role === 'notice')");
+  const seg = page.slice(at, page.indexOf("if (it.role === 'denied')", at));
+  assert.match(seg, /it\.cmd/, 'the card reads its command');
+  assert.match(seg, /'複製指令'/, 'with a copy button');
+  assert.match(seg, /copyText\(it\.cmd\)/, 'copying that command');
+  assert.doesNotMatch(seg, /drawFoot|foot|composer|disabled/, 'the card does not hide or disable the input box');
+  assert.match(page, /ev\.type === 'notice'\) append\(\{ role: 'notice', text: ev\.text, cmd: ev\.cmd \}\)/, 'the live event carries the command to the card');
+});
