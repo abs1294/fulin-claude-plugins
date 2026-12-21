@@ -15,6 +15,7 @@ const { killTree } = require('./codexlogin');
 
 const TTL_MS = 5 * 60 * 1000;
 const ASK_MS = 15000;
+const REAP_MS = 3000;   // grace for an answered app-server to leave on its own before it is killed
 
 class WhoAmI {
   // o: {claudeStatus(dir) -> Promise<status|null> (lib/acctlogin.js status: '' = the default account),
@@ -60,15 +61,16 @@ class WhoAmI {
       // Every ending reaps (review 2026-12-21): closing the input ends the
       // server by itself, measured -- but only the timeout path used to
       // check, so an answered server that stayed up was left running in
-      // the board for good. Killed only if still there after a grace;
-      // unref'd, because the answer is already resolved and this timer
-      // must not hold the board's exit (the board outlives it either way).
+      // the board for good. Killed only if still there after a grace.
+      // The reap timer is ref'd on purpose (review 2026-12-21): unref'd,
+      // a board closed inside the grace exited before it fired and the
+      // server was orphaned. Ref'd it holds the board's exit at most the
+      // grace (3 s), and a server that leaves on its own clears it below.
       const end = (val) => {
         if (done) return; done = true; clearTimeout(t);
         try { p.stdin.end(); } catch (e) {}
         if (p && p.exitCode === null) {
-          const reap = setTimeout(() => { try { if (p.exitCode === null) killTree(p, this.spawn); } catch (e) {} }, 3000);
-          if (reap.unref) reap.unref();
+          const reap = setTimeout(() => { try { if (p.exitCode === null) killTree(p, this.spawn); } catch (e) {} }, REAP_MS);
           if (p.once) p.once('exit', () => clearTimeout(reap));
         }
         resolve(val);
@@ -102,4 +104,4 @@ class WhoAmI {
   }
 }
 
-module.exports = { WhoAmI, TTL_MS };
+module.exports = { WhoAmI, TTL_MS, REAP_MS };

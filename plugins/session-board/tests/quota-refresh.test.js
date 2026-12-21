@@ -80,7 +80,7 @@ test('readProviderQuota: monthly windows, duplicates, 99.6, reached/credits, fut
   assert.deepStrictEqual([q.fiveHour.pct, q.fiveHour.rawPct], [100, 99.6], 'duplicate keeps highest; shown 100, judged 99.6');
   assert.strictEqual(q.plan.length, 40);
   assert.strictEqual(q.reached, 'primary');
-  assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [false, '0']);
+  assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [false, 0], 'balance "0" read as the number 0');
   // stamped in the future: not believed, and no unknown reason pasted over it
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now + 3600000, unknown: '不該出現', windows: [
     { used_percentage: 1, resets_at: sec + 3600, window_minutes: 300 }] }));
@@ -169,8 +169,8 @@ test('third review: copilot future at keeps its reason; reached history dropped;
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000,
     credits: { has_credits: false, unlimited: false, balance: '0' }, windows: [] }));
   q = Q.readProviderQuota('codex', f, now);
-  assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [false, '0'],
-    'credits-only, no window reported: balance "0" stands');
+  assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [false, 0],
+    'credits-only, no window reported: balance "0" stands, as the number 0');
   // a non-numeric balance was not reported
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, windows: [],
     credits: { has_credits: true, unlimited: false, balance: 'abc' } }));
@@ -240,5 +240,38 @@ test('quota files are parsed once per version, state still judged per look (revi
     fs.writeFileSync(pf, JSON.stringify({ v: 1, at: now - 60000, plan: 'plus', windows: [{ used_percentage: 88, resets_at: sec + 3600, window_minutes: 300 }] }));
     fs.utimesSync(pf, new Date(now - 1000), new Date(now - 1000));
     assert.strictEqual(Q.readProviderQuota('codex', pf, now).fiveHour.pct, 88, 'provider rewrite re-read');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('readProviderQuota: each window ages by its own time (review 2026-12-21)', () => {
+  const d = tmpDir('sb-qr-age-');
+  try {
+    const file = path.join(d, 'codex-limits.json'), now = Date.now(), sec = Math.floor(now / 1000);
+    // a fresh 5-hour answer beside a kept 6-hour-old weekly window: the
+    // merged figures carry the oldest at, each row its own seenAt
+    fs.writeFileSync(file, JSON.stringify({ v: 1, at: now - 6 * 3600000, plan: 'plus', source: 'asked',
+      windows: [
+        { used_percentage: 10, resets_at: sec + 3600, window_minutes: 300, at: now },
+        { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080, at: now - 6 * 3600000 }],
+      five_hour: { used_percentage: 10, resets_at: sec + 3600, window_minutes: 300, at: now },
+      seven_day: { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080, at: now - 6 * 3600000 },
+      reached: null, credits: null }));
+    const q = Q.readProviderQuota('codex', file, now);
+    assert.deepStrictEqual(q.windows.map((w) => [w.minutes, w.seenAt]),
+      [[300, now], [10080, now - 6 * 3600000]], 'the fresh window does not inherit the old one’s age');
+    assert.deepStrictEqual([q.fiveHour.seenAt, q.sevenDay.seenAt, q.seenAt],
+      [now, now - 6 * 3600000, now - 6 * 3600000]);
+    // an idle 5-hour window ages by its own time too; a window with no
+    // at of its own (an old file) is as old as the figures
+    fs.writeFileSync(file, JSON.stringify({ v: 1, at: now - 6 * 3600000, plan: 'plus', source: 'asked',
+      windows: [
+        { used_percentage: 0, resets_at: null, window_minutes: 300, at: now },
+        { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 }],
+      five_hour: { used_percentage: 0, resets_at: null, window_minutes: 300, at: now },
+      seven_day: { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 },
+      reached: null, credits: null }));
+    const q2 = Q.readProviderQuota('codex', file, now);
+    assert.deepStrictEqual([q2.fiveHourState, q2.fiveHourSeenAt, q2.sevenDay.seenAt],
+      ['idle', now, now - 6 * 3600000], 'idle row fresh, at-less window as old as the figures');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });

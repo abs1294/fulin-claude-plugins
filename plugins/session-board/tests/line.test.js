@@ -478,7 +478,7 @@ test('LINE words are Chinese whole: a push refusal, an image that cannot be save
   const pushed = await L.push('嗨', { config: { secret: SECRET, token: 't', userId: ME },
     line: async () => ({ status: 400, json: { message: 'Invalid reply token' } }) });
   assert.strictEqual(pushed.ok, false);
-  assert.match(pushed.error, /LINE 沒有收下（回覆碼 400）/);
+  assert.match(pushed.error, /LINE 沒有收下：訊息內容不被 LINE 接受（回覆碼 400）/, 'the reason is said in Chinese, not only the code');
   assert.ok(!/Invalid/.test(pushed.error), 'LINE\'s English message does not reach the user: ' + pushed.error);
   const r = rig([], { fetchImage: async () => ({ status: 200, buf: Buffer.from('x'), mime: 'image/png' }) });
   const blocker = path.join(path.dirname(r.stateFile), 'not-a-folder');

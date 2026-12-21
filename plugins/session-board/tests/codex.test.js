@@ -352,7 +352,7 @@ test('approval request becomes a card; the decision returns in-turn (2026-12-21)
   assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session', 'rule']);
   assert.strictEqual(ch.status(c), 'waiting', 'waiting on the user, as a Claude approval');
   // a scope the card did not offer is never widened
-  assert.deepStrictEqual(ch.answer(c.sessionId, card.requestId, true, undefined, 'everything'), { ok: true });
+  assert.deepStrictEqual(await ch.answer(c.sessionId, card.requestId, true, undefined, 'everything'), { ok: true });
   await ticks(6);
   assert.deepStrictEqual(decisions, [{ decision: 'accept' }], '本次授權, in-turn');
   assert.ok(c.log.some((x) => x.role === 'assistant' && x.text === '抓到了'), 'the turn went on after the answer');
@@ -728,7 +728,7 @@ test('subagent notifications do not end/bill the main turn; its approval card is
   assert.ok(card && /子代理/.test(card.text), 'subagent card marked: ' + (card && card.text));
   assert.ok(!(c.log || []).some((x) => x.text === '子代理的話'), 'subagent message not in the main log');
   assert.strictEqual(ch.status(c), 'waiting', 'subagent turn/completed did not end the main turn');
-  ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+  await ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
   await ticks(10);
   assert.ok(c.log.some((x) => x.text === '主答'));
   assert.strictEqual(c.codexUsage.input, 5, 'subagent usage not billed to the main thread');
@@ -977,10 +977,10 @@ test('approval card ids are unique across processes; a stale answer cannot appro
   assert.ok(second && /rm -rf/.test(second.text), 'second process, rpc id 0 again');
   assert.notStrictEqual(second.requestId, first.requestId, 'board card ids never collide across processes');
   // LINE said 「好」 to the first card, late: it must not approve rm -rf
-  assert.strictEqual(ch.answer(c.sessionId, first.requestId, true, undefined, 'once').ok, false, 'stale id refused');
+  assert.strictEqual((await ch.answer(c.sessionId, first.requestId, true, undefined, 'once')).ok, false, 'stale id refused');
   assert.strictEqual(c.pending.size, 1, 'the rm -rf card is still waiting');
   assert.deepStrictEqual(decisions, [], 'nothing was approved');
-  assert.strictEqual(ch.answer(c.sessionId, second.requestId, false).ok, true);
+  assert.strictEqual((await ch.answer(c.sessionId, second.requestId, false)).ok, true);
   await ticks(8);
   assert.deepStrictEqual(decisions, [{ decision: 'decline' }]);
   ch.shutdown();
@@ -1020,14 +1020,14 @@ test('answering a card whose process is gone fails honestly and takes the card d
   const card = seen.find((e) => e.type === 'permission');
   assert.ok(card);
   c.proc.stdin.destroyed = true;   // the pipe is gone; a write would go nowhere
-  const r = ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+  const r = await ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
   assert.strictEqual(r.ok, false, 'not a false success');
   assert.match(r.error, /沒有送出去|連不到/);
   assert.strictEqual(c.pending.size, 1, 'the card stays, so the user can see it was not answered');
   // the process has exited but cleanup has not run: not a false success
   // either, and the dead card comes down with the reason in Chinese
   c.proc.stdin.destroyed = false; c.proc.exitCode = 1;
-  const r2 = ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+  const r2 = await ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
   assert.strictEqual(r2.ok, false);
   assert.match(r2.error, /Codex 程序已經結束，授權沒有送出去/);
   assert.strictEqual(c.pending.size, 0, 'the dead card is taken down, not left answerable');
@@ -1035,7 +1035,7 @@ test('answering a card whose process is gone fails honestly and takes the card d
   ch.shutdown();
 });
 
-test('an answer write that fails in its callback puts the card back and says so (review 2026-12-21)', async () => {
+test('an answer write that fails in its callback is not approved and the card stays (review 2026-12-21)', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
   const fake = fakeCodexRpc((p, msg, call, n) => {
     if (codexHandshake(p, msg, call, n, { threadId: 'th-w' }) && msg.method === 'turn/start') {
@@ -1051,9 +1051,11 @@ test('an answer write that fails in its callback puts the card back and says so 
   assert.ok(card);
   const write = c.proc.stdin.write.bind(c.proc.stdin);
   c.proc.stdin.write = (line, cb) => { write(line); if (cb) setImmediate(() => cb(new Error('EPIPE'))); return true; };
-  assert.strictEqual(ch.answer(c.sessionId, card.requestId, true, undefined, 'once').ok, true, 'the write itself was accepted');
-  await ticks(4);
-  assert.strictEqual(c.pending.size, 1, 'the failed flush puts the card back instead of a standing false success');
+  const r = await ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+  assert.strictEqual(r.ok, false, 'a write that fails in its callback is not reported approved');
+  assert.match(r.error, /授權沒有送出去.*卡片還在/);
+  assert.strictEqual(c.pending.size, 1, 'the card stays instead of a standing false success');
+  assert.ok(!seen.some((e) => e.type === 'permission-done' && e.requestId === card.requestId), 'no 已核准 was shown');
   assert.ok(seen.some((e) => e.type === 'notice' && /授權沒有送出去/.test(e.text)), 'and it is said in the conversation');
   ch.stop(c.sessionId); await ticks(6);
   ch.shutdown();
@@ -1108,5 +1110,171 @@ test('the same unsupported Codex request asked twice writes its notice once (rev
   ch.send(c.sessionId, '跑'); await ticks(10);
   assert.strictEqual(c.log.filter((x) => x.role === 'notice' && /還不支援的請求/.test(x.text)).length, 1, 'one sentence, written once');
   ch.stop(c.sessionId); await ticks(6);
+  ch.shutdown();
+});
+
+test('a Codex downgrade is shown as the actual values, in all its shapes (review 2026-12-21)', async () => {
+  // config workspace-write, Codex reports read-only on an ordinary turn;
+  // config danger/never downgraded to workspace-write/on-request on an
+  // unstick; approval alone downgraded never -> on-request. In each the
+  // mode line source is the actual values, not 照它自己的設定, and it
+  // stays that way after the turn (not only a one-time notice).
+  for (const [config, eff, setup] of [
+    ['sandbox_mode = "workspace-write"\napproval_policy = "on-request"\n', { sandbox: 'read-only', approvalPolicy: 'on-request' }, 'aligned'],
+    ['sandbox_mode = "danger-full-access"\napproval_policy = "never"\n', { sandbox: 'workspace-write', approvalPolicy: 'on-request' }, 'exec-era'],
+    ['sandbox_mode = "workspace-write"\napproval_policy = "never"\n', { sandbox: 'workspace-write', approvalPolicy: 'on-request' }, 'exec-era'],
+  ]) {
+    const d = tmp(), file = path.join(d, 'channels.json');
+    fs.mkdirSync(path.join(d, 'codexhome'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'codexhome', 'config.toml'), config);
+    const state = { eff: { ...eff }, honor: false, codexHome: path.join(d, 'codexhome') };
+    const fake = stickyFake(state);
+    const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+    const c = ch.create(d, undefined, { provider: 'codex' });
+    c.threadId = 'th-dg';
+    if (setup === 'aligned') {
+      c.codexAppServer = true; c.codexStickyFrom = 'aligned';
+      c.codexSticky = { sandbox: 'workspace-write', approvalPolicy: 'on-request' };
+      c.codexCfgFp = Codex.configAuth(path.join(d, 'codexhome')).fingerprint;
+    }
+    ch.send(c.sessionId, '繼續'); await ticks(10);
+    assert.ok(fake.calls[0].sent.some((m) => m.method === 'turn/start'), eff.sandbox + ': the downgraded turn ran');
+    assert.strictEqual(ch.accessFor(c), '', 'accessFor stays the spawn instruction, not an imposed downgrade');
+    assert.strictEqual(ch.accessSourceFor(c), 'actual', eff.sandbox + '/' + eff.approvalPolicy + ': mode line shows actual, not the config');
+    const detail = ch.accessDetailFor(c);
+    assert.deepStrictEqual([detail.sandbox, detail.approvalPolicy], [eff.sandbox, eff.approvalPolicy]);
+    assert.ok(detail.wantSandbox && detail.wantSandbox !== detail.sandbox || detail.wantApproval !== detail.approvalPolicy,
+      'the config it differs from rides along: ' + JSON.stringify(detail));
+    assert.ok(c.log.some((x) => x.role === 'notice' && x.text.includes(eff.sandbox)), 'said in the conversation too');
+    ch.shutdown();
+  }
+});
+
+test('an override ignored at the old stricter value is retried, not recorded as a downgrade (review 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  fs.mkdirSync(path.join(d, 'codexhome'), { recursive: true });
+  fs.writeFileSync(path.join(d, 'codexhome', 'config.toml'), 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n');
+  // the thread sticks at the board-imposed workspace-write/never and
+  // Codex ignores the override back to the user's danger/never
+  const state = { eff: { sandbox: 'workspace-write', approvalPolicy: 'never' }, honor: false, codexHome: path.join(d, 'codexhome') };
+  const fake = stickyFake(state);
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  c.threadId = 'th-ig'; c.codexAppServer = true; c.codexStickyFrom = 'access';
+  c.codexSticky = { sandbox: 'workspace-write', approvalPolicy: 'never' };
+  ch.send(c.sessionId, '繼續'); await ticks(10);
+  assert.ok(!fake.calls[0].sent.some((m) => m.method === 'turn/start'), 'first time: not run as a supposed downgrade');
+  assert.ok(c.log.some((x) => x.role === 'error' && /沒有接受看板送回去的授權設定/.test(x.text)), 'said as an ignored override: ' + JSON.stringify(c.log));
+  assert.strictEqual(ch.accessSourceFor(c), 'legacy', 'still labelled not-yet-aligned, so the retry is owed');
+  ch.send(c.sessionId, '再試'); await ticks(10);
+  const resumes = fake.calls[1].sent.filter((m) => m.method === 'thread/resume');
+  assert.deepStrictEqual([resumes[0].params.sandbox, resumes[0].params.approvalPolicy], ['danger-full-access', 'never'],
+    'the override is sent again on the next process first resume');
+  assert.ok(fake.calls[1].sent.some((m) => m.method === 'turn/start'), 'after the retry the same values run as Codex actual, not a brick');
+  assert.ok(c.log.some((x) => x.role === 'notice' && /仍回報解除前的授權/.test(x.text)), 'and that is said honestly');
+  assert.strictEqual(ch.accessSourceFor(c), 'actual');
+  assert.strictEqual(ch.accessDetailFor(c).sandbox, 'workspace-write');
+  ch.shutdown();
+  // a downgrade Codex chose itself lands somewhere other than the old
+  // sticky value: it runs at once, no retry owed
+  const d2 = tmp(), file2 = path.join(d2, 'channels.json');
+  fs.mkdirSync(path.join(d2, 'codexhome'), { recursive: true });
+  fs.writeFileSync(path.join(d2, 'codexhome', 'config.toml'), 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n');
+  const state2 = { eff: { sandbox: 'workspace-write', approvalPolicy: 'never' }, honor: false, codexHome: path.join(d2, 'codexhome') };
+  const fake2 = stickyFake(state2);
+  const ch2 = new Channels(file2, { spawn: fake2.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d2 });
+  const c2 = ch2.create(d2, undefined, { provider: 'codex' });
+  c2.threadId = 'th-sd'; c2.codexAppServer = true; c2.codexStickyFrom = 'access'; c2.codexAccess = 'read-only';
+  c2.codexSticky = { sandbox: 'read-only', approvalPolicy: 'never' };   // old value differs from the reported downgrade
+  ch2.send(c2.sessionId, '繼續'); await ticks(10);
+  assert.ok(fake2.calls[0].sent.some((m) => m.method === 'turn/start'), 'a self-chosen downgrade runs without a retry round');
+  assert.ok(c2.log.some((x) => x.role === 'notice' && /降為 workspace-write/.test(x.text)));
+  assert.strictEqual(ch2.accessSourceFor(c2), 'actual');
+  ch2.shutdown();
+});
+
+test('an answer is approved only once delivery is confirmed: dead process, closed stdin, stuck process (review 2026-12-21)', async () => {
+  const setup = async (opts) => {
+    const d = tmp(), file = path.join(d, 'channels.json');
+    const fake = fakeCodexRpc((p, msg, call, n) => {
+      if (codexHandshake(p, msg, call, n, { threadId: 'th-ans' }) && msg.method === 'turn/start') {
+        lines(p, [{ id: 3, method: 'item/commandExecution/requestApproval', params: { itemId: 'i1', threadId: 'th-ans', command: 'ls' } }]);
+      }
+    });
+    const ch = new Channels(file, Object.assign({ spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d }, opts));
+    const c = ch.create(d, undefined, { provider: 'codex' });
+    const seen = [];
+    ch.subscribe(c.sessionId, { write: (x) => seen.push(JSON.parse(x.slice(6))), on: () => {} });
+    ch.send(c.sessionId, '跑'); await ticks(8);
+    const card = seen.find((e) => e.type === 'permission');
+    assert.ok(card);
+    return { ch, c, seen, card };
+  };
+  { // the process ended just before the press, unnoticed: EPIPE in the callback
+    const { ch, c, seen, card } = await setup();
+    c.proc.stdin.write = (line, cb) => { c.proc.exitCode = 1; if (cb) setImmediate(() => cb(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))); return true; };
+    const r = await ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+    assert.strictEqual(r.ok, false, 'not shown approved');
+    assert.match(r.error, /程序已經結束，授權沒有送出去，這張卡已經收下/);
+    assert.ok(!/可以再按一次/.test(r.error), 'a dead card is not offered for another press');
+    assert.strictEqual(c.pending.size, 0, 'the dead card is taken down');
+    assert.ok(!seen.some((e) => e.type === 'permission-done' && e.allow), 'no 已核准 reached the page');
+    assert.ok(c.log.some((x) => x.role === 'notice' && /程序已經結束，剛才的授權沒有送出去/.test(x.text)), 'the ending is explained in the conversation');
+    ch.shutdown();
+  }
+  { // stdin already closed while the process still stands
+    const { ch, c, seen, card } = await setup();
+    c.proc.stdin.writableEnded = true;
+    const r = await ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+    assert.strictEqual(r.ok, false, 'a closed channel is not a success');
+    assert.match(r.error, /輸入通道已經關了，授權沒有送出去/);
+    assert.strictEqual(c.pending.size, 1, 'the card stays: it was not answered');
+    assert.strictEqual(ch.status(c), 'waiting', 'still waiting, not 執行中 over a lost answer');
+    assert.ok(!seen.some((e) => e.type === 'permission-done'), 'the card was not taken down as approved');
+    assert.ok(c.log.some((x) => x.role === 'notice' && /輸入通道已經關了/.test(x.text)));
+    ch.stop(c.sessionId); await ticks(4); ch.shutdown();
+  }
+  { // the process is stuck not reading: no flush confirmation
+    const { ch, c, seen, card } = await setup({ answerMs: 50 });
+    const write = c.proc.stdin.write.bind(c.proc.stdin);
+    c.proc.stdin.write = () => true;   // buffered into nowhere, callback never comes
+    const first = ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+    const second = await ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+    assert.strictEqual(second.ok, false); assert.match(second.error, /正在送出，還沒確認送達/);
+    const r = await first;
+    assert.strictEqual(r.ok, false, 'unconfirmed is not approved');
+    assert.match(r.error, /沒有確認送達.*先不算核准，卡片還在/);
+    assert.strictEqual(c.pending.size, 1, 'the card stays waiting');
+    assert.strictEqual(ch.status(c), 'waiting');
+    assert.ok(!seen.some((e) => e.type === 'permission-done'), 'no 已核准 reached the page');
+    c.proc.stdin.write = write;   // it reads again: the same card can still be answered
+    assert.strictEqual((await ch.answer(c.sessionId, card.requestId, true, undefined, 'once')).ok, true);
+    assert.strictEqual(c.pending.size, 0);
+    ch.stop(c.sessionId); await ticks(4); ch.shutdown();
+  }
+});
+
+test('the same notice on a later turn is said again; repeats in one turn are not (review 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (codexHandshake(p, msg, call, n, { threadId: 'th-note' }) && msg.method === 'turn/start') {
+      lines(p, [
+        { id: 41, method: 'mcpServer/elicitation/request', params: {} },
+        { id: 42, method: 'mcpServer/elicitation/request', params: {} },
+      ]);
+      turnDone(p, {});
+    }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  const notices = () => c.log.filter((x) => x.role === 'notice' && /還不支援的請求/.test(x.text)).length;
+  ch.send(c.sessionId, '一'); await ticks(10);
+  assert.strictEqual(notices(), 1, 'asked twice in one turn, written once');
+  ch.send(c.sessionId, '二'); await ticks(10);
+  assert.strictEqual(notices(), 2, 'the same thing on a later turn is said again, not silenced for the conversation');
+  // an ongoing provider warning cools down instead of following every turn
+  assert.strictEqual(ch._noticeOnce(c, '警告甲', false, 'warning'), true);
+  c._noticeSeq = (c._noticeSeq || 0) + 1;
+  assert.strictEqual(ch._noticeOnce(c, '警告甲', false, 'warning'), false, 'within the cooldown, not repeated');
   ch.shutdown();
 });

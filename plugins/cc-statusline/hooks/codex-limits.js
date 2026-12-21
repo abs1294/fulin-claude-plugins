@@ -237,8 +237,12 @@ function cleanCredits(c, resetWindows) {
   const b = c.balance;
   // a balance that is not a number (or a numeric string) was not reported:
   // null, never a string nobody can judge (2026-12-19 third review)
+  // one type out, whatever came in (review 2026-12-21): a balance said
+  // as the string "0" and one said as the number 0 are the same figure,
+  // and keeping the string form let the two be judged differently
+  // downstream. A numeric string is kept as its number.
   const balance = typeof b === 'number' && Number.isFinite(b) ? b
-    : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? shortStr(b.trim(), 40) : null;
+    : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? Number(b) : null;
   const out = { has_credits: !!c.has_credits, unlimited: !!c.unlimited, balance };
   // has_credits:false with no balance is an account that never bought
   // add-on credits -- the ordinary state of a plan account, not
@@ -280,7 +284,12 @@ const normPlan = (v) => shortStr(v, 40).trim().toLowerCase().replace(/_/g, '-');
 function figures(rl, atMs) {
   if (!rl || typeof rl !== 'object' || Array.isArray(rl)) return null;
   if (rl.limit_id !== undefined && rl.limit_id !== null && rl.limit_id !== 'codex') return null;   // one model's own bucket
-  const windows = dedupeWindows([win(rl.primary, atMs), win(rl.secondary, atMs)], atMs);
+  // each window carries when it was said (review 2026-12-21): a merge
+  // that keeps an old window beside a fresh answer must age each row by
+  // its own time -- the fresh 5-hour figure wore the kept weekly
+  // window's "6 hours ago" when only the merged figures had one `at`.
+  const windows = dedupeWindows([win(rl.primary, atMs), win(rl.secondary, atMs)], atMs)
+    .map((w) => Object.assign({}, w, { at: atMs }));
   const reached = shortStr(rl.rate_limit_reached_type, 80).trim() || null;
   const credits = cleanCredits(rl.credits,
     windows.length > 0 && !windows.some((w) => typeof w.resets_at === 'number' && w.resets_at * 1000 > atMs));
@@ -539,15 +548,21 @@ async function gatherAndKeep(was, o = {}) {
   // day): an asked answer carrying only some window lengths must not wash
   // away a still-running window it failed to report (the 5-hour row
   // vanishing). Only a window still running is kept, from the log snapshot
-  // or the figures standing, and only when the donor's plan is known to
-  // be the answer's own: an asked answer with no planType cannot prove
-  // the donor is the same account, so it carries no old window at all
-  // (planType missing must not bring another account's window in). An
-  // idle old window kept forever invented a
+  // or the figures standing. The donor must not be another account's:
+  // a donor naming a different plan never carries, and an asked answer
+  // with no planType cannot prove any donor is its own account, so it
+  // carries no old window at all (planType missing must not bring
+  // another account's window in). A donor with no plan named -- figures
+  // gathered before the plan was recorded -- may carry when the answer
+  // names its plan (review 2026-12-21): requiring both sides to name it
+  // meant such a record could never give its 5-hour window back and the
+  // row vanished for good. An idle old window kept forever invented a
   // 5-hour row for a weekly-only plan and rode across an account switch,
-  // and an over window is history. A kept window is an old figure, so the
-  // merged figures carry the oldest donor's `at` -- data-boundary rule 3:
-  // old numbers never wear a new timestamp (a 6-hour-old 40% read 剛剛).
+  // and an over window is history. A kept window is an old figure: it
+  // keeps its donor's `at` (its row ages by that), and the merged
+  // figures carry the oldest donor's `at` too -- data-boundary rule 3:
+  // old numbers never wear a new timestamp (a 6-hour-old 40% read 剛剛),
+  // and a fresh window never wears the old one's age either.
   if (f && source === 'asked' && f.windows.length) {
     const have = new Set(f.windows.map((w) => w.window_minutes));
     const log = gather(o);
@@ -555,7 +570,7 @@ async function gatherAndKeep(was, o = {}) {
       log && { windows: log.windows, at: log.at, plan: log.plan },
       { windows: base.windows, at: base.at, plan: base.plan },
     ].filter((d) => d && Array.isArray(d.windows) && Number.isFinite(d.at)
-      && f.plan && d.plan && normPlan(d.plan) === f.plan);
+      && f.plan && (!d.plan || normPlan(d.plan) === f.plan));
     const kept = [];
     let keptAt = f.at;
     for (const d of donors) for (const w of d.windows) {
@@ -563,8 +578,12 @@ async function gatherAndKeep(was, o = {}) {
       if (!(typeof w.resets_at === 'number' && w.resets_at * 1000 > tried)) continue;   // running only
       if (!Number.isFinite(w.used_percentage) || w.used_percentage < 0 || w.used_percentage > 1000) continue;
       if (!Number.isFinite(w.window_minutes) || w.window_minutes <= 0) continue;
-      have.add(w.window_minutes); kept.push(w);
-      if (d.at < keptAt) keptAt = d.at;
+      have.add(w.window_minutes);
+      // the kept window's own time: the donor's, unless it already
+      // carries an earlier one of its own (kept once before)
+      const wat = Number.isFinite(w.at) && w.at > 0 && w.at <= d.at ? w.at : d.at;
+      kept.push(Object.assign({}, w, { at: wat }));
+      if (wat < keptAt) keptAt = wat;
     }
     if (kept.length) {
       f.windows = dedupeWindows(f.windows.concat(kept), f.at);

@@ -347,7 +347,13 @@ test('sitting on Codex, the quota card draws Codex figures; without them, unknow
   // (2026-12-21): vanishing read as "no 5-hour quota"
   const idleOnly = Object.assign(q('codex'), { providerQuota: { provider: 'codex', windows: [], fiveHourState: 'over', seenAt: 1 } });
   assert.strictEqual(g.quotaCardUnknown(idleOnly), null, 'a reported-but-reset 5h window is figures, not unknown');
-  assert.match(draw, /idleRow\(pq\.fiveHourState, pq\.seenAt\)/, 'idle row carries the figures age');
+  assert.match(draw, /idleRow\(pq\.fiveHourState, pq\.fiveHourSeenAt \|\| pq\.seenAt\)/, 'idle row carries its own window’s age');
+  // windows of different ages each say their own (review 2026-12-21): a
+  // fresh 5-hour figure beside a kept old weekly window is not "6 hours
+  // old", and no single card age is claimed for both
+  assert.match(draw, /mixedAges[\s\S]{0,300}row\(quotaWindowLabel\(w\.minutes\), w, mixedAges \? \(w\.seenAt \|\| pq\.seenAt\) : 0\)/,
+    'each row ages by its own window when the ages differ');
+  assert.match(draw, /if \(mixedAges\) at\.append\(quotaAskBtn\(\)\)/, 'mixed ages: no one card age, just the ↻');
   assert.match(draw, /idleRow\(q\.fiveHourState, q\.seenAt\)/, 'Claude the same');
   assert.match(draw, /已重置' : '未計時'/);
   // used up by the server's judgment with no bar at 100%: the card says
@@ -673,7 +679,7 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
     assert.ok(!/額度未知/.test(g.provModeText(prov, '')[1]), prov + ': no bare 額度未知 beside the reason');
   }
   for (const prov of ['codex', 'copilot', 'gemini']) assert.match(g.provModeText(prov, '')[1], /不能移到終端機/, prov);
-  assert.ok(page.includes("provModeText(s.provider, s.access || '', s.accessSource || '')"), 'provModeText reads the access and its source');
+  assert.ok(page.includes("provModeText(s.provider, s.access || '', s.accessSource || '', s.accessDetail || null)"), 'provModeText reads the access, its source and the reported detail');
   // read-only integration and verify full say whose choice they are (red-blue 2026-12-21)
   assert.match(g.provModeText('codex', 'read-only', 'integration')[0], /看板唯讀.*不會跳授權卡/);
   assert.match(g.provModeText('codex', 'full', 'verify')[1], /不是你勾的全部不問/);
@@ -682,6 +688,21 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   // a not-yet-unstuck Codex conversation is labelled as such, not as card-coming (review 2026-12-21)
   assert.match(g.provModeText('codex', '', 'legacy')[0], /還沒回到你自己的 Codex 設定/);
   assert.ok(!/會在這裡跳授權卡/.test(g.provModeText('codex', '', 'legacy')[0]), 'no card promised while stuck');
+  // a Codex downgrade shows the actual reported values in the mode line,
+  // in every shape, not 照它自己的設定 (review 2026-12-21)
+  for (const [detail, want] of [
+    [{ sandbox: 'read-only', approvalPolicy: 'on-request', wantSandbox: 'workspace-write', wantApproval: 'on-request', assumed: [] }, /Codex 回報為 read-only（只能看、不能改檔）.*跟你的設定 workspace-write/],
+    [{ sandbox: 'workspace-write', approvalPolicy: 'on-request', wantSandbox: 'danger-full-access', wantApproval: 'never', assumed: [] }, /Codex 回報為 workspace-write（只能寫這個資料夾）.*danger-full-access/],
+    [{ sandbox: 'workspace-write', approvalPolicy: 'on-request', wantSandbox: 'workspace-write', wantApproval: 'never', assumed: [] }, /Codex 回報為 workspace-write.*on-request.*跟你的設定 workspace-write／never/],
+    [{ sandbox: 'workspace-write', approvalPolicy: 'on-request', wantSandbox: 'read-only', wantApproval: 'on-request', assumed: ['sandbox'] }, /Codex 回報為 workspace-write.*你沒有在設定裡寫 sandbox/],
+  ]) {
+    const [line, title] = g.provModeText('codex', '', 'actual', detail);
+    assert.match(line, want, line);
+    assert.ok(!/照它自己的設定/.test(line), 'the config line does not stand over a downgrade: ' + line);
+    assert.match(line, /授權卡/, 'whether a card comes is still said: ' + line);
+    assert.match(title, /實際回報/, title);
+  }
+  assert.ok(page.includes("provModeText(s.provider, s.access || '', s.accessSource || '', s.accessDetail || null)"), 'the detail rides from the board, one source');
   // a secret answer box gets no mic (review 2026-12-21): speaking a secret into
   // a transcription service is not what the masked box promises
   assert.ok(page.includes("text.dataset.nomic = ''; }"), 'secret box marked no-mic for the shared mic');
@@ -1006,6 +1027,69 @@ test('用誰開新對話 rows behave: Claude account named is the one that runs,
   assert.deepStrictEqual(fitted, [4, 4], 'a resize fits the box drawn last, never a drawn-over one');
   box = null; winL[0][1]();
   assert.deepStrictEqual(fitted, [4, 4], 'no home box on the page: a resize does nothing');
+});
+
+
+test('已改選 Claude notice survives the poll redraw, queue stand-ins keep the board shape (review 2026-12-21)', () => {
+  const a = page.indexOf('let homeDraft'), b = page.indexOf('// Who runs the conversation on screen', a);
+  const said = [];
+  const g = { features: {}, say: (m) => said.push(m) };
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + ';this.homeProvRows = homeProvRows; this.homeProvFix = homeProvFix; this.homeQueueShape = homeQueueShape; this.setHome = (p, fb) => { homeProvider = p; homeClaudeFallback = !!fb; }; this.setBad = (t) => { homeBad = t; }; this.getBad = () => homeBad;', g);
+  // the stand-in shape is the board's shape: every field server.js cuts a queueView row to, no more
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const sent = server.match(/queue: accounts\.queueView\(\)\.map\(\(i\) => \(\{([^}]*)\}\)\)/);
+  assert.ok(sent, 'server sends the queue rows');
+  const sentKeys = [...sent[1].matchAll(/(\w+):/g)].map((m) => m[1]).sort();
+  assert.deepStrictEqual(Object.keys(g.homeQueueShape({})).sort(), sentKeys, 'homeQueueShape fields match the queueView rows the board sends - a field added there fails here until the stand-ins carry it');
+  assert.deepStrictEqual(Object.keys(g.homeQueueShape({ oldBoard: true })).sort(), [...sentKeys, 'oldBoard'].sort(), 'oldBoard is the one page-only mark');
+  // the notice is page state, put back on the redrawn line: a mouse press on send
+  // changed the pick codex -> Claude, the shape changed with it, and the poll's
+  // redraw washed the explanation away ~0.3s later (Enter held the redraw off)
+  assert.match(page, /const bad = el\('div', 'bad'\); bad\.textContent = homeBad;/, 'the redrawn line starts with the notice still on it');
+  assert.match(page, /sayBad\(String\(r\.data\.installHint/, 'provider-not-installed writes the notice through sayBad, into page state');
+  assert.doesNotMatch(page.slice(page.indexOf('const start = async'), page.indexOf('go.addEventListener', page.indexOf('const start = async'))), /bad\.textContent =/, 'no home-send notice written only to the element a redraw replaces');
+  // a fresh pick, or a stale pick cleared, takes the old notice with it
+  const item = (provider, display, extra) => Object.assign({ provider, display, enabled: true, usable: true, status: '已安裝', installed: true, signedIn: true }, extra || {});
+  g.features = { defaultProvider: 'claude', queue: [item('claude', 'Claude · 預設帳號', { current: true, runs: true }), item('codex', 'Codex · Plus')] };
+  g.setHome('', true); g.setBad('已經先幫你改選 Claude');
+  g.homeProvRows(() => {}).find((r) => r.title.startsWith('Codex')).go();
+  assert.strictEqual(g.getBad(), '', 'picking Codex again: the 改選 Claude notice goes');
+  g.setHome('gemini'); g.setBad('舊的說明'); g.homeProvFix();
+  assert.strictEqual(g.getBad(), '', 'a stale pick cleared by homeProvFix takes its notice too');
+});
+
+test('folded lines and page-wide element references are released when their element leaves (review 2026-12-21)', () => {
+  // foldLive/foldSweep: a redrawn page's folded lines are swept, their observers off
+  const fa = page.indexOf('const foldLive'), fb = page.indexOf('function foldOne', fa);
+  assert.ok(fa > 0 && fb > fa, 'fold sweep is there');
+  let watchCb = null, watchOff = false;
+  const fg = { document: { documentElement: {} },
+    MutationObserver: class { constructor(cb) { watchCb = cb; } observe() {} disconnect() { watchOff = true; } } };
+  vm.createContext(fg);
+  vm.runInContext(page.slice(fa, fb) + ';this.foldKeep = foldKeep; this.foldLive = foldLive;', fg);
+  const gone = { isConnected: false }, here = { isConnected: true }; const offs = [];
+  fg.foldKeep(gone, () => offs.push('gone')); fg.foldKeep(here, () => offs.push('here'));
+  watchCb([{ removedNodes: [1] }]);
+  assert.deepStrictEqual(offs, ['gone'], 'the line that left the page is released, the one still on it is not');
+  assert.strictEqual(fg.foldLive.size, 1);
+  here.isConnected = false; watchCb([{ removedNodes: [1] }]);
+  assert.deepStrictEqual(offs, ['gone', 'here'], 'leaving later releases it then');
+  assert.strictEqual(watchOff, true, 'nothing folded: the shared watcher itself goes');
+  // pageRefsSweep: pressed / mic / tooltip / home-fit references to a drawn-over element
+  const pa = page.indexOf('function pageRefsSweep()'), pb = page.indexOf("document.addEventListener('focusin'", pa);
+  assert.ok(pa > 0 && pb > pa, 'pageRefsSweep is there');
+  const elx = (on) => ({ isConnected: on });
+  const pg = { pressed: { el: elx(false), timer: 0 }, fmic: { at: elx(false) }, voice: { state: '', target: null },
+    tipFor: elx(false), tipBox: null, tipHeld: [Object.assign(elx(false), { dataset: {}, hasAttribute: () => false, setAttribute() {} }), elx(true)], homeFitNow: () => {}, document: { getElementById: () => null },
+    clearTimeout, fmicHide: () => { pg.fmic.at = null; }, tipHide: () => { pg.tipFor = null; } };
+  vm.createContext(pg);
+  vm.runInContext(page.slice(pa, pb) + ';this.pageRefsSweep = pageRefsSweep; this.get = () => ({ pressed, tipFor, tipHeld, homeFitNow });', pg);
+  pg.pageRefsSweep();
+  const got = pg.get();
+  assert.deepStrictEqual([got.pressed, pg.fmic.at, got.tipFor, got.tipHeld.length, got.homeFitNow], [null, null, null, 1, null],
+    'every reference to a gone element is dropped (the still-connected held title stays), so its tree is not kept alive');
+  assert.match(page, /async function poll\(\) \{\n  if \(!TOKEN\) return;[^\n]*\n  pageRefsSweep\(\);/, 'swept on the poll, not only when somebody remembers');
 });
 
 test('ledger landing: a programmatic scroll away is not pulled back (review 2026-12-21)', () => {

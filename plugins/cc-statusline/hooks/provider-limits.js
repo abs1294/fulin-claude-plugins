@@ -65,7 +65,11 @@ function validateCollect(f, t) {
       if (!Number.isFinite(w.resets_at) || w.resets_at <= 0 || w.resets_at - f.at / 1000 > mins * 60 + 86400) continue;
       resets = Math.round(w.resets_at);
     }
-    windows.push({ used_percentage: pct, resets_at: resets, window_minutes: mins });
+    // a window kept from an older gathering carries its own `at`; an
+    // unsane one (not a past time, ahead of these figures) is these
+    // figures' time, never a future the row would age backwards from
+    const wat = Number.isFinite(w.at) && w.at > 0 && w.at <= f.at + FUTURE_MS ? w.at : f.at;
+    windows.push({ used_percentage: pct, resets_at: resets, window_minutes: mins, at: wat });
   }
   // cleanCredits drops an empty shell (no credits flag, no balance -- an
   // account that never bought add-on credits) to null, and a

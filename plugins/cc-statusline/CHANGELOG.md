@@ -7,8 +7,10 @@
 - **Codex 額度主動查：provider 模組向 Codex 自己的 app-server 問。** 以前只能讀 Codex session log 裡上次回覆的 `rate_limits` 快照，按 ↻ 也只是重讀舊紀錄。現在 `hooks/limits/codex.js` 先用 `account/rateLimits/read` 向 Codex 自己的程序查即時額度（不跑回合、不花額度、不讀它的憑證），寫回同一個 `codex-limits.json` 形狀；問不到（舊版 CLI、沒裝、逾時、管線斷掉）退回 log 快照，回答形狀漂移（沒窗）也不會洗掉舊窗；程序問完就結束、逾時強制結束。背景蒐集只在數字缺失或太舊時才問，不會每次回覆都啟動 Codex。查額度一律在 cc-statusline 的 provider 模組，看板只讀檔。
 
 ### Fixed
-- **Codex 額度部分漂移不洗窗、訊號不丟（紅藍對抗修正併入本版）。** 主動查只回部分視窗長度時，還在計時的舊窗保留，不讓 5 小時列消失；多桶回答取 `codex` 桶，`spendControlReached`／`ordinaryUsageAllowed:false` 映射成已達上限；`hasCredits:false`＋`balance:null` 是沒買過加值點數的常態、不當用完，同狀態寫成 `balance:"0"` 且視窗都已重置／未計時也一樣（審查修正）；主動查失敗（沒登入等）拉長下次主動查間隔（10→60 分鐘退避，↻ 不受影響），問完程序回收完才回報、不留孤兒；只回部分視窗時只保留還在計時的舊窗（未計時的舊窗不沿用、換方案不帶），合併後的時間照最舊那份、不把舊數字寫成剛剛；主動查沒回 `planType` 不繼承舊方案。介面檔加 `source`（asked／log），`v` 不升（舊讀取端忽略未知欄位）。查不到的原因涵蓋沒裝／版本太舊／未登入。
-- **審查建議項全查（2026-12-21）。** 主動查退避不再被新 log 快照洗掉：退避期間 log 蒐集照常寫新數字，失敗次數與下次主動查時間保留，間隔真的拉長到 60 分鐘（以前每次 log 更新就歸零、永遠停在第一階）。`$CODEX_BIN` 真的讀：失效的 `$CODEX_BIN` 不再遮住可用的 `$SESSION_BOARD_CODEX`，`~/...` 照家目錄讀，裸名照 PATH 找。介面檔 `v` 規則三個蒐集器一致（加欄位不升 `v`，account-limits 檔頭原本寫反）：重寫不降 `v`、不洗掉新版加的欄位。問完回收到底：Claude 額度 asking 跟 Codex 一樣，程序不走就強制結束並等它真的結束才回報，蒐集器 `process.exit` 不留孤兒；回收與逾時計時器都不 unref，裸程序也跑得到。
+- **Codex 額度部分回答不洗窗，訊號不丟。** 主動查只回部分視窗長度時，還在計時的舊窗保留，不讓 5 小時列消失；多桶回答取 `codex` 桶，`spendControlReached`／`ordinaryUsageAllowed:false` 映射成已達上限；`hasCredits:false`＋`balance:null` 是沒買過加值點數的常態、不當用完，同狀態寫成 `balance:"0"` 且視窗都已重置／未計時也一樣；主動查失敗（沒登入等）拉長下次主動查間隔（10→60 分鐘退避，↻ 不受影響），問完程序回收完才回報、不留孤兒；只回部分視窗時只保留還在計時的舊窗（未計時的舊窗不沿用、換方案不帶），合併後的時間照最舊那份、不把舊數字寫成剛剛；主動查沒回 `planType` 不繼承舊方案。介面檔加 `source`（asked／log），`v` 不升（舊讀取端忽略未知欄位）。查不到的原因涵蓋沒裝／版本太舊／未登入。
+- **每個額度窗帶自己查到的時間，舊紀錄補得回窗。** 主動查只回部分視窗、舊窗補回來時，每一窗寫自己的 `at`，讀取端每列照自己的時間標年齡，剛查到的數字不再被標成補回來那一窗的年齡；整份的 `at` 照舊是最舊那份。舊紀錄沒記方案名、這次回答有方案名時，還在計時的舊窗可以補回來（以前要求兩邊都有方案名，那種紀錄的 5 小時列永遠補不回）；方案不同、或回答沒回方案，照舊不帶。點數餘額寫進介面檔一律是數字，來源寫成字串也換成數字，同一筆餘額不再因寫法不同被判成兩種。
+
+- **主動查退避不被洗掉，`$CODEX_BIN` 真的讀，問完程序回收到底。** 主動查退避不再被新 log 快照洗掉：退避期間 log 蒐集照常寫新數字，失敗次數與下次主動查時間保留，間隔真的拉長到 60 分鐘（以前每次 log 更新就歸零、永遠停在第一階）。`$CODEX_BIN` 真的讀：失效的 `$CODEX_BIN` 不再遮住可用的 `$SESSION_BOARD_CODEX`，`~/...` 照家目錄讀，裸名照 PATH 找。介面檔 `v` 規則三個蒐集器一致（加欄位不升 `v`，account-limits 檔頭原本寫反）：重寫不降 `v`、不洗掉新版加的欄位。問完回收到底：Claude 額度 asking 跟 Codex 一樣，程序不走就強制結束並等它真的結束才回報，蒐集器 `process.exit` 不留孤兒；回收與逾時計時器都不 unref，裸程序也跑得到。
 
 ## [1.16.6] - 2026-12-20
 ### Fixed
@@ -214,7 +216,7 @@
 
 ## [1.1.0] - 2026-08-07
 ### Changed
-- 紅藍對抗（token 段）產出：tokens 列改真 session 用量——transcript usage 四欄增量累加（StringDecoder 串流、offset 快取、message.id 去重 keep-first、truncate 重掃、0-byte/目錄 fallback）、tok 退出 epoch 累計器改單調 max、payload 數值入口統一夾取、fmtTok 補 T 檔與進位；ctx% 不動（官方語意本就正確）。(all) 過渡期新舊混合、隨 session 讀取跳升至真值
+- tokens 列改真 session 用量——transcript usage 四欄增量累加（StringDecoder 串流、offset 快取、message.id 去重 keep-first、truncate 重掃、0-byte/目錄 fallback）、tok 退出 epoch 累計器改單調 max、payload 數值入口統一夾取、fmtTok 補 T 檔與進位；ctx% 不動（官方語意本就正確）。(all) 過渡期新舊混合、隨 session 讀取跳升至真值
 
 ## [1.0.2] - 2026-08-07
 ### Fixed

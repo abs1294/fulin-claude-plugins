@@ -192,7 +192,7 @@ function fakeSpawn(log) {
     const p = new EventEmitter();
     p.stdout = new EventEmitter();
     p.stderr = new EventEmitter();
-    p.stdin = Object.assign(new EventEmitter(), { written: [], write(s) { this.written.push(JSON.parse(s)); return true; }, end() { p.emit('exit', 0); } });
+    p.stdin = Object.assign(new EventEmitter(), { written: [], write(s, cb) { this.written.push(JSON.parse(s)); if (cb) setImmediate(cb); return true; }, end() { p.emit('exit', 0); } });   // cb: a real stream confirms the flush (answer waits for it)
     p.kill = () => { p.killed = true; p.emit('exit', null); };
     p.out = (o) => p.stdout.emit('data', JSON.stringify(o) + '\n');
     log.push({ bin, args, opts, p });
@@ -204,7 +204,7 @@ function listener() {
   return res;
 }
 
-test('Channels: a turn, an approval, and what is saved', () => {
+test('Channels: a turn, an approval, and what is saved', async () => {
   const d = tmp();
   const file = path.join(d, 'channels.json');
   const log = [];
@@ -228,8 +228,8 @@ test('Channels: a turn, an approval, and what is saved', () => {
   p.out({ type: 'assistant', message: { content: [{ type: 'thinking' }, { type: 'tool_use', name: 'Write', input: { file_path: 'a.txt', content: 'hi' } }] } });
   p.out({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Write', display_name: 'Write', input: { file_path: 'a.txt', content: 'hi' } } });
   assert.strictEqual(ch.status(c), 'waiting');
-  assert.deepStrictEqual(ch.answer(c.sessionId, 'nope', true), { ok: false, error: 'no such request' });
-  assert.deepStrictEqual(ch.answer(c.sessionId, 'r1', true), { ok: true });
+  assert.deepStrictEqual(await ch.answer(c.sessionId, 'nope', true), { ok: false, error: 'no such request' });
+  assert.deepStrictEqual(await ch.answer(c.sessionId, 'r1', true), { ok: true });
   assert.deepStrictEqual(p.stdin.written[1], { type: 'control_response', response: { subtype: 'success', request_id: 'r1', response: { behavior: 'allow', updatedInput: { file_path: 'a.txt', content: 'hi' } } } });
   assert.strictEqual(ch.status(c), 'busy');
 
@@ -259,7 +259,7 @@ test('Channels: a turn, an approval, and what is saved', () => {
   ch.shutdown(); again.shutdown();
 });
 
-test('Channels: a process that dies mid-turn is reported, and deny / stop / remove work', () => {
+test('Channels: a process that dies mid-turn is reported, and deny / stop / remove work', async () => {
   const d = tmp();
   const log = [];
   const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null });
@@ -276,7 +276,7 @@ test('Channels: a process that dies mid-turn is reported, and deny / stop / remo
   ch.send(c.sessionId, 'y');
   const p = log[1].p;
   p.out({ type: 'control_request', request_id: 'r9', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'rm -rf x' } } });
-  ch.answer(c.sessionId, 'r9', false);
+  await ch.answer(c.sessionId, 'r9', false);
   assert.strictEqual(p.stdin.written[1].response.response.behavior, 'deny');
 
   assert.strictEqual(ch.stop(c.sessionId), true);
@@ -288,7 +288,7 @@ test('Channels: a process that dies mid-turn is reported, and deny / stop / remo
   ch.shutdown();
 });
 
-test('answering a Claude card whose process is gone fails honestly in Chinese and takes the card down (review 2026-12-21)', () => {
+test('answering a Claude card whose process is gone fails honestly in Chinese and takes the card down (review 2026-12-21)', async () => {
   const d = tmp();
   const log = [];
   const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null });
@@ -300,7 +300,7 @@ test('answering a Claude card whose process is gone fails honestly in Chinese an
   p.out({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' } } });
   assert.strictEqual(ch.status(c), 'waiting');
   c.proc = null;   // the process is gone, the card still up
-  const r = ch.answer(c.sessionId, 'r1', true);
+  const r = await ch.answer(c.sessionId, 'r1', true);
   assert.strictEqual(r.ok, false, 'not a false success');
   assert.match(r.error, /Claude 程序已經結束，授權沒有送出去/);
   assert.strictEqual(c.pending.size, 0, 'the dead card comes down, not left answerable over an English error');
@@ -328,7 +328,7 @@ test('a duplicate Claude request id keeps the first card; one notice sentence is
   ch.shutdown();
 });
 
-test('a question form is read from the transcript, shown as a form, and answered with the choices', () => {
+test('a question form is read from the transcript, shown as a form, and answered with the choices', async () => {
   const d = tmp();
   const f = path.join(d, 't.jsonl');
   const questions = [
@@ -363,8 +363,8 @@ test('a question form is read from the transcript, shown as a form, and answered
   assert.deepStrictEqual([ev.tool, ev.questions.length, ev.questions[1].options.map((o) => o.label)], ['AskUserQuestion', 2, ['要', '不要']]);
   assert.strictEqual(res.events.some((e) => e.type === 'tool'), false);     // not also folded away as a tool line
   assert.strictEqual(ch.status(c), 'waiting');
-  assert.deepStrictEqual(ch.answer(c.sessionId, 'q1', true, {}), { ok: false, error: '沒有收到任何回答' });
-  assert.deepStrictEqual(ch.answer(c.sessionId, 'q1', true, { '哪裡最卡？': '看不懂, 太慢', '要不要刪？': ' 不要 ', '沒問過的題': 'x' }), { ok: true });
+  assert.deepStrictEqual(await ch.answer(c.sessionId, 'q1', true, {}), { ok: false, error: '沒有收到任何回答' });
+  assert.deepStrictEqual(await ch.answer(c.sessionId, 'q1', true, { '哪裡最卡？': '看不懂, 太慢', '要不要刪？': ' 不要 ', '沒問過的題': 'x' }), { ok: true });
   assert.deepStrictEqual(p.stdin.written[1].response.response, { behavior: 'allow', updatedInput: { questions, answers: { '哪裡最卡？': '看不懂, 太慢', '要不要刪？': '不要' } } });
   ch.shutdown();
 });
@@ -469,13 +469,13 @@ test('background work: the turn ending is not "idle", the process is kept, and C
 test('quota: read from the one file cc-statusline keeps', () => {
   const Q = require('../lib/quota'), d = tmp(), a = path.join(d, 'account.json'), now = 1_800_000_000_000, sec = now / 1000, w = (pct, inSec) => ({ used_percentage: pct, resets_at: sec + inSec });
   const read = (o, at = now) => { fs.writeFileSync(a, typeof o === 'string' ? o : JSON.stringify(o)); return Q.readQuota(a, at); };
-  assert.deepStrictEqual(read({ v: 1, at: now - 60000, five_hour: w(1.4, 3600), seven_day: w(34, 345600) }), { fiveHour: { pct: 1, rawPct: 1.4, resetsAt: (sec + 3600) * 1000 }, sevenDay: { pct: 34, rawPct: 34, resetsAt: (sec + 345600) * 1000 }, fiveHourState: 'running', sevenDayState: 'running', seenAt: now - 60000, from: 'asked' });
+  assert.deepStrictEqual(read({ v: 1, at: now - 60000, five_hour: w(1.4, 3600), seven_day: w(34, 345600) }), { fiveHour: { pct: 1, rawPct: 1.4, resetsAt: (sec + 3600) * 1000 }, sevenDay: { pct: 34, rawPct: 34, resetsAt: (sec + 345600) * 1000 }, seenAt: now - 60000, from: 'asked' });
   // no such limit; the limit with no window running; one that is over
   const q = (five) => { const x = read({ v: 1, at: now, five_hour: five, seven_day: w(34, 345600) }); return [x.fiveHour, x.sevenDay.pct]; };
   assert.deepStrictEqual([q(null), q({ used_percentage: 0, resets_at: null }), q(w(50, -5)), q(w(50, 30 * 86400)), q('x')], Array(5).fill([null, 34]));
   assert.strictEqual(read({ v: 1, at: now - 5 * 86400000, five_hour: null, seven_day: w(34, 3600) }).seenAt, now - 5 * 86400000, 'old: said how old, not thrown away');
   // nothing there, half written, an account without limits, asked and never answered, a time that is not yet
-  const none = { fiveHour: null, sevenDay: null, fiveHourState: '', sevenDayState: '', seenAt: 0, from: '' };
+  const none = { fiveHour: null, sevenDay: null, seenAt: 0, from: '' };
   assert.deepStrictEqual([Q.readQuota(path.join(d, 'x.json'), now), read('{"at":'), read('[]'), read({ v: 1, tried: now }), read({ v: 1, at: now + 3600000, seven_day: w(5, 345600) })], [none, none, none, none, none]);
   assert.strictEqual(read({ v: 1, none: true, tried: now }).from, 'none'); assert.strictEqual(read({ at: now, seven_day: w(5, 345600) }).from, '', 'no v: from before it was kept up to date');
   // which one "after the limit resets" is
@@ -776,7 +776,7 @@ test('buildSessions lists board conversations with or without a running process'
   assert.strictEqual(S.buildSessions(o, now).find((s) => s.sessionId === B).group, 'quiet');
 });
 
-test('messages can be sent at any time, and go to Claude Code at once: while it works, and while a card is open', () => {
+test('messages can be sent at any time, and go to Claude Code at once: while it works, and while a card is open', async () => {
   const d = tmp();
   const log = [];
   const ch = new Channels(path.join(d, 'channels.json'), { spawn: fakeSpawn(log), transcriptOf: () => null });
@@ -796,7 +796,7 @@ test('messages can be sent at any time, and go to Claude Code at once: while it 
   assert.strictEqual(ch.status(c), 'waiting');
   assert.deepStrictEqual(ch.send(c.sessionId, '第三件'), { ok: true, queued: false, mid: true });
   assert.deepStrictEqual([sentToClaude(), c.pending.size], [['第一件', '第二件', '第三件'], 1]);
-  ch.answer(c.sessionId, 'r1', true);
+  await ch.answer(c.sessionId, 'r1', true);
   p.out({ type: 'result', is_error: false, result: '做完' });
   assert.deepStrictEqual([ch.status(c), sentToClaude().length, log.length], ['idle', 3, 1]);   // one turn, one process, nothing sent a second time
   assert.deepStrictEqual(ch.send(c.sessionId, '第四件'), { ok: true, queued: false, mid: false });   // between turns: an ordinary message

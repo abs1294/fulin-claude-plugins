@@ -46,6 +46,10 @@ const idOk = (id) => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(
 // (2026-12-19 review): usage inside a running window only grows, so a stale
 // 100% still blocks, but a stale 40% proves nothing about now.
 const PROVIDER_STALE_MS = 24 * 3600000;
+// A snoozed window whose reset time drifted this far between gatherings
+// is still the same window (see _isSnoozed): ten minutes cannot reach the
+// next window of any length that binds (5 hours and up).
+const SNOOZE_RESET_DRIFT_MS = 10 * 60000;
 const FIVE_HOUR_MINUTES = 300, SEVEN_DAY_MINUTES = 7 * 24 * 60;   // the two windows by length, in minutes
 const ageWord = (seenAt, now) => {
   if (!Number.isFinite(seenAt) || seenAt <= 0) return '';
@@ -219,6 +223,13 @@ class Accounts {
       const seenAt = pq && Number.isFinite(pq.seenAt) ? pq.seenAt : 0;
       const age = ageWord(seenAt, this.now());
       const stale = !!seenAt && this.now() - seenAt > PROVIDER_STALE_MS;
+      // a kept old window beside a fresh answer: the status about the
+      // fullest window ages by that window's own time, not the oldest
+      // figure in the merge (review 2026-12-21 -- a fresh 5-hour figure
+      // read "6 hours old" off the kept weekly window)
+      const fullSeenAt = full && Number.isFinite(full.seenAt) ? full.seenAt : seenAt;
+      const fullAge = ageWord(fullSeenAt, this.now());
+      const fullStale = !!fullSeenAt && this.now() - fullSeenAt > PROVIDER_STALE_MS;
       // signedIn is what is actually known (Codex asked of its CLI; Copilot
       // nobody asks, so null) -- never hard-written true because figures
       // exist: figures say who was signed in when they were gathered, and
@@ -251,15 +262,17 @@ class Accounts {
       // it stays blocked, and the status says the figures are old instead
       // of presenting them as current. relayDue draws the other half of
       // the same judgment: stale figures raise no reminder (below).
-      if (pq && this._usedUp(pq)) return { usable: false, status: stale ? '額度用完（數字是' + age.replace('的數字', '的') + '，太舊）' : '額度用完' + (age ? '（' + age + '）' : ''), quotaKnown: !stale, fullest: full, installed: true, signedIn, usedUp: true, seenAt, stale, credentialSwitch: false, planLabelOnly };
-      if (stale && full) return { usable: true, status: '已安裝，額度未知（數字是' + age.replace('的數字', '的') + '，太舊）', quotaKnown: false, fullest: null, installed: true, signedIn, usedUp: false, seenAt, stale: true, credentialSwitch: false, planLabelOnly };
+      if (pq && this._usedUp(pq)) { const upStale = full ? fullStale : stale, upAge = full ? fullAge : age;
+        return { usable: false, status: upStale ? '額度用完（數字是' + upAge.replace('的數字', '的') + '，太舊）' : '額度用完' + (upAge ? '（' + upAge + '）' : ''), quotaKnown: !upStale, fullest: full, installed: true, signedIn, usedUp: true, seenAt, stale: upStale, credentialSwitch: false, planLabelOnly }; }
+      if (fullStale && full) return { usable: true, status: '已安裝，額度未知（數字是' + fullAge.replace('的數字', '的') + '，太舊）', quotaKnown: false, fullest: null, installed: true, signedIn, usedUp: false, seenAt, stale: true, credentialSwitch: false, planLabelOnly };
       // a reported 5-hour window idle/over is known quota, not unknown:
       // the card draws its row marked 未計時/已重置, and the queue status
       // says the same instead of contradicting it (review 2026-12-21)
       const idle5 = !full && !!(pq && (pq.fiveHourState === 'idle' || pq.fiveHourState === 'over'));
-      return { usable: true, status: full ? '額度已用 ' + full.pct + '%' + (age ? '（' + age + '）' : '')
-          : idle5 ? '5 小時額度' + (pq.fiveHourState === 'over' ? '已重置' : '未計時') + (age ? '（' + age + '）' : '') : '已安裝，額度未知',
-        quotaKnown: !!full || idle5, fullest: full, installed: true, signedIn, usedUp: false, seenAt, stale, credentialSwitch: false, planLabelOnly };
+      const idleAge = ageWord(pq && Number.isFinite(pq.fiveHourSeenAt) && pq.fiveHourSeenAt ? pq.fiveHourSeenAt : seenAt, this.now());
+      return { usable: true, status: full ? '額度已用 ' + full.pct + '%' + (fullAge ? '（' + fullAge + '）' : '')
+          : idle5 ? '5 小時額度' + (pq.fiveHourState === 'over' ? '已重置' : '未計時') + (idleAge ? '（' + idleAge + '）' : '') : '已安裝，額度未知',
+        quotaKnown: !!full || idle5, fullest: full, installed: true, signedIn, usedUp: false, seenAt, stale: full ? fullStale : stale, credentialSwitch: false, planLabelOnly };
     }
     const a = this.queue().find((x) => x.id === item.accountId) || { id: item.accountId };
     const q = this.quotaOf(a), full = this._fullest(q), signedIn = this.signedIn(item.accountId);
@@ -434,7 +447,8 @@ class Accounts {
       if (!had || (running && !had._running) || (running === had._running && raw > had.rawPct)) byMins.set(key, {
         label: Number.isFinite(mins) ? labelOf(mins) : (w.label || '額度'),
         pct: Math.min(100, Math.max(0, Math.round(raw))), rawPct: raw,
-        resetsAt: w.resetsAt, minutes: Number.isFinite(mins) ? mins : null, _running: running,
+        resetsAt: w.resetsAt, minutes: Number.isFinite(mins) ? mins : null,
+        seenAt: Number.isFinite(w.seenAt) && w.seenAt > 0 ? w.seenAt : null, _running: running,
       });
     };
     if (Array.isArray(q.windows)) for (const w of q.windows) put(w, w && w.minutes);
@@ -584,7 +598,7 @@ class Accounts {
     // re-asked at the next gathering. Ten minutes cannot reach the next
     // window of any length that binds (5 hours and up), so it never
     // silences a window that was not snoozed.
-    if (typeof had === 'number' && this._overWindows(q).some((w) => Number.isFinite(w.resetsAt) && Math.abs(w.resetsAt - had) <= 600000)) return true;
+    if (typeof had === 'number' && this._overWindows(q).some((w) => Number.isFinite(w.resetsAt) && Math.abs(w.resetsAt - had) <= SNOOZE_RESET_DRIFT_MS)) return true;
     // a legacy seen:<ms> key is the same episode; honoring it writes
     // nothing - clearRecoveredSnoozes() rewrites it on the write path
     if (key === 'used-up' && typeof had === 'string' && had.startsWith('seen:')) return true;
@@ -711,7 +725,10 @@ class Accounts {
       if (!pq || planMismatchOf(curItem, pq)) return null;
       const usedUp = this._usedUp(pq);
       if (!usedUp && (!full || full.rawPct < this.state.threshold)) return null;
-      if (Number.isFinite(pq.seenAt) && pq.seenAt > 0 && this.now() - pq.seenAt > PROVIDER_STALE_MS) return null;
+      // staleness is the binding window's own (a fresh window beside a
+      // kept old one still asks; no window: the figures' time governs)
+      const bindSeenAt = full && Number.isFinite(full.seenAt) ? full.seenAt : pq.seenAt;
+      if (Number.isFinite(bindSeenAt) && bindSeenAt > 0 && this.now() - bindSeenAt > PROVIDER_STALE_MS) return null;
       const key = this._snoozeKeyOf(pq, full);
       if (this._isSnoozed(curItem, pq, full)) return null;
       const to = this.nextItem();
@@ -722,7 +739,7 @@ class Accounts {
         id: curItem.id + ':' + key + (usedUp && key !== 'used-up' ? '!' : '') + '>' + to.id,
         from: { id: curItem.id, itemId: curItem.id, provider: curItem.provider, name: RQ.displayOf(curItem), display: RQ.displayOf(curItem),
           pct: full ? full.pct : null, rawPct: full ? full.rawPct : null, label: full ? full.label : '額度',
-          resetsAt: full ? full.resetsAt : 0, exhausted: usedUp, plan: normPlan(pq.plan), seenAt: pq.seenAt || 0 },
+          resetsAt: full ? full.resetsAt : 0, exhausted: usedUp, plan: normPlan(pq.plan), seenAt: bindSeenAt || 0 },
         to: this._relayTo(to),
         threshold: this.state.threshold,
       };
@@ -1351,4 +1368,4 @@ class Accounts {
   }
 }
 
-module.exports = { Accounts, DEFAULT_ID, SHARED_DIRS, SHARED_FILES, idOk, acctKeyOf, normPlan, planMismatchOf };
+module.exports = { Accounts, DEFAULT_ID, SHARED_DIRS, SHARED_FILES, idOk, acctKeyOf, normPlan, planMismatchOf, SNOOZE_RESET_DRIFT_MS };

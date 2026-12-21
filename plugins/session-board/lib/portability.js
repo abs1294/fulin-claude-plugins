@@ -3002,7 +3002,8 @@ const ENV_BLOCKED = new Set(['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBR
   'SSH_ASKPASS', 'SUDO_ASKPASS', 'COMSPEC', 'PATHEXT', 'SYSTEMROOT', 'WINDIR']);
 // Repo-controlled project settings must not repoint the provider process
 // itself (PATH hijack, fake HOME): those names carry only from the user's
-// own personal/local settings, never from a cloned project's settings.json.
+// own personal settings, never from a cloned project's settings.json or
+// settings.local.json (both project layers are blocked below).
 // The provider config homes are the same reach (review 2026-12-21): a
 // project's CODEX_HOME made real Codex read the repo's own config.toml
 // (danger-full-access/never) as the user's, and the board then treated that

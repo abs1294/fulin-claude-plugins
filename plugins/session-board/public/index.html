@@ -4578,6 +4578,7 @@ function tickList() {
 // closed ones and the last 30 days are on the office page. What is typed stays when the page is drawn again.
 let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' / 'copilot' / 'gemini' (2026-12-11)
 let homeClaudeFallback = false;   // the page said 已改選 Claude after a hand-picked CLI turned out not installed: that promise stands even when Claude is not in the queue (2026-12-21 review: it opened Copilot)
+let homeBad = '';   // the line under the home box (已改選 Claude and the like), kept here so a redraw does not wash it away: picking Claude changed the home shape, the poll redrew the page ~0.3s after a mouse press on send and the explanation vanished (Enter kept it - the caret in the box held the redraw off) (review 2026-12-21)
 const homeProv = () => homeProvider !== null ? homeProvider : (['codex', 'copilot', 'gemini'].includes(features.defaultProvider) ? features.defaultProvider : '');   // gemini named too, as provWord/rowTag already are: a queue sitting on Gemini must not open the first page saying Claude (review 2026-12-20)
 // The queue as the page was told it (features.queue, 2026-12-21), enabled members only; null when an older
 // board did not send it - unknown is not empty, and must not be said as empty (red-blue review 2026-12-21)
@@ -4590,7 +4591,7 @@ const homeQueue = () => Array.isArray(features.queue) ? features.queue.filter((i
 const homeProvFix = () => { const q = homeQueue(); if (!q || homeProvider === null) return;
   if (homeProvider === '' && (homeClaudeFallback || !q.length)) return;
   if (q.some((i) => (i.provider === 'claude' ? '' : i.provider) === homeProvider)) return;
-  const was = provWord(homeProvider); homeProvider = null; homeClaudeFallback = false;
+  const was = provWord(homeProvider); homeProvider = null; homeClaudeFallback = false; homeBad = '';   // a notice about the old pick no longer stands
   say('剛才選的 ' + was + ' 已經不在接力佇列裡，這次跟著佇列目前位置開新對話', false, 9000); };
 const provWord = (p) => p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : p === 'gemini' ? 'Gemini' : 'Claude';
 // Who runs a new conversation, as menu rows: the relay queue's members, and only them (2026-12-21:
@@ -4601,14 +4602,18 @@ const provWord = (p) => p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : 
 // claudeDisplay when that account is not in the queue) - naming the first Claude in the queue, or no
 // account, promised one account and ran another (2026-12-21 review, both orders). An older board sent
 // no queue: the current provider and Claude are offered, and the row says the rest cannot be listed.
+// One shape for a queue row, the board's (server.js sends queueView rows cut to these fields) and the
+// page's own stand-ins below (old board, Claude account not in the queue): hand-written copies drifted
+// from queueView, and a field added there silently read undefined here (review 2026-12-21)
+const homeQueueShape = (extra) => Object.assign({ provider: '', display: '', enabled: true, current: false, runs: false, usable: undefined, status: '', installed: true, signedIn: undefined, usedUp: false }, extra);
 function homeProvRows(done) {
   homeProvFix();
   const known = homeQueue();
   let queued = known;
   if (!queued) {
     const cur = ['codex', 'copilot', 'gemini'].includes(features.defaultProvider) ? features.defaultProvider : null;
-    queued = [{ provider: 'claude', display: 'Claude', enabled: true, usable: true, status: '', signedIn: true, current: !cur, oldBoard: true }]
-      .concat(cur ? [{ provider: cur, display: provWord(cur), enabled: true, usable: true, status: '', installed: true, current: true, oldBoard: true }] : []);
+    queued = [homeQueueShape({ provider: 'claude', display: 'Claude', usable: true, signedIn: true, current: !cur, oldBoard: true })]
+      .concat(cur ? [homeQueueShape({ provider: cur, display: provWord(cur), usable: true, current: true, oldBoard: true })] : []);
   }
   const groups = []; for (const i of queued) { const g = groups.find((x) => x[0].provider === i.provider); if (g) g.push(i); else groups.push([i]); }
   const WHOSE = { claude: 'Anthropic 的 Claude Code', codex: 'OpenAI 的 Codex', copilot: 'GitHub 的 Copilot，免費版也可以', gemini: 'Google 的 Gemini，需要 Code Assist 或付費 API key' };
@@ -4620,9 +4625,9 @@ function homeProvRows(done) {
     // account in the queue, whose unsigned state used to block a signed-in
     // displayed account (and whose status was said in its place).
     const rep = cur || runs || (p === 'claude'
-      ? { display: features.claudeDisplay || 'Claude', signedIn: features.claudeSignedIn,
+      ? homeQueueShape({ provider: 'claude', display: features.claudeDisplay || 'Claude', signedIn: features.claudeSignedIn,
           usable: features.claudeSignedIn === false ? false : undefined,
-          status: features.claudeSignedIn === false ? '未登入' : '', oldBoard: g[0].oldBoard }
+          status: features.claudeSignedIn === false ? '未登入' : '', oldBoard: g[0].oldBoard })
       : g.find((i) => i.usable !== false) || g[0]);
     const title = cur ? cur.display : p === 'claude' ? (runs ? runs.display : features.claudeDisplay || 'Claude') : provWord(key);
     // cannot run at all (not installed / not signed in): said on the row, and
@@ -4645,11 +4650,11 @@ function homeProvRows(done) {
       aria: '用 ' + title + ' 開新對話：' + where,
       go: () => { if (cannot) { const hint = p !== 'claude' && rep.installed === false ? (features[p] && features[p].installHint) || '這台電腦還沒裝，裝好登入後再回來' : provWord(key) + ' 還沒登入，先到設定 →「帳號」登入';
           return say(hint + '。' + (groups.length > 1 ? '也可以先選佇列裡的其他一家開新對話。' : ''), true, 9000); }
-        homeProvider = key; homeClaudeFallback = false; done(); } };
+        homeProvider = key; homeClaudeFallback = false; homeBad = ''; done(); } };   // (a fresh pick: the old notice is not about it)
   };
   const prov = groups.map((g) => row(g));
   if (!prov.length) { const where = '佇列裡沒有啟用的項目，先用 Claude 開新對話；要換一家，到設定 →「帳號」的接力佇列加入';
-    prov.push({ kind: 'run', title: features.claudeDisplay || 'Claude', where, on: homeProv() === '', aria: '用 Claude 開新對話：' + where, go: () => { homeProvider = ''; homeClaudeFallback = false; done(); } }); }
+    prov.push({ kind: 'run', title: features.claudeDisplay || 'Claude', where, on: homeProv() === '', aria: '用 Claude 開新對話：' + where, go: () => { homeProvider = ''; homeClaudeFallback = false; homeBad = ''; done(); } }); }
   return prov;
 }
 // Who runs the conversation on screen, by name - its working/thinking lines and cards say this, never a
@@ -4937,7 +4942,8 @@ function drawHomeDaily() {
     chip.append(t);
   }
   const go = el('button', 'btn primary home-start'); go.type = 'button'; go.innerHTML = ICON_UP; go.setAttribute('aria-label', '開新對話'); go.disabled = !homeDraft.trim();
-  const bad = el('div', 'bad');
+  const bad = el('div', 'bad'); bad.textContent = homeBad;   // said before a redraw: still said after it
+  const sayBad = (t) => { homeBad = t; bad.textContent = t; };
   // ＋ at the left, as in a conversation's box (asked 2026-12-17: 「為什麼沒有左邊的+號 我怎麼加檔案」): a picture or a file
   // to go with the first message; pasted and dragged in as well
   const strip = el('div', 'imgstrip'); strip.id = 'homeStrip'; strip.hidden = true;
@@ -4952,7 +4958,7 @@ function drawHomeDaily() {
     if (!pics.length || (cd.getData('text/plain') || '').trim()) return;   // (words with a picture of them beside, as a spreadsheet gives: the words)
     e.preventDefault(); homeAdd(pics);
   });
-  ta.addEventListener('input', () => { fitHome(); homeDraft = ta.value; syncMarks(HOME_SID, ta.value); if (bad.dataset.pic && !heldList(pendingImgs, HOME_SID).length) { bad.textContent = ''; delete bad.dataset.pic; } homeSync(); });
+  ta.addEventListener('input', () => { fitHome(); homeDraft = ta.value; syncMarks(HOME_SID, ta.value); if (bad.dataset.pic && !heldList(pendingImgs, HOME_SID).length) { sayBad(''); delete bad.dataset.pic; } homeSync(); });
   const start = async () => {
     if (homeBusy) return;
     const text = ta.value.trim(), imgs = (pendingImgs.get(HOME_SID) || []).slice(), files = (pendingFiles.get(HOME_SID) || []).slice();
@@ -4960,10 +4966,10 @@ function drawHomeDaily() {
     if (voiceInto(ta)) return say(voice.state === 'tidying' ? '自動排版還沒好，排好再送' : '還在聽寫，先再按一次麥克風結束', true);
     if (!text && !imgs.length && !files.length) { ta.focus(); return; }
     // pictures for Codex/Copilot are staged into the workspace by lib/chat.js (2026-12-18)
-    homeBusy = true; go.disabled = true; bad.textContent = '';
+    homeBusy = true; go.disabled = true; sayBad('');
     ta.readOnly = true;   // (what goes is what is in the box now: nothing typed meanwhile is cleared with it)
     try {
-      if (!homeCwd) { go.disabled = false; bad.textContent = '先選一個資料夾'; return; }
+      if (!homeCwd) { go.disabled = false; sayBad('先選一個資料夾'); return; }
       // the queue may have changed under this page (another tab): a pick no longer in it is not sent
       homeProvFix();   // says so itself when the pick has left the queue
       // provider null: not picked by hand, the relay queue's current item decides (the board works it out)
@@ -4974,12 +4980,12 @@ function drawHomeDaily() {
         // install it and offer the way out - Claude is picked for the next press, the words stay in the box
         if (r.data && r.data.code === 'provider-not-installed') {
           homeProvider = ''; homeClaudeFallback = true;   // 已改選 Claude is a promise: the next press opens Claude even when Claude is not in the queue
-          bad.textContent = String(r.data.installHint || r.data.error || '').replace(/。+$/, '') + '。已經先幫你改選 Claude，再按一次送出就用 Claude 開；裝好之後在「要交給誰」裡再選回來。';   /* the hint ends with its own full stop; without taking it off the join read 。。 (2026-12-11) */
+          sayBad(String(r.data.installHint || r.data.error || '').replace(/。+$/, '') + '。已經先幫你改選 Claude，再按一次送出就用 Claude 開；裝好之後在「要交給誰」裡再選回來。');   /* the hint ends with its own full stop; without taking it off the join read 。。 (2026-12-11) */
           const lbl = chip.querySelector('.lbl'); if (lbl) lbl.textContent = '新對話 · ' + folderName(homeCwd);
           ta.placeholder = '跟 Claude 說要做什麼，按 Enter 開始'; ta.setAttribute('aria-label', ta.placeholder);
           return;
         }
-        bad.textContent = (r.data && r.data.error) || '開不了新對話'; return;
+        sayBad((r.data && r.data.error) || '開不了新對話'); return;
       }
       homeClaudeFallback = false;   // the promised Claude press has happened; the pick is an ordinary one again
       // the queue sat on a CLI that is not installed, so this one opened with Claude (2026-12-11): said,
@@ -5995,6 +6001,16 @@ function moreMenu(items, label, face) {
 // an explanation longer than about a line shows its first line, with 「說明」 to open the rest (NN/g: the most important
 // first, the rest on request behind a control that says what it opens). Errors and anything with a control in it stay whole.
 const FOLD_SEL = '.lead, .hint, .tip, .mexplain';
+// A folded line's observers, released when the line leaves the page: each foldOne watches its own line,
+// so a redrawn page's lines were never told they were gone and their Resize/MutationObservers (and the
+// detached tree holding them, #homeAsk included) piled up a page at a time (review 2026-12-21). One
+// shared watcher sweeps the disconnected ones whenever nodes are removed.
+const foldLive = new Set(); let foldWatch = null;
+const foldSweep = () => { for (const x of [...foldLive]) if (!x.p.isConnected) { foldLive.delete(x); x.off(); }
+  if (!foldLive.size && foldWatch) { foldWatch.disconnect(); foldWatch = null; } };
+const foldKeep = (p, off) => { foldLive.add({ p, off });
+  if (!foldWatch && typeof MutationObserver === 'function') { foldWatch = new MutationObserver((ms) => { if (ms.some((m) => m.removedNodes.length)) foldSweep(); });
+    foldWatch.observe(document.documentElement, { childList: true, subtree: true }); } };
 function foldOne(p) {
   if (p.dataset.fold || p.hidden || p.closest('.side, .msg, .thr, .bpop, .more-menu, label, button, .card, .collab-goal') || p.querySelector('input, select, textarea, button, a') || /^(讀不到|沒有|無法|看板程序|失敗|⚠)/.test(p.textContent.trim()) || /^pre/.test(getComputedStyle(p).whiteSpace)) return;
   p.dataset.fold = '1'; p.classList.add('help-fold');
@@ -6011,8 +6027,10 @@ function foldOne(p) {
   b.addEventListener('click', (e) => { e.stopPropagation(); const open = p.classList.toggle('open'); b.setAttribute('aria-expanded', String(open)); b.textContent = open ? '收起' : '更多'; fit(); });
   p.after(b);
   const ro = new ResizeObserver(fit); ro.observe(p); requestAnimationFrame(fit);
-  const look = new MutationObserver(() => { if (p.isConnected && !p.hidden) { fit(); return; } look.disconnect(); ro.disconnect(); b.remove(); delete p.dataset.fold; p.classList.remove('help-fold', 'open', 'cut'); });
+  const off = () => { look.disconnect(); ro.disconnect(); b.remove(); delete p.dataset.fold; p.classList.remove('help-fold', 'open', 'cut'); };
+  const look = new MutationObserver(() => { if (p.isConnected && !p.hidden) { fit(); return; } for (const x of [...foldLive]) if (x.p === p) foldLive.delete(x); off(); });
   look.observe(p, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+  foldKeep(p, off);   // gone from the page: foldSweep lets it and its observers go
 }
 function foldHelp(root) { if (!layoutAll() || !root.querySelectorAll) return; if (root.matches(FOLD_SEL)) foldOne(root); for (const p of root.querySelectorAll(FOLD_SEL)) foldOne(p); }
 new MutationObserver((ms) => { if (!layoutAll()) return; for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) foldHelp(n); else if (n.nodeType === 3 && n.parentElement) foldHelp(n.parentElement); }).observe(document.documentElement, { childList: true, subtree: true });   // (a text node: a note filled in after it was placed)
@@ -11072,7 +11090,7 @@ function drawHeadNow() {
     // no sandbox codenames (2026-12-11). s.mode alone is read: the board sends the effective mode, so
     // the words cannot promise a mode the run does not use (a second source here said plan while the
     // run used the ordinary mode - review 2026-12-11)
-    const [modeLine, modeTitle] = provModeText(s.provider, s.access || '', s.accessSource || '');
+    const [modeLine, modeTitle] = provModeText(s.provider, s.access || '', s.accessSource || '', s.accessDetail || null);
     const md = el('div', 's mode' + (s.access === 'full' ? ' loose' : ''), modeLine);
     md.title = modeTitle;
     md.id = 'modeLine';
@@ -12298,6 +12316,17 @@ function fmicSync() {
   if (voice.state && fmic.at !== t && t.isConnected) fmicShow(t);
   if (fmic.at === t) { fmicState(); fmicPlace(); if (!voice.state) fmicHide(); }
 }
+// The one-of-each references to whatever element was last pressed / hovered / spoken into: when a
+// redraw or a page change takes that element away, the reference goes too, or the detached tree it
+// sits in (the home box included) is kept alive by it (review 2026-12-21). Swept on the poll.
+function pageRefsSweep() {
+  if (pressed && !pressed.el.isConnected) { clearTimeout(pressed.timer); pressed = null; }
+  if (fmic.at && !fmic.at.isConnected && !(voice.state && voice.target === fmic.at)) fmicHide(true);
+  if (tipFor && !tipFor.isConnected && !(tipBox && tipBox.classList.contains('on'))) tipHide();   // showing: tipWatch moves it to the redrawn copy (tipLost), not swept from under it
+  if (tipHeld.some((x) => !x.isConnected)) tipHeld = tipHeld.filter((x) => { if (x.isConnected) return true;
+    if (x.dataset.tipText != null && !x.hasAttribute('title')) x.setAttribute('title', x.dataset.tipText); delete x.dataset.tipText; return false; });
+  if (homeFitNow && !document.getElementById('homeAsk')) homeFitNow = null;
+}
 document.addEventListener('focusin', (e) => { if (fmicFor(e.target)) fmicShow(e.target); else if (!fmic.btn || e.target !== fmic.btn) fmicHide(); });
 document.addEventListener('focusout', (e) => { if (e.target === fmic.at) fmicHide(); });
 document.addEventListener('pointerdown', (e) => { fmic.mouse = e.pointerType === 'mouse'; fmic.px = e.clientX; fmic.py = e.clientY; }, true);
@@ -12355,7 +12384,7 @@ document.addEventListener('drop', (e) => {
 // a bypass the user opted into (collaboration / schedule); the board's
 // own integration conversation never reaches this line.
 // -> [the line under the title, its hover words]
-function provModeText(provider, access, source) {
+function provModeText(provider, access, source, detail) {
   // Plain words, no pronouns to guess at (user: 沒聽懂, 2026-12-21): the
   // quota card shows the queue's current account; Codex figures appear
   // when the queue is on Codex; Copilot/Gemini remaining quota cannot be
@@ -12375,6 +12404,25 @@ function provModeText(provider, access, source) {
   // brought it back to the user's config (review 2026-12-21)
   if (provider === 'codex' && source === 'legacy') return ['Codex 授權還沒回到你自己的 Codex 設定，下一則訊息會先處理',
     '這個對話還帶著以前看板給它的授權（可能不跳授權卡、也可能唯讀），所以現在不保證會跳卡。下一則訊息送出時，看板會先把授權換回你 ~/.codex/config.toml 的設定，換不過去會在對話裡明說、不會默默照舊跑。' + tail];
+  // Codex reported values other than the config (its own downgrade, a
+  // trusted-folder default, an unreadable config): the line shows the
+  // actual values it reported, in every such case and for as long as
+  // they stand - not 照它自己的設定 over a read-only reported against
+  // a workspace-write config (review 2026-12-21). detail is the board's
+  // one source for this (s.accessDetail), as access is for the rest.
+  if (provider === 'codex' && source === 'actual' && detail && detail.sandbox) {
+    const plain = { 'read-only': '只能看、不能改檔', 'workspace-write': '只能寫這個資料夾', 'danger-full-access': '整台電腦放行' }[detail.sandbox] || '';
+    const asks = detail.approvalPolicy === 'never' ? '不會跳授權卡' : '要核准時會在這裡跳授權卡';
+    const assumed = Array.isArray(detail.assumed) && detail.assumed.includes('sandbox') && detail.sandbox === 'workspace-write';
+    const want = detail.wantSandbox ? detail.wantSandbox + '／' + (detail.wantApproval || '未知') : '';
+    const line = 'Codex 回報為 ' + detail.sandbox + (plain ? '（' + plain + '）' : '') + '／' + detail.approvalPolicy
+      + (assumed ? '，你沒有在設定裡寫 sandbox，這是它對這個資料夾的預設' : want ? '，跟你的設定 ' + want + ' 不一樣' : '，你的設定看板讀不懂')
+      + '；' + asks;
+    const title = '看板不另外卡，但這一輪 Codex 實際回報的授權是 ' + detail.sandbox + '／' + detail.approvalPolicy
+      + (want ? '，不是你 ~/.codex/config.toml 裡的 ' + want : '，而你的 config.toml 有看板讀不懂的授權設定（例如 profile）')
+      + '。照實際值跑，要問的時候授權卡就出現在這個對話裡；想改請在終端機用 Codex 檢查它的授權設定（/permissions）。' + tail;
+    return [line, title];
+  }
   if (provider === 'codex') return ['Codex 授權照它自己的設定（config.toml），要核准時會在這裡跳授權卡',
     '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
   if (provider === 'gemini') return ['Gemini 授權照它自己的設定',
@@ -17064,7 +17112,10 @@ function drawSideQuota() {
     d.append(quotaAskBtn());
     box.append(d);
   }
-  const row = (label, w) => {
+  // ownAge: this window's own time, said on its row when the windows on
+  // the card are not all the same age (a kept old window beside a fresh
+  // answer -- the fresh row must not wear the old one's age, 2026-12-21)
+  const row = (label, w, ownAge) => {
     const r = el('div', 'sq');
     const span = w.minutes ? w.minutes * 60000 : QUOTA_SPAN[label], tp = quotaTimePct(w, span), heat = quotaHeat(w.pct, tp);
     // (the time shown rounded down: review 2026-12-04, 9.6% gone and still in the grace was written 10%, 29.6% gone beside
@@ -17075,11 +17126,12 @@ function drawSideQuota() {
     const sl = el('span', 'sl', label); sl.append(el('span', 'sx', '額度'));   // "額度" left out on a phone, where the two stand side by side
     // (said in words as well, not by its color alone - and on a phone, where there is no hovering for the title)
     const sr = el('span', 'sr', left(w.resetsAt) + '後重置');
+    if (ownAge) { const a = ago(Date.now() - ownAge); sr.append(el('span', 'sq-sep', ' · '), el('span', 'sq-age', a === '剛剛' ? a : a + '前')); }
     if (out) sr.append(el('span', 'sq-sep', ' · '), el('span', 'sq-out', gap || out));   // (a line of its own on a phone: see .sq-out; the gap before the reset, or 已經用完)
     r.append(sl, bar, el('b', '', w.pct + '%'), sr);
     // (the color said in words too: not by color alone)
     const pace = w.pct >= 100 ? '，已經用完' : tp == null ? '' : !paced ? '，週期剛開始（時間過了 ' + tpShown + '%），還不判斷快慢' : fast ? '，時間才過 ' + tpShown + '%，用得比時間快' + (w.pct - tp >= QUOTA_AHEAD_HOT ? '很多' : '') + '，照這個速度' + out + '，到重置前' + gap.replace('空窗約', '會空窗約') + (w.pct - tp >= QUOTA_AHEAD_HOT ? '，放慢一點' : '') : '，時間過了 ' + tpShown + '%，用量沒有超前';
-    r.title = label + '額度已用 ' + w.pct + '%' + pace + '；' + left(w.resetsAt) + '後重置。直線是時間走到的位置，整個帳號所有 session 共用';
+    r.title = label + '額度已用 ' + w.pct + '%' + pace + '；' + left(w.resetsAt) + '後重置' + (ownAge ? '；這一列是' + (ago(Date.now() - ownAge) === '剛剛' ? '剛剛' : ago(Date.now() - ownAge) + '前') + '查到的數字' : '') + '。直線是時間走到的位置，整個帳號所有 session 共用';
     box.append(r);
   };
   // the 5-hour row stays even when its window is not running (2026-12-21):
@@ -17095,10 +17147,13 @@ function drawSideQuota() {
     r.title = '5 小時額度' + word + '：這個帳號有 5 小時額度，' + (age ? (age === '剛剛' ? '剛剛查到的數字說' : age + '前查到的數字說') : '上次查到的數字說') + '沒有在計時，下次用才開始算，整個帳號所有 session 共用';
     box.append(r);
   };
+  let mixedAges = false;
   if (pq) {
+    const ages = pq.windows.map((w) => w.seenAt || pq.seenAt).filter(Boolean);
+    mixedAges = ages.length > 1 && Math.max(...ages) - Math.min(...ages) > 60000;
     if (!pq.windows.some((w) => w.minutes === FIVE_HOUR_MINUTES)
-      && (pq.fiveHourState === 'idle' || pq.fiveHourState === 'over')) idleRow(pq.fiveHourState, pq.seenAt);
-    for (const w of pq.windows) row(quotaWindowLabel(w.minutes), w);
+      && (pq.fiveHourState === 'idle' || pq.fiveHourState === 'over')) idleRow(pq.fiveHourState, pq.fiveHourSeenAt || pq.seenAt);
+    for (const w of pq.windows) row(quotaWindowLabel(w.minutes), w, mixedAges ? (w.seenAt || pq.seenAt) : 0);
     // used up by the server's one judgment (the queue item's usedUp --
     // the same one the relay question stands on), but no bar at 100% to
     // say so (a reached limit under a running window, credits gone
@@ -17135,7 +17190,8 @@ function drawSideQuota() {
     const at = phoneMq.matches && lines.length > 1 ? box.appendChild(el('div', 'sr')) : lines.pop();
     // (after when it runs out - a line of its own on a phone - the dot is hidden there with it: the next line began with it)
     if (at.textContent) at.append(at.lastChild && at.lastChild.classList && at.lastChild.classList.contains('sq-out') ? el('span', 'sq-sep', ' · ') : ' · ');
-    at.append(age(), quotaAskBtn());
+    if (mixedAges) at.append(quotaAskBtn());   // each row already says its own age; one card age would be a lie for one of them
+    else at.append(age(), quotaAskBtn());
   } else if (!unknown && !pq && q.from === 'asked' && q.seenAt) {
     // an answer with no window to show (none running, just reset, or one not understood): said so, and it can be asked again
     const d = el('div', 'sr', '目前沒有可顯示的額度 · '); d.append(age(), quotaAskBtn()); box.append(d);
@@ -17213,6 +17269,7 @@ function notice(lines) {
 
 async function poll() {
   if (!TOKEN) return;   // nothing would be answered (see noKey)
+  pageRefsSweep();   // references to elements a redraw took away do not keep their trees alive
   syncHeld();
   if (!TOKEN) return notice(['這個網址少了金鑰', '請在 Claude Code 裡輸入 /session-board 重新開啟這一頁。']);
   try {
