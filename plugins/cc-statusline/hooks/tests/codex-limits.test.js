@@ -48,8 +48,8 @@ test('figures: credits/reached with no windows is still figures; ms resets and n
   assert.strictEqual(reachedOnly.reached, 'primary');
   const noCredits = CL.figures({ limit_id: 'codex', primary: null, secondary: null,
     credits: { has_credits: false, unlimited: false, balance: null }, rate_limit_reached_type: null }, now);
-  assert.deepStrictEqual([noCredits.credits.has_credits, noCredits.credits.balance], [false, null],
-    'hasCredits:false/balance:null means no credits - kept, not dropped (red-blue 2026-12-21)');
+  assert.strictEqual(noCredits, null,
+    'hasCredits:false/balance:null is an account that never bought add-on credits -- no figures, not exhaustion (review 2026-12-21)');
   assert.strictEqual(CL.figures({ limit_id: 'codex', primary: null, secondary: null,
     credits: {}, rate_limit_reached_type: null }, now), null,
     'a credits object saying nothing at all is still nothing');
@@ -566,4 +566,72 @@ test('red-blue: partial drift keeps the missing window; bucket/spend/ordinary ma
   assert.deepStrictEqual([kept.five_hour && kept.five_hour.used_percentage, kept.seven_day.used_percentage],
     [40, 20], 'the missing 5h window is kept, not washed away');
   assert.strictEqual(kept.plan, '', 'asked answer without planType does not inherit the old plan');
+  assert.strictEqual(kept.at, now - 60000, 'a kept old window makes the merged figures as old as the donor, never 剛剛 (review 2026-12-21)');
+});
+
+test('review 2026-12-21: idle old window not carried, plan-mismatch donor skipped, asking backs off, CODEX_BIN read, reaping before resolve', async () => {
+  const provider = require('../limits/codex');
+  const sec = Math.floor(now / 1000);
+  const weekly = { rateLimits: { limitId: 'codex', planType: 'pro', primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  const mkBase = (five, plan) => ({ v: 1, at: now - 6 * 3600000, plan, source: 'asked', tried: now - 6 * 3600000,
+    five_hour: five, seven_day: { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 },
+    windows: [five, { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 }].filter(Boolean),
+    reached: null, credits: null });
+  // weekly-only answer + an idle 5h window standing from before: no fake
+  // 5-hour row is carried forward, however often this gathers
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-review-'));
+  const file = path.join(d, 'codex-limits.json');
+  const idle5 = { used_percentage: 0, resets_at: null, window_minutes: 300 };
+  await CL.gatherAndKeep(mkBase(idle5, 'pro'), { file, files: [], live: true, now: () => now, askRateLimits: async () => weekly });
+  assert.deepStrictEqual([CL.read(file).five_hour, CL.read(file).windows.map((w) => w.window_minutes), CL.read(file).at],
+    [null, [10080], now], 'idle old 5h window not carried; weekly-only stays weekly-only');
+  // a running old window from another plan (account switched) is not
+  // carried under the new plan either
+  const running5 = { used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 };
+  await CL.gatherAndKeep(mkBase(running5, 'plus'), { file, files: [], live: true, now: () => now, askRateLimits: async () => weekly });
+  assert.strictEqual(CL.read(file).five_hour, null, 'another plan\'s running window does not ride across the switch');
+  // same plan, running: kept, and the merged at is the donor's (6h old),
+  // so the card ages it honestly instead of 剛剛
+  const weeklyPlus = { rateLimits: { limitId: 'codex', planType: 'plus', primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  await CL.gatherAndKeep(mkBase(running5, 'plus'), { file, files: [], live: true, now: () => now, askRateLimits: async () => weeklyPlus });
+  assert.deepStrictEqual([CL.read(file).five_hour.used_percentage, CL.read(file).at], [40, now - 6 * 3600000],
+    'kept running window carries its own age');
+  // asking backoff: a failed asking pushes the next periodic one out;
+  // before then the app-server is not spawned again, a hand refresh asks
+  let asks = 0;
+  const failAsk = async () => { asks++; return null; };
+  await CL.gatherAndKeep({}, { file, files: [], now: () => now, askRateLimits: failAsk });
+  const backed = CL.read(file);
+  assert.deepStrictEqual([asks, backed.ask_fails], [1, 1]);
+  assert.ok(backed.ask_next >= now + 10 * 60000, 'first failure already lengthens past the 5-minute kick');
+  await CL.gatherAndKeep(backed, { file, files: [], now: () => now + 5 * 60000, askRateLimits: failAsk });
+  assert.strictEqual(asks, 1, 'backed off: no app-server spawned at the next kick');
+  await CL.gatherAndKeep(CL.read(file), { file, files: [], live: true, now: () => now + 5 * 60000, askRateLimits: failAsk });
+  assert.strictEqual(asks, 2, 'asked by hand: backoff does not block ↻');
+  assert.strictEqual(CL.read(file).ask_fails, 2, 'failures accumulate');
+  await CL.gatherAndKeep(CL.read(file), { file, files: [], live: true, now: () => now + 6 * 60000, askRateLimits: async () => weeklyPlus });
+  assert.strictEqual(CL.read(file).ask_fails, undefined, 'a usable answer clears the backoff');
+  // $CODEX_BIN is read (the comment always said so), before the board's name
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bin-'));
+  const named = path.join(binDir, 'my-codex'); fs.writeFileSync(named, '#!/bin/sh\n'); fs.chmodSync(named, 0o755);
+  assert.strictEqual(provider.findCodex({ env: { CODEX_BIN: named, PATH: '' }, homeDir: binDir }), named);
+  assert.strictEqual(provider.findCodex({ bin: 'codex', env: { PATH: '' }, homeDir: binDir }), 'codex',
+    'a bin named outright is taken as it stands: injected fakes need no real codex on PATH');
+  // reaping: the promise resolves only after a stuck process is killed,
+  // so the gatherer's process.exit cannot orphan it
+  const { EventEmitter } = require('events');
+  let killedAt = 0;
+  const stuck = () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
+    c.exitCode = null; c.stdin = Object.assign(new EventEmitter(), { write(s) {
+      const m = JSON.parse(s);
+      if (m.method === 'initialize') setImmediate(() => c.stdout.emit('data', Buffer.from(JSON.stringify({ id: 1, result: {} }) + '\n')));
+      if (m.method === 'account/rateLimits/read') setImmediate(() => c.stdout.emit('data',
+        Buffer.from(JSON.stringify({ id: 2, result: { rateLimits: { limitId: 'codex' } } }) + '\n')));
+    }, end() {} });
+    c.kill = () => { killedAt = Date.now(); }; return c; };
+  const got = await provider.askRateLimits({ bin: 'codex', spawn: stuck, timeoutMs: 2000, reapMs: 10, killWaitMs: 10 });
+  assert.ok(got && got.rateLimits, 'the answer still comes back');
+  assert.ok(killedAt > 0 && killedAt <= Date.now(), 'and the stuck process was killed before the promise resolved');
 });

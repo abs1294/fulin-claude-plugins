@@ -19,13 +19,18 @@ const codex = require('../codex-limits');
 
 const ASK_TIMEOUT_MS = 15000;   // initialize + one read; a live app-server answers in well under this
 
-// Where the Codex CLI is, or '' when it is not installed. A bin named by the
-// asker (o.bin, $CODEX_BIN, $SESSION_BOARD_CODEX -- the board hands its env
-// through) is checked as it stands; otherwise PATH (PATHEXT on Windows,
-// where the npm install is a .cmd), then the places installers put it.
+// Where the Codex CLI is, or '' when it is not installed. A bin the asker
+// names outright (o.bin) is taken as it stands -- that is the injection
+// seam tests use with a fake spawn, and it must not depend on a real codex
+// being on PATH (review 2026-12-21: the core asking tests failed on every
+// machine without one). A bin named by env ($CODEX_BIN, then the board's
+// $SESSION_BOARD_CODEX -- the board hands its env through) is checked as
+// it stands and falls back to PATH when stale; otherwise PATH (PATHEXT on
+// Windows, where the npm install is a .cmd), then installer places.
 function findCodex(o = {}) {
+  if (o.bin) return o.bin;
   const env = o.env || process.env, platform = o.platform || process.platform, home = o.homeDir || os.homedir();
-  const named = o.bin || env.SESSION_BOARD_CODEX || '';   // the board's own name for it; no second env word
+  const named = env.CODEX_BIN || env.SESSION_BOARD_CODEX || '';
   const usable = (p) => {
     try { if (!fs.statSync(p).isFile()) return false; } catch (e) { return false; }
     if (platform !== 'win32') { try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { return false; } }
@@ -77,27 +82,42 @@ function askRateLimits(o = {}) {
   if (o.home) env.CODEX_HOME = o.home;
   const plan = spawnPlan(bin, ['app-server'], o.platform, env);
   return new Promise((resolve) => {
-    let child = null, done = false, buf = '';
+    let child = null, done = false, buf = '', answer = null, reapTimer = null, hardTimer = null;
     const decoder = new (require('string_decoder').StringDecoder)('utf8');
-    const finish = (v) => {
+    // The promise resolves only after the process is reaped (review
+    // 2026-12-21): the reap timer used to be unref'd and the answer
+    // resolved at once, so the gatherer's process.exit(0) ran before the
+    // timer and a stuck app-server was left orphaned. The timers here are
+    // ref'd on purpose, and every path resolves: the child closes, or the
+    // grace runs out and it is killed, then SIGKILL after a short wait.
+    const settle = () => {
       if (done) return; done = true;
+      clearTimeout(timer); clearTimeout(reapTimer); clearTimeout(hardTimer);
+      resolve(answer);
+    };
+    const finish = (v) => {
+      if (done || reapTimer) return;   // already finishing: the first answer stands
+      answer = v;
       clearTimeout(timer);
-      if (child && child.exitCode === null) {
-        // end stdin and give it a moment to leave on its own; only a process
-        // still alive after that is ended, and never one already exited
-        // (its pid may have been reused -- red-blue 2026-12-21)
-        try { child.stdin.end(); } catch (e) {}
-        const reap = setTimeout(() => {
-          if (child.exitCode !== null) return;
-          try {
-            if ((o.platform || process.platform) === 'win32' && child.pid && !o.spawn)
-              spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
-            else { child.kill(); const hard = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) {} }, 2000); if (hard.unref) hard.unref(); }
-          } catch (e) {}
-        }, v ? (o.reapMs === undefined ? 1500 : o.reapMs) : 0);
-        if (reap.unref) reap.unref();
-      }
-      resolve(v);
+      if (!child || child.exitCode !== null) return settle();
+      // end stdin and give it a moment to leave on its own; only a process
+      // still alive after that is ended, and never one already exited
+      // (its pid may have been reused -- red-blue 2026-12-21)
+      try { child.stdin.end(); } catch (e) {}
+      reapTimer = setTimeout(() => {
+        if (child.exitCode !== null) return settle();
+        try {
+          if ((o.platform || process.platform) === 'win32' && child.pid && !o.spawn) {
+            spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+            return settle();
+          }
+          child.kill();
+        } catch (e) { return settle(); }
+        hardTimer = setTimeout(() => {
+          try { if (child.exitCode === null) child.kill('SIGKILL'); } catch (e) {}
+          settle();
+        }, o.killWaitMs === undefined ? 200 : o.killWaitMs);
+      }, v ? (o.reapMs === undefined ? 500 : o.reapMs) : 0);
     };
     const timer = setTimeout(() => finish(null), o.timeoutMs || ASK_TIMEOUT_MS);
     if (timer.unref) timer.unref();
@@ -106,8 +126,8 @@ function askRateLimits(o = {}) {
         Object.assign({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: os.homedir(), env }, plan.opts));
     } catch (e) { return finish(null); }
     const send = (m) => { try { child.stdin.write(JSON.stringify(m) + '\n'); } catch (e) { finish(null); } };
-    child.on('error', () => finish(null));
-    child.on('close', () => finish(null));
+    child.on('error', () => { if (reapTimer) settle(); else finish(null); });
+    child.on('close', () => { if (reapTimer) settle(); else finish(null); });
     // a pipe breaking under a write is an async error event, not a throw:
     // unhandled, it kills the gatherer before the log fallback can run
     if (child.stdin && child.stdin.on) child.stdin.on('error', () => finish(null));

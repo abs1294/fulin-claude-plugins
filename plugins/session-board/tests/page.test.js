@@ -344,6 +344,9 @@ test('sitting on Codex, the quota card draws Codex figures; without them, unknow
   assert.match(draw, /idleRow\(pq\.fiveHourState, pq\.seenAt\)/, 'idle row carries the figures age');
   assert.match(draw, /idleRow\(q\.fiveHourState, q\.seenAt\)/, 'Claude the same');
   assert.match(draw, /已重置' : '未計時'/);
+  // used up by the server's judgment with no bar at 100%: the card says
+  // 額度用完 too -- one judgment source for card and relay (review 2026-12-21)
+  assert.match(draw, /curQ\.usedUp && !pq\.windows\.some\(\(w\) => w\.pct >= 100\)[\s\S]{0,200}額度用完（已達上限，或點數用完）/);
   // the popover does not block a hand switch to a used-up item
   const pop = page.slice(page.indexOf('function acctPop'), page.indexOf('function quotaQueue'));
   assert.match(pop, /!item\.usedUp/, 'used up is switchable by hand in the popover');
@@ -658,6 +661,13 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.match(g.provModeText('codex', 'full', 'verify')[1], /不是你勾的全部不問/);
   assert.match(g.provModeText('codex', 'full', 'bypass')[1], /你勾了全部不問.*之後每一輪都一樣/);
   assert.ok(!/這一輪整台/.test(g.provModeText('codex', 'full', 'bypass')[1]), 'full is not described as one turn only');
+  // a not-yet-unstuck Codex conversation is labelled as such, not as card-coming (review 2026-12-21)
+  assert.match(g.provModeText('codex', '', 'legacy')[0], /還沒回到你自己的 Codex 設定/);
+  assert.ok(!/會在這裡跳授權卡/.test(g.provModeText('codex', '', 'legacy')[0]), 'no card promised while stuck');
+  // a secret answer box gets no mic (review 2026-12-21): speaking a secret into
+  // a transcription service is not what the masked box promises
+  assert.ok(page.includes("text.dataset.nomic = ''; }"), 'secret box marked no-mic for the shared mic');
+  assert.ok(/if \(!q\.isSecret\) \{[^}]*mic/.test(page) || page.includes('const mic = q.isSecret ? null :'), 'no mic button built for a secret box');
   assert.ok(page.includes('授權沿用各家自己的設定，看板不另外卡'), 'settings says the same as the title line');
   assert.ok(page.includes('Codex、Copilot、Gemini 的權限'), 'settings permissions cover all three');
   assert.ok(!/Gemini[^']*免費版也可以/.test(page), 'Gemini is never sold as free (2026-12-18)');
@@ -831,7 +841,45 @@ test('asset ledger survives the accounts redraw (2026-12-21: clicking the ledger
   assert.match(page, /lwrap\.append\(el\('div', 'hint', '你的 skills/, 'and its explanation');
   // and the link lands on the heading again after a section above fills in late
   // and pushes it down, until the reader touches the page
-  assert.match(page, /Math\.abs\(offOf\(\) - landed\) > 4\) h\.scrollIntoView\(\{ block: 'start' \}\)/, 'the link re-lands after a late fill pushes the heading away');
+  assert.match(page, /Math\.abs\(offOf\(\) - landed\) > 4\) \{ h\.scrollIntoView\(\{ block: 'start' \}\);/, 'the link re-lands after a late fill pushes the heading away');
   assert.match(page, /for \(const t of \['pointerdown', 'wheel', 'touchstart', 'keydown'\]\) document\.addEventListener\(t, stop, true\)/, 'any touch of the page stops the re-landing');
   assert.match(page, /\.set-scroll #setAssets \{ scroll-margin-top/, 'the heading lands below the sticky jump bar, not under it');
+});
+
+test('ledger landing: a programmatic scroll away is not pulled back (review 2026-12-21)', () => {
+  const a = page.indexOf('function landOnLedger'), b = page.indexOf('function node(it)', a);
+  assert.ok(a > 0 && b > a, 'landOnLedger is there');
+  // a scroll box and heading with just enough geometry: heading offset moves
+  // when content above fills in (push) or the box is scrolled (scrollTop)
+  const listeners = {};
+  let push = 0, landedScrolls = 0;
+  const sc = { scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }),
+    addEventListener: (t, fn) => { listeners[t] = fn; }, removeEventListener: (t) => { delete listeners[t]; } };
+  const h = { isConnected: true, parentElement: { parentElement: {} }, closest: () => sc,
+    getBoundingClientRect: () => ({ top: 100 + push - sc.scrollTop }),
+    scrollIntoView: () => { landedScrolls++; sc.scrollTop = 100 + push - 100; } };
+  let moCb = null, moOff = false;
+  const g = { view: 'settings', document: { addEventListener: () => {}, removeEventListener: () => {} },
+    MutationObserver: class { constructor(cb) { moCb = cb; } observe() {} disconnect() { moOff = true; } },
+    setTimeout: () => 0 };
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + ';this.landOnLedger = landOnLedger;', g);
+  g.landOnLedger(h);
+  assert.strictEqual(landedScrolls, 1, 'landed on the heading');
+  assert.strictEqual(typeof listeners.scroll, 'function', 'scrolls are watched, not only input events');
+  // late fill above pushes the heading down: re-land (the original fix)
+  push = 60; moCb();
+  assert.strictEqual(landedScrolls, 2, 'late fill pushing the heading re-lands');
+  assert.strictEqual(sc.scrollTop, 60, 'back on the heading');
+  // our own re-land scroll event does not stop the landing
+  listeners.scroll();
+  assert.strictEqual(moOff, false, 'own scroll does not stop it');
+  push = 90; moCb();
+  assert.strictEqual(landedScrolls, 3, 'still re-landing after own scroll');
+  // the program scrolls elsewhere with no input event (tour, jump, redraw):
+  // that hands the page over - a later mutation must not pull it back
+  sc.scrollTop = 0; listeners.scroll();
+  assert.strictEqual(moOff, true, 'programmatic scroll away stops the landing');
+  push = 200; moCb();
+  assert.strictEqual(landedScrolls, 3, 'not pulled back to the ledger');
 });

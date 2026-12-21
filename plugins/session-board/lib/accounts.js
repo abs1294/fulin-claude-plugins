@@ -240,7 +240,13 @@ class Accounts {
       // the same judgment: stale figures raise no reminder (below).
       if (pq && this._usedUp(pq)) return { usable: false, status: stale ? '額度用完（數字是' + age.replace('的數字', '的') + '，太舊）' : '額度用完' + (age ? '（' + age + '）' : ''), quotaKnown: !stale, fullest: full, installed: true, signedIn, usedUp: true, seenAt, stale, credentialSwitch: false, planLabelOnly };
       if (stale && full) return { usable: true, status: '已安裝，額度未知（數字是' + age.replace('的數字', '的') + '，太舊）', quotaKnown: false, fullest: null, installed: true, signedIn, usedUp: false, seenAt, stale: true, credentialSwitch: false, planLabelOnly };
-      return { usable: true, status: full ? '額度已用 ' + full.pct + '%' + (age ? '（' + age + '）' : '') : '已安裝，額度未知', quotaKnown: !!full, fullest: full, installed: true, signedIn, usedUp: false, seenAt, credentialSwitch: false, planLabelOnly };
+      // a reported 5-hour window idle/over is known quota, not unknown:
+      // the card draws its row marked 未計時/已重置, and the queue status
+      // says the same instead of contradicting it (review 2026-12-21)
+      const idle5 = !full && !!(pq && (pq.fiveHourState === 'idle' || pq.fiveHourState === 'over'));
+      return { usable: true, status: full ? '額度已用 ' + full.pct + '%' + (age ? '（' + age + '）' : '')
+          : idle5 ? '5 小時額度' + (pq.fiveHourState === 'over' ? '已重置' : '未計時') + (age ? '（' + age + '）' : '') : '已安裝，額度未知',
+        quotaKnown: !!full || idle5, fullest: full, installed: true, signedIn, usedUp: false, seenAt, stale, credentialSwitch: false, planLabelOnly };
     }
     const a = this.queue().find((x) => x.id === item.accountId) || { id: item.accountId };
     const q = this.quotaOf(a), full = this._fullest(q), signedIn = this.signedIn(item.accountId);
@@ -433,7 +439,11 @@ class Accounts {
       // second review) -- only a number, or a non-empty numeric string, counts
       const bal = typeof c.balance === 'number' ? c.balance
         : typeof c.balance === 'string' && c.balance.trim() !== '' ? Number(c.balance) : NaN;
-      if (((Number.isFinite(bal) && bal <= 0) || c.balance === null || c.balance === undefined) && fresh) return true;   // has_credits:false alone is the signal
+      // has_credits:false with no balance is the ordinary state of an
+      // account that never bought add-on credits, not exhaustion
+      // (review 2026-12-21: it judged every such account used up once
+      // its windows went idle, and the snooze could never clear)
+      if (Number.isFinite(bal) && bal <= 0 && fresh) return true;
     }
     return false;
   }
@@ -453,7 +463,7 @@ class Accounts {
         current: a.id === this.state.current,
         signedIn: this.signedIn(a.id),
         duplicateBlocked: this._duplicateBlocked(a),   // sameAs, and that account is in the queue too (review 2026-12-15)
-        quota: { fiveHour: q.fiveHour || null, sevenDay: q.sevenDay || null, fiveHourState: q.fiveHourState || '', seenAt: q.seenAt || 0, from: q.from || '' },
+        quota: { fiveHour: q.fiveHour || null, sevenDay: q.sevenDay || null, fiveHourState: q.fiveHourState || '', sevenDayState: q.sevenDayState || '', seenAt: q.seenAt || 0, from: q.from || '' },
         usedUp: this._usedUp(q),
         loginCmd: a.id === DEFAULT_ID ? '' : this.loginCmd(a.id),
       });
@@ -562,12 +572,21 @@ class Accounts {
     const c = pq.credits;
     const bal = c && typeof c.balance === 'number' ? c.balance
       : c && typeof c.balance === 'string' && c.balance.trim() !== '' ? Number(c.balance) : NaN;
-    const creditsGone = !!(c && !c.unlimited && c.has_credits === false && (c.balance === null || c.balance === undefined || (Number.isFinite(bal) && bal <= 0)));   // has_credits:false with no balance still means no credits (red-blue 2026-12-21)
+    // only a numeric balance at zero is credits gone; has_credits:false
+    // with no balance is an account that never bought add-on credits
+    // (review 2026-12-21) -- treating it as gone made this snooze
+    // unclearable, since such an account never reports credits back
+    const creditsGone = !!(c && !c.unlimited && c.has_credits === false && Number.isFinite(bal) && bal <= 0);
     const creditsBack = !!(c && (c.unlimited || c.has_credits === true || (Number.isFinite(bal) && bal > 0)));
     const reached = typeof pq.reached === 'string' && !!pq.reached.trim();
     if (creditsGone || reached) return;   // still saying used up
     if (full && full.rawPct >= this.state.threshold) return;   // still asking territory; the window key governs
-    if (!full && !creditsBack) return;   // nothing in the figures says the quota is back
+    // a reported window idle/over, with no reached limit and no numeric
+    // credits-gone, is the quota back (its window reset); without this a
+    // snooze taken while the windows were idle stood forever (review
+    // 2026-12-21). No figures at all (no state, no seenAt) says nothing.
+    const windowBack = !!pq.seenAt && ['idle', 'over'].some((s) => pq.fiveHourState === s || pq.sevenDayState === s);
+    if (!full && !creditsBack && !windowBack) return;   // nothing in the figures says the quota is back
     // recovered: the snooze goes, and so does the bell's memory of this
     // episode's relay id (item:used-up>...) -- the id is stable across
     // gatherings by design, so without this the next episode's notice

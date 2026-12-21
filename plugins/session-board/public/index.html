@@ -12284,6 +12284,11 @@ function provModeText(provider, access, source) {
     '這是看板驗證設定轉換用的對話，要真的跑工具和 hook 才驗得到，所以整台放行；不是你勾的全部不問。' + tail];
   if (access === 'full') return [name + ' 全部不問：改檔、跑指令、連網、資料夾外都不問',
     '你勾了全部不問（合作或排程），這個對話整台電腦放行，之後每一輪都一樣，直到你取消。' + tail];
+  // still carrying values the board imposed before (an old conversation, a
+  // cancelled 全部不問): no card is promised until the next turn has
+  // brought it back to the user's config (review 2026-12-21)
+  if (provider === 'codex' && source === 'legacy') return ['Codex 授權還沒回到你自己的 Codex 設定，下一則訊息會先處理',
+    '這個對話還帶著以前看板給它的授權（可能不跳授權卡、也可能唯讀），所以現在不保證會跳卡。下一則訊息送出時，看板會先把授權換回你 ~/.codex/config.toml 的設定，換不過去會在對話裡明說、不會默默照舊跑。' + tail];
   if (provider === 'codex') return ['Codex 授權照它自己的設定（config.toml），要核准時會在這裡跳授權卡', '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
   if (provider === 'gemini') return ['Gemini 授權照它自己的設定', '看板不另外卡：Gemini 照它設定裡的 defaultApprovalMode 決定能做什麼。還沒設定過的話，非互動模式的預設偏嚴，沒預先核准的動作可能被拒。額度未知。' + tail];
   return ['Copilot 授權照它自己的設定（已儲存的授權）', '看板不另外卡：Copilot 照它儲存的授權決定能做什麼，終端機打 /permissions 能改。還沒核准過的工具在非互動模式會被拒。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
@@ -13047,6 +13052,35 @@ function unsentCard(sid, u) {
   show();
   return m;
 }
+// Land on the asset ledger heading, and land again while sections above it
+// fill in late (the accounts queue waits on the board, seconds at worst) and
+// push it down out of view. Any press, wheel, touch or key hands the page
+// back to the reader; so does a scroll that is not this landing's own -
+// the program scrolling elsewhere (the tour, a jump, a redraw) fires no
+// input event, and a later mutation used to pull the page back to the
+// ledger (2026-12-21 review). Our own landing scroll is told apart by the
+// scroll position it leaves behind.
+function landOnLedger(h) {
+  h.scrollIntoView({ block: 'start' });
+  const paneEl = h.parentElement && h.parentElement.parentElement, sc = h.closest('.scroll');
+  if (!paneEl || typeof MutationObserver !== 'function') return;
+  const offOf = () => h.getBoundingClientRect().top - (sc ? sc.getBoundingClientRect().top : 0);
+  const landed = offOf();   // where the heading sits when landed on (below the bar and 「跳到」)
+  let expectTop = sc ? sc.scrollTop : 0, done = false;
+  const stop = () => { if (done) return; done = true; mo.disconnect();
+    for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.removeEventListener(t, stop, true);
+    if (sc) sc.removeEventListener('scroll', onScroll); };
+  const onScroll = () => { if (Math.abs(sc.scrollTop - expectTop) > 4) stop(); };
+  const mo = new MutationObserver(() => {
+    if (done) return;   // a mutation already queued when the landing stopped does not pull back
+    if (view !== 'settings' || !h.isConnected) return stop();
+    if (Math.abs(offOf() - landed) > 4) { h.scrollIntoView({ block: 'start' }); if (sc) expectTop = sc.scrollTop; }   // even a small late shift re-lands (red-blue 2026-12-21)
+  });
+  mo.observe(paneEl, { childList: true, subtree: true });
+  for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.addEventListener(t, stop, true);
+  if (sc) sc.addEventListener('scroll', onScroll);
+  setTimeout(stop, 30000);
+}
 function node(it) {
   // Files Claude handed over (SendUserFile). They are on this computer, where Claude wrote them: each is a line that
   // opens in the preview panel, from where it can be opened or shown in Explorer.
@@ -13141,23 +13175,8 @@ function node(it) {
       const b = el('button', 'btn', '資產轉換清冊'); b.type = 'button';
       b.addEventListener('click', async () => {
         await drawSettings();
-        const h = document.getElementById('setAssets'); if (!h) return;
-        h.scrollIntoView({ block: 'start' });
-        // sections above the ledger fill in late (the accounts queue waits on the
-        // board, seconds at worst) and push the heading down out of view: while
-        // the reader has not touched anything, land on the heading again whenever
-        // a late fill has pushed it away; any press, scroll or key hands the page
-        // back to the reader and stops the landing
-        const paneEl = h.parentElement && h.parentElement.parentElement, sc = h.closest('.scroll');
-        if (!paneEl || typeof MutationObserver !== 'function') return;
-        const offOf = () => h.getBoundingClientRect().top - (sc ? sc.getBoundingClientRect().top : 0);
-        const landed = offOf();   // where the heading sits when landed on (below the bar and 「跳到」)
-        let done = false;
-        const stop = () => { if (done) return; done = true; mo.disconnect(); for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.removeEventListener(t, stop, true); };
-        const mo = new MutationObserver(() => {
-          if (view !== 'settings' || !h.isConnected) return stop();
-          if (Math.abs(offOf() - landed) > 4) h.scrollIntoView({ block: 'start' });   // even a small late shift re-lands (red-blue 2026-12-21)
-        });
+        const h = document.getElementById('setAssets'); if (h) landOnLedger(h);
+      });
         mo.observe(paneEl, { childList: true, subtree: true });
         for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.addEventListener(t, stop, true);
         setTimeout(stop, 30000);
@@ -13861,20 +13880,20 @@ function askForm(p) {
       let text = null;
       if (isOther) {
         text = growText('other', q.isSecret ? '自己寫（輸入會遮起來）' : '其他（自己寫）'); text.setAttribute('aria-label', '其他回答');
-        if (q.isSecret) { text.style.webkitTextSecurity = 'disc'; text.setAttribute('autocomplete', 'off'); }   // a secret answer is masked, never shown back
+        if (q.isSecret) { text.style.webkitTextSecurity = 'disc'; text.setAttribute('autocomplete', 'off'); text.dataset.nomic = ''; }   // a secret answer is masked, never shown back, and gets no mic: speaking it would send it to a transcription service (review 2026-12-21)
         text.addEventListener('input', () => { if (text.value.trim()) inp.checked = true; check(); });
-        // the mic, as the conversation's box has (asked 2026-12-04: 「這個為什麼沒有麥克風點選的功能？」)
-        const mic = el('button', 'btn micbtn'); mic.type = 'button';
-        mic.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
-        mic.title = '用說的回答'; mic.setAttribute('aria-label', '用說的回答'); mic.setAttribute('aria-pressed', 'false');
+        // the mic, as the conversation's box has (asked 2026-12-04: 「這個為什麼沒有麥克風點選的功能？」) - never on a secret box
+        const mic = q.isSecret ? null : el('button', 'btn micbtn'); if (mic) mic.type = 'button';
+        if (mic) mic.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
+        if (mic) { mic.title = '用說的回答'; mic.setAttribute('aria-label', '用說的回答'); mic.setAttribute('aria-pressed', 'false'); }
         const vst = el('div', 'voice-st'); vst.hidden = true; vst.setAttribute('role', 'status'); vst.id = 'vst-' + qi + '-' + p.requestId;
-        text.setAttribute('aria-describedby', vst.id); text.voiceMic = mic; text.voiceSt = vst; text.voiceCheck = () => check(); text.dataset.vkey = p.requestId + '-' + qi;
-        mic.addEventListener('click', (e) => {
+        text.setAttribute('aria-describedby', vst.id); if (mic) text.voiceMic = mic; text.voiceSt = vst; text.voiceCheck = () => check(); text.dataset.vkey = p.requestId + '-' + qi;
+        if (mic) mic.addEventListener('click', (e) => {
           e.preventDefault();   // (inside the option's label: not a click on its radio)
           const s = cur(); if (!s) return;
           if (voice.state === 'listening' && voice.target === text) voiceFinish(); else voiceStart(s, false, text);
         });
-        const otrow = el('div', 'otrow'); otrow.append(text, mic);
+        const otrow = el('div', 'otrow'); otrow.append(text); if (mic) otrow.append(mic);
         t.append(otrow, vst);
         // drawn again while the mic speaks into this same box (the history read again redraws the card): it goes on into this one
         const was = voice.target;
@@ -16995,6 +17014,17 @@ function drawSideQuota() {
     if (!pq.windows.some((w) => w.minutes === FIVE_HOUR_MINUTES)
       && (pq.fiveHourState === 'idle' || pq.fiveHourState === 'over')) idleRow(pq.fiveHourState, pq.seenAt);
     for (const w of pq.windows) row(quotaWindowLabel(w.minutes), w);
+    // used up by the server's one judgment (the queue item's usedUp --
+    // the same one the relay question stands on), but no bar at 100% to
+    // say so (a reached limit under a running window, credits gone
+    // beside an idle 5-hour row): the card says it too, instead of
+    // 未計時 beside 「額度用完了要接力嗎」 (review 2026-12-21)
+    const curQ = queue.find((i) => i.current) || queue[0];
+    if (curQ && curQ.usedUp && !pq.windows.some((w) => w.pct >= 100)) {
+      const d = el('div', 'sr', '額度用完（已達上限，或點數用完）');
+      d.title = '查到的數字說額度已經用完，跟接力提醒同一個判斷；按 ↻ 可以請 cc-statusline 現在再查一次';
+      box.append(d);
+    }
   } else if (!unknown) {
     if (q.fiveHour) row('5 小時', q.fiveHour);
     else if (q.fiveHourState === 'idle' || q.fiveHourState === 'over') idleRow(q.fiveHourState, q.seenAt);

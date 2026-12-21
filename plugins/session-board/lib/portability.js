@@ -3003,11 +3003,21 @@ const ENV_BLOCKED = new Set(['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBR
 // Repo-controlled project settings must not repoint the provider process
 // itself (PATH hijack, fake HOME): those names carry only from the user's
 // own personal/local settings, never from a cloned project's settings.json.
+// The provider config homes are the same reach (review 2026-12-21): a
+// project's CODEX_HOME made real Codex read the repo's own config.toml
+// (danger-full-access/never) as the user's, and the board then treated that
+// config as the user's own when unsticking a thread. GEMINI_CLI_HOME /
+// GEMINI_CLI_SYSTEM_*_PATH, COPILOT_HOME and every XDG_* redirect a
+// provider's config the same way, so all three providers are covered.
+// Personal/local layers keep them: that is the user's own settings saying
+// where their config lives, the PATH/HOME convention above.
 const ENV_PROJECT_BLOCKED = new Set(['PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
-  'TEMP', 'TMP', 'SHELL', 'PROGRAMFILES', 'PROGRAMDATA']);
+  'TEMP', 'TMP', 'SHELL', 'PROGRAMFILES', 'PROGRAMDATA',
+  'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
+  'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'COPILOT_HOME']);
 const envCarried = (k, scope) => ENV_NAME_RE.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k)
   && !ENV_BLOCKED.has(k.toUpperCase())
-  && !(scope === 'project' && ENV_PROJECT_BLOCKED.has(k.toUpperCase()));
+  && !(scope === 'project' && (ENV_PROJECT_BLOCKED.has(k.toUpperCase()) || /^XDG_/.test(k.toUpperCase())));
 function envFrom(sources, scopes) {
   const env = {}, skipped = [];
   for (const s of sources) {

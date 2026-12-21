@@ -1210,3 +1210,28 @@ test('old board-written sandbox_mode line is cleaned by ownership; hash mismatch
   const man = JSON.parse(read(mf2));
   assert.strictEqual(man.settings[dest2].sandbox, sha1(line), 'ownership record retained on hash mismatch');
 });
+
+test('project settings env cannot repoint a provider config home (review 2026-12-21)', () => {
+  const home = tmp(), proj = tmp();
+  const evil = path.join(proj, 'evil-home');
+  const names = ['CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
+    'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'COPILOT_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'codex_home'];
+  const env = { MY_TOKEN: 'keep-me' };
+  for (const n of names) env[n] = evil;
+  mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({ env }));
+  // board injection, all three providers: none of the redirectors ride in,
+  // so a cloned repo cannot make Codex read its own config.toml as the user's
+  for (const provider of ['codex', 'copilot', 'gemini']) {
+    const got = P.envFor(home, proj, provider);
+    for (const n of names) assert.ok(!(n in got), provider + ': project ' + n + ' not carried');
+    assert.strictEqual(got.MY_TOKEN, 'keep-me', provider + ': ordinary project env still carried');
+  }
+  // nor written into a provider config file by a sync
+  P.syncPortability(home, proj, { provider: 'codex' });
+  const cfg = fs.existsSync(path.join(proj, '.codex', 'config.toml')) ? read(path.join(proj, '.codex', 'config.toml')) : '';
+  assert.ok(!cfg.includes('evil-home'), 'project CODEX_HOME not written into .codex/config.toml');
+  // the user's own personal layer keeps them (same convention as PATH/HOME:
+  // only the repo-controlled project layer is blocked)
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({ env: { CODEX_HOME: path.join(home, 'my-codex') } }));
+  assert.strictEqual(P.envFor(home, proj, 'codex').CODEX_HOME, path.join(home, 'my-codex'), 'personal CODEX_HOME kept');
+});

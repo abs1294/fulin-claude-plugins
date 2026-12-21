@@ -2,7 +2,10 @@
 // Codex's usage limits (the 5-hour and 7-day windows), gathered from Codex's own
 // session logs and kept in state/codex-limits.json: THE place every other plugin
 // reads Codex's limits from (docs/data-boundary.md, 2026-12-19; session-board's
-// quota card). Fields are added, never changed; v goes up when one is added.
+// quota card). Fields are added, never changed, and adding one does not
+// raise v (readers ignore unknown fields; v only marks the file shape's
+// generation -- the same rule data-boundary.md states, unified
+// 2026-12-21 after this header and the `source` note disagreed).
 //
 // Asked first, logs as the fallback (2026-12-21): the codex provider module
 // (hooks/limits/codex.js) asks Codex's own app-server
@@ -40,7 +43,8 @@
 //
 // File: { v: 1, at, plan, five_hour, seven_day, windows, reached, credits, source, tried }
 //       our own: next, not gathered before (written before gathering);
-//                kick_at, when kick() claimed a gathering not yet done
+//                kick_at, when kick() claimed a gathering not yet done;
+//                ask_fails/ask_next, the app-server asking backoff
 //   at      ms, when the reply carrying these figures came back
 //   a window: { used_percentage, resets_at (seconds), window_minutes };
 //             null -- the plan has no such window (or Codex did not report one)
@@ -51,7 +55,8 @@
 //   plan    plan_type as Codex wrote it ("plus", "pro", ...), '' when absent
 //   reached rate_limit_reached_type, null when no limit is hit
 //   credits {has_credits, unlimited, balance} as reported, or null;
-//           has_credits false with balance null is kept - it means no credits
+//           has_credits false with balance null is an account that never
+//           bought add-on credits (the ordinary state), kept as null
 //   source  'asked' (app-server answer) or 'log' (session-log snapshot);
 //           added 2026-12-21 without a v bump: readers ignore unknown
 //           fields, and v>=1 readers already accept the file as-is
@@ -230,10 +235,12 @@ function cleanCredits(c) {
   const balance = typeof b === 'number' && Number.isFinite(b) ? b
     : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? shortStr(b.trim(), 40) : null;
   const out = { has_credits: !!c.has_credits, unlimited: !!c.unlimited, balance };
-  // has_credits explicitly false (balance null) is a meaningful signal -
-  // no credits - not an empty shell (red-blue 2026-12-21). Only a credits
-  // object that says nothing at all (no flag either way, no balance) is null.
-  if (c.has_credits === undefined && !out.unlimited && out.balance === null) return null;
+  // has_credits:false with no balance is an account that never bought
+  // add-on credits -- the ordinary state of a plan account, not
+  // exhaustion (review 2026-12-21: keeping it as a signal judged such
+  // accounts used up once their windows went idle). An empty shell like
+  // that is no figures at all; a numeric balance at zero is kept.
+  if (!out.has_credits && !out.unlimited && out.balance === null) return null;
   return out;
 }
 
@@ -491,9 +498,16 @@ async function gatherAndKeep(was, o = {}) {
   // Asked by hand (o.live: ↻, a board Codex turn ending) always; the
   // periodic kick asks only when the figures standing are missing or stale,
   // so a Claude reply every five minutes does not spawn Codex each time.
-  let f = null, source = 'log';
+  let f = null, source = 'log', askTried = false;
   const stale = !Number.isFinite(base.at) || tried - base.at > 30 * 60000;
-  if (o.live || stale) {
+  // Asking backoff (review 2026-12-21): not signed in (or an old CLI),
+  // every 5-minute kick spawned an app-server that failed the same way.
+  // Consecutive failures push the next periodic asking out (10, 20, 40,
+  // then 60 minutes); the log fallback still gathers on schedule, and a
+  // hand-asked refresh (o.live) always asks. A usable answer clears it.
+  const askBackedOff = !o.live && Number.isFinite(base.ask_next) && base.ask_next > tried;
+  if ((o.live || stale) && !askBackedOff) {
+    askTried = true;
     try {
       const ask = o.askRateLimits || require('./limits/codex').askRateLimits;
       f = figuresFromAppServer(await ask(Object.assign({}, o, { home: o.home || codexHome(o.env) })), o.now ? o.now() : Date.now());
@@ -508,36 +522,69 @@ async function gatherAndKeep(was, o = {}) {
     if ((log && log.windows.length) || (Array.isArray(base.windows) && base.windows.length)) { f = log; source = 'log'; }
   }
   if (!f) { f = gather(o); source = 'log'; }
-  // Partial shape drift (red-blue 2026-12-21): an asked answer carrying
-  // only some window lengths must not wash away a still-running window it
-  // failed to report (the 5-hour row vanishing). Missing lengths are kept
-  // from the log snapshot, else from the figures standing, while they run
-  // or idle; an over window is history and is not resurrected.
+  // Partial shape drift (red-blue 2026-12-21, narrowed by review the same
+  // day): an asked answer carrying only some window lengths must not wash
+  // away a still-running window it failed to report (the 5-hour row
+  // vanishing). Only a window still running is kept, from the log snapshot
+  // or the figures standing, and only when the donor's plan does not
+  // contradict the answer's: an idle old window kept forever invented a
+  // 5-hour row for a weekly-only plan and rode across an account switch,
+  // and an over window is history. A kept window is an old figure, so the
+  // merged figures carry the oldest donor's `at` -- data-boundary rule 3:
+  // old numbers never wear a new timestamp (a 6-hour-old 40% read 剛剛).
   if (f && source === 'asked' && f.windows.length) {
     const have = new Set(f.windows.map((w) => w.window_minutes));
     const log = gather(o);
-    const donors = [log && log.windows, base.windows].filter(Array.isArray);
+    const donors = [
+      log && { windows: log.windows, at: log.at, plan: log.plan },
+      { windows: base.windows, at: base.at, plan: base.plan },
+    ].filter((d) => d && Array.isArray(d.windows) && Number.isFinite(d.at)
+      && !(f.plan && d.plan && normPlan(d.plan) !== f.plan));
     const kept = [];
-    for (const list of donors) for (const w of list) {
+    let keptAt = f.at;
+    for (const d of donors) for (const w of d.windows) {
       if (!w || have.has(w.window_minutes)) continue;
-      if (w.resets_at !== null && !(typeof w.resets_at === 'number' && w.resets_at * 1000 > tried)) continue;
+      if (!(typeof w.resets_at === 'number' && w.resets_at * 1000 > tried)) continue;   // running only
+      if (!Number.isFinite(w.used_percentage) || w.used_percentage < 0 || w.used_percentage > 1000) continue;
+      if (!Number.isFinite(w.window_minutes) || w.window_minutes <= 0) continue;
       have.add(w.window_minutes); kept.push(w);
+      if (d.at < keptAt) keptAt = d.at;
     }
     if (kept.length) {
       f.windows = dedupeWindows(f.windows.concat(kept), f.at);
       const pick = (mins) => f.windows.find((w) => w.window_minutes === mins) || null;
       f.five_hour = pick(FIVE_HOUR_MINUTES); f.seven_day = pick(SEVEN_DAY_MINUTES);
+      f.at = keptAt;   // the oldest figure in the merge is the figures' age
     }
   }
   // an asked answer with no planType does not inherit the old plan: the
   // account may have changed under it (red-blue 2026-12-21). A log
   // snapshot's missing plan still inherits - same logs, same account.
   if (f && source === 'log' && !f.plan && base.plan) f.plan = base.plan;
-  if (!f) return { found: false, wrote: true };
-  // an older snapshot never replaces a newer one (logs pruned, clock moved)
-  if (Number.isFinite(base.at) && base.at > f.at) return { found: true, wrote: true, kept: true };
-  if (Number.isFinite(base.at) && base.at === f.at) return { found: true, wrote: true, kept: true };
-  return { found: true, wrote: writeKept(file, Object.assign({ v: 1 }, f, { source, tried, next: tried + EVERY_MS })) };
+  // persist the backoff state on the paths that keep the claimed file:
+  // a failed asking counts, a usable answer clears, no asking changes
+  // nothing (the claimed write already carries base's fields)
+  const askState = () => {
+    if (!askTried) return null;
+    if (source === 'asked') return { ask_fails: 0, ask_next: 0 };
+    const fails = (Number.isFinite(base.ask_fails) ? base.ask_fails : 0) + 1;
+    return { ask_fails: fails, ask_next: tried + Math.min(3600000, EVERY_MS * Math.pow(2, fails)) };
+  };
+  const keepClaimed = (r) => {
+    const s = askState();
+    if (s) writeKept(file, Object.assign({}, claimed, s));
+    return r;
+  };
+  if (!f) return keepClaimed({ found: false, wrote: true });
+  // an older snapshot never replaces a newer one (logs pruned, clock moved);
+  // an asked answer is live knowledge even when a kept old window pulled
+  // its `at` back to the donor's, so it still lands
+  if (source !== 'asked' && Number.isFinite(base.at) && base.at >= f.at)
+    return keepClaimed({ found: true, wrote: true, kept: true });
+  const out = Object.assign({ v: 1 }, f, { source, tried, next: tried + EVERY_MS });
+  const s = askState();
+  if (s && s.ask_fails) { out.ask_fails = s.ask_fails; out.ask_next = s.ask_next; }
+  return { found: true, wrote: writeKept(file, out) };
 }
 
 async function main(o = {}) {
