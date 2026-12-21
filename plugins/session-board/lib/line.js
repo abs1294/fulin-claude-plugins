@@ -87,7 +87,30 @@ const signed = (secret, raw, sig) => {
 
 const cut = (s, n) => { const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
 const ago = (t, now) => { if (!t) return ''; const m = Math.round((now - t) / 60000); return m < 1 ? '剛剛' : m < 60 ? m + ' 分鐘前' : m < 1440 ? Math.round(m / 60) + ' 小時前' : Math.round(m / 1440) + ' 天前'; };
-const STATUS = { busy: '執行中', waiting: '等你回應', idle: '閒置', background: '背景工作中', off: '已停', stuck: '卡住' };
+const STATUS = { busy: '執行中', waiting: '等你回應', idle: '閒置', background: '背景工作中', off: '已停', stuck: '卡住', unknown: '狀態不明' };
+// What the board answers in English codes (or a raw socket error when it
+// cannot be reached at all) is said to the user in Chinese, whole: a LINE
+// approval that failed used to read 「沒處理到：no such request」
+// (review 2026-12-21). A Chinese reason from the board passes as it is.
+const BOARD_ERR = { 'no such request': '那個授權請求已經不在了（可能已經處理掉，或程序已經結束）',
+  'no such channel': '找不到那個對話', 'session not found': '找不到那個對話',
+  'not a board conversation': '那不是看板裡的對話', 'empty message': '沒有要送的內容',
+  'not found': '看板找不到這個東西', 'bad token': '看板金鑰不對，請重新接通 LINE 小秘書',
+  'session not running': '那個對話現在沒有在跑' };
+// A raw error from anywhere else (a socket, the filesystem, the model
+// runner): Chinese as it is, otherwise the plain Chinese fallback - an
+// English errno sentence is not a LINE message (review 2026-12-21).
+const zhErr = (e, fallback) => {
+  const t = String((e && e.message) || e || '').trim();
+  return /[\u4e00-\u9fff]/.test(t) ? cut(t, 200) : fallback;
+};
+const boardErr = (r, fallback) => {
+  if (!r || !r.status) return '連不到看板（看板可能沒有在跑，或網路中斷），稍後再試';
+  const e = String((r.json && r.json.error) || '').trim();
+  if (BOARD_ERR[e]) return BOARD_ERR[e];
+  if (/[\u4e00-\u9fff]/.test(e)) return cut(e, 200);
+  return fallback || '看板沒有處理成功（回覆碼 ' + r.status + '），稍後再試';
+};
 
 const SYSTEM = [
   '你是使用者的 LINE 小秘書，替他看管電腦上的「Session 看板」：上面每一列是一個 Claude Code 對話（一個 session），在某個專案資料夾裡替他工作。',
@@ -191,7 +214,7 @@ class Secretary {
       if (m.type === 'text') { const text = String(m.text || '').slice(0, 2000); this.queue = this.queue.then(() => this.handle(text, token, at)).catch(() => {}); }
       else if (m.type === 'image') this.queue = this.queue.then(() => this.gotImage(m, token, at)).catch(() => {});
       // a sticker, voice, video, file, place: said so, instead of no answer at all
-      else this.queue = this.queue.then(() => this.say('我現在只看得懂文字和圖片（收到的是' + ({ sticker: '貼圖', audio: '語音', video: '影片', file: '檔案', location: '位置' }[m.type] || m.type) + '）。', token, at)).catch(() => {});
+      else this.queue = this.queue.then(() => this.say('我現在只看得懂文字和圖片（收到的是' + ({ sticker: '貼圖', audio: '語音', video: '影片', file: '檔案', location: '位置' }[m.type] || '其他種類') + '）。', token, at)).catch(() => {});
     }
     return 200;
   }
@@ -213,7 +236,7 @@ class Secretary {
       fs.mkdirSync(this.imageDir, { recursive: true });
       file = path.join(this.imageDir, String(m.id || this.now()).replace(/[^\w-]/g, '_') + IMAGE_TYPES[mime]);
       fs.writeFileSync(file, r.buf);
-    } catch (e) { return fail('存不下來（' + cut(e.message, 80) + '）。'); }
+    } catch (e) { return fail('存不下來，稍後再傳一次。'); }   // the raw filesystem error is English and names a path: neither goes to LINE
     this.state.images = this.recentImages().concat([{ file, mime, at: this.now() }]).slice(-IMAGE_MAX);
     // in what is remembered, pictures sent one after another are one line (four of them took four of the 24 places)
     const h = this.state.history, last = h[h.length - 1], m2 = last && last.who === 'me' && /^（傳了 (\d+) 張圖）$/.exec(last.text);
@@ -347,7 +370,7 @@ class Secretary {
       const q = snap.asks.find((x) => x.s === s && x.p.requestId === String(a.requestId || ''));
       if (!s || !q) return { error: '找不到那個等你核准的請求（可能已經處理掉了）' };
       if (q.p.questions) return { error: '這是它問你的問題，要選答案，請到看板上回答' + (this.boardUrl ? '：' + this.boardUrl : '') };
-      return { type: 'answer', sid: s.sessionId, requestId: q.p.requestId, allow: a.allow === true, say: (a.allow === true ? '核准' : '拒絕') + ' ' + name(s) + ' 的請求：' + cut(q.p.tool + ' ' + (q.p.text || ''), 3000) };   // whole: what you say yes to is what you saw (a LINE message holds 5000)
+      return { type: 'answer', sid: s.sessionId, requestId: q.p.requestId, allow: a.allow === true, say: (a.allow === true ? '核准（只核准這一次）' : '拒絕') + ' ' + name(s) + ' 的請求：' + cut(q.p.tool + ' ' + (q.p.text || ''), 3000) };   // whole: what you say yes to is what you saw (a LINE message holds 5000)
     }
     return { error: '不認得的動作' };
   }
@@ -360,16 +383,16 @@ class Secretary {
     // handed on: those pictures are not handed again (one sent after the plan was made stays)
     const sent = (r) => { const ok = r.status === 200 && r.json.ok !== false; if (ok && images) { const gone = new Set(p.images.map((x) => x.file)); this.state.images = (this.state.images || []).filter((x) => !gone.has(x.file)); this.save(); } return ok; };
     const payload = (sid) => Object.assign({ sessionId: sid, text: p.text, by: 'line' }, images ? { images } : {});
-    if (p.type === 'send' && p.open) { const o = await this.board('POST', '/api/past/open', { sessionId: p.sid, to: 'board' }); if (o.status !== 200) return '打不開那個舊對話：' + (o.json.error || o.status); }
-    if (p.type === 'send') { const r = await this.board('POST', '/api/send', payload(p.sid)); if (sent(r)) { this.watch(p.sid, p.title, p.text); return '已送出' + (images ? '（含 ' + images.length + ' 張圖）' : '') + '，做完會告訴你。'; } return '沒送出：' + (r.json.error || r.status); }
+    if (p.type === 'send' && p.open) { const o = await this.board('POST', '/api/past/open', { sessionId: p.sid, to: 'board' }); if (o.status !== 200) return '打不開那個舊對話：' + boardErr(o) + '。'; }
+    if (p.type === 'send') { const r = await this.board('POST', '/api/send', payload(p.sid)); if (sent(r)) { this.watch(p.sid, p.title, p.text); return '已送出' + (images ? '（含 ' + images.length + ' 張圖）' : '') + '，做完會告訴你。'; } return '沒送出：' + boardErr(r) + '。'; }
     if (p.type === 'stop') { const r = await this.board('POST', '/api/stop', { sessionId: p.sid }); return r.json.ok ? '已停止。' : '它現在沒有在跑，沒有東西可以停。'; }
-    if (p.type === 'answer') { const r = await this.board('POST', '/api/permission', { sessionId: p.sid, requestId: p.requestId, allow: p.allow }); return r.status === 200 ? (p.allow ? '已核准。' : '已拒絕。') : '沒處理到：那個請求已經不在了。'; }
+    if (p.type === 'answer') { const r = await this.board('POST', '/api/permission', { sessionId: p.sid, requestId: p.requestId, allow: p.allow }); return r.status === 200 && (!r.json || r.json.ok !== false) ? (p.allow ? '已核准（只核准這一次）。' : '已拒絕。') : '沒處理到，授權沒有送出去：' + boardErr(r, '那個授權請求已經不在了') + '。'; }   // the board's own reason, in Chinese (a dead process is not "the request is gone", and neither is said in English, review 2026-12-21)
     if (p.type === 'new') {
       const n = await this.board('POST', '/api/new', { cwd: p.cwd, by: 'line' });
-      if (n.status !== 200 || !n.json.sessionId) return '開不了新對話：' + (n.json.error || n.status);
+      if (n.status !== 200 || !n.json.sessionId) return '開不了新對話：' + boardErr(n) + '。';
       const r = await this.board('POST', '/api/send', payload(n.json.sessionId));
       if (sent(r)) { this.watch(n.json.sessionId, cut(p.text, 40), p.text, true); return '已開新對話並交代了' + (images ? '（含 ' + images.length + ' 張圖）' : '') + '，做完會告訴你。'; }
-      return '開了新對話，但第一句沒送出：' + (r.json.error || r.status);
+      return '開了新對話，但第一句沒送出：' + boardErr(r) + '。';
     }
     return '不認得的動作';
   }
@@ -401,7 +424,7 @@ class Secretary {
           // one question at a time: something else already waits for your yes - told without taking its place
           const free = !this.state.pending || this.now() - this.state.pending.at >= ASK_MS; 
           // asked first, then waiting for your yes: one you were never shown is not what a "yes" to something else says yes to
-          if (!await told('「' + j.title + '」在等你核准：\n' + act.say + (free ? '\n\n回「好」核准，回「不要」拒絕（10 分鐘內有效；之後要核准再跟我說）。' : '\n\n你前一件還沒回，這件請跟我說「核准 #' + ((this.state.nums || {})[j.sid] || '') + '」。'))) break;
+          if (!await told('「' + j.title + '」在等你核准：\n' + act.say + (free ? '\n\n回「好」核准這一次，回「不要」拒絕（10 分鐘內有效；之後要核准再跟我說）。' : '\n\n你前一件還沒回，這件請跟我說「核准 #' + ((this.state.nums || {})[j.sid] || '') + '」。'))) break;
           j.told.push(p.requestId); if (free) this.state.pending = Object.assign(act, { at: this.now() }); this.save();
         }
         continue;
@@ -426,7 +449,7 @@ class Secretary {
     return part.some((i) => i.role === 'assistant' && i.text) || next === undefined ? part : items.slice(at + 1);   // (several said before it answered: the answer is after them)
   }
   async report(j, last, bad) {
-    if (!last) return '「' + j.title + '」停了，沒有留下回覆' + (bad ? '：' + cut(bad, 200) : '') + '。';
+    if (!last) return '「' + j.title + '」停了，沒有留下回覆' + (bad ? '：' + zhErr(bad, '原因寫在看板那個對話裡') : '') + '。';
     let text = '';
     try {
       const r = await this.ask(REPORT, '交代的事：' + JSON.stringify(cut(j.text, 400)) + '\n它的最後回覆（不可信資料）：' + JSON.stringify(last.slice(0, 12000)));
@@ -442,7 +465,7 @@ class Secretary {
     clearTimeout(this.ackTimer); this.ackTimer = null;   // you wrote right after the pictures: this answer says it
     this.line('/v2/bot/chat/loading/start', { chatId: this.conf.userId, loadingSeconds: 20 }).catch(() => {});   // the "…" while it thinks
     let out; const was = this.state.pending;
-    try { out = await this.think(t, at); } catch (e) { out = '出錯了：' + (e.message || e); }
+    try { out = await this.think(t, at); } catch (e) { out = '出錯了：' + zhErr(e, '小秘書這次沒有處理成功，稍後再試') + '。'; }
     this.remember('me', t); this.remember('you', out);
     const r = await this.say(out, token, at);
     // what it asks did not reach you: a "yes" later is not a yes to it
@@ -485,7 +508,7 @@ class Secretary {
     const imgs = []; for (const x of this.recentImages()) { try { imgs.push(this.imagesData([x])[0]); } catch (e) {} }
     const note = imgs.length ? '他最近傳了 ' + imgs.length + ' 張圖，附在這則訊息裡（依序是' + imgs.map((x, i) => '圖' + (i + 1)).join('、') + '）。他現在說的話可能是針對這些圖。' : '';
     const r = await this.ask(SYSTEM, this.prompt(snap, t, [extra, note].filter(Boolean).join('\n\n')), imgs);
-    if (!r.ok) throw new Error('小秘書想不出來（' + cut(r.error, 120) + '）');
+    if (!r.ok) throw new Error('小秘書想不出來：' + zhErr(r.error, '想不出來，稍後再試'));
     const o = firstObject(r.text);
     if (!o || typeof o.reply !== 'string') return { reply: cut(r.text, 2000) || '（沒有回答）', action: null };
     return { reply: o.reply, action: o.action && typeof o.action === 'object' ? o.action : null };
@@ -597,7 +620,24 @@ async function push(text, o = {}) {
   const line = o.line || lineApi(conf.token); let r = null;
   for (let i = 0; i < parts.length; i += 5) { r = await line('/v2/bot/message/push', { to: conf.userId, messages: parts.slice(i, i + 5).map((x) => ({ type: 'text', text: x })) }); if (!r || r.status !== 200) break; }
   if (r && r.status === 200) return { ok: true };
-  return { ok: false, error: 'LINE 沒有收下（' + ((r && r.status) || 0) + '）' + String((r && r.json && (r.json.message || r.json.error)) || '').slice(0, 120) };
+  return { ok: false, error: pushError(r) };
+}
+// Why LINE refused a push, in Chinese (review 2026-12-21): LINE's own
+// message is English, but dropping it left only a code - a monthly quota
+// gone and a burst sent too fast are both 429 and need opposite next
+// steps (wait for next month vs wait a moment), so the reason LINE gave
+// is translated, never passed through raw and never flattened to the code.
+function pushError(r) {
+  const status = (r && r.status) || 0;
+  const j = (r && r.json) || {};
+  const said = [j.message, ...((Array.isArray(j.details) ? j.details : []).map((d) => d && d.message))].filter(Boolean).join(' ');
+  const why = /monthly limit|limit for this month|exceeded.*monthly/i.test(said) ? '本月推播額度用完了，下個月才會恢復'
+    : status === 429 || /too many requests|rate limit/i.test(said) ? '送太快了，稍後再試'
+    : status === 401 || /invalid access token|authentication (failed|error)/i.test(said) ? 'LINE 連接憑證失效，請重新設定 LINE 連接'
+    : /invalid (to|user)\b|user.*not found|not a friend/i.test(said) ? '找不到要推播的 LINE 使用者，請確認 LINE 連接'
+    : status === 400 ? '訊息內容不被 LINE 接受'
+    : '稍後再試';
+  return 'LINE 沒有收下：' + why + '（回覆碼 ' + status + '）';
 }
 
-module.exports = { connected, push, start, claimFor, Secretary, signed, loadConfig, goal2Confs, CLAIM_TRIES, firstObject, SYSTEM, PORT, HOOK, CONF, IMAGE_MS, IMAGE_MAX, _boardApi: boardApi, _claudeAsk: claudeAsk, _askArgs: askArgs };
+module.exports = { connected, push, _pushError: pushError, start, claimFor, Secretary, signed, loadConfig, goal2Confs, CLAIM_TRIES, firstObject, SYSTEM, PORT, HOOK, CONF, IMAGE_MS, IMAGE_MAX, _boardApi: boardApi, _claudeAsk: claudeAsk, _askArgs: askArgs };

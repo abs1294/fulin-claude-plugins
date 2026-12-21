@@ -546,14 +546,17 @@ test('syncAll: skills and conversion merged, provider passed through', () => {
 // failing - and it ran with -s workspace-write in the home folder.
 test('channels.integratePortability: the real ask path - read-only, no sync of its own, merged', async () => {
   const { Channels } = require('../lib/chat');
-  const { fakeCli, lines } = require('./_fake');
+  const { fakeCodexRpc, codexHandshake, lines } = require('./_fake');
   const home = tmp();
   mk(path.join(home, '.claude', 'CLAUDE.md'), '講中文。\n@other.md\n');   // @import: a degraded note, which used to fail the ask too
   mk(path.join(home, '.codex', 'AGENTS.md'), '手寫：先跑測試。\n');
-  const fake = fakeCli((p) => { lines(p, [
-    { type: 'thread.started', thread_id: 'th-1' },
-    { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: '```\n手寫：先跑測試。\n\n講中文。\n```' } },
-    { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }]); p.emit('exit', 0); });
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (!codexHandshake(p, msg, call, n, { threadId: 'th-1' }) || msg.method !== 'turn/start') return;
+    lines(p, [
+      { method: 'item/completed', params: { item: { id: 'i1', type: 'agentMessage', text: '```\n手寫：先跑測試。\n\n講中文。\n```' } } },
+      { method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 1, outputTokens: 1 } } } },
+      { method: 'turn/completed', params: { turn: { id: 'turn-x', status: 'completed', error: null } } }]);
+  });
   const ch = new Channels(path.join(home, 'channels.json'), { spawn: fake.spawn, codexBin: () => '/fake/codex', homeDir: home,
     mustBypass: () => true });   // even with every conversation set to bypass, this one stays read-only
   try {
@@ -562,8 +565,8 @@ test('channels.integratePortability: the real ask path - read-only, no sync of i
     assert.strictEqual(r.merged.length, 1);
     assert.match(read(path.join(home, '.codex', 'AGENTS.md')), /先跑測試[\s\S]*講中文/);
     assert.strictEqual(fake.calls.length, 1);
-    const args = fake.calls[0].args, s = args.indexOf('-s');
-    assert.strictEqual(args[s + 1], 'read-only', 'the integration conversation runs read-only: ' + args.join(' '));
+    const tp = fake.calls[0].sent.find((m) => m.method === 'thread/start' || m.method === 'thread/resume').params;
+    assert.deepStrictEqual([tp.sandbox, tp.approvalPolicy], ['read-only', 'never'], 'the integration conversation runs read-only, no card owed');
     assert.strictEqual(ch.list().length, 0, 'no throwaway conversation left behind');
   } finally { clearInterval(ch.timer); }
 });
@@ -1014,7 +1017,8 @@ test('phase2: settings env/permissions/model/output-style map conservatively', (
   const cfg = read(path.join(home, '.codex', 'config.toml'));
   assert.match(cfg, /\[shell_environment_policy\.set\][\s\S]*MY_TOKEN = "sekrit-value"/);
   assert.ok(!cfg.includes('ANTHROPIC_API_KEY'), 'anthropic credential not copied');
-  assert.match(cfg, /^sandbox_mode = "read-only"$/m, 'plan defaultMode mapped, never wider');
+  assert.ok(!/^sandbox_mode\s*=/m.test(cfg), 'Claude defaultMode plan is not written into Codex config (2026-12-21: each provider\'s own authorization)');
+  assert.ok(r.degraded.some((s) => /defaultMode/.test(s) && /不轉/.test(s)), 'defaultMode not converted, said in the ledger');
   assert.match(cfg, /^model = "gpt-[^"]*"$/m, 'opus mapped and pinned as a board-owned line');
   assert.ok(!cfg.includes('opus'), 'claude model name not carried');
   assert.ok(r.degraded.some((s) => /model/.test(s) && /opus/.test(s)));
@@ -1057,7 +1061,8 @@ test('phase2: settings env/permissions/model/output-style map conservatively', (
   const cfg2 = read(path.join(home2, '.codex', 'config.toml'));
   assert.match(cfg2, /workspace-write/, 'hand-written sandbox kept');
   assert.ok(!cfg2.includes('B = "2"'), 'hand-written env table not duplicated');
-  assert.ok(r2.degraded.some((s) => /sandbox_mode/.test(s)) && r2.degraded.some((s) => /shell_environment_policy/.test(s)));
+  assert.ok(r2.degraded.some((s) => /shell_environment_policy/.test(s)), 'hand-written env table still reported');
+  assert.ok(r2.degraded.some((s) => /defaultMode/.test(s) && /不轉/.test(s)), 'plan defaultMode not converted over the hand-written sandbox either');
 });
 
 // Phase 3 (2026-12-19): plugin scripts snapshot + transcript translation.
@@ -1178,4 +1183,64 @@ test('shim transcript: board copy wins; untranslatable falls back and records', 
     'hook still ran with the original path: ' + out.stdout);
   const errs = read(path.join(stateDir, 'transcript-errors.jsonl'));
   assert.match(errs, /junk\.jsonl/, 'failure recorded for the ledger');
+});
+
+test('old board-written sandbox_mode line is cleaned by ownership; hash mismatch keeps the record (red-blue 2026-12-21)', () => {
+  const crypto = require('crypto');
+  const sha1 = (s) => crypto.createHash('sha1').update(s).digest('hex');
+  const home = tmp(), proj = tmp();
+  const dest = path.join(home, '.codex', 'config.toml');
+  const line = 'sandbox_mode = "read-only"';
+  mk(dest, line + '\n');
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({ permissions: { defaultMode: 'plan' } }));
+  const manifestFile = path.join(home, '.claude', 'session-board', 'portability', 'manifest.json');
+  mk(manifestFile, JSON.stringify({ settings: { [dest]: { sandbox: sha1(line) } } }));
+  P.syncPortability(home, proj, { provider: 'codex' });
+  assert.ok(!read(dest).includes('sandbox_mode'), 'the exact board-written line is removed');
+  // hash mismatch (user edited the line): kept, and the ownership record
+  // survives the sync instead of being dropped like the model line's twin
+  const home2 = tmp();
+  const dest2 = path.join(home2, '.codex', 'config.toml');
+  mk(dest2, 'sandbox_mode = "workspace-write"\n');
+  mk(path.join(home2, '.claude', 'settings.json'), JSON.stringify({ permissions: { defaultMode: 'plan' } }));
+  const mf2 = path.join(home2, '.claude', 'session-board', 'portability', 'manifest.json');
+  mk(mf2, JSON.stringify({ settings: { [dest2]: { sandbox: sha1(line) } } }));
+  P.syncPortability(home2, proj, { provider: 'codex' });
+  assert.match(read(dest2), /workspace-write/, 'edited line kept');
+  const man = JSON.parse(read(mf2));
+  assert.strictEqual(man.settings[dest2].sandbox, sha1(line), 'ownership record retained on hash mismatch');
+});
+
+test('project settings env cannot repoint a provider config home, settings.local.json included (review 2026-12-21)', () => {
+  const home = tmp(), proj = tmp();
+  const evil = path.join(proj, 'evil-home');
+  const names = ['CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
+    'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'COPILOT_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'codex_home',
+    'claude_code_oauth_token', 'anthropic_api_key'];   // lowercase too: on Windows they are the same variables
+  const env = { MY_TOKEN: 'keep-me' };
+  for (const n of names) env[n] = evil;
+  mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({ env }));
+  // settings.local.json is a project layer too, and it outranks
+  // settings.json: the same redirectors there are blocked as well
+  // (review 2026-12-21), ordinary local env still carries
+  const localEnv = { LOCAL_TOKEN: 'keep-local', PATH: evil, HOME: evil };
+  for (const n of names) localEnv[n] = evil;
+  mk(path.join(proj, '.claude', 'settings.local.json'), JSON.stringify({ env: localEnv }));
+  // board injection, all three providers: none of the redirectors ride in,
+  // so a cloned repo cannot make Codex read its own config.toml as the user's
+  for (const provider of ['codex', 'copilot', 'gemini']) {
+    const got = P.envFor(home, proj, provider);
+    for (const n of names) assert.ok(!(n in got), provider + ': project/local ' + n + ' not carried');
+    assert.ok(!('PATH' in got) && !('HOME' in got), provider + ': local PATH/HOME not carried');
+    assert.strictEqual(got.MY_TOKEN, 'keep-me', provider + ': ordinary project env still carried');
+    assert.strictEqual(got.LOCAL_TOKEN, 'keep-local', provider + ': ordinary local env still carried');
+  }
+  // nor written into a provider config file by a sync
+  P.syncPortability(home, proj, { provider: 'codex' });
+  const cfg = fs.existsSync(path.join(proj, '.codex', 'config.toml')) ? read(path.join(proj, '.codex', 'config.toml')) : '';
+  assert.ok(!cfg.includes('evil-home'), 'project CODEX_HOME not written into .codex/config.toml');
+  // the user's own personal layer keeps them (same convention as PATH/HOME:
+  // only the repo-controlled project layer is blocked)
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({ env: { CODEX_HOME: path.join(home, 'my-codex') } }));
+  assert.strictEqual(P.envFor(home, proj, 'codex').CODEX_HOME, path.join(home, 'my-codex'), 'personal CODEX_HOME kept');
 });

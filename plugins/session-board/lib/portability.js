@@ -3002,12 +3002,28 @@ const ENV_BLOCKED = new Set(['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBR
   'SSH_ASKPASS', 'SUDO_ASKPASS', 'COMSPEC', 'PATHEXT', 'SYSTEMROOT', 'WINDIR']);
 // Repo-controlled project settings must not repoint the provider process
 // itself (PATH hijack, fake HOME): those names carry only from the user's
-// own personal/local settings, never from a cloned project's settings.json.
+// own personal settings, never from a cloned project's settings.json or
+// settings.local.json (both project layers are blocked below).
+// The provider config homes are the same reach (review 2026-12-21): a
+// project's CODEX_HOME made real Codex read the repo's own config.toml
+// (danger-full-access/never) as the user's, and the board then treated that
+// config as the user's own when unsticking a thread. GEMINI_CLI_HOME /
+// GEMINI_CLI_SYSTEM_*_PATH, COPILOT_HOME and every XDG_* redirect a
+// provider's config the same way, so all three providers are covered.
+// The personal layer keeps them: that is the user's own settings saying
+// where their config lives. BOTH project layers are blocked - settings.json
+// and settings.local.json alike (review 2026-12-21): the local file lives
+// in the repo folder too, a cloned repo can ship one (private by
+// convention is not private in fact), and it outranks settings.json, so
+// leaving it open left the whole redirect reachable through the nearer
+// file. Ordinary env from either project layer still carries.
 const ENV_PROJECT_BLOCKED = new Set(['PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
-  'TEMP', 'TMP', 'SHELL', 'PROGRAMFILES', 'PROGRAMDATA']);
-const envCarried = (k, scope) => ENV_NAME_RE.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k)
+  'TEMP', 'TMP', 'SHELL', 'PROGRAMFILES', 'PROGRAMDATA',
+  'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
+  'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'COPILOT_HOME']);
+const envCarried = (k, scope) => ENV_NAME_RE.test(k) && !/^(CLAUDE_|ANTHROPIC_)/i.test(k)   // case-insensitive: on Windows claude_… is the same variable
   && !ENV_BLOCKED.has(k.toUpperCase())
-  && !(scope === 'project' && ENV_PROJECT_BLOCKED.has(k.toUpperCase()));
+  && !((scope === 'project' || scope === 'local') && (ENV_PROJECT_BLOCKED.has(k.toUpperCase()) || /^XDG_/.test(k.toUpperCase())));
 function envFrom(sources, scopes) {
   const env = {}, skipped = [];
   for (const s of sources) {
@@ -3347,12 +3363,15 @@ function personalSkillNames(homeDir) {
   return new Set(claimNames(out, report, 'skill').map((x) => x.outName.toLowerCase()));   // lowercased: destinations are case-insensitive on Windows/macOS
 }
 
-// ---- settings file mapping (env / model / defaultMode), conservative ----
+// ---- settings file mapping (env / model), conservative ----
 // Codex: env as a marked [shell_environment_policy.set] block in config.toml
 // (a hand-written table of that name is never duplicated - TOML would be
-// invalid - the env then rides board injection only, and says so);
-// defaultMode plan as sandbox_mode = "read-only" (board-owned line, hash
-// tracked; a hand-written sandbox_mode is never overwritten). Model only via
+// invalid - the env then rides board injection only, and says so).
+// Permissions are NOT converted (2026-12-21, user: 「這邊應該沿用各家的
+// 授權模式」): Claude's defaultMode is not written into Codex's config -
+// each provider's own authorization settings decide. A sandbox_mode line
+// an older board wrote is removed again below (hash-tracked ownership);
+// a hand-written one is never touched. Model only via
 // MODEL_MAP. Gemini: env as a marked block in .gemini/.env (0600, project
 // one git-excluded). Copilot: no documented env file - board injection,
 // reported as proxy. Values never appear in reports.
@@ -3369,7 +3388,7 @@ const ownedEnvKeys = (rec) => (!rec ? [] : Array.isArray(rec.envKeys) ? rec.envK
 function stripMarkedBlock(text, knownKeys) {
   return stripBlock(text, ENV_BLOCK_BEGIN, ENV_BLOCK_END, knownKeys);
 }
-function syncCodexSettings(dest, env, sandbox, prevRec, scopeLabel, report, model) {
+function syncCodexSettings(dest, env, prevRec, scopeLabel, report, model) {
   let text = null;
   try { text = fs.readFileSync(dest, 'utf8'); } catch (e) {
     if (e && e.code !== 'ENOENT') {
@@ -3386,21 +3405,14 @@ function syncCodexSettings(dest, env, sandbox, prevRec, scopeLabel, report, mode
   }
   let out = base;
   const rec = {};
-  // sandbox_mode: top-level, before any table. Only ever read-only (plan);
-  // a wider Claude defaultMode is never written.
+  // sandbox_mode an older board wrote from Claude's defaultMode plan:
+  // removed again (2026-12-21, permissions are each provider's own now).
+  // Only the exact line the board recorded writing; a hand-written
+  // sandbox_mode - Codex's own authorization setting - is never touched.
   const pre = segs[0].lines.slice();
   const sbIdx = pre.findIndex((l) => /^\s*sandbox_mode\s*=/.test(l));
-  const sbLine = sandbox ? 'sandbox_mode = "read-only"' : '';
-  if (sbIdx >= 0) {
-    const cur = pre[sbIdx].trim();
-    if (prevRec && prevRec.sandbox === sha1(cur)) {
-      if (sbLine) { pre[sbIdx] = sbLine; rec.sandbox = sha1(sbLine); }
-      else pre.splice(sbIdx, 1);
-    } else {
-      rec.sandbox = prevRec && prevRec.sandbox;
-      if (sandbox) report.degraded.push('settings ' + scopeLabel + ' defaultMode 是 plan，但 ' + dest + ' 已有手寫的 sandbox_mode，不覆寫');
-    }
-  } else if (sbLine) { pre.push(sbLine); rec.sandbox = sha1(sbLine); }
+  if (sbIdx >= 0 && prevRec && prevRec.sandbox === sha1(pre[sbIdx].trim())) pre.splice(sbIdx, 1);
+  else if (sbIdx >= 0 && prevRec && prevRec.sandbox) rec.sandbox = prevRec.sandbox;   // hash mismatch: ownership record kept, as the model line does - dropping it lost the trail
   // model: top-level, board-owned line like sandbox_mode (phase 4). Only a
   // mapped model is ever written; a hand-written model line is kept.
   const modelIdx = pre.findIndex((l) => /^\s*model\s*=/.test(l));
@@ -3439,7 +3451,7 @@ function syncCodexSettings(dest, env, sandbox, prevRec, scopeLabel, report, mode
     }
     try { writeSharedFile(dest, out, text !== null); report.synced.push(dest); }
     catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); return { rec: prevRec || {}, kept: true }; }
-  } else if (keys.length || sandbox || model) report.unchanged.push(dest);
+  } else if (keys.length || model) report.unchanged.push(dest);
   return { rec };
 }
 function syncGeminiEnv(dest, env, scopeLabel, report, prevKeys) {
@@ -3507,15 +3519,12 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
       if (!hooksOn && ((perm.deny || []).length || (perm.ask || []).length)) {
         report.degraded.push('settings ' + label + ' permissions deny/ask：轉過去的 hooks 目前是關的，guard 沒有在跑，這些限制在 ' + word + ' 那邊不生效');
       }
-      const dm = perm.defaultMode;
-      if (dm && dm !== 'plan' && dm !== 'default') report.degraded.push('settings ' + label + ' permissions.defaultMode「' + dm + '」不帶過去：看板不會把對面的預設權限放寬');
+      if (perm.defaultMode && perm.defaultMode !== 'default') report.degraded.push('settings ' + label + ' permissions.defaultMode「' + perm.defaultMode + '」不轉：授權沿用各家自己的設定（Codex 的 config.toml、Copilot 的已儲存授權、Gemini 的設定），看板不把 Claude 的模式寫過去');
       for (const k of Object.keys(perm)) if (!['allow', 'deny', 'ask', 'defaultMode'].includes(k)) {
         report.degraded.push('settings ' + label + ' permissions.' + k + '：沒有對應，不帶過去');
       }
     }
   }
-  const planOf = (scopes) => sources.some((s) => scopes.includes(s.scope) && s.obj && s.obj.permissions && s.obj.permissions.defaultMode === 'plan')
-    && !sources.some((s) => scopes.includes(s.scope) && s.obj && s.obj.permissions && s.obj.permissions.defaultMode && s.obj.permissions.defaultMode !== 'plan');
   const modelOf = (scopes) => {
     let model = '';
     for (const s of sources) if (scopes.includes(s.scope) && s.obj && s.obj.model) model = s.obj.model;
@@ -3539,16 +3548,16 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
     // settings). Project-scope values are already committable, they stay.
     const localFree = (dest) => {
       if (!isProject || !scopes.includes('local') || !gitTracked(gi, dest)) return null;
-      report.degraded.push('settings ' + label + ' → ' + dest + ' 已被 git 追蹤，settings.local.json 的 env/model/defaultMode 不寫進去（會被 commit；看板開的對話仍會注入 env）');
-      return { env: envFrom(sources, ['project']).env, model: modelOf(['project']), plan: planOf(['project']) };
+      report.degraded.push('settings ' + label + ' → ' + dest + ' 已被 git 追蹤，settings.local.json 的 env/model 不寫進去（會被 commit；看板開的對話仍會注入 env）');
+      return { env: envFrom(sources, ['project']).env, model: modelOf(['project']) };
     };
-    if (skipped.length) report.degraded.push('settings ' + label + ' env 的 ' + skipped.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數，或值不是文字）');
+    if (skipped.length) report.degraded.push('settings ' + label + ' env 的 ' + skipped.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數、會改掉程序或設定目錄的變數，或值不是文字）');
     const keys = Object.keys(env).sort();
     if (keys.length) (report.proxy = report.proxy || []).push('settings ' + label + ' env（' + keys.join('、') + '）看板開 ' + word + ' 對話時注入程序環境（值不進報告）'
       + (want.copilot && !want.codex && !want.gemini ? '；Copilot 沒有 env 設定檔，你在終端機自己開的 Copilot 不會有這幾個變數' : ''));
     if (want.codex) {
       const lf = localFree(codexDest);
-      const r = syncCodexSettings(codexDest, lf ? lf.env : env, lf ? lf.plan : planOf(scopes), ownership[codexDest], label, report,
+      const r = syncCodexSettings(codexDest, lf ? lf.env : env, ownership[codexDest], label, report,
         (lf ? lf.model : claudeModel) ? mapModel(lf ? lf.model : claudeModel, 'codex', modelMap) : '');
       if (Object.keys(r.rec).length || ownership[codexDest]) ownership[codexDest] = r.rec;
       planned[codexDest] = { fp: sha1(stable(r.rec)), scope: isProject ? 'project' : 'home', from: 'claude settings', provider: 'codex', ...(isProject ? { cwd } : {}) };

@@ -8,7 +8,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./_tmp');
-const { fakeCli, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
+const { fakeCli, fakeCodexRpc, codexHandshake, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
 const Copilot = require('../lib/copilot');
 const { Channels } = require('../lib/chat');
 
@@ -16,23 +16,21 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-copilot-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('tool whitelist: plan read-only, default read+write without shell, bypass allow-all (2026-12-18)', () => {
-  for (const m of ['plan', 'dontAsk', '', 'weird']) assert.deepStrictEqual(Copilot.toolsFor(m), ['--allow-tool=read', '--deny-tool=write,shell,url,memory'], m + ': read-only, never widened by default');
-  for (const m of ['default', 'acceptEdits', 'auto']) {
-    assert.deepStrictEqual(Copilot.toolsFor(m), ['--allow-tool=read,write', '--deny-tool=shell,url,memory'], m + ': no shell without bypass');
-  }
-  assert.deepStrictEqual(Copilot.toolsFor('bypassPermissions'), ['--allow-all'], '全部不問 = tools+paths+urls, same as Claude bypass');
-  for (const m of ['plan', 'default']) {
+test('own authorization: ordinary turns carry no allow/deny flags, board-owned ones do (2026-12-21)', () => {
+  for (const m of ['plan', 'dontAsk', 'default', 'acceptEdits', 'auto', 'bypassPermissions', '', 'weird']) {
     const args = Copilot.argsFor({ mode: m, sessionId: 's-1' });
-    assert.ok(!args.some((a) => /allow-all|yolo/.test(a)), 'no blanket permissions without bypass');
+    assert.ok(!args.some((a) => a.startsWith('--allow') || a.startsWith('--deny')), m + ': no permission flag: ' + args.join(' '));
     assert.ok(!args.some((a) => a.startsWith('--model')), 'no model chosen: the free plan auto-selects');
   }
+  assert.strictEqual(Copilot.toolsFor, undefined, 'the board whitelist is gone, not renamed');
+  assert.deepStrictEqual(Copilot.accessFlags('read-only'), ['--allow-tool=read', '--deny-tool=write,shell,url,memory'], 'integration conversation stays read-only');
+  assert.deepStrictEqual(Copilot.accessFlags('full'), ['--allow-all'], 'verify / opted-in bypass runs full');
+  assert.deepStrictEqual(Copilot.accessFlags('whatever'), [], 'an unknown access sends no flag');
 });
 
 test('args: json output, no-ask-user, resume by id, prompt on stdin', () => {
-  assert.deepStrictEqual(Copilot.argsFor({ mode: 'default' }),
-    ['--output-format=json', '--no-ask-user', '--allow-tool=read,write', '--deny-tool=shell,url,memory']);
-  assert.deepStrictEqual(Copilot.argsFor({ sessionId: 'abc-123', mode: 'plan' }).slice(-1), ['--resume=abc-123']);
+  assert.deepStrictEqual(Copilot.argsFor({}), ['--output-format=json', '--no-ask-user']);
+  assert.deepStrictEqual(Copilot.argsFor({ sessionId: 'abc-123' }).slice(-1), ['--resume=abc-123']);
   assert.ok(!Copilot.argsFor({ sessionId: '--yolo' }).some((a) => a.includes('yolo')), 'a session id is never an option');
 });
 
@@ -208,16 +206,20 @@ test('a copilot conversation: first turn makes the session, second resumes it, u
   ch.shutdown(); ch2.shutdown();
 });
 
-test('a plan defaultMode runs read-only: the mode shown is the mode that runs (2026-12-11)', async () => {
+test('own authorization in a turn: Claude defaultMode does not gate Copilot; board-owned stays controlled (2026-12-21)', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
   const fake = fakeCopilot((p) => { lines(p, [{ type: 'result', sessionId: 'cp-1', exitCode: 0, usage: {} }]); p.emit('exit', 0); });
   const ch = new Channels(file, { spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d, defaultMode: () => 'plan' });
   const c = ch.create(d, undefined, { provider: 'copilot' });
-  assert.strictEqual(ch.effectiveMode(c), 'plan');
-  ch.send(c.sessionId, '看一下');
-  await new Promise((r) => setImmediate(r));
-  assert.ok(fake.calls[0].args.includes('--allow-tool=read'), 'reads only under a read-only label: ' + fake.calls[0].args.join(' '));
-  assert.ok(fake.calls[0].args.some((a) => a.startsWith('--deny-tool=write')), 'write denied, not quietly allowed');
+  assert.strictEqual(ch.accessFor(c), '');
+  ch.send(c.sessionId, '看一下'); await new Promise((r) => setImmediate(r));
+  assert.ok(!fake.calls[0].args.some((a) => a.startsWith('--allow') || a.startsWith('--deny')), 'no board whitelist: ' + fake.calls[0].args.join(' '));
+  const inner = ch.create(d, undefined, { provider: 'copilot' }); inner.boardInternal = true;
+  ch.send(inner.sessionId, '整合'); await new Promise((r) => setImmediate(r));
+  assert.ok(fake.calls[1].args.includes('--allow-tool=read') && fake.calls[1].args.some((a) => a.startsWith('--deny-tool=write')), 'integration conversation read-only');
+  const verify = ch.create(d, undefined, { provider: 'copilot' }); verify.boardInternal = true; verify.verifyMode = true;
+  ch.send(verify.sessionId, '驗證'); await new Promise((r) => setImmediate(r));
+  assert.ok(fake.calls[2].args.includes('--allow-all'), 'smoke verification can actually run tools/hooks');
   ch.shutdown();
 });
 
@@ -278,22 +280,25 @@ test('handoff both ways: Copilot -> Codex and Codex -> Copilot carry a summary',
   const d = tmp(), file = path.join(d, 'channels.json');
   // one fake CLI for both, told apart by the binary it was spawned as (tests/_fake.js, 2026-12-11);
   // its calls are recorded as each turn is spawned, so what was sent can be read straight after
-  const fake = fakeCli((p, n, call) => {
-    const who = String(call.bin).includes('copilot') ? 'copilot' : 'codex';
+  const copilotFake = fakeCli((p, n, call) => {
     const summary = call.input.includes('交接摘要') && call.input.includes('請只回覆');
-    if (who === 'copilot') lines(p, [
+    lines(p, [
       { type: 'session.start', data: { sessionId: 'cp-h' } },
       { type: 'assistant.message', data: { content: summary ? '交接摘要：Copilot 做到一半' : 'Copilot 接到了' } },
       { type: 'result', sessionId: 'cp-h', exitCode: 0 },
     ]);
-    else lines(p, [
-      { type: 'thread.started', thread_id: 'th-h' },
-      { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: summary ? '交接摘要：Codex 做到一半' : 'Codex 接到了' } },
-      { type: 'turn.completed', usage: {} },
-    ]);
     p.emit('exit', 0);
   }, 6000);
-  const inputs = (who) => fake.calls.filter((c) => String(c.bin).includes(who)).map((c) => c.input).join('\n');
+  const codexFake = fakeCodexRpc((p, msg, call) => {
+    if (!codexHandshake(p, msg, call, 1, { threadId: 'th-h' }) || msg.method !== 'turn/start') return;
+    const summary = call.input.includes('交接摘要') && call.input.includes('請只回覆');
+    lines(p, [
+      { method: 'item/completed', params: { item: { id: 'i1', type: 'agentMessage', text: summary ? '交接摘要：Codex 做到一半' : 'Codex 接到了' } } },
+      { method: 'turn/completed', params: { turn: { id: 'turn-x', status: 'completed', error: null } } },
+    ]);
+  }, 6100);
+  const fake = { spawn: (bin, args, opts) => (String(bin).includes('copilot') ? copilotFake : codexFake).spawn(bin, args, opts) };
+  const inputs = (who) => (who === 'copilot' ? copilotFake : codexFake).calls.map((c) => c.input).join('\n');
   const ch = new Channels(file, {
     spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync,
     codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d,
@@ -306,6 +311,7 @@ test('handoff both ways: Copilot -> Codex and Codex -> Copilot carry a summary',
     recentOf: (conv) => conv.log || [],
   }, { toProvider: 'codex', fromProvider: 'copilot', fromWord: 'Copilot', toWord: 'Codex', pollMs: 1 });
   assert.deepStrictEqual([r1.handed.length, r1.failed.length], [1, 0]);
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));   // app-server handshake round trips before turn/start
   assert.match(inputs('codex'), /交接摘要：Copilot 做到一半/, 'the Codex continuation got the Copilot summary');
   assert.strictEqual(cp.handedOff.toProvider, 'codex');
 
@@ -317,6 +323,7 @@ test('handoff both ways: Copilot -> Codex and Codex -> Copilot carry a summary',
     recentOf: (conv) => conv.log || [],
   }, { toProvider: 'copilot', fromProvider: 'codex', fromWord: 'Codex', toWord: 'Copilot', pollMs: 1 });
   assert.strictEqual(r2.failed.length, 0);
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   assert.ok(r2.handed.some((h) => h.sid === cx.sessionId), 'the Codex conversation was handed over');
   assert.match(inputs('copilot'), /交接摘要：Codex 做到一半/, 'the Copilot continuation got the Codex summary');
   assert.strictEqual(ch.get(r2.handed.find((h) => h.sid === cx.sessionId).toSessionId).provider, 'copilot');

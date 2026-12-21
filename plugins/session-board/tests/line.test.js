@@ -113,7 +113,7 @@ test('approve a waiting request; read a conversation before answering', async ()
     { reply: 'Ebilling 改好兩處，第三處等你決定', action: { type: 'read', n: 1 } },
   ]);
   await hook(r, body(ev('KMS 那個核准')));
-  assert.match(r.said()[0], /核准 「KMS 報告」（KMS） 的請求：Bash rm -rf build/);
+  assert.match(r.said()[0], /核准（只核准這一次） 「KMS 報告」（KMS） 的請求：Bash rm -rf build/);
   await hook(r, body(ev('ok')));
   assert.ok(r.boardCalls.includes('POST /api/permission {"sessionId":"s2","requestId":"r9","allow":true}'));
   await hook(r, body(ev('ebilling 做到哪')));
@@ -125,7 +125,7 @@ test('a model that does not answer in JSON, or fails: still a reply', async () =
   const r = rig(['就是一般的話']);
   await hook(r, body(ev('x')));
   await hook(r, body(ev('y')));
-  assert.deepStrictEqual(r.said(), ['就是一般的話', '出錯了：小秘書想不出來（no more）']);
+  assert.deepStrictEqual(r.said(), ['就是一般的話', '出錯了：小秘書想不出來：想不出來，稍後再試。'], 'the model runner\'s English error is not said to LINE');
 });
 
 test('the reply token while it is fresh, a push after; long answers split', async () => {
@@ -457,4 +457,36 @@ test('it looks in everything said in every conversation - hidden and not open to
   assert.match(r.said()[0], /在看板打開舊對話，再送給 「星河卡提案」/);
   await hook(r, body(ev('好')));
   assert.ok(r.boardCalls.indexOf('POST /api/past/open {"sessionId":"old1","to":"board"}') < r.boardCalls.findIndex((c) => c.startsWith('POST /api/send {"sessionId":"old1"')) && r.boardCalls.includes('POST /api/past/open {"sessionId":"old1","to":"board"}'));
+});
+
+test('a failed approval is said in Chinese whole, never an English board code (review 2026-12-21)', async () => {
+  for (const [board, want] of [
+    [{ status: 404, json: { ok: false, error: 'no such request' } }, /沒處理到，授權沒有送出去：那個授權請求已經不在了/],
+    [{ status: 0, json: { error: 'connect ECONNREFUSED 127.0.0.1:4317' } }, /沒處理到，授權沒有送出去：連不到看板/],
+    [{ status: 404, json: { ok: false, error: 'Codex 程序已經結束，授權沒有送出去，這張卡已經收下' } }, /Codex 程序已經結束，授權沒有送出去/],
+  ]) {
+    const r = rig([], { board: (m, p) => (p === '/api/permission' ? board : null) });
+    const out = await r.sec.act({ type: 'answer', sid: 's2', requestId: 'r9', allow: true });
+    assert.match(out, want);
+    assert.ok(!/no such request|ECONNREFUSED/.test(out), 'no English code reaches LINE: ' + out);
+  }
+  const r = rig([], { board: (m, p) => (p === '/api/permission' ? { status: 200, json: { ok: true } } : null) });
+  assert.strictEqual(await r.sec.act({ type: 'answer', sid: 's2', requestId: 'r9', allow: true }), '已核准（只核准這一次）。');
+});
+
+test('LINE words are Chinese whole: a push refusal, an image that cannot be saved, an unknown message kind (review 2026-12-21)', async () => {
+  const pushed = await L.push('嗨', { config: { secret: SECRET, token: 't', userId: ME },
+    line: async () => ({ status: 400, json: { message: 'Invalid reply token' } }) });
+  assert.strictEqual(pushed.ok, false);
+  assert.match(pushed.error, /LINE 沒有收下：訊息內容不被 LINE 接受（回覆碼 400）/, 'the reason is said in Chinese, not only the code');
+  assert.ok(!/Invalid/.test(pushed.error), 'LINE\'s English message does not reach the user: ' + pushed.error);
+  const r = rig([], { fetchImage: async () => ({ status: 200, buf: Buffer.from('x'), mime: 'image/png' }) });
+  const blocker = path.join(path.dirname(r.stateFile), 'not-a-folder');
+  fs.writeFileSync(blocker, 'x'); r.sec.imageDir = blocker;   // saving under a file fails, in English
+  await r.sec.gotImage({ id: 'img1', contentProvider: { type: 'line' } }, 'rt', Date.now());
+  assert.match(r.said()[0], /圖片沒收到：存不下來/);
+  assert.ok(!/ENOTDIR|EEXIST|not-a-folder/.test(r.said()[0]), 'no errno or path reaches LINE: ' + r.said()[0]);
+  await hook(r, body({ type: 'message', webhookEventId: 'w-beacon', replyToken: 'rt', source: { type: 'user', userId: ME }, message: { type: 'beacon', id: 'm9' } }));
+  assert.match(r.said()[1], /收到的是其他種類/);
+  assert.ok(!/beacon/.test(r.said()[1]));
 });

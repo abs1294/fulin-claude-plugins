@@ -546,7 +546,7 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.ok(lab.title.length + lab.msg.length < 90, 'the ask is short: ' + lab.title + lab.msg);
   assert.ok(cross.title.length + cross.msg.length < 110, 'the cross ask is short: ' + cross.title + cross.msg);
   for (const needle of ['接力佇列', '加入哪一種帳號？', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
-    "row('copilot', 'Copilot'", "row('gemini', 'Gemini'", 'installHint', "['Copilot', 'prov copilot']", "['Gemini', 'term']", 'Copilot 一般模式', 'Gemini 一般模式', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
+    "row('copilot', 'Copilot'", "row('gemini', 'Gemini'", 'installHint', "['Copilot', 'prov copilot']", "['Gemini', 'term']", 'Copilot 授權照它自己的設定', 'Gemini 授權照它自己的設定', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
   }
 });
@@ -628,39 +628,61 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   // unknown calls in the model/role tables are 未知, not 0 or a dash
   assert.ok(page.includes("const calls = (m) => (m.n == null ? '未知' : sep(m.n))"), 'model calls unknown');
   assert.ok(page.includes("r.runs == null ? '未知' : sep(r.runs)"), 'role runs unknown');
-  // permission words, sliced out and run: plain, by mode, no codenames
+  // permission words, sliced out and run (2026-12-21): authorization is each
+  // provider's own - no board-divided modes, where to change it is said, and
+  // an unconfigured headless default is honestly called restrictive
   const a = page.indexOf('function provModeText('), b = page.indexOf('const MODE_TEXT', a);
   assert.ok(a > 0 && b > a, 'provModeText is there');
-  const g = {}; vm.createContext(g);
+  const g = { provWord: (p) => ({ codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[p] || p) }; vm.createContext(g);
   vm.runInContext(page.slice(a, b) + '\n;this.provModeText = provModeText;', g);
-  for (const [prov, mode, want] of [
-    ['codex', 'plan', /只讀/], ['codex', 'default', /改檔、跑指令不先問你；連網和資料夾外會被擋下/], ['codex', 'bypassPermissions', /全部不問：改檔、跑指令、連網、資料夾外，全部不問/],
-    ['copilot', 'plan', /只讀/], ['copilot', 'default', /改檔不先問你；不能跑指令或連網/], ['copilot', 'bypassPermissions', /跑指令/],
-    ['gemini', 'plan', /只讀/], ['gemini', 'default', /改檔不先問你；不能跑指令或連網/], ['gemini', 'bypassPermissions', /整台放行，改檔、跑指令、連網都不逐項問你/],
-    // dontAsk and a mode the board does not know run read-only on Gemini
-    // (lib/gemini.js approvalFor): the title line says 只讀, not 一般模式
-    ['gemini', 'dontAsk', /只讀，不改檔、不跑指令/], ['gemini', 'someFutureMode', /只讀，不改檔、不跑指令/],
+  for (const [prov, access, want, where] of [
+    ['codex', '', /Codex 授權照它自己的設定/, /config\.toml/],
+    ['copilot', '', /Copilot 授權照它自己的設定/, /\/permissions/],
+    ['gemini', '', /Gemini 授權照它自己的設定/, /defaultApprovalMode/],
+    ['codex', 'full', /全部不問：改檔、跑指令、連網、資料夾外都不問/, /勾了全部不問/],
+    ['copilot', 'full', /全部不問/, /勾了全部不問/],
+    ['gemini', 'full', /全部不問/, /勾了全部不問/],
   ]) {
-    const [line, title] = g.provModeText(prov, mode);
-    assert.match(line, want, prov + ' ' + mode + ': ' + line);
-    assert.ok(!/workspace-write|sandbox|白名單/.test(line + title), 'no codenames: ' + line);
+    const [line, title] = g.provModeText(prov, access);
+    assert.match(line, want, prov + ' ' + access + ': ' + line);
+    assert.match(title, where, prov + ' says where its authorization is set: ' + title);
+    assert.ok(!/一般模式|規劃模式|不問模式/.test(line + title), 'no board-divided mode words: ' + line);
   }
-  // honest permission words (2026-12-18): bypass is whole-machine for every provider,
-  // and the mode shown has one source - the effective mode the board sends
-  assert.match(g.provModeText('codex', 'bypassPermissions')[1], /整台電腦放行/);
-  assert.ok(!/仍只限這個資料夾|做不到全碟放行/.test(page), 'bypass is whole-machine, no downgrade wording left');
-  assert.ok(!page.includes('modeDefault'), 'the mode shown is s.mode alone, no second source');
-  // s.mode is never empty now, so the 「computer setting」 note goes by its own flag (2026-12-11)
-  assert.ok(page.includes("s.modeInherited ? '（依這台電腦的 Claude Code 設定）'"), 'the inherited-mode note is shown by modeInherited');
-  assert.ok(!page.includes("s.mode ? '' : '（依這台電腦"), 'not by an s.mode that is never empty');
-  assert.ok(page.includes("provModeText(s.provider, s.mode || 'default')"), 'provModeText reads s.mode');
-  assert.ok(page.includes('「全部不問」就是全部不問'), 'settings says the same as the title line');
-  // settings: 全部不問 is whole-machine for all three (Codex danger-full-access and
-  // Copilot --allow-all since 0.75.10, Gemini yolo since 0.76.0), said once for the three
-  assert.ok(page.includes('Codex、Copilot、Gemini 的權限'), 'settings permissions cover Gemini too');
-  assert.ok(page.includes('Codex、Copilot、Gemini 都跟 Claude 一樣整台電腦放行'), 'settings says bypass is whole-machine for all three');
-  assert.ok(!page.includes('沒有給它整台電腦的權限'), 'Copilot bypass is not described short of whole-machine');
-  assert.ok(!page.includes('Gemini 全部不問：在這個資料夾裡'), 'the title line does not shrink yolo to the folder');
+  assert.match(g.provModeText('codex', '')[0] + g.provModeText('codex', '')[1], /授權卡/, 'Codex asks on the board card, not silently refused');
+  assert.match(g.provModeText('copilot', '')[1], /被拒/, 'unconfigured Copilot default said honestly');
+  assert.match(g.provModeText('gemini', '')[1], /預設偏嚴/, 'unconfigured Gemini default said honestly');
+  assert.ok(page.includes("provModeText(s.provider, s.access || '', s.accessSource || '', s.accessDetail || null)"), 'provModeText reads the access, its source and the reported detail');
+  // read-only integration and verify full say whose choice they are (red-blue 2026-12-21)
+  assert.match(g.provModeText('codex', 'read-only', 'integration')[0], /看板唯讀.*不會跳授權卡/);
+  assert.match(g.provModeText('codex', 'full', 'verify')[1], /不是你勾的全部不問/);
+  assert.match(g.provModeText('codex', 'full', 'bypass')[1], /你勾了全部不問.*之後每一輪都一樣/);
+  assert.ok(!/這一輪整台/.test(g.provModeText('codex', 'full', 'bypass')[1]), 'full is not described as one turn only');
+  // a not-yet-unstuck Codex conversation is labelled as such, not as card-coming (review 2026-12-21)
+  assert.match(g.provModeText('codex', '', 'legacy')[0], /還沒回到你自己的 Codex 設定/);
+  assert.ok(!/會在這裡跳授權卡/.test(g.provModeText('codex', '', 'legacy')[0]), 'no card promised while stuck');
+  // a Codex downgrade shows the actual reported values in the mode line,
+  // in every shape, not 照它自己的設定 (review 2026-12-21)
+  for (const [detail, want] of [
+    [{ sandbox: 'read-only', approvalPolicy: 'on-request', wantSandbox: 'workspace-write', wantApproval: 'on-request', assumed: [] }, /Codex 回報為 read-only（只能看、不能改檔）.*跟你的設定 workspace-write/],
+    [{ sandbox: 'workspace-write', approvalPolicy: 'on-request', wantSandbox: 'danger-full-access', wantApproval: 'never', assumed: [] }, /Codex 回報為 workspace-write（只能寫這個資料夾）.*danger-full-access/],
+    [{ sandbox: 'workspace-write', approvalPolicy: 'on-request', wantSandbox: 'workspace-write', wantApproval: 'never', assumed: [] }, /Codex 回報為 workspace-write.*on-request.*跟你的設定 workspace-write／never/],
+    [{ sandbox: 'workspace-write', approvalPolicy: 'on-request', wantSandbox: 'read-only', wantApproval: 'on-request', assumed: ['sandbox'] }, /Codex 回報為 workspace-write.*你沒有在設定裡寫 sandbox/],
+  ]) {
+    const [line, title] = g.provModeText('codex', '', 'actual', detail);
+    assert.match(line, want, line);
+    assert.ok(!/照它自己的設定/.test(line), 'the config line does not stand over a downgrade: ' + line);
+    assert.match(line, /授權卡/, 'whether a card comes is still said: ' + line);
+    assert.match(title, /實際回報/, title);
+  }
+  assert.ok(page.includes("provModeText(s.provider, s.access || '', s.accessSource || '', s.accessDetail || null)"), 'the detail rides from the board, one source');
+  // a secret answer box gets no mic (review 2026-12-21): speaking a secret into
+  // a transcription service is not what the masked box promises
+  assert.ok(page.includes("text.dataset.nomic = ''; }"), 'secret box marked no-mic for the shared mic');
+  assert.ok(/if \(!q\.isSecret\) \{[^}]*mic/.test(page) || page.includes('const mic = q.isSecret ? null :'), 'no mic button built for a secret box');
+  assert.ok(page.includes('if (!q.isSecret && voice.state && was'), 'a secret box never inherits a running mic on redraw');
+  assert.ok(page.includes("(current-password|new-password|one-time-code)"), 'a password-autocomplete box gets no shared mic either');
+  assert.ok(page.includes('授權沿用各家自己的設定，看板不另外卡'), 'settings says the same as the title line');
+  assert.ok(page.includes('Codex、Copilot、Gemini 的權限'), 'settings permissions cover all three');
   assert.ok(!/Gemini[^']*免費版也可以/.test(page), 'Gemini is never sold as free (2026-12-18)');
   // the install hint joined to what follows does not double its full stop
   assert.ok(page.includes("installHint.replace(/。+$/, '')"), 'queue row: hint full stop taken off before the label words');

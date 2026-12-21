@@ -2,33 +2,38 @@
 // Codex as a second provider (2026-12-11, stage 1 of the cross-provider plan).
 //
 // Why a separate adapter instead of bending the Claude path: Codex has no
-// long-lived stream-json process. One turn is one `codex exec --json` run
-// (JSONL events on stdout, prompt on stdin via "-"), and the next turn is
-// `codex exec resume <thread_id>`. Approvals are not per-tool cards either:
-// the sandbox mode chosen at spawn is the whole permission story, so the
-// board maps its permission mode onto a sandbox (sandboxFor): bypass
-// (全部不問) is danger-full-access, the same whole-machine access Claude
-// gets under bypass - the board does not quietly downgrade it (2026-12-18,
-// user: 為什麼給唯讀/受限權限，這樣人家要做甚麼事).
+// stream-json process. One turn is one `codex app-server` process speaking
+// bidirectional JSON-RPC over stdio (2026-12-21): initialize, thread/start
+// or thread/resume, turn/start, then item/* notifications until
+// turn/completed. The one-shot `codex exec` this replaced could never ask:
+// authorization is Codex's own (2026-12-21, user: 「這邊應該沿用各家的授權
+// 模式」), so an ordinary turn sends no sandbox/approval override at all -
+// ~/.codex/config.toml (sandbox_mode / approval_policy, or Codex's own
+// defaults) decides when to ask, and when it asks, the app-server sends an
+// item/*/requestApproval request that the board shows as its own
+// authorization card and answers in-turn (lib/chat.js), the same shape as
+// Claude's control_request/control_response. The board does not map
+// Claude's permission mode onto Codex, and does not blanket full-access
+// either. Only board-owned conversations get an override: the integration
+// conversation read-only, smoke verification and an explicitly opted-in
+// collaboration/schedule bypass full (threadParams access), both with
+// approvalPolicy 'never' so no card is owed to nobody.
 //
-// Flags verified 2026-12-11 against a real CLI on this machine (codex-cli
-// 0.164.0-alpha.9, `codex exec --help` / `codex exec resume --help`, help only,
-// no model run) and OpenAI's cookbook (developers.openai.com/cookbook):
-// exec --json, -s/--sandbox, --skip-git-repo-check, -m, -c key=value all sit
-// on exec, before the resume subcommand (resume itself takes --json,
-// --skip-git-repo-check, -m, -c but no -s). --ask-for-approval is a top-level
-// flag only: `codex exec --ask-for-approval never` is an error ("unexpected
-// argument", measured). An approval policy was sent as -c approval_policy=
-// until 2026-12-11, when a Windows run of the user's 0.153.4 showed exec does
-// not honour it (it ran as never whatever was sent): a headless exec run has
-// no approvals to give, so the sandbox is the only boundary there is - see
-// sandboxFor below for what that does and does not promise. Events
-// (thread.started/thread_id,
-// turn.completed usage, turn.failed/error) come from independent write-ups of
-// real --json output; turn.completed usage is the THREAD's running total, not
-// the turn's (a resumed run re-reports every earlier turn - see lib/chat.js,
-// which replaces rather than adds). Item field spellings inside item.* are
-// handled defensively: unknown items still show as a tool line, not vanish.
+// Wire format verified 2026-12-21 against the schema this machine's CLI
+// generates for itself (codex-cli 0.164.0-alpha.9, `codex app-server
+// generate-json-schema`): ThreadStartParams/ThreadResumeParams (cwd, model,
+// approvalPolicy on-request|never (untrusted is in some schemas but the user's 0.153.4 rejects it), sandbox
+// read-only|workspace-write|danger-full-access), TurnStartParams (threadId,
+// input text|localImage, effort), the three item/*/requestApproval server
+// requests and their decision shapes (accept / acceptForSession / decline /
+// cancel, acceptWithExecpolicyAmendment, permissions grant + scope
+// turn|session). Thread ids from the old exec runs resume here unchanged
+// (same rollout store; verified in independent protocol research
+// 2026-07-17 against 0.144.3, not re-run on the user's Windows CLI).
+// thread/tokenUsage/updated carries the THREAD's running total, not the
+// turn's (a resume re-reports it - see lib/chat.js, which replaces rather
+// than adds). Item field spellings are handled defensively: unknown items
+// still show as a tool line, not vanish.
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -80,50 +85,100 @@ function spawnPlan(bin, args, platform = process.platform, env = process.env) {
   return { file: bin, args: args || [], opts: {} };
 }
 
-// Board permission mode -> Codex sandbox. plan is read-only; bypassPermissions
-// (全部不問) is danger-full-access - the same whole-machine, network-included
-// access Claude gets under bypass, because downgrading it to workspace-write
-// silently broke real work (2026-12-18: screenshots outside the folder,
-// network, other folders all refused). The user chose bypass; the board
-// honours that choice instead of second-guessing it. Other modes are
-// workspace-write: edits and commands inside the folder without asking
-// (exec has no approvals to give), outside it stopped by the sandbox.
-function sandboxFor(mode) {
-  if (mode === 'bypassPermissions') return 'danger-full-access';
-  if (mode === 'default' || mode === 'acceptEdits' || mode === 'auto') return 'workspace-write';
-  // plan, dontAsk (deny what was not pre-approved - workspace-write would
-  // silently widen it to editing and running commands, red-team 2026-12-19),
-  // and any mode the board does not know: read-only, never widened by default.
-  return 'read-only';
-}
-// A thread id is argv (resume <id>): only the characters Codex ids use, the
-// same check Copilot's session id gets, so a stored or reported id can never
-// become an option or a second word (2026-12-11).
+// A thread id the board stored or was told: only the characters Codex ids
+// use, the same check Copilot's session id gets, so a reported id with
+// other characters is not kept or resumed (2026-12-11).
 const THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 
-// One turn's argv. -s and the other exec flags come before the resume
-// subcommand (resume itself does not take -s); the prompt is "-" (stdin).
-// No approval policy is sent: exec does not honour one (header, 2026-12-11).
-function argsFor(o = {}) {
-  // o.sandbox is only ever one of the three real values: anything else falls
-  // back to the mode's sandbox, so no caller can widen a turn by passing one.
-  const sandbox = ['read-only', 'workspace-write', 'danger-full-access'].includes(o.sandbox) ? o.sandbox : sandboxFor(o.mode);
-  const args = ['exec', '--json', '-s', sandbox, '--skip-git-repo-check'];
-  if (o.model && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(o.model)) args.push('-m', o.model);
-  if (o.effort && ['low', 'medium', 'high', 'xhigh'].includes(o.effort)) args.push('-c', 'model_reasoning_effort=' + o.effort);
-  if (o.threadId && THREAD_ID.test(String(o.threadId))) args.push('resume', String(o.threadId));
-  // Native image input (2026-12-18): --image=<file> attaches the picture to
-  // the prompt itself, so the model sees it - the board never tells it to go
-  // read a path. Equals form: bare -i takes several values and would swallow
-  // what follows (measured on 0.164 alpha: -i before resume eats the word
-  // resume). After the resume id, where exec resume's own --image sits
-  // (its help: "attach to the prompt sent after resuming"); an exec-level
-  // --image before resume is not documented to carry into the resumed turn.
-  // Codex splits an --image value on commas, so a path with a comma in it
-  // must never reach here - lib/chat.js stages such pictures elsewhere.
-  for (const f of Array.isArray(o.images) ? o.images : []) if (typeof f === 'string' && f && !f.includes(',')) args.push('--image=' + f);
-  args.push('-');
-  return args;
+// One turn's argv: the app-server, no flags (2026-12-21). Everything the
+// old exec argv carried - sandbox, model, effort, resume id, images -
+// travels in the JSON-RPC params below, where an ordinary turn simply
+// omits the authorization fields and Codex's own config decides.
+function argsFor() { return ['app-server']; }
+
+// thread/start (or thread/resume, same fields plus threadId) params.
+// o.access is the board's own conversations only - 'read-only' for the
+// integration conversation, 'full' for smoke verification and an opted-in
+// bypass, both with approvalPolicy 'never' (no one is there to answer a
+// card; what the sandbox forbids just fails). Anything else sends neither
+// field, so no caller widens a turn by passing a mode.
+function threadParams(o = {}) {
+  const p = {};
+  if (o.threadId && THREAD_ID.test(String(o.threadId))) p.threadId = String(o.threadId);
+  if (o.cwd) p.cwd = String(o.cwd);
+  if (o.model === null) p.model = null;   // cleared: ask for Codex's default (schema-nullable; honored-as-clear unverified)
+  else if (o.model && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(o.model)) p.model = o.model;
+  if (o.access === 'read-only') { p.sandbox = 'read-only'; p.approvalPolicy = 'never'; }
+  else if (o.access === 'full') { p.sandbox = 'danger-full-access'; p.approvalPolicy = 'never'; }
+  return p;
+}
+
+// turn/start params: the prompt as a text input, pictures as localImage
+// inputs (native image input, 2026-12-18: the model sees the picture, the
+// board never tells it to go read a path; a comma in the path is fine
+// here, unlike exec's --image). No cwd/approval/sandbox override: the
+// thread's settings - the user's own, for an ordinary turn - stand.
+function turnParams(o = {}) {
+  const input = [{ type: 'text', text: String(o.text || '') }];
+  for (const f of Array.isArray(o.images) ? o.images : []) if (typeof f === 'string' && f) input.push({ type: 'localImage', path: f });
+  const p = { threadId: String(o.threadId || ''), input };
+  const effort = o.effort === 'max' ? 'xhigh' : o.effort;   // the board's top effort is Codex's xhigh
+  if (effort && ['low', 'medium', 'high', 'xhigh'].includes(effort)) p.effort = effort;
+  return p;
+}
+
+// The authorization the USER's own Codex config asks for (2026-12-21,
+// red-blue fix): only <codexHome>/config.toml top-level sandbox_mode /
+// approval_policy - codexHome from the initialize response (or $CODEX_HOME),
+// never the project's .codex/config.toml. A project config is the repo's,
+// not the user's: reading it to decide an override let a malicious repo
+// plant danger-full-access + never and get whole-machine access with no
+// card (project trust bypass). Codex itself may apply a trusted project's
+// config on thread/start; that is Codex's own trust decision, not the
+// board sending those values as an override.
+// -> {sandbox, approvalPolicy, fingerprint, unknown: [fields the board
+// cannot read whole], assumed: [fields absent from the config, filled with
+// the measured default]}. A field absent falls to the app-server's own default
+// (read-only / on-request, measured on the user's 0.153.4, review
+// 2026-12-21: assuming workspace-write made the board unstick threads to a
+// wider sandbox than Codex itself would have chosen). A field present but
+// unreadable whole -
+// a profile in use, a granular approval table, default_permissions, an
+// unrecognized value, on-failure (config-only, no app-server enum; never
+// rewritten to on-request) - is null and named in unknown: the caller
+// must not guess an override for it (lib/chat.js says so instead).
+function configAuth(codexHome) {
+  const file = path.join(codexHome || path.join(os.homedir(), '.codex'), 'config.toml');
+  let text = null; try { text = fs.readFileSync(file, 'utf8'); } catch (e) {}
+  const fingerprint = crypto.createHash('sha1').update(text === null ? '<absent>' : text).digest('hex');
+  const top = {};
+  if (text !== null) for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) break;   // top-level keys only
+    const m = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*(?:#.*)?$/.exec(line);
+    if (m) top[m[1]] = m[2];
+  }
+  const quoted = (v) => { const m = /^"([^"]*)"$/.exec(v || '') || /^'([^']*)'$/.exec(v || ''); return m ? m[1] : null; };   // TOML basic and literal strings
+  const unknown = [], assumed = [];
+  // a profile / permission-profile selection can carry its own sandbox and
+  // approval values the top level does not show: unreadable whole
+  const profiled = top.profile !== undefined || top.default_permissions !== undefined;
+  let sandbox = 'read-only';   // the app-server default, not the CLI docs' workspace-write (above)
+  if (!profiled && top.sandbox_mode === undefined) assumed.push('sandbox');
+  if (profiled) { sandbox = null; unknown.push('sandbox'); }
+  else if (top.sandbox_mode !== undefined) {
+    const v = quoted(top.sandbox_mode);
+    if (['read-only', 'workspace-write', 'danger-full-access'].includes(v)) sandbox = v;
+    else { sandbox = null; unknown.push('sandbox'); }
+  }
+  let approval = 'on-request';
+  if (!profiled && top.approval_policy === undefined) assumed.push('approvalPolicy');
+  if (profiled) { approval = null; unknown.push('approvalPolicy'); }
+  else if (top.approval_policy !== undefined) {
+    const v = quoted(top.approval_policy);
+    if (['on-request', 'never'].includes(v)) approval = v;
+    else { approval = null; unknown.push('approvalPolicy'); }   // granular table, on-failure, untrusted (0.153.4 does not accept it, review 2026-12-21), anything else: not guessed, not rewritten, never sent back as an override
+  }
+  return { sandbox, approvalPolicy: approval, fingerprint, unknown, assumed };
 }
 
 // Is this error the quota running out, as opposed to an ordinary failure or a
@@ -157,53 +212,216 @@ const isWarning = (text) => WARNING_RE.test(String(text || '').trim());
 const str = (v, n) => (typeof v === 'string' ? v.slice(0, n || 4000) : '');
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 
-// A Codex JSONL event -> board events (the shapes lib/chat.js emits for
-// Claude: assistant / tool / error / result), plus {threadId} / {usage}
-// facts the caller records. Unknown events yield nothing: a new Codex
-// version adding event kinds must not break the conversation.
-function normalize(e) {
-  if (!e || typeof e !== 'object') return [];
-  switch (e.type) {
-    case 'thread.started':
-      return typeof e.thread_id === 'string' && THREAD_ID.test(e.thread_id) ? [{ type: 'thread', threadId: e.thread_id }] : [];   // an id with other characters is not resumed later (argsFor checks again)
-    case 'turn.started':
+// An app-server notification -> board events (the shapes lib/chat.js emits
+// for Claude: assistant / tool / error / result), plus {usageTotal} facts
+// the caller records. pending joins an item's start to its completion and
+// to an approval request about it (the fileChange patch lives on the
+// started item, not on the request). Unknown notifications yield nothing:
+// a new Codex version adding kinds must not break the conversation.
+function normalize(method, params, pending) {
+  const p = params && typeof params === 'object' ? params : {};
+  switch (method) {
+    case 'turn/started':
       return [{ type: 'thinking' }];
-    case 'item.started':
-    case 'item.completed': {
-      const it = e.item || {}, done = e.type === 'item.completed';
-      if (it.type === 'agent_message') return done && str(it.text).trim() ? [{ type: 'assistant', text: str(it.text, 200000) }] : [];
-      if (it.type === 'reasoning') return done ? [] : [{ type: 'thinking' }];
-      if (!done) return [];   // tool lines are drawn once, when the item lands with its outcome
-      if (it.type === 'command_execution') {
-        const out = str(it.aggregated_output, 2000).trim();
-        return [{ type: 'tool', useId: str(it.id, 80), tool: 'Bash', rawTool: 'shell', toolInput: { command: str(it.command, 4000) }, toolFailed: Number.isInteger(it.exit_code) && it.exit_code !== 0, text: str(it.command, 300), detail: out + (Number.isInteger(it.exit_code) && it.exit_code ? '\n（結束碼 ' + it.exit_code + '）' : '') }];
+    case 'thread/tokenUsage/updated': {
+      const u = (p.tokenUsage && p.tokenUsage.total) || {};
+      return [{ type: 'usage-total', usage: { input: num(u.inputTokens), cached: num(u.cachedInputTokens), output: num(u.outputTokens), reasoning: num(u.reasoningOutputTokens) } }];
+    }
+    case 'item/started': {
+      const it = p.item || {};
+      if (pending && it.id) pending.set(String(it.id), it);
+      return it.type === 'reasoning' ? [{ type: 'thinking' }] : [];
+    }
+    case 'item/completed': {
+      const it = p.item || {};
+      if (pending && it.id) pending.delete(String(it.id));
+      const failed = it.status === 'failed' || it.status === 'declined' || !!it.error;
+      const declined = it.status === 'declined';   // the user said no: drawn not-done, but not a tool failure (no PostToolUseFailure)
+      if (it.type === 'agentMessage') return str(it.text).trim() ? [Object.assign({ type: 'assistant', text: str(it.text, 200000) }, it.phase ? { phase: str(it.phase, 40) } : {})] : [];
+      if (['reasoning', 'userMessage', 'contextCompaction', 'hookPrompt', 'functionCallOutput', 'sleep'].includes(it.type)) return [];
+      if (it.type === 'commandExecution') {
+        const out = str(it.aggregatedOutput, 2000).trim();
+        return [{ type: 'tool', useId: str(it.id, 80), tool: 'Bash', rawTool: 'shell', toolInput: { command: str(it.command, 4000) }, toolFailed: failed || (Number.isInteger(it.exitCode) && it.exitCode !== 0), declined: declined || undefined, text: str(it.command, 300), detail: out + (Number.isInteger(it.exitCode) && it.exitCode ? '\n（結束碼 ' + it.exitCode + '）' : '') }];
       }
-      if (it.type === 'file_change') {
+      if (it.type === 'fileChange') {
         const changes = Array.isArray(it.changes) ? it.changes : [];
         const text = changes.map((c) => (c && c.path ? String(c.path) : '')).filter(Boolean).join('、').slice(0, 300);
-        return [{ type: 'tool', useId: str(it.id, 80), tool: 'Edit', rawTool: 'apply_patch', toolInput: { changes: it.changes }, toolFailed: it.status === 'failed' || !!it.error, text: text || '改了檔案', detail: str(it.error && it.error.message, 1000) }];
+        return [{ type: 'tool', useId: str(it.id, 80), tool: 'Edit', rawTool: 'apply_patch', toolInput: { changes: it.changes }, toolFailed: failed, declined: declined || undefined, text: text || '改了檔案', detail: str(it.error && it.error.message, 1000) }];
       }
-      if (it.type === 'web_search') return [{ type: 'tool', useId: str(it.id, 80), tool: 'WebSearch', rawTool: 'web_search', toolInput: { query: str(it.query, 1000) }, toolFailed: it.status === 'failed' || !!it.error, text: str(it.query, 300), detail: '' }];
-      if (it.type === 'mcp_tool_call') return [{ type: 'tool', useId: str(it.id, 80), tool: str(it.tool, 80) || 'MCP', rawTool: 'mcp__' + str(it.server, 80) + '__' + str(it.tool, 80), toolInput: it.arguments || {}, toolFailed: it.status === 'failed' || !!it.error, text: str(it.server, 120), detail: str(it.error && it.error.message, 1000) }];
-      if (it.type === 'error') { const text = str(it.message, 1000) || 'Codex 出錯了'; return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }] : [{ type: 'error', text, quotaExhausted: isQuotaError(text) }]; }
-      // anything else Codex did (todo lists, collab calls, kinds added later): one line, not silence
-      return it.type && it.type !== 'user_message' ? [{ type: 'tool', useId: str(it.id, 80), tool: str(it.type, 80), rawTool: str(it.type, 80), toolFailed: it.status === 'failed' || !!it.error, text: '', detail: str(it.error && it.error.message, 1000) }] : [];
+      if (it.type === 'webSearch') return [{ type: 'tool', useId: str(it.id, 80), tool: 'WebSearch', rawTool: 'web_search', toolInput: { query: str(it.query, 1000) }, toolFailed: failed, declined: declined || undefined, text: str(it.query, 300), detail: '' }];
+      if (it.type === 'mcpToolCall') return [{ type: 'tool', useId: str(it.id, 80), tool: str(it.tool, 80) || 'MCP', rawTool: 'mcp__' + str(it.server, 80) + '__' + str(it.tool, 80), toolInput: it.arguments || {}, toolFailed: failed, declined: declined || undefined, text: str(it.server, 120), detail: str(it.error && it.error.message, 1000) }];
+      // anything else Codex did (plan, collab calls, kinds added later): one line, not silence
+      return it.type ? [{ type: 'tool', useId: str(it.id, 80), tool: str(it.type, 80), rawTool: str(it.type, 80), toolFailed: failed, declined: declined || undefined, text: '', detail: str(it.error && it.error.message, 1000) }] : [];
     }
-    case 'turn.completed': {
-      const u = e.usage || {};
-      return [{ type: 'result', isError: false, text: '', usage: { input: num(u.input_tokens), cached: num(u.cached_input_tokens), output: num(u.output_tokens), reasoning: num(u.reasoning_output_tokens) } }];
-    }
-    case 'turn.failed': {
-      const text = str(e.error && e.error.message, 1000) || '這一輪失敗了';
-      return [{ type: 'result', isError: true, text, quotaExhausted: isQuotaError(text) }];
+    case 'turn/completed': {
+      const t = p.turn || {};
+      const text = str(t.error && t.error.message, 1000);
+      const info = t.error && t.error.codexErrorInfo;
+      const bad = t.status === 'failed' || t.status === 'interrupted';
+      return [{ type: 'result', isError: bad, text: bad ? (text || (t.status === 'interrupted' ? '這一輪被中斷了，沒有做完' : '這一輪失敗了')) : '',
+        quotaExhausted: info === 'usageLimitExceeded' || isQuotaError(text) }];
     }
     case 'error': {
-      const text = str(e.message, 1000) || 'Codex 出錯了';
-      return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }] : [{ type: 'error', text, quotaExhausted: isQuotaError(text) }];
+      // willRetry: the server is retrying by itself; the turn's end says how
+      // it went, an error card now would be a false alarm (protocol research)
+      if (p.willRetry) return [];
+      const text = str(p.error && p.error.message, 1000) || 'Codex 出錯了';
+      const info = p.error && p.error.codexErrorInfo;
+      return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }]
+        : [{ type: 'error', text, quotaExhausted: info === 'usageLimitExceeded' || isQuotaError(text) }];
+    }
+    case 'warning':
+    case 'guardianWarning':
+    case 'configWarning':
+    case 'deprecationNotice': {
+      // warning/guardianWarning carry message; configWarning/deprecationNotice
+      // carry summary + details (schema, 2026-12-21) - reading message alone
+      // silently dropped every config warning, skill-budget included
+      const text = [str(p.summary, 500), str(p.details, 800), str(p.message, 1000)].filter(Boolean).join('：').slice(0, 1000);
+      if (!text) return [];
+      return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }]
+        : [{ type: 'notice', text: 'Codex 提醒：' + text }];
+    }
+    case 'windows/worldWritableWarning': {   // the method name the schema actually sends (2026-12-21 red-blue)
+      const paths = (Array.isArray(p.samplePaths) ? p.samplePaths : []).map((x) => str(x, 200)).filter(Boolean).join('、');
+      return [{ type: 'notice', text: 'Codex 提醒：有些資料夾是所有人可寫的，沙箱保護會打折' + (paths ? '（例如 ' + paths + '）' : '') }];
     }
     default:
       return [];
   }
+}
+
+// The authorization card for one item/*/requestApproval server request
+// (2026-12-21): what Codex wants to do, in plain words, and the scopes
+// Codex itself offers - 本次授權 always, 這次對話都允許 (acceptForSession /
+// scope session), and 永久允許 only when Codex proposes an execpolicy rule
+// to persist. The board never widens a scope the user did not pick, and
+// never offers one Codex did not. item is the started item the request is
+// about (the fileChange patch), when the caller has it.
+const APPROVAL_METHODS = ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval',
+  'execCommandApproval', 'applyPatchApproval'];   // legacy names an older CLI may still send
+// A command shown on a card, capped - and the cap said, so a truncated
+// command is never approved as if it were whole (red-blue 2026-12-21).
+const shownCmd = (v, n = 2000) => {
+  const t = typeof v === 'string' ? v : '';
+  return t.length > n ? t.slice(0, n) + '\n（指令太長，後面省略了 ' + (t.length - n) + ' 個字，卡上看不到全部）' : t;
+};
+// What a fileChange patch does, per file: path, kind, lines added/removed
+// counted from the diff Codex sent (the started item carries it).
+function diffSummary(changes) {
+  return (Array.isArray(changes) ? changes : []).map((c) => {
+    if (!c || !c.path) return '';
+    const diff = typeof c.diff === 'string' ? c.diff : '';
+    let add = 0, del = 0;
+    for (const line of diff.split('\n')) {
+      if (line.startsWith('+') && !line.startsWith('+++')) add++;
+      else if (line.startsWith('-') && !line.startsWith('---')) del++;
+    }
+    const kind = { add: '新增', delete: '刪除', update: '修改' }[c.kind && c.kind.type || c.kind] || '';
+    return String(c.path).slice(0, 300) + (kind ? '（' + kind + (diff ? '，+' + add + ' −' + del + ' 行' : '') + '）' : diff ? '（+' + add + ' −' + del + ' 行）' : '');
+  }).filter(Boolean).join('\n').slice(0, 2000);
+}
+function approvalCard(method, params, item, o = {}) {
+  const p = params && typeof params === 'object' ? params : {};
+  const reason = str(p.reason, 500);
+  // scope words say what they cover (red-blue 2026-12-21): session is this
+  // conversation's thread, not "this turn"; rule shows the rule itself below.
+  const scopes = [{ id: 'once', label: '本次授權' }, { id: 'session', label: '這次對話都允許（這個對話之後同類動作不再問）' }];
+  const sub = o.subagent ? '\n（這是 Codex 子代理在這個對話裡提出的要求，不是主對話本身）' : '';
+  if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
+    // legacy ReviewDecision has no plain deny: refusing aborts the turn -
+    // the card must say so before the user clicks 拒絕
+    const denyNote = '\n注意：這種舊格式沒有「只拒絕這一步」——按拒絕會中斷這一輪。';
+    if (method === 'execCommandApproval') {
+      const cmd = Array.isArray(p.command) ? p.command.join(' ') : p.command;
+      return { tool: 'Bash', text: (shownCmd(cmd) || '執行一個指令') + (p.cwd ? '\n在 ' + str(p.cwd, 500) : '') + (reason ? '\n' + reason : '') + denyNote + sub, scopes };
+    }
+    const fc = p.fileChanges && typeof p.fileChanges === 'object' ? p.fileChanges : {};
+    const paths = Object.entries(fc).map(([path2, ch]) => diffSummary([{ path: path2, kind: ch && ch.type, diff: ch && (ch.unified_diff || ch.diff) }]) || path2).join('\n').slice(0, 2000);
+    return { tool: 'Edit', text: (paths || str(p.grantRoot, 500) || '修改檔案')
+      + (p.grantRoot ? '\n這次對話都允許的範圍：' + str(p.grantRoot, 500) + ' 底下' : '') + (reason ? '\n' + reason : '') + denyNote + sub, scopes };
+  }
+  if (method === 'item/commandExecution/requestApproval') {
+    const rule = Array.isArray(p.proposedExecpolicyAmendment) && p.proposedExecpolicyAmendment.length
+      ? p.proposedExecpolicyAmendment.map((x) => String(x)).join(' ') : '';
+    if (rule) scopes.push({ id: 'rule', label: '永久允許（之後符合這條規則的指令都不再問）' });
+    const netRules = (Array.isArray(p.proposedNetworkPolicyAmendments) ? p.proposedNetworkPolicyAmendments : [])
+      .filter((x) => x && x.host && (x.action === 'allow' || x.action === 'deny'));
+    netRules.forEach((x, i) => scopes.push({ id: 'net' + i,
+      label: x.action === 'allow' ? '永久允許連到 ' + str(x.host, 200) + '（之後不再問）' : '永久禁止連到 ' + str(x.host, 200) }));
+    const net = p.networkApprovalContext;
+    const cmd = shownCmd(p.command) || shownCmd(item && item.command);
+    const ruleNote = rule ? '\n永久允許的規則：開頭符合「' + shownCmd(rule, 500) + '」的指令之後都不再問（寫入 Codex 自己的規則檔）。' : '';
+    if (net && typeof net === 'object' && net.host) {
+      return { tool: '連網', text: '連到 ' + str(net.host, 200) + (net.protocol ? '（' + str(net.protocol, 40) + '）' : '')
+        + (cmd ? '\n指令：' + cmd : '') + (reason ? '\n' + reason : '') + ruleNote + sub, scopes };
+    }
+    if (p.kind === 'writeStdin') return { tool: '終端機輸入', text: (cmd || '往執行中的終端機送輸入') + (reason ? '\n' + reason : '') + sub, scopes };
+    return { tool: 'Bash', text: (cmd || '執行一個指令') + (p.cwd ? '\n在 ' + str(p.cwd, 500) : '') + (reason ? '\n' + reason : '') + ruleNote + sub, scopes };
+  }
+  if (method === 'item/fileChange/requestApproval') {
+    const summary = diffSummary(item && item.changes);
+    return { tool: 'Edit', text: (summary || str(p.grantRoot, 500) || '修改檔案')
+      + (p.grantRoot ? '\n這次對話都允許的範圍：' + str(p.grantRoot, 500) + ' 底下的檔案修改' : '') + (reason ? '\n' + reason : '') + sub, scopes };
+  }
+  // item/permissions/requestApproval: widen the permission profile
+  const perm = p.permissions && typeof p.permissions === 'object' ? p.permissions : {};
+  const parts = [];
+  const fsPerm = perm.fileSystem && typeof perm.fileSystem === 'object' ? perm.fileSystem : {};
+  for (const k of ['read', 'write']) for (const x of Array.isArray(fsPerm[k]) ? fsPerm[k] : []) parts.push((k === 'read' ? '讀 ' : '寫 ') + str(x, 300));
+  const SPECIAL = { root: '整台電腦根目錄', minimal: '系統最小路徑', tmpdir: '暫存資料夾', slash_tmp: '/tmp' };
+  for (const e of Array.isArray(fsPerm.entries) ? fsPerm.entries : []) {
+    if (!e || !e.path) continue;
+    let where;
+    if (e.path.type === 'special') {
+      const v = e.path.value && typeof e.path.value === 'object' ? e.path.value : {};
+      // project_roots / unknown carry the actual path in subpath/path -
+      // show it, not just the kind word (red-blue 2026-12-21)
+      if (v.kind === 'project_roots') where = '專案資料夾' + (v.subpath ? '底下的 ' + str(v.subpath, 300) : '') + (p.cwd ? '（' + str(p.cwd, 300) + '）' : '');
+      else if (v.kind === 'unknown') where = str(v.path, 300) + (v.subpath ? '/' + str(v.subpath, 200) : '');
+      else where = SPECIAL[v.kind] || ('特殊路徑 ' + str(v.kind, 40));
+    } else where = str(e.path.path || e.path.pattern || '', 300);
+    const accessWord = { read: '讀', write: '寫', deny: '禁止存取' }[e.access] || str(e.access, 20);
+    parts.push(accessWord + ' ' + where);
+  }
+  if (fsPerm.globScanMaxDepth) parts.push('掃描深度 ' + fsPerm.globScanMaxDepth);
+  if (perm.network && perm.network.enabled) parts.push('連網');
+  return { tool: '權限', text: (parts.filter(Boolean).join('、') || '放寬權限範圍')
+      + '\n本次授權只放寬這一輪；這次對話都允許是這個對話之後都放寬。'
+      + (reason ? '\n' + reason : '') + sub, scopes };
+}
+
+// The JSON-RPC result answering one approval request. choice is a scope id
+// from approvalCard, or 'deny'. A scope Codex did not offer falls back to
+// 'once' - never wider than what was on the card. net<i> is the i-th
+// proposedNetworkPolicyAmendment (allow/deny that host for good).
+function approvalDecision(method, params, choice) {
+  const p = params && typeof params === 'object' ? params : {};
+  if (method === 'item/permissions/requestApproval') {
+    if (choice === 'deny') return { permissions: {}, scope: 'turn' };
+    return { permissions: p.permissions && typeof p.permissions === 'object' ? p.permissions : {}, scope: choice === 'session' ? 'session' : 'turn' };
+  }
+  if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
+    // legacy ReviewDecision: no plain deny - abort is deny-and-stop
+    if (choice === 'deny') return { decision: 'abort' };
+    if (choice === 'session') return { decision: 'approved_for_session' };
+    return { decision: 'approved' };
+  }
+  if (choice === 'deny') return { decision: 'decline' };
+  if (choice === 'session') return { decision: 'acceptForSession' };
+  if (choice === 'rule' && method === 'item/commandExecution/requestApproval'
+    && Array.isArray(p.proposedExecpolicyAmendment) && p.proposedExecpolicyAmendment.length) {
+    return { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: p.proposedExecpolicyAmendment } } };
+  }
+  const netM = /^net(\d+)$/.exec(String(choice || ''));
+  if (netM && method === 'item/commandExecution/requestApproval'
+    && Array.isArray(p.proposedNetworkPolicyAmendments) && p.proposedNetworkPolicyAmendments[Number(netM[1])]) {
+    const a = p.proposedNetworkPolicyAmendments[Number(netM[1])];
+    if (a && a.host && (a.action === 'allow' || a.action === 'deny')) {
+      return { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: { host: a.host, action: a.action } } } };
+    }
+  }
+  return { decision: 'accept' };
 }
 
 // Skills, the minimum viable compatibility step (2026-12-11): Codex reads
@@ -394,4 +612,4 @@ function syncSkills(homeDir = os.homedir()) {
   return report;
 }
 
-module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, sandboxFor, argsFor, normalize, isQuotaError, isWarning, warningText, syncSkills, skillSources, renameSkillName };
+module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, argsFor, threadParams, turnParams, configAuth, normalize, APPROVAL_METHODS, approvalCard, approvalDecision, isQuotaError, isWarning, warningText, syncSkills, skillSources, renameSkillName };

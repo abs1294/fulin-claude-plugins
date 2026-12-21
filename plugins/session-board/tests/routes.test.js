@@ -41,7 +41,7 @@ let lineOn = false; const pushed = [];              // LINE: connected or not, w
 const procs = [];                                 // Claude processes "started"
 const fakeSpawn = (bin, args, opts) => {
   const p = new EventEmitter(); p.pid = 900000 + procs.length; p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
-  p.stdin = Object.assign(new EventEmitter(), { written: [], write(s) { try { this.written.push(JSON.parse(s)); } catch (e) { this.written.push(s); } return true; }, end() { setImmediate(() => p.emit('exit', 0)); } });
+  p.stdin = Object.assign(new EventEmitter(), { written: [], write(s, cb) { try { this.written.push(JSON.parse(s)); } catch (e) { this.written.push(s); } if (cb) setImmediate(cb); return true; }, end() { setImmediate(() => p.emit('exit', 0)); } });
   p.kill = () => { setImmediate(() => p.emit('exit', null)); }; p.unref = () => {};
   p.out = (o) => p.stdout.emit('data', JSON.stringify(o) + '\n');
   procs.push({ bin, args, opts, p }); did.push('spawn ' + bin);
