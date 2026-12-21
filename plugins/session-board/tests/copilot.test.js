@@ -1,14 +1,18 @@
 'use strict';
 // node --test plugins/session-board/tests/copilot.test.js
-// Copilot conversations (2026-12-11, stage 3): the adapter's tool whitelist and
-// event normalization, and whole turns through Channels with a fake copilot
-// process emitting JSONL in the documented envelope ({type, data}).
+// Copilot conversations (2026-12-11, stage 3; headless stdio JSON-RPC
+// 2026-12-21): argv, session/send params, Content-Length framing, the
+// authorization card and its decisions, event normalization, and whole
+// turns through Channels with a fake copilot server (tests/_fake.js
+// fakeCopilotRpc: the old JSONL script shape, translated onto ping ->
+// session.create|resume -> session.send, session.event notifications,
+// permission.requested cards and session.idle).
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./_tmp');
-const { fakeCli, fakeCodexRpc, codexHandshake, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
+const { fakeCopilotRpc, fakeCodexRpc, codexHandshake, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
 const Copilot = require('../lib/copilot');
 const { Channels } = require('../lib/chat');
 
@@ -16,22 +20,118 @@ const made = [];
 const tmp = () => { const d = tmpDir('session-board-copilot-'); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 
-test('own authorization: ordinary turns carry no allow/deny flags, board-owned ones do (2026-12-21)', () => {
-  for (const m of ['plan', 'dontAsk', 'default', 'acceptEdits', 'auto', 'bypassPermissions', '', 'weird']) {
-    const args = Copilot.argsFor({ mode: m, sessionId: 's-1' });
-    assert.ok(!args.some((a) => a.startsWith('--allow') || a.startsWith('--deny')), m + ': no permission flag: ' + args.join(' '));
-    assert.ok(!args.some((a) => a.startsWith('--model')), 'no model chosen: the free plan auto-selects');
+test('args: headless stdio server only, whatever access/session/images an old caller passes (2026-12-21)', () => {
+  const want = ['--headless', '--no-auto-update', '--stdio'];
+  assert.deepStrictEqual(Copilot.argsFor(), want);
+  for (const o of [{ access: 'full' }, { access: 'read-only' }, { access: '' }, { mode: 'bypassPermissions', sessionId: 's-1' },
+    { sessionId: '--yolo', access: 'full', images: ['/x/a.png'] }]) {
+    const args = Copilot.argsFor(o);
+    assert.deepStrictEqual(args, want, JSON.stringify(o) + ': access is card policy, session/images are RPC params, none is argv');
+    assert.ok(!args.some((a) => a.startsWith('--allow') || a.startsWith('--deny') || a.startsWith('--model') || a.startsWith('--resume') || a.startsWith('--attachment')),
+      'no permission/model/resume/attachment flag: ' + args.join(' '));
   }
   assert.strictEqual(Copilot.toolsFor, undefined, 'the board whitelist is gone, not renamed');
-  assert.deepStrictEqual(Copilot.accessFlags('read-only'), ['--allow-tool=read', '--deny-tool=write,shell,url,memory'], 'integration conversation stays read-only');
-  assert.deepStrictEqual(Copilot.accessFlags('full'), ['--allow-all'], 'verify / opted-in bypass runs full');
-  assert.deepStrictEqual(Copilot.accessFlags('whatever'), [], 'an unknown access sends no flag');
+  assert.strictEqual(Copilot.accessFlags, undefined, 'the argv permission flags are gone, not renamed');
 });
 
-test('args: json output, no-ask-user, resume by id, prompt on stdin', () => {
-  assert.deepStrictEqual(Copilot.argsFor({}), ['--output-format=json', '--no-ask-user']);
-  assert.deepStrictEqual(Copilot.argsFor({ sessionId: 'abc-123' }).slice(-1), ['--resume=abc-123']);
-  assert.ok(!Copilot.argsFor({ sessionId: '--yolo' }).some((a) => a.includes('yolo')), 'a session id is never an option');
+test('session/send params: user input declared, read-only is manual mode, pictures are attachments', () => {
+  assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj' }), { interaction: { requestUserInput: true }, workingDirectory: '/proj' },
+    'ordinary: no permissions mode, Copilot\'s own mode and saved approvals decide what asks');
+  assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj', access: 'full' }), { interaction: { requestUserInput: true }, workingDirectory: '/proj', permissions: { mode: 'allow-all' } },
+    '全部不問 is whole-machine allow-all, not policy on surfaced requests only');
+  assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj', access: 'read-only' }),
+    { interaction: { requestUserInput: true }, workingDirectory: '/proj', permissions: { mode: 'manual' } },
+    'no read-only mode exists: manual makes every request surface for rejection');
+  assert.deepStrictEqual(Copilot.sessionParams({ sessionId: 'cp-1', cwd: '/proj' }),
+    { interaction: { requestUserInput: true }, sessionId: 'cp-1', workingDirectory: '/proj' }, 'resume carries the stored id');
+  assert.ok(!('sessionId' in Copilot.sessionParams({ sessionId: '--yolo' })), 'a session id is never an option');
+  assert.ok(!('model' in Copilot.sessionParams({ cwd: '/proj' })), 'no model chosen: the free plan auto-selects');
+  assert.deepStrictEqual(Copilot.sendParams({ sessionId: 'cp-1', text: '看圖', images: ['/x/a.png', '', 3] }),
+    { sessionId: 'cp-1', prompt: '看圖', attachments: [{ type: 'file', path: '/x/a.png' }] });
+  assert.deepStrictEqual(Copilot.sendParams({ sessionId: 'cp-1', text: 'hi' }), { sessionId: 'cp-1', prompt: 'hi' }, 'no pictures, no attachments field');
+});
+
+test('frame/parseFrame: Content-Length bytes, split and sticky chunks, bad headers reported not guessed', () => {
+  const one = Copilot.frame({ method: 'ping', params: { message: '中文' } });
+  assert.match(one.toString('utf8'), /^Content-Length: \d+\r\n\r\n\{/, 'vscode-jsonrpc framing');
+  assert.strictEqual(Number(/^Content-Length: (\d+)/.exec(one)[1]), Buffer.byteLength(JSON.stringify({ method: 'ping', params: { message: '中文' } })),
+    'the length counts utf8 bytes, not characters');
+  assert.deepStrictEqual(Copilot.parseFrame(one).messages, [{ method: 'ping', params: { message: '中文' } }]);
+  assert.strictEqual(Copilot.parseFrame(one).rest.length, 0);
+  // sticky: two frames in one chunk, both come out
+  const two = Buffer.concat([Copilot.frame({ id: 1, result: {} }), Copilot.frame({ method: 'session.event', params: { sessionId: 's', event: { type: 'session.idle', data: {} } } })]);
+  assert.deepStrictEqual(Copilot.parseFrame(two).messages.map((m) => m.id || m.method), [1, 'session.event']);
+  // split: every prefix is rest, the whole parses - header and body alike
+  for (let i = 0; i < two.length; i++) {
+    const part = Copilot.parseFrame(two.slice(0, i));
+    const whole = Copilot.parseFrame(Buffer.concat([part.rest, two.slice(i)]));
+    assert.deepStrictEqual(part.messages.concat(whole.messages).map((m) => m.id || m.method), [1, 'session.event'], 'split at ' + i);
+    assert.strictEqual(whole.rest.length, 0, 'split at ' + i);
+  }
+  // an incomplete tail stays in rest, untouched
+  const tail = Copilot.parseFrame(Buffer.concat([one, Buffer.from('Content-Length: 9\r\n\r\n{"id":2')]));
+  assert.strictEqual(tail.messages.length, 1);
+  assert.strictEqual(tail.rest.toString(), 'Content-Length: 9\r\n\r\n{"id":2');
+  // other headers are ignored, header name case does not matter
+  const typed = Buffer.from('content-type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: 7\r\n\r\n{"a":1}');
+  assert.deepStrictEqual(Copilot.parseFrame(typed).messages, [{ a: 1 }]);
+  // bad headers: reported, buffer dropped, nothing guessed
+  for (const bad of ['X-Test: 1\r\n\r\n{"a":1}', 'Content-Length: nope\r\n\r\n{"a":1}', 'Content-Length: -1\r\n\r\n{}',
+    'Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}', 'Content-Length: 99999999999\r\n\r\n{}', 'garbage\r\n\r\n{}']) {
+    const r = Copilot.parseFrame(Buffer.from(bad));
+    assert.deepStrictEqual(r.messages, [], bad);
+    assert.strictEqual(r.rest.length, 0, bad);
+    assert.match(r.error, /標頭/, bad);
+  }
+  // a body that is not JSON keeps its framing: skipped, next frame parses
+  const notJson = Buffer.concat([Buffer.from('Content-Length: 3\r\n\r\nxyz'), one]);
+  const r2 = Copilot.parseFrame(notJson);
+  assert.strictEqual(r2.messages.length, 1);
+  assert.match(r2.error, /不是 JSON/);
+  assert.deepStrictEqual(Copilot.parseFrame(Buffer.alloc(0)), { messages: [], rest: Buffer.alloc(0) });
+});
+
+test('approvalCard/approvalDecision/accessDecision: Copilot\'s scopes only, policy for board-owned turns', () => {
+  const shell = { kind: 'shell', fullCommandText: 'rm -rf build', intention: '清掉建置產物', canOfferSessionApproval: true };
+  const card = Copilot.approvalCard(shell);
+  assert.strictEqual(card.tool, 'Bash');
+  assert.match(card.text, /rm -rf build/);
+  assert.match(card.text, /清掉建置產物/);
+  assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session'], 'session offered because Copilot offered it');
+  assert.deepStrictEqual(Copilot.approvalCard({ ...shell, canOfferSessionApproval: false }).scopes.map((s) => s.id), ['once'],
+    'no session scope Copilot did not offer');
+  assert.deepStrictEqual(Copilot.approvalCard({ kind: 'write', fileName: 'a.js', diff: '-old\n+new' }),
+    { tool: 'Edit', text: 'a.js\n-old\n+new', scopes: [{ id: 'once', label: '本次授權' }] });
+  assert.strictEqual(Copilot.approvalCard({ kind: 'write', path: '/x/b.txt' }).tool, 'Write');
+  assert.deepStrictEqual([Copilot.approvalCard({ kind: 'read', path: '/x/a.js' }).tool, Copilot.approvalCard({ kind: 'read', path: '/x/a.js' }).text], ['Read', '/x/a.js']);
+  assert.deepStrictEqual([Copilot.approvalCard({ kind: 'url', url: 'https://example.com/x' }).tool, Copilot.approvalCard({ kind: 'url', url: 'https://example.com/x' }).text],
+    ['連網', 'https://example.com/x']);
+  assert.strictEqual(Copilot.approvalCard({ kind: 'memory', intention: '記住偏好' }).tool, '記憶');
+  assert.strictEqual(Copilot.approvalCard({ kind: 'mcp', toolName: 'github__search', intention: '找 issue' }).tool, 'github__search');
+  assert.strictEqual(Copilot.approvalCard({ kind: 'custom-tool', toolName: 'lookup' }).tool, 'lookup');
+  assert.strictEqual(Copilot.approvalCard({ kind: 'hook', toolName: 'pre-commit' }).tool, 'pre-commit');
+  assert.strictEqual(Copilot.approvalCard({ kind: 'something-new' }).text, '執行一個動作', 'an unknown kind still gets a card, not silence');
+  assert.strictEqual(Copilot.approvalCard(null).scopes.length, 1);
+  const long = Copilot.approvalCard({ kind: 'shell', fullCommandText: 'x'.repeat(3000) });
+  assert.match(long.text, /省略了 1000 個字/, 'a truncated command says so, never approved as if whole');
+
+  assert.deepStrictEqual(Copilot.approvalDecision('once', shell), { kind: 'approve-once' });
+  assert.deepStrictEqual(Copilot.approvalDecision('session', shell), { kind: 'approve-for-session' });
+  assert.deepStrictEqual(Copilot.approvalDecision('session', { ...shell, canOfferSessionApproval: false }), { kind: 'approve-once' },
+    'a session scope not offered falls back to once, never wider');
+  assert.deepStrictEqual(Copilot.approvalDecision('session'), { kind: 'approve-once' });
+  assert.deepStrictEqual(Copilot.approvalDecision('deny', shell), { kind: 'reject' });
+  assert.deepStrictEqual(Copilot.approvalDecision('unavailable', shell), { kind: 'user-not-available' });
+  assert.deepStrictEqual(Copilot.approvalDecision('whatever', shell), { kind: 'reject' }, 'an unrecognized choice rejects, never approves');
+  assert.deepStrictEqual(Copilot.approvalDecision(undefined, shell), { kind: 'reject' });
+
+  assert.deepStrictEqual(Copilot.accessDecision('full', shell), { kind: 'approve-once' }, 'full approves once, a policy never picks the wider scope');
+  assert.deepStrictEqual(Copilot.accessDecision('read-only', { kind: 'read', path: '/x' }), { kind: 'approve-once' });
+  for (const kind of ['shell', 'write', 'url', 'memory', 'mcp', 'custom-tool', 'hook', 'something-new', undefined]) {
+    assert.deepStrictEqual(Copilot.accessDecision('read-only', { kind }), { kind: 'reject' }, 'read-only rejects ' + kind);
+  }
+  assert.strictEqual(Copilot.accessDecision('', shell), null, 'an ordinary turn gets the card');
+  assert.strictEqual(Copilot.accessDecision(undefined, shell), null);
 });
 
 test('normalize: session, message, tool start+complete joined, result, unknown kinds shown', () => {
@@ -53,6 +153,16 @@ test('normalize: session, message, tool start+complete joined, result, unknown k
   assert.deepStrictEqual([done[0].isError, done[0].credits, done[0].premiumRequests, done[0].sessionId], [false, null, null, 's-9']);
   const credited = Copilot.normalize({ type: 'result', sessionId: 's-9', exitCode: 0, usage: { premiumRequests: 2 } }, pending);
   assert.strictEqual(credited[0].premiumRequests, 2);
+  // session.idle is the SDK turn's end: a result, usage unknown (2026-12-21)
+  assert.deepStrictEqual(Copilot.normalize({ type: 'session.idle', data: { sessionId: 's-9' } }, pending),
+    [{ type: 'result', isError: false, text: '', sessionId: 's-9', credits: null, premiumRequests: null, quotaExhausted: false }]);
+  assert.deepStrictEqual(Copilot.normalize({ type: 'session.idle', data: {} }, pending)[0].sessionId, undefined,
+    'the caller already knows the session it created');
+  assert.strictEqual(Copilot.normalize({ type: 'session.idle', data: { error: { message: 'boom' } } }, pending)[0].isError, true,
+    'an idle carrying an error is a failed result, either shape');
+  // permission.requested is a question for the card, not a tool line
+  assert.deepStrictEqual(Copilot.normalize({ type: 'permission.requested', data: { requestId: 'r1', permissionRequest: { kind: 'shell', fullCommandText: 'ls' } } }, pending), []);
+  assert.deepStrictEqual(Copilot.normalize({ type: 'permission.completed', data: { requestId: 'r1' } }, pending), []);
   // unknown events do not vanish; known noise does
   assert.strictEqual(Copilot.normalize({ type: 'subagent.started', data: { name: 'explore' } }, pending)[0].tool, 'subagent.started');
   assert.deepStrictEqual(Copilot.normalize({ type: 'user.message', data: { content: 'x' } }, pending), []);
@@ -131,8 +241,8 @@ test('findCopilot: PATH search, .cmd on Windows, missing is empty', () => {
   }
   fs.writeFileSync(path.join(d, 'copilot.cmd'), '@echo off\n');
   assert.strictEqual(Copilot.findCopilot({ PATH: d }, 'win32', home), path.join(d, 'copilot.cmd'));
-  const plan = Copilot.spawnPlan('C:\\Users\\a b\\npm\\copilot.cmd', ['--output-format=json'], 'win32', {});
-  assert.strictEqual(plan.args[3], '""C:\\Users\\a b\\npm\\copilot.cmd" --output-format=json"', 'a space in the path is quoted, no shell');
+  const plan = Copilot.spawnPlan('C:\\Users\\a b\\npm\\copilot.cmd', Copilot.argsFor(), 'win32', {});
+  assert.strictEqual(plan.args[3], '""C:\\Users\\a b\\npm\\copilot.cmd" --headless --no-auto-update --stdio"', 'a space in the path is quoted, no shell');
   assert.deepStrictEqual(Copilot.spawnPlan('/usr/bin/copilot', [], 'linux', {}).opts, {});
 });
 
@@ -147,10 +257,11 @@ test('syncSkills: personal + plugin skills land in ~/.agents/skills (Copilot rea
   assert.strictEqual(fs.readFileSync(path.join(home, '.agents', 'skills', 'mine', 'SKILL.md'), 'utf8'), 'hand-written, keep me');
 });
 
-// A fake copilot: tests/_fake.js fakeCli, playing the given JSONL lines and exiting.
-const fakeCopilot = (script) => fakeCli(script, 5252);
+// A fake copilot server: tests/_fake.js fakeCopilotRpc, playing the given
+// JSONL script as session.event notifications and ending on session.idle.
+const fakeCopilot = (script) => fakeCopilotRpc(script, 5252);
 
-test('a copilot conversation: first turn makes the session, second resumes it, usage unknown, log kept', async () => {
+test('a copilot conversation: session id kept across turns, usage unknown, log kept', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
   const fake = fakeCopilot((p, n) => {
     if (n === 1) lines(p, [
@@ -175,8 +286,12 @@ test('a copilot conversation: first turn makes the session, second resumes it, u
   assert.strictEqual(ch.isEmpty(c), true);
   assert.deepStrictEqual(ch.send(c.sessionId, '第一問', undefined, '', undefined, { yours: true }), { ok: true, queued: false, mid: false });
   await new Promise((r) => setImmediate(r));
-  assert.strictEqual(fake.calls[0].input, '第一問', 'the prompt travels on stdin, not argv');
-  assert.ok(!fake.calls[0].args.some((a) => a.startsWith('--resume')));
+  assert.strictEqual(fake.calls[0].input, '第一問', 'the prompt travels in session.send params, not argv');
+  assert.deepStrictEqual(fake.calls[0].args, Copilot.argsFor(), 'headless stdio spawn');
+  assert.deepStrictEqual(fake.calls[0].sent.map((m) => m.method), ['ping', 'session.create', 'session.send'], 'the SDK handshake, in order');
+  assert.strictEqual(fake.calls[0].sent[1].params.workingDirectory, d);
+  assert.ok(!('sessionId' in fake.calls[0].sent[1].params), 'a first turn creates, it does not resume');
+  assert.strictEqual(fake.calls[0].sent[2].params.prompt, '第一問');
   assert.strictEqual(c.copilotSessionId, 'cp-1');
   assert.strictEqual(c.modelSeen, 'auto-model');
   assert.strictEqual(ch.status(c), 'idle');
@@ -189,7 +304,10 @@ test('a copilot conversation: first turn makes the session, second resumes it, u
 
   assert.strictEqual(ch.send(c.sessionId, '第二問').ok, true);
   await new Promise((r) => setImmediate(r));
-  assert.ok(fake.calls[1].args.includes('--resume=cp-1'), 'the second turn resumes the session');
+  // resume is session.resume RPC params now, not argv (2026-12-21)
+  assert.deepStrictEqual(fake.calls[1].args, Copilot.argsFor(), 'the second turn spawns the headless server, no --resume flag');
+  assert.deepStrictEqual(fake.calls[1].sent.map((m) => m.method), ['ping', 'session.resume', 'session.send']);
+  assert.strictEqual(fake.calls[1].sent[1].params.sessionId, 'cp-1', 'the stored session id is what resumes');
   assert.strictEqual(c.copilotUsage.turns, 2);
   assert.strictEqual(c.copilotUsage.premiumRequests, 1);
 
@@ -206,7 +324,39 @@ test('a copilot conversation: first turn makes the session, second resumes it, u
   ch.shutdown(); ch2.shutdown();
 });
 
-test('own authorization in a turn: Claude defaultMode does not gate Copilot; board-owned stays controlled (2026-12-21)', async () => {
+test('a hook-resolved non-read in the read-only integration conversation ends the turn; an ordinary turn just goes on', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCopilot((p) => {
+    lines(p, [
+      { type: 'session.start', data: { sessionId: 'cp-h', selectedModel: 'auto' } },
+      { type: 'permission.requested', data: { requestId: 'perm-h', resolvedByHook: true, permissionRequest: { kind: 'write', fileName: 'a.txt' } } },
+      { type: 'assistant.message', data: { content: '寫好了' } },
+      { type: 'result', sessionId: 'cp-h', exitCode: 0, usage: {} },
+    ]);
+    p.emit('exit', 0);
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d });
+  const inner = ch.create(d, undefined, { provider: 'copilot' }); inner.boardInternal = true;
+  assert.strictEqual(ch.accessFor(inner), 'read-only');
+  ch.send(inner.sessionId, '整合'); await new Promise((r) => setTimeout(r, 30));
+  assert.notStrictEqual(ch.status(inner), 'busy', 'the turn is over, not left running past the read-only promise');
+  assert.strictEqual(inner.pending.size, 0, 'no card for a request already decided');
+  assert.ok(!fake.calls[0].sent.some((m) => m.method === 'session.permissions.handlePendingPermissionRequest'), 'nothing answered: the hook already did');
+  assert.ok(inner.log.some((x) => /hook 已經處理了一個不是讀取的動作（write）/.test(x.text || '')), JSON.stringify(inner.log));
+  assert.ok(!inner.log.some((x) => x.text === '寫好了'), 'what Copilot did after it is not shown as the turn going on');
+  const plain = ch.create(d, undefined, { provider: 'copilot' });
+  ch.send(plain.sessionId, '改檔'); await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(ch.status(plain), 'idle');
+  assert.strictEqual(plain.pending.size, 0, 'an ordinary turn: the user\'s own hook decided, no card');
+  assert.ok(plain.log.some((x) => x.text === '寫好了'), JSON.stringify(plain.log));
+  ch.shutdown();
+});
+
+test('own authorization in a turn: no allow/deny argv for ordinary or board-owned turns (2026-12-21)', async () => {
+  // board-owned control is card policy now (accessDecision, unit-tested
+  // above; answered in-turn over RPC, below), not argv flags - and the
+  // integration conversation is created in manual mode so every request
+  // surfaces for that policy to reject
   const d = tmp(), file = path.join(d, 'channels.json');
   const fake = fakeCopilot((p) => { lines(p, [{ type: 'result', sessionId: 'cp-1', exitCode: 0, usage: {} }]); p.emit('exit', 0); });
   const ch = new Channels(file, { spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d, defaultMode: () => 'plan' });
@@ -214,12 +364,15 @@ test('own authorization in a turn: Claude defaultMode does not gate Copilot; boa
   assert.strictEqual(ch.accessFor(c), '');
   ch.send(c.sessionId, '看一下'); await new Promise((r) => setImmediate(r));
   assert.ok(!fake.calls[0].args.some((a) => a.startsWith('--allow') || a.startsWith('--deny')), 'no board whitelist: ' + fake.calls[0].args.join(' '));
+  assert.ok(!('permissions' in fake.calls[0].sent.find((m) => m.method === 'session.create').params), 'ordinary: no mode imposed');
   const inner = ch.create(d, undefined, { provider: 'copilot' }); inner.boardInternal = true;
   ch.send(inner.sessionId, '整合'); await new Promise((r) => setImmediate(r));
-  assert.ok(fake.calls[1].args.includes('--allow-tool=read') && fake.calls[1].args.some((a) => a.startsWith('--deny-tool=write')), 'integration conversation read-only');
+  assert.deepStrictEqual(fake.calls[1].args, Copilot.argsFor(), 'integration conversation: no read-only argv flags, manual mode + policy rejection instead');
+  assert.deepStrictEqual(fake.calls[1].sent.find((m) => m.method === 'session.create').params.permissions, { mode: 'manual' });
   const verify = ch.create(d, undefined, { provider: 'copilot' }); verify.boardInternal = true; verify.verifyMode = true;
   ch.send(verify.sessionId, '驗證'); await new Promise((r) => setImmediate(r));
-  assert.ok(fake.calls[2].args.includes('--allow-all'), 'smoke verification can actually run tools/hooks');
+  assert.deepStrictEqual(fake.calls[2].args, Copilot.argsFor(), 'smoke verification: allow-all via session mode, not argv');
+  assert.deepStrictEqual(fake.calls[2].sent.find((m) => m.method === 'session.create').params.permissions, { mode: 'allow-all' }, 'full is allow-all mode');
   ch.shutdown();
 });
 
@@ -248,7 +401,14 @@ test('copilot not installed, pictures, queue while busy, stop, and a quota error
   const c = ch.create(d, undefined, { provider: 'copilot' });
   assert.strictEqual(ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'iVBORw==' }]).ok, true, 'pictures staged into the workspace (2026-12-18)');
   await new Promise((r) => setImmediate(r));
-  assert.ok(fake.calls[0].args.some((a) => a.startsWith('--attachment=') && /attachments/.test(a)), 'native image input'); assert.ok(!/attachments/.test(fake.calls[0].input), 'prompt does not point at a path');
+  // pictures are session.send attachments now, not --attachment argv
+  assert.deepStrictEqual(fake.calls[0].args, Copilot.argsFor(), 'no attachment flag on argv');
+  assert.ok(!/attachments/.test(fake.calls[0].input), 'prompt does not point at a path');
+  const sendParams = fake.calls[0].sent.find((m) => m.method === 'session.send').params;
+  assert.strictEqual(sendParams.prompt, '看圖');
+  assert.strictEqual(sendParams.attachments.length, 1, 'the picture rides as a native attachment');
+  assert.strictEqual(sendParams.attachments[0].type, 'file');
+  assert.match(sendParams.attachments[0].path, /\.session-board[\\/]attachments[\\/][0-9a-f]+\.png$/, 'the staged file, handed over by path to the SDK only');
   const q = ch.send(c.sessionId, '一');   // while busy: queued by the board, sent as the next turn
   assert.strictEqual(q.queued, true);
   release();
@@ -280,7 +440,7 @@ test('handoff both ways: Copilot -> Codex and Codex -> Copilot carry a summary',
   const d = tmp(), file = path.join(d, 'channels.json');
   // one fake CLI for both, told apart by the binary it was spawned as (tests/_fake.js, 2026-12-11);
   // its calls are recorded as each turn is spawned, so what was sent can be read straight after
-  const copilotFake = fakeCli((p, n, call) => {
+  const copilotFake = fakeCopilotRpc((p, n, call) => {
     const summary = call.input.includes('交接摘要') && call.input.includes('請只回覆');
     lines(p, [
       { type: 'session.start', data: { sessionId: 'cp-h' } },
@@ -327,5 +487,61 @@ test('handoff both ways: Copilot -> Codex and Codex -> Copilot carry a summary',
   assert.ok(r2.handed.some((h) => h.sid === cx.sessionId), 'the Codex conversation was handed over');
   assert.match(inputs('copilot'), /交接摘要：Codex 做到一半/, 'the Copilot continuation got the Codex summary');
   assert.strictEqual(ch.get(r2.handed.find((h) => h.sid === cx.sessionId).toSessionId).provider, 'copilot');
+  ch.shutdown();
+});
+
+test('permission.requested becomes a card; once and deny return in-turn and idle completes (2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  // Copilot asks before the shell step; what follows the ask in the script
+  // is what it does once the board's decision lands (tests/_fake.js)
+  const fake = fakeCopilot((p) => {
+    lines(p, [
+      { type: 'session.start', data: { sessionId: 'cp-perm', selectedModel: 'auto-model' } },
+      { type: 'permission.requested', data: { requestId: 'perm-1', permissionRequest: { kind: 'shell', fullCommandText: 'rm -rf build', intention: '清掉建置產物', canOfferSessionApproval: true } } },
+      { type: 'assistant.message', data: { content: '處理完了' } },
+      { type: 'result', sessionId: 'cp-perm', exitCode: 0, usage: {} },
+    ]);
+    p.emit('exit', 0);
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d });
+  const ask = async (text) => {
+    const c = ch.create(d, undefined, { provider: 'copilot' });
+    const seen = [];
+    ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+    ch.send(c.sessionId, text);
+    await new Promise((r) => setImmediate(r));
+    return { c, seen, card: seen.find((e) => e.type === 'permission') };
+  };
+
+  const once = await ask('清掉建置產物');
+  assert.ok(once.card, 'the permission.requested event is a card on the page');
+  assert.strictEqual(once.card.tool, 'Bash');
+  assert.match(once.card.text, /rm -rf build/);
+  assert.deepStrictEqual(once.card.scopes.map((s) => s.id), ['once', 'session'], 'session offered because Copilot offered it');
+  assert.strictEqual(ch.status(once.c), 'waiting', 'waiting on the user, as a Claude approval');
+  assert.ok(!once.c.log.some((x) => x.role === 'assistant'), 'the turn is paused at the ask, nothing after it has run');
+  assert.ok(!fake.calls[0].sent.some((m) => m.method === 'session.permissions.handlePendingPermissionRequest'), 'no decision sent before the user picks');
+  assert.deepStrictEqual(await ch.answer(once.c.sessionId, once.card.requestId, true, undefined, 'once'), { ok: true });
+  await new Promise((r) => setImmediate(r));
+  const handled = fake.calls[0].sent.find((m) => m.method === 'session.permissions.handlePendingPermissionRequest');
+  assert.ok(handled, 'the decision went back to the same process, in-turn');
+  assert.strictEqual(handled.params.requestId, 'perm-1', 'answering the request Copilot asked about');
+  assert.deepStrictEqual(handled.params.result, { kind: 'approve-once' }, '本次授權, in Copilot\'s own words');
+  assert.strictEqual(handled.params.sessionId, fake.calls[0].sent.find((m) => m.method === 'session.send').params.sessionId);
+  assert.ok(once.c.log.some((x) => x.role === 'assistant' && x.text === '處理完了'), 'the turn carried on after the answer');
+  assert.strictEqual(ch.status(once.c), 'idle', 'session.idle completed the turn');
+  assert.ok(once.seen.some((e) => e.type === 'permission-done' && e.requestId === once.card.requestId));
+
+  const deny = await ask('再清一次');
+  assert.ok(deny.card, 'the second conversation asks too');
+  assert.strictEqual(ch.status(deny.c), 'waiting');
+  assert.deepStrictEqual(await ch.answer(deny.c.sessionId, deny.card.requestId, false), { ok: true });
+  await new Promise((r) => setImmediate(r));
+  const rejected = fake.calls[1].sent.find((m) => m.method === 'session.permissions.handlePendingPermissionRequest');
+  assert.ok(rejected, 'the refusal went back in-turn too');
+  assert.strictEqual(rejected.params.requestId, 'perm-1');
+  assert.deepStrictEqual(rejected.params.result, { kind: 'reject' }, 'deny is reject, never a wider or narrower scope');
+  assert.ok(deny.c.log.some((x) => x.role === 'assistant' && x.text === '處理完了'), 'Copilot carried on after the refusal');
+  assert.strictEqual(ch.status(deny.c), 'idle');
   ch.shutdown();
 });

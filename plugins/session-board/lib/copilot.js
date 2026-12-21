@@ -3,21 +3,39 @@
 // nothing here assumes a paid plan and no model is ever chosen (--model is never passed), because
 // Copilot Free only auto-selects its model; a Pro sign-in simply gets whatever it would get anyway.
 //
-// Like Codex there is no resident process: one turn is one non-interactive run and the next turn
-// resumes the session (--resume=<id>). The prompt travels on stdin (piped input is non-interactive,
-// like -p), never argv: on Windows the npm install is copilot.cmd and runs through cmd.exe, whose
-// quoting would mangle a prompt - and a prompt is user text, not something to hand a shell.
+// Since 2026-12-21 a turn runs the SDK's headless stdio server
+// (`copilot --headless --no-auto-update --stdio`, verified against the
+// github/copilot-sdk source that day) and speaks vscode-jsonrpc
+// Content-Length framing over its stdin/stdout: ping, session.create /
+// session.resume {workingDirectory, ...} -> {sessionId}, session.send
+// {sessionId, prompt, attachments:[{type:'file', path}]}, and
+// session.event notifications whose params carry sessionId plus the
+// event {type, data} normalize() below already knew from the old
+// --output-format=json JSONL (assistant.message, tool.execution_*,
+// session.idle for the turn's end, session.error). The prompt travels
+// inside the RPC, never argv: on Windows the npm install is copilot.cmd
+// and runs through cmd.exe, whose quoting would mangle user text.
 //
-// Verified 2026-12-11 against GitHub's docs (docs.github.com, Copilot CLI programmatic reference,
-// command reference, "Allowing and denying tool use", "Adding agent skills for GitHub Copilot CLI"):
-// --output-format=json emits JSONL, --resume=<id> continues a session, --no-ask-user stops it
-// pausing for input, and --allow-tool takes tool KINDS (shell / write / read / url / memory, or an
-// MCP server name), comma-separated; in a non-interactive run anything not pre-approved is denied.
-// The JSONL event envelope ({type, data}) and field spellings (session.start / data.sessionId,
-// assistant.message / data.content, tool.execution_start|complete, the final result record with
-// sessionId + exitCode) are NOT in the official docs - they come from independent write-ups of
-// real CLI output (1.0.x), so parsing below is defensive: unknown events show as a tool/status
-// line instead of vanishing, and usage that is not reported stays unknown, never invented.
+// Authorization is Copilot's own (2026-12-21, user: 「這邊應該沿用各家的
+// 授權模式」): a permission.requested event carries {requestId,
+// permissionRequest:{kind, fullCommandText, intention, fileName, diff,
+// path, url, toolName, canOfferSessionApproval, ...}, resolvedByHook},
+// the board shows its authorization card, and the decision goes back
+// in-turn as session.permissions.handlePendingPermissionRequest
+// {sessionId, requestId, result:{kind:'approve-once' |
+// 'approve-for-session' | 'reject' | 'user-not-available'}}. No
+// --allow-*/--deny-* argv flags are sent any more, for any access: what
+// Copilot has already approved itself does not ask again, and what it
+// asks about is the card. Board-owned conversations are answered by
+// policy instead of a card (accessDecision below): full approves once,
+// read-only approves read requests only and rejects everything else.
+// There is no read-only permission mode to set - the SDK's modes are
+// manual / assisted / allow-all - so the integration conversation is
+// created in manual mode (sessionParams) to make every request surface
+// for that rejection, rather than trusting the user's own mode not to
+// have pre-approved a write. Parsing stays defensive: unknown events
+// show as a tool/status line instead of vanishing, and usage that is
+// not reported stays unknown, never invented.
 const Codex = require('./codex');   // the CLI search, spawn options, string cap and skills sync are shared (2026-12-11)
 
 const BIN = process.env.SESSION_BOARD_COPILOT || 'copilot';
@@ -30,29 +48,88 @@ const INSTALL_HINT = '這台電腦還沒裝 Copilot CLI。安裝：npm install -
 function findCopilot(env = process.env, platform = process.platform, home) { return Codex.findBin(BIN, env, platform, home); }
 const spawnPlan = Codex.spawnPlan;
 
-// Authorization is Copilot's own (2026-12-21, user: 「這邊應該沿用各家的
-// 授權模式」): an ordinary turn passes no --allow-*/--deny-* flags, so
-// Copilot's saved approvals / permissions config decide (in a
-// non-interactive run, anything not pre-approved there is denied - that is
-// Copilot's own rule, said plainly on the page, not a board whitelist).
-// Only board-owned conversations get flags: the integration conversation
-// read-only (a deny beats any saved approval, so it stays read-only even
-// on a loosely set-up machine), smoke verification and an opted-in
-// bypass --allow-all (tools, paths and URLs; GitHub docs).
-function accessFlags(access) {
-  if (access === 'full') return ['--allow-all'];
-  if (access === 'read-only') return ['--allow-tool=read', '--deny-tool=write,shell,url,memory'];
-  return [];
+// One turn's argv: the headless stdio server, nothing else (2026-12-21).
+// Access, session id and images used to ride argv (--allow-all,
+// --resume=, --attachment=); they are RPC params and card policy now
+// (sessionParams / sendParams / accessDecision), so an options object an
+// old caller still passes changes nothing here. No --model ever (free
+// plan auto-selects, above), and --no-auto-update so a turn never waits
+// on the CLI updating itself.
+function argsFor() { return ['--headless', '--no-auto-update', '--stdio']; }
+
+// session.create / session.resume params (the caller picks the method by
+// whether a stored session id is present, as Codex's threadParams).
+// interaction.requestUserInput declares that this client answers
+// userInput.request (the ask-user form); permission.requested events
+// come to the session's owning connection either way. Ordinary
+// and full turns send no permissionMode, so Copilot's own mode and
+// saved approvals decide what asks; read-only sends 'manual' - the
+// strictest mode there is, there is no read-only one - so every request
+// surfaces and accessDecision can reject the non-read kinds. A session
+// id that is not shaped like one Copilot issued is dropped, never
+// resumed or handed back as an option.
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+function sessionParams(o = {}) {
+  const p = { interaction: { requestUserInput: true } };
+  if (o.sessionId && SESSION_ID.test(String(o.sessionId))) p.sessionId = String(o.sessionId);
+  if (o.cwd) p.workingDirectory = String(o.cwd);
+  if (o.access === 'read-only') p.permissions = { mode: 'manual' };
+  if (o.access === 'full') p.permissions = { mode: 'allow-all' };   // 全部不問 is whole-machine, not policy on surfaced requests only (red-team 2026-12-21)
+  return p;
 }
 
-// One turn's argv; the prompt itself is stdin. No --model ever (free plan auto-selects, above).
-function argsFor(o = {}) {
-  const args = ['--output-format=json', '--no-ask-user'].concat(accessFlags(o.access));
-  // Native image input (2026-12-18): --attachment=<file> (GitHub docs,
-  // non-interactive runs) attaches the picture to the prompt itself.
-  for (const f of Array.isArray(o.images) ? o.images : []) if (typeof f === 'string' && f) args.push('--attachment=' + f);
-  if (o.sessionId && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(String(o.sessionId))) args.push('--resume=' + o.sessionId);
-  return args;
+// session.send params: the prompt as text, pictures as file attachments
+// (native image input, 2026-12-18: the model sees the picture, the board
+// never tells it to go read a path).
+function sendParams(o = {}) {
+  const p = { sessionId: String(o.sessionId || ''), prompt: String(o.text || '') };
+  const files = (Array.isArray(o.images) ? o.images : []).filter((f) => typeof f === 'string' && f);
+  if (files.length) p.attachments = files.map((path) => ({ type: 'file', path }));
+  return p;
+}
+
+// vscode-jsonrpc framing: `Content-Length: <bytes>\r\n\r\n<json>`.
+// frame() encodes one message; parseFrame() takes whatever chunk of the
+// stream has arrived (a Buffer, or a string read as utf8) and returns
+// {messages, rest, error?} - every whole message in it, the incomplete
+// tail to prepend to the next chunk, and an error string when the
+// stream is desynced. A bad header (no Content-Length, a non-numeric or
+// absurd one, a duplicate) cannot be resynced reliably - the bytes
+// after it could be a body that happens to contain a header - so it is
+// reported and the whole buffer dropped; the caller ends the turn
+// rather than guessing. A body that is not JSON keeps its framing, so
+// only that message is skipped (and reported), the next frame parses.
+const MAX_FRAME = 64 * 1024 * 1024;   // a message bigger than this is a desync, not a reply
+function frame(msg) {
+  const body = Buffer.from(typeof msg === 'string' ? msg : JSON.stringify(msg), 'utf8');
+  return Buffer.concat([Buffer.from('Content-Length: ' + body.length + '\r\n\r\n', 'ascii'), body]);
+}
+function parseFrame(buf) {
+  let b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf == null ? '' : buf), 'utf8');
+  const messages = [];
+  let error = '';
+  while (b.length) {
+    const crlf = b.indexOf('\r\n\r\n'), lf = b.indexOf('\n\n');
+    const headEnd = crlf >= 0 && (lf < 0 || crlf < lf) ? crlf : lf;
+    if (headEnd < 0) {
+      if (b.length > 8192) { error = 'Copilot 的訊息標頭太長，連線已不同步'; b = Buffer.alloc(0); }
+      break;   // header still arriving (or the error above): rest is what is left
+    }
+    const sep = b[headEnd] === 13 ? 4 : 2;
+    const lengths = b.slice(0, headEnd).toString('ascii').split(/\r?\n/)
+      .map((line) => /^content-length\s*:\s*(.*?)\s*$/i.exec(line)).filter(Boolean).map((m) => m[1]);
+    if (lengths.length !== 1 || !/^\d+$/.test(lengths[0]) || Number(lengths[0]) > MAX_FRAME) {
+      error = 'Copilot 的訊息標頭壞了（Content-Length: ' + (lengths.join(', ') || '缺') + '），連線已不同步';
+      b = Buffer.alloc(0);
+      break;
+    }
+    const start = headEnd + sep, len = Number(lengths[0]);
+    if (b.length < start + len) break;   // body still arriving
+    try { messages.push(JSON.parse(b.slice(start, start + len).toString('utf8'))); }
+    catch (e) { error = 'Copilot 送來一則不是 JSON 的訊息，已略過'; }
+    b = b.slice(start + len);
+  }
+  return error ? { messages, rest: b, error } : { messages, rest: b };
 }
 
 // Is this error the quota running out (AI Credits / premium requests used up), as opposed to an
@@ -106,12 +183,19 @@ function toolText(name, a) {
   return str(a.command || a.path || a.file_path || a.pattern || a.query || a.url || a.description || a.prompt || a.name, 300);
 }
 
-// A Copilot JSONL event -> board events (assistant / tool / error / result / thinking), plus
-// {type:'session', sessionId} facts the caller records. `pending` joins a tool's start (name +
-// arguments) to its completion (result), so a tool is drawn once, with its outcome - the caller
-// keeps one Map per turn. Events the board has no use for are listed explicitly; anything else
-// unknown becomes a tool line named by its type, so a new CLI version's events are seen, not lost.
-const QUIET = new Set(['user.message', 'system.message', 'assistant.turn_end', 'assistant.message_delta', 'assistant.reasoning_delta', 'hook.start', 'hook.end', 'session.shutdown', 'session.truncation']);
+// A Copilot session event (the {type, data} inside a session.event
+// notification, unwrapped by the caller) -> board events (assistant /
+// tool / error / result / thinking), plus {type:'session', sessionId}
+// facts the caller records. `pending` joins a tool's start (name +
+// arguments) to its completion (result), so a tool is drawn once, with
+// its outcome - the caller keeps one Map per turn. Events the board has
+// no use for are listed explicitly; anything else unknown becomes a tool
+// line named by its type, so a new CLI version's events are seen, not
+// lost. permission.requested is NOT normalized: it is not a thing that
+// happened, it is a question the caller answers with a card and
+// handlePendingPermissionRequest, so here it (and its completion) yield
+// nothing rather than a tool line.
+const QUIET = new Set(['user.message', 'system.message', 'assistant.turn_end', 'assistant.message_delta', 'assistant.reasoning_delta', 'hook.start', 'hook.end', 'session.shutdown', 'session.truncation', 'permission.requested', 'permission.completed']);
 function normalize(e, pending = new Map()) {
   if (!e || typeof e !== 'object' || typeof e.type !== 'string') return [];
   const d = e.data && typeof e.data === 'object' ? e.data : {};
@@ -162,8 +246,21 @@ function normalize(e, pending = new Map()) {
       const text = str(d.message || e.message || d.error, 1000) || 'Copilot 出錯了';
       return [{ type: 'error', text, quotaExhausted: isQuotaError(text) }];
     }
+    case 'session.idle': {
+      // the turn is over (2026-12-21): the SDK's end-of-turn signal, in
+      // the result shape the caller already counts. Idle reports no
+      // usage, so credits/premiumRequests stay unknown (null), and a
+      // failure that preceded it was already its own session.error.
+      const text = str(d.message || e.message || (d.error && typeof d.error === 'object' ? d.error.message : d.error), 1000);
+      return [{
+        type: 'result', isError: !!text, text,
+        sessionId: sid || undefined,
+        credits: null, premiumRequests: null,
+        quotaExhausted: !!text && isQuotaError(text),
+      }];
+    }
     case 'result': {
-      // the final record: sessionId + exitCode, usage with premiumRequests on older CLIs; AI
+      // the old one-shot run's final record, kept defensively: sessionId + exitCode, usage with premiumRequests on older CLIs; AI
       // Credits figures, if a version reports them, are picked up defensively - absent is unknown
       const u = (e.usage && typeof e.usage === 'object' ? e.usage : d.usage && typeof d.usage === 'object' ? d.usage : {});
       const text = str(d.message || e.message || d.error, 1000);
@@ -184,6 +281,83 @@ function normalize(e, pending = new Map()) {
   }
 }
 
+// The authorization card for one permission.requested event (2026-12-21),
+// in the shape Codex's approvalCard returns ({tool, text, scopes}): what
+// Copilot wants to do, in plain words, and the scopes Copilot itself
+// offers - 本次授權 always, 這次對話都允許 only when the request says
+// canOfferSessionApproval. The board never offers a scope Copilot did
+// not, and approvalDecision never widens one the user did not pick.
+// A command or diff shown on a card, capped - and the cap said, so a
+// truncated command is never approved as if it were whole (as Codex's).
+const shownText = (v, n = 2000) => {
+  const t = typeof v === 'string' ? v : '';
+  return t.length > n ? t.slice(0, n) + '\n（太長，後面省略了 ' + (t.length - n) + ' 個字，卡上看不到全部）' : t;
+};
+function approvalCard(req) {
+  const r = req && typeof req === 'object' ? req : {};
+  const scopes = [{ id: 'once', label: '本次授權' }];
+  if (r.canOfferSessionApproval === true) scopes.push({ id: 'session', label: '這次對話都允許（Copilot 記住這次的核准範圍）' });
+  const intention = str(r.intention, 500);
+  const why = intention ? '\n' + intention : '';
+  const where = str(r.path || r.fileName, 500);
+  switch (r.kind) {
+    case 'shell': {
+      const cmd = shownText(r.fullCommandText);
+      return { tool: 'Bash', text: (cmd || '執行一個指令') + (intention && intention !== cmd ? why : ''), scopes };
+    }
+    case 'write': {
+      const diff = shownText(r.diff);
+      return { tool: diff ? 'Edit' : 'Write', text: (where || '寫入檔案') + (diff ? '\n' + diff : '') + why, scopes };
+    }
+    case 'read':
+      return { tool: 'Read', text: (where || '讀取檔案') + why, scopes };
+    case 'url':
+      return { tool: '連網', text: (str(r.url, 1000) || '連到一個網址') + why, scopes };
+    case 'memory':
+      return { tool: '記憶', text: (intention || where || '使用 Copilot 記憶'), scopes };
+    case 'mcp':
+    case 'custom-tool':
+    case 'hook': {
+      const name = str(r.toolName, 200);
+      return { tool: name || (r.kind === 'mcp' ? 'MCP' : r.kind === 'hook' ? 'Hook' : '工具'),
+        text: (intention || name || where || str(r.url, 1000) || '執行一個動作') + (intention && name ? '\n工具：' + name : ''), scopes };
+    }
+    default: {
+      const name = str(r.toolName, 200), kind = str(r.kind, 80);
+      return { tool: name || kind || '工具',
+        text: shownText(r.fullCommandText) || intention || where || str(r.url, 1000) || name || '執行一個動作', scopes };
+    }
+  }
+}
+
+// The result answering one pending permission request, for
+// session.permissions.handlePendingPermissionRequest. choice is a scope
+// id from approvalCard, 'deny', or 'unavailable' (nobody could be asked).
+// 'session' the request did not offer falls back to 'once' - never wider
+// than what was on the card - and a choice nobody recognizes is a
+// rejection, not an approval a bug talked the board into.
+function approvalDecision(choice, req) {
+  if (choice === 'once') return { kind: 'approve-once' };
+  if (choice === 'session') return { kind: req && req.canOfferSessionApproval === true ? 'approve-for-session' : 'approve-once' };
+  if (choice === 'unavailable' || choice === 'user-not-available') return { kind: 'user-not-available' };
+  return { kind: 'reject' };   // 'deny', and anything unrecognized
+}
+
+// Board-owned conversations answer by policy, never a card owed to
+// nobody (2026-12-21): full (smoke verification, an opted-in bypass)
+// approves once - never for the session, a policy is not a user picking
+// a wider scope - and read-only (the integration conversation) approves
+// read requests only, rejecting shell/write/url/memory/mcp/custom-tool/
+// hook and anything unknown. That rejection is the read-only guarantee:
+// no permission mode says read-only (sessionParams), so a request that
+// is not a read must not run. An ordinary turn returns null: the user
+// gets the card.
+function accessDecision(access, req) {
+  if (access === 'full') return { kind: 'approve-once' };
+  if (access === 'read-only') return { kind: req && req.kind === 'read' ? 'approve-once' : 'reject' };
+  return null;
+}
+
 // Skills (2026-12-11, verified against GitHub's "Adding agent skills" docs): Copilot reads
 // project skills from .github/skills, .claude/skills or .agents/skills in the repo - so a
 // project's .claude/skills already work untouched - and personal skills from ~/.copilot/skills
@@ -196,4 +370,4 @@ function syncSkills(homeDir) {
   return Codex.syncSkills(homeDir);
 }
 
-module.exports = { BIN, INSTALL_HINT, findCopilot, spawnPlan, accessFlags, argsFor, normalize, isQuotaError, isQuotaWarning, syncSkills };
+module.exports = { BIN, INSTALL_HINT, findCopilot, spawnPlan, argsFor, sessionParams, sendParams, frame, parseFrame, approvalCard, approvalDecision, accessDecision, normalize, isQuotaError, isQuotaWarning, syncSkills };

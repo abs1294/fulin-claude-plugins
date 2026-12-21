@@ -29,36 +29,33 @@ const { createServer } = require('../server');
 const { Accounts } = require('../lib/accounts');
 const { Channels } = require('../lib/chat');
 const { Notices } = require('../lib/notices');
+const { fakeCopilotRpc, lines } = require('./_fake');
 
 const TOKEN = 'cd'.repeat(24);
 const quota99 = { fiveHour: { pct: 99, resetsAt: Date.now() + 3600000 }, sevenDay: null, seenAt: 1, from: 'asked' };
 
 // One spawn for both providers, told apart by the binary (as in relayqueue.test.js).
 const codexInputs = [], copilotInputs = [];
+// Copilot speaks the SDK headless RPC since 0.87.0: the shared fake server
+// (tests/_fake.js) plays this turn script on that wire; call.input is the
+// prompt session.send carried.
+const copilotFake = fakeCopilotRpc((p, n, call) => {
+  const input = call.input;
+  copilotInputs.push(input);
+  const evs = input.includes('額度測試')
+    ? [{ type: 'session.error', data: { message: 'You have exhausted your AI Credits' } },
+       { type: 'result', sessionId: 'cp-1', exitCode: 1, data: { message: 'You have exhausted your AI Credits' } }]
+    : [{ type: 'session.start', data: { sessionId: 'cp-1', selectedModel: 'auto' } },
+       { type: 'assistant.message', data: { content: input.includes('請只回覆') ? '交接摘要：Copilot 進度到一半' : '接到了。' } },
+       { type: 'result', sessionId: 'cp-1', exitCode: 0, usage: {} }];
+  lines(p, evs);
+  p.emit('exit', 0);   // the turn ends on the result event; running out is read from its text, not an exit code
+}, 7000);
 const fakeSpawn = (bin, args, opts) => {
+  if (String(bin).includes('copilot')) return copilotFake.spawn(bin, args, opts);
   const p = new EventEmitter(); p.pid = 6000 + codexInputs.length;
   p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.unref = () => {};
   p.kill = () => setImmediate(() => p.emit('exit', null));
-  if (String(bin).includes('copilot')) {
-    let input = '';
-    p.stdin = new EventEmitter();
-    p.stdin.write = (s) => { input += s; };
-    p.stdin.end = (s) => {
-      if (s) input += s;
-      copilotInputs.push(input);
-      setImmediate(() => {
-        const evs = input.includes('額度測試')
-          ? [{ type: 'session.error', data: { message: 'You have exhausted your AI Credits' } },
-             { type: 'result', sessionId: 'cp-1', exitCode: 1, data: { message: 'You have exhausted your AI Credits' } }]
-          : [{ type: 'session.start', data: { sessionId: 'cp-1', selectedModel: 'auto' } },
-             { type: 'assistant.message', data: { content: input.includes('請只回覆') ? '交接摘要：Copilot 進度到一半' : '接到了。' } },
-             { type: 'result', sessionId: 'cp-1', exitCode: 0, usage: {} }];
-        for (const e of evs) p.stdout.emit('data', JSON.stringify(e) + '\n');
-        p.emit('exit', input.includes('額度測試') ? 1 : 0);
-      });
-    };
-    return p;
-  }
   if (String(bin).includes('codex')) {
     // app-server JSON-RPC, as the board drives it since #40 (the exec-era
     // fake left the Copilot->Codex handoff summary assertion failing)
