@@ -7,6 +7,12 @@ const path = require('path');
 const vm = require('vm');
 
 const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8').replace(/\r\n/g, '\n');
+
+test('the page script parses whole: a syntax error anywhere leaves the board dead, however green string checks are', () => {
+  const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.ok(scripts.length >= 1, 'the page carries its script');
+  for (const src of scripts) new vm.Script(src);   // throws on any syntax error, as the browser would refuse the lot
+});
 const from = page.indexOf('const SEEN_PX'), end = page.indexOf('\n/* ── files mentioned', from);
 const make = () => {
   // (sc: the conversation's scroll box - at its end unless a test moves it)

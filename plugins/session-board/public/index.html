@@ -13186,10 +13186,6 @@ function node(it) {
         await drawSettings();
         const h = document.getElementById('setAssets'); if (h) landOnLedger(h);
       });
-        mo.observe(paneEl, { childList: true, subtree: true });
-        for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.addEventListener(t, stop, true);
-        setTimeout(stop, 30000);
-      });
       body.append(b, String(it.text).slice(at + '資產轉換清冊'.length));
     } else body.append(String(it.text || ''));
     c.append(body); return c;
