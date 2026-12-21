@@ -46,9 +46,13 @@ test('figures: credits/reached with no windows is still figures; ms resets and n
   const reachedOnly = CL.figures({ limit_id: 'codex', primary: null, secondary: null,
     credits: { has_credits: false, unlimited: false, balance: null }, rate_limit_reached_type: 'primary' }, now);
   assert.strictEqual(reachedOnly.reached, 'primary');
+  const noCredits = CL.figures({ limit_id: 'codex', primary: null, secondary: null,
+    credits: { has_credits: false, unlimited: false, balance: null }, rate_limit_reached_type: null }, now);
+  assert.deepStrictEqual([noCredits.credits.has_credits, noCredits.credits.balance], [false, null],
+    'hasCredits:false/balance:null means no credits - kept, not dropped (red-blue 2026-12-21)');
   assert.strictEqual(CL.figures({ limit_id: 'codex', primary: null, secondary: null,
-    credits: { has_credits: false, unlimited: false, balance: null }, rate_limit_reached_type: null }, now), null,
-    'an empty credits shell with no windows is still nothing');
+    credits: {}, rate_limit_reached_type: null }, now), null,
+    'a credits object saying nothing at all is still nothing');
   const msReset = CL.figures({ limit_id: 'codex', secondary: null,
     primary: { used_percent: 42, window_minutes: 300, resets_at: now + 3600000 } }, now);
   assert.strictEqual(msReset.five_hour.resets_at, Math.round((now + 3600000) / 1000), 'a millisecond resets_at is read as milliseconds, not dropped');
@@ -413,8 +417,6 @@ test('third review: validateCollect refuses empty-shell credits and blank reache
   // no windows and nothing but a shell: not a credits-only plan, no figures
   for (const shell of [
     { credits: {} },
-    { credits: { has_credits: false, unlimited: false, balance: null } },
-    { credits: { has_credits: false, balance: 'abc' } },
     { credits: { balance: '' } },
     { reached: '   ' },
     { reached: ' \t ', credits: {} },
@@ -477,7 +479,7 @@ test('app-server asking lives in the codex provider module; figures mapped, logs
     return child;
   };
   const got = await provider.askRateLimits({ bin: 'codex', spawn: fakeSpawn, timeoutMs: 2000, reapMs: 10 });
-  assert.deepStrictEqual(got, rateLimits, 'the provider asks Codex itself, notifications skipped');
+  assert.deepStrictEqual(got, { rateLimits }, 'the provider asks Codex itself, whole response kept, notifications skipped');
   assert.deepStrictEqual(sent.map((m) => m.method), ['initialize', 'initialized', 'account/rateLimits/read']);
   await new Promise((r) => setTimeout(r, 50));
   assert.ok(killed, 'the asking process is ended, not left running');
@@ -531,4 +533,37 @@ test('a drifted app-server answer with no windows never washes the log windows a
   assert.strictEqual(r.found, true);
   assert.deepStrictEqual([CL.read(file).five_hour.used_percentage, CL.read(file).source], [42, 'log'],
     'windows from the log stand; the drifted answer is not adopted');
+});
+
+test('red-blue: partial drift keeps the missing window; bucket/spend/ordinary mapped; asked plan not inherited', async () => {
+  const sec = Math.floor(now / 1000);
+  // rateLimitsByLimitId codex bucket wins; spendControlReached is a reached
+  const wrapped = CL.figuresFromAppServer({
+    rateLimits: { limitId: 'codex', planType: 'plus', primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: sec + 3600 }, secondary: null },
+    rateLimitsByLimitId: { codex: { limitId: 'codex', planType: 'pro', spendControlReached: true,
+      primary: { usedPercent: 55, windowDurationMins: 300, resetsAt: sec + 3600 }, secondary: null },
+      spark: { limitId: 'spark', primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: sec + 3600 } } },
+    ordinaryUsageAllowed: true,
+  }, now);
+  assert.deepStrictEqual([wrapped.plan, wrapped.five_hour.used_percentage, wrapped.reached], ['pro', 55, 'spend_control_reached']);
+  const ordinary = CL.figuresFromAppServer({ rateLimits: { limitId: 'codex', primary: null, secondary: null }, ordinaryUsageAllowed: false }, now);
+  assert.strictEqual(ordinary.reached, 'ordinary_usage_not_allowed');
+  // partial drift: asked answer has only the 7-day window; the running 5h
+  // window standing must not be washed away, and no plan is inherited
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-drift-'));
+  const file = path.join(d, 'codex-limits.json');
+  const base = { v: 1, at: now - 60000, plan: 'plus', source: 'asked', tried: now - 60000,
+    five_hour: { used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 },
+    seven_day: { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 },
+    windows: [{ used_percentage: 40, resets_at: sec + 3600, window_minutes: 300 },
+      { used_percentage: 18, resets_at: sec + 345600, window_minutes: 10080 }],
+    reached: null, credits: null };
+  const asked = { rateLimits: { limitId: 'codex', planType: null, primary: null,
+    secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: sec + 345600 } } };
+  const r = await CL.gatherAndKeep(base, { file, files: [], live: true, now: () => now, askRateLimits: async () => asked });
+  assert.strictEqual(r.found, true);
+  const kept = CL.read(file);
+  assert.deepStrictEqual([kept.five_hour && kept.five_hour.used_percentage, kept.seven_day.used_percentage],
+    [40, 20], 'the missing 5h window is kept, not washed away');
+  assert.strictEqual(kept.plan, '', 'asked answer without planType does not inherit the old plan');
 });

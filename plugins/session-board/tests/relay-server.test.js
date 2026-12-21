@@ -60,21 +60,34 @@ const fakeSpawn = (bin, args, opts) => {
     return p;
   }
   if (String(bin).includes('codex')) {
-    let input = '';
+    // app-server JSON-RPC, as the board drives it since #40 (the exec-era
+    // fake left the Copilot->Codex handoff summary assertion failing)
+    let buf = '';
     p.stdin = new EventEmitter();
-    p.stdin.write = (s) => { input += s; };
-    p.stdin.end = (s) => {
-      if (s) input += s;
-      codexInputs.push(input);
-      setImmediate(() => {
-        for (const e of [
-          { type: 'thread.started', thread_id: 'th-1' },
-          { type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: '接到了。' } },
-          { type: 'turn.completed', usage: { input_tokens: 5, output_tokens: 2 } },
-        ]) p.stdout.emit('data', JSON.stringify(e) + '\n');
-        p.emit('exit', 0);
-      });
+    p.stdin.write = (chunk) => {
+      buf += chunk; let k;
+      while ((k = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, k); buf = buf.slice(k + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        setImmediate(() => {
+          const out = (evs) => { for (const e of evs) p.stdout.emit('data', JSON.stringify(e) + '\n'); };
+          if (msg.method === 'initialize') out([{ id: msg.id, result: { userAgent: 'fake', codexHome: HOME + '/.codex' } }]);
+          else if (msg.method === 'thread/start' || msg.method === 'thread/resume') {
+            out([{ id: msg.id, result: { thread: { id: (msg.params && msg.params.threadId) || 'th-1' }, model: 'gpt-fake', approvalPolicy: 'on-request', sandbox: { type: 'workspaceWrite' } } }]);
+          } else if (msg.method === 'turn/start') {
+            const text = ((msg.params.input || []).find((x) => x.type === 'text') || {}).text || '';
+            codexInputs.push(text);   // the handoff summary must really arrive in turn/start
+            out([{ id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress' } } },
+              { method: 'item/completed', params: { threadId: 'th-1', item: { id: 'i1', type: 'agentMessage', text: '接到了。' } } },
+              { method: 'thread/tokenUsage/updated', params: { threadId: 'th-1', tokenUsage: { total: { inputTokens: 5, outputTokens: 2 } } } },
+              { method: 'turn/completed', params: { threadId: 'th-1', turn: { id: 'turn-1', status: 'completed', error: null } } }]);
+          }
+        });
+      }
+      return true;
     };
+    p.stdin.end = () => setImmediate(() => p.emit('exit', 0));
     return p;
   }
   const sidAt = Math.max(args.indexOf('--session-id'), args.indexOf('--resume'));

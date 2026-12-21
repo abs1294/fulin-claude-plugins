@@ -2,6 +2,10 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.17.1] - 2026-12-21
+### Fixed
+- **Codex 額度部分漂移不洗窗、訊號不丟。** 主動查只回部分視窗長度時，還在計時的舊窗保留，不讓 5 小時列消失；多桶回答取 `codex` 桶，`spendControlReached`／`ordinaryUsageAllowed:false` 映射成已達上限；`hasCredits:false`＋`balance:null` 是沒有點數的訊號、保留；主動查沒回 `planType` 不繼承舊方案。介面檔加 `source`（asked／log），`v` 不升（舊讀取端忽略未知欄位）。查不到的原因涵蓋沒裝／版本太舊／未登入。
+
 ## [1.17.0] - 2026-12-21
 ### Added
 - **Codex 額度主動查：provider 模組向 Codex 自己的 app-server 問。** 以前只能讀 Codex session log 裡上次回覆的 `rate_limits` 快照，按 ↻ 也只是重讀舊紀錄。現在 `hooks/limits/codex.js` 先用 `account/rateLimits/read` 向 Codex 自己的程序查即時額度（不跑回合、不花額度、不讀它的憑證），寫回同一個 `codex-limits.json` 形狀；問不到（舊版 CLI、沒裝、逾時、管線斷掉）退回 log 快照，回答形狀漂移（沒窗）也不會洗掉舊窗；程序問完就結束、逾時強制結束。背景蒐集只在數字缺失或太舊時才問，不會每次回覆都啟動 Codex。查額度一律在 cc-statusline 的 provider 模組，看板只讀檔。

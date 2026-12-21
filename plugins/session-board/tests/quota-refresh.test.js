@@ -146,7 +146,7 @@ test('third review: copilot future at keeps its reason; reached history dropped;
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: 'primary', windows: [
     { used_percentage: 100, resets_at: sec - 10, window_minutes: 300 }] }));
   q = Q.readProviderQuota('codex', f, now);
-  assert.deepStrictEqual([q.windows.length, q.reached], [0, null], 'windows over: reached dropped with them');
+  assert.deepStrictEqual([q.windows.length, q.reached], [0, 'primary'], 'windows over: reached still presented (red-blue 2026-12-21); blocking is freshness-gated in accounts');
   // reached with no windows reported at all stands (a reached-only plan)
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: ' primary ', windows: [] }));
   q = Q.readProviderQuota('codex', f, now);
@@ -155,7 +155,7 @@ test('third review: copilot future at keeps its reason; reached history dropped;
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: '   ',
     credits: { has_credits: false, unlimited: false, balance: null }, windows: [] }));
   q = Q.readProviderQuota('codex', f, now);
-  assert.deepStrictEqual([q.reached, q.credits], [null, null], 'shell credits and blank reached read as nothing');
+  assert.deepStrictEqual([q.reached, q.credits && q.credits.has_credits], [null, false], 'blank reached is nothing; has_credits:false is a signal, kept');
   // a non-numeric balance was not reported
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, windows: [],
     credits: { has_credits: true, unlimited: false, balance: 'abc' } }));

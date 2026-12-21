@@ -125,8 +125,10 @@ function askRateLimits(o = {}) {
           send({ method: 'initialized', params: {} });
           send({ method: 'account/rateLimits/read', id: 2 });
         } else if (m.id === 2) {
-          const rl = m.result && m.result.rateLimits;
-          return finish(rl && typeof rl === 'object' && !Array.isArray(rl) ? rl : null);
+          // the whole response: rateLimitsByLimitId / ordinaryUsageAllowed
+          // ride beside rateLimits and figuresFromAppServer reads them
+          const r = m.result;
+          return finish(r && typeof r === 'object' && r.rateLimits && typeof r.rateLimits === 'object' ? r : null);
         }
         // anything else is a notification (account/rateLimits/updated and
         // friends): not the answer, skipped
@@ -141,5 +143,5 @@ module.exports = {
   id: 'codex', label: 'Codex',
   collect: (o) => codex.gather(o),
   askRateLimits, findCodex, spawnPlan, ASK_TIMEOUT_MS,
-  unknownReason: '這台電腦查不到 Codex 的額度（還沒裝、還沒登入，或還沒有回覆過）',
+  unknownReason: '查不到 Codex 的剩餘額度：可能還沒裝 Codex、還沒登入、版本太舊，或 Codex 還沒有回覆過',
 };

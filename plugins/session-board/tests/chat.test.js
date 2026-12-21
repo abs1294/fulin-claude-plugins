@@ -429,13 +429,13 @@ test('background work: the turn ending is not "idle", the process is kept, and C
 test('quota: read from the one file cc-statusline keeps', () => {
   const Q = require('../lib/quota'), d = tmp(), a = path.join(d, 'account.json'), now = 1_800_000_000_000, sec = now / 1000, w = (pct, inSec) => ({ used_percentage: pct, resets_at: sec + inSec });
   const read = (o, at = now) => { fs.writeFileSync(a, typeof o === 'string' ? o : JSON.stringify(o)); return Q.readQuota(a, at); };
-  assert.deepStrictEqual(read({ v: 1, at: now - 60000, five_hour: w(1.4, 3600), seven_day: w(34, 345600) }), { fiveHour: { pct: 1, rawPct: 1.4, resetsAt: (sec + 3600) * 1000 }, sevenDay: { pct: 34, rawPct: 34, resetsAt: (sec + 345600) * 1000 }, fiveHourState: 'running', seenAt: now - 60000, from: 'asked' });
+  assert.deepStrictEqual(read({ v: 1, at: now - 60000, five_hour: w(1.4, 3600), seven_day: w(34, 345600) }), { fiveHour: { pct: 1, rawPct: 1.4, resetsAt: (sec + 3600) * 1000 }, sevenDay: { pct: 34, rawPct: 34, resetsAt: (sec + 345600) * 1000 }, fiveHourState: 'running', sevenDayState: 'running', seenAt: now - 60000, from: 'asked' });
   // no such limit; the limit with no window running; one that is over
   const q = (five) => { const x = read({ v: 1, at: now, five_hour: five, seven_day: w(34, 345600) }); return [x.fiveHour, x.sevenDay.pct]; };
   assert.deepStrictEqual([q(null), q({ used_percentage: 0, resets_at: null }), q(w(50, -5)), q(w(50, 30 * 86400)), q('x')], Array(5).fill([null, 34]));
   assert.strictEqual(read({ v: 1, at: now - 5 * 86400000, five_hour: null, seven_day: w(34, 3600) }).seenAt, now - 5 * 86400000, 'old: said how old, not thrown away');
   // nothing there, half written, an account without limits, asked and never answered, a time that is not yet
-  const none = { fiveHour: null, sevenDay: null, fiveHourState: '', seenAt: 0, from: '' };
+  const none = { fiveHour: null, sevenDay: null, fiveHourState: '', sevenDayState: '', seenAt: 0, from: '' };
   assert.deepStrictEqual([Q.readQuota(path.join(d, 'x.json'), now), read('{"at":'), read('[]'), read({ v: 1, tried: now }), read({ v: 1, at: now + 3600000, seven_day: w(5, 345600) })], [none, none, none, none, none]);
   assert.strictEqual(read({ v: 1, none: true, tried: now }).from, 'none'); assert.strictEqual(read({ at: now, seven_day: w(5, 345600) }).from, '', 'no v: from before it was kept up to date');
   // which one "after the limit resets" is

@@ -83,8 +83,8 @@ function run(command, cwd, o = {}) {
       if (which === 'out') { out += s; if (out.length > OUT_LIMIT) { out = tail(out, OUT_LIMIT); cut = true; } }
       else { err += s; if (err.length > OUT_LIMIT) { err = tail(err, OUT_LIMIT); cut = true; } }
     };
-    p.stdout.on('data', take('out'));
-    p.stderr.on('data', take('err'));
+    p.stdout.on('data', take('out')); p.stdout.on('error', () => {});
+    p.stderr.on('data', take('err')); p.stderr.on('error', () => {});
     p.on('error', (e) => end({ ok: false, code: null, error: e && e.code === 'ENOENT' ? '找不到用來執行指令的程式：' + sh.file : String((e && e.message) || e) }));
     p.on('close', (code) => { if (sh.ownLimit && code === 124 && Date.now() - started >= limit - 200) { timedOut = true; code = null; } end({ ok: !timedOut, code, error: timedOut ? '超過 ' + Math.round(limit / 1000) + ' 秒還沒結束，已經停掉。需要輸入或跑很久的指令請到終端機執行' : undefined }); });
   });
@@ -100,6 +100,10 @@ function run(command, cwd, o = {}) {
 // running it. -> whether there was a process to end
 function killTree(p, o = {}) {
   if (!p) return false;
+  // Already exited: its pid may have been reused by an unrelated process,
+  // and taskkill /T on it would kill that instead (red-blue 2026-12-21:
+  // rpcEnd's 3-second timer fired after the server had left on EOF).
+  if ((p.exitCode !== null && p.exitCode !== undefined) || p.signalCode) return false;
   const platform = o.platform || process.platform, spawnFn = o.spawn || spawn;
   const last = () => { try { p.kill(); } catch (e) {} };
   if (platform === 'win32' && Number.isInteger(p.pid)) {
