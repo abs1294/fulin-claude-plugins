@@ -2460,7 +2460,7 @@ function mcpTomlBlock(name, entry) {
 // knows its mcp server name when it is [mcp_servers.<name>(.<sub>)].
 function tomlSegments(text) {
   const lines = String(text).split('\n');
-  const segs = [{ header: null, lines: [], codeLines: [] }];
+  const segs = [{ header: null, lines: [], codeLines: [], codeIdx: [] }];
   let inMulti = '';   // a triple-quoted multiline string: its lines are content, never headers
   let depth = 0;      // [ ] depth of a multiline array/inline value
   for (const line of lines) {
@@ -2468,14 +2468,17 @@ function tomlSegments(text) {
     if (!inMulti && depth === 0) {
       const arr = /^\s*\[\[([^\]]+)\]\]\s*(#.*)?$/.exec(line);
       const m = arr || /^\s*\[([^\]]+)\]\s*(#.*)?$/.exec(line);
-      if (m) { segs.push({ header: m[1].trim(), array: !!arr, lines: [line], codeLines: [line] }); continue; }
+      if (m) { segs.push({ header: m[1].trim(), array: !!arr, lines: [line], codeLines: [line], codeIdx: [0] }); continue; }
       // A line starting with [ that is not a whole header is an array value
       // (or already-invalid TOML); it is content, not a reason to refuse
       // the whole file - [[array]] tables and nested arrays are ordinary
       // config.toml, and refusing them blocked every MCP/settings edit.
     }
     segs[segs.length - 1].lines.push(line);
-    if (!wasMulti) segs[segs.length - 1].codeLines.push(line);
+    // codeIdx: which lines are code, not multiline-string content - a
+    // key-shaped line inside a string is content, never a hand-written
+    // key to respect or a board line to remove (red-blue 2026-12-22)
+    if (!wasMulti) { segs[segs.length - 1].codeLines.push(line); segs[segs.length - 1].codeIdx.push(segs[segs.length - 1].lines.length - 1); }
     // A comment line is never code: a triple quote or bracket inside it
     // must not swallow the tables after it (red team 2026-12-22).
     if (!inMulti && /^\s*#/.test(line)) continue;
@@ -2502,7 +2505,10 @@ function tomlSegments(text) {
   // The split's trailing '' is the file's final newline, not a blank line in
   // the last segment - kept there, every rewrite would grow the file by one.
   const last = segs[segs.length - 1];
-  if (last.lines.length && last.lines[last.lines.length - 1] === '') last.lines.pop();
+  if (last.lines.length && last.lines[last.lines.length - 1] === '') {
+    last.lines.pop();
+    while ((last.codeIdx || []).length && last.codeIdx[last.codeIdx.length - 1] >= last.lines.length) { last.codeIdx.pop(); last.codeLines.pop(); }
+  }
   const keyPath = (h) => {
     const parts = []; let cur = '', quote = '';
     for (const ch of h) {
@@ -3476,7 +3482,10 @@ const SKILL_BUDGET_MARKER = '# ' + MARK + ': skill 描述預算（Codex 預設�
 const SKILL_BUDGET_LINE = 'max_context_tokens = ' + CODEX_SKILL_BUDGET_MAX
   + ' # ' + MARK + ': skill 描述預算，同步時維護（手寫的值不覆寫）';
 const SKILL_BUDGET_DOTTED = 'skills.' + SKILL_BUDGET_LINE;
-const codexHomeOf = (homeDir) => process.env.CODEX_HOME || path.join(homeDir, '.codex');
+// Absolute only, like lib/chat.js and lib/quota.js: a relative CODEX_HOME
+// would write the budget into whatever folder the board was started from.
+const codexHomeOf = (homeDir) => (process.env.CODEX_HOME && path.isAbsolute(process.env.CODEX_HOME)
+  ? process.env.CODEX_HOME : path.join(homeDir, '.codex'));
 const codexConfigOf = (homeDir) => path.join(codexHomeOf(homeDir), 'config.toml');
 function estimateListTokens(text) {
   let wide = 0, ascii = 0;
@@ -3520,6 +3529,7 @@ function codexSkillListEstimate(homeDir, cwd) {
     let dir = path.resolve(cwd);
     for (;;) {
       bases.push(path.join(dir, '.agents', 'skills'), path.join(dir, '.codex', 'skills'));
+      if (fs.existsSync(path.join(dir, '.git'))) break;   // repo root: Codex scans no higher, a parent repo's skills are not listed
       const parent = path.dirname(dir);
       if (parent === dir) break;
       dir = parent;
@@ -3527,7 +3537,7 @@ function codexSkillListEstimate(homeDir, cwd) {
   }
   const { off, bundledOff } = disabledSkillPaths(homeDir);
   let count = 0, tokens = 0;
-  const seen = new Set(), seenDirs = new Set();
+  const seen = new Set(), seenDirs = new Set(), seenContent = new Set();
   const walk = (dir, depth) => {
     let realDir = dir;
     try { realDir = fs.realpathSync(dir); } catch (e) { return; }
@@ -3555,8 +3565,17 @@ function codexSkillListEstimate(homeDir, cwd) {
         let desc = String(fields.description);
         // YAML plain-scalar continuation lines the frontmatter parser
         // does not fold: count them, or a long description underestimates.
-        const cont = /^description:[ \t]*\S.*\r?\n((?:[ \t]+\S.*\r?\n?)+)/m.exec(raw);
-        if (cont && !/^[>|]/.test(desc)) desc += ' ' + cont[1].trim();
+        // Only a plain scalar has continuations to fold in: a block
+        // (> / |) description is already folded by parseFrontmatter, and
+        // a quoted one is whole - counting either again overestimates.
+        const cont = /^description:[ \t]*(?![>|"'])\S.*\r?\n((?:[ \t]+\S.*\r?\n?)+)/m.exec(raw);
+        if (cont) desc += ' ' + cont[1].trim();
+        // The same skill copied into two bases, or two cached versions
+        // of one plugin, is listed once - identical name+description
+        // counts once (a different description still counts).
+        const contentKey = String(fields.name).toLowerCase() + '\0' + desc;
+        if (seenContent.has(contentKey)) continue;
+        seenContent.add(contentKey);
         count++;
         // Codex renders name + description (cut at 1024 chars) + path.
         tokens += estimateListTokens(String(fields.name))
@@ -3619,7 +3638,8 @@ function codexSkillBudgetOverrides(homeDir, cwd) {
     for (;;) {
       const file = path.join(dir, '.codex', 'config.toml');
       const st = readConfigState(file);
-      if (st.state === 'ok') {
+      if (st.state === 'bad') out.push({ where: '專案 ' + file, value: null, bad: true });
+      else if (st.state === 'ok') {
         const v = codexSkillBudgetValue(st.text);
         if (v !== null) { out.push({ where: '專案 ' + file, value: v }); break; }
       }
@@ -3638,7 +3658,8 @@ function codexSkillBudgetOverrides(homeDir, cwd) {
       if (inTable !== null) out.push({ where: 'profile「' + profile + '」', value: inTable });
       const file = path.join(codexHomeOf(homeDir), profile + '.config.toml');
       const st = readConfigState(file);
-      if (st.state === 'ok') {
+      if (st.state === 'bad') out.push({ where: 'profile「' + profile + '」（' + file + '）', value: null, bad: true });
+      else if (st.state === 'ok') {
         const v = codexSkillBudgetValue(st.text);
         if (v !== null) out.push({ where: 'profile「' + profile + '」（' + file + '）', value: v });
       }
@@ -3666,13 +3687,23 @@ function syncCodexSkillBudget(homeDir, cwd, report, prevRec, planned) {
     report.skipped.push('Codex skill 描述預算（' + dest + '）：config.toml 讀不懂或語法有問題，預算沒有寫進去，原檔不動');
     return prevRec || {};
   }
+  if (st.link) {
+    // writeSharedFile refuses a linked dest (renaming over it would break
+    // the dotfiles link): say so in skipped, not as a raw error - unless
+    // the linked file already carries a sufficient value, when nothing
+    // needs writing at all.
+    const v = codexSkillBudgetValue(st.text || '');
+    if (!est.count || (v !== null && v >= Math.min(est.tokens, CODEX_SKILL_BUDGET_MAX))) return prevRec || {};
+    report.skipped.push('Codex skill 描述預算（' + dest + '）：config.toml 是連結，看板不寫進連結，預算沒有寫入，描述照預設預算可能被縮短');
+    return prevRec || {};
+  }
   const text = st.text;
   const eol = text && text.includes('\r\n') ? '\r\n' : '\n';
   const segs = tomlSegments(text || '');
   const skillsSeg = segs.find((s) => !s.array && (s.parts || []).join('.') === 'skills');
-  const lineIdx = skillsSeg ? skillsSeg.lines.findIndex((l) =>
-    /^\s*(?:"max_context_tokens"|'max_context_tokens'|max_context_tokens)\s*=/.test(l)) : -1;
-  const dottedIdx = segs[0].lines.findIndex((l) => l.trim() === SKILL_BUDGET_DOTTED);
+  const lineIdx = skillsSeg ? (skillsSeg.codeIdx || []).find((i) =>
+    /^\s*(?:"max_context_tokens"|'max_context_tokens'|max_context_tokens)\s*=/.test(skillsSeg.lines[i])) ?? -1 : -1;
+  const dottedIdx = (segs[0].codeIdx || []).find((i) => segs[0].lines[i].trim() === SKILL_BUDGET_DOTTED) ?? -1;
   const ownedLine = lineIdx >= 0 && (skillsSeg.lines[lineIdx].trim() === SKILL_BUDGET_LINE
     || (prevRec && prevRec.line === sha1(skillsSeg.lines[lineIdx].trim())));
   const ownedDotted = dottedIdx >= 0;
@@ -3685,10 +3716,11 @@ function syncCodexSkillBudget(homeDir, cwd, report, prevRec, planned) {
     else if (ownedLine) {
       skillsSeg.lines.splice(lineIdx, 1);
       const rest = skillsSeg.lines.slice(1).filter((l) => l.trim() && !l.trim().startsWith('#'));
-      if (!rest.length) {
-        skillsSeg.lines = skillsSeg.lines.slice(1).filter((l) => l.trim());
-        const prevSeg = segs[segs.indexOf(skillsSeg) - 1];
-        if (prevSeg) prevSeg.lines = prevSeg.lines.filter((l) => l.trim() !== SKILL_BUDGET_MARKER);
+      if (!rest.length) skillsSeg.lines = skillsSeg.lines.slice(1).filter((l) => l.trim());
+      const prevSeg = segs[segs.indexOf(skillsSeg) - 1];
+      if (prevSeg) {
+        const codeSet = new Set(prevSeg.codeIdx || []);
+        prevSeg.lines = prevSeg.lines.filter((l, i) => !(codeSet.has(i) && l.trim() === SKILL_BUDGET_MARKER));
       }
       out = rebuild();
     } else if (prevRec && prevRec.line) rec.line = prevRec.line;   // edited since: theirs now, keep the trail
@@ -3696,9 +3728,11 @@ function syncCodexSkillBudget(homeDir, cwd, report, prevRec, planned) {
   } else {
     const need = Math.min(est.tokens, CODEX_SKILL_BUDGET_MAX);
     for (const o of codexSkillBudgetOverrides(homeDir, cwd)) {
-      if (o.value < need) {
+      if (o.bad) {
+        report.degraded.push('Codex skill 描述預算：' + o.where + ' 讀不懂或語法有問題，無法確認那一層有沒有較小的 max_context_tokens，描述可能被縮短；看板不改那一層');
+      } else if (o.value < need) {
         report.degraded.push('Codex skill 描述預算：' + o.where + ' 有 max_context_tokens = ' + o.value
-          + '，會蓋過個人層的 ' + CODEX_SKILL_BUDGET_MAX + '，描述可能被縮短；看板不改那一層，要調大改那一行');
+          + '，那一層生效時（專案受信任／profile 被選用）會蓋過個人層的 ' + CODEX_SKILL_BUDGET_MAX + '，描述可能被縮短；看板不改那一層，要調大改那一行');
       }
     }
     if (est.tokens > CODEX_SKILL_BUDGET_MAX) {

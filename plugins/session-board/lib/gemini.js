@@ -327,11 +327,16 @@ function permissionOptions(params) {
   const p = params && typeof params === 'object' ? params : {};
   const options = (Array.isArray(p.options) ? p.options : [])
     .filter((o) => o && typeof o.optionId === 'string' && o.optionId);
+  // kind and optionId must agree (red-blue 2026-12-22): an allow_once whose
+  // id is proceed_always_and_save would make 本次授權 permanent, and a
+  // reject_once whose id is proceed_once would make 拒絕 approve. A
+  // contradictory option is not offered at all, never reinterpreted wider.
+  const allowId = (o) => o.optionId !== 'cancel' && !o.optionId.startsWith('reject');
   return {
-    once: options.find((o) => o.kind === 'allow_once'),
-    session: options.find((o) => o.kind === 'allow_always' && o.optionId !== 'proceed_always_and_save'),
-    rule: options.find((o) => o.optionId === 'proceed_always_and_save'),
-    reject: options.find((o) => o.kind === 'reject_once') || options.find((o) => o.optionId === 'cancel'),
+    once: options.find((o) => o.kind === 'allow_once' && allowId(o) && o.optionId !== 'proceed_always' && o.optionId !== 'proceed_always_and_save'),
+    session: options.find((o) => o.kind === 'allow_always' && allowId(o) && o.optionId !== 'proceed_always_and_save'),
+    rule: options.find((o) => o.optionId === 'proceed_always_and_save' && o.kind !== 'reject_once' && o.kind !== 'reject_always'),
+    reject: options.find((o) => o.kind === 'reject_once' && !o.optionId.startsWith('proceed')) || options.find((o) => o.optionId === 'cancel' && o.kind !== 'allow_once' && o.kind !== 'allow_always'),
   };
 }
 
@@ -376,6 +381,10 @@ function approvalDecision(params, choice) {
   const selected = (o) => ({ outcome: { outcome: 'selected', optionId: o.optionId } });
   const cancelled = { outcome: { outcome: 'cancelled' } };
   if (choice === 'deny') return offered.reject ? selected(offered.reject) : cancelled;
+  // 'full' is board policy for a 全部不問 turn, not a user pick: the widest
+  // Gemini offered, because cancelling for want of a once option would
+  // silently narrow what the user opted into (red-blue 2026-12-22)
+  if (choice === 'full') { const o = offered.once || offered.session || offered.rule; return o ? selected(o) : cancelled; }
   if ((choice === 'once' || choice === 'session' || choice === 'rule') && offered[choice]) return selected(offered[choice]);
   return offered.once ? selected(offered.once) : cancelled;
 }

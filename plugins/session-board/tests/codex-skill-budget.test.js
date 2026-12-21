@@ -183,3 +183,52 @@ test('budget: bad TOML is skipped untouched', () => {
   assert.strictEqual(read(cfgOf(home)), '[skills]\nmax_context_tokens = \n');
   assert.ok(r.skipped.some((x) => /描述預算/.test(x)), 'skipped named: ' + r.skipped);
 });
+
+test('budget: key-shaped lines inside multiline strings are content, not hand values (red-blue 2026-12-22)', () => {
+  const home = tmp();
+  skill(home, 's1', '說明');
+  mk(cfgOf(home), '[skills]\nnote = """\nmax_context_tokens = 200\n"""\n');
+  const r = P.syncPortability(home, '', { provider: 'codex' });
+  const toml = read(cfgOf(home));
+  assert.match(toml, /\[skills\]\nmax_context_tokens = 10000/, 'ceiling written beside the string');
+  assert.ok(toml.includes('note = """\nmax_context_tokens = 200\n"""'), 'string content untouched');
+  assert.ok(!r.degraded.some((x) => /描述預算/.test(x)), 'no false hand-value degradation: ' + r.degraded);
+});
+
+test('budget: linked config is skipped by name, sufficient linked value is fine (red-blue 2026-12-22)', () => {
+  const home = tmp();
+  skill(home, 's1', '說'.repeat(900));
+  const real = path.join(home, 'real.toml');
+  mk(real, 'model = "x"\n');
+  fs.mkdirSync(path.dirname(cfgOf(home)), { recursive: true });
+  fs.symlinkSync(real, cfgOf(home));
+  const r = P.syncPortability(home, '', { provider: 'codex' });
+  assert.strictEqual(read(real), 'model = "x"\n', 'link target untouched');
+  assert.ok(r.skipped.some((x) => /描述預算.*是連結/.test(x)), 'named in skipped: ' + r.skipped);
+  assert.ok(!r.errors.length, 'not a raw error: ' + r.errors);
+  fs.writeFileSync(real, '[skills]\nmax_context_tokens = 10000\n');
+  const r2 = P.syncPortability(home, '', { provider: 'codex' });
+  assert.ok(!r2.skipped.some((x) => /描述預算/.test(x)), 'sufficient value needs no write');
+  const row = A.inventory(home, '').rows.find((x) => x.name === 'Codex skill 描述預算');
+  assert.strictEqual(row.providers.codex.status, 'converted', 'ledger does not claim unwritten');
+});
+
+test('budget: bad project config is not claimed to fit; duplicates and folded descriptions counted once (red-blue 2026-12-22)', () => {
+  const home = tmp(), proj = tmp();
+  skill(home, 's1', '說'.repeat(900));
+  mk(cfgOf(home), '[skills]\nmax_context_tokens = 10000\n');
+  mk(path.join(proj, '.codex', 'config.toml'), '[skills]\nmax_context_tokens = \n');
+  const row = A.inventory(home, proj).rows.find((x) => x.name === 'Codex skill 描述預算');
+  assert.strictEqual(row.providers.codex.status, 'degraded', 'unreadable project layer is not "fits"');
+  assert.ok(row.providers.codex.reasons.some((x) => /讀不懂/.test(x)));
+
+  const home2 = tmp();
+  skill(home2, 's1', '說'.repeat(900));
+  mk(path.join(home2, '.codex', 'skills', 's1', 'SKILL.md'), '---\nname: s1\ndescription: ' + '說'.repeat(900) + '\n---\nx\n');
+  assert.strictEqual(P.codexSkillBudget(home2, '').count, 1, 'identical copy in a second base listed once');
+
+  const home3 = tmp();
+  mk(path.join(home3, '.agents', 'skills', 's1', 'SKILL.md'), '---\nname: s1\ndescription: >\n  ' + '說'.repeat(900) + '\n---\nx\n');
+  const folded = P.codexSkillBudget(home3, '');
+  assert.ok(folded.tokens < 1000, 'folded description not double-counted: ' + folded.tokens);
+});
