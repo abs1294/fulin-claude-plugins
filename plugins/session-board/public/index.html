@@ -12404,6 +12404,8 @@ function provModeText(provider, access, source, detail) {
   // brought it back to the user's config (review 2026-12-21)
   if (provider === 'codex' && source === 'legacy') return ['Codex 授權還沒回到你自己的 Codex 設定，下一則訊息會先處理',
     '這個對話還帶著以前看板給它的授權（可能不跳授權卡、也可能唯讀），所以現在不保證會跳卡。下一則訊息送出時，看板會先把授權換回你 ~/.codex/config.toml 的設定，換不過去會在對話裡明說、不會默默照舊跑。' + tail];
+  if (source === 'legacy') return [name + ' 授權還沒回到你自己的 ' + name + ' 設定，下一則訊息會先處理',
+    '這個對話還帶著以前看板給它的授權（可能不跳授權卡、也可能唯讀），所以現在不保證會跳卡。下一則訊息送出時，看板會先處理它，換不過去會在對話裡明說、不會默默照舊跑。' + tail];
   // Codex reported values other than the config (its own downgrade, a
   // trusted-folder default, an unreadable config): the line shows the
   // actual values it reported, in every such case and for as long as
@@ -14092,7 +14094,11 @@ function permCard(p) {
     }
   };
   const scopes = Array.isArray(p.scopes) ? p.scopes.filter((s) => s && s.id && s.label) : [];
-  if (scopes.length) {
+  if (Array.isArray(p.scopes) && !scopes.length) {
+    // the provider offered no allow scope at all: a generic 允許 would
+    // cancel the step while looking approved (red-blue 2026-12-22)
+    c.append(el('div', 'hint', '這一家沒有提供可核准的選項，這一步只能拒絕。'));
+  } else if (scopes.length) {
     for (const s of scopes) {
       const b = el('button', 'btn' + (s.id === 'once' ? ' primary' : ''), s.label); b.type = 'button';
       b.addEventListener('click', () => answer(true, s.id, b));
@@ -15566,6 +15572,29 @@ function goalsTake(r, n) {
 }
 // a conversation's: still going, or ended in the last half hour
 const goalRunsOf = (sid) => goalRuns.filter((g) => g && g.parentSessionId === sid && (g.alive || Date.now() - (Date.parse(g.endedAt) || 0) < 1800000));
+// The figures row opens and closes as one (what is a control of its own in
+// the row - the model, the ID - keeps its own click): on a phone the row is
+// cut down folded, so there it always opens, to show the whole of it; on a
+// computer it opens only when the more-rows under it (grid; a provider
+// conversation has none) hold something. One wiring for every provider:
+// the provider branch once returned before this and before the unhide at
+// loadStats' end, so its whole row stayed hidden (2026-12-22).
+function wireInfo(box, chips, grid) {
+  const any = () => !!grid && [...grid.children].some((e) => !e.hidden);
+  const canOpen = () => any() || phoneWide();
+  const set = () => {
+    const can = canOpen();
+    if (grid) grid.hidden = !infoOpen || !any();
+    chips.classList.toggle('opens', can); chips.classList.toggle('open', infoOpen && can); box.classList.toggle('open', infoOpen && can); { const top = box.closest('.top'); if (top) top.classList.toggle('info-open', infoOpen && can); }   // (a class, not :has, which older iPhones lack)
+    if (can) { chips.setAttribute('role', 'button'); chips.tabIndex = 0; chips.setAttribute('aria-expanded', String(infoOpen)); chips.title = any() ? '按一下看更多（背景工作、子代理、常用 skill、最近改過的檔案…）' : '按一下看全部數字'; }
+    else { chips.removeAttribute('role'); chips.removeAttribute('tabindex'); chips.removeAttribute('aria-expanded'); chips.title = ''; }
+  };
+  moreSet = set;
+  openMore = (v) => { infoOpen = !!v; set(); };
+  chips.addEventListener('click', (e) => { if (!canOpen() || e.target.closest('button, a, input, select, textarea')) return; infoOpen = !infoOpen; set(); });
+  chips.addEventListener('keydown', (e) => { if (canOpen() && (e.key === 'Enter' || e.key === ' ') && e.target === chips) { e.preventDefault(); infoOpen = !infoOpen; set(); } });
+  return set;
+}
 async function loadStats(sid) {
   goalRunsMaybe();
   let r;
@@ -15586,7 +15615,7 @@ async function loadStats(sid) {
     const s = el('span', 'gauge' + (p >= 90 ? ' full' : p >= 70 ? ' warn' : ''));
     const bar = el('span', 'bar'); const fill = el('i'); fill.style.width = p + '%'; bar.append(fill);
     bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100'); bar.setAttribute('aria-valuenow', String(p)); bar.setAttribute('aria-label', label);
-    s.append(label, bar, el('b', '', pct + '%'));
+    s.append(label, bar, el('b', '', p + '%'));   // the label clamps with the bar: a fill past the window (before it compacts) is 100%, not 137%
     if (note) s.append(el('small', '', note));
     if (title) s.title = title; chips.append(s);
   };
@@ -15599,41 +15628,59 @@ async function loadStats(sid) {
     if (s1 && s1.provider && s1.provider !== 'claude') {
       const word = provWord(s1.provider);
       { const b = el('button', 'idbtn', ''); b.type = 'button'; b.dataset.k = 'id'; b.innerHTML = COPY_ICO; b.append('ID');
+        // before its first turn the provider has given no id of its own: the
+        // board's id is copied, and said to be the board's - not dressed as
+        // Codex's/Copilot's/Gemini's (red-blue 2026-12-22)
         const pid = s1.providerId || sid;
-        b.title = word + ' 對話 ID：' + pid + '\n按一下複製';
-        b.setAttribute('aria-label', '複製這個 ' + word + ' 對話的 ID：' + pid);
-        b.addEventListener('click', async (ev) => { ev.stopPropagation(); try { await copyText(pid); say('已複製 ' + pid); } catch (e) { say('複製不了，請自己選取：' + pid, true); } });
+        b.title = (s1.providerId ? word + ' 對話 ID：' + pid : '看板對話 ID：' + pid + '（' + word + ' 還沒給它自己的 ID，送出第一則後才有）') + '\n按一下複製';
+        b.setAttribute('aria-label', '複製這個對話的 ID');
+        b.addEventListener('click', async (ev) => { ev.stopPropagation(); try { await copyText(pid); say('已複製 ID'); } catch (e) { say('複製不了，請自己選取：' + pid, true); } });
         chips.append(b); }
       const u = s1.codexUsage || s1.copilotUsage || s1.geminiUsage;
       // 花費: only Gemini's ACP reports a money amount; Copilot counts
       // credits, Codex reports no price at all - said, not converted
-      const cost = s1.ctxInfo && s1.ctxInfo.cost;
-      if (cost && typeof cost.amount === 'number') chip('花費', (cost.currency === 'USD' ? '$' : (cost.currency || '') + ' ') + cost.amount.toFixed(2), word + ' 自己回報的金額，看板不換算');
-      else if (s1.provider === 'copilot' && u && typeof u.credits === 'number') chip('花費', u.credits + ' 點（AI Credits）', 'AI Credits 是 Copilot 算用量的點數，Copilot 自己回報的；換成錢多少它沒說，看板不估計');
-      else chip('花費', '未知', word + ' 沒有回報這個對話花了多少錢（訂閱額度扣多少看左下額度卡），看板不拿牌價估計');
-      if (s1.provider === 'codex') {
-        if (u && u.turns) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + (u.reasoning ? '（思考 ' + big(u.reasoning) + '）' : '') + '，共 ' + u.turns + ' 輪。Codex 回報的數字，不進戰情室的 Claude 帳', 'tok');
-        else chip('用量', '未知', 'Codex 還沒回報這個對話用了多少，看板不估計', 'tok');
-      } else if (s1.provider === 'gemini') {
-        if (u && u.turns) chip('用量', big(u.total || u.input + u.output + u.thoughts) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Gemini 回報的數字，不進戰情室的 Claude 帳', 'tok');
-        else chip('用量', '未知', 'Gemini 還沒回報這個對話用了多少，看板不估計', 'tok');
-      } else {
-        if (u && (u.input || u.output)) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '，輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Copilot 回報的數字，不進戰情室的 Claude 帳', 'tok');
-        else if (u && u.turns && typeof u.premiumRequests === 'number') chip('用量', u.premiumRequests + ' 次高階模型請求', '共 ' + u.turns + ' 輪。高階模型請求（premium requests）是 Copilot 用比較高階的模型時另外算的次數，Copilot 自己回報的', 'tok');
-        else chip('用量', '未知', 'Copilot 沒有回報這個對話用了多少 tokens 或 credits，看板不估計', 'tok');
+      const cost = s1.provider === 'gemini' && s1.ctxInfo && s1.ctxInfo.cost;
+      if (cost && typeof cost.amount === 'number' && Number.isFinite(cost.amount) && cost.amount >= 0) {
+        const cur = String(cost.currency || '').toUpperCase(), sign = cur === 'USD' ? '$' : cur ? cur + ' ' : '';
+        // a real fraction of a cent is not $0.00 (red-blue 2026-12-22)
+        chip('花費', cost.amount > 0 && cost.amount < 0.01 ? sign + '<0.01' : sign + cost.amount.toFixed(2), word + ' 自己回報的金額，看板不換算');
       }
-      chip('模型', s1.modelSeen || (s1.provider === 'copilot' ? '自動選模型' : '預設模型'),
-        '這個對話由 ' + word + ' 執行，模型是它自己回報的（' + (s1.provider === 'copilot' ? 'Copilot 自己選，免費版只能自動選' : '照它自己的設定') + '，看板不在這裡換）', 'model');
-      const cx = s1.ctxInfo;
-      if (cx && cx.used != null && cx.size) gauge('context', Math.round(cx.used / cx.size * 100), big(cx.used) + ' / ' + big(cx.size),
-        '最近一次回覆時 ' + word + ' 回報的 context 用量，除以這個模型的上限。快滿時它會自己壓縮');
-      else if (cx && cx.used != null) chip('context', big(cx.used) + ' tokens', word + ' 回報了目前的 context 量，但沒說上限，算不出百分比');
+      else if (s1.provider === 'copilot' && u && typeof u.credits === 'number') chip('花費', (Math.round(u.credits * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' 點（AI Credits）', 'AI Credits 是 Copilot 算用量的點數，Copilot 自己回報的；換成錢多少它沒說，看板不估計');
+      else chip('花費', '未知', word + ' 沒有回報這個對話花了多少錢，訂閱額度扣多少它也沒說，看板不拿牌價估計');
+      // 用量 and 模型 carry no data-k, like 花費: a data-k chip is what the
+      // folded phone row hides, and these two are the row's point for a
+      // provider conversation - folded, they stay (2026-12-22)
+      if (s1.provider === 'codex') {
+        if (u && u.turns) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + (u.reasoning ? '（思考 ' + big(u.reasoning) + '）' : '') + '，共 ' + u.turns + ' 輪。Codex 回報的數字，不進戰情室的 Claude 帳');
+        else chip('用量', '未知', 'Codex 還沒回報這個對話用了多少，看板不估計');
+      } else if (s1.provider === 'gemini') {
+        if (u && u.turns) chip('用量', big(u.total || u.input + u.output + u.thoughts) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Gemini 回報的數字，不進戰情室的 Claude 帳');
+        else chip('用量', '未知', 'Gemini 還沒回報這個對話用了多少，看板不估計');
+      } else {
+        if (u && (u.input || u.output)) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '，輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Copilot 回報的數字，不進戰情室的 Claude 帳');
+        else if (u && u.turns && typeof u.premiumRequests === 'number') chip('用量', u.premiumRequests + ' 次高階模型請求', '共 ' + u.turns + ' 輪。高階模型請求（premium requests）是 Copilot 用比較高階的模型時另外算的次數，Copilot 自己回報的，不進戰情室的 Claude 帳');
+        else chip('用量', '未知', 'Copilot 沒有回報這個對話用了多少 tokens 或 credits，看板不估計');
+      }
+      { const seen = s1.modelSeen && s1.modelSeen !== 'auto' ? s1.modelSeen : '';
+        chip('模型', seen || (s1.provider === 'copilot' || s1.modelSeen === 'auto' ? '自動選模型' : '預設模型'),
+          seen ? '這個對話由 ' + word + ' 執行，模型是它自己回報的（看板不在這裡換）'
+            : '這個對話由 ' + word + ' 執行，它還沒回報實際用的模型（' + (s1.provider === 'copilot' ? 'Copilot 自己選，免費版只能自動選' : '照它自己的設定') + '，看板不在這裡換）'); }
+      const cx = s1.ctxInfo, cxUsed = cx && Number.isFinite(cx.used) ? cx.used : null, cxSize = cx && Number.isFinite(cx.size) && cx.size > 0 ? cx.size : null;
+      if (cxUsed != null && cxSize) gauge('context', Math.round(cxUsed / cxSize * 100), big(cxUsed) + ' / ' + big(cxSize),
+        '最近一次 ' + word + ' 回報的 context 用量，除以這個模型的上限。快滿時它會自己壓縮');
+      else if (cxUsed != null) chip('context', big(cxUsed) + ' tokens', word + ' 回報了目前的 context 量，但沒說上限，算不出百分比');
       else chip('context', '未知', word + ' 還沒回報這個對話的 context 用量（回覆一輪後通常就會有），看板不估計');
       // 壓縮: Codex/Copilot report compaction events the board counts;
       // Gemini's ACP has no such event, so its count is honestly unknown
       if (s1.provider === 'gemini') chip('壓縮', '未知', 'Gemini 沒有回報壓縮次數，看板數不到，不假裝是 0 次', 'cmp');
-      else chip('壓縮', sep(s1.compactCount || 0) + ' 次', '看板在這個對話裡數到的 ' + word + ' 壓縮次數（在看板外跑的輪次不算）', 'cmp');
-      if (s1.msgCount != null) chip('訊息', sep(s1.msgCount) + ' 則', '你和 ' + word + ' 在這個對話裡的訊息數（看板自己的紀錄）', 'msg');
+      else if (typeof s1.compactCount !== 'number') chip('壓縮', '未知', '這個對話在看板開始數壓縮之前就有了，之前的次數看板不知道，不假裝是 0 次', 'cmp');
+      else chip('壓縮', (s1.compactPartial ? '至少 ' : '') + sep(s1.compactCount) + ' 次', '看板在這個對話裡數到的 ' + word + ' 壓縮次數（在看板外跑的輪次不算' + (s1.compactPartial ? '；開始數之前的也不算，所以是至少' : '') + '）', 'cmp');
+      if (s1.msgCount != null) chip('訊息', (s1.msgPartial ? '至少 ' : '') + sep(s1.msgCount) + ' 則', '你和 ' + word + ' 在這個對話裡的訊息數（看板自己的紀錄' + (s1.msgPartial ? '；太早的紀錄已經不在了，所以是至少' : '') + '）', 'msg');
+      // the same finish as Claude's row below: wired to open folded on a
+      // phone, and unhidden - returning bare left #info hidden and the
+      // whole row undrawn on every screen (2026-12-22)
+      wireInfo(box, chips, null)();
+      box.hidden = !chips.firstChild;
       return;
     } }
   // its session id (asked 2026-11-29: to tell one session to send a message to another, it has to be named): the first
@@ -15756,24 +15803,10 @@ async function loadStats(sid) {
     rows.unshift(['子代理', agentRows], ['背景指令', bashRows], ['goal2', goalRowsBox]);
     if (cronRows) rows.splice(3, 0, ['排程', cronRows]);
     // "More" sits at the right end of the same row; what it opens goes underneath, full width.
-    // the whole row of figures opens and closes it (what is a control of its own in the row - the model - keeps its own click)
     const grid = el('div', 'more-rows');
     // nothing in it (a new conversation: no subagent, command, skill or file yet): the row does not open at all - no
     // pointer, not a button - rather than opening onto an empty box. drawTasks calls set() again as rows come and go.
-    const any = () => [...grid.children].some((e) => !e.hidden);
-    // (on a phone the row is cut to one line, so there it always opens: to show the whole of it)
-    const canOpen = () => any() || phoneWide();
-    const set = () => {
-      const can = canOpen();
-      grid.hidden = !infoOpen || !any();
-      chips.classList.toggle('opens', can); chips.classList.toggle('open', infoOpen && can); box.classList.toggle('open', infoOpen && can); { const top = box.closest('.top'); if (top) top.classList.toggle('info-open', infoOpen && can); }   // (a class, not :has, which older iPhones lack)
-      if (can) { chips.setAttribute('role', 'button'); chips.tabIndex = 0; chips.setAttribute('aria-expanded', String(infoOpen)); chips.title = any() ? '按一下看更多（背景工作、子代理、常用 skill、最近改過的檔案…）' : '按一下看全部數字'; }
-      else { chips.removeAttribute('role'); chips.removeAttribute('tabindex'); chips.removeAttribute('aria-expanded'); chips.title = ''; }
-    };
-    moreSet = set;
-    openMore = (v) => { infoOpen = !!v; set(); };
-    chips.addEventListener('click', (e) => { if (!canOpen() || e.target.closest('button, a, input, select, textarea')) return; infoOpen = !infoOpen; set(); });
-    chips.addEventListener('keydown', (e) => { if (canOpen() && (e.key === 'Enter' || e.key === ' ') && e.target === chips) { e.preventDefault(); infoOpen = !infoOpen; set(); } });
+    wireInfo(box, chips, grid);
     for (const [k, v] of rows) grid.append(el('span', '', k), v instanceof Node ? v : el('span', '', v));
     if (d.edited.length) {
       const files = el('span');
