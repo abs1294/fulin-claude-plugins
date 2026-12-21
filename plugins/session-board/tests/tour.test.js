@@ -121,7 +121,7 @@ for (const view of [{ w: 1300, h: 900 }, { w: 800, h: 600 }, { w: 390, h: 844 },
   if (!b) return t.skip(view.engine ? 'no ' + view.engine + ' here' : 'no Chromium / Chrome / Edge here');
   try {
     const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels.json'), { spawn: out.spawn, transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir) });
-    const port = await new Promise((r) => { const x = require('net').createServer(); x.listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => r(p)); }); });
+    const port = await require('./_tmp').freePort();
     server = createServer(TOKEN, port, { channels, inbox, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
     await new Promise((r) => server.listen(port, '127.0.0.1', r));
     const ctx = await b.newContext({ viewport: { width: view.w, height: view.h }, serviceWorkers: 'block' });
@@ -279,7 +279,7 @@ test('the tour in a short window, moved under, turned, and at its last step', as
   if (!b) return t.skip('no Chromium / Chrome / Edge here');
   try {
     const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels.json'), { spawn: out.spawn, transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir) });
-    const port = await new Promise((r) => { const x = require('net').createServer(); x.listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => r(p)); }); });
+    const port = await require('./_tmp').freePort();
     server = createServer(TOKEN, port, { channels, inbox, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
     await new Promise((r) => server.listen(port, '127.0.0.1', r));
     const ctx = await b.newContext({ viewport: { width: 800, height: 600 }, serviceWorkers: 'block' });

@@ -46,4 +46,8 @@ function inTmpDir(prefix, fn) {
   return run;
 }
 
-module.exports = { tmpDir, inTmpDir };
+// A free port a browser and fetch will actually connect to: a page.goto failed with net::ERR_UNSAFE_PORT on 6669,
+// twice in one day (2026-12-22) - see lib/ports.js.
+const { BAD_PORTS, freePort, listenUsable } = require('../lib/ports');   // the same as the board's own
+
+module.exports = { tmpDir, inTmpDir, freePort, listenUsable, BAD_PORTS };

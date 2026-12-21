@@ -53,7 +53,7 @@ for (const view of [{ w: 1300, h: 900, name: 'desktop' }, { w: 390, h: 844, name
     if (!b) return t.skip('no Chromium / Chrome / Edge here');
     try {
       const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels.json'), { spawn: out.spawn, transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir) });
-      const port = await new Promise((r) => { const x = require('net').createServer(); x.listen(0, '127.0.0.1', () => { const p = x.address().port; x.close(() => r(p)); }); });
+      const port = await require('./_tmp').freePort();   // not a port fetch refuses (ERR_UNSAFE_PORT)
       server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
       await new Promise((r) => server.listen(port, '127.0.0.1', r));
       const ctx = await b.newContext({ viewport: { width: view.w, height: view.h }, serviceWorkers: 'block' });

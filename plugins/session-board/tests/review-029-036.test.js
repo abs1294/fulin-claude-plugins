@@ -199,7 +199,7 @@ test('#34 SSE endpoint with credentials or non-http scheme refused', async () =>
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.end('event: endpoint\ndata: file:///etc/passwd\n\n');
   });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  await require('./_tmp').listenUsable(server);
   const url = 'http://127.0.0.1:' + server.address().port + '/sse';
   const why = await new Promise((resolve) => {
     const t = MP.sseConnect(url, {}, () => {}, resolve);

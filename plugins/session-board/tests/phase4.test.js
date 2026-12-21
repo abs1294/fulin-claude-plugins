@@ -22,7 +22,7 @@ const tmp = () => { const d = tmpDir('session-board-phase4-'); made.push(d); ret
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 const mk = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
 const read = (f) => fs.readFileSync(f, 'utf8');
-const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)));
+const listen = (server) => require('./_tmp').listenUsable(server);   // skips the ports browsers and fetch refuse
 
 // A fake provider CLI: logs argv+stdin+judge-flag to $FAKE_LOG, answers the
 // verdict in $FAKE_VERDICT (or sleeps past the timeout when $FAKE_SLEEP).
@@ -148,8 +148,8 @@ test('http handler: block/context read, non-2xx and redirect never block, secret
     + "    else { res.writeHead(500); res.end('no'); }\n"
     + "  });\n"
     + "});\n"
-    + "server.listen(0, '127.0.0.1', () => process.stdout.write(String(server.address().port) + '\\n'));\n");
-  const child = spawn(process.execPath, [script, logFile], { stdio: ['ignore', 'pipe', 'pipe'] });
+    + "server.listen(Number(process.argv[3]), '127.0.0.1', () => process.stdout.write(String(server.address().port) + '\\n'));\n");
+  const child = spawn(process.execPath, [script, logFile, String(await require('./_tmp').freePort())], { stdio: ['ignore', 'pipe', 'pipe'] });   // a port fetch will connect to
   try {
     const port = await new Promise((resolve, reject) => {
       let out = '';

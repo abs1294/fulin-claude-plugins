@@ -116,7 +116,7 @@ const ruleAsk = async (text) => { ruleAsked.push(text); return /看不懂/.test(
 let calAsks = 0;   // (how often the working-day calendars were asked for outside)
 const calFetch = async () => { calAsks++; return { ok: false, status: 503 }; };
 let quotaAsks = 0;   // times the 額度 card's ↻ reached cc-statusline (deps.refreshQuota)
-const freePort = () => new Promise((r) => { const s = require('net').createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+const { freePort } = require('./_tmp');   // skips the ports browsers and fetch refuse
 test.before(async () => {
   terminalSession(T1); terminalSession(T2);
   transcript(PAST, WORK, Date.now() - 3600000); transcript(PAST2, WORK, Date.now() - 7200000);
@@ -1990,7 +1990,9 @@ test('an Office file is converted once for what is in it; opened again it is not
   // saved again with nothing changed, and a copy of it elsewhere
   fs.utimesSync(a, new Date(), new Date(Date.now() + 60000)); fs.copyFileSync(a, b);
   assert.deepStrictEqual([(await ask(a)).code, (await ask(b)).code, n() - was], [200, 200, 1]);
-  fs.writeFileSync(a, 'deck two'); const y = await ask(a, '', { 'if-none-match': x.h.etag }); assert.deepStrictEqual([y.code, n() - was], [200, 2], 'changed: converted again');
+  // (a time of its own: written again within one clock tick, the same size and time would name the old content -
+  // this machine gives two quick writes the same mtime 1584 times in 2000, review 2026-12-22)
+  fs.writeFileSync(a, 'deck two'); fs.utimesSync(a, new Date(), new Date(Date.now() + 120000)); const y = await ask(a, '', { 'if-none-match': x.h.etag }); assert.deepStrictEqual([y.code, n() - was], [200, 2], 'changed: converted again');
   // one converted by an earlier version (named by path and time) is still used
   const c = path.join(dir, 'c.docx'); fs.writeFileSync(c, 'old'); fs.writeFileSync(F.cachePathFor(c), '%PDF old'); assert.deepStrictEqual([(await ask(c)).t, n() - was], ['%PDF old', 2]);
 });

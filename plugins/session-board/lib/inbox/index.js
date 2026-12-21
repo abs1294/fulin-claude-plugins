@@ -297,13 +297,14 @@ class InboxService {
       const timer = setTimeout(() => { try { server.close(); } catch (e) {} if (this.pending && this.pending.state === state) this.pending = null; }, 10 * 60000);
       timer.unref();
       server.on('error', (e) => reject(e));
-      server.listen(0, '127.0.0.1', () => {
+      // not on a port the browser refuses to open (lib/ports.js)
+      require('../ports').listenUsable(server, '127.0.0.1').then(() => {
         redirect = 'http://127.0.0.1:' + server.address().port;
         this.pending = { server, state };
         const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
         for (const [k, v] of Object.entries({ client_id: c.client_id, redirect_uri: redirect, response_type: 'code', scope: SCOPE, access_type: 'offline', prompt: 'consent', state })) url.searchParams.set(k, v);
         resolve({ url: url.toString(), redirect });
-      });
+      }, (e) => { clearTimeout(timer); reject(e); });
       server.unref();
     });
   }

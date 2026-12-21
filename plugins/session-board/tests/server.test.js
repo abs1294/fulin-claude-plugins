@@ -22,7 +22,7 @@ const { Channels } = require('../lib/chat');
 const TOKEN = 'ab'.repeat(24);
 let server, port;
 // The server answers only when asked by its own address, port included, so the port is picked first.
-const freePort = () => new Promise((r) => { const s = require('net').createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+const { freePort } = require('./_tmp');   // skips the ports browsers and fetch refuse
 test.before(async () => { port = await freePort(); server = createServer(TOKEN, port, {}); await new Promise((r) => server.listen(port, '127.0.0.1', r)); });
 test.after(() => { try { server.close(); server.closeAllConnections && server.closeAllConnections(); } catch (e) {} try { fs.rmSync(HOME, { recursive: true, force: true }); } catch (e) {} setTimeout(() => process.exit(process.exitCode || 0), 200).unref(); });
 

@@ -19,7 +19,7 @@ function startJs() {   // this plugin, copied once (tests and node_modules left 
   fs.cpSync(from, to, { recursive: true, filter: (p) => !/[\\/](tests|node_modules)([\\/]|$)/.test(path.relative(from, p) ? '/' + path.relative(from, p) : '') });
   return (START = path.join(to, 'scripts', 'start.js'));
 }
-const freePort = () => new Promise((r) => { const s = http.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+const { freePort } = require('./_tmp');   // skips the ports browsers and fetch refuse
 
 // a stand-in board: answers ping, restart and config as told; what it was asked is kept
 async function board(onRestart, pingExtra, opts) {

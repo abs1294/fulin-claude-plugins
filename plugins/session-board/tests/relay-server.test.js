@@ -23,7 +23,6 @@ process.env.SESSION_BOARD_COPILOT = FAKE_COPILOT;
 const test = require('node:test');
 const assert = require('node:assert');
 const http = require('http');
-const net = require('net');
 const { EventEmitter } = require('events');
 const { createServer } = require('../server');
 const { Accounts } = require('../lib/accounts');
@@ -134,7 +133,7 @@ test.before(async () => {
     copilotSync: require('./_fake').noSync,
     homeDir: HOME, transcriptOf: () => 'x', accountEnv: () => accounts.envFor(),
   });
-  port = await new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+  port = await require('./_tmp').freePort();
   server = createServer(TOKEN, port, {
     accounts, channels, notices: new Notices(path.join(data, 'notices.db')),
     noTimers: true, noSchedules: true, out: { spawn: fakeSpawn },
