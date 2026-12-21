@@ -182,9 +182,19 @@ function seedHookTrust(hooks, seeds) {
 // bypass, both with approvalPolicy 'never' (no one is there to answer a
 // card; what the sandbox forbids just fails). Anything else sends neither
 // field, so no caller widens a turn by passing a mode.
+// A resume carries excludeTurns (2026-12-22, the user's CLI warned:
+// "Full-history hydration is deprecated for paginated threads; use
+// excludeTurns: true, then page with thread/turns/list and
+// thread/items/list"): the board never reads the turns a resume returns -
+// the conversation's history is the board's own log, and the resume answer
+// is read for the thread id, model and effective sandbox/approval only -
+// so there is nothing to page in, and asking for the whole history back
+// every turn was pure weight plus a deprecation notice in the user's face.
+// If a future feature needs the thread's turns, it pages them with
+// thread/turns/list + thread/items/list instead of hydrating whole.
 function threadParams(o = {}) {
   const p = {};
-  if (o.threadId && THREAD_ID.test(String(o.threadId))) p.threadId = String(o.threadId);
+  if (o.threadId && THREAD_ID.test(String(o.threadId))) { p.threadId = String(o.threadId); p.excludeTurns = true; }
   if (o.cwd) p.cwd = String(o.cwd);
   if (o.model === null) p.model = null;   // cleared: ask for Codex's default (schema-nullable; honored-as-clear unverified)
   else if (o.model && /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/.test(o.model)) p.model = o.model;
@@ -317,6 +327,23 @@ function hookTrustNotice(count) {
   };
 }
 
+// A deprecation notice about the app-server protocol itself (2026-12-22:
+// "Full-history hydration is deprecated for paginated threads; use
+// excludeTurns: true, then page with thread/turns/list...") is addressed
+// to whoever wrote the client - the board - not to the user, who can do
+// nothing with it and should never see it in a conversation. The board
+// fixes its side (threadParams sends excludeTurns) and drops the notice.
+// Narrow on purpose: a deprecation the user CAN act on (a config key
+// renamed in their config.toml) still shows, so only protocol wording -
+// hydration, excludeTurns, the paging methods - is internal.
+// Narrower than the first cut (red-blue 2026-12-22): a bare mention of
+// excludeTurns / thread/turns/list / paginated threads is not enough - a
+// real failure naming the paging method, or a quota error, must still
+// show. Only the deprecation sentence itself (deprecated + the protocol
+// wording) is internal, and never when it also says quota ran out.
+const INTERNAL_DEPRECATION_RE = /full-history hydration is deprecated|deprecat[^.]*\bexcludeTurns\b|\bexcludeTurns\b[^.]*deprecat/i;
+const isInternalDeprecation = (text) => INTERNAL_DEPRECATION_RE.test(String(text || '')) && !isQuotaError(text);
+
 // a string field of an event, capped; anything else is '' (shared with lib/copilot.js, 2026-12-11)
 const str = (v, n) => (typeof v === 'string' ? v.slice(0, n || 4000) : '');
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
@@ -367,7 +394,7 @@ function normalize(method, params, pending) {
       const text = str(t.error && t.error.message, 1000);
       const info = t.error && t.error.codexErrorInfo;
       const bad = t.status === 'failed' || t.status === 'interrupted';
-      return [{ type: 'result', isError: bad, text: bad ? (text || (t.status === 'interrupted' ? '這一輪被中斷了，沒有做完' : '這一輪失敗了')) : '',
+      return [{ type: 'result', isError: bad, text: bad ? ((text && !isInternalDeprecation(text) ? text : '') || (t.status === 'interrupted' ? '這一輪被中斷了，沒有做完' : '這一輪失敗了')) : '',
         quotaExhausted: info === 'usageLimitExceeded' || isQuotaError(text) }];
     }
     case 'error': {
@@ -375,6 +402,7 @@ function normalize(method, params, pending) {
       // it went, an error card now would be a false alarm (protocol research)
       if (p.willRetry) return [];
       const text = str(p.error && p.error.message, 1000) || 'Codex 出錯了';
+      if (isInternalDeprecation(text)) return [];   // however it arrives, protocol deprecation is not the user's (above)
       const info = p.error && p.error.codexErrorInfo;
       return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }]
         : [{ type: 'error', text, quotaExhausted: info === 'usageLimitExceeded' || isQuotaError(text) }];
@@ -386,7 +414,10 @@ function normalize(method, params, pending) {
       // warning/guardianWarning carry message; configWarning/deprecationNotice
       // carry summary + details (schema, 2026-12-21) - reading message alone
       // silently dropped every config warning, skill-budget included
-      const text = [str(p.summary, 500), str(p.details, 800), str(p.message, 1000)].filter(Boolean).join('：').slice(0, 1000);
+      // Per field (red-blue 2026-12-22): an internal summary must not
+      // swallow a details field the user can act on, or the reverse.
+      const text = [str(p.summary, 500), str(p.details, 800), str(p.message, 1000)]
+        .filter((f) => f && !isInternalDeprecation(f)).join('：').slice(0, 1000);
       if (!text) return [];
       return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }]
         : [{ type: 'notice', text: 'Codex 提醒：' + text }];
@@ -721,4 +752,4 @@ function syncSkills(homeDir = os.homedir()) {
   return report;
 }
 
-module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, argsFor, listHooks, seedHookTrust, trustOverride, threadParams, turnParams, configAuth, normalize, APPROVAL_METHODS, approvalCard, approvalDecision, isQuotaError, isWarning, warningText, untrustedHookCount, hookTrustNotice, syncSkills, skillSources, renameSkillName };
+module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, argsFor, listHooks, seedHookTrust, trustOverride, threadParams, turnParams, configAuth, normalize, APPROVAL_METHODS, approvalCard, approvalDecision, isQuotaError, isWarning, warningText, isInternalDeprecation, untrustedHookCount, hookTrustNotice, syncSkills, skillSources, renameSkillName };
