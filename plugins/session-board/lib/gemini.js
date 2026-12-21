@@ -344,9 +344,9 @@ function approvalCard(params) {
   const tc = p.toolCall && typeof p.toolCall === 'object' ? p.toolCall : {};
   const offered = permissionOptions(p);
   const scopes = [];
-  if (offered.once) scopes.push({ id: 'once', label: '本次授權' });
-  if (offered.session) scopes.push({ id: 'session', label: '這次對話都允許（這個對話之後同類動作不再問）' });
-  if (offered.rule) scopes.push({ id: 'rule', label: '永久允許（寫入 Gemini 設定，之後同類動作不再問）' });
+  if (offered.once) scopes.push({ id: 'once', label: '本次授權', note: '只放行這一步，下次同樣的動作還會再問。' });
+  if (offered.session) scopes.push({ id: 'session', label: '這次對話都允許', note: '這個對話之後同類動作不再問，別的對話照常問。' });
+  if (offered.rule) scopes.push({ id: 'rule', label: '永久允許', note: '寫入 Gemini 設定，之後同類動作都不再問。' });
   const args = tc.rawInput && typeof tc.rawInput === 'object' ? tc.rawInput : {};
   const parts = [];
   const title = str(tc.title, 300);
@@ -356,13 +356,12 @@ function approvalCard(params) {
   const diff = diffSummary(tc.content);
   if (diff) parts.push(diff);
   const where = locationsText(tc.locations);
-  if (where && !parts.some((x) => x.includes(where))) parts.push(where);
   // nothing readable yet: the raw input itself, capped - approving blind is
   // worse than approving a JSON blob
   if (!parts.length && Object.keys(args).length) {
     try { parts.push(shownCmd(JSON.stringify(args), 1000)); } catch (e) {}
   }
-  return { tool: acpToolWord(tc), text: parts.join('\n') || 'Gemini 想做一個動作', scopes };
+  return { tool: acpToolWord(tc), text: parts.join('\n') || 'Gemini 想做一個動作', where: where && !parts.some((x) => x.includes(where)) ? where : '', scopes };
 }
 
 // The JSON-RPC result answering one request_permission. choice is a scope

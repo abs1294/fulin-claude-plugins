@@ -888,7 +888,7 @@ class Channels {
   _permissionEvent(p) {
     // A provider's own approval request (Codex app-server, 2026-12-21): the
     // card text and scopes were built by its adapter from what it asked.
-    if (p.card) return { type: 'permission', requestId: p.request_id, tool: p.card.tool, text: p.card.text, scopes: p.card.scopes };
+    if (p.card) return { type: 'permission', requestId: p.request_id, tool: p.card.tool, text: p.card.text, where: p.card.where, notes: p.card.notes, scopes: p.card.scopes };
     if (p.questions) return { type: 'permission', requestId: p.request_id, tool: 'AskUserQuestion', questions: p.questions };
     const r = p.request || {};
     const { toolSummary, questionsOf } = require('./history');

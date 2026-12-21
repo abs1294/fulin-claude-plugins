@@ -1037,7 +1037,7 @@
   .card.denied { border-color: var(--amber); background: var(--amber-soft); }
   .selbar { position: fixed; z-index: 60; display: flex; gap: 6px; padding: 6px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); background: var(--bg); box-shadow: var(--sh-pop); }
   .selbar .btn { min-height: 32px; padding: 4px 12px; }
-  .card.denied .dn-step { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin: 4px 0 6px; }
+  .card.denied .dn-step, .card.perm .dn-step { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin: 4px 0 6px; }
   .card.denied .hint { margin-bottom: 8px; }
   /* answered: a message of yours came after it (the authorization, anything else, or a "!" command that went to Claude - marked by-you; another session's message is not yours) - kept as a record, no longer asking (asked 2026-12-02: "I sent it, why is it still like this?") */
   .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) { border-color: var(--line); background: transparent; }
@@ -14075,7 +14075,12 @@ function permCard(p) {
   c.setAttribute('role', 'alertdialog');
   c.setAttribute('aria-live', 'assertive');
   c.setAttribute('aria-label', curWord() + ' 想要執行：' + (p.tool || '一個動作'));
-  c.append(el('div', 'q', curWord() + ' 想要執行：' + (p.tool || '一個動作')), el('div', 'd', p.text || ''));
+  c.append(el('div', 'q', curWord() + ' 想要執行：' + (p.tool || '一個動作')));
+  if (p.text) c.append(verbatim('div', 'dn-step', p.text));
+  if (p.where) c.append(el('div', 'hint', '在 ' + p.where));
+  for (const n of (Array.isArray(p.notes) ? p.notes : [])) if (n) c.append(el('div', 'hint', n));
+  const scopeNotes = (Array.isArray(p.scopes) ? p.scopes : []).filter((s) => s && s.note);
+  for (const s of scopeNotes) c.append(el('div', 'hint', s.label + '：' + s.note));
   const row = el('div', 'row');
   const btns = [];
   // A provider that offers scopes (Codex: 本次授權／這次對話都允許／永久允許)
@@ -14094,7 +14099,7 @@ function permCard(p) {
   const scopes = Array.isArray(p.scopes) ? p.scopes.filter((s) => s && s.id && s.label) : [];
   if (scopes.length) {
     for (const s of scopes) {
-      const b = el('button', 'btn' + (s.id === 'once' ? ' primary' : ''), s.label); b.type = 'button';
+      const b = el('button', 'btn' + (s.id === 'once' ? ' primary' : ''), s.label); b.type = 'button'; if (s.note) b.title = s.label + '：' + s.note;
       b.addEventListener('click', () => answer(true, s.id, b));
       btns.push(b); row.append(b);
     }

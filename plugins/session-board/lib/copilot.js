@@ -295,24 +295,24 @@ const shownText = (v, n = 2000) => {
 };
 function approvalCard(req) {
   const r = req && typeof req === 'object' ? req : {};
-  const scopes = [{ id: 'once', label: '本次授權' }];
-  if (r.canOfferSessionApproval === true) scopes.push({ id: 'session', label: '這次對話都允許（Copilot 記住這次的核准範圍）' });
+  const scopes = [{ id: 'once', label: '本次授權', note: '只放行這一步，下次同樣的動作還會再問。' }];
+  if (r.canOfferSessionApproval === true) scopes.push({ id: 'session', label: '這次對話都允許', note: 'Copilot 記住這次的核准範圍，這個對話之後同類動作不再問。' });
   const intention = str(r.intention, 500);
-  const why = intention ? '\n' + intention : '';
+  const notes = intention ? [intention] : [];
   const where = str(r.path || r.fileName, 500);
   switch (r.kind) {
     case 'shell': {
       const cmd = shownText(r.fullCommandText);
-      return { tool: 'Bash', text: (cmd || '執行一個指令') + (intention && intention !== cmd ? why : ''), scopes };
+      return { tool: 'Bash', text: cmd || '執行一個指令', notes: intention && intention !== cmd ? notes : [], scopes };
     }
     case 'write': {
       const diff = shownText(r.diff);
-      return { tool: diff ? 'Edit' : 'Write', text: (where || '寫入檔案') + (diff ? '\n' + diff : '') + why, scopes };
+      return { tool: diff ? 'Edit' : 'Write', text: diff || where || '寫入檔案', where: diff ? where : '', notes, scopes };
     }
     case 'read':
-      return { tool: 'Read', text: (where || '讀取檔案') + why, scopes };
+      return { tool: 'Read', text: where || '讀取檔案', notes, scopes };
     case 'url':
-      return { tool: '連網', text: (str(r.url, 1000) || '連到一個網址') + why, scopes };
+      return { tool: '連網', text: str(r.url, 1000) || '連到一個網址', notes, scopes };
     case 'memory':
       return { tool: '記憶', text: (intention || where || '使用 Copilot 記憶'), scopes };
     case 'mcp':
@@ -320,7 +320,7 @@ function approvalCard(req) {
     case 'hook': {
       const name = str(r.toolName, 200);
       return { tool: name || (r.kind === 'mcp' ? 'MCP' : r.kind === 'hook' ? 'Hook' : '工具'),
-        text: (intention || name || where || str(r.url, 1000) || '執行一個動作') + (intention && name ? '\n工具：' + name : ''), scopes };
+        text: intention || name || where || str(r.url, 1000) || '執行一個動作', where, notes: intention && name ? ['工具：' + name] : [], scopes };
     }
     default: {
       const name = str(r.toolName, 200), kind = str(r.kind, 80);

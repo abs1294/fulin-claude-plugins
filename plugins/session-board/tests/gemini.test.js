@@ -125,7 +125,7 @@ test('ACP authorization card: scopes only as offered, decision never wider than 
   assert.strictEqual(card.tool, 'Bash');
   assert.match(card.text, /rm -rf build/, 'the command itself is on the card');
   assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session', 'rule']);
-  assert.match(card.scopes[2].label, /寫入 Gemini 設定/, 'rule says it persists');
+  assert.strictEqual(card.scopes[2].label, '永久允許'); assert.match(card.scopes[2].note, /寫入 Gemini 設定/, 'rule says it persists, in its note');
   const sel = (optionId) => ({ outcome: { outcome: 'selected', optionId } });
   assert.deepStrictEqual(Gemini.approvalDecision(params, 'once'), sel('proceed_once'));
   assert.deepStrictEqual(Gemini.approvalDecision(params, 'session'), sel('proceed_always'),

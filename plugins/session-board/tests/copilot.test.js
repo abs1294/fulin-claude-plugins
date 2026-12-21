@@ -96,12 +96,12 @@ test('approvalCard/approvalDecision/accessDecision: Copilot\'s scopes only, poli
   const card = Copilot.approvalCard(shell);
   assert.strictEqual(card.tool, 'Bash');
   assert.match(card.text, /rm -rf build/);
-  assert.match(card.text, /清掉建置產物/);
+  assert.deepStrictEqual(card.notes, ['清掉建置產物'], 'intention separate from command'); assert.strictEqual(card.scopes[1].label, '這次對話都允許');
   assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session'], 'session offered because Copilot offered it');
   assert.deepStrictEqual(Copilot.approvalCard({ ...shell, canOfferSessionApproval: false }).scopes.map((s) => s.id), ['once'],
     'no session scope Copilot did not offer');
-  assert.deepStrictEqual(Copilot.approvalCard({ kind: 'write', fileName: 'a.js', diff: '-old\n+new' }),
-    { tool: 'Edit', text: 'a.js\n-old\n+new', scopes: [{ id: 'once', label: '本次授權' }] });
+  const wr = Copilot.approvalCard({ kind: 'write', fileName: 'a.js', diff: '-old\n+new' });
+  assert.deepStrictEqual([wr.tool, wr.text, wr.where], ['Edit', '-old\n+new', 'a.js'], 'diff and path separate');
   assert.strictEqual(Copilot.approvalCard({ kind: 'write', path: '/x/b.txt' }).tool, 'Write');
   assert.deepStrictEqual([Copilot.approvalCard({ kind: 'read', path: '/x/a.js' }).tool, Copilot.approvalCard({ kind: 'read', path: '/x/a.js' }).text], ['Read', '/x/a.js']);
   assert.deepStrictEqual([Copilot.approvalCard({ kind: 'url', url: 'https://example.com/x' }).tool, Copilot.approvalCard({ kind: 'url', url: 'https://example.com/x' }).text],
