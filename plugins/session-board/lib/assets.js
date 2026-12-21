@@ -504,6 +504,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       if (budget.includeOff) say(budget.includeOff + ' 把 skill 清單關掉了（include_instructions = false），那一層生效時清單不進 context，預算調多大都沒用；這是手寫的選擇，看板不改');
       if (budget.state === 'bad') say(budget.dest + ' 讀不懂或語法有問題，預算寫不進去，描述照預設預算可能被縮短；修好那個檔再同步');
       else if (budget.link && (budget.value === null || budget.value < need)) say(budget.dest + ' 是連結，看板不寫進連結，預算沒有寫入，描述照預設預算可能被縮短');
+      else if (budget.handNote) say(budget.handNote);
       else if (budget.value === null && budget.count) say('預算還沒寫入（下次 Codex 同步時寫到上限 ' + budget.max + '），目前照預設預算，描述可能被縮短');
       else if (budget.value !== null && budget.value < need) say('config.toml 裡手寫的 max_context_tokens = ' + budget.value + '，比 ' + budget.count
         + ' 個 skill 描述估計需要的約 ' + budget.tokens + ' tokens 小，描述可能被縮短；看板不覆寫手寫值，要調大改那一行（上限 ' + budget.max + '）');

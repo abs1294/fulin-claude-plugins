@@ -109,7 +109,8 @@ test('budget: inline/dotted skills definitions and non-number values are hand sh
     mk(cfgOf(home), cfg);
     const r = P.syncPortability(home, '', { provider: 'codex' });
     assert.strictEqual(read(cfgOf(home)), cfg, 'untouched: ' + cfg);
-    assert.ok(r.degraded.some((x) => /手寫的 max_context_tokens/.test(x)), 'named: ' + r.degraded);
+    // named as it is: a hand value, or an inline skills table with no value in it (review 2026-12-22)
+    assert.ok(r.degraded.some((x) => /手寫的 max_context_tokens|skills 寫成 inline table/.test(x)), 'named: ' + r.degraded);
   }
 });
 
@@ -383,7 +384,7 @@ test('budget: a hand value the board cannot read as a number is still yours - ne
     const home = tmp(); skill(home, 's1', '說明'); mk(cfgOf(home), cfg);
     const r = P.syncPortability(home, '', { provider: 'codex' });
     assert.strictEqual(read(cfgOf(home)), cfg, JSON.stringify(cfg) + ' untouched');
-    assert.ok(r.degraded.some((x) => /已有手寫的 max_context_tokens（值看板讀不懂）/.test(x)), JSON.stringify(cfg) + ' said: ' + r.degraded);
+    assert.ok(r.degraded.some((x) => /已有手寫的 max_context_tokens = .*看板讀不出整數/.test(x)), JSON.stringify(cfg) + ' said: ' + r.degraded);
   }
   // one key spelled two ways is a repeat, as TOML reads it
   const home = tmp(); skill(home, 's1', '說明'); const cfg = '"skills".max_context_tokens = 1\nskills.max_context_tokens = 2\n'; mk(cfgOf(home), cfg);
@@ -399,4 +400,26 @@ test('budget: a hand value the board cannot read as a number is still yours - ne
   // a profile named in a one-line multiline string
   const h2 = tmp(); skill(h2, 's1', '說'.repeat(900)); mk(cfgOf(h2), 'profile = """p"""\nprofiles.p.skills.max_context_tokens = 3\n');
   assert.ok(P.codexSkillBudget(h2, '').overrides.some((o) => /profile「p」/.test(o.where) && o.value === 3));
+});
+
+test('budget: said as it is, in the sync report and the ledger alike - a value not a number, an inline skills table (review 2026-12-22)', () => {
+  for (const [cfg, want] of [
+    ['[skills]\nmax_context_tokens = "10000"\n', /已有手寫的 max_context_tokens = "10000"，看板讀不出整數/],
+    ['skills = { include_instructions = true }\n', /skills 寫成 inline table.*看板不往裡面加鍵，預算沒有寫入/],
+  ]) {
+    const home = tmp(); skill(home, 's1', '說明'); mk(cfgOf(home), cfg);
+    const r = P.syncPortability(home, '', { provider: 'codex' });
+    assert.strictEqual(read(cfgOf(home)), cfg, 'untouched');
+    assert.ok(r.degraded.some((x) => want.test(x)), JSON.stringify(cfg) + ' report: ' + r.degraded);
+    assert.ok(!r.degraded.some((x) => /值看板讀不懂/.test(x)), 'no other wording');
+    const row = A.inventory(home, '').rows.find((x) => x.name === 'Codex skill 描述預算');
+    const why = (row.providers.codex.reasons || []).join(' | ');
+    assert.ok(want.test(why) && !/還沒寫入/.test(why), JSON.stringify(cfg) + ' ledger: ' + why);
+  }
+  // a = inside a quoted key is part of the key (tomllib: valid)
+  for (const cfg of ['"a=b" = 1\n"a=c" = 2\n', '"a=b".x = 1\n"a=c".x = 2\n']) {
+    const home = tmp(); skill(home, 's1', '說明'); mk(cfgOf(home), cfg);
+    const r = P.syncPortability(home, '', { provider: 'codex' });
+    assert.ok(!r.skipped.some((x) => /描述預算/.test(x)), JSON.stringify(cfg) + ' accepted: ' + r.skipped);
+  }
 });

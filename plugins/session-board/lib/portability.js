@@ -2688,7 +2688,8 @@ function tomlSyntaxError(text) {
       const m = /^([A-Za-z0-9_-]+|"[^"]+"|'[^']+')(\s*\.\s*([A-Za-z0-9_-]+|"[^"]+"|'[^']+'))*\s*=\s*(\S[\s\S]*)?$/.exec(line);
       if (!m || m[4] === undefined) return '有一行看不懂的 TOML：' + line.slice(0, 60);
       // the key as TOML reads it: "skills".max_context_tokens and skills.max_context_tokens are one key (review 2026-12-22)
-      const keyText = line.slice(0, line.indexOf('=')), keyParts = tomlKeyPath(keyText.trim());
+      // (split where TOML splits: an = inside a quoted key is part of the key, review 2026-12-22)
+      const keyText = (tomlKeyValue(line) || { key: line.slice(0, line.indexOf('=')) }).key, keyParts = tomlKeyPath(keyText.trim());
       const key = tomlPathKey(keyParts), shown = keyText.replace(/\s+/g, '');
       if (keys.has(key)) return '鍵 ' + shown + ' 在同一張表裡重複定義';
       keys.add(key);
@@ -3793,6 +3794,16 @@ function codexSkillIncludeOff(homeDir, cwd) {
   }
   return off.join('、');
 }
+// What the personal config holds where the board would write, said the same in the sync report and the ledger
+// (review 2026-12-22): a value it cannot read as a whole number is still there and yours; skills written as an inline
+// table takes no key from the board. '' when neither.
+function codexSkillBudgetHandNote(text, dest) {
+  const raw = tomlLookup(text || '', ['skills', 'max_context_tokens']);
+  if (raw !== undefined && tomlInt(raw) === null) return dest + ' 已有手寫的 max_context_tokens = ' + raw.slice(0, 40) + '，看板讀不出整數，描述可能照預設預算被縮短；看板不覆寫手寫值，要調大改成整數（上限 ' + CODEX_SKILL_BUDGET_MAX + '）';
+  const sk = tomlLookup(text || '', ['skills']);
+  if (raw === undefined && sk !== undefined && sk.trim().startsWith('{')) return dest + ' 的 skills 寫成 inline table（skills = { … }），看板不往裡面加鍵，預算沒有寫入，描述照預設預算可能被縮短；要調大在那個 { } 裡加 max_context_tokens = ' + CODEX_SKILL_BUDGET_MAX;
+  return '';
+}
 function codexSkillBudget(homeDir, cwd) {
   const dest = codexConfigOf(homeDir);
   const st = readConfigState(dest);
@@ -3800,7 +3811,7 @@ function codexSkillBudget(homeDir, cwd) {
   // where the skill list is turned off (include_instructions = false), in any layer that can apply: '' when none
   const includeOff = codexSkillIncludeOff(homeDir, cwd || '');
   return Object.assign(codexSkillListEstimate(homeDir, cwd || ''),
-    { value, dest, state: st.state, link: !!st.link, includeOff,
+    { value, dest, state: st.state, link: !!st.link, includeOff, handNote: st.state === 'ok' ? codexSkillBudgetHandNote(st.text, dest) : '',
       overrides: codexSkillBudgetOverrides(homeDir, cwd || ''), max: CODEX_SKILL_BUDGET_MAX });
 }
 function syncCodexSkillBudget(homeDir, cwd, report, prevRec, planned) {
@@ -3882,9 +3893,11 @@ function syncCodexSkillBudget(homeDir, cwd, report, prevRec, planned) {
     const present = tomlLookup(text || '', ['skills', 'max_context_tokens']) !== undefined;
     if (handLine || inlineSkills || (present && !ownedLine && !ownedDotted)) {
       // Hand-written in some shape: never overwritten, never duplicated.
-      if (value === null || value < need) {
+      const handNote = codexSkillBudgetHandNote(text, dest);
+      if (handNote) report.degraded.push('Codex skill 描述預算：' + handNote);
+      else if (value !== null && value < need) {
         report.degraded.push('Codex skill 描述預算：' + dest + ' 已有手寫的 max_context_tokens'
-          + (value === null ? '（值看板讀不懂）' : ' = ' + value)
+          + ' = ' + value
           + '，比目前 ' + est.count + ' 個 skill 描述估計需要的約 ' + est.tokens + ' tokens 小，描述可能被縮短；看板不覆寫手寫值，要調大改那一行（上限 ' + CODEX_SKILL_BUDGET_MAX + '）');
       }
       return rec;
