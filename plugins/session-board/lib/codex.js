@@ -228,8 +228,11 @@ const isWarning = (text) => WARNING_RE.test(String(text || '').trim());
 function untrustedHookCount(result) {
   const data = result && Array.isArray(result.data) ? result.data : [];
   let n = 0;
+  const seen = new Set();   // the same hook listed under two entries is one hook to trust, not two
   for (const entry of data) for (const h of (entry && Array.isArray(entry.hooks) ? entry.hooks : [])) {
-    if (h && h.enabled !== false && (h.trustStatus === 'untrusted' || h.trustStatus === 'modified')) n++;
+    if (!h || h.enabled === false || (h.trustStatus !== 'untrusted' && h.trustStatus !== 'modified')) continue;
+    if (typeof h.key === 'string' && h.key) { if (seen.has(h.key)) continue; seen.add(h.key); }
+    n++;
   }
   return n;
 }

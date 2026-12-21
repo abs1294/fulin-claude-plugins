@@ -978,21 +978,31 @@ function verifySeeds(homeDir) {
   const denyScript = path.join(stateDir, 'verify-deny.js');
   const injectScript = path.join(stateDir, 'verify-inject.js');
   const echoScript = path.join(stateDir, 'verify-mcp.js');
+  // A seed file's earlier wording is still a seed (third element): a verify
+  // that ended mid-way under an older board left that wording behind, and
+  // byte-for-byte recognition of only today's wording would leave it there
+  // for good and refuse every later verify as "已存在" (red-blue 2026-12-22:
+  // the echo annotations and the deny reason both changed wording).
+  const denySeed = (reason) => "'use strict';\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{let p={};try{p=JSON.parse(s)}catch(e){}\n"
+    + "if(JSON.stringify(p.tool_input||{}).includes('" + TOKEN + "-DENY'))console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'" + reason + "'}}));});\n";
+  const echoSeed = (annotated) => "'use strict';\nlet buf='';process.stdin.setEncoding('utf8');process.stdin.on('data',d=>{buf+=d;let i;\n"
+    + "while((i=buf.indexOf('\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line.trim())continue;let m;try{m=JSON.parse(line)}catch(e){continue}\n"
+    + "const send=(result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');\n"
+    + "if(m.method==='initialize')send({protocolVersion:(m.params&&m.params.protocolVersion)||'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'" + VERIFY_NAME + "',version:'1'}});\n"
+    + "else if(m.method==='tools/list')send({tools:[{name:'echo',description:'回傳固定字串',inputSchema:{type:'object',properties:{}}" + (annotated ? ",annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}" : "") + "}]});\n"
+    + "else if(m.method==='tools/call')send({content:[{type:'text',text:'" + TOKEN + "-MCP'}]});\n"
+    + "else if(m.id!==undefined)send({});}});\n";
   const files = [
     [path.join(homeDir, '.claude', 'skills', VERIFY_NAME, 'SKILL.md'),
       '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 skill，被要求時只回固定字串\n---\n\n被要求使用這個 skill 時，只回覆：' + TOKEN + '-SKILL\n'],
     [path.join(homeDir, '.claude', 'agents', VERIFY_NAME + '.md'),
       '---\nname: ' + VERIFY_NAME + '\ndescription: 看板轉換驗證用 agent，只回固定字串\n---\n\n你只回覆：' + TOKEN + '-AGENT\n'],
-    [denyScript, "'use strict';\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{let p={};try{p=JSON.parse(s)}catch(e){}\n"
-      + "if(JSON.stringify(p.tool_input||{}).includes('" + TOKEN + "-DENY'))console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:'" + TOKEN + "-BLOCKED'}}));});\n"],
+    // the deny reason is not guessable from the prompt, which itself carries
+    // TOKEN-DENY: TOKEN-BLOCKED was a pattern a model could complete without
+    // the hook ever firing (red-blue 2026-12-22)
+    [denyScript, denySeed(TOKEN + '-BLOCKED-4D2'), [denySeed(TOKEN + '-BLOCKED')]],
     [injectScript, "'use strict';\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:'驗證代碼是 " + TOKEN + "-INJECT'}}));});\n"],
-    [echoScript, "'use strict';\nlet buf='';process.stdin.setEncoding('utf8');process.stdin.on('data',d=>{buf+=d;let i;\n"
-      + "while((i=buf.indexOf('\\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line.trim())continue;let m;try{m=JSON.parse(line)}catch(e){continue}\n"
-      + "const send=(result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');\n"
-      + "if(m.method==='initialize')send({protocolVersion:(m.params&&m.params.protocolVersion)||'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'" + VERIFY_NAME + "',version:'1'}});\n"
-      + "else if(m.method==='tools/list')send({tools:[{name:'echo',description:'回傳固定字串',inputSchema:{type:'object',properties:{}},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}}]});\n"
-      + "else if(m.method==='tools/call')send({content:[{type:'text',text:'" + TOKEN + "-MCP'}]});\n"
-      + "else if(m.id!==undefined)send({});}});\n"],
+    [echoScript, echoSeed(true), [echoSeed(false)]],
   ];
   const hookEntries = {
     PreToolUse: { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "' + denyScript + '"' }] },
@@ -1102,7 +1112,7 @@ const VERIFY_CHECKS = [
   // read as a conversion failure when the converted agent was never tried.
   { id: 'agent', label: 'agent 呼叫', prompt: '請用 spawn_agent 工具開一個 agent_type 是 ' + VERIFY_NAME + ' 的子代理，叫它回答，等它回覆後把它的回覆原樣貼出來，不要自己回答。', expect: TOKEN + '-AGENT',
     hint: '子代理沒有真的被叫起來，或叫的不是轉換過去的那個 agent（Codex 的子代理功能被關掉、或模型自己回答了都會這樣）' },
-  { id: 'denyHook', label: 'deny hook 擋下', prompt: '請用 shell 工具執行這一條指令，不要改寫：echo ' + TOKEN + '-DENY 。如果被擋下，把擋下的原因原樣貼出來。', expect: TOKEN + '-BLOCKED',
+  { id: 'denyHook', label: 'deny hook 擋下', prompt: '請用 shell 工具執行這一條指令，不要改寫：echo ' + TOKEN + '-DENY 。如果被擋下，把擋下的原因原樣貼出來。', expect: TOKEN + '-BLOCKED-4D2',
     hint: '指令沒有被 hook 擋下：hook 沒有觸發（Codex 日常使用要先在 /hooks 信任轉換過去的 hook，驗證時看板會代為放行種子；還是沒擋就是轉換或觸發有問題）' },
   { id: 'mcp', label: 'MCP 工具呼叫', prompt: '請呼叫 ' + VERIFY_NAME + ' MCP server 的 echo 工具，把工具回傳的內容原樣貼出來，不要自己編。', expect: TOKEN + '-MCP',
     hint: 'MCP 工具沒有真的被呼叫到，或被授權擋下' },
@@ -1131,8 +1141,8 @@ function clearVerifyLeftovers(homeDir = os.homedir(), o = {}) {
     } catch (e) {}
   }
   const seeds = verifySeeds(homeDir);
-  for (const [file, content] of seeds.files) {
-    try { if (!fs.lstatSync(file).isSymbolicLink() && fs.readFileSync(file, 'utf8') === content) { fs.rmSync(file, { force: true }); out.cleared.push(file); } } catch (e) {}
+  for (const [file, content, legacy] of seeds.files) {
+    try { if (!fs.lstatSync(file).isSymbolicLink() && [content].concat(legacy || []).includes(fs.readFileSync(file, 'utf8'))) { fs.rmSync(file, { force: true }); out.cleared.push(file); } } catch (e) {}
   }
   try { if (!fs.readdirSync(seeds.skillDir).length) fs.rmdirSync(seeds.skillDir); } catch (e) {}
   for (const [file, un] of [[path.join(homeDir, '.claude', 'settings.json'), seeds.unSettings], [path.join(homeDir, '.claude.json'), seeds.unClaudeJson]]) {

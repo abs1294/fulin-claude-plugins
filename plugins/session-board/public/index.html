@@ -13359,7 +13359,7 @@ function node(it) {
     // yet, 2026-12-22): the command and a copy button on the card itself,
     // as the setup rows do - the conversation and its input box carry on
     // underneath, nothing is modal and nothing waits on this card.
-    if (it.cmd) {
+    if (it.cmd === '/hooks') {   // only the board's own fixed command gets a copy button, never text a provider supplied
       const row = el('div', 'notice-cmd'); row.append(el('code', '', it.cmd));
       const b = el('button', 'btn', '複製指令'); b.type = 'button';
       b.addEventListener('click', async () => { try { await copyText(it.cmd); say('已複製 ' + it.cmd + '，到終端機的 Codex 裡貼上'); } catch (e) { say('複製不了，請自己打：' + it.cmd, true); } });

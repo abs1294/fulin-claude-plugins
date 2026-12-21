@@ -873,17 +873,22 @@ class Channels {
   // hour instead of following every turn. The event boundary is the turn
   // sequence (_turnRunBody/finish and a delivered answer advance it).
   // emit=false where the caller emits the event itself (applyEvents).
-  _noticeOnce(c, text, emit = true, scope = 'event', extra) {
+  _noticeOnce(c, text, emit = true, scope = 'event', extra, keyText) {
     const seen = c._noticeSeen || (c._noticeSeen = new Map());
-    const key = scope + '\n' + text, prev = seen.get(key), now = Date.now();
+    // keyText: dedupe on what the notice is about, not its wording - the
+    // hook-trust card carries a count, and trusting one of three hooks
+    // changed the text and re-carded inside the cooldown (red-blue 2026-12-22)
+    const key = scope + '\n' + (keyText || text), prev = seen.get(key), now = Date.now();
     if (prev && (scope === 'warning' ? now - prev.at < 1800000
       : prev.seq === (c._noticeSeq || 0) && now - prev.at < 600000)) return false;
     seen.set(key, { at: now, seq: c._noticeSeq || 0 });
     if (seen.size > 100) seen.delete(seen.keys().next().value);   // bounded, as the log is
     // extra: a card's own fields (the Codex hook-trust card's copyable
     // command, 2026-12-22) ride in the log and the event alike, so the
-    // button is still there after a reload, not only live
-    const more = extra && typeof extra === 'object' ? extra : {};
+    // button is still there after a reload, not only live. Only the board's
+    // own fixed command may ride: a provider-supplied cmd would be a
+    // copy-and-paste-into-your-terminal injection (red-blue 2026-12-22).
+    const more = extra && extra.cmd === '/hooks' ? { cmd: '/hooks' } : {};
     this._turnLog(c, Object.assign({ role: 'notice', text }, more));
     if (emit) this._emit(c, Object.assign({ type: 'notice', text }, more));
     return true;
@@ -1180,6 +1185,12 @@ class Channels {
   send(sid, text, images, echo, pre, o = {}) {
     const c = this.map.get(sid);
     if (!c) return { ok: false, error: 'no such channel' };
+    // The board's own throwaway conversations (verify, integration) are
+    // listed while they run, but a message of the user's must never run in
+    // one: verify runs full-access with hook trust bypassed for its seeds
+    // (argsFor), and that scope is the board's automation only, never a
+    // turn the user typed (red-blue 2026-12-22). Board asks carry no yours.
+    if (c.boardInternal && o.yours) return { ok: false, error: '這是看板自己的驗證／整合對話，不能在這裡送訊息' };
     const said = String(text || '');   // what is shown: not the notes of commands run, put in front below
     if (pre) text = pre + said;
     c.fromHere = c.fromHereNext === true; c.fromHereNext = false;   // asked for at this computer: this message, not the one a schedule sends after it
@@ -2023,7 +2034,7 @@ class Channels {
           hooksExpect = 0;
           if (c.proc !== p && !sawResult) return;   // stopped meanwhile: no card after the fact
           const n = msg.error ? 0 : Codex.untrustedHookCount(msg.result);
-          if (n > 0) { const note = Codex.hookTrustNotice(n); this._noticeOnce(c, note.text, true, 'warning', { cmd: note.cmd }); }
+          if (n > 0) { const note = Codex.hookTrustNotice(n); this._noticeOnce(c, note.text, true, 'warning', { cmd: note.cmd }, 'codex-hook-trust'); }
           return;
         }
         if (msg.id !== rpcExpect) return;   // not the stage we are in: a late or duplicate answer moves nothing
