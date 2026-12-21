@@ -3826,7 +3826,8 @@ function pressWait() {
     p.icon = ldIcon();
     // (one whose parts stand under each other: beside its first words, not a line of its own)
     if (!/^(BUTTON|A)$/.test(p.el.tagName)) { p.icon.classList.add('ld-side'); (p.el.closest('label') || p.el).append(p.icon); if (!p.icon.isConnected) p.el.after(p.icon); }
-    else if (p.el.textContent.trim().length > 1) { const c = getComputedStyle(p.el); if (/grid/.test(c.display) || (/flex/.test(c.display) && /column/.test(c.flexDirection))) { if (p.el.firstElementChild) p.el.firstElementChild.prepend(p.icon); else { p.el.classList.add('ld-row'); p.el.prepend(p.icon); } } else p.el.prepend(p.icon); } else { p.el.classList.add('ld-on'); p.el.append(p.icon); }
+    // words that show (innerText): a button whose word is hidden - 送出 beside the box, only its arrow seen - is a picture button: the picture in its place
+    else if (p.el.innerText.trim().length > 1) { const c = getComputedStyle(p.el); if (/grid/.test(c.display) || (/flex/.test(c.display) && /column/.test(c.flexDirection))) { if (p.el.firstElementChild) p.el.firstElementChild.prepend(p.icon); else { p.el.classList.add('ld-row'); p.el.prepend(p.icon); } } else p.el.prepend(p.icon); } else { p.el.classList.add('ld-on'); p.el.append(p.icon); }
   }, 300);
   let over = false;
   return () => { if (over) return; over = true; p.n--; p.at = performance.now(); if (p.n) return; clearTimeout(p.timer); p.timer = setTimeout(() => { if (p.n) return; if (p.icon) p.icon.remove(); p.icon = null; p.el.classList.remove('ld-on', 'ld-row'); if (pressed === p) pressed = null; }, 50); };
@@ -12332,14 +12333,42 @@ function roleRow(s) {
   return row;
 }
 
+// What of the box follows the conversation's state: its hint, and the stop button beside 送出. Changed in place when the
+// state changes (asked 2026-12-21: the whole box was drawn again each time Claude started or finished - a new textarea
+// under your fingers: the caret went to the end, a word being put together with 注音 was cut off).
+function footHint(s, st, touch) {
+  return touch ? (st === 'busy' ? '它在執行，可以接著說' : st === 'waiting' ? '上面的卡片等你回覆' : '輸入訊息')
+    : st === 'busy' ? provWord(s.provider) + ' 正在執行。現在送出，它做完手上這個動作就會讀到，不用等這一輪結束' : st === 'waiting' ? '上面有卡片等你回覆。也可以直接送訊息，它處理完這個動作就會讀到' : st === 'background' ? '背景工作還在跑，你仍然可以先說話' : '輸入訊息，Enter 送出，Shift+Enter 換行';
+}
+function stopButton(s) {
+  const stopBtn = el('button', 'btn stopbtn'); stopBtn.type = 'button'; stopBtn.title = '停止它現在做的事。再送一則訊息就會接著原本的對話繼續'; stopBtn.setAttribute('aria-label', '停止');
+  stopBtn.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><rect x="2" y="2" width="12" height="12" rx="2" fill="currentColor"/></svg>';
+  stopBtn.addEventListener('click', async () => { stopBtn.disabled = true; let r; try { r = await api('/api/stop', { sessionId: s.sessionId }); } catch (e) { r = { ok: false, data: { error: '看板程序沒有回應' } }; } if (!r.ok || r.data.ok === false) { stopBtn.disabled = false; return say(r.data.error || '它現在沒有在跑，沒有東西可以停', true); } say('已停止。再送一則訊息就會接著原本的對話繼續。'); });
+  return stopBtn;
+}
+// The state changed: the box on the page brought up to date without drawing it again. false: not this box (drawn anew).
+function footState() {
+  const s = cur(), foot = $('foot'), ta = foot && foot.querySelector('.composer textarea'), box = ta && ta.closest('.composer'), send = box && box.querySelector('.sendbtn');
+  if (!s || !ta || !send || foot.dataset.sid !== s.sessionId || carry.get(s.sessionId)) return false;   // (a quote: its own hint)
+  const st = liveOrListed(), want = st === 'busy' || st === 'waiting' || st === 'background', had = box.querySelector('.stopbtn');
+  ta.placeholder = footHint(s, st, onTouch());
+  if (want && !had) send.before(stopButton(s)); else if (!want && had) had.remove();
+  return true;
+}
 function drawFoot() {
   composerDrop = null;   // set again below only when this conversation has a box to type in
   const s = cur(), foot = $('foot');
   if (!foot) return;
   // the words in the box now; with no box on the page (drawn for another view meanwhile), what was typed for this conversation
   const typed = foot.querySelector('textarea') ? foot.querySelector('textarea').value : ((cur() && draftNow.get(cur().sessionId)) || '');
-  const hadFocus = document.activeElement && document.activeElement.tagName === 'TEXTAREA';
+  const was = foot.querySelector('textarea'), hadFocus = !!was && document.activeElement === was, selAt = hadFocus ? [was.selectionStart, was.selectionEnd] : null;
+  // typing in another field (a search, a form): the box drawn does not take the focus from it
+  // (a field you type in - not a checkbox or a button; and only when this conversation's box is drawn again: opening a conversation, from the
+  // list's search too, still puts you in its box)
+  const ae = document.activeElement, elsewhere = !hadFocus && !!s && foot.dataset.sid === s.sessionId && !!ae && ae !== document.body && !foot.contains(ae)
+    && ae.matches('textarea, select, [contenteditable]:not([contenteditable=false]), input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=range]):not([type=file]):not([type=color]):not([type=image]):not([type=hidden])');
   foot.textContent = '';
+  foot.dataset.sid = s ? s.sessionId : '';
   const col = el('div', 'col');
   foot.append(col);
   // listening for another conversation than the one now on screen: that listening ends (its words go to its own box)
@@ -12377,8 +12406,7 @@ function drawFoot() {
   const box = el('div', 'composer');
   const ta = el('textarea'); ta.rows = 1; ta.value = typed;
   const touch = onTouch();
-  ta.placeholder = touch ? (st === 'busy' ? '它在執行，可以接著說' : st === 'waiting' ? '上面的卡片等你回覆' : '輸入訊息')
-    : st === 'busy' ? provWord(s.provider) + ' 正在執行。現在送出，它做完手上這個動作就會讀到，不用等這一輪結束' : st === 'waiting' ? '上面有卡片等你回覆。也可以直接送訊息，它處理完這個動作就會讀到' : st === 'background' ? '背景工作還在跑，你仍然可以先說話' : '輸入訊息，Enter 送出，Shift+Enter 換行';
+  ta.placeholder = footHint(s, st, touch);
   ta.setAttribute('aria-label', '訊息');
   // What you type and have not sent is kept by the board (a board conversation): leaving does not lose it, and it is put
   // back here when you return - the first time this box is drawn for it; after that the box keeps its own words.
@@ -12494,7 +12522,7 @@ function drawFoot() {
     if (!r.ok) myEchoes.delete(echo);   // not sent: no event will come for it
     sendingNow.delete(s.sessionId);
     if (r.ok) afterSent(s, sentAt, settled);   // words typed while it went stay the draft; the words sent do not
-    if (r.ok) { pendingImgs.delete(s.sessionId); pendingFiles.delete(s.sessionId); marksGone.delete(s.sessionId); files.length = 0; for (const x of document.querySelectorAll('#main .imgstrip')) { x.textContent = ''; x.hidden = true; }
+    if (r.ok) { pendingImgs.delete(s.sessionId); pendingFiles.delete(s.sessionId); marksGone.delete(s.sessionId); files.length = 0; imgs.length = 0; for (const x of document.querySelectorAll('#main .imgstrip')) { x.textContent = ''; x.hidden = true; }
     }
     if (r.ok) { setTimeout(async () => { await poll(); if (active === s.sessionId) drawHead(); }, 600); sentOnce.add(s.sessionId); for (const x of document.querySelectorAll('#main .rolerow')) x.remove(); for (const x of document.querySelectorAll('#main .more')) if (x.textContent === '在下面輸入第一則訊息') x.remove(); }
     if (!r.ok) {
@@ -12509,7 +12537,8 @@ function drawFoot() {
     // conversation's page changes nothing), and as the nth of its kind sent from here since then (sent twice quickly).
     keepSent(s.sessionId, mine, payload);
     toBottom();
-    liveStatus = 'busy'; drawHead(); drawFoot();
+    // (the box kept, as for any change of state - you may be typing the next one; drawn again only when a quote went with it: its strip goes)
+    liveStatus = 'busy'; drawHead(); if (q || !footState()) drawFoot(); else { sendBtn.disabled = false; voiceLockNow(); }   // (its pictures and files were emptied above: the box kept holds none of what went)
     stashBack(s.sessionId);
   };
 
@@ -12696,9 +12725,7 @@ function drawFoot() {
   // a next message carries on the same conversation)
   if (st === 'busy' || st === 'waiting' || st === 'background') {
     // a square, the usual sign for stop: no word on it; the name is in its label and tooltip
-    const stopBtn = el('button', 'btn stopbtn'); stopBtn.type = 'button'; stopBtn.title = '停止它現在做的事。再送一則訊息就會接著原本的對話繼續'; stopBtn.setAttribute('aria-label', '停止');
-    stopBtn.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><rect x="2" y="2" width="12" height="12" rx="2" fill="currentColor"/></svg>';
-    stopBtn.addEventListener('click', async () => { stopBtn.disabled = true; let r; try { r = await api('/api/stop', { sessionId: s.sessionId }); } catch (e) { r = { ok: false, data: { error: '看板程序沒有回應' } }; } if (!r.ok || r.data.ok === false) { stopBtn.disabled = false; return say(r.data.error || '它現在沒有在跑，沒有東西可以停', true); } say('已停止。再送一則訊息就會接著原本的對話繼續。'); });
+    const stopBtn = stopButton(s);
     box.append(ta, imgPick, filePick, pickBtn, micWrap, stopBtn, sendBtn);
   } else box.append(ta, imgPick, filePick, pickBtn, micWrap, sendBtn);
   col.style.position = 'relative';
@@ -12730,7 +12757,7 @@ function drawFoot() {
   drawVoiceNotes();
   fit();
   voiceLockNow();
-  if ((hadFocus || !blocked) && !ta.disabled) ta.focus();
+  if ((hadFocus || (!blocked && !elsewhere)) && !ta.disabled) { ta.focus(); if (selAt && ta.value === was.value) try { ta.setSelectionRange(selAt[0], selAt[1]); } catch (e) {} }
 }
 
 /* ── the folded left column ── */
@@ -14343,7 +14370,7 @@ function onLive(ev) {
   else if (ev.type === 'state') {
     const was = liveStatus;
     liveStatus = ev.status;
-    if (was !== liveStatus) { const stick = nearBottom(); drawHead(); drawFoot(); drawExtras(); if (stick) toBottom(); }
+    if (was !== liveStatus) { const stick = nearBottom(); drawHead(); if (!footState()) drawFoot(); drawExtras(); if (stick) toBottom(); }
     // A turn that ended without its result - you pressed stop - is read again from the transcript as well: the message
     // you sent was drawn here before it had its id there, and without that it could not be edited (asked 2026-11-21:
     // "I stopped it, why can I not edit and send it again")

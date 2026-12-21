@@ -215,7 +215,32 @@ function noteSubs(e, subs) {
 // (nothing but blanks: not a message - as peerIn, review 2026-12-08)
 // sub: to a subagent of this conversation (above) - subs: the calls known to have gone to one by their answer
 const peerOut = (b, subs) => (b && b.type === 'tool_use' && b.name === 'SendMessage' && b.input && typeof b.input.message === 'string' && b.input.message.trim()
-  ? Object.assign({ to: peerTo(b.input.to), text: b.input.message.slice(0, 20000) }, toSub(b.input) || (subs && subs.has(String(b.id || ''))) ? { sub: true } : {}) : null);
+  ? Object.assign({ to: peerTo(b.input.to), text: b.input.message.slice(0, 20000) }, peerTo(b.input.to) || !b.input.to ? {} : { addr: String(b.input.to).slice(0, 300) }, toSub(b.input) || (subs && subs.has(String(b.id || ''))) ? { sub: true } : {}) : null);
+// An address (uds:…) is no name to show, but it is not nobody (asked 2026-12-21, a picture of it: 其他 session 傳過來會變問號):
+// a conversation writes to an address when it answers one that wrote to it, and that message is in its own transcript - its
+// origin says from (the address) and name ("HJ-46e75691", Claude Code's name for it). The name looked up there: ''
+// when none is. Kept per transcript and address; one not found is looked for again only in what was written since.
+const ADDR_NAMES = new Map();   // file \n address -> { size: how much of the file was looked through, name }
+function addrName(file, addr) {
+  addr = String(addr || ''); if (!file || !/^[a-z]+:/i.test(addr)) return '';
+  let size = 0; try { size = fs.statSync(file).size; } catch (x) { return ''; }
+  const k = file + '\n' + addr, had = ADDR_NAMES.get(k);
+  if (had && (had.name || had.size >= size)) return had.name;
+  const needle = Buffer.from((/[0-9a-f]{16,}/i.exec(addr) || [addr])[0]), peer = Buffer.from('"peer"');
+  let name = '';
+  // (the first look: the last 64 MB at most - an answer comes after what it answers, and a long transcript is not read whole
+  // on the server's one thread; read back from where the file ended when measured, so lines written meanwhile are left for the next)
+  // (looked for again: what was written since, and 1 MB before it - a line being written when the file was measured, cut there, is read whole this time)
+  eachLineBackward(file, Math.min(size, had ? size - had.size + 1024 * 1024 : 64 * 1024 * 1024), (line) => {
+    if (line.indexOf(needle) < 0 || line.indexOf(peer) < 0) return true;
+    try { const o = JSON.parse(line.toString('utf8')).origin; if (o && o.kind === 'peer' && o.from === addr && typeof o.name === 'string' && o.name.trim()) { name = o.name.trim().slice(0, 120); return false; } } catch (x) {}
+    return true;
+  }, { end: size });
+  ADDR_NAMES.set(k, { size, name }); if (ADDR_NAMES.size > 500) ADDR_NAMES.delete(ADDR_NAMES.keys().next().value);
+  return name;
+}
+// a message to an address: to the name the address went by, when the transcript has it (addr not kept on the item)
+const peerNamed = (it, file) => { if (it && it.addr !== undefined) { if (!it.to) it.to = addrName(file, it.addr); delete it.addr; } return it; };
 // SendMessage's answer when it did not get there: {"success":false,"message":"No agent named … is reachable"}
 function peerFailed(b) {
   if (!b || b.type !== 'tool_result') return null;
@@ -448,6 +473,7 @@ function readHistory(file, o = {}) {
     // the items so they take no place among those a page holds (review 2026-12-11: as items, a page held one fewer)
     if (e.type === 'user' && failed.length < 500 && Array.isArray(e.message && e.message.content)) for (const b of e.message.content) if (b && b.type === 'tool_result' && b.is_error === true && b.tool_use_id) { const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join(' ') : ''; if (!DENIED.exec(t)) failed.push(String(b.tool_use_id)); }
     const items = itemsOf(e, unasked, subs);
+    for (const it of items) if (it.role === 'peer') peerNamed(it, file);
     if (!items.length) { from = at; return true; }
     if (count >= max) { more = true; return false; }
     groups.push(items);
@@ -565,4 +591,4 @@ function deniedOpen(file) {
   return v;
 }
 
-module.exports = { AFTER_MAX, DENIED, sigOf, sigScore, wroteOf, wroteSig, ranOf, offMain, subLine, peerIn, peerOut, peerFailed, subReply, noteSubs, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };
+module.exports = { addrName, peerNamed, AFTER_MAX, DENIED, sigOf, sigScore, wroteOf, wroteSig, ranOf, offMain, subLine, peerIn, peerOut, peerFailed, subReply, noteSubs, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };

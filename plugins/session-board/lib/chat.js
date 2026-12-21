@@ -1049,7 +1049,7 @@ class Channels {
       for (const b of e.message.content) {
         if (b && b.type === 'text' && typeof b.text === 'string' && b.text.trim()) this._emit(c, { type: 'assistant', text: b.text });
         // a message to another conversation: drawn as a message, as the transcript's is (lib/history.js peerOut)
-        else if (peerOut(b)) this._emit(c, Object.assign({ type: 'peer', dir: 'out', useId: String(b.id || ''), ts: Date.now() }, peerOut(b)));
+        else if (peerOut(b)) this._emit(c, Object.assign({ type: 'peer', dir: 'out', useId: String(b.id || ''), ts: Date.now() }, require('./history').peerNamed(peerOut(b), this.transcriptOf(c.sessionId, c.cwd))));
         // A question form shows up as its own card when the request to answer it arrives, not as a tool line.
         else if (b && b.type === 'tool_use' && b.name !== 'AskUserQuestion') this._emit(c, { type: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), detail: toolDetail(b.name, b.input), ...stepOf(b.name, b.input) });
       }
