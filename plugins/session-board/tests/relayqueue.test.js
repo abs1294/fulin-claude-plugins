@@ -758,3 +758,21 @@ test('review 2026-12-21: no add-on credits is not used up; idle window clears th
   const { acc: acc2 } = setup({ default: { fiveHour: null, sevenDay: null, fiveHourState: 'idle', sevenDayState: 'over', seenAt: now, from: 'asked' } }, { now: () => now });
   assert.deepStrictEqual([acc2.view()[0].quota.fiveHourState, acc2.view()[0].quota.sevenDayState], ['idle', 'over']);
 });
+
+test('snooze binds to the window, not the exact reset millisecond: a drifted reset does not re-ask (review 2026-12-21)', () => {
+  const now = Date.now(), h = 3600000, d = 86400000;
+  let q = { fiveHour: { pct: 99, rawPct: 99, resetsAt: now + h }, sevenDay: { pct: 99, rawPct: 99, resetsAt: now + 3 * d }, seenAt: now, from: 'asked' };
+  const { acc } = setup({}, { codex: true, now: () => now });
+  acc.quotaOf = () => q;
+  acc.setQueue([item('claude', 'default'), item('codex', 'plus')]);
+  assert.ok(acc.relayDue(), 'due before the snooze');
+  acc.snooze();
+  assert.strictEqual(acc.relayDue(), null, 'snoozed');
+  // the next gathering reports the same windows' resets a minute later
+  // (a source rounding differently): same windows, no second question
+  q = { fiveHour: { pct: 99, rawPct: 99, resetsAt: now + h + 60000 }, sevenDay: { pct: 99, rawPct: 99, resetsAt: now + 3 * d + 60000 }, seenAt: now, from: 'asked' };
+  assert.strictEqual(acc.relayDue(), null, 'drifted reset: still the snoozed window');
+  // a genuinely new 7-day window (reset a week later) is a new question
+  q = { fiveHour: { pct: 99, rawPct: 99, resetsAt: now + h }, sevenDay: { pct: 99, rawPct: 99, resetsAt: now + 10 * d }, seenAt: now, from: 'asked' };
+  assert.ok(acc.relayDue(), 'new window: asks again');
+});

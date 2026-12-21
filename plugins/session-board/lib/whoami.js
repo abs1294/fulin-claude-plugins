@@ -57,10 +57,25 @@ class WhoAmI {
     return new Promise((resolve) => {
       const plan = this.spawnPlan(bin, ['app-server']);
       let p, buf = '', done = false;
-      const end = (val) => { if (done) return; done = true; clearTimeout(t); try { p.stdin.end(); } catch (e) {} resolve(val); };
+      // Every ending reaps (review 2026-12-21): closing the input ends the
+      // server by itself, measured -- but only the timeout path used to
+      // check, so an answered server that stayed up was left running in
+      // the board for good. Killed only if still there after a grace;
+      // unref'd, because the answer is already resolved and this timer
+      // must not hold the board's exit (the board outlives it either way).
+      const end = (val) => {
+        if (done) return; done = true; clearTimeout(t);
+        try { p.stdin.end(); } catch (e) {}
+        if (p && p.exitCode === null) {
+          const reap = setTimeout(() => { try { if (p.exitCode === null) killTree(p, this.spawn); } catch (e) {} }, 3000);
+          if (reap.unref) reap.unref();
+          if (p.once) p.once('exit', () => clearTimeout(reap));
+        }
+        resolve(val);
+      };
       try { p = this.spawn(plan.file, plan.args, Object.assign({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }, plan.opts)); } catch (e) { return resolve(null); }
-      // no answer in time: the input closed ends the server; kill only if it still is not gone after that
-      const t = setTimeout(() => { end(null); setTimeout(() => { try { if (p.exitCode === null) killTree(p, this.spawn); } catch (e) {} }, 3000); }, ASK_MS);
+      // no answer in time: given up, and end() above reaps it the same way
+      const t = setTimeout(() => end(null), ASK_MS);
       if (p.stdin && p.stdin.on) p.stdin.on('error', () => {});
       const send = (o) => { try { p.stdin.write(JSON.stringify(o) + '\n'); } catch (e) {} };
       p.on('error', () => end(null));

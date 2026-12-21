@@ -860,6 +860,18 @@ class Channels {
     c.pending.clear();
   }
 
+  // One notice sentence, once per conversation (review 2026-12-21): every
+  // notice the board writes goes through here - a provider warning repeated
+  // each turn, an unsupported request asked again, a failed answer pressed
+  // again - so the same sentence is never written into the log twice.
+  // emit=false where the caller emits the event itself (applyEvents).
+  _noticeOnce(c, text, emit = true) {
+    if ((c.log || []).some((x) => x.role === 'notice' && x.text === text)) return false;
+    this._turnLog(c, { role: 'notice', text });
+    if (emit) this._emit(c, { type: 'notice', text });
+    return true;
+  }
+
   _permissionEvent(p) {
     // A provider's own approval request (Codex app-server, 2026-12-21): the
     // card text and scopes were built by its adapter from what it asked.
@@ -1069,6 +1081,10 @@ class Channels {
         else if (b && b.type === 'tool_use' && b.name !== 'AskUserQuestion') this._emit(c, { type: 'tool', useId: String(b.id || ''), tool: String(b.name || ''), text: toolSummary(b.input), detail: toolDetail(b.name, b.input), ...stepOf(b.name, b.input) });
       }
     } else if (e.type === 'control_request' && e.request && e.request.subtype === 'can_use_tool') {
+      // the same request id again does not overwrite the card already up
+      // (as Codex's duplicate rpc id, review 2026-12-21): what the user
+      // saw is what their answer answers
+      if (c.pending.has(e.request_id)) return;
       c.pending.set(e.request_id, e);
       c.changedAt = Date.now();
       this._emit(c, this._permissionEvent(e));
@@ -1756,8 +1772,7 @@ class Channels {
         else if (ev.type === 'notice') {
           // a provider warning, not a failure (2026-12-18): said once per
           // conversation - Codex repeats it every turn, the log already has it
-          if ((c.log || []).some((x) => x.role === 'notice' && x.text === ev.text)) continue;
-          this._turnLog(c, { role: 'notice', text: ev.text });
+          if (!this._noticeOnce(c, ev.text, false)) continue;   // the emit below is this event's
         }
         else if (ev.type === 'error') { this._turnLog(c, { role: 'error', text: ev.text }); if (ev.quotaExhausted) quota(ev.text); }
         else if (ev.type === 'result') {
@@ -1945,8 +1960,7 @@ class Channels {
         // fails visibly instead of hanging on a card nobody sees - and said
         // in the conversation, not only to the server (red-blue 2026-12-21).
         const unsupported = 'Codex 提出看板還不支援的請求（' + String(msg.method).slice(0, 80) + '），已回覆不支援，這一步可能失敗。';
-        this._turnLog(c, { role: 'notice', text: unsupported });
-        this._emit(c, { type: 'notice', text: unsupported });
+        this._noticeOnce(c, unsupported);   // asked again, the same sentence is not written again
         rpcSend({ id: msg.id, error: { code: -32601, message: 'session-board does not support ' + String(msg.method).slice(0, 80) } });
         return;
       }
@@ -2010,11 +2024,7 @@ class Channels {
           // board cannot read whole (profile/granular/on-failure/untrusted)
           // is not guessed: the sticky value stands, the conversation and
           // the mode line say so, and the marker stands too.
-          const noticeOnce = (text) => {
-            if ((c.log || []).some((x) => x.role === 'notice' && x.text === text)) return;
-            this._turnLog(c, { role: 'notice', text });
-            this._emit(c, { type: 'notice', text });
-          };
+          const noticeOnce = (text) => this._noticeOnce(c, text);
           if (!access && alignWant) {
             const effOf = { sandbox: effSandbox, approvalPolicy: effApproval };
             // A downgrade Codex itself chose is not a stuck thread (review
@@ -2138,10 +2148,7 @@ class Channels {
       // could not be verified): said once, and the marker stands so the
       // next turn retries - never silently left at the stuck values.
       if (alignWant && alignVerified && !alignConfirmed && !alignFailed) {
-        const text = 'Codex 授權還沒確認回到你的設定（這一輪沒有跑完，解除只在跑完一輪後才保存），下一則訊息會再送一次你自己的設定值。';
-        if (!(c.log || []).some((x) => x.role === 'notice' && x.text === text)) {
-          this._turnLog(c, { role: 'notice', text }); this._emit(c, { type: 'notice', text });
-        }
+        this._noticeOnce(c, 'Codex 授權還沒確認回到你的設定（這一輪沒有跑完，解除只在跑完一輪後才保存），下一則訊息會再送一次你自己的設定值。');
       }
       if (!sawResult) this._emit(c, { type: 'result', isError: !!errText, text: errText || '' });
       this._setState(c, 'off');
@@ -2232,8 +2239,7 @@ class Channels {
             c.pending.set(requestId, req); c.changedAt = Date.now();
             this._emit(c, this._permissionEvent(req));
           }
-          this._turnLog(c, { role: 'notice', text });
-          this._emit(c, { type: 'notice', text });
+          this._noticeOnce(c, text);
           this._emit(c, { type: 'state', status: this.status(c) });
         });
       } catch (e) { return false; }

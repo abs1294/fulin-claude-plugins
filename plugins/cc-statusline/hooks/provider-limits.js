@@ -28,7 +28,7 @@ const fs = require('fs');
 const path = require('path');
 const { atomicWrite, acquireLock, releaseLock, STATE_DIR } = require('./lib-state');
 const providers = require('./limits');
-const { cleanCredits, shortStr, throttled, futureAt, dedupeWindows, normPlan, REFRESH_MIN_MS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES } = require('./codex-limits');
+const { cleanCredits, shortStr, throttled, futureAt, dedupeWindows, normPlan, vOf, REFRESH_MIN_MS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES } = require('./codex-limits');
 
 const ID_OK = /^[a-z][a-z0-9-]{0,31}$/;
 const fileFor = (id, dir = STATE_DIR) => ID_OK.test(String(id || '')) ? path.join(dir, id + '-limits.json') : null;
@@ -78,12 +78,16 @@ function validateCollect(f, t) {
   return { at: f.at, plan: normPlan(f.plan), windows: dedupeWindows(windows, f.at), reached, credits };
 }
 
-function shape(p, f, tried) {
+function shape(p, f, tried, was = {}) {
   const v = validateCollect(f, tried);
-  if (!v) return { v: 1, tried, unknown: p.unknownReason || '額度查不到' };
+  // fields a newer gatherer added ride along, v never lowered (the one
+  // v rule, codex-limits.js vOf); the known fields are this shape's own
+  const KNOWN = new Set(['v', 'at', 'plan', 'five_hour', 'seven_day', 'windows', 'reached', 'credits', 'tried', 'unknown', 'source', 'next', 'kick_at', 'ask_fails', 'ask_next']);
+  const carried = {}; for (const k of Object.keys(was)) if (!KNOWN.has(k)) carried[k] = was[k];
+  if (!v) return Object.assign(carried, { v: vOf(was), tried, unknown: p.unknownReason || '額度查不到' });
   const pick = (mins) => v.windows.find((w) => w.window_minutes === mins) || null;
-  return { v: 1, at: v.at, plan: v.plan, five_hour: pick(FIVE_HOUR_MINUTES), seven_day: pick(SEVEN_DAY_MINUTES), windows: v.windows,
-    reached: v.reached, credits: v.credits, tried };
+  return Object.assign(carried, { v: vOf(was), at: v.at, plan: v.plan, five_hour: pick(FIVE_HOUR_MINUTES), seven_day: pick(SEVEN_DAY_MINUTES), windows: v.windows,
+    reached: v.reached, credits: v.credits, tried });
 }
 
 // Gather one provider and write its file. Claude/Codex keep their own files
@@ -125,12 +129,12 @@ async function refreshProvider(id, o = {}) {
     if (wasFigures && (!f || f.at <= was.at)) {
       // nothing newer, but older figures stand: keep them, stamp the trying,
       // and say they are the old ones
-      const kept = Object.assign({}, was, { v: 1, tried: t });
+      const kept = Object.assign({}, was, { v: vOf(was), tried: t });
       delete kept.unknown;
       if (!writeKept(file, kept)) return of(was, true, p.label + ' 額度寫不進去（' + file + '），顯示的還是舊數字');
       return of(kept, true, '', '這次沒有查到更新的 ' + p.label + ' 額度，顯示的是上次的數字');
     }
-    const j = shape(p, f, t);
+    const j = shape(p, f, t, was);
     if (!writeKept(file, j)) return of(wasFigures ? was : {}, true, p.label + ' 額度蒐集到了但寫不進去（' + file + '）');
     return f ? of(j, true, '') : of(j, true, p.unknownReason || '額度查不到');
   } finally { releaseLock(lock); }

@@ -9,7 +9,8 @@ if (!fs.existsSync(path.join(PLUGINS, '..', '.claude-plugin', 'marketplace.json'
 // aiCredits/premiumRequests: Copilot's usage words, scanned too since 2026-12-11 - a provider's usage
 // field is usage data whichever CLI reported it (docs/data-boundary.md 非 Claude provider 的用量).
 // stats.models: Gemini's result usage (2026-12-18), the same rule.
-const RAW = /\b(?:input_tokens|cache_(?:read|creation)_input_tokens|inputTokens|cachedInputTokens|outputTokens|total_cost_usd|get_usage|aiCredits|premiumRequests)\b|rate-limit-snapshots|stats\.models/;   // camelCase: Codex app-server tokenUsage (2026-12-21)
+// inputTokens/cachedInputTokens/outputTokens: Codex app-server's camelCase tokenUsage, the same rule.
+const RAW = /\b(?:input_tokens|cache_(?:read|creation)_input_tokens|total_cost_usd|get_usage|aiCredits|premiumRequests|inputTokens|cachedInputTokens|outputTokens)\b|rate-limit-snapshots|stats\.models/;
 const SKIP = /^(?:node_modules|tests?|__tests__|fixtures|\.git|integration-tests)$/i, CODE = /\.(?:js|mjs|cjs|html|py|sh|ps1)$/i;
 const isComment = (l) => /^\s*(?:\/\/|\*|\/\*|#|<!--)/.test(l);
 // a trailing // comment is not code; // inside a quoted text or an address stays

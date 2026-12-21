@@ -126,6 +126,10 @@ const fileOf = (o = {}) => o.file || (o.dir ? path.join(o.dir, 'codex-limits.jso
 const read = (file = FILE) => {
   try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); return j && typeof j === 'object' && !Array.isArray(j) && j.v >= 1 ? j : {}; } catch (e) { return {}; }
 };
+// The v a rewrite carries: never lowered (a newer gatherer's shape
+// generation is not this one's to take back), never raised for a field
+// added (data-boundary's one rule, the same in every gatherer).
+const vOf = (j) => { const v = Number(j && j.v); return Number.isFinite(v) && v > 1 ? v : 1; };
 const due = (j, now = Date.now()) => !(Number.isFinite(j.next) && j.next > now && j.next - now <= EVERY_MS);
 // Written and read back: a gathering that cannot land its figures must say so,
 // not report success over a file that still holds the old ones.
@@ -175,7 +179,7 @@ function kick(o = {}) {
       try {
         const cur = read(file);
         if (cur.kick_at !== now) return;
-        const back = Object.assign({}, cur, { v: 1, tried: Number.isFinite(cur.tried) ? cur.tried : 0 });
+        const back = Object.assign({}, cur, { v: vOf(cur), tried: Number.isFinite(cur.tried) ? cur.tried : 0 });
         if (was && Number.isFinite(was.next)) back.next = was.next; else delete back.next;
         if (was && Number.isFinite(was.kick_at)) back.kick_at = was.kick_at; else delete back.kick_at;
         writeKept(file, back);
@@ -190,7 +194,7 @@ function kick(o = {}) {
       // Claim before spawning: `next` (and kick_at, so --ask knows this claim
       // is its to gather, not a gathering already done) is on disk first, so
       // the next hook in the burst sees it and spawns nothing.
-      if (!writeKept(file, Object.assign({}, was, { v: 1, tried: Number.isFinite(was.tried) ? was.tried : 0, next: now + EVERY_MS, kick_at: now }))) return false;
+      if (!writeKept(file, Object.assign({}, was, { v: vOf(was), tried: Number.isFinite(was.tried) ? was.tried : 0, next: now + EVERY_MS, kick_at: now }))) return false;
     } finally { releaseLock(lock); }
     let child;
     try {
@@ -499,7 +503,7 @@ async function gatherAndKeep(was, o = {}) {
   // nothing leaves an honest empty file, not future figures.
   const base = futureAt(was, tried) ? {} : was;
   // first: a failure is not retried at once. The claim kick() left is spent.
-  const claimed = Object.assign({}, base, { v: 1, tried, next: tried + EVERY_MS });
+  const claimed = Object.assign({}, base, { v: vOf(base), tried, next: tried + EVERY_MS });
   delete claimed.kick_at;
   if (!writeKept(file, claimed)) return { found: false, wrote: false };
   // asked live first (the provider module asks Codex's app-server); the logs
@@ -535,8 +539,11 @@ async function gatherAndKeep(was, o = {}) {
   // day): an asked answer carrying only some window lengths must not wash
   // away a still-running window it failed to report (the 5-hour row
   // vanishing). Only a window still running is kept, from the log snapshot
-  // or the figures standing, and only when the donor's plan does not
-  // contradict the answer's: an idle old window kept forever invented a
+  // or the figures standing, and only when the donor's plan is known to
+  // be the answer's own: an asked answer with no planType cannot prove
+  // the donor is the same account, so it carries no old window at all
+  // (planType missing must not bring another account's window in). An
+  // idle old window kept forever invented a
   // 5-hour row for a weekly-only plan and rode across an account switch,
   // and an over window is history. A kept window is an old figure, so the
   // merged figures carry the oldest donor's `at` -- data-boundary rule 3:
@@ -548,7 +555,7 @@ async function gatherAndKeep(was, o = {}) {
       log && { windows: log.windows, at: log.at, plan: log.plan },
       { windows: base.windows, at: base.at, plan: base.plan },
     ].filter((d) => d && Array.isArray(d.windows) && Number.isFinite(d.at)
-      && !(f.plan && d.plan && normPlan(d.plan) !== f.plan));
+      && f.plan && d.plan && normPlan(d.plan) === f.plan);
     const kept = [];
     let keptAt = f.at;
     for (const d of donors) for (const w of d.windows) {
@@ -590,9 +597,25 @@ async function gatherAndKeep(was, o = {}) {
   // its `at` back to the donor's, so it still lands
   if (source !== 'asked' && Number.isFinite(base.at) && base.at >= f.at)
     return keepClaimed({ found: true, wrote: true, kept: true });
-  const out = Object.assign({ v: 1 }, f, { source, tried, next: tried + EVERY_MS });
+  // Fields a newer gatherer added ride along and v is never lowered
+  // (data-boundary: fields are only added, adding one does not raise v --
+  // an older gatherer rewriting the file must not strip what it does not
+  // know, or the next newer reader loses it for good).
+  const KNOWN = new Set(['v', 'at', 'plan', 'five_hour', 'seven_day', 'windows', 'reached', 'credits', 'source', 'tried', 'next', 'kick_at', 'ask_fails', 'ask_next']);
+  const carried = {};
+  for (const k of Object.keys(base)) if (!KNOWN.has(k)) carried[k] = base[k];
+  const out = Object.assign(carried, { v: vOf(base) }, f, { source, tried, next: tried + EVERY_MS });
   const s = askState();
   if (s && s.ask_fails) { out.ask_fails = s.ask_fails; out.ask_next = s.ask_next; }
+  // No asking this time (backed off, or the figures standing were fresh):
+  // the backoff state stands too. Dropping it here let a newer log
+  // snapshot wipe the backoff, so the failures never accumulated past
+  // the first step and a not-signed-in app-server was spawned again at
+  // the next stale kick (review 2026-12-21).
+  else if (!askTried && Number.isFinite(base.ask_fails) && base.ask_fails > 0) {
+    out.ask_fails = base.ask_fails;
+    if (Number.isFinite(base.ask_next)) out.ask_next = base.ask_next;
+  }
   return { found: true, wrote: writeKept(file, out) };
 }
 
@@ -639,7 +662,7 @@ async function refresh(o = {}) {
   } finally { releaseLock(lock); }
 }
 
-module.exports = { kick, read, due, throttled, futureAt, fileOf, figures, figuresFromAppServer, dedupeWindows, normPlan, fromText, fromFile, logs, gather, gatherAndKeep, main, refresh, codexHome, cleanCredits, shortStr, FILE, EVERY_MS, REFRESH_MIN_MS, MAX_FILES, TAIL_BYTES, TAIL_MAX_BYTES, LOG_DAYS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES };
+module.exports = { kick, read, vOf, due, throttled, futureAt, fileOf, figures, figuresFromAppServer, dedupeWindows, normPlan, fromText, fromFile, logs, gather, gatherAndKeep, main, refresh, codexHome, cleanCredits, shortStr, FILE, EVERY_MS, REFRESH_MIN_MS, MAX_FILES, TAIL_BYTES, TAIL_MAX_BYTES, LOG_DAYS, FUTURE_MS, FIVE_HOUR_MINUTES, SEVEN_DAY_MINUTES };
 if (require.main === module && process.argv[2] === '--ask') main().catch(() => {}).then(() => process.exit(0));
 if (require.main === module && process.argv[2] === '--refresh') {
   refresh().catch((e) => ({ ok: false, asked: false, error: String((e && e.message) || e).slice(0, 200) }))

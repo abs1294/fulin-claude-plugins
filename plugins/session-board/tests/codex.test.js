@@ -1092,3 +1092,21 @@ test('config edited into an unreadable shape after alignment: labelled legacy, r
   assert.ok(c.log.some((x) => x.role === 'notice' && /讀不懂/.test(x.text)));
   ch.shutdown();
 });
+
+test('the same unsupported Codex request asked twice writes its notice once (review 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (codexHandshake(p, msg, call, n, { threadId: 'th-unsup' }) && msg.method === 'turn/start') {
+      lines(p, [
+        { id: 41, method: 'mcpServer/elicitation/request', params: {} },
+        { id: 42, method: 'mcpServer/elicitation/request', params: {} },
+      ]);
+    }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  ch.send(c.sessionId, '跑'); await ticks(10);
+  assert.strictEqual(c.log.filter((x) => x.role === 'notice' && /還不支援的請求/.test(x.text)).length, 1, 'one sentence, written once');
+  ch.stop(c.sessionId); await ticks(6);
+  ch.shutdown();
+});
