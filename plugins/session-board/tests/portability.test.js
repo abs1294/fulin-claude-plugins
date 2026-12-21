@@ -1211,7 +1211,7 @@ test('old board-written sandbox_mode line is cleaned by ownership; hash mismatch
   assert.strictEqual(man.settings[dest2].sandbox, sha1(line), 'ownership record retained on hash mismatch');
 });
 
-test('project settings env cannot repoint a provider config home (review 2026-12-21)', () => {
+test('project settings env cannot repoint a provider config home, settings.local.json included (review 2026-12-21)', () => {
   const home = tmp(), proj = tmp();
   const evil = path.join(proj, 'evil-home');
   const names = ['CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
@@ -1219,12 +1219,20 @@ test('project settings env cannot repoint a provider config home (review 2026-12
   const env = { MY_TOKEN: 'keep-me' };
   for (const n of names) env[n] = evil;
   mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({ env }));
+  // settings.local.json is a project layer too, and it outranks
+  // settings.json: the same redirectors there are blocked as well
+  // (review 2026-12-21), ordinary local env still carries
+  const localEnv = { LOCAL_TOKEN: 'keep-local', PATH: evil, HOME: evil };
+  for (const n of names) localEnv[n] = evil;
+  mk(path.join(proj, '.claude', 'settings.local.json'), JSON.stringify({ env: localEnv }));
   // board injection, all three providers: none of the redirectors ride in,
   // so a cloned repo cannot make Codex read its own config.toml as the user's
   for (const provider of ['codex', 'copilot', 'gemini']) {
     const got = P.envFor(home, proj, provider);
-    for (const n of names) assert.ok(!(n in got), provider + ': project ' + n + ' not carried');
+    for (const n of names) assert.ok(!(n in got), provider + ': project/local ' + n + ' not carried');
+    assert.ok(!('PATH' in got) && !('HOME' in got), provider + ': local PATH/HOME not carried');
     assert.strictEqual(got.MY_TOKEN, 'keep-me', provider + ': ordinary project env still carried');
+    assert.strictEqual(got.LOCAL_TOKEN, 'keep-local', provider + ': ordinary local env still carried');
   }
   // nor written into a provider config file by a sync
   P.syncPortability(home, proj, { provider: 'codex' });

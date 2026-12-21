@@ -113,7 +113,7 @@ test('approve a waiting request; read a conversation before answering', async ()
     { reply: 'Ebilling 改好兩處，第三處等你決定', action: { type: 'read', n: 1 } },
   ]);
   await hook(r, body(ev('KMS 那個核准')));
-  assert.match(r.said()[0], /核准 「KMS 報告」（KMS） 的請求：Bash rm -rf build/);
+  assert.match(r.said()[0], /核准（只核准這一次） 「KMS 報告」（KMS） 的請求：Bash rm -rf build/);
   await hook(r, body(ev('ok')));
   assert.ok(r.boardCalls.includes('POST /api/permission {"sessionId":"s2","requestId":"r9","allow":true}'));
   await hook(r, body(ev('ebilling 做到哪')));
@@ -457,4 +457,19 @@ test('it looks in everything said in every conversation - hidden and not open to
   assert.match(r.said()[0], /在看板打開舊對話，再送給 「星河卡提案」/);
   await hook(r, body(ev('好')));
   assert.ok(r.boardCalls.indexOf('POST /api/past/open {"sessionId":"old1","to":"board"}') < r.boardCalls.findIndex((c) => c.startsWith('POST /api/send {"sessionId":"old1"')) && r.boardCalls.includes('POST /api/past/open {"sessionId":"old1","to":"board"}'));
+});
+
+test('a failed approval is said in Chinese whole, never an English board code (review 2026-12-21)', async () => {
+  for (const [board, want] of [
+    [{ status: 404, json: { ok: false, error: 'no such request' } }, /沒處理到，授權沒有送出去：那個授權請求已經不在了/],
+    [{ status: 0, json: { error: 'connect ECONNREFUSED 127.0.0.1:4317' } }, /沒處理到，授權沒有送出去：連不到看板/],
+    [{ status: 404, json: { ok: false, error: 'Codex 程序已經結束，授權沒有送出去，這張卡已經收下' } }, /Codex 程序已經結束，授權沒有送出去/],
+  ]) {
+    const r = rig([], { board: (m, p) => (p === '/api/permission' ? board : null) });
+    const out = await r.sec.act({ type: 'answer', sid: 's2', requestId: 'r9', allow: true });
+    assert.match(out, want);
+    assert.ok(!/no such request|ECONNREFUSED/.test(out), 'no English code reaches LINE: ' + out);
+  }
+  const r = rig([], { board: (m, p) => (p === '/api/permission' ? { status: 200, json: { ok: true } } : null) });
+  assert.strictEqual(await r.sec.act({ type: 'answer', sid: 's2', requestId: 'r9', allow: true }), '已核准（只核准這一次）。');
 });
