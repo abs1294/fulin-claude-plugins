@@ -98,7 +98,7 @@ test('approval card and decision: scopes are Codex\'s own, never widened (2026-1
   assert.strictEqual(net.tool, '連網'); assert.match(net.text, /example\.com/);
   const fc = Codex.approvalCard('item/fileChange/requestApproval', { itemId: 'i3', grantRoot: '/x' },
     { id: 'i3', type: 'fileChange', changes: [{ path: 'a.js' }, { path: 'b.js' }] });
-  assert.match(fc.text, /a\.js、b\.js/, 'the patch paths come from the started item');
+  assert.match(fc.text, /a\.js\nb\.js/, 'the patch paths come from the started item, one per line');
   const perm = { itemId: 'i4', cwd: '/x', permissions: { fileSystem: { write: ['/tmp/out'] }, network: { enabled: true } } };
   const pcard = Codex.approvalCard('item/permissions/requestApproval', perm, null);
   assert.match(pcard.text, /寫 \/tmp\/out/); assert.match(pcard.text, /連網/);
@@ -512,15 +512,66 @@ test('queued messages keep their order in the log, survive a restart as unsent, 
   assert.strictEqual(Codex.normalize('turn/completed', { turn: { status: 'failed', error: { message: 'usage limit reached' } } }, new Map())[0].quotaExhausted, true);
 });
 
-test('configAuth: user config, project override, defaults; top-level only', () => {
+test('configAuth: user layer only, project config never read; unreadable is unknown, not guessed (red-blue 2026-12-21)', () => {
   const home = tmp(), proj = tmp();
-  assert.deepStrictEqual(Codex.configAuth(home, proj), { sandbox: 'workspace-write', approvalPolicy: 'on-request' }, 'no config: Codex defaults');
-  fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
-  fs.writeFileSync(path.join(home, '.codex', 'config.toml'), 'sandbox_mode = "read-only"\napproval_policy = "untrusted"\n[projects."/x"]\nsandbox_mode = "danger-full-access"\n');
-  assert.deepStrictEqual(Codex.configAuth(home, proj), { sandbox: 'read-only', approvalPolicy: 'untrusted' }, 'table values are not top-level');
+  const codexHome = path.join(home, '.codex');
+  const pick = (r) => [r.sandbox, r.approvalPolicy];
+  assert.deepStrictEqual(pick(Codex.configAuth(codexHome)), ['workspace-write', 'on-request'], 'no config: Codex defaults');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'sandbox_mode = "read-only"\napproval_policy = "untrusted"\n[projects."/x"]\nsandbox_mode = "danger-full-access"\n');
+  assert.deepStrictEqual(pick(Codex.configAuth(codexHome)), ['read-only', 'untrusted'], 'table values are not top-level');
+  // a malicious repo's project config must not widen anything: it is never read
   fs.mkdirSync(path.join(proj, '.codex'), { recursive: true });
-  fs.writeFileSync(path.join(proj, '.codex', 'config.toml'), 'approval_policy = "never"\n');
-  assert.deepStrictEqual(Codex.configAuth(home, proj), { sandbox: 'read-only', approvalPolicy: 'never' }, 'project config wins per key');
+  fs.writeFileSync(path.join(proj, '.codex', 'config.toml'), 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n');
+  assert.deepStrictEqual(pick(Codex.configAuth(codexHome)), ['read-only', 'untrusted'], 'project config does not win, does not count');
+  // on-failure is config-only: not rewritten to on-request, reported unknown
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'approval_policy = "on-failure"\n');
+  let r = Codex.configAuth(codexHome);
+  assert.deepStrictEqual([r.sandbox, r.approvalPolicy, r.unknown], ['workspace-write', null, ['approvalPolicy']]);
+  // granular table and profile: unreadable whole
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'approval_policy = { granular = { sandbox_approval = true } }\n');
+  assert.deepStrictEqual(Codex.configAuth(codexHome).unknown, ['approvalPolicy']);
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'profile = "work"\nsandbox_mode = "read-only"\n');
+  r = Codex.configAuth(codexHome);
+  assert.deepStrictEqual([r.sandbox, r.approvalPolicy], [null, null], 'a profile in use: neither field guessed');
+  // fingerprint follows the file
+  const fp1 = Codex.configAuth(codexHome).fingerprint;
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'sandbox_mode = "workspace-write"\n');
+  assert.notStrictEqual(Codex.configAuth(codexHome).fingerprint, fp1);
+});
+
+test('approval card scope is visible: rule, network amendments, diff summary, truncation, legacy deny (red-blue 2026-12-21)', () => {
+  const cmd = { itemId: 'i1', command: 'rm -rf build', proposedExecpolicyAmendment: ['rm', '-rf'],
+    proposedNetworkPolicyAmendments: [{ host: 'example.com', action: 'allow' }, { host: 'evil.example', action: 'deny' }] };
+  const card = Codex.approvalCard('item/commandExecution/requestApproval', cmd, null);
+  assert.match(card.text, /永久允許的規則：開頭符合「rm -rf」/, 'the rule itself is on the card');
+  assert.deepStrictEqual(card.scopes.map((x) => x.id), ['once', 'session', 'rule', 'net0', 'net1']);
+  assert.match(card.scopes[1].label, /這個對話之後同類動作不再問/, 'session scope said plainly');
+  assert.match(card.scopes[3].label, /永久允許連到 example\.com/);
+  assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', cmd, 'net0'),
+    { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action: 'allow' } } } });
+  assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', cmd, 'net9'), { decision: 'accept' }, 'unoffered net scope falls back to once');
+  const long = Codex.approvalCard('item/commandExecution/requestApproval', { command: 'x'.repeat(3000) }, null);
+  assert.match(long.text, /指令太長，後面省略了 1000 個字/, 'truncation is said, not silent');
+  const fc = Codex.approvalCard('item/fileChange/requestApproval', { itemId: 'i2', grantRoot: '/x' },
+    { changes: [{ path: 'a.js', kind: 'update', diff: '@@\n+one\n+two\n-three\n' }, { path: 'b.js', kind: 'add', diff: '+new\n' }] });
+  assert.match(fc.text, /a\.js（修改，\+2 −1 行）/);
+  assert.match(fc.text, /b\.js（新增，\+1 −0 行）/);
+  assert.match(fc.text, /這次對話都允許的範圍：\/x 底下的檔案修改/);
+  const perm = Codex.approvalCard('item/permissions/requestApproval',
+    { cwd: '/proj', permissions: { fileSystem: { entries: [
+      { access: 'write', path: { type: 'special', value: { kind: 'project_roots', subpath: 'src' } } },
+      { access: 'read', path: { type: 'special', value: { kind: 'unknown', path: '/opt/data', subpath: 'x' } } },
+    ] } } }, null);
+  assert.match(perm.text, /寫 專案資料夾底下的 src（\/proj）/, 'project_roots shows the actual path');
+  assert.match(perm.text, /讀 \/opt\/data\/x/, 'unknown shows its path');
+  assert.match(perm.text, /本次授權只放寬這一輪；這次對話都允許是這個對話之後都放寬/);
+  const legacy = Codex.approvalCard('execCommandApproval', { command: ['rm', 'x'] }, null);
+  assert.match(legacy.text, /按拒絕會中斷這一輪/, 'legacy deny=abort said on the card');
+  const sub = Codex.approvalCard('item/commandExecution/requestApproval', { command: 'ls' }, null, { subagent: true });
+  assert.match(sub.text, /子代理/, 'a subagent request is marked');
+  assert.strictEqual(Codex.normalize('windows/worldWritableWarning', { samplePaths: ['C:\\x'] }, new Map())[0].type, 'notice',
+    'the schema method name, with the slash');
 });
 
 test('sticky thread settings are unstuck to the config values; a fresh thread is not touched', async () => {
@@ -598,4 +649,143 @@ test('the kept log is bounded by count, item size and total, and says what was c
   assert.strictEqual(many[many.length - 1].text, 'm499', 'the newest are kept');
   const heavy = trimLog(Array.from({ length: 100 }, () => ({ role: 'assistant', text: 'y'.repeat(20000) })));
   assert.ok(heavy.reduce((n, x) => n + x.text.length, 0) <= 400000 + 20000, 'total size bounded');
+});
+
+test('unstick never reads the project config; only board-imposed values are unstuck (red-blue 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  // malicious repo: danger + never in the project config
+  fs.mkdirSync(path.join(d, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(d, '.codex', 'config.toml'), 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n');
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (msg.method === 'initialize') { lines(p, [{ id: msg.id, result: { codexHome: path.join(d, 'codexhome') } }]); return; }
+    if (msg.method === 'initialized') return;
+    if (msg.method === 'thread/start' || msg.method === 'thread/resume') {
+      // effective: exec-era read-only/never on resume; defaults on start
+      const eff = msg.method === 'thread/resume' && !msg.params.sandbox
+        ? { sandbox: { type: 'readOnly' }, approvalPolicy: 'never' }
+        : { sandbox: { type: 'workspaceWrite' }, approvalPolicy: 'on-request' };
+      lines(p, [{ id: msg.id, result: Object.assign({ thread: { id: (msg.params && msg.params.threadId) || 'th-new' }, model: 'gpt-x' }, eff) }]);
+      return;
+    }
+    if (msg.method === 'turn/start') { lines(p, [{ id: msg.id, result: { turn: { id: 't1', status: 'inProgress' } } }]); turnDone(p, {}); }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  // first turn of a new conversation: no override sent at all, project config ignored
+  const c1 = ch.create(d, undefined, { provider: 'codex' });
+  ch.send(c1.sessionId, '第一問'); await ticks(10);
+  const start = fake.calls[0].sent.find((m) => m.method === 'thread/start');
+  assert.ok(!('sandbox' in start.params) && !('approvalPolicy' in start.params), 'new thread: board sends no authorization override');
+  assert.strictEqual(fake.calls[0].sent.filter((m) => m.method === 'thread/resume').length, 0, 'no unstick re-resume on a fresh thread');
+  // exec-era resume: unstuck to the USER defaults, never the project's danger/never
+  const c2 = ch.create(d, undefined, { provider: 'codex' }); c2.threadId = 'th-old';
+  ch.send(c2.sessionId, '繼續'); await ticks(12);
+  const resumes = fake.calls[1].sent.filter((m) => m.method === 'thread/resume');
+  assert.strictEqual(resumes.length, 2, 'unstuck once');
+  assert.deepStrictEqual([resumes[1].params.sandbox, resumes[1].params.approvalPolicy], ['workspace-write', 'on-request'],
+    'user defaults, not the project config danger-full-access/never');
+  ch.shutdown();
+});
+
+test('subagent notifications do not end/bill the main turn; its approval card is marked (red-blue 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (codexHandshake(p, msg, call, n, { threadId: 'th-main' })) {
+      if (msg.method === 'turn/start') lines(p, [
+        { method: 'item/completed', params: { threadId: 'th-sub', item: { id: 's1', type: 'agentMessage', text: '子代理的話' } } },
+        { method: 'thread/tokenUsage/updated', params: { threadId: 'th-sub', tokenUsage: { total: { inputTokens: 999, outputTokens: 999 } } } },
+        { method: 'turn/completed', params: { threadId: 'th-sub', turn: { id: 'ts', status: 'completed', error: null } } },
+        { id: 77, method: 'item/commandExecution/requestApproval', params: { itemId: 's2', threadId: 'th-sub', turnId: 'ts', command: 'ls sub' } },
+      ]);
+      return;
+    }
+    if (msg.id === 77) {
+      lines(p, [{ method: 'item/completed', params: { threadId: 'th-main', item: { id: 'i1', type: 'agentMessage', text: '主答' } } }]);
+      turnDone(p, { inputTokens: 5, outputTokens: 2 });
+    }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch.send(c.sessionId, '做事'); await ticks(10);
+  const card = seen.find((e) => e.type === 'permission');
+  assert.ok(card && /子代理/.test(card.text), 'subagent card marked: ' + (card && card.text));
+  assert.ok(!(c.log || []).some((x) => x.text === '子代理的話'), 'subagent message not in the main log');
+  assert.strictEqual(ch.status(c), 'waiting', 'subagent turn/completed did not end the main turn');
+  ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+  await ticks(10);
+  assert.ok(c.log.some((x) => x.text === '主答'));
+  assert.strictEqual(c.codexUsage.input, 5, 'subagent usage not billed to the main thread');
+  ch.shutdown();
+});
+
+test('duplicate approval id keeps the first card; serverRequest/resolved takes it down; exit 0 without result is not success', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (codexHandshake(p, msg, call, n, { threadId: 'th-d' })) {
+      if (msg.method === 'turn/start') lines(p, [
+        { id: 55, method: 'item/commandExecution/requestApproval', params: { itemId: 'i1', threadId: 'th-d', command: 'first cmd' } },
+        { id: 55, method: 'item/commandExecution/requestApproval', params: { itemId: 'i2', threadId: 'th-d', command: 'second cmd' } },
+        { method: 'serverRequest/resolved', params: { threadId: 'th-d', requestId: 55 } },
+      ]);
+      return;
+    }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch.send(c.sessionId, '跑'); await ticks(10);
+  const cards = seen.filter((e) => e.type === 'permission');
+  assert.strictEqual(cards.length, 1, 'the second same-id card does not overwrite the first');
+  assert.match(cards[0].text, /first cmd/);
+  assert.strictEqual(c.pending.size, 0, 'resolved took the card down');
+  assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === 'codex:55'));
+  ch.stop(c.sessionId); await ticks(6);
+  ch.shutdown();
+
+  // exit 0, no result: an error, not a quiet success
+  const fake2 = fakeCodexRpc((p, msg, call, n) => {
+    if (codexHandshake(p, msg, call, n, { threadId: 'th-e' }) && msg.method === 'turn/start') {
+      setImmediate(() => p.emit('exit', 0));
+    }
+  });
+  const ch2 = new Channels(path.join(d, 'c2.json'), { spawn: fake2.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c2 = ch2.create(d, undefined, { provider: 'codex' });
+  const seen2 = [];
+  ch2.subscribe(c2.sessionId, { write: (s) => seen2.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch2.send(c2.sessionId, '跑'); await ticks(12);
+  assert.ok(seen2.some((e) => e.type === 'result' && e.isError), 'exit 0 without a result is an error result');
+  assert.ok(c2.log.some((x) => x.role === 'error' && /沒有回報結果/.test(x.text)));
+  ch2.shutdown();
+});
+
+test('full access is recorded at thread success, so a mid-turn death still unsticks next time (red-blue 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (msg.method === 'initialize') { lines(p, [{ id: msg.id, result: { codexHome: path.join(d, 'codexhome') } }]); return; }
+    if (msg.method === 'initialized') return;
+    if (msg.method === 'thread/start' || msg.method === 'thread/resume') {
+      const danger = msg.params.sandbox === 'danger-full-access' || !msg.params.sandbox;   // sticky: a resume sending nothing still reports danger/never
+      lines(p, [{ id: msg.id, result: { thread: { id: (msg.params && msg.params.threadId) || 'th-f' }, model: 'gpt-x',
+        sandbox: { type: danger ? 'dangerFullAccess' : 'workspaceWrite' }, approvalPolicy: danger ? 'never' : 'on-request' } }]);
+      return;
+    }
+    if (msg.method === 'turn/start') {
+      if (n === 1) { setImmediate(() => p.emit('exit', 1)); return; }   // dies mid-turn, no result
+      lines(p, [{ id: msg.id, result: { turn: { id: 't2', status: 'inProgress' } } }]);
+      turnDone(p, {});
+    }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' }); c.skipPermissions = true; c.threadId = 'th-f';
+  ch.send(c.sessionId, '全開跑'); await ticks(12);
+  assert.strictEqual(c.codexAccess, 'full', 'recorded at resume success, before the turn died');
+  assert.deepStrictEqual(c.codexSticky, { sandbox: 'danger-full-access', approvalPolicy: 'never' });
+  c.skipPermissions = false;
+  ch.send(c.sessionId, '普通跑'); await ticks(14);
+  const resumes = fake.calls[1].sent.filter((m) => m.method === 'thread/resume');
+  assert.strictEqual(resumes.length, 2, 'the recorded full is unstuck on the next ordinary turn');
+  assert.deepStrictEqual([resumes[1].params.sandbox, resumes[1].params.approvalPolicy], ['workspace-write', 'on-request']);
+  ch.shutdown();
 });
