@@ -12289,9 +12289,12 @@ function provModeText(provider, access, source) {
   // brought it back to the user's config (review 2026-12-21)
   if (provider === 'codex' && source === 'legacy') return ['Codex 授權還沒回到你自己的 Codex 設定，下一則訊息會先處理',
     '這個對話還帶著以前看板給它的授權（可能不跳授權卡、也可能唯讀），所以現在不保證會跳卡。下一則訊息送出時，看板會先把授權換回你 ~/.codex/config.toml 的設定，換不過去會在對話裡明說、不會默默照舊跑。' + tail];
-  if (provider === 'codex') return ['Codex 授權照它自己的設定（config.toml），要核准時會在這裡跳授權卡', '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
-  if (provider === 'gemini') return ['Gemini 授權照它自己的設定', '看板不另外卡：Gemini 照它設定裡的 defaultApprovalMode 決定能做什麼。還沒設定過的話，非互動模式的預設偏嚴，沒預先核准的動作可能被拒。額度未知。' + tail];
-  return ['Copilot 授權照它自己的設定（已儲存的授權）', '看板不另外卡：Copilot 照它儲存的授權決定能做什麼，終端機打 /permissions 能改。還沒核准過的工具在非互動模式會被拒。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
+  if (provider === 'codex') return ['Codex 授權照它自己的設定（config.toml），要核准時會在這裡跳授權卡',
+    '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
+  if (provider === 'gemini') return ['Gemini 授權照它自己的設定',
+    '看板不另外卡：Gemini 照它設定裡的 defaultApprovalMode 決定能做什麼。還沒設定過的話，非互動模式的預設偏嚴，沒預先核准的動作可能被拒。' + tail];
+  return ['Copilot 授權照它自己的設定（已儲存的授權）',
+    '看板不另外卡：Copilot 照它儲存的授權決定能做什麼，終端機打 /permissions 能改。還沒核准過的工具在非互動模式會被拒。模型由 Copilot 自己選（免費版只能自動選）。' + tail];
 }
 const MODE_TEXT = {
   default: ['改檔、跑指令前會先問你', '每個會改東西的動作都會先出現核可卡片'],
@@ -13176,10 +13179,6 @@ function node(it) {
       b.addEventListener('click', async () => {
         await drawSettings();
         const h = document.getElementById('setAssets'); if (h) landOnLedger(h);
-      });
-        mo.observe(paneEl, { childList: true, subtree: true });
-        for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.addEventListener(t, stop, true);
-        setTimeout(stop, 30000);
       });
       body.append(b, String(it.text).slice(at + '資產轉換清冊'.length));
     } else body.append(String(it.text || ''));
