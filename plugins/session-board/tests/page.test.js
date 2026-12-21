@@ -642,6 +642,12 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   // honest permission words (2026-12-18): bypass is whole-machine for every provider,
   // and the mode shown has one source - the effective mode the board sends
   assert.match(g.provModeText('codex', 'bypassPermissions')[1], /整台電腦放行/);
+  // quota card is per-provider since #28: Codex shows real bars, so its mode words must not
+  // claim the card is Claude-only; Copilot/Gemini say the card cannot read theirs, with reason there
+  assert.match(g.provModeText('codex', 'default')[1], /額度卡看得到 Codex 的額度/);
+  assert.ok(!/額度卡與終端機互通是 Claude 的/.test(page), 'stale Claude-only quota wording gone');
+  for (const prov of ['copilot', 'gemini']) assert.match(g.provModeText(prov, 'default')[1], /額度卡查不到這家的剩餘額度/, prov);
+  for (const prov of ['codex', 'copilot', 'gemini']) assert.match(g.provModeText(prov, 'default')[1], /不能移到終端機/, prov);
   assert.ok(!/仍只限這個資料夾|做不到全碟放行/.test(page), 'bypass is whole-machine, no downgrade wording left');
   assert.ok(!page.includes('modeDefault'), 'the mode shown is s.mode alone, no second source');
   // s.mode is never empty now, so the 「computer setting」 note goes by its own flag (2026-12-11)
