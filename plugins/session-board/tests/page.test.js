@@ -7,6 +7,12 @@ const path = require('path');
 const vm = require('vm');
 
 const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8').replace(/\r\n/g, '\n');
+
+test('the page script parses whole: a syntax error anywhere leaves the board dead, however green string checks are', () => {
+  const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.ok(scripts.length >= 1, 'the page carries its script');
+  for (const src of scripts) new vm.Script(src);   // throws on any syntax error, as the browser would refuse the lot
+});
 const from = page.indexOf('const SEEN_PX'), end = page.indexOf('\n/* ── files mentioned', from);
 const make = () => {
   // (sc: the conversation's scroll box - at its end unless a test moves it)
@@ -809,4 +815,62 @@ test('second review B/H/L: another plan\'s bars not drawn, none-running carries 
   assert.match(draw, /unknown\.planMismatch \? unknown\.status/, 'mismatch reason from the queue row status');
   assert.doesNotMatch(page, /顯示的就是那次查到的數字/, 'asked:false does not claim the figures are that asking\'s');
   assert.match(page, /30 秒內剛蒐集過，這次沒有再蒐集；數字的新舊看卡片上的時間/);
+});
+
+test('asset ledger survives the accounts redraw (2026-12-21: clicking the ledger link landed on settings, then the ledger vanished)', () => {
+  // the accounts draw() clears its box on every redraw (the /api/accounts answer,
+  // a queue edit, a login), so the ledger must not live inside that box: it gets
+  // its own container on the pane, below the accounts box
+  assert.match(page, /const draw = \(d, focus, focusAdd\) => \{\s+if \(!d\) return;\s+lastD = d;\s+box\.textContent = '';/, 'the accounts redraw still clears only its own box');
+  const at = page.indexOf("lh.id = 'setAssets'");
+  assert.ok(at > 0, 'the ledger heading is there');
+  const block = page.slice(page.lastIndexOf('// The asset ledger', at), at + 400);
+  assert.match(block, /const lwrap = el\('div', 'auth-list acct-list'\); pane\.append\(lwrap\);/, 'the ledger has its own container on the pane, keeping the list spacing and phone wrap');
+  assert.match(block, /lh\.id = 'setAssets'; lwrap\.append\(lh\);/, 'the heading goes in the ledger container, not the accounts box');
+  assert.doesNotMatch(block, /box\.append\(lh\)/, 'never into the box the accounts redraw clears');
+  assert.match(page, /const lbox = el\('div'\); lwrap\.append\(lbox\);/, 'the ledger body too, not only its heading');
+  assert.match(page, /lwrap\.append\(el\('div', 'hint', '你的 skills/, 'and its explanation');
+  // and the link lands on the heading again after a section above fills in late
+  // and pushes it down, until the reader touches the page
+  assert.match(page, /Math\.abs\(offOf\(\) - landed\) > 4\) \{ h\.scrollIntoView\(\{ block: 'start' \}\);/, 'the link re-lands after a late fill pushes the heading away');
+  assert.match(page, /for \(const t of \['pointerdown', 'wheel', 'touchstart', 'keydown'\]\) document\.addEventListener\(t, stop, true\)/, 'any touch of the page stops the re-landing');
+  assert.match(page, /\.set-scroll #setAssets \{ scroll-margin-top/, 'the heading lands below the sticky jump bar, not under it');
+});
+
+test('ledger landing: a programmatic scroll away is not pulled back (review 2026-12-21)', () => {
+  const a = page.indexOf('function landOnLedger'), b = page.indexOf('function node(it)', a);
+  assert.ok(a > 0 && b > a, 'landOnLedger is there');
+  // a scroll box and heading with just enough geometry: heading offset moves
+  // when content above fills in (push) or the box is scrolled (scrollTop)
+  const listeners = {};
+  let push = 0, landedScrolls = 0;
+  const sc = { scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }),
+    addEventListener: (t, fn) => { listeners[t] = fn; }, removeEventListener: (t) => { delete listeners[t]; } };
+  const h = { isConnected: true, parentElement: { parentElement: {} }, closest: () => sc,
+    getBoundingClientRect: () => ({ top: 100 + push - sc.scrollTop }),
+    scrollIntoView: () => { landedScrolls++; sc.scrollTop = 100 + push - 100; } };
+  let moCb = null, moOff = false;
+  const g = { view: 'settings', document: { addEventListener: () => {}, removeEventListener: () => {} },
+    MutationObserver: class { constructor(cb) { moCb = cb; } observe() {} disconnect() { moOff = true; } },
+    setTimeout: () => 0 };
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + ';this.landOnLedger = landOnLedger;', g);
+  g.landOnLedger(h);
+  assert.strictEqual(landedScrolls, 1, 'landed on the heading');
+  assert.strictEqual(typeof listeners.scroll, 'function', 'scrolls are watched, not only input events');
+  // late fill above pushes the heading down: re-land (the original fix)
+  push = 60; moCb();
+  assert.strictEqual(landedScrolls, 2, 'late fill pushing the heading re-lands');
+  assert.strictEqual(sc.scrollTop, 60, 'back on the heading');
+  // our own re-land scroll event does not stop the landing
+  listeners.scroll();
+  assert.strictEqual(moOff, false, 'own scroll does not stop it');
+  push = 90; moCb();
+  assert.strictEqual(landedScrolls, 3, 'still re-landing after own scroll');
+  // the program scrolls elsewhere with no input event (tour, jump, redraw):
+  // that hands the page over - a later mutation must not pull it back
+  sc.scrollTop = 0; listeners.scroll();
+  assert.strictEqual(moOff, true, 'programmatic scroll away stops the landing');
+  push = 200; moCb();
+  assert.strictEqual(landedScrolls, 3, 'not pulled back to the ledger');
 });

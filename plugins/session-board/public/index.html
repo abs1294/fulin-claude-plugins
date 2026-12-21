@@ -1445,7 +1445,7 @@
   .war { max-width: 1040px; margin: 0 auto; padding: 4px 20px 48px; }
   @media (max-width: 720px) { .war { padding-left: 16px; padding-right: 16px; } }   /* the phone gutter (DESIGN: 手機 16) */
   .war h3 { font-size: var(--fs-sm); color: var(--dim); font-weight: 600; margin: 24px 0 6px; }
-  .set-scroll h2[id] { scroll-margin-top: calc(var(--hbar, 0px) + 72px); } .set-scroll.wide h2[id] { scroll-margin-top: calc(var(--hbar, 0px) + 16px); }   /* below the bar (and 「跳到」), which stand over the page */
+  .set-scroll h2[id], .set-scroll #setAssets { scroll-margin-top: calc(var(--hbar, 0px) + 72px); } .set-scroll.wide h2[id], .set-scroll.wide #setAssets { scroll-margin-top: calc(var(--hbar, 0px) + 16px); }   /* below the bar (and 「跳到」), which stand over the page; #setAssets is the ledger's h3, landed on by its link */
   #machineBar { position: fixed; left: 50%; top: calc(12px + env(safe-area-inset-top, 0px)); transform: translateX(-50%); z-index: 60; width: max-content; max-width: min(calc(94vw / var(--zv, var(--z, 1))), 600px); box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 12px 16px; border-radius: var(--r-l); background: var(--amber-soft); color: var(--ink); border: 1px solid var(--amber); box-shadow: var(--sh-pop); }
   #machineBar[hidden] { display: none; } #machineBar.full { background: var(--red); border-color: var(--red); color: var(--bg); }
   #machineBar .mb-t { flex: 1 1 260px; min-width: 0; font-size: var(--fs-md); overflow-wrap: anywhere; } #machineBar .mb-t b { display: block; }
@@ -7230,11 +7230,15 @@ async function drawSettings() {
     api('/api/accounts').then((x) => { if (x.ok) draw(x.data); else box.append(el('p', 'hint', '讀不到帳號佇列')); }).catch(() => box.append(el('p', 'hint', '看板沒有回應')));
     // The asset ledger (2026-12-18): every Claude asset, per-provider status.
     // Red = cannot cross, yellow = crosses degraded; said here and before a
-    // switch/relay, not discovered after.
+    // switch/relay, not discovered after. Its own container on the pane, below
+    // the accounts box: the accounts draw() clears that box on every redraw
+    // (the /api/accounts answer lands after this block is built), which wiped
+    // the ledger a moment after it appeared (2026-12-21).
     {
-      const lh = el('h3', '', '資產轉換清冊'); lh.style.marginTop = '16px'; lh.id = 'setAssets'; box.append(lh);
-      box.append(el('div', 'hint', '你的 skills、agents、commands、hooks、MCP、settings、輸出風格和 CLAUDE.md，逐項登記來源和轉換狀態。來源由資產原始出處判定（手寫在哪家、哪家就是來源），轉換產物不回寫來源：例如手寫的 Codex skill 來源是 Codex，會轉去 Claude／Copilot／Gemini，每列都明說來源。狀態：綠＝冒煙驗證通過、藍＝轉了未驗、紫＝看板代行、黃＝降級、紅＝轉不過去（紅的都是物理限制：那家沒有這個事件／設定，或要重新登入，原因寫在列裡）。巢狀的 agents／commands／skills 會攤平加前綴、同名改名並存，對映寫在列裡。點一列看原因。'));
-      const lbox = el('div'); box.append(lbox);
+      const lwrap = el('div', 'auth-list acct-list'); pane.append(lwrap);   // same list classes as the accounts box: the ledger rows keep their spacing and phone wrap
+      const lh = el('h3', '', '資產轉換清冊'); lh.style.marginTop = '16px'; lh.id = 'setAssets'; lwrap.append(lh);
+      lwrap.append(el('div', 'hint', '你的 skills、agents、commands、hooks、MCP、settings、輸出風格和 CLAUDE.md，逐項登記來源和轉換狀態。來源由資產原始出處判定（手寫在哪家、哪家就是來源），轉換產物不回寫來源：例如手寫的 Codex skill 來源是 Codex，會轉去 Claude／Copilot／Gemini，每列都明說來源。狀態：綠＝冒煙驗證通過、藍＝轉了未驗、紫＝看板代行、黃＝降級、紅＝轉不過去（紅的都是物理限制：那家沒有這個事件／設定，或要重新登入，原因寫在列裡）。巢狀的 agents／commands／skills 會攤平加前綴、同名改名並存，對映寫在列裡。點一列看原因。'));
+      const lbox = el('div'); lwrap.append(lbox);
       const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
       const DOT = { verified: 'var(--green)', converted: 'var(--accent)', proxy: 'var(--blue)', degraded: 'var(--amber)', blocked: 'var(--red)' };
       const STAT = { verified: '驗證通過', converted: '轉了未驗', proxy: '看板代行', degraded: '降級', blocked: '轉不過去' };
@@ -13048,6 +13052,35 @@ function unsentCard(sid, u) {
   show();
   return m;
 }
+// Land on the asset ledger heading, and land again while sections above it
+// fill in late (the accounts queue waits on the board, seconds at worst) and
+// push it down out of view. Any press, wheel, touch or key hands the page
+// back to the reader; so does a scroll that is not this landing's own -
+// the program scrolling elsewhere (the tour, a jump, a redraw) fires no
+// input event, and a later mutation used to pull the page back to the
+// ledger (2026-12-21 review). Our own landing scroll is told apart by the
+// scroll position it leaves behind.
+function landOnLedger(h) {
+  h.scrollIntoView({ block: 'start' });
+  const paneEl = h.parentElement && h.parentElement.parentElement, sc = h.closest('.scroll');
+  if (!paneEl || typeof MutationObserver !== 'function') return;
+  const offOf = () => h.getBoundingClientRect().top - (sc ? sc.getBoundingClientRect().top : 0);
+  const landed = offOf();   // where the heading sits when landed on (below the bar and 「跳到」)
+  let expectTop = sc ? sc.scrollTop : 0, done = false;
+  const stop = () => { if (done) return; done = true; mo.disconnect();
+    for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.removeEventListener(t, stop, true);
+    if (sc) sc.removeEventListener('scroll', onScroll); };
+  const onScroll = () => { if (Math.abs(sc.scrollTop - expectTop) > 4) stop(); };
+  const mo = new MutationObserver(() => {
+    if (done) return;   // a mutation already queued when the landing stopped does not pull back
+    if (view !== 'settings' || !h.isConnected) return stop();
+    if (Math.abs(offOf() - landed) > 4) { h.scrollIntoView({ block: 'start' }); if (sc) expectTop = sc.scrollTop; }   // even a small late shift re-lands (red-blue 2026-12-21)
+  });
+  mo.observe(paneEl, { childList: true, subtree: true });
+  for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.addEventListener(t, stop, true);
+  if (sc) sc.addEventListener('scroll', onScroll);
+  setTimeout(stop, 30000);
+}
 function node(it) {
   // Files Claude handed over (SendUserFile). They are on this computer, where Claude wrote them: each is a line that
   // opens in the preview panel, from where it can be opened or shown in Explorer.
@@ -13140,7 +13173,10 @@ function node(it) {
     if (at >= 0) {
       body.append(String(it.text).slice(0, at));
       const b = el('button', 'btn', '資產轉換清冊'); b.type = 'button';
-      b.addEventListener('click', async () => { await drawSettings(); const h = document.getElementById('setAssets'); if (h) h.scrollIntoView({ block: 'start' }); });
+      b.addEventListener('click', async () => {
+        await drawSettings();
+        const h = document.getElementById('setAssets'); if (h) landOnLedger(h);
+      });
       body.append(b, String(it.text).slice(at + '資產轉換清冊'.length));
     } else body.append(String(it.text || ''));
     c.append(body); return c;
