@@ -71,7 +71,8 @@ function validateCollect(f, t) {
   // account that never bought add-on credits) to null, and a
   // reached of nothing but whitespace names no limit: neither is figures a
   // windows-less collect can stand on (2026-12-19 third review)
-  const credits = cleanCredits(f.credits);
+  const credits = cleanCredits(f.credits,
+    windows.length > 0 && !windows.some((w) => w.resets_at !== null && w.resets_at * 1000 > f.at));
   const reached = shortStr(f.reached, 80).trim() || null;
   if (!windows.length && !credits && !reached) return null;
   return { at: f.at, plan: normPlan(f.plan), windows: dedupeWindows(windows, f.at), reached, credits };

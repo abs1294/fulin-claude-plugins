@@ -427,6 +427,26 @@ test('third review: validateCollect refuses empty-shell credits and blank reache
   // real credits/reached with no windows still stand, trimmed and typed
   let v = PL.validateCollect({ at: now, windows: [], credits: { has_credits: false, unlimited: false, balance: '0' } }, now);
   assert.deepStrictEqual([v.credits.has_credits, v.credits.balance], [false, '0'], 'balance 0 is figures');
+  // balance "0" beside windows that have all reset/idle is the never-bought
+  // shell in string form, not exhaustion: dropped, the windows stand.
+  // Beside a running window it is kept as reported, like reached.
+  v = PL.validateCollect({ at: now, credits: { has_credits: false, unlimited: false, balance: '0' }, windows: [
+    { window_minutes: 300, used_percentage: 0, resets_at: null },
+    { window_minutes: 10080, used_percentage: 13, resets_at: Math.floor(now / 1000) - 10 }] }, now);
+  assert.deepStrictEqual([v.windows.length, v.credits], [2, null], 'idle/over windows + balance "0": no credits shell');
+  v = PL.validateCollect({ at: now, credits: { has_credits: false, unlimited: false, balance: '0' }, windows: [
+    { window_minutes: 300, used_percentage: 40, resets_at: Math.floor(now / 1000) + 3600 }] }, now);
+  assert.deepStrictEqual([v.credits.has_credits, v.credits.balance], [false, '0'], 'running window: balance "0" kept as reported');
+  // the same judgment in a Codex snapshot (log and app-server shapes)
+  const idleSnap = CL.figures({ limit_id: 'codex', plan_type: 'plus',
+    primary: { used_percent: 0, window_minutes: 300, resets_at: null },
+    secondary: { used_percent: 13, window_minutes: 10080, resets_at: null },
+    credits: { has_credits: false, unlimited: false, balance: '0' }, rate_limit_reached_type: null }, now);
+  assert.deepStrictEqual([idleSnap.windows.length, idleSnap.credits], [2, null], 'snapshot idle windows + balance "0": shell dropped');
+  const askedIdle = CL.figuresFromAppServer({ rateLimits: { limitId: 'codex', planType: 'plus',
+    primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: null }, secondary: null,
+    credits: { hasCredits: false, unlimited: false, balance: '0' }, rateLimitReachedType: null } }, now);
+  assert.strictEqual(askedIdle.credits, null, 'app-server idle window + balance "0": shell dropped');
   v = PL.validateCollect({ at: now, windows: [], reached: ' primary ' }, now);
   assert.strictEqual(v.reached, 'primary', 'reached trimmed');
   v = PL.validateCollect({ at: now, windows: [], credits: { has_credits: true, balance: 'abc' } }, now);
@@ -493,6 +513,21 @@ test('app-server asking lives in the codex provider module; figures mapped, logs
   assert.strictEqual(await provider.askRateLimits({ bin: 'codex', spawn: silent, timeoutMs: 50 }), null);
   await new Promise((r) => setTimeout(r, 50));
   assert.ok(killed2, 'timeout kills the process');
+  // the timeout timer must be ref'd: beside a silent child it can be the
+  // only handle left, and unref'd the process exited before it fired --
+  // the promise never resolved (this test's flake, masked by the test
+  // runner's own handles). In a bare child process nothing masks it.
+  const bare = require('child_process').spawnSync(process.execPath, ['-e',
+    'const provider = require(' + JSON.stringify(path.join(__dirname, '..', 'limits', 'codex')) + ');'
+    + 'const { EventEmitter } = require("events");'
+    + 'const silent = () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter();'
+    + ' c.exitCode = null; c.stdin = Object.assign(new EventEmitter(), { write() {}, end() {} });'
+    + ' c.kill = () => { c.exitCode = 0; }; return c; };'
+    + 'provider.askRateLimits({ bin: "codex", spawn: silent, timeoutMs: 50 })'
+    + ' .then((v) => console.log("resolved", v));'],
+    { encoding: 'utf8', timeout: 10000 });
+  assert.strictEqual(bare.stdout.trim(), 'resolved null',
+    'a bare process stays alive until the asking timeout resolves it');
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-ask-'));
   const file = path.join(d, 'codex-limits.json');
   const log = path.join(d, 'rollout-x.jsonl'); fs.writeFileSync(log, line(rl(42, 18)) + '\n');

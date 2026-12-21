@@ -137,7 +137,8 @@ function turnParams(o = {}) {
 // config on thread/start; that is Codex's own trust decision, not the
 // board sending those values as an override.
 // -> {sandbox, approvalPolicy, fingerprint, unknown: [fields the board
-// cannot read whole]}. A field absent falls to the app-server's own default
+// cannot read whole], assumed: [fields absent from the config, filled with
+// the measured default]}. A field absent falls to the app-server's own default
 // (read-only / on-request, measured on the user's 0.153.4, review
 // 2026-12-21: assuming workspace-write made the board unstick threads to a
 // wider sandbox than Codex itself would have chosen). A field present but
@@ -157,11 +158,12 @@ function configAuth(codexHome) {
     if (m) top[m[1]] = m[2];
   }
   const quoted = (v) => { const m = /^"([^"]*)"$/.exec(v || '') || /^'([^']*)'$/.exec(v || ''); return m ? m[1] : null; };   // TOML basic and literal strings
-  const unknown = [];
+  const unknown = [], assumed = [];
   // a profile / permission-profile selection can carry its own sandbox and
   // approval values the top level does not show: unreadable whole
   const profiled = top.profile !== undefined || top.default_permissions !== undefined;
   let sandbox = 'read-only';   // the app-server default, not the CLI docs' workspace-write (above)
+  if (!profiled && top.sandbox_mode === undefined) assumed.push('sandbox');
   if (profiled) { sandbox = null; unknown.push('sandbox'); }
   else if (top.sandbox_mode !== undefined) {
     const v = quoted(top.sandbox_mode);
@@ -169,13 +171,14 @@ function configAuth(codexHome) {
     else { sandbox = null; unknown.push('sandbox'); }
   }
   let approval = 'on-request';
+  if (!profiled && top.approval_policy === undefined) assumed.push('approvalPolicy');
   if (profiled) { approval = null; unknown.push('approvalPolicy'); }
   else if (top.approval_policy !== undefined) {
     const v = quoted(top.approval_policy);
     if (['on-request', 'never'].includes(v)) approval = v;
     else { approval = null; unknown.push('approvalPolicy'); }   // granular table, on-failure, untrusted (0.153.4 does not accept it, review 2026-12-21), anything else: not guessed, not rewritten, never sent back as an override
   }
-  return { sandbox, approvalPolicy: approval, fingerprint, unknown };
+  return { sandbox, approvalPolicy: approval, fingerprint, unknown, assumed };
 }
 
 // Is this error the quota running out, as opposed to an ordinary failure or a

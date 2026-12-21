@@ -72,6 +72,17 @@ const planMismatchOf = (item, pq) => {
 };
 const planWord = (plan) => ({ plus: 'Plus', 'api-key': 'API key', free: 'Free', pro: 'Pro' })[normPlan(plan)]
   || String(plan).trim().slice(0, 40);
+// Did these figures report a plan window at all (running, idle or over)?
+// has_credits:false with balance "0" beside such a window is an account
+// that never bought add-on credits, not exhaustion -- only a credits-only
+// plan (no window ever reported) is judged by its balance. The reader
+// (quota.js) already drops that shell; this is the judgment's own guard,
+// so a shape that arrives any other way is judged the same.
+const windowReportedOf = (q) => !!q && (
+  ['idle', 'over', 'running'].includes(q.fiveHourState)
+  || ['idle', 'over', 'running'].includes(q.sevenDayState)
+  || [q.fiveHour, q.sevenDay].concat(Array.isArray(q.windows) ? q.windows : [])
+    .some((w) => w && Number.isFinite(Number.isFinite(w.rawPct) ? w.rawPct : w.pct)));
 
 class Accounts {
   // o: {homeDir, dataDir, quotaOf(account) -> readQuota() shape, now, codexInstalled() -> bool, copilotInstalled() -> bool, geminiInstalled() -> bool}
@@ -434,13 +445,14 @@ class Accounts {
     const fresh = !Number.isFinite(q.seenAt) || !q.seenAt || this.now() - q.seenAt <= PROVIDER_STALE_MS;
     if (typeof q.reached === 'string' && q.reached.trim() && (ws.length || fresh)) return true;
     const c = q.credits;
-    if (!ws.length && c && !c.unlimited && c.has_credits === false) {
+    if (!ws.length && !windowReportedOf(q) && c && !c.unlimited && c.has_credits === false) {
       // balance null/''/absent is "not reported", never 0 (Number(null) is 0:
       // second review) -- only a number, or a non-empty numeric string, counts
       const bal = typeof c.balance === 'number' ? c.balance
         : typeof c.balance === 'string' && c.balance.trim() !== '' ? Number(c.balance) : NaN;
-      // has_credits:false with no balance is the ordinary state of an
-      // account that never bought add-on credits, not exhaustion
+      // has_credits:false with no balance -- or balance "0" beside a
+      // reported window (windowReportedOf above) -- is the ordinary state
+      // of an account that never bought add-on credits, not exhaustion
       // (review 2026-12-21: it judged every such account used up once
       // its windows went idle, and the snooze could never clear)
       if (Number.isFinite(bal) && bal <= 0 && fresh) return true;
@@ -576,7 +588,8 @@ class Accounts {
     // with no balance is an account that never bought add-on credits
     // (review 2026-12-21) -- treating it as gone made this snooze
     // unclearable, since such an account never reports credits back
-    const creditsGone = !!(c && !c.unlimited && c.has_credits === false && Number.isFinite(bal) && bal <= 0);
+    const creditsGone = !!(c && !c.unlimited && c.has_credits === false && Number.isFinite(bal) && bal <= 0
+      && !windowReportedOf(pq));   // balance "0" beside a reported window is no add-on credits, not gone
     const creditsBack = !!(c && (c.unlimited || c.has_credits === true || (Number.isFinite(bal) && bal > 0)));
     const reached = typeof pq.reached === 'string' && !!pq.reached.trim();
     if (creditsGone || reached) return;   // still saying used up

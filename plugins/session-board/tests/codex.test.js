@@ -878,6 +878,50 @@ test('an override Codex does not honor fails the turn visibly and is retried nex
   ch.shutdown();
 });
 
+test('a Codex downgrade to workspace-write runs and is recorded, not retried for ever (review 2026-12-21)', async () => {
+  // config asks danger/never, Codex (managed policy) reports the narrower
+  // workspace-write/on-request; and with no config at all, workspace-write/
+  // on-request is Codex's own trusted-folder default over the board's
+  // assumed read-only. Both run, say so, and record the reported values.
+  for (const [config, want] of [
+    ['sandbox_mode = "danger-full-access"\napproval_policy = "never"\n', 'danger-full-access'],
+    [null, 'read-only'],
+  ]) {
+    const d = tmp(), file = path.join(d, 'channels.json');
+    fs.mkdirSync(path.join(d, 'codexhome'), { recursive: true });
+    if (config) fs.writeFileSync(path.join(d, 'codexhome', 'config.toml'), config);
+    const state = { eff: { sandbox: 'workspace-write', approvalPolicy: 'on-request' }, honor: false, codexHome: path.join(d, 'codexhome') };
+    const fake = stickyFake(state);
+    const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+    const c = ch.create(d, undefined, { provider: 'codex' });
+    c.threadId = 'th-old';   // exec-era: an unstick is owed
+    ch.send(c.sessionId, '繼續'); await ticks(10);
+    assert.ok(fake.calls[0].sent.some((m) => m.method === 'turn/start'), want + ': the downgraded turn ran, not bricked');
+    assert.ok(c.log.some((x) => x.role === 'notice' && /(降為 workspace-write／on-request|授權是 workspace-write／on-request)/.test(x.text)), want + ': the downgrade is said: ' + JSON.stringify(c.log));
+    assert.deepStrictEqual(c.codexSticky, { sandbox: 'workspace-write', approvalPolicy: 'on-request' }, want + ': reported values recorded');
+    assert.strictEqual(c.codexStickyFrom, 'aligned');
+    ch.send(c.sessionId, '再一則'); await ticks(10);
+    const resumes = fake.calls[1].sent.filter((m) => m.method === 'thread/resume');
+    assert.ok(!('sandbox' in resumes[0].params) && !('approvalPolicy' in resumes[0].params), want + ': no unstick retry next turn');
+    assert.ok(fake.calls[1].sent.some((m) => m.method === 'turn/start'));
+    ch.shutdown();
+  }
+  // an explicit read-only in the config is the user's word: workspace-write
+  // over it is wider, and still fails instead of running
+  const d = tmp(), file = path.join(d, 'channels.json');
+  fs.mkdirSync(path.join(d, 'codexhome'), { recursive: true });
+  fs.writeFileSync(path.join(d, 'codexhome', 'config.toml'), 'sandbox_mode = "read-only"\napproval_policy = "on-request"\n');
+  const state = { eff: { sandbox: 'workspace-write', approvalPolicy: 'on-request' }, honor: false, codexHome: path.join(d, 'codexhome') };
+  const fake = stickyFake(state);
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  c.threadId = 'th-old';
+  ch.send(c.sessionId, '繼續'); await ticks(10);
+  assert.ok(!fake.calls[0].sent.some((m) => m.method === 'turn/start'), 'explicit read-only widened to workspace-write does not run');
+  assert.ok(c.log.some((x) => x.role === 'error' && /授權沒有回到/.test(x.text)));
+  ch.shutdown();
+});
+
 test('cancelling 全部不問: a failed/stopped/errored unstick turn does not brick the unstick (review 2026-12-21)', async () => {
   for (const ending of ['fail', 'hang-stop', 'resume-error']) {
     const d = tmp(), file = path.join(d, 'channels.json');
@@ -980,6 +1024,37 @@ test('answering a card whose process is gone fails honestly and takes the card d
   assert.strictEqual(r.ok, false, 'not a false success');
   assert.match(r.error, /沒有送出去|連不到/);
   assert.strictEqual(c.pending.size, 1, 'the card stays, so the user can see it was not answered');
+  // the process has exited but cleanup has not run: not a false success
+  // either, and the dead card comes down with the reason in Chinese
+  c.proc.stdin.destroyed = false; c.proc.exitCode = 1;
+  const r2 = ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+  assert.strictEqual(r2.ok, false);
+  assert.match(r2.error, /Codex 程序已經結束，授權沒有送出去/);
+  assert.strictEqual(c.pending.size, 0, 'the dead card is taken down, not left answerable');
+  ch.stop(c.sessionId); await ticks(6);
+  ch.shutdown();
+});
+
+test('an answer write that fails in its callback puts the card back and says so (review 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (codexHandshake(p, msg, call, n, { threadId: 'th-w' }) && msg.method === 'turn/start') {
+      lines(p, [{ id: 3, method: 'item/commandExecution/requestApproval', params: { itemId: 'i1', threadId: 'th-w', command: 'ls' } }]);
+    }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (x) => seen.push(JSON.parse(x.slice(6))), on: () => {} });
+  ch.send(c.sessionId, '跑'); await ticks(8);
+  const card = seen.find((e) => e.type === 'permission');
+  assert.ok(card);
+  const write = c.proc.stdin.write.bind(c.proc.stdin);
+  c.proc.stdin.write = (line, cb) => { write(line); if (cb) setImmediate(() => cb(new Error('EPIPE'))); return true; };
+  assert.strictEqual(ch.answer(c.sessionId, card.requestId, true, undefined, 'once').ok, true, 'the write itself was accepted');
+  await ticks(4);
+  assert.strictEqual(c.pending.size, 1, 'the failed flush puts the card back instead of a standing false success');
+  assert.ok(seen.some((e) => e.type === 'notice' && /授權沒有送出去/.test(e.text)), 'and it is said in the conversation');
   ch.stop(c.sessionId); await ticks(6);
   ch.shutdown();
 });

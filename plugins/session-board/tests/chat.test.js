@@ -288,6 +288,26 @@ test('Channels: a process that dies mid-turn is reported, and deny / stop / remo
   ch.shutdown();
 });
 
+test('answering a Claude card whose process is gone fails honestly in Chinese and takes the card down (review 2026-12-21)', () => {
+  const d = tmp();
+  const log = [];
+  const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null });
+  const c = ch.create(d);
+  const res = listener();
+  ch.subscribe(c.sessionId, res);
+  ch.send(c.sessionId, 'x');
+  const p = log[0].p;
+  p.out({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' } } });
+  assert.strictEqual(ch.status(c), 'waiting');
+  c.proc = null;   // the process is gone, the card still up
+  const r = ch.answer(c.sessionId, 'r1', true);
+  assert.strictEqual(r.ok, false, 'not a false success');
+  assert.match(r.error, /Claude 程序已經結束，授權沒有送出去/);
+  assert.strictEqual(c.pending.size, 0, 'the dead card comes down, not left answerable over an English error');
+  assert.ok(res.events.some((e) => e.type === 'permission-done' && e.requestId === 'r1'));
+  ch.shutdown();
+});
+
 test('a question form is read from the transcript, shown as a form, and answered with the choices', () => {
   const d = tmp();
   const f = path.join(d, 't.jsonl');

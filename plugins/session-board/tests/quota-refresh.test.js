@@ -156,6 +156,21 @@ test('third review: copilot future at keeps its reason; reached history dropped;
     credits: { has_credits: false, unlimited: false, balance: null }, windows: [] }));
   q = Q.readProviderQuota('codex', f, now);
   assert.deepStrictEqual([q.reached, q.credits], [null, null], 'blank reached is nothing; has_credits:false with no balance is an account that never bought add-on credits, not figures (review 2026-12-21)');
+  // the same shell as balance:"0" beside windows that have all reset/idle
+  // (an old file written while a window still ran): dropped like reached
+  // history, never judged used up; no windows at all keeps the zero
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, plan: 'plus',
+    credits: { has_credits: false, unlimited: false, balance: '0' }, windows: [
+      { used_percentage: 0, resets_at: null, window_minutes: 300 },
+      { used_percentage: 100, resets_at: sec - 10, window_minutes: 10080 }] }));
+  q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.windows.length, q.fiveHourState, q.credits], [0, 'idle', null],
+    'idle/over windows + balance "0": credits shell dropped');
+  fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000,
+    credits: { has_credits: false, unlimited: false, balance: '0' }, windows: [] }));
+  q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.credits.has_credits, q.credits.balance], [false, '0'],
+    'credits-only, no window reported: balance "0" stands');
   // a non-numeric balance was not reported
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, windows: [],
     credits: { has_credits: true, unlimited: false, balance: 'abc' } }));
