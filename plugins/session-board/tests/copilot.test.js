@@ -338,7 +338,7 @@ test('a hook-resolved non-read in the read-only integration conversation ends th
   const ch = new Channels(file, { spawn: fake.spawn, copilotBin: () => '/fake/copilot', copilotSync: noSync, homeDir: d });
   const inner = ch.create(d, undefined, { provider: 'copilot' }); inner.boardInternal = true;
   assert.strictEqual(ch.accessFor(inner), 'read-only');
-  ch.send(inner.sessionId, '整合'); await new Promise((r) => setTimeout(r, 30));
+  ch.send(inner.sessionId, '整合', undefined, '', '', { internal: true }); await new Promise((r) => setTimeout(r, 30));   // internal: as the board's ask() sends it
   assert.notStrictEqual(ch.status(inner), 'busy', 'the turn is over, not left running past the read-only promise');
   assert.strictEqual(inner.pending.size, 0, 'no card for a request already decided');
   assert.ok(!fake.calls[0].sent.some((m) => m.method === 'session.permissions.handlePendingPermissionRequest'), 'nothing answered: the hook already did');
@@ -366,11 +366,11 @@ test('own authorization in a turn: no allow/deny argv for ordinary or board-owne
   assert.ok(!fake.calls[0].args.some((a) => a.startsWith('--allow') || a.startsWith('--deny')), 'no board whitelist: ' + fake.calls[0].args.join(' '));
   assert.ok(!('permissions' in fake.calls[0].sent.find((m) => m.method === 'session.create').params), 'ordinary: no mode imposed');
   const inner = ch.create(d, undefined, { provider: 'copilot' }); inner.boardInternal = true;
-  ch.send(inner.sessionId, '整合'); await new Promise((r) => setImmediate(r));
+  ch.send(inner.sessionId, '整合', undefined, '', '', { internal: true }); await new Promise((r) => setImmediate(r));   // internal: as the board's ask() sends it
   assert.deepStrictEqual(fake.calls[1].args, Copilot.argsFor(), 'integration conversation: no read-only argv flags, manual mode + policy rejection instead');
   assert.deepStrictEqual(fake.calls[1].sent.find((m) => m.method === 'session.create').params.permissions, { mode: 'manual' });
   const verify = ch.create(d, undefined, { provider: 'copilot' }); verify.boardInternal = true; verify.verifyMode = true;
-  ch.send(verify.sessionId, '驗證'); await new Promise((r) => setImmediate(r));
+  ch.send(verify.sessionId, '驗證', undefined, '', '', { internal: true }); await new Promise((r) => setImmediate(r));   // internal: as the board's ask() sends it
   assert.deepStrictEqual(fake.calls[2].args, Copilot.argsFor(), 'smoke verification: allow-all via session mode, not argv');
   assert.deepStrictEqual(fake.calls[2].sent.find((m) => m.method === 'session.create').params.permissions, { mode: 'allow-all' }, 'full is allow-all mode');
   ch.shutdown();

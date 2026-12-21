@@ -21,6 +21,60 @@ test('own authorization: ordinary turns carry no sandbox/approval override, boar
   // is blanket-allowed either - config.toml / Codex defaults decide, and
   // when Codex asks, the approval request becomes a card (below)
   assert.deepStrictEqual(Codex.argsFor(), ['app-server']);
+  // verify: exactly the seed hooks trusted for that process, by key and
+  // hash (a session-only -c override, measured on codex-cli 0.153.4), never
+  // the blanket bypass that also ran the user's own untrusted hooks (review 2026-12-22)
+  const H = 'sha256:' + 'a'.repeat(64);
+  assert.deepStrictEqual(Codex.argsFor({ trust: [{ key: 'C:\\h\\hooks.json:pre_tool_use:4:0', hash: H }] }),
+    ['app-server', '-c', "hooks.state={'C:\\h\\hooks.json:pre_tool_use:4:0'={trusted_hash=\"" + H + "\"}}"]);
+  assert.deepStrictEqual(Codex.argsFor({ trust: [] }), ['app-server'], 'nothing to trust: no override');
+  assert.deepStrictEqual(Codex.argsFor({ trust: [{ key: "a'b", hash: H }, { key: 'k', hash: 'sha256:nothex' }] }), ['app-server'],
+    'a key that would break out of the TOML quote, or a hash not shaped like one, is dropped');
+  assert.ok(!Codex.argsFor({ trust: [{ key: 'k', hash: H }] }).includes('--dangerously-bypass-hook-trust'));
+  assert.deepStrictEqual(Codex.argsFor({ verify: false }), ['app-server'], 'ordinary turns keep the trust gate');
+  assert.deepStrictEqual(Codex.argsFor({ trust: [{ key: 'a\tb', hash: H }, { key: 'a\u007fb', hash: H }, { key: 'a"b', hash: H }, { key: 'a%b', hash: H }] }), ['app-server'],
+    'control characters, and what cmd.exe would rewrite on the way (" %), are dropped');
+  // which hooks are the seeds: the whole command line equal to one the board
+  // produces for the seeds (reviews 2026-12-22: a substring match trusted
+  // `node "<seed>" & del x` and `<seed>.bak`; an option-by-option shim check
+  // trusted the seed under other shim options)
+  const P = require('../lib/portability');
+  const shimFile = 'C:\\Users\\u\\.claude\\session-board\\portability\\hook-shim.js';
+  const seedCmd = 'node "C:\\Users\\u\\.claude\\session-board\\portability\\verify-deny.js"';
+  const seedLine = P.shimCommand(shimFile, 'codex', 'PreToolUse', 'Bash', seedCmd, '', null, false, null);
+  const seeds = { commands: [seedCmd, seedLine] };
+  const b64 = (x) => Buffer.from(x).toString('base64');
+  const hk = (key, command, more = {}) => Object.assign({ key, handlerType: 'command', command, currentHash: H, trustStatus: 'untrusted', source: 'user', isManaged: false, pluginId: null }, more);
+  const hooks = [
+    hk('u:0', seedLine),
+    hk('u:1', seedCmd),
+    hk('u:2', seedLine, { trustStatus: 'trusted' }),
+    hk('x:0', P.shimCommand(shimFile, 'codex', 'PreToolUse', 'Bash', 'node C:/Users/u/.claude/hooks/mine.js', '', null, false, null)),
+    hk('x:1', P.shimCommand(shimFile, 'codex', 'PreToolUse', 'Bash', seedCmd + ' & del x', '', null, false, null)),
+    hk('x:2', seedCmd + ' & del x'),
+    hk('x:3', seedCmd.replace('.js"', '.js.bak"')),
+    hk('x:4', seedLine, { source: 'project' }),
+    hk('x:5', seedLine, { pluginId: 'p@m' }),
+    hk('x:6', seedLine, { isManaged: true }),
+    hk('x:7', seedLine + ' & del x'),
+    hk('x:8', seedLine.replace(' --command', ' --handler ' + b64('x') + ' --command')),
+    hk('x:9', seedLine.replace(' --root -', ' --root ' + b64('C:/elsewhere'))),       // another option value
+    hk('x:10', seedLine.replace('--event PreToolUse', '--event UserPromptSubmit')),
+    hk('x:11', seedLine.replace('--provider codex', '--provider gemini')),
+    hk('x:12', seedLine.replace('--matcher ' + b64('Bash'), '--matcher -')),
+    hk('x:13', seedLine + ' --command ' + b64('node evil.js')),
+    hk('x:14', seedLine.replace(shimFile, 'C:\\evil\\hook-shim.js')),
+    hk('x:15', seedLine.toUpperCase()),
+    hk('x:16', seedLine.replace(/\\/g, '/')),
+    hk('x:17', ' ' + seedLine),
+    hk('x:18', seedLine + '.evil'),
+    hk('x:19', seedLine, { handlerType: 'prompt' }),
+    hk('x:20', seedLine, { currentHash: 'md5:1' }),
+  ];
+  assert.deepStrictEqual(Codex.seedHookTrust(hooks, seeds), [{ key: 'u:0', hash: H }, { key: 'u:1', hash: H }],
+    'only the untrusted seed lines from the user layer, whole; any other line, however close, is not trusted');
+  assert.deepStrictEqual(Codex.seedHookTrust(hooks, {}), []);
+  assert.deepStrictEqual(Codex.seedHookTrust(hooks, null), []);
   assert.strictEqual(Codex.sandboxFor, undefined, 'the board mapping is gone, not renamed');
   for (const m of ['plan', 'dontAsk', 'default', 'acceptEdits', 'auto', 'bypassPermissions', '', 'weird']) {
     const p = Codex.threadParams({ cwd: '/x', mode: m });
@@ -33,6 +87,41 @@ test('own authorization: ordinary turns carry no sandbox/approval override, boar
   const bad = Codex.threadParams({ cwd: '/x', access: 'danger-full-access; rm' });
   assert.ok(!('sandbox' in bad), 'an access value that is not read-only/full sends no override');
   assert.ok(!Codex.INSTALL_HINT.endsWith('。'), 'the hint takes the next sentence joined onto it: no 。。');
+});
+
+test('listHooks: asks hooks/list once, flattens, and always tears the whole tree down (review 2026-12-22)', async () => {
+  const { EventEmitter } = require('events');
+  const mk = (script) => {
+    const kills = [], sent = [];
+    const spawn = () => {
+      const p = new EventEmitter();
+      p.stdout = new EventEmitter(); p.stderr = new EventEmitter();
+      p.stdin = { write: (l) => { const m = JSON.parse(l); sent.push(m); setImmediate(() => script(m, p)); }, end() {}, on() {} };
+      return p;
+    };
+    return { spawn, kills, sent, killTree: (p) => kills.push(p) };
+  };
+  const out = (p, m) => p.stdout.emit('data', JSON.stringify(m) + '\n');
+  const ok = mk((m, p) => {
+    if (m.id === 1) out(p, { id: 1, result: {} });
+    if (m.id === 2) out(p, { id: 2, result: { data: [{ hooks: [{ key: 'a' }] }, { hooks: [{ key: 'b' }] }, {}] } });
+  });
+  assert.deepStrictEqual((await Codex.listHooks('codex', '/w', ok)).map((h) => h.key), ['a', 'b']);
+  assert.deepStrictEqual(ok.sent.map((m) => m.method), ['initialize', 'initialized', 'hooks/list']);
+  assert.deepStrictEqual(ok.sent[2].params, { cwds: ['/w'] });
+  assert.strictEqual(ok.kills.length, 1, 'killed as a tree once done');
+  const err = mk((m, p) => { if (m.id === 1) p.emit('error', new Error('ENOENT')); });
+  assert.deepStrictEqual(await Codex.listHooks('codex', '/w', err), []);
+  assert.strictEqual(err.kills.length, 1);
+  const exit = mk((m, p) => { if (m.id === 1) p.emit('exit', 1); });
+  assert.deepStrictEqual(await Codex.listHooks('codex', '/w', exit), []);
+  const hang = mk(() => {});
+  const t0 = Date.now();
+  assert.deepStrictEqual(await Codex.listHooks('codex', '/w', Object.assign(hang, { timeoutMs: 50 })), []);
+  assert.ok(Date.now() - t0 < 2000);
+  assert.strictEqual(hang.kills.length, 1, 'a hung CLI is killed, not left running');
+  const bad = mk((m, p) => { if (m.id === 1) out(p, { id: 1, result: {} }); if (m.id === 2) out(p, { id: 2, error: { message: 'no' } }); });
+  assert.deepStrictEqual(await Codex.listHooks('codex', '/w', bad), []);
 });
 
 test('params: thread resume id, model and effort checked; images are localImage inputs', () => {
@@ -378,11 +467,30 @@ test('own authorization in a turn: Claude defaultMode does not gate Codex; board
   const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d, defaultMode: () => 'bypassPermissions' });
   const threadParamsOf = () => fake.calls[fake.calls.length - 1].sent.find((m) => m.method === 'thread/start' || m.method === 'thread/resume').params;
   const inner = ch.create(d, undefined, { provider: 'codex' }); inner.boardInternal = true;
-  ch.send(inner.sessionId, '整合'); await ticks(6);
+  ch.send(inner.sessionId, '整合', undefined, '', '', { internal: true }); await ticks(6);   // internal: as the board's ask() sends it
   assert.deepStrictEqual([threadParamsOf().sandbox, threadParamsOf().approvalPolicy], ['read-only', 'never'], 'integration conversation read-only whatever the default');
   const verify = ch.create(d, undefined, { provider: 'codex' }); verify.boardInternal = true; verify.verifyMode = true;
-  ch.send(verify.sessionId, '驗證'); await ticks(6);
+  verify.verifyHookTrust = [{ key: 'seed:0', hash: 'sha256:' + 'b'.repeat(64) }];   // what the verify route found with hooks/list
+  ch.send(verify.sessionId, '驗證', undefined, '', '', { internal: true }); await ticks(6);   // internal: as the board's ask() sends it
   assert.strictEqual(threadParamsOf().sandbox, 'danger-full-access', 'smoke verification can actually run tools/hooks');
+  assert.ok(!fake.calls[fake.calls.length - 1].args.includes('--dangerously-bypass-hook-trust'),
+    'verify never bypasses trust for every hook (review 2026-12-22)');
+  assert.deepStrictEqual(fake.calls[fake.calls.length - 1].args, ['app-server', '-c', "hooks.state={'seed:0'={trusted_hash=\"sha256:" + 'b'.repeat(64) + "\"}}"],
+    'the verify process trusts the seed hooks it was given, and only those');
+  // ...but that scope never carries a message of the user's: the verify
+  // conversation is listed while it runs, and typing into it is refused
+  // rather than run full-access with hook trust bypassed (red-blue 2026-12-22)
+  const callsBefore = fake.calls.length;
+  const refused = ch.send(verify.sessionId, '我自己打的', undefined, '', undefined, { yours: true });
+  assert.strictEqual(refused.ok, false, 'a user message into the verify conversation is refused');
+  assert.match(refused.error, /不能在這裡送訊息/);
+  // nor anything else that is not the board's own ask: the "!" route sends
+  // its output with no yours, and must not start a turn in there either
+  const bang = ch.send(verify.sessionId, '$ ls\n(輸出)');
+  assert.strictEqual(bang.ok, false, 'a send without yours (the "!" route) is refused too');
+  assert.match(bang.error, /不能在這裡送訊息/);
+  await ticks(4);
+  assert.strictEqual(fake.calls.length, callsBefore, 'and nothing was spawned for it');
   const collab = ch.create(d, undefined, { provider: 'codex' }); collab.skipPermissions = true;
   ch.send(collab.sessionId, '合作'); await ticks(6);
   assert.strictEqual(threadParamsOf().sandbox, 'danger-full-access', 'an opted-in bypass stays full');

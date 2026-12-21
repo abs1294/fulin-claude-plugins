@@ -94,7 +94,87 @@ const THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 // old exec argv carried - sandbox, model, effort, resume id, images -
 // travels in the JSON-RPC params below, where an ordinary turn simply
 // omits the authorization fields and Codex's own config decides.
-function argsFor() { return ['app-server']; }
+// Smoke verification (2026-12-22, measured on the user's machine: skill
+// passed, both hook checks failed): Codex runs a non-managed hook only after
+// the user trusts its exact definition in /hooks, and the verify seeds are
+// new definitions nobody has trusted, so they sat idle. The verify process
+// trusts exactly the seed hooks and nothing else: o.trust is [{key, hash}]
+// from hooks/list (seedHookTrust below), sent as a session-only config
+// override - measured on codex-cli 0.153.4: `-c hooks.state={'<key>'=
+// {trusted_hash="<currentHash>"}}` makes that one hook trusted for the
+// process and leaves every other hook as it was, and nothing is written to
+// config.toml. --dangerously-bypass-hook-trust is not used: it runs every
+// enabled hook the user has not trusted, the user's own included (review
+// 2026-12-22). Ordinary conversations get no override.
+const HOOK_HASH = /^sha256:[0-9a-f]{64}$/;
+function trustOverride(trust) {
+  const ok = (Array.isArray(trust) ? trust : []).filter((t) => t && typeof t.key === 'string' && t.key && !/['"%\x00-\x1f\x7f]/.test(t.key) && HOOK_HASH.test(String(t.hash || '')));
+  if (!ok.length) return null;
+  return 'hooks.state={' + ok.map((t) => "'" + t.key + "'={trusted_hash=\"" + t.hash + '"}').join(',') + '}';
+}
+function argsFor(o = {}) {
+  const ov = trustOverride(o.trust);
+  return ov ? ['app-server', '-c', ov] : ['app-server'];
+}
+
+// hooks/list from a short-lived app-server (2026-12-22): every hook Codex
+// sees for cwd, with key, command, currentHash and trustStatus. Resolves []
+// when the CLI does not answer it (an older CLI, an error, a timeout) - the
+// caller then trusts nothing and the hook checks say the hook did not fire.
+function listHooks(bin, cwd, o = {}) {
+  const spawn = o.spawn || require('child_process').spawn;
+  return new Promise((resolve) => {
+    let p, done = false, buf = '';
+    // the whole tree: on Windows the .cmd runs under cmd.exe, and killing
+    // only that left the CLI itself running when it hung (review 2026-12-22)
+    const kill = o.killTree || ((x) => require('./shell').killTree(x));
+    const finish = (v) => { if (done) return; done = true; clearTimeout(timer); try { p && p.stdin && p.stdin.end(); } catch (e) {} try { if (p) kill(p); } catch (e) {} resolve(v); };
+    const timer = setTimeout(() => finish([]), o.timeoutMs || 20000);
+    try {
+      const plan = spawnPlan(bin, ['app-server']);
+      p = spawn(plan.file, plan.args, Object.assign({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: cwd || undefined }, plan.opts));
+    } catch (e) { finish([]); return; }
+    const send = (m) => { try { p.stdin.write(JSON.stringify(m) + '\n'); } catch (e) { finish([]); } };
+    p.on('error', () => finish([]));
+    p.on('exit', () => finish([]));
+    if (p.stderr) p.stderr.on('data', () => {});
+    if (p.stdin && p.stdin.on) p.stdin.on('error', () => {});
+    p.stdout.on('data', (d) => {
+      buf += d; let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        if (!line.trim()) continue;
+        let m; try { m = JSON.parse(line); } catch (e) { continue; }
+        if (m.id === 1) { send({ method: 'initialized' }); send({ method: 'hooks/list', id: 2, params: { cwds: [cwd || os.homedir()] } }); }
+        else if (m.id === 2) {
+          const data = m.result && Array.isArray(m.result.data) ? m.result.data : [];
+          finish([].concat(...data.map((x) => (x && Array.isArray(x.hooks) ? x.hooks : []))));
+        }
+      }
+    });
+    send({ method: 'initialize', id: 1, params: { clientInfo: { name: 'session-board', title: 'Session Board', version: '1' } } });
+  });
+}
+
+// The seed hooks among hooks/list's answer (2026-12-22). A hook is a seed
+// only when its whole command line is, character for character, one of the
+// lines the board itself produces for the seeds (seeds.commands: the shim
+// line the sync writes, built by the same shimCommand, and the bare seed
+// command). No parsing, no "mentions the seed", no normalizing: reviews found
+// a substring match trusting `node "<seed>" & del x` and `<seed>.bak`, and an
+// option-by-option shim check trusting the seed under other options.
+// Besides: an untrusted, non-managed command hook from the user's own layer
+// (source 'user', no plugin) - the board's sync writes there; project and
+// plugin hooks are never trusted by the board.
+function seedHookTrust(hooks, seeds) {
+  const commands = new Set(((seeds && seeds.commands) || []).filter((c) => typeof c === 'string' && c));
+  const out = [];
+  for (const h of Array.isArray(hooks) ? hooks : []) {
+    if (!h || h.handlerType !== 'command' || h.trustStatus === 'trusted' || h.isManaged || h.source !== 'user' || h.pluginId) continue;
+    if (typeof h.key === 'string' && HOOK_HASH.test(String(h.currentHash || '')) && commands.has(h.command)) out.push({ key: h.key, hash: h.currentHash });
+  }
+  return out;
+}
 
 // thread/start (or thread/resume, same fields plus threadId) params.
 // o.access is the board's own conversations only - 'read-only' for the
@@ -612,4 +692,4 @@ function syncSkills(homeDir = os.homedir()) {
   return report;
 }
 
-module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, argsFor, threadParams, turnParams, configAuth, normalize, APPROVAL_METHODS, approvalCard, approvalDecision, isQuotaError, isWarning, warningText, syncSkills, skillSources, renameSkillName };
+module.exports = { BIN, INSTALL_HINT, findBin, findCodex, spawnPlan, quoteArg, str, argsFor, listHooks, seedHookTrust, trustOverride, threadParams, turnParams, configAuth, normalize, APPROVAL_METHODS, approvalCard, approvalDecision, isQuotaError, isWarning, warningText, syncSkills, skillSources, renameSkillName };

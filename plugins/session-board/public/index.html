@@ -7366,7 +7366,7 @@ async function drawSettings() {
             if (!r.ok) return say((r.data && r.data.error) || '驗證沒跑完', true);
             const checks = r.data.result.checks || {};
             const failed = Object.values(checks).filter((c) => c.status !== 'pass');
-            say(failed.length ? WORD[p] + ' 驗證：' + failed.map((c) => c.label + ' 沒過').join('、') + '，詳情在清冊' : WORD[p] + ' 驗證全過：skill、agent、deny hook、MCP、注入都真的觸發了', !!failed.length);
+            say(failed.length ? WORD[p] + ' 驗證沒過：' + failed.map((c) => c.label + (c.why ? '（' + c.why.slice(0, 90) + '）' : '')).join('；') + '。詳情在清冊' : WORD[p] + ' 驗證全過：skill、agent、deny hook、MCP、注入都真的觸發了', !!failed.length);
             drawLedger();
           });
           vrow.append(b);

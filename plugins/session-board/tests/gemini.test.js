@@ -309,12 +309,12 @@ test('own authorization in a turn: Claude defaultMode does not gate Gemini; boar
   assert.ok(!fake.calls[0].sent.some((m) => m.method === 'session/set_mode'), 'ordinary turn: no set_mode sent, Gemini settings decide');
   const inner = ch.create(d, undefined, { provider: 'gemini' }); inner.boardInternal = true;
   assert.strictEqual(Gemini.modeFor(ch.accessFor(inner)), 'plan', 'integration conversation read-only');
-  ch.send(inner.sessionId, '整合'); await new Promise((r) => setImmediate(r));
+  ch.send(inner.sessionId, '整合', undefined, '', '', { internal: true }); await new Promise((r) => setImmediate(r));   // internal: as the board's ask() sends it
   assert.deepStrictEqual(fake.calls[1].sent.find((m) => m.method === 'session/set_mode').params.modeId, 'plan',
     'board-owned read-only reaches Gemini as session/set_mode plan');
   const verify = ch.create(d, undefined, { provider: 'gemini' }); verify.boardInternal = true; verify.verifyMode = true;
   assert.strictEqual(Gemini.modeFor(ch.accessFor(verify)), 'yolo', 'smoke verification can actually run tools/hooks');
-  ch.send(verify.sessionId, '驗證'); await new Promise((r) => setImmediate(r));
+  ch.send(verify.sessionId, '驗證', undefined, '', '', { internal: true }); await new Promise((r) => setImmediate(r));   // internal: as the board's ask() sends it
   assert.deepStrictEqual(fake.calls[2].sent.find((m) => m.method === 'session/set_mode').params.modeId, 'yolo');
   ch.shutdown();
 });

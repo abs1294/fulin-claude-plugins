@@ -748,7 +748,7 @@ class Channels {
         if (err) reject(err); else resolve(parts.join('\n\n').trim());
       };
       c.listeners.add(res);
-      const sent = this.send(sid, text, undefined, '', '', {});
+      const sent = this.send(sid, text, undefined, '', '', { internal: true });   // the one way into a board-internal conversation (send above)
       if (!sent.ok) finish(new Error(sent.error || '送不出去'));
     });
   }
@@ -1176,6 +1176,15 @@ class Channels {
   send(sid, text, images, echo, pre, o = {}) {
     const c = this.map.get(sid);
     if (!c) return { ok: false, error: 'no such channel' };
+    // The board's own throwaway conversations (verify, integration) are
+    // listed while they run, but a message of the user's must never run in
+    // one: verify runs full-access with its seed hooks trusted (argsFor),
+    // and that scope is the board's automation only, never a turn the user
+    // typed (red-blue 2026-12-22). Only the board's own ask() gets in
+    // (o.internal): an allowlist, not a list of the paths to refuse - the
+    // "!" route sent without yours and ran a full-access verify turn
+    // (review 2026-12-22).
+    if (c.boardInternal && !o.internal) return { ok: false, error: '這是看板自己的驗證／整合對話，不能在這裡送訊息' };
     const said = String(text || '');   // what is shown: not the notes of commands run, put in front below
     if (pre) text = pre + said;
     c.fromHere = c.fromHereNext === true; c.fromHereNext = false;   // asked for at this computer: this message, not the one a schedule sends after it
@@ -1313,7 +1322,7 @@ class Channels {
       // app-server JSON-RPC (2026-12-21): authorization is Codex's own and
       // its approval requests come back as cards; _turnRunBody drives the
       // handshake instead of ending stdin with the prompt.
-      rpc: 'codex', args: () => Codex.argsFor(),
+      rpc: 'codex', args: () => Codex.argsFor({ trust: c.verifyMode ? c.verifyHookTrust : undefined }),   // verify only: the seed hooks trusted by key, nothing else (lib/codex.js)
       normalize: (method, params, pending) => Codex.normalize(method, params, pending),
       spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
     };

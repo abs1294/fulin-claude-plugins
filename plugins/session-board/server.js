@@ -3260,7 +3260,7 @@ function createServer(token, port, deps = {}) {
         const bin = provider === 'codex' ? codexBin() : provider === 'copilot' ? copilotBin() : geminiBin();
         if (!bin) return send(res, 409, { ok: false, error: PROVIDER_WORD[provider] + ' 還沒安裝，驗證跑不了' });
         const cwd = typeof body.cwd === 'string' && body.cwd ? body.cwd : os.homedir();
-        let temp = null;
+        let temp = null, hookTrust = [];
         try {
           const { execFileSync } = require('child_process');
           let cliVersion = '';
@@ -3276,8 +3276,21 @@ function createServer(token, port, deps = {}) {
             hooks: pref('portabilityHooks') !== false,
             promptHooks: pref('portabilityPromptHooks') !== false,
             modelMap: pref('modelMap') || {},
+            // Codex: the seed hooks are trusted for the verify process only,
+            // by key and hash from hooks/list, and nothing else is
+            // (lib/codex.js argsFor) - the user's own untrusted hooks stay
+            // untrusted while the board vets its seeds (review 2026-12-22)
+            prepare: provider === 'codex' ? async (seeds) => {
+              const C = require('./lib/codex');
+              hookTrust = C.seedHookTrust(await C.listHooks(bin, cwd), seeds.hookSeeds);
+            } : undefined,
             ask: (prompt) => {
-              if (!temp) { temp = channels.create(cwd, undefined, { provider, title: '（看板）轉換驗證' }); temp.boardInternal = true; temp.verifyMode = true; }
+              // A fresh conversation per check (red-blue 2026-12-22): in one
+              // shared conversation each passed check teaches the token's
+              // pattern, and a later check could be "passed" by completing
+              // the pattern (TOKEN-INJECT) without its mechanism firing.
+              if (temp) { try { channels.remove(temp.sessionId); } catch (e) {} }
+              temp = channels.create(cwd, undefined, { provider, title: '（看板）轉換驗證' }); temp.boardInternal = true; temp.verifyMode = true; temp.verifyHookTrust = hookTrust;
               return channels.ask(temp.sessionId, prompt, { timeoutMs: 5 * 60000 });
             },
           });

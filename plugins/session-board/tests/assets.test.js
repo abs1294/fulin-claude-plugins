@@ -130,6 +130,45 @@ test('verify: seeds, asks, records, cleans up; ledger lifts converted rows', asy
   assert.ok(row(stale, 'mcp', 'pw').providers.codex.notes.some((n) => /舊版 CLI/.test(n)));
 });
 
+test('verify: prepare runs after the seeds are converted, before the first check; its failure skips nothing (review 2026-12-22)', async () => {
+  const order = [];
+  let seen = null;
+  const { home, proj } = fixture();
+  const ok = await A.runVerify({
+    homeDir: home, cwd: proj, provider: 'codex', cliVersion: 'codex 1.0',
+    sync: () => { order.push('sync'); return { synced: [] }; },
+    prepare: async (seeds) => { order.push('prepare'); seen = seeds; },
+    ask: async (prompt) => { order.push('ask'); return 'reply ' + A.VERIFY_CHECKS.find((c) => c.prompt === prompt).expect; },
+  });
+  assert.deepStrictEqual(order.slice(0, 3), ['sync', 'prepare', 'ask']);
+  assert.strictEqual(order.filter((x) => x === 'prepare').length, 1);
+  assert.ok(Array.isArray(seen.hookSeeds.commands) && seen.hookSeeds.commands.length === 4, 'two seed hooks: bare command and shim line each');
+  // the shim lines are exactly what the real sync writes into Codex's hooks.json
+  {
+    const P = require('../lib/portability');
+    const h2 = tmp();
+    const s2 = A.verifySeeds(h2);
+    fs.mkdirSync(path.join(h2, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(h2, '.claude', 'settings.json'), JSON.stringify({ hooks: Object.fromEntries(Object.entries(s2.hookEntries).map(([k, v]) => [k, [v]])) }));
+    const out = P.convertHooks(h2, P.statePaths(h2).shimFile, { skipped: [], degraded: [], proxy: [] }, 'codex', {});
+    const written = [];
+    JSON.stringify(out, (k, v) => { if (k === 'command' && typeof v === 'string') written.push(v); return v; });
+    assert.strictEqual(written.length, 2, JSON.stringify(out).slice(0, 400));
+    for (const w of written) assert.ok(s2.hookSeeds.commands.includes(w), 'the synced seed line is one the verify process trusts: ' + w);
+  }
+  for (const c of A.VERIFY_CHECKS) assert.strictEqual(ok.checks[c.id].status, 'pass', c.id);
+  const f2 = fixture();
+  let asked = 0;
+  const thrown = await A.runVerify({
+    homeDir: f2.home, cwd: f2.proj, provider: 'codex', cliVersion: 'codex 1.0',
+    sync: () => ({ synced: [] }),
+    prepare: async () => { throw new Error('codex hooks/list failed'); },
+    ask: async () => { asked++; return 'nothing expected here'; },
+  });
+  assert.strictEqual(asked, A.VERIFY_CHECKS.length, 'every check still asked');
+  for (const c of A.VERIFY_CHECKS) assert.strictEqual(thrown.checks[c.id].status, 'fail', c.id + ': not passed for free');
+});
+
 test('verify: a failing check is recorded as fail, cleanup still happens', async () => {
   const { home, proj } = fixture();
   const result = await A.runVerify({
@@ -141,6 +180,44 @@ test('verify: a failing check is recorded as fail, cleanup still happens', async
   assert.ok(!fs.existsSync(path.join(home, '.claude', 'skills', 'session-board-verify')));
   const inv = A.inventory(home, proj);
   assert.strictEqual(row(inv, 'mcp', 'pw').providers.gemini.status, 'converted');
+  // a failure says what likely happened, not just a token name (2026-12-22)
+  assert.match(result.checks.denyHook.why, /hook 沒有觸發/);
+  assert.match(A.failWhy(A.VERIFY_CHECKS.find((c) => c.id === 'mcp'),
+    'MCP tool call requires approval, but approval policy is never'), /被授權擋下/);
+  assert.match(A.failWhy(A.VERIFY_CHECKS.find((c) => c.id === 'agent'), 'agent not found'), /找不到這個 agent/);
+  assert.doesNotMatch(A.failWhy(A.VERIFY_CHECKS.find((c) => c.id === 'denyHook'), 'bash: SBVERIFY7F3A-DENY: command not found'), /找不到/,
+    'a hook check quoting the command\'s own "not found" is not read as the hook missing');
+});
+
+test('verify leftovers in an older seed wording are still taken away; the user\'s own file is not', () => {
+  const { home } = fixture();
+  A.seedVerify(home, '');   // ... and the board ended here, under an older wording
+  const dir = path.join(home, '.claude', 'session-board', 'portability');
+  const echo = path.join(dir, 'verify-mcp.js'), deny = path.join(dir, 'verify-deny.js');
+  fs.writeFileSync(echo, fs.readFileSync(echo, 'utf8').replace(',annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}', ''));
+  fs.writeFileSync(deny, fs.readFileSync(deny, 'utf8').replace('-BLOCKED-4D2', '-BLOCKED'));
+  const r = A.clearVerifyLeftovers(home);
+  assert.strictEqual(r.busy, false);
+  assert.ok(!fs.existsSync(echo), 'the pre-annotations echo seed is recognised and gone, not a permanent 已存在');
+  assert.ok(!fs.existsSync(deny), 'the old deny wording likewise');
+  // a file of the user's at a seed path is never a seed, whatever it says
+  fs.writeFileSync(echo, 'mine\n');
+  A.clearVerifyLeftovers(home);
+  assert.strictEqual(fs.readFileSync(echo, 'utf8'), 'mine\n');
+});
+
+test('verify seed MCP echo declares itself read-only (approval never refuses unannotated tools)', async () => {
+  const { home } = fixture();
+  const undo = A.seedVerify(home, '');
+  try {
+    const script = path.join(home, '.claude', 'session-board', 'portability', 'verify-mcp.js');
+    const { execFileSync } = require('child_process');
+    const out = execFileSync(process.execPath, [script], {
+      input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n', encoding: 'utf8', timeout: 10000 });
+    const tool = JSON.parse(out.trim()).result.tools[0];
+    assert.strictEqual(tool.annotations.readOnlyHint, true);
+    assert.strictEqual(tool.annotations.destructiveHint, false);
+  } finally { undo(); }
 });
 
 // Phase 3 (2026-12-19): transcript hooks are proxy rows with the write-back

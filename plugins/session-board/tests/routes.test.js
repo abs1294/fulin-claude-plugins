@@ -3375,7 +3375,7 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
   const prompts = [];
   const ch2 = Object.create(channels);
   Object.assign(ch2, { homeDir: H2,
-    create: (cwd, x, o) => ({ sessionId: 'verify-' + o.provider, cwd }),
+    create: (cwd, x, o) => ({ sessionId: 'verify-' + o.provider + '-' + prompts.length, cwd }),
     ask: async (sid, prompt) => { prompts.push(sid); const c = Assets.VERIFY_CHECKS.find((k) => k.prompt === prompt); return c ? '好的：' + c.expect : '?'; } });
   const pp = await freePort();
   const s2 = createServer(TOKEN, pp, { channels: ch2, noTimers: true, noSchedules: true, out, codexBin: () => process.execPath, copilotBin: () => '', geminiBin: () => '' });
@@ -3396,7 +3396,8 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
     assert.deepStrictEqual(Object.fromEntries(Object.entries(v.json.result.checks).map(([k, x]) => [k, x.status])),
       { skill: 'pass', agent: 'pass', denyHook: 'pass', mcp: 'pass', injection: 'pass' });
     assert.strictEqual(v.json.result.cliVersion, process.version, 'the CLI version it ran on is recorded');
-    assert.strictEqual(prompts.length, 5, 'one conversation, five questions');
+    assert.strictEqual(prompts.length, 5, 'five questions');
+    assert.strictEqual(new Set(prompts).size, 5, 'a fresh conversation per check: a passed check must not teach the next one the token pattern');
     // what it seeded is gone; the user's settings are as they were
     assert.strictEqual(fs.readFileSync(path.join(H2, '.claude', 'settings.json'), 'utf8'), JSON.stringify({ theme: 'dark' }, null, 2) + '\n');
     assert.ok(!fs.existsSync(path.join(H2, '.claude', 'skills', 'session-board-verify')));
