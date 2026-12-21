@@ -68,7 +68,7 @@ function bucket(u, at, make) {
 // One Codex turn ended and reported usage: replace the cumulative total (never add - see
 // above), and leave this turn's share - the difference - in the month it ended in. Gemini's
 // stats get the same treatment (noteGemini): one replace rule, two field lists.
-function noteReplaced(u, usage, at, empty, fields) {
+function noteReplaced(u, usage, at, empty, fields, countTurn = true) {
   u = shape(u, empty);
   const b = bucket(u, at, empty);
   for (const k of fields) {
@@ -76,11 +76,13 @@ function noteReplaced(u, usage, at, empty, fields) {
     b[k] = num(b[k]) + (next - num(u[k]));
     u[k] = next;
   }
-  u.turns = num(u.turns) + 1;
-  b.turns = num(b.turns) + 1;
+  // countTurn false: a total that lands after the result already counted
+  // this turn (review 2026-12-21) - the tokens still land, the turn is not
+  // counted a second time.
+  if (countTurn) { u.turns = num(u.turns) + 1; b.turns = num(b.turns) + 1; }
   return u;
 }
-const noteCodex = (u, usage, at = Date.now()) => noteReplaced(u, usage, at, emptyCodex, ['input', 'cached', 'output', 'reasoning']);
+const noteCodex = (u, usage, at = Date.now(), countTurn = true) => noteReplaced(u, usage, at, emptyCodex, ['input', 'cached', 'output', 'reasoning'], countTurn);
 const noteGemini = (u, usage, at = Date.now()) => noteReplaced(u, usage, at, emptyGemini, ['input', 'cached', 'output', 'thoughts', 'total']);
 
 // One Copilot model call reported its tokens (assistant.usage, when the CLI lets it through).

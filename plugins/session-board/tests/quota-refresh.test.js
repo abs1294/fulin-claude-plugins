@@ -146,7 +146,7 @@ test('third review: copilot future at keeps its reason; reached history dropped;
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: 'primary', windows: [
     { used_percentage: 100, resets_at: sec - 10, window_minutes: 300 }] }));
   q = Q.readProviderQuota('codex', f, now);
-  assert.deepStrictEqual([q.windows.length, q.reached], [0, 'primary'], 'windows over: reached still presented (red-blue 2026-12-21); blocking is freshness-gated in accounts');
+  assert.deepStrictEqual([q.windows.length, q.reached], [0, null], 'windows over: reached is history, dropped (2026-12-19 rule restored 2026-12-21) -- the card says 已重置, not used up for a day');
   // reached with no windows reported at all stands (a reached-only plan)
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: ' primary ', windows: [] }));
   q = Q.readProviderQuota('codex', f, now);
@@ -155,7 +155,7 @@ test('third review: copilot future at keeps its reason; reached history dropped;
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, reached: '   ',
     credits: { has_credits: false, unlimited: false, balance: null }, windows: [] }));
   q = Q.readProviderQuota('codex', f, now);
-  assert.deepStrictEqual([q.reached, q.credits && q.credits.has_credits], [null, false], 'blank reached is nothing; has_credits:false is a signal, kept');
+  assert.deepStrictEqual([q.reached, q.credits], [null, null], 'blank reached is nothing; has_credits:false with no balance is an account that never bought add-on credits, not figures (review 2026-12-21)');
   // a non-numeric balance was not reported
   fs.writeFileSync(f, JSON.stringify({ v: 1, at: now - 60000, windows: [],
     credits: { has_credits: true, unlimited: false, balance: 'abc' } }));
@@ -170,7 +170,14 @@ test('the 5-hour window state is reported even when it is not running, so the ro
   put({ windows: [{ used_percentage: 30, resets_at: sec - 3600, window_minutes: 300 },
     { used_percentage: 13, resets_at: sec + 345600, window_minutes: 10080 }] });
   let q = Q.readProviderQuota('codex', f, now);
-  assert.deepStrictEqual([q.fiveHour, q.fiveHourState, q.sevenDay.pct], [null, 'over', 13]);
+  assert.deepStrictEqual([q.fiveHour, q.fiveHourState, q.sevenDay.pct, q.sevenDayState], [null, 'over', 13, 'running']);
+  // 7-day idle/over is reported too, so the war-room column is not a bare dash
+  put({ windows: [{ used_percentage: 0, resets_at: null, window_minutes: 300 },
+    { used_percentage: 13, resets_at: null, window_minutes: 10080 }] });
+  assert.deepStrictEqual([Q.readProviderQuota('codex', f, now).sevenDay, Q.readProviderQuota('codex', f, now).sevenDayState], [null, 'idle']);
+  put({ windows: [{ used_percentage: 13, resets_at: sec - 3600, window_minutes: 10080 }] });
+  q = Q.readProviderQuota('codex', f, now);
+  assert.deepStrictEqual([q.fiveHourState, q.sevenDayState], ['none', 'over'], 'weekly-only: no 5h row invented, 7-day state still said');
   // 5h idle (reported, none running): idle
   put({ windows: [{ used_percentage: 0, resets_at: null, window_minutes: 300 },
     { used_percentage: 13, resets_at: sec + 345600, window_minutes: 10080 }] });

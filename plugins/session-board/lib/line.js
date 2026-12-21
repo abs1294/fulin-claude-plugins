@@ -363,7 +363,7 @@ class Secretary {
     if (p.type === 'send' && p.open) { const o = await this.board('POST', '/api/past/open', { sessionId: p.sid, to: 'board' }); if (o.status !== 200) return '打不開那個舊對話：' + (o.json.error || o.status); }
     if (p.type === 'send') { const r = await this.board('POST', '/api/send', payload(p.sid)); if (sent(r)) { this.watch(p.sid, p.title, p.text); return '已送出' + (images ? '（含 ' + images.length + ' 張圖）' : '') + '，做完會告訴你。'; } return '沒送出：' + (r.json.error || r.status); }
     if (p.type === 'stop') { const r = await this.board('POST', '/api/stop', { sessionId: p.sid }); return r.json.ok ? '已停止。' : '它現在沒有在跑，沒有東西可以停。'; }
-    if (p.type === 'answer') { const r = await this.board('POST', '/api/permission', { sessionId: p.sid, requestId: p.requestId, allow: p.allow }); return r.status === 200 ? (p.allow ? '已核准。' : '已拒絕。') : '沒處理到：那個請求已經不在了。'; }
+    if (p.type === 'answer') { const r = await this.board('POST', '/api/permission', { sessionId: p.sid, requestId: p.requestId, allow: p.allow }); return r.status === 200 ? (p.allow ? '已核准。' : '已拒絕。') : '沒處理到：' + cut((r.json && r.json.error) || '那個請求已經不在了', 200) + '。'; }   // the board's own reason (a dead process is not "the request is gone", review 2026-12-21)
     if (p.type === 'new') {
       const n = await this.board('POST', '/api/new', { cwd: p.cwd, by: 'line' });
       if (n.status !== 200 || !n.json.sessionId) return '開不了新對話：' + (n.json.error || n.status);

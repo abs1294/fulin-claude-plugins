@@ -715,3 +715,35 @@ test('gemini in the queue: labels say what can sign in, availability by install,
   assert.strictEqual(acc2.noteExhausted('gemini', '429 RESOURCE_EXHAUSTED'), true);
   assert.deepStrictEqual([acc2.relayDue().from.provider, acc2.relayDue().to.name], ['gemini', 'Codex · Plus']);
 });
+
+test('review 2026-12-21: no add-on credits is not used up; idle window clears the snooze; 7-day state reaches the view', () => {
+  const now = Date.now();
+  // the ordinary Plus account: windows idle/over, has_credits:false with
+  // no balance (never bought add-on credits) -- usable, no relay question,
+  // and the queue status agrees with the card's 未計時 row
+  let pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: null, windows: [],
+    fiveHourState: 'idle', sevenDayState: 'idle',
+    credits: { has_credits: false, unlimited: false, balance: null } };
+  const { acc } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
+  acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);
+  acc.switchItem('codex:plus', 'manual');
+  assert.strictEqual(acc._usedUp(pq), false, 'no add-on credits bought is not exhaustion');
+  assert.strictEqual(acc.relayDue(), null, 'no relay question beside the 未計時 row');
+  const av = acc.availability(acc.currentItem());
+  assert.deepStrictEqual([av.usable, av.usedUp, av.quotaKnown], [true, false, true]);
+  assert.match(av.status, /5 小時額度未計時/, 'status and card say the same thing');
+  // a snooze left by the buggy judgment (or a real credits-gone episode)
+  // clears when figures show a reported window idle/over and no numeric
+  // credits-gone: the next real exhaustion asks again
+  acc.state.snoozed['codex:plus'] = 'used-up';
+  acc.state.relayNoticed = ['codex:plus:used-up>claude:default'];
+  assert.strictEqual(acc.relayDue(), null, 'recovered figures: nothing to ask');
+  assert.strictEqual(acc.state.snoozed['codex:plus'], undefined, 'the used-up snooze cleared');
+  pq = Object.assign({}, pq, { fiveHourState: 'none', sevenDayState: 'none',
+    credits: { has_credits: false, unlimited: false, balance: 0 } });
+  assert.ok(acc.relayDue() && acc.relayDue().from.exhausted, 'credits numerically gone after recovery: asked again');
+  // the war-room account view carries the 7-day state beside the 5-hour
+  // one, or its 7-day column is a bare dash forever
+  const { acc: acc2 } = setup({ default: { fiveHour: null, sevenDay: null, fiveHourState: 'idle', sevenDayState: 'over', seenAt: now, from: 'asked' } }, { now: () => now });
+  assert.deepStrictEqual([acc2.view()[0].quota.fiveHourState, acc2.view()[0].quota.sevenDayState], ['idle', 'over']);
+});
