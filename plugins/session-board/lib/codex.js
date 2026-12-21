@@ -433,8 +433,11 @@ function normalize(method, params, pending) {
 
 // The authorization card for one item/*/requestApproval server request
 // (2026-12-21): what Codex wants to do, in plain words, and the scopes
-// Codex itself offers - 本次授權 always, 這次對話都允許 (acceptForSession /
-// scope session), and 永久允許 only when Codex proposes an execpolicy rule
+// Codex itself offers, worded as Claude Code's own permission prompt
+// (official docs: Yes / Yes, and don't ask again for: … / No; file edits:
+// Yes, allow all edits during this session) - 是 always, 是，這次對話都不要再問
+// (acceptForSession / scope session), and 是，之後不要再問：… only when
+// Codex proposes an execpolicy rule
 // to persist. The board never widens a scope the user did not pick, and
 // never offers one Codex did not. item is the started item the request is
 // about (the fileChange patch), when the caller has it.
@@ -466,43 +469,56 @@ function approvalCard(method, params, item, o = {}) {
   const reason = str(p.reason, 500);
   // scope words say what they cover (red-blue 2026-12-21): session is this
   // conversation's thread, not "this turn"; rule shows the rule itself below.
-  const scopes = [{ id: 'once', label: '本次授權' }, { id: 'session', label: '這次對話都允許（這個對話之後同類動作不再問）' }];
-  const sub = o.subagent ? '\n（這是 Codex 子代理在這個對話裡提出的要求，不是主對話本身）' : '';
+  const scopes = [{ id: 'once', label: '是', note: '只放行這一步，下次同樣的動作還會再問。' }, { id: 'session', label: '是，這次對話都不要再問', note: '這個對話之後同類動作不再問，別的對話照常問。' }];
+  const sub = o.subagent ? ['這是 Codex 子代理在這個對話裡提出的要求，不是主對話本身。'] : [];
+  const notes = (...xs) => [...xs.filter(Boolean), ...sub];
   if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
     // legacy ReviewDecision has no plain deny: refusing aborts the turn -
-    // the card must say so before the user clicks 拒絕
-    const denyNote = '\n注意：這種舊格式沒有「只拒絕這一步」——按拒絕會中斷這一輪。';
+    // the card must say so before the user clicks 否
+    const denyNote = '注意：這種舊格式沒有「只拒絕這一步」——按否會中斷這一輪。';
     if (method === 'execCommandApproval') {
       const cmd = Array.isArray(p.command) ? p.command.join(' ') : p.command;
-      return { tool: 'Bash', text: (shownCmd(cmd) || '執行一個指令') + (p.cwd ? '\n在 ' + str(p.cwd, 500) : '') + (reason ? '\n' + reason : '') + denyNote + sub, scopes };
+      return { tool: 'Bash', text: shownCmd(cmd) || '執行一個指令', where: str(p.cwd, 500), notes: notes(reason, denyNote), scopes };
     }
     const fc = p.fileChanges && typeof p.fileChanges === 'object' ? p.fileChanges : {};
     const paths = Object.entries(fc).map(([path2, ch]) => diffSummary([{ path: path2, kind: ch && ch.type, diff: ch && (ch.unified_diff || ch.diff) }]) || path2).join('\n').slice(0, 2000);
-    return { tool: 'Edit', text: (paths || str(p.grantRoot, 500) || '修改檔案')
-      + (p.grantRoot ? '\n這次對話都允許的範圍：' + str(p.grantRoot, 500) + ' 底下' : '') + (reason ? '\n' + reason : '') + denyNote + sub, scopes };
+    return { tool: 'Edit', text: paths || str(p.grantRoot, 500) || '修改檔案', where: str(p.grantRoot, 500),
+      notes: notes(p.grantRoot ? '「是，這次對話都不要再問」只涵蓋這個資料夾底下的修改。' : '', reason, denyNote), scopes };
   }
   if (method === 'item/commandExecution/requestApproval') {
     const rule = Array.isArray(p.proposedExecpolicyAmendment) && p.proposedExecpolicyAmendment.length
       ? p.proposedExecpolicyAmendment.map((x) => String(x)).join(' ') : '';
-    if (rule) scopes.push({ id: 'rule', label: '永久允許（之後符合這條規則的指令都不再問）' });
-    const netRules = (Array.isArray(p.proposedNetworkPolicyAmendments) ? p.proposedNetworkPolicyAmendments : [])
-      .filter((x) => x && x.host && (x.action === 'allow' || x.action === 'deny'));
-    netRules.forEach((x, i) => scopes.push({ id: 'net' + i,
-      label: x.action === 'allow' ? '永久允許連到 ' + str(x.host, 200) + '（之後不再問）' : '永久禁止連到 ' + str(x.host, 200) }));
+    // A permanent rule the card cannot show whole is not offered (red-blue
+    // 2026-12-22): approving a truncated prefix would persist more than
+    // the user saw. Once/session stay.
+    if (rule && rule.length <= 500) scopes.push({ id: 'rule', label: '是，之後不要再問：以「' + rule + '」開頭的指令', note: '規則寫進 Codex 自己的規則檔，別的對話也算。' });
+    // net<i> keeps the amendment's index in Codex's own array, the index
+    // approvalDecision answers by - filtering first and renumbering would
+    // persist a different host's rule than the button named, or turn a
+    // deny-host press into a plain accept (red-blue 2026-12-22). A host
+    // too long to show whole is not offered either.
+    (Array.isArray(p.proposedNetworkPolicyAmendments) ? p.proposedNetworkPolicyAmendments : [])
+      .forEach((x, i) => {
+        if (!x || typeof x.host !== 'string' || !x.host || x.host.length > 253 || (x.action !== 'allow' && x.action !== 'deny')) return;
+        scopes.push({ id: 'net' + i,
+          // both proceed with this command; the amendment is about later
+          // connections, so the deny one is not a 否 for this step
+          label: x.action === 'allow' ? '是，之後不要再問：連到 ' + x.host : '是，之後禁止連到 ' + x.host,
+          note: x.action === 'allow' ? '這一步照跑，之後連到這個主機都不再問。' : '這一步照跑，之後連到這個主機直接擋下。' });
+      });
     const net = p.networkApprovalContext;
     const cmd = shownCmd(p.command) || shownCmd(item && item.command);
-    const ruleNote = rule ? '\n永久允許的規則：開頭符合「' + shownCmd(rule, 500) + '」的指令之後都不再問（寫入 Codex 自己的規則檔）。' : '';
     if (net && typeof net === 'object' && net.host) {
-      return { tool: '連網', text: '連到 ' + str(net.host, 200) + (net.protocol ? '（' + str(net.protocol, 40) + '）' : '')
-        + (cmd ? '\n指令：' + cmd : '') + (reason ? '\n' + reason : '') + ruleNote + sub, scopes };
+      return { tool: '連網', text: '連到 ' + str(net.host, 200) + (net.protocol ? '（' + str(net.protocol, 40) + '）' : ''),
+        where: str(p.cwd, 500), notes: notes(cmd ? '指令：' + cmd : '', reason), scopes };
     }
-    if (p.kind === 'writeStdin') return { tool: '終端機輸入', text: (cmd || '往執行中的終端機送輸入') + (reason ? '\n' + reason : '') + sub, scopes };
-    return { tool: 'Bash', text: (cmd || '執行一個指令') + (p.cwd ? '\n在 ' + str(p.cwd, 500) : '') + (reason ? '\n' + reason : '') + ruleNote + sub, scopes };
+    if (p.kind === 'writeStdin') return { tool: '終端機輸入', text: cmd || '往執行中的終端機送輸入', notes: notes(reason), scopes };
+    return { tool: 'Bash', text: cmd || '執行一個指令', where: str(p.cwd, 500), notes: notes(reason), scopes };
   }
   if (method === 'item/fileChange/requestApproval') {
     const summary = diffSummary(item && item.changes);
-    return { tool: 'Edit', text: (summary || str(p.grantRoot, 500) || '修改檔案')
-      + (p.grantRoot ? '\n這次對話都允許的範圍：' + str(p.grantRoot, 500) + ' 底下的檔案修改' : '') + (reason ? '\n' + reason : '') + sub, scopes };
+    return { tool: 'Edit', text: summary || str(p.grantRoot, 500) || '修改檔案', where: str(p.grantRoot, 500),
+      notes: notes(p.grantRoot ? '「是，這次對話都不要再問」只涵蓋這個資料夾底下的檔案修改。' : '', reason), scopes };
   }
   // item/permissions/requestApproval: widen the permission profile
   const perm = p.permissions && typeof p.permissions === 'object' ? p.permissions : {};
@@ -526,9 +542,11 @@ function approvalCard(method, params, item, o = {}) {
   }
   if (fsPerm.globScanMaxDepth) parts.push('掃描深度 ' + fsPerm.globScanMaxDepth);
   if (perm.network && perm.network.enabled) parts.push('連網');
-  return { tool: '權限', text: (parts.filter(Boolean).join('、') || '放寬權限範圍')
-      + '\n本次授權只放寬這一輪；這次對話都允許是這個對話之後都放寬。'
-      + (reason ? '\n' + reason : '') + sub, scopes };
+  // widening a profile is not "don't ask again": the labels say what
+  // actually happens, on the button, not only in its title (red-blue 2026-12-22)
+  scopes[0].label = '是，只放寬這一輪'; scopes[0].note = '只放寬這一輪。';
+  scopes[1].label = '是，這次對話都放寬'; scopes[1].note = '這個對話之後都放寬，別的對話不變。';
+  return { tool: '權限', text: parts.filter(Boolean).join('\n') || '放寬權限範圍', notes: notes(reason), scopes };
 }
 
 // The JSON-RPC result answering one approval request. choice is a scope id

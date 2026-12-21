@@ -125,7 +125,7 @@ test('ACP authorization card: scopes only as offered, decision never wider than 
   assert.strictEqual(card.tool, 'Bash');
   assert.match(card.text, /rm -rf build/, 'the command itself is on the card');
   assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session', 'rule']);
-  assert.match(card.scopes[2].label, /寫入 Gemini 設定/, 'rule says it persists');
+  assert.strictEqual(card.scopes[0].label, '是'); assert.strictEqual(card.scopes[2].label, '是，之後不要再問：同類動作（寫入 Gemini 設定）', 'rule says it persists, on the button');
   const sel = (optionId) => ({ outcome: { outcome: 'selected', optionId } });
   assert.deepStrictEqual(Gemini.approvalDecision(params, 'once'), sel('proceed_once'));
   assert.deepStrictEqual(Gemini.approvalDecision(params, 'session'), sel('proceed_always'),
@@ -155,6 +155,12 @@ test('ACP authorization card: scopes only as offered, decision never wider than 
   assert.deepStrictEqual(Gemini.approvalDecision(alwaysOnly, 'deny'), { outcome: { outcome: 'cancelled' } },
     'deny never selects reject_always: that refuses more than this step');
   // a long command is capped and the cap said; an opaque input is shown raw
+  // an unknown allow_always id is not guessed into a this-conversation scope
+  const unknownAlways = { options: [{ optionId: 'proceed_once', kind: 'allow_once', name: 'x' },
+    { optionId: 'allow_always_and_save_everywhere', kind: 'allow_always', name: 'y' }], toolCall: { kind: 'execute', rawInput: { command: 'ls' } } };
+  assert.deepStrictEqual(Gemini.approvalCard(unknownAlways).scopes.map((s) => s.id), ['once'],
+    'only proceed_always is the session scope (red-blue 2026-12-22)');
+  assert.deepStrictEqual(Gemini.approvalDecision(unknownAlways, 'session'), sel('proceed_once'));
   const long = Gemini.approvalCard({ options: [], toolCall: { kind: 'execute', rawInput: { command: 'x'.repeat(3000) } } });
   assert.match(long.text, /指令太長，後面省略了 1000 個字/);
   assert.deepStrictEqual(long.scopes, [], 'no options, no scopes invented');
@@ -677,11 +683,45 @@ test('request_permission becomes a card; the session scope returns proceed_alway
   const answered = fake.calls[0].sent.find((m) => m.result && m.result.outcome);
   assert.ok(answered, 'the answer went back to the same process, in-turn');
   assert.deepStrictEqual(answered.result, { outcome: { outcome: 'selected', optionId: 'proceed_always' } },
-    '這次對話都允許 is proceed_always, not the save-it-forever option');
+    '是，這次對話都不要再問 is proceed_always, not the save-it-forever option');
   assert.ok(c.log.some((x) => x.role === 'assistant' && x.text === '跑完了'), 'the turn carried on after the answer');
   assert.strictEqual(ch.status(c), 'idle', 'the prompt result completed the turn');
   assert.strictEqual(c.geminiSessionId, 'gm-perm');
   assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === card.requestId));
+  ch.shutdown();
+});
+
+test('allow with no scope picked never widens into session/rule (red-blue 2026-12-22)', async () => {
+  // LINE approves once only; a card offering only wider scopes must refuse
+  // that approval honestly instead of answering proceed_always
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeGemini((p) => {
+    lines(p, [
+      { type: 'init', session_id: 'gm-noonce', model: 'gemini-2.5-pro' },
+      { type: 'request_permission',
+        options: [
+          { optionId: 'proceed_always', kind: 'allow_always', name: 'Allow always' },
+          { optionId: 'cancel', kind: 'reject_once', name: 'Cancel' },
+        ],
+        toolCall: { toolCallId: 't1', title: 'Run shell command', kind: 'execute', rawInput: { command: 'rm -rf build' } } },
+      { type: 'message', role: 'assistant', content: '跑完了' },
+      { type: 'result', status: 'success' },
+    ]);
+    p.emit('exit', 0);
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'gemini' });
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch.send(c.sessionId, '清掉建置產物');
+  await new Promise((r) => setImmediate(r));
+  const card = seen.find((e) => e.type === 'permission');
+  assert.deepStrictEqual(card.scopes.map((s) => s.id), ['session']);
+  const refused = await ch.answer(c.sessionId, card.requestId, true);
+  assert.strictEqual(refused.ok, false); assert.match(refused.error, /沒有「只核准這一次」的選項/);
+  assert.ok(!fake.calls[0].sent.some((m) => m.result && m.result.outcome), 'nothing wider was answered');
+  assert.strictEqual(ch.status(c), 'waiting', 'the card stays for a scope the user actually picks');
+  assert.deepStrictEqual(await ch.answer(c.sessionId, card.requestId, true, undefined, 'session'), { ok: true });
   ch.shutdown();
 });
 

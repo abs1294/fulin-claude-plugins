@@ -65,12 +65,20 @@ test('working/thinking labels name the conversation provider (2026-12-20)', asyn
         const ph = document.querySelector('#foot textarea').placeholder;
         onLive({ type: 'thinking' });
         const thinking = document.querySelector('.typing') ? document.querySelector('.typing').textContent : '';
-        const perm = permCard({ requestId: 'x', tool: 'Bash', text: '' }).textContent;
+        const permEl = permCard({ requestId: 'x', tool: 'Bash', text: 'Get-Content -Raw README.md', where: 'C:\\proj', notes: ['在沙箱外執行'], scopes: [{ id: 'once', label: '是', note: '只放行這一步。' }, { id: 'rule', label: '是，之後不要再問：以「Get-Content -Raw README.md」開頭的指令', note: '規則寫進 Codex 自己的規則檔。' }] });
+        const perm = permEl.textContent;
+        const permParts = [...permEl.children].map((x) => x.className + ':' + x.textContent);
         const shell = pendingShell(active, { id: 1, command: 'ls', stdout: 'a', stderr: '' }).textContent;
         const unsent = unsentCard(active, { id: 'u', text: 'hi' }).textContent;
         const wasDefault = features.defaultProvider; features.defaultProvider = 'gemini';
         const homeGemini = homeProv(); features.defaultProvider = wasDefault;
-        return { busy, ph, thinking, perm, shell, unsent, prov: provWord('gemini'), homeGemini };
+        const permBtns = [...permEl.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') || b.textContent);
+        const permDesc = (permEl.getAttribute('aria-describedby') || '').split(' ').filter(Boolean)
+          .map((id) => { const n = permEl.querySelector('#' + CSS.escape(id)); return n ? n.textContent : 'MISSING:' + id; });
+        // no allow option (none offered, or none well-formed): only 否, not asked "continue?" (review 2026-12-22)
+        const denyOnly = [[], [{ bogus: 1 }]].map((sc) => { const e = permCard({ requestId: 'y', tool: 'Bash', text: 'make', scopes: sc });
+          return { parts: [...e.children].map((x) => x.className + ':' + x.textContent), btns: [...e.querySelectorAll('button')].map((b) => b.textContent) }; });
+        return { busy, ph, thinking, perm, permParts, permBtns, permDesc, shell, unsent, prov: provWord('gemini'), homeGemini, denyOnly };
       });
     };
     for (const [sid, name] of [[SID, 'Claude'], [CID, 'Codex'], [PID, 'Copilot']]) {
@@ -79,6 +87,19 @@ test('working/thinking labels name the conversation provider (2026-12-20)', asyn
       assert.ok(w.thinking.includes(name + ' 正在思考…'), name + ' thinking line: ' + w.thinking);
       assert.ok(w.ph.startsWith(name + ' 正在執行。'), name + ' placeholder: ' + w.ph);
       assert.ok(w.perm.includes(name + ' 想要執行'), name + ' perm card: ' + w.perm);
+      assert.ok(w.permParts.some((x) => x === 'dn-step:Get-Content -Raw README.md'), 'command on its own line: ' + w.permParts.join(' | '));
+      assert.ok(w.permParts.some((x) => x.startsWith('hint:在 C:')), 'path on its own line');
+      assert.ok(w.permParts.some((x) => x === 'hint:要繼續嗎？'), 'Claude Code prompt question: ' + w.permParts.join(' | '));
+      assert.ok(w.perm.includes('是，之後不要再問：以「Get-Content -Raw README.md」開頭的指令'), 'option carries its rule, as Yes, and don\'t ask again for: …');
+      assert.ok(w.permParts.some((x) => x.startsWith('row:是否') || x.includes('否')), 'No option present');
+      assert.ok(w.permBtns.some((x) => x.includes('只放行這一步')), 'scope note reaches a screen reader, not title only: ' + w.permBtns.join(' | '));
+      assert.ok(w.permDesc.some((x) => x.includes('Get-Content')) && w.permDesc.some((x) => x === '要繼續嗎？'),
+        'aria-describedby carries what/where/question: ' + w.permDesc.join(' | '));
+      for (const d of w.denyOnly) {
+        assert.deepStrictEqual(d.btns, ['否'], 'deny-only card buttons: ' + d.parts.join(' | '));
+        assert.ok(!d.parts.some((x) => x === 'hint:要繼續嗎？'), 'deny-only card not asked to continue: ' + d.parts.join(' | '));
+        assert.ok(d.parts.some((x) => x.includes('這一步只能拒絕')), 'deny-only card says so: ' + d.parts.join(' | '));
+      }
       assert.ok(w.shell.includes('交給 ' + name), name + ' shell card: ' + w.shell);
       assert.ok(w.unsent.includes(name + ' 沒有讀到這則'), name + ' unsent card: ' + w.unsent);
       if (name !== 'Claude') assert.ok(!/Claude/.test(w.busy + w.thinking + w.ph + w.perm + w.shell + w.unsent), name + ' page still says Claude: ' + JSON.stringify(w));

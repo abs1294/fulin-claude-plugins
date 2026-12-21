@@ -320,9 +320,11 @@ const locationsText = (locations) => (Array.isArray(locations) ? locations : [])
 
 // The options of one request_permission, sorted into the board's scopes.
 // Only what Gemini offered is ever on the card, and only what it offered is
-// ever answered: once is an allow_once option, session an allow_always that
-// is not the save-it-forever one, rule proceed_always_and_save itself
-// (written into Gemini's own settings - the label says so).
+// ever answered: once is an allow_once option, session is Gemini's own
+// proceed_always (an unknown allow_always id is not guessed into a
+// this-conversation scope - it could be the one that saves, red-blue
+// 2026-12-22), rule proceed_always_and_save itself (written into
+// Gemini's own settings - the label says so).
 function permissionOptions(params) {
   const p = params && typeof params === 'object' ? params : {};
   const options = (Array.isArray(p.options) ? p.options : [])
@@ -334,7 +336,7 @@ function permissionOptions(params) {
   const allowId = (o) => o.optionId !== 'cancel' && !o.optionId.startsWith('reject');
   return {
     once: options.find((o) => o.kind === 'allow_once' && allowId(o) && o.optionId !== 'proceed_always' && o.optionId !== 'proceed_always_and_save'),
-    session: options.find((o) => o.kind === 'allow_always' && allowId(o) && o.optionId !== 'proceed_always_and_save'),
+    session: options.find((o) => o.kind === 'allow_always' && allowId(o) && o.optionId === 'proceed_always'),
     rule: options.find((o) => o.optionId === 'proceed_always_and_save' && o.kind !== 'reject_once' && o.kind !== 'reject_always'),
     reject: options.find((o) => o.kind === 'reject_once' && !o.optionId.startsWith('proceed')) || options.find((o) => o.optionId === 'cancel' && o.kind !== 'allow_once' && o.kind !== 'allow_always'),
   };
@@ -349,9 +351,10 @@ function approvalCard(params) {
   const tc = p.toolCall && typeof p.toolCall === 'object' ? p.toolCall : {};
   const offered = permissionOptions(p);
   const scopes = [];
-  if (offered.once) scopes.push({ id: 'once', label: '本次授權' });
-  if (offered.session) scopes.push({ id: 'session', label: '這次對話都允許（這個對話之後同類動作不再問）' });
-  if (offered.rule) scopes.push({ id: 'rule', label: '永久允許（寫入 Gemini 設定，之後同類動作不再問）' });
+  // worded as Claude Code's own permission prompt (Yes / Yes, and don't ask again for: … / No)
+  if (offered.once) scopes.push({ id: 'once', label: '是', note: '只放行這一步，下次同樣的動作還會再問。' });
+  if (offered.session) scopes.push({ id: 'session', label: '是，這次對話都不要再問', note: '這個對話之後同類動作不再問，別的對話照常問。' });
+  if (offered.rule) scopes.push({ id: 'rule', label: '是，之後不要再問：同類動作（寫入 Gemini 設定）', note: '寫入 Gemini 設定，別的對話也算。' });
   const args = tc.rawInput && typeof tc.rawInput === 'object' ? tc.rawInput : {};
   const parts = [];
   const title = str(tc.title, 300);
@@ -361,13 +364,12 @@ function approvalCard(params) {
   const diff = diffSummary(tc.content);
   if (diff) parts.push(diff);
   const where = locationsText(tc.locations);
-  if (where && !parts.some((x) => x.includes(where))) parts.push(where);
   // nothing readable yet: the raw input itself, capped - approving blind is
   // worse than approving a JSON blob
   if (!parts.length && Object.keys(args).length) {
     try { parts.push(shownCmd(JSON.stringify(args), 1000)); } catch (e) {}
   }
-  return { tool: acpToolWord(tc), text: parts.join('\n') || 'Gemini 想做一個動作', scopes };
+  return { tool: acpToolWord(tc), text: parts.join('\n') || 'Gemini 想做一個動作', where: where && !parts.some((x) => x.includes(where)) ? where : '', scopes };
 }
 
 // The JSON-RPC result answering one request_permission. choice is a scope

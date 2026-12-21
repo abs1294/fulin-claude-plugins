@@ -490,3 +490,51 @@ test('LINE words are Chinese whole: a push refusal, an image that cannot be save
   assert.match(r.said()[1], /收到的是其他種類/);
   assert.ok(!/beacon/.test(r.said()[1]));
 });
+
+test('a long command does not push where/notes/no-once past the LINE cap (red-blue 2026-12-22)', async () => {
+  const st = { events: [{ type: 'permission', requestId: 'q9', tool: 'Bash', text: 'x'.repeat(4000),
+    where: 'C:\\proj', notes: ['注意：按否會中斷這一輪。'],
+    scopes: [{ id: 'session', label: '是，這次對話都不要再問' }] }] };
+  const r = rig([], { board: (m, p) => (m === 'STREAM' && p.includes('n1') ? { events: st.events } : null) });
+  r.sec.watch('n1', '長指令', 'x');
+  r.sessions.push({ sessionId: 'n1', title: '長指令', cwd: 'C:\\w', status: 'waiting', owner: 'board' });
+  await r.sec.follow();
+  const said = r.said().pop();
+  assert.match(said, /在 C:\\proj/, 'where survives the cap: ' + said.slice(0, 200));
+  assert.match(said, /按否會中斷這一輪/, 'the deny note survives the cap');
+  assert.match(said, /沒有「只核准這一次」的選項，LINE 不能核准/, 'no once option is said, not promised away');
+});
+
+test('a provider card with no allow scope at all says only deny is possible, on LINE too (review 2026-12-22)', async () => {
+  const st = { events: [{ type: 'permission', requestId: 'q10', tool: 'Bash', text: 'make', scopes: [] }] };
+  const r = rig([], { board: (m, p) => (m === 'STREAM' && p.includes('n2') ? { events: st.events } : null) });
+  r.sec.watch('n2', '沒有選項', 'x');
+  r.sessions.push({ sessionId: 'n2', title: '沒有選項', cwd: 'C:\\w', status: 'waiting', owner: 'board' });
+  await r.sec.follow();
+  const said = r.said().pop();
+  assert.match(said, /這一家沒有提供可核准的選項，這一步只能拒絕/, 'said, not a one-time approval offered: ' + said.slice(0, 200));
+  // and not then told to answer 好 to approve it (review 2026-12-22)
+  assert.ok(!/回「好」核准/.test(said) && /要拒絕就回「不要」/.test(said), 'only deny offered: ' + said.slice(-120));
+});
+
+test('LINE counts scopes as the page does: malformed ones are none, no-once is board-only, once is approvable (review 2026-12-22)', async () => {
+  const cases = [
+    { scopes: [{ bogus: 1 }], want: /這一步只能拒絕/, tail: /要拒絕就回「不要」/ },
+    { scopes: [{ id: 'session', label: '是，這次對話都不要再問' }], want: /LINE 不能核准，要到看板上選/, tail: /要拒絕就回「不要」/ },
+    { scopes: [{ id: 'once', label: '是' }, { id: 'session', label: '是，這次對話都不要再問' }], want: null, tail: /回「好」核准這一次/ },
+  ];
+  let i = 0;
+  for (const c of cases) {
+    const sid = 'm' + (++i), ev = { type: 'permission', requestId: 'r' + i, tool: 'Bash', text: 'make', scopes: c.scopes };
+    const r = rig([], { board: (m, p) => (m === 'STREAM' && p.includes(sid) ? { events: [ev] } : null) });
+    r.sec.watch(sid, '卡' + i, 'x');
+    r.sessions.push({ sessionId: sid, title: '卡' + i, cwd: 'C:\\w', status: 'waiting', owner: 'board' });
+    await r.sec.follow();
+    const said = r.said().pop();
+    if (c.want) assert.match(said, c.want, JSON.stringify(c.scopes) + ': ' + said.slice(0, 200));
+    else assert.ok(!/注意：/.test(said), 'an approvable card carries no warning: ' + said.slice(0, 200));
+    assert.match(said, c.tail, JSON.stringify(c.scopes) + ' tail: ' + said.slice(-120));
+    if (!c.want) continue;
+    assert.ok(!/回「好」核准/.test(said), 'not approvable on LINE, so not offered: ' + said.slice(-120));
+  }
+});

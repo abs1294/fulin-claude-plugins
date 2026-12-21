@@ -96,12 +96,13 @@ test('approvalCard/approvalDecision/accessDecision: Copilot\'s scopes only, poli
   const card = Copilot.approvalCard(shell);
   assert.strictEqual(card.tool, 'Bash');
   assert.match(card.text, /rm -rf build/);
-  assert.match(card.text, /清掉建置產物/);
+  assert.deepStrictEqual(card.notes, ['清掉建置產物'], 'intention separate from command'); assert.strictEqual(card.scopes[1].label, '是，這次對話都不要再問'); assert.strictEqual(card.scopes[0].label, '是');
   assert.deepStrictEqual(card.scopes.map((s) => s.id), ['once', 'session'], 'session offered because Copilot offered it');
+  assert.strictEqual(Copilot.approvalCard(Object.assign({}, shell, { path: 'C:\\proj\\sub' })).where, 'C:\\proj\\sub', 'a shell request\'s path is on the card (review 2026-12-22)');
   assert.deepStrictEqual(Copilot.approvalCard({ ...shell, canOfferSessionApproval: false }).scopes.map((s) => s.id), ['once'],
     'no session scope Copilot did not offer');
-  assert.deepStrictEqual(Copilot.approvalCard({ kind: 'write', fileName: 'a.js', diff: '-old\n+new' }),
-    { tool: 'Edit', text: 'a.js\n-old\n+new', scopes: [{ id: 'once', label: '本次授權' }] });
+  const wr = Copilot.approvalCard({ kind: 'write', fileName: 'a.js', diff: '-old\n+new' });
+  assert.deepStrictEqual([wr.tool, wr.text, wr.where], ['Edit', '-old\n+new', 'a.js'], 'diff and path separate');
   assert.strictEqual(Copilot.approvalCard({ kind: 'write', path: '/x/b.txt' }).tool, 'Write');
   assert.deepStrictEqual([Copilot.approvalCard({ kind: 'read', path: '/x/a.js' }).tool, Copilot.approvalCard({ kind: 'read', path: '/x/a.js' }).text], ['Read', '/x/a.js']);
   assert.deepStrictEqual([Copilot.approvalCard({ kind: 'url', url: 'https://example.com/x' }).tool, Copilot.approvalCard({ kind: 'url', url: 'https://example.com/x' }).text],
@@ -111,6 +112,9 @@ test('approvalCard/approvalDecision/accessDecision: Copilot\'s scopes only, poli
   assert.strictEqual(Copilot.approvalCard({ kind: 'custom-tool', toolName: 'lookup' }).tool, 'lookup');
   assert.strictEqual(Copilot.approvalCard({ kind: 'hook', toolName: 'pre-commit' }).tool, 'pre-commit');
   assert.strictEqual(Copilot.approvalCard({ kind: 'something-new' }).text, '執行一個動作', 'an unknown kind still gets a card, not silence');
+  const unknown = Copilot.approvalCard({ kind: 'something-new', toolName: 'T', fullCommandText: 'cmd', path: '/secret/path', intention: 'do thing' });
+  assert.deepStrictEqual([unknown.where, unknown.notes], ['/secret/path', ['do thing']],
+    'an unknown kind still shows where and why, not the command alone');
   assert.strictEqual(Copilot.approvalCard(null).scopes.length, 1);
   const long = Copilot.approvalCard({ kind: 'shell', fullCommandText: 'x'.repeat(3000) });
   assert.match(long.text, /省略了 1000 個字/, 'a truncated command says so, never approved as if whole');
@@ -526,7 +530,7 @@ test('permission.requested becomes a card; once and deny return in-turn and idle
   const handled = fake.calls[0].sent.find((m) => m.method === 'session.permissions.handlePendingPermissionRequest');
   assert.ok(handled, 'the decision went back to the same process, in-turn');
   assert.strictEqual(handled.params.requestId, 'perm-1', 'answering the request Copilot asked about');
-  assert.deepStrictEqual(handled.params.result, { kind: 'approve-once' }, '本次授權, in Copilot\'s own words');
+  assert.deepStrictEqual(handled.params.result, { kind: 'approve-once' }, '是 (once), in Copilot\'s own words');
   assert.strictEqual(handled.params.sessionId, fake.calls[0].sent.find((m) => m.method === 'session.send').params.sessionId);
   assert.ok(once.c.log.some((x) => x.role === 'assistant' && x.text === '處理完了'), 'the turn carried on after the answer');
   assert.strictEqual(ch.status(once.c), 'idle', 'session.idle completed the turn');

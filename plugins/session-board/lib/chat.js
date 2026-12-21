@@ -897,7 +897,7 @@ class Channels {
   _permissionEvent(p) {
     // A provider's own approval request (Codex app-server, 2026-12-21): the
     // card text and scopes were built by its adapter from what it asked.
-    if (p.card) return { type: 'permission', requestId: p.request_id, tool: p.card.tool, text: p.card.text, scopes: p.card.scopes };
+    if (p.card) return { type: 'permission', requestId: p.request_id, tool: p.card.tool, text: p.card.text, where: p.card.where, notes: p.card.notes, scopes: p.card.scopes };
     if (p.questions) return { type: 'permission', requestId: p.request_id, tool: 'AskUserQuestion', questions: p.questions };
     const r = p.request || {};
     const { toolSummary, questionsOf } = require('./history');
@@ -2372,7 +2372,7 @@ class Channels {
           const decision = Gemini.approvalDecision(params, access === 'full' ? 'full' : 'deny');
           rpcSend({ jsonrpc: '2.0', id: msg.id, result: decision });
           // full takes once only: a session/saved-rule grant would outlive 全部不問 (lib/gemini.js) - a step it cancels for that is said
-          if (access === 'full' && decision.outcome && decision.outcome.outcome === 'cancelled') this._noticeOnce(c, 'Gemini 這一步只給「這次對話都允許」或「永久允許」，沒有「只允許這一次」；看板不替你留下會延續到之後的授權，這一步先取消。要讓它做，關掉全部不問後在授權卡上自己選。');
+          if (access === 'full' && decision.outcome && decision.outcome.outcome === 'cancelled') this._noticeOnce(c, 'Gemini 這一步只給「是，這次對話都不要再問」或「是，之後不要再問」，沒有只放行這一步的「是」；看板不替你留下會延續到之後的授權，這一步先取消。要讓它做，關掉全部不問後在授權卡上自己選。');
           return;
         }
         makeCard(msg.id, msg.method, params, Gemini.approvalCard(params));
@@ -2618,13 +2618,15 @@ class Channels {
     let line, decisionEntry = null, decisionId = '';
     if (req.provider === 'copilot' || req.provider === 'gemini') {
       const offered = (req.card && req.card.scopes || []).map((x) => x.id);
-      // Allow with no scope picked (LINE, a generic button) is 本次授權 only
-      // when that scope was offered (red-blue 2026-12-22): picking the first
-      // offered scope instead could silently grant 這次對話/永久 while LINE
-      // says 只核准這一次, and with no allow scope at all it cancelled the
-      // step while the page showed 已核准. The card stands; deny still works.
+      // Allow with no scope picked (LINE approves once only, a generic
+      // button) is 本次授權 only when that scope was offered, never the
+      // first wider scope the card offered (red-blue 2026-12-22): picking
+      // that instead could silently grant 這次對話/永久 while LINE says
+      // 只核准這一次, and with no allow scope at all it cancelled the step
+      // while the page showed 已核准. The card stands; deny still works.
+      // The page always sends the scope it showed.
       if (allow && !req.questions && !offered.includes(scope) && !offered.includes('once')) {
-        return { ok: false, error: word + ' 沒有提供「只核准這一次」的選項，這一步沒有放行。請到看板對話裡看授權卡上的範圍再選，或拒絕這一步。' };
+        return { ok: false, error: word + ' 沒有「只核准這一次」的選項，這一步沒有放行。請到看板對話裡看授權卡上的範圍再選，或拒絕這一步。' };
       }
       const choice = allow ? (offered.includes(scope) ? scope : 'once') : 'deny';
       if (req.provider === 'gemini') {

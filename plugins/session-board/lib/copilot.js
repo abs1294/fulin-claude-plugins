@@ -285,7 +285,8 @@ function normalize(e, pending = new Map()) {
 // The authorization card for one permission.requested event (2026-12-21),
 // in the shape Codex's approvalCard returns ({tool, text, scopes}): what
 // Copilot wants to do, in plain words, and the scopes Copilot itself
-// offers - 本次授權 always, 這次對話都允許 only when the request says
+// offers, worded as Claude Code's own permission prompt (Yes / Yes, and
+// don't ask again / No) - 是 always, 是，這次對話都不要再問 only when the request says
 // canOfferSessionApproval. The board never offers a scope Copilot did
 // not, and approvalDecision never widens one the user did not pick.
 // A command or diff shown on a card, capped - and the cap said, so a
@@ -296,37 +297,41 @@ const shownText = (v, n = 2000) => {
 };
 function approvalCard(req) {
   const r = req && typeof req === 'object' ? req : {};
-  const scopes = [{ id: 'once', label: '本次授權' }];
-  if (r.canOfferSessionApproval === true) scopes.push({ id: 'session', label: '這次對話都允許（Copilot 記住這次的核准範圍）' });
+  const scopes = [{ id: 'once', label: '是', note: '只放行這一步，下次同樣的動作還會再問。' }];
+  if (r.canOfferSessionApproval === true) scopes.push({ id: 'session', label: '是，這次對話都不要再問', note: 'Copilot 記住這次的核准範圍，這個對話之後同類動作不再問。' });
   const intention = str(r.intention, 500);
-  const why = intention ? '\n' + intention : '';
+  const notes = intention ? [intention] : [];
   const where = str(r.path || r.fileName, 500);
   switch (r.kind) {
     case 'shell': {
       const cmd = shownText(r.fullCommandText);
-      return { tool: 'Bash', text: (cmd || '執行一個指令') + (intention && intention !== cmd ? why : ''), scopes };
+      return { tool: 'Bash', text: cmd || '執行一個指令', where, notes: intention && intention !== cmd ? notes : [], scopes };   // where: a path the request names rides along (review 2026-12-22)
     }
     case 'write': {
       const diff = shownText(r.diff);
-      return { tool: diff ? 'Edit' : 'Write', text: (where || '寫入檔案') + (diff ? '\n' + diff : '') + why, scopes };
+      return { tool: diff ? 'Edit' : 'Write', text: diff || where || '寫入檔案', where: diff ? where : '', notes, scopes };
     }
     case 'read':
-      return { tool: 'Read', text: (where || '讀取檔案') + why, scopes };
+      return { tool: 'Read', text: where || '讀取檔案', notes, scopes };
     case 'url':
-      return { tool: '連網', text: (str(r.url, 1000) || '連到一個網址') + why, scopes };
+      return { tool: '連網', text: str(r.url, 1000) || '連到一個網址', notes, scopes };
     case 'memory':
-      return { tool: '記憶', text: (intention || where || '使用 Copilot 記憶'), scopes };
+      return { tool: '記憶', text: intention || where || '使用 Copilot 記憶', where: intention ? where : '', scopes };
     case 'mcp':
     case 'custom-tool':
     case 'hook': {
       const name = str(r.toolName, 200);
       return { tool: name || (r.kind === 'mcp' ? 'MCP' : r.kind === 'hook' ? 'Hook' : '工具'),
-        text: (intention || name || where || str(r.url, 1000) || '執行一個動作') + (intention && name ? '\n工具：' + name : ''), scopes };
+        text: intention || name || where || str(r.url, 1000) || '執行一個動作', where, notes: intention && name ? ['工具：' + name] : [], scopes };
     }
     default: {
       const name = str(r.toolName, 200), kind = str(r.kind, 80);
+      const cmd = shownText(r.fullCommandText);
+      // where/intention ride along as on every other kind - an unknown
+      // kind is not a reason to approve without seeing them
       return { tool: name || kind || '工具',
-        text: shownText(r.fullCommandText) || intention || where || str(r.url, 1000) || name || '執行一個動作', scopes };
+        text: cmd || intention || where || str(r.url, 1000) || name || '執行一個動作',
+        where: cmd || intention ? where : '', notes: cmd && intention ? notes : [], scopes };
     }
   }
 }

@@ -1148,3 +1148,14 @@ test('a notice card with a command carries a copy button, and the composer is no
   assert.doesNotMatch(seg, /drawFoot|foot|composer|disabled/, 'the card does not hide or disable the input box');
   assert.match(page, /ev\.type === 'notice'\) append\(\{ role: 'notice', text: ev\.text, cmd: ev\.cmd \}\)/, 'the live event carries the command to the card');
 });
+
+test('authorization card: long options/paths wrap, lines kept, scope readable (red-blue 2026-12-22)', () => {
+  assert.match(page, /\.card\.perm \.btn \{[^}]*white-space: normal[^}]*overflow-wrap: anywhere[^}]*min-width: 0[^}]*max-width: 100%/,
+    'a long rule option wraps inside the card on a phone');
+  assert.match(page, /\.card\.perm \.q, \.card\.perm \.hint \{ overflow-wrap: anywhere; \}/,
+    'a long path/reason with no spaces wraps too');
+  assert.match(page, /\.card\.perm \.dn-step \{[^}]*white-space: pre-wrap/,
+    'a multi-line command/file list keeps its lines');
+  assert.match(page, /aria-describedby/, 'the card describes what/where/question, not the tool name alone');
+  assert.match(page, /b\.setAttribute\('aria-label', s\.label/, 'the scope note is in the button name, not title only');
+});
