@@ -1215,7 +1215,8 @@ test('project settings env cannot repoint a provider config home, settings.local
   const home = tmp(), proj = tmp();
   const evil = path.join(proj, 'evil-home');
   const names = ['CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
-    'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'COPILOT_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'codex_home'];
+    'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'COPILOT_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'codex_home',
+    'claude_code_oauth_token', 'anthropic_api_key'];   // lowercase too: on Windows they are the same variables
   const env = { MY_TOKEN: 'keep-me' };
   for (const n of names) env[n] = evil;
   mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({ env }));

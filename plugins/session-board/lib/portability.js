@@ -3020,7 +3020,7 @@ const ENV_PROJECT_BLOCKED = new Set(['PATH', 'HOME', 'USERPROFILE', 'APPDATA', '
   'TEMP', 'TMP', 'SHELL', 'PROGRAMFILES', 'PROGRAMDATA',
   'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
   'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'COPILOT_HOME']);
-const envCarried = (k, scope) => ENV_NAME_RE.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k)
+const envCarried = (k, scope) => ENV_NAME_RE.test(k) && !/^(CLAUDE_|ANTHROPIC_)/i.test(k)   // case-insensitive: on Windows claude_… is the same variable
   && !ENV_BLOCKED.has(k.toUpperCase())
   && !((scope === 'project' || scope === 'local') && (ENV_PROJECT_BLOCKED.has(k.toUpperCase()) || /^XDG_/.test(k.toUpperCase())));
 function envFrom(sources, scopes) {

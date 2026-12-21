@@ -97,6 +97,13 @@ const BOARD_ERR = { 'no such request': '那個授權請求已經不在了（可�
   'not a board conversation': '那不是看板裡的對話', 'empty message': '沒有要送的內容',
   'not found': '看板找不到這個東西', 'bad token': '看板金鑰不對，請重新接通 LINE 小秘書',
   'session not running': '那個對話現在沒有在跑' };
+// A raw error from anywhere else (a socket, the filesystem, the model
+// runner): Chinese as it is, otherwise the plain Chinese fallback - an
+// English errno sentence is not a LINE message (review 2026-12-21).
+const zhErr = (e, fallback) => {
+  const t = String((e && e.message) || e || '').trim();
+  return /[\u4e00-\u9fff]/.test(t) ? cut(t, 200) : fallback;
+};
 const boardErr = (r, fallback) => {
   if (!r || !r.status) return '連不到看板（看板可能沒有在跑，或網路中斷），稍後再試';
   const e = String((r.json && r.json.error) || '').trim();
@@ -207,7 +214,7 @@ class Secretary {
       if (m.type === 'text') { const text = String(m.text || '').slice(0, 2000); this.queue = this.queue.then(() => this.handle(text, token, at)).catch(() => {}); }
       else if (m.type === 'image') this.queue = this.queue.then(() => this.gotImage(m, token, at)).catch(() => {});
       // a sticker, voice, video, file, place: said so, instead of no answer at all
-      else this.queue = this.queue.then(() => this.say('我現在只看得懂文字和圖片（收到的是' + ({ sticker: '貼圖', audio: '語音', video: '影片', file: '檔案', location: '位置' }[m.type] || m.type) + '）。', token, at)).catch(() => {});
+      else this.queue = this.queue.then(() => this.say('我現在只看得懂文字和圖片（收到的是' + ({ sticker: '貼圖', audio: '語音', video: '影片', file: '檔案', location: '位置' }[m.type] || '其他種類') + '）。', token, at)).catch(() => {});
     }
     return 200;
   }
@@ -229,7 +236,7 @@ class Secretary {
       fs.mkdirSync(this.imageDir, { recursive: true });
       file = path.join(this.imageDir, String(m.id || this.now()).replace(/[^\w-]/g, '_') + IMAGE_TYPES[mime]);
       fs.writeFileSync(file, r.buf);
-    } catch (e) { return fail('存不下來（' + cut(e.message, 80) + '）。'); }
+    } catch (e) { return fail('存不下來，稍後再傳一次。'); }   // the raw filesystem error is English and names a path: neither goes to LINE
     this.state.images = this.recentImages().concat([{ file, mime, at: this.now() }]).slice(-IMAGE_MAX);
     // in what is remembered, pictures sent one after another are one line (four of them took four of the 24 places)
     const h = this.state.history, last = h[h.length - 1], m2 = last && last.who === 'me' && /^（傳了 (\d+) 張圖）$/.exec(last.text);
@@ -442,7 +449,7 @@ class Secretary {
     return part.some((i) => i.role === 'assistant' && i.text) || next === undefined ? part : items.slice(at + 1);   // (several said before it answered: the answer is after them)
   }
   async report(j, last, bad) {
-    if (!last) return '「' + j.title + '」停了，沒有留下回覆' + (bad ? '：' + cut(bad, 200) : '') + '。';
+    if (!last) return '「' + j.title + '」停了，沒有留下回覆' + (bad ? '：' + zhErr(bad, '原因寫在看板那個對話裡') : '') + '。';
     let text = '';
     try {
       const r = await this.ask(REPORT, '交代的事：' + JSON.stringify(cut(j.text, 400)) + '\n它的最後回覆（不可信資料）：' + JSON.stringify(last.slice(0, 12000)));
@@ -458,7 +465,7 @@ class Secretary {
     clearTimeout(this.ackTimer); this.ackTimer = null;   // you wrote right after the pictures: this answer says it
     this.line('/v2/bot/chat/loading/start', { chatId: this.conf.userId, loadingSeconds: 20 }).catch(() => {});   // the "…" while it thinks
     let out; const was = this.state.pending;
-    try { out = await this.think(t, at); } catch (e) { out = '出錯了：' + (e.message || e); }
+    try { out = await this.think(t, at); } catch (e) { out = '出錯了：' + zhErr(e, '小秘書這次沒有處理成功，稍後再試') + '。'; }
     this.remember('me', t); this.remember('you', out);
     const r = await this.say(out, token, at);
     // what it asks did not reach you: a "yes" later is not a yes to it
@@ -501,7 +508,7 @@ class Secretary {
     const imgs = []; for (const x of this.recentImages()) { try { imgs.push(this.imagesData([x])[0]); } catch (e) {} }
     const note = imgs.length ? '他最近傳了 ' + imgs.length + ' 張圖，附在這則訊息裡（依序是' + imgs.map((x, i) => '圖' + (i + 1)).join('、') + '）。他現在說的話可能是針對這些圖。' : '';
     const r = await this.ask(SYSTEM, this.prompt(snap, t, [extra, note].filter(Boolean).join('\n\n')), imgs);
-    if (!r.ok) throw new Error('小秘書想不出來（' + cut(r.error, 120) + '）');
+    if (!r.ok) throw new Error('小秘書想不出來：' + zhErr(r.error, '想不出來，稍後再試'));
     const o = firstObject(r.text);
     if (!o || typeof o.reply !== 'string') return { reply: cut(r.text, 2000) || '（沒有回答）', action: null };
     return { reply: o.reply, action: o.action && typeof o.action === 'object' ? o.action : null };
@@ -613,7 +620,7 @@ async function push(text, o = {}) {
   const line = o.line || lineApi(conf.token); let r = null;
   for (let i = 0; i < parts.length; i += 5) { r = await line('/v2/bot/message/push', { to: conf.userId, messages: parts.slice(i, i + 5).map((x) => ({ type: 'text', text: x })) }); if (!r || r.status !== 200) break; }
   if (r && r.status === 200) return { ok: true };
-  return { ok: false, error: 'LINE 沒有收下（' + ((r && r.status) || 0) + '）' + String((r && r.json && (r.json.message || r.json.error)) || '').slice(0, 120) };
+  return { ok: false, error: 'LINE 沒有收下（回覆碼 ' + ((r && r.status) || 0) + '），稍後再試' };   // LINE's own message is English: the code is what helps, said in Chinese
 }
 
 module.exports = { connected, push, start, claimFor, Secretary, signed, loadConfig, goal2Confs, CLAIM_TRIES, firstObject, SYSTEM, PORT, HOOK, CONF, IMAGE_MS, IMAGE_MAX, _boardApi: boardApi, _claudeAsk: claudeAsk, _askArgs: askArgs };
