@@ -12277,8 +12277,14 @@ document.addEventListener('drop', (e) => {
 // own integration conversation never reaches this line.
 // -> [the line under the title, its hover words]
 function provModeText(provider, access, source, detail) {
+  // Plain words, no pronouns to guess at (user: 沒聽懂, 2026-12-21): the
+  // quota card shows the queue's current account; Codex figures appear
+  // when the queue is on Codex; Copilot/Gemini remaining quota cannot be
+  // looked up and the card says why. Moving to a terminal is Claude-only.
   const name = provWord(provider);
-  const tail = '額度卡與終端機互通是 Claude 的，不適用於這個對話。';
+  const tail = provider === 'codex'
+    ? '左下額度卡顯示佇列目前帳號的額度，佇列切到 Codex 時才會顯示 Codex 的。這個對話不能移到終端機。'
+    : '左下額度卡顯示佇列目前帳號的額度；' + name + ' 查不到剩餘額度，佇列切到 ' + name + ' 時，額度卡上會寫查不到的原因。這個對話不能移到終端機。';
   if (access === 'read-only') return ['看板唯讀：' + name + ' 只能看，不能改檔、不能跑會改東西的指令，也不會跳授權卡',
     '這是看板自己的整合對話，只負責回答文字，所以看板讓它唯讀。' + tail];
   if (access === 'full' && source === 'verify') return [name + ' 冒煙驗證中：整台電腦放行，不跳授權卡',

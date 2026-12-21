@@ -667,6 +667,18 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.match(g.provModeText('codex', '')[0] + g.provModeText('codex', '')[1], /授權卡/, 'Codex asks on the board card, not silently refused');
   assert.match(g.provModeText('copilot', '')[1], /被拒/, 'unconfigured Copilot default said honestly');
   assert.match(g.provModeText('gemini', '')[1], /預設偏嚴/, 'unconfigured Gemini default said honestly');
+  // quota card is per-provider: Codex shows its real bars (actively queried since
+  // 0.86.0), so its mode words must not claim the card is Claude-only; Copilot/Gemini
+  // say the card cannot read theirs, with the reason on the card (ported from #39)
+  assert.match(g.provModeText('codex', '')[1], /左下額度卡顯示佇列目前帳號的額度，佇列切到 Codex 時才會顯示 Codex 的。這個對話不能移到終端機。/);
+  assert.match(g.provModeText('codex', 'full')[1], /佇列切到 Codex 時才會顯示 Codex 的/, 'full-access Codex says the same');
+  assert.ok(!/額度卡與終端機互通是 Claude 的/.test(page), 'stale Claude-only quota wording gone');
+  for (const prov of ['copilot', 'gemini']) {
+    assert.match(g.provModeText(prov, '')[1], new RegExp('左下額度卡顯示佇列目前帳號的額度；' + (prov === 'copilot' ? 'Copilot' : 'Gemini') + ' 查不到剩餘額度'), prov);
+    assert.match(g.provModeText(prov, 'full')[1], /查不到剩餘額度，佇列切到/, prov + ' full keeps the tail');
+    assert.ok(!/額度未知/.test(g.provModeText(prov, '')[1]), prov + ': no bare 額度未知 beside the reason');
+  }
+  for (const prov of ['codex', 'copilot', 'gemini']) assert.match(g.provModeText(prov, '')[1], /不能移到終端機/, prov);
   assert.ok(page.includes("provModeText(s.provider, s.access || '', s.accessSource || '', s.accessDetail || null)"), 'provModeText reads the access, its source and the reported detail');
   // read-only integration and verify full say whose choice they are (red-blue 2026-12-21)
   assert.match(g.provModeText('codex', 'read-only', 'integration')[0], /看板唯讀.*不會跳授權卡/);

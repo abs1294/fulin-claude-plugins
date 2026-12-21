@@ -1409,6 +1409,12 @@ function createServer(token, port, deps = {}) {
     if (accounts.recheckSame(whoById)) { /* view below reads the cleared state */ }
     return { accounts: accounts.view().map(withWho), current: accounts.state.current, threshold: accounts.state.threshold, relay: accounts.relayDue(), relayJob: relayJobView(),
     queue: accounts.queueView().map(withWho), sources: accounts.sourcesView().map(withWho), currentItem: accounts.state.currentItem, defaultProvider: accounts.defaultProvider(),
+    // the current provider's figures ride with every accounts answer, so a
+    // switch redraws the quota card whole at once: merged over the old data
+    // without this, Copilot/Gemini showed bare 「額度未知」 (no reason) until
+    // the next /api/quota poll, while the mode line promised the reason
+    // (2026-12-21 review)
+    providerQuota: quota().providerQuota,
     sharedSync: accounts.sharedSync || [], assetSummary: assetSummary() };   // copied settings/MCP reconciled at start and before a switch; conflicts are said in settings (2026-12-15)
   };
 
