@@ -73,7 +73,7 @@ test('normalize: Codex warnings are notices, not errors (2026-12-18 real run)', 
   const clamp = Codex.normalize('warning', { message: 'clamping SessionEnd hook timeout to 3s in C:\\Users\\User\\.codex\\hooks.json' }, new Map());
   assert.strictEqual(clamp[0].type, 'notice'); assert.match(clamp[0].text, /上限是 3 秒/);
   const skills = Codex.normalize('configWarning', { summary: 'Skill descriptions were shortened to fit the skills context budget', details: 'Codex can still see every skill', path: '/x/config.toml' }, new Map());
-  assert.strictEqual(skills[0].type, 'notice'); assert.match(skills[0].text, /skill 太多/);
+  assert.strictEqual(skills[0].type, 'notice'); assert.match(skills[0].text, /預算調到 Codex 上限 10000/);
   const real = Codex.normalize('error', { error: { message: 'stream disconnected' } }, new Map());
   assert.strictEqual(real[0].type, 'error', 'a real failure stays an error');
   const qw = Codex.normalize('error', { error: { message: 'Warning: usage limit reached' } }, new Map());
