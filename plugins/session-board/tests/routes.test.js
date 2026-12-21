@@ -2394,6 +2394,21 @@ test('stopping the board: refused while something is working, done when asked wi
   assert.ok(did.includes('exit 0'));
 });
 
+test('stopping the board also ends an app-server still up from asking who is signed in (review 2026-12-21)', async () => {
+  // the exit comes 100 ms after the answer: a grace timer would never fire, so stop() must run first
+  const order = [], ch2 = new Channels(path.join(tmpDir('sb-stopwho-'), 'channels.json'), { spawn: fakeSpawn });
+  const who = { claude: () => null, codex: () => null, settle: () => Promise.resolve(), forget() {}, forgetClaude() {}, stop: () => order.push('who.stop') };
+  const p2 = await freePort(); const s2 = createServer(TOKEN, p2, { channels: ch2, who, noTimers: true, noSchedules: true, out: Object.assign({}, out, { exit: (c) => order.push('exit ' + c) }) });
+  await new Promise((r) => s2.listen(p2, '127.0.0.1', r));
+  try {
+    const body = Buffer.from(JSON.stringify({ force: true }));
+    const st = await new Promise((resolve, reject) => { const rq = http.request({ host: '127.0.0.1', port: p2, path: '/api/shutdown', method: 'POST', headers: { 'x-board-token': TOKEN, 'content-type': 'application/json', 'content-length': body.length } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }); rq.on('error', reject); rq.end(body); });
+    assert.strictEqual(st, 200);
+    await new Promise((r) => setTimeout(r, 250));
+    assert.deepStrictEqual(order, ['who.stop', 'exit 0'], 'ended before the board exits, not left behind');
+  } finally { s2.close(); if (s2.closeAllConnections) s2.closeAllConnections(); }
+});
+
 test('辦公室房間：git、最近的測試、程式碼索引（qa-webwright、cbm-guard 的整合）', async () => {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const proj = tmpDir('sb-room-');

@@ -27,6 +27,18 @@ class WhoAmI {
     this.spawn = o.spawn || realSpawn;
     this.now = o.now || (() => Date.now());
     this.cache = new Map();   // key -> {at, val, pending}
+    this.live = new Set();    // app-servers started to ask, until they are gone (stop below)
+  }
+  // The board is exiting (/api/shutdown, restart: process.exit right
+  // after): the reap grace would never fire, so every app-server still
+  // up is killed now, synchronously, and its grace timer let go
+  // (review 2026-12-21: one was left running after a restart).
+  stop() {
+    for (const p of this.live) {
+      try { clearTimeout(p._reap); } catch (e) {}
+      try { if (p.exitCode === null) killTree(p, this.spawn, process.platform, true); } catch (e) {}
+    }
+    this.live.clear();
   }
   // the answer kept for key (or null), asking again in the background when it is old or missing
   _get(key, ask) {
@@ -70,12 +82,14 @@ class WhoAmI {
         if (done) return; done = true; clearTimeout(t);
         try { p.stdin.end(); } catch (e) {}
         if (p && p.exitCode === null) {
-          const reap = setTimeout(() => { try { if (p.exitCode === null) killTree(p, this.spawn); } catch (e) {} }, REAP_MS);
+          const reap = p._reap = setTimeout(() => { try { if (p.exitCode === null) killTree(p, this.spawn); } catch (e) {} }, REAP_MS);
           if (p.once) p.once('exit', () => clearTimeout(reap));
         }
         resolve(val);
       };
       try { p = this.spawn(plan.file, plan.args, Object.assign({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }, plan.opts)); } catch (e) { return resolve(null); }
+      this.live.add(p);
+      if (p.once) p.once('exit', () => this.live.delete(p));
       // no answer in time: given up, and end() above reaps it the same way
       const t = setTimeout(() => end(null), ASK_MS);
       if (p.stdin && p.stdin.on) p.stdin.on('error', () => {});

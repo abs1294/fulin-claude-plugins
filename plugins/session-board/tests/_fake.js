@@ -52,6 +52,11 @@ function fakeCodexRpc(script, pidBase = 4242) {
         const msg = JSON.parse(line);
         call.sent.push(msg);
         if (msg.method === 'turn/start') call.input = ((msg.params.input || []).find((x) => x.type === 'text') || {}).text || '';
+        // An answer to one of its requests: real codex-cli (0.153.4, measured
+        // 2026-12-21) says it has it with serverRequest/resolved, 0-4 ms later.
+        if (!msg.method && msg.id !== undefined && ('result' in msg || 'error' in msg)) {
+          setImmediate(() => lines(p, [{ method: 'serverRequest/resolved', params: { threadId: 'fake', requestId: msg.id } }]));
+        }
         setImmediate(() => script(p, msg, call, calls.length));
       }
       if (cb) setImmediate(cb);   // flushed, as a real pipe's write callback

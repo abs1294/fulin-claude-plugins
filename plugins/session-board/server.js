@@ -601,7 +601,8 @@ function createServer(token, port, deps = {}) {
     onSignedIn: () => who.forget('codex'),
   });
   // a sign-in still waiting ends with the board: its program stopped, the folder put aside for it removed
-  const stopSignIns = () => { for (const L of [acctLogin, cxLogin]) { try { const j = L.active && L.active(); if (j) L.cancel(j.id, true); } catch (e) {} } };
+  // ...and so does an app-server still up from asking who is signed in (whoami.js stop)
+  const stopSignIns = () => { for (const L of [acctLogin, cxLogin]) { try { const j = L.active && L.active(); if (j) L.cancel(j.id, true); } catch (e) {} } try { if (who.stop) who.stop(); } catch (e) {} };
   const whoDir = (id) => (id && id !== 'default' ? accounts.profileDir(id) : '');
   const withWho = (x) => Object.assign({}, x, { who: x.provider === 'codex' ? who.codex() : !x.provider || x.provider === 'claude' ? who.claude(whoDir(x.provider === 'claude' ? x.accountId : x.id)) : null });   // Copilot/Gemini: no sign-in asked (2026-12-18); no provider = a Claude account row
   // a confirmed relay: {id, from, to, phase, kind, done, total, title, result, error, at (when it ended)}.

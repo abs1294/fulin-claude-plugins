@@ -151,3 +151,18 @@ test('the reap timer is ref’d: a bare process closing inside the grace still r
     'the process stayed for the grace and reaped the server instead of exiting on the answer');
   assert.ok(Date.now() - t0 < 9000, 'and still ended: the grace is bounded, the board is not held open');
 });
+
+test('the board exiting ends an app-server still in its grace, at once (review 2026-12-21: left running after a restart)', async () => {
+  const f = fakeCodex({ type: 'chatgpt', email: 'j@x.test', planType: 'plus' }, { stayAfterEnd: true });
+  const w = new WhoAmI({ claudeStatus: async () => null, codexBin: () => 'codex', spawn: f.spawn });
+  w.codex(); await w.settle(2000);
+  assert.deepStrictEqual([f.runs[0].ended, f.runs[0].killed, w.live.size], [true, false, 1], 'answered, input closed, inside its grace');
+  w.stop();
+  assert.strictEqual(f.runs[0].killed, true, 'killed now: process.exit follows, the grace timer would never fire');
+  assert.strictEqual(w.live.size, 0);
+  // one that already left is not killed again
+  const g = fakeCodex({ type: 'chatgpt', email: 'j@x.test', planType: 'plus' });
+  const v = new WhoAmI({ claudeStatus: async () => null, codexBin: () => 'codex', spawn: g.spawn });
+  v.codex(); await v.settle(2000); await new Promise((r) => setImmediate(r));
+  assert.strictEqual(v.live.size, 0, 'gone on its own: no longer tracked'); v.stop(); assert.strictEqual(g.runs[0].killed, false);
+});

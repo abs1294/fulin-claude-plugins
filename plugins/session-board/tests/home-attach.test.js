@@ -52,7 +52,7 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true }, { w: 320, touch: true 
     await p.waitForSelector('#homeAsk', { timeout: 20000 }); await p.waitForTimeout(800);
     await p.evaluate((d) => { homeCwd = d; drawHome(); }, SB);   // (a folder picked: one under the temporary folder is never offered, and this repo may be there)
     const box = () => p.evaluate(() => ({ text: document.getElementById('homeAsk').value, cards: [...document.querySelectorAll('#homeStrip .thumb')].map((x) => x.querySelector('.tag') ? x.querySelector('.tag').textContent : x.textContent), go: !document.querySelector('.home-start').disabled }));
-    const home = async () => { await p.evaluate(() => drawHome()); await p.waitForSelector('#homeAsk'); };
+    const home = async () => { await p.evaluate(() => drawHome()); await p.locator('#homeAsk').waitFor(); };
     const pick = async (what, files) => { await p.click('.home-row .imgbtn'); const [fc] = await Promise.all([p.waitForEvent('filechooser'), p.click('.home-wrap .addmenu button:has-text("' + what + '")')]); await fc.setFiles(files); };
     const pic = { name: 'shot.png', mimeType: 'image/png', buffer: PNG }, doc = (n, s) => ({ name: n, mimeType: 'application/pdf', buffer: Buffer.from(s + view.w) });
     const cards = (n) => p.waitForFunction((n) => document.querySelectorAll('#homeStrip .thumb .tag').length === n && !document.querySelector('#homeStrip .up-now'), n, { timeout: 8000 });
@@ -176,7 +176,7 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true }, { w: 320, touch: true 
     await p.evaluate(() => { window.__homeRefs = []; });
     for (let i = 0; i < 15; i++) {
       await p.evaluate(() => { window.__homeRefs.push(new WeakRef(document.getElementById('homeAsk'))); drawOffice(); });
-      await p.evaluate(() => drawHome()); await p.waitForSelector('#homeAsk');
+      await p.evaluate(() => drawHome()); await p.locator('#homeAsk').waitFor();
     }
     await p.evaluate(async () => { drawOffice(); await poll(); });
     let gcDone = false;

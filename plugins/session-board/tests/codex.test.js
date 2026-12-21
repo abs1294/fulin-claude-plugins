@@ -1050,7 +1050,7 @@ test('an answer write that fails in its callback is not approved and the card st
   const card = seen.find((e) => e.type === 'permission');
   assert.ok(card);
   const write = c.proc.stdin.write.bind(c.proc.stdin);
-  c.proc.stdin.write = (line, cb) => { write(line); if (cb) setImmediate(() => cb(new Error('EPIPE'))); return true; };
+  c.proc.stdin.write = (line, cb) => { if (cb) setImmediate(() => cb(new Error('EPIPE'))); return true; };   // failed: the line never reaches Codex (so no confirmation either)
   const r = await ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
   assert.strictEqual(r.ok, false, 'a write that fails in its callback is not reported approved');
   assert.match(r.error, /授權沒有送出去.*卡片還在/);
@@ -1243,13 +1243,152 @@ test('an answer is approved only once delivery is confirmed: dead process, close
     assert.strictEqual(second.ok, false); assert.match(second.error, /正在送出，還沒確認送達/);
     const r = await first;
     assert.strictEqual(r.ok, false, 'unconfirmed is not approved');
-    assert.match(r.error, /沒有確認送達.*先不算核准，卡片還在/);
+    assert.match(r.error, /剛才的核准送出後沒有確認送達.*先不算數，卡片還在/);
     assert.strictEqual(c.pending.size, 1, 'the card stays waiting');
     assert.strictEqual(ch.status(c), 'waiting');
     assert.ok(!seen.some((e) => e.type === 'permission-done'), 'no 已核准 reached the page');
     c.proc.stdin.write = write;   // it reads again: the same card can still be answered
     assert.strictEqual((await ch.answer(c.sessionId, card.requestId, true, undefined, 'once')).ok, true);
     assert.strictEqual(c.pending.size, 0);
+    ch.stop(c.sessionId); await ticks(4); ch.shutdown();
+  }
+});
+
+test('a Codex approval is delivered only when Codex says it has it (serverRequest/resolved, measured on codex-cli 0.153.4 2026-12-21)', async () => {
+  const setup = async (opts, o = {}) => {
+    const d = tmp(), file = path.join(d, 'channels.json');
+    const fake = fakeCodexRpc((p, msg, call, n) => {
+      if (codexHandshake(p, msg, call, n, { threadId: 'th-rs' }) && msg.method === 'turn/start') {
+        lines(p, [o.ask
+          ? { id: 7, method: 'item/tool/requestUserInput', params: { itemId: 'i1', threadId: 'th-rs', questions: [{ id: 'q1', question: '用哪個？', header: '選', options: [{ label: 'A' }, { label: 'B' }] }] } }
+          : { id: 7, method: 'item/commandExecution/requestApproval', params: { itemId: 'i1', threadId: 'th-rs', command: 'ls' } }]);
+      }
+    });
+    const ch = new Channels(file, Object.assign({ spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d }, opts));
+    const c = ch.create(d, undefined, { provider: 'codex' });
+    const seen = [];
+    ch.subscribe(c.sessionId, { write: (x) => seen.push(JSON.parse(x.slice(6))), on: () => {} });
+    ch.send(c.sessionId, '跑'); await ticks(8);
+    const card = seen.find((e) => e.type === 'permission');
+    assert.ok(card);
+    return { ch, c, seen, card };
+  };
+  // a write that reaches the pipe but no confirmation follows (the fake's own resolved is held back)
+  const silentWrite = (c) => { c.proc.stdin.write = (line, cb) => { if (cb) setImmediate(cb); return true; }; };
+  { // confirmed before the write's own callback: delivered all the same
+    const { ch, c, seen, card } = await setup();
+    c.proc.stdin.write = (line, cb) => { lines(c.proc, [{ method: 'serverRequest/resolved', params: { threadId: 'th-rs', requestId: 7 } }]); if (cb) setImmediate(cb); return true; };
+    assert.deepStrictEqual(await ch.answer(c.sessionId, card.requestId, true, undefined, 'once'), { ok: true });
+    assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === card.requestId && e.allow === true));
+    ch.stop(c.sessionId); await ticks(4); ch.shutdown();
+  }
+  { // written, never confirmed: not approved, the card stays; a late confirmation takes it down as the decision sent
+    const { ch, c, seen, card } = await setup({ answerMs: 40 });
+    silentWrite(c);
+    const r = await ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+    assert.strictEqual(r.ok, false);
+    assert.match(r.error, /剛才的核准已寫給 Codex，但它沒有回覆收到，先不算數，卡片還在/);
+    assert.strictEqual(c.pending.size, 1); assert.strictEqual(ch.status(c), 'waiting');
+    assert.ok(!seen.some((e) => e.type === 'permission-done'), 'no 已核准 reached the page');
+    lines(c.proc, [{ method: 'serverRequest/resolved', params: { threadId: 'th-rs', requestId: 7 } }]);
+    assert.strictEqual(c.pending.size, 0, 'confirmed later: taken down');
+    assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === card.requestId && e.allow === true), 'as the approval it was, not as denied');
+    ch.stop(c.sessionId); await ticks(4); ch.shutdown();
+  }
+  { // written, then the process ended before confirming: not "not sent" (it was), not approved; the card comes down
+    const { ch, c, seen, card } = await setup({ answerMs: 2000 });
+    silentWrite(c);
+    const pr = ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+    await ticks(3); c.proc.exitCode = 0; c.proc.emit('exit', 0);
+    const r = await pr;
+    assert.strictEqual(r.ok, false);
+    assert.match(r.error, /確認收到授權之前就結束了，不確定它有沒有照做/);
+    assert.ok(!/可以再按一次|沒有送出去/.test(r.error));
+    assert.strictEqual(c.pending.size, 0);
+    assert.ok(!seen.some((e) => e.type === 'permission-done' && e.allow), 'not shown approved');
+    ch.shutdown();
+  }
+  { // a write error whose exit follows a moment later: a dead process, not "press again"
+    const { ch, c, seen, card } = await setup();
+    c.proc.stdin.write = (line, cb) => { if (cb) setImmediate(() => cb(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))); setTimeout(() => { c.proc.exitCode = 1; c.proc.emit('exit', 1); }, 30); return true; };
+    const r = await ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+    assert.strictEqual(r.ok, false);
+    assert.match(r.error, /程序已經結束，授權沒有送出去，這張卡已經收下/);
+    assert.ok(!/可以再按一次/.test(r.error));
+    assert.strictEqual(c.pending.size, 0);
+    assert.ok(!seen.some((e) => e.type === 'permission-done' && e.allow));
+    ch.shutdown();
+  }
+  { // written, unconfirmed: another decision is not sent over it (its confirmation would read as the second's); the same one may be
+    const { ch, c, seen, card } = await setup({ answerMs: 40 });
+    silentWrite(c);
+    assert.match((await ch.answer(c.sessionId, card.requestId, true, undefined, 'once')).error, /沒有回覆收到/);
+    let writes = 0; const w = c.proc.stdin.write; c.proc.stdin.write = (l, cb) => { writes++; return w(l, cb); };
+    const r = await ch.answer(c.sessionId, card.requestId, false);
+    assert.strictEqual(r.ok, false); assert.match(r.error, /剛才的核准可能已經送到 Codex，還在等它確認收到，不能改成拒絕；要再按只能按同一個/);
+    assert.strictEqual(writes, 0, 'nothing written for the other decision');
+    lines(c.proc, [{ method: 'serverRequest/resolved', params: { threadId: 'th-rs', requestId: 7 } }]);
+    assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === card.requestId && e.allow === true), 'confirmed as the approval it was');
+    ch.stop(c.sessionId); await ticks(4); ch.shutdown();
+  }
+  { // the write reported an error but Codex confirmed it has the answer: delivered, the card comes down
+    const { ch, c, seen, card } = await setup();
+    c.proc.stdin.write = (line, cb) => { lines(c.proc, [{ method: 'serverRequest/resolved', params: { threadId: 'th-rs', requestId: 7 } }]); if (cb) setImmediate(() => cb(new Error('write EPIPE'))); return true; };
+    assert.deepStrictEqual(await ch.answer(c.sessionId, card.requestId, true, undefined, 'once'), { ok: true });
+    assert.strictEqual(c.pending.size, 0);
+    assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === card.requestId && e.allow === true));
+    ch.stop(c.sessionId); await ticks(4); ch.shutdown();
+  }
+  { // the write reported an error and Codex confirmed a moment later, while the board waited to see whether it had ended: delivered
+    const { ch, c, seen, card } = await setup();
+    c.proc.stdin.write = (line, cb) => { if (cb) setImmediate(() => cb(new Error('write EPIPE'))); setTimeout(() => lines(c.proc, [{ method: 'serverRequest/resolved', params: { threadId: 'th-rs', requestId: 7 } }]), 40); return true; };
+    const t0 = Date.now();
+    assert.deepStrictEqual(await ch.answer(c.sessionId, card.requestId, true, undefined, 'once'), { ok: true });
+    assert.ok(Date.now() - t0 < 250, 'the confirmation ends the wait at once, not after the whole 300 ms');
+    assert.strictEqual(c.pending.size, 0);
+    assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === card.requestId && e.allow === true), 'shown as the approval it was');
+    assert.ok(!seen.some((e) => e.type === 'permission-done' && e.allow === false));
+    ch.stop(c.sessionId); await ticks(4); ch.shutdown();
+  }
+  { // never flushed (timeout): the text says it may have arrived and only the same choice can be pressed; a question card says answer, not approve
+    const { ch, c, card } = await setup({ answerMs: 40 }, { ask: true });
+    c.proc.stdin.write = () => true;   // no callback: the flush never comes
+    const r = await ch.answer(c.sessionId, card.requestId, true, { q1: 'A' });
+    assert.strictEqual(r.ok, false);
+    assert.match(r.error, /^剛才的回答送出後沒有確認送達.*先不算數，卡片還在，可以再按一次（它可能已經收到，只能按同一個）。$/);
+    const r2 = await ch.answer(c.sessionId, card.requestId, false);
+    assert.match(r2.error, /^剛才的回答可能已經送到 Codex，還在等它確認收到，不能改成「不回答」；要再按只能按同一個。$/);
+    assert.ok(!/核准|拒絕/.test(r.error + r2.error), 'no approve/deny words on a question card');
+    ch.stop(c.sessionId); await ticks(4); ch.shutdown();
+  }
+  { // a question card whose answer could not be written: says the answer, not an approval, was not sent
+    const { ch, c, card } = await setup({}, { ask: true });
+    c.proc.stdin.write = (line, cb) => { if (cb) setImmediate(() => cb(new Error('write EPIPE'))); return true; };
+    const r = await ch.answer(c.sessionId, card.requestId, true, { q1: 'A' });
+    assert.strictEqual(r.error, '看板連不到 Codex 程序，剛才的回答沒有送出去，卡片還在，可以再按一次。');
+    c.proc.stdin.writableEnded = true;
+    const r2 = await ch.answer(c.sessionId, card.requestId, true, { q1: 'A' });
+    assert.match(r2.error, /^Codex 的輸入通道已經關了，回答沒有送出去，卡片還在；/);
+    c.proc.exitCode = 1;
+    const r3 = await ch.answer(c.sessionId, card.requestId, true, { q1: 'A' });
+    assert.strictEqual(r3.error, 'Codex 程序已經結束，回答沒有送出去，這張卡已經收下');
+    ch.shutdown();
+  }
+  { // the same with 不回答 pressed: the text says that is what was not sent
+    const { ch, c, card } = await setup({}, { ask: true });
+    c.proc.stdin.write = (line, cb) => { if (cb) setImmediate(() => cb(new Error('write EPIPE'))); return true; };
+    const r = await ch.answer(c.sessionId, card.requestId, false);
+    assert.strictEqual(r.error, '看板連不到 Codex 程序，剛才的「不回答」沒有送出去，卡片還在，可以再按一次。');
+    c.proc.exitCode = 1;
+    const r2 = await ch.answer(c.sessionId, card.requestId, false);
+    assert.strictEqual(r2.error, 'Codex 程序已經結束，「不回答」沒有送出去，這張卡已經收下');
+    ch.shutdown();
+  }
+  { // Codex resolving a request itself (no answer from the board) still takes the card down as not approved
+    const { ch, c, seen, card } = await setup();
+    lines(c.proc, [{ method: 'serverRequest/resolved', params: { threadId: 'th-rs', requestId: 7 } }]);
+    assert.strictEqual(c.pending.size, 0);
+    assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === card.requestId && e.allow === false));
     ch.stop(c.sessionId); await ticks(4); ch.shutdown();
   }
 });

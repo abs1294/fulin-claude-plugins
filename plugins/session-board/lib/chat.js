@@ -1990,6 +1990,14 @@ class Channels {
           // Codex resolved a request itself (timeout, another client): the
           // card comes down instead of waiting for an answer nobody needs
           const entry = [...c.pending.entries()].find(([, r]) => r.provider === 'codex' && r.proc === p && r.rpcId === params.requestId);
+          // The board's own answer reached Codex: answer() is waiting for
+          // exactly this to call the approval delivered (2026-12-21).
+          // It can arrive before the write's own callback, so it is noted
+          // while the answer is being sent, not only once answer() waits.
+          if (entry && entry[1]._answering) { entry[1]._resolvedSeen = true; if (entry[1]._onResolved) entry[1]._onResolved(); return; }
+          // An answer written earlier whose confirmation came late: the
+          // card comes down with the decision that was sent, not as denied.
+          if (entry && entry[1]._sentAllow !== undefined && c.pending.delete(entry[0])) { this._emit(c, { type: 'permission-done', requestId: entry[0], allow: entry[1]._sentAllow }); this._emit(c, { type: 'state', status: this.status(c) }); return; }
           if (entry && c.pending.delete(entry[0])) { entry[1]._dead = true; this._emit(c, { type: 'permission-done', requestId: entry[0], allow: false }); this._emit(c, { type: 'state', status: this.status(c) }); }
           return;
         }
@@ -2286,8 +2294,14 @@ class Channels {
     const c = this.map.get(sid);
     const req = c && c.pending.get(requestId);
     if (!req) return { ok: false, error: 'no such request' };
-    if (req._answering) return { ok: false, error: '授權正在送出，還沒確認送達，請等一下' };
     const word = req.provider === 'codex' ? 'Codex' : 'Claude';
+    // a question card (Codex's questions, Claude's AskUserQuestion) is answered or left
+    // unanswered, not approved or denied: every text below says which was pressed
+    // (an approval card keeps saying 授權 where it did - the LINE helper reads those)
+    const asking = !!req.questions || !!(req.request && req.request.tool_name === 'AskUserQuestion');
+    const verb = (a) => asking ? (a ? '回答' : '「不回答」') : (a ? '核准' : '拒絕');
+    const what = asking ? verb(allow) : '授權';
+    if (req._answering) return { ok: false, error: (asking ? '回答' : '授權') + '正在送出，還沒確認送達，請等一下' };   // (the earlier press: which one is not known here)
     // The request's process is gone (or has exited but not been cleaned
     // up yet): honest failure in Chinese for either provider, and the
     // dead card comes down instead of lingering as if it could still be
@@ -2299,7 +2313,7 @@ class Channels {
       const had = c.pending.delete(requestId); c.changedAt = Date.now();
       if (had) this._emit(c, { type: 'permission-done', requestId, allow: false });   // not twice when finish already took it down
       this._emit(c, { type: 'state', status: this.status(c) });
-      return { ok: false, error: word + ' 程序已經結束，授權沒有送出去，這張卡已經收下' };
+      return { ok: false, error: word + ' 程序已經結束，' + what + '沒有送出去，這張卡已經收下' };
     };
     if (procDead()) return gone();
     if (req.provider === 'codex' && req.proc && req.proc !== c.proc) return gone();
@@ -2346,19 +2360,25 @@ class Channels {
     // Write it and wait for the flush. The card is removed only on a
     // confirmed write; every other outcome keeps or correctly takes
     // down the card and says which (review 2026-12-21, above).
-    req._answering = true;
+    // a decision already written and not yet confirmed: Codex may still act on it, so another decision is not sent over it
+    // (the confirmation that comes would be read as the second one's) - the same decision again is fine
+    if (req.provider === 'codex' && req._sentAllow !== undefined && req._sentAllow !== !!allow) {
+      return { ok: false, error: '剛才的' + verb(req._sentAllow) + '可能已經送到 Codex，還在等它確認收到，不能改成' + verb(allow) + '；要再按只能按同一個。' };
+    }
+    req._answering = true; req._resolvedSeen = false;
+    if (req.provider === 'codex') req._sentAllow = !!allow;   // the decision a later serverRequest/resolved confirms
     try {
       const proc = c.proc, stdin = proc && proc.stdin;
       const closed = !stdin || stdin.destroyed || stdin.writableEnded || stdin.closed
         || stdin.errored || stdin.writable === false;
       if (closed) {
         if (procDead()) return gone();
-        const text = word + ' 的輸入通道已經關了，授權沒有送出去，卡片還在；這個程序已經收不到回答，這一輪結束時會再說明。';
+        const text = word + ' 的輸入通道已經關了，' + what + '沒有送出去，卡片還在；這個程序已經收不到回答，這一輪結束時會再說明。';
         this._noticeOnce(c, text);
         this._emit(c, { type: 'state', status: this.status(c) });
         return { ok: false, error: text };
       }
-      const outcome = await new Promise((resolve) => {
+      let outcome = await new Promise((resolve) => {
         let settled = false;
         const done = (v) => { if (settled) return; settled = true; clearTimeout(timer); cleanup(); resolve(v); };
         const onExit = () => done('dead');
@@ -2374,6 +2394,35 @@ class Channels {
           stdin.write(line, (e) => done(e ? (procDead() || c.proc !== proc ? 'dead' : 'failed') : 'ok'));
         } catch (e) { done(procDead() || c.proc !== proc ? 'dead' : 'failed'); }
       });
+      // A flushed write only means the bytes reached the pipe; Codex says
+      // it has the answer with serverRequest/resolved (codex-cli 0.153.4
+      // sends it 0-4 ms after the answer, measured 2026-12-21). Until
+      // then the approval is not called delivered.
+      if (outcome === 'ok' && req.provider === 'codex' && c.pending.get(requestId) === req && !req._resolvedSeen) {
+        outcome = await new Promise((resolve) => {
+          let settled = false;
+          const done = (v) => { if (settled) return; settled = true; clearTimeout(timer); req._onResolved = null; if (proc.removeListener) proc.removeListener('exit', onExit); resolve(v); };
+          // ended after the answer was written but before it said so: it may
+          // or may not have it - not "not sent" (it was), not approved either
+          const onExit = () => done('exitedUnconfirmed');
+          const timer = setTimeout(() => done('unconfirmed'), this.answerMs);
+          req._onResolved = () => done('ok');
+          if (req._resolvedSeen) done('ok');
+          if (proc.once) proc.once('exit', onExit);
+          if (procDead()) done('exitedUnconfirmed');
+        });
+      }
+      // A write error can come just before the exit it is caused by: wait
+      // a moment for that exit, so a dead process is not offered another press.
+      if (outcome === 'failed' && !procDead() && !req._resolvedSeen) {
+        await new Promise((resolve) => {
+          const t = setTimeout(fin, 300);
+          function fin() { clearTimeout(t); req._onResolved = null; if (proc.removeListener) proc.removeListener('exit', fin); resolve(); }
+          if (proc.once) proc.once('exit', fin);
+          req._onResolved = fin;   // Codex confirming in this moment: it has it after all (checked just below)
+        });
+      }
+      if (outcome !== 'ok' && req.provider === 'codex' && req._resolvedSeen) outcome = 'ok';   // confirmed by Codex: it has it, whatever the write said
       if (outcome === 'ok') {
         c.pending.delete(requestId);
         c.changedAt = Date.now();
@@ -2382,8 +2431,17 @@ class Channels {
         this._emit(c, { type: 'state', status: this.status(c) });
         return { ok: true };   // the turn goes on
       }
+      if (outcome === 'exitedUnconfirmed') {
+        const text = word + ' 在確認收到' + what + '之前就結束了，不確定它有沒有照做，這張卡已經收下。';
+        this._noticeOnce(c, text);
+        const had = c.pending.delete(requestId); c.changedAt = Date.now();
+        if (had) this._emit(c, { type: 'permission-done', requestId, allow: false });
+        this._emit(c, { type: 'state', status: this.status(c) });
+        return { ok: false, error: text };
+      }
+      if (outcome === 'failed' || outcome === 'dead') delete req._sentAllow;
       if (outcome === 'dead' || procDead() || c.proc !== proc) {
-        const text = word + ' 程序已經結束，剛才的授權沒有送出去，這張卡已經收下。';
+        const text = word + ' 程序已經結束，剛才的' + what + '沒有送出去，這張卡已經收下。';
         this._noticeOnce(c, text);
         return gone();
       }
@@ -2392,13 +2450,15 @@ class Channels {
       // stays waiting so the state on the page is the real one, and
       // pressing again is possible - a duplicate decision for a request
       // Codex already resolved is ignored by it as an unknown id.
-      const text = outcome === 'timeout'
-        ? '授權送出後沒有確認送達（' + word + ' 程序沒有在讀），先不算核准，卡片還在，可以再按一次。'
-        : '看板連不到 ' + word + ' 程序，剛才的授權沒有送出去，卡片還在，可以再按一次。';
+      const text = outcome === 'unconfirmed'
+        ? '剛才的' + verb(allow) + '已寫給 ' + word + '，但它沒有回覆收到，先不算數，卡片還在；它之後確認收到，卡片會自己收下。'
+        : outcome === 'timeout'
+        ? '剛才的' + verb(allow) + '送出後沒有確認送達（' + word + ' 程序沒有在讀），先不算數，卡片還在，可以再按一次' + (req.provider === 'codex' ? '（它可能已經收到，只能按同一個）' : '') + '。'
+        : '看板連不到 ' + word + ' 程序，剛才的' + what + '沒有送出去，卡片還在，可以再按一次。';
       this._noticeOnce(c, text);
       this._emit(c, { type: 'state', status: this.status(c) });
       return { ok: false, error: text };
-    } finally { req._answering = false; }
+    } finally { req._answering = false; req._onResolved = null; }
   }
 
   // End the process. The session stays; the next message resumes it.

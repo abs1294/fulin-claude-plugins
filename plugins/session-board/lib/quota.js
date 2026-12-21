@@ -41,7 +41,10 @@ const parsedCache = new Map();
 const parseFile = (file) => {
   let st; try { st = fs.statSync(file); } catch (e) { parsedCache.delete(file); return null; }
   const tag = st.ino + ':' + st.size + ':' + st.mtimeMs, seen = parsedCache.get(file);
-  if (seen && seen.tag === tag) return seen.j;
+  // a file changed in the last moments is read again: rewritten in place with the same
+  // size within one mtime tick, its tag is unchanged though its figures are not (measured
+  // 2026-12-21: 88 of 200 such rewrites read the old parse)
+  if (seen && seen.tag === tag && Date.now() - st.mtimeMs > 2000) return seen.j;
   let j = null; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
   if (parsedCache.size > 64) parsedCache.clear();
   parsedCache.set(file, { tag, j });

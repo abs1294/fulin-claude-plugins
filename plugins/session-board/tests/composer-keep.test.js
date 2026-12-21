@@ -170,6 +170,18 @@ for (const view of [{ w: 1300 }, { w: 400 }]) test('typing while the state chang
     await p.evaluate(() => onLive({ type: 'state', status: 'idle' })); await p.waitForTimeout(150);
     const wide = await p.evaluate(() => document.querySelector('#foot textarea').clientHeight);
     check(wide === one.h1, 'the stop button gone: back to one line, no empty line left', { wide, one: one.h1 });
+    // the window narrowed (a phone turned, a window resized): the kept box fitted again too
+    await p.setViewportSize({ width: Math.round(view.w * 0.6), height: 900 }); await p.waitForTimeout(200);
+    const turned = await p.evaluate(() => { const ta = document.querySelector('#foot textarea'); return { sh: ta.scrollHeight, ch: ta.clientHeight }; });
+    check(turned.sh <= turned.ch + 1, 'the window narrowed: fitted again, the words not hidden behind a scroll', turned);
+    await p.setViewportSize({ width: view.w, height: 900 }); await p.waitForTimeout(200);
+    const back = await p.evaluate(() => document.querySelector('#foot textarea').clientHeight);
+    check(back === one.h1, 'the window back: one line again', { back, one: one.h1 });
+    // drawn again with a draft of several lines in it (a picture added, a quote opened; coming back to the conversation): fitted to it
+    await p.evaluate(() => { const ta = document.querySelector('#foot textarea'); ta.value = '一\n二\n三\n四'; ta.dispatchEvent(new Event('input', { bubbles: true })); drawFoot(); });
+    await p.waitForTimeout(200);
+    const redrawn = await p.evaluate(() => { const ta = document.querySelector('#foot textarea'); return { sh: ta.scrollHeight, ch: ta.clientHeight, v: ta.value }; });
+    check(redrawn.v === '一\n二\n三\n四' && redrawn.sh <= redrawn.ch + 1, 'drawn again with a draft of several lines: fitted to it', redrawn);
     await p.evaluate(() => { const ta = document.querySelector('#foot textarea'); ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); });
     check(!errs.length, 'no page errors', errs);
     await ctx.close();

@@ -12484,6 +12484,9 @@ function stopButton(s) {
   return stopBtn;
 }
 // The state changed: the box on the page brought up to date without drawing it again. false: not this box (drawn anew).
+// the conversation box is kept across redraws, so a width change of the window (turned sideways, resized) fits it again here,
+// as the home box's homeFitListen does - one listener for the page, whichever box is drawn now
+addEventListener('resize', () => { const t = document.querySelector('#foot .composer textarea'); if (t && t._fit) t._fit(); });
 function footState() {
   const s = cur(), foot = $('foot'), ta = foot && foot.querySelector('.composer textarea'), box = ta && ta.closest('.composer'), send = box && box.querySelector('.sendbtn');
   if (!s || !ta || !send || foot.dataset.sid !== s.sessionId || carry.get(s.sessionId)) return false;   // (a quote: its own hint)
@@ -12563,7 +12566,7 @@ function drawFoot() {
   const blocked = false;
   sendBtn.disabled = blocked;
   // empty: one line, whatever the hint (a long hint wrapped to three lines on a phone and took that much room, asked 2026-11-21)
-  const fit = () => { if (!ta.value) { ta.style.height = ''; ta.style.overflowY = ''; return; } ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; ta.style.overflowY = 'auto'; };   /* (auto, not hidden, as the home box's fitHome) */
+  const fit = () => { if (!ta.value) { ta.style.height = ''; ta.style.overflowY = ''; return; } if (!ta.isConnected || !ta.offsetParent) return;   /* hidden (another view on a phone): measured when shown, not squashed to 0 */ ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; ta.style.overflowY = 'auto'; };   /* (auto, not hidden, as the home box's fitHome) */
   ta._fit = fit;   // footState fits the kept box again when the stop button changes its width
   const go = async () => {
     // never while the mic is listening or its words are being tidied (the box is locked then; this is the second lock)

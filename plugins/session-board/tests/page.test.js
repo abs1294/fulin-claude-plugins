@@ -9,7 +9,8 @@ const vm = require('vm');
 const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8').replace(/\r\n/g, '\n');
 
 test('the page script parses whole: a syntax error anywhere leaves the board dead, however green string checks are', () => {
-  const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  // every inline script, with or without attributes; one loaded by src= or of a non-JS type is not run as this page's code
+  const scripts = [...page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter((m) => !/\bsrc\s*=/i.test(m[1]) && (!/\btype\s*=/i.test(m[1]) || /\btype\s*=\s*["']?(text\/javascript|module|application\/javascript)/i.test(m[1]))).map((m) => m[2]);
   assert.ok(scripts.length >= 1, 'the page carries its script');
   for (const src of scripts) new vm.Script(src);   // throws on any syntax error, as the browser would refuse the lot
 });
@@ -905,7 +906,7 @@ test('phone composers grow with the words (2026-12-21: home box two lines tall, 
   // short while the keyboard takes half the screen
   assert.match(page, /\.composer textarea \{[^}]*max-height: 320px; max-height: min\(320px, calc\(var\(--app-h, calc\(100dvh \/ var\(--zv, var\(--z, 1\)\)\)\) \* 0\.45\)\)/, 'conversation box cap likewise');
   assert.doesNotMatch(page, /Math\.min\(200, ta\.scrollHeight\)/, 'no 200px ceiling left in the fit or the voice fill');
-  assert.match(page, /const fit = \(\) => \{ if \(!ta\.value\) \{ ta\.style\.height = ''; ta\.style\.overflowY = ''; return; \} ta\.style\.height = 'auto'; ta\.style\.height = ta\.scrollHeight \+ 'px'; ta\.style\.overflowY = 'auto'; \};/, 'conversation box fitted, overflow auto as the home box');
+  assert.match(page, /const fit = \(\) => \{ if \(!ta\.value\) \{ ta\.style\.height = ''; ta\.style\.overflowY = ''; return; \} if \(!ta\.isConnected \|\| !ta\.offsetParent\) return;[^\n]*?ta\.style\.height = 'auto'; ta\.style\.height = ta\.scrollHeight \+ 'px'; ta\.style\.overflowY = 'auto'; \};/, 'conversation box fitted, overflow auto as the home box');
 });
 
 test('用誰開新對話 lists only the relay queue (2026-12-21: not everything installed on the machine)', () => {
