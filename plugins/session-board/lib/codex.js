@@ -293,7 +293,7 @@ const WARNING_RE = /^clamping SessionEnd hook timeout\b|^skill descriptions were
 function warningText(text) {
   const t = String(text || '');
   if (/^clamping SessionEnd hook timeout/i.test(t)) return 'Codex 提醒：SessionEnd hook 的 timeout 上限是 3 秒，超過的已自動夾到 3 秒，不影響對話。';
-  if (/Skill descriptions were shortened/i.test(t)) return 'Codex 提醒：skill 太多，描述被縮短以符合它的 context 預算；每個 skill 還是看得到，只是說明變短。停用用不到的 skill 或 plugin 可以騰出空間。';
+  if (/Skill descriptions were shortened/i.test(t)) return 'Codex 提醒：skill 描述被縮短了。看板同步時會把描述預算調到 Codex 上限 10000 tokens，還被縮短代表 skill 總量超過上限、config 裡有手寫或專案層的較小值，或這次同步沒寫進去（清冊「Codex skill 描述預算」那列有寫原因）；每個 skill 還是看得到，只是說明變短，停用用不到的 skill 或 plugin 可以騰出空間。';
   return 'Codex 提醒：' + t;
 }
 const isWarning = (text) => WARNING_RE.test(String(text || '').trim());

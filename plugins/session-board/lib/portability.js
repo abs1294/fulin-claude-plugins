@@ -2458,24 +2458,139 @@ function mcpTomlBlock(name, entry) {
 }
 // Split TOML into segments: preamble + one per [table] header. A segment
 // knows its mcp server name when it is [mcp_servers.<name>(.<sub>)].
+// A TOML key path compared as its parts, never joined with dots: [mcp_servers."a.b"] and [mcp_servers.a.b] are
+// different tables, and a quoted "skills.bundled" is not [skills.bundled] (review 2026-12-22).
+const tomlPathKey = (parts) => JSON.stringify(parts || []);
+// A dotted key as TOML reads it, every part a string (review 2026-12-22): a bare key is its own text (1, true and
+// 1e2 are names, not numbers - [a.1] and [a."1"] are one table), a "basic" key honours its escapes (\" does not
+// end it), a 'literal' key is taken as written; whitespace around the dots is not part of a key.
+function tomlKeyPath(h) {
+  const parts = [], n = h.length;
+  let i = 0;
+  const blank = () => { while (i < n && (h[i] === ' ' || h[i] === '\t')) i++; };
+  for (;;) {
+    blank();
+    if (h[i] === '"') {
+      let j = i + 1;
+      while (j < n && h[j] !== '"') j += h[j] === '\\' ? 2 : 1;
+      const raw = h.slice(i, j + 1);
+      let key; try { key = parseJson(raw); } catch (e) { key = raw.slice(1, -1); }   // (\U escapes are not JSON)
+      parts.push(String(key)); i = j + 1;
+    } else if (h[i] === "'") {
+      let j = h.indexOf("'", i + 1); if (j < 0) j = n;
+      parts.push(h.slice(i + 1, j)); i = j + 1;
+    } else {
+      let j = i;
+      while (j < n && h[j] !== '.' && h[j] !== ' ' && h[j] !== '\t') j++;
+      parts.push(h.slice(i, j)); i = j;
+    }
+    blank();
+    if (i < n && h[i] === '.') { i++; continue; }
+    return parts;
+  }
+}
+// A key = value line split where TOML splits it: the first = outside a quoted key. null when it is not one.
+function tomlKeyValue(line) {
+  let q = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) { if (ch === '\\' && q === '"') i++; else if (ch === q) q = ''; continue; }
+    if (ch === '"' || ch === "'") q = ch;
+    else if (ch === '=') return { key: line.slice(0, i), value: tomlStripComment(line.slice(i + 1)).trim() };
+  }
+  return null;
+}
+// A value with its trailing comment taken off (a # inside a string stays).
+function tomlStripComment(v) {
+  let q = '';
+  for (let i = 0; i < v.length; i++) {
+    const ch = v[i];
+    if (q) { if (ch === '\\' && q === '"') i++; else if (ch === q) q = ''; continue; }
+    if (ch === '"' || ch === "'") q = ch;
+    else if (ch === '#') return v.slice(0, i);
+  }
+  return v;
+}
+// The parts of a one-line inline table { a = 1, b.c = { d = 2 } }, split at its own commas.
+function tomlInlineEntries(v) {
+  const t = v.trim();
+  if (!t.startsWith('{') || !t.endsWith('}')) return [];
+  const inner = t.slice(1, -1), out = [];
+  let q = '', depth = 0, from = 0;
+  for (let i = 0; i <= inner.length; i++) {
+    const ch = inner[i];
+    if (i < inner.length && q) { if (ch === '\\' && q === '"') i++; else if (ch === q) q = ''; continue; }
+    if (ch === '"' || ch === "'") q = ch;
+    else if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') depth--;
+    else if (i === inner.length || (ch === ',' && depth === 0)) {
+      const kv = tomlKeyValue(inner.slice(from, i)); if (kv) out.push(kv);
+      from = i + 1;
+    }
+  }
+  return out;
+}
+// The raw value text a TOML text gives a key path, or undefined (review 2026-12-22): a [table] header, dotted keys
+// and inline tables are one path, as TOML reads them - [skills] max_context_tokens = 1, skills.max_context_tokens = 1,
+// skills = { max_context_tokens = 1 } and [profiles.p] skills.max_context_tokens = 1 are all found, never one regex
+// per shape. Arrays of tables are not a single value and are not looked into.
+function tomlLookup(text, want) {
+  const W = tomlPathKey(want);
+  const find = (at, value) => {
+    const k = tomlPathKey(at);
+    if (k === W) return value;
+    if (W.startsWith(k.slice(0, -1) + ',')) for (const kv of tomlInlineEntries(value)) {
+      const hit = find(at.concat(tomlKeyPath(kv.key)), kv.value); if (hit !== undefined) return hit;
+    }
+    return undefined;
+  };
+  for (const seg of tomlSegments(text || '')) {
+    if (seg.array) continue;
+    for (let n = 0; n < (seg.codeIdx || []).length; n++) {
+      if (seg.header && seg.codeIdx[n] === 0) continue;   // the header line itself
+      const line = seg.codeLines[n].trim();
+      if (!line || line.startsWith('#')) continue;
+      const kv = tomlKeyValue(line); if (!kv) continue;
+      const hit = find(seg.parts.concat(tomlKeyPath(kv.key)), kv.value);
+      if (hit !== undefined) return hit;
+    }
+  }
+  return undefined;
+}
+// A string value as text ('literal', "basic" with escapes), else undefined.
+const tomlStr = (v) => {
+  if (v === undefined) return undefined;
+  if (/^'''[^]*'''$/.test(v)) return v.slice(3, -3);   // one-line multiline strings too (review 2026-12-22)
+  if (/^'[^']*'$/.test(v)) return v.slice(1, -1);
+  if (/^"""[^]*"""$/.test(v)) v = '"' + v.slice(3, -3).replace(/"/g, '\\"') + '"';
+  try { const x = JSON.parse(v); return typeof x === 'string' ? x : undefined; } catch (e) { return undefined; }
+};
 function tomlSegments(text) {
   const lines = String(text).split('\n');
-  const segs = [{ header: null, lines: [], codeLines: [] }];
+  const segs = [{ header: null, lines: [], codeLines: [], codeIdx: [] }];
   let inMulti = '';   // a triple-quoted multiline string: its lines are content, never headers
   let depth = 0;      // [ ] depth of a multiline array/inline value
   for (const line of lines) {
     const wasMulti = !!inMulti;
     if (!inMulti && depth === 0) {
-      const arr = /^\s*\[\[([^\]]+)\]\]\s*(#.*)?$/.exec(line);
-      const m = arr || /^\s*\[([^\]]+)\]\s*(#.*)?$/.exec(line);
-      if (m) { segs.push({ header: m[1].trim(), array: !!arr, lines: [line], codeLines: [line] }); continue; }
+      // (#[^\r]* and \r?: a CRLF file splits on \n and keeps the \r, which . does not match - a header with a
+      // comment in a Notepad-saved config was refused as unreadable, review 2026-12-22)
+      const arr = /^\s*\[\[([^\]]+)\]\]\s*(#[^\r]*)?\r?$/.exec(line);
+      const m = arr || /^\s*\[([^\]]+)\]\s*(#[^\r]*)?\r?$/.exec(line);
+      if (m) { segs.push({ header: m[1].trim(), array: !!arr, lines: [line], codeLines: [line], codeIdx: [0] }); continue; }
       // A line starting with [ that is not a whole header is an array value
       // (or already-invalid TOML); it is content, not a reason to refuse
       // the whole file - [[array]] tables and nested arrays are ordinary
       // config.toml, and refusing them blocked every MCP/settings edit.
     }
     segs[segs.length - 1].lines.push(line);
-    if (!wasMulti) segs[segs.length - 1].codeLines.push(line);
+    // codeIdx: which lines are code, not multiline-string content - a
+    // key-shaped line inside a string is content, never a hand-written
+    // key to respect or a board line to remove (red-blue 2026-12-22)
+    if (!wasMulti) { segs[segs.length - 1].codeLines.push(line); segs[segs.length - 1].codeIdx.push(segs[segs.length - 1].lines.length - 1); }
+    // A comment line is never code: a triple quote or bracket inside it
+    // must not swallow the tables after it (red team 2026-12-22).
+    if (!inMulti && /^\s*#/.test(line)) continue;
     // Track multiline strings and bracket depth for the next line.
     let rest = line;
     for (;;) {
@@ -2485,39 +2600,42 @@ function tomlSegments(text) {
         rest = rest.slice(end + 3); inMulti = '';
         continue;
       }
-      const a = rest.indexOf('"""'), b = rest.indexOf("'''");
-      const at = a < 0 ? b : b < 0 ? a : Math.min(a, b);
+      // the next triple quote that is code: not inside a one-line string, not after a # (a comment's """ opens
+      // nothing, review 2026-12-22)
+      let at = -1;
+      for (let i = 0; i < rest.length; i++) {
+        const ch = rest[i];
+        if (rest.startsWith('"""', i) || rest.startsWith("'''", i)) { at = i; break; }
+        if (ch === '#') break;
+        if (ch === '"') { i++; while (i < rest.length && rest[i] !== '"') { if (rest[i] === '\\') i++; i++; } }
+        else if (ch === "'") { i++; while (i < rest.length && rest[i] !== "'") i++; }
+      }
       if (at < 0) break;
       inMulti = rest.slice(at, at + 3);
       rest = rest.slice(at + 3);
     }
     if (!inMulti) {
-      const code = rest.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '');
+      // (#.* without $: in a CRLF file the line ends in \r, which . does not match - a [ in a comment then
+      // counted as an open array and swallowed every table after it, review 2026-12-22)
+      const code = rest.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '').replace(/#.*/, '');
       for (const ch of code) { if (ch === '[') depth++; else if (ch === ']') depth = Math.max(0, depth - 1); }
     }
   }
   // The split's trailing '' is the file's final newline, not a blank line in
   // the last segment - kept there, every rewrite would grow the file by one.
   const last = segs[segs.length - 1];
-  if (last.lines.length && last.lines[last.lines.length - 1] === '') last.lines.pop();
-  const keyPath = (h) => {
-    const parts = []; let cur = '', quote = '';
-    for (const ch of h) {
-      if (quote) { cur += ch; if (ch === quote) quote = ''; }
-      else if (ch === '"' || ch === "'") { quote = ch; cur += ch; }
-      else if (ch === '.') { parts.push(cur.trim()); cur = ''; }
-      else cur += ch;
-    }
-    parts.push(cur.trim());
-    return parts.map((p) => { try { return parseJson(p); } catch (e) { return p; } });
-  };
+  if (last.lines.length && last.lines[last.lines.length - 1] === '') {
+    last.lines.pop();
+    while ((last.codeIdx || []).length && last.codeIdx[last.codeIdx.length - 1] >= last.lines.length) { last.codeIdx.pop(); last.codeLines.pop(); }
+  }
   segs.unclosed = inMulti || '';
   segs.depth = depth;
   for (const seg of segs) {
     seg.text = seg.lines.join('\n') + (seg.lines.length ? '\n' : '');
     seg.mcpName = null;
+    seg.parts = seg.header ? tomlKeyPath(seg.header) : [];
     if (seg.header) {
-      const parts = keyPath(seg.header);
+      const parts = seg.parts;
       if (parts[0] === 'mcp_servers' && parts.length >= 2) seg.mcpName = String(parts[1]);
       seg.bareMcp = parts.length === 1 && parts[0] === 'mcp_servers';
     }
@@ -2541,15 +2659,17 @@ function tomlSyntaxError(text) {
   // under the next one. A plain [name] and a [[name]] for the same name, or
   // a plain table twice, is still an error.
   const tables = new Set(), arrays = new Set();
+  const defined = new Set();   // full key paths outside arrays of tables: one written twice in any spelling is an error
+  const byDots = new Set();    // tables a dotted key made (a.b.c = 1 makes a and a.b): a [header] for one later is a repeat
   for (const seg of segs) {
     if (seg.header) {
-      const norm = seg.header.replace(/\s+/g, '');
+      const norm = tomlPathKey(seg.parts);   // ["skills"] and [skills] are the same table, ["a.b"] and [a.b] are not
       if (seg.array) {
         if (tables.has(norm)) return '表 [' + seg.header + '] 和陣列表 [[' + seg.header + ']] 重複定義';
         arrays.add(norm);
-        for (const t of [...tables]) if (t.startsWith(norm + '.')) tables.delete(t);   // a new element: its sub-tables start over
+        for (const t of [...tables]) if (t.startsWith(norm.slice(0, -1) + ',')) tables.delete(t);   // a new element: its sub-tables start over
       } else {
-        if (tables.has(norm) || arrays.has(norm)) return '表 [' + seg.header + '] 重複定義';
+        if (tables.has(norm) || arrays.has(norm) || byDots.has(norm)) return '表 [' + seg.header + '] 重複定義';
         tables.add(norm);
       }
     }
@@ -2560,16 +2680,27 @@ function tomlSyntaxError(text) {
       if (!line || line.startsWith('#')) continue;
       if (seg.header && line === seg.lines[0].trim()) continue;
       if (cont > 0) {
-        const code = line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '');
+        // a comment on a continuation line is no bracket either - the same as tomlSegments (review 2026-12-22)
+        const code = line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '').replace(/#.*/, '');
         for (const ch of code) { if (ch === '[' || ch === '{') cont++; else if (ch === ']' || ch === '}') cont--; }
         continue;
       }
       const m = /^([A-Za-z0-9_-]+|"[^"]+"|'[^']+')(\s*\.\s*([A-Za-z0-9_-]+|"[^"]+"|'[^']+'))*\s*=\s*(\S[\s\S]*)?$/.exec(line);
       if (!m || m[4] === undefined) return '有一行看不懂的 TOML：' + line.slice(0, 60);
-      const key = line.slice(0, line.indexOf('=')).replace(/\s+/g, '');
-      if (keys.has(key)) return '鍵 ' + key + ' 在同一張表裡重複定義';
+      // the key as TOML reads it: "skills".max_context_tokens and skills.max_context_tokens are one key (review 2026-12-22)
+      const keyText = line.slice(0, line.indexOf('=')), keyParts = tomlKeyPath(keyText.trim());
+      const key = tomlPathKey(keyParts), shown = keyText.replace(/\s+/g, '');
+      if (keys.has(key)) return '鍵 ' + shown + ' 在同一張表裡重複定義';
       keys.add(key);
-      const code = String(m[4]).replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '').replace(/#.*$/, '');
+      const segKey = tomlPathKey(seg.parts);
+      const inArray = seg.array || [...arrays].some((a) => segKey === a || segKey.startsWith(a.slice(0, -1) + ','));
+      if (!inArray) {
+        const full = tomlPathKey(seg.parts.concat(keyParts));
+        if (defined.has(full)) return '鍵 ' + shown + ' 重複定義';
+        defined.add(full);
+        for (let k = 1; k < keyParts.length; k++) byDots.add(tomlPathKey(seg.parts.concat(keyParts.slice(0, k))));
+      }
+      const code = String(m[4]).replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '').replace(/#.*/, '');   // (CRLF: see tomlSegments)
       for (const ch of code) { if (ch === '[' || ch === '{') cont++; else if (ch === ']' || ch === '}') cont--; }
       if (cont < 0) return '括號對不起來';
     }
@@ -3453,6 +3584,341 @@ function syncCodexSettings(dest, env, prevRec, scopeLabel, report, model) {
     catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); return { rec: prevRec || {}, kept: true }; }
   } else if (keys.length || model) report.unchanged.push(dest);
   return { rec };
+}
+// Codex skill-list budget (2026-12-22, user chose raising it over disabling
+// skills): Codex lists every skill's name/description/path in context under
+// a budget that defaults to 2% of the model window; over it, descriptions
+// are shortened and trigger judgement degrades. [skills]
+// max_context_tokens raises the cap, ceiling 10000 (Codex clamps above
+// that). The cap itself costs nothing - the list only takes what the
+// descriptions actually are - so the board writes the ceiling into the
+// personal config on every Codex sync, hash-owned like the model line (the
+// exact marked line is re-adopted even if the manifest was lost): a
+// hand-written value in any TOML shape (quoted keys included) is the
+// user's and is never overwritten; a smaller one, a project/profile layer
+// overriding it, or a total over the ceiling is reported and ledgered,
+// not hidden behind the raised cap.
+const CODEX_SKILL_BUDGET_MAX = 10000;
+const SKILL_BUDGET_MARKER = '# ' + MARK + ': skill 描述預算（Codex 預設只給 skill 清單約 2% context，描述會被縮短）';
+const SKILL_BUDGET_LINE = 'max_context_tokens = ' + CODEX_SKILL_BUDGET_MAX
+  + ' # ' + MARK + ': skill 描述預算，同步時維護（手寫的值不覆寫）';
+const SKILL_BUDGET_DOTTED = 'skills.' + SKILL_BUDGET_LINE;
+// Absolute only, like lib/chat.js and lib/quota.js: a relative CODEX_HOME
+// would write the budget into whatever folder the board was started from.
+const codexHomeOf = (homeDir) => (process.env.CODEX_HOME && path.isAbsolute(process.env.CODEX_HOME)
+  ? process.env.CODEX_HOME : path.join(homeDir, '.codex'));
+const codexConfigOf = (homeDir) => path.join(codexHomeOf(homeDir), 'config.toml');
+function estimateListTokens(text) {
+  let wide = 0, ascii = 0;
+  for (const ch of String(text || '')) {
+    if (ch.codePointAt(0) < 128) ascii++;
+    else wide++;   // CJK/Thai/Cyrillic/Arabic/emoji: ~1 token each, conservative
+  }
+  return wide + Math.ceil(ascii / 3);
+}
+// Disabled skills from the personal config's [[skills.config]] entries and
+// a disabled bundled set, so the estimate does not warn about skills Codex
+// will not list.
+function disabledSkillPaths(homeDir) {
+  const off = new Set();
+  let text = '';
+  try { text = fs.readFileSync(codexConfigOf(homeDir), 'utf8'); } catch (e) { return { off, bundledOff: false }; }
+  const segs = tomlSegments(text);
+  let bundledOff = false;
+  for (const seg of segs) {
+    const parts = seg.parts || [];
+    if (tomlPathKey(parts) === tomlPathKey(['skills', 'bundled']) && seg.codeLines.some((l) => /^\s*enabled\s*=\s*false\b/.test(l))) bundledOff = true;
+    if (seg.array && tomlPathKey(parts) === tomlPathKey(['skills', 'config'])) {
+      const body = seg.codeLines.join('\n');
+      const pm = /^\s*path\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/m.exec(body);
+      if (pm && /^\s*enabled\s*=\s*false\b/m.test(body)) {
+        let p = pm[1].slice(1, -1);
+        try { p = JSON.parse(pm[1]); } catch (e) {}
+        off.add(normPathKey(p));
+        off.add(normPathKey(path.dirname(p)));
+      }
+    }
+  }
+  return { off, bundledOff };
+}
+// The project folders Codex reads (.agents/skills, .codex/config.toml): inside a git repository, from the folder up to
+// the repo root; outside one, the folder itself (its docs list parent folders for a repository only: a project under
+// your home must not count every skill, or read your own ~/.codex/config.toml as a project layer, review 2026-12-22).
+// One rule for the skill estimate and the project-config lookup, so the two never disagree on what is in scope.
+function codexProjectDirs(cwd) {
+  if (!cwd) return [];
+  const start = path.resolve(cwd), chain = [];
+  for (let dir = start; ; ) {
+    chain.push(dir);
+    if (fs.existsSync(path.join(dir, '.git'))) return chain;   // repo root: Codex scans no higher, a parent repo's are not read
+    const parent = path.dirname(dir);
+    if (parent === dir) return [start];
+    dir = parent;
+  }
+}
+function codexSkillListEstimate(homeDir, cwd) {
+  const bases = [path.join(homeDir, '.agents', 'skills'), path.join(codexHomeOf(homeDir), 'skills'),
+    path.join(codexHomeOf(homeDir), 'plugins', 'cache')];
+  if (process.platform !== 'win32') bases.push('/etc/codex/skills');
+  for (const dir of codexProjectDirs(cwd)) bases.push(path.join(dir, '.agents', 'skills'), path.join(dir, '.codex', 'skills'));
+  const { off, bundledOff } = disabledSkillPaths(homeDir);
+  let count = 0, tokens = 0;
+  const seen = new Set(), seenDirs = new Set(), seenContent = new Set();
+  const walk = (dir, depth) => {
+    let realDir = dir;
+    try { realDir = fs.realpathSync(dir); } catch (e) { return; }
+    if (seenDirs.has(realDir)) return;
+    seenDirs.add(realDir);
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const e of entries) {
+      const p = path.join(dir, e.name);
+      let isDir = e.isDirectory(), isFile = e.isFile();
+      if (e.isSymbolicLink()) {
+        try { const st = fs.statSync(p); isDir = st.isDirectory(); isFile = st.isFile(); } catch (x) { continue; }
+      }
+      if (isDir && depth < 8) walk(p, depth + 1);
+      else if (isFile && e.name === 'SKILL.md') {
+        let real = p; try { real = fs.realpathSync(p); } catch (x) {}
+        if (seen.has(real)) continue;
+        seen.add(real);
+        if (off.has(normPathKey(p)) || off.has(normPathKey(dir))) continue;
+        if (bundledOff && /[\\/]\.system[\\/]/.test(p)) continue;
+        let raw = '';
+        try { raw = fs.readFileSync(p, 'utf8'); } catch (x) { continue; }
+        const { fields } = parseFrontmatter(raw);
+        if (!fields.name || !fields.description) continue;   // Codex skips these
+        let desc = String(fields.description);
+        // YAML plain-scalar continuation lines the frontmatter parser
+        // does not fold: count them, or a long description underestimates.
+        // Only a plain scalar has continuations to fold in: a block
+        // (> / |) description is already folded by parseFrontmatter, and
+        // a quoted one is whole - counting either again overestimates.
+        const cont = /^description:[ \t]*(?![>|"'])\S.*\r?\n((?:[ \t]+\S.*\r?\n?)+)/m.exec(raw);
+        if (cont) desc += ' ' + cont[1].trim();
+        // The same skill copied into two bases, or two cached versions
+        // of one plugin, is listed once - identical name+description
+        // counts once (a different description still counts).
+        const contentKey = String(fields.name).toLowerCase() + '\0' + desc;
+        if (seenContent.has(contentKey)) continue;
+        seenContent.add(contentKey);
+        count++;
+        // Codex renders name + description (cut at 1024 chars) + path.
+        tokens += estimateListTokens(String(fields.name))
+          + estimateListTokens(desc.slice(0, 1024))
+          + estimateListTokens(p) + 10;
+      }
+    }
+  };
+  for (const b of bases) walk(b, 0);
+  return { count, tokens };
+}
+const tomlInt = (s) => {
+  const v = String(s).replace(/_/g, '');
+  if (/^\+?\d+$/.test(v)) return Number(v);
+  if (/^0x[0-9a-fA-F]+$/.test(v)) return parseInt(v, 16);
+  if (/^0o[0-7]+$/.test(v)) return parseInt(v.slice(2), 8);
+  if (/^0b[01]+$/.test(v)) return parseInt(v.slice(2), 2);
+  return null;
+};
+// The budget value a config text carries, in any shape. null = none or a
+// value that is not an integer (the caller treats its presence as hand).
+function codexSkillBudgetValue(text, tableParts) {
+  const v = tomlLookup(text, (tableParts || ['skills']).concat('max_context_tokens'));
+  return v === undefined ? null : tomlInt(v);
+}
+function readConfigState(file) {
+  let text = null;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
+    return { state: e && e.code === 'ENOENT' ? 'missing' : 'bad', text: null };
+  }
+  if (text.includes('\0')) return { state: 'bad', text };   // UTF-16 etc: not TOML we can edit
+  let link = false;
+  try { link = fs.lstatSync(file).isSymbolicLink(); } catch (e) {}
+  return { state: tomlSyntaxError(text) ? 'bad' : 'ok', text, link };
+}
+// Layers that can override the personal value: nearest project config
+// (cwd up to root) and the selected profile. The board never writes
+// those for this; it reports a smaller value instead of claiming fit.
+function codexSkillBudgetOverrides(homeDir, cwd) {
+  const out = [];
+  const own = normPathKey(codexConfigOf(homeDir));
+  for (const dir of codexProjectDirs(cwd)) {
+    const file = path.join(dir, '.codex', 'config.toml');
+    if (normPathKey(file) === own) continue;   // your own config is the personal layer, not a project one
+    const st = readConfigState(file);
+    if (st.state === 'bad') out.push({ where: '專案 ' + file, value: null, bad: true });
+    else if (st.state === 'ok') {
+      const v = codexSkillBudgetValue(st.text);
+      if (v !== null) { out.push({ where: '專案 ' + file, value: v }); break; }
+    }
+  }
+  const personal = readConfigState(codexConfigOf(homeDir));
+  if (personal.state === 'ok') {
+    const profile = tomlStr(tomlLookup(personal.text, ['profile']));
+    if (profile !== undefined) {
+      const inTable = codexSkillBudgetValue(personal.text, ['profiles', profile, 'skills']);
+      if (inTable !== null) out.push({ where: 'profile「' + profile + '」', value: inTable });
+      const file = path.join(codexHomeOf(homeDir), profile + '.config.toml');
+      const st = readConfigState(file);
+      if (st.state === 'bad') out.push({ where: 'profile「' + profile + '」（' + file + '）', value: null, bad: true });
+      else if (st.state === 'ok') {
+        const v = codexSkillBudgetValue(st.text);
+        if (v !== null) out.push({ where: 'profile「' + profile + '」（' + file + '）', value: v });
+      }
+    }
+  }
+  return out;
+}
+// The layers that may turn the skill list off, each read with tomlLookup (any shape): the selected profile (table
+// and file), the project configs in scope, your own config. Named, so the ledger says which one (review 2026-12-22).
+function codexSkillIncludeOff(homeDir, cwd) {
+  const off = [];
+  const look = (where, text, parts) => { if (tomlLookup(text, parts) === 'false') off.push(where); };
+  const own = codexConfigOf(homeDir), personal = readConfigState(own);
+  if (personal.state === 'ok') {
+    look(own, personal.text, ['skills', 'include_instructions']);
+    const profile = tomlStr(tomlLookup(personal.text, ['profile']));
+    if (profile !== undefined) {
+      look('profile「' + profile + '」', personal.text, ['profiles', profile, 'skills', 'include_instructions']);
+      const file = path.join(codexHomeOf(homeDir), profile + '.config.toml'), st = readConfigState(file);
+      if (st.state === 'ok') look('profile「' + profile + '」（' + file + '）', st.text, ['skills', 'include_instructions']);
+    }
+  }
+  for (const dir of codexProjectDirs(cwd)) {
+    const file = path.join(dir, '.codex', 'config.toml');
+    if (normPathKey(file) === normPathKey(own)) continue;
+    const st = readConfigState(file);
+    if (st.state === 'ok') look('專案 ' + file, st.text, ['skills', 'include_instructions']);
+  }
+  return off.join('、');
+}
+function codexSkillBudget(homeDir, cwd) {
+  const dest = codexConfigOf(homeDir);
+  const st = readConfigState(dest);
+  const value = st.state === 'ok' ? codexSkillBudgetValue(st.text) : null;
+  // where the skill list is turned off (include_instructions = false), in any layer that can apply: '' when none
+  const includeOff = codexSkillIncludeOff(homeDir, cwd || '');
+  return Object.assign(codexSkillListEstimate(homeDir, cwd || ''),
+    { value, dest, state: st.state, link: !!st.link, includeOff,
+      overrides: codexSkillBudgetOverrides(homeDir, cwd || ''), max: CODEX_SKILL_BUDGET_MAX });
+}
+function syncCodexSkillBudget(homeDir, cwd, report, prevRec, planned) {
+  const dest = codexConfigOf(homeDir);
+  const est = codexSkillListEstimate(homeDir, cwd);
+  const st = readConfigState(dest);
+  if (st.state === 'bad') {
+    report.skipped.push('Codex skill 描述預算（' + dest + '）：config.toml 讀不懂或語法有問題，預算沒有寫進去，原檔不動');
+    return prevRec || {};
+  }
+  if (st.link) {
+    // writeSharedFile refuses a linked dest (renaming over it would break
+    // the dotfiles link): say so in skipped, not as a raw error - unless
+    // the linked file already carries a sufficient value, when nothing
+    // needs writing at all.
+    const v = codexSkillBudgetValue(st.text || '');
+    if (!est.count || (v !== null && v >= Math.min(est.tokens, CODEX_SKILL_BUDGET_MAX))) return prevRec || {};
+    report.skipped.push('Codex skill 描述預算（' + dest + '）：config.toml 是連結，看板不寫進連結，預算沒有寫入，描述照預設預算可能被縮短');
+    return prevRec || {};
+  }
+  const text = st.text;
+  const eol = text && text.includes('\r\n') ? '\r\n' : '\n';
+  const segs = tomlSegments(text || '');
+  const skillsSeg = segs.find((s) => !s.array && tomlPathKey(s.parts) === tomlPathKey(['skills']));
+  const lineIdx = skillsSeg ? (skillsSeg.codeIdx || []).find((i) =>
+    /^\s*(?:"max_context_tokens"|'max_context_tokens'|max_context_tokens)\s*=/.test(skillsSeg.lines[i])) ?? -1 : -1;
+  const dottedIdx = (segs[0].codeIdx || []).find((i) => segs[0].lines[i].trim() === SKILL_BUDGET_DOTTED) ?? -1;
+  const ownedLine = lineIdx >= 0 && (skillsSeg.lines[lineIdx].trim() === SKILL_BUDGET_LINE
+    || (prevRec && prevRec.line === sha1(skillsSeg.lines[lineIdx].trim())));
+  const ownedDotted = dottedIdx >= 0;
+  const rec = {};
+  let out = null;
+  const rebuild = () => segs.map((s) => s.lines.join('\n') + (s.lines.length ? '\n' : '')).join('');
+  // Taken back out only when nothing anywhere needs it: the count follows the folder synced from, the config is
+  // your one personal file - removed by a project with no skills, written again by the next, it would flip with
+  // every folder (review 2026-12-22). A sync with a project only ever writes; only one with no folder removes -
+  // and the board's own syncs always carry a folder, so in practice the line stays once written. It is a ceiling,
+  // not a use: kept, it costs nothing.
+  if (!est.count && !cwd) {
+    // No skills left: take our line back out (and our table if it empties).
+    if (ownedDotted) { segs[0].lines.splice(dottedIdx, 1); out = rebuild(); }
+    else if (ownedLine) {
+      skillsSeg.lines.splice(lineIdx, 1);
+      const rest = skillsSeg.lines.slice(1).filter((l) => l.trim() && !l.trim().startsWith('#'));
+      // the table goes only if the board made it (its marker line is right above): a [skills] you wrote stays
+      const prevSeg = segs[segs.indexOf(skillsSeg) - 1];
+      const madeByBoard = !!prevSeg && (prevSeg.codeIdx || []).some((i) => prevSeg.lines[i].trim() === SKILL_BUDGET_MARKER);
+      if (!rest.length && madeByBoard) skillsSeg.lines = skillsSeg.lines.slice(1).filter((l) => l.trim());
+      if (prevSeg && madeByBoard) {
+        const codeSet = new Set(prevSeg.codeIdx || []);
+        prevSeg.lines = prevSeg.lines.filter((l, i) => !(codeSet.has(i) && l.trim() === SKILL_BUDGET_MARKER));
+      }
+      out = rebuild();
+    } else if (prevRec && prevRec.line) rec.line = prevRec.line;   // edited since: theirs now, keep the trail
+    if (out === null) return rec;
+  } else if (!est.count) {
+    return prevRec || {};
+  } else {
+    const need = Math.min(est.tokens, CODEX_SKILL_BUDGET_MAX);
+    for (const o of codexSkillBudgetOverrides(homeDir, cwd)) {
+      if (o.bad) {
+        report.degraded.push('Codex skill 描述預算：' + o.where + ' 讀不懂或語法有問題，無法確認那一層有沒有較小的 max_context_tokens，描述可能被縮短；看板不改那一層');
+      } else if (o.value < need) {
+        report.degraded.push('Codex skill 描述預算：' + o.where + ' 有 max_context_tokens = ' + o.value
+          + '，那一層生效時（專案受信任／profile 被選用）會蓋過個人層的 ' + CODEX_SKILL_BUDGET_MAX + '，描述可能被縮短；看板不改那一層，要調大改那一行');
+      }
+    }
+    if (est.tokens > CODEX_SKILL_BUDGET_MAX) {
+      report.degraded.push('Codex skill 描述預算：' + est.count + ' 個 skill 的描述估計約 ' + est.tokens
+        + ' tokens，超過 Codex 上限 ' + CODEX_SKILL_BUDGET_MAX + '，預算調到上限後描述仍可能被縮短；停用用不到的 skill 或 plugin 可以騰出空間');
+    }
+    const value = codexSkillBudgetValue(text || '');
+    const preamble = segs[0].codeLines;
+    const inlineSkills = preamble.some((l) => /^\s*(?:"skills"|'skills'|skills)\s*=/.test(l));
+    const dottedSkills = preamble.some((l) => /^\s*(?:"skills"|'skills'|skills)\s*\./.test(l));
+    const handLine = lineIdx >= 0 && !ownedLine;
+    // present in any shape and not the board's own line: yours - a value the board cannot read as a number (a
+    // string, say) is still there, and writing a second one would make the file invalid (review 2026-12-22)
+    const present = tomlLookup(text || '', ['skills', 'max_context_tokens']) !== undefined;
+    if (handLine || inlineSkills || (present && !ownedLine && !ownedDotted)) {
+      // Hand-written in some shape: never overwritten, never duplicated.
+      if (value === null || value < need) {
+        report.degraded.push('Codex skill 描述預算：' + dest + ' 已有手寫的 max_context_tokens'
+          + (value === null ? '（值看板讀不懂）' : ' = ' + value)
+          + '，比目前 ' + est.count + ' 個 skill 描述估計需要的約 ' + est.tokens + ' tokens 小，描述可能被縮短；看板不覆寫手寫值，要調大改那一行（上限 ' + CODEX_SKILL_BUDGET_MAX + '）');
+      }
+      return rec;
+    }
+    rec.line = sha1(SKILL_BUDGET_LINE);
+    rec.tokens = est.tokens; rec.count = est.count;
+    if ((ownedLine && skillsSeg.lines[lineIdx].trim() === SKILL_BUDGET_LINE) || ownedDotted) {
+      report.unchanged.push(dest);
+      return rec;
+    }
+    if (skillsSeg && lineIdx >= 0) skillsSeg.lines[lineIdx] = SKILL_BUDGET_LINE + (eol === '\r\n' ? '\r' : '');
+    else if (skillsSeg) skillsSeg.lines.splice(1, 0, SKILL_BUDGET_LINE + (eol === '\r\n' ? '\r' : ''));
+    else if (dottedSkills) {
+      // skills.* dotted keys already define the table; a [skills] header
+      // after them would be invalid TOML. Add the dotted key instead.
+      segs[0].lines.push(SKILL_BUDGET_DOTTED + (eol === '\r\n' ? '\r' : ''));
+      out = rebuild();
+    } else {
+      const block = [SKILL_BUDGET_MARKER, '[skills]', SKILL_BUDGET_LINE].join(eol) + eol;
+      out = (text || '') + ((text || '') && !(text || '').endsWith(eol + eol) ? ((text || '').endsWith(eol) ? eol : eol + eol) : '') + block;
+    }
+    if (out === null) out = rebuild();
+  }
+  if (planned && !planned[dest]) planned[dest] = { fp: sha1(stable(rec)), scope: 'home', from: 'codex skill budget', provider: 'codex' };
+  if (out !== (text || '')) {
+    const badOut = tomlSyntaxError(out);
+    if (badOut) {
+      report.skipped.push('Codex skill 描述預算（' + dest + '）：編輯後 config.toml 語法會壞（' + badOut + '），沒有寫進去，原檔不動');
+      return prevRec || {};
+    }
+    try { writeSharedFile(dest, out, text !== null); report.synced.push(dest); }
+    catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); return prevRec || {}; }
+  }
+  return rec;
 }
 function syncGeminiEnv(dest, env, scopeLabel, report, prevKeys) {
   let text = null;
@@ -4674,6 +5140,13 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       report, prev.settings || {}, planned, excludePrivate, hooksOn, o.modelMap, gi);
     const partsOwnership = syncParts(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini },
       report, prev.parts || {}, planned, emit, excludePrivate, kept);
+    // Skill-list budget last: workflows became skills in syncParts, commands
+    // and native skills earlier - the estimate reads the destinations as
+    // this sync left them. Only a Codex sync touches Codex's config; other
+    // providers' syncs keep the ownership record as it was.
+    const skillBudgetOwnership = wantCodex
+      ? syncCodexSkillBudget(homeDir, cwd, report, prev.skillBudget || {}, planned)
+      : (prev.skillBudget || {});
     // Handler/MCP proxy specs whose hook/server vanished go now (they can
     // hold secrets); only this sync's providers and scopes are swept, so
     // another provider's or another folder's specs stay.
@@ -4966,7 +5439,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // by content hash) and the last run's converted/native list, so the
       // report is one place for all three providers (2026-12-18).
       mcp: mcpOwnership, mcpReport: report.mcp,
-      settings: settingsOwnership, parts: partsOwnership, memoryHarvest: memHarvest, sources: sourceRegistry, dirs: Object.assign({}, retainedDirs, plannedDirs),
+      settings: settingsOwnership, parts: partsOwnership, skillBudget: skillBudgetOwnership, memoryHarvest: memHarvest, sources: sourceRegistry, dirs: Object.assign({}, retainedDirs, plannedDirs),
       // Plugin scripts snapshots (phase 3): which copy each plugin root
       // resolved to. Previous records ride along while their folder is
       // still there (another provider's sync must not forget them).
@@ -5096,6 +5569,6 @@ module.exports = {
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot, shellResolve,
   expandImports, envFor, geminiEnvKey, argsHoldSecret, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
   projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,
-  settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection,
+  settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection, codexSkillBudget, CODEX_SKILL_BUDGET_MAX,
   Memory, PluginParts, sourceOfPath, boardProductOrigin, listNativeSkills, listNativeAgents, listNativeCommands, PROVIDER_WORD, partsCollect, partsRoots, binPathFor, monitorSpecs, snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,
 };

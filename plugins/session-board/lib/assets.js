@@ -486,6 +486,42 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
   }
 
+  // Codex skill-list budget (2026-12-22): Codex shortens skill descriptions
+  // over its list budget (default ~2% of the window); sync raises
+  // [skills] max_context_tokens to the 10000 ceiling in the personal
+  // config. The row states what is actually in effect - not yet written,
+  // a hand value, an overriding project/profile layer, an unreadable
+  // config, or a total over the ceiling are each said, never "fits".
+  {
+    const budget = P.codexSkillBudget(homeDir, cwd);
+    // only for someone using Codex: ~/.agents/skills is shared with other tools (review 2026-12-22)
+    if ((budget.count && fs.existsSync(path.dirname(budget.dest))) || budget.value !== null) {
+      const row = makeRow('settings', 'Codex skill 描述預算', budget.dest, '個人', 'codex');
+      note(row, '只有 Codex 有這個預算（skill 清單佔 context 的上限，預設約視窗的 2%，超過就縮短描述）', ['copilot', 'gemini']);
+      const need = Math.min(budget.tokens, budget.max);
+      let degraded = false;
+      const say = (why) => { degraded = true; degrade(row, why, ['codex']); };
+      if (budget.includeOff) say(budget.includeOff + ' 把 skill 清單關掉了（include_instructions = false），那一層生效時清單不進 context，預算調多大都沒用；這是手寫的選擇，看板不改');
+      if (budget.state === 'bad') say(budget.dest + ' 讀不懂或語法有問題，預算寫不進去，描述照預設預算可能被縮短；修好那個檔再同步');
+      else if (budget.link && (budget.value === null || budget.value < need)) say(budget.dest + ' 是連結，看板不寫進連結，預算沒有寫入，描述照預設預算可能被縮短');
+      else if (budget.value === null && budget.count) say('預算還沒寫入（下次 Codex 同步時寫到上限 ' + budget.max + '），目前照預設預算，描述可能被縮短');
+      else if (budget.value !== null && budget.value < need) say('config.toml 裡手寫的 max_context_tokens = ' + budget.value + '，比 ' + budget.count
+        + ' 個 skill 描述估計需要的約 ' + budget.tokens + ' tokens 小，描述可能被縮短；看板不覆寫手寫值，要調大改那一行（上限 ' + budget.max + '）');
+      for (const o of budget.overrides) {
+        if (o.bad) say(o.where + ' 讀不懂或語法有問題，無法確認那一層有沒有較小的 max_context_tokens，描述可能被縮短；看板不改那一層');
+        else if (o.value < need) say(o.where + ' 有 max_context_tokens = ' + o.value
+          + '，那一層生效時（專案受信任／profile 被選用）會蓋過個人層，描述可能被縮短；看板不改那一層，要調大改那一行');
+      }
+      if (budget.tokens > budget.max) say(budget.count + ' 個 skill 的描述估計約 ' + budget.tokens + ' tokens，超過 Codex 上限 ' + budget.max
+        + '，預算調到上限後描述仍可能被縮短；停用用不到的 skill 或 plugin 可以騰出空間');
+      if (!degraded) {
+        note(row, 'max_context_tokens 現在是 ' + budget.value + (budget.value > budget.max ? '（Codex 實際夾到上限 ' + budget.max + '）' : '')
+          + '；目前 ' + budget.count + ' 個 skill 描述估計約 ' + budget.tokens + ' tokens，估計裝得下。預算是上限不是用量，清單只佔描述本身的大小', ['codex']);
+      }
+      rows.push(row);
+    }
+  }
+
   // output styles
   const selectedStyle = styleNameOf();
   const addStyles = (dir, scope) => {
