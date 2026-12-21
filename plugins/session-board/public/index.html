@@ -10993,7 +10993,7 @@ function drawHeadNow() {
     // no sandbox codenames (2026-12-11). s.mode alone is read: the board sends the effective mode, so
     // the words cannot promise a mode the run does not use (a second source here said plan while the
     // run used the ordinary mode - review 2026-12-11)
-    const [modeLine, modeTitle] = provModeText(s.provider, s.access || '', s.accessSource || '');
+    const [modeLine, modeTitle] = provModeText(s.provider, s.access || '', s.accessSource || '', s.accessDetail || null);
     const md = el('div', 's mode' + (s.access === 'full' ? ' loose' : ''), modeLine);
     md.title = modeTitle;
     md.id = 'modeLine';
@@ -12276,7 +12276,7 @@ document.addEventListener('drop', (e) => {
 // a bypass the user opted into (collaboration / schedule); the board's
 // own integration conversation never reaches this line.
 // -> [the line under the title, its hover words]
-function provModeText(provider, access, source) {
+function provModeText(provider, access, source, detail) {
   const name = provWord(provider);
   const tail = '額度卡與終端機互通是 Claude 的，不適用於這個對話。';
   if (access === 'read-only') return ['看板唯讀：' + name + ' 只能看，不能改檔、不能跑會改東西的指令，也不會跳授權卡',
@@ -12290,6 +12290,25 @@ function provModeText(provider, access, source) {
   // brought it back to the user's config (review 2026-12-21)
   if (provider === 'codex' && source === 'legacy') return ['Codex 授權還沒回到你自己的 Codex 設定，下一則訊息會先處理',
     '這個對話還帶著以前看板給它的授權（可能不跳授權卡、也可能唯讀），所以現在不保證會跳卡。下一則訊息送出時，看板會先把授權換回你 ~/.codex/config.toml 的設定，換不過去會在對話裡明說、不會默默照舊跑。' + tail];
+  // Codex reported values other than the config (its own downgrade, a
+  // trusted-folder default, an unreadable config): the line shows the
+  // actual values it reported, in every such case and for as long as
+  // they stand - not 照它自己的設定 over a read-only reported against
+  // a workspace-write config (review 2026-12-21). detail is the board's
+  // one source for this (s.accessDetail), as access is for the rest.
+  if (provider === 'codex' && source === 'actual' && detail && detail.sandbox) {
+    const plain = { 'read-only': '只能看、不能改檔', 'workspace-write': '只能寫這個資料夾', 'danger-full-access': '整台電腦放行' }[detail.sandbox] || '';
+    const asks = detail.approvalPolicy === 'never' ? '不會跳授權卡' : '要核准時會在這裡跳授權卡';
+    const assumed = Array.isArray(detail.assumed) && detail.assumed.includes('sandbox') && detail.sandbox === 'workspace-write';
+    const want = detail.wantSandbox ? detail.wantSandbox + '／' + (detail.wantApproval || '未知') : '';
+    const line = 'Codex 回報為 ' + detail.sandbox + (plain ? '（' + plain + '）' : '') + '／' + detail.approvalPolicy
+      + (assumed ? '，你沒有在設定裡寫 sandbox，這是它對這個資料夾的預設' : want ? '，跟你的設定 ' + want + ' 不一樣' : '，你的設定看板讀不懂')
+      + '；' + asks;
+    const title = '看板不另外卡，但這一輪 Codex 實際回報的授權是 ' + detail.sandbox + '／' + detail.approvalPolicy
+      + (want ? '，不是你 ~/.codex/config.toml 裡的 ' + want : '，而你的 config.toml 有看板讀不懂的授權設定（例如 profile）')
+      + '。照實際值跑，要問的時候授權卡就出現在這個對話裡；想改請在終端機用 Codex 檢查它的授權設定（/permissions）。' + tail;
+    return [line, title];
+  }
   if (provider === 'codex') return ['Codex 授權照它自己的設定（config.toml），要核准時會在這裡跳授權卡',
     '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
   if (provider === 'gemini') return ['Gemini 授權照它自己的設定',
@@ -16979,7 +16998,10 @@ function drawSideQuota() {
     d.append(quotaAskBtn());
     box.append(d);
   }
-  const row = (label, w) => {
+  // ownAge: this window's own time, said on its row when the windows on
+  // the card are not all the same age (a kept old window beside a fresh
+  // answer -- the fresh row must not wear the old one's age, 2026-12-21)
+  const row = (label, w, ownAge) => {
     const r = el('div', 'sq');
     const span = w.minutes ? w.minutes * 60000 : QUOTA_SPAN[label], tp = quotaTimePct(w, span), heat = quotaHeat(w.pct, tp);
     // (the time shown rounded down: review 2026-12-04, 9.6% gone and still in the grace was written 10%, 29.6% gone beside
@@ -16990,11 +17012,12 @@ function drawSideQuota() {
     const sl = el('span', 'sl', label); sl.append(el('span', 'sx', '額度'));   // "額度" left out on a phone, where the two stand side by side
     // (said in words as well, not by its color alone - and on a phone, where there is no hovering for the title)
     const sr = el('span', 'sr', left(w.resetsAt) + '後重置');
+    if (ownAge) { const a = ago(Date.now() - ownAge); sr.append(el('span', 'sq-sep', ' · '), el('span', 'sq-age', a === '剛剛' ? a : a + '前')); }
     if (out) sr.append(el('span', 'sq-sep', ' · '), el('span', 'sq-out', gap || out));   // (a line of its own on a phone: see .sq-out; the gap before the reset, or 已經用完)
     r.append(sl, bar, el('b', '', w.pct + '%'), sr);
     // (the color said in words too: not by color alone)
     const pace = w.pct >= 100 ? '，已經用完' : tp == null ? '' : !paced ? '，週期剛開始（時間過了 ' + tpShown + '%），還不判斷快慢' : fast ? '，時間才過 ' + tpShown + '%，用得比時間快' + (w.pct - tp >= QUOTA_AHEAD_HOT ? '很多' : '') + '，照這個速度' + out + '，到重置前' + gap.replace('空窗約', '會空窗約') + (w.pct - tp >= QUOTA_AHEAD_HOT ? '，放慢一點' : '') : '，時間過了 ' + tpShown + '%，用量沒有超前';
-    r.title = label + '額度已用 ' + w.pct + '%' + pace + '；' + left(w.resetsAt) + '後重置。直線是時間走到的位置，整個帳號所有 session 共用';
+    r.title = label + '額度已用 ' + w.pct + '%' + pace + '；' + left(w.resetsAt) + '後重置' + (ownAge ? '；這一列是' + (ago(Date.now() - ownAge) === '剛剛' ? '剛剛' : ago(Date.now() - ownAge) + '前') + '查到的數字' : '') + '。直線是時間走到的位置，整個帳號所有 session 共用';
     box.append(r);
   };
   // the 5-hour row stays even when its window is not running (2026-12-21):
@@ -17010,10 +17033,13 @@ function drawSideQuota() {
     r.title = '5 小時額度' + word + '：這個帳號有 5 小時額度，' + (age ? (age === '剛剛' ? '剛剛查到的數字說' : age + '前查到的數字說') : '上次查到的數字說') + '沒有在計時，下次用才開始算，整個帳號所有 session 共用';
     box.append(r);
   };
+  let mixedAges = false;
   if (pq) {
+    const ages = pq.windows.map((w) => w.seenAt || pq.seenAt).filter(Boolean);
+    mixedAges = ages.length > 1 && Math.max(...ages) - Math.min(...ages) > 60000;
     if (!pq.windows.some((w) => w.minutes === FIVE_HOUR_MINUTES)
-      && (pq.fiveHourState === 'idle' || pq.fiveHourState === 'over')) idleRow(pq.fiveHourState, pq.seenAt);
-    for (const w of pq.windows) row(quotaWindowLabel(w.minutes), w);
+      && (pq.fiveHourState === 'idle' || pq.fiveHourState === 'over')) idleRow(pq.fiveHourState, pq.fiveHourSeenAt || pq.seenAt);
+    for (const w of pq.windows) row(quotaWindowLabel(w.minutes), w, mixedAges ? (w.seenAt || pq.seenAt) : 0);
     // used up by the server's one judgment (the queue item's usedUp --
     // the same one the relay question stands on), but no bar at 100% to
     // say so (a reached limit under a running window, credits gone
@@ -17050,7 +17076,8 @@ function drawSideQuota() {
     const at = phoneMq.matches && lines.length > 1 ? box.appendChild(el('div', 'sr')) : lines.pop();
     // (after when it runs out - a line of its own on a phone - the dot is hidden there with it: the next line began with it)
     if (at.textContent) at.append(at.lastChild && at.lastChild.classList && at.lastChild.classList.contains('sq-out') ? el('span', 'sq-sep', ' · ') : ' · ');
-    at.append(age(), quotaAskBtn());
+    if (mixedAges) at.append(quotaAskBtn());   // each row already says its own age; one card age would be a lie for one of them
+    else at.append(age(), quotaAskBtn());
   } else if (!unknown && !pq && q.from === 'asked' && q.seenAt) {
     // an answer with no window to show (none running, just reset, or one not understood): said so, and it can be asked again
     const d = el('div', 'sr', '目前沒有可顯示的額度 · '); d.append(age(), quotaAskBtn()); box.append(d);

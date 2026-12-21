@@ -127,3 +127,27 @@ test('Codex answered but stays up after its input closes: reaped after the grace
   t.mock.timers.tick(3000);
   assert.strictEqual(f.runs[0].killed, true, 'still running after the grace: killed, not left in the board');
 });
+
+test('the reap timer is ref’d: a bare process closing inside the grace still reaps the server (review 2026-12-21)', () => {
+  // unref’d, the timer was the only handle left once the answer resolved:
+  // a board closed inside the 3 s grace exited before it fired and the
+  // answered app-server was orphaned. In a bare child nothing masks it:
+  // the kill must happen, and the process must still end (bounded grace).
+  const path = require('path');
+  const t0 = Date.now();
+  const bare = require('child_process').spawnSync(process.execPath, ['-e',
+    'const { WhoAmI } = require(' + JSON.stringify(path.join(__dirname, '..', 'lib', 'whoami')) + ');'
+    + 'const { EventEmitter } = require("events");'
+    + 'const spawn = () => { const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.exitCode = null;'
+    + ' p.kill = () => { console.log("reaped"); p.exitCode = 1; };'
+    + ' p.stdin = { write(s) { for (const line of String(s).split("\\n").filter(Boolean)) { const m = JSON.parse(line);'
+    + '   if (m.id === 1) setImmediate(() => p.stdout.emit("data", JSON.stringify({ id: 1, result: {} }) + "\\n"));'
+    + '   if (m.id === 2) setImmediate(() => p.stdout.emit("data", JSON.stringify({ id: 2, result: { account: { type: "chatgpt", email: "j@x.test", planType: "plus" } } }) + "\\n")); } },'
+    + ' end() {} }; return p; };'
+    + 'const w = new WhoAmI({ claudeStatus: async () => null, codexBin: () => "codex", spawn });'
+    + 'w.codex(); w.settle(2000).then(() => console.log("answered"));'],
+    { encoding: 'utf8', timeout: 10000 });
+  assert.strictEqual(bare.stdout.trim(), 'answered\nreaped',
+    'the process stayed for the grace and reaped the server instead of exiting on the answer');
+  assert.ok(Date.now() - t0 < 9000, 'and still ended: the grace is bounded, the board is not held open');
+});
