@@ -436,8 +436,8 @@ class Channels {
       // a restart tells them as unsent instead of losing them; the log gets them only when they run
       turnQueue: c.turnQueue && c.turnQueue.length ? c.turnQueue.slice(-20) : undefined,
       hookContext: c.hookContext && c.hookContext.length ? c.hookContext.slice(-10) : undefined,   // proxied-hook context waiting for the next prompt (lib/boardhooks.js)
-      copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined,   // a Copilot conversation's session to resume, and its usage (credits unknown unless reported)
-      geminiSessionId: c.geminiSessionId || undefined, geminiUsage: c.geminiUsage || undefined,   // a Gemini conversation's session to resume, and its token usage as reported
+      copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined, copilotAccess: c.copilotAccess || undefined,   // a Copilot conversation's session to resume, its usage, and a board-imposed mode still to unstick (red-blue 2026-12-22: unpersisted, a restart forgot the yolo/allow-all it owed)
+      geminiSessionId: c.geminiSessionId || undefined, geminiUsage: c.geminiUsage || undefined, geminiAccess: c.geminiAccess || undefined,   // a Gemini conversation's session to resume, its token usage, and the same unstick marker
       // a cross-provider handoff (lib/handoff.js, 2026-12-11): the original is marked handed off (and to
       // which continuation), the continuation remembers where it came from - both shown in the list, both
       // kept across a restart so a handed-off conversation is not handed off again
@@ -1758,7 +1758,7 @@ class Channels {
           } else usageTotal = ev.usage;
           continue;
         }
-        if (ev.type === 'thread' || ev.type === 'session') { if (c[ad.idField] !== (ev.threadId || ev.sessionId)) { c[ad.idField] = ev.threadId || ev.sessionId; this._save(); } if (ev.model) c.modelSeen = ev.model; continue; }
+        if (ev.type === 'thread' || ev.type === 'session') { const nid = ev.threadId || ev.sessionId; if (typeof nid === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(nid) && c[ad.idField] !== nid) { c[ad.idField] = nid; this._save(); } if (ev.model) c.modelSeen = String(ev.model).slice(0, 80); continue; }   // an id the board cannot resume by is not stored over a good one (red-blue 2026-12-22)
         if (ev.type === 'usage') {   // Copilot per-call tokens, when reported: counted, never invented
           const u = c.copilotUsage = c.copilotUsage || ProviderUsage.emptyCopilot();   // the shape lives in lib/provider-usage.js (2026-12-12)
           ProviderUsage.noteCopilotCall(u, ev); continue;   // cumulative and this month's share, one place (2026-12-11)
@@ -1799,7 +1799,7 @@ class Channels {
             c.codexAccess = ''; c.codexSticky = alignEff || { sandbox: alignWant.sandbox, approvalPolicy: alignWant.approvalPolicy };
             c.codexStickyFrom = 'aligned'; c.codexCfgFp = alignWant.fingerprint; c.codexAppServer = true;
           }
-          if (ev.sessionId && c[ad.idField] !== ev.sessionId) { c[ad.idField] = ev.sessionId; }
+          if (typeof ev.sessionId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(ev.sessionId) && c[ad.idField] !== ev.sessionId) { c[ad.idField] = ev.sessionId; }
           if (c.provider === 'codex' && !ev.isError && (ev.usage || usageTotal)) {   // a failed turn's replayed total is not a new turn
             // The reported usage is the thread's RUNNING TOTAL, not this turn's (2026-12-11,
             // lib/codex.js header): a resumed run re-reports every earlier turn, so adding it
@@ -1865,6 +1865,7 @@ class Channels {
     const rpcDisarm = () => { if (rpcTimer) { clearTimeout(rpcTimer); rpcTimer = null; } };
     const rpcEnd = () => {
       rpcDisarm();
+      if (c._decisionIds) for (const [id, e] of [...c._decisionIds]) if (e && e.proc === p) c._decisionIds.delete(id);   // a verdict for a dead turn's decision is not the next turn's news
       this._clearPending(c);   // cards die with the turn, not 3 seconds later at exit
       try { p.stdin.end(); } catch (e) {}
       const t = setTimeout(() => { try { this.killTree(p); } catch (e) {} }, 3000); if (t.unref) t.unref();
@@ -2171,16 +2172,17 @@ class Channels {
     // Codex - a provider's own approval request becomes the board card,
     // the decision returns in-turn. Board-owned turns answer by policy.
     let rpcSessionId = '';
-    const makeCard = (rpcId, method, params, card, questions) => {
+    const makeCard = (rpcId, method, params, card, questions, sessionId) => {
       if (sawResult) return;   // a request after the turn ended gets no card on a dead turn
       if ([...c.pending.values()].some((r) => r.provider === c.provider && r.proc === p && r.rpcId === rpcId && r.method === method)) return;
       const requestId = c.provider + ':' + crypto.randomUUID();
-      const req = { request_id: requestId, provider: c.provider, proc: p, rpcId, method, params, card, questions, sessionId: rpcSessionId };
+      const req = { request_id: requestId, provider: c.provider, proc: p, rpcId, method, params, card, questions, sessionId: sessionId || rpcSessionId };
       c.pending.set(requestId, req); c.changedAt = Date.now();
       this._emit(c, this._permissionEvent(req));
       this._emit(c, { type: 'state', status: this.status(c) });
     };
     const rpcRequest = (method, params) => rpcSend({ jsonrpc: '2.0', method, id: (rpcExpect = ++rpcId), params });
+    let copilotUnstick = false, geminiUnstick = false, geminiCaps = null, wantSessionId = '';   // unstick owed until its mode/session answer lands; wantSessionId: the resume asked for, to say when context did not come back
     const onCopilot = (msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.method === 'session.event') {
@@ -2188,10 +2190,17 @@ class Channels {
         if (!ev || typeof ev.type !== 'string') return;
         if (ev.type === 'permission.requested') {
           const d = ev.data || {};
-          if (d.resolvedByHook || !d.requestId) return;
+          if (d.resolvedByHook) return;
+          if (!d.requestId) { rpcFail('Copilot 要核准一個動作，卻沒有給請求編號，看板沒辦法把決定送回去，這一輪先結束，免得它一直等下去。'); return; }   // no id: no card could ever answer it, silence would hang the turn (red-blue 2026-12-22)
+          const evSessionId = String((msg.params && msg.params.sessionId) || d.sessionId || rpcSessionId || '');
           const policy = Copilot.accessDecision(access, d.permissionRequest);
-          if (policy) { rpcSend({ jsonrpc: '2.0', method: 'session.permissions.handlePendingPermissionRequest', id: ++rpcId, params: { sessionId: rpcSessionId, requestId: d.requestId, result: policy } }); return; }
-          makeCard(d.requestId, 'permission.requested', d, Copilot.approvalCard(d.permissionRequest));
+          if (policy) {
+            const decisionId = 'board:' + crypto.randomUUID();
+            (c._decisionIds = c._decisionIds || new Map()).set(decisionId, { policy: true, proc: p });
+            rpcSend({ jsonrpc: '2.0', method: 'session.permissions.handlePendingPermissionRequest', id: decisionId, params: { sessionId: evSessionId, requestId: d.requestId, result: policy } });
+            return;
+          }
+          makeCard(d.requestId, 'permission.requested', d, Copilot.approvalCard(d.permissionRequest), undefined, evSessionId);
           return;
         }
         if (ev.type === 'permission.completed') {
@@ -2213,9 +2222,9 @@ class Channels {
         const params = msg.params || {};
         if (msg.method === 'userInput.request' && params.question && !access) {
           const choices = Array.isArray(params.choices) ? params.choices : [];
-          makeCard(msg.id, msg.method, params, null, [{ id: 'answer', question: String(params.question), header: '',
+          makeCard(msg.id, msg.method, params, null, [{ id: 'answer', question: String(params.question).slice(0, 2000), header: '',
             isSecret: false, isOther: params.allowFreeform !== false,
-            options: choices.map((x) => ({ label: String(x), description: '' })) }]);
+            options: choices.slice(0, 20).map((x) => ({ label: String(x && typeof x === 'object' ? x.label || '' : x).slice(0, 300), description: '' })).filter((o) => o.label) }]);
           return;
         }
         if (msg.method === 'userInput.request') { rpcSend({ jsonrpc: '2.0', id: msg.id, result: { answer: '', wasFreeform: true } }); return; }
@@ -2224,9 +2233,21 @@ class Channels {
         rpcSend({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'session-board does not support ' + String(msg.method).slice(0, 80) } });
         return;
       }
-      if (c._decisionIds && c._decisionIds.has(msg.id)) {   // the server's verdict on a card decision: an error is said, not shown as approved
+      if (c._decisionIds && c._decisionIds.has(msg.id)) {   // the server's verdict on a decision: an error is said, not shown as approved, and the card comes back (red-blue 2026-12-22: removing it left the permission pending server-side and the turn hung)
+        const entry = c._decisionIds.get(msg.id);
         c._decisionIds.delete(msg.id);
-        if (msg.error) this._noticeOnce(c, 'Copilot 沒有接受剛才的授權決定（' + String((msg.error && msg.error.message) || '未知錯誤').slice(0, 300) + '），那一步沒有放行。');
+        if (msg.error) {
+          entry.error = String((msg.error && msg.error.message) || '未知錯誤').slice(0, 300);
+          if (entry.policy) { rpcFail('Copilot 沒有接受看板的授權決定（' + entry.error + '），那一步沒有放行，這一輪先結束。'); return; }
+          if (entry.req && c.pending.has(entry.requestId)) return;   // answer() has not taken the card down yet: it reports the failure itself, card standing
+          this._noticeOnce(c, 'Copilot 沒有接受剛才的授權決定（' + entry.error + '），那一步沒有放行，授權卡已經放回來，可以再按一次。');
+          if (entry.req && c.proc === p && !sawResult && !c.pending.has(entry.requestId)) {
+            entry.req._dead = false;
+            c.pending.set(entry.requestId, entry.req); c.changedAt = Date.now();
+            this._emit(c, this._permissionEvent(entry.req));
+            this._emit(c, { type: 'state', status: this.status(c) });
+          }
+        }
         return;
       }
       if (msg.id === undefined || msg.id === null || msg.id !== rpcExpect) return;
@@ -2234,9 +2255,10 @@ class Channels {
         const why = String((msg.error && msg.error.message) || '未知錯誤');
         // a stored session the runtime no longer has: start fresh once
         if (rpcStage === 'session' && c.copilotSessionId && !retriedStart && /not found|no such|unknown session|does not exist/i.test(why)) {
-          retriedStart = true; c.copilotSessionId = ''; this._save();
+          retriedStart = true; c.copilotSessionId = ''; wantSessionId = ''; this._save();
+          this._noticeOnce(c, 'Copilot 以前的對話接不回來了，這一則從新的 Copilot 對話開始，它不會記得前面聊過的內容。');
           rpcStage = 'session'; rpcArm();
-          rpcRequest('session.create', Copilot.sessionParams({ cwd: c.cwd, access }));
+          rpcRequest('session.create', Copilot.sessionParams({ cwd: c.cwd, access: access || (copilotUnstick ? 'read-only' : '') }));
           return;
         }
         rpcFail('Copilot 這一輪失敗了：' + why.slice(0, 500)); return;
@@ -2244,11 +2266,25 @@ class Channels {
       const r = msg.result || {};
       if (rpcStage === 'ping') {
         rpcStage = 'session'; rpcArm();
-        const sp = Copilot.sessionParams({ sessionId: c.copilotSessionId, cwd: c.cwd, access });
+        // A board-imposed allow-all/manual may still be this session's mode
+        // after 全部不問 is cancelled (red-blue 2026-12-22): an ordinary
+        // turn then resumes in manual - every request surfaces as a card -
+        // instead of silently running at the imposed mode. The marker
+        // clears only when that resume lands (session stage below); the
+        // next ordinary turn sends no mode again, Copilot's own decides.
+        copilotUnstick = !access && !!c.copilotAccess;
+        if (access) { c.copilotAccess = access; this._save(); }
+        const sp = Copilot.sessionParams({ sessionId: c.copilotSessionId, cwd: c.cwd, access: access || (copilotUnstick ? 'read-only' : '') });
+        wantSessionId = sp.sessionId || '';
+        if (c.copilotSessionId && !wantSessionId) this._noticeOnce(c, 'Copilot 以前的對話編號看板存不下來，這一則從新的 Copilot 對話開始，它不會記得前面聊過的內容。');
         rpcRequest(sp.sessionId ? 'session.resume' : 'session.create', sp);
       } else if (rpcStage === 'session') {
         rpcSessionId = String(r.sessionId || c.copilotSessionId || '');
-        if (rpcSessionId && c.copilotSessionId !== rpcSessionId) { c.copilotSessionId = rpcSessionId; this._save(); }
+        if (wantSessionId && rpcSessionId && rpcSessionId !== wantSessionId) this._noticeOnce(c, 'Copilot 回來的不是以前那個對話，這一則從新的 Copilot 對話開始，它不會記得前面聊過的內容。');
+        if (rpcSessionId && Copilot.sessionParams({ sessionId: rpcSessionId }).sessionId) { if (c.copilotSessionId !== rpcSessionId) { c.copilotSessionId = rpcSessionId; this._save(); } }
+        else if (rpcSessionId) this._noticeOnce(c, 'Copilot 回報的對話編號看板存不下來，下一則訊息可能接不回這次的上下文。');
+        if (copilotUnstick) { copilotUnstick = false; c.copilotAccess = ''; this._save(); this._noticeOnce(c, '這個對話之前被看板設成全部不問（或唯讀），這一輪先改成每個動作都跳授權卡，免得取消全部不問之後還默默放行；下一輪起照 Copilot 自己的設定。'); }
+        if ((imgFiles || []).some((f) => !fs.existsSync(f))) { rpcFail('有圖片檔案不見了，這一輪先不送，免得 Copilot 沒看到圖卻照做。請重新附圖再送。'); return; }
         rpcStage = 'send'; rpcArm();
         rpcRequest('session.send', Copilot.sendParams({ sessionId: rpcSessionId, text: promptText, images: imgFiles }));
       } else if (rpcStage === 'send') { rpcStage = 'running'; rpcDisarm(); }
@@ -2258,7 +2294,7 @@ class Channels {
       if (msg.method === 'session/request_permission' && msg.id !== undefined && msg.id !== null) {
         const params = msg.params || {};
         if (access) {   // board-owned: yolo/plan already set, a request still asked is answered by policy
-          rpcSend({ jsonrpc: '2.0', id: msg.id, result: Gemini.approvalDecision(params, access === 'full' ? 'once' : 'deny') });
+          rpcSend({ jsonrpc: '2.0', id: msg.id, result: Gemini.approvalDecision(params, access === 'full' ? 'full' : 'deny') });   // full: the widest Gemini offered, a once it never offered would cancel a 全部不問 step (red-blue 2026-12-22)
           return;
         }
         makeCard(msg.id, msg.method, params, Gemini.approvalCard(params));
@@ -2281,7 +2317,8 @@ class Channels {
         const why = String((msg.error && msg.error.message) || '未知錯誤');
         // an id from the stream-json era may not load over ACP: fresh once
         if (rpcStage === 'session' && c.geminiSessionId && !retriedStart && /not found|no such|unknown session|does not exist/i.test(why)) {
-          retriedStart = true; c.geminiSessionId = ''; this._save();
+          retriedStart = true; c.geminiSessionId = ''; wantSessionId = ''; this._save();
+          this._noticeOnce(c, 'Gemini 以前的對話接不回來了，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
           rpcStage = 'session'; rpcArm();
           rpcRequest('session/new', Gemini.sessionParams({ cwd: c.cwd }));
           return;
@@ -2296,22 +2333,34 @@ class Channels {
       const r = msg.result || {};
       if (rpcStage === 'initialize') {
         rpcStage = 'session'; rpcArm();
+        geminiCaps = r.agentCapabilities && typeof r.agentCapabilities === 'object' ? r.agentCapabilities : null;
         const sp = Gemini.sessionParams({ sessionId: c.geminiSessionId, cwd: c.cwd });
-        rpcRequest(sp.sessionId ? 'session/load' : 'session/new', sp);
+        wantSessionId = sp.sessionId || '';
+        if (c.geminiSessionId && !wantSessionId) this._noticeOnce(c, 'Gemini 以前的對話編號看板存不下來，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
+        if (wantSessionId && geminiCaps && geminiCaps.loadSession === false) {
+          wantSessionId = ''; c.geminiSessionId = ''; this._save();
+          this._noticeOnce(c, '這個 Gemini 版本不支援接回以前的對話，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
+          rpcRequest('session/new', Gemini.sessionParams({ cwd: c.cwd }));
+        } else rpcRequest(sp.sessionId ? 'session/load' : 'session/new', sp);
       } else if (rpcStage === 'session') {
         rpcSessionId = String(r.sessionId || c.geminiSessionId || '');
-        if (rpcSessionId && c.geminiSessionId !== rpcSessionId) { c.geminiSessionId = rpcSessionId; this._save(); }
+        if (wantSessionId && rpcSessionId && rpcSessionId !== wantSessionId) this._noticeOnce(c, 'Gemini 回來的不是以前那個對話，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
+        if (rpcSessionId && Gemini.sessionParams({ sessionId: rpcSessionId }).sessionId) { if (c.geminiSessionId !== rpcSessionId) { c.geminiSessionId = rpcSessionId; this._save(); } }
+        else if (rpcSessionId) this._noticeOnce(c, 'Gemini 回報的對話編號看板存不下來，下一則訊息可能接不回這次的上下文。');
         const seenModel = (r.models && r.models.currentModelId) || r.model || '';
-        if (seenModel) c.modelSeen = String(seenModel);
+        if (typeof seenModel === 'string' && seenModel) c.modelSeen = seenModel.slice(0, 80);
         let mode = Gemini.setModeParams({ sessionId: rpcSessionId, access });
         if (access) { c.geminiAccess = access; this._save(); }
-        else if (c.geminiAccess) {   // a board-imposed yolo/plan must not stick after 全部不問 is cancelled
-          c.geminiAccess = ''; this._save();
+        else if (c.geminiAccess) {   // a board-imposed yolo/plan must not stick after 全部不問 is cancelled; the marker clears only when set_mode lands (mode stage), a failed unstick retries next turn
+          geminiUnstick = true;
           mode = { sessionId: rpcSessionId, modeId: 'default' };
         }
         if (mode) { rpcStage = 'mode'; rpcArm(); rpcRequest('session/set_mode', mode); }
         else sendGeminiPrompt();
-      } else if (rpcStage === 'mode') sendGeminiPrompt();
+      } else if (rpcStage === 'mode') {
+        if (geminiUnstick) { geminiUnstick = false; c.geminiAccess = ''; this._save(); }
+        sendGeminiPrompt();
+      }
       else if (rpcStage === 'prompt') {
         applyEvents(Gemini.flushPending(pending));
         const stop = String(r.stopReason || 'end_turn');
@@ -2326,6 +2375,7 @@ class Channels {
       const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp' };
       const images = (imgFiles || []).map((f) => { try { return { data: fs.readFileSync(f).toString('base64'), mimeType: MIME[path.extname(f).toLowerCase()] || 'image/png' }; } catch (e) { return null; } }).filter(Boolean);
       if ((imgFiles || []).length && images.length < imgFiles.length) { rpcFail('有圖片檔案不見了，這一輪先不送，免得 Gemini 沒看到圖卻照做。請重新附圖再送。'); return; }
+      if (images.length && geminiCaps && geminiCaps.promptCapabilities && geminiCaps.promptCapabilities.image === false) { rpcFail('這個 Gemini 版本說它不支援圖片輸入，這一輪先不送，免得它沒看到圖卻照做。請更新 Gemini CLI，或先用文字說明。'); return; }
       rpcRequest('session/prompt', Gemini.promptParams({ sessionId: rpcSessionId, text: promptText, images }));
     };
     const onEvent = (e) => { if (ad.rpc === 'copilot') onCopilot(e); else if (ad.rpc === 'gemini') onGemini(e); else if (ad.rpc) onRpc(e); else applyEvents(ad.normalize(e, pending)); };
@@ -2372,6 +2422,7 @@ class Channels {
       if (!sawResult) flushPending();
       c.proc = null;
       rpcDisarm();
+      if (c._decisionIds) for (const [id, e] of [...c._decisionIds]) if (e && e.proc === p) c._decisionIds.delete(id);
       this._clearPending(c);   // an approval card whose process is gone must not linger on the page
       // A quota error that only reached stderr (no JSONL error event) is still the relay signal -
       // but only from a turn that actually died (errText is set only then, never after a result),
@@ -2480,10 +2531,20 @@ class Channels {
     if (req.provider && req.proc && req.proc !== c.proc) return gone();
     // Build the answer line first, so a malformed answer fails before
     // anything is written or taken down.
-    let line;
+    let line, decisionEntry = null, decisionId = '';
     if (req.provider === 'copilot' || req.provider === 'gemini') {
       const offered = (req.card && req.card.scopes || []).map((x) => x.id);
-      const choice = allow ? (offered.includes(scope) ? scope : (offered[0] || 'once')) : 'deny';   // allow with no scope picked = the scope the card offered, never a silent cancel shown as approved
+      // Allow with no scope picked (LINE approves once only, a generic
+      // button) is 本次授權 only when that scope was offered, never the
+      // first wider scope the card offered (red-blue 2026-12-22): picking
+      // that instead could silently grant 這次對話/永久 while LINE says
+      // 只核准這一次, and with no allow scope at all it cancelled the step
+      // while the page showed 已核准. The card stands; deny still works.
+      // The page always sends the scope it showed.
+      if (allow && !req.questions && !offered.includes(scope) && !offered.includes('once')) {
+        return { ok: false, error: word + ' 沒有「只核准這一次」的選項，這一步沒有放行。請到看板對話裡看授權卡上的範圍再選，或拒絕這一步。' };
+      }
+      const choice = allow ? (offered.includes(scope) ? scope : 'once') : 'deny';
       if (req.provider === 'gemini') {
         line = JSON.stringify({ jsonrpc: '2.0', id: req.rpcId, result: Gemini.approvalDecision(req.params, choice) }) + '\n';
       } else if (req.questions) {
@@ -2497,8 +2558,9 @@ class Channels {
         // the decision is its own RPC; its id only has to not collide with
         // the turn's, and the card's unique board id already settled which
         // request this answers (requestId in params)
-        const decisionId = 'board:' + crypto.randomUUID();
-        (c._decisionIds = c._decisionIds || new Set()).add(decisionId);
+        decisionId = 'board:' + crypto.randomUUID();
+        decisionEntry = { req, requestId, proc: c.proc };
+        (c._decisionIds = c._decisionIds || new Map()).set(decisionId, decisionEntry);
         line = Copilot.frame({ jsonrpc: '2.0', id: decisionId, method: 'session.permissions.handlePendingPermissionRequest',
           params: { sessionId: req.sessionId, requestId: req.rpcId, result: Copilot.approvalDecision(choice, (req.params || {}).permissionRequest) } });
       }
@@ -2570,6 +2632,14 @@ class Channels {
           stdin.write(line, (e) => done(e ? (procDead() || c.proc !== proc ? 'dead' : 'failed') : 'ok'));
         } catch (e) { done(procDead() || c.proc !== proc ? 'dead' : 'failed'); }
       });
+      if (outcome === 'ok' && decisionEntry && decisionEntry.error) {
+        // Copilot's verdict beat the write flush: the decision was rejected,
+        // so the card stands and nothing is shown as approved
+        const text = 'Copilot 沒有接受剛才的授權決定（' + decisionEntry.error + '），那一步沒有放行，授權卡還在，可以再按一次。';
+        this._noticeOnce(c, text);
+        this._emit(c, { type: 'state', status: this.status(c) });
+        return { ok: false, error: text };
+      }
       if (outcome === 'ok') {
         c.pending.delete(requestId);
         c.changedAt = Date.now();
@@ -2594,7 +2664,7 @@ class Channels {
       this._noticeOnce(c, text);
       this._emit(c, { type: 'state', status: this.status(c) });
       return { ok: false, error: text };
-    } finally { req._answering = false; }
+    } finally { req._answering = false; if (decisionId && c.pending.has(requestId) && c._decisionIds) c._decisionIds.delete(decisionId); }   // card still standing: this attempt's late verdict is not news; a confirmed write took the card down and its verdict is still tracked
   }
 
   // End the process. The session stays; the next message resumes it.
@@ -2643,6 +2713,7 @@ class Channels {
     // with the process stop is about to end (red-team 2026-12-19, _turnRun)
     if (c._turnFlush) { const f = c._turnFlush; c._turnFlush = null; try { f(); } catch (e) {} }
     this._queueToUnsent(c);   // stopped: what waited does not go by itself, and is not dropped either - told as unsent (2026-12-11)
+    if (c._decisionIds) for (const [id, e] of [...c._decisionIds]) if (e && e.proc === p) c._decisionIds.delete(id);
     this._clearPending(c);
     if (c.tasks.size) { c.tasks.clear(); this._emit(c, { type: 'tasks', tasks: [] }); }
     this._settleSoon(c, p);
@@ -2896,6 +2967,11 @@ class Channels {
     // 2026-12-21). The next turn aligns it before running.
     if (c.provider === 'codex' && (c.codexAccess || c.codexStickyFrom === 'access' || c.codexStickyFrom === 'unstick'
       || (c.threadId && !c.codexAppServer))) return 'legacy';
+    // The same for Copilot/Gemini (red-blue 2026-12-22): a board-imposed
+    // allow-all/yolo (or manual/plan) may still be the session's mode after
+    // 全部不問 is cancelled; until the next turn unsticks it, the page must
+    // not promise a card that mode would prevent.
+    if ((c.provider === 'copilot' && c.copilotAccess) || (c.provider === 'gemini' && c.geminiAccess)) return 'legacy';
     // Codex last reported values other than the user's config (its own
     // downgrade, a trusted-folder default, a config the board cannot
     // read whole): the page shows the actual values from

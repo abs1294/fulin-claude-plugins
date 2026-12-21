@@ -61,9 +61,10 @@ function argsFor() { return ['--headless', '--no-auto-update', '--stdio']; }
 // whether a stored session id is present, as Codex's threadParams).
 // interaction.requestUserInput declares that this client answers
 // userInput.request (the ask-user form); permission.requested events
-// come to the session's owning connection either way. Ordinary
-// and full turns send no permissionMode, so Copilot's own mode and
-// saved approvals decide what asks; read-only sends 'manual' - the
+// come to the session's owning connection either way. An ordinary
+// turn sends no permission mode, so Copilot's own mode and saved
+// approvals decide what asks; full sends 'allow-all' (全部不問 is
+// whole-machine); read-only sends 'manual' - the
 // strictest mode there is, there is no read-only one - so every request
 // surfaces and accessDecision can reject the non-read kinds. A session
 // id that is not shaped like one Copilot issued is dropped, never
@@ -315,7 +316,7 @@ function approvalCard(req) {
     case 'url':
       return { tool: '連網', text: str(r.url, 1000) || '連到一個網址', notes, scopes };
     case 'memory':
-      return { tool: '記憶', text: (intention || where || '使用 Copilot 記憶'), scopes };
+      return { tool: '記憶', text: intention || where || '使用 Copilot 記憶', where: intention ? where : '', scopes };
     case 'mcp':
     case 'custom-tool':
     case 'hook': {
@@ -325,8 +326,12 @@ function approvalCard(req) {
     }
     default: {
       const name = str(r.toolName, 200), kind = str(r.kind, 80);
+      const cmd = shownText(r.fullCommandText);
+      // where/intention ride along as on every other kind - an unknown
+      // kind is not a reason to approve without seeing them
       return { tool: name || kind || '工具',
-        text: shownText(r.fullCommandText) || intention || where || str(r.url, 1000) || name || '執行一個動作', scopes };
+        text: cmd || intention || where || str(r.url, 1000) || name || '執行一個動作',
+        where: cmd || intention ? where : '', notes: cmd && intention ? notes : [], scopes };
     }
   }
 }

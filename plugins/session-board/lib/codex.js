@@ -348,15 +348,26 @@ function approvalCard(method, params, item, o = {}) {
   if (method === 'item/commandExecution/requestApproval') {
     const rule = Array.isArray(p.proposedExecpolicyAmendment) && p.proposedExecpolicyAmendment.length
       ? p.proposedExecpolicyAmendment.map((x) => String(x)).join(' ') : '';
-    if (rule) scopes.push({ id: 'rule', label: '是，之後不要再問：以「' + shownCmd(rule, 500) + '」開頭的指令', note: '規則寫進 Codex 自己的規則檔。' });
-    const netRules = (Array.isArray(p.proposedNetworkPolicyAmendments) ? p.proposedNetworkPolicyAmendments : [])
-      .filter((x) => x && x.host && (x.action === 'allow' || x.action === 'deny'));
-    netRules.forEach((x, i) => scopes.push({ id: 'net' + i,
-      label: x.action === 'allow' ? '是，之後不要再問：連到 ' + str(x.host, 200) : '否，之後禁止連到 ' + str(x.host, 200),
-      note: x.action === 'allow' ? '之後連到這個主機都不再問。' : '之後連到這個主機直接擋下。' }));
+    // A permanent rule the card cannot show whole is not offered (red-blue
+    // 2026-12-22): approving a truncated prefix would persist more than
+    // the user saw. Once/session stay.
+    if (rule && rule.length <= 500) scopes.push({ id: 'rule', label: '是，之後不要再問：以「' + rule + '」開頭的指令', note: '規則寫進 Codex 自己的規則檔，別的對話也算。' });
+    // net<i> keeps the amendment's index in Codex's own array, the index
+    // approvalDecision answers by - filtering first and renumbering would
+    // persist a different host's rule than the button named, or turn a
+    // deny-host press into a plain accept (red-blue 2026-12-22). A host
+    // too long to show whole is not offered either.
+    (Array.isArray(p.proposedNetworkPolicyAmendments) ? p.proposedNetworkPolicyAmendments : [])
+      .forEach((x, i) => {
+        if (!x || typeof x.host !== 'string' || !x.host || x.host.length > 253 || (x.action !== 'allow' && x.action !== 'deny')) return;
+        scopes.push({ id: 'net' + i,
+          // both proceed with this command; the amendment is about later
+          // connections, so the deny one is not a 否 for this step
+          label: x.action === 'allow' ? '是，之後不要再問：連到 ' + x.host : '是，之後禁止連到 ' + x.host,
+          note: x.action === 'allow' ? '這一步照跑，之後連到這個主機都不再問。' : '這一步照跑，之後連到這個主機直接擋下。' });
+      });
     const net = p.networkApprovalContext;
     const cmd = shownCmd(p.command) || shownCmd(item && item.command);
-    const ruleNote = '';
     if (net && typeof net === 'object' && net.host) {
       return { tool: '連網', text: '連到 ' + str(net.host, 200) + (net.protocol ? '（' + str(net.protocol, 40) + '）' : ''),
         where: str(p.cwd, 500), notes: notes(cmd ? '指令：' + cmd : '', reason), scopes };
@@ -391,7 +402,10 @@ function approvalCard(method, params, item, o = {}) {
   }
   if (fsPerm.globScanMaxDepth) parts.push('掃描深度 ' + fsPerm.globScanMaxDepth);
   if (perm.network && perm.network.enabled) parts.push('連網');
-  scopes[0].note = '只放寬這一輪。'; scopes[1].note = '這個對話之後都放寬，別的對話不變。';
+  // widening a profile is not "don't ask again": the labels say what
+  // actually happens, on the button, not only in its title (red-blue 2026-12-22)
+  scopes[0].label = '是，只放寬這一輪'; scopes[0].note = '只放寬這一輪。';
+  scopes[1].label = '是，這次對話都放寬'; scopes[1].note = '這個對話之後都放寬，別的對話不變。';
   return { tool: '權限', text: parts.filter(Boolean).join('\n') || '放寬權限範圍', notes: notes(reason), scopes };
 }
 

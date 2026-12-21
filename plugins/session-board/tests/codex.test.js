@@ -572,6 +572,28 @@ test('approval card scope is visible: rule, network amendments, diff summary, tr
   assert.match(perm.text, /寫 專案資料夾底下的 src（\/proj）/, 'project_roots shows the actual path');
   assert.match(perm.text, /讀 \/opt\/data\/x/, 'unknown shows its path');
   assert.match(perm.scopes[0].note, /只放寬這一輪/); assert.match(perm.scopes[1].note, /這個對話之後都放寬/);
+  assert.deepStrictEqual(perm.scopes.map((x) => x.label), ['是，只放寬這一輪', '是，這次對話都放寬'],
+    'widening a profile is not labelled 不要再問 (red-blue 2026-12-22)');
+  // net<i> is the amendment's index in Codex's own array: an invalid first
+  // amendment must not shift the buttons onto another host's permanent rule,
+  // nor turn 禁止連到 into a plain accept
+  const shifted = { command: 'curl x', proposedNetworkPolicyAmendments: [
+    { host: '', action: 'allow' }, { host: 'good.example', action: 'allow' }, { host: 'evil.example', action: 'deny' }] };
+  const sc = Codex.approvalCard('item/commandExecution/requestApproval', shifted, null);
+  assert.deepStrictEqual(sc.scopes.map((x) => x.id), ['once', 'session', 'net1', 'net2']);
+  assert.match(sc.scopes[3].label, /^是，之後禁止連到 evil\.example/, 'the deny amendment still proceeds with this step, so it is not a 否');
+  assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', shifted, 'net2'),
+    { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'evil.example', action: 'deny' } } } },
+    'the button persists the host it named');
+  assert.deepStrictEqual(Codex.approvalDecision('item/commandExecution/requestApproval', shifted, 'net1'),
+    { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'good.example', action: 'allow' } } } });
+  // a permanent rule/host the card cannot show whole is not offered
+  const longRule = Codex.approvalCard('item/commandExecution/requestApproval',
+    { command: 'git push', proposedExecpolicyAmendment: ['git', 'push', 'x'.repeat(600)] }, null);
+  assert.deepStrictEqual(longRule.scopes.map((x) => x.id), ['once', 'session'], 'no truncated permanent rule to approve');
+  const longHost = Codex.approvalCard('item/commandExecution/requestApproval',
+    { command: 'curl x', proposedNetworkPolicyAmendments: [{ host: 'a'.repeat(300) + '.example', action: 'allow' }] }, null);
+  assert.deepStrictEqual(longHost.scopes.map((x) => x.id), ['once', 'session'], 'no truncated host to allow for good');
   const legacy = Codex.approvalCard('execCommandApproval', { command: ['rm', 'x'] }, null);
   assert.match(legacy.notes.join(' '), /按否會中斷這一輪/, 'legacy deny=abort said on the card');
   const sub = Codex.approvalCard('item/commandExecution/requestApproval', { command: 'ls' }, null, { subagent: true });

@@ -490,3 +490,17 @@ test('LINE words are Chinese whole: a push refusal, an image that cannot be save
   assert.match(r.said()[1], /收到的是其他種類/);
   assert.ok(!/beacon/.test(r.said()[1]));
 });
+
+test('a long command does not push where/notes/no-once past the LINE cap (red-blue 2026-12-22)', async () => {
+  const st = { events: [{ type: 'permission', requestId: 'q9', tool: 'Bash', text: 'x'.repeat(4000),
+    where: 'C:\\proj', notes: ['注意：按否會中斷這一輪。'],
+    scopes: [{ id: 'session', label: '是，這次對話都不要再問' }] }] };
+  const r = rig([], { board: (m, p) => (m === 'STREAM' && p.includes('n1') ? { events: st.events } : null) });
+  r.sec.watch('n1', '長指令', 'x');
+  r.sessions.push({ sessionId: 'n1', title: '長指令', cwd: 'C:\\w', status: 'waiting', owner: 'board' });
+  await r.sec.follow();
+  const said = r.said().pop();
+  assert.match(said, /在 C:\\proj/, 'where survives the cap: ' + said.slice(0, 200));
+  assert.match(said, /按否會中斷這一輪/, 'the deny note survives the cap');
+  assert.match(said, /沒有「只核准這一次」的選項，LINE 不能核准/, 'no once option is said, not promised away');
+});

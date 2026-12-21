@@ -198,6 +198,7 @@ function rpcSpawn(provider, script, calls, pidBase) {
       const params = msg.params || {};
       if (msg.method === 'ping') respond(msg.id, { message: 'pong' });
       else if (msg.method === 'session.create' || msg.method === 'session.resume') {
+        if (msg.method === 'session.resume' && script.sessionError) { respondError(msg.id, script.sessionError); return; }
         sessionId = String(params.sessionId || ('cp-fake-' + n));
         respond(msg.id, { sessionId });
       } else if (msg.method === 'session.send') {
@@ -205,6 +206,7 @@ function rpcSpawn(provider, script, calls, pidBase) {
         respond(msg.id, { messageId: 'msg-' + n });
         delivering = true; runScript(); pump();
       } else if (msg.method === 'session.permissions.handlePendingPermissionRequest') {
+        if (call.decisionError) { respondError(msg.id, call.decisionError); return; }   // the server rejects the decision: the permission stays pending (red-blue 2026-12-22)
         respond(msg.id, {});
         // the decision landed: the script's next events are Copilot carrying
         // on, a tick later - the answer's write flush is confirmed first, as
@@ -216,15 +218,16 @@ function rpcSpawn(provider, script, calls, pidBase) {
       call.sent.push(msg);
       const params = msg.params || {};
       if (msg.method === 'initialize') {
-        respond(msg.id, { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } }, agentInfo: { name: 'fake-gemini', version: '0' } });
+        respond(msg.id, { protocolVersion: 1, agentCapabilities: script.caps || { loadSession: true, promptCapabilities: { image: true } }, agentInfo: { name: 'fake-gemini', version: '0' } });
       } else if (msg.method === 'session/new' || msg.method === 'session/load') {
+        if (msg.method === 'session/load' && script.sessionError) { respondError(msg.id, script.sessionError); return; }
         runScript();   // pre-run: the init event names the session the board will store and load next turn
         const init = queue.find((e) => e.type === 'init') || {};
         sessionId = String(init.session_id || params.sessionId || ('gm-fake-' + n));
         const model = String(init.model || 'gemini-fake');
         respond(msg.id, { sessionId, modes: { availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }, { id: 'yolo', name: 'YOLO' }], currentModeId: 'default' },
           models: { availableModels: [{ modelId: model, name: model }], currentModelId: model } });
-      } else if (msg.method === 'session/set_mode') respond(msg.id, {});
+      } else if (msg.method === 'session/set_mode') { if (call.modeError) respondError(msg.id, call.modeError); else respond(msg.id, {}); }
       else if (msg.method === 'session/prompt') {
         promptId = msg.id;
         call.input = ((params.prompt || []).find((x) => x.type === 'text') || {}).text || '';

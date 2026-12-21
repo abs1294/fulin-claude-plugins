@@ -72,7 +72,10 @@ test('working/thinking labels name the conversation provider (2026-12-20)', asyn
         const unsent = unsentCard(active, { id: 'u', text: 'hi' }).textContent;
         const wasDefault = features.defaultProvider; features.defaultProvider = 'gemini';
         const homeGemini = homeProv(); features.defaultProvider = wasDefault;
-        return { busy, ph, thinking, perm, permParts, shell, unsent, prov: provWord('gemini'), homeGemini };
+        const permBtns = [...permEl.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') || b.textContent);
+        const permDesc = (permEl.getAttribute('aria-describedby') || '').split(' ').filter(Boolean)
+          .map((id) => { const n = permEl.querySelector('#' + CSS.escape(id)); return n ? n.textContent : 'MISSING:' + id; });
+        return { busy, ph, thinking, perm, permParts, permBtns, permDesc, shell, unsent, prov: provWord('gemini'), homeGemini };
       });
     };
     for (const [sid, name] of [[SID, 'Claude'], [CID, 'Codex'], [PID, 'Copilot']]) {
@@ -86,6 +89,9 @@ test('working/thinking labels name the conversation provider (2026-12-20)', asyn
       assert.ok(w.permParts.some((x) => x === 'hint:要繼續嗎？'), 'Claude Code prompt question: ' + w.permParts.join(' | '));
       assert.ok(w.perm.includes('是，之後不要再問：以「Get-Content -Raw README.md」開頭的指令'), 'option carries its rule, as Yes, and don\'t ask again for: …');
       assert.ok(w.permParts.some((x) => x.startsWith('row:是否') || x.includes('否')), 'No option present');
+      assert.ok(w.permBtns.some((x) => x.includes('只放行這一步')), 'scope note reaches a screen reader, not title only: ' + w.permBtns.join(' | '));
+      assert.ok(w.permDesc.some((x) => x.includes('Get-Content')) && w.permDesc.some((x) => x === '要繼續嗎？'),
+        'aria-describedby carries what/where/question: ' + w.permDesc.join(' | '));
       assert.ok(w.shell.includes('交給 ' + name), name + ' shell card: ' + w.shell);
       assert.ok(w.unsent.includes(name + ' 沒有讀到這則'), name + ' unsent card: ' + w.unsent);
       if (name !== 'Claude') assert.ok(!/Claude/.test(w.busy + w.thinking + w.ph + w.perm + w.shell + w.unsent), name + ' page still says Claude: ' + JSON.stringify(w));

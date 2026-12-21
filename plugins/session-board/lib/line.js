@@ -38,9 +38,17 @@ const JOB_POLL_MS = 8000;        // how often what it handed out is looked at
 const JOB_SLOW_MS = 45 * 60000;  // not done by then: said once
 const RETRY_MS = 5 * 60000;
 const JOB_MAX = 20, JOB_KEEP_MS = 3 * 86400000;
-// One approval card in words, structured parts kept apart as on the board
-// (command, where, notes) - LINE approves once only, so scope notes stay out.
-const cardText = (p) => [p.tool, p.text, p.where ? '在 ' + p.where : '', ...(Array.isArray(p.notes) ? p.notes : [])].filter(Boolean).join('\n');
+// One approval card in words, structured parts kept apart as on the board.
+// Where/notes come before the command (red-blue 2026-12-22): the callers
+// cap this, and a long command must not push the folder, the reason, or
+// "deny aborts this turn" past the cap. LINE approves once only, so scope
+// notes stay out - except when the card has no once option at all, which
+// LINE must say instead of promising a one-time approval it cannot give.
+const cardText = (p) => {
+  const noOnce = Array.isArray(p.scopes) && p.scopes.length && !p.scopes.some((s) => s && s.id === 'once');
+  return [p.tool, p.where ? '在 ' + p.where : '', ...(Array.isArray(p.notes) ? p.notes : []),
+    noOnce ? '注意：這張卡沒有「只核准這一次」的選項，LINE 不能核准，要到看板上選。' : '', p.text].filter(Boolean).join('\n');
+};
 const CLAIM_TRIES = 5;           // wrong messages a claim code survives
 // Pictures you send (asked 2026-11-20: 「LINE小秘書吃得了圖片嗎」 - both: it looks at them, and hands them on to a
 // conversation): downloaded from LINE, kept here, and for IMAGE_MS the ones it is shown with what you say next.

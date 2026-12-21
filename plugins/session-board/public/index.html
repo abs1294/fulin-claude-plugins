@@ -1032,13 +1032,14 @@
   .card.shell .foot { margin-top: 8px; font-size: var(--fs-sm); color: var(--dim); display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
   .card.shell.failed { border-color: var(--red); }
   .card.perm { border-color: var(--amber); background: var(--amber-soft); }
-  .card.perm .btn { white-space: normal; text-align: left; overflow-wrap: anywhere; }   /* Claude Code's own option words can be long (Yes, and don't ask again for: …): wrap, never overflow the card */
+  .card.perm .btn { white-space: normal; text-align: left; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }   /* Claude Code's own option words can be long (Yes, and don't ask again for: …): wrap, never overflow the card */
+  .card.perm .q, .card.perm .hint { overflow-wrap: anywhere; }   /* a long path/reason with no spaces wraps on a phone too */
   .card.err { border-color: var(--red); background: var(--red-soft); }
   .card.notice { border-color: var(--amber); background: var(--amber-soft); }
   .card.denied { border-color: var(--amber); background: var(--amber-soft); }
   .selbar { position: fixed; z-index: 60; display: flex; gap: 6px; padding: 6px; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); background: var(--bg); box-shadow: var(--sh-pop); }
   .selbar .btn { min-height: 32px; padding: 4px 12px; }
-  .card.denied .dn-step, .card.perm .dn-step { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin: 4px 0 6px; }
+  .card.denied .dn-step, .card.perm .dn-step { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; white-space: pre-wrap; margin: 4px 0 6px; }   /* pre-wrap: a file list / diff / multi-line command keeps its lines, not one run-on line */
   .card.denied .hint { margin-bottom: 8px; }
   /* answered: a message of yours came after it (the authorization, anything else, or a "!" command that went to Claude - marked by-you; another session's message is not yours) - kept as a record, no longer asking (asked 2026-12-02: "I sent it, why is it still like this?") */
   .card.denied:has(~ .msg.user:not(.from-other), ~ .by-you) { border-color: var(--line); background: transparent; }
@@ -12405,6 +12406,8 @@ function provModeText(provider, access, source, detail) {
   // brought it back to the user's config (review 2026-12-21)
   if (provider === 'codex' && source === 'legacy') return ['Codex 授權還沒回到你自己的 Codex 設定，下一則訊息會先處理',
     '這個對話還帶著以前看板給它的授權（可能不跳授權卡、也可能唯讀），所以現在不保證會跳卡。下一則訊息送出時，看板會先把授權換回你 ~/.codex/config.toml 的設定，換不過去會在對話裡明說、不會默默照舊跑。' + tail];
+  if (source === 'legacy') return [name + ' 授權還沒回到你自己的 ' + name + ' 設定，下一則訊息會先處理',
+    '這個對話還帶著以前看板給它的授權（可能不跳授權卡、也可能唯讀），所以現在不保證會跳卡。下一則訊息送出時，看板會先處理它，換不過去會在對話裡明說、不會默默照舊跑。' + tail];
   // Codex reported values other than the config (its own downgrade, a
   // trusted-folder default, an unreadable config): the line shows the
   // actual values it reported, in every such case and for as long as
@@ -14077,13 +14080,18 @@ function permCard(p) {
   c.setAttribute('aria-live', 'assertive');
   c.setAttribute('aria-label', curWord() + ' 想要執行：' + (p.tool || '一個動作'));
   c.append(el('div', 'q', curWord() + ' 想要執行：' + (p.tool || '一個動作')));
-  if (p.text) c.append(verbatim('div', 'dn-step', p.text));
-  if (p.where) c.append(el('div', 'hint', '在 ' + p.where));
-  for (const n of (Array.isArray(p.notes) ? p.notes : [])) if (n) c.append(el('div', 'hint', n));
+  // the description a screen reader gets with the label: what, where, why,
+  // and the question - not the tool name alone (red-blue 2026-12-22)
+  const descIds = [];
+  const desc = (node) => { node.id = 'perm-' + String(p.requestId || '').replace(/[^A-Za-z0-9_-]/g, '') + '-' + descIds.length; descIds.push(node.id); c.append(node); };
+  if (p.text) desc(verbatim('div', 'dn-step', p.text));
+  if (p.where) desc(el('div', 'hint', '在 ' + p.where));
+  for (const n of (Array.isArray(p.notes) ? p.notes : [])) if (n) desc(el('div', 'hint', n));
   // Claude Code's own permission prompt asks this, then Yes / Yes, and
   // don't ask again for: … / No - the options carry their scope themselves,
   // so no separate scope lines above the buttons.
-  c.append(el('div', 'hint', '要繼續嗎？'));
+  desc(el('div', 'hint', '要繼續嗎？'));
+  if (descIds.length) c.setAttribute('aria-describedby', descIds.join(' '));
   const row = el('div', 'row');
   const btns = [];
   // A provider that offers scopes gets one button per scope it offered,
@@ -14101,9 +14109,16 @@ function permCard(p) {
     }
   };
   const scopes = Array.isArray(p.scopes) ? p.scopes.filter((s) => s && s.id && s.label) : [];
-  if (scopes.length) {
+  if (Array.isArray(p.scopes) && !scopes.length) {
+    // the provider offered no allow scope at all: a generic 允許 would
+    // cancel the step while looking approved (red-blue 2026-12-22)
+    c.append(el('div', 'hint', '這一家沒有提供可核准的選項，這一步只能拒絕。'));
+  } else if (scopes.length) {
     for (const s of scopes) {
-      const b = el('button', 'btn' + (s.id === 'once' ? ' primary' : ''), s.label); b.type = 'button'; if (s.note) b.title = s.label + '：' + s.note;
+      const b = el('button', 'btn' + (s.id === 'once' ? ' primary' : ''), s.label); b.type = 'button';
+      // the scope note is not title-only: a phone has no hover and a screen
+      // reader does not reliably read title (red-blue 2026-12-22)
+      if (s.note) { b.title = s.label + '：' + s.note; b.setAttribute('aria-label', s.label + '（' + s.note + '）'); }
       b.addEventListener('click', () => answer(true, s.id, b));
       btns.push(b); row.append(b);
     }

@@ -688,6 +688,11 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   // a not-yet-unstuck Codex conversation is labelled as such, not as card-coming (review 2026-12-21)
   assert.match(g.provModeText('codex', '', 'legacy')[0], /還沒回到你自己的 Codex 設定/);
   assert.ok(!/會在這裡跳授權卡/.test(g.provModeText('codex', '', 'legacy')[0]), 'no card promised while stuck');
+  for (const prov of ['copilot', 'gemini']) {
+    assert.match(g.provModeText(prov, '', 'legacy')[0], /還沒回到你自己的/, prov + ' legacy labelled too (red-blue 2026-12-22)');
+    assert.ok(!/會在這裡跳授權卡/.test(g.provModeText(prov, '', 'legacy')[0]), prov + ': no card promised while stuck');
+  }
+  assert.ok(page.includes('這一家沒有提供可核准的選項，這一步只能拒絕'), 'a card with no allow scope offers no generic 允許 (red-blue 2026-12-22)');
   // a Codex downgrade shows the actual reported values in the mode line,
   // in every shape, not 照它自己的設定 (review 2026-12-21)
   for (const [detail, want] of [
@@ -1128,4 +1133,15 @@ test('ledger landing: a programmatic scroll away is not pulled back (review 2026
   assert.strictEqual(moOff, true, 'programmatic scroll away stops the landing');
   push = 200; moCb();
   assert.strictEqual(landedScrolls, 3, 'not pulled back to the ledger');
+});
+
+test('authorization card: long options/paths wrap, lines kept, scope readable (red-blue 2026-12-22)', () => {
+  assert.match(page, /\.card\.perm \.btn \{[^}]*white-space: normal[^}]*overflow-wrap: anywhere[^}]*min-width: 0[^}]*max-width: 100%/,
+    'a long rule option wraps inside the card on a phone');
+  assert.match(page, /\.card\.perm \.q, \.card\.perm \.hint \{ overflow-wrap: anywhere; \}/,
+    'a long path/reason with no spaces wraps too');
+  assert.match(page, /\.card\.perm \.dn-step \{[^}]*white-space: pre-wrap/,
+    'a multi-line command/file list keeps its lines');
+  assert.match(page, /aria-describedby/, 'the card describes what/where/question, not the tool name alone');
+  assert.match(page, /b\.setAttribute\('aria-label', s\.label/, 'the scope note is in the button name, not title only');
 });
