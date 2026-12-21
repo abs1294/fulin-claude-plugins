@@ -620,7 +620,24 @@ async function push(text, o = {}) {
   const line = o.line || lineApi(conf.token); let r = null;
   for (let i = 0; i < parts.length; i += 5) { r = await line('/v2/bot/message/push', { to: conf.userId, messages: parts.slice(i, i + 5).map((x) => ({ type: 'text', text: x })) }); if (!r || r.status !== 200) break; }
   if (r && r.status === 200) return { ok: true };
-  return { ok: false, error: 'LINE 沒有收下（回覆碼 ' + ((r && r.status) || 0) + '），稍後再試' };   // LINE's own message is English: the code is what helps, said in Chinese
+  return { ok: false, error: pushError(r) };
+}
+// Why LINE refused a push, in Chinese (review 2026-12-21): LINE's own
+// message is English, but dropping it left only a code - a monthly quota
+// gone and a burst sent too fast are both 429 and need opposite next
+// steps (wait for next month vs wait a moment), so the reason LINE gave
+// is translated, never passed through raw and never flattened to the code.
+function pushError(r) {
+  const status = (r && r.status) || 0;
+  const j = (r && r.json) || {};
+  const said = [j.message, ...((Array.isArray(j.details) ? j.details : []).map((d) => d && d.message))].filter(Boolean).join(' ');
+  const why = /monthly limit|limit for this month|exceeded.*monthly/i.test(said) ? '本月推播額度用完了，下個月才會恢復'
+    : status === 429 || /too many requests|rate limit/i.test(said) ? '送太快了，稍後再試'
+    : status === 401 || /invalid access token|authentication (failed|error)/i.test(said) ? 'LINE 連接憑證失效，請重新設定 LINE 連接'
+    : /invalid (to|user)\b|user.*not found|not a friend/i.test(said) ? '找不到要推播的 LINE 使用者，請確認 LINE 連接'
+    : status === 400 ? '訊息內容不被 LINE 接受'
+    : '稍後再試';
+  return 'LINE 沒有收下：' + why + '（回覆碼 ' + status + '）';
 }
 
-module.exports = { connected, push, start, claimFor, Secretary, signed, loadConfig, goal2Confs, CLAIM_TRIES, firstObject, SYSTEM, PORT, HOOK, CONF, IMAGE_MS, IMAGE_MAX, _boardApi: boardApi, _claudeAsk: claudeAsk, _askArgs: askArgs };
+module.exports = { connected, push, _pushError: pushError, start, claimFor, Secretary, signed, loadConfig, goal2Confs, CLAIM_TRIES, firstObject, SYSTEM, PORT, HOOK, CONF, IMAGE_MS, IMAGE_MAX, _boardApi: boardApi, _claudeAsk: claudeAsk, _askArgs: askArgs };

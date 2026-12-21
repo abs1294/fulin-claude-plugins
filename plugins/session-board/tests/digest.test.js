@@ -74,7 +74,14 @@ test('LINE: all of a long message goes out, by whole lines; not connected or ref
   assert.strictEqual(all.join('\n'), text);
   assert.ok(sent.length > 1 && sent.every(([p, b]) => p === '/v2/bot/message/push' && b.to === 'U1' && b.messages.length <= 5) && all.every((x) => x.length <= 4900));
   assert.match((await Line.push('x', { config: {}, line })).error, /還沒有接通/);
-  assert.match((await Line.push('x', { config: conf, line: async () => ({ status: 429, json: { message: 'monthly limit' } }) })).error, /429.*monthly limit/);
+  // LINE's English reason is translated, not dropped and not passed raw:
+  // a monthly quota gone and a burst too fast are both 429 (review 2026-12-21)
+  const monthly = (await Line.push('x', { config: conf, line: async () => ({ status: 429, json: { message: 'You have reached your monthly limit.' } }) })).error;
+  assert.match(monthly, /本月推播額度用完.*429/); assert.ok(!/monthly limit/i.test(monthly), 'no raw English: ' + monthly);
+  const burst = (await Line.push('x', { config: conf, line: async () => ({ status: 429, json: { message: 'Too many requests' } }) })).error;
+  assert.match(burst, /送太快.*429/); assert.ok(!/額度用完/.test(burst), 'too fast is not quota gone: ' + burst);
+  assert.match((await Line.push('x', { config: conf, line: async () => ({ status: 401, json: { message: 'Invalid access token' } }) })).error, /憑證失效.*401/);
+  assert.match((await Line.push('x', { config: conf, line: async () => ({ status: 400, json: { message: 'The request body has 1 error(s)' } }) })).error, /不被 LINE 接受.*400/);
   assert.deepStrictEqual([Line.connected({ config: conf }), Line.connected({ config: { token: 't', userId: 'U' } })], [true, false]);
 });
 

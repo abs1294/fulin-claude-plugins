@@ -324,6 +324,7 @@ class Channels {
     try { const j = JSON.parse(fs.readFileSync(this.rolesFile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) this.rolesSeen = j; } catch (e) {}
     this.homeDir = opts.homeDir || os.homedir();
     this.settleMs = opts.settleMs === undefined ? 400 : opts.settleMs;   // see _settleSoon
+    this.answerMs = opts.answerMs === undefined ? 3000 : opts.answerMs;   // how long an approval answer waits for its write to flush before it is said not delivered (answer below)
     this.wakeGraceMs = opts.wakeGraceMs === undefined ? 6000 : opts.wakeGraceMs;   // see status()
     // Slash commands per folder, asked from Claude Code itself (see commandsFor).
     this.commandCache = new Map();   // folder (lower-cased) -> {at, commands}
@@ -429,6 +430,7 @@ class Channels {
       provider: c.provider || undefined, threadId: c.threadId || undefined,
       codexAccess: c.codexAccess || undefined, codexAppServer: c.codexAppServer || undefined,   // what the board last imposed on the thread, and that it runs app-server now (sticky-settings unstick, 2026-12-21)
       codexSticky: c.codexSticky || undefined, codexStickyFrom: c.codexStickyFrom || undefined, codexCfgFp: c.codexCfgFp || undefined,   // the exact values the board last imposed/aligned, and the user config fingerprint then (red-blue 2026-12-21)
+      codexActual: c.codexActual || undefined, codexWant: c.codexWant || undefined, codexAlignRetry: c.codexAlignRetry || undefined,   // what Codex last reported vs the user's config then (a downgrade the mode line must show, review 2026-12-21), and an override-ignored retry already spent
       log: c.log && c.log.length ? trimLog(c.log) : undefined, codexUsage: c.codexUsage || undefined,
       // messages queued for the next Codex/Copilot/Gemini turn (2026-12-11): kept with the conversation, so
       // a restart tells them as unsent instead of losing them; the log gets them only when they run
@@ -860,13 +862,24 @@ class Channels {
     c.pending.clear();
   }
 
-  // One notice sentence, once per conversation (review 2026-12-21): every
-  // notice the board writes goes through here - a provider warning repeated
-  // each turn, an unsupported request asked again, a failed answer pressed
-  // again - so the same sentence is never written into the log twice.
+  // One notice sentence per event, not once per conversation for ever
+  // (review 2026-12-21): the same thing happening again on a later turn
+  // is said again - a downgrade noticed in January must not silence the
+  // same downgrade in February - while repeats inside one event (an
+  // unsupported request asked twice in one turn, a failed answer pressed
+  // again at once) are still written once, so the log does not fill with
+  // copies. scope 'warning' is an ongoing condition a provider repeats
+  // every turn (a clamped hook timeout): that one cools down for half an
+  // hour instead of following every turn. The event boundary is the turn
+  // sequence (_turnRunBody/finish and a delivered answer advance it).
   // emit=false where the caller emits the event itself (applyEvents).
-  _noticeOnce(c, text, emit = true) {
-    if ((c.log || []).some((x) => x.role === 'notice' && x.text === text)) return false;
+  _noticeOnce(c, text, emit = true, scope = 'event') {
+    const seen = c._noticeSeen || (c._noticeSeen = new Map());
+    const key = scope + '\n' + text, prev = seen.get(key), now = Date.now();
+    if (prev && (scope === 'warning' ? now - prev.at < 1800000
+      : prev.seq === (c._noticeSeq || 0) && now - prev.at < 600000)) return false;
+    seen.set(key, { at: now, seq: c._noticeSeq || 0 });
+    if (seen.size > 100) seen.delete(seen.keys().next().value);   // bounded, as the log is
     this._turnLog(c, { role: 'notice', text });
     if (emit) this._emit(c, { type: 'notice', text });
     return true;
@@ -1619,6 +1632,7 @@ class Channels {
     return this._turnRunBody(c, bin, text, yours, { contexts: [] }, imgFiles);
   }
   _turnRunBody(c, bin, text, yours, proxy, imgFiles) {
+    c._noticeSeq = (c._noticeSeq || 0) + 1;   // a new turn is a new event for notices (_noticeOnce)
     const ad = this._adapter(c);
     // Skills first, best-effort: a sync that fails is said once and never blocks the turn.
     // Not for the board's own integration conversation (integratePortability): its sync
@@ -1730,7 +1744,7 @@ class Channels {
     // ignored by real Codex 0.153.4, and the override is only saved after a
     // completed turn). alignVerified: the resume reported those values;
     // alignConfirmed: a turn then completed, so the marker may clear.
-    let alignWant = null, alignExtra = null, alignVerified = false, alignConfirmed = false, alignFailed = false, cfgWant = null, alignEff = null;   // alignEff: the values Codex actually reported (a downgrade it chose, below)
+    let alignWant = null, alignExtra = null, alignVerified = false, alignConfirmed = false, alignFailed = false, cfgWant = null, alignEff = null, alignOld = null;   // alignEff: the values Codex actually reported (a downgrade it chose, below); alignOld: the sticky values before the override, to tell a downgrade from an override ignored
     const pending = new Map();   // a tool's start joined to its completion (all three providers)
     const quota = (text) => { if (this.onQuotaExhausted) { try { this.onQuotaExhausted(c, text); } catch (e) {} } };
     const applyEvents = (evs) => {
@@ -1770,9 +1784,9 @@ class Channels {
           });
         }
         else if (ev.type === 'notice') {
-          // a provider warning, not a failure (2026-12-18): said once per
-          // conversation - Codex repeats it every turn, the log already has it
-          if (!this._noticeOnce(c, ev.text, false)) continue;   // the emit below is this event's
+          // a provider warning, not a failure (2026-12-18): Codex repeats
+          // it every turn, so it cools down (_noticeOnce 'warning')
+          if (!this._noticeOnce(c, ev.text, false, 'warning')) continue;   // the emit below is this event's; an ongoing warning cools down instead of following every turn
         }
         else if (ev.type === 'error') { this._turnLog(c, { role: 'error', text: ev.text }); if (ev.quotaExhausted) quota(ev.text); }
         else if (ev.type === 'result') {
@@ -1879,16 +1893,22 @@ class Channels {
     // project's - a repo's danger/never must not widen anything); a field
     // the board cannot read whole sends nothing and is said out loud.
     const planAlign = () => {
-      alignWant = null; alignExtra = null; cfgWant = null;
-      if (access || !(pendingThreadId || c.threadId)) return;
+      alignWant = null; alignExtra = null; cfgWant = null; alignOld = null;
+      if (access) return;
       const home = codexHome || (process.env.CODEX_HOME && path.isAbsolute(process.env.CODEX_HOME) ? process.env.CODEX_HOME : path.join(this.homeDir, '.codex'));
+      // read even for a fresh thread, where no override is owed: what
+      // Codex reports against this is what the mode line must show - a
+      // config asking workspace-write while Codex reports read-only was
+      // still labelled 照它自己的設定 (review 2026-12-21)
       cfgWant = Codex.configAuth(home);
+      if (!(pendingThreadId || c.threadId)) return;
       const imposed = c.codexStickyFrom === 'access' || c.codexStickyFrom === 'unstick'
         || c.codexAccess === 'full' || c.codexAccess === 'read-only';
       const execEra = !c.codexAppServer;
       const followConfig = c.codexStickyFrom === 'aligned' && c.codexCfgFp !== cfgWant.fingerprint;
       if (!imposed && !execEra && !followConfig) return;
       alignWant = cfgWant;
+      alignOld = c.codexSticky ? { sandbox: c.codexSticky.sandbox, approvalPolicy: c.codexSticky.approvalPolicy } : null;
       alignExtra = {};
       if (alignWant.sandbox) alignExtra.sandbox = alignWant.sandbox;
       if (alignWant.approvalPolicy) alignExtra.approvalPolicy = alignWant.approvalPolicy;
@@ -1993,7 +2013,7 @@ class Channels {
             // the fresh start sends no override and owes no unstick
             retriedStart = true; pendingThreadId = ''; c.threadId = '';
             alignWant = null; alignExtra = null; cfgWant = null;
-            c.codexAccess = ''; c.codexSticky = undefined; c.codexStickyFrom = ''; this._save();
+            c.codexAccess = ''; c.codexSticky = undefined; c.codexStickyFrom = ''; c.codexActual = undefined; c.codexWant = undefined; c.codexAlignRetry = ''; this._save();
             sendThread();
             return;
           }
@@ -2025,6 +2045,15 @@ class Channels {
           // is not guessed: the sticky value stands, the conversation and
           // the mode line say so, and the marker stands too.
           const noticeOnce = (text) => this._noticeOnce(c, text);
+          // What Codex actually reported, against the user's config at
+          // that moment: recorded on every ordinary turn (fresh, aligned
+          // or downgraded alike) so the mode line shows the actual
+          // values whenever they differ from the config, not only in a
+          // one-time notice (review 2026-12-21)
+          if (!access && cfgWant && effSandbox && effApproval) {
+            c.codexActual = { sandbox: effSandbox, approvalPolicy: effApproval };
+            c.codexWant = { sandbox: cfgWant.sandbox, approvalPolicy: cfgWant.approvalPolicy, assumed: cfgWant.assumed };
+          }
           if (!access && alignWant) {
             const effOf = { sandbox: effSandbox, approvalPolicy: effApproval };
             // A downgrade Codex itself chose is not a stuck thread (review
@@ -2048,6 +2077,25 @@ class Channels {
               && !(f === 'sandbox' && assumed.includes('sandbox') && effOf[f] === 'workspace-write')
               && !(RANK[f][effOf[f]] !== undefined && RANK[f][effOf[f]] < RANK[f][alignWant[f]]));
             const downgraded = ['sandbox', 'approvalPolicy'].some((f) => alignWant[f] && effOf[f] && effOf[f] !== alignWant[f]);
+            // A stricter reported value that is exactly the old sticky
+            // value is not evidence Codex chose a downgrade: it is what
+            // an override being ignored looks like (review 2026-12-21).
+            // That is retried once on the next process's first resume
+            // instead of being recorded as a downgrade and never tried
+            // again; the same values after the retry are then accepted
+            // as Codex's actual (a managed clamp to the same value
+            // cannot be told apart, and bricking the conversation
+            // helps nobody), with the mode line showing the actual.
+            const ignored = alignOld ? ['sandbox', 'approvalPolicy'].filter((f) => alignExtra && alignExtra[f]
+              && effOf[f] && effOf[f] === alignOld[f] && effOf[f] !== alignWant[f]) : [];
+            const retryKey = ignored.length ? JSON.stringify([alignOld, alignWant.sandbox, alignWant.approvalPolicy, effOf]) : '';
+            if (ignored.length && !wider.length && c.codexAlignRetry !== retryKey) {
+              c.codexAlignRetry = retryKey; alignFailed = true; this._save();
+              rpcFail('Codex 沒有接受看板送回去的授權設定：這個對話還是 ' + (effSandbox || '未知') + '／' + (effApproval || '未知')
+                + '，跟解除前一樣，你的設定是 ' + (alignWant.sandbox || '未知') + '／' + (alignWant.approvalPolicy || '未知')
+                + '。這一輪先不跑，下一則訊息會再送一次；下一則還是同樣的值，看板就照 Codex 回報的實際值跑，並在標題下明寫實際值。');
+              return;
+            }
             if (wider.length) {
               alignFailed = true;
               rpcFail('Codex 授權沒有回到你自己的設定：這個對話還是 ' + (effSandbox || '未知') + '／' + (effApproval || '未知')
@@ -2061,7 +2109,12 @@ class Channels {
             } else if (effSandbox && effApproval) {
               alignVerified = true;   // confirmed only when this turn completes (applyEvents)
               alignEff = { sandbox: effSandbox, approvalPolicy: effApproval };
-              if (downgraded) noticeOnce(assumed.includes('sandbox') && effSandbox === 'workspace-write' && alignWant.sandbox === 'read-only'
+              if (!downgraded) c.codexAlignRetry = '';
+              if (downgraded) noticeOnce(ignored.length
+                ? 'Codex 仍回報解除前的授權（' + effSandbox + '／' + effApproval + '），看板送回去的設定（'
+                + (alignWant.sandbox || '未知') + '／' + (alignWant.approvalPolicy || '未知')
+                + '）沒有生效，而且已經重試過一次。這一輪照 Codex 回報的實際值跑，標題下會明寫實際值；想改回你的設定，請在終端機用 Codex 檢查這個對話的授權。'
+                : assumed.includes('sandbox') && effSandbox === 'workspace-write' && alignWant.sandbox === 'read-only'
                 ? 'Codex 回報這個對話的授權是 workspace-write／' + effApproval + '。你沒有在 Codex 設定裡寫 sandbox，這是它自己對這個資料夾的預設（只能寫這個資料夾、需要時跳授權卡），這一輪照它自己的設定跑，不會每一則訊息都重試解除。想改成唯讀，請在 Codex 設定裡明寫 sandbox_mode。'
                 : 'Codex 把這個對話的授權降為 ' + effSandbox + '／' + effApproval
                 + '（你的設定是 ' + (alignWant.sandbox || '未知') + '／' + (alignWant.approvalPolicy || '未知')
@@ -2069,12 +2122,27 @@ class Channels {
             } else {
               noticeOnce('Codex 沒有回報這個對話目前的授權，看板無法確認它已經回到你的設定；下一則訊息會再送一次你自己的設定值。');
             }
-          } else if (!access && cfgWant && effSandbox && effApproval
-              && cfgWant.sandbox === effSandbox && cfgWant.approvalPolicy === effApproval) {
-            // already at the user's config: record it, so a later config
-            // edit is followed (fingerprint change re-aligns, planAlign)
-            c.codexAccess = ''; c.codexSticky = { sandbox: effSandbox, approvalPolicy: effApproval };
-            c.codexStickyFrom = 'aligned'; c.codexCfgFp = cfgWant.fingerprint; c.codexAppServer = true;
+          } else if (!access && cfgWant && effSandbox && effApproval) {
+            if (cfgWant.sandbox === effSandbox && cfgWant.approvalPolicy === effApproval) {
+              // already at the user's config: record it, so a later config
+              // edit is followed (fingerprint change re-aligns, planAlign)
+              c.codexAccess = ''; c.codexSticky = { sandbox: effSandbox, approvalPolicy: effApproval };
+              c.codexStickyFrom = 'aligned'; c.codexCfgFp = cfgWant.fingerprint; c.codexAppServer = true;
+              c.codexAlignRetry = '';
+            } else if (!cfgWant.unknown.length
+                && ['sandbox', 'approvalPolicy'].some((f) => cfgWant[f] && !(cfgWant.assumed || []).includes(f) && ({ sandbox: effSandbox, approvalPolicy: effApproval })[f] !== cfgWant[f])) {
+              // Codex reported something other than the config on an
+              // ordinary turn (managed policy clamping workspace-write
+              // to read-only, its trusted-folder default over an assumed
+              // read-only): the actual values above are what the mode
+              // line shows from here, and it is said in the conversation
+              // too - with the warning cooldown, as this can repeat
+              // every turn (review 2026-12-21). Nothing board-imposed
+              // is stuck, so no unstick is owed or retried.
+              this._noticeOnce(c, 'Codex 回報這個對話目前的授權是 ' + effSandbox + '／' + effApproval
+                + '，跟你的 Codex 設定（' + (cfgWant.sandbox || '未知') + '／' + (cfgWant.approvalPolicy || '未知')
+                + '）不一樣。這一輪照 Codex 回報的實際值跑，標題下也會明寫實際值，不會寫成照你的設定。', true, 'warning');
+            }
             this._save();
           }
           if (access) {
@@ -2082,6 +2150,7 @@ class Channels {
             // turn that dies mid-way must not leave danger/never sticky
             // with nothing recorded to unstick it by (red-blue 2026-12-21).
             c.codexAccess = access;
+            c.codexActual = undefined; c.codexWant = undefined;   // a board-imposed turn's values are not Codex's own actual
             c.codexSticky = access === 'full' ? { sandbox: 'danger-full-access', approvalPolicy: 'never' } : { sandbox: 'read-only', approvalPolicy: 'never' };
             c.codexStickyFrom = 'access'; c.codexAppServer = true;
             this._save();
@@ -2128,6 +2197,7 @@ class Channels {
     c._turnFlush = flushPending;
     const finish = async (errText) => {
       if (c.proc !== p) return;
+      c._noticeSeq = (c._noticeSeq || 0) + 1;   // the next occurrence after this turn is a new event (_noticeOnce)
       drainBuf();
       if (c._turnFlush === flushPending) c._turnFlush = null;
       if (!sawResult) flushPending();
@@ -2202,55 +2272,41 @@ class Channels {
   // answers: for a question form, {question text: chosen label(s) or typed text}.
   // That is how Claude Code takes the reply to AskUserQuestion: the request is
   // allowed with the answers added to its input (measured 2026-11-12).
-  answer(sid, requestId, allow, answers, scope) {
+  // -> Promise<{ok, error?}>: ok only once the write has flushed to the
+  // process's stdin. Reporting success when the line was merely buffered
+  // showed 已核准 for decisions that never arrived (review 2026-12-21):
+  // the process had just ended and the EPIPE callback put the card back
+  // saying press again; stdin was already closed and the turn ended
+  // seconds later saying only 中途結束; the process was stuck not
+  // reading and the card vanished into 執行中. So the card stays up
+  // until delivery is confirmed, a failed or unconfirmed write is an
+  // honest failure with the card's real state, and a dead process takes
+  // its card down instead of offering another press.
+  async answer(sid, requestId, allow, answers, scope) {
     const c = this.map.get(sid);
     const req = c && c.pending.get(requestId);
     if (!req) return { ok: false, error: 'no such request' };
+    if (req._answering) return { ok: false, error: '授權正在送出，還沒確認送達，請等一下' };
     const word = req.provider === 'codex' ? 'Codex' : 'Claude';
     // The request's process is gone (or has exited but not been cleaned
     // up yet): honest failure in Chinese for either provider, and the
     // dead card comes down instead of lingering as if it could still be
     // answered - it was Codex-only, a Claude card stayed up over a
     // 'no such request' (review 2026-12-21).
-    const procDead = !c.proc || (c.proc.exitCode !== null && c.proc.exitCode !== undefined)
-      || !!c.proc.signalCode || !!c.proc.killed;
+    const procDead = () => !c.proc || (c.proc.exitCode !== null && c.proc.exitCode !== undefined)
+      || !!c.proc.signalCode || !!c.proc.killed || !!req._dead;
     const gone = () => {
-      c.pending.delete(requestId); c.changedAt = Date.now();
-      this._emit(c, { type: 'permission-done', requestId, allow: false });
+      const had = c.pending.delete(requestId); c.changedAt = Date.now();
+      if (had) this._emit(c, { type: 'permission-done', requestId, allow: false });   // not twice when finish already took it down
       this._emit(c, { type: 'state', status: this.status(c) });
       return { ok: false, error: word + ' 程序已經結束，授權沒有送出去，這張卡已經收下' };
     };
-    if (procDead) return gone();
-    // Write one answer line. A pipe that is already broken fails here and
-    // the card stays for another press; a write that fails only in its
-    // callback (the process died between the check and the flush) puts
-    // the card back and says so in the conversation, instead of the
-    // success already reported standing as if the decision had landed.
-    const writeAnswer = (line) => {
-      const stdin = c.proc.stdin;
-      if (!stdin || stdin.destroyed || stdin.writableEnded || stdin.errored || stdin.writable === false) return false;
-      const proc = c.proc;
-      try {
-        stdin.write(line, (e) => {
-          if (!e) return;
-          const back = !req._dead && c.proc === proc && !c.pending.has(requestId) && this.map.get(sid) === c;
-          const text = '看板連不到 ' + word + ' 程序，剛才的授權沒有送出去' + (back ? '，卡片已放回來，可以再按一次' : '') + '。';
-          if (back) {
-            c.pending.set(requestId, req); c.changedAt = Date.now();
-            this._emit(c, this._permissionEvent(req));
-          }
-          this._noticeOnce(c, text);
-          this._emit(c, { type: 'state', status: this.status(c) });
-        });
-      } catch (e) { return false; }
-      return true;
-    };
-    // A provider's own approval request (Codex app-server, 2026-12-21): the
-    // decision goes back to that process and the step continues in-turn.
-    // scope is one the card offered (once/session/rule); anything else is
-    // 'once' - never wider than the user picked.
+    if (procDead()) return gone();
+    if (req.provider === 'codex' && req.proc && req.proc !== c.proc) return gone();
+    // Build the answer line first, so a malformed answer fails before
+    // anything is written or taken down.
+    let line;
     if (req.provider === 'codex') {
-      if (req.proc && req.proc !== c.proc) return gone();
       let result;
       if (req.questions) {
         const out = {};
@@ -2262,45 +2318,87 @@ class Channels {
         }
         result = { answers: out };
       } else {
-        const offered = (req.card && req.card.scopes || []).map((s) => s.id);
+        // scope is one the card offered (once/session/rule); anything
+        // else is 'once' - never wider than the user picked
+        const offered = (req.card && req.card.scopes || []).map((x) => x.id);
         const choice = allow ? (offered.includes(scope) ? scope : 'once') : 'deny';
         result = Codex.approvalDecision(req.method, req.params, choice);
       }
-      // a dead pipe does not throw on write - it buffers into nowhere and
-      // the answer would report success for a decision Codex never got
-      // (review 2026-12-21). Check the pipe itself; the card stays.
-      if (!writeAnswer(JSON.stringify({ id: req.rpcId, result }) + '\n')) {
-        return { ok: false, error: '看板連不到 Codex 程序，授權沒有送出去，卡片還在，可以再按一次' };
-      }
-      c.pending.delete(requestId);
-      c.changedAt = Date.now();
-      this._emit(c, { type: 'permission-done', requestId, allow: !!allow });
-      this._emit(c, { type: 'state', status: this.status(c) });
-      return { ok: true };
-    }
-    let input = req.request.input;
-    if (allow && req.request.tool_name === 'AskUserQuestion') {
-      const clean = {};
-      if (answers && typeof answers === 'object' && !Array.isArray(answers)) {
-        for (const q of (Array.isArray(input.questions) ? input.questions : [])) {
-          const v = q && answers[q.question];
-          if (typeof v === 'string' && v.trim()) clean[q.question] = v.trim().slice(0, 2000);
+      line = JSON.stringify({ id: req.rpcId, result }) + '\n';
+    } else {
+      let input = req.request.input;
+      if (allow && req.request.tool_name === 'AskUserQuestion') {
+        const clean = {};
+        if (answers && typeof answers === 'object' && !Array.isArray(answers)) {
+          for (const q of (Array.isArray(input.questions) ? input.questions : [])) {
+            const v = q && answers[q.question];
+            if (typeof v === 'string' && v.trim()) clean[q.question] = v.trim().slice(0, 2000);
+          }
         }
+        if (!Object.keys(clean).length) return { ok: false, error: '沒有收到任何回答' };
+        input = Object.assign({}, input, { answers: clean });
       }
-      if (!Object.keys(clean).length) return { ok: false, error: '沒有收到任何回答' };
-      input = Object.assign({}, input, { answers: clean });
+      const response = allow
+        ? { behavior: 'allow', updatedInput: input }
+        : { behavior: 'deny', message: req.request.tool_name === 'AskUserQuestion' ? '使用者在看板上選擇不回答這些問題。' : '使用者在看板上拒絕了這個動作。' };
+      line = JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } }) + '\n';
     }
-    const response = allow
-      ? { behavior: 'allow', updatedInput: input }
-      : { behavior: 'deny', message: req.request.tool_name === 'AskUserQuestion' ? '使用者在看板上選擇不回答這些問題。' : '使用者在看板上拒絕了這個動作。' };
-    if (!writeAnswer(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } }) + '\n')) {
-      return { ok: false, error: '看板連不到 Claude 程序，授權沒有送出去，卡片還在，可以再按一次' };
-    }
-    c.pending.delete(requestId);
-    c.changedAt = Date.now();
-    this._emit(c, { type: 'permission-done', requestId, allow: !!allow });
-    this._emit(c, { type: 'state', status: this.status(c) });
-    return { ok: true };   // the turn goes on
+    // Write it and wait for the flush. The card is removed only on a
+    // confirmed write; every other outcome keeps or correctly takes
+    // down the card and says which (review 2026-12-21, above).
+    req._answering = true;
+    try {
+      const proc = c.proc, stdin = proc && proc.stdin;
+      const closed = !stdin || stdin.destroyed || stdin.writableEnded || stdin.closed
+        || stdin.errored || stdin.writable === false;
+      if (closed) {
+        if (procDead()) return gone();
+        const text = word + ' 的輸入通道已經關了，授權沒有送出去，卡片還在；這個程序已經收不到回答，這一輪結束時會再說明。';
+        this._noticeOnce(c, text);
+        this._emit(c, { type: 'state', status: this.status(c) });
+        return { ok: false, error: text };
+      }
+      const outcome = await new Promise((resolve) => {
+        let settled = false;
+        const done = (v) => { if (settled) return; settled = true; clearTimeout(timer); cleanup(); resolve(v); };
+        const onExit = () => done('dead');
+        const onStdinError = () => done(procDead() || c.proc !== proc ? 'dead' : 'failed');
+        const cleanup = () => {
+          if (proc.removeListener) proc.removeListener('exit', onExit);
+          if (stdin.removeListener) { stdin.removeListener('error', onStdinError); stdin.removeListener('close', onStdinError); }
+        };
+        const timer = setTimeout(() => done('timeout'), this.answerMs);
+        if (proc.once) proc.once('exit', onExit);
+        if (stdin.once) { stdin.once('error', onStdinError); stdin.once('close', onStdinError); }
+        try {
+          stdin.write(line, (e) => done(e ? (procDead() || c.proc !== proc ? 'dead' : 'failed') : 'ok'));
+        } catch (e) { done(procDead() || c.proc !== proc ? 'dead' : 'failed'); }
+      });
+      if (outcome === 'ok') {
+        c.pending.delete(requestId);
+        c.changedAt = Date.now();
+        c._noticeSeq = (c._noticeSeq || 0) + 1;   // a later failure is a new event, said again (_noticeOnce)
+        this._emit(c, { type: 'permission-done', requestId, allow: !!allow });
+        this._emit(c, { type: 'state', status: this.status(c) });
+        return { ok: true };   // the turn goes on
+      }
+      if (outcome === 'dead' || procDead() || c.proc !== proc) {
+        const text = word + ' 程序已經結束，剛才的授權沒有送出去，這張卡已經收下。';
+        this._noticeOnce(c, text);
+        return gone();
+      }
+      // failed flush or no confirmation within answerMs (the process is
+      // not reading): the decision is NOT shown as approved, the card
+      // stays waiting so the state on the page is the real one, and
+      // pressing again is possible - a duplicate decision for a request
+      // Codex already resolved is ignored by it as an unknown id.
+      const text = outcome === 'timeout'
+        ? '授權送出後沒有確認送達（' + word + ' 程序沒有在讀），先不算核准，卡片還在，可以再按一次。'
+        : '看板連不到 ' + word + ' 程序，剛才的授權沒有送出去，卡片還在，可以再按一次。';
+      this._noticeOnce(c, text);
+      this._emit(c, { type: 'state', status: this.status(c) });
+      return { ok: false, error: text };
+    } finally { req._answering = false; }
   }
 
   // End the process. The session stays; the next message resumes it.
@@ -2602,7 +2700,30 @@ class Channels {
     // 2026-12-21). The next turn aligns it before running.
     if (c.provider === 'codex' && (c.codexAccess || c.codexStickyFrom === 'access' || c.codexStickyFrom === 'unstick'
       || (c.threadId && !c.codexAppServer))) return 'legacy';
+    // Codex last reported values other than the user's config (its own
+    // downgrade, a trusted-folder default, a config the board cannot
+    // read whole): the page shows the actual values from
+    // accessDetailFor, never 照它自己的設定 over a read-only it
+    // reported against a workspace-write config (review 2026-12-21).
+    // accessFor above stays '' - it is the spawn instruction, and
+    // returning the downgraded value there would impose it as a board
+    // restriction on the next turn instead of describing this one.
+    if (c.provider === 'codex' && this.accessDetailFor(c)) {
+      const d = this.accessDetailFor(c);
+      if (!d.wantSandbox || !d.wantApproval || d.sandbox !== d.wantSandbox || d.approvalPolicy !== d.wantApproval) return 'actual';
+    }
     return '';
+  }
+  // The values Codex last reported for this conversation, against the
+  // user's config at that moment, for the page's mode line. Null until
+  // Codex has reported (a conversation that has not run yet).
+  accessDetailFor(c) {
+    if (!c || c.provider !== 'codex' || !c.codexActual
+      || typeof c.codexActual.sandbox !== 'string' || typeof c.codexActual.approvalPolicy !== 'string') return null;
+    const w = c.codexWant || {};
+    return { sandbox: c.codexActual.sandbox, approvalPolicy: c.codexActual.approvalPolicy,
+      wantSandbox: w.sandbox || '', wantApproval: w.approvalPolicy || '',
+      assumed: Array.isArray(w.assumed) ? w.assumed : [] };
   }
   // The Claude permission mode this conversation runs in, the one answer
   // (2026-12-11): bypass, else the mode its process last said, else the

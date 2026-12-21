@@ -25,7 +25,7 @@ function fakeCli(script, pidBase = 4242) {
     const p = fakeProcess(pidBase + calls.length);
     let input = '';
     p.stdin = new EventEmitter();
-    p.stdin.write = (s) => { input += s; };
+    p.stdin.write = (s, cb) => { input += s; if (cb) setImmediate(cb); return true; };   // a real stream calls the write callback once flushed (lib/chat.js answer waits for it)
     p.stdin.end = (s) => { if (s) input += s; const call = { bin, args, cwd: opts.cwd, input }; calls.push(call); setImmediate(() => script(p, calls.length, call)); };
     return p;
   };
@@ -44,7 +44,7 @@ function fakeCodexRpc(script, pidBase = 4242) {
     calls.push(call);
     let buf = '';
     p.stdin = new EventEmitter();
-    p.stdin.write = (s) => {
+    p.stdin.write = (s, cb) => {
       buf += s; let k;
       while ((k = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, k); buf = buf.slice(k + 1);
@@ -54,6 +54,7 @@ function fakeCodexRpc(script, pidBase = 4242) {
         if (msg.method === 'turn/start') call.input = ((msg.params.input || []).find((x) => x.type === 'text') || {}).text || '';
         setImmediate(() => script(p, msg, call, calls.length));
       }
+      if (cb) setImmediate(cb);   // flushed, as a real pipe's write callback
       return true;
     };
     p.stdin.end = () => { setImmediate(() => p.emit('exit', 0)); };
@@ -88,7 +89,7 @@ function fakeProviders(o = {}) {
       calls.codex.push(call);
       let buf = '';
       p.stdin = new EventEmitter();
-      p.stdin.write = (s) => {
+      p.stdin.write = (s, cb) => {
         buf += s; let k;
         while ((k = buf.indexOf('\n')) >= 0) {
           const line = buf.slice(0, k); buf = buf.slice(k + 1);
@@ -106,6 +107,7 @@ function fakeProviders(o = {}) {
             }
           });
         }
+        if (cb) setImmediate(cb);   // flushed, as a real pipe's write callback
         return true;
       };
       p.stdin.end = () => { setImmediate(() => p.emit('exit', 0)); };
@@ -115,7 +117,7 @@ function fakeProviders(o = {}) {
     const sid = sidAt >= 0 ? args[sidAt + 1] : '';
     p.stdin = Object.assign(new EventEmitter(), {
       written: [],
-      write(s) {
+      write(s, cb) {
         const m = JSON.parse(s); this.written.push(m);
         const text = m.message && m.message.content && m.message.content[0] && m.message.content[0].text || '';
         calls.claude.push({ sid, text });
@@ -128,6 +130,7 @@ function fakeProviders(o = {}) {
             p.stdout.emit('data', JSON.stringify({ type: 'result', subtype: 'success', result: reply, session_id: sid }) + '\n');
           }
         });
+        if (cb) setImmediate(cb);
         return true;
       },
       end() { setImmediate(() => p.emit('exit', 0)); },
