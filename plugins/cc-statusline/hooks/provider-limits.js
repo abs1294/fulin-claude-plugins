@@ -67,7 +67,8 @@ function validateCollect(f, t) {
     }
     windows.push({ used_percentage: pct, resets_at: resets, window_minutes: mins });
   }
-  // cleanCredits drops an empty shell (no flag, no balance) to null, and a
+  // cleanCredits drops an empty shell (no credits flag, no balance -- an
+  // account that never bought add-on credits) to null, and a
   // reached of nothing but whitespace names no limit: neither is figures a
   // windows-less collect can stand on (2026-12-19 third review)
   const credits = cleanCredits(f.credits);

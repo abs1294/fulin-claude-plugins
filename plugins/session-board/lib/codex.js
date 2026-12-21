@@ -22,7 +22,7 @@
 // Wire format verified 2026-12-21 against the schema this machine's CLI
 // generates for itself (codex-cli 0.164.0-alpha.9, `codex app-server
 // generate-json-schema`): ThreadStartParams/ThreadResumeParams (cwd, model,
-// approvalPolicy untrusted|on-request|never, sandbox
+// approvalPolicy on-request|never (untrusted is in some schemas but the user's 0.153.4 rejects it), sandbox
 // read-only|workspace-write|danger-full-access), TurnStartParams (threadId,
 // input text|localImage, effort), the three item/*/requestApproval server
 // requests and their decision shapes (accept / acceptForSession / decline /
@@ -137,8 +137,11 @@ function turnParams(o = {}) {
 // config on thread/start; that is Codex's own trust decision, not the
 // board sending those values as an override.
 // -> {sandbox, approvalPolicy, fingerprint, unknown: [fields the board
-// cannot read whole]}. A field absent falls to Codex's default
-// (workspace-write / on-request). A field present but unreadable whole -
+// cannot read whole]}. A field absent falls to the app-server's own default
+// (read-only / on-request, measured on the user's 0.153.4, review
+// 2026-12-21: assuming workspace-write made the board unstick threads to a
+// wider sandbox than Codex itself would have chosen). A field present but
+// unreadable whole -
 // a profile in use, a granular approval table, default_permissions, an
 // unrecognized value, on-failure (config-only, no app-server enum; never
 // rewritten to on-request) - is null and named in unknown: the caller
@@ -153,12 +156,12 @@ function configAuth(codexHome) {
     const m = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.+?)\s*(?:#.*)?$/.exec(line);
     if (m) top[m[1]] = m[2];
   }
-  const quoted = (v) => { const m = /^"([^"]*)"$/.exec(v || ''); return m ? m[1] : null; };
+  const quoted = (v) => { const m = /^"([^"]*)"$/.exec(v || '') || /^'([^']*)'$/.exec(v || ''); return m ? m[1] : null; };   // TOML basic and literal strings
   const unknown = [];
   // a profile / permission-profile selection can carry its own sandbox and
   // approval values the top level does not show: unreadable whole
   const profiled = top.profile !== undefined || top.default_permissions !== undefined;
-  let sandbox = 'workspace-write';
+  let sandbox = 'read-only';   // the app-server default, not the CLI docs' workspace-write (above)
   if (profiled) { sandbox = null; unknown.push('sandbox'); }
   else if (top.sandbox_mode !== undefined) {
     const v = quoted(top.sandbox_mode);
@@ -169,8 +172,8 @@ function configAuth(codexHome) {
   if (profiled) { approval = null; unknown.push('approvalPolicy'); }
   else if (top.approval_policy !== undefined) {
     const v = quoted(top.approval_policy);
-    if (['untrusted', 'on-request', 'never'].includes(v)) approval = v;
-    else { approval = null; unknown.push('approvalPolicy'); }   // granular table, on-failure, anything else: not guessed, not rewritten
+    if (['on-request', 'never'].includes(v)) approval = v;
+    else { approval = null; unknown.push('approvalPolicy'); }   // granular table, on-failure, untrusted (0.153.4 does not accept it, review 2026-12-21), anything else: not guessed, not rewritten, never sent back as an override
   }
   return { sandbox, approvalPolicy: approval, fingerprint, unknown };
 }

@@ -108,7 +108,10 @@ function cleanCredits(c) {
   const balance = typeof b === 'number' && Number.isFinite(b) ? b
     : typeof b === 'string' && b.trim() !== '' && Number.isFinite(Number(b)) ? shortStr(b.trim(), 40) : null;
   const out = { has_credits: !!c.has_credits, unlimited: !!c.unlimited, balance };
-  if (c.has_credits === undefined && !out.unlimited && out.balance === null) return null;   // has_credits:false/balance:null means no credits - kept (red-blue 2026-12-21)
+  // has_credits:false with no balance is an account that never bought
+  // add-on credits -- the ordinary state, not exhaustion (review
+  // 2026-12-21); an empty shell like that is no figures at all
+  if (!out.has_credits && !out.unlimited && out.balance === null) return null;
   return out;
 }
 // A non-Claude provider's figures, read the same way as Claude's: running
@@ -125,7 +128,7 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
   // (the words cc-statusline's limits/<id>.js would say, before anything was gathered)
   const firstUnknown = id === 'copilot' ? 'GitHub 沒有公開的本機額度來源，剩餘 AI Credits 查不到'
     : id === 'gemini' ? 'Gemini 額度要向 Google 查、需要它的登入憑證，看板不讀別人的憑證' : '';
-  const none = { fiveHour: null, sevenDay: null, fiveHourState: '', windows: [], seenAt: 0, from: '', source: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
+  const none = { fiveHour: null, sevenDay: null, fiveHourState: '', sevenDayState: '', windows: [], seenAt: 0, from: '', source: '', plan: '', reached: null, credits: null, unknown: firstUnknown };
   if (!file) return none;
   let a = null; try { a = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
   if (!a || typeof a !== 'object' || Array.isArray(a) || !(a.v >= 1)) return none;
@@ -146,7 +149,7 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
     a.five_hour && Object.assign({}, a.five_hour, { window_minutes: FIVE_HOUR_MINUTES }),
     a.seven_day && Object.assign({}, a.seven_day, { window_minutes: SEVEN_DAY_MINUTES }),
   ]);
-  let reportedValid = 0, fiveHourState = 'none';
+  let reportedValid = 0, fiveHourState = 'none', sevenDayState = 'none';
   for (const w of reported) {
     const st = providerStateOf(w, now / 1000);
     if (st !== 'running' && st !== 'over' && st !== 'idle') continue;
@@ -155,6 +158,7 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
     // card (2026-12-21). A running one wins over an over/idle duplicate;
     // never reported at all (a weekly-only plan) stays 'none', no fake row.
     if (w.window_minutes === FIVE_HOUR_MINUTES && (fiveHourState === 'none' || st === 'running' || (st === 'idle' && fiveHourState === 'over'))) fiveHourState = st;
+    if (w.window_minutes === SEVEN_DAY_MINUTES && (sevenDayState === 'none' || st === 'running' || (st === 'idle' && sevenDayState === 'over'))) sevenDayState = st;
     const running = st === 'running';
     const had = byMins.get(w.window_minutes);
     if (!had || (running && !had._running) || (running === had._running && w.used_percentage > had.rawPct)) {
@@ -168,13 +172,16 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
   const windows = [...byMins.values()].filter((w) => w._running)
     .map(({ _running, ...w }) => w).sort((x, y) => x.minutes - y.minutes);
   return { fiveHour: windows.find((w) => w.minutes === FIVE_HOUR_MINUTES) || null, sevenDay: windows.find((w) => w.minutes === SEVEN_DAY_MINUTES) || null,
-    fiveHourState, windows, seenAt: a.at, from: id, source: shortStr(a.source, 20),
+    fiveHourState, sevenDayState, windows, seenAt: a.at, from: id, source: shortStr(a.source, 20),
     plan: shortStr(a.plan, 40).trim().toLowerCase().replace(/_/g, '-'),
-    // reached is presented even when its windows are idle/over (red-blue
-    // 2026-12-21): dropping it hid a limit the provider just reported.
-    // Blocking is accounts.js's call, and it only blocks on fresh figures,
-    // so an old snapshot's reached does not block for a day after a reset.
-    reached: shortStr(a.reached, 80).trim() || null,
+    // reached stands only while a window runs, or when the provider
+    // reports no windows at all (a reached-only plan, judged fresh in
+    // accounts.js): a snapshot whose windows have all reset/idle is
+    // history, and its reached must not judge the account used up for
+    // up to a day after the reset while the card says 已重置 (the
+    // 2026-12-19 rule, restored 2026-12-21 after a red-blue change
+    // dropped it). Whitespace names no limit.
+    reached: reportedValid && !windows.length ? null : shortStr(a.reached, 80).trim() || null,
     credits: cleanCredits(a.credits), unknown: '' };
 }
 const vnum = (v) => String(v || '0').split('.').map((x) => Number(x) || 0).reduce((a, x) => a * 1000 + x, 0);

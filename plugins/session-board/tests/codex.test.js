@@ -516,24 +516,30 @@ test('configAuth: user layer only, project config never read; unreadable is unkn
   const home = tmp(), proj = tmp();
   const codexHome = path.join(home, '.codex');
   const pick = (r) => [r.sandbox, r.approvalPolicy];
-  assert.deepStrictEqual(pick(Codex.configAuth(codexHome)), ['workspace-write', 'on-request'], 'no config: Codex defaults');
+  assert.deepStrictEqual(pick(Codex.configAuth(codexHome)), ['read-only', 'on-request'], 'no config: the app-server default is read-only (measured on 0.153.4, review 2026-12-21), not workspace-write');
   fs.mkdirSync(codexHome, { recursive: true });
-  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'sandbox_mode = "read-only"\napproval_policy = "untrusted"\n[projects."/x"]\nsandbox_mode = "danger-full-access"\n');
-  assert.deepStrictEqual(pick(Codex.configAuth(codexHome)), ['read-only', 'untrusted'], 'table values are not top-level');
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'sandbox_mode = "workspace-write"\napproval_policy = "on-request"\n[projects."/x"]\nsandbox_mode = "danger-full-access"\n');
+  assert.deepStrictEqual(pick(Codex.configAuth(codexHome)), ['workspace-write', 'on-request'], 'table values are not top-level');
+  // untrusted is not an approval policy 0.153.4 accepts (review 2026-12-21): unreadable, not a legal value to send back
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), 'approval_policy = "untrusted"\n');
+  assert.deepStrictEqual([Codex.configAuth(codexHome).approvalPolicy, Codex.configAuth(codexHome).unknown], [null, ['approvalPolicy']], 'untrusted is unknown, never sent as an override');
   // a malicious repo's project config must not widen anything: it is never read
   fs.mkdirSync(path.join(proj, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(proj, '.codex', 'config.toml'), 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n');
-  assert.deepStrictEqual(pick(Codex.configAuth(codexHome)), ['read-only', 'untrusted'], 'project config does not win, does not count');
+  assert.deepStrictEqual(pick(Codex.configAuth(codexHome)), ['read-only', null], 'project config does not win, does not count');
   // on-failure is config-only: not rewritten to on-request, reported unknown
   fs.writeFileSync(path.join(codexHome, 'config.toml'), 'approval_policy = "on-failure"\n');
   let r = Codex.configAuth(codexHome);
-  assert.deepStrictEqual([r.sandbox, r.approvalPolicy, r.unknown], ['workspace-write', null, ['approvalPolicy']]);
+  assert.deepStrictEqual([r.sandbox, r.approvalPolicy, r.unknown], ['read-only', null, ['approvalPolicy']]);
   // granular table and profile: unreadable whole
   fs.writeFileSync(path.join(codexHome, 'config.toml'), 'approval_policy = { granular = { sandbox_approval = true } }\n');
   assert.deepStrictEqual(Codex.configAuth(codexHome).unknown, ['approvalPolicy']);
   fs.writeFileSync(path.join(codexHome, 'config.toml'), 'profile = "work"\nsandbox_mode = "read-only"\n');
   r = Codex.configAuth(codexHome);
   assert.deepStrictEqual([r.sandbox, r.approvalPolicy], [null, null], 'a profile in use: neither field guessed');
+  // TOML literal strings are legal config too
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), "sandbox_mode = 'workspace-write'\napproval_policy = 'never'\n");
+  assert.deepStrictEqual(pick(Codex.configAuth(codexHome)), ['workspace-write', 'never'], 'single-quoted TOML values read');
   // fingerprint follows the file
   const fp1 = Codex.configAuth(codexHome).fingerprint;
   fs.writeFileSync(path.join(codexHome, 'config.toml'), 'sandbox_mode = "workspace-write"\n');
@@ -574,35 +580,43 @@ test('approval card scope is visible: rule, network amendments, diff summary, tr
     'the schema method name, with the slash');
 });
 
-test('sticky thread settings are unstuck to the config values; a fresh thread is not touched', async () => {
+test('sticky thread settings are unstuck on the FIRST resume of a new process; the marker clears only after a completed turn (review 2026-12-21)', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
-  // resume reports exec-era readOnly/never; the board must re-resume with
-  // the config/default values said out loud before turn/start
+  // Real Codex 0.153.4 ignores an override on a second resume in the same
+  // process, and only saves it after a completed turn. So the override rides
+  // the first resume, there is no second resume, and the exec-era marker
+  // (codexAppServer) is still standing while the turn runs.
+  let markerAtTurn = null, chRef = null, cRef = null;
   const fake = fakeCodexRpc((p, msg, call, n) => {
     if (msg.method === 'initialize') { lines(p, [{ id: msg.id, result: {} }]); return; }
     if (msg.method === 'initialized') return;
-    if (msg.method === 'thread/resume' && !msg.params.sandbox) {
-      lines(p, [{ id: msg.id, result: { thread: { id: 'th-old' }, model: 'gpt-x', sandbox: { type: 'readOnly' }, approvalPolicy: 'never' } }]);
-      return;
-    }
     if (msg.method === 'thread/resume') {
-      lines(p, [{ id: msg.id, result: { thread: { id: 'th-old' }, model: 'gpt-x', sandbox: { type: 'workspaceWrite' }, approvalPolicy: 'on-request' } }]);
+      const aligned = msg.params.sandbox === 'read-only' && msg.params.approvalPolicy === 'on-request';
+      lines(p, [{ id: msg.id, result: { thread: { id: 'th-old' }, model: 'gpt-x',
+        sandbox: { type: 'readOnly' }, approvalPolicy: aligned ? 'on-request' : 'never' } }]);
       return;
     }
     if (msg.method === 'turn/start') {
+      markerAtTurn = { appServer: !!cRef.codexAppServer, from: cRef.codexStickyFrom || '' };
       lines(p, [{ id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress' } } }]);
       turnDone(p, {});
     }
   });
   const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
-  const c = ch.create(d, undefined, { provider: 'codex' });
-  c.threadId = 'th-old';   // an exec-era conversation
+  chRef = ch;
+  const c = ch.create(d, undefined, { provider: 'codex' }); cRef = c;
+  c.threadId = 'th-old';   // an exec-era conversation: read-only/never stuck on it
+  assert.strictEqual(ch.accessSourceFor(c), 'legacy', 'before it is fixed, the page must not claim a card will come');
   ch.send(c.sessionId, '繼續');
   await ticks(10);
   const resumes = fake.calls[0].sent.filter((m) => m.method === 'thread/resume');
-  assert.strictEqual(resumes.length, 2, 'resumed again to unstick');
-  assert.deepStrictEqual([resumes[1].params.sandbox, resumes[1].params.approvalPolicy], ['workspace-write', 'on-request'], 'config/default values, not read-only/never');
-  assert.strictEqual(c.codexAppServer, true);
+  assert.strictEqual(resumes.length, 1, 'one resume only: a second in the same process is ignored by real Codex');
+  assert.deepStrictEqual([resumes[0].params.sandbox, resumes[0].params.approvalPolicy], ['read-only', 'on-request'],
+    'the first resume carries the user-config/default values (default sandbox is read-only)');
+  assert.deepStrictEqual(markerAtTurn, { appServer: false, from: 'unstick' }, 'marker not cleared before the turn completes');
+  assert.strictEqual(c.codexAppServer, true, 'cleared after the completed turn');
+  assert.strictEqual(c.codexStickyFrom, 'aligned');
+  assert.strictEqual(ch.accessSourceFor(c), '');
   assert.strictEqual(c.modelSeen, 'gpt-x');
   ch.shutdown();
 });
@@ -661,9 +675,11 @@ test('unstick never reads the project config; only board-imposed values are unst
     if (msg.method === 'initialized') return;
     if (msg.method === 'thread/start' || msg.method === 'thread/resume') {
       // effective: exec-era read-only/never on resume; defaults on start
-      const eff = msg.method === 'thread/resume' && !msg.params.sandbox
+      const eff = msg.method === 'thread/resume' && msg.params.sandbox
+        ? { sandbox: { type: 'readOnly' }, approvalPolicy: 'on-request' }   // the override, honored on first resume
+        : msg.method === 'thread/resume'
         ? { sandbox: { type: 'readOnly' }, approvalPolicy: 'never' }
-        : { sandbox: { type: 'workspaceWrite' }, approvalPolicy: 'on-request' };
+        : { sandbox: { type: 'readOnly' }, approvalPolicy: 'on-request' };
       lines(p, [{ id: msg.id, result: Object.assign({ thread: { id: (msg.params && msg.params.threadId) || 'th-new' }, model: 'gpt-x' }, eff) }]);
       return;
     }
@@ -680,8 +696,8 @@ test('unstick never reads the project config; only board-imposed values are unst
   const c2 = ch.create(d, undefined, { provider: 'codex' }); c2.threadId = 'th-old';
   ch.send(c2.sessionId, '繼續'); await ticks(12);
   const resumes = fake.calls[1].sent.filter((m) => m.method === 'thread/resume');
-  assert.strictEqual(resumes.length, 2, 'unstuck once');
-  assert.deepStrictEqual([resumes[1].params.sandbox, resumes[1].params.approvalPolicy], ['workspace-write', 'on-request'],
+  assert.strictEqual(resumes.length, 1, 'unstuck on the first resume, no second resume');
+  assert.deepStrictEqual([resumes[0].params.sandbox, resumes[0].params.approvalPolicy], ['read-only', 'on-request'],
     'user defaults, not the project config danger-full-access/never');
   ch.shutdown();
 });
@@ -740,7 +756,8 @@ test('duplicate approval id keeps the first card; serverRequest/resolved takes i
   assert.strictEqual(cards.length, 1, 'the second same-id card does not overwrite the first');
   assert.match(cards[0].text, /first cmd/);
   assert.strictEqual(c.pending.size, 0, 'resolved took the card down');
-  assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === 'codex:55'));
+  assert.ok(seen.some((e) => e.type === 'permission-done' && e.requestId === cards[0].requestId), 'resolved takes down that card by its board id');
+  assert.notStrictEqual(cards[0].requestId, 'codex:55', 'the board id is not the raw rpc id (a new process reuses rpc ids from 0)');
   ch.stop(c.sessionId); await ticks(6);
   ch.shutdown();
 
@@ -766,9 +783,9 @@ test('full access is recorded at thread success, so a mid-turn death still unsti
     if (msg.method === 'initialize') { lines(p, [{ id: msg.id, result: { codexHome: path.join(d, 'codexhome') } }]); return; }
     if (msg.method === 'initialized') return;
     if (msg.method === 'thread/start' || msg.method === 'thread/resume') {
-      const danger = msg.params.sandbox === 'danger-full-access' || !msg.params.sandbox;   // sticky: a resume sending nothing still reports danger/never
+      const danger = msg.params.sandbox === 'danger-full-access';
       lines(p, [{ id: msg.id, result: { thread: { id: (msg.params && msg.params.threadId) || 'th-f' }, model: 'gpt-x',
-        sandbox: { type: danger ? 'dangerFullAccess' : 'workspaceWrite' }, approvalPolicy: danger ? 'never' : 'on-request' } }]);
+        sandbox: { type: danger ? 'dangerFullAccess' : 'readOnly' }, approvalPolicy: danger ? 'never' : 'on-request' } }]);
       return;
     }
     if (msg.method === 'turn/start') {
@@ -785,7 +802,218 @@ test('full access is recorded at thread success, so a mid-turn death still unsti
   c.skipPermissions = false;
   ch.send(c.sessionId, '普通跑'); await ticks(14);
   const resumes = fake.calls[1].sent.filter((m) => m.method === 'thread/resume');
-  assert.strictEqual(resumes.length, 2, 'the recorded full is unstuck on the next ordinary turn');
-  assert.deepStrictEqual([resumes[1].params.sandbox, resumes[1].params.approvalPolicy], ['workspace-write', 'on-request']);
+  assert.strictEqual(resumes.length, 1, 'the recorded full is unstuck on the first resume of the next ordinary turn');
+  assert.deepStrictEqual([resumes[0].params.sandbox, resumes[0].params.approvalPolicy], ['read-only', 'on-request']);
+  assert.strictEqual(c.codexAccess, '', 'access record cleared once the unstick turn completed');
+  assert.strictEqual(c.codexStickyFrom, 'aligned');
+  ch.shutdown();
+});
+
+// ── review 2026-12-21 (#40): unstick, card ids, counting ──
+// A fake whose thread keeps `state.eff` until a first-resume override moves
+// it (the real 0.153.4 behavior); state.honor=false plays a Codex that
+// ignores the override, state.turn plays the turn's ending.
+function stickyFake(state) {
+  return fakeCodexRpc((p, msg, call, n) => {
+    if (msg.method === 'initialize') { lines(p, [{ id: msg.id, result: { codexHome: state.codexHome || '' } }]); return; }
+    if (msg.method === 'initialized') return;
+    if (msg.method === 'thread/resume' || msg.method === 'thread/start') {
+      if (state.resumeError) { lines(p, [{ id: msg.id, error: { code: -32000, message: state.resumeError } }]); return; }
+      if (msg.params.sandbox && state.honor !== false) state.eff = { sandbox: msg.params.sandbox, approvalPolicy: msg.params.approvalPolicy || state.eff.approvalPolicy };
+      const type = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }[state.eff.sandbox];
+      lines(p, [{ id: msg.id, result: { thread: { id: (msg.params && msg.params.threadId) || 'th-s' }, model: 'gpt-x',
+        sandbox: { type }, approvalPolicy: state.eff.approvalPolicy } }]);
+      return;
+    }
+    if (msg.method === 'turn/start') {
+      lines(p, [{ id: msg.id, result: { turn: { id: 't' + n, status: 'inProgress' } } }]);
+      if (state.turn === 'fail') lines(p, [{ method: 'turn/completed', params: { turn: { id: 't' + n, status: 'failed', error: { message: '跑到一半失敗' } } } }]);
+      else if (state.turn !== 'hang') turnDone(p, {});
+    }
+  });
+}
+
+test('exec-era workspace-write/danger-full-access threads are unstuck too, not only read-only (review 2026-12-21)', async () => {
+  for (const stuck of ['workspace-write', 'danger-full-access']) {
+    const d = tmp(), file = path.join(d, 'channels.json');
+    fs.mkdirSync(path.join(d, 'codexhome'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'codexhome', 'config.toml'), 'sandbox_mode = "workspace-write"\napproval_policy = "on-request"\n');
+    const state = { eff: { sandbox: stuck, approvalPolicy: 'never' }, codexHome: path.join(d, 'codexhome') };
+    const fake = stickyFake(state);
+    const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+    const c = ch.create(d, undefined, { provider: 'codex' });
+    c.threadId = 'th-old';   // pre-0.85 board conversation, no app-server marker
+    ch.send(c.sessionId, '繼續'); await ticks(10);
+    const resumes = fake.calls[0].sent.filter((m) => m.method === 'thread/resume');
+    assert.strictEqual(resumes.length, 1, stuck + ': one resume');
+    assert.deepStrictEqual([resumes[0].params.sandbox, resumes[0].params.approvalPolicy], ['workspace-write', 'on-request'],
+      stuck + '/never is brought back to the user config on the first resume');
+    assert.ok(fake.calls[0].sent.some((m) => m.method === 'turn/start'), stuck + ': the turn ran at the config values');
+    assert.strictEqual(c.codexAppServer, true, stuck + ': marker cleared after the completed turn');
+    assert.strictEqual(c.codexStickyFrom, 'aligned');
+    ch.shutdown();
+  }
+});
+
+test('an override Codex does not honor fails the turn visibly and is retried next turn, never silently (review 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const state = { eff: { sandbox: 'danger-full-access', approvalPolicy: 'never' }, honor: false };
+  const fake = stickyFake(state);
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  c.threadId = 'th-old';
+  ch.send(c.sessionId, '繼續'); await ticks(10);
+  assert.ok(!fake.calls[0].sent.some((m) => m.method === 'turn/start'),
+    'the turn does not run at danger/never while the page says a card will come');
+  assert.ok(c.log.some((x) => x.role === 'error' && /授權/.test(x.text) && /danger-full-access/.test(x.text)),
+    'the failure is in the conversation, naming the stuck values: ' + JSON.stringify(c.log));
+  assert.strictEqual(!!c.codexAppServer, false, 'the exec-era marker stands, so the next turn retries');
+  assert.strictEqual(ch.accessSourceFor(c), 'legacy');
+  state.honor = true;
+  ch.send(c.sessionId, '再試'); await ticks(10);
+  const resumes = fake.calls[1].sent.filter((m) => m.method === 'thread/resume');
+  assert.deepStrictEqual([resumes[0].params.sandbox, resumes[0].params.approvalPolicy], ['read-only', 'on-request'], 'retried on the next process first resume');
+  assert.ok(fake.calls[1].sent.some((m) => m.method === 'turn/start'));
+  assert.strictEqual(c.codexAppServer, true);
+  ch.shutdown();
+});
+
+test('cancelling 全部不問: a failed/stopped/errored unstick turn does not brick the unstick (review 2026-12-21)', async () => {
+  for (const ending of ['fail', 'hang-stop', 'resume-error']) {
+    const d = tmp(), file = path.join(d, 'channels.json');
+    const state = { eff: { sandbox: 'danger-full-access', approvalPolicy: 'never' } };
+    const fake = stickyFake(state);
+    const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+    const c = ch.create(d, undefined, { provider: 'codex' });
+    c.threadId = 'th-f'; c.codexAppServer = true; c.codexAccess = 'full';
+    c.codexSticky = { sandbox: 'danger-full-access', approvalPolicy: 'never' }; c.codexStickyFrom = 'access';
+    if (ending === 'fail') state.turn = 'fail';
+    if (ending === 'hang-stop') state.turn = 'hang';
+    if (ending === 'resume-error') state.resumeError = 'resume blew up';
+    ch.send(c.sessionId, '普通跑'); await ticks(10);
+    if (ending === 'hang-stop') { ch.stop(c.sessionId); await ticks(6); }
+    assert.notStrictEqual(c.codexStickyFrom, 'aligned', ending + ': not recorded as aligned before it took effect');
+    assert.ok(c.codexAccess === 'full' || c.codexStickyFrom === 'unstick', ending + ': the record that drives the retry stands');
+    state.turn = ''; state.resumeError = '';
+    ch.send(c.sessionId, '再跑'); await ticks(12);
+    const last = fake.calls[fake.calls.length - 1];
+    const resumes = last.sent.filter((m) => m.method === 'thread/resume');
+    assert.deepStrictEqual([resumes[0].params.sandbox, resumes[0].params.approvalPolicy], ['read-only', 'on-request'],
+      ending + ': the next ordinary turn retries the unstick on its first resume');
+    assert.strictEqual(c.codexStickyFrom, 'aligned', ending + ': aligned after the completed retry');
+    assert.strictEqual(c.codexAccess, '');
+    ch.shutdown();
+  }
+});
+
+test('approval card ids are unique across processes; a stale answer cannot approve the next card (review 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const decisions = [];
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (codexHandshake(p, msg, call, n, { threadId: 'th-id' })) {
+      if (msg.method === 'turn/start') lines(p, [
+        { id: 0, method: 'item/commandExecution/requestApproval', params: { itemId: 'i' + n, threadId: 'th-id', command: n === 1 ? 'ls' : 'rm -rf x' } },
+      ]);
+      return;
+    }
+    if (msg.id === 0 && msg.result) { decisions.push(msg.result); turnDone(p, {}); }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch.send(c.sessionId, '一'); await ticks(8);
+  const first = seen.filter((e) => e.type === 'permission').pop();
+  assert.ok(first && /ls/.test(first.text));
+  // the first card is resolved by Codex itself; the turn ends
+  lines(c.proc, [{ method: 'serverRequest/resolved', params: { threadId: 'th-id', requestId: 0 } }]);
+  turnDone(c.proc, {}); await ticks(8);
+  ch.send(c.sessionId, '二'); await ticks(8);
+  const second = seen.filter((e) => e.type === 'permission').pop();
+  assert.ok(second && /rm -rf/.test(second.text), 'second process, rpc id 0 again');
+  assert.notStrictEqual(second.requestId, first.requestId, 'board card ids never collide across processes');
+  // LINE said 「好」 to the first card, late: it must not approve rm -rf
+  assert.strictEqual(ch.answer(c.sessionId, first.requestId, true, undefined, 'once').ok, false, 'stale id refused');
+  assert.strictEqual(c.pending.size, 1, 'the rm -rf card is still waiting');
+  assert.deepStrictEqual(decisions, [], 'nothing was approved');
+  assert.strictEqual(ch.answer(c.sessionId, second.requestId, false).ok, true);
+  await ticks(8);
+  assert.deepStrictEqual(decisions, [{ decision: 'decline' }]);
+  ch.shutdown();
+});
+
+test('a late usage total and a duplicate result do not count the turn twice (review 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodex((p) => {
+    turnDone(p, { inputTokens: 10, outputTokens: 3 });
+    lines(p, [
+      { method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { inputTokens: 12, outputTokens: 4 } } } },
+      { method: 'turn/completed', params: { turn: { id: 'turn-x', status: 'completed', error: null } } },
+    ]);
+  }, { threadId: 'th-u' });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  ch.send(c.sessionId, '跑'); await ticks(10);
+  assert.strictEqual(c.codexUsage.turns, 1, 'one turn counted once');
+  assert.strictEqual(c.codexUsage.input, 12, 'the late total still lands');
+  const ym = new Date().getFullYear() + '-' + String(new Date().getMonth() + 1).padStart(2, '0');
+  assert.strictEqual(c.codexUsage.months[ym].turns, 1, 'and once in the month bucket');
+  ch.shutdown();
+});
+
+test('answering a card whose process is gone fails honestly and takes the card down (review 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodexRpc((p, msg, call, n) => {
+    if (codexHandshake(p, msg, call, n, { threadId: 'th-g' }) && msg.method === 'turn/start') {
+      lines(p, [{ id: 3, method: 'item/commandExecution/requestApproval', params: { itemId: 'i1', threadId: 'th-g', command: 'ls' } }]);
+    }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch.send(c.sessionId, '跑'); await ticks(8);
+  const card = seen.find((e) => e.type === 'permission');
+  assert.ok(card);
+  c.proc.stdin.destroyed = true;   // the pipe is gone; a write would go nowhere
+  const r = ch.answer(c.sessionId, card.requestId, true, undefined, 'once');
+  assert.strictEqual(r.ok, false, 'not a false success');
+  assert.match(r.error, /沒有送出去|連不到/);
+  assert.strictEqual(c.pending.size, 1, 'the card stays, so the user can see it was not answered');
+  ch.stop(c.sessionId); await ticks(6);
+  ch.shutdown();
+});
+
+test('unreadable user config: the stuck values are labelled, the marker kept, nothing guessed (review 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  fs.mkdirSync(path.join(d, 'codexhome'), { recursive: true });
+  fs.writeFileSync(path.join(d, 'codexhome', 'config.toml'), 'profile = "work"\n');
+  const state = { eff: { sandbox: 'danger-full-access', approvalPolicy: 'never' }, codexHome: path.join(d, 'codexhome') };
+  const fake = stickyFake(state);
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  c.threadId = 'th-old';
+  ch.send(c.sessionId, '繼續'); await ticks(10);
+  const resumes = fake.calls[0].sent.filter((m) => m.method === 'thread/resume');
+  assert.ok(!('sandbox' in resumes[0].params) && !('approvalPolicy' in resumes[0].params), 'no guessed override');
+  assert.ok(c.log.some((x) => x.role === 'notice' && /讀不懂/.test(x.text) && /danger-full-access/.test(x.text)), 'said in the conversation');
+  assert.strictEqual(!!c.codexAppServer, false, 'marker kept: fixing the config lets the next turn unstick');
+  assert.strictEqual(ch.accessSourceFor(c), 'legacy', 'the mode line does not claim a card will come');
+  ch.shutdown();
+});
+
+test('config edited into an unreadable shape after alignment: labelled legacy, retried when readable (red-blue 2026-12-21)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  fs.mkdirSync(path.join(d, 'codexhome'), { recursive: true });
+  fs.writeFileSync(path.join(d, 'codexhome', 'config.toml'), 'profile = "work"\n');
+  const state = { eff: { sandbox: 'workspace-write', approvalPolicy: 'on-request' }, codexHome: path.join(d, 'codexhome') };
+  const fake = stickyFake(state);
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  c.threadId = 'th-a'; c.codexAppServer = true; c.codexStickyFrom = 'aligned'; c.codexCfgFp = 'old-fingerprint';
+  c.codexSticky = { sandbox: 'workspace-write', approvalPolicy: 'on-request' };
+  ch.send(c.sessionId, '繼續'); await ticks(10);
+  assert.strictEqual(ch.accessSourceFor(c), 'legacy', 'not labelled as card-coming while the config cannot be read');
+  assert.ok(c.log.some((x) => x.role === 'notice' && /讀不懂/.test(x.text)));
   ch.shutdown();
 });

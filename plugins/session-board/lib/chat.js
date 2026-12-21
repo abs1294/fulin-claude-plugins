@@ -1707,7 +1707,14 @@ class Channels {
     if (process.platform !== 'win32') p._boardGroup = true;
     c.proc = p; c.stderr = ''; c.procAt = Date.now();
     this._setState(c, 'busy');
-    let buf = '', sawResult = false, resultError = false, usageTotal = null;
+    let buf = '', sawResult = false, resultError = false, usageTotal = null, usageCounted = false;
+    // Unsticking a Codex thread (review 2026-12-21): alignWant is the user's
+    // own config values this turn must bring the thread back to, sent on the
+    // FIRST resume of this process (a second resume in the same process is
+    // ignored by real Codex 0.153.4, and the override is only saved after a
+    // completed turn). alignVerified: the resume reported those values;
+    // alignConfirmed: a turn then completed, so the marker may clear.
+    let alignWant = null, alignExtra = null, alignVerified = false, alignConfirmed = false, alignFailed = false, cfgWant = null;
     const pending = new Map();   // a tool's start joined to its completion (all three providers)
     const quota = (text) => { if (this.onQuotaExhausted) { try { this.onQuotaExhausted(c, text); } catch (e) {} } };
     const applyEvents = (evs) => {
@@ -1718,7 +1725,8 @@ class Channels {
           // would carry it, in the wrong month).
           if (sawResult && !resultError && c.provider === 'codex') {
             const u = c.codexUsage = c.codexUsage || ProviderUsage.emptyCodex();
-            ProviderUsage.noteCodex(u, ev.usage); this._save();
+            // the result already counted this turn: tokens land, turns does not double (review 2026-12-21)
+            ProviderUsage.noteCodex(u, ev.usage, Date.now(), !usageCounted); usageCounted = true; this._save();
           } else usageTotal = ev.usage;
           continue;
         }
@@ -1753,7 +1761,17 @@ class Channels {
         }
         else if (ev.type === 'error') { this._turnLog(c, { role: 'error', text: ev.text }); if (ev.quotaExhausted) quota(ev.text); }
         else if (ev.type === 'result') {
+          if (sawResult) continue;   // a duplicate turn/completed is not a second turn (review 2026-12-21)
           sawResult = true; resultError = !!ev.isError;
+          // The unstick override is only saved once a turn completes (real
+          // Codex 0.153.4): only now may the marker clear. A failed/stopped
+          // turn leaves it standing and the next turn retries (review
+          // 2026-12-21: recording aligned before this bricked the unstick).
+          if (alignWant && alignVerified && !ev.isError) {
+            alignConfirmed = true;
+            c.codexAccess = ''; c.codexSticky = { sandbox: alignWant.sandbox, approvalPolicy: alignWant.approvalPolicy };
+            c.codexStickyFrom = 'aligned'; c.codexCfgFp = alignWant.fingerprint; c.codexAppServer = true;
+          }
           if (ev.sessionId && c[ad.idField] !== ev.sessionId) { c[ad.idField] = ev.sessionId; }
           if (c.provider === 'codex' && !ev.isError && (ev.usage || usageTotal)) {   // a failed turn's replayed total is not a new turn
             // The reported usage is the thread's RUNNING TOTAL, not this turn's (2026-12-11,
@@ -1761,7 +1779,7 @@ class Channels {
             // counted the early turns again and again. Replace, never add; per-field max so a
             // total that somehow goes backwards does not rewind the display either.
             const u = c.codexUsage = c.codexUsage || ProviderUsage.emptyCodex();   // the shape lives in lib/provider-usage.js (2026-12-12)
-            ProviderUsage.noteCodex(u, ev.usage || usageTotal);   // replace, and the difference is this month's share (2026-12-11)
+            ProviderUsage.noteCodex(u, ev.usage || usageTotal, Date.now(), !usageCounted); usageCounted = true;   // replace, and the difference is this month's share (2026-12-11)
             ev.codexUsage = Object.assign({}, u);
           }
           if (c.provider === 'gemini' && ev.usage) {
@@ -1794,8 +1812,8 @@ class Channels {
     // whether Codex asks at all is its own config's decision. Board-owned
     // turns (read-only integration, full verify/bypass) answer by policy,
     // never a card owed to nobody.
-    let rpcId = 0, rpcStage = '', rpcExpect = 0, pendingThreadId = '', unstuck = false, retriedStart = false;
-    let codexHome = '', mainThreadId = c.threadId || '', unstickWant = null;   // codexHome from initialize (never discarded: configAuth reads the user's config there); mainThreadId filters subagent notifications
+    let rpcId = 0, rpcStage = '', rpcExpect = 0, pendingThreadId = '', retriedStart = false;
+    let codexHome = '', mainThreadId = c.threadId || '';   // codexHome from initialize (never discarded: configAuth reads the user's config there); mainThreadId filters subagent notifications
     const rpcSend = (msg) => { try { p.stdin.write(JSON.stringify(msg) + '\n'); } catch (e) {} };
     // A handshake that never answers (MCP startup stuck, config hanging)
     // must not leave the conversation busy and its queue stuck for good.
@@ -1824,10 +1842,44 @@ class Channels {
     // A Claude model name stored on the conversation is not Codex's to run
     // (it would error, or stick to the thread); Gemini has the same guard.
     const codexModel = c.model && !/^(claude|opus|sonnet|haiku|fable)/i.test(c.model) ? c.model : '';
-    const sendThread = (extra) => {
+    // Does this thread have to be brought back to the user's own config
+    // before the turn runs? Decided from the board's records BEFORE the
+    // first resume, because the override only takes effect there (review
+    // 2026-12-21): a board-imposed access turn (全部不問 cancelled, the
+    // integration read-only), an unstick a previous turn did not confirm,
+    // an exec-era conversation (pre-0.85: the board imposed one of
+    // read-only/workspace-write/danger-full-access, always never - all
+    // three, not only read-only), or a config the user edited since the
+    // thread was aligned. Anything else is the user's own thread setting
+    // (changed in the terminal), left alone. The values sent are the
+    // USER's config only (lib/codex.js configAuth: user layer, never the
+    // project's - a repo's danger/never must not widen anything); a field
+    // the board cannot read whole sends nothing and is said out loud.
+    const planAlign = () => {
+      alignWant = null; alignExtra = null; cfgWant = null;
+      if (access || !(pendingThreadId || c.threadId)) return;
+      const home = codexHome || (process.env.CODEX_HOME && path.isAbsolute(process.env.CODEX_HOME) ? process.env.CODEX_HOME : path.join(this.homeDir, '.codex'));
+      cfgWant = Codex.configAuth(home);
+      const imposed = c.codexStickyFrom === 'access' || c.codexStickyFrom === 'unstick'
+        || c.codexAccess === 'full' || c.codexAccess === 'read-only';
+      const execEra = !c.codexAppServer;
+      const followConfig = c.codexStickyFrom === 'aligned' && c.codexCfgFp !== cfgWant.fingerprint;
+      if (!imposed && !execEra && !followConfig) return;
+      alignWant = cfgWant;
+      alignExtra = {};
+      if (alignWant.sandbox) alignExtra.sandbox = alignWant.sandbox;
+      if (alignWant.approvalPolicy) alignExtra.approvalPolicy = alignWant.approvalPolicy;
+      // in progress, NOT done: codexAccess and the exec-era marker stand
+      // until a turn completes at these values (applyEvents), so a
+      // failure/stop/error here retries next turn instead of bricking.
+      // Even when nothing can be sent (config unreadable whole), the
+      // conversation is labelled not-yet-aligned, not card-coming.
+      c.codexStickyFrom = 'unstick'; this._save();
+    };
+    const sendThread = () => {
       rpcStage = 'thread'; rpcArm();
       const tp = Codex.threadParams({ threadId: pendingThreadId || c.threadId, cwd: c.cwd, model: codexModel || null, access });   // model:null - schema-nullable; clearing a chosen model asks for the default (whether Codex honors null as clear is unverified on a real CLI, DESIGN.md)
-      Object.assign(tp, extra || {});
+      if (!access && tp.threadId && alignExtra) Object.assign(tp, alignExtra);   // the unstick override, on this process's first resume only
       rpcSend({ method: tp.threadId ? 'thread/resume' : 'thread/start', id: (rpcExpect = ++rpcId), params: tp });
     };
     const onRpc = (msg) => {
@@ -1842,8 +1894,13 @@ class Channels {
             rpcSend({ id: msg.id, result: Codex.approvalDecision(msg.method, params, access === 'full' ? 'once' : 'deny') });
             return;
           }
-          const requestId = 'codex:' + msg.id;
-          if (c.pending.has(requestId)) return;   // same id again: the first card stands, never overwritten unseen
+          // The card's board id is unique per card, never the rpc id: real
+          // Codex restarts rpc ids from 0 in every process, so 'codex:0'
+          // approved this turn's ls and, answered late from LINE, next
+          // turn's rm -rf (review 2026-12-21). A stale id now matches
+          // nothing. Same rpc id twice in one process: first card stands.
+          if ([...c.pending.values()].some((r) => r.provider === 'codex' && r.proc === p && r.rpcId === msg.id)) return;
+          const requestId = 'codex:' + crypto.randomUUID();
           const req = { request_id: requestId, provider: 'codex', proc: p, rpcId: msg.id, method: msg.method, params,
             card: Codex.approvalCard(msg.method, params, pending.get(String(params.itemId || '')), { subagent }) };
           c.pending.set(requestId, req);
@@ -1863,8 +1920,8 @@ class Channels {
             options: (Array.isArray(q.options) ? q.options : []).map((o) => ({ label: String(o.label || ''), description: String(o.description || '') })),
           })).filter((q) => q.question);
           if (questions.length && access !== 'full' && access !== 'read-only') {
-            const requestId = 'codex:' + msg.id;
-            if (c.pending.has(requestId)) return;
+            if ([...c.pending.values()].some((r) => r.provider === 'codex' && r.proc === p && r.rpcId === msg.id)) return;
+            const requestId = 'codex:' + crypto.randomUUID();   // as the approval card: never the reusable rpc id
             const req = { request_id: requestId, provider: 'codex', proc: p, rpcId: msg.id, method: msg.method, params, questions };
             c.pending.set(requestId, req);
             c.changedAt = Date.now();
@@ -1879,8 +1936,9 @@ class Channels {
         // refresh): not supported yet, answered with an error so the turn
         // fails visibly instead of hanging on a card nobody sees - and said
         // in the conversation, not only to the server (red-blue 2026-12-21).
-        this._turnLog(c, { role: 'notice', text: 'Codex 提出看板還不支援的請求（' + String(msg.method).slice(0, 80) + '），已回覆不支援，這一步可能失敗。' });
-        this._emit(c, { type: 'notice', text: 'Codex 提出看板還不支援的請求（' + String(msg.method).slice(0, 80) + '），已回覆不支援，這一步可能失敗。' });
+        const unsupported = 'Codex 提出看板還不支援的請求（' + String(msg.method).slice(0, 80) + '），已回覆不支援，這一步可能失敗。';
+        this._turnLog(c, { role: 'notice', text: unsupported });
+        this._emit(c, { type: 'notice', text: unsupported });
         rpcSend({ id: msg.id, error: { code: -32601, message: 'session-board does not support ' + String(msg.method).slice(0, 80) } });
         return;
       }
@@ -1889,8 +1947,8 @@ class Channels {
         if (msg.method === 'serverRequest/resolved') {
           // Codex resolved a request itself (timeout, another client): the
           // card comes down instead of waiting for an answer nobody needs
-          const rid = 'codex:' + params.requestId;
-          if (c.pending.delete(rid)) { this._emit(c, { type: 'permission-done', requestId: rid, allow: false }); this._emit(c, { type: 'state', status: this.status(c) }); }
+          const entry = [...c.pending.entries()].find(([, r]) => r.provider === 'codex' && r.proc === p && r.rpcId === params.requestId);
+          if (entry && c.pending.delete(entry[0])) { this._emit(c, { type: 'permission-done', requestId: entry[0], allow: false }); this._emit(c, { type: 'state', status: this.status(c) }); }
           return;
         }
         // Another thread's (a subagent's) turn/item/usage/error is not this
@@ -1909,7 +1967,11 @@ class Channels {
           // under an older board): forget it and start fresh once, instead
           // of bricking the conversation on the same error every message.
           if (rpcStage === 'thread' && !retriedStart && /no rollout found/i.test(why)) {
-            retriedStart = true; pendingThreadId = ''; c.threadId = ''; this._save();
+            // the thread is gone, so its sticky settings are gone with it:
+            // the fresh start sends no override and owes no unstick
+            retriedStart = true; pendingThreadId = ''; c.threadId = '';
+            alignWant = null; alignExtra = null; cfgWant = null;
+            c.codexAccess = ''; c.codexSticky = undefined; c.codexStickyFrom = ''; this._save();
             sendThread();
             return;
           }
@@ -1920,64 +1982,56 @@ class Channels {
         if (rpcStage === 'initialize') {
           if (typeof r.codexHome === 'string' && r.codexHome) codexHome = r.codexHome;
           rpcSend({ method: 'initialized' });
+          planAlign();   // before the first resume: the only resume an override takes effect on
           sendThread();
         } else if (rpcStage === 'thread') {
           const tid = r.thread && r.thread.id;
-          const wasResume = !!(pendingThreadId || c.threadId);   // a fresh thread/start is never unstuck: Codex's own config/trust decides it, the board sends no override (project-trust bypass, red-blue 2026-12-21)
+          // a fresh thread/start is never unstuck: Codex's own config/trust decides it, the board sends no override (project-trust bypass, red-blue 2026-12-21; planAlign only plans for a resume)
           if (typeof tid === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(tid)) { pendingThreadId = tid; mainThreadId = tid; }
           if (typeof r.model === 'string' && r.model) c.modelSeen = r.model.slice(0, 80);
           const effSandbox = { readOnly: 'read-only', workspaceWrite: 'workspace-write', dangerFullAccess: 'danger-full-access' }[r.sandbox && r.sandbox.type] || '';
           const effApproval = typeof r.approvalPolicy === 'string' ? r.approvalPolicy : '';
           // Thread settings stick (measured 2026-12-21): a sandbox/approval
-          // override from a board-owned turn, or exec's read-only/never,
-          // survives later resumes that send no override. Unsticking sends
-          // the USER's config values (lib/codex.js configAuth: user layer
-          // only, never the project's) - and only for a field whose
-          // effective value is exactly what the board imposed before
-          // (recorded codexSticky/codexAccess, or the exec-era pair).
-          // Anything else is the user's own thread setting, left alone.
-          // A config the board cannot read whole (profile/granular/
-          // on-failure) is not guessed: the sticky value stands and the
-          // conversation says so.
-          if (!access && !unstuck && pendingThreadId) {
-            const home = codexHome || (process.env.CODEX_HOME && path.isAbsolute(process.env.CODEX_HOME) ? process.env.CODEX_HOME : path.join(this.homeDir, '.codex'));
-            const want = Codex.configAuth(home);
-            const sticky = c.codexSticky && typeof c.codexSticky === 'object' ? c.codexSticky
-              : c.codexAccess === 'full' ? { sandbox: 'danger-full-access', approvalPolicy: 'never' }
-              : c.codexAccess === 'read-only' ? { sandbox: 'read-only', approvalPolicy: 'never' } : null;
-            const execEra = !c.codexAppServer && effSandbox === 'read-only' && effApproval === 'never';
-            // aligned before + config unchanged + effective moved: the user
-            // changed the thread themselves (terminal) - do not override it
-            const followConfig = !(c.codexStickyFrom === 'aligned' && c.codexCfgFp === want.fingerprint);
-            const extra = {};
-            for (const [field, eff] of [['sandbox', effSandbox], ['approvalPolicy', effApproval]]) {
-              if (wasResume && want[field] && eff && eff !== want[field] && followConfig && (execEra || (sticky && sticky[field] === eff))) extra[field] = want[field];
-            }
-            if (Object.keys(extra).length) {
-              unstuck = true; unstickWant = want;
-              c.codexSticky = { sandbox: extra.sandbox || effSandbox, approvalPolicy: extra.approvalPolicy || effApproval };
-              c.codexStickyFrom = 'unstick'; c.codexCfgFp = want.fingerprint; c.codexAccess = '';
-              this._save();
-              sendThread(extra);
+          // override from a board-owned turn, or an exec-era sandbox/never,
+          // survives later resumes that send no override. planAlign already
+          // sent the user's config values on this process's first resume;
+          // here the reported effective values are checked against them.
+          // Not honored: the turn does not run at the stuck values while
+          // the page promises a card - it fails visibly and the marker
+          // stands for the next turn (review 2026-12-21). A config the
+          // board cannot read whole (profile/granular/on-failure/untrusted)
+          // is not guessed: the sticky value stands, the conversation and
+          // the mode line say so, and the marker stands too.
+          const noticeOnce = (text) => {
+            if ((c.log || []).some((x) => x.role === 'notice' && x.text === text)) return;
+            this._turnLog(c, { role: 'notice', text });
+            this._emit(c, { type: 'notice', text });
+          };
+          if (!access && alignWant) {
+            const effOf = { sandbox: effSandbox, approvalPolicy: effApproval };
+            const mismatch = ['sandbox', 'approvalPolicy'].filter((f) => alignWant[f] && effOf[f] && effOf[f] !== alignWant[f]);
+            if (mismatch.length) {
+              alignFailed = true;
+              rpcFail('Codex 授權沒有回到你自己的設定：這個對話還是 ' + (effSandbox || '未知') + '／' + (effApproval || '未知')
+                + '，你的設定是 ' + (alignWant.sandbox || '未知') + '／' + (alignWant.approvalPolicy || '未知')
+                + '。這一輪先不跑，免得畫面說會跳授權卡、實際卻不問。下一則訊息會再試一次；一直這樣請在終端機用 Codex 檢查這個對話的授權。');
               return;
             }
-            const stuckUnknown = want.unknown.filter((f) => {
-              const eff = f === 'sandbox' ? effSandbox : effApproval;
-              return eff && (execEra || (sticky && sticky[f] === eff));
-            });
-            if (stuckUnknown.length) {
-              const text = 'Codex 設定裡有看板讀不懂的授權設定（例如 profile 或 granular approval），這個對話維持目前的授權（' + effSandbox + '／' + effApproval + '），看板不猜、不放寬。要改請在終端機用 Codex 自己的設定改。';
-              if (!(c.log || []).some((x) => x.role === 'notice' && x.text === text)) {
-                this._turnLog(c, { role: 'notice', text });
-                this._emit(c, { type: 'notice', text });
-              }
-            } else if (effSandbox && effApproval && want.sandbox === effSandbox && want.approvalPolicy === effApproval) {
-              // aligned with the user's config: record it, so a later config
-              // edit is followed (fingerprint change re-unsticks)
-              c.codexAccess = ''; c.codexSticky = { sandbox: effSandbox, approvalPolicy: effApproval };
-              c.codexStickyFrom = 'aligned'; c.codexCfgFp = want.fingerprint; c.codexAppServer = true;
-              this._save();
+            if (alignWant.unknown.length) {
+              noticeOnce('Codex 設定裡有看板讀不懂的授權設定（例如 profile 或 granular approval），這個對話維持目前的授權（'
+                + (effSandbox || '未知') + '／' + (effApproval || '未知') + '），看板不猜、不放寬。要改請在終端機用 Codex 自己的設定改，改好下一則訊息就會回到你的設定。');
+            } else if (effSandbox && effApproval) {
+              alignVerified = true;   // confirmed only when this turn completes (applyEvents)
+            } else {
+              noticeOnce('Codex 沒有回報這個對話目前的授權，看板無法確認它已經回到你的設定；下一則訊息會再送一次你自己的設定值。');
             }
+          } else if (!access && cfgWant && effSandbox && effApproval
+              && cfgWant.sandbox === effSandbox && cfgWant.approvalPolicy === effApproval) {
+            // already at the user's config: record it, so a later config
+            // edit is followed (fingerprint change re-aligns, planAlign)
+            c.codexAccess = ''; c.codexSticky = { sandbox: effSandbox, approvalPolicy: effApproval };
+            c.codexStickyFrom = 'aligned'; c.codexCfgFp = cfgWant.fingerprint; c.codexAppServer = true;
+            this._save();
           }
           if (access) {
             // Recorded at resume/start success, not at turn end: a full
@@ -1986,11 +2040,6 @@ class Channels {
             c.codexAccess = access;
             c.codexSticky = access === 'full' ? { sandbox: 'danger-full-access', approvalPolicy: 'never' } : { sandbox: 'read-only', approvalPolicy: 'never' };
             c.codexStickyFrom = 'access'; c.codexAppServer = true;
-            this._save();
-          } else if (unstuck && unstickWant && effSandbox && effApproval) {
-            c.codexSticky = { sandbox: effSandbox, approvalPolicy: effApproval };
-            c.codexStickyFrom = effSandbox === unstickWant.sandbox && effApproval === unstickWant.approvalPolicy ? 'aligned' : 'unstick';
-            c.codexCfgFp = unstickWant.fingerprint; c.codexAppServer = true;
             this._save();
           }
           rpcStage = 'turn'; rpcArm();
@@ -2001,7 +2050,7 @@ class Channels {
           // Only now is the thread real (its rollout exists): saving the id
           // at thread/start bricked conversations stopped mid-handshake.
           if (pendingThreadId && c.threadId !== pendingThreadId) c.threadId = pendingThreadId;
-          if (!access && !c.codexAppServer && !unstuck) { /* ordinary fresh thread: app-server era from here */ c.codexAppServer = true; }
+          if (!access && !c.codexAppServer && !alignWant) { /* ordinary fresh thread: app-server era from here; an owed unstick keeps its marker until a turn completes at the config values */ c.codexAppServer = true; }
           this._save();
         }
       }
@@ -2051,6 +2100,15 @@ class Channels {
       // snapshot is gathered now instead of at the next Claude reply or ↻.
       if (this.onTurnEnd) { try { this.onTurnEnd(c); } catch (e) {} }
       if (errText) { this._turnLog(c, { role: 'error', text: errText }); this._emit(c, { type: 'error', text: errText }); }
+      // An unstick this turn did not confirm (it failed, or the override
+      // could not be verified): said once, and the marker stands so the
+      // next turn retries - never silently left at the stuck values.
+      if (alignWant && alignVerified && !alignConfirmed && !alignFailed) {
+        const text = 'Codex 授權還沒確認回到你的設定（這一輪沒有跑完，解除只在跑完一輪後才保存），下一則訊息會再送一次你自己的設定值。';
+        if (!(c.log || []).some((x) => x.role === 'notice' && x.text === text)) {
+          this._turnLog(c, { role: 'notice', text }); this._emit(c, { type: 'notice', text });
+        }
+      }
       if (!sawResult) this._emit(c, { type: 'result', isError: !!errText, text: errText || '' });
       this._setState(c, 'off');
       this._save();
@@ -2106,13 +2164,29 @@ class Channels {
   answer(sid, requestId, allow, answers, scope) {
     const c = this.map.get(sid);
     const req = c && c.pending.get(requestId);
-    if (!req || !c.proc) return { ok: false, error: 'no such request' };
+    if (!req) return { ok: false, error: 'no such request' };
+    if (!c.proc) {
+      // the request's process is gone: honest failure, and the dead card
+      // comes down instead of lingering as if it could still be answered
+      if (req.provider === 'codex') {
+        c.pending.delete(requestId); c.changedAt = Date.now();
+        this._emit(c, { type: 'permission-done', requestId, allow: false });
+        this._emit(c, { type: 'state', status: this.status(c) });
+        return { ok: false, error: 'Codex 程序已經結束，授權沒有送出去，這張卡已經收下' };
+      }
+      return { ok: false, error: 'no such request' };
+    }
     // A provider's own approval request (Codex app-server, 2026-12-21): the
     // decision goes back to that process and the step continues in-turn.
     // scope is one the card offered (once/session/rule); anything else is
     // 'once' - never wider than the user picked.
     if (req.provider === 'codex') {
-      if (req.proc && req.proc !== c.proc) { c.pending.delete(requestId); return { ok: false, error: 'no such request' }; }
+      if (req.proc && req.proc !== c.proc) {
+        c.pending.delete(requestId); c.changedAt = Date.now();
+        this._emit(c, { type: 'permission-done', requestId, allow: false });
+        this._emit(c, { type: 'state', status: this.status(c) });
+        return { ok: false, error: 'Codex 程序已經結束，授權沒有送出去，這張卡已經收下' };
+      }
       let result;
       if (req.questions) {
         const out = {};
@@ -2128,8 +2202,14 @@ class Channels {
         const choice = allow ? (offered.includes(scope) ? scope : 'once') : 'deny';
         result = Codex.approvalDecision(req.method, req.params, choice);
       }
+      // a dead pipe does not throw on write - it buffers into nowhere and
+      // the answer would report success for a decision Codex never got
+      // (review 2026-12-21). Check the pipe itself; the card stays.
+      if (!c.proc.stdin || c.proc.stdin.destroyed || c.proc.stdin.writableEnded) {
+        return { ok: false, error: '看板連不到 Codex 程序，授權沒有送出去，卡片還在，可以再按一次' };
+      }
       try { c.proc.stdin.write(JSON.stringify({ id: req.rpcId, result }) + '\n'); }
-      catch (e) { return { ok: false, error: '看板連不到 ' + 'Codex 程序，授權沒有送出去，卡片還在，可以再按一次' }; }   // honest: not "the request is gone" when the write failed; the card stays
+      catch (e) { return { ok: false, error: '看板連不到 Codex 程序，授權沒有送出去，卡片還在，可以再按一次' }; }   // honest: not "the request is gone" when the write failed; the card stays
       c.pending.delete(requestId);
       c.changedAt = Date.now();
       this._emit(c, { type: 'permission-done', requestId, allow: !!allow });
@@ -2151,7 +2231,11 @@ class Channels {
     const response = allow
       ? { behavior: 'allow', updatedInput: input }
       : { behavior: 'deny', message: req.request.tool_name === 'AskUserQuestion' ? '使用者在看板上選擇不回答這些問題。' : '使用者在看板上拒絕了這個動作。' };
-    c.proc.stdin.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } }) + '\n');
+    if (!c.proc.stdin || c.proc.stdin.destroyed || c.proc.stdin.writableEnded) {
+      return { ok: false, error: '看板連不到 Claude 程序，授權沒有送出去，卡片還在，可以再按一次' };
+    }
+    try { c.proc.stdin.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } }) + '\n'); }
+    catch (e) { return { ok: false, error: '看板連不到 Claude 程序，授權沒有送出去，卡片還在，可以再按一次' }; }
     c.pending.delete(requestId);
     c.changedAt = Date.now();
     this._emit(c, { type: 'permission-done', requestId, allow: !!allow });
@@ -2452,6 +2536,12 @@ class Channels {
     if (c.boardInternal && !c.verifyMode) return 'integration';
     if (c.verifyMode) return 'verify';
     if (this.bypasses(c)) return 'bypass';
+    // A Codex thread still carrying board-imposed values (exec-era, a
+    // cancelled 全部不問, an unconfirmed unstick): the page must not
+    // promise a card that the stuck never would prevent (review
+    // 2026-12-21). The next turn aligns it before running.
+    if (c.provider === 'codex' && (c.codexAccess || c.codexStickyFrom === 'access' || c.codexStickyFrom === 'unstick'
+      || (c.threadId && !c.codexAppServer))) return 'legacy';
     return '';
   }
   // The Claude permission mode this conversation runs in, the one answer

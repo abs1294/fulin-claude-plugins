@@ -103,8 +103,9 @@ runner（`hooks/provider-limits.js`）把每家寫成公開介面檔 `S/<id>-lim
 不超過視窗長度加一天、`plan` 正規化（去空白、小寫）；不合形狀（包括回傳
 Promise、未來的 `at`）一律當這次沒查到，舊數字留著或寫 `unknownReason`，
 不寫壞掉的介面檔。同長度視窗重複出現時，先取還在計時的，其次取最高讀數。
-沒有視窗時要靠 `credits` 或 `reached` 站得住：空殼 `credits`（沒有
-`has_credits`／`unlimited`、餘額也不是數字）跟只有空白的 `reached`
+沒有視窗時要靠 `credits` 或 `reached` 站得住：空殼 `credits`
+（`has_credits` 不是 true、不是 `unlimited`、餘額也不是數字——沒買過
+加值點數就是這樣，不判用完）跟只有空白的 `reached`
 都不算數字，當這次沒查到；餘額不是數字字串就當沒回報。
 
 各家現況：
@@ -152,12 +153,12 @@ Promise、未來的 `at`）一律當這次沒查到，舊數字留著或寫 `unk
 
 位置：`S`＝`~/.claude/cc-statusline/state`，`U`＝`~/.claude/usage-data`；`<sid>`＝session id 去掉非英數字後的前 24 字。
 帳號 profile（2026-12-10，session-board 帳號佇列）：對話在別的 `CLAUDE_CONFIG_DIR` profile 下跑時，那是另一個帳號，它的「帳號額度」寫在該 profile 的 `cc-statusline/state/account-limits.json`（即 `S` 換成 `<CLAUDE_CONFIG_DIR>/cc-statusline/state`），不覆蓋預設帳號的。其餘介面不分 profile 存（對話紀錄在 profile 間共享，單一對話的數字跟誰跑無關）；但「每則用量紀錄」每則帶 `acct` 標明是哪個帳號產生的（見下表），要分帳號匯總就照它分。讀某個帳號的額度，就是讀它 profile 下的那份；沒有 profile（預設帳號）讀原本的 `S/account-limits.json`。
-規則：欄位只加不改，`v` 加一只代表多了欄位、舊欄位的意思不變；非改不可時另開一個檔名，並先通知所有使用方。
+規則：欄位只加不改，加欄位不升 `v`（舊讀取端忽略未知欄位）；`v` 只標形狀世代，舊欄位的意思不變；非改不可時另開一個檔名，並先通知所有使用方。
 
 | 介面 | 檔案 | 欄位 | 多久更新 | 產生者 |
 | --- | --- | --- | --- | --- |
 | 帳號額度 | `S/account-limits.json` | `v:1`、`at`、`tried`、`none`、`five_hour`、`seven_day`；視窗是 `{used_percentage, resets_at(秒或 null)}` 或 null。null＝帳號沒有這個額度；`resets_at` 是 null＝有、目前沒在計時；`none:true`＝這個帳號沒有這種額度（API key） | 每次回覆完，最多 5 分鐘一次 | `hooks/account-limits.js`（1.9.0 起） |
-| Codex 帳號額度 | `S/codex-limits.json` | `v:1`、`at`（查到的時間；退回 log 時是那次回覆的時間）、`plan`、`five_hour`、`seven_day`、`windows`（全部視窗，`{used_percentage, resets_at(秒或 null), window_minutes}`，短到長；同長度重複出現先取還在計時的、其次最高的那個）、`reached`、`credits`（`has_credits:false` 且 `balance:null` 是「沒有點數」的訊號，保留不丟）、`source`（`asked`＝app-server 主動查、`log`＝session log 快照；1.17.0 起加，`v` 不升：舊讀取端忽略未知欄位）、`tried`；視窗 null＝方案沒有這個視窗。主動查只回部分視窗長度時，還在計時的舊窗保留不洗掉；主動查沒回 plan 時不繼承舊 plan。其他 provider 同形狀：`S/<id>-limits.json`，查不到時是 `{v:1, tried, unknown: 原因}` | Claude 回覆完（Stop hook 觸發，最多 5 分鐘一次）、看板 Codex 回合結束（看板請 cc-statusline 重查，見「入口」）、按 ↻ 立即 | `hooks/codex-limits.js`／`hooks/provider-limits.js`（1.16.0 起） |
+| Codex 帳號額度 | `S/codex-limits.json` | `v:1`、`at`（查到的時間；退回 log 時是那次回覆的時間）、`plan`、`five_hour`、`seven_day`、`windows`（全部視窗，`{used_percentage, resets_at(秒或 null), window_minutes}`，短到長；同長度重複出現先取還在計時的、其次最高的那個）、`reached`、`credits`（`has_credits:false` 且 `balance:null` 是沒買過加值點數的常態，寫成 null、不判用完；餘額數字到 0 才保留）、`source`（`asked`＝app-server 主動查、`log`＝session log 快照；1.17.0 起加，`v` 不升：舊讀取端忽略未知欄位）、`tried`；視窗 null＝方案沒有這個視窗。主動查只回部分視窗長度時，只保留還在計時的舊窗（未計時的舊窗不沿用、方案不同不帶），合併後 `at` 照最舊那份；主動查沒回 plan 時不繼承舊 plan。主動查連續失敗（沒登入等）拉長下次主動查間隔（10→60 分鐘退避，log 蒐集與按 ↻ 不受影響）。其他 provider 同形狀：`S/<id>-limits.json`，查不到時是 `{v:1, tried, unknown: 原因}` | Claude 回覆完（Stop hook 觸發，最多 5 分鐘一次）、看板 Codex 回合結束（看板請 cc-statusline 重查，見「入口」）、按 ↻ 立即 | `hooks/codex-limits.js`／`hooks/provider-limits.js`（1.16.0 起） |
 | 單一對話用量 | `S/claude-toksum2-<sid>.json` | `v:1`、`at`、`total`：`cost`、`tok`、`mainCost`、`mainTok`、`agentCost`、`agentTok`、`agentRuns`、`unpricedTok`、`approxTok`（後兩個大於 0＝有一部分沒有單價或是暫估單價）；`context`：`{tokens, model, effort, at}`，最近一則回覆送進模型的量，還沒回覆過是 null | 回覆完、送出訊息、子代理結束、狀態列刷新 | `scripts/lib-session-usage.js`（1.10.0 起） |
 | 每則用量紀錄 | `U/records/meta.json`、`U/records/<yyyy-mm>/<專案>.jsonl`（專案＝對話紀錄的資料夾名，超過 180 字的縮短，跟 `meta.projects` 同名） | 一行一則，已去重、已計價，只增不減：`id`、`ts`、`sid`、`agent`、`role`、`team`、`file`、`line`、`model`、`key`、`in`、`out`、`cw5`、`cw1`、`rd`、`think`、`cost`、`flag`、`entry`、`acct`；0 與空字串省略；月份照 `ts` 的 UTC。`acct`（1.15.0 起，2026-12-10）＝產生該則的帳號 profile 識別：該 profile 設定目錄絕對路徑的 md5 base64 前 12 字（`scripts/lib-records.js` 的 `acctKey(dir)`；預設帳號算 `~/.claude` 的，所以每個帳號都有值可對應；路徑本身不寫進紀錄）。只在 hook 指名該對話來收集時蓋章——那時收集程序的 `CLAUDE_CONFIG_DIR` 就是該對話跑的帳號；指名收集同時觸發全掃時，也只有被指名那個對話（含其子代理）的紀錄蓋章。全掃收集到的不蓋：全掃程序的環境不代表那些對話的帳號，蓋了會歸錯。沒有 `acct`＝不知道是哪個帳號（舊紀錄、全掃先收到的、複製對話帶過來後由全掃定案的），匯總時當未知，不要當預設帳號。`meta.json`：`v:1`、`at`、`prices`、`modelIds`、`projects`、`months`、`records`、`unread`（上次全部看過時有幾份讀不到，不是 0 就代表可能少算）。逐欄說明在 `scripts/lib-records.js` 檔頭。Claude Code 清掉對話紀錄之後仍留著 | 該對話回覆完、送出訊息、子代理結束；全部對話最多 10 分鐘一次（`meta.at`＝上次全部看過的時間） | `scripts/lib-records.js`（1.10.0 起） |
 | 全機用量明細 | `U/cc-statusline-usage-detail.json` | `v:1`、`at`、`sig`、`tz`、`prices`、`modelIds`、`byDay`、`byModel`、`byProject`、`sessions`、`sessionsTotal`、`sessionsRest` | 最多 15 分鐘一次（1.9.x 是 6 小時） | `scripts/all-usage-refresh.js`：從每則用量紀錄匯總（1.9.0 起） |

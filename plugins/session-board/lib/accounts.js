@@ -229,9 +229,11 @@ class Accounts {
           quotaKnown: false, fullest: null,
           installed: true, signedIn, usedUp: false, planMismatch: true, plan: normPlan(pq.plan), seenAt, stale, credentialSwitch: false, planLabelOnly };
       }
-      // this item's own figures showing the quota back end a no-window
-      // snooze episode, whoever looks first (queue view, relay preview)
-      if (pq) this._clearRecoveredSnooze(item, pq, full);
+      // Reading availability writes nothing (2026-12-21 review: the 3-second
+      // /api/sessions poll carried the queue view, and looking at it rewrote
+      // accounts.json clearing a recovered snooze). Ending a recovered
+      // episode is clearRecoveredSnoozes(), a write path the server calls
+      // when figures are gathered and on its housekeeping tick.
       // Used up is judged before staleness, here and in relayDue alike
       // (review 2026-12-20): a stale 100% inside a window still running is
       // a floor -- usage in that window only grows -- so as a relay target
@@ -240,7 +242,13 @@ class Accounts {
       // the same judgment: stale figures raise no reminder (below).
       if (pq && this._usedUp(pq)) return { usable: false, status: stale ? '額度用完（數字是' + age.replace('的數字', '的') + '，太舊）' : '額度用完' + (age ? '（' + age + '）' : ''), quotaKnown: !stale, fullest: full, installed: true, signedIn, usedUp: true, seenAt, stale, credentialSwitch: false, planLabelOnly };
       if (stale && full) return { usable: true, status: '已安裝，額度未知（數字是' + age.replace('的數字', '的') + '，太舊）', quotaKnown: false, fullest: null, installed: true, signedIn, usedUp: false, seenAt, stale: true, credentialSwitch: false, planLabelOnly };
-      return { usable: true, status: full ? '額度已用 ' + full.pct + '%' + (age ? '（' + age + '）' : '') : '已安裝，額度未知', quotaKnown: !!full, fullest: full, installed: true, signedIn, usedUp: false, seenAt, credentialSwitch: false, planLabelOnly };
+      // a reported 5-hour window idle/over is known quota, not unknown:
+      // the card draws its row marked 未計時/已重置, and the queue status
+      // says the same instead of contradicting it (review 2026-12-21)
+      const idle5 = !full && !!(pq && (pq.fiveHourState === 'idle' || pq.fiveHourState === 'over'));
+      return { usable: true, status: full ? '額度已用 ' + full.pct + '%' + (age ? '（' + age + '）' : '')
+          : idle5 ? '5 小時額度' + (pq.fiveHourState === 'over' ? '已重置' : '未計時') + (age ? '（' + age + '）' : '') : '已安裝，額度未知',
+        quotaKnown: !!full || idle5, fullest: full, installed: true, signedIn, usedUp: false, seenAt, stale, credentialSwitch: false, planLabelOnly };
     }
     const a = this.queue().find((x) => x.id === item.accountId) || { id: item.accountId };
     const q = this.quotaOf(a), full = this._fullest(q), signedIn = this.signedIn(item.accountId);
@@ -268,6 +276,10 @@ class Accounts {
     const next = this.nextItem();
     return this.state.queue.map((item) => Object.assign({}, item, this.availability(item), {
       display: RQ.displayOf(item),
+      // the Claude account a Claude conversation actually runs under
+      // (state.current, kept while the queue sits on another provider), so
+      // the home menu names that account, not the first Claude in the queue
+      ...(item.provider === 'claude' && item.accountId === this.state.current ? { runs: true } : {}),
       current: item.id === this.state.currentItem,
       next: !!next && item.id === next.id,
     }));
@@ -433,7 +445,11 @@ class Accounts {
       // second review) -- only a number, or a non-empty numeric string, counts
       const bal = typeof c.balance === 'number' ? c.balance
         : typeof c.balance === 'string' && c.balance.trim() !== '' ? Number(c.balance) : NaN;
-      if (((Number.isFinite(bal) && bal <= 0) || c.balance === null || c.balance === undefined) && fresh) return true;   // has_credits:false alone is the signal
+      // has_credits:false with no balance is the ordinary state of an
+      // account that never bought add-on credits, not exhaustion
+      // (review 2026-12-21: it judged every such account used up once
+      // its windows went idle, and the snooze could never clear)
+      if (Number.isFinite(bal) && bal <= 0 && fresh) return true;
     }
     return false;
   }
@@ -453,7 +469,7 @@ class Accounts {
         current: a.id === this.state.current,
         signedIn: this.signedIn(a.id),
         duplicateBlocked: this._duplicateBlocked(a),   // sameAs, and that account is in the queue too (review 2026-12-15)
-        quota: { fiveHour: q.fiveHour || null, sevenDay: q.sevenDay || null, fiveHourState: q.fiveHourState || '', seenAt: q.seenAt || 0, from: q.from || '' },
+        quota: { fiveHour: q.fiveHour || null, sevenDay: q.sevenDay || null, fiveHourState: q.fiveHourState || '', sevenDayState: q.sevenDayState || '', seenAt: q.seenAt || 0, from: q.from || '' },
         usedUp: this._usedUp(q),
         loginCmd: a.id === DEFAULT_ID ? '' : this.loginCmd(a.id),
       });
@@ -545,10 +561,9 @@ class Accounts {
     const had = this.state.snoozed[item.id], key = this._snoozeKeyOf(q, full);
     if (had === key) return true;
     if (typeof had === 'number' && this._overWindows(q).some((w) => w.resetsAt === had)) return true;
-    if (key === 'used-up' && typeof had === 'string' && had.startsWith('seen:')) {
-      this.state.snoozed[item.id] = key; this._save();
-      return true;
-    }
+    // a legacy seen:<ms> key is the same episode; honoring it writes
+    // nothing - clearRecoveredSnoozes() rewrites it on the write path
+    if (key === 'used-up' && typeof had === 'string' && had.startsWith('seen:')) return true;
     return false;
   }
   // Figures that positively show the quota back -- credits reported again,
@@ -558,16 +573,25 @@ class Accounts {
   // (however stale), clear nothing: unknown is not recovery. A window key
   // (a reset time) is never cleared early -- that window stays snoozed.
   _clearRecoveredSnooze(item, pq, full) {
-    if (!pq) return;
+    if (!pq) return false;
     const c = pq.credits;
     const bal = c && typeof c.balance === 'number' ? c.balance
       : c && typeof c.balance === 'string' && c.balance.trim() !== '' ? Number(c.balance) : NaN;
-    const creditsGone = !!(c && !c.unlimited && c.has_credits === false && (c.balance === null || c.balance === undefined || (Number.isFinite(bal) && bal <= 0)));   // has_credits:false with no balance still means no credits (red-blue 2026-12-21)
+    // only a numeric balance at zero is credits gone; has_credits:false
+    // with no balance is an account that never bought add-on credits
+    // (review 2026-12-21) -- treating it as gone made this snooze
+    // unclearable, since such an account never reports credits back
+    const creditsGone = !!(c && !c.unlimited && c.has_credits === false && Number.isFinite(bal) && bal <= 0);
     const creditsBack = !!(c && (c.unlimited || c.has_credits === true || (Number.isFinite(bal) && bal > 0)));
     const reached = typeof pq.reached === 'string' && !!pq.reached.trim();
-    if (creditsGone || reached) return;   // still saying used up
-    if (full && full.rawPct >= this.state.threshold) return;   // still asking territory; the window key governs
-    if (!full && !creditsBack) return;   // nothing in the figures says the quota is back
+    if (creditsGone || reached) return false;   // still saying used up
+    if (full && full.rawPct >= this.state.threshold) return false;   // still asking territory; the window key governs
+    // a reported window idle/over, with no reached limit and no numeric
+    // credits-gone, is the quota back (its window reset); without this a
+    // snooze taken while the windows were idle stood forever (review
+    // 2026-12-21). No figures at all (no state, no seenAt) says nothing.
+    const windowBack = !!pq.seenAt && ['idle', 'over'].some((s) => pq.fiveHourState === s || pq.sevenDayState === s);
+    if (!full && !creditsBack && !windowBack) return false;   // nothing in the figures says the quota is back
     // recovered: the snooze goes, and so does the bell's memory of this
     // episode's relay id (item:used-up>...) -- the id is stable across
     // gatherings by design, so without this the next episode's notice
@@ -582,7 +606,27 @@ class Accounts {
     if (kept.length !== this.state.relayNoticed.length) { this.state.relayNoticed = kept; changed = true; }
     // relayOpen is left for relayNotice('') to close: clearing it here would
     // eat the close signal and the bell would keep the stale notice
+    return changed;
+  }
+  // The write path that ends recovered no-window snooze episodes (and
+  // rewrites a legacy seen:<ms> key to the stable one while its episode
+  // stands). Called when figures are gathered and on the server's
+  // housekeeping tick - never from a read (queueView, availability,
+  // relayDue), so a GET cannot rewrite accounts.json (2026-12-21 review).
+  clearRecoveredSnoozes() {
+    let changed = false;
+    for (const item of this.state.queue) {
+      if (item.provider === 'claude') continue;
+      const { pq, full } = this._providerFigures(item);
+      if (!pq || planMismatchOf(item, pq)) continue;
+      if (this._clearRecoveredSnooze(item, pq, full)) changed = true;
+      const had = this.state.snoozed[item.id];
+      if (typeof had === 'string' && had.startsWith('seen:') && this._snoozeKeyOf(pq, full) === 'used-up') {
+        this.state.snoozed[item.id] = 'used-up'; changed = true;
+      }
+    }
     if (changed) this._save();
+    return changed;
   }
   _providerFigures(item) {
     let pq = null; try { pq = this.providerQuotaOf(item.provider); } catch (e) {}
@@ -602,7 +646,8 @@ class Accounts {
     const ex = this.state.exhausted;
     if (curItem.provider !== 'claude') {
       const { pq, full } = this._providerFigures(curItem);
-      if (pq && !planMismatchOf(curItem, pq)) this._clearRecoveredSnooze(curItem, pq, full);
+      // no clearing here: relayDue is read by GETs; clearRecoveredSnoozes()
+      // on the write path ends a recovered episode (2026-12-21 review)
       // a fresh used-up report from the CLI after a snooze given only over the threshold is the new question
       // _isSnoozed asks again for (review 2026-12-20, third round): the figures may still read 99%
       const freshEx = !!(ex && ex.itemId === curItem.id && this.state.snoozedExhausted !== ex.itemId + ':' + ex.at);

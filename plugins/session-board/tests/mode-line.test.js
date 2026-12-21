@@ -1,11 +1,10 @@
 'use strict';
 const { tmpDir, inTmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
-// The permission line under a conversation's title, in the real page served by the real board (review 2026-12-11):
-// the page read the computer's defaultMode while a Codex turn ran with '' (workspace-write), so a plan default said
-// 只讀 and ran writable; then, with one source, the 「依這台電腦的 Claude Code 設定」 note went unseen because the mode
-// sent is never empty. Here: defaultMode plan; a Claude conversation that has not said its mode shows plan with the
-// note, one whose process said auto shows auto without it; a Codex conversation shows Codex plan, and the sandbox its
-// turn would run with is read-only - what the page says is what runs.
+// The permission line under a conversation's title, in the real page served by the real board (review 2026-12-11,
+// rewritten for the 2026-12-21 design): Claude's line follows Claude's own mode (the computer defaultMode plan, with
+// the 「依這台電腦的 Claude Code 設定」 note, until its process says its own); a Codex conversation's line says its
+// authorization is Codex's own config with the card on the board, and an ordinary Codex turn really sends no
+// sandbox/approval override at all - Claude's plan default is not mapped onto Codex, what the page says is what runs.
 // Run in a real browser - headless Chromium (or this computer's Chrome or Edge), no window opened.
 const SB = require('path').join(__dirname, '..');
 const fs = require('fs'), path = require('path');
@@ -74,9 +73,12 @@ test('permission line: one mode source, the computer-setting note when inherited
     do { own = await line(SID); } while (/依這台電腦/.test(own) && Date.now() < until && !(await p.waitForTimeout(300)));
     assert.ok(!/依這台電腦/.test(own) && !/規劃模式/.test(own), 'its own mode, no note: ' + own);
     const cx = await line(CID);
-    assert.match(cx, /^Codex 規劃模式/, 'Codex shows the computer default: ' + cx);
-    const args = Codex.argsFor({ mode: channels.effectiveMode(channels.get(CID)) });
-    assert.strictEqual(args[args.indexOf('-s') + 1], 'read-only', 'and its turn runs read-only, as the line says');
+    assert.match(cx, /^Codex 授權照它自己的設定/, 'Codex follows its own config, not the Claude plan default: ' + cx);
+    assert.match(cx, /授權卡/, 'and the card is promised on the board: ' + cx);
+    assert.strictEqual(channels.accessFor(channels.get(CID)), '', 'an ordinary Codex conversation gets no board access');
+    const tp = Codex.threadParams({ threadId: 'th-1', cwd: WORK });
+    assert.ok(!('sandbox' in tp) && !('approvalPolicy' in tp), 'its turn sends no authorization override, as the line says');
+    assert.deepStrictEqual(Codex.argsFor(), ['app-server'], 'the app-server, whose approval requests become the card');
     assert.deepStrictEqual(errs, [], 'no page errors');
   } finally {
     try { await b.close(); } catch (e) {}

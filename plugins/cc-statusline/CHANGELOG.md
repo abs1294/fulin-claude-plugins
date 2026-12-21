@@ -7,7 +7,7 @@
 - **Codex 額度主動查：provider 模組向 Codex 自己的 app-server 問。** 以前只能讀 Codex session log 裡上次回覆的 `rate_limits` 快照，按 ↻ 也只是重讀舊紀錄。現在 `hooks/limits/codex.js` 先用 `account/rateLimits/read` 向 Codex 自己的程序查即時額度（不跑回合、不花額度、不讀它的憑證），寫回同一個 `codex-limits.json` 形狀；問不到（舊版 CLI、沒裝、逾時、管線斷掉）退回 log 快照，回答形狀漂移（沒窗）也不會洗掉舊窗；程序問完就結束、逾時強制結束。背景蒐集只在數字缺失或太舊時才問，不會每次回覆都啟動 Codex。查額度一律在 cc-statusline 的 provider 模組，看板只讀檔。
 
 ### Fixed
-- **Codex 額度部分漂移不洗窗、訊號不丟（紅藍對抗修正併入本版）。** 主動查只回部分視窗長度時，還在計時的舊窗保留，不讓 5 小時列消失；多桶回答取 `codex` 桶，`spendControlReached`／`ordinaryUsageAllowed:false` 映射成已達上限；`hasCredits:false`＋`balance:null` 是沒有點數的訊號、保留；主動查沒回 `planType` 不繼承舊方案。介面檔加 `source`（asked／log），`v` 不升（舊讀取端忽略未知欄位）。查不到的原因涵蓋沒裝／版本太舊／未登入。
+- **Codex 額度部分漂移不洗窗、訊號不丟（紅藍對抗修正併入本版）。** 主動查只回部分視窗長度時，還在計時的舊窗保留，不讓 5 小時列消失；多桶回答取 `codex` 桶，`spendControlReached`／`ordinaryUsageAllowed:false` 映射成已達上限；`hasCredits:false`＋`balance:null` 是沒買過加值點數的常態、不當用完（審查修正）；主動查失敗（沒登入等）拉長下次主動查間隔（10→60 分鐘退避，↻ 不受影響），問完程序回收完才回報、不留孤兒；只回部分視窗時只保留還在計時的舊窗（未計時的舊窗不沿用、換方案不帶），合併後的時間照最舊那份、不把舊數字寫成剛剛；主動查沒回 `planType` 不繼承舊方案。介面檔加 `source`（asked／log），`v` 不升（舊讀取端忽略未知欄位）。查不到的原因涵蓋沒裝／版本太舊／未登入。
 
 ## [1.16.6] - 2026-12-20
 ### Fixed

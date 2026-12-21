@@ -344,6 +344,9 @@ test('sitting on Codex, the quota card draws Codex figures; without them, unknow
   assert.match(draw, /idleRow\(pq\.fiveHourState, pq\.seenAt\)/, 'idle row carries the figures age');
   assert.match(draw, /idleRow\(q\.fiveHourState, q\.seenAt\)/, 'Claude the same');
   assert.match(draw, /已重置' : '未計時'/);
+  // used up by the server's judgment with no bar at 100%: the card says
+  // 額度用完 too -- one judgment source for card and relay (review 2026-12-21)
+  assert.match(draw, /curQ\.usedUp && !pq\.windows\.some\(\(w\) => w\.pct >= 100\)[\s\S]{0,200}額度用完（已達上限，或點數用完）/);
   // the popover does not block a hand switch to a used-up item
   const pop = page.slice(page.indexOf('function acctPop'), page.indexOf('function quotaQueue'));
   assert.match(pop, /!item\.usedUp/, 'used up is switchable by hand in the popover');
@@ -547,7 +550,7 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.ok(lab.title.length + lab.msg.length < 90, 'the ask is short: ' + lab.title + lab.msg);
   assert.ok(cross.title.length + cross.msg.length < 110, 'the cross ask is short: ' + cross.title + cross.msg);
   for (const needle of ['接力佇列', '加入哪一種帳號？', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
-    'features.queue', '佇列是空的，先用 Claude', 'installHint', "['Copilot', 'prov copilot']", "['Gemini', 'term']", 'Copilot 授權照它自己的設定', 'Gemini 授權照它自己的設定', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
+    'features.queue', '佇列裡沒有啟用的項目，先用 Claude', 'installHint', "['Copilot', 'prov copilot']", "['Gemini', 'term']", 'Copilot 授權照它自己的設定', 'Gemini 授權照它自己的設定', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
   }
 });
@@ -670,6 +673,13 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   assert.match(g.provModeText('codex', 'full', 'verify')[1], /不是你勾的全部不問/);
   assert.match(g.provModeText('codex', 'full', 'bypass')[1], /你勾了全部不問.*之後每一輪都一樣/);
   assert.ok(!/這一輪整台/.test(g.provModeText('codex', 'full', 'bypass')[1]), 'full is not described as one turn only');
+  // a not-yet-unstuck Codex conversation is labelled as such, not as card-coming (review 2026-12-21)
+  assert.match(g.provModeText('codex', '', 'legacy')[0], /還沒回到你自己的 Codex 設定/);
+  assert.ok(!/會在這裡跳授權卡/.test(g.provModeText('codex', '', 'legacy')[0]), 'no card promised while stuck');
+  // a secret answer box gets no mic (review 2026-12-21): speaking a secret into
+  // a transcription service is not what the masked box promises
+  assert.ok(page.includes("text.dataset.nomic = ''; }"), 'secret box marked no-mic for the shared mic');
+  assert.ok(/if \(!q\.isSecret\) \{[^}]*mic/.test(page) || page.includes('const mic = q.isSecret ? null :'), 'no mic button built for a secret box');
   assert.ok(page.includes('授權沿用各家自己的設定，看板不另外卡'), 'settings says the same as the title line');
   assert.ok(page.includes('Codex、Copilot、Gemini 的權限'), 'settings permissions cover all three');
   assert.ok(!/Gemini[^']*免費版也可以/.test(page), 'Gemini is never sold as free (2026-12-18)');
@@ -843,7 +853,7 @@ test('asset ledger survives the accounts redraw (2026-12-21: clicking the ledger
   assert.match(page, /lwrap\.append\(el\('div', 'hint', '你的 skills/, 'and its explanation');
   // and the link lands on the heading again after a section above fills in late
   // and pushes it down, until the reader touches the page
-  assert.match(page, /Math\.abs\(offOf\(\) - landed\) > 4\) h\.scrollIntoView\(\{ block: 'start' \}\)/, 'the link re-lands after a late fill pushes the heading away');
+  assert.match(page, /Math\.abs\(offOf\(\) - landed\) > 4\) \{ h\.scrollIntoView\(\{ block: 'start' \}\);/, 'the link re-lands after a late fill pushes the heading away');
   assert.match(page, /for \(const t of \['pointerdown', 'wheel', 'touchstart', 'keydown'\]\) document\.addEventListener\(t, stop, true\)/, 'any touch of the page stops the re-landing');
   assert.match(page, /\.set-scroll #setAssets \{ scroll-margin-top/, 'the heading lands below the sticky jump bar, not under it');
 });
@@ -854,12 +864,13 @@ test('phone composers grow with the words (2026-12-21: home box two lines tall, 
   // inside only past the cap -- never a fixed two-line box the words hide in
   assert.match(page, /\.home-ask textarea \{[^}]*max-height: 320px; max-height: min\(320px, calc\(var\(--app-h, calc\(100dvh \/ var\(--zv, var\(--z, 1\)\)\)\) \* 0\.45\)\)/, 'home box cap is a share of the visible height, not two lines (the no---app-h fallback divided by the text size, as .app is, and a plain 320px under it for an engine without dvh)');
   const home = page.slice(page.indexOf("ta.id = 'homeAsk'"), page.indexOf("const chip = el('div', 'home-folder')"));
-  assert.match(home, /const fitHome = \(\) => \{ ta\.style\.height = 'auto'; ta\.style\.height = ta\.scrollHeight \+ 'px'; ta\.style\.overflowY = 'auto';/, 'home box fitted to its words; overflow auto, never hidden - the keyboard shrinking the cap must not clip them unscrollably');
+  assert.match(home, /const fitHome = \(\) => \{ if \(!ta\.isConnected\) return; ta\.style\.height = 'auto'; ta\.style\.height = ta\.scrollHeight \+ 'px'; ta\.style\.overflowY = 'auto';/, 'home box fitted to its words; overflow auto, never hidden - the keyboard shrinking the cap must not clip them unscrollably');
   assert.match(page, /const over = go\.getBoundingClientRect\(\)\.bottom - sc\.getBoundingClientRect\(\)\.bottom; if \(over > 0\) sc\.scrollTop \+= over \/ \(VP\.rectPerCss \|\| 1\) \+ 8;/, 'grown past the visible part: the page scrolls so send stays in sight above the keyboard (rect px into CSS px, or a zoomed page overshoots)');
   assert.match(home, /visualViewport\.addEventListener\('resize', refit\)/, 'keyboard up or down, turned sideways: fitted again, not only on the next keystroke');
   assert.match(page, /ta\.addEventListener\('input', \(\) => \{ fitHome\(\); homeDraft = ta\.value;/, 'grows as you type or paste');
   assert.match(page, /homeSync\(\); fitHome\(\);/, 'and when drawn with a draft already in it');
-  assert.match(page, /\.pane\.home-pane\.home-new > :first-child \{ margin-top: auto; \}/, 'centred by auto margins: grown content scrolls instead of clipping under the keyboard');
+  assert.match(page, /\.pane\.home-pane\.home-new::before, :root\[data-skin\] \.scroll > \.pane\.home-pane\.home-new::after \{ content: ""; flex: 1 1 auto; min-height: 0; \}/, 'centred by spacers: the last child is display:none when setup is complete, so its auto margin never centred anything (review 2026-12-21); spacers shrink so grown content scrolls');
+  assert.doesNotMatch(page, /\.home-new > :last-child \{ margin-bottom: auto/, 'no auto margin on the possibly-hidden last child');
   assert.doesNotMatch(page, /\.pane\.home-pane\.home-new \{[^}]*justify-content: center/, 'not justify-content centring, whose overflow cannot be scrolled to');
   // the conversation box: same cap, no 200px ceiling that leaves a phone box
   // short while the keyboard takes half the screen
@@ -870,27 +881,112 @@ test('phone composers grow with the words (2026-12-21: home box two lines tall, 
 
 test('用誰開新對話 lists only the relay queue (2026-12-21: not everything installed on the machine)', () => {
   const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-  assert.match(server, /queue: accounts\.queueView\(\)\.map\(\(i\) => \(\{ provider: i\.provider, display: i\.display, enabled: i\.enabled, current: i\.current, usable: i\.usable, status: i\.status, installed: i\.installed, signedIn: i\.signedIn, usedUp: i\.usedUp \}\)\)/, 'the page is told the queue members and whether each can run');
-  const pick = page.slice(page.indexOf('function homePick(btn)'), page.indexOf('function drawHomeDaily()'));
+  assert.match(server, /queue: accounts\.queueView\(\)\.map\(\(i\) => \(\{ provider: i\.provider, display: i\.display, enabled: i\.enabled, current: i\.current, runs: !!i\.runs, usable: i\.usable, status: i\.status, installed: i\.installed, signedIn: i\.signedIn, usedUp: i\.usedUp \}\)\), claudeDisplay:/, 'the page is told the queue members, whether each can run, and which Claude account runs');
   assert.match(page, /const homeQueue = \(\) => Array\.isArray\(features\.queue\) \? features\.queue\.filter\(\(i\) => i\.enabled !== false\) : null;/, 'rows come from the queue, enabled members only; no queue sent is unknown, not empty');
-  // one row per provider: picking names a provider, it does not switch the queue account, so two Claude
-  // accounts as two rows promised the pressed account, ran the current one, and checked the wrong row
-  // (or both) - red-blue review 2026-12-21
-  assert.match(pick, /const groups = \[\]; for \(const i of queued\)/, 'members grouped by provider');
-  assert.match(pick, /const prov = groups\.map\(\(g\) => row\(g\)\);/, 'one row per provider in the queue');
-  assert.match(pick, /on: homeProv\(\) === key,/, 'the checked row is the provider that will run, exactly one');
-  assert.doesNotMatch(pick, /features\.(codex|copilot|gemini) && features\.\1\.installed/, 'installed-on-the-machine no longer decides the list');
-  // a member that cannot run says so on its row and pressing it says how, as the installed list did;
-  // used up is said but still pickable (its window may have reset)
-  assert.match(pick, /const cannot = cur \? cur\.installed === false \|\| cur\.signedIn === false : g\.every\(\(i\) => i\.installed === false \|\| i\.signedIn === false\);/, 'not installed / not signed in is known per row');
-  assert.match(pick, /kind: cannot \|\| state \? 'idle' : 'run'/, 'a dead or used-up provider does not wear the running dot');
-  assert.match(pick, /if \(cannot\) \{ const hint =/, 'pressing it says how to fix it instead of picking it');
-  // an older board sent no queue: the current provider is offered as itself, and an empty queue is
-  // only claimed when the queue is known empty
-  assert.match(pick, /\[\{ provider: features\.defaultProvider, current: true \}\]/, 'no queue sent: the current provider still offered');
-  assert.match(pick, /known \? '佇列是空的，先用 Claude 開新對話' : '先用 Claude 開新對話'/, 'empty claimed only when known empty, Claude offered either way');
-  // a hand pick whose provider left the queue (removed/disabled, another tab) falls back to the
-  // queue's current position - in the menu, on the page, and at send time
-  assert.match(page, /const homeProvFix = \(\) => \{ const q = homeQueue\(\);/, 'stale hand pick reset exists');
-  assert.ok((page.match(/homeProvFix\(\);/g) || []).length >= 3, 'reset run in the menu, when the page is drawn, and before sending');
+  assert.match(page, /lgroup\(homeProvRows\(done\)\)/, 'the menu rows are homeProvRows, behaviour-tested below');
+  assert.doesNotMatch(page, /features\.(codex|copilot|gemini) && features\.\1\.installed/, 'installed-on-the-machine no longer decides the list');
+  assert.ok((page.match(/homeProvFix\(\);/g) || []).length >= 3, 'stale-pick reset run in the menu rows, when the page is drawn, and before sending');
+});
+
+test('用誰開新對話 rows behave: Claude account named is the one that runs, fallback kept, stale pick said (review 2026-12-21)', () => {
+  const a = page.indexOf('let homeDraft'), b = page.indexOf('// Who runs the conversation on screen', a);
+  assert.ok(a > 0 && b > a, 'home provider state and rows are there');
+  const said = [];
+  const g = { features: {}, say: (m) => said.push(m) };
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + ';this.homeProvRows = homeProvRows; this.homeProvFix = homeProvFix; this.homeProv = homeProv; this.setHome = (p, fb) => { homeProvider = p; homeClaudeFallback = !!fb; }; this.getHome = () => homeProvider;', g);
+  const item = (provider, display, extra) => Object.assign({ provider, display, enabled: true, usable: true, status: '已安裝', installed: true, signedIn: true }, extra || {});
+  // queue sits on Copilot; Claude B is first in the queue but A is the Claude
+  // account a Claude conversation actually runs under (runs) - the row names A
+  g.features = { defaultProvider: 'copilot', queue: [
+    item('copilot', 'Copilot · Free', { current: true }),
+    item('claude', 'Claude · B帳號'),
+    item('claude', 'Claude · A帳號', { runs: true }),
+  ] };
+  let rows = g.homeProvRows(() => {});
+  assert.deepStrictEqual(Array.from(rows, (r) => r.title), ['Copilot · Free', 'Claude · A帳號'], 'Claude row names the account that will run, not the first in the queue');
+  assert.match(rows[1].where, /會用這個帳號/, 'and says that account is the one used');
+  // the other direction: A first, B runs
+  g.features.queue = [item('copilot', 'Copilot · Free', { current: true }), item('claude', 'Claude · A帳號'), item('claude', 'Claude · B帳號', { runs: true })];
+  rows = g.homeProvRows(() => {});
+  assert.strictEqual(rows[1].title, 'Claude · B帳號', 'either order, the running account is named');
+  // running Claude account not in the queue at all: named from the board, said plainly
+  g.features = { defaultProvider: 'copilot', claudeDisplay: 'Claude · 預設帳號', queue: [item('copilot', 'Copilot · Free', { current: true }), item('claude', 'Claude · B帳號')] };
+  rows = g.homeProvRows(() => {});
+  assert.strictEqual(rows[1].title, 'Claude · 預設帳號', 'the account that runs is named even when it is not a queue member');
+  assert.match(rows[1].where, /不在佇列/, 'and that is said, not hidden');
+  // running account unsigned: the row is dead even though another Claude account is fine
+  g.features = { defaultProvider: 'copilot', queue: [item('copilot', 'Copilot · Free', { current: true }),
+    item('claude', 'Claude · B帳號'), item('claude', 'Claude · A帳號', { runs: true, usable: false, signedIn: false, status: '未登入' })] };
+  rows = g.homeProvRows(() => {});
+  assert.strictEqual(rows[1].kind, 'idle', 'unsigned running account does not wear the running dot');
+  g.setHome(null); rows[1].go();
+  assert.strictEqual(g.getHome(), null, 'pressing it does not pick a Claude that cannot run');
+  assert.match(said.pop(), /還沒登入/, 'it says how to fix it');
+  // provider-not-installed fallback: page said 已改選 Claude, so Claude stands
+  // even though Claude is not in the queue - the next press opens Claude
+  g.features = { defaultProvider: 'copilot', queue: [item('copilot', 'Copilot · Free', { current: true }), item('gemini', 'Gemini · API key', { installed: false, usable: false, status: '未安裝' })] };
+  g.setHome('', true); g.homeProvFix();
+  assert.strictEqual(g.homeProv(), '', 'fallback Claude is kept, not silently back to Copilot');
+  // a hand pick removed in another tab: cleared, and said out loud once
+  g.setHome('gemini'); g.features.queue = [item('copilot', 'Copilot · Free', { current: true })];
+  g.homeProvFix(); g.homeProvFix();
+  assert.strictEqual(g.getHome(), null, 'stale hand pick falls back to the queue position');
+  assert.strictEqual(said.filter((m) => /不在接力佇列/.test(m)).length, 1, 'said once, not silently, not repeatedly: ' + said.join(' | '));
+  // old board: no queue sent, sitting on Copilot - Claude is still offered
+  g.features = { defaultProvider: 'copilot' }; g.setHome(null);
+  rows = g.homeProvRows(() => {});
+  assert.deepStrictEqual(Array.from(rows, (r) => r.title), ['Claude', 'Copilot'], 'old board menu still has Claude beside the current provider');
+  assert.strictEqual(rows[1].on, true, 'current provider checked');
+  // no enabled member: the empty-queue guidance actually appears
+  g.features = { defaultProvider: 'claude', queue: [item('copilot', 'Copilot · Free', { enabled: false })] };
+  rows = g.homeProvRows(() => {});
+  assert.strictEqual(rows.length, 1);
+  assert.match(rows[0].where, /佇列.*沒有啟用|佇列是空的/, 'empty guidance shown: ' + rows[0].where);
+  assert.match(rows[0].where, /設定/, 'and where to add one');
+  // only Claude in the queue: how to add another provider is said on the row
+  g.features = { defaultProvider: 'claude', queue: [item('claude', 'Claude · 預設帳號', { current: true, runs: true })] };
+  rows = g.homeProvRows(() => {});
+  assert.match(rows[0].where, /要換一家.*設定/, 'single-provider guidance shown: ' + rows[0].where);
+  // resize refit listeners are registered once, not per draw
+  assert.match(page, /homeFitListening/, 'home resize listener registered once');
+  assert.doesNotMatch(page, /const refit = \(\) => \{ if \(!ta\.isConnected\)/, 'no per-draw listener that only leaves on the next resize');
+});
+
+test('ledger landing: a programmatic scroll away is not pulled back (review 2026-12-21)', () => {
+  const a = page.indexOf('function landOnLedger'), b = page.indexOf('function node(it)', a);
+  assert.ok(a > 0 && b > a, 'landOnLedger is there');
+  // a scroll box and heading with just enough geometry: heading offset moves
+  // when content above fills in (push) or the box is scrolled (scrollTop)
+  const listeners = {};
+  let push = 0, landedScrolls = 0;
+  const sc = { scrollTop: 0, getBoundingClientRect: () => ({ top: 0 }),
+    addEventListener: (t, fn) => { listeners[t] = fn; }, removeEventListener: (t) => { delete listeners[t]; } };
+  const h = { isConnected: true, parentElement: { parentElement: {} }, closest: () => sc,
+    getBoundingClientRect: () => ({ top: 100 + push - sc.scrollTop }),
+    scrollIntoView: () => { landedScrolls++; sc.scrollTop = 100 + push - 100; } };
+  let moCb = null, moOff = false;
+  const g = { view: 'settings', document: { addEventListener: () => {}, removeEventListener: () => {} },
+    MutationObserver: class { constructor(cb) { moCb = cb; } observe() {} disconnect() { moOff = true; } },
+    setTimeout: () => 0 };
+  vm.createContext(g);
+  vm.runInContext(page.slice(a, b) + ';this.landOnLedger = landOnLedger;', g);
+  g.landOnLedger(h);
+  assert.strictEqual(landedScrolls, 1, 'landed on the heading');
+  assert.strictEqual(typeof listeners.scroll, 'function', 'scrolls are watched, not only input events');
+  // late fill above pushes the heading down: re-land (the original fix)
+  push = 60; moCb();
+  assert.strictEqual(landedScrolls, 2, 'late fill pushing the heading re-lands');
+  assert.strictEqual(sc.scrollTop, 60, 'back on the heading');
+  // our own re-land scroll event does not stop the landing
+  listeners.scroll();
+  assert.strictEqual(moOff, false, 'own scroll does not stop it');
+  push = 90; moCb();
+  assert.strictEqual(landedScrolls, 3, 'still re-landing after own scroll');
+  // the program scrolls elsewhere with no input event (tour, jump, redraw):
+  // that hands the page over - a later mutation must not pull it back
+  sc.scrollTop = 0; listeners.scroll();
+  assert.strictEqual(moOff, true, 'programmatic scroll away stops the landing');
+  push = 200; moCb();
+  assert.strictEqual(landedScrolls, 3, 'not pulled back to the ledger');
 });

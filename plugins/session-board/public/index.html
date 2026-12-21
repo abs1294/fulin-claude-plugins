@@ -2567,9 +2567,13 @@
     .form > .btn { justify-self: start; margin-top: 8px; }
   }
   /* the first page, a new conversation (every look) */
-  :root[data-skin] .scroll > .pane.home-pane.home-new { max-width: 720px; margin: 0 auto; min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: var(--sp-5); padding-top: var(--sp-7); padding-bottom: var(--sp-7); } /* (centred by auto margins below, not justify-content: centred overflow is clipped and cannot be scrolled to - the send button sat under the keyboard, 2026-12-21) */
-  :root[data-skin] .scroll > .pane.home-pane.home-new > :first-child { margin-top: auto; }
-  :root[data-skin] .scroll > .pane.home-pane.home-new > :last-child { margin-bottom: auto; }
+  :root[data-skin] .scroll > .pane.home-pane.home-new { max-width: 720px; margin: 0 auto; min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: var(--sp-5); padding-top: var(--sp-7); padding-bottom: var(--sp-7); } /* (centred by the spacers below, not justify-content: centred overflow is clipped and cannot be scrolled to - the send button sat under the keyboard, 2026-12-21) */
+  /* spacers, not auto margins on the first/last child: the last child is the
+     setup block, display:none when nothing is missing, so its auto margin
+     never took part and the whole group sat at the bottom (2026-12-21
+     review). Spacers shrink to nothing when the group outgrows the screen,
+     so grown content scrolls instead of clipping under the keyboard. */
+  :root[data-skin] .scroll > .pane.home-pane.home-new::before, :root[data-skin] .scroll > .pane.home-pane.home-new::after { content: ""; flex: 1 1 auto; min-height: 0; }
   :root[data-skin] .scroll.home-scroll::after { display: none; }
   .home-cap { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 4px; padding: 4px; border-radius: 999px; background: var(--side); border: 1px solid var(--line); }
   .home-cap button { display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; padding: 4px 12px; border-radius: 999px; font-size: var(--fs-sm); color: var(--dim); }
@@ -4573,17 +4577,71 @@ function tickList() {
 // folder to do it in. Below it the sessions to go on with: the ones waiting for you first, then the latest. The
 // closed ones and the last 30 days are on the office page. What is typed stays when the page is drawn again.
 let homeDraft = '', homeCwd = '', homeProvider = null;   // null = not picked by hand: the relay queue's current item decides (features.defaultProvider); '' = Claude, 'codex' / 'copilot' / 'gemini' (2026-12-11)
+let homeClaudeFallback = false;   // the page said 已改選 Claude after a hand-picked CLI turned out not installed: that promise stands even when Claude is not in the queue (2026-12-21 review: it opened Copilot)
 const homeProv = () => homeProvider !== null ? homeProvider : (['codex', 'copilot', 'gemini'].includes(features.defaultProvider) ? features.defaultProvider : '');   // gemini named too, as provWord/rowTag already are: a queue sitting on Gemini must not open the first page saying Claude (review 2026-12-20)
 // The queue as the page was told it (features.queue, 2026-12-21), enabled members only; null when an older
 // board did not send it - unknown is not empty, and must not be said as empty (red-blue review 2026-12-21)
 const homeQueue = () => Array.isArray(features.queue) ? features.queue.filter((i) => i.enabled !== false) : null;
 // A hand pick whose provider has since left the queue (removed or disabled, here or in another tab) no
 // longer stands: back to following the queue's current position, or the box would open with a provider
-// the menu does not offer and nothing in it checked (red-blue review 2026-12-21). An empty queue offers
-// Claude, so '' stands there.
+// the menu does not offer and nothing in it checked (red-blue review 2026-12-21). Said out loud once -
+// clearing it silently left the placeholder naming a different provider than the one picked (review
+// 2026-12-21). An empty queue offers Claude, so '' stands there, and so does the fallback Claude above.
 const homeProvFix = () => { const q = homeQueue(); if (!q || homeProvider === null) return;
-  if (!(q.length ? q.some((i) => (i.provider === 'claude' ? '' : i.provider) === homeProvider) : homeProvider === '')) homeProvider = null; };
+  if (homeProvider === '' && (homeClaudeFallback || !q.length)) return;
+  if (q.some((i) => (i.provider === 'claude' ? '' : i.provider) === homeProvider)) return;
+  const was = provWord(homeProvider); homeProvider = null; homeClaudeFallback = false;
+  say('剛才選的 ' + was + ' 已經不在接力佇列裡，這次跟著佇列目前位置開新對話', false, 9000); };
 const provWord = (p) => p === 'codex' ? 'Codex' : p === 'copilot' ? 'Copilot' : p === 'gemini' ? 'Gemini' : 'Claude';
+// Who runs a new conversation, as menu rows: the relay queue's members, and only them (2026-12-21:
+// 「只要顯示有接進佇列的，不應該是有存在系統的」 - a CLI merely installed on this machine is not
+// offered; joining the queue in settings is how it gets here). One row per provider, not per member:
+// picking names a provider (homeProvider), it does not switch the queue's account. The Claude row
+// names the account that will actually run (the queue member marked runs, or the board's
+// claudeDisplay when that account is not in the queue) - naming the first Claude in the queue, or no
+// account, promised one account and ran another (2026-12-21 review, both orders). An older board sent
+// no queue: the current provider and Claude are offered, and the row says the rest cannot be listed.
+function homeProvRows(done) {
+  homeProvFix();
+  const known = homeQueue();
+  let queued = known;
+  if (!queued) {
+    const cur = ['codex', 'copilot', 'gemini'].includes(features.defaultProvider) ? features.defaultProvider : null;
+    queued = [{ provider: 'claude', display: 'Claude', enabled: true, usable: true, status: '', signedIn: true, current: !cur, oldBoard: true }]
+      .concat(cur ? [{ provider: cur, display: provWord(cur), enabled: true, usable: true, status: '', installed: true, current: true, oldBoard: true }] : []);
+  }
+  const groups = []; for (const i of queued) { const g = groups.find((x) => x[0].provider === i.provider); if (g) g.push(i); else groups.push([i]); }
+  const WHOSE = { claude: 'Anthropic 的 Claude Code', codex: 'OpenAI 的 Codex', copilot: 'GitHub 的 Copilot，免費版也可以', gemini: 'Google 的 Gemini，需要 Code Assist 或付費 API key' };
+  const row = (g) => {
+    const cur = g.find((i) => i.current), runs = g.find((i) => i.runs), p = g[0].provider, key = p === 'claude' ? '' : p;
+    const rep = cur || runs || g.find((i) => i.usable !== false) || g[0];
+    const title = cur ? cur.display : p === 'claude' ? (runs ? runs.display : features.claudeDisplay || 'Claude') : provWord(key);
+    // cannot run at all (not installed / not signed in): said on the row, and
+    // pressing it says how instead of picking a dead provider. For Claude the
+    // account that runs is the one judged, not another account in the queue.
+    // Used up is only said: a hand pick may still be right, its window may
+    // have reset (switchItem's rule).
+    const cannot = p === 'claude' ? rep.signedIn === false || (!runs && features.claudeSignedIn === false)
+      : cur ? cur.installed === false || cur.signedIn === false
+      : g.every((i) => i.installed === false || i.signedIn === false);
+    const dead = cur ? cur.usable === false : runs ? runs.usable === false : !g.some((i) => i.usable !== false);
+    const state = dead && rep.status ? rep.status : '';
+    const where = (cur ? '接力佇列目前位置，沒手選時用它。' : '')
+      + (p === 'claude' && !cur ? (runs ? '會用這個帳號開新對話。' : features.claudeDisplay ? '會用這個帳號開新對話，這個帳號不在佇列裡。' : '') : '')
+      + (WHOSE[p] || '') + (state ? '，' + state : '')
+      + (rep.oldBoard ? '。看板還在跑舊的程式，佇列裡其他成員列不出來' : '')
+      + (known && groups.length === 1 && p === 'claude' ? '。要換一家，到設定 →「帳號」的接力佇列加入' : '');
+    return { kind: cannot || state ? 'idle' : 'run', title, where, on: homeProv() === key,
+      aria: '用 ' + title + ' 開新對話：' + where,
+      go: () => { if (cannot) { const hint = p !== 'claude' && rep.installed === false ? (features[p] && features[p].installHint) || '這台電腦還沒裝，裝好登入後再回來' : provWord(key) + ' 還沒登入，先到設定 →「帳號」登入';
+          return say(hint + '。' + (groups.length > 1 ? '也可以先選佇列裡的其他一家開新對話。' : ''), true, 9000); }
+        homeProvider = key; homeClaudeFallback = false; done(); } };
+  };
+  const prov = groups.map((g) => row(g));
+  if (!prov.length) { const where = '佇列裡沒有啟用的項目，先用 Claude 開新對話；要換一家，到設定 →「帳號」的接力佇列加入';
+    prov.push({ kind: 'run', title: features.claudeDisplay || 'Claude', where, on: homeProv() === '', aria: '用 Claude 開新對話：' + where, go: () => { homeProvider = ''; homeClaudeFallback = false; done(); } }); }
+  return prov;
+}
 // Who runs the conversation on screen, by name - its working/thinking lines and cards say this, never a
 // hardcoded Claude (2026-12-20: a Codex conversation said 「Claude 正在思考…」)
 const curWord = () => provWord(cur() && cur().provider);
@@ -4769,41 +4827,7 @@ function homePick(btn) {
   const rows = fl.map(([cwd, name]) => ({ kind: 'folder', title: name, where: cwd, on: !typing && cwd === homeCwd, go: () => { homeCwd = cwd; done(); } }));
   rows.push({ kind: 'folder', title: '輸入資料夾路徑…', on: typing, go: () => homePathLevel(menu) });
   if (!REMOTE) rows.push({ kind: 'folder', title: '選其他資料夾…', go: async () => { moreClose(); try { const r = await api('/api/pick-folder', {}); if (r.data.path) { homeCwd = r.data.path; homeTypePath = false; drawHome(); } } catch (e) { say('看板程序沒有回應', true); } } });
-  // who runs the new conversation: the relay queue's members, and only them (2026-12-21: 「只要顯示有接進
-  // 佇列的，不應該是有存在系統的」 - a CLI merely installed on this machine is not offered; joining the
-  // queue in settings is how it gets here). One row per provider, not per member: picking names a provider
-  // (homeProvider), it does not switch the queue's account, so two Claude accounts as two rows promised
-  // the pressed account and ran the current one, with the wrong row checked - or both (red-blue 2026-12-21).
-  // The current member's own name is the row's; another provider is named as a provider, since which of
-  // its accounts/sign-ins runs is the queue's current state, not this press.
-  homeProvFix();
-  { const known = homeQueue();
-    // an older board sent no queue: the current provider is still known (defaultProvider), offered as
-    // itself; nothing is claimed about the rest of the queue
-    const queued = known || (['codex', 'copilot', 'gemini'].includes(features.defaultProvider) ? [{ provider: features.defaultProvider, current: true }] : []);
-    const groups = []; for (const i of queued) { const g = groups.find((x) => x[0].provider === i.provider); if (g) g.push(i); else groups.push([i]); }
-    const WHOSE = { claude: 'Anthropic 的 Claude Code', codex: 'OpenAI 的 Codex', copilot: 'GitHub 的 Copilot，免費版也可以', gemini: 'Google 的 Gemini，需要 Code Assist 或付費 API key' };
-    const row = (g) => {
-      const cur = g.find((i) => i.current), rep = cur || g.find((i) => i.usable !== false) || g[0], p = rep.provider, key = p === 'claude' ? '' : p;
-      const title = (cur && cur.display) || provWord(key);
-      // cannot run at all (not installed / not signed in, every member of it): said on the row, as the
-      // installed list said it before, and pressing it says how instead of picking a dead provider.
-      // Used up is only said: a hand pick may still be right, its window may have reset (switchItem's rule).
-      // the current member is the one that runs, hand-picked or not, so its state is the row's; with no
-      // current member here, the row is dead only when every member of the provider is
-      const cannot = cur ? cur.installed === false || cur.signedIn === false : g.every((i) => i.installed === false || i.signedIn === false);
-      const state = (cur ? cur.usable === false : !g.some((i) => i.usable !== false)) && rep.status ? rep.status : '';
-      const where = (cur ? '接力佇列目前位置，沒手選時用它。' : '') + (WHOSE[p] || '') + (state ? '，' + state : '');
-      return { kind: cannot || state ? 'idle' : 'run', title, where, on: homeProv() === key,
-        aria: '用 ' + title + ' 開新對話：' + where,
-        go: () => { if (cannot) { const hint = p !== 'claude' && rep.installed === false ? (features[p] && features[p].installHint) || '這台電腦還沒裝，裝好登入後再回來' : provWord(key) + ' 還沒登入，先到設定 →「帳號」登入';
-            return say(hint + '。' + (groups.length > 1 ? '也可以先選佇列裡的其他一家開新對話。' : ''), true, 9000); }
-          homeProvider = key; done(); } };
-    };
-    const prov = groups.map((g) => row(g));
-    if (!prov.length) { const where = (known ? '佇列是空的，先用 Claude 開新對話' : '先用 Claude 開新對話') + '；要換一家，到設定 →「帳號」的接力佇列加入';
-      prov.push({ kind: 'run', title: 'Claude', where, on: homeProv() === '', aria: '用 Claude 開新對話：' + where, go: () => { homeProvider = ''; done(); } }); }
-    menu.append(el('div', 'more-g', '用誰開新對話'), lgroup(prov)); }
+  menu.append(el('div', 'more-g', '用誰開新對話'), lgroup(homeProvRows(done)));
   if (rows.length) menu.append(el('div', 'more-g', '開新對話在'), lgroup(rows));
   // the conversations: pressed, it is opened (asked 2026-11-30: "I pressed it, why does it not open"), and what was typed
   // in the box goes into that conversation's own box, not lost. Every one open on the board, a terminal's too
@@ -4839,6 +4863,7 @@ function homePick(btn) {
   const cur = menu.querySelector('.lrow.on') || menu.querySelector('.lrow'); if (cur) cur.focus({ preventScroll: true });
   if (cur && cur.getBoundingClientRect().bottom > menu.getBoundingClientRect().bottom) cur.scrollIntoView({ block: 'nearest' });
 }
+let homeFitNow = null, homeFitListening = false;   // one resize listener for the home box, however often it is drawn (2026-12-21 review: a pair per draw, leaving only on the next resize)
 function drawHomeDaily() {
   view = 'home'; active = null; closeStream(); setPlace('');
   homeProvFix();   // a hand pick that has left the queue: the placeholder and chip follow the queue again
@@ -4872,14 +4897,16 @@ function drawHomeDaily() {
   // hid inside); the stylesheet caps it at a share of the visible height, past which it scrolls inside
   // overflow stays auto, never hidden: the keyboard coming up shrinks the cap under a box already fitted,
   // and hidden left the words clipped with no way to scroll them until the next keystroke (red-blue 2026-12-21)
-  const fitHome = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; ta.style.overflowY = 'auto';
+  const fitHome = () => { if (!ta.isConnected) return; ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; ta.style.overflowY = 'auto';
     // grown past what is visible (the keyboard up): scroll the page so the send button stays in sight
     // (rects are screen px, scrollTop is this page's CSS px - VP.rectPerCss between them, as elsewhere)
     if (document.activeElement === ta) { const go = box.querySelector('.home-start'), sc = ta.closest('.home-scroll'); if (go && sc) { const over = go.getBoundingClientRect().bottom - sc.getBoundingClientRect().bottom; if (over > 0) sc.scrollTop += over / (VP.rectPerCss || 1) + 8; } } };
   // the visible height changing under the box (keyboard up or down, turned sideways, window resized):
   // fitted again, or the send button sits under the keyboard until the next keystroke. The listener
   // takes itself off once this box is drawn over.
-  { const refit = () => { if (!ta.isConnected) { removeEventListener('resize', refit); if (window.visualViewport) visualViewport.removeEventListener('resize', refit); return; } fitHome(); };
+  homeFitNow = fitHome;
+  if (!homeFitListening) { homeFitListening = true;
+    const refit = () => { const t = document.getElementById('homeAsk'); if (t && t.isConnected && homeFitNow) homeFitNow(); };
     addEventListener('resize', refit); if (window.visualViewport) visualViewport.addEventListener('resize', refit); }
   // where it goes, one control (asked 2026-11-30: 接著做 and 接續 session were two lists of the same thing): a new
   // conversation in a folder, or a conversation open on the board. Pressed, a sheet from the bottom (a computer: under it)
@@ -4928,7 +4955,7 @@ function drawHomeDaily() {
     try {
       if (!homeCwd) { go.disabled = false; bad.textContent = '先選一個資料夾'; return; }
       // the queue may have changed under this page (another tab): a pick no longer in it is not sent
-      { const was = homeProvider; homeProvFix(); if (homeProvider !== was) say('剛才選的那一家已經不在接力佇列裡，這次跟著佇列目前位置開新對話', false, 9000); }
+      homeProvFix();   // says so itself when the pick has left the queue
       // provider null: not picked by hand, the relay queue's current item decides (the board works it out)
       let r; try { r = await api('/api/new', { cwd: homeCwd, provider: homeProvider === null ? undefined : homeProvider || 'claude' }); } catch (e) { r = { ok: false, data: { error: '看板沒有回應' } }; }
       if (!r.ok) {
@@ -4936,7 +4963,7 @@ function drawHomeDaily() {
         // hand-picked a CLI that is not installed (the board says so with a code, 2026-12-11): say how to
         // install it and offer the way out - Claude is picked for the next press, the words stay in the box
         if (r.data && r.data.code === 'provider-not-installed') {
-          homeProvider = '';
+          homeProvider = ''; homeClaudeFallback = true;   // 已改選 Claude is a promise: the next press opens Claude even when Claude is not in the queue
           bad.textContent = String(r.data.installHint || r.data.error || '').replace(/。+$/, '') + '。已經先幫你改選 Claude，再按一次送出就用 Claude 開；裝好之後在「要交給誰」裡再選回來。';   /* the hint ends with its own full stop; without taking it off the join read 。。 (2026-12-11) */
           const lbl = chip.querySelector('.lbl'); if (lbl) lbl.textContent = '新對話 · ' + folderName(homeCwd);
           ta.placeholder = '跟 Claude 說要做什麼，按 Enter 開始'; ta.setAttribute('aria-label', ta.placeholder);
@@ -4944,6 +4971,7 @@ function drawHomeDaily() {
         }
         bad.textContent = (r.data && r.data.error) || '開不了新對話'; return;
       }
+      homeClaudeFallback = false;   // the promised Claude press has happened; the pick is an ordinary one again
       // the queue sat on a CLI that is not installed, so this one opened with Claude (2026-12-11): said,
       // not silent - the chip still names the queue's position, which is where the next one would go too
       if (r.data && r.data.notice) say(r.data.notice, false, 9000);
@@ -12331,6 +12359,11 @@ function provModeText(provider, access, source) {
     '這是看板驗證設定轉換用的對話，要真的跑工具和 hook 才驗得到，所以整台放行；不是你勾的全部不問。' + tail];
   if (access === 'full') return [name + ' 全部不問：改檔、跑指令、連網、資料夾外都不問',
     '你勾了全部不問（合作或排程），這個對話整台電腦放行，之後每一輪都一樣，直到你取消。' + tail];
+  // still carrying values the board imposed before (an old conversation, a
+  // cancelled 全部不問): no card is promised until the next turn has
+  // brought it back to the user's config (review 2026-12-21)
+  if (provider === 'codex' && source === 'legacy') return ['Codex 授權還沒回到你自己的 Codex 設定，下一則訊息會先處理',
+    '這個對話還帶著以前看板給它的授權（可能不跳授權卡、也可能唯讀），所以現在不保證會跳卡。下一則訊息送出時，看板會先把授權換回你 ~/.codex/config.toml 的設定，換不過去會在對話裡明說、不會默默照舊跑。' + tail];
   if (provider === 'codex') return ['Codex 授權照它自己的設定（config.toml），要核准時會在這裡跳授權卡',
     '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
   if (provider === 'gemini') return ['Gemini 授權照它自己的設定',
@@ -13097,6 +13130,35 @@ function unsentCard(sid, u) {
   show();
   return m;
 }
+// Land on the asset ledger heading, and land again while sections above it
+// fill in late (the accounts queue waits on the board, seconds at worst) and
+// push it down out of view. Any press, wheel, touch or key hands the page
+// back to the reader; so does a scroll that is not this landing's own -
+// the program scrolling elsewhere (the tour, a jump, a redraw) fires no
+// input event, and a later mutation used to pull the page back to the
+// ledger (2026-12-21 review). Our own landing scroll is told apart by the
+// scroll position it leaves behind.
+function landOnLedger(h) {
+  h.scrollIntoView({ block: 'start' });
+  const paneEl = h.parentElement && h.parentElement.parentElement, sc = h.closest('.scroll');
+  if (!paneEl || typeof MutationObserver !== 'function') return;
+  const offOf = () => h.getBoundingClientRect().top - (sc ? sc.getBoundingClientRect().top : 0);
+  const landed = offOf();   // where the heading sits when landed on (below the bar and 「跳到」)
+  let expectTop = sc ? sc.scrollTop : 0, done = false;
+  const stop = () => { if (done) return; done = true; mo.disconnect();
+    for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.removeEventListener(t, stop, true);
+    if (sc) sc.removeEventListener('scroll', onScroll); };
+  const onScroll = () => { if (Math.abs(sc.scrollTop - expectTop) > 4) stop(); };
+  const mo = new MutationObserver(() => {
+    if (done) return;   // a mutation already queued when the landing stopped does not pull back
+    if (view !== 'settings' || !h.isConnected) return stop();
+    if (Math.abs(offOf() - landed) > 4) { h.scrollIntoView({ block: 'start' }); if (sc) expectTop = sc.scrollTop; }   // even a small late shift re-lands (red-blue 2026-12-21)
+  });
+  mo.observe(paneEl, { childList: true, subtree: true });
+  for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.addEventListener(t, stop, true);
+  if (sc) sc.addEventListener('scroll', onScroll);
+  setTimeout(stop, 30000);
+}
 function node(it) {
   // Files Claude handed over (SendUserFile). They are on this computer, where Claude wrote them: each is a line that
   // opens in the preview panel, from where it can be opened or shown in Explorer.
@@ -13191,23 +13253,8 @@ function node(it) {
       const b = el('button', 'btn', '資產轉換清冊'); b.type = 'button';
       b.addEventListener('click', async () => {
         await drawSettings();
-        const h = document.getElementById('setAssets'); if (!h) return;
-        h.scrollIntoView({ block: 'start' });
-        // sections above the ledger fill in late (the accounts queue waits on the
-        // board, seconds at worst) and push the heading down out of view: while
-        // the reader has not touched anything, land on the heading again whenever
-        // a late fill has pushed it away; any press, scroll or key hands the page
-        // back to the reader and stops the landing
-        const paneEl = h.parentElement && h.parentElement.parentElement, sc = h.closest('.scroll');
-        if (!paneEl || typeof MutationObserver !== 'function') return;
-        const offOf = () => h.getBoundingClientRect().top - (sc ? sc.getBoundingClientRect().top : 0);
-        const landed = offOf();   // where the heading sits when landed on (below the bar and 「跳到」)
-        let done = false;
-        const stop = () => { if (done) return; done = true; mo.disconnect(); for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.removeEventListener(t, stop, true); };
-        const mo = new MutationObserver(() => {
-          if (view !== 'settings' || !h.isConnected) return stop();
-          if (Math.abs(offOf() - landed) > 4) h.scrollIntoView({ block: 'start' });   // even a small late shift re-lands (red-blue 2026-12-21)
-        });
+        const h = document.getElementById('setAssets'); if (h) landOnLedger(h);
+      });
         mo.observe(paneEl, { childList: true, subtree: true });
         for (const t of ['pointerdown', 'wheel', 'touchstart', 'keydown']) document.addEventListener(t, stop, true);
         setTimeout(stop, 30000);
@@ -13911,20 +13958,20 @@ function askForm(p) {
       let text = null;
       if (isOther) {
         text = growText('other', q.isSecret ? '自己寫（輸入會遮起來）' : '其他（自己寫）'); text.setAttribute('aria-label', '其他回答');
-        if (q.isSecret) { text.style.webkitTextSecurity = 'disc'; text.setAttribute('autocomplete', 'off'); }   // a secret answer is masked, never shown back
+        if (q.isSecret) { text.style.webkitTextSecurity = 'disc'; text.setAttribute('autocomplete', 'off'); text.dataset.nomic = ''; }   // a secret answer is masked, never shown back, and gets no mic: speaking it would send it to a transcription service (review 2026-12-21)
         text.addEventListener('input', () => { if (text.value.trim()) inp.checked = true; check(); });
-        // the mic, as the conversation's box has (asked 2026-12-04: 「這個為什麼沒有麥克風點選的功能？」)
-        const mic = el('button', 'btn micbtn'); mic.type = 'button';
-        mic.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
-        mic.title = '用說的回答'; mic.setAttribute('aria-label', '用說的回答'); mic.setAttribute('aria-pressed', 'false');
+        // the mic, as the conversation's box has (asked 2026-12-04: 「這個為什麼沒有麥克風點選的功能？」) - never on a secret box
+        const mic = q.isSecret ? null : el('button', 'btn micbtn'); if (mic) mic.type = 'button';
+        if (mic) mic.innerHTML = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
+        if (mic) { mic.title = '用說的回答'; mic.setAttribute('aria-label', '用說的回答'); mic.setAttribute('aria-pressed', 'false'); }
         const vst = el('div', 'voice-st'); vst.hidden = true; vst.setAttribute('role', 'status'); vst.id = 'vst-' + qi + '-' + p.requestId;
-        text.setAttribute('aria-describedby', vst.id); text.voiceMic = mic; text.voiceSt = vst; text.voiceCheck = () => check(); text.dataset.vkey = p.requestId + '-' + qi;
-        mic.addEventListener('click', (e) => {
+        text.setAttribute('aria-describedby', vst.id); if (mic) text.voiceMic = mic; text.voiceSt = vst; text.voiceCheck = () => check(); text.dataset.vkey = p.requestId + '-' + qi;
+        if (mic) mic.addEventListener('click', (e) => {
           e.preventDefault();   // (inside the option's label: not a click on its radio)
           const s = cur(); if (!s) return;
           if (voice.state === 'listening' && voice.target === text) voiceFinish(); else voiceStart(s, false, text);
         });
-        const otrow = el('div', 'otrow'); otrow.append(text, mic);
+        const otrow = el('div', 'otrow'); otrow.append(text); if (mic) otrow.append(mic);
         t.append(otrow, vst);
         // drawn again while the mic speaks into this same box (the history read again redraws the card): it goes on into this one
         const was = voice.target;
@@ -17045,6 +17092,17 @@ function drawSideQuota() {
     if (!pq.windows.some((w) => w.minutes === FIVE_HOUR_MINUTES)
       && (pq.fiveHourState === 'idle' || pq.fiveHourState === 'over')) idleRow(pq.fiveHourState, pq.seenAt);
     for (const w of pq.windows) row(quotaWindowLabel(w.minutes), w);
+    // used up by the server's one judgment (the queue item's usedUp --
+    // the same one the relay question stands on), but no bar at 100% to
+    // say so (a reached limit under a running window, credits gone
+    // beside an idle 5-hour row): the card says it too, instead of
+    // 未計時 beside 「額度用完了要接力嗎」 (review 2026-12-21)
+    const curQ = queue.find((i) => i.current) || queue[0];
+    if (curQ && curQ.usedUp && !pq.windows.some((w) => w.pct >= 100)) {
+      const d = el('div', 'sr', '額度用完（已達上限，或點數用完）');
+      d.title = '查到的數字說額度已經用完，跟接力提醒同一個判斷；按 ↻ 可以請 cc-statusline 現在再查一次';
+      box.append(d);
+    }
   } else if (!unknown) {
     if (q.fiveHour) row('5 小時', q.fiveHour);
     else if (q.fiveHourState === 'idle' || q.fiveHourState === 'over') idleRow(q.fiveHourState, q.seenAt);
