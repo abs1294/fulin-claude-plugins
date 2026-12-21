@@ -810,3 +810,23 @@ test('second review B/H/L: another plan\'s bars not drawn, none-running carries 
   assert.doesNotMatch(page, /顯示的就是那次查到的數字/, 'asked:false does not claim the figures are that asking\'s');
   assert.match(page, /30 秒內剛蒐集過，這次沒有再蒐集；數字的新舊看卡片上的時間/);
 });
+
+test('asset ledger survives the accounts redraw (2026-12-21: clicking the ledger link landed on settings, then the ledger vanished)', () => {
+  // the accounts draw() clears its box on every redraw (the /api/accounts answer,
+  // a queue edit, a login), so the ledger must not live inside that box: it gets
+  // its own container on the pane, below the accounts box
+  assert.match(page, /const draw = \(d, focus, focusAdd\) => \{\s+if \(!d\) return;\s+lastD = d;\s+box\.textContent = '';/, 'the accounts redraw still clears only its own box');
+  const at = page.indexOf("lh.id = 'setAssets'");
+  assert.ok(at > 0, 'the ledger heading is there');
+  const block = page.slice(page.lastIndexOf('// The asset ledger', at), at + 400);
+  assert.match(block, /const lwrap = el\('div', 'auth-list acct-list'\); pane\.append\(lwrap\);/, 'the ledger has its own container on the pane, keeping the list spacing and phone wrap');
+  assert.match(block, /lh\.id = 'setAssets'; lwrap\.append\(lh\);/, 'the heading goes in the ledger container, not the accounts box');
+  assert.doesNotMatch(block, /box\.append\(lh\)/, 'never into the box the accounts redraw clears');
+  assert.match(page, /const lbox = el\('div'\); lwrap\.append\(lbox\);/, 'the ledger body too, not only its heading');
+  assert.match(page, /lwrap\.append\(el\('div', 'hint', '你的 skills/, 'and its explanation');
+  // and the link lands on the heading again after a section above fills in late
+  // and pushes it down, until the reader touches the page
+  assert.match(page, /offOf\(\) > landed \+ 80\) h\.scrollIntoView\(\{ block: 'start' \}\)/, 'the link re-lands after a late fill pushes the heading away');
+  assert.match(page, /for \(const t of \['pointerdown', 'wheel', 'touchstart', 'keydown'\]\) document\.addEventListener\(t, stop, true\)/, 'any touch of the page stops the re-landing');
+  assert.match(page, /\.set-scroll #setAssets \{ scroll-margin-top/, 'the heading lands below the sticky jump bar, not under it');
+});
