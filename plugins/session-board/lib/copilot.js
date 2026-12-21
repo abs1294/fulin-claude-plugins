@@ -61,9 +61,10 @@ function argsFor() { return ['--headless', '--no-auto-update', '--stdio']; }
 // whether a stored session id is present, as Codex's threadParams).
 // interaction.requestUserInput declares that this client answers
 // userInput.request (the ask-user form); permission.requested events
-// come to the session's owning connection either way. Ordinary
-// and full turns send no permissionMode, so Copilot's own mode and
-// saved approvals decide what asks; read-only sends 'manual' - the
+// come to the session's owning connection either way. An ordinary
+// turn sends no permission mode, so Copilot's own mode and saved
+// approvals decide what asks; full sends 'allow-all' (全部不問 is
+// whole-machine); read-only sends 'manual' - the
 // strictest mode there is, there is no read-only one - so every request
 // surfaces and accessDecision can reject the non-read kinds. A session
 // id that is not shaped like one Copilot issued is dropped, never

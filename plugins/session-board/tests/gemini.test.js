@@ -709,3 +709,175 @@ test('pictures send as ACP image blocks, no longer refused (2026-12-21)', async 
   assert.strictEqual(ch.status(c), 'idle');
   ch.shutdown();
 });
+
+test('red-blue 2026-12-22: no-once scopes never silently widen or cancel, contradictory options, full policy, unstick persisted', async () => {
+  // kind/optionId contradictions are not offered wider than they read
+  const contra = { options: [
+    { optionId: 'proceed_always_and_save', kind: 'allow_once' },
+    { optionId: 'proceed_once', kind: 'reject_once' },
+  ], toolCall: { title: 'x', kind: 'execute', rawInput: { command: 'ls' } } };
+  assert.deepStrictEqual(Gemini.approvalCard(contra).scopes.map((s) => s.id), ['rule'],
+    'an allow_once that is really save-forever is only the rule scope; a reject that is really proceed_once is no reject');
+  assert.deepStrictEqual(Gemini.approvalDecision(contra, 'deny'), { outcome: { outcome: 'cancelled' } }, 'deny never selects a proceed option');
+  assert.deepStrictEqual(Gemini.approvalDecision(contra, 'full'), { outcome: { outcome: 'selected', optionId: 'proceed_always_and_save' } },
+    'board full policy takes the widest offered instead of cancelling for want of once');
+
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeGemini((p, n) => {
+    if (n === 1) lines(p, [
+      { type: 'init', session_id: 'gm-rb', model: 'gemini-fake' },
+      { type: 'request_permission',
+        options: [{ optionId: 'proceed_always', kind: 'allow_always' }, { optionId: 'cancel', kind: 'reject_once' }],
+        toolCall: { toolCallId: 't1', title: 'Run shell command', kind: 'execute', rawInput: { command: 'rm -rf build' } } },
+      { type: 'message', role: 'assistant', content: '跑完了' },
+      { type: 'result', status: 'success' },
+    ]);
+    else lines(p, [
+      { type: 'message', role: 'assistant', content: '第' + n + '答' },
+      { type: 'result', status: 'success' },
+    ]);
+    p.emit('exit', 0);
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'gemini' });
+  const seen = [];
+  ch.subscribe(c.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch.send(c.sessionId, '清掉');
+  await new Promise((r) => setImmediate(r));
+  const card = seen.find((e) => e.type === 'permission');
+  assert.deepStrictEqual(card.scopes.map((s) => s.id), ['session'], 'only the session scope was offered');
+  const generic = await ch.answer(c.sessionId, card.requestId, true);   // LINE / generic allow, no scope picked
+  assert.strictEqual(generic.ok, false, 'generic allow does not silently grant the session scope');
+  assert.match(generic.error, /只核准這一次/);
+  assert.strictEqual(ch.status(c), 'waiting', 'the card stands');
+  assert.ok(!fake.calls[0].sent.some((m) => m.result && m.result.outcome), 'nothing was sent to Gemini');
+  assert.deepStrictEqual(await ch.answer(c.sessionId, card.requestId, true, undefined, 'session'), { ok: true },
+    'picking the offered scope on the card still works');
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(ch.status(c), 'idle');
+
+  // 全部不問 yolo, then cancelled: marker persisted, next ordinary turn set_mode default
+  c.skipPermissions = true;
+  ch.send(c.sessionId, '全部不問一輪');
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(fake.calls[1].sent.find((m) => m.method === 'session/set_mode').params.modeId, 'yolo');
+  assert.strictEqual(c.geminiAccess, 'full');
+  const ch2 = new Channels(file, { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+  assert.strictEqual(ch2.get(c.sessionId).geminiAccess, 'full', 'the unstick marker survives a board restart');
+  ch2.shutdown();
+  c.skipPermissions = false;
+  assert.strictEqual(ch.accessSourceFor(c), 'legacy', 'mode line must not promise a card while yolo may still stand');
+  ch.send(c.sessionId, '取消後一輪');
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(fake.calls[2].sent.find((m) => m.method === 'session/set_mode').params.modeId, 'default', 'unstuck before the prompt');
+  assert.strictEqual(c.geminiAccess, '', 'marker cleared once set_mode landed');
+  ch.shutdown();
+
+  // no allow scope at all: allow is refused honestly, deny cancels the step
+  const fake2 = fakeGemini((p) => {
+    lines(p, [
+      { type: 'init', session_id: 'gm-none', model: 'gemini-fake' },
+      { type: 'request_permission', options: [{ optionId: 'cancel', kind: 'reject_once' }],
+        toolCall: { toolCallId: 't1', title: 'Run shell command', kind: 'execute', rawInput: { command: 'ls' } } },
+      { type: 'message', role: 'assistant', content: '好，不跑' },
+      { type: 'result', status: 'success' },
+    ]);
+    p.emit('exit', 0);
+  });
+  const ch3 = new Channels(path.join(d, 'c3.json'), { spawn: fake2.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+  const c3 = ch3.create(d, undefined, { provider: 'gemini' });
+  const seen3 = [];
+  ch3.subscribe(c3.sessionId, { write: (s) => seen3.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch3.send(c3.sessionId, '跑');
+  await new Promise((r) => setImmediate(r));
+  const card3 = seen3.find((e) => e.type === 'permission');
+  assert.deepStrictEqual(card3.scopes, [], 'no allow scope offered');
+  assert.strictEqual((await ch3.answer(c3.sessionId, card3.requestId, true)).ok, false, 'allow is not a silent cancel shown as approved');
+  assert.strictEqual(ch3.status(c3), 'waiting');
+  assert.deepStrictEqual(await ch3.answer(c3.sessionId, card3.requestId, false), { ok: true }, 'deny still answers');
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(ch3.status(c3), 'idle');
+  ch3.shutdown();
+});
+
+test('red-blue 2026-12-22: image capability and context loss are said, not dropped', async () => {
+  const d = tmp();
+  const script = (p) => { lines(p, [{ type: 'result', status: 'success' }]); p.emit('exit', 0); };
+  script.caps = { loadSession: false, promptCapabilities: { image: false } };
+  const fake = fakeGemini(script);
+  const ch = new Channels(path.join(d, 'channels.json'), { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'gemini' });
+  c.geminiSessionId = 'gm-old';
+  ch.send(c.sessionId, '看圖', [{ mime: 'image/png', data: 'iVBORw==' }]);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fake.calls[0].sent.some((m) => m.method === 'session/new'), 'loadSession false: fresh session, not a load that would fail');
+  assert.ok(!fake.calls[0].sent.some((m) => m.method === 'session/prompt'), 'the picture is not sent to a Gemini that said no images');
+  assert.ok(c.log.some((x) => /接不回|不會記得前面/.test(x.text || '')), 'context loss said');
+  assert.ok(c.log.some((x) => x.role === 'error' && /不支援圖片/.test(x.text)), 'image refusal said with the reason');
+  assert.strictEqual(ch.status(c), 'idle');
+  ch.shutdown();
+});
+
+test('red-blue 2026-12-22: load not-found says context loss; failed unstick keeps the marker; stop takes the card down', async () => {
+  assert.strictEqual(Gemini.sessionParams({ cwd: 'C:\\Users\\a b\\proj' }).cwd, 'C:\\Users\\a b\\proj', 'a Windows path with spaces is a param, never argv');
+  const d = tmp();
+  const script = (p) => { lines(p, [{ type: 'message', role: 'assistant', content: '新對話答' }, { type: 'result', status: 'success' }]); p.emit('exit', 0); };
+  script.sessionError = 'session not found';
+  const fake = fakeGemini(script);
+  const ch = new Channels(path.join(d, 'channels.json'), { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'gemini' });
+  c.geminiSessionId = 'gm-gone';
+  ch.send(c.sessionId, '接著聊');
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fake.calls[0].sent.some((m) => m.method === 'session/new'), 'fresh session after load not-found');
+  assert.ok(c.log.some((x) => /接不回來了/.test(x.text || '')), 'context loss said');
+  ch.shutdown();
+
+  // set_mode default fails: the yolo marker stands for the next turn
+  const fake2 = fakeGemini((p, n, call) => {
+    call.modeError = 'mode rejected';
+    lines(p, [{ type: 'result', status: 'success' }]);
+    p.emit('exit', 0);
+  });
+  const ch2 = new Channels(path.join(d, 'c2.json'), { spawn: fake2.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+  const c2 = ch2.create(d, undefined, { provider: 'gemini' });
+  c2.geminiSessionId = 'gm-1'; c2.geminiAccess = 'full';
+  ch2.send(c2.sessionId, '取消後一輪');
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(c2.geminiAccess, 'full', 'a failed unstick is not recorded as done');
+  assert.ok(c2.log.some((x) => x.role === 'error'), 'the failure is visible');
+  ch2.shutdown();
+
+  // stop while a card is up: card down, queued message unsent, next card a fresh id
+  let release;
+  const fake3 = fakeGemini((p, n) => {
+    lines(p, [
+      { type: 'init', session_id: 'gm-stop', model: 'gemini-fake' },
+      { type: 'request_permission', options: [{ optionId: 'proceed_once', kind: 'allow_once' }, { optionId: 'cancel', kind: 'reject_once' }],
+        toolCall: { toolCallId: 't1', title: 'Run shell command', kind: 'execute', rawInput: { command: 'ls' } } },
+      { type: 'result', status: 'success' },
+    ]);
+    p.emit('exit', 0);
+  });
+  const ch3 = new Channels(path.join(d, 'c3.json'), { spawn: fake3.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+  const c3 = ch3.create(d, undefined, { provider: 'gemini' });
+  const seen = [];
+  ch3.subscribe(c3.sessionId, { write: (s) => seen.push(JSON.parse(s.slice(6))), on: () => {} });
+  ch3.send(c3.sessionId, '跑');
+  await new Promise((r) => setImmediate(r));
+  const card1 = seen.find((e) => e.type === 'permission');
+  assert.ok(card1 && ch3.status(c3) === 'waiting');
+  ch3.send(c3.sessionId, '排隊的');
+  assert.strictEqual(ch3.stop(c3.sessionId), true);
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(c3.pending.size, 0, 'the card died with the process');
+  assert.deepStrictEqual((c3.unsent || []).map((x) => x.text), ['排隊的']);
+  ch3.send(c3.sessionId, '再跑');
+  await new Promise((r) => setImmediate(r));
+  const cards = seen.filter((e) => e.type === 'permission');
+  assert.strictEqual(cards.length, 2);
+  assert.notStrictEqual(cards[1].requestId, cards[0].requestId, 'a stale card id cannot answer the next turn\'s card');
+  await ch3.answer(c3.sessionId, cards[1].requestId, false);
+  await new Promise((r) => setImmediate(r));
+  ch3.shutdown();
+});

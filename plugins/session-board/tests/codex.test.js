@@ -90,6 +90,18 @@ test('normalize: Codex warnings are notices, not errors (2026-12-18 real run)', 
   assert.deepStrictEqual(Codex.normalize('error', { error: { message: hydration } }, new Map()), [], 'even as an error item');
   const cfgDep = Codex.normalize('deprecationNotice', { summary: 'config key `sandbox` is deprecated, use `sandbox_mode`' }, new Map());
   assert.strictEqual(cfgDep[0].type, 'notice', 'a deprecation the user can act on still shows');
+  // Red-blue 2026-12-22: a bare protocol mention is not a deprecation
+  // notice - real failures and quota errors naming it still show, and an
+  // internal summary must not swallow an actionable details field.
+  const pagingFail = Codex.normalize('error', { error: { message: 'thread/turns/list failed: permission denied' } }, new Map());
+  assert.strictEqual(pagingFail[0].type, 'error', 'a real paging failure is not swallowed');
+  const quotaDep = Codex.normalize('error', { error: { message: hydration + ' usage limit reached' } }, new Map());
+  assert.deepStrictEqual([quotaDep[0].type, quotaDep[0].quotaExhausted], ['error', true], 'quota wording wins, relay still fires');
+  const mixed = Codex.normalize('deprecationNotice', { summary: hydration, details: 'config key `sandbox` is deprecated, use `sandbox_mode`' }, new Map());
+  assert.strictEqual(mixed[0].type, 'notice', 'actionable details survive an internal summary');
+  assert.ok(!/hydration/i.test(mixed[0].text) && /sandbox_mode/.test(mixed[0].text), 'only the internal field is dropped: ' + mixed[0].text);
+  const turnDep = Codex.normalize('turn/completed', { turn: { status: 'failed', error: { message: hydration } } }, new Map());
+  assert.deepStrictEqual([turnDep[0].isError, /hydration/i.test(turnDep[0].text)], [true, false], 'a failed turn stays failed, protocol text not shown');
 });
 
 test('approval card and decision: scopes are Codex\'s own, never widened (2026-12-21)', () => {
@@ -674,6 +686,30 @@ test('an older CLI rejecting excludeTurns gets one resend without it (2026-12-22
   assert.strictEqual(resumes[0].params.excludeTurns, true);
   assert.ok(!('excludeTurns' in resumes[1].params), 'the resend drops only the field the old CLI rejected');
   assert.ok(!c.log.some((x) => x.role === 'error'), 'the turn ran; the rejection is not shown as a failure');
+  ch.shutdown();
+});
+
+test('an older CLI rejecting excludeTurns without naming it still gets the resend (red-blue 2026-12-22)', async () => {
+  const d = tmp(), file = path.join(d, 'channels.json');
+  const fake = fakeCodexRpc((p, msg) => {
+    if (msg.method === 'initialize') { lines(p, [{ id: msg.id, result: {} }]); return; }
+    if (msg.method === 'initialized') return;
+    if (msg.method === 'thread/resume') {
+      if (msg.params.excludeTurns) { lines(p, [{ id: msg.id, error: { code: -32602, message: 'Invalid params' } }]); return; }
+      lines(p, [{ id: msg.id, result: { thread: { id: 'th-1' }, sandbox: { type: 'readOnly' }, approvalPolicy: 'on-request' } }]);
+      return;
+    }
+    if (msg.method === 'turn/start') { lines(p, [{ id: msg.id, result: { turn: { id: 'turn-1', status: 'inProgress' } } }]); turnDone(p, {}); }
+  });
+  const ch = new Channels(file, { spawn: fake.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  c.threadId = 'th-1'; c.codexAppServer = true;
+  ch.send(c.sessionId, '繼續');
+  await ticks(12);
+  const resumes = fake.calls[0].sent.filter((m) => m.method === 'thread/resume');
+  assert.strictEqual(resumes.length, 2, 'bare -32602 rejected once, resent once');
+  assert.ok(!('excludeTurns' in resumes[1].params));
+  assert.ok(!c.log.some((x) => x.role === 'error'), 'the turn ran');
   ch.shutdown();
 });
 

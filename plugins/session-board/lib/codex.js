@@ -227,8 +227,13 @@ const isWarning = (text) => WARNING_RE.test(String(text || '').trim());
 // Narrow on purpose: a deprecation the user CAN act on (a config key
 // renamed in their config.toml) still shows, so only protocol wording -
 // hydration, excludeTurns, the paging methods - is internal.
-const INTERNAL_DEPRECATION_RE = /full-history hydration|excludeTurns|thread\/(?:turns|items)\/list|paginated threads/i;
-const isInternalDeprecation = (text) => INTERNAL_DEPRECATION_RE.test(String(text || ''));
+// Narrower than the first cut (red-blue 2026-12-22): a bare mention of
+// excludeTurns / thread/turns/list / paginated threads is not enough - a
+// real failure naming the paging method, or a quota error, must still
+// show. Only the deprecation sentence itself (deprecated + the protocol
+// wording) is internal, and never when it also says quota ran out.
+const INTERNAL_DEPRECATION_RE = /full-history hydration is deprecated|deprecat[^.]*\bexcludeTurns\b|\bexcludeTurns\b[^.]*deprecat/i;
+const isInternalDeprecation = (text) => INTERNAL_DEPRECATION_RE.test(String(text || '')) && !isQuotaError(text);
 
 // a string field of an event, capped; anything else is '' (shared with lib/copilot.js, 2026-12-11)
 const str = (v, n) => (typeof v === 'string' ? v.slice(0, n || 4000) : '');
@@ -280,7 +285,7 @@ function normalize(method, params, pending) {
       const text = str(t.error && t.error.message, 1000);
       const info = t.error && t.error.codexErrorInfo;
       const bad = t.status === 'failed' || t.status === 'interrupted';
-      return [{ type: 'result', isError: bad, text: bad ? (text || (t.status === 'interrupted' ? '這一輪被中斷了，沒有做完' : '這一輪失敗了')) : '',
+      return [{ type: 'result', isError: bad, text: bad ? ((text && !isInternalDeprecation(text) ? text : '') || (t.status === 'interrupted' ? '這一輪被中斷了，沒有做完' : '這一輪失敗了')) : '',
         quotaExhausted: info === 'usageLimitExceeded' || isQuotaError(text) }];
     }
     case 'error': {
@@ -300,9 +305,11 @@ function normalize(method, params, pending) {
       // warning/guardianWarning carry message; configWarning/deprecationNotice
       // carry summary + details (schema, 2026-12-21) - reading message alone
       // silently dropped every config warning, skill-budget included
-      const text = [str(p.summary, 500), str(p.details, 800), str(p.message, 1000)].filter(Boolean).join('：').slice(0, 1000);
+      // Per field (red-blue 2026-12-22): an internal summary must not
+      // swallow a details field the user can act on, or the reverse.
+      const text = [str(p.summary, 500), str(p.details, 800), str(p.message, 1000)]
+        .filter((f) => f && !isInternalDeprecation(f)).join('：').slice(0, 1000);
       if (!text) return [];
-      if (isInternalDeprecation(text)) return [];   // protocol deprecation: the board's to fix, never shown (above)
       return isWarning(text) && !isQuotaError(text) ? [{ type: 'notice', text: warningText(text) }]
         : [{ type: 'notice', text: 'Codex 提醒：' + text }];
     }
