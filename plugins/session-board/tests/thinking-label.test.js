@@ -77,7 +77,8 @@ test('working/thinking labels name the conversation provider (2026-12-20)', asyn
           .map((id) => { const n = permEl.querySelector('#' + CSS.escape(id)); return n ? n.textContent : 'MISSING:' + id; });
         // no allow option (none offered, or none well-formed): only 否, not asked "continue?" (review 2026-12-22)
         const denyOnly = [[], [{ bogus: 1 }]].map((sc) => { const e = permCard({ requestId: 'y', tool: 'Bash', text: 'make', scopes: sc });
-          return { parts: [...e.children].map((x) => x.className + ':' + x.textContent), btns: [...e.querySelectorAll('button')].map((b) => b.textContent) }; });
+          const desc = (e.getAttribute('aria-describedby') || '').split(' ').filter(Boolean).map((id) => { const n = e.querySelector('#' + CSS.escape(id)); return n ? n.textContent : 'MISSING:' + id; });
+          return { parts: [...e.children].map((x) => x.className + ':' + x.textContent), btns: [...e.querySelectorAll('button')].map((b) => b.textContent), desc }; });
         return { busy, ph, thinking, perm, permParts, permBtns, permDesc, shell, unsent, prov: provWord('gemini'), homeGemini, denyOnly };
       });
     };
@@ -98,7 +99,8 @@ test('working/thinking labels name the conversation provider (2026-12-20)', asyn
       for (const d of w.denyOnly) {
         assert.deepStrictEqual(d.btns, ['否'], 'deny-only card buttons: ' + d.parts.join(' | '));
         assert.ok(!d.parts.some((x) => x === 'hint:要繼續嗎？'), 'deny-only card not asked to continue: ' + d.parts.join(' | '));
-        assert.ok(d.parts.some((x) => x.includes('這一步只能拒絕')), 'deny-only card says so: ' + d.parts.join(' | '));
+        assert.strictEqual(d.parts.filter((x) => x.includes('這一步只能拒絕')).length, 1, 'deny-only card says so, once: ' + d.parts.join(' | '));
+        assert.ok(d.desc.some((x) => x.includes('這一步只能拒絕')), 'and a screen reader hears why: ' + d.desc.join(' | '));
       }
       assert.ok(w.shell.includes('交給 ' + name), name + ' shell card: ' + w.shell);
       assert.ok(w.unsent.includes(name + ' 沒有讀到這則'), name + ' unsent card: ' + w.unsent);

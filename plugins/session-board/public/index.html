@@ -14141,7 +14141,9 @@ function permCard(p) {
   // a provider card with no allow option at all is not asked "continue?" -
   // its only button is 否, and the hint below says so (review 2026-12-22)
   const offered = Array.isArray(p.scopes) ? p.scopes.filter((s) => s && s.id && s.label) : null;
+  // ...and why its only button is 否 is in what a screen reader hears (review 2026-12-22)
   if (!offered || offered.length) desc(el('div', 'hint', '要繼續嗎？'));
+  else desc(el('div', 'hint', '這一家沒有提供可核准的選項，這一步只能拒絕。'));
   if (descIds.length) c.setAttribute('aria-describedby', descIds.join(' '));
   const row = el('div', 'row');
   const btns = [];
@@ -14162,8 +14164,8 @@ function permCard(p) {
   const scopes = Array.isArray(p.scopes) ? p.scopes.filter((s) => s && s.id && s.label) : [];
   if (Array.isArray(p.scopes) && !scopes.length) {
     // the provider offered no allow scope at all: a generic 允許 would
-    // cancel the step while looking approved (red-blue 2026-12-22)
-    c.append(el('div', 'hint', '這一家沒有提供可核准的選項，這一步只能拒絕。'));
+    // cancel the step while looking approved (red-blue 2026-12-22) - its
+    // hint is already above, among the described lines
   } else if (scopes.length) {
     for (const s of scopes) {
       const b = el('button', 'btn' + (s.id === 'once' ? ' primary' : ''), s.label); b.type = 'button';

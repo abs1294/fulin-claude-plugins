@@ -474,6 +474,41 @@ test('a failed approval is said in Chinese whole, never an English board code (r
   assert.strictEqual(await r.sec.act({ type: 'answer', sid: 's2', requestId: 'r9', allow: true }), '已核准（只核准這一次）。');
 });
 
+test('a card LINE cannot approve: 好 sends nothing, 不要 still denies, a planned 核准 is refused, unnumbered named by title (review 2026-12-22)', async () => {
+  // told by follow(): 好 keeps it waiting and says why, 不要 denies it
+  const ev1 = { type: 'permission', requestId: 'g1', tool: 'Bash', text: 'make', scopes: [{ id: 'session', label: '是，這次對話都不要再問' }] };
+  const r = rig([], { board: (m, p) => (m === 'STREAM' && p.includes('g9') ? { events: [ev1] } : null) });
+  r.sec.watch('g9', '無編號', 'x');
+  r.sessions.push({ sessionId: 'g9', title: '無編號', cwd: 'C:\\w', status: 'waiting', owner: 'board' });
+  await r.sec.follow();
+  await hook(r, body(ev('好')));
+  assert.ok(!r.boardCalls.some((c) => c.startsWith('POST /api/permission')), 'a 好 to a card LINE cannot approve is not sent: ' + r.boardCalls.join(' | '));
+  assert.match(r.said().pop(), /這張卡 LINE 不能核准，要到看板上選.*要拒絕就回「不要」。$/);
+  await hook(r, body(ev('不要')));
+  assert.ok(r.boardCalls.includes('POST /api/permission {"sessionId":"g9","requestId":"g1","allow":false}'), 'still waiting after 好, so 不要 denies it: ' + r.boardCalls.join(' | '));
+  // a second card while one waits, in a conversation with no number: named by its title, not a bare 「#」
+  const ev2 = { type: 'permission', requestId: 'g2', tool: 'Bash', text: 'make', scopes: [] };
+  const r2 = rig([], { board: (m, p) => (m === 'STREAM' && p.includes('g8') ? { events: [ev2] } : null) });
+  r2.sec.state.pending = { type: 'send', sid: 's1', text: 'x', say: 'x', at: Date.now() };
+  r2.sec.watch('g8', '沒號碼的', 'x');
+  r2.sessions.push({ sessionId: 'g8', title: '沒號碼的', cwd: 'C:\\w', status: 'waiting', owner: 'board' });
+  await r2.sec.follow();
+  const said2 = r2.said().pop();
+  assert.match(said2, /這件要拒絕請跟我說「拒絕 「沒號碼的」」。$/, said2.slice(-80));
+  assert.ok(!/#」/.test(said2), 'no bare #: ' + said2.slice(-80));
+  // planned by the model: 核准 on a card LINE cannot approve is an error, not a confirmation
+  const r3 = rig([{ reply: '', action: { type: 'answer', n: 2, requestId: 'r9', allow: true } }],
+    { board: (m, p) => (m === 'STREAM' && p.includes('s2') ? { events: [{ type: 'permission', requestId: 'r9', tool: 'Bash', text: 'rm -rf build', scopes: [] }] } : null) });
+  await hook(r3, body(ev('KMS 那個核准')));
+  assert.match(r3.said()[0], /這張卡 LINE 不能核准（沒有「只核准這一次」的選項），要到看板上選/, r3.said()[0]);
+  await hook(r3, body(ev('好')));
+  assert.ok(!r3.boardCalls.some((c) => c.startsWith('POST /api/permission')), 'nothing approved');
+  // a Chinese board error ending in 。 is not doubled
+  const r4 = rig([], { board: (m, p) => (p === '/api/permission' ? { status: 409, json: { ok: false, error: 'Gemini 沒有「只核准這一次」的選項，這一步沒有放行。' } } : null) });
+  const out = await r4.sec.act({ type: 'answer', sid: 's2', requestId: 'r9', allow: true });
+  assert.ok(!/。。/.test(out) && /沒有放行。$/.test(out), out);
+});
+
 test('LINE words are Chinese whole: a push refusal, an image that cannot be saved, an unknown message kind (review 2026-12-21)', async () => {
   const pushed = await L.push('嗨', { config: { secret: SECRET, token: 't', userId: ME },
     line: async () => ({ status: 400, json: { message: 'Invalid reply token' } }) });

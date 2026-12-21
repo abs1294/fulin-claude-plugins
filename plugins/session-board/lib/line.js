@@ -126,7 +126,8 @@ const boardErr = (r, fallback) => {
   if (!r || !r.status) return '連不到看板（看板可能沒有在跑，或網路中斷），稍後再試';
   const e = String((r.json && r.json.error) || '').trim();
   if (BOARD_ERR[e]) return BOARD_ERR[e];
-  if (/[\u4e00-\u9fff]/.test(e)) return cut(e, 200);
+  // (no closing 。: every caller ends the sentence itself - no 「。。」, review 2026-12-22)
+  if (/[\u4e00-\u9fff]/.test(e)) return cut(e, 200).replace(/[。.]+$/, '');
   return fallback || '看板沒有處理成功（回覆碼 ' + r.status + '），稍後再試';
 };
 
@@ -388,6 +389,8 @@ class Secretary {
       const q = snap.asks.find((x) => x.s === s && x.p.requestId === String(a.requestId || ''));
       if (!s || !q) return { error: '找不到那個等你核准的請求（可能已經處理掉了）' };
       if (q.p.questions) return { error: '這是它問你的問題，要選答案，請到看板上回答' + (this.boardUrl ? '：' + this.boardUrl : '') };
+      // one LINE cannot approve is not offered as 核准 only to be refused by the board (review 2026-12-22)
+      if (a.allow === true && !lineCanApprove(q.p)) return { error: '這張卡 LINE 不能核准（沒有「只核准這一次」的選項），要到看板上選' + (this.boardUrl ? '：' + this.boardUrl : '') + '；要拒絕可以跟我說' };
       return { type: 'answer', sid: s.sessionId, requestId: q.p.requestId, allow: a.allow === true, say: (a.allow === true ? '核准（只核准這一次）' : '拒絕') + ' ' + name(s) + ' 的請求：' + cut(cardText(q.p), 3000) };   // whole: what you say yes to is what you saw (a LINE message holds 5000)
     }
     return { error: '不認得的動作' };
@@ -438,14 +441,16 @@ class Secretary {
         for (const p of await this.pendingOf(j.sid)) {
           if (j.told.includes(p.requestId)) continue;
           if (p.questions) { if (await told('「' + j.title + '」有問題要問你：\n' + p.questions.map((q) => '・' + q.question + (Array.isArray(q.options) ? '（' + q.options.map((o) => o.label || o).join('／') + '）' : '')).join('\n') + '\n要在看板上回答' + (this.boardUrl ? '：' + this.boardUrl : ''))) { j.told.push(p.requestId); this.save(); } else break; continue; }
-          const act = { type: 'answer', sid: j.sid, requestId: p.requestId, allow: true, job: true, say: cut(cardText(p), 3000), at: this.now() };   // (no = refused, not left waiting)
+          const act = { type: 'answer', sid: j.sid, requestId: p.requestId, allow: true, job: true, lineCan: lineCanApprove(p), say: cut(cardText(p), 3000), at: this.now() };   // (no = refused, not left waiting)
           // one question at a time: something else already waits for your yes - told without taking its place
           const free = !this.state.pending || this.now() - this.state.pending.at >= ASK_MS; 
           // asked first, then waiting for your yes: one you were never shown is not what a "yes" to something else says yes to
-          if (!await told('「' + j.title + '」在等你核准：\n' + act.say + (lineCanApprove(p)
-            ? (free ? '\n\n回「好」核准這一次，回「不要」拒絕（10 分鐘內有效；之後要核准再跟我說）。' : '\n\n你前一件還沒回，這件請跟我說「核准 #' + ((this.state.nums || {})[j.sid] || '') + '」。')
+          // named by its number when it has one, else by its title - never a bare 「#」 (review 2026-12-22)
+          const num = (this.state.nums || {})[j.sid], ref = num ? '#' + num : '「' + j.title + '」';
+          if (!await told('「' + j.title + '」在等你核准：\n' + act.say + (act.lineCan
+            ? (free ? '\n\n回「好」核准這一次，回「不要」拒絕（10 分鐘內有效；之後要核准再跟我說）。' : '\n\n你前一件還沒回，這件請跟我說「核准 ' + ref + '」。')
             // one LINE cannot approve: say only what LINE can do with it (review 2026-12-22)
-            : (free ? '\n\n要拒絕就回「不要」（10 分鐘內有效）。' : '\n\n你前一件還沒回，這件要拒絕請跟我說「拒絕 #' + ((this.state.nums || {})[j.sid] || '') + '」。')))) break;
+            : (free ? '\n\n要拒絕就回「不要」（10 分鐘內有效）。' : '\n\n你前一件還沒回，這件要拒絕請跟我說「拒絕 ' + ref + '」。')))) break;
           j.told.push(p.requestId); if (free) this.state.pending = Object.assign(act, { at: this.now() }); this.save();
         }
         continue;
@@ -498,7 +503,11 @@ class Secretary {
     let p = this.state.pending;
     if (p && at < p.at) p = null;   // written before that was asked: not an answer to it, and it stays
     if (p && this.now() - p.at < ASK_MS) {
-      if (/^(好|好的|好啊|ok|okay|yes|y|是|確定|執行|可以|做吧|go)[!！。.～~]*$/i.test(t)) { this.state.pending = null; this.save(); return await this.act(p); }
+      if (/^(好|好的|好啊|ok|okay|yes|y|是|確定|執行|可以|做吧|go)[!！。.～~]*$/i.test(t)) {
+        // a card LINE cannot approve stays waiting for a 不要 or the board (review 2026-12-22)
+        if (p.type === 'answer' && p.allow && p.lineCan === false) return '這張卡 LINE 不能核准，要到看板上選' + (this.boardUrl ? '：' + this.boardUrl : '') + '；要拒絕就回「不要」。';
+        this.state.pending = null; this.save(); return await this.act(p);
+      }
       if (/^(不要|不用|取消|算了|no|n|不|先不要|別)[!！。.～~]*$/i.test(t)) { this.state.pending = null; this.save(); if (p.job) return await this.act(Object.assign({}, p, { allow: false })); return '好，取消了，沒有動任何東西。'; }
     }
     if (p) { this.state.pending = null; this.save(); }   // anything else: that change is dropped, this is a new request
