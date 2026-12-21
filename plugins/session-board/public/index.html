@@ -12276,11 +12276,17 @@ document.addEventListener('drop', (e) => {
 // own integration conversation never reaches this line.
 // -> [the line under the title, its hover words]
 function provModeText(provider, access) {
-  const tail = '額度卡與終端機互通是 Claude 的，不適用於這個對話。';
+  // quota card per provider: Codex shows its real bars (actively queried since
+  // 0.86.0), Copilot/Gemini have no credential-free source and the card says why;
+  // the card draws the queue's current item, so the words are conditional on the
+  // queue being on that provider; moving to a terminal stays Claude-only (#39)
+  const tail = provider === 'codex'
+    ? '佇列切到 Codex 時，左下額度卡看得到它的額度；這個對話不能移到終端機。'
+    : '佇列切到這家時，左下額度卡查不到它的剩餘額度（卡上寫原因）；這個對話不能移到終端機。';
   if (access === 'full') return [provWord(provider) + ' 全部不問：改檔、跑指令、連網、資料夾外都不問', '你勾了全部不問（合作或排程），這一輪整台電腦放行。' + tail];
   if (provider === 'codex') return ['Codex 授權照它自己的設定（config.toml），要核准時會在這裡跳授權卡', '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
-  if (provider === 'gemini') return ['Gemini 授權照它自己的設定', '看板不另外卡：Gemini 照它設定裡的 defaultApprovalMode 決定能做什麼。還沒設定過的話，非互動模式的預設偏嚴，沒預先核准的動作可能被拒。額度未知。' + tail];
-  return ['Copilot 授權照它自己的設定（已儲存的授權）', '看板不另外卡：Copilot 照它儲存的授權決定能做什麼，終端機打 /permissions 能改。還沒核准過的工具在非互動模式會被拒。模型由 Copilot 自己選（免費版只能自動選），額度未知。' + tail];
+  if (provider === 'gemini') return ['Gemini 授權照它自己的設定', '看板不另外卡：Gemini 照它設定裡的 defaultApprovalMode 決定能做什麼。還沒設定過的話，非互動模式的預設偏嚴，沒預先核准的動作可能被拒。' + tail];
+  return ['Copilot 授權照它自己的設定（已儲存的授權）', '看板不另外卡：Copilot 照它儲存的授權決定能做什麼，終端機打 /permissions 能改。還沒核准過的工具在非互動模式會被拒。模型由 Copilot 自己選（免費版只能自動選）。' + tail];
 }
 const MODE_TEXT = {
   default: ['改檔、跑指令前會先問你', '每個會改東西的動作都會先出現核可卡片'],
