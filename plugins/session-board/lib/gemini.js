@@ -483,7 +483,7 @@ function normalizeAcp(update, pending = new Map()) {
       const size = typeof u.size === 'number' && Number.isFinite(u.size) && u.size > 0 ? Math.round(u.size) : null;
       if (used === null && size === null) return [];
       const ev = { type: 'usage-update', used, size };
-      if (u.cost && typeof u.cost.amount === 'number' && Number.isFinite(u.cost.amount)) {
+      if (u.cost && typeof u.cost.amount === 'number' && Number.isFinite(u.cost.amount) && u.cost.amount >= 0) {
         ev.cost = { amount: u.cost.amount, currency: str(u.cost.currency, 10) };
       }
       return [ev];

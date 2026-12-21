@@ -228,7 +228,20 @@ function normalize(e, pending = new Map()) {
       return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: was.args && typeof was.args === 'object' ? was.args : {}, toolFailed: failed, text: toolText(name, was.args), detail }];
     }
     case 'assistant.usage':   // per model call, when a CLI version lets it through (some filter it out)
-      return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0 }];
+      return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0, model: str(d.model, 60) || undefined }];
+    case 'session.usage_info': {   // context-window fill, live (Copilot SDK usage docs, 2026-12-22)
+      // a 0 limit is no limit reported, not a window of 0: null, so it
+      // cannot wipe a real limit recorded earlier (red-blue 2026-12-22)
+      const used = num(d.currentTokens), size = num(d.tokenLimit);
+      const u2 = used === null ? null : Math.round(used), s2 = size ? Math.round(size) : null;
+      return u2 !== null || s2 !== null ? [{ type: 'usage-update', used: u2, size: s2 }] : [];
+    }
+    case 'session.model_change': {   // auto-selection switched models mid-conversation: the info line must not keep the old one
+      const model = str(d.selectedModel || d.model || d.newModel, 60);
+      return model ? [{ type: 'model', model }] : [];
+    }
+    case 'session.compaction_complete':
+      return [{ type: 'compaction' }];
     case 'session.warning':
     case 'warning': {
       // a warning event is a notice, not a failure (2026-12-19, as Codex's):
@@ -277,7 +290,7 @@ function normalize(e, pending = new Map()) {
     default:
       if (QUIET.has(e.type)) return [];
       if (sid && e.type.startsWith('session.')) return [{ type: 'session', sessionId: sid }];
-      // subagent.*, session.info, session.model_change, kinds added later: one line, not silence
+      // subagent.*, session.info, kinds added later: one line, not silence
       return [{ type: 'tool', useId: '', tool: str(e.type, 80), text: str(d.message || d.name || d.model || d.selectedModel, 300), detail: '' }];
   }
 }

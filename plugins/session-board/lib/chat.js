@@ -436,8 +436,14 @@ class Channels {
       // a restart tells them as unsent instead of losing them; the log gets them only when they run
       turnQueue: c.turnQueue && c.turnQueue.length ? c.turnQueue.slice(-20) : undefined,
       hookContext: c.hookContext && c.hookContext.length ? c.hookContext.slice(-10) : undefined,   // proxied-hook context waiting for the next prompt (lib/boardhooks.js)
-      copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined, copilotAccess: c.copilotAccess || undefined,   // a Copilot conversation's session to resume, its usage, and a board-imposed mode still to unstick (red-blue 2026-12-22: unpersisted, a restart forgot the yolo/allow-all it owed)
-      geminiSessionId: c.geminiSessionId || undefined, geminiUsage: c.geminiUsage || undefined, geminiAccess: c.geminiAccess || undefined,   // a Gemini conversation's session to resume, its token usage, and the same unstick marker
+      ctxInfo: c.ctxInfo || undefined,   // context fill the provider reported (2026-12-22)
+      // compactions counted: a number (0 included) is a count the board watched from the start,
+      // undefined is a conversation from before counting existed - unknown, never a fake 0;
+      // compactPartial: counting started late, so the number is a floor (red-blue 2026-12-22)
+      compactCount: typeof c.compactCount === 'number' ? c.compactCount : undefined, compactPartial: c.compactPartial || undefined,
+      msgCount: typeof c.msgCount === 'number' ? c.msgCount : undefined, msgPartial: c.msgPartial || undefined,
+      copilotSessionId: c.copilotSessionId || undefined, copilotUsage: c.copilotUsage || undefined, copilotAccess: c.copilotAccess || undefined,   // a Copilot conversation's session to resume, its usage (credits unknown unless reported), and a board-imposed mode still to unstick (red-blue 2026-12-22: unpersisted, a restart forgot the yolo/allow-all it owed)
+      geminiSessionId: c.geminiSessionId || undefined, geminiUsage: c.geminiUsage || undefined, geminiAccess: c.geminiAccess || undefined,   // a Gemini conversation's session to resume, its token usage as reported, and the same unstick marker
       // a cross-provider handoff (lib/handoff.js, 2026-12-11): the original is marked handed off (and to
       // which continuation), the continuation remembers where it came from - both shown in the list, both
       // kept across a restart so a handed-off conversation is not handed off again
@@ -485,6 +491,7 @@ class Channels {
 
   create(cwd, sessionId, opts = {}) {
     const c = this._wrap({ sessionId: sessionId || crypto.randomUUID(), cwd, provider: isTurnProvider(opts.provider) ? opts.provider : undefined,
+      compactCount: isTurnProvider(opts.provider) && opts.provider !== 'gemini' ? 0 : undefined, msgCount: isTurnProvider(opts.provider) ? 0 : undefined,
       title: typeof opts.title === 'string' ? opts.title.slice(0, 120) : undefined,
       handedFrom: opts.handedFrom && typeof opts.handedFrom === 'object' ? opts.handedFrom : undefined });
     this.map.set(c.sessionId, c);
@@ -1338,6 +1345,15 @@ class Channels {
   }
   _turnLog(c, item) {
     if (!Array.isArray(c.log)) c.log = [];
+    if (item && (item.role === 'user' || item.role === 'assistant')) {
+      // the info line's 訊息 count: a counter, not the log's length - the log
+      // keeps only its last 200 items (tools included), so a long conversation
+      // counted from it reads far fewer than it has. A conversation from
+      // before the counter starts from what its log still holds, marked a
+      // floor when that log is already at the cap (red-blue 2026-12-22)
+      if (typeof c.msgCount !== 'number') { c.msgCount = c.log.filter((x) => x.role === 'user' || x.role === 'assistant').length; if (c.log.length >= LOG_MAX_ITEMS) c.msgPartial = true; }
+      c.msgCount++;
+    }
     c.log.push(Object.assign({ id: crypto.randomUUID(), ts: Date.now() }, item));
     c.log = trimLog(c.log);   // count / item / total caps (trimLog above, 2026-12-11)
     this._boardTranscript(c);   // hooks reading transcript_path see the log so far, Claude-shaped (phase 3)
@@ -1765,7 +1781,24 @@ class Channels {
     const quota = (text) => { if (this.onQuotaExhausted) { try { this.onQuotaExhausted(c, text); } catch (e) {} } };
     const applyEvents = (evs) => {
       for (const ev of evs) {
+        if (ev.type === 'usage-update' || ev.type === 'compaction') {
+          // the info line's context gauge / compaction count (2026-12-22):
+          // recorded as reported, never estimated; not drawn as a message
+          if (ev.type === 'compaction') {
+            if (typeof c.compactCount === 'number') c.compactCount++;
+            else { c.compactCount = 1; c.compactPartial = true; }   // counting started late: at least this many, not exactly
+          }
+          else c.ctxInfo = { used: ev.used != null ? ev.used : (c.ctxInfo || {}).used ?? null,
+            size: ev.size != null ? ev.size : (c.ctxInfo || {}).size ?? null,
+            cost: ev.cost || (c.ctxInfo || {}).cost || undefined, at: Date.now() };
+          this._save(); continue;
+        }
+        if (ev.type === 'model') { if (ev.model) { c.modelSeen = ev.model; this._save(); } continue; }
         if (ev.type === 'usage-total') {
+          // merge, never overwrite with a null: modelContextWindow is nullable
+          // and a size-only report must not wipe the fill already known
+          if (ev.ctx) { c.ctxInfo = { used: ev.ctx.used != null ? ev.ctx.used : (c.ctxInfo || {}).used ?? null,
+            size: ev.ctx.size != null ? ev.ctx.size : (c.ctxInfo || {}).size ?? null, at: Date.now() }; this._save(); }
           // Codex thread total; attached to the result below. One that lands
           // after a successful result still counts (the next turn's total
           // would carry it, in the wrong month).
@@ -1779,7 +1812,7 @@ class Channels {
         if (ev.type === 'thread' || ev.type === 'session') { const nid = ev.threadId || ev.sessionId; if (typeof nid === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(nid) && c[ad.idField] !== nid) { c[ad.idField] = nid; this._save(); } if (ev.model) c.modelSeen = String(ev.model).slice(0, 80); continue; }   // an id the board cannot resume by is not stored over a good one (red-blue 2026-12-22)
         if (ev.type === 'usage') {   // Copilot per-call tokens, when reported: counted, never invented
           const u = c.copilotUsage = c.copilotUsage || ProviderUsage.emptyCopilot();   // the shape lives in lib/provider-usage.js (2026-12-12)
-          ProviderUsage.noteCopilotCall(u, ev); continue;   // cumulative and this month's share, one place (2026-12-11)
+          ProviderUsage.noteCopilotCall(u, ev); if (ev.model) c.modelSeen = ev.model; continue;   // cumulative and this month's share, one place (2026-12-11)
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
         else if (ev.type === 'tool') {
@@ -2068,6 +2101,7 @@ class Channels {
             // the fresh start sends no override and owes no unstick
             retriedStart = true; pendingThreadId = ''; c.threadId = '';
             alignWant = null; alignExtra = null; cfgWant = null;
+            c.ctxInfo = undefined; c.compactCount = 0; c.compactPartial = undefined;   // a fresh thread: the old one's context is not its
             c.codexAccess = ''; c.codexSticky = undefined; c.codexStickyFrom = ''; c.codexActual = undefined; c.codexWant = undefined; c.codexAlignRetry = ''; this._save();
             sendThread();
             return;
@@ -2330,7 +2364,7 @@ class Channels {
         const why = String((msg.error && msg.error.message) || '未知錯誤');
         // a stored session the runtime no longer has: start fresh once
         if (rpcStage === 'session' && c.copilotSessionId && !retriedStart && /not found|no such|unknown session|does not exist/i.test(why)) {
-          retriedStart = true; c.copilotSessionId = ''; wantSessionId = ''; this._save();
+          retriedStart = true; c.copilotSessionId = ''; wantSessionId = ''; c.ctxInfo = undefined; c.compactCount = 0; c.compactPartial = undefined; this._save();   // a fresh session: the old one's context/counts are not its
           this._noticeOnce(c, 'Copilot 以前的對話接不回來了，這一則從新的 Copilot 對話開始，它不會記得前面聊過的內容。');
           rpcStage = 'session'; rpcArm();
           rpcRequest('session.create', Copilot.sessionParams({ cwd: c.cwd, access: access || (copilotUnstick ? 'read-only' : '') }));
@@ -2381,7 +2415,7 @@ class Channels {
       if (msg.method === 'session/update') {
         if (rpcStage !== 'prompt') return;   // session/load replays history; not drawn again
         const evs = Gemini.normalizeAcp(msg.params, pending);
-        applyEvents(evs.filter((e) => e.type !== 'usage-update'));
+        applyEvents(evs);   // usage-update included: it is the context gauge's source (2026-12-22)
         return;
       }
       if (msg.method && msg.id !== undefined && msg.id !== null) {
@@ -2395,7 +2429,7 @@ class Channels {
         const why = String((msg.error && msg.error.message) || '未知錯誤');
         // an id from the stream-json era may not load over ACP: fresh once
         if (rpcStage === 'session' && c.geminiSessionId && !retriedStart && /not found|no such|unknown session|does not exist/i.test(why)) {
-          retriedStart = true; c.geminiSessionId = ''; wantSessionId = ''; this._save();
+          retriedStart = true; c.geminiSessionId = ''; wantSessionId = ''; c.ctxInfo = undefined; this._save();   // a fresh session: the old one's context/cost is not its
           this._noticeOnce(c, 'Gemini 以前的對話接不回來了，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
           rpcStage = 'session'; rpcArm();
           rpcRequest('session/new', Gemini.sessionParams({ cwd: c.cwd }));

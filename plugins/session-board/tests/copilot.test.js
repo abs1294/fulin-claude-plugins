@@ -550,6 +550,32 @@ test('permission.requested becomes a card; once and deny return in-turn and idle
   ch.shutdown();
 });
 
+test('normalize: usage_info is the context gauge, compaction_complete counts (2026-12-22)', () => {
+  assert.deepStrictEqual(Copilot.normalize({ type: 'session.usage_info', data: { currentTokens: 50000, tokenLimit: 200000 } }),
+    [{ type: 'usage-update', used: 50000, size: 200000 }]);
+  assert.deepStrictEqual(Copilot.normalize({ type: 'session.usage_info', data: {} }), []);
+  assert.deepStrictEqual(Copilot.normalize({ type: 'session.compaction_complete', data: {} }), [{ type: 'compaction' }]);
+  assert.strictEqual(Copilot.normalize({ type: 'assistant.usage', data: { inputTokens: 10, outputTokens: 2, model: 'gpt-x' } })[0].model, 'gpt-x');
+});
+
+test('red-blue 2026-12-22: a 0 token limit wipes nothing, model_change updates the model, counts start known', () => {
+  assert.deepStrictEqual(Copilot.normalize({ type: 'session.usage_info', data: { currentTokens: 10.6, tokenLimit: 0 } }),
+    [{ type: 'usage-update', used: 11, size: null }], '0 limit = not reported, rounded fill');
+  assert.deepStrictEqual(Copilot.normalize({ type: 'session.model_change', data: { selectedModel: 'gpt-y' } }),
+    [{ type: 'model', model: 'gpt-y' }], 'auto-selection switch is not a tool line and not stale');
+  const d = tmp(), file = path.join(d, 'c.json');
+  const ch = new Channels(file, { spawn: () => { throw new Error('no'); }, copilotSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'copilot' });
+  assert.deepStrictEqual([c.compactCount, c.msgCount], [0, 0], 'a conversation the board watched from the start: 0 is known');
+  ch._turnLog(c, { role: 'user', text: 'hi' }); ch._turnLog(c, { role: 'tool', text: 'x' }); ch._turnLog(c, { role: 'assistant', text: 'yo' });
+  assert.strictEqual(c.msgCount, 2, 'messages counted, tools not - and not from the capped log');
+  ch._save(); ch.shutdown();
+  const again = new Channels(file, { spawn: () => { throw new Error('no'); }, copilotSync: noSync, homeDir: d });
+  const c2 = again.get(c.sessionId);
+  assert.deepStrictEqual([c2.compactCount, c2.msgCount], [0, 2], 'a known 0 survives a restart (not dropped to unknown)');
+  again.shutdown();
+});
+
 test('red-blue 2026-12-22: a rejected decision keeps the card, unstick after 全部不問, missing request id, context loss said', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
   const fake = fakeCopilot((p, n, call) => {

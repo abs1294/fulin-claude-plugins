@@ -360,8 +360,15 @@ function normalize(method, params, pending) {
     case 'turn/started':
       return [{ type: 'thinking' }];
     case 'thread/tokenUsage/updated': {
-      const u = (p.tokenUsage && p.tokenUsage.total) || {};
-      return [{ type: 'usage-total', usage: { input: num(u.inputTokens), cached: num(u.cachedInputTokens), output: num(u.outputTokens), reasoning: num(u.reasoningOutputTokens) } }];
+      const tu = p.tokenUsage && typeof p.tokenUsage === 'object' ? p.tokenUsage : {};
+      const u = tu.total || {}, last = tu.last || {};
+      // context fill is the LAST call's total against the model's window
+      // (ThreadTokenUsage {total,last,modelContextWindow}); total is the
+      // thread's cumulative bill and would read over 100% (2026-12-22)
+      const used = num(last.totalTokens) || num(last.inputTokens) + num(last.outputTokens);
+      const size = num(tu.modelContextWindow) || null;
+      return [{ type: 'usage-total', usage: { input: num(u.inputTokens), cached: num(u.cachedInputTokens), output: num(u.outputTokens), reasoning: num(u.reasoningOutputTokens) },
+        ctx: used || size ? { used: used || null, size } : undefined }];
     }
     case 'item/started': {
       const it = p.item || {};
@@ -374,7 +381,8 @@ function normalize(method, params, pending) {
       const failed = it.status === 'failed' || it.status === 'declined' || !!it.error;
       const declined = it.status === 'declined';   // the user said no: drawn not-done, but not a tool failure (no PostToolUseFailure)
       if (it.type === 'agentMessage') return str(it.text).trim() ? [Object.assign({ type: 'assistant', text: str(it.text, 200000) }, it.phase ? { phase: str(it.phase, 40) } : {})] : [];
-      if (['reasoning', 'userMessage', 'contextCompaction', 'hookPrompt', 'functionCallOutput', 'sleep'].includes(it.type)) return [];
+      if (it.type === 'contextCompaction') return [{ type: 'compaction' }];   // counted for the info line (2026-12-22)
+      if (['reasoning', 'userMessage', 'hookPrompt', 'functionCallOutput', 'sleep'].includes(it.type)) return [];
       if (it.type === 'commandExecution') {
         const out = str(it.aggregatedOutput, 2000).trim();
         return [{ type: 'tool', useId: str(it.id, 80), tool: 'Bash', rawTool: 'shell', toolInput: { command: str(it.command, 4000) }, toolFailed: failed || (Number.isInteger(it.exitCode) && it.exitCode !== 0), declined: declined || undefined, text: str(it.command, 300), detail: out + (Number.isInteger(it.exitCode) && it.exitCode ? '\n（結束碼 ' + it.exitCode + '）' : '') }];

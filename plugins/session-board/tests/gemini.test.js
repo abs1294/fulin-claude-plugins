@@ -194,6 +194,8 @@ test('normalizeAcp: chunks joined, tool joined to its update, usage and plan rec
   assert.deepStrictEqual(up({ sessionUpdate: 'usage_update', used: 1234, size: 1000000 }),
     [{ type: 'usage-update', used: 1234, size: 1000000 }]);
   assert.deepStrictEqual(up({ sessionUpdate: 'usage_update' }), [], 'unreported usage stays unknown');
+  assert.deepStrictEqual(up({ sessionUpdate: 'usage_update', used: 5, size: 100, cost: { amount: -1, currency: 'USD' } }),
+    [{ type: 'usage-update', used: 5, size: 100 }], 'a negative amount is not a cost (red-blue 2026-12-22)');
   // plan, bookkeeping, unknown kinds, whole-params unwrap, garbage
   const plan = up({ sessionUpdate: 'plan', entries: [
     { content: '看程式', status: 'completed', priority: 'high' }, { content: '改它', status: 'in_progress' }] });

@@ -152,7 +152,11 @@ test('normalize: notifications become message, tools, usage total, failure; unkn
   const fc = Codex.normalize('item/completed', { item: { id: 'i3', type: 'fileChange', changes: [{ path: 'x.js', kind: 'update' }], status: 'completed' } }, pending);
   assert.strictEqual(fc[0].text, 'x.js');
   const usage = Codex.normalize('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 25, reasoningOutputTokens: 5 } } }, pending);
-  assert.deepStrictEqual(usage, [{ type: 'usage-total', usage: { input: 100, cached: 40, output: 25, reasoning: 5 } }]);
+  assert.deepStrictEqual(usage, [{ type: 'usage-total', usage: { input: 100, cached: 40, output: 25, reasoning: 5 }, ctx: undefined }]);
+  // context fill = last call against the window, never the cumulative total (2026-12-22)
+  const ctx = Codex.normalize('thread/tokenUsage/updated', { tokenUsage: { total: { totalTokens: 900000, inputTokens: 800000, outputTokens: 100000 }, last: { totalTokens: 110000, inputTokens: 100000, outputTokens: 10000 }, modelContextWindow: 272000 } }, pending);
+  assert.deepStrictEqual(ctx[0].ctx, { used: 110000, size: 272000 });
+  assert.deepStrictEqual(Codex.normalize('item/completed', { item: { id: 'i9', type: 'contextCompaction' } }, pending), [{ type: 'compaction' }]);
   const done = Codex.normalize('turn/completed', { turn: { status: 'completed', error: null } }, pending);
   assert.deepStrictEqual([done[0].type, done[0].isError], ['result', false]);
   const failed = Codex.normalize('turn/completed', { turn: { status: 'failed', error: { message: '額度沒了', codexErrorInfo: 'usageLimitExceeded' } } }, pending);

@@ -2,6 +2,10 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.88.0] - 2026-12-22
+### Added
+- **Codex／Copilot／Gemini 對話也有標題下面那一列數字。** 以前只有 Claude 對話有 ID、花費、用量、模型、context、壓縮次數、訊息數，其他三家只有模型和用量。現在四家同一列：用量和模型是那一家自己回報的，context 是它回報的目前用量除以模型上限（Codex 看最後一次呼叫、Copilot 看它的 context 事件、Gemini 看 ACP 回報），壓縮次數 Codex／Copilot 從看板開始數之後數得到（之前的舊對話明寫未知或至少幾次，不假裝 0 次）、Gemini 沒回報就明寫未知，花費只有 Gemini 回報金額、Copilot 回報點數時顯示，Codex 沒回報就明寫未知——看板不拿牌價估計，也不把 Claude 的數字掛到別家名下。
+
 ## [0.87.5] - 2026-12-22
 ### Fixed
 - **Codex 的 skill 描述不再被縮短。** Codex 把每個 skill 的名稱和說明列進 context，預設只給這份清單約 2% 的預算，skill 一多說明就被縮短、觸發判斷變差。現在同步到 Codex 時，看板把 `~/.codex/config.toml` 的 `[skills] max_context_tokens` 調到 Codex 的上限 10000（預算是上限不是用量，清單只佔描述本身的大小，不會多吃）；你手寫的值不覆寫，寫得比需要的還小時清冊會明說。skill 總量超過上限、調到頂還裝不下時，清冊那列標降級並說停用用不到的可以騰出空間，不假裝解決了。估算 skill 總量照 Codex 自己的掃法：在 git repo 裡從資料夾算到 repo 根，不在 repo 裡只算那個資料夾，不會把一路到磁碟根的 skill 都算進去。
