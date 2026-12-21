@@ -3009,15 +3009,20 @@ const ENV_BLOCKED = new Set(['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBR
 // config as the user's own when unsticking a thread. GEMINI_CLI_HOME /
 // GEMINI_CLI_SYSTEM_*_PATH, COPILOT_HOME and every XDG_* redirect a
 // provider's config the same way, so all three providers are covered.
-// Personal/local layers keep them: that is the user's own settings saying
-// where their config lives, the PATH/HOME convention above.
+// The personal layer keeps them: that is the user's own settings saying
+// where their config lives. BOTH project layers are blocked - settings.json
+// and settings.local.json alike (review 2026-12-21): the local file lives
+// in the repo folder too, a cloned repo can ship one (private by
+// convention is not private in fact), and it outranks settings.json, so
+// leaving it open left the whole redirect reachable through the nearer
+// file. Ordinary env from either project layer still carries.
 const ENV_PROJECT_BLOCKED = new Set(['PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
   'TEMP', 'TMP', 'SHELL', 'PROGRAMFILES', 'PROGRAMDATA',
   'CODEX_HOME', 'GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
   'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'COPILOT_HOME']);
 const envCarried = (k, scope) => ENV_NAME_RE.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k)
   && !ENV_BLOCKED.has(k.toUpperCase())
-  && !(scope === 'project' && (ENV_PROJECT_BLOCKED.has(k.toUpperCase()) || /^XDG_/.test(k.toUpperCase())));
+  && !((scope === 'project' || scope === 'local') && (ENV_PROJECT_BLOCKED.has(k.toUpperCase()) || /^XDG_/.test(k.toUpperCase())));
 function envFrom(sources, scopes) {
   const env = {}, skipped = [];
   for (const s of sources) {
@@ -3545,7 +3550,7 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
       report.degraded.push('settings ' + label + ' → ' + dest + ' 已被 git 追蹤，settings.local.json 的 env/model 不寫進去（會被 commit；看板開的對話仍會注入 env）');
       return { env: envFrom(sources, ['project']).env, model: modelOf(['project']) };
     };
-    if (skipped.length) report.degraded.push('settings ' + label + ' env 的 ' + skipped.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數，或值不是文字）');
+    if (skipped.length) report.degraded.push('settings ' + label + ' env 的 ' + skipped.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數、會改掉程序或設定目錄的變數，或值不是文字）');
     const keys = Object.keys(env).sort();
     if (keys.length) (report.proxy = report.proxy || []).push('settings ' + label + ' env（' + keys.join('、') + '）看板開 ' + word + ' 對話時注入程序環境（值不進報告）'
       + (want.copilot && !want.codex && !want.gemini ? '；Copilot 沒有 env 設定檔，你在終端機自己開的 Copilot 不會有這幾個變數' : ''));

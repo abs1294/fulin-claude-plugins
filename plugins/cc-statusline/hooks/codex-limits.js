@@ -55,7 +55,8 @@
 //   plan    plan_type as Codex wrote it ("plus", "pro", ...), '' when absent
 //   reached rate_limit_reached_type, null when no limit is hit
 //   credits {has_credits, unlimited, balance} as reported, or null;
-//           has_credits false with balance null is an account that never
+//           has_credits false with balance null -- or balance "0" beside
+//           windows that have all reset/idle -- is an account that never
 //           bought add-on credits (the ordinary state), kept as null
 //   source  'asked' (app-server answer) or 'log' (session-log snapshot);
 //           added 2026-12-21 without a v bump: readers ignore unknown
@@ -227,7 +228,7 @@ function win(w, atMs) {
 // string or a number, the flags are booleans -- a log line is not trusted to
 // keep the interface file small or the reader's types straight.
 const shortStr = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, n) : '';
-function cleanCredits(c) {
+function cleanCredits(c, resetWindows) {
   if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
   const b = c.balance;
   // a balance that is not a number (or a numeric string) was not reported:
@@ -241,6 +242,13 @@ function cleanCredits(c) {
   // accounts used up once their windows went idle). An empty shell like
   // that is no figures at all; a numeric balance at zero is kept.
   if (!out.has_credits && !out.unlimited && out.balance === null) return null;
+  // The same account may report that state as balance:"0" (a string zero)
+  // instead of null. Beside windows that have all reset or gone idle that
+  // is still just "no add-on credits", never exhaustion -- the plan quota
+  // is back, so the shell is dropped like the null form (and like a
+  // reached limit from a reset snapshot). Only a credits-only plan (no
+  // windows reported at all) keeps a zero balance as figures.
+  if (resetWindows && !out.has_credits && !out.unlimited && Number(out.balance) <= 0) return null;
   return out;
 }
 
@@ -270,7 +278,8 @@ function figures(rl, atMs) {
   if (rl.limit_id !== undefined && rl.limit_id !== null && rl.limit_id !== 'codex') return null;   // one model's own bucket
   const windows = dedupeWindows([win(rl.primary, atMs), win(rl.secondary, atMs)], atMs);
   const reached = shortStr(rl.rate_limit_reached_type, 80).trim() || null;
-  const credits = cleanCredits(rl.credits);
+  const credits = cleanCredits(rl.credits,
+    windows.length > 0 && !windows.some((w) => typeof w.resets_at === 'number' && w.resets_at * 1000 > atMs));
   // No windows is still figures when credits or a reached limit say so (a
   // credits-only plan, primary/secondary null): the runner's validateCollect
   // and the board's reader both already stand on that shape, and dropping

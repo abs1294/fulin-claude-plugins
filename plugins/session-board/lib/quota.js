@@ -99,7 +99,7 @@ function providerStateOf(w, nowSec) {
   return w.resets_at > nowSec ? 'running' : 'over';
 }
 const shortStr = (v, n) => typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, n) : '';
-function cleanCredits(c) {
+function cleanCredits(c, resetWindows) {
   if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
   const b = c.balance;
   // as the gatherer keeps it (cc-statusline cleanCredits): a balance that is
@@ -110,8 +110,13 @@ function cleanCredits(c) {
   const out = { has_credits: !!c.has_credits, unlimited: !!c.unlimited, balance };
   // has_credits:false with no balance is an account that never bought
   // add-on credits -- the ordinary state, not exhaustion (review
-  // 2026-12-21); an empty shell like that is no figures at all
+  // 2026-12-21); an empty shell like that is no figures at all. The same
+  // state reported as balance:"0" beside windows that have all reset or
+  // gone idle is that shell too (an old file written while a window still
+  // ran reaches here exactly so) -- dropped, never judged used up; only
+  // a credits-only plan (no windows reported) keeps a zero balance.
   if (!out.has_credits && !out.unlimited && out.balance === null) return null;
+  if (resetWindows && !out.has_credits && !out.unlimited && Number(out.balance) <= 0) return null;
   return out;
 }
 // A non-Claude provider's figures, read the same way as Claude's: running
@@ -182,7 +187,8 @@ function readProviderQuota(id, file = providerFile(id), now = Date.now()) {
     // 2026-12-19 rule, restored 2026-12-21 after a red-blue change
     // dropped it). Whitespace names no limit.
     reached: reportedValid && !windows.length ? null : shortStr(a.reached, 80).trim() || null,
-    credits: cleanCredits(a.credits), unknown: '' };
+    // credits-gone beside reset/idle windows is the same history (above)
+    credits: cleanCredits(a.credits, reportedValid > 0 && !windows.length), unknown: '' };
 }
 const vnum = (v) => String(v || '0').split('.').map((x) => Number(x) || 0).reduce((a, x) => a * 1000 + x, 0);
 // Where a cc-statusline that has it is: beside this plugin (the plugins' own folder) or wherever Claude Code installed it,

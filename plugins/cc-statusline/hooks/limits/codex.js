@@ -119,8 +119,10 @@ function askRateLimits(o = {}) {
         }, o.killWaitMs === undefined ? 200 : o.killWaitMs);
       }, v ? (o.reapMs === undefined ? 500 : o.reapMs) : 0);
     };
+    // ref'd like the reap timers: unref'd, this was the only handle left
+    // beside a silent (or fake) child and the process could exit before
+    // the timeout ever fired -- the promise never resolved (test 26 flake)
     const timer = setTimeout(() => finish(null), o.timeoutMs || ASK_TIMEOUT_MS);
-    if (timer.unref) timer.unref();
     try {
       child = (o.spawn || spawn)(plan.file, plan.args,
         Object.assign({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd: os.homedir(), env }, plan.opts));

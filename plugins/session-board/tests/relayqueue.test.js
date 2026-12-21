@@ -513,6 +513,16 @@ test('usedUp/fullest judge every window by rawPct, reached and credits (2026-12-
   assert.strictEqual(acc._usedUp({ seenAt: now, windows: [{ minutes: 300, pct: 10, rawPct: 10, resetsAt: now + 3600000 }],
     credits: { has_credits: false, unlimited: false, balance: 0 } }), false,
     'no extra credits while plan windows remain is not used up');
+  // balance "0" beside a reported window that reset / went idle is the
+  // never-bought shell in string form, not exhaustion (the reader drops
+  // it too; the judgment itself must agree on any shape)
+  assert.strictEqual(acc._usedUp({ seenAt: now, windows: [], fiveHourState: 'idle', sevenDayState: 'over',
+    credits: { has_credits: false, unlimited: false, balance: '0' } }), false,
+    'idle/over windows + balance "0" is not used up');
+  assert.strictEqual(acc._usedUp({ seenAt: now,
+    windows: [{ minutes: 300, pct: 100, rawPct: 100, resetsAt: now - 10000 }],
+    credits: { has_credits: false, unlimited: false, balance: '0' } }), false,
+    'a reset window + balance "0" is not used up');
   // duplicate lengths in one shape keep the highest for the fullest
   const dup = acc._fullest({ windows: [
     { minutes: 300, pct: 30, rawPct: 30, resetsAt: now + 3600000 },
@@ -719,11 +729,12 @@ test('gemini in the queue: labels say what can sign in, availability by install,
 test('review 2026-12-21: no add-on credits is not used up; idle window clears the snooze; 7-day state reaches the view', () => {
   const now = Date.now();
   // the ordinary Plus account: windows idle/over, has_credits:false with
-  // no balance (never bought add-on credits) -- usable, no relay question,
-  // and the queue status agrees with the card's 未計時 row
+  // balance "0" (never bought add-on credits; the null form reads the
+  // same) -- usable, no relay question, and the queue status agrees with
+  // the card's 未計時 row
   let pq = { provider: 'codex', plan: 'plus', seenAt: now, reached: null, windows: [],
     fiveHourState: 'idle', sevenDayState: 'idle',
-    credits: { has_credits: false, unlimited: false, balance: null } };
+    credits: { has_credits: false, unlimited: false, balance: '0' } };
   const { acc } = setup({}, { codex: true, providerQuotaOf: () => pq, now: () => now });
   acc.setQueue([item('codex', 'plus'), item('claude', 'default')]);
   acc.switchItem('codex:plus', 'manual');
@@ -740,8 +751,8 @@ test('review 2026-12-21: no add-on credits is not used up; idle window clears th
   assert.strictEqual(acc.relayDue(), null, 'recovered figures: nothing to ask');
   assert.strictEqual(acc.state.snoozed['codex:plus'], undefined, 'the used-up snooze cleared');
   pq = Object.assign({}, pq, { fiveHourState: 'none', sevenDayState: 'none',
-    credits: { has_credits: false, unlimited: false, balance: 0 } });
-  assert.ok(acc.relayDue() && acc.relayDue().from.exhausted, 'credits numerically gone after recovery: asked again');
+    credits: { has_credits: false, unlimited: false, balance: '0' } });
+  assert.ok(acc.relayDue() && acc.relayDue().from.exhausted, 'credits-only balance "0" after recovery: asked again');
   // the war-room account view carries the 7-day state beside the 5-hour
   // one, or its 7-day column is a bare dash forever
   const { acc: acc2 } = setup({ default: { fiveHour: null, sevenDay: null, fiveHourState: 'idle', sevenDayState: 'over', seenAt: now, from: 'asked' } }, { now: () => now });

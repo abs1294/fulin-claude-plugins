@@ -87,7 +87,23 @@ const signed = (secret, raw, sig) => {
 
 const cut = (s, n) => { const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
 const ago = (t, now) => { if (!t) return ''; const m = Math.round((now - t) / 60000); return m < 1 ? '剛剛' : m < 60 ? m + ' 分鐘前' : m < 1440 ? Math.round(m / 60) + ' 小時前' : Math.round(m / 1440) + ' 天前'; };
-const STATUS = { busy: '執行中', waiting: '等你回應', idle: '閒置', background: '背景工作中', off: '已停', stuck: '卡住' };
+const STATUS = { busy: '執行中', waiting: '等你回應', idle: '閒置', background: '背景工作中', off: '已停', stuck: '卡住', unknown: '狀態不明' };
+// What the board answers in English codes (or a raw socket error when it
+// cannot be reached at all) is said to the user in Chinese, whole: a LINE
+// approval that failed used to read 「沒處理到：no such request」
+// (review 2026-12-21). A Chinese reason from the board passes as it is.
+const BOARD_ERR = { 'no such request': '那個授權請求已經不在了（可能已經處理掉，或程序已經結束）',
+  'no such channel': '找不到那個對話', 'session not found': '找不到那個對話',
+  'not a board conversation': '那不是看板裡的對話', 'empty message': '沒有要送的內容',
+  'not found': '看板找不到這個東西', 'bad token': '看板金鑰不對，請重新接通 LINE 小秘書',
+  'session not running': '那個對話現在沒有在跑' };
+const boardErr = (r, fallback) => {
+  if (!r || !r.status) return '連不到看板（看板可能沒有在跑，或網路中斷），稍後再試';
+  const e = String((r.json && r.json.error) || '').trim();
+  if (BOARD_ERR[e]) return BOARD_ERR[e];
+  if (/[\u4e00-\u9fff]/.test(e)) return cut(e, 200);
+  return fallback || '看板沒有處理成功（回覆碼 ' + r.status + '），稍後再試';
+};
 
 const SYSTEM = [
   '你是使用者的 LINE 小秘書，替他看管電腦上的「Session 看板」：上面每一列是一個 Claude Code 對話（一個 session），在某個專案資料夾裡替他工作。',
@@ -347,7 +363,7 @@ class Secretary {
       const q = snap.asks.find((x) => x.s === s && x.p.requestId === String(a.requestId || ''));
       if (!s || !q) return { error: '找不到那個等你核准的請求（可能已經處理掉了）' };
       if (q.p.questions) return { error: '這是它問你的問題，要選答案，請到看板上回答' + (this.boardUrl ? '：' + this.boardUrl : '') };
-      return { type: 'answer', sid: s.sessionId, requestId: q.p.requestId, allow: a.allow === true, say: (a.allow === true ? '核准' : '拒絕') + ' ' + name(s) + ' 的請求：' + cut(q.p.tool + ' ' + (q.p.text || ''), 3000) };   // whole: what you say yes to is what you saw (a LINE message holds 5000)
+      return { type: 'answer', sid: s.sessionId, requestId: q.p.requestId, allow: a.allow === true, say: (a.allow === true ? '核准（只核准這一次）' : '拒絕') + ' ' + name(s) + ' 的請求：' + cut(q.p.tool + ' ' + (q.p.text || ''), 3000) };   // whole: what you say yes to is what you saw (a LINE message holds 5000)
     }
     return { error: '不認得的動作' };
   }
@@ -360,16 +376,16 @@ class Secretary {
     // handed on: those pictures are not handed again (one sent after the plan was made stays)
     const sent = (r) => { const ok = r.status === 200 && r.json.ok !== false; if (ok && images) { const gone = new Set(p.images.map((x) => x.file)); this.state.images = (this.state.images || []).filter((x) => !gone.has(x.file)); this.save(); } return ok; };
     const payload = (sid) => Object.assign({ sessionId: sid, text: p.text, by: 'line' }, images ? { images } : {});
-    if (p.type === 'send' && p.open) { const o = await this.board('POST', '/api/past/open', { sessionId: p.sid, to: 'board' }); if (o.status !== 200) return '打不開那個舊對話：' + (o.json.error || o.status); }
-    if (p.type === 'send') { const r = await this.board('POST', '/api/send', payload(p.sid)); if (sent(r)) { this.watch(p.sid, p.title, p.text); return '已送出' + (images ? '（含 ' + images.length + ' 張圖）' : '') + '，做完會告訴你。'; } return '沒送出：' + (r.json.error || r.status); }
+    if (p.type === 'send' && p.open) { const o = await this.board('POST', '/api/past/open', { sessionId: p.sid, to: 'board' }); if (o.status !== 200) return '打不開那個舊對話：' + boardErr(o) + '。'; }
+    if (p.type === 'send') { const r = await this.board('POST', '/api/send', payload(p.sid)); if (sent(r)) { this.watch(p.sid, p.title, p.text); return '已送出' + (images ? '（含 ' + images.length + ' 張圖）' : '') + '，做完會告訴你。'; } return '沒送出：' + boardErr(r) + '。'; }
     if (p.type === 'stop') { const r = await this.board('POST', '/api/stop', { sessionId: p.sid }); return r.json.ok ? '已停止。' : '它現在沒有在跑，沒有東西可以停。'; }
-    if (p.type === 'answer') { const r = await this.board('POST', '/api/permission', { sessionId: p.sid, requestId: p.requestId, allow: p.allow }); return r.status === 200 ? (p.allow ? '已核准。' : '已拒絕。') : '沒處理到：' + cut((r.json && r.json.error) || '那個請求已經不在了', 200) + '。'; }   // the board's own reason (a dead process is not "the request is gone", review 2026-12-21)
+    if (p.type === 'answer') { const r = await this.board('POST', '/api/permission', { sessionId: p.sid, requestId: p.requestId, allow: p.allow }); return r.status === 200 && (!r.json || r.json.ok !== false) ? (p.allow ? '已核准（只核准這一次）。' : '已拒絕。') : '沒處理到，授權沒有送出去：' + boardErr(r, '那個授權請求已經不在了') + '。'; }   // the board's own reason, in Chinese (a dead process is not "the request is gone", and neither is said in English, review 2026-12-21)
     if (p.type === 'new') {
       const n = await this.board('POST', '/api/new', { cwd: p.cwd, by: 'line' });
-      if (n.status !== 200 || !n.json.sessionId) return '開不了新對話：' + (n.json.error || n.status);
+      if (n.status !== 200 || !n.json.sessionId) return '開不了新對話：' + boardErr(n) + '。';
       const r = await this.board('POST', '/api/send', payload(n.json.sessionId));
       if (sent(r)) { this.watch(n.json.sessionId, cut(p.text, 40), p.text, true); return '已開新對話並交代了' + (images ? '（含 ' + images.length + ' 張圖）' : '') + '，做完會告訴你。'; }
-      return '開了新對話，但第一句沒送出：' + (r.json.error || r.status);
+      return '開了新對話，但第一句沒送出：' + boardErr(r) + '。';
     }
     return '不認得的動作';
   }
@@ -401,7 +417,7 @@ class Secretary {
           // one question at a time: something else already waits for your yes - told without taking its place
           const free = !this.state.pending || this.now() - this.state.pending.at >= ASK_MS; 
           // asked first, then waiting for your yes: one you were never shown is not what a "yes" to something else says yes to
-          if (!await told('「' + j.title + '」在等你核准：\n' + act.say + (free ? '\n\n回「好」核准，回「不要」拒絕（10 分鐘內有效；之後要核准再跟我說）。' : '\n\n你前一件還沒回，這件請跟我說「核准 #' + ((this.state.nums || {})[j.sid] || '') + '」。'))) break;
+          if (!await told('「' + j.title + '」在等你核准：\n' + act.say + (free ? '\n\n回「好」核准這一次，回「不要」拒絕（10 分鐘內有效；之後要核准再跟我說）。' : '\n\n你前一件還沒回，這件請跟我說「核准 #' + ((this.state.nums || {})[j.sid] || '') + '」。'))) break;
           j.told.push(p.requestId); if (free) this.state.pending = Object.assign(act, { at: this.now() }); this.save();
         }
         continue;
