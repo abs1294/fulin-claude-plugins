@@ -8016,7 +8016,7 @@ function openHarness(folder, cwd, hs) {
   body.append(el('hr', 'hs-sep'));
   const sec = head('等你核可的學習項目（' + hs.pendingCount + '）', 'hp-all'); body.append(sec.h);
   if (!hs.pending.length) body.append(el('div', 'chg-note', '沒有。'));
-  else body.append(el('div', 'chg-note', '這些是 harness 建議改的規則，要你決定接受或不接受。勾選後按標題右邊的「核可」或「駁回」，看板會在這個專案的一個對話裡替你送出這句話；紅區的建議核可之後，Claude 會在那個對話裡照建議去改，有問題會停在那裡等你。'));
+  else body.append(el('div', 'chg-note', '這些是 harness 建議改的規則，要你決定接受或不接受。勾選後按標題右邊的「核可」或「駁回」，看板會在這個專案的一個對話裡替你送出這句話；紅區的建議核可之後，那個對話會照建議去改，有問題會停在那裡等你。'));
   // Approving is a line said in a conversation of this folder ("核可 p-…"): harness's own hook (learn-approve.js) takes it
   // from there as the user's words, exactly as if typed in Claude Code (tried 2026-11-19: status approved, by user-prompt).
   // One conversation per folder for all of them, so several approvals do not open several conversations.
@@ -13637,9 +13637,14 @@ async function keepAuth(card, it, what, text, all) {
 function addEdit(m, it, pics) {
   const s = cur();
   if (!s || s.owner !== 'board' || !it.id) return;
+  // Codex/Copilot/Gemini: only where that provider can go back to the message (Codex, a turn the board knows - the server
+  // says canEdit); Copilot and Gemini have no way back, so nothing is offered that would only fail (2026-12-22)
+  if (['codex', 'copilot', 'gemini'].includes(s.provider) && (!it.canEdit || pics || it.images)) return;
   if ((pics || it.images || it.imgAt) && !(features.editPics && Array.isArray(it.imgAt) && it.imgAt.length)) return;
   const b = el('button', 'edit-msg', '編輯'); b.type = 'button';
-  b.title = '改這則訊息再送一次：正在進行的回覆會停下，對話從這則之前重來（同一個對話，之後的內容不再顯示，紀錄裡還在）';
+  b.title = s.provider === 'codex'
+    ? '改這則訊息再送一次：正在進行的回覆會停下，Codex 退回到這則之前再送改好的字；退回成功後，這則和之後的內容會從看板紀錄拿掉'
+    : '改這則訊息再送一次：正在進行的回覆會停下，對話從這則之前重來（同一個對話，之後的內容不再顯示，紀錄裡還在）';
   b.addEventListener('click', () => editMsg(m, it));
   m.prepend(b);
 }

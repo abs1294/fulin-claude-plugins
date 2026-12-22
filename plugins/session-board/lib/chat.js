@@ -421,7 +421,8 @@ class Channels {
       model: c.model || undefined, effort: c.effort || undefined, modelSeen: c.modelSeen || undefined,   // the model it was switched to (setModel); none = Claude Code's default
       mode: c.mode || undefined,   // the permission mode its process last said it runs in
       boardInternal: c.boardInternal || undefined,   // the board's own integration conversation (integratePortability): dropped at the next load
-      localInjected: c.localInjected || undefined,   // CLAUDE.local.md already injected into this conversation (phase 2)
+      localInjected: c.localInjected || undefined,
+      roleFor: c.roleFor || undefined,   // the role (roleText) went to this Copilot/Gemini session ('agent|session id', set once a turn carrying it ended well): not again there, again in a new session or for another role
       draft: c.draft || undefined, stash: c.stash || undefined, held: c.held && Object.keys(c.held).length ? c.held : undefined,   // what you typed in its box and have not sent (setDraft)
       // what was sent and is not in the transcript yet, and what Claude never took in (_track, _settle); no pictures
       said: c.said && c.said.length ? c.said.map(bare) : undefined, unsent: c.unsent && c.unsent.length ? c.unsent.map(bare) : undefined,
@@ -504,7 +505,7 @@ class Channels {
   // read now; and the list Claude Code itself reported the last time a conversation was started in the folder, which
   // is the only place a plugin's roles show (so those appear after the first conversation there). The built-in
   // helpers (search, planning ...) are left out: they are not something to hand a piece of work to.
-  roles(cwd) {
+  roles(cwd, withFile) {
     const names = (dir) => { try { return fs.readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => f.slice(0, -3)).filter((n) => ROLE_NAME.test(n)); } catch (e) { return []; } };
     const project = names(path.join(cwd, '.claude', 'agents')), user = names(path.join(this.homeDir, '.claude', 'agents'));
     const seen = Array.isArray(this.rolesSeen[String(cwd).toLowerCase()]) ? this.rolesSeen[String(cwd).toLowerCase()].filter((n) => typeof n === 'string' && ROLE_NAME.test(n)) : [];
@@ -522,7 +523,20 @@ class Channels {
       return '';
     };
     const fileOf = (name, from) => (from === 'project' ? path.join(cwd, '.claude', 'agents', name + '.md') : from === 'user' ? path.join(this.homeDir, '.claude', 'agents', name + '.md') : pluginFile(name));
-    return [...out.entries()].filter(([n]) => !BUILT_IN_ROLES.has(n)).map(([name, from]) => { const f = fileOf(name, from); return { name, from, desc: f ? desc(f) : '' }; });
+    return [...out.entries()].filter(([n]) => !BUILT_IN_ROLES.has(n)).map(([name, from]) => { const f = fileOf(name, from); return Object.assign({ name, from, desc: f ? desc(f) : '' }, withFile ? { file: f } : {}); });
+  }
+
+  // A role for a Codex/Copilot/Gemini conversation (2026-12-22: chosen, it was kept and never used - only Claude's start
+  // passes --agent). Those have no main-conversation agent of their own, so the role file's text (its frontmatter left
+  // out) is what they are given: Codex as developer instructions on every thread start/resume, Copilot and Gemini on
+  // the conversation's first prompt. Claude-only fields (tools, model, permissionMode) do not carry over. -> text | ''
+  roleText(c) {
+    if (!c || !c.agent || !ROLE_NAME.test(c.agent)) return '';
+    const r = this.roles(c.cwd, true).find((x) => x.name === c.agent);
+    let body = ''; try { body = r && r.file ? fs.readFileSync(r.file, 'utf8').replace(/^\uFEFF/, '') : ''; } catch (e) {}
+    body = body.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim().slice(0, 30000);
+    if (!body) return '';
+    return '你在這個對話裡的角色是「' + c.agent + '」' + (r.desc ? '（' + r.desc + '）' : '') + '。整個對話都照下面的角色設定做事：\n\n' + body;
   }
 
   // Sets (or with '' clears) the role of a conversation. Only before anything was said in it: a conversation does not change role halfway.
@@ -1726,12 +1740,26 @@ class Channels {
         if (local) { contexts.unshift('<claude-local>\n' + local.trim() + '\n</claude-local>'); c.localInjected = true; }
       } catch (e) {}
     }
-    const promptText = contexts.length
-      ? '<hook-additional-context>\n' + contexts.join('\n').replace(/<\/hook-additional-context>/gi, '<\\/hook-additional-context>') + '\n</hook-additional-context>\n\n' + String(text)
-      : String(text);
+    // Copilot/Gemini have no developer-instructions slot: the conversation's role (roleText) rides in the first prompt a
+    // session gets, decided once the session is known (a resume that came back as a new session gets it again). It
+    // counts as given only when that turn ended well (roleFor, set in finish) - a turn that failed gives it again.
+    const roleNow = c.agent && !c.boardInternal ? this.roleText(c) : '';   // read once a turn: Codex's developer instructions use the same text (sendThread)
+    const roleWord = c.provider === 'copilot' || c.provider === 'gemini' ? roleNow : '';
+    if (c.agent && !c.boardInternal && !roleNow) this._noticeOnce(c, '這個對話選的角色「' + c.agent + '」找不到設定檔或內容是空的，' + ad.word + ' 這一輪照一般方式回答，沒有套角色。');
+    let roleGiven = null;   // the session this turn's prompt carried the role to
+    const promptFor = (sessionId) => {
+      const give = !!roleWord && c.roleFor !== c.agent + '|' + String(sessionId || '');
+      if (give) roleGiven = String(sessionId || '');
+      const all = give ? ['<agent-role>\n' + roleWord.replace(/<\/agent-role>/gi, '<\\/agent-role>') + '\n</agent-role>'].concat(contexts) : contexts;
+      return all.length
+        ? '<hook-additional-context>\n' + all.join('\n').replace(/<\/hook-additional-context>/gi, '<\\/hook-additional-context>') + '\n</hook-additional-context>\n\n' + String(text)
+        : String(text);
+    };
     if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
     if (yours) c.draft = '';
     this._turnLog(c, Object.assign({ role: 'user', text: String(text) }, imgFiles && imgFiles.length ? { images: imgFiles.length } : {}));   // logged when the turn starts, in queue order (2026-12-11)
+    const userId = (c.log[c.log.length - 1] || {}).id;   // Codex: this message gets its turn id once turn/start answers (編輯重送 goes back to it - thread/revert). By id: trimLog makes new objects
+    const userAt = () => (c.log || []).findIndex((x) => x && x.id === userId);
     const access = this.accessFor(c);   // ordinary turns: no flag, the provider's own authorization decides (2026-12-21)
     c.restartWhenIdle = false;   // a fresh turn process, as _start: nothing owed to a flag set on an earlier one (2026-12-11)
     // spawnPlan, not shell:true (2026-12-11): a .cmd under a folder with a space in its name is
@@ -1760,10 +1788,29 @@ class Channels {
       const tp = this._boardTranscript(c);
       if (tp) spawnEnv = Object.assign({}, spawnEnv, { SESSION_BOARD_TRANSCRIPT: tp });
     } catch (e) {}
+    // 編輯重送 (Codex): taken by this turn and no other - a turn that ends any other way than going back leaves nothing
+    // behind for a later turn to go back with (review 2026-12-22). The board's log is still whole: it is cut only once Codex
+    // has gone back (thread/revert answered). rvState: 'wait' until thread/revert is sent, 'sent' until it is answered,
+    // 'done' once answered or handled; a turn ending before 'done' takes the edited words out of the log and says so
+    // (endEdit) - on 'sent' that Codex may already have gone back. c._revertBusy keeps a second edit out meanwhile (/api/rewind);
+    // it holds this turn's own token, so a turn ending late never frees the lock a later edit holds. Taken here, just
+    // before the spawn: anything that throws earlier leaves revertBefore for /api/rewind to clear (its send failed).
+    const rv = c.provider === 'codex' && c.revertBefore && c.revertBefore.turnId ? c.revertBefore : null;
+    c.revertBefore = undefined;
+    let rvState = rv ? 'wait' : '';
+    const rvTok = rv ? {} : null;
+    if (rv) c._revertBusy = rvTok;
+    const freeEdit = () => { if (rvTok && c._revertBusy === rvTok) c._revertBusy = false; };
     try { p = this.spawn(plan.file, plan.args, Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32', env: spawnEnv }, plan.opts)); }
     catch (e) {
       this._turnLog(c, { role: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) });
       this._emit(c, { type: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) });
+      if (rv) {   // an edit that never started: its words out of the log and handed back, as finish does
+        const at = userAt(); if (at >= 0) c.log.splice(at, 1);
+        freeEdit();
+        const said = '改過的訊息沒有送出，對話維持原本的內容。你改的字：' + String(text).slice(0, 2000);
+        this._turnLog(c, { role: 'error', text: said }); this._emit(c, { type: 'error', text: said });
+      }
       this._queueToUnsent(c); this._setState(c, 'off'); this._save(); return;
     }
     if (process.platform !== 'win32') p._boardGroup = true;
@@ -1969,12 +2016,18 @@ class Channels {
       // conversation is labelled not-yet-aligned, not card-coming.
       c.codexStickyFrom = 'unstick'; this._save();
     };
+    const sendTurn = () => {
+      rpcStage = 'turn'; rpcArm();
+      rpcSend({ method: 'turn/start', id: (rpcExpect = ++rpcId),
+        params: Codex.turnParams({ threadId: pendingThreadId || c.threadId, text: promptFor(''), images: imgFiles, effort: c.effort }) });
+    };
     const sendThread = () => {
       rpcStage = 'thread'; rpcArm();
       const tp = Codex.threadParams({ threadId: pendingThreadId || c.threadId, cwd: c.cwd, model: codexModel || null, access });   // model:null - schema-nullable; clearing a chosen model asks for the default (whether Codex honors null as clear is unverified on a real CLI, DESIGN.md)
       if (droppedExcludeTurns) delete tp.excludeTurns;   // an older CLI rejected the field (below): resume the old way, its deprecation notice is dropped in normalize
       sentExcludeTurns = !!tp.excludeTurns;
       if (!access && tp.threadId && alignExtra) Object.assign(tp, alignExtra);   // the unstick override, on this process's first resume only
+      if (roleNow) tp.developerInstructions = roleNow;   // the role, given every time as Claude's --agent is (roleText)
       rpcSend({ method: tp.threadId ? 'thread/resume' : 'thread/start', id: (rpcExpect = ++rpcId), params: tp });
     };
     const onRpc = (msg) => {
@@ -2104,6 +2157,14 @@ class Channels {
             c.ctxInfo = undefined; c.compactCount = 0; c.compactPartial = undefined;   // a fresh thread: the old one's context is not its
             c.codexAccess = ''; c.codexSticky = undefined; c.codexStickyFrom = ''; c.codexActual = undefined; c.codexWant = undefined; c.codexAlignRetry = ''; this._save();
             sendThread();
+            return;
+          }
+          if (rpcStage === 'revert') {
+            // the edited words were never sent: taken out of the log, which is still what it was before the edit; the
+            // words are in the error, to send again by hand
+            const at = userAt(); rvState = 'done'; freeEdit();
+            if (at >= 0) { c.log.splice(at, 1); this._save(); }
+            rpcFail('Codex 沒能退回到你改的那一則，改過的訊息沒有送出，對話維持原本的內容（' + why.slice(0, 200) + '）。你改的字：' + String(text).slice(0, 2000));
             return;
           }
           rpcFail(ad.word + ' 這一輪失敗了：' + why.slice(0, 500));
@@ -2251,11 +2312,33 @@ class Channels {
             c.codexStickyFrom = 'access'; c.codexAppServer = true;
             this._save();
           }
-          rpcStage = 'turn'; rpcArm();
-          rpcSend({ method: 'turn/start', id: (rpcExpect = ++rpcId),
-            params: Codex.turnParams({ threadId: pendingThreadId || c.threadId, text: promptText, images: imgFiles, effort: c.effort }) });
+          // 編輯重送 (2026-12-22): the thread goes back to just before the turn of the message edited, then this turn is
+          // the edited one. Codex's own history is cut first (thread/revert, beforeTurnId); the board's log is cut the same
+          // way only once Codex answers that it went back, so a revert refused or never answered leaves the log whole.
+          if (rv && c.threadId && pendingThreadId === c.threadId) {
+            rpcStage = 'revert'; rpcArm(); rvState = 'sent';
+            rpcSend({ method: 'thread/revert', id: (rpcExpect = ++rpcId), params: { threadId: c.threadId, beforeTurnId: String(rv.turnId) } });
+            return;
+          }
+          if (rv) {
+            // the thread came back as another one (its resume failed): there is nothing to go back in, and the edit
+            // is not sent as if it were an ordinary message
+            const at = userAt(); rvState = 'done'; freeEdit();
+            if (at >= 0) { c.log.splice(at, 1); this._save(); }
+            rpcFail('Codex 接不回原本的對話，沒辦法退回到你改的那一則，改過的訊息沒有送出，對話維持原本的內容。你改的字：' + String(text).slice(0, 2000));
+            return;
+          }
+          sendTurn();
+        } else if (rpcStage === 'revert') {
+          // Codex went back: the board's log goes back the same way - from the edited message up to this turn's own
+          rvState = 'done'; freeEdit();
+          const at = userAt(), from = (c.log || []).findIndex((x) => x && x.id === rv.atId);
+          if (at >= 0 && from >= 0 && from < at) { c.log.splice(from, at - from); this._save(); }
+          else if (at >= 0) this._noticeOnce(c, '舊的那幾則已經不在看板紀錄裡，畫面上沒有拿掉；Codex 那邊已經退回到你改的那一則之前。');
+          sendTurn();
         } else if (rpcStage === 'turn') {
           rpcStage = 'running'; rpcDisarm();
+          if (r.turn && typeof r.turn.id === 'string' && r.turn.id.length <= 120) { const at = userAt(); if (at >= 0) { c.log[at].turnId = r.turn.id; this._save(); } }
           // Only now is the thread real (its rollout exists): saving the id
           // at thread/start bricked conversations stopped mid-handshake.
           if (pendingThreadId && c.threadId !== pendingThreadId) c.threadId = pendingThreadId;
@@ -2395,7 +2478,7 @@ class Channels {
         if (copilotUnstick) { copilotUnstick = false; c.copilotAccess = ''; this._save(); this._noticeOnce(c, '這個對話之前被看板設成全部不問（或唯讀），這一輪先改成每個動作都跳授權卡，免得取消全部不問之後還默默放行；下一輪起照 Copilot 自己的設定。'); }
         if ((imgFiles || []).some((f) => !fs.existsSync(f))) { rpcFail('有圖片檔案不見了，這一輪先不送，免得 Copilot 沒看到圖卻照做。請重新附圖再送。'); return; }
         rpcStage = 'send'; rpcArm();
-        rpcRequest('session.send', Copilot.sendParams({ sessionId: rpcSessionId, text: promptText, images: imgFiles }));
+        rpcRequest('session.send', Copilot.sendParams({ sessionId: rpcSessionId, text: promptFor(rpcSessionId), images: imgFiles }));
       } else if (rpcStage === 'send') { rpcStage = 'running'; rpcDisarm(); }
     };
     const onGemini = (msg) => {
@@ -2488,7 +2571,7 @@ class Channels {
       const images = (imgFiles || []).map((f) => { try { return { data: fs.readFileSync(f).toString('base64'), mimeType: MIME[path.extname(f).toLowerCase()] || 'image/png' }; } catch (e) { return null; } }).filter(Boolean);
       if ((imgFiles || []).length && images.length < imgFiles.length) { rpcFail('有圖片檔案不見了，這一輪先不送，免得 Gemini 沒看到圖卻照做。請重新附圖再送。'); return; }
       if (images.length && geminiCaps && geminiCaps.promptCapabilities && geminiCaps.promptCapabilities.image === false) { rpcFail('這個 Gemini 版本說它不支援圖片輸入，這一輪先不送，免得它沒看到圖卻照做。請更新 Gemini CLI，或先用文字說明。'); return; }
-      rpcRequest('session/prompt', Gemini.promptParams({ sessionId: rpcSessionId, text: promptText, images }));
+      rpcRequest('session/prompt', Gemini.promptParams({ sessionId: rpcSessionId, text: promptFor(rpcSessionId), images }));
     };
     const onEvent = (e) => { if (ad.rpc === 'copilot') onCopilot(e); else if (ad.rpc === 'gemini') onGemini(e); else if (ad.rpc) onRpc(e); else applyEvents(ad.normalize(e, pending)); };
     const decoder = new (require('string_decoder').StringDecoder)('utf8');   // a multi-byte character split across chunks is not mangled
@@ -2526,6 +2609,18 @@ class Channels {
       }
     };
     c._turnFlush = flushPending;
+    // an edit whose turn ended before Codex answered the revert (failed, timed out, stopped, died): the edited words
+    // never went - out of the log, which is still what it was, and handed back. Called by finish and by the exit (a stop
+    // clears c.proc first, so finish returns early there); once only.
+    const endEdit = () => {
+      if (!rv || rvState === 'done') return;
+      const at = userAt(); if (at >= 0) c.log.splice(at, 1);
+      const said = (rvState === 'sent'
+        ? '退回的要求已經送給 Codex，但還沒等到回覆這一輪就結束了，不確定 Codex 那邊有沒有退回；看板的紀錄沒有動，改過的訊息沒有送出。再編輯一次會重新退回。你改的字：'
+        : '還沒退回到你改的那一則這一輪就結束了，改過的訊息沒有送出，對話維持原本的內容。你改的字：') + String(text).slice(0, 2000);
+      rvState = 'done'; freeEdit();
+      this._turnLog(c, { role: 'error', text: said }); this._emit(c, { type: 'error', text: said }); this._save();
+    };
     const finish = async (errText) => {
       if (c.proc !== p) return;
       c._noticeSeq = (c._noticeSeq || 0) + 1;   // the next occurrence after this turn is a new event (_noticeOnce)
@@ -2541,11 +2636,13 @@ class Channels {
       // and only on the narrow exhaustion wording, so a transient rate-limit line on stderr does
       // not mark the queue item used up (2026-12-11).
       if (errText && !sawResult && ad.isQuotaError(errText)) quota(errText);
+      if (roleGiven != null && !errText && sawResult && !resultError) { c.roleFor = c.agent + '|' + (ad.idField ? String(c[ad.idField] || roleGiven) : roleGiven); }
       // The turn is over: the server is told once (finish runs once -- a second
       // call finds c.proc already gone), so a Codex turn's fresh rate_limits
       // snapshot is gathered now instead of at the next Claude reply or ↻.
       if (this.onTurnEnd) { try { this.onTurnEnd(c); } catch (e) {} }
       if (errText) { this._turnLog(c, { role: 'error', text: errText }); this._emit(c, { type: 'error', text: errText }); }
+      endEdit();
       // An unstick this turn did not confirm (it failed, or the override
       // could not be verified): said once, and the marker stands so the
       // next turn retries - never silently left at the stuck values.
@@ -2585,6 +2682,7 @@ class Channels {
     p.on('error', (e) => finish(e && e.code === 'ENOENT' ? ad.hint : '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300)));
     p.on('exit', (code) => {
       if (Number.isInteger(p.pid)) this.deadPids.add(p.pid);
+      if (c.proc !== p) endEdit();   // stopped: finish will not run for this turn
       // Copilot exits nonzero when interrupted or the reply is empty; a result record already
       // said how the turn ended, so only a death with no result is reported here
       if (c.proc === p) drainBuf();   // a result in the last line counts before this exit is judged a death
@@ -2603,7 +2701,7 @@ class Channels {
       rpcStage = 'initialize'; rpcArm();
       rpcSend({ method: 'initialize', id: (rpcExpect = ++rpcId), params: { clientInfo: { name: 'session-board', title: 'Session Board', version: '1' } } });
     } else {
-      try { p.stdin.end(promptText); } catch (e) {}
+      try { p.stdin.end(promptFor(ad.idField ? c[ad.idField] : '')); } catch (e) {}
     }
   }
 
