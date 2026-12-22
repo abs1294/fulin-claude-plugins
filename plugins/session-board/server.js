@@ -608,6 +608,7 @@ function createServer(token, port, deps = {}) {
   // a confirmed relay: {id, from, to, phase, kind, done, total, title, result, error, at (when it ended)}.
   // id: this relay's own, so the page says its end once however its looks come back (review 2026-12-10)
   let relayJob = null;
+  let verifyJob = null;   // asset smoke verify, run as a job: five checks outlive one HTTP request; the page polls progress instead of holding one request open (2026-12-22)
   // sent with how long ago it ended, by this machine's clock: a page on another device need not share it
   const relayJobView = () => relayJob && Object.assign({}, relayJob, relayJob.at ? { endedAgo: Date.now() - relayJob.at } : {});
   // defaultMode is defined further down; the closure only reads it when a mode is asked for, by
@@ -2215,6 +2216,7 @@ function createServer(token, port, deps = {}) {
             { modelMap: pref('modelMap') || {}, promptHooks: pref('portabilityPromptHooks') !== false }))); }
           catch (e) { return send(res, 500, { ok: false, error: '清冊讀不到：' + String((e && e.message) || e).slice(0, 160) }); }
         }
+        if (p === '/api/assets/verify') return send(res, 200, { ok: true, job: verifyJob });
         if (p === '/api/config') return send(res, 200, { config: config.load(), file: config.CONFIG_FILE, keepAlive: Keepalive.isOn(), keepAliveEvery: Keepalive.EVERY_MIN, autoStart: autostart.isOn(), autoStartFile: autostart.fileShown ? autostart.fileShown() : path.join(autostart.startupDir(), autostart.NAME),
           notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered(), notifyOwnChain: Notify.ownChainPresent(), showFork: config.value('showFork', false) === true, autoHideDays: autoHideDays(), prefs: prefs(), integrations: integrationsNow(),
           httpsUrl: config.value('remoteTailscale', false) === true ? await httpsUrl() : '',
@@ -3259,46 +3261,52 @@ function createServer(token, port, deps = {}) {
         if (!isTurnProvider(provider)) return send(res, 400, { ok: false, error: '要給 provider：codex、copilot 或 gemini' });
         const bin = provider === 'codex' ? codexBin() : provider === 'copilot' ? copilotBin() : geminiBin();
         if (!bin) return send(res, 409, { ok: false, error: PROVIDER_WORD[provider] + ' 還沒安裝，驗證跑不了' });
+        if (verifyJob && verifyJob.phase === 'running') return send(res, 409, { ok: false, error: '驗證進行中（' + (verifyJob.check || '準備中') + '），等它跑完再驗', job: verifyJob });
         const cwd = typeof body.cwd === 'string' && body.cwd ? body.cwd : os.homedir();
-        let temp = null, hookTrust = [];
-        try {
-          const { execFileSync } = require('child_process');
-          let cliVersion = '';
-          // Windows .cmd/.bat cannot execFile directly (#30): spawnPlan
-          // routes it through cmd.exe with verbatim quoting.
+        const job = verifyJob = { id: Date.now().toString(36), provider, phase: 'running', check: '', done: 0, total: Assets.VERIFY_CHECKS.length, checks: {}, result: null, error: '', at: Date.now() };
+        setImmediate(() => (async () => {
+          const temps = []; let hookTrust = [], currentLabel = '';
           try {
-            const plan = require('./lib/codex').spawnPlan(bin, ['--version']);
-            cliVersion = String(execFileSync(plan.file, plan.args,
-              Object.assign({ timeout: 10000, windowsHide: true }, plan.opts))).trim().split('\n')[0].slice(0, 80);
-          } catch (e) {}
-          const result = await Assets.runVerify({
-            homeDir: channels.homeDir || os.homedir(), cwd, provider, cliVersion,
-            hooks: pref('portabilityHooks') !== false,
-            promptHooks: pref('portabilityPromptHooks') !== false,
-            modelMap: pref('modelMap') || {},
-            // Codex: the seed hooks are trusted for the verify process only,
-            // by key and hash from hooks/list, and nothing else is
-            // (lib/codex.js argsFor) - the user's own untrusted hooks stay
-            // untrusted while the board vets its seeds (review 2026-12-22)
-            prepare: provider === 'codex' ? async (seeds) => {
-              const C = require('./lib/codex');
-              hookTrust = C.seedHookTrust(await C.listHooks(bin, cwd), seeds.hookSeeds);
-            } : undefined,
-            ask: (prompt) => {
-              // A fresh conversation per check (red-blue 2026-12-22): in one
-              // shared conversation each passed check teaches the token's
-              // pattern, and a later check could be "passed" by completing
-              // the pattern (TOKEN-INJECT) without its mechanism firing.
-              if (temp) { try { channels.remove(temp.sessionId); } catch (e) {} }
-              temp = channels.create(cwd, undefined, { provider, title: '（看板）轉換驗證' }); temp.boardInternal = true; temp.verifyMode = true; temp.verifyHookTrust = hookTrust;
-              return channels.ask(temp.sessionId, prompt, { timeoutMs: 5 * 60000 });
-            },
-          });
-          assetCache = { at: 0, summary: null };
-          return send(res, 200, { ok: true, result });
-        } catch (e) {
-          return send(res, 500, { ok: false, error: '驗證沒跑完：' + String((e && e.message) || e).slice(0, 200) });
-        } finally { if (temp) { try { channels.remove(temp.sessionId); } catch (e) {} } }
+            let cliVersion = '';
+            try {
+              const plan = require('./lib/codex').spawnPlan(bin, ['--version']);
+              cliVersion = await new Promise((done) => require('child_process').execFile(plan.file, plan.args,
+                Object.assign({ timeout: 10000, windowsHide: true }, plan.opts), (e, out) => done(e ? '' : String(out).trim().split('\n')[0].slice(0, 80))));
+            } catch (e) {}
+            const result = await Assets.runVerify({
+              homeDir: channels.homeDir || os.homedir(), cwd, provider, cliVersion,
+              hooks: pref('portabilityHooks') !== false,
+              promptHooks: pref('portabilityPromptHooks') !== false,
+              modelMap: pref('modelMap') || {},
+              prepare: provider === 'codex' ? async (seeds) => {
+                const C = require('./lib/codex');
+                hookTrust = C.seedHookTrust(await C.listHooks(bin, cwd), seeds.hookSeeds);
+              } : undefined,
+              onCheck: (check, checks) => { currentLabel = check.label; job.check = check.label; job.checks = Object.assign({}, checks); job.done = Object.keys(checks).length; },
+              ask: (prompt) => {
+                // A fresh conversation per check (anti token-teaching), but
+                // kept until the whole verify ends: removing the previous
+                // one as the next began left anyone watching it on a
+                // 「session 已經結束了」 pane while the list showed the next
+                // check executing - it read as the verify dying mid-way
+                // (2026-12-22). Titles name the check, so the list is the
+                // progress.
+                const temp = channels.create(cwd, undefined, { provider, title: '（看板）轉換驗證：' + (currentLabel || '準備中') });
+                temp.boardInternal = true; temp.verifyMode = true; temp.verifyHookTrust = hookTrust;
+                temps.push(temp);
+                return channels.ask(temp.sessionId, prompt, { timeoutMs: 5 * 60000, stopOnTimeout: true });
+              },
+            });
+            job.phase = 'done'; job.result = result; job.checks = result.checks; job.done = job.total; job.check = '';
+            assetCache = { at: 0, summary: null };
+          } catch (e) {
+            job.phase = 'failed'; job.error = '驗證沒跑完：' + String((e && e.message) || e).slice(0, 200);
+          } finally {
+            for (const t of temps) { try { channels.remove(t.sessionId); } catch (e) {} }
+            job.at = Date.now();
+          }
+        })());
+        return send(res, 200, { ok: true, job });
       }
       // A board conversation's model and effort, from its next message on (lib/chat.js setModel).
       if (p === '/api/model') {

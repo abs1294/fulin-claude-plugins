@@ -184,7 +184,7 @@ function aggregate(convs, ym, claudeTotal) {
       const u = c.codexUsage, b = bucketOf(u, ym);
       if (b) {
         tok += num(b.input) + num(b.output); turns += num(b.turns);
-        if (num(b.turns) > 0) { codex.conversations++; codex.list.push(conv(c, num(b.input) + num(b.output), b)); }
+        if (num(b.turns) > 0 || num(b.input) + num(b.output) > 0) { codex.conversations++; codex.list.push(conv(c, num(b.input) + num(b.output), b)); }
       }
       const legacyTok = num(u.input) + num(u.output) - sumBuckets(u, (x) => num(x.input) + num(x.output));
       const legacyTurns = num(u.turns) - sumBuckets(u, (x) => num(x.turns));

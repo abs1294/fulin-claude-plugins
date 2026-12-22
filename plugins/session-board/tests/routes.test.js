@@ -3393,8 +3393,10 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
     const none = await ask2('/api/assets/verify', { provider: 'gemini', cwd: H2 });
     assert.deepStrictEqual([none.status, none.json.ok], [409, false], 'not installed: said, nothing run');
     assert.match(none.json.error, /還沒安裝/);
-    const v = await ask2('/api/assets/verify', { provider: 'codex', cwd: H2 });
+    let v = await ask2('/api/assets/verify', { provider: 'codex', cwd: H2 });
     assert.strictEqual(v.status, 200, JSON.stringify(v.json));
+    for (let i = 0; i < 100 && v.json.job && v.json.job.phase === 'running'; i++) { await new Promise((r) => setTimeout(r, 20)); v = await ask2('/api/assets/verify'); }
+    v = { status: 200, json: { ok: true, result: v.json.job.result } };
     assert.deepStrictEqual(Object.fromEntries(Object.entries(v.json.result.checks).map(([k, x]) => [k, x.status])),
       { skill: 'pass', agent: 'pass', denyHook: 'pass', mcp: 'pass', injection: 'pass' });
     assert.strictEqual(v.json.result.cliVersion, process.version, 'the CLI version it ran on is recorded');

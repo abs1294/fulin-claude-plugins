@@ -746,7 +746,7 @@ class Channels {
         },
         on: () => {},
       };
-      const timer = setTimeout(() => finish(new Error('等太久了')), timeoutMs);
+      const timer = setTimeout(() => { if (o.stopOnTimeout) { try { this.stop(sid); } catch (e) {} } finish(new Error(o.stopOnTimeout ? '等太久了，這一項先結束' : '等太久了')); }, timeoutMs);
       if (timer.unref) timer.unref();
       const finish = (err) => {
         if (settled) return; settled = true;
@@ -1654,10 +1654,10 @@ class Channels {
     if (c.provider === 'copilot' && this.portabilityHooks() !== false && !(c.boardInternal && !c.verifyMode)
       && BoardHooks.hooksFor(this.homeDir, 'UserPromptSubmit', c.cwd || '',
         { promptHooks: this.portabilityPromptHooks() !== false }).length) {
-      c._proxyPending = true;
+      c._proxyPending = true; c._proxyCancelled = false;
       return this._proxyPrompt(c, text).then((proxy) => {
         c._proxyPending = false;
-        if (this.map.get(c.sessionId) !== c) return { blocked: true, error: '對話已關閉' };
+        if (c._proxyCancelled || this.map.get(c.sessionId) !== c) return { blocked: true, error: '對話已關閉' };
         return this._turnRunBody(c, bin, text, yours, proxy, imgFiles);
       });
     }
@@ -1769,7 +1769,7 @@ class Channels {
     if (process.platform !== 'win32') p._boardGroup = true;
     c.proc = p; c.stderr = ''; c.procAt = Date.now();
     this._setState(c, 'busy');
-    let buf = '', sawResult = false, resultError = false, usageTotal = null, usageCounted = false;
+    let buf = '', sawResult = false, resultError = false, usageTotal = null, turnCounted = false;
     // Unsticking a Codex thread (review 2026-12-21): alignWant is the user's
     // own config values this turn must bring the thread back to, sent on the
     // FIRST resume of this process (a second resume in the same process is
@@ -1802,11 +1802,14 @@ class Channels {
           // Codex thread total; attached to the result below. One that lands
           // after a successful result still counts (the next turn's total
           // would carry it, in the wrong month).
-          if (sawResult && !resultError && c.provider === 'codex') {
+          usageTotal = ev.usage;
+          if (c.provider === 'codex' && !resultError) {
+            // tokens land as reported, not only at turn end: a verify check
+            // removed at its result showed 用量未知 beside a known context
+            // (2026-12-22). The turn itself is counted at the result below.
             const u = c.codexUsage = c.codexUsage || ProviderUsage.emptyCodex();
-            // the result already counted this turn: tokens land, turns does not double (review 2026-12-21)
-            ProviderUsage.noteCodex(u, ev.usage, Date.now(), !usageCounted); usageCounted = true; this._save();
-          } else usageTotal = ev.usage;
+            ProviderUsage.noteCodex(u, ev.usage, Date.now(), sawResult && !turnCounted); if (sawResult) turnCounted = true; this._save();
+          }
           continue;
         }
         if (ev.type === 'thread' || ev.type === 'session') { const nid = ev.threadId || ev.sessionId; if (typeof nid === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(nid) && c[ad.idField] !== nid) { c[ad.idField] = nid; this._save(); } if (ev.model) c.modelSeen = String(ev.model).slice(0, 80); continue; }   // an id the board cannot resume by is not stored over a good one (red-blue 2026-12-22)
@@ -1851,13 +1854,13 @@ class Channels {
             c.codexStickyFrom = 'aligned'; c.codexCfgFp = alignWant.fingerprint; c.codexAppServer = true;
           }
           if (typeof ev.sessionId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(ev.sessionId) && c[ad.idField] !== ev.sessionId) { c[ad.idField] = ev.sessionId; }
-          if (c.provider === 'codex' && !ev.isError && (ev.usage || usageTotal)) {   // a failed turn's replayed total is not a new turn
+          if (c.provider === 'codex' && (ev.usage || usageTotal)) {   // failed too: its tokens were spent and already landed above; the turn counts so totals match the list   // a failed turn's replayed total is not a new turn
             // The reported usage is the thread's RUNNING TOTAL, not this turn's (2026-12-11,
             // lib/codex.js header): a resumed run re-reports every earlier turn, so adding it
             // counted the early turns again and again. Replace, never add; per-field max so a
             // total that somehow goes backwards does not rewind the display either.
             const u = c.codexUsage = c.codexUsage || ProviderUsage.emptyCodex();   // the shape lives in lib/provider-usage.js (2026-12-12)
-            ProviderUsage.noteCodex(u, ev.usage || usageTotal, Date.now(), !usageCounted); usageCounted = true;   // replace, and the difference is this month's share (2026-12-11)
+            ProviderUsage.noteCodex(u, ev.usage || usageTotal, Date.now(), !turnCounted); turnCounted = true;   // tokens already landed above (delta 0); this counts the turn
             ev.codexUsage = Object.assign({}, u);
           }
           if (c.provider === 'gemini' && ev.usage) {
@@ -2869,7 +2872,8 @@ class Channels {
     const c = this.map.get(sid);
     if (!c) return false;
     this._stopMonitors(c);   // stop means stop: monitors/channels too, even between turns
-    if (!c.proc) return false;
+    if (c._proxyPending) c._proxyCancelled = true;   // a turn still in its prompt proxy must not spawn after a stop/timeout
+    if (!c.proc) return !!c._proxyPending;
     this._endedByHand(c);
     const p = c.proc;
     c.proc = null;
