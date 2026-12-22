@@ -409,11 +409,24 @@ function acpToolLine(id, e, failed, started) {
   detail = detail.trim();
   if (failed && !detail) detail = '失敗';
   const title = str(e.title, 300);
+  // Background shells (Gemini CLI shell tool docs, 2026-12-22):
+  // run_shell_command with is_background returns at launch, its result
+  // naming the Background PIDs; list_background_processes /
+  // read_background_output address them by pid. No exit event exists, so
+  // the row ends when a later read/list result reports that pid finished -
+  // until then it honestly stays listed as running.
+  let bg;
+  if (!started && args.is_background && !failed) {
+    const m = detail.match(/Background PIDs?:?\s*(\d+)/i);
+    bg = { id: 'gemini:' + (m ? m[1] : id), state: 'running' };
+  } else if (!started && /background/.test(title) && args.pid != null && /\b(completed|exited|finished|terminated)\b/i.test(detail)) {
+    bg = { id: 'gemini:' + str(String(args.pid), 80), state: 'completed' };
+  }
   return {
     type: started ? 'tool-start' : 'tool', useId: id, tool: acpToolWord(e), rawTool: title || str(e.kind, 80) || 'tool',
     toolInput: args, toolFailed: !!failed,
     text: toolText(args) || locationsText(e.locations) || (title !== acpToolWord(e) ? title : ''),
-    detail,
+    detail, ...(bg ? { bg } : {}),
   };
 }
 const THOUGHT_KEY = '\0thought';

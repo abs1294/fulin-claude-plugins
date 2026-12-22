@@ -707,6 +707,32 @@ class Channels {
     }
   }
 
+  // A provider background command (Codex background terminal, Copilot
+  // async shell, Gemini is_background shell - lib/codex.js, lib/copilot.js,
+  // lib/gemini.js) joins the same list Claude's task_* events feed, so the
+  // info panel draws all four the same way. state: running | completed |
+  // failed | killed, as the provider itself reported it.
+  _providerBg(c, bg, description) {
+    if (!bg || !bg.id || !bg.state) return;
+    const before = JSON.stringify(this._taskList(c));
+    if (bg.state === 'running') {
+      if (!c.tasks.has(bg.id)) c.tasks.set(bg.id, { id: bg.id, kind: 'command', name: '', description: String(description || '').slice(0, 200), lastTool: '', toolUses: 0, startedAt: Date.now(), background: true });
+    } else {
+      const t = c.tasks.get(bg.id);
+      if (t) {
+        t.endedAt = Date.now(); t.status = bg.state;
+        const done = (c.doneTasks = c.doneTasks || []);
+        done.unshift(t); if (done.length > 5) done.length = 5;
+        c.tasks.delete(bg.id);
+      }
+    }
+    if (JSON.stringify(this._taskList(c)) !== before) {
+      c.changedAt = Date.now();
+      this._emit(c, { type: 'tasks', tasks: this._taskList(c) });
+      this._emit(c, { type: 'state', status: this.status(c) });
+    }
+  }
+
   unread(c) { return c.lastResultAt > c.lastSeenAt; }
 
   seen(sid) {
@@ -1834,6 +1860,7 @@ class Channels {
           if (ev.useId) liveSteps.set(ev.useId, ev);
         }
         else if (ev.type === 'tool') {
+          if (ev.bg) this._providerBg(c, ev.bg, ev.text);   // before the dedupe: a background command's late completion is its row ending, not a second step
           if (ev.useId && doneSteps.has(ev.useId)) continue;   // a completion said twice is one step
           if (ev.useId) { liveSteps.delete(ev.useId); doneSteps.add(ev.useId); }
           // detail/input ride in the log (capped) so the transcript copy
@@ -1894,7 +1921,20 @@ class Channels {
             ProviderUsage.noteCopilotResult(u, ev);   // added as reported, cumulative and this month's share (2026-12-11)
             ev.copilotUsage = Object.assign({}, u);
           }
-          settleSteps();   // nothing is still running once the turn is over
+          // A Codex command still open at turn end runs on as a background
+          // terminal: it joins the background list, and its step settles as
+          // launched (as Claude's background Bash step does) - the late
+          // item/completed ends the row, above.
+          for (const st of [...liveSteps.values()]) {
+            if (st.bg && st.bg.pending) {
+              liveSteps.delete(st.useId); doneSteps.add(st.useId);
+              this._providerBg(c, { id: st.bg.id, state: 'running' }, st.text);
+              const ev2 = { type: 'tool', useId: st.useId, tool: st.tool, rawTool: st.rawTool, toolInput: st.toolInput, toolFailed: false, text: st.text, detail: st.detail || '' };
+              this._turnLog(c, { role: 'tool', tool: ev2.tool, text: ev2.text, detail: ev2.detail || undefined, useId: ev2.useId || undefined });
+              this._emit(c, ev2);
+            }
+          }
+          settleSteps();   // nothing else is still running once the turn is over
           if (ev.quotaExhausted) quota(ev.text);   // whichever provider reported it (2026-12-18: one call, not one per branch)
           if (ev.isError && ev.text) this._turnLog(c, { role: 'error', text: ev.text });
           if (!ev.isError) c.lastResultAt = Date.now();

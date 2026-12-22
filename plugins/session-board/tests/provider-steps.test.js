@@ -85,6 +85,42 @@ test('gemini: tool_call is a running step; activate_skill is a Skill step', () =
 test('page: a running step updates in place on completion, never a second row', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   assert.match(html, /ev\.type === 'tool-start'/, 'the page hears a step start');
-  assert.match(html, /running: true/, 'the step is marked running');
-  assert.match(html, /執行中/, 'the fold says it is running');
+  assert.match(html, /running: true/, 'the step is tracked as running internally');
+  // Claude's step row carries no status word (user screenshot 2026-12-22):
+  // just "▸ Bash description", outcome read by expanding it
+  assert.doesNotMatch(html, /stepMark|（執行中）|（失敗）|（被拒）/, 'no invented status mark on the step row');
+});
+
+test('background commands: each provider own signal, listed like Claude', () => {
+  // Codex: unified-exec processId; pending at start, running if settled
+  // with the still-running marker, completed/failed on late completion
+  const p1 = new Map();
+  const st = Codex.normalize('item/started', { item: { id: 'i9', type: 'commandExecution', command: 'npm run dev', processId: 'p9', status: 'inProgress' } }, p1);
+  assert.deepStrictEqual(st[0].bg, { id: 'codex:p9', pending: true });
+  const fg = Codex.normalize('item/completed', { item: { id: 'i9', type: 'commandExecution', command: 'npm run dev', processId: 'p9', aggregatedOutput: 'done', exitCode: 0, status: 'completed' } }, p1);
+  assert.deepStrictEqual(fg[0].bg, { id: 'codex:p9', state: 'completed' });
+  const still = Codex.normalize('item/completed', { item: { id: 'i10', type: 'commandExecution', command: 'npm run dev', processId: 'p10', aggregatedOutput: 'up\n[Still running in the background]', status: 'completed' } }, p1);
+  assert.deepStrictEqual(still[0].bg, { id: 'codex:p10', state: 'running' });
+  // no processId: no background claim
+  const plain = Codex.normalize('item/started', { item: { id: 'i11', type: 'commandExecution', command: 'ls', status: 'inProgress' } }, p1);
+  assert.strictEqual(plain[0].bg, undefined);
+
+  // Copilot: mode async launch carries shellId; the completed marker ends it
+  const p2 = new Map();
+  Copilot.normalize({ type: 'tool.execution_start', data: { toolCallId: 'c1', toolName: 'bash', arguments: { command: 'npm run dev', mode: 'async', shellId: '7' } } }, p2);
+  const launch = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 'c1', success: true, result: { content: 'started' } } }, p2);
+  assert.deepStrictEqual(launch[0].bg, { id: 'copilot:7', state: 'running' });
+  Copilot.normalize({ type: 'tool.execution_start', data: { toolCallId: 'c2', toolName: 'read_bash', arguments: { shellId: '7' } } }, p2);
+  const read = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 'c2', success: true, result: { content: 'out\n<shellId: 7 completed with exit code 0>' } } }, p2);
+  assert.deepStrictEqual(read[0].bg, { id: 'copilot:7', state: 'completed' });
+  // an ordinary sync command is not a background command
+  Copilot.normalize({ type: 'tool.execution_start', data: { toolCallId: 'c3', toolName: 'bash', arguments: { command: 'ls' } } }, p2);
+  const sync = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 'c3', success: true, result: { content: 'x\n<shellId: 8 completed with exit code 0>' } } }, p2);
+  assert.strictEqual(sync[0].bg.state, 'completed');   // ends a row only if one exists; never creates one
+
+  // Gemini: is_background launch names its Background PIDs
+  const p3 = new Map();
+  Gemini.normalizeAcp({ sessionUpdate: 'tool_call', toolCallId: 'g9', title: 'run_shell_command', kind: 'execute', status: 'in_progress', rawInput: { command: 'npm run dev', is_background: true } }, p3);
+  const g = Gemini.normalizeAcp({ sessionUpdate: 'tool_call_update', toolCallId: 'g9', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'Background PIDs: 4242' } }] }, p3);
+  assert.deepStrictEqual(g[g.length - 1].bg, { id: 'gemini:4242', state: 'running' });
 });

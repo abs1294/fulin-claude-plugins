@@ -264,7 +264,22 @@ function normalize(e, pending = new Map()) {
       const res = d.result && typeof d.result === 'object' ? d.result : {};
       const detail = str(typeof d.result === 'string' ? d.result : res.content || res.output || d.output || d.error, 2000).trim();
       const failed = d.success === false || res.success === false || !!d.error || !!res.error || (Number.isInteger(d.exitCode) && d.exitCode !== 0);
-      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: was.args && typeof was.args === 'object' ? was.args : {}, toolFailed: failed, text: toolText(name, was.args), detail }];
+      // Background shells (Copilot CLI shell suite, 2026-12-22): bash /
+      // powershell with mode:'async' (or detach) return at launch with a
+      // shellId; a sync command still running at initial_wait moves to the
+      // background the same way. read_*/stop_*/list_* address it by
+      // shellId, and a finished shell's result ends "<shellId: N completed
+      // with exit code X>". Listed with Claude's background commands.
+      const a = was.args && typeof was.args === 'object' ? was.args : {};
+      const sc = res.structuredContent && typeof res.structuredContent === 'object' ? res.structuredContent : {};
+      const shellId = str(a.shellId || sc.shellId, 80);
+      const doneMark = detail.match(/<shellId:\s*([^\s>]+) completed with exit code (-?\d+)>/);
+      let bg;
+      if ((name === 'bash' || name === 'powershell') && (a.mode === 'async' || a.detach || shellId) && !doneMark && !failed)
+        bg = { id: 'copilot:' + (shellId || id), state: 'running' };
+      else if (doneMark) bg = { id: 'copilot:' + doneMark[1], state: doneMark[2] === '0' ? 'completed' : 'failed' };
+      else if (/^stop_(bash|powershell)$/.test(name) && shellId) bg = { id: 'copilot:' + shellId, state: 'killed' };
+      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: a, toolFailed: failed, text: toolText(name, was.args), detail, ...(bg ? { bg } : {}) }];
     }
     case 'assistant.usage':   // per model call, when a CLI version lets it through (some filter it out)
       return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0, model: str(d.model, 60) || undefined }];

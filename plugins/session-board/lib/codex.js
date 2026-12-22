@@ -382,7 +382,19 @@ function itemStep(it, done) {
     if (skill) return { ...base, tool: 'Skill', rawTool: 'skill', toolInput: { skill }, ...outcome,
       text: skill, detail: done ? str(it.aggregatedOutput, 2000).trim() : str(it.command, 1000) };
     const out = str(it.aggregatedOutput, 2000).trim();
-    return { ...base, tool: 'Bash', rawTool: 'shell', toolInput: { command: str(it.command, 4000) },
+    // Background terminals (app-server docs, 2026-12-22): a unified-exec
+    // command carries a processId; still open when its turn ends it runs on
+    // in the background (thread/backgroundTerminals/list names it), and its
+    // item/completed arrives late when the process ends. Some versions
+    // settle the item at turn end with "[Still running in the background]"
+    // as the last output line instead. Either way the board lists it with
+    // Claude's background commands; a foreground command (completes inside
+    // its turn) is never listed, as Claude's is not.
+    const pid = str(it.processId, 80);
+    const bg = !pid ? undefined : !done ? { id: 'codex:' + pid, pending: true }
+      : /\[Still running in the background\]/.test(out) ? { id: 'codex:' + pid, state: 'running' }
+      : { id: 'codex:' + pid, state: failed || (Number.isInteger(it.exitCode) && it.exitCode !== 0) ? 'failed' : 'completed' };
+    return { ...base, tool: 'Bash', rawTool: 'shell', toolInput: { command: str(it.command, 4000) }, ...(bg ? { bg } : {}),
       ...(done ? { toolFailed: failed || (Number.isInteger(it.exitCode) && it.exitCode !== 0), declined: declined || undefined } : {}),
       text: str(it.command, 300), detail: done ? out + (Number.isInteger(it.exitCode) && it.exitCode ? '\n（結束碼 ' + it.exitCode + '）' : '') : str(it.command, 4000) };
   }

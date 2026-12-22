@@ -4,7 +4,7 @@
 
 ## [0.89.0] - 2026-12-22
 ### Added
-- **Codex／Copilot／Gemini 的步驟照 Claude 的樣子顯示。** 以前三家的指令和工具要等做完才出現在對話裡，執行中只看得到「思考中」，skill 用了也看不出來。現在工具一開始就出現步驟（摺疊列標「執行中」），做完同一步驟更新成結果，失敗標「失敗」、被你拒絕標「被拒」，不會變成兩列；回合中斷或程序死掉時，沒做完的步驟收尾成未完成，不會永遠轉圈，歷史紀錄也留得住。用 skill 時顯示 Skill 步驟：Copilot 看它自己的 skill 啟用事件、Gemini 看它的 activate_skill 工具、Codex 沒有 skill 工具呼叫，看它讀 `skills/<名稱>/SKILL.md`（Codex 自己解析出的讀取動作）；子代理交代顯示成 Task 步驟，跟 Claude 一樣。沒對齊的：三家沒有 Claude 那種背景指令／背景任務清單的訊號（Codex 子代理、Copilot 子代理以 Task 步驟顯示，沒有另外的背景列），Codex 若用別的方式讀 skill 內容（例如自己拼指令、不是解析得出的讀取）就只會是一條指令步驟。
+- **Codex／Copilot／Gemini 的步驟照 Claude 的樣子顯示。** 以前三家的指令和工具要等做完才出現在對話裡，執行中只看得到「思考中」，skill 用了也看不出來。現在工具一開始就出現步驟，跟 Claude 一模一樣（就是「▸ Bash 描述」一列，不另外標執行中），做完同一步驟更新成結果，展開看輸出，失敗和被拒也跟 Claude 一樣不加字、看展開的內容和被拒提示列，不會變成兩列；回合中斷或程序死掉時，沒做完的步驟收尾成未完成，歷史紀錄也留得住。用 skill 時顯示 Skill 步驟：Copilot 看它自己的 skill 啟用事件、Gemini 看它的 activate_skill 工具、Codex 沒有 skill 工具呼叫，看它讀 `skills/<名稱>/SKILL.md`（Codex 自己解析出的讀取動作）；子代理交代顯示成 Task 步驟，跟 Claude 一樣。背景指令也照 Claude 列在資訊面板（「背景指令」逐列、做完了留 10 分鐘）：Codex 用它自己的背景終端機訊號（指令的 processId、回合結束還開著就是背景，結束時它會晚報完成）、Copilot 用 async shell 的 shellId（完成標記結束那一列）、Gemini 用 is_background 啟動回報的 Background PIDs（它沒有結束事件，要等之後讀背景輸出回報結束才收尾，在那之前誠實列為還在跑）。沒對齊的：Codex 若用別的方式讀 skill 內容（例如自己拼指令、不是解析得出的讀取）就只會是一條指令步驟；Gemini 背景指令沒有即時結束通知。
 
 ## [0.88.1] - 2026-12-22
 ### Fixed
