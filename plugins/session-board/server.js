@@ -1671,7 +1671,7 @@ function createServer(token, port, deps = {}) {
     if (!c || c.state !== 'active') { relay.setState(rec.id, 'failed', '合作已經結束'); return 'failed'; }
     const m = c.members.find((x) => x.sessionId === rec.toSessionId);
     if (!m) { relay.setState(rec.id, 'failed', '收件成員已經不在合作裡'); return 'failed'; }
-    const text = CollabRelay.wrap(rec.fromName, rec.text);
+    const text = CollabRelay.wrap(rec.fromName, rec.text, rec.id);
     if (m.owner !== 'board' || !channels.get(m.sessionId)) {
       // a terminal member: peer delivery can take a minute (a helper session
       // is started) - it runs in the background, never blocking the sender's

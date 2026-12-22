@@ -96,7 +96,7 @@ test('claude <-> codex through the board tool: briefs, delivery, queue, restart'
     assert.ok(sent.json.ok && /已送達/.test(sent.json.text), JSON.stringify(sent.json));
     await wait(() => fake.calls.codex.length > codexTurns && fake.calls.codex[fake.calls.codex.length - 1].input.includes('介面好了'), 'codex turn with the message');
     const got = fake.calls.codex[fake.calls.codex.length - 1].input;
-    assert.ok(got.includes('<cross-session-message from-name="' + nameA + '">') && got.includes('介面好了'), got);
+    assert.ok(/<cross-session-message from-name="[^"]*" relay-id="[0-9a-f-]{36}">/.test(got) && got.includes('<cross-session-message from-name="' + nameA + '" ') && got.includes('介面好了'), got);
     // Codex -> Claude (its token is re-issued each turn; read the current spec)
     await wait(() => channels.status(channels.get(A)) === 'idle', 'claude idle');
     const specB2 = specOf(B);

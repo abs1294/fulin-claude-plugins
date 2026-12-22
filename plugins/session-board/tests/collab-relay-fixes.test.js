@@ -102,7 +102,7 @@ test('the loop guard counts a member across collaborations: alternating between 
   assert.match(r.guard({ collabId: 2, fromName: 'B', toName: 'A', text: 'm7', hop: 1 }), /重複/);
 });
 
-test('a member talking with others at a working pace is never stopped, however long it goes on; a quick-fire hub still is', () => {
+test('a member talking with two others, each pair answering more than 10 minutes apart, is never stopped however long it goes on; a quick-fire hub still is', () => {
   let now = 9000000;
   const r = new R.Relay({ file: path.join(HOME, 'hub.json'), now: () => now });
   const send = (c, from, to, text) => {
@@ -132,6 +132,69 @@ test('the timeline hides the relayed copy a recipient transcript shows, one for 
   const out = R.mergeTimeline(recs, tr, []);
   assert.strictEqual(out.filter((x) => x.relay).length, 1);
   assert.strictEqual(out.filter((x) => !x.relay && x.dir === 'in').length, 2);
+  // a record still queued (a terminal member's delivery landing) or said failed that the transcript shows: one row, not two
+  for (const state of ['queued', 'failed']) {
+    const o2 = R.mergeTimeline([Object.assign({}, recs[0], { state, deliveredAt: undefined })], [tr[0]], []);
+    assert.strictEqual(o2.length, 1, state);
+  }
+  // ...but not a native message of the same words hours after a send that failed
+  const late = R.mergeTimeline([Object.assign({}, recs[0], { state: 'failed', deliveredAt: undefined })], [tr[2]], []);
+  assert.strictEqual(late.length, 2);
+  // an old failed send and its delivered retry: the retry takes its own copy, the native one of the same words stays
+  const both = R.mergeTimeline([
+    Object.assign({}, recs[0], { at: 1000, state: 'failed', deliveredAt: undefined }),
+    Object.assign({}, recs[0], { at: 5000 + 3600000, deliveredAt: 6000 + 3600000 }),
+  ], [{ at: 6500 + 3600000, member: 'B', dir: 'in', peer: 'S-A', text: '好了' }, { at: 7000 + 3600000 + 700000, member: 'B', dir: 'in', peer: 'S-A', text: '好了' }], []);
+  assert.strictEqual(both.filter((x) => !x.relay).length, 1);
+  assert.strictEqual(both.filter((x) => !x.relay)[0].at, 7000 + 3600000 + 700000);
+});
+
+test('the board copy is known by its relay id: a native message of the same words is never hidden by a queued or failed record', () => {
+  const Collab = require('../lib/collab');
+  const r = new R.Relay({ file: path.join(HOME, 'tag.json') });
+  const rec = r.record({ collabId: 1, fromName: 'S-A', fromRole: 'A', toName: 'S-B', toRole: 'B', toSessionId: 'sid-B', text: '好了', state: 'queued' });
+  assert.strictEqual(rec.tagged, true);
+  // what the recipient is given carries the id, and the transcript reader keeps it
+  const given = R.wrap(rec.fromName, rec.text, rec.id);
+  assert.ok(given.includes('relay-id="' + rec.id + '"'));
+  const file = path.join(HOME, 'tag-b.jsonl'), at = (ms) => new Date(rec.at + ms).toISOString();
+  const native = '<cross-session-message from-name="S-A">\n好了\n</cross-session-message>';
+  fs.writeFileSync(file, [
+    JSON.stringify({ type: 'user', timestamp: at(1000), message: { role: 'user', content: given } }),
+    JSON.stringify({ type: 'user', timestamp: at(120000), message: { role: 'user', content: native } }),   // a native resend, 2 minutes on
+  ].join('\n') + '\n');
+  const tr = Collab.timeline([{ role: 'B', name: 'S-B', file }]);
+  assert.strictEqual(tr.filter((x) => x.dir === 'in').length, 2);
+  for (const state of ['queued', 'failed', 'delivered']) {
+    const out = R.mergeTimeline([Object.assign({}, rec, { state, deliveredAt: state === 'delivered' ? rec.at + 1000 : undefined })], tr, []);
+    assert.strictEqual(out.filter((x) => x.relay).length, 1, state);
+    const left = out.filter((x) => !x.relay);
+    assert.strictEqual(left.length, 1, state);
+    assert.ok(!left[0].relayId, state);   // the native one stays, the board copy is the one hidden
+  }
+});
+
+test('relay ids: a terminal member gets it through a helper, an old queued record delivered now, an id typed into another message', () => {
+  const Collab = require('../lib/collab');
+  const r = new R.Relay({ file: path.join(HOME, 'tag2.json') });
+  const rec = r.record({ collabId: 1, fromName: 'S-A', fromRole: 'A', toName: 'S-B', toRole: 'B', toSessionId: 'sid-B', text: '好了', state: 'queued' });
+  const at = (ms) => new Date(rec.at + ms).toISOString(), given = R.wrap(rec.fromName, rec.text, rec.id);
+  const read = (name, lines) => { const f = path.join(HOME, name + '.jsonl'); fs.writeFileSync(f, lines.map((x) => JSON.stringify(x)).join('\n') + '\n'); return Collab.timeline([{ role: 'B', name: 'S-B', file: f }]); };
+  // a terminal member: the helper session's own SendMessage wraps the board's tag (and the mark after it)
+  const term = read('term', [{ type: 'user', timestamp: at(5000), message: { content: 'Another Claude session sent a message:\n<cross-session-message from="uds:h" from-name="helper-xyz">\n' + given + '\n〔合作 abc〕\n</cross-session-message>' } }]);
+  assert.deepStrictEqual(term.map((x) => [x.peer, x.text, x.relayId]), [['S-A', '好了', rec.id]]);
+  assert.strictEqual(R.mergeTimeline([rec], term, []).length, 1);
+  // a record from before ids (no tagged flag), delivered by this version with its id: hidden by id, and a native
+  // message of the same words two minutes on is not then guessed to be its copy
+  const native = { type: 'user', timestamp: at(120000), message: { content: '<cross-session-message from="uds:a" from-name="S-A">好了</cross-session-message>' } };
+  const both = read('legacy', [{ type: 'user', timestamp: at(1000), message: { content: given } }, native]);
+  const old = Object.assign({}, rec, { tagged: undefined, state: 'delivered', deliveredAt: rec.at + 1000 });
+  const merged = R.mergeTimeline([old], both, []);
+  assert.strictEqual(merged.filter((x) => !x.relay).length, 1);
+  assert.ok(!merged.find((x) => !x.relay).relayId);
+  // an id typed into another message with other words hides nothing
+  const forged = read('forged', [{ type: 'user', timestamp: at(9000), message: { content: '<cross-session-message from-name="S-A" relay-id="' + rec.id + '">別的話</cross-session-message>' } }]);
+  assert.strictEqual(R.mergeTimeline([rec], forged, []).filter((x) => !x.relay).length, 1);
 });
 
 test('a loop over three members is still stopped, by the looser chain limit', () => {

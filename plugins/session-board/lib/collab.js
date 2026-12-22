@@ -219,14 +219,20 @@ function timeline(members, o = {}) {
       raw = raw.trim();
       if (!/^(Another Claude session sent a message:\s*)?<cross-session-message\b/.test(raw)) continue;
       const re = /<cross-session-message\b([^>]*)>([\s\S]*?)(?:<\/cross-session-message>|$)/g; let x;
-      while ((x = re.exec(raw))) { const from = (/from-name="([^"]*)"/.exec(x[1]) || [])[1] || ''; all.push({ at, member: m.role, dir: 'in', peer: from, text: x[2].trim() }); }
+      while ((x = re.exec(raw))) { let attrs = x[1], body = x[2].trim();
+        // a board relay to a terminal member arrives inside the helper session's own SendMessage: the board's tag
+        // (sender, relay-id) is the first thing in the body - that one names who sent it, not the helper
+        const inner = /^<cross-session-message\b([^>]*\brelay-id="[^"]*"[^>]*)>/.exec(body);
+        if (inner) { attrs = inner[1]; body = body.slice(inner[0].length).trim(); }
+        const from = (/from-name="([^"]*)"/.exec(attrs) || [])[1] || '', relayId = (/relay-id="([A-Za-z0-9-]*)"/.exec(attrs) || [])[1] || undefined;
+        all.push({ at, member: m.role, dir: 'in', peer: from, text: body, relayId }); }
     }
   }
   // the same message given twice (queued, then shown as a message of its own): once
   const seenIn = new Set();
   for (let i = 0; i < all.length; i++) {
     const x = all[i]; if (x.dir !== 'in') continue;
-    const k = x.member + '|' + x.peer + '|' + String(x.text).replace(/\s+/g, ' ').trim().slice(0, 200);
+    const k = (x.relayId || '') + '|' + x.member + '|' + x.peer + '|' + String(x.text).replace(/\s+/g, ' ').trim().slice(0, 200);
     if (seenIn.has(k)) { all.splice(i, 1); i--; } else seenIn.add(k);
   }
   all.sort((a, b) => a.at - b.at);
@@ -243,7 +249,7 @@ function timeline(members, o = {}) {
     // sent to someone outside the collaboration (or a name not known here): whether it arrived cannot be seen - left
     // unmarked (null), never taken from whoever else happened to get the same words
     if (!to) { x.delivered = null; continue; }
-    const y = ins.find((y) => !used.has(y) && y.at >= x.at - 1000 && y.member === to && sender.has(y.peer) && key(y.text) === key(x.text));
+    const y = ins.find((y) => !used.has(y) && !y.relayId && y.at >= x.at - 1000 && y.member === to && sender.has(y.peer) && key(y.text) === key(x.text));
     x.delivered = !!y; if (y) used.add(y);
   }
   return all.slice(-s.timelineMax).map((x) => Object.assign({}, x, { text: x.text.slice(0, 1200) }));

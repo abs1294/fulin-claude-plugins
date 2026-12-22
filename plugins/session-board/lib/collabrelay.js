@@ -55,6 +55,7 @@ const MAX_TEXT = 8000;
 const MAX_CHAIN = 24;         // the same over any members (A->B->C->A...): looser, as one member talks with several
 const CHAIN_WINDOW_MS = 2 * 60 * 1000;   // ...and only for quick replies: a runaway loop answers at once; a member working between messages restarts the count (review 2026-12-22)
 const MAX_HOP = 8;            // A->B->A->B... chains longer than this are stopped, not delivered
+const COPY_EARLY_MS = 60 * 1000;   // a transcript copy may carry a timestamp a little before the board record of its sending
 const HOP_WINDOW_MS = 10 * 60 * 1000;   // a reply within this of receiving counts as the next hop
 const DEDUPE_MS = 60 * 1000;
 const RATE_MAX = 20, RATE_WINDOW_MS = 60 * 1000;   // per sender
@@ -68,10 +69,13 @@ const cleanText = (v) => String(v || '').replace(/\r\n/g, '\n').trim().slice(0, 
 // The message as the recipient reads it: Claude's own wrapping. The body
 // cannot close the wrapper or open one of its own (a member quoting a
 // message must not be able to forge one from somebody else).
-function wrap(fromName, text) {
+// relayId: the board record it delivers, carried on the tag so the timeline
+// knows its own copy by id, never by guessing from words and time (review 2026-12-22)
+function wrap(fromName, text, relayId) {
   const name = String(fromName || '').replace(/["<>\r\n]/g, '');
+  const id = String(relayId || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 64);
   const body = cleanText(text).replace(/<(\/?)cross-session-message\b[^>]*>/gi, '<\\$1cross-session-message>');
-  return '<cross-session-message from-name="' + name + '">\n' + body + '\n</cross-session-message>';
+  return '<cross-session-message from-name="' + name + '"' + (id ? ' relay-id="' + id + '"' : '') + '>\n' + body + '\n</cross-session-message>';
 }
 
 // The queue + the timeline records, on disk; tokens in memory only.
@@ -183,6 +187,7 @@ class Relay {
       toName: String(o.toName || ''), toRole: String(o.toRole || ''), toSessionId: String(o.toSessionId || ''),
       text: cleanText(o.text), state: o.state || 'queued', hop: o.hop || 1, chain: o.chain || o.hop || 1,
       note: o.note ? String(o.note).slice(0, 200) : undefined,
+      tagged: true,   // delivered with its id on the tag (wrap): the timeline matches its copy by id only
     };
     this.state.records.push(rec);
     while (this.state.records.length > RECORDS_MAX) {
@@ -238,16 +243,34 @@ function mergeTimeline(records, fromTranscripts, members) {
     delivered: r.state === 'delivered' ? true : r.state === 'failed' ? false : null,
     queued: r.state === 'queued' || undefined, relay: true,
   }));
-  // the relayed copy a recipient's transcript shows is the board record's: each record hides one copy, the one
-  // landing near its delivery - a native message of the same words at another time stays (review 2026-12-22)
-  const used = new Set();
-  const rest = (fromTranscripts || []).filter((x) => {
-    if (x.dir !== 'in') return true;
-    const r = (records || []).find((r) => !used.has(r) && r.state === 'delivered' && r.toRole === x.member && r.fromName === x.peer && key(r.text) === key(x.text)
-      && Math.abs((x.at || 0) - (r.deliveredAt || r.at || 0)) <= HOP_WINDOW_MS);
-    if (r) used.add(r);
-    return !r;
+  // the relayed copy a recipient's transcript shows is the board record's. It carries the record's id
+  // (relay-id on the tag, wrap): hidden by id, exactly - a native message of the same words, whenever it was
+  // sent, has no id and stays. Only records from before ids were carried (no tagged flag) fall back to
+  // matching words near their time: each hides one copy, the nearest inside its window, delivered ones
+  // first; a queued or failed one from just before its sending to HOP_WINDOW_MS after (review 2026-12-22)
+  const list = fromTranscripts || [], hidden = new Set();
+  // (the id alone is not enough: the copy must also be that record's - to its recipient, from its sender, its
+  // words - so an id typed into some other message hides nothing but a true copy)
+  const byId = new Map((records || []).filter((r) => r.id).map((r) => [r.id, r])), seen = new Set();
+  list.forEach((x, i) => {
+    const r = x.dir === 'in' && x.relayId ? byId.get(x.relayId) : null;
+    if (r && r.toRole === x.member && r.fromName === x.peer && key(r.text) === key(x.text)) { hidden.add(i); seen.add(r.id); }
   });
+  // a record queued before ids were carried and delivered after has its copy found by id above: not guessed again
+  const recs = (records || []).filter((r) => !r.tagged && !seen.has(r.id))
+    .sort((p, q) => (p.state === 'delivered' ? 0 : 1) - (q.state === 'delivered' ? 0 : 1));
+  for (const r of recs) {
+    const t = r.state === 'delivered' ? (r.deliveredAt || r.at || 0) : (r.at || 0);
+    let best = -1, gap = Infinity;
+    list.forEach((x, i) => {
+      if (hidden.has(i) || x.relayId || x.dir !== 'in' || r.toRole !== x.member || r.fromName !== x.peer || key(r.text) !== key(x.text)) return;
+      const d = (x.at || 0) - t;
+      const inside = r.state === 'delivered' ? Math.abs(d) <= HOP_WINDOW_MS : d >= -COPY_EARLY_MS && d <= HOP_WINDOW_MS;
+      if (inside && Math.abs(d) < gap) { best = i; gap = Math.abs(d); }
+    });
+    if (best >= 0) hidden.add(best);
+  }
+  const rest = list.filter((x, i) => !hidden.has(i));
   return rest.concat(board).sort((a, b) => a.at - b.at).slice(-200);
 }
 
