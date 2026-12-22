@@ -3397,8 +3397,15 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
     const none = await ask2('/api/assets/verify', { provider: 'gemini', cwd: H2 });
     assert.deepStrictEqual([none.status, none.json.ok], [409, false], 'not installed: said, nothing run');
     assert.match(none.json.error, /還沒安裝/);
-    const v = await ask2('/api/assets/verify', { provider: 'codex', cwd: H2 });
+    let v = await ask2('/api/assets/verify', { provider: 'codex', cwd: H2 });
     assert.strictEqual(v.status, 200, JSON.stringify(v.json));
+    // a job, polled by GET (the page's progress): it answers running, then done with the result
+    assert.strictEqual(v.json.job && v.json.job.phase, 'running', JSON.stringify(v.json));
+    let polls = 0;
+    for (let i = 0; i < 100 && v.json.job && v.json.job.phase === 'running'; i++) { await new Promise((r) => setTimeout(r, 20)); v = await ask2('/api/assets/verify'); polls++; }
+    asked.add('GET /api/assets/verify');
+    assert.ok(polls >= 1 && v.status === 200 && v.json.job.phase === 'done', 'polled to the end: ' + JSON.stringify(v.json).slice(0, 300));
+    v = { status: 200, json: { ok: true, result: v.json.job.result } };
     assert.deepStrictEqual(Object.fromEntries(Object.entries(v.json.result.checks).map(([k, x]) => [k, x.status])),
       { skill: 'pass', agent: 'pass', denyHook: 'pass', mcp: 'pass', injection: 'pass' });
     assert.strictEqual(v.json.result.cliVersion, process.version, 'the CLI version it ran on is recorded');

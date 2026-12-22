@@ -1289,6 +1289,7 @@ async function runVerifyLocked(o, homeDir, provider) {
     // is trusted, never that a check is skipped as passed
     if (typeof o.prepare === 'function') { try { await o.prepare(verifySeeds(homeDir)); } catch (e) {} }
     for (const check of VERIFY_CHECKS) {
+      if (typeof o.onCheck === 'function') { try { o.onCheck(check, checks); } catch (e) {} }
       try {
         const reply = String(await o.ask(check.prompt) || '');
         checks[check.id] = reply.includes(check.expect)

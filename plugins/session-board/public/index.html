@@ -7327,10 +7327,24 @@ async function drawSettings() {
           b.title = '種測試 skill／agent／deny hook／MCP／注入，開臨時對話逐項驗，會花一小段 ' + WORD[p] + ' 額度（幾千 token）';
           b.addEventListener('click', async () => {
             b.disabled = true; say('驗證 ' + WORD[p] + ' 中：種測試資產、同步、開臨時對話逐項驗，會花一小段額度');
-            const r = await api('/api/assets/verify', { provider: p }).catch(() => ({ ok: false, data: {} }));
+            // a job, polled: five checks outlive one request, and the
+            // progress (which check, how many done) is said as it goes
+            let r = await api('/api/assets/verify', { provider: p }).catch(() => ({ ok: false, data: {} }));
+            if (!r.ok && !(r.data && r.data.job)) { b.disabled = false; return say((r.data && r.data.error) || '驗證沒跑完', true); }
+            let job = r.data.job;
+            if (job && job.provider !== p) { b.disabled = false; return say('驗證 ' + WORD[job.provider] + ' 進行中，等它跑完再驗 ' + WORD[p], true); }
+            const jobId = job && job.id; let misses = 0;
+            while (job && job.phase === 'running' && misses < 15) {
+              const line = '驗證 ' + WORD[p] + ' 中：' + (job.check ? '正在驗「' + job.check + '」' : '準備中') + '（已完成 ' + (job.done || 0) + '／' + (job.total || 5) + ' 項）';
+              say(line);   // each poll (2s), so it stays up through a check that runs for minutes
+              await new Promise((res) => setTimeout(res, 2000));
+              const x = await api('/api/assets/verify').catch(() => ({ ok: false, data: {} }));
+              if (x.ok && x.data.job && x.data.job.id === jobId) { job = x.data.job; misses = 0; } else misses++;
+            }
+            if (job && job.phase === 'running') { b.disabled = false; return say('驗證 ' + WORD[p] + ' 的進度讀不到（看板可能重啟了），稍後看清冊的驗證時間', true); }
             b.disabled = false;
-            if (!r.ok) return say((r.data && r.data.error) || '驗證沒跑完', true);
-            const checks = r.data.result.checks || {};
+            if (!job || job.phase !== 'done') return say((job && job.error) || '驗證沒跑完', true);
+            const checks = (job.result && job.result.checks) || {};
             const failed = Object.values(checks).filter((c) => c.status !== 'pass');
             say(failed.length ? WORD[p] + ' 驗證沒過：' + failed.map((c) => c.label + (c.why ? '（' + c.why.slice(0, 90) + '）' : '')).join('；') + '。詳情在清冊' : WORD[p] + ' 驗證全過：skill、agent、deny hook、MCP、注入都真的觸發了', !!failed.length);
             drawLedger();
@@ -15751,7 +15765,7 @@ async function loadStats(sid) {
       // folded phone row hides, and these two are the row's point for a
       // provider conversation - folded, they stay (2026-12-22)
       if (s1.provider === 'codex') {
-        if (u && u.turns) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + (u.reasoning ? '（思考 ' + big(u.reasoning) + '）' : '') + '，共 ' + u.turns + ' 輪。Codex 回報的數字，不進戰情室的 Claude 帳');
+        if (u && (u.input || u.output)) chip('用量', big(u.input + u.output) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + (u.reasoning ? '（思考 ' + big(u.reasoning) + '）' : '') + '，共 ' + u.turns + ' 輪。Codex 回報的數字，不進戰情室的 Claude 帳');
         else chip('用量', '未知', 'Codex 還沒回報這個對話用了多少，看板不估計');
       } else if (s1.provider === 'gemini') {
         if (u && u.turns) chip('用量', big(u.total || u.input + u.output + u.thoughts) + ' tokens', '輸入 ' + big(u.input) + '（快取 ' + big(u.cached) + '），輸出 ' + big(u.output) + '，共 ' + u.turns + ' 輪。Gemini 回報的數字，不進戰情室的 Claude 帳');

@@ -778,7 +778,7 @@ class Channels {
         },
         on: () => {},
       };
-      const timer = setTimeout(() => finish(new Error('等太久了')), timeoutMs);
+      const timer = setTimeout(() => { if (o.stopOnTimeout) { try { this.stop(sid); } catch (e) {} } finish(new Error(o.stopOnTimeout ? '等太久了，這一項先結束' : '等太久了')); }, timeoutMs);
       if (timer.unref) timer.unref();
       const finish = (err) => {
         if (settled) return; settled = true;
@@ -1684,7 +1684,7 @@ class Channels {
     // running turn's reply - the conversation read out of order after a reload - and a stop then
     // dropped it without a word. The queue is saved with the conversation; the log gets the message
     // when its turn actually starts (_turnRun), in order.
-    if (c.proc || c._proxyPending) {
+    if (c.proc || c._proxy) {
       const q = c.turnQueue = Array.isArray(c.turnQueue) ? c.turnQueue : [];
       if (q.length >= 20) return { ok: false, error: '排隊等這一輪做完的訊息已經很多了，等它做完再送' };
       q.push({ id: crypto.randomUUID(), text: String(text), images: imgFiles || undefined, at: Date.now(), yours: !!yours });
@@ -1701,16 +1701,22 @@ class Channels {
     }
     return r && r.blocked ? { ok: false, error: r.error, blockedByHook: true } : { ok: true, queued: false };
   }
-  _turnRun(c, bin, text, yours, imgFiles) {
+  _turnRun(c, bin, text, yours, imgFiles, qid) {
     // Only the Copilot prompt proxy is async (#31); other providers keep
     // the synchronous turn start their callers expect.
     if (c.provider === 'copilot' && this.portabilityHooks() !== false && !(c.boardInternal && !c.verifyMode)
       && BoardHooks.hooksFor(this.homeDir, 'UserPromptSubmit', c.cwd || '',
         { promptHooks: this.portabilityPromptHooks() !== false }).length) {
-      c._proxyPending = true;
+      // this turn's own ticket (review 2026-12-22): a stop cancels this one only - a message sent after the stop
+      // starts its own proxy with its own ticket, and cannot revive the cancelled one by resetting a shared flag
+      // It carries its message: a stop tells it unsent right there, ahead of what queued behind it, under the id it
+      // queued with - the one place a stopped message is told, so never twice and never out of order
+      const ticket = c._proxy = { cancelled: false, msg: { id: qid || crypto.randomUUID(), text: String(text), images: imgFiles || undefined, at: Date.now() } };
       return this._proxyPrompt(c, text).then((proxy) => {
-        c._proxyPending = false;
+        if (c._proxy === ticket) c._proxy = null;
         if (this.map.get(c.sessionId) !== c) return { blocked: true, error: '對話已關閉' };
+        // stopped while its hook ran: already told unsent by stop() - nothing more here, and the caller goes no further
+        if (ticket.cancelled) return { blocked: true, cancelled: true, error: '已停止，這一則沒有送出' };
         return this._turnRunBody(c, bin, text, yours, proxy, imgFiles);
       });
     }
@@ -1822,7 +1828,7 @@ class Channels {
     if (process.platform !== 'win32') p._boardGroup = true;
     c.proc = p; c.stderr = ''; c.procAt = Date.now();
     this._setState(c, 'busy');
-    let buf = '', sawResult = false, resultError = false, usageTotal = null, usageCounted = false;
+    let buf = '', sawResult = false, usageTotal = null, turnCounted = false;
     // Unsticking a Codex thread (review 2026-12-21): alignWant is the user's
     // own config values this turn must bring the thread back to, sent on the
     // FIRST resume of this process (a second resume in the same process is
@@ -1868,11 +1874,16 @@ class Channels {
           // Codex thread total; attached to the result below. One that lands
           // after a successful result still counts (the next turn's total
           // would carry it, in the wrong month).
-          if (sawResult && !resultError && c.provider === 'codex') {
+          usageTotal = ev.usage;
+          if (c.provider === 'codex') {
+            // tokens land as reported, not only at turn end: a verify check
+            // removed at its result showed 用量未知 beside a known context
+            // (2026-12-22). The turn itself is counted at the result below -
+            // a failed one too, whichever of its result and its tokens comes
+            // first (review 2026-12-22: tokens after a failed result were dropped).
             const u = c.codexUsage = c.codexUsage || ProviderUsage.emptyCodex();
-            // the result already counted this turn: tokens land, turns does not double (review 2026-12-21)
-            ProviderUsage.noteCodex(u, ev.usage, Date.now(), !usageCounted); usageCounted = true; this._save();
-          } else usageTotal = ev.usage;
+            ProviderUsage.noteCodex(u, ev.usage, Date.now(), sawResult && !turnCounted); if (sawResult) turnCounted = true; this._save();
+          }
           continue;
         }
         if (ev.type === 'thread' || ev.type === 'session') { const nid = ev.threadId || ev.sessionId; if (typeof nid === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(nid) && c[ad.idField] !== nid) { c[ad.idField] = nid; this._save(); } if (ev.model) c.modelSeen = String(ev.model).slice(0, 80); continue; }   // an id the board cannot resume by is not stored over a good one (red-blue 2026-12-22)
@@ -1914,7 +1925,7 @@ class Channels {
         else if (ev.type === 'error') { this._turnLog(c, { role: 'error', text: ev.text }); if (ev.quotaExhausted) quota(ev.text); }
         else if (ev.type === 'result') {
           if (sawResult) continue;   // a duplicate turn/completed is not a second turn (review 2026-12-21)
-          sawResult = true; resultError = !!ev.isError;
+          sawResult = true;
           // The unstick override is only saved once a turn completes (real
           // Codex 0.153.4): only now may the marker clear. A failed/stopped
           // turn leaves it standing and the next turn retries (review
@@ -1925,13 +1936,13 @@ class Channels {
             c.codexStickyFrom = 'aligned'; c.codexCfgFp = alignWant.fingerprint; c.codexAppServer = true;
           }
           if (typeof ev.sessionId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(ev.sessionId) && c[ad.idField] !== ev.sessionId) { c[ad.idField] = ev.sessionId; }
-          if (c.provider === 'codex' && !ev.isError && (ev.usage || usageTotal)) {   // a failed turn's replayed total is not a new turn
+          if (c.provider === 'codex') {   // failed too: its tokens landed above. A turn reporting no tokens at all still counts as a turn (delta 0), the same for one that worked
             // The reported usage is the thread's RUNNING TOTAL, not this turn's (2026-12-11,
             // lib/codex.js header): a resumed run re-reports every earlier turn, so adding it
             // counted the early turns again and again. Replace, never add; per-field max so a
             // total that somehow goes backwards does not rewind the display either.
             const u = c.codexUsage = c.codexUsage || ProviderUsage.emptyCodex();   // the shape lives in lib/provider-usage.js (2026-12-12)
-            ProviderUsage.noteCodex(u, ev.usage || usageTotal, Date.now(), !usageCounted); usageCounted = true;   // replace, and the difference is this month's share (2026-12-11)
+            ProviderUsage.noteCodex(u, ev.usage || usageTotal || null, Date.now(), !turnCounted); turnCounted = true;   // tokens already landed above (delta 0); this counts the turn
             ev.codexUsage = Object.assign({}, u);
           }
           if (c.provider === 'gemini' && ev.usage) {
@@ -2683,7 +2694,10 @@ class Channels {
         const b2 = ad.bin();
         if (!b2) { c.turnQueue.unshift(next); this._queueToUnsent(c); this._emit(c, { type: 'error', text: ad.hint }); this._save(); break; }
         this._save();
-        const r = await this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'object' && next.yours, typeof next === 'string' ? null : next.images);
+        const r = await this._turnRun(c, b2, typeof next === 'string' ? next : next.text, typeof next === 'object' && next.yours, typeof next === 'string' ? null : next.images, typeof next === 'object' ? next.id : undefined);
+        // stopped in its hook: stop() told it (and the rest) unsent; the conversation may already be running a
+        // message sent after the stop - this drain is over
+        if (r && r.cancelled) break;
         if (r && r.blocked) {
           const text = typeof next === 'string' ? next : next.text;
           const files = typeof next === 'object' && Array.isArray(next.images) && next.images.length ? next.images.slice(0, IMG_MAX) : undefined;   // its pictures stay with it, as _queueToUnsent
@@ -2997,7 +3011,21 @@ class Channels {
     const c = this.map.get(sid);
     if (!c) return false;
     this._stopMonitors(c);   // stop means stop: monitors/channels too, even between turns
-    if (!c.proc) return false;
+    // a turn still in its prompt proxy must not spawn after a stop/timeout: its ticket is cancelled and let go, so
+    // the conversation is free for the next message
+    const proxied = c._proxy;
+    if (proxied) {
+      proxied.cancelled = true; c._proxy = null;
+      // the message in its hook first, then what queued behind it: unsent in the order they were sent
+      if (proxied.msg) c.turnQueue = [proxied.msg].concat(Array.isArray(c.turnQueue) ? c.turnQueue : []);
+    }
+    if (!c.proc) {
+      if (!proxied) return false;
+      // stopped while the prompt proxy ran: no process yet, but what queued behind it waits on a turn that will
+      // never come - told as unsent, as a stop with a process does (review 2026-12-22)
+      this._queueToUnsent(c); this._save();
+      return true;
+    }
     this._endedByHand(c);
     const p = c.proc;
     c.proc = null;
