@@ -164,12 +164,22 @@ function picturesOf(file, uuid, indexes, cap = 256 * 1024 * 1024) {
 // the process, by the tool use it is inside (parent_tool_use_id). One rule for what is drawn as it comes in (chat.js
 // _onLine), and what is drawn from the transcript (itemsOf) - review 2026-12-08.
 const subLine = (e) => !!e && (e.isSidechain === true || !!e.parent_tool_use_id);
+// Claude Code records one in two ways, by whether the conversation was working when it came (asked 2026-12-22, a picture:
+// sent to 「?」 / 另一個對話 again): idle, a user entry with `origin`; in the middle of a turn, an attachment of type
+// queued_command with the same `origin` inside it and the text in `prompt`. Every reader asks here, so neither is missed:
+// only the first was known, and 40 of 137 messages in 14 days (20 from conversations, 20 from subagents) were not drawn,
+// nor their sender's address known. -> {o: the origin, content} or null
+function peerOrigin(e) {
+  const a = e && e.type === 'attachment' && e.attachment && e.attachment.type === 'queued_command' ? e.attachment : null;
+  const o = a ? a.origin : e && e.type === 'user' ? e.origin : null;
+  return o && typeof o === 'object' && o.kind === 'peer' ? { o, content: a ? a.prompt : e.message && e.message.content } : null;
+}
 function peerIn(e) {
   // (a subagent's report handed back is marked so too, handback: true - this conversation's own helper, not another
   // conversation: left out as before)
-  const o = e && e.type === 'user' && !subLine(e) && e.origin && typeof e.origin === 'object' && e.origin.kind === 'peer' && e.origin.handback !== true ? e.origin : null;
+  const got = subLine(e) ? null : peerOrigin(e), o = got && got.o.handback !== true ? got.o : null;
   if (!o) return null;
-  const c = e.message && e.message.content, raw = typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('') : '';
+  const c = got.content, raw = typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b && typeof b.text === 'string' ? b.text : '')).join('') : '';
   // One of this conversation's own subagents writing to it while it works (SendMessage to "main"), not another
   // conversation (asked 2026-12-18: 這個應該是 subagent 傳過來的 - it was drawn as 另一個對話傳來): Claude Code marks it
   // senderTaskId and wraps it in <agent-message>; another conversation's has neither (<cross-session-message>, from an
@@ -233,14 +243,26 @@ function addrName(file, addr) {
   // (looked for again: what was written since, and 1 MB before it - a line being written when the file was measured, cut there, is read whole this time)
   eachLineBackward(file, Math.min(size, had ? size - had.size + 1024 * 1024 : 64 * 1024 * 1024), (line) => {
     if (line.indexOf(needle) < 0 || line.indexOf(peer) < 0) return true;
-    try { const o = JSON.parse(line.toString('utf8')).origin; if (o && o.kind === 'peer' && o.from === addr && typeof o.name === 'string' && o.name.trim()) { name = o.name.trim().slice(0, 120); return false; } } catch (x) {}
+    try { const got = peerOrigin(JSON.parse(line.toString('utf8'))), o = got && got.o; if (o && o.from === addr && typeof o.name === 'string' && o.name.trim()) { name = o.name.trim().slice(0, 120); return false; } } catch (x) {}
     return true;
   }, { end: size });
   ADDR_NAMES.set(k, { size, name }); if (ADDR_NAMES.size > 500) ADDR_NAMES.delete(ADDR_NAMES.keys().next().value);
   return name;
 }
-// a message to an address: to the name the address went by, when the transcript has it (addr not kept on the item)
-const peerNamed = (it, file) => { if (it && it.addr !== undefined) { if (!it.to) it.to = addrName(file, it.addr); delete it.addr; } return it; };
+// An address nothing came from in this transcript: Claude Code's own register of the running sessions
+// (~/.claude/sessions/<pid>.json) says which one listens there (messagingSocketPath) and its name. Second, not first: it
+// holds only those running now, the transcript keeps the name for good. Read at most every 5 s.
+let regAt = 0, regDir = '', regNames = new Map();
+function regName(addr, dir) {
+  const S = require('./sessions'); dir = dir || S.DEFAULTS.sessionsDir;
+  if (dir !== regDir || Math.abs(Date.now() - regAt) > 5000) {
+    regNames = new Map(); regDir = dir; regAt = Date.now();
+    for (const r of S.readRegistry(dir)) if (typeof r.messagingSocketPath === 'string' && r.messagingSocketPath && typeof r.name === 'string') regNames.set('uds:' + r.messagingSocketPath, r.name.trim().slice(0, 120));
+  }
+  return regNames.get(String(addr || '')) || '';
+}
+// a message to an address: to the name the address went by (addr not kept on the item)
+const peerNamed = (it, file, dir) => { if (it && it.addr !== undefined) { if (!it.to) it.to = addrName(file, it.addr) || regName(it.addr, dir); delete it.addr; } return it; };
 // SendMessage's answer when it did not get there: {"success":false,"message":"No agent named … is reachable"}
 function peerFailed(b) {
   if (!b || b.type !== 'tool_result') return null;
@@ -295,9 +317,9 @@ function itemsOf(e, unasked, subs) {
     const it = { id: typeof e.uuid === 'string' ? e.uuid : '', role: 'user', text: q.text, mid: true, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 };
     return [imgAt.length ? Object.assign(it, { images: imgAt.length, imgAt, imgTag }) : it];
   }
-  if (!e || !e.message) return [];
-  const pin = peerIn(e);
+  const pin = peerIn(e);   // (before the test for a message: one that came mid-turn is an attachment, it has none)
   if (pin) return [Object.assign({ id: typeof e.uuid === 'string' ? e.uuid : '', role: 'peer', dir: 'in', name: pin.name, text: pin.text, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 }, pin.sub ? { sub: true } : {})];
+  if (!e || !e.message) return [];
   // not the main conversation's own (offMain): not drawn - except a compaction's summary, which becomes the marker below
   // (Claude Code also marks it transcript-only)
   if (subLine(e) || (offMain(e) && !(e.type === 'user' && e.isCompactSummary === true && e.isSidechain !== true && e.isMeta !== true))) return [];   // (subLine: as chat.js leaves out what comes in)

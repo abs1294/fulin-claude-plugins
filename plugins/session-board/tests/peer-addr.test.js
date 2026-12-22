@@ -63,3 +63,45 @@ test('as it is sent (lib/chat.js): the same name', () => {
   const named = H.peerNamed(H.peerOut({ type: 'tool_use', id: 'z', name: 'SendMessage', input: { to: 'odsap-be', message: 'x' } }), file);
   assert.strictEqual(named.to, 'odsap-be');
 });
+
+// One that came while the conversation was working: Claude Code records it as an attachment (queued_command), its origin
+// inside it (asked 2026-12-22, the same picture again: 「?」) - as found in 89024074's transcript, 2.1.355
+const mid = (n, from, name, body, o) => ({ type: 'attachment', isSidechain: false, uuid: id(), sessionId: SID, timestamp: ts(n), attachment: { type: 'queued_command', commandMode: 'prompt', isMeta: true, prompt: '<cross-session-message from="' + from + '" from-name="' + name + '">\n' + body + '\n</cross-session-message>', origin: Object.assign({ kind: 'peer', from, name, body }, o) } });
+const peers = (file) => (H.readHistory(file, { max: 100 }).items || []).filter((x) => x.role === 'peer');
+
+test('one that came mid-turn is drawn, and the answer to its address has its name', () => {
+  const file = path.join(DIR, 'mid.jsonl');
+  write(file, [mid(1, A, 'HJ-80e482c7', '票號 QAS6 是你在跑嗎'), send(2, A, '是我這邊的 QA 在跑')]);
+  assert.deepStrictEqual(peers(file).map((x) => [x.dir, x.name || x.to, x.text, !!x.sub]), [['in', 'HJ-80e482c7', '票號 QAS6 是你在跑嗎', false], ['out', 'HJ-80e482c7', '是我這邊的 QA 在跑', false]]);
+});
+
+test('mid-turn from a subagent: drawn as one; its report handed back, and one inside a subagent: not', () => {
+  const file = path.join(DIR, 'midsub.jsonl');
+  const sub = (n, o) => { const e = mid(n, 'qa', 'qa', '做到一半', Object.assign({ senderTaskId: 't1' }, o)); e.attachment.prompt = '<agent-message from="qa">\n做到一半\n</agent-message>'; return e; };
+  write(file, [sub(1), sub(2, { handback: true }), Object.assign(mid(3, A, 'HJ-80e482c7', 'x'), { isSidechain: true })]);
+  assert.deepStrictEqual(peers(file).map((x) => [x.dir, x.name, !!x.sub]), [['in', 'qa', true]]);
+});
+
+test('nothing came from the address: the name in Claude Code\'s register of running sessions', () => {
+  const file = path.join(DIR, 'reg.jsonl'), reg = path.join(DIR, 'sessions'); fs.mkdirSync(reg);
+  write(file, [send(1, B, 'first')]);
+  fs.writeFileSync(path.join(reg, '1.json'), JSON.stringify({ pid: 1, sessionId: SID, name: 'HJ-235ce3c0', messagingSocketPath: B.slice(4) }));
+  const out = (to) => H.peerNamed(H.peerOut({ type: 'tool_use', id: 'x', name: 'SendMessage', input: { to, message: 'm' } }), file, reg);
+  assert.strictEqual(out(B).to, 'HJ-235ce3c0'); assert.strictEqual(out(A).to, ''); assert.ok(!('addr' in out(B)));
+});
+
+test('mid-turn, as it comes in: told to the page once, by the id the output names; anything else taken up is not', async () => {
+  const { Channels } = require('../lib/chat');
+  const file = path.join(DIR, 'live.jsonl'), got = [], c = { sessionId: SID, cwd: 'x', state: 'busy', pending: new Map() };
+  const ch = Object.create(Channels.prototype);
+  Object.assign(ch, { map: new Map([[SID, c]]), transcriptOf: () => file, _emit: (x, e) => { if (e.type === 'peer') got.push([e.dir, e.name, e.text, e.sub === true]); }, _setState() {}, _save() {}, rolesSeen: {} });
+  const line = (u, e) => { e.attachment.source_uuid = u; return e; }, took = (u, state) => ch._onLine(c, JSON.stringify({ type: 'command_lifecycle', command_uuid: u, state: state || 'started' }));
+  const yours = { type: 'attachment', uuid: id(), timestamp: ts(2), attachment: { type: 'queued_command', commandMode: 'prompt', prompt: '我打的字' } };
+  write(file, [line('u-peer-1', mid(1, A, 'HJ-80e482c7', '忙碌中送達')), line('u-mine-1', yours)]);
+  took('u-peer-1'); took('u-peer-1', 'completed'); took('u-peer-1'); took('u-mine-1');
+  assert.deepStrictEqual(got, [['in', 'HJ-80e482c7', '忙碌中送達', false]]);
+  took('u-late-1');   // (its line written a moment after)
+  fs.appendFileSync(file, JSON.stringify(line('u-late-1', mid(3, B, 'HJ-89024074', '晚一點才寫入'))) + '\n');
+  await new Promise((r) => setTimeout(r, 700));
+  assert.deepStrictEqual(got.slice(1), [['in', 'HJ-89024074', '晚一點才寫入', false]]);
+});

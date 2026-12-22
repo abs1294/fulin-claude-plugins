@@ -1151,6 +1151,8 @@ class Channels {
       const pin = require('./history').peerIn(e);
       if (pin) this._emit(c, Object.assign({ type: 'peer', dir: 'in', ts: Date.now() }, pin));
     }
+    // one that came in the middle of a turn is not in the output at all: only that something queued was taken up
+    if (e.type === 'command_lifecycle' && e.state === 'started' && typeof e.command_uuid === 'string' && e.command_uuid) this._midPeer(c, e.command_uuid);
     if ((e.type === 'stream_event' || e.type === 'assistant') && require('./history').subLine(e)) return;   // (a subagent's: as itemsOf leaves it out)
     if (e.type === 'system' && /^(task_started|task_progress|task_updated|task_notification|background_tasks_changed)$/.test(e.subtype || '')) return this._onTask(c, e);
     // A turn can begin without a message from you: when background work
@@ -3163,6 +3165,27 @@ class Channels {
     return true;
   }
 
+  // A message from another conversation (or a subagent) taken up mid-turn: the output says only command_lifecycle with
+  // its command_uuid, the transcript has the message as an attachment whose source_uuid is that id (measured 2026-12-22,
+  // 2.1.355). Read there and told to the page, so it is not seen only once the transcript is read again. The line may be
+  // written a moment after: looked for a few times. Anything else taken up (yours, a task's report) is let go of.
+  _midPeer(c, id, tries = 0) {
+    const H = require('./history'), f = this.transcriptOf(c.sessionId, c.cwd), mark = Buffer.from(id);
+    let hit = null;
+    if (f) { try {
+      H.eachLineBackward(f, 2 * 1024 * 1024, (line) => {
+        if (line.indexOf(mark) < 0 || line.indexOf(H.QUEUED_MARK_TEXT) < 0) return true;
+        let e; try { e = JSON.parse(line.toString('utf8')); } catch (x) { return true; }
+        if (e.type === 'attachment' && e.attachment && e.attachment.source_uuid === id) { hit = e; return false; }
+        return true;
+      });
+    } catch (x) {} }
+    if (!hit) { if (tries < 4) { const t = setTimeout(() => { if (this.map.get(c.sessionId) === c) this._midPeer(c, id, tries + 1); }, 300); if (t.unref) t.unref(); } return; }
+    const pin = H.peerIn(hit), seen = (c.midSeen = c.midSeen || new Set());
+    if (!pin || seen.has(id)) return;
+    seen.add(id); if (seen.size > 200) seen.delete(seen.values().next().value);
+    this._emit(c, Object.assign({ type: 'peer', dir: 'in', ts: Date.parse(hit.timestamp) || Date.now() }, pin));
+  }
   // ── What was sent and Claude has not taken in ──
   // A message sent while a turn runs waits in Claude Code's own queue until the action in hand is done. Ended before
   // that (you pressed stop), the queue goes with the process: the message is in no transcript and Claude never sees
