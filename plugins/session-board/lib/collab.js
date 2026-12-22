@@ -55,9 +55,32 @@ function fixedName(pattern, id, short) {
 // A short name for a role when none is given: its folder's name.
 function shortOf(m) { return String(m.short || '').trim() || path.basename(String(m.cwd || '')).slice(0, 20) || 'x'; }
 
+// Which provider a member runs, in words a member can act on. Board members
+// carry provider (claude/codex/copilot/gemini; none = Claude, as everywhere);
+// a terminal member is a Claude session in its own window.
+const PROVIDER_WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+function providerWord(m) {
+  if (m.owner !== 'board') return '終端機 Claude';
+  return PROVIDER_WORD[m.provider] || 'Claude';
+}
+// How this member reaches the others (2026-12-22): board Claude/Codex
+// members use the board's own messaging tool, which reaches every member;
+// a terminal member has only Claude Code's native SendMessage, which
+// reaches Claude members only; Copilot/Gemini members are not wired to the
+// tool yet (phase 2) and must not be told to use a tool they do not have.
+function contactText(c, m) {
+  if (m.owner !== 'board') {
+    return '怎麼聯絡其他成員：你在終端機裡，沒有看板的傳訊工具。用 SendMessage，to 填對方的代號——但它只能聯絡 Claude 成員（看板對話和終端機 session 都可以），聯絡不到 Codex／Copilot／Gemini 成員；要跟它們講的話，寫進帳本，或請一位 Claude 成員用看板工具轉達。看板成員傳給你的訊息會以 <cross-session-message from-name="代號"> 送進來。';
+  }
+  if (m.provider === 'copilot' || m.provider === 'gemini') {
+    return '怎麼聯絡其他成員：你這一家（' + providerWord(m) + '）還沒接上看板的傳訊工具（下一期才接），也沒有 SendMessage，不要假裝已經傳了。其他成員傳給你的訊息，看板會直接送進你的回合（<cross-session-message from-name="代號">）；你要跟別人講的話，先寫進帳本的「介面清單」或「承諾清單」，使用者裁定看板會通知你。';
+  }
+  return '怎麼聯絡其他成員：用看板傳訊工具 board_send_message，to 填對方的代號，代號不會變。合作內一律用這個工具，不要用 SendMessage——它找不到 Codex 成員。對方忙碌時訊息會排隊、它做完手邊的回合就送達；工具回報排隊中就不用重送，也不用等回覆，先做別的事。對方的訊息會以 <cross-session-message from-name="代號"> 送進來，回覆時 to 填那個代號。代號忘了用 board_list_members 查。';
+}
+
 // The name it goes by first; what Claude Code has it under right now only while that is another one (a terminal session
 // named by its window).
-const membersBlock = (c) => c.members.map((m) => '- **' + m.role + '**：代號 `' + m.name + '`' + (m.seenName && m.seenName !== m.name ? '（現在登記的名字是 `' + m.seenName + '`，代號找不到時用這個）' : '') + '；資料夾 `' + m.cwd + '`；' + (m.owner === 'board' ? '看板對話' : '終端機 session') + '；session `' + m.sessionId + '`' + (m.does ? '\n  負責：' + m.does : '')).join('\n');
+const membersBlock = (c) => c.members.map((m) => '- **' + m.role + '**：代號 `' + m.name + '`' + (m.seenName && m.seenName !== m.name ? '（現在登記的名字是 `' + m.seenName + '`，代號找不到時用這個）' : '') + '；' + providerWord(m) + '；資料夾 `' + m.cwd + '`；' + (m.owner === 'board' ? '看板對話' : '終端機 session') + '；session `' + m.sessionId + '`' + (m.does ? '\n  負責：' + m.does : '')).join('\n');
 
 function ledgerText(c, o = {}) {
   const s = settings(o);
@@ -70,8 +93,17 @@ function ledgerText(c, o = {}) {
 
 function briefText(c, m, o = {}) {
   const s = settings(o);
-  const others = c.members.filter((x) => x.sessionId !== m.sessionId).map((x) => '- ' + x.role + '：代號 ' + x.name + (x.seenName && x.seenName !== x.name ? '（現在登記的名字是 ' + x.seenName + '，代號找不到時用這個）' : '') + '，資料夾 ' + x.cwd + (x.does ? '，負責 ' + x.does : '')).join('\n');
-  return fill(readFile('brief.md', o), { id: c.id, goal: c.goal, role: m.role + (m.does ? '（負責 ' + m.does + '）' : ''), name: m.name, others, ledger: c.ledger, rules: readFile('rules.md', o).trim() }, s).trim();
+  const others = c.members.filter((x) => x.sessionId !== m.sessionId).map((x) => '- ' + x.role + '（' + providerWord(x) + '）：代號 ' + x.name + (x.seenName && x.seenName !== x.name ? '（現在登記的名字是 ' + x.seenName + '，代號找不到時用這個）' : '') + '，資料夾 ' + x.cwd + (x.does ? '，負責 ' + x.does : '')).join('\n');
+  const tpl = readFile('brief.md', o);
+  const contact = contactText(c, m);
+  const text = fill(tpl, { id: c.id, goal: c.goal, role: m.role + (m.does ? '（負責 ' + m.does + '）' : ''), name: m.name, others, ledger: c.ledger, rules: readFile('rules.md', o).trim(), contact }, s).trim();
+  // A brief template of the user's own from before the board tool (no
+  // {{contact}} in it) still tells every member to use SendMessage: the
+  // current way to reach people is appended, not left lying.
+  if (tpl.includes('{{contact}}')) return text;
+  // the old template's own SendMessage paragraph is dropped, not contradicted
+  const kept = text.split('\n').filter((l) => !/用 SendMessage/.test(l)).join('\n').replace(/\n{3,}/g, '\n\n');
+  return kept + '\n\n' + contact;
 }
 function decisionText(c, question, answer, o = {}) { return fill(readFile('decision.md', o), { id: c.id, question, answer }, settings(o)).trim(); }
 
@@ -217,4 +249,4 @@ function timeline(members, o = {}) {
   return all.slice(-s.timelineMax).map((x) => Object.assign({}, x, { text: x.text.slice(0, 1200) }));
 }
 
-module.exports = { readFile, settings, fill, safeName, fixedName, shortOf, oneLine, writeSection, ledgerText, briefText, decisionText, section, replaceSection, readLedger, answerDecision, timeline, membersBlock, USER_DIR, OWN_DIR };
+module.exports = { readFile, settings, fill, safeName, fixedName, shortOf, oneLine, writeSection, ledgerText, briefText, decisionText, section, replaceSection, readLedger, answerDecision, timeline, membersBlock, providerWord, contactText, USER_DIR, OWN_DIR };

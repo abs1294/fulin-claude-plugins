@@ -1,0 +1,378 @@
+'use strict';
+// The board's own collaboration messaging tool (phase 1, 2026-12-22): members
+// of a collaboration talk through the board instead of Claude Code's native
+// SendMessage, which only reaches Claude sessions registered by name - a
+// Codex member was unreachable and the brief telling it to use SendMessage
+// was a lie. Now the board hands Claude and Codex members an MCP server
+// (this very file, run by the provider CLI as its child, the mcpproxy
+// pattern) with board_send_message / board_list_members; the server posts
+// the call back to the board on 127.0.0.1 with a per-member token, and the
+// board delivers into the recipient's conversation - at once when it is
+// idle, queued (on disk, so a board restart still delivers) while it works,
+// waking it when its process is gone. The recipient gets the same
+// <cross-session-message from-name="..."> wrapping Claude's own messaging
+// uses, so all four providers read it the same way.
+//
+// No external dependency, by the user's explicit condition: Node built-ins
+// only, no package to install, no network beyond this computer, nothing for
+// the user to start or maintain - the provider CLI starts this script when
+// the member's process starts and it ends with that process (stdin EOF).
+// The token lives in a spec file (0600) in the board's data folder, never
+// on a command line; it is bound to one member (its session and the
+// collaborations it belongs to), expires, and is revoked when the member's
+// process is replaced. Same-machine programs running as the user can read
+// the spec file - the same boundary as the board's own token file.
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+const crypto = require('crypto');
+
+const SERVER_NAME = 'session_board_collab';
+const TOOLS = [
+  {
+    name: 'board_send_message',
+    description: '傳訊息給同一個合作的其他成員（看板轉接，Claude/Codex 都收得到）。to 填對方的代號；對方忙碌時訊息會排隊、做完手邊的回合就送達，不用等回覆、不要重送。回傳會說已送達還是排隊中。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        to: { type: 'string', description: '收件成員的代號（簡報裡的代號，或 board_list_members 查到的）' },
+        message: { type: 'string', description: '訊息內容' },
+        collab: { type: 'integer', description: '合作編號；同時在多個合作、代號分不清是哪一個時才需要填' },
+      },
+      required: ['to', 'message'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'board_list_members',
+    description: '列出你所在的合作與成員代號、角色、是哪一家（Claude/Codex/終端機），確認要傳給誰。',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+];
+
+const MAX_TEXT = 8000;
+const MAX_HOP = 8;            // A->B->A->B... chains longer than this are stopped, not delivered
+const HOP_WINDOW_MS = 10 * 60 * 1000;   // a reply within this of receiving counts as the next hop
+const DEDUPE_MS = 60 * 1000;
+const RATE_MAX = 20, RATE_WINDOW_MS = 60 * 1000;   // per sender
+const RECORDS_MAX = 1000;
+const TOKEN_TTL_MS = 48 * 3600 * 1000;   // a kept-alive member process lives 24h; the token outlives it a little, never for ever
+
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+const cleanText = (v) => String(v || '').replace(/\r\n/g, '\n').trim().slice(0, MAX_TEXT);
+
+// The message as the recipient reads it: Claude's own wrapping. The body
+// cannot close the wrapper or open one of its own (a member quoting a
+// message must not be able to forge one from somebody else).
+function wrap(fromName, text) {
+  const name = String(fromName || '').replace(/["<>\r\n]/g, '');
+  const body = cleanText(text).replace(/<(\/?)cross-session-message\b[^>]*>/gi, '<\\$1cross-session-message>');
+  return '<cross-session-message from-name="' + name + '">\n' + body + '\n</cross-session-message>';
+}
+
+// The queue + the timeline records, on disk; tokens in memory only.
+class Relay {
+  constructor(o = {}) {
+    this.file = o.file || '';
+    this.now = o.now || (() => Date.now());
+    this.tokenTtlMs = o.tokenTtlMs || TOKEN_TTL_MS;
+    this.tokens = new Map();   // sha256(token) -> {sessionId, memberships:[{collabId,name}], exp}
+    this.state = { queue: [], records: [] };
+    if (this.file) {
+      try {
+        const j = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+        if (j && Array.isArray(j.queue) && Array.isArray(j.records)) this.state = { queue: j.queue, records: j.records };
+        else throw new Error('shape');
+      } catch (e) {
+        // a damaged queue file is kept aside, never silently emptied
+        try { if (fs.existsSync(this.file)) fs.renameSync(this.file, this.file + '.bad-' + Date.now()); this.loadError = '合作傳訊佇列檔損壞，已改名保留，排隊中的訊息可能遺失'; } catch (x) {}
+      }
+    }
+  }
+  _save() {
+    if (!this.file) return true;
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      const tmp = this.file + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(this.state), { mode: 0o600 });
+      fs.renameSync(tmp, this.file);
+      try { fs.chmodSync(this.file, 0o600); } catch (e) {}
+      this.saveError = '';
+      return true;
+    } catch (e) { this.saveError = String((e && e.message) || e); return false; }
+  }
+  issueToken(identity) {
+    const token = crypto.randomBytes(32).toString('hex');
+    this.tokens.set(sha(token), {
+      sessionId: String(identity.sessionId || ''),
+      memberships: (identity.memberships || []).map((m) => ({ collabId: m.collabId, name: String(m.name || '') })),
+      exp: this.now() + this.tokenTtlMs,
+    });
+    this.lastHash = sha(token);
+    return token;
+  }
+  auth(token) {
+    if (!token || typeof token !== 'string' || token.length > 200) return null;
+    const got = Buffer.from(sha(token));
+    for (const [hash, id] of this.tokens) {
+      if (crypto.timingSafeEqual(got, Buffer.from(hash))) {
+        if (id.exp <= this.now()) { this.tokens.delete(hash); return null; }
+        return id;
+      }
+    }
+    return null;
+  }
+  revokeSession(sessionId) {
+    for (const [hash, id] of this.tokens) if (id.sessionId === sessionId) this.tokens.delete(hash);
+  }
+  // A conversation going on under another id (/clear): its token follows,
+  // so the tool in the still-running process keeps working.
+  rebind(from, to) {
+    for (const id of this.tokens.values()) if (id.sessionId === from) id.sessionId = to;
+    let changed = false;
+    for (const r of this.state.records) if (r.state === 'queued' && r.toSessionId === from) { r.toSessionId = to; changed = true; }
+    if (changed) this._save();
+  }
+  revokeSessionExcept(sessionId, keepHash) {
+    for (const [hash, id] of this.tokens) if (id.sessionId === sessionId && hash !== keepHash) this.tokens.delete(hash);
+  }
+  // How deep in a reply chain a message from this member is: it received a
+  // relayed message in this collaboration recently, so this is the next hop.
+  hopFor(collabId, fromName, at) {
+    const t = at || this.now();
+    let hop = 1;
+    for (const r of this.state.records) {
+      if (r.collabId === collabId && r.toName === fromName && r.state === 'delivered' && t - (r.deliveredAt || r.at) <= HOP_WINDOW_MS) hop = Math.max(hop, (r.hop || 1) + 1);
+    }
+    return hop;
+  }
+  // '' when the message may go, else the reason told to the sender.
+  guard(o) {
+    const at = o.at || this.now();
+    if (!cleanText(o.text)) return '訊息是空的，沒有送出';
+    if (String(o.text).trim().length > MAX_TEXT) return '訊息太長（最多 ' + MAX_TEXT + ' 字，這則 ' + String(o.text).trim().length + ' 字），沒有送出；請縮短或把長內容寫進帳本、訊息裡講位置。';
+    if ((o.hop || 1) > MAX_HOP) return '你們已經來回傳了 ' + MAX_HOP + ' 次以上，看板先擋下這一則，避免兩邊一直互相回覆燒額度。有新的事要講，過一陣子再傳，或寫進帳本。';
+    const recent = this.state.records.filter((r) => r.collabId === o.collabId && r.fromName === o.fromName && r.state !== 'failed' && at - r.at <= RATE_WINDOW_MS);
+    if (recent.length >= RATE_MAX) return '傳得太快了（一分鐘 ' + RATE_MAX + ' 則上限），稍等一下再傳；對方忙碌時訊息本來就會排隊，不用重送。';
+    const dup = this.state.records.some((r) => r.collabId === o.collabId && r.fromName === o.fromName && r.toName === o.toName
+      && cleanText(r.text) === cleanText(o.text) && at - r.at <= DEDUPE_MS && r.state !== 'failed');
+    if (dup) return '一分鐘內已經傳過一模一樣的一則給 ' + o.toName + '，這一則重複，沒有再送（對方忙碌時會排隊送達，不用重送）。';
+    return '';
+  }
+  record(o) {
+    const rec = {
+      id: crypto.randomUUID(), collabId: o.collabId, at: o.at || this.now(),
+      fromName: String(o.fromName || ''), fromRole: String(o.fromRole || ''),
+      toName: String(o.toName || ''), toRole: String(o.toRole || ''), toSessionId: String(o.toSessionId || ''),
+      text: cleanText(o.text), state: o.state || 'queued', hop: o.hop || 1,
+      note: o.note ? String(o.note).slice(0, 200) : undefined,
+    };
+    this.state.records.push(rec);
+    while (this.state.records.length > RECORDS_MAX) {
+      const i = this.state.records.findIndex((r) => r.state !== 'queued');
+      if (i < 0) break;
+      this.state.records.splice(i, 1);
+    }
+    // and bounded in bytes: long messages must not grow the file for ever
+    // (a queued record is never the one dropped - that would lose a message)
+    while (this.state.records.length > 50 && JSON.stringify(this.state.records).length > 2 * 1024 * 1024) {
+      const i = this.state.records.findIndex((r) => r.state !== 'queued');
+      if (i < 0) break;
+      this.state.records.splice(i, 1);
+    }
+    if (rec.state === 'queued') this.state.queue.push(rec.id);
+    this._save();
+    return rec;
+  }
+  queued() {
+    const byId = new Map(this.state.records.map((r) => [r.id, r]));
+    return this.state.queue.map((id) => byId.get(id)).filter((r) => r && r.state === 'queued');
+  }
+  setState(id, state, note) {
+    const rec = this.state.records.find((r) => r.id === id);
+    if (!rec) return null;
+    rec.state = state;
+    if (state === 'delivered') rec.deliveredAt = this.now();
+    if (note !== undefined) rec.note = note ? String(note).slice(0, 200) : undefined;
+    if (state !== 'queued') this.state.queue = this.state.queue.filter((x) => x !== id);
+    this._save();
+    return rec;
+  }
+  // One more failed delivery attempt, kept on disk with its reason.
+  bump(id, note) {
+    const rec = this.state.records.find((r) => r.id === id);
+    if (!rec) return null;
+    rec.attempts = (rec.attempts || 0) + 1;
+    if (note) rec.note = String(note).slice(0, 200);
+    this._save();
+    return rec;
+  }
+  recordsFor(collabId) { return this.state.records.filter((r) => r.collabId === collabId); }
+}
+
+// Board records + the old transcript timeline, one list: a relayed message
+// also lands in a Claude recipient's transcript as an 'in' - that copy is
+// the same message, shown once (the board's record, which knows whether it
+// was queued or delivered). Native SendMessage history stays as it was.
+function mergeTimeline(records, fromTranscripts, members) {
+  const key = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  const board = (records || []).map((r) => ({
+    at: r.at, member: r.fromRole, dir: 'out', peer: r.toName, text: String(r.text || '').slice(0, 1200),
+    delivered: r.state === 'delivered' ? true : r.state === 'failed' ? false : null,
+    queued: r.state === 'queued' || undefined, relay: true,
+  }));
+  const rest = (fromTranscripts || []).filter((x) => {
+    if (x.dir !== 'in') return true;
+    return !(records || []).some((r) => r.toRole === x.member && r.fromName === x.peer && key(r.text) === key(x.text));
+  });
+  return rest.concat(board).sort((a, b) => a.at - b.at).slice(-200);
+}
+
+// ---- how a member process is handed the tool ----
+// The entry both providers run: this script under the board's own Node, the
+// spec file (board address + token) as its only argument.
+function entryFor(o = {}) {
+  return {
+    command: o.nodePath || process.execPath,
+    args: [o.scriptPath || __filename, String(o.specFile || '')],
+  };
+}
+function writeSpec(dir, sessionId, spec) {
+  const safe = String(sessionId || 'member').replace(/[^A-Za-z0-9-]/g, '').slice(0, 60) || 'member';
+  const file = path.join(dir, 'collab-mcp-' + safe + '-' + crypto.randomBytes(6).toString('hex') + '.json');
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify({ url: String(spec.url || ''), token: String(spec.token || '') }), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  try { fs.chmodSync(file, 0o600); } catch (e) {}
+  // earlier specs of this member (a fresh one per process/turn) are dead
+  // tokens on disk: removed, not left to accumulate
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      if (f.startsWith('collab-mcp-' + safe + '-') && path.join(dir, f) !== file) fs.unlinkSync(path.join(dir, f));
+    }
+  } catch (e) {}
+  return file;
+}
+// Claude: --mcp-config carries the server; the allow rules (merged into
+// --settings by lib/chat.js) keep every message from raising a card.
+const claudeAllowRules = () => TOOLS.map((t) => 'mcp__' + SERVER_NAME + '__' + t.name);
+function claudeArgs(entry) {
+  return ['--mcp-config', JSON.stringify({ mcpServers: { [SERVER_NAME]: entry } })];
+}
+// Codex: per-field -c overrides (the whole table in one -c is refused as
+// "invalid transport", measured by others on codex-cli 0.169/0.174), with
+// the tools pre-approved in Codex's own approval vocabulary - approval_mode
+// "approve" per tool plus the server default, so sending a message never
+// raises a card whatever the user's approval policy is. Session-only:
+// nothing is written into ~/.codex/config.toml.
+const tomlStr = (v) => JSON.stringify(String(v));
+function codexOverrides(entry) {
+  const base = 'mcp_servers.' + SERVER_NAME;
+  const out = [
+    base + '.command=' + tomlStr(entry.command),
+    base + '.args=[' + entry.args.map(tomlStr).join(',') + ']',
+    base + '.default_tools_approval_mode="approve"',
+  ];
+  for (const t of TOOLS) out.push(base + '.tools.' + t.name + '.approval_mode="approve"');
+  return out.flatMap((x) => ['-c', x]);
+}
+
+// ---- the MCP server itself (stdio JSON-RPC, one object per line) ----
+// callBoard(method, params) -> {ok, text} | {ok:false, error}; injected so
+// tests drive it without a board, and runStdio wires it to the local HTTP.
+async function handleRpc(msg, callBoard) {
+  if (!msg || typeof msg !== 'object' || typeof msg.method !== 'string') return null;
+  const reply = (result) => (msg.id === undefined || msg.id === null ? null : { jsonrpc: '2.0', id: msg.id, result });
+  switch (msg.method) {
+    case 'initialize': {
+      const want = msg.params && typeof msg.params.protocolVersion === 'string' ? msg.params.protocolVersion : '';
+      return reply({
+        protocolVersion: want || '2025-06-18',
+        capabilities: { tools: {} },
+        serverInfo: { name: SERVER_NAME, title: 'Session Board 合作傳訊', version: '1' },
+      });
+    }
+    case 'ping': return reply({});
+    case 'tools/list': return reply({ tools: TOOLS });
+    case 'tools/call': {
+      const name = msg.params && msg.params.name;
+      const args = (msg.params && msg.params.arguments) || {};
+      if (!TOOLS.some((t) => t.name === name)) {
+        return reply({ content: [{ type: 'text', text: '沒有這個工具：' + String(name || '') }], isError: true });
+      }
+      let r;
+      try { r = await callBoard(name, args); } catch (e) { r = { ok: false, error: '看板沒有回應（' + String((e && e.message) || e).slice(0, 120) + '），訊息沒有送出' }; }
+      if (!r || r.ok === false) return reply({ content: [{ type: 'text', text: String((r && r.error) || '傳送失敗') }], isError: true });
+      return reply({ content: [{ type: 'text', text: String(r.text || '好') }] });
+    }
+    default:
+      if (msg.id === undefined || msg.id === null) return null;   // a notification: nothing owed
+      return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'method not found: ' + msg.method } };
+  }
+}
+
+function postToBoard(spec, method, params) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(spec.url); } catch (e) { reject(new Error('看板位址不合法')); return; }
+    if (u.protocol !== 'http:' || !['127.0.0.1', 'localhost', '::1'].includes(u.hostname)) {
+      reject(new Error('看板位址不是本機，拒絕傳送')); return;   // the token never leaves this computer
+    }
+    const body = Buffer.from(JSON.stringify({ method, params }), 'utf8');
+    const req = http.request({
+      hostname: u.hostname, port: u.port || 80, path: u.pathname, method: 'POST', timeout: 15000,
+      headers: { 'Content-Type': 'application/json', 'Content-Length': body.length, 'x-collab-token': String(spec.token || '') },
+    }, (res) => {
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { data = (data + d).slice(-256 * 1024); });
+      res.on('end', () => {
+        try { resolve(JSON.parse(data)); } catch (e) { reject(new Error('看板回了看不懂的東西（' + res.statusCode + '）')); }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('看板太久沒有回應')));
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+function runStdio(spec, io = {}) {
+  const stdin = io.stdin || process.stdin;
+  const stdout = io.stdout || process.stdout;
+  const callBoard = io.callBoard || ((method, params) => postToBoard(spec, method, params));
+  let buf = '';
+  stdin.setEncoding('utf8');
+  stdin.on('data', (chunk) => {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      let msg; try { msg = JSON.parse(line); } catch (e) { continue; }
+      handleRpc(msg, callBoard).then((out) => { if (out) { try { stdout.write(JSON.stringify(out) + '\n'); } catch (e) {} } }).catch(() => {});
+    }
+  });
+  const done = () => { if (io.onExit) io.onExit(0); else process.exit(0); };
+  stdin.on('end', done);
+  stdin.on('error', done);
+  if (!io.stdin) { process.on('SIGTERM', done); process.on('SIGINT', done); }
+}
+
+if (require.main === module) {
+  let spec = null;
+  try { spec = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')); } catch (e) {}
+  if (!spec || !spec.url || !spec.token) {
+    try { process.stderr.write('session-board collab mcp: spec 讀不懂，不啟動\n'); } catch (e) {}
+    process.exit(1);
+  }
+  runStdio(spec);
+}
+
+module.exports = {
+  SERVER_NAME, TOOLS, MAX_TEXT, MAX_HOP, Relay, wrap, cleanText, mergeTimeline,
+  entryFor, writeSpec, claudeArgs, claudeAllowRules, codexOverrides,
+  handleRpc, postToBoard, runStdio,
+};

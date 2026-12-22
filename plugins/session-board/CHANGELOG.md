@@ -2,6 +2,10 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.90.0] - 2026-12-22
+### Added
+- **合作成員可以跨家傳訊了（第 1 期：Claude↔Codex）。** 以前合作互傳靠 Claude Code 自己的 SendMessage，Codex 成員不在它的名單裡，Claude 傳給 Codex 只會得到「找不到這個 agent」，簡報還叫 Codex 成員用它根本沒有的工具。現在看板給 Claude／Codex 成員一個自己的傳訊工具（board_send_message／board_list_members）：寄件當下就知道已送達還是排隊中，對方忙碌排隊、做完手邊的回合送達，程序睡著會叫起來，看板重啟排隊中的訊息照樣送；收到的格式跟 Claude 原生的一樣（`<cross-session-message from-name="代號">`）。傳訊不跳授權卡（Claude 用 allow 規則、Codex 用它自己的 approval_mode="approve"，只在這次程序有效，不寫進你的設定）。兩邊一直互相回覆會被擋下（來回上限、重複訊息、傳太快都有上限），不會整夜燒額度。合作頁的時間軸改讀看板自己的傳訊紀錄（Codex 成員的收發也看得到、排隊中會標出來），舊的原生訊息照舊列、不重複。終端機成員維持 SendMessage，簡報明說它只能聯絡 Claude 成員；Copilot／Gemini 成員還沒接上傳訊工具（第 2 期），收得到訊息、簡報明說要講的話先寫帳本，不再騙它用 SendMessage。這個工具是看板自帶的小程式，只用 Node 內建功能、只連這台電腦的看板，不用安裝任何套件、不用另外啟動或維護任何服務。
+
 ## [0.88.1] - 2026-12-22
 ### Fixed
 - **測試不再偶爾因為系統挑到瀏覽器不准連的埠而失敗。** 這台電腦讓系統挑的埠範圍很大，偶爾會挑到 fetch 拒連的埠（例如 6000、6667），測試就報 ERR_UNSAFE_PORT。現在測試與 Gmail 授權回呼用的本機伺服器都避開這些埠，挑到就換一個。Office 轉檔那項測試兩次寫檔時間戳相同的機率很高，改成第二次明確設成較新的時間，不再偶爾失敗。

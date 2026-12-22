@@ -2488,7 +2488,7 @@ test('the model for small judgements: one setting for the next step, the inbox a
 });
 
 test('collaborations: started (ledger, names, bypass, briefs), read back, a decision passed on, ended', async () => {
-  for (const r of ['GET /api/collabs', 'GET /api/collab', 'POST /api/collab/create', 'POST /api/collab/decide', 'POST /api/collab/end']) asked.add(r);
+  for (const r of ['GET /api/collabs', 'GET /api/collab', 'POST /api/collab/create', 'POST /api/collab/decide', 'POST /api/collab/end', 'POST /api/collab/relay']) asked.add(r);
   let B = (await post('/api/new', { cwd: WORK })).json.sessionId;
   const TT = uuid(77); terminalSession(TT); await new Promise((r) => setTimeout(r, 1100));   // a terminal session of its own (the earlier tests end theirs)
   // what is refused
