@@ -122,7 +122,8 @@ test('fix: a personal mcpServers that is not an object keeps the converted entri
     assert.ok(r.skipped.some((x) => /mcpServers 不是物件/.test(x)), 'said');
     // the ledger: one red row, not a row per character of a string
     const inv = A.inventory(home, '');
-    const mcpRows = inv.rows.filter((x) => x.kind === 'mcp');
+    // (the board's own messaging tool row is listed too - not the user's mcpServers, not counted here)
+    const mcpRows = inv.rows.filter((x) => x.kind === 'mcp' && !x.boardProvided);
     assert.strictEqual(mcpRows.length, 1, JSON.stringify(mcpRows.map((x) => x.name)));
     assert.strictEqual(mcpRows[0].providers.gemini.status, 'blocked');
   }
