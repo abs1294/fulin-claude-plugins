@@ -48,7 +48,7 @@ function tool(root, args, run, timeout = 20000, env) {
 }
 
 // The words for a run's state, as they are shown.
-const STATUS = { prepared: '準備好未執行', scheduled: '已排程', running: '執行中', done: '達成', unverified: '做完但沒驗證到', impossible: '判定做不到', timeout: '超過時限', budget: '超過預算', stopped: '已停止', failed: '失敗', spawn_failed: '沒啟動成功', unknown: '不明' };
+const STATUS = { prepared: '準備好未執行', scheduled: '已排程', running: '執行中', done: '達成', unverified: '做完但沒驗證到', impossible: '判定做不到', timeout: '超過時限', budget: '超過預算', needs_user: '等你處理', stopped: '已停止', failed: '失敗', spawn_failed: '沒啟動成功', unknown: '不明' };
 
 class Goal2 {
   constructor(o = {}) { this.o = o; this.cache = null; }

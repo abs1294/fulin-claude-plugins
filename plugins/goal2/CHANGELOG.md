@@ -2,6 +2,10 @@
 
 本檔記錄 goal2（原 delaylocal）的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [0.11.0] - 2026-12-22
+### Changed
+- 空轉煞車（engine.maxIdleChecks，預設 3）：檢查器連續判未達成、期間引擎沒有新的工具動作就由 runner 終止，新狀態 needs_user（等你處理）附檢查器說的缺什麼；引擎把能做的做完、剩下只有使用者能做時也走同一狀態（--stop --needs-user）。完成條件含寄信、付款、推送等動作時提醒（user_action_hints），對齊時固定問做到哪裡算完成。對齊改成第一則一次列完所有問題。開工與接續先查外部現況，已做完的不重做
+
 ## [0.10.0] - 2026-12-12
 ### Changed
 - 引擎模型改成預設跟著起它的對話：設定檔 engine.model 有寫仍優先；沒寫就讀起它的對話 transcript 最後一則回覆的模型（準備時記進 meta.parentModel）；都讀不到才不帶 --model、用電腦預設。準備／排程輸出新增 engine_model、engine_model_source、model_notice_zh，goal 與 delaylocal 的 SKILL 規定啟動前先說一句這輪用哪個模型；run 的 meta 記 model、modelSource、modelPassed。

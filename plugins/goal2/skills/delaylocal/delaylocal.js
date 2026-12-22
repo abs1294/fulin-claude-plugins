@@ -44,13 +44,14 @@ function fail(msg) {
 // --- plugin 共用 lib（__dirname 對 symlink 取真身路徑，symlink / plugin cache 兩種安裝都成立）---
 const LIB = path.join(__dirname, '..', '..', 'lib');
 let buildGoalHead, dateToCron, ceilToMinute, crossMonthWarning, loadConfig, prepareRun, runEngine, stopRun, runStatus, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, selfSufficiency, inspectCwd, resolveQuota;
+let userActionHints, userActionWarning, STATE_FIRST;
 let startDetached, waitRun, parentSession, holdUntil, resolveEngineModel, validModelName;
 try {
   ({ buildGoalHead } = require(path.join(LIB, 'goal-head.js')));
   ({ dateToCron, ceilToMinute, crossMonthWarning } = require(path.join(LIB, 'cron-time.js')));
   ({ loadConfig } = require(path.join(LIB, 'config.js')));
   ({ resolveQuota } = require(path.join(LIB, 'quota.js')));
-  ({ prepareRun, runEngine, stopRun, runStatus, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, selfSufficiency, inspectCwd, startDetached, waitRun, parentSession, holdUntil, resolveEngineModel, validModelName } = require(path.join(LIB, 'engine.js')));
+  ({ userActionHints, userActionWarning, STATE_FIRST, prepareRun, runEngine, stopRun, runStatus, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, selfSufficiency, inspectCwd, startDetached, waitRun, parentSession, holdUntil, resolveEngineModel, validModelName } = require(path.join(LIB, 'engine.js')));
 } catch (e) {
   fail(`找不到 plugin 共用 lib（${LIB}）：本 skill 須整個 plugin 一起安裝（/plugin install goal2@fulin-plugins）或 symlink 指向 monorepo 內的 skill 目錄，不可只複製 skill 資料夾。` + e.message);
 }
@@ -296,7 +297,7 @@ if (!plainMode) {
   const { goalPrompt, overflow: goalOverflow } = head;
   // 引擎 prompt（交給 claude -p 子程序；它就是為這個任務起的，沒有 session 守衛的問題）
   enginePrompt = goalPrompt;
-  const workList = `1. [開工] 先把任務拆成里程碑寫進進度帳本的「剩餘」節，再開始做。${goalOverflow ? '（開工前先照上方要求把「完成條件全文」貼進第一則回覆。）' : ''}
+  const workList = `1. [開工] 先把任務拆成里程碑寫進進度帳本的「剩餘」節，再開始做。${STATE_FIRST}${goalOverflow ? '（開工前先照上方要求把「完成條件全文」貼進第一則回覆。）' : ''}
 2. [執行任務] 完成「任務全文」（持續做到完成；遇真正 blocker 先把其餘能做的做完再記錄）。全程繁體中文、無人值守：不停下來問使用者、需要決定時自己選風險最小做法。
 3. [收尾通知] 把帳本「剩餘」清空、「已完成」補齊；把依「報告格式」填好的報告寫進 "${reportPath}"，再執行：
    cat "${reportPath}" | node "${notifyPath}"
@@ -362,8 +363,10 @@ ${REPORT_FORMAT}`;
 // plain 模式沒有 run 目錄；final_prompt 已含任務全文，中繼檔此時可刪
 if (plainMode && promptFile) { try { fs.unlinkSync(promptFile); } catch (_) {} }
 
+const actionHints = plainMode ? [] : userActionHints(goalCondition);
 const OUT = {
   ok: true,
+  user_action_hints: actionHints,
   ...VERSION_FIELDS,
   sessionId: envId,
   snapshotKey,
@@ -404,6 +407,7 @@ const OUT = {
   has_context_section: suff.has_context,
   warnings: plainMode ? [] : [
     ...(suff.has_context ? [] : ['任務書沒有「## 脈絡與約束」節：引擎到點時看不到本對話，對話裡已決定的事它不會知道——建議補上再排程']),
+    ...(actionHints.length ? [userActionWarning(actionHints)] : []),
     ...((cwdInspectionOut && cwdInspectionOut.warnings) || [])
   ],
   cwd_inspection: cwdInspectionOut,

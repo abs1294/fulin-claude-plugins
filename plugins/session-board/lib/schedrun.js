@@ -39,7 +39,7 @@ const LATE_MS = 3 * 60 * 1000;       // how late a run may start and still count
 const SETTLE_AFTER_MS = 8000;        // a run is not called finished in its first seconds: the conversation is only just starting
 const CONFIRM_MS = 3 * 60 * 1000;    // how long a message handed to a terminal session may go unseen before it is called undelivered
 
-const GOAL_WORD = { done: '達成', unverified: '做完但沒驗證到', impossible: '判定做不到', timeout: '超過時限', budget: '超過預算', stopped: '被停止', failed: '失敗', spawn_failed: '沒啟動成功', unknown: '狀態不明' };
+const GOAL_WORD = { done: '達成', unverified: '做完但沒驗證到', impossible: '判定做不到', timeout: '超過時限', budget: '超過預算', needs_user: '卡住了，等你處理', stopped: '被停止', failed: '失敗', spawn_failed: '沒啟動成功', unknown: '狀態不明' };
 const WHERE = { new: '新對話', resume: '看板接續', board: '送進看板裡的對話', peer: '送進終端機裡的 session', fork: '分身', takeover: '搬到看板' };
 // A schedule's text that hands the work to goal2: marked unattended, so goal2 does not stop to ask questions nobody is
 // there to answer (its decisions go by its own suggestions, and it starts without waiting).

@@ -196,7 +196,7 @@ const hook = (sid, event = 'UserPromptSubmit') => {
       const s1 = E.stopRun(d1);
       check(s1.ok && E.readMeta(d1).status === 'stopped', 'delaylocal --stop：到點後等待程序已不在，照樣收成 stopped', JSON.stringify(s1));
       // a --stop that claimed first: the waiting process ends at its time without starting
-      const d2 = prep(1.5);
+      const d2 = prep(5);   // 取程序身分要起 PowerShell，電腦忙時會超過 1.5 秒
       const h2 = E.holdUntil(d2, { pollMs: 200 });
       await sleep(300);
       fs.writeFileSync(path.join(d2, 'decided.claim'), 'stop');
@@ -311,6 +311,54 @@ const hook = (sid, event = 'UserPromptSubmit') => {
     const bad2 = goal(['--model']);
     check(bad2.code !== 0, '--model 沒給值拒絕', bad2.out + bad2.err);
     fs.unlinkSync(path.join(HOME, '.claude', 'settings.json'));
+  }
+
+  // ── 8. 空轉煞車與「等你處理」──
+  {
+    const until = async (rd) => { for (let i = 0; i < 120 && !fs.existsSync(path.join(rd, 'result.json')); i++) await sleep(250); return JSON.parse(fs.readFileSync(path.join(rd, 'result.json'), 'utf8')); };
+    const start = (sid, steps, extra = {}) => { const p = prepare('parent-S'); const r = goal(['--start', p.run_dir], { FAKE_SID: sid, FAKE_STEPS: steps, FAKE_SLEEP_MS: '9000', ...extra }); if (!r.j || !r.j.ok) throw new Error(r.out + r.err); return p.run_dir; };
+    // 五個 run 同時跑（各等引擎十秒左右）
+    const stuck = start('s-stuck', 'tool,unmet,unmet,unmet,unmet', { FAKE_SLEEP_MS: '60000' });
+    const busy = start('s-busy', 'unmet,unmet,tool,unmet,unmet,tool,unmet,unmet,met');
+    const fine = start('s-fine', 'tool,unmet,met');
+    const byUser = start('s-user', 'tool,unmet', { FAKE_SLEEP_MS: '60000' });
+    const byEngine = start('s-engine', 'tool,unmet', { FAKE_SLEEP_MS: '60000' });
+    const su = goal(['--stop', byUser]), se = goal(['--stop', byEngine, '--needs-user']);
+    check(su.j && su.j.ok && se.j && se.j.ok, '--stop 與 --stop --needs-user 都殺得掉', su.out + se.out);
+    const [a, b, c, d, e] = [await until(stuck), await until(busy), await until(fine), await until(byUser), await until(byEngine)];
+    check(a.status === 'needs_user' && a.needs_user_by === 'watchdog' && /信還在草稿/.test(a.needs_user_reason) && a.duration_seconds < 30, '連續 3 次未達成、沒有新動作 → 自動停、附檢查器理由', JSON.stringify(a).slice(0, 500));
+    check(!alive(E.readMeta(stuck).pid), '煞車後引擎程序已不在', '');
+    check(a.last_text === 'Goal set: fake', '被停的 run 附最後一則回覆', a.last_text);
+    check(b.status === 'done', '中間有新動作就重算：未達成 6 次也不誤停', JSON.stringify(b).slice(0, 300));
+    check(c.status === 'done', '正常達成不受影響', c.status);
+    check(d.status === 'stopped' && d.stopped === true, '使用者手動停止仍是 stopped', d.status);
+    check(e.status === 'needs_user' && e.needs_user_by === 'engine', '引擎自己收尾 → needs_user', JSON.stringify(e).slice(0, 300));
+    const st = goal(['--status', stuck]);
+    check(/等你處理/.test(st.j.summary_zh) && /信還在草稿/.test(st.j.summary_zh), '--status 說等你處理與還缺什麼', st.j.summary_zh);
+    age(stuck, 2 * 60000);
+    check(E.pendingReports({ sessionId: 'parent-S' }).some((r) => r.runDir === stuck && /本人處理/.test(E.reportMessage(r))), '對話不在時會補報「要你處理」', '');
+    // 關閉煞車、讀到一半的行
+    const cfgP = path.join(HOME, '.claude', 'goal2', 'config.json'), had = fs.existsSync(cfgP) ? fs.readFileSync(cfgP, 'utf8') : null;
+    fs.writeFileSync(cfgP, JSON.stringify({ engine: { maxIdleChecks: 0 } }));
+    const off = await until(start('s-off', 'unmet,unmet,unmet,unmet,unmet', { FAKE_SLEEP_MS: '6000' }));
+    if (had === null) fs.unlinkSync(cfgP); else fs.writeFileSync(cfgP, had);
+    check(off.status === 'unverified', 'maxIdleChecks 0＝關閉煞車', off.status);
+    const g = JSON.stringify({ attachment: { type: 'goal_status', met: false, reason: '缺信' } }) + '\n', f = path.join(HOME, 'half.jsonl');
+    const w = new E.StallWatch(); fs.writeFileSync(f, g + g.slice(0, 25));
+    check(w.poll(f) === 1, '寫到一半的行先不算', w.idle);
+    fs.appendFileSync(f, g.slice(25)); check(w.poll(f) === 2 && w.poll(f) === 2, '補完後只算一次', w.idle);
+  }
+
+  // ── 9. 條件含「可能要你本人做」的動作 → 提醒 ──
+  {
+    const H = E.userActionHints;
+    check(H('測試全過，且信已寄出').length === 1 && H('已付款；分支已 git push').length === 2, '寄信、付款、推送會提醒', '');
+    check(H('沒有 git push，且草稿已備好、待使用者寄出').length === 0 && H('npm test exit 0').length === 0, '否定句、只到草稿、一般條件不提醒', JSON.stringify(H('沒有 git push，且草稿已備好、待使用者寄出')));
+    const pf = path.join(HOME, 'mail.md'); fs.writeFileSync(pf, '寄信\n\n## 脈絡與約束\n測試\n');
+    const r = goal(['--prompt-file', pf, '--goal', 'draft.txt 存在，且信已寄出', '--cwd', WORK]);
+    check(r.j && r.j.ok && r.j.user_action_hints.length === 1 && r.j.warnings.some((x) => /使用者本人/.test(x)), '準備輸出帶提醒、但不擋', r.out.slice(0, 300));
+    const anchor = fs.readFileSync(r.j.anchor_path, 'utf8');
+    check(/--needs-user\` 結束本 run/.test(anchor) && /先查現況/.test(anchor) && !/<RUN_DIR>/.test(anchor), '錨定區含收尾規則與先查現況', '');
   }
 
   // ── 7. 參數 ──

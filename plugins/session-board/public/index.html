@@ -9787,7 +9787,7 @@ async function drawSystemJobs(pane) {
 // stop one that is still going) ──
 // (scheduled with its waiting process gone - a restart, a sign-out: it will not start; said in the list, not only in its details)
 const goalSt = (x) => (x.status === 'scheduled' && ['dead', 'stale'].includes(x.waiter_state || x.aliveState) ? ['排程已失效', 'bad'] : GOAL_ST[x.status] || [x.status, '']);   // (unknown - its identity could not be read: it may still start)
-const GOAL_ST = { running: ['執行中', 'wait'], scheduled: ['已排程', 'wait'], prepared: ['準備好未執行', ''], done: ['達成', 'ok'], unverified: ['做完但沒驗證到', 'wait'], impossible: ['判定做不到', 'bad'], timeout: ['超過時限', 'bad'], budget: ['超過預算', 'bad'], stopped: ['已停止', ''], failed: ['失敗', 'bad'], spawn_failed: ['沒啟動成功', 'bad'], unknown: ['不明', ''] };
+const GOAL_ST = { running: ['執行中', 'wait'], scheduled: ['已排程', 'wait'], prepared: ['準備好未執行', ''], done: ['達成', 'ok'], unverified: ['做完但沒驗證到', 'wait'], impossible: ['判定做不到', 'bad'], timeout: ['超過時限', 'bad'], budget: ['超過預算', 'bad'], needs_user: ['等你處理', 'wait'], stopped: ['已停止', ''], failed: ['失敗', 'bad'], spawn_failed: ['沒啟動成功', 'bad'], unknown: ['不明', ''] };
 let goalAll = false, goal2Here = false;   // whether goal2 is on this computer (told by /api/goals)
 // One line of a card's feed: a status dot, what it was, when; the whole line opens it (no buttons of its own)
 function feedRow(st, name, at, tip, open, why) {

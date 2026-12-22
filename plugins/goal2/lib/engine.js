@@ -81,6 +81,23 @@ function selfSufficiency(task) {
 }
 
 /**
+ * 完成條件裡「常常只有使用者本人能做」的動作（寄信、付款、推送……）：準備時提醒，不阻擋。
+ * 逐子句看：否定句（「沒有 git push」）與只到草稿的不算。
+ */
+const USER_ACTION = /寄出|寄送|寄信|寄給|寄回|重寄|發信|付款|匯款|轉帳|刷卡|下單|推送|推上|git\s+push|\bpush(?:ed)?\b|部署到|上線|簽核|核准|對外發布|\bsend\b[^，。；\n]{0,20}\be?mail/i;
+function userActionHints(condition) {
+  const out = [];
+  for (const clause of String(condition || '').split(/[，。；;、\n（）()]/)) {
+    const m = clause.match(USER_ACTION);
+    if (!m || /草稿|待使用者|等使用者|由使用者/.test(clause)) continue;
+    if (/不|未|沒|無|勿|禁|\bno\b|\bnot\b/i.test(clause.slice(0, m.index))) continue;
+    out.push(clause.trim().slice(0, 80));
+  }
+  return out;
+}
+const userActionWarning = (hints) => `完成條件含可能只有使用者本人能做的動作：${hints.map((h) => `「${h}」`).join('、')}——若會被檢查擋下，引擎永遠達不到。對齊時應先問過使用者，並優先改寫成「草稿／內容已備好，等使用者執行」`;
+
+/**
  * 條件字面與例外條款（兩種 condSection 共用）。
  * 中止條款的由來：2026-10-21 run 4536 查到兩個 worktree 切不到最新版，照「需使用者決策」列例外後
  * 在新舊混搭環境跑了 7 小時，產出全數作廢；同輪還自己強制探針旗標繞過開跑閘。例外只能是局部的。
@@ -88,7 +105,11 @@ function selfSufficiency(task) {
 function exceptionRules(runDir) {
   const stopCmd = `node "${path.join(PLUGIN_ROOT, 'skills', 'goal', 'goal.js')}" --stop "${runDir}"`;
   return `條件裡的數量與全稱照字面：「= 0」就是 0、「每一項」就是全部，不得自行放寬成「差不多」「主要的」。條件若含「例外清單內的項目不計」：例外只限真 blocker（需使用者決策／授權、外部系統不可用、缺只有使用者能給的祕密或資料、與任務書規範衝突），每項附證據＋原因，寫進帳本「決策與注意」並在最後回報以「例外清單」逐項列出；「太花時間」「不重要」不是例外。
-⛔ **例外只能是局部的；會讓整份產出失去意義的 blocker 是中止條件，不是例外**：例如做的對象不是任務要的版本（某部分切不到要測的版本）、環境不是任務要的那套、要跑下去得繞過開跑閘門或檢查（強制旗標、略過探針、改判定）。遇到這類，**不准列例外後照做其餘部分，也不准自己繞過**：立刻停手：先把「中止原因、證據原文、卡在哪、使用者要做什麼才能重跑」寫進帳本「決策與注意」最上方（標題寫【中止】），再用 Bash 前景執行 \`${stopCmd}\` 終止本 run——不要只結束回合（完成條件的檢查器會把你推回去空轉），也不要先等或先收尾其他工作。沒有人能回答你的問題，跑下去只會燒掉整晚的額度換一份作廢的結果。任務書的「脈絡與約束」若已明寫某情況該怎麼處理，照任務書。`;
+⛔ **例外只能是局部的；會讓整份產出失去意義的 blocker 是中止條件，不是例外**：例如做的對象不是任務要的版本（某部分切不到要測的版本）、環境不是任務要的那套、要跑下去得繞過開跑閘門或檢查（強制旗標、略過探針、改判定）。遇到這類，**不准列例外後照做其餘部分，也不准自己繞過**：立刻停手：先把「中止原因、證據原文、卡在哪、使用者要做什麼才能重跑」寫進帳本「決策與注意」最上方（標題寫【中止】），再用 Bash 前景執行 \`${stopCmd} --needs-user\` 終止本 run——不要只結束回合（完成條件的檢查器會把你推回去空轉），也不要先等或先收尾其他工作。沒有人能回答你的問題，跑下去只會燒掉整晚的額度換一份作廢的結果。任務書的「脈絡與約束」若已明寫某情況該怎麼處理，照任務書。
+🙋 **只有使用者本人能做的動作（寄出信件、付款、推送、核准、裁決、給祕密……），或被權限／工具執行前的檢查擋下的動作**：不要重試、不要繞過；它擋住的只是那一步，**先把其餘能做的全部做完**（草稿、檔案、測試都備好）。做完後，剩下的若全都要使用者動手：
+- 條件允許列例外 → 列進例外清單，照常結束回合一次讓檢查器判。
+- 條件本身就要求那個動作，或檢查器不接受你的例外 → **不要再回覆一次同樣的話、也不要為了有動作而重複查證**：在帳本最上方寫【等使用者】（要使用者做什麼、做完怎麼確認、已備好的東西在哪），工作清單有收尾通知的先做完它，再用 Bash 前景執行 \`${stopCmd} --needs-user\` 結束本 run。
+連續幾次未達成而你沒有任何新的工具動作，外層程式會直接終止本 run。`;
 }
 
 function buildAnchor({ condition, conditionOverflow = false, task, workList, runDir, cwd = '', extra = '' }) {
@@ -130,6 +151,9 @@ ${extra ? `\n<!-- goal2:sec=extra -->\n## 補充\n${extra}\n` : ''}
 ${ledgerRules(runDir)}
 `;
 }
+
+/** 工作清單第一步共用：會改到外部狀態的事，先查是不是已經做完（使用者可能在對話外自己做了） */
+const STATE_FIRST = '寄信、推送、付款、部署、送審這類會改到外部的事，動手前先查現況（信件狀態、遠端分支、訂單紀錄……），不要只憑任務書或紀錄判斷；已經做完的不要再做（使用者自己做的也算完成），把查到的證據原文貼進回覆（檢查器只看得到對話）並記進帳本。';
 
 /**
  * 建立 run 目錄並落地 prompt / anchor / 帳本模板。
@@ -373,6 +397,46 @@ function goalVerdictFromTranscript(transcriptPath) {
 }
 
 /**
+ * 空轉偵測（0.11.0）：檢查器連續判未達成、期間引擎沒有任何新的工具動作的次數。
+ * 只看「有沒有動作」、不比對理由文字：理由是模型寫的，同一件事每次措辭都不同。
+ * 實例：2026-11-24 run 79af 30 秒內 5 次，每次只重講同一段話、重讀約 42 萬 token 快取。
+ * feed() 吃 transcript 新增的完整行；idle 是目前的連續次數。
+ */
+class StallWatch {
+  constructor() { this.idle = 0; this.reason = null; this.offset = 0; }
+  feed(text) {
+    for (const l of text.split('\n')) {
+      const isGoal = l.includes('"goal_status"');
+      if (!isGoal && !l.includes('"tool_use"')) continue;
+      let o; try { o = JSON.parse(l); } catch (_) { continue; }
+      if (o.type === 'assistant') {
+        const c = o.message && o.message.content;
+        if (Array.isArray(c) && c.some((x) => x.type === 'tool_use')) { this.idle = 0; this.reason = null; }
+        continue;
+      }
+      const a = o.attachment;
+      if (!a || a.type !== 'goal_status' || a.sentinel) continue;
+      if (a.met === true || a.failed === true) { this.idle = 0; this.reason = null; continue; }
+      this.idle++;
+      if (typeof a.reason === 'string') this.reason = a.reason.slice(0, 1500);
+    }
+    return this.idle;
+  }
+  /** 只讀上次之後新增的部分，停在最後一個換行（寫到一半的那行留到下次） */
+  poll(file) {
+    const size = fs.statSync(file).size;
+    if (size <= this.offset) return this.idle;
+    const buf = Buffer.alloc(size - this.offset);
+    const fd = fs.openSync(file, 'r');
+    let n; try { n = fs.readSync(fd, buf, 0, buf.length, this.offset); } finally { fs.closeSync(fd); }
+    const end = buf.subarray(0, n).lastIndexOf(10);
+    if (end < 0) return this.idle;
+    this.offset += end + 1;
+    return this.feed(buf.toString('utf8', 0, end));
+  }
+}
+
+/**
  * 子程序在這個 cwd 起來會載到什麼（給準備階段回報、給 SKILL 判「傳的是不是專案根」）：
  *   claude_md   cwd 與每一層祖先的 CLAUDE.md／CLAUDE.local.md／.claude/CLAUDE.md（Claude Code 會全部載）
  *   memory      cwd 對應的自動記憶目錄（~/.claude/projects/<cwd 編碼>/memory/）存不存在、MEMORY.md 幾條；祖先目錄若有而 cwd 沒有 → 多半傳成子目錄了
@@ -518,17 +582,18 @@ function runEngine(runDir, engine) {
       fs.writeFileSync(stderrPath, `spawn error: ${e.message}\n`, { flag: 'a' });
     });
     // 子程序的 session_id 在 stream 第一筆 init 事件；每 2 秒讀一次、抓到就記進 meta（stream 之後被刪也找得到 transcript），最多等 60 秒
+    let childSid = null;
     let sidTimer = null; const sidDeadline = Date.now() + 60000;
     const pollSid = () => {
       try {
         const head = fs.readFileSync(streamPath, 'utf8').split('\n').find((l) => l.includes('"init"'));
         const o = head ? JSON.parse(head) : null;
-        if (o && o.type === 'system' && o.subtype === 'init' && o.session_id) { writeMeta(runDir, { ...readMeta(runDir), childSessionId: o.session_id }); return; }
+        if (o && o.type === 'system' && o.subtype === 'init' && o.session_id) { childSid = o.session_id; writeMeta(runDir, { ...readMeta(runDir), childSessionId: o.session_id }); return; }
       } catch (_) {}
       if (Date.now() < sidDeadline && child.exitCode === null) { sidTimer = setTimeout(pollSid, 2000); if (sidTimer.unref) sidTimer.unref(); }
     };
     sidTimer = setTimeout(pollSid, 2000); if (sidTimer.unref) sidTimer.unref();
-    // 時限煞車：超過 maxMinutes 殺整棵樹並標 timeout（無人值守唯一的自動煞車之一；另一個是 --max-budget-usd 由引擎自己執行）
+    // 時限煞車：超過 maxMinutes 殺整棵樹並標 timeout（總量煞車；另一個是 --max-budget-usd 由引擎自己執行，空轉煞車在下面）
     let timer = null;
     if (engine.maxMinutes != null && engine.maxMinutes > 0) {
       timer = setTimeout(() => {
@@ -537,7 +602,26 @@ function runEngine(runDir, engine) {
       }, engine.maxMinutes * 60 * 1000);
       if (timer.unref) timer.unref();
     }
+    // 空轉煞車：連續 maxIdleChecks 次未達成、期間沒有新的工具動作 → 終止並標 needs_user。只讀本機檔案，不叫模型、不花 token
+    let stallTimer = null;
+    if (engine.maxIdleChecks > 0) {
+      const watch = new StallWatch(); let file = null;
+      stallTimer = setInterval(() => {
+        try {
+          if (!childSid || child.exitCode !== null) return;
+          file = file || findChildTranscript(meta.cwd, childSid);
+          if (!file || watch.poll(file) < engine.maxIdleChecks) return;
+          const m = readMeta(runDir);
+          if (m.status !== 'running') return;   // 已被 --stop／時限收掉
+          writeMeta(runDir, { ...m, status: 'needs_user', needsUserBy: 'watchdog', needsUserAt: new Date().toISOString(), needsUserReason: watch.reason, needsUserNote: `檢查器連續 ${watch.idle} 次判未達成、期間引擎沒有任何新動作，由 runner 終止（engine.maxIdleChecks=${engine.maxIdleChecks}）` });
+          clearInterval(stallTimer);   // 寫成功才停止輪詢：寫失敗下一輪再試
+          killTree(child.pid);
+        } catch (_) {}
+      }, 2000);
+      if (stallTimer.unref) stallTimer.unref();
+    }
     child.on('close', (code, signal) => {
+      if (stallTimer) clearInterval(stallTimer);
       if (timer) clearTimeout(timer); if (sidTimer) clearTimeout(sidTimer);
       fs.closeSync(outFd); fs.closeSync(errFd);
       const s = summarizeStream(streamPath);
@@ -552,6 +636,7 @@ function runEngine(runDir, engine) {
       let status, error;
       if (prev.metaLost) { status = 'unknown'; error = `執行中 meta.json 遺失（${prev.metaLost}），結果無從對照；子程序 transcript：${transcript || '未知'}`; }
       else if (prev.status === 'stopped' && !(ranOk && v.verdict === 'met')) status = 'stopped';   // --stop 落在引擎已達成、正在收尾之後 → 仍算 done
+      else if (prev.status === 'needs_user' && !(ranOk && v.verdict === 'met')) { status = 'needs_user'; error = prev.needsUserNote; }
       else if (prev.status === 'timeout' && !(ranOk && v.verdict === 'met')) { status = 'timeout'; error = prev.timeoutNote; }
       else if (s.stream_missing) { status = 'unknown'; error = 'stream.jsonl 不在（被刪或從未產生），無法判定結果；請看子程序 transcript'; }
       else if (s.goal_error) { status = 'failed'; error = `引擎拒收目標：${s.goal_error}（/goal prompt 整段超過 4000 字元；這版工具已把任務與工作清單移到 anchor.md，若仍出現代表條件本身或 tail 太長）`; }
@@ -581,6 +666,9 @@ function runEngine(runDir, engine) {
         goal_set: s.goal_set,
         goal_achieved: achieved,     // 只認子程序 transcript 最後一筆 goal_status.met === true
         stopped: status === 'stopped' || undefined,
+        needs_user_by: status === 'needs_user' ? prev.needsUserBy : undefined,         // watchdog（外層煞車）｜engine（引擎自己收尾，看帳本【等使用者】／【中止】）
+        needs_user_reason: status === 'needs_user' ? (prev.needsUserReason || v.last_reason) : undefined,
+        last_text: s.result_text == null ? lastActivity(streamPath).last_text : undefined,   // 被終止的 run 沒有 result 事件，改給最後一則回覆
         continuations: s.continuations,
         compactions: s.compactions,
         anchor_injections: s.anchor_injections,
@@ -622,7 +710,7 @@ function killTree(pid) {
  * 終止一個進行中的 run：殺子程序樹（claude -p 與它的工具子程序），meta 標 stopped。
  * runner（goal.js --run 那個 node）會因 child close 事件正常收尾並寫 result.json。
  */
-function stopRun(runDir, { force = false } = {}) {
+function stopRun(runDir, { force = false, needsUser = false } = {}) {
   const meta = readMeta(runDir);
   const out = { run_dir: runDir, run_id: meta.runId, previous_status: meta.status, pid: meta.pid || null, plugin_version: pluginVersion(), plugin_root: PLUGIN_ROOT };
   // 排程中（等待程序睡到時間才起引擎）：結束等待程序，引擎從沒起過
@@ -652,7 +740,7 @@ function stopRun(runDir, { force = false } = {}) {
     return { ...out, ok: true, alive_state: ws, note: '排程已取消，引擎沒有啟動' };
   }
   // running／timeout 可停；stopped 但程序其實還活著（上次沒殺乾淨、或被 --force 誤收）也允許再殺一次
-  if (meta.status !== 'running' && !(['timeout', 'stopped'].includes(meta.status) && meta.pidStart && aliveState(meta) === 'alive')) return { ...out, ok: false, error: `run 不在執行中（status=${meta.status}），沒有東西可終止` };
+  if (meta.status !== 'running' && !(['timeout', 'stopped', 'needs_user'].includes(meta.status) && meta.pidStart && aliveState(meta) === 'alive')) return { ...out, ok: false, error: `run 不在執行中（status=${meta.status}），沒有東西可終止` };
   if (!meta.pid) return { ...out, ok: false, error: 'meta.json 沒有 pid（可能是舊版準備的 run），請手動找 claude 子程序終止' };
   const state = aliveState(meta);
   const now = new Date().toISOString();
@@ -673,7 +761,8 @@ function stopRun(runDir, { force = false } = {}) {
     writeMeta(runDir, { ...meta, status: 'stopped', stoppedAt: now, endedAt: now, stopNote: `--force：pid ${meta.pid} 狀態不明，由使用者確認後強制收狀態，未殺任何程序` });
     return { ...out, ok: true, alive_state: state, forced: true, note: '未殺任何程序，僅把狀態收成 stopped（--force）' };
   }
-  writeMeta(runDir, { ...readMeta(runDir), status: 'stopped', stoppedAt: now }); // 先標，讓 runner 的 close 不會蓋成 failed（重讀：別蓋掉 pollSid 剛寫的 childSessionId）
+  const mark = needsUser ? { status: 'needs_user', needsUserBy: 'engine', needsUserAt: now, needsUserNote: '引擎把能做的做完（或遇到中止條件）後自行停止：剩下的要使用者處理，見進度帳本【等使用者】／【中止】' } : { status: 'stopped' };
+  writeMeta(runDir, { ...readMeta(runDir), ...mark, stoppedAt: now }); // 先標，讓 runner 的 close 不會蓋成 failed（重讀：別蓋掉 pollSid 剛寫的 childSessionId）
   const k = killTree(meta.pid);
   const deadline = Date.now() + 5000;
   while (aliveState(meta) === 'alive' && Date.now() < deadline) sleepMs(100);
@@ -786,6 +875,7 @@ function describeStatus(st) {
     impossible: '檢查器判定條件不可能達成而放行結束（條件寫錯或環境不允許），未達成',
     failed: st.goal_error ? `引擎拒收目標：${st.goal_error}` : '已結束但失敗（看 result.json 的 error / terminal_reason / result_text）',
     stopped: st.alive_state === 'alive' ? '狀態是 stopped 但子程序仍在跑（上次沒殺乾淨或被 --force 誤收）——用 --stop 再殺一次' : '被 --stop 終止',
+    needs_user: st.alive_state === 'alive' ? '等你處理，但子程序仍在跑（沒殺乾淨）——用 --stop 再殺一次' : `等你處理：${st.needs_user_note || '剩下的事要你本人做'}${st.needs_user_reason ? `；檢查器說還缺：${st.needs_user_reason.replace(/\s+/g, ' ').slice(0, 300)}` : ''}`,
     timeout: st.alive_state === 'alive' ? '超過 engine.maxMinutes 時限，runner 已嘗試終止但子程序仍在——用 --stop 再殺一次' : '超過 engine.maxMinutes 時限，被 runner 終止',
     budget: '花費達到 engine.maxBudgetUsd 引擎自行停止，條件未達成（要續做請重新準備、可調高預算）',
     unknown: 'stream.jsonl 不在，結果無從判定（看子程序 transcript）',
@@ -803,7 +893,7 @@ function describeStatus(st) {
 }
 
 /** 列出 runs 目錄裡所有 run 的摘要（meta 為準，pid 探活） */
-const FINISHED_STATUSES = ['done', 'failed', 'stopped', 'spawn_failed', 'timeout', 'budget', 'unknown', 'impossible', 'unverified'];
+const FINISHED_STATUSES = ['done', 'failed', 'stopped', 'spawn_failed', 'timeout', 'budget', 'unknown', 'impossible', 'unverified', 'needs_user'];
 
 function listRuns() {
   let names = []; try { names = fs.readdirSync(RUNS_DIR); } catch (_) { return []; }
@@ -815,7 +905,7 @@ function listRuns() {
     let meta; try { meta = JSON.parse(fs.readFileSync(path.join(rd, 'meta.json'), 'utf8')); } catch (_) { out.push({ runDir: rd, runId: n, status: 'broken', alive: false, alive_state: 'dead', broken: true, dirMtime }); continue; }
     // 只有 running 才需要探活（探身分要起 PowerShell，避免對每個歷史 run 都做）
     // running／timeout／stopped 都要探活：timeout 殺不死、stopped 被 --force 誤收，引擎可能還在跑（探身分要起 PowerShell，其餘狀態不做）
-    const probe = meta.status === 'running' || (['timeout', 'stopped'].includes(meta.status) && meta.pidStart);   // 舊版 meta 沒身分：stopped/timeout 不探活（pid 重用會把無關程序當引擎）
+    const probe = meta.status === 'running' || (['timeout', 'stopped', 'needs_user'].includes(meta.status) && meta.pidStart);   // 舊版 meta 沒身分：stopped/timeout 不探活（pid 重用會把無關程序當引擎）
     const state = meta.status === 'scheduled' ? waitState(meta) : probe && meta.pid ? aliveState(meta) : 'dead';
     out.push({ runDir: rd, runId: meta.runId || n, skill: meta.skill, status: meta.status, cwd: meta.cwd || null, pid: meta.pid || null, alive: state === 'alive', alive_state: state, createdAt: meta.createdAt || null, scheduledFor: meta.scheduledFor || null, startedAt: meta.startedAt || null, endedAt: meta.endedAt || meta.stoppedAt || null, pluginVersion: meta.pluginVersion || null, condition: typeof meta.condition === 'string' ? meta.condition.slice(0, 120) : null, parentSessionId: meta.parentSessionId || null, dirMtime });
   }
@@ -878,13 +968,13 @@ function runStatus(runDir) {
   const s = summarizeStream(streamPath);
   const la = lastActivity(streamPath);
   let progress = ''; try { progress = fs.readFileSync(path.join(runDir, 'progress.md'), 'utf8'); } catch (_) {}
-  const probe = meta.status === 'running' || (['timeout', 'stopped'].includes(meta.status) && meta.pidStart);
+  const probe = meta.status === 'running' || (['timeout', 'stopped', 'needs_user'].includes(meta.status) && meta.pidStart);
   // (scheduled: alive is its waiting process - what reads alive sees one that will still start)
   const state = meta.status === 'scheduled' ? waitState(meta) : probe && meta.pid ? aliveState(meta) : 'dead';
   const st = {
     ok: true, run_dir: runDir, run_id: meta.runId, skill: meta.skill, status: meta.status, plugin_version: pluginVersion(), plugin_root: PLUGIN_ROOT, run_plugin_version: meta.pluginVersion || null,
     pid: meta.pid || null, alive: state === 'alive', alive_state: state, started_at: meta.startedAt || null, ended_at: meta.endedAt || null,
-    goal_set: s.goal_set, goal_error: s.goal_error, goal_verdict: meta.goalVerdict || null, stream_missing: s.stream_missing,
+    goal_set: s.goal_set, goal_error: s.goal_error, goal_verdict: meta.goalVerdict || null, needs_user_by: meta.needsUserBy || null, needs_user_note: meta.needsUserNote || null, needs_user_reason: meta.needsUserReason || null, stream_missing: s.stream_missing,
     continuations: s.continuations, compactions: s.compactions, anchor_injections: s.anchor_injections,
     num_turns: s.num_turns, assistant_messages: la.assistant_messages, total_cost_usd: s.total_cost_usd,
     last_event_at: la.last_event_at, last_tool: la.last_tool, last_text: la.last_text,
@@ -957,7 +1047,7 @@ function pendingReports({ sessionId = null, now = Date.now() } = {}) {
   return out;
 }
 
-const STATUS_WORD = { done: '達成', unverified: '結束了，但檢查器沒有留下達成判定（不能當作已達成）', impossible: '檢查器判定條件不可能達成', failed: '失敗', stopped: '被停止', timeout: '超過時限被終止', budget: '花費到上限停止', unknown: '結果無從判定', spawn_failed: '沒有啟動成功' };
+const STATUS_WORD = { done: '達成', unverified: '結束了，但檢查器沒有留下達成判定（不能當作已達成）', impossible: '檢查器判定條件不可能達成', failed: '失敗', stopped: '被停止', needs_user: '卡住了，多半剩下的要使用者本人處理（已停止，不再耗用額度）', timeout: '超過時限被終止', budget: '花費到上限停止', unknown: '結果無從判定', spawn_failed: '沒有啟動成功' };
 /** 補報時送進原對話的那段話（看板與 hook 共用同一段，主 session 照 SKILL 的回報節處理） */
 function reportMessage(p) {
   const tool = path.join(PLUGIN_ROOT, 'skills', 'goal', 'goal.js');
@@ -1148,5 +1238,5 @@ function detectWtf() {
   return best || { installed: false };
 }
 
-module.exports = { holdUntil, waitState, prepareRun, runEngine, stopRun, runStatus, listRuns, findActiveRunsIn, pruneRuns, summarizeStream, locateClaude, detectWtf, extractItems, extractContext, extractSection, selfSufficiency, inspectCwd, readMeta, writeMeta, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, aliveState, procIdentity, findChildTranscript, goalVerdictFromTranscript, buildEngineArgs, describeStatus, FINISHED_STATUSES,
+module.exports = { StallWatch, userActionHints, userActionWarning, STATE_FIRST, holdUntil, waitState, prepareRun, runEngine, stopRun, runStatus, listRuns, findActiveRunsIn, pruneRuns, summarizeStream, locateClaude, detectWtf, extractItems, extractContext, extractSection, selfSufficiency, inspectCwd, readMeta, writeMeta, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, aliveState, procIdentity, findChildTranscript, goalVerdictFromTranscript, buildEngineArgs, describeStatus, FINISHED_STATUSES,
   claimReport, releaseReport, reportInfo, reportDue, pendingReports, reportMessage, startDetached, waitRun, parentSession, sessionModel, resolveEngineModel, validModelName, REPORT_FILE, WAIT_FILE, WAIT_FRESH_MS, REPORT_GRACE_MS };

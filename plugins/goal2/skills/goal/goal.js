@@ -36,12 +36,13 @@ function fail(msg) {
 // --- plugin 共用 lib（__dirname 對 symlink 取真身路徑，symlink / plugin cache 兩種安裝都成立）---
 const LIB = path.join(__dirname, '..', '..', 'lib');
 let buildGoalHead, dateToCron, ceilToMinute, loadConfig, prepareRun, runEngine, stopRun, runStatus, listRuns, pruneRuns, detectWtf, selfSufficiency, inspectCwd, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT;
+let userActionHints, userActionWarning, STATE_FIRST;
 let startDetached, waitRun, claimReport, releaseReport, pendingReports, reportMessage, parentSession, resolveEngineModel, validModelName;
 try {
   ({ buildGoalHead } = require(path.join(LIB, 'goal-head.js')));
   ({ dateToCron, ceilToMinute } = require(path.join(LIB, 'cron-time.js')));
   ({ loadConfig } = require(path.join(LIB, 'config.js')));
-  ({ prepareRun, runEngine, stopRun, runStatus, listRuns, pruneRuns, detectWtf, selfSufficiency, inspectCwd, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, startDetached, waitRun, claimReport, releaseReport, pendingReports, reportMessage, parentSession, resolveEngineModel, validModelName } = require(path.join(LIB, 'engine.js')));
+  ({ userActionHints, userActionWarning, STATE_FIRST, prepareRun, runEngine, stopRun, runStatus, listRuns, pruneRuns, detectWtf, selfSufficiency, inspectCwd, buildAnchor, ledgerRules, pluginVersion, PLUGIN_ROOT, startDetached, waitRun, claimReport, releaseReport, pendingReports, reportMessage, parentSession, resolveEngineModel, validModelName } = require(path.join(LIB, 'engine.js')));
 } catch (e) {
   fail(`找不到 plugin 共用 lib（${LIB}）：本 skill 須整個 plugin 一起安裝（/plugin install goal2@fulin-plugins）或 symlink 指向 monorepo 內的 skill 目錄，不可只複製 skill 資料夾。` + e.message);
 }
@@ -68,7 +69,7 @@ let goalCondition = null;
 let goalFile = null;
 let runDir = null;
 let stopDir = null;
-let forceStop = false;
+let forceStop = false, needsUser = false;
 let statusDir = null;
 let showConfig = false;
 let cwdArg = null;
@@ -101,6 +102,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--by') byWho = args[++i];
   else if (a === '--stop') { stopDir = args[++i]; if (!stopDir || stopDir.startsWith('--')) fail('--stop 後面要接 run 目錄路徑'); }
   else if (a === '--force') forceStop = true;   // 與 --stop 併用：程序狀態不明時只把狀態收成 stopped、不殺程序
+  else if (a === '--needs-user') needsUser = true;   // 與 --stop 併用（引擎自己呼叫）：標成 needs_user，表示剩下的要使用者處理
   else if (a === '--status') statusDir = args[++i];
   else if (a === '--show-config') showConfig = true;
   else if (/^\d+$/.test(a)) fail(`goal.js 不接受裸數字參數「${a}」（delaylocal 的裸數字是 bufferSeconds，本工具沒有這個概念）。`);
@@ -145,7 +147,7 @@ if (claimDir || releaseDir) {
 // --- 1b. 終止 / 狀態 ---
 if (stopDir) {
   if (!fs.existsSync(path.join(stopDir, 'meta.json'))) fail(`--stop 目錄不存在或缺 meta.json：${stopDir}`);
-  let r; try { r = stopRun(stopDir, { force: forceStop }); } catch (e) { fail(`終止失敗：${e.message}`); }
+  let r; try { r = stopRun(stopDir, { force: forceStop, needsUser }); } catch (e) { fail(`終止失敗：${e.message}`); }
   console.log(JSON.stringify({ mode: 'stopped', ...r }, null, 2));
   process.exit(r.ok ? 0 : 1);
 }
@@ -209,7 +211,7 @@ if (runDir) {
   try { head = buildGoalHead({ condition: goalCondition }); } catch (e) { fail(e.message); }
   const { goalPrompt: finalPrompt, overflow, length, conditionForAnchor } = head;
 
-  const workList = `1. [開工] 先把任務拆成里程碑寫進進度帳本的「剩餘」節，再開始做。${overflow ? '（開工前先照上方要求把「完成條件全文」貼進第一則回覆。）' : ''}
+  const workList = `1. [開工] 先把任務拆成里程碑寫進進度帳本的「剩餘」節，再開始做。${STATE_FIRST}${overflow ? '（開工前先照上方要求把「完成條件全文」貼進第一則回覆。）' : ''}
 2. [執行任務] 完成「任務全文」（持續做到完成；遇真正 blocker 先把其餘能做的做完再記錄）。全程繁體中文、無人值守：不停下來問使用者、需要決定時自己選風險最小做法。
 3. [收尾] 完成條件達成後，把帳本「剩餘」清空、「已完成」補齊；最後一則回覆只寫一段簡短文字：做了什麼、怎麼驗證的（附實際指令輸出或檔案內容）、未完成項（沒有就寫「無」）。這段會被主 session 讀取當成最終回報素材。不要追加任何提問或 offer。`;
 
@@ -239,9 +241,11 @@ if (runDir) {
   let preparedMeta = {}; try { preparedMeta = JSON.parse(fs.readFileSync(path.join(rd, 'meta.json'), 'utf8')); } catch (_) {}
   const modelPick = resolveEngineModel(engineCfg, { proposedModel: preparedMeta.proposedModel || null, proposedReason: preparedMeta.proposedModelReason || null, parentModel: preparedMeta.parentModel || null, cwd });
 
+  const actionHints = userActionHints(goalCondition);
   console.log(JSON.stringify({
     ok: true,
     mode: 'prepared',
+    user_action_hints: actionHints,
     ...VERSION_FIELDS,
     run_dir: rd,
     run_id: runId,
@@ -273,6 +277,7 @@ if (runDir) {
     has_context_section: suff.has_context,
     warnings: [
       ...(suff.has_context ? [] : ['任務書沒有「## 脈絡與約束」節：引擎看不到本對話，對話裡已決定的事（決策、使用者更正、禁止動作、套用過的記憶）它不會知道——建議補上再啟動']),
+      ...(actionHints.length ? [userActionWarning(actionHints)] : []),
       ...cwdInspection.warnings
     ],
     cwd_inspection: cwdInspection,

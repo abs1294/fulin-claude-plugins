@@ -40,9 +40,10 @@ description: 當使用者要「先定一條可測量完成條件、再讓 Claude
   - `engine.model`：子程序模型。預設 null＝**跟著起它的這個對話用的模型**（0.10.0 起；讀不到對話模型才用電腦預設）；寫了就固定用它。
   - `engine.autocompact`：子程序的上下文自動壓縮視窗，`auto` 或 100000–1000000 tokens 的整數，**預設 auto**。長任務想讓壓縮晚一點發生就調大；壓縮後的錨定另有三層（見運作原理）。
   - `engine.maxBudgetUsd`：子程序的 `--max-budget-usd`，花到就自己停、`status: budget`，**預設 300**（實測正常任務約 0.5 USD/分鐘，300 ≈ 10 小時；使用者的長任務跑過 115 分鐘≈60 USD）；null 不設。
-  - `engine.maxMinutes`：runner 時限（≤10080），超過就殺整棵子程序樹、`status: timeout`，**預設 480**（8 小時）；null 不設。這兩個是無人值守唯一的自動煞車（條件寫錯或永遠達不到時，沒有它們會跑到 quota 用光；實例：一個 16 分鐘 12.62 USD 零產出的 run）。
+  - `engine.maxMinutes`：runner 時限（≤10080），超過就殺整棵子程序樹、`status: timeout`，**預設 480**（8 小時）；null 不設。這兩個是無人值守的總量煞車（條件寫錯或永遠達不到時，沒有它們會跑到 quota 用光；實例：一個 16 分鐘 12.62 USD 零產出的 run）。
+  - `engine.maxIdleChecks`：空轉煞車，**預設 3**。檢查器連續判未達成、期間引擎沒有任何新的工具動作，到這個次數就由 runner 終止、`status: needs_user`；0 關閉。只讀本機對話紀錄，不叫模型、不花 token。限制：引擎若一直重複查證（有工具動作），它不會觸發，靠錨定規則要求引擎自己收尾。
   - `goal.confirmTimeoutMinutes`：**預設 0＝不等確認，propose 完直接啟動引擎**（使用者隨時可終止）；設 ≥1 則排確認 timer、逾時自動採納。
-  - `goal.grill`：propose 前先 grill 到 frontier 空，**預設 true**（false = 不問直接起）；事實層（項目清單）不受此開關影響。
+  - `goal.grill`：propose 前先一次問完所有決策，**預設 true**（false = 不問直接起）；事實層（項目清單）不受此開關影響。
   - 沒檔就用預設；檔案壞掉、值錯、欄位名打錯會直接報錯不靜默退回。`node "<skill_dir>/goal.js" --show-config` 可看生效值與 wtf 偵測結果。
 
 ## 執行步驟
@@ -62,12 +63,13 @@ description: 當使用者要「先定一條可測量完成條件、再讓 Claude
 **接續模式——從對話整理任務原文**（args 空時；不再回「請補任務」）：回顧本對話，以使用者**最後一次要求的事**為目標，寫出一份自足的任務原文（更早的要求還沒做完、而且使用者沒有說不做了的，也列進項目清單、標「較早的要求」；最後一次要求已經做完時，目標就是這些較早的未完成項）：
 - 第一行一句話講目標，接著 `## 項目清單`：還沒做完的每一項（編號、內容、驗收方式、來源——使用者原話或本對話裡你回報過的「未完成／待辦／還沒驗證」那一句）。對話裡已經做完並有證據的不列。
 - `## 脈絡與約束`：同步驟 2a 的要求（決策與理由、使用者更正、禁止動作、已知坑、相關檔絕對路徑）。
+- **上一輪 goal2 停在 `needs_user`（等使用者處理）、`stopped`、`timeout`、`budget` 而使用者說「繼續」「我做好了」**：停掉的 run 不能重啟，要準備新的一輪。先讀舊 run 的 `progress.md`，再**實際查外部現況**（信件是不是已寄出、分支是不是已推送、訂單是不是已成立……），不要只憑帳本或使用者的話：查到已完成的不列進項目清單，把證據與使用者的原話（例：「信我寄了」）寫進 `## 脈絡與約束`；**完成條件要重寫**：已完成的那項拿掉，非留不可時只寫現在的狀態（「信件目前為已寄出，誰寄的都算」），不要沿用舊條件裡「由引擎／由某程式做」的寫法——檢查器會要求證明是誰做的，永遠過不了；全部都完成了就直接回報達成、不起新的 run；查不到的才問使用者。
 - 回顧後**找不到任何還沒完成的事** → 不準備 run，直接回報「這段對話沒有看到還沒完成的事，請在 `/goal2:goal` 後面寫要做到完成的事」，停止。
 - 回報時第一句講明「這是從對話整理出的目標」，並把整理出的項目清單原文列出，讓使用者在 grill／propose 時就能看出整理錯了哪裡。之後的 2a-2、2b、2c、3、4 照一般模式、照設定檔（帶 `--unattended` 時改照下面的無人值守規則：不問、直接啟動）。
 
 **無人值守模式**——沒有人會回答你，也沒有人會在跑之前看條件：
 - 2a、2a-2 照做。2a-2 查出「不成立、又要使用者動手或決定」的前提 → **不準備 run**，把查到的事實原文與「使用者要做什麼才能跑」寫成回報後停止（排程的結果會顯示在看板上）；能無害自修的照常修。
-- 2b 不問：照常把 frontier 想完，每題直接採 ➡️ 建議答案，並把「題目＋採用的答案」逐條寫進 `## 脈絡與約束`，開頭註明「無人值守：以下決策未經使用者確認、照建議採用」。
+- 2b 不問：照常把所有決策想完，每題直接採 ➡️ 建議答案，並把「題目＋採用的答案」逐條寫進 `## 脈絡與約束`，開頭註明「無人值守：以下決策未經使用者確認、照建議採用」。
 - 步驟 4 一律 `direct`：就算設定檔 `goal.confirmTimeoutMinutes` ≥1 也**不排確認 timer**（沒有人會回覆，等待只是空轉）。
 - 結尾回報照步驟 5，但**不要問任何問題**。
 
@@ -80,7 +82,7 @@ description: 當使用者要「先定一條可測量完成條件、再讓 Claude
 **2a-2. 有效性前提實查（一律做，grill 之前做完）**：先問自己「**哪些前提一旦不成立，引擎跑完的整份產出就沒有意義？**」——不是某一項做不完，而是全部白做。典型：測的對象不是使用者要的版本（要測最新版、某 worktree 卻切不過去）、環境不是任務要的那一套（服務跑的是舊 binary、連錯庫、連錯 port）、開跑閘門會擋（VPN／DB／外部服務探針）、需要的權限或祕密不在。**每一條都在本 session 實跑指令查完**（`git diff --stat HEAD origin/<分支> -- <會擋切版的檔>`、探針、binary 時間 vs HEAD……），不要寫成「遇到再說」交給引擎。查出不成立的：能自己無害修好的（如三方合併切版、只差重 build）就在本 session 修好並附證據；修不了或要使用者動手的（開 VPN、給 token、選怎麼解衝突）→ 變成 2b 的題目，附查到的事實原文。實查結果（成立的也算）寫進 `## 脈絡與約束`，讓引擎知道起跑時的狀態。
 2026-10-21 實例：grill 問了「上游動到 hack 檔就停下來回報、不 checkout」，沒先查；引擎果然查到兩個 worktree 被動到，照條款列例外，在新舊混搭的環境跑了 7 小時 20 分整夜，使用者要的是最新版，整份結果作廢。那個 diff 在 grill 當下一行指令就查得到，而且上游改動與本機改動不重疊、`git checkout -m` 一步零衝突。同一輪 VPN 也沒先查，引擎看到網卡停用就自己用強制旗標繞過開跑閘照跑。
 
-**2b. 決策層（grill；設定檔 `goal.grill`，預設 true）**：把這個任務當**設計樹**——每個決策底下掛著它衍生的決策。每一輪把「前提已定、現在能問」的**全部**分岔一次問完（frontier），每題編號＋附你的建議答案；使用者答完，樹被重塑，再算下一個 frontier、再問一輪；**問到 frontier 空為止**——沒有任何決策是你默默假設的。不限輪數。事實類的問題不算 frontier：自己查（讀檔、派 sub-agent），只有決策才問使用者。使用者說「直接跑」「照建議」→ 立刻停止 grill、未答的題全照你的建議。下面是這類任務最常漏掉的分岔，當起手式而不是題庫（沒有分岔的不問，樹長出來的別漏）：
+**2b. 決策層（grill；設定檔 `goal.grill`，預設 true）**：把這個任務當**設計樹**——每個決策底下掛著它衍生的決策。先在心裡把整棵樹走完，再**第一則就把所有問題列完**，每題附建議答案（題數多就用文字清單，不受選單一次 4 題的限制）；要看前面答案的題也一起列，標明「Q1 選 A 才要答」。使用者可以只回「照建議」或「Q3 改 B，其他照建議」。只有回答帶出事先想不到的新分岔才問第二輪，同樣一次問完。**禁止擠牙膏**：不准一次只給一題、不准先問「最重要的幾題」再補問、不准因為某題依賴前一題就留到下一輪。目標是一輪問完，結束時沒有任何決策是你默默假設的。事實類的問題自己查（讀檔、派 sub-agent），只有決策才問使用者。使用者說「直接跑」「照建議」→ 立刻停止 grill、未答的題全照你的建議。下面是這類任務最常漏掉的分岔，當起手式而不是題庫（沒有分岔的不問，樹長出來的別漏）：
 1. 範圍邊界：清單裡哪些「待決」項算、哪些明確不算（附你的判斷）
 2. 驗收方式：每類項目用什麼指令／檔案判真假（附你擬的指令）
 3. 例外條款：允許哪類 blocker 進例外清單（附預設：需你決策／外部系統／缺祕密／與規範衝突）
@@ -88,6 +90,7 @@ description: 當使用者要「先定一條可測量完成條件、再讓 Claude
 5. 並行：同棵樹還有別的 run 時，本 run 只動哪些目錄／表／port（`--list` 查得到就附）
 6. 產出落點：報告寫哪、commit 不 commit
 7. 有效性前提：2a-2 查出不成立、需要使用者決定或動手的每一條（附查到的事實與你建議的解法）
+8. **要使用者本人做的動作**：任務或條件碰到寄信、付款、推送、部署、簽核這類常被擋、或規定只能本人做的 → 固定問一題「這步可能要你本人做，做到哪裡算完成？」，➡️ 建議改成「草稿／內容已備好，等你執行」。使用者堅持由引擎做 → 先在本 session 確認沒有檢查會擋，再照原樣寫。無人值守模式直接採建議。準備輸出的 `user_action_hints` 非空而這題沒問過 → 停下來補問，不要直接啟動
 
 **禁止條件式題目**：「若遇到 X 就 Y」而 X 現在查得到 → 先查，改問具體的那一題。**「停下來回報／問使用者」不是引擎做得到的動作**——它在無人值守的 headless session，沒有人可以問；寫進任務書的每個「遇到 X」只能落到兩種動作之一：**中止整輪**（X 會讓整份產出失去意義時，一律選這個）或**列例外、其餘照做**（X 只影響那一項時）。題目與建議答案都要明寫是哪一種。
 `goal.grill` 為 false、delaylocal fast-path／plain、或使用者說「直接跑／不用問」→ 跳過 2b（2a-2 照做，查出不成立的仍要先講、不可默默起跑）。**無人值守模式**不跳過思考、只跳過提問：題目照算，答案一律採建議並寫進 `## 脈絡與約束`（見步驟 1）；這條優先於 `goal.grill: false`——沒有人能事後問，所以就算設定檔關掉提問，無人值守仍要把題目想完、把採用的答案寫下來。
@@ -96,7 +99,7 @@ description: 當使用者要「先定一條可測量完成條件、再讓 Claude
 
 **2c. propose**：依 references 第 2 節寫出**可測量、有驗證方法、極端**的完成條件（對著 `## 項目清單` 算：「清單內未完成數 = 0；例外清單內項目不計」）。先不要跑。
 
-**極端＝把使用者的意圖翻成等式與全稱，不留放寬空間**：使用者說「把 A 類做完」→ 條件是「A 類未完成數 **= 0**」（不是 `< 0`、`≤ 1`、「大部分」「主要的」）；「測試都過」→「`npm test` exit 0 且失敗數 = 0」；「文件都修」→「每一份（列出清單或列出產生清單的指令）皆…」。**例外條款要寫進條件**：「… = 0；例外清單內的項目不計」，例外由引擎執行時建立，每項必須是真 blocker（需使用者決策／外部系統不可用／缺祕密／與任務書規範衝突）＋證據＋原因，寫進帳本並在最後回報以「例外清單」逐項列出；「太花時間」「不重要」不是例外。**例外只能是局部的**：blocker 若讓整份產出失去意義（測錯版本、環境不是要的那套、得繞過開跑閘才跑得動），它不是例外，是中止條件——任務書要明寫「遇到就中止整輪」，引擎錨定區也有同一條規則（`lib/engine.js` 的 `exceptionRules()`：引擎遇到就寫帳本【中止】並自己跑 `--stop` 終止本 run，回報時 `stopped: true`，讀帳本最上方的【中止】段告訴使用者要做什麼才能重跑）。回報時把例外清單原文貼給使用者。2026-09-12 實例：使用者要「A 類完成」，propose 出來的判準卻是「A 類未完成數 < 0」，等於永遠不成立／或被解讀成隨便，這種條件不准出現。
+**極端＝把使用者的意圖翻成等式與全稱，不留放寬空間**：使用者說「把 A 類做完」→ 條件是「A 類未完成數 **= 0**」（不是 `< 0`、`≤ 1`、「大部分」「主要的」）；「測試都過」→「`npm test` exit 0 且失敗數 = 0」；「文件都修」→「每一份（列出清單或列出產生清單的指令）皆…」。**例外條款要寫進條件**：「… = 0；例外清單內的項目不計」，例外由引擎執行時建立，每項必須是真 blocker（需使用者決策／外部系統不可用／缺祕密／與任務書規範衝突）＋證據＋原因，寫進帳本並在最後回報以「例外清單」逐項列出；「太花時間」「不重要」不是例外。**例外只能是局部的**：blocker 若讓整份產出失去意義（測錯版本、環境不是要的那套、得繞過開跑閘才跑得動），它不是例外，是中止條件——任務書要明寫「遇到就中止整輪」，引擎錨定區也有同一條規則（`lib/engine.js` 的 `exceptionRules()`：引擎遇到就寫帳本【中止】並自己跑 `--stop … --needs-user` 終止本 run，回報時 `status: needs_user`，讀帳本最上方的【中止】段告訴使用者要做什麼才能重跑）。回報時把例外清單原文貼給使用者。2026-09-12 實例：使用者要「A 類完成」，propose 出來的判準卻是「A 類未完成數 < 0」，等於永遠不成立／或被解讀成隨便，這種條件不准出現。
 
 **2d. 建議模型（跟完成條件一起 propose）**：完成條件下面固定多一行 `🤖 建議模型：<模型>——理由：<一句，引用項目清單／2a-2 查到的具體事實>`。規則（細節見 references 第 3 節「建議模型」）：
 - 設定檔 `engine.model` 已固定 → 這行寫「設定檔固定 <模型>」，**不建議別的、不帶 `--model`**；只有使用者在對話裡明講這輪要換，才照他說的帶。
@@ -144,7 +147,7 @@ CronCreate({ cron: <JSON.confirm_timer_cron>, recurring: false, durable: false,
 
   | 欄位 | 白話 |
   |---|---|
-  | `status` | `prepared` 還沒啟動／`running` 進行中／`done` 檢查器確認達成／`unverified` 正常結束但**沒有任何達成判定，不可當作達成**／`impossible` 檢查器判條件不可能達成而放行／`failed` 引擎拒收或異常結束／`stopped` 被終止／`timeout` 超過 `engine.maxMinutes`／`budget` 花費達 `engine.maxBudgetUsd` 引擎自停、未達成／`unknown` stream 被刪無從判定／`spawn_failed` 起不來（含找不到 claude） |
+  | `status` | `prepared` 還沒啟動／`running` 進行中／`done` 檢查器確認達成／`unverified` 正常結束但**沒有任何達成判定，不可當作達成**／`impossible` 檢查器判條件不可能達成而放行／`failed` 引擎拒收或異常結束／`stopped` 被終止／`timeout` 超過 `engine.maxMinutes`／`needs_user` 卡住、剩下的要使用者處理（已停止）／`budget` 花費達 `engine.maxBudgetUsd` 引擎自停、未達成／`unknown` stream 被刪無從判定／`spawn_failed` 起不來（含找不到 claude） |
   | `alive` / `alive_state` | 子程序此刻在不在：`alive` 在且身分對得上／`dead` 不在／`stale` pid 在但已是別的程序（引擎早已不在）／`unknown` 探測不到 |
   | `goal_verdict` | 結束後才有：`met`／`impossible`／`unverified`／`deferred`／`no_transcript`，來源是子程序 transcript 的檢查器紀錄，這才是「達成沒」的依據。`deferred`＝引擎在背景任務還在跑時結束回合，Claude Code 把檢查延後、-p 不會再叫醒它，判定從未發生（run 55a0／89c2／0296 都是這樣）；status 仍是 `unverified` |
   | `num_turns` | 引擎總回合數（結束後才有）；進行中看 `assistant_messages`（目前幾則回覆） |
@@ -181,6 +184,7 @@ CronCreate({ cron: <JSON.confirm_timer_cron>, recurring: false, durable: false,
 - 回合數 `num_turns`、被推回去續行的次數 `continuations`、上下文壓縮次數 `compactions` 與壓縮後錨定注回次數 `anchor_injections`（壓縮發生但注回 0 次是異常，要講）、耗時、`total_cost_usd`
 - `result_text`：引擎最後一則回覆（做了什麼／怎麼驗證／未完成項），**原文保留不摘要**
 - `run_dir`（要追查看 `stream.jsonl`；`progress_path` 是進度帳本，長任務中途想知道做到哪就讀它）
+- `status: needs_user` → **等使用者處理**，已停止、不再耗用額度。第一句就講「卡在哪、你要做什麼」；`needs_user_by`：`engine`＝引擎把能做的做完後自己停的，照帳本最上方【等使用者】（或【中止】）講；`watchdog`＝檢查器連續數次判未達成、引擎沒有新動作，被外層煞車停掉，講 `needs_user_reason`（檢查器說還缺什麼）與 `last_text`。再貼帳本的「已完成」。最後一句固定寫「做完後回來說『繼續』，會先查現況再接著做」（這是說明下一步，不算下面禁止的提問或 offer）
 - `stopped: true` → 是被終止的，講清楚終止時做到哪（讀 `progress_path`）
 - `permission_denials` 非 0 或 `ok:false` → 原文列出，說明可能要調 `engine.permissionMode`
 - `terminal_reason` 不是 `completed` → 原文列出並解釋。已知：`rapid_refill_breaker`＝Claude Code 判定壓縮空轉（壓縮後 3 回合內又滿、連續 3 次）主動終止，通常是單次工具輸出太大或 `engine.autocompact` 設太小；`result_text` 會是引擎的英文說明，一併原文貼出
@@ -196,10 +200,10 @@ CronCreate({ cron: <JSON.confirm_timer_cron>, recurring: false, durable: false,
 - **子程序而非本 session**：本 session 的對話會被引擎佔用直到達成；子程序讓你在本對話保持可對話，且引擎的完整事件流留在 `stream.jsonl` 可追查。代價是子程序看不到本對話的上下文，所以任務原文與完成條件必須自足。
 - **為什麼預設直接啟動、不等確認**：條件已經印給使用者看了，等確認只是多一段空轉；有 `--stop` 可隨時終止，錯了就停再改，比每次都等更省。要保守就把 `goal.confirmTimeoutMinutes` 設成 ≥1。
 - **為什麼 timer 的 prompt 是文字指令**：它 fire 進來就是普通回合，你照指令起子程序即可；放 `/goal` 反而沒用。
-- **`stopHookBlockCap` 預設 0**：官方引擎預設連續 8 次擋停就放棄；無人值守要的是做到達成，所以關掉上限（CLI 程式碼 `cap ?? 8`，`cap > 0` 才生效，0 就是不設限）。真正的煞車是 `engine.maxBudgetUsd`／`engine.maxMinutes`。
+- **`stopHookBlockCap` 預設 0**：官方引擎預設連續 8 次擋停就放棄；無人值守要的是做到達成，所以關掉上限（CLI 程式碼 `cap ?? 8`，`cap > 0` 才生效，0 就是不設限）。真正的煞車是 `engine.maxIdleChecks`（空轉）、`engine.maxBudgetUsd`／`engine.maxMinutes`（總量）。不用 `stopHookBlockCap` 擋空轉，是因為它連有在做事的續行也一起算。
 - **背景任務會讓驗收落空（0.5.4 起處理）**：Claude Code 在 Stop 時若還有背景 shell／agent，會把 /goal 檢查延後（goal 的 Stop hook 暫時移出 registry、log `[goal] evaluation deferred — background work still running`），互動 session 稍後 check-in，**non-interactive（-p）不會**；-p 收尾預設只等背景任務 600 秒就終止（stderr `Background tasks still running after 600s; terminating`）。三個真實 run（55a0／89c2／0296）都是引擎把測試丟背景、結束回合「等通知」而落空。而且 -p 對背景 Bash 根本不等（只等背景 agent），回合一結束就退出並殺掉它們。goal2 現在：`hooks/bg-guard.js` 以 Stop hook 掛在子程序上，還有背景 Bash 在跑就 block 把引擎推回去等（最多 30 次；run 目錄有 `bg-guard-log.txt`），沒有才放行讓 /goal 檢查真的跑（實測 run 93b0：block 一次後等到通知、`met`）；子程序帶 `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`（背景 agent 用）；anchor 明寫「有背景任務在跑不准結束回合、測試一律前景跑」；收尾偵測最後一次 Stop 的 hook 清單沒有 goal 檢查器 → `goal_verdict: deferred`。
 - **達成判定的來源（0.4.0 起）**：`claude -p` 的 stream-json 裡**沒有**檢查器的判定；它只寫在子程序自己的 transcript（`~/.claude/projects/<cwd 編碼>/<child_session_id>.jsonl`）的 `attachment.type === "goal_status"`：Goal set 當下一筆 `sentinel:true`，之後每次 Stop 檢查一筆 `met:true/false`，判「不可能」時 `failed:true`。engine.js 結束時去讀最後一筆決定 `goal_verdict`／`status`。舊版用「exit 0 且 subtype success」推定達成，會把「檢查器根本沒跑就 end_turn」的 run 記成 done（實例 55a0）。實測（2026-09-12）：條件寫「Z 槽下某檔存在」→ 檢查器擋 2 次、引擎跑去 `subst` 造出 Z 槽達成（所以 bypassPermissions 下它會為了達成改系統狀態，條件要寫清楚不准動什麼）；條件註明「不可能達成」→ 檢查器 `failed:true` 放行、0 次擋停。
-- **引擎不再跟著對話死（0.8.0 起）**：0.7.x 以前 runner 是背景 Bash 的子程序，2026-09-13 實測主程式（headless `claude -p`）一退出 runner 與引擎就一起消失；2026-11-26 一個 run 跑滿背景指令的 2 小時上限被砍。0.8.0 的 `--start` 用 detached 起 runner（Windows：DETACHED_PROCESS＋新程序群組、不進「父程序結束就殺」的 job；macOS／Linux：setsid），啟動者立刻結束，runner 的父程序就不在了。2026-11-26 Windows 實測兩種情況 runner 與引擎都存活：`claude -p` 正常結束、`taskkill /T /F` 強制殺掉整棵 Claude 程序樹（同一個 Bash 裡的 `sleep` 一起死了）。**代價**：關掉 Claude Code 不會停掉引擎，要停一律 `--stop`；能自動停它的只有 `maxMinutes`、`maxBudgetUsd`。macOS 未實跑（HYPOTHESIS：setsid 後不在 Claude Code 的程序群組裡，行為應相同）。
+- **引擎不再跟著對話死（0.8.0 起）**：0.7.x 以前 runner 是背景 Bash 的子程序，2026-09-13 實測主程式（headless `claude -p`）一退出 runner 與引擎就一起消失；2026-11-26 一個 run 跑滿背景指令的 2 小時上限被砍。0.8.0 的 `--start` 用 detached 起 runner（Windows：DETACHED_PROCESS＋新程序群組、不進「父程序結束就殺」的 job；macOS／Linux：setsid），啟動者立刻結束，runner 的父程序就不在了。2026-11-26 Windows 實測兩種情況 runner 與引擎都存活：`claude -p` 正常結束、`taskkill /T /F` 強制殺掉整棵 Claude 程序樹（同一個 Bash 裡的 `sleep` 一起死了）。**代價**：關掉 Claude Code 不會停掉引擎，要停一律 `--stop`；能自動停它的只有 `maxIdleChecks`、`maxMinutes`、`maxBudgetUsd`。macOS 未實跑（HYPOTHESIS：setsid 後不在 Claude Code 的程序群組裡，行為應相同）。
 - **成本**：每次 run 是一個獨立 session，任務再小也有固定開銷（實測極簡任務約 0.8 USD）；預設跟著起它的對話的模型，所以想省可以先把對話切成小模型再叫 goal，或在設定檔固定 `engine.model`。
 - **壓縮空轉熔斷（實測）**：`engine.autocompact` 設 100000 且每回合灌 25KB 工具輸出時，Claude Code 在第 3 次壓縮後以 `rapid_refill_breaker` 終止（「Autocompact is thrashing」）。這是引擎的保護，不是漂移；錨定在那三次壓縮都正常注回、沒有重做。對策：不要把 autocompact 調太小、任務裡讀大檔要分小塊、必要時提高 autocompact。
 - **4000 字元上限算的是整段 prompt，不只第一行**（2026-09-12 實測：第一行 156 字、整段 6368 字 → `Goal condition is limited to 4000 characters (got 6361)`，0 回合 0 成本就退；使用者實際踩到 got 12511）。所以 `/goal` prompt 只放條件＋一句指向錨定區，任務全文、工作清單、帳本規則全走 anchor.md 的系統提示；`lib/goal-head.js` 與 `engine.js` 對整段 prompt 做 ≤3900 硬檢查，超過直接報錯不上車。條件本身超長 → 第一行換指針句、全文放 anchor「完成條件全文」，並要求引擎第一則回覆先把它貼進對話（檢查器在對話裡看得到）。summary 若出現 `goal_error` 就是引擎拒收，`ok:false`、`goal_set:false`。

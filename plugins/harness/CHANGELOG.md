@@ -2,6 +2,10 @@
 
 All notable changes to this plugin will be documented in this file.
 
+## [0.22.3] - 2026-12-22
+### Fixed
+- 對齊回合範本從一次問一題改成第一則一次列完所有問題、每題附建議答案，依賴題標明條件
+
 ## [0.22.2] - 2026-11-24
 ### Changed
 - /harness:review 的 token 花費改讀 cc-statusline 1.10.0 的每則用量紀錄（`~/.claude/usage-data/records/`），不再自己從對話紀錄蒐集用量、不再自己計價。總額、排名照舊讀明細檔，診斷時用紀錄的檔與行對到對話紀錄那一列，金額跟 cc-statusline 完全一致；對話紀錄只拿來看內容（工具結果大小、重複讀檔、使用者回合、壓縮標記）。
