@@ -77,12 +77,15 @@ if (want('b5')) {
   check('b5', fs.existsSync(rat) && /## Phase 0/.test(read(rat)) && /## Phase 6/.test(read(rat)), 'references/rationale.md 存在且依 Phase 分節');
 }
 
-// ── b8：訪談合併三題的例外段落，一次一題的規則句仍在 ──
+// ── b8：訪談第一則一次列完所有題目，舊的一次一題規則不可殘留 ──
 if (want('b8')) {
   const p3 = read(path.join(PHASES, 'phase-3-interview.md'));
-  check('b8', /唯一的例外：Q4、Q10、Q11 合成同一則訊息問/.test(p3) && /彼此的答案不影響另外兩題的選項與推薦/.test(p3), 'phase-3 寫明 Q4／Q10／Q11 合併與理由');
-  check('b8', /一次一題，不要湊成一次 AskUserQuestion/.test(p3), 'phase-3 仍保留「一次一題」規則句');
-  check('b8', /合併一則/.test(read(path.join(PHASES, 'questions', 'how-to-ask.md'))), 'how-to-ask.md 有合併一則的講法');
+  const how = read(path.join(PHASES, 'questions', 'how-to-ask.md'));
+  check('b8', /第一則就把所有要問的題列完，不要一次一題/.test(p3) && /只列變了的那幾項/.test(p3), 'phase-3 寫明第一則一次列完、只補問變了的部分');
+  check('b8', /U1 不能靠「照建議」當作確認/.test(p3), 'phase-3 寫明沒講明是測試環境的一律當正式環境');
+  check('b8', /第一則怎麼排/.test(how) && /全部同意就回「照建議」/.test(how), 'how-to-ask.md 有一次列完的排法');
+  const left = [path.join(INIT, 'SKILL.md'), ...walk(PHASES)].filter((f) => /合併一則|合併訊息|合成一則|逐題訪談|唯一的例外：Q4|每答一題|問每一題前|(?<!不要)一次一題/.test(read(f)));
+  check('b8', left.length === 0, `init 流程檔沒有舊的一次一題寫法${left.length ? '：' + left.map((f) => path.basename(f)).join('、') : ''}`);
 }
 
 // ── b9：形狀目錄列數與文字一致（不寫死會過時的數字）──

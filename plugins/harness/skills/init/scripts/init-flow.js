@@ -10,7 +10,7 @@
  * 用法：
  *   node init-flow.js start   <目標> [--headless] [--reference] [--resume|--restart]   Phase 0 拍完快照後跑
  *   node init-flow.js mode    <目標> normal|reference                        Phase 0-2 判定後跑
- *   node init-flow.js answer  <目標> <題號> (--file <檔> | --json - | --json '<JSON>')   每答一題跑一次
+ *   node init-flow.js answer  <目標> <題號> (--file <檔> | --json - | --json '<JSON>')   收到回覆後每一題跑一次
  *   node init-flow.js catalog <目標> (--file <檔> | --json - | --json '<JSON 陣列>')    形狀目錄逐列去向（Phase 4 推導完）
  *   node init-flow.js rules   <目標> (--file <檔> | --json - | --json '<JSON 陣列>')    規則分層處置（.claude/rules/ 每份檔的載入方式與搬來的段落；Phase 4）
  *   node init-flow.js waive   <目標> <檢查 id> --match <命中內容的一段> --reason <理由>   init-verify 誤判的豁免
@@ -76,7 +76,7 @@ function gate(s, n) {
   }
   if (n === 4) {
     const p = L.answersPath(land);
-    if (!fs.existsSync(p)) miss.push(`沒有答案檔 ${p}：訪談每答一題要跑 init-flow.js answer`);
+    if (!fs.existsSync(p)) miss.push(`沒有答案檔 ${p}：訪談收到回覆後，每一題要跑一次 init-flow.js answer`);
     else {
       const a = L.readJson(p);
       if (a.runId !== s.runId) miss.push(`答案檔 ${p} 是上一次 init 留下的（runId 不同）：這次的訪談答案還沒寫進去`);

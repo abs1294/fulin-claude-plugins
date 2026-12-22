@@ -2,7 +2,7 @@
 
 以骨架為底逐檔生成。所有 `{{...}}` 必須填掉或整段刪除（該段不適用時）；**不確定的事實回 Phase 1 查證，不得留猜測**。落點中的 `<落點>` 依 Q4：單人＝workspace 根、團隊＝repo 根。
 
-**答案一律從 `<落點>/.claude/harness/init-answers.json` 讀**（Phase 3 每答一題寫進去的那一份），不憑對話記憶：本 Phase 下面每一處「Q1 的答案」「U3 確認的詞」「Q4 決定」都是指答案檔裡那一題的 `answer` 與 `data`。答案檔跟對話裡講的不一樣時，先跟使用者確認哪個對，再用 `init-flow.js answer` 改答案檔，不要直接改檔（plugin 的 `init-state-guard.js` 會擋 Write／Edit 直接改）。
+**答案一律從 `<落點>/.claude/harness/init-answers.json` 讀**（Phase 3 收到回覆後每題各寫一筆的那一份），不憑對話記憶：本 Phase 下面每一處「Q1 的答案」「U3 確認的詞」「Q4 決定」都是指答案檔裡那一題的 `answer` 與 `data`。答案檔跟對話裡講的不一樣時，先跟使用者確認哪個對，再用 `init-flow.js answer` 改答案檔，不要直接改檔（plugin 的 `init-state-guard.js` 會擋 Write／Edit 直接改）。
 
 **團隊模式（Q4 選團隊）的 `.gitignore`**：加兩行 `.claude/harness/learning/`（學習迴路的個人反思紀錄）與 `.claude/harness/.init-state.json`（init 的過程檔，被 commit 出去會讓隊友 clone 下來被 Stop 閘誤擋）；`init-answers.json` 照常進版控（重裝時是全隊共用的預設答案，裡面沒有帳密）。
 

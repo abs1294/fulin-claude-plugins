@@ -39,7 +39,7 @@ description: 當使用者說 /harness:init、「幫這個專案裝 harness」、
 | codify | 寫成可以重跑的自動測試 |
 | dry-run | 試跑（不真的執行） |
 | `03` B23、`05` §6 這類條號 | 不寫條號；要指路就寫完整檔名加節名（「`05-knowledge-protocol.md` 的『升格協議』一節」） |
-| Q2、U1、Phase 2 | 照實際問的順序連號（第一題、第二題…），不用內部代號；提到前面的題目時寫「剛才問環境的那一題」、剛才的盤點結果 |
+| Q2、U1、Phase 2 | 照列出來的順序連號（第 1 題、第 2 題…），不用內部代號；提到別的題目時寫「第 2 題（環境）」、剛才的盤點結果 |
 
 另外三條：
 - **agent 名稱第一次出現附中文職稱**：`backend-architect`（後端架構設計）、`backend-engineer`（後端實作）、`frontend-engineer`（前端實作）、`qa-engineer`（測試）、`code-reviewer`（程式碼審查）。
@@ -50,7 +50,7 @@ description: 當使用者說 /harness:init、「幫這個專案裝 harness」、
 ## 流程總覽
 
 ```
-Phase 0 前置檢查 ─→ Phase 1 盤點（唯讀） ─→ Phase 2 攤開核對 ─→ Phase 3 訪談（Q0 → U1～U3 →〔Q4＋Q10＋Q11 合併一則〕→ Q1、Q2、Q8 → Q3、Q5～Q7 → Q12 → Q9）
+Phase 0 前置檢查 ─→ Phase 1 盤點（唯讀） ─→ Phase 2 攤開核對 ─→ Phase 3 訪談（第一則一次列完：Q0 → U1～U3 → Q4、Q10、Q11 → Q1、Q2、Q8 → Q3、Q5～Q7 → Q12 → Q9）
                                                                           │
 收尾回報 ←─ Phase 6 流程圖 ←─ Phase 5 驗收（init-verify.js＋語意項＋冷啟探針） ←─ Phase 4 生成（五層＋學習迴路）
 ```
@@ -66,7 +66,7 @@ Phase 0 前置檢查 ─→ Phase 1 盤點（唯讀） ─→ Phase 2 攤開核�
 1. **進入每個 Phase 先讀完它的細節檔**（下表「進入本階段先讀」那一欄，路徑相對本檔）。每份細節檔都在 Read 單次上限內，一次讀完；沒讀完不准動手。下方各 Phase 的摘要只是導覽，不能代替細節檔。
 2. **階段由狀態檔把關，不靠自律**：Phase 0 拍完快照立刻跑 `node <本 plugin>/skills/init/scripts/init-flow.js start <目標>`（無人值守加 `--headless`；Phase 0-2 判定參考模式後跑 `init-flow.js mode <目標> reference`）；每進入下一個 Phase 先跑 `init-flow.js advance <目標> <N>`——腳本會檢查前一個 Phase 的出關條件，**exit 非 0 就是沒過，照它列的缺項補完再跑**，不准跳過。Phase 6 收尾跑 `init-flow.js done <目標>`。使用者要中止就跑 `init-flow.js abort <目標> --reason "<理由>"`。`init-flow.js status <目標>` 隨時看到哪一步、缺什麼。
 3. **init 進行中不准宣稱完成**：本 plugin 的 Stop hook（`hooks/init-stop-gate.js`）在狀態檔還沒 `done`／`aborted` 時，會擋下「安裝完成」「裝好了」這類收尾宣稱；訪談中一般的回合結束不受影響。被擋就跑 `init-flow.js status` 看缺什麼。
-4. **訪談答案每答一題就寫檔**：`node <本 plugin>/skills/init/scripts/init-flow.js answer <目標> <題號> --file <答案 JSON 檔>`（或從 stdin 用 `--json -`；PowerShell 傳 `--json '<字串>'` 會被剝掉雙引號），寫進 `<落點>/.claude/harness/init-answers.json`（格式見 `references/init-answers.schema.json`；Q4 答完前落點＝目標）。Phase 4 生成、Phase 5 的 `init-verify.js`、日後重裝都從這份讀，不從對話記憶讀。
+4. **訪談答案收到就逐題寫檔**：`node <本 plugin>/skills/init/scripts/init-flow.js answer <目標> <題號> --file <答案 JSON 檔>`（或從 stdin 用 `--json -`；PowerShell 傳 `--json '<字串>'` 會被剝掉雙引號），寫進 `<落點>/.claude/harness/init-answers.json`（格式見 `references/init-answers.schema.json`；Q4 答完前落點＝目標）。Phase 4 生成、Phase 5 的 `init-verify.js`、日後重裝都從這份讀，不從對話記憶讀。
 5. **Phase 5 先跑腳本**：`node <本 plugin>/skills/init/scripts/init-verify.js <落點>`，原始輸出貼進收尾回報；腳本做不到的語意項才由你做（清單在 `phase-5-verify.md`）。
 6. **無人值守（headless）**：照各 Phase 細節檔寫的「無人值守時」做法繼續，不停下來等回答；所有代決值在收尾回報列為「已代決」，`init-answers.json` 該題標 `delegated: true`。
 
@@ -77,7 +77,7 @@ Phase 0 前置檢查 ─→ Phase 1 盤點（唯讀） ─→ Phase 2 攤開核�
 | 0 前置檢查 | 版本比對、拍快照、五項前置檢查（git、既有設定、Codex、Playwright、git-commit） | `references/phases/phase-0-precheck.md` | 快照存在 |
 | 1 盤點 | 十三項盤點（唯讀），含專案輪廓與參考模式的原有設定 | `references/phases/phase-1-inventory.md` | — |
 | 2 攤開核對 | 一則訊息攤出專案概要草稿與盤點表，讓使用者糾正事實 | `references/phases/phase-2-review.md` | — |
-| 3 訪談 | 一次一題（只有 Q4／Q10／Q11 合併一則）；每答一題寫 `init-answers.json` | `references/phases/phase-3-interview.md`，問每一題前讀 `references/phases/questions/how-to-ask.md` | 必答題都有答案或跳過理由、答案檔通過 schema |
+| 3 訪談 | 第一則一次列完所有題目、各附建議；收到回覆後逐題寫 `init-answers.json` | `references/phases/phase-3-interview.md`，列題前讀 `references/phases/questions/how-to-ask.md` | 必答題都有答案或跳過理由、答案檔通過 schema |
 | 4 生成 | 五層＋學習迴路：文件、hook、agent、知識筆記、settings | `references/phases/phase-4-generate.md`（文件層、agent 層、知識容器層）與 `references/phases/phase-4-hooks.md`（可執行層、settings 層） | 落點有 CLAUDE.md 與 `.claude/harness/` |
 | 5 驗收 | `init-verify.js`＋語意項＋冷啟探針 | `references/phases/phase-5-verify.md` | `init-verify.js` exit 0 |
 | 6 流程圖與收尾 | 三張流程圖、完整性檢查、易讀性自檢、收尾回報 | `references/phases/phase-6-flow.md` | init-verify 重跑通過、完整性檢查 exit 0、`install-report.md` 存在（`init-flow.js done`） |
@@ -96,7 +96,7 @@ Phase 0 前置檢查 ─→ Phase 1 盤點（唯讀） ─→ Phase 2 攤開核�
 
 ## Phase 3 — 訪談
 
-進入本階段先讀 `references/phases/phase-3-interview.md`，每一題問之前讀 `references/phases/questions/how-to-ask.md` 那一題的講法。一次一題，只有 Q4、Q10、Q11 合成一則（理由在細節檔）；每答一題跑 `init-flow.js answer` 寫檔。重裝時舊的 `init-answers.json` 是每題的預設答案。
+進入本階段先讀 `references/phases/phase-3-interview.md`，列題前讀 `references/phases/questions/how-to-ask.md` 的排法與每一題的講法。第一則就把所有要問的題列完，不要一次一題；答案改變後面題目的選項時，只補問變了的部分（做法在細節檔）。收到回覆後每一題跑一次 `init-flow.js answer` 寫檔。重裝時舊的 `init-answers.json` 是每題的預設答案。
 
 ## Phase 4 — 生成（五層）
 

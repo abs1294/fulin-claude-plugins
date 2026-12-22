@@ -34,7 +34,7 @@
 | `skills/init/references/phases/phase-0-precheck.md` | 階段細節 | 版本比對、快照、五項前置檢查、兩份「裝不裝」範本 | B1 |
 | `…/phases/phase-1-inventory.md` | 〃 | 十三項盤點、原有設定預設處置、前端分類、危險動作推導 | B1 |
 | `…/phases/phase-2-review.md` | 〃 | 攤開核對（專案概要草稿、處置表、經驗清單、無人值守規則） | B1 |
-| `…/phases/phase-3-interview.md` | 〃 | 訪談順序、一次一題規則與三題合併例外、題目總表、Q1 預設 pipeline、裁切、Q4 落點、Q5 推導 | B1、B8、B4 |
+| `…/phases/phase-3-interview.md` | 〃 | 訪談順序、第一則一次列完的規則（0.22.5 前是一次一題加三題合併例外）、題目總表、Q1 預設 pipeline、裁切、Q4 落點、Q5 推導 | B1、B8、B4 |
 | `…/phases/questions/how-to-ask.md` | 〃 | 每一題對使用者怎麼講（逐題範本） | B1、B8 |
 | `…/phases/phase-4-generate.md` | 〃 | 詞彙表檔名規則、文件層、選裝 skill、agent 層、知識容器層 | B1、B4 |
 | `…/phases/phase-4-hooks.md` | 〃 | 可執行層（含學習迴路的複製）、B 類訊息寫法、settings 層接線 | B1、D1 |
@@ -429,7 +429,7 @@ learn-reflect（背景）：取 reflect 鎖 → 讀 transcript 水位線之後�
 ### 7.4 B5／B8／B9
 
 - B5：SKILL 與 phases 檔中「實際回饋／實際紀錄／實際發生過／實測／曾實測」的事故經過，原處只留一句理由（「理由見 rationale.md §<Phase>-<n>」），全文搬進 `rationale.md`，每條標原檔與段落。
-- B8：Q4、Q10、Q11 合成一則訊息（排在 U3 之後原本 Q10 的位置）；理由寫在 phase-3：三題的選項彼此不影響（Q4 決定落點與紅區語義、Q10 決定詞彙表要不要自動載入、Q11 決定註解規範），答案也不改變其他兩題的推薦；其餘維持一次一題。答案仍各自寫進 `init-answers.json` 的 Q4、Q10、Q11。
+- B8：Q4、Q10、Q11 合成一則訊息（排在 U3 之後原本 Q10 的位置）；理由寫在 phase-3：三題的選項彼此不影響（Q4 決定落點與紅區語義、Q10 決定詞彙表要不要自動載入、Q11 決定註解規範），答案也不改變其他兩題的推薦；其餘維持一次一題（0.22.5 起全部題目改在第一則一次列完，這個合併例外取消）。答案仍各自寫進 `init-answers.json` 的 Q4、Q10、Q11。
 - B9：hook-catalog 第 4 行改成「來源專案的 hook 與 plugin 自帶閘，加上之後新增的各列；實際列數以下方目錄表為準」，SKILL 不寫列數；tests 用 `init-answers` 的 hookCatalog 與目錄表列數對帳，並檢查 hook-catalog 與 SKILL 不再出現「24 支」字樣。init 的 description 第一句寫觸發詞，≤1024 字元；plugin.json description ≤400 字元、用途與觸發放最前。
 
 ## 8. 接進 init 與 review（D）
@@ -463,7 +463,7 @@ learn-reflect（背景）：取 reflect 鎖 → 讀 transcript 水位線之後�
 
 1. **size**：SKILL 主檔行數與字元數、phases 每檔字元數、兩個 description 長度。
 2. **b5-grep**：SKILL 與 phases 對「實際回饋|實際紀錄|實際發生過」0 命中；rationale.md 存在。
-3. **b8**：phase-3 有合併段與一次一題規則句。
+3. **b8**：phase-3 有合併段與一次一題規則句。（0.22.5 起改為第一則一次列完所有題目，b8 改驗新規則、並確認沒有殘留舊寫法。）
 4. **b9-catalog**：hook-catalog 目錄表列數＝golden 答案 hookCatalog 列數；hook-catalog 與 SKILL 不含「24 支」。
 5. **split-audit**：對帳腳本對原 SKILL（git 取 `6c657a7:plugins/harness/skills/init/SKILL.md`，取不到時讀 `tests/fixtures/skill-0.15.2.md` 快照）輸出 0 遺失。
 6. **fixtures**：腳本生成 4 個範例專案（單一 repo＋網頁前端、多 repo 工作區、非 git、已有 Claude Code 設定），驗形狀（`git rev-parse` 判定與 Phase 0-1 三分類一致、參考模式有 `.claude/`）。
