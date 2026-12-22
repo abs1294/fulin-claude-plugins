@@ -162,7 +162,7 @@
 - 必答（進 Phase 4 前要有答案或跳過理由）：`U1 U2 U3 Q1 Q2 Q4 Q5 Q7 Q10 Q11 Q12`；條件題 `Q0 Q3 Q6 Q8 Q9` 不在必答清單，但出現時要合法。
 - `data` 是給機械檢查用的結構化欄位，只規定 init-verify 會讀的幾個：`U3.data.confirmedTerms`（這次新增的詞，陣列）、`U3.data.originalCount`（參考模式沿用的原有條目數）、`U3.data.removedTerms`、`Q4.data.team`（布林）、`Q10.data.import`（布林）、`Q11.data.choice`（`build | reuse | none`）、`Q1.data.agents`（實際建的 agent 名單）。
 - `hookCatalog`：形狀目錄逐列的去向（Phase 5「形狀目錄逐列對帳」的機械版）；列數必須等於 `hook-catalog.md` 目錄表**扣掉類別欄「不帶」的列**之後的列數（`init-lib.js` 的 `catalogRows()` 預設就跳過它們；那些列 catalog 維護節規定不記進答案檔）。
-- 寫入時機：每答一題由 `init-flow.js answer <目標> <id>` 寫入（腳本負責合併、補日期、驗 schema），不讓模型手改整份 JSON（plugin 的 `init-state-guard.js` 擋 Write／Edit 直接改）。答案 JSON 從 `--file <檔>` 或 stdin（`--json -`）傳最穩；`--json '<字串>'` 在 PowerShell 5.1 會被剝掉雙引號、在 Bash 遇到單引號會截斷（審查 R9 實測）。腳本把解析後的結果印回來給模型核對。
+- 寫入時機：收到使用者回覆後，每一題各跑一次 `init-flow.js answer <目標> <id>` 寫入，一則回覆常常帶多題答案（腳本負責合併、補日期、驗 schema），不讓模型手改整份 JSON（plugin 的 `init-state-guard.js` 擋 Write／Edit 直接改）。答案 JSON 從 `--file <檔>` 或 stdin（`--json -`）傳最穩；`--json '<字串>'` 在 PowerShell 5.1 會被剝掉雙引號、在 Bash 遇到單引號會截斷（審查 R9 實測）。腳本把解析後的結果印回來給模型核對。
 - `verifyWaivers`：`[{ "id": "V07-paths", "match": "<命中內容的一段>", "reason": "<為什麼這筆是誤判>" }]`，由 `init-flow.js waive <目標> <id> --match <字串> --reason <理由>` 寫入；V09（hook 語法）、V10（settings JSON）、V12（帳密）、V19（hook 模組格式，0.16.3）不可豁免（審查 R8）。豁免的每一筆在 init-verify 輸出與收尾回報都列出。
 - 重裝（參考模式偵測到舊 `init-answers.json`）：舊檔先隨備份走，舊答案當這次每題的預設答案（推薦選項），新答案覆蓋。
 - schema 驗證：零相依，`init-flow.js` 與 `init-verify.js` 內建一個只支援本 schema 用到的關鍵字（type／required／enum／properties／patternProperties／items／additionalProperties）的小驗證器；tests 對它做正反兩向測試。

@@ -154,32 +154,53 @@
     "reason": "2026-12-22 使用者反映一次一題回覆太慢：訪談改成第一則一次列完所有題目、各附建議，答案改變後面題目時只補問變了的部分"
   },
   {
+    "line": 298,
+    "orig": "這會寫進 CLAUDE.md 的專案概要，之後每個需求進來，",
+    "now": "> 這會寫進 CLAUDE.md 的專案概要，之後每個需求進來，Claude 都先用它判斷這個需求落在哪一段；也會影響「動手前必讀的文件」那一題推薦哪幾份。",
+    "where": "skills/init/references/phases/questions/how-to-ask.md:30",
+    "reason": "2026-12-23 改成第一則一次列完後，必讀文件那一題就在同一則：改成指名那一題，影響範圍不變"
+  },
+  {
     "line": 308,
     "orig": "**第 10 題（用語表要不要每次自動載入；接在專案用語那一題後面問）**",
     "now": "**第 10 題（用語表要不要每次自動載入；接在專案用語那一題後面）**",
-    "where": "skills/init/references/phases/questions/how-to-ask.md:39",
+    "where": "skills/init/references/phases/questions/how-to-ask.md:40",
     "reason": "2026-12-22 使用者反映一次一題回覆太慢：訪談改成第一則一次列完所有題目、各附建議，答案改變後面題目時只補問變了的部分"
   },
   {
     "line": 309,
     "orig": "> 剛才確認的詞會寫進 `<實際檔名>`（專案用語表）。",
     "now": "> 專案用語那一題確認的詞會寫進 `<實際檔名>`（專案用語表）。",
-    "where": "skills/init/references/phases/questions/how-to-ask.md:40",
+    "where": "skills/init/references/phases/questions/how-to-ask.md:41",
     "reason": "2026-12-22 使用者反映一次一題回覆太慢：訪談改成第一則一次列完所有題目、各附建議，答案改變後面題目時只補問變了的部分"
   },
   {
     "line": 326,
     "orig": "> 3. <出貨單寫入物流商：你說 settings.py 的預設網",
     "now": "> 3. <出貨單寫入物流商：還沒確認環境，先當正式環境：做之前一律先問你。你在環境那一題說它是測試環境的話，改成只有位址被改成別的時才擋下來問你>",
-    "where": "skills/init/references/phases/questions/how-to-ask.md:62",
+    "where": "skills/init/references/phases/questions/how-to-ask.md:63",
     "reason": "2026-12-22 訪談改成第一則一次列完：後面題目的選項先算好列出，外部系統先當正式環境，要看別題答案的標明條件"
   },
   {
     "line": 371,
     "orig": "**第 12 題（要不要多裝幾個專案用的 skill；排在程式註解那一題後面）*",
     "now": "**第 12 題（要不要多裝幾個專案用的 skill；排在動手前必讀文件那一題後面）**",
-    "where": "skills/init/references/phases/questions/how-to-ask.md:107",
+    "where": "skills/init/references/phases/questions/how-to-ask.md:108",
     "reason": "B8：第 12 題的前一題改成動手前必讀文件那一題"
+  },
+  {
+    "line": 376,
+    "orig": "<Q5 保留了本機覆寫保護時加：另外，因為你有只在本機改的設",
+    "now": "> <推導出來的自動檢查有本機覆寫保護時加：另外，因為你有只在本機改的設定檔，只要第 <自動檢查那一題列出來的號碼> 題保留了「本機設定檔保護」，我會一併產生一份「每個本機設定該填什麼值、漏了會出什麼症狀」的說明，和一個碰到這些症狀（例：服務起不來、測試信寄出去）時會自動指到那份說明的 skill，這部分不用選。>",
+    "where": "skills/init/references/phases/questions/how-to-ask.md:113",
+    "reason": "2026-12-23 改成第一則一次列完後，列這一題時自動檢查那一題還沒答：改成標明看哪一題的答案，產生條件不變"
+  },
+  {
+    "line": 386,
+    "orig": "**第 9 題（只在某些分支才需要的本機覆寫；只在裝了本機覆",
+    "now": "**第 9 題（只在某些分支才需要的本機覆寫；只在自動檢查的推薦清單有本機覆寫保護、而且找到候選時列，對使用者講時排在最後；題目開頭標「第 <自動檢查那一題列出來的號碼> 題保留了本機設定檔保護才要答」）**",
+    "where": "skills/init/references/phases/questions/how-to-ask.md:123",
+    "reason": "2026-12-23 改成第一則一次列完後，列這一題時自動檢查那一題還沒答：條件跟題目總表一致，並標明看哪一題的答案"
   },
   {
     "line": 407,
@@ -194,6 +215,13 @@
     "now": "正本＝`references/hook-catalog.md`（來源專案的 hook 與 plugin 自帶閘，加上之後新增的各列，實際列數以它的目錄表為準；逐支拆成「通用形狀＋觸發條件＋專案參數」，分 A 必裝／B 盤點觸發／C 工作法觸發／D 由 plugin 提供／E 長出來才裝五類）。**沒有數量上限**——裝幾支由這個專案的事實決定。",
     "where": "skills/init/references/phases/phase-3-interview.md:82",
     "reason": "B9：不寫死「24 支 hook＋3 個 plugin」，改寫「實際列數以目錄表為準」並由 tests/run.js 核對"
+  },
+  {
+    "line": 451,
+    "orig": "| 連資料庫只准用確認過的測試帳號、密碼從環境變數帶 | 用",
+    "now": "| 連資料庫只准用確認過的測試帳號、密碼從環境變數帶 | 用別的帳號連資料庫、在指令裡直接寫密碼、或沒帶帳密就連（憑印象試密碼，連續失敗會把整台庫鎖住；postgres 這類高權帳號也在內） | api/.env.example 第 3 行的連線字串用 postgres；只放行你在環境那一題填的測試帳號，密碼從你填的環境變數讀（沒填就所有資料庫登入都擋） | guard-risky-command |",
+    "where": "skills/init/references/phases/phase-3-interview.md:97",
+    "reason": "2026-12-23 改成第一則一次列完後，列清單時測試帳號還沒問到：範例不再寫成已經答完，檢查擋的內容不變"
   },
   {
     "line": 654,
@@ -353,7 +381,7 @@
     "line": 340,
     "orig": "> - 只有自己：規則檔不進版控、不會被 commit",
     "now": "> - 只有自己：規則檔不進專案 repo 的版控、不會被 commit 進去，要改規則問你就好。",
-    "where": "skills/init/references/phases/questions/how-to-ask.md:76",
+    "where": "skills/init/references/phases/questions/how-to-ask.md:77",
     "reason": "單人模式補私人版控與備份的建議（只推私人 remote、絕不推客戶的 remote）；「不進專案 repo 版控」的規則仍在"
   },
   {
