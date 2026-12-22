@@ -1,6 +1,6 @@
 'use strict';
 // node --test plugins/session-board/tests/collab-relay-fixes.test.js
-// Review 2026-12-22 of the collaboration relay (0.91.0): a terminal member's
+// Review 2026-12-22 of the collaboration relay (0.92.0): a terminal member's
 // message is not handed over again while it lands, the queue is bounded at
 // the door, spec files whose token is dead are swept at the end.
 const test = require('node:test');

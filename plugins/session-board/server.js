@@ -485,7 +485,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Everything the server does outside its own process. A test hands in its own (deps.out) so that no window is opened,
 // no program started, nothing written to the registry and no process ended while the routes are exercised.
 const REAL_OUT = { openUrl, focusWindow, closeWindow, pickFolder, openTerminal, powershell, convertOffice, procTable, spawn, autostart, Keepalive, Notify,
-  kill: (pid) => process.kill(pid), exit: (code) => process.exit(code), gitRun: execFile, btw: (sid, cwd, question) => Aside.ask(sid, cwd, question, { env: K.cleanEnv(process.env) }), explain: (cwd, prompt, o) => Aside.explain(cwd, prompt, Object.assign({ env: K.cleanEnv(process.env) }, o)), wishRun: (args, cwd, prompt, o) => Aside.runWith(args, cwd, prompt, Object.assign({ env: K.cleanEnv(process.env) }, o)), pluginInstall: (folder, items) => PluginFit.apply(folder, items), shell: (command, cwd) => Shell.run(command, cwd) };
+  kill: (pid) => process.kill(pid), exit: (code) => process.exit(code), gitRun: execFile, btw: (sid, cwd, question, by) => by && by.provider ? Aside.askLog(by.provider, cwd, by.log, question, { env: K.cleanEnv(process.env) }) : Aside.ask(sid, cwd, question, { env: K.cleanEnv(process.env) }), explain: (cwd, prompt, o) => Aside.explain(cwd, prompt, Object.assign({ env: K.cleanEnv(process.env) }, o)), wishRun: (args, cwd, prompt, o) => Aside.runWith(args, cwd, prompt, Object.assign({ env: K.cleanEnv(process.env) }, o)), pluginInstall: (folder, items) => PluginFit.apply(folder, items), shell: (command, cwd) => Shell.run(command, cwd) };
 
 // The next steps a conversation can be given from the board: a plugin's own command, sent into it. Offered only when
 // that plugin is installed for the folder (or for the whole user); which ones fit the turn just ended is decided by
@@ -557,6 +557,15 @@ function createServer(token, port, deps = {}) {
   const codexBin = deps.codexBin || (() => Codex.findCodex());
   const copilotBin = deps.copilotBin || (() => Copilot.findCopilot());
   const geminiBin = deps.geminiBin || (() => Gemini.findGemini());
+  // Who a new conversation with nothing to follow runs on: the relay queue's current item (2026-12-11). One sitting on a
+  // CLI that is not installed falls back to Claude, and says which it fell back from. Shared by /api/new and the ones the
+  // board opens by itself - a schedule on a folder, the inbox, the automatic health check (2026-12-22: those three were
+  // always Claude while the page's own entries followed the queue). -> {provider: '' (Claude) | 'codex' | ..., fallbackFrom}
+  const queueProvider = () => {
+    const q = accounts.defaultProvider(), provider = isTurnProvider(q) ? q : '';
+    const binOf = { codex: codexBin, copilot: copilotBin, gemini: geminiBin }[provider];
+    return provider && !(binOf && binOf()) ? { provider: '', fallbackFrom: provider } : { provider, fallbackFrom: '' };
+  };
   const accounts = deps.accounts || new Accounts(path.join(DATA_DIR, 'accounts.json'), {
     dataDir: DATA_DIR,
     // the profile folder is accounts.profileDir's to name, not re-spelled here (2026-12-11); the
@@ -1999,7 +2008,7 @@ function createServer(token, port, deps = {}) {
     return p.ok ? { ok: true, note: '已用 LINE 送出：今天 ' + c.today + '、還沒做 ' + c.rest + '、看起來做完 ' + (c.done + c.answered) + '、對話在等你 ' + c.waiting } : { ok: false, error: p.error };
   })().finally(() => { digestJob = null; }));
   if (schedules && schedules.endStale) { try { schedules.endStale(); } catch (e) {} }
-  runner = deps.noSchedules ? null : new Runner(schedules, { digest: deps.digest || runDigest, goal: goal2, goalLive: goal2Live, sessions, channels, isDir, peer, peerCheck: deps.peerCheck || peerSeen, takeOver, tell: deps.tell || tell, newId: () => crypto.randomUUID(), opened: noteOpened,
+  runner = deps.noSchedules ? null : new Runner(schedules, { digest: deps.digest || runDigest, goal: goal2, goalLive: goal2Live, sessions, channels, isDir, peer, peerCheck: deps.peerCheck || peerSeen, takeOver, tell: deps.tell || tell, newId: () => crypto.randomUUID(), opened: noteOpened, newProvider: () => queueProvider().provider,
     // a health check run by a schedule syncs every account first, as the automatic and hand-sent ones do (review 2026-12-15)
     beforeSend: (text) => { if (String(text || '').trim() === '/harness:review') accounts.syncForHealthCheck(); } });
   // those opened before the board kept this (0.20.0): the schedules' own record of their runs says which
@@ -2140,7 +2149,7 @@ function createServer(token, port, deps = {}) {
       return { ok: !!(pm && pm.checked), error: (pm && pm.error) || '', behind: ((pm && pm.behind) || []).map((b) => ({ name: b.name, from: b.from, to: b.to })), board };
     },
     harnessDue: () => harnessFolders().map((p) => ({ folder: p, name: path.basename(p), st: Harness.stateOf(p) })).filter((p) => p.st.installed && p.st.due && p.st.due.length),
-    startReview: async (folder) => { try { const sync = accounts.syncForHealthCheck(); const c = channels.create(path.resolve(folder)); noteOpened(c.sessionId, 'health', path.basename(folder)); const r = channels.send(c.sessionId, '/harness:review'); fresh(); return r && r.ok === false ? r : { ok: true, sharedSync: sync.lines }; } catch (e) { return { ok: false, error: String(e.message || e) }; } },
+    startReview: async (folder) => { try { const sync = accounts.syncForHealthCheck(); const c = channels.create(path.resolve(folder), undefined, { provider: queueProvider().provider }); noteOpened(c.sessionId, 'health', path.basename(folder)); const r = channels.send(c.sessionId, '/harness:review'); fresh(); return r && r.ok === false ? r : { ok: true, sharedSync: sync.lines }; } catch (e) { return { ok: false, error: String(e.message || e) }; } },
     tell: (t, x) => (deps.tell || tell)(t, x),
   });
   if (!deps.noSchedules && !deps.noTimers) { const t = setInterval(() => { auto.tick(); }, 600000); if (t.unref) t.unref(); setTimeout(() => { auto.tick(); }, 90000).unref(); }
@@ -2324,7 +2333,7 @@ function createServer(token, port, deps = {}) {
             // the whole log came back, and an error was relabelled 'assistant' so it read as a
             // reply). before/after are item offsets here: before=N is the 120 items before N,
             // after=N the items from N on (at most 1000); neither is the newest 120.
-            const all = (ch0.log || []).map((x) => ({ id: x.id, role: x.role, text: x.text || '', tool: x.tool || undefined, ts: x.ts || 0, truncated: x.truncated || undefined, cmd: x.cmd || undefined }));   // cmd: a notice card's copyable command survives a reload (2026-12-22)
+            const all = (ch0.log || []).map((x) => ({ id: x.id, role: x.role, text: x.text || '', tool: x.tool || undefined, ts: x.ts || 0, truncated: x.truncated || undefined, cmd: x.cmd || undefined, canEdit: x.role === 'user' && ch0.provider === 'codex' && !!x.turnId ? true : undefined }));   // canEdit: Codex can go back to it (thread/revert, 2026-12-22). cmd: a notice card's copyable command survives a reload (2026-12-22)
             const off0 = (k) => { const v = q.get(k); return v != null && /^\d{1,15}$/.test(v) ? Number(v) : undefined; };
             const before0 = off0('before'), after0 = off0('after');
             let from0, items0, max0;
@@ -2577,7 +2586,8 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/commands') {
           const c = channels.get(String(q.get('sid') || ''));
           if (!c) return send(res, 404, { commands: [], error: '這不是看板裡的對話' });
-          if (isTurnProvider(c.provider)) return send(res, 200, { commands: [], usage: {} });   // Claude slash commands do not exist there
+          // Claude slash commands do not exist there; the board's own /btw does (2026-12-22, answered by that provider)
+          if (isTurnProvider(c.provider)) return send(res, 200, { commands: [{ name: 'btw', description: '順便問一句：用這個對話的內容回答，但不記進對話（由看板提供，' + PROVIDER_WORD[c.provider] + ' 回答）', argumentHint: '<要問的話>' }], usage: {} });
           const list = await channels.commandsFor(c.cwd);
           // the board running (not a test), not counted yet (just started): counted now and waited for, up to 5 s (measured
           // 2026-11-19: 2.1 s for 300 records) - answered with no counts, the list came in name order and stayed so
@@ -3100,11 +3110,14 @@ function createServer(token, port, deps = {}) {
         const question = typeof body.question === 'string' ? body.question.trim() : '';
         if (!question) return send(res, 400, { ok: false, error: '「/btw」後面要接你想順便問的話' });
         if (question.length > Aside.QUESTION_MAX) return send(res, 400, { ok: false, error: '問題太長（上限 ' + Aside.QUESTION_MAX + ' 字）' });
-        if (!S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir)) return send(res, 400, { ok: false, error: '這個對話還沒有內容，沒有東西可以拿來回答' });
+        // a Codex/Copilot/Gemini conversation has no Claude transcript: the board's log of it is what it holds, and the same
+        // provider answers (2026-12-22: it was refused as empty)
+        const ch = channels.get(sid), byLog = !!(ch && isTurnProvider(ch.provider));
+        if (byLog ? !(ch.log || []).some((x) => (x.role === 'user' || x.role === 'assistant') && x.text) : !S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir)) return send(res, 400, { ok: false, error: '這個對話還沒有內容，沒有東西可以拿來回答' });
         if (!isDir(s.cwd)) return send(res, 400, { ok: false, error: '這個 session 的資料夾已經不存在：' + s.cwd });
         if (asideBusy.has(sid)) return send(res, 409, { ok: false, error: '上一個順便問的還在回答，等它回來再問' });
         asideBusy.add(sid);
-        let r; try { r = await askAside(sid, s.cwd, question); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 200) }; } finally { asideBusy.delete(sid); }
+        let r; try { r = await (byLog ? askAside(sid, s.cwd, question, { provider: ch.provider, log: (ch.log || []).slice() }) : askAside(sid, s.cwd, question)); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 200) }; } finally { asideBusy.delete(sid); }
         return send(res, r.ok ? 200 : 502, r);
       }
       // Plugins (lib/plugins.js): check again (asks the marketplace for its newest versions), bring everything up to date
@@ -3586,6 +3599,42 @@ function createServer(token, port, deps = {}) {
         if (!text.trim() && !keep.length) return send(res, 400, { ok: false, error: '改好的訊息是空的' });
         // a member of collaborations under way: told of one again when its notice was in the part gone back from
         const inCollabs = collabList().filter((x) => x.state === 'active' && x.members.some((m) => m.sessionId === sid)), tag = (x) => '【合作 #' + x.id + '】';
+        // A Codex/Copilot/Gemini conversation has no Claude transcript (2026-12-22: it was refused as "還沒有紀錄"). Codex can
+        // go back: the turn that carries the edited words first cuts its thread before the edited message's turn
+        // (thread/revert, lib/chat.js), and only then is the board's log cut the same way - a revert that fails, a stop or a
+        // restart leaves the log whole. Copilot and Gemini have no way back: refused plainly (the page does not offer it there).
+        if (isTurnProvider(c.provider)) {
+          const word = PROVIDER_WORD[c.provider];
+          if (c.provider !== 'codex') return send(res, 400, { ok: false, error: word + ' 沒有退回到某一則的方法，這個對話不能編輯重送' });
+          if (keep.length) return send(res, 400, { ok: false, error: 'Codex 對話編輯重送時不能帶原本的圖，請拿掉圖再送' });
+          const log = Array.isArray(c.log) ? c.log : [], i = log.findIndex((x) => x && x.id === body.at && x.role === 'user');
+          if (i < 0) return send(res, 400, { ok: false, error: '找不到這則訊息，可能已經太舊、不在看板的紀錄裡了' });
+          if (!log[i].turnId || !c.threadId) return send(res, 400, { ok: false, error: '這則是看板開始記 Codex 回合編號之前送的，沒辦法退回到它，不能編輯重送' });
+          // one edit at a time: the one before has not gone back yet (its thread/revert waits for the next turn) - a second cut
+          // now would go back to the wrong turn or lose what the first put aside (review 2026-12-22)
+          if (rewinding.has(sid) || (c.revertBefore && c.revertBefore.turnId) || c._revertBusy) return send(res, 409, { ok: false, error: '上一次編輯還在退回中，等它送出後再改' });
+          rewinding.add(sid);
+          let still = false;
+          try {
+            const old = c.proc;
+            channels.stop(sid);
+            const gone = (ms) => new Promise((done) => { if (!old || old.exitCode != null || old.signalCode != null) return done(true); const t = setTimeout(() => done(false), ms); old.once('exit', () => { clearTimeout(t); done(true); }); });
+            if (!(await gone(3000))) { try { old.kill('SIGKILL'); } catch (e) {} still = !(await gone(3000)); }
+            if (channels.settled) await channels.settled(sid);
+          } finally { rewinding.delete(sid); }
+          if (still) return send(res, 409, { ok: false, error: '這個對話的上一輪停不下來，沒有重來。等一下再試' });
+          if (channels.get(sid) !== c) return send(res, 409, { ok: false, error: '這個對話在停下來的時候被關掉了，沒有重來' });
+          const j = (c.log || []).findIndex((x) => x && x.id === body.at);
+          if (j < 0) return send(res, 409, { ok: false, error: '停下來的時候這則訊息已經不在紀錄裡了，沒有重來' });
+          // something else started or queued while it stopped (a schedule, LINE, a collaboration): the edit would be taken
+          // by that turn, or go back under it - refused, nothing changed (review 2026-12-22)
+          if (c.proc || (Array.isArray(c.turnQueue) && c.turnQueue.length)) return send(res, 409, { ok: false, error: '停下來的時候這個對話又有別的訊息在跑，沒有重來。等它跑完再改' });
+          c.revertBefore = { turnId: c.log[j].turnId, atId: c.log[j].id };   // taken by the next turn only (lib/chat.js)
+          let r; try { r = channels.send(sid, text, undefined, '', undefined, { yours: true }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
+          if (r && r.ok === false) { c.revertBefore = undefined; fresh(); return send(res, 500, { ok: false, error: (r.error || '送不出去') + '。對話已停下，沒有重來' }); }
+          fresh();
+          return send(res, 200, { ok: true, sessionId: sid, inPlace: true });
+        }
         const file = S.findTranscript(sid, c.cwd, S.DEFAULTS.projectsDir);
         if (!file) return send(res, 400, { ok: false, error: '這個對話還沒有紀錄' });
         const rp = Rewind.resumePoint(file, body.at);
@@ -3755,7 +3804,7 @@ function createServer(token, port, deps = {}) {
           if (!t.root_folder || !isDir(t.root_folder)) return send(res, 400, { ok: false, error: '這串訊息還沒有分派到資料夾（或資料夾已經不存在）' });
           const x = await handOver(inbox, t, pickedIds(body));
           if (!x.ok) return send(res, 400, x);
-          const c = channels.create(t.root_folder);
+          const c = channels.create(t.root_folder, undefined, { provider: queueProvider().provider });   // (the queue's, as a new conversation from the page - 2026-12-22)
           fresh();
           return send(res, 200, { ok: true, sessionId: c.sessionId, text: x.text, count: x.count, left: x.left, signatures: x.signatures, attachments: x.attachments, attachError: x.attachError, images: x.images });
         }
@@ -3990,13 +4039,16 @@ function createServer(token, port, deps = {}) {
         // conversation fail - an unnamed provider falls back to Claude and says so, while a
         // hand-picked uninstalled one is refused with a code the page can act on.
         const named = isTurnProvider(body.provider) ? body.provider : body.provider === 'claude' ? '' : null;
-        let provider = body.by === 'line' ? '' : named !== null ? named : accounts.defaultProvider() === 'claude' ? '' : accounts.defaultProvider();
-        let fallbackFrom = '';
-        const binOf = { codex: codexBin, copilot: copilotBin, gemini: geminiBin }[provider];
-        if (provider && !(binOf && binOf())) {
-          const hint = { codex: Codex.INSTALL_HINT, copilot: Copilot.INSTALL_HINT, gemini: Gemini.INSTALL_HINT }[provider];
-          if (named !== null) return send(res, 400, { ok: false, code: 'provider-not-installed', provider, fallback: 'claude', installHint: hint, error: hint });
-          fallbackFrom = provider; provider = '';
+        let provider = '', fallbackFrom = '';
+        if (body.by === 'line') provider = '';
+        else if (named === null) ({ provider, fallbackFrom } = queueProvider());
+        else {
+          provider = named;
+          const binOf = { codex: codexBin, copilot: copilotBin, gemini: geminiBin }[provider];
+          if (provider && !(binOf && binOf())) {
+            const hint = { codex: Codex.INSTALL_HINT, copilot: Copilot.INSTALL_HINT, gemini: Gemini.INSTALL_HINT }[provider];
+            return send(res, 400, { ok: false, code: 'provider-not-installed', provider, fallback: 'claude', installHint: hint, error: hint });
+          }
         }
         const c = channels.create(path.resolve(at.path), undefined, { provider });
         if (body.by === 'line') { setSecretary(c.sessionId, true); noteOpened(c.sessionId, 'line'); }

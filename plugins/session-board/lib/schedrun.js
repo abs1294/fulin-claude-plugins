@@ -21,6 +21,7 @@
 //   ops.sessions()                -> the sessions as the board lists them
 //   ops.channels                  -> the conversations on the board (create, send, get, status)
 //   ops.isDir(path)
+//   ops.newProvider()             -> who a new conversation runs on ('' = Claude): the relay queue's current item
 //   ops.peer(session, text, mark) -> Promise<{state: 'sent' | 'failed', note}>   handed to Claude Code's messaging
 //   ops.peerCheck(session, mark)  -> 'delivered' | 'held' | ''   what the receiver's transcript shows of it so far
 //                                    (a session may take half a minute to pick a message up: measured 2026-11-15,
@@ -85,7 +86,9 @@ class Runner {
     const ch = this.ops.channels;
     // A conversation on the board, with the schedule's sentence as its next message.
     const onBoard = (how, cwd, sid, title, forkOf) => {
-      const c = ch.get(sid) || ch.create(cwd, sid);
+      // a new one runs on the relay queue's current item, as a new conversation from the page (2026-12-22: it was always
+      // Claude); one carried on or forked keeps what it was
+      const c = ch.get(sid) || ch.create(cwd, sid, how === 'new' && this.ops.newProvider ? { provider: this.ops.newProvider() } : {});
       if (!c.title && title) c.title = title;
       if (s.skipPermissions) c.skipPermissions = true;
       if (how === 'new' && s.agent) c.agent = s.agent;   // the role the schedule names, for the conversation it starts

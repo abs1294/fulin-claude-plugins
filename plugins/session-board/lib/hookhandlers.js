@@ -345,5 +345,5 @@ function runHandlerSync(spec, payload, o = {}) {
 
 module.exports = {
   HANDLER_TYPES, timeoutOf, handlerError, httpUrlError, interpolateHeaders,
-  findCli, judgeArgs, judgeText, parseVerdict, judgePrompt, hookOutput, runHandlerSync,
+  findCli, spawnPlan, judgeArgs, judgeText, parseVerdict, judgePrompt, hookOutput, runHandlerSync,
 };

@@ -1,6 +1,6 @@
 'use strict';
 // Codex usage whichever order a turn's result and its token total arrive in
-// (review 2026-12-22 of 0.92.1): tokens land as reported, the turn is counted
+// (review 2026-12-22 of 0.93.1): tokens land as reported, the turn is counted
 // once - a failed turn too, its tokens before or after its result.
 const { tmpDir } = require('./_tmp');
 const fs = require('fs'), path = require('path');

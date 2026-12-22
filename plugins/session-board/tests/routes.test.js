@@ -2609,7 +2609,7 @@ test('collaborations: started (ledger, names, bypass, briefs), read back, a deci
   const renames = () => procs.flatMap((x) => x.p.stdin.written || []).filter((w) => JSON.stringify(w).includes('/rename ' + codeA)).length;
   cb.startedAs = 'x'; cb.state = 'idle';
   for (let k = 0; k < 2; k++) await post('/api/collab/create', { goal: 'once ' + k, bypass: false, members: [{ sessionId: B, role: 'ALPHA' }, { sessionId: TT, role: 'BETA' }] });
-  // (0.91.0) an idle Claude member's process is restarted at joining so it starts with the messaging tool - and so under
+  // (0.92.0) an idle Claude member's process is restarted at joining so it starts with the messaging tool - and so under
   // its own name: no /rename is needed then, and none is sent twice
   assert.strictEqual(renames(), 0, 'renamed ' + renames() + ' times');
   assert.strictEqual(channels.get(B).startedAs, codeA, 'running under its own name');

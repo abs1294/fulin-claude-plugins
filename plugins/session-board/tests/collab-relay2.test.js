@@ -147,7 +147,7 @@ test('a collaboration under way is told the new way once: never told - everyone;
   ];
   const prov = (m) => (m.owner !== 'board' ? 'claude' : m.provider);
   const names = (c) => (C.relayRebriefTargets(c, prov) || []).map((m) => m.name);
-  // begun before the board tool (0.89 and earlier, no relayBriefV): every member's context still says SendMessage
+  // begun before the board tool (0.91 and earlier, no relayBriefV): every member's context still says SendMessage
   assert.deepStrictEqual(names({ state: 'active', members }), ['S1-A', 'S2-B', 'S3-C', 'S4-D', 'S5-T']);
   assert.deepStrictEqual(names({ state: 'active', members, relayBriefV: 1 }), ['S3-C', 'S4-D']);
   assert.strictEqual(C.relayRebriefTargets({ state: 'active', members, relayBriefV: C.RELAY_BRIEF_V }, prov), null);
