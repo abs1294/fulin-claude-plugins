@@ -23,9 +23,15 @@ function roots(extra = [], home = os.homedir(), win = process.platform === 'win3
   const add = (p) => {
     if (typeof p !== 'string' || !p.trim() || !path.isAbsolute(p)) return;
     // (by where the folder really is: a shortcut to one already listed is that one, not walked twice)
-    let real;
-    try { if (!fs.statSync(p).isDirectory()) return; real = fs.realpathSync(p); } catch (e) { return; }
-    const key = win ? real.toLowerCase() : real;
+    // (and by what it is: a Mac's disk does not tell case apart either, so /Users/me/X and /USERS/ME/X are one folder)
+    let key;
+    try {
+      const real = fs.realpathSync(p), st = fs.statSync(real, { bigint: true });
+      if (!st.isDirectory()) return;
+      // (on Windows the path, its case aside: there every drive's dev is 0 and each drive's root has the same file ID, so
+      // C:\ and D:\ would be one)
+      key = win ? real.toLowerCase() : st.ino ? 'i' + st.dev + ':' + st.ino : real;
+    } catch (e) { return; }
     if (seen.has(key)) return;
     seen.add(key); out.push(path.resolve(p));
   };

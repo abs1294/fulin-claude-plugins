@@ -40,6 +40,9 @@ function read(p, listed) {   // listed: it was just there, so not being there is
     catch (e) { if (e.code === 'ENOENT' && !listed) return null; if (n >= 10) done(BUSY); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); }
   }
 }
+// What this figure is made from, taken before anything is read (the price table too): a record or price written while it is being added up makes the
+// next look differ, and the month is added up again then (lib/usagefp.js, lib/monthly.js).
+const inputs = require(path.join(__dirname, '..', 'lib', 'usagefp.js')).fingerprint(ym);
 { const t = read(path.join(DIR, 'meta.json')); if (t !== null) { try { meta = JSON.parse(t); } catch (e) { done(BUSY); } } }
 if (!meta || !(meta.v >= 1)) done({ ok: false, error: '沒有 cc-statusline 的用量紀錄。請安裝或更新 cc-statusline 到 1.10.0 以上；第一次會在背景把全部對話整理一遍，約一兩分鐘' });
 if (!(meta.at > 0)) done({ ok: false, error: 'cc-statusline 正在把全部對話整理成用量紀錄（第一次約一兩分鐘），好了再看' });   // part of it is not a figure
@@ -152,7 +155,7 @@ function one(proj, r) {
 const list = (map, name, limit) => [...map.entries()].map(([k, v]) => Object.assign({ [name]: k }, v)).sort((a, b) => b.cost - a.cost || b.tok - a.tok).slice(0, limit || 1000);
 const daysInMonth = new Date(Number(m[1]), Number(m[2]), 0).getDate();
 process.stdout.write(JSON.stringify({
-  ok: true, month: ym, from, to, daysInMonth, computedAt: Date.now(), tookMs: Date.now() - started,
+  ok: true, month: ym, from, to, daysInMonth, computedAt: Date.now(), tookMs: Date.now() - started, inputs: inputs || undefined,
   // dataAt: when cc-statusline last brought its records up to date.
   priced: records === 0 || Object.keys(prices).length > 0, files, bytes, records, unpricedTok, approxTok, dataAt: Number.isFinite(meta.at) ? meta.at : null,
   total,

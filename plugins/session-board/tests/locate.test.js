@@ -80,7 +80,12 @@ test('a Mac: two folders differing only in case are two; an accented name writte
   assert.strictEqual(kept(true).filter((p) => p.toLowerCase() === a.toLowerCase()).length, 1, 'Windows: one');
   // (on this Windows disk both spellings are the same folder - what is checked is that the key keeps the case)
   // (a disk that keeps case apart needs the second one made; on one that does not, it is the same folder already)
-  if (process.platform !== 'win32') { fs.mkdirSync(a.toLowerCase(), { recursive: true }); assert.strictEqual(kept(false).length, 3); }
+  // (a Mac's disk, like Windows', does not tell case apart by default: there the second spelling is the same folder, listed once)
+  if (process.platform !== 'win32') {
+    fs.mkdirSync(a.toLowerCase(), { recursive: true });
+    const two = fs.statSync(a).ino !== fs.statSync(a.toLowerCase()).ino;
+    assert.strictEqual(kept(false).length, two ? 3 : 2);
+  }
   const nfd = 'Café 會議.mp4', f = put('acc/' + nfd, 7);
   assert.strictEqual((await find({ name: 'Café 會議.mp4', size: 7 }, [path.join(T, 'acc')])).path, f);
 });
