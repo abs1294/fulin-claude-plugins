@@ -2,6 +2,10 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.90.0] - 2026-12-22
+### Added
+- **Codex／Copilot／Gemini 的步驟照 Claude 的樣子顯示。** 以前三家的指令和工具要等做完才出現在對話裡，執行中只看得到「思考中」，skill 用了也看不出來。現在工具一開始就出現步驟，跟 Claude 一模一樣（就是「▸ Bash 描述」一列，不另外標執行中），做完同一步驟更新成結果，展開看輸出，失敗和被拒也跟 Claude 一樣不加字、看展開的內容和被拒提示列，不會變成兩列；回合中斷或程序死掉時，沒做完的步驟收尾成未完成，歷史紀錄也留得住。用 skill 時顯示 Skill 步驟：Copilot 看它自己的 skill 啟用事件、Gemini 看它的 activate_skill 工具、Codex 沒有 skill 工具呼叫，看它讀 `skills/<名稱>/SKILL.md`（Codex 自己解析出的讀取動作）；子代理交代顯示成 Task 步驟，跟 Claude 一樣。背景指令也照 Claude 列在資訊面板（「背景指令」逐列、做完了留 10 分鐘）：Codex 用它自己的背景終端機訊號（指令的 processId、回合結束還開著就是背景，結束時它會晚報完成）、Copilot 用 async shell 的 shellId（完成標記結束那一列）、Gemini 用 is_background 啟動回報的 Background PIDs（它沒有結束事件，之後讀背景輸出回報結束才收尾）。看板每一輪做完會結束那一家的程序，背景指令跟著結束，所以這幾列在那一輪的程序結束時收尾、寫「對話程序已結束，看板不再追蹤」，不會讓對話一直卡在「背景」；回合被中斷或失敗時還開著的指令收尾成未完成，不列成背景。同一輪用同一個 skill 兩次畫兩個 Skill 步驟；Copilot 子代理的 Task 步驟保留子代理回傳的結果。沒對齊的：Codex 若用別的方式讀 skill 內容（例如自己拼指令、不是解析得出的讀取）就只會是一條指令步驟；Gemini 背景指令沒有即時結束通知；背景指令活不過那一輪（不像 Claude 的會跨輪繼續跑）。
+
 ## [0.89.0] - 2026-12-22
 ### Changed
 - **「＋ 同資料夾開新對話」用的是目前這個對話的那一家。** 以前不管在哪一家的對話裡按，都用接力佇列目前輪到的那家開，在 Codex 對話裡按可能開出 Claude。現在 Codex／Copilot／Gemini 對話開同一家，Claude 對話和終端機 session 開 Claude；滑鼠停在按鈕上會說用哪一家。沒有對話可以跟的入口（首頁、辦公室的＋、harness 健檢、日報）照舊跟著接力佇列。

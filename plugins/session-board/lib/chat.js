@@ -707,6 +707,32 @@ class Channels {
     }
   }
 
+  // A provider background command (Codex background terminal, Copilot
+  // async shell, Gemini is_background shell - lib/codex.js, lib/copilot.js,
+  // lib/gemini.js) joins the same list Claude's task_* events feed, so the
+  // info panel draws all four the same way. state: running | completed |
+  // failed | killed, as the provider itself reported it.
+  _providerBg(c, bg, description) {
+    if (!bg || !bg.id || !bg.state) return;
+    const before = JSON.stringify(this._taskList(c));
+    if (bg.state === 'running') {
+      if (!c.tasks.has(bg.id)) c.tasks.set(bg.id, { id: bg.id, kind: 'command', name: '', description: String(description || '').slice(0, 200), lastTool: '', toolUses: 0, startedAt: Date.now(), background: true });
+    } else {
+      const t = c.tasks.get(bg.id);
+      if (t) {
+        t.endedAt = Date.now(); t.status = bg.state;
+        const done = (c.doneTasks = c.doneTasks || []);
+        done.unshift(t); if (done.length > 5) done.length = 5;
+        c.tasks.delete(bg.id);
+      }
+    }
+    if (JSON.stringify(this._taskList(c)) !== before) {
+      c.changedAt = Date.now();
+      this._emit(c, { type: 'tasks', tasks: this._taskList(c) });
+      this._emit(c, { type: 'state', status: this.status(c) });
+    }
+  }
+
   unread(c) { return c.lastResultAt > c.lastSeenAt; }
 
   seen(sid) {
@@ -1778,6 +1804,19 @@ class Channels {
     // alignConfirmed: a turn then completed, so the marker may clear.
     let alignWant = null, alignExtra = null, alignVerified = false, alignConfirmed = false, alignFailed = false, cfgWant = null, alignEff = null, alignOld = null;   // alignEff: the values Codex actually reported (a downgrade it chose, below); alignOld: the sticky values before the override, to tell a downgrade from an override ignored
     const pending = new Map();   // a tool's start joined to its completion (all three providers)
+    const liveSteps = new Map(); const doneSteps = new Set();   // steps drawn running, not yet completed (2026-12-22, as Claude's appear at call time)
+    // A step still running when the turn ends (stopped, process died, the
+    // provider never reported it) settles as not-done in the log and on
+    // the page - it must not spin forever, and history must not lose it.
+    const settleSteps = () => {
+      for (const st of liveSteps.values()) {
+        const ev = { type: 'tool', useId: st.useId, tool: st.tool, rawTool: st.rawTool, toolInput: st.toolInput,
+          toolFailed: true, text: st.text, detail: '這一輪結束了，這一步沒有回報完成' };
+        this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text, detail: ev.detail, useId: ev.useId || undefined, toolFailed: true });
+        this._emit(c, ev);
+      }
+      liveSteps.clear();
+    };
     const quota = (text) => { if (this.onQuotaExhausted) { try { this.onQuotaExhausted(c, text); } catch (e) {} } };
     const applyEvents = (evs) => {
       for (const ev of evs) {
@@ -1815,7 +1854,15 @@ class Channels {
           ProviderUsage.noteCopilotCall(u, ev); if (ev.model) c.modelSeen = ev.model; continue;   // cumulative and this month's share, one place (2026-12-11)
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
+        else if (ev.type === 'tool-start') {
+          // drawn now, logged on completion: the log (and its replay)
+          // carries each step once, with its outcome
+          if (ev.useId) { liveSteps.set(ev.useId, ev); doneSteps.delete(ev.useId); }   // an id started again is a new step: its completion is not a duplicate (review 2026-12-22, Gemini re-declares a toolCallId)
+        }
         else if (ev.type === 'tool') {
+          if (ev.bg) this._providerBg(c, ev.bg, ev.text);   // before the dedupe: a background command's late completion is its row ending, not a second step
+          if (ev.useId && doneSteps.has(ev.useId)) continue;   // a completion said twice is one step
+          if (ev.useId) { liveSteps.delete(ev.useId); doneSteps.add(ev.useId); }
           // detail/input ride in the log (capped) so the transcript copy
           // carries a real tool_use/tool_result pair, not just a summary
           this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text,
@@ -1874,6 +1921,20 @@ class Channels {
             ProviderUsage.noteCopilotResult(u, ev);   // added as reported, cumulative and this month's share (2026-12-11)
             ev.copilotUsage = Object.assign({}, u);
           }
+          // A Codex command still open at turn end runs on as a background
+          // terminal: it joins the background list, and its step settles as
+          // launched (as Claude's background Bash step does) - the late
+          // item/completed ends the row, above.
+          for (const st of [...liveSteps.values()]) {
+            if (st.bg && st.bg.pending && !ev.isError) {   // a stopped/failed turn's open command settles as not done (below), not as launched
+              liveSteps.delete(st.useId); doneSteps.add(st.useId);
+              this._providerBg(c, { id: st.bg.id, state: 'running' }, st.text);
+              const ev2 = { type: 'tool', useId: st.useId, tool: st.tool, rawTool: st.rawTool, toolInput: st.toolInput, toolFailed: false, text: st.text, detail: st.detail || '' };
+              this._turnLog(c, { role: 'tool', tool: ev2.tool, text: ev2.text, detail: ev2.detail || undefined, useId: ev2.useId || undefined });
+              this._emit(c, ev2);
+            }
+          }
+          settleSteps();   // nothing else is still running once the turn is over
           if (ev.quotaExhausted) quota(ev.text);   // whichever provider reported it (2026-12-18: one call, not one per branch)
           if (ev.isError && ev.text) this._turnLog(c, { role: 'error', text: ev.text });
           if (!ev.isError) c.lastResultAt = Date.now();
@@ -2518,12 +2579,12 @@ class Channels {
     // the whole reply (red-team 2026-12-19). stop() reaches it through
     // c._turnFlush, because stop takes c.proc away before finish can run.
     const flushPending = () => {
-      if (!ad.flush) return;
-      for (const ev of ad.flush(pending)) {
+      if (ad.flush) for (const ev of ad.flush(pending)) {
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
-        else if (ev.type === 'tool') this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
+        else if (ev.type === 'tool') { this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text }); if (ev.useId) liveSteps.delete(ev.useId); }
         this._emit(c, ev);
       }
+      settleSteps();   // stopped or dead mid-step: the running steps settle, for every provider
     };
     c._turnFlush = flushPending;
     const finish = async (errText) => {
@@ -2533,6 +2594,11 @@ class Channels {
       if (c._turnFlush === flushPending) c._turnFlush = null;
       if (!sawResult) flushPending();
       c.proc = null;
+      // A provider background command lives in this process's tree, and the
+      // board ends the process after every turn (rpcEnd): no late completion
+      // can arrive once it is gone, so its row ends here instead of holding
+      // the conversation in 'background' forever (review 2026-12-22).
+      for (const id of [...c.tasks.keys()]) if (/^(codex|copilot|gemini):/.test(id)) this._providerBg(c, { id, state: 'untracked' });
       rpcDisarm();
       if (c._decisionIds) for (const [id, e] of [...c._decisionIds]) if (e && e.proc === p) c._decisionIds.delete(id);
       this._clearPending(c);   // an approval card whose process is gone must not linger on the page

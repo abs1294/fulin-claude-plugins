@@ -71,7 +71,10 @@ test('normalize: init, delta text joined, tool use+result joined, result usage s
   assert.deepStrictEqual(Gemini.normalize({ type: 'message', role: 'assistant', content: '一答', delta: true }, pending), []);
   // the deltas flush whole before the tool line, in order
   assert.deepStrictEqual(Gemini.normalize({ type: 'tool_use', tool_name: 'read_file', tool_id: 't1', parameters: { file_path: 'a.js' } }, pending),
-    [{ type: 'assistant', text: '第一答' }]);
+    [{ type: 'assistant', text: '第一答' },
+     { type: 'tool-start', useId: 't1', tool: 'Read', rawTool: 'read_file', toolInput: { file_path: 'a.js' },
+       text: 'a.js', detail: '' }],
+    'text first, then the running step, as Claude\'s order is (2026-12-22)');
   assert.deepStrictEqual(Gemini.normalize({ type: 'tool_result', tool_id: 't1', status: 'success', output: 'code' }, pending),
     [{ type: 'tool', useId: 't1', tool: 'Read', rawTool: 'read_file', toolInput: { file_path: 'a.js' }, toolFailed: false, text: 'a.js', detail: 'code' }]);
   const done = Gemini.normalize({ type: 'result', status: 'success', stats: { models: {
@@ -181,7 +184,10 @@ test('normalizeAcp: chunks joined, tool joined to its update, usage and plan rec
   // the chunks flush whole before the tool line, in order
   assert.deepStrictEqual(up({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read', kind: 'read',
     status: 'pending', rawInput: { file_path: 'a.js' }, locations: [{ path: 'a.js' }] }),
-    [{ type: 'assistant', text: '第一答' }]);
+    [{ type: 'assistant', text: '第一答' },
+     { type: 'tool-start', useId: 't1', tool: 'Read', rawTool: 'Read', toolInput: { file_path: 'a.js' },
+       toolFailed: false, text: 'a.js', detail: '' }],
+    'text first, then the running step, as Claude\'s order is (2026-12-22)');
   assert.deepStrictEqual(up({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'in_progress' }), []);
   assert.deepStrictEqual(up({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed',
     content: [{ type: 'content', content: { type: 'text', text: 'code' } }] }),
@@ -210,7 +216,7 @@ test('normalizeAcp: chunks joined, tool joined to its update, usage and plan rec
   assert.deepStrictEqual(Gemini.normalizeAcp(null, pending), []);
   // turn end: accumulated text and a tool that never reported back are kept
   assert.deepStrictEqual(up({ sessionUpdate: 'tool_call', toolCallId: 't9', title: 'Run', kind: 'execute',
-    status: 'pending', rawInput: { command: 'ls' } }), [{ type: 'assistant', text: '尾' }],
+    status: 'pending', rawInput: { command: 'ls' } }).map((x) => x.type), ['assistant', 'tool-start'],
     'text before the tool flushes at the tool_call, not merged with what follows');
   const tail = Gemini.flushPending(pending);
   assert.deepStrictEqual(tail.map((x) => [x.type, x.text]), [['tool', 'ls']],
@@ -507,7 +513,8 @@ test('red-team 2026-12-19: a reply that never completes is kept, and a last line
   const p2 = new Map();
   Gemini.normalize({ type: 'tool_use', tool_name: 'read_file', tool_id: 't', parameters: { file_path: 'a' } }, p2);
   const again = Gemini.normalize({ type: 'tool_use', tool_name: 'write_file', tool_id: 't', parameters: { file_path: 'b' } }, p2);
-  assert.deepStrictEqual(again.map((x) => [x.tool, x.text]), [['Read', 'a']], 'the first tool is drawn, not overwritten');
+  assert.deepStrictEqual(again.map((x) => [x.type, x.tool, x.text]), [['tool', 'Read', 'a'], ['tool-start', 'Write', 'b']],
+    'the first tool is drawn, not overwritten; the second starts its own step');
 });
 
 test('red-team 2026-12-19: settings.json shapes we do not understand are kept, never written over', (t) => {

@@ -175,6 +175,8 @@ const isQuotaError = (text) => quotaSays(text, [QUOTA_LIST, QUOTA_MORE]);     //
 const isQuotaWarning = (text) => quotaSays(text, [QUOTA_LIST]);             // a heads-up: the list's wordings only
 
 const str = Codex.str;   // shared cap (lib/codex.js)
+// skill name -> unpaired draws this turn: + drawn by the skill tool, - by skill.invoked
+const skillPairs = (pending) => { if (!(pending.get('__skills') instanceof Map)) pending.set('__skills', new Map()); return pending.get('__skills'); };
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 
 // Copilot's tool names -> the board's tool words (the page's icons/labels know the Claude ones).
@@ -215,17 +217,77 @@ function normalize(e, pending = new Map()) {
     }
     case 'tool.execution_start': {
       const id = str(d.toolCallId || d.id, 80), name = str(d.toolName || d.name, 80);
-      if (id) pending.set(id, { name, args: d.arguments || d.args || {} });
-      return [];
+      const args = d.arguments || d.args || {};
+      if (id) pending.set(id, { name, args });
+      if (!name) return [];
+      // the skill tool and skill.invoked are the same act said twice; the
+      // invoked event (below) is the step, so the tool call's start draws
+      // nothing and its completion draws only if no invoked event came
+      if (name === 'skill') return [];
+      return [{ type: 'tool-start', useId: id, tool: TOOL_WORD[name] || name, rawTool: name,
+        toolInput: args && typeof args === 'object' ? args : {}, text: toolText(name, args),
+        detail: str(args && args.command, 4000) }];
+    }
+    case 'skill.invoked': {
+      // Copilot's own signal a skill was taken up (SDK session events):
+      // name + the SKILL.md path. Drawn as Claude's Skill step.
+      const name = str(d.name, 80);
+      if (!name) return [];
+      // the skill tool and skill.invoked are one act said twice, in either
+      // order: each one pairs with one of the other side, so a skill used
+      // twice in a turn is still two steps (review 2026-12-22)
+      const sk = skillPairs(pending);
+      if ((sk.get(name) || 0) > 0) { sk.set(name, sk.get(name) - 1); return []; }   // the skill tool already drew it
+      sk.set(name, (sk.get(name) || 0) - 1);
+      return [{ type: 'tool', useId: '', tool: 'Skill', rawTool: 'skill', toolInput: { skill: name }, toolFailed: false, text: name, detail: str(d.path, 500) }];
+    }
+    case 'subagent.started': {
+      const id = str(d.toolCallId || d.id, 80);
+      const name = str(d.agentDisplayName || d.agentName, 80);
+      // the task tool call carrying it already drew the step, and its
+      // completion carries the result (review 2026-12-22)
+      if (id && pending.get(id)) return [];
+      if (id) pending.set(id, { name: 'task', args: { description: name }, subOnly: true });
+      return [{ type: 'tool-start', useId: id, tool: 'Task', rawTool: 'task', toolInput: { description: name }, text: name, detail: '' }];
+    }
+    case 'subagent.completed':
+    case 'subagent.failed': {
+      const id = str(d.toolCallId || d.id, 80);
+      const was = pending.get(id);
+      if (was && !was.subOnly) { if (e.type === 'subagent.failed') was.subFailed = str(d.error, 1000) || '子代理失敗'; return []; }   // the task tool's completion ends the step, with the result
+      pending.delete(id);
+      const name = str(d.agentDisplayName || d.agentName, 80);
+      return [{ type: 'tool', useId: id, tool: 'Task', rawTool: 'task', toolInput: { description: name },
+        toolFailed: e.type === 'subagent.failed', text: name, detail: str(d.error, 1000) }];
     }
     case 'tool.execution_complete': {
       const id = str(d.toolCallId || d.id, 80), was = pending.get(id) || {};
       pending.delete(id);
       const name = was.name || str(d.toolName || d.name, 80) || 'tool';
+      if (name === 'skill' && was.args) {
+        const sn = str(was.args.name || was.args.skill, 80), sk = skillPairs(pending);
+        if ((sk.get(sn) || 0) < 0) { sk.set(sn, sk.get(sn) + 1); return []; }   // skill.invoked already drew it
+        sk.set(sn, (sk.get(sn) || 0) + 1);   // a later skill.invoked is the same act
+      }
       const res = d.result && typeof d.result === 'object' ? d.result : {};
-      const detail = str(typeof d.result === 'string' ? d.result : res.content || res.output || d.output || d.error, 2000).trim();
-      const failed = d.success === false || res.success === false || !!d.error || !!res.error || (Number.isInteger(d.exitCode) && d.exitCode !== 0);
-      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: was.args && typeof was.args === 'object' ? was.args : {}, toolFailed: failed, text: toolText(name, was.args), detail }];
+      const detail = str(typeof d.result === 'string' ? d.result : res.content || res.output || d.output || d.error || was.subFailed, 2000).trim();
+      const failed = d.success === false || res.success === false || !!d.error || !!res.error || (Number.isInteger(d.exitCode) && d.exitCode !== 0) || !!was.subFailed;
+      // Background shells (Copilot CLI shell suite, 2026-12-22): bash /
+      // powershell with mode:'async' (or detach) return at launch with a
+      // shellId; a sync command still running at initial_wait moves to the
+      // background the same way. read_*/stop_*/list_* address it by
+      // shellId, and a finished shell's result ends "<shellId: N completed
+      // with exit code X>". Listed with Claude's background commands.
+      const a = was.args && typeof was.args === 'object' ? was.args : {};
+      const sc = res.structuredContent && typeof res.structuredContent === 'object' ? res.structuredContent : {};
+      const shellId = str(a.shellId || sc.shellId, 80);
+      const doneMark = detail.match(/<shellId:\s*([^\s>]+) completed with exit code (-?\d+)>/);
+      let bg;
+      if ((name === 'bash' || name === 'powershell') && (a.mode === 'async' || a.detach || shellId) && !doneMark && !failed)
+        bg = { id: 'copilot:' + (shellId || id), state: 'running' };
+      else if (doneMark) bg = { id: 'copilot:' + doneMark[1], state: doneMark[2] === '0' ? 'completed' : 'failed' };
+      else if (/^stop_(bash|powershell)$/.test(name) && shellId) bg = { id: 'copilot:' + shellId, state: 'killed' };
+      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: a, toolFailed: failed, text: toolText(name, was.args), detail, ...(bg ? { bg } : {}) }];
     }
     case 'assistant.usage':   // per model call, when a CLI version lets it through (some filter it out)
       return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0, model: str(d.model, 60) || undefined }];

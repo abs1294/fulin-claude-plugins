@@ -149,7 +149,7 @@ const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.
 const TOOL_WORD = {
   run_shell_command: 'Bash', read_file: 'Read', read_many_files: 'Read', write_file: 'Write',
   replace: 'Edit', grep_search: 'Grep', glob: 'Glob', list_directory: 'Glob',
-  web_fetch: 'WebFetch', google_web_search: 'WebSearch', save_memory: 'Memory',
+  web_fetch: 'WebFetch', google_web_search: 'WebSearch', save_memory: 'Memory', activate_skill: 'Skill',
 };
 function toolText(a) {
   if (!a || typeof a !== 'object') return '';
@@ -240,6 +240,8 @@ function normalize(e, pending = new Map()) {
         const was = pending.get(id);
         if (was) out.push({ type: 'tool', useId: id, tool: TOOL_WORD[was.name] || was.name || 'tool', text: toolText(was.args), detail: '' });
         pending.set(id, { name, args: e.parameters || {} });
+        out.push({ type: 'tool-start', useId: id, tool: TOOL_WORD[name] || name || 'tool', rawTool: name,
+          toolInput: e.parameters && typeof e.parameters === 'object' ? e.parameters : {}, text: toolText(e.parameters), detail: '' });
       }
       else if (name) out.push({ type: 'tool', useId: '', tool: TOOL_WORD[name] || name, text: toolText(e.parameters), detail: '' });
       return out;
@@ -294,6 +296,9 @@ const ACP_KIND_WORD = {
 };
 function acpToolWord(tc) {
   const t = tc && typeof tc === 'object' ? tc : {};
+  // activate_skill is Gemini's own skill tool (its name argument is the
+  // skill): a Skill step as Claude's is, whatever kind rides along
+  if (str(t.title, 80) === 'activate_skill') return 'Skill';
   return ACP_KIND_WORD[t.kind] || TOOL_WORD[str(t.title, 80)] || str(t.title, 80) || 'tool';
 }
 // A command shown on a card, capped - and the cap said, so a truncated
@@ -394,7 +399,7 @@ function approvalDecision(params, choice) {
 }
 
 // One finished (or flushed) ACP tool call as a board tool line.
-function acpToolLine(id, e, failed) {
+function acpToolLine(id, e, failed, started) {
   const args = e.args && typeof e.args === 'object' ? e.args : {};
   let detail = contentText(e.content) || diffSummary(e.content);
   if (!detail && typeof e.rawOutput === 'string') detail = str(e.rawOutput, 2000);
@@ -404,11 +409,24 @@ function acpToolLine(id, e, failed) {
   detail = detail.trim();
   if (failed && !detail) detail = '失敗';
   const title = str(e.title, 300);
+  // Background shells (Gemini CLI shell tool docs, 2026-12-22):
+  // run_shell_command with is_background returns at launch, its result
+  // naming the Background PIDs; list_background_processes /
+  // read_background_output address them by pid. No exit event exists, so
+  // the row ends when a later read/list result reports that pid finished -
+  // until then it honestly stays listed as running.
+  let bg;
+  if (!started && args.is_background && !failed) {
+    const m = detail.match(/Background PIDs?:?\s*(\d+)/i);
+    bg = { id: 'gemini:' + (m ? m[1] : id), state: 'running' };
+  } else if (!started && /background/.test(title) && args.pid != null && /\b(completed|exited|finished|terminated)\b/i.test(detail)) {
+    bg = { id: 'gemini:' + str(String(args.pid), 80), state: 'completed' };
+  }
   return {
-    type: 'tool', useId: id, tool: acpToolWord(e), rawTool: title || str(e.kind, 80) || 'tool',
+    type: started ? 'tool-start' : 'tool', useId: id, tool: acpToolWord(e), rawTool: title || str(e.kind, 80) || 'tool',
     toolInput: args, toolFailed: !!failed,
     text: toolText(args) || locationsText(e.locations) || (title !== acpToolWord(e) ? title : ''),
-    detail,
+    detail, ...(bg ? { bg } : {}),
   };
 }
 const THOUGHT_KEY = '\0thought';
@@ -468,6 +486,9 @@ function normalizeAcp(update, pending = new Map()) {
           // reported back: drawn as it stands, not overwritten and lost
           if (was && u.sessionUpdate === 'tool_call') out.push(acpToolLine(id, was, false));
           pending.set(id, e);
+          // the step appears when the tool starts, as Claude's does; its
+          // completion updates the same step (chat.js joins by useId)
+          if (u.sessionUpdate === 'tool_call') out.push(acpToolLine(id, e, false, true));
         }
         return out;
       }

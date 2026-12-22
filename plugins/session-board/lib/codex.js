@@ -354,6 +354,64 @@ const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.
 // to an approval request about it (the fileChange patch lives on the
 // started item, not on the request). Unknown notifications yield nothing:
 // a new Codex version adding kinds must not break the conversation.
+// Codex has no skill tool call: using a skill is reading its SKILL.md, and
+// the app-server says so itself - commandActions carries the parsed read
+// with its path (CommandAction::Read). A read of skills/<name>/SKILL.md is
+// the skill being taken up, drawn as Claude's Skill step is. Editing one
+// (fileChange) or grepping it is not this: only the parsed read counts.
+function skillNameOf(it) {
+  const acts = Array.isArray(it.commandActions) ? it.commandActions : [];
+  for (const a of acts) {
+    if (!a || a.type !== 'read' || typeof a.path !== 'string') continue;
+    const m = /[\\/]skills[\\/]([^\\/]+)[\\/]SKILL\.md$/i.exec(a.path);
+    if (m) return m[1].slice(0, 80);
+  }
+  return '';
+}
+
+// One item as a step, at its start (done=false: Claude's step appears when
+// the tool is called, before it finishes) and at its completion, where the
+// same step gains its outcome. null for items that are not steps.
+function itemStep(it, done) {
+  const failed = it.status === 'failed' || it.status === 'declined' || !!it.error;
+  const declined = it.status === 'declined';   // the user said no: drawn not-done, but not a tool failure (no PostToolUseFailure)
+  const base = { type: done ? 'tool' : 'tool-start', useId: str(it.id, 80) };
+  const outcome = done ? { toolFailed: failed, declined: declined || undefined } : {};
+  if (it.type === 'commandExecution') {
+    const skill = skillNameOf(it);
+    if (skill) return { ...base, tool: 'Skill', rawTool: 'skill', toolInput: { skill }, ...outcome,
+      text: skill, detail: done ? str(it.aggregatedOutput, 2000).trim() : str(it.command, 1000) };
+    const out = str(it.aggregatedOutput, 2000).trim();
+    // Background terminals (app-server docs, 2026-12-22): a unified-exec
+    // command carries a processId; still open when its turn ends it runs on
+    // in the background (thread/backgroundTerminals/list names it), and its
+    // item/completed arrives late when the process ends. Some versions
+    // settle the item at turn end with "[Still running in the background]"
+    // as the last output line instead. Either way the board lists it with
+    // Claude's background commands; a foreground command (completes inside
+    // its turn) is never listed, as Claude's is not.
+    const pid = str(it.processId, 80);
+    const bg = !pid ? undefined : !done ? { id: 'codex:' + pid, pending: true }
+      : /\[Still running in the background\]/.test(out) ? { id: 'codex:' + pid, state: 'running' }
+      : { id: 'codex:' + pid, state: failed || (Number.isInteger(it.exitCode) && it.exitCode !== 0) ? 'failed' : 'completed' };
+    return { ...base, tool: 'Bash', rawTool: 'shell', toolInput: { command: str(it.command, 4000) }, ...(bg ? { bg } : {}),
+      ...(done ? { toolFailed: failed || (Number.isInteger(it.exitCode) && it.exitCode !== 0), declined: declined || undefined } : {}),
+      text: str(it.command, 300), detail: done ? out + (Number.isInteger(it.exitCode) && it.exitCode ? '\n（結束碼 ' + it.exitCode + '）' : '') : str(it.command, 4000) };
+  }
+  if (it.type === 'fileChange') {
+    const changes = Array.isArray(it.changes) ? it.changes : [];
+    const text = changes.map((c) => (c && c.path ? String(c.path) : '')).filter(Boolean).join('、').slice(0, 300);
+    return { ...base, tool: 'Edit', rawTool: 'apply_patch', toolInput: { changes: it.changes }, ...outcome, text: text || '改了檔案', detail: done ? str(it.error && it.error.message, 1000) : text };
+  }
+  if (it.type === 'webSearch') return { ...base, tool: 'WebSearch', rawTool: 'web_search', toolInput: { query: str(it.query, 1000) }, ...outcome, text: str(it.query, 300), detail: '' };
+  if (it.type === 'mcpToolCall') return { ...base, tool: str(it.tool, 80) || 'MCP', rawTool: 'mcp__' + str(it.server, 80) + '__' + str(it.tool, 80), toolInput: it.arguments || {}, ...outcome, text: str(it.server, 120), detail: done ? str(it.error && it.error.message, 1000) : '' };
+  // a subagent handed work, as Claude's Task step is drawn
+  if (it.type === 'collabAgentToolCall') return { ...base, tool: 'Task', rawTool: 'collabAgentToolCall', toolInput: { prompt: str(it.prompt, 1000) }, ...outcome, text: str(it.prompt, 300), detail: done ? str(it.error && it.error.message, 1000) : '' };
+  if (['agentMessage', 'contextCompaction', 'reasoning', 'userMessage', 'hookPrompt', 'functionCallOutput', 'sleep'].includes(it.type)) return null;
+  // anything else Codex did (plan, kinds added later): one line, not silence
+  return it.type ? { ...base, tool: str(it.type, 80), rawTool: str(it.type, 80), ...outcome, text: '', detail: done ? str(it.error && it.error.message, 1000) : '' } : null;
+}
+
 function normalize(method, params, pending) {
   const p = params && typeof params === 'object' ? params : {};
   switch (method) {
@@ -373,29 +431,17 @@ function normalize(method, params, pending) {
     case 'item/started': {
       const it = p.item || {};
       if (pending && it.id) pending.set(String(it.id), it);
-      return it.type === 'reasoning' ? [{ type: 'thinking' }] : [];
+      if (it.type === 'reasoning') return [{ type: 'thinking' }];
+      const step = itemStep(it, false);
+      return step ? [step] : [];
     }
     case 'item/completed': {
       const it = p.item || {};
       if (pending && it.id) pending.delete(String(it.id));
-      const failed = it.status === 'failed' || it.status === 'declined' || !!it.error;
-      const declined = it.status === 'declined';   // the user said no: drawn not-done, but not a tool failure (no PostToolUseFailure)
       if (it.type === 'agentMessage') return str(it.text).trim() ? [Object.assign({ type: 'assistant', text: str(it.text, 200000) }, it.phase ? { phase: str(it.phase, 40) } : {})] : [];
       if (it.type === 'contextCompaction') return [{ type: 'compaction' }];   // counted for the info line (2026-12-22)
-      if (['reasoning', 'userMessage', 'hookPrompt', 'functionCallOutput', 'sleep'].includes(it.type)) return [];
-      if (it.type === 'commandExecution') {
-        const out = str(it.aggregatedOutput, 2000).trim();
-        return [{ type: 'tool', useId: str(it.id, 80), tool: 'Bash', rawTool: 'shell', toolInput: { command: str(it.command, 4000) }, toolFailed: failed || (Number.isInteger(it.exitCode) && it.exitCode !== 0), declined: declined || undefined, text: str(it.command, 300), detail: out + (Number.isInteger(it.exitCode) && it.exitCode ? '\n（結束碼 ' + it.exitCode + '）' : '') }];
-      }
-      if (it.type === 'fileChange') {
-        const changes = Array.isArray(it.changes) ? it.changes : [];
-        const text = changes.map((c) => (c && c.path ? String(c.path) : '')).filter(Boolean).join('、').slice(0, 300);
-        return [{ type: 'tool', useId: str(it.id, 80), tool: 'Edit', rawTool: 'apply_patch', toolInput: { changes: it.changes }, toolFailed: failed, declined: declined || undefined, text: text || '改了檔案', detail: str(it.error && it.error.message, 1000) }];
-      }
-      if (it.type === 'webSearch') return [{ type: 'tool', useId: str(it.id, 80), tool: 'WebSearch', rawTool: 'web_search', toolInput: { query: str(it.query, 1000) }, toolFailed: failed, declined: declined || undefined, text: str(it.query, 300), detail: '' }];
-      if (it.type === 'mcpToolCall') return [{ type: 'tool', useId: str(it.id, 80), tool: str(it.tool, 80) || 'MCP', rawTool: 'mcp__' + str(it.server, 80) + '__' + str(it.tool, 80), toolInput: it.arguments || {}, toolFailed: failed, declined: declined || undefined, text: str(it.server, 120), detail: str(it.error && it.error.message, 1000) }];
-      // anything else Codex did (plan, collab calls, kinds added later): one line, not silence
-      return it.type ? [{ type: 'tool', useId: str(it.id, 80), tool: str(it.type, 80), rawTool: str(it.type, 80), toolFailed: failed, declined: declined || undefined, text: '', detail: str(it.error && it.error.message, 1000) }] : [];
+      const step = itemStep(it, true);
+      return step ? [step] : [];
     }
     case 'turn/completed': {
       const t = p.turn || {};

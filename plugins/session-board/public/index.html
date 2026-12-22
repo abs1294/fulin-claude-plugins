@@ -10434,7 +10434,7 @@ function drawTasks() {
       const row = el(t.canOpen ? 'button' : 'div', 'tk' + (t.done ? ' fin' : '')); row.dataset.kind = t.kind === 'agent' ? 'agent' : 'bash';
       if (t.canOpen) { row.type = 'button'; row.addEventListener('click', () => openTaskPeek(s.sessionId, t)); }
       const e = el('span', 'tk-e');
-      if (t.done) e.textContent = (t.status === 'completed' ? '做完了' : t.status === 'failed' ? '失敗' : t.status === 'killed' ? '被停止' : '結束（' + t.status + '）') + ' · ' + ago(Date.now() - t.endedAt).replace(/^(?!剛剛)(.*)$/, '$1前');
+      if (t.done) e.textContent = (t.status === 'completed' ? '做完了' : t.status === 'failed' ? '失敗' : t.status === 'killed' ? '被停止' : t.status === 'untracked' ? '對話程序已結束，看板不再追蹤' : '結束（' + t.status + '）') + ' · ' + ago(Date.now() - t.endedAt).replace(/^(?!剛剛)(.*)$/, '$1前');
       else e.dataset.start = t.startedAt;
       row.append(el('span', 'dot' + (t.done ? '' : ' running')), el('span', 'tk-l', t.kind === 'agent' ? '子代理' + (t.name ? ' ' + t.name : '') : '背景指令'),
         el('span', 'tk-d', (t.description || '') + (t.lastTool ? '　·　正在用 ' + t.lastTool + (t.toolUses ? '（第 ' + t.toolUses + ' 個動作）' : '') : '')), e);
@@ -13933,7 +13933,7 @@ function place(it) {
     const prev = before ? before.previousElementSibling : col.lastElementChild;
     let d = prev && prev.matches && prev.matches('details.tools') ? prev : null;
     if (!d) { d = el('details', 'tools'); d.append(el('summary')); col.insertBefore(d, before || null); }
-    d.append(toolLine(it));
+    it._node = toolLine(it); d.append(it._node);
     const n = d.querySelectorAll('.tl').length;
     d.querySelector('summary').textContent = (n > 1 ? n + ' 個動作，最後一個：' : '') + (it.tool || '動作') + ' ' + (it.text || '');
     return;
@@ -14577,7 +14577,28 @@ function onLive(ev) {
   }
   if (ev.type === 'thinking') { const t = $('col') && $('col').querySelector('.typing'); if (t) { const sp = t.querySelector('.ld'); t.textContent = curWord() + ' 正在思考…'; t.prepend(sp || ldIcon()); } return; }
   if (ev.type === 'assistant') { liveDone(); append({ role: 'assistant', text: ev.text }); }
-  else if (ev.type === 'tool') { append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran }); drawExtras(); queueDeniedBar(); }   // (a step into a fold of steps: not a row of the conversation - the bar is told here)
+  else if (ev.type === 'tool-start') {
+    // a provider step appears when it starts, as Claude's does; its
+    // completion updates this same row (below), never a second one
+    if (!(ev.useId && items.some((x) => x.role === 'tool' && x.useId === ev.useId && x.running))) {
+      append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, running: true }); drawExtras();
+    }
+  }
+  else if (ev.type === 'tool') {
+    const was = ev.useId && items.find((x) => x.role === 'tool' && x.useId === ev.useId && x.running);
+    if (was) {
+      Object.assign(was, { tool: ev.tool, text: ev.text, detail: ev.detail, running: false, failed: !!ev.toolFailed, declined: !!ev.declined });
+      if (was._node && was._node.isConnected) {
+        const fold = was._node.closest('details.tools');
+        const fresh = toolLine(was); was._node.replaceWith(fresh); was._node = fresh;
+        if (fold) { const n = fold.querySelectorAll('.tl').length;
+          fold.querySelector('summary').textContent = (n > 1 ? n + ' 個動作，最後一個：' : '') + (was.tool || '動作') + ' ' + (was.text || ''); }
+      }
+    } else if (!(ev.useId && items.some((x) => x.role === 'tool' && x.useId === ev.useId && x.running))) {
+      append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, failed: !!ev.toolFailed, declined: !!ev.declined, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran });
+    }
+    drawExtras(); queueDeniedBar();
+  }   // (a step into a fold of steps: not a row of the conversation - the bar is told here)
   else if (ev.type === 'toolerr') { if (ev.useId) failedSteps.add(String(ev.useId)); queueDeniedBar(); }
   else if (ev.type === 'denied') append({ role: 'denied', useId: ev.useId, reason: ev.reason });
   else if (ev.type === 'peer') append({ role: 'peer', dir: ev.dir, useId: ev.useId, to: ev.to, name: ev.name, text: ev.text, ts: ev.ts, sub: ev.sub === true });
