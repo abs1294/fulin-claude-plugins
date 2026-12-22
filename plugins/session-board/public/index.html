@@ -971,6 +971,8 @@
   .hp-s { margin: 6px 0; font-size: var(--fs-md); } .hp details summary { cursor: pointer; font-size: var(--fs-sm); color: var(--dim); } .hp pre { white-space: pre-wrap; font-size: var(--fs-xs); margin: 6px 0 0; overflow-wrap: anywhere; }
   .hp-a { display: flex; gap: 6px; flex: none; align-items: center; min-height: 26px; }
   .hp.done { background: var(--side); } .hp-done { font-size: var(--fs-sm); color: var(--dim); }
+  /* sent but not taken (the hook did not run there): said in the card, which may wrap - long words, a button beside it */
+  .hp-bad { font-size: var(--fs-sm); color: var(--red); white-space: normal; min-width: 0; } .hp.done .hp-a:has(.hp-bad) { flex: 1 1 100%; flex-wrap: wrap; }
   /* the panel's sections: each a heading with its own actions at its right, then what it is about. The one with the list
      keeps its heading in sight while the list is scrolled (2026-11-24: 批次核可放在上面，跑健檢放在下面？) */
   .hs-h { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; padding: 14px 16px 10px; } .hs-h h3 { margin: 0; font-size: var(--fs-md); font-weight: 600; } .hs-h .hs-st { font-size: var(--fs-sm); color: var(--dim); } .hs-h .hs-st.due { color: var(--amber); font-weight: 600; } .hs-h .hs-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; align-items: center; }
@@ -4150,6 +4152,8 @@ function makeHL(esc) {
 }
 const HL = makeHL((x) => esc(x));
 const approveChats = new Map();   // project folder -> the board conversation its harness approvals were sent in
+const approveProvs = new Map();   // that conversation -> who runs it, as /api/new answered (the list may not have it yet)
+let approveWaitMs = 120000;   // how long a sent approval is watched for leaving 待核 before the card says it did not take effect (tests shorten it)
 // The copy button in the top right corner of every code block of a reply (clicks handled once, on the document).
 const SVG_ATTR = 'viewBox="0 0 24 24" class="ico" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"';
 const PIN_ICO = '<svg ' + SVG_ATTR + '><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
@@ -6078,56 +6082,14 @@ function drawKeep(pane) {
   }
 }
 
-/* ── main: new conversation ── */
-function drawNew() {
-  view = 'new'; active = null; closeStream(); setPlace('new');
-  $('app').classList.add('viewing');
-  const main = $('main');
-  main.textContent = '';
-  const head = el('div', 'head');
-  const back = el('button', 'btn back', '←'); back.type = 'button'; back.setAttribute('aria-label', '回到清單'); back.addEventListener('click', () => goBack(drawHome));
-  const who = el('div', 'who'); who.append(el('div', 't', '新對話'), el('div', 's', '選一個資料夾，它會在那裡工作'));
-  head.append(back, who);
-  const scroll = el('div', 'scroll');
-  const pane = el('div', 'pane');
-  pane.style.paddingTop = '28px';
-  // (the folder picker opens on this computer's screen: from another device it is not put on the page - REMOTE, below)
-  const pick = el('button', 'btn primary', '選擇資料夾…'); pick.type = 'button';
-  const bad = el('div', 'bad');
-  pick.addEventListener('click', async () => {
-    pick.disabled = true; pick.textContent = '請在跳出的視窗裡選…';
-    try {
-      const r = await api('/api/pick-folder', {});
-      if (r.data.path) await createIn(r.data.path, bad);
-    } catch (e) { bad.textContent = '看板程序沒有回應。'; }
-    pick.disabled = false; pick.textContent = '選擇資料夾…';
-  });
-  // the picker on the same row as the path and 開始 (a row of its own above them was a button alone on a line)
-  const row = el('div', 'pathrow');
-  if (!REMOTE) row.append(pick);
-  const input = folderField(el('input')); input.type = 'text'; input.placeholder = phoneWide() ? '資料夾名字或路徑' : (REMOTE ? '' : '或') + '輸入資料夾的名字，或貼上完整路徑';   /* (a phone: short, it was cut - 2026-12-04) */ input.setAttribute('aria-label', '資料夾的名字或完整路徑');
-  const go = el('button', 'btn', '開始'); go.type = 'button';
-  const start = () => { if (input.value.trim()) createIn(input.value.trim(), bad); };
-  go.addEventListener('click', start);
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) start(); });   // not while an input method picks characters
-  row.append(input, go);
-  pane.append(row, bad);
-  const folders = [...new Map(sessions.filter((s) => s.cwd).map((s) => [s.cwd, s.folder])).entries()];
-  if (folders.length) pane.append(el('h3', '', '用過的資料夾'));
-  for (const [cwd, folder] of folders) {
-    const b = el('button', 'choice'); b.type = 'button';
-    b.append(el('span', 't', folder), el('span', 'p', cwd));
-    b.addEventListener('click', () => createIn(cwd, bad));
-    pane.append(b);
-  }
-  scroll.append(pane);
-  main.append(head, scroll);
-  listShape = '';
-  drawList();
-}
-
-async function createIn(cwd, badEl) {
-  const r = await api('/api/new', { cwd });
+/* ── main: new conversation ──
+   No page of its own (asked 2026-12-22: 「新對話」這頁乾脆移除，直接進到首頁): the first page is where one starts - its
+   folder chip picks the folder (a window, a path, or one used before) and who runs it. createIn opens one in a folder
+   named by another page. */
+// provider: who runs it ('claude' / 'codex' / 'copilot' / 'gemini'); left out, the relay queue's current item decides
+// (server.js /api/new). 同資料夾開新對話 names the conversation's own (asked 2026-12-22: it did not follow the model).
+async function createIn(cwd, badEl, provider) {
+  const r = await api('/api/new', provider ? { cwd, provider } : { cwd });
   if (!r.ok) { const msg = r.data.error || '開不了新對話'; if (badEl) badEl.textContent = msg; else say(msg, true); return; }
   if (r.data && r.data.notice) say(r.data.notice, false, 9000);   /* (opened with Claude because the queue's CLI is not installed - said, 2026-12-11) */
   await poll();
@@ -6801,7 +6763,7 @@ async function drawSettings() {
     const gap = el('div'); gap.style.height = '28px'; pane.append(gap);
   }
   pane.append(el('h2', '', '新對話的起始資料夾'));
-  pane.append(el('p', 'lead', '開新對話按「選擇資料夾…」時，那個視窗一開始停在這個資料夾。留空的話由 Windows 決定（通常是上次用的位置）。'));
+  pane.append(el('p', 'lead', '開新對話時按「選其他資料夾…」或「選擇…」跳出資料夾視窗，那個視窗一開始停在這個資料夾。留空的話由 Windows 決定（通常是上次用的位置）。'));
   const row = el('div', 'pathrow');
   const input = noMic(el('input')); input.type = 'text'; input.value = saved; input.placeholder = '例如 C:\\work'; input.setAttribute('aria-label', '新對話的起始資料夾');
   const browse = el('button', 'btn', '選擇資料夾…'); browse.type = 'button'; if (REMOTE) browse.hidden = true;
@@ -8062,7 +8024,7 @@ function openHarness(folder, cwd, hs) {
   // message, so Claude goes through them in one turn. list: [{x, card}] -> was it sent
   const decide = async (word, list) => {
     const line = word + ' ' + list.map((o) => o.x.id).join(' ');
-    const fresh = async () => { const n = await api('/api/new', { cwd }); if (!n.ok) return null; approveChats.set(cwd, n.data.sessionId); return n.data.sessionId; };
+    const fresh = async () => { const n = await api('/api/new', { cwd }); if (!n.ok) return null; approveChats.set(cwd, n.data.sessionId); if (n.data.provider) approveProvs.set(n.data.sessionId, n.data.provider); return n.data.sessionId; };
     let sid = approveChats.get(cwd) || await fresh();
     if (!sid) { say('開不了對話，沒有送出', true); return false; }
     let r = await api('/api/send', { sessionId: sid, text: line });
@@ -8070,14 +8032,57 @@ function openHarness(folder, cwd, hs) {
     // answers 409 for every refusal (server.js), "no such channel" (lib/chat.js) being the one for a conversation not there
     if (!r.ok && r.data && r.data.error === 'no such channel') { sid = await fresh(); if (sid) r = await api('/api/send', { sessionId: sid, text: line }); }
     if (!r.ok) { say((r.data && r.data.error) || '送不出去', true); return false; }
+    // who answers there: the relay queue's item when it was opened, so not always Claude. One just opened is not in the
+    // list until the next poll: what /api/new said then
+    const sw = sessions.find((s) => s.sessionId === sid), said = sw ? sw.provider : approveProvs.get(sid), prov = ['codex', 'copilot', 'gemini'].includes(said) ? said : 'claude';
+    const see = () => { const b = el('button', 'btn small', '看那個對話'); b.type = 'button'; b.addEventListener('click', async () => { closePeek(); await poll(); openChat(sid); }); return b; };
     for (const { x, card } of list) {
       card.classList.add('done'); card.classList.remove('on'); picked.delete(x.id); const cb = card.querySelector('.hp-h input'); if (cb) cb.remove();
       const acts = card.querySelector('.hp-a'); acts.textContent = '';
-      const see = el('button', 'btn small', '看那個對話'); see.type = 'button'; see.addEventListener('click', async () => { closePeek(); await poll(); openChat(sid); });
-      acts.append(el('span', 'hp-done', '已送出' + word), see);
+      acts.append(el('span', 'hp-done', '已送出' + word + '，等它處理…'), see());
     }
     shown();
-    say('已送出「' + (list.length > 1 ? word + '」' + list.length + ' 筆' : line + '」') + (word === '核可' && list.some((o) => o.x.level === 'red') ? '。Claude 會在那個對話裡照建議去改' : ''));
+    say('已送出「' + (list.length > 1 ? word + '」' + list.length + ' 筆' : line + '」') + (word === '核可' && list.some((o) => o.x.level === 'red') ? '。' + provWord(prov) + ' 會在那個對話裡照建議去改' : ''));
+    // Sent is not done (2026-12-22): harness's own hook (learn-approve) is what takes the line, and it may not run there - a
+    // Codex conversation runs a converted hook only once it is trusted in Codex (/hooks; tried: untrusted, the item stayed
+    // pending and Codex answered as if there were nothing to approve), a conversation still busy takes it when its turn
+    // ends. So the files harness keeps are read again until the items have left 「待核」: then it says so; still there
+    // after a while, the card says it did not take effect, why it may be, and offers sending it again.
+    (async () => {
+      const ids = list.map((o) => o.x.id), until = Date.now() + approveWaitMs;
+      let left = ids;
+      while (Date.now() < until) {
+        await new Promise((res) => setTimeout(res, 3000));
+        let q; try { q = await api('/api/harness?cwd=' + encodeURIComponent(cwd)); } catch (e) { continue; }
+        const st = q.ok && q.data && q.data.states && q.data.states[cwd];
+        if (!st || !st.installed) continue;
+        const still = new Set((st.pending || []).map((p) => p.id));
+        left = ids.filter((id) => still.has(id));
+        if (!left.length) break;
+      }
+      for (const { x, card } of list) {
+        const acts = card.querySelector('.hp-a'); if (!acts) continue;
+        acts.textContent = '';
+        if (!left.includes(x.id)) { acts.append(el('span', 'hp-done', '已' + word), see()); continue; }
+        const why = prov === 'codex' ? '這個對話用的是 Codex：harness 的核可 hook 要先在 Codex 裡信任才會跑。請在終端機開 codex 輸入 /hooks，信任後再按「再送一次」。'
+          : '那個對話還沒處理這句：可能還在忙（做完才會處理），或 ' + provWord(prov) + ' 那邊的 harness hook 沒有跑。看一下那個對話，再按「再送一次」。';
+        const again = el('button', 'btn small', '再送一次'); again.type = 'button';
+        // sent again only once seen still waiting: taken meanwhile (a conversation busy past the wait takes it when its turn
+        // ends) is said done; what is waiting not readable, or harness gone from the folder, sends nothing and says so
+        const bad = el('span', 'hp-bad', '還沒生效：' + why);
+        again.addEventListener('click', async () => {
+          again.disabled = true;
+          let q; try { q = await api('/api/harness?cwd=' + encodeURIComponent(cwd)); } catch (e) { q = { ok: false }; }
+          const st = q.ok && q.data && q.data.states && q.data.states[cwd];
+          if (!st) { bad.textContent = '讀不到這個資料夾的待核清單，沒有再送。等一下再按「再送一次」。'; again.disabled = false; return; }
+          if (!st.installed) { bad.textContent = '這個資料夾已經沒有 harness，沒有再送。'; return; }
+          if (!(st.pending || []).some((p) => p.id === x.id)) { acts.textContent = ''; acts.append(el('span', 'hp-done', '已' + word), see()); harnessStates.delete(cwd); return; }
+          if (!await decide(word, [{ x, card }])) again.disabled = false;
+        });
+        acts.append(bad, again, see());
+      }
+      harnessStates.delete(cwd);   // (read again for the rooms: what is waiting has changed, or not)
+    })();
     return true;
   };
   // the ones ticked; decided on all together from the list's heading
@@ -11117,7 +11122,9 @@ function drawHeadNow() {
   const add =(label, cls, fn) => { const x = el('button', 'btn' + (cls ? ' ' + cls : ''), label); x.type = 'button'; x.addEventListener('click', fn); head.append(x); return x; };
   // (the list used to have a "+" beside each folder's name; it is one list now, so the way in is here)
   { const cb = add('改了什麼', '', () => openChanges(s)); cb.title = '這個 session 改過哪些檔案、每個檔案改了什麼；以及它的資料夾裡還沒 commit 的變更'; }
-  if (s.cwd) { const nb = add('＋ 同資料夾開新對話', '', () => createIn(s.cwd)); nb.title = '在同一個資料夾開新對話：' + s.cwd; }
+  // the same one runs it as runs this conversation (a terminal session is Claude Code's), not the relay queue's current item
+  if (s.cwd) { const own = ['codex', 'copilot', 'gemini'].includes(s.provider) ? s.provider : 'claude';
+    const nb = add('＋ 同資料夾開新對話', '', () => createIn(s.cwd, null, own)); nb.title = '用 ' + provWord(own) + ' 在同一個資料夾開新對話：' + s.cwd; nb.dataset.provider = own; }
   if (!s.headless && !['codex', 'copilot', 'gemini'].includes(s.provider)) { const cb2 = add('＋ 合作', '', () => drawCollab(s.sessionId)); cb2.title = '跟其他 session 一起完成一個目標：它們直接互傳訊息、共用一份帳本'; }
   // Off the list, or back on it. Nothing is ended or deleted.
   // Hiding is not done by hand any more: a session with nothing new for the number of days in the settings leaves the
@@ -17473,7 +17480,7 @@ async function poll() {
   }
 }
 
-$('newBtn').addEventListener('click', drawNew);
+$('newBtn').addEventListener('click', () => drawHome());   // (the 新對話 page is gone: the first page is a new conversation)
 navSetup();
 navRoller();
 $('warBtn').addEventListener('click', drawWar);
@@ -17533,7 +17540,7 @@ function goPlace(at) {
   else if (at === 'plugins') drawPlugins();
   else if (at === 'more') drawHome();   // (更多 was a page for a day; it is a sheet now)
   else if (at === 'notices') { redrawLists(); drawNotices(); }
-  else if (at === 'new') drawNew();
+  else if (at === 'new') drawHome();   // (an address kept from when 新對話 was a page of its own)
   else if (at && sessions.some((s) => s.sessionId === at)) openChat(at);
   else if (at === 'welcome' || at === 'tour') drawTourCatalog();
   else if (at === 'list') drawSessions();

@@ -350,7 +350,12 @@ const sha1ish = (v) => crypto.createHash('sha1').update(String(v)).digest('hex')
 // name - and a name still taken after that is renamed with a -2/-3 suffix
 // and reported, never skipped silently. `reserved` names (a skill folder a
 // command-skill would land on) are treated as taken the same way.
-function claimNames(sources, report, kind, reserved) {
+// o.outside: names taken by the other scope (the personal ~/.agents/skills), held against plugin sources only
+// (2026-12-22): in Claude a plugin's skill is namespaced (harness:review), so it never met a personal one of the same
+// name; flattened for the other providers it did - Codex was handed harness's review and the codex plugin's review
+// side by side. A plugin source taking such a name gets its plugin's prefix, as within one scope; a project's own
+// skill has no namespace in Claude either, so it keeps its name.
+function claimNames(sources, report, kind, reserved, o = {}) {
   const flatOf = (src) => sanitizeName((src.folders || []).concat(src.name).join('-'));
   const byFlat = new Map();
   for (const src of sources) { const f = flatOf(src).toLowerCase(); if (!byFlat.has(f)) byFlat.set(f, []); byFlat.get(f).push(src); }
@@ -359,15 +364,17 @@ function claimNames(sources, report, kind, reserved) {
   // Windows device names (con, nul, com1…) cannot be a folder at all.
   const device = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;   // con.toml is a device name too
   const out = [], used = new Set([...(reserved || [])].map((x) => String(x).toLowerCase()));
+  const outside = new Set([...(o.outside || [])].map((x) => String(x).toLowerCase()));
   for (const src of sources) {
     const flat = flatOf(src);
+    const taken = (n) => used.has(n.toLowerCase()) || (!!src.plugin && outside.has(n.toLowerCase()));
     if (!flat) { report.skipped.push(kind + ' ' + (src.invocation || src.name) + '（' + (src.plugin || '個人') + '）：名稱整理後是空的，跳過'); continue; }
     let name = flat;
     if (byFlat.get(flat.toLowerCase()).length > 1 && src.plugin) name = sanitizeName(src.plugin + '-' + flat);
-    if (used.has(name.toLowerCase()) || device.test(name)) {
+    if (taken(name) || device.test(name)) {
       const base = src.plugin && !name.toLowerCase().startsWith(String(src.plugin).toLowerCase() + '-') ? sanitizeName(src.plugin + '-' + flat) : name;
       name = base;
-      for (let i = 2; used.has(name.toLowerCase()) || device.test(name); i++) name = sanitizeName(base.slice(0, 76) + '-' + i);
+      for (let i = 2; taken(name) || device.test(name); i++) name = sanitizeName(base.slice(0, 76) + '-' + i);
     }
     used.add(name.toLowerCase());
     const renamed = name !== src.name;
@@ -5008,9 +5015,12 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         if (wantCodex) emit(path.join(cwd, '.codex', 'agents', s.outName + '.toml'), toCodexAgent(src, text, report, convOpts), s.file, 'project', 'codex');
         if (wantGemini) emit(path.join(cwd, '.gemini', 'agents', s.outName + '.md'), toGeminiAgent(src, text, report, convOpts), s.file, 'project', 'gemini');
       }
-      const projSkills = claimNames(projectSkillSources(homeDir, cwd), report, '專案 skill');
+      // what the providers already see at personal level (~/.agents/skills: skills, command-skills, hand-written ones;
+      // cwd is never the home folder here - cleared above when it is)
+      const personalFolders = (() => { try { return fs.readdirSync(path.join(homeDir, '.agents', 'skills')); } catch (e) { return []; } })();
+      const projSkills = claimNames(projectSkillSources(homeDir, cwd), report, '專案 skill', undefined, { outside: personalFolders });
       const projSkillNames = new Set(projSkills.map((x) => x.outName.toLowerCase()));
-      for (const s of claimNames(projectMdSources(homeDir, cwd, 'commands', report), report, '專案 command')) {
+      for (const s of claimNames(projectMdSources(homeDir, cwd, 'commands', report), report, '專案 command', undefined, { outside: personalFolders })) {
         let text; try { text = fs.readFileSync(s.file, 'utf8'); } catch (e) { report.errors.push(s.file + '：讀不到'); continue; }
         const src = Object.assign({}, s, { root: effectiveRoot(homeDir, s, text, report) });
         if (wantCodex) {

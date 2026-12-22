@@ -67,7 +67,7 @@ function resolve(text, counts, isDir) {
   const ns = names(t), ran = new Set([...counts.keys()].map((x) => fold(path.normalize(x))));
   const all = search(t, counts, 1000).filter((x) => (fold(x.name) === ns[0] || homes(x.path, ns[1])) && isDir(x.path)), own = all.filter((x) => ran.has(fold(x.path))), hit = own.length ? own : all;
   if (hit.length === 1) return { ok: true, path: hit[0].path };
-  if (!hit.length) return { ok: false, error: '沒有用過叫「' + t.slice(0, 80) + '」的資料夾。請從清單選、按「選擇資料夾…」，或貼上完整路徑' };
+  if (!hit.length) return { ok: false, error: '沒有用過叫「' + t.slice(0, 80) + '」的資料夾。請從清單選、跳出資料夾視窗來選，或貼上完整路徑' };   // (no button named: each page that asks names its own - 2026-12-22, the 新對話 page and its 「選擇資料夾…」 gone)
   return { ok: false, choices: hit.map((x) => x.path), error: '有 ' + hit.length + ' 個叫「' + t.slice(0, 80) + '」的資料夾，請選一個：' + hit.slice(0, 5).map((x) => x.path).join('、') + (hit.length > 5 ? '，還有 ' + (hit.length - 5) + ' 個' : '') };
 }
 
