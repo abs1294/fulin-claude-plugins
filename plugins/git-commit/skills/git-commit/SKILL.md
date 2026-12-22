@@ -284,7 +284,7 @@ Prompt 範本（開頭的 cd 指示與 codex exec 用法照 145–147 兩件事�
 【重點檢查】明顯 bug／邊界（rollback、exception、null）／安全性／不該 commit 的檔案或 debug 痕跡／改名跨檔殘留
 
 【回覆格式，嚴格遵守】
-第 1 行：`VERDICT: PASS` 或 `VERDICT: BLOCK`
+第 1 行：`VERDICT: PASS` 或 `VERDICT: BLOCK`（這一行之前不得有任何文字：開場白、進度行都不行）
 第 2 行起每行 `- <file>:<line> [一般|極端] <短描述>`：BLOCK 列所有必修項；PASS 列所有觀察點
 （edge case／跨檔殘留／缺測試或 i18n／future risk——觀察到幾項列幾項，不自我省略；真沒有才只回第 1 行）
 一句話講清楚即可，不寫「應該怎麼改」；不要分析段、標題、總結。
@@ -327,7 +327,7 @@ C 軌的 skipped **只收一種**：第三層 general-purpose 也試過且失敗
 <prepare 印出的附加審查要求原文，逐字貼上；prepare 印「無」時刪掉這一段；風險等級是高時，再接上 prepare 印出的高風險附加要求原文>
 
 【回報格式】（嚴格遵守）
-第 1 行：`VERDICT: PASS` 或 `VERDICT: BLOCK`
+第 1 行：`VERDICT: PASS` 或 `VERDICT: BLOCK`（這一行之前不得有任何文字：開場白、進度行都不行）
 第 2 行起每行 `- <file>:<line> [<Critical|Important|Minor>] <短描述>`（極端情境在描述開頭加 [極端]）
 最後一行 `- 已讀：<實際讀過的必讀檔名，逗號分隔>；略過：<檔名（理由：專案沒有這個檔／沒觸及已收錄鏈路）>`
 一句話講清楚即可，不寫「應該怎麼改」；不要分析段、標題、總結。

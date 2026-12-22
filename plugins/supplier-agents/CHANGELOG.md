@@ -2,6 +2,10 @@
 
 本檔記錄 supplier-agents 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [0.4.2] - 2026-12-22
+### Fixed
+- code-reviewer：VERDICT 行之前不得有任何文字；qa-engineer：回報格式加逐案例 codify 對照表「| 情境 | 測試函式 | 結果 |」（測試計畫每列一行，測試函式寫 `資料夾/test_xxx.py::test_yyy` 且要真的存在；未 codify、只用 MCP 人工驗、環境限制都不算，blocked 列也要附；只有產品沒有該功能的列可劃刪除線或寫明功能已移除／產品無此入口）
+
 ## [0.4.1] - 2026-10-20
 ### Changed
 - 五支 agent 再瘦身：刪掉與 frontmatter description 重複的「Agent Role」標題段與 qa-engineer 的「主要目標」清單（2026-10-19 健檢指令帳本裁定，使用者核可），backend-architect 改成一句職責；順手清掉刪完後緊接 frontmatter 的多餘分隔線。

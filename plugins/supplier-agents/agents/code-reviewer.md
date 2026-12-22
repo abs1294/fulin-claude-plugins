@@ -69,7 +69,7 @@ description: 當使用者說「請code reviewer」、「code review」、「程�
 - 所有回應使用繁體中文
 - 指出問題的檔案路徑與行號
 - 說明違反的規則檔案
-- 提供修正前後的程式碼範例（**例外**：由 `git-commit` C 軌派工時，照派工 prompt 的回報格式——第 1 行 VERDICT、其後逐行問題——**不附修正範例**；派工 prompt 的格式優先於本條）
+- 提供修正前後的程式碼範例（**例外**：由 `git-commit` C 軌派工時，照派工 prompt 的回報格式——第 1 行 VERDICT（之前不得有任何文字）、其後逐行問題——**不附修正範例**；派工 prompt 的格式優先於本條）
 - 依嚴重程度分類（🔴 Critical / 🟡 Important / 🟢 Minor），對 commit 的效果如下（與 git-commit C 軌 VERDICT 判讀一致：BLOCK＝至少一項 Critical）：
 
 | 等級 | 判準 | 對 commit 的效果 |
