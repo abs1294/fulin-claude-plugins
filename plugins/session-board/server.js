@@ -1629,7 +1629,7 @@ function createServer(token, port, deps = {}) {
     try { return await peer(s, text + '\n' + mark, mark); } catch (e) { return { state: 'failed', note: String((e && e.message) || e).slice(0, 120) }; }
   };
   // ── the board's collaboration messaging tool (lib/collabrelay.js, 2026-12-22) ──
-  // Claude/Codex board members are handed an MCP server (the board's own
+  // Board members of all four providers are handed an MCP server (the board's own
   // script, started by their CLI) whose board_send_message posts back here;
   // the board delivers into the recipient - now when idle, queued on disk
   // while it works, waking it when its process is gone. No external service:
@@ -1646,10 +1646,9 @@ function createServer(token, port, deps = {}) {
     .map((c) => ({ c, m: c.members.find((x) => x.sessionId === sid) }))
     .filter((x) => x.m);
   // The MCP entry for a member process about to start (lib/chat.js asks).
-  // Copilot/Gemini members are not wired yet (phase 2): no entry, and their
-  // brief says so instead of naming a tool they do not have.
+  // All four providers; terminal members get none (native SendMessage only).
   const collabMcpFor = (sid) => {
-    const mine = activeMemberships(sid).filter(({ m }) => m.owner === 'board' && ['claude', 'codex'].includes(memberProvider(m)));
+    const mine = activeMemberships(sid).filter(({ m }) => m.owner === 'board');
     if (!mine.length) return null;
     const token = relay.issueToken({ sessionId: sid, memberships: mine.map(({ c, m }) => ({ collabId: c.id, name: m.name })) });
     const specFile = CollabRelay.writeSpec(relayDir, sid, { url: 'http://127.0.0.1:' + port + '/api/collab/relay', token });
@@ -1747,9 +1746,9 @@ function createServer(token, port, deps = {}) {
     const rebrief = setTimeout(() => {
       const all = collabList(); let changed = false;
       for (const c of all) {
-        if (c.state !== 'active' || c.relayBriefV === 1) continue;
-        c.relayBriefV = 1; changed = true;
-        for (const m of c.members) tellMember(m, '（看板自動送出）【合作 #' + c.id + ' 傳訊方式更新】\n' + Collab.contactText(c, Object.assign({}, m, { provider: memberProvider(m) }))).catch(() => {});
+        if (c.state !== 'active' || c.relayBriefV === 2) continue;
+        c.relayBriefV = 2; changed = true;
+        for (const m of c.members) { if (!['copilot', 'gemini'].includes(memberProvider(m)) || m.owner !== 'board') continue; tellMember(m, '（看板自動送出）【合作 #' + c.id + ' 傳訊方式更新】\n' + Collab.contactText(c, Object.assign({}, m, { provider: memberProvider(m) }))).catch(() => {}); }
       }
       if (changed) saveCollabs(all);
     }, 4000);
@@ -1858,7 +1857,7 @@ function createServer(token, port, deps = {}) {
     for (let i = 0; i < 1000 && fs.existsSync(path.join(folder, st.ledgerDir || '.claude/collab', cid + '.md')); i++) cid++;   // ledgers left from an earlier database are kept, not reused
     const ledger = path.join(folder, st.ledgerDir || '.claude/collab', cid + '.md');
     if (fs.existsSync(ledger)) return { status: 409, ok: false, error: '帳本檔已經存在，不覆蓋：' + ledger };
-    const c = { id: cid, goal, createdAt: Date.now(), folder, ledger, members, state: 'active', bypass: body.bypass !== false, relayBriefV: 1 };
+    const c = { id: cid, goal, createdAt: Date.now(), folder, ledger, members, state: 'active', bypass: body.bypass !== false, relayBriefV: 2 };
     for (const m of members) { m.name = giveCode(m.sessionId, m.short || m.role, pattern); m.names = []; }
     try { fs.mkdirSync(path.dirname(ledger), { recursive: true }); fs.writeFileSync(ledger, Collab.ledgerText(c), { flag: 'wx' }); } catch (e) { return { status: 500, ok: false, error: '帳本寫不進去：' + String(e.message || e).slice(0, 160) }; }
     all.push(c); saveCollabs(all);

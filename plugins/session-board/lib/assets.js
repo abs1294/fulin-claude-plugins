@@ -523,6 +523,17 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
   }
 
+  // The board's collaboration messaging tool (2026-12-22): provided by the
+  // board to members of a collaboration, injected session-only into each
+  // provider - not a converted asset, and asset sync must never write,
+  // overwrite or remove it. Listed so it is not mistaken for a missing MCP.
+  {
+    const row = makeRow('mcp', '合作傳訊工具（看板提供）', path.join(__dirname, 'collabrelay.js'), '看板', 'board');
+    row.boardProvided = true;
+    note(row, '看板自己的傳訊工具（board_send_message／board_list_members），合作成員啟動時才注入、只在那次程序有效，不寫進各家設定檔，不是轉換過去的資產，資產同步不會覆寫或刪掉它', ['codex', 'copilot', 'gemini']);
+    rows.push(row);
+  }
+
   // output styles
   const selectedStyle = styleNameOf();
   const addStyles = (dir, scope) => {
@@ -919,6 +930,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   // Every row states its origin and direction (2026-12-20): the source is
   // judged from where the hand-written/native form lives, never hard-coded.
   for (const row of rows) {
+    if (row.boardProvided) { row.direction = '看板提供給合作成員，不是轉換過去的資產'; continue; }
     if (!row.origin) row.origin = P.sourceOfPath(homeDir, cwd, row.source) || 'claude';
     const targets = ['claude', ...PROVIDERS].filter((p) => p !== row.origin);
     row.direction = '來源：' + WORD[row.origin] + ' → ' + targets.map((p) => WORD[p]).join('／')

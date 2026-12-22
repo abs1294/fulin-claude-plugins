@@ -2,6 +2,10 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.91.0] - 2026-12-22
+### Added
+- **合作傳訊四家全通（第 2、3 期一次做完）。** Copilot／Gemini 成員也接上看板傳訊工具（board_send_message／board_list_members），Claude↔Copilot、Codex↔Gemini 等組合都傳得到，排隊、叫醒、迴圈防護、時間軸沿用第 1 期。注入只在該次程序有效（Copilot 走 SDK session 的 mcpServers、Gemini 走 ACP session 的 mcpServers），不寫進你 Copilot／Gemini 的設定檔，資產同步不會覆寫它；資產轉換清冊多一列「合作傳訊工具（看板提供）」註明它不是轉換過去的資產。傳訊不跳授權卡：Copilot／Gemini 要核准時，看板辨識出是自家傳訊工具就只放行這一次（不留存授權），同名冒充或別的工具照常跳卡。簡報改寫：Copilot／Gemini 成員不再被說「還沒接、先寫帳本」，進行中的舊合作會補送一次傳訊方式更新。合作頁時間軸每列標出寄收雙方是哪一家，送達狀態以看板紀錄為準；帳本規則補上傳訊方式與沒送到的處理；導覽與 DESIGN 同步，傳訊 token 的邊界（綁單一成員、48 小時過期、0600 規格檔、只連本機）寫清楚。零外部相依不變：Node 內建、不用安裝套件、不用另外啟動或維護服務。
+
 ## [0.90.0] - 2026-12-22
 ### Added
 - **合作成員可以跨家傳訊了（第 1 期：Claude↔Codex）。** 以前合作互傳靠 Claude Code 自己的 SendMessage，Codex 成員不在它的名單裡，Claude 傳給 Codex 只會得到「找不到這個 agent」，簡報還叫 Codex 成員用它根本沒有的工具。現在看板給 Claude／Codex 成員一個自己的傳訊工具（board_send_message／board_list_members）：寄件當下就知道已送達還是排隊中，對方忙碌排隊、做完手邊的回合送達，程序睡著會叫起來，看板重啟排隊中的訊息照樣送；收到的格式跟 Claude 原生的一樣（`<cross-session-message from-name="代號">`）。傳訊不跳授權卡（Claude 用 allow 規則、Codex 用它自己的 approval_mode="approve"，只在這次程序有效，不寫進你的設定）。兩邊一直互相回覆會被擋下（來回上限、重複訊息、傳太快都有上限），不會整夜燒額度。合作頁的時間軸改讀看板自己的傳訊紀錄（Codex 成員的收發也看得到、排隊中會標出來），舊的原生訊息照舊列、不重複。終端機成員維持 SendMessage，簡報明說它只能聯絡 Claude 成員；Copilot／Gemini 成員還沒接上傳訊工具（第 2 期），收得到訊息、簡報明說要講的話先寫帳本，不再騙它用 SendMessage。這個工具是看板自帶的小程式，只用 Node 內建功能、只連這台電腦的看板，不用安裝任何套件、不用另外啟動或維護任何服務。

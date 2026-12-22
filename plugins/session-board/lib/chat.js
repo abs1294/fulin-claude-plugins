@@ -269,7 +269,7 @@ const Gemini = require('./gemini');   // the fourth provider (2026-12-18): the s
 const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.md converted for the others (2026-12-11)
 const BoardHooks = require('./boardhooks');   // events a provider cannot do itself, fired by the board (2026-12-18)
 const Transcript = require('./transcript');   // Claude-shaped transcript copy for hooks that read transcript_path (phase 3, 2026-12-19)
-const CollabRelay = require('./collabrelay');   // the board's collaboration messaging tool, handed to Claude/Codex members (2026-12-22)
+const CollabRelay = require('./collabrelay');   // the board's collaboration messaging tool, handed to members of all four providers (2026-12-22)
 // The providers that run one headless process per turn (no resident process, no Claude
 // transcript): every branch that treats them alike asks this, so a fourth one cannot fall
 // through a ternary into another provider's handling (2026-12-18).
@@ -2306,7 +2306,19 @@ class Channels {
       this._emit(c, { type: 'state', status: this.status(c) });
     };
     const rpcRequest = (method, params) => rpcSend({ jsonrpc: '2.0', method, id: (rpcExpect = ++rpcId), params });
-    let copilotUnstick = false, geminiUnstick = false, geminiCaps = null, wantSessionId = '';   // unstick owed until its mode/session answer lands; wantSessionId: the resume asked for, to say when context did not come back
+    let copilotUnstick = false, geminiUnstick = false, geminiCaps = null, wantSessionId = '';
+    // A collaboration member's board messaging tool for Copilot/Gemini
+    // (lib/collabrelay.js): fetched once per turn, rides session params.
+    let collabEntryCache;
+    const collabEntry = () => {
+      if (collabEntryCache !== undefined) return collabEntryCache;
+      collabEntryCache = null;
+      if (!c.boardInternal) {
+        try { collabEntryCache = this.collabMcpFor(c.sessionId) || null; }
+        catch (e) { this._emit(c, { type: 'error', text: '合作傳訊工具這次沒帶上（' + String((e && e.message) || e).slice(0, 120) + '）：這個對話暫時傳不了訊息給合作成員，下一則訊息會再試。' }); }
+      }
+      return collabEntryCache;
+    };   // unstick owed until its mode/session answer lands; wantSessionId: the resume asked for, to say when context did not come back
     const onCopilot = (msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.method === 'session.event') {
@@ -2329,7 +2341,10 @@ class Channels {
           }
           if (!d.requestId) { rpcFail('Copilot 要核准一個動作，卻沒有給請求編號，看板沒辦法把決定送回去，這一輪先結束，免得它一直等下去。'); return; }   // no id: no card could ever answer it, silence would hang the turn (red-blue 2026-12-22)
           const evSessionId = String((msg.params && msg.params.sessionId) || d.sessionId || rpcSessionId || '');
-          const policy = Copilot.accessDecision(access, d.permissionRequest);
+          // The board's own messaging tool never raises a card: approved
+          // once, never for the session (lib/collabrelay.js isBoardToolName).
+          const policy = (!access && collabEntry() && CollabRelay.copilotBoardTool(d.permissionRequest))
+            ? { kind: 'approve-once' } : Copilot.accessDecision(access, d.permissionRequest);
           if (policy) {
             const decisionId = 'board:' + crypto.randomUUID();
             (c._decisionIds = c._decisionIds || new Map()).set(decisionId, { policy: true, proc: p });
@@ -2394,7 +2409,7 @@ class Channels {
           retriedStart = true; c.copilotSessionId = ''; wantSessionId = ''; c.ctxInfo = undefined; c.compactCount = 0; c.compactPartial = undefined; this._save();   // a fresh session: the old one's context/counts are not its
           this._noticeOnce(c, 'Copilot 以前的對話接不回來了，這一則從新的 Copilot 對話開始，它不會記得前面聊過的內容。');
           rpcStage = 'session'; rpcArm();
-          rpcRequest('session.create', Copilot.sessionParams({ cwd: c.cwd, access: access || (copilotUnstick ? 'read-only' : '') }));
+          rpcRequest('session.create', Copilot.sessionParams({ cwd: c.cwd, access: access || (copilotUnstick ? 'read-only' : ''), mcpEntry: collabEntry() }));
           return;
         }
         rpcFail('Copilot 這一輪失敗了：' + why.slice(0, 500)); return;
@@ -2410,7 +2425,7 @@ class Channels {
         // next ordinary turn sends no mode again, Copilot's own decides.
         copilotUnstick = !access && !!c.copilotAccess;
         if (access) { c.copilotAccess = access; this._save(); }
-        const sp = Copilot.sessionParams({ sessionId: c.copilotSessionId, cwd: c.cwd, access: access || (copilotUnstick ? 'read-only' : '') });
+        const sp = Copilot.sessionParams({ sessionId: c.copilotSessionId, cwd: c.cwd, access: access || (copilotUnstick ? 'read-only' : ''), mcpEntry: collabEntry() });
         wantSessionId = sp.sessionId || '';
         if (c.copilotSessionId && !wantSessionId) this._noticeOnce(c, 'Copilot 以前的對話編號看板存不下來，這一則從新的 Copilot 對話開始，它不會記得前面聊過的內容。');
         rpcRequest(sp.sessionId ? 'session.resume' : 'session.create', sp);
@@ -2436,6 +2451,11 @@ class Channels {
           if (access === 'full' && decision.outcome && decision.outcome.outcome === 'cancelled') this._noticeOnce(c, 'Gemini 這一步只給「是，這次對話都不要再問」或「是，之後不要再問」，沒有只放行這一步的「是」；看板不替你留下會延續到之後的授權，這一步先取消。要讓它做，關掉全部不問後在授權卡上自己選。');
           return;
         }
+        if (collabEntry() && CollabRelay.geminiBoardTool(params)) {
+          // the board's own messaging tool: once only, never a saved scope
+          rpcSend({ jsonrpc: '2.0', id: msg.id, result: Gemini.approvalDecision(params, 'once') });
+          return;
+        }
         makeCard(msg.id, msg.method, params, Gemini.approvalCard(params));
         return;
       }
@@ -2459,7 +2479,7 @@ class Channels {
           retriedStart = true; c.geminiSessionId = ''; wantSessionId = ''; c.ctxInfo = undefined; this._save();   // a fresh session: the old one's context/cost is not its
           this._noticeOnce(c, 'Gemini 以前的對話接不回來了，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
           rpcStage = 'session'; rpcArm();
-          rpcRequest('session/new', Gemini.sessionParams({ cwd: c.cwd }));
+          rpcRequest('session/new', Gemini.sessionParams({ cwd: c.cwd, mcpEntry: collabEntry() }));
           return;
         }
         if (rpcStage === 'prompt') {   // the prompt itself failed: flush what arrived, end the turn
@@ -2473,13 +2493,13 @@ class Channels {
       if (rpcStage === 'initialize') {
         rpcStage = 'session'; rpcArm();
         geminiCaps = r.agentCapabilities && typeof r.agentCapabilities === 'object' ? r.agentCapabilities : null;
-        const sp = Gemini.sessionParams({ sessionId: c.geminiSessionId, cwd: c.cwd });
+        const sp = Gemini.sessionParams({ sessionId: c.geminiSessionId, cwd: c.cwd, mcpEntry: collabEntry() });
         wantSessionId = sp.sessionId || '';
         if (c.geminiSessionId && !wantSessionId) this._noticeOnce(c, 'Gemini 以前的對話編號看板存不下來，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
         if (wantSessionId && geminiCaps && geminiCaps.loadSession === false) {
           wantSessionId = ''; c.geminiSessionId = ''; this._save();
           this._noticeOnce(c, '這個 Gemini 版本不支援接回以前的對話，這一則從新的 Gemini 對話開始，它不會記得前面聊過的內容。');
-          rpcRequest('session/new', Gemini.sessionParams({ cwd: c.cwd }));
+          rpcRequest('session/new', Gemini.sessionParams({ cwd: c.cwd, mcpEntry: collabEntry() }));
         } else rpcRequest(sp.sessionId ? 'session/load' : 'session/new', sp);
       } else if (rpcStage === 'session') {
         rpcSessionId = String(r.sessionId || c.geminiSessionId || '');
