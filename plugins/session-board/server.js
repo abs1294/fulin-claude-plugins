@@ -3630,8 +3630,12 @@ function createServer(token, port, deps = {}) {
           // by that turn, or go back under it - refused, nothing changed (review 2026-12-22)
           if (c.proc || (Array.isArray(c.turnQueue) && c.turnQueue.length)) return send(res, 409, { ok: false, error: '停下來的時候這個對話又有別的訊息在跑，沒有重來。等它跑完再改' });
           c.revertBefore = { turnId: c.log[j].turnId, atId: c.log[j].id };   // taken by the next turn only (lib/chat.js)
+          // a collaboration's notice in the part gone back from (the edited message on): Codex forgets it with the revert, so it is
+          // told again after the edited words, as a Claude conversation's edit does (Rewind.told; 2026-12-22: it was not)
+          const again = inCollabs.filter((x) => (c.log || []).slice(j).some((e) => e && e.role === 'user' && typeof e.text === 'string' && e.text.startsWith('（看板自動送出）') && e.text.slice(0, 60).includes(tag(x))));   // the board's own notice only, as Rewind.told (boardSaid): words of yours quoting it are not it
           let r; try { r = channels.send(sid, text, undefined, '', undefined, { yours: true }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
           if (r && r.ok === false) { c.revertBefore = undefined; fresh(); return send(res, 500, { ok: false, error: (r.error || '送不出去') + '。對話已停下，沒有重來' }); }
+          for (const x of again) { const now = collabList().find((y) => y.id === x.id && y.state === 'active'), m = now && now.members.find((y) => y.sessionId === sid); if (m && !m.pending) channels.send(sid, Collab.briefText(now, m)); }   // (queued after the edit's turn; as it is now)
           fresh();
           return send(res, 200, { ok: true, sessionId: sid, inPlace: true });
         }
