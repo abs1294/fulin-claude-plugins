@@ -269,6 +269,7 @@ const Gemini = require('./gemini');   // the fourth provider (2026-12-18): the s
 const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.md converted for the others (2026-12-11)
 const BoardHooks = require('./boardhooks');   // events a provider cannot do itself, fired by the board (2026-12-18)
 const Transcript = require('./transcript');   // Claude-shaped transcript copy for hooks that read transcript_path (phase 3, 2026-12-19)
+const CollabRelay = require('./collabrelay');   // the board's collaboration messaging tool, handed to Claude/Codex members (2026-12-22)
 // The providers that run one headless process per turn (no resident process, no Claude
 // transcript): every branch that treats them alike asks this, so a fourth one cannot fall
 // through a ternary into another provider's handling (2026-12-18).
@@ -343,6 +344,11 @@ class Channels {
     // running (keepAlive) - lib/collab.js: what the other members of a collaboration reach it by.
     this.codeOf = opts.codeOf || (() => '');
     this.keepAlive = opts.keepAlive || (() => false);
+    // The board's collaboration messaging tool (lib/collabrelay.js): the MCP
+    // entry for a conversation that is a member of a collaboration under
+    // way, or null. Asked at every process start / Codex turn, so joining or
+    // leaving takes effect at the next start; the server issues the token.
+    this.collabMcpFor = opts.collabMcpFor || (() => null);
     // The account queue (lib/accounts.js, 2026-12-10): which account a process is started under, asked at
     // every start. {id, configDir} - no configDir is the default account, started exactly as before.
     this.accountEnv = opts.accountEnv || (() => ({ id: 'default', configDir: '' }));
@@ -981,10 +987,21 @@ class Channels {
     if (c.effort && EFFORTS.includes(c.effort)) args.push('--effort', c.effort);
     // Authorizations remembered (lib/authrules.js): rules for its auto mode classifier, the only way a board conversation
     // is given them - a project's settings files are not read for this. (none for one that asks for nothing)
+    // A collaboration member gets the board's messaging tool (lib/collabrelay.js):
+    // --mcp-config for the server, allow rules in --settings so sending a
+    // message never raises a card. Not a member: nothing added.
+    let collabEntry = null;
+    if (!c.boardInternal) {
+      try { collabEntry = this.collabMcpFor(c.sessionId) || null; }
+      catch (e) { this._emit(c, { type: 'error', text: '合作傳訊工具這次沒帶上（' + String((e && e.message) || e).slice(0, 120) + '）：這個對話暫時傳不了訊息給合作成員，下一則訊息會再試。' }); }
+    }
+    if (collabEntry) args.push(...CollabRelay.claudeArgs(collabEntry));
     let rules = []; try { rules = this.authFor(c.cwd) || []; } catch (e) {}
     const AR = require('./authrules'), st = AR.settingsArg(rules);
     if (!this.bypasses(c)) {
-      if (st) args.push('--settings', st);
+      const settings = st ? JSON.parse(st) : {};
+      if (collabEntry) { const pm = settings.permissions = settings.permissions || {}; pm.allow = [...new Set((Array.isArray(pm.allow) ? pm.allow : []).concat(CollabRelay.claudeAllowRules()))]; }   // added to, never replacing, whatever else the settings carry
+      if (Object.keys(settings).length) args.push('--settings', JSON.stringify(settings));
       // More than the command line takes (written into the settings by hand): told once in the conversation, not at every
       // start - and 設定 →「記住的授權」 says it where it stays (overLimit). Also when not one fits (st '').
       const { dropped } = AR.fitRules(rules), cut = dropped ? dropped + '/' + rules.length : '';
@@ -1364,7 +1381,17 @@ class Channels {
       // app-server JSON-RPC (2026-12-21): authorization is Codex's own and
       // its approval requests come back as cards; _turnRunBody drives the
       // handshake instead of ending stdin with the prompt.
-      rpc: 'codex', args: () => Codex.argsFor({ trust: c.verifyMode ? c.verifyHookTrust : undefined }),   // verify only: the seed hooks trusted by key, nothing else (lib/codex.js)
+      rpc: 'codex', args: () => {
+        // a collaboration member's messaging tool rides as session-only -c
+        // overrides (lib/collabrelay.js): pre-approved in Codex's own
+        // approval vocabulary, nothing written into its config.toml
+        let entry = null;
+        if (!c.boardInternal) {
+          try { entry = this.collabMcpFor(c.sessionId) || null; }
+          catch (e) { this._emit(c, { type: 'error', text: '合作傳訊工具這次沒帶上（' + String((e && e.message) || e).slice(0, 120) + '）：這個對話暫時傳不了訊息給合作成員，下一則訊息會再試。' }); }
+        }
+        return Codex.argsFor({ trust: c.verifyMode ? c.verifyHookTrust : undefined, overrides: entry ? CollabRelay.codexOverrides(entry) : undefined });
+      },   // verify only: the seed hooks trusted by key, nothing else (lib/codex.js)
       normalize: (method, params, pending) => Codex.normalize(method, params, pending),
       spawnPlan: Codex.spawnPlan, isQuotaError: Codex.isQuotaError, idField: 'threadId',
     };
@@ -2911,6 +2938,21 @@ class Channels {
     else this._endedByHand(c);   // (not running - waiting to be woken again, after it kept ending: changed to put that right, tried at once)
     this._save();
     return { ok: true };
+  }
+
+  // End an idle Claude process so its next start picks up what changed
+  // (joining a collaboration: the messaging tool is handed over at start,
+  // lib/collabrelay.js). Busy: ended when the turn is over, as setBypass.
+  // -> {ok, now}
+  restartIdle(sid) {
+    const c = this.map.get(sid);
+    if (!c) return { ok: false, error: 'no such channel' };
+    let now = true;
+    if (c.proc) {
+      if (c.state === 'busy' || c.pending.size || (c.tasks && c.tasks.size)) { c.restartWhenIdle = true; now = false; }
+      else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
+    }
+    return { ok: true, now };
   }
 
   // Run this conversation without asking for approvals (bypassPermissions), or back to the default, from its next

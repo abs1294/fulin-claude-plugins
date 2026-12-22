@@ -102,6 +102,7 @@ const AppTicket = require('./lib/appticket');   // the board as an app on a phon
 const Compactions = require('./lib/compactions');   // what each compaction left: Claude Code's summary, harness's handoff letter
 const Rooms = require('./lib/rooms');
 const Collab = require('./lib/collab');
+const CollabRelay = require('./lib/collabrelay');   // the board's own collaboration messaging tool (2026-12-22)
 const AuthRules = require('./lib/authrules');
 const Digest = require('./lib/digest');
 const { LocalWeb } = require('./lib/localweb');
@@ -1596,6 +1597,7 @@ function createServer(token, port, deps = {}) {
   // carry on, the name you gave it, whether it is the LINE secretary's.
   const carryOn = (from, to) => {
     moveMember(from, to);
+    try { relay.rebind(from, to); } catch (e) {}   // its messaging token follows (lib/collabrelay.js; relay is made below)
     const named = customTitles()[from]; if (named) config.setValue('customTitles', Object.assign({}, customTitles(), { [to]: named }));   // (the one left behind keeps it as well: that is what it was)
     for (const k of ['openedBy', 'shownAt']) { const v = config.value(k, {}); if (v && typeof v === 'object' && v[from]) config.setValue(k, Object.assign({}, v, { [to]: v[from] })); }
     try { if (schedules && schedules.moveSession) schedules.moveSession(from, to); } catch (e) {}
@@ -1611,7 +1613,7 @@ function createServer(token, port, deps = {}) {
     return s ? modeOf(s) : '';
   };
   const collabView = (c, list) => {
-    const members = c.members.map((m) => { const s = list.find((x) => x.sessionId === m.sessionId); return Object.assign({}, m, { owner: s ? (s.owner === 'board' ? 'board' : 'terminal') : m.owner, live: !!s, status: s ? s.status : 'gone', actualName: s ? String(s.addr || s.name || '') : '', mode: memberMode(m, s), title: s ? s.title : '' }); });
+    const members = c.members.map((m) => { const s = list.find((x) => x.sessionId === m.sessionId); return Object.assign({}, m, { owner: s ? (s.owner === 'board' ? 'board' : 'terminal') : m.owner, provider: memberProvider(m), live: !!s, status: s ? s.status : 'gone', actualName: s ? String(s.addr || s.name || '') : '', mode: memberMode(m, s), title: s ? s.title : '' }); });
     const modes = [...new Set(members.map((m) => m.mode).filter(Boolean))];
     // a live member whose mode cannot be read yet (a terminal session that has not written it): not taken as agreeing
     const modesUnknown = members.filter((m) => m.live && !m.mode).map((m) => m.role);
@@ -1626,6 +1628,142 @@ function createServer(token, port, deps = {}) {
     const mark = '〔合作 ' + Date.now().toString(36) + '〕';
     try { return await peer(s, text + '\n' + mark, mark); } catch (e) { return { state: 'failed', note: String((e && e.message) || e).slice(0, 120) }; }
   };
+  // ── the board's collaboration messaging tool (lib/collabrelay.js, 2026-12-22) ──
+  // Claude/Codex board members are handed an MCP server (the board's own
+  // script, started by their CLI) whose board_send_message posts back here;
+  // the board delivers into the recipient - now when idle, queued on disk
+  // while it works, waking it when its process is gone. No external service:
+  // Node built-ins, 127.0.0.1 only, a per-member token in a 0600 spec file.
+  const relayDir = deps.collabRelayDir || (channels.file ? path.dirname(channels.file) : DATA_DIR);
+  const relay = deps.collabRelay || new CollabRelay.Relay({ file: path.join(relayDir, 'collab-relay.json') });
+  const memberProvider = (m) => {
+    if (m.owner !== 'board') return 'claude';
+    const ch = channels.get(m.sessionId);
+    return (ch && ch.provider) || m.provider || 'claude';
+  };
+  const activeMemberships = (sid) => collabList()
+    .filter((c) => c.state === 'active')
+    .map((c) => ({ c, m: c.members.find((x) => x.sessionId === sid) }))
+    .filter((x) => x.m);
+  // The MCP entry for a member process about to start (lib/chat.js asks).
+  // Copilot/Gemini members are not wired yet (phase 2): no entry, and their
+  // brief says so instead of naming a tool they do not have.
+  const collabMcpFor = (sid) => {
+    const mine = activeMemberships(sid).filter(({ m }) => m.owner === 'board' && ['claude', 'codex'].includes(memberProvider(m)));
+    if (!mine.length) return null;
+    const token = relay.issueToken({ sessionId: sid, memberships: mine.map(({ c, m }) => ({ collabId: c.id, name: m.name })) });
+    const specFile = CollabRelay.writeSpec(relayDir, sid, { url: 'http://127.0.0.1:' + port + '/api/collab/relay', token });
+    relay.revokeSessionExcept(sid, relay.lastHash);   // the previous process's token dies once the new spec is written
+    return CollabRelay.entryFor({ specFile });
+  };
+  channels.collabMcpFor = collabMcpFor;
+  // Deliver one queued record if the recipient can take it now.
+  // -> 'delivered' | 'queued' | 'failed'
+  const relayInFlight = new Set();
+  const relayHanded = new Set();   // handed to a terminal member's peer delivery, still landing: not handed again (review 2026-12-22)
+  const relayDeliver = async (rec) => {
+    if (relayInFlight.has(rec.id) || relayHanded.has(rec.id)) return 'queued';
+    relayInFlight.add(rec.id);
+    try { return await relayDeliverInner(rec); } finally { relayInFlight.delete(rec.id); }
+  };
+  const relayDeliverInner = async (rec) => {
+    const c = collabList().find((x) => x.id === rec.collabId);
+    if (!c || c.state !== 'active') { relay.setState(rec.id, 'failed', '合作已經結束'); return 'failed'; }
+    const m = c.members.find((x) => x.sessionId === rec.toSessionId);
+    if (!m) { relay.setState(rec.id, 'failed', '收件成員已經不在合作裡'); return 'failed'; }
+    const text = CollabRelay.wrap(rec.fromName, rec.text);
+    if (m.owner !== 'board' || !channels.get(m.sessionId)) {
+      // a terminal member: peer delivery can take a minute (a helper session
+      // is started) - it runs in the background, never blocking the sender's
+      // tool call or the drain; the record settles when it lands
+      relayHanded.add(rec.id);
+      tellMember(m, text).then((r) => {
+        if (r.state === 'sent') relay.setState(rec.id, 'delivered');
+        else relay.setState(rec.id, 'failed', r.note || '終端機 session 沒開著');
+      }).catch((e) => relay.setState(rec.id, 'failed', String((e && e.message) || e).slice(0, 120)))
+        .finally(() => relayHanded.delete(rec.id));
+      return 'queued';
+    }
+    const ch = channels.get(m.sessionId);
+    if (channels.status(ch) !== 'idle') return 'queued';   // busy/waiting/background: after this turn
+    const r = channels.send(m.sessionId, text);
+    if (r.ok) { relay.setState(rec.id, 'delivered'); return 'delivered'; }
+    const bumped = relay.bump(rec.id, r.error);
+    if (bumped && bumped.attempts >= 200) { relay.setState(rec.id, 'failed', r.error); return 'failed'; }
+    return 'queued';   // transient (CLI missing, process ending): retried by the drain, then said failed
+  };
+  let relayDraining = false;
+  const relayDrain = async () => {
+    if (relayDraining) return;
+    relayDraining = true;
+    try { for (const rec of relay.queued()) await relayDeliver(rec); } catch (e) {} finally { relayDraining = false; }
+  };
+  // board_send_message, from a member's MCP server. The sender is who the
+  // token says - never who the arguments claim.
+  const relaySend = async (identity, params) => {
+    const to = String((params && params.to) || '').trim();
+    const text = CollabRelay.cleanText(params && params.message);
+    if (!to || !text) return { ok: false, error: '要填 to（對方代號）和 message' };
+    const mine = activeMemberships(identity.sessionId)
+      .filter(({ c, m }) => identity.memberships.some((x) => x.collabId === c.id && x.name === m.name));
+    if (!mine.length) return { ok: false, error: '你現在不在進行中的合作裡（合作可能已經結束），訊息沒有送出' };
+    const wanted = params && Number.isInteger(params.collab) ? params.collab : null;
+    const hits = [];
+    for (const { c, m } of mine) {
+      if (wanted !== null && c.id !== wanted) continue;
+      const target = c.members.find((x) => x.name === to || x.seenName === to || (Array.isArray(x.names) && x.names.includes(to)));
+      if (target) hits.push({ c, from: m, target });
+    }
+    if (!hits.length) {
+      const names = mine.flatMap(({ c }) => c.members.map((x) => x.name + '（' + x.role + '）')).join('、');
+      return { ok: false, error: '合作裡沒有代號「' + to + '」的成員。成員代號：' + names };
+    }
+    if (hits.length > 1) return { ok: false, error: '代號「' + to + '」在你所在的 ' + hits.length + ' 個合作裡都有，請加 collab 參數寫明合作編號（' + hits.map((h) => h.c.id).join('、') + '）' };
+    const { c, from, target } = hits[0];
+    if (target.sessionId === identity.sessionId) return { ok: false, error: '不能傳給自己' };
+    const hop = relay.hopFor(c.id, from.name, undefined, target.name), chain = relay.hopFor(c.id, from.name);
+    const bad = relay.guard({ collabId: c.id, fromName: from.name, toName: target.name, toSessionId: target.sessionId, text: String((params && params.message) || ''), hop, chain });   // the message as sent: one too long is refused, never cut short (review 2026-12-22)
+    if (bad) return { ok: false, error: bad };
+    const rec = relay.record({ collabId: c.id, fromName: from.name, fromRole: from.role, toName: target.name, toRole: target.role, toSessionId: target.sessionId, text, state: 'queued', hop, chain });
+    if (relay.saveError) return { ok: false, error: '看板存不進傳訊佇列（' + relay.saveError.slice(0, 80) + '），訊息沒有送出' };
+    const state = await relayDeliver(rec);
+    if (state === 'delivered') return { ok: true, text: '已送達 ' + target.name + '（' + target.role + '）。不用等回覆，先做別的事。' };
+    if (state === 'queued') return { ok: true, text: target.owner !== 'board'
+      ? '已交給看板轉交 ' + target.name + '（' + target.role + '，終端機 session），轉交要一點時間，結果會記在合作頁。不用重送，也不用等回覆。'
+      : target.name + '（' + target.role + '）正在忙，訊息已排隊，它做完手邊的回合就送達。不用重送，也不用等回覆。' };
+    return { ok: false, error: '送不到 ' + target.name + '：' + (relay.recordsFor(c.id).find((r) => r.id === rec.id) || {}).note };
+  };
+  const relayListMembers = (identity) => {
+    const mine = activeMemberships(identity.sessionId)
+      .filter(({ c, m }) => identity.memberships.some((x) => x.collabId === c.id && x.name === m.name));
+    if (!mine.length) return { ok: false, error: '你現在不在進行中的合作裡' };
+    const lines = [];
+    for (const { c, m } of mine) {
+      lines.push('合作 #' + c.id + '（你的代號 ' + m.name + '）：');
+      for (const x of c.members) lines.push('- ' + x.role + '：代號 ' + x.name + '，' + Collab.providerWord(Object.assign({}, x, { provider: memberProvider(x) })) + (x.sessionId === identity.sessionId ? '（你自己）' : ''));
+    }
+    return { ok: true, text: lines.join('\n') };
+  };
+  if (!deps.noTimers) {
+    // collaborations already under way when the board tool arrived: their
+    // members' context still says SendMessage - told the new way once
+    const rebrief = setTimeout(() => {
+      const all = collabList(); let changed = false;
+      for (const c of all) {
+        if (c.state !== 'active' || c.relayBriefV === 1) continue;
+        c.relayBriefV = 1; changed = true;
+        for (const m of c.members) tellMember(m, '（看板自動送出）【合作 #' + c.id + ' 傳訊方式更新】\n' + Collab.contactText(c, Object.assign({}, m, { provider: memberProvider(m) }))).catch(() => {});
+      }
+      if (changed) saveCollabs(all);
+    }, 4000);
+    if (rebrief.unref) rebrief.unref();
+    const t = setInterval(() => { relayDrain().catch(() => {}); }, 3000);
+    if (t.unref) t.unref();
+    // queued before the board restarted: delivered now, waking members
+    const first = setTimeout(() => { relayDrain().catch(() => {}); }, 1500);
+    if (first.unref) first.unref();
+  }
+
   // Every refresh: a member whose registered name changed - the ledger's members section is rewritten. Nobody is told: a
   // message wakes the others, whose own processes start again under another name, and so on (2026-11-24: two members
   // woke each other at every change of a title). They are reached by the name they were given, which does not change.
@@ -1661,7 +1799,8 @@ function createServer(token, port, deps = {}) {
         const s = list.find((x) => x.sessionId === m.sessionId); const now = s ? String(s.addr || s.name || '') : '';
         const also = []; let diff = false;
         const code = codeOf(m.sessionId); if (code && code !== m.name) { also.push(m.name); m.name = code; diff = true; }   // one it was given in another collaboration before 0.22.0
-        const owner = s ? (s.owner === 'board' ? 'board' : 'terminal') : m.owner; if (owner !== m.owner) { m.owner = owner; diff = true; }   // moved between the board and a terminal
+        const owner = s ? (s.owner === 'board' ? 'board' : 'terminal') : m.owner;
+        if (owner !== m.owner) { m.owner = owner; diff = true; later.push([m, Collab.briefText(c, Object.assign({}, m, { provider: memberProvider(m) }))]); }   // moved between the board and a terminal: told again, the way to reach people differs there
         if (now && now !== m.seenName) { m.seenName = now; also.push(now); diff = true; }
         // renamed in Claude Code (a /rename typed in it): the others look for it by its own name - told again, once it is idle
         if (now && now !== m.name && s.owner === 'board' && !m.pending && channels.get(m.sessionId) && channels.get(m.sessionId).proc && channels.status(channels.get(m.sessionId)) === 'idle' && healed.get(m.sessionId) !== now) heal.push([m, now]);
@@ -1678,7 +1817,7 @@ function createServer(token, port, deps = {}) {
         if (!m.pending || rewinding.has(m.sessionId)) continue;
         const ch = channels.get(m.sessionId);
         if (!ch) { if (m.owner === 'terminal' && list.some((x) => x.sessionId === m.sessionId && x.owner !== 'board')) { delete m.pending; changed = true; later.push([m, Collab.briefText(c, m)]); } continue; }   // moved to a terminal meanwhile: told there, once it is open
-        if (channels.status(ch) !== 'idle') continue;
+        if (channels.status(ch) !== 'idle' || (ch.tasks && ch.tasks.size)) continue;
         delete m.pending; changed = true;
         later.push([m, Collab.briefText(c, m), true]);
       }
@@ -1711,7 +1850,7 @@ function createServer(token, port, deps = {}) {
       if (s.headless) return { status: 400, ok: false, error: '「' + (s.title || id.slice(0, 8)) + '」在背景執行、沒有自己的視窗，不能加入合作' };
       let role = Collab.oneLine(x && x.role, 40) || Collab.oneLine(path.basename(s.cwd || ''), 40) || id.slice(0, 8);   // one line: no breaks or table bars in the ledger
       while (members.some((m) => m.role === role)) role += '2';
-      members.push({ sessionId: id, cwd: s.cwd, owner: s.owner === 'board' ? 'board' : 'terminal', role, short: Collab.oneLine(x && x.short, 20), does: Collab.oneLine(x && x.does, 300) });
+      members.push({ sessionId: id, cwd: s.cwd, owner: s.owner === 'board' ? 'board' : 'terminal', provider: s.owner === 'board' ? (s.provider || 'claude') : 'claude', role, short: Collab.oneLine(x && x.short, 20), does: Collab.oneLine(x && x.does, 300) });
     }
     // the ledger goes in one of the members' folders (the first's unless another of theirs is chosen)
     const folder = body.folder ? String(body.folder) : members[0].cwd;
@@ -1722,7 +1861,7 @@ function createServer(token, port, deps = {}) {
     for (let i = 0; i < 1000 && fs.existsSync(path.join(folder, st.ledgerDir || '.claude/collab', cid + '.md')); i++) cid++;   // ledgers left from an earlier database are kept, not reused
     const ledger = path.join(folder, st.ledgerDir || '.claude/collab', cid + '.md');
     if (fs.existsSync(ledger)) return { status: 409, ok: false, error: '帳本檔已經存在，不覆蓋：' + ledger };
-    const c = { id: cid, goal, createdAt: Date.now(), folder, ledger, members, state: 'active', bypass: body.bypass !== false };
+    const c = { id: cid, goal, createdAt: Date.now(), folder, ledger, members, state: 'active', bypass: body.bypass !== false, relayBriefV: 1 };
     for (const m of members) { m.name = giveCode(m.sessionId, m.short || m.role, pattern); m.names = []; }
     try { fs.mkdirSync(path.dirname(ledger), { recursive: true }); fs.writeFileSync(ledger, Collab.ledgerText(c), { flag: 'wx' }); } catch (e) { return { status: 500, ok: false, error: '帳本寫不進去：' + String(e.message || e).slice(0, 160) }; }
     all.push(c); saveCollabs(all);
@@ -1733,6 +1872,11 @@ function createServer(token, port, deps = {}) {
       if (m.owner === 'board') {
         let later = false;
         if (c.bypass) { const b = channels.setBypass(m.sessionId, true); r.bypass = b.ok ? (b.now ? 'now' : 'after-turn') : 'failed: ' + b.error; later = b.ok && !b.now; }
+        // the messaging tool is handed over at process start: an idle Claude
+        // member's process is ended so the brief itself starts one with it;
+        // a busy one's brief waits for idle too (it names a tool the running
+        // process does not have yet; Codex is per-turn anyway)
+        else if (m.provider === 'claude') { const rr = channels.restartIdle(m.sessionId); later = rr.ok && !rr.now; }
         // busy: its process is restarted after this turn (the new mode) - what is written now could go with it, so the
         // name and the brief are sent once it is idle (trackCollabNames)
         if (later) { m.pending = true; r.rename = 'after-turn'; r.brief = 'after-turn'; results.push(r); continue; }
@@ -1752,7 +1896,10 @@ function createServer(token, port, deps = {}) {
     let ledgerText = ''; try { ledgerText = fs.readFileSync(c.ledger, 'utf8'); } catch (e) {}
     const files = c.members.map((m) => { let file = null; try { file = S.findTranscript(m.sessionId, m.cwd, S.DEFAULTS.projectsDir); } catch (e) {} return { role: m.role, file, name: m.name, seenName: m.seenName, names: m.names }; });   // the names: who sent a message to whom
     return Object.assign(v, {
-      ledgerText, ledgerMissing: !ledgerText, open: Collab.readLedger(ledgerText, c), timeline: Collab.timeline(files),
+      ledgerText, ledgerMissing: !ledgerText, open: Collab.readLedger(ledgerText, c),
+      // board-relayed messages (the board's own records, Codex members
+      // included) merged with the transcript timeline, never doubled
+      timeline: CollabRelay.mergeTimeline(relay.recordsFor(c.id), Collab.timeline(files), c.members),
       renameCommands: c.members.filter((m) => m.owner === 'terminal').map((m) => ({ sessionId: m.sessionId, role: m.role, command: '/rename ' + m.name, done: m.seenName === m.name })),
     });
   };
@@ -2128,6 +2275,21 @@ function createServer(token, port, deps = {}) {
         } catch (e) { if (pfd !== null) fs.closeSync(pfd); return send(res, 404, { error: '找不到這個檔案' }); }
         res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': "inline; filename=\"" + t.name.replace(/[^\x20-\x7e]|["\\]/g, '_') + "\"; filename*=UTF-8''" + encodeURIComponent(t.name), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
         return sendFile(fs.createReadStream(null, { fd: pfd, autoClose: true }), res);
+      }
+
+      // A collaboration member's messaging tool (lib/collabrelay.js) posts
+      // here with its own per-member token, not the board's: this computer
+      // only (never through Tailscale, even with a token), and the token
+      // says who is sending - the body cannot claim another member.
+      if (req.method === 'POST' && p === '/api/collab/relay') {
+        const addr = String(req.socket.remoteAddress || '');
+        if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(addr) || viaServe(req)) return send(res, 403, { ok: false, error: '只接受這台電腦上的傳訊' });
+        const identity = relay.auth(String(req.headers['x-collab-token'] || ''));
+        if (!identity) return send(res, 401, { ok: false, error: '傳訊權杖不對或已過期，訊息沒有送出（成員程序重新啟動會拿到新的）' });
+        let body = {}; try { body = (await readBody(req, 64 * 1024)) || {}; } catch (e) { return send(res, 400, { ok: false, error: '內容讀不懂' }); }
+        if (body.method === 'board_send_message') return send(res, 200, await relaySend(identity, body.params || {}));
+        if (body.method === 'board_list_members') return send(res, 200, relayListMembers(identity));
+        return send(res, 400, { ok: false, error: '沒有這個方法' });
       }
 
       // EventSource cannot set a header, so the stream alone takes the token from the query.
@@ -2996,6 +3158,13 @@ function createServer(token, port, deps = {}) {
         const all = collabList(); const c = all.find((x) => x.id === Number(body.id));
         if (!c) return send(res, 404, { ok: false, error: '找不到這個合作' });
         c.state = 'ended'; c.endedAt = Date.now(); saveCollabs(all);
+        for (const m of c.members) {
+          if (activeMemberships(m.sessionId).length) continue;   // still in another collaboration
+          relay.revokeSession(m.sessionId);   // their messaging tokens end with it
+          try { for (const f of fs.readdirSync(relayDir)) if (f.startsWith('collab-mcp-' + String(m.sessionId).replace(/[^A-Za-z0-9-]/g, '') + '-')) fs.unlinkSync(path.join(relayDir, f)); } catch (e) {}
+        }
+        // and any spec file whose token no longer works - one written under the id before a /clear included (review 2026-12-22)
+        try { for (const f of fs.readdirSync(relayDir)) if (/^collab-mcp-.*\.json$/.test(f)) { let tok = ''; try { tok = String(JSON.parse(fs.readFileSync(path.join(relayDir, f), 'utf8')).token || ''); } catch (e) {} if (!relay.auth(tok)) fs.unlinkSync(path.join(relayDir, f)); } } catch (e) {}
         return send(res, 200, { ok: true });
       }
       // A question (by its id: a file in questions/, or the user's own in ~/.claude/session-board/questions) about a text.
@@ -3973,6 +4142,7 @@ function createServer(token, port, deps = {}) {
   server.localWeb = localWeb;
   server.on('close', () => { localWeb.closeAll(); if (saidIndex.close) saidIndex.close(); });
   server.remoteState = () => (remote ? { listening: true, ip: remote.ip, name: remote.name, port } : { listening: false, port });
+  server.collabRelay = { relay, drain: relayDrain, send: relaySend, listMembers: relayListMembers, mcpFor: collabMcpFor };
   // Tailscale may not be up yet when the board starts (at sign-in it often is not): while the setting is on and the board
   // is not listening there, it tries again every `every` ms, so it is reachable as soon as Tailscale is. `say` gets a line
   // when the outcome changes. -> a function that runs one try now (and returns its promise)

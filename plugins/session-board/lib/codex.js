@@ -114,7 +114,15 @@ function trustOverride(trust) {
 }
 function argsFor(o = {}) {
   const ov = trustOverride(o.trust);
-  return ov ? ['app-server', '-c', ov] : ['app-server'];
+  const out = ov ? ['app-server', '-c', ov] : ['app-server'];
+  // Session-only config overrides the board itself built (the collaboration
+  // messaging tool, lib/collabrelay.js): only -c pairs, nothing else rides.
+  if (Array.isArray(o.overrides)) {
+    for (let i = 0; i + 1 < o.overrides.length; i += 2) {
+      if (o.overrides[i] === '-c' && typeof o.overrides[i + 1] === 'string' && o.overrides[i + 1]) out.push('-c', o.overrides[i + 1]);
+    }
+  }
+  return out;
 }
 
 // hooks/list from a short-lived app-server (2026-12-22): every hook Codex

@@ -9099,7 +9099,7 @@ function schedWhen(s) {
 // The list, with a form to start one; preselect: a session to tick (the 「＋ 合作」 of a conversation).
 async function drawCollab(preselect, fresh) {   // fresh: the form asked for (＋ 新增合作)
   view = 'collab'; active = null; closeStream(); setPlace('collab');
-  const { head, pane } = inboxShell('合作', '幾個 session 一起完成一個目標：它們用 Claude Code 的 SendMessage 直接互傳，共用一份帳本，你的裁定由看板原話轉給每一個', drawHome);
+  const { head, pane } = inboxShell('合作', '幾個 session 一起完成一個目標：它們用看板的傳訊工具互傳（Claude、Codex 都收得到），共用一份帳本，你的裁定由看板原話轉給每一個', drawHome);
   pageTitleA(head, pane.parentElement);
   const wait = ldBox(); pane.append(wait);
   let r; try { r = await api('/api/collabs'); } catch (e) { r = { ok: false, data: {} }; }
@@ -9562,11 +9562,11 @@ async function drawCollabOne(id, results) {
   // the messages between them
   const tl = c.timeline || [];
   pane.append(el('h2', '', '它們之間的訊息（' + tl.length + '）'));
-  if (!tl.length) pane.append(el('p', 'hint', '還沒有。成員用 SendMessage 互傳的，和收到的，都會列在這裡。'));
+  if (!tl.length) pane.append(el('p', 'hint', '還沒有。成員互傳的訊息都會列在這裡，排隊中的也會標出來。'));
   for (const x of tl.slice().reverse()) {
     const row = el('div', 'collab-msg ' + x.dir);
     const when = x.at ? new Date(x.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
-    row.append(el('div', 'cmh', when + '　' + (x.dir === 'out' ? x.member + ' → ' + x.peer + (x.delivered ? '　✓ 對方收到' : '') : x.member + ' ← ' + x.peer)), el('div', 'cmt', x.text));
+    row.append(el('div', 'cmh', when + '　' + (x.dir === 'out' ? x.member + ' → ' + x.peer + (x.delivered ? '　✓ 對方收到' : x.queued ? '　排隊中，對方忙完就送達' : x.relay ? '　沒送到' : '') : x.member + ' ← ' + x.peer)), el('div', 'cmt', x.text));
     pane.append(row);
   }
   // the ledger itself
@@ -11125,7 +11125,7 @@ function drawHeadNow() {
   // the same one runs it as runs this conversation (a terminal session is Claude Code's), not the relay queue's current item
   if (s.cwd) { const own = ['codex', 'copilot', 'gemini'].includes(s.provider) ? s.provider : 'claude';
     const nb = add('＋ 同資料夾開新對話', '', () => createIn(s.cwd, null, own)); nb.title = '用 ' + provWord(own) + ' 在同一個資料夾開新對話：' + s.cwd; nb.dataset.provider = own; }
-  if (!s.headless && !['codex', 'copilot', 'gemini'].includes(s.provider)) { const cb2 = add('＋ 合作', '', () => drawCollab(s.sessionId)); cb2.title = '跟其他 session 一起完成一個目標：它們直接互傳訊息、共用一份帳本'; }
+  if (!s.headless) { const cb2 = add('＋ 合作', '', () => drawCollab(s.sessionId)); cb2.title = '跟其他 session 一起完成一個目標：它們用看板的傳訊工具互傳、共用一份帳本'; }
   // Off the list, or back on it. Nothing is ended or deleted.
   // Hiding is not done by hand any more: a session with nothing new for the number of days in the settings leaves the
   // list by itself. What is left here is the way back.

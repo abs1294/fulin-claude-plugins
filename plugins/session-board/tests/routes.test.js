@@ -2488,7 +2488,7 @@ test('the model for small judgements: one setting for the next step, the inbox a
 });
 
 test('collaborations: started (ledger, names, bypass, briefs), read back, a decision passed on, ended', async () => {
-  for (const r of ['GET /api/collabs', 'GET /api/collab', 'POST /api/collab/create', 'POST /api/collab/decide', 'POST /api/collab/end']) asked.add(r);
+  for (const r of ['GET /api/collabs', 'GET /api/collab', 'POST /api/collab/create', 'POST /api/collab/decide', 'POST /api/collab/end', 'POST /api/collab/relay']) asked.add(r);
   let B = (await post('/api/new', { cwd: WORK })).json.sessionId;
   const TT = uuid(77); terminalSession(TT); await new Promise((r) => setTimeout(r, 1100));   // a terminal session of its own (the earlier tests end theirs)
   // what is refused
@@ -2609,7 +2609,11 @@ test('collaborations: started (ledger, names, bypass, briefs), read back, a deci
   const renames = () => procs.flatMap((x) => x.p.stdin.written || []).filter((w) => JSON.stringify(w).includes('/rename ' + codeA)).length;
   cb.startedAs = 'x'; cb.state = 'idle';
   for (let k = 0; k < 2; k++) await post('/api/collab/create', { goal: 'once ' + k, bypass: false, members: [{ sessionId: B, role: 'ALPHA' }, { sessionId: TT, role: 'BETA' }] });
-  assert.strictEqual(renames(), 1);
+  // (0.91.0) an idle Claude member's process is restarted at joining so it starts with the messaging tool - and so under
+  // its own name: no /rename is needed then, and none is sent twice
+  assert.strictEqual(renames(), 0, 'renamed ' + renames() + ' times');
+  assert.strictEqual(channels.get(B).startedAs, codeA, 'running under its own name');
+  started = procs.filter((x) => x.args.includes(B)).pop(); assert.strictEqual(cb.proc, started.p, 'the process it was restarted into');
   const extra = (await get('/api/collabs')).json.collabs.filter((c) => /^once /.test(c.goal)).map((c) => c.id); for (const k of extra) await post('/api/collab/end', { id: k });
   // /clear: the conversation goes on under another id - its name, place, schedule and the name you gave it along
   {
@@ -3419,6 +3423,7 @@ test('no address is left without a test', WIN_ONLY, () => {
   const routes = new Set();
   src.forEach((l, i) => { for (const m of l.matchAll(/p === '(\/api\/[^']+)'/g)) routes.add((i > postFrom ? 'POST ' : 'GET ') + m[1]); });
   routes.delete('POST /api/send'); routes.add('POST /api/send');
+  routes.delete('GET /api/collab/relay'); routes.add('POST /api/collab/relay');   // checked above the board-token check (it takes a member token), so it sits in the GET part
   // /api/stream is named twice in the GET part (once to take the key from the address) and /api/send once above the POST check (its size limit)
   const missing = [...routes].filter((r) => !asked.has(r) && !(r === 'GET /api/send'));
   assert.ok(routes.size >= 60, 'the list was read: ' + routes.size);

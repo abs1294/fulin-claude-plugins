@@ -60,7 +60,7 @@ test('the ledger: every section from the template, members with the name they ha
   for (const s of ['## 目標', '## 成員與分工', '## 介面清單', '## 承諾清單', '## 待你裁定', '## 使用者裁定', '## 驗證紀錄', '## 合作規則']) assert.ok(t.includes(s), s);
   assert.ok(t.includes('| 介面 | 提供方 | 版本／最後改動 | ALPHA | BETA |'));
   assert.ok(t.includes('代號 `合作3-BETA`（現在登記的名字是 `project-b-c2`'), 'the fixed name, and the one it is registered under while that is another');
-  assert.ok(/代號 `合作3-ALPHA`；資料夾/.test(t), 'only the fixed one when it is registered under it: ' + C.section(t, '成員與分工'));
+  assert.ok(/代號 `合作3-ALPHA`；Claude；資料夾/.test(t), 'only the fixed one when it is registered under it: ' + C.section(t, '成員與分工'));
   assert.ok(t.includes('每個介面'), 'the rules');
   assert.ok(!/\{\{/.test(t), 'nothing left unfilled');
   const b = C.briefText(collab(), collab().members[0], NO_USER);
