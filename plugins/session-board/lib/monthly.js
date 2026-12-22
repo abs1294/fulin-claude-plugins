@@ -3,9 +3,11 @@
 //
 //   current month  added up again when the last figure is older than FRESH_MS, or when asked to.
 //   past months    kept in the board's database (lib/db.js, table usage_month: one row a month, with its cost and
-//                  tokens as columns and the full figures as JSON). Added up again when asked for and that was over
-//                  a day ago, or over FRESH_MS ago while the records had not reached the end of the month: what was
-//                  said shortly before midnight, or a price found later, comes in. The records are kept for good, so
+//                  tokens as columns and the full figures as JSON). Added up again only when what it is made from has
+//                  changed since (inputs: the record files, their projects' folders, the price table - lib/usagefp.js):
+//                  a record written late, or a price found later, comes in; nothing changed, the kept figure is given as
+//                  it is, also after the board restarts (2026-12-22: every restart, and every day, added each month up
+//                  again). A month kept before there were inputs is added up again once, as before (a day apart). The records are kept for good, so
 //                  what they give now is right; only a month kept before there were records (no dataAt) may be more
 //                  than they can hold, and is not replaced by less (keepMost).
 const fs = require('fs');
@@ -14,6 +16,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 
 const DB = require('./db');
+const { fingerprint } = require('./usagefp');
 // Where finished months were kept before the database: one JSON file a month.
 // Read in once, then left alone (nothing reads them afterwards).
 const LEGACY_DIR = path.join(os.homedir(), '.claude', 'session-board', 'usage');
@@ -76,6 +79,7 @@ class Monthly {
     this.mem = new Map();              // ym -> data
     this.jobs = new Map();             // ym -> scan in flight, shared by everyone asking
     this.looked = new Map();           // ym -> when a past month was last added up
+    this.fingerprint = opts.fingerprint || fingerprint;   // tests substitute what the records look like
   }
 
   _db() {
@@ -140,7 +144,16 @@ class Monthly {
       const hit = this.mem.get(ym) || (current ? null : this._disk(ym));
       const now = this.now().getTime();
       if (hit && current && now - hit.computedAt < FRESH_MS) return hit;
-      if (hit && !current) { this.mem.set(ym, hit); if (now - (this.looked.get(ym) || 0) < (whole(hit) ? PAST_MS : FRESH_MS)) return hit; }
+      if (hit && !current) {
+        this.mem.set(ym, hit);
+        if (hit.inputs && whole(hit)) {
+          // the same records, folders and prices as when it was added up: nothing new to add up. Records that cannot be
+          // looked at just now: the kept figure, not a scan that would fail the same way. One added up before its last
+          // records were in (not whole) goes on being looked at as before.
+          let fp; try { fp = this.fingerprint(ym); } catch (e) { fp = null; }
+          if (fp === null || fp === hit.inputs) return hit;
+        } else if (now - (this.looked.get(ym) || 0) < (whole(hit) ? PAST_MS : FRESH_MS)) return hit;
+      }
     }
     return this._scan(ym, current);
   }
@@ -160,12 +173,16 @@ class Monthly {
       let known = true;
       if (!current) {
         let had = this._stored(ym);
-        if (had === undefined) { known = false; had = this.mem.get(ym); this.looked.delete(ym); }   // what is on record cannot be told: nothing is written over it
-        if (had) data = keepTitles(had, keepMost(had, data));
+        if (had === undefined) { known = false; had = this.mem.get(ym); }   // what is on record cannot be told: nothing is written over it
+        if (had) { const inputs = data.inputs; data = keepTitles(had, keepMost(had, data)); data.inputs = inputs; }   // what was looked at now, even when the kept figures stay: or it would be added up again every time
       } else data = keepTitles(this.mem.get(ym), data);
+      // Only a finished month is written down: the current one keeps changing. One not written down (what is on record
+      // could not be told, or the writing failed) keeps nothing of what was looked at: asked again, it is added up and
+      // written then - not given from memory until the board is started again.
+      let written = false;
+      if (!current && known) { try { this._write(this._db(), data, false); written = true; } catch (e) {} }
+      if (!current && !written) { delete data.inputs; this.looked.delete(ym); }
       this.mem.set(ym, data);
-      // Only a finished month is written down: the current one keeps changing.
-      if (!current && known) { try { this._write(this._db(), data, false); } catch (e) {} }
       return data;
     }).finally(() => this.jobs.delete(ym));
     this.jobs.set(ym, job);

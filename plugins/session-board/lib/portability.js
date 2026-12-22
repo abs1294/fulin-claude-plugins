@@ -3356,12 +3356,25 @@ function gitInfo(cwd) {
   if (!gitDir) return { top, gitDir: '', broken: true };
   return { top, gitDir: path.isAbsolute(gitDir) ? gitDir : path.resolve(cwd, gitDir) };
 }
+// Where a file really is, its folders made or not: the nearest one that is there taken as it really is (a Mac's /var is
+// /private/var, and git names the repo by the latter), the rest added on. A file to be written in folders not made yet
+// was told against the other spelling and found outside the repo.
+function realFile(file) {
+  let dir = path.resolve(file);
+  const rest = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync(dir), ...rest); } catch (e) {}
+    const up = path.dirname(dir);
+    if (up === dir) return path.resolve(file);
+    rest.unshift(path.basename(dir)); dir = up;
+  }
+}
 const gitTracked = (info, file) => {
   if (!info) return false;
   if (info.broken) return true;   // unknown: assume committable, keep private content out
-  let top = info.top, abs = path.resolve(file);
+  let top = info.top;
   try { top = fs.realpathSync(info.top); } catch (e) {}
-  try { abs = fs.realpathSync(path.dirname(abs)) + path.sep + path.basename(abs); } catch (e) {}
+  const abs = realFile(file);
   const rel = path.relative(top, abs);
   if (!rel || rel === '..' || rel.startsWith('..' + path.sep)) return false;
   // :(literal) - a pathspec glob in the filename ([1], *) must not match a different tracked file
@@ -3372,9 +3385,9 @@ function gitExclude(info, file) {
   if (!info) return true;
   if (info.broken) return false;   // cannot prove the exclude works
   if (gitTracked(info, file)) return false;
-  let top = info.top, abs = path.resolve(file);
+  let top = info.top;
   try { top = fs.realpathSync(info.top); } catch (e) {}
-  try { abs = fs.realpathSync(path.dirname(abs)) + path.sep + path.basename(abs); } catch (e) {}
+  const abs = realFile(file);
   const rel = path.relative(top, abs).split(path.sep).join('/');
   if (!rel || rel === '..' || rel.startsWith('../')) return false;   // cannot exclude: say so, never claim safe
   const pattern = '/' + rel.replace(/([#\s\[\]*?\\])/g, '\\$1');   // glob chars escaped, or sub[1]/ never matches (red team)

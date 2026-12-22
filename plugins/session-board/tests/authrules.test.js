@@ -20,10 +20,10 @@ test('add, list, remove; what a folder is given', () => {
   assert.ok(a.ok && a.rule.id && a.rule.text === '寄信給 王小明（wang@example.com）', JSON.stringify(a));
   const b = A.add(s.value, s.setValue, { text: '把 main 強制推到 origin' });
   assert.ok(b.ok && b.rule.cwd === '');
-  const again = A.add(s.value, s.setValue, { text: '寄信給 王小明（wang@example.com）', cwd: 'c:/work/proj' });
+  const again = A.add(s.value, s.setValue, { text: '寄信給 王小明（wang@example.com）', cwd: process.platform === 'win32' ? 'c:/work/proj' : 'C:/Work/Proj' });
   assert.ok(again.ok && again.again && again.rule.id === a.rule.id, 'the same one, the same folder however written: not twice');
   assert.strictEqual(A.list(s.value).length, 2);
-  assert.deepStrictEqual(A.forCwd(s.value, 'C:/work/proj'), ['寄信給 王小明（wang@example.com）（只限資料夾 C:\\Work\\Proj\\）', '把 main 強制推到 origin']);
+  assert.deepStrictEqual(A.forCwd(s.value, process.platform === 'win32' ? 'C:/work/proj' : 'C:/Work/Proj'), ['寄信給 王小明（wang@example.com）（只限資料夾 C:\\Work\\Proj\\）', '把 main 強制推到 origin']);
   assert.deepStrictEqual(A.forCwd(s.value, 'C:/work/other'), ['把 main 強制推到 origin']);
   assert.deepStrictEqual(JSON.parse(A.settingsArg(A.forCwd(s.value, 'C:/work/other'))), { autoMode: { allow: ['$defaults', '把 main 強制推到 origin'] } });
   assert.strictEqual(A.settingsArg([]), '');

@@ -544,14 +544,16 @@ test('forgetCommands lets a request in flight go: asked after, the list is asked
   const d = tmp(), log = [];
   const ch = new Channels(path.join(d, 'c.json'), { spawn: fakeSpawn(log), transcriptOf: () => null });
   const answer = (p, names) => p.out({ type: 'control_response', response: { subtype: 'success', request_id: 'commands', response: { commands: names.map((name) => ({ name })) } } });
-  const before = ch.commandsFor('C:\\W\\Proj');        // begun before the install
-  ch.forgetCommands('c:/w/proj/');                     // the install, the folder written another way
-  const after = ch.commandsFor('C:\\W\\Proj');
+  // the folder written another way: on Windows other slashes and case; elsewhere (a Mac) a trailing slash
+  const [W, W2] = process.platform === 'win32' ? ['C:\\W\\Proj', 'c:/w/proj/'] : ['/w/Proj', '/w/Proj/'];
+  const before = ch.commandsFor(W);                    // begun before the install
+  ch.forgetCommands(W2);                               // the install
+  const after = ch.commandsFor(W);
   assert.strictEqual(log.length, 2, 'not handed the request begun before');
   answer(log[1].p, ['harness:init']);
   answer(log[0].p, ['old']);                           // the old one answers last
   assert.deepStrictEqual([(await before).commands.map((x) => x.name), (await after).commands.map((x) => x.name)], [['old'], ['harness:init']]);
-  assert.deepStrictEqual((await ch.commandsFor('C:\\W\\Proj')).commands.map((x) => x.name), ['harness:init'], 'the old answer was not put back');
+  assert.deepStrictEqual((await ch.commandsFor(W)).commands.map((x) => x.name), ['harness:init'], 'the old answer was not put back');
   assert.strictEqual(log.length, 2);
   ch.shutdown();
 });

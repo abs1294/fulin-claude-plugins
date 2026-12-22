@@ -203,3 +203,89 @@ test('keepMost: per-account figures taken from the rescan, marked with their cov
   const own = keepMost(Object.assign({}, had, { accounts: [{ acct: 'k', cost: 100, tok: 1000, n: 1 }] }), now);
   assert.deepStrictEqual(own.accounts.map((a) => a.acct), ['k']);
 });
+
+// 2026-12-22 (「11 月過這麼久了還是要算這麼久，不是有變才會重算嗎」): a finished month was added up again on the first
+// look after every board restart (when it was last looked at was kept in memory only) and once a day after that. Now it is
+// added up again only when what it is made from has changed (lib/usagefp.js).
+test('a past month kept with what it was made from: given as kept, also after a restart, until its records change', async () => {
+  const d = tmp(), db = path.join(d, 'b.db'), legacyDir = path.join(d, 'none');
+  let fp = 'A', scans = 0, t = new Date(2026, 11, 22, 16, 0).getTime();
+  const run = (b, a, o, cb) => { scans++; cb(null, JSON.stringify({ ok: true, month: a[1], to: new Date(2026, 11, 1).getTime(), dataAt: t, computedAt: t, total: { cost: 10 + scans, tok: 100 }, inputs: fp, roles: [], accounts: [], slice: null })); };
+  const mk = () => new Monthly({ db, legacyDir, run, now: () => new Date(t), fingerprint: () => fp });
+  const m = mk();
+  assert.strictEqual((await m.get('2026-11')).total.cost, 11); assert.strictEqual(scans, 1);
+  t += 3 * 24 * 3600000;   // days later, the board restarted twice
+  assert.strictEqual((await mk().get('2026-11')).total.cost, 11); assert.strictEqual((await mk().get('2026-11')).total.cost, 11);
+  assert.strictEqual(scans, 1, 'nothing changed: not added up again');
+  fp = null; assert.strictEqual((await mk().get('2026-11')).total.cost, 11); assert.strictEqual(scans, 1, 'records out of reach just now: the kept figure');
+  fp = 'B';   // a record written late, a price found later
+  assert.strictEqual((await mk().get('2026-11')).total.cost, 12); assert.strictEqual(scans, 2, 'changed: added up again');
+  assert.strictEqual((await mk().get('2026-11')).total.cost, 12); assert.strictEqual(scans, 2, 'and kept with its new inputs');
+  // forced (重新計算): added up whatever the inputs
+  await mk().get('2026-11', true); assert.strictEqual(scans, 3);
+  // a month kept before the records (no dataAt) that a rescan finds less of keeps its figures (keepMost), but takes the
+  // new inputs - or it would be added up on every look
+  const db2 = path.join(d, 'b2.db');
+  const old = (b, a, o, cb) => { scans++; cb(null, JSON.stringify({ ok: true, month: a[1], computedAt: t, total: { cost: 50, tok: 500 }, roles: [], accounts: [], slice: null })); };
+  await new Monthly({ db: db2, legacyDir, run: old, now: () => new Date(t) }).get('2026-10');
+  const less = (b, a, o, cb) => { scans++; cb(null, JSON.stringify({ ok: true, month: a[1], to: new Date(2026, 10, 1).getTime(), dataAt: t, computedAt: t, total: { cost: 1, tok: 1 }, inputs: 'D', roles: [], accounts: [], slice: null })); };
+  const m3 = () => new Monthly({ db: db2, legacyDir, run: less, now: () => new Date(t), fingerprint: () => 'D' });
+  const n0 = scans; assert.strictEqual((await m3().get('2026-10', true)).total.cost, 50, 'not replaced by less');
+  assert.strictEqual((await m3().get('2026-10')).total.cost, 50); assert.strictEqual(scans, n0 + 1, 'kept with the inputs it was last checked against: not added up again');
+  // added up before the month's last records were in: looked at again as before (each minute), same inputs or not
+  const db3 = path.join(d, 'b3.db'); let part = 0;
+  const early = (b, a, o, cb) => { part++; cb(null, JSON.stringify({ ok: true, month: a[1], to: new Date(2026, 8, 1).getTime(), dataAt: new Date(2026, 7, 31, 20).getTime(), computedAt: t, total: { cost: 3, tok: 3 }, inputs: 'E', roles: [], accounts: [], slice: null })); };
+  const m4 = new Monthly({ db: db3, legacyDir, run: early, now: () => new Date(t), fingerprint: () => 'E' });
+  await m4.get('2026-08'); assert.strictEqual(part, 1);
+  t += 2 * 60000; await m4.get('2026-08'); assert.strictEqual(part, 2, 'not whole: the inputs are not taken as the last word');
+  // what is on record cannot be told (the database held by another): not written down, so its inputs are not kept
+  // either - asked again in the same run, it is added up (and written) again, not left unwritten until a restart
+  const db5 = path.join(d, 'b5.db'); let busy = 0;
+  const go = (b, a, o, cb) => { busy++; cb(null, JSON.stringify({ ok: true, month: a[1], to: new Date(2026, 7, 1).getTime(), dataAt: t, computedAt: t, total: { cost: 4, tok: 4 }, inputs: 'F', roles: [], accounts: [], slice: null })); };
+  const m5 = new Monthly({ db: db5, legacyDir, run: go, now: () => new Date(t), fingerprint: () => 'F' });
+  const real = m5._stored; m5._stored = () => undefined;
+  const got = await m5.get('2026-07'); assert.strictEqual(got.inputs, undefined); assert.strictEqual(busy, 1);
+  m5._stored = real; await m5.get('2026-07'); assert.strictEqual(busy, 2, 'not written last time: added up again');
+  await m5.get('2026-07'); await new Monthly({ db: db5, legacyDir, run: go, now: () => new Date(t), fingerprint: () => 'F' }).get('2026-07');
+  assert.strictEqual(busy, 2, 'written this time: kept from then on');
+  // the writing itself failing (the database held at that moment): the same - added up and written again next time
+  const db6 = path.join(d, 'b6.db'); let wr = 0, fail = true;
+  const go6 = (b, a, o, cb) => { wr++; cb(null, JSON.stringify({ ok: true, month: a[1], to: new Date(2026, 6, 1).getTime(), dataAt: t, computedAt: t, total: { cost: 6, tok: 6 }, inputs: 'G', roles: [], accounts: [], slice: null })); };
+  const m6 = new Monthly({ db: db6, legacyDir, run: go6, now: () => new Date(t), fingerprint: () => 'G' });
+  const w = m6._write; m6._write = (...x) => { if (fail) throw new Error('SQLITE_BUSY'); return w.apply(m6, x); };
+  await m6.get('2026-06'); assert.strictEqual(wr, 1);
+  fail = false; await m6.get('2026-06'); assert.strictEqual(wr, 2, 'not written last time: added up again');
+  await m6.get('2026-06'); assert.strictEqual(wr, 2, 'written this time: kept from then on');
+});
+
+// Run in more than one time zone (a review found it only passed east of UTC): the record folders are UTC months, so a
+// local month is in one or two of them, and west of UTC the second is next month's - still being written to.
+test('usagefp: changes with a record file, a project folder or the price table; not with another month, the records time or records after the month', () => {
+  const { fingerprint, folders } = require('../lib/usagefp');
+  const from = new Date(2026, 10, 1).getTime(), to = new Date(2026, 11, 1).getTime(), utc = (ts) => new Date(ts).toISOString().slice(0, 7);
+  assert.deepStrictEqual(folders('2026-11'), [...new Set([utc(from), utc(to - 1)])]);
+  const dir = path.join(tmp(), 'records');
+  const meta = { v: 1, at: 5, prices: { 'opus-5-5': { in: 4 } }, projects: { P: { path: 'C:\\w\\p' } } };
+  const put = () => fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta));
+  const rec = (ts) => { const f = path.join(dir, utc(ts)); fs.mkdirSync(f, { recursive: true }); fs.appendFileSync(path.join(f, 'P.jsonl'), JSON.stringify({ id: 'm' + ts, ts }) + '\n'); };
+  fs.mkdirSync(dir, { recursive: true }); put(); rec(from + 3600000); rec(to - 3600000);
+  const later = Date.UTC(2027, 5, 1), soon = to + 3600000;   // long after; an hour after the month ended
+  for (const now of [later, soon]) {
+    const a = fingerprint('2026-11', dir, now);
+    assert.match(a, /^[0-9a-f]{64}$/);
+    meta.at++; put(); assert.strictEqual(fingerprint('2026-11', dir, now), a, 'the records brought up to date: unchanged');
+    if (now === soon) {
+      rec(to + 60000); rec(to + 7200000); assert.strictEqual(fingerprint('2026-11', dir, now), a, 'records after the month, in whichever folder they go to: unchanged');
+      // a project first used after the month, with its folder known: not part of the month either
+      const q = path.join(dir, utc(to + 60000)); fs.writeFileSync(path.join(q, 'Q.jsonl'), JSON.stringify({ id: 'q', ts: to + 60000 }) + '\n');
+      meta.projects.Q = { path: 'C:\\q' }; put();
+      assert.strictEqual(fingerprint('2026-11', dir, now), a, 'a project first used after the month: unchanged');
+    }
+    rec(Date.UTC(2027, 1, 3)); assert.strictEqual(fingerprint('2026-11', dir, now), a, 'another month written: unchanged');
+    rec(to - 60000); const b = fingerprint('2026-11', dir, now); assert.notStrictEqual(b, a, 'a record of the month added late');
+    meta.projects.P.path = 'D:\\p' + now; put(); const c = fingerprint('2026-11', dir, now); assert.notStrictEqual(c, b, 'the project found in another folder');
+    meta.prices['opus-5-5'].in = now; put(); assert.notStrictEqual(fingerprint('2026-11', dir, now), c, 'a price changed');
+  }
+  meta.at = 0; put(); assert.strictEqual(fingerprint('2026-11', dir), null, 'records being made the first time: cannot be told');
+  assert.strictEqual(fingerprint('2026-11', path.join(dir, 'nowhere')), null);
+});
