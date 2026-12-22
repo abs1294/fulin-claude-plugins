@@ -2,6 +2,10 @@
 
 All notable changes to this plugin will be documented in this file.
 
+## [0.22.4] - 2026-12-22
+### Fixed
+- /harness:review 健檢收集的兩條 hook 試跑改成同時跑、各上限 15 分鐘（舊版依序各 5 分鐘，hook 多的實例兩條都被砍、報告只能寫沒有合計），SKILL 交代派工用背景執行、逾時照寫不准寫成全過；軌二 /doctor 建議關掉而路由表有點名的工具，先量開著期間的實際用量再二選一（刪規則或強制規則），兩軌建議相反要先用數據收斂，切換設定的提案先查它的來歷；init 的 code-reviewer 骨架規定 VERDICT 行之前不得有任何文字
+
 ## [0.22.3] - 2026-12-22
 ### Fixed
 - 對齊回合範本從一次問一題改成第一則一次列完所有問題、每題附建議答案，依賴題標明條件

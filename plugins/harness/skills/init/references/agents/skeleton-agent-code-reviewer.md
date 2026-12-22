@@ -90,7 +90,7 @@ description: 當使用者說「請 code reviewer」、「code review」、「程
 **被 git-commit C 軌或派工 prompt 指定 VERDICT 格式時，嚴格照此格式（匯流由程式判讀）**：
 
 ```
-第 1 行：VERDICT: PASS 或 VERDICT: BLOCK
+第 1 行：VERDICT: PASS 或 VERDICT: BLOCK（這一行之前不得有任何文字：開場白、進度行都不行）
 第 2 行起每行：- <file>:<line> [<Critical|Important|Minor>] <短描述>
 ```
 

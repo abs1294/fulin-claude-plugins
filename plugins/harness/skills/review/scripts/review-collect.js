@@ -810,10 +810,27 @@ function probeTotals(l) {
 if (args.includes('--probe')) {
   const hd = path.join(root, '.claude', 'hooks');
   if (fs.existsSync(path.join(hd, 'probe-hooks.js'))) {
-    for (const [k, extra] of [['ast', []], ['regex', ['--parser=off']]]) {
-      const r = spawnSync(process.execPath, ['probe-hooks.js', ...extra], { cwd: hd, encoding: 'utf8', timeout: 300000 });
+    // 兩條路徑同時跑、各自上限 15 分鐘（2026-12-22：舊版依序各給 5 分鐘，實例 30 多支 hook 一條就要約 7 分鐘，
+    // 兩條都被砍、合計行是空的，報告只能寫「沒有合計行」）。spawnSync 一支小程式去並行起兩支 probe，主腳本維持同步寫法
+    const PROBE_MS = 900000;
+    const runner = [
+      "const { spawn } = require('child_process');",
+      "const jobs = JSON.parse(process.argv[1]); const res = {}; let left = jobs.length;",
+      "for (const [k, extra] of jobs) {",
+      "  const c = spawn(process.execPath, ['probe-hooks.js', ...extra], { cwd: process.cwd() }); let so = '';",
+      "  const t = setTimeout(() => { res[k] = Object.assign(res[k] || {}, { timedOut: true }); c.kill(); }, " + PROBE_MS + ");",
+      "  c.stdout.setEncoding('utf8'); c.stdout.on('data', (d) => { so += d; }); c.stderr.on('data', () => {});",
+      "  c.on('close', (code) => { clearTimeout(t); res[k] = Object.assign(res[k] || {}, { stdout: so, status: code }); if (--left === 0) process.stdout.write(JSON.stringify(res)); });",
+      "}",
+    ].join('\n');
+    const jobs = [['ast', []], ['regex', ['--parser=off']]];
+    const pr = spawnSync(process.execPath, ['-e', runner, JSON.stringify(jobs)], { cwd: hd, encoding: 'utf8', timeout: PROBE_MS + 60000, maxBuffer: 64 * 1024 * 1024 });
+    let probeRes = {};
+    try { probeRes = JSON.parse(pr.stdout || '{}'); } catch (e) { probeRes = {}; }
+    for (const [k] of jobs) {
+      const r = probeRes[k] || { stdout: '', status: null, timedOut: !!(pr.error && pr.error.code === 'ETIMEDOUT') };
       const lines = (r.stdout || '').split('\n');
-      out.A['probe_' + k] = { summary: probeTotals(lines.filter((l) => /合計/.test(l)).pop()), parserMode: parserMode(lines), // 只記 hook 名與期望／實得，不抄案例說明（案例裡本來就有假帳密指令）
+      out.A['probe_' + k] = { summary: r.timedOut ? '逾時（超過 ' + PROBE_MS / 60000 + ' 分鐘被中止；手動在實例 .claude/hooks 跑 probe-hooks.js 補）' : probeTotals(lines.filter((l) => /合計/.test(l)).pop()), parserMode: parserMode(lines), // 只記 hook 名與期望／實得，不抄案例說明（案例裡本來就有假帳密指令）
         fails: lines.filter((l) => /^FAIL/.test(l)).slice(0, 20).map((l) => { const x = l.split(' | '); const m = (x[2] || '').match(/期望 (\S+) 實得 (\S+)/); return { hook: hookFiles.includes(x[1]) ? x[1] : '（不是實例裡的 hook 檔）', expected: m && OUTCOMES.includes(m[1]) ? m[1] : null, got: m && OUTCOMES.includes(m[2]) ? m[2] : null }; }), exit: r.status };
     }
   } else out.A.probe = '實例沒有 probe-hooks.js';
