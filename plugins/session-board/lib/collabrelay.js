@@ -31,7 +31,7 @@ const SERVER_NAME = 'session_board_collab';
 const TOOLS = [
   {
     name: 'board_send_message',
-    description: '傳訊息給同一個合作的其他成員（看板轉接，Claude/Codex 都收得到）。to 填對方的代號；對方忙碌時訊息會排隊、做完手邊的回合就送達，不用等回覆、不要重送。回傳會說已送達還是排隊中。',
+    description: '傳訊息給同一個合作的其他成員（看板轉接，Claude/Codex/Copilot/Gemini 都收得到）。to 填對方的代號；對方忙碌時訊息會排隊、做完手邊的回合就送達，不用等回覆、不要重送。回傳會說已送達還是排隊中。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -45,7 +45,7 @@ const TOOLS = [
   },
   {
     name: 'board_list_members',
-    description: '列出你所在的合作與成員代號、角色、是哪一家（Claude/Codex/終端機），確認要傳給誰。',
+    description: '列出你所在的合作與成員代號、角色、是哪一家（Claude/Codex/Copilot/Gemini/終端機），確認要傳給誰。',
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -238,10 +238,19 @@ class Relay {
 // was queued or delivered). Native SendMessage history stays as it was.
 function mergeTimeline(records, fromTranscripts, members) {
   const key = (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  const WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+  const wordOf = (name, role) => {
+    const list = members || [];
+    let m = list.find((x) => name && x.name === name);
+    if (!m && role) { const byRole = list.filter((x) => x.role === role); if (byRole.length === 1) m = byRole[0]; }
+    if (!m) return undefined;
+    return m.owner !== 'board' ? '終端機 Claude' : (WORD[m.provider] || 'Claude');
+  };
   const board = (records || []).map((r) => ({
     at: r.at, member: r.fromRole, dir: 'out', peer: r.toName, text: String(r.text || '').slice(0, 1200),
     delivered: r.state === 'delivered' ? true : r.state === 'failed' ? false : null,
     queued: r.state === 'queued' || undefined, relay: true,
+    fromProvider: wordOf(r.fromName, r.fromRole), toProvider: wordOf(r.toName, r.toRole),
   }));
   // the relayed copy a recipient's transcript shows is the board record's. It carries the record's id
   // (relay-id on the tag, wrap): hidden by id, exactly - a native message of the same words, whenever it was
@@ -270,7 +279,10 @@ function mergeTimeline(records, fromTranscripts, members) {
     });
     if (best >= 0) hidden.add(best);
   }
-  const rest = list.filter((x, i) => !hidden.has(i));
+  const rest = list.filter((x, i) => !hidden.has(i)).map((x) => Object.assign({}, x, {
+    fromProvider: x.dir === 'out' ? wordOf('', x.member) : wordOf(x.peer, ''),
+    toProvider: x.dir === 'out' ? wordOf(x.peer, '') : wordOf('', x.member),
+  }));
   return rest.concat(board).sort((a, b) => a.at - b.at).slice(-200);
 }
 
@@ -322,6 +334,57 @@ function codexOverrides(entry) {
   ];
   for (const t of TOOLS) out.push(base + '.tools.' + t.name + '.approval_mode="approve"');
   return out.flatMap((x) => ['-c', x]);
+}
+
+// Copilot: the SDK session.create/resume mcpServers map (GitHub docs,
+// 2026-12-22): a local stdio server, tools allowlisted to the board's two.
+// Session-only, like Codex's overrides: nothing written to Copilot's own
+// mcp-config.json, so asset sync never sees or overwrites it.
+function copilotServers(entry) {
+  return { [SERVER_NAME]: { type: 'local', command: entry.command, args: entry.args, tools: TOOLS.map((t) => t.name) } };
+}
+// Gemini: ACP session/new|load mcpServers, the stdio shape the ACP schema
+// requires (name/command/args/env as name-value pairs, all present).
+// Session-only: nothing written into Gemini's settings.json.
+function geminiServers(entry) {
+  return [{ name: SERVER_NAME, command: entry.command, args: entry.args, env: [] }];
+}
+// Is this tool call the board's own messaging tool? Copilot/Gemini have no
+// per-tool pre-approval the board can set session-only without writing the
+// user's own config, so the board answers their permission request itself -
+// approve once, never a saved scope - but only for exactly this server's
+// two tools. A lookalike name, another server's tool of the same name, or a
+// shell command mentioning it must still raise the card.
+function isBoardToolName(name) {
+  const n = String(name || '').trim();
+  for (const t of TOOLS) {
+    if (n === SERVER_NAME + '/' + t.name || n === SERVER_NAME + '-' + t.name) return true;
+    if (n === 'mcp_' + SERVER_NAME + '_' + t.name || n === 'mcp__' + SERVER_NAME + '__' + t.name) return true;
+  }
+  return false;
+}
+const isBareBoardTool = (name) => TOOLS.some((t) => String(name || '').trim() === t.name);
+// Copilot's permissionRequest carries the structured serverName (GitHub
+// SDK docs): that is the identity, the tool name alone is not - any MCP
+// server can name a tool after ours. No serverName (an older runtime): the
+// card, as for any tool; managed policy requiring a human is never
+// auto-approved (review 2026-12-22).
+function copilotBoardTool(req) {
+  const r = req && typeof req === 'object' ? req : {};
+  if (r.kind !== 'mcp' || r.managedApprovalRequired) return false;
+  return r.serverName === SERVER_NAME && (isBareBoardTool(r.toolName) || isBoardToolName(r.toolName));
+}
+// Gemini's ACP toolCall carries _meta['gemini-cli'].mcp.{server_name,
+// tool_name} (official ACP docs: compare the server name instead of
+// parsing the title). The title is display text any server can shape: no
+// _meta, no auto-approval - the card, as for any tool (review 2026-12-22).
+function geminiBoardTool(params) {
+  const tc = params && typeof params === 'object' && params.toolCall && typeof params.toolCall === 'object' ? params.toolCall : {};
+  const meta = tc._meta && typeof tc._meta === 'object' && tc._meta['gemini-cli'] && typeof tc._meta['gemini-cli'] === 'object'
+    ? tc._meta['gemini-cli'].mcp : null;
+  if (!meta || typeof meta !== 'object') return false;
+  if (['execute', 'edit', 'delete', 'move'].includes(tc.kind)) return false;
+  return meta.server_name === SERVER_NAME && isBareBoardTool(meta.tool_name);
 }
 
 // ---- the MCP server itself (stdio JSON-RPC, one object per line) ----
@@ -418,6 +481,6 @@ if (require.main === module) {
 
 module.exports = {
   SERVER_NAME, TOOLS, MAX_TEXT, MAX_HOP, Relay, wrap, cleanText, mergeTimeline,
-  entryFor, writeSpec, claudeArgs, claudeAllowRules, codexOverrides,
+  entryFor, writeSpec, claudeArgs, claudeAllowRules, codexOverrides, copilotServers, geminiServers, isBoardToolName, copilotBoardTool, geminiBoardTool,
   handleRpc, postToBoard, runStdio,
 };

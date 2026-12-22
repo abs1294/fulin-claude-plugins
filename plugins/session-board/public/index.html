@@ -5121,7 +5121,7 @@ const TOUR_CHAPTERS=[
 ["sched-list", "sched", "", "排程：到點它自己做", "按右上「＋ 新增排程」把事情排好時間，到點看板會自動開對話去做，做完通知你。半夜跑、早上看結果也可以。", "排程頁的清單"],
 ["sched-row-quota", "sched", "", "額度用完，就排到重置後", "事情可以排到之後做：額度重置後、或每天固定時間，不用你守著等額度回來。", "排程頁裡那一筆"],
 ["coop-form", "coop", "", "合作：多個對話一起做一件事", "在「開一個合作」寫共同目標、選成員，大目標就拆給幾個對話同時進行，各做各的部份，最後彙整，不用一個對話慢慢啃。", "合作頁「開一個合作」"],
-["coop-msgs", "coopOne", "", "對話之間可以傳話", "合作中的對話能互相傳訊息交代進度，你在旁邊看得到誰跟誰說了什麼，隨時插手。", "合作頁「它們之間的訊息」"],
+["coop-msgs", "coopOne", "", "對話之間可以傳話", "合作中的對話能互相傳訊息交代進度，Claude、Codex、Copilot、Gemini 成員都傳得到；你在旁邊看得到誰（哪一家）跟誰說了什麼、送到了沒，隨時插手。", "合作頁「它們之間的訊息」"],
 ["list", "home", "", "誰在忙，一眼看清", "合作跑起來之後，左欄圓點就是你的總覽：誰在跑、誰在等你、誰做完了。", "左欄清單"]]],
 ["relay", "帳號與接力", "多帳號排成佇列，額度用完順順換下一個", "約 2 分鐘",[
 ["quota", "home", "", "先看現在用的是哪個帳號", "左下這張卡是目前帳號和額度。條子只看速度：用量超過時間比例變橘，超過 20 點變紅；期間前 10% 有寬限，用到 100% 一律紅。", "左下額度卡"],
@@ -9099,7 +9099,7 @@ function schedWhen(s) {
 // The list, with a form to start one; preselect: a session to tick (the 「＋ 合作」 of a conversation).
 async function drawCollab(preselect, fresh) {   // fresh: the form asked for (＋ 新增合作)
   view = 'collab'; active = null; closeStream(); setPlace('collab');
-  const { head, pane } = inboxShell('合作', '幾個 session 一起完成一個目標：它們用看板的傳訊工具互傳（Claude、Codex 都收得到），共用一份帳本，你的裁定由看板原話轉給每一個', drawHome);
+  const { head, pane } = inboxShell('合作', '幾個 session 一起完成一個目標：它們用看板的傳訊工具互傳（Claude、Codex、Copilot、Gemini 都收得到），共用一份帳本，你的裁定由看板原話轉給每一個', drawHome);
   pageTitleA(head, pane.parentElement);
   const wait = ldBox(); pane.append(wait);
   let r; try { r = await api('/api/collabs'); } catch (e) { r = { ok: false, data: {} }; }
@@ -9566,7 +9566,8 @@ async function drawCollabOne(id, results) {
   for (const x of tl.slice().reverse()) {
     const row = el('div', 'collab-msg ' + x.dir);
     const when = x.at ? new Date(x.at).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
-    row.append(el('div', 'cmh', when + '　' + (x.dir === 'out' ? x.member + ' → ' + x.peer + (x.delivered ? '　✓ 對方收到' : x.queued ? '　排隊中，對方忙完就送達' : x.relay ? '　沒送到' : '') : x.member + ' ← ' + x.peer)), el('div', 'cmt', x.text));
+    const who = (role, prov) => role + (prov ? '（' + prov + '）' : '');
+    row.append(el('div', 'cmh', when + '　' + (x.dir === 'out' ? who(x.member, x.fromProvider) + ' → ' + x.peer + (x.toProvider ? '（' + x.toProvider + '）' : '') + (x.delivered ? '　✓ 對方收到' : x.queued ? '　排隊中，對方忙完就送達' : x.relay ? '　沒送到' : '') : who(x.member, x.toProvider) + ' ← ' + x.peer + (x.fromProvider ? '（' + x.fromProvider + '）' : ''))), el('div', 'cmt', x.text));
     pane.append(row);
   }
   // the ledger itself

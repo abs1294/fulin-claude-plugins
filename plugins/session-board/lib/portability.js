@@ -2121,6 +2121,7 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
   const word = MCP_WORD[provider];
   const label = 'MCP ' + scopeLabel + '「' + name + '」→ ' + word;
   if (!NAME_RE.test(name)) { report.skipped.push(label + '：名稱有看板不轉的字元，跳過'); return null; }
+  if (name === 'session_board_collab') { report.skipped.push(label + '：這是看板合作傳訊工具的保留名，轉過去會跟看板注入的工具撞名，跳過（改個名字再同步）'); return null; }
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { report.skipped.push(label + '：設定不是物件，跳過'); return null; }
   let type = String(entry.type || (entry.command ? 'stdio' : '')).toLowerCase();
   if (type === 'local') type = 'stdio';

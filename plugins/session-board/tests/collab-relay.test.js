@@ -228,7 +228,7 @@ test('brief: board members are told the board tool, terminal members their limit
   assert.ok(c.includes('SendMessage') && /只能聯絡.*Claude|聯絡不到.*Codex/.test(c), 'terminal member told its limit: ' + c);
   const e = briefFor(collab.members[3]);
   assert.ok(!e.includes('用 SendMessage，'), e);
-  assert.ok(/還沒接|下一期|帳本/.test(e), 'Copilot member is told honestly: ' + e);
+  assert.ok(e.includes('board_send_message') && !/還沒接|下一期/.test(e), 'a Copilot member uses the board tool too: ' + e);
   // members are listed with their provider so nobody guesses who can be reached how
   assert.ok(/B.*Codex/.test(a) && /C.*終端機/.test(a), a);
 });

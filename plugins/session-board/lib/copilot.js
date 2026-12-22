@@ -72,6 +72,9 @@ function argsFor() { return ['--headless', '--no-auto-update', '--stdio']; }
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 function sessionParams(o = {}) {
   const p = { interaction: { requestUserInput: true } };
+  // A collaboration member's board messaging tool (lib/collabrelay.js):
+  // session-only mcpServers, never written into Copilot's own config.
+  if (o.mcpEntry) p.mcpServers = require('./collabrelay').copilotServers(o.mcpEntry);
   if (o.sessionId && SESSION_ID.test(String(o.sessionId))) p.sessionId = String(o.sessionId);
   if (o.cwd) p.workingDirectory = String(o.cwd);
   if (o.access === 'read-only') p.permissions = { mode: 'manual' };
