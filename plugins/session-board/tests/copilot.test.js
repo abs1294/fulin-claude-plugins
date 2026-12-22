@@ -146,7 +146,9 @@ test('normalize: session, message, tool start+complete joined, result, unknown k
   assert.deepStrictEqual(Copilot.normalize({ type: 'assistant.message', data: { content: '好了' } }, pending),
     [{ type: 'assistant', text: '好了' }]);
   assert.deepStrictEqual(Copilot.normalize({ type: 'assistant.message', data: { content: '', toolRequests: [{ name: 'bash' }] } }, pending), []);
-  assert.deepStrictEqual(Copilot.normalize({ type: 'tool.execution_start', data: { toolCallId: 't1', toolName: 'bash', arguments: { command: 'ls' } } }, pending), []);
+  assert.deepStrictEqual(Copilot.normalize({ type: 'tool.execution_start', data: { toolCallId: 't1', toolName: 'bash', arguments: { command: 'ls' } } }, pending),
+    [{ type: 'tool-start', useId: 't1', tool: 'Bash', rawTool: 'bash', toolInput: { command: 'ls' }, text: 'ls', detail: 'ls' }],
+    'the step appears when it starts, as Claude\'s does (2026-12-22)');
   const tool = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 't1', success: true, result: { content: 'a.txt' } } }, pending);
   assert.deepStrictEqual(tool, [{ type: 'tool', useId: 't1', tool: 'Bash', rawTool: 'bash', toolInput: { command: 'ls' }, toolFailed: false, text: 'ls', detail: 'a.txt' }]);
   const edit = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 't2', toolName: 'edit', success: false, result: { content: 'denied' } } }, pending);
@@ -168,7 +170,8 @@ test('normalize: session, message, tool start+complete joined, result, unknown k
   assert.deepStrictEqual(Copilot.normalize({ type: 'permission.requested', data: { requestId: 'r1', permissionRequest: { kind: 'shell', fullCommandText: 'ls' } } }, pending), []);
   assert.deepStrictEqual(Copilot.normalize({ type: 'permission.completed', data: { requestId: 'r1' } }, pending), []);
   // unknown events do not vanish; known noise does
-  assert.strictEqual(Copilot.normalize({ type: 'subagent.started', data: { name: 'explore' } }, pending)[0].tool, 'subagent.started');
+  assert.strictEqual(Copilot.normalize({ type: 'subagent.started', data: { toolCallId: 'a9', agentName: 'explore' } }, pending)[0].tool, 'Task',
+    'a subagent is a Task step, as Claude\'s is (2026-12-22)');
   assert.deepStrictEqual(Copilot.normalize({ type: 'user.message', data: { content: 'x' } }, pending), []);
   assert.deepStrictEqual(Copilot.normalize(null, pending), []);
   assert.strictEqual(Copilot.normalize({ type: 'session.warning', data: { message: 'something degraded' } }, pending)[0].type, 'notice', 'a warning event is a notice, not a red error or a tool line');

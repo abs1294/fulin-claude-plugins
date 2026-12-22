@@ -215,13 +215,52 @@ function normalize(e, pending = new Map()) {
     }
     case 'tool.execution_start': {
       const id = str(d.toolCallId || d.id, 80), name = str(d.toolName || d.name, 80);
-      if (id) pending.set(id, { name, args: d.arguments || d.args || {} });
-      return [];
+      const args = d.arguments || d.args || {};
+      if (id) pending.set(id, { name, args });
+      if (!name) return [];
+      // the skill tool and skill.invoked are the same act said twice; the
+      // invoked event (below) is the step, so the tool call's start draws
+      // nothing and its completion draws only if no invoked event came
+      if (name === 'skill') return [];
+      return [{ type: 'tool-start', useId: id, tool: TOOL_WORD[name] || name, rawTool: name,
+        toolInput: args && typeof args === 'object' ? args : {}, text: toolText(name, args),
+        detail: str(args && args.command, 4000) }];
+    }
+    case 'skill.invoked': {
+      // Copilot's own signal a skill was taken up (SDK session events):
+      // name + the SKILL.md path. Drawn as Claude's Skill step.
+      const name = str(d.name, 80);
+      if (!name) return [];
+      if (!pending.get('__skills')) pending.set('__skills', new Set());
+      if (pending.get('__skills').has(name)) return [];   // the skill tool already drew it
+      pending.get('__skills').add(name);
+      return [{ type: 'tool', useId: '', tool: 'Skill', rawTool: 'skill', toolInput: { skill: name }, toolFailed: false, text: name, detail: str(d.path, 500) }];
+    }
+    case 'subagent.started': {
+      const id = str(d.toolCallId || d.id, 80);
+      const name = str(d.agentDisplayName || d.agentName, 80);
+      if (id) pending.set(id, { name: 'task', args: { description: name } });
+      return [{ type: 'tool-start', useId: id, tool: 'Task', rawTool: 'task', toolInput: { description: name }, text: name, detail: '' }];
+    }
+    case 'subagent.completed':
+    case 'subagent.failed': {
+      const id = str(d.toolCallId || d.id, 80);
+      pending.delete(id);
+      const name = str(d.agentDisplayName || d.agentName, 80);
+      return [{ type: 'tool', useId: id, tool: 'Task', rawTool: 'task', toolInput: { description: name },
+        toolFailed: e.type === 'subagent.failed', text: name, detail: str(d.error, 1000) }];
     }
     case 'tool.execution_complete': {
       const id = str(d.toolCallId || d.id, 80), was = pending.get(id) || {};
       pending.delete(id);
       const name = was.name || str(d.toolName || d.name, 80) || 'tool';
+      const skills = pending.get('__skills');
+      if (name === 'skill' && was.args) {
+        const sn = str(was.args.name || was.args.skill, 80);
+        if (skills && skills.has(sn)) return [];
+        if (!pending.get('__skills')) pending.set('__skills', new Set());
+        pending.get('__skills').add(sn);   // a later skill.invoked is the same act
+      }
       const res = d.result && typeof d.result === 'object' ? d.result : {};
       const detail = str(typeof d.result === 'string' ? d.result : res.content || res.output || d.output || d.error, 2000).trim();
       const failed = d.success === false || res.success === false || !!d.error || !!res.error || (Number.isInteger(d.exitCode) && d.exitCode !== 0);

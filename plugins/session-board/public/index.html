@@ -13899,12 +13899,13 @@ function tcopyAt(tw, b) {
   const t = tw.querySelector('table'), left = t ? t.offsetLeft + t.offsetWidth + 8 : 0, room = t && left + b.offsetWidth <= tw.clientWidth;
   b.style.left = room ? left + 'px' : ''; b.style.right = room ? 'auto' : '';
 }
+const stepMark = (it) => it.running ? '（執行中）' : it.declined ? '（被拒）' : it.failed ? '（失敗）' : '';
 function toolLine(it) {
   // Opens to what the call actually did: the command, the content written, the change made. A call that arrived live
   // carries it; one read from the transcript is asked for when its line is opened (/api/tool).
-  if (!it.detail && !it.id) { const l = el('div', 'tl'); l.append(el('b', '', it.tool || '動作'), ' ' + (it.text || '')); l.title = it.text || ''; return l; }
+  if (!it.detail && !it.id) { const l = el('div', 'tl'); l.append(el('b', '', it.tool || '動作'), ' ' + (it.text || '') + stepMark(it)); l.title = it.text || ''; return l; }
   const sid = active, l = el('details', 'tl'), sm = el('summary'), pre = it.detail ? el('pre', 'td', it.detail) : ld(el('pre', 'td', '讀取中…'));
-  sm.append(el('b', '', it.tool || '動作'), ' ' + (it.text || '')); sm.title = '按一下看它實際做了什麼';
+  sm.append(el('b', '', it.tool || '動作'), ' ' + (it.text || '') + stepMark(it)); sm.title = '按一下看它實際做了什麼';
   l.append(sm, pre);
   if (!it.detail) l.addEventListener('toggle', async () => {
     if (!l.open || l.dataset.got) return; l.dataset.got = '1';
@@ -13926,9 +13927,9 @@ function place(it) {
     const prev = before ? before.previousElementSibling : col.lastElementChild;
     let d = prev && prev.matches && prev.matches('details.tools') ? prev : null;
     if (!d) { d = el('details', 'tools'); d.append(el('summary')); col.insertBefore(d, before || null); }
-    d.append(toolLine(it));
+    it._node = toolLine(it); d.append(it._node);
     const n = d.querySelectorAll('.tl').length;
-    d.querySelector('summary').textContent = (n > 1 ? n + ' 個動作，最後一個：' : '') + (it.tool || '動作') + ' ' + (it.text || '');
+    d.querySelector('summary').textContent = (n > 1 ? n + ' 個動作，最後一個：' : '') + (it.tool || '動作') + ' ' + (it.text || '') + stepMark(it);
     return;
   }
   const n = node(it);
@@ -14570,7 +14571,28 @@ function onLive(ev) {
   }
   if (ev.type === 'thinking') { const t = $('col') && $('col').querySelector('.typing'); if (t) { const sp = t.querySelector('.ld'); t.textContent = curWord() + ' 正在思考…'; t.prepend(sp || ldIcon()); } return; }
   if (ev.type === 'assistant') { liveDone(); append({ role: 'assistant', text: ev.text }); }
-  else if (ev.type === 'tool') { append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran }); drawExtras(); queueDeniedBar(); }   // (a step into a fold of steps: not a row of the conversation - the bar is told here)
+  else if (ev.type === 'tool-start') {
+    // a provider step appears when it starts, as Claude's does; its
+    // completion updates this same row (below), never a second one
+    if (!(ev.useId && items.some((x) => x.role === 'tool' && x.useId === ev.useId && x.running))) {
+      append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, running: true }); drawExtras();
+    }
+  }
+  else if (ev.type === 'tool') {
+    const was = ev.useId && items.find((x) => x.role === 'tool' && x.useId === ev.useId && x.running);
+    if (was) {
+      Object.assign(was, { tool: ev.tool, text: ev.text, detail: ev.detail, running: false, failed: !!ev.toolFailed, declined: !!ev.declined });
+      if (was._node && was._node.isConnected) {
+        const fold = was._node.closest('details.tools');
+        const fresh = toolLine(was); was._node.replaceWith(fresh); was._node = fresh;
+        if (fold) { const n = fold.querySelectorAll('.tl').length;
+          fold.querySelector('summary').textContent = (n > 1 ? n + ' 個動作，最後一個：' : '') + (was.tool || '動作') + ' ' + (was.text || '') + stepMark(was); }
+      }
+    } else if (!(ev.useId && items.some((x) => x.role === 'tool' && x.useId === ev.useId && x.running))) {
+      append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, failed: !!ev.toolFailed, declined: !!ev.declined, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran });
+    }
+    drawExtras(); queueDeniedBar();
+  }   // (a step into a fold of steps: not a row of the conversation - the bar is told here)
   else if (ev.type === 'toolerr') { if (ev.useId) failedSteps.add(String(ev.useId)); queueDeniedBar(); }
   else if (ev.type === 'denied') append({ role: 'denied', useId: ev.useId, reason: ev.reason });
   else if (ev.type === 'peer') append({ role: 'peer', dir: ev.dir, useId: ev.useId, to: ev.to, name: ev.name, text: ev.text, ts: ev.ts, sub: ev.sub === true });

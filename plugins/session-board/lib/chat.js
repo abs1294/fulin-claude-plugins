@@ -1778,6 +1778,19 @@ class Channels {
     // alignConfirmed: a turn then completed, so the marker may clear.
     let alignWant = null, alignExtra = null, alignVerified = false, alignConfirmed = false, alignFailed = false, cfgWant = null, alignEff = null, alignOld = null;   // alignEff: the values Codex actually reported (a downgrade it chose, below); alignOld: the sticky values before the override, to tell a downgrade from an override ignored
     const pending = new Map();   // a tool's start joined to its completion (all three providers)
+    const liveSteps = new Map(); const doneSteps = new Set();   // steps drawn running, not yet completed (2026-12-22, as Claude's appear at call time)
+    // A step still running when the turn ends (stopped, process died, the
+    // provider never reported it) settles as not-done in the log and on
+    // the page - it must not spin forever, and history must not lose it.
+    const settleSteps = () => {
+      for (const st of liveSteps.values()) {
+        const ev = { type: 'tool', useId: st.useId, tool: st.tool, rawTool: st.rawTool, toolInput: st.toolInput,
+          toolFailed: true, text: st.text, detail: '這一輪結束了，這一步沒有回報完成' };
+        this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text, detail: ev.detail, useId: ev.useId || undefined, toolFailed: true });
+        this._emit(c, ev);
+      }
+      liveSteps.clear();
+    };
     const quota = (text) => { if (this.onQuotaExhausted) { try { this.onQuotaExhausted(c, text); } catch (e) {} } };
     const applyEvents = (evs) => {
       for (const ev of evs) {
@@ -1815,7 +1828,14 @@ class Channels {
           ProviderUsage.noteCopilotCall(u, ev); if (ev.model) c.modelSeen = ev.model; continue;   // cumulative and this month's share, one place (2026-12-11)
         }
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
+        else if (ev.type === 'tool-start') {
+          // drawn now, logged on completion: the log (and its replay)
+          // carries each step once, with its outcome
+          if (ev.useId) liveSteps.set(ev.useId, ev);
+        }
         else if (ev.type === 'tool') {
+          if (ev.useId && doneSteps.has(ev.useId)) continue;   // a completion said twice is one step
+          if (ev.useId) { liveSteps.delete(ev.useId); doneSteps.add(ev.useId); }
           // detail/input ride in the log (capped) so the transcript copy
           // carries a real tool_use/tool_result pair, not just a summary
           this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text,
@@ -1874,6 +1894,7 @@ class Channels {
             ProviderUsage.noteCopilotResult(u, ev);   // added as reported, cumulative and this month's share (2026-12-11)
             ev.copilotUsage = Object.assign({}, u);
           }
+          settleSteps();   // nothing is still running once the turn is over
           if (ev.quotaExhausted) quota(ev.text);   // whichever provider reported it (2026-12-18: one call, not one per branch)
           if (ev.isError && ev.text) this._turnLog(c, { role: 'error', text: ev.text });
           if (!ev.isError) c.lastResultAt = Date.now();
@@ -2518,12 +2539,12 @@ class Channels {
     // the whole reply (red-team 2026-12-19). stop() reaches it through
     // c._turnFlush, because stop takes c.proc away before finish can run.
     const flushPending = () => {
-      if (!ad.flush) return;
-      for (const ev of ad.flush(pending)) {
+      if (ad.flush) for (const ev of ad.flush(pending)) {
         if (ev.type === 'assistant') this._turnLog(c, { role: 'assistant', text: ev.text });
-        else if (ev.type === 'tool') this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text });
+        else if (ev.type === 'tool') { this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text }); if (ev.useId) liveSteps.delete(ev.useId); }
         this._emit(c, ev);
       }
+      settleSteps();   // stopped or dead mid-step: the running steps settle, for every provider
     };
     c._turnFlush = flushPending;
     const finish = async (errText) => {
