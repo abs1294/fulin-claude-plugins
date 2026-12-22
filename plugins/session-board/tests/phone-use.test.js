@@ -1,0 +1,189 @@
+'use strict';
+const { tmpDir, inTmpDir } = require('./_tmp');   // temporary folders, taken away when this file's tests end
+// Four things seen on an iPhone (asked 2026-12-22):
+// 1. a step refused by auto mode asked to be authorized above the box, while the conversation - still working - said
+//    執行中 in green everywhere: nothing told you to go and press
+// 2. words deleted from the box, the board left at once: they were back when it was opened again
+// 3. <br> in a table's cell shown as it is written
+// 4. the phone on its side got the computer's layout: its heading took two thirds of the screen
+// Run in a real browser - headless Chromium (or this computer's Chrome or Edge), no window opened.
+const SB = require('path').join(__dirname, '..');
+const fs = require('fs'), path = require('path');
+const HOME = tmpDir('session-board-phone-');
+const REAL = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
+process.env.USERPROFILE = HOME; process.env.HOME = HOME;
+const CLAUDE = path.join(HOME, '.claude');
+for (const d of ['session-board', 'sessions', 'projects/work']) fs.mkdirSync(path.join(CLAUDE, d), { recursive: true });
+const WORK = path.join(HOME, 'work'); fs.mkdirSync(WORK);
+const SID = '11111111-2222-3333-4444-777777777701', PLAIN = '11111111-2222-3333-4444-777777777702', ROUND = '11111111-2222-3333-4444-777777777703';
+fs.writeFileSync(path.join(CLAUDE, 'session-board', 'channels.json'), JSON.stringify([SID, PLAIN, ROUND].map((sessionId, i) => ({ sessionId, cwd: WORK, title: '手機測試的對話，名字很長很長很長很長很長很長很長很長 ' + i, createdAt: Date.now() - 60000 }))));
+const t0 = Date.now() - 50000, ts = (n) => new Date(t0 + n * 1000).toISOString();
+const DENY = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted Actions]. If you have other tasks, continue.';
+const line = (sid, uuid, n, type, content) => JSON.stringify({ type, uuid, sessionId: sid, timestamp: ts(n), message: Object.assign({ role: type, content }, type === 'assistant' ? { id: 'm' + uuid } : {}) });
+const logOf = (sid) => path.join(CLAUDE, 'projects', 'work', sid + '.jsonl');
+const REFUSED = [
+  line(SID, 'u1', 0, 'user', '跑全套測試'),
+  line(SID, 'u2', 1, 'assistant', [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'cd /work/wtbase && git reset --hard && git clean -qfd plugins && node --test', description: 'Run final full suite' } }]),
+  line(SID, 'u3', 2, 'user', [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: DENY }]),
+];
+fs.writeFileSync(logOf(SID), REFUSED.concat(line(SID, 'u4', 3, 'assistant', [{ type: 'text', text: '我先做別的。' }])).join('\n') + '\n');
+fs.writeFileSync(logOf(PLAIN), [line(PLAIN, 'p1', 0, 'user', '看一下'), line(PLAIN, 'p2', 1, 'assistant', [{ type: 'text', text: '好。\n\n' + '一段話。\n\n'.repeat(40) }])].join('\n') + '\n');
+// refused, then the same tests run in a new work folder at the same version (what was seen on the phone)
+fs.writeFileSync(logOf(ROUND), [
+  line(ROUND, 'r1', 0, 'user', '跑全套測試'),
+  line(ROUND, 'r2', 1, 'assistant', [{ type: 'tool_use', id: 'k1', name: 'Bash', input: { command: 'cd C:/t/base && git reset -q --hard && git checkout -q --detach a331f644 && node --test tests/*.test.js > ../f.log 2>&1', description: 'Run final full suite' } }]),
+  line(ROUND, 'r3', 2, 'user', [{ type: 'tool_result', tool_use_id: 'k1', is_error: true, content: DENY }]),
+  line(ROUND, 'r4', 3, 'assistant', [{ type: 'tool_use', id: 'k2', name: 'Bash', input: { command: 'cd C:/t/int && git worktree add -q --detach C:/t/final a331f644 && cd C:/t/final && node --test tests/*.test.js > C:/t/f.log 2>&1', description: 'Fresh worktree' } }]),
+  line(ROUND, 'r5', 4, 'user', [{ type: 'tool_result', tool_use_id: 'k2', content: 'Command running in background' }]),
+  line(ROUND, 'r6', 5, 'assistant', [{ type: 'text', text: '在跑了。' }]),
+].join('\n') + '\n');
+
+const { execSync } = require('child_process');
+const test = require('node:test');
+const assert = require('node:assert');
+const pw = (() => { try { return require('playwright'); } catch (e) {} try { const root = execSync('npm root -g', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 }).trim(); return require(path.join(root, 'playwright')); } catch (e) { return null; } })();
+const { createServer } = require(SB + '/server');
+const S = require(SB + '/lib/sessions');
+const H = require(SB + '/lib/history');
+const { Channels } = require(SB + '/lib/chat');
+const TOKEN = 'ab'.repeat(24);
+const out = {
+  spawn: () => { throw new Error('no claude in this test'); }, focusWindow: async () => ({ state: 'hit' }), closeWindow: async () => ({}), pickFolder: async () => HOME, openTerminal: () => {}, powershell: async () => ({ line: '{}' }), procTable: async () => [],
+  openUrl: () => {}, kill: () => {}, exit: () => {}, gitRun: (c, a, o, cb) => cb(new Error('no'), '', ''),
+  autostart: { isOn: () => false, set: () => ({ ok: true }), refresh: () => {}, startupDir: () => HOME, NAME: 'x.vbs' },
+  Keepalive: { isOn: () => false, set: () => ({ ok: true }), refresh: () => {}, EVERY_MIN: 5 },
+  Notify: { register: () => ({ ok: true }), unregister: () => ({ ok: true }), isRegistered: () => false, ownChainPresent: () => false },
+  shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
+};
+const PHONE = { width: 390, height: 780 }, SIDE = { width: 844, height: 340 };
+async function board(t, view, fn, busy) {
+  if (!pw) return t.skip('no playwright');
+  let b, server;
+  for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
+  if (!b) return t.skip('no Chromium / Chrome / Edge here');
+  try {
+    const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels.json'), { spawn: out.spawn, transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir) });
+    if (busy) channels.status = () => busy;
+    const port = await require('./_tmp').freePort();
+    server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
+    await new Promise((r) => server.listen(port, '127.0.0.1', r));
+    const ctx = await b.newContext(Object.assign({ viewport: view, serviceWorkers: 'block' }, view === PHONE || view === SIDE ? { hasTouch: true, isMobile: true } : {}));
+    const p = await ctx.newPage(); const errs = []; p.on('pageerror', (e) => errs.push(String(e)));
+    const open = async (sid) => { await p.goto('about:blank'); await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN + '#' + sid, { waitUntil: 'domcontentloaded' }); await p.waitForSelector('#foot textarea', { timeout: 20000 }); await p.waitForTimeout(700); };
+    await fn({ p, open, channels, port });
+    assert.deepStrictEqual(errs, [], 'no page errors');
+  } finally { try { await b.close(); } catch (e) {} try { server.close(); } catch (e) {} }
+}
+
+for (const busy of ['busy', 'background', 'idle']) test('a refused step waiting for you is amber while the conversation is ' + busy, (t) => board(t, PHONE, async ({ p, open, channels }) => {
+  await open(SID);
+  const r = await p.evaluate((sid) => { const s = sessions.find((x) => x.sessionId === sid), b = document.querySelector('.head.chat .who .s b');
+    return { bar: !document.getElementById('deniedBar').hidden, blocked: !!s.blocked, group: s.group, desk: deskState(s), head: b.textContent, cls: b.className, row: statusText(s), dot: (document.querySelector('#list [data-sid="' + sid + '"] .dot') || {}).className, tab: document.getElementById('tabIcon').getAttribute('href') === TAB_ICON_WAIT }; }, SID);
+  assert.ok(r.bar, 'the bar asks');
+  assert.strictEqual(r.blocked, true); assert.strictEqual(r.group, 'yours'); assert.strictEqual(r.desk, 'wait');
+  assert.match(r.head, /等你授權/); assert.strictEqual(r.cls, 'yours'); assert.match(r.row, /等你授權/);
+  if (busy === 'busy') assert.match(r.head, /執行中/, 'and still says it is working');
+  assert.match(r.dot || '', /\byours\b/, 'its dot in the list: ' + r.dot); assert.ok(r.tab, 'the tab icon');
+  // answered from the board, not read by Claude yet: no longer waiting, the heading with it
+  channels.get(SID).yoursAt = Date.now(); await p.evaluate(() => poll()); await p.waitForTimeout(3200);
+  assert.doesNotMatch(await p.evaluate(() => document.querySelector('.head.chat .who .s b').textContent), /等你授權/);
+}, busy));
+
+test('a refused step done another way: green, no bar', (t) => board(t, PHONE, async ({ p, open }) => {
+  await open(ROUND);
+  const r = await p.evaluate((sid) => { const b = document.querySelector('.head.chat .who .s b'); return { bar: document.getElementById('deniedBar').hidden, blocked: !!sessions.find((x) => x.sessionId === sid).blocked, head: b.textContent, cls: b.className, dot: document.querySelector('#list [data-sid="' + sid + '"] .dot').className, note: (document.querySelector('.card.denied .dn-by') || {}).textContent || '' }; }, ROUND);
+  assert.deepStrictEqual([r.bar, r.blocked, r.head, r.cls], [true, false, '執行中', 'running'], JSON.stringify(r)); assert.doesNotMatch(r.dot, /yours/); assert.match(r.note, /改用別的方式做了/);
+}, 'busy'));
+
+test('a refusal far back in a long transcript still waits; your answer ends it', () => {
+  const f = path.join(CLAUDE, 'projects', 'work', 'long.jsonl');
+  fs.writeFileSync(f, REFUSED.join('\n') + '\n');
+  assert.ok(H.deniedOpen(f));
+  const pad = (n) => line(SID, 'x' + n, 3 + n, 'assistant', [{ type: 'text', text: '字'.repeat(30000) }]) + '\n';
+  for (let i = 0; i < 12; i++) { fs.appendFileSync(f, pad(i)); assert.ok(H.deniedOpen(f), 'after ' + i); }
+  // a line half written is read once it is whole
+  const ans = line(SID, 'z', 90, 'user', '我授權你執行') + '\n', cut = Buffer.from(ans).subarray(0, Buffer.byteLength(ans) - 20);
+  fs.appendFileSync(f, cut); assert.ok(H.deniedOpen(f)); fs.appendFileSync(f, Buffer.from(ans).subarray(cut.length)); assert.strictEqual(H.deniedOpen(f), '');
+});
+
+test('words deleted from the box stay deleted when the board is left at once', (t) => board(t, PHONE, async ({ p, open, channels }) => {
+  await open(PLAIN);
+  await p.click('#foot textarea'); await p.keyboard.insertText('1. 可以新增權限碼'); await p.waitForTimeout(1300);
+  assert.strictEqual(channels.get(PLAIN).draft, '1. 可以新增權限碼');
+  await p.fill('#foot textarea', ''); await open(PLAIN);   // closed and opened again
+  assert.strictEqual(await p.inputValue('#foot textarea'), '');
+  assert.strictEqual(channels.get(PLAIN).draft || '', '');
+  // changed, not emptied: the last words are the ones kept
+  await p.fill('#foot textarea', '第一版'); await p.waitForTimeout(1300); await p.fill('#foot textarea', '第二版'); await open(PLAIN);
+  assert.strictEqual(await p.inputValue('#foot textarea'), '第二版');
+  // an earlier save that comes in late does not bring back what was deleted
+  let first = true; await p.route('**/api/draft', async (route) => { if (first) { first = false; await new Promise((r) => setTimeout(r, 1500)); } try { await route.continue(); } catch (e) {} });
+  await p.fill('#foot textarea', '晚到的字'); await p.waitForTimeout(900); await p.fill('#foot textarea', '');
+  await p.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  await p.waitForTimeout(2500); assert.strictEqual(channels.get(PLAIN).draft || '', '');
+  // a list asked for before the deletion, answered after it, does not bring them back either
+  await p.unroute('**/api/draft'); await open(PLAIN); await p.fill('#foot textarea', '舊清單'); await p.waitForTimeout(1300);
+  const old = await p.evaluate(async (sid) => { let give; const real = window.fetch; window.fetch = (u, o) => (String(u) === '/api/sessions' ? real(u, o).then((r) => new Promise((k) => { give = () => k(r); })) : real(u, o));
+    const polled = poll(); await new Promise((r) => setTimeout(r, 400)); const ta = document.querySelector('#foot textarea'); ta.value = ''; ta.dispatchEvent(new Event('input')); await new Promise((r) => setTimeout(r, 1200)); give(); window.fetch = real; await Promise.race([polled, new Promise((r) => setTimeout(r, 1500))]);
+    return (sessions.find((x) => x.sessionId === sid) || {}).draft || ''; }, PLAIN);
+  assert.strictEqual(old, '');
+}));
+
+test('another page left open with the old words does not put them back', (t) => board(t, PHONE, async ({ p, open, channels }) => {
+  await open(PLAIN); await p.fill('#foot textarea', '兩邊都有'); await p.waitForTimeout(1300);
+  channels.setDraft(PLAIN, '');   // deleted on the phone
+  await p.evaluate(() => goBack(drawHome)); await p.waitForTimeout(700);
+  assert.strictEqual(channels.get(PLAIN).draft || '', '');
+}));
+
+test('words in a box still open are kept when another message went meanwhile; an emptied box does not take away another device\'s words', (t) => board(t, PHONE, async ({ p, open, channels }) => {
+  await open(PLAIN); const c = channels.get(PLAIN), leave = async () => { await p.evaluate(() => goBack(drawHome)); await p.waitForTimeout(700); };
+  await p.fill('#foot textarea', '打到一半'); await p.waitForTimeout(1300);
+  channels._draftSent(c, '從手機送的另一句'); await leave(); assert.strictEqual(c.draft, '打到一半');
+  await open(PLAIN); assert.strictEqual(await p.inputValue('#foot textarea'), '打到一半');
+  // the same words sent from the other device: not a draft any more
+  await p.fill('#foot textarea', '送出的字'); await p.waitForTimeout(1300);
+  channels._draftSent(c, '送出的字，加幾個字'); await leave(); assert.strictEqual(c.draft, '');
+  await open(PLAIN); await p.fill('#foot textarea', 'x'); await p.waitForTimeout(1000); await p.fill('#foot textarea', ''); await p.waitForTimeout(500);
+  channels.setDraft(PLAIN, '電腦上打的'); await leave(); assert.strictEqual(c.draft, '電腦上打的');
+}));
+
+test('authorizing for good (keepBox) answers the refused step at once, and leaves the draft', () => {
+  const ch = new Channels(path.join(HOME, 'ch.json'), { spawn: out.spawn, transcriptOf: () => null }), c = { sessionId: 'k', cwd: WORK, draft: '草稿', listeners: new Set() };
+  ch.map.set('k', c); ch._deliver = () => ({ ok: true });
+  ch.send('k', '授權', null, '', undefined, { yours: true, keepBox: true }); assert.ok(c.yoursAt > 0); assert.strictEqual(c.draft, '草稿');
+});
+
+test('<br> in a reply is a new line; in code it stays as written', (t) => board(t, PHONE, async ({ p, open }) => {
+  await open(PLAIN);
+  const h = await p.evaluate(() => [md('| a | b |\n|---|---|\n| 一<br>• 二<BR/>三<br />四 | `<br>` |'), md('前<br>後'), md('```html\n<br>\n```'), md('<b>x</b><br onclick=1>'), md('https://a.com/x<br>https://b.com/y [a<br>b](https://c.com/z)')]);
+  assert.match(h[0], /<td>一<br>• 二<br>三<br>四<\/td><td><code>&lt;br&gt;<\/code><\/td>/);
+  assert.strictEqual(h[1], '<p>前<br>後</p>'); assert.match(h[2], /&lt;/); assert.doesNotMatch(h[2], /<br>/); assert.doesNotMatch(h[3], /<b>|<br/);
+  assert.match(h[4], /href="https:\/\/a\.com\/x"[^>]*>https:\/\/a\.com\/x<\/a><br><a href="https:\/\/b\.com\/y"/); assert.match(h[4], /href="https:\/\/c\.com\/z"[^>]*>a<br>b<\/a>/);
+}));
+
+test('a phone on its side: the phone layout, folded; most of the screen for the conversation', (t) => board(t, SIDE, async ({ p, open }) => {
+  await open(SID);
+  const look = () => p.evaluate(() => { const R = (q) => { const x = document.querySelector(q); return x && getComputedStyle(x).display !== 'none' ? x.getBoundingClientRect() : { height: 0, width: 0, top: 0, bottom: 0 }; };
+    return { side: R('.side').width, top: R('.top').height, foot: R('#foot').height, bar: R('#deniedBar').height, scroll: R('#scroll').height, more: R('.head.chat .head-acts .more-btn').width, end: [...document.querySelectorAll('.head.chat > .btn')].filter((x) => getComputedStyle(x).display !== 'none').map((x) => x.className), H: innerHeight, wide: document.documentElement.scrollWidth <= innerWidth }; });
+  const a = await look(); t.diagnostic(JSON.stringify(a));
+  assert.strictEqual(a.side, 0); assert.ok(a.more > 0, 'its actions behind ⋯'); assert.deepStrictEqual(a.end, ['btn back']); assert.ok(a.wide);
+  assert.ok(a.top <= a.H * 0.2, 'the heading is one short row: ' + a.top);
+  assert.ok(a.scroll >= a.H * 0.35, 'room for the conversation with the bar up too: ' + a.scroll);
+  await open(PLAIN); const b = await look(); t.diagnostic(JSON.stringify(b));
+  assert.ok(b.scroll >= b.H * 0.55, 'the conversation has most of the screen: ' + b.scroll + ' of ' + b.H);
+  // the ▾ opens the figures, and closes them; the page is the conversation's again
+  await p.tap('.info .chips'); await p.waitForTimeout(300); assert.ok(await p.evaluate(() => document.querySelector('.info').classList.contains('open')));
+  assert.ok((await look()).scroll > 60, 'open: still some of the conversation');
+  await p.tap('.info .chips'); await p.waitForTimeout(300); assert.ok((await look()).scroll >= b.scroll - 1);
+  // turned upright and back: the same conversation, the words in the box kept
+  await p.fill('#foot textarea', '全部都修'); await p.setViewportSize(PHONE); await p.waitForTimeout(400); await p.setViewportSize(SIDE); await p.waitForTimeout(400);
+  assert.strictEqual(await p.inputValue('#foot textarea'), '全部都修'); assert.strictEqual((await look()).side, 0);
+}));
+
+test('a computer window made low is still the computer layout; the folded column has its icons after being narrow', (t) => board(t, { width: 700, height: 340 }, async ({ p, open }) => {
+  await open(PLAIN); await p.setViewportSize({ width: 1000, height: 340 }); await p.waitForTimeout(300);
+  await p.evaluate(() => { document.getElementById('app').classList.add('folded'); drawRailNav(); }); await p.waitForTimeout(200);
+  const r = await p.evaluate(() => ({ side: document.querySelector('.side').getBoundingClientRect().width, n: document.querySelectorAll('.rail-p').length, bad: [...document.querySelectorAll('.rail-p')].filter((x) => !/^url/.test(getComputedStyle(x, '::before').maskImage || getComputedStyle(x, '::before').webkitMaskImage)).length }));
+  assert.ok(r.side > 0 && r.n > 0, JSON.stringify(r)); assert.strictEqual(r.bad, 0, JSON.stringify(r));
+}));

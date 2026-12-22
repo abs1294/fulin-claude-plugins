@@ -104,13 +104,15 @@ function idleMs(run = execFile, platform = process.platform) {
 //   - no phone switched on: nothing kept to tell later (the first phone would get a heap of old ones)
 //   - how long nobody has touched the computer not to be had on Windows or a Mac (it should be): not told - "not while I
 //     am at the computer" comes first; on a system that has no way to tell at all: told
-const ACTIVE_MS = 30000;
+//   - stopped on a step to authorize while it goes on working: told HOLD_MS after, or as soon as it ends - it may well do the
+//     step another way meanwhile, and then nothing waits for you (2026-12-22)
+const ACTIVE_MS = 30000, HOLD_MS = 120000;
 const shown = (s) => !s.hidden && !s.programHidden && !s.headless;
 class Pusher {
   constructor(o = {}) {
     this.file = o.file || FILE; this.idle = o.idle || (() => idleMs()); this.sendOne = o.send || ((sub, m) => send(sub, m, { vapid: vapid(this.file) }));
     this.canTell = o.canTell !== undefined ? o.canTell : ['win32', 'darwin'].includes(process.platform);
-    this.startAt = o.startAt || Date.now(); this.seen = new Set(); this.due = new Map(); this.busy = false; this.log = []; this.lastIdle = null;
+    this.startAt = o.startAt || Date.now(); this.seen = new Set(); this.due = new Map(); this.from = new Map(); this.busy = false; this.log = []; this.lastIdle = null;
   }
   publicKey() { return vapid(this.file).publicKey; }
   subs() { return (load(this.file).subs || []).filter((s) => s && s.endpoint); }
@@ -136,15 +138,17 @@ class Pusher {
     // you, not left off by the settings - the secretary's, a folder not listed - review 2026-11-28 - not in the background)
     const waiting = new Map(list.filter((s) => s.group === 'yours').map((s) => [s.sessionId, s]));
     const phones = this.subs().length;
-    for (const [id, s] of waiting) if (!this.seen.has(id)) { this.seen.add(id); if ((s.since || 0) >= this.startAt && phones && shown(s)) this.due.set(id, s); }
+    for (const [id, s] of waiting) if (!this.seen.has(id)) { this.seen.add(id); this.from.set(id, now); if ((s.since || 0) >= this.startAt && phones && shown(s)) this.due.set(id, s); }
     for (const [id, s] of waiting) if (this.due.has(id) && !shown(s)) this.due.delete(id);
-    for (const id of [...this.seen]) if (!waiting.has(id)) { this.seen.delete(id); this.due.delete(id); }
+    for (const id of [...this.seen]) if (!waiting.has(id)) { this.seen.delete(id); this.due.delete(id); this.from.delete(id); }
     for (const [id, s] of this.due) this.due.set(id, waiting.get(id) || s);   // (told as it is now: its name may have changed)
     if (!phones) this.due.clear();
     if (!this.due.size || this.busy) return { sent: 0, why: !this.due.size ? (phones ? 'nothing new' : 'no phone') : 'busy' };
+    const held = (k) => { const s = this.due.get(k); return !!s.blocked && s.status !== 'idle' && now - (this.from.get(k) || 0) < HOLD_MS; };
+    if ([...this.due.keys()].every(held)) return { sent: 0, why: 'still at work' };
     this.busy = true;
     try {
-      const weighed = [...this.due.keys()];   // (what comes in while the computer is asked is the next look's)
+      const weighed = [...this.due.keys()].filter((k) => !held(k));   // (what comes in while the computer is asked is the next look's)
       const idle = await this.idle(); this.lastIdle = { at: now, ms: idle };
       if (idle === null && this.canTell) return { sent: 0, why: 'cannot tell if you are at the computer' };
       if (idle !== null && idle < ACTIVE_MS) { for (const k of weighed) this.due.delete(k); return { sent: 0, why: 'at the computer when it came', idle }; }
@@ -160,4 +164,4 @@ class Pusher {
   }
 }
 
-module.exports = { Pusher, vapid, clean, encrypt, authHeader, send, idleMs, AWAY_MS, ACTIVE_MS, FILE, b64u, unb64u };
+module.exports = { Pusher, vapid, clean, encrypt, authHeader, send, idleMs, AWAY_MS, ACTIVE_MS, HOLD_MS, FILE, b64u, unb64u };

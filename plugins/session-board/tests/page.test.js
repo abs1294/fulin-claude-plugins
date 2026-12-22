@@ -812,7 +812,7 @@ test('provider table phone columns: measured at 360px from the stylesheet', () =
   const cols = page.match(/\.mtable\.providers \.trow \{ grid-template-columns: minmax\(0, 1fr\) (\d+)px (\d+)px (\d+)px; \}/g);
   assert.strictEqual(cols.length, 2, 'desktop and phone column sets');
   const phone = cols[1].match(/(\d+)px (\d+)px (\d+)px/).slice(1).map(Number);
-  const warPad = Number(page.match(/@media \(max-width: 720px\) \{ \.war \{ padding-left: (\d+)px/)[1]);
+  const warPad = Number(page.match(/@media \(max-width: 720px\)[^{]* \{ \.war \{ padding-left: (\d+)px/)[1]);
   const cardPad = Number(page.match(/:root\[data-skin\] \.war \.mtable \{[^}]*padding: \d+px (\d+)px/)[1]);
   const rowPad = Number(page.match(/\.trow \{[^}]*padding: \d+px (\d+)px;/)[1]);
   const gap = Number(page.match(/\.trow \{[^}]*gap: (\d+)px;/)[1]);

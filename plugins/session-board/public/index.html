@@ -176,11 +176,11 @@
   .side-edge:focus-visible { outline: none; }
   body.side-dragging, body.side-dragging * { cursor: col-resize !important; user-select: none !important; }
   .app.folded .side-edge { display: none; }
-  @media (max-width: 720px) { .fold-btn { display: none; } }   /* a phone: the list is the whole page, there is no column to fold */
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .fold-btn { display: none; } }   /* a phone: the list is the whole page, there is no column to fold */
   .side-top { padding: 14px 12px 10px; display: flex; align-items: center; gap: 8px; }
   /* the left column folded away: a thin rail with the way back and what waits for you */
   .side-rail { display: none; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0; }
-  @media (min-width: 721px) {   /* not on a phone: folded there (on the computer) would leave it no list */
+  @media (min-width: 721px) and (min-height: 501px), (min-width: 721px) and (pointer: fine), (min-width: 721px) and (pointer: none) {   /* not on a phone: folded there (on the computer) would leave it no list */
     .app.folded { grid-template-columns: 48px minmax(0, 1fr); }
     .app.folded:not(.fly) .side > :not(.side-rail) { display: none; }
     .app.folded .side-rail { display: flex; }
@@ -843,7 +843,7 @@
   /* a jump that would go nowhere from here keeps its place, unseen and not pressable: the others stay where they were
      (asked 2026-12-01: pressing 「我上一則」, 「我下一則」 and 「最新」 came in under it and pushed it up - the next press hit
      another one). On a phone only "↓" is shown: nothing to keep there. */
-  @media (min-width: 721px) { .jump .btn[hidden] { display: inline-flex !important; visibility: hidden; pointer-events: none; } }
+  @media (min-width: 721px) and (min-height: 501px), (min-width: 721px) and (pointer: fine), (min-width: 721px) and (pointer: none) { .jump .btn[hidden] { display: inline-flex !important; visibility: hidden; pointer-events: none; } }
   /* the frame itself takes no clicks - with its unseen places kept it covers the corner of the conversation (review
      2026-12-01: links and text under it could not be pressed or picked) - only a jump that is shown does */
   .jump { pointer-events: none; } .jump .btn:not([hidden]) { pointer-events: auto; }
@@ -1073,7 +1073,7 @@
   .denied-bar .db-keep.split > .btn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
   .denied-bar .db-keep .db-more { display: inline-flex; }
   .denied-bar .db-keep .db-more > .more-btn.more-face { height: auto; padding: 0 var(--sp-2); border-radius: 0 var(--r-m) var(--r-m) 0; border-left: 1px solid var(--rule, var(--line)); font-size: var(--fs-sm); }
-  @media (max-width: 720px) { .denied-bar { padding: var(--sp-3) var(--sp-3) 0; } .denied-bar .db-in { flex-wrap: wrap; } .denied-bar .db-b { width: 100%; justify-content: flex-end; flex-wrap: wrap; } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .denied-bar { padding: var(--sp-3) var(--sp-3) 0; } .denied-bar .db-in { flex-wrap: wrap; } .denied-bar .db-b { width: 100%; justify-content: flex-end; flex-wrap: wrap; } }
   :root[data-skin] .denied-bar .db-in { background-color: var(--amber-soft); }
   .card .q { font-weight: 600; margin-bottom: 2px; }
   .card .d { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; margin-bottom: 10px; }
@@ -1402,7 +1402,7 @@
   .wprov:hover { background: var(--btn-h); }
   .wprov.on { background: var(--tint); box-shadow: inset 0 0 0 2px var(--accent); }
   .wprov:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  @media (max-width: 720px) { .wprovs { grid-auto-columns: minmax(0, 1fr); gap: 8px; } .wprov { padding: 10px; } .wprov .n { font-size: var(--fs-md); } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .wprovs { grid-auto-columns: minmax(0, 1fr); gap: 8px; } .wprov { padding: 10px; } .wprov .n { font-size: var(--fs-md); } }
   /* Codex's, Copilot's or Gemini's conversations (2026-12-11): the columns all stay on a phone - the unknown/partial words are the
      point, not a detail to hide. .two: Codex, with no credits column */
   .mtable.providers { margin-top: 0; }
@@ -1410,7 +1410,7 @@
   .mtable.providers .trow { grid-template-columns: minmax(0, 1fr) 92px 88px 88px; }
   .mtable.providers .trow .t { white-space: normal; overflow-wrap: anywhere; }   /* (a conversation's name whole, on the lines it needs) */
   .mtable.providers.two .trow { grid-template-columns: minmax(0, 1fr) 92px 88px; }
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
     .mtable.providers.two .trow { grid-template-columns: minmax(0, 1fr) 64px 64px; }
     /* the figures a size down on a phone: 「至少 12.3 點」/「至少 123 回合」 at the table's
        own size are wider than their columns and would run over the next one (2026-12-11) */
@@ -1421,7 +1421,7 @@
   .mtable .t .tsub { display: block; color: var(--faint); font-size: var(--fs-xs); white-space: normal; }   /* a row's second line: what its title alone said before, which a phone cannot show (2026-12-12) */
   /* a phone: the quota takes a second line of the row instead of a column of its own, so nothing is hidden
      and nothing runs off the side; its column name goes with it */
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
     .mtable.accts .trow { grid-template-columns: minmax(0, 1fr) 84px 64px; }
     .mtable.accts .trow.cols > :nth-child(2) { display: none; }
     .mtable.accts .trow:not(.cols) > :nth-child(2) { grid-column: 1 / -1; order: 4; }
@@ -1449,7 +1449,7 @@
 
   /* ── war room ── */
   .war { max-width: 1040px; margin: 0 auto; padding: 4px 20px 48px; }
-  @media (max-width: 720px) { .war { padding-left: 16px; padding-right: 16px; } }   /* the phone gutter (DESIGN: 手機 16) */
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .war { padding-left: 16px; padding-right: 16px; } }   /* the phone gutter (DESIGN: 手機 16) */
   .war h3 { font-size: var(--fs-sm); color: var(--dim); font-weight: 600; margin: 24px 0 6px; }
   .set-scroll h2[id], .set-scroll #setAssets { scroll-margin-top: calc(var(--hbar, 0px) + 72px); } .set-scroll.wide h2[id], .set-scroll.wide #setAssets { scroll-margin-top: calc(var(--hbar, 0px) + 16px); }   /* below the bar (and 「跳到」), which stand over the page; #setAssets is the ledger's h3, landed on by its link */
   #machineBar { position: fixed; left: 50%; top: calc(12px + env(safe-area-inset-top, 0px)); transform: translateX(-50%); z-index: 60; width: max-content; max-width: min(calc(94vw / var(--zv, var(--z, 1))), 600px); box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 12px 16px; border-radius: var(--r-l); background: var(--amber-soft); color: var(--ink); border: 1px solid var(--amber); box-shadow: var(--sh-pop); }
@@ -1472,7 +1472,7 @@
   .urow .ut .dot { margin-top: 0; flex: none; }
   .urow .ut span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .urow .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  @media (max-width: 720px) { .urow { grid-template-columns: minmax(0, 1fr) 64px 52px 64px; } .urow .opt { display: none; } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .urow { grid-template-columns: minmax(0, 1fr) 64px 52px 64px; } .urow .opt { display: none; } }
   .side-nav { padding: 0 6px 4px; border-bottom: 1px solid var(--rule, var(--line)); }
   /* what can be dragged shows it: six dots, darker under the pointer. Not for a finger (it cannot drag these: the settings page moves them) */
   .grip { display: inline-grid; place-items: center; width: 18px; height: 24px; color: var(--faint); opacity: .6; cursor: grab; flex: none; } .grip:active { cursor: grabbing; }
@@ -1610,7 +1610,7 @@
   .peer-msg .pm-who .t { font-size: var(--fs-md); font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .peer-msg .pm-who .m { font-size: var(--fs-xs); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .peer-msg .pm-go { flex: none; }
-  @media (max-width: 720px) { .peer-msg .pm-who .m { white-space: normal; } }   /* (a phone does not cut words: DESIGN.md 手機不切字) */
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .peer-msg .pm-who .m { white-space: normal; } }   /* (a phone does not cut words: DESIGN.md 手機不切字) */
   /* 交代給子代理: as quiet as the 「N 個動作」 fold (details.tools) - one line, dim, opened by a click */
   details.collab-msg.peer-sub { border: 0; padding: 0; margin: 0 0 12px; font-size: var(--fs-md); color: var(--dim); }
   details.peer-sub > summary { cursor: pointer; list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: var(--r-s); padding: 2px 4px; margin-left: -4px; }
@@ -1654,7 +1654,7 @@
 .acct-login .cx-code { font-family: var(--mono, monospace); font-size: var(--fs-xl); font-weight: 600; letter-spacing: .08em; background: var(--code); border-radius: var(--r-s); padding: 4px 12px; user-select: all; }   /* the one-time code to type: big enough to read off from a phone's distance (2026-12-14) */
   /* the account/queue editor on a phone: its rows wrap instead of squeezing the name and the buttons
      into one line - scoped to this block, the 記住的授權 rows above keep their shape (2026-12-11) */
-  @media (max-width: 720px) { .acct-list .auth-row, .acct-list .pathrow { flex-wrap: wrap; } .acct-list .pathrow input { flex: 1 1 160px; } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .acct-list .auth-row, .acct-list .pathrow { flex-wrap: wrap; } .acct-list .pathrow input { flex: 1 1 160px; } }
   /* (2026-12-14) at any width: the words keep at least 180px and the buttons go to the next line before they squeeze
      them - a queue row's handle and four buttons left the name and status 82px wide at an 824px window, and every
      status folded behind 更多 */
@@ -1750,7 +1750,7 @@
   pre.diff .cm-tweak { font-family: var(--sans); font-size: var(--fs-md); line-height: 1.55; white-space: normal; margin: 4px 8px 8px; }
   /* a phone: the peek is the whole screen - over the bar at the bottom too (50; it hid the peek's ask box - 2026-12-14),
      under the sheets and pops (59 and up); clear of the notch */
-  @media (max-width: 720px) { #peek { width: calc(100vw / var(--zv, var(--z, 1))); z-index: 55; box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); } }   /* (no room kept at the bottom: as .app, none - with the keyboard up it stood as a gap between the ask box and the keys) */
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { #peek { width: calc(100vw / var(--zv, var(--z, 1))); z-index: 55; box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); } }   /* (no room kept at the bottom: as .app, none - with the keyboard up it stood as a gap between the ask box and the keys) */
   /* a touch screen: as tall as what is visible, as .app is - with the keyboard up, the part above it (its ask box at the
      bottom was under the keyboard - 2026-12-14) */
   @media (pointer: coarse) { #peek { bottom: auto; height: var(--app-h, calc(100dvh / var(--zv, var(--z, 1)))); } }
@@ -1822,7 +1822,7 @@
   @media (pointer: coarse) { #said .said-acts .btn { min-height: 44px; } }   /* the relay question is answered by finger too (2026-12-11) */
   @media (prefers-reduced-motion: reduce) { #said { transition: none; } }
 
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
     .app { grid-template-columns: minmax(0, 1fr); }
     .side-edge { display: none; }
     .app.viewing .side { display: none; }
@@ -1961,7 +1961,7 @@
      Each place in the left column is one line (an icon and its name; the line under the name is its hover text), the
      list and the first page sit on fills instead of lines, the closed sessions are a row of cards, and the choices over
      the old conversations fold into a 「篩選」 menu. Built for look A, now every look's (2026-11-25): the rules here start with :root[data-skin]. ── */
-  @media (min-width: 721px) {
+  @media (min-width: 721px) and (min-height: 501px), (min-width: 721px) and (pointer: fine), (min-width: 721px) and (pointer: none) {
     :root[data-skin] #warBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 12h-4l-3 9L9 3l-3 9H2'/%3E%3C/svg%3E"); }
     :root[data-skin] #officeBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z'/%3E%3Cpath d='M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M10 6h4M10 10h4M10 14h4M10 18h4'/%3E%3C/svg%3E"); }
     :root[data-skin] #plugBtn { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8Z'/%3E%3C/svg%3E"); }
@@ -2116,7 +2116,7 @@
   :root[data-skin] .war .mexplain { font-size: var(--fs-xs); margin: 8px 12px 0; }
   :root[data-skin] .war .mexplain + .help-more { margin-left: 12px; }
   :root[data-skin] .war .mgrid { gap: 0 20px; }
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
     :root[data-skin] .war .pulse { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     :root[data-skin] .war .kpi { padding: 12px 14px; }
     :root[data-skin] .war .kpi .n { font-size: var(--fs-xl); }
@@ -2187,13 +2187,13 @@
   @media (pointer: coarse) { :root[data-skin] .pt-back, :root[data-skin] .cw-rm { min-height: 44px; min-width: 44px; } }
   /* a page the left column opens has no 返回 on a computer: the column is how you move between pages (2026-11-25);
      a phone keeps it (the list is a page of its own there), and a page opened from a list says where it goes back to */
-  @media (min-width: 721px) { :root[data-skin] .head.top-page .back, :root[data-skin] .main:has(> .head.top-page) .pt-back { display: none; } }
+  @media (min-width: 721px) and (min-height: 501px), (min-width: 721px) and (pointer: fine), (min-width: 721px) and (pointer: none) { :root[data-skin] .head.top-page .back, :root[data-skin] .main:has(> .head.top-page) .pt-back { display: none; } }
   :root[data-skin] .main > .head.pt-a .who { opacity: 0; pointer-events: none; transition: opacity .15s; }
   :root[data-skin] .main > .head.pt-a .who .s { display: none; }
   :root[data-skin] .main > .head.pt-a.scrolled { box-shadow: var(--sh-card); }
   /* the small title bar is one height on every page, buttons or not (2026-11-27: 39 on some pages, 50 on others) */
   :root[data-skin] .main > .head.pt-a { min-height: 56px; box-sizing: border-box; align-items: center; }
-  @media (max-width: 720px) { :root[data-skin] .main > .head.pt-a { min-height: 52px; } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { :root[data-skin] .main > .head.pt-a { min-height: 52px; } }
   :root[data-skin] .main > .head.pt-a.scrolled .who { opacity: 1; pointer-events: auto; }
   :root[data-skin] .pt-head { margin: 0 0 32px; }
   :root[data-skin] .pt-row { display: flex; align-items: center; gap: 16px; }
@@ -2202,7 +2202,7 @@
      「全域」, 「清單」); the bell the last at the right (DESIGN). (2026-11-30 asked for one row of buttons; since 2026-12-04
      a button is not cut to 「…」 - the rule further down lets the buttons take a second line when they do not fit; 辦公室,
      made so, puts its two in a 「⋯」 on a phone - nothing does that by itself) */
-  @media (max-width: 720px) { :root[data-skin] .pt-acts { flex-wrap: nowrap; max-width: none; min-width: 0; flex: 0 1 auto; } :root[data-skin] .pt-acts > * { white-space: nowrap; } :root[data-skin] .pt-acts > .btn { font-size: var(--fs-sm); padding-left: 10px; padding-right: 10px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; } :root[data-skin] .pt-acts > .bell-m { flex: none; } :root[data-skin] :is(.pt-acts, .main > .head) .pt-long { display: none; } :root[data-skin] .pt-head .pt-row > .pt-title { white-space: nowrap; flex: none; } :root[data-skin] .pt-row { justify-content: space-between; flex-wrap: nowrap; } :root[data-skin] :is(.pt-acts, .main > .head) > .bell-m { order: 10; } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { :root[data-skin] .pt-acts { flex-wrap: nowrap; max-width: none; min-width: 0; flex: 0 1 auto; } :root[data-skin] .pt-acts > * { white-space: nowrap; } :root[data-skin] .pt-acts > .btn { font-size: var(--fs-sm); padding-left: 10px; padding-right: 10px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; } :root[data-skin] .pt-acts > .bell-m { flex: none; } :root[data-skin] :is(.pt-acts, .main > .head) .pt-long { display: none; } :root[data-skin] .pt-head .pt-row > .pt-title { white-space: nowrap; flex: none; } :root[data-skin] .pt-row { justify-content: space-between; flex-wrap: nowrap; } :root[data-skin] :is(.pt-acts, .main > .head) > .bell-m { order: 10; } }
   :root[data-skin] .pt-head .pt-title { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-2xl); font-weight: 700; line-height: 1.25; letter-spacing: -.01em; }
   :root[data-skin] .pt-head .pt-sub { margin: 8px 0 0; font-size: var(--fs-md); color: var(--dim); }
   @media (max-width: 600px) { :root[data-skin] .pt-head .pt-title { font-size: var(--fs-2xl); } }
@@ -2219,7 +2219,7 @@
   :root[data-skin] .pt-on .of-sticky { top: calc(var(--hbar, 56px) - 1px); }   /* right under the small title, whatever its height (a phone's is 39) */
   :root[data-skin] .main:has(.pt-on .of-sticky.stuck) > .head.pt-a { box-shadow: none; }
   /* collaborations, look A: a list on the left (＋ 新增合作 over it), the chosen one or the form on the right; wide, the list is always there, so no ← back to it */
-  @media (min-width: 721px) { :root[data-skin] .cb-scroll.wide > .pt-head .pt-back, :root[data-skin] .main:has(> .scroll.cb-scroll.wide) > .head .back { display: none; } }
+  @media (min-width: 721px) and (min-height: 501px), (min-width: 721px) and (pointer: fine), (min-width: 721px) and (pointer: none) { :root[data-skin] .cb-scroll.wide > .pt-head .pt-back, :root[data-skin] .main:has(> .scroll.cb-scroll.wide) > .head .back { display: none; } }
   :root[data-skin] .cb-scroll.wide { display: grid; grid-template-columns: 260px minmax(0, 820px); justify-content: center; column-gap: 32px; align-items: start; }
   :root[data-skin] .cb-scroll.wide > .pane { margin: 0; width: auto; min-width: 0; }
   :root[data-skin] .cb-side { display: flex; flex-direction: column; gap: 2px; padding: 24px 0; }
@@ -2425,9 +2425,9 @@
   /* every page: 返回, the title and the content start on one left edge, the same gutter on every page (asked 2026-11-25);
      a wide window keeps the page at most 1180 wide, held to the left of that column; forms stay at a readable width */
   :root[data-skin] .scroll.pt-on { --gut: max(32px, calc((100% - 1180px) / 2)); box-sizing: border-box; padding-left: var(--gut); padding-right: var(--gut); }
-  @media (max-width: 720px) { :root[data-skin] .scroll.pt-on { --gut: 16px; } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { :root[data-skin] .scroll.pt-on { --gut: 16px; } }
   :root[data-skin] .scroll.pt-on > :is(.pane:not(.cb-one), .war, .col) { max-width: none !important; margin-left: 0 !important; margin-right: 0 !important; padding-left: 0 !important; padding-right: 0 !important; }
-  @media (min-width: 721px) { :root[data-skin] .scroll:is(.pt-on, :has(> .home-pane))::after { content: ""; display: block; height: 48px; } }
+  @media (min-width: 721px) and (min-height: 501px), (min-width: 721px) and (pointer: fine), (min-width: 721px) and (pointer: none) { :root[data-skin] .scroll:is(.pt-on, :has(> .home-pane))::after { content: ""; display: block; height: 48px; } }
   /* a narrow page (one thread, a form) sits in the middle of a wide window, not against its left edge (asked 2026-11-25: 太空) */
   :root[data-skin] .scroll.pt-on:not(.wide) > .pane.pt-narrow { max-width: 780px !important; margin-left: auto !important; margin-right: auto !important; }
   /* 排程: the list and a small card of what has run, side by side; under 900 wide the card goes below the list */
@@ -2459,7 +2459,7 @@
   @container (max-width: 900px) { :root[data-skin] .sc-cols { grid-template-columns: minmax(0, 1fr); } }
   /* the home page has no title row, but sits on the same left edge as every other page */
   :root[data-skin] .scroll:has(> .home-pane) { --gut: max(32px, calc((100% - 1180px) / 2)); box-sizing: border-box; padding-left: var(--gut); padding-right: var(--gut); }
-  @media (max-width: 720px) { :root[data-skin] .scroll:has(> .home-pane) { --gut: 16px; } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { :root[data-skin] .scroll:has(> .home-pane) { --gut: 16px; } }
   :root[data-skin] .scroll > .pane.home-pane { max-width: 780px; margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
   :root[data-skin] .scroll.pt-on > .war > .pt-head, :root[data-skin] .scroll.pt-on > .pane > .pt-head { margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
   :root[data-skin] :is(.set-scroll, .cb-scroll).pt-on > .pt-head { max-width: none; margin: 0 0 32px; padding: 24px 0 0; }
@@ -2520,7 +2520,7 @@
   @media (prefers-reduced-motion: reduce) {
     :root[data-skin] .war .kpi { transition: none; }
   }
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
     :root[data-skin] .pane h2 { font-size: var(--fs-xl); }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -2529,7 +2529,7 @@
   /* the choice of look in the settings: a small picture of each */
   /* the four looks on one row (three and one left a card alone on a line); two by two on a phone */
   .skins { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; max-width: 760px; }
-  @media (max-width: 720px) { .skins { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .skins { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .pane .hint { overflow-wrap: anywhere; }
   .hf-h { display: block; font-weight: 600; margin: 20px 0 4px; } .pane p.hf-p { margin: 0 0 10px; }
   .hf { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); overflow: hidden; } .hf-list > .hint { padding: 12px 14px; }
@@ -2549,7 +2549,7 @@
   .skins .pv { display: grid; grid-template-columns: 34% 1fr; height: 54px; border-radius: var(--r-s); overflow: hidden; border: 1px solid rgba(128, 128, 128, .25); }
   .skins .pv i { display: block; } .skins .pv b { display: block; position: relative; }
   .skins .pv b::after { content: ""; position: absolute; right: 8px; bottom: 8px; width: 42%; height: 12px; border-radius: var(--r-s); background: var(--pv-me); }
-  .loads { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; max-width: 760px; margin-top: 8px; } @media (max-width: 720px) { .loads { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .loads { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; max-width: 760px; margin-top: 8px; } @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .loads { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .loads > button { display: grid; gap: 4px; text-align: left; border: 1px solid var(--edge, var(--ctl)); border-radius: var(--r-m); background: var(--bg); padding: 10px; align-content: start; } .loads > button.on { border-color: var(--accent); box-shadow: var(--sh-ring); }
   .load-mine { grid-column: 1 / -1; display: grid; gap: 10px; border: 1px solid var(--edge, var(--ctl)); border-radius: var(--r-m); padding: 10px; } .load-mine:has(.lm-pick.on) { border-color: var(--accent); box-shadow: var(--sh-ring); }
   .loads .lm-pick { display: grid; gap: 4px; text-align: left; align-content: start; }   /* the card's own heading, not a card */
@@ -2565,7 +2565,7 @@
   .inbox-form-page .form > .btn { justify-self: start; }
   /* a long name in backticks (a path, a branch) breaks instead of running out of its box */
   :not(pre) > code { overflow-wrap: anywhere; }
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
     /* a form on a phone: each label above its field, the button under them at the left */
     .form { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
     .form > label { margin-top: 8px; }
@@ -2632,7 +2632,7 @@
   .home-pick .hp-note { padding: 4px 12px; font-size: var(--fs-sm); color: var(--dim); }
   .home-pick .hp-note:empty { display: none; }
   .home-pick .lrow .tx small { white-space: normal; overflow-wrap: anywhere; }   /* (a path whole: its end tells the folders apart; a provider row's install hint whole too, not cut with … - 2026-12-11) */
-  @media (max-width: 720px) { .home-pick .hp-back, :root[data-skin] .home-pick .hp-in, .home-pick .hp-use { min-height: 44px; height: 44px; } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .home-pick .hp-back, :root[data-skin] .home-pick .hp-in, .home-pick .hp-use { min-height: 44px; height: 44px; } }
   .lrow.folder .ldot { width: 16px; height: 16px; background: none; color: var(--dim); display: grid; place-items: center; }
   .lrow.folder .ldot svg { width: 16px; height: 16px; }
   .lrow.lmore .tx { color: var(--accent); font-weight: 600; } .lrow.lmore .ldot { background: none; }
@@ -2646,7 +2646,7 @@
   .home-pitch { margin: 0; text-align: center; font-size: var(--fs-sm); color: var(--dim); text-wrap: balance; }
   .home-fix { width: 100%; }
   .home-fix:empty { display: none; }
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
     /* a phone: 要交給誰 takes the row, the send button keeps its size */
     .home-row .home-folder { flex: 1 1 0; min-width: 0; max-width: none; }
     :root[data-skin] .home-row .btn.home-start { flex: none; }
@@ -2685,9 +2685,9 @@
   /* 對話 (a phone): the side column's list as a page; what the bar at the bottom already leads to is not shown twice */
   /* (the side's limits only: the copy of them in 更多 is a .side-quota too - hidden with it, 更多 opened from 對話 had no
      limits in it, asked 2026-12-02) */
-  @media (max-width: 720px) { body.list-tab :is(.side-nav, .nav-edge, .side-quota:not(.more-quota), .side-foot, #newBtn) { display: none; } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { body.list-tab :is(.side-nav, .nav-edge, .side-quota:not(.more-quota), .side-foot, #newBtn) { display: none; } }
   /* its head tight (asked 2026-12-01: "the spacing here is too big") */
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
     /* the same two rows as a conversation's heading (asked 2026-12-01: "this is two rows too - the same spacing?"; .head.chat,
        0.35.1): 4 above and below the title row (its button 44 high: no ground of its own, so it looks the same as a 34 one); the chips 28 high like the ID button, 3 above them -
        the ::after reaches out as there, but the row slides sideways and cuts it: about 35 to be pressed, as the ID button */
@@ -2732,7 +2732,7 @@
   .tour-cat-mid { flex: 1; min-width: 0; display: grid; gap: 2px; }
   .tour-cat-mid span { color: var(--dim); font-size: var(--fs-sm); }
   .tour-cat-meta { flex: none; color: var(--dim); font-size: var(--fs-sm); white-space: nowrap; }
-  @media (max-width: 720px) { .tour-cat-meta { white-space: normal; text-align: right; } .tour-hint { bottom: 108px; } }
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .tour-cat-meta { white-space: normal; text-align: right; } .tour-hint { bottom: 108px; } }
   @media (prefers-reduced-motion: reduce) { .tour-hole, .tour-tip { transition: none; } }
   /* 更多 (a phone): the sheet's groups and rows - a name, what it holds now, a dot when it has something for you, › */
   .more-drawer .more-g { padding: 8px 16px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--dim); }
@@ -2745,7 +2745,7 @@
   .more-row.need small { color: var(--amber); }
   .more-row .chev { color: var(--faint); font-size: var(--fs-xl); line-height: 1; }
   :root[data-skin] .more-drawer > .more-quota { margin: 8px 0 0; padding: 12px 16px; border-radius: var(--r-m); box-shadow: none; border: 0; background: var(--fill, var(--hover)); }
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
     /* the room the bar takes (--tabbar-room): its 8px from the edge, its 64px (border-box: padding and border inside) and
        the 24px the round 新對話 stands above it - the page ends above all of it, so the box you type in is never under
        the bar (review 2026-11-30: the bar was 74 high with only 80 kept for it). In the page's own px, as the bar is: taken
@@ -2819,7 +2819,7 @@
   html:root[data-glass] body .fit-ask textarea:focus { border-color: var(--glass-edge); box-shadow: var(--sh-ring); }
   /* no glass on glass: a menu opened from the side or a bar is already thick, so nothing in it is made glass again */
   /* the side as in the mock-up: a floating panel with rounded corners (a wide window, not folded) */
-  @media (min-width: 721px) {
+  @media (min-width: 721px) and (min-height: 501px), (min-width: 721px) and (pointer: fine), (min-width: 721px) and (pointer: none) {
     :root[data-glass] .app:not(.folded) > .side { margin: 12px 0 12px 12px; border: 1px solid var(--glass-edge); border-radius: var(--r-l); box-shadow: var(--sh-card); overflow: hidden; }
     :root[data-glass] .app:not(.folded) > .side .side-nav { --room: calc(var(--side-w, 324px) - 254px); }   /* (the 12px in and the line: the tiles have 14px less) */
   }
@@ -2845,7 +2845,7 @@
   :root[data-glass] .of-sticky.stuck::before { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); box-shadow: 0 1px 0 var(--glass-edge); }
   /* the page's small title once the page has scrolled: thick glass, or the cards show through the words */
   :root[data-glass] .main > .head.pt-a.scrolled { background: var(--glass-thick); -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%); border-bottom-color: transparent; box-shadow: 0 1px 0 var(--line); }   /* one thin line under it, none above */
-  @media (max-width: 720px) {   /* the filter row slides sideways: it runs to the panel's edge and fades there, not cut at the padding */
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {   /* the filter row slides sideways: it runs to the panel's edge and fades there, not cut at the padding */
     :root[data-glass] .of-sticky .of-filters { min-width: 0; }
     :root[data-glass] .of-sticky .of-filters #ofChips { margin: 0 -16px; padding: 0 16px; scroll-padding-inline: 16px; max-width: calc(100% + 32px); -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); }
   }
@@ -2863,7 +2863,7 @@
   /* A phone's conversation heading, tighter (asked 2026-11-30: "the buttons up here have too much padding"): the back,
      ⋯, ID and model buttons drawn smaller, each still pressed anywhere in a 44px square (the ::after reaches out to it), and less
      room above and below the two lines */
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
     html body .head.chat { padding-top: 4px; padding-bottom: 4px; }
     html body .head.chat .back, html body .head.chat .head-acts .more-btn { width: 34px; height: 34px; min-width: 0; min-height: 0; position: relative; }
     html body .head.chat .back::after, html body .head.chat .head-acts .more-btn::after { content: ''; position: absolute; inset: -5px; }
@@ -2910,7 +2910,7 @@
   }
   /* Nothing cut on a phone (2026-12-04, checked page by page at each text size). Apple's guidance followed: text in a
      place that scrolls is not truncated, it takes the lines it needs, and a row with less room drops to fewer columns. */
-  @media (max-width: 720px) {
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
     /* the figures under a conversation's name: on as many lines as they need, not a strip cut at the right */
     html body .info:not(.open) .chips { flex-wrap: wrap; overflow: visible; gap: 2px 12px; -webkit-mask-image: none !important; mask-image: none !important; }
     /* the office's filters: onto a second line, not sliding off the right */
@@ -2933,6 +2933,37 @@
     :root[data-skin] body .pt-acts > .btn { flex: none; overflow: visible; text-overflow: clip; }
     /* the tab bar: a name on one line (戰情室, not 戰情 / 室) */
     html body .tabbar button { white-space: nowrap; }
+  }
+  /* A phone on its side (asked 2026-12-22: 「我轉成橫屏之後我什麼都用不了，該收合的東西要收起來」): the phone's layout, and what stands
+     above and below the content made low - it has 340 to 400px in all. A conversation's figures go on the heading's own
+     row: how full the context is and what is running; a tap opens the rest under it, in a box that scrolls. */
+  @media (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+    html body .top:has(> .head.chat) { display: flex; flex-wrap: wrap; align-items: center; }
+    html body .top > .head.chat { flex: 1 1 0; min-width: 0; padding-top: 4px; padding-bottom: 4px; }
+    html body .top > .head.chat > .banner { display: none; }
+    html body .top > .info { flex: none; border-top: 0; padding: 4px 16px 4px 0; }
+    html body .top > .info:not(.open) .chips { flex-wrap: nowrap; }
+    html body .top > .info:not(.open) .chips > :not(.gauge, .task-chip) { display: none; }
+    html body .top > .info:not(.open) .more-rows { display: none; }
+    /* (with nothing to say yet it is the ▾ alone: still a finger's size, the ▾ drawn over its right end) */
+    html body .top > .info:not(.open) .chips { min-width: 44px; min-height: 44px; padding-right: 24px; box-sizing: border-box; }
+    html body .top > .info:not(.open)::after { margin-left: -24px; pointer-events: none; }
+    html body .top > .info.open { flex: 1 0 100%; box-sizing: border-box; max-height: 40vh; overflow-y: auto; padding: 4px 16px 8px; }
+    html body .foot { padding-top: 4px; padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px) / 2); }
+    html body .foot .composer textarea { max-height: 30vh; }
+    /* a refused step: one row - what it is, its buttons */
+    html body .denied-bar { padding: 4px 16px 0; }
+    html body .denied-bar .db-in { flex-wrap: nowrap; padding: 4px 8px 4px 12px; }
+    html body .denied-bar .db-b { width: auto; flex-wrap: nowrap; }
+    /* the bar of places: each its icon and name on one line, and 新對話 inside the bar */
+    body.tabs-on { --tabbar-room: 60px; }
+    body.tabs-on .tabbar { left: calc(12px + env(safe-area-inset-left, 0px)); right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(4px + env(safe-area-inset-bottom, 0px) / 2); height: 52px; }
+    .tabbar button { flex-direction: row; gap: 8px; }
+    .tabbar .tab-new .ic { width: 36px; height: 36px; margin-top: 0; box-shadow: none; }
+    .tabbar .tab-dot { left: calc(50% - 16px); }
+    /* the tour's card: its four buttons on one row, so its words are seen */
+    html body .tour-tip .tour-foot { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    body.tabs-on .more-menu.sheet.more-drawer { bottom: calc(64px + env(safe-area-inset-bottom, 0px)); max-height: calc(100dvh / var(--zv, var(--z, 1)) - 76px - env(safe-area-inset-bottom, 0px)); }
   }
   /* a row slid left on a touch screen (swipePin): its content moves, 釘選 shows in the room it leaves at the right */
   @media (pointer: coarse) { #list button.item { position: relative; overflow: hidden; touch-action: pan-y; } }
@@ -2993,7 +3024,7 @@
      sits on a solid surface, the lights show round its edges and through the floating side, whose glass is thick enough
      that its words keep 7:1 over the brightest light (themeOf measures them so). */
   :root[data-glass] body .main { background: var(--bg); }
-  @media (min-width: 721px) {
+  @media (min-width: 721px) and (min-height: 501px), (min-width: 721px) and (pointer: fine), (min-width: 721px) and (pointer: none) {
     :root[data-glass] body .app > .main { margin: 12px; border: 1px solid var(--glass-edge); border-radius: var(--r-l); box-shadow: var(--sh-card); overflow: clip; }   /* clip: the bars and scrollbars inside keep to its round corners */
   }
 </style>
@@ -3068,6 +3099,8 @@ const SIZE_DEFAULT = 1.15;
 // A size chosen before the change keeps how it looked: the nearest one that is still offered (0.9 -> 小, 1.5 -> 大).
 // Two sizes, kept apart: one for a computer, one for a touch screen (a phone, a tablet) - what reads well on one is too
 // big or too small on the other. Which one this page uses is decided by the screen it is on.
+// the phone's layout: narrow, or a phone on its side (wide but low, and a finger's; asked 2026-12-22) - the same words as the style sheet's
+const PHONE_MQ = '(max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse)';
 const isTouchScreen = () => { try { return matchMedia('(pointer: coarse)').matches; } catch (e) { return false; } };
 const SIZE_KEY = () => (isTouchScreen() ? 'textSizeTouch' : 'textSize');
 const SIZE_LOCAL = () => (isTouchScreen() ? 'sb.zoomTouch' : 'sb.zoom');
@@ -3959,7 +3992,9 @@ const onSchedule = (s) => !!cronNext(s) && !s.blocked && s.status !== 'busy' && 
 // who keeps a conversation's schedules running: the board (its own conversation) or the terminal window it is in
 const cronKeeper = (s) => s && s.owner === 'board' ? '看板會讓這個對話在排程時間前一直開著（程序被關掉會自動叫醒），時間到由 Claude Code 自己執行。看板要開著才會跑。' : '這個對話在終端機視窗裡：時間到由 Claude Code 自己執行，那個視窗要一直開著才會跑（看板沒辦法替它開著）。';
 const cronWhen = (n) => { const t = new Date(n); return (t.toDateString() === new Date().toDateString() ? '' : (t.getMonth() + 1) + '/' + t.getDate() + ' ') + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
-const statusText = (s) => s.blocked ? '等你授權' : onSchedule(s) ? '排程中 · 下次 ' + cronWhen(cronNext(s)) : s.group === 'stale' ? '閒置' : s.group === 'quiet' ? '閒置' : s.status === 'idle' ? (s.owner === 'board' ? '做完了，等你看' : '做完了，等你指示') : (STATUS[s.status] || STATUS.unknown);
+// (blocked: also while it goes on with something else - asked 2026-12-22: the bar asked, the dot stayed green)
+const blockedWord = (st) => '等你授權' + (st === 'busy' ? '，還在執行中' : st === 'background' ? '，背景工作還在跑' : '');
+const statusText = (s) => s.blocked ? blockedWord(s.status) : onSchedule(s) ? '排程中 · 下次 ' + cronWhen(cronNext(s)) : s.group === 'stale' ? '閒置' : s.group === 'quiet' ? '閒置' : s.status === 'idle' ? (s.owner === 'board' ? '做完了，等你看' : '做完了，等你指示') : (STATUS[s.status] || STATUS.unknown);
 
 // how long something has been going on ('已經 剛剛' reads wrong: 2026-11-23)
 const waited = (ms) => { const a = ago(ms); return a === '剛剛' ? '剛開始' : '已經 ' + a; };
@@ -3972,9 +4007,10 @@ function ago(ms) {
   return Math.floor(h / 24) + ' 天';
 }
 
-async function api(path, body, signal) {
+async function api(path, body, signal, keepalive) {
   const opt = { headers: { 'x-board-token': TOKEN } };
   if (body !== undefined) { opt.method = 'POST'; opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  if (keepalive) opt.keepalive = true;   // (goes through though the page is closed: a draft saved on leaving)
   if (signal) opt.signal = signal;   // (an action its caller may cancel: the pin)
   // A read not answered within 30 seconds (the board stopped, or the network to it went away): given up, so a page says
   // it could not read instead of staying empty for ever. Not an action (POST): some take long on purpose (an update).
@@ -4079,12 +4115,13 @@ const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, 
 function inline(s) {
   const codes = [];
   s = s.replace(/`([^`\n]+)`/g, (m, c) => { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
+  s = s.replace(/&lt;br\s*\/?&gt;/gi, '<br>');   // (a line break written as HTML - the only way to have one in a table's cell; asked 2026-12-22. Only the bare tag: anything else stays text. Before the links: an address ends at it)
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   // Links. Written ones first, set aside so the bare-address pass below cannot link inside them.
   const links = [];
   const keep = (html) => { links.push(html); return '\u0001' + (links.length - 1) + '\u0001'; };
   const a = (href, text) => '<a href="' + href + '" target="_blank" rel="noopener noreferrer">' + text + '</a>';
-  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (m, text, href) => keep(a(href, text)));
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)<]+)\)/g, (m, text, href) => keep(a(href, text)));
   // A bare address becomes a link too. It ends at whitespace or full-width
   // punctuation; trailing sentence punctuation is left outside the link.
   s = s.replace(/https?:\/\/[^\s<>"'　-〿＀-￯]+/g, (url) => {
@@ -4742,7 +4779,7 @@ function mergeHeld(sid, c, have) {
   return c.text.replace(/［[圖檔]\d+］/g, (m) => (to.has(m) ? to.get(m) : m));
 }
 let homeBusy = false;   // a start under way: Enter, the button and the examples all wait for it (review 2026-11-29)
-const phoneWide = () => window.matchMedia('(max-width: 720px)').matches;
+const phoneWide = () => matchMedia(PHONE_MQ).matches;
 const ICON_FOLDER = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
 const ICON_UP = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
 // A list group (2026-11-30, asked: "a component problem"): rows in one box, each { kind (its state: wait, stuck, run, done,
@@ -5842,10 +5879,10 @@ function drawSessions() {
   $('app').classList.remove('viewing');
   listShape = ''; drawList();
 }
-matchMedia('(max-width: 720px)').addEventListener('change', () => { if (view === 'list' && !phoneWide()) drawHome(); });
+matchMedia(PHONE_MQ).addEventListener('change', () => { if (view === 'list' && !phoneWide()) drawHome(); });
 // 戰情室 is drawn one way on a phone and another on a wider screen (its ⋯, 用量細項, the +% under the amount): crossing
 // the line draws it again (review 2026-11-30)
-matchMedia('(max-width: 720px)').addEventListener('change', () => { if ($('month')) { moreClose(); drawMonth(); } });
+matchMedia(PHONE_MQ).addEventListener('change', () => { if ($('month')) { moreClose(); drawMonth(); } });
 // 辦公室: its two buttons for the whole office are in a 「⋯」 on a phone. Crossing the line (a phone turned) moves them in
 // or out where they are - the page is not drawn again, so what is typed in its search box, the place it is scrolled to and
 // a press under way are all left as they were (review 2026-12-04)
@@ -5858,7 +5895,7 @@ function officeFitBar() {
   for (const x of o.pair) x.hidden = phone;
   o.wrap.hidden = !phone;
 }
-matchMedia('(max-width: 720px)').addEventListener('change', () => { if (view === 'office') officeFitBar(); });
+matchMedia(PHONE_MQ).addEventListener('change', () => { if (view === 'office') officeFitBar(); });
 // A phone: the bell is in the side, which is not shown; the same bell, in the title row of 戰情室 and 辦公室
 function phoneBell() {
   if (!phoneWide() || !['war', 'office'].includes(view)) return;
@@ -5870,7 +5907,7 @@ function phoneBell() {
 }
 // turned: a phone's bell in the title row of 戰情室 and 辦公室 when it becomes a phone, gone when it becomes a computer (the side's
 // bell is shown again - not two)
-matchMedia('(max-width: 720px)').addEventListener('change', () => { if (phoneWide()) phoneBell(); else for (const b of document.querySelectorAll('#main .bell-m')) { if (bellAnchor === b) closeBell(); b.remove(); } });
+matchMedia(PHONE_MQ).addEventListener('change', () => { if (phoneWide()) phoneBell(); else for (const b of document.querySelectorAll('#main .bell-m')) { if (bellAnchor === b) closeBell(); b.remove(); } });
 let bellAnchor = null;   // what the notices box opens under (the side's bell, or a phone's bell in a title row)
 // 更多 (a phone): what the bar at the bottom has no room for, as a sheet from the bottom (the ⋯ menus' sheet): groups of
 // rows, each its name, what it holds now, a dot when it has something for you; the use bars under them
@@ -10275,14 +10312,56 @@ function afterSent(s, sentAt, settled) {
   if ((lastWords.get(s.sessionId) || 0) > sentAt) return saveDraft(s.sessionId, lastWordsText.get(s.sessionId) || '');
   if (!settled) return saveDraft(s.sessionId, '');
 }
-const saveDraft = (sid, text) => {
+// Three more things kept about each (asked 2026-12-22: words deleted from the box were back when the board was opened again):
+// draftKept: what the board is known to hold, so a page left open does not write its old words over what was changed on
+// another device; draftOwed: a save not yet answered or lost with the network, sent again with the next look at the list
+// (poll); draftSays: the newest this page knows, over a list the board had made before it.
+const draftKept = new Map(), draftOwed = new Map(), draftSays = new Map();
+// now: leaving the page - not in line after the others, and carried out by the browser after the page is gone (keepalive:
+// 64 KB at most). The board takes the newest by its number, whichever comes in last (lib/chat.js setDraft).
+const saveDraft = (sid, text, now) => {
   // every save is remembered, an emptying too (words typed and then deleted are not brought back after a send)
-  if (String(text).length > 150000) say('這段超過 15 萬字，看板只存得下前面的：先送出，或存成檔案再附上', true);
-  saveNo++; s0draft(sid, text); lastWords.set(sid, saveNo); lastWordsText.set(sid, String(text));
-  const one = draftReq.then(() => api('/api/draft', { sessionId: sid, text })).then((r) => !!(r && (r.ok || r.status === 404))).catch(() => false);
-  draftReq = one.then(() => true);
+  text = String(text);
+  if (text.length > 150000) say('這段超過 15 萬字，看板只存得下前面的：先送出，或存成檔案再附上', true);
+  const no = ++saveNo, owed = { text, busy: true };
+  s0draft(sid, text); lastWords.set(sid, no); lastWordsText.set(sid, text); draftSays.set(sid, { no, text }); draftOwed.set(sid, owed);
+  const put = async () => {
+    // (given up after 15 seconds: one that never comes back held every later save in the line)
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 15000);
+    let r; try { r = await api('/api/draft', { sessionId: sid, text, page: PAGE_ID, n: no }, stop.signal, !!now && text.length < 20000); } catch (e) { r = null; }
+    clearTimeout(timer);
+    const ok = !!(r && (r.ok || r.status === 404));
+    if (draftOwed.get(sid) === owed) { if (ok) draftKept.set(sid, text); if (ok || (r && r.status >= 400 && r.status < 500)) draftOwed.delete(sid); else owed.busy = false; }
+    return ok;
+  };
+  const before = draftReq, one = now ? put() : before.then(put);
+  draftReq = Promise.all([before, one]).then(() => true);
   return one;
 };
+const draftSame = (sid, text) => !draftTimers.has(sid) && !draftOwed.has(sid) && (draftKept.get(sid) || '') === text;   // the board has just this already
+// What a box holds, on leaving it. Saved before and unchanged: told as such, and the board decides (lib/chat.js setDraft same) -
+// deleted on another device it stays deleted; cleared because another message went, these words are the draft again.
+const keepDraft = (sid, text, now) => {
+  clearTimeout(draftTimers.get(sid));
+  if (!draftSame(sid, text)) { draftTimers.delete(sid); return saveDraft(sid, text, now); }
+  if (!text.trim()) return Promise.resolve(true);
+  const s = sessions.find((x) => x.sessionId === sid), no = saveNo; if (s && !s.draft) s.draft = text;   // (come back to before the answer: the words are there)
+  const one = api('/api/draft', { sessionId: sid, text, same: true }, undefined, !!now && text.length < 20000).then((r) => { if (r.ok && typeof r.data.draft === 'string' && saveNo === no) s0draft(sid, r.data.draft); return !!(r.ok || r.status === 404); }).catch(() => false);
+  draftReq = Promise.all([draftReq, Promise.race([one, new Promise((r) => setTimeout(r, 15000))])]).then(() => true);
+  return one;
+};
+// Left (another app, the screen off, the page closed): what is not saved yet goes now, not 0.8 s later - that never came
+function flushDrafts() {
+  for (const [sid, t] of draftNow) keepDraft(sid, t, true);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushDrafts(); });
+addEventListener('pagehide', flushDrafts);
+// The list as the board gave it, from: what was known when it was asked for. A draft changed here meanwhile is this page's.
+const draftMark = () => ({ no: saveNo, owed: new Set(draftOwed.keys()) });
+function draftsOver(list, from) {
+  for (const s of list) { const d = draftSays.get(s.sessionId); if (d && (d.no > from.no || from.owed.has(s.sessionId) || draftOwed.has(s.sessionId))) s.draft = d.text; }
+  for (const [sid, o] of [...draftOwed]) if (!o.busy) saveDraft(sid, o.text);
+}
 const s0draft = (sid, text) => { const s = sessions.find((x) => x.sessionId === sid) || unstarted.find((x) => x.sessionId === sid); if (s) s.draft = text; };
 let draftReq = Promise.resolve();   // a save of the draft on its way: sending waits for it, so it cannot land after the send and bring the sent words back
 // ... but not for ever: a save that does not come back in 3 seconds is not waited for (a request has no time limit of its own)
@@ -10418,17 +10497,16 @@ function leaveIfEmpty(sid) {
   const typedNow = draftNow.get(sid);
   draftNow.delete(sid);
   // what was typed is saved now (not 0.8 s later), in line after any save still on its way
-  if (typedNow !== undefined) { clearTimeout(draftTimers.get(sid)); draftTimers.delete(sid); }
-  if (typedNow !== undefined && typedNow.trim()) { saveDraft(sid, typedNow).then(() => poll()); return; }   // kept, with its words
+  if (typedNow !== undefined && typedNow.trim()) { keepDraft(sid, typedNow).then(() => poll()); return; }   // kept, with its words
   // what was sent may still come back (not sent): not closed under it - its box emptied is still saved as empty, so a
   // save of words typed before it is not what stays
-  if (sendingNow.has(sid)) { if (typedNow !== undefined) saveDraft(sid, ''); return; }
+  if (sendingNow.has(sid)) { if (typedNow !== undefined) keepDraft(sid, ''); return; }
   // pictures or files only, in its box or put aside: they are on this page, and it is kept for them (told before the box
   // is saved as empty)
-  if (heldOf(sid)) { if (typedNow !== undefined) { draftReq = draftReq.then(() => told); saveDraft(sid, ''); } told.then(() => poll()); return; }
+  if (heldOf(sid)) { if (typedNow !== undefined) { draftReq = draftReq.then(() => told); keepDraft(sid, ''); } told.then(() => poll()); return; }
   carry.delete(sid);
   // emptied by you: the kept draft goes first, then the conversation (asked the other way round, the board would still see the draft)
-  const cleared = typedNow !== undefined ? saveDraft(sid, '') : draftReq;
+  const cleared = typedNow !== undefined ? keepDraft(sid, '') : draftReq;
   cleared.then(() => told).then(() => api('/api/close-empty', { sessionId: sid })).then((r) => { if (r && r.ok && r.data.ok) poll(); }).catch(() => {});
 }
 // next: the conversation about to be shown, when the chat view is only switching to another one.
@@ -11088,7 +11166,9 @@ function titled(s) {
 // (the title bar drawn anew - every few seconds for a terminal's conversation: 「有新版本」 put back in it at once; left to the
 // next look, it was gone a moment each time, and a tap then landed on the name - review 2026-11-29)
 function drawHead() { drawHeadNow(); if (updateFab.place) updateFab.place(); }
+let headBlocked = false;   // what the heading was drawn with: a step refused, or answered, since (poll)
 function drawHeadNow() {
+  headBlocked = !!(cur() && cur().blocked);
   const s = cur(), head = $('head');
   if (!head) return;
   // the name being typed in the heading: not redrawn under it (a terminal session's news redraws the heading every
@@ -11105,8 +11185,8 @@ function drawHeadNow() {
   const sub = el('div', 's');
   // "background": this turn is over, but work it started is still running and it will report by itself when that is done.
   const sch = st !== 'busy' && st !== 'background' && st !== 'waiting' && onSchedule(s);   // (排程中, as on the left - asked 2026-12-03)
-  const b = el('b', st === 'busy' || st === 'background' ? 'running' : st === 'waiting' || s.blocked ? 'yours' : s.group === 'yours' && st === 'idle' ? 'review' : sch ? 'sched' : '',
-    st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : st === 'waiting' ? '等你回應' : s.blocked ? '等你授權' : s.group === 'yours' && st === 'idle' ? '做完了' : sch ? statusText(s) : '閒置');
+  const b = el('b', st === 'waiting' || s.blocked ? 'yours' : st === 'busy' || st === 'background' ? 'running' : s.group === 'yours' && st === 'idle' ? 'review' : sch ? 'sched' : '',
+    st === 'waiting' ? '等你回應' : s.blocked ? blockedWord(st) : st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : s.group === 'yours' && st === 'idle' ? '做完了' : sch ? statusText(s) : '閒置');
   sub.append(b, ' · ' + (s.provider === 'codex' || s.provider === 'copilot' || s.provider === 'gemini' ? provWord(s.provider) + ' · 在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
@@ -12581,11 +12661,11 @@ function drawFoot() {
   // What you type and have not sent is kept by the board (a board conversation): leaving does not lose it, and it is put
   // back here when you return - the first time this box is drawn for it; after that the box keeps its own words.
   if (s.owner === 'board') {
-    if (!ta.value && s.draft && !draftShown.has(s.sessionId)) ta.value = s.draft;
+    if (!ta.value && s.draft && !draftShown.has(s.sessionId)) { ta.value = s.draft; draftKept.set(s.sessionId, s.draft); }
     draftShown.add(s.sessionId);
     // without the ［檔N］ / ［圖N］ marks: files and pictures are not kept with the draft (a mark alone would come back with
     // nothing behind it), and one added with nothing typed is not writing - leaving still closes it
-    ta.addEventListener('input', () => { const t = ta.value.replace(/［[檔圖]\d+］/g, ''), sid = s.sessionId; draftNow.set(sid, t); clearTimeout(draftTimers.get(sid)); draftTimers.set(sid, setTimeout(() => { draftTimers.delete(sid); saveDraft(sid, t); }, 800)); });   /* one after another: an older save cannot land after a newer one */
+    ta.addEventListener('input', () => { const t = ta.value.replace(/［[檔圖]\d+］/g, ''), sid = s.sessionId; draftNow.set(sid, t); clearTimeout(draftTimers.get(sid)); draftTimers.set(sid, setTimeout(() => { draftTimers.delete(sid); saveDraft(sid, t); }, t ? 800 : 0)); });   /* one after another: an older save cannot land after a newer one */
   }
   if (homeCarry && homeCarry.sid === s.sessionId) { const c = homeCarry; homeCarry = null; homeCarryInto(ta, s.sessionId, c); }   // words from the first page waiting for this box
   const sendBtn = el('button', 'btn primary sendbtn'); sendBtn.type = 'button'; sendBtn.setAttribute('aria-label', '送出');
@@ -12614,7 +12694,7 @@ function drawFoot() {
     { const vn = voiceNotes.get(s.sessionId); if (vn && vn.marks.length) { vn.marks = []; drawVoiceNotes(); } }   // sent: what was listed about those words is over
     // sent (or run): what was typed is not a draft any more - nor is a save of it still waiting to go. Called only once it
     // is really going (a "!" or "/btw" with nothing after it is not: the words stay, and leaving keeps them)
-    const consume = () => { clearTimeout(draftTimers.get(s.sessionId)); draftTimers.delete(s.sessionId); draftNow.delete(s.sessionId); };
+    const consume = () => { clearTimeout(draftTimers.get(s.sessionId)); draftTimers.delete(s.sessionId); draftNow.delete(s.sessionId); draftOwed.delete(s.sessionId); draftKept.delete(s.sessionId); draftSays.set(s.sessionId, { no: ++saveNo, text: '' }); };
     // (a save of the draft on its way is waited for just before each request below - after the box is emptied, so a
     // second Enter meanwhile finds nothing to send, and the box emptied is the one this was typed in)
     // A line beginning with "!" is a command of your own, as in a terminal: the board runs it in this conversation's folder
@@ -12944,14 +13024,15 @@ function drawRailNav() {
   let box = $('railNav');
   if (!layoutAll()) { if (box) box.remove(); return; }
   const items = [...document.querySelectorAll('.side-nav .item')].filter((x) => !x.hidden && getComputedStyle(x).display !== 'none');
-  const shape = items.map((x) => x.id + (x.classList.contains('active') ? '*' : '')).join('|');
+  const icon = (x) => getComputedStyle(x).getPropertyValue('--ic');   // (none in the phone's layout: drawn again once there is, else black squares - seen 2026-12-22)
+  const shape = items.map((x) => x.id + (x.classList.contains('active') ? '*' : '') + (icon(x) ? '' : '-')).join('|');
   if (box && box.dataset.shape === shape) return;
   if (!box) { box = el('nav', 'rail-nav'); box.id = 'railNav'; box.setAttribute('aria-label', '頁面'); neu.after(box); }
   box.dataset.shape = shape; box.textContent = '';
   for (const it of items) {
     const name = (it.querySelector('.t') || it).textContent.trim();
     const b = el('button', 'rail-p' + (it.classList.contains('active') ? ' on' : '')); b.type = 'button';
-    b.style.setProperty('--ic', getComputedStyle(it).getPropertyValue('--ic'));
+    b.style.setProperty('--ic', icon(it));
     b.title = name; b.setAttribute('aria-label', name); if (it.classList.contains('active')) b.setAttribute('aria-current', 'page');
     b.addEventListener('click', () => it.click());
     box.append(b);
@@ -13522,13 +13603,13 @@ const deniedOpenCard = (c) => { try { return !!c && c.isConnected && !c.classLis
 function bypassOf(it) {
   const at = items.indexOf(it); if (at < 0 || !it.useId || typeof Bypass !== 'object') return null;
   const step = items.find((x) => x && x.role === 'tool' && x.useId === it.useId);
-  const failed = new Set(failedSteps); for (const x of items) if (x && x.role === 'denied') failed.add(x.useId);
+  const failed = new Set(failedSteps), refused = new Set(); for (const x of items) if (x && x.role === 'denied') { failed.add(x.useId); refused.add(x.useId); }
   // you answered: it is yours to tell (a message another conversation put in is not you: as .from-other, msgNode)
   const yours = (x) => x.role === 'user' && !/^\s*(Another Claude session sent a message:\s*)?<(cross-session|agent-message)\b|^\s*\[Request interrupted/.test(x.text || '');
   const after = items.slice(at + 1), steps = after.map((x, j) => !x ? null : yours(x) ? { kind: 'yours' }
     // (ok: not failed or refused, and something came after it - the last one's result not seen yet)
-    : x.role === 'tool' && x.useId !== it.useId ? { kind: 'tool', useId: x.useId, wrote: x.wrote, wsig: x.wsig, ran: x.ran, ok: !failed.has(x.useId) && at + 1 + j < items.length - 1 } : null);
-  const k = Bypass.bypassAt(step && step.sig, steps);
+    : x.role === 'tool' && x.useId !== it.useId ? { kind: 'tool', useId: x.useId, wrote: x.wrote, wsig: x.wsig, ran: x.ran, does: x.does, key: x.key, refused: refused.has(x.useId), ok: !failed.has(x.useId) && at + 1 + j < items.length - 1 } : null);
+  const k = Bypass.bypassAt(step, steps);
   return k < 0 ? null : after[k];
 }
 let barQueued = false;
@@ -14607,7 +14688,7 @@ function onLive(ev) {
   else if (ev.type === 'tool') {
     const was = ev.useId && items.find((x) => x.role === 'tool' && x.useId === ev.useId && x.running);
     if (was) {
-      Object.assign(was, { tool: ev.tool, text: ev.text, detail: ev.detail, running: false, failed: !!ev.toolFailed, declined: !!ev.declined });
+      Object.assign(was, { tool: ev.tool, text: ev.text, detail: ev.detail, running: false, failed: !!ev.toolFailed, declined: !!ev.declined, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran, does: ev.does, key: ev.key });
       if (was._node && was._node.isConnected) {
         const fold = was._node.closest('details.tools');
         const fresh = toolLine(was); was._node.replaceWith(fresh); was._node = fresh;
@@ -14615,7 +14696,7 @@ function onLive(ev) {
           fold.querySelector('summary').textContent = (n > 1 ? n + ' 個動作，最後一個：' : '') + (was.tool || '動作') + ' ' + (was.text || ''); }
       }
     } else if (!(ev.useId && items.some((x) => x.role === 'tool' && x.useId === ev.useId && x.running))) {
-      append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, failed: !!ev.toolFailed, declined: !!ev.declined, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran });
+      append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, failed: !!ev.toolFailed, declined: !!ev.declined, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran, does: ev.does, key: ev.key });
     }
     drawExtras(); queueDeniedBar();
   }   // (a step into a fold of steps: not a row of the conversation - the bar is told here)
@@ -15554,7 +15635,7 @@ let flyTimer = 0;
 function flyOut(on) {
   clearTimeout(flyTimer); flyTimer = 0;
   const app = $('app'); if (!app) return;
-  app.classList.toggle('fly', !!on && app.classList.contains('folded') && !matchMedia('(max-width: 720px)').matches);
+  app.classList.toggle('fly', !!on && app.classList.contains('folded') && !matchMedia(PHONE_MQ).matches);
 }
 (function flyWire() {
   const side = document.querySelector('.side'), rail = $('sideRail'); if (!side || !rail) return;
@@ -16945,7 +17026,7 @@ async function reloadKeepingDrafts(pressed) {
   const box = cur() && cur().owner === 'board' && $('foot') ? $('foot').querySelector('textarea') : null;
   if (box) draftNow.set(cur().sessionId, box.value.replace(/［[檔圖]\d+］/g, ''));
   const saves = [draftSettled()];   // (one still on its way from before, then each of these)
-  for (const [sid, t] of draftNow) { clearTimeout(draftTimers.get(sid)); saves.push(saveDraft(sid, t)); }
+  for (const [sid, t] of draftNow) saves.push(keepDraft(sid, t));
   // Not reloaded until every one is kept: one refused or not back in 3 seconds leaves the button to press instead.
   // Pressed with that so: said once; pressed again, reloaded as asked.
   const all = await Promise.race([Promise.all(saves).then((a) => a.every((x) => x !== false)), new Promise((r) => setTimeout(() => r(false), 3000))]);
@@ -17402,8 +17483,8 @@ function moreQuota() {
   if (line && cur) for (const b of line.querySelectorAll('.sq-swap')) b.replaceWith(quotaSwapBtn(line, queue, cur, sideQuotaData && sideQuotaData.relay));
   return c;
 }
-const phoneMq = matchMedia('(max-width: 720px)');   // the phone's layout (the rules for .sq-ver and .ver-fab are in the same)
-phoneMq.addEventListener('change', () => drawSideQuota());
+const phoneMq = matchMedia(PHONE_MQ);   // the phone's layout (the rules for .sq-ver and .ver-fab are in the same)
+phoneMq.addEventListener('change', () => { drawSideQuota(); drawRailNav(); });
 // ↻ : one asking at a time; presses within 30 seconds of the last asking are answered with that one (cc-statusline's rule)
 let quotaAsking = false;
 function quotaAskBtn() {
@@ -17453,7 +17534,7 @@ async function poll() {
   syncHeld();
   if (!TOKEN) return notice(['這個網址少了金鑰', '請在 Claude Code 裡輸入 /session-board 重新開啟這一頁。']);
   try {
-    const r = await api('/api/sessions');
+    const from = draftMark(), r = await api('/api/sessions');
     if (r.status === 401) return notice(['金鑰不對', '請在 Claude Code 裡輸入 /session-board 重新開啟這一頁。']);
     if (!r.ok) throw new Error('HTTP ' + r.status);
     { const was = noticeOpen; noticeOpen = r.data.noticeOpen || 0;
@@ -17472,6 +17553,7 @@ async function poll() {
   if ('loadMine' in features) syncMine(features.loadMine);
   if (features.prefs && features.prefs.loadIcon) syncLoad(features.prefs.loadIcon);
     applyFold();
+    draftsOver(r.data.sessions, from);
     sessions = r.data.sessions.filter((s) => !s.notStarted);
     for (const s of sessions) if (s.programHidden) { s.hidden = true; s.hiddenWhy = 'program'; }
     unstarted = r.data.sessions.filter((s) => s.notStarted);
@@ -17507,6 +17589,7 @@ async function poll() {
       if (s && s.owner === 'terminal') { drawHead(); loadHistory(false); }
       if (s && beats % 2 === 0) loadStats(s.sessionId);   // every 6 seconds: this is also where a terminal session's running subagents come from
       if (!s) { drawHead(); drawFoot(); }
+      else if (!!s.blocked !== headBlocked) drawHead();
     } else if (view === 'home') {
       // the first page: drawn again only when its shape changes (homeShapeNow): drawn again, it loses what was opened,
       // a button in the middle of installing and where it was scrolled to. Not while you are typing in it either.

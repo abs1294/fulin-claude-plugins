@@ -144,3 +144,13 @@ test('Windows saying it could not read the last input is "not known", not "away 
   assert.strictEqual(await P.idleMs((e, a, o, cb) => cb(null, '125000\r\n'), 'win32'), 125000);
   assert.strictEqual(await P.idleMs((e, a, o, cb) => cb(new Error('blocked')), 'win32'), null);
 });
+
+test('stopped on a step to authorize while still at work: told after a while or when it ends, not when it got round it', async () => {
+  const file = tmp(), got = [];
+  const p = new P.Pusher({ file, startAt: 1, idle: async () => P.AWAY_MS + 1, send: async (sub, m) => { got.push(m.sid); return { ok: true, status: 201 }; } });
+  p.add(phone().sub, 'x');
+  const s = (id, status, group = 'yours') => ({ sessionId: id, group, since: 5, status, blocked: group === 'yours' });
+  await p.tick([s('a', 'busy'), s('b', 'busy'), s('c', 'busy'), s('d', 'idle')], 1000); assert.deepStrictEqual(got, ['d'], 'one that has ended: at once');
+  await p.tick([s('a', 'busy', 'running'), s('b', 'idle'), s('c', 'busy')], 31000); assert.deepStrictEqual(got, ['d', 'b'], 'a got round it; b ended');
+  await p.tick([s('c', 'busy')], 1000 + P.HOLD_MS); assert.deepStrictEqual(got, ['d', 'b', 'c']);
+});

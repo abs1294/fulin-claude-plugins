@@ -536,59 +536,87 @@ const { sigOf, sigScore, wroteOf, wroteSig, ranOf, stepOf, bypassAt } = require(
 // Whether a conversation's last turn stopped on a refused step you have not answered yet: the end of its transcript holds
 // a refusal (the main thread's, not a subagent's) with no message of yours after it - what you typed, or one you sent
 // while it worked - and not done another way after it (lib/bypass.js bypassAt, the page's rule too). -> '' | the
-// refusal's reason ('?' when it gave none). Read from the last 256 KB, kept by size and time.
+// refusal's reason ('?' when it gave none). Kept by size and time.
 const deniedCache = new Map();
+// Read once, then only what was added since: a refusal still waits however much was written after it (2026-12-22: only the
+// last 256 KB was looked at, so a conversation that went on working soon said nothing was waiting while its bar asked).
+const DENIED_TAIL = 256 * 1024;   // the first look: this far back when nothing was refused since your last message
+// Where the first look starts: at your last message (it answers all before it) when a step was refused after it, however
+// far back (review 2026-12-22: 4 MB back at most, a refusal before that was forgotten when the board was started again)
+function deniedFrom(file, size) {
+  let refused = false, from = 0;
+  eachLineBackward(file, size + 1, (line, at) => {   // (up to size only: what is written meanwhile is the next look's)
+    if (line.includes('auto mode classifier')) refused = true;
+    if (!line.includes('"type":"user"') && !line.includes('"type":"queued_command"')) return true;
+    const st = { open: [0], seen: new Map() }; deniedLine(line.toString('utf8'), st);
+    if (st.open.length) return true;
+    from = at; return false;
+  }, { end: size });
+  return refused ? from : Math.max(from, size - DENIED_TAIL);
+}
+const yoursLine = (t) => !!t.trim() && !NOT_SAID_MID.test(t) && !/^\s*Stop hook feedback\b/.test(t);
+function readAt(fd, from, len) { const b = Buffer.allocUnsafe(len); let got = 0; while (got < len) { const n = fs.readSync(fd, b, got, len - got, from + got); if (n <= 0) break; got += n; } return b.subarray(0, got); }
+// One line of the transcript into st: {open: [{reason, at, step, steps: [{kind, useId, wrote, wsig, ran, does, key, ok}]}], seen: tool_use id ->
+// its step, until its result comes}. Each refusal not yet answered, with the steps Claude took after it: it no longer waits
+// for you once lib/bypass.js bypassAt tells it done another way - the same rule the page's bar uses (asked 2026-12-11).
+function deniedLine(line, st) {
+  if (line.indexOf('"type":"user"') < 0 && line.indexOf('"type":"queued_command"') < 0 && line.indexOf('"type":"assistant"') < 0) return;
+  let e; try { e = JSON.parse(line); } catch (x) { return; }
+  // the main conversation's own lines only (offMain), the same ones lib/watchdog.js ending() reads - for what you said
+  // mid-turn, the refusal and "Claude went on" alike (review 2026-12-04, Codex)
+  if (offMain(e)) return;
+  if (queuedSaid(e)) { st.open = []; return; }
+  if (!e.message) return;
+  const m = e.message.content;
+  if (e.type === 'assistant') {
+    if (Array.isArray(m)) for (const x of m) if (x && x.type === 'tool_use' && x.id) {
+      const step = { kind: 'tool', useId: String(x.id), ...stepOf(x.name, x.input), ok: false };
+      st.seen.set(step.useId, step); if (st.seen.size > 2000) st.seen.delete(st.seen.keys().next().value);
+      for (const o of st.open) o.steps.push(step);
+    }
+    return;
+  }
+  if (e.type !== 'user') return;
+  if (typeof m === 'string') { if (yoursLine(m)) st.open = []; return; }
+  if (!Array.isArray(m)) return;
+  for (const x of m) {
+    if (x && x.type === 'tool_result') {
+      const t = x.is_error === true ? (typeof x.content === 'string' ? x.content : Array.isArray(x.content) ? x.content.map((y) => (y && y.text) || '').join('\n') : '') : '';
+      const id = String(x.tool_use_id || ''), d = x.is_error === true && DENIED.exec(t), step = st.seen.get(id);
+      st.seen.delete(id);
+      if (d && step) step.refused = true;
+      if (d) { st.open.push({ reason: d[1] || '?', step: step ? { sig: step.sig, does: step.does, key: step.key } : null, steps: [], at: Date.parse(e.timestamp) || 0 }); if (st.open.length > 20) st.open.shift(); }
+      else if (step && x.is_error !== true) step.ok = true;   // (a step's result: it went through - an error leaves it not)
+      if (step) step.sig = undefined;
+    } else if (x && ((x.type === 'text' && typeof x.text === 'string' && yoursLine(x.text)) || x.type === 'image')) st.open = [];
+  }
+}
+// when the refusal deniedOpen tells was written (0: none)
+const deniedAt = (file) => (deniedOpen(file) ? (deniedCache.get(file) || {}).at || 0 : 0);
 function deniedOpen(file) {
   let st; try { st = fs.statSync(file); } catch (e) { return ''; }
-  const c = deniedCache.get(file); if (c && c.size === st.size && c.mtimeMs === st.mtimeMs) return c.v;
-  let v = '', fd;
+  let c = deniedCache.get(file); if (c && c.size === st.size && c.mtimeMs === st.mtimeMs) return c.v;
+  let v = '', at = 0, fd;
   try {
-    const len = Math.min(st.size, 256 * 1024); if (!len) return '';
-    fd = fs.openSync(file, 'r'); const b = Buffer.allocUnsafe(len);
-    let got = 0; while (got < len) { const n = fs.readSync(fd, b, got, len - got, st.size - len + got); if (n <= 0) break; got += n; }
-    const lines = b.subarray(0, got).toString('utf8').split('\n'); if (st.size > len) lines.shift();
-    // Each refusal not yet answered, with the steps Claude took after it: it no longer waits for you once lib/bypass.js
-    // bypassAt tells it done another way - the same rule the page's bar uses (asked 2026-12-11: 清單也改用同一套嚴格判斷應該
-    // 要直接做成共用的函式). Before, any step after it that went through cleared it, so the list said 做完了 while the
-    // conversation's bar still asked you.
-    // open: [{reason, sig, steps: [{kind, useId, wrote, wsig, ran, ok}]}]; seen: tool_use id -> what bypassAt needs of it
-    let open = [];
-    const seen = new Map();
-    const yours = (t) => !!t.trim() && !NOT_SAID_MID.test(t) && !/^\s*Stop hook feedback\b/.test(t);
-    for (const line of lines) {
-      if (line.indexOf('"type":"user"') < 0 && line.indexOf('"type":"queued_command"') < 0 && line.indexOf('"type":"assistant"') < 0) continue;
-      let e; try { e = JSON.parse(line); } catch (x) { continue; }
-      // the main conversation's own lines only (offMain), the same ones lib/watchdog.js ending() reads - for what you said
-      // mid-turn, the refusal and "Claude went on" alike (review 2026-12-04, Codex)
-      if (offMain(e)) continue;
-      if (queuedSaid(e)) { open = []; continue; }
-      if (!e.message) continue;
-      if (e.type === 'assistant') {
-        if (Array.isArray(e.message.content)) for (const x of e.message.content) if (x && x.type === 'tool_use' && x.id) {
-          const st = { kind: 'tool', useId: String(x.id), ...stepOf(x.name, x.input), ok: false };
-          seen.set(st.useId, st); if (seen.size > 2000) seen.delete(seen.keys().next().value);
-          for (const o of open) o.steps.push(st);
-        }
-        continue;
-      }
-      if (e.type !== 'user') continue;
-      const m = e.message.content;
-      if (typeof m === 'string') { if (yours(m)) open = []; continue; }
-      if (!Array.isArray(m)) continue;
-      for (const x of m) {
-        if (x && x.type === 'tool_result') {
-          const t = x.is_error === true ? (typeof x.content === 'string' ? x.content : Array.isArray(x.content) ? x.content.map((y) => (y && y.text) || '').join('\n') : '') : '';
-          const d = x.is_error === true && DENIED.exec(t), st = seen.get(String(x.tool_use_id || ''));
-          if (d) { open.push({ reason: d[1] || '?', sig: st ? st.sig : null, steps: [] }); if (open.length > 20) open.shift(); }
-          else if (st && x.is_error !== true) st.ok = true;   // (a step's result: it went through - an error leaves it not)
-        } else if (x && ((x.type === 'text' && typeof x.text === 'string' && yours(x.text)) || x.type === 'image')) open = [];
-      }
+    if (!st.size) return '';
+    fd = fs.openSync(file, 'r');
+    // the same file, grown: what stood just before the place read to is still there
+    if (c && !(st.size >= c.pos && c.pos > 0 && readAt(fd, c.pos - c.mark.length, c.mark.length).equals(c.mark))) c = null;
+    let from = c ? c.pos : deniedFrom(file, st.size), b = readAt(fd, from, st.size - from);
+    if (!c) {
+      if (from > 0 && readAt(fd, from - 1, 1)[0] !== 10) { const n = b.indexOf(10) + 1; from += n || b.length; b = b.subarray(n || b.length); }   // (cut in the middle of a line)
+      c = { open: [], seen: new Map(), pos: from, mark: Buffer.alloc(0) };
     }
+    // whole lines; a last one without its end is taken when it is whole all the same, else left for the next look
+    let end = b.lastIndexOf(10) + 1;
+    if (end < b.length) { try { JSON.parse(b.subarray(end).toString('utf8')); end = b.length; } catch (e) {} }
+    for (const line of b.subarray(0, end).toString('utf8').split('\n')) deniedLine(line, c);
+    if (end) { c.pos = from + end; c.mark = Buffer.from(b.subarray(Math.max(0, end - 64), end)); }
     // the newest refusal still waiting (not done another way): one done so does not hide one before it that was not
-    for (let i = open.length - 1; i >= 0 && !v; i--) if (bypassAt(open[i].sig, open[i].steps) < 0) v = open[i].reason;
-  } catch (e) { v = ''; } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} } }
-  deniedCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, v }); if (deniedCache.size > 300) deniedCache.delete(deniedCache.keys().next().value);
+    for (let i = c.open.length - 1; i >= 0 && !v; i--) if (bypassAt(c.open[i].step, c.open[i].steps) < 0) { v = c.open[i].reason; at = c.open[i].at; }
+  } catch (e) { deniedCache.delete(file); return ''; } finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} } }
+  deniedCache.delete(file); deniedCache.set(file, Object.assign(c, { size: st.size, mtimeMs: st.mtimeMs, v, at })); if (deniedCache.size > 300) deniedCache.delete(deniedCache.keys().next().value);
   return v;
 }
 
-module.exports = { addrName, peerNamed, AFTER_MAX, DENIED, sigOf, sigScore, wroteOf, wroteSig, ranOf, offMain, subLine, peerIn, peerOut, peerFailed, subReply, noteSubs, deniedOpen, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };
+module.exports = { addrName, peerNamed, AFTER_MAX, DENIED, sigOf, sigScore, wroteOf, wroteSig, ranOf, offMain, subLine, peerIn, peerOut, peerFailed, subReply, noteSubs, deniedOpen, deniedAt, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };

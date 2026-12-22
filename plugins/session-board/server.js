@@ -1280,8 +1280,13 @@ function createServer(token, port, deps = {}) {
       for (const s of list) {
         // When anything was last written to its transcript: what "busy, but nothing has happened for a while" is told by.
         try { const f = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir); if (f) s.activeAt = Math.round(fs.statSync(f).mtimeMs);
-          // stopped on a step the auto mode refused, not answered yet: it waits for you to authorize it (asked 2026-12-03)
-          if (f && s.status === 'idle' && s.group !== 'stale' && require('./lib/history').deniedOpen(f)) { s.blocked = true; s.group = 'yours'; } } catch (e) {}
+          // stopped on a step the auto mode refused, not answered yet: it waits for you to authorize it (asked 2026-12-03) - also while it
+          // goes on with something else (asked 2026-12-22: the bar asked for it, the dot stayed green). One
+          // that is 'waiting' (a question, a permission) is not marked: it is yours and amber already (lib/sessions.js groupOf), the bar shows all the same
+          if (f && s.status !== 'waiting' && s.group !== 'stale' && require('./lib/history').deniedOpen(f)) {
+            // (answered from here, and Claude has not read it yet - it reads what you send when the step it is on ends)
+            const c = s.owner === 'board' ? channels.get(s.sessionId) : null, told = c && c.yoursAt && !(c.unsent && c.unsent.length) && c.yoursAt > require('./lib/history').deniedAt(f);
+            if (!told) { s.blocked = true; s.group = 'yours'; } } } catch (e) {}
         // Opened but nothing sent yet: the page keeps it out of every list (it is shown only to the one typing in it).
         if (s.owner === 'board' && channels.isEmpty) { const c = channels.get(s.sessionId); if (c && channels.isEmpty(c)) s.notStarted = true; if (c && c.draft) { s.draft = c.draft; if (!c.title) s.title = '草稿：' + c.draft.replace(/\s+/g, ' ').trim().slice(0, 40); } if (c && c.stash) { s.stash = c.stash; if (!c.title && !c.draft) s.title = '暫存：' + c.stash.replace(/\s+/g, ' ').trim().slice(0, 40); } const hn = c && channels.held ? channels.held(c) : 0; if (hn) { s.held = hn; if (!c.title && !c.draft && !c.stash) s.title = '還沒送出：' + hn + ' 個附件'; } }
         if (s.owner === 'board') { const c = channels.get(s.sessionId); if (c && c.agent) s.agent = c.agent; }   // the role it runs as
@@ -3559,7 +3564,7 @@ function createServer(token, port, deps = {}) {
       if (p === '/api/held') { const ok = channels.setHeld ? channels.setHeld(sid, body.page, body.n) : false; if (ok) fresh(); return send(res, 200, { ok }); }
       // put aside from its box with Ctrl+S (lib/chat.js setStash)
       if (p === '/api/stash') { if (typeof body.text !== 'string') return send(res, 400, { ok: false, error: '要給 text' }); const ok = channels.setStash ? channels.setStash(sid, body.text) : false; if (ok) fresh(); return send(res, ok ? 200 : 404, ok ? { ok } : { ok, error: channels.get(sid) ? '太長，看板存不下' : '找不到這個對話' }); }
-      if (p === '/api/draft') { if (typeof body.text !== 'string') return send(res, 400, { ok: false, error: '要給 text' }); const ok = channels.setDraft ? channels.setDraft(sid, body.text) : false; if (ok) fresh(); return send(res, ok ? 200 : 404, { ok }); }
+      if (p === '/api/draft') { if (typeof body.text !== 'string') return send(res, 400, { ok: false, error: '要給 text' }); const ok = channels.setDraft ? channels.setDraft(sid, body.text, { page: body.page, n: body.n, same: body.same === true }) : false; if (ok) fresh(); return send(res, ok ? 200 : 404, { ok, draft: ok ? (channels.get(sid) || {}).draft || '' : undefined }); }
       if (p === '/api/close-empty') { const ok = channels.removeIfEmpty ? channels.removeIfEmpty(sid) : false; if (ok) fresh(); return send(res, 200, { ok }); }
 
       if (p === '/api/seen') { channels.seen(sid); notices.seen(sid); fresh(); return send(res, 200, { ok: true }); }

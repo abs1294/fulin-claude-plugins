@@ -577,14 +577,35 @@ class Channels {
 
 
   // What is in its box and not sent, kept by the board (the page sends it as you type). '' = nothing. -> boolean
-  setDraft(sid, text) {
+  // from: {page, n} - which page, and the number of its save: one older than what that page already saved is not taken (a
+  // slow one coming in after the words were deleted brought them back - 2026-12-22). Kept in memory only.
+  // from.same: a page being left says what its box holds, saved before and not changed since. Taken only when another
+  // message going out had cleared it (_draftSent): deleted or changed on another device, that stays as it is.
+  setDraft(sid, text, from) {
     const c = this.map.get(sid);
     if (!c) return false;
+    if (from && from.same) {
+      if (!c.draftCut || c.draft || !String(text || '').trim()) return true;
+      from = null;
+    }
+    if (from && typeof from.page === 'string' && from.page && Number.isSafeInteger(from.n)) {
+      const seen = this.draftNo || (this.draftNo = new Map()), key = sid + '|' + from.page.slice(0, 80);
+      if ((seen.get(key) || 0) > from.n) return true;
+      seen.delete(key); seen.set(key, from.n); if (seen.size > 500) seen.delete(seen.keys().next().value);
+    }
+    c.draftCut = false;
     const t = String(text || '').slice(0, KEPT_MAX);
     if ((c.draft || '') === (t.trim() ? t : '')) return true;
     c.draft = t.trim() ? t : '';
     this._save();
     return true;
+  }
+
+  // A message of yours went: the draft is cleared. draftCut: the words cleared were not the ones sent (typed in a box still
+  // open elsewhere, or beside a resend) - the page that holds them may give them back (setDraft same).
+  _draftSent(c, sent) {
+    if (c.draft) c.draftCut = !String(sent || '').includes(c.draft.trim());
+    c.draft = '';
   }
 
   // How many pictures and files a page holds for it, not sent (in its box, or put aside): the board has no copy of them,
@@ -1330,6 +1351,7 @@ class Channels {
     // -> {ok, queued: false, mid}   mid: it went in while a turn was running
     const mid = !!c.proc && (c.state === 'busy' || c.pending.size > 0);
     const r = this._deliver(c, text, imgs, !!o.yours && !o.keepBox, imgFiles);
+    if (r && r.ok && o.yours) c.yoursAt = Date.now();   // (keepBox too - 永久授權) a refused step before it is answered, though Claude has not read it yet (server.js)
     if (r.ok && notesWith) { const went = new Set(notesWith.map((x) => x.id)); const left = (Array.isArray(c.shellNotes) ? c.shellNotes : []).filter((x) => !went.has(x.id)); if (left.length !== (c.shellNotes || []).length) { c.shellNotes = left; this._shellChanged(c); } }   // (only those that went)
     if (r.ok && !isTurnProvider(c.provider)) this._track(c, said, String(text || ''), imgs, mid);   // a turn provider: the log below is the record, no transcript to settle against
     // Every page showing this conversation is told what was said, whoever said it: a message sent by the board itself (a
@@ -1366,7 +1388,7 @@ class Channels {
     if (!c.title) { const t = text.replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t || (images && images.length)) c.title = t || '（圖片）'; }
     c.lastActivity = Date.now();   // (not seen by that: most of what is sent here is the board's own - seen() is said where you send it, server.js)
     c.proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: contentOf(text, images) } }) + '\n');
-    if (yours) c.draft = '';   // sent: what was in the box is a message now (the board's own messages leave your box alone)
+    if (yours) this._draftSent(c, text);   // sent: what was in the box is a message now (the board's own messages leave your box alone)
     this._setState(c, 'busy');
     this._save();
     return { ok: true, queued: false };
@@ -1452,7 +1474,7 @@ class Channels {
       // an image-only queued message is a message too: kept, with its pictures,
       // not filtered away for having no words (red-team 2026-12-19)
       .filter((x) => x.text || x.files).map((x) => Object.assign(x, { n: x.files ? x.files.length : 0, from: 0 }));
-    if (lost.length) { c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
+    if (lost.length) { c.yoursAt = 0; c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
     return lost.length;
   }
   // Board-proxied hooks (2026-12-18, lib/boardhooks.js): Copilot's
@@ -1702,7 +1724,7 @@ class Channels {
       const q = c.turnQueue = Array.isArray(c.turnQueue) ? c.turnQueue : [];
       if (q.length >= 20) return { ok: false, error: '排隊等這一輪做完的訊息已經很多了，等它做完再送' };
       q.push({ id: crypto.randomUUID(), text: String(text), images: imgFiles || undefined, at: Date.now(), yours: !!yours });
-      if (yours) c.draft = '';
+      if (yours) this._draftSent(c, text);
       this._save(); return { ok: true, queued: true };
     }
     const r = this._turnRun(c, bin, String(text), yours, imgFiles);
@@ -1815,7 +1837,7 @@ class Channels {
         : String(text);
     };
     if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
-    if (yours) c.draft = '';
+    if (yours) this._draftSent(c, text);
     this._turnLog(c, Object.assign({ role: 'user', text: String(text) }, imgFiles && imgFiles.length ? { images: imgFiles.length } : {}));   // logged when the turn starts, in queue order (2026-12-11)
     const userId = (c.log[c.log.length - 1] || {}).id;   // Codex: this message gets its turn id once turn/start answers (編輯重送 goes back to it - thread/revert). By id: trimLog makes new objects
     const userAt = () => (c.log || []).findIndex((x) => x && x.id === userId);
@@ -3200,7 +3222,7 @@ class Channels {
     }
     const lost = ended ? left.filter((x) => ended.has(x.id)) : [];
     c.said = ended ? left.filter((x) => !ended.has(x.id)) : left;
-    if (lost.length) { c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
+    if (lost.length) { c.yoursAt = 0; c.unsent = this._last((Array.isArray(c.unsent) ? c.unsent : []).concat(lost)); this._emit(c, { type: 'unsent', list: this._unsentList(c) }); }
     this._save();
   }
   // what a piece of a transcript has of what was said to Claude: [{text (no spaces), pics, at: where in the file}]

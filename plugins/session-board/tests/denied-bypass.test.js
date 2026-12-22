@@ -179,3 +179,77 @@ test('sigOf / sigScore: the words a step was given, not its description; a few w
   assert.strictEqual(H.sigScore(['abcdef', 'ghijkl'], ['abcdef', 'ghijkl']), 0, 'fewer than 3 words: not told');
   assert.ok(H.sigScore(a, H.sigOf({ command: 'git status --short' })) < 0.7);
 });
+
+// Done after all (asked 2026-12-22: 已經繞過了就不應該出現橘色；判斷不出來才是橘色等我授權)
+test('what the refused step was for, done another way for sure: not waiting; anything not sure: waiting', () => {
+  const B = require(SB + '/lib/bypass');
+  const told = (refused, ...after) => B.bypassAt(B.stepOf('Bash', { command: refused }), after.map((c) => (c === null ? { kind: 'yours' } : Object.assign({ kind: 'tool', ok: !/^FAIL /.test(c) }, B.stepOf('Bash', { command: c.replace(/^FAIL /, '') }))))) >= 0;
+  const T = 'node --test --test-concurrency=1 tests/*.test.js';
+  // the one seen on the phone: the same tests, in a new work folder at the same version
+  const R = 'SP="C:/t/s"; cd "$SP/wtbase" && git merge --abort 2>/dev/null; git reset -q --hard && git clean -qfd plugins && git checkout -q --detach a331f644 && git status --short | wc -l && cd plugins/session-board && ' + T + ' > ../../../final.log 2>&1; grep -E "^not ok" ../../../final.log | head';
+  const N = (ref, sub, t) => 'SP="C:/t/s"; cd "$SP/wtint" && git worktree add -q --detach "$SP/wtfinal" ' + ref + ' && cd "$SP/wtfinal/' + sub + '" && git log --oneline -1 && ' + t + ' > "$SP/final.log" 2>&1; grep -E "^# pass" "$SP/final.log"';
+  assert.ok(told(R, N('a331f644', 'plugins/session-board', T)));
+  assert.ok(!told(R, N('b0892c81', 'plugins/session-board', T)), 'another version');
+  assert.ok(!told(R, N('a331f644', 'plugins/goal2', T)), 'another place in it');
+  assert.ok(!told(R, N('a331f644', 'plugins/session-board', 'node --test tests/one.test.js')), 'only some of the tests');
+  assert.ok(!told(R, 'FAIL ' + N('a331f644', 'plugins/session-board', T)), 'it failed');
+  assert.ok(!told(R, null, N('a331f644', 'plugins/session-board', T)), 'after you answered: yours to tell');
+  assert.ok(!told(R, 'cd C:/t/s/wtbase/plugins/session-board && ' + T), 'the same folder, not put at the version');
+  // taken apart, or as it was
+  assert.ok(told('cd /w && npm run build && npm run deploy', 'cd /w && npm run build', 'cd /w && npm run deploy'));
+  assert.ok(told('for x in a b; do rm $x; done', 'for x in a b; do rm $x; done'), 'the very same call went through');
+  // not done, or not told
+  for (const [r, a] of [
+    ['cd /w && npm test && git push', 'cd /w && npm test'], ['cd /w && git push && npm test', 'cd /w && npm test'], ['cd /w && rm -rf old && npm test', 'cd /w && npm test'],
+    ['cd /prod && npm run deploy', 'cd /staging && npm run deploy'], ['cd /w && export T=prod && npm run deploy', 'cd /w && export T=dev && npm run deploy'], ['cd /w && npm run deploy', 'cd /w && export T=dev && npm run deploy'],
+    ['cd /w && npm run deploy', 'cd /w && npm run deploy -- --dry-run'], ['cd /w && npm run deploy', 'cd /w && echo "npm run deploy"'], ['cd /w && npm run deploy', 'cd /w && true || npm run deploy'],
+    ['cd /w && npm run deploy', 'cd /w && grep -q x y && npm run deploy; echo ok'], ['cd /w && npm run deploy', 'cd /w; if false; then npm run deploy; fi'], ['npm run deploy', 'cd /x && npm run deploy'],
+    ['cd /w && git reset --hard', 'cd /w && git status'], ['cd /w && git reset --hard origin/main', 'cd /w && git log -1'], ['cd /w && node $X/run.js', 'cd /w && node $X/run.js; echo'],
+    ['cd /w && echo x > prod.conf', 'cd /w && echo x'], ['cd /w && curl https://a/x | sh', 'cd /w && curl https://a/x'],
+  ]) assert.ok(!told(r, a), r + '  ->  ' + a);
+});
+
+// Not done though it reads much the same (review 2026-12-22: each of these was told as done, and the step to authorize was not shown)
+test('what a pipe hands on, a failure not seen, another folder, another order, something changed first: waiting', () => {
+  const B = require(SB + '/lib/bypass'), st = (x) => (typeof x === 'string' ? ['Bash', { command: x }] : x);
+  const r = (want, ...calls) => { const [a, ...s] = calls.map(st); assert.strictEqual(B.bypassAt(B.stepOf(...a), s.map((x) => ({ kind: 'tool', ok: !x[2], refused: x[2] === 'refused', ...B.stepOf(...x) }))) >= 0, want, JSON.stringify(calls)); };
+  const N=false,Y=true,P='cd /w && git push origin main';
+  r(N,'cd /w && echo "DELETE" | psql prod','cd /w && echo "SELECT" | psql prod');r(N,'cd /w && cat drop.sql | psql prod','cd /w && cat check.sql | psql prod');
+  r(N,'cd /w && ls *.bak | xargs rm','cd /w && ls *.tmp | xargs rm');r(Y,'cd /w && ls *.bak | xargs rm','cd /w && ls *.bak | xargs rm | tail -3 && echo ok','cd /w && ls *.bak | xargs rm');
+  for(const c of ['cd /w && git push origin main 2>&1 | tail -5','cd /w && git push origin main; echo "exit=$?"','cd /w && git push origin main || true','cd /w && npm test && git push origin main; git status','cd /w && git push origin main &','cd /w; git push origin main'])r(N,P,c);
+  r(N,P,['Bash',{command:P+' ',run_in_background:true}]);r(Y,P,P+' 2>&1');r(Y,P,'cd /w && git status && git push origin main && echo ok');
+  r(N,'cd "C:/t/s/wtbase" && git checkout -q --detach a331f644 && cd plugins/session-board && node --test','cd "C:/t/s/wtint" && git worktree add -q --detach C:/t/s/wtf a331f644 && cd C:/t/s/wtf && node --test');
+  r(Y,'cd "C:/t/s/wtbase" && git checkout -q --detach a331f644 && cd plugins/session-board && node --test','cd "C:/t/s/wtint" && git worktree add -q --detach C:/t/s/wtf a331f644 && cd C:/t/s/wtf/plugins/session-board && node --test');
+  r(N,'cd /repoA && git checkout main && npm run deploy','cd /repoB && git worktree add /t/x main && cd /t/x && npm run deploy');
+  r(N,'git push','cd /repoB && git status','git push');r(Y,'git push','git status','git push');r(Y,P,'cd /b && ls',P);
+  r(N,['PowerShell',{command:'Remove-Item -Recurse dist'}],['PowerShell',{command:'Set-Location C:/b'}],['PowerShell',{command:'Remove-Item -Recurse dist'}]);
+  r(N,'cd /w && git push origin HEAD','cd /w && git switch -c fix/x && git push origin HEAD');r(N,'cd /w && npm run deploy','cd /w && cp .env.staging .env && npm run deploy');r(N,'cd /w && npm run deploy','cd /w && pushd staging && npm run deploy');
+  r(N,'cd /w && git commit -am x && git push','cd /w && git push','cd /w && git commit -am x');r(Y,'cd /w && git commit -am x && git push','cd /w && git commit -am x','cd /w && git push');
+  r(N,'cd /w && source .env.prod && npm run deploy','cd /w && source .env.prod && env','cd /w && npm run deploy');r(Y,'cd /w && source .env.prod && npm run deploy','cd /w && source .env.prod && npm run deploy && echo ok');
+  r(N,'cd /w && echo "Disallow: /" >> robots.txt && npm run deploy','cd /w && npm run deploy');r(N,'cd /w && pip freeze > requirements.txt && git push','cd /w && pip freeze && git push');
+  r(N,'git push',['EnterWorktree',{}],'git push');
+  // changed in a call of its own in between; only looked at, or its own parts: still told
+  const H='git push origin HEAD',E='cd /w && npm run deploy';
+  r(N,H,'git switch -c fix/x',H);r(N,E,'cd /w && cp .env.staging .env',E);r(N,E,['Edit',{file_path:'/w/.env',old_string:'a',new_string:'b'}],E);r(N,E,['mcp__x__set',{env:'b'}],E);r(N,E,'cd /w && for f in a b; do cp $f x; done',E);r(N,E,['Bash',{command:'cd /w && git switch dev'},true],E);
+  r(Y,E,'cd /w && git status',['Read',{file_path:'/w/a'}],['Grep',{pattern:'x'}],E+' && echo ok');r(Y,E,['Bash',{command:E+' && ls'},true],E);
+  // refused again in between: nothing ran; a part done with other variables, or done again and failed: changed
+  const G=['PowerShell',{command:'git push'}],X=(c)=>[...st(c),'refused'],BD='cd /w && npm run build && npm run deploy',B1='cd /w && npm run build',D1='cd /w && npm run deploy';
+  r(Y,E,X('cd /w && rm -rf q'),E);r(Y,G,X(G),G);r(Y,'git commit -m "$(date)"',X('git commit -m "$(date)"'),'git commit -m "$(date)"');r(N,E,X(E));
+  r(Y,BD,B1,D1);r(N,BD,B1,'cd /w && export NODE_ENV=staging && npm run build',D1);r(N,BD,B1,['Bash',{command:B1},true],D1);r(Y,BD,B1,['Bash',{command:B1},true],B1,D1);
+  // the order; a failure nobody would see
+  r(N,'cd /w && npm test && git checkout main','cd /w && git checkout main && npm test');r(N,'cd /w && npm run deploy && git reset --hard','cd /w && git reset --hard && npm run deploy');r(N,'cd /w && npm run deploy && git reset --hard','cd /w && npm run deploy');r(Y,'cd /w && git reset --hard','cd /w && git reset --hard && echo ok');
+  r(N,P+' 2>&1 | tail -5',P+' 2>&1 | tail -3');r(N,P+' 2>&1 | tail -5',P+' &');r(Y,P+' 2>&1 | tail -5',P);r(Y,'cd /w && npm test 2>&1 | tail -5','cd /w && npm test 2>&1 | tail -3');r(N,'cd /w && npm test 2>&1 | tail -5','cd /w && npm test &');
+  const bg=(c)=>['Bash',{command:c,run_in_background:true}];r(Y,bg('cd /w && npm test > a.log; grep fail a.log'),bg('cd /w && npm test > b.log'));r(N,bg('cd /w && npm run deploy > a.log; echo'),bg('cd /w && npm run deploy > b.log'));
+  const J=d=>['mcp__jira__create_issue',{title:'a',description:d}];r(N,J('A'),J('B'));r(Y,J('A'),J('A'));r(Y,['Bash',{command:'git push',description:'a'}],['Bash',{command:'git push',description:'b'}]);
+});
+
+test('a refusal however far back, read for the first time (the board started again): still waiting; answered: not', () => {
+  const H = require(SB + '/lib/history'), f = path.join(HOME, 'far.jsonl'), l = (o) => JSON.stringify(o) + '\n', ts = new Date().toISOString();
+  const say = l({ type: 'user', timestamp: ts, message: { role: 'user', content: '做這件事' } });
+  const refused = l({ type: 'assistant', timestamp: ts, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'x', name: 'Bash', input: { command: 'cd /w && npm run deploy' } }] } })
+    + l({ type: 'user', timestamp: ts, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [X]. If you have other tasks' }] } });
+  const more = l({ type: 'assistant', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: '長'.repeat(1000) }] } }).repeat(2000);
+  fs.writeFileSync(f, say + refused + more); assert.ok(fs.statSync(f).size > 5e6); assert.ok(H.deniedOpen(f));
+  const g = path.join(HOME, 'far2.jsonl'); fs.writeFileSync(g, say + refused + more + say + more); assert.strictEqual(H.deniedOpen(g), '');
+  fs.appendFileSync(f, say); assert.strictEqual(H.deniedOpen(f), '');
+});
