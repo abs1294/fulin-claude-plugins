@@ -14702,7 +14702,8 @@ function onLive(ev) {
   }   // (a step into a fold of steps: not a row of the conversation - the bar is told here)
   else if (ev.type === 'toolerr') { if (ev.useId) failedSteps.add(String(ev.useId)); queueDeniedBar(); }
   else if (ev.type === 'denied') append({ role: 'denied', useId: ev.useId, reason: ev.reason });
-  else if (ev.type === 'peer') append({ role: 'peer', dir: ev.dir, useId: ev.useId, to: ev.to, name: ev.name, text: ev.text, ts: ev.ts, sub: ev.sub === true });
+  // (one read from the transcript already, by its id there: told late, it was drawn twice - 2026-12-23)
+  else if (ev.type === 'peer') { if (!(ev.id && items.some((x) => x.id === ev.id))) append({ id: ev.id || undefined, role: 'peer', dir: ev.dir, useId: ev.useId, to: ev.to, name: ev.name, text: ev.text, ts: ev.ts, sub: ev.sub === true }); }
   // (its answer says a subagent took it - one called by its name: drawn again, as 交代給子代理)
   else if (ev.type === 'peersub') { const it = ev.useId && items.find((x) => x.role === 'peer' && x.useId === ev.useId); if (it && !it.sub) { it.sub = true; const old = document.querySelector('.collab-msg[data-use="' + CSS.escape(ev.useId) + '"]'); if (old) old.replaceWith(peerNode(it)); } }
   else if (ev.type === 'peerfail') append({ role: 'peerfail', useId: ev.useId, reason: ev.reason });

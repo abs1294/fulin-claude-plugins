@@ -4243,6 +4243,7 @@ function createServer(token, port, deps = {}) {
 if (require.main === module) {
   const port = portFromArgs(process.argv);
   const token = getToken();
+  require('./lib/history').keepNames(path.join(DATA_DIR, 'peernames.json'));   // whom an address was, once its session has ended
   const server = createServer(token, port, { keeper: new K.Keeper(path.join(DATA_DIR, 'keep.json')), inbox: new InboxService() });
   server.on('error', (e) => {
     console.error(e.code === 'EADDRINUSE' ? `port ${port} is already in use` : String(e));

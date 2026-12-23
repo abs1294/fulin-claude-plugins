@@ -226,7 +226,7 @@ function timeline(members, o = {}) {
       raw = raw.trim();
       if (!/^(Another Claude session sent a message:\s*)?<cross-session-message\b/.test(raw)) continue;
       const re = /<cross-session-message\b([^>]*)>([\s\S]*?)(?:<\/cross-session-message>|$)/g; let x;
-      while ((x = re.exec(raw))) { let attrs = x[1], body = x[2].trim();
+      while ((x = re.exec(raw))) { let attrs = x[1], body = require('./history').peerText(x[2].trim());
         // a board relay to a terminal member arrives inside the helper session's own SendMessage: the board's tag
         // (sender, relay-id) is the first thing in the body - that one names who sent it, not the helper
         const inner = /^<cross-session-message\b([^>]*\brelay-id="[^"]*"[^>]*)>/.exec(body);

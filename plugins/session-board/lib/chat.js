@@ -1149,10 +1149,10 @@ class Channels {
     // once the transcript is read again (review 2026-12-08)
     if (e.type === 'user') {   // (a subagent's is left out by peerIn itself: history.js subLine)
       const pin = require('./history').peerIn(e);
-      if (pin) this._emit(c, Object.assign({ type: 'peer', dir: 'in', ts: Date.now() }, pin));
+      if (pin) this._emit(c, Object.assign({ type: 'peer', dir: 'in', id: typeof e.uuid === 'string' ? e.uuid : '', ts: Date.now() }, pin));
     }
     // one that came in the middle of a turn is not in the output at all: only that something queued was taken up
-    if (e.type === 'command_lifecycle' && e.state === 'started' && typeof e.command_uuid === 'string' && e.command_uuid) this._midPeer(c, e.command_uuid);
+    if (e.type === 'command_lifecycle' && (e.state === 'started' || e.state === 'completed') && typeof e.command_uuid === 'string' && e.command_uuid) this._midPeer(c, e.command_uuid, e.state === 'completed' ? 4 : 0);   // (completed: one more look)
     if ((e.type === 'stream_event' || e.type === 'assistant') && require('./history').subLine(e)) return;   // (a subagent's: as itemsOf leaves it out)
     if (e.type === 'system' && /^(task_started|task_progress|task_updated|task_notification|background_tasks_changed)$/.test(e.subtype || '')) return this._onTask(c, e);
     // A turn can begin without a message from you: when background work
@@ -3168,8 +3168,11 @@ class Channels {
   // A message from another conversation (or a subagent) taken up mid-turn: the output says only command_lifecycle with
   // its command_uuid, the transcript has the message as an attachment whose source_uuid is that id (measured 2026-12-22,
   // 2.1.355). Read there and told to the page, so it is not seen only once the transcript is read again. The line may be
-  // written a moment after: looked for a few times. Anything else taken up (yours, a task's report) is let go of.
+  // written a moment after: looked for a few times, and again when it is done with (completed). Anything else taken up
+  // (yours, a task's report) is let go of. It goes with the transcript's id: the page draws one it has already read
+  // there only once.
   _midPeer(c, id, tries = 0) {
+    const seen = (c.midSeen = c.midSeen || new Set()); if (seen.has(id)) return;
     const H = require('./history'), f = this.transcriptOf(c.sessionId, c.cwd), mark = Buffer.from(id);
     let hit = null;
     if (f) { try {
@@ -3181,10 +3184,9 @@ class Channels {
       });
     } catch (x) {} }
     if (!hit) { if (tries < 4) { const t = setTimeout(() => { if (this.map.get(c.sessionId) === c) this._midPeer(c, id, tries + 1); }, 300); if (t.unref) t.unref(); } return; }
-    const pin = H.peerIn(hit), seen = (c.midSeen = c.midSeen || new Set());
-    if (!pin || seen.has(id)) return;
-    seen.add(id); if (seen.size > 200) seen.delete(seen.values().next().value);
-    this._emit(c, Object.assign({ type: 'peer', dir: 'in', ts: Date.parse(hit.timestamp) || Date.now() }, pin));
+    seen.add(id); if (seen.size > 200) seen.delete(seen.values().next().value);   // (found: not looked for again, whatever it is)
+    const pin = H.peerIn(hit); if (!pin) return;
+    this._emit(c, Object.assign({ type: 'peer', dir: 'in', id: typeof hit.uuid === 'string' ? hit.uuid : '', ts: Date.parse(hit.timestamp) || Date.now() }, pin));
   }
   // ── What was sent and Claude has not taken in ──
   // A message sent while a turn runs waits in Claude Code's own queue until the action in hand is done. Ended before

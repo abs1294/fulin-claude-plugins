@@ -174,6 +174,16 @@ function peerOrigin(e) {
   const o = a ? a.origin : e && e.type === 'user' ? e.origin : null;
   return o && typeof o === 'object' && o.kind === 'peer' ? { o, content: a ? a.prompt : e.message && e.message.content } : null;
 }
+// What Claude Code adds to a message for the Claude that reads it, not the sender's words: that who wrote it had read an
+// Artifact of other people's - a mark on a line of its own and one sentence, at the end of a conversation's message, at the
+// start of a subagent's (all 27 of 147 in 14 days, seen 2026-12-23). Not shown; only there - one quoted in between stays.
+const ART_MARK = '<artifact-content-authored-by-others/>';
+function peerText(t) {
+  t = String(t || ''); if (!t.includes(ART_MARK)) return t;
+  if (t.startsWith(ART_MARK + '\n')) t = t.slice(ART_MARK.length + 1).replace(/^[^\n]*\n*/, '');
+  const at = t.lastIndexOf('\n' + ART_MARK + '\n');
+  return at >= 0 && !t.slice(at + ART_MARK.length + 2).trimEnd().includes('\n') ? t.slice(0, at).trimEnd() : t;
+}
 function peerIn(e) {
   // (a subagent's report handed back is marked so too, handback: true - this conversation's own helper, not another
   // conversation: left out as before)
@@ -191,6 +201,7 @@ function peerIn(e) {
   if (!text && raw) {   // (no body: the message's own text, between its tags)
     const m = /<(cross-session-message|agent-message)\b[^>]*>([\s\S]*?)(?:<\/\1>|$)/.exec(raw); text = m ? m[2].trim() : '';
   }
+  text = peerText(text);
   return text.trim() ? Object.assign({ name: String(o.name || '').slice(0, 120), text: text.slice(0, 20000) }, sub ? { sub: true } : {}) : null;   // (nothing in it: nothing to draw)
 }
 // the name of whom it went to: a name as it was given; an address (uds:…) is no name to show
@@ -252,14 +263,28 @@ function addrName(file, addr) {
 // An address nothing came from in this transcript: Claude Code's own register of the running sessions
 // (~/.claude/sessions/<pid>.json) says which one listens there (messagingSocketPath) and its name. Second, not first: it
 // holds only those running now, the transcript keeps the name for good. Read at most every 5 s.
-let regAt = 0, regDir = '', regNames = new Map();
+// One found there is written down (keepNames: the board's own file, set when the server starts): the register forgets a
+// session as it ends, and the message drawn with a name had none when read again (2026-12-23). The newest 500.
+let regAt = 0, regDir = '', regNames = new Map(), keptFile = '', keptNames = new Map();
+function keepNames(file) {
+  keptFile = String(file || ''); keptNames = new Map();
+  try { const a = JSON.parse(fs.readFileSync(keptFile, 'utf8')); if (Array.isArray(a)) for (const x of a) if (Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'string' && x[1]) keptNames.set(x[0], x[1].slice(0, 120)); } catch (e) {}
+}
 function regName(addr, dir) {
+  addr = String(addr || '');
+  const now = regLive(addr, dir), had = keptNames.get(addr) || '';
+  if (!now || now === had) return now || had;
+  keptNames.delete(addr); keptNames.set(addr, now); while (keptNames.size > 500) keptNames.delete(keptNames.keys().next().value);
+  if (keptFile) { try { const tmp = keptFile + '.' + process.pid + '.tmp'; fs.writeFileSync(tmp, JSON.stringify([...keptNames])); fs.renameSync(tmp, keptFile); } catch (e) {} }
+  return now;
+}
+function regLive(addr, dir) {
   const S = require('./sessions'); dir = dir || S.DEFAULTS.sessionsDir;
   if (dir !== regDir || Math.abs(Date.now() - regAt) > 5000) {
     regNames = new Map(); regDir = dir; regAt = Date.now();
     for (const r of S.readRegistry(dir)) if (typeof r.messagingSocketPath === 'string' && r.messagingSocketPath && typeof r.name === 'string') regNames.set('uds:' + r.messagingSocketPath, r.name.trim().slice(0, 120));
   }
-  return regNames.get(String(addr || '')) || '';
+  return regNames.get(addr) || '';
 }
 // a message to an address: to the name the address went by (addr not kept on the item)
 const peerNamed = (it, file, dir) => { if (it && it.addr !== undefined) { if (!it.to) it.to = addrName(file, it.addr) || regName(it.addr, dir); delete it.addr; } return it; };
@@ -301,7 +326,7 @@ const offMain = (e) => !!e && (e.isSidechain === true || e.isMeta === true || e.
 const NOT_SAID_MID = /^\s*<(task-notification|agent-message|cross-session|system-reminder|local-command-|command-name|command-message|command-args|user-prompt-submit-hook)/;
 function queuedSaid(e) {
   const a = e && e.type === 'attachment' && !offMain(e) && e.attachment && e.attachment.type === 'queued_command' ? e.attachment : null;
-  if (!a || (a.commandMode && a.commandMode !== 'prompt')) return null;
+  if (!a || (a.commandMode && a.commandMode !== 'prompt') || peerOrigin(e)) return null;   // (one from another conversation, however its text begins: its origin says so)
   const blocks = typeof a.prompt === 'string' ? [{ type: 'text', text: a.prompt }] : Array.isArray(a.prompt) ? a.prompt : [];
   const text = blocks.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).reduce((a, t) => a + (a && !/［圖\d{1,2}］$/.test(a) ? '\n' : '') + t, '').trim();
   if (NOT_SAID_MID.test(text)) return null;
@@ -641,4 +666,4 @@ function deniedOpen(file) {
   return v;
 }
 
-module.exports = { addrName, peerNamed, AFTER_MAX, DENIED, sigOf, sigScore, wroteOf, wroteSig, ranOf, offMain, subLine, peerIn, peerOut, peerFailed, subReply, noteSubs, deniedOpen, deniedAt, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };
+module.exports = { addrName, peerNamed, peerText, keepNames, AFTER_MAX, DENIED, sigOf, sigScore, wroteOf, wroteSig, ranOf, offMain, subLine, peerIn, peerOut, peerFailed, subReply, noteSubs, deniedOpen, deniedAt, handedFiles, queuedSaid, QUEUED_MARK_TEXT: '"type":"queued_command"', eachLineBackward, itemsOf, toolSummary, toolDetail, toolDetailAt, imageAt, picturesOf, questionsOf, readHistory, cachedHistory, heapOf };

@@ -12,6 +12,7 @@ const { EventEmitter } = require('events');
 const H = require('../lib/history');
 const { Channels } = require('../lib/chat');
 const S = require('../lib/sessions');
+S.DEFAULTS.sessionsDir = path.join(tmpDir('session-board-noreg-'), 'none');   // (never this computer's own register of running sessions)
 
 const made = [];
 const tmp = () => { const d = tmpDir('session-board-test-'); made.push(d); return d; };
