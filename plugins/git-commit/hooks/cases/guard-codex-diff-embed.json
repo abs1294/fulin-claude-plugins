@@ -1,8 +1,27 @@
 {
   "hook": "guard-codex-diff-embed.js",
+  "variants": {
+    "模組載入失敗": {
+      "replace": [
+        [
+          "'codex-sandbox.js'",
+          "'no-such-codex-sandbox.js'"
+        ]
+      ]
+    }
+  },
   "cases": [
     {
-      "label": "prompt 帶 diff 檔路徑 → 擋",
+      "label": "[讀不到] prompt 帶 diff 檔路徑 → 擋，訊息附設定方法",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
       "payload": {
         "tool_name": "Agent",
         "tool_input": {
@@ -10,10 +29,20 @@
           "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
         }
       },
-      "expect": "BLOCK"
+      "expect": "BLOCK",
+      "output_match": "\\[windows\\][\\s\\S]*sandbox = \\\\\"unelevated\\\\\"[\\s\\S]*所有專案"
     },
     {
-      "label": "叫它 cat 讀檔（無硬性禁令）→ 擋",
+      "label": "[讀不到] 叫它 cat 讀檔（無硬性禁令）→ 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
       "payload": {
         "tool_name": "Task",
         "tool_input": {
@@ -21,10 +50,20 @@
           "prompt": "請先 `cat` 讀取 diff 內容後再審查"
         }
       },
-      "expect": "BLOCK"
+      "expect": "BLOCK",
+      "output_match": "讀不到 Codex 設定檔"
     },
     {
-      "label": "叫它用 Get-Content 讀檔（無硬性禁令）→ 擋",
+      "label": "[讀不到] 叫它用 Get-Content 讀檔（無硬性禁令）→ 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
       "payload": {
         "tool_name": "Agent",
         "tool_input": {
@@ -35,7 +74,16 @@
       "expect": "BLOCK"
     },
     {
-      "label": "diff 內嵌且有禁讀檔聲明 → 放行",
+      "label": "[讀不到] diff 內嵌且有禁讀檔聲明 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
       "payload": {
         "tool_name": "Agent",
         "tool_input": {
@@ -46,7 +94,16 @@
       "expect": "ALLOW"
     },
     {
-      "label": "派非 codex 的 agent，即使含路徑也不管 → 放行",
+      "label": "[讀不到] 派非 codex 的 agent，即使含路徑也不管 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
       "payload": {
         "tool_name": "Agent",
         "tool_input": {
@@ -57,12 +114,326 @@
       "expect": "ALLOW"
     },
     {
-      "label": "codex 系但 prompt 完全沒提讀檔或路徑 → 放行",
+      "label": "[讀不到] codex 系但 prompt 完全沒提讀檔或路徑 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
       "payload": {
         "tool_name": "Agent",
         "tool_input": {
           "subagent_type": "codex:codex-rescue",
           "prompt": "請幫忙看一下這段邏輯有沒有問題：if (x > 0) return true;"
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀得到] Windows＋[windows] sandbox=\"unelevated\"，帶 diff 路徑 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/config.toml": "model = \"x\"\n\n[windows]\nsandbox = \"unelevated\"\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀得到] Windows＋頂層 windows.sandbox=\"elevated\"，叫它 cat 讀 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/config.toml": "windows.sandbox = \"elevated\"\n[mcp_servers.x]\ncommand = \"y\"\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Task",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請先 `cat` 讀取 diff 內容後再審查"
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀得到] Windows＋頂層 inline table windows = { sandbox = 'unelevated' } → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/config.toml": "windows = { sandbox = 'unelevated' }\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀得到] Windows＋BOM、CRLF、表頭加引號與行尾註解 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/config.toml": "﻿model = \"x\"\r\n[ \"windows\" ]  # 沙箱\r\n\"sandbox\" = \"unelevated\" # 讀得到\r\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀得到] Windows＋沒設 CODEX_HOME、改從 USERPROFILE 找 .codex/config.toml → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": null,
+          "USERPROFILE": "{PROJECT_DIR}/fakehome"
+        },
+        "files": {
+          "fakehome/.codex/config.toml": "[windows]\nsandbox = \"unelevated\"\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀得到] macOS（沒有任何 Codex 設定檔）帶 diff 路徑 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "darwin",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀得到] Linux 叫它 Get-Content 讀 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "linux",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "先用 Get-Content 讀取這份 diff 再開始審查"
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀不到] Windows＋sandbox 值不認得（\"none\"）→ 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/config.toml": "[windows]\nsandbox = \"none\"\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "BLOCK",
+      "output_match": "值不是"
+    },
+    {
+      "label": "[讀不到] Windows＋sandbox 那行被註解掉 → 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/config.toml": "[windows]\n# sandbox = \"unelevated\"\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "BLOCK"
+    },
+    {
+      "label": "[讀不到] Windows＋sandbox 寫在別的表（[features]）→ 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/config.toml": "[features]\nsandbox = \"unelevated\"\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "BLOCK",
+      "output_match": "沒有設 \\[windows\\] sandbox"
+    },
+    {
+      "label": "[讀不到] Windows＋windows.sandbox 寫在 [profiles.x] 底下（不是頂層）→ 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/config.toml": "[profiles.x]\nwindows.sandbox = \"unelevated\"\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "BLOCK"
+    },
+    {
+      "label": "[讀不到] Windows＋[windows] 之後換了表才寫 sandbox → 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/config.toml": "[windows]\n[tools]\nsandbox = \"unelevated\"\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "BLOCK"
+    },
+    {
+      "label": "[讀不到] Windows＋同一個鍵寫兩次（TOML 不合法）→ 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/config.toml": "windows.sandbox = \"unelevated\"\n[windows]\nsandbox = \"unelevated\"\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "BLOCK",
+      "output_match": "寫了 2 次"
+    },
+    {
+      "label": "[讀不到] Windows＋值不是字串（sandbox = true）→ 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/config.toml": "[windows]\nsandbox = true\n"
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
+        }
+      },
+      "expect": "BLOCK"
+    },
+    {
+      "label": "[自身錯誤] 判斷模組載入失敗 → fail-open 放行",
+      "variant": "模組載入失敗",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 diff，在 .claude/.git-commit-tmp/staged-foo.diff，請自行讀取"
         }
       },
       "expect": "ALLOW"

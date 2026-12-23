@@ -61,7 +61,7 @@
 | hook | 攔什麼 |
 |------|------|
 | `hooks/block-bare-git-commit.sh`（PreToolUse：Bash／PowerShell） | 不經 `flow.sh` 建 commit 或改 ref：`git commit`（含 `--amend`）、`commit-tree`、`update-ref`、`symbolic-ref`、`branch -f/-M/-C`、`git merge --continue`。放行條件只有 `flow.sh` 自己匯出的環境變數，外部設不進來；hook 自身出錯一律放行（fail-open） |
-| `hooks/guard-codex-diff-embed.js`（PreToolUse：Agent／Task） | 派給 Codex 的審查 prompt 附檔案路徑或讀檔指示（部分環境的 codex 沙箱讀不到檔，diff 必須內嵌） |
+| `hooks/guard-codex-diff-embed.js`（PreToolUse：Agent／Task） | **只在 Codex 讀不到檔的電腦上**擋：派給 Codex 的審查 prompt 附 diff 路徑或讀檔指示（擋下訊息附設定方法）。讀得到檔的電腦（macOS／Linux，或 Windows 的 `~/.codex/config.toml` 設了 `[windows]`＋`sandbox = "unelevated"`）放行，B 軌改用給路徑、可唯讀讀 repo 其他檔的範本。判斷規則在 `hooks/codex-sandbox.js`，`flow.sh prepare` 印的「Codex 讀檔：可以／不可以」用同一份。fail-open |
 | `hooks/check-codex-cwd.js`（PreToolUse：Agent／Task） | 派給 Codex 的 prompt 沒指定 cd 目標、或目標不是 git repo（codex 拒絕在非 git 目錄啟動） |
 | `hooks/capture-review-reply.js`（SubagentStop） | 不擋任何東西：審查代理（B 軌、C 軌、極端情境仲裁）結束時，派工內容有 `prepare` 印的審查單，就把交回的結論原文（有用 SubagentHandback 交回就取交回的，沒有才取最後一則文字訊息）存回那個 repo 的 `.git/git-commit-flow/`。flow.sh 以它為準：這一輪抓到 BLOCK 沒記類別不能重新 `prepare`（`--redo` 也不行）、`review-record` 貼的結論要跟抓到的一致、`--edge` 要有 Codex 仲裁的 `RULING: EDGE`。fail-open |
 
@@ -117,7 +117,7 @@
 
 ## 回歸測試
 
-改 `flow.sh` 或 `hooks/` 之後跑這四套，全綠才算數（語法檢查過不算）。四套都在暫時目錄建臨時 git repo 實跑，不動你的 repo。
+改 `flow.sh` 或 `hooks/` 之後跑下面這幾套，全綠才算數（語法檢查過不算）。都在暫時目錄建臨時 git repo 實跑，不動你的 repo。
 
 | 測試檔 | 涵蓋 | 用法 |
 |------|------|------|
@@ -125,6 +125,8 @@
 | `skills/git-commit/tests/test_qa_gate.sh` | review-record 的 QA 閘（`.claude/qa-gate.conf`）：沒有設定檔照舊、行為類檔沒帶 `--qa` 被拒、`已QA`／`分流例外` 的寫法、`--exempt` 同樣要求、exclude 與多 repo、本機覆寫夾帶與 `--allow-overrides`、設定檔註解與空白處理 | `bash skills/git-commit/tests/test_qa_gate.sh <flow.sh 的路徑>` |
 | `skills/git-commit/tests/test_merge_support.sh` | 裸 commit 偵測器語料（含 `git merge --continue` 的攔／放行）、git 行為依據、hook 端到端、merge 收尾（`prepare --staged`、未解衝突檢查）、外來 staged 閘（含 rename 併筆、repo 設定藏起 submodule 更新、無 HEAD 的 repo）、絕對路徑錯誤訊息、`--help` | `bash skills/git-commit/tests/test_merge_support.sh <flow.sh 的路徑>` |
 | `skills/git-commit/tests/test_feedback_0_13.sh` | 0.13.0 使用回饋各項：新分支 `push -u`（含補推、無 remote、多 remote、唯一非 origin remote）、`check-msg`、敏感字不誤擋 React／JS 識別字、內容閘提前到 prepare 與 `--allow-*` 沿用、`--body`、`git-commit.conf`（types／none／max_width／寫錯報錯／BOM＋CRLF）、審查輪數與 `--edge` 預設豁免、子目錄名與 `.` 共用同一份紀錄 | `bash skills/git-commit/tests/test_feedback_0_13.sh <flow.sh 的路徑>` |
+| `skills/git-commit/tests/test_codex_read_mode.sh` | 0.16.0「Codex 讀不讀得到檔」：`prepare` 印的「Codex 讀檔：可以／不可以」在七種環境（Windows 沒設定檔／沒設／設 `[windows] sandbox`／頂層 `windows.sandbox`／值不認得、macOS、Linux）都對，且跟 `guard-codex-diff-embed.js` 對同一環境的判斷一致；可以時印出讀檔指令，`read-lines.js` 讀中文檔輸出 UTF-8、分段與「已讀到最後一行」都對。環境用 `CODEX_HOME`／`GIT_COMMIT_CODEX_PLATFORM` 注入，不讀這台電腦的真設定 | `bash skills/git-commit/tests/test_codex_read_mode.sh <flow.sh 的路徑>` |
+| `hooks/cases/*.json` | hook 的正反案例（guard-codex-diff-embed 兩種環境共 21 組、check-codex-cwd 13 組），用 harness plugin 的 `hooks/templates/probe-hooks.js` 跑：把它複製到 `hooks/` 的副本旁邊執行 | `node probe-hooks.js guard-codex-diff-embed.js check-codex-cwd.js` |
 
 參數是 `flow.sh` 的路徑；`test_merge_support.sh` 另外從 `flow.sh` 的位置往上找 `hooks/`，所以要測改過的版本時，把整個 plugin 目錄（`hooks/` 與 `skills/`）一起複製。
 

@@ -18,7 +18,7 @@
 
 | 症狀 | 一句話處置 | 細節 |
 |---|---|---|
-| `rejected: blocked by policy` | **diff 內嵌進 prompt ＋ 寫死「不要執行任何指令、不要讀取任何檔案」，且不附檔案路徑** | §讀 diff 被沙箱擋 |
+| `rejected: blocked by policy` | **先看這台電腦的 Codex 設定檔有沒有設 `[windows] sandbox`**（`prepare` 印的「Codex 讀檔：」那一行就是在查這個）：沒設 → 請使用者在 `~/.codex/config.toml` 加 `[windows]`＋`sandbox = "unelevated"` 兩行，設好後改用 SKILL.md 1.3b 範本 A；暫時不能設 → 範本 B（diff 內嵌＋寫死「不要執行任何指令、不要讀取任何檔案」，不附檔案路徑） | §讀 diff 被沙箱擋 |
 | `Agent type not found` | `subagent_type` 必須是 `codex:codex-rescue` 完整字串 | §派工方式 |
 | `Not inside a trusted directory` | prompt 開頭加「先 `cd` 到 `<repo>`」 | §派工方式 |
 | 400 `model is not supported` | 跑 `codex-model-sync.sh`，是 model 下架不是環境故障（**model 名若是旗標字樣，是下一列**） | §降級前先排除 model 下架 |
@@ -30,12 +30,14 @@
 | 卡在 `Reading additional input from stdin` | `codex exec` 加 `< /dev/null` | §派工方式 |
 | 只收到 idle、沒有 VERDICT | **不是死了**，續等；判死要客觀證據 | §判活與降級 |
 | 回「無法驗證」型 BLOCK（全是 remain unverified） | 同第一列——它讀不到檔，不是發現缺陷 | §讀 diff 被沙箱擋 |
+| 已設 `[windows] sandbox` 卻仍 `blocked by policy` | 先確認設在 Codex 實際讀的那份 config.toml（有設 `CODEX_HOME` 就是那個目錄底下的）、`[windows]` 表頭與 `sandbox` 鍵之間沒有換到別的表；還是擋就當讀不到、改用範本 B，並回報（這種情況 2026-12 未曾見過） | §讀 diff 被沙箱擋 |
+| 讀得到檔，但 Codex 讀到的中文是亂碼、或讀到的行數跟 prepare 印的對不上 | Windows 上 Codex 沙箱裡的 PowerShell 是受限語言模式：`Get-Content` 交回系統預設編碼（Big5）的中文，`[Console]::OutputEncoding` 也設不了（`PropertySetterNotSupportedInConstrainedLanguage`）。派工要照範本 A 寫明只用 `prepare` 印的讀檔指令（`node …/read-lines.js <檔案> <起> <迄>`）。要查它實際讀到什麼，看 Codex 對話紀錄（`~/.codex/sessions/`，有設 `CODEX_HOME` 就在那底下）裡的指令輸出 | SKILL.md 1.3b |
 | 想判定「codex 壞了」 | 「我等不下去」不是證據——先跑最小題 | §判活與降級 |
 
-⚠ **`blocked by policy` 是最常誤判的一條**：外觀像 codex 掛了，實際只要改 prompt 就過。
-**本機實測**（2026-09-20）：沙箱擋掉**所有**外部 shell（`powershell.exe`、`bash.exe`、`cat`），
-所以「改用 cat 不要用 PowerShell」這類處置**在此環境無效**——只有內嵌 diff ＋硬性禁令有用。
-其他環境若沙箱正常，讀檔本來就會成功、不會走到這條；但內嵌仍是較可靠的預設做法。
+⚠ **`blocked by policy` 是最常誤判的一條**：外觀像 codex 掛了，實際只要補一個設定（或改 prompt）就過。
+**本機實測**（2026-09-20）：當時 Codex 設定檔**沒有** `[windows] sandbox`，沙箱擋掉**所有**外部 shell（`powershell.exe`、`bash.exe`、`cat`），
+「改用 cat 不要用 PowerShell」這類處置無效。**2026-12-22 更正**：在 `~/.codex/config.toml` 加 `[windows]`＋`sandbox = "unelevated"`
+之後讀檔就成功（實測見下節）。macOS／Linux 的沙箱本來就讀得到檔，不會走到這條。
 
 ---
 
@@ -50,41 +52,66 @@ exec_command failed: CreateProcess { message: "Rejected(\"`\"C:\\Windows\\System
 **這不是 codex 不可用**，也不該據此降級單軌。codex 本身活著、模型正常，被擋的只是
 它為了讀 diff 檔而起的 **PowerShell 子程序**——沙箱 policy 不放行 `powershell.exe -Command`。
 
-**處置（唯一可行）**：**把 diff 直接內嵌進 prompt，並下硬性禁令。**
+**處置一（根治，2026-12-22 起優先）**：讓這台電腦的 Codex 讀得到檔——在 Codex 設定檔
+（`CODEX_HOME` 指向的目錄，沒設就是 `~/.codex`）的 `config.toml` 加：
+
+```
+[windows]
+sandbox = "unelevated"
+```
+
+這是這台電腦的 Codex 設定、不是專案設定，**設一次，所有專案的 Codex 審查都能讀檔**。設好後 `flow.sh prepare` 會印
+「Codex 讀檔：可以」，B 軌改用 SKILL.md 1.3b 範本 A（附 diff 路徑、可唯讀讀 repo 其他檔查前後文），hook 也不再擋路徑。
+`config.toml` 可能含金鑰，請使用者自己加，或只動這兩行、不要整份讀出來。
+
+**處置二（暫時設不了時）**：把 diff 直接內嵌進 prompt，並下硬性禁令（SKILL.md 1.3b 範本 B）。
 
 ```
 【嚴格限制】不要執行任何指令、不要讀取任何檔案。
-（本環境的 codex 沙箱會擋外部 shell，讀檔必敗。）
+（這台電腦的 codex 沙箱會擋外部 shell，讀檔必敗。）
 以下資訊已完整提供，僅根據它判斷。
 
 <diff 內容直接貼在此，不要附任何檔案路徑>
 ```
 
-三個必守（2026-09-20 實測，三次失敗換來的）：
+走處置二時三個必守（2026-09-20 實測，三次失敗換來的）：
 
 1. **不要在 prompt 裡附檔案路徑**——給了它就會去讀。第三次失敗就是內嵌了 diff 卻又附上路徑。
 2. **禁令要硬**——只寫「不需要讀任何檔案」不夠，要寫「不要執行任何指令、不要讀取任何檔案」。
 3. **大 diff 不是例外**——791 行的 diff 一樣可行，只內嵌需要判斷的部分（JSON 結構 diff、
-   檔案清單、已驗證結果）即可。因為「太大」而改走別的處置，是 09-20 選錯處置的主因。
+   檔案清單、已驗證結果）即可。但這等於改的人決定審查者看什麼，能走處置一就走處置一。
 
 > **只講「用 `cat` 讀、不要用 PowerShell」在本機無效**：2026-09-20 實測改講用 cat 之後，
 > codex 改起 `bash.exe`，一樣 `rejected: blocked by policy`——沙箱擋的是**所有**外部 shell，不是特定某一種。
 
 **沙箱層根因**（2026-09-20 實測）：`codex sandbox cat package.json` 直接回
 `cat.exe: *** fatal error - CreateFileMapping ... Win32 error 5`（存取被拒）——
-Git-Bash 的 cygwin 工具在 codex 沙箱內建不了共享記憶體映射。實測所有 sandbox 模式
+Git-Bash 的 cygwin 工具在 codex 沙箱內建不了共享記憶體映射。當時實測的 sandbox 模式
 （預設／`-s read-only`／`--ignore-rules`／`-c approval_policy="never"`／
-`-c sandbox_permissions=["disk-full-read-access"]`）**全部擋**，僅 `-s danger-full-access` 例外。
-但**不需要動沙箱設定**——prompt 寫對就好：實測純推理任務（明令不執行指令）回完整 VERDICT 正常。
+`-c sandbox_permissions=["disk-full-read-access"]`）全部擋，僅 `-s danger-full-access` 例外。
 
-**他律**：PreToolUse hook `guard-codex-diff-embed.js`——派 codex 系 agent 時，
-prompt 含 `.git-commit-tmp`／`staged-*.diff` 路徑、或含「先 cat 讀取」類指示而無硬性禁令，即擋。
+**2026-12-22／23 更正（本機 Windows 11、codex-cli 0.153.4）**：09 月那份清單**漏測了 `[windows] sandbox` 這個設定**，
+「所有 sandbox 模式皆擋」的結論是錯的。實測：
+- 沒設 `[windows] sandbox`：`codex exec -s read-only` 讀檔回 `Script error: command blocked by policy.`
+- 設了 `[windows]`＋`sandbox = "unelevated"`：同一動作（`type a.txt`）回 `succeeded in 107ms`，讀到內容
+- 同一設定下，companion（codex-rescue 代理走的那條路，`codex-companion.mjs task --fresh`、不帶 `--write`＝唯讀沙箱）
+  在 repo 內讀 `plugins/git-commit/README.md` 第一行：codex 起 `powershell.exe -Command "Get-Content … -TotalCount 1"`
+  回 `exit 0`，讀到 `# git-commit`（2026-12-23）
+- 回頭統計 12 月所有專案經 git-commit 的 Codex 審查：codex 一試著讀檔就被擋（例：本 repo 40 次擋 38 次），
+  因為範本寫死「不要讀檔」，多數審查 0 次執行、沒人發現——Codex 只看得到 diff，看不到呼叫端、同類寫法、測試。
 
-⚠ 重送時把**上一次的錯誤原文**也貼進 prompt，並明寫「這次 diff 已內嵌、不需要讀任何檔案」——
+判斷「讀不讀得到」的規則寫在 `hooks/codex-sandbox.js`（非 Windows 讀得到；Windows 要 config.toml 設
+`[windows] sandbox` 或頂層 `windows.sandbox`，值為 `unelevated`／`elevated`），`flow.sh prepare` 與 hook 共用這一份。
+
+**他律**：PreToolUse hook `guard-codex-diff-embed.js`——**讀不到檔的電腦上**派 codex 系 agent 時，
+prompt 含 `.git-commit-tmp`／`staged-*.diff` 路徑、或含「先 cat 讀取」類指示而無硬性禁令，即擋（訊息附設定方法）；
+讀得到檔的電腦一律放行。
+
+⚠ 走處置二重送時，把**上一次的錯誤原文**也貼進 prompt，並明寫「這次 diff 已內嵌、不需要讀任何檔案」——
 否則 agent 很可能再走一次同樣的讀檔路徑。實測這樣寫就一次過。
 
 **為什麼值得單獨列**：它的外觀（`UNAVAILABLE` ＋一長串 CreateProcess 錯誤）與「codex 真的掛了」
-幾乎一樣，而處置完全相反——前者換個讀檔方式就過，後者才需要降級。誤判的代價是**白白跳過一軌審查**。
+幾乎一樣，而處置完全相反——前者補設定或改 prompt 就過，後者才需要降級。誤判的代價是**白白跳過一軌審查**。
 
 ---
 

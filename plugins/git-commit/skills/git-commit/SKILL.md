@@ -81,7 +81,7 @@ description: >
 | 指令 | 動作 |
 |------|------|
 | `flow.sh analyze <repo>` | 狀態分類＋local-overrides 過濾＋敏感字掃描 |
-| `flow.sh prepare <repo> <files...> [--allow-sensitive] [--allow-artifacts] [--allow-ai-trace]` | 逐檔 `git add` → **內容閘（敏感字／建置產物／AI 痕跡）沒過就不產生 diff hash、送不了審** → staged diff 輸出到 `.claude/.git-commit-tmp/staged-<repo>.diff`；重跑會作廢上一輪的審查紀錄與放行旗標。誤判時在 prepare 帶 `--allow-*`，旗標綁定這份 diff，ship／amend 沿用不必再帶。**index 已有不在清單內的 staged 項目就拒絕**（多半是別的 session stage 的；merge 進行中不檢查）。印出「審查第 N 輪」、這一輪的審查單（派工 prompt 第一行照抄，見核心原則 7）、風險等級（見「風險分級」）與 C 軌的專案附加審查要求（見 1.3c）。第 2 輪起另產出前幾輪意見與增量 diff；第 `rethink_round` 輪起要帶 `--rethink "<方案重想>"`（見核心原則 7） |
+| `flow.sh prepare <repo> <files...> [--allow-sensitive] [--allow-artifacts] [--allow-ai-trace]` | 逐檔 `git add` → **內容閘（敏感字／建置產物／AI 痕跡）沒過就不產生 diff hash、送不了審** → staged diff 輸出到 `.claude/.git-commit-tmp/staged-<repo>.diff`；重跑會作廢上一輪的審查紀錄與放行旗標。誤判時在 prepare 帶 `--allow-*`，旗標綁定這份 diff，ship／amend 沿用不必再帶。**index 已有不在清單內的 staged 項目就拒絕**（多半是別的 session stage 的；merge 進行中不檢查）。印出「審查第 N 輪」、這一輪的審查單（派工 prompt 第一行照抄，見核心原則 7）、「Codex 讀檔：可以／不可以」（決定 B 軌與仲裁用 1.3b 哪個範本；可以時附給 codex 的 diff 路徑與讀檔指令）、風險等級（見「風險分級」）與 C 軌的專案附加審查要求（見 1.3c）。第 2 輪起另產出前幾輪意見與增量 diff；第 `rethink_round` 輪起要帶 `--rethink "<方案重想>"`（見核心原則 7） |
 | `flow.sh check-msg <repo> <type> <description> [--body "<一兩句>"]` | 只檢查 commit message，判準同 ship（Type、署名、痕跡、寬度、內文）。**1.3a 預覽前先跑**，給使用者看的就是一定過得了 ship 的版本 |
 | `flow.sh prepare <repo> --staged` | 不 `git add`，直接拿當下 index 送審（merge 收尾用：git 已把合併進來的檔案 stage 好）。index 空的拒絕 |
 | `flow.sh review-record <repo> --codex "<回覆原文>" --reviewer "<回覆原文>"` | 匯流後把兩軌回覆記下並綁定當下 staged diff 的 hash。回覆的結論行須為 `VERDICT: PASS`（BLOCK 不收；結論行＝第一個非空行，不是結論的話看最後一個非空行，兩端的 Markdown 標記不算，跟 hook 同一套規則）；不可用的那軌填 `skipped: <原因>`（兩軌都 skipped 不收；C 軌 code-reviewer 只收理由寫明 general-purpose 第三層也試過且失敗的；理由含額度字樣不收——額度用完要排重跑，見核心原則 5）。專案有 `.claude/qa-gate.conf` 時，寫紀錄前先過專案閘（`--exempt` 模式同樣適用）：staged 含行為類檔就必帶有效的 `--qa`；設了 `block_staged_overrides=1` 時 staged 含 local-overrides 清單上的檔就拒收（見下一列）。hook 抓到某一軌的回覆時，貼的結論要跟抓到的一致，不一致就拒收 |
@@ -214,7 +214,7 @@ Commit message 用 unicode double-line box 框住＋包 fenced code block（高�
 
 #### 1.3b Codex（B 軌）
 
-`subagent_type: codex:codex-rescue`（**必須是這個完整字串**）、`run_in_background: true`，與 1.3a/1.3c 同輪送出。diff 已在 `.claude/.git-commit-tmp/staged-<repo>.diff`。
+`subagent_type: codex:codex-rescue`（**必須是這個完整字串**）、`run_in_background: true`，與 1.3a/1.3c 同輪送出。diff 已在 `.claude/.git-commit-tmp/staged-<repo>.diff`。**用哪一個範本看 `prepare` 印的「Codex 讀檔：」那一行**（可以→範本 A，不可以→範本 B，見下方）。
 
 Prompt 開頭**必須**寫兩件事，缺一必死：
 1. 「執行任何 codex 指令前先 `cd` 到 `<repo>` 目錄」——subagent 預設 cwd 可能不是 git repo，codex 會拒絕啟動
@@ -237,18 +237,78 @@ Prompt 開頭**必須**寫兩件事，缺一必死：
 >
 > 那份檔案裡每一條都有日期與實測數據，不要憑印象處置。
 
-> ⚠️ **diff 一律內嵌，不要在 prompt 裡附檔案路徑**——內嵌比讓 agent 自己讀檔可靠，任何環境皆適用。
-> 給了路徑它就會去讀，而讀檔是最容易出環境問題的一步。
+> ⚠️ **兩個範本，照 `prepare` 印的「Codex 讀檔：可以／不可以」選，不要自己猜**（0.16.0 起）。
+> 判斷規則只有一份：`hooks/codex-sandbox.js`，`prepare` 那一行與下面的 hook 用的是同一份。
 >
-> **若該環境的 codex 沙箱會擋外部 shell**（症狀：`rejected: blocked by policy`，錯誤原文含
-> `powershell.exe` / `bash.exe`），讀檔會直接失敗，回 `UNAVAILABLE` 或「無法驗證」型 BLOCK——
-> 外觀像 codex 掛了，實際只要改 prompt 就過，誤判代價是白跳一軌審查。
-> 本機屬於這種環境（2026-09-11 首見、09-20 再踩三次，實測所有 sandbox 模式皆擋）。
+> - **非 Windows（macOS／Linux）**：讀得到。
+> - **Windows**：Codex 設定檔（`CODEX_HOME` 指向的目錄，沒設就是 `~/.codex`）的 `config.toml` 有設 windows 沙箱才讀得到——
+>   `[windows]` 表裡的 `sandbox = "unelevated"`（或 `"elevated"`），或頂層的 `windows.sandbox = "…"`。
+>   沒設、讀不到設定檔、值不認得 → 讀不到。這是這台電腦的 Codex 設定，不是專案設定：**設一次，所有專案的 Codex 審查都能讀檔**。
+>   設定方法（加在 config.toml，不要動其他內容）：
+>   ```
+>   [windows]
+>   sandbox = "unelevated"
+>   ```
 >
-> **大 diff 不是例外**：只內嵌需要判斷的部分（JSON 結構 diff、檔案清單、已驗證結果）即可。
-> 他律＝本 plugin 自帶的 PreToolUse hook `hooks/guard-codex-diff-embed.js`（prompt 含路徑或讀檔指示即擋；隨 git-commit 一起安裝，見 `hooks/hooks.json`）。同批還有 `hooks/check-codex-cwd.js` 擋 prompt 沒指定 cd 目標或目標不是 git repo 的派工。
+> **讀不到時的症狀**：codex 起的 `powershell.exe`／`bash.exe`／`cat` 全被擋，回 `rejected: blocked by policy`，
+> 交回 `UNAVAILABLE` 或「無法驗證」型 BLOCK——外觀像 codex 掛了，誤判代價是白跳一軌審查。
+> 2026-09 本機沒設這個時所有讀檔都被擋；2026-12-22 實測設了 `[windows] sandbox = "unelevated"` 後
+> `codex exec -s read-only` 與 companion 唯讀 task 都讀得到（09 月「所有 sandbox 模式皆擋」的結論漏測了這個設定，已更正）。
+>
+> **讀不到又遇到大 diff**：主對話挑一部分貼＝改的人決定審查者看什麼，和核心原則 7「改的人判自己的改動會偏向放過」相衝。
+> 能設就先請使用者照上面兩行設好、改用範本 A；暫時設不了，才只內嵌需要判斷的部分（JSON 結構 diff、檔案清單、已驗證結果），
+> 並在 1.3a 預覽明講「B 軌只看到 diff 的哪些部分」。
+>
+> 他律＝本 plugin 自帶的 PreToolUse hook `hooks/guard-codex-diff-embed.js`：**讀不到檔的電腦上**，派給 codex 的 prompt 含 diff 路徑或「先 cat 讀取」類指示就擋（擋下訊息附設定方法）；讀得到檔的電腦放行。隨 git-commit 一起安裝，見 `hooks/hooks.json`。同批還有 `hooks/check-codex-cwd.js` 擋 prompt 沒指定 cd 目標或目標不是 git repo 的派工。
 
-Prompt 範本（開頭的 cd 指示與 codex exec 用法照 145–147 兩件事實際寫出，不能只在散文段提過；**第一行是 `prepare` 印的 B 軌審查單**，hook 靠它把回覆存回 repo）：
+Prompt 範本（開頭的 cd 指示與 codex exec 用法照上面兩件事實際寫出，不能只在散文段提過；**第一行是 `prepare` 印的 B 軌審查單**，hook 靠它把回覆存回 repo）。兩個範本只差中間「怎麼給 diff」那段，其餘相同。
+
+**範本 A：Codex 讀得到檔**（`prepare` 印「Codex 讀檔：可以」）——給 diff 路徑，讓 codex 自己唯讀讀，並可讀 repo 其他檔查前後文。
+
+為什麼讓 codex 自己讀、不讓轉送代理把 diff 內容以 stdin 塞給它：轉送代理（`codex-rescue`）的規定是只轉送、不讀檔，要它把幾百 KB 的 diff 串進 stdin 容易被截斷或改寫；codex 要查前後文本來就得能讀檔，同一條路順便讀 diff 最單純；主對話也不必逐字輸出大 diff（139 KB 這種實務上貼不完，以往只能挑部分貼）。路徑一律用 `prepare` 在「Codex 讀檔：可以」底下印的「給 codex 的…路徑」（Windows 上已轉成 `C:/…` 寫法；prepare 其他地方印的 `/c/…` 是 Git Bash 寫法，codex 起的 PowerShell 讀不懂），行數用 `Staged diff saved: … (N lines)` 的 N。
+
+```
+[git-commit 審查單 <prepare 印的 id> codex]（派工識別碼，不用理會）
+執行任何 codex 指令前，先 cd 到 <repo 的絕對路徑>（`codex exec` 一律加 `< /dev/null`）。
+呼叫 codex 一律開全新對話：走 companion 用 `task --fresh`（禁止 `--resume-last`／`--resume`）；直接用 `codex exec` 則**不加 `--fresh`**（exec 沒有這個旗標，加了 exit 2、完全沒跑），也不用 `codex exec resume`。以下審查內容寫成檔案後以 stdin 傳入（`codex exec ... < 內容檔`，此時不再另加 `< /dev/null`），禁止拆成命令列參數。
+判定跑完與否看輸出有沒有 `VERDICT:` 行，不看 exit code（管線末端的 exit 0 蓋得掉 codex 的 exit 2）；沒有就回 `VERDICT: UNAVAILABLE`。
+失敗時回 `VERDICT: UNAVAILABLE`，逐字貼錯誤原文（含 exit code 與 stderr），不要轉述。
+交回時第一行就是 `VERDICT:` 行：不要先貼 `[codex] Starting…` 之類的進度行；有轉送說明（例如改過 prompt 的哪些字）寫成一行 `- 轉送說明：…` 接在清單最後，不要另起段落。
+審查只讀不寫：走 companion 不加 `--write`（companion 沒帶 `--write` 就是唯讀沙箱）；直接用 `codex exec` 加 `-s read-only`。
+
+【讀檔規則】這台電腦的 Codex 讀得到檔。只讀不改：不要修改、建立、刪除任何檔案，不要跑會寫檔或連網的指令（git 只用 diff／show／log／grep 這類唯讀子指令）。讀檔一律用這個指令：`<prepare 印的「給 codex 的讀檔指令」>`（例：`… <檔案> 1 300`、`… <檔案> 301 600`），不要用 PowerShell 的 `Get-Content`／`type`：Windows 上沙箱裡的 PowerShell 是受限語言模式，交回的中文是亂碼、也改不了輸出編碼。
+
+請審查 staged diff：<prepare 印的「給 codex 的 diff 路徑」>（共 <N> 行）。
+**這份 diff 是審查主體**：先完整讀完（用上面的讀檔指令分段讀，讀到印出「已讀到最後一行（第 <N> 行）」為止，中間每一段都要讀，不可跳段；讀不完整就回 `VERDICT: UNAVAILABLE` 並說明讀到第幾行），判斷以它為準。
+需要前後文時，可以唯讀讀 repo 裡的其他檔案（呼叫端、同類寫法、測試、設定）。
+
+【任務背景】<一句話：這次改動在做什麼、影響範圍>
+
+【前幾輪已回報、不要重提】（第 2 輪起才有；給 prepare 印的「給 codex 的前幾輪意見路徑」請它讀，另寫已修的怎麼修、不修的理由）
+<路徑＋補充>
+
+【這一輪的改動重點】（第 2 輪起才有；給 prepare 印的「給 codex 的增量 diff 路徑」請它讀，上面的整份 diff 是上下文）
+<路徑>
+
+【判準】
+- 每一項先分類：[一般]＝正常操作路徑會發生；[極端]＝只在不尋常的時序或外部條件下才會發生
+  （例：動畫 0.1 秒內按鍵、只在開發模式、後端回傳不合規格的資料、操作到一半切頁的競態）。
+  資安、資料遺失、正常流程會當掉的一律算 [一般]，不管多難觸發。
+- BLOCK：至少一項 [一般] 的會壞功能、資安洞、邏輯錯、敏感資訊外洩（.env / credentials / hardcoded JWT / 連線字串）、
+         改名遺漏跨檔、不該 commit 的檔案。[一般] 的有疑問寧可 BLOCK。
+- PASS：沒有 [一般] 的問題；[極端] 的列成觀察點，不 BLOCK。
+
+【重點檢查】明顯 bug／邊界（rollback、exception、null）／安全性／不該 commit 的檔案或 debug 痕跡／改名跨檔殘留
+（有讀前後文時，改動和呼叫端、同類寫法、測試對不對得上也要看；結論只針對這份 diff 引入的改動，改動以外的既有問題不列）
+
+【回覆格式，嚴格遵守】
+第 1 行：`VERDICT: PASS` 或 `VERDICT: BLOCK`（這一行之前不得有任何文字：開場白、進度行都不行）
+第 2 行起每行 `- <file>:<line> [一般|極端] <短描述>`：BLOCK 列所有必修項；PASS 列所有觀察點
+（edge case／跨檔殘留／缺測試或 i18n／future risk——觀察到幾項列幾項，不自我省略；真沒有才只回第 1 行）
+一句話講清楚即可，不寫「應該怎麼改」；不要分析段、標題、總結。
+```
+
+**範本 B：Codex 讀不到檔**（`prepare` 印「Codex 讀檔：不可以」）——diff 內嵌、禁止讀檔、不附任何路徑（附了它就會去讀，必敗；hook 會擋）。
 
 ```
 [git-commit 審查單 <prepare 印的 id> codex]（派工識別碼，不用理會）
@@ -259,7 +319,7 @@ Prompt 範本（開頭的 cd 指示與 codex exec 用法照 145–147 兩件事�
 交回時第一行就是 `VERDICT:` 行：不要先貼 `[codex] Starting…` 之類的進度行；有轉送說明（例如改過 prompt 的哪些字）寫成一行 `- 轉送說明：…` 接在清單最後，不要另起段落。
 
 【嚴格限制】不要執行任何指令、不要讀取任何檔案。
-（本環境的 codex 沙箱會擋外部 shell，讀檔必敗。）以下資訊已完整提供，僅根據它判斷。
+（這台電腦的 codex 沙箱會擋外部 shell，讀檔必敗。）以下資訊已完整提供，僅根據它判斷。
 
 請審查以下 staged diff（已完整內嵌，**不附檔案路徑**）：
 
@@ -348,11 +408,11 @@ B＋C 皆返回即匯流（不等 A 軌），按核心原則四條決策。補�
 
 #### 極端情境仲裁（要走 `--edge` 時才派）
 
-主對話認為 BLOCK 的項目全是極端情境或誤報時派，**一輪一次**、結果就是最終判定（判 EDGE 不再追，判 GENERAL 就修）。`subagent_type: codex:codex-rescue`、`run_in_background: true`；呼叫層規定同 1.3b（先 cd、全新對話、內容以 stdin 傳入、不附檔案路徑）。staged 沒變就不必重跑 `prepare`，用同一張審查單。Prompt 範本：
+主對話認為 BLOCK 的項目全是極端情境或誤報時派，**一輪一次**、結果就是最終判定（判 EDGE 不再追，判 GENERAL 就修）。`subagent_type: codex:codex-rescue`、`run_in_background: true`；呼叫層規定同 1.3b（先 cd、全新對話、內容以 stdin 傳入）；讀檔規則也跟 1.3b 同一個判斷——`prepare` 印「Codex 讀檔：可以」就照範本 A（可附路徑、可唯讀讀檔查證），「不可以」就照範本 B（不附檔案路徑、程式碼片段內嵌）。staged 沒變就不必重跑 `prepare`，用同一張審查單。Prompt 範本：
 
 ```
 [git-commit 審查單 <prepare 印的 id> arbiter]（派工識別碼，不用理會）
-<1.3b 範本開頭的 cd／codex 呼叫／嚴格限制那幾段，照抄>
+<1.3b 範本開頭的 cd／codex 呼叫那幾段照抄；讀得到檔接範本 A 的唯讀與【讀檔規則】兩段，讀不到檔接範本 B 的【嚴格限制】段>
 
 你是極端情境仲裁。下面是審查者回 BLOCK 的項目，判斷每一項是一般問題、極端情境還是誤報。
 
@@ -366,7 +426,7 @@ B＋C 皆返回即匯流（不等 A 軌），按核心原則四條決策。補�
 <兩軌 BLOCK 的項目逐條原文貼上，不改寫>
 
 【相關程式碼與證據】
-<判斷需要的程式碼片段（內嵌，不附路徑）、主對話實跑的指令與輸出原文>
+<讀得到檔：相關檔案路徑與行號（它會自己唯讀讀，也可再讀別的檔查證）；讀不到檔：判斷需要的程式碼片段內嵌、不附路徑。兩種都附主對話實跑的指令與輸出原文>
 
 【回覆格式，嚴格遵守】
 每項一行：`- <項目> [一般|極端|誤報] <一句理由>`

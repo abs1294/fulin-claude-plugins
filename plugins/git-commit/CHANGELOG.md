@@ -27,6 +27,18 @@
 - 2026-08-26 B 軌補「codex 拒絕在非 git 目錄啟動」的必死坑（使用者當次指示記錄）：subagent 預設 cwd 是 workspace 根、而根目錄不是 git repo，codex 會回 `Not inside a trusted directory` 即退出，現象與「算很久」完全相同（只送 idle、無 VERDICT），實證白等逾 1 小時。修正：prompt 開頭強制指定 `cd` 到 repo，並把「先跑最小題」提到「耐心等」之前。
 - 2026-08-25 B 軌等待門檻 5 分鐘 → 10 分鐘，改為「告知一次後續等、至多 1 小時」（使用者當次指示）。起因：原門檻 5 分鐘與同段實測「完整審查需 7 分鐘以上」自相矛盾，照規則走每次都必然打擾使用者一次。新規則下 10 分鐘只告知不停手，1 小時才是真正的停損點。
 
+## [0.16.0] - 2026-12-23
+### Changed
+- **Codex 審查（B 軌）在讀得到檔的電腦上，可以自己讀檔了**。以前範本一律寫死「不要讀任何檔案」、diff 要整份貼進派工內容，Codex 只看得到 diff，看不到呼叫端、同類寫法和測試；大 diff 貼不完時只能由改的人挑一部分貼，等於改的人決定審查者看什麼。現在分兩種電腦：
+  - 讀得到檔（macOS／Linux，或 Windows 上 Codex 設定檔 `~/.codex/config.toml` 有設 `[windows]`＋`sandbox = "unelevated"`）：派工給 diff 檔的路徑，Codex 自己唯讀讀完整份 diff，需要時再讀 repo 其他檔查前後文。diff 仍是審查主體，結論只針對這次的改動。
+  - 讀不到檔（Windows 沒設上面那兩行）：跟以前一樣，diff 內嵌、禁止讀檔。
+- 新增讀檔工具 `skills/git-commit/read-lines.js`：以 UTF-8 讀、帶行號、一次一段，讀到最後一行會印「已讀到最後一行（第 N 行）」。`prepare` 在讀得到檔時印出現成的讀檔指令，範本 A 要求 Codex 只用它讀。原因是 Windows 上 Codex 沙箱裡的 PowerShell 鎖在受限語言模式：實測 `Get-Content` 交回的中文是系統預設編碼（Big5），Codex 看到的是亂碼（不帶編碼時 1082 行的 diff 還只算到 928 行）；想先設 `[Console]::OutputEncoding` 改成 UTF-8 會被擋（`PropertySetterNotSupportedInConstrainedLanguage`）；Codex 自己改寫 `node -e` 又常卡在跳脫字元，讀到的段落有缺口。改用這支後，Codex 沙箱裡讀到的中文與原檔一致。
+- `flow.sh prepare` 多印一行「Codex 讀檔：可以／不可以」告訴你這台電腦是哪一種、該用哪個範本；可以時一併印出給 Codex 用的 diff 路徑（Windows 上已轉成 `C:/…` 寫法，第 2 輪起連增量 diff 與前幾輪意見的路徑一起印）。
+- 派給 Codex 的內容附了 diff 路徑時，hook 只在讀不到檔的電腦上擋；擋下的訊息會直接告訴你怎麼設定（加兩行設定，設好後所有專案的 Codex 審查都能讀檔）。
+- 判斷「讀不讀得到」的規則只寫一份（`hooks/codex-sandbox.js`），hook 和 `flow.sh` 共用，新測試 `tests/test_codex_read_mode.sh` 鎖住兩邊結果一致。
+### Fixed
+- 疑難排解文件更正：9 月寫的「Windows 上所有沙箱模式都擋讀檔」是錯的——當時漏測了 `[windows] sandbox` 這個設定。12 月實測設了之後，`codex exec -s read-only` 與 codex-rescue 代理走的唯讀路徑都讀得到檔。快速參照表第一列改成先查有沒有設這個。
+
 ## [0.15.4] - 2026-12-22
 ### Fixed
 - 審查者第 1 行規定：VERDICT 行之前不得有任何文字（SKILL 兩處、agents/code-reviewer.md）——審查回覆先寫說明再寫 VERDICT 時，review-record 讀不到結論

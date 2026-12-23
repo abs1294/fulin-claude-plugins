@@ -2614,6 +2614,7 @@ cmd_prepare() {
   echo "  B 軌 Codex：      [git-commit 審查單 $ticket_id codex]"
   echo "  C 軌 reviewer：   [git-commit 審查單 $ticket_id reviewer]"
   echo "  極端情境仲裁：    [git-commit 審查單 $ticket_id arbiter]（只在要走 --edge 時派，見 SKILL.md 1.4）"
+  print_codex_read_mode "$diff_file" "$inc_file" "$pf_out"
   if [ "$REVIEW_ASK_ROUND" -gt 0 ] && [ "$round" -ge "$REVIEW_ASK_ROUND" ]; then
     echo "⚠ 已到第 $round 輪（門檻 $REVIEW_ASK_ROUND，${COMMIT_CONF:-設定檔} 設定）。這輪兩軌若仍有 BLOCK："
     echo "   - 認為 BLOCK 的全是極端情境或誤報 → 派 Codex 仲裁，回 RULING: EDGE 再用 review-record --edge（AI 不自己判）"
@@ -2709,6 +2710,53 @@ print_reviewer_addendum() {
 # 高風險時 C 軌加深審查的專案附加要求（0.15.0）：與上面那份同層、檔名加 -high，只在命中 high_risk_paths 時印。
 # 專案沒寫這份就只提醒派工時寫明碰到哪些高風險路徑——通用版不知道各專案的「深」要深在哪。
 REVIEWER_ADDENDUM_HIGH_FILE="$WORKSPACE_DIR/.claude/git-commit-reviewer-addendum-high.md"
+# Codex 讀不讀得到檔（決定 B 軌用 SKILL.md 1.3b 哪一個範本）。判斷規則只寫在 hooks/codex-sandbox.js 一處，
+# guard-codex-diff-embed.js hook 用的是同一份，這裡只負責找到它、印給主對話看。
+# 找不到 node 或那支檔 → 當作讀不到（照舊內嵌 diff，最保守）。
+# 參數：$1＝staged diff 路徑；$2／$3＝增量 diff、前幾輪意見（第 2 輪起才有，檔案不存在就不印）。
+# 路徑印成 codex 看得懂的寫法：Windows 上用 cygpath -m 轉成 C:/… 形式，其他平台原樣。
+codex_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1" 2>/dev/null || printf '%s' "$1"; else printf '%s' "$1"; fi
+}
+print_codex_read_mode() {
+  local diff_path="$1" inc_path="${2:-}" pf_path="${3:-}" self_src="${BASH_SOURCE[0]}" resolved self_dir mod="" cand out mode reason cfg reader
+  if resolved="$(readlink -f "$self_src" 2>/dev/null)" && [ -n "$resolved" ]; then self_src="$resolved"; fi
+  self_dir="$(cd "$(dirname "$self_src")" && pwd -P)"
+  for cand in "$self_dir/../../hooks/codex-sandbox.js" "$SKILL_DIR/../../hooks/codex-sandbox.js"; do
+    if [ -f "$cand" ]; then mod="$cand"; break; fi
+  done
+  out=""
+  if [ -n "$mod" ] && command -v node >/dev/null 2>&1; then
+    out="$(node "$mod" 2>/dev/null | head -n 1 | tr -d '\r')" || out=""
+  fi
+  mode="$(printf '%s' "$out" | cut -f1)"
+  reason="$(printf '%s' "$out" | cut -f2)"
+  cfg="$(printf '%s' "$out" | cut -f3)"
+  if [ "$mode" = "yes" ]; then
+    echo "Codex 讀檔：可以（$reason）→ B 軌與仲裁用 SKILL.md 1.3b「讀得到檔」範本：附 diff 路徑，codex 可唯讀讀 repo 其他檔"
+    echo "  給 codex 的 diff 路徑：$(codex_path "$diff_path")"
+    [ -n "$inc_path" ] && [ -f "$inc_path" ] && echo "  給 codex 的增量 diff 路徑：$(codex_path "$inc_path")"
+    [ -n "$pf_path" ] && [ -f "$pf_path" ] && echo "  給 codex 的前幾輪意見路徑：$(codex_path "$pf_path")"
+    reader=""
+    for cand in "$self_dir/read-lines.js" "$SKILL_DIR/read-lines.js"; do
+      if [ -f "$cand" ]; then reader="$cand"; break; fi
+    done
+    if [ -n "$reader" ]; then
+      echo "  給 codex 的讀檔指令：node \"$(codex_path "$reader")\" <檔案> <起始行> <結束行>（UTF-8、帶行號、一段建議 300 行；讀 repo 其他檔也用它）"
+    else
+      echo "  ⚠ 找不到 read-lines.js：派工裡的讀檔指令要自己寫，並要求 codex 確認讀到的中文不是亂碼"
+    fi
+    true
+  else
+    if [ -z "$out" ]; then
+      reason="判斷不了：找不到 node 或 hooks/codex-sandbox.js"
+      cfg=""
+    fi
+    echo "Codex 讀檔：不可以（$reason）→ B 軌與仲裁用 SKILL.md 1.3b「讀不到檔」範本：diff 內嵌、禁止讀檔、不附路徑"
+    echo "  要讓 Codex 能讀檔：在 ${cfg:-~/.codex/config.toml（或 CODEX_HOME 指向的目錄）} 加兩行 [windows] 與 sandbox = \"unelevated\"，設好後所有專案的 Codex 審查都能讀檔"
+  fi
+}
+
 print_reviewer_addendum_high() {
   if [ -f "$REVIEWER_ADDENDUM_HIGH_FILE" ] && [ -s "$REVIEWER_ADDENDUM_HIGH_FILE" ]; then
     echo "--- C 軌高風險附加要求（$REVIEWER_ADDENDUM_HIGH_FILE）---"
