@@ -346,6 +346,9 @@ class Channels {
     // running (keepAlive) - lib/collab.js: what the other members of a collaboration reach it by.
     this.codeOf = opts.codeOf || (() => '');
     this.keepAlive = opts.keepAlive || (() => false);
+    // whether a one-time schedule of the conversation is about to run: its process is not started again just then - one
+    // resumed after its time does not run (lib/crons.js)
+    this.dueSoon = opts.dueSoon || (() => false);
     // The board's collaboration messaging tool (lib/collabrelay.js): the MCP
     // entry for a conversation that is a member of a collaboration under
     // way, or null. Asked at every process start / Codex turn, so joining or
@@ -1381,7 +1384,7 @@ class Channels {
     // session resumed - the transcripts are shared between profiles); a busy one finishes its turn under the
     // old account and is ended at the turn's end, so the NEXT message is the new account's. A conversation
     // never spoken to again is never restarted, and never pays to rebuild its prompt cache.
-    if (c.proc && c.accountId && c.accountId !== this.accountEnv().id) {
+    if (this._otherAccount(c)) {
       if (c.state === 'busy' || c.pending.size || (c.tasks && c.tasks.size)) c.restartWhenIdle = true;
       else { const p = c.proc; c.proc = null; this._endedByHand(c); this._settleSoon(c, p); try { p.stdin.end(); } catch (e) {} this.killTree(p); this._setState(c, 'off'); }
     }
@@ -3522,7 +3525,10 @@ class Channels {
       if (keep) {
         if (!c.proc) this.wake(c.sessionId, now);
         // now and then started again while nothing goes on in it: it would run an old Claude Code and old plugins for days
-        else if (this.status(c) === 'idle' && now - (c.procAt || now) > RECYCLE_MS && now - c.lastActivity > IDLE_MS && !(c.said || []).length) {
+        // - and at once when the account in use is another one by now (2026-12-23): it goes on by itself (a schedule), with no
+        // message sent that would start it again under the new account (send), and used up the one switched away from.
+        else if (this.status(c) === 'idle' && !c.pending.size && !c.tasks.size && !(c.said || []).length
+          && (this._otherAccount(c) ? !this._dueSoon(c) : now - (c.procAt || now) > RECYCLE_MS && now - c.lastActivity > IDLE_MS)) {
           const old = c.proc, again = () => { let on = false; try { on = this.map.get(c.sessionId) === c && !!this.keepAlive(c.sessionId); } catch (e) {} if (on) { c.wokenAt = 0; this.wake(c.sessionId); } };
           this.stop(c.sessionId); if (old.once) old.once('exit', again); else again();   // one at a time: after the old one is gone
         }
@@ -3534,6 +3540,10 @@ class Channels {
       }
     }
   }
+
+  // its process was started under an account that is not the one in use now
+  _otherAccount(c) { try { return !!(c.proc && c.accountId && c.accountId !== this.accountEnv().id); } catch (e) { return false; } }
+  _dueSoon(c) { try { return !!this.dueSoon(c.sessionId); } catch (e) { return false; } }
 
   bypasses(c) { if (c.skipPermissions) return true; try { return !!this.mustBypass(c.sessionId); } catch (e) { return false; } }
   // What access a Codex/Copilot/Gemini turn is spawned with (2026-12-21,

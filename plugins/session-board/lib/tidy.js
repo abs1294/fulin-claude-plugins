@@ -72,9 +72,12 @@ class Tidy {
     this.touch();
     const want = String(sid || '');
     // (not while a sentence is being tidied in it - asked from another tab: that one finishes; the next sentence swaps)
-    if (this.p && this.sid !== want && !this.cur) this.drop(this.p);
+    // The same for one started under another account (the board's env follows the account in use, a process keeps the one it
+    // was started with - 2026-12-23: after a switch the words were still tidied on the account switched away from).
+    const acct = process.env.CLAUDE_CONFIG_DIR || '';
+    if (this.p && (this.sid !== want || this.acct !== acct) && !this.cur) this.drop(this.p);
     if (this.p) return this.p;
-    this.sid = want;
+    this.sid = want; this.acct = acct;
     let p;
     try { p = this.spawn(this.bin, this.args(), { cwd: this.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false }); } catch (e) { return null; }
     this.p = p; this.uses = 0; this.buf = '';

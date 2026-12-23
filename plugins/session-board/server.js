@@ -450,7 +450,17 @@ function openUrl(url) {
 // (createServer, useAccount), and is put back to this for the default account - and for a terminal
 // window, which stays the account it always was (a terminal session is yours, not relayed; on a Mac,
 // Terminal never took the board's env anyway). (review 2026-12-10)
-const BOOT_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
+// One of the board's own account folders is never the default account's (2026-12-23): a board started again from one of
+// its conversations, or by itself, while another account was in use inherited that account's folder - and "the default
+// account" was then that account: its email shown, and everything the board started for the default account run under
+// it. Such a value is what a board before this one set, not the user's. A folder of the user's own is kept.
+function bootConfigDir(dir, dataDir) {
+  if (!dir) return undefined;
+  const rel = path.relative(path.resolve(dataDir, 'accounts'), path.resolve(dir));   // (on Windows, whatever the case)
+  return rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel) ? undefined : dir;
+}
+const BOOT_CONFIG_DIR = bootConfigDir(process.env.CLAUDE_CONFIG_DIR, DATA_DIR);
+if (BOOT_CONFIG_DIR === undefined) delete process.env.CLAUDE_CONFIG_DIR;
 function withBootConfig(env) { const out = Object.assign({}, env); if (BOOT_CONFIG_DIR === undefined) delete out.CLAUDE_CONFIG_DIR; else out.CLAUDE_CONFIG_DIR = BOOT_CONFIG_DIR; return out; }
 function openTerminal(args) {
   if (args && args.mac) return Mac.openTerminal(args.mac);
@@ -577,7 +587,8 @@ function createServer(token, port, deps = {}) {
     providerQuotaOf: (id) => readProviderQuota(id),   // gathered by cc-statusline's provider modules (2026-12-19)
     // a Codex known to be signed out is not relayed to (2026-12-14); `who` is made below - asked later only
     codexSignedIn: () => { const w = who.codex(); return w ? !!w.loggedIn : null; },
-    onSwitch: (e) => useAccount(e),
+    // (and the conversations kept running for a schedule are taken over now, not at the next look a minute later - lib/chat.js _reap)
+    onSwitch: (e) => { useAccount(e); try { channels._reap(); } catch (x) {} },
   });
   // The board's own env follows the Claude account in use, so every other Claude it starts (btw, 說明,
   // decisions, triage, LINE, 整理, plugin fit, the rule parser...) runs under it too - not only the
@@ -896,7 +907,7 @@ function createServer(token, port, deps = {}) {
   // One fixed question to a small model about a text (lib/decide.js): "is something left undone?" for the goal2 next step, and
   // any other question file. Which model: the setting decideModel (read on each call).
   const decider = deps.decider || new Decider({ model: () => pref('decideModel') });
-  const goal2 = deps.goal2 || new Goal2({ env: K.cleanEnv(process.env) });   // the goal2 plugin's runs, through its own tool (lib/goal2.js)
+  const goal2 = deps.goal2 || new Goal2({ env: () => K.cleanEnv(process.env) });   // the goal2 plugin's runs, through its own tool (lib/goal2.js)
   // The 外掛 page (lib/plugins.js). plugin-manager's check takes about a second: kept for five minutes; git for one.
   const pluginsCache = { pm: null, pmAt: 0, git: null, gitAt: 0 };
   // Which integrations there are: those whose plugin is installed (lib/plugins.js integrations). Asked often: kept 5 seconds.
@@ -1587,7 +1598,7 @@ function createServer(token, port, deps = {}) {
   };
   // (not kept for messages between conversations: one asleep is woken when one comes - /api/peer-wake; asked 2026-12-11:
   // 互傳過就保持連線 24 小時 拿掉)
-  channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid); channels.mustBypass = mustBypass;
+  channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid); channels.dueSoon = (sid) => { const own = channels.get(sid); return !!own && cronsOf(sid, own.cwd).some((x) => !x.recurring && x.next - Date.now() < 90000); }; channels.mustBypass = mustBypass;
   channels.authFor = (cwd) => AuthRules.forCwd(config.value, cwd);
   // A conversation that goes on as another one (/api/rewind): its name and its place in the collaborations under way go
   // along - to the other members nothing changed.
@@ -4288,4 +4299,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { withBootConfig, sendPage, createServer, nextSteps, terminalArgs, readEnded, endedReader, inboxThreadText, getToken, portFromArgs, DEFAULT_PORT, HOST, DATA_DIR, TOKEN_FILE };
+module.exports = { withBootConfig, bootConfigDir, sendPage, createServer, nextSteps, terminalArgs, readEnded, endedReader, inboxThreadText, getToken, portFromArgs, DEFAULT_PORT, HOST, DATA_DIR, TOKEN_FILE };
