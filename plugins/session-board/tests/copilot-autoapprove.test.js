@@ -20,6 +20,9 @@ const made = [];
 const tmp = (p = 'session-board-autoapprove-') => { const d = tmpDir(p); made.push(d); return d; };
 test.after(() => { for (const d of made) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
 const ONCE = { kind: 'approve-once', board: true };
+// A POSIX platform that is not this machine's: pathPlace judges the text alone and never touches the disk, so
+// made-up folders such as /Users/me/proj can be used (on a real Mac, darwin would look them up and find nothing).
+const POSIX = process.platform === 'darwin' ? 'linux' : 'darwin';
 const dec = (req, cwd, platform) => Copilot.accessDecision('', req, { cwd, platform });
 // requests in the shape the real Copilot CLI 1.0.129 sends (recorded 2026-12-23, every probe rejected)
 const shellReq = (cwd, o = {}) => Object.assign({ kind: 'shell', toolCallId: 't', intention: 'x', fullCommandText: 'echo hi', shellType: 'powershell',
@@ -41,8 +44,8 @@ test('read: inside the folder approved; outside, dot names - the card', () => {
   assert.strictEqual(dec({ kind: 'read', path: path.join(d, '.env') }, d), null, 'a dot name inside: the card');
   assert.strictEqual(dec({ kind: 'read' }, d), null, 'no path: the card');
   assert.strictEqual(dec({ kind: 'read', path: 'a.txt' }, ''), null, 'no folder known: the card');
-  assert.strictEqual(dec({ kind: 'read', path: '/Users/me/.ssh/id_rsa' }, '/Users/me/proj', 'darwin'), null, 'Mac: outside');
-  assert.deepStrictEqual(dec({ kind: 'read', path: '/Users/me/proj/a.txt' }, '/Users/me/proj', 'darwin'), ONCE, 'Mac: inside');
+  assert.strictEqual(dec({ kind: 'read', path: '/Users/me/.ssh/id_rsa' }, '/Users/me/proj', POSIX), null, 'Mac: outside');
+  assert.deepStrictEqual(dec({ kind: 'read', path: '/Users/me/proj/a.txt' }, '/Users/me/proj', POSIX), ONCE, 'Mac: inside');
 });
 
 test('shell: every command readOnly and parsed - approved; anything else - the card', () => {
@@ -188,19 +191,21 @@ test('write: inside the folder approved; .., outside, another drive, .git, odd n
 });
 
 test('write: case on another platform (Mac and Linux compare with case), and Windows paths judged on any machine', () => {
-  assert.deepStrictEqual(dec(writeReq('/Users/me/proj/a.txt'), '/Users/me/proj', 'darwin'), ONCE);
-  assert.strictEqual(dec(writeReq('/Users/me/PROJ/a.txt'), '/Users/me/proj', 'darwin'), null, 'Mac: another case is not taken as the same folder (stricter: a card)');
-  assert.strictEqual(dec(writeReq('../x'), '/Users/me/proj', 'darwin'), null);
-  assert.strictEqual(dec(writeReq('/Users/me/proj/.git/config'), '/Users/me/proj', 'linux'), null);
+  assert.deepStrictEqual(dec(writeReq('/Users/me/proj/a.txt'), '/Users/me/proj', POSIX), ONCE);
+  assert.strictEqual(dec(writeReq('/Users/me/PROJ/a.txt'), '/Users/me/proj', POSIX), null, 'Mac: another case is not taken as the same folder (stricter: a card)');
+  assert.strictEqual(dec(writeReq('../x'), '/Users/me/proj', POSIX), null);
+  assert.strictEqual(dec(writeReq('/Users/me/proj/.git/config'), '/Users/me/proj', POSIX), null);
   for (const p of ['.GIT/hooks/x', '.Git/config', '.claude/settings.json', '.VSCODE/tasks.json', 'sub/.Github/x']) {
-    assert.strictEqual(dec(writeReq(p), '/Users/me/proj', 'darwin'), null, 'Mac (a volume without case): ' + p);
+    assert.strictEqual(dec(writeReq(p), '/Users/me/proj', POSIX), null, 'Mac (a volume without case): ' + p);
     assert.strictEqual(dec(writeReq(p), 'C:\\proj', 'win32'), null, 'Windows rule: ' + p);
   }
-  assert.deepStrictEqual(dec(writeReq('/Users/me/.hidden/proj/a.txt'), '/Users/me/.hidden/proj', 'darwin'), ONCE, 'a dot above the folder is not judged: only the names below it');
+  assert.deepStrictEqual(dec(writeReq('/Users/me/.hidden/proj/a.txt'), '/Users/me/.hidden/proj', POSIX), ONCE, 'a dot above the folder is not judged: only the names below it');
   // a link followed by .. (review 2026-12-23): Mac and Linux follow the link first, then .. - the text is never resolved
-  assert.strictEqual(dec({ kind: 'read', path: 'l/../away.txt' }, '/home/u/proj', 'darwin'), null, 'Mac: link/.. is the card');
-  assert.strictEqual(dec(shellReq('/home/u/proj', { possiblePaths: ['l/../away.txt'] }), '/home/u/proj', 'linux'), null, 'Linux: cat l/../away.txt is the card');
-  assert.strictEqual(dec({ kind: 'read', path: '/home/u/projx/a' }, '/home/u/proj', 'linux'), null, 'a sibling folder with a longer name');
+  assert.strictEqual(dec({ kind: 'read', path: 'l/../away.txt' }, '/home/u/proj', POSIX), null, 'Mac: link/.. is the card');
+  assert.strictEqual(dec(shellReq('/home/u/proj', { possiblePaths: ['l/../away.txt'] }), '/home/u/proj', POSIX), null, 'Linux: cat l/../away.txt is the card');
+  assert.strictEqual(dec({ kind: 'read', path: '/home/u/projx/a' }, '/home/u/proj', POSIX), null, 'a sibling folder with a longer name');
+  for (const p of ['link\\away.txt', 'sub\\b.txt', '\\\\host\\share\\x', '/home/u/proj/a\\b'])
+    assert.strictEqual(dec({ kind: 'read', path: p }, '/home/u/proj', POSIX), null, 'Mac and Linux: a backslash (PowerShell there takes it as a separator) is the card - ' + p);
   assert.strictEqual(dec({ kind: 'read', path: '\\\\host\\share\\x' }, 'C:\\proj', 'win32'), null, 'Windows rule: UNC');
   if (process.platform !== 'win32') {
     assert.deepStrictEqual(dec(writeReq('C:\\Proj\\A.txt'), 'c:\\proj', 'win32'), ONCE, 'Windows rule, judged elsewhere');
@@ -208,7 +213,8 @@ test('write: case on another platform (Mac and Linux compare with case), and Win
 });
 
 test('write: a link inside the folder that points out of it is out', (t) => {
-  const d = tmp(), out = tmp('session-board-autoapprove-out-');
+  // the folder by its real path: on a Mac the temp folder is under /var, itself a link to /private/var
+  const d = fs.realpathSync.native(tmp()), out = tmp('session-board-autoapprove-out-');
   let made = false;
   try { fs.symlinkSync(out, path.join(d, 'link'), 'junction'); made = true; } catch (e) {}
   if (!made) return t.skip('this machine cannot make a directory link');

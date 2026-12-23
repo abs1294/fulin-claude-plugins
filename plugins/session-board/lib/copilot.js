@@ -651,6 +651,9 @@ function pathPlace(target, folder, platform = process.platform) {
     return null;
   };
   if (win ? /^[\\/]/.test(target) : false) return 'out';   // \\host, \\?\, \\.\, a path from the drive's root
+  // Mac and Linux: a backslash is a name character to the file system, but PowerShell there takes it as a
+  // separator (link\away.txt goes through link) - the board cannot tell which shell reads it: the card (Mac CI 2026-12-23)
+  if (!win && target.includes('\\')) return 'out';
   if (win && /^[A-Za-z]:/.test(target)) {
     if (!/^[A-Za-z]:[\\/]/.test(target) || fold(target[0]) !== fold(folder[0])) return 'out';   // C:x, another drive
     names = below(split(target.slice(3)).filter((n) => n && n !== '.'));
