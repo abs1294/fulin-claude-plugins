@@ -3428,7 +3428,7 @@ function createServer(token, port, deps = {}) {
                 recentOf: (conv) => {
                   if (conv.log && conv.log.length) return conv.log.filter((x) => (x.role === 'user' || x.role === 'assistant') && x.text);
                   const f = S.findTranscript(conv.sessionId, conv.cwd, S.DEFAULTS.projectsDir);
-                  return f ? cachedHistory(f, { max: 30 }).items.filter((x) => (x.role === 'user' || x.role === 'assistant') && x.text) : [];
+                  return f ? cachedHistory(f, { max: 30 }).items.filter((x) => (x.role === 'user' || x.role === 'assistant' || x.role === 'cmdout') && x.text) : [];   // (cmdout: a command's output, on the AI's side)
                 },
                 onProgress,
               }, { toProvider: due.to.provider, fromProvider: due.from.provider, fromWord: PROVIDER_WORD[due.from.provider] || 'Claude', toWord: PROVIDER_WORD[due.to.provider] || 'Claude' });

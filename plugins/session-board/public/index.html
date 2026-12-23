@@ -890,6 +890,8 @@
   .msg.assistant code { font-family: var(--mono); font-size: var(--fs-sm); background: var(--code); border-radius: var(--r-s); padding: 1px 5px; overflow-wrap: anywhere; }   /* a long one breaks instead of running off the side */
   .msg.assistant pre { background: var(--code); border-radius: var(--r-m); padding: 10px 12px; overflow-x: auto; margin: 0 0 10px; }
   .msg.assistant pre code { background: none; padding: 0; white-space: pre; }
+  .msg.assistant.cmdout .co-h { font-size: var(--fs-xs); color: var(--dim); margin: 0 0 4px; }
+  .msg.assistant.cmdout pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .msg .cw { position: relative; margin: 0 0 10px; }
   .msg .cw pre { margin: 0; padding-right: 44px; }
   .msg .cw .ccopy { position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-s); background: var(--bg); color: var(--dim); cursor: pointer; }
@@ -13436,6 +13438,13 @@ function node(it) {
     const m = el('div', 'msg assistant'); if (it.id) m.dataset.id = it.id; m.innerHTML = md(it.text); linkFiles(m, active);
     // Claude Code's own line when nobody is signed in on this computer: said in its words, with what to do about it here.
     if (it.text.length < 80 && it.text.indexOf('Not logged in') === 0) m.append(el('div', 'hint', notLoggedHint()));
+    return m;
+  }
+  // What a command you ran printed (/auto-mode-setup, /plugin …: lib/history.js cmdOut) - Claude's side, as it printed it
+  if (it.role === 'cmdout') {
+    const m = el('div', 'msg assistant cmdout'); if (it.id) m.dataset.id = it.id;
+    m.append(el('div', 'co-h', '指令的執行結果'), verbatim('pre', '', it.text));   // (verbatim: el would turn a leading arrow into an icon)
+    linkFiles(m, active);
     return m;
   }
   if (it.role === 'ask') return askCard(it);

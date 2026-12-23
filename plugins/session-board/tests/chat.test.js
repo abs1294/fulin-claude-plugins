@@ -1045,8 +1045,9 @@ test('a slash command you ran is shown as you said it (it was dropped with the h
   assert.deepStrictEqual(H.itemsOf(u('<command-name>/harness:review</command-name>\n<command-message>harness:review</command-message>\n<command-args>只看 A 檔</command-args>')).map((i) => i.text), ['/harness:review 只看 A 檔']);
   assert.deepStrictEqual(H.itemsOf(u('<command-args>x y</command-args><command-name>/model</command-name>')).map((i) => i.text), ['/model x y']);
   assert.deepStrictEqual(H.itemsOf(u([{ type: 'text', text: '<command-name>/rename</command-name><command-args>合作3-ALPHA</command-args>' }])), []);
-  // what a command printed, the skill's own text (isMeta) and the other harness tags stay out
-  assert.deepStrictEqual(H.itemsOf(u('<local-command-stdout>✓ Installed</local-command-stdout>')), []);
+  // what a command printed is drawn as Claude's (cmdout, asked 2026-12-23), never as what you said;
+  // the skill's own text (isMeta) and the other harness tags stay out
+  assert.deepStrictEqual(H.itemsOf(u('<local-command-stdout>✓ Installed</local-command-stdout>')).map((i) => [i.role, i.text]), [['cmdout', '✓ Installed']]);
   assert.deepStrictEqual(H.itemsOf(Object.assign(u([{ type: 'text', text: 'Base directory for this skill: …' }]), { isMeta: true })), []);
   // shown in the transcript only: nobody said it, not drawn; a compaction's summary (also transcript-only) is still the marker
   assert.deepStrictEqual(H.itemsOf(Object.assign(u('只給紀錄看的'), { isVisibleInTranscriptOnly: true })), []);

@@ -59,6 +59,7 @@ function eachLineBackward(file, cap, onLine, opt) {
 const USER_MARK = Buffer.from('"type":"user"');
 const ASSISTANT_MARK = Buffer.from('"type":"assistant"');
 const QUEUED_MARK = Buffer.from('"type":"queued_command"');   // something said while a turn was running (queuedSaid)
+const LOCAL_MARK = Buffer.from('"subtype":"local_command"');   // what a command you ran printed (cmdOut)
 
 // Text the harness puts into user turns that the person did not type.
 const NOT_TYPED = /^\s*<(system-reminder|task-notification|local-command-|command-name|command-message|command-args|user-prompt-submit-hook)/;
@@ -296,6 +297,25 @@ function peerFailed(b) {
   if (!/^\s*\{/.test(t) || !/"success"\s*:\s*false/.test(t)) return null;
   try { const j = JSON.parse(t); return j && j.success === false && typeof j.message === 'string' && /\b(agent|session|reachable|inbox)\b/i.test(j.message) ? j.message.slice(0, 300) : null; } catch (x) { return null; }
 }
+// What a command you ran yourself printed (asked 2026-12-23: 「我打的本機指令（例 /auto-mode-setup …）跑完的輸出，看板完全不
+// 顯示」). Claude Code writes it in one of two ways, one per command (seen in 301 transcripts, 2026-12-23): a "system" line of
+// subtype "local_command" (/auto-mode-setup), or a "user" line right after the command's own (/plugin, /model, /login, /mcp,
+// /compact, /goal); either holds <local-command-stdout>…</local-command-stdout> (or -stderr). Drawn as Claude's side - it
+// is not what you said. Empty ("(no content)") is not drawn, nor is the caveat Claude Code writes before the command (a
+// line of its own, isMeta). Terminal colours taken out. -> the text, or '' when there is nothing to show
+const CMD_OUT = /<local-command-(stdout|stderr)>([\s\S]*?)<\/local-command-\1>/g;
+const CMD_OUT_MAX = 50000;
+function cmdOut(text) {
+  if (typeof text !== 'string' || !/^\s*<local-command-(stdout|stderr)>/.test(text)) return '';
+  const parts = [];
+  for (const m of text.matchAll(CMD_OUT)) {
+    const t = m[2].replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\s+$/, '').replace(/^\s*\n/, '');
+    if (t.trim() && t.trim() !== '(no content)') parts.push(t);
+  }
+  const all = parts.join('\n');
+  return all.length > CMD_OUT_MAX ? all.slice(0, CMD_OUT_MAX) + '\n…（輸出太長，只顯示前 ' + CMD_OUT_MAX + ' 字）' : all;
+}
+
 // The paths of a SendUserFile call: [string], at most 40.
 function handedFiles(input) {
   const l = input && Array.isArray(input.files) ? input.files : [];
@@ -342,6 +362,11 @@ function itemsOf(e, unasked, subs) {
     const it = { id: typeof e.uuid === 'string' ? e.uuid : '', role: 'user', text: q.text, mid: true, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 };
     return [imgAt.length ? Object.assign(it, { images: imgAt.length, imgAt, imgTag }) : it];
   }
+  // (a command's output as a "system" line: before the test for a message, it has none - its text is `content`)
+  if (e && e.type === 'system') {
+    const t = e.subtype === 'local_command' && !subLine(e) && !offMain(e) ? cmdOut(e.content) : '';   // (the main conversation's own only: the same test as a message's)
+    return t ? [{ id: typeof e.uuid === 'string' ? e.uuid : '', role: 'cmdout', text: t, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 }] : [];
+  }
   const pin = peerIn(e);   // (before the test for a message: one that came mid-turn is an attachment, it has none)
   if (pin) return [Object.assign({ id: typeof e.uuid === 'string' ? e.uuid : '', role: 'peer', dir: 'in', name: pin.name, text: pin.text, ts: typeof e.timestamp === 'string' ? Date.parse(e.timestamp) || 0 : 0 }, pin.sub ? { sub: true } : {})];
   if (!e || !e.message) return [];
@@ -379,6 +404,8 @@ function itemsOf(e, unasked, subs) {
       const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(raw), a = args ? args[1].trim() : '';
       return cname[1] === '/rename' ? [] : [{ id, role: 'user', text: cname[1] + (a ? ' ' + a : ''), ts }];
     }
+    // a command's output written as a "user" line (cmdOut): Claude's side, before anything said in the same entry
+    blocks.forEach((b, i) => { const t = b && b.type === 'text' ? cmdOut(b.text) : ''; if (t) out.push({ id: id + ':o' + i, role: 'cmdout', text: t, ts }); });
     // (pieces that end in a picture's mark were one text, cut where the picture stands: put together again as they were)
     const text = blocks.filter((b) => b && b.type === 'text' && typeof b.text === 'string' && !NOT_TYPED.test(b.text))
       .map((b) => b.text).reduce((a, t) => a + (a && !/［圖\d{1,2}］$/.test(a) ? '\n' : '') + t, '').trim();
@@ -507,24 +534,29 @@ function readHistory(file, o = {}) {
   }, { end: look });
   let count = 0;
   let more = false;
+  let nextOut = null;   // the command output that comes right after the line being read, if it does (above)
   const failed = [];
   const why = eachLineBackward(file, cap, (line, at) => {
     if (at < after) return false;   // (where the earlier pages on the page end)
     if (hide.some((r) => at >= r[0] && at < r[1])) { from = at; return true; }
-    if (line.indexOf(USER_MARK) < 0 && line.indexOf(ASSISTANT_MARK) < 0 && line.indexOf(QUEUED_MARK) < 0) { from = at; return true; }
+    if (line.indexOf(USER_MARK) < 0 && line.indexOf(ASSISTANT_MARK) < 0 && line.indexOf(QUEUED_MARK) < 0 && line.indexOf(LOCAL_MARK) < 0) { from = at; return true; }
     let e;
     try { e = JSON.parse(line.toString('utf8')); } catch (x) { from = at; return true; }
-    if (e.type !== 'user' && e.type !== 'assistant' && e.type !== 'attachment') { from = at; return true; }
+    if (e.type !== 'user' && e.type !== 'assistant' && e.type !== 'attachment' && !(e.type === 'system' && e.subtype === 'local_command')) { from = at; return true; }
     noteUnasked(e, unasked); noteSubs(e, subs);
     // steps that failed (not refused): not ways round a refused step - for the page (drawDeniedBar bypassOf), apart from
     // the items so they take no place among those a page holds (review 2026-12-11: as items, a page held one fewer)
     if (e.type === 'user' && failed.length < 500 && Array.isArray(e.message && e.message.content)) for (const b of e.message.content) if (b && b.type === 'tool_result' && b.is_error === true && b.tool_use_id) { const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join(' ') : ''; if (!DENIED.exec(t)) failed.push(String(b.tool_use_id)); }
-    const items = itemsOf(e, unasked, subs);
+    let items = itemsOf(e, unasked, subs);
     for (const it of items) if (it.role === 'peer') peerNamed(it, file);
+    // (a command's output met again - the same text, the entry just after it in the file had it too, within seconds: one
+    // output written in both of Claude Code's ways; drawn once, as the user asked 2026-12-23: 「不要重複顯示」)
+    if (nextOut && items.some((it) => it.role === 'cmdout')) items = items.filter((it) => !(it.role === 'cmdout' && it.text === nextOut.text && Math.abs(it.ts - nextOut.ts) <= 10000));
     if (!items.length) { from = at; return true; }
     if (count >= max) { more = true; return false; }
     groups.push(items);
     count += items.length;
+    nextOut = items[0].role === 'cmdout' ? items[0] : null;   // (the earliest of this entry's: what the entry before it is next to)
     from = at;
     return true;
   }, { end: before, out });

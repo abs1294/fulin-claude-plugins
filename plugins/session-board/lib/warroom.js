@@ -75,7 +75,7 @@ function turnsOf(items, o = {}) {
     } else if (cur) {
       if (it.ts) cur.endedAt = Math.max(cur.endedAt, it.ts);
       if (it.role === 'tool') cur.tools++;
-      if (it.role === 'assistant') cur.replies++;
+      if (it.role === 'assistant' || it.role === 'cmdout') cur.replies++;   // (cmdout: what a command you ran printed - an answer too)
     }
   }
   const last = turns[turns.length - 1];
