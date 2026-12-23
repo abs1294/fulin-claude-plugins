@@ -39,6 +39,31 @@ function setup(quotas = {}, o = {}) {
 }
 const signIn = (acc, id) => fs.writeFileSync(path.join(acc.profileDir(id), '.credentials.json'), '{}');
 const item = (provider, accountId, enabled = true) => ({ provider, accountId, enabled });
+// A queue holding a CLI that is not installed now: it was when added and has gone since - the only way one gets there
+// (setQueue adds none that is not installed, 2026-12-23)
+const queueThenGone = (acc, list) => {
+  const was = [acc.codexInstalled, acc.copilotInstalled, acc.geminiInstalled];
+  acc.codexInstalled = acc.copilotInstalled = acc.geminiInstalled = () => true;
+  try { return acc.setQueue(list); } finally { [acc.codexInstalled, acc.copilotInstalled, acc.geminiInstalled] = was; }
+};
+
+test('only an installed CLI can be added; one already in the queue stays editable after it has gone (asked 2026-12-23)', () => {
+  for (const [provider, plan, name] of [['codex', 'plus', 'Codex'], ['copilot', 'free', 'Copilot'], ['gemini', 'api-key', 'Gemini']]) {
+    const { acc } = setup({}, {});
+    const r = acc.setQueue([item('claude', 'default'), item(provider, plan)]);
+    assert.strictEqual(r.ok, false); assert.match(r.error, new RegExp('還沒裝 ' + name + ' CLI'));
+    assert.deepStrictEqual(acc.items().map((i) => i.id), ['claude:default'], 'a refused list changes nothing');
+    assert.strictEqual(acc.setQueue([item('claude', 'default'), item(provider, plan, false)]).ok, false, 'nor added disabled');
+    const { acc: has } = setup({}, { [provider]: true });
+    assert.strictEqual(has.setQueue([item('claude', 'default'), item(provider, plan)]).ok, true, name + ' installed: added');
+  }
+  const { acc } = setup({}, {});
+  queueThenGone(acc, [item('claude', 'default'), item('codex', 'plus'), item('copilot', 'free')]);
+  assert.strictEqual(acc.setQueue([item('copilot', 'free'), item('claude', 'default'), item('codex', 'plus', false)]).ok, true, 'reorder and disable still work');
+  assert.strictEqual(acc.setQueue([item('claude', 'default'), item('codex', 'plus')]).ok, true, 'and taking one out');
+  assert.strictEqual(acc.setQueue([item('claude', 'default'), item('codex', 'plus'), item('codex', 'api-key')]).ok, false, 'another plan of a gone CLI is a new one');
+  assert.strictEqual(acc.setQueue([item('claude', 'default'), item('codex', 'plus'), item('copilot', 'free')]).ok, false, 'once out, not back in');
+});
 
 test('migration: a 0.61 accounts.json becomes the queue, same order and current; nothing is added by itself', () => {
   const home = tmp(), data = path.join(home, 'data');
@@ -60,7 +85,7 @@ test('migration: a 0.61 accounts.json becomes the queue, same order and current;
 });
 
 test('assembly: add, reorder, disable, remove - persisted; the current item and duplicates are protected', () => {
-  const { acc, data } = setup({}, { codex: true });
+  const { acc, data } = setup({}, { codex: true, copilot: true });
   const b = acc.add('公司', 'Max').account;
   assert.deepStrictEqual(acc.items().map((i) => i.id), ['claude:default', 'claude:' + b.id], 'a new account joins the queue at the end, as in 0.61');
   let r = acc.setQueue([item('claude', 'default'), item('codex', 'plus'), item('copilot', 'free'), item('claude', b.id)]);
@@ -118,7 +143,7 @@ test('availability: Claude by sign-in and quota (unknown is usable), Codex/Copil
 test('preview and reminder: first enabled usable after current, no wrap, no next = no reminder', () => {
   const { acc, quotas } = setup({ default: quota(99) }, { codex: true });
   const b = acc.add('公司', '').account; signIn(acc, b.id); quotas[b.id] = quota(100);   // used up
-  acc.setQueue([item('claude', 'default'), item('copilot', 'free'), item('claude', b.id), item('codex', 'plus', false)]);
+  queueThenGone(acc, [item('claude', 'default'), item('copilot', 'free'), item('claude', b.id), item('codex', 'plus', false)]);
   assert.strictEqual(acc.nextItem(), null, 'uninstalled copilot, used-up account and disabled codex are all skipped');
   assert.strictEqual(acc.relayDue(), null, 'no next usable item: no reminder at all');
   acc.setQueue([item('claude', 'default'), item('copilot', 'free'), item('codex', 'plus'), item('claude', b.id)]);
@@ -142,7 +167,7 @@ test('preview and reminder: first enabled usable after current, no wrap, no next
 test('switching: to Codex and back, refusals, legacy switchTo keeps the queue in step', () => {
   const { acc } = setup({}, { codex: true });
   const b = acc.add('公司', '').account; signIn(acc, b.id);
-  acc.setQueue([item('claude', 'default'), item('codex', 'plus'), item('copilot', 'free'), item('claude', b.id, false)]);
+  queueThenGone(acc, [item('claude', 'default'), item('codex', 'plus'), item('copilot', 'free'), item('claude', b.id, false)]);
   assert.strictEqual(acc.switchItem('copilot:free').ok, false, 'uninstalled copilot cannot be switched to');
   assert.strictEqual(acc.switchItem('claude:' + b.id).ok, false, 'a disabled item is skipped by design');
   const r = acc.switchItem('codex:plus', 'manual');
@@ -157,7 +182,7 @@ test('switching: to Codex and back, refusals, legacy switchTo keeps the queue in
   assert.strictEqual(acc.state.current, b.id);
   assert.strictEqual(acc.defaultProvider(), 'claude');
   const { acc: noCodex } = setup({}, { codex: false });
-  noCodex.setQueue([item('claude', 'default'), item('codex', 'plus')]);
+  queueThenGone(noCodex, [item('claude', 'default'), item('codex', 'plus')]);
   assert.strictEqual(noCodex.switchItem('codex:plus').ok, false, 'uninstalled Codex cannot be switched to');
 });
 
@@ -537,7 +562,7 @@ test('switch refusals say the true reason; Copilot used-up hand switch works (20
   acc.setQueue([item('claude', 'default'), item('copilot', 'free')]);
   assert.strictEqual(acc.switchItem('copilot:free', 'manual').ok, true, 'used up Copilot: hand switch allowed, not "not installed"');
   const { acc: noCp } = setup({}, { copilot: false });
-  noCp.setQueue([item('claude', 'default'), item('copilot', 'free')]);
+  queueThenGone(noCp, [item('claude', 'default'), item('copilot', 'free')]);
   assert.match(noCp.switchItem('copilot:free', 'manual').error, /還沒裝 Copilot/);
   const { acc: signedOut } = setup({}, { codex: true, codexSignedIn: () => false });
   signedOut.setQueue([item('claude', 'default'), item('codex', 'plus')]);
@@ -717,7 +742,7 @@ test('gemini in the queue: labels say what can sign in, availability by install,
   const { acc } = setup({ default: quota(99) }, { gemini: false });
   const av = (a) => acc.availability(RQ.normalizeItem({ provider: 'gemini', accountId: a }, acc.queue()));
   assert.deepStrictEqual([av('code-assist').usable, av('code-assist').status], [false, '未安裝']);
-  acc.setQueue([item('claude', 'default'), item('gemini', 'code-assist'), item('claude', 'default')].slice(0, 2));
+  queueThenGone(acc, [item('claude', 'default'), item('gemini', 'code-assist'), item('claude', 'default')].slice(0, 2));
   assert.strictEqual(acc.switchItem('gemini:code-assist').ok, false, 'uninstalled Gemini cannot be switched to');
   assert.match(acc.switchItem('gemini:code-assist').error, /還沒裝 Gemini CLI/);
   const { acc: acc2 } = setup({ default: quota(99) }, { gemini: true, codex: true });

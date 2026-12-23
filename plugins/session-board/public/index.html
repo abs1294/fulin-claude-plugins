@@ -6129,10 +6129,10 @@ function drawKeep(pane) {
    No page of its own (asked 2026-12-22: 「新對話」這頁乾脆移除，直接進到首頁): the first page is where one starts - its
    folder chip picks the folder (a window, a path, or one used before) and who runs it. createIn opens one in a folder
    named by another page. */
-// provider: who runs it ('claude' / 'codex' / 'copilot' / 'gemini'); left out, the relay queue's current item decides
-// (server.js /api/new). 同資料夾開新對話 names the conversation's own (asked 2026-12-22: it did not follow the model).
-async function createIn(cwd, badEl, provider) {
-  const r = await api('/api/new', provider ? { cwd, provider } : { cwd });
+// Who runs it is not named: the relay queue's current item decides
+// (server.js /api/new) - 同資料夾開新對話 too (asked 2026-12-23: the queue first; for a day it named the conversation's own).
+async function createIn(cwd, badEl) {
+  const r = await api('/api/new', { cwd });
   if (!r.ok) { const msg = r.data.error || '開不了新對話'; if (badEl) badEl.textContent = msg; else say(msg, true); return; }
   if (r.data && r.data.notice) say(r.data.notice, false, 9000);   /* (opened with Claude because the queue's CLI is not installed - said, 2026-12-11) */
   await poll();
@@ -7089,6 +7089,18 @@ async function drawSettings() {
           const row = el('div', 'auth-row'), t = el('div', 'ar-t');
           { const wl = whoLine(item.who, item.display, item.provider === 'codex'); t.append(el('div', 'ar-x', item.display)); if (wl) t.append(wl); }
           t.append(el('div', 'hint', stat(item) + (item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '')));
+          if (item.installed === false) {   /* not on this computer: not offered (asked 2026-12-23; the board refuses it too) - how to install is on the line above, and looking again is what is left to do */
+            const again = el('button', 'btn', '重新檢查'); again.type = 'button'; again.setAttribute('aria-label', '重新檢查裝好了沒：' + item.display);
+            again.addEventListener('click', async () => {
+              again.disabled = true;
+              const x = await api('/api/accounts').catch(() => ({ ok: false, data: {} }));
+              if (!x.ok) { again.disabled = false; return say((x.data && x.data.error) || '看板沒有回應', true); }
+              const now = (x.data.sources || []).find((i) => i.id === item.id);
+              say(now && now.installed === false ? '還是沒找到 ' + name + ' CLI。剛裝好的話，等一分鐘再檢查一次' : name + ' 裝好了，可以加入佇列', !!(now && now.installed === false));
+              draw(x.data);
+            });
+            row.append(t, again); area.append(row); continue;
+          }
           const cg = cxGo(item);   /* signed out: sign in first, right here (2026-12-14) */
           const b = el('button', 'btn', '加入佇列'); b.type = 'button';
           b.setAttribute('aria-label', '加入佇列：' + item.display);
@@ -11223,9 +11235,9 @@ function drawHeadNow() {
   const add =(label, cls, fn) => { const x = el('button', 'btn' + (cls ? ' ' + cls : ''), label); x.type = 'button'; x.addEventListener('click', fn); head.append(x); return x; };
   // (the list used to have a "+" beside each folder's name; it is one list now, so the way in is here)
   { const cb = add('改了什麼', '', () => openChanges(s)); cb.title = '這個 session 改過哪些檔案、每個檔案改了什麼；以及它的資料夾裡還沒 commit 的變更'; }
-  // the same one runs it as runs this conversation (a terminal session is Claude Code's), not the relay queue's current item
-  if (s.cwd) { const own = ['codex', 'copilot', 'gemini'].includes(s.provider) ? s.provider : 'claude';
-    const nb = add('＋ 同資料夾開新對話', '', () => createIn(s.cwd, null, own)); nb.title = '用 ' + provWord(own) + ' 在同一個資料夾開新對話：' + s.cwd; nb.dataset.provider = own; }
+  // the relay queue's current item runs it, whoever runs this conversation (asked 2026-12-23). The title names no
+  // provider: the queue can move on while this heading stays as drawn
+  if (s.cwd) { const nb = add('＋ 同資料夾開新對話', '', () => createIn(s.cwd)); nb.title = '用接力佇列目前輪到的那一家，在同一個資料夾開新對話：' + s.cwd; }
   if (!s.headless) { const cb2 = add('＋ 合作', '', () => drawCollab(s.sessionId)); cb2.title = '跟其他 session 一起完成一個目標：它們用看板的傳訊工具互傳、共用一份帳本'; }
   // Off the list, or back on it. Nothing is ended or deleted.
   // Hiding is not done by hand any more: a session with nothing new for the number of days in the settings leaves the

@@ -336,6 +336,13 @@ class Accounts {
     const cur = items.find((x) => x.id === this.state.currentItem);
     if (!cur) return { ok: false, error: '目前正在用的那一項不能移出佇列，先切到別的再移' };
     if (!cur.enabled) return { ok: false, error: '目前正在用的那一項不能停用，先切到別的再停用' };
+    // Only a provider whose CLI is on this computer can be added (asked 2026-12-23). One already in the queue stays
+    // editable though its CLI has gone since - refusing it would lock every other edit of the list.
+    const had = new Set(this.state.queue.map((x) => x.id));
+    for (const item of items) {
+      if (item.provider === 'claude' || had.has(item.id) || this.availability(item).installed) continue;
+      return { ok: false, error: '這台電腦還沒裝 ' + ({ codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[item.provider] || item.provider) + ' CLI，裝好之後再加入佇列' };
+    }
     this.state.queue = items;
     // A duplicate mark is NOT cleared here (review 2026-12-15): taking the duplicated account out
     // of the queue and putting it back used to unblock both rows for good. The mark stays; whether

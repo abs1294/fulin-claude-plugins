@@ -1,9 +1,9 @@
 'use strict';
 const { tmpDir, inTmpDir } = require('./_tmp');
 // node --test plugins/session-board/tests/samefolder-provider.test.js
-// 「＋ 同資料夾開新對話」 follows the conversation it is in (asked 2026-12-22: 同資料夾開新對話的按鈕沒有跟著模型走): a Codex
-// conversation's opens a Codex one, a Claude one's a Claude one - whatever the relay queue's current item is. Opened from
-// no conversation (the harness health check, createIn unnamed): the relay queue decides, nothing named.
+// 「＋ 同資料夾開新對話」 follows the relay queue, whichever provider runs the conversation it is in (asked 2026-12-23: 要先吃
+// 接力佇列; 0.89.0 had it follow the conversation): no provider is named to /api/new, so the queue's current item decides.
+// The same for the ones opened from no conversation (the harness health check, createIn).
 // And the 新對話 page is gone (asked 2026-12-22): its button and an old #new address go to the first page.
 // Run in a real browser - headless, no window - with the real board; /api/new is answered here, nothing is started.
 const fs = require('fs'), path = require('path');
@@ -35,7 +35,7 @@ const out = {
   Notify: { register: () => ({ ok: true }), unregister: () => ({ ok: true }), isRegistered: () => false, ownChainPresent: () => false },
   shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
 };
-test('同資料夾開新對話 opens with the conversation\'s own provider; the 新對話 button lands on the first page', async (t) => {
+test('同資料夾開新對話 follows the relay queue, not the conversation\'s provider; the 新對話 button lands on the first page', async (t) => {
   if (!pw) return t.skip('no playwright');
   let b, server;
   for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
@@ -54,7 +54,7 @@ test('同資料夾開新對話 opens with the conversation\'s own provider; the 
     await p.route('**/api/send', async (r) => { await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) }); });
     await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN, { waitUntil: 'domcontentloaded' });
     await p.waitForSelector('#homeAsk', { timeout: 20000 }); await p.waitForTimeout(800);
-    // the relay queue sits on Codex: an unnamed new conversation would be Codex - the Claude one's button must still say Claude
+    // the relay queue sits on Codex: the button names nobody in any conversation, and /api/new takes the queue's
     await p.evaluate(() => { features.defaultProvider = 'codex'; });
     const press = async (sid) => {
       await p.evaluate((sid) => openChat(sid), sid);
@@ -68,16 +68,13 @@ test('同資料夾開新對話 opens with the conversation\'s own provider; the 
       await p.waitForFunction((cl) => active === cl, CL, { timeout: 8000 }); await p.waitForTimeout(300);
       return { title, body: asked[n] };
     };
-    const cx = await press(CX);
-    assert.strictEqual(cx.body && cx.body.provider, 'codex', 'a Codex conversation\'s opens Codex: ' + JSON.stringify(cx));
-    assert.match(cx.title, /^用 Codex 在同一個資料夾開新對話：/);
-    const cp = await press(CP);
-    assert.strictEqual(cp.body && cp.body.provider, 'copilot', 'a Copilot conversation\'s opens Copilot: ' + JSON.stringify(cp));
-    assert.match(cp.title, /^用 Copilot /);
-    const cl = await press(CL);
-    assert.strictEqual(cl.body && cl.body.provider, 'claude', 'a Claude conversation\'s opens Claude though the queue is on Codex: ' + JSON.stringify(cl));
-    assert.match(cl.title, /^用 Claude /);
-    assert.strictEqual(cl.body.cwd, SB);
+    for (const [who, sid] of [['Codex', CX], ['Copilot', CP], ['Claude', CL]]) {
+      const r = await press(sid);
+      assert.ok(r.body, who + ': a new conversation was asked for');
+      assert.strictEqual('provider' in r.body, false, 'a ' + who + ' conversation\'s follows the queue: ' + JSON.stringify(r));
+      assert.strictEqual(r.body.cwd, SB);
+      assert.match(r.title, /^用接力佇列目前輪到的那一家，在同一個資料夾開新對話：/);
+    }
     // the harness health check, now: no conversation it comes from - the queue's, unnamed (skills cross to the other
     // providers: tried 2026-12-22, Codex took /harness:review as the converted harness review skill)
     await p.evaluate((d) => openHarness('sb', d, { due: [], pending: [], pendingCount: 0 }), SB);
