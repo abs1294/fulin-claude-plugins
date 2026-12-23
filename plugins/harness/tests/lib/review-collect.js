@@ -173,6 +173,13 @@ try {
   sess('H3', 'cli', [UU(slash('doctor'))]);
   sess('H5', 'sdk-cli', [UU(slash('doctor', 'prompt-audit plugins/harness/skills/review'))]);
   sess('H6', 'sdk-cli', [UU(slash('insights'))]);
+  // H7＝健檢背景跑的 /auto-mode-setup --propose：本機指令，第一則是 <local-command-caveat> 說明、指令在第二則（2026-12-23 實測）→ 略過
+  // H8＝對照組：使用者在互動 session 親手打 /auto-mode-setup（cli）→ 照算
+  const caveat = '<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request.</local-command-caveat>';
+  sess('H7', 'sdk-cli', [UU(caveat), UU(slash('auto-mode-setup', '--wizard posture=mixed scope=project depth=both --propose'))]);
+  sess('H8', 'cli', [UU(caveat), UU(slash('auto-mode-setup'))]);
+  // H9＝headless（sdk-cli）但不帶 --propose（例：套用那一行）→ 照算：略過只認健檢產提案那種
+  sess('H9', 'sdk-cli', [UU(caveat), UU(slash('auto-mode-setup', '--apply-target user --expect-sha256 x --apply-file y'))]);
   // H4＝沒有 entrypoint 欄位的舊紀錄，第一句是 /doctor：分不出是不是使用者親手打的，照算（審查 2026-11-19）
   put(path.join(tdir, 'H4.jsonl'), JSON.stringify(Object.assign({ cwd: root, timestamp: TS, sessionId: 'H4' }, UU(slash('doctor')))) + '\n');
 
@@ -262,18 +269,18 @@ try {
   const evalNote = (j.notes || []).find((s) => /審查評測集/.test(s)) || '';
   check(/session 3 個/.test(evalNote) && /sdk-cli/.test(evalNote) && /E1/.test(evalNote) && /E2/.test(evalNote) && /E3/.test(evalNote) && !/N1|N2/.test(evalNote),
     '17 notes 記略過評測 session 的數量、依據與編號', '實得 ' + show(evalNote));
-  check(j.summary.sessions === 5 && j.C.managedDispatch === 1,
-    '17 評測 session 不進 A 的 session 數與 B 的派工；N1／N2／H3／H4 照算（S1+N1+N2+H3+H4＝5）', 'sessions ' + j.summary.sessions + '；managedDispatch ' + j.C.managedDispatch);
+  check(j.summary.sessions === 7 && j.C.managedDispatch === 1,
+    '17 評測 session 不進 A 的 session 數與 B 的派工；N1／N2／H3／H4／H8／H9 照算（S1+N1+N2+H3+H4+H8+H9＝7）', 'sessions ' + j.summary.sessions + '；managedDispatch ' + j.C.managedDispatch);
   // 21 健檢背景跑的 /doctor、/doctor prompt-audit、/insights 與舊入口 /claude-api prompt-audit 略過並點名；使用者親手打的 /doctor（cli）與分不出來的舊紀錄不略過
   const hNotes = (j.notes || []).filter((s) => /健檢自己在背景跑/.test(s));
-  check(hNotes.length === 4 && hNotes.some((s) => /\/doctor session：H1/.test(s)) && hNotes.some((s) => /\/claude-api session：H2/.test(s)) && hNotes.some((s) => /\/doctor session：H5/.test(s)) && hNotes.some((s) => /\/insights session：H6/.test(s)) && !hNotes.some((s) => /H3|H4/.test(s)),
-    '21 健檢背景跑的 /doctor、/doctor prompt-audit、/insights、舊入口 prompt-audit 略過；親手打的 /doctor、沒有 entrypoint 的舊紀錄照算', '實得 ' + show(hNotes));
+  check(hNotes.length === 5 && hNotes.some((s) => /\/doctor session：H1/.test(s)) && hNotes.some((s) => /\/claude-api session：H2/.test(s)) && hNotes.some((s) => /\/doctor session：H5/.test(s)) && hNotes.some((s) => /\/insights session：H6/.test(s)) && hNotes.some((s) => /\/auto-mode-setup session：H7/.test(s)) && !hNotes.some((s) => /H3|H4|H8|H9/.test(s)),
+    '21 健檢背景跑的 /doctor、/doctor prompt-audit、/insights、舊入口 prompt-audit、/auto-mode-setup --propose（第一則是 caveat）略過；親手打的 /doctor 與 /auto-mode-setup、headless 但不帶 --propose 的、沒有 entrypoint 的舊紀錄照算', '實得 ' + show(hNotes));
   const evalGrams = (j.G.repeatedInstructions || []).filter((x) => /審查這份改動|請先cat|不得再轉派|親自執行/.test(x.phrase) || (x.at || []).some((a) => /^E\d/.test(a)));
   check(evalGrams.length === 0, '17 G repeatedInstructions 沒有評測 prompt 的片語', '實得 ' + show(evalGrams));
   const incl = path.join(tdir, 'out-incl.json');
   const ri = spawnSync(process.execPath, [SCRIPT, root, '--since', '2026-10-01', '--transcripts', tdir, '--out', incl, '--include-eval'], { encoding: 'utf8' });
   const ji = ri.status === 0 && fs.existsSync(incl) ? JSON.parse(fs.readFileSync(incl, 'utf8')) : null;
-  check(!!ji && ji.summary.sessions === 8 && !(ji.notes || []).some((s) => /審查評測集/.test(s)), '17 --include-eval 時評測 session 照算（8 個）、不寫略過 note', ji ? 'sessions ' + ji.summary.sessions : 'exit ' + ri.status);
+  check(!!ji && ji.summary.sessions === 10 && !(ji.notes || []).some((s) => /審查評測集/.test(s)), '17 --include-eval 時評測 session 照算（10 個）、不寫略過 note', ji ? 'sessions ' + ji.summary.sessions : 'exit ' + ri.status);
   // 15 候選上限：REVIEW_COLLECT_CAND_CAP=1 時只收第一條、notes 說明、不當掉
   const out2 = path.join(tdir, 'out2.json');
   const r2 = spawnSync(process.execPath, [SCRIPT, root, '--since', '2026-10-01', '--transcripts', tdir, '--out', out2], { encoding: 'utf8', env: Object.assign({}, process.env, { REVIEW_COLLECT_CAND_CAP: '1' }) });

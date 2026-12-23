@@ -583,10 +583,16 @@ for (const f of files) {
   // 判斷＝第一則提問就是那個指令本身（逐字紀錄寫成 <command-name>/doctor</command-name>，2026-11-19 實測）
   // 而且是 headless 起的（entrypoint sdk-cli）。沒有 entrypoint 欄位的舊紀錄分不出是不是使用者親手打的，一律照算
   // （寧可多算一個 session，也不把使用者親手打的 /doctor 當成健檢自己跑的而漏掉）。
-  if (!args.includes('--include-install') && /<command-name>\/(doctor|insights|claude-api)<\/command-name>/.test(firstText)
-    && (/<command-name>\/(doctor|insights)<\/command-name>/.test(firstText) || /<command-args>\s*prompt-audit/.test(firstText))
+  // 2026-12-23 加 /auto-mode-setup：健檢在背景跑它的 --propose 產提案（SKILL.md 軌三那一條），同樣不是使用者的對話。
+  // 它在本機執行，逐字紀錄第一則是 <local-command-caveat> 說明、指令在第二則（實測 3fd25568），所以略過說明那則再看。
+  const cmdUser = R.find((o) => o.type === 'user' && o.message
+    && !/^\s*<local-command-caveat>/.test(blocks(o).filter((b) => b.type === 'text').map((b) => b.text || '').join('')));
+  const cmdText = cmdUser ? blocks(cmdUser).filter((b) => b.type === 'text').map((b) => b.text || '').join('') : '';
+  if (!args.includes('--include-install') && /<command-name>\/(doctor|insights|claude-api|auto-mode-setup)<\/command-name>/.test(cmdText)
+    && (/<command-name>\/(doctor|insights)<\/command-name>/.test(cmdText) || /<command-args>\s*prompt-audit/.test(cmdText)
+      || /<command-name>\/auto-mode-setup<\/command-name>[\s\S]*<command-args>[^<]*--propose/.test(cmdText))
     && R.some((o) => o.entrypoint === 'sdk-cli')) {
-    out.notes.push('略過健檢自己在背景跑的 ' + (firstText.match(/<command-name>(\/[\w-]+)/) || [, '指令'])[1] + ' session：' + sid);
+    out.notes.push('略過健檢自己在背景跑的 ' + (cmdText.match(/<command-name>(\/[\w-]+)/) || [, '指令'])[1] + ' session：' + sid);
     continue;
   }
   // 審查評測集的 headless 審查對話（判斷依據見 isEvalReviewSession）
