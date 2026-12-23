@@ -87,7 +87,7 @@ test('routes and page for a Codex/Copilot conversation: /btw, 編輯重送, the 
     assert.strictEqual(channels.get(CX).revertBefore, undefined);
     // Codex: back before the second message, the edited words sent
     const [rs3, rj3] = await call('/api/rewind', { sessionId: CX, at: U2, text: '二改' });
-    assert.deepStrictEqual([rs3, rj3.ok, rj3.inPlace], [200, true, true]);
+    assert.deepStrictEqual([rs3, rj3.ok, rj3.inPlace, rj3.waitsRevert], [200, true, true, true], 'sent, not yet gone back: the page says so');
     for (let i = 0; i < 50 && !(channels.get(CX).log || []).some((x) => x.text === '新答'); i++) await new Promise((r) => setTimeout(r, 20));
     const sent = fake.calls[fake.calls.length - 1].sent;
     assert.deepStrictEqual(sent.find((m) => m.method === 'thread/revert').params, { threadId: 'th-1', beforeTurnId: 'T2' });

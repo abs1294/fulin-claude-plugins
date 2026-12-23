@@ -2338,13 +2338,17 @@ function createServer(token, port, deps = {}) {
             // the whole log came back, and an error was relabelled 'assistant' so it read as a
             // reply). before/after are item offsets here: before=N is the 120 items before N,
             // after=N the items from N on (at most 1000); neither is the newest 120.
-            const all = (ch0.log || []).map((x) => ({ id: x.id, role: x.role, text: x.text || '', tool: x.tool || undefined, ts: x.ts || 0, truncated: x.truncated || undefined, cmd: x.cmd || undefined, canEdit: x.role === 'user' && ch0.provider === 'codex' && !!x.turnId ? true : undefined }));   // canEdit: Codex can go back to it (thread/revert, 2026-12-22). cmd: a notice card's copyable command survives a reload (2026-12-22)
+            // useId: a step's own id, as Claude's items carry it (the page joins a live completion and a refused step's
+            // way round by it). Its outcome rides as `failed`, the useIds of the failed steps on the page sent - the one
+            // contract Claude's pages have (lib/history.js readHistory); a refusal (declined) is not a failure (2026-12-22)
+            const all = (ch0.log || []).map((x) => ({ id: x.id, role: x.role, text: x.text || '', tool: x.tool || undefined, useId: x.role === 'tool' && x.useId ? x.useId : undefined, boardOk: x.role === 'tool' && x.boardOk ? true : undefined, ts: x.ts || 0, truncated: x.truncated || undefined, cmd: x.cmd || undefined, canEdit: x.role === 'user' && ch0.provider === 'codex' && !!x.turnId ? true : undefined }));   // canEdit: Codex can go back to it (thread/revert, 2026-12-22). cmd: a notice card's copyable command survives a reload (2026-12-22)
             const off0 = (k) => { const v = q.get(k); return v != null && /^\d{1,15}$/.test(v) ? Number(v) : undefined; };
             const before0 = off0('before'), after0 = off0('after');
             let from0, items0, max0;
             if (after0 !== undefined && before0 === undefined) { from0 = Math.min(after0, all.length); items0 = all.slice(from0, from0 + 1000); max0 = 1000; }
             else { const end0 = Math.min(before0 === undefined ? all.length : before0, all.length); from0 = Math.max(0, end0 - 120); items0 = all.slice(from0, end0); max0 = 120; }
-            return send(res, 200, { items: items0, more: from0 > 0, from: from0, cut: ch0.provider, max: max0 });
+            const failed0 = (ch0.log || []).slice(from0, from0 + items0.length).filter((x) => x && x.role === 'tool' && x.toolFailed && !x.declined && x.useId).map((x) => String(x.useId));
+            return send(res, 200, Object.assign({ items: items0, more: from0 > 0, from: from0, cut: ch0.provider, max: max0 }, failed0.length ? { failed: failed0 } : {}));
           }
           const file = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
           // One page of 120 at a time, never the whole file - a transcript can be hundreds of megabytes (lib/history.js
@@ -2445,6 +2449,14 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/tool') {
           const s = find(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
+          // a Codex/Copilot/Gemini conversation has no Claude transcript: what its step returned (on a failure, the
+          // error's own words) is in the board-kept log, as the page got it live - capped there (lib/chat.js _turnLog,
+          // trimLog), and asked for one step at a time here, not carried by every /api/messages page (2026-12-22)
+          const chT = channels.get(s.sessionId);
+          if (chT && isTurnProvider(chT.provider)) {
+            const x = (chT.log || []).find((y) => y && y.role === 'tool' && y.id === String(q.get('id') || ''));
+            return send(res, x ? 200 : 404, x ? { tool: String(x.tool || ''), detail: String(x.detail || '') } : { error: '找不到這個動作的紀錄' });
+          }
           const file = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
           const d = file ? require('./lib/history').toolDetailAt(file, String(q.get('id') || '')) : null;
           return send(res, d ? 200 : 404, d || { error: '找不到這個動作的紀錄' });
@@ -3642,7 +3654,8 @@ function createServer(token, port, deps = {}) {
           if (r && r.ok === false) { c.revertBefore = undefined; fresh(); return send(res, 500, { ok: false, error: (r.error || '送不出去') + '。對話已停下，沒有重來' }); }
           for (const x of again) { const now = collabList().find((y) => y.id === x.id && y.state === 'active'), m = now && now.members.find((y) => y.sessionId === sid); if (m && !m.pending) channels.send(sid, Collab.briefText(now, m)); }   // (queued after the edit's turn; as it is now)
           fresh();
-          return send(res, 200, { ok: true, sessionId: sid, inPlace: true });
+          // waitsRevert: sent, not done - Codex has yet to go back; the turn's own events say how it went (the page says so)
+          return send(res, 200, { ok: true, sessionId: sid, inPlace: true, waitsRevert: true });
         }
         const file = S.findTranscript(sid, c.cwd, S.DEFAULTS.projectsDir);
         if (!file) return send(res, 400, { ok: false, error: '這個對話還沒有紀錄' });

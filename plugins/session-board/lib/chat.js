@@ -27,6 +27,8 @@ const sizeOf = (f) => { try { return fs.statSync(f).size; } catch (e) { return I
 const WAKE_MS = 5 * 60 * 1000;   // see wake()
 const RECYCLE_MS = 6 * 3600 * 1000;   // see _reap()
 const COMMANDS_TTL_MS = 10 * 60 * 1000;   // plugins get installed and removed; ask again after this
+// how long an edit's going back (thread/revert, or asking whether an unanswered one took) may wait on Codex
+const REVERT_WAIT_MS = 60 * 1000;
 const UNSTARTED_MS = 2 * 60 * 1000;   // how long a conversation nothing was sent in is kept once no page has it open
 const CLAUDE_BIN = process.env.SESSION_BOARD_CLAUDE || 'claude';
 
@@ -438,6 +440,8 @@ class Channels {
       codexAccess: c.codexAccess || undefined, codexAppServer: c.codexAppServer || undefined,   // what the board last imposed on the thread, and that it runs app-server now (sticky-settings unstick, 2026-12-21)
       codexSticky: c.codexSticky || undefined, codexStickyFrom: c.codexStickyFrom || undefined, codexCfgFp: c.codexCfgFp || undefined,   // the exact values the board last imposed/aligned, and the user config fingerprint then (red-blue 2026-12-21)
       codexActual: c.codexActual || undefined, codexWant: c.codexWant || undefined, codexAlignRetry: c.codexAlignRetry || undefined,   // what Codex last reported vs the user's config then (a downgrade the mode line must show, review 2026-12-21), and an override-ignored retry already spent
+      // an edit whose thread/revert went out and was never answered: the next turn asks Codex whether it went back (lib/chat.js)
+      revertUnsure: c.revertUnsure || undefined,
       log: c.log && c.log.length ? trimLog(c.log) : undefined, codexUsage: c.codexUsage || undefined,
       // messages queued for the next Codex/Copilot/Gemini turn (2026-12-11): kept with the conversation, so
       // a restart tells them as unsent instead of losing them; the log gets them only when they run
@@ -1884,6 +1888,10 @@ class Channels {
     const rvTok = rv ? {} : null;
     if (rv) c._revertBusy = rvTok;
     const freeEdit = () => { if (rvTok && c._revertBusy === rvTok) c._revertBusy = false; };
+    // An earlier edit's revert that went out and was never answered (endEdit, rvState 'sent'): before anything else this
+    // turn asks Codex whether that turn is still in the thread (thread/turns/list), and the log follows the answer. Kept
+    // on the conversation until an answer (or a definite "cannot tell") is had, so a turn stopped before asking asks next time.
+    const unsure = c.provider === 'codex' && c.revertUnsure && c.revertUnsure.turnId ? c.revertUnsure : null;
     try { p = this.spawn(plan.file, plan.args, Object.assign({ cwd: c.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32', env: spawnEnv }, plan.opts)); }
     catch (e) {
       this._turnLog(c, { role: 'error', text: '啟動不了 ' + ad.word + '：' + String((e && e.message) || e).slice(0, 300) });
@@ -1976,7 +1984,7 @@ class Channels {
           // carries a real tool_use/tool_result pair, not just a summary
           this._turnLog(c, { role: 'tool', tool: ev.tool, text: ev.text,
             detail: ev.detail ? String(ev.detail).slice(0, 4000) : undefined,
-            useId: ev.useId || undefined, toolFailed: ev.toolFailed || undefined,
+            useId: ev.useId || undefined, toolFailed: ev.toolFailed || undefined, declined: ev.declined || undefined, boardOk: ev.boardOk || undefined,   // (declined: the user said no - not drawn as a failure after a reload either, 2026-12-22; boardOk: the board approved it by its own rule - Copilot option C)
             toolInput: ev.toolInput && typeof ev.toolInput === 'object'
               && JSON.stringify(ev.toolInput).length <= 4000 ? ev.toolInput : undefined });
           if (ev.rawTool) BoardHooks.recordUnknownTool(this.homeDir, c.provider, ev.rawTool, 'PostToolUse');
@@ -2074,13 +2082,15 @@ class Channels {
     // A handshake that never answers (MCP startup stuck, config hanging)
     // must not leave the conversation busy and its queue stuck for good.
     let rpcTimer = null;
-    const rpcArm = () => {
+    // ms/why: the going-back stages (thread/revert, and the check of an earlier unanswered one) wait REVERT_WAIT_MS, not
+    // the handshake's 180 s - a revert is a history rewrite with nothing to start up, and the edited words wait on it
+    const rpcArm = (ms = 180000, why = '') => {
       if (rpcTimer) clearTimeout(rpcTimer);
       rpcTimer = setTimeout(() => {
         if (c.proc !== p || sawResult) return;
-        if (c.pending.size) { rpcArm(); return; }   // a card is waiting on the user, not a hung handshake: the clock pauses
-        rpcFail(ad.word + ' 啟動太久沒有回應，這一輪先結束');
-      }, 180000);
+        if (c.pending.size) { rpcArm(ms, why); return; }   // a card is waiting on the user, not a hung handshake: the clock pauses
+        rpcFail(why || (ad.word + ' 啟動太久沒有回應，這一輪先結束'));
+      }, ms);
       if (rpcTimer.unref) rpcTimer.unref();
     };
     const rpcDisarm = () => { if (rpcTimer) { clearTimeout(rpcTimer); rpcTimer = null; } };
@@ -2138,6 +2148,84 @@ class Channels {
       // Even when nothing can be sent (config unreadable whole), the
       // conversation is labelled not-yet-aligned, not card-coming.
       c.codexStickyFrom = 'unstick'; this._save();
+    };
+    // 編輯重送 (2026-12-22): the thread goes back to just before the turn of the message edited, then this turn is the
+    // edited one. Codex's own history is cut first (thread/revert, beforeTurnId); the board's log is cut the same way only
+    // once Codex says it went back - its answer, or the thread/reverted notification, whichever comes first - so a revert
+    // refused or never answered leaves the log whole. rvUpTo: the last entry of the part gone back from (the one before
+    // this turn's own message), taken when the revert goes out - what a later check cuts to if it did go back.
+    let rvUpTo = '';
+    const goOn = () => {
+      if (rv && (c.log || []).findIndex((x) => x && x.id === rv.atId) < 0) {
+        // the earlier edit had gone back after all (settleUnsure cut it): the message edited now went with it
+        const at = userAt(); rvState = 'done'; freeEdit();
+        if (at >= 0) { c.log.splice(at, 1); this._save(); }
+        rpcFail('你這次改的那一則已經不在對話裡（上一次編輯其實已經退回，它跟著一起拿掉了），改過的訊息沒有送出。你改的字：' + String(text).slice(0, 2000));
+        return;
+      }
+      if (rv && c.threadId && pendingThreadId === c.threadId) {
+        const at = userAt(); rvUpTo = at > 0 ? String((c.log[at - 1] || {}).id || '') : '';
+        rpcStage = 'revert'; rpcArm(REVERT_WAIT_MS, 'Codex ' + Math.round(REVERT_WAIT_MS / 1000) + ' 秒沒有回覆退回的要求，這一輪先結束'); rvState = 'sent';
+        rpcSend({ method: 'thread/revert', id: (rpcExpect = ++rpcId), params: { threadId: c.threadId, beforeTurnId: String(rv.turnId) } });
+        return;
+      }
+      if (rv) {
+        // the thread came back as another one (its resume failed): there is nothing to go back in, and the edit
+        // is not sent as if it were an ordinary message
+        const at = userAt(); rvState = 'done'; freeEdit();
+        if (at >= 0) { c.log.splice(at, 1); this._save(); }
+        rpcFail('Codex 接不回原本的對話，沒辦法退回到你改的那一則，改過的訊息沒有送出，對話維持原本的內容。你改的字：' + String(text).slice(0, 2000));
+        return;
+      }
+      sendTurn();
+    };
+    // Codex went back (its answer to thread/revert, or thread/reverted - once, whichever is first): the board's log goes
+    // back the same way, from the edited message up to this turn's own, and the edited words go
+    const revertDone = () => {
+      if (!rv || rvState !== 'sent' || sawResult || c.proc !== p) return;
+      rvState = 'done'; freeEdit();
+      const at = userAt(), from = (c.log || []).findIndex((x) => x && x.id === rv.atId);
+      if (at >= 0 && from >= 0 && from < at) { c.log.splice(from, at - from); this._save(); }
+      else if (at >= 0) this._noticeOnce(c, '舊的那幾則已經不在看板紀錄裡，畫面上沒有拿掉；Codex 那邊已經退回到你改的那一則之前。');
+      this._emit(c, { type: 'reverted' });   // the page reads the log again now, without the part gone back from
+      sendTurn();
+    };
+    // The check of an earlier unanswered revert (c.revertUnsure): thread/turns/list, newest first, paged.
+    let unsureAsked = false, unsurePages = 0;
+    const unsureSeen = new Set(), UNSURE_MAX_PAGES = 40;
+    const askUnsure = (cursor) => {
+      unsurePages++;
+      rpcStage = 'unsure'; rpcArm(REVERT_WAIT_MS, 'Codex ' + Math.round(REVERT_WAIT_MS / 1000) + ' 秒沒有回答上一次編輯有沒有退回，這一輪先結束，下一則訊息會再問一次');
+      rpcSend({ method: 'thread/turns/list', id: (rpcExpect = ++rpcId),
+        params: Object.assign({ threadId: c.threadId, limit: 100, sortDirection: 'desc', itemsView: 'notLoaded' }, cursor ? { cursor } : {}) });
+    };
+    // the turn of the user message just before the edited one, as the board knows it: still in the thread when it went back
+    const unsurePrev = () => {
+      const log = c.log || [], from = log.findIndex((x) => x && x.id === unsure.atId);
+      for (let i = (from >= 0 ? from : 0) - 1; i >= 0; i--) if (log[i] && log[i].role === 'user' && log[i].turnId) return String(log[i].turnId);
+      return '';
+    };
+    const settleUnsure = (how, why) => {
+      if (c.revertUnsure === unsure) c.revertUnsure = undefined;
+      let said;
+      if (how === 'gone') {
+        const log = c.log || [], from = log.findIndex((x) => x && x.id === unsure.atId), to = unsure.upToId ? log.findIndex((x) => x && x.id === unsure.upToId) : -1;
+        const cut = from >= 0 && to >= from;
+        if (cut) c.log.splice(from, to - from + 1);
+        said = 'Codex 已經退回到你上次改的那一則之前（上次的退回其實有成功）'
+          + (cut ? '，看板紀錄也拿掉了那一則和之後的內容' : '，但那幾則已經不在看板紀錄裡，畫面上沒有拿掉')
+          + '。上次改過的字沒有送出，要送請再送一次（上次的錯誤訊息裡有你改的字）。';
+        if (cut) this._emit(c, { type: 'reverted' });
+      } else if (how === 'kept') {
+        said = 'Codex 確認上次的編輯沒有退回：你改的那一則和之後的內容都還在 Codex 那邊，看板紀錄也維持原樣。上次改過的字沒有送出，要改請再編輯一次。';
+      } else if (how === 'lost') {
+        said = 'Codex 接不回原本的對話，沒辦法確認上次的編輯有沒有退回；看板紀錄維持原樣，這一輪在新的 Codex 對話裡跑。';
+      } else {
+        said = '看板沒辦法向 Codex 確認上次的編輯有沒有退回（' + String(why || '未知原因') + '），看板紀錄維持原樣，上次改過的字沒有送出。'
+          + '如果 Codex 的回答跟畫面對不上，可以在終端機用 codex resume 打開這個對話看實際內容，或開一個新對話重來。';
+      }
+      this._turnLog(c, { role: 'notice', text: said }); this._emit(c, { type: 'notice', text: said });
+      this._save();
     };
     const sendTurn = () => {
       rpcStage = 'turn'; rpcArm();
@@ -2229,6 +2317,12 @@ class Channels {
           if (entry && c.pending.delete(entry[0])) { entry[1]._dead = true; this._emit(c, { type: 'permission-done', requestId: entry[0], allow: false }); this._emit(c, { type: 'state', status: this.status(c) }); }
           return;
         }
+        // Codex says the thread went back (ThreadRevertedNotification { threadId }, codex-cli 0.153.4 generate-ts): the
+        // edit's revert took even if its answer never comes - handled once, with whichever of the two lands first
+        if (msg.method === 'thread/reverted') {
+          if (rvState === 'sent' && (!params.threadId || params.threadId === c.threadId)) revertDone();
+          return;
+        }
         // Another thread's (a subagent's) turn/item/usage/error is not this
         // conversation's turn: it must not end it, bill it, or log into it.
         if (params.threadId && mainThreadId && params.threadId !== mainThreadId) return;
@@ -2280,6 +2374,12 @@ class Channels {
             c.ctxInfo = undefined; c.compactCount = 0; c.compactPartial = undefined;   // a fresh thread: the old one's context is not its
             c.codexAccess = ''; c.codexSticky = undefined; c.codexStickyFrom = ''; c.codexActual = undefined; c.codexWant = undefined; c.codexAlignRetry = ''; this._save();
             sendThread();
+            return;
+          }
+          if (rpcStage === 'unsure') {
+            // asking whether an earlier revert took failed (an older CLI without thread/turns/list, an error): said as
+            // it is, the log left whole, and this turn goes on - the question is not asked again every turn
+            settleUnsure('unknown', why.slice(0, 200)); goOn();
             return;
           }
           if (rpcStage === 'revert') {
@@ -2435,30 +2535,31 @@ class Channels {
             c.codexStickyFrom = 'access'; c.codexAppServer = true;
             this._save();
           }
-          // 編輯重送 (2026-12-22): the thread goes back to just before the turn of the message edited, then this turn is
-          // the edited one. Codex's own history is cut first (thread/revert, beforeTurnId); the board's log is cut the same
-          // way only once Codex answers that it went back, so a revert refused or never answered leaves the log whole.
-          if (rv && c.threadId && pendingThreadId === c.threadId) {
-            rpcStage = 'revert'; rpcArm(); rvState = 'sent';
-            rpcSend({ method: 'thread/revert', id: (rpcExpect = ++rpcId), params: { threadId: c.threadId, beforeTurnId: String(rv.turnId) } });
-            return;
+          // An earlier edit's unanswered revert: asked about first, on the thread it was sent in (askUnsure); the thread
+          // back as another one cannot be asked
+          if (unsure && !unsureAsked) {
+            unsureAsked = true;
+            if (c.threadId && pendingThreadId === c.threadId) { askUnsure(null); return; }
+            settleUnsure('lost');
           }
-          if (rv) {
-            // the thread came back as another one (its resume failed): there is nothing to go back in, and the edit
-            // is not sent as if it were an ordinary message
-            const at = userAt(); rvState = 'done'; freeEdit();
-            if (at >= 0) { c.log.splice(at, 1); this._save(); }
-            rpcFail('Codex 接不回原本的對話，沒辦法退回到你改的那一則，改過的訊息沒有送出，對話維持原本的內容。你改的字：' + String(text).slice(0, 2000));
-            return;
+          goOn();
+        } else if (rpcStage === 'unsure') {
+          // Is the earlier edit's turn still in the thread? Present: not gone back. Absent, with the turn before it still
+          // there (or none known before it): gone back. Both absent, or a reply not understood: cannot tell - never a guess
+          // that cuts the log.
+          const data = Array.isArray(r.data) ? r.data : null;
+          if (!data) { settleUnsure('unknown', 'Codex 的回覆看不懂'); goOn(); return; }
+          for (const t of data) if (t && typeof t.id === 'string') unsureSeen.add(t.id);
+          if (unsureSeen.has(String(unsure.turnId))) { settleUnsure('kept'); goOn(); return; }
+          if (typeof r.nextCursor === 'string' && r.nextCursor) {
+            if (unsurePages < UNSURE_MAX_PAGES) { askUnsure(r.nextCursor); return; }
+            settleUnsure('unknown', '這個對話的回合太多，沒有查完'); goOn(); return;
           }
-          sendTurn();
+          const before = unsurePrev();
+          if (before && !unsureSeen.has(before)) { settleUnsure('unknown', 'Codex 列出的回合裡連更早的那一則也找不到'); goOn(); return; }
+          settleUnsure('gone'); goOn();
         } else if (rpcStage === 'revert') {
-          // Codex went back: the board's log goes back the same way - from the edited message up to this turn's own
-          rvState = 'done'; freeEdit();
-          const at = userAt(), from = (c.log || []).findIndex((x) => x && x.id === rv.atId);
-          if (at >= 0 && from >= 0 && from < at) { c.log.splice(from, at - from); this._save(); }
-          else if (at >= 0) this._noticeOnce(c, '舊的那幾則已經不在看板紀錄裡，畫面上沒有拿掉；Codex 那邊已經退回到你改的那一則之前。');
-          sendTurn();
+          revertDone();
         } else if (rpcStage === 'turn') {
           rpcStage = 'running'; rpcDisarm();
           if (r.turn && typeof r.turn.id === 'string' && r.turn.id.length <= 120) { const at = userAt(); if (at >= 0) { c.log[at].turnId = r.turn.id; this._save(); } }
@@ -2498,14 +2599,31 @@ class Channels {
       }
       return collabEntryCache;
     };   // unstick owed until its mode/session answer lands; wantSessionId: the resume asked for, to say when context did not come back
+    // Where this turn's shell stands (review 2026-12-23, recorded from the real CLI): Copilot keeps one shell
+    // for the turn's process, and a step that moves it (Set-Location sub, approved on a card) leaves the next
+    // request still naming the folder as its workingDirectory. So once any shell step ran that the board did
+    // not approve itself - a card, Copilot's own saved approval, a hook, or one it approved whose command is not
+    // known to stay put (Copilot.keepsShellPlace) - the board no longer knows where a
+    // relative path points: shellMoved, and relative paths go to the card for the rest of the turn. The
+    // process (and its shell) ends with the turn, so the next turn starts clean.
+    const shellRuns = new Set(), boardShell = new Set();
+    let shellMovedFlag = false;
+    const shellMoved = (curId) => {
+      if (!shellMovedFlag) for (const id of shellRuns) if (id !== curId && !boardShell.has(id)) { shellMovedFlag = true; break; }
+      return shellMovedFlag;
+    };
     const onCopilot = (msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.method === 'session.event') {
         const ev = msg.params && msg.params.event;
         if (!ev || typeof ev.type !== 'string') return;
+        if (ev.type === 'tool.execution_start' && Copilot.isShellTool(ev.data && ev.data.toolName)) {
+          shellRuns.add(String((ev.data && ev.data.toolCallId) || 'unknown:' + shellRuns.size));
+        }
         if (ev.type === 'permission.requested') {
           const d = ev.data || {};
           if (d.resolvedByHook) {
+            if (d.permissionRequest && d.permissionRequest.kind === 'shell') shellMovedFlag = true;   // a shell step the board did not judge
             // The user's own Copilot hook already decided it: nothing is owed
             // and nothing can be taken back. Read-only is the board's promise
             // that a non-read never runs (no SDK mode enforces it, above), so a
@@ -2522,12 +2640,24 @@ class Channels {
           const evSessionId = String((msg.params && msg.params.sessionId) || d.sessionId || rpcSessionId || '');
           // The board's own messaging tool never raises a card: approved
           // once, never for the session (lib/collabrelay.js isBoardToolName).
+          // An ordinary conversation's reads, read-only commands and writes
+          // inside its folder are approved by the board (option C,
+          // 2026-12-22, lib/copilot.js autoApproves): once, and said on the
+          // step's line (toolok live, boardOk in the log).
+          // A shell request counts from the moment it is asked, not only once it starts: with parallel calls a
+          // step still waiting on its card (no execution_start yet) can run before a later relative read
+          // (review 2026-12-23 round 4).
+          if (d.permissionRequest && d.permissionRequest.kind === 'shell') shellRuns.add(String(d.permissionRequest.toolCallId || 'req:' + d.requestId));
           const policy = (!access && collabEntry() && CollabRelay.copilotBoardTool(d.permissionRequest))
-            ? { kind: 'approve-once' } : Copilot.accessDecision(access, d.permissionRequest);
+            ? { kind: 'approve-once' } : Copilot.accessDecision(access, d.permissionRequest, { cwd: c.cwd, shellMoved: shellMoved(String((d.permissionRequest && d.permissionRequest.toolCallId) || '')) });
           if (policy) {
             const decisionId = 'board:' + crypto.randomUUID();
             (c._decisionIds = c._decisionIds || new Map()).set(decisionId, { policy: true, proc: p });
-            rpcSend({ jsonrpc: '2.0', method: 'session.permissions.handlePendingPermissionRequest', id: decisionId, params: { sessionId: evSessionId, requestId: d.requestId, result: policy } });
+            rpcSend({ jsonrpc: '2.0', method: 'session.permissions.handlePendingPermissionRequest', id: decisionId, params: { sessionId: evSessionId, requestId: d.requestId, result: { kind: policy.kind } } });
+            if (policy.board) {
+              const useId = Copilot.noteBoardOk(pending, d.permissionRequest); if (useId) this._emit(c, { type: 'toolok', useId });
+              if (useId && Copilot.keepsShellPlace(d.permissionRequest)) boardShell.add(useId);   // approved and known not to move the shell
+            }
             return;
           }
           makeCard(d.requestId, 'permission.requested', d, Copilot.approvalCard(d.permissionRequest), undefined, evSessionId);
@@ -2613,7 +2743,7 @@ class Channels {
         if (wantSessionId && rpcSessionId && rpcSessionId !== wantSessionId) this._noticeOnce(c, 'Copilot 回來的不是以前那個對話，這一則從新的 Copilot 對話開始，它不會記得前面聊過的內容。');
         if (rpcSessionId && Copilot.sessionParams({ sessionId: rpcSessionId }).sessionId) { if (c.copilotSessionId !== rpcSessionId) { c.copilotSessionId = rpcSessionId; this._save(); } }
         else if (rpcSessionId) this._noticeOnce(c, 'Copilot 回報的對話編號看板存不下來，下一則訊息可能接不回這次的上下文。');
-        if (copilotUnstick) { copilotUnstick = false; c.copilotAccess = ''; this._save(); this._noticeOnce(c, '這個對話之前被看板設成全部不問（或唯讀），這一輪先改成每個動作都跳授權卡，免得取消全部不問之後還默默放行；下一輪起照 Copilot 自己的設定。'); }
+        if (copilotUnstick) { copilotUnstick = false; c.copilotAccess = ''; this._save(); this._noticeOnce(c, '這個對話之前被看板設成全部不問（或唯讀），這一輪先改回一般方式：讀檔、唯讀指令、這個資料夾裡的寫檔由看板自動核可，其他每個動作都跳授權卡，免得取消全部不問之後還默默放行。'); }
         if ((imgFiles || []).some((f) => !fs.existsSync(f))) { rpcFail('有圖片檔案不見了，這一輪先不送，免得 Copilot 沒看到圖卻照做。請重新附圖再送。'); return; }
         rpcStage = 'send'; rpcArm();
         rpcRequest('session.send', Copilot.sendParams({ sessionId: rpcSessionId, text: promptFor(rpcSessionId), images: imgFiles }));
@@ -2758,8 +2888,11 @@ class Channels {
     const endEdit = () => {
       if (!rv || rvState === 'done') return;
       const at = userAt(); if (at >= 0) c.log.splice(at, 1);
+      // sent and not answered: Codex may have gone back. Remembered, and the next turn of this conversation asks Codex
+      // first (settleUnsure) - an edit made again now would go back to a turn that may be gone already
+      if (rvState === 'sent') c.revertUnsure = { turnId: String(rv.turnId), atId: rv.atId, upToId: rvUpTo || undefined };
       const said = (rvState === 'sent'
-        ? '退回的要求已經送給 Codex，但還沒等到回覆這一輪就結束了，不確定 Codex 那邊有沒有退回；看板的紀錄沒有動，改過的訊息沒有送出。再編輯一次會重新退回。你改的字：'
+        ? '退回的要求已經送給 Codex，但還沒等到回覆這一輪就結束了，現在還不知道 Codex 那邊有沒有退回；看板的紀錄先不動，改過的訊息沒有送出。下一次這個對話開始時，看板會先向 Codex 確認，再照結果整理紀錄並告訴你。你改的字：'
         : '還沒退回到你改的那一則這一輪就結束了，改過的訊息沒有送出，對話維持原本的內容。你改的字：') + String(text).slice(0, 2000);
       rvState = 'done'; freeEdit();
       this._turnLog(c, { role: 'error', text: said }); this._emit(c, { type: 'error', text: said }); this._save();
@@ -3521,4 +3654,4 @@ class Channels {
   }
 }
 
-module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, contentOf, stageImages, pruneStaged, claudeEnv, trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS, LOG_MAX_CHARS };
+module.exports = { BOARD_NOTE, DENIED, Channels, IDLE_MS, REVERT_WAIT_MS, contentOf, stageImages, pruneStaged, claudeEnv, trimLog, LOG_MAX_ITEMS, LOG_MAX_ITEM_CHARS, LOG_MAX_CHARS };

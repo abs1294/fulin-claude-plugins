@@ -919,6 +919,10 @@
   details.tools details.tl { white-space: normal; overflow: visible; padding-left: 4px; }
   details.tools details.tl > summary { margin-left: 0; }
   details.tools details.tl:not([open]) > summary::before { content: "\25B8"; }
+  /* a step that failed (not refused): red, as a failed command's card is (.card.shell.failed) - every provider alike (2026-12-22) */
+  details.tools .tl.failed > b, details.tools .tl.failed > summary > b, details.tools .tl .tf { color: var(--red); }
+  /* a Copilot step the board approved by its own rule (option C, 2026-12-22): a quiet word, the line's own grey */
+  details.tools .tl .ta { color: var(--dim); font-size: var(--fs-sm); }
   details.tools .td { margin: 2px 0 8px 18px; padding: 8px 10px; background: var(--code); border-radius: var(--r-s); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow: auto; font-family: var(--mono); font-size: var(--fs-sm); color: var(--ink); }
   .past-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 2px; align-items: center; } .past-bar .sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
   .nrow { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--rule, var(--line)); padding: 2px 6px; }
@@ -6983,7 +6987,7 @@ async function drawSettings() {
         ['登入', '加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好；用的是 Claude Code 自己的登入，看板不經手密碼和憑證。'],
         ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份；兩個檔案同時不見會從其他帳號補回，不會跟著刪。備份只留最近 10 份、30 天內的。'],
         ['換家時帶過去的設定', '你的 agents、commands、hooks、MCP、CLAUDE.md 和 settings 會轉成對方看得懂的格式放好（個人層級放個人位置、專案的放專案裡，你在終端機自己開 Codex／Copilot／Gemini 也會用到同一份；看板在專案裡產生的檔案不會進 git）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
-        ['Codex、Copilot、Gemini 的權限', '授權沿用各家自己的設定，看板不另外卡、也不把 Claude 的模式套過去：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy（終端機打 /permissions 也能改），要核准時授權卡會出現在對話裡，按了當場繼續；Copilot 照它儲存的授權（終端機 /permissions），Gemini 照它設定裡的 defaultApprovalMode，三家要核准時授權卡都出現在對話裡，按了當場繼續。例外只有兩個：你勾的全部不問（合作／排程）就是整台電腦放行、之後每一輪都一樣；看板自己的整合對話唯讀、不跳卡。Claude 對話照舊，授權卡是 Claude Code 自己跳的。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
+        ['Codex、Copilot、Gemini 的權限', '授權沿用各家自己的設定，看板不另外卡、也不把 Claude 的模式套過去：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy（終端機打 /permissions 也能改），要核准時授權卡會出現在對話裡，按了當場繼續；Copilot 的資料夾內讀檔、只碰資料夾內路徑的唯讀指令、資料夾內寫檔由看板自動核可（路徑有 ..、點開頭的資料夾與檔案如 .git、.claude、.vscode、Windows 裝置名稱如 CON、NUL、網路路徑除外；每次只放行那一步，步驟列上標「看板自動核可」），其他照它儲存的授權（終端機 /permissions），Gemini 照它設定裡的 defaultApprovalMode，三家要核准時授權卡都出現在對話裡，按了當場繼續。例外只有兩個：你勾的全部不問（合作／排程）就是整台電腦放行、之後每一輪都一樣；看板自己的整合對話唯讀、不跳卡。Claude 對話照舊，授權卡是 Claude Code 自己跳的。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
       ]) { const li = el('li'); li.append(el('b', '', t), '：' + d); ul.append(li); }
       more.append(ul); pane.append(more);
     }
@@ -12536,8 +12540,8 @@ function provModeText(provider, access, source, detail) {
     '看板不另外卡：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。終端機打 /permissions 也能改設定。' + tail];
   if (provider === 'gemini') return ['Gemini 授權照它自己的設定，要核准時會在這裡跳授權卡',
     '看板不另外卡：Gemini 照它設定裡的 defaultApprovalMode 決定能做什麼、什麼要先問；要問的時候授權卡就出現在這個對話裡，按了當場繼續。' + tail];
-  return ['Copilot 授權照它自己的設定（已儲存的授權），要核准時會在這裡跳授權卡',
-    '看板不另外卡：Copilot 照它儲存的授權決定能做什麼、什麼要先問，終端機打 /permissions 能改；要問的時候授權卡就出現在這個對話裡，按了當場繼續。模型由 Copilot 自己選（免費版只能自動選）。' + tail];
+  return ['Copilot 在專案資料夾內讀檔、跑唯讀指令、寫檔由看板自動核可，其他動作會在這裡跳授權卡',
+    '看板替你核可三種動作，每次只放行那一步：讀這個對話資料夾裡的檔案、單一一個、唯讀且路徑都在資料夾裡的指令（照 Copilot 自己的判斷；同一行串好幾個指令、這一輪殼層跑過可能換資料夾的步驟（你核可的、正在等你核可的、Copilot 授權或 hook 放行的，或不在讀檔、列目錄、git、搜尋這類清單上的指令）之後的相對路徑、重新導向寫檔、連網、用變數或 ~ 寫的路徑都不算）、寫到這個對話資料夾裡面的檔案；路徑有 ..、名稱以點開頭的資料夾或檔案（.git、.claude、.vscode、.github、.env 等）、Windows 裝置名稱（CON、NUL 等）、網路路徑一律除外；這幾步在步驟列上標「看板自動核可」。其他的——會改東西的指令、讀寫資料夾外、連網、MCP 工具、看板判斷不了的——照舊跳授權卡，按了當場繼續。Copilot 自己儲存的授權（終端機打 /permissions 能改）放行過的不會再問。模型由 Copilot 自己選（免費版只能自動選）。' + tail];
 }
 const MODE_TEXT = {
   default: ['改檔、跑指令前會先問你', '每個會改東西的動作都會先出現核可卡片'],
@@ -13801,7 +13805,9 @@ function editMsg(m, it) {
     await moveHeld(was, r.data.sessionId);
     await poll();
     if (r.data.sessionId === active) await loadHistory(true); else openChat(r.data.sessionId);   // (in place: the same conversation, read again without the part gone back from)
-    say(r.data.fromStart ? '已用改好的訊息重新開始這個對話' : '已從這則之前重來');
+    // Codex: the edit is sent, not done - Codex goes back first; that it did shows as the log cut (the reverted event), that
+    // it did not as the error in the conversation, so nothing is claimed here before it happened
+    say(r.data.fromStart ? '已用改好的訊息重新開始這個對話' : r.data.waitsRevert ? '已送出，等 Codex 退回到這則之前；退回後舊的那幾則會從畫面拿掉，沒退回會在對話裡說明' : '已從這則之前重來');
   });
 }
 
@@ -14007,12 +14013,22 @@ function tcopyAt(tw, b) {
   const t = tw.querySelector('table'), left = t ? t.offsetLeft + t.offsetWidth + 8 : 0, room = t && left + b.offsetWidth <= tw.clientWidth;
   b.style.left = room ? left + 'px' : ''; b.style.right = room ? 'auto' : '';
 }
+// A step failed (not refused): told live (a provider's completion, Claude's toolerr) or by the page of history read
+// (failed: lib/history.js readHistory, server.js /api/messages for Codex/Copilot/Gemini) - one rule for every provider
+const stepFailed = (it) => !!it && ((it.failed && !it.declined) || (!!it.useId && failedSteps.has(String(it.useId))));
+// The fold's line: how many steps, how many of them failed, and the last one
+function toolsSum(d, it) {
+  const n = d.querySelectorAll('.tl').length, bad = d.querySelectorAll('.tl.failed').length;
+  d.querySelector('summary').textContent = (n > 1 ? n + ' 個動作' + (bad ? '（' + bad + ' 個失敗）' : '') + '，最後一個：' : bad ? '失敗：' : '') + (it.tool || '動作') + ' ' + (it.text || '');
+}
 function toolLine(it) {
   // Opens to what the call actually did: the command, the content written, the change made. A call that arrived live
   // carries it; one read from the transcript is asked for when its line is opened (/api/tool).
-  if (!it.detail && !it.id) { const l = el('div', 'tl'); l.append(el('b', '', it.tool || '動作'), ' ' + (it.text || '')); l.title = it.text || ''; return l; }
-  const sid = active, l = el('details', 'tl'), sm = el('summary'), pre = it.detail ? el('pre', 'td', it.detail) : ld(el('pre', 'td', '讀取中…'));
-  sm.append(el('b', '', it.tool || '動作'), ' ' + (it.text || '')); sm.title = '按一下看它實際做了什麼';
+  // ok: a Copilot step the board approved by its own rule (option C, 2026-12-22: reads, read-only commands, writes in the folder) - said on its line
+  const bad = stepFailed(it), ok = !!it.boardOk && !bad, mark = () => (bad ? [' ', el('span', 'tf', '失敗')] : ok ? [' ', el('span', 'ta', '看板自動核可')] : []);
+  if (!it.detail && !it.id) { const l = el('div', 'tl' + (bad ? ' failed' : '')); l.append(el('b', '', it.tool || '動作'), ...mark(), ' ' + (it.text || '')); l.title = (bad ? '這一步失敗了：' : ok ? '看板自動核可（資料夾內讀檔、唯讀指令、資料夾內寫檔不跳卡）：' : '') + (it.text || ''); return l; }
+  const sid = active, l = el('details', 'tl' + (bad ? ' failed' : '')), sm = el('summary'), pre = it.detail ? el('pre', 'td', it.detail) : ld(el('pre', 'td', '讀取中…'));
+  sm.append(el('b', '', it.tool || '動作'), ...mark(), ' ' + (it.text || '')); sm.title = bad ? '這一步失敗了，按一下看錯誤內容' : (ok ? '看板自動核可（資料夾內讀檔、唯讀指令、資料夾內寫檔不跳卡）。' : '') + '按一下看它實際做了什麼';
   l.append(sm, pre);
   if (!it.detail) l.addEventListener('toggle', async () => {
     if (!l.open || l.dataset.got) return; l.dataset.got = '1';
@@ -14024,6 +14040,14 @@ function toolLine(it) {
   return l;
 }
 
+// One step's line drawn again where it stands (its completion, or its failure told after it), and its fold's line
+function redrawTool(it) {
+  if (!it._node || !it._node.isConnected) return;
+  const fold = it._node.closest('details.tools'), open = it._node.open;
+  const fresh = toolLine(it); if (open && fresh.tagName === 'DETAILS') fresh.open = true;
+  it._node.replaceWith(fresh); it._node = fresh;
+  if (fold) { const last = items.filter((x) => x && x.role === 'tool' && x._node && fold.contains(x._node)).pop() || it; toolsSum(fold, last); }
+}
 // Draws one item at the end of the column. Runs of tool calls fold into one line.
 function place(it) {
   const col = $('col');
@@ -14035,8 +14059,7 @@ function place(it) {
     let d = prev && prev.matches && prev.matches('details.tools') ? prev : null;
     if (!d) { d = el('details', 'tools'); d.append(el('summary')); col.insertBefore(d, before || null); }
     it._node = toolLine(it); d.append(it._node);
-    const n = d.querySelectorAll('.tl').length;
-    d.querySelector('summary').textContent = (n > 1 ? n + ' 個動作，最後一個：' : '') + (it.tool || '動作') + ' ' + (it.text || '');
+    toolsSum(d, it);
     return;
   }
   const n = node(it);
@@ -14687,20 +14710,19 @@ function onLive(ev) {
   }
   else if (ev.type === 'tool') {
     const was = ev.useId && items.find((x) => x.role === 'tool' && x.useId === ev.useId && x.running);
+    // a provider step that failed (not one the user refused) is a failed step as Claude's toolerr is: drawn so, and no way
+    // round a refused step (bypassOf) - 2026-12-22, it was drawn as if it had gone through
+    if (ev.toolFailed && !ev.declined && ev.useId) failedSteps.add(String(ev.useId));
     if (was) {
-      Object.assign(was, { tool: ev.tool, text: ev.text, detail: ev.detail, running: false, failed: !!ev.toolFailed, declined: !!ev.declined, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran, does: ev.does, key: ev.key });
-      if (was._node && was._node.isConnected) {
-        const fold = was._node.closest('details.tools');
-        const fresh = toolLine(was); was._node.replaceWith(fresh); was._node = fresh;
-        if (fold) { const n = fold.querySelectorAll('.tl').length;
-          fold.querySelector('summary').textContent = (n > 1 ? n + ' 個動作，最後一個：' : '') + (was.tool || '動作') + ' ' + (was.text || ''); }
-      }
+      Object.assign(was, { tool: ev.tool, text: ev.text, detail: ev.detail, running: false, failed: !!ev.toolFailed, declined: !!ev.declined, boardOk: !!(ev.boardOk || was.boardOk), sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran, does: ev.does, key: ev.key });
+      redrawTool(was);
     } else if (!(ev.useId && items.some((x) => x.role === 'tool' && x.useId === ev.useId && x.running))) {
-      append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, failed: !!ev.toolFailed, declined: !!ev.declined, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran, does: ev.does, key: ev.key });
+      append({ role: 'tool', useId: ev.useId, tool: ev.tool, text: ev.text, detail: ev.detail, failed: !!ev.toolFailed, declined: !!ev.declined, boardOk: !!ev.boardOk, sig: ev.sig, wrote: ev.wrote, wsig: ev.wsig, ran: ev.ran, does: ev.does, key: ev.key });
     }
     drawExtras(); queueDeniedBar();
   }   // (a step into a fold of steps: not a row of the conversation - the bar is told here)
-  else if (ev.type === 'toolerr') { if (ev.useId) failedSteps.add(String(ev.useId)); queueDeniedBar(); }
+  else if (ev.type === 'toolok') { const it = ev.useId && items.find((x) => x && x.role === 'tool' && x.useId === ev.useId); if (it && !it.boardOk) { it.boardOk = true; redrawTool(it); } }   // the board approved this step by its own rule (Copilot option C)
+  else if (ev.type === 'toolerr') { if (ev.useId) { failedSteps.add(String(ev.useId)); const it = items.find((x) => x && x.role === 'tool' && x.useId === ev.useId); if (it) redrawTool(it); } queueDeniedBar(); }
   else if (ev.type === 'denied') append({ role: 'denied', useId: ev.useId, reason: ev.reason });
   // (one read from the transcript already, by its id there: told late, it was drawn twice - 2026-12-23)
   else if (ev.type === 'peer') { if (!(ev.id && items.some((x) => x.id === ev.id))) append({ id: ev.id || undefined, role: 'peer', dir: ev.dir, useId: ev.useId, to: ev.to, name: ev.name, text: ev.text, ts: ev.ts, sub: ev.sub === true }); }
@@ -14709,6 +14731,8 @@ function onLive(ev) {
   else if (ev.type === 'peerfail') append({ role: 'peerfail', useId: ev.useId, reason: ev.reason });
   else if (ev.type === 'error') append({ role: 'error', text: ev.text });
   else if (ev.type === 'notice') append({ role: 'notice', text: ev.text, cmd: ev.cmd });
+  // a Codex edit went back (lib/chat.js revertDone/settleUnsure): the board's log was cut, read again now rather than at turn end
+  else if (ev.type === 'reverted') { loadHistory(false, true); }
   else if (ev.type === 'permission') { pending.set(ev.requestId, ev); const stick = nearBottom(); drawExtras(); if (stick) toBottom(); }
   else if (ev.type === 'permission-done') { pending.delete(ev.requestId); drawExtras(); }
   else if (ev.type === 'state') {

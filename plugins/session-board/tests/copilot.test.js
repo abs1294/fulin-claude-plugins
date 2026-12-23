@@ -35,15 +35,15 @@ test('args: headless stdio server only, whatever access/session/images an old ca
 });
 
 test('session/send params: user input declared, read-only is manual mode, pictures are attachments', () => {
-  assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj' }), { interaction: { requestUserInput: true }, workingDirectory: '/proj' },
+  assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj' }), { requestPermission: true, interaction: { requestUserInput: true }, workingDirectory: '/proj' },
     'ordinary: no permissions mode, Copilot\'s own mode and saved approvals decide what asks');
-  assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj', access: 'full' }), { interaction: { requestUserInput: true }, workingDirectory: '/proj', permissions: { mode: 'allow-all' } },
+  assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj', access: 'full' }), { requestPermission: true, interaction: { requestUserInput: true }, workingDirectory: '/proj', permissions: { mode: 'allow-all' } },
     '全部不問 is whole-machine allow-all, not policy on surfaced requests only');
   assert.deepStrictEqual(Copilot.sessionParams({ cwd: '/proj', access: 'read-only' }),
-    { interaction: { requestUserInput: true }, workingDirectory: '/proj', permissions: { mode: 'manual' } },
+    { requestPermission: true, interaction: { requestUserInput: true }, workingDirectory: '/proj', permissions: { mode: 'manual' } },
     'no read-only mode exists: manual makes every request surface for rejection');
   assert.deepStrictEqual(Copilot.sessionParams({ sessionId: 'cp-1', cwd: '/proj' }),
-    { interaction: { requestUserInput: true }, sessionId: 'cp-1', workingDirectory: '/proj' }, 'resume carries the stored id');
+    { requestPermission: true, interaction: { requestUserInput: true }, sessionId: 'cp-1', workingDirectory: '/proj' }, 'resume carries the stored id');
   assert.ok(!('sessionId' in Copilot.sessionParams({ sessionId: '--yolo' })), 'a session id is never an option');
   assert.ok(!('model' in Copilot.sessionParams({ cwd: '/proj' })), 'no model chosen: the free plan auto-selects');
   assert.deepStrictEqual(Copilot.sendParams({ sessionId: 'cp-1', text: '看圖', images: ['/x/a.png', '', 3] }),
@@ -183,6 +183,67 @@ test('normalize: session, message, tool start+complete joined, result, unknown k
     const w = Copilot.normalize({ type: 'session.warning', data: { message: t } }, pending)[0];
     assert.deepStrictEqual([w.type, w.quotaExhausted], ['notice', undefined], 'approaching, not exhausted: ' + t);
   }
+});
+
+test('every session declares requestPermission, or Copilot never asks and denies (measured 2026-12-22)', () => {
+  // Copilot CLI 1.0.129: without requestPermission no permission.requested
+  // comes at all and a read fails as "Permission denied. The required
+  // approval was not received." - with it the read is asked and runs
+  for (const o of [{ cwd: '/p' }, { cwd: '/p', access: 'full' }, { cwd: '/p', access: 'read-only' }, { cwd: '/p', sessionId: 'cp-1' }, {}])
+    assert.strictEqual(Copilot.sessionParams(o).requestPermission, true, 'create and resume, every access: ' + JSON.stringify(o));
+});
+
+test('Copilot bookkeeping events are not steps; acts, failures and unknown families still are (2026-12-22)', () => {
+  const pending = new Map();
+  // the event types one real turn sent over the wire (Copilot CLI 1.0.129)
+  // that nobody did - each was a tool line before
+  const quiet = [
+    ['session.managed_settings_resolved', { source: 'none' }], ['session.indexed_search', {}], ['pending_messages.modified', {}],
+    ['session.mcp_server_status_changed', { serverName: 'playwright', status: 'pending' }],
+    ['session.mcp_server_status_changed', { serverName: 'playwright', status: 'connected', configSource: 'user' }],
+    ['session.mcp_server_tools_loaded', { serverName: 'playwright', toolCount: 25 }], ['session.title_changed', { title: 't' }],
+    ['commands.changed', { commands: [] }], ['session.auto_mode_resolved', { chosenModel: 'm' }], ['session.skills_loaded', { skills: [] }],
+    ['session.mcp_servers_loaded', { servers: [] }], ['session.tools_updated', { model: 'm' }], ['instruction.update', { content: 'x' }],
+    ['session.info', { infoType: 'search_subagent_exploration_guidance', message: 'Search-subagent exploration guidance: disabled.' }],
+    ['model.call_start', { turnId: '0', model: 'm' }], ['model.model_call_started', { kind: 'model_call_started', model: 'm' }],
+    ['model.call_finished', { turnId: '0', outcome: 'success' }], ['model.call_final_result', { model: 'm', result: 'success' }],
+    ['session.usage_checkpoint', { totalPremiumRequests: 1 }], ['session.usage_record', {}], ['session.tool_baseline', { model: 'm' }],
+    ['session.context_changed', { cwd: '/p' }], ['assistant.idle', {}], ['assistant.intent', { intent: 'Reading' }],
+    ['tool.shell_output', { toolCallId: 't1', output: 'partial' }], ['sandbox.decision', { allowed: true }]];
+  for (const [type, data] of quiet)
+    assert.deepStrictEqual(Copilot.normalize({ type, data, id: 'x', timestamp: 't', parentId: 'p' }, pending), [], type + ' is bookkeeping, not a step');
+  // still drawn: a failure in a bookkeeping family, a human-readable info,
+  // subagent/skill acts, and a family nobody has seen yet
+  const line = (type, data) => Copilot.normalize({ type, data }, pending);
+  const mcpFail = line('session.mcp_server_status_changed', { serverName: 'github', status: 'failed' });
+  assert.deepStrictEqual([mcpFail.length, mcpFail[0].type, mcpFail[0].text], [1, 'tool', 'github'], 'a bookkeeping event that went wrong is a line');
+  assert.strictEqual(line('model.call_failed', { model: 'm' }).length, 1, 'a failed model call is a line');
+  assert.strictEqual(line('session.info', { infoType: 'model_switched', message: 'Switched to a cheaper model' })[0].text, 'Switched to a cheaper model', 'info for a person stays');
+  assert.strictEqual(line('subagent.selected', { agentName: 'explore' }).length, 1, 'subagent.* is an act');
+  assert.strictEqual(line('brandnew.thing', { message: 'hi' })[0].tool, 'brandnew.thing', 'an unknown family is one line, not silence');
+  // session.start / resume carrying a session id are still session facts
+  assert.deepStrictEqual(line('session.start', { sessionId: 's-1', selectedModel: 'auto' }), [{ type: 'session', sessionId: 's-1', model: 'auto' }]);
+  assert.deepStrictEqual(line('session.resume', { sessionId: 's-1' }), [{ type: 'session', sessionId: 's-1', model: '' }]);
+  assert.deepStrictEqual(line('session.title_changed', { sessionId: 's-1', title: 't' }), [{ type: 'session', sessionId: 's-1' }], 'a session.* event naming the session is still a session fact');
+});
+
+test('a tool failure keeps the error words: error is an object {message, code} on the wire (2026-12-22)', () => {
+  const pending = new Map();
+  Copilot.normalize({ type: 'tool.execution_start', data: { toolCallId: 'c1', toolName: 'view', arguments: { path: '/w/a.txt' } } }, pending);
+  const [t] = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 'c1', success: false,
+    error: { message: 'Permission denied. The required approval was not received.', code: 'denied' } } }, pending);
+  assert.deepStrictEqual([t.tool, t.toolFailed, t.detail], ['Read', true, 'Permission denied. The required approval was not received.']);
+  const [u] = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 'c2', toolName: 'bash', success: false, error: { message: 'boom', code: 'E_X' } } }, pending);
+  assert.strictEqual(u.detail, 'boom（E_X）', 'a code the message does not already say rides along');
+  const [v] = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 'c3', toolName: 'bash', success: false, error: { message: 'exit 2' }, result: { content: 'partial out' } } }, pending);
+  assert.strictEqual(v.detail, 'exit 2\npartial out', 'the error first, the output kept');
+  const [w] = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 'c4', toolName: 'bash', success: false, error: 'plain' } }, pending);
+  assert.strictEqual(w.detail, 'plain', 'an older string error still works');
+  const [ok] = Copilot.normalize({ type: 'tool.execution_complete', data: { toolCallId: 'c5', toolName: 'bash', success: true, result: { content: 'fine' } } }, pending);
+  assert.deepStrictEqual([ok.toolFailed, ok.detail], [false, 'fine']);
+  const sub = Copilot.normalize({ type: 'subagent.failed', data: { toolCallId: 's9', agentName: 'x', error: { message: 'sub broke' } } }, pending);
+  assert.strictEqual(sub[0].detail, 'sub broke', 'a subagent failure object keeps its words too');
+  assert.strictEqual(Copilot.normalize({ type: 'session.error', data: { error: { message: 'net down', code: 'ENET' } } }, pending)[0].text, 'net down（ENET）', 'session.error with only an error object');
 });
 
 test('quota errors are told from ordinary failures', () => {

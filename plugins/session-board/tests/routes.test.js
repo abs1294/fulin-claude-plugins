@@ -1596,7 +1596,7 @@ test('a board conversation: new, role, send, stream, approval, stop, commands, s
   const cut0 = (await get('/api/messages?sid=' + RW)).json.cut;
   assert.strictEqual(cut0, (await get('/api/messages?sid=' + RW + '&before=100')).json.cut, 'the same cut for every page while nothing is gone back from');
   const rw = await post('/api/rewind', { sessionId: RW, at: uuid(83), text: '改過的第二句' });
-  assert.strictEqual(rw.status, 200); assert.deepStrictEqual([rw.json.fromStart, rw.json.inPlace, rw.json.sessionId], [undefined, true, RW], 'the same conversation');
+  assert.strictEqual(rw.status, 200); assert.deepStrictEqual([rw.json.fromStart, rw.json.inPlace, rw.json.sessionId, rw.json.waitsRevert], [undefined, true, RW, undefined], 'the same conversation (Claude: done, nothing to wait for)');
   // pages read before it no longer fit: another cut, the page lets them go (review 2026-12-08)
   assert.ok(/^[0-9a-f]{16}$/.test(cut0) && (await get('/api/messages?sid=' + RW)).json.cut !== cut0, 'gone back from: another cut');
   const rwc = channels.get(RW), rwFile = path.join(CLAUDE, 'projects', S.encodeCwd(WORK), RW + '.jsonl');

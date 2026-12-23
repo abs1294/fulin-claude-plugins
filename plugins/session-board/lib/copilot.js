@@ -60,8 +60,17 @@ function argsFor() { return ['--headless', '--no-auto-update', '--stdio']; }
 // session.create / session.resume params (the caller picks the method by
 // whether a stored session id is present, as Codex's threadParams).
 // interaction.requestUserInput declares that this client answers
-// userInput.request (the ask-user form); permission.requested events
-// come to the session's owning connection either way. An ordinary
+// userInput.request (the ask-user form). requestPermission: true declares
+// that this client answers permission.requested - always sent, as the
+// official SDK does on both create and resume (@github/copilot-sdk 1.0.34,
+// dist/client.js). Measured 2026-12-22 against Copilot CLI 1.0.129:
+// without it no permission.requested event comes at all and a file read
+// fails within milliseconds as tool.execution_complete success:false,
+// error {message:"Permission denied. The required approval was not
+// received.", code:"denied"}; with it the read arrives as
+// permission.requested (kind:'read') and runs once approved. Every access
+// needs it: an ordinary turn for its card, read-only for accessDecision
+// to get the chance to reject a non-read, full is unharmed. An ordinary
 // turn sends no permission mode, so Copilot's own mode and saved
 // approvals decide what asks; full sends 'allow-all' (全部不問 is
 // whole-machine); read-only sends 'manual' - the
@@ -71,7 +80,7 @@ function argsFor() { return ['--headless', '--no-auto-update', '--stdio']; }
 // resumed or handed back as an option.
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 function sessionParams(o = {}) {
-  const p = { interaction: { requestUserInput: true } };
+  const p = { requestPermission: true, interaction: { requestUserInput: true } };
   // A collaboration member's board messaging tool (lib/collabrelay.js):
   // session-only mcpServers, never written into Copilot's own config.
   if (o.mcpEntry) p.mcpServers = require('./collabrelay').copilotServers(o.mcpEntry);
@@ -179,6 +188,11 @@ const isQuotaWarning = (text) => quotaSays(text, [QUOTA_LIST]);             // a
 
 const str = Codex.str;   // shared cap (lib/codex.js)
 // skill name -> unpaired draws this turn: + drawn by the skill tool, - by skill.invoked
+// The steps the board approved by its own rule this turn (toolCallIds), kept
+// beside the starts in the same per-turn map: noteBoardOk records one when the
+// board answers a permission request, the step's completion carries it.
+const boardOkSet = (pending) => { if (!(pending.get('__boardOk') instanceof Set)) pending.set('__boardOk', new Set()); return pending.get('__boardOk'); };
+function noteBoardOk(pending, req) { const id = str(req && req.toolCallId, 80); if (id && pending) boardOkSet(pending).add(id); return id; }
 const skillPairs = (pending) => { if (!(pending.get('__skills') instanceof Map)) pending.set('__skills', new Map()); return pending.get('__skills'); };
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 
@@ -195,13 +209,53 @@ function toolText(name, a) {
 // facts the caller records. `pending` joins a tool's start (name +
 // arguments) to its completion (result), so a tool is drawn once, with
 // its outcome - the caller keeps one Map per turn. Events the board has
-// no use for are listed explicitly; anything else unknown becomes a tool
+// no use for are listed (QUIET) or ruled out by family (BOOKKEEPING,
+// below); anything else unknown becomes a tool
 // line named by its type, so a new CLI version's events are seen, not
 // lost. permission.requested is NOT normalized: it is not a thing that
 // happened, it is a question the caller answers with a card and
 // handlePendingPermissionRequest, so here it (and its completion) yield
 // nothing rather than a tool line.
 const QUIET = new Set(['user.message', 'system.message', 'assistant.turn_end', 'assistant.message_delta', 'assistant.reasoning_delta', 'hook.start', 'hook.end', 'session.shutdown', 'session.truncation', 'permission.requested', 'permission.completed']);
+// Copilot's own bookkeeping, by family not by name (2026-12-22): a turn
+// over the wire (Copilot CLI 1.0.129) also sends 24-34 events nobody did -
+// session.mcp_server_status_changed / _tools_loaded / mcp_servers_loaded /
+// skills_loaded / tools_updated / title_changed / context_changed /
+// managed_settings_resolved / auto_mode_resolved / usage_checkpoint /
+// usage_record / tool_baseline, model.call_start / model_call_started /
+// call_finished / call_final_result, commands.changed,
+// pending_messages.modified, instruction.update, assistant.idle - and
+// each used to become a tool line, because they carry no sessionId to be
+// taken as a session fact. Not an act of the user or the model, so not
+// drawn: the whole session.* / model.* / commands.* / pending_messages.* /
+// instruction.* / sandbox.* / system.* / hook.* families (lifecycle,
+// loading, billing, cache, model-call start/end, sandbox decisions,
+// command list), assistant.* beyond the cases handled above (idle,
+// intent, streaming), and tool.* beyond start/complete (streamed output
+// such as tool.shell_output or partial results: the completion already
+// carries the result, so the step is drawn once). Still drawn: anything
+// whose type or status says it failed / errored / warned (a bookkeeping
+// event that went wrong is worth a line, e.g. an MCP server status
+// 'failed'), session.info - Copilot's message for a human to read -
+// unless its infoType is a *guidance* note to the model, and every other
+// family (subagent.*, skill.*, and families a later CLI adds): one line,
+// not silence.
+const BOOKKEEPING = /^(?:session|model|commands|pending_messages|instruction|sandbox|system|hook)\.|^assistant\.(?!message$|reasoning$|turn_start$|usage$|error$)|^tool\.(?!execution_start$|execution_complete$)/;
+const LOOKS_WRONG = /error|fail|warn|denied/i;
+function bookkeeping(type, d) {
+  if (LOOKS_WRONG.test(type) || LOOKS_WRONG.test(typeof d.status === 'string' ? d.status : '') || LOOKS_WRONG.test(typeof d.outcome === 'string' ? d.outcome : '')) return false;
+  if (type === 'session.info') return /guidance/i.test(String(d.infoType || '')) || !str(d.message, 300).trim();
+  return BOOKKEEPING.test(type);
+}
+// A tool error is an object {message, code} on the wire (2026-12-22,
+// "Permission denied. The required approval was not received.", code
+// "denied"), or a bare string on older shapes: its words, never dropped.
+const errText = (v) => {
+  if (typeof v === 'string') return v;
+  if (!v || typeof v !== 'object') return '';
+  const m = str(v.message, 2000), c = str(v.code, 80);
+  return m && c && !m.includes(c) ? m + '（' + c + '）' : m || c;
+};
 function normalize(e, pending = new Map()) {
   if (!e || typeof e !== 'object' || typeof e.type !== 'string') return [];
   const d = e.data && typeof e.data === 'object' ? e.data : {};
@@ -257,11 +311,11 @@ function normalize(e, pending = new Map()) {
     case 'subagent.failed': {
       const id = str(d.toolCallId || d.id, 80);
       const was = pending.get(id);
-      if (was && !was.subOnly) { if (e.type === 'subagent.failed') was.subFailed = str(d.error, 1000) || '子代理失敗'; return []; }   // the task tool's completion ends the step, with the result
+      if (was && !was.subOnly) { if (e.type === 'subagent.failed') was.subFailed = str(errText(d.error), 1000) || '子代理失敗'; return []; }   // the task tool's completion ends the step, with the result
       pending.delete(id);
       const name = str(d.agentDisplayName || d.agentName, 80);
       return [{ type: 'tool', useId: id, tool: 'Task', rawTool: 'task', toolInput: { description: name },
-        toolFailed: e.type === 'subagent.failed', text: name, detail: str(d.error, 1000) }];
+        toolFailed: e.type === 'subagent.failed', text: name, detail: str(errText(d.error), 1000) }];
     }
     case 'tool.execution_complete': {
       const id = str(d.toolCallId || d.id, 80), was = pending.get(id) || {};
@@ -273,8 +327,12 @@ function normalize(e, pending = new Map()) {
         sk.set(sn, (sk.get(sn) || 0) + 1);   // a later skill.invoked is the same act
       }
       const res = d.result && typeof d.result === 'object' ? d.result : {};
-      const detail = str(typeof d.result === 'string' ? d.result : res.content || res.output || d.output || d.error || was.subFailed, 2000).trim();
       const failed = d.success === false || res.success === false || !!d.error || !!res.error || (Number.isInteger(d.exitCode) && d.exitCode !== 0) || !!was.subFailed;
+      // the output, and on a failure the error's own words first (an
+      // object {message, code}, 2026-12-22 - str() of it was '')
+      const out = str(typeof d.result === 'string' ? d.result : res.content || res.output || d.output, 2000).trim();
+      const err = str(errText(d.error) || errText(res.error) || was.subFailed, 2000).trim();
+      const detail = str(failed && err && out && out !== err ? err + '\n' + out : out || err, 2000);
       // Background shells (Copilot CLI shell suite, 2026-12-22): bash /
       // powershell with mode:'async' (or detach) return at launch with a
       // shellId; a sync command still running at initial_wait moves to the
@@ -290,7 +348,9 @@ function normalize(e, pending = new Map()) {
         bg = { id: 'copilot:' + (shellId || id), state: 'running' };
       else if (doneMark) bg = { id: 'copilot:' + doneMark[1], state: doneMark[2] === '0' ? 'completed' : 'failed' };
       else if (/^stop_(bash|powershell)$/.test(name) && shellId) bg = { id: 'copilot:' + shellId, state: 'killed' };
-      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: a, toolFailed: failed, text: toolText(name, was.args), detail, ...(bg ? { bg } : {}) }];
+      // boardOk: the board approved this step by its own rule (accessDecision, option C) - said on its line
+      const ok = boardOkSet(pending), boardOk = !!id && ok.has(id); if (id) ok.delete(id);
+      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: a, toolFailed: failed, text: toolText(name, was.args), detail, ...(bg ? { bg } : {}), ...(boardOk ? { boardOk: true } : {}) }];
     }
     case 'assistant.usage':   // per model call, when a CLI version lets it through (some filter it out)
       return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0, model: str(d.model, 60) || undefined }];
@@ -311,7 +371,7 @@ function normalize(e, pending = new Map()) {
     case 'warning': {
       // a warning event is a notice, not a failure (2026-12-19, as Codex's):
       // said once per conversation by lib/chat.js, never quota, never red
-      const text = str(d.message || e.message || d.error, 1000);
+      const text = str(d.message || e.message || errText(d.error), 1000);
       if (!text) return [];
       // a warning naming the quota running out is the relay signal, not a
       // once-per-conversation yellow card (review 2026-12-20, the same gate
@@ -322,7 +382,7 @@ function normalize(e, pending = new Map()) {
     case 'session.error':
     case 'assistant.error':
     case 'error': {
-      const text = str(d.message || e.message || d.error, 1000) || 'Copilot 出錯了';
+      const text = str(d.message || e.message || errText(d.error), 1000) || 'Copilot 出錯了';
       return [{ type: 'error', text, quotaExhausted: isQuotaError(text) }];
     }
     case 'session.idle': {
@@ -330,7 +390,7 @@ function normalize(e, pending = new Map()) {
       // the result shape the caller already counts. Idle reports no
       // usage, so credits/premiumRequests stay unknown (null), and a
       // failure that preceded it was already its own session.error.
-      const text = str(d.message || e.message || (d.error && typeof d.error === 'object' ? d.error.message : d.error), 1000);
+      const text = str(d.message || e.message || errText(d.error), 1000);
       return [{
         type: 'result', isError: !!text, text,
         sessionId: sid || undefined,
@@ -342,7 +402,7 @@ function normalize(e, pending = new Map()) {
       // the old one-shot run's final record, kept defensively: sessionId + exitCode, usage with premiumRequests on older CLIs; AI
       // Credits figures, if a version reports them, are picked up defensively - absent is unknown
       const u = (e.usage && typeof e.usage === 'object' ? e.usage : d.usage && typeof d.usage === 'object' ? d.usage : {});
-      const text = str(d.message || e.message || d.error, 1000);
+      const text = str(d.message || e.message || errText(d.error), 1000);
       const isError = (Number.isInteger(e.exitCode) && e.exitCode !== 0) || d.success === false;
       return [{
         type: 'result', isError: !!isError, text: isError ? text || '這一輪失敗了' : '',
@@ -355,8 +415,9 @@ function normalize(e, pending = new Map()) {
     default:
       if (QUIET.has(e.type)) return [];
       if (sid && e.type.startsWith('session.')) return [{ type: 'session', sessionId: sid }];
-      // subagent.*, session.info, kinds added later: one line, not silence
-      return [{ type: 'tool', useId: '', tool: str(e.type, 80), text: str(d.message || d.name || d.model || d.selectedModel, 300), detail: '' }];
+      if (bookkeeping(e.type, d)) return [];   // Copilot's own lifecycle, not a step (BOOKKEEPING above)
+      // subagent.*, session.info, failures, kinds added later: one line, not silence
+      return [{ type: 'tool', useId: '', tool: str(e.type, 80), text: str(d.message || errText(d.error) || d.name || d.serverName || d.model || d.selectedModel, 300), detail: '' }];
   }
 }
 
@@ -434,12 +495,198 @@ function approvalDecision(choice, req) {
 // read requests only, rejecting shell/write/url/memory/mcp/custom-tool/
 // hook and anything unknown. That rejection is the read-only guarantee:
 // no permission mode says read-only (sessionParams), so a request that
-// is not a read must not run. An ordinary turn returns null: the user
-// gets the card.
-function accessDecision(access, req) {
+// is not a read must not run. An ordinary turn (access '') is answered by
+// the board for the safe kinds only (autoApproves below, option C
+// 2026-12-22) and returns null for everything else: the user gets the card.
+// Copilot's shell tools (the shell itself and the ones that write to a running one): broad on purpose -
+// a name taken for a shell only ever costs a card later in the turn
+function isShellTool(name) { return typeof name === 'string' && /powershell|pwsh|bash|zsh|shell|\bsh\b|cmd|terminal/i.test(name); }
+// A shell step the board approved leaves the shell where it was only when its command is one known not to
+// move it (review 2026-12-23 round 4): Copilot's readOnly means "changes no file", not "stays put", and the
+// ways to change folder cannot be listed (cd, sl, pushd, chdir, functions...). So a list of commands that
+// read and never move; anything else the board approved counts as having moved the shell.
+const STAYS = new Set(['get-content', 'gc', 'cat', 'type', 'get-childitem', 'gci', 'ls', 'dir', 'select-string', 'sls',
+  'get-item', 'gi', 'test-path', 'measure-object', 'get-date', 'get-location', 'gl', 'pwd', 'resolve-path', 'rvpa',
+  'git', 'rg', 'grep', 'findstr', 'head', 'tail', 'wc', 'echo', 'write-output', 'get-filehash', 'file', 'stat', 'find']);
+function keepsShellPlace(req) {
+  if (!obj(req) || req.kind !== 'shell') return false;
+  const cmds = Array.isArray(req.commands) ? req.commands : [], segs = Array.isArray(req.commandSegments) ? req.commandSegments : [];
+  if (cmds.length !== 1 || segs.length !== 1) return false;
+  const name = (x) => (typeof x === 'string' ? x.toLowerCase().replace(/\.exe$/, '') : '');
+  const a = name(obj(cmds[0]) && cmds[0].identifier), b = name(obj(segs[0]) && segs[0].identifier);
+  return !!a && a === b && STAYS.has(a);
+}
+function accessDecision(access, req, o = {}) {
   if (access === 'full') return { kind: 'approve-once' };
   if (access === 'read-only') return { kind: req && req.kind === 'read' ? 'approve-once' : 'reject' };
+  if (!access && autoApproves(req, o.cwd, o.platform, { shellMoved: !!o.shellMoved })) return { kind: 'approve-once', board: true };
   return null;
+}
+
+// An ordinary Copilot conversation's board auto-approval (2026-12-22, user's
+// option C: 一直跳卡不像 Claude): approve-once - never for the session - for
+// a read inside the conversation's folder, a read-only shell command whose
+// paths all stay inside it, and a write inside it. Everything else, and
+// anything the board cannot tell, is the card.
+//
+// An allow-list on every level, failing to the card (security reviews
+// 2026-12-23). The first version listed the dangerous fields it knew and
+// trusted the rest (`echo hi > ..\out.txt` was approved); the second still
+// let a missing field pass and resolved paths before judging them (a link
+// plus .. on Mac read outside; a \\host\share path made the board itself
+// open a network connection). Now:
+// - the request's own fields: every one must be a field the board knows for
+//   its kind (KNOWN below, recorded from the real Copilot CLI 1.0.129), and
+//   every field that carries a risk must be there with a value the board
+//   accepts. A field Copilot adds later, or one it leaves out, is the card.
+// - a path: judged as text first (pathPlace), nothing touched on disk or the
+//   network until the text is a plain path below the folder.
+// Limits, said plainly: possiblePaths is Copilot's own guess at the paths a
+// command touches - a path it does not list (an option-glued path, a path
+// built inside a program) is not seen; Copilot's own readOnly is still the
+// judgment of what a command does (git log runs a pager a local .git/config
+// names); a hard link inside the folder to a file outside looks like a file
+// inside. The board only narrows what Copilot already calls safe.
+const INFO = ['intention', 'toolCallId', 'canOfferSessionApproval'];   // describe the request, carry no risk
+const KNOWN = {
+  read: ['kind', 'path', ...INFO],
+  write: ['kind', 'fileName', 'fileEdits', 'diff', 'newFileContents', ...INFO],
+  shell: ['kind', 'fullCommandText', 'shellType', 'commands', 'commandSegments', 'possiblePaths', 'possibleUrls',
+    'hasParseErrors', 'hasWriteFileRedirection', 'readOnly', ...INFO],
+};
+const CMD_KEYS = ['identifier', 'readOnly', 'allowMatchIdentifier'];
+const SEG_KEYS = ['identifier', 'fullCommandText', 'allowMatchIdentifier', 'staticTokens', 'hasUnboundExecutableContent', 'workingDirectory'];
+const obj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+const onlyKeys = (x, keys) => obj(x) && Object.keys(x).every((k) => keys.includes(k));
+function autoApproves(req, cwd, platform = process.platform, o = {}) {
+  if (!platform) platform = process.platform;   // accessDecision passes o.platform, undefined outside tests
+  const r = obj(req) ? req : null;
+  if (!r || !Object.prototype.hasOwnProperty.call(KNOWN, r.kind) || !onlyKeys(r, KNOWN[r.kind])) return false;
+  if (r.kind === 'read') return pathPlace(r.path, cwd, platform) !== 'out';
+  if (r.kind === 'write') {
+    // a patch can touch several files, and move one (before and after differ): every path it names is judged
+    if (pathPlace(r.fileName, cwd, platform) !== 'in') return false;
+    const e = r.fileEdits;
+    if (!Array.isArray(e) || e.length === 0) return false;
+    return e.every((x) => onlyKeys(x, ['before', 'after']) && (x.before || x.after)
+      && ['before', 'after'].every((side) => x[side] === undefined || x[side] === null
+        || (onlyKeys(x[side], ['path', 'content']) && pathPlace(x[side].path, cwd, platform) === 'in')));
+  }
+  // shell
+  const cmds = r.commands, segs = r.commandSegments, paths = r.possiblePaths, urls = r.possibleUrls;
+  if (r.hasParseErrors !== false || r.readOnly !== true || r.hasWriteFileRedirection !== false) return false;
+  if (!Array.isArray(urls) || urls.length !== 0) return false;
+  // one command, one segment (review 2026-12-23): a relative path is where the command runs, and a line of
+  // several commands can move that (Set-Location sub; Get-Content link\x - through a link inside sub to
+  // outside). The ways to change the place are too many to list; a chain is the card.
+  if (!Array.isArray(cmds) || cmds.length !== 1 || !cmds.every((x) => onlyKeys(x, CMD_KEYS) && x.readOnly === true)) return false;
+  if (!Array.isArray(segs) || segs.length !== 1) return false;
+  const seg = segs[0];
+  if (!onlyKeys(seg, SEG_KEYS) || seg.hasUnboundExecutableContent !== false || !Array.isArray(seg.staticTokens)) return false;
+  // a relative path from the command's own working directory, an absolute one from the folder. The working
+  // directory must itself be absolute (the real CLI always sends it so) and inside: a relative one names no
+  // place to start from - the card, never the folder in its stead.
+  const abs = (x) => typeof x === 'string' && (platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(x) : x.startsWith('/'));
+  const wd = seg.workingDirectory;
+  if (!abs(wd) || pathPlace(wd, cwd, platform) === 'out') return false;
+  // the turn's shell moved by a step the board did not approve (chat.js shellMoved): workingDirectory is
+  // what Copilot believes, not where the shell is - a relative path is the card from then on
+  if (!Array.isArray(paths) || !paths.every((x) => typeof x === 'string'
+    && (abs(x) || !o.shellMoved) && pathPlace(x, abs(x) ? cwd : wd, platform) !== 'out')) return false;
+  return true;
+}
+
+// Whether a path lies inside folder (2026-12-22, judged as text first
+// 2026-12-23): 'in' (inside), 'self' (the folder itself - a read or a
+// command's path may name it, a write may not) or 'out'.
+// 1. The text, before anything is touched: the folder must be an absolute
+//    local path (a drive path on Windows, / elsewhere); the target, relative
+//    or absolute, is split into names, and every name below the folder must
+//    be a plain one. Out, for any of: .. (never resolved: on Mac and Linux a
+//    link followed by .. goes where the text does not say); a name starting
+//    with a dot (.git, .claude, .vscode, .env - what is written there runs or
+//    is read later, outside any card; any case); a colon (Windows streams
+//    a.txt:x, drive-relative C:x); trailing dot or space (Windows drops
+//    them); a device name (CON, NUL, COM1, LPT1, AUX, PRN, CONIN$ - with or
+//    without an extension, any case); characters a shell or Windows treats
+//    specially ($ % ` ~ at the start, * ? < > | " and control characters);
+//    a UNC or device path (\\host, \\?\, \\.\), another drive, a
+//    path not under the folder as text. These are judged on every platform:
+//    the stricter rule only ever costs a card.
+// 2. Then the disk, only below the folder: the nearest part that exists put
+//    through realpath, so a link or junction inside the folder that points
+//    out is out, and a Windows short name (CLAUDE~1) is seen as what it is;
+//    names below the folder compared again after that. Without case on
+//    Windows, with case elsewhere (Mac's default volume has no case either -
+//    the stricter compare only costs a card).
+const DEVICE = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$|clock\$)(\..*)?$/i;
+const plainName = (n) => !!n && n !== '..' && !n.startsWith('.') && !/[:*?<>|"\u0000-\u001f]/.test(n)
+  && !/[. ]$/.test(n) && !DEVICE.test(n) && !/[$%`]/.test(n) && !/^~/.test(n);
+function pathPlace(target, folder, platform = process.platform) {
+  if (typeof target !== 'string' || !target || typeof folder !== 'string' || !folder) return 'out';
+  const win = platform === 'win32';
+  const P = win ? require('path').win32 : require('path').posix;
+  const split = (x) => x.split(win ? /[\\/]+/ : /\/+/);
+  // the folder: absolute, local
+  if (win ? !/^[A-Za-z]:[\\/]/.test(folder) : !folder.startsWith('/')) return 'out';
+  if (/[\u0000-\u001f]/.test(folder)) return 'out';
+  const fParts = split(folder.slice(win ? 3 : 1)).filter((n) => n && n !== '.');
+  if (fParts.includes('..')) return 'out';
+  // the target, as text
+  let names;
+  const fold = (x) => (win ? x.toLowerCase() : x);
+  // an absolute target is under the folder as text - the folder as given, or (a folder opened through a link,
+  // a file named by its real path) the folder's own realpath: the folder is a local path, so following it is safe
+  const bases = [fParts];
+  if (platform === process.platform) {
+    try {
+      const rf = require('fs').realpathSync.native(folder);
+      if (win ? /^[A-Za-z]:[\\/]/.test(rf) : rf.startsWith('/')) bases.push(split(rf.slice(win ? 3 : 1)).filter((n) => n && n !== '.'));
+    } catch (e) { /* the folder is not there: the text alone */ }
+  }
+  const below = (tParts) => {
+    for (const fp of bases) {
+      if (tParts.length >= fp.length && fp.every((n, i) => fold(n) === fold(tParts[i]))) return tParts.slice(fp.length);
+    }
+    return null;
+  };
+  if (win ? /^[\\/]/.test(target) : false) return 'out';   // \\host, \\?\, \\.\, a path from the drive's root
+  if (win && /^[A-Za-z]:/.test(target)) {
+    if (!/^[A-Za-z]:[\\/]/.test(target) || fold(target[0]) !== fold(folder[0])) return 'out';   // C:x, another drive
+    names = below(split(target.slice(3)).filter((n) => n && n !== '.'));
+    if (!names) return 'out';
+  } else if (!win && target.startsWith('/')) {
+    names = below(split(target.slice(1)).filter((n) => n && n !== '.'));
+    if (!names) return 'out';
+  } else {
+    names = split(target).filter((n) => n && n !== '.');
+  }
+  if (!names.every(plainName)) return 'out';
+  if (names.length === 0) return 'self';
+  // the disk, below the folder only
+  if (platform !== process.platform) return 'in';   // another platform's path (tests): nothing on disk to follow
+  const fs = require('fs');
+  try {
+    const base = fs.realpathSync.native(folder);
+    let at = P.join(folder, ...names); const rest = [];
+    for (;;) {
+      let here = false;   // lstat: a dangling link is there too, and realpath of it throws (the card); only a name that is not there walks up
+      try { fs.lstatSync(at); here = true; } catch (e) { if (!e || (e.code !== 'ENOENT' && e.code !== 'ENOTDIR')) throw e; }
+      if (here) { at = P.join(fs.realpathSync.native(at), ...rest.reverse()); break; }
+      const up = P.dirname(at);
+      if (up === at) return 'out';   // reached the root and nothing was there - not even the folder: the card
+      rest.push(P.basename(at)); at = up;
+    }
+    const rel = P.relative(fold(base), fold(at));
+    if (rel === '') return 'self';
+    if (P.isAbsolute(rel) || rel === '..' || rel.startsWith('..' + P.sep)) return 'out';
+    if (!rel.split(P.sep).every(plainName)) return 'out';
+    return 'in';
+  } catch (e) { return 'out'; }
+}
+// A file inside folder (a write's target): not the folder itself.
+function insideFolder(target, folder, platform = process.platform) {
+  return pathPlace(target, folder, platform) === 'in';
 }
 
 // Skills (2026-12-11, verified against GitHub's "Adding agent skills" docs): Copilot reads
@@ -454,4 +701,4 @@ function syncSkills(homeDir) {
   return Codex.syncSkills(homeDir);
 }
 
-module.exports = { BIN, INSTALL_HINT, findCopilot, spawnPlan, argsFor, sessionParams, sendParams, frame, parseFrame, approvalCard, approvalDecision, accessDecision, normalize, isQuotaError, isQuotaWarning, syncSkills };
+module.exports = { BIN, INSTALL_HINT, findCopilot, spawnPlan, argsFor, sessionParams, sendParams, frame, parseFrame, approvalCard, approvalDecision, accessDecision, autoApproves, isShellTool, keepsShellPlace, insideFolder, pathPlace, noteBoardOk, normalize, isQuotaError, isQuotaWarning, syncSkills };

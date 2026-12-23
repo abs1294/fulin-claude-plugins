@@ -563,7 +563,7 @@ test('relay queue words: ask names the target, cross-provider says handoff, done
   assert.ok(lab.title.length + lab.msg.length < 90, 'the ask is short: ' + lab.title + lab.msg);
   assert.ok(cross.title.length + cross.msg.length < 110, 'the cross ask is short: ' + cross.title + cross.msg);
   for (const needle of ['接力佇列', '加入哪一種帳號？', '下一個接力到', "{ queue: items.map", "{ switchItem: item.id }", 'cur.display', '已交接',
-    'features.queue', '佇列裡沒有啟用的項目，先用 Claude', 'installHint', "['Copilot', 'prov copilot']", "['Gemini', 'term']", 'Copilot 授權照它自己的設定', 'Gemini 授權照它自己的設定', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
+    'features.queue', '佇列裡沒有啟用的項目，先用 Claude', 'installHint', "['Copilot', 'prov copilot']", "['Gemini', 'term']", 'Copilot 在專案資料夾內讀檔、跑唯讀指令、寫檔由看板自動核可', 'Gemini 授權照它自己的設定', '自動選模型']) {   // installHint: the board sends the one install wording, the page does not hand-write it (2026-12-11)
     assert.ok(page.includes(needle), 'page has: ' + needle);
   }
 });
@@ -654,7 +654,7 @@ test('review 2026-12-11: toast width, provider rows, aria, plain permissions', (
   vm.runInContext(page.slice(a, b) + '\n;this.provModeText = provModeText;', g);
   for (const [prov, access, want, where] of [
     ['codex', '', /Codex 授權照它自己的設定/, /config\.toml/],
-    ['copilot', '', /Copilot 授權照它自己的設定/, /\/permissions/],
+    ['copilot', '', /Copilot 在專案資料夾內讀檔、跑唯讀指令、寫檔由看板自動核可，其他動作會在這裡跳授權卡/, /\/permissions/],   // (option C, 2026-12-22: the board approves those three, the rest is the card)
     ['gemini', '', /Gemini 授權照它自己的設定/, /defaultApprovalMode/],
     ['codex', 'full', /全部不問：改檔、跑指令、連網、資料夾外都不問/, /勾了全部不問/],
     ['copilot', 'full', /全部不問/, /勾了全部不問/],

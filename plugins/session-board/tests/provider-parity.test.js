@@ -178,7 +178,7 @@ test('a Codex message long enough to be cut in the log still gets its turn id: t
 // Every other way the edit's turn can end before Codex answers the revert: the edited words out, handed back
 for (const [name, how, said] of [
   ['the resume fails', 'resumeError', /還沒退回到你改的那一則這一輪就結束了[\s\S]*你改的字：二改/],
-  ['the revert is sent and never answered, then stopped', 'revertHang', /不確定 Codex 那邊有沒有退回[\s\S]*你改的字：二改/],
+  ['the revert is sent and never answered, then stopped', 'revertHang', /現在還不知道 Codex 那邊有沒有退回[\s\S]*下一次這個對話開始時，看板會先向 Codex 確認[\s\S]*你改的字：二改/],
   ['the process dies before the revert', 'resumeDie', /還沒退回到你改的那一則這一輪就結束了[\s\S]*你改的字：二改/],
 ]) {
   test('編輯重送 on Codex, ' + name + ': the log as it was, the edited words handed back', async () => {
@@ -202,8 +202,144 @@ for (const [name, how, said] of [
     assert.ok(c.log.some((x) => x.role === 'error' && said.test(x.text)), JSON.stringify(c.log.map((x) => x.role + ':' + x.text)));
     assert.strictEqual(c.log.filter((x) => x.role === 'error' && /你改的字/.test(x.text)).length, 1, 'said once');
     assert.strictEqual(c._revertBusy, false);
+    // only a revert sent and not answered leaves something to ask next time
+    if (how === 'revertHang') assert.deepStrictEqual(Object.keys(c.revertUnsure || {}).sort(), ['atId', 'turnId', 'upToId']);
+    else assert.strictEqual(c.revertUnsure, undefined);
   });
 }
+
+// 編輯重送 whose revert is never answered (2026-12-22: 「Codex 還原顯示不確定，該修就修」): Codex's own thread/reverted
+// notification counts as gone back; otherwise the next turn asks Codex (thread/turns/list) and the log follows the answer.
+// o.revert: 'hang' (no answer), 'notifyDie' (thread/reverted, then the process dies before any answer);
+// o.list: what thread/turns/list answers - an array of turn ids, or 'error'.
+function unsureServer() {
+  const o = { revert: '', list: null }, f = { o };
+  let turns = 0;
+  Object.assign(f, fakeCodexRpc((p, msg, call, n) => {
+    if (msg.method === 'thread/revert') {
+      if (o.revert === 'hang') return;
+      if (o.revert === 'notifyDie') { lines(p, [{ method: 'thread/reverted', params: { threadId: 'th-1' } }]); setImmediate(() => setImmediate(() => p.emit('exit', 1))); return; }
+      return lines(p, [{ id: msg.id, result: { thread: { id: 'th-1', turns: [] } } }]);
+    }
+    if (msg.method === 'thread/turns/list') {
+      if (o.list === 'error') return lines(p, [{ id: msg.id, error: { code: -32601, message: 'method not found' } }]);
+      return lines(p, [{ id: msg.id, result: { data: (o.list || []).map((id) => ({ id, items: [], itemsView: 'notLoaded', status: 'completed' })), nextCursor: null, backwardsCursor: null } }]);
+    }
+    if (msg.method === 'turn/start') {
+      turns++;
+      lines(p, [{ id: msg.id, result: { turn: { id: 'T' + turns, status: 'inProgress', items: [] } } }]);
+      if (o.revert !== 'notifyDie') { lines(p, [{ method: 'item/completed', params: { item: { id: 'a' + turns, type: 'agentMessage', text: '答' + turns } } }]); turnDone(p); }
+      return;
+    }
+    codexHandshake(p, msg, call, n, { threadId: 'th-1' });
+  }));
+  return f;
+}
+// two messages, then an edit of the second whose revert goes out and is never answered, stopped: c.revertUnsure
+async function unsureStart(f) {
+  const d = tmp();
+  const ch = new Channels(path.join(d, 'channels.json'), { spawn: f.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  ch.send(c.sessionId, '一'); await ticks(8); ch.send(c.sessionId, '二'); await ticks(8);
+  rewind(c, c.log.filter((x) => x.role === 'user')[1]);
+  f.o.revert = 'hang'; ch.send(c.sessionId, '二改'); await ticks(12);
+  ch.stop(c.sessionId); await ticks(10);
+  f.o.revert = '';
+  assert.ok(c.revertUnsure && c.revertUnsure.turnId === 'T2', 'not known: remembered for the next turn');
+  return { ch, c };
+}
+const talk = (c) => c.log.filter((x) => x.role === 'user' || x.role === 'assistant').map((x) => x.text);
+
+test('編輯重送 on Codex: thread/reverted came and the process died before the answer - gone back, the log cut, nothing left unsure', async () => {
+  const f = unsureServer(), d = tmp();
+  const ch = new Channels(path.join(d, 'channels.json'), { spawn: f.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  ch.send(c.sessionId, '一'); await ticks(8); ch.send(c.sessionId, '二'); await ticks(8);
+  rewind(c, c.log.filter((x) => x.role === 'user')[1]);
+  f.o.revert = 'notifyDie'; ch.send(c.sessionId, '二改'); await ticks(20);
+  assert.deepStrictEqual(f.calls[2].sent.map((m) => m.method).slice(-2), ['thread/revert', 'turn/start'], 'the edited words went on the notification');
+  assert.strictEqual(f.calls[2].input, '二改');
+  assert.deepStrictEqual(talk(c), ['一', '答1', '二改'], 'the part gone back from is out of the log');
+  assert.ok(!c.log.some((x) => /不知道 Codex 那邊有沒有退回|不確定/.test(String(x.text))), JSON.stringify(c.log.map((x) => x.role + ':' + x.text)));
+  assert.strictEqual(c.revertUnsure, undefined);
+  assert.strictEqual(c._revertBusy, false);
+});
+
+test('編輯重送 on Codex left unsure, and Codex had gone back: the next turn asks first, cuts the log and says so plainly', async () => {
+  const f = unsureServer(); const { ch, c } = await unsureStart(f);
+  f.o.list = ['T1'];   // T2 gone, the turn before it still there
+  ch.send(c.sessionId, '三'); await ticks(12);
+  const last = f.calls[f.calls.length - 1];
+  assert.deepStrictEqual(last.sent.map((m) => m.method).filter((m) => m !== 'hooks/list').slice(-3), ['thread/resume', 'thread/turns/list', 'turn/start'], 'asked before the turn');
+  assert.deepStrictEqual(Object.assign({}, last.sent.find((m) => m.method === 'thread/turns/list').params), { threadId: 'th-1', limit: 100, sortDirection: 'desc', itemsView: 'notLoaded' });
+  assert.strictEqual(last.input, '三', 'the new message goes on');
+  assert.deepStrictEqual(talk(c), ['一', '答1', '三', '答3'], 'the edited message and what came after it are out');
+  assert.ok(c.log.some((x) => x.role === 'notice' && /Codex 已經退回到你上次改的那一則之前[\s\S]*上次改過的字沒有送出，要送請再送一次/.test(x.text)));
+  assert.ok(c.log.some((x) => x.role === 'error' && /你改的字：二改/.test(x.text)), 'the words handed back last time are not cut with it');
+  assert.strictEqual(c.revertUnsure, undefined, 'asked once');
+  ch.send(c.sessionId, '四'); await ticks(12);
+  assert.ok(!f.calls[f.calls.length - 1].sent.some((m) => m.method === 'thread/turns/list'), 'not asked again');
+});
+
+test('編輯重送 on Codex left unsure: kept across a board restart, so the check still happens', async () => {
+  const f = unsureServer(); const { ch, c } = await unsureStart(f);
+  ch._save();
+  const again = new Channels(ch.file, { spawn: f.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: c.cwd });
+  assert.deepStrictEqual(again.get(c.sessionId).revertUnsure, c.revertUnsure);
+});
+
+test('編輯重送 on Codex left unsure, and Codex had not gone back: the log stays, and it says so plainly', async () => {
+  const f = unsureServer(); const { ch, c } = await unsureStart(f);
+  f.o.list = ['T2', 'T1'];
+  ch.send(c.sessionId, '三'); await ticks(12);
+  assert.deepStrictEqual(talk(c), ['一', '答1', '二', '答2', '三', '答3']);
+  assert.ok(c.log.some((x) => x.role === 'notice' && /Codex 確認上次的編輯沒有退回[\s\S]*看板紀錄也維持原樣/.test(x.text)));
+  assert.strictEqual(c.revertUnsure, undefined);
+});
+
+test('編輯重送 on Codex left unsure, and Codex cannot be asked (an error, or both turns missing): said as it is, the log whole, the turn goes on', async () => {
+  for (const list of ['error', []]) {
+    const f = unsureServer(); const { ch, c } = await unsureStart(f);
+    f.o.list = list;
+    ch.send(c.sessionId, '三'); await ticks(12);
+    assert.strictEqual(f.calls[f.calls.length - 1].input, '三', 'the turn is not held up by it');
+    assert.deepStrictEqual(talk(c), ['一', '答1', '二', '答2', '三', '答3'], 'never a guess that cuts the log');
+    assert.ok(c.log.some((x) => x.role === 'notice' && /看板沒辦法向 Codex 確認上次的編輯有沒有退回[\s\S]*codex resume/.test(x.text)), JSON.stringify(list));
+    assert.strictEqual(c.revertUnsure, undefined, 'not asked every turn');
+  }
+});
+
+test('編輯重送 on Codex left unsure, gone back, while the next edit is of a message that went with it: that edit is not sent', async () => {
+  const f = unsureServer(); const { ch, c } = await unsureStart(f);
+  f.o.list = ['T1'];
+  rewind(c, c.log.filter((x) => x.role === 'user')[1]);   // 二 again: Codex dropped it with the earlier revert
+  ch.send(c.sessionId, '二再改'); await ticks(12);
+  const last = f.calls[f.calls.length - 1];
+  assert.ok(!last.sent.some((m) => m.method === 'thread/revert' || m.method === 'turn/start'), 'nothing goes back to a turn that is gone');
+  assert.deepStrictEqual(talk(c), ['一', '答1']);
+  assert.ok(c.log.some((x) => x.role === 'error' && /你這次改的那一則已經不在對話裡[\s\S]*你改的字：二再改/.test(x.text)));
+  assert.strictEqual(c._revertBusy, false);
+});
+
+test('編輯重送 on Codex: going back waits REVERT_WAIT_MS (60 s), not the handshake\'s 180 s, then remembers it as unsure', async (t) => {
+  const { REVERT_WAIT_MS } = require('../lib/chat');
+  assert.strictEqual(REVERT_WAIT_MS, 60000);
+  const f = unsureServer(), d = tmp();
+  const ch = new Channels(path.join(d, 'channels.json'), { spawn: f.spawn, codexBin: () => '/fake/codex', codexSync: noSync, homeDir: d });
+  const c = ch.create(d, undefined, { provider: 'codex' });
+  ch.send(c.sessionId, '一'); await ticks(8); ch.send(c.sessionId, '二'); await ticks(8);
+  rewind(c, c.log.filter((x) => x.role === 'user')[1]);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.o.revert = 'hang'; ch.send(c.sessionId, '二改'); await ticks(12);
+  assert.ok(f.calls[2].sent.some((m) => m.method === 'thread/revert'));
+  t.mock.timers.tick(REVERT_WAIT_MS - 1); await ticks(5);
+  assert.ok(!c.log.some((x) => x.role === 'error'), 'still waiting');
+  t.mock.timers.tick(1); await ticks(10);
+  assert.ok(c.log.some((x) => x.role === 'error' && /Codex 60 秒沒有回覆退回的要求/.test(x.text)), JSON.stringify(c.log.map((x) => x.role + ':' + x.text)));
+  t.mock.timers.tick(5000); await ticks(10);
+  assert.ok(c.log.some((x) => x.role === 'error' && /現在還不知道 Codex 那邊有沒有退回[\s\S]*你改的字：二改/.test(x.text)));
+  assert.strictEqual(c.revertUnsure && c.revertUnsure.turnId, 'T2');
+});
 
 test('編輯重送 on Codex: an earlier edit turn whose stop lands late does not free the lock a later edit holds (review 2026-12-22)', async () => {
   const d = tmp(); let turns = 0, mode = '';
