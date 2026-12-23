@@ -3482,6 +3482,19 @@ function createServer(token, port, deps = {}) {
                 hookTrust = C.seedHookTrust(await C.listHooks(bin, cwd), seeds.hookSeeds);
               } : undefined,
               onCheck: (check, checks) => { currentLabel = check.label; job.check = check.label; job.checks = Object.assign({}, checks); job.done = Object.keys(checks).length; },
+              // The verdict, in the conversation itself (2026-12-23): it only
+              // showed a bare code (SBVERIFY...-SKILL), and passed checks were
+              // read as failed ones.
+              onResult: (check, checks) => {
+                const r = checks[check.id], pass = r.status === 'pass', temp = temps[temps.length - 1];
+                job.checks = Object.assign({}, checks); job.done = Object.keys(checks).length;
+                if (!temp) return;
+                temp.title = '（看板）轉換驗證：' + check.label + (pass ? '（通過）' : '（沒過）');
+                if (channels._noticeOnce) channels._noticeOnce(temp, pass
+                  ? '這一項通過：「' + check.label + '」真的觸發了。上面的 ' + check.expect + ' 是看板預先放好的暗號，收到它就代表成功，不是錯誤訊息。'
+                  : '這一項沒過：「' + check.label + '」。' + r.why);
+                fresh();
+              },
               ask: (prompt) => {
                 // A fresh conversation per check (anti token-teaching), but
                 // kept until the whole verify ends: removing the previous

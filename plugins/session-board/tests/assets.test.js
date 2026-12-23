@@ -206,6 +206,39 @@ test('verify leftovers in an older seed wording are still taken away; the user\'
   assert.strictEqual(fs.readFileSync(echo, 'utf8'), 'mine\n');
 });
 
+test('verify: a converted MCP seed nobody owns is taken away, so the MCP check cannot pass on it; an edited one stays (2026-12-23)', async () => {
+  const P = require('../lib/portability');
+  const { home, proj } = fixture();
+  const toml = path.join(home, '.codex', 'config.toml'), copilot = path.join(home, '.copilot', 'mcp-config.json');
+  const script = A.verifySeeds(home).mcpEntry.args[0];
+  const mine = '[mcp_servers.mine]\ncommand = "node"\n';
+  const orphan = '\n[mcp_servers.session-board-verify]\ncommand = "node"\nargs = [' + JSON.stringify(script) + ']\n';
+  fs.mkdirSync(path.dirname(toml), { recursive: true }); fs.mkdirSync(path.dirname(copilot), { recursive: true });
+  fs.writeFileSync(toml, mine + orphan);
+  fs.writeFileSync(copilot, JSON.stringify({ mcpServers: { mine: { type: 'local', command: 'x' }, 'session-board-verify': P.convertMcp('session-board-verify', A.verifySeeds(home).mcpEntry, 'copilot', '', { skipped: [], degraded: [], proxy: [] }, {}) } }));
+  const r = A.clearVerifyLeftovers(home);
+  assert.ok(r.cleared.includes(toml) && r.cleared.includes(copilot), JSON.stringify(r.cleared));
+  assert.strictEqual(fs.readFileSync(toml, 'utf8').trim(), mine.trim());
+  assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(copilot, 'utf8')).mcpServers), ['mine']);
+  const edited = mine + orphan.replace('"node"', '"node18"');
+  fs.writeFileSync(toml, edited);
+  A.clearVerifyLeftovers(home);
+  assert.strictEqual(fs.readFileSync(toml, 'utf8'), edited, 'changed by the user: theirs');
+  // a whole verify with the real sync, starting from the orphan: the conversion writes it itself, and nothing is left
+  fs.writeFileSync(toml, mine + orphan);
+  const seen = [];
+  const res = await A.runVerify({ homeDir: home, cwd: proj, provider: 'codex', cliVersion: 'c 1',
+    onResult: (c, checks) => seen.push(c.id + ':' + checks[c.id].status),
+    ask: async (prompt) => {
+      const own = JSON.parse(fs.readFileSync(P.statePaths(home).manifestFile, 'utf8')).mcp[toml].names;
+      assert.ok(own['session-board-verify'], 'written and owned by this sync, not the leftover');
+      return A.VERIFY_CHECKS.find((c) => c.prompt === prompt).expect;
+    } });
+  assert.strictEqual(res.checks.mcp.status, 'pass', res.checks.mcp.why);
+  assert.deepStrictEqual(seen, A.VERIFY_CHECKS.map((c) => c.id + ':pass'), 'each verdict is said as it falls');
+  assert.ok(!fs.readFileSync(toml, 'utf8').includes('session-board-verify'), fs.readFileSync(toml, 'utf8'));
+});
+
 test('verify seed MCP echo declares itself read-only (approval never refuses unannotated tools)', async () => {
   const { home } = fixture();
   const undo = A.seedVerify(home, '');

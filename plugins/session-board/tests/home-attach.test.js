@@ -134,8 +134,8 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true }, { w: 320, touch: true 
     await home(); await pick('上傳圖片', [pic]); await cards(1); await pick('上傳檔案', [doc('b.pdf', 'other')]); await cards(2);
     await p.evaluate((sid) => homeGoOn(sid), SID); await p.waitForFunction(() => document.querySelectorAll('#foot .imgstrip .thumb .tag').length === 3, null, { timeout: 8000 });
     const went = await p.evaluate(() => ({ t: document.querySelector('#foot .composer textarea').value, c: [...document.querySelectorAll('#foot .imgstrip .tag')].map((x) => x.textContent) }));
-    // (its own ［圖1］ left the words when the conversation was left, the card stays: as before this)
-    assert.deepStrictEqual(went, { t: '［圖2］［檔1］', c: ['圖1', '圖2', '檔1'] });
+    // (its own ［圖1］ is back in the words with its card - asked 2026-12-23 - and what was brought along goes under it)
+    assert.deepStrictEqual(went, { t: '［圖1］\n［圖2］［檔1］', c: ['圖1', '圖2', '檔1'] });
     await home(); assert.deepStrictEqual(await box(), { text: '', cards: [], go: false });
     // a file waiting there already, brought along again: one card, its mark the one it has
     await p.evaluate((sid) => { heldList(pendingFiles, '@home').push(Object.assign({}, pendingFiles.get(sid)[0], { tag: 5 })); homeDraft = '再看［檔5］'; drawHome(); homeGoOn(sid); }, SID); await p.waitForSelector('#foot .composer textarea'); await p.waitForTimeout(300);

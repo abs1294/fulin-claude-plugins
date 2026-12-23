@@ -377,6 +377,11 @@ function skillNameOf(it) {
   return '';
 }
 
+// What an MCP tool answered, as text: the step showed the server's name in its place (2026-12-23)
+function mcpResultText(r) {
+  const parts = r && Array.isArray(r.content) ? r.content : [];
+  return str(parts.map((x) => (x && x.type === 'text' ? String(x.text || '') : x && x.type ? '（' + x.type + '）' : '')).filter(Boolean).join('\n'), 2000);
+}
 // One item as a step, at its start (done=false: Claude's step appears when
 // the tool is called, before it finishes) and at its completion, where the
 // same step gains its outcome. null for items that are not steps.
@@ -412,9 +417,14 @@ function itemStep(it, done) {
     return { ...base, tool: 'Edit', rawTool: 'apply_patch', toolInput: { changes: it.changes }, ...outcome, text: text || '改了檔案', detail: done ? str(it.error && it.error.message, 1000) : text };
   }
   if (it.type === 'webSearch') return { ...base, tool: 'WebSearch', rawTool: 'web_search', toolInput: { query: str(it.query, 1000) }, ...outcome, text: str(it.query, 300), detail: '' };
-  if (it.type === 'mcpToolCall') return { ...base, tool: str(it.tool, 80) || 'MCP', rawTool: 'mcp__' + str(it.server, 80) + '__' + str(it.tool, 80), toolInput: it.arguments || {}, ...outcome, text: str(it.server, 120), detail: done ? str(it.error && it.error.message, 1000) : '' };
+  if (it.type === 'mcpToolCall') return { ...base, tool: str(it.tool, 80) || 'MCP', rawTool: 'mcp__' + str(it.server, 80) + '__' + str(it.tool, 80), toolInput: it.arguments || {}, ...outcome, text: str(it.server, 120), detail: done ? str(it.error && it.error.message, 1000) || mcpResultText(it.result) : '' };
   // a subagent handed work, as Claude's Task step is drawn
   if (it.type === 'collabAgentToolCall') return { ...base, tool: 'Task', rawTool: 'collabAgentToolCall', toolInput: { prompt: str(it.prompt, 1000) }, ...outcome, text: str(it.prompt, 300), detail: done ? str(it.error && it.error.message, 1000) : '' };
+  // what a subagent is doing: started / completed, and which one - it was an empty "subAgentActivity" line
+  if (it.type === 'subAgentActivity') {
+    const said = '子代理 ' + str(it.agentPath, 200).split('/').pop() + ({ started: ' 開始', completed: ' 完成' }[it.kind] || ' ' + str(it.kind, 40));
+    return { ...base, tool: '子代理', rawTool: 'subAgentActivity', ...outcome, text: said, detail: said };
+  }
   if (['agentMessage', 'contextCompaction', 'reasoning', 'userMessage', 'hookPrompt', 'functionCallOutput', 'sleep'].includes(it.type)) return null;
   // anything else Codex did (plan, kinds added later): one line, not silence
   return it.type ? { ...base, tool: str(it.type, 80), rawTool: str(it.type, 80), ...outcome, text: '', detail: done ? str(it.error && it.error.message, 1000) : '' } : null;

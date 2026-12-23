@@ -2441,6 +2441,26 @@ function syncMcpJson(dest, desired, prevNames, provider, scopeLabel, report) {
   } else if (Object.keys(desired).length) report.unchanged.push(dest);
   return { names };
 }
+// A verify's MCP seed with no owner on record (2026-12-23): found in a real
+// ~/.codex/config.toml, left by an earlier verify whose ownership entry was
+// gone. Sync then treats it as the user's own - never taken away, and the next
+// verify's MCP check passes on it without the conversion writing anything.
+// Taken only when it is exactly what the conversion of the seed writes; the
+// sync's own removal does the comparing. -> the files it was taken from
+function removeMcpSeed(homeDir, name, seed) {
+  const gone = [];
+  for (const [provider, dest] of [['codex', path.join(homeDir, '.codex', 'config.toml')],
+    ['copilot', path.join(homeDir, '.copilot', 'mcp-config.json')], ['gemini', geminiSettings(homeDir)]]) {
+    if (!fs.existsSync(dest)) continue;
+    const report = { mcp: { converted: [], native: [] }, skipped: [], degraded: [], proxy: [], errors: [], synced: [], unchanged: [] };
+    const entry = convertMcp(name, seed, provider, '個人', report, { homeDir, dry: true });
+    if (!entry) continue;
+    if (provider === 'codex') syncMcpToml(dest, {}, { [name]: sha1(mcpTomlBlock(name, entry)) }, '個人', report);
+    else syncMcpJson(dest, {}, { [name]: entryHash(entry) }, provider, '個人', report);
+    if (report.synced.length) gone.push(dest);
+  }
+  return gone;
+}
 // ---- Codex config.toml: edit only [mcp_servers.<name>] tables ----
 // A line-level editor, not a TOML parser: everything outside the board's own
 // tables stays byte-for-byte, and a shape it cannot prove safe (inline
@@ -2734,6 +2754,21 @@ function syncMcpToml(dest, desired, prevNames, scopeLabel, report) {
   // CRLF config.toml (Windows editors): the board's own block must hash
   // the same as when it was written with LF, or it reads as hand-edited
   // and never updates or deletes again.
+  // Comments after a server's last key belong to what follows, not to it: the
+  // board's own "skill 描述預算" comment above [skills] was counted into the
+  // last server's block, which then read as hand-edited and was never updated
+  // or taken away again (2026-12-23). They are a segment of their own here.
+  for (let i = segs.length - 1; i >= 0; i--) {
+    const s = segs[i];
+    if (!s.mcpName) continue;
+    let end = s.lines.length;
+    while (end > 1 && /^\s*(#.*)?$/.test(s.lines[end - 1].replace(/\r$/, ''))) end--;
+    const trail = s.lines.slice(end);
+    // (an unclosed string cannot get here: tomlSyntaxError refused it; a closed one ends on a line with its quotes)
+    if (!trail.some((l) => /^\s*#/.test(l))) continue;
+    s.lines = s.lines.slice(0, end); s.text = s.lines.join('\n') + '\n';
+    segs.splice(i + 1, 0, { header: null, lines: trail, codeLines: [], codeIdx: [], parts: [], mcpName: null, text: trail.join('\n') + '\n' });
+  }
   const blockOf = (name) => segs.filter((s) => s.mcpName === name).map((s) => s.text).join('').replace(/\r\n/g, '\n');
   const names = {};
   const drop = new Set(), insertAt = new Map();   // segment index -> block text
@@ -5602,7 +5637,7 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
 module.exports = {
   syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths, sameFolder,
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
-  toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp,
+  toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp, removeMcpSeed,
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot, shellResolve,
   expandImports, envFor, geminiEnvKey, argsHoldSecret, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
   projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,

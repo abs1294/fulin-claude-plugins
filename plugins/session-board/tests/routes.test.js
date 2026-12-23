@@ -3378,9 +3378,10 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
   fs.mkdirSync(path.join(H2, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(H2, '.claude', 'settings.json'), JSON.stringify({ theme: 'dark' }, null, 2) + '\n');
   const Assets = require('../lib/assets');
-  const prompts = [];
+  const prompts = [], verdicts = [];
   const ch2 = Object.create(channels);
   Object.assign(ch2, { homeDir: H2,
+    _noticeOnce: (c, text) => { verdicts.push([c.title, text]); return true; },
     create: (cwd, x, o) => ({ sessionId: 'verify-' + o.provider + '-' + prompts.length, cwd }),
     ask: async (sid, prompt) => { prompts.push(sid); const c = Assets.VERIFY_CHECKS.find((k) => k.prompt === prompt); return c ? '好的：' + c.expect : '?'; } });
   const pp = await freePort();
@@ -3410,6 +3411,8 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
       { skill: 'pass', agent: 'pass', denyHook: 'pass', mcp: 'pass', injection: 'pass' });
     assert.strictEqual(v.json.result.cliVersion, process.version, 'the CLI version it ran on is recorded');
     assert.strictEqual(prompts.length, 5, 'five questions');
+    assert.strictEqual(verdicts.length, 5, 'each conversation is told its verdict');
+    for (const [title, text] of verdicts) { assert.match(title, /（通過）$/); assert.match(text, /^這一項通過.*不是錯誤訊息/); }
     assert.strictEqual(new Set(prompts).size, 5, 'a fresh conversation per check: a passed check must not teach the next one the token pattern');
     // what it seeded is gone; the user's settings are as they were
     assert.strictEqual(fs.readFileSync(path.join(H2, '.claude', 'settings.json'), 'utf8'), JSON.stringify({ theme: 'dark' }, null, 2) + '\n');

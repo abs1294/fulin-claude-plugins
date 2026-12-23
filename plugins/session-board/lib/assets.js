@@ -1216,6 +1216,7 @@ function clearVerifyLeftovers(homeDir = os.homedir(), o = {}) {
       out.cleared.push(file);
     } catch (e) {}
   }
+  try { out.cleared.push(...P.removeMcpSeed(homeDir, VERIFY_NAME, seeds.mcpEntry)); } catch (e) {}   // converted copies no manifest owns
   return out;
 }
 // A verify lock is held while the process that wrote it is still there and it is not older than a verify can run.
@@ -1298,10 +1299,12 @@ async function runVerifyLocked(o, homeDir, provider) {
       } catch (e) {
         checks[check.id] = { status: 'fail', label: check.label, why: String((e && e.message) || e).slice(0, 160) };
       }
+      if (typeof o.onResult === 'function') { try { o.onResult(check, checks); } catch (e) {} }
     }
   } finally {
     if (cleanup) cleanup();
     try { sync(o.cwd || ''); } catch (e) {}   // converted seeds removed by the same sync
+    try { P.removeMcpSeed(homeDir, VERIFY_NAME, verifySeeds(homeDir).mcpEntry); } catch (e) {}   // and what it did not own
   }
   const result = { at: new Date().toISOString(), cliVersion: o.cliVersion || '', checks };
   recordVerify(homeDir, provider, result);

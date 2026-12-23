@@ -1695,3 +1695,12 @@ test('the same notice on a later turn is said again; repeats in one turn are not
   assert.strictEqual(ch._noticeOnce(c, '警告甲', false, 'warning'), false, 'within the cooldown, not repeated');
   ch.shutdown();
 });
+
+test('an MCP step shows what the tool answered, a subagent step which one and how far (2026-12-23)', () => {
+  const step = (item) => Codex.normalize('item/completed', { item }, new Map())[0];
+  const mcp = step({ type: 'mcpToolCall', id: 'e1', server: 'session-board-verify', tool: 'echo', arguments: {}, status: 'completed', result: { content: [{ type: 'text', text: 'SBVERIFY7F3A-MCP' }] } });
+  assert.strictEqual(mcp.detail, 'SBVERIFY7F3A-MCP');
+  assert.strictEqual(step({ type: 'mcpToolCall', id: 'e2', server: 's', tool: 't', status: 'failed', error: { message: '壞了' } }).detail, '壞了');
+  const sub = step({ type: 'subAgentActivity', id: 'c1', kind: 'completed', agentThreadId: 'x', agentPath: '/root/session_board_verification' });
+  assert.strictEqual(sub.detail, '子代理 session_board_verification 完成');
+});

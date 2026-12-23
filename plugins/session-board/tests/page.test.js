@@ -85,7 +85,7 @@ test('a picture or file taken off by its mark comes back by it; put back, its ma
 test('what takes a moment goes along with its conversation; one begun later, in the old one opened again, does not', async () => {
   const a = page.indexOf('const underWay = new Set();'), b = page.indexOf('function leaveIfEmpty(', a);
   const g = { active: null, sessions: [], unstarted: [], draftNow: new Map(), draftTimers: new Map(), draftShown: new Set(), toldHeld: new Map(), saved: [], clearTimeout, $: () => null };
-  for (const k of ['pendingImgs', 'pendingFiles', 'marksGone', 'carry', 'stashMem', 'stashSaid', 'uploading']) g[k] = new Map();
+  for (const k of ['pendingImgs', 'pendingFiles', 'marksGone', 'markedWords', 'carry', 'stashMem', 'stashSaid', 'uploading']) g[k] = new Map();
   g.saveDraft = async (sid, t) => { g.saved.push([sid, t]); };
   vm.createContext(g); vm.runInContext(page.slice(a, b) + ';this.holdOn = holdOn; this.moveHeld = moveHeld;', g);
   let go; const up = g.holdOn('OLD', async (at) => { await new Promise((r) => { go = r; }); g.pendingFiles.set(at.sid, ['f']); });
