@@ -303,13 +303,25 @@ function peerFailed(b) {
 // /compact, /goal); either holds <local-command-stdout>…</local-command-stdout> (or -stderr). Drawn as Claude's side - it
 // is not what you said. Empty ("(no content)") is not drawn, nor is the caveat Claude Code writes before the command (a
 // line of its own, isMeta). Terminal colours taken out. -> the text, or '' when there is nothing to show
-const CMD_OUT = /<local-command-(stdout|stderr)>([\s\S]*?)<\/local-command-\1>/g;
 const CMD_OUT_MAX = 50000;
 function cmdOut(text) {
   if (typeof text !== 'string' || !/^\s*<local-command-(stdout|stderr)>/.test(text)) return '';
   const parts = [];
-  for (const m of text.matchAll(CMD_OUT)) {
-    const t = m[2].replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\s+$/, '').replace(/^\s*\n/, '');
+  // each block runs to its LAST closing tag before the next block opens
+  // (review 2026-12-24: output containing the closing tag itself was cut
+  // there); terminal escapes of every kind out - colours (CSI) and window
+  // titles / hyperlinks (OSC, BEL- or ST-ended) alike
+  // blocks are separated only by a closing tag immediately followed by an
+  // opening one; a tag named inside the output itself is output
+  const segs = text.split(/<\/local-command-(?:stdout|stderr)>\s*(?=<local-command-(?:stdout|stderr)>)/);
+  for (const seg of segs) {
+    const m = /<local-command-(stdout|stderr)>/.exec(seg); if (!m) continue;
+    let body = seg.slice(m.index + m[0].length);
+    const close = '</local-command-' + m[1] + '>', at = body.lastIndexOf(close);
+    if (at >= 0) body = body.slice(0, at);
+    const t = body.replace(/\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '')
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b[()][0-9A-B]/g, '')
+      .replace(/\s+$/, '').replace(/^\s*\n/, '');
     if (t.trim() && t.trim() !== '(no content)') parts.push(t);
   }
   const all = parts.join('\n');
@@ -527,9 +539,17 @@ function readHistory(file, o = {}) {
   // missed - review 2026-12-08)
   // (at most 4 MB past it: a refusal is a short line; a longer one ending there is left out, not read again for every page -
   // review 2026-12-08: a 31 MB line there cost 0.5-0.8 s a page)
+  let nextOuts = [];   // the next entry's command outputs (dedupe below; declared before the lookahead - red-blue 2026-12-24 TDZ)
   const look = before === undefined ? 0 : lineEndFrom(file, before + LOOK_AFTER, 4 * 1024 * 1024);
   if (before !== undefined) eachLineBackward(file, Math.max(0, look - before) + 1, (line, at) => {   // (+1: the newline before `before`, so the line starting there is read as one)
     if (at < before) return false;
+    // the first entry of the page already loaded (at `before` exactly) may
+    // carry this page's last output again: noted here, or the duplicate
+    // showed once per page boundary (review 2026-12-24). Only that entry:
+    // a later one is not next to this page and must not delete its tail.
+    if (at === before) {
+      try { nextOuts = itemsOf(JSON.parse(line.toString('utf8')), unasked, subs).filter((x) => x.role === 'cmdout'); } catch (x) {}
+    }
     if (line.indexOf(ERROR_MARK) >= 0 && line.indexOf(USER_MARK) >= 0) { try { noteUnasked(JSON.parse(line.toString('utf8')), unasked); } catch (x) {} }
     // (and the answers there that say a subagent took a message sent at this page's end)
     else if (line.indexOf(USER_MARK) >= 0 && line.indexOf(SUB_MARK) >= 0) { try { noteSubs(JSON.parse(line.toString('utf8')), subs); } catch (x) {} }
@@ -537,7 +557,6 @@ function readHistory(file, o = {}) {
   }, { end: look });
   let count = 0;
   let more = false;
-  let nextOut = null;   // the command output that comes right after the line being read, if it does (above)
   const failed = [];
   const why = eachLineBackward(file, cap, (line, at) => {
     if (at < after) return false;   // (where the earlier pages on the page end)
@@ -554,12 +573,19 @@ function readHistory(file, o = {}) {
     for (const it of items) if (it.role === 'peer') peerNamed(it, file);
     // (a command's output met again - the same text, the entry just after it in the file had it too, within seconds: one
     // output written in both of Claude Code's ways; drawn once, as the user asked 2026-12-23: 「不要重複顯示」)
-    if (nextOut && items.some((it) => it.role === 'cmdout')) items = items.filter((it) => !(it.role === 'cmdout' && it.text === nextOut.text && Math.abs(it.ts - nextOut.ts) <= 10000));
-    if (!items.length) { from = at; return true; }
+    if (nextOuts.length && items.some((it) => it.role === 'cmdout')) {
+      const pool = nextOuts.slice();   // one for one: two identical blocks here, one there - one is drawn
+      items = items.filter((it) => {
+        if (it.role !== 'cmdout') return true;
+        const k = pool.findIndex((n) => it.text === n.text && Math.abs(it.ts - n.ts) <= 10000);
+        if (k < 0) return true; pool.splice(k, 1); return false;
+      });
+    }
+    if (!items.length) { nextOuts = []; from = at; return true; }   // not adjacent any more
     if (count >= max) { more = true; return false; }
     groups.push(items);
     count += items.length;
-    nextOut = items[0].role === 'cmdout' ? items[0] : null;   // (the earliest of this entry's: what the entry before it is next to)
+    nextOuts = items.filter((it) => it.role === 'cmdout');   // (all of this entry's: what the entry before it is next to)
     from = at;
     return true;
   }, { end: before, out });

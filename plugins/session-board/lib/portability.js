@@ -2448,16 +2448,25 @@ function syncMcpJson(dest, desired, prevNames, provider, scopeLabel, report) {
 // Taken only when it is exactly what the conversion of the seed writes; the
 // sync's own removal does the comparing. -> the files it was taken from
 function removeMcpSeed(homeDir, name, seed) {
-  const gone = [];
+  const gone = []; gone.errors = [];   // a seed that could not be taken away is said, not silent (review 2026-12-24)
   for (const [provider, dest] of [['codex', path.join(homeDir, '.codex', 'config.toml')],
     ['copilot', path.join(homeDir, '.copilot', 'mcp-config.json')], ['gemini', geminiSettings(homeDir)]]) {
     if (!fs.existsSync(dest)) continue;
     const report = { mcp: { converted: [], native: [] }, skipped: [], degraded: [], proxy: [], errors: [], synced: [], unchanged: [] };
     const entry = convertMcp(name, seed, provider, '個人', report, { homeDir, dry: true });
-    if (!entry) continue;
-    if (provider === 'codex') syncMcpToml(dest, {}, { [name]: sha1(mcpTomlBlock(name, entry)) }, '個人', report);
-    else syncMcpJson(dest, {}, { [name]: entryHash(entry) }, provider, '個人', report);
-    if (report.synced.length) gone.push(dest);
+    // the seed as a key/table, not a substring of somebody else's name
+    const present = () => { try { const t = fs.readFileSync(dest, 'utf8');
+      return new RegExp('\\[mcp_servers\\.' + name + '(\\.|\\])|"' + name + '"\\s*:').test(t); } catch (e) { return false; } };
+    if (entry) {
+      if (provider === 'codex') syncMcpToml(dest, {}, { [name]: sha1(mcpTomlBlock(name, entry)) }, '個人', report);
+      else syncMcpJson(dest, {}, { [name]: entryHash(entry) }, provider, '個人', report);
+    }
+    if (report.synced.length && !present()) gone.push(dest);
+    for (const e of report.errors) gone.errors.push(dest + '：' + e);
+    // still there after the attempt (edited since, a shape the sync will
+    // not touch, a duplicate table): the next verify could pass on this
+    // leftover alone - said, and the verify refuses to run on it
+    if (present()) gone.errors.push(dest + ' 裡驗證種子「' + name + '」還在，拿不掉（內容跟看板寫的不一樣，看板不動它）；下一次驗證的 MCP 檢查可能靠它假通過，先手動拿掉再驗');
   }
   return gone;
 }

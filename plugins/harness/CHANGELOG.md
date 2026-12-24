@@ -2,6 +2,10 @@
 
 All notable changes to this plugin will be documented in this file.
 
+## [0.22.8] - 2026-12-24
+### Fixed
+- `/harness:review` 的 auto-mode-setup 流程補上套用前備份 `~/.claude/settings.json`（含還原方式）、決策單逐字列出既有 `autoMode` 與 `remove_from_permissions_allow` 將刪的每一項；posture 不再寫死 `mixed`，照這台電腦的專案組成選並說明；暫存檔名改不可預測、只給本人讀寫，套用指令的路徑加引號
+
 ## [0.22.7] - 2026-12-23
 ### Changed
 - `/harness:review` 遇到 /insights 建議跑內建指令（目前是 `/auto-mode-setup`）時，不再寫成「你自己跑」：Claude 先在背景用 `--propose` 產出提案，逐條查證、在套用前修正錯誤與過寬的項目，再把查證過的提案（只寫 `proposal` 那一層，帶外層會被判讀不懂）存檔；決策單只留使用者要親自貼的那一行套用指令（程式規定套用必須由本人輸入），並講明一律存進使用者層、每個專案都套用（自動模式不讀專案層設定）

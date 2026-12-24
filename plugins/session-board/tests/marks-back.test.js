@@ -71,6 +71,13 @@ test('pictures keep their marks across conversations, in place; one taken off do
     assert.deepStrictEqual(await box(), { text: 'before ［圖2］ after', pics: [2] });
     // the words changed elsewhere: those, and the picture's mark before them
     assert.strictEqual(await p.evaluate(() => withMarks(active, 'other words')), '［圖2］other words');
+    // a file's mark the same way (review 2026-12-24: only pictures were
+    // tested), and a draft changed on another device keeps both marks
+    assert.strictEqual(await p.evaluate(() => {
+      pendingFiles.set(active, [{ tag: 1, name: 'a.pdf', path: '/tmp/a.pdf' }]);
+      return withMarks(active, 'words from the phone');
+    }), '［圖2］［檔1］words from the phone');
+    assert.strictEqual(await p.evaluate(() => withMarks(active, '［檔1］already there')), '［圖2］［檔1］already there', 'a mark already in the words is not doubled');
     assert.deepStrictEqual(errs, []);
   } finally { if (b) await b.close(); if (server) { server.close(); if (server.closeAllConnections) server.closeAllConnections(); } }
 });

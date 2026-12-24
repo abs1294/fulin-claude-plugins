@@ -120,3 +120,39 @@ test('what reads a conversation besides the page counts a command\'s output as t
   const part = L2.Secretary.prototype.replyTo.call({}, items, '/auto-mode-setup');
   assert.deepStrictEqual(part.map((i) => i.role), ['cmdout']);
 });
+
+test('review 2026-12-24: closing tag inside the output, OSC escapes, several blocks, and no duplicate across a page boundary', () => {
+  const items = read([
+    cmd('k1', 1, '/x'),
+    sysOut('o1', 2, 'before </local-command-stdout> after'),
+    L({ type: 'user', uuid: 'o2', timestamp: T(3), message: { role: 'user', content: '<local-command-stdout>' + String.fromCharCode(27) + ']0;title' + String.fromCharCode(7) + String.fromCharCode(27) + ']8;;https://x' + String.fromCharCode(27) + '\\link' + String.fromCharCode(27) + ']8;;' + String.fromCharCode(27) + '\\ done</local-command-stdout><local-command-stderr>warn</local-command-stderr>' } }),
+  ]);
+  assert.deepStrictEqual(items.filter((x) => x.role === 'cmdout').map((x) => x.text),
+    ['before </local-command-stdout> after', 'link done\nwarn']);
+  // the same output written both ways, split by a page boundary: once
+  const lines = [cmd('k1', 2, '/auto-mode-setup'), sysOut('o1', 2, JSONOUT),
+    L({ type: 'user', uuid: 'u1', timestamp: T(8), message: { role: 'user', content: [{ type: 'text', text: '<local-command-stdout>' + JSONOUT + '</local-command-stdout>' }, { type: 'text', text: '好像成功' }] } }),
+    said('u2', 9, 'next')];
+  const d = tmpDir('sb-cmdout-page-'), f = path.join(d, 't.jsonl');
+  fs.writeFileSync(f, lines.join('\n') + '\n');
+  try {
+    const page1 = H.readHistory(f, { max: 1 });
+    assert.deepStrictEqual(shape(page1.items), ['user:next']);
+    const page2 = H.readHistory(f, { max: 10, before: page1.from });
+    assert.deepStrictEqual(shape(page2.items), ['user:/auto-mode-setup', 'cmdout:' + JSONOUT, 'user:好像成功'], 'the output once, not again from the system line');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+
+test('red-blue 2026-12-24: the page boundary falls between the two writings of one output', () => {
+  const lines = [cmd('k1', 2, '/auto-mode-setup'), sysOut('o1', 2, JSONOUT),
+    L({ type: 'user', uuid: 'u1', timestamp: T(8), message: { role: 'user', content: [{ type: 'text', text: '<local-command-stdout>' + JSONOUT + '</local-command-stdout>' }, { type: 'text', text: '好像成功' }] } }),
+    said('u2', 9, 'next')];
+  const d = tmpDir('sb-cmdout-page2-'), f = path.join(d, 't.jsonl');
+  fs.writeFileSync(f, lines.join('\n') + '\n');
+  try {
+    const page1 = H.readHistory(f, { max: 2 });
+    assert.deepStrictEqual(shape(page1.items), ['cmdout:' + JSONOUT, 'user:好像成功', 'user:next']);
+    const page2 = H.readHistory(f, { max: 10, before: page1.from });
+    assert.deepStrictEqual(shape(page2.items), ['user:/auto-mode-setup'], 'the system-line copy is not drawn again');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});

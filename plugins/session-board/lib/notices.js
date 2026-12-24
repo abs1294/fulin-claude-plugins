@@ -60,8 +60,13 @@ class Notices {
   // Opens a notice, unless one about the same thing is open already. -> the open notice
   open(n, now = Date.now()) {
     const key = String(n.key || (n.kind + ':' + (n.sessionId || '')));
+    // update: a fresh result replaces the open one about the same thing
+    // (red-blue 2026-12-24: a verify that turned fail kept showing the old
+    // 全部通過 in the bell)
+    if (n.update) this.db.prepare("UPDATE notice SET title = ?, text = ?, opened_at = ? WHERE key = ? AND state = 'open'")
+      .run(String(n.title || '').slice(0, 160), String(n.text || '').slice(0, 1200), now, key);
     this.db.prepare("INSERT OR IGNORE INTO notice (key, kind, session_id, title, text, state, opened_at) VALUES (?, ?, ?, ?, ?, 'open', ?)")
-      .run(key, String(n.kind), String(n.sessionId || ''), String(n.title || '').slice(0, 160), String(n.text || '').slice(0, 500), now);
+      .run(key, String(n.kind), String(n.sessionId || ''), String(n.title || '').slice(0, 160), String(n.text || '').slice(0, 1200), now);
     return this._row(this.db.prepare("SELECT * FROM notice WHERE key = ? AND state = 'open'").get(key));
   }
   // Closes the open notice about `key`, if there is one. -> whether one was closed

@@ -241,9 +241,14 @@ const QUIET = new Set(['user.message', 'system.message', 'assistant.turn_end', '
 // family (subagent.*, skill.*, and families a later CLI adds): one line,
 // not silence.
 const BOOKKEEPING = /^(?:session|model|commands|pending_messages|instruction|sandbox|system|hook)\.|^assistant\.(?!message$|reasoning$|turn_start$|usage$|error$)|^tool\.(?!execution_start$|execution_complete$)/;
-const LOOKS_WRONG = /error|fail|warn|denied/i;
+const LOOKS_WRONG = /(^|[._\s-])(error|failed|failure|denied|rejected)([._\s-]|$)/i;   // whole words: 'no errors found' is not an error (red-blue 2026-12-24)
 function bookkeeping(type, d) {
-  if (LOOKS_WRONG.test(type) || LOOKS_WRONG.test(typeof d.status === 'string' ? d.status : '') || LOOKS_WRONG.test(typeof d.outcome === 'string' ? d.outcome : '')) return false;
+  // an error carried in a field, not the type/status (review 2026-12-24:
+  // hook.end with error, an MCP server that would not connect, a sandbox
+  // decision denied all vanished): any of these words, in any field that
+  // can carry them, is a line, not bookkeeping
+  const fields = [d.status, d.outcome, d.decision, d.result, d.state, d.reason].filter((x) => typeof x === 'string').join(' ');
+  if (d.error || LOOKS_WRONG.test(type) || LOOKS_WRONG.test(fields)) return false;
   if (type === 'session.info') return /guidance/i.test(String(d.infoType || '')) || !str(d.message, 300).trim();
   return BOOKKEEPING.test(type);
 }
@@ -328,6 +333,12 @@ function normalize(e, pending = new Map()) {
       }
       const res = d.result && typeof d.result === 'object' ? d.result : {};
       const failed = d.success === false || res.success === false || !!d.error || !!res.error || (Number.isInteger(d.exitCode) && d.exitCode !== 0) || !!was.subFailed;
+      // the user said no (review 2026-12-24: Copilot never set declined, so
+      // a refused step was drawn red 失敗 and fed PostToolUseFailure, where
+      // Codex's declined is not): its error code/message says so
+      const errCode = String((d.error && d.error.code) || (res.error && res.error.code) || '');
+      const declined = failed && (/^(denied|declined|rejected)$/i.test(errCode)
+        || /approval was not received|user (?:declined|rejected|denied)|declined by/i.test(errText(d.error) + ' ' + errText(res.error)));   // not a bare 'permission denied': a real file-permission error is a failure (red-blue 2026-12-24)
       // the output, and on a failure the error's own words first (an
       // object {message, code}, 2026-12-22 - str() of it was '')
       const out = str(typeof d.result === 'string' ? d.result : res.content || res.output || d.output, 2000).trim();
@@ -350,7 +361,7 @@ function normalize(e, pending = new Map()) {
       else if (/^stop_(bash|powershell)$/.test(name) && shellId) bg = { id: 'copilot:' + shellId, state: 'killed' };
       // boardOk: the board approved this step by its own rule (accessDecision, option C) - said on its line
       const ok = boardOkSet(pending), boardOk = !!id && ok.has(id); if (id) ok.delete(id);
-      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: a, toolFailed: failed, text: toolText(name, was.args), detail, ...(bg ? { bg } : {}), ...(boardOk ? { boardOk: true } : {}) }];
+      return [{ type: 'tool', useId: id, tool: TOOL_WORD[name] || name, rawTool: name, toolInput: a, toolFailed: failed, ...(declined ? { declined: true } : {}), text: toolText(name, was.args), detail, ...(bg ? { bg } : {}), ...(boardOk ? { boardOk: true } : {}) }];
     }
     case 'assistant.usage':   // per model call, when a CLI version lets it through (some filter it out)
       return [{ type: 'usage', input: num(d.inputTokens) || 0, output: num(d.outputTokens) || 0, model: str(d.model, 60) || undefined }];
@@ -413,7 +424,7 @@ function normalize(e, pending = new Map()) {
       }];
     }
     default:
-      if (QUIET.has(e.type)) return [];
+      if (QUIET.has(e.type) && !d.error && !LOOKS_WRONG.test([d.decision, d.outcome, d.status, d.result, d.state, d.reason].filter((x) => typeof x === 'string').join(' '))) return [];   // a quiet kind carrying an error is shown (review 2026-12-24)
       if (sid && e.type.startsWith('session.')) return [{ type: 'session', sessionId: sid }];
       if (bookkeeping(e.type, d)) return [];   // Copilot's own lifecycle, not a step (BOOKKEEPING above)
       // subagent.*, session.info, failures, kinds added later: one line, not silence
@@ -507,7 +518,8 @@ function isShellTool(name) { return typeof name === 'string' && /powershell|pwsh
 // read and never move; anything else the board approved counts as having moved the shell.
 const STAYS = new Set(['get-content', 'gc', 'cat', 'type', 'get-childitem', 'gci', 'ls', 'dir', 'select-string', 'sls',
   'get-item', 'gi', 'test-path', 'measure-object', 'get-date', 'get-location', 'gl', 'pwd', 'resolve-path', 'rvpa',
-  'git', 'rg', 'grep', 'findstr', 'head', 'tail', 'wc', 'echo', 'write-output', 'get-filehash', 'file', 'stat', 'find']);
+  'git', 'rg', 'grep', 'findstr', 'head', 'tail', 'wc', 'echo', 'printf', 'write-output', 'get-filehash', 'file', 'stat', 'find',
+  'whoami', 'hostname', 'basename', 'dirname', 'realpath', 'readlink', 'du', 'df', 'test', 'true', 'false', 'get-process', 'get-host']);
 function keepsShellPlace(req) {
   if (!obj(req) || req.kind !== 'shell') return false;
   const cmds = Array.isArray(req.commands) ? req.commands : [], segs = Array.isArray(req.commandSegments) ? req.commandSegments : [];
@@ -558,6 +570,54 @@ const CMD_KEYS = ['identifier', 'readOnly', 'allowMatchIdentifier'];
 const SEG_KEYS = ['identifier', 'fullCommandText', 'allowMatchIdentifier', 'staticTokens', 'hasUnboundExecutableContent', 'workingDirectory'];
 const obj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const onlyKeys = (x, keys) => obj(x) && Object.keys(x).every((k) => keys.includes(k));
+// The command itself, not only Copilot's readOnly/possiblePaths (review
+// 2026-12-24: rg --pre=./evil.sh, git -C /tmp log and cat $HOME/.ssh/id_rsa
+// all came back auto-approved - possiblePaths was empty for the last, and
+// readOnly is Copilot's classifier, which can miss an executable flag).
+// Only a command known to read and stay put (STAYS), named plainly, with
+// no expansion, no chaining, no executable/config flag, no sensitive name
+// and no path token that leaves the folder: anything else is the card.
+const EXEC_FLAG = /^--(pre|pre-glob|exec|execdir|git-dir|work-tree|exec-path|config-env|pager|paginate|output|open-files-in-pager|hostname-bin|upload-pack|receive-pack|ext-cmd|ext-diff|textconv|show-signature|search-zip|editor|browser|helper|command|shell|invoke|load|require|import|plugin|extension|open|edit|hidden|no-ignore|follow|recursive|recurse)(=|$)|^-exec(dir)?$|^-ok(dir)?$|^-fprint0?$/i;
+const SENSITIVE = /(^|[\\/=:.'"\s])(\.ssh|\.aws|\.gnupg|\.npmrc|\.claude|\.git)([\\/.\s'"]|$)|(^|[\\/=:])[^\\/]*\.env(\.|$)|id_(rsa|ed25519|ecdsa|dsa)\b|credentials/i;
+function shellTextSafe(r, seg, cwd, platform, o = {}) {
+  const name = (x) => (typeof x === 'string' ? x.toLowerCase().replace(/\.exe$/, '') : '');
+  const id = name(r.commands[0] && r.commands[0].identifier).split(' ')[0];   // 'git log' is how Copilot names it
+  if (!id || id !== name(seg.identifier).split(' ')[0] || !STAYS.has(id)) return false;
+  const text = r.fullCommandText, segText = seg.fullCommandText;
+  if (typeof text !== 'string' || !text.trim() || typeof segText !== 'string' || !segText.trim()) return false;
+  if (/[$`%\n\r;|<>*&?{}\[\]()!]/.test(text) || /[$`%\n\r;|<>*&?{}\[\]()!]/.test(segText) || /~[\\/]/.test(text)) return false;   // expansion, glob, chaining, subexpression, redirection: the card
+  const toks = seg.staticTokens;
+  if (!toks.length || toks.some((t) => typeof t !== 'string' || !t)) return false;
+  if (/[\\/]/.test(toks[0]) || toks[0].startsWith('.') || name(toks[0]) !== id) return false;   // ./evil.sh named cat is not cat
+  const wd = seg.workingDirectory;
+  for (const t of toks.slice(1)) {
+    if (/[$`%*?{}\[\]()&]/.test(t) || t.startsWith('~') || SENSITIVE.test(t) || EXEC_FLAG.test(t)) return false;
+    if (/(^|[\\/])\.\.([\\/]|$)/.test(t)) return false;   // .. in a token, glued or not
+    if (/^-(r|R|L|a|z)$/.test(t) && ['grep', 'rg', 'find', 'ls'].includes(id)) return false;   // recursive / follow links / hidden / search-zip
+    if (/^-(recurse|force)$/i.test(t)) return false;
+    if (t.startsWith('-')) {
+      // a flag carrying a path, glued or with =: judged, never skipped
+      const v = t.includes('=') ? t.slice(t.indexOf('=') + 1) : (/^-[A-Za-z]+[\\/]/.test(t) ? t.replace(/^-[A-Za-z]+/, '') : '');
+      if (v && pathPlace(v, wd, platform) === 'out') return false;
+      if (!v && /[\\/]/.test(t)) return false;
+      continue;
+    }
+    // every bare word is judged as a path from where the command runs
+    // (red-blue 2026-12-24: a bare symlink name, an ADS name, a path in a
+    // subfolder working directory all slipped past possiblePaths)
+    if (o.shellMoved) return false;   // the shell moved: a relative word names no known place
+    if (pathPlace(t, wd, platform) === 'out') return false;
+  }
+  if (id === 'hostname' && toks.length > 1) return false;   // hostname <name> sets it
+  if (id === 'file' && toks.some((t) => t === '-C' || t === '--compile')) return false;
+  if (id === 'git') {
+    const sub = toks.slice(1).find((t) => !t.startsWith('-'));
+    if (!['status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'describe', 'shortlog'].includes(sub || '')) return false;
+    if (toks.some((t) => ['-C', '-c', '-p'].includes(t) || /^-[A-Za-z]*[Cc]/.test(t) || /^--paginate/.test(t))) return false;   // -C/-c move/configure, -p pages through a configured pager
+  }
+  if (id === 'find' && toks.some((t) => /^-(delete|fprint|fprintf|fls|exec|execdir|ok|okdir)$/.test(t))) return false;
+  return true;
+}
 function autoApproves(req, cwd, platform = process.platform, o = {}) {
   if (!platform) platform = process.platform;   // accessDecision passes o.platform, undefined outside tests
   const r = obj(req) ? req : null;
@@ -586,6 +646,7 @@ function autoApproves(req, cwd, platform = process.platform, o = {}) {
   // a relative path from the command's own working directory, an absolute one from the folder. The working
   // directory must itself be absolute (the real CLI always sends it so) and inside: a relative one names no
   // place to start from - the card, never the folder in its stead.
+  if (!shellTextSafe(r, seg, cwd, platform, o)) return false;
   const abs = (x) => typeof x === 'string' && (platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(x) : x.startsWith('/'));
   const wd = seg.workingDirectory;
   if (!abs(wd) || pathPlace(wd, cwd, platform) === 'out') return false;
@@ -619,7 +680,7 @@ function autoApproves(req, cwd, platform = process.platform, o = {}) {
 //    names below the folder compared again after that. Without case on
 //    Windows, with case elsewhere (Mac's default volume has no case either -
 //    the stricter compare only costs a card).
-const DEVICE = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$|clock\$)(\..*)?$/i;
+const DEVICE = /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]|conin\$|conout\$|clock\$)\s*(\..*)?$/i;   // CON .txt too: Windows drops the space (review 2026-12-24)
 const plainName = (n) => !!n && n !== '..' && !n.startsWith('.') && !/[:*?<>|"\u0000-\u001f]/.test(n)
   && !/[. ]$/.test(n) && !DEVICE.test(n) && !/[$%`]/.test(n) && !/^~/.test(n);
 function pathPlace(target, folder, platform = process.platform) {

@@ -37,4 +37,51 @@ test('a goal is carried out under the account it was made under, switched meanwh
   assert.strictEqual((await g.start('t', 'c', __dirname)).ok, true);
   assert.deepStrictEqual(seen, ['me', 'me']);
   await g.claim('d'); assert.strictEqual(seen[2], 'other', 'the next thing asked follows the switch');
+  // a run made under one account is still listed and stoppable under the
+  // other (review 2026-12-24: untested) - list/stop ask with the account
+  // in use now, the run itself keeps the one it was made under
+  const g2 = new Goal2({ root: __dirname, env: () => ({ who: now }),
+    run: (bin, args, o, cb) => { seen.push(args[1] + ':' + o.env.who);
+      cb(null, JSON.stringify(args[1] === '--list'
+        ? { ok: true, runs: [{ runId: 'r1', skill: 'x', status: 'scheduled', alive: true, runDir: 'd1' }] }
+        : { ok: true })); } });
+  now = 'other';
+  const listed = await g2.list();
+  assert.strictEqual(listed.runs.length, 1, 'listed under the other account');
+  assert.strictEqual((await g2.stop('r1')).ok, true, 'stoppable under the other account');
+  assert.deepStrictEqual(seen.slice(-2), ['--list:other', '--stop:other']);
+});
+
+test('a recycle for the switch is not a stop: monitors and queued messages survive; a due schedule wakes past the backoff (review 2026-12-24)', () => {
+  const { Channels } = require('../lib/chat');
+  const d = tmpDir('sb-recycle-');
+  const ch = new Channels(path.join(d, 'channels.json'), { homeDir: d, spawn: () => { throw new Error('no spawn'); } });
+  try {
+    const c = ch.create(d, undefined, {});
+    c.log = [{ role: 'user', text: 'hi', ts: Date.now() }]; c.title = 'hi';   // not empty: wake may start it
+    let killed = 0, monitorKilled = 0;
+    const proc = { pid: 424242, stdin: { end() {}, write() {}, on() {} }, stdout: { on() {} }, stderr: { on() {} }, on() {}, once(ev, fn) { this._exit = fn; } };
+    c.proc = proc; c.state = 'idle'; c.accountId = 'other';
+    c._monitors = [{ pid: 424243, exitCode: null }];
+    ch.killTree = (p) => { if (p === proc) killed++; else monitorKilled++; };
+    ch.keepAlive = () => true; ch.dueSoon = () => false;
+    ch.accountEnv = () => ({ id: 'me', env: {} });
+    c.turnQueue = [{ id: 'q1', text: 'queued', at: Date.now() }];
+    ch._reap();
+    assert.strictEqual(killed, 0, 'queued: the switch waits, the process is not ended under the queue');
+    assert.deepStrictEqual(c.turnQueue.map((x) => x.text), ['queued'], 'still queued, not unsent');
+    assert.ok(c.log.some((x) => x.role === 'notice' && /舊帳號/.test(x.text)), 'the delay is said in the conversation');
+    c.turnQueue = [];
+    ch._reap();
+    assert.strictEqual(killed, 1, 'idle and nothing queued: recycled');
+    assert.strictEqual(monitorKilled, 0, 'monitors are not killed by a recycle');
+    assert.ok(c._monitors && c._monitors.length === 1, 'monitors still there');
+    assert.ok(!c.unsent || !c.unsent.length, 'nothing became unsent');
+    // wake backoff: a schedule about to fire forces it
+    let started = 0; ch._start = () => { started++; c.proc = proc; };
+    c.proc = null; c.wokenAt = Date.now(); c.wakeFails = 2; c.lastResultAt = 0;
+    assert.strictEqual(ch.wake(c.sessionId), false, 'backoff holds an ordinary wake');
+    assert.strictEqual(ch.wake(c.sessionId, Date.now(), true), true, 'a due schedule wakes anyway');
+    assert.strictEqual(started, 1);
+  } finally { ch.shutdown(); }
 });

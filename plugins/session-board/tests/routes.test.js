@@ -3378,12 +3378,12 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
   fs.mkdirSync(path.join(H2, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(H2, '.claude', 'settings.json'), JSON.stringify({ theme: 'dark' }, null, 2) + '\n');
   const Assets = require('../lib/assets');
-  const prompts = [], verdicts = [];
+  const prompts = [], verdicts = []; let failChecks = false;
   const ch2 = Object.create(channels);
   Object.assign(ch2, { homeDir: H2,
     _noticeOnce: (c, text) => { verdicts.push([c.title, text]); return true; },
     create: (cwd, x, o) => ({ sessionId: 'verify-' + o.provider + '-' + prompts.length, cwd }),
-    ask: async (sid, prompt) => { prompts.push(sid); const c = Assets.VERIFY_CHECKS.find((k) => k.prompt === prompt); return c ? '好的：' + c.expect : '?'; } });
+    ask: async (sid, prompt) => { prompts.push(sid); const c = Assets.VERIFY_CHECKS.find((k) => k.prompt === prompt); return failChecks ? '我找不到那個工具' : c ? '好的：' + c.expect : '?'; } });
   const pp = await freePort();
   const s2 = createServer(TOKEN, pp, { channels: ch2, noTimers: true, noSchedules: true, out, codexBin: () => process.execPath, copilotBin: () => '', geminiBin: () => '' });
   await new Promise((r) => s2.listen(pp, '127.0.0.1', r));
@@ -3423,6 +3423,15 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
     const led2 = await ask2('/api/assets?cwd=' + enc(H2));
     assert.strictEqual(led2.json.verify.codex.checks.skill.status, 'pass');
     assert.strictEqual(led2.json.verify.codex.cliVersion, process.version);
+    // a failing run (review 2026-12-24: only the pass path was tested):
+    // every verdict says 沒過 with a reason, and the job result carries it
+    failChecks = true; verdicts.length = 0;
+    let v2 = await ask2('/api/assets/verify', { provider: 'codex', cwd: H2 });
+    for (let i = 0; i < 100 && v2.json.job && v2.json.job.phase === 'running'; i++) { await new Promise((r) => setTimeout(r, 20)); v2 = await ask2('/api/assets/verify'); }
+    assert.strictEqual(v2.json.job.phase, 'done');
+    assert.ok(Object.values(v2.json.job.result.checks).every((x) => x.status === 'fail' && x.why), 'all fail, each with a reason');
+    assert.strictEqual(verdicts.length, 5);
+    for (const [title, text] of verdicts) { assert.match(title, /（沒過）$/); assert.match(text, /^這一項沒過/); }
   } finally { s2.close(); if (s2.closeAllConnections) s2.closeAllConnections(); }
 });
 

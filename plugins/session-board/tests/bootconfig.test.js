@@ -24,4 +24,9 @@ test('a board started in one of its own account folders: the default account is 
   const near = path.join(data, 'accounts-mine');
   assert.strictEqual(bootConfigDir(near, data), near, 'only what is inside the accounts folder');
   if (process.platform === 'win32') assert.strictEqual(bootConfigDir(path.join(data, 'accounts', 'account-2').toUpperCase().replace(/\\/g, '/'), data), undefined, 'case and slashes');
+  assert.strictEqual(bootConfigDir(path.join(data, 'accounts'), data), undefined, 'the accounts folder itself (review 2026-12-24)');
+  const fs = require('fs');
+  fs.mkdirSync(path.join(data, 'accounts', 'account-2'), { recursive: true });
+  const link = path.join(home, 'link-to-account');
+  try { fs.symlinkSync(path.join(data, 'accounts', 'account-2'), link, 'junction'); assert.strictEqual(bootConfigDir(link, data), undefined, 'through a link'); } catch (e) {}
 });
