@@ -17,11 +17,14 @@ test('the page script parses whole: a syntax error anywhere leaves the board dea
 const from = page.indexOf('const SEEN_PX'), end = page.indexOf('\n/* ── files mentioned', from);
 const make = () => {
   // (sc: the conversation's scroll box - at its end unless a test moves it)
-  const g = { tour: null, now: 1000000, calls: [], polls: 0, sc: { scrollHeight: 5000, scrollTop: 4600, clientHeight: 400 }, active: 'A', row: { owner: 'board', group: 'yours', status: 'idle' }, ok: true, Promise, AbortController, clearTimeout, setTimeout: (f, ms) => setTimeout(f, ms).unref() };
+  const g = { tour: null, now: 1000000, calls: [], polls: 0, sc: { scrollHeight: 5000, scrollTop: 4600, clientHeight: 400 }, active: 'A', row: { owner: 'board', group: 'yours', status: 'idle', resultAt: 50, seenAt: 10 }, ok: true, Promise, AbortController, clearTimeout, setTimeout: (f, ms) => setTimeout(f, ms).unref() };
   g.document = { hidden: false, querySelector: () => g.sc };
   g.Date = { now: () => g.now }; g.cur = () => g.row; g.poll = async () => { g.polls++; };
-  g.api = (p, b) => { g.calls.push(b.sessionId); return g.ok ? Promise.resolve({}) : Promise.reject(new Error('x')); };
-  vm.createContext(g); vm.runInContext(page.slice(from, end) + '\n;this.sawIt = sawIt; this.sawOpen = sawOpen; this.atScreen = atScreen;', g);
+  g.api = (p, b, signal) => { g.calls.push(b.sessionId); g.signal = signal; return g.ok ? Promise.resolve({ ok: true }) : Promise.reject(new Error('x')); };
+  // (the conversation's connection opened again, and what it held read in - unless a test leaves it unanswered)
+  g.chatGen = 1; g.liveStatus = ''; g.sessions = { find: () => g.row }; g.listens = 0; g.items = [1]; g.startAtMine = () => {}; g.answers = true; g.loadHistory = async () => { if (!g.answers) return false; g.drawn(); return true; }; g.listen = (sid) => { g.listens++; g.catchUp(sid); };
+  vm.createContext(g); vm.runInContext(page.slice(from, end) + '\n;this.sawIt = sawIt; this.sawOpen = sawOpen; this.atScreen = atScreen; this.catchUp = catchUp; this.drawn = () => { unshown = null; }; this.shown = (x) => { shownAt = x; }; this.opening = (x) => { unshown = x; };', g);
+  g.shown(50);   // (this page heard the turn end)
   return g;
 };
 const settle = () => new Promise((r) => setTimeout(r, 5));
@@ -49,6 +52,35 @@ test('one that came while the page was cut off, and an answer that failed: the l
   busy.active = 'B'; busy.atScreen(); assert.deepStrictEqual(busy.calls, ['A', 'B'], 'another conversation is not held back by it');
   busy.active = 'A'; busy.now += 9999; busy.atScreen(); assert.strictEqual(busy.calls.length, 2, 'not yet given up');
   busy.now += 1; busy.atScreen(); assert.deepStrictEqual(busy.calls, ['A', 'B', 'A'], 'given up: asked again');
+  const cut = make(); cut.api = (p, b, signal) => { cut.signal = signal; return new Promise(() => {}); }; cut.setTimeout = (f, ms) => { cut.waits = ms; cut.giveUp = f; }; cut.atScreen();
+  assert.deepStrictEqual([cut.waits, cut.signal.aborted], [10000, false]); cut.giveUp(); assert.strictEqual(cut.signal.aborted, true, 'given up: the request itself is ended, not left holding a connection');
+});
+test('nothing is read before it is drawn: a conversation being opened, and a reply this page was never told of', async () => {
+  // (asked 2026-12-24: 「我還沒讀，他的藍色標記就被清空」)
+  const g = make(); g.answers = false; g.shown(0); g.opening('A'); g.sc = { scrollHeight: 400, scrollTop: 0, clientHeight: 400 };
+  g.sawIt('A'); for (let i = 0; i < 20; i++) g.atScreen(); await settle();
+  assert.deepStrictEqual(g.calls, [], 'still 讀取對話中…, as short as the box: not read'); assert.strictEqual(g.listens, 1, 'could not be read: tried again once, not at every move');
+  g.now += 9999; g.atScreen(); await settle(); assert.strictEqual(g.listens, 1); g.answers = true; g.now += 1; g.atScreen(); await settle();
+  assert.deepStrictEqual([g.listens, g.calls], [2, ['A']], '10 seconds on: tried again, drawn, read');
+  // open and drawn, then a reply came while its connection was gone: read in first; long, its end is below - still new
+  const h = make(); h.row.resultAt = 90; h.loadHistory = async () => { h.sc.scrollHeight = 9000; h.drawn(); return true; };
+  h.atScreen(); await settle(); assert.deepStrictEqual([h.listens, h.calls], [1, []]); h.atScreen(); await settle(); assert.deepStrictEqual([h.listens, h.calls], [1, []], 'read in, not read by you');
+  h.sc.scrollTop = 8600; h.atScreen(); await settle(); assert.deepStrictEqual(h.calls, ['A'], 'down at its end: read');
+  // opened while it worked, the connection gone before the turn ended: the reply is newer than what was drawn (review 2026-12-25)
+  const w = make(); w.shown(10); w.answers = false; w.atScreen(); await settle(); assert.deepStrictEqual([w.listens, w.calls], [1, []]);
+  // yours for a step refused, nothing new in it: neither read nor connected again, however much the mouse moves
+  const d = make(); d.row = { owner: 'board', group: 'yours', status: 'idle', blocked: true, resultAt: 50, seenAt: 60 }; for (let i = 0; i < 200; i++) { d.now += 100; d.atScreen(); await null; } await settle();
+  assert.deepStrictEqual([d.listens, d.calls], [0, []]);
+  // its turn ended a moment ago: the transcript may not hold it yet - what is read now is not taken for all of it
+  let due = null, reads = 0;
+  const ended = () => { due = null; reads = 0; const l = make(); l.setTimeout = (f, ms) => { if (ms === 4000) due = f; }; l.row = { owner: 'board', group: 'yours', status: 'idle', resultAt: l.now - 1000, seenAt: 10 }; const read = l.loadHistory; l.loadHistory = () => { reads++; return read(); }; return l; };
+  const l = ended();
+  l.atScreen(); await settle(); l.atScreen(); await settle(); assert.deepStrictEqual([reads, l.calls, !!due], [1, [], true]);
+  l.now += 4000; due(); await settle(); assert.deepStrictEqual([reads, l.calls], [2, ['A']], 'read again once it is there: then it is');
+  // meanwhile another conversation, or this one opened again: that one is not read for it; you wrote on: what it writes is not drawn over
+  for (const [what, go] of [['another', (x) => { x.active = 'B'; }], ['opened again', (x) => { x.chatGen++; }], ['at work', (x) => { x.liveStatus = 'busy'; }]]) { const x = ended(); x.atScreen(); await settle(); go(x); x.now += 4000; due(); await settle(); assert.deepStrictEqual([reads, x.calls], [1, []], what); }
+  // a board not restarted since: its list has neither time - as before
+  const o = make(); o.row = { owner: 'board', group: 'yours', status: 'idle' }; o.shown(0); o.atScreen(); await settle(); assert.deepStrictEqual([o.listens, o.calls], [0, ['A']]);
 });
 
 test('a reply below what you are reading is not read by a move of the mouse; it is once you are down at it', async () => {

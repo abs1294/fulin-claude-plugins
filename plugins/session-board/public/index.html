@@ -11100,6 +11100,7 @@ async function openChat(sid, at, opts) {
   if (active !== sid && !$('peek').hidden) closePeek();
   chatOn = sid;
   chatGen++; const gen = chatGen;
+  shownAt = 0; const had = resultOf(sid);   // (before it is read: the messages asked for now hold that reply)
   view = 'chat'; active = unshown = sid; items = []; failedSteps = new Set(); histShape = ''; histOlder = []; histFrom = null; histEdge = null; histCut = null; histMore = false; histLoading = false; histLoadP = null; histReadyAt = Date.now() + 1200; confirming = false;
   setPlace(sid);
   $('app').classList.add('viewing');
@@ -11167,12 +11168,21 @@ async function openChat(sid, at, opts) {
   const s = cur();
   if (s && s.owner === 'board') {
     loadCommands(sid);
-    sawIt(sid);
-    stream = new EventSource('/api/stream?sid=' + encodeURIComponent(sid) + '&t=' + encodeURIComponent(TOKEN));
-    const mine = stream;
-    stream.onmessage = (ev) => { if (stream === mine) onLive(JSON.parse(ev.data)); };
+    if (unshown !== sid) { if (written(had)) shownAt = Math.max(shownAt, had); else { unshown = sid; missedAt = Date.now(); } }   // (just ended: read once more, by catchUp)
+    listen(sid);
+    sawOpen();
   }
   return gen === chatGen && active === sid && view === 'chat';
+}
+
+// The conversation's own connection: what happens in it, as it happens. Opened again - by the browser after a cut, or by
+// sawOpen - what came in between was not told: read in (catchUp).
+function listen(sid) {
+  if (stream) stream.close();
+  const mine = stream = new EventSource('/api/stream?sid=' + encodeURIComponent(sid) + '&t=' + encodeURIComponent(TOKEN));
+  let before = false;
+  mine.onopen = () => { if (stream !== mine) return; if (before || unshown === sid) catchUp(sid).catch(() => {}); before = true; };
+  mine.onmessage = (ev) => { if (stream === mine) onLive(JSON.parse(ev.data)); };
 }
 
 function liveOrListed() { const s = cur(); return s ? (s.owner === 'board' && liveStatus ? liveStatus : s.status) : ''; }
@@ -14647,11 +14657,10 @@ async function loadHistory(jump, guard, keepPlace) {
   else { histOlder = []; histEdge = from; histFrom = from; histMore = !!r.data.more; }
   if (guard && !histMore && got.length < items.filter((i) => i.role !== 'error').length) return true;   // (the transcript a moment behind: what is drawn stays)
   const shape = got.length + ':' + (got.length ? got[0].id + ':' + got[got.length - 1].id : '') + ':' + histMore;
-  if (shape === histShape) return true;
-  histShape = shape;
+  if (shape === histShape) { if (unshown === sid) unshown = null; return true; }
   const sc = $('scroll');
   const fromBottom = sc ? sc.scrollHeight - sc.scrollTop : 0;
-  const stick = !keepPlace && (jump || nearBottom());
+  const stick = !keepPlace && (jump || ((unshown !== sid || liveStatus === 'busy') && nearBottom()));   // (what came while cut off: not followed down, read from its start - catchUp; one still being written is, as before the cut)
   const waiting = (sentLocal.get(sid) || []).filter((x) => {
     // (not while it works: a message waits for the action in hand, which may take longer than that - 2026-11-23)
     if (Date.now() - x.at >= 120000 && !['busy', 'waiting', 'background'].includes(liveStatus)) return false;
@@ -14675,6 +14684,7 @@ async function loadHistory(jump, guard, keepPlace) {
     if (i >= 0) anchors = all.slice(i, i + 5).map((e) => ({ id: e.dataset.id, off: e.getBoundingClientRect().top - top }));
   }
   redraw(histMore);
+  histShape = shape;   // (once it is drawn: failed half way, the next reading draws it again)
   if (stick) toBottom();
   else if (keepPlace && sc) sc.scrollTop = sc.scrollHeight - fromBottom;
   else if (anchors.length && sc) {
@@ -14830,6 +14840,7 @@ function onLive(ev) {
     if (ev.isError && ev.text) append({ role: 'error', text: ev.text + (/not logged in|please run .login/i.test(ev.text) ? '　｜　' + notLoggedHint() : '') });
     // The transcript now holds this turn: redraw from it, so what is shown is what was saved.
     const sid = active;
+    shownAt = Math.max(shownAt, ev.at || 0);
     sawIt(sid);
     loadCommands(sid);
     setTimeout(() => loadStats(sid), 1500);   // cost and message count moved with this turn
@@ -14849,6 +14860,15 @@ const SEEN_PX = 24;   // (all of the newest on screen: 120 left up to its last l
 // The conversation just opened, until its messages are drawn: 「讀取對話中…」 is as short as the box, so it stood "at its end",
 // and a move of the mouse meanwhile - the page reloaded by itself as well - said a reply never shown was read (asked 2026-12-24)
 let unshown = null;
+// Up to which reply the conversation on screen is drawn, by the board's own time of it (resultAt in the list, at in the
+// stream's 'result'): heard as its turn ended, or read in with the messages.
+let shownAt = 0;
+// A reply is in the messages for certain this long after its turn ended (the transcript is written a moment behind: read
+// before that, what is drawn may still lack it), by the board's clock - a phone's may differ.
+const WRITTEN_MS = 4000;
+let boardOff = 0;   // the board's clock less this page's (poll)
+const written = (at) => Date.now() + boardOff - at >= WRITTEN_MS;
+const resultOf = (sid) => { const s = sessions.find((x) => x.sessionId === sid); return (s && s.resultAt) || 0; };
 const atNewest = () => { if (active && unshown === active) return false; const sc = document.querySelector('#main .scrollwrap .scroll'); return !sc || sc.scrollHeight - sc.scrollTop - sc.clientHeight <= SEEN_PX; };
 // Asked once at a time for each conversation, and given up after SEEN_WAIT: one answer that never came held back every
 // conversation's, so all you read after it stayed blue until the page was reloaded (asked 2026-12-24).
@@ -14864,7 +14884,36 @@ function sawIt(sid) {
   const done = () => { if (seeing.get(sid) === at) seeing.delete(sid); };
   api('/api/seen', { sessionId: sid }, stop.signal).then(() => { clearTimeout(timer); return poll(); }).then(done, done);
 }
-function sawOpen() { const s = active && cur(); if (s && s.owner === 'board' && s.group === 'yours' && s.status === 'idle') sawIt(active); }
+// New by the list, and not drawn here - its connection had gone, seen or not (a computer or a phone asleep):
+// connected again and read in first. It said "read" of a reply that was not on the page, nor came there until the
+// conversation was opened again (measured 2026-12-25).
+let missedAt = 0;
+function sawOpen() {
+  const s = active && cur(); if (!(s && s.owner === 'board' && s.group === 'yours' && s.status === 'idle') || tour || document.hidden) return;
+  if (s.resultAt !== undefined && s.resultAt <= s.seenAt) return;   // (yours for another reason - a step refused: nothing to read. A board not restarted yet says neither time)
+  if (unshown !== active && !(s.resultAt > shownAt)) return sawIt(active);
+  if (unshown === active && Date.now() - missedAt < SEEN_WAIT) return;   // (being read in; not back by then: once more)
+  missedAt = Date.now(); unshown = active; listen(active);
+}
+// What this page was not told while it was cut off, read in. The view stays where it is: a reply that came meanwhile begins below.
+async function catchUp(sid) {
+  unshown = sid; missedAt = Date.now();
+  const none = !items.length, had = resultOf(sid), gen = chatGen;
+  if (!(await loadHistory(false)) || active !== sid || unshown === sid) return;
+  if (none) startAtMine();   // (it could not be read when it was opened: placed as an opening is)
+  if (had > shownAt && !written(had)) {
+    unshown = sid; const here = !document.hidden && Date.now() - atScreenAt < 5000;
+    setTimeout(() => {
+      if (active !== sid || gen !== chatGen || !(had > shownAt)) return;
+      if (liveStatus === 'busy') { unshown = null; return; }   // (you wrote on meanwhile: what it writes now is not drawn over; read in as its turn ends)
+      if (here && !document.hidden) atScreenAt = Date.now();   // (you were here as it was opened, and only waited for this)
+      catchUp(sid).catch(() => {});
+    }, WRITTEN_MS);
+    return;
+  }
+  shownAt = Math.max(shownAt, had);
+  if (Date.now() - atScreenAt < 5000) sawOpen();
+}
 function atScreen() { atScreenAt = Date.now(); sawOpen(); }
 
 /* ── files mentioned in a conversation ──
@@ -17757,6 +17806,7 @@ async function poll() {
     sessions = r.data.sessions.filter((s) => !s.notStarted);
     for (const s of sessions) if (s.programHidden) { s.hidden = true; s.hiddenWhy = 'program'; }
     unstarted = r.data.sessions.filter((s) => s.notStarted);
+    if (r.data.now) boardOff = r.data.now - Date.now();
     if (r.data.version && r.data.version !== boardVersion) { boardVersion = r.data.version; drawSideQuota(); }
     if (active) setTimeout(() => stashRow(active), 0);   // (put aside, or taken back, on another device)
     if (r.data.page) { if (pageTag === null) pageTag = r.data.page; else if (r.data.page !== pageTag && newPageAvailable()) return; }   // (not reloaded by itself: the rest of the page goes on as before)

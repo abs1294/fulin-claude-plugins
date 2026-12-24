@@ -403,7 +403,7 @@ test('Channels: the reply is passed on as it is written, and a subagent is not m
     { type: 'delta', text: '台北是' },
     { type: 'delta', text: '首都' },
     { type: 'assistant', text: '台北是首都' },
-    { type: 'result', isError: false, text: '' },
+    { type: 'result', isError: false, text: '', at: c.lastResultAt },
   ]);
   ch.shutdown();
 });

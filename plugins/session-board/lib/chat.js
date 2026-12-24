@@ -894,6 +894,7 @@ class Channels {
   }
 
   _emit(c, ev) {
+    if (ev.type === 'result') ev = Object.assign({}, ev, { at: c.lastResultAt || 0 });   // (which reply this is: the page knows by it the list's is on it)
     const line = 'data: ' + JSON.stringify(ev) + '\n\n';
     for (const res of c.listeners) { try { res.write(line); } catch (e) {} }
     this._noteStatus(c);
