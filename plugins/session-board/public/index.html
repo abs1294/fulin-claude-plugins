@@ -12101,13 +12101,16 @@ function voiceStart(s, again, target) {
   if (!target) { voiceNotes.delete(s.sessionId); drawVoiceNotes(); }
   Object.assign(voice, { sid: s.sessionId, state: 'listening', rec, mode: 'browser', target: target || null }, again ? {} : voiceAt(ta), { heard: '', alts: [], failed: '', retry: false });
   rec.onresult = (e) => {
-    if (voice.rec !== rec) return;
+    if (voice.rec !== rec && voice.closing !== rec) return;
     let fin = '', mid = ''; const alts = [];
     for (let i = 0; i < e.results.length; i++) {
       const r = e.results[i], t = r[0] ? r[0].transcript : '';
       if (r.isFinal) { fin += t; if (r.length > 1) alts.push([...r].map((a) => a.transcript)); } else mid += t;
     }
-    voice.heard = (fin + mid).trim(); voice.alts = alts;
+    const now = (fin + mid).trim();
+    // (the last words after 結束, shorter only by their end: what was on screen stays)
+    if (voice.closing === rec && voice.heard.startsWith(now)) return;
+    voice.heard = now; voice.alts = alts;
     voicePut(voiceJoin(voice.base, voice.heard), false);
   };
   rec.onerror = (e) => {
@@ -12115,6 +12118,7 @@ function voiceStart(s, again, target) {
     if (e.error === 'phrases-not-supported') { try { localStorage.setItem('sb.voiceNoPhrases', '1'); } catch (x) {} voice.retry = true; return; }   // started again at once, without them
     voice.failed =e.error === 'not-allowed' || e.error === 'service-not-allowed' ? '瀏覽器沒有允許這個網頁用麥克風。請在網址列左邊的設定允許麥克風' : e.error === 'no-speech' ? '' : e.error === 'audio-capture' ? '找不到麥克風' : e.error === 'network' ? '語音辨識要連網路（瀏覽器把聲音送到它的辨識服務），現在連不上' : e.error === 'aborted' ? '' : '語音辨識停了：' + e.error; };
   rec.onend = () => {
+    rec.ended = true; if (voice.closing === rec && voice.closed) voice.closed();
     if (voice.rec !== rec || voice.state !== 'listening') return;
     if (voice.retry && !voice.heard) { voice.state = ''; voice.rec = null; voiceStart(s, true, voice.target); return; }
     voiceFinish();
@@ -12302,7 +12306,14 @@ async function voiceRecord(s, target) {
 // listening over: what was heard stays (as heard, or tidied first)
 async function voiceFinish() {
   if (voice.state !== 'listening') return;
-  const rec = voice.rec; voice.rec = null; try { rec && rec.stop(); } catch (e) {}
+  const rec = voice.rec; voice.rec = null;
+  if (voice.mode === 'browser' && rec && !rec.ended) {
+    // The recognizer gives its last words after it is told to stop (Chrome, measured 2026-12-24: within 30 ms, then its
+    // end): waited for, a second and a half at most. They were thrown away, and the end of a sentence with them.
+    voice.state = 'tidying'; voice.closing = rec; voiceLockNow();
+    await new Promise((ok) => { voice.closed = ok; setTimeout(ok, 1500); try { rec.stop(); } catch (e) { ok(); } });
+    voice.closing = null; voice.closed = null; voice.state = 'listening';
+  } else { try { rec && rec.stop(); } catch (e) {} }
   if (voice.mode === 'record') {
     // recorded: written out by OpenAI first (the box stays locked meanwhile)
     voice.state = 'tidying'; voiceLockNow();
@@ -16906,6 +16917,7 @@ function tickWar() {}
 let pageTag = null;
 function unsavedWork() {
   if (pending.size) return true;                                    // an approval or a question form is open
+  if (voice.state) return true;                                     // the mic listening, or its words being tidied: reloading ended it unseen and kept only the part in the box (2026-12-24)
   if (heldAnywhere()) return true;                                  // pictures, files, words put aside: of any conversation, on this page alone
   // a board conversation's box is not unsaved: what is in it is kept as its draft (saved below before reloading) and put
   // back after - with drafts, the box held words nearly always, and a new version never came in (2026-11-19)
@@ -17122,6 +17134,9 @@ const updateFab = { draw() {} };
 })();
 // The words in the board conversations' boxes, saved as their drafts (they come back after the reload); then reloaded.
 async function reloadKeepingDrafts(pressed) {
+  // The mic in use: not now. The new page comes in by itself once it is done (every poll asks again)
+  const speaking = () => { if (!voice.state) return false; if (pressed) say(voice.state === 'listening' ? '還在聽寫，先再按一次麥克風結束，再重新整理' : '語音還在整理，好了再重新整理', true); else newPageAvailable(); return true; };
+  if (speaking()) return;
   const box = cur() && cur().owner === 'board' && $('foot') ? $('foot').querySelector('textarea') : null;
   if (box) draftNow.set(cur().sessionId, box.value.replace(/［[檔圖]\d+］/g, ''));
   const saves = [draftSettled()];   // (one still on its way from before, then each of these)
@@ -17129,6 +17144,7 @@ async function reloadKeepingDrafts(pressed) {
   // Not reloaded until every one is kept: one refused or not back in 3 seconds leaves the button to press instead.
   // Pressed with that so: said once; pressed again, reloaded as asked.
   const all = await Promise.race([Promise.all(saves).then((a) => a.every((x) => x !== false)), new Promise((r) => setTimeout(() => r(false), 3000))]);
+  if (speaking()) return;   // (pressed while the drafts were being saved)
   const held = heldAnywhere();
   if ((all && !held) || (pressed && pageUnsavedOnce === 'told')) { location.reload(); return; }
   if (pressed && all) { pageUnsavedOnce = 'told'; newPageAvailable(); return say('還有 ' + held + ' 個附件（或只留在這一頁的暫存、收件引用）沒送出，重新整理會不見。先送出；要直接重新整理就再按一次', true); }
