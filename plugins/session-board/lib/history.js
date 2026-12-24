@@ -540,21 +540,25 @@ function readHistory(file, o = {}) {
   // (at most 4 MB past it: a refusal is a short line; a longer one ending there is left out, not read again for every page -
   // review 2026-12-08: a 31 MB line there cost 0.5-0.8 s a page)
   let nextOuts = [];   // the next entry's command outputs (dedupe below; declared before the lookahead - red-blue 2026-12-24 TDZ)
+  const near = [];   // the lines at the start of the page already loaded, nearest last
   const look = before === undefined ? 0 : lineEndFrom(file, before + LOOK_AFTER, 4 * 1024 * 1024);
   if (before !== undefined) eachLineBackward(file, Math.max(0, look - before) + 1, (line, at) => {   // (+1: the newline before `before`, so the line starting there is read as one)
     if (at < before) return false;
-    // the first entry of the page already loaded (at `before` exactly) may
-    // carry this page's last output again: noted here, or the duplicate
-    // showed once per page boundary (review 2026-12-24). Only that entry:
-    // a later one is not next to this page and must not delete its tail.
-    if (at === before) {
-      try { nextOuts = itemsOf(JSON.parse(line.toString('utf8')), unasked, subs).filter((x) => x.role === 'cmdout'); } catch (x) {}
-    }
+    if (line.indexOf(USER_MARK) >= 0 || line.indexOf(ASSISTANT_MARK) >= 0 || line.indexOf(QUEUED_MARK) >= 0 || line.indexOf(LOCAL_MARK) >= 0) { near.push(Buffer.from(line)); if (near.length > 8) near.shift(); }
     if (line.indexOf(ERROR_MARK) >= 0 && line.indexOf(USER_MARK) >= 0) { try { noteUnasked(JSON.parse(line.toString('utf8')), unasked); } catch (x) {} }
     // (and the answers there that say a subagent took a message sent at this page's end)
     else if (line.indexOf(USER_MARK) >= 0 && line.indexOf(SUB_MARK) >= 0) { try { noteSubs(JSON.parse(line.toString('utf8')), subs); } catch (x) {} }
     return true;
   }, { end: look });
+  // The first entry drawn on the page already loaded may carry this page's
+  // last output again: noted here, or the duplicate showed once per page
+  // boundary (review 2026-12-24). Only that entry - a later one is not next
+  // to this page. Lines that draw nothing do not count (PR #60 review: the
+  // page can begin at one, and the output after it was missed).
+  while (near.length) {
+    let its = []; try { its = itemsOf(JSON.parse(near.pop().toString('utf8')), unasked, subs); } catch (x) {}
+    if (its.length) { nextOuts = its.filter((x) => x.role === 'cmdout'); break; }
+  }
   let count = 0;
   let more = false;
   const failed = [];
@@ -570,6 +574,7 @@ function readHistory(file, o = {}) {
     // the items so they take no place among those a page holds (review 2026-12-11: as items, a page held one fewer)
     if (e.type === 'user' && failed.length < 500 && Array.isArray(e.message && e.message.content)) for (const b of e.message.content) if (b && b.type === 'tool_result' && b.is_error === true && b.tool_use_id) { const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join(' ') : ''; if (!DENIED.exec(t)) failed.push(String(b.tool_use_id)); }
     let items = itemsOf(e, unasked, subs);
+    if (!items.length) { from = at; return true; }   // draws nothing: what is around it is still next to each other (PR #60 review)
     for (const it of items) if (it.role === 'peer') peerNamed(it, file);
     // (a command's output met again - the same text, the entry just after it in the file had it too, within seconds: one
     // output written in both of Claude Code's ways; drawn once, as the user asked 2026-12-23: 「不要重複顯示」)
@@ -581,7 +586,7 @@ function readHistory(file, o = {}) {
         if (k < 0) return true; pool.splice(k, 1); return false;
       });
     }
-    if (!items.length) { nextOuts = []; from = at; return true; }   // not adjacent any more
+    if (!items.length) { nextOuts = []; from = at; return true; }   // the second writing, left out: matched once, not again
     if (count >= max) { more = true; return false; }
     groups.push(items);
     count += items.length;

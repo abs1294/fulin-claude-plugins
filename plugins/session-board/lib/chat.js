@@ -3559,23 +3559,24 @@ class Channels {
       // (nothing is sent to it, so no turn and no cost) when it is gone - after a restart of the board, or a crash.
       let keep = false; try { keep = !!this.keepAlive(c.sessionId); } catch (e) {}
       if (keep) {
+        if (!this._otherAccount(c)) c._dueHeldAt = 0;   // switched back meanwhile: the next switch waits its own five minutes
         if (!c.proc) this.wake(c.sessionId, now, this._dueSoon(c));   // a schedule about to fire does not wait out the wake backoff (review 2026-12-24)
         // now and then started again while nothing goes on in it: it would run an old Claude Code and old plugins for days
         // - and at once when the account in use is another one by now (2026-12-23): it goes on by itself (a schedule), with no
         // message sent that would start it again under the new account (send), and used up the one switched away from.
         else if (this.status(c) === 'idle' && !c.pending.size && !c.tasks.size && !(c.said || []).some((x) => now - x.at < 120000)
           && !c._proxy && !(c.turnQueue && c.turnQueue.length)
-          && (this._otherAccount(c) ? !this._dueSoon(c) : now - (c.procAt || now) > RECYCLE_MS && now - c.lastActivity > IDLE_MS)) {
+          && (this._otherAccount(c) ? !this._heldByDue(c, now) : now - (c.procAt || now) > RECYCLE_MS && now - c.lastActivity > IDLE_MS)) {
           // not stop() (review 2026-12-24: that turned queued messages
           // unsent and killed monitors/channels; a recycle is not a stop)
           const old = c.proc;
           c._recycling = old;
           const again = () => { if (c._recycling === old) c._recycling = null;
             let on = false; try { on = this.map.get(c.sessionId) === c && !!this.keepAlive(c.sessionId); } catch (e) {}
-            if (on && !this.wake(c.sessionId, Date.now(), true)) this._noticeOnce(c, '換帳號後這個對話沒能自己重新啟動，下一則訊息或排程到時會再試。', true, 'warning'); };
+            if (on && !c.proc && !this.wake(c.sessionId, Date.now(), true)) this._noticeOnce(c, '換帳號後這個對話沒能自己重新啟動，下一則訊息或排程到時會再試。', true, 'warning'); };
           this._recycle(c);
           if (old.once) { old.once('exit', again);
-            setTimeout(() => { if (c._recycling === old && old.exitCode === null && !old.signalCode) this._noticeOnce(c, '舊帳號的程序還沒結束，這個對話先不重新啟動，免得兩個程序同時跑同一個對話。', true, 'warning'); }, 30000).unref?.();
+            setTimeout(() => { if (c._recycling === old && !c.proc && old.exitCode === null && !old.signalCode) this._noticeOnce(c, '舊帳號的程序還沒結束，這個對話先不重新啟動，免得兩個程序同時跑同一個對話。', true, 'warning'); }, 30000).unref?.();
           } else again();   // one at a time: after the old one is gone
         } else if (this._otherAccount(c) && this.status(c) !== 'off') {
           // said, not silent (review 2026-12-24): busy work, a queue or a
@@ -3605,7 +3606,17 @@ class Channels {
     this.killTree(p); this._setState(c, 'off'); this._save();
     return true;
   }
-  _dueSoon(c) { try { return !!this.dueSoon(c.sessionId); } catch (e) { return false; } }
+  _dueSoon(c, onceOnly = false) { try { return !!this.dueSoon(c.sessionId, onceOnly); } catch (e) { return false; } }
+  // Whether a schedule about to fire keeps the old account's process for now. A repeating one only for five minutes: one
+  // every minute is about to fire at every look, and the switch never came (PR #60 review). Past that it may miss one
+  // time and runs at the next; a one-shot, which has no next, is always waited for.
+  _heldByDue(c, now) {
+    if (!this._dueSoon(c)) { c._dueHeldAt = 0; return false; }
+    if (!c._dueHeldAt) c._dueHeldAt = now;
+    const held = now - c._dueHeldAt < 5 * 60000 || this._dueSoon(c, true);
+    if (!held) c._dueHeldAt = 0;
+    return held;
+  }
 
   bypasses(c) { if (c.skipPermissions) return true; try { return !!this.mustBypass(c.sessionId); } catch (e) { return false; } }
   // What access a Codex/Copilot/Gemini turn is spawned with (2026-12-21,
@@ -3715,7 +3726,9 @@ class Channels {
     if (c.lastResultAt > (c.wokenAt || 0)) c.wakeFails = 0;   // worked since: not one that keeps ending
     // force: a schedule is about to fire, or this wake is the recycle's own
     // restart - the backoff must not eat that firing (review 2026-12-24)
-    if (force && c._forcedWakeAt && now - c._forcedWakeAt < 10 * 60000 && !(c.lastResultAt > c._forcedWakeAt)) return false;   // a due schedule forces once, not a crash loop every minute (red-blue 2026-12-24)
+    // a due schedule forces once, not a crash loop every minute (red-blue 2026-12-24) - after that it is an ordinary wake,
+    // not a refused one (PR #60 review: ended by hand with a schedule due, it was held where an ordinary wake would start)
+    if (force && c._forcedWakeAt && now - c._forcedWakeAt < 10 * 60000 && !(c.lastResultAt > c._forcedWakeAt)) force = false;
     if (force) c._forcedWakeAt = now;
     if (!force && now - (c.wokenAt || 0) < WAKE_MS * 2 ** (c.wakeFails || 0)) return false;
     c.wakeFails = c.wokenAt && !(c.lastResultAt > c.wokenAt) ? Math.min((c.wakeFails || 0) + 1, 4) : 0;   // (at most 80 minutes: a schedule waits on it - review 2026-12-02)

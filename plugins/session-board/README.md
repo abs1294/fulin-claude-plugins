@@ -109,7 +109,7 @@ node plugins/session-board/scripts/start.js --status   # 查狀態
 node plugins/session-board/scripts/start.js --stop     # 停止
 ```
 
-預設埠 4317，可用 `--port <埠號>` 或環境變數 `SESSION_BOARD_PORT` 改。
+預設埠 4317，可用 `--port <埠號>` 或環境變數 `SESSION_BOARD_PORT` 改。啟動時的 `CLAUDE_CONFIG_DIR` 若指在看板自己的帳號資料夾裡會被略過（多半是上一個看板留下的）；故意指的加 `SESSION_BOARD_KEEP_BOOT_CONFIG=1` 保留。
 
 看板程序是背景常駐的，重開機後要再啟動一次。plugin 更新後要重開看板，新版才會生效：打 `/session-board`（它跑 `--refresh`），或按頁面上的「有新版本，點我更新」。
 

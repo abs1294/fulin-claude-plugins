@@ -534,3 +534,28 @@ test('red-blue 2026-12-24: bare names, recursive/hidden, glob, subexpression, ex
   assert.strictEqual(D(sh(['cat', 'a.txt']), { shellMoved: true }), null, 'the shell moved: a relative word is the card even when possiblePaths is empty');
   assert.deepStrictEqual(D(sh(['cat', 'a.txt'])), ONCE, 'a plain read inside still approved');
 });
+
+test('PR #60 review: flags written together, absolute paths from a subfolder, a moved shell, git log by its full name', () => {
+  const d = tmp(); fs.mkdirSync(path.join(d, 'sub')); fs.writeFileSync(path.join(d, 'a.txt'), 'x');
+  const sh = (toks, wd, id) => shellReq(d, { fullCommandText: toks.join(' '), commands: [{ identifier: id || toks[0], readOnly: true, allowMatchIdentifier: null }],
+    commandSegments: [{ identifier: id || toks[0], fullCommandText: toks.join(' '), allowMatchIdentifier: null, staticTokens: toks, hasUnboundExecutableContent: false, workingDirectory: wd || d }], possiblePaths: [] });
+  const D = (r, o) => Copilot.accessDecision('', r, Object.assign({ cwd: d }, o));
+  for (const toks of [['grep', '-rn', 'needle', '.'], ['grep', '-inR', 'needle', '.'], ['grep', '--dereference-recursive', 'needle', '.'],
+    ['rg', '-uu', 'needle'], ['rg', '-nu', 'needle'], ['rg', '--unrestricted', 'needle'], ['rg', '-.', 'needle'],
+    ['rg', '--no-ignore-vcs', 'needle'], ['grep', '-d', 'recurse', 'needle', '.'], ['ls', '-la'], ['ls', '-lR']])
+    assert.strictEqual(D(sh(toks)), null, toks.join(' '));
+  for (const toks of [['grep', '-n', 'x', 'a.txt'], ['rg', '-n', 'x'], ['rg', '-tlua', 'x'], ['grep', '-eerror', 'a.txt'], ['ls', '-l'], ['cat', 'a.txt']]) assert.deepStrictEqual(D(sh(toks)), ONCE, toks.join(' '));
+  const abs = path.join(d, 'a.txt');
+  assert.deepStrictEqual(D(sh(['cat', abs], path.join(d, 'sub'))), ONCE, 'an absolute path inside the folder, run in a subfolder');
+  assert.deepStrictEqual(D(sh(['cat', abs]), { shellMoved: true }), ONCE, 'an absolute path does not depend on where the shell is');
+  assert.strictEqual(D(sh(['wc', '--files0-from=a.txt']), { shellMoved: true }), null, 'a relative path in a flag, the shell moved: the card');
+  const log = sh(['git', 'log'], d, 'git log');
+  assert.deepStrictEqual(D(log), ONCE);
+  assert.strictEqual(Copilot.keepsShellPlace(log), true, 'approved, and does not count as having moved the shell');
+});
+
+test('PR #60 review: a bookkeeping event that warns or errored is still a line', () => {
+  for (const [type, data] of [['session.mcp_server_status_changed', { status: 'errored' }], ['hook.warning', { message: 'm' }], ['sandbox.changed', { status: 'warning' }]])
+    assert.strictEqual(Copilot.normalize({ type, data }).length, 1, type);
+  assert.strictEqual(Copilot.normalize({ type: 'session.mcp_server_status_changed', data: { status: 'connected' } }).length, 0);
+});

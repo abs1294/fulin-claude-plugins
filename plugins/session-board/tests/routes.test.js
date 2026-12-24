@@ -3385,6 +3385,7 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
     create: (cwd, x, o) => ({ sessionId: 'verify-' + o.provider + '-' + prompts.length, cwd }),
     ask: async (sid, prompt) => { prompts.push(sid); const c = Assets.VERIFY_CHECKS.find((k) => k.prompt === prompt); return failChecks ? '我找不到那個工具' : c ? '好的：' + c.expect : '?'; } });
   const pp = await freePort();
+  new (require('../lib/notices').Notices)().open({ key: 'boot-config', kind: 'limit', title: 'from an earlier start' });
   const s2 = createServer(TOKEN, pp, { channels: ch2, noTimers: true, noSchedules: true, out, codexBin: () => process.execPath, copilotBin: () => '', geminiBin: () => '' });
   await new Promise((r) => s2.listen(pp, '127.0.0.1', r));
   const ask2 = (p, body) => new Promise((resolve, reject) => {
@@ -3432,6 +3433,17 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
     assert.ok(Object.values(v2.json.job.result.checks).every((x) => x.status === 'fail' && x.why), 'all fail, each with a reason');
     assert.strictEqual(verdicts.length, 5);
     for (const [title, text] of verdicts) { assert.match(title, /（沒過）$/); assert.match(text, /^這一項沒過/); }
+    // in the bell: the result, and a run that did not finish in place of it (PR #60 review)
+    const bell = async () => (await ask2('/api/notices')).json.open.filter((n) => n.key === 'verify:codex').map((n) => n.title);
+    assert.deepStrictEqual((await bell()).map((t) => /有沒過的$/.test(t)), [true]);
+    const run = Assets.runVerify; Assets.runVerify = async () => { throw new Error('種子清不掉'); };
+    try {
+      v2 = await ask2('/api/assets/verify', { provider: 'codex', cwd: H2 });
+      for (let i = 0; i < 200 && v2.json.job.phase === 'running'; i++) { await new Promise((r) => setTimeout(r, 20)); v2 = await ask2('/api/assets/verify'); }
+      assert.strictEqual(v2.json.job.phase, 'failed');
+      assert.deepStrictEqual((await bell()).map((t) => /沒跑完$/.test(t)), [true]);
+    } finally { Assets.runVerify = run; }
+    assert.ok(!(await ask2('/api/notices')).json.open.some((n) => n.key === 'boot-config'), 'what an earlier start said is closed');
   } finally { s2.close(); if (s2.closeAllConnections) s2.closeAllConnections(); }
 });
 
@@ -3481,6 +3493,19 @@ test('a newer board is the one on GitHub (the marketplace just fetched), not the
     assert.deepStrictEqual([local.board.newest, local.board.from, local.need, local.behind], ['99.0.0', 'installed', true, []]);
   } finally { require('../lib/config').setValue('outboundUpdates', true); }
   require('../lib/config').setValue('autoState', null);
+});
+
+test('PR #60 review: dueSoon counts a repeating schedule, unless only one-shots are asked for', async () => {
+  const sid = (await post('/api/new', { cwd: WORK })).json.sessionId, real = Date.now;
+  const dir = path.join(CLAUDE, 'projects', S.encodeCwd(WORK)); fs.mkdirSync(dir, { recursive: true });
+  const now = Math.floor(real() / 60000) * 60000 + 30000, ts = new Date(now - 60000).toISOString();   // half a minute before the next one
+  const f = path.join(dir, sid + '.jsonl');
+  fs.writeFileSync(f, [
+    JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: sid, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'td1', name: 'CronCreate', input: { cron: '* * * * *', prompt: 'x', recurring: true } }] } }),
+    JSON.stringify({ type: 'user', timestamp: ts, sessionId: sid, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'td1', content: 'Scheduled recurring job abcd9999 (* * * * *).' }] } }),
+  ].join('\n') + '\n');
+  try { Date.now = () => now; assert.deepStrictEqual([channels.dueSoon(sid), channels.dueSoon(sid, true)], [true, false]); }
+  finally { Date.now = real; fs.rmSync(f, { force: true }); channels.remove(sid); }
 });
 
 test('a board conversation with a schedule still to come (its CronCreate, in its transcript): kept running, the schedule listed; past it, not', async () => {

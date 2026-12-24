@@ -156,3 +156,17 @@ test('red-blue 2026-12-24: the page boundary falls between the two writings of o
     assert.deepStrictEqual(shape(page2.items), ['user:/auto-mode-setup'], 'the system-line copy is not drawn again');
   } finally { fs.rmSync(d, { recursive: true, force: true }); }
 });
+
+test('PR #60 review: a line that draws nothing between the two writings does not bring the output back', () => {
+  const meta = L({ type: 'user', isMeta: true, uuid: 'm1', timestamp: T(3), message: { role: 'user', content: '<local-command-caveat>Caveat: x</local-command-caveat>' } });
+  const lines = [cmd('k1', 2, '/auto-mode-setup'), sysOut('o1', 2, JSONOUT), meta,
+    L({ type: 'user', uuid: 'u1', timestamp: T(8), message: { role: 'user', content: '<local-command-stdout>' + JSONOUT + '</local-command-stdout>' } }), said('u2', 9, 'next')];
+  const d = tmpDir('sb-cmdout-meta-'), f = path.join(d, 't.jsonl');
+  fs.writeFileSync(f, lines.join('\n') + '\n');
+  try {
+    const want = ['user:/auto-mode-setup', 'cmdout:' + JSONOUT, 'user:next'];
+    assert.deepStrictEqual(shape(H.readHistory(f, { max: 50 }).items), want, 'one page');
+    const page1 = H.readHistory(f, { max: 2 }), page2 = H.readHistory(f, { max: 50, before: page1.from });
+    assert.deepStrictEqual(shape(page2.items.concat(page1.items)), want, 'two pages');
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});

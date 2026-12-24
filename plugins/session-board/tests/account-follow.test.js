@@ -85,3 +85,37 @@ test('a recycle for the switch is not a stop: monitors and queued messages survi
     assert.strictEqual(started, 1);
   } finally { ch.shutdown(); }
 });
+
+test('PR #60 review: a schedule every minute does not hold the old account for ever; a message sent meanwhile is no failure; a due wake is never held longer than an ordinary one', () => {
+  const { Channels } = require('../lib/chat');
+  const d = tmpDir('sb-recycle2-'), ch = new Channels(path.join(d, 'channels.json'), { homeDir: d, spawn: () => { throw new Error('no spawn'); } });
+  const real = Date.now;
+  try {
+    const c = ch.create(d, undefined, {});
+    c.log = [{ role: 'user', text: 'hi', ts: Date.now() }]; c.title = 'hi';
+    let killed = 0, exit = null;
+    const mk = () => ({ pid: 424242, exitCode: null, signalCode: null, stdin: { end() {}, write() {}, on() {} }, on() {}, once(ev, fn) { exit = fn; } });
+    ch.killTree = () => { killed++; }; ch.keepAlive = () => true; ch.accountEnv = () => ({ id: 'me', env: {} });
+    let oneShot = true; ch.dueSoon = (sid, onceOnly) => !onceOnly || oneShot;   // about to fire at every look
+    const old = mk(); c.proc = old; c.state = 'idle'; c.accountId = 'other';
+    let now = real(); Date.now = () => now;
+    for (let i = 0; i < 10; i++) { now += 60000; ch._reap(); }
+    assert.strictEqual(killed, 0, 'a one-shot is waited for');
+    // back to its own account and away again: the five minutes start over
+    ch.accountEnv = () => ({ id: 'other', env: {} }); ch._reap(); ch.accountEnv = () => ({ id: 'me', env: {} });
+    oneShot = false; ch._reap();
+    assert.strictEqual(killed, 0, 'a new switch, held anew');
+    now += 5 * 60000; ch._reap();
+    assert.strictEqual(killed, 1, 'a repeating one only for five minutes');
+    // a message sent before the old process is gone started a new one
+    c.proc = mk(); old.exitCode = 0; exit();
+    assert.ok(!c.log.some((x) => /沒能自己重新啟動/.test(x.text || '')), 'nothing failed');
+    // ended by hand a minute after a forced wake, a schedule due: started
+    let started = 0; ch._start = () => { started++; };
+    c.proc = null; c.lastResultAt = 0; c._forcedWakeAt = now - 60000; ch._endedByHand(c);
+    assert.strictEqual(ch.wake(c.sessionId, now, true), true);
+    c.wokenAt = now; c.wakeFails = 2;
+    assert.strictEqual(ch.wake(c.sessionId, now + 60000, true), false, 'one that keeps ending is still not forced every minute');
+    assert.strictEqual(started, 1);
+  } finally { Date.now = real; ch.shutdown(); }
+});

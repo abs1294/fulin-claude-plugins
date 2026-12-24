@@ -1617,7 +1617,7 @@ function createServer(token, port, deps = {}) {
   };
   // (not kept for messages between conversations: one asleep is woken when one comes - /api/peer-wake; asked 2026-12-11:
   // 互傳過就保持連線 24 小時 拿掉)
-  channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid); channels.dueSoon = (sid) => { const own = channels.get(sid); return !!own && cronsOf(sid, own.cwd).some((x) => { const dt = x.next - Date.now(); return dt > -120000 && dt < (x.recurring ? 45000 : 90000); }); };   // recurring too (review 2026-12-24: a minutely schedule fired into the stop->wake gap); 45s of the 60s reap interval; overdue past 2 minutes no longer blocks for ever (red-blue 2026-12-24)
+  channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid); channels.dueSoon = (sid, onceOnly = false) => { const own = channels.get(sid); return !!own && cronsOf(sid, own.cwd).some((x) => { if (onceOnly && x.recurring) return false; const dt = x.next - Date.now(); return dt > -120000 && dt < (x.recurring ? 45000 : 90000); }); };   // recurring too (review 2026-12-24: a minutely schedule fired into the stop->wake gap); 45s of the 60s reap interval; overdue past 2 minutes no longer blocks for ever (red-blue 2026-12-24)
   channels.mustBypass = mustBypass;
   channels.authFor = (cwd) => AuthRules.forCwd(config.value, cwd);
   // A conversation that goes on as another one (/api/rewind): its name and its place in the collaborations under way go
@@ -1969,6 +1969,9 @@ function createServer(token, port, deps = {}) {
   // NOT fed by tell() below - a Windows notification says something just happened and is gone; the centre keeps a
   // state, opened and closed by the events themselves.
   const notices = deps.notices || new Notices();
+  // (what an earlier start said and is not so any more: closed)
+  if (!BOOT_CONFIG_DROPPED) notices.close('boot-config', 'resolved');
+  if (!seedErrors.length && !deps.noTimers) notices.close('verify-seed', 'resolved');
   if (BOOT_CONFIG_DROPPED) notices.open({ key: 'boot-config', kind: 'limit', update: true, title: '預設帳號沒有用啟動時帶的那個資料夾', text: '啟動看板時 CLAUDE_CONFIG_DIR 指在看板的帳號資料夾裡，那多半是上一個看板留下的，所以預設帳號照常是 ~/.claude。如果你是故意指的，在啟動環境加 SESSION_BOARD_KEEP_BOOT_CONFIG=1 再重開看板。' });
   if (seedErrors.length) notices.open({ key: 'verify-seed', kind: 'limit', update: true, title: '上次驗證留下的種子拿不掉', text: seedErrors.join('；').slice(0, 800) });
   const titleOf = (sid, fallback) => { try { fresh(); const s = sessions().find((x) => x.sessionId === sid); return (s && s.title) || fallback || ''; } catch (e) { return fallback || ''; } };
@@ -3553,6 +3556,8 @@ function createServer(token, port, deps = {}) {
             assetCache = { at: 0, summary: null };
           } catch (e) {
             job.phase = 'failed'; job.error = '驗證沒跑完：' + String((e && e.message) || e).slice(0, 200);
+            // in the bell too: the last run's 全部通過 stayed there (PR #60 review)
+            notices.open({ key: 'verify:' + provider, kind: 'limit', update: true, title: PROVIDER_WORD[provider] + ' 資產轉換驗證沒跑完', text: String((e && e.message) || e).slice(0, 1200) });
           } finally {
             for (const t of temps) { try { channels.remove(t.sessionId); } catch (e) {} }
             job.at = Date.now();

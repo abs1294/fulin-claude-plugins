@@ -241,7 +241,7 @@ const QUIET = new Set(['user.message', 'system.message', 'assistant.turn_end', '
 // family (subagent.*, skill.*, and families a later CLI adds): one line,
 // not silence.
 const BOOKKEEPING = /^(?:session|model|commands|pending_messages|instruction|sandbox|system|hook)\.|^assistant\.(?!message$|reasoning$|turn_start$|usage$|error$)|^tool\.(?!execution_start$|execution_complete$)/;
-const LOOKS_WRONG = /(^|[._\s-])(error|failed|failure|denied|rejected)([._\s-]|$)/i;   // whole words: 'no errors found' is not an error (red-blue 2026-12-24)
+const LOOKS_WRONG = /(^|[._\s-])(error|errored|fail|failed|failure|warn|warned|warning|denied|rejected)([._\s-]|$)/i;   // whole words: 'no errors found' is not an error (red-blue 2026-12-24); a warning is still a line (PR #60 review)
 function bookkeeping(type, d) {
   // an error carried in a field, not the type/status (review 2026-12-24:
   // hook.end with error, an MCP server that would not connect, a sandbox
@@ -526,7 +526,7 @@ function keepsShellPlace(req) {
   if (cmds.length !== 1 || segs.length !== 1) return false;
   const name = (x) => (typeof x === 'string' ? x.toLowerCase().replace(/\.exe$/, '') : '');
   const a = name(obj(cmds[0]) && cmds[0].identifier), b = name(obj(segs[0]) && segs[0].identifier);
-  return !!a && a === b && STAYS.has(a);
+  return !!a && a === b && STAYS.has(a.split(' ')[0]);   // 'git log' too, as shellTextSafe reads it (PR #60 review: approved, then counted as having moved the shell)
 }
 function accessDecision(access, req, o = {}) {
   if (access === 'full') return { kind: 'approve-once' };
@@ -590,23 +590,31 @@ function shellTextSafe(r, seg, cwd, platform, o = {}) {
   if (!toks.length || toks.some((t) => typeof t !== 'string' || !t)) return false;
   if (/[\\/]/.test(toks[0]) || toks[0].startsWith('.') || name(toks[0]) !== id) return false;   // ./evil.sh named cat is not cat
   const wd = seg.workingDirectory;
+  // an absolute path is judged from the conversation's folder, a relative one from where the command runs - and that is
+  // no known place once the shell moved (PR #60 review: an absolute path inside the folder was the card from a subfolder)
+  const abs = (x) => (platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(x) : x.startsWith('/'));
+  const placeOut = (x) => (abs(x) ? pathPlace(x, cwd, platform) === 'out' : !!o.shellMoved || pathPlace(x, wd, platform) === 'out');
   for (const t of toks.slice(1)) {
     if (/[$`%*?{}\[\]()&]/.test(t) || t.startsWith('~') || SENSITIVE.test(t) || EXEC_FLAG.test(t)) return false;
     if (/(^|[\\/])\.\.([\\/]|$)/.test(t)) return false;   // .. in a token, glued or not
     if (/^-(r|R|L|a|z)$/.test(t) && ['grep', 'rg', 'find', 'ls'].includes(id)) return false;   // recursive / follow links / hidden / search-zip
     if (/^-(recurse|force)$/i.test(t)) return false;
+    // the same flags written together or in full (PR #60 review: grep -r was the card, grep -rn and rg -uu were not)
+    // up to a letter that takes a value: what is glued after that is the value (rg -tlua)
+    if (id === 'grep' && (/^-[^-ABCDdefm]*[rRd]/.test(t) || /^--(dereference-recursive|directories)/.test(t))) return false;
+    if (id === 'rg' && (/^-[^-ABCEMTdefgjmrt]*[uLz.]/.test(t) || /^--(unrestricted|no-ignore)/.test(t))) return false;
+    if (id === 'ls' && /^-[A-Za-z0-9]*[aARL]/.test(t)) return false;
     if (t.startsWith('-')) {
       // a flag carrying a path, glued or with =: judged, never skipped
       const v = t.includes('=') ? t.slice(t.indexOf('=') + 1) : (/^-[A-Za-z]+[\\/]/.test(t) ? t.replace(/^-[A-Za-z]+/, '') : '');
-      if (v && pathPlace(v, wd, platform) === 'out') return false;
+      if (v && placeOut(v)) return false;
       if (!v && /[\\/]/.test(t)) return false;
       continue;
     }
     // every bare word is judged as a path from where the command runs
     // (red-blue 2026-12-24: a bare symlink name, an ADS name, a path in a
     // subfolder working directory all slipped past possiblePaths)
-    if (o.shellMoved) return false;   // the shell moved: a relative word names no known place
-    if (pathPlace(t, wd, platform) === 'out') return false;
+    if (placeOut(t)) return false;
   }
   if (id === 'hostname' && toks.length > 1) return false;   // hostname <name> sets it
   if (id === 'file' && toks.some((t) => t === '-C' || t === '--compile')) return false;

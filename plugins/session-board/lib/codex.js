@@ -390,10 +390,20 @@ function mcpResultText(r) {
   }).filter(Boolean).join('\n');
   // structuredContent is the answer for tools that return data, not prose
   // (review 2026-12-24: it showed nothing)
-  const structured = r.structuredContent !== undefined && r.structuredContent !== null
-    ? (typeof r.structuredContent === 'string' ? r.structuredContent.slice(0, 2000)
-      : JSON.stringify(r.structuredContent, (k, v) => (typeof v === 'string' && v.length > 500 ? v.slice(0, 500) + '…' : Array.isArray(v) && v.length > 20 ? v.slice(0, 20) : v), 2).slice(0, 2000)) : '';
-  return str([text, structured].filter(Boolean).join('\n'), 2000);
+  const sc = r.structuredContent;
+  // MCP asks a tool that returns data to put the same JSON in its text as well: shown once (PR #60 review)
+  const same = sc !== undefined && sc !== null && parts.some((x) => {
+    if (!x || x.type !== 'text') return false;
+    if (x.text === sc) return true;
+    try { return require('util').isDeepStrictEqual(JSON.parse(x.text), sc); } catch (e) { return false; }
+  });
+  // what is left out of a long list is said, not dropped in silence
+  const structured = sc !== undefined && sc !== null && !same
+    ? (typeof sc === 'string' ? sc
+      : JSON.stringify(sc, (k, v) => (typeof v === 'string' && v.length > 500 ? v.slice(0, 500) + '…' : Array.isArray(v) && v.length > 20 ? v.slice(0, 20).concat(['…（還有 ' + (v.length - 20) + ' 項）']) : v), 2)) : '';
+  // cut at the end only, and said there: a cut before it took the 還有幾項 with it (PR #60 review)
+  const all = [text, structured].filter(Boolean).join('\n');
+  return all.length <= 2000 ? all : all.slice(0, 1960) + '\n…（太長，後面還有 ' + (all.length - 1960) + ' 字沒顯示）';
 }
 // One item as a step, at its start (done=false: Claude's step appears when
 // the tool is called, before it finishes) and at its completion, where the
