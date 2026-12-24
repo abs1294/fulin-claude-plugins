@@ -169,7 +169,8 @@ const cache = new Map();   // file -> {size, mtimeMs, ends}
 // the same database writes them by its own rules, and the transcript unchanged since, the size and time match (review
 // 2026-12-07: a one-time clearing of the kept ones was undone so for good). The scan reads those again (saidindex heads).
 // 2: a slash command that started a turn counts as said (said above).
-const ENDS_V = 2;
+// 3: Claude Code's own mid-turn notice (isMeta inside the attachment) is not said (lib/history.js queuedSaid).
+const ENDS_V = 3;
 function prime(rows) {
   for (const r of rows || []) {
     if (!r || !r.file || !r.ends || typeof r.ends !== 'object' || r.ends.v !== ENDS_V || cache.has(r.file)) continue;

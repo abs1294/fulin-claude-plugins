@@ -346,7 +346,10 @@ const offMain = (e) => !!e && (e.isSidechain === true || e.isMeta === true || e.
 const NOT_SAID_MID = /^\s*<(task-notification|agent-message|cross-session|system-reminder|local-command-|command-name|command-message|command-args|user-prompt-submit-hook)/;
 function queuedSaid(e) {
   const a = e && e.type === 'attachment' && !offMain(e) && e.attachment && e.attachment.type === 'queued_command' ? e.attachment : null;
-  if (!a || (a.commandMode && a.commandMode !== 'prompt') || peerOrigin(e)) return null;   // (one from another conversation, however its text begins: its origin says so)
+  // (isMeta inside the attachment, not on the line: Claude Code's own words, e.g. "[Cross-session delivery notice] …" about a
+  // message sent to another session - drawn as yours, asked 2026-12-24: 這不是我說的話. The same one taken in while idle is a
+  // user entry with isMeta on the line, already left out by offMain)
+  if (!a || a.isMeta === true || (a.commandMode && a.commandMode !== 'prompt') || peerOrigin(e)) return null;   // (one from another conversation, however its text begins: its origin says so)
   const blocks = typeof a.prompt === 'string' ? [{ type: 'text', text: a.prompt }] : Array.isArray(a.prompt) ? a.prompt : [];
   const text = blocks.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).reduce((a, t) => a + (a && !/［圖\d{1,2}］$/.test(a) ? '\n' : '') + t, '').trim();
   if (NOT_SAID_MID.test(text)) return null;

@@ -83,6 +83,16 @@ test('mid-turn from a subagent: drawn as one; its report handed back, and one in
   assert.deepStrictEqual(peers(file).map((x) => [x.dir, x.name, !!x.sub]), [['in', 'qa', true]]);
 });
 
+// (asked 2026-12-24, a picture: 這不是我說的話，怎麼會顯示在這邊) - both forms as found in this computer's transcripts, 2.1.333
+test('Claude Code\'s delivery notice is not drawn as what you said, mid-turn or idle; what you typed still is', () => {
+  const file = path.join(DIR, 'notice.jsonl'), text = '[Cross-session delivery notice] Your message to another session was held by that session (recipient: ' + A + '; msg_id: 1). NOT delivered.';
+  const q = (n, prompt, o) => ({ type: 'attachment', isSidechain: false, uuid: id(), sessionId: SID, timestamp: ts(n), attachment: Object.assign({ type: 'queued_command', commandMode: 'prompt', prompt }, o) });
+  write(file, [q(1, '我打的字', { rowSource: 'local' }), q(2, text, { rowSource: 'harness', isMeta: true }),
+    { type: 'user', isMeta: true, promptSource: 'system', rowSource: 'harness', uuid: id(), sessionId: SID, timestamp: ts(3), message: { role: 'user', content: text } }]);
+  assert.deepStrictEqual(H.readHistory(file, { max: 100 }).items.map((x) => [x.role, x.text]), [['user', '我打的字']]);
+  assert.strictEqual(require('../lib/past').saidOf(file).text, '我打的字', 'nor the last thing you said, in the list');
+});
+
 test('nothing came from the address: the name in Claude Code\'s register of running sessions', () => {
   const file = path.join(DIR, 'reg.jsonl'), reg = path.join(DIR, 'sessions'); fs.mkdirSync(reg);
   write(file, [send(1, B, 'first')]);

@@ -28,6 +28,8 @@ test('the newest reply before the message; none for the first; refused before a 
   assert.deepStrictEqual(P(R.resumePoint(f, U(1))), { ok: true, at: null }, 'the first message: start afresh');
   assert.deepStrictEqual(P(R.resumePoint(f, U(7))), { ok: true, at: U(6) }, 'said while it worked: after the tool result, not at the call before it (measured: the call would be gone)');
   assert.strictEqual(R.resumePoint(f, U(6)).ok, false, 'a tool result is not yours to edit');
+  { const n = path.join(d, 'notice.jsonl'); fs.writeFileSync(n, L({ type: 'attachment', uuid: U(7), parentUuid: null, attachment: { type: 'queued_command', commandMode: 'prompt', isMeta: true, prompt: '[Cross-session delivery notice] x' } }));
+    assert.match(R.resumePoint(n, U(7)).error, /只有你自己打的/, "Claude Code's own notice is not yours to edit"); }
   assert.strictEqual(R.resumePoint(f, U(99)).ok, false, 'not in the transcript');
   assert.strictEqual(R.resumePoint(f, 'nope').ok, false, 'not an id');
   // a compaction after the message: it cannot be gone back to; one after the compaction can

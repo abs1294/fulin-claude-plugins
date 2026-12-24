@@ -146,7 +146,7 @@ function whole(e) {
 // what you typed: a user entry of words (not a tool's result, not a summary, not a notice), or one said while it worked
 function said(e) {
   if (e.isSidechain || e.isMeta) return false;
-  if (e.type === 'attachment') return !!(e.attachment && e.attachment.type === 'queued_command');
+  if (e.type === 'attachment') return !!(e.attachment && e.attachment.type === 'queued_command' && e.attachment.isMeta !== true);   // (isMeta: Claude Code's own notice - lib/history.js queuedSaid)
   if (e.type !== 'user' || e.isCompactSummary || !e.message) return false;
   const c = e.message.content;
   if (typeof c === 'string') return !!c.trim();
