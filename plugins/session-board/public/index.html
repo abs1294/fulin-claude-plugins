@@ -16264,10 +16264,21 @@ function provCards(used, on) {
   return g;
 }
 // who started a Codex run (cc-statusline scripts/codex-usage.js)
+const COPILOT_SRC = { board: '看板上的對話', other: '看板以外的，或已從看板刪掉的' };
 const CODEX_SRC = { board: '看板上的對話', claude: 'Claude Code 裡叫的 Codex（審查、代工）', exec: 'codex exec 指令', terminal: '終端機的 Codex', other: '其他' };
+// The month's records against the conversations they were made from, as cc-statusline compared them (scripts/usage-check.js, once a
+// day; 2026-12-24: six months had been short of $1 960 with nothing on the page saying so). What is off is a warning over the figures; that all is right, a line under them.
+function checkLine(c) {
+  if (!c || !(c.records > 0)) return null;
+  const off = [[c.low, '則記少了'], [c.missing, '則漏記'], [c.twice, '則重複記了']].filter((x) => x[0] > 0), at = '（' + when(c.at) + ' 比對）';
+  if (off.length) return el('div', 'bad', '這個月的數字跟原始對話紀錄對不上：' + off.map((x) => sep(x[0]) + ' ' + x[1]).join('、') + (c.tok > 0 ? '，少算 ' + bigNum(c.tok) + ' tokens、約 $' + sep(c.cost, 2) : '') + at + '。');
+  if (!(c.compared > 0)) return el('div', 'quiet', '這個月的原始對話已被 Claude Code 清掉，' + sep(c.gone) + ' 則都無從比對。');
+  return el('div', 'quiet', '已跟原始對話紀錄逐則比對，' + sep(c.compared) + ' 則全部一致' + at + '。' + (c.gone > 0 ? '另有 ' + sep(c.gone) + ' 則的原始對話已被 Claude Code 清掉，無從比對。' : '') + (c.unread > 0 ? '有 ' + sep(c.unread) + ' 個對話檔這次讀不到，下次再比。' : ''));
+}
+const checkOff = (c) => !!c && (c.low > 0 || c.missing > 0 || c.twice > 0);
 // The page for Codex, Copilot or Gemini: its figures, its conversations, and what they cover. No cost and no days: neither reports them
 function provPage(box, r, cur, mo) {
-  const name = PROV_NAMES[r.provider] || r.provider, cop = r.provider === 'copilot';
+  const name = PROV_NAMES[r.provider] || r.provider, cop = r.provider === 'copilot', SRC = cop ? COPILOT_SRC : CODEX_SRC;
   const kp = el('div', 'pulse'); kp.style.borderBottom = '0'; kp.style.padding = '8px 8px 4px';
   const kpi = (n, label) => { const k = el('div', 'kpi'); k.append(el('div', 'n', n), el('div', 'l', label)); kp.append(k); };
   kpi(provFig(r.tokens, r.tokensPartial, bigNum), name + ' 的 tokens');
@@ -16286,7 +16297,7 @@ function provPage(box, r, cur, mo) {
     box.append(t);
   };
   if (r.all) {
-    sums('從哪裡叫的', '從哪裡叫的', r.sources, (x) => CODEX_SRC[x.name] || CODEX_SRC.other);
+    sums('從哪裡叫的', '從哪裡叫的', r.sources, (x) => SRC[x.name] || SRC.other);
     sums('各專案（tokens 由高到低' + (r.projectsTotal > r.projects.length ? '，前 ' + r.projects.length + ' 個，共 ' + sep(r.projectsTotal) + ' 個' : '') + '）', '專案', r.projects, (x) => x.name || '（沒有資料夾）');
   }
   if (list.length) {
@@ -16298,7 +16309,7 @@ function provPage(box, r, cur, mo) {
       const s = open.get(c.sessionId), row = el(s ? 'button' : 'div', 'trow');
       if (s) { row.type = 'button'; row.title = '打開這個對話'; row.addEventListener('click', () => openChat(c.sessionId)); }
       const t1 = el('span', 't', (s && s.title) || c.title || (r.all ? c.project || '（沒有資料夾）' : '對話 ' + String(c.sessionId).slice(0, 8)));
-      if (r.all) t1.append(el('span', 'tsub', (CODEX_SRC[c.source] || CODEX_SRC.other) + (c.at ? ' · ' + when(c.at) : '')));
+      if (r.all) t1.append(el('span', 'tsub', (SRC[c.source] || SRC.other) + (c.at ? ' · ' + when(c.at) : '')));
       if (cop && c.premiumRequests != null) t1.append(el('span', 'tsub', sep(c.premiumRequests) + ' 次高階模型請求'));   // (under the name: a fifth column does not fit a phone)
       row.append(t1, el('span', 'n', provFig(c.tokens, false, bigNum)));
       if (cop) row.append(el('span', 'n', provFig(c.credits, false, creditNum)));
@@ -16308,7 +16319,8 @@ function provPage(box, r, cur, mo) {
     box.append(t);
   }
   const some = (f) => ['tokens', 'turns', ...(cop ? ['credits', 'premiumRequests'] : [])].some(f);
-  box.append(el('div', 'mexplain table-note', (r.all ? '這台電腦上所有的 Codex 都算：看板、Claude Code 裡叫的審查、codex exec、終端機。數字來自 Codex 自己的執行紀錄' + (r.at ? '（' + when(r.at) + '算的）' : '') + '；Codex 不回報費用，所以沒有金額。' : '只算看板上開的 ' + name + ' 對話，終端機自己跑的不在裡面，對話刪掉後它的用量也不在裡面。' + name + ' 不回報費用和每天的明細，所以這裡沒有金額和長條圖。')
+  box.append(el('div', 'mexplain table-note', (r.all ? (cop ? '這台電腦上所有的 Copilot CLI 對話都算：看板、終端機。' : '這台電腦上所有的 Codex 都算：看板、Claude Code 裡叫的審查、codex exec、終端機。') + '數字來自 ' + name + ' 自己的執行紀錄' + (r.at ? '（' + when(r.at) + '算的）' : '') + '；' + name + ' 不回報費用，所以沒有金額。'
+      + (r.noTokens > 0 ? '其中 ' + sep(r.noTokens) + ' 回合 ' + name + ' 沒有寫下用了多少 token（中途停掉、失敗或還在跑），不在上面的 tokens 裡，實際會再多一點。' : '') : '只算看板上開的 ' + name + ' 對話，終端機自己跑的不在裡面，對話刪掉後它的用量也不在裡面。' + name + ' 不回報費用和每天的明細，所以這裡沒有金額和長條圖。')
     + (some((k) => k !== 'premiumRequests' && r[k] == null) || list.some((c) => c.tokens == null || (cop && c.credits == null)) ? '「未知」是沒有回報，或舊用量分不出是哪個月，看板不估計。' : '') + (some((k) => r[k + 'Partial']) ? '「至少」是只算到有回報的部分。' : '')
     + (cop ? '點數是 Copilot 算用量的單位；高階模型請求是它用比較高階的模型時另外算的次數。' : '')
     + (r.legacy ? '有 ' + sep(r.legacy) + ' 個對話的舊用量分不出月份，之後的用量就會分得出來。' : '')));
@@ -16628,6 +16640,8 @@ function drawMonth() {
   if (other) return provPage(box, other, cur, mo);
   if (!d.priced) box.append(el('div', 'bad', 'cc-statusline 還沒有這些模型的單價，所以只有 token 數、沒有金額。它會自己去查，晚一點再看。'));
 
+  if (checkOff(d.check)) box.append(checkLine(d.check));
+
   // The headline figures.
   const kp = el('div', 'pulse'); kp.style.borderBottom = '0'; kp.style.padding = '8px 8px 4px';
   const kpi = (n, label, title) => { const k = el('div', 'kpi'); k.append(el('div', 'n', n), el('div', 'l', label)); if (title) k.title = title; kp.append(k); };
@@ -16786,6 +16800,7 @@ function drawMonth() {
     st.querySelector('h4').append(more);
   }
   if (f.unpricedTok || f.approxTok) box.append(el('div', 'quiet', (f.approxTok ? bigNum(f.approxTok) + ' tokens 用的是相近模型的暫估單價。' : '') + (f.unpricedTok ? bigNum(f.unpricedTok) + ' tokens 查不到單價，沒算進費用。' : '')));
+  if (!checkOff(d.check)) { const c = checkLine(d.check); if (c) box.append(c); }
   if (!cur) box.append(el('div', 'quiet', '過去的月份存在看板裡，隔一天以上再打開時重算。Claude Code 清掉舊的對話紀錄不影響。'));
   warTabs(box, tabFrom);
 }
@@ -17758,7 +17773,8 @@ function goPlace(at) {
   else if (at === '' && view !== 'home') drawHome();
   else redrawLists();
 }
-(TOKEN ? poll() : noKey()).then(() => { goPlace(startAt); placeQuiet = false; });
+// (a page you went to yourself before that first poll came back is where you stay)
+(TOKEN ? poll() : noKey()).then(() => { if (view === 'home') goPlace(startAt); else redrawLists(); placeQuiet = false; });
 // Every 3 seconds while the tab is showing, every 15 while it is not: the count
 // in the tab title is what gets read when the tab is in the background.
 let beats = 0;

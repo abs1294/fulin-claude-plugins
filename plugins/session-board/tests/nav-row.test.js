@@ -94,6 +94,36 @@ test('收件 coming in: the place you are on stays in sight, the row already rol
     await b.close();
   }
 });
+test('a page gone to before the first poll came back is where you stay; the address opened with is gone to otherwise', async (t) => {
+  const pw = playwright(); const b = pw && await browser(pw);
+  if (!b) return t.skip(pw ? 'no Chromium / Chrome / Edge here: ' + why : 'no playwright');
+  let server = null;
+  try {
+    const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels2.json'), { spawn: out.spawn, transcriptOf: () => null });
+    const port = await require('./_tmp').freePort();
+    server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require('../lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
+    await new Promise((r) => server.listen(port, '127.0.0.1', r));
+    const open = async (hash, press) => {
+      const ctx = await b.newContext({ viewport: { width: 1300, height: 900 }, serviceWorkers: 'block' });
+      let go; const held = new Promise((r) => { go = r; });
+      await ctx.route('**/api/sessions*', async (route) => { await held; await route.continue(); });
+      const p = await ctx.newPage(); await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN + hash, { waitUntil: 'load' });
+      if (press) { await p.evaluate(() => document.getElementById('schedBtn').click()); await p.waitForFunction(() => document.getElementById('schedBtn').classList.contains('active')); }
+      go();
+      await p.waitForFunction(() => /更新於/.test(document.getElementById('sideFootText').textContent), null, { timeout: 15000 });
+      await p.waitForTimeout(500);
+      const r = await p.evaluate(() => [document.getElementById('schedBtn').classList.contains('active'), location.hash]);
+      await ctx.close(); return r;
+    };
+    const [stays, given, plain] = await Promise.all([open('', true), open('#sched', false), open('', false)]);
+    assert.deepStrictEqual(stays, [true, '#sched'], 'pressed before the first poll');
+    assert.deepStrictEqual(given, [true, '#sched'], 'opened with an address');
+    assert.deepStrictEqual(plain, [false, ''], 'opened plain: home');
+  } finally {
+    if (server) { server.close(); if (server.closeAllConnections) server.closeAllConnections(); }
+    await b.close();
+  }
+});
 // the made-up home removed (its database closed first: open, Windows will not delete it)
 test.after(() => {
   try { require('../lib/db').close(require('../lib/db').DB_FILE); } catch (e) {}

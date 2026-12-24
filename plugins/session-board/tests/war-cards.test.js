@@ -50,8 +50,8 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true }, { w: 320, touch: true 
     const claude = { provider: 'claude', tokens: 9000, calls: 42 }, zero = (provider) => ({ provider, tokens: 0, credits: null, premiumRequests: null, turns: 0, conversations: 0, legacy: 0, list: [] });
     const codex = Object.assign(zero('codex'), { tokens: 1200, tokensPartial: true, turns: 5, conversations: 2, legacy: 1, list: [{ sessionId: SID, title: '', tokens: 1000, turns: 3 }, { sessionId: 'gone-1234', title: LONG, tokens: 200, turns: 2 }] });
     const copilot = Object.assign(zero('copilot'), { tokens: null, credits: 10, premiumRequests: 4, turns: 3, conversations: 2, list: [{ sessionId: 'cp-1', title: 'cp', tokens: null, credits: 10, premiumRequests: null, turns: 2 }, { sessionId: 'cp-2', title: 'only', tokens: null, credits: null, premiumRequests: 4, turns: 1 }] });
-    let rows = [claude, zero('codex'), zero('copilot')], bad = '';
-    await p.route('**/api/usage?*', (r) => { const ym = new URL(r.request().url()).searchParams.get('month'); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ym === bad ? { ok: false, error: '讀不到' } : month(ym, rows)) }); });
+    let rows = [claude, zero('codex'), zero('copilot')], bad = '', chk;
+    await p.route('**/api/usage?*', (r) => { const ym = new URL(r.request().url()).searchParams.get('month'); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ym === bad ? { ok: false, error: '讀不到' } : Object.assign(month(ym, rows), { check: chk })) }); });
     await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN, { waitUntil: 'domcontentloaded' });
     await p.waitForFunction(() => typeof sessions !== 'undefined' && sessions.length > 0 && !placeQuiet, null, { timeout: 20000 });   // (and the first page drawn: a page opened before that is drawn over by it)
     const open = async (r) => { rows = r; await p.evaluate(() => { drawWar(); return loadUsage(true); }); await p.waitForSelector('#month .kpi'); };
@@ -79,6 +79,23 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true }, { w: 320, touch: true 
     assert.ok(every.cards[1].startsWith('Codex|1,200 tokens|1,485 回合')); assert.match(every.h3, /所有的 Codex/); assert.ok(every.wide <= 0);
     assert.strictEqual(every.rows.length, 4); assert.match(said, /codex exec 指令/); assert.match(said, /審查/); assert.match(said, /執行紀錄（.+算的）/); assert.ok(!said.includes('只算看板上開的'));
     await open([claude, codex, zero('copilot')]);
+    // turns no tokens were written down for are said, and Copilot's whole use on this computer (2026-12-24)
+    const words = () => p.evaluate(() => document.getElementById('month').innerText), whole = (o) => Object.assign({ all: true, at: Date.now(), tokensPartial: false, legacy: 0, projects: [{ name: 'work', tokens: 1200, turns: 9 }], projectsTotal: 1 }, o);
+    const cpAll = Object.assign({}, copilot, whole({ tokens: 1200, turns: 9, noTokens: 0, conversations: 2, sources: [{ name: 'other', tokens: 700, turns: 6, runs: 1 }, { name: 'board', tokens: 500, turns: 3, runs: 1 }], list: [{ sessionId: '', title: '', project: 'work', source: 'other', at: Date.now(), tokens: 700, turns: 6, credits: 1, premiumRequests: 2 }] }));
+    assert.ok(!said.includes('沒有寫下用了多少 token'));
+    await open([claude, Object.assign({}, codex, whole({ noTokens: 22, sources: [{ name: 'exec', tokens: 1200, turns: 5, runs: 2 }] })), cpAll]);
+    assert.match(await words(), /其中 22 回合 Codex 沒有寫下用了多少 token/);
+    await p.click('#month .wprov:has-text("Copilot")'); const cw = await words();
+    assert.match(cw, /這台電腦上所有的 Copilot CLI 對話都算/); assert.match(cw, /看板以外的，或已從看板刪掉的/); assert.match(cw, /來自 Copilot 自己的執行紀錄/); assert.ok(!/沒有寫下用了多少|只算看板上開的|codex exec/.test(cw)); assert.ok((await now()).wide <= 0);
+    // the records against the conversations they were made from: all right is a line at the end, short is a warning over the figures
+    const zeroes = { records: 42, compared: 40, gone: 2, low: 0, missing: 0, twice: 0, tok: 0, cost: 0, at: Date.now(), unread: 0 };
+    const where = () => p.evaluate(() => { const b = [...document.querySelectorAll('#month > *, #month .bad, #month .quiet')].find((e) => /原始對話紀錄/.test(e.textContent)), k = document.querySelector('#month .kpi'); return b ? { text: b.textContent, over: b.getBoundingClientRect().top < k.getBoundingClientRect().top, cls: b.className, wide: b.scrollWidth - b.clientWidth, n: [...document.querySelectorAll('#month .bad, #month .quiet')].filter((e) => /原始對話紀錄/.test(e.textContent)).length } : null; });
+    await open([claude, zero('codex'), zero('copilot')]); assert.strictEqual(await where(), null, 'not compared yet: nothing said');
+    chk = zeroes; await open(rows); const fine = await where();
+    assert.match(fine.text, /40 則全部一致.*另有 2 則/); assert.deepStrictEqual([fine.over, fine.n], [false, 1]);
+    chk = Object.assign({}, zeroes, { low: 1234, missing: 2, tok: 56000, cost: 78.9 }); await open(rows); const short = await where();
+    assert.match(short.text, /對不上：1,234 則記少了、2 則漏記，少算 .+ tokens、約 \$78\.90/); assert.deepStrictEqual([short.over, short.n, short.cls], [true, 1, 'bad']); assert.ok(short.wide <= 0);
+    chk = undefined;
     // three on a phone: on one line, inside the page
     await open([claude, codex, copilot]);
     const at = await p.evaluate(() => [...document.querySelectorAll('#month .wprov')].map((b) => { const r = b.getBoundingClientRect(); return { t: Math.round(r.top), l: r.left, r: r.right, over: b.scrollWidth > b.clientWidth + 1 }; }));

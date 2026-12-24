@@ -116,6 +116,13 @@ test('an edited message sent again shows its picture; so do another page, the un
     assert.ok(turn && turn.params.input.some((y) => y.type === 'localImage' && y.path === pngFile), 'Codex: the edit carries the picture');
     await x.reload(); await x.waitForSelector('#col .msg.user');
     assert.deepStrictEqual(await until(x, '再看'), ONE, 'Codex: still there when read again');
+    // the picture taken off while the words still name its file: not attached again by the path (2026-12-24)
+    const m = x.locator('#col .msg.user', { hasText: '再看' }).last(); await m.hover(); await m.locator('.edit-msg').click();
+    const box = x.locator('#col .edit-box'); await box.locator('textarea').fill(pngFile + ' 不要圖了'); assert.strictEqual(await box.locator('.imgstrip .thumb').count(), 0);   // (its mark gone from the words takes it off)
+    const before = codex.calls.length; await box.locator('.btn.primary').click();
+    const sentTurn = () => codex.calls.slice(before).map((c) => (c.sent || []).filter((y) => y.method === 'turn/start')).flat().pop();
+    for (let i = 0; i < 200 && !sentTurn(); i++) await x.waitForTimeout(50);
+    assert.ok(sentTurn(), 'sent'); assert.deepStrictEqual(sentTurn().params.input.filter((y) => y.type === 'localImage'), [], 'a picture taken off stays off');
     assert.deepStrictEqual(errs, []);
   } finally { await b.close(); if (server) await new Promise((r) => { server.close(r); if (server.closeAllConnections) server.closeAllConnections(); }); }
 });

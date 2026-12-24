@@ -2707,11 +2707,11 @@ function createServer(token, port, deps = {}) {
         }
         if (p === '/api/usage') {
           const ym = String(q.get('month') || ymOf(new Date()));
-          const [r, codexAll] = await Promise.all([monthly.get(ym, q.get('force') === '1'), ProviderUsage.codexMonth(ym, q.get('force') === '1')]);
+          const force = q.get('force') === '1', [r, codexAll, copilotAll] = await Promise.all([monthly.get(ym, force), ProviderUsage.codexMonth(ym, force), ProviderUsage.copilotMonth(ym, force)]);
           // The per-provider rows ride along with the month they describe (2026-12-11): Claude's
-          // row is this month's total above, Codex's every run on this computer (cc-statusline's file), the
-          // others the board's own conversations only - added beside the cached month, never into it.
-          if (r.ok) return send(res, 200, Object.assign({}, r, { providers: ProviderUsage.aggregate(channels.list(), ym, r.total, codexAll) }));
+          // row is this month's total above, Codex's and Copilot's every run on this computer (cc-statusline's files), Gemini's
+          // the board's own conversations only - added beside the cached month, never into it.
+          if (r.ok) return send(res, 200, Object.assign({}, r, { check: ProviderUsage.claudeCheck(ym), providers: ProviderUsage.aggregate(channels.list(), ym, r.total, codexAll, copilotAll) }));
           return send(res, 400, r);
         }
         if (p === '/api/stream') {
@@ -3653,6 +3653,7 @@ function createServer(token, port, deps = {}) {
           if (!log[i].turnId || !c.threadId) return send(res, 400, { ok: false, error: '這則是看板開始記 Codex 回合編號之前送的，沒辦法退回到它，不能編輯重送' });
           // its pictures: the files they were sent from (2026-12-24) - gone since: said before anything is stopped
           const files = keep.map((k) => (Array.isArray(log[i].files) ? log[i].files[k] : undefined));
+          const off = (Array.isArray(log[i].files) ? log[i].files : []).filter((f, k) => !keep.includes(k));   // taken off: not attached again by a path in the words
           if (files.some((f) => !f || !require('fs').existsSync(f))) return send(res, 400, { ok: false, error: '這則訊息的圖已經不在了，沒有重來。把圖拿掉再送，或重新貼一次' });
           // one edit at a time: the one before has not gone back yet (its thread/revert waits for the next turn) - a second cut
           // now would go back to the wrong turn or lose what the first put aside (review 2026-12-22)
@@ -3677,7 +3678,7 @@ function createServer(token, port, deps = {}) {
           // a collaboration's notice in the part gone back from (the edited message on): Codex forgets it with the revert, so it is
           // told again after the edited words, as a Claude conversation's edit does (Rewind.told; 2026-12-22: it was not)
           const again = inCollabs.filter((x) => (c.log || []).slice(j).some((e) => e && e.role === 'user' && typeof e.text === 'string' && e.text.startsWith('（看板自動送出）') && e.text.slice(0, 60).includes(tag(x))));   // the board's own notice only, as Rewind.told (boardSaid): words of yours quoting it are not it
-          let r; try { r = channels.send(sid, text, undefined, '', undefined, { yours: true, imgFiles: files.length ? files : undefined }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
+          let r; try { r = channels.send(sid, text, undefined, '', undefined, { yours: true, imgFiles: files.length ? files : undefined, offFiles: off }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
           if (r && r.ok === false) { c.revertBefore = undefined; fresh(); return send(res, 500, { ok: false, error: (r.error || '送不出去') + '。對話已停下，沒有重來' }); }
           for (const x of again) { const now = collabList().find((y) => y.id === x.id && y.state === 'active'), m = now && now.members.find((y) => y.sessionId === sid); if (m && !m.pending) channels.send(sid, Collab.briefText(now, m)); }   // (queued after the edit's turn; as it is now)
           fresh();

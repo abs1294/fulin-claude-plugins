@@ -1324,6 +1324,11 @@ class Channels {
       const st = stageImages(c.cwd, said, imgs, !!o.yours);
       const re = extra.length ? stageImages(c.cwd, '', extra, false) : { files: [], failed: 0 };
       if (st.failed || re.failed) return { ok: false, error: '有 ' + (st.failed + re.failed) + ' 張圖附不上去（格式不支援、太大，或存不下來），訊息沒有送出' };
+      // o.offFiles: pictures taken off in an edit (2026-12-24). Words that still name one's path do not bring it back: the same
+      // bytes, wherever they stand - the path may lead to a staged copy
+      const digest = (f) => { try { return crypto.createHash('sha1').update(fs.readFileSync(f)).digest('hex'); } catch (e) { return ''; } };
+      const off = new Set((Array.isArray(o.offFiles) ? o.offFiles : []).map(digest).filter(Boolean));
+      if (off.size) st.files = st.files.filter((f) => !off.has(digest(f)));
       st.files = re.files.concat(st.files);
       // One picture once (review 2026-12-20): a resend carries the staged
       // file back AND its text may name the same picture's path, which

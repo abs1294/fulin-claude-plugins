@@ -255,3 +255,16 @@ test('a slash command sent while a turn runs is recorded as typed, "/x args": sa
   fs.appendFileSync(f, mid('<command-name>/model</command-name>', '2026-12-07T01:06:00.000Z') + '\n');
   assert.strictEqual(Past.lastSaid(f), '/deliver-report:test-report-docx 完成之後幫我製作');
 });
+
+test('a message with a quotation: the line about it is your words, not the marks the page wraps it in (2026-12-24)', () => {
+  // the page's own wrapping, so that a change there is met here
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const quoteWrap = new Function(/const Q_END = .*/.exec(html)[0] + '\n' + /const quoteWrap = .*/.exec(html)[0] + '\nreturn quoteWrap;')();
+  const q = { source: '這段對話', title: 'Claude 的回覆', text: '第一段\n\n第二段 ⟦原文裡的括號⟧' }, d = tmp(), f = path.join(d, SID(6) + '.jsonl');
+  fs.writeFileSync(f, user(quoteWrap('照建議', q), { timestamp: '2026-12-07T01:00:00.000Z' }) + '\n');
+  assert.deepStrictEqual([Past.lastSaid(f), Past.ends(f).first, Past.ends(f).last], ['照建議（附引用）', '照建議（附引用）', '照建議（附引用）']);
+  assert.strictEqual(Past.said(quoteWrap('', q)), '（引用）Claude 的回覆');
+  assert.strictEqual(Past.said(quoteWrap('看這個', q).slice(0, 90)), '看這個（附引用）', 'its end cut off');
+  assert.match(Past.said(quoteWrap('照建議', q), 5000), /第二段/, 'whole, for the search: the quoted words are still found');
+  assert.strictEqual(Past.said('說明 ⟦引用⟧ 是什麼'), '說明 ⟦引用⟧ 是什麼');
+});

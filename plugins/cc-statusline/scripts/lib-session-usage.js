@@ -27,7 +27,7 @@ const path = require('path');
 const { StringDecoder } = require('string_decoder');
 const priceLib = require('./lib-price');
 
-const HOW = 3;   // how turns are counted: goes up when that changes, and everything is read again
+const HOW = 4;   // how turns are counted: goes up when that changes, and everything is read again
 const num = (x) => (Number.isFinite(x) ? Math.max(0, x) : 0);
 
 // The main transcript plus everything beside it: subagents are under
@@ -61,12 +61,13 @@ const markOf = (p, off) => {
   const n = Math.min(MARK, off); if (!n) return '';
   let fd; try { fd = fs.openSync(p, 'r'); const b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, off - n); return require('crypto').createHash('md5').update(b).digest('base64').slice(0, 12); } catch (e) { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (e) {} }
 };
-function update({ transcript, file, resolvePrice, priceSig, write }) {
+// fresh: everything from the beginning, whatever is kept.
+function update({ transcript, file, resolvePrice, priceSig, write, fresh }) {
   let prev = { files: {}, ids: [], missing: [], context: null, at: 0 }, kept = null;   // kept: what is there, also when it was counted otherwise (a price changed since) and cannot be carried on
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (raw && raw.v >= 1 && raw.total && typeof raw.total === 'object') kept = raw;
-    if (raw && typeof raw === 'object' && raw.files && typeof raw.files === 'object' && raw.sig === priceSig && raw.how === HOW) {
+    if (!fresh && raw && typeof raw === 'object' && raw.files && typeof raw.files === 'object' && raw.sig === priceSig && raw.how === HOW) {
       prev = { files: raw.files, ids: Array.isArray(raw.ids) ? raw.ids : [], missing: Array.isArray(raw.missing) ? raw.missing : [], context: raw.context && typeof raw.context === 'object' ? raw.context : null, at: num(raw.at) };
     }
   } catch (e) {}
@@ -84,11 +85,24 @@ function update({ transcript, file, resolvePrice, priceSig, write }) {
   const seen = new Set(prev.ids);
   const files = {};
   const total = { cost: 0, tok: 0, mainCost: 0, mainTok: 0, agentCost: 0, agentTok: 0, agentRuns: 0, unpricedTok: 0, approxTok: 0 };
-  let readAny = false, failed = partial, context = prev.context;
-  const take = (k, f) => {
-    files[k] = f;
+  let readAny = false, failed = partial, redo = false, context = prev.context;
+  // Added up at the end: a later copy of a message may still raise what an earlier file came to.
+  const sum = () => { for (const [k, f] of Object.entries(files)) add(k, f); };
+  const add = (k, f) => {
     total.tok += f.tok; total.cost += f.cost; total.unpricedTok += f.unpricedTok; total.approxTok += f.approxTok;
     if (k === '') { total.mainCost += f.cost; total.mainTok += f.tok; } else { total.agentCost += f.cost; total.agentTok += f.tok; if (f.tok > 0) total.agentRuns++; }
+  };
+  const take = (k, f) => { files[k] = f; };
+  // The figures each message was counted at, and in which file's sums: {id: {u, model, f}}. A greater copy adds the difference
+  // (lib-price.js usageMax). last: the message a file's reading stopped at, so its next copies are known the next time too - the
+  // usual case (none other in 229 000 lines, 2026-12-24). A copy of any other message of an earlier reading: read again from the beginning (redo).
+  const counted = new Map();
+  const count = (f, model, u, was) => {
+    const t = priceLib.usageTok(u) - (was ? priceLib.usageTok(was) : 0), r = resolvePrice(model);
+    f.tok += t;
+    if (!r.exact) missing.add(r.key);
+    if (!r.pr) f.unpricedTok += t;
+    else { f.cost += priceLib.usageCost(u, r.pr) - (was ? priceLib.usageCost(was, r.pr) : 0); if (!r.exact) f.approxTok += t; }
   };
   for (const { p: tp, k } of list) {
     let st;
@@ -99,14 +113,14 @@ function update({ transcript, file, resolvePrice, priceSig, write }) {
 
     const p0 = prev.files[k];
     let off = p0 ? num(p0.off) : 0;
-    let fTok = p0 ? num(p0.tok) : 0;
-    let fCost = p0 ? num(p0.cost) : 0;
-    let fUnp = p0 ? num(p0.unpricedTok) : 0;
-    let fApx = p0 ? num(p0.approxTok) : 0;
-    if (off > st.size) { off = 0; fTok = 0; fCost = 0; fUnp = 0; fApx = 0; }   // it was cut this very moment
+    const f = { off, mark: (p0 && p0.mark) || '', tok: p0 ? num(p0.tok) : 0, cost: p0 ? num(p0.cost) : 0, unpricedTok: p0 ? num(p0.unpricedTok) : 0, approxTok: p0 ? num(p0.approxTok) : 0 };
+    if (p0 && Array.isArray(p0.last)) f.last = p0.last;
+    if (off > st.size) { off = 0; f.off = f.tok = f.cost = f.unpricedTok = f.approxTok = 0; f.mark = ''; delete f.last; }   // it was cut this very moment
+    if (f.last && !counted.has(f.last[0])) counted.set(f.last[0], { model: f.last[1], u: f.last[2], f });
+    take(k, f);
 
     readAny = true;
-    if (off === st.size) { take(k, { off, mark: p0.mark, tok: fTok, cost: fCost, unpricedTok: fUnp, approxTok: fApx }); continue; }
+    if (off === st.size) continue;
 
     let buf = '';
     let consumed = off;
@@ -140,23 +154,30 @@ function update({ transcript, file, resolvePrice, priceSig, write }) {
             const j = JSON.parse(line);
             const u = j.message && j.message.usage;
             if (!u) continue;
+            const calls = priceLib.callsOf(j.message);
             // Dedup by message.id across ALL files: the same assistant turn is
             // written several times, and a subagent turn can also be echoed into
-            // the parent transcript. keep-first.
+            // the parent transcript. Counted at the greatest of each figure.
             if (k === '' && j.isSidechain !== true && j.message.model !== '<synthetic>') {
-              context = { tokens: num(u.input_tokens) + num(u.cache_read_input_tokens) + num(u.cache_creation_input_tokens), model: typeof j.message.model === 'string' ? j.message.model : '', effort: typeof j.effort === 'string' ? j.effort.slice(0, 12) : '', at: Date.parse(j.timestamp) || 0 };
+              const c = calls[0].usage;
+              context = { tokens: num(c.input_tokens) + num(c.cache_read_input_tokens) + num(c.cache_creation_input_tokens), model: typeof j.message.model === 'string' ? j.message.model : '', effort: typeof j.effort === 'string' ? j.effort.slice(0, 12) : '', at: Date.parse(j.timestamp) || 0 };
             }
-            const id = j.message.id;
-            if (id) { if (seen.has(id)) continue; seen.add(id); }
+            for (const { id, model, usage } of calls) {
             // A copy of a conversation (--fork-session) holds what it was copied from, and
             // says whose request each of those turns was: they are the original's.
-            if (k === '' && typeof j.requestSessionId === 'string' && j.requestSessionId && j.requestSessionId !== path.basename(transcript, '.jsonl')) continue;
-            const t = priceLib.usageTok(u);
-            fTok += t;
-            const r = resolvePrice(j.message.model);
-            if (!r.exact) missing.add(r.key);
-            if (!r.pr) fUnp += t;
-            else { fCost += priceLib.usageCost(u, r.pr); if (!r.exact) fApx += t; }
+            if (k === '' && typeof j.requestSessionId === 'string' && j.requestSessionId && j.requestSessionId !== path.basename(transcript, '.jsonl')) { if (id) seen.add(id); continue; }
+            if (id && seen.has(id)) {
+              const c = counted.get(id); if (!c) { redo = true; continue; }
+              const top = priceLib.usageMax(c.u, usage);
+              count(c.f, c.model, top, c.u); c.u = top;
+              if (c.f.last && c.f.last[0] === id) c.f.last[2] = top;
+              continue;
+            }
+            if (id) seen.add(id);
+            const one = priceLib.usageMax(usage, {});
+            count(f, model, one);
+            if (id) { counted.set(id, { model, u: one, f }); if (id === j.message.id) f.last = [id, model, one]; }
+            }
           } catch (e) { /* half-written or non-JSON line: skip */ }
         }
       }
@@ -165,11 +186,14 @@ function update({ transcript, file, resolvePrice, priceSig, write }) {
     } finally {
       if (fd !== null) { try { fs.closeSync(fd); } catch (_) {} }
     }
-    take(k, { off: consumed, mark: (consumed === off && p0 ? p0.mark : markOf(tp, consumed)) || '', tok: fTok, cost: fCost, unpricedTok: fUnp, approxTok: fApx });
+    f.off = consumed; f.mark = (consumed === off && p0 ? p0.mark : markOf(tp, consumed)) || '';
   }
+  // (not when a file that was counted is not there now: what it came to would be lost)
+  if (redo && !fresh && !failed && Object.keys(prev.files).every((k) => files[k])) return update({ transcript, file, resolvePrice, priceSig, write, fresh: true });
   // One that was counted and is not there now (it, or its folder, cannot be read this moment; a subagent's that was
   // cleared away): what it came to stays. Its messages are known, so it could not be counted again later.
   for (const [k, f] of Object.entries(prev.files)) if (!files[k] && f && typeof f === 'object') take(k, { off: num(f.off), mark: f.mark || '', tok: num(f.tok), cost: num(f.cost), unpricedTok: num(f.unpricedTok), approxTok: num(f.approxTok) });
+  sum();
   // It had to be counted from the start and not everything could be read: what there is stays, rather than a part of it.
   if (failed && kept && !Object.keys(prev.files).length) return { total: kept.total, context: kept.context || null, missing: [...missing] };
   if (!readAny) return null;

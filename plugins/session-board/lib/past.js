@@ -33,7 +33,11 @@ const TAIL = 512 * 1024;
 // `entry`: the transcript's entry the content is from (none: not a command one said).
 const CMD_LEAD = /^\s*<command-(?:name|message|args)>/;
 const CMD_NOT_SAID = /^\/(rename|clear|reset|new)$/;
-function said(content, max = 200, entry) {
+// What the page wraps a quotation in (public/index.html quoteWrap): in a line about a conversation it is your words and that
+// something was quoted, not the marks and their note (2026-12-24). A text asked for whole (the search) keeps it.
+const LINE_MAX = 200;
+const QUOTED = /\s*⟦引用 [^｜⟧\n]*｜([^⟧\n]*)⟧[^\n]*\n[\s\S]*?(?:⟦引用結束⟧\s*$|$)/;
+function said(content, max = LINE_MAX, entry) {
   let t = '';
   if (typeof content === 'string') t = content;
   else if (Array.isArray(content)) t = content.map((b) => (b && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join(' ');
@@ -43,6 +47,7 @@ function said(content, max = 200, entry) {
     const a = /<command-args>([\s\S]*?)<\/command-args>/.exec(t);
     t = n[1] + (a && a[1].trim() ? ' ' + a[1] : '');
   }
+  if (max <= LINE_MAX) t = t.replace(QUOTED, (all, title, at) => (at && t.slice(0, at).trim() ? '（附引用）' : '（引用）' + title));
   t = t.replace(/\[Image #\d+\]/g, ' ').replace(/\s+/g, ' ').trim();
   return t.startsWith('<') ? '' : t.slice(0, max);
 }
@@ -170,7 +175,8 @@ const cache = new Map();   // file -> {size, mtimeMs, ends}
 // 2026-12-07: a one-time clearing of the kept ones was undone so for good). The scan reads those again (saidindex heads).
 // 2: a slash command that started a turn counts as said (said above).
 // 3: Claude Code's own mid-turn notice (isMeta inside the attachment) is not said (lib/history.js queuedSaid).
-const ENDS_V = 3;
+// 4: a quotation in a message is not its marks (QUOTED).
+const ENDS_V = 4;
 function prime(rows) {
   for (const r of rows || []) {
     if (!r || !r.file || !r.ends || typeof r.ends !== 'object' || r.ends.v !== ENDS_V || cache.has(r.file)) continue;

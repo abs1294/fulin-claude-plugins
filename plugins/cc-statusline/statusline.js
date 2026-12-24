@@ -279,21 +279,18 @@ process.stdin.on('end', () => {
     // of 0.91M. Real usage comes from the transcript: every assistant turn logs
     // message.usage with the four billed components.
     //
-    // Turns are DEDUPED BY message.id, KEEPING THE FIRST copy seen. The same
-    // assistant message is written to the transcript several times (4x is common),
+    // Turns are DEDUPED BY message.id, AT THE GREATEST of each figure (lib-price.js usageMax).
+    // The same assistant message is written to the transcript several times (4x is common),
     // so summing every line double-counts badly -- measured 59.60M naive against
     // 31.81M deduped on this session, and 344.46M against 161.03M on another.
     //
-    // Keep-first is deliberate; do NOT "simplify" it to keep-last. Copies are almost
-    // always identical, but two opposite exceptions exist in real data, so the tie
-    // has to be broken one way and first is the safe end:
-    //   - a streaming snapshot can be written before the turn finishes, making the
-    //     first copy low by a few thousand tokens;
-    //   - a trailing copy can be written with usage entirely ZEROED.
-    // Across 508 local transcripts and 50,842 distinct ids, exactly one id varied
-    // and it was the zeroed-tail kind: keep-last would have dropped 998,464 tokens
-    // (0.005% low), while keep-first matched keep-max exactly (0.000000% error).
-    // The streaming-snapshot case costs keep-first at most a few thousand tokens.
+    // Neither the first copy nor the last is right, both seen in real data:
+    //   - a subagent's first copies were written before the reply was finished
+    //     (output 3, then 120), up to Claude Code of 2026-10: keeping the first left
+    //     out some 100M output tokens in 140,615 subagent replies. An earlier check
+    //     found no difference because it read main conversations only (2026-08-07);
+    //   - a trailing copy can be written with usage entirely ZEROED: keeping the last
+    //     would have dropped 998,464 tokens.
     //
     // Read INCREMENTALLY: the state file holds the byte offset already consumed plus
     // the running sums, so each render only parses bytes appended since last time.

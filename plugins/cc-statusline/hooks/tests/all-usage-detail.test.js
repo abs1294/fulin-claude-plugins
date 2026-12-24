@@ -23,7 +23,7 @@ const PROJ = path.join(HOME, '.claude', 'projects');
 const put = (rel, rows) => { const p = path.join(PROJ, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, rows.map((r) => JSON.stringify(r)).join('\n') + '\n'); };
 const msg = (id, ts, model, u) => ({ type: 'assistant', timestamp: ts, message: { id, model, role: 'assistant', content: [{ type: 'text', text: 'x' }], usage: u } });
 const U = (o) => ({ input_tokens: o.in || 0, output_tokens: o.out || 0, cache_read_input_tokens: o.cr || 0, cache_creation_input_tokens: (o.cw5 || 0) + (o.cw1 || 0), cache_creation: { ephemeral_5m_input_tokens: o.cw5 || 0, ephemeral_1h_input_tokens: o.cw1 || 0 }, ...(o.think ? { output_tokens_details: { thinking_tokens: o.think } } : {}) });
-const run = () => spawnSync(process.execPath, [SCRIPT], { env: { ...process.env, TZ: 'UTC', USERPROFILE: HOME, HOME }, encoding: 'utf8' });
+const run = () => spawnSync(process.execPath, [SCRIPT], { env: { ...process.env, TZ: 'UTC', CC_USAGE_NO_CHECK: '1', USERPROFILE: HOME, HOME }, encoding: 'utf8' });
 
 const OPUS = 'claude-opus-5-5', SONNET = 'claude-sonnet-5'   /* 內建牌價表有的：沒有的會背景去查真實牌價頁 */;
 const u1 = U({ in: 100, out: 500, cw1: 40000, cr: 0, think: 300 });          // A 的第一則：開場固定底 40100
@@ -80,7 +80,7 @@ try {
   check(fs.existsSync(path.join(dir, 'cc-statusline-usage-detail.json')), 'missing-detail-rescans', '明細檔不存在時要重掃補出來');
   // 狀態列自己會補：總額檔還新鮮、明細檔不在
   fs.unlinkSync(path.join(dir, 'cc-statusline-usage-detail.json'));
-  spawnSync(process.execPath, [path.resolve(__dirname, '..', '..', 'statusline.js')], { input: JSON.stringify({ session_id: 's', cwd: HOME, model: { id: OPUS, display_name: 'x' }, cost: {} }), env: { ...process.env, TZ: 'UTC', USERPROFILE: HOME, HOME }, encoding: 'utf8' });
+  spawnSync(process.execPath, [path.resolve(__dirname, '..', '..', 'statusline.js')], { input: JSON.stringify({ session_id: 's', cwd: HOME, model: { id: OPUS, display_name: 'x' }, cost: {} }), env: { ...process.env, TZ: 'UTC', CC_USAGE_NO_CHECK: '1', USERPROFILE: HOME, HOME }, encoding: 'utf8' });
   for (let k = 0; k < 100 && !fs.existsSync(path.join(dir, 'cc-statusline-usage-detail.json')); k++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   check(fs.existsSync(path.join(dir, 'cc-statusline-usage-detail.json')), 'statusline-fills-missing-detail', '總額檔新鮮、明細檔不在，跑一次狀態列要補出來');
   for (let k = 0; k < 100 && fs.existsSync(path.join(dir, 'cc-statusline-all-usage.json.lock')); k++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);   // 背景那次掃完放鎖
@@ -91,7 +91,7 @@ try {
   fs.rmSync(det, { recursive: true }); run(); check(J().at === at1 && !fs.existsSync(det), 'detail-failed-not-rescanned-at-once', '總額還新鮮，不重掃');
   { const j = J(); j.at -= 7 * 3600000; fs.writeFileSync(tot, JSON.stringify(j)); } run(); check(!J().detailFailed && fs.existsSync(det), 'detail-failed-filled-at-next-scan', JSON.stringify(J()).slice(0, 200));
   // 超過上限的 session：個數與合計在 sessionsRest
-  fs.unlinkSync(tot); spawnSync(process.execPath, [SCRIPT], { env: { ...process.env, TZ: 'UTC', USERPROFILE: HOME, HOME, CC_USAGE_DETAIL_SESSIONS: '1' }, encoding: 'utf8' });
+  fs.unlinkSync(tot); spawnSync(process.execPath, [SCRIPT], { env: { ...process.env, TZ: 'UTC', CC_USAGE_NO_CHECK: '1', USERPROFILE: HOME, HOME, CC_USAGE_DETAIL_SESSIONS: '1' }, encoding: 'utf8' });
   { const x = JSON.parse(fs.readFileSync(det, 'utf8')); check(x.sessions.length === 1 && x.sessionsTotal === 3 && x.sessionsRest.count === 2 && near(x.sessions[0].cost + x.sessionsRest.cost, J().cost), 'sessions-rest', JSON.stringify(x.sessionsRest)); }
   // 檔名排在 subagent 資料夾前面的主對話也抄了它的回應：仍算在 subagent
   put('proj-c/aa.jsonl', [msg('s9m', '2026-11-11T03:00:06.000Z', SONNET, u3)]); put('proj-c/s9/subagents/agent-y.jsonl', [msg('s9m', '2026-11-11T03:00:06.000Z', SONNET, u3)]);

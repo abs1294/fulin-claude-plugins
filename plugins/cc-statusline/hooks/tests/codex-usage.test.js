@@ -30,6 +30,13 @@ try {
   check(!fs.readFileSync(path.join(H, '.claude', 'usage-data', 'codex', '.own.json'), 'utf8').includes('秘密'), 'no conversation text');
   r = go(); check(r.read === 0, 'nothing new: nothing read', r);
   fs.unlinkSync(a); go(); check(month('2026-12').tokens === 300, 'a log deleted: what it used stays');
+  // turns no token count came for are told apart, and a store of the version before is read again - without losing the log that is gone
+  check(d.noTokens === 0, 'all with their count', d.noTokens);
+  const own = path.join(H, '.claude', 'usage-data', 'codex', '.own.json'), was = JSON.parse(fs.readFileSync(own, 'utf8'));
+  check(was.v === 1 && was.read === 2, 'an older version still running takes the store for its own (another v it would start over, without the log that is gone)', [was.v, was.read]); delete was.read;
+  for (const f of Object.values(was.files)) for (const m of Object.values(f.months)) delete m.noTokens;
+  fs.writeFileSync(own, JSON.stringify(was)); fs.appendFileSync(path.join(D, 'rollout-c.jsonl'), start(dec) + start(dec));
+  r = go(); { const m = month('2026-12'); check(r.read === 2 && m.tokens === 300 && m.noTokens === 2 && m.sessions.find((s) => s[0] === 'c')[6] === 2, 'turns without a count', [r, m]); }
   // $CODEX_HOME as ~/..., and a relative one: both from the home folder
   for (const [v, id, sum] of [['~/cx', 'd', 340], ['cy', 'e', 380]]) {
     const at = path.join(H, v.replace('~/', ''), 'sessions'); fs.mkdirSync(at, { recursive: true });

@@ -14,7 +14,7 @@
 //       unread    how many transcripts and folders could not be read the last time every one was looked at
 //   <yyyy-mm>/<project>.jsonl  one record a line; the month is that of ts in UTC, the
 //                              project is the folder name under ~/.claude/projects
-//       id      message id
+//       id      message id; <message id>#1 ...: an attempt before it, by a model that declined part way (lib-price.js callsOf)
 //       ts      ms
 //       sid     session id
 //       agent   '' the conversation itself, else the subagent's id
@@ -35,13 +35,15 @@
 //       a number that is 0 and a text that is '' are left out
 //   No conversation text. Fields are added, never changed. Lines are in the order they were collected.
 // Our own (may change): .own/ -- how far each transcript was read (files.json), which messages are
-// in (ids.txt), the prices the records were priced at (priced.json), and dirty, there from the first
+// in (ids.txt), the prices the records were priced at (priced.json), raised.json (since when the greatest
+// figures are kept: without it everything is read once more and the records before are put right), and dirty, there from the first
 // record written until all of it is noted: a run that ended in between is mended by the next one.
 //
 // A transcript is read from where the last reading stopped. A message stands in it
 // several times (once per content block), again in the parent when a subagent
-// produced it, again in every copy of the conversation: the first one collected is
-// kept. Subagents before conversations, older files before younger ones; and what a
+// produced it, again in every copy of the conversation: one record, with the greatest
+// of each figure (lib-price.js usageMax: the first can be written while the reply is
+// still coming, the last can be zeros). Whose it is: the first one collected. Subagents before conversations, older files before younger ones; and what a
 // copy says was another conversation's request is left to that one while it is there.
 'use strict';
 const fs = require('fs');
@@ -57,7 +59,7 @@ const OWN = path.join(DIR, '.own');
 const COMPACTS = path.join(OWN, 'compacts.json');   // how far each conversation was read for its compactions (lib-compacts.js)
 const COMPACTS_V = 3;   // 2: a line is a message or a boundary by its parsed type only (1 told a boundary by the words in it); 3: autos
 const COMPACT_AGE_MS = 30 * 86400000;   // conversations changed this recently have their compaction count published (the state files go after 30 days untouched)
-const FILES = path.join(OWN, 'files.json'), IDS = path.join(OWN, 'ids.txt'), PRICED = path.join(OWN, 'priced.json'), DIRTY = path.join(OWN, 'dirty'), LOCK = path.join(OWN, 'lock'), ACCTS = path.join(OWN, 'accts.json'), META = path.join(DIR, 'meta.json');
+const FILES = path.join(OWN, 'files.json'), IDS = path.join(OWN, 'ids.txt'), PRICED = path.join(OWN, 'priced.json'), DIRTY = path.join(OWN, 'dirty'), RAISED = path.join(OWN, 'raised.json'), LOCK = path.join(OWN, 'lock'), ACCTS = path.join(OWN, 'accts.json'), META = path.join(DIR, 'meta.json');
 const LOCK_STALE_MS = 10 * 60000, LOCK_TOUCH_MS = 30000;   // a run that is at work says so this often
 const FULL_EVERY_MS = 10 * 60000;   // every transcript is looked at this often; the one a hook names at once
 const FLUSH = 20000;                // records held before they are written
@@ -250,8 +252,43 @@ function priced(r, res) {
   return r;
 }
 
+// A message's figures as Claude Code writes them, out of a record; and the other way round, into it.
+const usageOf = (r) => ({ input_tokens: r.in, output_tokens: r.out, cache_read_input_tokens: r.rd, cache_creation_input_tokens: num(r.cw5) + num(r.cw1), cache_creation: { ephemeral_1h_input_tokens: r.cw1 }, output_tokens_details: { thinking_tokens: r.think } });
+const figuresOf = (u) => { const cw = num(u.cache_creation_input_tokens), cw1 = Math.min(cw, num(u.cache_creation && u.cache_creation.ephemeral_1h_input_tokens)); return { in: num(u.input_tokens), out: num(u.output_tokens), cw5: cw - cw1, cw1, rd: num(u.cache_read_input_tokens), think: num(u.output_tokens_details && u.output_tokens_details.thinking_tokens) }; };
+// A record against another copy of its message: raised to the greater figures and priced again. -> whether anything was greater
+function raise(r, u, resolve) {
+  const to = figuresOf(priceLib.usageMax(usageOf(r), u));
+  if (!Object.keys(to).some((k) => to[k] !== num(r[k]))) return false;
+  for (const k of Object.keys(to)) if (to[k]) r[k] = to[k]; else delete r[k];
+  priced(r, resolve(r.model || ''));
+  return true;
+}
+// The same for messages already written down. want: {id: {ts, project, u}}. Looked for in the months around its time, its own project
+// first. A file that cannot be read or replaced now is an error: how far the transcripts were read is not noted then, and it is done again.
+function raiseWritten(want, resolve, mine) {
+  const months = new Set(), left = new Map(want); let raised = 0;
+  for (const x of want.values()) for (const d of [-3600000, 0, 3600000]) months.add(monthOf(x.ts + d));
+  const own = new Set([...want.values()].map((x) => x.project)), files = recordFiles([...months]);
+  for (const f of files.filter((x) => own.has(x.project)).concat(files.filter((x) => !own.has(x.project)))) {
+    if (!left.size) break;
+    mine();
+    const lines = fs.readFileSync(f.p, 'utf8').split('\n'); let changed = false;
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i].startsWith('{"id":"')) continue;
+      const id = lines[i].slice(7, lines[i].indexOf('"', 7)), x = left.get(id);
+      if (!x) continue;
+      let r; try { r = JSON.parse(lines[i]); } catch (e) { continue; }
+      left.delete(id);
+      if (raise(r, x.u, resolve)) { lines[i] = JSON.stringify(r); changed = true; raised++; }
+    }
+    if (changed) { mine(); writeWhole(f.p, lines.join('\n')); }
+  }
+  return raised;
+}
+
 // Brings the records up to date. o.transcript: only that conversation (and everything, when that is due); else everything.
-// -> {added, everything, missing: price keys to look up, stale: keys whose records could not be priced again yet} or null: another run is at it.
+// o.again: every transcript from its beginning, and which messages are in told from the records themselves (usage-check.js, when it found some short).
+// -> {added, raised: records put up to a greater figure, everything, missing: price keys to look up, stale: keys whose records could not be priced again yet} or null: another run is at it.
 function collect(o = {}) {
   fs.mkdirSync(OWN, { recursive: true });
   if (!priceLib.acquireRunLock(LOCK, LOCK_STALE_MS)) return null;
@@ -268,12 +305,14 @@ function collect(o = {}) {
     const own = readJson(FILES) || {}, state = own.files && typeof own.files === 'object' ? own.files : {}, kept = readJson(META), meta = kept || {};
     if (!kept) own.full = undefined;   // gone, or cannot be read: made again, and everything is looked at
     const now = Date.now();
-    const everything = !o.transcript || !(Number.isFinite(own.full) && own.full <= now && now - own.full < FULL_EVERY_MS);
+    // Kept before 2026-12-24 at the first figure seen: every transcript is read from its beginning once, and what is greater goes in.
+    const again0 = !!o.again || !fs.existsSync(RAISED);
+    const everything = again0 || !o.transcript || !(Number.isFinite(own.full) && own.full <= now && now - own.full < FULL_EVERY_MS);
     const modelIds = meta.modelIds && typeof meta.modelIds === 'object' ? meta.modelIds : {}, projects = meta.projects && typeof meta.projects === 'object' ? meta.projects : {};
     let count = Number.isFinite(meta.records) ? meta.records : 0, at = Number.isFinite(meta.at) ? meta.at : 0, unreadN = Number.isFinite(meta.unread) ? meta.unread : 0, ids = null;
 
     const mend = () => { const r = repair(modelIds, mine); ids = r.ids; count = r.count; };
-    if (fs.existsSync(DIRTY) || (!kept && (fs.existsSync(IDS) || recordFiles().length))) mend();
+    if (o.again || fs.existsSync(DIRTY) || (!kept && (fs.existsSync(IDS) || recordFiles().length))) mend();
     const known = () => {
       if (!ids) { if (!fs.existsSync(IDS)) mend(); else ids = new Set(fs.readFileSync(IDS, 'utf8').split('\n').filter(Boolean)); }
       return ids;
@@ -293,22 +332,23 @@ function collect(o = {}) {
       writeWhole(META, JSON.stringify({ v: 1, at, prices, modelIds, projects, months: [...new Set(recordFiles().map((f) => f.month))], records: count, unread: unreadN }));
     };
 
-    let held = new Map(), heldIds = [], n = 0, added = 0;
+    let held = new Map(), heldBy = new Map(), heldIds = [], n = 0, added = 0, want = new Map(), raised = 0;
     const missing = new Set();
     // Everything that belongs to the records held is written, and noted, before dirty goes.
     const flush = () => {
       mine();
       if (n) {
         fs.writeFileSync(DIRTY, String(process.pid));
-        for (const [f, lines] of held) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.appendFileSync(f, lines.join('')); }
+        for (const [f, lines] of held) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.appendFileSync(f, lines.map((r) => JSON.stringify(r) + '\n').join('')); }
         fs.appendFileSync(IDS, heldIds.join('\n') + '\n');
         count += n;
       }
+      if (want.size) { raised += raiseWritten(want, resolve, mine); want = new Map(); }
       notePriced();
       writeMeta();
       writeWhole(FILES, JSON.stringify({ full: own.full, files: state }));
       try { fs.unlinkSync(DIRTY); } catch (e) {}
-      held = new Map(); heldIds = []; n = 0;
+      held = new Map(); heldBy = new Map(); heldIds = []; n = 0;
     };
 
     // The account stamp (2026-12-10): only a conversation a hook named can be stamped, because only then
@@ -345,46 +385,57 @@ function collect(o = {}) {
       priced(r, res);
       const f = path.join(DIR, monthOf(ts), w.project + '.jsonl');
       if (!held.has(f)) held.set(f, []);
-      held.get(f).push(JSON.stringify(r) + '\n'); heldIds.push(h); n++; added++;
+      held.get(f).push(r); heldBy.set(h, r); heldIds.push(h); n++; added++;
     };
     // Carried over by a copy, and left to the conversation it says it was said in: the copy's after all when that one,
     // once everything was read, does not have it. Until that is settled the copy is marked to be read again (again),
     // so a run that ends before loses nothing.
     const left = [], unread = new Set();
+    // Another copy of a message that is in. last: the message a transcript's reading stopped at, as far as it is known ([id, figures]):
+    // the usual case is that nothing is greater, told without looking into the records.
+    const seenAgain = (id, h, ts, u, w, st) => {
+      const r = heldBy.get(h); if (r) { raise(r, u, resolve); return; }
+      const x = want.get(id), was = st.last && st.last[0] === id ? st.last[1] : null;
+      if (!x && was && JSON.stringify(figuresOf(priceLib.usageMax(usageOf(was), u))) === JSON.stringify(figuresOf(usageOf(was)))) return;
+      if (x) x.u = priceLib.usageMax(x.u, u); else want.set(id, { ts, project: w.project, u: priceLib.usageMax(u, {}) });
+    };
 
     for (const t of list) {
       const k = t.rel.join('/');
       let st = state[k];
-      const again = everything && st && st.again;
+      const again = everything && st && (st.again || again0);
       if (st && !again && st.size === t.size && st.mtime === t.mtime) continue;
       mine();
       const leftBefore = left.length;
-      st = st && !again ? { again: st.again,  off: st.off, line: st.line, mark: st.mark, as: st.as } : { off: 0, line: 0 };
+      st = st && !again ? { again: st.again, off: st.off, line: st.line, mark: st.mark, as: st.as, last: st.last } : { off: 0, line: 0 };
       const w = whose(t), seen = known();
+      const note = (id, u) => { if (id) st.last = [id, figuresOf(st.last && st.last[0] === id ? priceLib.usageMax(usageOf(st.last[1]), u) : u)]; };
       const ok = readNew(t, st, (j, line) => {
         if (j.type === 'agent-setting' && typeof j.agentSetting === 'string') { st.as = j.agentSetting.slice(0, 80); return; }
         const m = j.message, u = m && typeof m === 'object' ? m.usage : null;
         if (!u || typeof u !== 'object') return;
-        const model = typeof m.model === 'string' ? m.model : '';
-        if (model === '<synthetic>') return;   // written by the program: nothing was called
+        if (m.model === '<synthetic>') return;   // written by the program: nothing was called
         const ts = Date.parse(j.timestamp);
         if (!(ts >= 1e12 && ts < 4102444800000)) return;   // not a time (2001 to 2100)
+        for (const c of priceLib.callsOf(m)) take(j, line, ts, typeof c.model === 'string' ? c.model : '', typeof c.id === 'string' ? c.id : '', c.usage);
+      });
+      function take(j, line, ts, model, id, u) {
         let carried = '';
-        const id = typeof m.id === 'string' ? m.id : '';
-        if (id && seen.has(hash(id))) return;   // most lines: told before anything else is worked out
+        if (id && seen.has(hash(id))) { seenAgain(id, hash(id), ts, u, w, st); note(id, u); return; }   // most lines: told before anything else is worked out
         if (!w.agent && typeof j.requestSessionId === 'string' && j.requestSessionId && j.requestSessionId !== w.sid && /^[\w-]+$/.test(j.requestSessionId) && isThere(j.requestSessionId, t)) carried = j.requestSessionId;
         if (typeof j.cwd === 'string' && w.folder && !projects[w.project] && j.cwd.replace(/[^a-zA-Z0-9]/g, '-') === w.folder) projects[w.project] = { path: j.cwd };
-        const res = resolve(model), cwAll = num(u.cache_creation_input_tokens), cw1 = Math.min(cwAll, num(u.cache_creation && u.cache_creation.ephemeral_1h_input_tokens));
+        const res = resolve(model), g = figuresOf(u);
         const r = { id, ts, sid: w.sid, agent: w.agent, role: w.role || st.as || '', team: w.team, file: w.file === w.sid + '.jsonl' ? '' : w.file, line, model, key: res.key,
-          in: num(u.input_tokens), out: num(u.output_tokens), cw5: cwAll - cw1, cw1, rd: num(u.cache_read_input_tokens), think: num(u.output_tokens_details && u.output_tokens_details.thinking_tokens), entry: typeof j.entrypoint === 'string' ? j.entrypoint.slice(0, 20) : '' };
+          in: g.in, out: g.out, cw5: g.cw5, cw1: g.cw1, rd: g.rd, think: g.think, entry: typeof j.entrypoint === 'string' ? j.entrypoint.slice(0, 20) : '' };
         const h = keyOf(r);
         if (seen.has(h)) return;
-        if (carried) { left.push({ w, r, h, of: carried, st }); return; }   // said in the original conversation, not this one: no stamp, whoever settles it later does not know its account
+        note(id, u);
+        if (carried) { left.push({ w, r, h, u, of: carried, st }); return; }   // said in the original conversation, not this one: no stamp, whoever settles it later does not know its account
         const stamp = acctAt(w.sid, ts, named.has(k));
         if (stamp) r.acct = stamp;
         seen.add(h);
         put(w, r, h);
-      });
+      }
       if (!ok) { unread.add(w.agent ? k : w.sid); left.length = leftBefore; continue; }   // could not be read now: tried again next time
       st.size = t.size; st.mtime = t.mtime; if (!st.as) delete st.as;
       if (left.length > leftBefore) st.again = 1; else if (again || !st.again) delete st.again;
@@ -394,7 +445,7 @@ function collect(o = {}) {
     if (everything) {
       const open = new Set();
       for (const x of left) {
-        if (known().has(x.h)) continue;
+        if (known().has(x.h)) { if (heldBy.has(x.h)) raise(heldBy.get(x.h), x.u, resolve); else if (x.r.id) { const y = want.get(x.r.id); if (y) y.u = priceLib.usageMax(y.u, x.u); else want.set(x.r.id, { ts: x.r.ts, project: x.w.project, u: x.u }); } continue; }
         if (unread.has(x.of) || (list.partial && !there.has(x.of))) { open.add(x.st); continue; }   // the original could not be read this time: not settled
         known().add(x.h); put(x.w, x.r, x.h);
       }
@@ -409,8 +460,10 @@ function collect(o = {}) {
     }
     if (acctsNew) { mine(); writeWhole(ACCTS, JSON.stringify(accts)); }
     flush();
+    // (one that could not be read this time may hold a greater figure: the daily comparison finds it once it can be read, not every hook from now on)
+    if (again0) writeWhole(RAISED, JSON.stringify({ v: 1, at: now, raised }));
     try { compactions(list, everything, mine, now); } catch (e) { if (/lock was taken/.test(String(e && e.message))) throw e; }   // a failure here costs the usage records nothing
-    return { added, everything, missing: [...missing], stale: [...stale] };
+    return { added, raised, everything, missing: [...missing], stale: [...stale] };
   } finally { priceLib.releaseRunLock(LOCK); }
 }
 

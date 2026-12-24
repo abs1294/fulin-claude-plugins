@@ -189,6 +189,27 @@ const usageCost = (u, pr) => { const p = usageParts(u, pr); return p.in + p.out 
 const usageTok = (u) => num(u.input_tokens) + num(u.output_tokens)
   + num(u.cache_creation_input_tokens) + num(u.cache_read_input_tokens);
 
+// One message stands in a transcript several times and its copies can differ: a subagent's first lines are written while the
+// reply is still coming (output 3, then 120: 140 000 replies of 2026-05 to 10 were kept at the first figure, some $1 960),
+// and a last one can be all zeros. Neither the first nor the last is right: the greatest of each figure is.
+// The 1-hour part of the cache write is part of the whole, so the two are taken as written.
+const usageMax = (a, b) => {
+  const cw = (u) => num(u.cache_creation_input_tokens), h1 = (u) => Math.min(cw(u), num(u.cache_creation && u.cache_creation.ephemeral_1h_input_tokens));
+  const think = (u) => num(u.output_tokens_details && u.output_tokens_details.thinking_tokens), top = (k) => Math.max(num(a[k]), num(b[k]));
+  return { input_tokens: top('input_tokens'), output_tokens: top('output_tokens'), cache_read_input_tokens: top('cache_read_input_tokens'), cache_creation_input_tokens: Math.max(cw(a), cw(b)),
+    cache_creation: { ephemeral_1h_input_tokens: Math.max(h1(a), h1(b)) }, output_tokens_details: { thinking_tokens: Math.max(think(a), think(b)) } };
+};
+
+// The model calls one message stands for: [{id, model, usage}], the one that answered first. usage.iterations tells each attempt, and
+// the figures beside it only the last (2026-12-24, 84 replies, $157): a model that declined part way is billed too, at its own price
+// (one that declined before it wrote anything is not always: left out), and now and then all the figures beside it are zeros.
+const callsOf = (m) => {
+  const u = m.usage, its = Array.isArray(u.iterations) ? u.iterations.filter((x) => x && typeof x === 'object') : [], last = its[its.length - 1];
+  const out = [{ id: m.id, model: m.model, usage: last ? usageMax(u, last) : u }];
+  if (last && last.type === 'fallback_message') its.slice(0, -1).forEach((x, i) => { if (num(x.output_tokens) > 0) out.push({ id: m.id ? m.id + '#' + (i + 1) : '', model: typeof x.model === 'string' && x.model ? x.model : m.model, usage: x }); });
+  return out;
+};
+
 // Spawn price-refresh.js for keys that missed and were not checked recently.
 // Detached and fire-and-forget: the caller never waits on the network.
 const requestLookup = (keys, cache) => {
@@ -211,4 +232,4 @@ const requestLookup = (keys, cache) => {
   } catch (e) { return false; }
 };
 
-module.exports = { PRICE_CACHE, RUN_LOCK, RETRY_MS, LOCK_STALE_MS, acquireRunLock, ownsRunLock, releaseRunLock, BUILTIN, normKey, validPrice, readCache, loadTable, makeResolver, usageParts, usageCost, usageTok, requestLookup, num };
+module.exports = { PRICE_CACHE, RUN_LOCK, RETRY_MS, LOCK_STALE_MS, acquireRunLock, ownsRunLock, releaseRunLock, BUILTIN, normKey, validPrice, readCache, loadTable, makeResolver, usageParts, usageCost, usageTok, usageMax, callsOf, requestLookup, num };

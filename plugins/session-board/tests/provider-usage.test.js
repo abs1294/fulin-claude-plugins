@@ -168,3 +168,32 @@ test('codexMonth: no collector is null; one that fails leaves the figures there 
     assert.strictEqual(fs.readFileSync(ran, 'utf8'), 'x');
   } finally { fs.rmSync(H, { recursive: true, force: true }); }
 });
+
+test('aggregate: every Copilot conversation on this computer when there is such a file, and the turns a tool wrote no tokens for', () => {
+  const P = require('../lib/provider-usage'), at = new Date(2026, 11, 1).getTime();
+  const convs = [{ sessionId: 'b1', title: '看板的', provider: 'copilot', copilotSessionId: 'cp', copilotUsage: P.emptyCopilot(), createdAt: at, log: [] }];
+  const all = { v: 1, at: 7, month: '2026-12', turns: 5, noTokens: 2, tokens: 900, credits: 1.5, noCredits: 0, premiumRequests: 4, runs: 2, sessions: [['zz', 'proj', '', 600, 3, 9, 2, 1, 3], ['cp', 'work', '', 300, 2, 8, 0, 0.5, 1]] };
+  const kept = JSON.stringify(all), row = P.aggregate(convs, '2026-12', null, null, all).rows[2];
+  assert.deepStrictEqual([row.all, row.at, row.tokens, row.turns, row.noTokens, row.credits, row.creditsPartial, row.premiumRequests, row.conversations], [true, 7, 900, 5, 2, 1.5, false, 4, 2]);
+  assert.deepStrictEqual(row.sources.map((x) => [x.name, x.tokens]), [['other', 600], ['board', 300]]);
+  assert.deepStrictEqual(row.list.map((x) => [x.sessionId, x.title, x.project, x.credits, x.premiumRequests]), [['', '', 'proj', 1, 3], ['b1', '看板的', 'work', 0.5, 1]]);
+  assert.strictEqual(JSON.stringify(all), kept, 'the file\'s own rows are not changed');
+  assert.strictEqual(P.aggregate(convs, '2026-12', null, null, Object.assign({}, all, { noCredits: 1 })).rows[2].creditsPartial, true);
+  for (const none of [null, Object.assign({}, all, { runs: 0, turns: 0, sessions: [] })]) assert.strictEqual(P.aggregate(convs, '2026-12', null, null, none).rows[2].all, undefined);
+  // Codex's: how many are left out; a file from before they were counted does not say 0
+  const cx = { v: 1, at: 1, month: '2026-12', turns: 3, tokens: 10, runs: 1, sessions: [['r', 'p', 'exec', 10, 3, 9]] };
+  assert.strictEqual(P.aggregate([], '2026-12', null, cx).rows[1].noTokens, null);
+  assert.strictEqual(P.aggregate([], '2026-12', null, Object.assign({ noTokens: 1 }, cx)).rows[1].noTokens, 1);
+});
+
+test('claudeCheck: the month as it was compared; none yet, another shape or another month is null', () => {
+  const fs = require('fs'), os = require('os'), path = require('path'), H = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-chk-'));
+  try {
+    const D = path.join(H, '.claude', 'usage-data'), f = path.join(D, 'check.json'); fs.mkdirSync(D, { recursive: true });
+    const ask = (ym) => JSON.parse(require('child_process').spawnSync(process.execPath, ['-e', 'console.log(JSON.stringify(require(' + JSON.stringify(path.resolve(__dirname, '..', 'lib', 'provider-usage.js')) + ').claudeCheck(' + JSON.stringify(ym) + ')))'], { encoding: 'utf8', env: Object.assign({}, process.env, { USERPROFILE: H, HOME: H }) }).stdout);
+    assert.strictEqual(ask('2026-12'), null);
+    fs.writeFileSync(f, JSON.stringify({ v: 1, at: 5, unread: 2, months: { '2026-12': { records: 9, compared: 9, low: 1 } } }));
+    assert.deepStrictEqual(ask('2026-12'), { records: 9, compared: 9, low: 1, at: 5, unread: 2 }); assert.strictEqual(ask('2026-11'), null);
+    fs.writeFileSync(f, '{half'); assert.strictEqual(ask('2026-12'), null);
+  } finally { fs.rmSync(H, { recursive: true, force: true }); }
+});

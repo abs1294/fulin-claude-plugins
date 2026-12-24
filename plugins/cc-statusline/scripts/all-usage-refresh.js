@@ -145,3 +145,5 @@ try {
   try { fs.unlinkSync(tmp); } catch (_) {}
 }
 priceLib.requestLookup([...missing], priceCache);
+// Once a day the records are compared with the transcripts (usage-check.js, a process of its own; it says itself whether it is due)
+if (!process.env.CC_USAGE_NO_CHECK) try { require('child_process').spawn(process.execPath, [path.join(__dirname, 'usage-check.js')], { detached: true, stdio: 'ignore', windowsHide: true, cwd: os.homedir() }).on('error', () => {}).unref(); } catch (e) {}
