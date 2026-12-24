@@ -71,7 +71,8 @@ test('the page file changes while the mic is used: nothing said is lost', async 
       await p.waitForSelector('#foot textarea', { timeout: 20000 }); await p.waitForTimeout(1200);
       await p.fill('#foot textarea', ''); await p.waitForTimeout(400); loads = 0;
     };
-    const newPage = async () => { tag += 'x'; await p.evaluate(() => { poll(); }).catch(() => {}); await p.waitForTimeout(2500); };
+    const came = async () => { for (let i = 0; i < 40 && !loads; i++) await p.waitForTimeout(100); await p.waitForSelector('#foot textarea').catch(() => {}); await p.waitForTimeout(800); };   // (the page reloaded and drawn, 4 seconds at most)
+    const newPage = async () => { tag += 'x'; await p.evaluate(() => { poll(); }).catch(() => {}); await p.waitForTimeout(1200); };
     // 1. while listening: not reloaded, still listening, the words go on; reloaded once it is over, every word there
     await open();
     await p.click('#foot .micbtn'); await p.evaluate((w) => __hear(w), HEARD.slice(0, 12));
@@ -89,11 +90,34 @@ test('the page file changes while the mic is used: nothing said is lost', async 
       check(loads === 0, 'tidying: not reloaded', loads);
       await p.evaluate((x) => __tidy({ done: true, text: x }, true), HEARD);
       await p.waitForFunction(() => !voice.state); check(await value() === HEARD, 'tidied: every word in the box', await value());
-      await p.evaluate(() => { poll(); }).catch(() => {}); await p.waitForTimeout(3000);
-      check(loads === 1, 'the mic done: the new page comes in', loads);
+      // 3. the mic's words in the box, not sent: what the tidying changed is still listed, so not yet; pressed, it reloads
+      await p.evaluate(() => { poll(); }).catch(() => {}); await p.waitForTimeout(1200);
+      check(loads === 0, 'the mic\'s words not sent yet: not reloaded', loads);
+      await p.evaluate(() => { reloadKeepingDrafts(true); }).catch(() => {}); await came();
+      check(loads === 1, 'pressed: the new page comes in', loads);
       check(await value() === HEARD, 'after the reload: every word still there', await value());
     }
-    // 3. the mic pressed while the drafts are being saved just before a reload
+    // the words sent, a correction asked about: kept until that is answered; then reloaded by itself. Emptied: at once
+    for (const how of ['sent', 'emptied']) {
+      await open(); await p.evaluate(() => { window.__tidy = null; });
+      await p.click('#foot .micbtn'); await p.evaluate((w) => __hear(w), HEARD); await p.click('#foot .micbtn'); await p.waitForFunction(() => window.__tidy);
+      await p.evaluate((x) => __tidy({ done: true, text: x }, true), HEARD); await p.waitForFunction(() => !voice.state);
+      if (how === 'emptied') await p.fill('#foot textarea', '');
+      else {
+        let answer; const asked = new Promise((r) => { answer = r; });
+        await p.route('**/api/vocab', async (route) => { if (route.request().method() !== 'POST') return route.continue(); await asked; await route.fulfill({ json: { ok: true, learned: [{ heard: '第一段', meant: '第一節' }] } }); });
+        await p.route('**/api/send', (route) => route.fulfill({ json: { ok: true } }));
+        await p.fill('#foot textarea', HEARD.replace('第一段', '第一節')); await p.click('#foot .sendbtn'); await p.waitForTimeout(300);
+        await newPage(); check(loads === 0, 'sent, the correction being looked up: not reloaded', loads);
+        answer(); await p.waitForSelector('#foot .vm-lrow', { timeout: 3000 }).catch(() => check(false, 'the 記住 card is there', 0)); await p.evaluate(() => { poll(); }); await p.waitForTimeout(800);
+        check(loads === 0, 'sent, 記住這個更正 on screen: not reloaded', loads);
+        await p.waitForFunction(() => !document.querySelector('#foot .vm-lrow'), null, { timeout: 8000 }).catch(() => {});
+      }
+      tag += 'z'; await p.evaluate(() => { poll(); }).catch(() => {}); await came();
+      check(loads >= 1, how + ': the new page comes in by itself', loads);
+      await p.unroute('**/api/vocab'); await p.unroute('**/api/send');
+    }
+    // 4. the mic pressed while the drafts are being saved just before a reload
     await open();
     let release; const held = new Promise((r) => { release = r; });
     await p.route('**/api/draft', async (route) => { await held; await route.continue().catch(() => {}); });
@@ -102,9 +126,10 @@ test('the page file changes while the mic is used: nothing said is lost', async 
     release(); await p.waitForTimeout(2000);
     check(loads === 0 && await value() === '前面打的' + HEARD, 'pressed while saving before a reload: not reloaded', { loads, v: await value() });
     await p.unroute('**/api/draft');
-    // 4. the end of the sentence comes only after 結束 is pressed (or was taken back just before): it is in what is tidied;
+    // 5. the end of the sentence comes only after 結束 is pressed (or was taken back just before): it is in what is tidied;
     // a last answer that lacks the end of what was on screen does not take it out
-    for (const [shown, last, what] of [[HEARD.slice(0, -5), HEARD, 'the last words come after 結束'], [HEARD, HEARD.slice(0, -5), 'the last answer lacks the end']]) {
+    for (const [shown, last, what] of [[HEARD.slice(0, -5), HEARD, 'the last words come after 結束'], [HEARD, HEARD.slice(0, -5), 'the last answer lacks the end'],
+      [HEARD.replace('這是', '這事'), HEARD.slice(0, -5), 'the last answer changes a word and lacks the end']]) {
       await open(); await p.evaluate(() => { window.__tidy = null; const f = window.fetch; window.__asked = ''; window.fetch = (u, o) => { if (u === '/api/tidy') window.__asked = JSON.parse(o.body).text; return f(u, o); }; });
       await p.click('#foot .micbtn'); await p.evaluate(([a, b]) => { __hear(a); window.__last = b; }, [shown, last]);
       await p.click('#foot .micbtn'); await p.waitForFunction(() => window.__tidy);
@@ -112,6 +137,42 @@ test('the page file changes while the mic is used: nothing said is lost', async 
       await p.evaluate((x) => __tidy({ done: true, text: x }, true), HEARD); await p.waitForFunction(() => !voice.state);
       check(await value() === HEARD, what + ': all of it in the box', await value());
     }
+    // where the end missing from the last answer is taken from, and when it is not
+    for (const [shown, last, want] of [
+      ['請你幫我檢查一下最後幾個字', '請妳幫我檢查一下', '請妳幫我檢查一下最後幾個字'],
+      ['先檢查一下前面再檢查一下後面的字', '先檢查一下前面，再檢查一下', '先檢查一下前面，再檢查一下後面的字'],   // the same words twice: the later one
+      ['我要去去看', '我要去看', '我要去看'], ['哥特 push 一下', 'git push 一下', 'git push 一下'],   // corrected, nothing missing
+      ['今天天氣很好我們出門', '完全不同', '完全不同'],   // no place found: as answered
+      ['請你看一下 README file', '請妳看一下 README', '請妳看一下 README file'],
+      ['用哥特推上去然後告訴我', '用 GitHub 推上去', '用 GitHub 推上去然後告訴我'],   // put right near the start, longer than what was on screen
+      ['哥特一下最後', 'git push 一下', 'git push 一下最後'],
+      ['先檢查後檢測', '先檢查後檢查', '先檢查後檢查'], ['好的好的', '好的', '好的好的'],   // a word there twice
+      // a piece taken out before the end, the end there: as answered
+      ['Please remove these old temporary build artifacts now', 'Please remove now', 'Please remove now'],
+      ['please check it and remove it', 'please remove it', 'please remove it'], ['先看一下然後再改一下', '先改一下', '先改一下'],
+      // the end written another way, nothing cut: as answered (a number, a word)
+      ['請幫我看一下第一百二十三', '請幫我看一下第123', '請幫我看一下第123'], ['我們約下午三點四十五分', '我們約下午3:45', '我們約下午3:45'],
+      ['進度已經到百分之九十五', '進度已經到95%', '進度已經到95%'], ['請更新到零點九十八點一', '請更新到0.98.1', '請更新到0.98.1'],
+      ['我明天要去台北看朋友', '我明天要去台北了', '我明天要去台北了'], ['幫我開啟 session board', '幫我開啟 sessions', '幫我開啟 sessions'],
+      ['看到字消失了吧', '看到字消失啦', '看到字消失啦'],
+      ['我要去去看。', '我要去看。', '我要去看。'], ['請你檢查一下，最後幾個字。', '請你檢查一下。', '請你檢查一下，最後幾個字。'],   // the marks not doubled
+      ['說過的話', '', '說過的話'], ['短', '比較長的一句', '比較長的一句'],
+    ]) { const got = await p.evaluate(([a, b]) => (typeof voiceKeepEnd === 'function' ? voiceKeepEnd(a, b) : null), [shown, last]); check(got === want, 'the end: ' + shown + ' / ' + last, got); }
+    // 6. what the line under the box says while the last words are waited for, then while tidying
+    await open(); await p.evaluate(() => { window.__tidy = null; });
+    await p.click('#foot .micbtn'); await p.evaluate((w) => __hear(w), HEARD);
+    const line = () => p.evaluate(() => [document.querySelector('#foot .voice-st').textContent, document.querySelector('#foot .micbtn').getAttribute('aria-label')].join('|'));
+    const l0 = await p.evaluate(() => { document.querySelector('#foot .micbtn').click(); return [document.querySelector('#foot .voice-st').textContent, document.querySelector('#foot .micbtn').getAttribute('aria-label')].join('|'); });
+    check(/收尾中/.test(l0) && !/排版/.test(l0), 'waiting for the last words: not called 自動排版', l0);
+    await p.waitForFunction(() => window.__tidy); check(/自動排版中…/.test(await line()), 'then 自動排版中', await line());
+    await p.evaluate((x) => __tidy({ done: true, text: x }, true), HEARD); await p.waitForFunction(() => !voice.state);
+    // 7. a recording never answered: the first press warns, the second reloads
+    await open(); await p.route('**/api/transcribe', () => {});
+    await p.evaluate(() => { const s = cur(); Object.assign(voice, { sid: s.sessionId, state: 'listening', rec: null, mode: 'record', engine: 'local', recorded: Promise.resolve({ audio: 'x', mime: 'audio/webm' }), target: null, base: '', tail: '', heard: '', alts: [], failed: '' }); voiceFinish(); });
+    await p.waitForTimeout(200); await p.evaluate(() => { reloadKeepingDrafts(true); }); await p.waitForTimeout(800);
+    check(loads === 0, 'transcribing, pressed once: warned', loads);
+    await p.evaluate(() => { reloadKeepingDrafts(true); }).catch(() => {}); await came();
+    check(loads === 1, 'transcribing, pressed again: reloaded', loads);
     check(!errs.length, 'no page errors', errs);
     await ctx.close();
   } finally { try { await b.close(); } catch (e) {} try { server.close(); } catch (e) {} }

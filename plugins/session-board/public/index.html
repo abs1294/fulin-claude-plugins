@@ -5015,7 +5015,7 @@ function drawHomeDaily() {
     if (homeBusy) return;
     const text = ta.value.trim(), imgs = (pendingImgs.get(HOME_SID) || []).slice(), files = (pendingFiles.get(HOME_SID) || []).slice();
     if (uploading.get(HOME_SID)) return say('檔案還在處理，好了再送出', true);
-    if (voiceInto(ta)) return say(voice.state === 'tidying' ? '自動排版還沒好，排好再送' : '還在聽寫，先再按一次麥克風結束', true);
+    if (voiceInto(ta)) return say(voice.state === 'tidying' ? voiceWait() + '，好了再送' : '還在聽寫，先再按一次麥克風結束', true);
     if (!text && !imgs.length && !files.length) { ta.focus(); return; }
     // pictures for Codex/Copilot are staged into the workspace by lib/chat.js (2026-12-18)
     homeBusy = true; go.disabled = true; sayBad('');
@@ -11776,7 +11776,9 @@ function boxAppend(ta, text) {
   ta.dispatchEvent(new Event('input', { bubbles: true }));
 }
 // the line that says what the mic is doing (the conversation's box and a question card's say the same)
-const voiceStText = () => voice.state === 'listening' ? (voice.mode === 'record' ? '錄音中（' + (voice.engine === 'local' ? '這台電腦的 Whisper' : 'OpenAI 轉錄') + '）…說完再按一次麥克風，字會在說完後出現' : '聽寫中…說完再按一次麥克風。這段期間不能打字或送出') : voice.state === 'tidying' ? (voice.mode === 'record' && !voice.heard ? '轉錄中…' : '自動排版中…排好之前不能編輯或送出') : '';
+// (what the mic is at after 結束: the recognizer's last words waited for, a recording written out, or the tidying)
+const voiceWait = () => (voice.closing ? '收尾中' : voice.mode === 'record' && !voice.heard ? '轉錄中' : '自動排版中');
+const voiceStText = () => voice.state === 'listening' ? (voice.mode === 'record' ? '錄音中（' + (voice.engine === 'local' ? '這台電腦的 Whisper' : 'OpenAI 轉錄') + '）…說完再按一次麥克風，字會在說完後出現' : '聽寫中…說完再按一次麥克風。這段期間不能打字或送出') : voice.state === 'tidying' ? (voiceWait() === '自動排版中' ? '自動排版中…排好之前不能編輯或送出' : voiceWait() + '…') : '';
 // (only spaces are trimmed: the words put at the start of a line stay on that line - review 2026-12-01: the line break before
 // the caret went, and the line was joined to the one above)
 const voiceJoin = (base, said) => { const b = String(base || '').replace(/[ \t]+$/, ''); return !b ? said : !said ? b : b + (/[\n⺀-鿿　-〿＀-￯]$/.test(b) || /^[⺀-鿿　-〿＀-￯]/.test(said) ? '' : ' ') + said; };
@@ -12053,7 +12055,7 @@ function voiceLockNow() {
   if (mic) {
     mic.classList.toggle('on', busy && voice.state === 'listening'); mic.classList.toggle('wait', busy && voice.state === 'tidying');
     mic.disabled = busy && voice.state === 'tidying';
-    const t = busy && voice.state === 'listening' ? '結束語音輸入' : busy ? '自動排版中' : '語音輸入'; if (busy) mic.title = t; else mic.removeAttribute('title'); mic.setAttribute('aria-label', t); mic.setAttribute('aria-pressed', String(busy && voice.state === 'listening'));   // (idle: the 自動排版 pill is its hover, no tooltip over it)
+    const t = busy && voice.state === 'listening' ? '結束語音輸入' : busy ? voiceWait() : '語音輸入'; if (busy) mic.title = t; else mic.removeAttribute('title'); mic.setAttribute('aria-label', t); mic.setAttribute('aria-pressed', String(busy && voice.state === 'listening'));   // (idle: the 自動排版 pill is its hover, no tooltip over it)
   }
   if (st) { st.hidden = !busy; st.textContent = busy ? voiceStText() : ''; if (busy && voice.state === 'tidying') ld(st); }
   // (the caret after the mic's words, where they were put - not at the end of the box: review 2026-12-01)
@@ -12071,7 +12073,7 @@ function voiceLockCard() {
   if (mic) {
     mic.classList.toggle('on', busy && voice.state === 'listening'); mic.classList.toggle('wait', busy && voice.state === 'tidying');
     mic.disabled = busy && voice.state === 'tidying';
-    const label = busy && voice.state === 'listening' ? '結束語音輸入' : busy ? '自動排版中' : '用說的回答'; mic.title = label; mic.setAttribute('aria-label', label); mic.setAttribute('aria-pressed', String(busy && voice.state === 'listening'));
+    const label = busy && voice.state === 'listening' ? '結束語音輸入' : busy ? voiceWait() : '用說的回答'; mic.title = label; mic.setAttribute('aria-label', label); mic.setAttribute('aria-pressed', String(busy && voice.state === 'listening'));
   }
   if (st) { st.hidden = !busy; st.textContent = busy ? voiceStText() : ''; if (busy && voice.state === 'tidying') ld(st); }
   if (t.voiceWas !== busy) { t.voiceWas = busy; if (t.voiceCheck) t.voiceCheck(); }
@@ -12081,6 +12083,27 @@ function voiceLockCard() {
 // Phrases (the browser's own hints of the words to expect) are a new part of the Web Speech API: a recognizer that does
 // not take them says so once (error phrases-not-supported) - remembered in this browser, and not given again
 const phrasesOff = () => { try { return localStorage.getItem('sb.voiceNoPhrases') === '1'; } catch (e) { return false; } };
+// The recognizer's last answer after 結束, and what was on screen before it: an answer that stops short of the end gets the
+// end from the screen (2026-12-24). Where it stops is found by laying the two side by side, letter by letter (marks and
+// spaces aside): the start of what was on screen the answer differs least from, among those ending in the same two
+// letters. Never by which is longer: a word put right near the start can make a cut answer the longer one, and an end only
+// written another way (第一百二十三 → 第123) is not a cut one. Like the whole of it as much as like a start: nothing is cut.
+function voiceKeepEnd(shown, last) {
+  const bare = (t) => { const c = [], at = [0]; for (const m of t.matchAll(/[\p{L}\p{N}]/gu)) { c.push(m[0].toLowerCase()); at.push(m.index + m[0].length); } return { c, at }; };
+  const a = bare(shown), b = bare(last), n = b.c.length, m = a.c.length;
+  if (!n) return shown || last;
+  // d[to]: how many letters to change, add or take out to make the first `to` on screen into the answer
+  let d = Array.from({ length: m + 1 }, (x, i) => i);
+  for (let r = 1; r <= n; r++) {
+    const was = d; d = [r];
+    for (let to = 1; to <= m; to++) d.push(Math.min(was[to] + 1, d[to - 1] + 1, was[to - 1] + (a.c[to - 1] === b.c[r - 1] ? 0 : 1)));
+  }
+  const same = (i) => i >= 2 && n >= 2 && a.c[i - 1] === b.c[n - 1] && a.c[i - 2] === b.c[n - 2];
+  let to = m; for (let i = m - 1; i >= 2; i--) if (same(i) && d[i] < d[to]) to = i;
+  if (same(m) && d[to]) return last;   // (it has the end already: a piece taken out before it - but 好的 of 好的好的 is a start)
+  if (to === m) return last;
+  return last.slice(0, b.at[n]) + shown.slice(a.at[to]);   // (the marks between are the screen's)
+}
 // target: a question card's 其他 box to speak into (none: the conversation's box)
 function voiceStart(s, again, target) {
   if (voice.state) {
@@ -12108,9 +12131,7 @@ function voiceStart(s, again, target) {
       if (r.isFinal) { fin += t; if (r.length > 1) alts.push([...r].map((a) => a.transcript)); } else mid += t;
     }
     const now = (fin + mid).trim();
-    // (the last words after 結束, shorter only by their end: what was on screen stays)
-    if (voice.closing === rec && voice.heard.startsWith(now)) return;
-    voice.heard = now; voice.alts = alts;
+    voice.heard = voice.closing === rec ? voiceKeepEnd(voice.heard, now) : now; voice.alts = alts;
     voicePut(voiceJoin(voice.base, voice.heard), false);
   };
   rec.onerror = (e) => {
@@ -12279,7 +12300,7 @@ function voiceContext(sid) {
 async function voiceRecord(s, target) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return say(window.isSecureContext ? '這個瀏覽器不能錄音' : '現在的開法，手機的麥克風不能用：換新網址開看板就可以（設定 →「語音輸入」那一段）', true);
   const ta = target || ($('foot') && $('foot').querySelector('.composer textarea'));
-  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec: null, mode: 'record', engine: prefs().voiceEngine, recorded: null, target: target || null }, voiceAt(ta), { heard: '', alts: [], failed: '' });
+  Object.assign(voice, { sid: s.sessionId, state: 'listening', rec: null, mode: 'record', engine: prefs().voiceEngine, recorded: null, leave: false, target: target || null }, voiceAt(ta), { heard: '', alts: [], failed: '' });
   // (this computer's Whisper: its model loads while you speak - lib/whisper.js)
   if (voice.engine === 'local') api('/api/voice/warm', {}).catch(() => {});
   voiceLockNow();
@@ -12416,7 +12437,7 @@ function fmicState() {
   const b = fmic.btn, t = fmic.at; if (!b || !t) return;
   const mine = !!voice.state && voice.target === t, on = mine && voice.state === 'listening';
   b.classList.toggle('on', on); b.classList.toggle('wait', mine && voice.state === 'tidying'); b.disabled = mine && voice.state === 'tidying';
-  const label = on ? '結束語音輸入' : mine ? '自動排版中' : '語音輸入';
+  const label = on ? '結束語音輸入' : mine ? voiceWait() : '語音輸入';
   b.title = label; b.setAttribute('aria-label', label); b.setAttribute('aria-pressed', String(on));
   fmic.st.hidden = !mine; fmic.st.textContent = mine ? voiceStText() : ''; if (mine && voice.state === 'tidying') ld(fmic.st);
 }
@@ -12726,7 +12747,7 @@ function drawFoot() {
   ta._fit = fit;   // footState fits the kept box again when the stop button changes its width
   const go = async () => {
     // never while the mic is listening or its words are being tidied (the box is locked then; this is the second lock)
-    if (voiceBusy(s.sessionId)) return say(voice.state === 'tidying' ? '自動排版還沒好，排好再送' : '還在聽寫，先再按一次麥克風結束', true);
+    if (voiceBusy(s.sessionId)) return say(voice.state === 'tidying' ? voiceWait() + '，好了再送' : '還在聽寫，先再按一次麥克風結束', true);
     const text = ta.value;
     // a command that does not work here is not sent: /doctor never answers and leaves the conversation stuck (2026-11-21)
     const cmd0 = /^\/(\S+)/.exec(text.trim());
@@ -12738,7 +12759,7 @@ function drawFoot() {
     if ((!text.trim() && !imgs.length && !files.length) || sendBtn.disabled) return;
     // the words the mic gave, changed before sending: what was changed is learned ("哥特" -> "git"; lib/vocab.js) - for every
     // way of sending (it once sat in the /btw branch only, and a plain send learned nothing - review 2026-11-20)
-    if (voice.given && voice.given.sid === s.sessionId) { const g = voice.given.text; voice.given = null; if (g && g !== text) api('/api/vocab', { sid: s.sessionId, cwd: s.cwd || '', learn: { given: g, sent: text }, preview: true }).then((x) => { if (x.ok && x.data.learned && x.data.learned.length) { voiceNotes.set(s.sessionId, { marks: [], learn: x.data.learned, learnLeft: VOICE_ASK_MS, cwd: s.cwd || '' }); drawVoiceNotes(); } }).catch(() => {}); }
+    if (voice.given && voice.given.sid === s.sessionId) { const g = voice.given.text; voice.given = null; if (g && g !== text) { const sid = s.sessionId; voice.learning = sid; api('/api/vocab', { sid: s.sessionId, cwd: s.cwd || '', learn: { given: g, sent: text }, preview: true }).then((x) => { if (x.ok && x.data.learned && x.data.learned.length) { voiceNotes.set(s.sessionId, { marks: [], learn: x.data.learned, learnLeft: VOICE_ASK_MS, cwd: s.cwd || '' }); drawVoiceNotes(); } }).catch(() => {}).then(() => { if (voice.learning === sid) voice.learning = ''; }); } }
     { const vn = voiceNotes.get(s.sessionId); if (vn && vn.marks.length) { vn.marks = []; drawVoiceNotes(); } }   // sent: what was listed about those words is over
     // sent (or run): what was typed is not a draft any more - nor is a save of it still waiting to go. Called only once it
     // is really going (a "!" or "/btw" with nothing after it is not: the words stay, and leaving keeps them)
@@ -16927,9 +16948,18 @@ function tickWar() {}
    (which conversation, the war room, settings) is kept in the address, so a
    reload comes back to the same place. */
 let pageTag = null;
+// The mic's words of the conversation on screen, not sent yet: what the tidying changed is listed above the box, and what
+// you change is learned from on sending - both on this page alone. Then the 記住這個更正 card, until answered or gone.
+function voiceUnread() {
+  const c = cur(), n = c && voiceNotes.get(c.sessionId), ta = c && $('foot') && $('foot').querySelector('.composer textarea');
+  if (!c) return false;
+  if (voice.learning === c.sessionId || (n && n.learn && n.learn.length)) return true;
+  return !!(ta && ta.value.trim() && ((voice.given && voice.given.sid === c.sessionId) || (n && n.marks.some((m) => !m.done))));
+}
 function unsavedWork() {
   if (pending.size) return true;                                    // an approval or a question form is open
   if (voice.state) return true;                                     // the mic listening, or its words being tidied: reloading ended it unseen and kept only the part in the box (2026-12-24)
+  if (voiceUnread()) return true;
   if (heldAnywhere()) return true;                                  // pictures, files, words put aside: of any conversation, on this page alone
   // a board conversation's box is not unsaved: what is in it is kept as its draft (saved below before reloading) and put
   // back after - with drafts, the box held words nearly always, and a new version never came in (2026-11-19)
@@ -17123,7 +17153,7 @@ const updateFab = { draw() {} };
     wordsNow();
     const say1 = pageNewer ? '看板有新版，點我重新整理' : words, lb = b.querySelector('span:not(.ld)'), show = pageNewer || need;
     if (lb.textContent !== say1) { lb.textContent = say1; shape = ''; }
-    b.title = pageNewer ? '你有卡片還沒回覆、有填到一半的欄位，或有只留在這一頁的東西（還沒送出的附件、暫存、收件引用），所以沒有自動重新整理' : tip;
+    b.title = pageNewer ? '你有卡片還沒回覆、有填到一半的欄位，或有只留在這一頁的東西（還沒送出的附件、暫存、收件引用、語音輸入的字），所以沒有自動重新整理' : tip;
     b.setAttribute('aria-label', pageNewer ? say1 : say1 + '（有 ' + items + ' 項可以更新）');
     if (b.hidden === show) { b.hidden = !show; shape = ''; }
     place();
@@ -17147,7 +17177,13 @@ const updateFab = { draw() {} };
 // The words in the board conversations' boxes, saved as their drafts (they come back after the reload); then reloaded.
 async function reloadKeepingDrafts(pressed) {
   // The mic in use: not now. The new page comes in by itself once it is done (every poll asks again)
-  const speaking = () => { if (!voice.state) return false; if (pressed) say(voice.state === 'listening' ? '還在聽寫，先再按一次麥克風結束，再重新整理' : '語音還在整理，好了再重新整理', true); else newPageAvailable(); return true; };
+  // (a recording being written out has no time limit - a model may be downloading first: pressed again, reloaded all the same)
+  const left = !!voice.leave, writing = () => voice.state === 'tidying' && voiceWait() === '轉錄中';
+  const speaking = () => {
+    if (!voice.state || (pressed && left && writing())) return false;
+    if (pressed && writing()) { voice.leave = true; say('這段錄音還沒轉成字，重新整理會不見。要直接重新整理就再按一次', true); return true; }
+    if (pressed) say(voice.state === 'listening' ? '還在聽寫，先再按一次麥克風結束，再重新整理' : '語音還在整理，好了再重新整理', true); else newPageAvailable(); return true;
+  };
   if (speaking()) return;
   const box = cur() && cur().owner === 'board' && $('foot') ? $('foot').querySelector('textarea') : null;
   if (box) draftNow.set(cur().sessionId, box.value.replace(/［[檔圖]\d+］/g, ''));
