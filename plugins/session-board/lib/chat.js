@@ -73,6 +73,8 @@ function contentOf(text, images) {
 const IMG_EXT = /\.(?:png|jpe?g|gif|webp|bmp)$/i;
 const IMG_MAX = 8;                       // the same cap /api/send puts on attached pictures
 const IMG_BYTES = 30 * 1024 * 1024;
+const PIC_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp' };
+const PIC_HOLD_MAX = 30, PIC_HOLD_BYTES = 64 * 1024 * 1024;   // pictures just sent, held for the pages (_holdPics)
 // The bytes must be the picture the name claims: a renamed text file handed
 // to --image/--attachment fails the whole turn in the CLI, where refusing or
 // skipping it here keeps the message itself alive (red-team 2026-12-19).
@@ -1366,8 +1368,36 @@ class Channels {
     // Every page showing this conversation is told what was said, whoever said it: a message sent by the board itself (a
     // room's 處理, an approval, a schedule, a message from another session) was not shown until the transcript was read
     // again - the conversation stood empty under its first reply (asked 2026-11-21)
-    if (r.ok) this._emit(c, { type: 'user', text: said, images: imgCount, echo: typeof echo === 'string' ? echo.slice(0, 40) : '' });
+    // (pic: where the page gets its pictures until the transcript has them - picture() below; asked 2026-12-24: an edited
+    // message sent again showed 「附了 1 張圖」 in place of its picture, the count being all the page was told)
+    if (r.ok) this._emit(c, { type: 'user', text: said, images: imgCount, pic: imgCount ? this._holdPics(c.sessionId, imgFiles ? imgFiles.map((file) => ({ file })) : imgs) : undefined, echo: typeof echo === 'string' ? echo.slice(0, 40) : '' });
     return r.ok ? Object.assign(r, { mid }) : r;
+  }
+
+  // The pictures of what was just sent, held in memory for the pages showing the conversation: the newest PIC_HOLD_MAX
+  // messages, PIC_HOLD_BYTES in all (the newest always). -> the id picture() finds them by
+  _holdPics(sid, pics) {
+    const id = crypto.randomUUID(), size = (x) => x.pics.reduce((n, p) => n + (p.data ? p.data.length : 0), 0);
+    const held = (this.heldPics || []).concat([{ id, sid, pics }]).slice(-PIC_HOLD_MAX);
+    while (held.length > 1 && held.reduce((n, x) => n + size(x), 0) > PIC_HOLD_BYTES) held.shift();
+    this.heldPics = held;
+    return id;
+  }
+  // One picture the board itself has, of a message not (or never) in a Claude transcript: just sent (_holdPics), not taken
+  // in (unsent), or in the board's own log (Codex/Copilot/Gemini). -> {mime, bytes} or null
+  picture(sid, id, i) {
+    const c = this.map.get(sid); if (!c || !id || !Number.isInteger(i) || i < 0) return null;
+    const by = (list) => (Array.isArray(list) ? list : []).find((x) => x && x.id === id), files = (x) => (Array.isArray(x.files) ? x.files.map((file) => ({ file })) : null);
+    const held = (this.heldPics || []).find((x) => x.id === id && x.sid === sid), un = by(c.unsent), said = by(c.log);
+    const p = ((held && held.pics) || (un && (this._pics(un) || files(un))) || (said && files(said)) || [])[i];
+    if (!p) return null;
+    if (!p.file) return /^image\/(png|jpeg|gif|webp)$/.test(String(p.mime)) ? { mime: p.mime, bytes: Buffer.from(String(p.data || ''), 'base64') } : null;
+    try {
+      const ext = path.extname(p.file).toLowerCase(), mime = PIC_MIME[ext];
+      if (!mime || fs.statSync(p.file).size > IMG_BYTES) return null;
+      const bytes = fs.readFileSync(p.file);
+      return imgMagic(bytes, ext) ? { mime, bytes } : null;   // (the file may have been written over since)
+    } catch (e) { return null; }
   }
 
   _deliver(c, text, images, yours, imgFiles) {
@@ -1847,7 +1877,7 @@ class Channels {
     };
     if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
     if (yours) this._draftSent(c, text);
-    this._turnLog(c, Object.assign({ role: 'user', text: String(text) }, imgFiles && imgFiles.length ? { images: imgFiles.length } : {}));   // logged when the turn starts, in queue order (2026-12-11)
+    this._turnLog(c, Object.assign({ role: 'user', text: String(text) }, imgFiles && imgFiles.length ? { images: imgFiles.length, files: imgFiles.slice() } : {}));   // logged when the turn starts, in queue order (2026-12-11)
     const userId = (c.log[c.log.length - 1] || {}).id;   // Codex: this message gets its turn id once turn/start answers (編輯重送 goes back to it - thread/revert). By id: trimLog makes new objects
     const userAt = () => (c.log || []).findIndex((x) => x && x.id === userId);
     const access = this.accessFor(c);   // ordinary turns: no flag, the provider's own authorization decides (2026-12-21)

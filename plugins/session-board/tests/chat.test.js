@@ -1079,7 +1079,8 @@ test('Channels: what is said in a conversation is told to the pages showing it, 
   ch.send(c.sessionId, '這個資料夾有 8 個檔沒 commit');
   ch.send(c.sessionId, '從頁面送的', [{ mime: 'image/png', data: 'AAAA' }], 'abc123');
   const said = res.events.filter((e) => e.type === 'user');
-  assert.deepStrictEqual(said, [{ type: 'user', text: '這個資料夾有 8 個檔沒 commit', images: 0, echo: '' }, { type: 'user', text: '從頁面送的', images: 1, echo: 'abc123' }]);
+  assert.deepStrictEqual(said, [{ type: 'user', text: '這個資料夾有 8 個檔沒 commit', images: 0, echo: '' }, { type: 'user', text: '從頁面送的', images: 1, pic: said[1].pic, echo: 'abc123' }]);
+  assert.deepStrictEqual(ch.picture(c.sessionId, said[1].pic, 0), { mime: 'image/png', bytes: Buffer.from('AAAA', 'base64') }, 'and where its picture is until the transcript has it (2026-12-24)');
   assert.deepStrictEqual(ch.send('no-such', 'x'), { ok: false, error: 'no such channel' });
   ch.shutdown();
 });

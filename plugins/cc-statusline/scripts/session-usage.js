@@ -14,7 +14,7 @@ const SETTLE_MS = 1500;   // the last lines of a reply are written as the hook r
 function kick(input) {
   try {
     if (!input || !input.session_id || typeof input.transcript_path !== 'string' || !input.transcript_path) return false;
-    spawn(process.execPath, [__filename, '--update', String(input.session_id), input.transcript_path], { detached: true, stdio: 'ignore', windowsHide: true, cwd: require('os').homedir() }).on('error', () => {}).unref();
+    spawn(process.execPath, [__filename, '--update', String(input.session_id), input.transcript_path, String(Date.now())], { detached: true, stdio: 'ignore', windowsHide: true, cwd: require('os').homedir() }).on('error', () => {}).unref();
     return true;
   } catch (e) { return false; }
 }
@@ -33,7 +33,7 @@ function run(sid, transcript) {
 if (require.main === module && process.argv[2] === '--update') {
   setTimeout(() => {
     try { run(String(process.argv[3] || ''), String(process.argv[4] || '')); } catch (e) {}
-    try { let r = null; for (let n = 0; n < 15 && r === null; n++) { if (n) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000); r = require('./lib-records').collect({ transcript: path.resolve(String(process.argv[4] || '')) }); } if (r && r.missing.length) { const pl = require('./lib-price'); pl.requestLookup(r.missing, pl.readCache()); } } catch (e) {}
+    try { let r = null; for (let n = 0; n < 15 && r === null; n++) { if (n) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000); r = require('./lib-records').collect({ transcript: path.resolve(String(process.argv[4] || '')), at: Number(process.argv[5]) || undefined }); } if (r && r.missing.length) { const pl = require('./lib-price'); pl.requestLookup(r.missing, pl.readCache()); } } catch (e) {}
     try { if (!process.env.CC_STATUSLINE_NO_ALL) spawn(process.execPath, [path.join(__dirname, 'all-usage-refresh.js')], { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref(); } catch (e) {}
   }, Number(process.env.CC_STATUSLINE_SETTLE_MS) || SETTLE_MS);
 }

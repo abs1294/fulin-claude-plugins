@@ -148,7 +148,8 @@ const sumBuckets = (u, f) => Object.values(monthsOf(u)).reduce((n, b) => n + (b 
 // cc-statusline's records as lib/monthly.js already added them up, or null when there is none.
 // -> {month, rows: [claude, codex, copilot, gemini]}; each row's figures are numbers, or null for
 // unknown, with *Partial saying the number is only the part that was reported / attributable.
-function aggregate(convs, ym, claudeTotal) {
+// codexAll: every Codex run of the month on this computer, cc-statusline's file (codexMonth below); none: the board's own only.
+function aggregate(convs, ym, claudeTotal, codexAll) {
   const list = Array.isArray(convs) ? convs : [];
   const [y, m] = String(ym || '').split('-').map(Number);
   const from = new Date(y, m - 1, 1).getTime(), to = new Date(y, m, 1).getTime();
@@ -197,6 +198,19 @@ function aggregate(convs, ym, claudeTotal) {
     const t = figure(tok, unknownTok), n = figure(turns, unknownTurns);
     Object.assign(codex, {
       tokens: t.value, tokensPartial: t.partial, turns: n.value, turnsPartial: n.partial,
+    });
+  }
+
+  // Every run there was, not the board's own alone (2026-12-24: 5 turns shown in a month with 1 485 - the reviews called from
+  // Claude Code and `codex exec` were left out, as were conversations deleted from the board). Taken when it has any and no
+  // fewer turns than the board itself counted (another CODEX_HOME, or not brought up to date: the board's own stays).
+  if (codexAll && codexAll.runs > 0 && codexAll.turns >= num(codex.turns)) {
+    const mine = new Map(list.filter((c) => c && c.provider === 'codex' && c.threadId).map((c) => [c.threadId, c]));
+    const by = (i) => { const m = new Map(); for (const s of codexAll.sessions) { const x = m.get(s[i]) || { name: s[i], tokens: 0, turns: 0, runs: 0 }; x.tokens += s[3]; x.turns += s[4]; x.runs++; m.set(s[i], x); } return [...m.values()].sort((a, b) => b.tokens - a.tokens); };
+    Object.assign(codex, {
+      all: true, at: codexAll.at, tokens: num(codexAll.tokens), tokensPartial: false, turns: num(codexAll.turns), turnsPartial: false,
+      conversations: codexAll.runs, legacy: 0, sources: by(2), projects: by(1).slice(0, 15), projectsTotal: by(1).length,
+      list: codexAll.sessions.slice(0, 30).map((s) => { const c = mine.get(s[0]); return { sessionId: c ? c.sessionId : '', title: c && typeof c.title === 'string' ? c.title : '', project: s[1], source: s[2], at: s[5], tokens: s[3], turns: s[4], credits: null, premiumRequests: null }; }),
     });
   }
 
@@ -276,4 +290,23 @@ function aggregate(convs, ym, claudeTotal) {
   return { month: validYm(ym) ? ym : '', rows: [claude, codex, copilot, gemini] };
 }
 
-module.exports = { ymOf, emptyCodex, emptyCopilot, emptyGemini, noteCodex, noteCopilotCall, noteCopilotResult, noteGemini, aggregate };
+// cc-statusline's month of Codex runs (its public file), brought up to date first: by its own collector,
+// at most once a minute unless forced. No such collector (an older cc-statusline) or no file: null, and the board's own is shown.
+const fs = require('fs'), os = require('os'), path = require('path');
+const CODEX_TOOL = path.join('scripts', 'codex-usage.js');
+let codexAt = 0, codexJob = null;
+async function codexMonth(ym, force, o = {}) {
+  if (!validYm(ym)) return null;
+  if (!codexJob && (force || Date.now() - codexAt > 60000)) {
+    const tool = o.tool !== undefined ? o.tool : require('./quota').findTool(CODEX_TOOL);
+    if (!tool) return null;
+    codexJob = new Promise((done) => { try { require('child_process').execFile(process.execPath, [tool, '--refresh'], { windowsHide: true, timeout: 60000 }, () => done()); } catch (e) { done(); } }).then(() => { codexAt = Date.now(); codexJob = null; });
+  }
+  if (codexJob) await codexJob;
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'usage-data', 'codex', ym + '.json'), 'utf8'));
+    return j && j.v === 1 && j.month === ym && Array.isArray(j.sessions) ? j : null;
+  } catch (e) { return null; }
+}
+
+module.exports = { codexMonth, ymOf, emptyCodex, emptyCopilot, emptyGemini, noteCodex, noteCopilotCall, noteCopilotResult, noteGemini, aggregate };

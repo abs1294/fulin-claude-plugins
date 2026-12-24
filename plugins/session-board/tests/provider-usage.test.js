@@ -140,3 +140,31 @@ test('aggregate: old month calls unknown; old premium bucket name still counts',
   assert.strictEqual(P.ymOf(at(2026, 12, 31)), Monthly.ymOf(new Date(at(2026, 12, 31))));
   assert.deepStrictEqual(Object.keys(P.emptyCopilot()).sort(), ['credits', 'input', 'output', 'premiumRequests', 'turns']);
 });
+
+test('Codex: every run on this computer when cc-statusline has them, the board\'s own when not (2026-12-24)', () => {
+  const u = P.noteCodex(null, { input: 100, cached: 0, output: 10, reasoning: 0 }, new Date(2026, 11, 5).getTime());
+  const convs = [{ sessionId: 'x1', title: '測試', provider: 'codex', threadId: 'th', codexUsage: u, createdAt: new Date(2026, 11, 1).getTime(), log: [] }];
+  const all = { v: 1, at: 1, month: '2026-12', turns: 6, tokens: 1000, runs: 2, sessions: [['r1', 'proj', 'claude', 890, 5, 9], ['th', 'work', 'board', 110, 1, 8]] };
+  const cx = P.aggregate(convs, '2026-12', null, all).rows[1];
+  assert.deepStrictEqual([cx.all, cx.tokens, cx.turns, cx.conversations], [true, 1000, 6, 2]);
+  assert.deepStrictEqual(cx.sources.map((x) => [x.name, x.tokens, x.turns]), [['claude', 890, 5], ['board', 110, 1]]);
+  assert.deepStrictEqual(cx.list.map((x) => [x.sessionId, x.title, x.project]), [['', '', 'proj'], ['x1', '測試', 'work']], 'a board conversation is known by its thread');
+  for (const none of [null, undefined, Object.assign({}, all, { runs: 0, turns: 0, sessions: [] })]) { const own = P.aggregate(convs, '2026-12', null, none).rows[1]; assert.deepStrictEqual([own.all, own.tokens, own.turns], [undefined, 110, 1]); }
+});
+
+test('codexMonth: no collector is null; one that fails leaves the figures there were; a file that cannot be read is null; asked once a minute', () => {
+  const fs = require('fs'), os = require('os'), path = require('path'), H = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-cxm-'));
+  try {
+    const D = path.join(H, '.claude', 'usage-data', 'codex'), tool = path.join(H, 'tool.js'), ran = path.join(H, 'ran');
+    fs.mkdirSync(D, { recursive: true });
+    fs.writeFileSync(tool, 'require("fs").appendFileSync(' + JSON.stringify(ran) + ', "x"); process.exit(1);');
+    fs.writeFileSync(path.join(D, '2026-12.json'), JSON.stringify({ v: 1, at: 5, month: '2026-12', turns: 1, tokens: 2, runs: 1, sessions: [] }));
+    fs.writeFileSync(path.join(D, '2026-11.json'), '{half');
+    const code = 'const { codexMonth } = require(' + JSON.stringify(path.resolve(__dirname, '..', 'lib', 'provider-usage.js')) + '), tool = ' + JSON.stringify(tool) + ';'
+      + '(async () => console.log(JSON.stringify([await codexMonth("2026-12", false, { tool: null }), await codexMonth("2026-12", false, { tool }), await codexMonth("2026-11", false, { tool }), await codexMonth("bad", true, { tool })])))()';
+    const r = require('child_process').spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: Object.assign({}, process.env, { USERPROFILE: H, HOME: H }) });
+    const [none, failed, broken, bad] = JSON.parse(r.stdout);
+    assert.strictEqual(none, null); assert.strictEqual(failed.at, 5); assert.strictEqual(broken, null); assert.strictEqual(bad, null);
+    assert.strictEqual(fs.readFileSync(ran, 'utf8'), 'x');
+  } finally { fs.rmSync(H, { recursive: true, force: true }); }
+});

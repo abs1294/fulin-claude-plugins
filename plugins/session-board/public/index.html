@@ -1225,9 +1225,9 @@
   .addmenu .am-t { font-weight: 500; } .addmenu .am-s { color: var(--dim); font-size: var(--fs-sm); }
   .addmenu .am-tip { color: var(--faint); font-size: var(--fs-sm); padding: 6px 10px 4px; border-top: 1px solid var(--rule, var(--line)); margin-top: 4px; }
   .msg .midnote { font-size: var(--fs-xs); color: var(--faint); text-align: right; margin-top: 3px; }
-  .msg .pics { font-size: var(--fs-sm); color: var(--dim); margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
-  .msg .pics img { height: 120px; max-width: 260px; object-fit: cover; border-radius: var(--r-m); border: 1px solid var(--line); cursor: zoom-in; background: var(--bubble); display: block; }
-  .msg .pics img.big { height: auto; max-height: calc(80vh / var(--zv, var(--z, 1))); max-width: 100%; object-fit: contain; cursor: zoom-out; }
+  .msg .pics, .unsent .pics { font-size: var(--fs-sm); color: var(--dim); margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+  .msg .pics img, .unsent .pics img { height: 120px; max-width: 260px; object-fit: cover; border-radius: var(--r-m); border: 1px solid var(--line); cursor: zoom-in; background: var(--bubble); display: block; }
+  .msg .pics img.big, .unsent .pics img.big { height: auto; max-height: calc(80vh / var(--zv, var(--z, 1))); max-width: 100%; object-fit: contain; cursor: zoom-out; }
   .msg .pics img.loading { width: 120px; opacity: .5; }
   .composer { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 8px 8px 8px 12px; background: var(--bg); }
   .composer:focus-within { border-color: var(--accent); }
@@ -3012,7 +3012,7 @@
      colour moved less (--me, --me-ink: worked out by the look). What sits in one keeps its own card (a quoted mail, a
      file) and a link takes the bubble's text colour. Another session's message put in this one is not yours: plain. */
   html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) { background: var(--me, var(--accent)); color: var(--me-ink, var(--accent-ink)); }
-  html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) :is(a, .fp) { color: inherit; }
+  html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) :is(a, .fp, .pics) { color: inherit; }
   html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) :is(.quoted, .fchip) { background: var(--bg); color: var(--ink); }
   html body .item .m .fold { opacity: 1; color: var(--dim); }
   html body .trow.cols .sorth .arr { opacity: 1; color: var(--dim); } html body .trow.cols .sorth.on .arr { color: inherit; }   /* (the sort arrow: no see-through grey) */
@@ -13349,17 +13349,20 @@ function unsentCard(sid, u) {
     if (!r.ok) { if (b) b.disabled = false; say((r.data && r.data.error) || '沒有送出', true); }
     return r.ok;
   };
+  const shots = () => (u.images && u.kept ? picsOf({ images: u.images, pic: u.id }) : null);   // its pictures, seen as they will go
   const show = () => {
     m.textContent = ''; m.classList.remove('editing');
     const bubble = verbatim('div', 'un-t', u.text || '（圖片）'), row = el('div', 'un-a');
     const b = (label, cls, fn) => { const x = el('button', 'btn' + (cls ? ' ' + cls : ''), label); x.type = 'button'; x.addEventListener('click', () => fn(x)); return x; };
     row.append(b('編輯', '', edit), b('再送一次', 'primary', (x) => act({ action: 'resend' }, x)), b('拿掉', '', (x) => act({ action: 'drop' }, x)));
+    const pics = shots(); if (pics) m.append(pics);
     m.append(bubble, el('div', 'un-n', curWord() + ' 沒有讀到這則：停止的時候它還在排隊' + (u.images ? (u.kept ? '（附的 ' + u.images + ' 張圖會一起再送）' : '（附的 ' + u.images + ' 張圖已經不在，要重貼）') : '')), row);
   };
   const edit = () => {
     m.textContent = ''; m.classList.add('editing');
     const ta = el('textarea'), row = el('div', 'un-a'), cancel = el('button', 'btn', '取消'), go = el('button', 'btn primary', '送出');
     ta.value = u.text; ta.rows = Math.min(12, Math.max(2, u.text.split('\n').length + 1)); ta.setAttribute('aria-label', '改好的訊息'); cancel.type = go.type = 'button';
+    const pics = shots(); if (pics) m.append(pics);
     row.append(cancel, go); m.append(ta, row); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
     cancel.addEventListener('click', show);
     go.addEventListener('click', async () => { if (!ta.value.trim() && !u.kept) return say('改好的訊息是空的', true); ta.disabled = true; m.classList.remove('editing'); if (!(await act({ action: 'resend', text: ta.value }, go))) { ta.disabled = false; m.classList.add('editing'); } });
@@ -13779,7 +13782,7 @@ function addEdit(m, it, pics) {
   if (!s || s.owner !== 'board' || !it.id) return;
   // Codex/Copilot/Gemini: only where that provider can go back to the message (Codex, a turn the board knows - the server
   // says canEdit); Copilot and Gemini have no way back, so nothing is offered that would only fail (2026-12-22)
-  if (['codex', 'copilot', 'gemini'].includes(s.provider) && (!it.canEdit || pics || it.images)) return;
+  if (['codex', 'copilot', 'gemini'].includes(s.provider) && !it.canEdit) return;
   if ((pics || it.images || it.imgAt) && !(features.editPics && Array.isArray(it.imgAt) && it.imgAt.length)) return;
   const b = el('button', 'edit-msg', '編輯'); b.type = 'button';
   b.title = s.provider === 'codex'
@@ -13862,12 +13865,12 @@ function loadPic(sid, uuid, i) {
   return picCache.get(key);
 }
 function picsOf(it) {
-  const have = Array.isArray(it.pics) ? it.pics : [], at = Array.isArray(it.imgAt) ? it.imgAt : [];
+  const have = Array.isArray(it.pics) ? it.pics : [], at = Array.isArray(it.imgAt) ? it.imgAt : it.pic ? Array.from({ length: it.images }, (x, i) => i) : [];
   if (!have.length && !at.length) return it.images ? el('div', 'pics', '附了 ' + it.images + ' 張圖') : null;
   const box = el('div', 'pics');
   const add = (src) => { const im = el('img'); im.alt = '訊息裡的圖片'; im.title = '按一下放大，再按一下縮回'; if (src) im.src = src; im.addEventListener('click', () => im.classList.toggle('big')); box.append(im); return im; };
   if (have.length) { for (const u of have) add(u); return box; }
-  const sid = active, uuid = String(it.id || '').split(':')[0];
+  const sid = active, uuid = it.pic || String(it.id || '').split(':')[0];
   for (const i of at) { const im = add(''), pw = el('span', 'ld-pic'); im.hidden = true; pw.append(ldIcon()); box.append(pw); loadPic(sid, uuid, i).then((u) => { pw.remove(); im.hidden = false; if (u) { im.src = u; } else im.replaceWith(el('span', 'nopic', '（這張圖讀不到）')); }); }
   return box;
 }
@@ -14702,7 +14705,7 @@ function onLive(ev) {
     if (ev.echo && myEchoes.delete(ev.echo)) return;
     const col = $('col'); if (col) for (const x of col.querySelectorAll('.more')) if (x.textContent === '在下面輸入第一則訊息') x.remove();
     const text = String(ev.text || '');
-    keepSent(active, Object.assign({ role: 'user', text: text.trim() }, ev.images ? { images: ev.images } : {}), text);
+    keepSent(active, Object.assign({ role: 'user', text: text.trim() }, ev.images ? { images: ev.images, pic: ev.pic } : {}), text);   // (pic: its pictures, from the board until the transcript has them)
     if (nearBottom()) toBottom();
     return;
   }
@@ -16260,6 +16263,8 @@ function provCards(used, on) {
   }
   return g;
 }
+// who started a Codex run (cc-statusline scripts/codex-usage.js)
+const CODEX_SRC = { board: '看板上的對話', claude: 'Claude Code 裡叫的 Codex（審查、代工）', exec: 'codex exec 指令', terminal: '終端機的 Codex', other: '其他' };
 // The page for Codex, Copilot or Gemini: its figures, its conversations, and what they cover. No cost and no days: neither reports them
 function provPage(box, r, cur, mo) {
   const name = PROV_NAMES[r.provider] || r.provider, cop = r.provider === 'copilot';
@@ -16271,15 +16276,29 @@ function provPage(box, r, cur, mo) {
   kpi(provFig(r.legacy && !r.conversations ? null : r.conversations || 0, !!r.legacy), '對話');   // (one whose use cannot be told by month may be of this one)
   box.append(kp);
   const list = Array.isArray(r.list) ? r.list : [];
+  // every run there was (2026-12-24): by who started it, and by project
+  const sums = (title, first, rows, nameOf) => {
+    if (!rows || !rows.length) return;
+    const t = el('div', 'mtable providers two'), h = el('div', 'trow cols'); t.append(el('h4', '', title));
+    for (const [i, c] of [first, 'tokens', '回合'].entries()) h.append(el('span', i ? 'n' : '', c));
+    t.append(h);
+    for (const x of rows) { const row = el('div', 'trow'); row.append(el('span', 't', nameOf(x)), el('span', 'n', bigNum(x.tokens)), el('span', 'n', sep(x.turns))); t.append(row); }
+    box.append(t);
+  };
+  if (r.all) {
+    sums('從哪裡叫的', '從哪裡叫的', r.sources, (x) => CODEX_SRC[x.name] || CODEX_SRC.other);
+    sums('各專案（tokens 由高到低' + (r.projectsTotal > r.projects.length ? '，前 ' + r.projects.length + ' 個，共 ' + sep(r.projectsTotal) + ' 個' : '') + '）', '專案', r.projects, (x) => x.name || '（沒有資料夾）');
+  }
   if (list.length) {
     const t = el('div', 'mtable providers' + (cop ? '' : ' two')), h = el('div', 'trow cols'), open = new Map(sessions.map((s) => [s.sessionId, s]));
-    t.append(el('h4', '', '各對話（' + (cur ? '本月' : mo + ' 月') + ' tokens 由高到低，共 ' + sep(list.length) + ' 個）'));
+    t.append(el('h4', '', '各對話（' + (cur ? '本月' : mo + ' 月') + ' tokens 由高到低，' + (r.all && r.conversations > list.length ? '前 ' + list.length + ' 個，' : '') + '共 ' + sep(r.all ? r.conversations : list.length) + ' 個）'));
     for (const [i, c] of ['對話', 'tokens', ...(cop ? ['點數'] : []), '回合'].entries()) h.append(el('span', i ? 'n' : '', c));
     t.append(h);
     for (const c of list) {
       const s = open.get(c.sessionId), row = el(s ? 'button' : 'div', 'trow');
       if (s) { row.type = 'button'; row.title = '打開這個對話'; row.addEventListener('click', () => openChat(c.sessionId)); }
-      const t1 = el('span', 't', (s && s.title) || c.title || '對話 ' + String(c.sessionId).slice(0, 8));
+      const t1 = el('span', 't', (s && s.title) || c.title || (r.all ? c.project || '（沒有資料夾）' : '對話 ' + String(c.sessionId).slice(0, 8)));
+      if (r.all) t1.append(el('span', 'tsub', (CODEX_SRC[c.source] || CODEX_SRC.other) + (c.at ? ' · ' + when(c.at) : '')));
       if (cop && c.premiumRequests != null) t1.append(el('span', 'tsub', sep(c.premiumRequests) + ' 次高階模型請求'));   // (under the name: a fifth column does not fit a phone)
       row.append(t1, el('span', 'n', provFig(c.tokens, false, bigNum)));
       if (cop) row.append(el('span', 'n', provFig(c.credits, false, creditNum)));
@@ -16289,7 +16308,7 @@ function provPage(box, r, cur, mo) {
     box.append(t);
   }
   const some = (f) => ['tokens', 'turns', ...(cop ? ['credits', 'premiumRequests'] : [])].some(f);
-  box.append(el('div', 'mexplain table-note', '只算看板上開的 ' + name + ' 對話，終端機自己跑的不在裡面，對話刪掉後它的用量也不在裡面。' + name + ' 不回報費用和每天的明細，所以這裡沒有金額和長條圖。'
+  box.append(el('div', 'mexplain table-note', (r.all ? '這台電腦上所有的 Codex 都算：看板、Claude Code 裡叫的審查、codex exec、終端機。數字來自 Codex 自己的執行紀錄' + (r.at ? '（' + when(r.at) + '算的）' : '') + '；Codex 不回報費用，所以沒有金額。' : '只算看板上開的 ' + name + ' 對話，終端機自己跑的不在裡面，對話刪掉後它的用量也不在裡面。' + name + ' 不回報費用和每天的明細，所以這裡沒有金額和長條圖。')
     + (some((k) => k !== 'premiumRequests' && r[k] == null) || list.some((c) => c.tokens == null || (cop && c.credits == null)) ? '「未知」是沒有回報，或舊用量分不出是哪個月，看板不估計。' : '') + (some((k) => r[k + 'Partial']) ? '「至少」是只算到有回報的部分。' : '')
     + (cop ? '點數是 Copilot 算用量的單位；高階模型請求是它用比較高階的模型時另外算的次數。' : '')
     + (r.legacy ? '有 ' + sep(r.legacy) + ' 個對話的舊用量分不出月份，之後的用量就會分得出來。' : '')));
@@ -16589,7 +16608,7 @@ function drawMonth() {
   if (PH) phoneActs.push(again); else head.append(again);
   // which of Claude / Codex / Copilot / Gemini the page shows; everything from the budget down to the tables is Claude's
   const pv = d.ok ? provPick(d) : { used: [], on: null }, other = pv.on && pv.on.provider !== 'claude' ? pv.on : null;
-  const over = box.previousElementSibling; if ((d.ok || !d.loading) && over && over.tagName === 'H3') over.textContent = other ? '每月用量（看板上開的 ' + PROV_NAMES[other.provider] + ' 對話）' : WAR_MONTH;
+  const over = box.previousElementSibling; if ((d.ok || !d.loading) && over && over.tagName === 'H3') over.textContent = other ? (other.all ? '每月用量（這台電腦上所有的 ' + PROV_NAMES[other.provider] + '）' : '每月用量（看板上開的 ' + PROV_NAMES[other.provider] + ' 對話）') : WAR_MONTH;
   if (d.ok && !d.loading && !other) { const csv = el('button', 'btn', R ? '匯出 CSV（' + span + '）' : '匯出 CSV'); csv.type = 'button'; csv.title = '把' + (R ? span : '這個月') + '的每日、各模型、各專案、各角色、各 session 的數字存成一個 CSV 檔，可以用 Excel 開'; csv.addEventListener('click', () => exportUsage(Object.assign({}, d, f), ym, R ? R.a + '-' + R.b : '')); if (PH) phoneActs.push(csv); else head.append(csv); }
   const budgetHere = cur && d.ok && d.priced && !other, hasBudget = !!(budget && budget.monthly);
   if (PH) {

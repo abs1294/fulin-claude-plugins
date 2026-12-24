@@ -2,6 +2,14 @@
 
 本檔記錄 cc-statusline 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [1.18.0] - 2026-12-24
+### Added
+- **蒐集這台電腦上所有 Codex 的用量。** `scripts/codex-usage.js --refresh` 讀 Codex 自己的執行紀錄，每月一份 token 與回合數，分來源（看板、Claude Code 裡叫的、codex exec、終端機）與專案。不含對話文字、不估金額。看板戰情室用它。
+
+### Fixed
+- **第二個帳號的用量有帳號標記了。** 看板切到別的帳號時，hook 給的對話紀錄路徑在那個帳號的資料夾底下（連結回同一份），以前被當成不是自己的檔，整個帳號一筆都沒標記，戰情室顯示 0 次。
+- **全掃先讀到的紀錄也標得出帳號。** 以前每 10 分鐘的全掃搶在 hook 前面讀到的就沒有標記，約占四成；現在照那個對話自己的 hook 說過的帳號標。從沒說過的照舊留空。
+
 ## [1.17.0] - 2026-12-21
 ### Added
 - **Codex 額度主動查：provider 模組向 Codex 自己的 app-server 問。** 以前只能讀 Codex session log 裡上次回覆的 `rate_limits` 快照，按 ↻ 也只是重讀舊紀錄。現在 `hooks/limits/codex.js` 先用 `account/rateLimits/read` 向 Codex 自己的程序查即時額度（不跑回合、不花額度、不讀它的憑證），寫回同一個 `codex-limits.json` 形狀；問不到（舊版 CLI、沒裝、逾時、管線斷掉）退回 log 快照，回答形狀漂移（沒窗）也不會洗掉舊窗；程序問完就結束、逾時強制結束。背景蒐集只在數字缺失或太舊時才問，不會每次回覆都啟動 Codex。查額度一律在 cc-statusline 的 provider 模組，看板只讀檔。

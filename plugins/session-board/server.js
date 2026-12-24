@@ -2352,7 +2352,7 @@ function createServer(token, port, deps = {}) {
             // useId: a step's own id, as Claude's items carry it (the page joins a live completion and a refused step's
             // way round by it). Its outcome rides as `failed`, the useIds of the failed steps on the page sent - the one
             // contract Claude's pages have (lib/history.js readHistory); a refusal (declined) is not a failure (2026-12-22)
-            const all = (ch0.log || []).map((x) => ({ id: x.id, role: x.role, text: x.text || '', tool: x.tool || undefined, useId: x.role === 'tool' && x.useId ? x.useId : undefined, boardOk: x.role === 'tool' && x.boardOk ? true : undefined, ts: x.ts || 0, truncated: x.truncated || undefined, cmd: x.cmd || undefined, canEdit: x.role === 'user' && ch0.provider === 'codex' && !!x.turnId ? true : undefined }));   // canEdit: Codex can go back to it (thread/revert, 2026-12-22). cmd: a notice card's copyable command survives a reload (2026-12-22)
+            const all = (ch0.log || []).map((x) => ({ id: x.id, role: x.role, text: x.text || '', tool: x.tool || undefined, useId: x.role === 'tool' && x.useId ? x.useId : undefined, boardOk: x.role === 'tool' && x.boardOk ? true : undefined, ts: x.ts || 0, truncated: x.truncated || undefined, cmd: x.cmd || undefined, images: x.images || undefined, imgAt: Array.isArray(x.files) && x.files.length ? x.files.map((f, i) => i) : undefined, canEdit: x.role === 'user' && ch0.provider === 'codex' && !!x.turnId ? true : undefined }));   // canEdit: Codex can go back to it (thread/revert, 2026-12-22). cmd: a notice card's copyable command survives a reload (2026-12-22)
             const off0 = (k) => { const v = q.get(k); return v != null && /^\d{1,15}$/.test(v) ? Number(v) : undefined; };
             const before0 = off0('before'), after0 = off0('after');
             let from0, items0, max0;
@@ -2451,8 +2451,9 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/image') {
           const s = find(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
-          const file = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
-          const im = file ? require('./lib/history').imageAt(file, String(q.get('id') || ''), Number(q.get('i'))) : null;
+          const own = channels.picture ? channels.picture(s.sessionId, String(q.get('id') || ''), Number(q.get('i'))) : null;   // one the board has itself: just sent, not taken in, or a Codex/Copilot/Gemini message's
+          const file = own ? null : S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
+          const im = own || (file ? require('./lib/history').imageAt(file, String(q.get('id') || ''), Number(q.get('i'))) : null);
           if (!im) return send(res, 404, { error: '找不到這張圖' });
           res.writeHead(200, { 'Content-Type': im.mime, 'Content-Length': im.bytes.length, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
           return res.end(im.bytes);
@@ -2706,11 +2707,11 @@ function createServer(token, port, deps = {}) {
         }
         if (p === '/api/usage') {
           const ym = String(q.get('month') || ymOf(new Date()));
-          const r = await monthly.get(ym, q.get('force') === '1');
+          const [r, codexAll] = await Promise.all([monthly.get(ym, q.get('force') === '1'), ProviderUsage.codexMonth(ym, q.get('force') === '1')]);
           // The per-provider rows ride along with the month they describe (2026-12-11): Claude's
-          // row is this month's total above, the others are the board's own conversations
-          // only - added beside the cached month, never into it.
-          if (r.ok) return send(res, 200, Object.assign({}, r, { providers: ProviderUsage.aggregate(channels.list(), ym, r.total) }));
+          // row is this month's total above, Codex's every run on this computer (cc-statusline's file), the
+          // others the board's own conversations only - added beside the cached month, never into it.
+          if (r.ok) return send(res, 200, Object.assign({}, r, { providers: ProviderUsage.aggregate(channels.list(), ym, r.total, codexAll) }));
           return send(res, 400, r);
         }
         if (p === '/api/stream') {
@@ -3647,10 +3648,12 @@ function createServer(token, port, deps = {}) {
         if (isTurnProvider(c.provider)) {
           const word = PROVIDER_WORD[c.provider];
           if (c.provider !== 'codex') return send(res, 400, { ok: false, error: word + ' 沒有退回到某一則的方法，這個對話不能編輯重送' });
-          if (keep.length) return send(res, 400, { ok: false, error: 'Codex 對話編輯重送時不能帶原本的圖，請拿掉圖再送' });
           const log = Array.isArray(c.log) ? c.log : [], i = log.findIndex((x) => x && x.id === body.at && x.role === 'user');
           if (i < 0) return send(res, 400, { ok: false, error: '找不到這則訊息，可能已經太舊、不在看板的紀錄裡了' });
           if (!log[i].turnId || !c.threadId) return send(res, 400, { ok: false, error: '這則是看板開始記 Codex 回合編號之前送的，沒辦法退回到它，不能編輯重送' });
+          // its pictures: the files they were sent from (2026-12-24) - gone since: said before anything is stopped
+          const files = keep.map((k) => (Array.isArray(log[i].files) ? log[i].files[k] : undefined));
+          if (files.some((f) => !f || !require('fs').existsSync(f))) return send(res, 400, { ok: false, error: '這則訊息的圖已經不在了，沒有重來。把圖拿掉再送，或重新貼一次' });
           // one edit at a time: the one before has not gone back yet (its thread/revert waits for the next turn) - a second cut
           // now would go back to the wrong turn or lose what the first put aside (review 2026-12-22)
           if (rewinding.has(sid) || (c.revertBefore && c.revertBefore.turnId) || c._revertBusy) return send(res, 409, { ok: false, error: '上一次編輯還在退回中，等它送出後再改' });
@@ -3674,7 +3677,7 @@ function createServer(token, port, deps = {}) {
           // a collaboration's notice in the part gone back from (the edited message on): Codex forgets it with the revert, so it is
           // told again after the edited words, as a Claude conversation's edit does (Rewind.told; 2026-12-22: it was not)
           const again = inCollabs.filter((x) => (c.log || []).slice(j).some((e) => e && e.role === 'user' && typeof e.text === 'string' && e.text.startsWith('（看板自動送出）') && e.text.slice(0, 60).includes(tag(x))));   // the board's own notice only, as Rewind.told (boardSaid): words of yours quoting it are not it
-          let r; try { r = channels.send(sid, text, undefined, '', undefined, { yours: true }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
+          let r; try { r = channels.send(sid, text, undefined, '', undefined, { yours: true, imgFiles: files.length ? files : undefined }); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 160) }; }
           if (r && r.ok === false) { c.revertBefore = undefined; fresh(); return send(res, 500, { ok: false, error: (r.error || '送不出去') + '。對話已停下，沒有重來' }); }
           for (const x of again) { const now = collabList().find((y) => y.id === x.id && y.state === 'active'), m = now && now.members.find((y) => y.sessionId === sid); if (m && !m.pending) channels.send(sid, Collab.briefText(now, m)); }   // (queued after the edit's turn; as it is now)
           fresh();

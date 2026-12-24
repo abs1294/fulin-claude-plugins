@@ -29,7 +29,7 @@
 //       entry   Claude Code's entrypoint (cli, sdk-cli ...), when written
 //       acct    which account produced it: acctKey() of that account's profile folder (CLAUDE_CONFIG_DIR, or
 //               ~/.claude for the default account, so every account has a value to match against); the path
-//               itself is never written. Stamped only when a hook named the conversation, because only then
+//               itself is never written. Stamped when a hook named the conversation (now, or before: accts.json), because only then
 //               does this process's environment say which account ran it; left out = not known (collected by
 //               a full scan, or before 2026-12-10), which is not the same as the default account
 //       a number that is 0 and a text that is '' are left out
@@ -57,7 +57,7 @@ const OWN = path.join(DIR, '.own');
 const COMPACTS = path.join(OWN, 'compacts.json');   // how far each conversation was read for its compactions (lib-compacts.js)
 const COMPACTS_V = 3;   // 2: a line is a message or a boundary by its parsed type only (1 told a boundary by the words in it); 3: autos
 const COMPACT_AGE_MS = 30 * 86400000;   // conversations changed this recently have their compaction count published (the state files go after 30 days untouched)
-const FILES = path.join(OWN, 'files.json'), IDS = path.join(OWN, 'ids.txt'), PRICED = path.join(OWN, 'priced.json'), DIRTY = path.join(OWN, 'dirty'), LOCK = path.join(OWN, 'lock'), META = path.join(DIR, 'meta.json');
+const FILES = path.join(OWN, 'files.json'), IDS = path.join(OWN, 'ids.txt'), PRICED = path.join(OWN, 'priced.json'), DIRTY = path.join(OWN, 'dirty'), LOCK = path.join(OWN, 'lock'), ACCTS = path.join(OWN, 'accts.json'), META = path.join(DIR, 'meta.json');
 const LOCK_STALE_MS = 10 * 60000, LOCK_TOUCH_MS = 30000;   // a run that is at work says so this often
 const FULL_EVERY_MS = 10 * 60000;   // every transcript is looked at this often; the one a hook names at once
 const FLUSH = 20000;                // records held before they are written
@@ -104,6 +104,11 @@ function ofSession(transcript) {
   if (rel.length === 2 && (process.platform === 'win32' || process.platform === 'darwin')) {   // a hook may spell the names otherwise than the disk does
     const as = (d, n) => { try { const es = fs.readdirSync(d); return es.includes(n) ? n : es.find((x) => x.toLowerCase() === n.toLowerCase()) || n; } catch (e) { return n; } };
     const pr = as(ROOT, rel[0]); rel = [pr, as(path.join(ROOT, pr), rel[1])]; transcript = path.join(ROOT, ...rel);
+  }
+  // Another account's profile (CLAUDE_CONFIG_DIR) has its projects folder linked to this one: the hook spells the transcript
+  // through that link, and it was taken for a file that is not ours - no record of that account was ever stamped (2026-12-24)
+  if (rel[0] === '..' || path.isAbsolute(rel.join(path.sep))) {
+    try { const real = path.relative(fs.realpathSync.native(ROOT), fs.realpathSync.native(transcript)); rel = real.split(path.sep); transcript = path.join(ROOT, real); } catch (e) {}
   }
   if (rel[0] === '..' || path.isAbsolute(rel.join(path.sep)) || !rel[rel.length - 1].endsWith('.jsonl')) return [];
   const out = []; const main = one(transcript, rel); if (main) out.push(main);
@@ -315,6 +320,16 @@ function collect(o = {}) {
     const namedList = o.transcript ? ofSession(o.transcript) : [];
     const named = new Set(namedList.map((t) => t.rel.join('/')));
     const acct = named.size ? acctKey(process.env.CLAUDE_CONFIG_DIR || CLAUDE) : '';
+    // Which account each conversation was under, and since when, as its own hooks said it (2026-12-24): a full scan that comes
+    // to its lines before its hook does stamps them by this - about two in five had been left unknown for being read first.
+    // {sid: [[from(ms), acct], ...]}, oldest first. Said by nobody: still not known.
+    const accts = readJson(ACCTS) || {}; let acctsNew = false;
+    const namedSid = named.size ? namedList[0].rel[1].replace(/\.jsonl$/, '') : '';
+    if (namedSid) {
+      const said = Array.isArray(accts[namedSid]) ? accts[namedSid] : [], prev = said[said.length - 1];
+      if (!prev || prev[1] !== acct) { accts[namedSid] = said.concat([[Number(o.at) || now, acct]]).sort((a, b) => a[0] - b[0]).slice(-20); acctsNew = true; }
+    }
+    const acctAt = (sid, ts, isNamed) => { const said = Array.isArray(accts[sid]) ? accts[sid] : []; for (let i = said.length - 1; i >= 0; i--) if (ts >= said[i][0]) return said[i][1]; return isNamed ? acct : ''; };
     const list = everything ? transcripts() : namedList;
     list.sort((a, b) => (a.rel.length > 2 ? 0 : 1) - (b.rel.length > 2 ? 0 : 1) || a.birth - b.birth || (a.p < b.p ? -1 : 1));
     const known0 = new Set(Object.keys(state).filter((k) => k.split('/').length === 2).map((k) => k.slice(k.indexOf('/') + 1, -6)));   // seen before, also when its folder cannot be read now
@@ -345,7 +360,7 @@ function collect(o = {}) {
       mine();
       const leftBefore = left.length;
       st = st && !again ? { again: st.again,  off: st.off, line: st.line, mark: st.mark, as: st.as } : { off: 0, line: 0 };
-      const w = whose(t), seen = known(), stamp = named.has(k) ? acct : '';
+      const w = whose(t), seen = known();
       const ok = readNew(t, st, (j, line) => {
         if (j.type === 'agent-setting' && typeof j.agentSetting === 'string') { st.as = j.agentSetting.slice(0, 80); return; }
         const m = j.message, u = m && typeof m === 'object' ? m.usage : null;
@@ -365,6 +380,7 @@ function collect(o = {}) {
         const h = keyOf(r);
         if (seen.has(h)) return;
         if (carried) { left.push({ w, r, h, of: carried, st }); return; }   // said in the original conversation, not this one: no stamp, whoever settles it later does not know its account
+        const stamp = acctAt(w.sid, ts, named.has(k));
         if (stamp) r.acct = stamp;
         seen.add(h);
         put(w, r, h);
@@ -387,9 +403,11 @@ function collect(o = {}) {
     if (everything) {
       pathsOf(list, projects);
       const names = new Set(list.map((t) => t.rel.join('/')));
+      if (!list.partial) for (const s of Object.keys(accts)) if (!there.has(s)) { delete accts[s]; acctsNew = true; }
       if (!list.partial) for (const k of Object.keys(state)) if (!names.has(k)) delete state[k];   // cleared away by Claude Code; its records stay
       own.full = now; at = now; unreadN = list.partial + unread.size;
     }
+    if (acctsNew) { mine(); writeWhole(ACCTS, JSON.stringify(accts)); }
     flush();
     try { compactions(list, everything, mine, now); } catch (e) { if (/lock was taken/.test(String(e && e.message))) throw e; }   // a failure here costs the usage records nothing
     return { added, everything, missing: [...missing], stale: [...stale] };

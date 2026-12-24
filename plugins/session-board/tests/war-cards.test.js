@@ -73,6 +73,12 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true }, { w: 320, touch: true 
     assert.strictEqual(cx.rows.length, 2); assert.match(cx.rows[0], /\|1,000\|3$/); assert.strictEqual(cx.rows[1], LONG + '|200|2');
     assert.ok(await p.evaluate(() => document.activeElement.classList.contains('wprov')), 'the keyboard stays on the card');
     assert.ok(cx.wide <= 0, 'nothing runs off the side');
+    // every Codex run on this computer (2026-12-24): by who started it, by project, and the conversations
+    await open([claude, Object.assign({}, codex, { all: true, at: Date.now(), tokensPartial: false, legacy: 0, turns: 1485, conversations: 1472, sources: [{ name: 'exec', tokens: 900, turns: 980, runs: 976 }, { name: 'claude', tokens: 300, turns: 475, runs: 472 }], projects: [{ name: 'work', tokens: 1200, turns: 1485 }], projectsTotal: 1, list: [{ sessionId: '', title: '', project: 'work', source: 'claude', at: Date.now(), tokens: 1000, turns: 3 }] })]);
+    const every = await now(), said = await p.evaluate(() => document.getElementById('month').innerText);
+    assert.ok(every.cards[1].startsWith('Codex|1,200 tokens|1,485 回合')); assert.match(every.h3, /所有的 Codex/); assert.ok(every.wide <= 0);
+    assert.strictEqual(every.rows.length, 4); assert.match(said, /codex exec 指令/); assert.match(said, /審查/); assert.match(said, /執行紀錄（.+算的）/); assert.ok(!said.includes('只算看板上開的'));
+    await open([claude, codex, zero('copilot')]);
     // three on a phone: on one line, inside the page
     await open([claude, codex, copilot]);
     const at = await p.evaluate(() => [...document.querySelectorAll('#month .wprov')].map((b) => { const r = b.getBoundingClientRect(); return { t: Math.round(r.top), l: r.left, r: r.right, over: b.scrollWidth > b.clientWidth + 1 }; }));

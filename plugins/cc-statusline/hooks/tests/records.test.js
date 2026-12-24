@@ -159,6 +159,18 @@ try {
     fs.appendFileSync(B, turn('ac4', 'claude-haiku-4-5', '2026-11-12T00:02:00Z', hb));
     q = go4({}, prof);
     check(rows4().find((y) => y.id === 'ac4').acct === undefined && !JSON.stringify(rows4()).includes('profiles'), 'a full scan: no stamp, and no folder path in the records', rows4());
+    // another account's hooks spell the transcript through its own projects folder, a link to this one (2026-12-24: not one
+    // record of that account was stamped); and what a full scan reads of it before its next hook is stamped the same
+    fs.mkdirSync(prof, { recursive: true }); fs.symlinkSync(path.join(H4, '.claude', 'projects'), path.join(prof, 'projects'), 'junction');
+    const C = 'cccccccc-1111-4111-8111-111111111111.jsonl', soon = new Date(Date.now() + 5000).toISOString();
+    const row = (id) => { const f = path.join(R4, soon.slice(0, 7), P + '.jsonl'); return (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '').split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((y) => y.id === id) || {}; };
+    fs.writeFileSync(path.join(d4, C), turn('ln1', 'claude-haiku-4-5', soon, hb));
+    q = go4({ transcript: path.join(prof, 'projects', P, C) }, prof);
+    check(row('ln1').acct === acctKey(prof), 'named through the profile\'s linked projects folder: stamped', [q, row('ln1')]);
+    fs.appendFileSync(path.join(d4, C), turn('ln2', 'claude-haiku-4-5', soon, hb)); q = go4({});
+    check(row('ln2').acct === acctKey(prof), 'read by a full scan first: stamped as its hook said before', [q, row('ln2')]);
+    q = go4({ transcript: path.join(d4, C) }); fs.appendFileSync(path.join(d4, C), turn('ln3', 'claude-haiku-4-5', soon, hb)); q = go4({});
+    check(row('ln3').acct === acctKey(path.join(H4, '.claude')), 'gone back to the default account: from then on that', [q, row('ln3')]);
     fs.rmSync(H4, { recursive: true, force: true });
   }
   // not under the projects folder
