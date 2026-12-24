@@ -17,7 +17,7 @@ test('the page script parses whole: a syntax error anywhere leaves the board dea
 const from = page.indexOf('const SEEN_PX'), end = page.indexOf('\n/* ── files mentioned', from);
 const make = () => {
   // (sc: the conversation's scroll box - at its end unless a test moves it)
-  const g = { tour: null, now: 1000000, calls: [], polls: 0, sc: { scrollHeight: 5000, scrollTop: 4600, clientHeight: 400 }, active: 'A', row: { owner: 'board', group: 'yours', status: 'idle' }, ok: true, Promise };
+  const g = { tour: null, now: 1000000, calls: [], polls: 0, sc: { scrollHeight: 5000, scrollTop: 4600, clientHeight: 400 }, active: 'A', row: { owner: 'board', group: 'yours', status: 'idle' }, ok: true, Promise, AbortController, clearTimeout, setTimeout: (f, ms) => setTimeout(f, ms).unref() };
   g.document = { hidden: false, querySelector: () => g.sc };
   g.Date = { now: () => g.now }; g.cur = () => g.row; g.poll = async () => { g.polls++; };
   g.api = (p, b) => { g.calls.push(b.sessionId); return g.ok ? Promise.resolve({}) : Promise.reject(new Error('x')); };
@@ -45,6 +45,10 @@ test('one that came while the page was cut off, and an answer that failed: the l
   assert.deepStrictEqual(g.calls, ['A', 'A']);
   const busy = make(); busy.api = (p, b) => { busy.calls.push(b.sessionId); return new Promise(() => {}); }; for (let i = 0; i < 50; i++) busy.atScreen();
   assert.strictEqual(busy.calls.length, 1, 'one at a time');
+  // (asked 2026-12-24: read, and still blue: an answer that never came held back every conversation's)
+  busy.active = 'B'; busy.atScreen(); assert.deepStrictEqual(busy.calls, ['A', 'B'], 'another conversation is not held back by it');
+  busy.active = 'A'; busy.now += 9999; busy.atScreen(); assert.strictEqual(busy.calls.length, 2, 'not yet given up');
+  busy.now += 1; busy.atScreen(); assert.deepStrictEqual(busy.calls, ['A', 'B', 'A'], 'given up: asked again');
 });
 
 test('a reply below what you are reading is not read by a move of the mouse; it is once you are down at it', async () => {

@@ -11093,7 +11093,7 @@ async function openChat(sid, at, opts) {
   if (active !== sid && !$('peek').hidden) closePeek();
   chatOn = sid;
   chatGen++; const gen = chatGen;
-  view = 'chat'; active = sid; items = []; failedSteps = new Set(); histShape = ''; histOlder = []; histFrom = null; histEdge = null; histCut = null; histMore = false; histLoading = false; histLoadP = null; histReadyAt = Date.now() + 1200; confirming = false;
+  view = 'chat'; active = unshown = sid; items = []; failedSteps = new Set(); histShape = ''; histOlder = []; histFrom = null; histEdge = null; histCut = null; histMore = false; histLoading = false; histLoadP = null; histReadyAt = Date.now() + 1200; confirming = false;
   setPlace(sid);
   $('app').classList.add('viewing');
   const main = $('main');
@@ -14683,6 +14683,7 @@ async function loadHistory(jump, guard, keepPlace) {
     // were and never the end - review 2026-11-29; the earlier part comes back from there as on any scroll to the top)
     if (!put) sc.scrollTop = 0;
   }
+  if (unshown === sid) unshown = null;   // (drawn: what is on screen can be told now; could not be read, it stays unread)
   return true;
 }
 
@@ -14838,13 +14839,23 @@ function onLive(ev) {
 // my screen stayed where it was"): scrolled up reading what came before, a touch or a move of the mouse said "seen" of a
 // reply below that was never shown. Read once you are down at it (the scroll there calls sawOpen).
 const SEEN_PX = 24;   // (all of the newest on screen: 120 left up to its last lines below the edge)
-const atNewest = () => { const sc = document.querySelector('#main .scrollwrap .scroll'); return !sc || sc.scrollHeight - sc.scrollTop - sc.clientHeight <= SEEN_PX; };
-let atScreenAt = 0, seeing = false;
+// The conversation just opened, until its messages are drawn: 「讀取對話中…」 is as short as the box, so it stood "at its end",
+// and a move of the mouse meanwhile - the page reloaded by itself as well - said a reply never shown was read (asked 2026-12-24)
+let unshown = null;
+const atNewest = () => { if (active && unshown === active) return false; const sc = document.querySelector('#main .scrollwrap .scroll'); return !sc || sc.scrollHeight - sc.scrollTop - sc.clientHeight <= SEEN_PX; };
+// Asked once at a time for each conversation, and given up after SEEN_WAIT: one answer that never came held back every
+// conversation's, so all you read after it stayed blue until the page was reloaded (asked 2026-12-24).
+const SEEN_WAIT = 10000;
+let atScreenAt = 0;
+const seeing = new Map();   // conversation -> when it was asked
 function sawIt(sid) {
-  if (tour || seeing || document.hidden || Date.now() - atScreenAt > 5000 || !atNewest()) return;
-  seeing = true;
-  const done = () => { seeing = false; };
-  api('/api/seen', { sessionId: sid }).then(() => poll()).then(done, done);
+  if (tour || document.hidden || Date.now() - atScreenAt > 5000 || !atNewest()) return;
+  const at = Date.now();
+  if (at - (seeing.get(sid) || 0) < SEEN_WAIT) return;
+  seeing.set(sid, at);
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), SEEN_WAIT);
+  const done = () => { if (seeing.get(sid) === at) seeing.delete(sid); };
+  api('/api/seen', { sessionId: sid }, stop.signal).then(() => { clearTimeout(timer); return poll(); }).then(done, done);
 }
 function sawOpen() { const s = active && cur(); if (s && s.owner === 'board' && s.group === 'yours' && s.status === 'idle') sawIt(active); }
 function atScreen() { atScreenAt = Date.now(); sawOpen(); }
