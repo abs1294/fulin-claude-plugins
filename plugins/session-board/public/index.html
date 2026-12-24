@@ -1384,7 +1384,7 @@
   .mtable.models .trow { grid-template-columns: minmax(110px, 1fr) 92px 50px 70px 50px 70px 70px 78px 78px 84px; }
   .mtable.models { margin-bottom: 8px; }
   .mtable.roles .trow { grid-template-columns: minmax(120px, 1fr) 92px 50px 56px 84px minmax(120px, 200px) 78px; }
-  @media (max-width: 900px) { .mtable.roles .trow { grid-template-columns: minmax(0, 1fr) 88px 44px 64px; } .mtable.roles .trow > :nth-child(n+5) { display: none; } }
+  .mtable.roles .trow > :nth-child(6) { white-space: normal; overflow-wrap: anywhere; }   /* (two long names of models: on a second line, not over the next column) */
   /* The account queue in the war room (2026-12-10): right under the headline figures, before the chart - the
      quota is now, the cost is the month's, and neither is a detail to hide behind the tables' tabs. No top
      margin of its own: the figures above already end with room, and the chart follows it. */
@@ -1416,30 +1416,21 @@
   .mtable.providers .trow { grid-template-columns: minmax(0, 1fr) 92px 88px 88px; }
   .mtable.providers .trow .t { white-space: normal; overflow-wrap: anywhere; }   /* (a conversation's name whole, on the lines it needs) */
   .mtable.providers.two .trow { grid-template-columns: minmax(0, 1fr) 92px 88px; }
-  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
-    .mtable.providers.two .trow { grid-template-columns: minmax(0, 1fr) 64px 64px; }
-    /* the figures a size down on a phone: 「至少 12.3 點」/「至少 123 回合」 at the table's
-       own size are wider than their columns and would run over the next one (2026-12-11) */
-    .mtable.providers .trow { grid-template-columns: minmax(0, 1fr) 64px 60px 64px; }   /* measured at 360px (2026-12-12): war padding 16 a side, card 10, row 8, gaps 24, fixed columns 188 - the name keeps 72px and wraps; the wider columns left it 44 */
-    .mtable.providers .trow .n { font-size: var(--fs-sm); white-space: normal; }   /* a long figure wraps in its column instead of running over the next one */
-    .mtable.providers .trow .n:last-child { display: block; }   /* the turns column stays: the generic phone rule drops a table's last column */
-  }
+  /* in a narrow table the figures a size down, on two lines when they must: 「至少 12.3 點」/「至少 123 回合」 at the table's own size are
+     wider than their columns and would run over the next one (2026-12-11) */
+  .mtable[data-w~="480"].providers .trow { grid-template-columns: minmax(0, 1fr) 64px 60px 64px; }
+  .mtable[data-w~="480"].providers.two .trow { grid-template-columns: minmax(0, 1fr) 64px 64px; }
+  .mtable[data-w~="480"].providers .trow .n { font-size: var(--fs-sm); white-space: normal; }
+  /* narrower still: the name on a line of its own, every figure under it */
+  .mtable[data-w~="300"].providers .trow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mtable[data-w~="300"].providers.two .trow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mtable[data-w~="300"].providers .trow > :first-child { grid-column: 1 / -1; }
+  .mtable[data-w~="300"].providers .trow.cols > :first-child { display: none; }
   .mtable .t .tsub { display: block; color: var(--faint); font-size: var(--fs-xs); white-space: normal; }   /* a row's second line: what its title alone said before, which a phone cannot show (2026-12-12) */
-  /* a phone: the quota takes a second line of the row instead of a column of its own, so nothing is hidden
-     and nothing runs off the side; its column name goes with it */
-  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
-    .mtable.accts .trow { grid-template-columns: minmax(0, 1fr) 84px 64px; }
-    .mtable.accts .trow.cols > :nth-child(2) { display: none; }
-    .mtable.accts .trow:not(.cols) > :nth-child(2) { grid-column: 1 / -1; order: 4; }
-    .mtable.accts .q span { display: inline; white-space: normal; }
-    .mtable.accts .q span + span::before { content: ' · '; }
-  }
   .rolerow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; font-size: var(--fs-md); color: var(--dim); }
   .rolerow select { max-width: 100%; font: inherit; }
   .who .s.mode { color: var(--faint); } .who .s.mode.loose { color: var(--amber); }
-  @media (max-width: 520px) { .mtable.models .trow { grid-template-columns: minmax(0, 1fr) 84px 56px; } .mtable.models .trow > :nth-child(n+4) { display: none; } }
   .mexplain { color: var(--faint); font-size: var(--fs-sm); margin: 8px 8px 12px; }
-  @media (max-width: 1100px) { .mtable.models .trow { grid-template-columns: minmax(80px, 1fr) 86px 62px 64px 62px 100px; } .mtable.models .trow > :nth-child(n+6):not(:nth-child(10)) { display: none; } }
   .trow .t .dot { display: inline-block; margin: 0 8px 1px 0; vertical-align: middle; }
   /* the column names of a war-room table sort it */
   .trow.cols .sorth { font: inherit; color: inherit; background: none; border: 0; padding: 2px 0; margin: 0; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; max-width: 100%; }
@@ -1450,8 +1441,27 @@
   .trow.cols .sorth.on .arr { opacity: 1; }
   .trow.cols .sorth:not(.on):not(:hover):not(:focus-visible) .arr { visibility: hidden; }
   @media (pointer: coarse) { .trow.cols .sorth { min-height: 36px; } .trow.cols .sorth .arr { visibility: visible; } }
-  @media (max-width: 900px) { .mgrid { grid-template-columns: minmax(0, 1fr); } .mtable.wide .trow { grid-template-columns: minmax(0, 1fr) 88px 40px 64px; } .mtable.wide .trow .n:nth-child(n+4):not(:nth-child(6)) { display: none; } }
-  @media (max-width: 560px) { .trow { grid-template-columns: minmax(0, 1fr) 84px 40px; } .trow .n:last-child { display: none; } }
+  @media (max-width: 900px) { .mgrid { grid-template-columns: minmax(0, 1fr); } }
+  /* How many columns a table shows goes by its own width, not the window's (2026-12-24: at 1300 the models' ran 106px out of the
+     page - the list of conversations takes a part of the window that no width of it tells, the text size another). A row's
+     hover text has every figure of it; the name of what the row is always keeps room. data-w: the widths it is under, put there
+     by fitTable (not @container: WebKit measures that in enlarged pixels, Chromium not, so with a larger text the two differ). */
+  .mtable[data-w~="880"].models .trow { grid-template-columns: minmax(80px, 1fr) 92px 62px 70px 62px 100px; } .mtable[data-w~="880"].models .trow > :nth-child(n+6):not(:nth-child(10)) { display: none; }
+  .mtable[data-w~="740"].roles .trow { grid-template-columns: minmax(0, 1fr) 88px 44px 64px; } .mtable[data-w~="740"].roles .trow > :nth-child(n+5) { display: none; }
+  .mtable[data-w~="640"].wide .trow { grid-template-columns: minmax(0, 1fr) 88px 40px 64px; } .mtable[data-w~="640"].wide .trow > :nth-child(n+4):not(:nth-child(6)) { display: none; }
+  .mtable[data-w~="560"].models .trow { grid-template-columns: minmax(0, 1fr) 92px 64px; } .mtable[data-w~="560"].models .trow > :nth-child(n+4) { display: none !important; }
+  /* the quota takes a second line of the row instead of a column of its own, so nothing is hidden and nothing runs off
+     the side; its column name goes with it */
+  .mtable[data-w~="560"].accts .trow { grid-template-columns: minmax(0, 1fr) 84px 64px; }
+  .mtable[data-w~="560"].accts .trow.cols > :nth-child(2) { display: none; }
+  .mtable[data-w~="560"].accts .trow:not(.cols) > :nth-child(2) { grid-column: 1 / -1; order: 4; }
+  .mtable[data-w~="560"].accts .q span { display: inline; white-space: normal; overflow-wrap: anywhere; }
+  .mtable[data-w~="560"].accts .q span + span::before { content: ' · '; }
+  .mtable[data-w~="400"]:not(.models, .roles, .wide, .accts, .providers) .trow { grid-template-columns: minmax(0, 1fr) 84px 48px; } .mtable[data-w~="400"]:not(.models, .roles, .wide, .accts, .providers) .trow > :nth-child(n+4) { display: none; } .mtable[data-w~="400"].models .trow { grid-template-columns: minmax(0, 1fr) 84px 60px; }
+  .mtable[data-w~="320"]:is(.roles, .wide) .trow { grid-template-columns: minmax(0, 1fr) 84px 48px; } .mtable[data-w~="320"]:is(.roles, .wide) .trow > :nth-child(n+4) { display: none !important; }
+  .mtable[data-w~="256"]:not(.accts, .providers) .trow { grid-template-columns: minmax(0, 1fr) 84px; } .mtable[data-w~="256"]:not(.accts, .providers) .trow > :nth-child(n+3) { display: none !important; }
+  .mtable[data-w~="200"]:not(.accts, .providers) .trow { grid-template-columns: minmax(0, 1fr) 68px; } .mtable[data-w~="200"]:not(.accts, .providers) .trow .n { font-size: var(--fs-sm); } .mtable[data-w~="200"]:not(.accts, .providers) .trow.cols .n { font-size: var(--fs-xs); }
+  .mtable[data-w~="256"].accts .trow { grid-template-columns: repeat(2, minmax(0, 1fr)); } .mtable[data-w~="256"].accts .trow > :first-child { grid-column: 1 / -1; } .mtable[data-w~="256"].accts .trow.cols > :first-child { display: none; } .mtable[data-w~="256"].accts .trow .n { white-space: normal; overflow-wrap: anywhere; }
 
   /* ── war room ── */
   .war { max-width: 1040px; margin: 0 auto; padding: 4px 20px 48px; }
@@ -2893,17 +2903,14 @@
     html body.tabs-on .tabbar { left: max(12px, env(safe-area-inset-left, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); }   /* (a phone on its side: clear of the notch) */
     html body .war .mnote-ph { display: block; margin: 0 0 4px; text-align: left; font-size: var(--fs-xs); color: var(--faint); }
     /* (asked 2026-11-30: "the sizes are not even, and a lot of text below") the ⋯ as round as ‹ and ›; the cost card's
-       +% under its amount, the four cards as tall as each other; the figures under them folded; the models
-       table filling its card (a wider screen's six columns had outranked the phone's three); the long notes under the
-       models and roles tables left out (why a table is missing is still said) */
+       +% under its amount, the four cards as tall as each other; the figures under them folded; the long
+       notes under the models and roles tables left out (why a table is missing is still said) */
     html body .war .mhead .mhead-more .more-btn { width: 34px; height: 34px; min-width: 0; min-height: 0; padding: 0; border-radius: 50%; background: var(--fill); color: var(--ink); font-size: var(--fs-lg); line-height: 1; }
     html body .war .pulse { align-items: stretch !important; }
     html body .war .kdelta.under { align-self: flex-start; padding: 1px 8px; }
     html body .war .mparts-ph { margin: 0 0 14px; font-size: var(--fs-sm); color: var(--dim); }
     html body .war .mparts-ph > summary { cursor: pointer; padding: 6px 0; min-height: 32px; box-sizing: border-box; }
     html body .war .mparts-ph .mparts { padding: 4px 0 8px !important; }
-    html body .war .mtable.models .trow { grid-template-columns: minmax(0, 1fr) 96px 64px !important; }
-    html body .war .mtable.models .trow > :nth-child(n+4) { display: none !important; }   /* (the three columns up to 720 wide: hidden past 520 only, the rest fell onto a second line - review 2026-11-30) */
     html body .war .mexplain.long, html body .war .mexplain.long + .help-more { display: none !important; }
     html body .war .mtable.accts h4, html body .war .mtable.providers h4 { display: none; }   /* the account/provider tables' headings too: no section headings on a phone (DESIGN, 2026-12-11) */
   }
@@ -16218,10 +16225,27 @@ function acctRows(accounts, usage) {
     unknown: known && (unknown.tok > 0 || unknown.cost > 0) ? unknown : null,
   };
 }
+// How wide a table of the war room is -> data-w, the steps of width it is under (its CSS says what goes at each)
+const TABLE_STEPS = [880, 740, 640, 560, 480, 400, 320, 300, 256, 200];
+let tableW = '';   // (what the last one measured: a table in a tab not opened yet starts with it)
+function fitNow(t) {
+  const c = getComputedStyle(t), w = t.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight);
+  if (!(w > 0)) return;
+  tableW = TABLE_STEPS.filter((x) => w < x).join(' ');
+  if (t.dataset.w !== tableW) t.dataset.w = tableW;
+}
+const tableFit = new ResizeObserver((es) => es.forEach((e) => fitNow(e.target)));
+const tablesOn = new Set();
+// (measured once the page of it is drawn, not a frame later; the tables that page took the place of are let go of then)
+function fitTable(t) {
+  t.dataset.w = tableW; tableFit.observe(t); tablesOn.add(t);
+  queueMicrotask(() => { fitNow(t); for (const x of tablesOn) if (!x.isConnected) { tableFit.unobserve(x); tablesOn.delete(x); } });
+  return t;
+}
 function acctTable(d, cur, mo) {
   if (!Array.isArray(warAccounts) || warAccounts.length < 2) return null;
   const { known, rows, unknown } = acctRows(warAccounts, d.accounts);
-  const t = el('div', 'mtable accts');
+  const t = fitTable(el('div', 'mtable accts'));
   t.append(el('h4', '', '帳號（佇列順序）'));
   const h = el('div', 'trow cols');
   for (const [i, c] of ['帳號', '額度（上次查到）', cur ? '本月費用' : mo + ' 月費用', cur ? '本月 tokens' : mo + ' 月 tokens'].entries()) h.append(el('span', i > 1 ? 'n' : '', c));
@@ -16344,7 +16368,7 @@ function provPage(box, r, cur, mo) {
   // every run there was (2026-12-24): by who started it, and by project
   const sums = (title, first, rows, nameOf) => {
     if (!rows || !rows.length) return;
-    const t = el('div', 'mtable providers two'), h = el('div', 'trow cols'); t.append(el('h4', '', title));
+    const t = fitTable(el('div', 'mtable providers two')), h = el('div', 'trow cols'); t.append(el('h4', '', title));
     for (const [i, c] of [first, 'tokens', '回合'].entries()) h.append(el('span', i ? 'n' : '', c));
     t.append(h);
     for (const x of rows) { const row = el('div', 'trow'); row.append(el('span', 't', nameOf(x)), el('span', 'n', bigNum(x.tokens)), el('span', 'n', sep(x.turns))); t.append(row); }
@@ -16355,7 +16379,7 @@ function provPage(box, r, cur, mo) {
     sums('各專案（tokens 由高到低' + (r.projectsTotal > r.projects.length ? '，前 ' + r.projects.length + ' 個，共 ' + sep(r.projectsTotal) + ' 個' : '') + '）', '專案', r.projects, (x) => x.name || '（沒有資料夾）');
   }
   if (list.length) {
-    const t = el('div', 'mtable providers' + (cop ? '' : ' two')), h = el('div', 'trow cols'), open = new Map(sessions.map((s) => [s.sessionId, s]));
+    const t = fitTable(el('div', 'mtable providers' + (cop ? '' : ' two'))), h = el('div', 'trow cols'), open = new Map(sessions.map((s) => [s.sessionId, s]));
     t.append(el('h4', '', '各對話（' + (cur ? '本月' : mo + ' 月') + ' tokens 由高到低，' + (r.all && r.conversations > list.length ? '前 ' + list.length + ' 個，' : '') + '共 ' + sep(r.all ? r.conversations : list.length) + ' 個）'));
     for (const [i, c] of ['對話', 'tokens', ...(cop ? ['點數'] : []), '回合'].entries()) h.append(el('span', i ? 'n' : '', c));
     t.append(h);
@@ -16755,7 +16779,7 @@ function drawMonth() {
   const share = (c) => (f.total.cost > 0 ? Math.round((c / f.total.cost) * 100) + '%' : '—');
   // a table whose column names sort it: click one, click it again to turn it round; rows carry their raw figures in r.sv
   const table = (title, cols, rows, key) => {
-    const t = el('div', 'mtable');
+    const t = fitTable(el('div', 'mtable'));
     t.append(el('h4', '', title));
     const h = el('div', 'trow cols'), S = key && warSort[key];
     const isText = (i) => rows.some((r) => r.sv && typeof r.sv[i] === 'string');
@@ -16771,6 +16795,8 @@ function drawMonth() {
       cell.append(b); h.append(cell);
     });
     t.append(h);
+    // the row's hover text starts with every figure of it, by name: a narrow table leaves columns out (the CSS of data-w)
+    for (const r of rows) { const c = [...r.children].map((x) => x.textContent); r.title = c[0] + '：' + cols.slice(1).map((k, i) => k + ' ' + c[i + 1]).join('、') + (r.title ? '\n' + r.title : ''); }
     let list = rows;
     if (S) {
       const [c, dir] = S, none = (v) => v == null || v === '' || (typeof v === 'number' && !isFinite(v));

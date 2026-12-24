@@ -813,7 +813,7 @@ test('dragReorder: a finger drags a queue row to a new place; Esc, a second fing
 // the provider table on a phone, measured from the CSS itself (no browser here): at 360px the
 // name column keeps room for Copilot and its second line, and long figures wrap in their column
 test('provider table phone columns: measured at 360px from the stylesheet', () => {
-  const cols = page.match(/\.mtable\.providers \.trow \{ grid-template-columns: minmax\(0, 1fr\) (\d+)px (\d+)px (\d+)px; \}/g);
+  const cols = page.match(/\.mtable(?:\[data-w~="480"\])?\.providers \.trow \{ grid-template-columns: minmax\(0, 1fr\) (\d+)px (\d+)px (\d+)px; \}/g);
   assert.strictEqual(cols.length, 2, 'desktop and phone column sets');
   const phone = cols[1].match(/(\d+)px (\d+)px (\d+)px/).slice(1).map(Number);
   const warPad = Number(page.match(/@media \(max-width: 720px\)[^{]* \{ \.war \{ padding-left: (\d+)px/)[1]);
@@ -823,7 +823,7 @@ test('provider table phone columns: measured at 360px from the stylesheet', () =
   const nameAt = (w) => w - 2 * warPad - 2 * cardPad - 2 * rowPad - 3 * gap - phone.reduce((x, y) => x + y, 0);
   assert.ok(nameAt(360) >= 64, 'name column at 360px: ' + nameAt(360) + 'px (Copilot at 14px is about 52)');
   assert.ok(nameAt(390) >= 90, 'name column at 390px: ' + nameAt(390) + 'px');
-  assert.match(page, /\.mtable\.providers \.trow \.n \{ font-size: var\(--fs-sm\); white-space: normal; \}/, 'long figures wrap, not run over');
+  assert.match(page, /\.mtable\[data-w~="480"\]\.providers \.trow \.n \{ font-size: var\(--fs-sm\); white-space: normal; \}/, 'long figures wrap, not run over');
   // the longest usual figures at --fs-sm (13px: a CJK glyph 13, a tabular digit about 7.2)
   const width = (t) => [...t].reduce((w, c) => w + (/[^\x00-\xff]/.test(c) ? 13 : /[0-9]/.test(c) ? 7.2 : 3.6), 0);
   // wrapping breaks at the spaces, so each word of a figure must fit its column on its own
