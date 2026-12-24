@@ -15,6 +15,7 @@
 - **測試資產衛生閘**：寫測試碼的當下就擋「寫死業務 Id、直接 INSERT 業務表、寫死帳號、借一筆現成資料、沒資料就 skip」——
   這些寫法換一個庫、換一顆 token、清空業務資料就全垮，而且平常都是綠的。
 - **內建 hook 他律強制**：光靠 SKILL 裡寫「必須落地」擋不住 AI 用通用 Playwright MCP 手動測完就口頭回報。本 plugin 用 hook 兜底（不需改 settings.json；專案參數檔該段開啟即生效，scaffold 建立的參數檔預設開啟），見下方「hook 一覽」。
+- **不讓產品碼替測試留掛鉤（0.13.0 起）**：寫檔當下就擋、提交時再查一次「在產品碼新增 `data-testid`、`data-qa` 這類測試專用屬性」的情況，寫功能的主對話、實作代理、QA 代理都管；有參數檔就啟動，不必另外設定。
 - **驗真證據**：用 API 回傳碼 / 頁面讀回值 / 資料來源比對來判定通過，不靠人眼看截圖。
 - **覆蓋容易漏的細節**：內建必測 checklist、測試資料規範，特別處理日期欄位的「畫面 / 送出 payload / 資料來源 / 重新整理後」四點一致性。
 - **上線前健檢（0.10.0 起）**：`/qa-webwright:smoke P0` 照專案設定起服務（先試起、通過才 codify；port 被別人佔著且不健康一律不殺）、
@@ -50,9 +51,10 @@ qa-webwright/
 │   ├─ guard-command-rules.js   PreToolUse 指令守門：參數化 when/deny/require/require_env（參數檔 command_guards）
 │   ├─ guard-report-output.js   PreToolUse 報告落點閘：交付根層不放檔、過程檔進 _work/（參數檔 report_hygiene）
 │   ├─ guard-browser-nav.js     PreToolUse 瀏覽器導向守門：禁正式站、對 host 限速（參數檔 browser_guard）
-│   ├─ lib/qa-gate-common.js    六支 PreToolUse 閘共用：找參數檔、shell 指令解析、deny 輸出
+│   ├─ guard-product-test-attr.js PreToolUse 產品碼守門：不准新增測試專用屬性（有參數檔就啟動，參數檔 product_test_attr 可關）
+│   ├─ lib/qa-gate-common.js    各支 PreToolUse 閘共用：找參數檔、shell 指令解析、deny 輸出
 │   ├─ test-gate.mjs            hook 回歸測試（改 hook 後 `node hooks/test-gate.mjs`）
-│   ├─ test-gate-pretool.mjs    六支 PreToolUse 閘的回歸案例（由 test-gate.mjs 匯入）
+│   ├─ test-gate-pretool.mjs    各支 PreToolUse 閘的回歸案例（由 test-gate.mjs 匯入）
 │   └─ test-gate-fixes.mjs      送審修正的回歸案例（每案例帶審查 ID；由 test-gate.mjs 匯入，也可單獨依 ID 篩選）
 ├─ commands/
 │   ├─ qa-plan.md               /qa-webwright:qa-plan — 設計測試計畫
@@ -111,7 +113,7 @@ qa-webwright/
 - **測試資產衛生層**（專案有 `tests/e2e/qa-webwright.json` 時）——寫測試碼當下擋新增的硬編、漂移、A/D 類 skip；
   pytest 整輪遇到執行期 A/D 類 skip 直接判失敗。
 - **流程紀律層**（專案參數檔有對應段時）——派 qa-engineer 的派工單表態、行為類 commit 前 QA 表態、跑測前環境對齊與副作用防線、
-  高風險指令寫法、交付資料夾落點、瀏覽器導向正式站與高頻導向，六支 PreToolUse 閘在動作發生**之前**擋下。
+  高風險指令寫法、交付資料夾落點、瀏覽器導向正式站與高頻導向，各支 PreToolUse 閘在動作發生**之前**擋下。
   這些閘只驗「有沒有表態／寫法對不對」，不判表態內容是否正確。
 
 **測試設計「品質層」**（覆蓋矩陣是否窮盡、證據是否夠強、是否真走兩階段 qa-engineer 設計）**由方法論引導，屬強烈建議、無法機械強制**——品質本質上是 AI-complete，硬加閘只會製造噪音。所以：產物一定會有，但「測得好不好」仍需你把關。
@@ -166,6 +168,7 @@ qa-webwright/
 | `pretest.{alignment,side_effect_guards,test_command_regex,follow_scripts,exempt_dirs}` | 跑測試前的環境對齊／副作用防護（0.11.0 起追蹤啟動腳本鏈、`tests/e2e/tools` 自測豁免、`module_name_like`／`source_map`／`file_from_port` 由被測 port 反查原始碼與防線檔）；遠端副作用預算範例見 `templates/examples/side_effect_budget.example.py` | 空＝靜默（範例規則放在 `_…_example` 註解欄） |
 | `command_guards` | 參數化指令守門（when／deny／require／require_env；0.11.0 起 `allow_values`、`allow_hosts`、`allow_marker`、`require_cwd_under`、`message_extra`） | 空＝靜默（範例：高權限 DB 帳號禁止生效、服務啟動環境名示範 `enabled:false`） |
 | `report_hygiene.{roots,process_ext_regex,work_dir}` | 交付資料夾紀律 | roots 空＝靜默（範例：`tests/reports`） |
+| `product_test_attr.{enabled,exclude_globs}` | 不准為了測試在產品碼新增 `data-testid`／`data-qa` 這類屬性；`exclude_globs`＝不檢查的路徑（相對專案根） | **未設＝開啟**；`enabled:false` 才關閉 |
 | `browser_guard.{deny_hosts_regex,rate_limits}` | 瀏覽器導向守門：禁止導向正式站、對 host 限速 | 未設＝靜默（範例：佔位正式站網域＋每 host 10 秒 30 次） |
 
 閘規則段的第二層型別（如 `commit_gate.enabled` 必須是 bool、`command_guards[i].when_regex` 必填）由工具端 `qa_config.py` 檢查，
@@ -216,14 +219,15 @@ python3 tools/hardcode_check.py all --write-baseline --why "判準改了，指�
 | `guard-command-rules.js` | PreToolUse（Bash／PowerShell） | 指令符合 `when_regex` 時，命中 `deny_regex`、缺 `require_regex`、`require_env` 沒設 → deny。參數檔 `command_guards` | fail-open（壞 regex 的規則略過） |
 | `guard-report-output.js` | PreToolUse（Write／Edit／MultiEdit／NotebookEdit、Bash／PowerShell） | 交付根層直接放檔、交付資料夾內過程檔不在 `_work/` → deny。Bash 逐段分詞，只看寫入目標：重導目標（`/dev/null`、`2>&1` 不算）、tee／touch 參數、`--junitxml`、cp／mv 的**目的地**（目的地是目錄時以「目錄/來源檔名」判定；搬到交付根外放行）、PowerShell 寫檔 cmdlet；路徑以 cwd 解析並消解 `..`。讀取與刪除（ls、cat、rm…）放行；`tests/e2e/reports/`（qa-flow.sh run 的 junit）一律不管。參數檔 `report_hygiene` | fail-open |
 | `guard-browser-nav.js` | PreToolUse（browser_navigate／browser_tabs／claude-in-chrome navigate／tabs_create_mcp） | 導向符合 `deny_hosts_regex` 的正式站 → deny（host 尾端句點 `prod.example.com.` 視同無句點）；對符合 `rate_limits` 的 host 在滾動視窗內超過 max 次 → deny（狀態在 os.tmpdir()，計數鍵含專案根，不同專案各算各的）；localhost 永遠放行。參數檔 `browser_guard` | fail-open（狀態檔寫不進去也放行） |
+| `guard-product-test-attr.js` | PreToolUse（Write／Edit／MultiEdit、Bash／PowerShell）、PostToolUse／PostToolUseFailure（Bash／PowerShell） | 往產品檔（前端與樣板副檔名；測試目錄如 `e2e-tests`、`Shop.Tests` 與測試、stories、測試工具設定檔除外）寫入後，`data-testid`、`data-test-*`、`data-qa`、`data-cy`、`data-e2e`、`data-pw` 這類屬性比原本多 → deny；既有的照留、改值、移除、搬檔（HEAD 裡有同一段）都放行；只認設定屬性的寫法，讀取、移除、檔名、說明文字不算。git-commit 流程的 `flow.sh review-record／ship／amend` 提交前掃 staged，有新增就 deny（合併收尾不檢查）；`git commit` 與上述 ship／amend 執行前先記下 HEAD 移動過幾次（存在該 repo 的 git 目錄），執行後（整條指令失敗也算）看這條指令真的建了哪些 commit、各改了什麼，有新增就要求 amend。同批 diff 裡從別檔搬來的不算（刪一個抵一個）；元件自己接收 `data-testid`（參數或 props 解構、型別）也算新增。**專案有參數檔就啟動，不必有 `product_test_attr` 段** | fail-open（git 讀不到也放行） |
 
 各閘共用 `hooks/lib/qa-gate-common.js`（另有 `lib/runs-pytest.js` 判讀腳本鏈、`lib/dispatch-judge.js` 派工品質判準、`lib/service-registry.js` 登記簿）（找參數檔、shell 指令解析、deny 輸出），回歸測試 `node hooks/test-gate.mjs`（案例在 `hooks/test-gate-pretool.mjs`）。
 
 ## PreToolUse 閘（參數檔各段與放行語法）
 
-⚠ **scaffold 建立的參數檔（從範例複製）會直接開啟**：`dispatch_gate`、`commit_gate`、`command_guards`（高權限 DB 帳號禁止）、`report_hygiene`（`tests/reports`）、`browser_guard`（佔位正式站網域＋每 host 10 秒 30 次限速），以及 `landing_gate`／`early_nudge`／`knowledge_gate`／`report_gate`／`service_registry`／`hygiene_gate`；scaffold／migrate 會把目前開啟的閘列出來。不要的段設 `enabled:false` 或刪掉該段。下表的「預設」指參數檔沒寫該段時的行為。
+⚠ **scaffold 建立的參數檔（從範例複製）會直接開啟**：`dispatch_gate`、`commit_gate`、`command_guards`（高權限 DB 帳號禁止）、`report_hygiene`（`tests/reports`）、`browser_guard`（佔位正式站網域＋每 host 10 秒 30 次限速）、`product_test_attr`（產品碼不得新增測試屬性），以及 `landing_gate`／`early_nudge`／`knowledge_gate`／`report_gate`／`service_registry`／`hygiene_gate`；scaffold／migrate 會把目前開啟的閘列出來。不要的段設 `enabled:false` 或刪掉該段。下表的「預設」指參數檔沒寫該段時的行為。
 
-共同契約：**只有專案 `tests/e2e/qa-webwright.json` 存在且該閘的規則段有設定才啟動，否則完全靜默**；
+共同契約：**只有專案 `tests/e2e/qa-webwright.json` 存在且該閘的規則段有設定才啟動，否則完全靜默**（唯一例外 `product_test_attr`：有參數檔就啟動，既有專案不必補設定）；
 hook 自身任何錯誤、設定壞掉 → fail-open；擋下一律 `permissionDecision=deny`，**一次列完所有未過項**並附正解；
 `hook.enabled=false` 全部關閉（範圍見上表 `hook.enabled`）、各段 `enabled:false` 關單支。Windows 與 macOS 同一份碼（Node 只用 path 模組、git 走 spawnSync 參數陣列，不呼叫作業系統專屬指令）。
 
@@ -234,6 +238,7 @@ hook 自身任何錯誤、設定壞掉 → fail-open；擋下一律 `permissionD
 | `pretest` | `alignment: [{env, required \| equals_file+regex \| must_be_under \| matches \| port/port_env＋equals_process_file+regex \| port/port_env＋under_process_root, search_up?, when_regex?, message?}]`、`side_effect_guards: [{name, file, require_regex[], forbid_regex[], block_regex?, message}]`、`test_command_regex[]` | 對照值讀不到（檔不在、regex 沒命中）→ 該條略過；**防線檔讀不到、或 block_regex 找不到防線所在的區塊 → 擋**（防線不在就不准跑）。沒有豁免註解 |
 | `command_guards` | `[{name, when_regex, deny_regex[], require_regex[], require_env[], message, enabled}]` | `require_env` 認 inline 前綴、`export X=`、`$env:X=`、`set X=` 與 process env |
 | `report_hygiene` | `roots[]`、`process_ext_regex`、`work_dir`（預設 `_work`） | 與 qa-flow.sh 分工：`tests/e2e/reports/` 是回歸資產（機器讀的 junit），不歸本閘；`roots` 管給人看的交付資料夾；只接受專案根底下的子目錄，寫 `.`（專案根本身）會被忽略——否則連 README 這類根目錄檔都會被擋 |
+| `product_test_attr` | `enabled`（**沒設＝開啟**）、`exclude_globs[]`（相對專案根）、`message_extra`（附在拒絕訊息尾） | 專案真的決定採用測試屬性時，由使用者設 `enabled:false` |
 | `browser_guard` | `deny_hosts_regex`、`rate_limits: [{host_regex, max, window_s}]` | 被擋的那次不計數；狀態檔可用環境變數 `QA_WEBWRIGHT_NAV_STATE` 指定 |
 
 **各閘放行語法總表**
@@ -245,11 +250,12 @@ hook 自身任何錯誤、設定壞掉 → fail-open；擋下一律 `permissionD
 | guard-pretest-env | 對齊環境：`source <自己的環境檔> && python -m pytest …` 或 `X=值 python -m pytest …`；修好副作用防線檔再跑 | 豁免註解（刻意不提供：豁免唯一能豁免的就是本閘唯一該守的對象） |
 | guard-command-rules | 照規則 `message` 的正解改寫；`require_env` 用 `X=值 cmd`／`export X=值 &&`／`$env:X="值";`／`set X=值&&` | 換寫法試密碼、自行繞過——先問使用者 |
 | guard-report-output | 改寫到 `〈交付根〉/〈主題〉_〈日期〉/〈最終交付檔〉`，過程檔進 `…/_work/` | — |
+| guard-product-test-attr | 拿掉屬性，測試改用既有識別、語系鍵、位置或測試端 `setAttribute`；提交時使用者同意保留才帶 `# test-attr-ok:<理由>` | 「畫面上本來就有」不算理由；未經使用者同意自行加標記 |
 | guard-browser-nav | 改打測試站／本機；限速被擋等視窗滑過（訊息附秒數）或放慢導向頻率 | 高頻需求請使用者調 `rate_limits` |
 
 ## 已知限制
 
-六支 PreToolUse 閘靠**字串層級的 shell 近似解析**判斷「這條指令在做什麼」——完整模擬 shell（展開、子殼層、變數生命週期、
+各支 PreToolUse 閘靠**字串層級的 shell 近似解析**判斷「這條指令在做什麼」——完整模擬 shell（展開、子殼層、變數生命週期、
 檔案系統實體路徑）等於重寫一個 shell，誤判成本反而更高。以下繞法**不追**，列出來讓你知道閘的邊界在哪
 （正常寫法都擋得到；這些需要刻意改寫才會漏）：
 
@@ -274,7 +280,7 @@ hook 自身任何錯誤、設定壞掉 → fail-open；擋下一律 `permissionD
 | — | `guard-qa-before-commit` 只攔 `git commit`（與參數檔 `commit_gate.extra_commands` 列的指令）：`git merge`／`cherry-pick`／`revert`／`am` 產生的提交不在範圍 | 這些多半是合併已審過的提交；要一併攔，把指令的 regex 加進 `extra_commands` |
 | — | `guard-report-output` 只看 Bash／PowerShell 指令與 Write／Edit 類工具：瀏覽器 MCP 工具自帶檔名參數寫檔（例如截圖）不經過這些工具，本閘看不到 | 寫檔落點由 MCP 伺服器自己的輸出目錄決定；把該輸出目錄設在交付根以外 |
 | — | 瀏覽器相關 hook 的 matcher 只認 `mcp__playwright__`、`mcp__claude-in-chrome__` 開頭的工具名：Playwright MCP 若以其他伺服器名稱註冊（工具名前綴跟著不同），`guard-browser-nav`、專案知識閘、早期提示不會觸發 | 工具名前綴取決於 MCP 的註冊名稱（各種安裝方式的實際前綴未逐一實測）；用了別的名稱請在 hooks.json 的 matcher 補上 |
-| — | 六支 PreToolUse 閘以 hook 收到的 `cwd`（Claude Code 回報的目前工作目錄）找參數檔：Bash 先 `cd` 到專案外（例如暫存目錄）後再下指令，那一次六支閘都找不到參數檔而靜默放行 | 屬於放行方向（不會誤擋）；改用 `CLAUDE_PROJECT_DIR` 當後援會讓在別的專案目錄裡做事時誤套本專案規則 |
+| — | 各支 PreToolUse 閘以 hook 收到的 `cwd`（Claude Code 回報的目前工作目錄）找參數檔：Bash 先 `cd` 到專案外（例如暫存目錄）後再下指令，那一次這些閘都找不到參數檔而靜默放行 | 屬於放行方向（不會誤擋）；改用 `CLAUDE_PROJECT_DIR` 當後援會讓在別的專案目錄裡做事時誤套本專案規則 |
 | — | 寫入衛生閘只憑工具首行的 `# qa-webwright-tool:` 標記就代跑 `tests/e2e/tools/*.py`，不驗內容雜湊：不受信任的 repo 可以放一支帶標記的檔，寫測試碼時就會被執行 | 與 pytest 載入 `conftest.py` 的信任前提相同（打開一個 repo 跑測試本來就會執行它的程式碼）；`tools-sync` 另有雜湊比對，只用來判斷本地是否改過 |
 | — | port 歸屬閘的名字比對接受 `<名>-<尾綴>`（`QA_EXPECT_WORKTREE=feat-a` 也會命中 `feat-a-old`），且路徑任一段相符即算 | 刻意支援帶尾綴的 worktree 目錄命名；要區分請改用彼此不互為前綴的名稱 |
 

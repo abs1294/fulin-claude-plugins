@@ -8,7 +8,7 @@ import pytest
 
 from conftest import PLUGIN, SKILL
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 # 來源專案禁字：與 test_review_fixes.H3_BANNED 同一份（不分大小寫、ASCII 縮寫用字界；拆開寫免得本檔自己命中）
 from test_review_fixes import H3_BANNED  # noqa: E402
 
@@ -177,6 +177,9 @@ def test_hooks_json_every_hook_file_exists_and_listed_in_readme():
     ("guard-command-rules.js", "PreToolUse", "Bash"),
     ("guard-report-output.js", "PreToolUse", "Write"),
     ("guard-report-output.js", "PreToolUse", "Bash"),
+    ("guard-product-test-attr.js", "PreToolUse", "Edit"),
+    ("guard-product-test-attr.js", "PreToolUse", "Bash"),
+    ("guard-product-test-attr.js", "PostToolUse", "Bash"),
     ("guard-browser-nav.js", "PreToolUse", "mcp__playwright__browser_navigate"),
     ("guard-browser-nav.js", "PreToolUse", "mcp__claude-in-chrome__tabs_create_mcp"),
 ])
@@ -204,11 +207,12 @@ def test_dispatch_template_identical_in_skill_command_agent():
 def test_readme_pretool_gate_section():
     text = (PLUGIN / "README.md").read_text(encoding="utf-8")
     sec = text.split("## PreToolUse 閘（參數檔各段與放行語法）", 1)[1].split("\n## ", 1)[0]
-    for key in ("dispatch_gate", "commit_gate", "pretest", "command_guards", "report_hygiene", "browser_guard"):
+    for key in ("dispatch_gate", "commit_gate", "pretest", "command_guards", "report_hygiene", "browser_guard",
+                "product_test_attr"):
         assert "`%s`" % key in sec, key
     grammar = sec.split("各閘放行語法總表", 1)[1]
     for gate in ("guard-qa-dispatch", "guard-qa-before-commit", "guard-pretest-env", "guard-command-rules",
-                 "guard-report-output", "guard-browser-nav"):
+                 "guard-report-output", "guard-browser-nav", "guard-product-test-attr"):
         assert "| %s |" % gate in grammar, gate
 
 

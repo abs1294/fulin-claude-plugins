@@ -125,6 +125,8 @@ def test_defaults_mean_gates_silent(installed):
 
 BAD_GATE_CONFIGS = [
     ({"dispatch_gate": "yes"}, "`dispatch_gate` 型別應為 dict"),
+    ({"product_test_attr": {"enabled": "no"}}, "`product_test_attr.enabled` 型別應為 bool"),
+    ({"product_test_attr": {"exclude_globs": "a/**"}}, "`product_test_attr.exclude_globs` 型別應為 list[str]"),
     ({"command_guards": {"name": "x"}}, "`command_guards` 型別應為 list"),
     ({"commit_gate": {"enabled": "true"}}, "`commit_gate.enabled` 型別應為 bool"),
     ({"commit_gate": {"behavior_globs": "**/*.js"}}, "`commit_gate.behavior_globs` 型別應為 list[str]"),

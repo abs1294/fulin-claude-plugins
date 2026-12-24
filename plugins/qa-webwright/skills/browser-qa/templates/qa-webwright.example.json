@@ -456,6 +456,11 @@
     "process_ext_regex": "\\.(xml|png|jpe?g|gif|bmp|webp|log|webm|mp4|har|trace|zip|tmp|bak|dump)$",
     "work_dir": "_work"
   },
+  "product_test_attr": {
+    "_doc": "不准為了測試在產品碼新增 data-testid／data-qa 這類屬性（guard-product-test-attr.js）：寫檔當下擋、提交時再查一次。沒有這一段也會啟動；enabled=false 才關閉。exclude_globs＝不檢查的路徑（相對專案根）",
+    "enabled": true,
+    "exclude_globs": []
+  },
   "browser_guard": {
     "_doc": "瀏覽器導向守門（guard-browser-nav.js）：deny_hosts_regex 禁止導向正式站；rate_limits 對符合的 host 在 window_s 秒內最多 max 次導向。localhost 永遠放行。依專案把正式站網域填進 deny_hosts_regex",
     "deny_hosts_regex": "(^|\\.)prod\\.example\\.com$",

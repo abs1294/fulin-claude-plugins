@@ -247,6 +247,8 @@ h = c.get("report_hygiene")
 if isinstance(h, dict) and h.get("enabled", True) is not False and h.get("roots"): on.append("report_hygiene（交付根：" + "、".join(map(str, h["roots"])) + "）")
 b = c.get("browser_guard")
 if isinstance(b, dict) and b.get("enabled", True) is not False and (b.get("deny_hosts_regex") or b.get("rate_limits")): on.append("browser_guard（正式站禁止／導向限速）")
+a = c.get("product_test_attr")
+if a is None or (isinstance(a, dict) and a.get("enabled", True) is not False): on.append("product_test_attr（產品碼不得新增測試專用屬性）")
 p = c.get("pretest")
 if isinstance(p, dict) and p.get("enabled", True) is not False and (p.get("alignment") or p.get("side_effect_guards")): on.append("pretest（測試前環境對齊／副作用防線）")
 print("  " + ("\n  ".join(on) if on else "（沒有開啟任何 PreToolUse 閘）"))' "$(native_path "$CONFIG_FILE")" \

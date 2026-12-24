@@ -2,6 +2,10 @@
 
 本檔記錄 qa-webwright 的版本變更，格式依 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [0.13.0] - 2026-12-24
+### Changed
+- 新增產品碼守門 guard-product-test-attr：在產品碼新增 data-testid、data-qa、data-cy、data-e2e 這類測試專用屬性，寫檔當下（Write／Edit／MultiEdit）就擋，提交時（流程腳本提交前看 staged、提交後看這次實際改了什麼）再查一次；主對話、實作代理與 QA 代理都管。有參數檔就啟動、不必另外設定，product_test_attr.enabled=false 才關閉。既有屬性照留、改值、移除都放行。規則文件拿掉「專案本來就有這慣例就可以加」的例外，QA 代理指示補上不改產品碼配合測試
+
 ## [0.12.0] - 2026-12-04
 ### Changed
 - 缺參數檔時在使用當下偵測並提示建立：bootstrap 印 ACTION-REQUIRED: ask-user-create-config（說明缺檔時哪些檢查沒作用、建完預設開哪些閘），新增 qa-flow.sh init-config（既有 pytest 專案只補參數檔、tools/ 與 conftest 掛點，不建 feature、不動既有測試；舊版單一 catalog 改走 migrate）；瀏覽器早期提醒與寫測試資產 hook 在沒有參數檔時改為每 session 提示一次（原本早期提醒要參數檔才會啟動、資產 hook 完全靜默），各 hook 共用同一記號不重複提示；hook 提示改為先跑 bootstrap、只有印出 ask-user-create-config 才問使用者。只有 JS、沒有任何 pytest 資產的專案（與 bootstrap 決策訊號 js-existing 同一判準）不需參數檔，bootstrap 不另問、init-config 拒絕建立；有 pytest 資產的（含 tests/e2e 只有 JS 的混合專案）照 pytest-existing 問建立

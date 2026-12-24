@@ -188,6 +188,8 @@ DEFAULTS = {
     "command_guards": [],
     # 交付資料夾紀律；roots 空＝靜默
     "report_hygiene": {"roots": [], "work_dir": "_work"},
+    # 不准為了測試在產品碼新增 data-testid 這類屬性；沒設也啟動，enabled=false 才關閉
+    "product_test_attr": {"enabled": True, "exclude_globs": []},
     # 瀏覽器導向守門；兩者都沒設＝靜默
     "browser_guard": {"deny_hosts_regex": None, "rate_limits": []},
     # 測試情境總覽報告（coverage_overview.py／qa-flow.sh overview）
@@ -229,6 +231,7 @@ _TYPES = {
     "command_guards": list,
     "report_hygiene": dict,
     "browser_guard": dict,
+    "product_test_attr": dict,
     "overview": dict,
     "env_prefix": str,
     "targets_dir": str,
@@ -271,6 +274,7 @@ _SECTION_FIELDS = {
         "enabled": bool, "test_command_regex": _STR_LIST, "alignment": _DICT_LIST, "side_effect_guards": _DICT_LIST,
     },
     "report_hygiene": {"enabled": bool, "roots": _STR_LIST, "process_ext_regex": str, "work_dir": str},
+    "product_test_attr": {"enabled": bool, "exclude_globs": _STR_LIST},
     "browser_guard": {"enabled": bool, "deny_hosts_regex": str, "rate_limits": _DICT_LIST},
 }
 # 清單內物件的欄位型別：(段名, 欄位) → {欄位: 型別}；required 為必填欄位
