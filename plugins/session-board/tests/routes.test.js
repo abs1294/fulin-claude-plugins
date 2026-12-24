@@ -2916,6 +2916,76 @@ test('「有新版本，點我更新」 restart: only onto a newer version, neve
   c.s.close();
 });
 
+// Measured 2026-12-24, 97 conversations: /api/stats took 205 to 409 ms every time and the board answered nothing else
+// meanwhile - not for the one conversation's figures (a few small files) but because looking one conversation up threw
+// the kept list away and built all of it again. The page asks /api/stats every 6 seconds while a conversation is open.
+test('reading one conversation (its messages, figures, compactions, a step, a picture) does not build the whole list again', async () => {
+  const was = channels.list; let built = 0;
+  channels.list = function () { built++; return was.apply(this, arguments); };   // (asked once each time the list is built: sessions() in server.js)
+  try {
+    // one that is on the list now, whichever it is (the tests before this one end and make conversations)
+    const on = (await get('/api/sessions')).json.sessions.filter((x) => !x.notStarted).map((x) => x.sessionId);
+    assert.ok(on.length >= 1, 'a conversation on the list'); const A = on[0], B = on[on.length - 1];
+    // (the list is kept for a second: asked for just before each read, so that second is not over by the read - a
+    // read of its own may take long on a busy computer, the changes ask git)
+    const reads = ['/api/stats?sid=' + A, '/api/messages?sid=' + A, '/api/compactions?sid=' + A, '/api/tool?sid=' + A + '&id=none', '/api/image?sid=' + A + '&id=nope&i=0', '/api/changes?sid=' + A, '/api/stats?sid=' + B];
+    const again = [];
+    for (const p of reads) {
+      assert.strictEqual((await get('/api/sessions')).status, 200);
+      const n0 = built, r = await get(p);
+      assert.notStrictEqual(r.status, 500, p); again.push(built - n0);
+    }
+    assert.deepStrictEqual(again, reads.map(() => 0), 'seven reads of conversations on the list: the list not built again for any');
+    // the files a message names, checked (asked with POST, but a read)
+    assert.strictEqual((await get('/api/sessions')).status, 200);
+    const n1 = built;
+    assert.strictEqual((await post('/api/files/check', { sessionId: A, paths: ['note.md'] })).status, 200);
+    assert.strictEqual(built - n1, 0, 'nor for the files a message names');
+    // one not on the kept list (made a moment ago, or not there at all): the list is built again before it is said to be missing
+    assert.strictEqual((await get('/api/sessions')).status, 200);
+    const n2 = built;
+    assert.strictEqual((await get('/api/stats?sid=' + uuid(99))).status, 404);
+    assert.ok(built - n2 > 0, 'not found on the kept list: looked for once more on a new one');
+  } finally { channels.list = was; }
+});
+
+// Measured 2026-12-24: one asked right after another took 6.6 s each, two asked together came back at 7.7 and 13.9 s.
+// What it kept was timed from when the build began, so a build longer than the 2.5 seconds it is kept for was never
+// found again: each request built its own, one after the other, the board answering nothing else meanwhile.
+test('the war room\'s answer is kept from when it was done: asked again right after a slow build, it is not built again; and it reads no transcript', async () => {
+  const W = require('../lib/warroom'), build = W.build, now = Date.now; let built = 0, said = null;
+  // (a build that "took" 3 seconds: the clock is 3 seconds on from inside it)
+  W.build = function (list, o) { built++; said = o; const r = build.apply(this, arguments); Date.now = () => now() + 3000; return r; };
+  try {
+    await post('/api/seen', { sessionId: T1 });   // (anything that changes a conversation: what was kept is thrown away)
+    const a = await get('/api/warroom'), b = await get('/api/warroom');
+    assert.deepStrictEqual([a.status, b.status, built], [200, 200, 1], 'the second one is given what the first built');
+    assert.strictEqual(said.only, 'usage', 'only what the page draws is asked for (lib/warroom.js: no transcript opened)');
+    assert.deepStrictEqual([Array.isArray(a.json.usage), a.json.live, a.json.turns, 'quota' in a.json], [true, [], [], true]);
+  } finally { W.build = build; Date.now = now; }
+});
+
+// Measured 2026-12-24: each GET /api/config ran schtasks.exe and reg.exe before it answered (about 50 and 33 ms, the
+// board answering nothing else meanwhile), and every open page asks it once a minute; /api/system-jobs ran schtasks.exe too.
+test('whether the keep-alive task and the notification click are set up is looked at once a minute, and again at once after their switch is pressed', async () => {
+  const k = out.Keepalive.isOn, n = out.Notify.isRegistered, keepWas = out._keep; let ks = 0, ns = 0, reg = false;
+  out.Keepalive.isOn = () => { ks++; return !!out._keep; }; out.Notify.isRegistered = () => { ns++; return reg; };
+  const job = async () => (await get('/api/system-jobs')).json.jobs.find((x) => x.key === 'keepalive').on;
+  try {
+    await post('/api/config', { keepAlive: false, notify: true });   // (each switch pressed: looked at anew from here - the answer to it says the click, and that look is the minute's one)
+    assert.deepStrictEqual([ks, ns], [0, 1]);
+    for (let i = 0; i < 3; i++) assert.deepStrictEqual([(await get('/api/config')).json.keepAlive, (await get('/api/config')).json.notifyClick], [false, false]);
+    for (let i = 0; i < 3; i++) assert.strictEqual(await job(), false);
+    assert.deepStrictEqual([ks, ns], [1, 1], 'six looks at the settings and three at the jobs: each asked of Windows once');
+    // the switch pressed: what is said next is as it is now, not as it was a moment ago
+    assert.strictEqual((await post('/api/config', { keepAlive: true })).status, 200);
+    assert.deepStrictEqual([(await get('/api/config')).json.keepAlive, await job()], [true, true], 'said at once after the switch');
+    reg = true;
+    assert.strictEqual((await post('/api/config', { notify: true })).json.notifyClick, true, 'the answer to the switch itself says it as it is now');
+    assert.strictEqual((await get('/api/config')).json.notifyClick, true);
+  } finally { out.Keepalive.isOn = k; out.Notify.isRegistered = n; await post('/api/config', { keepAlive: !!keepWas }); out._keep = keepWas; }
+});
+
 test('restart asked from a conversation (asked 2026-12-05: 「不要被你自己卡住」): its own background work is not in the way; whenIdle waits on the board, not on a script', async () => {
   const VERSION = require('../.claude-plugin/plugin.json').version;
   const spawned = [], exited = []; let shut = 0, busy = [];
@@ -2987,6 +3057,16 @@ test('restart asked from a conversation (asked 2026-12-05: 「不要被你自己
     // without whenIdle: refused as before, nothing waits
     const r3 = await b.call({ from: 'me' });
     assert.deepStrictEqual([r3.status, (await b.ping()).restartQueued], [409, undefined]);
+    // one waiting, called off (the page's button pressed again, 2026-12-25): no longer waiting, and not restarted when
+    // the conversations are done; with none waiting it says so and changes nothing
+    assert.strictEqual((await b.call({ onlyIfNewer: true, whenIdle: true })).status, 202, 'the page asks for it this way');
+    asked.add('POST /api/restart/cancel');   // (asked of this test's own board, not through ask())
+    const off = await b.post('/api/restart/cancel', {});
+    assert.deepStrictEqual([off.status, off.json, (await b.ping()).restartQueued], [200, { ok: true, cancelled: true }, undefined]);
+    busy = [];
+    await wait(300);
+    assert.strictEqual(spawned.length, 4, 'nothing restarted after it was called off');
+    assert.deepStrictEqual((await b.post('/api/restart/cancel', {})).json, { ok: true, cancelled: false });
   } finally { busy = []; b.s.close(); }
   // sameToo: started again on the same version (/session-board: the code on disk now); never onto an older one
   const c = await mk(root(VERSION));

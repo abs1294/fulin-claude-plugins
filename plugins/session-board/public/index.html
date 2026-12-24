@@ -16527,7 +16527,7 @@ function drawWar() {
   drawList();
   drawMonth();
   loadUsage(false);
-  pollWar();
+  pollWar(true);
 }
 
 /* ── this computer's memory or processor over the point set (lib/machine.js): said at the top of whatever page is open, as
@@ -17008,9 +17008,14 @@ function warTabs(box, from) {
   pick(panels.some((p) => p.key === warTab) ? warTab : panels[0].key);
 }
 
-async function pollWar() {
+// One at a time, and from the poll no more often than every 15 seconds: asked every 3 seconds whether or not the one
+// before had come back, they piled up on a board that took seconds to answer each (measured 2026-12-24: three at once
+// came back at 4, 10 and 15 seconds and nothing else was answered meanwhile). now: the page was just opened - asked at once.
+async function pollWar(now) {
+  if (pollWar.out || (!now && Date.now() - (pollWar.at || 0) < 15000)) return;
+  pollWar.out = true; pollWar.at = Date.now();
   let r;
-  try { r = await api('/api/warroom'); } catch (e) { return; }
+  try { r = await api('/api/warroom'); } catch (e) { return; } finally { pollWar.out = false; }
   if (view !== 'war' || !r.ok) return;
   war = r.data;
   fillWar();
@@ -17115,17 +17120,62 @@ function unsavedWork() {
 // 「有新版本，點我更新」 (asked 2026-11-20, a floating button; named 「重啟更新」 before): the plugins brought up to date, then the board started again on its
 // newest version - from the page, because typed in a conversation on the board /session-board stops itself (the
 // conversation running it is busy, and ending the board would end it). Not restarted while a conversation is working:
-// those are named, and the button is pressed again once they are done.
+// those are named, and the board restarts by itself once they are done (whenIdle, 2026-12-25; before, 「做完再按一次這個
+// 鈕」: left to you to remember, and with conversations always at work the board stayed versions behind). Pressed again
+// while it waits, the wait is called off.
 let boardVersion = '';   // the board's own, as it last said
 const updateFab = { draw() {} };
+// What the board answered /api/restart, as it is said. state: 'queued' (202: it waits for those at work and restarts by
+// itself), 'blocked' (409 with who is at work - a board asked without whenIdle), 'failed', 'same' (nothing newer), 'going'.
+function restartSaid(r, sum) {
+  const d = r.data || {}, head = 'plugin：' + sum + '。';
+  const who = (d.active || []).map((a) => '「' + String(a.title || a.sessionId).slice(0, 30) + '」').join('、');
+  if (r.status === 202 || d.queued) return { state: 'queued', bad: false, text: head + '看板有新版 ' + d.newest + '：' + who + ' 還在做事，等做完看板會自己重開（最多等 ' + (d.waitMinutes || 30) + ' 分鐘）。不想等了，再按一次這個鈕取消' };
+  if (r.status === 409 && d.active) return { state: 'blocked', bad: true, text: head + '看板有新版 ' + d.newest + '，但沒有重開：' + who + ' 還在做事，重開會中斷它。做完再按一次這個鈕' };
+  if (!r.ok) return { state: 'failed', bad: true, text: head + '看板沒有重開：' + (d.error || r.status) };
+  if (!d.restarted) return { state: 'same', bad: false, text: head + '看板已是最新版 ' + d.version };
+  return { state: 'going', bad: false, text: head + '看板從 ' + d.from + ' 換成 ' + d.to + '，重開中…' };
+}
 (function () {
   let words = '有新版本，點我更新', need = false, tip = '', items = 0, parts = [], boardNew = '', pmHere = true;
   const b = el('button', 'upd-fab'); b.type = 'button'; b.title = '有新版本：按一下把 plugin 更新到最新，看板有新版就重開'; b.setAttribute('aria-label', '有新版本，點我更新');
   b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/></svg><span>有新版本，點我更新</span>';
-  let busy = false;
+  let busy = false, queued = false;   // queued: the board is waiting for the conversations at work, then restarts by itself
+  // Looked at every 5 seconds while it waits: the new version answering (the page reloads by itself: poll, pageTag), or
+  // no longer waiting on the same version - given up after its half hour, or called off elsewhere - which is said.
+  // (Twice in a row: in its last moment the board is not "waiting" and not yet restarted.) Restarted on the version it
+  // had (/session-board asks for that too): another process answers, told by its pid - not "did not restart".
+  const waitQueued = async (from, pid) => {
+    if (queued) return;
+    queued = true; updateFab.draw();
+    const ask = async () => { try { return await (await fetch('/api/ping', { headers: { 'x-board-token': TOKEN } })).json(); } catch (e) { return null; } };
+    if (pid == null) { const p = await ask(); if (p && p.app === 'session-board' && p.version === from) pid = p.pid; }
+    for (let gone = 0; ;) {
+      await new Promise((ok) => setTimeout(ok, 5000));
+      if (!queued) return;
+      const p = await ask();
+      if (!queued) return;
+      if (!p || p.app !== 'session-board') continue;   // restarting just now, or the network away
+      if (p.version !== from) { queued = false; updateFab.draw(); return; }
+      if (pid != null && p.pid != null && p.pid !== pid) { queued = false; updateFab.draw(); say('看板已經重開（版本一樣是 ' + from + '）'); return; }
+      if (p.restartQueued) { gone = 0; continue; }
+      if (++gone < 2) continue;
+      queued = false; updateFab.draw();
+      say('看板沒有重開：等到時間到了一直有對話在做事（或在別處取消了），' + from + ' 照常在跑。要再等，再按一次更新', true);
+      return;
+    }
+  };
   b.addEventListener('click', async () => {
     if (busy) return;
     if (pageNewer) return down ? say('看板程序沒有回應，等它開回來再重新整理', true) : reloadKeepingDrafts(true);
+    if (queued) {
+      busy = true;
+      const c = await api('/api/restart/cancel', {});
+      busy = false;
+      if (c.ok) { queued = false; updateFab.draw(); say(c.data.cancelled ? '已取消：看板不會自己重開了' : '看板已經沒有在等了'); }
+      else say(c.status === 404 ? '這一版的看板還不能取消：對話做完它就會自己重開（最多再等半小時）' : '沒有取消成功：' + (c.data.error || c.status), true);
+      return;
+    }
     busy = true; b.classList.add('busy'); b.setAttribute('aria-busy', 'true');
     const lbl = b.querySelector('span:not(.ld)'); if (lbl) lbl.textContent = '更新中…'; ldAdd(b);   // in place of its own icon
     const done = () => { busy = false; b.classList.remove('busy'); b.removeAttribute('aria-busy'); for (const x of b.querySelectorAll('.ld')) x.remove(); updateFab.draw(); };
@@ -17137,15 +17187,12 @@ const updateFab = { draw() {} };
       if (!u.ok && u.status === 409 && /plugin-manager/.test(String(u.data.error || ''))) { pmHere = false; u.ok = true; u.data = { summary: '沒有更新（這台電腦沒有裝 plugin-manager）' }; }
       if (!u.ok) { say('plugin 沒有更新成功：' + (u.data.error || u.status), true); return done(); }
       const sum = u.data.summary || '都已是最新版';
-      const r = await api('/api/restart', { onlyIfNewer: true });
-      if (r.status === 409) {
-        const who = (r.data.active || []).map((a) => '「' + String(a.title || a.sessionId).slice(0, 30) + '」').join('、');
-        say('plugin：' + sum + '。看板有新版 ' + r.data.newest + '，但沒有重開：' + who + ' 還在做事，重開會中斷它。做完再按一次這個鈕', true);
-        return done();
-      }
-      if (!r.ok) { say('plugin：' + sum + '。看板沒有重開：' + (r.data.error || r.status), true); return done(); }
-      if (!r.data.restarted) { say('plugin：' + sum + '。看板已是最新版 ' + r.data.version); need = false; return done(); }   // shown again only if the next check finds more
-      say('plugin：' + sum + '。看板從 ' + r.data.from + ' 換成 ' + r.data.to + '，重開中…');
+      const r = await api('/api/restart', { onlyIfNewer: true, whenIdle: true });
+      const told = restartSaid(r, sum);
+      say(told.text, told.bad);
+      if (told.state === 'queued') { done(); waitQueued(r.data.version); return; }
+      if (told.state === 'same') need = false;   // shown again only if the next check finds more
+      if (told.state !== 'going') return done();
       // the new one answering with the new version: the page reloads (the boxes' words kept as drafts)
       let oldSeen = 0;
       for (let i = 0; i < 60; i++) {
@@ -17237,10 +17284,10 @@ const updateFab = { draw() {} };
   updateFab.draw = () => {
     if (busy) return;
     wordsNow();
-    const say1 = pageNewer ? '看板有新版，點我重新整理' : words, lb = b.querySelector('span:not(.ld)'), show = pageNewer || need;
+    const say1 = pageNewer ? '看板有新版，點我重新整理' : queued ? '對話做完就自動重開，按一下取消' : words, lb = b.querySelector('span:not(.ld)'), show = pageNewer || queued || need;
     if (lb.textContent !== say1) { lb.textContent = say1; shape = ''; }
-    b.title = pageNewer ? '你有卡片還沒回覆、有填到一半的欄位，或有只留在這一頁的東西（還沒送出的附件、暫存、收件引用、語音輸入的字），所以沒有自動重新整理' : tip;
-    b.setAttribute('aria-label', pageNewer ? say1 : say1 + '（有 ' + items + ' 項可以更新）');
+    b.title = pageNewer ? '你有卡片還沒回覆、有填到一半的欄位，或有只留在這一頁的東西（還沒送出的附件、暫存、收件引用、語音輸入的字），所以沒有自動重新整理' : queued ? '看板在等正在做事的對話做完，做完就自己重開換成新版。按一下：不等了，不重開' : tip;
+    b.setAttribute('aria-label', pageNewer || queued ? say1 : say1 + '（有 ' + items + ' 項可以更新）');
     if (b.hidden === show) { b.hidden = !show; shape = ''; }
     place();
   };
@@ -17259,6 +17306,8 @@ const updateFab = { draw() {} };
   };
   updateFab.want = want;   // (asked again at once when 對外連線 is switched on the settings page)
   want(); setInterval(want, 300000);
+  // one already waiting when the page opens (asked on another page, or by /session-board): shown here too
+  if (TOKEN) api('/api/ping').then((r) => { if (r.ok && r.data.restartQueued) waitQueued(r.data.version, r.data.pid); }).catch(() => {});
 })();
 // The words in the board conversations' boxes, saved as their drafts (they come back after the reload); then reloaded.
 async function reloadKeepingDrafts(pressed) {

@@ -89,17 +89,22 @@ function turnsOf(items, o = {}) {
 const clip = (s, n) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
 
 // sessions: the list from buildSessions.
+// opts.only 'usage': the figures of each session and nothing else - no transcript is looked for or opened, `live` and
+// `turns` are empty lists. That is all the war room's page draws (public/index.html reads war.usage only), and the rest
+// was nearly all of the time: measured 2026-12-24 with 97 conversations, 4.0 of 4.2 seconds went to reading every
+// transcript for the turns, each time, while the board answered nothing else (a /api/ping sent with it waited 7.2 s).
 function build(sessions, opts = {}, now = Date.now()) {
   const o = Object.assign({}, DEFAULTS, opts);
   const live = [];
   const usage = [];
   const turns = [];
+  const whole = o.only !== 'usage';
   for (const s of sessions) {
-    const file = findTranscript(s.sessionId, s.cwd, o.projectsDir);
+    const file = whole ? findTranscript(s.sessionId, s.cwd, o.projectsDir) : null;
     const hist = file ? cachedHistory(file, { max: TURN_ITEMS, hide: o.hideOf ? o.hideOf(s.sessionId) : undefined }) : { items: [], more: false };
     // "background": the turn is over but work it started is still running. That is still a session at work.
     const busy = s.status === 'busy' || s.status === 'background';
-    if (busy) {
+    if (busy && whole) {
       let quietMs = 0;
       try { if (file) quietMs = Math.max(0, now - fs.statSync(file).mtimeMs); } catch (e) {}
       live.push({

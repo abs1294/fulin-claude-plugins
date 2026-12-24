@@ -583,6 +583,7 @@ const cache = new Map();
 // 2026-12-08: 0 of 20 found, 300 ms each time). A page of 32 MB of Chinese takes the whole budget and more: not kept, read
 // again when asked for - what it really takes, not counted as less to keep it.
 const CACHE_BYTES = 64 * 1024 * 1024;
+const CACHE_ENTRIES = 400;
 // What the items take in memory, near enough: a string with any character past Latin-1 is kept at two bytes a character,
 // one at one byte (review 2026-12-08: counted as characters, a page of Chinese replies held twice its count - 44.5 MB
 // counted, 88 MB of heap); each item's own fields - its id, role, time - counted with it.
@@ -599,8 +600,10 @@ function cachedHistory(file, o) {
   cacheDrop(key);
   const bytes = heapOf(res.items);
   cache.set(key, { size: st.size, mtimeMs: st.mtimeMs, res, bytes }); cacheBytes += bytes;
-  // One entry per session being looked at or listed in the war room; drop the oldest beyond that, or beyond the bytes.
-  while (cache.size > 40 || cacheBytes > CACHE_BYTES) cacheDrop(cache.keys().next().value);
+  // One entry per page of a session being looked at; drop the oldest beyond that, or beyond the bytes. The bytes are the
+  // bound that matters (above); the count was 40 and, with more conversations than that on the list, each one read pushed
+  // another out and none was ever found again (measured 2026-12-24, 97 conversations: 94 read, 0 found, every round).
+  while (cache.size > CACHE_ENTRIES || cacheBytes > CACHE_BYTES) cacheDrop(cache.keys().next().value);
   return res;
 }
 cachedHistory.held = () => ({ entries: cache.size, bytes: cacheBytes });

@@ -519,6 +519,14 @@ const nextSteps = (inst, folder) => NEXT.filter((n) => installedFor(inst, n.plug
 function createServer(token, port, deps = {}) {
   // eslint-disable-next-line no-shadow
   const { openUrl: openWeb, focusWindow, closeWindow, pickFolder, openTerminal, powershell, convertOffice, procTable: osProcs, spawn, autostart, Keepalive, Notify, kill: osKill, exit: osExit, shell: runShell, gitRun, btw: askAside, explain: explainAside, wishRun, pluginInstall } = Object.assign({}, REAL_OUT, deps.out);
+  // Whether the keep-alive task and the notification click are set up: asked of Windows (schtasks.exe, reg.exe - each run
+  // to its end before the board answers anything else: about 50 and 33 ms, measured 2026-12-24) once a minute, not for
+  // every /api/config - an open page asks that each minute, the settings page each time it opens. Asked again at once
+  // after their switch is pressed (setupForget): the settings page opened again says them as they are now.
+  const setupSeen = { keep: null, click: null };
+  const seenFor = (k, read) => { const c = setupSeen[k], now = Date.now(); if (c && now - c.at < 60000) return c.v; const v = read(); setupSeen[k] = { at: now, v }; return v; };
+  const keepOn = () => seenFor('keep', () => Keepalive.isOn()), clickSet = () => seenFor('click', () => Notify.isRegistered());
+  const setupForget = () => { setupSeen.keep = null; setupSeen.click = null; };
   const allowedHosts = new Set([`${HOST}:${port}`, `localhost:${port}`]);
   // Who may talk to the board at all: this computer, and - when reaching it through Tailscale is switched on - only the
   // devices of your own Tailscale account (lib/remote.js). Checked before anything else, the key after it.
@@ -1340,6 +1348,12 @@ function createServer(token, port, deps = {}) {
   let dm = { at: 0, v: '' };
   const defaultMode = () => { if (Date.now() - dm.at > 60000) { let v = ''; try { const j = JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude', 'settings.json'), 'utf8')); v = String((j.permissions && j.permissions.defaultMode) || ''); } catch (e) {} dm = { at: Date.now(), v }; } return dm.v; };
   const find = (sid) => { fresh(); return sessions().find((x) => x.sessionId === sid); };
+  // For a read (a conversation's messages, figures, compactions, a step, a picture, its changes - they use its id and
+  // folder, which do not change): the list as it is kept, at most a second old; only one not on it - made a moment ago -
+  // is looked for on a new list. find() throws the kept list away each time: measured 2026-12-24 with 97 conversations,
+  // /api/stats (asked every 6 seconds by an open conversation) took 205 to 409 ms and the board answered nothing else
+  // meanwhile, all of it the list built again. What acts on a conversation still uses find().
+  const look = (sid) => sessions().find((x) => x.sessionId === sid) || find(sid);
   let looking = false;
   const ended = deps.readEnded || endedReader();
   const watch = async () => {
@@ -2342,7 +2356,7 @@ function createServer(token, port, deps = {}) {
           return send(res, 200, t);
         }
         if (p === '/api/messages') {
-          const s = find(String(q.get('sid') || ''));
+          const s = look(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
           const ch0 = channels.get(s.sessionId);
           if (ch0 && isTurnProvider(ch0.provider)) {
@@ -2409,8 +2423,8 @@ function createServer(token, port, deps = {}) {
           catch (e) { return send(res, 500, { ok: false, error: '清冊讀不到：' + String((e && e.message) || e).slice(0, 160) }); }
         }
         if (p === '/api/assets/verify') return send(res, 200, { ok: true, job: verifyJob });
-        if (p === '/api/config') return send(res, 200, { config: config.load(), file: config.CONFIG_FILE, keepAlive: Keepalive.isOn(), keepAliveEvery: Keepalive.EVERY_MIN, autoStart: autostart.isOn(), autoStartFile: autostart.fileShown ? autostart.fileShown() : path.join(autostart.startupDir(), autostart.NAME),
-          notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered(), notifyOwnChain: Notify.ownChainPresent(), showFork: config.value('showFork', false) === true, autoHideDays: autoHideDays(), prefs: prefs(), integrations: integrationsNow(),
+        if (p === '/api/config') return send(res, 200, { config: config.load(), file: config.CONFIG_FILE, keepAlive: keepOn(), keepAliveEvery: Keepalive.EVERY_MIN, autoStart: autostart.isOn(), autoStartFile: autostart.fileShown ? autostart.fileShown() : path.join(autostart.startupDir(), autostart.NAME),
+          notify: config.value('notify', true) !== false, notifyClick: clickSet(), notifyOwnChain: Notify.ownChainPresent(), showFork: config.value('showFork', false) === true, autoHideDays: autoHideDays(), prefs: prefs(), integrations: integrationsNow(),
           httpsUrl: config.value('remoteTailscale', false) === true ? await httpsUrl() : '',
           remote: Object.assign({ on: config.value('remoteTailscale', false) === true }, server.remoteState(), q.get('devices') === '1' ? { tailscale: await (deps.remoteInfo || Remote.info)() } : {}) });
         // The lines of 「一律不列出的資料夾」 that leave this folder out, matched the way the list is used (a name, ~/…, quoted,
@@ -2450,7 +2464,7 @@ function createServer(token, port, deps = {}) {
         // What one tool call of a conversation actually did (lib/history.js toolDetailAt): asked for when its line is opened.
         // One picture of a message, out of the session's transcript (lib/history.js imageAt): asked for when the message is drawn.
         if (p === '/api/image') {
-          const s = find(String(q.get('sid') || ''));
+          const s = look(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
           const own = channels.picture ? channels.picture(s.sessionId, String(q.get('id') || ''), Number(q.get('i'))) : null;   // one the board has itself: just sent, not taken in, or a Codex/Copilot/Gemini message's
           const file = own ? null : S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
@@ -2460,7 +2474,7 @@ function createServer(token, port, deps = {}) {
           return res.end(im.bytes);
         }
         if (p === '/api/tool') {
-          const s = find(String(q.get('sid') || ''));
+          const s = look(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
           // a Codex/Copilot/Gemini conversation has no Claude transcript: what its step returned (on a failure, the
           // error's own words) is in the board-kept log, as the page got it live - capped there (lib/chat.js _turnLog,
@@ -2477,7 +2491,7 @@ function createServer(token, port, deps = {}) {
         // What a session changed (lib/changes.js): the files it edited or wrote, read out of its own transcript - and,
         // apart from that, what is uncommitted in its folder according to git, whoever changed it.
         if (p === '/api/changes' || p === '/api/changes/file' || p === '/api/changes/git' || p === '/api/changes/gitfile') {
-          const s = find(String(q.get('sid') || ''));
+          const s = look(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
           if (p === '/api/changes/git') return send(res, 200, isDir(s.cwd) ? await Changes.gitChanges(s.cwd, gitRun) : { repo: false, reason: '這個 session 的資料夾已經不存在' });
           if (p === '/api/changes/gitfile') { const r = isDir(s.cwd) ? await Changes.gitFileDiff(s.cwd, String(q.get('path') || ''), gitRun) : { ok: false, error: '這個 session 的資料夾已經不存在' }; return send(res, r.ok ? 200 : 404, r); }
@@ -2543,7 +2557,7 @@ function createServer(token, port, deps = {}) {
             { key: 'goal2tell', name: 'goal2 做完回報', what: '交給 goal2 的事做完、起它的那個對話已經沒在等時，把結果送回那個對話（需要 goal2 0.8.0 以上）', every: '每 60 秒', on: !deps.noSchedules && goal2Here, last: goalToldAt, where: '', missing: goal2Here ? '' : '這台電腦沒有裝 goal2' },
             { key: 'monthly', name: '月用量存檔', what: '把上個月的用量算好存起來，用量頁不用每次重算', every: '每 6 小時看一次', on: !!keeper, last: null, where: '' },
             { key: 'workdays', name: '假日行事曆', what: '有「工作天」排程時，抓今年與明年的國定假日', every: '每天一次', on: outOn('outboundHolidays') && schedules.list().some((s) => s.enabled && s.kind === 'custom' && s.rule && (s.rule.workday || /LW|FW/.test(s.rule.cron))), last: null, where: '' },
-            { key: 'keepalive', name: '看板守護', what: '看板沒在跑時自動把它開回來（Windows 工作排程 SessionBoardKeepAlive）', every: '每 ' + Keepalive.EVERY_MIN + ' 分鐘', on: !!Keepalive.isOn(), last: null, where: 'settings' },
+            { key: 'keepalive', name: '看板守護', what: '看板沒在跑時自動把它開回來（Windows 工作排程 SessionBoardKeepAlive）', every: '每 ' + Keepalive.EVERY_MIN + ' 分鐘', on: !!keepOn(), last: null, where: 'settings' },
           ];
           return send(res, 200, { jobs });
         }
@@ -2628,9 +2642,11 @@ function createServer(token, port, deps = {}) {
         if (p === '/api/warroom') {
           const now = Date.now();
           if (now - war.at > 2500) {
-            const data = W.build(sessions(), { windows: channels.modelWindows, limit: limitFor, hideOf: (sid) => { const ch = channels.get(sid); return ch && Array.isArray(ch.rewinds) && ch.rewinds.length ? ch.rewinds : undefined; } }, now);
+            // only: 'usage' - what the page draws (lib/warroom.js build). Kept from when it was done: kept from when it
+            // began, a build longer than the 2.5 seconds was never found again and every request built its own.
+            const data = W.build(sessions(), { only: 'usage', windows: channels.modelWindows, limit: limitFor }, now);
             data.quota = quota();
-            war = { at: now, data };
+            war = { at: Date.now(), data };
           }
           return send(res, 200, war.data);
         }
@@ -2677,13 +2693,13 @@ function createServer(token, port, deps = {}) {
         // Figures for one conversation, shown above it: cost, tokens, compactions, context in use, ...
         // 「壓縮 N 次」: each compaction's summary (everyone has it) and, where harness writes them, its handoff letter
         if (p === '/api/compactions') {
-          const s = find(String(q.get('sid') || ''));
+          const s = look(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { ok: false, error: 'session not found' });
           const r = await Compactions.list(S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir), s.sessionId);
           return send(res, r.ok ? 200 : 404, r);
         }
         if (p === '/api/stats') {
-          const s = find(String(q.get('sid') || ''));
+          const s = look(String(q.get('sid') || ''));
           if (!s) return send(res, 404, { error: 'session not found' });
           const file = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
           const st = sessionStats(s.sessionId, S.DEFAULTS.stateDir, statsExtra(s.cwd));
@@ -3782,7 +3798,7 @@ function createServer(token, port, deps = {}) {
           if (!a.ok) return send(res, 500, a);
         }
         if (r.ok && typeof body.keepAlive === 'boolean') {
-          const k = Keepalive.set(body.keepAlive, path.join(__dirname, 'scripts', 'start.js'));
+          const k = Keepalive.set(body.keepAlive, path.join(__dirname, 'scripts', 'start.js')); setupForget();
           if (!k.ok) return send(res, 500, k);
         }
         if (r.ok && typeof body.showFork === 'boolean') config.setValue('showFork', body.showFork);
@@ -3814,10 +3830,10 @@ function createServer(token, port, deps = {}) {
         // Notifications: the setting, and the address scheme a click on one goes through.
         if (r.ok && typeof body.notify === 'boolean') {
           config.setValue('notify', body.notify);
-          const n = body.notify ? Notify.register(__dirname) : Notify.unregister();
+          const n = body.notify ? Notify.register(__dirname) : Notify.unregister(); setupForget();
           if (!n.ok) return send(res, 500, n);
         }
-        return send(res, r.ok ? 200 : 400, Object.assign(r, { prefs: prefs(), autoStart: autostart.isOn(), notify: config.value('notify', true) !== false, notifyClick: Notify.isRegistered(), ...(hooksOff ? { hooksOff } : {}) }));
+        return send(res, r.ok ? 200 : 400, Object.assign(r, { prefs: prefs(), autoStart: autostart.isOn(), notify: config.value('notify', true) !== false, notifyClick: clickSet(), ...(hooksOff ? { hooksOff } : {}) }));
       }
       if (p.startsWith('/api/inbox/')) {
         if (!inbox) return send(res, 404, { ok: false, error: '收件功能沒有啟用' });
@@ -4042,7 +4058,7 @@ function createServer(token, port, deps = {}) {
         return send(res, 200, await restore(sids, body.to === 'board' ? 'board' : 'terminal', body.continue === undefined ? config.load().autoContinue : body.continue === true));
       }
       if (p === '/api/files/check') {
-        const s = sid ? find(sid) : null;
+        const s = sid ? look(sid) : null;   // (a read: the conversation's folder)
         // base: the folder a relative path is from, when it is not a conversation's (the CLAUDE.md panel: the file's own)
         const base = !s && typeof body.base === 'string' && path.isAbsolute(body.base) && !F.isNetworkPath(body.base) && isDir(body.base) ? body.base : '';
         return send(res, 200, { files: F.check(body.paths, s ? s.cwd : base) });
@@ -4190,6 +4206,10 @@ function createServer(token, port, deps = {}) {
         restartNow(plan, q);
         return send(res, 200, { ok: true, restarted: true, from: VERSION, to: plan.newest });
       }
+      // A restart waiting for the conversations to be done (whenIdle), called off: the page's button pressed again
+      // (2026-12-25). An address of its own, not a word in /api/restart's body: a board from before this would not know
+      // the word and would restart at once.
+      if (p === '/api/restart/cancel') { const was = !!restartQueue; restartCancel(); return send(res, 200, { ok: true, cancelled: was }); }
       if (p === '/api/shutdown') {
         // Stopping the board ends every conversation process it runs, and with
         // them any turn in progress and any background work (a restart on
