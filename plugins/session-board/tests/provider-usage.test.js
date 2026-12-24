@@ -180,6 +180,11 @@ test('aggregate: every Copilot conversation on this computer when there is such 
   assert.strictEqual(JSON.stringify(all), kept, 'the file\'s own rows are not changed');
   assert.strictEqual(P.aggregate(convs, '2026-12', null, null, Object.assign({}, all, { noCredits: 1 })).rows[2].creditsPartial, true);
   for (const none of [null, Object.assign({}, all, { runs: 0, turns: 0, sessions: [] })]) assert.strictEqual(P.aggregate(convs, '2026-12', null, null, none).rows[2].all, undefined);
+  // Gemini the same way, with how the month compared
+  const gem = [{ sessionId: 'g1', title: '看板的', provider: 'gemini', geminiSessionId: 'cp', geminiUsage: P.emptyGemini(), createdAt: at, log: [] }];
+  const g = P.aggregate(gem, '2026-12', null, null, null, Object.assign({}, all, { credits: undefined, premiumRequests: undefined, check: { runs: 2, off: 0 } })).rows[3];
+  assert.deepStrictEqual([g.all, g.tokens, g.turns, g.noTokens, g.credits, g.premiumRequests, g.conversations, g.check.runs], [true, 900, 5, 2, null, null, 2, 2]);
+  assert.deepStrictEqual(g.list.map((x) => [x.sessionId, x.source]), [['', 'other'], ['g1', 'board']]); assert.strictEqual(row.check, null);
   // Codex's: how many are left out; a file from before they were counted does not say 0
   const cx = { v: 1, at: 1, month: '2026-12', turns: 3, tokens: 10, runs: 1, sessions: [['r', 'p', 'exec', 10, 3, 9]] };
   assert.strictEqual(P.aggregate([], '2026-12', null, cx).rows[1].noTokens, null);
@@ -194,6 +199,29 @@ test('claudeCheck: the month as it was compared; none yet, another shape or anot
     assert.strictEqual(ask('2026-12'), null);
     fs.writeFileSync(f, JSON.stringify({ v: 1, at: 5, unread: 2, months: { '2026-12': { records: 9, compared: 9, low: 1 } } }));
     assert.deepStrictEqual(ask('2026-12'), { records: 9, compared: 9, low: 1, at: 5, unread: 2 }); assert.strictEqual(ask('2026-11'), null);
+    // a tool's month brings its own along
+    fs.mkdirSync(path.join(D, 'gemini')); const T = path.join(H, 't.js'); fs.writeFileSync(T, '');
+    fs.writeFileSync(path.join(D, 'gemini', '2026-12.json'), JSON.stringify({ v: 1, at: 1, month: '2026-12', sessions: [] }));
+    const month = () => JSON.parse(require('child_process').spawnSync(process.execPath, ['-e', 'require(' + JSON.stringify(path.resolve(__dirname, '..', 'lib', 'provider-usage.js')) + ').geminiMonth("2026-12", true, { tool: ' + JSON.stringify(T) + ' }).then((x) => console.log(JSON.stringify(x)))'], { encoding: 'utf8', env: Object.assign({}, process.env, { USERPROFILE: H, HOME: H }) }).stdout);
+    assert.strictEqual(month().check, null);
+    fs.writeFileSync(path.join(D, 'gemini', 'check.json'), JSON.stringify({ v: 1, at: 6, unread: 0, months: { '2026-12': { runs: 3, compared: 3, gone: 0, off: 0, tok: 0 } } }));
+    assert.deepStrictEqual(month().check, { runs: 3, compared: 3, gone: 0, off: 0, tok: 0, at: 6, unread: 0 });
     fs.writeFileSync(f, '{half'); assert.strictEqual(ask('2026-12'), null);
   } finally { fs.rmSync(H, { recursive: true, force: true }); }
+});
+
+test('the collectors are found, asked and read without being told where they are (2026-12-24: 1.19.0\'s were not)', (t) => {
+  const fs = require('fs'), path = require('path'), beside = path.resolve(__dirname, '..', '..', 'cc-statusline'); if (!fs.existsSync(path.join(beside, 'scripts', 'gemini-usage.js'))) return t.skip('no cc-statusline beside');
+  const H = require('./_tmp').tmpDir('sb-find-');
+  // one installed, whose file has not the word in it
+  const inst = path.join(H, 'cc'), list = path.join(H, 'i.json'); fs.mkdirSync(path.join(inst, 'scripts'), { recursive: true }); fs.writeFileSync(path.join(inst, 'scripts', 'codex-usage.js'), 'main(1);');
+  fs.writeFileSync(list, JSON.stringify({ plugins: { 'cc-statusline@fulin-plugins': [{ version: '1.19.0', installPath: inst }] } }));
+  assert.strictEqual(P.findUsage('codex', { here: path.join(H, 'x', 'y'), installed: list }), path.join(inst, 'scripts', 'codex-usage.js'));
+  assert.strictEqual(P.findUsage('gemini', { here: path.join(H, 'x', 'y'), installed: list }), null, 'a version without it');
+  for (const n of ['codex', 'copilot', 'gemini']) {
+    // boards already out look for the word
+    assert.ok(require('../lib/quota').findTool(path.join('scripts', n + '-usage.js')), n + ': found by an older board');
+    const r = require('child_process').spawnSync(process.execPath, ['-e', 'const d = new Date(), P = require(' + JSON.stringify(path.resolve(__dirname, '..', 'lib', 'provider-usage.js')) + '); P.' + n + 'Month(d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"), true).then((x) => console.log(JSON.stringify(x)))'], { encoding: 'utf8', env: Object.assign({}, process.env, { USERPROFILE: H, HOME: H, CODEX_HOME: '', COPILOT_HOME: '', GEMINI_CLI_HOME: '' }) });
+    const x = JSON.parse(r.stdout); assert.ok(x, n + ' ' + r.stderr); assert.deepStrictEqual([x.v, x.tokens, x.sessions, x.check], [1, 0, [], null], n);
+  }
 });

@@ -33,10 +33,14 @@ try {
   // turns no token count came for are told apart, and a store of the version before is read again - without losing the log that is gone
   check(d.noTokens === 0, 'all with their count', d.noTokens);
   const own = path.join(H, '.claude', 'usage-data', 'codex', '.own.json'), was = JSON.parse(fs.readFileSync(own, 'utf8'));
-  check(was.v === 1 && was.read === 2, 'an older version still running takes the store for its own (another v it would start over, without the log that is gone)', [was.v, was.read]); delete was.read;
+  check(was.v === 1 && was.read === 3, 'an older version still running takes the store for its own (another v it would start over, without the log that is gone)', [was.v, was.read]); delete was.read;
   for (const f of Object.values(was.files)) for (const m of Object.values(f.months)) delete m.noTokens;
   fs.writeFileSync(own, JSON.stringify(was)); fs.appendFileSync(path.join(D, 'rollout-c.jsonl'), start(dec) + start(dec));
   r = go(); { const m = month('2026-12'); check(r.read === 2 && m.tokens === 300 && m.noTokens === 2 && m.sessions.find((s) => s[0] === 'c')[6] === 2, 'turns without a count', [r, m]); }
+  // resumed: the total starts again, at more than it had come to before - all of it counts, not the difference; told again, once
+  fs.writeFileSync(path.join(D, 'rollout-r.jsonl'), meta('r', 'codex_exec', 'exec') + start(dec) + count(dec, T(100), T(100)) + start(dec) + count(dec, T(150), T(150)) + count(dec, T(150), T(150)) + count(dec, { input_tokens: 170, cached_input_tokens: 85, output_tokens: 20, reasoning_output_tokens: 10, total_tokens: 190 }, T(20)));
+  go(); { const m = month('2026-12'), x = m.sessions.find((s) => s[0] === 'r'); check(x[3] === 300, 'counted from the start again', x); }
+  fs.unlinkSync(path.join(D, 'rollout-r.jsonl')); { const j = JSON.parse(fs.readFileSync(own, 'utf8')); delete j.files['rollout-r.jsonl']; fs.writeFileSync(own, JSON.stringify(j)); }
   // $CODEX_HOME as ~/..., and a relative one: both from the home folder
   for (const [v, id, sum] of [['~/cx', 'd', 340], ['cy', 'e', 380]]) {
     const at = path.join(H, v.replace('~/', ''), 'sessions'); fs.mkdirSync(at, { recursive: true });

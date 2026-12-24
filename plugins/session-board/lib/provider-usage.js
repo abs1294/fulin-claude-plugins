@@ -16,6 +16,7 @@
 //             and per-call tokens added only when a call actually reported them.
 //   Gemini  - like Codex (2026-12-18): a resumed run's stats may be the session's running
 //             total (unverified), so replace and leave the positive difference; never over.
+// With a cc-statusline that collects them, all three are every run on this computer instead (toolMonth): the buckets are what is shown without.
 // Cumulative usage from before there were buckets cannot be told apart by month: aggregate()
 // calls it unknown for a month it could belong to, instead of dumping it into this month or
 // pretending it is 0. Claude's row is not computed here from anything new: the caller passes
@@ -148,9 +149,9 @@ const sumBuckets = (u, f) => Object.values(monthsOf(u)).reduce((n, b) => n + (b 
 // cc-statusline's records as lib/monthly.js already added them up, or null when there is none.
 // -> {month, rows: [claude, codex, copilot, gemini]}; each row's figures are numbers, or null for
 // unknown, with *Partial saying the number is only the part that was reported / attributable.
-// codexAll, copilotAll: every run of the month on this computer, cc-statusline's file (toolMonth below); none: the board's own only.
+// codexAll, copilotAll, geminiAll: every run of the month on this computer, cc-statusline's file (toolMonth below); none: the board's own only.
 // noTokens: turns the tool itself wrote no token count for (null: not told) - used something, and are in no figure.
-function aggregate(convs, ym, claudeTotal, codexAll, copilotAll) {
+function aggregate(convs, ym, claudeTotal, codexAll, copilotAll, geminiAll) {
   const list = Array.isArray(convs) ? convs : [];
   const [y, m] = String(ym || '').split('-').map(Number);
   const from = new Date(y, m - 1, 1).getTime(), to = new Date(y, m, 1).getTime();
@@ -209,10 +210,10 @@ function aggregate(convs, ym, claudeTotal, codexAll, copilotAll) {
     if (!all || !(all.runs > 0) || !(all.turns >= num(row.turns))) return;
     const mine = new Map(list.filter((c) => c && c.provider === row.provider && idOf(c)).map((c) => [idOf(c), c]));
     const by = (i) => { const m = new Map(); for (const s of all.sessions) { const x = m.get(s[i]) || { name: s[i], tokens: 0, turns: 0, runs: 0 }; x.tokens += s[3]; x.turns += s[4]; x.runs++; m.set(s[i], x); } return [...m.values()].sort((a, b) => b.tokens - a.tokens); };
-    // (Copilot does not say who started one: the board knows its own)
+    // (Copilot and Gemini do not say who started one: the board knows its own)
     if (o.board) all = Object.assign({}, all, { sessions: all.sessions.map((s) => Object.assign(s.slice(), { 2: mine.has(s[0]) ? 'board' : 'other' })) });
     Object.assign(row, {
-      all: true, at: all.at, tokens: num(all.tokens), tokensPartial: false, turns: num(all.turns), turnsPartial: false, noTokens: knownNum(all.noTokens),
+      all: true, at: all.at, check: all.check || null, tokens: num(all.tokens), tokensPartial: false, turns: num(all.turns), turnsPartial: false, noTokens: knownNum(all.noTokens),
       conversations: all.runs, legacy: 0, sources: by(2), projects: by(1).slice(0, 15), projectsTotal: by(1).length,
       list: all.sessions.slice(0, 30).map((s) => { const c = mine.get(s[0]); return { sessionId: c ? c.sessionId : '', title: c && typeof c.title === 'string' ? c.title : '', project: s[1], source: s[2], at: s[5], tokens: s[3], turns: s[4], credits: o.board ? knownNum(s[7]) : null, premiumRequests: o.board ? knownNum(s[8]) : null }; }),
     });
@@ -294,38 +295,44 @@ function aggregate(convs, ym, claudeTotal, codexAll, copilotAll) {
     });
   }
 
+  takeAll(gemini, geminiAll, (c) => c.geminiSessionId, { board: true });
+
   codex.list.sort(byTokens); copilot.list.sort(byTokens); gemini.list.sort(byTokens);
   return { month: validYm(ym) ? ym : '', rows: [claude, codex, copilot, gemini] };
 }
 
-// cc-statusline's month of every Codex / Copilot run (its public files), brought up to date first: by its own collector,
+// cc-statusline's month of every Codex / Copilot / Gemini run (its public files), brought up to date first: by its own collector,
 // at most once a minute unless forced. No such collector (an older cc-statusline) or no file: null, and the board's own is shown.
+// check: how that month compared with the tool's own logs (cc-statusline scripts/tool-check.js, once a day); null: not compared yet.
 const fs = require('fs'), os = require('os'), path = require('path');
 const USAGE = () => path.join(os.homedir(), '.claude', 'usage-data');
 const jobs = new Map();   // tool -> {at, job}
+// (these are there or not: no version of one could not be asked. Looked for by a word in it, 1.19.0's were not found - 2026-12-24)
+const findUsage = (name, o) => require('./quota').findTool(path.join('scripts', name + '-usage.js'), Object.assign({ has: (f) => fs.existsSync(f) }, o));
 async function toolMonth(name, ym, force, o = {}) {
   if (!validYm(ym)) return null;
   const s = jobs.get(name) || { at: 0, job: null }; jobs.set(name, s);
   if (!s.job && (force || Date.now() - s.at > 60000)) {
-    const tool = o.tool !== undefined ? o.tool : require('./quota').findTool(path.join('scripts', name + '-usage.js'));
+    const tool = o.tool !== undefined ? o.tool : findUsage(name);
     if (!tool) return null;
     s.job = new Promise((done) => { try { require('child_process').execFile(process.execPath, [tool, '--refresh'], { windowsHide: true, timeout: 60000 }, () => done()); } catch (e) { done(); } }).then(() => { s.at = Date.now(); s.job = null; });
   }
   if (s.job) await s.job;
   try {
     const j = JSON.parse(fs.readFileSync(path.join(USAGE(), name, ym + '.json'), 'utf8'));
-    return j && j.v === 1 && j.month === ym && Array.isArray(j.sessions) ? j : null;
+    return j && j.v === 1 && j.month === ym && Array.isArray(j.sessions) ? Object.assign(j, { check: monthCheck(path.join(name, 'check.json'), ym) }) : null;
   } catch (e) { return null; }
 }
-const codexMonth = (ym, force, o) => toolMonth('codex', ym, force, o), copilotMonth = (ym, force, o) => toolMonth('copilot', ym, force, o);
+const codexMonth = (ym, force, o) => toolMonth('codex', ym, force, o), copilotMonth = (ym, force, o) => toolMonth('copilot', ym, force, o), geminiMonth = (ym, force, o) => toolMonth('gemini', ym, force, o);
 
 // How the month's Claude records compared with the conversations they were made from (cc-statusline compares them once a day,
 // scripts/usage-check.js): {at, records, compared, gone, low, missing, twice, tok, cost, ...}, or null: not compared yet.
-function claudeCheck(ym) {
+const claudeCheck = (ym) => monthCheck('check.json', ym);
+function monthCheck(file, ym) {
   try {
-    const j = JSON.parse(fs.readFileSync(path.join(USAGE(), 'check.json'), 'utf8')), m = j && j.v === 1 && j.at > 0 && j.months && j.months[ym];
+    const j = JSON.parse(fs.readFileSync(path.join(USAGE(), file), 'utf8')), m = j && j.v === 1 && j.at > 0 && j.months && j.months[ym];
     return m && typeof m === 'object' ? Object.assign({}, m, { at: j.at, unread: num(j.unread) }) : null;
   } catch (e) { return null; }
 }
 
-module.exports = { codexMonth, copilotMonth, claudeCheck, ymOf, emptyCodex, emptyCopilot, emptyGemini, noteCodex, noteCopilotCall, noteCopilotResult, noteGemini, aggregate };
+module.exports = { findUsage, codexMonth, copilotMonth, geminiMonth, claudeCheck, ymOf, emptyCodex, emptyCopilot, emptyGemini, noteCodex, noteCopilotCall, noteCopilotResult, noteGemini, aggregate };

@@ -17,8 +17,8 @@ const FIELDS = ['in', 'cached', 'written', 'out', 'reason', 'nano', 'premium', '
 const homeOf = () => { const v = (process.env.COPILOT_HOME || '').trim(); return v ? path.resolve(os.homedir(), v.replace(/^~(?=[\\/]|$)/, os.homedir())) : path.join(os.homedir(), '.copilot'); };
 
 const WANTED = /"type":"(?:session\.start|user\.message|session\.usage_record)"/;
-function readRun(file) {
-  const buf = fs.readFileSync(file), months = {}, calls = new Set();
+function readRun(file, size) {
+  const buf = fs.readFileSync(file).subarray(0, size), months = {}, calls = new Set();
   let id = '', dir = '', last = 0, open = 0;
   const month = (ts) => { const k = ymOf(ts), m = months[k] || (months[k] = Object.assign({ turns: 0, noTokens: 0, last: 0 }, Object.fromEntries(FIELDS.map((f) => [f, 0])))); m.last = Math.max(m.last, ts); last = Math.max(last, ts); return m; };
   for (let at = 0; at < buf.length;) {
@@ -42,9 +42,23 @@ function readRun(file) {
 }
 
 const credits = (x) => Math.round(x.nano / 1e3) / 1e6;
-const refresh = (home = homeOf()) => collect({ name: 'copilot', v: 1, fields: FIELDS, read: readRun,
-  files: () => { const at = path.join(home, 'session-state'); let es = []; try { es = fs.readdirSync(at, { withFileTypes: true }); } catch (e) {} return es.filter((e) => e.isDirectory()).map((e) => [e.name, path.join(at, e.name, 'events.jsonl')]).filter(([, p]) => fs.existsSync(p)); },
-  row: (s) => [credits(s), s.premium], more: (t) => ({ credits: credits(t), premiumRequests: t.premium, nano: undefined, premium: undefined }) });
+const TOOL = { name: 'copilot', v: 1, fields: FIELDS, read: readRun,
+  files: (home = homeOf()) => { const at = path.join(home, 'session-state'); let es = []; try { es = fs.readdirSync(at, { withFileTypes: true }); } catch (e) {} return es.filter((e) => e.isDirectory()).map((e) => [e.name, path.join(at, e.name, 'events.jsonl')]).filter(([, p]) => fs.existsSync(p)); },
+  // The other way to the same figure (tool-check.js): its own closing account, which goes on when a conversation is resumed, and
+  // the calls after the last one
+  recount: (lines) => {
+    let sum = { in: 0, out: 0, nano: 0, premium: 0 }, last = 0, ids = new Set();
+    const add = (u, nano, cost) => { sum.in += num(u.inputTokens); sum.out += num(u.outputTokens); sum.nano += num(nano); sum.premium += num(cost); };
+    for (const l of lines('"type":"session.')) {
+      let j; try { j = JSON.parse(l); } catch (e) { continue; }
+      const d = j.data || {}, u = d.usage, ts = Date.parse(j.timestamp);
+      if (j.type === 'session.shutdown' && d.modelMetrics && Object.keys(d.modelMetrics).length) { sum = { in: 0, out: 0, nano: 0, premium: 0 }; for (const m of Object.values(d.modelMetrics)) add(m.usage || {}, m.totalNanoAiu, m.requests && m.requests.cost); }
+      else if (j.type === 'session.usage_record' && u && ts > 0) { const id = u.accounting && u.accounting.usageId; if (id && ids.has(id)) continue; ids.add(id); last = ts; add(u, u.copilotUsage && u.copilotUsage.totalNanoAiu, u.initiator === 'user' ? u.cost : 0); }
+    }
+    return { last, sum };
+  },
+  row: (s) => [credits(s), s.premium], more: (t) => ({ credits: credits(t), premiumRequests: t.premium, nano: undefined, premium: undefined }) };
+const refresh = (o) => collect(TOOL, o);
 
-if (require.main === module) main('copilot-usage.js', refresh);
-module.exports = { refresh, readRun, DIR: dirOf('copilot') };
+if (require.main === module) main('copilot-usage.js', refresh, '--refresh');   // (the word has to be in this file: session-board 0.96.0 to 0.97.1 knows by it that this can be asked)
+module.exports = { refresh, readRun, TOOL, DIR: dirOf('copilot') };

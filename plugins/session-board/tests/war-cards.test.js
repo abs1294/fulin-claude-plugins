@@ -87,13 +87,25 @@ for (const view of [{ w: 1300 }, { w: 390, touch: true }, { w: 320, touch: true 
     assert.match(await words(), /其中 22 回合 Codex 沒有寫下用了多少 token/);
     await p.click('#month .wprov:has-text("Copilot")'); const cw = await words();
     assert.match(cw, /這台電腦上所有的 Copilot CLI 對話都算/); assert.match(cw, /看板以外的，或已從看板刪掉的/); assert.match(cw, /來自 Copilot 自己的執行紀錄/); assert.ok(!/沒有寫下用了多少|只算看板上開的|codex exec/.test(cw)); assert.ok((await now()).wide <= 0);
+    // Gemini the same way; how a tool's month compared with its own logs: a line at the end, or a warning over the figures
+    const gmAll = (check) => Object.assign(zero('gemini'), whole({ tokens: 700, turns: 6, noTokens: 0, conversations: 1, sources: [{ name: 'other', tokens: 700, turns: 6, runs: 1 }], list: [{ sessionId: '', title: '', project: 'work', source: 'other', at: Date.now(), tokens: 700, turns: 6 }], check }));
+    const line = () => p.evaluate(() => { const b = [...document.querySelectorAll('#month .bad, #month .quiet')].filter((e) => /自己的紀錄|無從比對/.test(e.textContent)), k = document.querySelector('#month .kpi'); return b.map((e) => [e.className, e.textContent, e.getBoundingClientRect().top < k.getBoundingClientRect().top, e.scrollWidth <= e.clientWidth]); });
+    const cmp = { runs: 5, compared: 4, gone: 1, off: 0, tok: 0, at: Date.now(), unread: 0 };
+    await open([claude, gmAll(null)]); await p.click('#month .wprov:has-text("Gemini")'); const gw = await words();
+    assert.match(gw, /這台電腦上所有的 Gemini CLI 對話都算/); assert.match(gw, /看板以外的，或已從看板刪掉的/); assert.ok(!/只算看板上開的|點數|codex exec/.test(gw)); assert.deepStrictEqual(await line(), [], 'not compared yet: nothing said');
+    await open([claude, gmAll(cmp)]); let ln = await line(); assert.strictEqual(ln.length, 1); assert.match(ln[0][1], /跟 Gemini 自己的紀錄逐份比對，4 份全部一致.*另有 1 份/); assert.deepStrictEqual([ln[0][0], ln[0][2], ln[0][3]], ['quiet', false, true]);
+    await open([claude, gmAll(Object.assign({}, cmp, { off: 2, tok: 5000, unread: 3 }))]); ln = await line(); assert.strictEqual(ln.length, 1); assert.match(ln[0][1], /2 份紀錄的數字跟 Gemini 自己的紀錄對不上，差 .+ tokens.*跨月的對話分不出差在哪個月.*3 個紀錄檔這次讀不到/); assert.deepStrictEqual([ln[0][0], ln[0][2], ln[0][3]], ['bad', true, true]);
+    await open([claude, gmAll(Object.assign({}, cmp, { compared: 0 }))]); ln = await line(); assert.match(ln[0][1], /都無從比對/); assert.strictEqual(ln.length, 1); assert.match(await words(), /只留 30 天的紀錄/);
+    await open([claude, gmAll(Object.assign({}, cmp, { compared: 0, gone: 0, unread: 2 }))]); assert.match(await words(), /Gemini 數字還沒比對到：有 2 個紀錄檔這次讀不到/); assert.ok(!/全部一致|無從比對/.test(await words()));
+    await p.click('#month .wprov:has-text("Claude")');
     // the records against the conversations they were made from: all right is a line at the end, short is a warning over the figures
     const zeroes = { records: 42, compared: 40, gone: 2, low: 0, missing: 0, twice: 0, tok: 0, cost: 0, at: Date.now(), unread: 0 };
     const where = () => p.evaluate(() => { const b = [...document.querySelectorAll('#month > *, #month .bad, #month .quiet')].find((e) => /原始對話紀錄/.test(e.textContent)), k = document.querySelector('#month .kpi'); return b ? { text: b.textContent, over: b.getBoundingClientRect().top < k.getBoundingClientRect().top, cls: b.className, wide: b.scrollWidth - b.clientWidth, n: [...document.querySelectorAll('#month .bad, #month .quiet')].filter((e) => /原始對話紀錄/.test(e.textContent)).length } : null; });
     await open([claude, zero('codex'), zero('copilot')]); assert.strictEqual(await where(), null, 'not compared yet: nothing said');
     chk = zeroes; await open(rows); const fine = await where();
     assert.match(fine.text, /40 則全部一致.*另有 2 則/); assert.deepStrictEqual([fine.over, fine.n], [false, 1]);
-    chk = Object.assign({}, zeroes, { low: 1234, missing: 2, tok: 56000, cost: 78.9 }); await open(rows); const short = await where();
+    chk = Object.assign({}, zeroes, { low: 1234, missing: 2, tok: 56000, cost: 78.9, unread: 3 }); await open(rows); const short = await where();
+    assert.match(short.text, /有 3 個對話檔這次讀不到/);
     assert.match(short.text, /對不上：1,234 則記少了、2 則漏記，少算 .+ tokens、約 \$78\.90/); assert.deepStrictEqual([short.over, short.n, short.cls], [true, 1, 'bad']); assert.ok(short.wide <= 0);
     chk = undefined;
     // three on a phone: on one line, inside the page

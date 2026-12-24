@@ -11,7 +11,8 @@
 //   cost: what those come to in USD (twice is not in it). at: when it was last compared.  unread: transcripts that could not be read.
 // A transcript is read again when it changed; all of them when a month's records add up to less than the last time.
 //   node usage-check.js            at most once a day (all-usage-refresh.js starts it)
-//   node usage-check.js --now      now; --full: every transcript. Prints one line {ok, at, read, fixed, bad, error?}
+//   node usage-check.js --now      now; --full: every transcript. Prints one line {ok, at, read, fixed, bad, error?, tools}
+// Codex, Copilot and Gemini after it, each to its own file: tool-check.js
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
 const { Worker, isMainThread, workerData, parentPort } = require('worker_threads');
@@ -28,8 +29,8 @@ function readAll(files) {
     if (!u || typeof u !== 'object' || typeof m.id !== 'string' || !m.id || m.model === '<synthetic>' || !(ts >= 1e12 && ts < 4102444800000)) return;
     keep(m.id, ts, String(m.model || ''), figures(u));
     // each attempt: the last is the one that answered; one before it that wrote something is a call of its own, by its own model
-    const its = Array.isArray(u.iterations) ? u.iterations : [];
-    its.forEach((x, n) => { if (!x) return; if (n === its.length - 1) keep(m.id, ts, String(m.model || ''), figures(x)); else if (its[its.length - 1].type === 'fallback_message' && x.output_tokens > 0) keep(m.id + '#' + (n + 1), ts, String(x.model || m.model || ''), figures(x)); });
+    const its = Array.isArray(u.iterations) ? u.iterations.filter((x) => x && typeof x === 'object') : [];
+    its.forEach((x, n) => { if (n === its.length - 1) keep(m.id, ts, String(m.model || ''), figures(x)); else if (its[its.length - 1].type === 'fallback_message' && x.output_tokens > 0) keep(m.id + '#' + (n + 1), ts, String(x.model || m.model || ''), figures(x)); });
   };
   // (a 1-hour part said to be more than the whole write is the declined attempt's)
   const figures = (u) => { const cw = num(u.cache_creation_input_tokens); return [num(u.input_tokens), num(u.output_tokens), cw, Math.min(cw, num(u.cache_creation && u.cache_creation.ephemeral_1h_input_tokens)), num(u.cache_read_input_tokens), num(u.output_tokens_details && u.output_tokens_details.thinking_tokens)]; };
@@ -143,6 +144,6 @@ async function check(o = {}) {
 if (require.main === module) {
   try { os.setPriority(os.constants.priority.PRIORITY_LOW); } catch (e) {}
   const a = process.argv.slice(2);
-  check({ now: a.includes('--now'), full: a.includes('--full') }).catch((e) => ({ ok: false, error: String((e && e.message) || e).slice(0, 200) })).then((r) => { console.log(JSON.stringify(r)); process.exitCode = r.ok ? 0 : 1; });
+  check({ now: a.includes('--now'), full: a.includes('--full') }).catch((e) => ({ ok: false, error: String((e && e.message) || e).slice(0, 200) })).then((r) => { r.tools = require('./tool-check').checkTools({ now: a.includes('--now') || a.includes('--full') }); console.log(JSON.stringify(r)); process.exitCode = r.ok ? 0 : 1; });
 }
 module.exports = { check };

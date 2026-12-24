@@ -2707,11 +2707,11 @@ function createServer(token, port, deps = {}) {
         }
         if (p === '/api/usage') {
           const ym = String(q.get('month') || ymOf(new Date()));
-          const force = q.get('force') === '1', [r, codexAll, copilotAll] = await Promise.all([monthly.get(ym, force), ProviderUsage.codexMonth(ym, force), ProviderUsage.copilotMonth(ym, force)]);
+          const force = q.get('force') === '1', [r, codexAll, copilotAll, geminiAll] = await Promise.all([monthly.get(ym, force), ProviderUsage.codexMonth(ym, force), ProviderUsage.copilotMonth(ym, force), ProviderUsage.geminiMonth(ym, force)]);
           // The per-provider rows ride along with the month they describe (2026-12-11): Claude's
-          // row is this month's total above, Codex's and Copilot's every run on this computer (cc-statusline's files), Gemini's
-          // the board's own conversations only - added beside the cached month, never into it.
-          if (r.ok) return send(res, 200, Object.assign({}, r, { check: ProviderUsage.claudeCheck(ym), providers: ProviderUsage.aggregate(channels.list(), ym, r.total, codexAll, copilotAll) }));
+          // row is this month's total above, Codex's, Copilot's and Gemini's every run on this computer (cc-statusline's
+          // files; the board's own conversations only where it is too old for them) - added beside the cached month, never into it.
+          if (r.ok) return send(res, 200, Object.assign({}, r, { check: ProviderUsage.claudeCheck(ym), providers: ProviderUsage.aggregate(channels.list(), ym, r.total, codexAll, copilotAll, geminiAll) }));
           return send(res, 400, r);
         }
         if (p === '/api/stream') {

@@ -1,5 +1,5 @@
-// What another command line tool (Codex, Copilot) used on this computer, out of its own run logs, a public file a month:
-// ~/.claude/usage-data/<tool>/<yyyy-mm>.json. codex-usage.js and copilot-usage.js know how a log is read; this keeps how far they
+// What another command line tool (Codex, Copilot, Gemini) used on this computer, out of its own run logs, a public file a month:
+// ~/.claude/usage-data/<tool>/<yyyy-mm>.json. codex-usage.js, copilot-usage.js and gemini-usage.js know how a log is read; this keeps how far they
 // were, adds the months up and writes them. A run whose log was deleted keeps what was counted of it (.own.json, ours, may change).
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
@@ -18,9 +18,11 @@ function walk(d, re, out = []) {
 }
 
 // o: {name, v (how a log is read: goes up when that changes, and every log there is is read again), fields (added up as they are),
-//     files() -> [[key, path], ...], read(path) -> {id, dir, src, last, months: {ym: {turns, noTokens, last, ...fields}}} or null (no beginning yet),
-//     row(sum) more at the end of a run's row, more(month) more in the month's file}
-function collect(o) {
+//     files() -> [[key, path], ...], read(path, size: as far as that) -> {id, dir, src, last, months: {ym: {turns, noTokens, last, ...fields}}} or null (no beginning yet),
+//     row(sum) more at the end of a run's row, more(month) more in the month's file,
+//     recount(lines(word) -> the lines with it, whole() -> all of it) the same figures another way (tool-check.js)}
+// again: keys of logs to read once more, changed or not
+function collect(o, { again } = {}) {
   const DIR = dirOf(o.name), OWN = path.join(DIR, '.own.json'), LOCK = path.join(DIR, '.lock');
   fs.mkdirSync(DIR, { recursive: true });
   for (let n = 0; !priceLib.acquireRunLock(LOCK, LOCK_STALE_MS); n++) { if (n >= 100) return { ok: false, error: '另一次蒐集還沒做完' }; wait(300); }
@@ -30,8 +32,8 @@ function collect(o) {
     let read = 0, failed = 0;
     for (const [k, p] of list) {
       let st; try { st = fs.statSync(p); } catch (e) { continue; }
-      if (!old && seen[k] && seen[k].size === st.size && seen[k].mtime === st.mtimeMs) continue;
-      try { const r = o.read(p); if (r) { seen[k] = Object.assign({ size: st.size, mtime: st.mtimeMs }, r); read++; } } catch (e) { failed++; if (seen[k]) seen[k].size = -1; }   // (could not be read now: next time)
+      if (!old && !(again && again.has(k)) && seen[k] && seen[k].size === st.size && seen[k].mtime === st.mtimeMs) continue;
+      try { const r = o.read(p, st.size); if (r) { seen[k] = Object.assign({ size: st.size, mtime: st.mtimeMs }, r); read++; } } catch (e) { failed++; if (seen[k]) seen[k].size = -1; }   // (could not be read now: next time)
     }
     const at = Date.now(), months = new Map(), sums = ['turns', 'noTokens', ...o.fields];
     const zero = () => Object.fromEntries(sums.map((k) => [k, 0]));
@@ -54,8 +56,8 @@ function collect(o) {
   } finally { priceLib.releaseRunLock(LOCK); }
 }
 
-function main(name, refresh) {
-  if (process.argv[2] !== '--refresh') { console.log('node ' + name + ' --refresh'); process.exit(2); }
+function main(name, refresh, word) {
+  if (process.argv[2] !== word) { console.log('node ' + name + ' ' + word); process.exit(2); }
   let r; try { r = refresh(); } catch (e) { r = { ok: false, error: String((e && e.message) || e).slice(0, 200) }; }
   console.log(JSON.stringify(r)); process.exit(r.ok ? 0 : 1);
 }

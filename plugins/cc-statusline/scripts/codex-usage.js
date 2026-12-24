@@ -21,11 +21,12 @@ const sourceOf = (m) => {
 
 // One run's log -> {id, dir, src, last, months: {ym: {turns, in, cached, out, reason}}}, or null (no beginning yet).
 // total_token_usage is the thread's running total and is told again with nothing new: what it grew by is counted. The first
-// one, and one that is less than the one before (counted from the start again), count their own reply only: a run carried on
-// from another may begin with the other's total.
+// one, and one counted from the start again, count their own reply only: a run carried on from another may begin with the other's
+// total. From the start again (each time a run is resumed): less than the one before, or all of it that one reply's own - which can
+// be more than what the one before came to (2026-12-24: 7 of 4 597 logs were short by all but the difference).
 const WANTED = /"type":"(?:session_meta|turn_context|task_started|token_count)"/;
-function readRun(file) {
-  const buf = fs.readFileSync(file);
+function readRun(file, size) {
+  const buf = fs.readFileSync(file).subarray(0, size);
   let meta = null, before = null, last = 0; const months = {}, contexts = [];
   const month = (ts) => { const k = ymOf(ts), m = months[k] || (months[k] = { turns: 0, noTokens: 0, in: 0, cached: 0, out: 0, reason: 0, last: 0 }); m.last = Math.max(m.last, ts); return m; };
   let started = 0, open = 0, ctx = null;   // open: when the turn going on began, while no count has come for it
@@ -42,7 +43,7 @@ function readRun(file) {
     if (p.type === 'task_started') { if (open) month(open).noTokens++; open = ts; started++; month(ts).turns++; last = Math.max(last, ts); continue; }
     if (p.type !== 'token_count' || !p.info || !p.info.total_token_usage) continue;
     const total = p.info.total_token_usage, one = p.info.last_token_usage || total, b = month(ts);
-    const again = !before || num(total.total_tokens) < num(before.total_tokens);
+    const again = !before || num(total.total_tokens) < num(before.total_tokens) || (num(total.total_tokens) > num(before.total_tokens) && num(total.total_tokens) === num(one.total_tokens));
     for (const [k, f] of FIELDS) b[k] += again ? num(one[f]) : num(num(total[f]) - num(before[f]));
     before = total; last = Math.max(last, ts); open = 0; if (ctx) ctx.got = true;
   }
@@ -52,9 +53,21 @@ function readRun(file) {
   return { id: String(meta.id || meta.session_id), dir: path.win32.basename(String(meta.cwd || '')).slice(0, 120), src: sourceOf(meta), last, months };
 }
 
-const refresh = (home = homeOf()) => collect({ name: 'codex', v: 2, fields: FIELDS.map((f) => f[0]), read: readRun,
+const TOOL = { name: 'codex', v: 3, fields: FIELDS.map((f) => f[0]), read: readRun,
   // (by name: archived, it is the same run)
-  files: () => ['sessions', 'archived_sessions'].flatMap((d) => walk(path.join(home, d), /^rollout-.*\.jsonl$/)).map((p) => [path.basename(p), p]) });
+  files: (home = homeOf()) => ['sessions', 'archived_sessions'].flatMap((d) => walk(path.join(home, d), /^rollout-.*\.jsonl$/)).map((p) => [path.basename(p), p]),
+  // The other way to the same figure (tool-check.js): what each call gave for itself, one told again with the same total left out
+  recount: (lines) => {
+    const sum = { in: 0, out: 0 }; let was = '', last = 0;
+    for (const l of lines('"token_count"')) {
+      let j; try { j = JSON.parse(l); } catch (e) { continue; }
+      const i = j.type === 'event_msg' && j.payload && j.payload.type === 'token_count' && j.payload.info, t = i && i.total_token_usage; if (!t || !(Date.parse(j.timestamp) > 0)) continue;
+      const one = i.last_token_usage || t, now = JSON.stringify(t); if (now === was) continue;
+      was = now; sum.in += num(one.input_tokens); sum.out += num(one.output_tokens); last = Date.parse(j.timestamp);
+    }
+    return { last, sum };
+  } };
+const refresh = (o) => collect(TOOL, o);
 
-if (require.main === module) main('codex-usage.js', refresh);
-module.exports = { refresh, readRun, DIR: require('./lib-tool-usage').dirOf('codex') };
+if (require.main === module) main('codex-usage.js', refresh, '--refresh');   // (the word has to be in this file: session-board 0.96.0 to 0.97.1 knows by it that this can be asked)
+module.exports = { refresh, readRun, TOOL, DIR: require('./lib-tool-usage').dirOf('codex') };
