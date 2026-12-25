@@ -294,9 +294,12 @@ function getToken() {
     const t = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
     if (/^[0-9a-f]{48}$/.test(t)) return t;
   } catch (e) {}
+  // (no key and no data of the board's: never run on this computer - its first start turns the keep-alive task on, lib/keepalive.js firstStart)
+  const neverRun = !fs.existsSync(path.join(DATA_DIR, 'board.db')) && !fs.existsSync(path.join(DATA_DIR, 'channels.json'));
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const t = crypto.randomBytes(24).toString('hex');
   fs.writeFileSync(TOKEN_FILE, t + '\n');
+  if (neverRun) require('./lib/keepalive').markNew();
   return t;
 }
 
@@ -1445,6 +1448,7 @@ function createServer(token, port, deps = {}) {
       await step('the first look at the sessions', () => watch());
       await step('refreshing the start-at-login file', () => autostart.refresh(path.join(__dirname, 'scripts', 'start.js')));
       await step('refreshing the keep-alive file', () => Keepalive.refresh(path.join(__dirname, 'scripts', 'start.js')));
+      await step('the keep-alive task on a new install', () => { const r = require('./lib/keepalive').firstStart(path.join(__dirname, 'scripts', 'start.js'), Keepalive); if (r) { console.log(new Date().toISOString() + ' new install: bringing the board back when it stops - ' + r); setupForget(); } });
       await step('bringing the kept sessions back', async () => { if (config.load().autoRestore) { const r = keeper.restorable(); if (r.length) await restore(r.map((x) => x.sessionId), 'terminal', config.load().autoContinue); } });
     }, 3000).unref();
     setInterval(watch, 10000).unref();
@@ -3843,6 +3847,7 @@ function createServer(token, port, deps = {}) {
           if (!a.ok) return send(res, 500, a);
         }
         if (r.ok && typeof body.keepAlive === 'boolean') {
+          require('./lib/keepalive').forgetNew();   // (set by you from here on: a new install's default is not applied over it)
           const k = Keepalive.set(body.keepAlive, path.join(__dirname, 'scripts', 'start.js')); setupForget();
           if (!k.ok) return send(res, 500, k);
         }

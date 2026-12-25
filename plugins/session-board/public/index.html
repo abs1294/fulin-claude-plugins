@@ -7660,7 +7660,7 @@ async function drawSettings() {
   sw('開分身', '在對話上方多一顆「開分身」：從目前的內容複製出另一個對話，各走各的，原本的不受影響。預設關閉。', r.data.showFork === true,
     (v) => ({ showFork: v }), (v) => { features.fork = v; return v ? '已開啟：對話上方會出現「開分身」' : '已關閉：對話上方不再有「開分身」'; });
 
-  sw('看板沒在跑時自動把它開回來', '排程、收件、停住的 session 自動處理都要看板在跑才有作用。打開後會在 Windows 的工作排程建立一個只屬於你的工作（SessionBoardKeepAlive），每 ' + (r.data.keepAliveEvery || 10) + ' 分鐘檢查一次，看板不在就啟動它。你自己停掉的看板不會被開回來，要等你再手動啟動。關掉就是刪除那個工作。', !!r.data.keepAlive,
+  sw('看板沒在跑時自動把它開回來', '排程、收件、停住的 session 自動處理都要看板在跑才有作用。打開後會在 Windows 的工作排程建立一個只屬於你的工作（SessionBoardKeepAlive），每 ' + (r.data.keepAliveEvery || 10) + ' 分鐘檢查一次，看板不在就啟動它。你自己停掉的看板不會被開回來，要等你再手動啟動。關掉就是刪除那個工作。第一次在這台電腦啟動看板時會自動打開（建不成就維持關閉）；之後照你在這裡設的。', !!r.data.keepAlive,
     (v) => ({ keepAlive: v }), (v) => v ? '已開啟：看板意外停掉時，十分鐘內會自己回來' : '已關閉，並刪除了那個工作排程');
 
   // What the board does by itself about a session that stopped moving (lib/watchdog.js), and what it has done lately.

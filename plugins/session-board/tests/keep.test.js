@@ -159,3 +159,46 @@ test('a command line that already carries a fixed name of the board: it is taken
   assert.strictEqual(K.withName('claude --name release-1a2b3c4d', 'proj-9f8e7d6c'), 'claude --name release-1a2b3c4d --name proj-9f8e7d6c', 'one of yours that only looks like it: left (as any name of yours)');
   assert.strictEqual(K.withName('claude -n "my own name"', 'proj-20e5fceb'), 'claude -n "my own name" --name proj-20e5fceb', 'a name of your own is left (as before)');
 });
+
+// (asked 2026-12-25: 「看板沒在跑時自動把它開回來」 on from the start where the board was never run; what is set on a
+// computer that had the board stays as it is)
+test('a new install: the keep-alive task is turned on at the board\'s first start, once; no mark, nothing done', () => {
+  const KA = require('../lib/keepalive');
+  const dir = tmp(), mark = path.join(dir, 'new-install');
+  const stub = (on, ok) => { const s = { calls: [], isOn: () => on, set: (v, js) => { s.calls.push([v, js]); if (ok) on = v; return ok ? { ok: true, on } : { ok: false, error: 'Windows 不讓這個程序建立工作排程' }; } }; return s; };
+  // no mark (a computer that had the board, or a start after the first): nothing asked
+  let k = stub(false, true);
+  assert.strictEqual(KA.firstStart('C:\\p\\start.js', k, mark), null);
+  assert.deepStrictEqual(k.calls, []);
+  // the mark: turned on, and the mark gone - the next start does nothing
+  KA.markNew(mark); k = stub(false, true);
+  assert.strictEqual(KA.firstStart('C:\\p\\start.js', k, mark), 'on');
+  assert.deepStrictEqual(k.calls, [[true, 'C:\\p\\start.js']]);
+  assert.strictEqual(fs.existsSync(mark), false);
+  assert.strictEqual(KA.firstStart('C:\\p\\start.js', k, mark), null);
+  assert.strictEqual(k.calls.length, 1, 'once');
+  // on already: left, the mark gone
+  KA.markNew(mark); k = stub(true, true);
+  assert.strictEqual(KA.firstStart('C:\\p\\start.js', k, mark), 'already');
+  assert.deepStrictEqual([k.calls.length, fs.existsSync(mark)], [0, false]);
+  // not turned on (refused): said, the mark stays for the next start; the switch pressed takes it away
+  KA.markNew(mark); k = stub(false, false);
+  assert.match(KA.firstStart('C:\\p\\start.js', k, mark), /^failed: Windows 不讓/);
+  assert.strictEqual(fs.existsSync(mark), true);
+  KA.forgetNew(mark);
+  assert.strictEqual(KA.firstStart('C:\\p\\start.js', k, mark), null);
+});
+test('the mark is left only where the board was never run: its key first made with no board data there', () => {
+  const { spawnSync } = require('child_process');
+  const key = (home) => spawnSync(process.execPath, ['-e', "require(process.argv[1]).getToken()", path.join(__dirname, '..', 'server.js')], { env: Object.assign({}, process.env, { USERPROFILE: home, HOME: home }), encoding: 'utf8', windowsHide: true, timeout: 60000 });
+  const fresh = tmp(), data = path.join(fresh, '.claude', 'session-board');
+  let r = key(fresh); assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual([/^[0-9a-f]{48}$/.test(fs.readFileSync(path.join(data, 'token'), 'utf8').trim()), fs.existsSync(path.join(data, 'new-install'))], [true, true], 'never run: its key made, and marked');
+  fs.unlinkSync(path.join(data, 'new-install'));
+  r = key(fresh); assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(fs.existsSync(path.join(data, 'new-install')), false, 'its key is there: not a new install');
+  // the board was run here (its data is there), its key lost and made again: not marked
+  const had = tmp(), d2 = path.join(had, '.claude', 'session-board'); fs.mkdirSync(d2, { recursive: true }); fs.writeFileSync(path.join(d2, 'channels.json'), '[]');
+  r = key(had); assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(fs.existsSync(path.join(d2, 'new-install')), false);
+});

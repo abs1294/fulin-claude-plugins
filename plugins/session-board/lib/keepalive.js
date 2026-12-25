@@ -62,4 +62,23 @@ function set(on, startJs, node = process.execPath) {
 function refresh(startJs) {
   if (MAC) { if (Mac.agentOn('keep')) Mac.setAgent('keep', true, startJs); return; } try { if (isOn()) fs.writeFileSync(VBS, '﻿' + script(process.execPath, startJs), 'utf16le'); } catch (e) {} }
 
-module.exports = { isOn, set, refresh, script, TASK, VBS, STOPPED_MARK, RESTARTING, RESTARTING_MS, EVERY_MIN };
+// On from the start on a computer where the board was never run (asked 2026-12-25: a board that stops takes the
+// schedules, the inbox and the watching of stopped sessions with it and tells no one; it was off until switched on in
+// the settings, which few find). The mark is left when the board's key is first made on a computer with no board data
+// (server.js getToken); the board's first start turns the task on and takes the mark away. A computer that had the
+// board before has no mark: what is set there stays as it is. Not turned on: the mark stays, tried at the next start;
+// the switch in the settings pressed either way takes it away (server.js) - then it is yours.
+// -> 'on' | 'already' | 'failed: <why>' | null (no mark: not a new install)
+const NEW_MARK = path.join(DATA_DIR, 'new-install');
+function markNew(mark = NEW_MARK) { try { fs.mkdirSync(path.dirname(mark), { recursive: true }); fs.writeFileSync(mark, String(Date.now())); } catch (e) {} }
+function forgetNew(mark = NEW_MARK) { try { fs.unlinkSync(mark); } catch (e) {} }
+function firstStart(startJs, K, mark = NEW_MARK) {
+  K = K || module.exports;
+  if (!fs.existsSync(mark)) return null;
+  if (K.isOn()) { forgetNew(mark); return 'already'; }
+  const r = K.set(true, startJs);
+  if (r && r.ok && r.on !== false) { forgetNew(mark); return 'on'; }
+  return 'failed: ' + String((r && r.error) || 'not turned on').slice(0, 200);
+}
+
+module.exports = { isOn, set, refresh, script, firstStart, markNew, forgetNew, NEW_MARK, TASK, VBS, STOPPED_MARK, RESTARTING, RESTARTING_MS, EVERY_MIN };
