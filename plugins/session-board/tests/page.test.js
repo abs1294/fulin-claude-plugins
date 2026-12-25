@@ -210,6 +210,12 @@ test('waiting on you and done for you to look at are told apart: amber and blue,
   assert.deepStrictEqual([g.reviewOf(s('idle', 'terminal')), g.statusText(s('idle', 'terminal'))], [' review', '做完了，等你指示']);
   assert.strictEqual(g.reviewOf(s('idle', 'board', 'quiet')), '', 'not yours: neither');
   for (const st of ['busy', 'background', 'unknown', undefined]) assert.strictEqual(g.reviewOf(s(st, 'terminal')), '', 'not done: not blue - ' + st);
+  // a schedule to come goes before 做完了, and after everything that is waiting or at work (asked 2026-12-25)
+  const c = (status, o) => Object.assign(s(status, 'board'), { crons: [{ next: Date.now() + 3600000 }] }, o);
+  assert.strictEqual(g.reviewOf(c('idle')), ' sched'); assert.match(g.statusText(c('idle')), /^排程中 · 下次 /);
+  assert.match(g.statusText(c('idle', { group: 'quiet' })), /^排程中 · 下次 /);
+  assert.deepStrictEqual(['waiting', 'busy', 'background'].map((st) => g.statusText(c(st))), ['等你回應', '執行中', '背景工作中']);
+  assert.deepStrictEqual([g.reviewOf(c('idle', { blocked: true })), g.statusText(c('idle', { blocked: true }))], ['', '等你授權']);
   assert.match(page, /\.dot\.yours\.review \{ background: var\(--dot-done\)/, 'its dot in the done colour');
   assert.match(page, /\.item\.yours\.review \.m \{ color:/, 'and its words');
   assert.match(page, /reviewOf\(s\) && k !== 'wait' \? 'done' : 'wait'/, 'the rail too');

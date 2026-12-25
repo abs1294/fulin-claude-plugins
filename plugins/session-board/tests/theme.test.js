@@ -227,7 +227,7 @@ function measureIn({ html, wraps }) {
 const ON_STATES = '<div class="desks">'
   + ['run', 'done', 'wait', 'stuck', 'sched'].map((k) => '<div class="desk ' + k + '"><span class="face" data-t="desk.' + k + ' face">AB<i></i></span><span class="tag" data-t="desk.' + k + ' tag">字</span></div>').join('')
   + '</div>'
-  + ['run', 'done', 'wait', 'stuck'].map((k) => '<div class="rail-t ' + k + '"><span class="face" data-t="rail-t.' + k + ' face">AB<i' + (k === 'stuck' ? ' data-t="rail-t.stuck !" data-p="::before"' : '') + '></i></span></div>').join('')
+  + ['run', 'done', 'wait', 'stuck', 'sched'].map((k) => '<div class="rail-t ' + k + '"><span class="face" data-t="rail-t.' + k + ' face">AB<i' + (k === 'stuck' ? ' data-t="rail-t.stuck !" data-p="::before"' : '') + '></i></span></div>').join('')
   + '<div class="head"><div class="who"><div class="s">' + ['review', 'sched', 'running', 'yours'].map((k) => '<b class="' + k + '" data-t="head b.' + k + '">字</b>').join('') + '</div></div></div>'
   + ['wait', 'stuck', 'sched', 'run', 'done'].map((k) => '<div class="lrow ' + k + '"><em data-t="lrow.' + k + ' em">字</em></div>').join('')
   + '<div class="more-row need"><small data-t="more-row.need small">字</small></div>'
@@ -1196,7 +1196,7 @@ test('the look saved: one failing while a newer one waits - answered as kept onc
 // ── marks with no words in them (dots, bars, a handle): in the colours made for them (--dot-*, --fill-*, a track's
 // --fill), never a text colour - read as drawn, light and dark ──
 const MARKS = '<div class="desks">' + ['', 'run', 'done', 'wait', 'stuck', 'sched'].map((k) => '<div class="desk ' + k + '"><span class="face">AB<i data-t="desk' + (k ? '.' + k : '') + ' face i"></i></span></div>').join('') + '</div>'
-  + ['', 'run', 'done', 'wait'].map((k) => '<div class="rail-t ' + k + '"><span class="face">AB<i data-t="rail-t' + (k ? '.' + k : '') + ' face i"></i></span></div>').join('')
+  + ['', 'run', 'done', 'wait', 'sched'].map((k) => '<div class="rail-t ' + k + '"><span class="face">AB<i data-t="rail-t' + (k ? '.' + k : '') + ' face i"></i></span></div>').join('')
   + '<div class="bell-pop"><span class="bn-dot" data-t="bn-dot"></span></div><button class="src-chip off"><span class="dot" data-t="src-chip.off .dot"></span>字</button>'
   + '<div class="war"><div class="bars"><div class="b zero" data-t="bars .b.zero"></div><div class="b today" data-t="bars .b.today"></div><div class="b" data-t="bars .b"></div></div></div>'
   + '<div class="lrow done"><span class="ldot" data-t="lrow.done .ldot"></span></div><div class="home-to"><span class="ldot" data-k="done" data-t="home-to .ldot done"></span></div>'

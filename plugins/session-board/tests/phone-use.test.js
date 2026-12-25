@@ -95,6 +95,39 @@ test('a refused step done another way: green, no bar', (t) => board(t, PHONE, as
   assert.deepStrictEqual([r.bar, r.blocked, r.head, r.cls], [true, false, '執行中', 'running'], JSON.stringify(r)); assert.doesNotMatch(r.dot, /yours/); assert.match(r.note, /改用別的方式做了/);
 }, 'busy'));
 
+// asked 2026-12-25: 「有排程應該優先於做完」 - in the four places that draw a conversation's state; the next time moves on by itself
+test('done with a schedule to come: 排程中 in the list, the heading, the folded column and the office, and its new time is drawn', (t) => board(t, { width: 1200, height: 800 }, async ({ p, open }) => {
+  await open(PLAIN);
+  // (each look in one go: the page's own asking cannot come in between)
+  const look = (o) => p.evaluate(([sid, o]) => {
+    const s = sessions.find((x) => x.sessionId === sid), q = (sel) => document.querySelector(sel), at = '[data-sid="' + sid + '"]';
+    Object.assign(s, { group: 'yours', status: 'idle', blocked: '', crons: o.next.map((next) => ({ next })) }, o.with);
+    const r = { when: o.next.length ? cronWhen(o.next[0]) : '' };
+    if (o.office) { if (view !== 'office') drawOffice(); else fillOffice(); const d = q('#ofGrid .desk' + at); return Object.assign(r, { desk: d.className, tag: d.querySelector('.tag').textContent, done: officeCounts().done }); }
+    drawList(); drawRail(sessions); const b = q('#railList .rail-t' + at), dot = q('#list ' + at + ' .dot'), h = headOf();
+    return Object.assign(r, { dot: dot.className, bold: Number(getComputedStyle(q('#list ' + at + ' .t')).fontWeight), row: statusText(s), rail: b && b.className, tip: b && b.title, head: h });
+    function headOf() { drawHeadNow(); const x = q('.head.chat .who .s b'); return x.className + '|' + x.textContent; }
+  }, [PLAIN, o]);
+  const T1 = Date.now() + 3600000, T2 = T1 + 7200000;
+  const plain = await look({ next: [] });
+  assert.match(plain.dot, /review/); assert.match(plain.rail, /\bdone\b/); assert.strictEqual(plain.head, 'review|做完了');
+  for (const next of [T1, T2]) {
+    const r = await look({ next: [next] });
+    assert.match(r.dot, /\bsched\b/); assert.doesNotMatch(r.dot, /review/); assert.strictEqual(r.bold, plain.bold, 'not looked at yet: its title as bold as before');
+    assert.strictEqual(r.head, 'sched|排程中 · 下次 ' + r.when); assert.match(r.rail, /\bsched\b/); assert.ok(r.tip.includes('下次 ' + r.when), r.tip);
+  }
+  // the heading by itself: said 排程中, then the board is asked again and has no schedule for it
+  const own = await p.evaluate(async () => { const x = () => document.querySelector('.head.chat .who .s b').textContent, was = x(); await poll(); return [was, x(), cur().owner]; });
+  assert.match(own[0], /^排程中/); assert.doesNotMatch(own[1], /排程中/, 'drawn again by the poll'); assert.strictEqual(own[2], 'board');
+  const waits = await look({ next: [T1], with: { status: 'waiting' } });
+  assert.match(waits.rail, /\bwait\b/); assert.strictEqual(waits.row, '等你回應');
+  const d0 = await look({ next: [], office: true }); assert.match(d0.desk, /\bdone\b/); assert.strictEqual(d0.tag, '做完了');
+  for (const next of [T1, T2]) {
+    const r = await look({ next: [next], office: true });
+    assert.match(r.desk, /\bsched\b/); assert.strictEqual(r.tag, '排程中 · 下次 ' + r.when); assert.strictEqual(r.done, d0.done - 1, 'not counted as 做完了');
+  }
+}, 'idle'));
+
 test('a refusal far back in a long transcript still waits; your answer ends it', () => {
   const f = path.join(CLAUDE, 'projects', 'work', 'long.jsonl');
   fs.writeFileSync(f, REFUSED.join('\n') + '\n');

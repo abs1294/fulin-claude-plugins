@@ -306,7 +306,7 @@
   .item.pinned .pinmark .ico { fill: currentColor; }
   @media (hover: hover) { .item:hover .pinmark { visibility: visible; } .item .pinmark:hover { color: var(--accent); } }
   .item .m { grid-column: 2; font-size: var(--fs-sm); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .item.yours .m { color: var(--amber); } .item.yours.review .m { color: var(--blue); }
+  .item.yours .m { color: var(--amber); } .item.yours.review .m { color: var(--blue); } .item.yours.sched .m { color: var(--green); }
   /* Third line: the latest thing you said there, to tell apart sessions of one project. */
   /* "Kept": comes back after a restart. A tick on the row itself, on the right; pressing it does not open the session. */
   button.item { grid-template-columns: 14px minmax(0, 1fr) auto; }
@@ -587,7 +587,7 @@
   .desk.wait .face, .rail-t.wait .face { background: var(--amber); } .desk.wait .face i, .rail-t.wait .face i { background: var(--fill-warn); }
   .desk.stuck .face, .rail-t.stuck .face { background: var(--red); } .desk.stuck .face i { background: var(--fill-bad); } .rail-t.stuck .face i { background: var(--red); }
   .desk.run .face, .rail-t.run .face { background: var(--green); } .desk.run .face i, .rail-t.run .face i { background: var(--dot-run); }
-  .desk.sched .face i { background: var(--bg); box-shadow: inset 0 0 0 2.5px var(--dot-run); }   /* 排程中: alive, not working now - as the list's hollow dot */
+  .desk.sched .face i, .rail-t.sched .face i { background: var(--bg); box-shadow: inset 0 0 0 2.5px var(--dot-run); }   /* 排程中: alive, not working now - as the list's hollow dot */
   .desk.sched .tag { color: var(--green); }
   .desk.done .face, .rail-t.done .face { background: var(--blue); } .desk.done .face i, .rail-t.done .face i { background: var(--dot-done); }
   @media (prefers-reduced-motion: reduce) { .desk.run .face i::after, .rail-t.run .face i::after { animation: none; } }
@@ -3997,11 +3997,11 @@ function folderButton(input, then) {
 
 const STATUS = { waiting: '等你回應', busy: '執行中', background: '背景工作中', idle: '做完了', unknown: '狀態不明' };
 // (yours, and not waiting on an answer: done, for you to look at - drawn blue, not amber: review)
-const reviewOf = (s) => (s && s.group === 'yours' && s.status === 'idle' && !s.blocked ? ' review' : '');   // (stopped on a refused step: not done, it waits for you - amber)   // (idle only: working, in the background or not known is not done - review 2026-12-02)
+const reviewOf = (s) => (s && s.group === 'yours' && s.status === 'idle' && !s.blocked ? (onSchedule(s) ? ' sched' : ' review') : '');   // (stopped on a refused step: not done, it waits for you - amber)   // (idle only: working, in the background or not known is not done - review 2026-12-02)
 // a schedule of its own still to come (server.js keptForCrons) and nothing else going on in it - not working, not waiting
 // for you: 排程中 and when, a hollow dot in the running colour - not 閒置 and grey (asked 2026-12-03: "有排程在跑，不應該是灰點點")
 const cronNext = (s) => { const n = ((s && s.crons) || []).map((x) => x.next).filter(Boolean); return n.length ? Math.min(...n) : 0; };
-const onSchedule = (s) => !!cronNext(s) && !s.blocked && s.status !== 'busy' && s.status !== 'waiting' && s.status !== 'background' && s.group !== 'yours';
+const onSchedule = (s) => !!cronNext(s) && !s.blocked && s.status !== 'busy' && s.status !== 'waiting' && s.status !== 'background' && (s.group !== 'yours' || s.status === 'idle');   // (before 做完了 - asked 2026-12-25: a reply not looked at yet keeps its bold title and its place in the tab's count, the dot says 排程中)
 // who keeps a conversation's schedules running: the board (its own conversation) or the terminal window it is in
 const cronKeeper = (s) => s && s.owner === 'board' ? '看板會讓這個對話在排程時間前一直開著（程序被關掉會自動叫醒），時間到由 Claude Code 自己執行。看板要開著才會跑。' : '這個對話在終端機視窗裡：時間到由 Claude Code 自己執行，那個視窗要一直開著才會跑（看板沒辦法替它開著）。';
 const cronWhen = (n) => { const t = new Date(n); return (t.toDateString() === new Date().toDateString() ? '' : (t.getMonth() + 1) + '/' + t.getDate() + ' ') + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
@@ -4567,7 +4567,7 @@ function listRows(list) {
         m.dataset.label = statusText(s);
         // which folder it is in: on the row itself, since the list is no longer set out by folder
         m.dataset.folder = s.folder || '(沒有資料夾)'; m.dataset.cwd = s.cwd || ''; m.dataset.said = s.saidAt || '';
-        b.append(el('span', 'dot ' + s.group + reviewOf(s) + (onSchedule(s) ? ' sched' : '')), el('span', 't', s.title), m);
+        b.append(el('span', 'dot ' + s.group + (reviewOf(s) || (onSchedule(s) ? ' sched' : ''))), el('span', 't', s.title), m);
         // pinned: a pin under the dot; not pinned: the same place shows an empty one while the pointer is on the row - pressed,
         // pinned or not (the row itself opens the conversation; on a phone, in the conversation's 「⋯」)
         // (a hidden row: no pin offered - one pinned keeps its pin, the way to take it off)
@@ -7636,7 +7636,7 @@ const STUCK_MS = 10 * 60 * 1000;
 function deskState(s, now = Date.now()) {
   if (s.status === 'waiting' || s.blocked) return 'wait';
   if (s.status === 'busy' || s.status === 'background') return s.status === 'busy' && s.activeAt && now - Math.max(s.activeAt, s.since || 0) > STUCK_MS ? 'stuck' : 'run';
-  return s.group === 'yours' ? 'done' : 'idle';
+  return s.group === 'yours' && !onSchedule(s) ? 'done' : 'idle';
 }
 const DESK = { wait: '等你回應', stuck: '可能卡住', run: '執行中', done: '做完了', idle: '閒置' };   // the same words as the list on the left and the top of a conversation
 function officeCounts() { const c = { wait: 0, stuck: 0, run: 0, done: 0, idle: 0 }; for (const s of sessions) if (!s.hidden) c[deskState(s)]++; return c; }
@@ -7757,7 +7757,7 @@ function fillOffice(yours) {
   const base = pastItems.filter((x) => officeTemp || officeQ || !isTempDir(x.cwd));   // run in a temporary folder (tests, throw-away runs): set aside unless asked for; a search looks at them too
   const inWhen = (WHEN.find((w) => w[0] === officeWhen) || WHEN[0])[2];
   const allOld = base.filter((x) => inWhen(x.at));
-  const shape = JSON.stringify([allOpen.map((x) => [x.s.sessionId, x.st, x.s.title, x.s.lastUser, x.s.cwd]), officeFilter, officeQ, officeWhen, officeTemp, officePast ? officePast.stamp : 0, pending, keep.restorable.length, keep.closed.length]);
+  const shape = JSON.stringify([allOpen.map((x) => [x.s.sessionId, x.st, x.s.title, x.s.lastUser, x.s.cwd, onSchedule(x.s) && cronNext(x.s)]), officeFilter, officeQ, officeWhen, officeTemp, officePast ? officePast.stamp : 0, pending, keep.restorable.length, keep.closed.length]);
   const pshape = shape + '|' + JSON.stringify([prefs().officeFavorites, prefs().officeOrder, prefs().officeCollapseOthers]);
   // yours: true - your own doing, drawn now; 'search' - wanted even while something is searched for (a room's facts the first
   // time), but not under a press or a drag (a pressed button drawn away loses its click - review 2026-12-01)
@@ -11202,9 +11202,18 @@ function titled(s) {
 // (the title bar drawn anew - every few seconds for a terminal's conversation: 「有新版本」 put back in it at once; left to the
 // next look, it was gone a moment each time, and a tap then landed on the name - review 2026-11-29)
 function drawHead() { drawHeadNow(); if (updateFab.place) updateFab.place(); }
-let headBlocked = false;   // what the heading was drawn with: a step refused, or answered, since (poll)
+// the state the heading says: [its class, its words]
+function headState() {
+  const s = cur(), st = liveOrListed();
+  if (!s) return ['', ''];
+  // "background": this turn is over, but work it started is still running and it will report by itself when that is done.
+  const sch = st !== 'busy' && st !== 'background' && st !== 'waiting' && onSchedule(s);   // (排程中, as on the left - asked 2026-12-03)
+  return [st === 'waiting' || s.blocked ? 'yours' : st === 'busy' || st === 'background' ? 'running' : sch ? 'sched' : s.group === 'yours' && st === 'idle' ? 'review' : '',
+    st === 'waiting' ? '等你回應' : s.blocked ? blockedWord(st) : st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : sch ? statusText(s) : s.group === 'yours' && st === 'idle' ? '做完了' : '閒置'];
+}
+let headDrawn = '';   // what it was drawn with: a step refused or answered, a turn over, a schedule's next time - drawn again when it is something else (poll)
 function drawHeadNow() {
-  headBlocked = !!(cur() && cur().blocked);
+  headDrawn = headState().join('|');
   const s = cur(), head = $('head');
   if (!head) return;
   // the name being typed in the heading: not redrawn under it (a terminal session's news redraws the heading every
@@ -11219,10 +11228,7 @@ function drawHeadNow() {
   if (!s) { who.append(el('div', 't', moving === active ? '正在移到終端機視窗…' : '這個 session 已經結束了')); head.append(back, who); return; }
   const st = liveOrListed();
   const sub = el('div', 's');
-  // "background": this turn is over, but work it started is still running and it will report by itself when that is done.
-  const sch = st !== 'busy' && st !== 'background' && st !== 'waiting' && onSchedule(s);   // (排程中, as on the left - asked 2026-12-03)
-  const b = el('b', st === 'waiting' || s.blocked ? 'yours' : st === 'busy' || st === 'background' ? 'running' : s.group === 'yours' && st === 'idle' ? 'review' : sch ? 'sched' : '',
-    st === 'waiting' ? '等你回應' : s.blocked ? blockedWord(st) : st === 'busy' ? '執行中' : st === 'background' ? '背景工作中，做完會自己回報' : s.group === 'yours' && st === 'idle' ? '做完了' : sch ? statusText(s) : '閒置');
+  const b = el('b', ...headState());
   sub.append(b, ' · ' + (s.provider === 'codex' || s.provider === 'copilot' || s.provider === 'gemini' ? provWord(s.provider) + ' · 在看板裡' : s.owner === 'board' ? '在看板裡' : s.headless ? '背景執行' : '在終端機視窗') + (s.agent ? ' · 角色 ' + s.agent : '') + ' · ' + s.cwd);
   sub.title = s.cwd;
   // Whether this conversation asks before it acts. Known from its process once it has started; before that, what Claude Code is set to on this computer.
@@ -13130,9 +13136,9 @@ function drawRail(all) {
   if (!box) return;
   const now = Date.now();
   const rows = all.filter((s) => !s.hidden).sort((a, b) => (b.saidAt || 0) - (a.saidAt || 0) || (b.since || 0) - (a.since || 0)).map((s) => [s, deskState(s, now)]).filter(([s, k]) => s.group === 'yours' || k === 'wait' || k === 'stuck')   // the list's "waiting for you" (the tab's count), and maybe stuck
-    .map(([s, k]) => [s, k === 'stuck' ? 'stuck' : reviewOf(s) && k !== 'wait' ? 'done' : 'wait']);   // in the list's colours: amber waits for you, blue is done for you to look at, red may be stuck
+    .map(([s, k]) => [s, k === 'stuck' ? 'stuck' : k !== 'wait' && onSchedule(s) ? 'sched' : reviewOf(s) && k !== 'wait' ? 'done' : 'wait']);   // in the list's colours: amber waits for you, blue is done for you to look at, red may be stuck
   // the state is in the shape too: it moves with the clock (a quiet session turns "maybe stuck"), not only with the list
-  const shape = rows.map(([s, k]) => s.sessionId + k + s.title).join('|') + '#' + active;
+  const shape = rows.map(([s, k]) => s.sessionId + k + (k === 'sched' ? cronNext(s) : '') + s.title).join('|') + '#' + active;
   if (box.dataset.shape === shape) return;
   box.dataset.shape = shape; box.textContent = '';
   for (const [s, k] of rows) {
@@ -16911,7 +16917,7 @@ function drawMonth() {
   const st = table('各 session（' + (warSort.sessions ? '依「' + sCols[warSort.sessions[0]] + '」' + (warSort.sessions[1] > 0 ? '由小到大' : '由大到小') : W + '費用由高到低') + '，共 ' + sep(rows.length) + ' 個；有圓點的是還開著的）', sCols, shownRows.map((r) => {
     const s = liveBy.get(r.id), u = statBy.get(r.id);
     const name = el('span', 't');
-    if (s) name.append(el('span', 'dot ' + s.group + reviewOf(s)));
+    if (s) name.append(el('span', 'dot ' + s.group + (reviewOf(s) || (onSchedule(s) ? ' sched' : ''))));
     name.append((s ? s.title : r.title || 'session ' + r.id.slice(0, 8)) + '　·　' + (r.project || ''));
     const tip = (r.days ? r.days + ' 有用量。' : r.first ? '本月 ' + when(r.first) + ' 到 ' + when(r.last) + '。' : '這個編號在本月沒有算到用量（可能這個月還沒用，或用量記在它被搬動前的編號下）。')
       + (s ? '還開著，點了打開對話' : '已經關閉');
@@ -17888,7 +17894,7 @@ async function poll() {
       if (s && s.owner === 'terminal') { drawHead(); loadHistory(false); }
       if (s && beats % 2 === 0) loadStats(s.sessionId);   // every 6 seconds: this is also where a terminal session's running subagents come from
       if (!s) { drawHead(); drawFoot(); }
-      else if (!!s.blocked !== headBlocked) drawHead();
+      else if (headState().join('|') !== headDrawn) drawHead();
     } else if (view === 'home') {
       // the first page: drawn again only when its shape changes (homeShapeNow): drawn again, it loses what was opened,
       // a button in the middle of installing and where it was scrolled to. Not while you are typing in it either.
