@@ -300,6 +300,17 @@ const textOf = (b) => typeof b.content === 'string' ? b.content : (Array.isArray
 const where = (f, o) => path.basename(f) + ':' + o.__line;
 const norm = (x) => (process.platform === 'win32' || process.platform === 'darwin' ? path.resolve(x).toLowerCase() : path.resolve(x));   // Linux 分大小寫
 const isMine = (c) => norm(c) === norm(root) || norm(c).startsWith(norm(root) + path.sep);
+// 分叉（fork）出來的對話會把原對話的列原樣抄一份（uuid 相同）。同一列只算一次：
+// 排在後面的那個檔裡，uuid 在前面的檔出現過的列標上 __copy。副本列「留在原位」——整檔要不要略過
+// （安裝、評測、探針對話）、tool_use 與 tool_result 的配對、這個對話先前有沒有對齊過或派過工，都要看得到它們；
+// 只是不計數（主迴圈照常處理副本列，處理完把計數還原）。同一個檔內 uuid 重複不算副本。
+// 哪一份算「原本」由檔名順序決定，數字不受影響。回傳副本列數。
+function markForkCopies(R, seen) {
+  let n = 0;
+  for (const o of R) if (o.uuid && seen.has(o.uuid)) { o.__copy = true; n++; }
+  for (const o of R) if (o.uuid) seen.add(o.uuid);
+  return n;
+}
 // 每列標上 __mine；回傳不是這個專案的列數
 function markRows(R) {
   let cur = (R.find((o) => o.cwd) || {}).cwd || null; let n = 0;
@@ -548,11 +559,13 @@ const agg = {
   corrections: [], interrupts: 0, askUser: 0, riskyCmds: [], secretCmds: [], commitCmds: [], firstDispatchAligned: [], editTurns: [],
 };
 
+const seenMain = new Set();
 for (const f of files) {
   const R = rows(f);
+  const forkCopies = markForkCopies(R, seenMain);
   // 主對話或任一 subagent 在範圍內有活動就看（23:59 派出、午夜後才跑完的 subagent，主對話可能沒有範圍內的列）
   const inRangeRow = (o) => o.timestamp && (!since || localDay(o.timestamp) >= since);
-  let inRange = R.some(inRangeRow);
+  let inRange = R.some((o) => !o.__copy && inRangeRow(o));   // 只有副本列在範圍內的分叉檔不算一個 session
   // 範圍內還有活動的 subagent（檔名 agent-<agentId>.jsonl）
   const lateAgents = new Set();
   try {
@@ -601,6 +614,7 @@ for (const f of files) {
     continue;
   }
   agg.sessions++;
+  if (forkCopies) out.notes.push(sid + ' 有 ' + forkCopies + ' 列與排在前面的對話重複（分叉對話會把原對話抄一份，uuid 相同），只算一次');
   const sess = { id: sid, lines: R.length, first: (R.find((o) => o.timestamp) || {}).timestamp || null, dispatches: 0, subagents: [] };
   const raw = read(f) || '';
   if (/\[harness\] 本專案有制度層/.test(raw)) agg.reminderSessions++;
@@ -628,7 +642,15 @@ for (const f of files) {
   let sawAlign = false; let sawDispatch = false; let approvalBefore = null; let turnEdited = false; let turnStart = null;
   const closeTurn = () => { if (turnEdited) agg.editTurns.push(turnStart); turnEdited = false; };
   let curTs = null;
+  // 副本列照常走完下面的判斷（跨列狀態要跟著走），走完把計數還原
+  const countSnap = () => ({ agg: Object.entries(agg).map(([k, v]) => [k, Array.isArray(v) ? v.length : v]), dispatches: sess.dispatches, notes: out.notes.length });
+  const countRestore = (sn) => {
+    for (const [k, v] of sn.agg) { if (Array.isArray(agg[k])) agg[k].length = v; else agg[k] = v; }
+    sess.dispatches = sn.dispatches; out.notes.length = sn.notes; turnEdited = false;
+  };
   for (const o of R) {
+    const snap = o.__copy ? countSnap() : null;
+    try {
     if (o.timestamp) curTs = localDay(o.timestamp);
     const early = since && (!curTs || curTs < since);
     const isLate = (b) => b.type === 'tool_use' && lateDispatch.has(b.id);
@@ -704,6 +726,7 @@ for (const f of files) {
         if (tag) agg.denials.push({ at: useAt.get(b.tool_use_id) || where(f, o), resultAt: where(f, o), tag, toolUseId: b.tool_use_id });   // 不抄訊息內容（會引用被擋的指令原文）
       }
     }
+    } finally { if (snap) countRestore(snap); }
   }
   closeTurn();
   // subagent：角色、實際 Read 的檔、回報有沒有已讀清單
@@ -964,12 +987,13 @@ function repeatedInstructions(allFiles) {
   // 使用者親手打的發言（去掉壓縮摘要、meta、跨 session 轉貼、工具回傳），每則給 { f, o, sid, grams }。
   // 同一則發言的多個文字區塊先合併再切：一則就是一則，不能因為分了兩個區塊算成兩則（第 3 輪審查指出）
   function* typed() {
+    const seenTyped = new Set();   // 分叉副本只算一次（見 markForkCopies）
     for (const f of allFiles) {
-      const R = rows(f); markRows(R);
+      const R = rows(f); markForkCopies(R, seenTyped); markRows(R);
       const sid = path.basename(f, '.jsonl');
       if (!args.includes('--include-eval') && isEvalReviewSession(R)) { evalSkipped.add(sid); continue; }
       for (const o of R) {
-        if (!o.__mine || o.type !== 'user' || !o.message) continue;
+        if (!o.__mine || o.__copy || o.type !== 'user' || !o.message) continue;
         if (o.isCompactSummary || o.isMeta || o.isVisibleInTranscriptOnly) continue;
         const texts = [];
         for (const b of blocks(o)) {

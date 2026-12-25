@@ -125,6 +125,10 @@ try {
   const base3 = { cwd: root, timestamp: '2026-08-01T02:00:00.000Z', sessionId: 'S3' };
   const U3 = (content) => JSON.stringify(Object.assign({ type: 'user', message: { role: 'user', content } }, base3));
   put(path.join(tdir, 'S3.jsonl'), [U3('文件寫完要跑易讀性檢查喔'), U3('always delete the backup branch after verifying, thanks')].join('\n') + '\n');
+  // ── 分叉對話（第 19 項）：S5 是從 S4 分叉出來的，前兩列原樣抄過來（uuid 相同、sessionId 換新），只有最後一列是新的；那句交代在 S4 講了兩次（同一個 session，不到「跨 session」門檻），沒去掉副本就會變成 4 則、2 個 session ──
+  const forkRow = (sid, uuid, content) => JSON.stringify({ type: 'user', uuid, message: { role: 'user', content }, cwd: root, timestamp: TS, sessionId: sid });
+  put(path.join(tdir, 'S4.jsonl'), [forkRow('S4', 'fork-u1', '報表匯出前記得先鎖定當月帳務喔'), forkRow('S4', 'fork-u2', '再講一次，報表匯出前記得先鎖定當月帳務喔')].join('\n') + '\n');
+  put(path.join(tdir, 'S5.jsonl'), [forkRow('S5', 'fork-u1', '報表匯出前記得先鎖定當月帳務喔'), forkRow('S5', 'fork-u2', '再講一次，報表匯出前記得先鎖定當月帳務喔'), forkRow('S5', 'fork-u3', '改走另一條路試試')].join('\n') + '\n');
 
   // ── subagent 1：qa-engineer，舊式注入（只渲染 CLAUDE.md，詞彙表靠 @ 匯入）；主回報有已讀清單，之後再補一則短訊息 ──
   const sb = { cwd: root, timestamp: TS, isSidechain: true, agentId: 'sub1' };
@@ -261,6 +265,10 @@ try {
   // 14 跨三個 session 各講一次（S1:37、S2:4、S3:1）也要列出——草圖計數不會因為「只出現一次」先丟掉
   const once = (j.G.repeatedInstructions || []).find((x) => /寫完要跑易讀性/.test(x.phrase));
   check(!!once && once.messages === 3 && once.sessions === 3, '14 G repeatedInstructions（跨三個 session 各一次）', '實得 ' + show(once));
+  // 19 分叉副本只算一次：那句交代只在 S4 講過（兩次、同一個 session），S5 的那兩列是抄來的，不該被當成「跨 session 重複交代」
+  const forked = (j.G.repeatedInstructions || []).filter((x) => /鎖定當月帳務/.test(x.phrase));
+  const forkNote = (j.notes || []).filter((n) => /與排在前面的對話重複/.test(n));
+  check(forked.length === 0 && forkNote.length === 1 && /^S5 有 2 列/.test(forkNote[0]), '19 分叉對話的副本只算一次（不算重複交代、notes 有記）', '實得片語 ' + show(forked) + '；notes ' + show(forkNote));
   // 16 英文交代（S1:39、S2:5、S3:2）：英文詞之間補空白、不設字數上限、指示語認英文
   const en = (j.G.repeatedInstructions || []).find((x) => /always delete the backup branch/.test(x.phrase));
   check(!!en && en.messages === 3 && en.sessions === 3, '16 G repeatedInstructions（英文交代）', '實得 ' + show(en) + '；全部 ' + show((j.G.repeatedInstructions || []).map((x) => x.phrase)));
@@ -269,8 +277,8 @@ try {
   const evalNote = (j.notes || []).find((s) => /審查評測集/.test(s)) || '';
   check(/session 3 個/.test(evalNote) && /sdk-cli/.test(evalNote) && /E1/.test(evalNote) && /E2/.test(evalNote) && /E3/.test(evalNote) && !/N1|N2/.test(evalNote),
     '17 notes 記略過評測 session 的數量、依據與編號', '實得 ' + show(evalNote));
-  check(j.summary.sessions === 7 && j.C.managedDispatch === 1,
-    '17 評測 session 不進 A 的 session 數與 B 的派工；N1／N2／H3／H4／H8／H9 照算（S1+N1+N2+H3+H4+H8+H9＝7）', 'sessions ' + j.summary.sessions + '；managedDispatch ' + j.C.managedDispatch);
+  check(j.summary.sessions === 9 && j.C.managedDispatch === 1,
+    '17 評測 session 不進 A 的 session 數與 B 的派工；N1／N2／H3／H4／H8／H9 照算（S1+N1+N2+H3+H4+H8+H9＋分叉測試的 S4、S5＝9）', 'sessions ' + j.summary.sessions + '；managedDispatch ' + j.C.managedDispatch);
   // 21 健檢背景跑的 /doctor、/doctor prompt-audit、/insights 與舊入口 /claude-api prompt-audit 略過並點名；使用者親手打的 /doctor（cli）與分不出來的舊紀錄不略過
   const hNotes = (j.notes || []).filter((s) => /健檢自己在背景跑/.test(s));
   check(hNotes.length === 5 && hNotes.some((s) => /\/doctor session：H1/.test(s)) && hNotes.some((s) => /\/claude-api session：H2/.test(s)) && hNotes.some((s) => /\/doctor session：H5/.test(s)) && hNotes.some((s) => /\/insights session：H6/.test(s)) && hNotes.some((s) => /\/auto-mode-setup session：H7/.test(s)) && !hNotes.some((s) => /H3|H4|H8|H9/.test(s)),
@@ -280,7 +288,7 @@ try {
   const incl = path.join(tdir, 'out-incl.json');
   const ri = spawnSync(process.execPath, [SCRIPT, root, '--since', '2026-10-01', '--transcripts', tdir, '--out', incl, '--include-eval'], { encoding: 'utf8' });
   const ji = ri.status === 0 && fs.existsSync(incl) ? JSON.parse(fs.readFileSync(incl, 'utf8')) : null;
-  check(!!ji && ji.summary.sessions === 10 && !(ji.notes || []).some((s) => /審查評測集/.test(s)), '17 --include-eval 時評測 session 照算（10 個）、不寫略過 note', ji ? 'sessions ' + ji.summary.sessions : 'exit ' + ri.status);
+  check(!!ji && ji.summary.sessions === 12 && !(ji.notes || []).some((s) => /審查評測集/.test(s)), '17 --include-eval 時評測 session 照算（12 個）、不寫略過 note', ji ? 'sessions ' + ji.summary.sessions : 'exit ' + ri.status);
   // 15 候選上限：REVIEW_COLLECT_CAND_CAP=1 時只收第一條、notes 說明、不當掉
   const out2 = path.join(tdir, 'out2.json');
   const r2 = spawnSync(process.execPath, [SCRIPT, root, '--since', '2026-10-01', '--transcripts', tdir, '--out', out2], { encoding: 'utf8', env: Object.assign({}, process.env, { REVIEW_COLLECT_CAND_CAP: '1' }) });
@@ -290,6 +298,26 @@ try {
   check(!off.err && !on.err && !('GLOSSARY.md/CONTEXT.md' in off.reads) && !off.missing.includes('GLOSSARY.md/CONTEXT.md')
     && ('GLOSSARY.md/CONTEXT.md' in on.reads) && on.missing.includes('GLOSSARY.md/CONTEXT.md'),
     '10 D 必讀開關 when（false 不算必讀、true 算）', 'false→' + show(off) + '；true→' + show(on));
+  // ── 19b 分叉後再派工：副本列不計數，但「這個對話先前對齊過、派過工」的狀態要跟著走 ──
+  // A＝提問→AskUserQuestion→派 qa-engineer；B＝A 的 5 列原樣抄（uuid 相同）＋1 則新發言＋再派一次。
+  // 把副本列整列拿掉的做法會讓 B 的第二次派工被記成一筆新的「首次派工、沒對齊」（審查時實測）。
+  const tdirF = fs.mkdtempSync(path.join(os.tmpdir(), 'rc-fork-'));
+  try {
+    const fr = (sid, uuid, type, content) => JSON.stringify({ type, uuid, message: { role: type, content }, cwd: root, timestamp: TS, sessionId: sid });
+    const pre = (sid) => [fr(sid, 'f1', 'user', '幫我做功能'),
+      fr(sid, 'f2', 'assistant', [{ type: 'tool_use', id: 't1', name: 'AskUserQuestion', input: {} }]),
+      fr(sid, 'f3', 'user', [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }]),
+      fr(sid, 'f4', 'assistant', [{ type: 'tool_use', id: 't2', name: 'Agent', input: { subagent_type: 'qa-engineer', prompt: 'go' } }]),
+      fr(sid, 'f5', 'user', [{ type: 'tool_result', tool_use_id: 't2', content: 'done' }])];
+    put(path.join(tdirF, 'A.jsonl'), pre('A').join('\n') + '\n');
+    put(path.join(tdirF, 'B.jsonl'), pre('B').concat([fr('B', 'f6', 'user', '再派一次'), fr('B', 'f7', 'assistant', [{ type: 'tool_use', id: 't3', name: 'Agent', input: { subagent_type: 'qa-engineer', prompt: 'again' } }])]).join('\n') + '\n');
+    const of = path.join(tdirF, 'o.json');
+    const rf = spawnSync(process.execPath, [SCRIPT, root, '--since', '2026-10-01', '--transcripts', tdirF, '--out', of], { encoding: 'utf8' });
+    const jf = rf.status === 0 ? JSON.parse(fs.readFileSync(of, 'utf8')) : null;
+    const first = jf ? (jf.B.firstDispatchAligned || []).map((x) => x.at + ':' + x.aligned) : null;
+    check(!!jf && show(first) === show(['A.jsonl:4:true']) && jf.summary.sessions === 2 && jf.summary.userTurns === 2,
+      '19b 分叉後再派工不算新的首次派工；使用者發言 2 則、session 2 個', jf ? '首次派工 ' + show(first) + '；sessions ' + jf.summary.sessions + '；userTurns ' + jf.summary.userTurns : 'exit ' + rf.status + ' ' + (rf.stderr || '').slice(0, 200));
+  } finally { try { fs.rmSync(tdirF, { recursive: true, force: true }); } catch {} }
 } finally {
   for (const d of [root, tdir]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }
 }
