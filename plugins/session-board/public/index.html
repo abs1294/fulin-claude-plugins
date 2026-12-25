@@ -936,6 +936,10 @@
   .nrow .nk.waiting { background: var(--amber-soft); color: var(--amber); } .nrow .nk.watch { background: var(--red-soft); color: var(--red); } .nrow .nk.done { background: color-mix(in srgb, var(--green) 14%, var(--bg)); color: var(--green); }
   .nrow .nb b { font-weight: 600; margin-right: 8px; } .nrow .nb span { color: var(--dim); } .nrow.new .nb b::after { content: "●"; color: var(--accent); font-size: var(--fs-xs); margin-left: 6px; vertical-align: 2px; }
   #sideChips { display: none; margin: 0; padding: 8px 8px 0; }
+  /* the list's own filter: a row of the column, as the office's search is a row of its page (no card) */
+  .pathrow.side-find { display: flex; align-items: center; gap: var(--sp-2); margin: 0; padding: var(--sp-2) var(--sp-2) 0; }
+  .side-find input { flex: 1 1 0; min-width: 0; font-family: inherit; }
+  .side-find .of-chip { flex: none; white-space: nowrap; }
   .qrow.sent { color: var(--dim); } .qrow .back { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-s); padding: 1px 8px; font-size: var(--fs-sm); background: var(--bg); width: auto; height: auto; }
   .card { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); padding: 12px 14px; margin: 0 0 14px; }
   /* a notice the board put into a conversation (it sent something in your place) */
@@ -1943,6 +1947,7 @@
     .msg.user > div { max-width: 90%; }
     /* the first page is the list alone at this width: the counts it would have shown stand above the list */
     #sideChips { display: flex; }
+    #listWait { display: none; }   /* (the counts above already stand here) */
     /* big enough to press with a finger */
     .group-head button { width: 36px; height: 36px; font-size: var(--fs-xl); }
     .item .pin { width: 24px; height: 24px; font-size: var(--fs-md); }
@@ -3075,6 +3080,7 @@
     </div>
     <div class="nav-edge" id="navEdge" role="separator" aria-orientation="horizontal" aria-label="上面這塊的高度" tabindex="0" title="拖曳調整上面這塊的高度（短於內容時可捲動）；雙擊恢復"></div>
     <div class="of-chips" id="sideChips" aria-label="各狀態的 session 數"></div>
+    <div class="pathrow side-find" id="sideFind"><input type="search" id="listQ" placeholder="篩選清單" aria-label="篩選對話清單：比對標題、資料夾和最後說的一句（找對話裡的內容請到辦公室搜尋）" autocomplete="off"><button class="of-chip" id="listWait" type="button" aria-pressed="false" hidden></button></div>
     <nav class="list" id="list" aria-label="所有 session"></nav>
     <div class="side-quota" id="sideQuota" hidden></div>
     <div class="side-foot" id="sideFoot"><span id="sideFootText"></span><span class="side-phone" id="sidePhone"></span></div>
@@ -3876,6 +3882,13 @@ for (const kind of ['click', 'change']) document.addEventListener(kind, (e) => {
   if (!t || t.matches(PRESS_NOT)) return;
   pressed = { el: t, at: performance.now(), n: 0, icon: null, timer: 0 };
 }, true);
+// Enter in a box that asks the board (a new name, a folder typed in): the same wait, beside the box - a key is no
+// click, and nothing showed until the answer came (measured 2026-12-25: a rename answered after 2 s, nothing for 2 s).
+document.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229 || !t || t.tagName !== 'INPUT' || /^(checkbox|radio|button|submit|file|search)$/.test(t.type)) return;   // (a search box filters as you type: its Enter asks nothing)
+  pressed = { el: t, at: performance.now(), n: 0, icon: null, timer: 0 };
+}, true);
 function pressWait() {
   const p = pressed; if (!p || (!p.n && performance.now() - p.at > 60)) return () => {};
   p.n++; clearTimeout(p.timer);
@@ -3883,7 +3896,7 @@ function pressWait() {
     if (!p.n || !p.el.isConnected || p.el.querySelector('.ld')) return;
     p.icon = ldIcon();
     // (one whose parts stand under each other: beside its first words, not a line of its own)
-    if (!/^(BUTTON|A)$/.test(p.el.tagName)) { p.icon.classList.add('ld-side'); (p.el.closest('label') || p.el).append(p.icon); if (!p.icon.isConnected) p.el.after(p.icon); }
+    if (!/^(BUTTON|A)$/.test(p.el.tagName)) { p.icon.classList.add('ld-side'); const lab = p.el.closest('label'); if (lab) lab.append(p.icon); else if (/^(INPUT|SELECT)$/.test(p.el.tagName)) p.el.after(p.icon); else p.el.append(p.icon); if (!p.icon.isConnected) p.el.after(p.icon); }
     // words that show (innerText): a button whose word is hidden - 送出 beside the box, only its arrow seen - is a picture button: the picture in its place
     else if (p.el.innerText.trim().length > 1) { const c = getComputedStyle(p.el); if (/grid/.test(c.display) || (/flex/.test(c.display) && /column/.test(c.flexDirection))) { if (p.el.firstElementChild) p.el.firstElementChild.prepend(p.icon); else { p.el.classList.add('ld-row'); p.el.prepend(p.icon); } } else p.el.prepend(p.icon); } else { p.el.classList.add('ld-on'); p.el.append(p.icon); }
   }, 300);
@@ -4524,6 +4537,34 @@ const openedWord = (s) => (s && s.openedBy && OPENED[s.openedBy.by] ? OPENED[s.o
 // (one you opened on the board is the usual kind: nothing said - 2026-11-23)
 const rowTag = (s) => (!s ? ['', ''] : s.handedOff ? ['已交接', 'term'] : s.provider === 'codex' ? ['Codex', 'prov codex'] : s.provider === 'copilot' ? ['Copilot', 'prov copilot'] : s.provider === 'gemini' ? ['Gemini', 'term'] : openedWord(s) ? [openedWord(s), 'auto'] : s.owner === 'terminal' ? [s.headless ? '背景' : '終端機', 'term'] : ['', '']);   // codex: which provider runs it; 已交接: handed to another provider, kept on the board (2026-12-11)
 const openedWhy = (s) => (openedWord(s) ? '看板替你開的：' + { schedule: '排程「' + s.openedBy.name + '」', health: '自動健檢「' + s.openedBy.name + '」', line: 'LINE 小秘書' }[s.openedBy.by] + (s.openedBy.at ? '，' + new Date(s.openedBy.at).toLocaleString('zh-TW', { hour12: false }) : '') : '');
+// The list's own filter (asked 2026-12-25: 97 conversations, the ones waiting found by eye): what is typed is looked for
+// in each one's name, folder and last words - what the list has; the hidden ones too, a search that left them out was
+// reported once (0.20.0). 等你: the ones waiting for an answer, counted as the office and the first page count them
+// (deskState), the hidden ones not among them. Filtered, the list is what the filter says and no more.
+let listQ = '', listWaitOnly = false;
+function listPick(all, o) {
+  const q = String(o.q || '').trim().toLowerCase();
+  const hit = (s) => [s.title, s.folder, s.lastUser].some((x) => String(x || '').toLowerCase().includes(q));
+  // 等你: the ones 等你 N counts and no other - a hidden one is not among them, whatever is typed (review 2026-12-25)
+  // With a filter on - words typed, or 等你 - the rows are what the filter says and nothing more: no other rule adds to
+  // them (the one open stays in the list only when nothing is filtered, as it always did; review 2026-12-25)
+  if (!q && !o.waitOnly) return all.filter((s) => s.sessionId === o.active || !(s.hidden && !o.showHidden));
+  return all.filter((s) => (!q || hit(s)) && (!o.waitOnly || (!s.hidden && o.state(s) === 'wait')));
+}
+// the list's order: pinned first (asked 2026-12-01), then by when you last said something in each, newest first; one with
+// nothing said in it yet that its record has, by when its state last changed (it stood at the very end, 2026-11-25)
+function listOrdered() {
+  const mine = (s) => s.saidAt || (s.owner === 'board' ? s.since || s.startedAt || 0 : 0);
+  return sessions.slice().sort((a, b) => (!!b.pinned - !!a.pinned) || mine(b) - mine(a) || (b.since || 0) - (a.since || 0));
+}
+// The next one waiting for you, going down the list from the one open and round to the top; '' when no other is.
+function nextWait(order, waiting, from) {
+  const at = order.indexOf(from);
+  return order.slice(at + 1).concat(order.slice(0, Math.max(at, 0))).find((id) => waiting.has(id)) || '';
+}
+// (a Mac's Option with a letter types a letter - ¥, ∆, an accent: there the keys are Control+Option with the letter, which
+// types nothing, in a box or out of one)
+const altWord = (k) => (ON_MAC ? 'Control+Option+' : 'Alt+') + k;
 function drawList() {
   if (swipeHold) { swipeDirty = true; return; }   // (a row being slid, or held open: drawn again once it is let go)
   navApply();
@@ -4545,8 +4586,9 @@ function drawList() {
   for (const b of document.querySelectorAll('.side-nav > .item')) { const t = b.querySelector('.t'), m = b.querySelector('.m'), tip = (t ? t.textContent : '') + (m && m.textContent ? '：' + m.textContent : '') + (tiles ? '\n（拖曳或按 Alt+↑↓ 調整順序；Mac 是 Option）' : ''); if (b.title !== tip) b.title = tip; }
   // A name being typed into one of the list's items: the list itself is not redrawn under it (a refresh would take the
   // box away, and what was typed with it); the counts above still are. It is drawn again as soon as the box is closed.
+  { const b = $('listWait'); if (b) { const n = officeCounts().wait, t = '等你 ' + n; b.hidden = !n && !listWaitOnly; b.classList.toggle('on', listWaitOnly); b.setAttribute('aria-pressed', String(listWaitOnly)); if (b.textContent !== t) b.textContent = t; b.title = listWaitOnly ? '顯示全部對話' : '只看在等你回應的 ' + n + ' 個' + (prefs().keyShortcuts !== false ? '（' + altWord('J') + ' 直接跳到下一個）' : ''); } }
   if (document.querySelector('.side .rename-in, #homeList .rename-in')) { tickList(); return; }   // (the times and 可能卡住 still move on)
-  const shape = JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.group, s.status, s.owner, s.provider, s.handedOff, s.cwd, s.kept, s.hidden, s.lastUser, s.saidAt, s.openedBy, s.saidByBoard, s.saidAt || s.owner !== 'board' ? 0 : s.since, !!s.pinned, !!s.blocked, cronNext(s)])) + active + showHidden;   // (pinned: its place and its pin - review 2026-12-01)
+  const shape = JSON.stringify(sessions.map((s) => [s.sessionId, s.title, s.group, s.status, s.owner, s.provider, s.handedOff, s.cwd, s.kept, s.hidden, s.lastUser, s.saidAt, s.openedBy, s.saidByBoard, s.saidAt || s.owner !== 'board' ? 0 : s.since, !!s.pinned, !!s.blocked, cronNext(s)])) + active + showHidden + '|' + listQ + '|' + listWaitOnly;   // (pinned: its place and its pin - review 2026-12-01)
   if (shape !== listShape) {
     listShape = shape;
     listRows($('list'));
@@ -4576,10 +4618,9 @@ function listRows(list) {
     // named on each row). One you have not said anything in yet goes by when its state last changed.
     // nothing said in it yet that its record has: by when its state last changed (opened, or the first words sent just now) - it
   // stood at the very end of the list, and the way back to what you were writing could not be found (2026-11-25)
-  const mine = (s) => s.saidAt || (s.owner === 'board' ? s.since || s.startedAt || 0 : 0);
+  const ordered = listOrdered();
     // pinned first (asked 2026-12-01), each part by the same order
-    const ordered = sessions.slice().sort((a, b) => (!!b.pinned - !!a.pinned) || mine(b) - mine(a) || (b.since || 0) - (a.since || 0));
-    groups.set('', ordered.filter((s) => !(s.hidden && !showHidden && s.sessionId !== active)));
+    groups.set('', listPick(ordered, { q: listQ, waitOnly: listWaitOnly, active, showHidden, state: deskState }));
     for (const [, rows] of groups) {
       if (!rows.length) continue;
       const g = el('div', 'group flat');
@@ -4617,7 +4658,12 @@ function listRows(list) {
       list.append(g);
     }
     if (!sessions.length) list.append(el('div', 'group-head', '還沒有任何 session'));
-    if (hiddenCount) {
+    else if (!list.querySelector('.item') && (listQ.trim() || listWaitOnly)) {
+      list.append(el('div', 'group-head', listQ.trim() ? '清單裡沒有符合「' + listQ.trim() + '」的對話' : '沒有在等你回應的對話'));
+      // (the list knows a name, a folder and the last words; what was said inside is the office's search)
+      if (listQ.trim()) { const far = el('button', 'btn small', '到辦公室搜尋對話內容'); far.type = 'button'; far.style.margin = 'var(--sp-1) var(--sp-3)'; far.addEventListener('click', () => { const q = listQ.trim(); drawOffice(); const box = $('ofSearch'); if (box) { box.value = q; box.dispatchEvent(new Event('input')); box.focus(); } }); list.append(far); }
+    }
+    if (hiddenCount && !listQ.trim()) {
       const more = el('button', 'list-more' + (showHidden ? ' less' : ''), showHidden ? '收起已隱藏的 ' + hiddenCount + ' 個' : '已隱藏 ' + hiddenCount + ' 個 · 顯示'); more.type = 'button';
       more.addEventListener('click', () => { showHidden = !showHidden; drawList(); });
       list.append(more);
@@ -5087,7 +5133,8 @@ function drawHomeDaily() {
     } finally { homeBusy = false; ta.readOnly = false; homeSync(); }
   };
   go.addEventListener('click', start);
-  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); start(); } });
+  // (Enter is the button pressed: the wait shows on it - by the key nothing showed for the three asks it takes)
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); if (go.disabled) start(); else go.click(); } });
   const row = el('div', 'home-row'); row.append(kit.btn, chip, go);
   box.append(strip, ta, row, imgPick, filePick);
   const wrap = el('div', 'home-wrap'); wrap.append(kit.menu, box);   // (the menu beside the box, not in it: no glass on glass)
@@ -6939,6 +6986,8 @@ async function drawSettings() {
     const P = r.data.prefs || {};
     sw(keyWord('Ctrl+B 收起／展開左欄'), '左欄頂端的「«」也可以收起；收起後剩一條細邊，有「»」展開鈕和等你回應的數字。', P.sidebarShortcut !== false,
       (v) => ({ sidebarShortcut: v }), (v) => { features.prefs = Object.assign({}, prefs(), { sidebarShortcut: v }); return keyWord(v ? '已開啟 Ctrl+B' : '已關閉 Ctrl+B'); });
+    sw('其他快捷鍵', altWord('J') + '：跳到下一個在等你回應的對話。' + altWord('I') + '：回到對話的輸入框。' + altWord('Y') + '／' + altWord('N') + '：回答畫面上的授權卡「是／否」（「是」只代表只允許這一次；捲到看不見的卡不會被回答）。' + keyWord('Ctrl+K') + '：到左欄的篩選框。', P.keyShortcuts !== false,
+      (v) => ({ keyShortcuts: v }), (v) => { features.prefs = Object.assign({}, prefs(), { keyShortcuts: v }); return v ? '已開啟其他快捷鍵' : '已關閉其他快捷鍵'; });
     sw('辦公室只展開我的最愛', '標了星的房間照常顯示，其他房間收成一列，要看再按「展開」。沒有標星的房間時不影響。', !!P.officeCollapseOthers,
       (v) => ({ officeCollapseOthers: v }), (v) => { features.prefs = Object.assign({}, prefs(), { officeCollapseOthers: v }); return v ? '已開啟：其他房間收起' : '已關閉：全部展開'; });
   }
@@ -14389,6 +14438,8 @@ function permCard(p) {
   c.setAttribute('role', 'alertdialog');
   c.setAttribute('aria-live', 'assertive');
   c.setAttribute('aria-label', curWord() + ' 想要執行：' + (p.tool || '一個動作'));
+  c.dataset.at = Date.now();   // (its keys are not taken in its first moment: permKey)
+  const keyTip = (b, k) => { if (prefs().keyShortcuts !== false && !isTouchScreen()) b.title = (b.title || b.textContent) + '（' + altWord(k) + '）'; };
   c.append(el('div', 'q', curWord() + ' 想要執行：' + (p.tool || '一個動作')));
   // the description a screen reader gets with the label: what, where, why,
   // and the question - not the tool name alone (red-blue 2026-12-22)
@@ -14435,15 +14486,18 @@ function permCard(p) {
       // reader does not reliably read title (red-blue 2026-12-22)
       if (s.note) { b.title = s.label + '：' + s.note; b.setAttribute('aria-label', s.label + '（' + s.note + '）'); }
       b.addEventListener('click', () => answer(true, s.id, b));
+      if (s.id === 'once') { c._yes = b; keyTip(b, 'Y'); }   // (the key is 只這一次 and nothing wider: a card without it takes no key)
       btns.push(b); row.append(b);
     }
   } else {
     const yes = el('button', 'btn primary', '是'); yes.type = 'button';
     yes.addEventListener('click', () => answer(true, undefined, yes));
+    c._yes = yes; keyTip(yes, 'Y');
     btns.push(yes); row.append(yes);
   }
   const no = el('button', 'btn danger', '否'); no.type = 'button';
   no.addEventListener('click', () => answer(false, undefined, no));
+  c._no = no; keyTip(no, 'N');
   btns.push(no); row.append(no);
   c.append(row);
   return c;
@@ -15917,6 +15971,56 @@ function saveSideWidth(w) { const v = sideClamp(w); features.prefs = Object.assi
   edge.addEventListener('keydown', (e) => { const d = e.key === 'ArrowUp' ? -24 : e.key === 'ArrowDown' ? 24 : 0; if (!d) return; e.preventDefault(); const cur = nav.classList.contains('sized') ? nav.getBoundingClientRect().height / VP.rectPerCss : natural(); save(apply(cur + d)); });
 })();
 function setFold(on) { features.prefs = Object.assign({}, prefs(), { sidebarCollapsed: on }); applyFold(); savePref({ sidebarCollapsed: on }); }
+// The other keys (asked 2026-12-25; one switch in the settings, keyShortcuts). Told by the key's place (e.code): on a
+// Mac Option+Y types ¥ and Option+N begins an accent. Not while a word is being put together (注音), nor in a name
+// being typed (leaving it saves it).
+//  Alt+J  the next conversation waiting for your answer, down the list and round
+//  Alt+I  into the box of the conversation open
+//  Alt+Y / Alt+N  是 / 否 on the approval card - the first one that is wholly on the screen, never one scrolled away;
+//         是 only where the card has 只這一次 (Claude's own 是 is that): a wider one is chosen by hand. Not the card
+//         with questions to fill in.
+//  Ctrl+K (⌘K)  into the list's filter
+function permKey(yes) {
+  const high = window.innerHeight || document.documentElement.clientHeight;
+  const c = [...document.querySelectorAll('.card.perm')].find((x) => { if (!x._no || x._no.disabled) return false; const r = x.getBoundingClientRect(), b = x._no.getBoundingClientRect(); return r.height > 0 && b.bottom <= high && b.top >= 0 && (r.top >= 0 || r.height > high); });
+  if (!c) return false;
+  if (Date.now() - Number(c.dataset.at || 0) < 600) return true;   // (just come up under a key already on its way: not answered by it)
+  if (!yes) c._no.click();
+  else if (c._yes && !c._yes.disabled) c._yes.click();
+  else say('這張卡沒有「只允許這一次」，要用哪一種請直接按卡片上的按鈕', true);
+  return true;
+}
+document.addEventListener('keydown', (e) => {
+  if (prefs().keyShortcuts === false || e.isComposing || e.keyCode === 229 || e.repeat) return;
+  const a = document.activeElement;
+  if (a && a.classList && a.classList.contains('rename-in')) return;
+  // A Mac's Option with a letter types a letter (Option+Y is ¥, Option+N and Option+I start an accent, Option+J is ∆),
+  // and the cursor is in the conversation's box as soon as one is opened: there the keys are Control+Option with the
+  // letter, which types nothing (review 2026-12-25). Elsewhere Alt alone - with Ctrl it is AltGr, which types.
+  const alt = e.altKey && !e.metaKey && !e.shiftKey && e.ctrlKey === ON_MAC;
+  const find = (ON_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyK';
+  if (!alt && !find) return;
+  // something over the page that keeps the keyboard to itself (the tour: what is behind it is inert): no key goes behind it
+  if (document.querySelector('[inert]')) return;
+  if (alt && (e.code === 'KeyY' || e.code === 'KeyN')) { if (view === 'chat' && permKey(e.code === 'KeyY')) e.preventDefault(); return; }
+  if (alt && e.code === 'KeyJ') {
+    e.preventDefault();
+    const to = nextWait(listOrdered().filter((s) => !s.hidden).map((s) => s.sessionId), new Set(sessions.filter((s) => !s.hidden && deskState(s) === 'wait').map((s) => s.sessionId)), view === 'chat' ? active : '');
+    if (to) openChat(to); else say(view === 'chat' && cur() && deskState(cur()) === 'wait' ? '沒有別的對話在等你回應' : '沒有對話在等你回應');
+    return;
+  }
+  if (alt && e.code === 'KeyI') { const t = view === 'chat' && $('foot') ? $('foot').querySelector('textarea') : null; if (t) { e.preventDefault(); t.focus(); } return; }
+  if (find) {
+    // taken only when it can be done: the column itself on the screen (folded, its thin edge is - and is unfolded; on a
+    // narrow window's conversation it is not there at all, and the key stays the browser's)
+    const q = $('listQ'), side = q && q.closest('.side'); if (!side || !side.getClientRects().length) return;
+    e.preventDefault(); if (!q.offsetParent && prefs().sidebarCollapsed) setFold(false);   // (unfolded only when the fold is what hides the box)
+    q.focus(); q.select();
+  }
+});
+$('listQ').addEventListener('input', () => { listQ = $('listQ').value; drawList(); });
+$('listQ').addEventListener('keydown', (e) => { if (e.key === 'Escape' && listQ) { e.preventDefault(); $('listQ').value = ''; listQ = ''; drawList(); } });
+$('listWait').addEventListener('click', () => { listWaitOnly = !listWaitOnly; drawList(); });
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'b' || e.key === 'B') && prefs().sidebarShortcut !== false) { e.preventDefault(); setFold(!prefs().sidebarCollapsed); }
 });

@@ -801,6 +801,7 @@ function createServer(token, port, deps = {}) {
     // the places at the top of the left column, in the order you put them (names the page knows; the ones not named come after)
     navOrder: { def: [], ok: (v) => Array.isArray(v) && v.length <= 12 && new Set(v).size === v.length && v.every((x) => typeof x === 'string' && /^[a-z]{2,12}$/.test(x)), why: '要是左欄項目的清單' },
     sidebarShortcut: { def: true, ok: isBool, why: '只能是開或關' },          // Ctrl+B folds / unfolds it
+    keyShortcuts: { def: true, ok: isBool, why: '只能是開或關' },             // the other keys: Alt+J, Alt+I, Alt+Y / Alt+N, Ctrl+K
     officeFavorites: { def: [], ok: isPaths, why: '要是資料夾路徑的清單' },    // rooms starred: shown first
     officeOrder: { def: [], ok: isPaths, why: '要是資料夾路徑的清單' },        // the order rooms were dragged into
     officeCollapseOthers: { def: false, ok: isBool, why: '只能是開或關' },    // the rooms that are not starred folded up
