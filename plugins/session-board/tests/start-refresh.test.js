@@ -25,6 +25,8 @@ const { freePort } = require('./_tmp');   // skips the ports browsers and fetch 
 async function board(onRestart, pingExtra, opts) {
   opts = opts || {};   // stopBlip: /api/shutdown answers ok, but it keeps running and misses one ping just after (busy for a moment)
   const seen = []; let pid = 111, gone = false, hung = false, queued = false, blip = 0;   // gone: between the old board and the new one (no board answers); hung: takes the connection, never answers; queued: its ping says a restart is queued
+  if (opts.closing || opts.back || opts.deaf) hung = true;   // closing: on its way out as this begins, gone after that many ms; back: answers again after them; deaf: never
+  if (opts.back) setTimeout(() => { hung = false; }, opts.back);
   const s = http.createServer((req, res) => {
     let d = ''; req.on('data', (c) => { d += c; });
     req.on('end', () => {
@@ -45,6 +47,7 @@ async function board(onRestart, pingExtra, opts) {
         if (a === 'queued, answer lost') { queued = true; return; }
         const [st, o, newPid] = a; if (newPid) setTimeout(() => { pid = newPid; }, 300); return json(st, o);
       }
+      if (req.url === '/api/shutdown' && opts.busy) { json(200, { ok: true }); hung = true; setTimeout(() => { s.closeAllConnections(); s.close(); }, opts.busy); return; }
       if (req.url === '/api/shutdown' && opts.agrees) return json(200, { ok: true });   // agrees, and is still there a while
       if (req.url === '/api/shutdown' && opts.stopBlip) { blip = 1; return json(200, { ok: true }); }
       if (req.url === '/api/shutdown') return json(409, { ok: false, active: [{ sessionId: 'x', status: 'busy', title: '舊版擋住' }] });
@@ -52,6 +55,7 @@ async function board(onRestart, pingExtra, opts) {
     });
   });
   const port = await freePort(); await new Promise((r) => s.listen(port, '127.0.0.1', r));
+  if (opts.closing) setTimeout(() => { s.closeAllConnections(); s.close(); }, opts.closing);
   return { s, port, seen };
 }
 function run(port, env, args) {
@@ -234,4 +238,34 @@ test('--stop: marked as stopped on purpose once the board agrees, though ended r
       await over; assert.strictEqual(fs.existsSync(mark), ended);
     } finally { b.s.close(); }
   }
+});
+
+// (0.104.2: a board waiting for what it runs to end answers nobody for a while: two asks of 5 s given up on were 'stopped')
+test('--stop: it agreed and answers nobody for a while: not said to have stopped before it has', async () => {
+  const b = await board(() => [200, {}], null, { busy: 11500 });
+  try {
+    const t0 = Date.now(), r = await run(b.port, {}, ['--stop']);
+    assert.match(r.out, /^stopped/m); assert.ok(Date.now() - t0 > 11000, 'said after ' + (Date.now() - t0) + ' ms');
+  } finally { b.s.close(); }
+});
+
+test('asked again while it is stopping: not said to be not running before it is gone', async () => {
+  startJs(); const b = await board(() => [200, {}], null, { closing: 8000 });
+  try {
+    const t0 = Date.now(), [st, stop] = await Promise.all([run(b.port, {}, ['--status']), run(b.port, {}, ['--stop']).then((r) => Object.assign(r, { ms: Date.now() - t0 }))]);
+    assert.match(st.out, /^not answering/m); assert.strictEqual(st.code, 1);
+    assert.match(stop.out, /^not running/m); assert.ok(stop.ms > 7500, 'said after ' + stop.ms + ' ms');
+  } finally { b.s.close(); }
+});
+
+test('not answering at first: it answers again - gone on with; it never does - nothing stopped, nothing started, said', async () => {
+  startJs(); const back = await board(() => [200, {}], null, { back: 7000 }), deaf = await board(() => [200, {}], null, { deaf: true });
+  try {
+    const t0 = Date.now(), timed = (p) => p.then((r) => Object.assign(r, { ms: Date.now() - t0 }));
+    const [a, stop, start, refresh, after, keep] = await Promise.all([run(back.port, {}, []), timed(run(deaf.port, {}, ['--stop'])), run(deaf.port, {}, []), run(deaf.port), run(deaf.port, {}, ['--after', '2147483646']), run(deaf.port, {}, ['--keepalive'])]);
+    assert.strictEqual(a.code, 0, a.out); assert.match(a.out, /^session-board 9\.9\.9 \(pid 111\)/m);
+    assert.ok(stop.ms > 13000 && stop.ms < 19000, '15 s in all: ' + stop.ms);
+    for (const r of [stop, start, refresh, after]) { assert.match(r.out, /^not answering/m); assert.strictEqual(r.code, 1); assert.doesNotMatch(r.out, /not running|did not start|stopped$|^plugins:/m); }
+    assert.strictEqual(keep.out.trim(), ''); assert.strictEqual(keep.code, 0); assert.deepStrictEqual(deaf.seen, [], 'nothing asked of it');
+  } finally { for (const b of [back, deaf]) { b.s.closeAllConnections(); b.s.close(); } }
 });

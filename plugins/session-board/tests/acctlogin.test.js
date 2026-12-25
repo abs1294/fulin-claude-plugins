@@ -307,3 +307,16 @@ test('cancelled while checking who signed in: the duplicate is still marked, a n
   assert.strictEqual(acc.queue().length, 2, 'not adopted');
   assert.strictEqual(fs.existsSync(dir), false, 'no folder left behind');
 });
+
+// (review 2026-12-25: gathered to be ended in one go, the folder went first, with the sign-in still writing there)
+test('the board closing: the folder put aside goes once the sign-in has ended, also when something else fails meanwhile', () => {
+  const { together } = require('../lib/endtree');
+  for (const fails of [false, true]) {
+    const { acc, home } = setup(), f = fakeClaude(() => ({ loggedIn: false }));
+    const L = new AccountLogin({ accounts: acc, spawn: (...a) => Object.assign(f.spawn(...a), { pid: 4242, exitCode: null }), platform: 'win32', plan: (bin, args) => ({ file: bin, args, opts: { windowsVerbatimArguments: true } }), env: () => ({}) });
+    const { job } = L.start({}), dir = L.jobs.get(job.id).dir, ended = [];
+    const close = () => together(() => { L.cancel(job.id, true); if (fails) throw new Error('no'); }, () => { ended.push(fs.existsSync(dir)); return { status: 0 }; });
+    if (fails) assert.throws(close, /no/); else close();
+    assert.deepStrictEqual(ended, [true], 'still there as it is ended'); assert.ok(!fs.existsSync(dir), 'gone after'); sharedIntact(home);
+  }
+});

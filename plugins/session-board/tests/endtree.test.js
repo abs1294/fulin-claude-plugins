@@ -7,7 +7,7 @@ const assert = require('node:assert');
 const fs = require('fs'), path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { EventEmitter } = require('events');
-const { endNow, endSoon, noted } = require('../lib/endtree');
+const { endNow, endSoon, noted, together } = require('../lib/endtree');
 
 const win = { skip: process.platform !== 'win32' && 'Windows only' };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return false; } };
@@ -79,7 +79,7 @@ test('when it was begun: once spawn is back, not when it was asked', () => {
 
 test('neither can be started: said all the same, nothing thrown', () => {
   let said = 0; endSoon({ pid: 4242, exitCode: null }, () => { throw new Error('no'); }, () => { said++; }); assert.strictEqual(said, 1);
-  endNow([{ pid: 4242 }], () => { throw new Error('no'); }); endNow([undefined, {}], () => { throw new Error('asked for nothing'); });
+  endNow([{ pid: 4242 }], () => { throw new Error('no'); }); const none = []; endNow([undefined, {}], (cmd) => { none.push(cmd); return { status: 0 }; }); assert.deepStrictEqual(none, [], 'asked for nothing');
 });
 
 // (measured 2026-12-25: 5 of 5 ran on - the end was only begun, and the board exited)
@@ -97,4 +97,33 @@ test('the board closing: what a conversation and its monitor run is gone, though
   assert.strictEqual(r.status, 0, r.stderr);
   const left = ['proc', 'monitor'].filter((n) => { const pid = Number(fs.readFileSync(path.join(dir, n), 'utf8')); if (!alive(pid)) return false; process.kill(pid); return true; });
   assert.deepStrictEqual(left, [], 'still running after the board went');
+});
+
+// (0.104.2: what one started after the list was taken was not on it, and ran on)
+test('what it starts while it is being ended is ended as well', win, async () => {
+  const f = path.join(tmpDir('session-board-late-'), 'pids');
+  const p = run(`const fs = require('fs'), { spawn } = require('child_process'); for (let i = 0; i < 80; i++) { const c = spawn('ping.exe', ['-n', '40', '127.0.0.1'], { windowsHide: true, detached: true, stdio: 'ignore' }); fs.appendFileSync(${JSON.stringify(f)}, c.pid + '\\n'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); } ${idle}`, 'ignore');
+  const pids = () => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map(Number); } catch (e) { return []; } };
+  await until(() => pids().length > 1);
+  try { endNow(p); assert.ok(pids().length > 1); assert.deepStrictEqual(pids().filter(alive), [], 'of ' + pids().length); }
+  finally { for (const k of pids()) { try { process.kill(k); } catch (e) {} } }
+});
+
+test('the board closing: all of it in one go, with what was only just being ended', win, async () => {
+  const [a, a1] = await pair(), [b, b1] = await pair(), [c, c1] = await pair(), asked = []; let said = 0;
+  endSoon(c, noted(spawn), () => { said++; });
+  together(() => { endNow(a); endNow([b]); assert.ok(alive(a1), 'gathered first'); }, (cmd, args, o) => { asked.push(cmd + ' ' + args[args.indexOf('-Root') + 1].split(',').length); return spawnSync(cmd, args, o); });
+  assert.deepStrictEqual(asked, ['powershell.exe 3']); assert.deepStrictEqual([a1, b1, c1].filter(alive), []);
+  await until(() => said); assert.strictEqual(said, 1);
+  const none = []; together(() => {}, (cmd) => { none.push(cmd); return { status: 0 }; }); assert.deepStrictEqual(none, [], 'nothing to end');   // (one that throws is caught: counted)
+  // known by its number alone (left by an earlier board): being ended, it is not taken along - the number may be another's by then
+  const [d, d1] = await pair(); let over = 0; endSoon({ pid: d.pid }, noted(spawn), () => { over++; });
+  together(() => {}, (cmd) => { none.push(cmd); return { status: 0 }; }); assert.deepStrictEqual(none, [], 'its number may be another\'s');
+  await until(() => over); assert.ok(!alive(d1));
+});
+
+test('neither way worked: said in the log, which', () => {
+  const log = [], was = console.error; console.error = (x) => log.push(x);
+  try { endNow([{ pid: 4242 }], () => ({ status: 1 })); endNow([{ pid: 4243 }], (cmd) => ({ status: cmd === 'taskkill.exe' ? 0 : 1 })); } finally { console.error = was; }
+  assert.strictEqual(log.length, 1); assert.match(log[0], /could not make sure .*: 4242$/);
 });

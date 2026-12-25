@@ -73,9 +73,15 @@ function run(command, cwd, o = {}) {
     // At the time limit the command is ended together with everything it started: ending the shell alone leaves what it
     // was running (measured: `sleep 5` under bash went on to its end). The one killTree below does it - and an
     // injected spawn (a test's fake, made-up pid) or an injected killTree never reaches the real one (2026-12-11).
+    let ending = false, shut = false, sure = true;   // being ended; its output closed; all of it known to have ended
+    const late = () => end({ ok: false, code: null, error: '超過 ' + Math.round(limit / 1000) + ' 秒還沒結束，' + (sure ? '已經停掉' : '指令已經停掉，但它啟動的程序可能還在跑') + '。需要輸入或跑很久的指令請到終端機執行' });
     const stopAll = () => {
-      if (o.killTree) o.killTree(p); else if (o.spawn) killOnly(p); else killTree(p);
-      setTimeout(() => end({ ok: false, code: null, error: '超過 ' + Math.round(limit / 1000) + ' 秒還沒結束，已經停掉。需要輸入或跑很久的指令請到終端機執行' }), 3000).unref();   // should its output never close
+      // said once all of it has ended, not while that is still going on - the shell itself may be gone well before what it started
+      // (review 2026-12-25). Its output may never close: 3 s after
+      const after = (ok) => { ending = false; sure = ok; if (shut) late(); else setTimeout(late, 3000).unref(); };
+      ending = true;
+      // false: the shell had left by itself, and what it put in the background (`&`) still holds its output: left running, and said so
+      if (o.spawn && !o.killTree) { killOnly(p); after(true); } else if (!(o.killTree || killTree)(p, { done: after })) after(false);
     };
     // (a shell that keeps the limit itself is given a little longer before it is stopped from outside)
     const timer = setTimeout(() => { timedOut = true; stopAll(); }, limit + (sh.ownLimit ? 5000 : 0));
@@ -87,7 +93,7 @@ function run(command, cwd, o = {}) {
     p.stdout.on('data', take('out')); p.stdout.on('error', () => {});
     p.stderr.on('data', take('err')); p.stderr.on('error', () => {});
     p.on('error', (e) => end({ ok: false, code: null, error: e && e.code === 'ENOENT' ? '找不到用來執行指令的程式：' + sh.file : String((e && e.message) || e) }));
-    p.on('close', (code) => { if (sh.ownLimit && code === 124 && Date.now() - started >= limit - 200) { timedOut = true; code = null; } end({ ok: !timedOut, code, error: timedOut ? '超過 ' + Math.round(limit / 1000) + ' 秒還沒結束，已經停掉。需要輸入或跑很久的指令請到終端機執行' : undefined }); });
+    p.on('close', (code) => { shut = true; if (ending) return; if (sh.ownLimit && code === 124 && Date.now() - started >= limit - 200) timedOut = true; if (timedOut) return late(); end({ ok: true, code, error: undefined }); });
   });
 }
 
@@ -97,6 +103,8 @@ function run(command, cwd, o = {}) {
 // started has no parent left to be found by - measured, a `sleep` went on). Elsewhere the process
 // runs in its own process group (the spawner marks it _boardGroup), so the group is
 // signalled; a process not marked that way is killed alone, never by a guessed group id.
+// -> true: there was a process to end, and o.done(sure) is called once that is over (sure false: something may still run);
+// false: nothing to end, o.done not called.
 // o: {platform, spawn} for tests - an injected spawn is how a test watches what is run instead of
 // running it. -> whether there was a process to end
 function killTree(p, o = {}) {
@@ -106,7 +114,7 @@ function killTree(p, o = {}) {
   // rpcEnd's 3-second timer fired after the server had left on EOF).
   if ((p.exitCode !== null && p.exitCode !== undefined) || p.signalCode) return false;
   const platform = o.platform || process.platform, spawnFn = o.spawn || spawn;
-  const last = () => { try { p.kill(); } catch (e) {} };
+  const last = (ok) => { try { p.kill(); } catch (e) {} if (o.done) o.done(ok !== false); };
   if (platform === 'win32' && Number.isInteger(p.pid)) {
     endSoon(p, spawnFn, last); return true;
   }

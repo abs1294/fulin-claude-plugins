@@ -170,3 +170,25 @@ test('run: an injected spawn at the time limit is ended fake-safely, no taskkill
   assert.strictEqual(spawn.p.killed, true, 'ended by p.kill() alone');
   assert.ok(!bins.some((b) => /taskkill|powershell/i.test(String(b))), 'no taskkill, nor the list (lib/endtree.js), for a fake pid: ' + bins.join(','));
 });
+
+test('killTree: done is said once it is over, not before', async () => {
+  const Shell = require('../lib/shell'), { EventEmitter } = require('events'), said = [], ks = [];
+  const p = { pid: 777, kill() { said.push('kill'); } }, spawn = () => { const k = new EventEmitter(); ks.push(k); return k; };
+  Shell.killTree(p, { platform: 'win32', spawn, done: () => said.push('done') });
+  assert.deepStrictEqual(said, []); ks[0].emit('exit', 0); assert.deepStrictEqual(said, ['kill', 'done']);
+  said.length = 0; Shell.killTree(p, { platform: 'linux', spawn, done: () => said.push('done') }); assert.deepStrictEqual(said, ['kill', 'done']);
+});
+
+test('run: at the time limit, the shell gone first is not yet the end of it: said once what it started has ended too', async () => {
+  const { EventEmitter } = require('events');
+  const p = new EventEmitter(); p.pid = 424242; p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); let over = false, said = false;
+  const killTree = (x, o) => { x.emit('close', null); setTimeout(() => { over = true; o.done(true); }, 100); return true; };
+  const r = await Shell.run('sleep 99', DIR, { spawn: () => p, killTree, shell: { kind: 'sh', file: '/bin/sh', args: (c) => ['-c', c] }, timeLimit: 20 }).then((x) => { said = over; return x; });
+  assert.ok(said, 'said before the end was over'); assert.strictEqual(r.timedOut, true); assert.strictEqual(r.ok, false); assert.match(r.error, /已經停掉/); assert.ok(r.ms < 2500, 'its output is closed: not waited for');
+  // not sure all of it ended (neither way worked; or the shell had left, with something still in the background): said so
+  for (const kt of [(x, o) => { x.emit('close', null); o.done(false); return true; }, (x) => { x.emit('close', null); return false; }, (x, o) => { o.done(false); setTimeout(() => x.emit('close', null), 20); return true; }]) {
+    const q = Object.assign(new EventEmitter(), { pid: 424242, stdout: new EventEmitter(), stderr: new EventEmitter() });
+    const u = await Shell.run('x &', DIR, { spawn: () => q, killTree: kt, shell: { kind: 'sh', file: '/bin/sh', args: (c) => ['-c', c] }, timeLimit: 20 });
+    assert.match(u.error, /可能還在跑/); assert.strictEqual(u.timedOut, true);
+  }
+});

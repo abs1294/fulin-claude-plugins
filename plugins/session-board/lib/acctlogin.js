@@ -15,7 +15,7 @@
 const { spawn: realSpawn } = require('child_process');
 const crypto = require('crypto');
 const { killTree } = require('./codexlogin');
-const { noted } = require('./endtree');
+const { after, noted } = require('./endtree');
 
 const LOGIN_MS = 10 * 60 * 1000;   // a sign-in left open longer than this is given up
 const KEEP_MS = 5 * 60 * 1000;     // a finished job stays readable this long, for the page to pick its end up
@@ -143,11 +143,12 @@ class AccountLogin {
     clearTimeout(job.timer);
     job.state = state; job.error = error || ''; job.endedAt = this.now();
     // nothing half-made left behind (a file still held by the sign-in just stopped: once more in a moment)
-    if (state !== 'done' && job.reserved && !this.accounts.discard(job.accountId)) {
+    if (state !== 'done' && job.reserved) after(() => {   // (the board closing: once the sign-in has ended, not while it still writes there)
+      if (this.accounts.discard(job.accountId)) return;
       // a file still held by the sign-in just stopped (Windows): swept again, more than once -
       // one retry five seconds on left the folder behind when the hold lasted longer (2026-12-15)
       for (const ms of [1000, 5000, 30000]) { const t = setTimeout(() => this.accounts.sweepReserved(), ms); if (t.unref) t.unref(); }
-    }
+    });
     if (state === 'done') { try { this.onSignedIn(job.dir); } catch (e) {} }
   }
   // signed in: who, on what plan - from Claude Code itself, in the same folder

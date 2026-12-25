@@ -35,6 +35,7 @@ allowed-tools: Bash(node:*), Bash(echo:*)
 - 重開或停止沒有完成（exit 1，上面會有 `START-FAILED exit 1`），照它印的寫，再照下一條讀 server.log 找原因：
   - `board: asked to restart (A -> B) but no new one answered within 30 s`：舊的看板已經結束，新的 30 秒內沒起來。看板設定「選用功能」裡有開「看板沒在跑時自動把它開回來」時，那個排程每 10 分鐘檢查一次，看板不在就啟動（重開時寫的「正在重開」標記 2 分鐘後才失效，失效前不會啟動），所以大約 12 分鐘內會回來；沒開這個設定、或不想等，就請使用者再打一次 /session-board。
   - `board: no answer to the request to restart (gave it 35 s)`：重開的請求沒有回應，前後 35 秒內都看不出有沒有重開。它可能還是會自己重開，所以這個指令沒有去停它。請使用者過一下再打一次 /session-board，或用 `node "${CLAUDE_PLUGIN_ROOT}/scripts/start.js" --status` 看現在跑的是哪一版。
+  - `not answering: something is on port … but does not answer`：那個埠有程式接連線，但等了 15 秒都沒回應，多半是看板正在關閉或忙著。這次什麼都沒做（外掛沒更新，也沒停止或啟動看板）。請使用者過一兩分鐘再打一次 /session-board；一直這樣才讀 server.log 找原因。
   - `board: no answer to the request to stop; it keeps running …`：出現在 0.55.0 以前的看板（或看板對重開的請求回了錯誤、改走先停再啟動時）：它沒回應停止的請求，還是舊版在跑。
   - `board: asked to stop (answer …) but still running after 15 s`：出現在 0.55.0 以前的看板（或看板對重開的請求回了錯誤、改走先停再啟動時）：它答應停止，但 15 秒後還在跑。
 - **失敗**（上面有 `START-FAILED`，且不是 exit 2）：讀 `~/.claude/session-board/server.log` 的最後幾行找原因，把錯誤原文給使用者。最常見是 4317 埠被別的程式佔用：可以用 `node "${CLAUDE_PLUGIN_ROOT}/scripts/start.js" --open --port <其他埠號>` 改用別的埠。

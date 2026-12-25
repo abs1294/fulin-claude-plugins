@@ -707,6 +707,7 @@ function createServer(token, port, deps = {}) {
   });
   // a sign-in still waiting ends with the board: its program stopped, the folder put aside for it removed
   // ...and so does an app-server still up from asking who is signed in (whoami.js stop)
+  const { together: endTogether } = require('./lib/endtree');   // both in one go, as the board exits
   const stopSignIns = () => { for (const L of [acctLogin, cxLogin]) { try { const j = L.active && L.active(); if (j) L.cancel(j.id, true); } catch (e) {} } try { if (who.stop) who.stop(); } catch (e) {} };
   const whoDir = (id) => (id && id !== 'default' ? accounts.profileDir(id) : '');
   const withWho = (x) => Object.assign({}, x, { who: x.provider === 'codex' ? who.codex() : !x.provider || x.provider === 'claude' ? who.claude(whoDir(x.provider === 'claude' ? x.accountId : x.id)) : null });   // Copilot/Gemini: no sign-in asked (2026-12-18); no provider = a Claude account row
@@ -1338,7 +1339,7 @@ function createServer(token, port, deps = {}) {
         spawn(process.execPath, [path.join(plan.root, 'scripts', 'start.js'), '--after', String(process.pid), '--port', String(port), '--boot-env'],
           { detached: true, stdio: 'ignore', windowsHide: true, cwd: plan.root, env: boardEnv(process.env) }).on('error', () => {}).unref();
       } catch (e) { off(); console.error('session-board: restart helper did not start: ' + String(e.message || e).slice(0, 200)); return; }
-      stopSignIns(); channels.shutdown(); osExit(0);
+      endTogether(() => { stopSignIns(); channels.shutdown(); }); osExit(0);
     }, 300);
   };
   // the queued one: looked at again until nothing is in the way, the time is up, or there is no longer a version to go to
@@ -4315,7 +4316,7 @@ function createServer(token, port, deps = {}) {
         if (active.length && body.force !== true) return send(res, 409, { ok: false, active });
         stopping = true; restartCancel();   // a restart waiting, or in its last 300 ms, does not start it again
         send(res, 200, { ok: true });
-        stopSignIns(); channels.shutdown();
+        endTogether(() => { stopSignIns(); channels.shutdown(); });
         setTimeout(() => osExit(0), 100);
         return;
       }

@@ -2,8 +2,10 @@
 // Start (or find) the session-board server and print its URL.
 //   node start.js            start if not running, print the URL
 //   node start.js --open     same, then open the URL in the default browser
-//   node start.js --status   print whether it is running; exit 1 if not
+//   node start.js --status   print whether it is running; exit 1 if not, or if it does not answer ("not answering")
 //   node start.js --stop     ask the running server to exit
+// Something on its port that takes the connection and does not answer (the board stopping, or busy) is not taken for not running:
+// given 15 s to answer or go; still there, nothing is stopped or started, which is said (exit 1; --keepalive: nothing said, exit 0).
 //   node start.js --after <pid>   wait for that board process to end, then start (what the board's 「有新版本，點我更新」 runs)
 //   node start.js --refresh  bring the installed plugins of this marketplace up to date (plugin-manager's update-all.js,
 //                            the same as the board's own "update plugins"), restart the board so it runs what is on
@@ -39,7 +41,8 @@ function request(method, p, token, body, waitMs) {
       res.on('data', (c) => d += c);
       res.on('end', () => { try { resolve({ status: res.statusCode, body: JSON.parse(d) }); } catch (e) { resolve({ status: res.statusCode, body: null }); } });
     });
-    req.on('timeout', () => { req.destroy(); resolve(null); });
+    request.slow = false;   // there, but not answering in time: not the same as nobody there
+    req.on('timeout', () => { request.slow = true; req.destroy(); resolve(null); });
     req.on('error', () => resolve(null));
     req.end(method === 'POST' ? JSON.stringify(body || {}) : undefined);
   });
@@ -56,7 +59,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 2026-12-06: 60 asks of up to 5 s each were 'up to 30 s'). -> the last answer
 // Watched until it stops: one ask that got no answer is not taken as stopped - asked once more, as before 0.55.1 (review
 // 2026-12-06: a board slow for a moment was taken as stopped). -> null once stopped, else its last answer
-async function stopsWithin(ms, stepMs) { return (await watch(ms, stepMs, (x) => !x)) || await ping(); }
+// One that takes the connection and does not answer in time is still there: it waits for what it runs to end (lib/endtree.js)
+async function stopsWithin(ms, stepMs) {
+  const still = (x) => x || (request.slow ? { slow: true } : null);
+  return still(await watch(ms, stepMs, (x) => !still(x))) || still(await ping());
+}
 async function watch(ms, stepMs, want) {
   const until = Date.now() + ms;
   for (;;) {
@@ -80,8 +87,15 @@ let boardRoot = path.join(__dirname, '..');
     await watch(5000, 200, (b) => !b);   // its port let go too
   }
   let running = await ping();
+  // something takes the connection and does not answer in time: the board, waiting for what it runs to end as it stops, or busy.
+  // Not the same as not running: until it answers or is gone, 15 s at most, the 5 s just waited among them (--status says so now)
+  if (!running && request.slow && !args.has('--status')) running = await watch(10000, 500, (b) => !!b || !request.slow);
+  const deaf = !running && request.slow ? 'something is on port ' + port + ' but does not answer - the board may be stopping, or busy; try again in a moment. See ' + LOG : '';
+  if (deaf && args.has('--keepalive')) return;
+  if (deaf && !args.has('--status')) { console.error('not answering: ' + deaf); process.exit(1); }   // (a second one would not get the port)
 
   if (args.has('--status')) {
+    if (deaf) { console.log('not answering: ' + deaf); process.exit(1); }
     console.log(running ? `running  version=${running.version} pid=${running.pid}  ${url}` : 'not running');
     process.exit(running ? 0 : 1);
   }
@@ -193,7 +207,7 @@ let boardRoot = path.join(__dirname, '..');
     }
     // Marked as soon as it agrees: run in a conversation on the board, this is ended along with that conversation, before the board is gone
     const agreed = !!r && r.status === 200; if (agreed) markStopped();
-    const still = await stopsWithin(15000, 150);   // (conversations and sign-ins still going are ended first: lib/endtree.js endNow, 13 s at most each)
+    const still = await stopsWithin(15000, 150);   // (conversations and sign-ins still going are ended first: lib/endtree.js together, 13 s at most)
     if (!still) markStopped(); else if (agreed) { try { fs.unlinkSync(STOPPED_MARK); } catch (e) {} }
     console.log(still ? 'still running' : 'stopped');
     return;
