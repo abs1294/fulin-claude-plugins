@@ -370,8 +370,18 @@ function sendPage(res, html) {
   const nonce = crypto.randomBytes(18).toString('base64');
   const body = String(html).replace('<script>', '<script nonce="' + nonce + '">');
   const csp = ["default-src 'none'", "script-src 'nonce-" + nonce + "'", "style-src 'unsafe-inline'", "img-src 'self' data: blob:", "connect-src 'self' https: data:", "frame-src blob: 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'", "manifest-src 'self'", "worker-src 'self'"].join('; ');
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': csp, 'X-Frame-Options': 'DENY' });
-  res.end(body);
+  const head = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': csp, 'X-Frame-Options': 'DENY' };
+  if (!res.boardZip) { res.writeHead(200, head); return res.end(body); }
+  // Packed for a browser that takes it packed: 1.7 MB is 560 KB then (measured 2026-12-25). Packed anew for each answer -
+  // the number above is in it - and off the board's own thread (27 ms each time, on it, would hold every conversation
+  // for that long). Could not be packed: sent as it is.
+  const raw = Buffer.from(body, 'utf8');
+  zlib.gzip(raw, { level: 4 }, (err, packed) => {
+    if (res.writableEnded || res.destroyed) return;
+    if (err) { res.writeHead(200, head); return res.end(raw); }
+    res.writeHead(200, Object.assign(head, { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }));
+    res.end(packed);
+  });
 }
 
 function readBody(req, limit = 512 * 1024) {

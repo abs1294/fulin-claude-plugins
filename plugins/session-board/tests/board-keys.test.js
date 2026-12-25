@@ -46,10 +46,10 @@ const out = {
 const NAMES = ['報表匯出', '登入頁改版', '資料庫搬遷', '週報整理', '付款流程', '首頁橫幅'];
 const sid = (i) => '0000000' + i + '-0000-4000-8000-00000000000' + i;
 const WAIT = [sid(1), sid(4)];
-const fake = (keys) => NAMES.map((title, i) => ({
+const fake = () => NAMES.concat('已收起的').map((title, i) => ({
   sessionId: sid(i), name: '', addr: '', title, titleSource: 'first-prompt', entrypoint: 'cli', titleCandidates: [title], status: WAIT.includes(sid(i)) ? 'waiting' : 'idle', group: WAIT.includes(sid(i)) ? 'yours' : 'quiet',
   owner: 'board', headless: false, parked: false, pid: 0, since: Date.now() - 60000 * (i + 1), startedAt: 0, kind: 'saved', cwd: path.join(HOME, 'p' + i), folder: 'p' + i, branch: '', chatUrl: '', lastUser: '請看 ' + title, lastAssistant: '',
-  next: [], activeAt: Date.now() - 60000 * (i + 1), mode: '', modeDefault: '', modeInherited: false, access: '', accessSource: '', accessDetail: null, model: '', effort: '', modelSeen: '', code: '', saidAt: Date.now() - 60000 * (i + 1),
+  hidden: i === 6, next: [], activeAt: Date.now() - 60000 * (i + 1), mode: '', modeDefault: '', modeInherited: false, access: '', accessSource: '', accessDetail: null, model: '', effort: '', modelSeen: '', code: '', saidAt: Date.now() - 60000 * (i + 1),
 }));
 
 // the board's key for a letter, by the keyboard in hand: Alt+J here, Control+Option+J on a Mac
@@ -101,6 +101,13 @@ test('the filter, 等你, and the keys that go to a conversation waiting', async
   await p.click('#listWait');
   assert.deepStrictEqual((await rows()).sort(), WAIT.slice().sort());
   assert.strictEqual(await p.evaluate(() => document.getElementById('listWait').getAttribute('aria-pressed')), 'true');
+  assert.strictEqual(await p.evaluate(() => !!document.querySelector('#list .list-more')), false, '等你 on: no "已隱藏 1 個 · 顯示" under it - pressed, it would show nothing more');
+  // the window made narrow (a phone has no 等你 chip: the counts above stand there): the filter goes with its chip, not left on with no way to turn it off
+  await p.setViewportSize({ width: 600, height: 900 }); await p.evaluate(() => poll()); await p.waitForTimeout(300);
+  assert.deepStrictEqual([(await rows()).length, await p.evaluate(() => listWaitOnly)], [6, false], 'no chip, no 等你 filter');
+  await p.setViewportSize({ width: 1300, height: 900 }); await p.evaluate(() => poll()); await p.waitForTimeout(300);
+  assert.strictEqual(await p.evaluate(() => !!document.querySelector('#list .list-more')), true, 'nothing filtered: the hidden one is offered as before');
+  await p.click('#listWait');
   await p.click('#listWait');
   assert.strictEqual((await rows()).length, 6);
   // Ctrl+K: into the filter (the Mac's key is ⌘K; this browser says which it is on)

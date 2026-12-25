@@ -4566,6 +4566,9 @@ function nextWait(order, waiting, from) {
 // types nothing, in a box or out of one)
 const altWord = (k) => (ON_MAC ? 'Control+Option+' : 'Alt+') + k;
 function drawList() {
+  // 等你 goes with its chip: where the chip is not shown (a narrow window - the counts above stand there) nothing is
+  // left filtered with no way to turn it off
+  { const b = $('listWait'); if (listWaitOnly && b && getComputedStyle(b).display === 'none') listWaitOnly = false; }
   if (swipeHold) { swipeDirty = true; return; }   // (a row being slid, or held open: drawn again once it is let go)
   navApply();
   $('warBtn').classList.toggle('active', view === 'war');
@@ -4663,7 +4666,7 @@ function listRows(list) {
       // (the list knows a name, a folder and the last words; what was said inside is the office's search)
       if (listQ.trim()) { const far = el('button', 'btn small', '到辦公室搜尋對話內容'); far.type = 'button'; far.style.margin = 'var(--sp-1) var(--sp-3)'; far.addEventListener('click', () => { const q = listQ.trim(); drawOffice(); const box = $('ofSearch'); if (box) { box.value = q; box.dispatchEvent(new Event('input')); box.focus(); } }); list.append(far); }
     }
-    if (hiddenCount && !listQ.trim()) {
+    if (hiddenCount && !listQ.trim() && !listWaitOnly) {   // (filtered, the list is what the filter says: the hidden ones are not offered under it)
       const more = el('button', 'list-more' + (showHidden ? ' less' : ''), showHidden ? '收起已隱藏的 ' + hiddenCount + ' 個' : '已隱藏 ' + hiddenCount + ' 個 · 顯示'); more.type = 'button';
       more.addEventListener('click', () => { showHidden = !showHidden; drawList(); });
       list.append(more);
@@ -14237,20 +14240,63 @@ function place(it) {
   if (it.role === 'tool') {
     const prev = before ? before.previousElementSibling : col.lastElementChild;
     let d = prev && prev.matches && prev.matches('details.tools') ? prev : null;
-    if (!d) { d = el('details', 'tools'); d.append(el('summary')); col.insertBefore(d, before || null); }
+    if (!d) { d = el('details', 'tools'); d._item = true; d.append(el('summary')); col.insertBefore(d, before || null); }
     it._node = toolLine(it); d.append(it._node);
     toolsSum(d, it);
     return;
   }
   const n = node(it);
-  if (n) col.insertBefore(n, before || null);
+  if (n) { n._item = true; col.insertBefore(n, before || null); }   // (_item: drawn from the conversation's record - growInPlace)
 }
 
 function append(it) { const stick = nearBottom(); items.push(it); place(it); if (stick) toBottom(); }
 
+// More said at the end of what is drawn: put after it, and what stands is left as it is - the steps you opened stay
+// open, what you selected stays selected (the column was emptied and drawn again each time: a terminal session at work
+// is read every 3 seconds). Only when it is exactly that: every item that was drawn is still there, in its place and
+// the same (told by its id, kind and length), and only the end is new. Anything else - the earlier part loaded, the
+// top fallen off, something drawn that the conversation's record does not have (a message of yours on its way, a
+// reply as it came), a question waiting in a terminal - is drawn again as before. Returns whether it was done.
+const GROWS = new Set(['user', 'assistant', 'tool']);
+function growInPlace(prev, more) {
+  const col = $('col');
+  if (!col || !prev.length || items.length <= prev.length || more !== redraw.more || redraw.n !== prev.length || col.querySelector('.asknote')) return false;
+  // the same: all that was read of it is what was read before (what the page itself keeps on an item - its node, a mark - aside)
+  const same = (a, b) => !!a && !!b && a.id != null && Object.keys(b).every((k) => a[k] === b[k] || JSON.stringify(a[k]) === JSON.stringify(b[k]));
+  for (let i = 0; i < prev.length; i++) if (!same(prev[i], items[i])) return false;
+  // only words and steps are put after: a card of any other kind is drawn with others in mind (an answer marks the
+  // question's card, which the form took away while it waited; a stopped step, a summary) - those the whole drawing does
+  for (let i = prev.length; i < items.length; i++) if (!items[i] || !GROWS.has(items[i].role)) return false;
+  // What stands at the end of the column has to be the last thing drawn from the record, and after it only what a new
+  // item is put before (place): anything else there - a reply as it comes, a command of yours not sent, a message Claude
+  // never took in - a whole drawing takes away or moves to the end, so the whole drawing it is (one rule for all of
+  // them, by where they stand and not by a list of their names: review 2026-12-25)
+  const next = col.querySelector(':scope > .nextbar'); if (next) next.remove();   // (drawNext puts it back at the end)
+  const before = col.querySelector('.typing') || col.querySelector('.card.perm');
+  for (let x = before; x; x = x.nextElementSibling) if (!x.matches('.typing, .card.perm')) return false;
+  const last = before ? before.previousElementSibling : col.lastElementChild;
+  if (!last || !last._item) return false;
+  // The items that stand are kept as they are, the very objects: the cards drawn from them hold them (a stopped step's
+  // card finds what came after it by its own item - bypassOf); what was read again is written onto them.
+  for (let i = 0; i < prev.length; i++) {
+    const it = Object.assign(prev[i], items[i]); items[i] = it;
+    if (it._node && it._node.isConnected && it._node.classList.contains('failed') !== !!stepFailed(it)) redrawTool(it);   // (its failure told since)
+  }
+  for (let i = prev.length; i < items.length; i++) place(items[i]);
+  redraw.n = items.length;
+  { const box = col.querySelector(':scope > .more'), b = box && box.querySelector('button'); if (b) b.title = moreTip(); else if (box && more) box.textContent = moreNote(); }
+  if (next) col.append(next);
+  markPendingAsk();
+  drawExtras();
+  return true;
+}
+// what the top of the column says of how much is loaded
+const moreTip = () => '目前載入最近 ' + sep(items.length) + ' 則。往上捲到這裡會自己往前載入';
+const moreNote = () => '已載入最近 ' + sep(items.length) + ' 則。看板程式更新過、還沒重啟，重啟看板後才能載入更早的對話';
 function redraw(more) {
   const col = $('col');
   if (!col) return;
+  redraw.more = more; redraw.n = items.length;   // (what the column was drawn from: growInPlace)
   col.textContent = '';
   // Only the recent end of a conversation is loaded (a transcript can be hundreds of megabytes). Earlier parts on request.
   if (more) {
@@ -14258,10 +14304,10 @@ function redraw(more) {
     if (histFrom != null) {
       // Normally not needed: scrolling up here loads them. It is what shows that more exist, and the way when loading by itself failed (fillShort).
       const b = ld(el('button', 'btn', histLoading ? '載入中…' : '載入更早的對話')); b.type = 'button'; b.disabled = histLoading;
-      b.title = '目前載入最近 ' + sep(items.length) + ' 則。往上捲到這裡會自己往前載入';
+      b.title = moreTip();
       b.addEventListener('click', loadEarlier);
       box.append(b);
-    } else box.append('已載入最近 ' + sep(items.length) + ' 則。看板程式更新過、還沒重啟，重啟看板後才能載入更早的對話');
+    } else box.append(moreNote());
     col.append(box);
   }
   if (!items.length && !more) col.append(el('div', 'more', cur() && cur().owner === 'board' ? '在下面輸入第一則訊息' : '這個 session 還沒有對話'));
@@ -14773,6 +14819,7 @@ async function loadHistory(jump, guard, keepPlace) {
     return after.filter((i) => i.role === 'user' && saysSame(i.text, x.text)).length <= x.nth;
   });
   if (waiting.length) sentLocal.set(sid, waiting); else sentLocal.delete(sid);
+  const drawn = items;
   items = waiting.length ? got.concat(waiting.map((x) => x.item)) : got;
   // Neither kept at the end nor at a distance from it: the message at the top of what is in view stays where it is
   // (review 2026-11-29: messages falling off the top of a long conversation - the board keeps the newest 120 - slid
@@ -14786,7 +14833,7 @@ async function loadHistory(jump, guard, keepPlace) {
     const i = all.findIndex((x) => x.getBoundingClientRect().bottom > top);
     if (i >= 0) anchors = all.slice(i, i + 5).map((e) => ({ id: e.dataset.id, off: e.getBoundingClientRect().top - top }));
   }
-  redraw(histMore);
+  if (!(histShape && growInPlace(drawn, histMore))) redraw(histMore);
   histShape = shape;   // (once it is drawn: failed half way, the next reading draws it again)
   if (stick) toBottom();
   else if (keepPlace && sc) sc.scrollTop = sc.scrollHeight - fromBottom;
@@ -14812,16 +14859,40 @@ async function loadHistory(jump, guard, keepPlace) {
 // and the line still being written follows it as plain text (half a table row or half a **bold** cannot be laid out).
 // A code block still open is closed for the moment. Laid out at most every 100 ms; when the whole block arrives it is
 // replaced by the finished message as before.
-let liveNode = null, liveText = '', liveTimer = 0;
+// What is already whole is laid out once and left standing; each time only the part still being written is laid out
+// again (measured 2026-12-25: the whole reply again every 100 ms took 47 ms at 20 000 characters and 92 ms at 40 000 -
+// a long reply spent most of its time on that, and a phone is slower). liveKept: how far into liveText stands laid out;
+// liveStands: how many nodes of liveNode that is.
+let liveNode = null, liveText = '', liveTimer = 0, liveKept = 0, liveStands = 0;
+// Where the complete lines can be cut so that each side, laid out by itself, gives what the whole would: after an empty
+// line that is not inside a code block, when the line that follows starts something of its own - plain words or a
+// heading (not a list item, a quotation, a table row or an indented line: those may go on with what is above them).
+// Looked for from "from" on (a cut is never taken back); returns the last such place, or "from" when there is none.
+function liveCut(done, from) {
+  let at = from, cut = from, fence = false, empty = false;
+  while (at < done.length) {
+    const end = done.indexOf('\n', at); if (end < 0) break;
+    const line = done.slice(at, end);
+    if (/^```/.test(line)) { fence = !fence; empty = false; }
+    else if (!fence && !line.trim()) empty = at > from || empty;
+    else { if (!fence && empty && /^(#{1,6} |[^\s\-*+>|#\d`~<=_\[!\\])/.test(line)) cut = at; empty = false; }
+    at = end + 1;
+  }
+  return cut;
+}
 function liveDraw() {
   liveTimer = 0;
   if (!liveNode || !liveNode.isConnected) return;
   const stick = nearBottom();
   const t = liveText, nl = t.lastIndexOf('\n');
-  let done = nl >= 0 ? t.slice(0, nl + 1) : '';
+  const done = nl >= 0 ? t.slice(0, nl + 1) : '';
   const tail = nl >= 0 ? t.slice(nl + 1) : t;
-  if (((done.match(/^```/mg) || []).length) % 2) done += '```\n';
-  liveNode.innerHTML = done.trim() ? md(done) : '';
+  while (liveNode.childNodes.length > liveStands) liveNode.lastChild.remove();   // (what was still being written the last time)
+  const cut = liveCut(done, liveKept);
+  if (cut > liveKept) { liveNode.insertAdjacentHTML('beforeend', md(done.slice(liveKept, cut))); liveKept = cut; liveStands = liveNode.childNodes.length; }
+  let open = done.slice(liveKept);
+  if (((open.match(/^```/mg) || []).length) % 2) open += '```\n';
+  if (open.trim()) liveNode.insertAdjacentHTML('beforeend', md(open));
   if (tail) liveNode.append(el('span', 'live-tail', tail));
   if (stick) toBottom();
 }
@@ -14830,14 +14901,14 @@ function liveDelta(text) {
   if (!col) return;
   if (!liveNode || !liveNode.isConnected) {
     liveNode = el('div', 'msg assistant streaming');
-    liveText = '';
+    liveText = ''; liveKept = 0; liveStands = 0;
     for (const x of col.querySelectorAll('.typing')) x.remove();   // text is appearing: "working…" has said its piece
     col.insertBefore(liveNode, col.querySelector('.card.perm'));
   }
   liveText += text;
   if (!liveTimer) liveTimer = setTimeout(liveDraw, 100);
 }
-function liveDone() { clearTimeout(liveTimer); liveTimer = 0; if (liveNode) { liveNode.remove(); liveNode = null; liveText = ''; } }
+function liveDone() { clearTimeout(liveTimer); liveTimer = 0; if (liveNode) { liveNode.remove(); liveNode = null; liveText = ''; liveKept = 0; liveStands = 0; } }
 
 // A message said in a conversation, drawn before the transcript has it and kept until it does (a redraw in between puts
 // it back - see sentLocal). Looked for only AFTER the last message the transcript had when it was said (an earlier

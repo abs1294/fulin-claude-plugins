@@ -3557,6 +3557,22 @@ test('the list asked again with the mark of the one in hand: only the conversati
   assert.deepStrictEqual([unknown.json.listBase, unknown.json.sessions.length], [undefined, (await get('/api/sessions')).json.sessions.length], 'a mark not known (the board restarted): the whole list');
 });
 
+test('the page itself is packed for a browser that takes it packed - its script number still a new one each time', async () => {
+  const zlib = require('zlib');
+  const plain = await ask('/');
+  assert.strictEqual(plain.headers['content-encoding'], undefined, 'not asked for: sent as it is');
+  const numberOf = (r, text) => { const n = /script-src 'nonce-([^']+)'/.exec(r.headers['content-security-policy'])[1]; assert.ok(text.includes('<script nonce="' + n + '">'), 'the number in the policy is the one on the script'); return n; };
+  const a = await ask('/', { headers: { 'accept-encoding': 'gzip, deflate, br' } });
+  assert.strictEqual(a.status, 200); assert.strictEqual(a.headers['content-encoding'], 'gzip'); assert.match(String(a.headers.vary), /accept-encoding/i);
+  assert.strictEqual(a.headers['cache-control'], 'no-store');
+  const text = zlib.gunzipSync(a.bytes).toString('utf8');
+  assert.strictEqual(text.length, plain.text.length, 'unpacked: the whole page');
+  assert.ok(a.bytes.length < plain.bytes.length / 2, 'and less than half goes over the network: ' + a.bytes.length + ' of ' + plain.bytes.length);
+  const b = await ask('/index.html', { headers: { 'accept-encoding': 'gzip' } });
+  assert.notStrictEqual(numberOf(a, text), numberOf(b, zlib.gunzipSync(b.bytes).toString('utf8')), 'packed or not, each answer has its own number');
+  numberOf(plain, plain.text);
+});
+
 test('no address is left without a test', WIN_ONLY, () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8').split('\n');
   const postFrom = src.findIndex((l) => l.includes("if (req.method !== 'POST') return send(res, 405"));
