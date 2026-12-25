@@ -49,7 +49,7 @@ description: >
      - **審查單（2026-10-19 起）**：`prepare` 每輪發一張審查單，派兩軌（與仲裁）時 prompt **第一行照抄**它印的那一行。plugin 自帶的 SubagentStop hook（`hooks/capture-review-reply.js`）在代理結束時讀派工內容找到審查單，把最後一則回覆原文存成 `.git/git-commit-flow/reply-<審查單>-<軌>`，flow.sh 以它為準：這一輪抓到 BLOCK、還沒記類別，`prepare` 一律擋（`--redo` 也不放）；`review-record` 貼的結論跟抓到的不同就拒收；記成通過後又抓到 BLOCK（重派那一軌），`ship` 拒絕。抓不到（派工沒帶審查單、hook 沒裝）時退回自陳：`--redo` 只能在真的還沒送審時用，`review-record` 會印「hook 抓到的回覆：無」。
      - 腳本擋不到、只靠自律的：類別名稱由 AI 填，換個名字躲比對擋不到；派工時刻意不帶審查單、自己寫回覆檔也擋不到——這道閘的範圍是防手滑、不防故意繞。腳本保證的是「每輪都要記、抓到 BLOCK 就一定要記、重複就要交代架構改法」。起因：敏感字規則逐案補寫法，同一批改動審了 32 輪；harness 0.5.0 的主機規則也是逐案補審了 13 輪，改成放行清單（失敗即擋）才收斂。
    - **極端情境由 Codex 判，不由主對話判**（改的人判自己的改動會偏向放過）：審查當下由兩軌判——每一項標 `[一般]` 或 `[極端]`，只有 `[一般]` 能回 BLOCK（範本見 1.3b／1.3c）。主對話認為某個 BLOCK 項目其實是極端情境或誤報時，**不能自己認定**，派一次 Codex 仲裁（見 1.4「極端情境仲裁」）：回 `RULING: EDGE` → `review-record <repo> --codex "<原文>" --reviewer "<原文>" --edge "<剩下哪幾項>"`，**這一輪就預設豁免**、寫成 `edge-exempt` 紀錄、可直接 ship，不再追；回 `RULING: GENERAL` → 那幾項就是一般問題，用 `--block-classes` 記下後修。仲裁回覆由 hook 抓（審查單的 `arbiter` 軌），**沒有仲裁結果 `--edge` 一律拒收**——沒裝 hook 的環境只能修掉，或請使用者明示 `--exempt`。仲裁結果只對發它的那張審查單有效，重跑 `prepare`、換一批改動都要重新仲裁。預設豁免時，預覽要明講「Codex 仲裁判定只剩極端情境，已預設豁免」，剩下的項目寫進交接紀錄。
-   - **重審只看新的、不重提舊的**（0.15.0 起）：第 2 輪起 `prepare` 另產出兩份檔——`staged-<repo>.prev-findings.md`（前幾輪 hook 抓到的兩軌意見、BLOCK 根因類別、方案重想，逐輪累積）與 `staged-<repo>.incremental.diff`（這一輪比上一輪多改了什麼）。兩軌派工加【前幾輪已回報、不要重提】與【這一輪的改動重點】兩段（範本見 1.3b／1.3c），整份 diff 照常附上當上下文。起因：每輪全新上下文重審整份 diff、不知道上一輪講過什麼，審查者就會在已修好的地方往更邊緣挖。
+   - **第 1 輪審整份，第 2 輪起只審新改的部分**（0.18.0 起）：`prepare` 會各印一行「B 軌 Codex 這一輪審：…」「C 軌 reviewer 這一輪審：…」，派工只給那一行指的檔。寫「只審新改的部分」時**不要附整份 diff**，也不要叫審查者重讀整份。起點是**那一軌上次真的審完**（有 PASS／BLOCK 結論）的版本：上一輪額度用完、逾時或低風險免送，那一軌就從更早的版本算起；從沒審完過、讀不到舊版本、或新改的不比整份少，就照審整份。另附 `staged-<repo>.prev-findings.md`（前幾輪 hook 抓到的兩軌意見、BLOCK 根因類別、方案重想，逐輪累積），貼進【前幾輪已回報、不要重提】。起因：重審原本也要重讀整份，2026-12 實測 Codex 重審平均 85 萬 token，比第 1 輪的 67 萬還多，額度半天就用完；而且審查者會在已修好的地方往更邊緣挖。
    - **第 3 輪起先重想方案**（機械閘，0.15.0 起）：同一批改動要送第 `rethink_round` 輪（預設 3）起，`prepare` 沒帶 `--rethink "<內容>"` 就擋（git add 之前擋，index 不動）。內容回答三件事：前幾輪的 BLOCK 是什麼讓它們一直冒出來、現在的做法本身有沒有問題、結論是換什麼做法或為什麼維持。不停下來問使用者——重想由改的人自己做，內容寫進流水帳（mode＝`rethink`）與下一輪的 prev-findings。`--redo` 同一輪重送不必再寫；只寫「無」「OK」這類太短的表態會被擋（30 位元組以下）。
    - 專案想在某一輪停下來問人：設定檔設 `review_ask_round=<N>`（預設 0＝不停）。設了之後，到第 N 輪仍 BLOCK、又沒達到預設豁免 → 停下來把剩下的項目用白話列給使用者（發生條件、影響、修要多久），請使用者選「修」或「記進交接」；選記進交接 → `review-record <repo> --exempt "<使用者原話>；記進交接：<剩下的項目>"`。`edge_auto_exempt_rounds=0` 時仲裁判 EDGE 也不自動豁免，一律交給使用者決定。
    - 兩個門檻都在專案設定檔 `.claude/git-commit.conf` 調整（見「專案設定檔」）。
@@ -81,7 +81,7 @@ description: >
 | 指令 | 動作 |
 |------|------|
 | `flow.sh analyze <repo>` | 狀態分類＋local-overrides 過濾＋敏感字掃描 |
-| `flow.sh prepare <repo> <files...> [--allow-sensitive] [--allow-artifacts] [--allow-ai-trace]` | 逐檔 `git add` → **內容閘（敏感字／建置產物／AI 痕跡）沒過就不產生 diff hash、送不了審** → staged diff 輸出到 `.claude/.git-commit-tmp/staged-<repo>.diff`；重跑會作廢上一輪的審查紀錄與放行旗標。誤判時在 prepare 帶 `--allow-*`，旗標綁定這份 diff，ship／amend 沿用不必再帶。**index 已有不在清單內的 staged 項目就拒絕**（多半是別的 session stage 的；merge 進行中不檢查）。印出「審查第 N 輪」、這一輪的審查單（派工 prompt 第一行照抄，見核心原則 7）、「Codex 讀檔：可以／不可以」（決定 B 軌與仲裁用 1.3b 哪個範本；可以時附給 codex 的 diff 路徑與讀檔指令）、風險等級（見「風險分級」）與 C 軌的專案附加審查要求（見 1.3c）。第 2 輪起另產出前幾輪意見與增量 diff；第 `rethink_round` 輪起要帶 `--rethink "<方案重想>"`（見核心原則 7） |
+| `flow.sh prepare <repo> <files...> [--allow-sensitive] [--allow-artifacts] [--allow-ai-trace]` | 逐檔 `git add` → **內容閘（敏感字／建置產物／AI 痕跡）沒過就不產生 diff hash、送不了審** → staged diff 輸出到 `.claude/.git-commit-tmp/staged-<repo>.diff`；重跑會作廢上一輪的審查紀錄與放行旗標。誤判時在 prepare 帶 `--allow-*`，旗標綁定這份 diff，ship／amend 沿用不必再帶。**index 已有不在清單內的 staged 項目就拒絕**（多半是別的 session stage 的；merge 進行中不檢查）。印出「審查第 N 輪」、這一輪的審查單（派工 prompt 第一行照抄，見核心原則 7）、「Codex 讀檔：可以／不可以」（決定 B 軌與仲裁用 1.3b 哪個範本；可以時附給 codex 的 diff 路徑與讀檔指令）、風險等級（見「風險分級」）與 C 軌的專案附加審查要求（見 1.3c）。第 2 輪起另產出前幾輪意見，並印出兩軌這一輪各審哪個檔（只審新改的部分，或整份）；第 `rethink_round` 輪起要帶 `--rethink "<方案重想>"`（見核心原則 7） |
 | `flow.sh check-msg <repo> <type> <description> [--body "<一兩句>"]` | 只檢查 commit message，判準同 ship（Type、署名、痕跡、寬度、內文）。**1.3a 預覽前先跑**，給使用者看的就是一定過得了 ship 的版本 |
 | `flow.sh prepare <repo> --staged` | 不 `git add`，直接拿當下 index 送審（merge 收尾用：git 已把合併進來的檔案 stage 好）。index 空的拒絕 |
 | `flow.sh review-record <repo> --codex "<回覆原文>" --reviewer "<回覆原文>"` | 匯流後把兩軌回覆記下並綁定當下 staged diff 的 hash。回覆的結論行須為 `VERDICT: PASS`（BLOCK 不收；結論行＝第一個非空行，不是結論的話看最後一個非空行，兩端的 Markdown 標記不算，跟 hook 同一套規則）；不可用的那軌填 `skipped: <原因>`（兩軌都 skipped 不收；C 軌 code-reviewer 只收理由寫明 general-purpose 第三層也試過且失敗的；理由含額度字樣不收——額度用完要排重跑，見核心原則 5）。專案有 `.claude/qa-gate.conf` 時，寫紀錄前先過專案閘（`--exempt` 模式同樣適用）：staged 含行為類檔就必帶有效的 `--qa`；設了 `block_staged_overrides=1` 時 staged 含 local-overrides 清單上的檔就拒收（見下一列）。hook 抓到某一軌的回覆時，貼的結論要跟抓到的一致，不一致就拒收 |
@@ -269,7 +269,7 @@ Prompt 範本（開頭的 cd 指示與 codex exec 用法照上面兩件事實際
 
 **範本 A：Codex 讀得到檔**（`prepare` 印「Codex 讀檔：可以」）——給 diff 路徑，讓 codex 自己唯讀讀，並可讀 repo 其他檔查前後文。
 
-為什麼讓 codex 自己讀、不讓轉送代理把 diff 內容以 stdin 塞給它：轉送代理（`codex-rescue`）的規定是只轉送、不讀檔，要它把幾百 KB 的 diff 串進 stdin 容易被截斷或改寫；codex 要查前後文本來就得能讀檔，同一條路順便讀 diff 最單純；主對話也不必逐字輸出大 diff（139 KB 這種實務上貼不完，以往只能挑部分貼）。路徑一律用 `prepare` 在「Codex 讀檔：可以」底下印的「給 codex 的…路徑」（Windows 上已轉成 `C:/…` 寫法；prepare 其他地方印的 `/c/…` 是 Git Bash 寫法，codex 起的 PowerShell 讀不懂），行數用 `Staged diff saved: … (N lines)` 的 N。
+為什麼讓 codex 自己讀、不讓轉送代理把 diff 內容以 stdin 塞給它：轉送代理（`codex-rescue`）的規定是只轉送、不讀檔，要它把幾百 KB 的 diff 串進 stdin 容易被截斷或改寫；codex 要查前後文本來就得能讀檔，同一條路順便讀 diff 最單純；主對話也不必逐字輸出大 diff（139 KB 這種實務上貼不完，以往只能挑部分貼）。路徑一律用 `prepare` 在「Codex 讀檔：可以」底下印的「給 codex 的…路徑」（Windows 上已轉成 `C:/…` 寫法；prepare 其他地方印的 `/c/…` 是 Git Bash 寫法，codex 起的 PowerShell 讀不懂），行數用「B 軌 Codex 這一輪審」那一行印的行數。
 
 ```
 [git-commit 審查單 <prepare 印的 id> codex]（派工識別碼，不用理會）
@@ -282,17 +282,15 @@ Prompt 範本（開頭的 cd 指示與 codex exec 用法照上面兩件事實際
 
 【讀檔規則】這台電腦的 Codex 讀得到檔。只讀不改：不要修改、建立、刪除任何檔案，不要跑會寫檔或連網的指令（git 只用 diff／show／log／grep 這類唯讀子指令）。讀檔一律用這個指令：`<prepare 印的「給 codex 的讀檔指令」>`（例：`… <檔案> 1 300`、`… <檔案> 301 600`），不要用 PowerShell 的 `Get-Content`／`type`：Windows 上沙箱裡的 PowerShell 是受限語言模式，交回的中文是亂碼、也改不了輸出編碼。
 
-請審查 staged diff：<prepare 印的「給 codex 的 diff 路徑」>（共 <N> 行）。
+請審查這份 diff：<prepare 印的「給 codex 的 diff 路徑」>（共 <N> 行）。
+【審查範圍】<照「B 軌 Codex 這一輪審」那一行二選一：「整份 staged diff」／「重審，只審新改的部分：這份 diff 是你上次審完之後的改動，其餘已審過，不要去找整份 diff 或重審舊內容」>
 **這份 diff 是審查主體**：先完整讀完（用上面的讀檔指令分段讀，讀到印出「已讀到最後一行（第 <N> 行）」為止，中間每一段都要讀，不可跳段；讀不完整就回 `VERDICT: UNAVAILABLE` 並說明讀到第幾行），判斷以它為準。
-需要前後文時，可以唯讀讀 repo 裡的其他檔案（呼叫端、同類寫法、測試、設定）。
+需要前後文時，可以唯讀讀 repo 裡的其他檔案（呼叫端、同類寫法、測試、設定）。重審時只查新改的那幾行直接牽涉到的地方，並確認前幾輪的意見真的修好了。
 
 【任務背景】<一句話：這次改動在做什麼、影響範圍>
 
 【前幾輪已回報、不要重提】（第 2 輪起才有；給 prepare 印的「給 codex 的前幾輪意見路徑」請它讀，另寫已修的怎麼修、不修的理由）
 <路徑＋補充>
-
-【這一輪的改動重點】（第 2 輪起才有；給 prepare 印的「給 codex 的增量 diff 路徑」請它讀，上面的整份 diff 是上下文）
-<路徑>
 
 【判準】
 - 每一項先分類：[一般]＝正常操作路徑會發生；[極端]＝只在不尋常的時序或外部條件下才會發生
@@ -325,16 +323,17 @@ Prompt 範本（開頭的 cd 指示與 codex exec 用法照上面兩件事實際
 【嚴格限制】不要執行任何指令、不要讀取任何檔案。
 （這台電腦的 codex 沙箱會擋外部 shell，讀檔必敗。）以下資訊已完整提供，僅根據它判斷。
 
-請審查以下 staged diff（已完整內嵌，**不附檔案路徑**）：
+請審查以下 diff（已完整內嵌，**不附檔案路徑**）：
+【審查範圍】<照「B 軌 Codex 這一輪審」那一行二選一：「整份 staged diff」／「重審，只審新改的部分：這份 diff 是你上次審完之後的改動，其餘已審過；並確認前幾輪的意見真的修好了」>
 
-<diff 內容直接貼在此>
+<「B 軌 Codex 這一輪審」那一行指的檔，內容直接貼在此>
+
+【前幾輪意見對應的現行程式碼】（重審時才有；每一項意見指到的那一段，現在的內容都貼上，這次沒改到的也要貼——codex 讀不到檔，沒貼就無從確認修好沒）
+<檔名、行號與片段>
 
 【任務背景】<一句話：這次改動在做什麼、影響範圍>
 
 【前幾輪已回報、不要重提】（第 2 輪起才有；照貼 prepare 指出的 prev-findings.md，已修的寫明怎麼修、不修的寫明理由）
-<內容>
-
-【這一輪的改動重點】（第 2 輪起才有；貼 prepare 指出的 incremental.diff，上面的整份 diff 是上下文）
 <內容>
 
 【判準】
@@ -365,18 +364,18 @@ C 軌的 skipped **只收一種**：第三層 general-purpose 也試過且失敗
 
 ```
 [git-commit 審查單 <prepare 印的 id> reviewer]（派工識別碼，不用理會）
-請審查 staged diff（在 <DIFF_PATH>，請先 `cat` 讀取）。本任務由你親自執行，不得再轉派給其他 agent。
+請審查這份 diff（在 <DIFF_PATH>＝prepare「C 軌 reviewer 這一輪審」那一行指的檔，請先 `cat` 讀取）。本任務由你親自執行，不得再轉派給其他 agent。
 
 【開工前必讀】（專案有這些檔就讀，沒有就略過）
 - CLAUDE.md（有「專案概要」一節就先讀那節）
 - GLOSSARY.md（專案用語；沒有就讀 CONTEXT.md）
 - FLOWS.md（改動觸及已收錄鏈路時，確認鏈路其他層有沒有同步；沒觸及就略過）
-【產出路徑】staged diff：<DIFF_PATH>
+【產出路徑】<DIFF_PATH>
+【審查範圍】<照「C 軌 reviewer 這一輪審」那一行二選一：「整份 staged diff」／「重審，只審新改的部分：這份 diff 是上次審完之後的改動，其餘已審過，不要重審舊內容；並確認前幾輪的意見真的修好了」>
 【驗證方式】cat 讀 diff；需要上下文時 Read 對應檔案全檔，不只看 diff 行
 【任務背景】<一句話：這次改動在做什麼、影響範圍>
 【審查對象】Repository: <repo>；檔案類型：<.vue/.cs/...>；適用規則：code-review Skill＋rules/
 【前幾輪已回報、不要重提】（第 2 輪起才有；照貼 prepare 指出的 prev-findings.md，已修的寫明怎麼修、不修的寫明理由）
-【這一輪的改動重點】（第 2 輪起才有；prepare 指出的 incremental.diff 路徑，請 cat 讀取；整份 diff 是上下文）
 
 【驗收條件】（判準）
 - BLOCK：🔴 Critical（違反架構原則、資安洞、破壞 DDD 分層、必錯邏輯）

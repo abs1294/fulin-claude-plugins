@@ -108,13 +108,90 @@ expect "C06c 同一輪 --redo 又帶 --rethink" 0 flow prepare c1 a.js --redo --
 [ "$(grep -c '第 3 輪送審前的方案重想' "$TMPD/staged-c1.prev-findings.md")" = 1 ] && ok "C06d 方案重想不重複附加" || bad "C06d 方案重想不重複附加" "$(grep -c '第 3 輪送審前的方案重想' "$TMPD/staged-c1.prev-findings.md")"
 [ "$(grep -c $'\trethink\t' "$REVIEW_LOG")" = "$rows_before" ] && ok "C06e review-log 不多記一列 rethink" || bad "C06e review-log 不多記一列 rethink"
 # 上一輪的 tree 讀不到（被 gc）時 prepare 照常、只是沒有增量 diff
-sd="$(state c1)"; awk -F'\t' -v OFS='\t' '$1 == 3 { $2 = "0123456789abcdef0123456789abcdef01234567" } { print }' "$sd/round-tree" > "$sd/round-tree.x" && mv "$sd/round-tree.x" "$sd/round-tree"
+sd="$(state c1)"; sed 's/^tree=.*/tree=0123456789abcdef0123456789abcdef01234567/' "$sd/ticket" > "$sd/ticket.x" && mv "$sd/ticket.x" "$sd/ticket"
 fake_reply c1 codex BLOCK "$BLOCK_REPLY"; fake_reply c1 reviewer PASS "$PASS_REPLY"
 flow review-record c1 --codex "$BLOCK_REPLY" --reviewer "$PASS_REPLY" --block-classes "第三類" >/dev/null 2>&1
 put c1 a.js "const fourth = 4;"
 expect "C06f 上一輪 tree 讀不到時 prepare 照常" 0 flow prepare c1 a.js --rethink "前三輪是不同類別，做法本身沒問題，維持寫法逐類修完"
 has "C06g 說明沒有增量 diff" "這一輪沒有增量 diff"
 [ ! -e "$TMPD/staged-c1.incremental.diff" ] && ok "C06h 不留空的增量 diff" || bad "C06h 不留空的增量 diff"
+
+# ---- 0.18.0：第 2 輪起只審新改的部分，起點是「那一軌上次真的審完」的版本 ----
+setf_big() { local i; : > "$(R "$1")/a.js"; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do echo "const old$i = $i;" >> "$(R "$1")/a.js"; done; }
+CX="$TMPD/staged-s1.incremental-codex.diff"; CR="$TMPD/staged-s1.incremental.diff"
+new_repo s1; setf_big s1
+expect "S01 第 1 輪" 0 flow prepare s1 a.js
+has "S01b Codex 審整份" "B 軌 Codex 這一輪審：整份 diff"
+has "S01c reviewer 審整份" "C 軌 reviewer 這一輪審：整份 diff"
+# 第 1 輪：Codex 額度用完沒審到（沒有回覆），reviewer 審完了
+fake_reply s1 reviewer PASS "$PASS_REPLY"
+put s1 a.js "const second = 2;"
+expect "S02 第 1 輪 Codex 沒審到就重新準備" 0 flow prepare s1 a.js --redo
+flow review-record s1 --codex "$BLOCK_REPLY" --reviewer "$PASS_REPLY" --block-classes "甲" >/dev/null 2>&1
+has "S02b 還在第 1 輪，審整份" "B 軌 Codex 這一輪審：整份 diff"
+put s1 a.js "const third = 3;"
+CODEX_HOME="$(winp "$ROOT/nocfg")" GIT_COMMIT_CODEX_PLATFORM=linux expect "S03 第 2 輪" 0 flow prepare s1 a.js
+has "S03b Codex 只審新改的" "B 軌 Codex 這一輪審：只審新改的部分"
+has "S03c reviewer 只審新改的" "C 軌 reviewer 這一輪審：只審新改的部分"
+grep -qF "+const third" "$CX" && ! grep -qF "+const second" "$CX" && ok "S03d Codex 增量只有第 2 輪新加的" || bad "S03d Codex 增量只有第 2 輪新加的" "$(cat "$CX" 2>/dev/null)"
+if printf '%s' "$LAST_OUT" | grep '給 codex 的 diff 路徑' | grep -qF "staged-s1.incremental-codex.diff"; then ok "S03e 給 codex 的路徑是增量那份"; else bad "S03e 給 codex 的路徑是增量那份" "$(printf '%s' "$LAST_OUT" | grep '給 codex')"; fi
+# 第 2 輪：只有 reviewer 審完；Codex 降級沒審 → 第 3 輪 Codex 要連第 2 輪的一起看
+fake_reply s1 reviewer BLOCK "$BLOCK_REPLY"
+flow review-record s1 --codex "skipped: 連不上" --reviewer "$BLOCK_REPLY" --block-classes "乙" >/dev/null 2>&1
+put s1 a.js "const fourth = 4;"
+expect "S04 第 3 輪" 0 flow prepare s1 a.js --rethink "兩輪是不同類別，做法本身沒問題，維持寫法逐類修完"
+grep -qF "+const third" "$CX" && grep -qF "+const fourth" "$CX" && ok "S04b Codex 沒審到的第 2 輪改動補進來" || bad "S04b Codex 沒審到的第 2 輪改動補進來" "$(cat "$CX" 2>/dev/null)"
+grep -qF "+const fourth" "$CR" && ! grep -qF "+const third" "$CR" && ok "S04c reviewer 只看第 3 輪新加的" || bad "S04c reviewer 只看第 3 輪新加的" "$(cat "$CR" 2>/dev/null)"
+# commit 之後是新的一批：審過的版本要清掉，重新審整份
+flow review-record s1 --codex "$PASS_REPLY" --reviewer "$PASS_REPLY" >/dev/null 2>&1
+expect "S05 ship" 0 flow ship s1 Feat "收斂測試"
+put s1 a.js "const nextbatch = 5;"
+expect "S06 下一批" 0 flow prepare s1 a.js
+has "S06b 下一批 Codex 審整份" "B 軌 Codex 這一輪審：整份 diff"
+[ ! -e "$CX" ] && [ ! -e "$CR" ] && ok "S06c 不留上一批的增量檔" || bad "S06c 不留上一批的增量檔"
+# 新改的不比整份少（整段改寫）→ 審整份
+new_repo s2; setf_big s2
+flow prepare s2 a.js >/dev/null 2>&1
+flow review-record s2 --codex "$BLOCK_REPLY" --reviewer "$PASS_REPLY" --block-classes "甲" >/dev/null 2>&1
+setf s2 a.js "const rewritten = 1;"
+expect "S07 整段改寫" 0 flow prepare s2 a.js
+has "S07b 改審整份並說明原因" "不比整份"
+
+# 第 2 輪起：從沒審完過的那一軌仍審整份；沒跑 review-record、只有 hook 抓到回覆也算審完；--redo 保留已抓到的意見
+SX="$TMPD/staged-s3.incremental-codex.diff"; SR="$TMPD/staged-s3.incremental.diff"
+new_repo s3; setf_big s3
+flow prepare s3 a.js >/dev/null 2>&1
+flow review-record s3 --codex "skipped: 連不上" --reviewer "$BLOCK_REPLY" --block-classes "甲" >/dev/null 2>&1
+put s3 a.js "const second = 2;"
+expect "S08 第 2 輪" 0 flow prepare s3 a.js
+has "S08b Codex 從沒審完過，仍審整份並說明" "這一軌前幾輪都沒有審完的紀錄"
+[ ! -e "$SX" ] && [ -s "$SR" ] && ok "S08c 只有 reviewer 有增量檔" || bad "S08c 只有 reviewer 有增量檔"
+fake_reply s3 reviewer PASS $'VERDICT: PASS\n- a.js:2 [Minor] 第二輪的小建議'
+put s3 a.js "const third = 3;"
+expect "S09 hook 已抓到 reviewer 回覆後 --redo" 0 flow prepare s3 a.js --redo
+grep -qF "+const third" "$SR" && ! grep -qF "+const second" "$SR" && ok "S09b hook 抓到的回覆就算審完" || bad "S09b hook 抓到的回覆就算審完" "$(cat "$SR" 2>/dev/null)"
+grep -qF "第二輪的小建議" "$TMPD/staged-s3.prev-findings.md" && ok "S09c --redo 保留已抓到的意見" || bad "S09c --redo 保留已抓到的意見"
+# prepare 被打斷：輪數檔已改、審查單還是舊的 → 起點仍是舊審查單那一版，中間的改動不會漏
+fake_reply s3 reviewer PASS "$PASS_REPLY"
+put s3 a.js "const interrupted = 4;"; git -C "$(R s3)" add a.js
+printf '3\t%s\n' "$(git -C "$(R s3)" write-tree)" > "$(state s3)/round-tree"; echo 3 > "$(state s3)/round"
+put s3 a.js "const fifth = 5;"
+expect "S10 打斷後 --redo" 0 flow prepare s3 a.js --redo --rethink "前兩輪都在補同一個常數檔，做法沒有問題，維持現在的做法並一次補齊"
+grep -qF "+const interrupted" "$SR" && grep -qF "+const fifth" "$SR" && ok "S10b 被打斷那一版的改動仍會審到" || bad "S10b 被打斷那一版的改動仍會審到" "$(cat "$SR" 2>/dev/null)"
+fake_reply s3 reviewer PASS "$PASS_REPLY"
+expect "S11 內容沒變就重新準備" 0 flow prepare s3 a.js --redo
+has "S11b 內容相同時審整份" "跟上次審完的內容相同"
+# 同一輪重送前抓到、重送後沒抓到：兩段標題分開，也不說這一輪都沒抓到
+PF="$TMPD/staged-s4.prev-findings.md"
+new_repo s4; setf_big s4
+flow prepare s4 a.js >/dev/null 2>&1
+fake_reply s4 reviewer PASS $'VERDICT: PASS\n- a.js:1 [Minor] 重送前的意見'
+put s4 a.js "const second = 2;"; flow prepare s4 a.js --redo >/dev/null 2>&1
+flow review-record s4 --codex "$BLOCK_REPLY" --reviewer "$PASS_REPLY" --block-classes "甲" >/dev/null 2>&1
+put s4 a.js "const third = 3;"
+expect "S12 重送後換輪" 0 flow prepare s4 a.js
+[ "$(grep -cxF "## 第 1 輪" "$PF")" = 1 ] && grep -qxF "## 第 1 輪（重送後）" "$PF" && ok "S12b 重送前後的標題分開" || bad "S12b 重送前後的標題分開" "$(cat "$PF" 2>/dev/null)"
+grep -qF "重送前的意見" "$PF" && ! grep -qF "hook 沒抓到這一輪兩軌的回覆原文" "$PF" && ok "S12c 不說這一輪都沒抓到" || bad "S12c 不說這一輪都沒抓到" "$(cat "$PF" 2>/dev/null)"
 
 # rethink_round=0 關閉
 new_repo c2
@@ -144,6 +221,7 @@ GIT_COMMIT_FLOW=1 git -C "$(R k1)" commit -q -m "Chore: base"
 setf k1 docs/readme.md "# 新標題"
 expect "K01 只改 .md" 0 flow prepare k1 docs/readme.md
 has "K01b 低風險" "風險等級：低"
+has "K01e 低風險時說明 Codex 讀檔方式只給仲裁用" "只有派極端情境仲裁時才用得到"
 expect "K01c 低風險時 Codex 填 skipped: 低風險 收下" 0 flow review-record k1 --codex "skipped: 低風險" --reviewer "$PASS_REPLY"
 [ "$(col 11)" = "low" ] && ok "K01d review-log risk 欄＝low" || bad "K01d review-log risk 欄＝low" "$(last_log)"
 flow ship k1 Docs "改標題" >/dev/null 2>&1

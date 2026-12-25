@@ -1053,11 +1053,40 @@ recorded_round() {
 mark_round_recorded() { local r; r="$(current_round)"; [ "$r" -ge 1 ] || r=1; printf '%s\n' "$r" > "$(recorded_round_file)"; }
 reset_review_rounds() {
   rm -f "$(review_round_file)" "$(edge_rounds_file)" "$(round_files_file)" "$(repo_state_dir)/round-head" "$(recorded_round_file)" "$(block_classes_file)" \
-        "$(round_tree_file)" "$(prev_findings_file)" "$(rethink_file)" "$(risk_file)"
+        "$(repo_state_dir)/round-tree" "$(prev_findings_file)" "$(rethink_file)" "$(risk_file)" \
+        "$(reviewed_tree_file codex)" "$(reviewed_tree_file reviewer)"
   drop_review_ticket
 }
-# 每一輪送審時 index 的 tree：下一輪拿它算「這一輪比上一輪多改了什麼」（增量 diff）
-round_tree_file() { echo "$(repo_state_dir)/round-tree"; }
+# 某一軌上次「真的審完」（有 PASS／BLOCK 結論）的那個版本。重審只給新改的部分，起點是這一棵，不是上一輪那棵：
+# 上一輪額度用完、逾時或低風險免送時，那一軌沒看過上一輪的內容，從上一輪算起就會有改動永遠沒人審。
+reviewed_tree_file() { echo "$(repo_state_dir)/reviewed-tree-$1"; }
+# 審完的是哪個版本，看審查單自己記的 tree（發單時的 index）：結論跟著審查單走，prepare 中途被打斷也不會對到別的版本。
+mark_track_reviewed() {
+  local t
+  case "$2" in PASS|BLOCK) ;; *) return 0 ;; esac
+  t="$(read_marker_line "$(review_ticket_file)" 4)"
+  [ -n "$t" ] || return 0
+  printf '%s\n' "$t" > "$(reviewed_tree_file "$1")"
+}
+# 產出某一軌重審要看的增量 diff：$1＝軌、$2＝目前 index 的 tree、$3＝輸出檔、$4＝整份 diff 的行數。
+# 不能只審新改的部分時不留檔，並把原因放進 SCOPE_REASON（呼叫端印出來，那一軌改審整份）。
+SCOPE_REASON=""
+write_track_incremental() {
+  local base="" n
+  SCOPE_REASON=""
+  [ -f "$(reviewed_tree_file "$1")" ] && base="$(tr -d '\r\n' < "$(reviewed_tree_file "$1")")"
+  if [ -z "$base" ]; then SCOPE_REASON="這一軌前幾輪都沒有審完的紀錄"; return 0; fi
+  # 上次審完的 tree 是 write-tree 寫的鬆散物件，沒被 commit 參照；被 gc 清掉時不能讓 prepare 停在這裡
+  if ! git -c color.ui=false diff --no-renames "$base" "$2" > "$3" 2>/dev/null; then
+    rm -f "$3"; SCOPE_REASON="讀不到上次審完的 tree $base，這一輪沒有增量 diff"; return 0
+  fi
+  n="$(wc -l < "$3" | tr -d ' ')"
+  if [ "$n" -eq 0 ]; then
+    rm -f "$3"; SCOPE_REASON="跟上次審完的內容相同"
+  elif [ "$n" -ge "$4" ]; then
+    rm -f "$3"; SCOPE_REASON="新改的部分（$n 行）不比整份（$4 行）少"
+  fi
+}
 # 這一批改動前幾輪的審查意見（累積），下一輪派工時貼進「上一輪已回報、不要重提」
 prev_findings_file() { echo "$(repo_state_dir)/prev-findings"; }
 # 哪幾輪已寫過方案重想（每行一個輪次）
@@ -1237,11 +1266,13 @@ comment_only_change() {
 # 把這一輪抓到的兩軌回覆（hook 存的 reply 檔）與 BLOCK 類別累積進 prev-findings，給下一輪派工用。
 # 抓不到回覆（hook 沒裝、沒帶審查單）就只記類別，並註明要自己補貼。
 archive_round_findings() {
-  local round="$1" id sd f t body any=0
+  local round="$1" id sd f t body any=0 again=0
   sd="$(repo_state_dir)"
   id="$(current_ticket_id)"
+  # 同一輪 --redo 前已累積過一段：這一段是重送後的，標題分開，沒抓到回覆時也不能說成這一輪都沒抓到
+  grep -qxF "## 第 $round 輪" "$(prev_findings_file)" 2>/dev/null && again=1
   {
-    echo "## 第 $round 輪"
+    if [ "$again" -eq 1 ]; then echo "## 第 $round 輪（重送後）"; else echo "## 第 $round 輪"; fi
     if [ -f "$(block_classes_file)" ]; then
       awk -F'\t' -v r="$round" '$1 == r { print "- 根因類別：" $2 }' "$(block_classes_file)"
     fi
@@ -1254,7 +1285,11 @@ archive_round_findings() {
         printf '%s\n' "$body"
       fi
     done
-    [ "$any" -eq 1 ] || echo "（hook 沒抓到這一輪兩軌的回覆原文；派工時自己把這一輪的意見原文補貼進去）"
+    if [ "$any" -eq 0 ] && [ "$again" -eq 1 ]; then
+      echo "（重送後 hook 沒抓到兩軌的回覆原文；重送前抓到的在上面，重送後的意見派工時自己補貼進去）"
+    elif [ "$any" -eq 0 ]; then
+      echo "（hook 沒抓到這一輪兩軌的回覆原文；派工時自己把這一輪的意見原文補貼進去）"
+    fi
     echo ""
   } >> "$(prev_findings_file)"
 }
@@ -1298,11 +1333,11 @@ drop_review_ticket() {
 }
 # 發新的審查單：舊的（含抓到的回覆）一律作廢，登記處寫一份給 hook 找狀態目錄。
 issue_review_ticket() {
-  local round="$1" hash="$2" sd id
+  local round="$1" hash="$2" tree="$3" sd id
   drop_review_ticket
   sd="$(repo_state_dir)"
   id="gcf-$(printf '%s|%s|%s|%s|%s' "$sd" "$round" "$hash" "$(date '+%s')" "$RANDOM$RANDOM" | git hash-object --stdin | cut -c1-16)"
-  printf 'id=%s\nround=%s\ndiff_hash=%s\n' "$id" "$round" "$hash" > "$(review_ticket_file)"
+  printf 'id=%s\nround=%s\ndiff_hash=%s\ntree=%s\n' "$id" "$round" "$hash" "$tree" > "$(review_ticket_file)"
   if mkdir -p "$TICKET_DIR" 2>/dev/null; then
     printf 'state_dir=%s\nid=%s\nround=%s\ndiff_hash=%s\n' "$sd" "$id" "$round" "$hash" > "$TICKET_DIR/$id" || true
   fi
@@ -2066,6 +2101,12 @@ cmd_review_record() {
     fi
   fi
 
+  # 兩軌各自記下「審完了哪個版本」，下一輪重審只給之後新改的部分。豁免不算審過。
+  if [ "$mode" != "exempt" ]; then
+    mark_track_reviewed codex "$codex_status"
+    mark_track_reviewed reviewer "$reviewer_status"
+  fi
+
   # 同類重複閘（2026-10-18 起）：BLOCK 這一輪記下根因類別；同一類別在同一批改動的前幾輪出現過，
   # 代表逐案補收斂不了（審查者每輪都能找到同類的新案例），要改架構／判準讓這一類一次涵蓋，用 --rearchitect 寫明，
   # 或把這一類剩下的判成極端情境走 --edge。起因：git-commit 0.13.0 的敏感字規則逐案補寫法，同一批改動審了 32 輪；
@@ -2563,28 +2604,27 @@ cmd_prepare() {
     round="$(current_round)"
     append_review_log "$repo" "$current_hash" "redo" "-" "-" "第 $round 輪未送審就重新準備" "-" "-"
   fi
-  # 進到新的一輪：上一輪抓到的兩軌回覆在發新審查單時會被清掉，先累積進 prev-findings（--redo 同一輪重送不累積）
-  if [ "$same_batch" -eq 1 ] && [ "$round" -gt "$(current_round)" ] && [ "$(current_round)" -ge 1 ]; then
+  # 進到新的一輪：上一輪抓到的兩軌回覆在發新審查單時會被清掉，先累積進 prev-findings。
+  # --redo 同一輪重送時，有抓到回覆才累積：那一軌下次只看新改的部分，這份意見不留下來就沒人會再提
+  if [ "$same_batch" -eq 1 ] && [ "$(current_round)" -ge 1 ] \
+     && { [ "$round" -gt "$(current_round)" ] || [ -n "$(captured_verdict codex)$(captured_verdict reviewer)" ]; }; then
     archive_round_findings "$(current_round)"
   fi
+  # 上一份送審的回覆 hook 已抓到、但沒跑 review-record 就重新準備時，也算那一軌審完了（要在換輪與發新審查單之前記）
+  mark_track_reviewed codex "$(captured_verdict codex)"
+  mark_track_reviewed reviewer "$(captured_verdict reviewer)"
   printf '%s\n' "$round" > "$(review_round_file)"
 
-  # 增量 diff：這一輪比上一輪多改了什麼。每一輪記下當時 index 的 tree（第 N 輪一行），拿上一輪那棵比。
-  # 重審時兩軌只要專心看這一份，整份 diff 照附當上下文（審到第 9／13／32 輪的紀錄，每輪都在整份 diff 裡挖更邊緣的情況）。
-  local tree_now prev_tree="" inc_file="$TMP_DIR/staged-$repo_slug.incremental.diff" pf_out="$TMP_DIR/staged-$repo_slug.prev-findings.md"
-  rm -f "$inc_file" "$pf_out"
+  # 重審只審新改的部分：審查單記下送審當時 index 的 tree，兩軌各拿自己上次審完的那棵比。
+  # 整份 diff 只在第 1 輪審。起因：重審原本也要把整份 diff 重讀一遍，2026-12 實測 Codex 重審平均 85 萬 token，
+  # 比第 1 輪的 67 萬還多，額度半天就用完；審到第 9／13／32 輪的紀錄也都是每輪在整份 diff 裡挖更邊緣的情況。
+  local tree_now inc_file="$TMP_DIR/staged-$repo_slug.incremental.diff" inc_codex="$TMP_DIR/staged-$repo_slug.incremental-codex.diff"
+  local pf_out="$TMP_DIR/staged-$repo_slug.prev-findings.md" why_codex="" why_reviewer=""
+  rm -f "$inc_file" "$inc_codex" "$pf_out"
   tree_now="$(git write-tree)"
-  if [ "$round" -ge 2 ] && [ -f "$(round_tree_file)" ]; then
-    prev_tree="$(awk -F'\t' -v r="$((round - 1))" '$1 == r { t = $2 } END { print t }' "$(round_tree_file)" | tr -d '\r')"
-  fi
-  { [ -f "$(round_tree_file)" ] && awk -F'\t' -v r="$round" '$1 != r' "$(round_tree_file)"; printf '%s\t%s\n' "$round" "$tree_now"; } > "$(round_tree_file).tmp"
-  mv "$(round_tree_file).tmp" "$(round_tree_file)"
-  if [ -n "$prev_tree" ]; then
-    # 上一輪的 tree 是 write-tree 寫的鬆散物件，沒被 commit 參照；被 gc 清掉時不能讓 prepare 停在這裡
-    if ! git -c color.ui=false diff --no-renames "$prev_tree" "$tree_now" > "$inc_file" 2>/dev/null; then
-      rm -f "$inc_file"
-      echo "（讀不到上一輪的 tree $prev_tree，這一輪沒有增量 diff，兩軌照整份 diff 審）"
-    fi
+  if [ "$round" -ge 2 ]; then
+    write_track_incremental codex "$tree_now" "$inc_codex" "$lines"; why_codex="$SCOPE_REASON"
+    write_track_incremental reviewer "$tree_now" "$inc_file" "$lines"; why_reviewer="$SCOPE_REASON"
   fi
 
   # 同一輪 --redo 再帶一次 --rethink 時不重複附加（這一輪已經寫過就不寫）
@@ -2607,14 +2647,21 @@ cmd_prepare() {
   fi
 
   local ticket_id
-  ticket_id="$(issue_review_ticket "$round" "$current_hash")"
+  ticket_id="$(issue_review_ticket "$round" "$current_hash" "$tree_now")"
   echo ""
   echo "=== 審查第 $round 輪 ==="
   echo "審查單：$ticket_id——派工 prompt 第一行照抄下面那一行（hook 靠它把回覆原文存回這個 repo，見 SKILL.md 1.3）："
   echo "  B 軌 Codex：      [git-commit 審查單 $ticket_id codex]"
   echo "  C 軌 reviewer：   [git-commit 審查單 $ticket_id reviewer]"
   echo "  極端情境仲裁：    [git-commit 審查單 $ticket_id arbiter]（只在要走 --edge 時派，見 SKILL.md 1.4）"
-  print_codex_read_mode "$diff_file" "$inc_file" "$pf_out"
+  if [ "$RISK_TIER" = "low" ]; then
+    echo "B 軌 Codex 這一輪審：不送（低風險，見下方風險等級）"
+  else
+    print_review_scope "B 軌 Codex" "$diff_file" "$inc_codex" "$lines" "$why_codex"
+  fi
+  print_review_scope "C 軌 reviewer" "$diff_file" "$inc_file" "$lines" "$why_reviewer"
+  [ "$RISK_TIER" != "low" ] || echo "（B 軌這一輪不送；下面的 Codex 讀檔方式只有派極端情境仲裁時才用得到）"
+  print_codex_read_mode "$diff_file" "$inc_codex" "$pf_out"
   if [ "$REVIEW_ASK_ROUND" -gt 0 ] && [ "$round" -ge "$REVIEW_ASK_ROUND" ]; then
     echo "⚠ 已到第 $round 輪（門檻 $REVIEW_ASK_ROUND，${COMMIT_CONF:-設定檔} 設定）。這輪兩軌若仍有 BLOCK："
     echo "   - 認為 BLOCK 的全是極端情境或誤報 → 派 Codex 仲裁，回 RULING: EDGE 再用 review-record --edge（AI 不自己判）"
@@ -2628,19 +2675,14 @@ cmd_prepare() {
   echo ""
 
   if [ "$round" -ge 2 ]; then
-    echo "--- 第 $round 輪重審：前幾輪的意見與這一輪新增的改動 ---"
+    echo "--- 第 $round 輪重審：前幾輪的意見 ---"
     if [ -f "$pf_out" ]; then
       echo "前幾輪已回報的意見：$pf_out"
       echo "  → 兩軌派工加【前幾輪已回報、不要重提】一段，照貼這份；已修的寫明怎麼修，不修的寫明理由"
     else
       echo "前幾輪已回報的意見：無紀錄（hook 沒抓到回覆）→ 派工時自己把前幾輪兩軌的意見原文貼進【前幾輪已回報、不要重提】"
     fi
-    if [ -f "$inc_file" ]; then
-      echo "這一輪比上一輪多改的：$inc_file（$(wc -l < "$inc_file" | tr -d ' ') 行）"
-      echo "  → 貼進【這一輪的改動重點】；整份 diff 照常附上當上下文"
-    else
-      echo "這一輪比上一輪多改的：算不出來（找不到上一輪的 tree），兩軌照整份 diff 審"
-    fi
+    echo "審查範圍照上面兩行「這一輪審」：寫只審新改的部分時，派工只給那個檔，不要附整份 diff"
     echo ""
   fi
 
@@ -2713,10 +2755,18 @@ REVIEWER_ADDENDUM_HIGH_FILE="$WORKSPACE_DIR/.claude/git-commit-reviewer-addendum
 # Codex 讀不讀得到檔（決定 B 軌用 SKILL.md 1.3b 哪一個範本）。判斷規則只寫在 hooks/codex-sandbox.js 一處，
 # guard-codex-diff-embed.js hook 用的是同一份，這裡只負責找到它、印給主對話看。
 # 找不到 node 或那支檔 → 當作讀不到（照舊內嵌 diff，最保守）。
-# 參數：$1＝staged diff 路徑；$2／$3＝增量 diff、前幾輪意見（第 2 輪起才有，檔案不存在就不印）。
+# 參數：$1＝staged diff 路徑；$2＝B 軌的增量 diff（存在就只印它，不印整份的路徑，免得 codex 又去讀整份）；$3＝前幾輪意見。
 # 路徑印成 codex 看得懂的寫法：Windows 上用 cygpath -m 轉成 C:/… 形式，其他平台原樣。
 codex_path() {
   if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1" 2>/dev/null || printf '%s' "$1"; else printf '%s' "$1"; fi
+}
+# 印某一軌這一輪該審哪個檔：$1＝軌名、$2＝整份 diff、$3＝增量 diff、$4＝整份行數、$5＝不能只審新改部分的原因
+print_review_scope() {
+  if [ -f "$3" ]; then
+    echo "$1 這一輪審：只審新改的部分 → $3（$(wc -l < "$3" | tr -d ' ') 行；其餘上次已審過，整份共 $4 行）"
+  else
+    echo "$1 這一輪審：整份 diff → $2（$4 行）${5:+——$5}"
+  fi
 }
 print_codex_read_mode() {
   local diff_path="$1" inc_path="${2:-}" pf_path="${3:-}" self_src="${BASH_SOURCE[0]}" resolved self_dir mod="" cand out mode reason cfg reader
@@ -2734,8 +2784,8 @@ print_codex_read_mode() {
   cfg="$(printf '%s' "$out" | cut -f3)"
   if [ "$mode" = "yes" ]; then
     echo "Codex 讀檔：可以（$reason）→ B 軌與仲裁用 SKILL.md 1.3b「讀得到檔」範本：附 diff 路徑，codex 可唯讀讀 repo 其他檔"
+    if [ -n "$inc_path" ] && [ -f "$inc_path" ]; then diff_path="$inc_path"; fi
     echo "  給 codex 的 diff 路徑：$(codex_path "$diff_path")"
-    [ -n "$inc_path" ] && [ -f "$inc_path" ] && echo "  給 codex 的增量 diff 路徑：$(codex_path "$inc_path")"
     [ -n "$pf_path" ] && [ -f "$pf_path" ] && echo "  給 codex 的前幾輪意見路徑：$(codex_path "$pf_path")"
     reader=""
     for cand in "$self_dir/read-lines.js" "$SKILL_DIR/read-lines.js"; do
@@ -3662,7 +3712,8 @@ Commands:
                                     誤判時在 prepare 帶 --allow-*，旗標綁定這份 diff，ship／amend 沿用不必再帶
                                     每跑一次算一輪審查（commit 成功歸零），第 3 輪起印停止條件提示
           [--rethink "<方案重想>"]   同一批送到第 rethink_round 輪（預設 3）起必帶：前幾輪的問題為何一直冒出來、做法要不要換
-                                    第 2 輪起另產出前幾輪的意見（*.prev-findings.md）與增量 diff（*.incremental.diff）
+                                    第 2 輪起另產出前幾輪的意見（*.prev-findings.md），兩軌只審自己上次審完之後新改的部分
+                                    （*.incremental-codex.diff／*.incremental.diff）；那一軌還沒審完過就照審整份
                                     印出風險等級：低（只改 .md／i18n 值／單行註解，Codex 不送）、一般、高（命中 high_risk_paths）
   check-msg <repo> <type> <desc> [--body "<一兩句>"] [--allow-message-trace]
                                     只檢查 commit message（同 ship 的判準：Type／署名／痕跡／寬度／內文），
