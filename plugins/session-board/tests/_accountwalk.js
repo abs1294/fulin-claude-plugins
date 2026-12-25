@@ -43,7 +43,7 @@ const plan = (file, args) => {
   return ['none', [b]];   // nothing else of this computer is run
 };
 cp.spawn = (file, args, o) => {
-  if (/^taskkill/i.test(path.basename(String(file)))) return real.spawn(file, args, o);
+  if (/^taskkill/i.test(path.basename(String(file))) || (args || []).some((x) => /end-tree\.ps1$/.test(x))) return real.spawn(file, args, o);
   const [k, a] = plan(file, args), p = real.spawn(process.execPath, [FAKE, k, ...a], Object.assign({}, o, { shell: false, windowsVerbatimArguments: false }));
   if (k === 'claude') { p.who = ((o && o.env) || process.env).CLAUDE_CONFIG_DIR || ''; live.push(p); }
   return p;

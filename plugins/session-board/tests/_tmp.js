@@ -50,4 +50,7 @@ function inTmpDir(prefix, fn) {
 // twice in one day (2026-12-22) - see lib/ports.js.
 const { BAD_PORTS, freePort, listenUsable } = require('../lib/ports');   // the same as the board's own
 
-module.exports = { tmpDir, inTmpDir, freePort, listenUsable, BAD_PORTS };
+// Waits until it is so, up to 5 s: on a busy machine a fixed 50 ms was over before what was waited for had its turn (2026-12-25)
+async function until(so) { const end = Date.now() + 5000; while (!so() && Date.now() < end) await new Promise((r) => setTimeout(r, 10)); }
+
+module.exports = { until, tmpDir, inTmpDir, freePort, listenUsable, BAD_PORTS };

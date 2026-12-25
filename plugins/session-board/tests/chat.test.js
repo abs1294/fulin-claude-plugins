@@ -644,7 +644,7 @@ test('an injected spawn is never ended with a real taskkill: fake-safe kill, syn
   ch.send(c.sessionId, '二');
   assert.strictEqual(ch.stop(c.sessionId), true);
   assert.strictEqual(log[1].p.killed, true);
-  assert.ok(!bins.some((b) => /taskkill/i.test(String(b))), 'no taskkill was spawned for a fake pid: ' + bins.join(','));
+  assert.ok(!bins.some((b) => /taskkill|powershell/i.test(String(b))), 'no taskkill, nor the list (lib/endtree.js), was spawned for a fake pid: ' + bins.join(','));
   ch.shutdown();
   // an injected killTree is the one used, for every end
   const ended = [], log2 = [];

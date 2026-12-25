@@ -45,6 +45,7 @@ async function board(onRestart, pingExtra, opts) {
         if (a === 'queued, answer lost') { queued = true; return; }
         const [st, o, newPid] = a; if (newPid) setTimeout(() => { pid = newPid; }, 300); return json(st, o);
       }
+      if (req.url === '/api/shutdown' && opts.agrees) return json(200, { ok: true });   // agrees, and is still there a while
       if (req.url === '/api/shutdown' && opts.stopBlip) { blip = 1; return json(200, { ok: true }); }
       if (req.url === '/api/shutdown') return json(409, { ok: false, active: [{ sessionId: 'x', status: 'busy', title: '舊版擋住' }] });
       json(404, {});
@@ -219,4 +220,18 @@ test('a board from before, said it would stop, missed one ping, still running: s
     assert.match(r.out, /board: asked to stop \(answer 200\) but still running after 15 s/);
     assert.doesNotMatch(r.out, /starting again/);
   } finally { b.s.close(); }
+});
+
+// (review 2026-12-25: run in a conversation on the board, it is ended with that conversation, before the board is gone - and the
+// board kept running came back by itself minutes later)
+test('--stop: marked as stopped on purpose once the board agrees, though ended right then; no mark when it kept running', async () => {
+  for (const ended of [true, false]) {
+    const b = await board(() => [200, {}], null, ended ? { agrees: true } : { stopBlip: true }), home = tmpDir('sb-stopmark-'), mark = path.join(home, '.claude', 'session-board', 'stopped-on-purpose');
+    try {
+      const p = spawn(process.execPath, [startJs(), '--stop', '--force', '--port', String(b.port)], { env: Object.assign({}, process.env, { USERPROFILE: home, HOME: home }), windowsHide: true });
+      const over = new Promise((r) => p.on('exit', r));
+      if (ended) { while (!b.seen.length && p.exitCode === null) await new Promise((r) => setTimeout(r, 20)); await new Promise((r) => setTimeout(r, 300)); assert.strictEqual(p.exitCode, null, 'still waiting for the board'); p.kill(); }
+      await over; assert.strictEqual(fs.existsSync(mark), ended);
+    } finally { b.s.close(); }
+  }
 });

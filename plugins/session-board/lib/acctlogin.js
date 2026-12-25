@@ -15,6 +15,7 @@
 const { spawn: realSpawn } = require('child_process');
 const crypto = require('crypto');
 const { killTree } = require('./codexlogin');
+const { noted } = require('./endtree');
 
 const LOGIN_MS = 10 * 60 * 1000;   // a sign-in left open longer than this is given up
 const KEEP_MS = 5 * 60 * 1000;     // a finished job stays readable this long, for the page to pick its end up
@@ -38,7 +39,7 @@ class AccountLogin {
     this.platform = o.platform || process.platform;
     this.baseEnv = o.env || (() => process.env);
     this.defaultEnv = o.defaultEnv || (() => { const e = Object.assign({}, process.env); delete e.CLAUDE_CONFIG_DIR; return e; });
-    this.spawn = o.spawn || realSpawn;
+    this.spawn = noted(o.spawn || realSpawn);
     this.now = o.now || (() => Date.now());
     this.onSignedIn = o.onSignedIn || (() => {});   // told the folder of an account just signed in (lib/whoami.js asks again)
     this.jobs = new Map();

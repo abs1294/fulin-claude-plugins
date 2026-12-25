@@ -130,7 +130,7 @@ function argsFor(o = {}) {
 // when the CLI does not answer it (an older CLI, an error, a timeout) - the
 // caller then trusts nothing and the hook checks say the hook did not fire.
 function listHooks(bin, cwd, o = {}) {
-  const spawn = o.spawn || require('child_process').spawn;
+  const spawn = require('./endtree').noted(o.spawn || require('child_process').spawn);
   return new Promise((resolve) => {
     let p, done = false, buf = '';
     // the whole tree: on Windows the .cmd runs under cmd.exe, and killing

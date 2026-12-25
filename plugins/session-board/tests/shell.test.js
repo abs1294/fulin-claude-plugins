@@ -125,14 +125,16 @@ test('Channels: what you ran and have not sent is told to the page and survives 
   if (ch.shutdown) ch.shutdown(); if (again.shutdown) again.shutdown();
 });
 
-test('killTree: Windows ends the whole tree with taskkill /T /F, elsewhere the group (2026-12-11)', () => {
+test('killTree: Windows ends the whole tree (lib/endtree.js), elsewhere the group (2026-12-11)', async () => {
   const Shell = require('../lib/shell');
   const { EventEmitter } = require('events');
   const calls = [];
   const p = new EventEmitter(); p.pid = 777; let killed = false; p.kill = () => { killed = true; };
-  const spawn = (bin, args) => { calls.push([bin, args]); const k = new EventEmitter(); setImmediate(() => k.emit('exit', 0)); return k; };
+  const spawn = (bin, args) => { calls.push([bin, args]); const k = new EventEmitter(); setImmediate(() => k.emit('exit', 1)); return k; };
   assert.strictEqual(Shell.killTree(p, { platform: 'win32', spawn }), true);
-  assert.deepStrictEqual(calls, [['taskkill.exe', ['/PID', '777', '/T', '/F']]], 'the tree, not just the outer shim');
+  assert.strictEqual(killed, false, 'the process itself only after the tree'); await require('./_tmp').until(() => killed);
+  assert.strictEqual(calls[0][0], 'powershell.exe'); assert.ok(/end-tree\.ps1 -Root 777(:\d+)? /.test(calls[0][1].join(' ')));
+  assert.deepStrictEqual(calls.slice(1), [['taskkill.exe', ['/PID', '777', '/T', '/F']]], 'the tree, not just the outer shim'); assert.strictEqual(killed, true); killed = false;
   const p2 = { pid: 778, kill: () => { killed = true; } };
   Shell.killTree(p2, { platform: 'linux', spawn });
   assert.strictEqual(killed, true);
@@ -166,5 +168,5 @@ test('run: an injected spawn at the time limit is ended fake-safely, no taskkill
   const r = await Shell.run('sleep 99', DIR, { spawn, shell: { kind: 'sh', file: '/bin/sh', args: (c) => ['-c', c] }, timeLimit: 20 });
   assert.strictEqual(r.timedOut, true);
   assert.strictEqual(spawn.p.killed, true, 'ended by p.kill() alone');
-  assert.ok(!bins.some((b) => /taskkill/i.test(String(b))), 'no taskkill for a fake pid: ' + bins.join(','));
+  assert.ok(!bins.some((b) => /taskkill|powershell/i.test(String(b))), 'no taskkill, nor the list (lib/endtree.js), for a fake pid: ' + bins.join(','));
 });

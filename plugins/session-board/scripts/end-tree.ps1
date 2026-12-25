@@ -1,8 +1,13 @@
-param([Parameter(Mandatory = $true)][int]$Root)
-# Ends a process and everything it started, without asking WMI (lib/codexlogin.js endNow): the list is the system's own (Toolhelp).
-# A process keeps the number of the one that started it for good, and a number is used again once its process is gone: so one
-# counts as started by another only when it is not older than it. Exit 0: all it had
-# running when the list was taken has ended.
+param([Parameter(Mandatory = $true)][string]$Root, [long]$By = [long]::MaxValue)
+# Ends processes and everything they started, without asking WMI (lib/endtree.js): the list is the system's own (Toolhelp).
+# Root: number[:from[:left]],... - when it was begun and, for one that is gone already, when it left. By: when this was asked for (all
+# ms since 1970).
+# A process keeps the number of the one that started it for good, and a number is given out again once its process is gone and nobody
+# holds it. The board holds what it started until it is told that it left: so a Root without left was still the one meant at By, and
+# one with its number begun after By is another. One with left is never ended itself. Of a Root that is gone, what it started: what
+# bears its number and began while it ran (from its from to its left, or to By) - from not known: none.
+# One counts as started by another only when it is not older than it.
+# Exit 0: all of these running when the list was taken have ended.
 $ErrorActionPreference = 'Stop'
 Add-Type -Namespace Board -Name Proc -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct Entry { public uint size, usage, pid; public IntPtr heap; public uint module, threads, parent; public int pri; public uint flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string exe; }
@@ -21,24 +26,30 @@ function Get-Made([uint32]$Id) {
   $ok = [Board.Proc]::GetProcessTimes($h, [ref]$made, [ref]$e, [ref]$k, [ref]$u); [void][Board.Proc]::CloseHandle($h)
   if ($ok) { $made } else { 0 }
 }
-$began = Get-Made $Root
-if (!$began) { exit 1 }
 $snap = [Board.Proc]::CreateToolhelp32Snapshot(2, 0); if ($snap -eq [IntPtr]-1) { exit 1 }
-$by = @{}
+$kids = @{}; $here = @{}
 $x = New-Object Board.Proc+Entry; $x.size = [Runtime.InteropServices.Marshal]::SizeOf($x)
 if (![Board.Proc]::Process32FirstW($snap, [ref]$x)) { exit 1 }
-do { if (!$by.ContainsKey($x.parent)) { $by[$x.parent] = @() }; $by[$x.parent] += $x.pid } while ([Board.Proc]::Process32NextW($snap, [ref]$x))
+do { $here[$x.pid] = 1; if (!$kids.ContainsKey($x.parent)) { $kids[$x.parent] = @() }; $kids[$x.parent] += $x.pid } while ([Board.Proc]::Process32NextW($snap, [ref]$x))
 [void][Board.Proc]::CloseHandle($snap)
-$end = [Collections.Generic.List[uint32]]::new(); $end.Add([uint32]$Root); $made = @{ [uint32]$Root = $began }
+$left = 0; $end = [Collections.Generic.List[uint32]]::new(); $made = @{}
+$ms = { param($m) ($m - 116444736000000000) / 10000 }; $gone = @{}
+foreach ($r in $Root.Split(',')) {
+  $w = $r.Split(':'); $n = [uint32]$w[0]; if ($made.ContainsKey($n)) { continue }
+  $m = Get-Made $n   # (one that ended can still be asked while the board holds it)
+  if ($w.Count -lt 3 -and !$m -and $here.ContainsKey($n)) { $left++; continue }
+  if ($w.Count -lt 3 -and $m -and (& $ms $m) -le $By) { $made[$n] = $m; $end.Add($n) }
+  elseif ($w.Count -gt 1) { $made[$n] = [long]$w[1] * 10000 + 116444736000000000; $gone[$n] = $By; if ($w.Count -gt 2) { $gone[$n] = [long]$w[2] }; $end.Add($n) }
+}
 for ($i = 0; $i -lt $end.Count; $i++) {
-  foreach ($c in @($by[$end[$i]])) {
+  foreach ($c in @($kids[$end[$i]])) {
     if (!$c -or $made.ContainsKey($c) -or $c -eq $PID) { continue }
     $m = Get-Made $c
-    if ($m -and $m -ge $made[$end[$i]]) { $made[$c] = $m; $end.Add($c) }
+    if ($m -and $m -ge $made[$end[$i]] -and !($gone.ContainsKey($end[$i]) -and (& $ms $m) -gt $gone[$end[$i]])) { $made[$c] = $m; $end.Add($c) }
   }
 }
-$left = 0
 foreach ($p in $end) {
+  if ($gone.ContainsKey($p)) { continue }
   $h = [Board.Proc]::OpenProcess(0x101001, $false, $p)   # end it, wait for it, ask of it
   if ($h -eq [IntPtr]::Zero) { if ((Get-Made $p) -eq $made[$p]) { $left++ }; continue }
   $m = 0L; $e = 0L; $k = 0L; $u = 0L

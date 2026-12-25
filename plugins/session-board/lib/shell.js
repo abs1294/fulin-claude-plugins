@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { endSoon, noted } = require('./endtree');
 
 const TIME_LIMIT_MS = 120000;
 const OUT_LIMIT = 200 * 1024;      // of each of the two outputs, the end is kept
@@ -66,12 +67,12 @@ function run(command, cwd, o = {}) {
     const end = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(Object.assign({ stdout: out, stderr: err, timedOut, cut, shell: sh.kind, ms: Date.now() - started }, r)); };
     const secs = Math.max(1, Math.round(limit / 1000));
     // macOS / Linux: the command gets a process group of its own, so the time limit can end all of it (stopAll)
-    try { p = (o.spawn || spawn)(sh.file, sh.args(command, secs), { cwd, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }) }); }
+    try { p = noted(o.spawn || spawn)(sh.file, sh.args(command, secs), { cwd, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }) }); }
     catch (e) { return end({ ok: false, code: null, error: String(e.message || e) }); }
     if (!o.spawn && process.platform !== 'win32') p._boardGroup = true;   // its own group above, so killTree may signal it (2026-12-11)
     // At the time limit the command is ended together with everything it started: ending the shell alone leaves what it
     // was running (measured: `sleep 5` under bash went on to its end). The one killTree below does it - and an
-    // injected spawn (a test's fake, made-up pid) or an injected killTree never reaches a real taskkill (2026-12-11).
+    // injected spawn (a test's fake, made-up pid) or an injected killTree never reaches the real one (2026-12-11).
     const stopAll = () => {
       if (o.killTree) o.killTree(p); else if (o.spawn) killOnly(p); else killTree(p);
       setTimeout(() => end({ ok: false, code: null, error: '超過 ' + Math.round(limit / 1000) + ' 秒還沒結束，已經停掉。需要輸入或跑很久的指令請到終端機執行' }), 3000).unref();   // should its output never close
@@ -92,29 +93,29 @@ function run(command, cwd, o = {}) {
 
 // End a process and everything it started (2026-12-11: stopping a Codex/Copilot turn killed only the
 // outer cmd.exe shim on Windows and the CLI under it kept running - and kept spending quota). Windows:
-// taskkill /T /F first, the process itself only after that (with the parent ended first, what it
+// the whole tree first (lib/endtree.js), the process itself only after that (with the parent ended first, what it
 // started has no parent left to be found by - measured, a `sleep` went on). Elsewhere the process
 // runs in its own process group (the spawner marks it _boardGroup), so the group is
 // signalled; a process not marked that way is killed alone, never by a guessed group id.
-// o: {platform, spawn} for tests - an injected spawn is how a test watches the taskkill instead of
+// o: {platform, spawn} for tests - an injected spawn is how a test watches what is run instead of
 // running it. -> whether there was a process to end
 function killTree(p, o = {}) {
   if (!p) return false;
   // Already exited: its pid may have been reused by an unrelated process,
-  // and taskkill /T on it would kill that instead (red-blue 2026-12-21:
+  // and ending it would kill that instead (red-blue 2026-12-21:
   // rpcEnd's 3-second timer fired after the server had left on EOF).
   if ((p.exitCode !== null && p.exitCode !== undefined) || p.signalCode) return false;
   const platform = o.platform || process.platform, spawnFn = o.spawn || spawn;
   const last = () => { try { p.kill(); } catch (e) {} };
   if (platform === 'win32' && Number.isInteger(p.pid)) {
-    try { const k = spawnFn('taskkill.exe', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); if (k && k.on) { k.on('error', last); k.on('exit', last); } else last(); return true; } catch (e) { last(); return true; }
+    endSoon(p, spawnFn, last); return true;
   }
   if (p._boardGroup && Number.isInteger(p.pid)) { try { process.kill(-p.pid, 'SIGKILL'); } catch (e) {} }
   last();
   return true;
 }
 // The fake-safe end (2026-12-11): a process a test's injected spawn made up carries a made-up pid, and
-// taskkill / process.kill(-pid) on it ends whatever real process happens to hold that pid on the
+// ending it by its number (lib/endtree.js, process.kill(-pid)) ends whatever real process happens to hold that pid on the
 // machine running the tests (measured on Windows: 33 taskkills, real processes killed). Whoever was
 // handed an injected spawn ends its processes with this - p.kill() only, synchronously, so a fake
 // marks itself killed at once exactly as a test reading it straight after expects.

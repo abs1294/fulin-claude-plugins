@@ -12,6 +12,7 @@
 const { spawn: realSpawn } = require('child_process');
 const { planWord } = require('./acctlogin');
 const { killTree } = require('./codexlogin');
+const { noted } = require('./endtree');
 
 const TTL_MS = 5 * 60 * 1000;
 const ASK_MS = 15000;
@@ -24,7 +25,7 @@ class WhoAmI {
     this.claudeStatus = o.claudeStatus;
     this.codexBin = o.codexBin || (() => null);
     this.spawnPlan = o.spawnPlan || ((bin, args) => ({ file: bin, args, opts: {} }));
-    this.spawn = o.spawn || realSpawn;
+    this.spawn = noted(o.spawn || realSpawn);
     this.now = o.now || (() => Date.now());
     this.cache = new Map();   // key -> {at, val, pending}
     this.live = new Set();    // app-servers started to ask, until they are gone (stop below)

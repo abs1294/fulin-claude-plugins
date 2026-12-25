@@ -280,6 +280,7 @@ const CollabRelay = require('./collabrelay');   // the board's collaboration mes
 const TURN_PROVIDERS = ['codex', 'copilot', 'gemini'];
 const isTurnProvider = (provider) => TURN_PROVIDERS.includes(provider);
 const PROVIDER_WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
+const { endNow, noted } = require('./endtree');
 const Shell = require('./shell');   // killTree: ending a turn ends what it started, too (2026-12-11)
 const ProviderUsage = require('./provider-usage');   // each turn's share by month, for the war room's per-provider rows (2026-12-11)
 
@@ -305,11 +306,12 @@ class Channels {
   constructor(file, opts = {}) {
     this.file = file;
     this.transcriptOf = opts.transcriptOf || (() => null);   // (sessionId, cwd) -> path or null
-    this.spawn = opts.spawn || spawn;
+    this.spawn = noted(opts.spawn || spawn);
     // How a process (and what it started) is ended (2026-12-11): injectable, and an injected spawn
     // without an injected killTree gets the fake-safe end - a test fake's pid is made up, and a real
-    // taskkill / group kill on it ends a stranger's process on the machine running the tests.
+    // end (lib/endtree.js) / group kill on it ends a stranger's process on the machine running the tests.
     this.killTree = opts.killTree || (opts.spawn ? Shell.killOnly : (proc) => Shell.killTree(proc));
+    this.endAll = opts.endAll || (opts.killTree || opts.spawn || process.platform !== 'win32' ? null : endNow);   // the board closing (shutdown)
     // The Claude permission mode a conversation with none of its own runs in (the user's Claude
     // Code defaultMode, server.js): Claude turns and the page read it (effectiveMode below);
     // provider turns follow their own authorization instead (accessFor, 2026-12-21).
@@ -1608,7 +1610,7 @@ class Channels {
       aliveNames.add(keyOf('monitor', m.name, m.command));   // same-name duplicates spawn once
       try {
         const sh = Shell.findShell();
-        const p = spawn(sh.file, sh.args(m.command), { cwd: m.cwd || c.cwd, windowsHide: true,
+        const p = noted(spawn)(sh.file, sh.args(m.command), { cwd: m.cwd || c.cwd, windowsHide: true,
           detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
           env: Object.assign({}, process.env, Portability.envFor(this.homeDir, c.cwd, 'monitor')) });   // settings env, never a provider's MCP secrets
         if (process.platform !== 'win32') p._boardGroup = true;
@@ -1665,7 +1667,7 @@ class Channels {
           if (ch.dataDir) out = out.split('${CLAUDE_PLUGIN_DATA}').join(ch.dataDir).split('$CLAUDE_PLUGIN_DATA').join(ch.dataDir);
           return Portability.PluginParts.substituteUserConfig(out, ch.userConfig || []).text;
         };
-        const p = spawn(resolve(entry.command), (Array.isArray(entry.args) ? entry.args : []).map(resolve),
+        const p = noted(spawn)(resolve(entry.command), (Array.isArray(entry.args) ? entry.args : []).map(resolve),
           { cwd: entry.cwd ? resolve(entry.cwd) : c.cwd, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
             env: Object.assign({}, process.env, { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: ch.dataDir || '' }, Object.fromEntries(Object.entries(entry.env || {}).map(([k, v]) => [k, resolve(v)]))) });
         if (process.platform !== 'win32') p._boardGroup = true;
@@ -1745,9 +1747,9 @@ class Channels {
       fs.writeFileSync(f, JSON.stringify(keep), { mode: 0o600 });
     } catch (e) {}
   }
-  _stopMonitors(c) {
+  _stopMonitors(c, end = this.killTree) {
     const pids = new Set((c._monitors || []).map((x) => x.pid));
-    for (const p of c._monitors || []) { try { this.killTree(p); } catch (e) {} }
+    for (const p of c._monitors || []) { try { end(p); } catch (e) {} }
     try { const f = this._monitorPidFile();
       const list = JSON.parse(fs.readFileSync(f, 'utf8')).filter((x) => x && !pids.has(x.pid));
       fs.writeFileSync(f, JSON.stringify(list), { mode: 0o600 }); } catch (e) {}
@@ -3696,7 +3698,11 @@ class Channels {
 
   shutdown() {
     clearInterval(this.timer);
-    for (const c of this.map.values()) { if (c.proc) this.killTree(c.proc); this._stopMonitors(c); }
+    // waited for on Windows: the board exits right after, and an end only just begun went with it (measured 2026-12-25: what
+    // does not leave by itself when its input closes ran on, 5 of 5). All of them in one go.
+    const all = [], end = this.endAll ? (p) => { if (p.exitCode === null && !p.signalCode) all.push(p); } : this.killTree;
+    for (const c of this.map.values()) { if (c.proc) end(c.proc); this._stopMonitors(c, end); }
+    if (all.length) this.endAll(all);
   }
 }
 

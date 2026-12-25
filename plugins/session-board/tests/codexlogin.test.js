@@ -1,5 +1,5 @@
 'use strict';
-const { tmpDir } = require('./_tmp');
+const { tmpDir, until } = require('./_tmp');
 // node --test plugins/session-board/tests/codexlogin.test.js
 // Signing Codex in from the board (lib/codexlogin.js, 2026-12-14): `codex login --device-auth` prints a link
 // and a one-time code; the board shows both and waits for Codex to finish. A fake process stands in.
@@ -27,7 +27,7 @@ function make(o = {}) {
   const calls = [], procs = [];
   const spawn = (file, args, opts) => {
     calls.push({ file, args, opts });
-    if (file === 'taskkill') { const k = new EventEmitter(); return k; }
+    if (file === 'powershell.exe' || file === 'taskkill.exe') { const k = new EventEmitter(); setImmediate(() => k.emit('exit', 1)); return k; }
     const p = fakeProc(); procs.push(p); return p;
   };
   let signed = 0;
@@ -88,14 +88,14 @@ test('a failure says Codex\'s own words, without its warning lines', () => {
   assert.strictEqual(signed(), 0);
 });
 
-test('cancel on Windows stops the whole tree (taskkill /T), not only the cmd.exe wrapper', () => {
+test('cancel on Windows stops the whole tree (lib/endtree.js), not only the cmd.exe wrapper', async () => {
   const { L, calls, procs } = make();
   const r = L.start();
   const c = L.cancel(r.job.id);
   assert.strictEqual(c.job.state, 'cancelled');
-  const tk = calls.find((x) => x.file === 'taskkill');
-  assert.ok(tk, 'taskkill was run');
-  assert.deepStrictEqual(tk.args, ['/pid', '4242', '/T', '/F']);
+  await until(() => calls.length > 2);
+  assert.deepStrictEqual(calls.slice(1).map((x) => x.file), ['powershell.exe', 'taskkill.exe']);
+  assert.ok(/end-tree\.ps1 -Root 4242:\d+ /.test(calls[1].args.join(' ')), calls[1].args.join(' ')); assert.deepStrictEqual(calls[2].args, ['/PID', '4242', '/T', '/F']);
   assert.strictEqual(procs[0].killed, 0, 'not the plain kill that leaves codex.exe running');
   procs[0].emit('exit', 1);   // the tree going down afterwards changes nothing
   assert.strictEqual(L.view(r.job.id).state, 'cancelled');
@@ -106,7 +106,7 @@ test('cancel elsewhere (mac / linux): the process itself is killed', () => {
   const r = L.start();
   L.cancel(r.job.id);
   assert.strictEqual(procs[0].killed, 1);
-  assert.ok(!calls.some((x) => x.file === 'taskkill'));
+  assert.strictEqual(calls.length, 1, 'neither the list nor taskkill');
   assert.strictEqual(calls[0].file, 'C:/x/codex.cmd');
 });
 
@@ -185,25 +185,4 @@ test('a sign-in waiting ends with the board, which exits right after (Codex, and
     if (alive) { try { process.kill(pid); } catch (e) {} }
     assert.strictEqual(alive, false, which + ': still running after the board went');
   }
-});
-
-// (2026-12-25: Windows called taskkill's own question off, and the sign-in ran on)
-test('what a process started is ended without taskkill, which is for when that did not work', { skip: process.platform !== 'win32' && 'Windows only' }, async () => {
-  const { spawn, spawnSync } = require('child_process'), { endNow } = require('../lib/codexlogin');
-  const run = (code, stdio) => spawn(process.execPath, ['-e', code], { windowsHide: true, stdio });
-  const idle = 'setInterval(() => {}, 1000)', other = run(idle, 'ignore');
-  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return false; } };
-  const roots = [], first = async () => { const p = run(`console.log(require('child_process').spawn(process.execPath, ['-e', '${idle}'], { windowsHide: true, stdio: 'ignore' }).pid); ${idle}`, 'pipe'); roots.push(p); return [p, Number(await new Promise((r) => p.stdout.once('data', r)))]; };
-  try {
-    for (const works of [true, false]) {
-      const [p, child] = await first(), asked = []; assert.ok(alive(child), 'started: ' + child);
-      endNow(p.pid, (cmd, a, o) => {
-        const r = cmd === 'taskkill' || works ? spawnSync(cmd, a, Object.assign({}, o, { stdio: 'pipe', encoding: 'utf8' })) : { status: 1 };
-        asked.push(cmd + ' ' + r.status + (works ? r.stderr : '')); return r;
-      });
-      if (works) { assert.deepStrictEqual(asked, ['powershell.exe 0']); assert.ok(!alive(child), 'what it started still runs'); }
-      else assert.deepStrictEqual(asked.map((x) => x.split(' ')[0]), ['powershell.exe', 'taskkill']);   // (taskkill may miss what it started: that is why it is second)
-    }
-    assert.ok(alive(other.pid), 'one it did not start');
-  } finally { for (const p of roots) { try { p.kill(); } catch (e) {} } other.kill(); }   // (what they started goes with them)
 });

@@ -10,12 +10,12 @@
 //
 // Stopping it: on Windows codex is a .cmd run under cmd.exe (lib/codex.js spawnPlan), and killing that
 // cmd.exe leaves codex.exe running - measured 2026-12-14, two codex.exe left holding the sign-in after the
-// wrapper went. So the whole tree is stopped (taskkill /T). Closing its input does not end it either.
+// wrapper went. So the whole tree is stopped (lib/endtree.js). Closing its input does not end it either.
 //
 // The board never sees a password or token: the sign-in and its credentials are Codex's own (~/.codex).
-const { spawn: realSpawn, spawnSync } = require('child_process');
+const { spawn: realSpawn } = require('child_process');
 const crypto = require('crypto');
-const path = require('path');
+const { endNow, endSoon, noted } = require('./endtree');
 
 const LOGIN_MS = 15 * 60 * 1000;   // the code's own life
 const KEEP_MS = 5 * 60 * 1000;
@@ -23,25 +23,14 @@ const KEEP_MS = 5 * 60 * 1000;
 const plain = (s) => String(s || '').replace(/\u001b\[[0-9;]*m/g, '');
 
 // stop a process and what it started (Windows: the cmd.exe wrapper and codex.exe under it)
-// now: waited for - the board is about to exit, and a taskkill only just started ends with it, undone
-// (measured 2026-12-15: 8 of 8 left running)
+// now: waited for - the board is about to exit
 function killTree(p, spawn = realSpawn, platform = process.platform, now = false) {
   if (!p) return;
   if (platform === 'win32' && p.pid) {
-    if (now) return endNow(p.pid);
-    try { spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {}); return; } catch (e) {}
+    if (now) endNow(p); else endSoon(p, spawn);
+    return;
   }
   try { p.kill(); } catch (e) {}
-}
-
-// Waited for. taskkill asks Windows (WMI) what the process started, and now and then Windows calls that question off, half answered
-// (2026-12-25: 36 times in two minutes) - it does not tell what it left running. So the system's own list of processes first
-// (scripts/end-tree.ps1), and taskkill where that did not work.
-function endNow(pid, run = spawnSync) {
-  let r = null;
-  try { r = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '..', 'scripts', 'end-tree.ps1'), '-Root', String(pid)], { windowsHide: true, stdio: 'ignore', timeout: 8000 }); } catch (e) {}
-  if (r && r.status === 0) return;
-  try { run('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 }); } catch (e) {}
 }
 
 class CodexLogin {
@@ -49,7 +38,7 @@ class CodexLogin {
   constructor(o) {
     this.codexBin = o.codexBin || (() => null);
     this.spawnPlan = o.spawnPlan || ((bin, args) => ({ file: bin, args, opts: {} }));
-    this.spawn = o.spawn || realSpawn;
+    this.spawn = noted(o.spawn || realSpawn);
     this.now = o.now || (() => Date.now());
     this.platform = o.platform || process.platform;
     this.onSignedIn = o.onSignedIn || (() => {});
@@ -116,4 +105,4 @@ class CodexLogin {
   }
 }
 
-module.exports = { endNow, CodexLogin, killTree, LOGIN_MS };
+module.exports = { CodexLogin, killTree, LOGIN_MS };

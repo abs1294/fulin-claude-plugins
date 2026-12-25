@@ -383,7 +383,7 @@ auto 模式擋下某個動作時，對話裡那張卡片和輸入框上方的提
 | `lib/files.js` | 對話裡提到的檔案：是否存在、種類、Office 轉 PDF 的快取 |
 | `public/index.html` | 頁面 |
 | `scripts/top-procs.ps1` | 列出每個程序用了多少記憶體和 CPU（電腦用量的明細） |
-| `scripts/end-tree.ps1` | 關看板時，結束還在等的登入程序、查詢登入身分的程序，和它們啟動的程序 |
+| `lib/endtree.js`、`scripts/end-tree.ps1` | 在 Windows 上結束一個程序和它啟動的所有程序（停止對話、取消登入、關看板） |
 | `scripts/office-to-pdf.ps1` | 用本機 Office 把 Word／Excel／PowerPoint 轉成 PDF |
 | `scripts/start.js` | 啟動／查狀態／停止 |
 | `scripts/focus-window.ps1` | 用 session 的程序（沒有就用視窗標題）找到它的終端機視窗並帶到最前面 |

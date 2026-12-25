@@ -191,8 +191,10 @@ let boardRoot = path.join(__dirname, '..');
       console.log('Wait for them to finish. --force stops anyway and ends that work; add it only when the user has said to stop regardless (an assistant must not add it on its own - tell the user this list instead).');
       process.exit(2);
     }
-    const still = await stopsWithin(15000, 150);   // (a sign-in still waiting is ended first: lib/codexlogin.js endNow, 13 s at most each)
-    if (!still) markStopped();
+    // Marked as soon as it agrees: run in a conversation on the board, this is ended along with that conversation, before the board is gone
+    const agreed = !!r && r.status === 200; if (agreed) markStopped();
+    const still = await stopsWithin(15000, 150);   // (conversations and sign-ins still going are ended first: lib/endtree.js endNow, 13 s at most each)
+    if (!still) markStopped(); else if (agreed) { try { fs.unlinkSync(STOPPED_MARK); } catch (e) {} }
     console.log(still ? 'still running' : 'stopped');
     return;
   }
