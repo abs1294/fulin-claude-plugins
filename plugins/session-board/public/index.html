@@ -11111,6 +11111,14 @@ async function openChat(sid, at, opts) {
   // Scrolling up toward the start of what is loaded fetches what came before it, with nothing to press.
   // Not during the first moment after opening: placing the view then would count as scrolling.
   scroll.addEventListener('scroll', () => { if (!tour && Date.now() > histReadyAt && scroll.scrollTop < 600) loadEarlier(); }, { passive: true });   // not the tour scrolling the lit message to the middle: that is not the reader asking for earlier ones
+  // Already at the top, or a page too short to scroll: the wheel turned up moves nothing, so no scroll event says it
+  // (asked 2026-12-25: a last part that is nearly all actions, folded into one line, did not fill the window)
+  // (not one that scrolls a box inside a message)
+  scroll.addEventListener('wheel', (e) => {
+    if (!(e.deltaY < 0) || e.ctrlKey || tour || Date.now() <= histReadyAt || scroll.scrollTop >= 1) return;
+    for (let x = e.target; x && x !== scroll; x = x.parentElement) if (x.scrollTop > 0) return;
+    loadEarlier();
+  }, { passive: true });
   const col = el('div', 'col'); col.id = 'col';
   scroll.append(col);
   const foot = el('div', 'foot'); foot.id = 'foot';
@@ -11135,7 +11143,7 @@ async function openChat(sid, at, opts) {
   let jumpQueued = false;
   const queueJumps = () => { if (jumpQueued) return; jumpQueued = true; requestAnimationFrame(() => { jumpQueued = false; jumpShow(); }); };
   scroll.addEventListener('scroll', queueJumps, { passive: true });
-  if (window.ResizeObserver) new ResizeObserver(queueJumps).observe(col);
+  if (window.ResizeObserver) { new ResizeObserver(queueJumps).observe(col); const ro = new ResizeObserver(() => fillShort()); ro.observe(col); ro.observe(scroll); }
   // away from the bottom (on a phone only "↓" is shown, and only then)
   const AWAY_PX = 400;   // this far from the bottom, "↓" shows (on a phone, the only jump there is)
   const away = () => wrap.classList.toggle('away', scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > AWAY_PX);
@@ -14174,7 +14182,7 @@ function redraw(more) {
   if (more) {
     const box = el('div', 'more');
     if (histFrom != null) {
-      // Normally not needed: scrolling up here loads them. It is what shows that more exist, and the way when the page is too short to scroll.
+      // Normally not needed: scrolling up here loads them. It is what shows that more exist, and the way when loading by itself failed (fillShort).
       const b = ld(el('button', 'btn', histLoading ? '載入中…' : '載入更早的對話')); b.type = 'button'; b.disabled = histLoading;
       b.title = '目前載入最近 ' + sep(items.length) + ' 則。往上捲到這裡會自己往前載入';
       b.addEventListener('click', loadEarlier);
@@ -14597,6 +14605,16 @@ function loadEarlier() {
   })();
   histLoadP = mine;
   return mine;
+}
+// What is loaded does not fill the window: no scrolling, by wheel, finger or key, could ask for what came before it. Asked
+// for here, until it can be scrolled (asked 2026-12-25). One that fails is not asked again by itself: the button, or the wheel.
+let fillFor = 0;   // the opening (chatGen) it is under way for, or failed in
+async function fillShort() {
+  const gen = chatGen, short = () => { const sc = $('scroll'); return view === 'chat' && gen === chatGen && !tour && canEarlier() && sc && sc.clientHeight > 0 && sc.scrollHeight <= sc.clientHeight + 1; };
+  if (fillFor === gen || !short()) return;
+  fillFor = gen;
+  while (short()) if (!await loadEarlier()) return;
+  if (fillFor === gen) fillFor = 0;
 }
 // keepPlace: earlier items were asked for - what you were reading stays where it is on the screen.
 // What you sent stays on the page until the transcript has it (2026-11-19: "what I type takes a while to show"). The

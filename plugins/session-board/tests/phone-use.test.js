@@ -128,6 +128,38 @@ test('done with a schedule to come: 排程中 in the list, the heading, the fold
   }
 }, 'idle'));
 
+// asked 2026-12-25: 「有顯示載入更早的對話，但我滾輪往上滾 沒有載入」 - the last part nearly all actions, folded into one line:
+// nothing to scroll, so nothing asked for what came before
+const folded = (sid) => [line(sid, 'f0', 0, 'user', '最早說的話')].concat(...Array.from({ length: 30 }, (_, i) => line(sid, 'q' + i, 1, 'assistant', [{ type: 'text', text: '更早的回覆 ' + i + '\n\n' + '一段話。\n\n'.repeat(6) }])),
+  ...Array.from({ length: 200 }, (_, i) => [line(sid, 'a' + i, 2, 'assistant', [{ type: 'tool_use', id: 'w' + i, name: 'Read', input: { file_path: '/work/' + i + '.txt' } }]), line(sid, 'b' + i, 2, 'user', [{ type: 'tool_result', tool_use_id: 'w' + i, content: 'ok' }])]),
+  line(sid, 'z0', 3, 'assistant', [{ type: 'text', text: '都看完了。' }])).join('\n') + '\n';
+const pageOf = (p) => p.evaluate(() => { const s = document.getElementById('scroll'); return { sh: s.scrollHeight, ch: s.clientHeight, top: s.scrollTop, n: items.length, more: histMore }; });
+test('a page too short to scroll loads what came before by itself, and stays at the newest', (t) => board(t, { width: 1400, height: 1200 }, async ({ p, open }) => {
+  const kept = fs.readFileSync(logOf(PLAIN));
+  try {
+    fs.writeFileSync(logOf(PLAIN), folded(PLAIN)); await open(PLAIN);
+    await p.waitForFunction(() => { const s = document.getElementById('scroll'); return s.scrollHeight > s.clientHeight + 1; }, null, { timeout: 15000 });
+    const r = await pageOf(p); assert.ok(r.top + r.ch >= r.sh - 2, 'at the newest: ' + JSON.stringify(r));
+    // the whole of a short conversation is here: nothing asked for, however often it is looked at
+    fs.writeFileSync(logOf(PLAIN), line(PLAIN, 'p1', 0, 'user', '看一下') + '\n'); let asked = 0; p.on('request', (q) => { if (/before=/.test(q.url())) asked++; });
+    await open(PLAIN); await p.waitForTimeout(800); assert.deepStrictEqual([(await pageOf(p)).more, asked], [false, 0]);
+  } finally { fs.writeFileSync(logOf(PLAIN), kept); }
+}, 'idle'));
+test('loading what came before fails on a short page: not asked over and over, the wheel turned up asks again', (t) => board(t, { width: 1400, height: 1200 }, async ({ p, open }) => {
+  const kept = fs.readFileSync(logOf(PLAIN)); let asked = 0, down = true;
+  await p.route(/\/api\/messages\?.*before=/, (q) => { asked++; return down ? q.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"x"}' }) : q.continue(); });
+  try {
+    fs.writeFileSync(logOf(PLAIN), folded(PLAIN)); await open(PLAIN); await p.waitForTimeout(2500);
+    const r = await pageOf(p); assert.strictEqual(asked, 1, 'asked once'); assert.ok(r.more && r.sh <= r.ch + 1, 'still short: ' + JSON.stringify(r));
+    down = false; await p.mouse.move(700, 500); await p.mouse.wheel(0, 300); await p.waitForTimeout(400); assert.strictEqual(asked, 1, 'turned down: not asked');
+    // up in a box inside a message, scrolled down itself: that box scrolls, nothing asked
+    await p.evaluate(() => { const b = document.createElement('div'); b.id = 'boxIn'; b.style.cssText = 'height:100px;overflow:auto'; b.innerHTML = '<div style="height:900px"></div>'; document.getElementById('col').append(b); b.scrollTop = 700; });
+    await p.hover('#boxIn'); await p.mouse.wheel(0, -100); await p.waitForTimeout(400); assert.strictEqual(asked, 1, 'a box inside scrolled: not asked');
+    await p.evaluate(() => document.getElementById('boxIn').remove()); await p.mouse.move(700, 500);
+    await p.mouse.wheel(0, -300); await p.waitForFunction((n) => items.length > n, r.n, { timeout: 15000 });
+  } finally { fs.writeFileSync(logOf(PLAIN), kept); }
+}, 'idle'));
+
 test('a refusal far back in a long transcript still waits; your answer ends it', () => {
   const f = path.join(CLAUDE, 'projects', 'work', 'long.jsonl');
   fs.writeFileSync(f, REFUSED.join('\n') + '\n');
