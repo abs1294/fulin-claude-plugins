@@ -2031,7 +2031,7 @@ function createServer(token, port, deps = {}) {
           return out.split(/\r?\n/).filter(Boolean).map((t) => ({ folder: path.basename(cwd), text: t }));
         }))).flat();
       },
-      waiting: async () => sessions().filter((s) => !s.hidden && !s.programHidden && (s.status === 'waiting' || s.unread)).map((s) => ({ title: String(s.title || '').slice(0, 60), folder: s.folder || '', what: s.status === 'waiting' ? '等你核准或回答' : '做完了，你還沒看' })),
+      waiting: async () => sessions().filter((s) => !s.hidden && !s.programHidden && (s.status === 'waiting' || (s.status === 'idle' && s.resultAt > s.seenAt))).map((s) => ({ title: String(s.title || '').slice(0, 60), folder: s.folder || '', what: s.status === 'waiting' ? '等你核准或回答' : '做完了，你還沒看' })),
       schedules: async () => { const end = new Date(); end.setHours(23, 59, 59, 999); return schedules.list().filter((s) => s.enabled && s.target !== 'digest' && s.next && s.next <= end.getTime()).sort((a, b) => a.next - b.next).map((s) => ({ name: s.name, time: new Date(s.next).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }) })); },
     });
     const p = await (deps.linePush || LineLib.push)(r.text);

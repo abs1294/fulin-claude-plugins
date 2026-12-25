@@ -2136,7 +2136,12 @@ test('每天上班統整: a switch where LINE is connected, one schedule, its ti
   const again = (await post('/api/digest', { on: true })).json.schedule;
   assert.deepStrictEqual([again.id, again.at, again.kind], [s.id, '08:45', 'daily'], 'switched on again with the time you gave it');
   const run = async () => { await post('/api/schedule/run', { id: s.id }); for (let i = 0; i < 100; i++) { const r = (await get('/api/schedules')).json.log.find((x) => x.scheduleId === s.id); if (r && r.status !== 'running') return r; await new Promise((x) => setTimeout(x, 50)); } return null; };
+  // a conversation done that you have not looked at is in it; one you have, and one at work again, are not
+  const mk = (n, title, last, seen, state) => { const c = channels.create(WORK, uuid(n)); Object.assign(c, { title, lastResultAt: last, lastSeenAt: seen, state }); return c.sessionId; };
+  const made = [mk(9701, '統整沒看', 2000, 1000, 'idle'), mk(9702, '統整看過', 1000, 2000, 'idle'), mk(9703, '統整還在跑', 2000, 1000, 'busy')];
   const a = await run(); assert.deepStrictEqual([a.status, /已用 LINE 送出/.test(a.note)], ['done', true]); assert.match(pushed[0], /上班統整/);
+  assert.match(pushed[0], /統整沒看.*做完了，你還沒看/); assert.doesNotMatch(pushed[0], /統整看過.*你還沒看|統整還在跑.*你還沒看/);
+  for (const id of made) channels.remove(id);
   const b = await run(); assert.deepStrictEqual([b.status, /429/.test(b.note)], ['failed', true], 'LINE did not take it: failed, not done');
   lineOn = false; assert.match((await run()).note, /LINE 還沒有接通/); assert.strictEqual(pushed.length, 2);
   await post('/api/schedule/delete', { id: s.id });
