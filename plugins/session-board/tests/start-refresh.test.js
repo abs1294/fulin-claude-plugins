@@ -77,6 +77,25 @@ test('in the way (this conversation\'s reply among them): queued on the board, s
   } finally { b.s.close(); }
 });
 
+// (asked 2026-12-25: /session-board restarted the board every time, the same version or not)
+test('already running the version on disk: left running, only told and opened; --restart restarts it all the same', async () => {
+  const mine = require('../.claude-plugin/plugin.json').version;
+  const b = await board(() => [200, { ok: true, restarted: true, from: mine, to: mine }, 222], { version: mine });
+  try {
+    const r = await run(b.port);
+    assert.strictEqual(r.code, 0, r.out);
+    assert.deepStrictEqual(b.seen, [], 'nothing asked of the board: not restarted, not stopped');
+    assert.match(r.out, /board: already running .* left running, not restarted/);
+    assert.match(r.out, new RegExp('session-board ' + mine.replace(/\./g, '\\.') + ' \\(pid 111\\)'));
+    assert.match(r.out, /http:\/\/127\.0\.0\.1:\d+\/\?t=/);
+    assert.match(r.out, /tailscale: off/, 'still told whether it is reachable');
+    const again = await run(b.port, {}, ['--refresh', '--restart']);
+    assert.strictEqual(again.code, 0, again.out);
+    assert.deepStrictEqual(b.seen.map((x) => x.url), ['/api/restart'], 'asked for: restarted');
+    assert.match(again.out, /board: restarted /);
+  } finally { b.s.close(); }
+});
+
 test('nothing in the way: restarted by the board\'s own helper, the new one waited for', async () => {
   const b = await board(() => [200, { ok: true, restarted: true, from: '9.9.9', to: '9.9.9' }, 222]);
   try {

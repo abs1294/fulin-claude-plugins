@@ -10,6 +10,9 @@
 //                            disk now, and say whether it is reachable on Tailscale again. While a conversation on the
 //                            board would lose work, the board is not restarted now: it waits for them by itself (up to
 //                            30 minutes) and restarts then, and this ends at once saying so ("restart queued").
+//                            A board already running the version on disk is left running - only its page is opened
+//                            (asked 2026-12-25: every /session-board restarted it, and a restart ends what the
+//                            conversations on it have going in the background). --restart with it: restarted all the same.
 // The server is started detached, so it outlives the session that started it.
 const http = require('http');
 const fs = require('fs');
@@ -111,7 +114,13 @@ let boardRoot = path.join(__dirname, '..');
     //    this conversation's own reply too, the board waits for by itself (whenIdle) and then restarts; this ends at once,
     //    so nothing is left waiting here. Asked a few times: right after the update the board can be slow to answer
     //    (seen 2026-11-19: no answer within the 1.5 s the request waits).
-    if (running) {
+    //    Not when it already runs the version that is on disk (after the update above): there is nothing newer to run,
+    //    and a restart is not free. --restart asks for it all the same (code changed on disk with the version left as
+    //    it was: a plugin being worked on).
+    const onDisk = (() => { try { return JSON.parse(fs.readFileSync(path.join(boardRoot, '.claude-plugin', 'plugin.json'), 'utf8')).version; } catch (e) { return ''; } })();
+    const same = !!(running && onDisk && running.version === onDisk && !args.has('--restart'));
+    if (same) console.log('board: already running ' + running.version + ', the version on disk - left running, not restarted (to restart it all the same: node start.js --refresh --restart)');
+    if (running && !same) {
       const me = process.env.CLAUDE_CODE_SESSION_ID || '';
       let q = null;
       // An ask with no answer may have been done, its answer lost: asked again, a new board already up would restart again
