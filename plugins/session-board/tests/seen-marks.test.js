@@ -34,11 +34,13 @@ const out = {
   Notify: { register: () => ({ ok: true }), unregister: () => ({ ok: true }), isRegistered: () => false, ownChainPresent: () => false },
   shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
 };
-const missed = (id, how) => fs.appendFileSync(path.join(CLAUDE, 'projects', 'work', id + '.jsonl'), [
+const missed = (id, how, lines = 60) => fs.appendFileSync(path.join(CLAUDE, 'projects', 'work', id + '.jsonl'), [
   { type: 'user', uuid: 'v1' + how, sessionId: id, timestamp: new Date().toISOString(), message: { role: 'user', content: '再看' } },
-  { type: 'assistant', uuid: 'v2' + how, sessionId: id, timestamp: new Date().toISOString(), message: { id: 'n' + how, role: 'assistant', content: [{ type: 'text', text: 'MISSED-' + how + '\n\n' + '一行。\n\n'.repeat(60) }] } },
+  { type: 'assistant', uuid: 'v2' + how, sessionId: id, timestamp: new Date().toISOString(), message: { id: 'n' + how, role: 'assistant', content: [{ type: 'text', text: 'MISSED-' + how + '\n\n' + '一行。\n\n'.repeat(lines) }] } },
 ].map((x) => JSON.stringify(x)).join('\n') + '\n');
 const file = path.join(CLAUDE, 'session-board', 'channels.json'), start = fs.readFileSync(file);
+// (each test begins with the conversations as they were: one made long by the test before opens at its first new message, not at its end)
+const said = IDS.map((id) => path.join(CLAUDE, 'projects', 'work', id + '.jsonl')).map((f) => [f, fs.readFileSync(f)]);
 const run = async (t, body) => {
   let b, server; const fails = [];
   const check = (got, want, what) => { if (got !== want) fails.push(what + '  →  ' + JSON.stringify(got) + ', not ' + JSON.stringify(want)); };
@@ -46,7 +48,7 @@ const run = async (t, body) => {
   for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
   if (!b) return t.skip('no Chromium / Chrome / Edge here');
   try {
-    fs.writeFileSync(file, start);
+    fs.writeFileSync(file, start); for (const [f, x] of said) fs.writeFileSync(f, x);
     const channels = new Channels(file, { spawn: out.spawn, transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir) });
     const port = await require('./_tmp').freePort();
     server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
@@ -140,10 +142,47 @@ test('opened just as its turn ended, written on in at once and answered within t
   check(await p.evaluate(() => unshown === active), true, 'still within the 4 seconds');
   // the next turn, begun and ended in between; you at the page and not moving
   D.state = 'busy'; tell({ type: 'state', status: 'busy' }); await p.waitForTimeout(500);
+  tell({ type: 'delta', text: 'MISSED-quick\n\n' + '一行。\n\n'.repeat(60) }); await p.waitForTimeout(400);
+  check(await p.evaluate(() => $('col').textContent.includes('MISSED-quick')), true, 'shown as it is written'); check(await left() < 24, true, 'followed down as it is written, ' + await left() + ' px left');
+  tell({ type: 'assistant', text: 'MISSED-quick\n\n' + '一行。\n\n'.repeat(60) });
   missed(IDS[3], 'quick'); D.state = 'idle'; D.lastResultAt = Date.now(); tell({ type: 'result', isError: false, text: '' }); tell({ type: 'state', status: 'idle' });
   await p.waitForTimeout(1600);
   check(await p.evaluate(() => $('col').textContent.includes('MISSED-quick')), true, 'the answer is on the page');
   check(await left() < 24, true, 'at its end, ' + await left() + ' px left'); await both('ABC', 'read, nothing moved');
+}));
+// opened just as its turn ended, and drawn: it only waits to be read once more. hold(): the messages asked for from then on wait, let go one by one
+const waiting = async ({ p, channels, check }) => {
+  const D = channels.get(IDS[3]), held = [], tell = (ev) => channels._emit(D, ev); let holding = false;
+  await p.route((u) => u.pathname === '/api/messages', async (route) => { if (holding) await new Promise((r) => held.push(r)); await route.continue().catch(() => {}); });
+  D.lastResultAt = Date.now(); await p.waitForTimeout(1100); await p.evaluate(() => poll());   // (the list knows it ended)
+  await p.locator('.item', { hasText: 'conv D' }).first().click({ timeout: 5000 }); await p.waitForTimeout(700);
+  check(await p.evaluate(() => unshown === active), true, 'waiting to be read once more');
+  const asked = async (n) => { for (let i = 0; i < 40 && held.length < n; i++) await p.waitForTimeout(50); check(held.length, n, 'readings held'); };
+  const ends = () => { D.state = 'idle'; D.lastResultAt = Date.now(); tell({ type: 'result', isError: false, text: '' }); tell({ type: 'state', status: 'idle' }); };
+  const has = (how) => p.evaluate((x) => $('col').textContent.includes('MISSED-' + x), how), isNew = () => channels.unread(D);
+  return { D, held, tell, asked, ends, has, isNew, hold: (on) => { holding = on; if (!on) for (const f of held.splice(0)) f(); } };
+};
+test('a turn ending while the messages are being read in: not read before they are drawn', (t) => run(t, async (x) => {
+  const { p, check, both } = x, w = await waiting(x);
+  w.hold(true); await p.evaluate(() => { listen(active); }); await w.asked(1);
+  missed(IDS[3], 'during', 1); w.ends(); await p.mouse.move(700, 320); await p.waitForTimeout(500);
+  check(await w.has('during'), false, 'not drawn yet'); check(w.isNew(), true, 'and still new');
+  w.hold(false); await p.waitForTimeout(600); check(await w.has('during'), true, 'drawn'); await p.mouse.move(712, 330); await both('ABC', 'and read');
+}));
+test('cut and connected again while the messages are being read in: the reading before says nothing for the one after', (t) => run(t, async (x) => {
+  const { p, check, both } = x, w = await waiting(x);
+  w.hold(true); await p.evaluate(() => { listen(active); }); await w.asked(1); await p.evaluate(() => { listen(active); }); await w.asked(2);
+  w.held[0](); await p.waitForTimeout(400);
+  missed(IDS[3], 'after', 1); w.ends(); await p.mouse.move(700, 320); await p.waitForTimeout(400);
+  check(await w.has('after'), false, 'not drawn yet'); check(w.isNew(), true, 'and still new');
+  w.hold(false); await p.waitForTimeout(1500); check(await w.has('after'), true, 'drawn'); await p.mouse.move(712, 330); await both('ABC', 'and read');
+}));
+test('a reply not in the transcript yet as the next one ends: both on the page before either is read', (t) => run(t, async (x) => {
+  const { p, check, both } = x, w = await waiting(x);
+  w.D.state = 'busy'; w.tell({ type: 'state', status: 'busy' }); await p.waitForTimeout(300); w.tell({ type: 'assistant', text: 'MISSED-second' });
+  await p.mouse.move(700, 320); w.ends(); await p.waitForTimeout(350); check(await w.has('first'), false, 'the one before is not on the page'); check(w.isNew(), true, 'nothing read yet');
+  missed(IDS[3], 'first', 1); missed(IDS[3], 'second', 1); await p.waitForTimeout(1300);
+  check(await w.has('first') && await w.has('second'), true, 'both on the page'); await both('ABC', 'read, nothing moved');
 }));
 test('told as it happens: read without connecting again; cut while it writes, followed on', (t) => run(t, async ({ p, channels, check, both, open }) => {
   const has = (how) => p.evaluate((x) => $('col').textContent.includes('MISSED-' + x), how), C = IDS[2], came = async (how) => { for (let i = 0; i < 80 && !(await has(how)); i++) await p.waitForTimeout(100); };

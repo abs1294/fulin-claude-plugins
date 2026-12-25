@@ -14763,7 +14763,7 @@ async function loadHistory(jump, guard, keepPlace) {
   if (shape === histShape) { if (unshown === sid) unshown = null; return true; }
   const sc = $('scroll');
   const fromBottom = sc ? sc.scrollHeight - sc.scrollTop : 0;
-  const stick = !keepPlace && (jump || ((unshown !== sid || liveStatus === 'busy') && nearBottom()));   // (what came while cut off: not followed down, read from its start - catchUp; one still being written is, as before the cut)
+  const stick = !keepPlace && (jump || ((unshown !== sid || heardOn === gen || liveStatus === 'busy') && nearBottom()));   // (what came while cut off: not followed down, read from its start - catchUp; one still being written is, as before the cut)
   const waiting = (sentLocal.get(sid) || []).filter((x) => {
     // (not while it works: a message waits for the action in hand, which may take longer than that - 2026-11-23)
     if (Date.now() - x.at >= 120000 && !['busy', 'waiting', 'background'].includes(liveStatus)) return false;
@@ -14944,11 +14944,17 @@ function onLive(ev) {
     // The transcript now holds this turn: redraw from it, so what is shown is what was saved.
     const sid = active;
     shownAt = Math.max(shownAt, ev.at || 0);
-    if (rereading === chatGen && unshown === sid) unshown = null;   // (drawn, and only waited to be read once more: this one was told as it came)
-    sawIt(sid);
+    // (drawn, and only waiting to be read once more: the one before may not be on the page yet. Followed down, and both are
+    // read once the messages are in)
+    const gen = chatGen, late = rereading === gen && unshown === sid, here = !document.hidden && Date.now() - atScreenAt < 5000;
+    if (late) heardOn = gen; else sawIt(sid);
     loadCommands(sid);
     setTimeout(() => loadStats(sid), 1500);   // cost and message count moved with this turn
-    for (const wait of [800, 4000]) setTimeout(() => { if (sid === active && liveStatus !== 'busy') loadHistory(false, true); }, wait);
+    for (const wait of [800, 4000]) setTimeout(async () => {
+      if (sid !== active || liveStatus === 'busy' || !(await loadHistory(false, true)) || !late || gen !== chatGen || unshown === sid) return;
+      if (here && !document.hidden) atScreenAt = Date.now();   // (you were here as it ended, and only waited for this)
+      sawIt(sid);
+    }, wait);
   }
 }
 
@@ -14993,6 +14999,8 @@ function sawIt(sid) {
 // conversation was opened again (measured 2026-12-25).
 let missedAt = 0;
 let rereading = 0;   // the opening (chatGen) whose messages are drawn and only wait to be read once more (catchUp), 0 = none
+let heardOn = 0;     // the opening in which a turn ended meanwhile, told as it came: that reading follows it down
+let catchNo = 0, catching = 0;   // the last catchUp begun, and that one while its messages are on their way (0 = in)
 function sawOpen() {
   const s = active && cur(); if (!(s && s.owner === 'board' && s.group === 'yours' && s.status === 'idle') || tour || document.hidden) return;
   if (s.resultAt !== undefined && s.resultAt <= s.seenAt) return;   // (yours for another reason - a step refused: nothing to read. A board not restarted yet says neither time)
@@ -15002,15 +15010,18 @@ function sawOpen() {
 }
 // What this page was not told while it was cut off, read in. The view stays where it is: a reply that came meanwhile begins below.
 async function catchUp(sid) {
-  unshown = sid; missedAt = Date.now(); rereading = 0;
-  const none = !items.length, had = resultOf(sid), gen = chatGen;
-  if (!(await loadHistory(false)) || active !== sid || unshown === sid) return;
+  unshown = sid; missedAt = Date.now(); rereading = heardOn = 0;
+  const none = !items.length, had = resultOf(sid), gen = chatGen, mine = catching = ++catchNo;
+  const got = await loadHistory(false); if (catching === mine) catching = 0;
+  if (!got || active !== sid || gen !== chatGen || unshown === sid) return;
+  // (cut and connected again meanwhile: what this one read is from before that - the one after says what is drawn; in already, and drawn over by this: read again)
+  if (mine !== catchNo) { if (!catching) return catchUp(sid); unshown = sid; return; }
   if (none) startAtMine();   // (it could not be read when it was opened: placed as an opening is)
   if (had > shownAt && !written(had)) {
     unshown = sid; rereading = gen; const here = !document.hidden && Date.now() - atScreenAt < 5000;
     setTimeout(() => {
       if (active !== sid || gen !== chatGen || !(had > shownAt)) return;
-      if (liveStatus === 'busy') { unshown = null; return; }   // (you wrote on meanwhile: what it writes now is not drawn over; read in as its turn ends)
+      if (liveStatus === 'busy') return;   // (you wrote on meanwhile: what it writes now is not drawn over; read in as its turn ends)
       if (here && !document.hidden) atScreenAt = Date.now();   // (you were here as it was opened, and only waited for this)
       catchUp(sid).catch(() => {});
     }, WRITTEN_MS);
