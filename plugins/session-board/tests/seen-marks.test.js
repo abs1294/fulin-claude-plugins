@@ -132,6 +132,19 @@ test('opened just as its turn ended: what is not written yet comes, and what you
   await p.route((u) => u.pathname === '/api/messages', async (route) => { await new Promise((r) => setTimeout(r, 900)); await route.continue().catch(() => {}); });
   channels.get(IDS[1]).lastResultAt = Date.now(); await press(1); await both('AC', 'slow as well: read');
 }));
+test('opened just as its turn ended, written on in at once and answered within those 4 seconds: read as it comes, and followed down', (t) => run(t, async ({ p, channels, check, both }) => {
+  const D = channels.get(IDS[3]), tell = (ev) => channels._emit(D, ev);
+  const left = () => p.evaluate(() => { const sc = $('scroll'); return Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight); });
+  D.lastResultAt = Date.now(); await p.waitForTimeout(1100); await p.evaluate(() => poll());   // (the list knows it ended)
+  await p.locator('.item', { hasText: 'conv D' }).first().click({ timeout: 5000 }); await p.waitForTimeout(700);
+  check(await p.evaluate(() => unshown === active), true, 'still within the 4 seconds');
+  // the next turn, begun and ended in between; you at the page and not moving
+  D.state = 'busy'; tell({ type: 'state', status: 'busy' }); await p.waitForTimeout(500);
+  missed(IDS[3], 'quick'); D.state = 'idle'; D.lastResultAt = Date.now(); tell({ type: 'result', isError: false, text: '' }); tell({ type: 'state', status: 'idle' });
+  await p.waitForTimeout(1600);
+  check(await p.evaluate(() => $('col').textContent.includes('MISSED-quick')), true, 'the answer is on the page');
+  check(await left() < 24, true, 'at its end, ' + await left() + ' px left'); await both('ABC', 'read, nothing moved');
+}));
 test('told as it happens: read without connecting again; cut while it writes, followed on', (t) => run(t, async ({ p, channels, check, both, open }) => {
   const has = (how) => p.evaluate((x) => $('col').textContent.includes('MISSED-' + x), how), C = IDS[2], came = async (how) => { for (let i = 0; i < 80 && !(await has(how)); i++) await p.waitForTimeout(100); };
   const stir = async () => { for (let i = 0; i < 6; i++) { await p.mouse.move(640 + i * 9, 310); await p.waitForTimeout(60); } };

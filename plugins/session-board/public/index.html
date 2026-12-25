@@ -14847,6 +14847,7 @@ function onLive(ev) {
     // The transcript now holds this turn: redraw from it, so what is shown is what was saved.
     const sid = active;
     shownAt = Math.max(shownAt, ev.at || 0);
+    if (rereading === chatGen && unshown === sid) unshown = null;   // (drawn, and only waited to be read once more: this one was told as it came)
     sawIt(sid);
     loadCommands(sid);
     setTimeout(() => loadStats(sid), 1500);   // cost and message count moved with this turn
@@ -14894,6 +14895,7 @@ function sawIt(sid) {
 // connected again and read in first. It said "read" of a reply that was not on the page, nor came there until the
 // conversation was opened again (measured 2026-12-25).
 let missedAt = 0;
+let rereading = 0;   // the opening (chatGen) whose messages are drawn and only wait to be read once more (catchUp), 0 = none
 function sawOpen() {
   const s = active && cur(); if (!(s && s.owner === 'board' && s.group === 'yours' && s.status === 'idle') || tour || document.hidden) return;
   if (s.resultAt !== undefined && s.resultAt <= s.seenAt) return;   // (yours for another reason - a step refused: nothing to read. A board not restarted yet says neither time)
@@ -14903,12 +14905,12 @@ function sawOpen() {
 }
 // What this page was not told while it was cut off, read in. The view stays where it is: a reply that came meanwhile begins below.
 async function catchUp(sid) {
-  unshown = sid; missedAt = Date.now();
+  unshown = sid; missedAt = Date.now(); rereading = 0;
   const none = !items.length, had = resultOf(sid), gen = chatGen;
   if (!(await loadHistory(false)) || active !== sid || unshown === sid) return;
   if (none) startAtMine();   // (it could not be read when it was opened: placed as an opening is)
   if (had > shownAt && !written(had)) {
-    unshown = sid; const here = !document.hidden && Date.now() - atScreenAt < 5000;
+    unshown = sid; rereading = gen; const here = !document.hidden && Date.now() - atScreenAt < 5000;
     setTimeout(() => {
       if (active !== sid || gen !== chatGen || !(had > shownAt)) return;
       if (liveStatus === 'busy') { unshown = null; return; }   // (you wrote on meanwhile: what it writes now is not drawn over; read in as its turn ends)
