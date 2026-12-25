@@ -115,3 +115,23 @@ test('on this computer: every process is listed, this one among them', { skip: p
   const me = list.find((p) => p.pid === process.pid); assert.ok(me && me.mem > 1e6 && me.ppid > 0, JSON.stringify(me)); assert.ok(list.length > 20);
   assert.ok(list.every((p) => p.cpu >= 0 && Number.isFinite(p.mem)));
 });
+
+// (2026-12-25: Windows called the question off half answered, and the list was taken for a whole one)
+test('a list of processes cut short is asked for again, and is no answer when it stays so', { skip: process.platform !== 'win32' && 'Windows only' }, () => {
+  const { spawnSync } = require('child_process'), file = path.join(__dirname, '..', 'scripts', 'top-procs.ps1');
+  // stands in for Windows: the first `bad` answers lack the asking process, or come with an error
+  const ask = (bad, error) => {
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `$global:n = 0
+      function Get-CimInstance { [CmdletBinding()] param([string]$Query)
+        $global:n++; $cut = $global:n -le ${bad}
+        [pscustomobject]@{ ProcessId = 4; ParentProcessId = 0; Name = 'System'; WorkingSetSize = 1; KernelModeTime = 1; UserModeTime = 1 }
+        if (!$cut -or ${error ? '$true' : '$false'}) { [pscustomobject]@{ ProcessId = $PID; ParentProcessId = 4; Name = 'me'; WorkingSetSize = 2; KernelModeTime = 1; UserModeTime = 1 } }
+        if ($cut -and ${error ? '$true' : '$false'}) { Write-Error 'called off' } }
+      & '${file.replace(/'/g, "''")}' -WaitMs 1`], { encoding: 'utf8', windowsHide: true });
+    return r.stdout.trim();
+  };
+  for (const error of [false, true]) {
+    assert.deepStrictEqual(M.fromWindows(ask(2, error), 4).map((p) => p.name), ['System', 'me'], 'asked again, error ' + error);
+    assert.strictEqual(ask(99, error), '', 'no figures, error ' + error);
+  }
+});

@@ -186,3 +186,24 @@ test('a sign-in waiting ends with the board, which exits right after (Codex, and
     assert.strictEqual(alive, false, which + ': still running after the board went');
   }
 });
+
+// (2026-12-25: Windows called taskkill's own question off, and the sign-in ran on)
+test('what a process started is ended without taskkill, which is for when that did not work', { skip: process.platform !== 'win32' && 'Windows only' }, async () => {
+  const { spawn, spawnSync } = require('child_process'), { endNow } = require('../lib/codexlogin');
+  const run = (code, stdio) => spawn(process.execPath, ['-e', code], { windowsHide: true, stdio });
+  const idle = 'setInterval(() => {}, 1000)', other = run(idle, 'ignore');
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return false; } };
+  const roots = [], first = async () => { const p = run(`console.log(require('child_process').spawn(process.execPath, ['-e', '${idle}'], { windowsHide: true, stdio: 'ignore' }).pid); ${idle}`, 'pipe'); roots.push(p); return [p, Number(await new Promise((r) => p.stdout.once('data', r)))]; };
+  try {
+    for (const works of [true, false]) {
+      const [p, child] = await first(), asked = []; assert.ok(alive(child), 'started: ' + child);
+      endNow(p.pid, (cmd, a, o) => {
+        const r = cmd === 'taskkill' || works ? spawnSync(cmd, a, Object.assign({}, o, { stdio: 'pipe', encoding: 'utf8' })) : { status: 1 };
+        asked.push(cmd + ' ' + r.status + (works ? r.stderr : '')); return r;
+      });
+      if (works) { assert.deepStrictEqual(asked, ['powershell.exe 0']); assert.ok(!alive(child), 'what it started still runs'); }
+      else assert.deepStrictEqual(asked.map((x) => x.split(' ')[0]), ['powershell.exe', 'taskkill']);   // (taskkill may miss what it started: that is why it is second)
+    }
+    assert.ok(alive(other.pid), 'one it did not start');
+  } finally { for (const p of roots) { try { p.kill(); } catch (e) {} } other.kill(); }   // (what they started goes with them)
+});

@@ -163,7 +163,7 @@ let boardRoot = path.join(__dirname, '..');
           console.log('It keeps running ' + running.version + '. Run /session-board again once they are done (an assistant must not add --force on its own).');
           process.exit(2);
         }
-        if (await stopsWithin(9000, 150)) { console.error('board: asked to stop (answer ' + r.status + ') but still running after 9 s'); process.exit(1); }
+        if (await stopsWithin(15000, 150)) { console.error('board: asked to stop (answer ' + r.status + ') but still running after 15 s'); process.exit(1); }
         console.log('board: stopped ' + running.version + ', starting again');
         running = null;
       }
@@ -182,7 +182,7 @@ let boardRoot = path.join(__dirname, '..');
       console.log('Wait for them to finish. --force stops anyway and ends that work; add it only when the user has said to stop regardless (an assistant must not add it on its own - tell the user this list instead).');
       process.exit(2);
     }
-    const still = await stopsWithin(3000, 150);
+    const still = await stopsWithin(15000, 150);   // (a sign-in still waiting is ended first: lib/codexlogin.js endNow, 13 s at most each)
     if (!still) markStopped();
     console.log(still ? 'still running' : 'stopped');
     return;

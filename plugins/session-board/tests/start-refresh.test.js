@@ -197,7 +197,7 @@ test('a board from before, said it would stop, missed one ping, still running: s
   try {
     const r = await run(b.port);
     assert.strictEqual(r.code, 1, r.out);
-    assert.match(r.out, /board: asked to stop \(answer 200\) but still running after 9 s/);
+    assert.match(r.out, /board: asked to stop \(answer 200\) but still running after 15 s/);
     assert.doesNotMatch(r.out, /starting again/);
   } finally { b.s.close(); }
 });
