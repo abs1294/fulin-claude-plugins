@@ -1,9 +1,4 @@
-# fulin-claude-plugins — 專案指令（路由中心）
-
-> 本檔是**路由中心**，不是規則倉庫。核心規則抽離在 `.claude/harness/`，這裡只留「你在哪、往哪走」。
-> 設計原則：**弱模型需要明確指路，強模型需要留白**。所以本檔短、指向清楚，細節在各別檔。
-
----
+# fulin-claude-plugins — 專案指令
 
 ## 你在哪：這個 repo 是什麼
 
@@ -14,54 +9,55 @@ fulin 的**自製 Claude Code plugin monorepo**。所有自製 plugin 集中在 
 
 ---
 
-## 最重要的路由：弱模型工作流 Harness
+## 這個專案由 Claude 全權負責（使用者 2026-12-25 授權）
 
-> **若你是 Sonnet / Opus 4.8 / Haiku，開場先讀這兩份**——它們決定你怎麼工作，不只做什麼。
+- **做完就自己審查、commit、push，不停下來問**。走 `git-commit` 流程，兩路審查（Codex＋code-reviewer）照跑；兩路都通過就直接 `ship --push`，不等使用者確認 message，也不問「要不要推」。這一條就是該流程要的 push 核可，每次都算數，推到 `main` 也一樣（強制推送除外，見下）。
+- **查到的問題自己判斷、直接修**。回報寫做了什麼、哪些沒做與原因，不要列一張選項單等回覆。
+- **改本檔或其他規則不用先問**。先查那條規則的來歷（git log、memory），改完在回報講明改了哪條、為什麼。
 
-| 先讀 | 檔案 | 給你什麼 |
-|------|------|----------|
-| ① | `.claude/harness/A-漏水診斷書.md` | 這台機器最會浪費 token / 失焦 / 調錯工具的三個坑 + 阻斷法 |
-| ② | `.claude/harness/D-判斷力矩陣.md` | 何時該停、換路、問人——可肉眼比對的判準 |
+仍然要先問的只有這幾種：
 
-其餘按需（總索引見 `.claude/harness/_INDEX.md`）：
-- 要派 subagent → `C-模型調度守則.md`（指揮官不下場）+ `E-派工模板.md`（填空模板）
-- 踩坑後 / 想改規則 → `F-反思協議.md`
-- 想懂「為什麼這樣設計」→ `G-交接信.md`
+1. 救不回來的事：刪使用者的資料、改寫已經推上去的歷史、強制推送到 `main`。
+2. 會影響別的專案的全域設定，或別的對話正在改的檔（先看 `git status`，不是這次的改動不要一起 commit）。
+3. 只有使用者能做或知道的事：換金鑰、某台主機是不是正式環境、對外寄信。
+4. 品味類決定（好不好看、命名、語氣）有兩種以上合理做法、選錯要重做。
+5. 使用者的指令和你看到的事實矛盾。
 
-**一句話總則**：主對話只做判斷與派工，不下場讀檔搜尋；任何實作都要 fresh-context subagent 隔離驗證；同一件事最多重試兩輪，不確定就停下問人。
+要問就一次問完，每題附建議與選了會怎樣。
+
+---
+
+## 怎麼做事
+
+- **幾步就做完的事自己做**（讀幾個檔、改幾處、簡單搜尋與驗證）。彼此獨立、份量夠大的工作才交給子代理，交出去時一次講清楚目標、範圍、回報格式，並帶上「搜尋限定專案目錄」。
+- **只負責轉交或搬運的子代理指定便宜的模型**（例如把 diff 轉給 Codex 的那一支帶 `model: "haiku"`）。要判斷的工作才用主對話的模型。
+- **驗證要實跑**，讀碼不算。commit 前的兩路審查算一次獨立複核，不必每次實作另外再找人驗。
+- **同一種做法失敗兩次就換路**（二分法、換判準、改架構），不要第三次再猜。審查退件後的修改不算在這兩次裡：按根因類別一次修完，修到只剩極端情境為止。
+- **修看板的顯示或版面問題，同一次改動補一條會實際開頁面檢查的測試**（`plugins/session-board/tests/` 的頁面測試）。這類問題 30 天內被使用者糾正過 10 次，其中兩次是修過仍沒好。
+- 子代理不自行 commit、push、bump 版本。
 
 ---
 
 ## 硬規則（繞不過 or 血淚換來，別踩）
 
-1. **搜尋用 Glob/Grep 工具，限定目錄**。禁止 Bash 跑 `find /` 全碟盲搜（見 A 痛點 1，這是本機真實發生過的事故）。
-2. **commit / push 一律走 `git-commit` skill**，禁止裸 `git commit`。commit message **不加任何 Claude 署名**（見全域 CLAUDE.md）。
-3. **改完 plugin 要 bump 版本**：走 `/plugin-manager-bump` → `/plugin-manager-publish`（見 CONVENTIONS.md）。
+1. **搜尋限定專案目錄**（Glob／Grep 帶 path）；不對磁碟根或家目錄根遞迴搜尋。
+2. **commit 一律走 `git-commit` skill**，不下裸 `git commit`；push 用同一個流程的 `ship --push`（先 commit、之後補推也是它）。message 不加任何 Claude 署名。
+3. **改完 plugin 要 bump 版本**（`/plugin-manager-bump`）。發布：照第 2 條審查、推上去，再跑 `node plugins/plugin-manager/scripts/publish-finalize.js` 清掉「已改未推」標記（它檢查的是主 checkout：那邊有未提交改動或還沒推就不清，只印警告、結束碼仍是 0，要看輸出確認有沒有清）。CONVENTIONS.md 與 bump skill 寫的 `/plugin-manager-publish` 是免審的整包發布（5 分鐘沒回應視為同意），使用者點名才用；寫法不同時以本條為準。
 4. **「一定要落地」的動作需機制閘**，不能只寫「必須」（skill 的「必須」是自律、AI 會繞；只有 hook 是他律）。範式：`qa-webwright` 的 qa-flow.sh + Stop hook、`git-commit` 流程。
-5. **改既有檔前建 `.bak`**。
-6. **debug 前先給三件套**（錯誤行 / 讀過的碼 / 哪台機器），猜測標 HYPOTHESIS（見全域 CLAUDE.md）。
-7. **用量資料只由 cc-statusline 蒐集**（額度、token、花費、context、對話活動）；匯總可以各自做。界線與公開介面：`plugins/cc-statusline/docs/data-boundary.md`。
+5. **改既有檔前建 `.bak`；改動推上去後刪掉本次的 `.bak`。**
+6. **用量資料只由 cc-statusline 蒐集**（額度、token、花費、context、對話活動）；匯總可以各自做。界線與公開介面：`plugins/cc-statusline/docs/data-boundary.md`。
+7. **密碼、金鑰、權杖不直接寫在指令裡**，從環境變數或設定檔載入；專案文件沒記載的主機先問再連。
 
 ---
 
-## 既有 plugin 分工（需要時調用，別重造）
+## 既有 plugin（別重造）
 
-| 需求 | 用這個 |
-|------|--------|
-| 對抗式驗證一個決策/設計/文件 | `red-blue-review` skill |
-| 瀏覽器 QA / 沉澱可重跑測試 | `qa-webwright` |
-| tool call 失敗自動接力 | `self-heal`（背景運作，不需手動） |
-| 把產出寫成給外部看的交付訊息 | `deliver-report` |
-| 排程到 quota 重置後本機執行 | `goal2` plugin 的 `delaylocal` skill |
-| 定可測量完成條件、讓 /goal 引擎（子程序）做到完成 | `goal2` plugin 的 `goal` skill |
-| Winbond 供應商平台 DDD 開發 | `supplier-agents`（5 個 agent） |
+這個專案的對話會載入的（含使用者層啟用的）：`git-commit`、`goal2`、`deliver-report`、`cc-statusline`、`session-board`、`plugin-manager`。
 
-各 plugin 細節見各自 `plugins/<name>/README.md`。
+repo 內另有 `red-blue-review`（對抗式驗證）、`qa-webwright`（瀏覽器 QA、可重跑測試）、`self-heal`、`harness`、`wtf`、`supplier-agents`（Winbond 供應商平台）等，這個專案沒啟用，要用先跑 `/setup-plugins`。細節看 `plugins/<name>/README.md`；沒有 README 的看該目錄的 `skills/`、`hooks/` 與 `CHANGELOG.md`。
 
 ---
 
-## 記憶與反思
+## 記憶
 
-- **跨 session 記憶**：`~/.claude/projects/C--Users-User-Claude-fulin-claude-plugins/memory/`（+ `MEMORY.md` 索引）。踩坑教訓優先寫這裡。
-- **制度改進提案**：寫進 `.claude/harness/F-反思協議.md` 的踩坑區（🟡 只可 append）。
-- **改 harness 骨幹檔（A/C/D/E/F/G 正文）或本 CLAUDE.md 前，先徵得 User 同意**（見 F 檔檔案分級；F/G 的 append 區可自行追加，正文不可自改）。
+跨對話的教訓寫進 auto-memory（`MEMORY.md` 索引每次自動載入）。2026-12-25 以前的制度檔（A～G）已歸檔在 `.claude/harness/archive-2026-12-25/`，不再是現行規則；流程健檢報告在 `.claude/harness/reviews/`。
