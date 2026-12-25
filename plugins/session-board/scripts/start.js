@@ -18,7 +18,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { getToken, portFromArgs, HOST, DATA_DIR } = require('../server');
+const { getToken, portFromArgs, boardEnv, HOST, DATA_DIR } = require('../server');
 
 // Windows and macOS (lib/mac.js). Elsewhere it is not known to work.
 if (process.platform !== 'win32' && process.platform !== 'darwin') { console.error('session-board 支援 Windows 與 macOS（這台是 ' + process.platform + '）。'); process.exit(1); }
@@ -211,7 +211,7 @@ let boardRoot = path.join(__dirname, '..');
     try { if (fs.statSync(LOG).size > 1048576) fs.truncateSync(LOG, 0); } catch (e) {}
     const out = fs.openSync(LOG, 'a');
     const child = spawn(process.execPath, [path.join(boardRoot, 'server.js'), '--port', String(port)],
-      { detached: true, stdio: ['ignore', out, out], windowsHide: true });
+      { detached: true, stdio: ['ignore', out, out], windowsHide: true, env: boardEnv(process.env, !args.has('--after') || args.has('--boot-env')) });
     child.unref();
     running = await watch(6000, 150, (x) => !!x);
     if (!running) {

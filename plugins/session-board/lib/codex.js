@@ -379,8 +379,31 @@ function skillNameOf(it) {
 
 // What an MCP tool answered, as text: the step showed the server's name in its place (2026-12-23)
 function mcpResultText(r) {
-  const parts = r && Array.isArray(r.content) ? r.content : [];
-  return str(parts.map((x) => (x && x.type === 'text' ? String(x.text || '') : x && x.type ? '（' + x.type + '）' : '')).filter(Boolean).join('\n'), 2000);
+  if (!r || typeof r !== 'object') return '';
+  const parts = Array.isArray(r.content) ? r.content : [];
+  const text = parts.map((x) => {
+    if (!x || typeof x !== 'object') return '';
+    if (x.type === 'text') return String(x.text || '');
+    if (x.type === 'resource') { const res = x.resource || {}; return String(res.text || res.uri || (res.blob ? '（resource blob，' + String(res.blob).length + ' 字）' : '（resource）')); }
+    if (x.type === 'resource_link') return String(x.uri || x.name || '（resource_link）');
+    return x.type ? '（' + x.type + '）' : '';
+  }).filter(Boolean).join('\n');
+  // structuredContent is the answer for tools that return data, not prose
+  // (review 2026-12-24: it showed nothing)
+  const sc = r.structuredContent;
+  // MCP asks a tool that returns data to put the same JSON in its text as well: shown once (PR #60 review)
+  const same = sc !== undefined && sc !== null && parts.some((x) => {
+    if (!x || x.type !== 'text') return false;
+    if (x.text === sc) return true;
+    try { return require('util').isDeepStrictEqual(JSON.parse(x.text), sc); } catch (e) { return false; }
+  });
+  // what is left out of a long list is said, not dropped in silence
+  const structured = sc !== undefined && sc !== null && !same
+    ? (typeof sc === 'string' ? sc
+      : JSON.stringify(sc, (k, v) => (typeof v === 'string' && v.length > 500 ? v.slice(0, 500) + '…' : Array.isArray(v) && v.length > 20 ? v.slice(0, 20).concat(['…（還有 ' + (v.length - 20) + ' 項）']) : v), 2)) : '';
+  // cut at the end only, and said there: a cut before it took the 還有幾項 with it (PR #60 review)
+  const all = [text, structured].filter(Boolean).join('\n');
+  return all.length <= 2000 ? all : all.slice(0, 1960) + '\n…（太長，後面還有 ' + (all.length - 1960) + ' 字沒顯示）';
 }
 // One item as a step, at its start (done=false: Claude's step appears when
 // the tool is called, before it finishes) and at its completion, where the
@@ -417,12 +440,18 @@ function itemStep(it, done) {
     return { ...base, tool: 'Edit', rawTool: 'apply_patch', toolInput: { changes: it.changes }, ...outcome, text: text || '改了檔案', detail: done ? str(it.error && it.error.message, 1000) : text };
   }
   if (it.type === 'webSearch') return { ...base, tool: 'WebSearch', rawTool: 'web_search', toolInput: { query: str(it.query, 1000) }, ...outcome, text: str(it.query, 300), detail: '' };
-  if (it.type === 'mcpToolCall') return { ...base, tool: str(it.tool, 80) || 'MCP', rawTool: 'mcp__' + str(it.server, 80) + '__' + str(it.tool, 80), toolInput: it.arguments || {}, ...outcome, text: str(it.server, 120), detail: done ? str(it.error && it.error.message, 1000) || mcpResultText(it.result) : '' };
+  if (it.type === 'mcpToolCall') {
+    // isError with no error.message is still a failure, said (review 2026-12-24)
+    const mcpFailed = done && (failed || !!(it.result && it.result.isError));
+    return { ...base, tool: str(it.tool, 80) || 'MCP', rawTool: 'mcp__' + str(it.server, 80) + '__' + str(it.tool, 80), toolInput: it.arguments || {},
+      ...(done ? { toolFailed: mcpFailed, declined: declined || undefined } : {}), text: str(it.server, 120),
+      detail: done ? str(it.error && it.error.message, 1000) || mcpResultText(it.result) || (mcpFailed ? '這個 MCP 工具回報失敗，沒有給原因' : '') : '' };
+  }
   // a subagent handed work, as Claude's Task step is drawn
   if (it.type === 'collabAgentToolCall') return { ...base, tool: 'Task', rawTool: 'collabAgentToolCall', toolInput: { prompt: str(it.prompt, 1000) }, ...outcome, text: str(it.prompt, 300), detail: done ? str(it.error && it.error.message, 1000) : '' };
   // what a subagent is doing: started / completed, and which one - it was an empty "subAgentActivity" line
   if (it.type === 'subAgentActivity') {
-    const said = '子代理 ' + str(it.agentPath, 200).split('/').pop() + ({ started: ' 開始', completed: ' 完成' }[it.kind] || ' ' + str(it.kind, 40));
+    const said = '子代理 ' + str(it.agentPath, 200).split(/[\\/]/).pop() + ({ started: ' 開始', completed: ' 完成', failed: ' 失敗', interrupted: ' 被中斷' }[it.kind] || '（' + str(it.kind, 40) + '）');   // Windows paths too; an unknown kind is marked, not bare English (review 2026-12-24)
     return { ...base, tool: '子代理', rawTool: 'subAgentActivity', ...outcome, text: said, detail: said };
   }
   if (['agentMessage', 'contextCompaction', 'reasoning', 'userMessage', 'hookPrompt', 'functionCallOutput', 'sleep'].includes(it.type)) return null;

@@ -2,6 +2,10 @@
 
 All notable changes to this plugin will be documented in this file.
 
+## [0.22.9] - 2026-12-25
+### Fixed
+- `/harness:review` 的 auto-mode-setup 流程補上套用前備份 `~/.claude/settings.json`（含還原方式）、決策單逐字列出既有 `autoMode` 與 `remove_from_permissions_allow` 將刪的每一項；posture 不再寫死 `mixed`，照這台電腦的專案組成選並說明；暫存檔名改不可預測、只給本人讀寫，套用指令的路徑加引號
+
 ## [0.22.8] - 2026-12-25
 ### Fixed
 - `/harness:review` 的收集腳本：分叉（fork）出來的對話會把原對話的內容原樣抄一份，以前兩份都算，糾正次數、指令次數、「跨對話重複交代」都被灌水（在一個專案用真實紀錄跑：使用者發言 706→699 則、糾正 30→29 處、重複片語 45→32 條）。現在重複的那一份不計數，但仍當作上下文（這個對話先前有沒有對齊過、派過工照樣看得到），並在報告的備註寫明哪個對話有幾列重複。

@@ -501,12 +501,43 @@ function openUrl(url) {
 // it. Such a value is what a board before this one set, not the user's. A folder of the user's own is kept.
 function bootConfigDir(dir, dataDir) {
   if (!dir) return undefined;
-  const rel = path.relative(path.resolve(dataDir, 'accounts'), path.resolve(dir));   // (on Windows, whatever the case)
-  return rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel) ? undefined : dir;
+  // the accounts folder itself, or anything under it, is the board's own -
+  // never the default account's (review 2026-12-24: the folder itself
+  // slipped through, and a Mac path differing in case or through a link
+  // was not recognised). Compared by real path where it exists, folded
+  // where the filesystem folds (Windows, and Mac's default volume).
+  const real = (x) => {   // the nearest part that exists, resolved, the rest appended
+    let at = path.resolve(x); const rest = [];
+    for (;;) { try { return path.join(fs.realpathSync.native(at), ...rest.reverse()); }
+      catch (e) { const up = path.dirname(at); if (up === at) return path.resolve(x); rest.push(path.basename(at)); at = up; } }
+  };
+  const fold = (x) => (process.platform === 'win32' ? x.toLowerCase() : x);   // Mac: realpath already gives the true case; folding would misjudge a case-sensitive volume
+  const base = fold(real(path.join(dataDir, 'accounts'))), at = fold(real(dir));
+  const rel = path.relative(base, at);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) ? undefined : dir;
 }
-const BOOT_CONFIG_DIR = bootConfigDir(process.env.CLAUDE_CONFIG_DIR, DATA_DIR);
+// SESSION_BOARD_KEEP_BOOT_CONFIG=1: the user pointed CLAUDE_CONFIG_DIR at
+// a board account folder on purpose and wants it kept as the default
+// (review 2026-12-24: it was silently cleared and the default changed)
+const BOOT_CONFIG_ASKED = process.env.CLAUDE_CONFIG_DIR;
+const BOOT_CONFIG_KEPT = process.env.SESSION_BOARD_KEEP_BOOT_CONFIG === '1';
+delete process.env.SESSION_BOARD_KEEP_BOOT_CONFIG;   // not inherited by a board started from a conversation (red-blue 2026-12-24)
+const BOOT_CONFIG_DIR = BOOT_CONFIG_KEPT ? (process.env.CLAUDE_CONFIG_DIR || undefined) : bootConfigDir(process.env.CLAUDE_CONFIG_DIR, DATA_DIR);
+const BOOT_CONFIG_DROPPED = !BOOT_CONFIG_KEPT && !!process.env.CLAUDE_CONFIG_DIR && BOOT_CONFIG_DIR === undefined;
 if (BOOT_CONFIG_DIR === undefined) delete process.env.CLAUDE_CONFIG_DIR;
 function withBootConfig(env) { const out = Object.assign({}, env); if (BOOT_CONFIG_DIR === undefined) delete out.CLAUDE_CONFIG_DIR; else out.CLAUDE_CONFIG_DIR = BOOT_CONFIG_DIR; return out; }
+// What a board process is started with: by scripts/start.js, which loads this file (and so had both settings taken out of
+// its own env, above), and by the board restarting itself through start.js. The folder is the one asked for at the start,
+// never the account in use now; kept on purpose, it stays marked so. One that is let go is still handed on, so that the
+// board can say so (the boot-config notice) - unless this runs in a Claude Code conversation: there it is the account
+// that conversation runs under, asked for by nobody. The same (asked false) when a board from before 0.104.1 restarts:
+// it hands on the account in use. (PR #60 review)
+function boardEnv(env, asked = true) {
+  const out = withBootConfig(env);
+  if (BOOT_CONFIG_KEPT) out.SESSION_BOARD_KEEP_BOOT_CONFIG = '1';
+  else if (BOOT_CONFIG_DROPPED && asked && !env.CLAUDECODE) out.CLAUDE_CONFIG_DIR = BOOT_CONFIG_ASKED;
+  return out;
+}
 function openTerminal(args) {
   if (args && args.mac) return Mac.openTerminal(args.mac);
   spawn('wt.exe', args, { detached: true, stdio: 'ignore', env: withBootConfig(K.cleanEnv(process.env)) }).on('error', () => {}).unref();
@@ -1112,7 +1143,8 @@ function createServer(token, port, deps = {}) {
   const Wish = deps.skillwish || SkillWish;
   if (!deps.skillwish && !deps.noTimers) Wish.sweep();   // a key file a search left when the board ended mid-way
   // test seeds a conversion verify left in ~/.claude when the board ended mid-verify (lib/assets.js, review 2026-12-20)
-  if (!deps.noTimers) { try { Assets.clearVerifyLeftovers(channels.homeDir || os.homedir()); } catch (e) {} }
+  let seedErrors = [];
+  if (!deps.noTimers) { try { seedErrors = Assets.clearVerifyLeftovers(channels.homeDir || os.homedir()).errors || []; } catch (e) { seedErrors = [String((e && e.message) || e)]; } }
   // 找外掛 (lib/skillwish.js): one wish at a time per folder, the others waiting their turn (three at most). What is
   // found is written into the folder's finished analysis (wished: candidates for later questions too; put among the
   // ones to install unless the list or the folder has it); one that comes back while there is none waits for the next
@@ -1303,8 +1335,8 @@ function createServer(token, port, deps = {}) {
       if (stopping) return off();   // stopped meanwhile (/api/shutdown): it stays stopped, and is not said to be restarting
       if (restartBlockers(q.froms).length) { off(); if (q.whenIdle && Date.now() <= q.until) restartJoin(q); return; }
       try {
-        spawn(process.execPath, [path.join(plan.root, 'scripts', 'start.js'), '--after', String(process.pid), '--port', String(port)],
-          { detached: true, stdio: 'ignore', windowsHide: true, cwd: plan.root }).on('error', () => {}).unref();
+        spawn(process.execPath, [path.join(plan.root, 'scripts', 'start.js'), '--after', String(process.pid), '--port', String(port), '--boot-env'],
+          { detached: true, stdio: 'ignore', windowsHide: true, cwd: plan.root, env: boardEnv(process.env) }).on('error', () => {}).unref();
       } catch (e) { off(); console.error('session-board: restart helper did not start: ' + String(e.message || e).slice(0, 200)); return; }
       stopSignIns(); channels.shutdown(); osExit(0);
     }, 300);
@@ -1660,7 +1692,8 @@ function createServer(token, port, deps = {}) {
   };
   // (not kept for messages between conversations: one asleep is woken when one comes - /api/peer-wake; asked 2026-12-11:
   // 互傳過就保持連線 24 小時 拿掉)
-  channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid); channels.dueSoon = (sid) => { const own = channels.get(sid); return !!own && cronsOf(sid, own.cwd).some((x) => !x.recurring && x.next - Date.now() < 90000); }; channels.mustBypass = mustBypass;
+  channels.codeOf = codeOf; channels.keepAlive = (sid) => kept(sid) || keptForCrons(sid); channels.dueSoon = (sid, onceOnly = false) => { const own = channels.get(sid); return !!own && cronsOf(sid, own.cwd).some((x) => { if (onceOnly && x.recurring) return false; const dt = x.next - Date.now(); return dt > -120000 && dt < (x.recurring ? 45000 : 90000); }); };   // recurring too (review 2026-12-24: a minutely schedule fired into the stop->wake gap); 45s of the 60s reap interval; overdue past 2 minutes no longer blocks for ever (red-blue 2026-12-24)
+  channels.mustBypass = mustBypass;
   channels.authFor = (cwd) => AuthRules.forCwd(config.value, cwd);
   // A conversation that goes on as another one (/api/rewind): its name and its place in the collaborations under way go
   // along - to the other members nothing changed.
@@ -2011,6 +2044,11 @@ function createServer(token, port, deps = {}) {
   // NOT fed by tell() below - a Windows notification says something just happened and is gone; the centre keeps a
   // state, opened and closed by the events themselves.
   const notices = deps.notices || new Notices();
+  // (what an earlier start said and is not so any more: closed)
+  if (!BOOT_CONFIG_DROPPED) notices.close('boot-config', 'resolved');
+  if (!seedErrors.length && !deps.noTimers) notices.close('verify-seed', 'resolved');
+  if (BOOT_CONFIG_DROPPED) notices.open({ key: 'boot-config', kind: 'limit', update: true, title: '預設帳號沒有用啟動時帶的那個資料夾', text: '啟動看板時 CLAUDE_CONFIG_DIR 指在看板的帳號資料夾裡，那多半是上一個看板留下的，所以預設帳號照常是 ~/.claude。如果你是故意指的：先把看板停掉（node "' + path.join(__dirname, 'scripts', 'start.js') + '" --stop），再帶著同一個 CLAUDE_CONFIG_DIR 和 SESSION_BOARD_KEEP_BOOT_CONFIG=1 啟動。只按更新或重開沒有用，那會沿用看板原本的啟動設定。' });
+  if (seedErrors.length) notices.open({ key: 'verify-seed', kind: 'limit', update: true, title: '上次驗證留下的種子拿不掉', text: seedErrors.join('；').slice(0, 800) });
   const titleOf = (sid, fallback) => { try { fresh(); const s = sessions().find((x) => x.sessionId === sid); return (s && s.title) || fallback || ''; } catch (e) { return fallback || ''; } };
   // 1. Conversations the board runs: told by lib/chat.js the moment their state changes or they are taken off.
   channels.onStatus = (c, from, to) => { if (bySecretary().has(c.sessionId)) return; if (channels.isEmpty && channels.isEmpty(c)) return; notices.status({ sessionId: c.sessionId, title: c.title || '新對話' }, from, to); };
@@ -3588,9 +3626,17 @@ function createServer(token, port, deps = {}) {
               },
             });
             job.phase = 'done'; job.result = result; job.checks = result.checks; job.done = job.total; job.check = '';
+            // the verdict where it survives the temp conversations being
+            // removed (review 2026-12-24: it was only in them, then gone)
+            { const rows = Object.values(result.checks).map((r) => r.label + (r.status === 'pass' ? '：通過' : '：沒過（' + r.why + '）'));
+              const bad = Object.values(result.checks).some((r) => r.status !== 'pass') || (result.cleanupErrors || []).length;
+              notices.open({ key: 'verify:' + provider, kind: 'limit', update: true, title: PROVIDER_WORD[provider] + ' 資產轉換驗證' + (bad ? '有沒過的' : '全部通過'),
+                text: rows.concat(result.cleanupErrors || []).join('；').slice(0, 1200) }); }
             assetCache = { at: 0, summary: null };
           } catch (e) {
             job.phase = 'failed'; job.error = '驗證沒跑完：' + String((e && e.message) || e).slice(0, 200);
+            // in the bell too: the last run's 全部通過 stayed there (PR #60 review)
+            notices.open({ key: 'verify:' + provider, kind: 'limit', update: true, title: PROVIDER_WORD[provider] + ' 資產轉換驗證沒跑完', text: String((e && e.message) || e).slice(0, 1200) });
           } finally {
             for (const t of temps) { try { channels.remove(t.sessionId); } catch (e) {} }
             job.at = Date.now();
@@ -3727,7 +3773,7 @@ function createServer(token, port, deps = {}) {
           rewinding.add(sid);
           let still = false;
           try {
-            const old = c.proc;
+            const old = c.proc || c._recycling;
             channels.stop(sid);
             const gone = (ms) => new Promise((done) => { if (!old || old.exitCode != null || old.signalCode != null) return done(true); const t = setTimeout(() => done(false), ms); old.once('exit', () => { clearTimeout(t); done(true); }); });
             if (!(await gone(3000))) { try { old.kill('SIGKILL'); } catch (e) {} still = !(await gone(3000)); }
@@ -3764,7 +3810,7 @@ function createServer(token, port, deps = {}) {
         rewinding.add(sid);
         let still = false;
         try {
-          const old = c.proc;
+          const old = c.proc || c._recycling;
           channels.stop(sid);
           // ended, not merely asked to: what it writes after the part gone back from is measured would be shown as the new way
           // (asked to end and still there after 3 s: ended by force, then 3 s more)
@@ -4374,4 +4420,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { withBootConfig, bootConfigDir, sendPage, createServer, nextSteps, terminalArgs, readEnded, endedReader, inboxThreadText, getToken, portFromArgs, DEFAULT_PORT, HOST, DATA_DIR, TOKEN_FILE };
+module.exports = { withBootConfig, boardEnv, bootConfigDir, sendPage, createServer, nextSteps, terminalArgs, readEnded, endedReader, inboxThreadText, getToken, portFromArgs, DEFAULT_PORT, HOST, DATA_DIR, TOKEN_FILE };

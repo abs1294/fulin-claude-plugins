@@ -954,6 +954,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       const v = verify[p];
       const st = row.providers[p];
       if (!v || !v.checks || !v.checks[check] || v.checks[check].status !== 'pass') continue;
+      if ((v.cleanupErrors || []).length) { st.notes.push('上次驗證種子沒清乾淨，那次結果不算數，要重驗'); continue; }
       if (!v.cliVersion) {
         st.notes.push('冒煙驗證沒記 CLI 版本，跨版本不能算數，要重驗');
         continue;
@@ -1188,7 +1189,7 @@ const VERIFY_CHECKS = [
 // -> {busy, cleared: [what was taken]}
 // o.holdingLock: the caller is the verify that holds the lock now (runVerifyLocked), the lock checks are its own.
 function clearVerifyLeftovers(homeDir = os.homedir(), o = {}) {
-  const out = { busy: false, cleared: [] };
+  const out = { busy: false, cleared: [], errors: [] };
   if (!o.holdingLock) {
     if (verifyLocks.has(path.resolve(homeDir))) { out.busy = true; return out; }
     const lockFile = path.join(P.statePaths(homeDir).stateDir, 'verify.lock');
@@ -1201,7 +1202,8 @@ function clearVerifyLeftovers(homeDir = os.homedir(), o = {}) {
   }
   const seeds = verifySeeds(homeDir);
   for (const [file, content, legacy] of seeds.files) {
-    try { if (!fs.lstatSync(file).isSymbolicLink() && [content].concat(legacy || []).includes(fs.readFileSync(file, 'utf8'))) { fs.rmSync(file, { force: true }); out.cleared.push(file); } } catch (e) {}
+    try { if (!fs.lstatSync(file).isSymbolicLink() && [content].concat(legacy || []).includes(fs.readFileSync(file, 'utf8'))) { fs.rmSync(file, { force: true }); out.cleared.push(file); } }
+    catch (e) { if (e && e.code !== 'ENOENT') out.errors.push(file + ' 驗證種子清理失敗：' + String(e.message || e).slice(0, 160)); }
   }
   try { if (!fs.readdirSync(seeds.skillDir).length) fs.rmdirSync(seeds.skillDir); } catch (e) {}
   for (const [file, un] of [[path.join(homeDir, '.claude', 'settings.json'), seeds.unSettings], [path.join(homeDir, '.claude.json'), seeds.unClaudeJson]]) {
@@ -1214,9 +1216,10 @@ function clearVerifyLeftovers(homeDir = os.homedir(), o = {}) {
       fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n');
       fs.renameSync(tmp, file);
       out.cleared.push(file);
-    } catch (e) {}
+    } catch (e) { if (e && e.code !== 'ENOENT') out.errors.push(file + ' 驗證種子清理失敗：' + String(e.message || e).slice(0, 160)); }
   }
-  try { out.cleared.push(...P.removeMcpSeed(homeDir, VERIFY_NAME, seeds.mcpEntry)); } catch (e) {}   // converted copies no manifest owns
+  try { const r = P.removeMcpSeed(homeDir, VERIFY_NAME, seeds.mcpEntry); out.cleared.push(...r); out.errors.push(...(r.errors || [])); }
+  catch (e) { out.errors.push('驗證種子清理失敗：' + String((e && e.message) || e).slice(0, 200)); }   // converted copies no manifest owns; a failure is said (review 2026-12-24)
   return out;
 }
 // A verify lock is held while the process that wrote it is still there and it is not older than a verify can run.
@@ -1279,8 +1282,12 @@ async function runVerifyLocked(o, homeDir, provider) {
   const sync = o.sync || ((cwd) => P.syncAll(homeDir, cwd || '', { provider, hooks: o.hooks !== false, modelMap: o.modelMap, promptHooks: o.promptHooks }));
   const checks = {};
   let cleanup = null;
+  const cleanupErrors = [];
   // what an earlier verify left (it ended before its clean-up): gone first, or seeding would refuse "已存在"
-  clearVerifyLeftovers(homeDir, { holdingLock: true });
+  cleanupErrors.push(...(clearVerifyLeftovers(homeDir, { holdingLock: true }).errors || []));
+  // a leftover seed could make a check pass without the conversion doing
+  // anything: refuse to run on it, said plainly (red-blue 2026-12-24)
+  if (cleanupErrors.length) throw new Error('上次驗證留下的種子清不掉，先拿掉再驗，免得假通過：' + cleanupErrors.join('；'));
   try {
     cleanup = seedVerify(homeDir, o.cwd || '');
     sync(o.cwd || '');
@@ -1302,11 +1309,12 @@ async function runVerifyLocked(o, homeDir, provider) {
       if (typeof o.onResult === 'function') { try { o.onResult(check, checks); } catch (e) {} }
     }
   } finally {
-    if (cleanup) cleanup();
-    try { sync(o.cwd || ''); } catch (e) {}   // converted seeds removed by the same sync
-    try { P.removeMcpSeed(homeDir, VERIFY_NAME, verifySeeds(homeDir).mcpEntry); } catch (e) {}   // and what it did not own
+    if (cleanup) { try { cleanup(); } catch (e) { cleanupErrors.push('驗證種子清理失敗：' + String((e && e.message) || e).slice(0, 200)); } }
+    try { sync(o.cwd || ''); } catch (e) { cleanupErrors.push('驗證後同步失敗：' + String((e && e.message) || e).slice(0, 200)); }   // converted seeds removed by the same sync
+    try { cleanupErrors.push(...(P.removeMcpSeed(homeDir, VERIFY_NAME, verifySeeds(homeDir).mcpEntry).errors || [])); }
+    catch (e) { cleanupErrors.push('驗證種子清理失敗：' + String((e && e.message) || e).slice(0, 200)); }   // and what it did not own
   }
-  const result = { at: new Date().toISOString(), cliVersion: o.cliVersion || '', checks };
+  const result = { at: new Date().toISOString(), cliVersion: o.cliVersion || '', checks, ...(cleanupErrors.length ? { cleanupErrors } : {}) };
   recordVerify(homeDir, provider, result);
   return result;
 }

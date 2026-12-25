@@ -114,8 +114,15 @@ test('shell: real Copilot requests - only a read-only command whose paths stay i
   assert.strictEqual(D(Object.assign(ok(), { commandSegments: [Object.assign(seg('x', 'x', ['x']), { hasUnboundExecutableContent: undefined })] })), null, 'hasUnboundExecutableContent missing: the card');
   assert.strictEqual(D(Object.assign(ok(), { commandSegments: [Object.assign(seg('x', 'x', ['x']), { workingDirectory: undefined })] })), null, 'workingDirectory missing: the card');
   assert.strictEqual(D(Object.assign(ok(), { commandSegments: [] })), null, 'no segments: the card');
-  for (const p of ['CON', 'nul.txt', 'a.txt:s', '\\\\10.255.255.1\\share\\x', 'l/../away.txt', 'a*'])
+  for (const p of ['CON', 'CON .txt', 'nul.txt', 'a.txt:s', '\\\\10.255.255.1\\share\\x', 'l/../away.txt', 'a*'])
     assert.strictEqual(D(Object.assign(ok(), { possiblePaths: [p] })), null, 'a path that is not plain: the card - ' + p);
+  // the command itself, not only readOnly/possiblePaths (review 2026-12-24)
+  assert.strictEqual(D(real('rg --pre=./evil.sh x', ['rg'], [seg('rg', 'rg --pre=./evil.sh x', ['rg', '--pre=./evil.sh', 'x'])], [])), null, 'rg --pre runs a program: the card');
+  assert.strictEqual(D(real('git -C /tmp log', ['git'], [seg('git', 'git -C /tmp log', ['git', '-C', '/tmp', 'log'])], [])), null, 'git -C elsewhere: the card');
+  assert.strictEqual(D(real('cat $HOME/.ssh/id_rsa', ['cat'], [seg('cat', 'cat $HOME/.ssh/id_rsa', ['cat', '$HOME/.ssh/id_rsa'])], [])), null, 'a variable path possiblePaths missed: the card');
+  assert.strictEqual(D(real('cat .ssh/id_rsa', ['cat'], [seg('cat', 'cat .ssh/id_rsa', ['cat', '.ssh/id_rsa'])], [])), null, 'a sensitive name in the command: the card');
+  assert.strictEqual(D(real('whatever --read-only', ['whatever'], [seg('whatever', 'whatever --read-only', ['whatever', '--read-only'])], [])), null, 'a command the board does not know reads: the card');
+  assert.strictEqual(D(real('./cat a.txt', ['cat'], [seg('cat', './cat a.txt', ['./cat', 'a.txt'])], ['a.txt'])), null, 'a program in the folder named cat: the card');
 });
 
 test('shell: a relative path is judged from where the command runs (review 2026-12-23)', (t) => {
@@ -125,7 +132,7 @@ test('shell: a relative path is judged from where the command runs (review 2026-
   let made = false;
   try { fs.symlinkSync(out, path.join(d, 'sub', 'link'), 'junction'); made = true; } catch (e) {}
   if (!made) return t.skip('this machine cannot make a directory link');
-  const seg = (wd, toks) => ({ identifier: 'Get-Content', fullCommandText: 'x', allowMatchIdentifier: null, staticTokens: toks, hasUnboundExecutableContent: false, workingDirectory: wd });
+  const seg = (wd, toks) => ({ identifier: 'Get-Content', fullCommandText: toks.join(' '), allowMatchIdentifier: null, staticTokens: toks, hasUnboundExecutableContent: false, workingDirectory: wd });
   // no platform passed, as the board calls it
   const D = (r) => Copilot.accessDecision('', r, { cwd: d });
   assert.strictEqual(D(shellReq(d, { commandSegments: [seg(path.join(d, 'sub'), ['Get-Content', 'link\\away.txt'])], possiblePaths: ['link\\away.txt'] })), null,
@@ -135,7 +142,7 @@ test('shell: a relative path is judged from where the command runs (review 2026-
     'Set-Location sub; Get-Content link\\away.txt: the card');
   assert.strictEqual(D(shellReq(d, { commandSegments: [seg(d, ['Get-Content', 'sub\\link\\away.txt'])], possiblePaths: ['sub\\link\\away.txt'] })), null, 'named from the folder: the card');
   fs.writeFileSync(path.join(d, 'sub', 'in.txt'), 'x');
-  assert.deepStrictEqual(D(shellReq(d, { commandSegments: [seg(path.join(d, 'sub'), ['Get-Content', 'in.txt'])], possiblePaths: ['in.txt'] })), ONCE, 'run in sub, a file in sub: approved');
+  assert.deepStrictEqual(D(shellReq(d, { fullCommandText: 'Get-Content in.txt', commands: [{ identifier: 'Get-Content', readOnly: true, allowMatchIdentifier: null }], commandSegments: [seg(path.join(d, 'sub'), ['Get-Content', 'in.txt'])], possiblePaths: ['in.txt'] })), ONCE, 'run in sub, a file in sub: approved');
   assert.strictEqual(D(shellReq(d, { commandSegments: [seg(path.join(d, 'sub', 'link'), ['Get-Content', 'away.txt'])], possiblePaths: ['away.txt'] })), null, 'running inside the link: the card');
   assert.strictEqual(D(shellReq(d, { commandSegments: [seg(path.join(d, 'sub'), ['x']), seg(path.join(d, 'sub'), ['y'])] })), null, 'two segments: the card');
   assert.strictEqual(D(shellReq(d, { commandSegments: [seg('sub', ['Get-Content', 'link\\away.txt'])], possiblePaths: ['link\\away.txt'] })), null, 'a relative working directory: the card (not judged from the folder in its stead)');
@@ -471,7 +478,7 @@ test('keepsShellPlace: only commands known not to move the shell', () => {
   assert.strictEqual(Copilot.keepsShellPlace(null), false);
 });
 
-test('a turn: a shell step the board approved that may move the shell makes later relative paths the card', async () => {
+test('a turn: a shell step that may move the shell is the card, and later relative paths are the card too', async () => {
   const d = tmp(), file = path.join(d, 'channels.json');
   const work = path.join(d, 'work'); fs.mkdirSync(path.join(work, 'sub'), { recursive: true });
   const seg = (toks) => ({ identifier: toks[0], fullCommandText: toks.join(' '), allowMatchIdentifier: null, staticTokens: toks, hasUnboundExecutableContent: false, workingDirectory: work });
@@ -495,10 +502,83 @@ test('a turn: a shell step the board approved that may move the shell makes late
     ch.send(c.sessionId, '換資料夾再讀');
     const cards = () => seen.filter((e) => e.type === 'permission');
     for (let i = 0; i < 200 && cards().length < 1; i++) await new Promise((r) => setTimeout(r, 10));
-    assert.strictEqual(cards().length, 1, 'even if Copilot calls Set-Location read-only, the relative read after it is the card');
+    assert.strictEqual(cards().length, 1, 'Set-Location is not board-approved even if Copilot calls it read-only');
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepStrictEqual(await ch.answer(c.sessionId, cards()[0].requestId, false), { ok: true });
+    assert.deepStrictEqual(await ch.answer(c.sessionId, cards()[0].requestId, true, undefined, 'once'), { ok: true });
+    for (let i = 0; i < 200 && cards().length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(cards().length, 2, 'the relative read after the shell moved is the card too');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepStrictEqual(await ch.answer(c.sessionId, cards()[1].requestId, false), { ok: true });
     for (let i = 0; i < 200 && ch.status(c) !== 'idle'; i++) await new Promise((r) => setTimeout(r, 10));
-    assert.deepStrictEqual(seen.filter((e) => e.type === 'toolok').map((e) => e.useId), ['s1']);
+    assert.deepStrictEqual(seen.filter((e) => e.type === 'toolok').map((e) => e.useId), [], 'nothing board-approved in that turn');
   } finally { ch.shutdown(); }
+});
+
+test('red-blue 2026-12-24: bare names, recursive/hidden, glob, subexpression, executable flags - the card', () => {
+  const d = tmp(); fs.mkdirSync(path.join(d, 'sub'));
+  const out = tmp('session-board-autoapprove-out2-'); fs.writeFileSync(path.join(out, 'secret.txt'), 'x');
+  let linked = false; try { fs.symlinkSync(path.join(out, 'secret.txt'), path.join(d, 'link'), 'file'); linked = true; } catch (e) {}
+  const seg = (toks, wd) => ({ identifier: toks[0], fullCommandText: toks.join(' '), allowMatchIdentifier: null, staticTokens: toks, hasUnboundExecutableContent: false, workingDirectory: wd || d });
+  const sh = (toks, o) => shellReq(d, Object.assign({ fullCommandText: toks.join(' '), commands: [{ identifier: toks[0], readOnly: true, allowMatchIdentifier: null }], commandSegments: [seg(toks)], possiblePaths: [] }, o));
+  const D = (r, o) => Copilot.accessDecision('', r, Object.assign({ cwd: d }, o));
+  if (linked) assert.strictEqual(D(sh(['cat', 'link'])), null, 'a bare symlink out of the folder, possiblePaths empty');
+  for (const toks of [['cat', '.env.local'], ['cat', 'prod.env'], ['cat', '*.txt'], ['echo', '(Get-Content', '.env)'],
+    ['rg', '--hidden', '--no-ignore', 'SECRET'], ['grep', '-r', 'SECRET', '.'], ['find', '-L', '.', '-type', 'f'],
+    ['ls', '-a'], ['git', 'log', '--ext-diff'], ['git', 'log', '--textconv'], ['rg', '-z', 'SECRET'],
+    ['find', '.', '-fprint0', 'out.txt'], ['hostname', 'newname'], ['file', '-C', '-m', 'x'],
+    ['cat', 'a.txt:secret'], ['grep', '-f/etc/passwd', 'x'], ['echo', 'hi&calc']])
+    assert.strictEqual(D(sh(toks)), null, toks.join(' '));
+  // working directory is where a relative word is judged from
+  let linked2 = false; try { fs.symlinkSync(out, path.join(d, 'sub', 'link'), 'junction'); linked2 = true; } catch (e) {}
+  if (linked2) assert.strictEqual(D(shellReq(d, { fullCommandText: 'cat link/secret.txt', commands: [{ identifier: 'cat', readOnly: true, allowMatchIdentifier: null }], commandSegments: [seg(['cat', 'link/secret.txt'], path.join(d, 'sub'))], possiblePaths: [] })), null, 'judged from the subfolder it runs in');
+  assert.strictEqual(D(sh(['cat', 'a.txt']), { shellMoved: true }), null, 'the shell moved: a relative word is the card even when possiblePaths is empty');
+  assert.deepStrictEqual(D(sh(['cat', 'a.txt'])), ONCE, 'a plain read inside still approved');
+});
+
+test('PR #60 review: flags written together, absolute paths from a subfolder, a moved shell, git log by its full name', () => {
+  const d = tmp(); fs.mkdirSync(path.join(d, 'sub')); fs.writeFileSync(path.join(d, 'a.txt'), 'x');
+  const sh = (toks, wd, id) => shellReq(d, { fullCommandText: toks.join(' '), commands: [{ identifier: id || toks[0], readOnly: true, allowMatchIdentifier: null }],
+    commandSegments: [{ identifier: id || toks[0], fullCommandText: toks.join(' '), allowMatchIdentifier: null, staticTokens: toks, hasUnboundExecutableContent: false, workingDirectory: wd || d }], possiblePaths: [] });
+  const D = (r, o) => Copilot.accessDecision('', r, Object.assign({ cwd: d }, o));
+  for (const toks of [['grep', '-rn', 'needle', '.'], ['grep', '-inR', 'needle', '.'], ['grep', '--dereference-recursive', 'needle', '.'],
+    ['rg', '-uu', 'needle'], ['rg', '-nu', 'needle'], ['rg', '--unrestricted', 'needle'], ['rg', '-.', 'needle'],
+    ['rg', '--no-ignore-vcs', 'needle'], ['grep', '-d', 'recurse', 'needle', '.'], ['ls', '-la'], ['ls', '-lR']])
+    assert.strictEqual(D(sh(toks)), null, toks.join(' '));
+  for (const toks of [['grep', '-n', 'x', 'a.txt'], ['rg', '-n', 'x'], ['rg', '-tlua', 'x'], ['grep', '-eerror', 'a.txt'], ['ls', '-l'], ['cat', 'a.txt']]) assert.deepStrictEqual(D(sh(toks)), ONCE, toks.join(' '));
+  const abs = path.join(d, 'a.txt');
+  assert.deepStrictEqual(D(sh(['cat', abs], path.join(d, 'sub'))), ONCE, 'an absolute path inside the folder, run in a subfolder');
+  assert.deepStrictEqual(D(sh(['cat', abs]), { shellMoved: true }), ONCE, 'an absolute path does not depend on where the shell is');
+  assert.strictEqual(D(sh(['wc', '--files0-from=a.txt']), { shellMoved: true }), null, 'a relative path in a flag, the shell moved: the card');
+  const log = sh(['git', 'log'], d, 'git log');
+  assert.deepStrictEqual(D(log), ONCE);
+  assert.strictEqual(Copilot.keepsShellPlace(log), true, 'approved, and does not count as having moved the shell');
+});
+
+test('PR #60 review: a shortened flag the tool takes is the card, as the full one is', () => {
+  const d = tmp(); fs.mkdirSync(path.join(d, 'sub')); fs.writeFileSync(path.join(d, 'a.txt'), 'x');
+  const D = (toks, platform) => Copilot.accessDecision('', shellReq(d, { fullCommandText: toks.join(' '), commands: [{ identifier: toks[0], readOnly: true, allowMatchIdentifier: null }],
+    commandSegments: [{ identifier: toks[0], fullCommandText: toks.join(' '), allowMatchIdentifier: null, staticTokens: toks, hasUnboundExecutableContent: false, workingDirectory: d }], possiblePaths: [] }), { cwd: d, platform });
+  for (const toks of [['Get-ChildItem', '-r'], ['gci', '-Rec', '-Fo'], ['dir', '-s'], ['gci', '-Depth', '3'], ['gci', '-Hidden'], ['gci', '-Recurse:x'],
+    ['grep', '--recurs', 'needle', '.'], ['grep', '--directories=recurse', 'needle', '.'], ['ls', '--all'], ['ls', '--recurs'], ['file', '--comp', '-m', 'x']])
+    assert.strictEqual(D(toks), null, toks.join(' '));
+  for (const toks of [['Get-ChildItem', '-Name'], ['gci', '-File', 'sub'], ['gci', '-Path', 'sub', '-Directory'], ['ls', '-l'], ['grep', '--regexp=x', 'a.txt'], ['grep', '--count', 'x', 'a.txt']])
+    assert.deepStrictEqual(D(toks), ONCE, toks.join(' '));
+  if (process.platform === 'win32') for (const toks of [['ls', '-rec'], ['ls', '-fo'], ['ls', '-h']]) assert.strictEqual(D(toks), null, 'ls is Get-ChildItem on Windows: ' + toks.join(' '));
+});
+
+test('PR #60 review: a command that lists everything below, hidden files too, is the card', () => {
+  const d = tmp(); fs.writeFileSync(path.join(d, 'a.txt'), 'x');
+  const D = (toks) => Copilot.accessDecision('', shellReq(d, { fullCommandText: toks.join(' '), commands: [{ identifier: toks[0], readOnly: true, allowMatchIdentifier: null }],
+    commandSegments: [{ identifier: toks[0], fullCommandText: toks.join(' '), allowMatchIdentifier: null, staticTokens: toks, hasUnboundExecutableContent: false, workingDirectory: d }], possiblePaths: [] }), { cwd: d });
+  for (const toks of [['du', '-a', '.'], ['du', '-ah', '.'], ['du', '-sa', '.'], ['du', '--all', '.'], ['du', '.'], ['du'], ['du', '-s', '--files0-from=a.txt'], ['find', '.'], ['find', '.', '-name', 'a.txt'],
+    ['git', 'ls-files', '-o'], ['git', 'ls-files', '--others'], ['git', 'ls-files', '--oth'], ['git', 'ls-files', '-i'], ['git', 'status', '--ignored']])
+    assert.strictEqual(D(toks), null, toks.join(' '));
+  for (const toks of [['du', '-s', '.'], ['du', '-sh', '.'], ['du', '-hs', '.'], ['du', '-s', '-h', '.'], ['git', 'ls-files'], ['git', 'status'], ['git', 'log', '--oneline'], ['git', 'diff', '--ignore-all-space']])
+    assert.deepStrictEqual(D(toks), ONCE, toks.join(' '));
+});
+
+test('PR #60 review: a bookkeeping event that warns or errored is still a line', () => {
+  for (const [type, data] of [['session.mcp_server_status_changed', { status: 'errored' }], ['hook.warning', { message: 'm' }], ['sandbox.changed', { status: 'warning' }]])
+    assert.strictEqual(Copilot.normalize({ type, data }).length, 1, type);
+  assert.strictEqual(Copilot.normalize({ type: 'session.mcp_server_status_changed', data: { status: 'connected' } }).length, 0);
 });

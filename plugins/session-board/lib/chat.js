@@ -485,6 +485,7 @@ class Channels {
     let n = 0;
     for (const c of this.map.values()) {
       if (!c.proc || this.status(c) !== 'idle' || c.pending.size || c.tasks.size || (at && norm(c.cwd) !== at)) continue;
+      if (c._proxy || (c.turnQueue && c.turnQueue.length)) { c.restartWhenIdle = true; continue; }   // takes the new rules at its next start, not never (red-blue 2026-12-24)
       if ((c.said || []).some((x) => Date.now() - x.at < 120000)) continue;
       // let go of at once, as setModel does: a message sent before the old process is gone starts a new one with the
       // rules, not written into the one that is closing (review 2026-12-08: it could be lost, or answered without them)
@@ -2648,11 +2649,12 @@ class Channels {
     // relative path points: shellMoved, and relative paths go to the card for the rest of the turn. The
     // process (and its shell) ends with the turn, so the next turn starts clean.
     const shellRuns = new Set(), boardShell = new Set();
-    let shellMovedFlag = false;
-    const shellMoved = (curId) => {
-      if (!shellMovedFlag) for (const id of shellRuns) if (id !== curId && !boardShell.has(id)) { shellMovedFlag = true; break; }
-      return shellMovedFlag;
-    };
+    let shellMovedFlag = false;   // a hook-resolved shell step: it ran, the board never judged it
+    const shellMoved = (curId) => shellMovedFlag || [...shellRuns].some((id) => id !== curId && !boardShell.has(id));
+    // counted from the request (parallel calls: one waiting on its card can
+    // still run before a later relative read - round 4), and taken back out
+    // when the user refuses it (it never ran - red-blue 2026-12-24). No
+    // latch: a refused step must not move the shell for the rest of the turn.
     const onCopilot = (msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.method === 'session.event') {
@@ -2685,9 +2687,6 @@ class Channels {
           // inside its folder are approved by the board (option C,
           // 2026-12-22, lib/copilot.js autoApproves): once, and said on the
           // step's line (toolok live, boardOk in the log).
-          // A shell request counts from the moment it is asked, not only once it starts: with parallel calls a
-          // step still waiting on its card (no execution_start yet) can run before a later relative read
-          // (review 2026-12-23 round 4).
           if (d.permissionRequest && d.permissionRequest.kind === 'shell') shellRuns.add(String(d.permissionRequest.toolCallId || 'req:' + d.requestId));
           const policy = (!access && collabEntry() && CollabRelay.copilotBoardTool(d.permissionRequest))
             ? { kind: 'approve-once' } : Copilot.accessDecision(access, d.permissionRequest, { cwd: c.cwd, shellMoved: shellMoved(String((d.permissionRequest && d.permissionRequest.toolCallId) || '')) });
@@ -2715,6 +2714,7 @@ class Channels {
           rpcEnd(); return;
         }
         const evs = Copilot.normalize(ev, pending);
+        for (const e of evs) if (e.declined && e.useId) shellRuns.delete(e.useId);   // refused: it never ran, the shell did not move
         applyEvents(evs);
         if (evs.some((e) => e.type === 'result')) rpcEnd();
         return;
@@ -3306,6 +3306,9 @@ class Channels {
   stop(sid) {
     const c = this.map.get(sid);
     if (!c) return false;
+    // between recycle and restart its old process is being ended already: stopped all the same - its monitors too, and the
+    // restart that waited for that process is off (PR #60 review: its monitors ran on, and it was started again)
+    const between = !!c._recycling && !c.proc; if (between) c._recycleOff = c._recycling;
     this._stopMonitors(c);   // stop means stop: monitors/channels too, even between turns
     // a turn still in its prompt proxy must not spawn after a stop/timeout: its ticket is cancelled and let go, so
     // the conversation is free for the next message
@@ -3316,7 +3319,7 @@ class Channels {
       if (proxied.msg) c.turnQueue = [proxied.msg].concat(Array.isArray(c.turnQueue) ? c.turnQueue : []);
     }
     if (!c.proc) {
-      if (!proxied) return false;
+      if (!proxied && !between) return false;
       // stopped while the prompt proxy ran: no process yet, but what queued behind it waits on a turn that will
       // never come - told as unsent, as a stop with a process does (review 2026-12-22)
       this._queueToUnsent(c); this._save();
@@ -3561,19 +3564,36 @@ class Channels {
       // (nothing is sent to it, so no turn and no cost) when it is gone - after a restart of the board, or a crash.
       let keep = false; try { keep = !!this.keepAlive(c.sessionId); } catch (e) {}
       if (keep) {
-        if (!c.proc) this.wake(c.sessionId, now);
+        if (!this._otherAccount(c)) c._dueHeldAt = 0;   // switched back meanwhile: the next switch waits its own five minutes
+        if (!c.proc) this.wake(c.sessionId, now, this._dueSoon(c));   // a schedule about to fire does not wait out the wake backoff (review 2026-12-24)
         // now and then started again while nothing goes on in it: it would run an old Claude Code and old plugins for days
         // - and at once when the account in use is another one by now (2026-12-23): it goes on by itself (a schedule), with no
         // message sent that would start it again under the new account (send), and used up the one switched away from.
-        else if (this.status(c) === 'idle' && !c.pending.size && !c.tasks.size && !(c.said || []).length
-          && (this._otherAccount(c) ? !this._dueSoon(c) : now - (c.procAt || now) > RECYCLE_MS && now - c.lastActivity > IDLE_MS)) {
-          const old = c.proc, again = () => { let on = false; try { on = this.map.get(c.sessionId) === c && !!this.keepAlive(c.sessionId); } catch (e) {} if (on) { c.wokenAt = 0; this.wake(c.sessionId); } };
-          this.stop(c.sessionId); if (old.once) old.once('exit', again); else again();   // one at a time: after the old one is gone
+        else if (this.status(c) === 'idle' && !c.pending.size && !c.tasks.size && !(c.said || []).some((x) => now - x.at < 120000)
+          && !c._proxy && !(c.turnQueue && c.turnQueue.length)
+          && (this._otherAccount(c) ? !this._heldByDue(c, now) : now - (c.procAt || now) > RECYCLE_MS && now - c.lastActivity > IDLE_MS)) {
+          // not stop() (review 2026-12-24: that turned queued messages
+          // unsent and killed monitors/channels; a recycle is not a stop)
+          const old = c.proc;
+          c._recycling = old;
+          const again = () => { if (c._recycling === old) c._recycling = null;
+            if (c._recycleOff === old) { c._recycleOff = null; return; }   // stopped meanwhile (stop)
+            let on = false; try { on = this.map.get(c.sessionId) === c && !!this.keepAlive(c.sessionId); } catch (e) {}
+            if (on && !c.proc && !this.wake(c.sessionId, Date.now(), true)) this._noticeOnce(c, '換帳號後這個對話沒能自己重新啟動，下一則訊息或排程到時會再試。', true, 'warning'); };
+          this._recycle(c);
+          if (old.once) { old.once('exit', again);
+            setTimeout(() => { if (c._recycling === old && c._recycleOff !== old && !c.proc && old.exitCode === null && !old.signalCode) this._noticeOnce(c, '舊帳號的程序還沒結束，這個對話先不重新啟動，免得兩個程序同時跑同一個對話。', true, 'warning'); }, 30000).unref?.();
+          } else again();   // one at a time: after the old one is gone
+        } else if (this._otherAccount(c) && this.status(c) !== 'off') {
+          // said, not silent (review 2026-12-24): busy work, a queue or a
+          // schedule about to fire can hold the old account a while - the
+          // 一分鐘內 is only when nothing is in the way
+          this._noticeOnce(c, '帳號已經切換，這個對話還在用舊帳號把手邊的工作做完（或等排程那一刻過去）；閒下來後會自己換成新帳號，不用你做什麼。', true, 'warning');
         }
         continue;
       }
       // Never while background work is running: ending the process would end that work with it.
-      if (c.proc && c.state !== 'busy' && !c.pending.size && !c.tasks.size && now - c.lastActivity > IDLE_MS) {
+      if (c.proc && c.state !== 'busy' && !c.pending.size && !c.tasks.size && !c._proxy && !(c.turnQueue && c.turnQueue.length) && now - c.lastActivity > IDLE_MS) {
         try { c.proc.stdin.end(); } catch (e) {}
       }
     }
@@ -3581,7 +3601,28 @@ class Channels {
 
   // its process was started under an account that is not the one in use now
   _otherAccount(c) { try { return !!(c.proc && c.accountId && c.accountId !== this.accountEnv().id); } catch (e) { return false; } }
-  _dueSoon(c) { try { return !!this.dueSoon(c.sessionId); } catch (e) { return false; } }
+  // End the process to start it again (account switched, old plugins):
+  // not stop() - monitors/channels keep running, queued messages stay
+  // queued, nothing becomes unsent (review 2026-12-24). Callers have
+  // already checked nothing is pending, tasked, queued or in a proxy.
+  _recycle(c) {
+    const p = c.proc; if (!p) return false;
+    c.proc = null; this._endedByHand(c); this._settleSoon(c, p);
+    try { p.stdin.end(); } catch (e) {}
+    this.killTree(p); this._setState(c, 'off'); this._save();
+    return true;
+  }
+  _dueSoon(c, onceOnly = false) { try { return !!this.dueSoon(c.sessionId, onceOnly); } catch (e) { return false; } }
+  // Whether a schedule about to fire keeps the old account's process for now. A repeating one only for five minutes: one
+  // every minute is about to fire at every look, and the switch never came (PR #60 review). Past that it may miss one
+  // time and runs at the next; a one-shot, which has no next, is always waited for.
+  _heldByDue(c, now) {
+    if (!this._dueSoon(c)) { c._dueHeldAt = 0; return false; }
+    if (!c._dueHeldAt) c._dueHeldAt = now;
+    const held = now - c._dueHeldAt < 5 * 60000 || this._dueSoon(c, true);
+    if (!held) c._dueHeldAt = 0;
+    return held;
+  }
 
   bypasses(c) { if (c.skipPermissions) return true; try { return !!this.mustBypass(c.sessionId); } catch (e) { return false; } }
   // What access a Codex/Copilot/Gemini turn is spawned with (2026-12-21,
@@ -3684,11 +3725,18 @@ class Channels {
 
   // Starts the process without sending anything. At most once every few minutes, and less and less often when nothing was
   // done in it since the last time (one that keeps ending).
-  wake(sid, now = Date.now()) {
+  wake(sid, now = Date.now(), force = false) {
     const c = this.map.get(sid);
     if (!c || isTurnProvider(c.provider) || c.proc || this.isEmpty(c) || !fs.existsSync(c.cwd)) return false;   // a turn provider starts per turn, nothing to wake
+    if (c._recycling && c._recycling.exitCode === null && !c._recycling.signalCode) return false;   // the old process is still there: never two on one conversation
     if (c.lastResultAt > (c.wokenAt || 0)) c.wakeFails = 0;   // worked since: not one that keeps ending
-    if (now - (c.wokenAt || 0) < WAKE_MS * 2 ** (c.wakeFails || 0)) return false;
+    // force: a schedule is about to fire, or this wake is the recycle's own
+    // restart - the backoff must not eat that firing (review 2026-12-24)
+    // a due schedule forces once, not a crash loop every minute (red-blue 2026-12-24) - after that it is an ordinary wake,
+    // not a refused one (PR #60 review: ended by hand with a schedule due, it was held where an ordinary wake would start)
+    if (force && c._forcedWakeAt && now - c._forcedWakeAt < 10 * 60000 && !(c.lastResultAt > c._forcedWakeAt)) force = false;
+    if (force) c._forcedWakeAt = now;
+    if (!force && now - (c.wokenAt || 0) < WAKE_MS * 2 ** (c.wakeFails || 0)) return false;
     c.wakeFails = c.wokenAt && !(c.lastResultAt > c.wokenAt) ? Math.min((c.wakeFails || 0) + 1, 4) : 0;   // (at most 80 minutes: a schedule waits on it - review 2026-12-02)
     c.wokenAt = now;
     try { this._start(c); } catch (e) { return false; }
@@ -3701,7 +3749,11 @@ class Channels {
     // waited for on Windows: the board exits right after, and an end only just begun went with it (measured 2026-12-25: what
     // does not leave by itself when its input closes ran on, 5 of 5). All of them in one go.
     const all = [], end = this.endAll ? (p) => { if (p.exitCode === null && !p.signalCode) all.push(p); } : this.killTree;
-    for (const c of this.map.values()) { if (c.proc) end(c.proc); this._stopMonitors(c, end); }
+    for (const c of this.map.values()) {
+      if (c.proc) end(c.proc);
+      const old = c._recycling; if (old && old !== c.proc && old.exitCode === null && !old.signalCode) end(old);   // changed over just now, not gone yet (PR #60 review)
+      this._stopMonitors(c, end);
+    }
     if (all.length) this.endAll(all);
   }
 }

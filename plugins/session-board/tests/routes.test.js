@@ -2895,6 +2895,7 @@ test('「有新版本，點我更新」 restart: only onto a newer version, neve
   assert.strictEqual(spawned[0].args[0], path.join(newer, 'scripts', 'start.js'));
   assert.deepStrictEqual(spawned[0].args.slice(1, 3), ['--after', String(process.pid)]);
   assert.ok(spawned[0].opts.detached === true && spawned[0].opts.stdio === 'ignore', 'detached: it outlives the board');
+  assert.ok(spawned[0].opts.env, 'told what it was started with (boardEnv, bootconfig.test.js)');
   assert.deepStrictEqual([shut, exited], [1, [0]], 'then the board ends');
   // a conversation that began working in the moment before it ends: called off, the mark taken away, and no helper left
   // behind waiting for this process to end (it would start the board again after any later stop - review 2026-12-05)
@@ -3463,13 +3464,14 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
   fs.mkdirSync(path.join(H2, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(H2, '.claude', 'settings.json'), JSON.stringify({ theme: 'dark' }, null, 2) + '\n');
   const Assets = require('../lib/assets');
-  const prompts = [], verdicts = [];
+  const prompts = [], verdicts = []; let failChecks = false;
   const ch2 = Object.create(channels);
   Object.assign(ch2, { homeDir: H2,
     _noticeOnce: (c, text) => { verdicts.push([c.title, text]); return true; },
     create: (cwd, x, o) => ({ sessionId: 'verify-' + o.provider + '-' + prompts.length, cwd }),
-    ask: async (sid, prompt) => { prompts.push(sid); const c = Assets.VERIFY_CHECKS.find((k) => k.prompt === prompt); return c ? '好的：' + c.expect : '?'; } });
+    ask: async (sid, prompt) => { prompts.push(sid); const c = Assets.VERIFY_CHECKS.find((k) => k.prompt === prompt); return failChecks ? '我找不到那個工具' : c ? '好的：' + c.expect : '?'; } });
   const pp = await freePort();
+  new (require('../lib/notices').Notices)().open({ key: 'boot-config', kind: 'limit', title: 'from an earlier start' });
   const s2 = createServer(TOKEN, pp, { channels: ch2, noTimers: true, noSchedules: true, out, codexBin: () => process.execPath, copilotBin: () => '', geminiBin: () => '' });
   await new Promise((r) => s2.listen(pp, '127.0.0.1', r));
   const ask2 = (p, body) => new Promise((resolve, reject) => {
@@ -3508,6 +3510,26 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
     const led2 = await ask2('/api/assets?cwd=' + enc(H2));
     assert.strictEqual(led2.json.verify.codex.checks.skill.status, 'pass');
     assert.strictEqual(led2.json.verify.codex.cliVersion, process.version);
+    // a failing run (review 2026-12-24: only the pass path was tested):
+    // every verdict says 沒過 with a reason, and the job result carries it
+    failChecks = true; verdicts.length = 0;
+    let v2 = await ask2('/api/assets/verify', { provider: 'codex', cwd: H2 });
+    for (let i = 0; i < 100 && v2.json.job && v2.json.job.phase === 'running'; i++) { await new Promise((r) => setTimeout(r, 20)); v2 = await ask2('/api/assets/verify'); }
+    assert.strictEqual(v2.json.job.phase, 'done');
+    assert.ok(Object.values(v2.json.job.result.checks).every((x) => x.status === 'fail' && x.why), 'all fail, each with a reason');
+    assert.strictEqual(verdicts.length, 5);
+    for (const [title, text] of verdicts) { assert.match(title, /（沒過）$/); assert.match(text, /^這一項沒過/); }
+    // in the bell: the result, and a run that did not finish in place of it (PR #60 review)
+    const bell = async () => (await ask2('/api/notices')).json.open.filter((n) => n.key === 'verify:codex').map((n) => n.title);
+    assert.deepStrictEqual((await bell()).map((t) => /有沒過的$/.test(t)), [true]);
+    const run = Assets.runVerify; Assets.runVerify = async () => { throw new Error('種子清不掉'); };
+    try {
+      v2 = await ask2('/api/assets/verify', { provider: 'codex', cwd: H2 });
+      for (let i = 0; i < 200 && v2.json.job.phase === 'running'; i++) { await new Promise((r) => setTimeout(r, 20)); v2 = await ask2('/api/assets/verify'); }
+      assert.strictEqual(v2.json.job.phase, 'failed');
+      assert.deepStrictEqual((await bell()).map((t) => /沒跑完$/.test(t)), [true]);
+    } finally { Assets.runVerify = run; }
+    assert.ok(!(await ask2('/api/notices')).json.open.some((n) => n.key === 'boot-config'), 'what an earlier start said is closed');
   } finally { s2.close(); if (s2.closeAllConnections) s2.closeAllConnections(); }
 });
 
@@ -3619,6 +3641,19 @@ test('a newer board is the one on GitHub (the marketplace just fetched), not the
     assert.deepStrictEqual([local.board.newest, local.board.from, local.need, local.behind], ['99.0.0', 'installed', true, []]);
   } finally { require('../lib/config').setValue('outboundUpdates', true); }
   require('../lib/config').setValue('autoState', null);
+});
+
+test('PR #60 review: dueSoon counts a repeating schedule, unless only one-shots are asked for', async () => {
+  const sid = (await post('/api/new', { cwd: WORK })).json.sessionId, real = Date.now;
+  const dir = path.join(CLAUDE, 'projects', S.encodeCwd(WORK)); fs.mkdirSync(dir, { recursive: true });
+  const now = Math.floor(real() / 60000) * 60000 + 30000, ts = new Date(now - 60000).toISOString();   // half a minute before the next one
+  const f = path.join(dir, sid + '.jsonl');
+  fs.writeFileSync(f, [
+    JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: sid, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'td1', name: 'CronCreate', input: { cron: '* * * * *', prompt: 'x', recurring: true } }] } }),
+    JSON.stringify({ type: 'user', timestamp: ts, sessionId: sid, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'td1', content: 'Scheduled recurring job abcd9999 (* * * * *).' }] } }),
+  ].join('\n') + '\n');
+  try { Date.now = () => now; assert.deepStrictEqual([channels.dueSoon(sid), channels.dueSoon(sid, true)], [true, false]); }
+  finally { Date.now = real; fs.rmSync(f, { force: true }); channels.remove(sid); }
 });
 
 test('a board conversation with a schedule still to come (its CronCreate, in its transcript): kept running, the schedule listed; past it, not', async () => {
