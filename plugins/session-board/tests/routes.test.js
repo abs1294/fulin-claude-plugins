@@ -3511,6 +3511,52 @@ test('the asset ledger: GET /api/assets lists the folder asked for; POST /api/as
   } finally { s2.close(); if (s2.closeAllConnections) s2.closeAllConnections(); }
 });
 
+// Measured 2026-12-25 on this computer (97 conversations): the list was 120 to 156 KB every 3 seconds, sent as it was;
+// packed it is 40 KB, and between two polls 1 to 4 conversations had changed (6 to 10 KB, 4 to 6 packed).
+test('what the board sends is packed for a browser that takes it packed: the list well under half its size; a short answer, and one not asked for packed, are sent as they are', async () => {
+  const zlib = require('zlib');
+  const plain = await get('/api/sessions');
+  assert.strictEqual(plain.headers['content-encoding'], undefined, 'not asked for packed: as it was');
+  const z = await ask('/api/sessions', { headers: { 'accept-encoding': 'gzip, deflate, br' } });
+  assert.strictEqual(z.headers['content-encoding'], 'gzip');
+  assert.match(String(z.headers.vary), /accept-encoding/i);
+  const back = JSON.parse(zlib.gunzipSync(z.bytes).toString('utf8'));
+  assert.deepStrictEqual(back.sessions.map((s) => s.sessionId), plain.json.sessions.map((s) => s.sessionId), 'the same list, unpacked');
+  assert.ok(z.bytes.length < plain.bytes.length / 2, z.bytes.length + ' of ' + plain.bytes.length);
+  const small = await ask('/api/ping', { headers: { 'accept-encoding': 'gzip' } });
+  assert.strictEqual(small.headers['content-encoding'], undefined, 'a short one is not worth packing');
+  assert.strictEqual(small.json.app, 'session-board');
+});
+
+test('the list asked again with the mark of the one in hand: only the conversations that changed are sent; a mark the board does not know gets the whole list', async () => {
+  const have = (tag) => ask('/api/sessions', { headers: { 'x-list-have': tag } });
+  let whole, same;
+  for (let i = 0; i < 5; i++) {   // (a conversation of an earlier test may be settling: asked until two in a row are alike)
+    whole = await get('/api/sessions'); same = await have(whole.json.listTag);
+    if (same.json.listBase && !same.json.sessions.length) break;
+    await new Promise((ok) => setTimeout(ok, 1200));
+  }
+  const tag = whole.json.listTag, n = whole.json.sessions.length;
+  assert.match(tag, /^[0-9a-f]{16}$/, 'the whole list carries its mark');
+  assert.ok(n >= 2, 'more than one conversation to tell apart');
+  assert.strictEqual(whole.json.listBase, undefined, 'asked without a mark: whole');
+  assert.deepStrictEqual([same.json.listBase, same.json.sessions, same.json.listOrder, same.json.listTag], [tag, [], undefined, tag], 'nothing changed: no conversation sent, the same mark');
+  assert.ok(same.json.features && same.json.now, 'the rest of the answer is there as before');
+  const one = whole.json.sessions[0], was = !!one.pinned;
+  assert.strictEqual((await post('/api/pin', { sessionId: one.sessionId, pinned: !was })).status, 200);
+  try {
+    const d = await have(tag);
+    assert.strictEqual(d.json.listBase, tag);
+    assert.ok(d.json.sessions.some((s) => s.sessionId === one.sessionId && !!s.pinned === !was), 'the one that changed is sent, whole');
+    assert.ok(d.json.sessions.length < n, 'not the others');
+    assert.notStrictEqual(d.json.listTag, tag, 'a new mark for what the list is now');
+    const next = await have(d.json.listTag);
+    assert.deepStrictEqual([next.json.listBase, next.json.sessions.length], [d.json.listTag, 0], 'from the new mark on: nothing again');
+  } finally { await post('/api/pin', { sessionId: one.sessionId, pinned: was }); }
+  const unknown = await have('f'.repeat(16));
+  assert.deepStrictEqual([unknown.json.listBase, unknown.json.sessions.length], [undefined, (await get('/api/sessions')).json.sessions.length], 'a mark not known (the board restarted): the whole list');
+});
+
 test('no address is left without a test', WIN_ONLY, () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8').split('\n');
   const postFrom = src.findIndex((l) => l.includes("if (req.method !== 'POST') return send(res, 405"));

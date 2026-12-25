@@ -23,6 +23,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { pipeline } = require('stream');
 const { execFile, spawn } = require('child_process');
 // A file sent as an answer: the file is closed however the sending ends - also when the other side goes away halfway
@@ -324,10 +325,41 @@ function sameToken(got, token) {
   return crypto.timingSafeEqual(Buffer.from(got), Buffer.from(token));
 }
 
+// Words (JSON, text, an SVG) of a kilobyte or more are packed for a browser that said it takes them packed (res.boardZip,
+// set as the request comes in): the list of 156 KB is 41 KB packed, in 2 ms (measured 2026-12-25; over a phone's network
+// that is most of the wait). Packed at once, not in the background: what is done right after an answer (the board
+// ending itself) finds it already sent. A long one is packed lightly, and one over ZIP_MOST is sent as it is: packing
+// holds the board while it runs (5 MB of what does not pack - pictures as text - took 122 ms for a quarter off).
+const ZIP_LEAST = 1024, ZIP_LIGHT = 400000, ZIP_MOST = 1500000;   // (under LEAST: not packed; over LIGHT: packed lightly)
+const ZIP_TYPES = /^(application\/(json|manifest\+json)|text\/|image\/svg)/;
 function send(res, code, body, type = 'application/json; charset=utf-8') {
-  const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
-  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
+  let data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+  const head = { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
+  if (res.boardZip && ZIP_TYPES.test(type)) {
+    const raw = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8');
+    if (raw.length >= ZIP_LEAST && raw.length <= ZIP_MOST) { try { data = zlib.gzipSync(raw, { level: raw.length > ZIP_LIGHT ? 1 : 4 }); head['Content-Encoding'] = 'gzip'; head.Vary = 'Accept-Encoding'; } catch (e) { data = raw; } }
+  }
+  res.writeHead(code, head);
   res.end(data);
+}
+
+// The list of conversations, asked for with the mark of the one the page has (x-list-have): the conversations that are
+// not as they were in that one are sent, and the order when it is another; the page puts the rest back from what it has
+// (public/index.html, listMerge). Between two polls 1 to 4 of 97 had changed (measured 2026-12-25): 6 to 10 KB in place of
+// 120. A mark not known here (the board restarted, a tab left for long) is answered with the whole list.
+function listDeltas(keep = 12) {
+  const seen = new Map();   // mark -> { ids, text: sessionId -> that conversation as JSON }
+  return (whole, have) => {
+    const ids = [], text = new Map();
+    for (const s of whole.sessions) { ids.push(s.sessionId); text.set(s.sessionId, JSON.stringify(s)); }
+    const h = crypto.createHash('sha1'); for (const id of ids) h.update(text.get(id)).update('\n');
+    const tag = h.digest('hex').slice(0, 16), base = have ? seen.get(have) : null;
+    seen.delete(tag); seen.set(tag, { ids, text });
+    while (seen.size > keep) seen.delete(seen.keys().next().value);
+    if (!base) return Object.assign({}, whole, { listTag: tag });
+    const same = base.ids.length === ids.length && ids.every((id, i) => id === base.ids[i]);
+    return Object.assign({}, whole, { sessions: whole.sessions.filter((s) => base.text.get(s.sessionId) !== text.get(s.sessionId)), listTag: tag, listBase: have }, same ? {} : { listOrder: ids });
+  };
 }
 
 // The page, with a policy that lets only its own script run. The script tag is given a number made for this one
@@ -2199,8 +2231,10 @@ function createServer(token, port, deps = {}) {
   if (!deps.noTimers) setTimeout(() => { Past.listAsync({ projectsDir: S.DEFAULTS.projectsDir, days: 0, limit: 5000 }).catch(() => {}); }, 60000).unref();
 
   const appTickets = deps.appTickets || new AppTicket.AppTickets(path.join(path.dirname(config.CONFIG_FILE), 'app-tickets.json'));
+  const listDelta = listDeltas();
   const server = http.createServer(async (req, res) => {
     try {
+      res.boardZip = req.method !== 'HEAD' && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
       // Tailscale Funnel (open to the internet, for LINE) never reaches the board itself: only its own listener (lib/line.js)
       if (req.headers['tailscale-funnel-request']) return send(res, 403, { error: 'not here' });
       // Through tailscale serve only while 「從其他裝置連線」 is on: switched off, no other device gets in, whatever
@@ -2344,7 +2378,7 @@ function createServer(token, port, deps = {}) {
         // (which is how "the links still are not clickable" happened, 2026-11-13).
         // features.<provider>.installHint: the one install wording (lib/codex.js, lib/copilot.js, lib/gemini.js),
         // sent to the page so it never hand-writes the npm commands again (2026-12-11)
-        if (p === '/api/sessions') return send(res, 200, { now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, defaultProvider: accounts.defaultProvider(), queue: accounts.queueView().map((i) => ({ provider: i.provider, display: i.display, enabled: i.enabled, current: i.current, runs: !!i.runs, usable: i.usable, status: i.status, installed: i.installed, signedIn: i.signedIn, usedUp: i.usedUp })), claudeDisplay: 'Claude · ' + accounts.current().name, claudeSignedIn: accounts.signedIn(accounts.state.current) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() });
+        if (p === '/api/sessions') return send(res, 200, listDelta({ now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, defaultProvider: accounts.defaultProvider(), queue: accounts.queueView().map((i) => ({ provider: i.provider, display: i.display, enabled: i.enabled, current: i.current, runs: !!i.runs, usable: i.usable, status: i.status, installed: i.installed, signedIn: i.signedIn, usedUp: i.usedUp })), claudeDisplay: 'Claude · ' + accounts.current().name, claudeSignedIn: accounts.signedIn(accounts.state.current) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() }, /^[0-9a-f]{16}$/.test(String(req.headers['x-list-have'] || '')) ? req.headers['x-list-have'] : ''));
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });

@@ -4020,8 +4020,26 @@ function ago(ms) {
   return Math.floor(h / 24) + ' 天';
 }
 
-async function api(path, body, signal, keepalive) {
-  const opt = { headers: { 'x-board-token': TOKEN } };
+// The list of conversations as the board last sent it, kept as text by conversation. It is asked for again with its
+// mark (x-list-have), and the board then sends only the conversations that are not as they were (1 to 4 of 97 between
+// two polls, measured 2026-12-25: 6 KB in place of 120) and the order when that changed; the rest is put back from here.
+// What comes out is a whole answer of its own objects each time, as one sent whole is - the page writes on them.
+// null: it cannot be put together from what this page has (an older answer come late, the board's memory of it gone):
+// asked again whole.
+const listHave = { tag: '', ids: [], text: new Map() };
+function listMerge(d) {
+  if (!d || !Array.isArray(d.sessions)) return d;
+  const got = new Map(d.sessions.map((s) => [s.sessionId, JSON.stringify(s)]));
+  if (!d.listBase) { listHave.ids = d.sessions.map((s) => s.sessionId); listHave.text = got; listHave.tag = d.listTag || ''; return d; }
+  if (d.listBase !== listHave.tag) return null;
+  const ids = d.listOrder || listHave.ids, text = new Map();
+  for (const id of ids) { const t = got.get(id) || listHave.text.get(id); if (!t) return null; text.set(id, t); }
+  listHave.ids = ids; listHave.text = text; listHave.tag = d.listTag || '';
+  d.sessions = ids.map((id) => JSON.parse(text.get(id)));
+  return d;
+}
+async function api(path, body, signal, keepalive, head) {
+  const opt = { headers: Object.assign({ 'x-board-token': TOKEN }, head) };
   if (body !== undefined) { opt.method = 'POST'; opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
   if (keepalive) opt.keepalive = true;   // (goes through though the page is closed: a draft saved on leaving)
   if (signal) opt.signal = signal;   // (an action its caller may cancel: the pin)
@@ -4038,9 +4056,16 @@ async function api(path, body, signal, keepalive) {
   try { res = await fetch(path, opt); } catch (e) {
     return { status: 0, ok: false, data: { ok: false, error: stop && stop.signal.aborted ? '看板 30 秒沒有回應，稍後再試' : '連不到看板（網路中斷，或看板沒有在跑），稍後再試' } };
   } finally { clearTimeout(timer); if (!res) waited(); }
-  let data = null;
-  try { data = await res.json(); } catch (e) {}
+  // The answer begun and then nothing more (the network gone while it was on its way): given up after 30 seconds more,
+  // and a failure - the read went on for ever, and with it whatever waited on it (the list's timer, a page reading).
+  // Cut off at once instead (the connection dropped): a failure too - it was handed on as answered, with nothing in
+  // it. (Every address asked here answers in JSON; one refused keeps its own status, whatever came with it.)
+  const late = stop ? setTimeout(() => stop.abort(), 30000) : 0;
+  let data = null, whole = true;
+  try { data = await res.json(); } catch (e) { whole = false; }
+  clearTimeout(late);
   waited();
+  if (!whole && res.ok) return { status: 0, ok: false, data: { ok: false, error: stop && stop.signal.aborted ? '看板的回答傳到一半就停了，稍後再試' : '看板的回答沒有傳完（連線中斷），稍後再試' } };
   return { status: res.status, ok: res.ok, data: data || {} };
 }
 
@@ -17858,7 +17883,8 @@ async function poll() {
   syncHeld();
   if (!TOKEN) return notice(['這個網址少了金鑰', '請在 Claude Code 裡輸入 /session-board 重新開啟這一頁。']);
   try {
-    const from = draftMark(), r = await api('/api/sessions');
+    const from = draftMark(); let r = await api('/api/sessions', undefined, undefined, false, listHave.tag ? { 'x-list-have': listHave.tag } : undefined);
+    if (r.ok && !listMerge(r.data)) { listHave.tag = ''; r = await api('/api/sessions'); if (r.ok) listMerge(r.data); }   // (not to be put together from what is here: the whole list)
     if (r.status === 401) return notice(['金鑰不對', '請在 Claude Code 裡輸入 /session-board 重新開啟這一頁。']);
     if (!r.ok) throw new Error('HTTP ' + r.status);
     { const was = noticeOpen; noticeOpen = r.data.noticeOpen || 0;
@@ -17890,7 +17916,10 @@ async function poll() {
     $('sideFootText').textContent = sessions.length + ' 個 session · 更新於 ' + new Date().toLocaleTimeString('zh-TW', { hour12: false });
     drawList();
     if (beats % 5 === 0 || !sideQuotaData) loadSideQuota(); else drawSideQuota();   // asked every 15 seconds; the countdown is redrawn every poll
-    if (beats % 5 === 0) await loadKeep();
+    // (not waited for: the page the address names was held back by it on opening. What it brings - the sessions to bring
+    // back, there only after the board was stopped with terminal sessions open - is drawn by the next poll, which leaves
+    // the first page alone while something in it is open or being typed: its shape counts them, hmShape)
+    if (beats % 5 === 0) loadKeep();
     inboxCounts = r.data.inbox;
     // (shown or hidden: the row of places counted again now - drawList above counted it before; all shown, the one more
     // could not be reached for a poll - review 2026-12-05)
@@ -18005,7 +18034,21 @@ function goPlace(at) {
 // in the tab title is what gets read when the tab is in the background.
 let beats = 0;
 const warSubInfo = { at: 0, text: '' };
-setInterval(() => { beats++; if (!document.hidden || beats % 5 === 0) poll(); }, 3000);
+// Not asked again while the one before has not come back: on a slow network (a phone, 120 KB every 3 seconds) they piled
+// up, each making the next slower. A beat is a poll sent, not a tick: what is done every so many beats (the figures of
+// a terminal session, this month's cost) is then never passed over, only later on a slow network. A tab not showing:
+// one tick in five, and each one sent is a fifth beat, as it was (the quota and what is kept are looked at with every
+// one of them, this month's cost with every fourth). (An action's own poll() is not held back by this; one that never comes back is given up
+// by api() itself, so the timer is not held for ever.)
+const pollTick = () => {
+  pollTick.n = (pollTick.n || 0) + 1;
+  if (pollTick.out || (document.hidden && pollTick.n % 5 !== 0)) return;
+  beats = document.hidden ? (Math.floor(beats / 5) + 1) * 5 : beats + 1;
+  pollTick.out = true;
+  let p; try { p = poll(); } catch (e) {}
+  Promise.resolve(p).catch(() => {}).then(() => { pollTick.out = false; });
+};
+setInterval(pollTick, 3000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { atScreen(); poll(); } });
 for (const t of ['pointerdown', 'click', 'keydown', 'input', 'wheel', 'touchstart']) window.addEventListener(t, atScreen, { capture: true, passive: true });
 window.addEventListener('pointermove', (e) => { if (e.movementX || e.movementY) atScreen(); }, { capture: true, passive: true });   // (the page moving under a still mouse is not you)
