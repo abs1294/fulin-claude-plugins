@@ -100,6 +100,16 @@ expect "H1 hook 攔 git merge --continue" 2 hook 'git merge --continue'
 printf '%s' "$LAST_OUT" | grep -q 'merge 停在衝突' && ok "H1b 攔截訊息含 merge 收尾段" || bad "H1b 攔截訊息含 merge 收尾段"
 expect "H2 hook 放行 --continue 當訊息值" 0 hook 'git merge -qm --continue topic'
 expect "H3 hook 放行 git merge" 0 hook 'git merge feat'
+# 0.17.1：訊息含中文也要擋（原本 Windows 上 python 用系統碼頁讀 stdin，「修正看板」這類訊息解壞後放行）
+expect "H4 hook 攔中文訊息的 git commit（修正看板）" 2 hook 'git commit -m \"修正看板\"'
+expect "H4b hook 攔中文訊息的 git commit（更新文件）" 2 hook 'git commit -m \"更新文件\"'
+expect "H4c hook 放行含中文的唯讀指令" 0 hook 'echo 修正看板 && git status'
+# 0.17.1：hook 自己解不了的輸入一律放行（fail-open）
+rawhook() { printf '%s' "$1" | bash "$HOOK"; }
+expect "H5 壞掉的 JSON 放行" 0 rawhook 'not json'
+expect "H5b tool_input 不是物件時放行" 0 rawhook '{"tool_input":"git commit -m x"}'
+expect "H5c command 不是字串時放行" 0 rawhook '{"tool_input":{"command":["git","commit"]}}'
+expect "H5d 沒有 command 時放行" 0 rawhook '{"tool_input":{}}'
 
 # ---------- flow.sh prepare 的 merge 情境 ----------
 cd "$CLAUDE_PROJECT_DIR"

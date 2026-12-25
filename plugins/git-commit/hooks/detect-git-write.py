@@ -2,6 +2,8 @@ import sys, re, shlex
 
 # 判斷一條 shell 指令有沒有在「不經 flow.sh 就建 commit 或改寫 ref」。
 # 命中印描述 exit 0；沒命中 exit 1；解析不了也 exit 1（fail-open）。
+# 用法：指令從 stdin 進來；帶 --hook-payload 時 stdin 是 PreToolUse hook 收到的整份 JSON，
+# 由這裡取出 tool_input.command 再判斷（hook 只起一次 python）。stdin 一律當 UTF-8 讀。
 #
 # 為什麼不是一條 regex：shell 指令的變形空間比 regex 能表達的大。六輪審查各抓到一批
 # 漏法——指令替換 $(...)、含 = 的全域選項、值含空白的 -c user.name="A B"、旗標置於
@@ -754,7 +756,23 @@ def scan_tokens(tokens, depth=0, varmap=None):
     return None
 
 
-cmd = sys.stdin.read()
+# stdin 一律當 UTF-8 讀：Windows 上 python 預設用系統碼頁（cp950）解 stdin，UTF-8 的中文會被
+# 解壞、吃掉後面的引號，JSON 解析失敗就放行（實測：git commit -m "修正看板" 沒被擋）。
+try:
+    cmd = sys.stdin.buffer.read().decode("utf-8", "replace")
+except Exception:
+    cmd = sys.stdin.read()
+if "--hook-payload" in sys.argv[1:]:
+    # hook 直接把 PreToolUse 的 JSON 交進來：解析與偵測合成一次 python 啟動
+    # （原本各起一次，Windows 上每次約 0.4～0.6 秒；hook 逾時會被當成放行）。
+    # 解不出指令就照「沒命中」處理（fail-open）。
+    import json
+    try:
+        cmd = (json.loads(cmd).get("tool_input") or {}).get("command") or ""
+    except Exception:
+        cmd = ""
+    if not isinstance(cmd, str) or not cmd:
+        sys.exit(1)
 hit = scan(cmd)
 if hit:
     print(hit)

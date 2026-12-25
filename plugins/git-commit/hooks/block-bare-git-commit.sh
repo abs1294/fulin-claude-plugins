@@ -44,27 +44,6 @@ set +e
 payload="$(cat 2>/dev/null)" || exit 0
 [ -z "$payload" ] && exit 0
 
-# 取出 Bash 工具的 command 參數。優先用 python 解 JSON（可靠），無 python 則 fallback grep。
-extract_command() {
-  local py
-  py="$(command -v python3 2>/dev/null || command -v python 2>/dev/null)"
-  if [ -n "$py" ]; then
-    printf '%s' "$payload" | "$py" -c '
-import sys, json
-try:
-    d = json.load(sys.stdin)
-    print(d.get("tool_input", {}).get("command", "") or "")
-except Exception:
-    pass
-' 2>/dev/null
-  else
-    printf '%s' "$payload" | grep -o '"command"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*:[[:space:]]*"//; s/"$//'
-  fi
-}
-
-cmd="$(extract_command)"
-[ -z "$cmd" ] && exit 0
-
 # 已在 flow.sh 流程內 → 放行。
 # 這是唯一可靠的放行條件：flow.sh 執行時自己 export 這個變數給子程序，
 # 所以「真的經過 flow.sh」與「這個變數存在」是同一件事，偽造不了
@@ -88,11 +67,15 @@ cmd="$(extract_command)"
 #
 # python 或偵測器不存在時退回不擋（fail-open）：本 hook 的底線是絕不把使用者鎖在
 # 無法 commit 的狀態，寧可漏擋也不能誤鎖。
+#
+# 速度（0.17.1）：整支 hook 只起一次 python——JSON 解析交給偵測器的 --hook-payload，
+# 不另起一次 python 取指令。hook 逾時會被 Claude Code 當成放行（2.1.355 實測），
+# 所以慢就等於沒擋；hooks.json 的 timeout 同時放寬。
 hit=""
 PY_BIN="$(command -v python3 2>/dev/null || command -v python 2>/dev/null)"
 DETECTOR="$(dirname "$0")/detect-git-write.py"
 if [ -n "$PY_BIN" ] && [ -f "$DETECTOR" ]; then
-  hit="$(printf '%s' "$cmd" | "$PY_BIN" "$DETECTOR" 2>/dev/null)"
+  hit="$(printf '%s' "$payload" | "$PY_BIN" "$DETECTOR" --hook-payload 2>/dev/null)"
 fi
 
 if [ -n "$hit" ]; then
