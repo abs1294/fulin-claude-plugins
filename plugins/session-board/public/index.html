@@ -3026,6 +3026,10 @@
   html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) { background: var(--me, var(--accent)); color: var(--me-ink, var(--accent-ink)); }
   html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) :is(a, .fp, .pics) { color: inherit; }
   html body :is(.msg.user:not(.from-other) > div:not(.edit-box), .fit-thread .msg.user:not(.from-other), .tmsg.out:not(.from-other) .body) :is(.quoted, .fchip) { background: var(--bg); color: var(--ink); }
+  /* 前往對話 / 看板接續 in your own bubble: the page's colour on the bubble's, as its cards (not the one inside a quotation: that card has the page's colour already) */
+  html body .msg.user:not(.from-other) > div:not(.edit-box) .rsm .btn:not(.quoted *) { background: var(--bg); border-color: var(--bg); color: var(--ink); box-shadow: none; }
+  html body .msg.user:not(.from-other) > div:not(.edit-box) .rsm .btn:not(.quoted *):hover { background: var(--fill); }
+  html body .msg.user:not(.from-other) > div:not(.edit-box) .rsm .btn:not(.quoted *):focus-visible { outline-color: var(--me-ink, var(--accent-ink)); }
   html body .item .m .fold { opacity: 1; color: var(--dim); }
   html body .trow.cols .sorth .arr { opacity: 1; color: var(--dim); } html body .trow.cols .sorth.on .arr { color: inherit; }   /* (the sort arrow: no see-through grey) */
   html body .item.yours.review .m { color: var(--blue); }   /* (done, for you to look at: the 做完了 blue made for text) */
@@ -13651,7 +13655,7 @@ function node(it) {
     const pics = picsOf(it);
     // Sent while Claude was working: it is read when the action in hand is done, in the same turn.
     const midNote = null;   // sent while it worked: nothing said about it (the box itself already says so before you send)
-    if (!q) { const own = el('div', '', sf.text); if (pics) own.prepend(pics); if (fchips) own.append(fchips); m.append(own); linkFiles(m, active); if (midNote) m.append(midNote); addEdit(m, it, pics); return m; }
+    if (!q) { const bub = el('div'), own = el('div', 'own', sf.text); if (pics) bub.append(pics); bub.append(own); if (fchips) bub.append(fchips); m.append(bub); linkFiles(own, active); /* the words, not m: m is a row, and a button put at its end stood outside the bubble (2026-12-26) */ if (midNote) m.append(midNote); addEdit(m, it, pics); return m; }
     // Your words in your bubble; what you quoted folded above them, opened by a click.
     const bubble = el('div');
     // Not a <button>: the paths in what is quoted (a mail's attachments) are made clickable, and that is not done inside a button.

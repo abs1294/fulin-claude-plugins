@@ -51,6 +51,11 @@ const L = [
   { type: 'user', uuid: id(), sessionId: SID, timestamp: ts(14), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_s2', content: '{"success":true,"message":"Message sent to odsap-be\'s inbox"}' }] } },
   // from this conversation's own subagent while it works (asked 2026-12-18: it was drawn as 另一個對話傳來): as quiet, 子代理傳來
   { type: 'user', isMeta: true, uuid: id(), sessionId: SID, timestamp: ts(15), origin: { kind: 'peer', from: 'ae5b8bf2d2d395257', senderTaskId: 'ae5b8bf2d2d395257', name: 'qa-engineer', body: '環境阻擋：外站轉發到 8094。' }, message: { role: 'user', content: 'Another Claude session sent a message:\n<agent-message from="ae5b8bf2d2d395257">\n環境阻擋：外站轉發到 8094。\n</agent-message>' } },
+  // your own message naming one (2026-12-26: its button stood outside the bubble, squeezed beside it)
+  { type: 'user', uuid: 'mine1', sessionId: SID, timestamp: ts(16), message: { role: 'user', content: 'Session：Supplier_Code-6fb9c6eb 你去觀察一下這個session 他開工被卡住合理 但是為什麼他會一直問 正常問一次而已吧' } },
+  // the same with a file, and with a quotation above it: the button after the words, before the file's card
+  { type: 'user', uuid: 'mine2', sessionId: SID, timestamp: ts(17), message: { role: 'user', content: '看一下 Supplier_Code-6fb9c6eb 的檔\n\n［檔1］ C:\\x\\a.txt' } },
+  { type: 'user', uuid: 'mine3', sessionId: SID, timestamp: ts(18), message: { role: 'user', content: '這是 Supplier_Code-6fb9c6eb 說的\n\n⟦引用 收件匣｜標題⟧\n原文一行\n⟦引用結束⟧' } },
 ];
 fs.writeFileSync(path.join(CLAUDE, 'projects', 'work', SID + '.jsonl'), L.map((x) => JSON.stringify(x)).join('\n') + '\n');
 fs.writeFileSync(path.join(CLAUDE, 'projects', 'sc', SID2 + '.jsonl'), JSON.stringify({ type: 'user', uuid: 'v1', sessionId: SID2, cwd: OTHER, timestamp: ts(0), message: { role: 'user', content: '統一分頁' } }) + '\n');
@@ -130,6 +135,19 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('a m
     check(named[3] && named[3].btn.join() === '前往對話', 'at the end of a sentence, before its full stop', named[3]);
     check(named[4] && named[4].btn.length === 0, 'a file named after it: none', named[4]);
     check(named[5] && named[5].btn.join() === '前往對話' && !named[5].afterCode && named[5].last, 'code with only the same 8: the button by the name (the end of the line), not by that code', named[5]);
+    // in your own message: inside the bubble, after the words, in a colour that is not the bubble's
+    for (const mid of ['mine1', 'mine2', 'mine3']) {
+      const mine = await p.evaluate((mid) => {
+        const m = document.querySelector('#col .msg.user[data-id="' + mid + '"]'), bub = m && m.querySelector(':scope > div'), go = m && m.querySelector('.rsm button'); if (!go) return null;
+        const a = bub.getBoundingClientRect(), g = go.getBoundingClientRect(), r = document.createRange(); r.selectNodeContents(bub.querySelector('.own').firstChild); const w = [...r.getClientRects()].pop();
+        const chip = bub.querySelector('.fchip'); go.focus({ focusVisible: true });
+        return { n: m.querySelectorAll('.rsm button').length, t: go.textContent, inside: g.left >= a.left && g.right <= a.right && g.top >= a.top && g.bottom <= a.bottom, after: g.left >= w.right || g.top >= w.bottom - 1, chip: chip ? chip.getBoundingClientRect().top >= g.bottom : null, quoted: !!bub.querySelector('.quoted'), bubBg: getComputedStyle(bub).backgroundColor, goBg: getComputedStyle(go).backgroundColor, goInk: getComputedStyle(go).color, ring: getComputedStyle(go).outlineColor, bubInk: getComputedStyle(bub).color };
+      }, mid);
+      check(mine && mine.n === 1 && mine.t === '前往對話' && mine.inside && mine.after, mid + ', your own message: inside the bubble, after the words', mine);
+      check(mine && mine.goBg !== 'rgba(0, 0, 0, 0)' && mine.goBg !== mine.bubBg && mine.goInk !== mine.goBg && mine.ring === mine.bubInk, mid + ': its colour is not the bubble\'s, its focus ring the bubble\'s ink', mine);
+      check(mine && mine.chip === (mid === 'mine2' ? true : null) && mine.quoted === (mid === 'mine3'), mid + ': before the card of a file; under a quotation', mine);
+    }
+    if (process.env.SB_SHOTS) await (await p.$('#col .msg.user[data-id="mine2"]')).screenshot({ path: path.join(process.env.SB_SHOTS, 'mine-' + view.w + (view.dark ? 'd' : '') + '.png') });
     await p.click('#col .msg.assistant .rsm button >> nth=0');
     await p.waitForFunction((sid) => location.hash === '#' + sid, SID2, { timeout: 10000 }).catch(() => {});
     check((await p.evaluate(() => location.hash)) === '#' + SID2, 'its button opens that conversation', await p.evaluate(() => location.hash));
