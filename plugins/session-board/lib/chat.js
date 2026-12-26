@@ -384,6 +384,9 @@ class Channels {
     // at sync/proxy time like the switch above; defaults on / built-in map.
     this.portabilityPromptHooks = opts.portabilityPromptHooks || (() => true);
     this.portabilityPromptHooksSet = !!opts.portabilityPromptHooks;
+    // the Google Cloud project a company / Code Assist sign-in needs (server.js: the geminiProject pref): '' = none
+    this.geminiProject = opts.geminiProject || (() => '');
+    this.geminiProjectSet = !!opts.geminiProject;
     this.portabilityModelMap = opts.portabilityModelMap || (() => ({}));
     this.portabilityModelMapSet = !!opts.portabilityModelMap;
     // Switching the setting off removes the generated hook configs at once
@@ -1941,6 +1944,16 @@ class Channels {
       const tp = this._boardTranscript(c);
       if (tp) spawnEnv = Object.assign({}, spawnEnv, { SESSION_BOARD_TRANSCRIPT: tp });
     } catch (e) {}
+    // Gemini (2026-12-26): never opens a browser on this computer from a turn - a sign-in that is needed is said in
+    // the conversation instead (below), and made in the settings. A value of the user's own stands. The Google Cloud
+    // project set at the board's sign-in rides along unless the environment already names one.
+    if (c.provider === 'gemini') {
+      const add = {};
+      if (!spawnEnv.NO_BROWSER) add.NO_BROWSER = 'true';
+      let gp = ''; try { gp = String(this.geminiProject() || ''); } catch (e) {}
+      if (gp && !spawnEnv.GOOGLE_CLOUD_PROJECT && !spawnEnv.GOOGLE_CLOUD_PROJECT_ID) add.GOOGLE_CLOUD_PROJECT = gp;
+      if (Object.keys(add).length) spawnEnv = Object.assign({}, spawnEnv, add);
+    }
     // 編輯重送 (Codex): taken by this turn and no other - a turn that ends any other way than going back leaves nothing
     // behind for a later turn to go back with (review 2026-12-22). The board's log is still whole: it is cut only once Codex
     // has gone back (thread/revert answered). rvState: 'wait' until thread/revert is sent, 'sent' until it is answered,
@@ -2861,7 +2874,7 @@ class Channels {
           applyEvents([{ type: 'result', isError: true, text: why.slice(0, 500), quotaExhausted: Gemini.isQuotaError(why) }]);
           rpcEnd(); return;
         }
-        rpcFail('Gemini 這一輪失敗了：' + why.slice(0, 500)); return;
+        rpcFail(Gemini.signedOutError(why) ? Gemini.SIGN_IN_HINT : 'Gemini 這一輪失敗了：' + why.slice(0, 500)); return;
       }
       const r = msg.result || {};
       if (rpcStage === 'initialize') {
@@ -2925,7 +2938,17 @@ class Channels {
         return;
       }
       buf += decoder.write(Buffer.isBuffer(d) ? d : Buffer.from(String(d))); let k;
-      while ((k = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) { try { onEvent(JSON.parse(line)); } catch (x) {} } }
+      while ((k = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, k); buf = buf.slice(k + 1);
+        if (!line.trim()) continue;
+        let msg; try { msg = JSON.parse(line); } catch (x) {
+          // Gemini asking for a sign-in in the middle of its protocol (its settings name the Google sign-in, the
+          // credentials are gone): the turn would wait for a code for ever
+          if (ad.rpc === 'gemini' && !sawResult && Gemini.asksSignIn(line)) { rpcFail(Gemini.SIGN_IN_HINT); return; }
+          continue;
+        }
+        try { onEvent(msg); } catch (x) {}
+      }
     });
     p.stderr.on('data', (d) => { if (c.proc === p) c.stderr = (c.stderr + d).slice(-2000); });
     p.stdout.on('error', () => {}); p.stderr.on('error', () => {});   // a broken pipe is not a board crash

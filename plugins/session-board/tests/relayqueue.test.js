@@ -32,6 +32,7 @@ function setup(quotas = {}, o = {}) {
     copilotInstalled: () => !!o.copilot,
     codexSignedIn: o.codexSignedIn || (() => null),
     geminiInstalled: () => !!o.gemini,
+    geminiSignedIn: o.geminiSignedIn || (() => null),
     providerQuotaOf: o.providerQuotaOf || (() => null),
     now: o.now,
   });
@@ -564,9 +565,13 @@ test('switch refusals say the true reason; Copilot used-up hand switch works (20
   const { acc: noCp } = setup({}, { copilot: false });
   queueThenGone(noCp, [item('claude', 'default'), item('copilot', 'free')]);
   assert.match(noCp.switchItem('copilot:free', 'manual').error, /還沒裝 Copilot/);
-  const { acc: signedOut } = setup({}, { codex: true, codexSignedIn: () => false });
-  signedOut.setQueue([item('claude', 'default'), item('codex', 'plus')]);
-  assert.match(signedOut.switchItem('codex:plus', 'manual').error, /還沒登入/);
+  let cxIn = true;   // (signed in when added - the only way it is added, 2026-12-26 - and signed out since)
+  const { acc: signedOut } = setup({}, { codex: true, codexSignedIn: () => cxIn });
+  assert.strictEqual(signedOut.setQueue([item('claude', 'default'), item('codex', 'plus'), item('codex', 'api-key')]).ok, true);
+  cxIn = false;
+  assert.match(signedOut.switchItem('codex:plus', 'manual').error, /^Codex 還沒登入：先到 設定 →「帳號」在 Codex 那一列按「登入」$/);
+  // (an API key plan has no 登入 on its line: where the key goes is what is said - review 2026-12-27)
+  assert.match(signedOut.switchItem('codex:api-key', 'manual').error, /^Codex 還沒登入：這個方案用 API key，先到 設定 →「帳號」照 Codex 那一列寫的把金鑰交給它$/);
 });
 
 test('a Codex turn ending tells the server once (quota gathering trigger, 2026-12-19 review)', async () => {
@@ -882,4 +887,90 @@ test('age follows the binding window; snooze drift is the named ten minutes (rev
   assert.strictEqual(acc.relayDue(), null, 'drifted by exactly ±10 minutes: same window');
   pq = Object.assign({}, pq, { windows: [{ minutes: 300, pct: 99, rawPct: 99, resetsAt: now + h + SNOOZE_RESET_DRIFT_MS + 1, seenAt: now }] });
   assert.ok(acc.relayDue(), 'past the drift: a new window asks again');
+});
+
+test('a Gemini its CLI says is signed out cannot take over, and a hand switch says where to sign in; not known yet is as before (2026-12-26)', () => {
+  let said = true;   // (signed in when added, signed out since: adding one that is signed out is refused, below)
+  const { acc } = setup({}, { gemini: true, geminiSignedIn: () => said });
+  assert.strictEqual(acc.setQueue([item('claude', 'default'), item('gemini', 'code-assist')]).ok, true);
+  said = false;
+  const row = () => acc.queueView().find((x) => x.provider === 'gemini');
+  assert.deepStrictEqual([row().usable, row().status, row().signedIn, row().installed], [false, '未登入', false, true]);
+  const sw = acc.switchItem('gemini:code-assist', 'manual');
+  assert.strictEqual(sw.ok, false);
+  assert.match(sw.error, /Gemini 還沒登入：先到 設定 →「帳號」在 Gemini 那一列按「登入」/);
+  assert.strictEqual(acc.state.currentItem, 'claude:default', 'nothing switched');
+  // an API key plan has no 登入 on its line: where the key goes is what is said (review 2026-12-27)
+  said = true; assert.strictEqual(acc.setQueue([item('claude', 'default'), item('gemini', 'code-assist'), item('gemini', 'api-key')]).ok, true); said = false;
+  const swk = acc.switchItem('gemini:api-key', 'manual');
+  assert.strictEqual(swk.ok, false);
+  assert.match(swk.error, /^Gemini 還沒登入：這個方案用 API key，先到 設定 →「帳號」照 Gemini 那一列寫的把金鑰交給它$/);
+  assert.strictEqual(acc.setQueue([item('claude', 'default'), item('gemini', 'code-assist')]).ok, true);
+  const backk = acc.setQueue([item('claude', 'default'), item('gemini', 'code-assist'), item('gemini', 'api-key')]);
+  assert.strictEqual(backk.ok, false, 'signed out: not added');
+  assert.match(backk.error, /^Gemini 還沒登入：這個方案用 API key。在 設定 →「帳號」按「＋ 加入帳號」選 Gemini，照那一列寫的把金鑰交給 Gemini，再按「重新檢查」$/);
+  assert.doesNotMatch(backk.error, /登入並加入/);
+  // signed in: usable, and the switch goes through
+  said = true;
+  assert.deepStrictEqual([row().usable, row().status], [true, '已安裝，額度未知']);
+  assert.strictEqual(acc.switchItem('gemini:code-assist', 'manual').ok, true);
+  // not asked yet (the CLI takes a few seconds), or the answer was not understood: usable, as it was before the board asked at all
+  for (const unknown of [null, undefined, 'yes', 0]) {
+    const { acc: b } = setup({}, { gemini: true, geminiSignedIn: () => unknown });
+    b.setQueue([item('claude', 'default'), item('gemini', 'code-assist')]);
+    const r = b.queueView().find((x) => x.provider === 'gemini');
+    assert.deepStrictEqual([r.usable, r.status], [true, '已安裝，額度未知'], 'answer ' + String(unknown));
+    assert.strictEqual(b.switchItem('gemini:code-assist', 'manual').ok, true, 'answer ' + String(unknown));
+  }
+  // the asking itself failing is "not known", never "signed out"
+  const { acc: c } = setup({}, { gemini: true, geminiSignedIn: () => { throw new Error('no'); } });
+  c.setQueue([item('claude', 'default'), item('gemini', 'code-assist')]);
+  assert.strictEqual(c.queueView().find((x) => x.provider === 'gemini').usable, true);
+  // not installed is said as that, whatever was last heard about the sign-in
+  let goneIn = null;   // (added while it was there and not known to be signed out; gone, and signed out, since)
+  const { acc: gone } = setup({}, { gemini: false, geminiSignedIn: () => goneIn });
+  assert.strictEqual(queueThenGone(gone, [item('claude', 'default'), item('gemini', 'code-assist')]).ok, true);
+  goneIn = false;
+  assert.strictEqual(gone.queueView().find((x) => x.provider === 'gemini').status, '未安裝');
+  assert.match(gone.switchItem('gemini:code-assist', 'manual').error, /還沒裝 Gemini CLI/);
+  // and Codex's line is its own: a Gemini that is signed out does not mark Codex
+  let gmIn = true;
+  const { acc: both } = setup({}, { gemini: true, codex: true, geminiSignedIn: () => gmIn });
+  assert.strictEqual(both.setQueue([item('claude', 'default'), item('codex', 'plus'), item('gemini', 'code-assist')]).ok, true);
+  gmIn = false;
+  assert.strictEqual(both.queueView().find((x) => x.provider === 'gemini').usable, false);
+  assert.strictEqual(both.queueView().find((x) => x.provider === 'codex').usable, true);
+});
+
+test('adding a Codex / Gemini plan is signing it in: one its CLI says is signed out is not added by hand; one in the queue already stays editable (asked 2026-12-13, said again 2026-12-26)', () => {
+  for (const [provider, plan, name, key] of [['codex', 'plus', 'Codex', 'codexSignedIn'], ['gemini', 'code-assist', 'Gemini', 'geminiSignedIn']]) {
+    let said = false;
+    const { acc } = setup({}, { codex: true, gemini: true, copilot: true, [key]: () => said });
+    const id = provider + ':' + plan, has = () => acc.state.queue.some((x) => x.id === id);
+    const no = acc.setQueue([item('claude', 'default'), item(provider, plan)]);
+    assert.strictEqual(no.ok, false, name);
+    assert.match(no.error, new RegExp('^' + name + ' 還沒登入：在 設定 →「帳號」按「＋ 加入帳號」選 ' + name + '，再按「登入並加入」，登入完會自動加入佇列$'), 'where to do it is said');
+    assert.strictEqual(has(), false, name + ': nothing added');
+    // the other kinds in the same list are not what is refused: without it the list is taken
+    assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'free')]).ok, true, 'Copilot: the board does not know whether it is signed in, added as before');
+    // not known (its CLI has not said, or cannot): let through, as before the board asked at all
+    said = null;
+    assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'free'), item(provider, plan)]).ok, true, name + ': not known');
+    assert.strictEqual(has(), true);
+    // signed out since: still there, and the list can still be edited around it (reordered, stopped, taken out)
+    said = false;
+    assert.strictEqual(acc.setQueue([item('claude', 'default'), item(provider, plan), item('copilot', 'free')]).ok, true, name + ': reordered though signed out');
+    assert.strictEqual(acc.setQueue([item('claude', 'default'), item(provider, plan, false), item('copilot', 'free')]).ok, true, name + ': stopped');
+    assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'free')]).ok, true, name + ': taken out');
+    // ...and put back only by signing in
+    assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'free'), item(provider, plan)]).ok, false, name + ': not back in while signed out');
+    said = true;
+    assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'free'), item(provider, plan)]).ok, true, name + ': signed in');
+  }
+  // the other one being signed out refuses nothing of this one
+  const { acc } = setup({}, { codex: true, gemini: true, codexSignedIn: () => false, geminiSignedIn: () => true });
+  assert.strictEqual(acc.setQueue([item('claude', 'default'), item('gemini', 'code-assist')]).ok, true);
+  // not installed is said as that, not as signed out
+  const { acc: none } = setup({}, { codex: false, codexSignedIn: () => false });
+  assert.match(none.setQueue([item('claude', 'default'), item('codex', 'plus')]).error, /還沒裝 Codex CLI/);
 });

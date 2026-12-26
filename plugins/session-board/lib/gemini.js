@@ -55,7 +55,14 @@ const Codex = require('./codex');   // the CLI search, spawn options, string cap
 
 const BIN = process.env.SESSION_BOARD_GEMINI || 'gemini';
 // No full stop at the end, as Codex's hint: the page joins its next sentence on.
-const INSTALL_HINT = '這台電腦還沒裝 Gemini CLI。安裝：npm install -g @google/gemini-cli，裝好後在終端機打 gemini 登入（需要 Code Assist Standard／Enterprise，或付費 API key／Vertex；免費個人帳號已不能用 Gemini CLI），再回來看板';
+const INSTALL_HINT = '這台電腦還沒裝 Gemini CLI。安裝：npm install -g @google/gemini-cli，裝好後回看板，到 設定 →「帳號」登入 Gemini（需要 Code Assist Standard／Enterprise，或付費 API key／Vertex；免費個人帳號已不能用 Gemini CLI）';
+// Not signed in (2026-12-26, measured on Gemini CLI 0.74.1): session/new answers "Gemini API key is missing or not
+// configured." when no sign-in was ever made; when its settings name the Google sign-in and the credentials are gone
+// it starts that sign-in instead and, with NO_BROWSER set, prints the address and waits for a code on its input.
+// Either way the turn cannot run, and the place to sign in is the board's own (lib/geminilogin.js).
+const SIGN_IN_HINT = 'Gemini 還沒登入：到 設定 →「帳號」在 Gemini 那一列按「登入」（用 API key 的方案沒有這顆，照那一列寫的把金鑰放好），再把訊息送一次';
+const signedOutError = (text) => /API key is missing or not configured/i.test(String(text || ''));
+const asksSignIn = (line) => /Please visit the following URL to authorize|Enter the authorization code/i.test(String(line || ''));
 
 function findGemini(env = process.env, platform = process.platform, home) { return Codex.findBin(BIN, env, platform, home); }
 const spawnPlan = Codex.spawnPlan;
@@ -537,4 +544,4 @@ function syncSkills(homeDir) {
   return Codex.syncSkills(homeDir);
 }
 
-module.exports = { BIN, INSTALL_HINT, findGemini, spawnPlan, argsFor, initializeParams, sessionParams, modeFor, setModeParams, promptParams, cancelParams, approvalCard, approvalDecision, normalizeAcp, normalize, flushPending, isQuotaError, syncSkills };
+module.exports = { BIN, INSTALL_HINT, SIGN_IN_HINT, signedOutError, asksSignIn, findGemini, spawnPlan, argsFor, initializeParams, sessionParams, modeFor, setModeParams, promptParams, cancelParams, approvalCard, approvalDecision, normalizeAcp, normalize, flushPending, isQuotaError, syncSkills };

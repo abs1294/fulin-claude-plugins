@@ -3708,3 +3708,347 @@ test('a board conversation with a schedule still to come (its CronCreate, in its
   } finally { fs.rmSync(reg, { force: true }); fs.rmSync(tf, { force: true }); }
 });
 
+
+test('signing Gemini in from the board: provider gemini goes to lib/geminilogin.js; a Google Cloud project is kept only when it is an ID (2026-12-26)', async () => {
+  const seen = [], forgot = [];
+  const job = (state) => ({ id: 'g1', provider: 'gemini', state, url: 'https://accounts.google.com/o/oauth2/v2/auth?made_up=1', note: '', error: '', kind: '' });
+  const acctLogin = { start: () => { seen.push(['claude-start']); return { ok: true, job: {} }; }, view: () => null, code: () => { seen.push(['claude-code']); return { ok: true }; }, cancel: () => ({ ok: true }) };
+  const cxLogin = { start: () => { seen.push(['codex-start']); return { ok: true, job: {} }; }, view: () => null, cancel: () => ({ ok: true }), active: () => null };
+  const gmLogin = {
+    start: () => { seen.push(['start']); return { ok: true, job: job('waiting') }; },
+    view: (id) => (id === 'g1' ? job('waiting') : null),
+    code: (id, code) => { seen.push(['code', id, code]); return id === 'g1' ? { ok: true, job: job('checking') } : { ok: false, error: '這個登入已經結束，請重新按登入' }; },
+    cancel: (id) => { seen.push(['cancel', id]); return { ok: true, job: job('cancelled') }; },
+    active: () => null,
+  };
+  const who = { claude: () => null, codex: () => null, gemini: () => ({ loggedIn: false, kind: '', email: '', plan: '' }), settle: () => Promise.resolve(), forget: (k) => forgot.push(k), forgetClaude() {} };
+  const p = await freePort(); const s = createServer(TOKEN, p, { channels, noTimers: true, noSchedules: true, out, acctLogin, cxLogin, gmLogin, who, geminiBin: () => '/made-up/gemini' });
+  await new Promise((res) => s.listen(p, '127.0.0.1', res));
+  const call = (method, body) => new Promise((resolve, reject) => {
+    const b = body ? Buffer.from(JSON.stringify(body)) : null;
+    const q = http.request({ host: '127.0.0.1', port: p, path: '/api/accounts', method, headers: Object.assign({ 'x-board-token': TOKEN }, b ? { 'content-type': 'application/json', 'content-length': b.length } : {}) }, (r) => {
+      let t = ''; r.on('data', (c) => { t += c; }); r.on('end', () => { let json = null; try { json = JSON.parse(t); } catch (e) {} resolve({ status: r.statusCode, json }); });
+    });
+    q.on('error', reject); if (b) q.write(b); q.end();
+  });
+  const on = (body) => call('POST', Object.assign({ provider: 'gemini' }, body));
+  const kept = async () => (await call('GET')).json.geminiProject;
+  try {
+    assert.strictEqual(await kept(), '', 'no project until one is given');
+    const st = await on({ login: 'start' });
+    assert.ok(st.status === 200 && st.json.job.url === 'https://accounts.google.com/o/oauth2/v2/auth?made_up=1' && Array.isArray(st.json.queue), JSON.stringify(st.json).slice(0, 300));
+    assert.deepStrictEqual(forgot, [], 'no project given: nothing changed, nothing asked again');
+    // not an ID (a project number, capitals, too short, a space, not a string that fits): said, nothing kept, no sign-in started
+    for (const bad of ['123456789012', 'My-Team-123', 'abc', 'my team 123', 'a'.repeat(31), 'ends-with-']) {
+      const r = await on({ login: 'start', project: bad });
+      assert.ok(r.status === 400 && /Google Cloud 專案 ID 的格式不對/.test(r.json.error), bad + ' -> ' + JSON.stringify(r.json).slice(0, 200));
+    }
+    assert.deepStrictEqual(seen, [['start']], 'none of them started a sign-in');
+    assert.strictEqual(await kept(), ''); assert.deepStrictEqual(forgot, []);
+    // an ID (spaces around it dropped; a domain-scoped one too): kept, whether it is signed in asked again, the sign-in started
+    const ok = await on({ login: 'start', project: '  my-team-123  ' });
+    assert.ok(ok.status === 200 && ok.json.geminiProject === 'my-team-123', JSON.stringify(ok.json).slice(0, 300));
+    assert.deepStrictEqual(forgot, ['gemini']);
+    assert.strictEqual((await on({ login: 'start', project: 'my-team-123' })).status, 200);
+    assert.deepStrictEqual(forgot, ['gemini'], 'the same one again: not a change');
+    assert.strictEqual((await on({ login: 'start' })).json.geminiProject, 'my-team-123', 'left out: the one kept stays');
+    assert.strictEqual((await on({ login: 'start', project: 'example.com:my-team-123' })).json.geminiProject, 'example.com:my-team-123');
+    assert.strictEqual((await on({ login: 'start', project: 7 })).json.geminiProject, 'example.com:my-team-123', 'not text: as if left out');
+    // emptied: none from now on
+    assert.strictEqual((await on({ login: 'start', project: '' })).json.geminiProject, '');
+    assert.deepStrictEqual(forgot, ['gemini', 'gemini', 'gemini']);
+    assert.strictEqual((await on({ login: 'look', job: 'g1' })).json.job.state, 'waiting');
+    const gone = await on({ login: 'look', job: 'gone' });
+    assert.ok(gone.status === 400 && /這個登入已經結束/.test(gone.json.error));
+    assert.strictEqual((await on({ login: 'code', job: 'g1', code: '4/0Amade-up_code' })).json.job.state, 'checking');
+    assert.strictEqual((await on({ login: 'code', job: 'gone', code: 'x' })).status, 400);
+    assert.strictEqual((await on({ login: 'cancel', job: 'g1' })).json.job.state, 'cancelled');
+    assert.strictEqual((await on({ login: 'whatever' })).status, 400);
+    assert.deepStrictEqual(seen, [['start'], ['start'], ['start'], ['start'], ['start'], ['start'], ['start'], ['code', 'g1', '4/0Amade-up_code'], ['code', 'gone', 'x'], ['cancel', 'g1']],
+      'every one went to Gemini\'s sign-in; none to Claude\'s or Codex\'s');
+    // the Gemini line of the answer carries what its CLI says, so the page can offer 登入
+    const src = (await call('GET')).json.sources.find((x) => x.provider === 'gemini');
+    assert.ok(src && src.who && src.who.loggedIn === false && src.installed === true, JSON.stringify(src));
+  } finally { s.close(); }
+});
+
+test('adding a Codex / Gemini plan is signing it in: the board adds it when that sign-in ends well, never before, and not when it is cancelled (asked 2026-12-13, said again 2026-12-26)', async () => {
+  const acctLogin = { start: () => ({ ok: true, job: {} }), view: () => null, code: () => ({ ok: true }), cancel: () => ({ ok: true }) };
+  // the two sign-ins stood in for: a job per start; end(id) is the CLI saying that sign-in went through
+  const stand = (provider) => {
+    const jobs = new Map(); let n = 0;
+    const view = (id) => { const j = jobs.get(id); return j ? { id, provider, state: j.state, url: 'https://made-up.example/' + id, note: '', error: '', kind: '' } : null; };
+    const L = {
+      start() { const id = provider[0] + (++n); jobs.set(id, { state: 'waiting' }); return { ok: true, job: view(id) }; },
+      view, code: (id) => ({ ok: true, job: view(id) }),
+      cancel(id) { const j = jobs.get(id); if (j && j.state === 'waiting') j.state = 'cancelled'; return { ok: true, job: view(id) }; },
+      active: () => null,
+      end(id) { jobs.get(id).state = 'done'; L.onSignedIn(id); },
+    };
+    return L;
+  };
+  const cxLogin = stand('codex'), gmLogin = stand('gemini');
+  const is = (loggedIn) => (loggedIn === null ? null : { loggedIn, kind: '', email: '', plan: '' });
+  const said = { codex: false, gemini: false }; let answer = async () => is(true);   // answer: what Gemini says when asked after a sign-in
+  let notKnown = null;   // why the last look at Gemini came to "not known" (lib/whoami.js geminiWhy)
+  const who = { claude: () => null, codex: () => is(said.codex), gemini: () => is(said.gemini), geminiAnswer: () => answer(), geminiWhy: () => notKnown, settle: () => Promise.resolve(), forget() {}, forgetClaude() {} };
+  const p = await freePort(); const s = createServer(TOKEN, p, { channels, noTimers: true, noSchedules: true, out, acctLogin, cxLogin, gmLogin, who, geminiBin: () => '/made-up/gemini', codexBin: () => '/made-up/codex' });
+  await new Promise((res) => s.listen(p, '127.0.0.1', res));
+  const call = (method, body) => new Promise((resolve, reject) => {
+    const b = body ? Buffer.from(JSON.stringify(body)) : null;
+    const q = http.request({ host: '127.0.0.1', port: p, path: '/api/accounts', method, headers: Object.assign({ 'x-board-token': TOKEN }, b ? { 'content-type': 'application/json', 'content-length': b.length } : {}) }, (r) => {
+      let t = ''; r.on('data', (c) => { t += c; }); r.on('end', () => { let json = null; try { json = JSON.parse(t); } catch (e) {} resolve({ status: r.statusCode, json }); });
+    });
+    q.on('error', reject); if (b) q.write(b); q.end();
+  });
+  const on = (body) => call('POST', body);
+  const flat = (q) => q.map((i) => ({ provider: i.provider, accountId: i.accountId, label: i.label, enabled: i.enabled }));
+  const queue = async () => (await call('GET')).json.queue;
+  const ids = async () => (await queue()).map((i) => i.id);
+  const first = await call('GET');
+  const before = flat(first.json.queue.filter((i) => i.provider === 'claude'));   // (this file's servers share one home: left as found)
+  const nameOf = (id) => first.json.sources.find((x) => x.id === id).display;
+  try {
+    await on({ queue: before });
+    // by hand, signed out: refused, and where to do it is said - for a page still open from before
+    for (const [provider, accountId, name] of [['codex', 'plus', 'Codex'], ['gemini', 'code-assist', 'Gemini']]) {
+      const r = await on({ queue: before.concat([{ provider, accountId, enabled: true }]) });
+      assert.ok(r.status === 400 && new RegExp('^' + name + ' 還沒登入：.*按「登入並加入」').test(r.json.error), JSON.stringify(r.json).slice(0, 200));
+      // (its API key plan has no 登入並加入: the refusal names what its row has)
+      const k = await on({ queue: before.concat([{ provider, accountId: 'api-key', enabled: true }]) });
+      assert.ok(k.status === 400 && new RegExp('^' + name + ' 還沒登入：這個方案用 API key。.*再按「重新檢查」$').test(k.json.error) && !/登入並加入/.test(k.json.error), JSON.stringify(k.json).slice(0, 200));
+    }
+    assert.ok(!(await ids()).some((x) => /^(codex|gemini):/.test(x)));
+    // a plan that is not one: said, no sign-in started
+    for (const provider of ['codex', 'gemini']) {
+      const r = await on({ login: 'start', provider, add: { accountId: 'no-such-plan' } });
+      assert.ok(r.status === 400 && /找不到要加入的這個 (Codex|Gemini) 方案/.test(r.json.error), JSON.stringify(r.json).slice(0, 200));
+    }
+    // ── Codex: nothing is added while the sign-in waits; cancelled, nothing is added at all ──
+    let st = await on({ login: 'start', provider: 'codex', add: { accountId: 'plus' } });
+    assert.ok(st.status === 200 && st.json.job.state === 'waiting', JSON.stringify(st.json).slice(0, 200));
+    assert.ok(!(await ids()).includes('codex:plus'), 'not added before the sign-in has ended');
+    assert.strictEqual((await on({ login: 'cancel', job: st.json.job.id, provider: 'codex' })).json.job.state, 'cancelled');
+    assert.ok(!(await ids()).includes('codex:plus'), 'cancelled: not added');
+    // signed in: added at the end, on, and the look says what was added
+    st = await on({ login: 'start', provider: 'codex', add: { accountId: 'plus' } });
+    said.codex = null; cxLogin.end(st.json.job.id);   // (asked again who it is: not known for a moment)
+    let lk = await on({ login: 'look', job: st.json.job.id, provider: 'codex' });
+    assert.deepStrictEqual([lk.json.job.state, lk.json.job.added], ['done', nameOf('codex:plus')], JSON.stringify(lk.json.job));
+    let q = await queue();
+    assert.deepStrictEqual([q[q.length - 1].id, q[q.length - 1].enabled], ['codex:plus', true], 'at the end of the queue, on');
+    assert.deepStrictEqual(lk.json.queue.map((i) => i.id), q.map((i) => i.id), 'the same answer carries the queue as it is now');
+    said.codex = true;
+    // a sign-in that was not an add (登入 on a line already in the queue) adds nothing
+    answer = async () => is(true);
+    st = await on({ login: 'start', provider: 'gemini' });
+    said.gemini = null; gmLogin.end(st.json.job.id);
+    await new Promise((r) => setImmediate(r));
+    lk = await on({ login: 'look', job: st.json.job.id, provider: 'gemini' });
+    assert.deepStrictEqual([lk.json.job.state, lk.json.job.added], ['done', undefined]);
+    assert.ok(!(await ids()).some((x) => x.startsWith('gemini:')));
+    // ── Gemini: Google signed in is not yet Gemini usable - until its CLI has said, the job reads checking ──
+    let release; answer = () => new Promise((r) => { release = r; });
+    st = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });
+    gmLogin.end(st.json.job.id);
+    lk = await on({ login: 'look', job: st.json.job.id, provider: 'gemini' });
+    assert.strictEqual(lk.json.job.state, 'checking', 'not said to be done before Gemini has answered');
+    assert.ok(!(await ids()).includes('gemini:code-assist'));
+    // ...and it is still that sign-in (review 2026-12-26): another plan asked for meanwhile is told to wait - it does not
+    // take the first one's place - and a second start is given the same job: no new sign-in beside the one being settled
+    const other = await on({ login: 'start', provider: 'gemini', add: { accountId: 'api-key' } });
+    assert.ok(other.status === 400 && other.json.error.startsWith('另一個頁面正在登入並加入「' + nameOf('gemini:code-assist') + '」'), JSON.stringify(other.json).slice(0, 200));
+    const same = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });
+    assert.deepStrictEqual([same.status, same.json.job.id, same.json.job.state, same.json.already], [200, st.json.job.id, 'checking', true], JSON.stringify(same.json).slice(0, 200));
+    const bare = await on({ login: 'start', provider: 'gemini' });
+    assert.deepStrictEqual([bare.status, bare.json.job.id, bare.json.job.state], [200, st.json.job.id, 'checking'], 'the 登入 of a queue line meanwhile: the same job too');
+    // it needs a Google Cloud project: failed, with the field for it; nothing added
+    release(Object.assign(is(false), { needs: 'project', why: '這個 Google 帳號要另外指定 Google Cloud 專案才能用 Gemini' }));
+    await new Promise((r) => setImmediate(r));
+    lk = await on({ login: 'look', job: st.json.job.id, provider: 'gemini' });
+    assert.deepStrictEqual([lk.json.job.state, lk.json.job.kind, lk.json.job.error], ['failed', 'project', '這個 Google 帳號要另外指定 Google Cloud 專案才能用 Gemini']);
+    assert.ok(!(await ids()).includes('gemini:code-assist'), 'signed in at Google but not usable: not added');
+    // Gemini gives no answer in time (or one not understood), or the asking itself fails: not known is not signed in - failed, said, nothing added
+    // (why it is not known is said as it was: no answer in time, an error in Gemini's own words, or its program gone)
+    const LATE = /Gemini 等了一分多鐘都沒有回答開不開得了對話，看板不能確定它能用，所以沒有當成登入完成。按「再試一次」重新確認$/;
+    for (const [none, why, re] of [
+      [async () => null, null, LATE], [async () => null, { why: 'timeout', text: '' }, LATE],
+      [async () => null, { why: 'error', text: 'Quota project not set.' }, /^Google 那邊登入好了，但 Gemini 開對話時回了一個看板不認得的錯誤：「Quota project not set\.」。看板不能確定它能用，所以沒有當成登入完成。照這個錯誤處理後按「再試一次」$/],
+      [async () => null, { why: 'left', text: '' }, /^Google 那邊登入好了，但 Gemini 還沒回答開不開得了對話，它的程式就結束了。看板不能確定它能用，所以沒有當成登入完成。按「再試一次」重新確認$/],
+      [async () => null, { why: 'start', text: 'spawn EPERM' }, /它的程式就結束了（spawn EPERM）。看板不能確定它能用/],
+      [async () => ({ loggedIn: 'yes' }), null, LATE], [async () => { throw new Error('made-up failure'); }, null, LATE]]) {
+      answer = none; notKnown = why;
+      st = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });
+      gmLogin.end(st.json.job.id);
+      await new Promise((r) => setImmediate(r));
+      lk = await on({ login: 'look', job: st.json.job.id, provider: 'gemini' });
+      assert.deepStrictEqual([lk.json.job.state, lk.json.job.kind, lk.json.job.added], ['failed', '', undefined], JSON.stringify(lk.json.job));
+      assert.match(lk.json.job.error, re);
+      assert.ok(!(await ids()).includes('gemini:code-assist'), 'not known: not added');
+    }
+    notKnown = null;
+    // a project given while Gemini is still being asked (that look was asked with the old one): a new sign-in, not the one being checked
+    answer = () => new Promise((r) => { release = r; });
+    st = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });
+    gmLogin.end(st.json.job.id);
+    let nw = await on({ login: 'start', provider: 'gemini', project: 'other-team-9', add: { accountId: 'code-assist' } });
+    assert.ok(nw.status === 200 && nw.json.job.id !== st.json.job.id && nw.json.job.state === 'waiting', JSON.stringify(nw.json.job));
+    await on({ login: 'cancel', job: nw.json.job.id, provider: 'gemini' });
+    release(is(true)); await new Promise((r) => setImmediate(r));
+    assert.ok(!(await ids()).includes('gemini:code-assist'), 'the look that came back was the old sign-in\'s: nothing added by it');
+    // cancelled while Gemini is still being asked: not added though the answer comes back good - and the next start is a new sign-in
+    answer = () => new Promise((r) => { release = r; });
+    st = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });
+    gmLogin.end(st.json.job.id);
+    await on({ login: 'cancel', job: st.json.job.id, provider: 'gemini' });
+    nw = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });
+    assert.ok(nw.status === 200 && nw.json.job.id !== st.json.job.id && nw.json.job.state === 'waiting', 'not handed the cancelled one back: ' + JSON.stringify(nw.json.job));
+    await on({ login: 'cancel', job: nw.json.job.id, provider: 'gemini' });
+    release(is(true)); await new Promise((r) => setImmediate(r));
+    assert.ok(!(await ids()).includes('gemini:code-assist'), 'cancelled: not added');
+    // again with the project, and a conversation opens: kept, added, said
+    answer = async () => is(true);
+    st = await on({ login: 'start', provider: 'gemini', project: 'my-team-123', add: { accountId: 'code-assist' } });
+    assert.strictEqual(st.json.geminiProject, 'my-team-123');
+    gmLogin.end(st.json.job.id);
+    await new Promise((r) => setImmediate(r));
+    lk = await on({ login: 'look', job: st.json.job.id, provider: 'gemini' });
+    assert.deepStrictEqual([lk.json.job.state, lk.json.job.added], ['done', nameOf('gemini:code-assist')], JSON.stringify(lk.json.job));
+    q = await queue();
+    assert.deepStrictEqual([q[q.length - 1].id, q[q.length - 1].enabled], ['gemini:code-assist', true]);
+    said.gemini = true;
+    // in the queue already: signing in again with the same add is taken, and it is not there twice
+    st = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });
+    assert.strictEqual(st.status, 200);
+    gmLogin.end(st.json.job.id);
+    await new Promise((r) => setImmediate(r));
+    lk = await on({ login: 'look', job: st.json.job.id, provider: 'gemini' });
+    assert.deepStrictEqual([lk.json.job.state, lk.json.job.added, lk.json.job.addError], ['done', undefined, undefined], 'signed in, and nothing is said to have gone wrong: it was there already');
+    assert.strictEqual((await ids()).filter((x) => x === 'gemini:code-assist').length, 1);
+    // put in the queue by hand while its sign-in was still open (signed in elsewhere meanwhile): the sign-in ending adds no second one, and says nothing went wrong
+    st = await on({ login: 'start', provider: 'codex', add: { accountId: 'api-key' } });
+    assert.strictEqual((await on({ queue: flat(await queue()).concat([{ provider: 'codex', accountId: 'api-key', enabled: true }]) })).status, 200);
+    cxLogin.end(st.json.job.id);
+    lk = await on({ login: 'look', job: st.json.job.id, provider: 'codex' });
+    assert.deepStrictEqual([lk.json.job.state, lk.json.job.added, lk.json.job.addError], ['done', undefined, undefined]);
+    assert.strictEqual((await ids()).filter((x) => x === 'codex:api-key').length, 1);
+    // signed in now: added by hand as before (the other plan of the same CLI)
+    const more = await on({ queue: flat(await queue()).concat([{ provider: 'gemini', accountId: 'api-key', enabled: true }]) });
+    assert.strictEqual(more.status, 200, JSON.stringify(more.json).slice(0, 200));
+  } finally {
+    await on({ queue: before }); await on({ login: 'start', provider: 'gemini', project: '' });
+    s.close();
+  }
+});
+
+// review 2026-12-26. Asking Gemini whether it is signed in starts its whole CLI (seconds, its MCP servers with it), and
+// the quota poll carries the accounts with every answer: a Gemini that was merely installed was started every few
+// minutes for good. Now it is asked while the account settings are open (GET ?who=1, and what is pressed there), a
+// Gemini in the queue every half hour - and one that is neither, not at all.
+test('Gemini is asked whether it is signed in only while the account settings are open or when it is in the queue; 重新檢查 asks again now; one sign-in adds one plan', async () => {
+  const acctLogin = { start: () => ({ ok: true, job: {} }), view: () => null, code: () => ({ ok: true }), cancel: () => ({ ok: true }) };
+  // a sign-in that is one at a time, as the real ones are: a second start is handed the one under way
+  const stand = (provider) => {
+    const jobs = new Map(); let n = 0, live = null;
+    const view = (id) => { const j = jobs.get(id); return j ? { id, provider, state: j.state, url: '', note: '', error: '', kind: '' } : null; };
+    const L = {
+      start() { if (live) return { ok: true, job: view(live), already: true }; const id = provider[0] + (++n); jobs.set(id, { state: 'waiting' }); live = id; return { ok: true, job: view(id) }; },
+      view, code: (id) => ({ ok: true, job: view(id) }),
+      cancel(id) { const j = jobs.get(id); if (j && j.state === 'waiting') { j.state = 'cancelled'; if (live === id) live = null; } return { ok: true, job: view(id) }; },
+      active: () => (live ? view(live) : null),
+      end(id) { jobs.get(id).state = 'done'; if (live === id) live = null; L.onSignedIn(id); },
+    };
+    return L;
+  };
+  const cxLogin = stand('codex'), gmLogin = stand('gemini');
+  const is = (loggedIn) => ({ loggedIn, kind: '', email: '', plan: '' });
+  const asked = [], forgot = []; let kept = is(true);
+  const who = { claude: () => null, codex: () => is(true), gemini: (o) => { asked.push(o && o.soon ? 'soon' : 'plain'); return kept; }, geminiKept: () => { asked.push('kept'); return kept; },
+    geminiAnswer: async () => is(true), settle: () => Promise.resolve(), forget: (k) => { forgot.push(k); }, forgetClaude() {} };
+  const p = await freePort(); const s = createServer(TOKEN, p, { channels, noTimers: true, noSchedules: true, out, acctLogin, cxLogin, gmLogin, who, geminiBin: () => '/made-up/gemini', codexBin: () => '/made-up/codex' });
+  await new Promise((res) => s.listen(p, '127.0.0.1', res));
+  const call = (method, body, path) => new Promise((resolve, reject) => {
+    const b = body ? Buffer.from(JSON.stringify(body)) : null;
+    const q = http.request({ host: '127.0.0.1', port: p, path: path || '/api/accounts', method, headers: Object.assign({ 'x-board-token': TOKEN }, b ? { 'content-type': 'application/json', 'content-length': b.length } : {}) }, (r) => {
+      let t = ''; r.on('data', (c) => { t += c; }); r.on('end', () => { let json = null; try { json = JSON.parse(t); } catch (e) {} resolve({ status: r.statusCode, json }); });
+    });
+    q.on('error', reject); if (b) q.write(b); q.end();
+  });
+  const on = (body) => call('POST', body);
+  const flat = (q) => q.map((i) => ({ provider: i.provider, accountId: i.accountId, label: i.label, enabled: i.enabled }));
+  const first = await call('GET');
+  const before = flat(first.json.queue.filter((i) => i.provider === 'claude'));   // (this file's servers share one home: left as found)
+  const nameOf = (id) => first.json.sources.find((x) => x.id === id).display;
+  const gm = (r) => r.json.sources.find((x) => x.provider === 'gemini');
+  try {
+    // installed, not in the queue, the settings not open: the quota poll and a plain look start nothing
+    asked.length = 0;
+    let r = await call('GET', null, '/api/quota');
+    assert.ok(r.status === 200 && Array.isArray(r.json.sources), 'the quota answer carries the accounts');
+    assert.ok(asked.length > 0 && asked.every((a) => a === 'kept'), 'the quota poll: only what is kept - ' + JSON.stringify(asked));
+    assert.strictEqual(gm(r).who.loggedIn, true, 'and what is kept is shown');
+    asked.length = 0;
+    r = await call('GET');
+    assert.ok(asked.length > 0 && asked.every((a) => a === 'kept'), 'a look from elsewhere on the page (the war room): the same - ' + JSON.stringify(asked));
+    // the account settings looking again for a Codex row alone (no Gemini row drawn there) say so: not a reason to start Gemini
+    asked.length = 0;
+    r = await call('GET', null, '/api/accounts?who=1&only=codex');
+    assert.ok(asked.length > 0 && asked.every((a) => a === 'kept'), 'only=codex: ' + JSON.stringify(asked));
+    // the account settings say they are open: asked, the way that shows a sign-in made elsewhere soon
+    asked.length = 0;
+    r = await call('GET', null, '/api/accounts?who=1');
+    assert.ok(asked.length > 0 && asked.every((a) => a === 'soon'), JSON.stringify(asked));
+    // ...and for a little while after, the quota poll rides on that
+    asked.length = 0;
+    await call('GET', null, '/api/quota');
+    assert.ok(asked.every((a) => a === 'soon'), JSON.stringify(asked));
+    // 重新檢查: what is kept is dropped, so the next looks ask afresh; only for the two the board can ask
+    forgot.length = 0;
+    r = await on({ recheck: 'gemini' });
+    assert.ok(r.status === 200 && r.json.ok === true && Array.isArray(r.json.sources), JSON.stringify(r.json).slice(0, 200));
+    assert.deepStrictEqual(forgot, ['gemini']);
+    r = await on({ recheck: 'codex' });
+    assert.deepStrictEqual([r.status, forgot], [200, ['gemini', 'codex']]);
+    r = await on({ recheck: 'copilot' });
+    assert.ok(r.status === 400 && /只能重新檢查 Codex 或 Gemini/.test(r.json.error), JSON.stringify(r.json).slice(0, 200));
+    assert.deepStrictEqual(forgot, ['gemini', 'codex'], 'nothing dropped for anything else');
+    // ── one sign-in adds one plan: a second page asking the sign-in under way to add another is told ──
+    kept = is(false);
+    let a = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });
+    assert.ok(a.status === 200 && a.json.job.state === 'waiting');
+    let b = await on({ login: 'start', provider: 'gemini', add: { accountId: 'api-key' } });
+    assert.strictEqual(b.status, 400, JSON.stringify(b.json).slice(0, 200));
+    assert.ok(b.json.error.startsWith('另一個頁面正在登入並加入「' + nameOf('gemini:code-assist') + '」'), b.json.error);
+    // the same plan again (the same page, drawn anew), or no plan at all (登入 on a line in the queue): the sign-in under way, untouched
+    b = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });
+    assert.deepStrictEqual([b.status, b.json.job.id], [200, a.json.job.id]);
+    b = await on({ login: 'start', provider: 'gemini' });
+    assert.deepStrictEqual([b.status, b.json.job.id], [200, a.json.job.id]);
+    kept = is(true);
+    gmLogin.end(a.json.job.id);
+    await new Promise((res) => setImmediate(res));
+    const lk = await on({ login: 'look', job: a.json.job.id, provider: 'gemini' });
+    assert.deepStrictEqual([lk.json.job.state, lk.json.job.added], ['done', nameOf('gemini:code-assist')], 'the first one\'s plan is the one added: ' + JSON.stringify(lk.json.job));
+    assert.deepStrictEqual(lk.json.queue.filter((i) => i.provider === 'gemini').map((i) => i.id), ['gemini:code-assist']);
+    // Codex the same
+    a = await on({ login: 'start', provider: 'codex', add: { accountId: 'plus' } });
+    b = await on({ login: 'start', provider: 'codex', add: { accountId: 'api-key' } });
+    assert.ok(b.status === 400 && b.json.error.startsWith('另一個頁面正在登入並加入「' + nameOf('codex:plus') + '」'), JSON.stringify(b.json).slice(0, 200));
+    await on({ login: 'cancel', job: a.json.job.id, provider: 'codex' });
+    // cancelled: the other plan can be started now
+    b = await on({ login: 'start', provider: 'codex', add: { accountId: 'api-key' } });
+    assert.strictEqual(b.status, 200);
+    await on({ login: 'cancel', job: b.json.job.id, provider: 'codex' });
+    // ── in the queue, nobody looking (the settings last open a good while ago): asked, the unhurried way ──
+    const real = Date.now; let t = real();
+    Date.now = () => t;
+    try {
+      t += 10 * 60 * 1000; asked.length = 0;
+      await call('GET', null, '/api/quota');
+      assert.ok(asked.length > 0 && asked.every((x) => x === 'plain'), 'in the queue: asked, every half hour - ' + JSON.stringify(asked));
+    } finally { Date.now = real; }
+  } finally {
+    await on({ queue: before });
+    s.close();
+  }
+});

@@ -30,13 +30,13 @@ function make(o = {}) {
     if (file === 'powershell.exe' || file === 'taskkill.exe') { const k = new EventEmitter(); setImmediate(() => k.emit('exit', 1)); return k; }
     const p = fakeProc(); procs.push(p); return p;
   };
-  let signed = 0;
+  let signed = 0; const ids = [];
   const L = new CodexLogin(Object.assign({
     codexBin: () => 'C:/x/codex.cmd',
     spawnPlan: (bin, args) => ({ file: 'cmd.exe', args: ['/d', '/s', '/c', bin].concat(args), opts: { windowsVerbatimArguments: true } }),
-    spawn, platform: 'win32', onSignedIn: () => { signed++; },
+    spawn, platform: 'win32', onSignedIn: (id) => { signed++; ids.push(id); },
   }, o));
-  return { L, calls, procs, signed: () => signed };
+  return { L, calls, procs, signed: () => signed, ids };
 }
 
 test('start: runs codex login --device-auth through the spawn plan, then reads the link and the code', () => {
@@ -66,12 +66,13 @@ test('one sign-in at a time: a second start hands back the one waiting', () => {
 });
 
 test('exit 0: done, and who is told to ask Codex again', () => {
-  const { L, procs, signed } = make();
+  const { L, procs, signed, ids } = make();
   const r = L.start();
   procs[0].stdout.emit('data', DEVICE_OUT);
   procs[0].emit('exit', 0);
   assert.strictEqual(L.view(r.job.id).state, 'done');
   assert.strictEqual(signed(), 1);
+  assert.deepStrictEqual(ids, [r.job.id], 'told which sign-in it was');
   assert.strictEqual(L.active(), null);
 });
 
@@ -152,9 +153,16 @@ test('accounts: Codex availability follows its sign-in when known', () => {
 
 test('accounts: switching to a signed-out Codex says to sign in, not to install', () => {
   const home = tmpDir('session-board-cxlogin-'), data = path.join(home, '.claude', 'session-board');
-  const acc = new Accounts(path.join(data, 'accounts.json'), { homeDir: home, dataDir: data, codexInstalled: () => true, codexSignedIn: () => false });
+  let signedIn = false;
+  const acc = new Accounts(path.join(data, 'accounts.json'), { homeDir: home, dataDir: data, codexInstalled: () => true, codexSignedIn: () => signedIn });
+  // signed out: not added by hand - adding it is signing it in (2026-12-26)
+  const no = acc.setQueue(acc.state.queue.concat([{ provider: 'codex', enabled: true }]));
+  assert.ok(!no.ok && /Codex 還沒登入：.*按「登入並加入」/.test(no.error), JSON.stringify(no));
+  assert.ok(!acc.state.queue.some((x) => x.provider === 'codex'), 'nothing added');
+  signedIn = true;   // (signed in when added; signed out since)
   const r0 = acc.setQueue(acc.state.queue.concat([{ provider: 'codex', enabled: true }]));
   assert.ok(r0.ok, r0.error);
+  signedIn = false;
   const cx = acc.state.queue.find((x) => x.provider === 'codex');
   const r = acc.switchItem(cx.id);
   assert.strictEqual(r.ok, false);

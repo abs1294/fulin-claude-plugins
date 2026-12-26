@@ -7078,7 +7078,7 @@ async function drawSettings() {
       const ul = el('ul');
       for (const [t, d] of [
         ['接力', '目前位置的額度快用完、而且下一個可用時才提醒，沒有下一個可用項目就不提醒；Codex、Copilot 或 Gemini 額度用完時也一樣。同是 Claude 帳號，先壓縮活著的對話再切；接到另一家，先交接對話（寫摘要、開接續對話，原對話保留並標記已交接）。'],
-        ['登入', '加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好；用的是 Claude Code 自己的登入，看板不經手密碼和憑證。'],
+        ['登入', '加帳號就是登入：登入成功才會進佇列。加 Claude 帳號時，看板直接打開 Claude 的登入頁，你在瀏覽器登入就好。Codex 和 Gemini 沒登入的方案按「登入並加入」：Codex 給一組代碼到登入頁輸入，Gemini 是在 Google 登入頁拿一段代碼貼回來（登入後這台電腦的 Gemini CLI 會改用那個 Google 帳號）。用 API key 的方案不走帳號登入，那一列會寫怎麼把金鑰交給它。用的都是各家自己的登入，看板不經手密碼、金鑰和憑證。Copilot 目前還是直接加入。'],
         ['Claude 帳號之間', '換的只有登入身分和額度：agents、skills、commands、plugins、輸出風格、對話紀錄都是同一份共用，你自己加的 MCP 伺服器也會跟著過去。settings.json 和 CLAUDE.md 在做不出捷徑的電腦上是複本，看板啟動、切帳號前和健檢時會同步：只有一邊改了才同步過去；兩邊都改了就不覆蓋任何一邊，下面會說；刪掉的檔案也會跟著刪，刪之前先備份；兩個檔案同時不見會從其他帳號補回，不會跟著刪。備份只留最近 10 份、30 天內的。'],
         ['換家時帶過去的設定', '你的 agents、commands、hooks、MCP、CLAUDE.md 和 settings 會轉成對方看得懂的格式放好（個人層級放個人位置、專案的放專案裡，你在終端機自己開 Codex／Copilot／Gemini 也會用到同一份；看板在專案裡產生的檔案不會進 git）。hooks 預設是開的：轉過去之後，那邊的對話就會跑你的 hooks；Codex 第一次還要你在 Codex 裡信任過才會跑。不想讓它們跑，把下面「轉過去的 hooks」關掉。'],
         ['Codex、Copilot、Gemini 的權限', '授權沿用各家自己的設定，看板不另外卡、也不把 Claude 的模式套過去：Codex 照 ~/.codex/config.toml 的 sandbox_mode／approval_policy（終端機打 /permissions 也能改），要核准時授權卡會出現在對話裡，按了當場繼續；Copilot 的資料夾內讀檔、只碰資料夾內路徑的唯讀指令、資料夾內寫檔由看板自動核可（路徑有 ..、點開頭的資料夾與檔案如 .git、.claude、.vscode、Windows 裝置名稱如 CON、NUL、網路路徑、Mac／Linux 上含反斜線的路徑除外；每次只放行那一步，步驟列上標「看板自動核可」），其他照它儲存的授權（終端機 /permissions），Gemini 照它設定裡的 defaultApprovalMode，三家要核准時授權卡都出現在對話裡，按了當場繼續。例外只有兩個：你勾的全部不問（合作／排程）就是整台電腦放行、之後每一輪都一樣；看板自己的整合對話唯讀、不跳卡。Claude 對話照舊，授權卡是 Claude Code 自己跳的。'],   /* (the permissions as they really run, in plain words where the queue is assembled - 2026-12-11) */
@@ -7092,20 +7092,35 @@ async function drawSettings() {
     // loginJob: the sign-in under way (the board's job view); codeDraft: the code being typed, kept
     // across redraws so a look coming back does not wipe it.
     let adding = null, loginJob = null, codeDraft = '', lastD = null, loginTimer = 0;
+    // adding a Codex / Gemini plan is signing it in (2026-12-26): addAfter is the plan the sign-in under way will add
+    // ({provider, accountId, display}); whoTries counts the looks taken while a CLI has not said yet whether it is signed in
+    let addAfter = null, whoTries = 0, whoTimer = 0, whoSay = null;   /* whoSay: 重新檢查 was pressed for this one - what came of it is said */
+    const WHO_TRIES = 4, whoWaiting = () => whoTries < WHO_TRIES;
+    const addOf = (provider) => (addAfter && addAfter.provider === provider ? { add: { accountId: addAfter.accountId } } : {});
+    // The page is the newest on disk while the board still running may be an older one (it is restarted by hand). A board from
+    // before the Gemini sign-in takes provider 'gemini' for a Claude sign-in, and never says whether Gemini is signed in: it
+    // sends no geminiProject. Then nothing of the Gemini sign-in is offered, and its plans are added the way that board knows.
+    const gmCan = () => !!(lastD && typeof lastD.geminiProject === 'string');
     const loginLook = async () => {
       loginTimer = 0;
       if (!loginJob || !box.isConnected) return;
       const x = await api('/api/accounts', Object.assign({ login: 'look', job: loginJob.id }, cxOf(loginJob))).catch(() => null);
       if (!x || !box.isConnected || !loginJob) { if (box.isConnected && loginJob) loginTimer = setTimeout(loginLook, 3000); return; }
       if (!x.ok) { loginJob = Object.assign({}, loginJob, { state: 'failed', error: (x.data && x.data.error) || '這個登入已經結束' }); draw(x.data && x.data.accounts ? x.data : lastD); return; }
-      const was = loginJob.state + '|' + loginJob.url + '|' + (loginJob.code || '');
+      const was = loginJob.state + '|' + loginJob.url + '|' + (loginJob.code || '') + '|' + (loginJob.note || '');
       loginJob = x.data.job;
+      if (loginJob.state === 'done' && loginJob.provider === 'gemini') {
+        // Gemini signed in: the board asks its CLI again whether a conversation opens (a few seconds), so the row is drawn again once that is in
+        if (loginJob.addError) say('Gemini 已經登入，但沒有加進佇列：' + loginJob.addError, true); else say(loginJob.added ? '已登入，並加入「' + loginJob.added + '」，排在接力佇列最後' : 'Gemini 已經登入');
+        loginJob = null; adding = null; codeDraft = ''; addAfter = null; whoTries = 0;
+        draw(x.data); api('/api/accounts?who=1').then((y) => { if (y.ok && box.isConnected) draw(y.data); }).catch(() => {}); loadSideQuota(); return;
+      }
       if (loginJob.state === 'done' && loginJob.provider === 'codex') {
         // Codex signed in: the board asks Codex again who it is (who was forgotten), so the row
         // shows the email once that answer is in - the GET waits for it (2026-12-14)
-        say('Codex 已經登入');
-        loginJob = null; adding = null;
-        draw(x.data); api('/api/accounts').then((y) => { if (y.ok && box.isConnected) draw(y.data); }).catch(() => {}); loadSideQuota(); return;
+        if (loginJob.addError) say('Codex 已經登入，但沒有加進佇列：' + loginJob.addError, true); else say(loginJob.added ? '已登入，並加入「' + loginJob.added + '」，排在接力佇列最後' : 'Codex 已經登入');
+        loginJob = null; adding = null; addAfter = null; whoTries = 0;
+        draw(x.data); api('/api/accounts?who=1').then((y) => { if (y.ok && box.isConnected) draw(y.data); }).catch(() => {}); loadSideQuota(); return;
       }
       if (loginJob.state === 'done') {
         const a = loginJob.account || {}, note = copiedNote(loginJob.shared);
@@ -7113,26 +7128,55 @@ async function drawSettings() {
         loginJob = null; adding = null; codeDraft = '';
         draw(x.data); loadSideQuota(); return;
       }
-      if (loginJob.state + '|' + loginJob.url + '|' + (loginJob.code || '') !== was || loginJob.state !== 'waiting') draw(x.data);
-      if (loginJob && (loginJob.state === 'waiting' || loginJob.state === 'checking')) loginTimer = setTimeout(loginLook, 2000);
+      if (loginJob.state + '|' + loginJob.url + '|' + (loginJob.code || '') + '|' + (loginJob.note || '') !== was || loginJob.state !== 'waiting') draw(x.data);
+      if (loginJob && (loginJob.state === 'waiting' || loginJob.state === 'checking' || loginJob.state === 'starting')) loginTimer = setTimeout(loginLook, loginJob.state === 'starting' ? 1000 : 2000);   /* (starting: Gemini's CLI takes seconds to give the link - looked at until it has) */
     };
     // Codex's own sign-in (lib/codexlogin.js, 2026-12-14): a link and a one-time code, typed on any device
-    const cxOf = (j) => (j && j.provider === 'codex' ? { provider: 'codex' } : {});
+    const cxOf = (j) => (j && (j.provider === 'codex' || j.provider === 'gemini') ? { provider: j.provider } : {});
     const loginBusy = () => !!(loginJob && (loginJob.state === 'waiting' || loginJob.state === 'checking' || loginJob.state === 'starting'));
-    const startCodexLogin = async () => {
+    // add: the plan to add once signed in (null: none; left out: the one the last start carried - a second try)
+    const startCodexLogin = async (add) => {
+      if (add !== undefined) addAfter = add;
       adding = 'codexlogin'; loginJob = { state: 'starting', provider: 'codex' }; const mine = loginJob; draw(lastD);
-      const x = await api('/api/accounts', { login: 'start', provider: 'codex' }).catch(() => ({ ok: false, data: {} }));
+      const x = await api('/api/accounts', Object.assign({ login: 'start', provider: 'codex' }, addOf('codex'))).catch(() => ({ ok: false, data: {} }));
       if (loginJob !== mine) { if (x.ok && x.data.job && !x.data.already) api('/api/accounts', { login: 'cancel', job: x.data.job.id, provider: 'codex' }).catch(() => null); return; }   /* (取消 pressed before it had begun: not left running) */
       if (!x.ok) { loginJob = { state: 'failed', provider: 'codex', error: (x.data && x.data.error) || 'Codex 登入開不起來' }; draw(lastD); return; }
       loginJob = x.data.job; draw(x.data);
       clearTimeout(loginTimer); loginTimer = setTimeout(loginLook, 600);
     };
+    // Gemini's sign-in (lib/geminilogin.js, 2026-12-26): Google's page gives a code, pasted here - on this computer or a phone.
+    // project: the Google Cloud project to use from now on ('' = none); left out = the one already kept
+    const startGeminiLogin = async (project, add) => {
+      if (add !== undefined) addAfter = add;
+      adding = 'geminilogin'; loginJob = { state: 'starting', provider: 'gemini' }; codeDraft = ''; const mine = loginJob; draw(lastD);
+      const x = await api('/api/accounts', Object.assign({ login: 'start', provider: 'gemini' }, typeof project === 'string' ? { project } : {}, addOf('gemini'))).catch(() => ({ ok: false, data: {} }));
+      if (loginJob !== mine) { if (x.ok && x.data.job && !x.data.already) api('/api/accounts', { login: 'cancel', job: x.data.job.id, provider: 'gemini' }).catch(() => null); return; }   /* (取消 pressed before it had begun: not left running) */
+      if (!x.ok) { const why = (x.data && x.data.error) || 'Gemini 登入開不起來'; loginJob = { state: 'failed', provider: 'gemini', error: why, kind: /專案 ID/.test(why) ? 'project' : '' }; draw(lastD); return; }
+      loginJob = x.data.job; draw(x.data);
+      clearTimeout(loginTimer); loginTimer = setTimeout(loginLook, 600);
+    };
+    // An API key plan is not signed in by the Google / ChatGPT sign-in: no 登入 on it anywhere - the add list and the
+    // lines of the queue alike (review 2026-12-27: the queue line still had it). How the key gets to the CLI is said
+    // instead, with what to do next (tail): 重新檢查 on the add list; a line of the queue is looked at again by itself.
+    const keyPlan = (item) => item.accountId === 'api-key';
+    const keyHow = (provider, tail) => (provider === 'gemini'
+      ? '這個方案用 API key，不經過 Google 帳號登入，看板也不經手金鑰。把金鑰交給 Gemini 的做法（擇一）：在你的使用者資料夾（家目錄）的 .env 檔加一行 GEMINI_API_KEY=你的金鑰；或設成環境變數 GEMINI_API_KEY，設完要把看板和開它的程式（例如 Claude Code）都關掉重開。只寫在某個專案資料夾 .env 裡的金鑰，看板看不到：它是在家目錄問 Gemini 的。'
+      : '這個方案用 API key，不經過 ChatGPT 登入，看板也不經手金鑰。在終端機用 Codex 自己的指令 codex login --with-api-key 登入（金鑰由它讀取）。') + tail;
+    // the 登入 button on a Gemini line of the queue: there when its CLI says it is signed out - and when the CLI never
+    // said (asked a few times over, whoTries), so that line is not left with nothing to press
+    const gmGo = (item) => {
+      if (item.provider !== 'gemini' || keyPlan(item) || !gmCan() || item.installed === false || (item.who ? item.who.loggedIn === true : whoWaiting())) return null;
+      const go = el('button', 'btn', '登入'); go.type = 'button'; go.setAttribute('aria-label', '登入 Gemini'); go.dataset.gmlogin = '1';
+      go.disabled = loginBusy();
+      go.addEventListener('click', () => startGeminiLogin(undefined, null));
+      return go;
+    };
     // the 登入 button on a Codex row that Codex says is signed out (the queue, and the add list)
     const cxGo = (item) => {
-      if (item.provider !== 'codex' || !item.who || item.who.loggedIn !== false) return null;
+      if (item.provider !== 'codex' || keyPlan(item) || !item.who || item.who.loggedIn !== false) return null;
       const go = el('button', 'btn', '登入'); go.type = 'button'; go.setAttribute('aria-label', '登入 Codex'); go.dataset.cxlogin = '1';
       go.disabled = loginBusy();
-      go.addEventListener('click', () => startCodexLogin());
+      go.addEventListener('click', () => startCodexLogin(null));
       return go;
     };
     const startLogin = async (accountId) => {
@@ -7166,7 +7210,7 @@ async function drawSettings() {
           t.append(el('div', 'ar-x', name), el('div', 'hint', what));
           const b = el('button', 'btn', k === 'claude' ? '登入並加入' : '選方案'); b.type = 'button';
           b.dataset.addkind = k; b.setAttribute('aria-label', (k === 'claude' ? '登入並加入：' : '選方案：') + name);
-          b.addEventListener('click', () => { if (k === 'claude') startLogin(''); else { adding = k; draw(lastD); } });
+          b.addEventListener('click', () => { if (k === 'claude') startLogin(''); else { adding = k; whoTries = 0; draw(lastD); } });   /* (whoTries: the looks used up on another kind do not count against this one - review 2026-12-26) */
           row.append(t, b); area.append(row);
         }
         const row = el('div', 'pathrow'); row.append(back('取消', null)); area.append(row);
@@ -7176,24 +7220,7 @@ async function drawSettings() {
         const name = provWord(adding);
         head('加入 ' + name + ' 的方案');
         const addable = (d.sources || []).filter((i) => i.provider === adding && !i.inQueue);
-        if (!addable.length) area.append(el('p', 'hint', name + ' 的方案都已經在接力佇列裡了。'));
-        for (const item of addable) {
-          const row = el('div', 'auth-row'), t = el('div', 'ar-t');
-          { const wl = whoLine(item.who, item.display, item.provider === 'codex'); t.append(el('div', 'ar-x', item.display)); if (wl) t.append(wl); }
-          t.append(el('div', 'hint', stat(item) + (item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '')));
-          if (item.installed === false) {   /* not on this computer: not offered (asked 2026-12-23; the board refuses it too) - how to install is on the line above, and looking again is what is left to do */
-            const again = el('button', 'btn', '重新檢查'); again.type = 'button'; again.setAttribute('aria-label', '重新檢查裝好了沒：' + item.display);
-            again.addEventListener('click', async () => {
-              again.disabled = true;
-              const x = await api('/api/accounts').catch(() => ({ ok: false, data: {} }));
-              if (!x.ok) { again.disabled = false; return say((x.data && x.data.error) || '看板沒有回應', true); }
-              const now = (x.data.sources || []).find((i) => i.id === item.id);
-              say(now && now.installed === false ? '還是沒找到 ' + name + ' CLI。剛裝好的話，等一分鐘再檢查一次' : name + ' 裝好了，可以加入佇列', !!(now && now.installed === false));
-              draw(x.data);
-            });
-            row.append(t, again); area.append(row); continue;
-          }
-          const cg = cxGo(item);   /* signed out: sign in first, right here (2026-12-14) */
+        const addBtn = (item) => {
           const b = el('button', 'btn', '加入佇列'); b.type = 'button';
           b.setAttribute('aria-label', '加入佇列：' + item.display);
           b.addEventListener('click', async () => {
@@ -7202,15 +7229,137 @@ async function drawSettings() {
             say('已加入「' + item.display + '」，排在接力佇列最後');
             adding = null; draw(x.data); loadSideQuota();
           });
-          row.append(t); if (cg) row.append(cg); row.append(b); area.append(row);
+          return b;
+        };
+        if (!addable.length) area.append(el('p', 'hint', name + ' 的方案都已經在接力佇列裡了。'));
+        for (const item of addable) {
+          const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+          { const wl = whoLine(item.who, item.display, outWord(item), item.provider === 'gemini' && !keyPlan(item) && gmCan() ? '登入並加入' : ''); t.append(el('div', 'ar-x', item.display)); if (wl) t.append(wl); }
+          t.append(el('div', 'hint', stat(item) + (item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '')));
+          if (item.installed === false) {   /* not on this computer: not offered (asked 2026-12-23; the board refuses it too) - how to install is on the line above, and looking again is what is left to do */
+            const again = el('button', 'btn', '重新檢查'); again.type = 'button'; again.setAttribute('aria-label', '重新檢查裝好了沒：' + item.display);
+            again.addEventListener('click', async () => {
+              again.disabled = true;
+              const x = await api('/api/accounts?who=1').catch(() => ({ ok: false, data: {} }));
+              if (!x.ok) { again.disabled = false; return say((x.data && x.data.error) || '看板沒有回應', true); }
+              const now = (x.data.sources || []).find((i) => i.id === item.id);
+              say(now && now.installed === false ? '還是沒找到 ' + name + ' CLI。剛裝好的話，等一分鐘再檢查一次' : name + ' 裝好了，可以加入佇列', !!(now && now.installed === false));
+              draw(x.data);
+            });
+            row.append(t, again); area.append(row); continue;
+          }
+          // Codex / Gemini: adding it is signing it in (asked 2026-12-13, said again 2026-12-26). Known to be signed in:
+          // 加入佇列, as before. Anything else: 登入並加入 only - the board adds it when the sign-in ends well, a sign-in
+          // cancelled adds nothing. While its CLI has not said yet (it takes seconds), neither button: it is being asked.
+          if ((item.provider === 'codex' || (item.provider === 'gemini' && gmCan())) && !(item.who && item.who.loggedIn === true)) {
+            if (!item.who && whoWaiting()) { const w = el('div', 'hint', '正在確認 ' + name + ' 有沒有登入…'); w.dataset.whowait = item.provider; t.append(w); row.append(t); area.append(row); continue; }
+            // 重新檢查: its CLI is asked again, now - after a sign-in made outside the board (an API key, a terminal), and
+            // when the CLI gave no answer (the looks above are used up: nothing asks again by itself)
+            const again = el('button', 'btn', '重新檢查'); again.type = 'button'; again.dataset.recheck = item.provider;
+            again.setAttribute('aria-label', '重新檢查登入了沒：' + item.display);
+            again.addEventListener('click', async () => {
+              again.disabled = true;
+              const x = await (gmCan() ? api('/api/accounts', { recheck: item.provider }) : api('/api/accounts')).catch(() => ({ ok: false, data: {} }));   /* (a board from before this: it has no recheck, a look is what it can do) */
+              if (!x.ok) { again.disabled = false; return say((x.data && x.data.error) || '看板沒有回應', true); }
+              whoTries = 0; whoSay = item.provider; draw(x.data);
+            });
+            // An API key plan: the board signs nobody in with a key and never holds one, so no 登入並加入 here (it is the
+            // Google / ChatGPT sign-in, another way in than the plan names - review 2026-12-26). How to hand the key to
+            // the CLI is said, and 重新檢查 looks again; signed in, the row reads 加入佇列 like any other.
+            if (keyPlan(item) && item.who) {
+              const how = el('p', '', keyHow(item.provider, '弄好後按「重新檢查」。'));
+              how.dataset.keyhow = item.provider; t.append(how);   /* (plain text, not .hint: what to do is never folded) */
+              row.append(t, again); area.append(row); continue;
+            }
+            // ...and when its CLI gave no answer: not known is not signed out, and there is no sign-in the board could
+            // offer - 加入佇列 is beside 重新檢查 (the board takes a plan not known to be signed out), so the row is not
+            // left with nothing to add it by (review 2026-12-27)
+            if (keyPlan(item)) {
+              const w = el('div', 'hint', '問不到 ' + name + ' 有沒有登入。金鑰已經交給 ' + name + ' 的話可以直接按「加入佇列」；想再確認一次按「重新檢查」'); w.dataset.whounknown = item.provider; t.append(w);
+              row.append(t, again, addBtn(item)); area.append(row); continue;
+            }
+            if (!item.who) { const w = el('div', 'hint', '問不到 ' + name + ' 有沒有登入。已經登入的話按「重新檢查」；還沒有就按「登入並加入」'); w.dataset.whounknown = item.provider; t.append(w); }
+            const go = el('button', 'btn', '登入並加入'); go.type = 'button'; go.dataset.loginadd = item.provider;
+            go.setAttribute('aria-label', '登入並加入：' + item.display);
+            go.disabled = loginBusy();
+            const plan = { provider: item.provider, accountId: item.accountId, display: item.display };
+            go.addEventListener('click', () => (item.provider === 'gemini' ? startGeminiLogin(undefined, plan) : startCodexLogin(plan)));
+            row.append(t, again, go);   /* (重新檢查 on a row known to be signed out too: after a sign-in made in a terminal - review 2026-12-26) */
+            area.append(row); continue;
+          }
+          row.append(t, addBtn(item)); area.append(row);
         }
         const row = el('div', 'pathrow'); row.append(back('返回', 'pick')); area.append(row);
+        return area;
+      }
+      if (adding === 'geminilogin') {
+        const j = loginJob || { state: 'starting', provider: 'gemini' };
+        head('登入 Gemini');
+        const live = el('div', 'acct-login'); live.setAttribute('role', 'status');
+        const kept = String((d && d.geminiProject) || '');
+        if (addAfter && addAfter.provider === 'gemini' && j.state !== 'cancelled') { const w = el('p', '', '登入成功後，「' + addAfter.display + '」會自動加入接力佇列；取消或沒登入成功就不會加入。'); w.dataset.addnote = '1'; live.append(w); }   /* (plain text, not .hint: what pressing this leads to is never folded) */
+        if (j.state === 'starting') live.append(el('p', 'hint', '正在向 Gemini 要登入連結…'));
+        else if (j.state === 'waiting') {
+          if (j.note) live.append(el('div', 'banner warn', '⚠ ' + j.note));
+          live.append(el('p', '', '在這台電腦或手機打開 Google 登入頁，用要給 Gemini 用的 Google 帳號登入。登入完，頁面會給一段代碼，貼到下面送出。連結 5 分鐘內有效。'));   /* (plain text, not .hint: the steps to take are never folded) */
+          if (j.url) { const a = el('a', '', '打開 Google 登入頁'); a.href = j.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.dataset.gmurl = '1'; const p = el('p', ''); p.append(a); live.append(p); }
+          const row = el('div', 'pathrow'), inp = noMic(el('input')), go = el('button', 'btn', '送出代碼');
+          inp.placeholder = '貼上 Google 頁面給的代碼'; inp.setAttribute('aria-label', 'Google 頁面給的代碼'); inp.autocomplete = 'off'; inp.spellcheck = false;
+          inp.value = codeDraft; inp.dataset.gmcode = '1';
+          inp.addEventListener('input', () => { codeDraft = inp.value; });
+          go.type = 'button';
+          const send = async () => {
+            if (!inp.value.trim()) return say('先把 Google 頁面給的代碼貼上', true);
+            go.disabled = true;
+            const x = await api('/api/accounts', { login: 'code', job: j.id, code: inp.value, provider: 'gemini' }).catch(() => ({ ok: false, data: {} }));
+            go.disabled = false;
+            if (!x.ok) return say((x.data && x.data.error) || '代碼送不進去', true);
+            codeDraft = ''; inp.value = ''; say('代碼送出了，正在跟 Google 確認');
+            if (x.data.job) { loginJob = x.data.job; draw(x.data); }
+            clearTimeout(loginTimer); loginTimer = setTimeout(loginLook, 800);
+          };
+          go.addEventListener('click', send);
+          inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) send(); });
+          row.append(inp, go); live.append(row);
+          if (kept) live.append(el('p', 'hint', '會用的 Google Cloud 專案：' + kept));
+          { const sw = el('p', '', '登入完成後，這台電腦的 Gemini CLI 會改用這個 Google 帳號（原本設成用 API key 或 Vertex 的話，會被換成 Google 帳號登入）。'); sw.dataset.gmswitch = '1'; live.append(sw); }   /* (plain text, not .hint: it changes the user's own Gemini settings - lib/geminilogin.js) */
+        } else if (j.state === 'checking') live.append(el('p', 'hint', '正在跟 Google 確認代碼，再確認 Gemini 開不開得了對話（最多一分多鐘）…'));
+        else if (j.state === 'failed') live.append(el('div', 'banner warn', '⚠ ' + (j.error || 'Gemini 沒登入成功')));   /* (a banner: never folded) */
+        else if (j.state === 'cancelled') live.append(el('p', 'hint', '已取消這次登入。'));
+        area.append(live);
+        const row = el('div', 'pathrow');
+        if (j.state === 'waiting' || j.state === 'starting' || j.state === 'checking') {
+          const c = el('button', 'btn', '取消'); c.type = 'button';
+          c.addEventListener('click', async () => {
+            clearTimeout(loginTimer);
+            if (j.id) await api('/api/accounts', { login: 'cancel', job: j.id, provider: 'gemini' }).catch(() => null);
+            if (addAfter && addAfter.provider === 'gemini') say('已取消，沒有加入「' + addAfter.display + '」');
+            loginJob = null; adding = null; codeDraft = ''; addAfter = null; draw(lastD);
+          });
+          row.append(c);
+        } else {
+          if (j.state === 'failed') {
+            // the Google Cloud project: what a company, school or Workspace account and a Code Assist licence need on top of the sign-in
+            const prow = el('div', 'pathrow'), pin = noMic(el('input')), again = el('button', 'btn', j.kind === 'project' ? '用這個專案再登入' : '再試一次');
+            pin.placeholder = 'Google Cloud 專案 ID（例如 my-team-123；不需要就留空）'; pin.setAttribute('aria-label', 'Google Cloud 專案 ID'); pin.autocomplete = 'off'; pin.spellcheck = false;
+            pin.value = kept; pin.dataset.gmproject = '1';
+            again.type = 'button'; again.dataset.gmagain = '1';
+            const retry = () => startGeminiLogin(pin.value.trim());
+            again.addEventListener('click', retry);
+            pin.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) retry(); });
+            prow.append(pin, again); area.append(prow);
+            area.append(el('p', 'hint', '公司、學校、Workspace 的 Google 帳號和 Code Assist 授權，要另外指定 Google Cloud 專案才能用 Gemini；個人的付費方案通常不用填。專案 ID 在 Google Cloud 主控台首頁的「專案資訊」。'));
+          }
+          row.append(back('關閉', null));
+        }
+        area.append(row);
         return area;
       }
       if (adding === 'codexlogin') {
         const j = loginJob || { state: 'starting', provider: 'codex' };
         head('登入 Codex');
         const live = el('div', 'acct-login'); live.setAttribute('role', 'status');
+        if (addAfter && addAfter.provider === 'codex' && j.state !== 'cancelled') { const w = el('p', '', '登入成功後，「' + addAfter.display + '」會自動加入接力佇列；取消或沒登入成功就不會加入。'); w.dataset.addnote = '1'; live.append(w); }   /* (plain text, not .hint: what pressing this leads to is never folded) */
         if (j.state === 'starting' || (j.state === 'waiting' && !j.code)) live.append(el('p', 'hint', '正在向 Codex 要登入代碼…'));
         else if (j.state === 'waiting') {
           live.append(el('p', '', '在這台電腦或手機打開登入頁，用要給 Codex 用的 ChatGPT 帳號登入，再輸入下面這組代碼。代碼 15 分鐘內有效，輸入完這裡會自動完成。'));   /* (plain text, not .hint: the steps to take are never folded) */
@@ -7230,7 +7379,8 @@ async function drawSettings() {
           c.addEventListener('click', async () => {
             clearTimeout(loginTimer);
             if (j.id) await api('/api/accounts', { login: 'cancel', job: j.id, provider: 'codex' }).catch(() => null);
-            loginJob = null; adding = null; draw(lastD);
+            if (addAfter && addAfter.provider === 'codex') say('已取消，沒有加入「' + addAfter.display + '」');
+            loginJob = null; adding = null; addAfter = null; draw(lastD);
           });
           row.append(c);
         } else {
@@ -7292,10 +7442,61 @@ async function drawSettings() {
       area.append(row);
       return area;
     };
+    const whoUnsaid = (d) => whoRows(d).some((i) => !i.who);
+    const signing = () => loginBusy() || adding === 'geminilogin' || adding === 'codexlogin' || adding === 'claude';   /* (a sign-in panel is up - what is typed in it is not drawn over; one that failed and was closed is over) */
+    // A row that reads signed out (or not known) is looked at again by itself, slowly (review 2026-12-26: with the settings left open
+    // nothing asked again, so a sign-in made in a terminal never showed). The board asks the CLI again only every few
+    // minutes (server.js geminiWho); a look in between costs nothing, and the page is drawn again only when what a
+    // row says about being signed in has changed. Not while the page is hidden.
+    const WHO_SLOW_MS = 20000;
+    // (the rows on the page only - the queue, and the add list of the kind being picked; and a look taken with no
+    // Gemini row among them says so (only=codex below): a Gemini that is merely installed, with no row drawn, is not
+    // kept being asked by a settings page left open on a signed-out Codex)
+    const whoRows = (d) => (d.queue || []).concat(adding === 'codex' || adding === 'gemini' ? (d.sources || []).filter((i) => i.provider === adding && !i.inQueue) : []).filter((i) => (i.provider === 'codex' || (i.provider === 'gemini' && typeof d.geminiProject === 'string')) && i.installed !== false);   /* (a board from before the Gemini sign-in never says: gmCan above) */
+    const whoOut = (d) => whoRows(d).some((i) => !i.who || i.who.loggedIn === false);   /* signed out, or its CLI gave no answer: either may have changed since */
+    const whoKey = (d) => JSON.stringify(whoRows(d).map((i) => [i.id, i.inQueue === false ? 0 : 1, i.who ? i.who.loggedIn : null, i.who ? i.who.needs || '' : '']));
+    const whoLook = (d) => {
+      clearTimeout(whoTimer);
+      if (signing()) return;
+      const fast = whoWaiting() && whoUnsaid(d);
+      if (!fast && !whoOut(d)) return;
+      whoTimer = setTimeout(async () => {
+        if (!box.isConnected || signing()) return;
+        if (!fast && document.hidden) return whoLook(lastD);
+        const a = document.activeElement;
+        if (a && box.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return whoLook(lastD);   /* (being typed in: not drawn over, looked at later) */
+        if (dragging()) return whoLook(lastD);   /* (a queue row is being dragged: it is not taken from under the finger) */
+        if (fast) whoTries++;
+        // (only=codex: no Gemini row is on the page - the board then does not take this look for a reason to start Gemini's CLI again)
+        const x = await api('/api/accounts?who=1' + (whoRows(lastD).some((i) => i.provider === 'gemini') ? '' : '&only=codex')).catch(() => null);
+        if (!box.isConnected || signing()) return;
+        // An answer that cannot be drawn now - a queue row is being dragged, or typing began while the look was on its
+        // way - is as if the look had not been taken: what the page holds (lastD) stays as it is and the look is not
+        // counted, so the next one, once the drag or the typing is over, finds the change and draws it. (Kept in
+        // lastD but not drawn, the rows stayed at 正在確認… with nothing new left to draw them for - review 2026-12-27.)
+        { const a2 = document.activeElement; if (dragging() || (a2 && box.contains(a2) && /^(INPUT|TEXTAREA|SELECT)$/.test(a2.tagName))) { if (fast) whoTries = Math.max(0, whoTries - 1); return whoLook(lastD); } }
+        if (!fast && !(x && x.ok && whoKey(x.data) !== whoKey(lastD))) return whoLook(lastD);   /* (nothing new about who is signed in: the page is left as it is) */
+        // the page was not asked to change: the button that has the focus has it again once it is drawn anew
+        const keyOf = (b) => b.getAttribute('aria-label') || b.textContent, all = (k) => [...box.querySelectorAll('button')].filter((b) => keyOf(b) === k);
+        const f = document.activeElement, held = f && f.tagName === 'BUTTON' && box.contains(f) ? [keyOf(f), all(keyOf(f)).indexOf(f)] : null;
+        draw(x && x.ok ? x.data : lastD);
+        if (held) { const to = all(held[0])[held[1]]; if (to && !to.disabled) to.focus({ preventScroll: true }); }
+      }, fast ? 2000 : WHO_SLOW_MS);
+    };
+    const dragging = () => document.documentElement.classList.contains('drag-moving');
+    // 重新檢查 was pressed: what its CLI says now is said once, when it is known (or when the looks are used up)
+    const whoTell = (d) => {
+      if (!whoSay) return;
+      const it = (d.sources || []).concat(d.queue || []).find((i) => i.provider === whoSay), name = provWord(whoSay);
+      if (it && it.who) { say(it.who.loggedIn ? name + ' 已經登入' + (it.inQueue === false ? '，可以加入佇列了' : '') : it.who.needs === 'project' ? name + ' 還不能用：Google 帳號登入了，但還缺 Google Cloud 專案' : name + ' 還沒登入', !it.who.loggedIn); whoSay = null; }   /* (needs: as the row says it - review 2026-12-27) */
+      else if (!it || !whoWaiting()) { say('還是問不到 ' + name + ' 有沒有登入', true); whoSay = null; }
+    };
     const draw = (d, focus, focusAdd) => {
       if (!d) return;
       lastD = d;
       box.textContent = '';
+      whoLook(d);   /* (after the box is cleared, as tests/page.test.js reads this function's first lines: neither looks at what is drawn) */
+      whoTell(d);
       // a copied settings file changed on both sides at once is not overwritten; it is said here,
       // where the accounts are, not left silent (2026-12-15)
       for (const s of (Array.isArray(d.sharedSync) ? d.sharedSync : []).filter((x) => x && (x.how === 'conflict' || x.how === 'invalid' || x.how === 'failed' || x.how === 'kept'))) {
@@ -7384,7 +7585,10 @@ async function drawSettings() {
           qx.append(qm, item.display + (item.current ? '（目前）' : item.next ? '（下一個）' : '') + (item.enabled ? '' : '（已停用）'));
           t.append(qx,
             el('div', 'hint', stat(item) + (item.provider !== 'claude' && item.installed === false && features[item.provider] && features[item.provider].installHint ? '。' + features[item.provider].installHint.replace(/。+$/, '') : '')));   /* the board's install hint, not a hand-written copy, its own full stop taken off so the label words after it do not double it (2026-12-11) */
-          { const wl = whoLine(item.who, item.display, item.provider === 'codex'); if (wl) t.insertBefore(wl, t.children[1]); }   /* which account this item runs as (2026-12-14) */
+          { const wl = whoLine(item.who, item.display, outWord(item), item.provider === 'gemini' && !keyPlan(item) && gmCan() && item.installed !== false ? '登入' : ''); if (wl) t.insertBefore(wl, t.children[1]); }   /* which account this item runs as (2026-12-14) */
+          if ((item.provider === 'codex' || (item.provider === 'gemini' && gmCan())) && keyPlan(item) && item.installed !== false && item.who && item.who.loggedIn === false) {
+            const how = el('p', '', keyHow(item.provider, '弄好後，這一列幾分鐘內會自己變成已登入。')); how.dataset.keyhow = item.provider; t.append(how);   /* (plain text: what to do is never folded) */
+          }
           // Drag to reorder (2026-12-11), with the pointer's own events as the side nav's drag does, so a
           // finger works too; the ↑↓ buttons stay for anyone who would rather press. Only the handle
           // starts it, so the row's buttons and the page's scrolling are untouched. Letting go sends the
@@ -7417,7 +7621,7 @@ async function drawSettings() {
             onAlt: (dir) => saveQueue(queueMoved(d.queue, item.id, dir), [item.id, 'grip']),
           });
           row.append(hg, t);
-          { const cg = cxGo(item); if (cg) row.append(cg); }   /* Codex signed out: 登入 before the order buttons (2026-12-14) */
+          { const cg = cxGo(item) || gmGo(item); if (cg) row.append(cg); }   /* Codex signed out, a Gemini not known to be signed in: 登入 before the order buttons (2026-12-14, 2026-12-26) */
           const mk = (label, title, fn, off, act) => { const b = el('button', 'btn', label); b.type = 'button'; b.title = title; b.setAttribute('aria-label', title + '：' + item.display); b.disabled = !!off; if (act) { b.dataset.qid = item.id; b.dataset.qact = act; } b.addEventListener('click', fn); row.append(b); };   /* the regular button, as the account rows above: one editor, one height (DESIGN 設定裡的來源列, 2026-12-11) */
           mk('↑', '往上移', () => saveQueue(queueMoved(d.queue, item.id, -1), [item.id, 'up']), at === 0, 'up');
           mk('↓', '往下移', () => saveQueue(queueMoved(d.queue, item.id, 1), [item.id, 'down']), at === d.queue.length - 1, 'down');
@@ -7438,7 +7642,7 @@ async function drawSettings() {
       thr.append(lab, num); box.append(thr);
       if (focus) { const find = (act) => box.querySelector('[data-qid="' + CSS.escape(focus[0]) + '"][data-qact="' + act + '"]'); const el2 = find(focus[1]); const to = el2 && !el2.disabled ? el2 : find('grip'); if (to && !to.disabled) to.focus({ preventScroll: true }); }   /* moved to an end: that arrow is disabled now, the handle takes the focus */
     };
-    api('/api/accounts').then((x) => { if (x.ok) draw(x.data); else box.append(el('p', 'hint', '讀不到帳號佇列')); }).catch(() => box.append(el('p', 'hint', '看板沒有回應')));
+    api('/api/accounts?who=1').then((x) => { if (x.ok) draw(x.data); else box.append(el('p', 'hint', '讀不到帳號佇列')); }).catch(() => box.append(el('p', 'hint', '看板沒有回應')));
     // The asset ledger (2026-12-18): every Claude asset, per-provider status.
     // Red = cannot cross, yellow = crosses degraded; said here and before a
     // switch/relay, not discovered after. Its own container on the pane, below
@@ -17885,8 +18089,11 @@ const whoText = (w) => !w ? '' : !w.loggedIn ? '還沒登入' : w.kind !== undef
 // the 登入 line under a row's name: its own line (.ar-who, not a .hint - never folded behind 更多), and left out
 // when the name already says it (an account named after its email, with its plan)
 // a row's status words; a Codex its who line already says is signed out does not say 未登入 twice (2026-12-14)
-const stat = (item) => (item.provider === 'codex' && item.who && item.who.loggedIn === false && item.status === '未登入' ? '' : item.status);
-const whoLine = (w, name, isCodex) => { if (!w) return null; const t = w.loggedIn ? '登入：' + whoText(w) : isCodex ? 'Codex 還沒登入' : ''; if (!t || (w.loggedIn && w.email && String(name || '').includes(w.email) && (!w.plan || String(name).includes(w.plan)))) return null; return el('div', 'ar-who', t); };
+const stat = (item) => ((item.provider === 'codex' || item.provider === 'gemini') && item.who && item.who.loggedIn === false && item.status === '未登入' ? '' : item.status);
+// the provider whose CLI was asked whether it is signed in, by name ('' : nobody asks - Copilot)
+const outWord = (item) => (item.provider === 'codex' ? 'Codex' : item.provider === 'gemini' ? 'Gemini' : '');
+// out: that name, for the line said when it is signed out. Gemini's CLI does not say who is signed in: 已登入, no address
+const whoLine = (w, name, out, go) => { if (!w) return null; const t = w.loggedIn ? (w.kind !== undefined && !w.email && !w.kind ? '已登入' : '登入：' + whoText(w)) : out ? (w.needs === 'project' && go ? out + ' 還不能用：Google 帳號登入了，但還缺 Google Cloud 專案。按「' + go + '」，照畫面填專案 ID' : out + ' 還沒登入') : '';   /* (needs 'project': lib/whoami.js; go: the button on that row to give the project by - a row without one, an API key plan's, is not told to press it - review 2026-12-27) */ if (!t || (w.loggedIn && w.email && String(name || '').includes(w.email) && (!w.plan || String(name).includes(w.plan)))) return null; return el('div', 'ar-who', t); };
 function queueMoved(list, id, dir) {
   const out = (list || []).slice(), at = out.findIndex((i) => i.id === id), to = at + dir;
   if (at < 0 || to < 0 || to >= out.length) return out;
@@ -17968,10 +18175,10 @@ function acctPop(line, queue, swap) {
   for (const item of queue) {
     // used up is not blocked by hand, any provider (its window may have reset
     // since the figures, as a Claude account always could); only what cannot
-    // run at all is: disabled, not installed, Codex signed out, Claude unsigned
+    // run at all is: disabled, not installed, Codex or Gemini signed out, Claude unsigned
     const blocked = !item.current && (!item.enabled
       || (item.provider === 'codex' && (item.installed === false || item.signedIn === false || (item.installed === undefined && !item.usable && !item.usedUp)))
-      || ((item.provider === 'copilot' || item.provider === 'gemini') && (item.installed === false || (item.installed === undefined && !item.usable && !item.usedUp)))
+      || ((item.provider === 'copilot' || item.provider === 'gemini') && (item.installed === false || (item.provider === 'gemini' && item.signedIn === false) || (item.installed === undefined && !item.usable && !item.usedUp)))
       || (item.provider === 'claude' && !item.signedIn));
     const w = item.who && item.who.loggedIn && !(item.provider === 'claude' && !item.signedIn) ? whoText(item.who) : '';   /* cannot be picked: the reason, not the email */
     const sub = item.current ? ['目前', w].filter(Boolean).join(' · ')

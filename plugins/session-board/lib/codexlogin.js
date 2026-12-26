@@ -30,11 +30,19 @@ function killTree(p, spawn = realSpawn, platform = process.platform, now = false
     if (now) endNow(p); else endSoon(p, spawn);
     return;
   }
+  // Not Windows: a program started in a group of its own (_boardGroup: set by whoever started it detached, and only
+  // for a real spawn - the made-up pid of a test's spawn is never ended by number) ends with everything it started.
+  // Gemini's own MCP servers stayed behind otherwise (review 2026-12-26; lib/shell.js killTree does the same for a
+  // conversation). One that has left already is not ended by number: that number may be another program's by now.
+  const left = (p.exitCode !== null && p.exitCode !== undefined) || !!p.signalCode;
+  if (p._boardGroup && Number.isInteger(p.pid) && p.pid > 0 && !left) { try { process.kill(-p.pid, 'SIGKILL'); } catch (e) {} }
   try { p.kill(); } catch (e) {}
 }
+// what to start a program with so that killTree above ends it with what it started (not Windows, a real spawn only)
+const grouped = (spawn, platform = process.platform) => platform !== 'win32' && !!(spawn && spawn._real);
 
 class CodexLogin {
-  // o: {codexBin() -> path|null, spawnPlan(bin, args), spawn, now, platform, onSignedIn()}
+  // o: {codexBin() -> path|null, spawnPlan(bin, args), spawn, now, platform, onSignedIn(jobId)}
   constructor(o) {
     this.codexBin = o.codexBin || (() => null);
     this.spawnPlan = o.spawnPlan || ((bin, args) => ({ file: bin, args, opts: {} }));
@@ -75,7 +83,7 @@ class CodexLogin {
     p.on('exit', (code) => {
       job.proc = null;
       if (job.state !== 'waiting') return;
-      if (code === 0) { this._end(job, 'done', ''); try { this.onSignedIn(); } catch (e) {} }
+      if (code === 0) { this._end(job, 'done', ''); try { this.onSignedIn(job.id); } catch (e) {} }
       else this._end(job, 'failed', this._why(job.out));
     });
     job.timer = setTimeout(() => { if (job.state === 'waiting') { killTree(job.proc, this.spawn, this.platform); job.proc = null; this._end(job, 'failed', '代碼過期了（15 分鐘），已經取消；要的話再按一次登入'); } }, LOGIN_MS);
@@ -105,4 +113,4 @@ class CodexLogin {
   }
 }
 
-module.exports = { CodexLogin, killTree, LOGIN_MS };
+module.exports = { CodexLogin, killTree, grouped, LOGIN_MS };

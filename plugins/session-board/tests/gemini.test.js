@@ -948,3 +948,113 @@ test('red-blue 2026-12-22: load not-found says context loss; failed unstick keep
   await new Promise((r) => setImmediate(r));
   ch3.shutdown();
 });
+
+// ---- 2026-12-26: a Gemini turn and the sign-in ----
+// A fake `gemini --acp` that is not signed in, saying what Gemini CLI 0.74.1 said (measured): how 'nokey' - no sign-in
+// was ever made, session/new answers "Gemini API key is missing or not configured."; how 'asks' - its settings name
+// the Google sign-in and the credentials are gone, so it starts that sign-in in the middle of the protocol and waits
+// for a code; how 'ok' - a conversation opens and the turn is answered.
+function fakeGeminiAuth(how) {
+  const calls = [];
+  const spawn = (bin, args, opts) => {
+    const { EventEmitter } = require('events');
+    const p = new EventEmitter(); p.pid = 7300 + calls.length; p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.unref = () => {};
+    const call = { env: opts.env, sent: [], killed: false, ended: false }; calls.push(call);
+    let over = false; const exit = (code) => { if (!over) { over = true; setImmediate(() => p.emit('exit', code)); } };
+    p.kill = () => { call.killed = true; p.killed = true; exit(null); };
+    let buf = '';
+    p.stdin = new EventEmitter();
+    p.stdin.end = () => { call.ended = true; if (how !== 'asks') exit(0); };   // (waiting for a code it does not leave by itself)
+    p.stdin.write = (s, cb) => {
+      if (cb) setImmediate(cb);
+      buf += String(s); let k;
+      while ((k = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, k); buf = buf.slice(k + 1);
+        if (!line.trim()) continue;
+        const m = JSON.parse(line); call.sent.push(m.method);
+        if (m.method === 'initialize') lines(p, [{ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } }, authMethods: [{ id: 'oauth-personal' }] } }]);
+        else if (m.method === 'session/new') {
+          if (how === 'nokey') lines(p, [{ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Gemini API key is missing or not configured.' } }]);
+          else if (how === 'asks') p.stdout.emit('data', '\nPlease visit the following URL to authorize the application:\n\nhttps://accounts.google.com/o/oauth2/v2/auth?x=1\n\nEnter the authorization code: ');
+          else lines(p, [{ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gm-auth', modes: { availableModes: [{ id: 'default', name: 'Default' }], currentModeId: 'default' }, models: { availableModels: [{ modelId: 'g', name: 'g' }], currentModelId: 'g' } } }]);
+        }
+        else if (m.method === 'session/prompt') lines(p, [{ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } }]);
+      }
+      return true;
+    };
+    return p;
+  };
+  return { spawn, calls };
+}
+const settle = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
+// the board's own environment, without what these tests are about (the machine running them may have set them)
+const withoutGoogleEnv = async (fn) => {
+  const keys = ['NO_BROWSER', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT_ID'], was = {};
+  for (const k of keys) { was[k] = process.env[k]; delete process.env[k]; }
+  try { return await fn(); } finally { for (const k of keys) { if (was[k] === undefined) delete process.env[k]; else process.env[k] = was[k]; } }
+};
+
+test('a Gemini turn never opens a browser on this computer, and carries the Google Cloud project set at the board\'s sign-in - a value of the user\'s own stands', async () => {
+  await withoutGoogleEnv(async () => {
+    const d = tmp();
+    const turn = async (opts, name) => {
+      const fake = fakeGeminiAuth('ok');
+      const ch = new Channels(path.join(d, name + '.json'), Object.assign({ spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d }, opts));
+      const c = ch.create(d, undefined, { provider: 'gemini' });
+      assert.strictEqual(ch.send(c.sessionId, '問').ok, true);
+      await settle();
+      ch.shutdown();
+      return fake.calls[0].env;
+    };
+    let env = await turn({ geminiProject: () => 'my-team-123' }, 'a');
+    assert.strictEqual(env.NO_BROWSER, 'true', 'a sign-in Gemini would start prints its address instead of opening a browser');
+    assert.strictEqual(env.GOOGLE_CLOUD_PROJECT, 'my-team-123', 'the project of the board\'s sign-in rides along');
+    env = await turn({}, 'b');
+    assert.strictEqual(env.NO_BROWSER, 'true');
+    assert.strictEqual(env.GOOGLE_CLOUD_PROJECT, undefined, 'none set: none handed in');
+    // what the environment already says stands
+    process.env.NO_BROWSER = 'mine'; process.env.GOOGLE_CLOUD_PROJECT = 'their-own-1';
+    env = await turn({ geminiProject: () => 'my-team-123' }, 'c');
+    assert.deepStrictEqual([env.NO_BROWSER, env.GOOGLE_CLOUD_PROJECT], ['mine', 'their-own-1']);
+    delete process.env.GOOGLE_CLOUD_PROJECT; process.env.GOOGLE_CLOUD_PROJECT_ID = 'their-own-2';
+    env = await turn({ geminiProject: () => 'my-team-123' }, 'e');
+    assert.deepStrictEqual([env.GOOGLE_CLOUD_PROJECT, env.GOOGLE_CLOUD_PROJECT_ID], [undefined, 'their-own-2'], 'named the other way: not set twice');
+    // only Gemini's turns
+    delete process.env.NO_BROWSER; delete process.env.GOOGLE_CLOUD_PROJECT_ID;
+    let seen = null;
+    // (a Codex turn is started by the same code as a Gemini one)
+    const other = new Channels(path.join(d, 'f.json'), { spawn: (bin, args, opts) => { seen = opts.env; throw new Error('not started'); }, codexBin: () => '/fake/codex', codexSync: noSync, geminiProject: () => 'my-team-123', homeDir: d });
+    const c = other.create(d, undefined, { provider: 'codex' });
+    other.send(c.sessionId, '問'); await settle();
+    assert.ok(seen, 'the Codex turn was started');
+    assert.ok(seen.NO_BROWSER === undefined && seen.GOOGLE_CLOUD_PROJECT === undefined, 'a Codex turn is handed neither');
+    other.shutdown();
+  });
+});
+
+test('a Gemini that is not signed in: the turn ends saying where to sign in - not Gemini\'s words about an API key, and not waiting for a code for ever', async () => {
+  await withoutGoogleEnv(async () => {
+    const d = tmp();
+    for (const how of ['nokey', 'asks']) {
+      const fake = fakeGeminiAuth(how);
+      const ch = new Channels(path.join(d, how + '.json'), { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d });
+      const c = ch.create(d, undefined, { provider: 'gemini' });
+      assert.strictEqual(ch.send(c.sessionId, '問').ok, true);
+      await settle(10);
+      const errs = c.log.filter((x) => x.role === 'error').map((x) => x.text);
+      assert.ok(errs.some((t) => t.includes(Gemini.SIGN_IN_HINT)), how + ': ' + JSON.stringify(errs));
+      assert.ok(/設定 →「帳號」/.test(Gemini.SIGN_IN_HINT) && /按「登入」（用 API key 的方案沒有這顆，照那一列寫的把金鑰放好）/.test(Gemini.SIGN_IN_HINT), Gemini.SIGN_IN_HINT);
+      assert.ok(!errs.some((t) => /API key is missing/.test(t)), how + ': Gemini\'s own words are not what is said');
+      assert.ok(!JSON.stringify(c.log).includes('accounts.google.com'), how + ': the sign-in address is not put in the conversation (signing in is the settings\' to do)');
+      assert.ok(!fake.calls[0].sent.includes('session/prompt'), how + ': the message was not sent to a Gemini that cannot answer');
+      assert.ok(fake.calls[0].ended, how + ': its input is closed');
+      // one still there after that (waiting for a code, it may not leave by itself) is ended after the grace every failed turn has
+      if (how === 'asks') { assert.strictEqual(fake.calls[0].killed, false); await new Promise((r) => setTimeout(r, 3300)); await settle(); assert.strictEqual(fake.calls[0].killed, true, 'not left waiting for a code'); }
+      assert.notStrictEqual(ch.status(c), 'busy', how + ': the turn is over');
+      ch.shutdown();
+    }
+    // any other failure of session/new is still said as Gemini said it
+    assert.strictEqual(Gemini.signedOutError('Internal error'), false);
+    assert.strictEqual(Gemini.asksSignIn('{"jsonrpc":"2.0"}'), false);
+  });
+});
