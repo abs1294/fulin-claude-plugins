@@ -234,7 +234,7 @@ function readEnded(dir = path.join(DATA_DIR, 'ended'), now = Date.now()) {
 // after every start (CPU profile 2026-11-19: readEnded, 12,992 files), long enough for a request to give up waiting.
 // Until it is done, what was there before (nothing, the first time) is answered - only "you ended it yourself" waits.
 function endedReader(dir = path.join(DATA_DIR, 'ended'), every = 3600000) {
-  let all = null, at = 0, watcher = null, loading = null;
+  let all = null, at = 0, watcher = null, loading = null, shut = false;
   const full = (now) => {
     if (loading) return;
     dirty.clear();   // what changes from here on is read again after this
@@ -264,7 +264,7 @@ function endedReader(dir = path.join(DATA_DIR, 'ended'), every = 3600000) {
     } catch (e) { if (!fs.existsSync(p)) all.delete(n.slice(0, -5)); /* removed: forgotten at once; half written: read again when it changes */ }
   };
   const read = (now = Date.now()) => {
-    if (!watcher) {
+    if (!watcher && !shut) {
       try { fs.mkdirSync(dir, { recursive: true }); watcher = fs.watch(dir, (ev, n) => { if (n) dirty.add(String(n)); else at = 0; }); watcher.on('error', () => { watcher = null; at = 0; }); if (watcher.unref) watcher.unref(); } catch (e) { watcher = null; }
     }
     if (!all || !watcher || now - at > every) full(now);
@@ -273,7 +273,10 @@ function endedReader(dir = path.join(DATA_DIR, 'ended'), every = 3600000) {
     return all;
   };
   read.ready = () => loading || Promise.resolve();   // for tests: the full read under way, if any
-  read.close = () => { try { if (watcher) watcher.close(); } catch (e) {} watcher = null; };
+  // Closed for good: asked again after this (a round that was already on its way), the folder is read, not watched again.
+  // A watch opened again after the board closed was never closed by anyone. With that, a test file that started a second
+  // board did not end when its tests had; without it, it does (2026-12-26 - what exactly held the program was not found).
+  read.close = () => { shut = true; try { if (watcher) watcher.close(); } catch (e) {} watcher = null; };
   return read;
 }
 
@@ -1515,10 +1518,11 @@ function createServer(token, port, deps = {}) {
   // /api/stats (asked every 6 seconds by an open conversation) took 205 to 409 ms and the board answered nothing else
   // meanwhile, all of it the list built again. What acts on a conversation still uses find().
   const look = (sid) => sessions().find((x) => x.sessionId === sid) || find(sid);
-  let looking = false;
+  let looking = false, closed = false;   // closed: the board has stopped listening - no more rounds, no step of its start
+  const stopOnClose = [];   // the timers of this part: cleared when the board closes
   const ended = deps.readEnded || endedReader();
   const watch = async () => {
-    if (!keeper || looking) return;
+    if (!keeper || looking || closed) return;
     looking = true;
     try {
       const open = sessions().filter(keepable);
@@ -1558,20 +1562,21 @@ function createServer(token, port, deps = {}) {
     // The first look tells which sessions are open now; only then is "was open last time and is not now" known.
     // Each step on its own: one that fails (a registry file half written, a folder that is gone, a terminal that will not
     // open) is written to the log and the rest still happens - an error here used to end the board as it started.
-    const step = async (what, fn) => { try { await fn(); } catch (e) { console.error(new Date().toISOString() + ' at start, ' + what + ' failed: ' + String((e && e.stack) || e).slice(0, 600)); } };
-    setTimeout(async () => {
+    const step = async (what, fn) => { if (closed) return; try { await fn(); } catch (e) { console.error(new Date().toISOString() + ' at start, ' + what + ' failed: ' + String((e && e.stack) || e).slice(0, 600)); } };
+    const starting = setTimeout(async () => {
       await step('the first look at the sessions', () => watch());
       await step('refreshing the start-at-login file', () => autostart.refresh(path.join(__dirname, 'scripts', 'start.js')));
       await step('refreshing the keep-alive file', () => Keepalive.refresh(path.join(__dirname, 'scripts', 'start.js')));
       await step('putting back what was taken away while the plugin was not installed', () => { const r = require('./lib/keepalive').restoreRemoved(path.join(__dirname, 'scripts', 'start.js'), Keepalive, autostart); if (r) { console.log(new Date().toISOString() + ' installed again: ' + r); setupForget(); } });
       await step('the keep-alive task on a new install', () => { const r = require('./lib/keepalive').firstStart(path.join(__dirname, 'scripts', 'start.js'), Keepalive); if (r) { console.log(new Date().toISOString() + ' new install: bringing the board back when it stops - ' + r); setupForget(); } });
       await step('bringing the kept sessions back', async () => { if (config.load().autoRestore) { const r = keeper.restorable(); if (r.length) await restore(r.map((x) => x.sessionId), 'terminal', config.load().autoContinue); } });
-    }, 3000).unref();
-    setInterval(watch, 10000).unref();
+    }, 3000);
+    stopOnClose.push(starting, setInterval(watch, 10000));
     // A finished month is saved without anyone having to open it.
-    setTimeout(() => monthly.ensurePrevious(), 60000).unref();
-    setTimeout(() => { monthly.addRoles().catch(() => {}); }, 120000).unref();   // months stored before there were per-role figures
-    setInterval(() => monthly.ensurePrevious(), 6 * 3600000).unref();
+    stopOnClose.push(setTimeout(() => monthly.ensurePrevious(), 60000));
+    stopOnClose.push(setTimeout(() => { monthly.addRoles().catch(() => {}); }, 120000));   // months stored before there were per-role figures
+    stopOnClose.push(setInterval(() => monthly.ensurePrevious(), 6 * 3600000));
+    for (const t of stopOnClose) t.unref();
   }
   const monthly = deps.monthly || new Monthly();
   const statsExtra = (cwd) => ({ windows: channels.modelWindows, limit: (model) => limitFor(cwd, model) });
@@ -4477,7 +4482,7 @@ function createServer(token, port, deps = {}) {
   // when the outcome changes. -> a function that runs one try now (and returns its promise)
   let remoteTimer = null;
   server.cmdUse = cmdUse;
-  server.on('close', () => { if (ended.close) ended.close(); });
+  server.on('close', () => { closed = true; for (const t of stopOnClose.splice(0)) clearTimeout(t); if (ended.close) ended.close(); });
   server.keepRemote = (every, say) => {
     let said = '', busy = false;
     const once = async () => {

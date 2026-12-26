@@ -18,11 +18,11 @@ const { Channels } = require('../lib/chat');
 const { Keeper } = require('../lib/keep');
 const KA = require('../lib/keepalive');
 const TOKEN = 'cf'.repeat(24);
-const did = [];
+const did = [], started = [];
 const out = {
   spawn: () => { throw new Error('no claude in this test'); }, focusWindow: async () => ({ state: 'hit' }), closeWindow: async () => ({}), pickFolder: async () => HOME, openTerminal: () => {}, powershell: async () => ({ line: '{}' }), procTable: async () => [],
   openUrl: () => {}, kill: () => {}, exit: () => {}, gitRun: (c, a, o, cb) => cb(new Error('no'), '', ''),
-  autostart: { isOn: () => false, set: () => ({ ok: true }), refresh: () => {}, startupDir: () => HOME, NAME: 'x.vbs' },
+  autostart: { isOn: () => false, set: (on, js) => { started.push([on, path.basename(js || '')]); return { ok: true }; }, refresh: () => {}, startupDir: () => HOME, NAME: 'x.vbs' },
   Keepalive: { isOn: () => !!out._keep, set: (on, js) => { did.push([on, path.basename(js)]); out._keep = on; return { ok: true, on }; }, refresh: () => {}, EVERY_MIN: 10 },
   Notify: { register: () => ({ ok: true }), unregister: () => ({ ok: true }), isRegistered: () => false, ownChainPresent: () => false },
   shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
@@ -60,6 +60,28 @@ test('no mark (the board was run here before): started, the keep-alive task is n
   assert.strictEqual(did.length, before, 'not asked to turn anything on');
   const cfg = await (await fetch('http://127.0.0.1:' + port + '/api/config', { headers: { 'x-board-token': TOKEN } })).json();
   assert.strictEqual(cfg.keepAlive, false, 'still off');
+});
+// The plugin was removed for a while: the launcher took the keep-alive task and the start-at-login entry away and wrote
+// down what was on (lib/launcher.js, tests/launcher.test.js). Installed again, the board started with that note there: a
+// moment after it starts both are put back - asked of the stand-ins, never of this computer - and the note is gone.
+// (The third board started in this file. Until 2026-12-26 this test was in a file of its own: a board that had closed
+// went on looking at the sessions every 10 s, and with a later board in the same file the file did not end when its
+// tests had. It is here again so that this file ends by itself only while a closed board does nothing more;
+// what a closed board still did is counted in tests/board-closed.test.js.)
+test('started with the note of what was taken away while the plugin was not installed: both are turned on again, the note gone', async (t) => {
+  const note = path.join(CLAUDE, 'session-board', require('../lib/launcher').REMOVED);
+  fs.writeFileSync(note, JSON.stringify({ keep: true, start: true, at: Date.now() }));
+  KA.forgetNew(); out._keep = false; const before = did.length; started.length = 0;
+  const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels.json'), { spawn: out.spawn, transcriptOf: (id, cwd) => S.findTranscript(id, cwd, S.DEFAULTS.projectsDir) });
+  const port = await freePort();
+  const server = createServer(TOKEN, port, { channels, keeper: new Keeper(path.join(CLAUDE, 'session-board', 'keep3.json')), noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require('../lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  t.after(() => { server.close(); if (server.closeAllConnections) server.closeAllConnections(); });
+  for (let i = 0; i < 100 && fs.existsSync(note); i++) await sleep(100);   // (its start-up steps run 3 s after it starts)
+  await sleep(2000);   // (the steps after this one run to their end before the board is closed)
+  assert.deepStrictEqual([did.slice(before), started, fs.existsSync(note)], [[[true, 'start.js']], [[true, 'start.js']], false]);
+  const cfg = await (await fetch('http://127.0.0.1:' + port + '/api/config', { headers: { 'x-board-token': TOKEN } })).json();
+  assert.strictEqual(cfg.keepAlive, true, 'the settings page shows it on');
 });
 test.after(() => {
   try { require('../lib/db').close(require('../lib/db').DB_FILE); } catch (e) {}

@@ -172,6 +172,16 @@ test('endedReader: the notes of ended sessions kept in memory, only what was add
     assert.deepStrictEqual(got(read()), ['aaaaaaaa-1:again', 'cccccccc-3:new']);
     assert.deepStrictEqual(got(read()), got(readEnded(d)), 'the same as reading them all');
   } finally { read.close(); }
+  // closed, and asked again (a round already on its way when the board closed): answered from the folder, which is not
+  // watched again - nobody would close that watch (2026-12-26)
+  const watch0 = fs.watch; let watched = 0;
+  fs.watch = function () { watched++; return watch0.apply(fs, arguments); };
+  try {
+    w('dddddddd-4', Date.now(), 'late');
+    read(); await read.ready();
+    assert.deepStrictEqual([...read().keys()].sort(), ['aaaaaaaa-1', 'cccccccc-3', 'dddddddd-4'], 'still answered, with what was written since');
+    assert.strictEqual(watched, 0, 'the folder is not watched again');
+  } finally { fs.watch = watch0; }
 });
 
 test('the page\'s own program can be read at all (2026-11-24: a comment took the rest of its line, and everything still passed)', () => {
