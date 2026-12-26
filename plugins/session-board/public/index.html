@@ -230,11 +230,11 @@
   .bell-pop .bn:hover { background: var(--hover); }
   .bell-pop .bn-main { flex: 1 1 auto; min-width: 0; display: flex; gap: 8px; align-items: flex-start; text-align: left; border: 0; background: none; padding: 10px 4px 10px 14px; font: inherit; color: inherit; }
   .bell-pop .bn-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; background: var(--dot-idle); }
-  .bell-pop .bn-dot.done { background: var(--fill-ok); } .bell-pop .bn-dot.waiting, .bell-pop .bn-dot.limit, .bell-pop .bn-dot.budget, .bell-pop .bn-dot.machine, .bell-pop .bn-dot.schedule { background: var(--fill-warn); } .bell-pop .bn-dot.stuck, .bell-pop .bn-dot.error { background: var(--fill-bad); }
+  .bell-pop .bn-dot.done { background: var(--fill-ok); } .bell-pop .bn-dot.waiting, .bell-pop .bn-dot.limit, .bell-pop .bn-dot.budget, .bell-pop .bn-dot.machine, .bell-pop .bn-dot.board, .bell-pop .bn-dot.schedule { background: var(--fill-warn); } .bell-pop .bn-dot.stuck, .bell-pop .bn-dot.error { background: var(--fill-bad); }
   .bell-pop .bn-body { min-width: 0; display: grid; gap: 1px; }
   .bell-pop .bn-t { font-weight: 600; font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bell-pop .bn-m { font-size: var(--fs-sm); color: var(--dim); }
-  .bell-pop .bn-k.done { color: var(--green); } .bell-pop .bn-k.waiting, .bell-pop .bn-k.limit, .bell-pop .bn-k.budget, .bell-pop .bn-k.machine, .bell-pop .bn-k.schedule { color: var(--amber); } .bell-pop .bn-k.stuck, .bell-pop .bn-k.error { color: var(--red); }
+  .bell-pop .bn-k.done { color: var(--green); } .bell-pop .bn-k.waiting, .bell-pop .bn-k.limit, .bell-pop .bn-k.budget, .bell-pop .bn-k.machine, .bell-pop .bn-k.board, .bell-pop .bn-k.schedule { color: var(--amber); } .bell-pop .bn-k.stuck, .bell-pop .bn-k.error { color: var(--red); }
   .bell-pop .bn-x { font-size: var(--fs-sm); color: var(--dim); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; margin-top: 2px; }
   .bell-pop .bn-off { flex: none; border: 0; background: none; color: var(--faint); width: 30px; height: 30px; margin: 6px 6px 0 0; border-radius: var(--r-m); font-size: var(--fs-md); }
   .bell-pop .bn-off:hover { background: var(--line); color: var(--ink); }
@@ -9225,8 +9225,8 @@ const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
    on or ended, the month turned), and then it is closed by the board itself - see lib/notices.js. This is not a
    record of Windows notifications: those say something just happened and are gone. */
 let noticeOpen = 0;
-const NOTICE_KIND = { waiting: '等你回應', done: '做完了', stuck: '可能卡住', limit: '額度用完', error: '被錯誤中斷', schedule: '排程', budget: '預算', machine: '電腦' };
-const CLOSED_BY = { answered: '你回應了', stopped: '那一輪停止了', seen: '你看過了', continued: '它接著做了', resumed: '它恢復執行了', moved: '它又動了', ended: 'session 結束了', dismissed: '你按了不用了', 'month over': '月份過了', 'budget changed': '預算改了', eased: '已經降下來', muted: '你按了這次不再提示', worse: '快滿了，改記新的一則', 'machine off': '示警關掉了', superseded: '已超過預算，改記那一則' };
+const NOTICE_KIND = { waiting: '等你回應', done: '做完了', stuck: '可能卡住', limit: '額度用完', error: '被錯誤中斷', schedule: '排程', budget: '預算', machine: '電腦', board: '看板' };
+const CLOSED_BY = { answered: '你回應了', stopped: '那一輪停止了', seen: '你看過了', continued: '它接著做了', resumed: '它恢復執行了', moved: '它又動了', ended: 'session 結束了', dismissed: '你按了不用了', 'month over': '月份過了', 'budget changed': '預算改了', eased: '已經降下來', muted: '你按了這次不再提示', worse: '快滿了，改記新的一則', 'machine off': '示警關掉了', superseded: '已超過預算，改記那一則', 'asked again': '又要求重開了', restarted: '已經重開了' };
 // Notices: what still needs you now. Not a page - a bell at the top of the left column with the number, and under it,
 // when pressed, the list. (#notices, and whatever still calls this, opens it.)
 function bellPlace() {
@@ -9262,6 +9262,7 @@ async function fillNotices() {
     if (x.key === 'account-relay') { relayAskedFor = ''; return loadSideQuota(); }   // the relay question again (2026-12-10)
     if (x.kind === 'budget') return drawWar();
     if (x.kind === 'machine') return openMachine();
+    if (x.kind === 'board') return say(x.title + '。' + x.text, true, 600000);   // (the list shows two lines of it)
     if (x.sessionId) say('這個 session 現在沒有開著，可以到「辦公室」找它', true);
   };
   const now = Date.now();
@@ -9279,7 +9280,7 @@ async function fillNotices() {
     body.append(meta);
     if (detail(x)) body.append(el('span', 'bn-x', detail(x)));
     main.append(el('span', 'bn-dot ' + x.kind), body);
-    main.title = (x.kind === 'schedule' ? '到排程頁處理' : x.kind === 'budget' ? '到戰情室' : x.kind === 'machine' ? '看現在誰用最多' : '打開這個 session') + '\n' + new Date(x.openedAt).toLocaleString('zh-TW', { hour12: false });
+    main.title = (x.kind === 'schedule' ? '到排程頁處理' : x.kind === 'budget' ? '到戰情室' : x.kind === 'machine' ? '看現在誰用最多' : x.kind === 'board' ? '看完整說明' : '打開這個 session') + '\n' + new Date(x.openedAt).toLocaleString('zh-TW', { hour12: false });
     main.addEventListener('click', () => go(x));
     w.append(main);
     if (!closed && x.kind !== 'schedule') { const d = el('button', 'bn-off', '✕'); d.type = 'button'; d.title = '知道了，收起這一則（不影響那個 session）'; d.setAttribute('aria-label', '收起這一則：' + subject(x)); d.addEventListener('click', async (e) => { e.stopPropagation(); w.remove(); await api('/api/notices/dismiss', { id: x.id }); fillNotices(); poll(); }); w.append(d); }
@@ -17434,20 +17435,34 @@ let boardVersion = '';   // the board's own, as it last said
 const updateFab = { draw() {} };
 // What the board answered /api/restart, as it is said. state: 'queued' (202: it waits for those at work and restarts by
 // itself), 'blocked' (409 with who is at work - a board asked without whenIdle), 'failed', 'same' (nothing newer), 'going'.
-function restartSaid(r, sum) {
+// known: the newer version the page had been told of ('' none) - a board from before 0.106.3 answers "nothing newer" by the
+// folder it runs from and does not say there is one
+function restartSaid(r, sum, known) {
   const d = r.data || {}, head = 'plugin：' + sum + '。';
   const who = (d.active || []).map((a) => '「' + String(a.title || a.sessionId).slice(0, 30) + '」').join('、');
   if (r.status === 202 || d.queued) return { state: 'queued', bad: false, text: head + '看板有新版 ' + d.newest + '：' + who + ' 還在做事，等做完看板會自己重開（最多等 ' + (d.waitMinutes || 30) + ' 分鐘）。不想等了，再按一次這個鈕取消' };
   if (r.status === 409 && d.active) return { state: 'blocked', bad: true, text: head + '看板有新版 ' + d.newest + '，但沒有重開：' + who + ' 還在做事，重開會中斷它。做完再按一次這個鈕' };
   if (!r.ok) return { state: 'failed', bad: true, text: head + '看板沒有重開：' + (d.error || r.status) };
+  if (!d.restarted && d.held) return { state: 'held', bad: true, text: (sum ? head : '') + '看板沒有重開：' + heldSaid(d.held) };
+  if (!d.restarted && known && isNewer(known, d.version)) return { state: 'held', bad: true, text: head + '看板沒有重開：' + heldSaid({ version: known, start: d.version }) };
   if (!d.restarted) return { state: 'same', bad: false, text: head + '看板已是最新版 ' + d.version };
   return { state: 'going', bad: false, text: head + '看板從 ' + d.from + ' 換成 ' + d.to + '，重開中…' };
 }
+// A newer board there is, but a restart would not start it (server.js boardHeld): why, and what to do about it
+function isNewer(a, b) { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; }
+function heldSaid(h) {
+  if (!h.root) return '已經有 ' + h.version + '，但看板執行的那個資料夾裡還是 ' + h.start + '，重開也不會變新。先把那個資料夾更新到 ' + h.version + '，再按一次';
+  const where = h.from === 'github' ? 'GitHub 上' : '這台電腦裝好的外掛';
+  if (h.dev) return where + '已經有 ' + h.version + '，但這個看板是從資料夾 ' + h.root + ' 執行的，那裡還是 ' + h.start + '，重開也不會變新。先把那個資料夾更新到 ' + h.version + '，再按一次';
+  return where + '已經有 ' + h.version + '，但這台電腦裝好的還是 ' + h.start + '，新版沒有裝進來。再按一次會重試';
+}
 (function () {
-  let words = '有新版本，點我更新', need = false, tip = '', items = 0, parts = [], boardNew = '', pmHere = true;
+  let words = '有新版本，點我更新', need = false, tip = '', items = 0, parts = [], boardNew = '', pmHere = true, held = null, others = 0;   // others: plugins to update, the board's own installed copy among them
+  const STAY = 600000;   // why it did not restart: kept on the screen until pressed away (or ten minutes), not gone in seconds
+  const FAILED = '看板沒有重開：新的看板叫不起來，原因寫在鈴鐺裡。', BACK = '看板沒有換成新版：新的看板起不來，已經換回原來的 ';
   const b = el('button', 'upd-fab'); b.type = 'button'; b.title = '有新版本：按一下把 plugin 更新到最新，看板有新版就重開'; b.setAttribute('aria-label', '有新版本，點我更新');
   b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/></svg><span>有新版本，點我更新</span>';
-  let busy = false, queued = false;   // queued: the board is waiting for the conversations at work, then restarts by itself
+  let busy = false, queued = false, offAt = 0;   // queued: the board is waiting for the conversations at work, then restarts by itself
   // Looked at every 5 seconds while it waits: the new version answering (the page reloads by itself: poll, pageTag), or
   // no longer waiting on the same version - given up after its half hour, or called off elsewhere - which is said.
   // (Twice in a row: in its last moment the board is not "waiting" and not yet restarted.) Restarted on the version it
@@ -17464,11 +17479,17 @@ function restartSaid(r, sum) {
       if (!queued) return;
       if (!p || p.app !== 'session-board') continue;   // restarting just now, or the network away
       if (p.version !== from) { queued = false; updateFab.draw(); return; }
+      if (pid != null && p.pid != null && p.pid !== pid && p.restartEnded === 'back') { queued = false; updateFab.draw(); say(BACK + from, true, STAY); return; }
       if (pid != null && p.pid != null && p.pid !== pid) { queued = false; updateFab.draw(); say('看板已經重開（版本一樣是 ' + from + '）'); return; }
-      if (p.restartQueued) { gone = 0; continue; }
+      if (p.restartQueued || p.restarting) { gone = 0; continue; }   // (restarting: still trying whether the new one can be started)
       if (++gone < 2) continue;
       queued = false; updateFab.draw();
-      say('看板沒有重開：等到時間到了一直有對話在做事（或在別處取消了），' + from + ' 照常在跑。要再等，再按一次更新', true);
+      if (p.restartEnded === 'cancelled') say('看板不會重開了：在別處取消了，' + from + ' 照常在跑', true);
+      else if (p.restartEnded === 'failed') say(FAILED + from + ' 照常在跑', true, STAY);
+      else if (p.restartEnded === 'none') say('看板沒有重開：等的時候新版不見了，' + from + ' 照常在跑', true, STAY);
+      else if (p.restartEnded === 'timeout') say('看板沒有重開：等到時間到了，' + from + ' 照常在跑（原因寫在鈴鐺裡）。要再等，再按一次更新', true, STAY);
+      // (a board from before 0.106.3 does not say why)
+      else say('看板沒有重開：等到時間到了一直有對話在做事（或在別處取消了），' + from + ' 照常在跑。要再等，再按一次更新', true, STAY);
       return;
     }
   };
@@ -17479,7 +17500,7 @@ function restartSaid(r, sum) {
       busy = true;
       const c = await api('/api/restart/cancel', {});
       busy = false;
-      if (c.ok) { queued = false; updateFab.draw(); say(c.data.cancelled ? '已取消：看板不會自己重開了' : '看板已經沒有在等了'); }
+      if (c.ok) { queued = false; offAt = Date.now(); updateFab.draw(); say(c.data.cancelled ? '已取消：看板不會自己重開了' : '看板已經沒有在等了'); }
       else say(c.status === 404 ? '這一版的看板還不能取消：對話做完它就會自己重開（最多再等半小時）' : '沒有取消成功：' + (c.data.error || c.status), true);
       return;
     }
@@ -17487,29 +17508,42 @@ function restartSaid(r, sum) {
     const lbl = b.querySelector('span:not(.ld)'); if (lbl) lbl.textContent = '更新中…'; ldAdd(b);   // in place of its own icon
     const done = () => { busy = false; b.classList.remove('busy'); b.removeAttribute('aria-busy'); for (const x of b.querySelectorAll('.ld')) x.remove(); updateFab.draw(); };
     try {
-      const online = outOK('outboundUpdates') && pmHere;   // (without plugin-manager: the board restarted, no plugin updated)
+      // (only the board is behind, and no update changes the folder it runs from: straight to asking the board, which
+      // looks at that folder again - no two minutes of updating nothing)
+      const boardOnly = !!(held && held.dev && !others);
+      const online = outOK('outboundUpdates') && pmHere && !boardOnly;   // (without plugin-manager: the board restarted, no plugin updated)
       if (online) say('更新中：把 plugin 更新到最新（可能要一兩分鐘）…');
-      const u = online ? await api('/api/plugins/update', {}) : { ok: true, data: { summary: pmHere ? '沒有更新（' + outWho('outboundUpdates') + '關著）' : '沒有更新（這台電腦沒有裝 plugin-manager）' } };
+      const u = online ? await api('/api/plugins/update', {}) : { ok: true, data: { summary: boardOnly ? '沒有要更新的' : pmHere ? '沒有更新（' + outWho('outboundUpdates') + '關著）' : '沒有更新（這台電腦沒有裝 plugin-manager）' } };
       // (plugin-manager taken away since the page last asked: the board restarted all the same - review 2026-12-03)
       if (!u.ok && u.status === 409 && /plugin-manager/.test(String(u.data.error || ''))) { pmHere = false; u.ok = true; u.data = { summary: '沒有更新（這台電腦沒有裝 plugin-manager）' }; }
       if (!u.ok) { say('plugin 沒有更新成功：' + (u.data.error || u.status), true); return done(); }
       const sum = u.data.summary || '都已是最新版';
       const r = await api('/api/restart', { onlyIfNewer: true, whenIdle: true });
-      const told = restartSaid(r, sum);
-      say(told.text, told.bad);
+      const told = restartSaid(r, sum, boardNew);
+      say(told.text, told.bad, told.state === 'held' ? STAY : undefined);
+      if (told.state === 'held' && !r.data.held) { held = { version: boardNew, start: r.data.version }; need = true; }   // (a board from before: it does not tell, so kept here)
+      if (told.state === 'held') { done(); want(); return; }   // the button stays: there is still a newer one
       if (told.state === 'queued') { done(); waitQueued(r.data.version); return; }
       if (told.state === 'same') need = false;   // shown again only if the next check finds more
       if (told.state !== 'going') return done();
       // the new one answering with the new version: the page reloads (the boxes' words kept as drafts)
       let oldSeen = 0;
-      for (let i = 0; i < 60; i++) {
+      // (100 s: the new one tried, up to 20 s; waited for, 30; the one before started again in its place, 30 more. The time the
+      // old one takes to end is not in it: it takes the ask and answers nothing until it is gone, so the count stands still)
+      for (let i = 0; i < 100; i++) {
         await new Promise((ok) => setTimeout(ok, 1000));
         let p; try { p = await (await fetch('/api/ping', { headers: { 'x-board-token': TOKEN } })).json(); } catch (e) { p = null; }
         if (p && p.app === 'session-board' && p.version === r.data.to) { pageNewer = true; done(); reloadKeepingDrafts(true); return; }   // (kept back by what is not sent yet: the button says so, and pressed again it reloads)
+        // (a conversation began working just then: the board waits for it by itself again)
+        if (p && p.app === 'session-board' && p.version === r.data.from && p.restartQueued) { say('剛好有對話開始做事，等它做完看板會自己重開'); done(); waitQueued(p.version, p.pid); return; }
+        if (p && p.app === 'session-board' && p.version === r.data.from && p.restartEnded === 'failed') { say(FAILED + p.version + ' 照常在跑', true, STAY); done(); return; }
+        if (p && p.app === 'session-board' && p.version === r.data.from && p.restartEnded === 'back') { say(BACK + p.version, true, STAY); done(); return; }
+        if (p && p.app === 'session-board' && p.version === r.data.from && p.restartEnded === 'cancelled') { say('看板不會重開了：在別處取消了，' + p.version + ' 照常在跑', true); done(); return; }
+        if (p && p.restarting) continue;   // (still loading the new one to see that it can)
         // the old one still answering a while later: it called the restart off (a conversation began working just then)
         if (p && p.app === 'session-board' && p.version === r.data.from && ++oldSeen >= 5) { say('看板沒有重開：剛好有對話開始做事，所以取消了，舊版 ' + r.data.from + ' 照常在跑。等它做完再按一次', true); done(); return; }
       }
-      say('看板 60 秒內沒有開回來。在終端機打 /session-board，或執行 node scripts/start.js', true); done();
+      say('看板 100 秒內沒有開回來。在終端機打 /session-board，或執行 node scripts/start.js', true, STAY); done();
     } catch (e) { say('更新失敗：' + String((e && e.message) || e), true); done(); }
   });
   const ver = el('span', 'ver-fab'); ver.hidden = true; document.body.append(b, ver);
@@ -17584,9 +17618,10 @@ function restartSaid(r, sum) {
   // switches, it said 「更新 plugin」 with 版本與更新 off): off, it only restarts the board
   const wordsNow = () => {
     if (!need) return;
+    if (held && held.dev && !others) { tip = heldSaid(held); words = '有新版本 v' + held.version + '，還不能換'; return; }
     const online = outOK('outboundUpdates') && pmHere;
-    tip = '有更新：' + parts.join('、') + (online ? '。按一下：更新 plugin' + (boardNew ? '，並重開看板' : '') : '。按一下：重開看板（' + (pmHere ? outWho('outboundUpdates') + '關著' : '這台電腦沒有裝 plugin-manager') + '，不更新 plugin）');
-    words = '有新版本' + (boardNew ? ' v' + boardNew : '') + (online ? '，點我更新' : '，點我重開');
+    tip = '有更新：' + parts.join('、') + (online ? '。按一下：更新 plugin' + (boardNew && !(held && held.dev) ? '，並重開看板' : '') : '。按一下：重開看板（' + (pmHere ? outWho('outboundUpdates') + '關著' : '這台電腦沒有裝 plugin-manager') + '，不更新 plugin）');
+    words = '有新版本' + (boardNew && !(held && held.dev) ? ' v' + boardNew : '') + (online ? '，點我更新' : '，點我重開');
   };
   updateFab.draw = () => {
     if (busy) return;
@@ -17602,17 +17637,26 @@ function restartSaid(r, sum) {
     if (busy) return;
     let r; try { r = await api('/api/auto'); } catch (e) { return; }
     const c = r && r.ok && r.data.check;
-    need = !!(c && c.need); pmHere = r.data.pm !== false;
+    if (!r || !r.ok) return;   // (not answered: what was known stays)
+    if (!c && !r.data.held && held && !held.root) return updateFab.draw();   // (a board from before forgot what it had found once it updated: the button stays until it looks again)
+    held = r.data.held || null;
+    need = !!(c && c.need) || !!held; pmHere = r.data.pm !== false;
     if (need) {
-      parts = (c.behind || []).map((x) => x.name + ' ' + (x.from || '?') + ' → ' + (x.to || '?'));
-      boardNew = c.board && c.board.newest && c.board.newest !== c.board.running ? c.board.newest : '';
-      if (boardNew) parts.push('看板 ' + c.board.running + ' → ' + boardNew + '（要重開）');
+      const cb = (c && c.board) || {};
+      others = ((c && c.behind) || []).length;
+      parts = ((c && c.behind) || []).map((x) => x.name + ' ' + (x.from || '?') + ' → ' + (x.to || '?'));
+      boardNew = held ? held.version : cb.newest && cb.newest !== cb.running ? cb.newest : '';
+      if (boardNew) parts.push('看板 ' + (cb.running || boardVersion || '?') + ' → ' + boardNew + (held && held.dev ? '（還不能換：執行的資料夾還是 ' + held.start + '）' : '（要重開）'));
       items = parts.length;
     }
     updateFab.draw();
   };
   updateFab.want = want;   // (asked again at once when 對外連線 is switched on the settings page)
   want(); setInterval(want, 300000);
+  // asked for elsewhere while this page is open (/session-board, another page): told by the list, every few seconds -
+  // before 2026-12-25 only a page opened during the wait knew, and one open all along never said it had not restarted
+  // (just called off here: an answer from before that is not taken for a new one)
+  updateFab.waits = (from) => { if (!queued && !busy && Date.now() - offAt > 8000) waitQueued(from); };
   // one already waiting when the page opens (asked on another page, or by /session-board): shown here too
   if (TOKEN) api('/api/ping').then((r) => { if (r.ok && r.data.restartQueued) waitQueued(r.data.version, r.data.pid); }).catch(() => {});
 })();
@@ -18174,6 +18218,7 @@ async function poll() {
     if (r.data.now) boardOff = r.data.now - Date.now();
     if (r.data.version && r.data.version !== boardVersion) { boardVersion = r.data.version; drawSideQuota(); }
     if (active) setTimeout(() => stashRow(active), 0);   // (put aside, or taken back, on another device)
+    if (r.data.restartQueued && updateFab.waits) updateFab.waits(r.data.version);
     if (r.data.page) { if (pageTag === null) pageTag = r.data.page; else if (r.data.page !== pageTag && newPageAvailable()) return; }   // (not reloaded by itself: the rest of the page goes on as before)
     down = false; $('downBar').hidden = true;
     $('sideFoot').className = 'side-foot';

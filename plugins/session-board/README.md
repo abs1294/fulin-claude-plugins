@@ -113,6 +113,8 @@ node plugins/session-board/scripts/start.js --stop     # 停止
 
 看板程序是背景常駐的，重開機後要再啟動一次。plugin 更新後要重開看板，新版才會生效：打 `/session-board`（它跑 `--refresh`：看板跑的版本跟磁碟上的不同才重開，相同就只打開頁面；要照樣重開加 `--restart`），或按頁面上的「有新版本，點我更新」（有對話在做事時，看板會等它做完再自己重開，最多等 30 分鐘；再按一次按鈕可以取消，別處排的同一筆也一起取消）。
 
+看板從哪個資料夾執行，重開就用那個資料夾的版本。從這個 repo 的工作資料夾執行時，更新 plugin 不會更新它：GitHub 有新版而資料夾還是舊的，按鈕會寫「還不能換」，按下去會說是哪個資料夾、還是幾版；把資料夾更新後再按一次。每次要求重開的結果和原因記在 `~/.claude/session-board/server.log`，`restart` 開頭的行。
+
 在看板裡的對話打 `/session-board` 也可以：看板不會因為「這個對話正在跑這個指令」而拒絕。有對話在做事時，看板排定「做完就重開」，自己等（最多 30 分鐘），那個對話這一輪講完、只剩背景工作時就不再擋（背景工作會跟著結束）。等待中又有對話要求重開，會併進同一筆排程，不會蓋掉前一筆；被拒絕的請求不會取消排程；停掉看板（`--stop`）就會取消排程。等待中 `/api/ping` 會多一個 `restartQueued: true`。
 
 **打開看板的第一頁是給新手的「開始使用」**（打 /session-board 就進來這一頁）：
@@ -387,6 +389,7 @@ auto 模式擋下某個動作時，對話裡那張卡片和輸入框上方的提
 | `lib/endtree.js`、`scripts/end-tree.ps1` | 在 Windows 上結束一個程序和它啟動的所有程序（停止對話、取消登入、關看板） |
 | `scripts/office-to-pdf.ps1` | 用本機 Office 把 Word／Excel／PowerPoint 轉成 PDF |
 | `scripts/start.js` | 啟動／查狀態／停止 |
+| `scripts/try-board.js` | 重開前把新版試開一次，看開不開得起來 |
 | `scripts/focus-window.ps1` | 用 session 的程序（沒有就用視窗標題）找到它的終端機視窗並帶到最前面 |
 | `scripts/pick-folder.ps1` | 跳出 Windows 的資料夾選擇視窗 |
 

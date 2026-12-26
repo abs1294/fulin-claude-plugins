@@ -35,6 +35,7 @@ async function board(onRestart, pingExtra, opts) {
       if (req.url === '/api/ping' && blip > 0) { blip--; return json(503, {}); }
       if (req.url === '/api/ping') return gone ? json(503, {}) : json(200, Object.assign({ app: 'session-board', version: '9.9.9', pid }, queued ? { restartQueued: true } : {}, pingExtra || {}));
       if (req.url === '/api/config') return json(200, { remote: { on: false } });
+      if (req.url === '/api/auto') return json(200, opts.held ? { ok: true, held: opts.held } : { ok: true });   // (only looked at: not kept)
       seen.push({ url: req.url, body: d ? JSON.parse(d) : null });
       if (req.url === '/api/restart') {
         const a = onRestart(JSON.parse(d));
@@ -268,4 +269,141 @@ test('not answering at first: it answers again - gone on with; it never does - n
     for (const r of [stop, start, refresh, after]) { assert.match(r.out, /^not answering/m); assert.strictEqual(r.code, 1); assert.doesNotMatch(r.out, /not running|did not start|stopped$|^plugins:/m); }
     assert.strictEqual(keep.out.trim(), ''); assert.strictEqual(keep.code, 0); assert.deepStrictEqual(deaf.seen, [], 'nothing asked of it');
   } finally { for (const b of [back, deaf]) { b.s.closeAllConnections(); b.s.close(); } }
+});
+
+// started again on the same version while a newer one is out, the folder it starts from behind it (2026-12-25)
+test('restarted, but not the newest: said, with the folder to bring up to date', async () => {
+  const b = await board(() => [200, { ok: true, restarted: true, from: '9.9.9', to: '9.9.9', held: { version: '9.10.0', from: 'github', start: '9.9.9', root: 'C:/some/repo', dev: true } }, 222]);
+  try {
+    const r = await run(b.port);
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /board: NOT the newest - 9\.10\.0 is out \(GitHub\), but the board starts from C:\/some\/repo, which is still 9\.9\.9/);
+  } finally { b.s.close(); }
+});
+
+// not restarted (it runs what is on this disk), a newer one out all the same: said too - it was the developer's own case
+// (the second: this start.js is the installed plugin's, newer than the folder the board runs from - it was restarted on its own version each time)
+for (const [how, mine] of [['the version on disk', require('../.claude-plugin/plugin.json').version], ['an older folder of its own than this one', '0.0.9']]) test('already running ' + how + ', a newer one out: left running, and told it is not the newest', async () => {
+  const b = await board(() => [500, {}], { version: mine }, { held: { version: '99.0.0', from: 'github', start: mine, root: 'C:/some/repo', dev: true } });
+  try {
+    const r = await run(b.port);
+    assert.strictEqual(r.code, 0, r.out); assert.deepStrictEqual(b.seen, []);
+    assert.match(r.out, /left running, not restarted[\s\S]*board: NOT the newest - 99\.0\.0 is out \(GitHub\), but the board starts from C:\/some\/repo/);
+    await run(b.port, {}, ['--refresh', '--restart']); assert.strictEqual(b.seen[0].url, '/api/restart', '--restart: asked for all the same');
+  } finally { b.s.close(); }
+});
+
+test('its folder put back to an older version, a newer one out: left running, not said to be the version it starts from', async () => {
+  const b = await board(() => [500, {}], null, { held: { version: '99.0.0', from: 'github', start: '9.9.8', root: 'C:/some/repo', dev: true } });
+  try {
+    const r = await run(b.port);
+    assert.strictEqual(r.code, 0, r.out); assert.deepStrictEqual(b.seen, []);
+    assert.match(r.out, /left running 9\.9\.9, not restarted - the folder it starts from has another version now, 9\.9\.8[\s\S]*which is still 9\.9\.8/); assert.doesNotMatch(r.out, /already running|--restart/);
+  } finally { b.s.close(); }
+});
+
+// the helper the board leaves behind (--after): the new board does not come up, the one before is started again (2026-12-25)
+const BROKEN = "console.error('broken at start'); process.exit(3);", HANGS = "console.error('broken at start'); require('http').createServer(() => {}).listen(Number(process.argv[process.argv.indexOf('--port') + 1]), '127.0.0.1');";
+for (const [how, does, told] of [['ends as it starts', BROKEN, 'ended as it started'], ['holds the port and never answers', HANGS, 'did not answer within 30 s']]) test('--after: the new board ' + how + ', the one before is started again in its place, and the log says so', async () => {
+  const root = path.join(tmpDir('sb-new-'), 'session-board'), prev = tmpDir('sb-prev-'), home = tmpDir('sb-after-');
+  fs.cpSync(path.join(path.dirname(startJs()), '..'), root, { recursive: true });
+  fs.renameSync(path.join(root, 'server.js'), path.join(root, 'server-real.js'));
+  fs.writeFileSync(path.join(root, 'server.js'), "if (require.main === module) { " + does + " } module.exports = require('./server-real');");
+  fs.mkdirSync(path.join(prev, '.claude-plugin')); fs.writeFileSync(path.join(prev, '.claude-plugin', 'plugin.json'), '{"version":"1.2.3"}');
+  fs.writeFileSync(path.join(prev, 'server.js'), "const p = Number(process.argv[process.argv.indexOf('--port') + 1]); require('http').createServer((q, r) => r.end(JSON.stringify({ app: 'session-board', version: '1.2.3', pid: process.pid, fell: process.env.SESSION_BOARD_FELL_BACK, dir: process.env.CLAUDE_CONFIG_DIR, keep: process.env.SESSION_BOARD_KEEP_BOOT_CONFIG }))).listen(p, '127.0.0.1'); setTimeout(() => process.exit(), 20000);");
+  const port = await freePort();
+  const r = await new Promise((resolve) => {
+    const p = spawn(process.execPath, [path.join(root, 'scripts', 'start.js'), '--after', '999999', '--port', String(port), '--boot-env', '--back', prev], { env: Object.assign({}, process.env, { USERPROFILE: home, HOME: home, CLAUDE_CONFIG_DIR: path.join(home, 'mine'), SESSION_BOARD_KEEP_BOOT_CONFIG: '1' }), windowsHide: true });
+    let out = ''; p.stdout.on('data', (c) => { out += c; }); p.stderr.on('data', (c) => { out += c; }); p.on('close', (code) => resolve({ code, out }));
+  });
+  const got = await new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port, path: '/api/ping' }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve(JSON.parse(d))); }).on('error', (e) => reject(new Error(e + ' ' + r.out))));
+  try {
+    assert.strictEqual(r.code, 0, r.out);
+    assert.deepStrictEqual([got.version, got.fell], ['1.2.3', JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8')).version]);
+    assert.deepStrictEqual([got.dir, got.keep], [path.join(home, 'mine'), '1'], 'the account folder asked for goes to the one put back too');
+    assert.match(fs.readFileSync(path.join(home, '.claude', 'session-board', 'server.log'), 'utf8'), new RegExp('broken at start[\\s\\S]*the new board ' + told + '[\\s\\S]*starting the one before again[\\s\\S]*done, 1\\.2\\.3 is running'));
+  } finally { process.kill(got.pid); }
+});
+
+// updated where it is: no folder to go back to (no --back). What became of it is in the log, either way
+test('--after without --back: up, the log says which version is running; not up, the log says that', async () => {
+  for (const ok of [true, false]) {
+    const root = path.join(tmpDir('sb-same-'), 'session-board'), home = tmpDir('sb-after-');
+    fs.cpSync(path.join(path.dirname(startJs()), '..'), root, { recursive: true });
+    fs.writeFileSync(path.join(root, 'server.js'), ok ? "if (require.main === module) { const p = Number(process.argv[process.argv.indexOf('--port') + 1]); require('http').createServer((q, r) => r.end(JSON.stringify({ app: 'session-board', version: '4.5.6', pid: process.pid }))).listen(p, '127.0.0.1'); setTimeout(() => process.exit(), 20000); } module.exports = { DEFAULT_PORT: 1, HOST: '127.0.0.1', DATA_DIR: require('path').join(require('os').homedir(), '.claude', 'session-board'), getToken: () => 'x', boardEnv: (e) => Object.assign({}, e), portFromArgs: (a) => Number(a[a.indexOf('--port') + 1]) };"
+      : fs.readFileSync(path.join(root, 'server.js'), 'utf8').replace('if (require.main === module) {', 'if (require.main === module) { process.exit(3);'));
+    const port = await freePort();
+    const code = await new Promise((resolve) => { spawn(process.execPath, [path.join(root, 'scripts', 'start.js'), '--after', '999999', '--port', String(port)], { env: Object.assign({}, process.env, { USERPROFILE: home, HOME: home }), windowsHide: true, stdio: 'ignore' }).on('close', resolve); });
+    const log = fs.readFileSync(path.join(home, '.claude', 'session-board', 'server.log'), 'utf8');
+    if (ok) { const got = await new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve(JSON.parse(d))); }).on('error', reject)); process.kill(got.pid); }
+    assert.strictEqual(code, ok ? 0 : 1, log); assert.match(log, ok ? /restart .*: done, 4\.5\.6 is running, from / : /restart .*: the new board ended as it started/);
+  }
+});
+
+// (review 2026-12-25: it waited a set time, and a board ending longer than that held the port - none came up)
+test('--after: the board before takes its time to end: waited for, said in the log, marked as restarting all the while', async () => {
+  const root = path.join(tmpDir('sb-slow-'), 'session-board'), home = tmpDir('sb-slowhome-'), data = path.join(home, '.claude', 'session-board'), mark = path.join(data, 'restarting');
+  fs.cpSync(path.join(path.dirname(startJs()), '..'), root, { recursive: true });
+  fs.writeFileSync(path.join(root, 'server.js'), fs.readFileSync(path.join(root, 'server.js'), 'utf8').replace('if (require.main === module) {', 'if (require.main === module) { process.exit(3);'));
+  fs.mkdirSync(data, { recursive: true }); fs.writeFileSync(mark, 'x'); fs.utimesSync(mark, 1, 1);
+  const port = await freePort(), old = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 9000)'], { stdio: 'ignore', windowsHide: true });
+  let gone = false; old.on('exit', () => { gone = true; });
+  const p = spawn(process.execPath, [path.join(root, 'scripts', 'start.js'), '--after', String(old.pid), '--port', String(port)], { env: Object.assign({}, process.env, { USERPROFILE: home, HOME: home }), stdio: 'ignore', windowsHide: true });
+  const over = new Promise((r) => p.on('exit', r)), log = () => { try { return fs.readFileSync(path.join(data, 'server.log'), 'utf8'); } catch (e) { return ''; } };
+  let fresh = false; while (!gone) { try { if (fs.statSync(mark).mtimeMs > Date.now() - 60000) fresh = true; } catch (e) {} assert.doesNotMatch(log(), /the new board/); await new Promise((r) => setTimeout(r, 100)); }
+  await over;
+  assert.ok(fresh, 'the mark kept fresh'); assert.match(log(), /the board before is still ending[\s\S]*the new board ended as it started/);
+});
+
+test('--stop while the board before is still ending: it stays stopped, no new one is started', async () => {
+  const home = tmpDir('sb-stopwait-'), data = path.join(home, '.claude', 'session-board'), env = Object.assign({}, process.env, { USERPROFILE: home, HOME: home });
+  fs.mkdirSync(data, { recursive: true });
+  const port = await freePort(), old = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'ignore', windowsHide: true });
+  const start = (...a) => new Promise((resolve) => { let out = ''; const p = spawn(process.execPath, [startJs(), ...a, '--port', String(port)], { env, windowsHide: true }); p.stdout.on('data', (c) => { out += c; }); p.on('close', (code) => resolve({ code, out })); });
+  const helper = start('--after', String(old.pid)); await new Promise((r) => setTimeout(r, 1500));
+  const s = await start('--stop'); assert.match(s.out, /not running/);
+  const r = await helper; assert.strictEqual(r.code, 0);
+  assert.ok(fs.existsSync(path.join(data, 'stopped-on-purpose')), 'the mark stays'); assert.ok(!fs.existsSync(path.join(data, 'restarting')));
+  assert.match(fs.readFileSync(path.join(data, 'server.log'), 'utf8'), /stopped on purpose meanwhile: no new one started/);
+  await assert.rejects(fetch('http://127.0.0.1:' + port + '/api/ping'), 'nothing is running');
+});
+
+// (review 2026-12-26: looked at once only, before the new one was started)
+for (const ends of [true, false]) test('--stop while the new board is coming up: ' + (ends ? 'ended again, the mark stays' : 'a conversation works on it already, so it runs on and is not marked as stopped'), async () => {
+  const root = path.join(tmpDir('sb-latestop-'), 'session-board'), home = tmpDir('sb-latehome-'), data = path.join(home, '.claude', 'session-board'), mark = path.join(data, 'stopped-on-purpose');
+  fs.cpSync(path.join(path.dirname(startJs()), '..'), root, { recursive: true });
+  fs.renameSync(path.join(root, 'server.js'), path.join(root, 'server-real.js'));
+  // (marks it itself as it starts: as --stop does when nothing answers yet)
+  fs.writeFileSync(path.join(root, 'server.js'), "if (require.main === module) { require('fs').writeFileSync(" + JSON.stringify(mark) + ", '1'); require('http').createServer((q, r) => { if (q.url === '/api/shutdown' && !" + ends + ") { r.statusCode = 409; return r.end('{}'); } r.end(JSON.stringify({ app: 'session-board', version: '4.5.6', pid: process.pid })); if (q.url === '/api/shutdown') setTimeout(() => process.exit(0), 100); }).listen(Number(process.argv[process.argv.indexOf('--port') + 1]), '127.0.0.1'); setTimeout(() => process.exit(), 20000); } else module.exports = require('./server-real');");
+  const port = await freePort();
+  const code = await new Promise((resolve) => { spawn(process.execPath, [path.join(root, 'scripts', 'start.js'), '--after', '999999', '--port', String(port)], { env: Object.assign({}, process.env, { USERPROFILE: home, HOME: home }), windowsHide: true, stdio: 'ignore' }).on('close', resolve); });
+  const log = fs.readFileSync(path.join(data, 'server.log'), 'utf8'); assert.strictEqual(code, 0); assert.strictEqual(fs.existsSync(mark), ends);
+  if (!ends) { process.kill((await (await fetch('http://127.0.0.1:' + port + '/api/ping')).json()).pid); return assert.match(log, /stopped on purpose meanwhile: the new one, 4\.5\.6, could not be ended again and runs on \(answer 409\)/); }
+  assert.match(log, /stopped on purpose meanwhile: the new one is ended again/);
+  await assert.rejects(fetch('http://127.0.0.1:' + port + '/api/ping'), 'nothing is running');
+});
+
+test('--after: something else holds the port and does not answer: no new one started, said in the log', async () => {
+  const deaf = await board(() => [200, {}], null, { deaf: true }), home = tmpDir('sb-deafhome-');
+  try {
+    const code = await new Promise((resolve) => { spawn(process.execPath, [startJs(), '--after', '999999', '--port', String(deaf.port)], { env: Object.assign({}, process.env, { USERPROFILE: home, HOME: home }), windowsHide: true, stdio: 'ignore' }).on('close', resolve); });
+    assert.strictEqual(code, 1); assert.match(fs.readFileSync(path.join(home, '.claude', 'session-board', 'server.log'), 'utf8'), /no new one started: something is on port \d+ but does not answer/);
+  } finally { deaf.s.closeAllConnections(); deaf.s.close(); }
+});
+
+test('called off elsewhere, or still being tried when the time is up: each said as it is, not that no new one came up', async () => {
+  const off = await board(() => [200, { ok: true, restarted: true, from: '9.9.9', to: '9.10.0' }], { restartEnded: 'cancelled' }), slow = await board(() => [200, { ok: true, restarted: true, from: '9.9.9', to: '9.10.0' }], { restarting: true });
+  try {
+    const [a, b] = await Promise.all([run(off.port), run(slow.port)]);
+    assert.strictEqual(a.code, 2, a.out); assert.match(a.out, /NOT restarted - it was called off elsewhere; it keeps running 9\.9\.9/);
+    assert.strictEqual(b.code, 1, b.out); assert.match(b.out, /not restarted yet - it is still trying whether the new one \(9\.10\.0\)/); assert.doesNotMatch(b.out, /no new one answered/);
+  } finally { off.s.close(); slow.s.close(); }
+});
+
+test('the new one cannot be started: said at once, with the board still running', async () => {
+  const b = await board(() => [200, { ok: true, restarted: true, from: '9.9.9', to: '9.10.0' }], { restartEnded: 'failed' });
+  try {
+    const t = Date.now(), r = await run(b.port);
+    assert.strictEqual(r.code, 1, r.out); assert.match(r.out, /NOT restarted - the new one \(9\.10\.0\) cannot be started; it keeps running 9\.9\.9/); assert.ok(Date.now() - t < 20000);
+  } finally { b.s.close(); }
 });

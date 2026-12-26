@@ -2866,8 +2866,8 @@ test('「有新版本，點我更新」 restart: only onto a newer version, neve
   const ch = Object.create(channels); ch.active = () => busy; ch.shutdown = () => { shut++; };
   const newer = tmpDir('sb-newer-'); fs.mkdirSync(path.join(newer, '.claude-plugin')); fs.writeFileSync(path.join(newer, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '99.0.0' }));
   const mk = async (boardRoot) => {
-    const o = Object.assign({}, out, { spawn: (bin, args, opts) => { spawned.push({ bin, args, opts }); const e = new (require('events'))(); e.unref = () => {}; return e; }, exit: (c) => exited.push(c) });
-    const pp = await freePort(); const s = createServer(TOKEN, pp, { channels: ch, noTimers: true, noSchedules: true, out: o, boardRoot });
+    const o = Object.assign({}, out, { spawn: (bin, args, opts) => { spawned.push({ bin, args, opts }); const e = new (require('events'))(); e.unref = () => {}; setImmediate(() => e.emit('spawn')); return e; }, exit: (c) => exited.push(c) });
+    const pp = await freePort(); const s = createServer(TOKEN, pp, { channels: ch, noTimers: true, noSchedules: true, out: o, restartCheck: async () => '', boardRoot });
     await new Promise((r) => s.listen(pp, '127.0.0.1', r));
     const call = (body) => new Promise((resolve) => { const b = Buffer.from(JSON.stringify(body)); const q = http.request({ host: '127.0.0.1', port: pp, path: '/api/restart', method: 'POST', headers: { 'x-board-token': TOKEN, 'content-type': 'application/json', 'content-length': b.length } }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(d) })); }); q.end(b); });
     return { s, call };
@@ -2998,8 +2998,8 @@ test('restart asked from a conversation (asked 2026-12-05: 「不要被你自己
   const ch = Object.create(channels); ch.active = () => busy; ch.shutdown = () => { shut++; };
   const root = (v) => { const d = tmpDir('sb-rs-'); fs.mkdirSync(path.join(d, '.claude-plugin')); fs.writeFileSync(path.join(d, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: v })); return d; };
   const mk = async (boardRoot, extra) => {
-    const o = Object.assign({}, out, { spawn: (bin, args, opts) => { spawned.push({ bin, args, opts }); const e = new (require('events'))(); e.unref = () => {}; return e; }, exit: (c) => exited.push(c) });
-    const pp = await freePort(); const s = createServer(TOKEN, pp, Object.assign({ channels: ch, noTimers: true, noSchedules: true, out: o, boardRoot, restartPollMs: 40, restartWaitMs: 2000 }, extra || {}));
+    const o = Object.assign({}, out, { spawn: (bin, args, opts) => { spawned.push({ bin, args, opts }); const e = new (require('events'))(); e.unref = () => {}; setImmediate(() => e.emit('spawn')); return e; }, exit: (c) => exited.push(c) });
+    const pp = await freePort(); const s = createServer(TOKEN, pp, Object.assign({ channels: ch, noTimers: true, noSchedules: true, out: o, restartCheck: async () => '', boardRoot, restartPollMs: 40, restartWaitMs: 2000 }, extra || {}));
     await new Promise((r) => s.listen(pp, '127.0.0.1', r));
     const post = (p, body) => new Promise((resolve) => { const b = Buffer.from(JSON.stringify(body)); const q = http.request({ host: '127.0.0.1', port: pp, path: p, method: 'POST', headers: { 'x-board-token': TOKEN, 'content-type': 'application/json', 'content-length': b.length } }, (res) => { let d = ''; res.on('data', (c) => { d += c; }); res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(d) })); }); q.end(b); });
     const call = (body) => post('/api/restart', body);

@@ -14,7 +14,9 @@
 //                            30 minutes) and restarts then, and this ends at once saying so ("restart queued").
 //                            A board already running the version on disk is left running - only its page is opened
 //                            (asked 2026-12-25: every /session-board restarted it, and a restart ends what the
-//                            conversations on it have going in the background). --restart with it: restarted all the same.
+//                            conversations on it have going in the background). So is one a restart would not make newer: a newer
+//                            one is out, but not in the folder it starts from - told, with that folder. --restart with
+//                            it: restarted all the same.
 // The server is started detached, so it outlives the session that started it.
 const http = require('http');
 const fs = require('fs');
@@ -74,31 +76,49 @@ async function watch(ms, stepMs, want) {
 }
 // Where the server is started from: this plugin's folder, or after --refresh the newest installed version's
 let boardRoot = path.join(__dirname, '..');
+const BEGUN = Date.now() - process.uptime() * 1000;   // when this process began (taken now: a computer asleep later does not move it)
 
 (async () => {
   const token = getToken();
   const url = `http://${HOST}:${port}/?t=${token}`;
-  // --after <pid>: started by the board itself (server.js /api/restart) just before it ends: wait for that process to be
-  // gone (up to 30 s), then start as usual - from this folder, which the board chose as the newest installed version.
+  // started by the board (--after): nobody reads what this prints, so what became of it is said in the log
   const ai = process.argv.indexOf('--after'), after = ai >= 0 ? Number(process.argv[ai + 1]) : 0;
+  const say = (t) => { if (after > 0) try { fs.appendFileSync(LOG, 'restart ' + new Date().toLocaleString('sv') + ': ' + t + '\n'); } catch (e) {} };
+  // --after <pid>: started by the board itself (server.js /api/restart) just before it ends: wait for that process to be
+  // gone, then start as usual - from this folder, which the board chose as the newest installed version. However long it
+  // takes: it ends its conversations and sign-ins first (lib/endtree.js together), and
+  // it holds the port until then - started before, the new one could not come up and there would be none. Marked as
+  // restarting all the while (lib/keepalive.js). Not gone in 10 minutes: tried all the same - it hangs, or its number is
+  // another program's by now. By rounds, not by the clock: a computer asleep meanwhile is not taken for a hang.
+  // --stop since this began (what is ending or only coming up answers nothing, so it was taken for not running, and marked)
+  const stoppedMeanwhile = () => { try { return after > 0 && fs.statSync(STOPPED_MARK).mtimeMs > BEGUN; } catch (e) { return false; } };
   if (Number.isInteger(after) && after > 0) {
     const alive = () => { try { process.kill(after, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-    for (let i = 0; i < 150 && alive(); i++) await sleep(200);
+    for (let i = 1; alive(); i++) {
+      if (i > 3000) { say('the board before (pid ' + after + ') is not gone after 10 minutes: the new one is tried all the same'); break; }
+      if (i === 25) say('the board before is still ending what its conversations started; the new one starts once it is gone');
+      if (i % 25 === 0) try { fs.writeFileSync(RESTARTING, String(Date.now())); } catch (e) {}
+      await sleep(200);
+    }
     await watch(5000, 200, (b) => !b);   // its port let go too
+    if (stoppedMeanwhile()) { try { fs.unlinkSync(RESTARTING); } catch (e) {} say('stopped on purpose meanwhile: no new one started'); return; }
   }
+  // --back <folder>: the board that was running, started again if the new one does not come up
+  const bi = process.argv.indexOf('--back'), back = after > 0 && bi >= 0 ? String(process.argv[bi + 1] || '') : '';
   let running = await ping();
   // something takes the connection and does not answer in time: the board, waiting for what it runs to end as it stops, or busy.
   // Not the same as not running: until it answers or is gone, 15 s at most, the 5 s just waited among them (--status says so now)
   if (!running && request.slow && !args.has('--status')) running = await watch(10000, 500, (b) => !!b || !request.slow);
   const deaf = !running && request.slow ? 'something is on port ' + port + ' but does not answer - the board may be stopping, or busy; try again in a moment. See ' + LOG : '';
   if (deaf && args.has('--keepalive')) return;
-  if (deaf && !args.has('--status')) { console.error('not answering: ' + deaf); process.exit(1); }   // (a second one would not get the port)
+  if (deaf && !args.has('--status')) { say('no new one started: ' + deaf); console.error('not answering: ' + deaf); process.exit(1); }   // (a second one would not get the port)
 
   if (args.has('--status')) {
     if (deaf) { console.log('not answering: ' + deaf); process.exit(1); }
     console.log(running ? `running  version=${running.version} pid=${running.pid}  ${url}` : 'not running');
     process.exit(running ? 0 : 1);
   }
+  const notNewest = (h) => { if (h) console.log('board: NOT the newest - ' + h.version + ' is out (' + (h.from === 'github' ? 'GitHub' : 'installed on this computer') + '), but the board starts from ' + h.root + ', which is still ' + h.start + (h.dev ? '. Bring that folder up to date, then run /session-board again.' : '.')); };
   let queued = false;   // --refresh: the board restarts by itself once what is in the way is done
   if (args.has('--refresh')) {
     // 1. the plugins. Given 110 s: this runs inside a skill's "!" command, whose own time limit is not known here
@@ -132,8 +152,17 @@ let boardRoot = path.join(__dirname, '..');
     //    and a restart is not free. --restart asks for it all the same (code changed on disk with the version left as
     //    it was: a plugin being worked on).
     const onDisk = (() => { try { return JSON.parse(fs.readFileSync(path.join(boardRoot, '.claude-plugin', 'plugin.json'), 'utf8')).version; } catch (e) { return ''; } })();
-    const same = !!(running && onDisk && running.version === onDisk && !args.has('--restart'));
-    if (same) console.log('board: already running ' + running.version + ', the version on disk - left running, not restarted (to restart it all the same: node start.js --refresh --restart)');
+    //    Nor when the board says a newer one is out but a restart would not start it (held): it starts from a folder of
+    //    its own, still behind, while the plugin installed here - whose start.js this may be - is newer.
+    const auto = running && !args.has('--restart') ? await request('GET', '/api/auto', token) : null;
+    const held = (auto && auto.body && auto.body.held) || null;
+    const same = !!(running && !args.has('--restart') && (held || (onDisk && running.version === onDisk)));
+    if (same) {
+      // (its folder put back to an older version meanwhile: never gone back to, --restart or not)
+      if (held && held.start !== running.version) console.log('board: left running ' + running.version + ', not restarted - the folder it starts from has another version now, ' + held.start);
+      else console.log('board: already running ' + running.version + ', the version ' + (held ? 'it starts from' : 'on disk') + ' - left running, not restarted (to restart it all the same: node start.js --refresh --restart)');
+      notNewest(held);
+    }
     if (running && !same) {
       const me = process.env.CLAUDE_CODE_SESSION_ID || '';
       let q = null;
@@ -159,16 +188,25 @@ let boardRoot = path.join(__dirname, '..');
         console.log('board: restart queued - it keeps running ' + running.version + ' until ' + (act.length ? 'these are' : 'the conversations working on it are') + ' done, then restarts by itself' + (q.body.waitMinutes ? ' (it waits up to ' + q.body.waitMinutes + ' minutes)' : '') + (act.length ? ':' : ''));
         for (const a of act) console.log('  - ' + a.status + ': ' + (me && a.sessionId === me ? 'this conversation (once this reply is over)' : String(a.title || a.sessionId).slice(0, 60)));
         queued = true;
+        notNewest(q.body.held);
       } else if (q && q.status === 200 && q.body && q.body.restarted) {
         // the board's own helper starts the new one: waited for here, up to 30 s
         // (a conversation that began working in its last moment: called off and waited for again - it says restartQueued)
-        const w = await watch(30000, 500, (x) => !!x && (x.pid !== running.pid || !!x.restartQueued));
+        let last = null;   // what it said when looked at last
+        const w = await watch(30000, 500, (x) => { last = x; return !!x && (x.pid !== running.pid || !!x.restartQueued || ['failed', 'cancelled'].includes(x.restartEnded)); });
         const back = w && w.pid !== running.pid ? w : null, later = !!(w && !back && w.restartQueued);
         if (later) {
           console.log('board: restart queued - a conversation began working just as it was restarting; it keeps running ' + running.version + ' until that is done, then restarts by itself');
           queued = true;
+        } else if (w && !back && w.restartEnded === 'failed') { console.error('board: NOT restarted - the new one (' + q.body.to + ') cannot be started; it keeps running ' + running.version + '. Why: the last "restart" line in ' + LOG); process.exit(1);
+        } else if (w && !back && w.restartEnded === 'cancelled') { console.log('board: NOT restarted - it was called off elsewhere; it keeps running ' + running.version); process.exit(2);
+        } else if (back && back.restartEnded === 'back') { console.error('board: NOT updated - the new one (' + q.body.to + ') did not come up, ' + back.version + ' was started again in its place. See ' + LOG); process.exit(1);
+        } else if (!back && last && last.restarting) { console.error('board: not restarted yet - it is still trying whether the new one (' + q.body.to + ') can be started; it keeps running ' + running.version + ' until then. See the last "restart" lines in ' + LOG); process.exit(1);
         } else if (!back) { console.error('board: asked to restart (' + q.body.from + ' -> ' + q.body.to + ') but no new one answered within 30 s. See ' + LOG); process.exit(1); }
-        else { console.log('board: restarted ' + running.version + ' -> ' + back.version); running = back; }
+        else {
+          console.log('board: restarted ' + running.version + ' -> ' + back.version); running = back;
+          notNewest(q.body.held);
+        }
       } else if (!q) {
         // never stopped on a guess: it may have restarted, or be about to
         console.error('board: no answer to the request to restart (gave it 35 s) - it may still restart by itself. See whether it did with: node start.js --status. See ' + LOG); process.exit(1);
@@ -216,19 +254,44 @@ let boardRoot = path.join(__dirname, '..');
   // was stopped on purpose. Any other start means you want it running: the mark goes.
   const restarting = (() => { try { return Date.now() - fs.statSync(RESTARTING).mtimeMs < RESTARTING_MS; } catch (e) { return false; } })();
   if (args.has('--keepalive')) { if (running || fs.existsSync(STOPPED_MARK) || restarting) return; }
-  else { try { fs.unlinkSync(STOPPED_MARK); } catch (e) {} }
+  else if (!stoppedMeanwhile()) { try { fs.unlinkSync(STOPPED_MARK); } catch (e) {} }
   if (!args.has('--keepalive')) { try { fs.unlinkSync(RESTARTING); } catch (e) {} }
 
-  if (!running) {
+  if (running) say('a board answers already: ' + running.version + ' (pid ' + running.pid + ')');
+  else {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     // The log only ever gets a start line and crash output; start it over once it passes 1 MB.
     try { if (fs.statSync(LOG).size > 1048576) fs.truncateSync(LOG, 0); } catch (e) {}
     const out = fs.openSync(LOG, 'a');
-    const child = spawn(process.execPath, [path.join(boardRoot, 'server.js'), '--port', String(port)],
-      { detached: true, stdio: ['ignore', out, out], windowsHide: true, env: boardEnv(process.env, !args.has('--after') || args.has('--boot-env')) });
-    child.unref();
-    running = await watch(6000, 150, (x) => !!x);
-    if (!running) {
+    const launch = (root, env) => {
+      const c = spawn(process.execPath, [path.join(root, 'server.js'), '--port', String(port)], { detached: true, stdio: ['ignore', out, out], windowsHide: true, env: Object.assign(boardEnv(process.env, !args.has('--after') || args.has('--boot-env')), env) });
+      c.on('error', () => {}); c.unref(); return c;
+    };
+    const gone = (c) => c.exitCode !== null || c.signalCode !== null || c.pid === undefined;
+    let child = launch(boardRoot);
+    // started by the board itself (--after): given 30 s, as nobody is there to try again; one that ended is not waited for
+    const up = (ms) => watch(ms, 150, (x) => !!x || gone(child));
+    running = await up(after > 0 ? 30000 : 6000);
+    if (!running && after > 0) {
+      // The board that was running is started again. One still there without an answer is ended first: it holds the port,
+      // and nobody can have begun anything on it
+      say('the new board ' + (gone(child) ? 'ended as it started' : 'did not answer within 30 s') + ' (from ' + boardRoot + ')');
+      if (back && fs.existsSync(path.join(back, 'server.js'))) {
+        let v = ''; try { v = JSON.parse(fs.readFileSync(path.join(boardRoot, '.claude-plugin', 'plugin.json'), 'utf8')).version; } catch (e) {}
+        if (!gone(child)) { try { child.kill('SIGKILL'); } catch (e) {} for (let i = 0; i < 50 && !gone(child); i++) await sleep(100); }
+        say('starting the one before again, from ' + back);
+        boardRoot = back; child = launch(back, { SESSION_BOARD_FELL_BACK: String(v || '?') }); running = await up(30000);
+      }
+    }
+    if (running && stoppedMeanwhile()) {
+      // (not by force: a conversation working on it already is not cut - then it runs on, and is not marked as stopped)
+      const r = await request('POST', '/api/shutdown', token, {}), still = await stopsWithin(15000, 150);
+      if (still) { try { fs.unlinkSync(STOPPED_MARK); } catch (e) {} }
+      say('stopped on purpose meanwhile: ' + (still ? 'the new one, ' + running.version + ', could not be ended again and runs on (answer ' + (r ? r.status : 'none') + ')' : 'the new one is ended again'));
+      return;
+    }
+    if (running) say('done, ' + running.version + ' is running, from ' + boardRoot);
+    else {
       console.error(`session-board did not start. See ${LOG}`);
       process.exit(1);
     }

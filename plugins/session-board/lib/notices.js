@@ -34,6 +34,11 @@
 //   budget    this month's cost crosses a point            the month turns (month over) · the budget is changed
 //   machine   this computer's memory or processor stays     it has eased (eased) · it is turned off (machine off) ·
 //             over the point set (lib/machine.js)           it is nearly full, told anew (worse)
+//   board     a restart asked for did not happen          it is asked for again (asked again) · it restarts
+//             (server.js): waited for conversations at      (restarted)
+//             work until its time was up · the new one
+//             cannot be started · it did not come up and
+//             the one before was started again
 //   any kind                                               you say you do not need it (dismissed)
 const DB = require('./db');
 

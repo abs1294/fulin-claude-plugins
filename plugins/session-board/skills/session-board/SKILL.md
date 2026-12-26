@@ -24,16 +24,21 @@ allowed-tools: Bash(node:*), Bash(echo:*)
 - `board:` 那幾行與 `session-board <版本> (pid …)`、網址：網址原樣給使用者（可以加到書籤）。
 - `board: restart queued`：看板還沒重開，等它列的對話做完就會自己重開（`this conversation` 就是你現在這個對話，這一輪講完就不擋）。照列的告訴使用者，並提醒：這個對話如果還有背景工作在跑，重開時會一起結束。不用再打一次，也**不要自己開背景指令去等或去查**。背景指令不會擋重開，但重開時會被結束，什麼也等不到。
   - `a conversation began working just as it was restarting`：正要重開時有對話剛開始做事，所以取消、改成排定做完再重開，一樣照上面回報。
-- `board: already running <版本>, the version on disk - left running, not restarted`：看板已經是磁碟上的版本，沒有重開，只打開頁面。使用者明講要重開（例如開發中改了程式但版號沒動）才跑 `node "${CLAUDE_PLUGIN_ROOT}/scripts/start.js" --refresh --restart --open`；**不要自己加 `--restart`**。
+- `board: already running <版本>, the version on disk（或 it starts from） - left running, not restarted`：重開也不會變新，所以沒有重開，只打開頁面。使用者明講要重開（例如開發中改了程式但版號沒動）才跑 `node "${CLAUDE_PLUGIN_ROOT}/scripts/start.js" --refresh --restart --open`；**不要自己加 `--restart`**。
+- `board: left running X, not restarted - the folder it starts from has another version now, Y`：看板執行的資料夾現在是更舊的 Y，不會換回舊版，跑的還是 X。照下一行 `NOT the newest` 列的告訴使用者（一樣不要自己去更新那個資料夾）；加 `--restart` 也不會重開。
 - `board: restarted A -> B`：已經重開。
-- `board: NOT restarted`（exit 2），三種原因，照它印的寫：
+- `board: NOT the newest`：看板跑的不會是最新版（沒重開、已重開、排定重開都可能印這行）。照列的告訴使用者新版是幾版、看板從哪個資料夾執行、那裡還是幾版，要先把那個資料夾更新再打一次。不要自己去更新那個資料夾：裡面可能有還沒 commit 的改動。
+- `the new one (…) cannot be started; it keeps running …`、`board: NOT updated - the new one (…) did not come up …`（exit 1）：新版起不來，看板還在、跑的是原來那版。照列的說，原因看 `~/.claude/session-board/server.log` 最後幾行 `restart` 與它前面的錯誤，讀了再告訴使用者。
+- `board: NOT restarted`（exit 2），四種原因，照它印的寫：
+  - `it was called off elsewhere`：重開前有人在看板頁面上按了取消，跑的還是原來那版。要重開就再打一次。
   - 看板上有對話在做事（舊版看板才會這樣回）：看板沒有重開、還是舊版在跑。把它列的對話告訴使用者，等它們做完再打一次 /session-board；**不要自己加 `--force`**。
   - 裝好的看板比正在跑的舊：照原文給，不會換回舊版。
   - `plugins:` 那行寫更新超過 110 秒被停下：它起的安裝可能還在跑，所以這次沒重開。請使用者過一兩分鐘再打一次。
 - `board: NOT started (it was not running)`（exit 2）：看板原本就沒在跑，更新又超過 110 秒被停下，所以這次沒有啟動，現在沒有看板可開。請使用者過一兩分鐘再打一次 /session-board。
 - `tailscale:` 那行：照原文給（在聽就給位址；`not listening yet` 代表 Tailscale 還沒起來，看板會自己定時重試；`off` 代表看板設定沒開從其他裝置連）。
 - 重開或停止沒有完成（exit 1，上面會有 `START-FAILED exit 1`），照它印的寫，再照下一條讀 server.log 找原因：
-  - `board: asked to restart (A -> B) but no new one answered within 30 s`：舊的看板已經結束，新的 30 秒內沒起來。看板設定「選用功能」裡有開「看板沒在跑時自動把它開回來」時，那個排程每 10 分鐘檢查一次，看板不在就啟動（重開時寫的「正在重開」標記 2 分鐘後才失效，失效前不會啟動），所以大約 12 分鐘內會回來；沒開這個設定、或不想等，就請使用者再打一次 /session-board。
+  - `board: asked to restart (A -> B) but no new one answered within 30 s`：30 秒內沒等到新的看板。先看 server.log 最後幾行 `restart`：`done, X is running` 是後來開好了；`starting the one before again` 是新版起不來、正在換回原來那版；`the board before is still ending …` 是舊看板還在結束對話啟動的程序，等它結束就會開新的，過一下再看；`stopped on purpose meanwhile` 是等的時候有人停了看板，新的沒有開或開了又關（寫 `could not be ended again and runs on` 就是關不掉、還在跑）；`no new one started: something is on port …` 是埠被不回應的程式佔著，所以沒有開新的。五種都沒有、`--status` 也說沒在跑，才是真的沒起來。看板設定「選用功能」裡有開「看板沒在跑時自動把它開回來」時，那個排程每 10 分鐘檢查一次，看板不在就啟動（重開時寫的「正在重開」標記 2 分鐘後才失效，失效前不會啟動），所以大約 12 分鐘內會回來；沒開這個設定、或不想等，就請使用者再打一次 /session-board。
+  - `board: not restarted yet - it is still trying …`：看板還在，正在試新版開不開得起來，試完會自己重開或留在原版。過一下用下一條的 `--status` 看。
   - `board: no answer to the request to restart (gave it 35 s)`：重開的請求沒有回應，前後 35 秒內都看不出有沒有重開。它可能還是會自己重開，所以這個指令沒有去停它。請使用者過一下再打一次 /session-board，或用 `node "${CLAUDE_PLUGIN_ROOT}/scripts/start.js" --status` 看現在跑的是哪一版。
   - `not answering: something is on port … but does not answer`：那個埠有程式接連線，但等了 15 秒都沒回應，多半是看板正在關閉或忙著。這次什麼都沒做（外掛沒更新，也沒停止或啟動看板）。請使用者過一兩分鐘再打一次 /session-board；一直這樣才讀 server.log 找原因。
   - `board: no answer to the request to stop; it keeps running …`：出現在 0.55.0 以前的看板（或看板對重開的請求回了錯誤、改走先停再啟動時）：它沒回應停止的請求，還是舊版在跑。

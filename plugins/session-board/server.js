@@ -1305,9 +1305,31 @@ function createServer(token, port, deps = {}) {
   // no version left to go to, or the board is stopped (/api/shutdown).
   const RESTART_WAIT_MS = deps.restartWaitMs || 30 * 60000, RESTART_POLL_MS = deps.restartPollMs || 5000;
   let restartQueue = null, restartGoing = null, stopping = false;
-  const restartCancel = () => { if (restartQueue) clearTimeout(restartQueue.timer); restartQueue = null; };
+  // Each restart asked for, and what became of it, one line in the board's log (asked 2026-12-25: 「看板重啟為什麼失敗沒提示」 -
+  // nothing anywhere told whether one had been asked for, let alone why it did not happen). Conversations by id, no titles.
+  const restartLog = (t) => { try { console.log('restart ' + new Date().toLocaleString('sv') + ' ' + VERSION + ': ' + t); } catch (e) {} };
+  const whoOf = (list) => list.map((a) => String(a.sessionId).slice(0, 8) + ' ' + a.status).join(', ');
+  // Why the last restart asked for did not happen: 'timeout', 'cancelled', 'none' (waited, and no version left to go to),
+  // 'failed' (the new one cannot be started: this board stays), 'back' (it did not come up: this one was started again in
+  // its place, scripts/start.js --back). Told by /api/ping to a page or a script that saw it asked for; a new one clears it.
+  let restartEnded = deps.fellBack ? { why: 'back' } : null;
+  // in the bell as well: nobody may be looking at the page when it comes to that, half an hour after it was asked for
+  const restartTell = (title, text) => { try { notices.close('board-restart', 'asked again'); notices.open({ key: 'board-restart', kind: 'board', title, text }); } catch (e) {} };
+  const restartGaveUp = (why, by) => {
+    restartQueue = null; restartEnded = { why };
+    restartLog('waited, not restarted: ' + why + (by && by.length ? ' (' + whoOf(by) + ')' : ''));
+    if (why === 'timeout') restartTell('看板沒有重開：等到時間到了', (by && by.length ? by.map((a) => '「' + String(a.title || a.sessionId).slice(0, 30) + '」').join('、') + ' 一直在做事。' : '等的時候電腦睡著了，醒來已經過了時間。') + '現在跑的還是 ' + VERSION + '。要重開，再按一次更新或打 /session-board。');
+  };
+  // (-> whether there was one to call off: one waiting, or one still looking whether the new one can be started)
+  const restartCancel = () => {
+    const going = !!restartGoing && !restartGoing.last && !restartGoing.off, was = !!restartQueue || going;
+    if (going) restartGoing.off = true;
+    if (restartQueue) { clearTimeout(restartQueue.timer); restartEnded = { why: 'cancelled' }; restartLog('waiting, called off'); }
+    restartQueue = null; return was;
+  };
   const restartWait = (q) => { restartQueue = q; q.timer = setTimeout(restartTick, RESTART_POLL_MS); if (q.timer.unref) q.timer.unref(); };
   const restartJoin = (q) => {
+    restartEnded = null; try { notices.close('board-restart', 'asked again'); } catch (e) {}
     const w = restartQueue; if (!w) return restartWait(q);
     for (const f of q.froms) w.froms.add(f);
     w.sameToo = w.sameToo || q.sameToo; w.until = Math.min(w.until, q.until);
@@ -1319,35 +1341,95 @@ function createServer(token, port, deps = {}) {
     let newest = VERSION; try { newest = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8')).version || VERSION; } catch (e) {}
     return { root, newest };
   };
+  // A newer board is known of, but a restart would not start it (2026-12-25: the button went by GitHub's version, the
+  // restart by the folder the board runs from - on the developer's computer the monorepo's working copy, behind GitHub -
+  // so it offered 0.101.1 and, pressed, said 0.98.5 was the newest and went away). Known of: GitHub's, as last asked
+  // (boardSeen: kept here, the check itself is forgotten after an update), and the one Claude Code has installed.
+  // -> {version, from: 'github'|'installed', start: what a restart would run, root, dev: it runs from a folder of its own,
+  // which no plugin update changes} or null
+  let boardSeen = '';
+  // (as the disk has it: two spelled alike but for case are one folder or two, as that disk goes - a Mac's may be either)
+  const sameFolder = (a, b) => { const on = (f) => { try { return fs.realpathSync.native(f); } catch (e) { return path.resolve(f); } }; return on(a) === on(b); };
+  const boardHeld = (plan) => {
+    if (newer(plan.newest, VERSION)) return null;   // a restart does get something newer
+    const real = !deps.boardRoot || deps.pluginsInstalled, x = real ? (deps.pluginsInstalled || Plugins.installed)()['session-board'] : null;
+    const c = auto && auto.checked(), cb = c && c.board;
+    let gh = boardSeen; if (cb && cb.from === 'github' && newer(cb.newest, gh || '0')) gh = cb.newest;
+    if (!outOn('outboundUpdates') || !isOn('versions')) gh = '';   // (switched off, or nothing to ask with: nothing said of GitHub)
+    let version = VERSION, from = '';
+    if (x && x.newest && newer(x.newest, version)) { version = x.newest; from = 'installed'; }
+    if (gh && newer(gh, version)) { version = gh; from = 'github'; }
+    else if (gh && from && gh === version) from = 'github';
+    if (!from) return null;
+    return { version, from, start: plan.newest, root: plan.root, dev: !(x && x.root && sameFolder(x.root, plan.root)) };
+  };
   // q: {froms, sameToo, until, whenIdle}. Marked as restarting: for a short while the keep-alive task does not start the
   // old one in the moment between (the helper's start takes the mark away; one that never comes up is started by the
-  // keep-alive task once the mark is old, lib/keepalive.js RESTARTING_MS). Looked at once more 300 ms later - a
+  // keep-alive task once the mark is old, lib/keepalive.js RESTARTING_MS). Looked at once more a moment later - a
   // conversation that began working since is not cut: called off (the page, seeing this version still answer, says so in
   // about 5 s; asked with whenIdle: waited for again). Only then a small helper, detached so it outlives this process,
   // waits for it to end and starts the new one (scripts/start.js --after): one called off leaves none behind, waiting for
-  // this process to end to start it again. Asked again in those 300 ms: the one restart, its conversations added.
+  // this process to end to start it again. Asked again in that moment: the one restart, its conversations added.
+  // Before this board ends, the new one is started once in a process of its own (scripts/try-board.js)
+  // and has to answer - on a port of its own, with an empty home folder thrown away after, its timers and schedules off, so
+  // it touches nothing of yours: one that cannot - a folder half written, a syntax error - would leave no board at all, as
+  // the old one must go first (one port), and there is none to go back to when the folder it runs from is the one that
+  // changed. The new folder's own try-board.js: this board's folder may be gone by now (an old version, cleared away by an
+  // update). And it ends only once the helper has really started ('spawn'; one that cannot be started is told by 'error', a
+  // moment later). A new one that loads and still does not come up: the helper starts this one again (--back).
+  const restartCheck = deps.restartCheck || ((root) => new Promise((resolve) => {
+    const js = [root, __dirname].map((d) => path.join(d, 'scripts', 'try-board.js')).find((f) => fs.existsSync(f));
+    if (!js) return resolve('try-board.js is missing in ' + root);
+    let home; try { home = fs.mkdtempSync(path.join(os.tmpdir(), 'session-board-try-')); } catch (e) { return resolve(String(e.message || e)); }
+    const env = Object.assign({}, process.env, { HOME: home, USERPROFILE: home }); delete env.CLAUDE_CONFIG_DIR;
+    execFile(process.execPath, [js, root], { windowsHide: true, timeout: 20000, encoding: 'utf8', cwd: root, env }, (err, o, e) => {
+      fs.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }, () => {});
+      // (what it says went wrong, node's own warnings aside; none said: how it ended)
+      const why = !err ? '' : err.killed ? 'no answer within 20 s' : (/^\w*Error\b.*$/m.exec(String(e)) || [String(e).split('\n').map((l) => l.trim()).filter((l) => l && !/^\((node:|Use `node)/.test(l)).pop() || 'it ended by itself (' + err.code + ')'])[0];
+      resolve(why.slice(0, 300));
+    });
+  }));
   const restartNow = (plan, q) => {
-    if (restartGoing) { for (const f of q.froms) restartGoing.froms.add(f); restartGoing.whenIdle = restartGoing.whenIdle || q.whenIdle; return; }
-    restartGoing = q;
-    try { fs.mkdirSync(path.dirname(RESTARTING), { recursive: true }); fs.writeFileSync(RESTARTING, String(Date.now())); } catch (e) {}
-    setTimeout(() => {
-      restartGoing = null;
-      const off = () => { try { fs.unlinkSync(RESTARTING); } catch (e) {} };
+    if (restartGoing) { for (const f of q.froms) restartGoing.froms.add(f); restartGoing.whenIdle = restartGoing.whenIdle || q.whenIdle; restartGoing.off = false; restartLog('asked for again while restarting: the same one'); return; }
+    restartGoing = q; restartEnded = null; restartLog('going to ' + plan.newest + ' from ' + plan.root);
+    const mark = () => { try { fs.mkdirSync(path.dirname(RESTARTING), { recursive: true }); fs.writeFileSync(RESTARTING, String(Date.now())); } catch (e) {} };
+    const off = () => { restartGoing = null; try { fs.unlinkSync(RESTARTING); } catch (e) {} };
+    const failed = (e) => {
+      off(); restartEnded = { why: 'failed' }; const why = String((e && e.message) || e).slice(0, 300);
+      restartLog('the new one cannot be started, this board stays: ' + why);
+      restartTell('看板沒有重開：新的看板叫不起來', '要換成 ' + plan.newest + '（' + plan.root + '），現在跑的還是 ' + VERSION + '。原因：' + why);
+    };
+    mark();
+    Promise.all([Promise.resolve().then(() => restartCheck(plan.root)).catch((e) => String((e && e.message) || e)), new Promise((r) => setTimeout(r, 300))]).then(([bad]) => {
       if (stopping) return off();   // stopped meanwhile (/api/shutdown): it stays stopped, and is not said to be restarting
-      if (restartBlockers(q.froms).length) { off(); if (q.whenIdle && Date.now() <= q.until) restartJoin(q); return; }
-      try {
-        spawn(process.execPath, [path.join(plan.root, 'scripts', 'start.js'), '--after', String(process.pid), '--port', String(port), '--boot-env'],
-          { detached: true, stdio: 'ignore', windowsHide: true, cwd: plan.root, env: boardEnv(process.env) }).on('error', () => {}).unref();
-      } catch (e) { off(); console.error('session-board: restart helper did not start: ' + String(e.message || e).slice(0, 200)); return; }
-      endTogether(() => { stopSignIns(); channels.shutdown(); }); osExit(0);
-    }, 300);
+      if (q.off) { off(); restartEnded = { why: 'cancelled' }; return restartLog('called off'); }
+      if (bad) return failed(bad);
+      const inWay = restartBlockers(q.froms);
+      if (inWay.length) {
+        off(); restartLog('called off, a conversation began working: ' + whoOf(inWay) + (q.whenIdle ? '; waiting again' : ''));
+        if (q.whenIdle) { if (Date.now() <= q.until) restartJoin(q); else restartGaveUp('timeout', inWay); }
+        return;
+      }
+      q.last = true;   // (no calling it off from here)
+      mark();   // (from now on: the try above took its time)
+      const back = sameFolder(plan.root, __dirname) ? [] : ['--back', __dirname];
+      let h;
+      try { h = spawn(process.execPath, [path.join(plan.root, 'scripts', 'start.js'), '--after', String(process.pid), '--port', String(port), '--boot-env'].concat(back), { detached: true, stdio: 'ignore', windowsHide: true, cwd: plan.root, env: boardEnv(process.env) }); } catch (e) { return failed(e); }
+      h.once('error', failed);
+      h.once('spawn', () => {
+        if (stopping) { try { h.kill(); } catch (e) {} return off(); }
+        restartGoing = null; h.unref(); endTogether(() => { stopSignIns(); channels.shutdown(); }); osExit(0);
+      });
+    });
   };
   // the queued one: looked at again until nothing is in the way, the time is up, or there is no longer a version to go to
+  // (done just as the time ran out: restarted. Long past it - the computer slept through it: not, hours after it was asked)
   const restartTick = () => {
     const q = restartQueue; if (!q) return;
-    const plan = restartPlan();
-    if (Date.now() > q.until || !(newer(plan.newest, VERSION) || (q.sameToo && plan.newest === VERSION))) { restartQueue = null; return; }
-    if (restartBlockers(q.froms).length) return restartWait(q);
+    const plan = restartPlan(), late = Date.now() - q.until, inWay = restartBlockers(q.froms);
+    if (!(newer(plan.newest, VERSION) || (q.sameToo && plan.newest === VERSION))) return restartGaveUp('none');
+    if (late > 0 && (inWay.length || late > RESTART_POLL_MS * 2)) return restartGaveUp('timeout', inWay);
+    if (inWay.length) return restartWait(q);
     restartQueue = null; restartNow(plan, q);
   };
   const sessions = () => {
@@ -2056,6 +2138,8 @@ function createServer(token, port, deps = {}) {
   if (!seedErrors.length && !deps.noTimers) notices.close('verify-seed', 'resolved');
   if (BOOT_CONFIG_DROPPED) notices.open({ key: 'boot-config', kind: 'limit', update: true, title: '預設帳號沒有用啟動時帶的那個資料夾', text: '啟動看板時 CLAUDE_CONFIG_DIR 指在看板的帳號資料夾裡，那多半是上一個看板留下的，所以預設帳號照常是 ~/.claude。如果你是故意指的：先把看板停掉（node "' + path.join(__dirname, 'scripts', 'start.js') + '" --stop），再帶著同一個 CLAUDE_CONFIG_DIR 和 SESSION_BOARD_KEEP_BOOT_CONFIG=1 啟動。只按更新或重開沒有用，那會沿用看板原本的啟動設定。' });
   if (seedErrors.length) notices.open({ key: 'verify-seed', kind: 'limit', update: true, title: '上次驗證留下的種子拿不掉', text: seedErrors.join('；').slice(0, 800) });
+  try { notices.close('board-restart', 'restarted'); } catch (e) {}   // it did start again, whoever did it
+  if (deps.fellBack) { restartLog('the new one (' + deps.fellBack + ') did not come up; this one was started again in its place'); restartTell('看板沒有換成新版：新的看板起不來', '要換成 ' + deps.fellBack + '，起不來，所以換回 ' + VERSION + '。原因記在 ~/.claude/session-board/server.log。'); }
   const titleOf = (sid, fallback) => { try { fresh(); const s = sessions().find((x) => x.sessionId === sid); return (s && s.title) || fallback || ''; } catch (e) { return fallback || ''; } };
   // 1. Conversations the board runs: told by lib/chat.js the moment their state changes or they are taken off.
   channels.onStatus = (c, from, to) => { if (bySecretary().has(c.sessionId)) return; if (channels.isEmpty && channels.isEmpty(c)) return; notices.status({ sessionId: c.sessionId, title: c.title || '新對話' }, from, to); };
@@ -2268,6 +2352,7 @@ function createServer(token, port, deps = {}) {
       if (!isOn('versions') || !outOn('outboundUpdates')) return { ok: true, behind: [], board: { running: VERSION, newest: installed, from: 'installed', installed }, offline: !outOn('outboundUpdates') };   // (not asked of GitHub: 對外連線 off - asked again once it is on)
       const pm = await (deps.pluginManager || Plugins.pluginManager)(inst, { refresh: true, run: deps.pluginsRun });
       const published = pm && pm.checked && pm.latest && pm.latest['session-board'];
+      if (published) boardSeen = published;
       const board = { running: VERSION, newest: published || installed, from: published ? 'github' : 'installed', installed };
       return { ok: !!(pm && pm.checked), error: (pm && pm.error) || '', behind: ((pm && pm.behind) || []).map((b) => ({ name: b.name, from: b.from, to: b.to })), board };
     },
@@ -2326,7 +2411,7 @@ function createServer(token, port, deps = {}) {
         let body = {}; try { body = (await readBody(req, 4096)) || {}; } catch (e) {}
         return appTickets.use(body && body.ticket) ? send(res, 200, { ok: true, token }) : send(res, 403, { ok: false, error: '這張登入碼已經用過或過期了' });
       }
-      if (req.method === 'GET' && p === '/api/ping') return send(res, 200, Object.assign({ app: 'session-board', version: VERSION, pid: process.pid }, restartQueue ? { restartQueued: true } : {}, restartGoing ? { restarting: true } : {}));   // (start.js --refresh: an ask whose answer was lost is watched, not asked again)
+      if (req.method === 'GET' && p === '/api/ping') return send(res, 200, Object.assign({ app: 'session-board', version: VERSION, pid: process.pid }, restartQueue ? { restartQueued: true } : {}, !restartQueue && restartEnded ? { restartEnded: restartEnded.why } : {}, restartGoing ? { restarting: true } : {}));   // (start.js --refresh: an ask whose answer was lost is watched, not asked again)
       if (!p.startsWith('/api/')) return send(res, 404, { error: 'not found' });
 
       // A PDF in the preview (also an Office file turned into one): the browser's PDF viewer saves what it shows under
@@ -2438,7 +2523,7 @@ function createServer(token, port, deps = {}) {
         // (which is how "the links still are not clickable" happened, 2026-11-13).
         // features.<provider>.installHint: the one install wording (lib/codex.js, lib/copilot.js, lib/gemini.js),
         // sent to the page so it never hand-writes the npm commands again (2026-12-11)
-        if (p === '/api/sessions') return send(res, 200, listDelta({ now: Date.now(), version: VERSION, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, defaultProvider: accounts.defaultProvider(), queue: accounts.queueView().map((i) => ({ provider: i.provider, display: i.display, enabled: i.enabled, current: i.current, runs: !!i.runs, usable: i.usable, status: i.status, installed: i.installed, signedIn: i.signedIn, usedUp: i.usedUp })), claudeDisplay: 'Claude · ' + accounts.current().name, claudeSignedIn: accounts.signedIn(accounts.state.current) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() }, /^[0-9a-f]{16}$/.test(String(req.headers['x-list-have'] || '')) ? req.headers['x-list-have'] : ''));
+        if (p === '/api/sessions') return send(res, 200, listDelta({ now: Date.now(), version: VERSION, restartQueued: !!restartQueue, page: pageTag(), features: { platform: process.platform, port, editPics: true, loadMine: loadDraw.mine(), textSize: textSize(), textSizeTouch: textSize('textSizeTouch'), prefs: prefs(), fork: config.value('showFork', false) === true, goal2: goal2Live(), integrations: Object.fromEntries(Object.entries(integrationsNow()).map(([k, x]) => [k, x.on])), codex: { installed: !!codexBin(), installHint: Codex.INSTALL_HINT }, copilot: { installed: !!copilotBin(), installHint: Copilot.INSTALL_HINT }, gemini: { installed: !!geminiBin(), installHint: Gemini.INSTALL_HINT }, defaultProvider: accounts.defaultProvider(), queue: accounts.queueView().map((i) => ({ provider: i.provider, display: i.display, enabled: i.enabled, current: i.current, runs: !!i.runs, usable: i.usable, status: i.status, installed: i.installed, signedIn: i.signedIn, usedUp: i.usedUp })), claudeDisplay: 'Claude · ' + accounts.current().name, claudeSignedIn: accounts.signedIn(accounts.state.current) }, sessions: sessions(), inbox: inbox && inbox.enabled() ? inbox.inbox.counts() : null /* null: the inbox is off, the page does not show it */, noticeOpen: notices.openCount() + schedules.noticeCount(), schedNotices: schedules.noticeCount(), machine: machine.now() }, /^[0-9a-f]{16}$/.test(String(req.headers['x-list-have'] || '')) ? req.headers['x-list-have'] : ''));
         if (p === '/api/inbox') {
           if (!inbox) return send(res, 200, { threads: [], status: null });
           return send(res, 200, { threads: inbox.inbox.threads({ status: q.get('status') || '', triage: q.get('triage') || '', open: q.get('open') === '1', source: q.get('source') || '', q: String(q.get('q') || '').slice(0, 100), limit: 200 }), status: inbox.status(), routes: inbox.inbox.routes() });
@@ -2669,7 +2754,10 @@ function createServer(token, port, deps = {}) {
           // (the board installed here, from the check - one asked of GitHub carries it as installed; an older check without
           // it counts only when it was the installed one - review 2026-12-03)
           if (check && !pm) { const b = check.board || {}, here = b.installed || (b.from === 'installed' ? b.newest : ''); check = Object.assign({}, check, { need: !!(here && newer(here, b.running)), behind: [], board: Object.assign({}, b, { newest: here || b.running, from: 'installed' }) }); }
-          return send(res, 200, { on: !!auto, settings: auto ? auto.settings() : {}, log: auto ? auto.log() : [], check, pm });
+          // held: a newer board that a restart would not start, worked out now - it stays told after an update, when the
+          // check is forgotten until the next round, and goes once the folder has caught up
+          const held = boardHeld(restartPlan());
+          return send(res, 200, Object.assign({ on: !!auto, settings: auto ? auto.settings() : {}, log: auto ? auto.log() : [], check, pm }, held ? { held } : {}));
         }
         // goal2's runs (lib/goal2.js): the list, and one in detail. The run is named by its id; its folder is only ever
         // the one goal2 itself listed.
@@ -3292,6 +3380,7 @@ function createServer(token, port, deps = {}) {
         const inst = (deps.pluginsInstalled || Plugins.installed)(); const root = Plugins.rootOf('plugin-manager', inst);
         if (!root) return send(res, 409, { ok: false, error: '這台電腦沒有裝 plugin-manager' });
         const u = await updatePlugins();
+        if (auto) { const c = auto.checked(); if (c && c.board && c.board.from === 'github' && c.board.newest) boardSeen = c.board.newest; }   // (the check is forgotten now; what GitHub has is not)
         if (u.ok && auto) auto.recheck();   // what is still to update is asked again on the next round, not assumed
         return send(res, u.ok ? 200 : 500, u);
       }
@@ -4291,28 +4380,33 @@ function createServer(token, port, deps = {}) {
         const plan = restartPlan();
         if (!newer(plan.newest, VERSION) && !(body.sameToo === true && plan.newest === VERSION)) {
           // the same version, or an older one installed (its start.js would not know --after: nothing would come back up)
-          if (body.onlyIfNewer === true || plan.newest === VERSION) return send(res, 200, { ok: true, restarted: false, version: VERSION });
+          const held = boardHeld(plan);   // a newer one there is, only not where it starts from: said, not 「已是最新版」
+          restartLog('asked for, not restarted: ' + (held ? held.version + ' is on ' + held.from + ', but it starts from ' + plan.root + ' (' + plan.newest + ')' : 'nothing newer (' + plan.newest + ')'));
+          if (body.onlyIfNewer === true || plan.newest === VERSION) return send(res, 200, Object.assign({ ok: true, restarted: false, version: VERSION }, held ? { held } : {}));
           return send(res, 409, { ok: false, error: '裝好的看板 ' + plan.newest + ' 比正在跑的 ' + VERSION + ' 舊，不換回去', version: VERSION, newest: plan.newest });
         }
         const from = typeof body.from === 'string' ? body.from.slice(0, 80) : '';
         const q = { froms: new Set(from ? [from] : []), sameToo: body.sameToo === true, until: Date.now() + RESTART_WAIT_MS, whenIdle: body.whenIdle === true, timer: null };
-        // a restart in its last 300 ms: what is in the way is told as it will see it (the background work of those that
+        // a restart already begun: what is in the way is told as it will see it (the background work of those that
         // asked for it is not; review 2026-12-05: it was listed, then the board restarted all the same). In the way of
         // this one, it is in the way of that one too: that one is called off, and waited for again if it may be.
         if (restartGoing) for (const f of restartGoing.froms) q.froms.add(f);
-        if (restartBlockers(q.froms).length) {
+        const inWay = restartBlockers(q.froms);
+        const held = boardHeld(plan);   // (started again on the same version while a newer one is out: said by /session-board)
+        if (inWay.length) {
+          restartLog('asked for, in the way: ' + whoOf(inWay) + (q.whenIdle ? '; waiting for them' : '; refused'));
           if (!q.whenIdle) return send(res, 409, { ok: false, active: restartBlockers(q.froms), version: VERSION, newest: plan.newest });
           restartJoin(q);
           const w = restartQueue;
-          return send(res, 202, { ok: true, restarted: false, queued: true, active: restartBlockers(w.froms), waitMinutes: Math.max(1, Math.round((w.until - Date.now()) / 60000)), version: VERSION, newest: plan.newest });
+          return send(res, 202, Object.assign({ ok: true, restarted: false, queued: true, active: restartBlockers(w.froms), waitMinutes: Math.max(1, Math.round((w.until - Date.now()) / 60000)), version: VERSION, newest: plan.newest }, held ? { held } : {}));
         }
         restartNow(plan, q);
-        return send(res, 200, { ok: true, restarted: true, from: VERSION, to: plan.newest });
+        return send(res, 200, Object.assign({ ok: true, restarted: true, from: VERSION, to: plan.newest }, held ? { held } : {}));
       }
       // A restart waiting for the conversations to be done (whenIdle), called off: the page's button pressed again
       // (2026-12-25). An address of its own, not a word in /api/restart's body: a board from before this would not know
       // the word and would restart at once.
-      if (p === '/api/restart/cancel') { const was = !!restartQueue; restartCancel(); return send(res, 200, { ok: true, cancelled: was }); }
+      if (p === '/api/restart/cancel') { return send(res, 200, { ok: true, cancelled: restartCancel() }); }
       if (p === '/api/shutdown') {
         // Stopping the board ends every conversation process it runs, and with
         // them any turn in progress and any background work (a restart on
@@ -4320,7 +4414,8 @@ function createServer(token, port, deps = {}) {
         // refused while anything is active, unless explicitly forced.
         const active = working();
         if (active.length && body.force !== true) return send(res, 409, { ok: false, active });
-        stopping = true; restartCancel();   // a restart waiting, or in its last 300 ms, does not start it again
+        if (restartGoing) restartLog('called off: the board is being stopped');
+        stopping = true; restartCancel();   // a restart waiting, or already begun, does not start it again
         send(res, 200, { ok: true });
         endTogether(() => { stopSignIns(); channels.shutdown(); });
         setTimeout(() => osExit(0), 100);
@@ -4409,7 +4504,9 @@ if (require.main === module) {
   const port = portFromArgs(process.argv);
   const token = getToken();
   require('./lib/history').keepNames(path.join(DATA_DIR, 'peernames.json'));   // whom an address was, once its session has ended
-  const server = createServer(token, port, { keeper: new K.Keeper(path.join(DATA_DIR, 'keep.json')), inbox: new InboxService() });
+  // started again in place of a new one that did not come up (scripts/start.js --back): which. Not left for what it starts
+  const fellBack = process.env.SESSION_BOARD_FELL_BACK || ''; delete process.env.SESSION_BOARD_FELL_BACK;
+  const server = createServer(token, port, { fellBack, keeper: new K.Keeper(path.join(DATA_DIR, 'keep.json')), inbox: new InboxService() });
   server.on('error', (e) => {
     console.error(e.code === 'EADDRINUSE' ? `port ${port} is already in use` : String(e));
     process.exit(1);
