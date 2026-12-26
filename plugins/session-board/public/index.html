@@ -3880,18 +3880,19 @@ function ldWhile(place, text) {
 // it after 0.3 s and takes it off with the answer. Requests that go on from that answer (save, then read again) keep it on.
 // Not the rows that lead to a page (the page shows its own wait), nor what asks by itself on a timer.
 let pressed = null;
+const pressOn = (el) => { pressed = { el, at: performance.now(), n: 0, icon: null, timer: 0 }; };
 const PRESS_NOT = '.item, .desk, .past, .dot, summary';
 for (const kind of ['click', 'change']) document.addEventListener(kind, (e) => {
   const t = e.target && e.target.closest ? e.target.closest(kind === 'click' ? 'button, a.btn' : 'input[type=checkbox], input[type=radio], select') : null;
   if (!t || t.matches(PRESS_NOT)) return;
-  pressed = { el: t, at: performance.now(), n: 0, icon: null, timer: 0 };
+  pressOn(t);
 }, true);
 // Enter in a box that asks the board (a new name, a folder typed in): the same wait, beside the box - a key is no
 // click, and nothing showed until the answer came (measured 2026-12-25: a rename answered after 2 s, nothing for 2 s).
 document.addEventListener('keydown', (e) => {
   const t = e.target;
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229 || !t || t.tagName !== 'INPUT' || /^(checkbox|radio|button|submit|file|search)$/.test(t.type)) return;   // (a search box filters as you type: its Enter asks nothing)
-  pressed = { el: t, at: performance.now(), n: 0, icon: null, timer: 0 };
+  pressOn(t);
 }, true);
 function pressWait() {
   const p = pressed; if (!p || (!p.n && performance.now() - p.at > 60)) return () => {};
@@ -13010,6 +13011,11 @@ function drawFoot() {
     // and the sent text stayed on screen (seen 2026-11-12).
     consume(); ta.value = ''; fit(); showCmds();
     sendBtn.disabled = true;
+    // (the wait shown from now, not from the request: that goes only once a save of the draft is back, long after the press -
+    // nothing at all was shown of a message on its way, 2026-12-26. By Enter as well)
+    // (the press itself may have asked something already - words of the mic, changed: one count for both, or its answer takes the picture off)
+    if (!(pressed && pressed.el === sendBtn && pressed.n)) pressOn(sendBtn);
+    const answered = pressWait();
     sendingNow.add(s.sessionId); s.draft = ''; const sentAt = saveNo;   // sent: not a draft (if it comes back, it is the whole of it - not added to its own saved copy)
     const settled = await draftSettled();
     await modelReq;   // a model just chosen (its window closed by pressing send) is set before this message goes
@@ -13017,6 +13023,7 @@ function drawFoot() {
     // (the board tells every page what was said, with this id: this page has drawn it itself, below)
     const echo = Math.random().toString(36).slice(2, 12); myEchoes.add(echo);
     try { r = await api('/api/send', Object.assign({ sessionId: s.sessionId, text: payload, echo }, sending.length ? { images: sending } : {})); } catch (e) { r = { ok: false, data: { error: '看板程序沒有回應' } }; }
+    answered();
     if (!r.ok) myEchoes.delete(echo);   // not sent: no event will come for it
     sendingNow.delete(s.sessionId);
     if (r.ok) afterSent(s, sentAt, settled);   // words typed while it went stay the draft; the words sent do not

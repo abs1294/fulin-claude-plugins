@@ -40,6 +40,8 @@ const out = {
 };
 for (const view of [{ w: 1300 }, { w: 400 }]) test('typing while the state changes: the box is kept (' + view.w + ')', async (t) => {
   let b, server; const fails = [];
+  // (waited for, not for a time: a busy computer takes longer - 2026-12-24)
+  const till = async (f, ms = 10000) => { for (const t = Date.now(); Date.now() - t < ms && !(await f());) await new Promise((r) => setTimeout(r, 50)); };
   const check = (ok, what, got) => { if (!ok) fails.push(what + '  →  ' + JSON.stringify(got)); };
   if (!pw) return t.skip('no playwright');
   for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
@@ -54,6 +56,8 @@ for (const view of [{ w: 1300 }, { w: 400 }]) test('typing while the state chang
     await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN + '#' + SID, { waitUntil: 'domcontentloaded' });
     await p.waitForSelector('#foot textarea', { timeout: 20000 });
     await p.waitForTimeout(800);
+    // (the board's own first word on the state, idle, is in: come later, it took the place of a state told below)
+    await till(() => p.evaluate(() => liveStatus)); { const st = await p.evaluate(() => liveStatus); check(st === 'idle', 'connected, idle', st); }
     await p.click('#foot textarea');
     await p.fill('#foot textarea', '');   // (the view before kept what it typed as this conversation's draft)
     await p.keyboard.insertText('我打字打到一半');
@@ -112,9 +116,16 @@ for (const view of [{ w: 1300 }, { w: 400 }]) test('typing while the state chang
     // picture beside the arrow; it used to take the arrow's place). A button showing no words: the picture in place of what is on it.
     await p.evaluate(() => { const ta = document.querySelector('#foot textarea'); ta.value = '送出測試'; ta.dispatchEvent(new Event('input', { bubbles: true })); });
     let release; const held = new Promise((r) => { release = r; });
-    await p.route('**/api/send', async (route) => { await held; route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); });
+    const icon = () => p.evaluate(() => !!document.querySelector('#foot .sendbtn .ld'));
+    // (the draft just typed is being saved as it is sent: the message goes only after that - the wait is shown at once all the same)
+    let saved; const saving = new Promise((r) => { saved = r; }); let drafts = 0, sends = 0;
+    await p.route('**/api/draft', async (route) => { drafts++; await saving; await route.continue().catch(() => {}); });
+    await till(() => drafts);
+    await p.route('**/api/send', async (route) => { sends++; await held; route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); });
     await p.click('#foot .sendbtn');
-    await p.waitForTimeout(150); await p.evaluate(() => onLive({ type: 'state', status: 'busy' })); await p.waitForTimeout(500);
+    await p.waitForTimeout(150); await p.evaluate(() => onLive({ type: 'state', status: 'busy' })); await till(icon, 2000);
+    check(drafts > 0 && await icon(), '送出 with the draft still being saved: the wait shown', { drafts, sends }); saved(); await till(() => sends);
+    await p.waitForTimeout(150);   // (one wait handed on to the other: not gone in between)
     const w = await p.evaluate(() => { const b = document.querySelector('#foot .sendbtn'), ic = b.querySelector('.ld'), arrow = b.querySelector('svg.ico'); return { icon: !!ic, on: b.classList.contains('ld-on'), arrowShown: !!arrow && getComputedStyle(arrow).visibility !== 'hidden' && getComputedStyle(arrow).display !== 'none', iconW: ic ? Math.round(ic.getBoundingClientRect().width) : 0, inside: ic ? (() => { const r = ic.getBoundingClientRect(), o = b.getBoundingClientRect(); return r.left >= o.left - 1 && r.right <= o.right + 1; })() : null }; });
     check(w.icon, '送出 waiting: the waiting picture on it', w);
     check(w.on && !w.arrowShown && w.inside, '送出 waiting: the picture in place of the arrow, not beside it', w);
@@ -122,7 +133,7 @@ for (const view of [{ w: 1300 }, { w: 400 }]) test('typing while the state chang
     await p.evaluate(() => { const ta = document.querySelector('#foot textarea'); window.__box2 = ta; ta.focus(); });
     await p.keyboard.insertText('下一則');
     await cdp.send('Input.imeSetComposition', { text: 'ㄏㄠˇ', selectionStart: 3, selectionEnd: 3 });
-    release(); await p.waitForTimeout(400);
+    release(); await till(async () => !(await icon()));
     const after = await p.evaluate(() => { const b = document.querySelector('#foot .sendbtn'), arrow = b.querySelector('svg.ico'), ta = document.querySelector('#foot textarea'); return { icon: !!b.querySelector('.ld'), on: b.classList.contains('ld-on'), arrowShown: !!arrow && getComputedStyle(arrow).visibility !== 'hidden', enabled: !b.disabled, same: ta === window.__box2, focus: document.activeElement === ta, stop: document.querySelectorAll('#foot .stopbtn').length }; });
     check(!after.icon && !after.on && after.arrowShown, '送出 answered: the arrow back', after);
     check(after.enabled, '送出 answered: 送出 can be pressed again', after);
@@ -141,18 +152,32 @@ for (const view of [{ w: 1300 }, { w: 400 }]) test('typing while the state chang
     const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
     await p.fill('#foot textarea', '');
     await p.setInputFiles('#foot input[type=file][accept^="image"]', { name: 'a.png', mimeType: 'image/png', buffer: PNG });
-    await p.waitForTimeout(600);
+    await till(() => p.evaluate(() => document.querySelector('#foot .imgstrip img')));
     const strip1 = await p.evaluate(() => document.querySelectorAll('#foot .imgstrip img').length);
     await p.evaluate(() => { const ta = document.querySelector('#foot textarea'); ta.value += ' 看這張'; ta.dispatchEvent(new Event('input', { bubbles: true })); });
-    await p.click('#foot .sendbtn'); await p.waitForTimeout(600);
+    await p.click('#foot .sendbtn'); await till(() => bodies.length === 1); await till(async () => !(await icon()));
     await p.evaluate(() => onLive({ type: 'state', status: 'idle' })); await p.waitForTimeout(100);
-    await p.fill('#foot textarea', '只有字'); await p.click('#foot .sendbtn'); await p.waitForTimeout(600);
+    await p.fill('#foot textarea', '只有字'); await p.click('#foot .sendbtn'); await till(() => bodies.length === 2); await till(async () => !(await icon()));
     const strip2 = await p.evaluate(() => document.querySelectorAll('#foot .imgstrip img').length);
     const pics = bodies.map((x) => (x.images || []).length);
     check(strip1 === 1 && JSON.stringify(pics) === '[1,0]', 'a picture sent once: the next message, words alone, carries none', { strip1, pics, texts: bodies.map((x) => x.text) });
     check(strip2 === 0, 'after it: no picture waiting in the box', strip2);
     await p.fill('#foot textarea', ''); await p.click('#foot .sendbtn'); await p.waitForTimeout(400);
     check(bodies.length === 2, 'an empty box sends nothing', bodies.length);
+    // sent by Enter: the same wait on 送出
+    let go; const slow = new Promise((r) => { go = r; });
+    await p.route('**/api/send', async (route) => { await slow; await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); });
+    await p.fill('#foot textarea', '用 Enter 送'); await p.focus('#foot textarea'); await p.keyboard.press('Enter'); await till(icon, 2000);
+    const btn = () => p.evaluate(() => document.querySelector('#foot .sendbtn').outerHTML.slice(0, 200));
+    check(await icon(), 'sent by Enter: the wait shown', await btn()); go(); await till(async () => !(await icon())); check(!(await icon()), 'sent by Enter, answered: the wait gone', await btn());
+    // words of the mic, changed, then sent by a press: that asks of them first (/api/vocab), answered while the message is still on its way
+    let go2, learnt = false; const slow2 = new Promise((r) => { go2 = r; });
+    await p.route('**/api/vocab', async (route) => { await new Promise((r) => setTimeout(r, 700)); await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); learnt = true; });
+    await p.route('**/api/send', async (route) => { await slow2; await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); });
+    await p.fill('#foot textarea', '改過的字'); await p.evaluate((sid) => { voice.given = { sid, text: '聽到的字' }; }, SID);
+    await p.click('#foot .sendbtn'); await till(() => learnt); await p.waitForTimeout(300);
+    check(learnt && await icon(), 'its words asked about and answered, the message not yet: the wait still shown', { learnt, btn: await btn() });
+    go2(); await till(async () => !(await icon())); check(!(await icon()), 'answered: the wait gone', await btn());
     // 9. The stop button coming or going changes the box's width (the box is kept now, not drawn again): a draft that
     // just fits one line wraps when it narrows - fitted to its words again, not left to scroll inside a one-line box
     await p.evaluate(() => onLive({ type: 'state', status: 'idle' })); await p.waitForTimeout(100);

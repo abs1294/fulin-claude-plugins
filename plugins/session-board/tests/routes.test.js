@@ -3669,8 +3669,10 @@ test('a board conversation with a schedule still to come (its CronCreate, in its
   ];
   fs.writeFileSync(f, lines.join('\n') + '\n');
   assert.strictEqual(channels.keepAlive(sid), true, 'kept for it');
-  const row = (await get('/api/sessions')).json.sessions.find((x) => x.sessionId === sid);
-  assert.deepStrictEqual(row.crons.map((x) => [x.id, x.recurring, Math.abs(x.next - soon.setSeconds(0, 0)) < 1000]), [['abcd1234', false, true]]);
+  // (the list is made at most once a second: one made just before the schedule was written may be given still - 2026-12-26)
+  const listed = async () => (await get('/api/sessions')).json.sessions.find((x) => x.sessionId === sid);
+  let row = await listed(); for (const t = Date.now(); !row.crons && Date.now() - t < 5000; row = await listed()) await new Promise((r) => setTimeout(r, 100));
+  assert.deepStrictEqual((row.crons || []).map((x) => [x.id, x.recurring, Math.abs(x.next - soon.setSeconds(0, 0)) < 1000]), [['abcd1234', false, true]]);
   // what it does, whole for its rows under 更多 (asked 2026-12-04: cut at 160 it said too little): white space squeezed,
   // as much as lib/crons.js keeps; its cron with it
   assert.strictEqual(row.crons[0].prompt, '查信 再整理 ' + 'x'.repeat(300));
