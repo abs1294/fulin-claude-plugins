@@ -321,6 +321,9 @@ test('each family of reasons lands on its own answer (the reasons are the conver
     ['目的地 /p/.codex/hooks.json 已被 git 追蹤，settings.local.json 的 hooks 不寫進去（git 看得到這個檔，可能被 commit），轉不過去', 'local-hook-git', 'lost'],
     ['目的地 /p/.codex/config.toml 沒辦法排除在 git 之外（專案的 .gitignore 有規則把它加回來），這條帶 literal secret，不寫進去（git 看得到這個檔；改用 ${VAR} 引用）', 'mcp-literal-git', 'lost'],
     ['目的地 /p/.codex/config.toml 已被 git 追蹤，這條帶 literal secret，不寫進去（會被 commit；改用 ${VAR} 引用）', 'mcp-literal-git', 'lost'],
+    [P.mcpSourceHeld('/p/.codex/config.toml', 'tracked'), 'mcp-source-not-in-git', 'lost'],
+    [P.mcpSourceHeld('/p/.gemini/settings.json', 'negated'), 'mcp-source-not-in-git', 'lost'],
+    ['這個專案的 .mcp.json 跟 git 裡的不一樣（還沒提交、提交後又改過、被排除在 git 之外，或 git 裡存的是加密／轉換過的內容），目的地 /p/.codex/config.toml 已被 git 追蹤：抄過去會讓 git 還沒有的內容被 commit，這一份 .mcp.json 的 MCP 都不抄（先提交 .mcp.json，或讓 git 看不到目的地，再同步就會帶過去）', 'mcp-source-not-in-git', 'lost'],
     ['prompt 型 hook 要請目標 CLI 判斷、會花它的 token，設定裡「prompt／agent 型 hooks」目前是關的，這條不轉', 'prompt-hook-off', 'lost'],
     ['url 的 query 帶密鑰參數（api_key），不轉（密鑰不進轉換產物；改用 headers）', 'secret-in-url', 'lost'],
     ['這是看板合作傳訊工具的保留名，轉過去會跟看板注入的工具撞名，跳過（改個名字再同步）', 'reserved-name', 'lost'],
@@ -333,7 +336,7 @@ test('each family of reasons lands on its own answer (the reasons are the conver
   for (const [text, id, level] of want) { const c = C(text); assert.strictEqual(c.id, id, text); assert.strictEqual(c.level, level, text); }
   // the same sentence about any of the three is one cause, and something to do
   for (const w of ['Codex', 'Copilot', 'Gemini']) { const c = C('env 裡的變數引用 ' + w + ' 不會展開，轉過去的是原字串', 'degraded'); assert.strictEqual(c.id, 'mcp-env-literal'); assert.ok(c.todo); }
-  for (const id of ['secret-in-url', 'reserved-name', 'empty-name', 'userconfig-secret', 'mcp-var-rename']) assert.ok(Plain.CATALOGUE.find((c) => c.id === id).todo, id + ' is the reader\'s to fix');
+  for (const id of ['secret-in-url', 'reserved-name', 'empty-name', 'userconfig-secret', 'mcp-var-rename', 'mcp-source-not-in-git']) assert.ok(Plain.CATALOGUE.find((c) => c.id === id).todo, id + ' is the reader\'s to fix');
   // a path in an uncatalogued reason: the words after it stay, on Windows as elsewhere, and both forms are one heading
   const win = C('C:\\Users\\U\\.x\\conf.toml 讀不懂某個新東西，所以沒帶', 'degraded'), nix = C('/Users/u/.x/conf.toml 讀不懂某個新東西，所以沒帶', 'degraded');
   assert.match(win.title, /讀不懂某個新東西/);

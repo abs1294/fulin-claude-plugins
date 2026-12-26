@@ -274,6 +274,10 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   const openKinds = new Map();
   const openKindAt = (dest) => { if (!cwd) return ''; if (!openKinds.has(dest)) openKinds.set(dest, P.openKind(giOnce(), dest)); return openKinds.get(dest); };
   const openAt = (dest) => P.OPEN_WORDS[openKindAt(dest)] || '';   // '' = private values go in
+  // (the project's own .mcp.json: does git hold it as it is? - what the sync asks before its entries go into a file git lists)
+  // (-> true | false | null: git did not answer, which is not a "no" - the sync writes then, as before the rule)
+  let mcpAsIs;
+  const mcpFileAsIs = () => { if (mcpAsIs === undefined) mcpAsIs = P.gitHoldsAsIs(giOnce(), path.join(cwd, '.mcp.json')); return mcpAsIs; };
   const addHooks = (hooks, source, scope, label) => {
     if (!hooks || typeof hooks !== 'object') return;
     for (const [event, groups] of Object.entries(hooks)) {
@@ -379,6 +383,13 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
           continue;
         }
         note(row, 'Copilot 自己讀專案 .mcp.json，資料夾要先信任', [p]);
+      }
+      // The project's own .mcp.json, not in git as it is: none of its entries goes into a destination git lists -
+      // the sync's own question, in its own words, and asked where the sync asks it: before the entry is converted
+      // (what the converter would have said of it is not said - it was not converted).
+      if (cwd && (p === 'codex' || p === 'gemini') && scope === '專案') {
+        const dest = p === 'codex' ? path.join(cwd, '.codex', 'config.toml') : path.join(cwd, '.gemini', 'settings.json'), kind = openKindAt(dest);
+        if (kind && mcpFileAsIs() === false) { block(row, P.mcpSourceHeld(dest, kind), [p]); continue; }
       }
       if (scope === '本機專案' && cwd) {
         const dest = p === 'codex' ? path.join(cwd, '.codex', 'config.toml') : path.join(cwd, '.gemini', 'settings.json');

@@ -2132,7 +2132,8 @@ function codexEnv(env, label, report) {
   }
   return { lit, fwd };
 }
-const SECRET_KEY_RE = /(TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|ACCESS[-_]?KEY|AUTH|CREDENTIAL|PRIVATE|COOKIE|SESSION|BEARER|DSN|CONNECTION[-_]?STRING|CERT)/i;
+// (AUTH: not in AUTHOR, AUTHORS, AUTHORITY - a name, not a key. AUTHORIZATION is one.)
+const SECRET_KEY_RE = /(TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|ACCESS[-_]?KEY|AUTH(?!ORITY|ORS?(?![A-Za-z]))|CREDENTIAL|PRIVATE|COOKIE|SESSION|BEARER|DSN|CONNECTION[-_]?STRING|CERT)/i;
 // A literal secret in a server's arguments: --token=abc, and the same written
 // as two arguments, --token abc (review 2026-12-20: only the = form was seen).
 // A value that is a ${VAR} reference is not a literal.
@@ -2141,7 +2142,7 @@ const SECRET_KEY_RE = /(TOKEN|SECRET|PASSWORD|PASSWD|API[-_]?KEY|ACCESS[-_]?KEY|
 // with a value that looks like a key - not a ${VAR} or $VAR reference, not one of the plain words such flags take
 // (oauth, none, true, ...), not another flag. An all-capitals value is a key too (AKIAIOSFODNN7EXAMPLE, S3CR3T):
 // a flag that takes a variable's name says so (-env/-var), and erring here only keeps the server out of a tracked file.
-const SECRET_FLAG_NAME = /^-{0,2}[A-Za-z0-9_.-]*(token|secret|password|passwd|api[-_]?key|access[-_]?key|auth|credential|cookie|bearer)[A-Za-z0-9_.-]*$/i;
+const SECRET_FLAG_NAME = /^-{0,2}[A-Za-z0-9_.-]*(token|secret|password|passwd|api[-_]?key|access[-_]?key|auth(?!ority|ors?(?![A-Za-z]))|credential|cookie|bearer)[A-Za-z0-9_.-]*$/i;
 const NOT_SECRET_FLAG = /^-{1,2}no[-_]|(?:file|path|dir|url|type|mode|header|env|var|name|method|provider|scheme|kind|flow|strategy)$/i;
 const PLAIN_WORD = /^(?:oauth2?|none|true|false|yes|no|on|off|auto|basic|bearer|token|apikey|api-key|disabled|enabled|null|default|required|optional|[01])$/i;
 const secretLike = (v) => v !== '' && !v.startsWith('-') && !v.includes('${') && !/^\$[A-Za-z_]/.test(v)
@@ -3306,7 +3307,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
   // servers first (local before project, Claude's precedence), then plugin
   // servers. A name collision renames (plugin- prefix, then -2) and is
   // reported - two servers never silently become one (phase 4).
-  const listFor = (scope, includeLocal) => {
+  const listFor = (scope, includeLocal, fileHeld) => {
     const list = [];
     const add = (servers, label, plugin, root, id, local) => {
       for (const [name, entry] of Object.entries(servers || {})) list.push({ name, entry, label, plugin: plugin || '', root: root || '', id: id || '', local: !!local });
@@ -3324,6 +3325,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
           report.skipped.push('MCP 專案「' + name + '」：在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活');
           continue;
         }
+        if (fileHeld) { fileHeld.push(name); continue; }   // (the file is held back: not converted, nothing of it moved anywhere)
         list.push({ name, entry, label: '專案', plugin: '', root: '', id: '' });
       }
       for (const p of sources.pluginProject) add(p.servers, '專案 plugin「' + p.plugin + '」', p.plugin, p.root, p.id);
@@ -3336,9 +3338,9 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
   // local server by the name of a shared one (rejected in Claude, or added to .mcp.json later) was taken for the
   // shared one: the rule went, the key stayed in git's sight. A plugin's server was taken for a local one.
   let localOut = new Set();
-  const desiredFor = (provider, scope, includeLocal) => {
+  const desiredFor = (provider, scope, includeLocal, fileHeld) => {
     localOut = new Set();
-    const list = listFor(scope, includeLocal);
+    const list = listFor(scope, includeLocal, fileHeld);
     if (list === null) return null;   // unknown: leave destinations exactly as they are
     // A plugin's LSP config there but unreadable: its bridge entries are this scope's MCP too, so the scope is
     // unknown the same way (2026-12-20 review: the entry was removed and its spec swept).
@@ -3413,8 +3415,36 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
     }
     return desired;
   };
+  // (2026-12-26. A key can sit anywhere in an entry - in the command, in an argument with no name to it - and no
+  // reading of the words finds them all: five reviews each found another way to write one. So the file is asked
+  // about, not the words: a .mcp.json whose content git does not hold as it is - not committed, changed since,
+  // or kept out of git - is the user's own for now, and none of its entries goes into a destination git lists.
+  // Asked before the conversion: an entry held back is not converted, and nothing of it is moved anywhere - no
+  // key to Gemini's .env, no sentence about a file it was not written into. One that git holds as it is adds
+  // nothing to what git has; the look at the names of its entries stays for it, as before.)
+  let giGot = false, giVal = null;
+  const giOnce = () => { if (!giGot) { giVal = gitInfo(cwd); giGot = true; } return giVal; };
+  const heldAt = new Set();   // the project destinations the file was held back from, in this sync
+  const openMemo = new Map();   // (one destination is asked about once in a sync)
+  const openKindOnce = (dest) => { if (!openMemo.has(dest)) openMemo.set(dest, openKind(giOnce(), dest)); return openMemo.get(dest); };
+  // -> '' | why git lists the destination (tracked, negated), when the file is not in git as it is
+  // (Git not answering - not on PATH, timed out - is not "the file is not in git": the entries are written as before
+  // this rule. The first review, measured: with git off PATH the entries of a committed .mcp.json were taken out
+  // of a file the board itself keeps out of git, with a sentence that was true of neither file.)
+  const fileHeldFrom = (dest) => {
+    if (!cwd || sources.project.state !== 'ok' || !Object.keys(sources.project.servers || {}).length) return '';
+    const gi = giOnce();
+    if (!gi || gi.broken) return '';
+    const open = openKindOnce(dest);
+    return open && gitHoldsAsIs(gi, sources.project.file) === false ? open : '';
+  };
   const run = (provider, scope, dest, kind, includeLocal) => {
-    let desired = desiredFor(provider, scope, includeLocal);
+    const heldWhy = scope === 'project' ? fileHeldFrom(dest) : '', heldNames = heldWhy ? [] : null;
+    let desired = desiredFor(provider, scope, includeLocal, heldNames);
+    if (desired !== null && heldNames && heldNames.length) {
+      heldAt.add(dest);
+      report.skipped.push('MCP 專案（' + heldNames.join('、') + '）→ ' + MCP_WORD[provider] + '：' + mcpSourceHeld(dest, heldWhy));
+    }
     if (desired === null) {
       // Unknown source: the whole set stays as it was - entries (by returning here), and for Gemini the secrets
       // those entries reference too: the .env lines and the board-state copy (writeMcpSecrets holds the scope).
@@ -3428,7 +3458,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
     // (and a destination the project's .gitignore brings back in - asked only when an entry holds such a secret)
     if (scope === 'project' && cwd) {
       const hasSecret = mcpLiteralSecret;
-      const open = Object.values(desired).some(hasSecret) ? openKind(gitInfo(cwd), dest) : '';
+      const open = Object.values(desired).some(hasSecret) ? openKindOnce(dest) : '';
       const kept = Object.create(null);
       if (open) for (const [name, entry] of Object.entries(desired)) {
         if (hasSecret(entry)) {
@@ -3502,7 +3532,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
     if (cwd) {
       const dest = path.join(cwd, '.codex', 'config.toml');
       run('codex', 'project', dest, 'toml', localOk(dest, 'codex'));
-      if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Codex：寫進 .codex/config.toml，Codex 只在你信任這個專案後才載入它');
+      if (Object.keys(sources.project.servers).length && !heldAt.has(dest)) report.degraded.push('MCP 專案 → Codex：寫進 .codex/config.toml，Codex 只在你信任這個專案後才載入它');
     }
   }
   if (want.copilot) {
@@ -3541,7 +3571,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
     if (cwd) {
       const dest = path.join(cwd, '.gemini', 'settings.json');
       run('gemini', 'project', dest, 'json', localOk(dest, 'gemini'));
-      if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Gemini：寫進 .gemini/settings.json，Gemini 只在信任這個資料夾時才啟動 MCP server');
+      if (Object.keys(sources.project.servers).length && !heldAt.has(dest)) report.degraded.push('MCP 專案 → Gemini：寫進 .gemini/settings.json，Gemini 只在信任這個資料夾時才啟動 MCP server');
     }
     writeMcpSecrets(homeDir, cwd, report, ownership, prevSettings || {});
   }
@@ -3999,6 +4029,34 @@ function openKind(info, file) {
   return excludableRules(info, file) === false ? 'negated' : '';
 }
 const OPEN_WORDS = { tracked: '已被 git 追蹤', negated: '沒辦法排除在 git 之外（專案的 .gitignore 有規則把它加回來）' };
+// Does git hold what this file holds - is the content of the last commit what is on disk? Asked of the bytes: the
+// file as read from disk against the blob read out of the last commit (git cat-file), line endings aside.
+//   - not of the index: a file marked skip-worktree or assume-unchanged reads as unchanged there with a key added;
+//   - not through git's filters (the first review of this, measured): a clean filter that rewrites what is
+//     committed - git-crypt, LFS - has git holding something else than the plain text on disk, and the plain text
+//     copied into another tracked file is new to git; and `git hash-object` given the file by its whole path did
+//     not apply a .gitattributes rule that names it (a committed, unchanged file was called changed), nor did it
+//     agree with a CRLF blob under core.autocrlf.
+// -> true | false (no commit yet, only staged, not there, different) | null (git did not answer: not a "no")
+function gitHoldsAsIs(info, file) {
+  if (!info) return false;
+  if (info.broken) return null;
+  let disk;
+  try { if (!fs.statSync(file).isFile()) return false; disk = fs.readFileSync(file); } catch (e) { return false; }
+  const text = (b) => b.toString('latin1').replace(/\r\n/g, '\n');
+  let unknown = false;
+  for (const rel of gitRels(info, file)) {
+    let r = null;
+    try { r = spawnSync('git', ['-C', info.top, 'cat-file', 'blob', 'HEAD:' + rel], { timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); } catch (e) {}
+    if (!r || r.error || r.status === null) { unknown = true; continue; }
+    if (r.status === 0 && text(r.stdout) === text(disk)) return true;
+  }
+  return unknown ? null : false;
+}
+// What is said when a .mcp.json git does not hold as it is stays out of a destination git lists (the sync and the
+// ledger say the same sentence).
+const mcpSourceHeld = (dest, kind) => '這個專案的 .mcp.json 跟 git 裡的不一樣（還沒提交、提交後又改過、被排除在 git 之外，或 git 裡存的是加密／轉換過的內容），目的地 ' + dest + ' ' + OPEN_WORDS[kind]
+  + '：抄過去會讓 git 還沒有的內容被 commit，這一份 .mcp.json 的 MCP 都不抄（先提交 .mcp.json，或讓 git 看不到目的地，再同步就會帶過去）';
 function openToGit(info, file) { return OPEN_WORDS[openKind(info, file)] || ''; }
 // Is any folder between cwd and dest a link? (inside the project too: git then knows the file by two names)
 function linkOnTheWay(cwd, dest) {
@@ -7018,7 +7076,7 @@ module.exports = {
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp, removeMcpSeed, mcpAbove, MCP_ABOVE_TEXT, respellManifest, insideFolder, boardWroteMcpFile, claudeProjectEntry,
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot, shellResolve,
-  expandImports, envFor, geminiEnvKey, argsHoldSecret, mcpLiteralSecret, OPEN_WORDS, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
+  expandImports, envFor, geminiEnvKey, argsHoldSecret, mcpLiteralSecret, OPEN_WORDS, gitHoldsAsIs, mcpSourceHeld, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
   projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,
   settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection, codexSkillBudget, CODEX_SKILL_BUDGET_MAX,
   Memory, memoryFolderPlan, memoryInside, gitIgnoredNow, openToGit, openKind, gitListed, gitRules, PluginParts, sourceOfPath, boardProductOrigin, listNativeSkills, listNativeAgents, listNativeCommands, PROVIDER_WORD, partsCollect, partsRoots, binPathFor, monitorSpecs, snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,

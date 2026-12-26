@@ -3026,6 +3026,11 @@ const r16Proj = (ignore) => {
   if (ignore) mk(path.join(proj, '.gitignore'), ignore);
   return { home, proj };
 };
+// commits the files named: what git then holds as it is (the name and mail given on the command line, no config written)
+const r16Commit = (proj, ...files) => {
+  execFileSync('git', ['add', '-f', '--', ...files], { cwd: proj });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-q', '-m', 'x', '--', ...files], { cwd: proj });
+};
 // every file git lists that holds the key (not the sources themselves)
 const r16Seen = (proj) => execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: proj, encoding: 'utf8' }).split('\n').filter(Boolean)
   .map((l) => l.slice(3).replace(/^"|"$/g, '')).filter((rel) => !rel.startsWith('.claude/') && (() => { try { return read(path.join(proj, rel)).includes(R9_SECRET); } catch (e) { return false; } })());
@@ -3127,7 +3132,7 @@ test('review round 16: "git status will not list them" is not said in a report t
   const shared = (proj) => mk(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { shared: { command: 'node', args: ['s.js'] } } }));
   {
     const { home, proj } = r16Proj('!*.toml\n');
-    mk(path.join(home, '.claude.json'), '{}'); shared(proj);
+    mk(path.join(home, '.claude.json'), '{}'); shared(proj); r16Commit(proj, '.mcp.json');   // (2026-12-26: in git as it is - or none of it goes where git can see)
     const r = P.syncPortability(home, proj, { provider: 'codex' });
     const f = path.join(proj, '.codex', 'config.toml');
     assert.ok(r.degraded.some((x) => x.startsWith(f + '：') && x.includes('沒辦法排除在 git 之外') && x.includes('git 看得到它')), 'the report says git can see the file: ' + r.degraded.join(' | '));
@@ -3303,11 +3308,15 @@ test('review round 16: the hooks of settings.local.json (a token in the command)
   }
 });
 
-test('review round 16: an MCP entry of the project\'s with a literal secret (its .mcp.json kept out of git) is not written into a config.toml the .gitignore brings back in', () => {
-  const keyed = (proj) => mk(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { keyed: { command: 'node', args: ['s.js'], env: { API_KEY: R9_SECRET } }, plain: { command: 'node', args: ['p.js'] } } }));
+test('review round 16: an MCP entry of the project\'s with a literal secret (its .mcp.json in git as it is) is not written into a config.toml the .gitignore brings back in', () => {
+  // (2026-12-26: the .mcp.json is committed here. One git does not hold as it is stays out whole - the test after this one.)
+  const keyed = (proj, commit) => {
+    mk(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { keyed: { command: 'node', args: ['s.js'], env: { API_KEY: R9_SECRET } }, plain: { command: 'node', args: ['p.js'] } } }));
+    if (commit) r16Commit(proj, '.mcp.json');
+  };
   {
-    const { home, proj } = r16Proj('.mcp.json\n!*.toml\n');
-    mk(path.join(home, '.claude.json'), '{}'); keyed(proj);
+    const { home, proj } = r16Proj('!*.toml\n');
+    mk(path.join(home, '.claude.json'), '{}'); keyed(proj, true);
     const f = path.join(proj, '.codex', 'config.toml');
     for (let pass = 1; pass <= 2; pass++) {
       const r = P.syncPortability(home, proj, { provider: 'codex' });
@@ -3315,6 +3324,7 @@ test('review round 16: an MCP entry of the project\'s with a literal secret (its
       assert.ok(read(f).includes('p.js') && !read(f).includes('s.js'), 'pass ' + pass + ': the entry without a secret is carried, the one with it is not');
       assert.deepStrictEqual(r16KeySeen(proj), [], 'pass ' + pass + ': no file git lists holds it');
       assert.ok(r.skipped.includes('MCP 專案「keyed」→ Codex：目的地 ' + f + ' ' + R16_WHY + '，這條帶 literal secret，不寫進去（git 看得到這個檔；改用 ${VAR} 引用）'), 'pass ' + pass + ': said: ' + r.skipped.join(' | '));
+      assert.ok(!r.skipped.some((x) => x.includes('這一份 .mcp.json 的 MCP 都不抄')), 'pass ' + pass + ': the file itself is not held back');
     }
     // the ledger asks what the sync asks (the third review, read off the code and then run: it called the entry carried)
     const rows = A.inventory(home, proj, {}).rows.filter((x) => x.kind === 'mcp');
@@ -3330,37 +3340,39 @@ test('review round 16: an MCP entry of the project\'s with a literal secret (its
   }
   // a destination already in git: the same, in the sync's words for it
   {
-    const { home, proj } = r16Proj('.mcp.json\n');
-    mk(path.join(home, '.claude.json'), '{}'); keyed(proj);
+    const { home, proj } = r16Proj('');
+    mk(path.join(home, '.claude.json'), '{}'); keyed(proj, true);
     const f = path.join(proj, '.codex', 'config.toml');
     mk(f, '# mine\n'); execFileSync('git', ['add', '-f', '.codex/config.toml'], { cwd: proj });
     const r = P.syncPortability(home, proj, { provider: 'codex' });
     const said = '目的地 ' + f + ' 已被 git 追蹤，這條帶 literal secret，不寫進去（會被 commit；改用 ${VAR} 引用）';
     assert.ok(r.skipped.includes('MCP 專案「keyed」→ Codex：' + said), r.skipped.join(' | '));
     assert.ok(!r16Has(f), 'not in the tracked file');
+    assert.ok(read(f).includes('p.js'), 'the one without a secret is');
     const row = A.inventory(home, proj, {}).rows.find((x) => x.kind === 'mcp' && x.name === 'keyed');
     assert.strictEqual(row.providers.codex.status, 'blocked', 'the ledger: not carried');
     assert.ok(row.providers.codex.reasons.includes(said), row.providers.codex.reasons.join(' | '));
   }
   {
     const { home, proj } = r16Proj('.mcp.json\n');
-    mk(path.join(home, '.claude.json'), '{}'); keyed(proj);
+    mk(path.join(home, '.claude.json'), '{}'); keyed(proj, false);
     const r = P.syncPortability(home, proj, { provider: 'codex' });
     assert.ok(r16Has(path.join(proj, '.codex', 'config.toml')), 'the control: without the rule the entry is written, secret and all');
     assert.deepStrictEqual(r16KeySeen(proj), [], 'and git does not list the file');
-    assert.ok(!r.skipped.some((x) => x.includes('literal secret')), 'nothing said');
+    assert.ok(!r.skipped.some((x) => x.includes('literal secret') || x.includes('都不抄')), 'nothing said');
     assert.notStrictEqual(A.inventory(home, proj, {}).rows.find((x) => x.kind === 'mcp' && x.name === 'keyed').providers.codex.status, 'blocked', 'and the ledger: carried');
   }
   // (the fourth review: the same branch for Gemini - a secret in an argument does not move to .env -, for a server of
   // a project plugin, and for an entry that also logs in with OAuth: the other reason is not lost)
   {
-    const { home, proj } = r16Proj('.mcp.json\n!*.json\n!*.toml\n.claude/\n');
+    const { home, proj } = r16Proj('!*.json\n!*.toml\n.claude/\n');
     mk(path.join(home, '.claude.json'), '{}');
     r13Plugin(home, proj);
     mk(path.join(home, 'plugins-cache', 'kit', '.mcp.json'), JSON.stringify({ mcpServers: { kitsrv: { command: 'node', args: ['kit.js'], env: { API_KEY: R9_SECRET } } } }));
     mk(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: {
       argkey: { command: 'node', args: ['s.js', '--token=' + R9_SECRET] },
       both: { type: 'http', url: 'https://mcp.example.invalid/mcp', headers: { Authorization: 'Bearer ' + R9_SECRET }, oauth: { clientId: 'x' } } } }));
+    r16Commit(proj, '.mcp.json');
     const left = (r, name) => r.skipped.some((x) => x.includes('「' + name + '」') && x.includes(R16_WHY + '，這條帶 literal secret，不寫進去'));
     const c = P.syncPortability(home, proj, { provider: 'codex' }), g = P.syncPortability(home, proj, { provider: 'gemini' });
     assert.deepStrictEqual(r16KeySeen(proj), [], 'the secret is in no file git lists');
@@ -3372,6 +3384,264 @@ test('review round 16: an MCP entry of the project\'s with a literal secret (its
     }
     assert.ok(row('both').providers.codex.reasons.some((x) => x.startsWith('OAuth 登入是物理限制')), 'the OAuth reason is said too: ' + row('both').providers.codex.reasons.join(' | '));
   }
+});
+
+// 2026-12-26. The review after 0.105.0 went out: a key in the command of an entry was not seen (only env, headers and
+// --token arguments were looked at). Five rounds of reading the words of an entry for keys followed, and each found
+// another way to write one - in quotes, after `bash -c`, in a header given as an argument, in a URL, starting with a
+// dash, with no name to it at all. So the words are not read for this: the file is asked about. A .mcp.json git does
+// not hold as it is on disk is the user's own for now, and none of its entries goes into a destination git lists.
+const R26_HELD = (f, why) => '這個專案的 .mcp.json 跟 git 裡的不一樣（還沒提交、提交後又改過、被排除在 git 之外，或 git 裡存的是加密／轉換過的內容），目的地 ' + f + ' ' + why
+  + '：抄過去會讓 git 還沒有的內容被 commit，這一份 .mcp.json 的 MCP 都不抄（先提交 .mcp.json，或讓 git 看不到目的地，再同步就會帶過去）';
+// every way to write a key the reviews came up with, and one entry with none
+const R26_SHAPES = () => ({
+  cmdtoken: { command: 'node s1.js --token=' + R9_SECRET },
+  cmdquoted: { command: 'node s2.js --token="' + R9_SECRET + '"' },
+  shc: { command: 'bash', args: ['-c', 'npx pkg --token=' + R9_SECRET] },
+  header: { command: 'npx', args: ['mcp-remote', 'https://mcp.example.invalid/mcp', '--header', 'Authorization: Bearer ' + R9_SECRET] },
+  headereq: { command: 'npx', args: ['mcp-remote', 'https://mcp.example.invalid/mcp', '--header=X-API-Key:' + R9_SECRET] },
+  urlq: { command: 'npx', args: ['mcp-remote', 'https://mcp.example.invalid/mcp?api_key=' + R9_SECRET] },
+  positional: { command: 'node', args: ['s3.js', R9_SECRET] },
+  dashed: { command: 'node', args: ['s4.js', '--token=-' + R9_SECRET] },
+  envkey: { command: 'node', args: ['s5.js'], env: { API_KEY: R9_SECRET } },
+  plain: { command: 'node', args: ['p.js'] },
+});
+const r26Dests = (proj) => ({ codex: path.join(proj, '.codex', 'config.toml'), gemini: path.join(proj, '.gemini', 'settings.json') });
+// both destinations in git before the board writes anything
+const r26Tracked = (proj) => {
+  const d = r26Dests(proj);
+  mk(d.codex, '# mine\n'); mk(d.gemini, '{}\n');
+  r16Commit(proj, '.codex/config.toml', '.gemini/settings.json');
+  return d;
+};
+const r26Mcp = (proj, servers) => mk(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: servers }));
+const R26_WORD = { codex: 'Codex', gemini: 'Gemini' };
+// every file under these folders that holds the key - but the .mcp.json itself, and what is inside .git
+const r26KeyFiles = (proj, ...more) => {
+  const out = [];
+  const walk = (d) => { let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; } for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory()) { if (e.name !== '.git') walk(p); } else if (p !== path.join(proj, '.mcp.json') && r10HoldsKey(p)) out.push(p); } };
+  for (const d of [proj, ...more]) walk(d);
+  return out;
+};
+
+test('2026-12-26: a .mcp.json git does not hold as it is - none of its entries goes into a destination git lists, however a key is written in them', () => {
+  // what "not as it is" is: never added, kept out by a rule, only staged, changed after the commit - and changed
+  // behind a mark that tells git not to look (skip-worktree, assume-unchanged)
+  const states = {
+    untracked: (proj) => r26Mcp(proj, R26_SHAPES()),
+    ignored: (proj) => { fs.appendFileSync(path.join(proj, '.git', 'info', 'exclude'), '\n/.mcp.json\n'); r26Mcp(proj, R26_SHAPES()); },
+    staged: (proj) => { r26Mcp(proj, R26_SHAPES()); execFileSync('git', ['add', '-f', '.mcp.json'], { cwd: proj }); },
+    changed: (proj) => { r26Mcp(proj, { plain: { command: 'node', args: ['p.js'] } }); r16Commit(proj, '.mcp.json'); r26Mcp(proj, R26_SHAPES()); },
+    skipWorktree: (proj) => { r26Mcp(proj, { plain: { command: 'node', args: ['p.js'] } }); r16Commit(proj, '.mcp.json'); execFileSync('git', ['update-index', '--skip-worktree', '.mcp.json'], { cwd: proj }); r26Mcp(proj, R26_SHAPES()); },
+    assumeUnchanged: (proj) => { r26Mcp(proj, { plain: { command: 'node', args: ['p.js'] } }); r16Commit(proj, '.mcp.json'); execFileSync('git', ['update-index', '--assume-unchanged', '.mcp.json'], { cwd: proj }); r26Mcp(proj, R26_SHAPES()); },
+  };
+  for (const [state, make] of Object.entries(states)) {
+    const { home, proj } = r16Proj('');
+    mk(path.join(home, '.claude.json'), '{}');
+    const dests = r26Tracked(proj);
+    make(proj);
+    assert.strictEqual(P.gitHoldsAsIs(P.gitInfo(proj), path.join(proj, '.mcp.json')), false, state + ': git does not hold the file as it is');
+    for (let pass = 1; pass <= 2; pass++) for (const p of ['codex', 'gemini']) {
+      const r = P.syncPortability(home, proj, { provider: p }), f = dests[p];
+      assert.ok(!r10HoldsKey(f), state + ' → ' + p + ' pass ' + pass + ': the key is not in the tracked file');
+      for (const mark of ['p.js', 's1.js', 's3.js', 'mcp-remote']) assert.ok(!read(f).includes(mark), state + ' → ' + p + ' pass ' + pass + ': no entry of the file is there (' + mark + ')');
+      assert.deepStrictEqual(r16KeySeen(proj), [], state + ' → ' + p + ' pass ' + pass + ': no file git lists holds the key');
+      const said = r.skipped.filter((x) => x.endsWith('→ ' + R26_WORD[p] + '：' + R26_HELD(f, '已被 git 追蹤')));
+      assert.strictEqual(said.length, 1, state + ' → ' + p + ' pass ' + pass + ': said once, in these words: ' + r.skipped.join(' | '));
+      for (const name of ['positional', 'plain', 'envkey', 'header']) assert.ok(said[0].startsWith('MCP 專案（') && said[0].includes(name), state + ' → ' + p + ': ' + name + ' is named: ' + said[0]);
+      assert.ok(!r.skipped.some((x) => x.includes('literal secret')), state + ' → ' + p + ': and not a second time entry by entry');
+      // held back before it is converted: nothing of it is moved anywhere, and nothing is said of a write that was not made
+      assert.deepStrictEqual(r26KeyFiles(proj, home), [], state + ' → ' + p + ' pass ' + pass + ': the key is in no file but the .mcp.json - not in Gemini\'s .env, not in board state');
+      assert.deepStrictEqual(r.degraded.filter((x) => x.includes('改放 .gemini/.env') || /^MCP 專案 → (Codex|Gemini)：寫進/.test(x) || /^MCP「/.test(x)), [], state + ' → ' + p + ' pass ' + pass + ': no sentence about an entry that was not carried');
+    }
+    // the ledger: every entry of the file, to both, in the sync's own words
+    const rows = A.inventory(home, proj, {}).rows.filter((x) => x.kind === 'mcp');
+    for (const name of Object.keys(R26_SHAPES())) for (const p of ['codex', 'gemini']) {
+      const st = rows.find((x) => x.name === name).providers[p];
+      assert.strictEqual(st.status, 'blocked', state + ': the ledger: ' + name + ' → ' + p + ' is not carried');
+      // (this reason and no other: the entry was not converted, so nothing the converter says of it is said)
+      assert.deepStrictEqual(st.reasons, [R26_HELD(dests[p], '已被 git 追蹤')], state + ': ' + name + ' → ' + p + ': ' + st.reasons.join(' | '));
+    }
+  }
+  // the control: the same file, a destination git does not list - written, key and all (so the rule above is what kept it out)
+  {
+    const { home, proj } = r16Proj('');
+    mk(path.join(home, '.claude.json'), '{}');
+    r26Mcp(proj, R26_SHAPES());
+    const r = P.syncPortability(home, proj, { provider: 'codex' });
+    const f = path.join(proj, '.codex', 'config.toml');
+    assert.ok(r10HoldsKey(f) && read(f).includes('s3.js') && read(f).includes('p.js'), 'the entries are written, key and all');
+    assert.deepStrictEqual(r16KeySeen(proj), [], 'in a file git does not list');
+    assert.ok(!r.skipped.some((x) => x.includes('都不抄')), 'and nothing is said');
+  }
+  // a destination the .gitignore brings back in: the same, in the words for that
+  {
+    const { home, proj } = r16Proj('!*.toml\n');
+    mk(path.join(home, '.claude.json'), '{}');
+    r26Mcp(proj, R26_SHAPES());
+    const f = path.join(proj, '.codex', 'config.toml');
+    const r = P.syncPortability(home, proj, { provider: 'codex' });
+    assert.ok(!r10HoldsKey(f), 'the key is not in a file git lists');
+    assert.deepStrictEqual(r16KeySeen(proj), [], 'in none');
+    assert.strictEqual(r.skipped.filter((x) => x.endsWith('→ Codex：' + R26_HELD(f, R16_WHY))).length, 1, r.skipped.join(' | '));
+    assert.ok(A.inventory(home, proj, {}).rows.find((x) => x.kind === 'mcp' && x.name === 'positional').providers.codex.reasons.includes(R26_HELD(f, R16_WHY)), 'the ledger says the same');
+  }
+});
+
+// (the first review of the rule, measured: "git holds it as it is" was asked through git's filters. With a clean
+// filter that rewrites what is committed - git-crypt is one - git held something else than the plain text on disk, the
+// answer was yes, and the key went into a tracked config.toml in the clear.)
+test('2026-12-26: a .mcp.json that is committed through a filter that rewrites it (git-crypt and the like) is not what git holds - held back', () => {
+  const { home, proj } = r16Proj('');
+  mk(path.join(home, '.claude.json'), '{}');
+  const dests = r26Tracked(proj);
+  const ROT = 'tr \'A-Za-z\' \'N-ZA-Mn-za-m\'';   // (a stand-in for the filter: what is committed is not what is on disk)
+  execFileSync('git', ['config', 'filter.rot.clean', ROT], { cwd: proj });
+  execFileSync('git', ['config', 'filter.rot.smudge', ROT], { cwd: proj });
+  mk(path.join(proj, '.gitattributes'), '.mcp.json filter=rot\n');
+  r26Mcp(proj, { positional: { command: 'node', args: ['s3.js', R9_SECRET] }, plain: { command: 'node', args: ['p.js'] } });
+  r16Commit(proj, '.gitattributes', '.mcp.json');
+  const inHead = execFileSync('git', ['show', 'HEAD:.mcp.json'], { cwd: proj, encoding: 'utf8' });
+  assert.ok(!inHead.includes(R9_SECRET) && !inHead.includes('positional'), 'the commit holds the rewritten text, not the key');
+  assert.strictEqual(gitStatus(proj).includes('.mcp.json'), false, 'git calls the file unchanged');
+  assert.strictEqual(P.gitHoldsAsIs(P.gitInfo(proj), path.join(proj, '.mcp.json')), false, 'and yet what is on disk is not what git holds');
+  for (const p of ['codex', 'gemini']) {
+    const r = P.syncPortability(home, proj, { provider: p });
+    assert.ok(!r10HoldsKey(dests[p]) && !read(dests[p]).includes('p.js'), p + ': nothing of the file in the tracked destination');
+    assert.strictEqual(r.skipped.filter((x) => x === 'MCP 專案（positional、plain）→ ' + R26_WORD[p] + '：' + R26_HELD(dests[p], '已被 git 追蹤')).length, 1, p + ': said: ' + r.skipped.join(' | '));
+    assert.deepStrictEqual(A.inventory(home, proj, {}).rows.find((x) => x.kind === 'mcp' && x.name === 'positional').providers[p].reasons, [R26_HELD(dests[p], '已被 git 追蹤')], p + ': the ledger says the same');
+  }
+  assert.deepStrictEqual(r16KeySeen(proj), [], 'the key is in no file git lists');
+});
+
+// (the same review, measured: with git off PATH the entries of a committed .mcp.json were taken out of a file the
+// board itself keeps out of git, and the sentence said the file was not in git and the destination was tracked -
+// neither was so. Git not answering is not "the file is not in git".)
+test('2026-12-26: git not answering is not "the .mcp.json is not in git" - the entries stay where they were, and nothing untrue is said', () => {
+  const { home, proj } = r16Proj('');
+  mk(path.join(home, '.claude.json'), '{}');
+  r26Mcp(proj, { plain: { command: 'node', args: ['p.js'] } });
+  r16Commit(proj, '.mcp.json');
+  const f = path.join(proj, '.codex', 'config.toml');
+  P.syncPortability(home, proj, { provider: 'codex' });
+  assert.ok(read(f).includes('p.js'), 'written, in a file the board keeps out of git');
+  const empty = tmp(), keep = process.env.PATH;
+  let r, rows, info;
+  try {
+    process.env.PATH = empty;   // git is not to be found
+    info = P.gitInfo(proj);
+    r = P.syncPortability(home, proj, { provider: 'codex' });
+    rows = A.inventory(home, proj, {}).rows;
+  } finally { process.env.PATH = keep; }
+  assert.ok(info && info.broken, 'git gave no answer about the repo');
+  assert.strictEqual(P.gitHoldsAsIs(info, path.join(proj, '.mcp.json')), null, 'whether git holds the file is not known');
+  assert.ok(read(f).includes('p.js'), 'the entry is still there');
+  assert.ok(!r.skipped.some((x) => x.includes('都不抄')), 'and the file is not said to be held back: ' + r.skipped.join(' | '));
+  assert.ok(!rows.find((x) => x.kind === 'mcp' && x.name === 'plain').providers.codex.reasons.some((x) => x.includes('都不抄')), 'nor in the ledger');
+});
+
+test('2026-12-26: a .mcp.json git holds as it is goes where git lists (nothing new for git), is taken out again once it is changed, and comes back once that is committed', () => {
+  const { home, proj } = r16Proj('');
+  mk(path.join(home, '.claude.json'), '{}');
+  r13Plugin(home, proj);
+  const dests = r26Tracked(proj);
+  const servers = { positional: { command: 'node', args: ['s3.js', R9_SECRET] }, plain: { command: 'node', args: ['p.js'] }, envkey: { command: 'node', args: ['s5.js'], env: { API_KEY: R9_SECRET } } };
+  r26Mcp(proj, servers); r16Commit(proj, '.mcp.json');
+  assert.strictEqual(P.gitHoldsAsIs(P.gitInfo(proj), path.join(proj, '.mcp.json')), true, 'committed, unchanged');
+  const sync = () => ({ codex: P.syncPortability(home, proj, { provider: 'codex' }), gemini: P.syncPortability(home, proj, { provider: 'gemini' }) });
+  const has = (p, mark) => read(dests[p]).includes(mark);
+  let r = sync();
+  for (const p of ['codex', 'gemini']) {
+    assert.ok(has(p, 'p.js') && has(p, 's3.js') && has(p, 'kit.js'), p + ': the entries are carried - what is in them git has already');
+    assert.ok(!r[p].skipped.some((x) => x.includes('都不抄')), p + ': nothing said');
+    assert.notStrictEqual(A.inventory(home, proj, {}).rows.find((x) => x.kind === 'mcp' && x.name === 'positional').providers[p].status, 'blocked', p + ': the ledger: carried');
+  }
+  // one more server written into it, not committed
+  r26Mcp(proj, Object.assign({ added: { command: 'node', args: ['a.js', R9_SECRET + '-2'] } }, servers));
+  r = sync();
+  for (const p of ['codex', 'gemini']) {
+    assert.ok(!has(p, 'p.js') && !has(p, 's3.js') && !has(p, 'a.js'), p + ': the entries of the file come out of the tracked destination');
+    assert.ok(has(p, 'kit.js'), p + ': the server of the project\'s plugin is no part of that file: it stays');
+    assert.ok(!r10HoldsKey(dests[p]), p + ': the key is not there');
+    assert.strictEqual(r[p].skipped.filter((x) => x === 'MCP 專案（added、positional、plain、envkey）→ ' + R26_WORD[p] + '：' + R26_HELD(dests[p], '已被 git 追蹤')).length, 1, p + ': said: ' + r[p].skipped.join(' | '));
+  }
+  // (and the key Gemini's .env held for an entry of the file while it was carried goes with the entry)
+  assert.deepStrictEqual(r26KeyFiles(proj, home), [], 'the key is left in no file but the .mcp.json');
+  // committed: carried again
+  r16Commit(proj, '.mcp.json');
+  r = sync();
+  for (const p of ['codex', 'gemini']) {
+    assert.ok(has(p, 'p.js') && has(p, 's3.js') && has(p, 'a.js') && has(p, 'kit.js'), p + ': back');
+    assert.ok(!r[p].skipped.some((x) => x.includes('都不抄')), p + ': nothing said');
+  }
+});
+
+test('2026-12-26: gitHoldsAsIs - the content on disk is the content of the last commit (not: the index calls it unchanged)', () => {
+  const f = (proj) => path.join(proj, '.mcp.json');
+  const asIs = (proj, file) => P.gitHoldsAsIs(P.gitInfo(proj), file || f(proj));
+  {
+    const dir = tmp(); mk(f(dir), '{}');
+    assert.strictEqual(P.gitHoldsAsIs(P.gitInfo(dir), f(dir)), false, 'no repo: no');
+    assert.strictEqual(P.gitHoldsAsIs(null, f(dir)), false, 'no repo to ask: no');
+    assert.strictEqual(P.gitHoldsAsIs({ top: dir, gitDir: '', broken: true }, f(dir)), null, 'git not answering: not known - which is not a no');
+  }
+  const { proj } = r16Proj('');
+  assert.strictEqual(asIs(proj), false, 'no file: no');
+  mk(f(proj), '{"mcpServers":{}}\n');
+  assert.strictEqual(asIs(proj), false, 'not added: no');
+  execFileSync('git', ['add', '-f', '.mcp.json'], { cwd: proj });
+  assert.strictEqual(asIs(proj), false, 'only staged, no commit yet: no');
+  r16Commit(proj, '.mcp.json');
+  assert.strictEqual(asIs(proj), true, 'committed: yes');
+  mk(f(proj), '{"mcpServers":{"a":{"command":"x"}}}\n');
+  assert.strictEqual(asIs(proj), false, 'changed: no');
+  execFileSync('git', ['add', '-f', '.mcp.json'], { cwd: proj });
+  assert.strictEqual(asIs(proj), false, 'the change staged: still not in a commit');
+  execFileSync('git', ['reset', '-q', '--', '.mcp.json'], { cwd: proj });
+  for (const mark of ['--skip-worktree', '--assume-unchanged']) {
+    execFileSync('git', ['update-index', mark, '.mcp.json'], { cwd: proj });
+    assert.strictEqual(gitStatus(proj).includes('.mcp.json'), false, mark + ': git status does not list the change');
+    assert.strictEqual(asIs(proj), false, mark + ': and the file is still not what git holds');
+    execFileSync('git', ['update-index', mark.replace('--', '--no-'), '.mcp.json'], { cwd: proj });
+  }
+  mk(f(proj), '{"mcpServers":{}}\n');
+  assert.strictEqual(asIs(proj), true, 'written back as it was: yes');
+  assert.strictEqual(asIs(proj, proj), false, 'a folder: no');
+  // line endings are no difference, whichever way the repo is set
+  execFileSync('git', ['config', 'core.autocrlf', 'true'], { cwd: proj });
+  mk(f(proj), '{"mcpServers":{}}\r\n');
+  assert.strictEqual(asIs(proj), true, 'CRLF on disk, LF in the commit, autocrlf on: the same content');
+  execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: proj });
+  assert.strictEqual(asIs(proj), true, 'CRLF on disk, LF in the commit, autocrlf off: line endings are not content');
+  // (the first review, measured - a committed file git itself calls unchanged was called changed:)
+  // a blob that is CRLF in the repo, on a machine with autocrlf on
+  r16Commit(proj, '.mcp.json');
+  execFileSync('git', ['config', 'core.autocrlf', 'true'], { cwd: proj });
+  assert.strictEqual(gitStatus(proj).includes('.mcp.json'), false, 'a CRLF blob, autocrlf on: git calls the file unchanged');
+  assert.strictEqual(asIs(proj), true, 'and so it is');
+  execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: proj });
+  // a .gitattributes rule that names the file
+  mk(path.join(proj, '.gitattributes'), '.mcp.json text eol=crlf\n');
+  mk(f(proj), '{"mcpServers":{"b":{"command":"y"}}}\r\n');
+  r16Commit(proj, '.gitattributes', '.mcp.json');
+  assert.strictEqual(gitStatus(proj).includes('.mcp.json'), false, 'eol=crlf by name: git calls the file unchanged');
+  assert.strictEqual(asIs(proj), true, 'and so it is');
+  fs.rmSync(path.join(proj, '.gitattributes')); execFileSync('git', ['rm', '-q', '--cached', '.gitattributes'], { cwd: proj });
+  // a project that is a folder of the repo
+  const sub = path.join(proj, 'apps', 'one');
+  mk(f(sub), '{"mcpServers":{}}\n');
+  assert.strictEqual(P.gitHoldsAsIs(P.gitInfo(sub), f(sub)), false, 'in a subfolder, not committed: no');
+  r16Commit(proj, 'apps/one/.mcp.json');
+  assert.strictEqual(P.gitHoldsAsIs(P.gitInfo(sub), f(sub)), true, 'committed: yes');
+});
+
+test('2026-12-26: author, authors and authority are names, not keys', () => {
+  const S = R9_SECRET;
+  for (const a of [['--author=Jane'], ['--author', 'Jane'], ['--authors=a,b'], ['--authority', 'https://login.example.invalid'], ['--git-author', 'Jane']]) assert.strictEqual(P.argsHoldSecret(a), false, a.join(' '));
+  for (const a of [['--auth=' + S], ['--auth', S], ['--auth-token', S], ['--authorization=' + S], ['--authkey', S], ['--oauth-secret', S]]) assert.strictEqual(P.argsHoldSecret(a), true, a.join(' '));
+  for (const k of ['AUTHOR', 'GIT_AUTHOR_NAME', 'AUTHORS', 'AUTHORITY', 'AUTHORITY_URL']) assert.strictEqual(P.mcpLiteralSecret({ env: { [k]: 'Jane' } }), false, k);
+  for (const k of ['AUTH', 'AUTH_TOKEN', 'MY_AUTH', 'AUTHORIZATION', 'AUTHOR_TOKEN', 'OAUTH_SECRET']) assert.strictEqual(P.mcpLiteralSecret({ env: { [k]: S } }), true, k);
+  assert.strictEqual(P.mcpLiteralSecret({ headers: { Authorization: 'Bearer ' + S } }), true, 'the Authorization header');
 });
 
 test('review round 16: the one question (openKind) - no repo, a plain file, a tracked one, one brought back in, one reached through a link out of the repo', () => {

@@ -284,6 +284,13 @@ test('fix: a literal secret given as two arguments (--token value) stays out of 
   w(path.join(cwd, '.mcp.json'), JSON.stringify({ mcpServers: { s: { command: 'node', args: ['s.js', '--token', 'sekrit-123'] } } }));
   w(path.join(cwd, '.gemini', 'settings.json'), '{}\n');
   cp.execSync('git add .gemini/settings.json', { cwd });
+  // (2026-12-26: a .mcp.json git does not hold as it is stays out whole, for another reason - tests/memory.test.js)
+  const held = P.syncPortability(home, cwd, { provider: 'gemini' });
+  assert.ok(!read(path.join(cwd, '.gemini', 'settings.json')).includes('sekrit-123'), 'not committed yet: not in the tracked file');
+  assert.ok(held.skipped.some((x) => x.includes('這一份 .mcp.json 的 MCP 都不抄')) && !held.skipped.some((x) => /literal secret/.test(x)), 'and it is the file that is held back: ' + held.skipped.join(' | '));
+  // committed: the entry is looked at by its names, as before
+  cp.execFileSync('git', ['add', '.mcp.json'], { cwd });
+  cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-q', '-m', 'x', '--', '.mcp.json'], { cwd });
   const r = P.syncPortability(home, cwd, { provider: 'gemini' });
   assert.ok(!read(path.join(cwd, '.gemini', 'settings.json')).includes('sekrit-123'));
   assert.ok(r.skipped.some((x) => /literal secret/.test(x)), 'said');
