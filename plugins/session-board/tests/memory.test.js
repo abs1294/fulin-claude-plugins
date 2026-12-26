@@ -3498,7 +3498,9 @@ test('2026-12-26: a .mcp.json that is committed through a filter that rewrites i
   const ROT = 'tr \'A-Za-z\' \'N-ZA-Mn-za-m\'';   // (a stand-in for the filter: what is committed is not what is on disk)
   execFileSync('git', ['config', 'filter.rot.clean', ROT], { cwd: proj });
   execFileSync('git', ['config', 'filter.rot.smudge', ROT], { cwd: proj });
-  mk(path.join(proj, '.gitattributes'), '.mcp.json filter=rot\n');
+  // (by a pattern, not by the file's name: asked the old way - git hash-object, the file by its whole path - a rule
+  // that names the file was not applied, and this test passed with the fault in; the second review, measured)
+  mk(path.join(proj, '.gitattributes'), '*.json filter=rot\n');
   r26Mcp(proj, { positional: { command: 'node', args: ['s3.js', R9_SECRET] }, plain: { command: 'node', args: ['p.js'] } });
   r16Commit(proj, '.gitattributes', '.mcp.json');
   const inHead = execFileSync('git', ['show', 'HEAD:.mcp.json'], { cwd: proj, encoding: 'utf8' });
@@ -3538,6 +3540,316 @@ test('2026-12-26: git not answering is not "the .mcp.json is not in git" - the e
   assert.ok(read(f).includes('p.js'), 'the entry is still there');
   assert.ok(!r.skipped.some((x) => x.includes('都不抄')), 'and the file is not said to be held back: ' + r.skipped.join(' | '));
   assert.ok(!rows.find((x) => x.kind === 'mcp' && x.name === 'plain').providers.codex.reasons.some((x) => x.includes('都不抄')), 'nor in the ledger');
+});
+
+// (the second review of the rule, measured on Windows: under a project path typed in other letters than the disk's -
+// Apps/One for apps/one, which Windows and a Mac open all the same - git was asked by the letters typed. A tracked
+// config.toml was "not tracked", so a key went into it; and a committed, unchanged .mcp.json was "not in the last
+// commit". Git is asked the way it matches where it folds case, and by the disk's spelling besides.)
+test('2026-12-26: a project path typed in other letters than the disk\'s (Apps/One for apps/one) - a tracked file is tracked, and a committed one is what git holds', (t) => {
+  const { home, proj } = r16Proj('');
+  mk(path.join(home, '.claude.json'), '{}');
+  const sub = path.join(proj, 'apps', 'one'), typed = path.join(proj, 'Apps', 'One');
+  const mcp = (dir, servers) => mk(path.join(dir, '.mcp.json'), JSON.stringify({ mcpServers: servers }));
+  mcp(sub, { plain: { command: 'node', args: ['p.js'] } });
+  if (!fs.existsSync(path.join(typed, '.mcp.json'))) { t.skip('this disk tells Apps from apps: there is one spelling only'); return; }
+  const dest = path.join(sub, '.codex', 'config.toml'), destTyped = path.join(typed, '.codex', 'config.toml');
+  mk(dest, '# mine\n');
+  r16Commit(proj, 'apps/one/.mcp.json', 'apps/one/.codex/config.toml');
+  const gi = P.gitInfo(typed);
+  assert.ok(gi && !gi.broken, 'git answers under the typed path');
+  assert.strictEqual(P.gitTracked(gi, destTyped), true, 'a tracked file is tracked, however the path to it is typed');
+  assert.strictEqual(P.openKind(gi, destTyped), 'tracked');
+  assert.strictEqual(P.gitHoldsAsIs(gi, path.join(typed, '.mcp.json')), true, 'and a committed file is what git holds');
+  // (the disk's own spelling is one of those git is asked by - where this system gives it: Windows does)
+  let disk = ''; try { disk = fs.realpathSync.native(typed); } catch (e) {}
+  if (path.basename(disk) === 'one') assert.ok(P.gitRels(gi, path.join(typed, '.mcp.json')).includes('apps/one/.mcp.json'), 'the disk\'s spelling is asked: ' + P.gitRels(gi, path.join(typed, '.mcp.json')).join(' | '));
+  let r = P.syncPortability(home, typed, { provider: 'codex' });
+  assert.ok(read(dest).includes('p.js'), 'the committed .mcp.json is carried: git has it already');
+  assert.ok(!r.skipped.some((x) => x.includes('都不抄')), 'nothing said: ' + r.skipped.join(' | '));
+  // a key written into the .mcp.json, not committed: it does not go into the tracked file
+  mcp(sub, { plain: { command: 'node', args: ['p.js'] }, positional: { command: 'node', args: ['s3.js', R9_SECRET] } });
+  r = P.syncPortability(home, typed, { provider: 'codex' });
+  assert.ok(!r10HoldsKey(dest) && !read(dest).includes('p.js'), 'held back: the key is not in the tracked file');
+  assert.strictEqual(r.skipped.filter((x) => x === 'MCP 專案（plain、positional）→ Codex：' + R26_HELD(destTyped, '已被 git 追蹤')).length, 1, 'said: ' + r.skipped.join(' | '));
+  assert.deepStrictEqual(gitStatus(proj).split('\n').filter(Boolean).map((l) => l.slice(3).replace(/^"|"$/g, '')).filter((rel) => !rel.endsWith('.mcp.json') && r10HoldsKey(path.join(proj, rel))), [], 'the key is in no file git lists');
+  // (the review of this, measured: with core.ignorecase off git does not fold case - and the file is tracked all the
+  // same, under the disk's letters: "is it tracked" is asked by the spellings every other question is put by)
+  execFileSync('git', ['config', 'core.ignorecase', 'false'], { cwd: proj });
+  if (path.basename(disk) === 'one') {
+    const off = P.gitInfo(typed);
+    assert.strictEqual(P.gitFoldsCase(off), false, 'git does not fold case here');
+    assert.strictEqual(P.gitTracked(off, destTyped), true, 'and the tracked file is tracked still');
+    assert.strictEqual(P.openKind(off, destTyped), 'tracked');
+  }
+  execFileSync('git', ['config', 'core.ignorecase', 'true'], { cwd: proj });
+  // (the same with a destination the project's .gitignore brings back in, not tracked)
+  const two = r16Proj('*.toml\n!*.toml\n');
+  mk(path.join(two.home, '.claude.json'), '{}');
+  const sub2 = path.join(two.proj, 'apps', 'one'), typed2 = path.join(two.proj, 'Apps', 'One');
+  mcp(sub2, { plain: { command: 'node', args: ['p.js'] } });
+  r16Commit(two.proj, '.gitignore', 'apps/one/.mcp.json');
+  const gi2 = P.gitInfo(typed2);
+  assert.strictEqual(P.openKind(gi2, path.join(typed2, '.codex', 'config.toml')), 'negated');
+  assert.strictEqual(P.gitHoldsAsIs(gi2, path.join(typed2, '.mcp.json')), true, 'committed: what git holds');
+  r = P.syncPortability(two.home, typed2, { provider: 'codex' });
+  assert.ok(read(path.join(sub2, '.codex', 'config.toml')).includes('p.js'), 'carried');
+  assert.ok(!r.skipped.some((x) => x.includes('都不抄')), 'nothing said: ' + r.skipped.join(' | '));
+});
+
+// (the review of that change, measured: the disk's letters need not be git's either. Committed as Apps/One, the folder
+// renamed apps/one outside git: git status is clean, the index and the last commit keep Apps/One - and asked by the
+// disk's spelling, ls-files, status and cat-file found nothing. A key went into the tracked config.toml. Where git
+// itself folds case it is asked to.)
+test('2026-12-26: a folder renamed in its letters only, after it was committed (git keeps Apps/One, the disk has apps/one) - git is asked the way it matches', (t) => {
+  const { home, proj } = r16Proj('');
+  mk(path.join(home, '.claude.json'), '{}');
+  const was = path.join(proj, 'Apps', 'One');
+  mk(path.join(was, '.mcp.json'), JSON.stringify({ mcpServers: { plain: { command: 'node', args: ['p.js'] } } }));
+  mk(path.join(was, '.codex', 'config.toml'), '# mine\n');
+  r16Commit(proj, 'Apps/One/.mcp.json', 'Apps/One/.codex/config.toml');
+  if (!P.gitFoldsCase(P.gitInfo(proj))) { t.skip('git tells Apps from apps here (core.ignorecase is off)'); return; }
+  for (const [dir, from, to] of [[proj, 'Apps', 'apps'], [path.join(proj, 'apps'), 'One', 'one']]) { fs.renameSync(path.join(dir, from), path.join(dir, from + '-moving')); fs.renameSync(path.join(dir, from + '-moving'), path.join(dir, to)); }
+  const sub = path.join(proj, 'apps', 'one'), dest = path.join(sub, '.codex', 'config.toml');
+  assert.deepStrictEqual(fs.readdirSync(proj).filter((x) => /^apps$/i.test(x)), ['apps'], 'the disk has the new letters');
+  assert.ok(!/apps/i.test(gitStatus(proj)), 'and git sees no change there: ' + gitStatus(proj));
+  assert.ok(execFileSync('git', ['ls-files'], { cwd: proj, encoding: 'utf8' }).includes('Apps/One/.mcp.json'), 'the index keeps the old ones');
+  const gi = P.gitInfo(sub);
+  assert.strictEqual(P.gitTracked(gi, dest), true, 'a tracked file is tracked');
+  assert.strictEqual(P.openKind(gi, dest), 'tracked');
+  assert.strictEqual(P.gitHoldsAsIs(gi, path.join(sub, '.mcp.json')), true, 'a committed file is what git holds');
+  let r = P.syncPortability(home, sub, { provider: 'codex' });
+  assert.ok(read(dest).includes('p.js'), 'the committed .mcp.json is carried: git has it already');
+  assert.ok(!r.skipped.some((x) => x.includes('都不抄')), 'nothing said: ' + r.skipped.join(' | '));
+  assert.strictEqual(P.gitListed(gi, path.join(sub, '.codex')), true, 'git lists the file the sync changed, and the board sees that it does');
+  mk(path.join(sub, '.mcp.json'), JSON.stringify({ mcpServers: { plain: { command: 'node', args: ['p.js'] }, positional: { command: 'node', args: ['s3.js', R9_SECRET] } } }));
+  assert.strictEqual(P.gitHoldsAsIs(gi, path.join(sub, '.mcp.json')), false, 'changed: not what git holds');
+  r = P.syncPortability(home, sub, { provider: 'codex' });
+  assert.ok(!r10HoldsKey(dest) && !read(dest).includes('p.js'), 'held back: the key is not in the tracked file');
+  assert.strictEqual(r.skipped.filter((x) => x === 'MCP 專案（plain、positional）→ Codex：' + R26_HELD(dest, '已被 git 追蹤')).length, 1, 'said: ' + r.skipped.join(' | '));
+});
+
+test('2026-12-26: a path with one spelling is put to git once, and a repo that does not fold case is asked as before', () => {
+  const { proj } = r16Proj('');
+  const gi = P.gitInfo(proj);
+  assert.deepStrictEqual(P.gitRels(gi, path.join(proj, '.mcp.json')), ['.mcp.json'], 'one spelling: one question');
+  assert.deepStrictEqual(P.gitRels(gi, path.join(proj, 'not', 'there', 'yet.toml')), ['not/there/yet.toml'], 'nor more for a file in folders not made yet');
+  assert.strictEqual(P.gitFoldsCase(null), false, 'no repo');
+  assert.strictEqual(P.gitFoldsCase({ top: proj, gitDir: '', broken: true }), false, 'git not answering');
+  // core.ignorecase off: a file named in other letters is another file to git, and to the board
+  execFileSync('git', ['config', 'core.ignorecase', 'false'], { cwd: proj });
+  assert.strictEqual(P.gitFoldsCase(P.gitInfo(proj)), false, 'git\'s answer for this repo');
+  mk(path.join(proj, 'Mine.toml'), 'x\n'); r16Commit(proj, 'Mine.toml');
+  assert.strictEqual(P.gitTracked(P.gitInfo(proj), path.join(proj, 'Mine.toml')), true, 'by its own letters: tracked');
+  fs.renameSync(path.join(proj, 'Mine.toml'), path.join(proj, 'moving.toml')); fs.renameSync(path.join(proj, 'moving.toml'), path.join(proj, 'mine.toml'));
+  assert.strictEqual(P.gitTracked(P.gitInfo(proj), path.join(proj, 'mine.toml')), false, 'renamed in its letters: to a git that does not fold case that is another file, not tracked - and so it is to the board');
+  fs.renameSync(path.join(proj, 'mine.toml'), path.join(proj, 'moving.toml')); fs.renameSync(path.join(proj, 'moving.toml'), path.join(proj, 'Mine.toml'));
+  execFileSync('git', ['config', 'core.ignorecase', 'true'], { cwd: proj });
+  assert.strictEqual(P.gitFoldsCase(P.gitInfo(proj)), true, 'and on');
+  // git's own answer, not a pattern over the file (the review, measured): the last line that sets it counts, and
+  // the key under another section is another key
+  const cfg = path.join(proj, '.git', 'config');
+  fs.appendFileSync(cfg, '[core]\n\tignorecase = false\n');
+  assert.strictEqual(P.gitFoldsCase(P.gitInfo(proj)), false, 'turned off by a later line');
+  execFileSync('git', ['config', '--unset-all', 'core.ignorecase'], { cwd: proj });
+  fs.appendFileSync(cfg, '[other]\n\tignorecase = true\n');
+  assert.strictEqual(P.gitFoldsCase(P.gitInfo(proj)), false, 'not set under [core]: off, whatever another section says');
+  // a path on another drive is no path inside the repo: no spelling of it for the last commit, and "is it tracked"
+  // goes to git by the whole path, as it always did (the review, measured: nothing held that)
+  if (process.platform === 'win32') {
+    const far = (/^q/i.test(proj) ? 'R' : 'Q') + ':\\x\\y.toml';
+    assert.deepStrictEqual(P.gitRels(gi, far), [], 'no spelling inside the repo');
+    const cp = require('child_process'), id = require.resolve('../lib/portability'), keepExec = cp.execFileSync, keepMod = require.cache[id];
+    const put = [];
+    let tracked;
+    try {
+      cp.execFileSync = (cmd, args, o) => { if (cmd === 'git' && Array.isArray(args) && args.includes('ls-files')) put.push(args[args.length - 1]); return keepExec(cmd, args, o); };
+      delete require.cache[id];
+      const P2 = require('../lib/portability');
+      tracked = P2.gitTracked(P2.gitInfo(proj), far);
+    } finally { cp.execFileSync = keepExec; require.cache[id] = keepMod; }
+    assert.strictEqual(tracked, false, 'not tracked');
+    assert.ok(put.some((x) => x.endsWith(far.replace(/\\/g, '/'))), 'and git was asked, by the whole path: ' + put.join(' | '));
+  }
+});
+
+// (the review of keeping git's answer by the repo's config file, measured: a linked worktree may set core.ignorecase
+// for itself (config.worktree). Asked first, its answer was handed to the next worktree of the same repo - one common
+// dir, one config file - and a tracked file there was not tracked. Which files make the answer is git's to say: it
+// is asked for each gitInfo and kept no longer than that.)
+test('2026-12-26: a worktree that sets core.ignorecase for itself - each worktree gets git\'s own answer, whichever was asked first', () => {
+  const { proj } = r16Proj('');
+  mk(path.join(proj, 'Apps', 'One', '.codex', 'config.toml'), '# mine\n');
+  r16Commit(proj, 'Apps/One/.codex/config.toml');
+  const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
+  git(proj, 'config', 'core.ignorecase', 'true');
+  git(proj, 'config', 'extensions.worktreeConfig', 'true');
+  const off = path.join(tmp(), 'off'), on = path.join(tmp(), 'on');
+  git(proj, 'worktree', 'add', '-q', '--detach', off);
+  git(proj, 'worktree', 'add', '-q', '--detach', on);
+  git(off, 'config', '--worktree', 'core.ignorecase', 'false');
+  const own = (cwd) => git(cwd, 'config', '--type=bool', '--default=false', '--get', 'core.ignorecase') === 'true';
+  assert.deepStrictEqual([own(off), own(on), own(proj)], [false, true, true], 'git: off in the one worktree, on in the others');
+  for (const w of [off, on]) {
+    const gi = P.gitInfo(w);
+    assert.strictEqual(fs.realpathSync(gi.top), fs.realpathSync(w), 'the worktree is the top');
+    assert.strictEqual(fs.realpathSync(gi.gitDir), fs.realpathSync(path.join(proj, '.git')), 'and its git dir the one the repo\'s worktrees share');
+  }
+  for (const order of [[off, on, proj], [on, off, proj], [proj, off, on, off]]) {
+    for (const w of order) assert.strictEqual(P.gitFoldsCase(P.gitInfo(w)), own(w), path.basename(w) + ' after ' + order.map((x) => path.basename(x)).join(', '));
+  }
+  // what came of it: in the worktree where git folds case, a tracked file under a folder renamed in its letters
+  for (const [dir, from, to] of [[on, 'Apps', 'apps'], [path.join(on, 'apps'), 'One', 'one']]) { fs.renameSync(path.join(dir, from), path.join(dir, from + '-moving')); fs.renameSync(path.join(dir, from + '-moving'), path.join(dir, to)); }
+  assert.strictEqual(P.gitFoldsCase(P.gitInfo(off)), false, '(the other worktree asked first)');
+  assert.strictEqual(P.gitTracked(P.gitInfo(on), path.join(on, 'apps', 'one', '.codex', 'config.toml')), true, 'tracked, whatever the worktree next to it has set');
+  // and a setting changed where the repo's own config file is not touched at all (here: the worktree's) is heeded at once
+  git(on, 'config', '--worktree', 'core.ignorecase', 'false');
+  assert.strictEqual(P.gitFoldsCase(P.gitInfo(on)), false, 'turned off for this worktree');
+  git(on, 'config', '--worktree', '--unset', 'core.ignorecase');
+  assert.strictEqual(P.gitFoldsCase(P.gitInfo(on)), true, 'and back to the repo\'s');
+  // nor does the answer wait for a file of the repo to change: the user's own config (no file of the repo is touched)
+  const mine = path.join(tmp(), 'gitconfig'), keepGlobal = process.env.GIT_CONFIG_GLOBAL;
+  git(proj, 'config', '--unset-all', 'core.ignorecase');
+  try {
+    process.env.GIT_CONFIG_GLOBAL = mine;
+    const seen = [];
+    for (const v of ['true', 'false', 'true']) {
+      fs.writeFileSync(mine, '[core]\n\tignorecase = ' + v + '\n');
+      if (own(proj) !== (v === 'true')) { seen.length = 0; break; }   // (a git that does not read GIT_CONFIG_GLOBAL: before 2.32)
+      seen.push([P.gitFoldsCase(P.gitInfo(proj)), v === 'true']);
+    }
+    for (const [got, want] of seen) assert.strictEqual(got, want, 'the user\'s setting, as it is now');
+  } finally { if (keepGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = keepGlobal; }
+});
+
+// (the review of the two questions put in one call, shown with git's output played: a path may hold a line break
+// itself - not on Windows, on a Mac or Linux it may - and then the lines of the one answer do not say which is the
+// top and which the git dir. Cut at the first line break, the repo was another folder, not marked broken, and what is
+// tracked in the real one was not. Anything but two lines: each is asked alone, as it was before.)
+test('2026-12-26: a project path with a line break in it - the top and the git dir are each git\'s own answer, not two halves of one', (t) => {
+  const cp = require('child_process'), id = require.resolve('../lib/portability'), keepExec = cp.execFileSync, keepMod = require.cache[id];
+  // git's answers played (any system): the top holds a line break
+  const TOP = path.join(tmp(), 'pro\nject'), COMMON = '.git';
+  const calls = [];
+  let played;
+  try {
+    cp.execFileSync = (cmd, args, o) => {
+      if (cmd === 'git' && Array.isArray(args) && args.includes('rev-parse')) {
+        const want = args.filter((a) => a.startsWith('--'));
+        calls.push(want.join(' '));
+        return want.map((w) => (w === '--show-toplevel' ? TOP : COMMON)).join('\n') + '\n';
+      }
+      return keepExec(cmd, args, o);
+    };
+    delete require.cache[id];
+    played = require('../lib/portability').gitInfo(TOP);
+  } finally { cp.execFileSync = keepExec; require.cache[id] = keepMod; }
+  assert.deepStrictEqual(played, { top: TOP, gitDir: path.resolve(TOP, COMMON) }, 'the top is the whole path, the git dir the one under it (asked: ' + calls.join(' | ') + ')');
+  assert.deepStrictEqual(calls, ['--show-toplevel --git-common-dir', '--show-toplevel', '--git-common-dir'], 'both in one call first; that not saying which is which, each alone');
+  // and an ordinary path is one call
+  const { proj } = r16Proj('');
+  let n = 0, folds = 0;
+  try {
+    cp.execFileSync = (cmd, args, o) => { if (cmd === 'git' && Array.isArray(args)) { if (args.includes('rev-parse')) n++; if (args.includes('core.ignorecase')) folds++; } return keepExec(cmd, args, o); };
+    delete require.cache[id];
+    const P2 = require('../lib/portability'), gi = P2.gitInfo(proj);
+    assert.ok(gi && !gi.broken && fs.realpathSync(gi.gitDir) === fs.realpathSync(path.join(proj, '.git')), 'an ordinary repo: ' + JSON.stringify(gi));
+    for (const name of ['a.toml', 'b.toml', 'c.toml']) { P2.gitFoldsCase(gi); P2.gitTracked(gi, path.join(proj, name)); }
+  } finally { cp.execFileSync = keepExec; require.cache[id] = keepMod; }
+  assert.strictEqual(n, 1, 'the repo is asked about once');
+  assert.strictEqual(folds, 1, 'and whether it folds case once for that gitInfo, however many files are asked about');
+  // the real thing, where a folder can be named so
+  const real = path.join(tmp(), 'pro\nject');
+  try { fs.mkdirSync(real); } catch (e) { t.diagnostic('no folder with a line break in its name on this system: played only'); return; }
+  execFileSync('git', ['init', '-q'], { cwd: real });
+  mk(path.join(real, 'mine.toml'), 'x\n'); r16Commit(real, 'mine.toml');
+  const gi = P.gitInfo(real);
+  assert.ok(gi && !gi.broken, 'git answers');
+  assert.strictEqual(fs.realpathSync(gi.top), fs.realpathSync(real), 'the top is the folder');
+  assert.strictEqual(fs.realpathSync(gi.gitDir), fs.realpathSync(path.join(real, '.git')), 'the git dir is its .git');
+  assert.strictEqual(P.gitTracked(gi, path.join(real, 'mine.toml')), true, 'and a tracked file is tracked');
+});
+
+
+// (the same review: the one way to a "not known" that no test went down - git answers about the repo, and the one
+// call that reads the file out of the last commit does not come back)
+test('2026-12-26: git answering about the repo but not about the file (the call timing out) - not known, which is not "not in git"', () => {
+  const { proj } = r16Proj('');
+  r26Mcp(proj, { plain: { command: 'node', args: ['p.js'] } });
+  r16Commit(proj, '.mcp.json');
+  const cp = require('child_process'), id = require.resolve('../lib/portability'), keepSpawn = cp.spawnSync, keepMod = require.cache[id];
+  let asked = 0, got, info, uncommitted;
+  try {
+    cp.spawnSync = (cmd, args, o) => {
+      if (cmd === 'git' && Array.isArray(args) && args.includes('cat-file')) { asked++; return { status: null, signal: 'SIGTERM', error: Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }), stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }; }
+      return keepSpawn(cmd, args, o);
+    };
+    delete require.cache[id];
+    const P2 = require('../lib/portability');   // (the module takes spawnSync when it is loaded: loaded again, with this one)
+    info = P2.gitInfo(proj);
+    got = P2.gitHoldsAsIs(info, path.join(proj, '.mcp.json'));
+    mk(path.join(proj, 'other.json'), '{}');
+    uncommitted = P2.gitHoldsAsIs(info, path.join(proj, 'other.json'));
+  } finally { cp.spawnSync = keepSpawn; require.cache[id] = keepMod; }
+  assert.ok(info && !info.broken, 'git answered about the repo');
+  assert.ok(asked >= 2, 'the file was asked about');
+  assert.strictEqual(got, null, 'not known');
+  assert.strictEqual(uncommitted, null, 'nor for a file that is in no commit: no answer is no answer');
+  assert.strictEqual(P.gitHoldsAsIs(P.gitInfo(proj), path.join(proj, '.mcp.json')), true, '(and with git answering: yes)');
+  // (the review of the change that asks the index for its spelling, measured: that one question failing had turned a
+  // plain "different" into "not known" - and a key was written. What is known stays known; and where the last commit
+  // has the file under our spelling, the index is not asked at all.)
+  r26Mcp(proj, { plain: { command: 'node', args: ['p.js'] }, more: { command: 'node', args: ['m.js'] } });   // changed since the commit
+  mk(path.join(proj, 'new.json'), '{}');   // in no commit
+  const keepExec = cp.execFileSync;
+  let indexAsked = 0, askedForChanged = -1, changed, fresh;
+  try {
+    cp.execFileSync = (cmd, args, o) => {
+      if (cmd === 'git' && Array.isArray(args) && args.includes('ls-files') && args.includes('-z')) { indexAsked++; throw Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }); }
+      return keepExec(cmd, args, o);
+    };
+    delete require.cache[id];
+    const P3 = require('../lib/portability');
+    const gi = P3.gitInfo(proj);
+    changed = P3.gitHoldsAsIs(gi, path.join(proj, '.mcp.json'));
+    askedForChanged = indexAsked;
+    fresh = P3.gitHoldsAsIs(gi, path.join(proj, 'new.json'));
+  } finally { cp.execFileSync = keepExec; require.cache[id] = keepMod; }
+  assert.strictEqual(changed, false, 'committed and changed since: different - that is known, whatever the index says or does not');
+  assert.strictEqual(askedForChanged, 0, 'and the index is not asked about a file the last commit has under this spelling');
+  assert.strictEqual(fresh, false, 'in no commit, and the index not answering: still no');
+});
+
+// (the review of that, measured: with two spellings to ask by - a project path typed in other letters - the one not
+// coming back and the other found in the last commit and different was "not known", and what is not known is carried.
+// Found and different is the answer, whatever became of the other spelling.)
+test('2026-12-26: asked by two spellings, one call not coming back and the other finding the file changed - different, not "not known"', (t) => {
+  const { proj } = r16Proj('');
+  const sub = path.join(proj, 'apps', 'one'), typed = path.join(proj, 'Apps', 'One'), file = path.join(typed, '.mcp.json');
+  const servers = { plain: { command: 'node', args: ['p.js'] } };
+  mk(path.join(sub, '.mcp.json'), JSON.stringify({ mcpServers: servers }));
+  if (!fs.existsSync(file)) { t.skip('this disk tells Apps from apps: there is one spelling only'); return; }
+  r16Commit(proj, 'apps/one/.mcp.json');
+  const rels = P.gitRels(P.gitInfo(typed), file);
+  if (!rels.includes('apps/one/.mcp.json') || rels.length < 2) { t.skip('the disk\'s own spelling is not given here: ' + rels.join(' | ')); return; }
+  const lost = 'HEAD:' + rels.find((rel) => rel !== 'apps/one/.mcp.json');
+  const cp = require('child_process'), id = require.resolve('../lib/portability'), keepSpawn = cp.spawnSync, keepMod = require.cache[id];
+  let asked = 0, unchanged, changed;
+  try {
+    cp.spawnSync = (cmd, args, o) => {
+      if (cmd === 'git' && Array.isArray(args) && args.includes(lost)) { asked++; return { status: null, signal: 'SIGTERM', error: Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }), stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }; }
+      return keepSpawn(cmd, args, o);
+    };
+    delete require.cache[id];
+    const P2 = require('../lib/portability');
+    const gi = P2.gitInfo(typed);
+    unchanged = P2.gitHoldsAsIs(gi, file);
+    mk(path.join(sub, '.mcp.json'), JSON.stringify({ mcpServers: Object.assign({ more: { command: 'node', args: ['m.js'] } }, servers) }));
+    changed = P2.gitHoldsAsIs(gi, file);
+  } finally { cp.spawnSync = keepSpawn; require.cache[id] = keepMod; }
+  assert.strictEqual(asked, 2, 'the one spelling was asked both times, and did not come back');
+  assert.strictEqual(unchanged, true, 'the other spelling finds the file as it is: git holds it');
+  assert.strictEqual(changed, false, 'and finds it changed: different - that is known');
 });
 
 test('2026-12-26: a .mcp.json git holds as it is goes where git lists (nothing new for git), is taken out again once it is changed, and comes back once that is committed', () => {

@@ -3806,7 +3806,17 @@ function gitRun(cwd, args) {
 }
 function gitInfo(cwd) {
   if (!cwd) return null;
-  const top = gitRun(cwd, ['rev-parse', '--show-toplevel']);
+  // Both asked in one call (a line each, in the order asked; either failing fails the call - then the .git looked
+  // for below says which it is). The call saved is the one gitFoldsCase makes: a sync asks git as often as before.
+  // Two lines and no other number: a path may hold a line break itself (a Mac, Linux), and then the lines do not
+  // say which is which (the review, with git's output played: cut at the first break, the repo was another
+  // folder and not marked broken) - each is asked alone, as it was before the two were put together.
+  const both = gitRun(cwd, ['rev-parse', '--show-toplevel', '--git-common-dir']);
+  let [top, gitDir] = both ? both.split(/\r?\n/) : [];
+  if (both && both.split(/\r?\n/).length !== 2) {
+    top = gitRun(cwd, ['rev-parse', '--show-toplevel']);
+    gitDir = top && gitRun(cwd, ['rev-parse', '--git-common-dir']);
+  }
   if (!top) {
     // A .git in cwd or an ancestor but git itself failing (not on PATH,
     // dubious ownership, timeout) is NOT "no repo": treating it as one
@@ -3823,7 +3833,6 @@ function gitInfo(cwd) {
   // info/exclude lives in the COMMON dir: in a linked worktree
   // --absolute-git-dir is .git/worktrees/<name>, whose info/exclude git
   // never reads, so private mirrors stayed committable there.
-  const gitDir = gitRun(cwd, ['rev-parse', '--git-common-dir']);
   if (!gitDir) return { top, gitDir: '', broken: true };
   return { top, gitDir: path.isAbsolute(gitDir) ? gitDir : path.resolve(cwd, gitDir) };
 }
@@ -3840,16 +3849,54 @@ function realFile(file) {
     rest.unshift(path.basename(dir)); dir = up;
   }
 }
+// The same, spelled the way the disk spells it. Windows and a Mac open apps/one under Apps/One too; git does not - a
+// path in a tree or in the index is one spelling. fs.realpathSync leaves the letters as they were typed, the native
+// one gives the disk's (measured on Windows, 2026-12-26: under a project path typed Apps/One a committed .mcp.json
+// was "not in the last commit" to cat-file) - and the folder a subst drive stands for, which git names the repo by
+// (the review of this, measured: on a subst drive a committed file was never what git holds). One more spelling
+// for gitRels; where git folds case it is also asked to (gitFoldsCase), whatever letters a path is put in.
+// Where the native call fails the path stays as it was named.
+function diskPath(p) {
+  let dir = path.resolve(p);
+  const rest = [];
+  for (;;) {
+    try { return path.join(fs.realpathSync.native(dir), ...rest); } catch (e) {}
+    const up = path.dirname(dir);
+    if (up === dir) return path.resolve(p);
+    rest.unshift(path.basename(dir)); dir = up;
+  }
+}
+// Does this repo take Apps/One for apps/one? (core.ignorecase: git writes it into the repo's own config when the
+// repo is made on a disk that does - Windows, a Mac.) Then the letters a path is put to git in need not be the
+// letters git has it under: the index and the trees keep those of the day it was added, whatever the folder is
+// renamed to since (measured, the review of this change: committed as Apps/One, the folder renamed apps/one outside
+// git, git status clean - and ls-files, status and cat-file all found nothing under apps/one). So where git folds
+// case, it is asked to: a path is matched whatever its letters. Where it does not, paths are put as they are.
+// Git is asked (git config): the answer is git's own - which section, which file, the last line that sets it.
+// (Read out of the config file by a pattern at first; the review, measured: a later `ignorecase = false` was not
+// heeded, and the key under another section counted.) It is wanted at every question, so it is asked once for each
+// gitInfo - and no longer kept than that. (It was kept from one gitInfo to the next for as long as the repo's
+// config file was the size and the age it had been; the review, measured: a linked worktree that sets
+// core.ignorecase for itself (config.worktree) and was asked first gave its answer to the next worktree of the
+// same repo, and a tracked file there was not tracked. Which files make the answer - the worktree's, the user's,
+// an included one - is git's to say as well, so nothing here guesses when it may have changed.) The call this adds
+// is the one gitInfo no longer makes. Git not answering: no - paths are put as they are, as before.
+const foldMemo = new WeakMap();
+function gitFoldsCase(info) {
+  if (!info || info.broken || !info.gitDir) return false;
+  if (!foldMemo.has(info)) foldMemo.set(info, gitRun(info.top, ['config', '--type=bool', '--default=false', '--get', 'core.ignorecase']) === 'true');
+  return foldMemo.get(info);
+}
+// one path and no other (:(literal) - a glob in the filename, [1] or *, must not match a different file), in any letters where git folds case
+const gitLiteral = (info, rel) => (gitFoldsCase(info) ? ':(literal,icase)' : ':(literal)') + rel;
 const gitTracked = (info, file) => {
   if (!info) return false;
   if (info.broken) return true;   // unknown: assume committable, keep private content out
-  let top = info.top;
-  try { top = fs.realpathSync(info.top); } catch (e) {}
-  const abs = realFile(file);
-  const rel = path.relative(top, abs);
-  if (!rel || rel === '..' || rel.startsWith('..' + path.sep)) return false;
-  // :(literal) - a pathspec glob in the filename ([1], *) must not match a different tracked file
-  return gitRun(info.top, ['ls-files', '--error-unmatch', '--', ':(literal)' + rel.split(path.sep).join('/')]) !== null;
+  // By every spelling git may have the file under - the ones every other question is put by (gitRels), so that no
+  // two of them speak of different files (the review, measured: with core.ignorecase off and the project opened
+  // as Apps/One, the last commit was read by the disk's spelling and "is it tracked" asked by the typed one only -
+  // a tracked file was not tracked). A path on another drive goes to git whole, as it always did.
+  return gitRels(info, file, true).some((rel) => gitRun(info.top, ['ls-files', '--error-unmatch', '--', gitLiteral(info, rel)]) !== null);
 };
 // The rules that keep a product out of git: the path, and for a folder a second one for what is in it -
 // `!.agents/claude-memory/` in a .gitignore brings the folder back in over ours (info/exclude ranks below every
@@ -3923,14 +3970,16 @@ function gitExclude(info, file, inside, ask) {
     return ask ? gitIgnoredNow(info, file, inside) : true;
   } catch (e) { return false; }
 }
-// The two spellings git may meet a file under: where it really is, and the way it was named (through a link).
-function gitRels(info, file) {
+// The spellings git may meet a file under: where it really is, the way it was named (through a link), and where it
+// really is in the disk's own letters (see diskPath). One and the same for most files - then git is asked once.
+// whole: a path that is not under the repo's folder by its spelling (another drive) is kept, whole - for gitTracked.
+function gitRels(info, file, whole) {
   const out = [];
   let top = info.top;
   try { top = fs.realpathSync(info.top); } catch (e) {}
-  for (const [base, abs] of [[top, realFile(file)], [info.top, path.resolve(file)]]) {
+  for (const [base, abs] of [[top, realFile(file)], [info.top, path.resolve(file)], [diskPath(info.top), diskPath(file)]]) {
     const rel = path.relative(base, abs).split(path.sep).join('/');
-    if (rel && rel !== '..' && !rel.startsWith('../') && !path.isAbsolute(rel) && !out.includes(rel)) out.push(rel);
+    if (rel && rel !== '..' && !rel.startsWith('../') && (whole || !path.isAbsolute(rel)) && !out.includes(rel)) out.push(rel);
   }
   return out;
 }
@@ -3979,7 +4028,7 @@ function gitListed(info, dir) {
   if (!info) return false;
   if (info.broken) return null;
   for (const rel of gitRels(info, dir)) {
-    const out = gitRun(info.top, ['status', '--porcelain', '--untracked-files=all', '--', rel]);
+    const out = gitRun(info.top, ['status', '--porcelain', '--untracked-files=all', '--', (gitFoldsCase(info) ? ':(icase)' : '') + rel]);
     if (out === null) return null;
     if (out.trim()) return true;
   }
@@ -4044,14 +4093,28 @@ function gitHoldsAsIs(info, file) {
   let disk;
   try { if (!fs.statSync(file).isFile()) return false; disk = fs.readFileSync(file); } catch (e) { return false; }
   const text = (b) => b.toString('latin1').replace(/\r\n/g, '\n');
-  let unknown = false;
-  for (const rel of gitRels(info, file)) {
+  let unknown = false, there = false;
+  const same = (rel) => {
     let r = null;
     try { r = spawnSync('git', ['-C', info.top, 'cat-file', 'blob', 'HEAD:' + rel], { timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); } catch (e) {}
-    if (!r || r.error || r.status === null) { unknown = true; continue; }
-    if (r.status === 0 && text(r.stdout) === text(disk)) return true;
+    if (!r || r.error || r.status === null) { unknown = true; return false; }
+    if (r.status === 0) there = true;
+    return r.status === 0 && text(r.stdout) === text(disk);
+  };
+  const rels = gitRels(info, file);
+  if (rels.some(same)) return true;
+  // A tree holds a path in one spelling, and HEAD:path is read by it. Where git folds case (see gitFoldsCase) that
+  // need be none of ours: the index is asked which letters it has the file under, and those are read too.
+  // Only when the last commit has the file under none of our spellings - there and different is an answer already.
+  // And the index not answering changes nothing: what is known stays known (the review of this, measured: it had
+  // turned a plain "different" into "not known", and the key of a changed .mcp.json went into a tracked file).
+  if (!there && rels.length && gitFoldsCase(info)) {
+    const out = gitRun(info.top, ['ls-files', '-z', '--full-name', '--', ...rels.map((rel) => gitLiteral(info, rel))]);
+    if (out !== null && out.split('\0').filter((n) => n && !rels.includes(n)).some(same)) return true;
   }
-  return unknown ? null : false;
+  // Found under one of the spellings, and different: that is the answer, whatever became of the question by another
+  // (the review, measured: one spelling timing out made a found-and-changed file "not known" - and that is carried).
+  return unknown && !there ? null : false;
 }
 // What is said when a .mcp.json git does not hold as it is stays out of a destination git lists (the sync and the
 // ledger say the same sentence).
@@ -6860,10 +6923,11 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       for (const info of [...new Set(look.map((x) => x[2]))]) {
         const mine = look.filter((x) => x[2] === info).map((x) => [...x, gitRels(info, x[0])]).filter((x) => x[4].length);
         if (!mine.length) continue;
-        const out = gitRun(info.top, ['status', '--porcelain', '-z', '--untracked-files=all', '--', ...mine.flatMap((x) => x[4]).map((rel) => ':(literal)' + rel)]);
+        const out = gitRun(info.top, ['status', '--porcelain', '-z', '--untracked-files=all', '--', ...mine.flatMap((x) => x[4]).map((rel) => gitLiteral(info, rel))]);
         const seen = out === null ? null : String(out).split('\0').filter(Boolean).map((e) => [e.slice(0, 2), e.slice(3)]);
         for (const [file, rec, , how, rels] of mine) {
-          const hit = seen && seen.filter(([, q]) => rels.some((rel) => q === rel || q.startsWith(rel + '/')));
+          const fold = gitFoldsCase(info) ? (x) => x.toLowerCase() : (x) => x;   // (git names a tracked file in the index's letters)
+          const hit = seen && seen.filter(([, q]) => rels.some((rel) => fold(q) === fold(rel) || fold(q).startsWith(fold(rel) + '/')));
           const what = file + (foreign.has(file) ? '：看板之前同步寫的筆記資料夾（裡面是私人筆記；標記檔寫的來源不是這個專案現在的 memory，專案資料夾改過名、搬過或複製過的話會這樣，用不到可以自己刪掉）'
             : (rec && rec.bak) || /\.bak$/.test(file) ? '：看板改寫旁邊那個設定檔之前留的備份（看板的產物，裡面是改寫前的內容，可能帶私人內容或金鑰）'
             : rec && rec.users && rec.mcp === 'unsure' ? '：你自己的檔，裡面有看板寫進去的 MCP 設定（可能含金鑰）'
@@ -7076,7 +7140,7 @@ module.exports = {
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp, removeMcpSeed, mcpAbove, MCP_ABOVE_TEXT, respellManifest, insideFolder, boardWroteMcpFile, claudeProjectEntry,
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot, shellResolve,
-  expandImports, envFor, geminiEnvKey, argsHoldSecret, mcpLiteralSecret, OPEN_WORDS, gitHoldsAsIs, mcpSourceHeld, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
+  expandImports, envFor, geminiEnvKey, argsHoldSecret, mcpLiteralSecret, OPEN_WORDS, gitHoldsAsIs, gitRels, gitFoldsCase, mcpSourceHeld, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
   projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,
   settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection, codexSkillBudget, CODEX_SKILL_BUDGET_MAX,
   Memory, memoryFolderPlan, memoryInside, gitIgnoredNow, openToGit, openKind, gitListed, gitRules, PluginParts, sourceOfPath, boardProductOrigin, listNativeSkills, listNativeAgents, listNativeCommands, PROVIDER_WORD, partsCollect, partsRoots, binPathFor, monitorSpecs, snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,
