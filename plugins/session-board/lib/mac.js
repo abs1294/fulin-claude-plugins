@@ -144,8 +144,12 @@ function setAgent(k, on, startJs, o = {}) {
   try {
     if (on) {
       fs.mkdirSync(AGENTS(), { recursive: true });
-      const args = [process.execPath, startJs].concat(k === 'keep' ? ['--keepalive'] : []);
+      // (the launcher in the data folder, not start.js itself: lib/launcher.js)
+      const args = [process.execPath, require('./launcher').install(startJs, require('./launcher').dataDir(os.homedir())), k === 'keep' ? 'keep' : 'login'];
       fs.writeFileSync(f, plist(LABEL[k], args, k === 'keep' ? '<key>StartInterval</key><integer>600</integer>' : '<key>RunAtLoad</key><true/>'));
+      // (o.fileOnly: the file alone, read at the next sign-in. Loading the start-at-login agent again runs it at once -
+      // RunAtLoad - which starts a board, also one you stopped: not wanted where only the file is brought up to date)
+      if (o.fileOnly) return { ok: true, on: true, file: f };
       ctl(['unload', f]);
       const r = ctl(['load', f]);
       if (!r.ok) return { ok: false, error: 'launchctl 沒有載入：' + r.err.slice(0, 200) };

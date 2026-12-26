@@ -1481,6 +1481,7 @@ function createServer(token, port, deps = {}) {
       await step('the first look at the sessions', () => watch());
       await step('refreshing the start-at-login file', () => autostart.refresh(path.join(__dirname, 'scripts', 'start.js')));
       await step('refreshing the keep-alive file', () => Keepalive.refresh(path.join(__dirname, 'scripts', 'start.js')));
+      await step('putting back what was taken away while the plugin was not installed', () => { const r = require('./lib/keepalive').restoreRemoved(path.join(__dirname, 'scripts', 'start.js'), Keepalive, autostart); if (r) { console.log(new Date().toISOString() + ' installed again: ' + r); setupForget(); } });
       await step('the keep-alive task on a new install', () => { const r = require('./lib/keepalive').firstStart(path.join(__dirname, 'scripts', 'start.js'), Keepalive); if (r) { console.log(new Date().toISOString() + ' new install: bringing the board back when it stops - ' + r); setupForget(); } });
       await step('bringing the kept sessions back', async () => { if (config.load().autoRestore) { const r = keeper.restorable(); if (r.length) await restore(r.map((x) => x.sessionId), 'terminal', config.load().autoContinue); } });
     }, 3000).unref();

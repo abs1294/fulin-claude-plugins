@@ -27,8 +27,8 @@ test('the monthly budget: said once at the warning point and once at 100%, per m
   assert.deepStrictEqual([B.clean({ monthly: '250.129', warnPct: 5 }), B.clean({ monthly: 100, warnPct: 90 })], [{ monthly: 250.13, warnPct: 80 }, { monthly: 100, warnPct: 90 }]);
 });
 
-test('the keep-alive file runs start.js with --keepalive and no window', () => {
-  assert.strictEqual(K.script('C:\\Program Files\\nodejs\\node.exe', 'C:\\a b\\scripts\\start.js'),
-    'CreateObject("WScript.Shell").Run """C:\\Program Files\\nodejs\\node.exe"" ""C:\\a b\\scripts\\start.js"" --keepalive", 0, False\r\n');
+test('the keep-alive file runs the launcher with keep and no window', () => {
+  assert.strictEqual(K.script('C:\\Program Files\\nodejs\\node.exe', 'C:\\a b\\launcher.js'),
+    'CreateObject("WScript.Shell").Run """C:\\Program Files\\nodejs\\node.exe"" ""C:\\a b\\launcher.js"" keep", 0, False\r\n');
   assert.ok(K.STOPPED_MARK.endsWith('stopped-on-purpose') && K.TASK === 'SessionBoardKeepAlive' && K.EVERY_MIN === 10);
 });

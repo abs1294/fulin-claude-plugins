@@ -2,8 +2,11 @@
 // Bringing the board back when it is not running: schedules, the inbox and the watching of stopped sessions all
 // stop with it, and nothing would tell you. A Windows scheduled task (current user, no administrator rights)
 // runs every ten minutes:
-//     wscript  ~/.claude/session-board/keepalive.vbs   ->   node scripts/start.js --keepalive   (no window)
-// start.js starts the board if it is not there, and does nothing if it is.
+//     wscript  ~/.claude/session-board/keepalive.vbs   ->   node ~/.claude/session-board/launcher.js keep   (no window)
+//                                                      ->   node scripts/start.js --keepalive
+// start.js starts the board if it is not there, and does nothing if it is. The launcher between them (lib/launcher.js,
+// copied to the data folder) finds the start.js of the version installed now, and takes the task away when the plugin
+// is no longer installed.
 //
 // A board you stopped yourself stays stopped: `start.js --stop` leaves a mark (STOPPED_MARK in the data folder),
 // and --keepalive does nothing while that mark is there. Starting the board by hand takes the mark away.
@@ -25,11 +28,12 @@ const RESTARTING = path.join(DATA_DIR, 'restarting');
 const RESTARTING_MS = 120000;
 const EVERY_MIN = 10;
 
-// Runs `node start.js --keepalive` with no window. UTF-16, so a path with any character in it works.
-function script(node, startJs) {
+// Runs `node launcher.js keep` with no window. UTF-16, so a path with any character in it works.
+function script(node, launcher) {
   const q = (s) => '""' + s + '""';
-  return 'CreateObject("WScript.Shell").Run "' + q(node) + ' ' + q(startJs) + ' --keepalive", 0, False\r\n';
+  return 'CreateObject("WScript.Shell").Run "' + q(node) + ' ' + q(launcher) + ' keep", 0, False\r\n';
 }
+const Launcher = require('./launcher');
 const run = (args) => execFileSync('schtasks.exe', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 }).toString();
 
 const MAC = process.platform === 'darwin';
@@ -43,7 +47,7 @@ function set(on, startJs, node = process.execPath) {
   try {
     if (on) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(VBS, '﻿' + script(node, startJs), 'utf16le');
+      fs.writeFileSync(VBS, '﻿' + script(node, Launcher.install(startJs, DATA_DIR)), 'utf16le');
       run(['/Create', '/TN', TASK, '/SC', 'MINUTE', '/MO', String(EVERY_MIN), '/TR', 'wscript.exe "' + VBS + '"', '/F']);
     } else {
       if (isOn()) run(['/Delete', '/TN', TASK, '/F']);
@@ -60,7 +64,42 @@ function set(on, startJs, node = process.execPath) {
 // The plugin's folder changes with every update: the .vbs written by an older version points at a start.js that
 // may be gone. Called when the board starts.
 function refresh(startJs) {
-  if (MAC) { if (Mac.agentOn('keep')) Mac.setAgent('keep', true, startJs); return; } try { if (isOn()) fs.writeFileSync(VBS, '﻿' + script(process.execPath, startJs), 'utf16le'); } catch (e) {} }
+  if (MAC) { if (Mac.agentOn('keep')) Mac.setAgent('keep', true, startJs); return; } try { if (isOn()) fs.writeFileSync(VBS, '﻿' + script(process.execPath, Launcher.install(startJs, DATA_DIR)), 'utf16le'); } catch (e) {} }
+
+// A task or a start-at-login file written by a version before the launcher (0.106.0) runs that version's start.js, in a
+// folder Claude Code takes away some time after an update: with the board not running then, nothing would bring it
+// back, and refresh() above only runs when a board starts. So the same is done where no board is needed - when any
+// Claude Code session ends (scripts/session-end-hook.js): a file that does not run the launcher yet is written again.
+// Only files are written (the task runs the same .vbs as before); on a Mac the keep-alive LaunchAgent is loaded again,
+// the start-at-login one is not (loading it would start a board there and then: its file is read at the next sign-in).
+// The start-at-login file is only touched when the Startup folder is inside the home folder this runs with: a made-up
+// home (the tests) never reaches the real one. -> the names of what was written again
+function migrate(startJs, o = {}) {
+  const done = [];
+  if ((MAC && !o.dir) || o.mac) { const M = o.mac || Mac; for (const k of ['keep', 'start']) { try { const f = M.agentFile(k); if (fs.existsSync(f) && !fs.readFileSync(f, 'utf8').includes(Launcher.NAME)) { M.setAgent(k, true, startJs, Object.assign({}, o.agent, k === 'start' ? { fileOnly: true } : {})); done.push(k); } } catch (e) {} } return done; }
+  const dir = o.dir || DATA_DIR; const A = require('./autostart');
+  const sd = A.startupDir(); const home = os.homedir().toLowerCase() + path.sep;
+  const startup = o.startup !== undefined ? o.startup : (sd && path.resolve(sd).toLowerCase().startsWith(home) ? path.join(sd, A.NAME) : '');
+  for (const [f, text] of [[path.join(dir, path.basename(VBS)), script], [startup, A.script]]) {
+    try { if (!f || !fs.existsSync(f) || fs.readFileSync(f, 'utf16le').includes(Launcher.NAME)) continue; fs.writeFileSync(f, '\ufeff' + text(process.execPath, Launcher.install(startJs, dir)), 'utf16le'); done.push(path.basename(f)); } catch (e) {}
+  }
+  return done;
+}
+
+// The launcher took the task and the start-at-login entry away because the plugin was not installed (lib/launcher.js),
+// and now a board is starting, of a plugin that is installed (a board left running after the plugin was removed, started
+// again from what is left in the cache, is not: the note stays). What was on is put back, tried once: the note goes
+// either way, so that nothing is turned on at a later start over what you set in between.
+// -> null (nothing to put back, or not installed) | text
+function restoreRemoved(startJs, K, A, note = path.join(DATA_DIR, Launcher.REMOVED), installed = () => !!Launcher.where({ startJs }).startJs) {
+  let was; try { was = JSON.parse(fs.readFileSync(note, 'utf8')); } catch (e) { return null; }
+  if (!installed()) return null;
+  const done = [];
+  const put = (name, on, X) => { if (!on || !X) return; if (X.isOn()) return done.push(name + ' already on'); const r = X.set(true, startJs); if (r && r.ok && r.on !== false) done.push(name + ' on again'); else done.push(name + ' not put back: ' + String((r && r.error) || '').slice(0, 120)); };
+  put('keep-alive', was && was.keep, K || module.exports); put('start at login', was && was.start, A);
+  try { fs.unlinkSync(note); } catch (e) {}
+  return done.join('; ') || 'nothing was on';
+}
 
 // On from the start on a computer where the board was never run (asked 2026-12-25: a board that stops takes the
 // schedules, the inbox and the watching of stopped sessions with it and tells no one; it was off until switched on in
@@ -81,4 +120,4 @@ function firstStart(startJs, K, mark = NEW_MARK) {
   return 'failed: ' + String((r && r.error) || 'not turned on').slice(0, 200);
 }
 
-module.exports = { isOn, set, refresh, script, firstStart, markNew, forgetNew, NEW_MARK, TASK, VBS, STOPPED_MARK, RESTARTING, RESTARTING_MS, EVERY_MIN };
+module.exports = { isOn, set, refresh, script, migrate, restoreRemoved, firstStart, markNew, forgetNew, NEW_MARK, TASK, VBS, STOPPED_MARK, RESTARTING, RESTARTING_MS, EVERY_MIN };

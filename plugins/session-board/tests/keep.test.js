@@ -127,18 +127,21 @@ test('cleanEnv removes the "inside a session" variables and nothing else', () =>
 });
 
 test('autostart writes and removes one file in the given startup folder', () => {
-  const dir = tmp();
+  const dir = tmp(), data = tmp();   // (data: where the launcher it runs is kept - lib/launcher.js, tests/launcher.test.js)
+  const launcher = path.join(data, 'launcher.js');
   assert.strictEqual(autostart.isOn(dir), false);
-  const r = autostart.set(true, 'C:\\p q\\start.js', dir, 'C:\\node\\node.exe');
+  const r = autostart.set(true, 'C:\\p q\\start.js', dir, 'C:\\node\\node.exe', data);
   assert.strictEqual(r.on, true);
   const text = fs.readFileSync(path.join(dir, autostart.NAME), 'utf16le');
-  assert.strictEqual(text, '\ufeffCreateObject("WScript.Shell").Run """C:\\node\\node.exe"" ""C:\\p q\\start.js""", 0, False\r\n');
-  assert.strictEqual(autostart.refresh('C:\\new\\start.js', dir).on, true);
-  assert.match(fs.readFileSync(path.join(dir, autostart.NAME), 'utf16le'), /C:\\new\\start\.js/);
+  assert.strictEqual(text, '\ufeffCreateObject("WScript.Shell").Run """C:\\node\\node.exe"" ""' + launcher + '"" login", 0, False\r\n');
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(data, 'launcher.json'), 'utf8')).startJs, 'C:\\p q\\start.js');
+  assert.strictEqual(autostart.refresh('C:\\new\\start.js', dir, data).on, true);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(data, 'launcher.json'), 'utf8')).startJs, 'C:\\new\\start.js', 'the start.js to run is the new one');
+  assert.ok(fs.readFileSync(path.join(dir, autostart.NAME), 'utf16le').includes(launcher));
   assert.strictEqual(autostart.set(false, 'x', dir).on, false);
   assert.strictEqual(autostart.refresh('x', dir).on, false);
   assert.deepStrictEqual(fs.readdirSync(dir), []);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(data, { recursive: true, force: true });
 });
 
 test('config keeps autoRestore as a strict on/off', () => {

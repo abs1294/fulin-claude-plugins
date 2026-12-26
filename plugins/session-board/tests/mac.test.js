@@ -92,9 +92,24 @@ test('LaunchAgents: at login, and every 10 minutes for keep-alive; launchctl ask
     const on = M.setAgent('start', true, '/p/start.js', { runSync });
     assert.deepStrictEqual([on.ok, on.on, fs.existsSync(M.agentFile('start'))], [true, true, true]);
     assert.ok(fs.readFileSync(M.agentFile('start'), 'utf8').includes('<key>RunAtLoad</key><true/>'));
+    // (what it runs: the launcher kept in the data folder, which runs start.js - lib/launcher.js)
+    const launcher = path.join(home, '.claude', 'session-board', 'launcher.js');
+    assert.ok(fs.readFileSync(M.agentFile('start'), 'utf8').includes('<string>' + launcher + '</string><string>login</string>'));
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(home, '.claude', 'session-board', 'launcher.json'), 'utf8')).startJs, '/p/start.js');
     assert.deepStrictEqual(ctl.map((x) => x[1]), ['unload', 'load']);
     const off = M.setAgent('start', false, '/p/start.js', { runSync });
     assert.deepStrictEqual([off.ok, off.on, M.agentOn('start')], [true, false, false]);
+    // files of a version before the launcher, brought up to date when a session ends (lib/keepalive.js migrate): the
+    // keep-alive agent is loaded again; the start-at-login one is only written - loading it would start a board
+    const oldPlist = (k, extra) => fs.writeFileSync(M.agentFile(k), M.plist(M.LABEL[k], ['/usr/local/bin/node', '/old/0.104.0/scripts/start.js'].concat(k === 'keep' ? ['--keepalive'] : []), extra));
+    oldPlist('keep', '<key>StartInterval</key><integer>600</integer>'); oldPlist('start', '<key>RunAtLoad</key><true/>');
+    ctl.length = 0;
+    const KA = require('../lib/keepalive');
+    assert.deepStrictEqual(KA.migrate('/p/start.js', { mac: M, agent: { runSync } }), ['keep', 'start']);
+    assert.deepStrictEqual(ctl.map((x) => [x[1], path.basename(x[2])]), [['unload', 'com.fulin.session-board.keepalive.plist'], ['load', 'com.fulin.session-board.keepalive.plist']], 'only the keep-alive agent is loaded again');
+    for (const [k, word] of [['keep', 'keep'], ['start', 'login']]) assert.ok(fs.readFileSync(M.agentFile(k), 'utf8').includes('<string>' + launcher + '</string><string>' + word + '</string>'), k);
+    assert.deepStrictEqual(KA.migrate('/p/start.js', { mac: M, agent: { runSync } }), [], 'done once');
+    M.setAgent('keep', false, '/p/start.js', { runSync }); M.setAgent('start', false, '/p/start.js', { runSync });
     const bad = M.setAgent('keep', true, '/p/start.js', { runSync: (f, a) => { if (a[0] === 'load') { const e = new Error('x'); e.stderr = Buffer.from('Load failed: 5'); throw e; } return ''; } });
     assert.deepStrictEqual([bad.ok, /Load failed/.test(bad.error)], [false, true]);
   } finally { process.env.HOME = was.HOME; process.env.USERPROFILE = was.USERPROFILE; fs.rmSync(home, { recursive: true, force: true }); }
