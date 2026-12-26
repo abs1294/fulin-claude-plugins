@@ -899,6 +899,7 @@
   .msg .cw .ccopy .ico { width: 16px; height: 16px; margin: 0; }
   .rsm { display: inline-flex; gap: 6px; margin: 2px 0 2px 6px; vertical-align: middle; flex-wrap: wrap; }
   .cw + .rsm, .tl > .rsm { display: flex; margin: -4px 0 10px; }
+  .rsm.at-name { margin-right: 4px; -webkit-user-select: none; user-select: none; }   /* (words go on after it; copied, they come without it) */
   .rsm .btn { font-size: var(--fs-sm); padding: 2px 10px; }
   .msg.assistant .tw { overflow-x: auto; margin: 0 0 10px; position: relative; }
   .msg .tw .tcopy { position: absolute; top: 4px; right: 4px; font-size: var(--fs-sm); padding: 2px 8px; border: 1px solid transparent; border-radius: var(--r-s); background: var(--btn); color: var(--btn-ink); opacity: 0; }
@@ -15214,7 +15215,32 @@ let fileTimer = 0;
 // standing on its own (nothing of a name just before or after it, as server.js /api/peer-wake finds them) - not worked
 // out here from the text: names hold almost anything (review 2026-12-11), and a commit or other id is not one.
 const NAME_END = /-([0-9a-f]{8})(?![0-9A-Za-z_+-]|\.[0-9A-Za-z_])/gi;   // (a "." after it ends a sentence: "see X."; not one before an extension)
-const standsAlone = (text, n) => { const t = String(text || '').toLowerCase(), k = String(n || '').toLowerCase(); if (!k) return false; for (let i = t.indexOf(k); i >= 0; i = t.indexOf(k, i + 1)) if (!/[\w.-]/.test(t[i - 1] || ' ') && !/^(?:[0-9a-z_+-]|\.[0-9a-z_])/.test(t.slice(i + k.length, i + k.length + 2))) return true; return false; };
+// where that name ends, each time it stands alone in the text
+const nameEnds = (text, n) => { const t = String(text || '').toLowerCase(), k = String(n || '').toLowerCase(), out = []; if (!k) return out; for (let i = t.indexOf(k); i >= 0; i = t.indexOf(k, i + 1)) if (!/[\w.-]/.test(t[i - 1] || ' ') && !/^(?:[0-9a-z_+-]|\.[0-9a-z_])/.test(t.slice(i + k.length, i + k.length + 2))) out.push(i + k.length); return out; };
+const standsAlone = (text, n) => nameEnds(text, n).length > 0;
+// the ones a button can go after: not where it is a folder's or a file's name in a path or an address (what linkFiles takes
+// for a path, or one begun just before it: "C:\", "/home/", "https://"). Two names written "A/B" are not a path.
+function nameSpots(text, n) {
+  const paths = [...String(text || '').matchAll(BARE)].map((m) => [m.index, m.index + m[0].length]);
+  return nameEnds(text, n).filter((end) => !paths.some(([a, b]) => a < end && end <= b) && !/(?::\/\/|:\\|(?<![\w-])\/[\w.~-]+\/)[^\s"'`<>|\u3000-\u303F\uFF00-\uFFEF]*$/.test(text.slice(0, end)));
+}
+// Put box right after that name in a block's running text (asked 2026-12-26: 緊接在對話名稱後面 - at the end of a long
+// message it was far from the name, and with two names not told apart): the first place it can go. Not where the name is
+// a part of a path, nor in code or output, nor in something pressed as a whole (an answer to choose, a fold). false:
+// nowhere here.
+function putAfterName(block, n, box) {
+  // (the words only: a button already put after another name is not one of them)
+  const w = document.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: (x) => (x.nodeType === 3 ? NodeFilter.FILTER_ACCEPT : x.classList.contains('rsm') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) });
+  const words = []; while (w.nextNode()) words.push(w.currentNode);
+  for (const end of nameSpots(words.map((x) => x.nodeValue).join(''), n)) {
+    let at = 0; const t = words.find((x) => { if (at + x.nodeValue.length >= end) return true; at += x.nodeValue.length; return false; });
+    const inside = t.parentElement.closest('a, code'), whole = inside && inside !== block && block.contains(inside) ? inside : null;   // after a link, not in it
+    if ((whole || t).parentElement.closest('pre, button, label, summary, .tl, .opt, [role="button"]')) continue;
+    if (whole) whole.after(box); else if (end - at < t.nodeValue.length) t.splitText(end - at).before(box); else t.after(box);
+    return true;
+  }
+  return false;
+}
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const RESUME_RE = new RegExp('\\bclaude(?:\\.exe)?(?:\\s+(?!--resume\\b|-r\\b)[^\\s`]+){0,6}\\s+(?:--resume|-r)\\s+["\']?(' + UUID + ')', 'gi');
 const LONE_ID = new RegExp('^(?:[0-9a-f]{8}|' + UUID + ')$', 'i');
@@ -15225,7 +15251,7 @@ const knownNow = (k) => { const x = resumeKnown.get(k); return x && (x.d || Date
 const BLOCKS = 'p, li, td, th, h1, h2, h3, h4, pre, blockquote, .tl';
 async function resumeButtons(root) {
   if (!root) return;
-  // where each id is written: the block it is in (buttons go at its end; a code block's go below it)
+  // where each id is written: the block it is in (buttons go right after the name; a code block's go below it)
   const at = new Map();   // block -> Map of id written in it -> the code it is written in (the buttons go right after that), or null
   const blockOf = (n) => { const b = n.closest(BLOCKS) || root; return b.tagName === 'PRE' && b.closest('.cw') ? b.closest('.cw') : b; };
   const add = (key, node, code) => { const b = blockOf(node); if (!at.has(b)) at.set(b, new Map()); const k = key.toLowerCase(), m = at.get(b); if (!m.has(k) || (!m.get(k) && code)) m.set(k, code || null); return b; };
@@ -15258,7 +15284,7 @@ async function resumeButtons(root) {
       if (!standsAlone(block.textContent, d.name)) continue;   // only "-" and 8 of its id, not its name: a commit, another id
       if (active && d.sessionId === active) continue;           // this conversation itself
       // beside the code its whole name is written in, if it is in one (not one that only has the same 8 - review 2026-12-11)
-      code = [...block.querySelectorAll('code')].find((c) => !c.closest('pre') && standsAlone(c.textContent, d.name)) || null;
+      code = [...block.querySelectorAll('code')].find((c) => !c.closest('pre') && nameSpots(c.textContent, d.name).length) || null;
     }
     // one set of buttons per conversation in a message or a tool's output: the same one written twice, drawn again, or
     // reached both from the message and from its output opened later (the output's own pass and the message's)
@@ -15266,7 +15292,7 @@ async function resumeButtons(root) {
     const mark = (scope.dataset.rs || '').split(',').filter(Boolean);
     if (mark.includes(d.sessionId)) continue;
     scope.dataset.rs = mark.concat(d.sessionId).join(',');
-    const box = el('span', 'rsm');
+    const box = el('span', 'rsm at-name');
     const where = (d.title ? d.title.slice(0, 40) + ' · ' : '') + (d.cwd || '');
     const go = async (to, b) => {
       if (sessions.some((s) => s.sessionId === d.sessionId)) return openChat(d.sessionId);   // already open: just go to it
@@ -15275,9 +15301,10 @@ async function resumeButtons(root) {
     // the main way in looks like one (filled, with an arrow): plain grey buttons beside the text read as decoration.
     // Only the board's (asked 2026-12-02: "只顯示看板接續"); a terminal is still offered in the office's list of old ones.
     const opts = d.open ? [['→ 前往對話', 'board', '它開著：切過去', true]] : [['→ 看板接續', 'board', '在看板裡接續：' + where, true]];
-    for (const [label, to, tip, main] of opts) { const b = el('button', 'btn' + (main ? ' primary' : ''), label); b.type = 'button'; b.title = tip; b.addEventListener('click', () => go(to, b)); box.append(b); }
+    for (const [label, to, tip, main] of opts) { const b = el('button', 'btn small' + (main ? ' primary' : ''), label); b.type = 'button'; b.title = tip; b.addEventListener('click', () => go(to, b)); box.append(b); }
     if (code) code.after(box);   // right beside the command it belongs to
-    else if ((block.classList && block.classList.contains('cw')) || block.tagName === 'PRE') block.after(box); else block.append(box);   // below a block of code or output, not inside it
+    else if (putAfterName(block, d.name, box) || putAfterName(block, key, box)) { /* beside the name, or the id, it was found by */ }
+    else if ((block.classList && block.classList.contains('cw')) || block.tagName === 'PRE') { box.classList.remove('at-name'); block.after(box); } else { box.classList.remove('at-name'); block.append(box); }   // below a block of code or output, not inside it
   }
 }
 // Commands a reply asks you to type, with a button beside them. Which ones, from this computer's replies (2026-11-19,

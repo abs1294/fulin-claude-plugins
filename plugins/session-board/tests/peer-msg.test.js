@@ -14,10 +14,11 @@ const CLAUDE = path.join(HOME, '.claude');
 for (const d of ['session-board', 'sessions', 'projects/work', 'projects/sc']) fs.mkdirSync(path.join(CLAUDE, d), { recursive: true });
 const WORK = path.join(HOME, 'work'); fs.mkdirSync(WORK);
 const OTHER = path.join(HOME, 'Supplier_Code'); fs.mkdirSync(OTHER);
-const SID = '11111111-2222-3333-4444-555555555555', SID2 = '6fb9c6eb-b458-47f2-9c1a-d99e1724257c';
+const SID = '11111111-2222-3333-4444-555555555555', SID2 = '6fb9c6eb-b458-47f2-9c1a-d99e1724257c', SID3 = '7abc1234-b458-47f2-9c1a-d99e1724257c';
 fs.writeFileSync(path.join(CLAUDE, 'session-board', 'channels.json'), JSON.stringify([
   { sessionId: SID, cwd: WORK, title: '碳排頁', createdAt: Date.now() - 60000 },
   { sessionId: SID2, cwd: OTHER, title: '分頁統一', createdAt: Date.now() - 60000 },
+  { sessionId: SID3, cwd: OTHER, title: '匯出', createdAt: Date.now() - 60000 },
 ]));
 const t0 = Date.now() - 50000, ts = (n) => new Date(t0 + n * 1000).toISOString();
 let u = 0; const id = () => 'u' + (++u);
@@ -56,9 +57,12 @@ const L = [
   // the same with a file, and with a quotation above it: the button after the words, before the file's card
   { type: 'user', uuid: 'mine2', sessionId: SID, timestamp: ts(17), message: { role: 'user', content: '看一下 Supplier_Code-6fb9c6eb 的檔\n\n［檔1］ C:\\x\\a.txt' } },
   { type: 'user', uuid: 'mine3', sessionId: SID, timestamp: ts(18), message: { role: 'user', content: '這是 Supplier_Code-6fb9c6eb 說的\n\n⟦引用 收件匣｜標題⟧\n原文一行\n⟦引用結束⟧' } },
+  // two of them, the first on the first line of several: each button right after its own name (asked 2026-12-26)
+  { type: 'user', uuid: 'mine4', sessionId: SID, timestamp: ts(19), message: { role: 'user', content: '先看 Supplier_Code-6fb9c6eb 做到哪\n第二行沒有名字\n再看（Supplier_Code-7abc1234）匯出好了沒\n最後一行' } },
+  { type: 'assistant', uuid: id(), sessionId: SID, timestamp: ts(20), message: { id: 'm9', role: 'assistant', content: [{ type: 'text', text: '兩個都看：**Supplier_Code-6fb9c6eb** 還在跑，Supplier_Code-7abc1234 做完了。' }] } },
 ];
 fs.writeFileSync(path.join(CLAUDE, 'projects', 'work', SID + '.jsonl'), L.map((x) => JSON.stringify(x)).join('\n') + '\n');
-fs.writeFileSync(path.join(CLAUDE, 'projects', 'sc', SID2 + '.jsonl'), JSON.stringify({ type: 'user', uuid: 'v1', sessionId: SID2, cwd: OTHER, timestamp: ts(0), message: { role: 'user', content: '統一分頁' } }) + '\n');
+for (const [sid, uuid] of [[SID2, 'v1'], [SID3, 'v2']]) fs.writeFileSync(path.join(CLAUDE, 'projects', 'sc', sid + '.jsonl'), JSON.stringify({ type: 'user', uuid, sessionId: sid, cwd: OTHER, timestamp: ts(0), message: { role: 'user', content: '統一分頁' } }) + '\n');
 
 const { execSync } = require('child_process');
 const test = require('node:test');
@@ -128,13 +132,43 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('a m
     await p.waitForSelector('#col .msg.assistant .rsm', { timeout: 20000 }).catch(() => {}); await p.waitForTimeout(800);
     const named = await p.evaluate(() => [...document.querySelectorAll('#col .msg.assistant p, #col .msg.assistant li')].filter((b) => /6fb9c6eb|11111111/.test(b.textContent)).map((b) => ({ text: b.textContent.slice(0, 30), btn: [...b.querySelectorAll('.rsm button')].map((x) => x.textContent), afterCode: !!(b.querySelector('code') && b.querySelector('code').nextSibling && b.querySelector('code').nextSibling.classList && b.querySelector('code').nextSibling.classList.contains('rsm')), last: !!(b.lastElementChild && b.lastElementChild.classList.contains('rsm')) })));
     // (the "→" of a button's label is drawn as an arrow: ICON_START)
-    check(named.length === 6, 'six blocks naming ids', named);
+    check(named.length === 7, 'seven blocks naming ids', named);
     check(named[0] && named[0].btn.join() === '前往對話', 'a name in running text: a button to go to it', named[0]);
     check(named[1] && named[1].btn.length === 0, 'only "-" and 8 of its id, another id, a commit, this conversation itself: none', named[1]);
     check(named[2] && named[2].btn.join() === '前往對話' && named[2].afterCode, 'a name in code: the button right after it', named[2]);
     check(named[3] && named[3].btn.join() === '前往對話', 'at the end of a sentence, before its full stop', named[3]);
     check(named[4] && named[4].btn.length === 0, 'a file named after it: none', named[4]);
-    check(named[5] && named[5].btn.join() === '前往對話' && !named[5].afterCode && named[5].last, 'code with only the same 8: the button by the name (the end of the line), not by that code', named[5]);
+    check(named[5] && named[5].btn.join() === '前往對話' && !named[5].afterCode && named[5].last, 'code with only the same 8: the button by the name, not by that code', named[5]);
+    // right after its name, whoever wrote it - not at the end of the message; two of them: each after its own
+    const by = await p.evaluate(() => [...document.querySelectorAll('#col .msg.user .rsm, #col .msg.assistant .rsm')].map((x) => { const b = x.previousSibling; return { before: (b ? b.textContent : '').slice(-22), who: x.closest('.msg').dataset.id }; }));
+    check(by.length === 11 && by.every((x) => /Supplier_Code-(6fb9c6eb|7abc1234)$/.test(x.before)), 'every button right after a name', by);
+    const twos = await p.evaluate(() => { const m = document.querySelector('#col .msg.user[data-id="mine4"]'); return { g: [...m.querySelectorAll('.rsm')].map((x) => [x.previousSibling.nodeValue.slice(-8), x.nextSibling.nodeValue.slice(0, 3)]), text: [...m.querySelector('.own').childNodes].filter((n) => n.nodeType === 3).map((n) => n.nodeValue).join('') }; });
+    check(JSON.stringify(twos.g) === JSON.stringify([['6fb9c6eb', ' 做到'], ['7abc1234', '）匯出']]) && twos.text === '先看 Supplier_Code-6fb9c6eb 做到哪\n第二行沒有名字\n再看（Supplier_Code-7abc1234）匯出好了沒\n最後一行', 'two in one message: each after its own, the words as written', twos);
+    // named in an answer to choose, or in a tool's output: not put inside those - below the card, below the output
+    const kept = await p.evaluate(async () => {
+      const N = 'Supplier_Code-6fb9c6eb', out = [];
+      for (const make of [() => { const c = el('div', 'card ask'), o = el('div', 'opt'); o.append(el('b', '', '交給 ' + N + ' 做')); c.append(o, el('div', 'row', '送出')); return c; }, () => { const l = el('details', 'tl'); l.open = true; l.append(el('summary', '', '看 ' + N), el('pre', 'td', '第一行 ' + N)); return l; }]) {
+        const c = make(); document.getElementById('col').append(c); await resumeButtons(c);
+        const b = [...c.querySelectorAll('.rsm')]; out.push([b.length, !!(b[0] && b[0].closest('.opt, pre, summary')), c.lastElementChild === b[0]]); c.replaceWith();
+      }
+      return out;
+    });
+    check(JSON.stringify(kept[0]) === '[1,false,true]' && kept[1][0] === 1 && !kept[1][1], 'an answer to choose, a tool\'s output: the button not inside them', kept);
+    // a part of a path: the path left whole, and the name written later on its own taken; only in a path: at the end; in a link: after it; a path in code: as one in the text; two names "A/B": each its own
+    const paths = await p.evaluate(async () => {
+      const N = 'Supplier_Code-6fb9c6eb', out = [];
+      for (const [html, text] of [['', '檔在 C:\\x\\' + N + '\\a.txt，問 ' + N + ' 就好'], ['', '檔在 C:\\x\\' + N + '\\a.txt 裡面'], ['a', '見 ' + N + ' 這頁'], ['code', '檔在 C:\\x\\' + N + '\\a.txt 裡面'], ['', N + '/Supplier_Code-7abc1234 二選一'], ['', '看 C:\\x\\a.txt，問' + N + ' 就好'], ['', '甲/乙/' + N + ' 三選一']]) {
+        const m = el('div', 'msg assistant'), q = el('p', '', html ? '' : text); m.append(q);
+        if (html === 'a') { const [x, y] = text.split(N), a = el('a', '', N); a.href = '#'; q.append(x, a, y); } else if (html) q.append('檔在 ', el('code', '', text.slice(3, -3)), ' 裡面');
+        document.getElementById('col').append(m); await resumeButtons(m);
+        const b = m.querySelectorAll('.rsm'); out.push([b.length, b[0] && b[0].previousSibling.textContent.slice(-6), b[0] && b[0].nextSibling ? b[0].nextSibling.textContent : '', !!(b[0] && b[0].closest('a'))]); m.replaceWith();
+      }
+      return out;
+    });
+    check(JSON.stringify(paths) === JSON.stringify([[1, 'b9c6eb', ' 就好', false], [1, 'txt 裡面', '', false], [1, 'b9c6eb', ' 這頁', false], [1, ' 裡面', '', false], [2, 'b9c6eb', '/Supplier_Code-7abc1234', false], [1, 'b9c6eb', ' 就好', false], [1, 'b9c6eb', ' 三選一', false]]), 'a path left whole; after a link, not in it', paths);
+    // copied: the words, without the button in the middle of them
+    const cp = await p.evaluate(() => { const o = document.querySelector('#col .msg.user[data-id="mine1"] .own'), s = getSelection(); s.selectAllChildren(o); const dt = new DataTransfer(), e = new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }); o.dispatchEvent(e); s.removeAllRanges(); return [dt.getData('text/plain'), dt.getData('text/html')]; });
+    check(/6fb9c6eb\s+你去觀察/.test(cp[0]) && !/前往對話/.test(cp.join()), 'copied without the button', cp);
     // in your own message: inside the bubble, after the words, in a colour that is not the bubble's
     for (const mid of ['mine1', 'mine2', 'mine3']) {
       const mine = await p.evaluate((mid) => {
@@ -147,7 +181,9 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('a m
       check(mine && mine.goBg !== 'rgba(0, 0, 0, 0)' && mine.goBg !== mine.bubBg && mine.goInk !== mine.goBg && mine.ring === mine.bubInk, mid + ': its colour is not the bubble\'s, its focus ring the bubble\'s ink', mine);
       check(mine && mine.chip === (mid === 'mine2' ? true : null) && mine.quoted === (mid === 'mine3'), mid + ': before the card of a file; under a quotation', mine);
     }
-    if (process.env.SB_SHOTS) await (await p.$('#col .msg.user[data-id="mine2"]')).screenshot({ path: path.join(process.env.SB_SHOTS, 'mine-' + view.w + (view.dark ? 'd' : '') + '.png') });
+    if (process.env.SB_SHOTS) await (await p.$('#col .msg.user[data-id="mine4"]')).screenshot({ path: path.join(process.env.SB_SHOTS, 'mine-' + view.w + (view.dark ? 'd' : '') + '.png') });
+    if (process.env.SB_SHOTS) await (await p.$('#col .msg.user[data-id="mine1"]')).screenshot({ path: path.join(process.env.SB_SHOTS, 'mine1-' + view.w + (view.dark ? 'd' : '') + '.png') });
+    if (process.env.SB_SHOTS) await (await p.$$('#col .msg.assistant')).pop().screenshot({ path: path.join(process.env.SB_SHOTS, 'reply-' + view.w + (view.dark ? 'd' : '') + '.png') });
     await p.click('#col .msg.assistant .rsm button >> nth=0');
     await p.waitForFunction((sid) => location.hash === '#' + sid, SID2, { timeout: 10000 }).catch(() => {});
     check((await p.evaluate(() => location.hash)) === '#' + SID2, 'its button opens that conversation', await p.evaluate(() => location.hash));
