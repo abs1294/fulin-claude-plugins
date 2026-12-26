@@ -69,6 +69,8 @@ class Notices {
       .run(key, String(n.kind), String(n.sessionId || ''), String(n.title || '').slice(0, 160), String(n.text || '').slice(0, 1200), now);
     return this._row(this.db.prepare("SELECT * FROM notice WHERE key = ? AND state = 'open'").get(key));
   }
+  // The open notice about `key`, in other words: the same notice, its id and when it was opened stay. -> whether there was one
+  update(key, title, text) { return this.db.prepare("UPDATE notice SET title = ?, text = ? WHERE key = ? AND state = 'open'").run(String(title || '').slice(0, 160), String(text || '').slice(0, 1200), String(key)).changes > 0; }
   // Closes the open notice about `key`, if there is one. -> whether one was closed
   close(key, by, now = Date.now()) { return this.db.prepare("UPDATE notice SET state = 'closed', closed_at = ?, closed_by = ? WHERE key = ? AND state = 'open'").run(now, String(by || ''), String(key)).changes > 0; }
   closeId(id, by, now = Date.now()) { return this.db.prepare("UPDATE notice SET state = 'closed', closed_at = ?, closed_by = ? WHERE id = ? AND state = 'open'").run(now, String(by || ''), Number(id) || 0).changes > 0; }

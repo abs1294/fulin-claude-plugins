@@ -2222,7 +2222,7 @@ function createServer(token, port, deps = {}) {
   // How hard this computer works (lib/machine.js)
   const machine = new MachineLib.Machine({ settings: () => ({ on: pref('machineAlert'), ram: pref('machineRam'), cpu: pref('machineCpu') }), vm: MAC ? () => Mac.vmStat() : null,
     procs: () => osProcs(), sessions: () => { fresh(); return sessions(); }, own: process.pid, tell: deps.tell || tell,
-    notices: { open: (n) => notices.open(n), close: (k, by) => notices.close(k, by), isOpen: (k) => notices.openList().some((n) => n.key === k), list: () => notices.openList() },
+    notices: { open: (n) => notices.open(n), update: (k, title, text) => notices.update(k, title, text), close: (k, by) => notices.close(k, by), isOpen: (k) => notices.openList().some((n) => n.key === k), list: () => notices.openList() },
     recall: () => config.value('machineState', null), remember: (st) => config.setValue('machineState', st) });
   // (a throw: the database held for a moment - looked at again in five seconds)
   if (!deps.noSchedules && !deps.noTimers) { machine.look(); const t = setInterval(() => { try { machine.tick(); } catch (e) {} }, MachineLib.EVERY); if (t.unref) t.unref(); }

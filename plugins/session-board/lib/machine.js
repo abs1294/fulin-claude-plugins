@@ -10,13 +10,16 @@
 //                2026-11-25: 快爆了要跟我說 - once told at 85, it went on to 98 in silence). At most every ten minutes.
 //   not again    「這次不再提示」(asked 2026-11-25): nothing more is said of it - nearly full neither - until it has eased; kept
 //                over a restart of the board. Taken back on the settings page, or by turning the telling off and on.
-//   over         back under the point by five for a minute: the notice is closed. Not told again within half an hour of the
-//                last time, and not while the same one has not eased.
+//   kept true    while a notice is open its words are written again every minute, who uses most every two (asked 2026-12-25:
+//                half an hour later it still said 「已經 2 分鐘」 and named a program long done). The same notice: not told anew.
+//   over         back under the point for a quarter of a minute (a Mac's memory, read every 15 s: two readings): the notice is closed, and
+//                nothing is said of it (asked 2026-12-26). Not told again within half an hour of the
+//                last time - or of when a 「這次不再提示」 ended by itself - and not while the same one has not eased.
 //
-// Nothing is written but the notices (lib/notices.js) and when each was last told (the setting machineState).
+// Nothing is written but the notices (lib/notices.js) and when each was last told, and for how long it was over (the setting machineState).
 const os = require('os');
 
-const EVERY = 5000, HOLD = { ram: 60000, cpu: 120000 }, EASE = 60000, EASE_BY = 5, AGAIN = 30 * 60000, RAM_EVERY_MAC = 15000, FULL = 95, FULL_HOLD = 15000, FULL_AGAIN = 10 * 60000, SLEPT = 5 * 60000;
+const EVERY = 5000, HOLD = { ram: 60000, cpu: 120000 }, EASE = 60000, EASE_BY = 5, AGAIN = 30 * 60000, RAM_EVERY_MAC = 15000, FULL = 95, FULL_HOLD = 15000, FULL_AGAIN = 10 * 60000, SLEPT = 5 * 60000, REWRITE = 60000, WHO_EVERY = 2 * 60000, WHO_OLD = 10 * 60000, BACK = 15000;
 const DEFAULTS = { on: true, ram: 85, cpu: 85 };
 const okPct = (v) => Number.isInteger(v) && v >= 50 && v <= 99;
 
@@ -81,13 +84,13 @@ const isFull = (n) => n.kind === 'machine' && n.title.startsWith(FULL_WORD);
 const WORD = { ram: '記憶體', cpu: 'CPU ' };
 
 // ops: settings() -> {on, ram, cpu}; os (a stand-in), vm() -> vm_stat's text (a Mac; a promise), procs() -> procs (a promise),
-// sessions(), own (the board's pid), notices {open, close, isOpen}, tell(title, text), recall(), remember(state)
+// sessions(), own (the board's pid), notices {open, update, close, isOpen, list}, tell(title, text), recall(), remember(state)
 class Machine {
   constructor(ops) {
     this.ops = ops; this.os = ops.os || os; this.was = null; this.ram = null; this.cpu = null; this.ramAt = 0; this.vmBusy = false; this.top = null; this.asking = null;
     const st = (ops.recall && ops.recall()) || {};
     // a notice still open from before the board was restarted: it is closed when it eases, as if it had been told now
-    this.st = Object.fromEntries(['ram', 'cpu'].map((k) => [k, { mute: !!(st.mute && st.mute[k]), again: false, since: 0, under: 0, fullSince: 0, fullUnder: 0, full: k === 'ram' && !!(ops.notices && ops.notices.list && ops.notices.list().some(isFull)), fullTold: k === 'ram' ? Number(st.full) || 0 : 0, told: Number(st[k]) || 0, on: !!(ops.notices && ops.notices.isOpen && ops.notices.isOpen('machine:' + k)), busy: false }]));
+    this.st = Object.fromEntries(['ram', 'cpu'].map((k) => [k, { mute: !!(st.mute && st.mute[k]), again: false, since: 0, under: 0, fullSince: 0, fullUnder: 0, full: k === 'ram' && !!(ops.notices && ops.notices.list && ops.notices.list().some(isFull)), fullTold: k === 'ram' ? Number(st.full) || 0 : 0, told: Number(st[k]) || 0, from: 0, over: Number(st.over && st.over[k]) || 0, wrote: 0, writing: false, whoAt: 0, who: null, on: !!(ops.notices && ops.notices.isOpen && ops.notices.isOpen('machine:' + k)), busy: false }]));
   }
   settings() { const v = (this.ops.settings && this.ops.settings()) || {}; return { on: v.on !== false, ram: okPct(v.ram) ? v.ram : DEFAULTS.ram, cpu: okPct(v.cpu) ? v.cpu : DEFAULTS.cpu }; }
   // what the page shows: the last look
@@ -105,7 +108,11 @@ class Machine {
 
   tick(now = Date.now()) {
     // the computer slept (or the board was held up): what was counted before is not what was seen
-    if (this.last && (now - this.last > 6 * EVERY || now < this.last)) for (const k of ['ram', 'cpu']) Object.assign(this.st[k], { since: 0, under: 0, fullSince: 0, fullUnder: 0, again: this.st[k].again || (this.st[k].full && now - this.last > SLEPT) });   // (still full when it wakes: said again)
+    if (this.last && (now - this.last > 6 * EVERY || now < this.last)) for (const k of ['ram', 'cpu']) {
+      Object.assign(this.st[k], { since: 0, under: 0, fullSince: 0, fullUnder: 0, again: this.st[k].again || (this.st[k].full && now - this.last > SLEPT) });   // (still full when it wakes: said again)
+      const x = this.st[k]; if (x.from) x.from += now - this.last;   // (nor is it time it was over)
+      if (now < this.last) x.wrote = x.whoAt = 0;   // (the clock was put back: written again at once, not when it has caught up)
+    }
     this.last = now;
     this.look(now);
     const s = this.settings(), jobs = [];
@@ -114,7 +121,7 @@ class Machine {
       if (!s.on) { if (x.on) { this.ops.notices.close('machine:' + k, 'machine off'); x.on = false; } Object.assign(x, { since: 0, under: 0, fullSince: 0, fullUnder: 0, full: false, again: false, told: 0, fullTold: 0 }); if (x.mute) this.mute(k, false); continue; }   // turned on again, it is told anew
       if (v == null) continue;
       if (x.mute) {   // said to be quiet about it, until it has eased
-        if (v >= s[k] - EASE_BY) x.under = 0; else if (!x.under) x.under = now; else if (now - x.under >= EASE) this.mute(k, false);
+        if (v >= s[k] - EASE_BY) x.under = 0; else if (!x.under) x.under = now; else if (now - x.under >= EASE) { this.mute(k, false); x.told = now; this.keep(); }   // (its next wave is not told within half an hour either; nearly full is)
         continue;
       }
       if (v >= s[k]) { x.under = 0; if (!x.since) x.since = now; } else x.since = 0;
@@ -130,9 +137,11 @@ class Machine {
         }
       }
       if (x.on) {
-        if (v >= s[k] - EASE_BY) x.under = 0;
+        if (v >= s[k]) x.under = 0;
         else if (!x.under) x.under = now;
-        else if (now - x.under >= EASE) { this.ops.notices.close('machine:' + k, 'eased'); x.on = x.full = false; x.under = 0; }
+        else if (now - x.under >= (k === 'ram' && this.ops.vm ? 2 * RAM_EVERY_MAC : BACK)) { this.ops.notices.close('machine:' + k, 'eased'); x.on = x.full = false; x.under = 0; }
+        if (!x.from) x.from = now - (x.over || (x.told ? Math.max(0, now - x.told) : 0) + HOLD[k]);   // (told before the board was restarted: as long as it had been then - or, told by a board before 0.106.1 that did not keep that, since it was told)
+        if (x.on && !x.under && !x.fullUnder && !x.writing && now - x.wrote >= REWRITE) { x.writing = true; jobs.push(this.rewrite(k, now).catch(() => {}).then(() => { x.writing = false; })); }
       } else if (x.since && now - x.since >= HOLD[k] && !x.busy && now - x.told >= AGAIN) {
         x.busy = true;
         jobs.push(this.alert(k, v, s[k], now).catch(() => {}).then(() => { x.busy = false; }));
@@ -140,7 +149,7 @@ class Machine {
     }
     return Promise.all(jobs);
   }
-  keep() { if (this.ops.remember) this.ops.remember({ ram: this.st.ram.told, cpu: this.st.cpu.told, full: this.st.ram.fullTold, mute: { ram: this.st.ram.mute, cpu: this.st.cpu.mute } }); }
+  keep() { if (this.ops.remember) this.ops.remember({ ram: this.st.ram.told, cpu: this.st.cpu.told, full: this.st.ram.fullTold, over: { ram: this.st.ram.over, cpu: this.st.cpu.over }, mute: { ram: this.st.ram.mute, cpu: this.st.cpu.mute } }); }
   // Quiet about one of them until it has eased (on), or not any more.
   mute(k, on) {
     const x = this.st[k]; if (!x) return false;
@@ -151,17 +160,34 @@ class Machine {
     this.keep(); return true;
   }
   async alert(k, v, at, now, full) {
-    let who = []; try { who = (await this.ask()).slice().sort((a, b) => (k === 'ram' ? b.mem - a.mem : b.cpu - a.cpu)).slice(0, 3); } catch (e) {}
-    const x = this.st[k]; if (!this.settings().on || x.mute || !(full ? x.fullSince : x.since)) return;   // turned off meanwhile, or no longer over
-    const size = (g) => (k === 'ram' ? gb(g.mem) : Math.round(g.cpu) + '%');
-    const left = gb(this.os.totalmem() * (1 - v / 100));
-    const title = full ? FULL_WORD + '：' + Math.round(v) + '%' : WORD[k] + '用了 ' + Math.round(v) + '%';
-    const text = (full ? '只剩 ' + left + '，再用下去程式會變很慢或被關掉。' : '超過你設的 ' + at + '% 已經 ' + HOLD[k] / 60000 + ' 分鐘' + (k === 'ram' ? '，剩 ' + left : '') + '。') + (who.length ? '用最多的：' + who.map((g) => g.name + ' ' + size(g)).join('、') : '查不到是誰用最多');
+    const who = await this.most(k), x = this.st[k]; if (!this.settings().on || x.mute || !(full ? x.fullSince : x.since)) return;   // turned off meanwhile, or no longer over
+    const at2 = this.last, over = Math.max(HOLD[k], at2 - x.since);   // (at2: as it is after the asking, which takes seconds and may be slept through; it dipped and came back meanwhile: not less than it takes)
+    const { title, text } = this.words(k, v, at, over, full, who);
     if (full) this.ops.notices.close('machine:' + k, 'worse');
     this.ops.notices.open({ key: 'machine:' + k, kind: 'machine', title, text });
-    x.on = true; x.told = now; x.under = 0; if (full) { x.full = true; x.again = false; x.fullTold = now; x.fullUnder = 0; }
+    x.on = true; x.told = x.wrote = now; x.whoAt = who.length ? now : 0; x.who = who; x.from = at2 - over; x.over = over; x.under = 0; if (full) { x.full = true; x.again = false; x.fullTold = now; x.fullUnder = 0; }
     this.keep();
     if (this.ops.tell) this.ops.tell(title, text);
+  }
+  // the three that use most of it; [] when it cannot be asked
+  async most(k) { try { return (await this.ask()).slice().sort((a, b) => (k === 'ram' ? b.mem - a.mem : b.cpu - a.cpu)).slice(0, 3); } catch (e) { return []; } }
+  // over: for how long (ms)
+  words(k, v, at, over, full, who) {
+    const size = (g) => (k === 'ram' ? gb(g.mem) : Math.round(g.cpu) + '%'), left = gb(this.os.totalmem() * (1 - v / 100)), m = Math.round(over / 60000);
+    const long = m < 60 ? m + ' 分鐘' : Math.floor(m / 60) + ' 小時' + (m % 60 ? ' ' + (m % 60) + ' 分鐘' : '');
+    return { title: full ? FULL_WORD + '：' + Math.round(v) + '%' : WORD[k] + '用了 ' + Math.round(v) + '%',
+      text: (full ? '只剩 ' + left + '，再用下去程式會變很慢或被關掉。' : '超過你設的 ' + at + '% 已經 ' + long + (k === 'ram' ? '，剩 ' + left : '') + '。') + (who.length ? '用最多的：' + who.map((g) => g.name + ' ' + size(g)).join('、') : '查不到是誰用最多') };
+  }
+  // The open notice, as it is now. (put away by you: nothing to write, and nobody is asked who it is)
+  async rewrite(k, now) {
+    const x = this.st[k]; x.wrote = now;
+    if (!this.ops.notices.update || !this.ops.notices.isOpen('machine:' + k)) return;
+    if (now - x.whoAt >= WHO_EVERY) { const who = await this.most(k); if (who.length) { x.who = who; x.whoAt = now; } else { if (!x.whoAt) x.whoAt = now - WHO_EVERY; if (now - x.whoAt >= WHO_OLD) x.who = []; } }   // (could not be asked: the last answer for a while, asked again in a minute)
+    if (!x.who) return;   // (told before the board was restarted, and not known yet: who it named then is left standing)
+    if (!x.on || x.mute || x.fullUnder || !this.settings().on || this[k] < this.settings()[k]) return;   // over, or turned off, while it was being asked
+    x.over = Math.max(HOLD[k], this.last - x.from);   // (not `now`: that is from before the asking, and `from` moves on by the time slept)
+    const { title, text } = this.words(k, this[k], this.settings()[k], x.over, x.full, x.who);
+    this.ops.notices.update('machine:' + k, title, text); this.keep();
   }
   // Who uses what, put together. Asked once at a time, and kept ten seconds (pressed again, it is the same answer).
   // (a Mac tells when a process started to the second: slack)

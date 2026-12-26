@@ -14,7 +14,7 @@ const make = (o = {}) => {
   const fake = { totalmem: () => 10 * GBYTE, freemem: () => 10 * GBYTE * (1 - c.ram / 100), cpus: () => { all += 1000; idle += 1000 * (1 - c.cpu / 100); return Array.from({ length: 10 }, () => ({ times: { user: all - idle, nice: 0, sys: 0, idle, irq: 0 } })); } };
   c.m = new M.Machine(Object.assign({ os: fake, settings: () => c.set || {}, own: 1, sessions: () => [{ sessionId: 's1', title: '整理規格', pid: 50 }],
     procs: async () => { c.asks++; return [{ pid: 50, ppid: 9, name: 'claude.exe', mem: 2 * GBYTE, cpu: 1, at: 5 }, { pid: 51, ppid: 50, name: 'node.exe', mem: GBYTE, cpu: 1, at: 6 }, { pid: 60, ppid: 1, name: 'x.exe', mem: GBYTE, cpu: 0, at: 6 }, { pid: 70, ppid: 9, name: 'chrome.exe', mem: GBYTE, cpu: 40, at: 1 }, { pid: 71, ppid: 9, name: 'chrome.exe', mem: GBYTE * 0.5, cpu: 20, at: 1 }]; },
-    notices: { open: (n) => { c.opened.push(n); c.open.add(n.key); }, close: (k, by) => { if (c.open.delete(k)) c.closed.push(k + ' ' + by); }, isOpen: (k) => c.open.has(k) },
+    notices: { open: (n) => { c.opened.push(n); c.open.add(n.key); }, update: (k, title, text) => { c.now = { k, title, text }; c.writes = (c.writes || 0) + 1; }, close: (k, by) => { if (c.open.delete(k)) c.closed.push(k + ' ' + by); }, isOpen: (k) => c.open.has(k) },
     tell: (a, b) => c.told.push(a + '｜' + b), recall: () => o.recall || null, remember: (st) => { c.kept = st; } }, o.ops));
   c.at = T0; c.run = async (seconds) => { for (let i = 0; i < seconds; i += 5) { c.at += 5000; await c.m.tick(c.at); } };
   return c;
@@ -27,9 +27,8 @@ test('memory: told after a minute over the point, with who uses most; closed whe
   assert.strictEqual(c.opened[0].text, '超過你設的 85% 已經 1 分鐘，剩 1.5 GB。用最多的：對話「整理規格」 3 GB、Chrome 1.5 GB、x 1 GB');
   assert.strictEqual(c.told.length, 1); assert.deepStrictEqual(c.m.now().over, ['ram']);
   await c.run(600); assert.strictEqual(c.opened.length, 1, 'the same one is told once');
-  c.ram = 82; await c.run(300); assert.deepStrictEqual(c.closed, [], 'under the point, not by five: it stays');
-  c.ram = 70; await c.run(50); c.ram = 81; await c.run(10); c.ram = 70; await c.run(60); assert.deepStrictEqual(c.closed, [], 'a minute in one go');
-  await c.run(10); assert.deepStrictEqual(c.closed, ['machine:ram eased']);
+  c.ram = 84; await c.run(15); c.ram = 85; await c.run(5); c.ram = 84; await c.run(15); assert.deepStrictEqual(c.closed, [], 'a quarter of a minute in one go');
+  await c.run(5); assert.deepStrictEqual([c.closed, c.told.length, c.m.now().over], [['machine:ram eased'], 1, []], 'just under the point is enough, and it is not told');
   c.ram = 93; await c.run(120); assert.strictEqual(c.opened.length, 1, 'within half an hour of the last: not again');
   await c.run(1800); assert.strictEqual(c.opened.length, 2); assert.strictEqual(c.kept.ram > T0, true);
 });
@@ -80,6 +79,67 @@ test('not again this time: nothing more is said of it until it has eased - nearl
   const o = make({ recall: { mute: { ram: true } } }); o.ram = 98; o.set = { on: false }; await o.run(5); o.set = { on: true }; await o.run(25); assert.strictEqual(o.opened.length, 1, 'off and on takes it back');
   const n = make(); n.ram = 90; await n.run(70); n.m.mute('ram', false); n.ram = 60; await n.run(70); assert.deepStrictEqual(n.closed, ['machine:ram eased'], 'taken back when it was not quiet: nothing changes');
   let go; const w = make({ ops: { procs: () => new Promise((z) => { go = () => z([]); }) } }); w.ram = 98; for (let i = 0; i < 5; i++) w.m.tick(w.at += 5000); await new Promise((z) => setImmediate(z)); w.m.mute('ram', true); go(); await new Promise((z) => setImmediate(z)); assert.strictEqual(w.opened.length, 0, 'said while it was being asked');
+});
+
+test('while it is open its words are kept true: how much, for how long, who - the same notice, not told anew', async (t) => {
+  let who = 'PING.EXE'; const c = make({ ops: { procs: async () => { c.asks++; return [{ pid: 7, ppid: 0, name: who, mem: GBYTE, cpu: 11, at: 1 }]; } } });
+  t.mock.method(Date, 'now', () => c.at);   // (who uses most is kept ten seconds, by this clock)
+  c.cpu = 100; await c.run(130); assert.strictEqual(c.opened[0].text, '超過你設的 85% 已經 2 分鐘。用最多的：PING 11%'); assert.strictEqual(c.writes, undefined);
+  who = 'node.exe'; c.cpu = 97; await c.run(35 * 60);
+  assert.deepStrictEqual(c.now, { k: 'machine:cpu', title: 'CPU 用了 97%', text: '超過你設的 85% 已經 37 分鐘。用最多的：node 11%' });
+  assert.deepStrictEqual([c.opened.length, c.told.length, c.writes], [1, 1, 35], 'one notice, told once, written once a minute'); assert.ok(c.asks <= 19, 'who: every two minutes, not more: ' + c.asks);
+  c.cpu = 82; await c.run(15); assert.strictEqual(c.now.title, 'CPU 用了 97%', 'under the point its words are left: it is about to go');
+  c.cpu = 100; await c.run(25 * 60); assert.ok(/已經 1 小時 [23] 分鐘。/.test(c.now.text), c.now.text);
+  c.cpu = 10; await c.run(70); const n = c.writes; await c.run(300); assert.strictEqual(c.writes, n, 'over: not written any more');
+});
+
+test('for how long: from when it began, though told late; not the time asleep; as long as it had been when the board was restarted', async (t) => {
+  const c = make({ recall: { cpu: T0 - 60000 } }); t.mock.method(Date, 'now', () => c.at); c.cpu = 100; await c.run(29 * 60 + 5); assert.strictEqual(c.opened.length, 1);
+  assert.ok(/已經 29 分鐘。/.test(c.opened[0].text), 'held back for half an hour: ' + c.opened[0].text); await c.run(60); assert.ok(/已經 30 分鐘。/.test(c.now.text), c.now.text);
+  c.at += 9 * 3600000; await c.run(120); assert.ok(/已經 3[12] 分鐘。/.test(c.now.text), 'nine hours asleep: ' + c.now.text);
+  const r = make({ open: ['machine:cpu'], recall: c.kept }); r.at = c.at + 5 * 3600000; r.cpu = 100; t.mock.method(Date, 'now', () => r.at); await r.run(70); assert.ok(/已經 3[1-4] 分鐘。/.test(r.now.text), 'restarted: ' + r.now.text); assert.strictEqual(r.opened.length, 0);
+});
+
+test('it dipped while it was being asked who it is: said as the two minutes it takes, not as none', async () => {
+  let go; const c = make({ ops: { procs: () => new Promise((z) => { go = () => z([]); }) } }); c.cpu = 100; const step = async (n) => { for (let i = 0; i < n; i++) { c.m.tick(c.at += 5000); await new Promise((z) => setImmediate(z)); } };
+  await step(26); assert.ok(go, 'being asked'); c.cpu = 10; await step(1); c.cpu = 100; await step(2); go(); await new Promise((z) => setImmediate(z));
+  assert.ok(/已經 2 分鐘。/.test(c.opened[0].text), c.opened[0].text); assert.strictEqual(c.kept.over.cpu, 120000);
+});
+
+test('asleep while it was being asked who it is: the time slept is not counted, nor taken off', async (t) => {
+  let hold = false, go; const list = [{ pid: 7, ppid: 0, name: 'node.exe', mem: GBYTE, cpu: 11, at: 1 }];
+  const c = make({ ops: { procs: () => (hold ? new Promise((z) => { go = () => z(list); }) : Promise.resolve(list)) } }); t.mock.method(Date, 'now', () => c.at);
+  c.cpu = 100; await c.run(130); assert.strictEqual(c.opened.length, 1); hold = true;
+  for (let i = 0; i < 40 && !go; i++) { c.m.tick(c.at += 5000); await new Promise((z) => setImmediate(z)); } assert.ok(go, 'being asked');
+  c.at += 9 * 3600000; c.m.tick(c.at); go(); await new Promise((z) => setImmediate(z)); assert.ok(/已經 [45] 分鐘。/.test(c.now.text), c.now.text); assert.ok(c.kept.over.cpu > 0 && c.kept.over.cpu < 600000, String(c.kept.over.cpu));
+});
+
+test('restarted and who it is cannot be asked: what it named stands for a while; no longer nearly full: not written as nearly full', async (t) => {
+  let fail = true; const procs = async () => { if (fail) throw new Error('no'); return [{ pid: 7, ppid: 0, name: 'node.exe', mem: GBYTE, cpu: 11, at: 1 }]; };
+  const c = make({ open: ['machine:cpu'], recall: { cpu: T0 - 60000 }, ops: { procs } }); t.mock.method(Date, 'now', () => c.at); c.cpu = 100; await c.run(180); assert.strictEqual(c.writes, undefined);
+  fail = false; await c.run(65); assert.ok(/用最多的：node/.test(c.now.text), c.now.text);
+  const d = make({ open: ['machine:cpu'], recall: { cpu: T0 - 60000 }, ops: { procs: async () => { throw new Error('no'); } } }); t.mock.method(Date, 'now', () => d.at); d.cpu = 100; await d.run(700); assert.ok(/查不到是誰用最多/.test(d.now.text), 'not for ever');
+  const f = make(); t.mock.method(Date, 'now', () => f.at); f.ram = 97; await f.run(80); f.ram = 87; await f.run(60); assert.ok(!f.now || !/87%/.test(f.now.title), JSON.stringify(f.now)); await f.run(10); assert.deepStrictEqual(f.closed, ['machine:ram eased']);
+});
+
+test('told by a board before 0.106.1, which did not keep for how long: since it was told; the clock put back: written on', async (t) => {
+  const c = make({ open: ['machine:cpu'], recall: { ram: 0, cpu: T0 - 35 * 60000, full: 0, mute: { ram: false, cpu: false } } }); t.mock.method(Date, 'now', () => c.at); c.cpu = 100; await c.run(10);
+  assert.ok(/已經 37 分鐘。/.test(c.now.text), c.now.text); assert.strictEqual(c.opened.length, 0);
+  await c.run(120); c.at -= 3600000; const n = c.writes; await c.run(70); assert.ok(c.writes > n && /已經 (39|40|41) 分鐘。/.test(c.now.text), c.now.text);
+});
+
+test('put away by you: nothing written, nobody asked; nearly full keeps its words; who could not be asked once: the last answer', async (t) => {
+  let fail = false; const procs = async () => { c.asks++; if (fail) throw new Error('no'); return [{ pid: 7, ppid: 0, name: 'node.exe', mem: GBYTE, cpu: 11, at: 1 }]; };
+  const c = make({ ops: { procs } }); t.mock.method(Date, 'now', () => c.at); c.ram = 97; await c.run(25); await c.run(60); assert.deepStrictEqual([c.now.title, c.now.text], ['記憶體快滿了：97%', '只剩 0.3 GB，再用下去程式會變很慢或被關掉。用最多的：node 1 GB']);
+  fail = true; await c.run(180); assert.ok(/用最多的：node/.test(c.now.text), c.now.text); await c.run(600); assert.ok(/查不到是誰用最多/.test(c.now.text), 'not for ever: ' + c.now.text);
+  fail = false; await c.run(65); assert.ok(/用最多的：node/.test(c.now.text), c.now.text);
+  c.open.clear(); const n = [c.asks, c.writes]; await c.run(900); assert.deepStrictEqual([c.asks, c.writes, c.opened.length], [...n, 1]);
+});
+
+test('not again, and it eased: the next wave is not told within half an hour either', async () => {
+  const c = make(); c.cpu = 100; await c.run(130); assert.strictEqual(c.opened.length, 1); c.m.mute('cpu', true); await c.run(1800);
+  c.cpu = 20; await c.run(70); assert.deepStrictEqual(c.m.now().muted, []); c.cpu = 100; await c.run(1700); assert.strictEqual(c.opened.length, 1, 'it came back two minutes later'); assert.ok(c.kept.cpu > T0, 'kept over a restart');
+  await c.run(120); assert.strictEqual(c.opened.length, 2, 'after that it is told');
 });
 
 test('asleep does not count; off and on again while asking', async () => {

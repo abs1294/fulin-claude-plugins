@@ -27,6 +27,13 @@ test('waiting: opens when a session stops for you, closes when it goes on; the s
   assert.deepStrictEqual([open(N), N.closedList().length], [['waiting:a'], 2]);   // open once more; the two earlier ones stay closed
 });
 
+test('update: the open notice in other words - the same one; none open, none written', () => {
+  const N = fresh(), a = N.open({ key: 'machine:cpu', kind: 'machine', title: 'x', text: 'y' }, 1000);
+  assert.strictEqual(N.update('machine:cpu', 'x2', 'y2'), true); const b = N.openList()[0];
+  assert.deepStrictEqual([b.id, b.openedAt, b.title, b.text, N.openCount()], [a.id, 1000, 'x2', 'y2', 1]);
+  N.close('machine:cpu', 'eased'); assert.strictEqual(N.update('machine:cpu', 'x3', 'y3'), false); assert.strictEqual(N.closedList()[0].title, 'x2');
+});
+
 test('done: opens when a turn ends, closes when you look at it, when it starts again, or when it asks you something', () => {
   const N = fresh();
   N.status(S('a'), 'busy', 'idle', 1000); N.status(S('b'), 'background', 'idle', 1000); N.status(S('c'), 'busy', 'idle', 1000);

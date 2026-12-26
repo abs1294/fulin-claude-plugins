@@ -6974,7 +6974,7 @@ async function drawSettings() {
     const whoBtn = el('button', 'btn', '看現在誰用最多'); whoBtn.type = 'button'; whoBtn.addEventListener('click', openMachine);
     row.style.alignItems = 'center'; row.style.flexWrap = 'wrap'; row.append(btn, whoBtn); pane.append(row);
     const quiet = el('div', 'pathrow'); quiet.style.alignItems = 'center'; quiet.style.flexWrap = 'wrap'; pane.append(quiet);
-    const drawQuiet = () => { quiet.textContent = ''; for (const k of (machineNow && machineNow.muted) || []) { const b = el('button', 'btn', '恢復提示'); b.type = 'button'; b.addEventListener('click', async () => { b.disabled = true; await muteMachine(k, false); drawQuiet(); }); quiet.append(el('span', '', (k === 'ram' ? '記憶體' : 'CPU') + '：這次不再提示（降到 ' + (machineNow.alert[k] - 5) + '% 以下 1 分鐘後自己恢復）'), b); } };
+    const drawQuiet = () => { quiet.textContent = ''; for (const k of (machineNow && machineNow.muted) || []) { const b = el('button', 'btn', '恢復提示'); b.type = 'button'; b.addEventListener('click', async () => { b.disabled = true; await muteMachine(k, false); drawQuiet(); }); quiet.append(el('span', '', (k === 'ram' ? '記憶體' : 'CPU') + '：這次不再提示（降到 ' + (machineNow.alert[k] - 5) + '% 以下 1 分鐘後自己恢復，再過半小時才會再說' + (k === 'ram' ? '；快滿了除外' : '') + '）'), b); } };
     drawQuiet(); let was = ''; quietNow = () => { if (!quiet.isConnected) { quietNow = null; return; } const now = JSON.stringify([machineNow && machineNow.muted, machineNow && machineNow.alert]); if (now !== was) { was = now; drawQuiet(); } };
     btn.addEventListener('click', async () => {
       const v = { machineRam: Number(box.machineRam.value), machineCpu: Number(box.machineCpu.value) };
@@ -9271,7 +9271,7 @@ async function fillNotices() {
   // the sentence under it is only shown where it says something the label does not
   const detail = (x) => (x.kind === 'done' || x.kind === 'waiting' ? '' : String(x.text || ''));
   const row = (x, closed) => {
-    const w = el('div', 'bn' + (closed ? ' closed' : ''));
+    const w = el('div', 'bn' + (closed ? ' closed' : '')); if (x.kind === 'machine' && !closed) w.dataset.machine = x.id;
     const main = el('button', 'bn-main'); main.type = 'button';
     const body = el('span', 'bn-body');
     body.append(el('span', 'bn-t', subject(x)));
@@ -16837,10 +16837,15 @@ function drawWar() {
 let machineNow = null, quietNow = null;   // quietNow: the settings page's line of what is quiet, while it is open
 const GB = (b) => (b / 1073741824 >= 10 ? Math.round(b / 1073741824) : (b / 1073741824).toFixed(1)) + ' GB';
 function drawMachineBar() {
+  for (const x of (machineNow && machineNow.told) || []) { const w = document.querySelector('#noticeRows [data-machine="' + x.id + '"]'); if (w) for (const [c, s] of [['.bn-t', x.title], ['.bn-x', x.text]]) { const e = w.querySelector(c); if (e && e.textContent !== s) e.textContent = s; } const off = w && w.querySelector('.bn-off'); if (off) off.setAttribute('aria-label', '收起這一則：' + x.title); }   // the bell's list, open: the same words there
   let bar = $('machineBar'); const list = ((machineNow && machineNow.told) || []).filter((x) => !machineSeen.has(x.id)), n = list.find((x) => x.full) || list[0];   // (looked at: it stays in the bell)
   if (!n) { if (bar) bar.hidden = true; return; }
-  if (!bar) { bar = el('div'); bar.id = 'machineBar'; bar.setAttribute('role', 'alert'); document.body.append(bar); }
-  if (!bar.hidden && bar.dataset.id === String(n.id)) return placeMachineBar();   // (the same one: not written again, a reader would say it again)
+  if (!bar) { bar = el('div'); bar.id = 'machineBar'; document.body.append(bar); }
+  if (!bar.hidden && bar.dataset.id === String(n.id)) {   // the same one: only its words, as they are now - and quietly, a reader would say it again every minute
+    const t = bar.querySelector('.mb-t'); if (t.textContent !== n.title + n.text) { bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', '電腦負載示警'); t.textContent = ''; t.append(el('b', '', n.title), n.text); }
+    return placeMachineBar();
+  }
+  bar.setAttribute('role', 'alert');
   bar.dataset.id = String(n.id); bar.hidden = false; bar.className = n.full ? 'full' : ''; bar.textContent = '';
   const t = el('div', 'mb-t'); t.append(el('b', '', n.title), n.text);
   const who = el('button', 'btn', '看誰用最多'), off = el('button', 'btn', '知道了'), mute = el('button', 'btn', '這次不再提示'); who.type = off.type = mute.type = 'button';
@@ -16849,13 +16854,13 @@ function drawMachineBar() {
   off.addEventListener('click', async () => { seenMachine(n.id); drawMachineBar(); await api('/api/notices/dismiss', { id: n.id }).catch(() => {}); poll(); });
   bar.append(t, who, off, mute); placeMachineBar();
 }
-const MUTE_TIP = '這一波都不再說（快滿了也不說），等它降下來才恢復。設定的「電腦負載示警」可以提前恢復';
+const MUTE_TIP = '這一波都不再說（快滿了也不說），等它降下來才恢復，恢復後半小時內也不說（記憶體快滿了除外）。設定的「電腦負載示警」可以提前恢復';
 async function muteMachine(k, on = true) {
   let x; try { x = await api('/api/machine/mute', { k, on }); } catch (e) { x = { ok: false, data: { error: '看板程序沒有回應' } }; }
   if (!x.ok) return say((x.data && x.data.error) || '沒有改成', true);
   if (on) for (const y of (machineNow && machineNow.told) || []) if (y.k === k) seenMachine(y.id);
   machineNow = x.data.now; drawMachineBar(); if (quietNow) quietNow(); poll();
-  say((k === 'ram' ? '記憶體' : 'CPU') + (on ? '這次不再提示，降到 ' + (machineNow.alert[k] - 5) + '% 以下 1 分鐘後恢復' : '已恢復提示')); return true;
+  say((k === 'ram' ? '記憶體' : 'CPU') + (on ? '這次不再提示，降到 ' + (machineNow.alert[k] - 5) + '% 以下 1 分鐘後恢復，再過半小時才會再說' + (k === 'ram' ? '（快滿了除外）' : '') : '已恢復提示')); return true;
 }
 // the notices said here that were looked at or put away (of this tab, also after a reload)
 var machineSeen = new Set((() => { try { return JSON.parse(sessionStorage.getItem('sb.machineSeen') || '[]'); } catch (e) { return []; } })());
