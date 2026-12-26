@@ -81,7 +81,7 @@ description: >
 | 指令 | 動作 |
 |------|------|
 | `flow.sh analyze <repo>` | 狀態分類＋local-overrides 過濾＋敏感字掃描 |
-| `flow.sh prepare <repo> <files...> [--allow-sensitive] [--allow-artifacts] [--allow-ai-trace]` | 逐檔 `git add` → **內容閘（敏感字／建置產物／AI 痕跡）沒過就不產生 diff hash、送不了審** → staged diff 輸出到 `.claude/.git-commit-tmp/staged-<repo>.diff`；重跑會作廢上一輪的審查紀錄與放行旗標。誤判時在 prepare 帶 `--allow-*`，旗標綁定這份 diff，ship／amend 沿用不必再帶。**index 已有不在清單內的 staged 項目就拒絕**（多半是別的 session stage 的；merge 進行中不檢查）。印出「審查第 N 輪」、這一輪的審查單（派工 prompt 第一行照抄，見核心原則 7）、「Codex 讀檔：可以／不可以」（決定 B 軌與仲裁用 1.3b 哪個範本；可以時附給 codex 的 diff 路徑與讀檔指令）、風險等級（見「風險分級」）與 C 軌的專案附加審查要求（見 1.3c）。第 2 輪起另產出前幾輪意見，並印出兩軌這一輪各審哪個檔（只審新改的部分，或整份）；第 `rethink_round` 輪起要帶 `--rethink "<方案重想>"`（見核心原則 7） |
+| `flow.sh prepare <repo> <files...> [--allow-sensitive] [--allow-artifacts] [--allow-ai-trace]` | 逐檔 `git add` → **內容閘（敏感字／建置產物／AI 痕跡）沒過就不產生 diff hash、送不了審** → staged diff 輸出到 `.claude/.git-commit-tmp/staged-<repo>.diff`；重跑會作廢上一輪的審查紀錄與放行旗標。誤判時在 prepare 帶 `--allow-*`，旗標綁定這份 diff，ship／amend 沿用不必再帶。**index 已有不在清單內的 staged 項目就拒絕**（多半是別的 session stage 的；merge 進行中不檢查）。印出「審查第 N 輪」、這一輪的審查單（派工 prompt 第一行照抄，見核心原則 7）、「Codex 讀檔：可以／不可以」（決定 B 軌與仲裁用 1.3b 哪個範本；可以時附給 codex 的 diff 路徑與讀檔指令）、風險等級（見「風險分級」）與 C 軌的專案附加審查要求（見 1.3c）。第 2 輪起（或第 1 輪重送前已有意見時）另產出前幾輪意見，並印出兩軌這一輪各審哪個檔（只審新改的部分，或整份）；第 `rethink_round` 輪起要帶 `--rethink "<方案重想>"`（見核心原則 7） |
 | `flow.sh check-msg <repo> <type> <description> [--body "<一兩句>"]` | 只檢查 commit message，判準同 ship（Type、署名、痕跡、寬度、內文）。**1.3a 預覽前先跑**，給使用者看的就是一定過得了 ship 的版本 |
 | `flow.sh prepare <repo> --staged` | 不 `git add`，直接拿當下 index 送審（merge 收尾用：git 已把合併進來的檔案 stage 好）。index 空的拒絕 |
 | `flow.sh review-record <repo> --codex "<回覆原文>" --reviewer "<回覆原文>"` | 匯流後把兩軌回覆記下並綁定當下 staged diff 的 hash。回覆的結論行須為 `VERDICT: PASS`（BLOCK 不收；結論行＝第一個非空行，不是結論的話看最後一個非空行，兩端的 Markdown 標記不算，跟 hook 同一套規則）；不可用的那軌填 `skipped: <原因>`（兩軌都 skipped 不收；C 軌 code-reviewer 只收理由寫明 general-purpose 第三層也試過且失敗的；理由含額度字樣不收——額度用完要排重跑，見核心原則 5）。專案有 `.claude/qa-gate.conf` 時，寫紀錄前先過專案閘（`--exempt` 模式同樣適用）：staged 含行為類檔就必帶有效的 `--qa`；設了 `block_staged_overrides=1` 時 staged 含 local-overrides 清單上的檔就拒收（見下一列）。hook 抓到某一軌的回覆時，貼的結論要跟抓到的一致，不一致就拒收 |
@@ -229,13 +229,13 @@ Prompt 開頭**必須**寫兩件事，缺一必死：
 另三條呼叫層規定（2026-09-24／25 實證，違反時 codex 根本沒跑、不是審查結論，詳見 troubleshooting）：
 3. 「開全新對話，禁止接續舊 thread」——**兩條路寫法不同，不可混用**：走 companion（`node <codex plugin>/scripts/codex-companion.mjs task`）才帶 `--fresh`，並禁止 `--resume-last`／`--resume`（本帳號不支援，exit 1）；直接用 `codex exec` 時**不加 `--fresh`**——exec 沒有這個旗標，會回 `error: unexpected argument '--fresh' found`（exit 2），完全沒跑。exec 本來每次就是新 session，接續要另下 `codex exec resume`，一樣禁用
 4. 「審查內容以 stdin 傳入（`codex exec ... < 內容檔`），禁止拆成命令列參數」——內容裡的 `-m` 之類會被 companion 當成 `--model`，回 400 `The '<旗標字樣>' model is not supported`；審查內容本身有旗標範例時，短旗標改用文字描述。以內容檔當 stdin 時就**不再加** `< /dev/null`（兩者都是指定 stdin，只能擇一；內容檔有結尾，不會卡在等 stdin），第 2 條的 `< /dev/null` 指的是「不從 stdin 傳內容」的呼叫
-5. 「判定這一軌有跑，看輸出裡有沒有 `VERDICT:` 行，不看 exit code」——`codex exec ... | tail` 這類管線的 exit code 是最後一個指令的：codex 報錯 exit 2，管線末端照樣回 0，外觀像跑完了（2026-09-25 實測）。要看 codex 本身的結果用 `${PIPESTATUS[0]}`；輸出沒有 `VERDICT:` 行就是**沒有可採用的結論**（可能沒跑、中途失敗或輸出被截斷，三者都不能當審查完成），要回 `VERDICT: UNAVAILABLE` 附原文，絕不可當成 PASS 或當成「沒意見」
+5. 「判定這一軌有跑，看輸出裡有沒有 `VERDICT:` 行（仲裁是 `RULING:` 行），不看 exit code」——`codex exec ... | tail` 這類管線的 exit code 是最後一個指令的：codex 報錯 exit 2，管線末端照樣回 0，外觀像跑完了（2026-09-25 實測）。要看 codex 本身的結果用 `${PIPESTATUS[0]}`；輸出沒有這行就是**沒有可採用的結論**（可能沒跑、中途失敗或輸出被截斷，三者都不能當審查完成），要回 `VERDICT: UNAVAILABLE` 附原文，絕不可當成 PASS 或當成「沒意見」
 
 **等待紀律**：逾 10 分鐘告知使用者一次（不必問、不停下），之後安靜續等，至多 1 小時。完整審查本來就要 7 分鐘以上，慢的是思考不是工具。
 
 > 🔧 **B 軌出任何狀況，先讀 `references/codex-troubleshooting.md` 再動作。**
 >
-> 涵蓋：只收到 idle 沒有 VERDICT／`Agent type not found`／`Not inside a trusted directory`／
+> 涵蓋：只收到 idle 沒有結論行／`Agent type not found`／`Not inside a trusted directory`／
 > 400 `model is not supported`／卡在 `Reading additional input from stdin`／
 > **以及「什麼才算判定 codex 不可用的客觀證據」**（判定前必讀——自行判定不可用就 commit ＝ 違規）。
 >
@@ -265,7 +265,7 @@ Prompt 開頭**必須**寫兩件事，缺一必死：
 >
 > 他律＝本 plugin 自帶的 PreToolUse hook `hooks/guard-codex-diff-embed.js`：**讀不到檔的電腦上**，派給 codex 的 prompt 含 diff 路徑或「先 cat 讀取」類指示就擋（擋下訊息附設定方法）；讀得到檔的電腦放行。隨 git-commit 一起安裝，見 `hooks/hooks.json`。同批還有 `hooks/check-codex-cwd.js` 擋 prompt 沒指定 cd 目標或目標不是 git repo 的派工。
 
-Prompt 範本（開頭的 cd 指示與 codex exec 用法照上面兩件事實際寫出，不能只在散文段提過；**第一行是 `prepare` 印的 B 軌審查單**，hook 靠它把回覆存回 repo）。兩個範本只差中間「怎麼給 diff」那段，其餘相同。
+Prompt 範本（開頭的 cd 指示與 codex exec 用法照上面兩件事實際寫出，不能只在散文段提過；**第一行是 `prepare` 印的 B 軌審查單**，hook 靠它把回覆存回 repo）。兩個範本只差中間「怎麼給 diff」那段，其餘相同。**「給轉送代理的說明」與「給 codex 的內容」一定要用那兩行標記分開**：混在一起時代理會整份轉過去，codex 照著「呼叫 codex…」在自己的唯讀沙箱裡再開一個 codex，回 `存取被拒 (os error 5)`，一行都沒審（2026-12-26 實際發生）。
 
 **範本 A：Codex 讀得到檔**（`prepare` 印「Codex 讀檔：可以」）——給 diff 路徑，讓 codex 自己唯讀讀，並可讀 repo 其他檔查前後文。
 
@@ -273,13 +273,17 @@ Prompt 範本（開頭的 cd 指示與 codex exec 用法照上面兩件事實際
 
 ```
 [git-commit 審查單 <prepare 印的 id> codex]（派工識別碼，不用理會）
+【給轉送代理的說明，不要轉給 codex】只把下面「=====給 codex 的內容開始=====」到「=====給 codex 的內容結束=====」兩行之間的文字原樣轉給 codex，標記與這一段都不轉。
 執行任何 codex 指令前，先 cd 到 <repo 的絕對路徑>（`codex exec` 一律加 `< /dev/null`）。
-呼叫 codex 一律開全新對話：走 companion 用 `task --fresh`（禁止 `--resume-last`／`--resume`）；直接用 `codex exec` 則**不加 `--fresh`**（exec 沒有這個旗標，加了 exit 2、完全沒跑），也不用 `codex exec resume`。以下審查內容寫成檔案後以 stdin 傳入（`codex exec ... < 內容檔`，此時不再另加 `< /dev/null`），禁止拆成命令列參數。
+跑 codex 的那一次 Bash 呼叫 timeout 設 600000（預設 120 秒不夠，審查常要好幾分鐘）；超時被移到背景就等它跑完、拿到結論行再交回，不要先交回「還在跑」。
+呼叫 codex 一律開全新對話：走 companion 用 `task --fresh`（禁止 `--resume-last`／`--resume`）；直接用 `codex exec` 則**不加 `--fresh`**（exec 沒有這個旗標，加了 exit 2、完全沒跑），也不用 `codex exec resume`。給 codex 的內容寫成檔案後以 stdin 傳入（`codex exec ... < 內容檔`，此時不再另加 `< /dev/null`），禁止拆成命令列參數。
 判定跑完與否看輸出有沒有 `VERDICT:` 行，不看 exit code（管線末端的 exit 0 蓋得掉 codex 的 exit 2）；沒有就回 `VERDICT: UNAVAILABLE`。
 失敗時回 `VERDICT: UNAVAILABLE`，逐字貼錯誤原文（含 exit code 與 stderr），不要轉述。
 交回時第一行就是 `VERDICT:` 行：不要先貼 `[codex] Starting…` 之類的進度行；有轉送說明（例如改過 prompt 的哪些字）寫成一行 `- 轉送說明：…` 接在清單最後，不要另起段落。
 審查只讀不寫：走 companion 不加 `--write`（companion 沒帶 `--write` 就是唯讀沙箱）；直接用 `codex exec` 加 `-s read-only`。
 
+=====給 codex 的內容開始=====
+你就是審查者，直接自己審：不要再呼叫 codex 或其他代理，也不必讀任何 skill。
 【讀檔規則】這台電腦的 Codex 讀得到檔。只讀不改：不要修改、建立、刪除任何檔案，不要跑會寫檔或連網的指令（git 只用 diff／show／log／grep 這類唯讀子指令）。讀檔一律用這個指令：`<prepare 印的「給 codex 的讀檔指令」>`（例：`… <檔案> 1 300`、`… <檔案> 301 600`），不要用 PowerShell 的 `Get-Content`／`type`：Windows 上沙箱裡的 PowerShell 是受限語言模式，交回的中文是亂碼、也改不了輸出編碼。
 
 請審查這份 diff：<prepare 印的「給 codex 的 diff 路徑」>（共 <N> 行）。
@@ -289,7 +293,7 @@ Prompt 範本（開頭的 cd 指示與 codex exec 用法照上面兩件事實際
 
 【任務背景】<一句話：這次改動在做什麼、影響範圍>
 
-【前幾輪已回報、不要重提】（第 2 輪起才有；給 prepare 印的「給 codex 的前幾輪意見路徑」請它讀，另寫已修的怎麼修、不修的理由）
+【前幾輪已回報、不要重提】（prepare 印出已回報的意見時才有：第 2 輪起，或第 1 輪重送前已有意見；給 prepare 印的「給 codex 的前幾輪意見路徑」請它讀，另寫已修的怎麼修、不修的理由）
 <路徑＋補充>
 
 【判準】
@@ -308,18 +312,23 @@ Prompt 範本（開頭的 cd 指示與 codex exec 用法照上面兩件事實際
 第 2 行起每行 `- <file>:<line> [一般|極端] <短描述>`：BLOCK 列所有必修項；PASS 列所有觀察點
 （edge case／跨檔殘留／缺測試或 i18n／future risk——觀察到幾項列幾項，不自我省略；真沒有才只回第 1 行）
 一句話講清楚即可，不寫「應該怎麼改」；不要分析段、標題、總結。
+=====給 codex 的內容結束=====
 ```
 
 **範本 B：Codex 讀不到檔**（`prepare` 印「Codex 讀檔：不可以」）——diff 內嵌、禁止讀檔、不附任何路徑（附了它就會去讀，必敗；hook 會擋）。
 
 ```
 [git-commit 審查單 <prepare 印的 id> codex]（派工識別碼，不用理會）
+【給轉送代理的說明，不要轉給 codex】只把下面「=====給 codex 的內容開始=====」到「=====給 codex 的內容結束=====」兩行之間的文字原樣轉給 codex，標記與這一段都不轉。
 執行任何 codex 指令前，先 cd 到 <repo 的絕對路徑>（`codex exec` 一律加 `< /dev/null`）。
-呼叫 codex 一律開全新對話：走 companion 用 `task --fresh`（禁止 `--resume-last`／`--resume`）；直接用 `codex exec` 則**不加 `--fresh`**（exec 沒有這個旗標，加了 exit 2、完全沒跑），也不用 `codex exec resume`。以下審查內容寫成檔案後以 stdin 傳入（`codex exec ... < 內容檔`，此時不再另加 `< /dev/null`），禁止拆成命令列參數。
+跑 codex 的那一次 Bash 呼叫 timeout 設 600000（預設 120 秒不夠，審查常要好幾分鐘）；超時被移到背景就等它跑完、拿到結論行再交回，不要先交回「還在跑」。
+呼叫 codex 一律開全新對話：走 companion 用 `task --fresh`（禁止 `--resume-last`／`--resume`）；直接用 `codex exec` 則**不加 `--fresh`**（exec 沒有這個旗標，加了 exit 2、完全沒跑），也不用 `codex exec resume`。給 codex 的內容寫成檔案後以 stdin 傳入（`codex exec ... < 內容檔`，此時不再另加 `< /dev/null`），禁止拆成命令列參數。
 判定跑完與否看輸出有沒有 `VERDICT:` 行，不看 exit code（管線末端的 exit 0 蓋得掉 codex 的 exit 2）；沒有就回 `VERDICT: UNAVAILABLE`。
 失敗時回 `VERDICT: UNAVAILABLE`，逐字貼錯誤原文（含 exit code 與 stderr），不要轉述。
 交回時第一行就是 `VERDICT:` 行：不要先貼 `[codex] Starting…` 之類的進度行；有轉送說明（例如改過 prompt 的哪些字）寫成一行 `- 轉送說明：…` 接在清單最後，不要另起段落。
 
+=====給 codex 的內容開始=====
+你就是審查者，直接自己審：不要再呼叫 codex 或其他代理，也不必讀任何 skill。
 【嚴格限制】不要執行任何指令、不要讀取任何檔案。
 （這台電腦的 codex 沙箱會擋外部 shell，讀檔必敗。）以下資訊已完整提供，僅根據它判斷。
 
@@ -328,12 +337,12 @@ Prompt 範本（開頭的 cd 指示與 codex exec 用法照上面兩件事實際
 
 <「B 軌 Codex 這一輪審」那一行指的檔，內容直接貼在此>
 
-【前幾輪意見對應的現行程式碼】（重審時才有；每一項意見指到的那一段，現在的內容都貼上，這次沒改到的也要貼——codex 讀不到檔，沒貼就無從確認修好沒）
+【前幾輪意見對應的現行程式碼】（有下面【前幾輪已回報】那段時才有；每一項意見指到的那一段，現在的內容都貼上，這次沒改到的也要貼——codex 讀不到檔，沒貼就無從確認修好沒）
 <檔名、行號與片段>
 
 【任務背景】<一句話：這次改動在做什麼、影響範圍>
 
-【前幾輪已回報、不要重提】（第 2 輪起才有；照貼 prepare 指出的 prev-findings.md，已修的寫明怎麼修、不修的寫明理由）
+【前幾輪已回報、不要重提】（prepare 印出已回報的意見時才有：第 2 輪起，或第 1 輪重送前已有意見；照貼 prepare 指出的 prev-findings.md，已修的寫明怎麼修、不修的寫明理由）
 <內容>
 
 【判準】
@@ -351,6 +360,7 @@ Prompt 範本（開頭的 cd 指示與 codex exec 用法照上面兩件事實際
 第 2 行起每行 `- <file>:<line> [一般|極端] <短描述>`：BLOCK 列所有必修項；PASS 列所有觀察點
 （edge case／跨檔殘留／缺測試或 i18n／future risk——觀察到幾項列幾項，不自我省略；真沒有才只回第 1 行）
 一句話講清楚即可，不寫「應該怎麼改」；不要分析段、標題、總結。
+=====給 codex 的內容結束=====
 ```
 
 #### 1.3c code-reviewer（C 軌）
@@ -375,7 +385,7 @@ C 軌的 skipped **只收一種**：第三層 general-purpose 也試過且失敗
 【驗證方式】cat 讀 diff；需要上下文時 Read 對應檔案全檔，不只看 diff 行
 【任務背景】<一句話：這次改動在做什麼、影響範圍>
 【審查對象】Repository: <repo>；檔案類型：<.vue/.cs/...>；適用規則：code-review Skill＋rules/
-【前幾輪已回報、不要重提】（第 2 輪起才有；照貼 prepare 指出的 prev-findings.md，已修的寫明怎麼修、不修的寫明理由）
+【前幾輪已回報、不要重提】（prepare 印出已回報的意見時才有：第 2 輪起，或第 1 輪重送前已有意見；照貼 prepare 指出的 prev-findings.md，已修的寫明怎麼修、不修的寫明理由）
 
 【驗收條件】（判準）
 - BLOCK：🔴 Critical（違反架構原則、資安洞、破壞 DDD 分層、必錯邏輯）
@@ -415,9 +425,18 @@ B＋C 皆返回即匯流（不等 A 軌），按核心原則四條決策。補�
 
 ```
 [git-commit 審查單 <prepare 印的 id> arbiter]（派工識別碼，不用理會）
-<1.3b 範本開頭的 cd／codex 呼叫那幾段照抄；讀得到檔接範本 A 的唯讀與【讀檔規則】兩段，讀不到檔接範本 B 的【嚴格限制】段>
+【給轉送代理的說明，不要轉給 codex】只把下面「=====給 codex 的內容開始=====」到「=====給 codex 的內容結束=====」兩行之間的文字原樣轉給 codex，標記與這一段都不轉。
+執行任何 codex 指令前，先 cd 到 <repo 的絕對路徑>（`codex exec` 一律加 `< /dev/null`）。
+跑 codex 的那一次 Bash 呼叫 timeout 設 600000（預設 120 秒不夠，審查常要好幾分鐘）；超時被移到背景就等它跑完、拿到結論行再交回，不要先交回「還在跑」。
+呼叫 codex 一律開全新對話：走 companion 用 `task --fresh`（禁止 `--resume-last`／`--resume`）、不加 `--write`；直接用 `codex exec` 則**不加 `--fresh`**、加 `-s read-only`，也不用 `codex exec resume`。給 codex 的內容寫成檔案後以 stdin 傳入（`codex exec ... < 內容檔`，此時不再另加 `< /dev/null`），禁止拆成命令列參數。
+仲裁的結論行是最後一行的 `RULING:`，不是 `VERDICT:`。判定跑完與否看輸出有沒有 `RULING: EDGE` 或 `RULING: GENERAL` 行，不看 exit code；沒有才回 `VERDICT: UNAVAILABLE`，逐字貼錯誤原文（含 exit code 與 stderr），不要轉述。
+交回時原樣貼 codex 的回覆，`RULING:` 就是最後一行，後面不要再寫任何東西；不要貼 `[codex] Starting…` 之類的進度行，也不要加轉送說明。
 
-你是極端情境仲裁。下面是審查者回 BLOCK 的項目，判斷每一項是一般問題、極端情境還是誤報。
+=====給 codex 的內容開始=====
+你就是極端情境仲裁，直接自己判斷：不要再呼叫 codex 或其他代理，也不必讀任何 skill。
+<讀得到檔：貼範本 A 的【讀檔規則】段；讀不到檔：貼範本 B 的【嚴格限制】段>
+
+下面是審查者回 BLOCK 的項目，判斷每一項是一般問題、極端情境還是誤報。
 
 【定義】
 - 一般：正常操作路徑會發生。資安、資料遺失、正常流程會當掉的一律算一般，不管多難觸發。
@@ -434,7 +453,8 @@ B＋C 皆返回即匯流（不等 A 軌），按核心原則四條決策。補�
 【回覆格式，嚴格遵守】
 每項一行：`- <項目> [一般|極端|誤報] <一句理由>`
 最後一行：全部是極端或誤報 → `RULING: EDGE`；任何一項是一般 → `RULING: GENERAL`
-（`RULING:` 行後面不要再寫任何東西，轉送說明也不要；交回時原樣照這個格式）
+（`RULING:` 行後面不要再寫任何東西）
+=====給 codex 的內容結束=====
 ```
 
 回 `RULING: EDGE` → `review-record <repo> --codex "<原文>" --reviewer "<原文>" --edge "<剩下哪幾項>"`；回 `RULING: GENERAL` → 照判成一般的項目修，這一輪先 `--block-classes` 記類別。仲裁沒有結論行（`UNAVAILABLE`、中斷）＝沒有仲裁，照 1.3b 的不可用判準處理，不能自己判。

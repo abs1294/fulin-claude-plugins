@@ -437,6 +437,186 @@
         }
       },
       "expect": "ALLOW"
+    },
+    {
+      "label": "[讀不到] 只寫檔名、repo 名含連字號 → 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 staged-my-repo.diff"
+        }
+      },
+      "expect": "BLOCK"
+    },
+    {
+      "label": "[讀不到] 只寫檔名的 Codex 增量 diff → 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 `staged-.claude__worktrees__a-b.incremental-codex.diff`"
+        }
+      },
+      "expect": "BLOCK"
+    },
+    {
+      "label": "[讀不到] 只寫檔名的前幾輪意見檔 → 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "前幾輪意見在 staged-foo.prev-findings.md"
+        }
+      },
+      "expect": "BLOCK"
+    },
+    {
+      "label": "[讀不到] 內文只提到 staged-<repo>.diff 佔位寫法 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "【嚴格限制】不要執行任何指令、不要讀取任何檔案。文件把 staged-<repo>.diff 改名"
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀不到] 內文提到 staged-*.diff 萬用字元 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "【嚴格限制】不要執行任何指令、不要讀取任何檔案。清掉 staged-*.diff"
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀不到] 內嵌的程式碼有 staged-$repo_slug.diff 變數寫法 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "【嚴格限制】不要執行任何指令、不要讀取任何檔案。\n+  f=\"$TMP_DIR/staged-$repo_slug.diff\" g=\"staged-${slug}.incremental.diff\""
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀不到] 沒有空白的中文句子、標點後才是別的檔名 → 放行",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "【嚴格限制】不要執行任何指令、不要讀取任何檔案。staged-檔案清單已內嵌，原檔是a.diff"
+        }
+      },
+      "expect": "ALLOW"
+    },
+    {
+      "label": "[讀不到] 只寫檔名、repo 名是中文 → 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 staged-採購系統.diff"
+        }
+      },
+      "expect": "BLOCK"
+    },
+    {
+      "label": "[讀不到] 只寫檔名、repo 名含括號與井號 → 擋",
+      "setup": {
+        "env": {
+          "GIT_COMMIT_CODEX_PLATFORM": "win32",
+          "CODEX_HOME": "{PROJECT_DIR}/codexhome"
+        },
+        "files": {
+          "codexhome/.keep": ""
+        }
+      },
+      "payload": {
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "codex:codex-rescue",
+          "prompt": "請審查 staged-app(1)#b.diff"
+        }
+      },
+      "expect": "BLOCK"
     }
   ]
 }

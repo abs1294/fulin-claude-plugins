@@ -37,8 +37,9 @@ process.stdin.on('end', () => {
 
     const prompt = String(ti.prompt || '');
 
-    // ① 檔案路徑：給了它就會去讀
-    const hasPath = /\.git-commit-tmp|staged-[\w.]+\.diff/i.test(prompt);
+    // ① 檔案路徑：給了它就會去讀。只寫檔名也算。檔名只收文字、數字與 _ . - + ~ @ # & ( )：
+    // repo 名可含連字號、中文；staged-<repo>.diff、staged-*.diff、staged-$slug.diff 是佔位寫法、不是路徑，遇到標點就斷開
+    const hasPath = /\.git-commit-tmp|staged-[\p{L}\p{N}_.+~@#&()-]+\.(diff|prev-findings\.md)/iu.test(prompt);
 
     // ② 讀檔指示
     const hasReadOrder = /(先|請先|用)\s*`?(cat|Get-Content|type)`?\s*(讀取|讀|讀檔)?|請先\s*`?cat`?|用\s*`?(cat|Get-Content|type)`?\s*讀/i.test(prompt);

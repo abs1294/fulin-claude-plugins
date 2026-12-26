@@ -1266,13 +1266,17 @@ comment_only_change() {
 # 把這一輪抓到的兩軌回覆（hook 存的 reply 檔）與 BLOCK 類別累積進 prev-findings，給下一輪派工用。
 # 抓不到回覆（hook 沒裝、沒帶審查單）就只記類別，並註明要自己補貼。
 archive_round_findings() {
-  local round="$1" id sd f t body any=0 again=0
+  local round="$1" id sd f t body any=0 again=0 head
   sd="$(repo_state_dir)"
   id="$(current_ticket_id)"
   # 同一輪 --redo 前已累積過一段：這一段是重送後的，標題分開，沒抓到回覆時也不能說成這一輪都沒抓到
-  grep -qxF "## 第 $round 輪" "$(prev_findings_file)" 2>/dev/null && again=1
+  # （重送不只一次時逐份編號，分得出先後）
+  head="## 第 $round 輪"
+  while grep -qxF "$head" "$(prev_findings_file)" 2>/dev/null; do
+    again=$((again + 1)); head="## 第 $round 輪（重送後第 $again 份）"
+  done
   {
-    if [ "$again" -eq 1 ]; then echo "## 第 $round 輪（重送後）"; else echo "## 第 $round 輪"; fi
+    echo "$head"
     if [ -f "$(block_classes_file)" ]; then
       awk -F'\t' -v r="$round" '$1 == r { print "- 根因類別：" $2 }' "$(block_classes_file)"
     fi
@@ -1285,7 +1289,7 @@ archive_round_findings() {
         printf '%s\n' "$body"
       fi
     done
-    if [ "$any" -eq 0 ] && [ "$again" -eq 1 ]; then
+    if [ "$any" -eq 0 ] && [ "$again" -ge 1 ]; then
       echo "（重送後 hook 沒抓到兩軌的回覆原文；重送前抓到的在上面，重送後的意見派工時自己補貼進去）"
     elif [ "$any" -eq 0 ]; then
       echo "（hook 沒抓到這一輪兩軌的回覆原文；派工時自己把這一輪的意見原文補貼進去）"
@@ -2619,7 +2623,7 @@ cmd_prepare() {
   # 整份 diff 只在第 1 輪審。起因：重審原本也要把整份 diff 重讀一遍，2026-12 實測 Codex 重審平均 85 萬 token，
   # 比第 1 輪的 67 萬還多，額度半天就用完；審到第 9／13／32 輪的紀錄也都是每輪在整份 diff 裡挖更邊緣的情況。
   local tree_now inc_file="$TMP_DIR/staged-$repo_slug.incremental.diff" inc_codex="$TMP_DIR/staged-$repo_slug.incremental-codex.diff"
-  local pf_out="$TMP_DIR/staged-$repo_slug.prev-findings.md" why_codex="" why_reviewer=""
+  local pf_out="$TMP_DIR/staged-$repo_slug.prev-findings.md" pf_who="" why_codex="" why_reviewer=""
   rm -f "$inc_file" "$inc_codex" "$pf_out"
   tree_now="$(git write-tree)"
   if [ "$round" -ge 2 ]; then
@@ -2674,15 +2678,17 @@ cmd_prepare() {
   fi
   echo ""
 
-  if [ "$round" -ge 2 ]; then
-    echo "--- 第 $round 輪重審：前幾輪的意見 ---"
+  # 第 1 輪 --redo 前已抓到意見時也有這份檔，一樣要提醒附上
+  if [ "$round" -ge 2 ] || [ -f "$pf_out" ]; then
+    if [ "$round" -ge 2 ]; then echo "--- 第 $round 輪重審：前幾輪的意見 ---"; else echo "--- 第 1 輪重新送審：重送前已回報的意見 ---"; fi
     if [ -f "$pf_out" ]; then
       echo "前幾輪已回報的意見：$pf_out"
-      echo "  → 兩軌派工加【前幾輪已回報、不要重提】一段，照貼這份；已修的寫明怎麼修，不修的寫明理由"
+      if [ "$RISK_TIER" = "low" ]; then pf_who="C 軌"; else pf_who="兩軌"; fi
+      echo "  → ${pf_who}派工加【前幾輪已回報、不要重提】一段，照貼這份；已修的寫明怎麼修，不修的寫明理由"
     else
       echo "前幾輪已回報的意見：無紀錄（hook 沒抓到回覆）→ 派工時自己把前幾輪兩軌的意見原文貼進【前幾輪已回報、不要重提】"
     fi
-    echo "審查範圍照上面兩行「這一輪審」：寫只審新改的部分時，派工只給那個檔，不要附整份 diff"
+    [ "$round" -lt 2 ] || echo "審查範圍照上面兩行「這一輪審」：寫只審新改的部分時，派工只給那個檔，不要附整份 diff"
     echo ""
   fi
 
@@ -3712,7 +3718,7 @@ Commands:
                                     誤判時在 prepare 帶 --allow-*，旗標綁定這份 diff，ship／amend 沿用不必再帶
                                     每跑一次算一輪審查（commit 成功歸零），第 3 輪起印停止條件提示
           [--rethink "<方案重想>"]   同一批送到第 rethink_round 輪（預設 3）起必帶：前幾輪的問題為何一直冒出來、做法要不要換
-                                    第 2 輪起另產出前幾輪的意見（*.prev-findings.md），兩軌只審自己上次審完之後新改的部分
+                                    第 2 輪起（或第 1 輪重送前已有意見時）另產出前幾輪的意見（*.prev-findings.md），第 2 輪起兩軌只審自己上次審完之後新改的部分
                                     （*.incremental-codex.diff／*.incremental.diff）；那一軌還沒審完過就照審整份
                                     印出風險等級：低（只改 .md／i18n 值／單行註解，Codex 不送）、一般、高（命中 high_risk_paths）
   check-msg <repo> <type> <desc> [--body "<一兩句>"] [--allow-message-trace]

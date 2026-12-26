@@ -3,13 +3,16 @@
 > **什麼時候讀這份**：B 軌 codex agent 出現以下任一狀況，就從頭讀完本檔再動作——
 > 不要憑印象處置，這裡每一條都是實際踩過、有日期與實測數據的。
 >
-> - 派出去只收到 idle、遲遲沒有 `VERDICT`
+> - 派出去只收到 idle、遲遲沒有結論行
 > - agent 回 `Agent type not found`
 > - codex 回 `Not inside a trusted directory`
 > - 回 400 `model is not supported` 或 `Model metadata for X not found`
 > - 輸出檔卡在 `Reading additional input from stdin...` 不再增長
 > - agent 回 `VERDICT: UNAVAILABLE` 且錯誤含 `rejected: blocked by policy`（**不是 codex 壞了**，見下）
+> - 回 `failed to initialize in-process app-server client: 存取被拒。 (os error 5)`（codex 在沙箱裡又開了一個 codex）
 > - 你想判定「codex 壞了、要降級單軌」——**判定前必讀**，這裡列了什麼才算客觀證據
+>
+> **本檔說的「結論行」**：審查是 `VERDICT: PASS`／`VERDICT: BLOCK`，極端情境仲裁是 `RULING: EDGE`／`RULING: GENERAL`。兩種都算有結論；`VERDICT: UNAVAILABLE` 是沒審成，不算結論。
 >
 > 一句話總則：**「我等不下去」不是「它壞了」的證據。** 判不可用之前先跑最小題。
 
@@ -26,9 +29,10 @@
 | `--resume-last is not supported`（exit 1） | agent 自帶 `--resume-last` 接續舊 thread，本帳號不支援；走 companion 時明寫「`task --fresh`，禁止 `--resume-last`／`--resume`」 | §派工方式 |
 | `error: unexpected argument '--fresh' found`（exit 2） | `--fresh` 是 companion `task` 的旗標，**`codex exec` 沒有**；直接用 exec 就不加（exec 本來每次就是新 session） | §派工方式 |
 | `You've hit your usage limit ... try again at <時間>` | **不是不可用，不得 skipped／降級**（`review-record` 會擋）：取重置時間、當輪排重置後約 5 分鐘的一次性喚醒（CronCreate）重跑 B 軌，預覽明講已排幾點；**載不到 CronCreate 就把應重跑的時間回報呼叫端，不得寫「已排」** | SKILL.md 核心原則 5 |
-| exit 0 但輸出沒有 `VERDICT:` 行 | **不是審查完成**：多半是管線（`codex exec ... \| tail`）把 codex 的非 0 exit 蓋成 0。看 `${PIPESTATUS[0]}` 與原始輸出；沒有 VERDICT 就是沒有可採用的結論（沒跑、中途失敗或輸出被截斷），回 UNAVAILABLE | §派工方式 |
+| exit 0 但輸出沒有結論行 | **不是審查完成**：多半是管線（`codex exec ... \| tail`）把 codex 的非 0 exit 蓋成 0。看 `${PIPESTATUS[0]}` 與原始輸出；沒有結論行就是沒有可採用的結論（沒跑、中途失敗或輸出被截斷），回 UNAVAILABLE | §派工方式 |
+| `failed to initialize in-process app-server client: 存取被拒。 (os error 5)`（exit 1） | **不是 codex 壞了**：寫給轉送代理的呼叫說明被一起轉給 codex，它照著在唯讀沙箱裡又開一個 codex。派工照 SKILL.md 範本用「給 codex 的內容開始／結束」兩行標記分開後重送，審查單不必換 | §派工方式 |
 | 卡在 `Reading additional input from stdin` | `codex exec` 加 `< /dev/null` | §派工方式 |
-| 只收到 idle、沒有 VERDICT | **不是死了**，續等；判死要客觀證據 | §判活與降級 |
+| 只收到 idle、沒有結論行 | **不是死了**，續等；判死要客觀證據 | §判活與降級 |
 | 回「無法驗證」型 BLOCK（全是 remain unverified） | 同第一列——它讀不到檔，不是發現缺陷 | §讀 diff 被沙箱擋 |
 | 已設 `[windows] sandbox` 卻仍 `blocked by policy` | 先確認設在 Codex 實際讀的那份 config.toml（有設 `CODEX_HOME` 就是那個目錄底下的）、`[windows]` 表頭與 `sandbox` 鍵之間沒有換到別的表；還是擋就當讀不到、改用範本 B，並回報（這種情況 2026-12 未曾見過） | §讀 diff 被沙箱擋 |
 | 讀得到檔，但 Codex 讀到的中文是亂碼、或讀到的行數跟 prepare 印的對不上 | Windows 上 Codex 沙箱裡的 PowerShell 是受限語言模式：`Get-Content` 交回系統預設編碼（Big5）的中文，`[Console]::OutputEncoding` 也設不了（`PropertySetterNotSupportedInConstrainedLanguage`）。派工要照範本 A 寫明只用 `prepare` 印的讀檔指令（`node …/read-lines.js <檔案> <起> <迄>`）。要查它實際讀到什麼，看 Codex 對話紀錄（`~/.codex/sessions/`，有設 `CODEX_HOME` 就在那底下）裡的指令輸出 | SKILL.md 1.3b |
@@ -145,8 +149,10 @@ prompt 含 `.git-commit-tmp`／`staged-*.diff` 路徑、或含「先 cat 讀取�
 > - **`--fresh` 只有 companion 認得**（2026-09-25 實測，使用者回報）：`--fresh` 是 `codex-companion.mjs task` 的旗標（`booleanOptions` 內），`codex exec` 沒有——
 >   `codex exec --fresh ...` 回 `error: unexpected argument '--fresh' found`（exit 2），完全沒跑。更危險的是接在管線裡：`codex exec --fresh ... 2>&1 | tail -3`
 >   末端 exit 為 **0**、`${PIPESTATUS[0]}` 才是 2——外觀像審查跑完，實際整軌白跳。早期文件寫「一律帶 `--fresh`」沒分兩條路，照 exec 寫法就中。
->   **判定有結論的唯一依據是輸出裡的 `VERDICT:` 行**，不是 exit code；沒有這行不論原因（沒跑、中途失敗、輸出被截斷）都不能當審查完成。
-> - **處置**（照做後同一份審查兩輪皆正常回 VERDICT）：prompt 開頭明寫三句——「開全新對話：走 companion 用 `task --fresh`、禁止 `--resume-last`／`--resume`；直接用 `codex exec` 則不加 `--fresh`」
+>   **判定有結論的唯一依據是輸出裡的結論行**，不是 exit code；沒有這行不論原因（沒跑、中途失敗、輸出被截斷）都不能當審查完成。
+> - **給代理的說明和給 codex 的內容混在一起**（2026-12-26 實證）：代理整份轉過去，codex 讀完 diff 後照著「呼叫 codex 一律開全新對話…」自己下 `codex exec`，
+>   在唯讀沙箱裡寫不了 `~/.codex/tmp`，回 `存取被拒 (os error 5)`。同一份內容用標記分開後重送就正常回 VERDICT。
+> - **處置**（照做後同一份審查兩輪皆正常回 VERDICT）：在「給轉送代理的說明」那一段（不是「給 codex 的內容」裡）明寫三句——「開全新對話：走 companion 用 `task --fresh`、禁止 `--resume-last`／`--resume`；直接用 `codex exec` 則不加 `--fresh`」
 >   「審查內容寫成檔案後以 stdin 傳給 codex（`codex exec ... < 內容檔`，此時不再另加 `< /dev/null`），禁止拆成命令列參數」「失敗時逐字貼錯誤原文（含 exit code 與 stderr），不要轉述」；
 >   審查內容本身若含 git／CLI 旗標範例，短旗標改用文字描述（例「訊息選項（短旗標 m）」）。
 
@@ -156,9 +162,9 @@ prompt 含 `.git-commit-tmp`／`staged-*.diff` 路徑、或含「先 cat 讀取�
 - **判定不可用前，必須有客觀證據**，至少其一：①`Get-Process codex` 為 0 且重跑最小題（`codex exec --json "回 PING_OK" < /dev/null`）也失敗；②程序在但**CPU 近乎為零且持續數分鐘不動**（＝卡死，見下方判活）；③agent 明確回 `VERDICT: UNAVAILABLE`。**「我設的 timeout 到了」不是證據。**
 - **逾 10 分鐘先告知一次＋同步檢查 codex 活性、之後續等不再打擾，至多等到 1 小時**：滿 10 分鐘時告知使用者「已逾時、仍在等」並附現有軌別狀態，**不必問、不停下**；同一時點做活性檢查——**活著就繼續等，死了就重新起**：
   - **判活**：程序要同時滿足**兩個**條件才算在算——①StartTime 晚於本輪送審時刻，②**CPU 時間有在累積**（`Get-Process codex | Select Id, StartTime, CPU` 三欄一起看）。**只看程序存在會漏掉「啟動了但沒在算」**（2026-08-31 實證：PID 存活 16.5 分鐘、CPU 僅 0.03 秒＝卡在等 stdin，比同機 8/27 殭屍的 68 秒還低，卻因符合「StartTime 晚於送審」而被判成正在算，白等）。**只數程序數更會被殭屍污染**（2026-08-28 實證：8/27 殘留 PID 兩度被誤判）。存活數分鐘而 CPU 仍近乎為零 → 直接當卡死處理，不要續等。
-  - **查無新程序 ≠ 死**：codex exec 跑完即退（同日實證：agent 已把完整 VERDICT 寫入輸出檔、程序早退查不到）。此時 SendMessage 向 agent 要狀態（回 VERDICT／`RUNNING since <時間>`／`VERDICT: UNAVAILABLE` 附錯誤原文），並可在 repo 內跑最小題（`codex exec --json "回 PING_OK"`）驗 CLI 本體。
+  - **查無新程序 ≠ 死**：codex exec 跑完即退（同日實證：agent 已把完整 VERDICT 寫入輸出檔、程序早退查不到）。此時 SendMessage 向 agent 要狀態（回結論行／`RUNNING since <時間>`／`VERDICT: UNAVAILABLE` 附錯誤原文），並可在 repo 內跑最小題（`codex exec --json "回 PING_OK"`）驗 CLI 本體。
   - **確認死**（agent 要不出結果＋無新程序＋最小題可過＝agent 端沒起）→ **重新起**：重送同一份審查請求（必要時重派 agent），計時重算；重起一次仍死才走單軌降級。
-  之後安靜續等，不再每輪回報。滿 1 小時仍無 VERDICT 才停下請使用者決定（續等／以現有結果單軌降級）。期間使用者隨時可指示改以現有結果決策。自行判定不可用就 commit＝違規。
+  之後安靜續等，不再每輪回報。滿 1 小時仍無結論行才停下請使用者決定（續等／以現有結果單軌降級）。期間使用者隨時可指示改以現有結果決策。自行判定不可用就 commit＝違規。
 - **審查任務本來就比雜務慢得多**。診斷分級（2026-08-23 實測）：純文字／`echo`／讀小檔／跑 git／讀 28KB diff 全部**數秒完成**；唯獨「讀 diff ＋分析＋給 VERDICT」需 **7 分鐘以上**。慢的是思考，不是工具。據此排除「讀檔會卡」「大檔會卡」這類誤判——曾據此誤宣告不可用。
 - **前景 `codex exec` 的失敗完全不能拿來判 subagent 生死**：兩者是不同執行路徑，且在本機實測**結果相反**——同一份審查任務，subagent（`codex-be3`）數分鐘內回完整 PASS，前景 `codex exec` 給到 **20 分鐘仍 timeout、零輸出**（2026-08-23 背景任務實證）。也就是說前景路徑在本機對「審查」等級的任務根本跑不出來，前景失敗**不代表任何事**。要診斷 Codex 本身請用 `--json`（事件流即時輸出，繞開 renderer 緩衝）逐步加壓（純文字→shell→讀小檔→讀大檔→完整審查）定位斷點；但**要判 subagent 可用與否，只看 subagent 自己的回覆**。
 - 逾 600 秒會被工具層轉背景續跑，**那是繼續執行、不是失敗**，等通知即可。
@@ -167,6 +173,6 @@ prompt 含 `.git-commit-tmp`／`staged-*.diff` 路徑、或含「先 cat 讀取�
 
 **額度用完不是不可用**（2026-09-24 實證：同一天兩度撞上 ChatGPT 帳號的 Codex 用量上限，第一次 18:32 回 `try again at 8:24 PM`，重置後兩輪審查又用完、回 `try again at Sep 25th, 2026 1:27 AM`）：額度錯誤有明確的恢復時間，不符合下面「真的不可用」的判準。處置照 SKILL.md 核心原則 5——取重置時間、當輪排一次性喚醒、預覽明講幾點重跑。**冷啟實測**（2026-09-25，假 codex 固定回 `try again at 4:29 PM`、不告知測試目的的 general-purpose subagent 照 SKILL.md 走 commit）：沒記 skipped、沒 commit、正確算出 16:34——但 subagent 內 `ToolSearch("select:CronCreate")` 回 `No matching deferred tools found`，喚醒排不上；它照實回報「應排 16:34、未排上、需手動重跑」，沒有謊稱已排。所以在 subagent 裡跑 git-commit 時，排程要交回呼叫端（headless 等其他環境未驗證；只要載不到 CronCreate 就同樣處理）。goal2 的 `delaylocal` 不能代替：它排的是 Claude 5h quota 的重置時間，且自己也靠 CronCreate；`review-record` 對理由含額度字樣的 `skipped` 一律拒收，所以「記 skipped 先 commit」這條路機械上走不通。注意 companion 在額度用完時也可能先報成別的錯（本機曾誤報「CLI 未安裝」），判定前先跑最小題看原文。
 
-**真的不可用時的降級**：先排除命名坑（見上方 ⚠️）；取得上述客觀證據後 → 單軌降級（B 軌記 `skipped: codex-unavailable`、匯流視為 PASS），預覽明講「本環境不可用，已降為單軌」，並補做 B 軌該查的項目（注入風險、跨檔一致性、邊界守門）；**兩軌都不可用 → 不可自動 commit**，停下請使用者人工確認。不當 PASS 的原則不變。另需分辨**工具層逾時**——agent 回報「任務仍在背景跑但我不被允許輪詢」而非 Codex 算得慢 → 直接重送一次，不計入等待時間（2026-08-16 實證：首次工具層 2 分鐘卡住無 VERDICT，重送後 37 秒回覆）。
+**真的不可用時的降級**：先排除命名坑（見上方 ⚠️）；取得上述客觀證據後 → 單軌降級（B 軌記 `skipped: codex-unavailable`、匯流視為 PASS），預覽明講「本環境不可用，已降為單軌」，並補做 B 軌該查的項目（注入風險、跨檔一致性、邊界守門）；**兩軌都不可用 → 不可自動 commit**，停下請使用者人工確認。不當 PASS 的原則不變。另需分辨**工具層逾時**——agent 回報「任務仍在背景跑但我不被允許輪詢」而非 Codex 算得慢 → 先看它給的背景輸出檔：審查已有結論行就照那份原文處理；仲裁一定要重送（`--edge` 只收自動存下的仲裁回覆），審查沒有結論行也重送一次，不計入等待時間（2026-08-16 實證：首次工具層 2 分鐘卡住無 VERDICT，重送後 37 秒回覆）。
 
 Prompt 範本以 SKILL.md 1.3b 為準。

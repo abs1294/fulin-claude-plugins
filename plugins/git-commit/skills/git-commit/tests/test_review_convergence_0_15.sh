@@ -174,7 +174,7 @@ grep -qF "第二輪的小建議" "$TMPD/staged-s3.prev-findings.md" && ok "S09c 
 # prepare 被打斷：輪數檔已改、審查單還是舊的 → 起點仍是舊審查單那一版，中間的改動不會漏
 fake_reply s3 reviewer PASS "$PASS_REPLY"
 put s3 a.js "const interrupted = 4;"; git -C "$(R s3)" add a.js
-printf '3\t%s\n' "$(git -C "$(R s3)" write-tree)" > "$(state s3)/round-tree"; echo 3 > "$(state s3)/round"
+echo 3 > "$(state s3)/round"
 put s3 a.js "const fifth = 5;"
 expect "S10 打斷後 --redo" 0 flow prepare s3 a.js --redo --rethink "前兩輪都在補同一個常數檔，做法沒有問題，維持現在的做法並一次補齊"
 grep -qF "+const interrupted" "$SR" && grep -qF "+const fifth" "$SR" && ok "S10b 被打斷那一版的改動仍會審到" || bad "S10b 被打斷那一版的改動仍會審到" "$(cat "$SR" 2>/dev/null)"
@@ -186,12 +186,25 @@ PF="$TMPD/staged-s4.prev-findings.md"
 new_repo s4; setf_big s4
 flow prepare s4 a.js >/dev/null 2>&1
 fake_reply s4 reviewer PASS $'VERDICT: PASS\n- a.js:1 [Minor] 重送前的意見'
-put s4 a.js "const second = 2;"; flow prepare s4 a.js --redo >/dev/null 2>&1
+put s4 a.js "const second = 2;"
+expect "S13 第 1 輪 --redo、已有意見" 0 flow prepare s4 a.js --redo
+has "S13b 提醒把意見附給兩軌" "照貼這份"
+hasnt "S13c 第 1 輪不說只審新改的部分" "審查範圍照上面兩行"
 flow review-record s4 --codex "$BLOCK_REPLY" --reviewer "$PASS_REPLY" --block-classes "甲" >/dev/null 2>&1
 put s4 a.js "const third = 3;"
 expect "S12 重送後換輪" 0 flow prepare s4 a.js
-[ "$(grep -cxF "## 第 1 輪" "$PF")" = 1 ] && grep -qxF "## 第 1 輪（重送後）" "$PF" && ok "S12b 重送前後的標題分開" || bad "S12b 重送前後的標題分開" "$(cat "$PF" 2>/dev/null)"
+[ "$(grep -cxF "## 第 1 輪" "$PF")" = 1 ] && grep -qxF "## 第 1 輪（重送後第 1 份）" "$PF" && ok "S12b 重送前後的標題分開" || bad "S12b 重送前後的標題分開" "$(cat "$PF" 2>/dev/null)"
 grep -qF "重送前的意見" "$PF" && ! grep -qF "hook 沒抓到這一輪兩軌的回覆原文" "$PF" && ok "S12c 不說這一輪都沒抓到" || bad "S12c 不說這一輪都沒抓到" "$(cat "$PF" 2>/dev/null)"
+# 同一輪重送兩次、每次都抓到意見：標題逐份編號
+PF="$TMPD/staged-s5.prev-findings.md"
+new_repo s5; setf_big s5
+expect "S14 第 1 輪第一次送審" 0 flow prepare s5 a.js
+hasnt "S14b 沒有意見時不印意見段" "已回報的意見"
+for i in 1 2 3; do
+  fake_reply s5 reviewer PASS "VERDICT: PASS"$'\n'"- a.js:1 [Minor] 第 $i 次的意見"
+  put s5 a.js "const again$i = $i;"; flow prepare s5 a.js --redo >/dev/null 2>&1
+done
+[ "$(grep '^## 第 1 輪' "$PF" | tr '\n' '|')" = "## 第 1 輪|## 第 1 輪（重送後第 1 份）|## 第 1 輪（重送後第 2 份）|" ] && ok "S14c 標題逐份編號" || bad "S14c 標題逐份編號" "$(cat "$PF" 2>/dev/null)"
 
 # rethink_round=0 關閉
 new_repo c2
@@ -221,6 +234,9 @@ GIT_COMMIT_FLOW=1 git -C "$(R k1)" commit -q -m "Chore: base"
 setf k1 docs/readme.md "# 新標題"
 expect "K01 只改 .md" 0 flow prepare k1 docs/readme.md
 has "K01b 低風險" "風險等級：低"
+fake_reply k1 reviewer PASS $'VERDICT: PASS\n- docs/readme.md:1 [Minor] 用詞'
+expect "K01f 低風險 --redo、已有意見" 0 flow prepare k1 docs/readme.md --redo
+has "K01g 只叫 C 軌附意見" "→ C 軌派工加【前幾輪已回報"
 has "K01e 低風險時說明 Codex 讀檔方式只給仲裁用" "只有派極端情境仲裁時才用得到"
 expect "K01c 低風險時 Codex 填 skipped: 低風險 收下" 0 flow review-record k1 --codex "skipped: 低風險" --reviewer "$PASS_REPLY"
 [ "$(col 11)" = "low" ] && ok "K01d review-log risk 欄＝low" || bad "K01d review-log risk 欄＝low" "$(last_log)"

@@ -75,6 +75,35 @@ o="$(node "$READER" "$ROOT/empty.txt")"
 printf '%s\n' "$o" | tail -n 1 | grep -q '已讀到最後一行（第 0 行）' && ok "read-lines：空檔印結尾標記" || bad "read-lines：空檔應印已讀到最後一行（第 0 行）" "$o"
 node "$READER" "$ROOT/none.txt" >/dev/null 2>&1; [ $? -eq 1 ] && ok "read-lines：檔案不存在 exit 1" || bad "read-lines：檔案不存在應 exit 1"
 
+# SKILL.md 的三個 Codex 派工範本（審查 A、審查 B、仲裁）逐份檢查：標記成對、寫給代理的話不外漏給 codex、
+# 有禁止巢狀呼叫那行、代理認的結論行跟範本要的一致。範本要整份寫出來，不能用「照抄某段」帶過（被引用的那份一改就跟著壞）
+SKILL_MD="$(cd "$(dirname "$FLOW")" && pwd)/SKILL.md"
+o="$(node -e '
+const md = require("fs").readFileSync(process.argv[1], "utf8");
+const S = "=====給 codex 的內容開始=====", E = "=====給 codex 的內容結束=====";
+const T = [...md.matchAll(/^```\n(\[git-commit 審查單 [^\n]* (codex|arbiter)\][\s\S]*?)\n```$/gm)];
+const kinds = T.map(m => m[2]).join(",");
+console.log((kinds === "codex,codex,arbiter" ? "PASS" : "FAIL") + "\t範本共三份：審查兩份、仲裁一份\t" + kinds);
+T.forEach((m, i) => {
+  const name = ["審查範本 A", "審查範本 B", "仲裁範本"][i], L = m[1].split("\n"), arb = m[2] === "arbiter";
+  const s = L.indexOf(S), e = L.indexOf(E);
+  const chk = (ok, what, why) => console.log((ok ? "PASS" : "FAIL") + "\t" + name + "：" + what + "\t" + (why || ""));
+  chk(s > 0 && e === L.length - 1 && L.filter(x => x === S || x === E).length === 2, "開始、結束標記各一行且結束在最後", s + "," + e + "/" + L.length);
+  const fwd = L.slice(0, s).join("\n"), body = L.slice(s + 1, e).join("\n");
+  const leak = body.match(/codex exec|--fresh|companion|先 cd 到|轉送|交回時/);
+  chk(!leak, "寫給代理的話不在給 codex 的內容裡", leak && leak[0]);
+  chk(/不要再呼叫 codex 或其他代理/.test(body), "給 codex 的內容禁止再呼叫 codex");
+  const want = arb ? /有沒有 `RULING: EDGE` 或 `RULING: GENERAL` 行/ : /有沒有 `VERDICT:` 行/;
+  const wrong = arb ? /第一行就是 `VERDICT:`|有沒有 `VERDICT:` 行/ : /RULING:/;
+  chk(want.test(fwd) && !wrong.test(fwd), "代理認的結論行正確");
+  chk(/timeout 設 600000/.test(fwd), "說明段寫明等待時間");
+  chk(!/照抄/.test(fwd), "說明段整份寫出、不引用別的範本");
+});' "$(winp "$SKILL_MD")" 2>&1)"
+[ "$(printf '%s\n' "$o" | grep -c '^PASS')" -eq 19 ] || bad "範本檢查應有 19 項通過" "$(printf '%s\n' "$o" | grep -v '^PASS')"
+while IFS=$'\t' read -r st nm why; do
+  case "$st" in PASS) ok "$nm" ;; FAIL) bad "$nm" "$why" ;; esac
+done <<< "$o"
+
 rm -rf "$ROOT"
 echo ""
 echo "合計 PASS $pass / FAIL $fail"
