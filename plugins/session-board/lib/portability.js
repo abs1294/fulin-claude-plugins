@@ -786,6 +786,93 @@ const HOOK_EVENTS = {
   Stop: { codex: 'Stop', copilot: 'agentStop', gemini: 'AfterAgent' },
   Notification: { copilot: 'notification', gemini: 'Notification' },   // Codex has no Notification event (2026-12-11 docs)
 };
+// A project's own hooks and Copilot (measured 2026-12-26 on Copilot CLI 1.0.129, Windows; copilot help config: "A
+// repository's .claude/settings.json and .claude/settings.local.json are read for hooks"). Copilot runs them by
+// itself in a folder it trusts, and only there. Started the way the board starts it (--headless --stdio), with the
+// folder - or a folder above it - in trustedFolders of ~/.copilot/config.json: SessionStart, UserPromptSubmit,
+// PreToolUse, PostToolUse, Stop and SessionEnd of .claude/settings.json each ran once, next to the one run of the
+// hooks file in .github/hooks (in a git repository and outside one; from a subfolder of the repository too). With
+// nothing trusted the .github/hooks file ran alone. So in a trusted folder a hook the board carries over runs twice
+// a time, and the report and the ledger say so, from that list. Nothing is left out of the board's file for it:
+// Copilot's own run is not the run Claude gives the hook - on Windows its command goes to PowerShell where Claude's
+// and the shim's go to Git Bash; additionalContext from SessionStart, PostToolUse and UserPromptSubmit is dropped; an
+// exit 2 on UserPromptSubmit does not stop the prompt; Read is handed tool_input.path and Edit a patch string where
+// Claude gives file_path - and with the copy gone, a folder taken off that list would leave the hook not running at
+// all. The events nobody fired here (PreCompact, the subagent ones, PermissionRequest, Notification,
+// PostToolUseFailure) and the handler types other than command are said to be unmeasured, not to run twice. A
+// personal hook and a plugin's are not Copilot's to read (same help text) and nothing is said of them.
+// Is cwd the folder or under it, by where both really are: a junction or a symlink is followed, and a drive's root is
+// above everything on it. As Copilot has it (`copilot mcp list`, 1.0.129, Windows, 2026-12-26: a folder was taken as
+// trusted with the drive's root listed, with its real path listed and the folder opened through a junction and the
+// other way round, in another case, with forward slashes, with a separator at the end).
+function underFolder(folder, cwd) {
+  const real = (x) => { try { return fs.realpathSync.native(x); } catch (e) { return path.resolve(x); } };
+  const rel = path.relative(foldCase(real(folder)), foldCase(real(cwd)));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+// Does Copilot trust this folder? -> true | false | null (its list cannot be read: not known). The file starts with
+// comment lines, which JSON does not have. No file at all: Copilot has not been started here, nothing is trusted.
+function copilotTrusts(homeDir, cwd) {
+  if (!cwd) return false;
+  let text;
+  try { text = fs.readFileSync(path.join(homeDir, '.copilot', 'config.json'), 'utf8'); }
+  catch (e) { return e && e.code === 'ENOENT' ? false : null; }
+  let j;
+  try { j = parseJson(text.split(/\r?\n/).filter((line) => !/^\s*\/\//.test(line)).join('\n')); } catch (e) { return null; }
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return null;
+  if (j.trustedFolders === undefined) return false;
+  if (!Array.isArray(j.trustedFolders)) return null;
+  return j.trustedFolders.some((f) => typeof f === 'string' && !!f && underFolder(f, cwd));
+}
+const COPILOT_FIRES_ITSELF = new Set(['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']);
+// What Copilot does by itself with one hook, given copilotTrusts' answer for the folder
+// -> '' (not Copilot's to read, or the folder is not trusted: it does nothing) | 'twice' | 'unmeasured' | 'unknown'
+function copilotOwnRun(h, trust) {
+  if (!h || h.scope !== 'project' || h.plugin || !h.handler || trust === false) return '';
+  if (trust !== true) return 'unknown';
+  return (h.handler.type || 'command') === 'command' && COPILOT_FIRES_ITSELF.has(h.event) ? 'twice' : 'unmeasured';
+}
+const COPILOT_OWN_WORDS = {
+  twice: 'Copilot 信任這個資料夾，專案 settings 的這條 hook 它自己也會跑：它自己跑一次，看板那一份再跑一次，每次共兩次',
+  unmeasured: 'Copilot 信任這個資料夾，會自己讀專案 settings 的 hook：這一種它自己會不會跑，看板沒有量過；有跑的話，連看板那一份每次共兩次',
+  unknown: '讀不到 Copilot 的信任清單（~/.copilot/config.json），不知道它信不信任這個資料夾：信任的話，專案 settings 的這條 hook 它自己跑一次，看板那一份再跑一次',
+  unwritten: 'Copilot 信任這個資料夾，專案 settings 的這條 hook 它自己那一次照樣會跑；看板那一份沒有寫進去',
+};
+// The board's own copy of a hook that needs no file: the board fires it itself around its own turns
+// (lib/boardhooks.js reads every source, settings.local.json too), so it runs whatever git sees of the hooks file.
+const COPILOT_BOARD_SIDE = ['UserPromptSubmit', 'PostToolUseFailure'];
+const boardFires = (event, provider) => event === 'PostToolUseFailure' || (provider === 'copilot' && COPILOT_BOARD_SIDE.includes(event)) || (provider === 'codex' && event === 'Notification');
+// What is said of one project hook for Copilot - the one rule the report and the ledger both go by. own:
+// copilotOwnRun's answer; carried: is the board's own copy of the hook there (written into the hooks file, or fired
+// by the board). Not there, only what is known to run is said: Copilot's own run, alone.
+const copilotOwnSay = (own, carried) => (!own ? '' : carried ? COPILOT_OWN_WORDS[own] : own === 'twice' ? COPILOT_OWN_WORDS.unwritten : '');
+// The project's own .mcp.json and Copilot, which reads the file by itself in a folder it trusts: said from the same list
+const COPILOT_MCP_TRUST = {
+  yes: 'Copilot 自己讀專案 .mcp.json，這個資料夾它已經信任',
+  no: 'Copilot 自己讀專案 .mcp.json，資料夾要先信任',
+  unknown: 'Copilot 自己讀專案 .mcp.json，只讀它信任的資料夾；讀不到它的信任清單（~/.copilot/config.json），不知道這個資料夾信任了沒',
+};
+const copilotMcpTrust = (trust) => COPILOT_MCP_TRUST[trust === true ? 'yes' : trust === false ? 'no' : 'unknown'];
+// the report's line for it: nothing when the folder is trusted (nothing is different there), else why it may not load
+const copilotMcpTrustLine = (trust) => (trust === true ? '' : trust === false ? '但資料夾要先信任過才載入' : '但只讀它信任的資料夾；讀不到它的信任清單（~/.copilot/config.json），不知道這個資料夾信任了沒');
+// A private hook that was not written into a hooks file git lists: what was said of it for Copilot (the report was
+// made with it in) is said again for a hook the board did not carry. UserPromptSubmit and PostToolUseFailure are
+// carried out on the board's side, with no file to be kept out of, and stay as they are.
+function copilotOwnUnwritten(lines) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = String(lines[i]);
+    const m = /^hook 專案本機 settings ([A-Za-z]+)(?:（|：)/.exec(line);
+    if (!m || boardFires(m[1], 'copilot')) continue;
+    for (const k of ['twice', 'unmeasured', 'unknown']) {
+      const tail = '：' + COPILOT_OWN_WORDS[k];
+      if (!line.endsWith(tail)) continue;
+      const say = copilotOwnSay(k, false);
+      if (say) lines[i] = line.slice(0, -tail.length) + '：' + say;
+      else lines.splice(i, 1);
+      break;
+    }
+  }
+}
 // scope: 'personal' (personal settings + user plugins), 'project' (the
 // folder's .claude/settings.json + settings.local.json + project plugins),
 // or 'all' (board proxy: both, project hooks fire for that folder's turns).
@@ -1094,6 +1181,9 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
   const wantGemini = provider === 'gemini';   // '' is the old both, not all three (syncPortability)
   const codex = {}, copilot = {}, gemini = {};
   const seen = new Set();
+  // what Copilot does with a project's own hook by itself, said once for each hook the board carries over
+  const cpTrust = wantCopilot && o.cwd ? copilotTrusts(homeDir, o.cwd) : false;
+  const sayOwn = (h, label) => { const own = wantCopilot ? copilotOwnRun(h, cpTrust) : ''; if (own) report.degraded.push(label + '：' + COPILOT_OWN_WORDS[own]); };
   let badSource = false;
   const hookOpts = Object.assign({}, o, { onBad: (file, label) => {
     badSource = true;
@@ -1164,6 +1254,7 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     // every handler type (phase 4).
     if (h.event === 'PostToolUseFailure') {
       (report.proxy = report.proxy || []).push(label + '：Codex、Gemini 沒有這個事件（Copilot 有，但看板三家一律用同一個做法），看板從事件流看到工具失敗時在看板端代行觸發（注入的上下文併進下一則訊息）');
+      sayOwn(h, label);
       continue;
     }
     // The spec for one provider: model mapped per provider, prompt's plugin
@@ -1206,9 +1297,11 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     else if (wantCodex) report.skipped.push(label + '：Codex 沒有 ' + h.event + ' 對應事件' + (wantCopilot ? '，只接 Copilot' : '（物理限制：該家沒有這個事件）'));
     if (wantCopilot && h.event === 'UserPromptSubmit') {
       (report.proxy = report.proxy || []).push(label + '：Copilot 設定檔裡的 userPromptSubmitted hook 輸出會不會被採用，官方兩份文件說法不一（一份說輸出被丟掉，一份說可以加 additionalContext），看板送出前在看板端代行（阻擋就不送、注入併進 prompt），不轉原生免得跑兩次');
+      sayOwn(h, label);
     } else if (wantCopilot && map.copilot) {
       const cmd = shimFor('copilot');
       if (cmd) (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: cmd, ...(timeout ? { timeoutSec: timeout } : {}) });
+      if (cmd) sayOwn(h, label);
     } else if (wantCopilot) report.skipped.push(label + '：Copilot 沒有 ' + h.event + ' 對應事件' + (wantCodex ? '，只接 Codex' : '（物理限制：該家沒有這個事件）'));
     if (wantGemini && map.gemini) {
       // Gemini's timeout is milliseconds where Claude's is seconds (its docs,
@@ -3294,8 +3387,10 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
     const rej = a.names.filter((n) => sources.disabledProject.has(n)), live = a.names.filter((n) => !sources.disabledProject.has(n));
     const others = [want.codex && 'Codex', want.gemini && 'Gemini'].filter(Boolean).join('、');
     if (live.length && others) report.degraded.push('MCP 上層（' + a.file + '）「' + live.join('、') + '」→ ' + others + '：' + MCP_ABOVE_TEXT.live);
-    if (live.length && want.copilot) report.degraded.push('MCP 上層（' + a.file + '）「' + live.join('、') + '」→ Copilot：'
-      + (a.inRepo ? 'Copilot 自己會從工作資料夾往上讀到 repo 根目錄的 .mcp.json（不用轉），但資料夾要先信任過才載入' : a.noRepo ? MCP_ABOVE_TEXT.copilotNoRepo : MCP_ABOVE_TEXT.copilotOutside));
+    // (read by Copilot itself, in a folder it trusts: trusted by its own list, nothing is different and nothing is said)
+    const trustLine = live.length && want.copilot && a.inRepo ? copilotMcpTrustLine(copilotTrusts(homeDir, cwd)) : '';
+    if (live.length && want.copilot && (!a.inRepo || trustLine)) report.degraded.push('MCP 上層（' + a.file + '）「' + live.join('、') + '」→ Copilot：'
+      + (a.inRepo ? 'Copilot 自己會從工作資料夾往上讀到 repo 根目錄的 .mcp.json（不用轉），' + trustLine : a.noRepo ? MCP_ABOVE_TEXT.copilotNoRepo : MCP_ABOVE_TEXT.copilotOutside));
     for (const n of rej) {
       report.skipped.push('MCP 上層「' + n + '」：在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活');
       if (want.copilot && a.inRepo) report.degraded.push('MCP 上層「' + n + '」→ Copilot：Copilot 自己讀專案的 .mcp.json：你在 Claude 拒絕過這個 MCP，看板沒有替你在 Copilot 停用，Copilot 可能照樣載入');
@@ -3552,7 +3647,8 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, pre
         }
         if (convertMcp(name, entry, 'copilot', '專案', report, { homeDir, dry: true })) report.mcp.native.push('copilot 專案 ' + name);
       }
-      if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Copilot：Copilot 自己讀專案的 .mcp.json（不用轉），但資料夾要先信任過才載入');
+      { const trustLine = Object.keys(sources.project.servers).length ? copilotMcpTrustLine(copilotTrusts(homeDir, cwd)) : '';
+        if (trustLine) report.degraded.push('MCP 專案 → Copilot：Copilot 自己讀專案的 .mcp.json（不用轉），' + trustLine); }
       for (const name of Object.keys(sources.project.servers || {})) {
         if (sources.disabledProject && sources.disabledProject.has(name)) report.degraded.push('MCP 專案「' + name + '」→ Copilot：Copilot 自己讀專案的 .mcp.json：你在 Claude 拒絕過這個 MCP，看板沒有替你在 Copilot 停用，Copilot 可能照樣載入');
       }
@@ -6133,6 +6229,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         }
         if (wantCopilot && !hooks.badSource) {
           const dest = path.join(cwd, '.github', 'hooks', MARK + '.json');
+          if (hooksOpen(dest)) copilotOwnUnwritten(report.degraded);
           if (Object.keys(hooksFor(dest).copilot).length) {
             emit(dest, JSON.stringify({ version: 1, hooks: hooksFor(dest).copilot }, null, 2) + '\n', 'project claude hooks', 'project', 'copilot');
             if (localHooks && planned[dest] && hooksOpen(dest) !== 'negated') excludePrivate(dest);
@@ -7138,7 +7235,7 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
 module.exports = {
   syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths, sameFolder,
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
-  toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp, removeMcpSeed, mcpAbove, MCP_ABOVE_TEXT, respellManifest, insideFolder, boardWroteMcpFile, claudeProjectEntry,
+  toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, copilotTrusts, copilotOwnRun, COPILOT_OWN_WORDS, copilotOwnUnwritten, copilotOwnSay, boardFires, copilotMcpTrust, copilotMcpTrustLine, underFolder, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp, removeMcpSeed, mcpAbove, MCP_ABOVE_TEXT, respellManifest, insideFolder, boardWroteMcpFile, claudeProjectEntry,
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot, shellResolve,
   expandImports, envFor, geminiEnvKey, argsHoldSecret, mcpLiteralSecret, OPEN_WORDS, gitHoldsAsIs, gitRels, gitFoldsCase, mcpSourceHeld, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
   projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,

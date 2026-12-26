@@ -291,3 +291,140 @@ test('ledger phase 3: transcript proxy, snapshot note, translation failure row',
   assert.strictEqual(terr.providers.gemini.status, 'degraded');
   assert.strictEqual(terr.providers.codex.status, 'converted');
 });
+
+// ---- Copilot runs a project's own hooks by itself, in a folder it trusts (2026-12-26) ----
+// The ledger asks what the sync asks (P.copilotTrusts, P.copilotOwnRun): in a folder Copilot does not trust nothing
+// is said; in one it trusts a hook the board carries over runs twice, and the row says so.
+test('ledger: a project\'s own hook on Copilot runs twice only in a folder Copilot trusts; the MCP note follows the same list', () => {
+  const { execFileSync } = require('child_process');
+  const P = require('../lib/portability');
+  const hk = (command, matcher) => [Object.assign(matcher ? { matcher } : {}, { hooks: [{ type: 'command', command }] })];
+  const home = tmp(), proj = tmp();
+  mk(path.join(proj, 'CLAUDE.md'), '# p\n');
+  mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [...hk('echo stop'), { hooks: [{ type: 'prompt', prompt: '檢查' }] }], SessionStart: hk('echo start'), PreCompact: hk('echo compact') } }));
+  mk(path.join(proj, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { SessionStart: hk('echo local-start') } }));
+  mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: hk('echo personal') } }));
+  mk(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { probe: { command: 'node', args: ['x.js'] } } }));
+  const trust = (list) => mk(path.join(home, '.copilot', 'config.json'), '// managed automatically\n' + (typeof list === 'string' ? list : JSON.stringify({ trustedFolders: list })) + '\n');
+  const hooksOf = (inv, name) => inv.rows.filter((r) => r.kind === 'hook' && r.name === name);
+  const hook = (inv, name) => { const rows = hooksOf(inv, name); assert.strictEqual(rows.length, 1, name + ': one row, got ' + inv.rows.filter((r) => r.kind === 'hook').map((r) => r.name).join(' | ')); return rows[0]; };
+  const about = (cell) => [...cell.reasons, ...cell.notes].filter((x) => /Copilot 信任這個資料夾|Copilot 的信任清單/.test(x));
+  const mcpNotes = (inv) => inv.rows.filter((r) => r.kind === 'mcp').flatMap((r) => r.providers.copilot.notes).filter((x) => /Copilot 自己讀專案 \.mcp\.json/.test(x));
+  const ids = (inv, p) => inv.plain.groups[p].map((g) => g.id);
+  // not trusted: nothing about a second run anywhere, and the MCP still asks for the folder to be trusted
+  let inv = A.inventory(home, proj);
+  for (const r of inv.rows.filter((x) => x.kind === 'hook')) for (const p of A.PROVIDERS) assert.deepStrictEqual(about(r.providers[p]), [], r.name + ', ' + p);
+  assert.ok(!ids(inv, 'copilot').some((id) => /^copilot-hook-/.test(id)), ids(inv, 'copilot').join(' '));
+  assert.deepStrictEqual(mcpNotes(inv), ['Copilot 自己讀專案 .mcp.json，資料夾要先信任']);
+  assert.ok(ids(inv, 'copilot').includes('copilot-folder-trust') && !ids(inv, 'copilot').includes('copilot-folder-trusted'));
+  const before = hook(inv, '專案 SessionStart').providers.copilot.status;
+  // trusted
+  trust([proj]);
+  inv = A.inventory(home, proj);
+  for (const name of ['專案 SessionStart', '專案本機 SessionStart']) {
+    const c = hook(inv, name).providers.copilot;
+    assert.deepStrictEqual(about(c), [P.COPILOT_OWN_WORDS.twice], name);
+    assert.strictEqual(c.status, 'degraded', name + ' (was ' + before + ')');
+    assert.strictEqual(c.level, 'differs', name);
+    for (const p of ['codex', 'gemini']) assert.deepStrictEqual(about(hook(inv, name).providers[p]), [], name + ', ' + p + ': nothing about Copilot');
+  }
+  const stops = hooksOf(inv, '專案 Stop');
+  assert.strictEqual(stops.length, 2, 'the command hook and the prompt hook');
+  assert.deepStrictEqual(stops.map((r) => about(r.providers.copilot)[0]).sort(), [P.COPILOT_OWN_WORDS.twice, P.COPILOT_OWN_WORDS.unmeasured].sort());
+  assert.deepStrictEqual(about(hook(inv, '專案 PreCompact').providers.copilot), [P.COPILOT_OWN_WORDS.unmeasured]);
+  for (const p of A.PROVIDERS) assert.deepStrictEqual(about(hook(inv, '個人 Stop').providers[p]), [], 'a personal hook, ' + p);
+  assert.ok(ids(inv, 'copilot').includes('copilot-hook-twice') && ids(inv, 'copilot').includes('copilot-hook-unmeasured'), 'each cause has its own heading for Copilot');
+  assert.ok(!ids(inv, 'codex').some((id) => /^copilot-hook/.test(id)) && !ids(inv, 'gemini').some((id) => /^copilot-hook/.test(id)), 'and none for the others');
+  assert.deepStrictEqual(mcpNotes(inv), ['Copilot 自己讀專案 .mcp.json，這個資料夾它已經信任']);
+  assert.ok(ids(inv, 'copilot').includes('copilot-folder-trusted') && !ids(inv, 'copilot').includes('copilot-folder-trust'), 'nothing left to do about the folder');
+  // a prompt hook with the switch off is not carried over: no second run is spoken of
+  inv = A.inventory(home, proj, { promptHooks: false });
+  assert.deepStrictEqual(hooksOf(inv, '專案 Stop').map((r) => about(r.providers.copilot)).sort(), [[], [P.COPILOT_OWN_WORDS.twice]].sort(), 'only the command hook');
+  // the list cannot be read
+  trust('{ nope');
+  inv = A.inventory(home, proj);
+  assert.deepStrictEqual(about(hook(inv, '專案 SessionStart').providers.copilot), [P.COPILOT_OWN_WORDS.unknown]);
+  assert.ok(ids(inv, 'copilot').includes('copilot-hook-unknown'));
+  assert.deepStrictEqual(mcpNotes(inv), [P.copilotMcpTrust(null)], 'not known: said as not known, the same as the hook beside it');
+  assert.match(P.copilotMcpTrust(null), /讀不到它的信任清單.*不知道這個資料夾信任了沒/);
+  assert.ok(ids(inv, 'copilot').includes('copilot-folder-unknown') && !ids(inv, 'copilot').includes('copilot-folder-trust') && !ids(inv, 'copilot').includes('copilot-folder-trusted'), ids(inv, 'copilot').join(' '));
+  assert.strictEqual(inv.plain.groups.copilot.find((g) => g.id === 'copilot-folder-unknown').todo, true, 'something to look at: listed with what is to be done');
+  // the project's .gitignore brings the hooks file back into git's sight: the private hook is not written into it,
+  // and in a trusted folder the row says Copilot runs it all the same - not that it runs twice
+  trust([path.dirname(proj)]);
+  execFileSync('git', ['init', '-q'], { cwd: proj });
+  mk(path.join(proj, '.gitignore'), '!*.json\n!.github/**\n.claude/\n');
+  inv = A.inventory(home, proj);
+  const kept = hook(inv, '專案本機 SessionStart').providers.copilot;
+  assert.strictEqual(kept.status, 'blocked', kept.reasons.join(' | '));
+  assert.ok(kept.reasons.some((x) => /settings\.local\.json 的 hooks 不寫進去/.test(x)));
+  assert.deepStrictEqual(about(kept), [P.COPILOT_OWN_WORDS.unwritten]);
+  assert.deepStrictEqual(about(hook(inv, '專案 SessionStart').providers.copilot), [P.COPILOT_OWN_WORDS.twice], 'the project\'s own hook is written, and runs twice');
+  trust([]);
+  inv = A.inventory(home, proj);
+  assert.deepStrictEqual(about(hook(inv, '專案本機 SessionStart').providers.copilot), [], 'not trusted: Copilot runs nothing of it');
+});
+
+test('the ledger and the sync report say the same of a project hook on Copilot: a private hook the board fires itself, the hooks switch off, the MCP by the same list', () => {
+  const { execFileSync } = require('child_process');
+  const P = require('../lib/portability');
+  const hk = (command) => [{ hooks: [{ type: 'command', command }] }];
+  const home = tmp(), proj = tmp();
+  mk(path.join(proj, 'CLAUDE.md'), '# p\n');
+  mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({ hooks: { SessionStart: hk('echo start') } }));
+  mk(path.join(proj, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { Stop: hk('echo local-stop'), UserPromptSubmit: hk('echo local-ups'), PostToolUseFailure: hk('echo local-fail'), PreCompact: hk('echo local-compact') } }));
+  mk(path.join(proj, '.mcp.json'), JSON.stringify({ mcpServers: { probe: { command: 'node', args: ['x.js'] } } }));
+  const trust = (body) => mk(path.join(home, '.copilot', 'config.json'), '// managed automatically\n' + (typeof body === 'string' ? body : JSON.stringify({ trustedFolders: body })) + '\n');
+  // the hooks file is one git can see: the private hooks are not written into it
+  execFileSync('git', ['init', '-q'], { cwd: proj });
+  mk(path.join(proj, '.gitignore'), '!*.json\n!.github/**\n.claude/\n');
+  const OWN = /Copilot 信任這個資料夾|Copilot 的信任清單/;
+  const cell = (inv, name, p = 'copilot') => { const rows = inv.rows.filter((r) => r.kind === 'hook' && r.name === name); assert.strictEqual(rows.length, 1, name); return rows[0].providers[p]; };
+  const ledger = (inv, name) => [...cell(inv, name).reasons, ...cell(inv, name).notes].filter((x) => OWN.test(x));
+  // the report's label is "hook <source> settings <event>", the ledger's "<source> <event>"
+  const report = (r, name) => { const label = 'hook ' + name.replace(' ', ' settings ') + '：'; return r.degraded.filter((x) => x.startsWith(label) && OWN.test(x)).map((x) => x.slice(label.length)); };
+  const W = P.COPILOT_OWN_WORDS;
+  trust([proj]);
+  // the ledger first, with the switch off: no copy of the board's anywhere, so only Copilot's own run is said - never "twice"
+  let inv = A.inventory(home, proj, { hooks: false });
+  assert.deepStrictEqual(ledger(inv, '專案 SessionStart'), [W.unwritten]);
+  assert.deepStrictEqual(ledger(inv, '專案本機 UserPromptSubmit'), [W.unwritten], 'the board fires nothing with the switch off');
+  assert.deepStrictEqual(ledger(inv, '專案本機 PostToolUseFailure'), [], 'not known to run at all: nothing said');
+  assert.ok(!inv.plain.groups.copilot.some((g) => g.id === 'copilot-hook-twice' || g.id === 'copilot-hook-unmeasured'), 'no second run is spoken of');
+  assert.strictEqual(inv.plain.groups.copilot.find((g) => g.id === 'copilot-hook-unwritten').level, 'differs', 'drawn with what is different, not with what was brought over as it is');
+  assert.strictEqual(cell(inv, '專案 SessionStart').notes.includes(W.unwritten), true, 'a note: it does not change what the row already said');
+  let r = P.syncPortability(home, proj, { provider: 'copilot', hooks: false });
+  assert.deepStrictEqual(r.degraded.filter((x) => OWN.test(x)), [], 'and the report, which converts no hook, says nothing of a second run either');
+  // the switch on (as it is unless turned off): hook by hook, the two say the same
+  inv = A.inventory(home, proj);
+  r = P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.deepStrictEqual(r.errors, []);
+  const expected = { '專案 SessionStart': [W.twice], '專案本機 Stop': [W.unwritten], '專案本機 UserPromptSubmit': [W.twice], '專案本機 PostToolUseFailure': [W.unmeasured], '專案本機 PreCompact': [] };
+  for (const [name, want] of Object.entries(expected)) {
+    assert.deepStrictEqual(ledger(inv, name), want, 'ledger, ' + name);
+    assert.deepStrictEqual(report(r, name), want, 'report, ' + name);
+  }
+  // kept out of the file: said as not brought. Fired by the board (no file to be kept out of): not said so
+  const kept = /settings\.local\.json 的 hooks 不寫進去/;
+  assert.ok(cell(inv, '專案本機 Stop').status === 'blocked' && cell(inv, '專案本機 Stop').reasons.some((x) => kept.test(x)));
+  assert.ok(cell(inv, '專案本機 UserPromptSubmit').status !== 'blocked' && !cell(inv, '專案本機 UserPromptSubmit').reasons.some((x) => kept.test(x)), 'Copilot: the board fires it before the message is sent');
+  for (const p of ['codex', 'gemini']) assert.ok(cell(inv, '專案本機 UserPromptSubmit', p).reasons.some((x) => kept.test(x)), p + ': that one is a line of its hooks file, and is kept out');
+  for (const p of A.PROVIDERS) assert.ok(!cell(inv, '專案本機 PostToolUseFailure', p).reasons.some((x) => kept.test(x)), p + ': fired by the board for all three');
+  // ...and that is what the board does: the hooks it fires itself are read from every source, the private file too, whatever git sees
+  const BH = require('../lib/boardhooks');
+  assert.deepStrictEqual(BH.hooksFor(home, 'UserPromptSubmit', proj).map((h) => h.handler.command), ['echo local-ups']);
+  assert.deepStrictEqual(BH.hooksFor(home, 'PostToolUseFailure', proj).map((h) => h.handler.command), ['echo local-fail']);
+  // the project's MCP, by the same list: trusted, the ledger has a note and the report nothing; not trusted and not known, both say which
+  const mcpLedger = (v) => v.rows.filter((x) => x.kind === 'mcp').flatMap((x) => x.providers.copilot.notes).filter((x) => /Copilot 自己讀專案 \.mcp\.json/.test(x));
+  const mcpReport = (v) => v.degraded.filter((x) => /^MCP 專案 → Copilot：Copilot 自己讀專案的 \.mcp\.json（不用轉）/.test(x));
+  assert.deepStrictEqual(mcpLedger(inv), [P.copilotMcpTrust(true)]);
+  assert.deepStrictEqual(mcpReport(r), [], 'trusted: nothing is different, nothing is listed');
+  trust([]);
+  assert.deepStrictEqual(mcpLedger(A.inventory(home, proj)), [P.copilotMcpTrust(false)]);
+  assert.deepStrictEqual(mcpReport(P.syncPortability(home, proj, { provider: 'copilot' })), ['MCP 專案 → Copilot：Copilot 自己讀專案的 .mcp.json（不用轉），但資料夾要先信任過才載入']);
+  trust('{ nope');
+  assert.deepStrictEqual(mcpLedger(A.inventory(home, proj)), [P.copilotMcpTrust(null)]);
+  const unknown = mcpReport(P.syncPortability(home, proj, { provider: 'copilot' }));
+  assert.ok(unknown.length === 1 && /讀不到它的信任清單.*不知道這個資料夾信任了沒/.test(unknown[0]) && !/要先信任過才載入/.test(unknown[0]), unknown.join(' | '));
+  for (const p of ['codex', 'gemini']) assert.deepStrictEqual(mcpReport(P.syncPortability(home, proj, { provider: p })), [], p);
+});

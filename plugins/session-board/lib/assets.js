@@ -103,6 +103,9 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   const claudeDir = path.join(homeDir, '.claude');
   const modelMap = o.modelMap || {};
   const promptHooksOn = o.promptHooks !== false;
+  const hooksOn = o.hooks !== false;   // 設定的「轉過去的 hooks」: off, the board's own copy of a hook is not there (no file, nothing fired)
+  const cpTrust = cwd ? P.copilotTrusts(homeDir, cwd) : false;   // does Copilot trust this folder (its own list): true | false | null
+  const mcpTrustNote = P.copilotMcpTrust(cpTrust);
   // One model field on one row, per provider: mapped is degraded (capability
   // and cost are not equivalent), unknown/cleared pins nothing and says so.
   const modelRow = (row, model, kindLabel) => {
@@ -332,12 +335,19 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
           if (readsT) proxy(row, '腳本讀 transcript：shim 把 transcript_path 改指向 Claude 格式翻譯副本（看板對話由看板 log 即時產生，只到最後完成的一項；終端機 session 翻譯該家 transcript 檔，翻不出來退回原路徑並記進清冊）；副本是唯讀視圖，hook 寫回 transcript 不支援');
           if (label !== '個人' && label !== '專案' && label !== '專案本機') note(row, 'plugin scripts 指向看板快照副本，來源 plugin 刪掉或改名照跑');
           if (/mcp__/.test(matcher)) note(row, 'matcher 是 MCP 工具名：各家寫法會摺回 mcp__server__tool 對映，未知工具名會記進清冊');
+          // a project's own hook in a folder Copilot trusts: Copilot runs it by itself too (P.copilotOwnRun, the sync's own rule)
+          const own = cwd && (label === '專案' || label === '專案本機') ? P.copilotOwnRun({ event, handler: h, plugin: false, scope: 'project' }, cpTrust) : '';
           // a hook of settings.local.json (a private command) is not written into a hooks file git would list
           if (label === '專案本機' && cwd) for (const p of PROVIDERS) {
-            if (row.providers[p].status === 'blocked') continue;
+            if (row.providers[p].status === 'blocked' || P.boardFires(event, p)) continue;   // (fired by the board itself: no file to be kept out of)
             const dest = p === 'codex' ? path.join(cwd, '.codex', 'hooks.json') : p === 'copilot' ? path.join(cwd, '.github', 'hooks', P.MARK + '.json') : path.join(cwd, '.gemini', 'settings.json');
             if (openAt(dest)) block(row, '目的地 ' + dest + ' ' + openAt(dest) + '，settings.local.json 的 hooks 不寫進去（git 看得到這個檔，可能被 commit），轉不過去', [p]);
           }
+          // the sync's own rule (P.copilotOwnSay): the board's own copy is there unless it was kept out of git above, the
+          // hooks switch is off, or it is a prompt hook with that switch off - then only Copilot's own run is said
+          const carried = hooksOn && row.providers.copilot.status !== 'blocked' && !((type === 'prompt' || type === 'agent') && !promptHooksOn);
+          const say = P.copilotOwnSay(own, carried);
+          if (say) (carried ? degrade : note)(row, say, ['copilot']);
           note(row, 'Codex 第一次要在 /hooks 信任過才會跑，定義變了要再信任', ['codex']);
           rows.push(row);
         }
@@ -382,7 +392,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
             + ' 它用不了，專案層又沒有看板能寫的 Copilot MCP 檔（寫個人層會放大範圍），轉不過去', [p]);
           continue;
         }
-        note(row, 'Copilot 自己讀專案 .mcp.json，資料夾要先信任', [p]);
+        note(row, mcpTrustNote, [p]);
       }
       // The project's own .mcp.json, not in git as it is: none of its entries goes into a destination git lists -
       // the sync's own question, in its own words, and asked where the sync asks it: before the entry is converted
@@ -504,7 +514,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
           else rejectedQuiet.add(n);
         } else {
           block(row, P.MCP_ABOVE_TEXT.live, ['codex', 'gemini']);
-          if (cp === 'in') note(row, 'Copilot 自己讀專案 .mcp.json，資料夾要先信任', ['copilot']);
+          if (cp === 'in') note(row, mcpTrustNote, ['copilot']);
           else block(row, cp === 'unknown' ? P.MCP_ABOVE_TEXT.copilotNoRepo : P.MCP_ABOVE_TEXT.copilotOutside, ['copilot']);
         }
         rows.push(row);

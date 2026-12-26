@@ -2603,7 +2603,7 @@ function createServer(token, port, deps = {}) {
           // unless the caller names one - the ledger says which folder it used
           const cwd = String(q.get('cwd') || '') || (channels.list().filter((c) => c.cwd && !c.boardInternal).sort((a, b) => (b.lastActivity || 0) - (a.lastActivity || 0))[0] || {}).cwd || '';
           try { return send(res, 200, Object.assign({ ok: true }, Assets.inventory(channels.homeDir || os.homedir(), cwd,
-            { modelMap: pref('modelMap') || {}, promptHooks: pref('portabilityPromptHooks') !== false }))); }
+            { modelMap: pref('modelMap') || {}, promptHooks: pref('portabilityPromptHooks') !== false, hooks: pref('portabilityHooks') !== false }))); }
           catch (e) { return send(res, 500, { ok: false, error: '清冊讀不到：' + String((e && e.message) || e).slice(0, 160) }); }
         }
         if (p === '/api/assets/verify') return send(res, 200, { ok: true, job: verifyJob });

@@ -379,3 +379,36 @@ test('a link into a plugin\'s source while that plugin is installed: the install
   assert.strictEqual(theirs.providers.codex.level, 'lost', 'another plugin\'s skill of that name is not covered');
   assert.strictEqual(theirs.providers.copilot.level, 'ok', 'Copilot reads the project link itself');
 });
+
+// ---- Copilot runs a project's own hooks by itself, in a folder it trusts (2026-12-26) ----
+test('what is said of a project hook on Copilot: each sentence has its own answer, and only the one that changes nothing asks nothing', () => {
+  const W = P.COPILOT_OWN_WORDS;
+  assert.deepStrictEqual(Object.keys(W).sort(), ['twice', 'unknown', 'unmeasured', 'unwritten']);
+  const as = (text, sev, note) => Plain.classify('hook 專案 settings Stop：' + text, sev, note);
+  assert.deepStrictEqual([as(W.twice, 'degraded').id, as(W.twice, 'degraded').level], ['copilot-hook-twice', 'differs']);
+  assert.deepStrictEqual([as(W.unmeasured, 'degraded').id, as(W.unmeasured, 'degraded').level], ['copilot-hook-unmeasured', 'differs']);
+  assert.deepStrictEqual([as(W.unknown, 'degraded').id, as(W.unknown, 'degraded').level], ['copilot-hook-unknown', 'differs']);
+  assert.deepStrictEqual([as(W.unwritten, 'blocked', true).id, as(W.unwritten, 'blocked', true).level], ['copilot-hook-unwritten', 'differs']);
+  // no sentence of one is taken for another, by any entry of the catalogue
+  for (const [k, id] of [['twice', 'copilot-hook-twice'], ['unmeasured', 'copilot-hook-unmeasured'], ['unknown', 'copilot-hook-unknown'], ['unwritten', 'copilot-hook-unwritten']]) {
+    assert.deepStrictEqual(Plain.CATALOGUE.filter((c) => c.re.test('hook 專案 settings Stop：' + W[k])).map((c) => c.id), [id], k);
+  }
+  assert.ok(!Plain.CATALOGUE.find((c) => c.id === 'copilot-hook-unwritten').todo);
+  for (const id of ['copilot-hook-twice', 'copilot-hook-unmeasured', 'copilot-hook-unknown']) assert.match(Plain.CATALOGUE.find((c) => c.id === id).action, /~\/\.claude\/settings\.json/, id + ': says how to get one run');
+  assert.match(Plain.CATALOGUE.find((c) => c.id === 'copilot-hook-twice').action, /trustedFolders 拿掉.*MCP/, 'the other way out, and what it costs');
+  // the folder: asked to be trusted (and told what else that brings), or already trusted and nothing to do
+  const ask = Plain.classify('MCP 專案「x」：Copilot 自己讀專案 .mcp.json，資料夾要先信任', 'degraded', true);
+  const done = Plain.classify('MCP 專案「x」：Copilot 自己讀專案 .mcp.json，這個資料夾它已經信任', 'degraded', true);
+  assert.deepStrictEqual([ask.id, done.id, done.level], ['copilot-folder-trust', 'copilot-folder-trusted', 'same']);
+  assert.match(Plain.CATALOGUE.find((c) => c.id === 'copilot-folder-trust').action, /hook.*各跑一次/);
+  assert.ok(!Plain.CATALOGUE.find((c) => c.id === 'copilot-folder-trusted').todo);
+  // ...or the list could not be read: its own answer, something to look at, and how to find out
+  const unsure = Plain.classify('MCP 專案「x」：' + P.copilotMcpTrust(null), 'degraded', true);
+  assert.deepStrictEqual([unsure.id, unsure.todo], ['copilot-folder-unknown', true]);
+  assert.match(unsure.action, /copilot mcp list/);
+  // the three sentences about the folder are the converter's own, and each has one answer
+  for (const [trust, id] of [[true, 'copilot-folder-trusted'], [false, 'copilot-folder-trust'], [null, 'copilot-folder-unknown']]) {
+    assert.deepStrictEqual(Plain.CATALOGUE.filter((c) => c.re.test('MCP 專案「x」：' + P.copilotMcpTrust(trust))).map((c) => c.id), [id], String(trust));
+  }
+  assert.deepStrictEqual([ask.id, done.id], [Plain.classify('MCP 專案「x」：' + P.copilotMcpTrust(false), 'degraded', true).id, Plain.classify('MCP 專案「x」：' + P.copilotMcpTrust(true), 'degraded', true).id]);
+});

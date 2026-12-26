@@ -32,6 +32,9 @@ mk(path.join(HOME, '.claude.json'), JSON.stringify({ mcpServers: { 'ledger-mcp':
 mk(path.join(HOME, '.codex', 'skills', 'ledger-native', 'SKILL.md'), '---\nname: ledger-native\ndescription: written by hand for Codex\n---\nx\n');
 mk(path.join(PROJ, 'CLAUDE.md'), '# proj\n');
 mk(path.join(PROJ, '.mcp.json'), JSON.stringify({ mcpServers: { 'ledger-proj': { command: 'node', args: ['s.js'] } } }));
+// (0.106.11) a hook of the project's own, in a folder Copilot trusts by its own list: Copilot runs it by itself too, so it runs twice there
+mk(path.join(PROJ, '.claude', 'settings.json'), JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo proj-start' }] }] } }));
+mk(path.join(HOME, '.copilot', 'config.json'), '// managed automatically\n' + JSON.stringify({ trustedFolders: [PROJ] }) + '\n');
 mk(path.join(PROJ, '.claude', 'skills', 'ledger-proj-skill', 'SKILL.md'), '---\nname: ledger-proj-skill\ndescription: p\n---\nx\n');
 const SID = '11111111-2222-3333-4444-666666666666';
 fs.writeFileSync(path.join(CLAUDE, 'session-board', 'channels.json'), JSON.stringify([{ sessionId: SID, cwd: PROJ, title: 'open one', createdAt: Date.now() - 60000 }]));
@@ -90,6 +93,11 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     // what the board itself answers: the page is held to these figures, one by one
     const d = await p.evaluate(() => api('/api/assets').then((x) => x.data));
     assert.ok(d.plain, 'the answer carries the reader\'s ledger');
+    // (0.106.11) the hooks switch of the settings reaches the ledger: off, the board's own copy of a hook is not there, so the
+    // project hook Copilot runs by itself is not said to run twice
+    const off = await p.evaluate(async () => { await api('/api/config', { portabilityHooks: false }); try { return (await api('/api/assets')).data.plain.groups.copilot.map((g) => g.id); } finally { await api('/api/config', { portabilityHooks: true }); } });
+    assert.ok(off.includes('copilot-hook-unwritten') && !off.includes('copilot-hook-twice'), 'switch off: ' + off.join(' '));
+    assert.ok(d.plain.groups.copilot.some((g) => g.id === 'copilot-hook-twice'), 'switch on, as it is unless turned off: twice');
     assert.strictEqual(path.resolve(d.cwd), path.resolve(PROJ), 'the project read is the made-up one');
     assert.ok(d.total >= 10, 'the made-up assets are in the ledger: ' + d.total);
     assert.strictEqual(await p.evaluate(() => document.querySelector('#setAssets').textContent), '資產轉換清冊');
@@ -108,7 +116,7 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
         let bg = getComputedStyle(document.body).backgroundColor; for (let e = btn.parentElement; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') { bg = c; break; } }
         return { text: body.innerText, pressed: [...box.querySelectorAll('.seg button[aria-pressed="true"]')].map((x) => x.textContent), heads,
           lines: [...body.querySelector('.auth-row').querySelectorAll('.ar-x, .hint')].map((x) => x.textContent),
-          cards: cards.map((r) => ({ title: r.querySelector('.ar-x').textContent, act: [...r.querySelectorAll(':scope > .ar-t > .hint')].find((x) => x.querySelector('b')).textContent, rows: r.querySelectorAll('details .auth-row').length, names: [...r.querySelectorAll('details .auth-row .ar-x')].map((x) => x.textContent) })),
+          cards: cards.map((r) => ({ under: (() => { let e = r; while (e.parentElement && e.parentElement !== body) e = e.parentElement; let h = e.previousElementSibling; while (h && h.tagName !== 'H3') h = h.previousElementSibling; return h ? h.textContent : ''; })(), title: r.querySelector('.ar-x').textContent, act: [...r.querySelectorAll(':scope > .ar-t > .hint')].find((x) => x.querySelector('b')).textContent, rows: r.querySelectorAll('details .auth-row').length, names: [...r.querySelectorAll('details .auth-row .ar-x')].map((x) => x.textContent) })),
           records: [...body.querySelectorAll(':scope > details')].filter((x) => /（\d+ 項/.test(x.querySelector('summary').textContent)).flatMap((x) => [...x.querySelectorAll('.auth-row .hint')].map((h) => h.textContent)).filter((x) => x.startsWith('轉換紀錄：')),
           native: [...body.querySelectorAll(':scope > details .auth-row')].filter((r) => r.querySelector('.ar-x').textContent.startsWith('ledger-native（')).map((r) => [...r.querySelectorAll('.hint')].map((h) => h.textContent)),
           over: over.slice(0, 5).map((x) => x.tagName + '.' + x.className + ' ' + x.textContent.slice(0, 30)), btn: getComputedStyle(btn).backgroundColor, bg, kinds: [...body.querySelectorAll(':scope > details > summary')].map((x) => x.textContent) };
@@ -139,6 +147,18 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
         assert.strictEqual(c.rows, new Set(g.items.map((i) => i[0])).size, W + ' / ' + g.title + ': the assets behind it');
         for (const i of new Set(g.items.map((x) => x[0]))) assert.ok(c.names.some((n) => n.startsWith(d.rows[i].name + '（')), W + ' / ' + g.title + ': ' + d.rows[i].name);
       }
+      // (0.106.11) the project hook that runs twice on Copilot: its own card under Copilot, with the two ways to get one run and the hook
+      // behind it; the folder is trusted, so its MCP is no longer a thing to do; and the other two providers say nothing of either
+      const TWICE = '這條 hook 在 Copilot 每次會跑兩次', TRUSTED = '專案的 MCP：Copilot 自己會讀', ASK = 'Copilot 要先信任這個資料夾，才會讀專案的 MCP';
+      if (who === 'copilot') {
+        const c = m.cards.find((x) => x.title === TWICE + '（1 項）');
+        assert.ok(c, 'the card is drawn: ' + m.cards.map((x) => x.title).join(' / '));
+        assert.ok(/~\/\.claude\/settings\.json/.test(c.act) && /trustedFolders 拿掉/.test(c.act), c.act);
+        assert.deepStrictEqual(c.names.map((n) => n.replace(/（.*$/, '')), ['專案 SessionStart']);
+        assert.ok(c.under.startsWith('帶過去但不一樣的（'), 'under the part for what differs: ' + c.under);
+        assert.ok(m.cards.every((x) => x.under), 'every card sits under a heading');
+        assert.ok(m.cards.some((x) => x.title.startsWith(TRUSTED + '（')) && !m.text.includes(ASK), 'the trusted folder is not asked for again');
+      } else assert.ok(!m.text.includes(TWICE) && !m.text.includes(TRUSTED) && !m.text.includes(ASK), W + ': nothing of Copilot\'s folder here');
       // every asset can be looked up by kind, and the made-up ones are named on the page
       assert.strictEqual(m.kinds.filter((k) => /（\d+ 項/.test(k)).reduce((n, k) => n + Number(k.match(/（(\d+) 項/)[1]), 0), d.total, W + ': the kinds add up to every asset');
       for (const name of ['ledger-skill', 'ledger-agent', 'ledger-command', 'ledger-mcp', 'ledger-proj', 'ledger-proj-skill']) assert.ok(m.text.includes(name), W + ': ' + name + ' is on the page');

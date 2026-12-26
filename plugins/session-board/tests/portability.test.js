@@ -1254,3 +1254,227 @@ test('project settings env cannot repoint a provider config home, settings.local
   mk(path.join(home, '.claude', 'settings.json'), JSON.stringify({ env: { CODEX_HOME: path.join(home, 'my-codex') } }));
   assert.strictEqual(P.envFor(home, proj, 'codex').CODEX_HOME, path.join(home, 'my-codex'), 'personal CODEX_HOME kept');
 });
+
+// ---- Copilot runs a project's own hooks by itself, in a folder it trusts (2026-12-26) ----
+// Measured on Copilot CLI 1.0.129, started the way the board starts it (--headless --stdio), in throwaway projects:
+// with the folder (or one above it) in trustedFolders of ~/.copilot/config.json the six common events of
+// .claude/settings.json each ran once next to the one run of the hooks file in .github/hooks; with nothing trusted
+// that file ran alone. The board writes the same file either way and says, from that list, what runs twice.
+const hk = (command, matcher, more) => [Object.assign(matcher ? { matcher } : {}, { hooks: [Object.assign({ type: 'command', command }, more || {})] })];
+// Copilot's own file, as Copilot writes it: comment lines first
+const copilotConfig = (home, body) => mk(path.join(home, '.copilot', 'config.json'), '// User settings belong in settings.json.\n// This file is managed automatically.\n' + (typeof body === 'string' ? body : JSON.stringify(body, null, 2)) + '\n');
+// what a converted hooks file holds, as "event command" (the command read back out of the shim's base64)
+const writtenHooks = (file) => {
+  let j; try { j = JSON.parse(read(file)); } catch (e) { return null; }
+  const out = [];
+  const walk = (ev, x) => {
+    if (Array.isArray(x)) return x.forEach((y) => walk(ev, y));
+    if (!x || typeof x !== 'object') return;
+    if (typeof x.command === 'string') { const m = /--command ([A-Za-z0-9+\/=]+)/.exec(x.command); out.push(ev + ' ' + (m ? Buffer.from(m[1], 'base64').toString('utf8') : '(no command)')); return; }
+    for (const v of Object.values(x)) walk(ev, v);
+  };
+  for (const [ev, list] of Object.entries(j.hooks || {})) walk(ev, list);
+  return out.sort();
+};
+const OWN_SAID = /Copilot 信任這個資料夾|Copilot 的信任清單/;
+const ownProject = (hooks, local) => {
+  const home = tmp(), proj = tmp();
+  mk(path.join(proj, 'CLAUDE.md'), '# p\n');
+  mk(path.join(proj, '.claude', 'settings.json'), JSON.stringify({ hooks }));
+  if (local) mk(path.join(proj, '.claude', 'settings.local.json'), JSON.stringify({ hooks: local }));
+  return { home, proj, gh: path.join(proj, '.github', 'hooks', P.MARK + '.json') };
+};
+const saidOf = (r, word) => r.degraded.filter((x) => x.endsWith('：' + P.COPILOT_OWN_WORDS[word])).map((x) => x.slice(0, -P.COPILOT_OWN_WORDS[word].length - 1)).sort();
+
+test('copilotTrusts: the folder or one above it in Copilot\'s own list; no file is "nothing trusted", a file that cannot be read is "not known"', () => {
+  const home = tmp(), proj = tmp();
+  const inside = path.join(proj, 'sub', 'deep');
+  fs.mkdirSync(inside, { recursive: true });
+  assert.strictEqual(P.copilotTrusts(home, proj), false, 'Copilot never started: no file');
+  copilotConfig(home, { firstLaunchAt: '2026-12-01T00:00:00.000Z' });
+  assert.strictEqual(P.copilotTrusts(home, proj), false, 'a file with no list (the comment lines do not stop the read)');
+  copilotConfig(home, { trustedFolders: [] });
+  assert.strictEqual(P.copilotTrusts(home, proj), false);
+  copilotConfig(home, { trustedFolders: [proj] });
+  assert.strictEqual(P.copilotTrusts(home, proj), true, 'the folder itself');
+  assert.strictEqual(P.copilotTrusts(home, inside), true, 'a folder under a trusted one');
+  assert.strictEqual(P.copilotTrusts(home, proj + '2'), false, 'a neighbour whose name starts the same');
+  assert.strictEqual(P.copilotTrusts(home, path.dirname(proj)), false, 'the folder above is not trusted by it');
+  assert.strictEqual(P.copilotTrusts(home, ''), false, 'no folder asked about');
+  copilotConfig(home, { trustedFolders: [tmp(), inside] });
+  assert.strictEqual(P.copilotTrusts(home, proj), false, 'only a subfolder and another folder are listed');
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    copilotConfig(home, { trustedFolders: [proj.toUpperCase()] });
+    assert.strictEqual(P.copilotTrusts(home, proj), true, 'spelled in another case, on a filesystem that does not tell');
+  }
+  copilotConfig(home, { trustedFolders: [null, 7, '', {}] });
+  assert.strictEqual(P.copilotTrusts(home, proj), false, 'entries that are not folders');
+  // not known: never "trusted", never "not trusted"
+  copilotConfig(home, '{ "trustedFolders": [');
+  assert.strictEqual(P.copilotTrusts(home, proj), null, 'cut short');
+  copilotConfig(home, { trustedFolders: proj });
+  assert.strictEqual(P.copilotTrusts(home, proj), null, 'a list that is not a list');
+  copilotConfig(home, '[]');
+  assert.strictEqual(P.copilotTrusts(home, proj), null, 'not an object');
+});
+
+test('copilotOwnRun: nothing in a folder Copilot does not trust, nothing for a personal hook or a plugin\'s; twice only for what was measured', () => {
+  const own = (event, more, o, trust) => P.copilotOwnRun(Object.assign({ event, matcher: '', handler: Object.assign({ type: 'command', command: 'echo x' }, more || {}), plugin: false, scope: 'project' }, o || {}), trust === undefined ? true : trust);
+  for (const ev of ['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']) {
+    assert.strictEqual(own(ev), 'twice', ev);
+    assert.strictEqual(own(ev, { once: true, if: 'Bash(rm *)', async: true, shell: 'powershell', timeout: 5, statusMessage: 's' }), 'twice', ev + ': whatever else the hook carries');
+    assert.strictEqual(own(ev, null, null, false), '', ev + ': the folder is not trusted');
+    assert.strictEqual(own(ev, null, null, null), 'unknown', ev + ': the list could not be read');
+    assert.strictEqual(own(ev, null, { scope: 'personal' }), '', ev + ': a personal hook');
+    assert.strictEqual(own(ev, null, { plugin: true }), '', ev + ': a plugin\'s hook');
+    assert.strictEqual(own(ev, null, { scope: 'personal' }, null), '', ev + ': a personal hook, list unread');
+    for (const type of ['prompt', 'agent', 'http']) assert.strictEqual(own(ev, { type }), 'unmeasured', ev + ' ' + type);
+  }
+  for (const ev of ['PreCompact', 'SubagentStart', 'SubagentStop', 'PermissionRequest', 'Notification', 'PostToolUseFailure']) {
+    assert.strictEqual(own(ev), 'unmeasured', ev);
+    assert.strictEqual(own(ev, null, null, false), '', ev + ': not trusted');
+  }
+  assert.strictEqual(P.copilotOwnRun(null, true), '');
+  assert.strictEqual(P.copilotOwnRun({ event: 'Stop', scope: 'project' }, true), '', 'no handler');
+});
+
+test('copilot: the hooks file is the same whether Copilot trusts the folder or not; only a trusted folder is said to run its hooks twice', () => {
+  const hooks = {
+    Stop: [...hk('echo stop'), { hooks: [{ type: 'prompt', prompt: '檢查一下' }] }],
+    SessionEnd: hk('echo end'), SessionStart: hk('echo start'),
+    PreToolUse: [...hk('echo bash', 'Bash'), ...hk('echo edit', 'Edit|Write')],
+    PostToolUse: hk('echo post', 'Bash'), PreCompact: hk('echo compact'),
+    UserPromptSubmit: hk('echo ups'), PostToolUseFailure: hk('echo fail'),
+  };
+  const all = ['agentStop echo stop', 'agentStop (no command)', 'sessionEnd echo end', 'sessionStart echo start', 'preToolUse echo bash', 'preToolUse echo edit',
+    'postToolUse echo post', 'preCompact echo compact'].sort();
+  const setUp = () => {
+    const x = ownProject(hooks, { Stop: hk('echo local-stop') });
+    mk(path.join(x.home, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: hk('echo personal-stop') } }));
+    const plug = path.join(x.home, 'ownplug');
+    mk(path.join(plug, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { Stop: hk('echo plugin-stop') } }));
+    mk(path.join(x.home, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'ownplug@m': [{ scope: 'project', projectPath: x.proj, installPath: plug }] } }));
+    return x;
+  };
+  const written = [...all, 'agentStop echo local-stop', 'agentStop echo plugin-stop'].sort();
+  // not trusted (Copilot has no file yet; then a file that lists other folders)
+  const a = setUp();
+  let r = P.syncPortability(a.home, a.proj, { provider: 'copilot' });
+  assert.deepStrictEqual(r.errors, []);
+  assert.deepStrictEqual(writtenHooks(a.gh), written, 'UserPromptSubmit and PostToolUseFailure are fired by the board, as before');
+  assert.deepStrictEqual([...r.degraded, ...r.skipped, ...(r.proxy || [])].filter((x) => OWN_SAID.test(x)), [], 'Copilot runs none of them by itself: nothing to say');
+  copilotConfig(a.home, { trustedFolders: [tmp()] });
+  r = P.syncPortability(a.home, a.proj, { provider: 'copilot' });
+  assert.deepStrictEqual(r.degraded.filter((x) => OWN_SAID.test(x)), []);
+  // trusted
+  const b = setUp();
+  copilotConfig(b.home, { trustedFolders: [b.proj] });
+  r = P.syncPortability(b.home, b.proj, { provider: 'copilot' });
+  assert.deepStrictEqual(r.errors, []);
+  assert.deepStrictEqual(writtenHooks(b.gh), written, 'nothing is left out of the board\'s file');
+  // the labels are the converter's ("hook <source> <event>（matcher）"); the two hooks on Stop share one
+  assert.deepStrictEqual(saidOf(r, 'twice'), ['hook 專案 settings Stop', 'hook 專案本機 settings Stop', 'hook 專案 settings SessionEnd', 'hook 專案 settings SessionStart',
+    'hook 專案 settings PreToolUse（Bash）', 'hook 專案 settings PreToolUse（Edit|Write）', 'hook 專案 settings PostToolUse（Bash）', 'hook 專案 settings UserPromptSubmit'].sort());
+  assert.deepStrictEqual(saidOf(r, 'unmeasured'), ['hook 專案 settings Stop', 'hook 專案 settings PreCompact', 'hook 專案 settings PostToolUseFailure'].sort(),
+    'the prompt hook and the events nobody fired are not claimed to run twice');
+  assert.deepStrictEqual(r.degraded.filter((x) => OWN_SAID.test(x) && /personal|個人|ownplug/.test(x)), [], 'the personal hook and the plugin\'s are not Copilot\'s to read');
+  assert.deepStrictEqual(writtenHooks(path.join(b.home, '.copilot', 'hooks', P.MARK + '.json')), ['agentStop echo personal-stop']);
+  // the other two providers read nothing of .claude by themselves
+  for (const p of ['codex', 'gemini']) assert.deepStrictEqual(P.syncPortability(b.home, b.proj, { provider: p }).degraded.filter((x) => OWN_SAID.test(x)), [], p + ' says nothing about Copilot');
+  // a folder above it is trusted: the same
+  const c = setUp();
+  copilotConfig(c.home, { trustedFolders: [path.dirname(c.proj)] });
+  assert.strictEqual(saidOf(P.syncPortability(c.home, c.proj, { provider: 'copilot' }), 'twice').length, 8);
+  // the list cannot be read: neither "twice" nor silence
+  const d = setUp();
+  copilotConfig(d.home, 'not json');
+  r = P.syncPortability(d.home, d.proj, { provider: 'copilot' });
+  assert.deepStrictEqual(writtenHooks(d.gh), written);
+  assert.strictEqual(saidOf(r, 'twice').length + saidOf(r, 'unmeasured').length, 0);
+  assert.strictEqual(saidOf(r, 'unknown').length, 10, r.degraded.filter((x) => OWN_SAID.test(x)).join(' | '));
+});
+
+test('copilot: a private hook kept out of a hooks file git can see is not said to run twice - Copilot\'s own run is the only one left', () => {
+  const { home, proj, gh } = ownProject({ Stop: hk('echo stop') },
+    { Stop: hk('echo local-stop'), PreCompact: hk('echo local-compact'), UserPromptSubmit: hk('echo local-ups') });
+  copilotConfig(home, { trustedFolders: [proj] });
+  require('child_process').execFileSync('git', ['init', '-q'], { cwd: proj });
+  // out of git's sight (the board keeps the file out itself): everything is written, everything runs twice
+  let r = P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.deepStrictEqual(writtenHooks(gh), ['agentStop echo local-stop', 'agentStop echo stop', 'preCompact echo local-compact']);
+  assert.deepStrictEqual(saidOf(r, 'twice'), ['hook 專案 settings Stop', 'hook 專案本機 settings Stop', 'hook 專案本機 settings UserPromptSubmit'].sort());
+  assert.deepStrictEqual(saidOf(r, 'unmeasured'), ['hook 專案本機 settings PreCompact']);
+  assert.deepStrictEqual(saidOf(r, 'unwritten'), []);
+  // the project's .gitignore brings the file back: the private hooks are not written into it
+  mk(path.join(proj, '.gitignore'), '!*.json\n!.github/**\n.claude/\n');
+  r = P.syncPortability(home, proj, { provider: 'copilot' });
+  assert.deepStrictEqual(writtenHooks(gh), ['agentStop echo stop'], 'the project\'s own hook only');
+  assert.deepStrictEqual(saidOf(r, 'twice'), ['hook 專案 settings Stop', 'hook 專案本機 settings UserPromptSubmit'].sort(),
+    'the project\'s hook still runs twice; the private UserPromptSubmit is fired by the board, which needs no file');
+  assert.deepStrictEqual(saidOf(r, 'unwritten'), ['hook 專案本機 settings Stop'], 'the private Stop: Copilot\'s own run, and no copy');
+  assert.deepStrictEqual(saidOf(r, 'unmeasured'), [], 'nothing is said of a second run that cannot happen');
+  // the same lines, asked twice: nothing more is taken out
+  const lines = ['hook 專案本機 settings Stop：' + P.COPILOT_OWN_WORDS.twice, 'hook 專案 settings Stop：' + P.COPILOT_OWN_WORDS.twice, 'hook 專案本機 settings PreCompact：' + P.COPILOT_OWN_WORDS.unknown, 'something else'];
+  P.copilotOwnUnwritten(lines); P.copilotOwnUnwritten(lines);
+  assert.deepStrictEqual(lines, ['hook 專案本機 settings Stop：' + P.COPILOT_OWN_WORDS.unwritten, 'hook 專案 settings Stop：' + P.COPILOT_OWN_WORDS.twice, 'something else']);
+});
+
+test('underFolder: by where the folders really are - a drive\'s root, a junction or symlink either way; a folder beside it with a longer name is not under it', () => {
+  const root = tmp(), real = path.join(root, 'RealProj'), link = path.join(root, 'linkproj');
+  fs.mkdirSync(path.join(real, 'sub', '..odd'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'RealProj-2'), { recursive: true });
+  fs.symlinkSync(real, link, 'junction');   // (a junction on Windows - no rights needed; a symlink elsewhere)
+  assert.strictEqual(P.underFolder(real, real), true);
+  assert.strictEqual(P.underFolder(real, path.join(real, 'sub')), true);
+  assert.strictEqual(P.underFolder(path.join(real, 'sub'), path.join(real, 'sub', '..odd')), true, 'a name that starts with two dots is still a folder under it');
+  assert.strictEqual(P.underFolder(path.join(real, 'sub'), real), false, 'the folder above is not under');
+  assert.strictEqual(P.underFolder(real, path.join(root, 'RealProj-2')), false, 'a longer name beside it');
+  assert.strictEqual(P.underFolder(path.parse(real).root, path.join(real, 'sub')), true, 'the root is above everything on it');
+  assert.strictEqual(P.underFolder(real, link), true, 'opened through the link, the real path listed');
+  assert.strictEqual(P.underFolder(link, real), true, 'and the other way round');
+  assert.strictEqual(P.underFolder(real, path.join(link, 'sub')), true);
+  assert.strictEqual(P.underFolder(real + path.sep, real), true, 'a separator at the end');
+  assert.strictEqual(P.underFolder(path.join(root, 'not-there'), real), false);
+  if (process.platform === 'win32') {
+    assert.strictEqual(P.underFolder(real.toUpperCase(), path.join(real, 'sub')), true, 'another case');
+    assert.strictEqual(P.underFolder(real.split(path.sep).join('/'), real), true, 'forward slashes');
+    const other = real[0].toLowerCase() === 'c' ? 'D:\\' : 'C:\\';
+    assert.strictEqual(P.underFolder(other, real), false, 'another drive');
+  }
+  // and Copilot's list is read with it
+  const home = tmp();
+  for (const [list, cwd, want] of [[[path.parse(real).root], real, true], [[real], link, true], [[link], path.join(real, 'sub'), true], [[path.join(root, 'RealProj-2')], real, false], [[path.join(real, 'sub')], real, false]]) {
+    copilotConfig(home, { trustedFolders: list });
+    assert.strictEqual(P.copilotTrusts(home, cwd), want, JSON.stringify(list) + ' / ' + cwd);
+  }
+});
+
+test('copilotOwnSay and boardFires: the one rule for what is said of a project hook on Copilot, with the board\'s own copy there and not', () => {
+  const W = P.COPILOT_OWN_WORDS;
+  assert.deepStrictEqual(['twice', 'unmeasured', 'unknown', ''].map((own) => P.copilotOwnSay(own, true)), [W.twice, W.unmeasured, W.unknown, '']);
+  assert.deepStrictEqual(['twice', 'unmeasured', 'unknown', ''].map((own) => P.copilotOwnSay(own, false)), [W.unwritten, '', '', ''], 'no copy: only what is known to run is said');
+  const fired = (p) => Object.keys(P.HOOK_EVENTS).filter((e) => P.boardFires(e, p)).sort();
+  assert.deepStrictEqual(fired('copilot'), ['PostToolUseFailure', 'UserPromptSubmit']);
+  assert.deepStrictEqual(fired('codex'), ['Notification', 'PostToolUseFailure']);
+  assert.deepStrictEqual(fired('gemini'), ['PostToolUseFailure']);
+  // what the board fires is what the converter does not write: no provider's own name for the event in the hooks file
+  for (const p of ['codex', 'gemini']) for (const e of fired(p)) assert.ok(!P.HOOK_EVENTS[e][p], p + ' ' + e);
+  assert.strictEqual(P.copilotMcpTrustLine(true), '');
+  assert.match(P.copilotMcpTrustLine(false), /要先信任過才載入/);
+  assert.match(P.copilotMcpTrustLine(null), /不知道這個資料夾信任了沒/);
+});
+
+test('copilot: a .mcp.json at the repository\'s root, read by Copilot from a folder under it - listed only while the folder is not known to be trusted', () => {
+  const home = tmp(), repo = tmp(), proj = path.join(repo, 'work');
+  mk(path.join(proj, 'CLAUDE.md'), '# p\n');
+  mk(path.join(repo, '.mcp.json'), JSON.stringify({ mcpServers: { above: { command: 'node', args: ['x.js'] } } }));
+  require('child_process').execFileSync('git', ['init', '-q'], { cwd: repo });
+  const line = (r) => r.degraded.filter((x) => /^MCP 上層（.*「above」→ Copilot：Copilot 自己會從工作資料夾往上讀到 repo 根目錄的 \.mcp\.json（不用轉）/.test(x));
+  let got = line(P.syncPortability(home, proj, { provider: 'copilot' }));
+  assert.ok(got.length === 1 && /，但資料夾要先信任過才載入$/.test(got[0]), got.join(' | '));
+  copilotConfig(home, { trustedFolders: [repo] });
+  assert.deepStrictEqual(line(P.syncPortability(home, proj, { provider: 'copilot' })), [], 'trusted (from the folder above): nothing is different');
+  copilotConfig(home, 'not json');
+  got = line(P.syncPortability(home, proj, { provider: 'copilot' }));
+  assert.ok(got.length === 1 && /不知道這個資料夾信任了沒$/.test(got[0]), got.join(' | '));
+});
