@@ -831,8 +831,8 @@ function syncSkills(homeDir = os.homedir()) {
       const { fields } = P.parseFrontmatter(skillText);
       const noAuto = fields['disable-model-invocation'] !== undefined
         && String(fields['disable-model-invocation']) !== 'false';
-      if (noAuto) report.proxy.push('skill ' + s.outName + '：disable-model-invocation 在 Codex 寫成 agents/openai.yaml 的 allow_implicit_invocation: false（Copilot／Gemini 讀同一份 skill 資料夾，沒有對應、可能自動觸發）');
-      if (fields['allowed-tools'] !== undefined) report.degraded.push('skill ' + s.outName + '：allowed-tools 限制不帶過去，工具範圍變寬');
+      if (noAuto) report.proxy.push('skill ' + s.outName + '：disable-model-invocation 在 Codex 寫成 agents/openai.yaml 的 allow_implicit_invocation: false（Copilot 讀同一份 skill 資料夾，它自己認這個欄位；Gemini 沒有對應、可能自動觸發）');
+      if (fields['allowed-tools'] !== undefined) report.degraded.push('skill ' + s.outName + '：allowed-tools 不帶過去（在 Claude 是「這幾個工具不用再問」的預先核准，不是限制），那家用到工具時照它自己的授權設定問你');
       const fp = skillFingerprint(s.dir, root) + ':' + s.outName + ':' + (noAuto ? 'noauto' : '');
       let mark = null; try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
       if (mark && mark.fingerprint === fp && mark.from === s.dir) { report.unchanged.push(s.outName); continue; }

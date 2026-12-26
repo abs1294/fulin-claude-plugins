@@ -7440,59 +7440,164 @@ async function drawSettings() {
     {
       const lwrap = el('div', 'auth-list acct-list'); pane.append(lwrap);   // same list classes as the accounts box: the ledger rows keep their spacing and phone wrap
       const lh = el('h3', '', '資產轉換清冊'); lh.style.marginTop = '16px'; lh.id = 'setAssets'; lwrap.append(lh);
-      lwrap.append(el('div', 'hint', '你的 skills、agents、commands、hooks、MCP、settings、輸出風格和 CLAUDE.md，逐項登記來源和轉換狀態。來源由資產原始出處判定（手寫在哪家、哪家就是來源），轉換產物不回寫來源：例如手寫的 Codex skill 來源是 Codex，會轉去 Claude／Copilot／Gemini，每列都明說來源。狀態：綠＝冒煙驗證通過、藍＝轉了未驗、紫＝看板代行、黃＝降級、紅＝轉不過去（紅的都是物理限制：那家沒有這個事件／設定，或要重新登入，原因寫在列裡）。巢狀的 agents／commands／skills 會攤平加前綴、同名改名並存，對映寫在列裡。點一列看原因。'));
+      lwrap.append(el('div', 'hint', '你的 skills、agents、指令、hooks、MCP、設定和記憶，換到別家 AI 時各會怎樣。先選要看哪一家，由上往下是：要你動手的、帶不過去的、帶過去但不一樣的、看板替你做的、不用帶的。每一種都寫了實際上會怎樣、你要不要處理。'));
       const lbox = el('div'); lwrap.append(lbox);
       const WORD = { codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
-      const DOT = { verified: 'var(--green)', converted: 'var(--accent)', proxy: 'var(--blue)', degraded: 'var(--amber)', blocked: 'var(--red)' };
-      const STAT = { verified: '驗證通過', converted: '轉了未驗', proxy: '看板代行', degraded: '降級', blocked: '轉不過去' };
+      // The reader's four answers (lib/assetplain.js, 2026-12-24), not the
+      // converter's five statuses: 56 "cannot cross" plugins were 48 installed
+      // in another project and 8 switched off - nothing lost, nothing to do.
+      const LV = { ok: '會帶過去', differs: '帶過去但不一樣', lost: '帶不過去', na: '不用帶' };
+      const DOT = { ok: 'var(--green)', differs: 'var(--amber)', lost: 'var(--red)', na: 'var(--faint)' };
       const KIND = { skill: 'Skills', agent: 'Agents', command: 'Commands', hook: 'Hooks', mcp: 'MCP', settings: 'Settings', 'output-style': '輸出風格', 'claude-md': 'CLAUDE.md', memory: 'Memory', plugin: 'Plugins', 'unknown-tool': '未知工具名', transcript: 'Transcript 翻譯', lsp: 'LSP', monitor: 'Monitors', workflow: 'Workflows', bin: 'bin 執行檔', theme: 'Themes', channel: 'Channels', 'plugin-settings': 'Plugin settings', 'user-config': 'userConfig', 'plugin-data': 'Plugin 資料', keybindings: 'Keybindings', worktreeinclude: '.worktreeinclude', 'statusline-script': 'StatusLine 腳本', 'plugin-part': 'Plugin 零件（跳過）' };
+      let pick = 'codex';   // which provider the reader is looking at; kept across redraws
+      const dotLine = (color, text) => { const line = el('div', 'hint'); const dot = el('span', '', '● '); dot.style.color = color; dot.setAttribute('aria-hidden', 'true'); line.append(dot, text); return line; };
       const drawLedger = async () => {
         lbox.textContent = '讀取清冊中…';
         const x = await api('/api/assets').catch(() => ({ ok: false, data: {} }));
         lbox.textContent = '';
         if (!x.ok) { lbox.append(el('p', 'hint', '清冊讀不到')); return; }
         const d = x.data;
-        const sum = el('div', 'hint', '共 ' + d.total + ' 項' + (d.cwd ? '（專案層看的是 ' + d.cwd + '）' : '') + '。' + ['codex', 'copilot', 'gemini'].map((p) => {
-          const s = d.summary[p];
-          return WORD[p] + '：驗證通過 ' + s.verified + '、轉了未驗 ' + s.converted + '、看板代行 ' + (s.proxy || 0) + '、降級 ' + s.degraded + '、轉不過去 ' + s.blocked;
-        }).join('；') + '。');
-        lbox.append(sum);
-        // smoke verification: one short conversation per provider, said plainly
-        const vrow = el('div', 'pathrow');
-        for (const p of ['codex', 'copilot', 'gemini']) {
-          const v = d.verify && d.verify[p];
-          const b = el('button', 'btn', '驗證 ' + WORD[p] + (v ? '（上次 ' + new Date(v.at).toLocaleString('zh-TW', { hour12: false }) + '）' : ''));
-          b.type = 'button';
-          b.title = '種測試 skill／agent／deny hook／MCP／注入，開臨時對話逐項驗，會花一小段 ' + WORD[p] + ' 額度（幾千 token）';
-          b.addEventListener('click', async () => {
-            b.disabled = true; say('驗證 ' + WORD[p] + ' 中：種測試資產、同步、開臨時對話逐項驗，會花一小段額度');
+        if (!d.plain) { lbox.append(el('p', 'hint', '看板程式還是舊版，重開看板之後這裡才會換成新的清冊。')); }
+        if (d.plain) {   // the model mapping below is drawn either way
+        const seg = el('div', 'seg'); seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', '看哪一家');
+        const body = el('div');
+        // one asset in a cause group: its name, what was said about it, where it is. What was said is the converter's own
+        // record, in its own words (hook events, file names): marked as such, so it is not read as something to act on
+        // (2026-12-25: a page test read "stdio proxy" in a line that looked like the rest).
+        const RECORD = '轉換紀錄：', RECORD_NOTE = '每一項底下標「轉換紀錄」的那一行，是看板記下它怎麼轉的技術細節，給要查原因的人看，不用讀懂。要不要處理，只看上面「你要做的」那一句。';
+        const itemRow = (r, texts) => {
+          const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+          t.append(el('div', 'ar-x', r.name + '（' + r.scope + '・' + (KIND[r.kind] || r.kind) + '）'));
+          for (const s of texts) t.append(el('div', 'hint', RECORD + s));
+          t.append(el('div', 'hint', r.source));
+          row.append(t); return row;
+        };
+        // one cause: what it is, what it means in practice, what to do; the assets behind it open on demand
+        const groupCard = (g) => {
+          const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+          t.append(el('div', 'ar-x', g.title + '（' + g.count + ' 項）'));
+          t.append(el('div', 'hint', g.effect));
+          const act = el('div', 'hint'); act.append(el('b', '', '你要做的：'), g.action); t.append(act);
+          const det = el('details', 'acct-more'); det.append(el('summary', '', '看是哪 ' + g.count + ' 項'));
+          let built = false;
+          det.addEventListener('toggle', () => {
+            if (!det.open || built) return; built = true;
+            const by = new Map();
+            for (const [i, k, n] of g.items) { const st = d.rows[i].providers[pick]; if (!by.has(i)) by.set(i, []); by.get(i).push(k === 'r' ? st.reasons[n] : st.notes[n]); }
+            det.append(el('div', 'hint', RECORD_NOTE));
+            for (const [i, texts] of by) det.append(itemRow(d.rows[i], texts));
+          });
+          t.append(det); row.append(t); return row;
+        };
+        const paint = () => {
+          for (const b of seg.children) { const on = b.dataset.v === pick; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+          body.textContent = '';
+          const s = d.plain.summary[pick], gs = d.plain.groups[pick], W = WORD[pick];
+          const head = el('div', 'auth-row'), ht = el('div', 'ar-t');
+          ht.append(el('div', 'ar-x', '換到 ' + W + '：共 ' + d.total + ' 項' + (d.cwd ? '（專案層看的是 ' + d.cwd + '）' : '')));
+          ht.append(dotLine(DOT.ok, LV.ok + ' ' + s.ok + ' 項' + (s.tested ? '（其中 ' + s.tested + ' 項的帶法實測過）' : '')
+            + (s.board ? '；其中 ' + s.board + ' 項不是 ' + W + ' 自己做、而是由看板替你做的，只在看板開的對話有效' : '')));
+          ht.append(dotLine(DOT.differs, LV.differs + ' ' + s.differs + ' 項'));
+          ht.append(dotLine(DOT.lost, LV.lost + ' ' + s.lost + ' 項'));
+          ht.append(dotLine(DOT.na, LV.na + ' ' + s.na + ' 項（關掉的、別的專案的、Claude 程式自己的設定）'));
+          ht.append(el('div', 'hint', s.todo ? '一定要你動手的有 ' + s.todo + ' 件，列在下面第一段。其餘每一種原因都各自寫了「你要做的」。' : '沒有一定要你動手的事；下面每一種原因都各自寫了「你要做的」。'));
+          head.append(ht); body.append(head);
+          // 實測 (smoke test): one short conversation on that provider, said plainly, never run unasked
+          const v = d.verify && d.verify[pick];
+          const checks = v && v.checks ? Object.values(v.checks) : [];
+          body.append(el('div', 'hint', v
+            ? '實測過：' + new Date(v.at).toLocaleString('zh-TW', { hour12: false }) + (v.cliVersion ? ' 用 ' + v.cliVersion : '') + ' 實際開了一段 ' + W + ' 對話，' + checks.map((c) => c.label + (c.status === 'pass' ? '通過' : '沒過' + (c.why ? '（' + c.why.slice(0, 90) + '）' : ''))).join('、') + '。測的是「帶法」會不會動，不是把你的每一項都跑一次；設定、記憶、指令、CLAUDE.md 是把內容寫進 ' + W + ' 的檔案，沒有可以實測的項目，所以不算在實測過的數字裡。'
+            : '還沒實測過：上面的數字是照轉換規則算的，沒有實際在 ' + W + ' 跑過。按下面的按鈕，看板會放幾個測試用的 skill／agent／hook／MCP 過去、開一段臨時對話確認真的會動，要花 ' + W + ' 幾千 token；不按就不跑。'));
+          const vrow = el('div', 'pathrow');
+          const vb = el('button', 'btn', '實測 ' + W + ' 的帶法'); vb.type = 'button';
+          vb.title = '種測試 skill／agent／deny hook／MCP／注入，開臨時對話逐項驗，會花一小段 ' + W + ' 額度（幾千 token）';
+          vb.addEventListener('click', async () => {
+            const p = pick;
+            vb.disabled = true; say('實測 ' + WORD[p] + ' 中：種測試資產、同步、開臨時對話逐項驗，會花一小段額度');
             // a job, polled: five checks outlive one request, and the
             // progress (which check, how many done) is said as it goes
             let r = await api('/api/assets/verify', { provider: p }).catch(() => ({ ok: false, data: {} }));
-            if (!r.ok && !(r.data && r.data.job)) { b.disabled = false; return say((r.data && r.data.error) || '驗證沒跑完', true); }
+            if (!r.ok && !(r.data && r.data.job)) { vb.disabled = false; return say((r.data && r.data.error) || '實測沒跑完', true); }
             let job = r.data.job;
-            if (job && job.provider !== p) { b.disabled = false; return say('驗證 ' + WORD[job.provider] + ' 進行中，等它跑完再驗 ' + WORD[p], true); }
+            if (job && job.provider !== p) { vb.disabled = false; return say('實測 ' + WORD[job.provider] + ' 進行中，等它跑完再測 ' + WORD[p], true); }
             const jobId = job && job.id; let misses = 0;
             while (job && job.phase === 'running' && misses < 15) {
               const bad = Object.values(job.checks || {}).filter((c) => c.status !== 'pass').length;
-              const line = '驗證 ' + WORD[p] + ' 中：' + (job.check ? '正在驗「' + job.check + '」' : '準備中') + '（共 ' + (job.total || 5) + ' 項，通過 ' + ((job.done || 0) - bad) + '、沒過 ' + bad + '）';
+              const line = '實測 ' + WORD[p] + ' 中：' + (job.check ? '正在測「' + job.check + '」' : '準備中') + '（共 ' + (job.total || 5) + ' 項，通過 ' + ((job.done || 0) - bad) + '、沒過 ' + bad + '）';
               say(line);   // each poll (2s), so it stays up through a check that runs for minutes
               await new Promise((res) => setTimeout(res, 2000));
               const x = await api('/api/assets/verify').catch(() => ({ ok: false, data: {} }));
               if (x.ok && x.data.job && x.data.job.id === jobId) { job = x.data.job; misses = 0; } else misses++;
             }
-            if (job && job.phase === 'running') { b.disabled = false; return say('驗證 ' + WORD[p] + ' 的進度讀不到（看板可能重啟了），稍後看清冊的驗證時間', true); }
-            b.disabled = false;
-            if (!job || job.phase !== 'done') return say((job && job.error) || '驗證沒跑完', true);
-            const checks = (job.result && job.result.checks) || {};
-            const failed = Object.values(checks).filter((c) => c.status !== 'pass');
-            say(failed.length ? WORD[p] + ' 驗證沒過：' + failed.map((c) => c.label + (c.why ? '（' + c.why.slice(0, 90) + '）' : '')).join('；') + '。詳情在清冊' : WORD[p] + ' 驗證全過：skill、agent、deny hook、MCP、注入都真的觸發了', !!failed.length);
+            if (job && job.phase === 'running') { vb.disabled = false; return say('實測 ' + WORD[p] + ' 的進度讀不到（看板可能重啟了），稍後看清冊上的實測時間', true); }
+            vb.disabled = false;
+            if (!job || job.phase !== 'done') return say((job && job.error) || '實測沒跑完', true);
+            const done = (job.result && job.result.checks) || {};
+            const failed = Object.values(done).filter((c) => c.status !== 'pass');
+            say(failed.length ? WORD[p] + ' 實測沒過：' + failed.map((c) => c.label + (c.why ? '（' + c.why.slice(0, 90) + '）' : '')).join('；') + '。詳情在清冊' : WORD[p] + ' 實測全過：skill、agent、deny hook、MCP、注入都真的觸發了', !!failed.length);
             drawLedger();
           });
-          vrow.append(b);
+          vrow.append(vb); body.append(vrow);
+          // the causes, most pressing first; the two "nothing to do" kinds stay folded
+          const section = (title, list, unit, folded, foldWord) => {
+            if (!list.length) return;
+            // counted in causes: one asset can sit under two causes, so a count of assets here would not match the lines above
+            const h = el('h3', '', title + '（' + list.length + ' ' + unit + '）'); h.style.marginTop = '16px'; body.append(h);
+            if (!folded) { for (const g of list) body.append(groupCard(g)); return; }
+            const det = el('details', 'acct-more'); det.append(el('summary', '', (foldWord || '都不用處理') + '，點開看 ' + list.length + ' 種原因'));
+            let built = false;
+            det.addEventListener('toggle', () => { if (!det.open || built) return; built = true; for (const g of list) det.append(groupCard(g)); });
+            body.append(det);
+          };
+          section('要你動手的', gs.filter((g) => g.todo), '件');
+          section('帶不過去的', gs.filter((g) => !g.todo && g.level === 'lost'), '種原因');
+          section('帶過去但不一樣的', gs.filter((g) => !g.todo && g.level === 'differs'), '種原因');
+          section('看板替你做的（只在看板開的對話有效）', gs.filter((g) => !g.todo && g.level === 'board'), '種原因');
+          section('不用帶的', gs.filter((g) => !g.todo && g.level === 'na'), '種原因', true);
+          section('帶過去了，只是做法不同', gs.filter((g) => !g.todo && g.level === 'same'), '種原因', true);
+          // every asset, by kind, for looking one up
+          const ah = el('h3', '', '全部 ' + d.total + ' 項（按類別查）'); ah.style.marginTop = '16px'; body.append(ah);
+          body.append(el('div', 'hint', '要找某一項時用。' + RECORD_NOTE.replace('只看上面「你要做的」那一句', '看上面各段的「你要做的」')));
+          for (const kind of Object.keys(KIND)) {
+            const rows = (d.rows || []).filter((r) => r.kind === kind);
+            if (!rows.length) continue;
+            const det = el('details', 'acct-more');
+            const cnt = (lv) => rows.filter((r) => r.providers[pick].level === lv).length;
+            const parts = ['lost', 'differs', 'na'].filter((lv) => cnt(lv)).map((lv) => LV[lv] + ' ' + cnt(lv));
+            det.append(el('summary', '', KIND[kind] + '（' + rows.length + ' 項' + (parts.length ? '：' + parts.join('、') + '，其餘會帶過去' : '，都會帶過去') + '）'));
+            let built = false;
+            det.addEventListener('toggle', () => {
+              if (!det.open || built) return; built = true;
+              for (const r of rows) {
+                const st = r.providers[pick];
+                const row = el('div', 'auth-row'), t = el('div', 'ar-t');
+                t.append(el('div', 'ar-x', r.name + '（' + r.scope + '）'));
+                if (r.direction) t.append(el('div', 'hint', r.direction));
+                t.append(dotLine(DOT[st.level], W + ' ' + LV[st.level]
+                  + (st.verifiedAt ? '（帶法實測過 ' + new Date(st.verifiedAt).toLocaleString('zh-TW', { hour12: false }) + (st.cliVersion ? '，' + st.cliVersion : '') + '）' : '')
+                ));
+                for (const s of [...st.reasons, ...st.notes]) t.append(el('div', 'hint', RECORD + s));
+                // one written by hand in another provider's home goes to Claude too: said on its row, whichever is picked
+                if (r.providers.claude && r.origin && r.origin !== 'claude') {
+                  const sc = r.providers.claude, lv = sc.status === 'blocked' ? 'lost' : sc.status === 'degraded' ? 'differs' : 'ok';
+                  t.append(dotLine(DOT[lv], 'Claude ' + LV[lv]));
+                  for (const s of [...sc.reasons, ...sc.notes]) t.append(el('div', 'hint', RECORD + s));
+                }
+                t.append(el('div', 'hint', r.source));
+                row.append(t); det.append(row);
+              }
+            });
+            body.append(det);
+          }
+        };
+        for (const p of ['codex', 'copilot', 'gemini']) {
+          const b = el('button', '', WORD[p]); b.type = 'button'; b.dataset.v = p;
+          b.addEventListener('click', () => { pick = p; paint(); });
+          seg.append(b);
         }
-        lbox.append(vrow);
-        lbox.append(el('div', 'hint', '驗證會花一小段該家的額度（幾千 token），不按就不跑。驗的是轉換機制（測試資產真的觸發），不是逐項實跑你的每一項。'));
+        lbox.append(seg, body);
+        paint();
+        }
         // Model mapping (phase 4): Claude tiers to each provider's model,
         // editable here; capability and cost are not equivalent, an empty
         // box pins nothing, an unknown Claude model is never pinned.
@@ -7535,46 +7640,6 @@ async function drawSettings() {
             drawLedger();
           });
           srow.append(sb); lbox.append(srow);
-        }
-        for (const kind of Object.keys(KIND)) {
-          const rows = (d.rows || []).filter((r) => r.kind === kind);
-          if (!rows.length) continue;
-          const det = el('details', 'acct-more');
-          const red = rows.filter((r) => ['codex', 'copilot', 'gemini'].some((p) => r.providers[p].status === 'blocked')).length;
-          const yellow = rows.filter((r) => ['codex', 'copilot', 'gemini'].some((p) => r.providers[p].status === 'degraded')).length;
-          det.append(el('summary', '', KIND[kind] + '（' + rows.length + ' 項' + (red ? '，' + red + ' 項有轉不過去' : '') + (yellow ? '，' + yellow + ' 項有降級' : '') + '）'));
-          let built = false;
-          det.addEventListener('toggle', () => {
-            if (!det.open || built) return; built = true;
-            for (const r of rows) {
-            const row = el('div', 'auth-row'), t = el('div', 'ar-t');
-            const head = el('div', 'ar-x', r.name + '（' + r.scope + '）');
-            t.append(head);
-            if (r.direction) t.append(el('div', 'hint', r.direction));
-            if (r.providers.claude && r.origin !== 'claude') {
-              const st = r.providers.claude;
-              const line = el('div', 'hint');
-              const dot = el('span', '', '● '); dot.style.color = DOT[st.status]; dot.setAttribute('aria-hidden', 'true');
-              line.append(dot, 'Claude ' + STAT[st.status]
-                + (st.reasons.length ? '：' + st.reasons.join('；') : '')
-                + (st.notes.length ? '（' + st.notes.join('；') + '）' : ''));
-              t.append(line);
-            }
-            for (const p of ['codex', 'copilot', 'gemini']) {
-              const st = r.providers[p];
-              const line = el('div', 'hint');
-              const dot = el('span', '', '● '); dot.style.color = DOT[st.status]; dot.setAttribute('aria-hidden', 'true');
-              line.append(dot, WORD[p] + ' ' + STAT[st.status]
-                + (st.verifiedAt ? '（' + new Date(st.verifiedAt).toLocaleString('zh-TW', { hour12: false }) + (st.cliVersion ? '，' + st.cliVersion : '') + '）' : '')
-                + (st.reasons.length ? '：' + st.reasons.join('；') : '')
-                + (st.notes.length ? '（' + st.notes.join('；') + '）' : ''));
-              t.append(line);
-            }
-            t.append(el('div', 'hint', r.source));
-            row.append(t); det.append(row);
-            }
-          });
-          lbox.append(det);
         }
       };
       drawLedger();
@@ -17672,8 +17737,16 @@ function queueDropped(list, id, targetId, after) {
 // before confirming (2026-12-18): from the server's cached ledger summary.
 function assetWarn(provider) {
   const s = typeof sideQuotaData !== 'undefined' && sideQuotaData && sideQuotaData.assetSummary && sideQuotaData.assetSummary[provider];
-  if (!s || (!s.blocked && !s.degraded)) return '';
-  return '資產清冊：' + (s.blocked ? s.blocked + ' 項轉不過去' : '') + (s.blocked && s.degraded ? '、' : '') + (s.degraded ? s.degraded + ' 項降級' : '') + '（設定 →「帳號」的資產轉換清冊）。';
+  if (!s) return '';
+  // the reader's counts (lib/assetplain.js, 2026-12-24): what is off, in another project or app-only is not "cannot cross"
+  const q = s.plain;
+  if (q) {
+    const parts = [q.todo ? q.todo + ' 件要你動手' : '', q.lost ? q.lost + ' 項帶不過去' : '', q.differs ? q.differs + ' 項帶過去但不一樣' : ''].filter(Boolean);
+    return parts.length ? '資產清冊：' + parts.join('、') + '（設定 →「帳號」的資產轉換清冊）。' : '';
+  }
+  // A board still running the program before answers with the converter's own counts only (blocked / degraded): they
+  // count what is switched off or in another project as lost, and their words are not the ledger's any more - not said.
+  return s.blocked || s.degraded ? '資產清冊：重開看板後才算得出要處理幾項。' : '';
 }
 function relayAskText(due) {
   const cross = due.to.provider !== due.from.provider;

@@ -32,6 +32,7 @@ const P = require('./portability');
 const BoardHooks = require('./boardhooks');
 const Shell = require('./shell');   // pidState: is the process that holds a verify lock still there
 const HookHandlers = require('./hookhandlers');
+const Plain = require('./assetplain');   // the ledger in the reader's words (2026-12-24)
 
 const PROVIDERS = ['codex', 'copilot', 'gemini'];
 const WORD = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' };
@@ -74,17 +75,20 @@ function activeRoots(plugins) {
 
 function makeRow(kind, name, source, scope, origin) {
   const providers = {};
-  for (const p of PROVIDERS) providers[p] = { status: 'converted', reasons: [], notes: [] };
-  providers.claude = { status: 'converted', reasons: [], notes: [] };
+  // sev: which helper said each reason (same index as reasons) - the plain
+  // reading (lib/assetplain.js) needs to know a reason only noted a proxy on
+  // a row some other reason degraded (2026-12-24)
+  for (const p of PROVIDERS) providers[p] = { status: 'converted', reasons: [], sev: [], notes: [] };
+  providers.claude = { status: 'converted', reasons: [], sev: [], notes: [] };
   return { id: kind + ':' + scope + ':' + source + ':' + name, kind, name, source, scope,
     origin: origin || '', providers };
 }
-const block = (row, why, only) => { for (const p of only || PROVIDERS) { row.providers[p].status = 'blocked'; row.providers[p].reasons.push(why); } };
-const degrade = (row, why, only) => { for (const p of only || PROVIDERS) { if (row.providers[p].status !== 'blocked') row.providers[p].status = 'degraded'; row.providers[p].reasons.push(why); } };
+const block = (row, why, only) => { for (const p of only || PROVIDERS) { row.providers[p].status = 'blocked'; row.providers[p].reasons.push(why); row.providers[p].sev.push('blocked'); } };
+const degrade = (row, why, only) => { for (const p of only || PROVIDERS) { if (row.providers[p].status !== 'blocked') row.providers[p].status = 'degraded'; row.providers[p].reasons.push(why); row.providers[p].sev.push('degraded'); } };
 // Board-proxied (2026-12-18): not converted natively, the board does it around
 // board-launched turns. Degraded/blocked still win the status; the proxy
 // reason stays on the row either way.
-const proxy = (row, why, only) => { for (const p of only || PROVIDERS) { if (row.providers[p].status === 'converted') row.providers[p].status = 'proxy'; row.providers[p].reasons.push(why); } };
+const proxy = (row, why, only) => { for (const p of only || PROVIDERS) { if (row.providers[p].status === 'converted') row.providers[p].status = 'proxy'; row.providers[p].reasons.push(why); row.providers[p].sev.push('proxy'); } };
 const note = (row, why, only) => { for (const p of only || PROVIDERS) row.providers[p].notes.push(why); };
 
 function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
@@ -92,6 +96,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   // listing both scopes double-counted every native asset.
   if (cwd && P.samePath && P.samePath(cwd, homeDir)) cwd = '';
   const rows = [];
+  const strayLinks = [];
   const plugins = installedPlugins(homeDir);
   const active = activeRoots(plugins);
   const activeIds = new Set(active.map((p) => p.id + '|' + p.root));
@@ -118,9 +123,9 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     const row = makeRow('plugin', p.plugin, p.root, p.scope === 'user' ? '個人' : '專案');
     const thisProject = cwd && (p.scope === 'project' || p.scope === 'local') && p.projectPath && normPath(p.projectPath) === normPath(cwd);
     if (p.disabled) block(row, '這個 plugin 在 Claude 是關閉的，不轉（轉過去反而會跑）');
-    else if (thisProject) degrade(row, '專案 plugin 本身沒有對應單位（物理限制），只有裡面的 skills／agents／commands／hooks／MCP 被拆出來轉到這個專案的目的地');
+    else if (thisProject) degrade(row, '專案 plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉到這個專案的目的地（這家有自己的 plugin 機制，看板目前沒有用）');
     else if (!activeIds.has(p.id + '|' + p.root)) block(row, p.scope === 'user' ? '不是目前用的版本，不轉' : '裝在別的專案（' + (p.projectPath || '未登記路徑') + '），不在這個資料夾轉');
-    else degrade(row, 'plugin 本身沒有對應單位（物理限制），只有裡面的 skills／agents／commands／hooks／MCP 被拆出來轉');
+    else degrade(row, 'plugin 是拆開來帶的：裡面的 skills／agents／commands／hooks／MCP 各自轉（這家有自己的 plugin 機制，看板目前沒有用）');
     if (!p.disabled && (thisProject || activeIds.has(p.id + '|' + p.root))) {
       const snap = P.snapshotInfo(homeDir, p.plugin, p.root);
       if (snap && snap.overCap) degrade(row, '整個 plugin 超過 scripts 快照上限（' + Math.round(snap.bytes / 1024 / 1024) + ' MB／' + snap.files + ' 個檔），不快照、引用原地檔案，來源刪掉或改名後轉過去的 hook／skill 就會失效');
@@ -147,9 +152,10 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       const { fields } = P.parseFrontmatter(readText(path.join(sk.dir, 'SKILL.md')));
       if (fields['disable-model-invocation'] !== undefined && String(fields['disable-model-invocation']) !== 'false') {
         proxy(row, 'disable-model-invocation 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發', ['codex']);
-        degrade(row, 'disable-model-invocation 在這家沒有對應（物理限制），可能自動觸發', ['copilot', 'gemini']);
+        degrade(row, 'disable-model-invocation 在這家沒有對應（物理限制），可能自動觸發', ['gemini']);
+        note(row, 'disable-model-invocation 這個欄位原樣帶過去；Copilot 的官方說明寫它認這個欄位（看板沒有實測它真的不會自己觸發）', ['copilot']);
       }
-      if (fields['allowed-tools'] !== undefined) degrade(row, 'allowed-tools 限制不帶過去，工具範圍變寬');
+      if (fields['allowed-tools'] !== undefined) degrade(row, 'allowed-tools 不帶過去：這在 Claude 是「這幾個工具不用再問就能用」的預先核准，不是限制；那家用到工具時照它自己的授權設定問你');
       if (scope === '專案') {
         note(row, '同步到專案 .agents/skills', ['codex']);
         note(row, '同步到專案 .github/skills（Copilot 本來也自己讀 .claude/skills）', ['copilot']);
@@ -187,7 +193,15 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         const d = path.join(dir, n);
         if (!isDir(d)) {
           const row = makeRow('skill', n, d, scope);
-          block(row, '是連結或檔案，不是 skill 資料夾，同步不跟連結');
+          // Three different things were one red line (2026-12-24): a plain file
+          // (a tool's config, nothing to bring), a link whose skill crosses
+          // anyway (its target or its namesake has a row of its own), and a
+          // link that really leaves the skill behind.
+          let link = false, real = '';
+          try { link = fs.lstatSync(d).isSymbolicLink(); } catch (e) {}
+          if (link) { try { real = fs.realpathSync(d); } catch (e) {} }
+          if (!link) block(row, '是檔案，不是 skill，沒有東西要帶');
+          else strayLinks.push({ row, n, real });   // judged once every row is there (a link's target can be another provider's hand-written skill, listed further down)
           rows.push(row);
         }
       }
@@ -226,14 +240,17 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
             degrade(row, 'Codex 的 skill 沒有 model 欄位，對映的模型釘不上去（用 Codex 的預設）', ['codex']);
             degrade(row, 'Gemini 的 command 沒有 model 欄位，對映的模型釘不上去（用 Gemini 的預設）', ['gemini']);
           }
-          if (fields['allowed-tools']) degrade(row, 'allowed-tools 不帶過去，工具範圍變寬');
-          if (fields.context) degrade(row, 'context「' + fields.context + '」沒有對應，轉過去在主對話跑（內文有提醒）');
-          if (fields.agent) degrade(row, 'agent「' + fields.agent + '」沒有對應，轉過去在主對話跑（內文有提醒要先派那個 agent）');
+          if (fields['allowed-tools']) degrade(row, 'allowed-tools 不帶過去：這在 Claude 是「這幾個工具不用再問就能用」的預先核准，不是限制；那家用到工具時照它自己的授權設定問你');
+          if (fields.context) degrade(row, 'context「' + fields.context + '」看板沒有轉成那家的寫法，轉過去在主對話跑（內文有提醒）');
+          if (fields.agent) degrade(row, 'agent「' + fields.agent + '」看板沒有轉成那家的寫法，轉過去在主對話跑（內文有提醒要先派那個 agent）');
           if (fields['disable-model-invocation'] !== undefined && String(fields['disable-model-invocation']) !== 'false') {
             proxy(row, 'disable-model-invocation 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發', ['codex']);
-            degrade(row, 'disable-model-invocation 在這家沒有對應（物理限制），可能自動觸發', ['copilot', 'gemini']);
+            degrade(row, 'disable-model-invocation 在這家沒有對應（物理限制），可能自動觸發', ['gemini']);
+            // (a command is rewritten into a prompt file and a skill, and that rewrite does not carry the field -
+            // unlike a skill, which is copied whole. Independent review 2026-12-24: the ledger had said it was carried.)
+            degrade(row, 'disable-model-invocation 在這家沒有對應：看板把指令轉成 Copilot 的格式時沒有帶這個欄位，可能自動觸發', ['copilot']);
           }
-          if (/!`/.test(body)) degrade(row, '裡面的 !`指令` 在 Gemini 不會先跑', ['gemini']);
+          if (/!`/.test(body)) degrade(row, '裡面的 !`指令` 在 Gemini 不會先跑（Gemini 的指令檔有自己的寫法 !{指令}，看板沒有轉成那個寫法）', ['gemini']);
         }
         rows.push(row);
       }
@@ -250,6 +267,13 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   }
 
   // hooks: personal settings + active plugins + project settings
+  // The question the sync asks before a private value goes into a file of the project's - is it in git, or brought
+  // back in by the project's .gitignore - asked of git once for a destination, however many rows go there.
+  let giGot = false, giVal = null;
+  const giOnce = () => { if (!giGot) { giVal = cwd ? P.gitInfo(cwd) : null; giGot = true; } return giVal; };
+  const openKinds = new Map();
+  const openKindAt = (dest) => { if (!cwd) return ''; if (!openKinds.has(dest)) openKinds.set(dest, P.openKind(giOnce(), dest)); return openKinds.get(dest); };
+  const openAt = (dest) => P.OPEN_WORDS[openKindAt(dest)] || '';   // '' = private values go in
   const addHooks = (hooks, source, scope, label) => {
     if (!hooks || typeof hooks !== 'object') return;
     for (const [event, groups] of Object.entries(hooks)) {
@@ -259,7 +283,8 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
           const row = makeRow('hook', event + (matcher ? '（' + matcher + '）' : ''), source, scope);
           row.name = label + ' ' + row.name;
           const map = P.HOOK_EVENTS[event];
-          if (!map) { block(row, '事件 ' + event + ' 三家都沒有對應事件（物理限制），看板也代行不了'); rows.push(row); continue; }
+          if (!map) { block(row, '事件 ' + event + ' 不在看板的對映表裡，三家都沒有轉過去'
+            + (event === 'PostCompact' ? '（Codex 其實有 PostCompact 事件，看板還沒接）' : '')); rows.push(row); continue; }
           const type = (h && h.type) || 'command';
           if (type === 'command' && !(h && h.command)) { block(row, 'command 型沒有 command，轉不過去'); rows.push(row); continue; }
           if (!['command', 'prompt', 'agent', 'http'].includes(type)) { block(row, 'handler 型態「' + type + '」不認得，轉不過去'); rows.push(row); continue; }
@@ -267,12 +292,12 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
             const bad = HookHandlers.handlerError(h);
             if (bad) { block(row, bad + '，轉不過去'); rows.push(row); continue; }
           }
-          if (event === 'PostToolUseFailure') proxy(row, '三家都沒有這個事件，看板看到工具失敗時在看板端代行觸發，注入併進下一則訊息（只涵蓋看板開的對話）');
+          if (event === 'PostToolUseFailure') proxy(row, 'Codex、Gemini 沒有這個事件（Copilot 有，但看板三家一律用同一個做法）：看板看到工具失敗時在看板端代行觸發，注入併進下一則訊息（只涵蓋看板開的對話）');
           else for (const p of PROVIDERS) if (!map[p]) {
             if (event === 'Notification' && p === 'codex') proxy(row, 'Codex 沒有 Notification 事件，一輪結束或出錯時看板在看板端代行觸發（只涵蓋看板開的對話）', [p]);
-            else block(row, WORD[p] + ' 沒有 ' + event + ' 對應事件（物理限制：該家沒有這個事件，看板也看不到它發生）', [p]);
+            else block(row, WORD[p] + ' 沒有 ' + event + ' 對應事件（物理限制：該家的 hook 事件清單裡沒有這一個）', [p]);
           }
-          if (event === 'UserPromptSubmit') proxy(row, 'Copilot 原生只觀察，看板送出前在看板端代行：阻擋就不送、注入併進 prompt（所有送出入口都走看板）', ['copilot']);
+          if (event === 'UserPromptSubmit') proxy(row, 'Copilot 設定檔裡的這種 hook 輸出會不會被採用，官方兩份文件說法不一（一份說輸出被丟掉，一份說可以加 additionalContext），看板送出前在看板端代行：阻擋就不送、注入併進 prompt（所有送出入口都走看板）', ['copilot']);
           if (type === 'prompt' || type === 'agent') {
             if (!promptHooksOn) degrade(row, type + ' 型 hook 要請目標 CLI 判斷、會花它的 token，設定裡「prompt／agent 型 hooks」目前是關的，這條不轉');
             else {
@@ -280,15 +305,18 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
                 + '），每次觸發花一小段該家的 token；判斷失敗或逾時不擋（照 Claude 規則）。不想花這個 token，到設定 →「帳號」關「prompt／agent 型 hooks」');
               if (h.model) {
                 modelRow(row, h.model, 'hook');
-                degrade(row, 'Copilot 判斷時不釘 model（免費版自動選，釘了會跑不起來），用它自己選的', ['copilot']);
+                degrade(row, 'Copilot 判斷時不釘 model（釘到帳號方案不能用的型號會跑不起來），用它自己選的', ['copilot']);
               }
             }
           }
           if (type === 'http') proxy(row, 'http 型 hook 由 shim 直接 POST 到你設定的網址（headers 只插值 allowedEnvVars 列的變數、不跟轉址、metadata 位址拒絕、密鑰不進清冊）；連不上或回非 2xx 不擋（照 Claude 規則）');
-          if (h.async || h.asyncRewake) degrade(row, 'async hook 轉過去在背景跑、輸出不能擋也不能注入' + (h.asyncRewake ? '；asyncRewake 的喚醒對面沒有對應，不會喚醒' : ''));
+          if (h.async || h.asyncRewake) degrade(row, 'async hook 轉過去在背景跑、輸出不能擋也不能注入' + (h.asyncRewake ? '；asyncRewake 的喚醒看板沒有轉，不會喚醒' : ''));
           if (h.if) note(row, 'if 條件（' + h.if + '）由 shim 對照工具名與指令判斷，範圍看不到時照跑不跳過');
           if (h.once) note(row, 'once：同一 session 只跑一次，看板記在 portability 目錄');
-          if (h.statusMessage) degrade(row, 'statusMessage（執行中顯示的字）對面沒有對應，不顯示');
+          if (h.statusMessage) {
+            degrade(row, 'statusMessage（執行中顯示的字）看板轉過去時沒有帶，不顯示（那家的 hook 有沒有這個欄位，看板沒有查）', ['copilot', 'gemini']);
+            degrade(row, 'statusMessage（執行中顯示的字）：Codex 的 hook 有這個欄位，但看板轉過去時沒有帶，不顯示', ['codex']);
+          }
           let readsT = type === 'command' && /transcript/.test(String(h.command));
           if (type === 'command' && !readsT) {
             const files = String(h.command).match(/"([^"]+\.(?:js|sh|py))"|'([^']+\.(?:js|sh|py))'|(\S+\.(?:js|sh|py))/g) || [];
@@ -300,6 +328,12 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
           if (readsT) proxy(row, '腳本讀 transcript：shim 把 transcript_path 改指向 Claude 格式翻譯副本（看板對話由看板 log 即時產生，只到最後完成的一項；終端機 session 翻譯該家 transcript 檔，翻不出來退回原路徑並記進清冊）；副本是唯讀視圖，hook 寫回 transcript 不支援');
           if (label !== '個人' && label !== '專案' && label !== '專案本機') note(row, 'plugin scripts 指向看板快照副本，來源 plugin 刪掉或改名照跑');
           if (/mcp__/.test(matcher)) note(row, 'matcher 是 MCP 工具名：各家寫法會摺回 mcp__server__tool 對映，未知工具名會記進清冊');
+          // a hook of settings.local.json (a private command) is not written into a hooks file git would list
+          if (label === '專案本機' && cwd) for (const p of PROVIDERS) {
+            if (row.providers[p].status === 'blocked') continue;
+            const dest = p === 'codex' ? path.join(cwd, '.codex', 'hooks.json') : p === 'copilot' ? path.join(cwd, '.github', 'hooks', P.MARK + '.json') : path.join(cwd, '.gemini', 'settings.json');
+            if (openAt(dest)) block(row, '目的地 ' + dest + ' ' + openAt(dest) + '，settings.local.json 的 hooks 不寫進去（git 看得到這個檔，可能被 commit），轉不過去', [p]);
+          }
           note(row, 'Codex 第一次要在 /hooks 信任過才會跑，定義變了要再信任', ['codex']);
           rows.push(row);
         }
@@ -325,11 +359,12 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
 
   // MCP: user / project / local / plugin, judged by the real converter
   // (dry: the ledger never writes a proxy spec)
+  const OAUTH_SAID = (p) => 'OAuth 登入是物理限制：看板不讀也不轉交 Claude 的憑證，要在 ' + WORD[p] + ' 重新登入授權，登入後才連得上';
   const mcpRow = (name, entry, source, scope, plugin) => {
     const row = makeRow('mcp', name, source, scope);
     for (const p of PROVIDERS) {
       if (scope === '本機專案' && p === 'copilot') {
-        block(row, '本機私人的設定不寫進共用的 .mcp.json，專案層也沒有別的 Copilot MCP 檔（範圍限制），轉不過去', [p]);
+        block(row, '本機私人的設定不寫進共用的 .mcp.json：Copilot 專案層讀的 .mcp.json／.github/mcp.json 都是會進 git 的共用檔，看板沒有找到本機私人的專案層位置，轉不過去', [p]);
         continue;
       }
       if (scope === '專案 plugin' && p === 'copilot') {
@@ -347,8 +382,14 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       }
       if (scope === '本機專案' && cwd) {
         const dest = p === 'codex' ? path.join(cwd, '.codex', 'config.toml') : path.join(cwd, '.gemini', 'settings.json');
-        if (P.gitTracked(P.gitInfo(cwd), dest)) {
+        if (openKindAt(dest) === 'tracked') {
           block(row, '目的地 ' + dest + ' 已被 git 追蹤，本機私人的設定不寫進去（會被 commit），轉不過去', [p]);
+          continue;
+        }
+        // (the question the sync asks before it writes: a .gitignore of the project's that brings the file back in)
+        const open = openAt(dest);
+        if (open) {
+          block(row, '目的地 ' + dest + ' ' + open + '，本機私人的設定不寫進去（git 看得到這個檔，可能被 commit），轉不過去', [p]);
           continue;
         }
         note(row, '本機專案 scope 寫進 git 排除的專案目的地，不會被 commit', [p]);
@@ -357,11 +398,24 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
       const converted = P.convertMcp(name, entry, p, scope, report,
         { homeDir, dry: true, pluginRoot: plugin ? plugin.root : '', pluginName: plugin ? plugin.plugin : '' });
       if (!converted) block(row, report.skipped.map((x) => x.replace(/^MCP [^：]*：/, '')).join('；') || '轉不過去', [p]);
+      // An entry of the project's still holding a secret in the clear stays out of a destination git would list: the
+      // sync's own question, in its own words. (The third review: the sync left it out, the ledger called it carried.)
+      if (converted && cwd && (p === 'codex' || p === 'gemini') && (scope === '專案' || scope === '專案 plugin') && P.mcpLiteralSecret(converted)) {
+        const dest = p === 'codex' ? path.join(cwd, '.codex', 'config.toml') : path.join(cwd, '.gemini', 'settings.json'), kind = openKindAt(dest);
+        if (kind) {
+          block(row, '目的地 ' + dest + ' ' + P.OPEN_WORDS[kind] + '，這條帶 literal secret，不寫進去（' + (kind === 'tracked' ? '會被 commit' : 'git 看得到這個檔') + '；改用 ${VAR} 引用）', [p]);
+          // (what else would be in the way once the secret is a reference: said now, not after the next sync)
+          if (entry && entry.oauth) block(row, OAUTH_SAID(p), [p]);
+          continue;
+        }
+      }
       for (const d of report.proxy) proxy(row, d.replace(/^MCP [^：]*：/, ''), [p]);
       for (const d of report.degraded) degrade(row, d.replace(/^MCP [^：]*：/, ''), [p]);
-      if (entry && entry.oauth && converted) {
-        block(row, 'OAuth 登入是物理限制：看板不讀也不轉交 Claude 的憑證，要在 ' + WORD[p] + ' 重新登入授權，登入後才連得上', [p]);
+      if (converted && p === 'gemini' && cwd && (scope === '本機專案' || scope === '專案') && report.degraded.some((d) => /改放 \.gemini\/\.env/.test(d))) {
+        const why = openAt(path.join(cwd, '.gemini', '.env'));
+        if (why) degrade(row, path.join(cwd, '.gemini', '.env') + ' ' + why + '，secret 不寫進去；值放看板 state，看板開的 Gemini 對話會注入，終端機自己開的要自己設這幾個變數', [p]);
       }
+      if (entry && entry.oauth && converted) block(row, OAUTH_SAID(p), [p]);
     }
     rows.push(row);
   };
@@ -380,14 +434,71 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   if (claudeJson.obj) {
     for (const [n, e] of Object.entries(mcpMap(claudeJson.obj.mcpServers, path.join(homeDir, '.claude.json'), '個人'))) mcpRow(n, e, path.join(homeDir, '.claude.json'), '個人');
     if (cwd) {
-      const proj0 = claudeJson.obj.projects && typeof claudeJson.obj.projects === 'object' ? claudeJson.obj.projects[cwd] : undefined;
+      const proj0 = P.claudeProjectEntry(claudeJson.obj.projects, cwd);   // (by folder, not by string: Claude spells the key its own way)
       const local = mcpMap(proj0 && typeof proj0 === 'object' ? proj0.mcpServers : proj0 === undefined ? undefined : null, path.join(homeDir, '.claude.json'), '本機專案');
       for (const [n, e] of Object.entries(local)) mcpRow(n, e, path.join(homeDir, '.claude.json'), '本機專案');
     }
   }
+  // (the rejected servers this project's .mcp.json really has: the settings rows of the list are worded by it too)
+  const rejectedHere = new Set();
+  // (rejected and real, with nothing for anybody to do: defined above the repo's root, where Copilot does not read)
+  const rejectedQuiet = new Set();
+  // (rejected, defined above a project that is in no repo: whether Copilot reads up there is not written anywhere.
+  // Round 10, measured: counted with rejectedHere, the list's own row said "Copilot reads it, may load anyway"
+  // beside the server's row saying "the official help does not say" - one server, two cards of different certainty.)
+  const rejectedUnsure = new Set();
+  let mcpJsonBad = false;   // (there, and it cannot be read: which names the list rejects cannot be told)
   if (cwd) {
     const proj = readJson(path.join(cwd, '.mcp.json'));
-    if (proj.obj) for (const [n, e] of Object.entries(mcpMap(proj.obj.mcpServers, path.join(cwd, '.mcp.json'), '專案'))) mcpRow(n, e, path.join(cwd, '.mcp.json'), '專案');
+    const plain = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+    // (a list where the map should be, or the whole file a list: as unreadable as a file that does not parse - the
+    // sync says "cannot be read" of both. Round 8.)
+    mcpJsonBad = proj.state === 'bad' || (proj.state === 'ok' && (!plain(proj.obj) || (proj.obj.mcpServers !== undefined && !plain(proj.obj.mcpServers))));
+    // A project server the user rejected in Claude (disabledMcpjsonServers - read where the converter reads it,
+    // lib/portability.js mcpSources): the converter leaves it out, so the row says so. Review round 5, measured: the
+    // row said "carried" for Codex and Gemini while the sync report said "not brought back to life".
+    const rejected = new Set();
+    for (const f of [path.join(homeDir, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.json'), path.join(cwd, '.claude', 'settings.local.json')]) {
+      const j = readJson(f);
+      const list = j.obj && j.obj.disabledMcpjsonServers;
+      if (Array.isArray(list)) for (const n of list) if (typeof n === 'string') rejected.add(n);
+    }
+    if (proj.obj) for (const [n, e] of Object.entries(mcpMap(proj.obj.mcpServers, path.join(cwd, '.mcp.json'), '專案'))) {
+      if (!rejected.has(n)) { mcpRow(n, e, path.join(cwd, '.mcp.json'), '專案'); continue; }
+      const row = makeRow('mcp', n, path.join(cwd, '.mcp.json'), '專案');
+      rejectedHere.add(n);
+      block(row, '在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活', ['codex', 'gemini']);
+      degrade(row, 'Copilot 自己讀專案的 .mcp.json：你在 Claude 拒絕過這個 MCP，看板沒有替你在 Copilot 停用，Copilot 可能照樣載入', ['copilot']);
+      rows.push(row);
+    }
+    // The .mcp.json files above the project folder: Claude reads them for this project too (measured, see
+    // lib/portability.js mcpAbove); the board converts the project folder's own only, and says so.
+    const own = proj.obj && plain(proj.obj) && plain(proj.obj.mcpServers) ? Object.keys(proj.obj.mcpServers) : [];
+    for (const a of P.mcpAbove(cwd, own)) {
+      if (a.state === 'bad') {
+        const row = makeRow('mcp', '上層的 .mcp.json（讀不懂）', a.file, '上層資料夾');
+        block(row, '上層資料夾的 .mcp.json 讀不懂；Claude 在這個專案也會讀上層的 .mcp.json，這一份看板沒有轉');
+        rows.push(row);
+        continue;
+      }
+      for (const n of a.names) {
+        const row = makeRow('mcp', n, a.file, '上層資料夾');
+        // Copilot: within the repo it reads the file itself; above the repo's root it does not (its help: "up to
+        // the repository root"); with no repo at all its help does not say - and that is what is written (round 9).
+        const cp = a.inRepo ? 'in' : a.noRepo ? 'unknown' : 'out';
+        if (rejected.has(n)) {
+          block(row, '在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活', cp === 'out' ? undefined : ['codex', 'gemini']);
+          if (cp === 'in') { degrade(row, 'Copilot 自己讀專案的 .mcp.json：你在 Claude 拒絕過這個 MCP，看板沒有替你在 Copilot 停用，Copilot 可能照樣載入', ['copilot']); rejectedHere.add(n); }
+          else if (cp === 'unknown') { degrade(row, P.MCP_ABOVE_TEXT.copilotNoRepoRejected, ['copilot']); rejectedUnsure.add(n); }
+          else rejectedQuiet.add(n);
+        } else {
+          block(row, P.MCP_ABOVE_TEXT.live, ['codex', 'gemini']);
+          if (cp === 'in') note(row, 'Copilot 自己讀專案 .mcp.json，資料夾要先信任', ['copilot']);
+          else block(row, cp === 'unknown' ? P.MCP_ABOVE_TEXT.copilotNoRepo : P.MCP_ABOVE_TEXT.copilotOutside, ['copilot']);
+        }
+        rows.push(row);
+      }
+    }
   }
   const pluginMcp = (p, scope) => {
     const j = readJson(path.join(p.root, '.mcp.json'));
@@ -428,11 +539,22 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         const dropped = keys.filter((k) => !carried.includes(k));
         if (carried.length) {
           proxy(row, 'env（' + carried.join('、') + '）看板開對話時注入程序環境，值不進清冊');
-          note(row, '另寫進 config.toml 的 shell_environment_policy（終端機自己開也有效）', ['codex']);
-          note(row, '另寫進 .gemini/.env（0600，專案的 git 排除）', ['gemini']);
-          degrade(row, 'Copilot 沒有 env 設定檔，終端機自己開的 Copilot 不會有這幾個變數', ['copilot']);
+          // (of settings.local.json: not into a file git would list - the question the sync asks)
+          const openWhy = (dest) => (scope === '專案本機' ? openAt(dest) : '');
+          const toml = cwd ? openWhy(path.join(cwd, '.codex', 'config.toml')) : '', dotenv = cwd ? openWhy(path.join(cwd, '.gemini', '.env')) : '';
+          if (toml) degrade(row, path.join(cwd, '.codex', 'config.toml') + ' ' + toml + '，settings.local.json 的 env 不寫進去：看板開的對話有帶，終端機自己開的 Codex 不會有這幾個變數', ['codex']);
+          else note(row, '另寫進 config.toml 的 shell_environment_policy（終端機自己開也有效）', ['codex']);
+          if (dotenv) degrade(row, path.join(cwd, '.gemini', '.env') + ' ' + dotenv + '，settings.local.json 的 env 不寫進去：看板開的對話有帶，終端機自己開的 Gemini 不會有這幾個變數', ['gemini']);
+          else note(row, '另寫進 .gemini/.env（0600，專案的 git 排除）', ['gemini']);
+          degrade(row, 'Copilot 的設定檔有 env 欄位，但看板沒有寫進去：看板開的對話有帶，終端機自己開的 Copilot 不會有這幾個變數', ['copilot']);
         }
-        if (dropped.length) degrade(row, 'env 的 ' + dropped.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數，或值不是文字）');
+        // Two different things (2026-12-24): Claude's own variables are no use to another CLI, nothing is lost; a name
+        // the board will not inject (it changes how programs load) or a value that is not text is the reader's own
+        // variable left behind. One sentence for both said "Claude's own" about NODE_OPTIONS and PORT: 3000.
+        const own = dropped.filter((k) => /^(CLAUDE_|ANTHROPIC_)/.test(k));
+        const left = dropped.filter((k) => !own.includes(k));
+        if (own.length) degrade(row, 'env 的 ' + own.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數）');
+        if (left.length) degrade(row, 'env 的 ' + left.join('、') + ' 沒有帶過去（會改變程式載入方式的變數看板不注入，或名稱、值不是一般文字）');
         if (!keys.length) note(row, 'env 是空的');
       } else if (key === 'permissions') {
         const perm = v && typeof v === 'object' ? v : {};
@@ -442,7 +564,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         if (deny.length || ask.length) proxy(row, 'permissions' + (deny.length ? ' deny（' + deny.join('、') + '）' : '') + (ask.length ? ' ask（' + ask.join('、') + '）' : '') + ' 由看板 guard hook 代行攔截，範圍看不到的整支工具擋下，不放寬（轉過去的 hooks 關掉時不生效）');
         if (allow.length) degrade(row, 'permissions.allow（' + allow.length + ' 條）不帶過去：對面照自己的規則問或擋，不會比 Claude 寬');
         if (perm.defaultMode && perm.defaultMode !== 'default') degrade(row, 'defaultMode「' + perm.defaultMode + '」不轉：授權沿用各家自己的設定（Codex 的 config.toml sandbox_mode／approval_policy、Copilot 的已儲存授權、Gemini 的 defaultApprovalMode），看板不把 Claude 的模式寫過去、也不另外卡');
-        for (const k of Object.keys(perm)) if (!['allow', 'deny', 'ask', 'defaultMode'].includes(k)) degrade(row, 'permissions.' + k + ' 沒有對應，不帶過去');
+        for (const k of Object.keys(perm)) if (!['allow', 'deny', 'ask', 'defaultMode'].includes(k)) degrade(row, 'permissions.' + k + ' 看板沒有轉過去（那家有沒有對應的設定，看板沒有逐項查），不帶過去');
         if (!Object.keys(perm).length) note(row, 'permissions 是空的');
       } else if (key === 'model') {
         modelRow(row, String(v), 'settings');
@@ -451,15 +573,41 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
           if (!mapped) continue;
           if (prov === 'codex') note(row, '寫進 config.toml 的 model（手寫的 model 不覆寫）', [prov]);
           else if (prov === 'gemini') note(row, '寫進 .gemini/.env 的 GEMINI_MODEL（0600，手寫的同名變數不覆寫）', [prov]);
-          else degrade(row, 'Copilot 沒有 model 設定檔、看板也不釘 --model（免費版自動選），對映只用在 agent／prompt 檔', [prov]);
+          else degrade(row, 'Copilot 有自己的 model 設定（設定檔的 model、--model），看板沒有寫進去也不釘 --model，Copilot 照它目前選的型號跑；對映只用在 agent／prompt 檔', [prov]);
         }
       } else if (key === 'outputStyle') {
         const sec = P.styleSection(homeDir, cwd, scope === '個人' ? 'personal' : 'project', null);
         if (sec) note(row, '選用的 output style 內容併進說明檔一段（標明來源）');
+        else if (/^default$/i.test(String(v).trim())) note(row, '選的是預設風格，沒有東西要帶');
         else degrade(row, 'outputStyle「' + String(v) + '」是內建風格或找不到檔案，沒有內容併進說明檔');
-      } else if (key === 'enabledPlugins') degrade(row, '對面沒有 plugin 單位（物理限制），啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
-      else if (key === 'statusLine') block(row, 'statusLine 在對面沒有對應的狀態列設定（物理限制），不帶過去');
-      else block(row, 'settings 的 ' + key + ' 在對面沒有對應設定（物理限制），不帶過去');
+      } else if (key === 'enabledPlugins') degrade(row, 'plugin 是拆開來帶的，啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
+      else if (key === 'statusLine') {
+        block(row, 'statusLine：對面沒有自訂狀態列指令的設定（Codex、Gemini 只有內建欄位開關），不帶過去', ['codex', 'gemini']);
+        block(row, 'statusLine：Copilot 有自己的 statusLine 設定（自訂指令），看板沒有驗過它傳給腳本的資料跟 Claude 是否相同，所以沒有帶過去', ['copilot']);
+      }
+      // (what the board did, not what the other CLI lacks: nobody checked every key against every CLI - effortLevel,
+      // for one, has a counterpart in Codex's model_reasoning_effort, and this sentence used to say there was none)
+      // (the rejected project servers: left out for Codex and Gemini, so the effect is the same there - but Copilot
+      // reads the project's .mcp.json itself and nothing tells it of the rejection. Review round 6: this row said
+      // "the same, nothing to do" for Copilot beside the server's own row saying "may load anyway".)
+      // Round 7, measured: worded by "the list has a string in it", an empty list in one layer still drew the
+      // "the same, nothing to do" card on the Copilot page (beside the chore from another layer), and a name that is
+      // not in this project's .mcp.json drew a chore for nothing. So: by the names the MCP rows above were made for.
+      else if (key === 'disabledMcpjsonServers') {
+        const mine = Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 'string' && rejectedHere.has(x)))] : [];
+        const unsure = Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 'string' && rejectedUnsure.has(x)))] : [];
+        if (mine.length || unsure.length) {
+          block(row, 'settings 的 ' + key + ' 看板沒有轉過去（Claude 的行為設定；那家有沒有類似的設定，看板沒有逐項查），不帶過去', ['codex', 'gemini']);
+          if (mine.length) degrade(row, 'disabledMcpjsonServers（你拒絕過的專案 MCP：' + mine.join('、') + '）：Copilot 自己讀專案的 .mcp.json（從工作資料夾往上到 repo 根目錄），看板沒有替你在 Copilot 停用，這裡列的在 Copilot 可能照樣載入', ['copilot']);
+          if (unsure.length) degrade(row, P.MCP_ABOVE_TEXT.copilotNoRepoRejected + '（這份清單裡的：' + unsure.join('、') + '）', ['copilot']);
+        } else if (Array.isArray(v) && v.some((x) => typeof x === 'string' && rejectedQuiet.has(x))) {
+          // (rejected for real, defined above the repo's root: nothing is carried anywhere, Copilot does not read up there)
+          block(row, 'settings 的 ' + key + ' 看板沒有轉過去（Claude 的行為設定；那家有沒有類似的設定，看板沒有逐項查），不帶過去');
+        } else if (!cwd) block(row, 'disabledMcpjsonServers：沒有選專案；這份清單只管專案 .mcp.json 裡的 MCP，現在沒有東西要帶');
+        else if (mcpJsonBad) block(row, 'disabledMcpjsonServers：這個專案的 .mcp.json 讀不懂，看不出這一層的清單拒絕到哪些 MCP（專案 MCP 這次不轉）');
+        else block(row, 'disabledMcpjsonServers：這一層的清單裡沒有這個專案 .mcp.json 裡的 MCP（清單是空的，或名字不在這個專案的 .mcp.json 裡），這一層沒有拒絕到這個專案的 MCP，沒有東西要帶');
+      }
+      else block(row, 'settings 的 ' + key + ' 看板沒有轉過去（Claude 的行為設定；那家有沒有類似的設定，看板沒有逐項查），不帶過去');
       rows.push(row);
     }
   };
@@ -579,7 +727,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     const localFile = path.join(cwd, 'CLAUDE.local.md');
     if (isFile(localFile)) {
       const row = makeRow('claude-md', 'CLAUDE.local.md', localFile, '專案');
-      const gi = P.gitInfo(cwd);
+      const gi = giOnce();
       const tracked = { codex: P.gitTracked(gi, path.join(cwd, 'AGENTS.md')), copilot: P.gitTracked(gi, path.join(cwd, 'AGENTS.md')), gemini: P.gitTracked(gi, path.join(cwd, 'GEMINI.md')) };
       for (const prov of PROVIDERS) {
         if (tracked[prov]) proxy(row, '鏡像檔已被 git 追蹤，local 內容不寫進去，看板送出第一則訊息時注入（只涵蓋看板開的對話）', [prov]);
@@ -602,28 +750,58 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
   // the first four phases missed. Rides in the mirrors (budgeted, private
   // parts git-excluded or board-injected); round trip per provider stated.
   {
-    const mem = P.Memory.collect(homeDir, cwd, cwd ? (P.gitInfo(cwd) || {}).top : '');
-    const mirrorNote = (row) => {
-      note(row, '併進 AGENTS.md 鏡像一段（Codex 自己的 memories 是 opt-in 背景生成、寫入格式非公開介面，所以走每次都載入的 AGENTS.md；總量上限 32 KiB，memory 段有預算，超出的檔名會明說）', ['codex']);
-      note(row, '併進 copilot-instructions 鏡像一段（Copilot Memory 本身是 GitHub 雲端儲存、沒有本機檔可寫，物理限制）', ['copilot']);
-      note(row, '併進 GEMINI.md 鏡像一段（GEMINI.md 階層就是 Gemini 的 memory）', ['gemini']);
+    const mem = P.Memory.collect(homeDir, cwd, cwd ? (giOnce() || {}).top : '');
+    // (2026-12-24, each line checked against the provider's own source or CLI help: Codex reads 32 KiB of project
+    // AGENTS.md by default - project_doc_max_bytes, adjustable; its own memories and the Claude-memory import are
+    // features that ship off. Copilot reads AGENTS.md in the project; its own Memory is a GitHub-cloud store.)
+    const mirrorNote = (row, only) => {
+      const on = (p) => !only || only.includes(p);
+      if (on('codex')) note(row, '併進專案的 AGENTS.md 鏡像一段（Codex 每次對話都讀；專案層說明檔預設讀到 32 KiB，可用 project_doc_max_bytes 調）', ['codex']);
+      if (on('copilot')) note(row, '併進專案的 AGENTS.md 鏡像一段（Copilot 每次對話都讀）', ['copilot']);
+      if (on('gemini')) note(row, '併進 GEMINI.md 鏡像一段（Gemini 每次對話都讀）', ['gemini']);
     };
     if (mem.autoDisabled) {
       const row = makeRow('memory', 'auto memory（已關閉）', path.join(claudeDir, 'settings.json'), '專案');
       block(row, 'settings 的 autoMemoryEnabled 是 false，Claude 自己也不讀寫 auto memory，沒有東西可帶');
       rows.push(row);
     }
+    // What the mirror really has room for (2026-12-24): the memory section is capped (24 KB of the 32 KiB Codex
+    // reads), index first, then topic files by name until it is full. The rest are not in the mirror at all.
+    // Two ways now (2026-12-24, lib/memory.js): Codex and Copilot get the index in the mirror and every note as a
+    // file in a folder of the project, opened when its topic comes up - the way Claude loads it. Gemini, and any
+    // project where that folder cannot be had, keep the inline section with the room the board gives it.
+    const plan = P.memoryFolderPlan(cwd, giOnce(), mem);
+    const inline = P.Memory.fitOf(mem.autoFiles);
+    const folder = plan.ok ? P.Memory.fitOf(mem.autoFiles, { folder: true }) : null;
+    const kb = Math.round(P.Memory.SECTION_MAX / 1024);
+    const left = [...inline.values()].filter((v) => v === 'out').length;
+    const rel = P.Memory.FOLDER_REL;
     for (const f of mem.autoFiles) {
       const row = makeRow('memory', path.basename(f.file), f.file, '專案');
-      mirrorNote(row);
-      note(row, '私人筆記：只進 git 排除的鏡像，鏡像已被追蹤時改看板送出第一則訊息時注入，不會被 commit');
+      const inlineFor = folder ? ['gemini'] : PROVIDERS;
+      const how = inline.get(f.file);
+      if (how === 'empty') { block(row, '這份 memory 是空的，沒有東西要帶'); rows.push(row); continue; }
+      if (how === 'out') block(row, '說明檔留給 memory 的空間只有 ' + kb + ' KB，放不下這一份（這個專案有 ' + left + ' 份放不下），沒有併進去；原檔還在，Claude 照常讀'
+        + (folder ? '' : (plan.why ? '（專案的 ' + rel + ' ' + plan.why + '，所以沒辦法改放資料夾）' : '')), inlineFor);
+      else if (how === 'cut') degrade(row, '說明檔留給 memory 的空間只有 ' + kb + ' KB，這一份只放得下前面一段，後面省略', inlineFor);
+      else mirrorNote(row, inlineFor);
+      if (folder) {
+        const fh = folder.get(f.file);
+        const both = ['codex', 'copilot'];
+        if (fh === 'out') block(row, '這份 memory 讀不到或超過 2 MB（或檔名含反斜線、冒號，看板不寫這種檔名），沒有複製到 ' + rel + '/', both);
+        else if (fh === 'cut') degrade(row, '索引（MEMORY.md）超過看板在說明檔留的 ' + kb + ' KB，後面幾行沒有寫進去', both);
+        else if (fh === 'unlisted') degrade(row, '全文有複製到 ' + rel + '/，但索引太長被截掉，這一則沒列在索引裡，對面不會知道要去讀', both);
+        else if (fh === 'in') note(row, '索引寫進專案的 AGENTS.md 鏡像，每次對話都讀（跟 Claude 一樣）', both);
+        else note(row, '全文複製到專案的 ' + rel + '/，索引寫在 AGENTS.md；對面跟 Claude 一樣，做到相關的事才打開這一份（2026-12-24 用真的 Codex、Copilot 對話測過會去讀）', both);
+      }
+      note(row, '私人筆記：只進 git 排除的鏡像與資料夾，鏡像已被追蹤時改看板送出第一則訊息時注入，不會被 commit');
       rows.push(row);
     }
     for (const [files, scope, label] of [[mem.personalRules, '個人', '個人 rules'], [mem.projectRules, '專案', '專案 rules']]) {
       for (const f of files) {
         const row = makeRow('memory', f.rel, f.file, scope);
         mirrorNote(row);
-        if (/^---[\s\S]*?^paths\s*:/m.test(readText(f.file))) degrade(row, 'paths 條件對面沒有對應，轉過去變成永遠載入（範圍變寬）');
+        if (/^---[\s\S]*?^paths\s*:/m.test(readText(f.file))) degrade(row, 'paths 條件沒有跟著帶：看板把規則整段併進說明檔，轉過去變成永遠載入（範圍變寬）');
         rows.push(row);
       }
     }
@@ -637,7 +815,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     // Round trip rows: what each provider learned, back into Claude.
     const rt = [
       ['codex', 'Codex memories（~/.codex/memories）', '來源 Codex：它的 MEMORY.md／memory_summary.md 轉到 Claude 個人 rules（from-codex.md，標明來源、引用格式防注入，指紋去重、手寫不覆寫），其他家同步時併進鏡像，不回寫 Codex；memories 預設關閉、背景生成，沒開就沒有東西可轉'],
-      ['gemini', 'Gemini Added Memories', '來源 Gemini：GEMINI.md 的 Gemini Added Memories 段轉到 Claude 個人 rules（from-gemini.md，標明來源、引用格式），其他家同步時併進鏡像，不回寫 Gemini；私人專案 memory 的資料夾對不回是哪個專案，怕把別的專案筆記帶進來，明說不帶'],
+      ['gemini', 'Gemini Added Memories', '來源 Gemini：GEMINI.md 的 Gemini Added Memories 段轉到 Claude 個人 rules（from-gemini.md，標明來源、引用格式），其他家同步時併進鏡像，不回寫 Gemini；這一段是舊版 Gemini 的 save_memory 工具寫的，Gemini 0.74.1 已經沒有這個工具，新版記的東西看板還沒有接；私人專案 memory 的資料夾對不回是哪個專案，怕把別的專案筆記帶進來，明說不帶'],
     ];
     for (const [prov, name, why] of rt) {
       const row = makeRow('memory', name, prov === 'codex' ? path.join(homeDir, '.codex', 'memories') : path.join(homeDir, '.gemini', 'GEMINI.md'), '個人', prov);
@@ -650,7 +828,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
     {
       const row = makeRow('memory', 'Copilot Memory（雲端）', 'github.com/settings/copilot/memory', '個人', 'copilot');
-      block(row, '來源 Copilot：Memory 存在 GitHub 雲端（repo 事實＋個人偏好，會過期），沒有本機檔、也沒有看板能呼叫的匯出介面，轉不到其他家（物理限制）', ['claude', 'codex', 'gemini']);
+      block(row, '來源 Copilot：Memory 存在 GitHub 雲端（repo 事實＋個人偏好，會過期），沒有本機檔；官方的匯出只開給組織／企業擁有者，看板沒有接，所以轉不到其他家', ['claude', 'codex', 'gemini']);
       note(row, '來源就是這家', ['copilot']);
       rows.push(row);
     }
@@ -678,12 +856,12 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         const row = makeRow('monitor', pl.plugin + ':' + m.name, m.file, sc);
         if (m.bad) block(row, 'monitor 設定讀不懂，轉不過去');
         else if (m.when && !['always', 'session-start', 'sessionStart'].includes(m.when)) degrade(row, '觸發條件是 ' + m.when + '，看板代行只跑常駐型，這條不代跑（不拿掉條件變常駐）');
-        else proxy(row, '三家都沒有 monitor，看板在看板開的對話期間代跑，輸出併進下一則訊息；在終端機自己開的對面不會跑');
+        else proxy(row, 'monitor 看板沒有轉成那家原生的功能（三家有沒有類似的，看板沒有逐一查），由看板在它開的對話期間代跑，輸出併進下一則訊息；在終端機自己開的對面不會跑');
         rows.push(row);
       }
       for (const wf of pl.workflows) {
         const row = makeRow('workflow', pl.plugin + ':' + wf.name, wf.file, sc);
-        degrade(row, '轉成 skill 帶著腳本；這家沒有 workflow 執行環境（agent()/parallel()/pipeline() 那套，物理限制），照腳本用 subagent 逐步執行，結構化回傳要自己檢查');
+        degrade(row, '轉成 skill 帶著腳本；Claude 的 workflow 腳本（agent()/parallel()/pipeline() 那套）這家不能直接跑，照腳本用 subagent 逐步執行，結構化回傳要自己檢查');
         rows.push(row);
       }
       for (const b of pl.hereOff ? [] : pl.bins) {
@@ -696,7 +874,8 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         const row = makeRow('theme', pl.plugin + ':' + t.name, t.file, sc);
         if (t.bad) block(row, 'theme 檔讀不懂，轉不過去');
         else {
-          block(row, '這家只有內建 theme 名稱、沒有自訂 theme 檔（物理限制），顏色不帶過去', ['codex', 'copilot']);
+          block(row, '這家只有內建 theme 名稱、沒有自訂 theme 檔，顏色不帶過去', ['copilot']);
+          block(row, 'Codex 的 theme 是語法上色主題（內建名稱或自訂 .tmTheme；狀態列的顏色也跟著它），沒有獨立的介面配色設定可帶，顏色不帶過去', ['codex']);
           const g = P.PluginParts.geminiTheme(t);
           if (g) { note(row, '轉成 Gemini extension theme（session-board-themes）' + (g.dropped ? '，' + g.dropped + ' 個顏色欄位沒有對應沒帶' : ''), ['gemini']); if (g.dropped) degrade(row, g.dropped + ' 個顏色欄位沒有對應', ['gemini']); }
           else block(row, '顏色欄位沒有一個對得上 Gemini 的 theme 格式，不轉', ['gemini']);
@@ -716,7 +895,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         else if (entry.disabled) block(row, 'channel server 在 Claude 是停用的，不代跑（停用的不復活）');
         else if (!entry.command) block(row, 'channel server 不是 stdio 型（http/ws），看板代跑不了，推播不會進來');
         else if (!chanOn) block(row, 'Claude channel 是逐次啟用的（--channels），看板不自動代跑；settings.json 開 channelsEnabled 或 allowedChannelPlugins 列入才代跑');
-        else proxy(row, '三家都沒有 channel，看板代跑它的 MCP server（同一資料夾只跑一份，不同時註冊給對面，免得雙跑搶 port），推播併進下一則訊息；只涵蓋看板開的對話，channel 的回覆工具因此在對面不可用');
+        else proxy(row, 'channel 看板沒有轉成那家原生的功能（三家有沒有類似的，看板沒有逐一查），由看板代跑它的 MCP server（同一資料夾只跑一份，不同時註冊給對面，免得雙跑搶 port），推播併進下一則訊息；只涵蓋看板開的對話，channel 的回覆工具因此在對面不可用');
         if (c.userConfig.length) degrade(row, 'channel 自己的 userConfig（' + c.userConfig.join('、') + '）敏感值看板不讀，推播 server 可能起不來');
         rows.push(row);
       }
@@ -725,8 +904,8 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         if (pl.pluginSettings.bad) block(row, 'plugin settings.json 讀不懂，轉不過去');
         else {
           const o = pl.pluginSettings.obj;
-          if (o.agent) degrade(row, 'agent「' + o.agent + '」：對面沒有「plugin 指定主 agent」（物理限制），那個 agent 本身有轉過去，要用時自己派');
-          if (o.subagentStatusLine) block(row, 'subagentStatusLine 對面沒有對應狀態列（物理限制），不帶過去');
+          if (o.agent) degrade(row, 'agent「' + o.agent + '」：「plugin 指定主 agent」這個設定看板沒有轉，那個 agent 本身有轉過去，要用時自己派');
+          if (o.subagentStatusLine) block(row, 'subagentStatusLine：看板沒有把它轉成對面的設定（那家有沒有類似的設定，看板沒有查），不帶過去');
           for (const k of Object.keys(o)) if (!['agent', 'subagentStatusLine'].includes(k)) degrade(row, k + '：plugin settings 文件只列 agent/subagentStatusLine，這個鍵不帶過去');
           if (!Object.keys(o).length) note(row, '是空的');
         }
@@ -757,14 +936,15 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
     for (const wf of parts.workflows) {
       const row = makeRow('workflow', wf.name, wf.file, scopeWord(wf.scope));
-      degrade(row, '轉成 skill 帶著腳本；這家沒有 workflow 執行環境（物理限制），照腳本用 subagent 逐步執行');
+      degrade(row, '轉成 skill 帶著腳本；Claude 的 workflow 腳本這家不能直接跑，照腳本用 subagent 逐步執行');
       rows.push(row);
     }
     for (const t of parts.themes) {
       const row = makeRow('theme', t.name, t.file, scopeWord(t.scope));
       if (t.bad) block(row, 'theme 檔讀不懂，轉不過去');
       else {
-        block(row, '這家只有內建 theme 名稱（物理限制），顏色不帶過去', ['codex', 'copilot']);
+        block(row, '這家只有內建 theme 名稱，顏色不帶過去', ['copilot']);
+        block(row, 'Codex 的 theme 是語法上色主題（內建名稱或自訂 .tmTheme；狀態列的顏色也跟著它），沒有獨立的介面配色設定可帶，顏色不帶過去', ['codex']);
         const g = P.PluginParts.geminiTheme(t);
         if (g) note(row, '轉成 Gemini extension theme' + (g.dropped ? '，' + g.dropped + ' 個顏色欄位沒帶' : ''), ['gemini']);
         else block(row, '顏色欄位對不上 Gemini theme 格式，不轉', ['gemini']);
@@ -775,14 +955,18 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     const kb = path.join(claudeDir, 'keybindings.json');
     if (isFile(kb)) {
       const row = makeRow('keybindings', 'keybindings.json', kb, '個人');
-      block(row, '三家的快捷鍵都是固定的、沒有自訂 keybindings 檔（物理限制），不帶過去；看板自己的快捷鍵也不受它影響');
+      // (2026-12-24: only Copilot's are fixed - "not configurable", copilot help input. Codex has [tui.keymap] in
+      // config.toml, Gemini has ~/.gemini/keybindings.json; neither is converted.)
+      block(row, 'Copilot 的快捷鍵都是固定的，不能自訂（官方說明寫明），不帶過去；看板自己的快捷鍵也不受它影響', ['copilot']);
+      block(row, 'Codex 的快捷鍵要寫在 config.toml 的 [tui.keymap]，格式跟 Claude 的 keybindings.json 不同，看板沒有做轉換，沒有帶過去', ['codex']);
+      block(row, 'Gemini 的快捷鍵要寫在 ~/.gemini/keybindings.json，格式跟 Claude 的不同，看板沒有做轉換，沒有帶過去', ['gemini']);
       rows.push(row);
     }
     const wtFile = cwd ? [path.join(cwd, '.worktreeinclude'),
-      ...((P.gitInfo(cwd) || {}).top ? [path.join(P.gitInfo(cwd).top, '.worktreeinclude')] : [])].find((f) => isFile(f)) : '';
+      ...((giOnce() || {}).top ? [path.join(giOnce().top, '.worktreeinclude')] : [])].find((f) => isFile(f)) : '';
     if (wtFile) {
       const row = makeRow('worktreeinclude', '.worktreeinclude', wtFile, '專案');
-      block(row, '這是 Claude 建 worktree 時複製 gitignored 檔的清單；對面建 worktree 不讀它、看板也不建 worktree（物理限制），不帶過去');
+      block(row, '這是 Claude 建 worktree 時複製 gitignored 檔的清單；看板不建 worktree、也沒有把它轉成對面的設定，不帶過去');
       rows.push(row);
     }
     if (cwd && isFile(path.join(cwd, '.claude', 'settings.local.json'))) {
@@ -803,7 +987,8 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         if (seenScripts.has(script)) continue;
         seenScripts.add(script);
         const row = makeRow('statusline-script', path.basename(script), script, cwd && path.resolve(f).startsWith(path.resolve(cwd) + path.sep) ? '專案' : '個人');
-        block(row, 'statusLine 腳本本身：對面沒有自訂狀態列指令的設定（物理限制，Codex/Copilot 只有內建欄位開關），腳本不帶過去');
+        block(row, 'statusLine 腳本本身：對面沒有自訂狀態列指令的設定（Codex、Gemini 只有內建欄位開關），腳本不帶過去', ['codex', 'gemini']);
+        block(row, 'statusLine 腳本本身：Copilot 有自己的 statusLine 設定（自訂指令），看板沒有驗過它傳給腳本的資料跟 Claude 是否相同，所以沒有帶過去', ['copilot']);
         rows.push(row);
       }
     }
@@ -878,7 +1063,7 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     // Entries the board itself converted into a provider config are not
     // hand-written native assets: ownership hashes in the manifest say
     // which names are ours, per destination file.
-    const man0 = readManifest(homeDir);
+    const man0 = P.respellManifest(readManifest(homeDir), cwd);   // (one folder, however its path is spelled)
     const ownedNames = (file) => new Set(Object.keys(((man0.mcp || {})[file] || {}).names || {}));
     const hookFiles = [
       ['codex', path.join(homeDir, '.codex', 'hooks.json')],
@@ -944,6 +1129,43 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
     }
   }
 
+  {
+    const same = (a, b) => (P.samePath ? P.samePath(a, b) : path.resolve(a) === path.resolve(b));   // the platform's own rule for letter case
+    // Another link is not "the body": two links to one place would each call the other brought (2026-12-24).
+    const linkRows = new Set(strayLinks.map((x) => x.row));
+    const skillText = (dir) => { try { return fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'); } catch (e) { return null; } };
+    for (const { row, n, real } of strayLinks) {
+      const other = (r) => r.kind === 'skill' && !linkRows.has(r);
+      // The body itself has a row; or a skill of this name with the very same SKILL.md has one (a plugin's skill
+      // linked into the folder while the plugin is installed). The name alone is not enough: an unrelated plugin's
+      // "setup" is not your "setup".
+      const mine = real ? skillText(real) : null;
+      const body = real ? rows.find((r) => other(r) && same(r.source, real)) : null;
+      const copy = body || mine === null ? null : rows.find((r) => other(r) && (r.name === n || r.name.endsWith(':' + n)) && skillText(r.source) === mine);
+      const twin = body || copy;
+      // The link points into a plugin's own source folder and that plugin is installed: the installed version of this
+      // very skill crosses, only not the copy the link points at (a plugin being worked on, linked in for trying out).
+      let version = null;
+      if (!twin && real) {
+        let plug = ''; try { plug = String(JSON.parse(fs.readFileSync(path.join(real, '..', '..', '.claude-plugin', 'plugin.json'), 'utf8').replace(/^\uFEFF/, '')).name || ''); } catch (e) {}
+        if (plug) version = rows.find((r) => other(r) && r.name === plug + ':' + n) || null;
+      }
+      // Copilot reads a project's .claude/skills itself, links included (seen 2026-12-24: `copilot skill list` in a
+      // project lists a linked skill under "Project skills"); its personal folders are ~/.copilot/skills and
+      // ~/.agents/skills only, so a personal link is left behind there too.
+      const native = row.scope === '專案' && real ? ['copilot'] : [];
+      // Per provider: the twin stands in only where the twin itself crosses.
+      const dup = PROVIDERS.filter((p) => twin && twin.providers[p].status !== 'blocked');
+      const ver = PROVIDERS.filter((p) => version && version.providers[p].status !== 'blocked' && !native.includes(p));
+      if (ver.length) degrade(row, '是連結，指到 plugin 的原始碼（' + real + '）；已安裝的那一版「' + version.name + '」有帶過去，內容跟連結指到的這一份不同', ver);
+      const left = PROVIDERS.filter((p) => !dup.includes(p) && !native.includes(p) && !ver.includes(p));
+      if (dup.length) block(row, body ? '是連結，指向的本體（' + real + '）已經另外列在清冊、照常帶過去' : '是連結，內容相同的 skill「' + twin.name + '」已經另外帶過去', dup);
+      if (left.length) block(row, '是連結，同步不跟連結' + (real ? '（指向 ' + real + '）' : '（指向的位置不存在）') + '，這個 skill 沒有帶過去', left);
+      const rest = native.filter((p) => !dup.includes(p));
+      if (rest.length) note(row, 'Copilot 自己讀專案的 .claude/skills，連結指到的 skill 它讀得到，不用另外帶', rest);
+    }
+  }
+
   // verification overlay: a passed category check on the current CLI version
   // lifts converted rows of that kind to verified (mechanism, said on the row)
   const verify = (o.verify || readManifest(homeDir).verify || {});
@@ -986,7 +1208,10 @@ function inventory(homeDir = os.homedir(), cwd = '', o = {}) {
         ? String(user[tier] || '') : P.MODEL_MAP[prov][tier];
     }
   }
-  return { at: new Date().toISOString(), cwd: cwd || '', total: rows.length, rows, summary, verify,
+  // The reader's view (2026-12-24): per provider, what needs doing, what is
+  // lost, what differs, what is simply not brought - grouped by cause.
+  const plain = Plain.build(rows);
+  return { at: new Date().toISOString(), cwd: cwd || '', total: rows.length, rows, summary, plain, verify,
     modelMap: { tiers: P.MODEL_TIERS, defaults: P.MODEL_MAP, overrides: modelMap, effective: effectiveModelMap },
     promptHooks: promptHooksOn };
 }

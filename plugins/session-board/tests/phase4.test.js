@@ -256,7 +256,17 @@ test('settings model: codex board-owned line, hand-written kept, gemini env, cop
   P.syncPortability(home3, proj, { provider: 'codex' });
   assert.ok(/^model = /m.test(read(path.join(home3, '.codex', 'config.toml'))));
   P.syncPortability(home3, proj, { provider: 'codex', modelMap: { codex: { opus: '' } } });
-  assert.ok(!/^model = /m.test(read(path.join(home3, '.codex', 'config.toml'))), 'cleared mapping unpins');
+  // (the line was all there was in the file, and the board made the file: nothing left, so no empty config.toml stays)
+  assert.ok(!fs.existsSync(path.join(home3, '.codex', 'config.toml')), 'cleared mapping unpins: the board\'s line was all of it, the file goes');
+  // with something of the user's in the file: their line stays, the board's line goes
+  const home4 = tmp();
+  mk(path.join(home4, '.claude', 'settings.json'), JSON.stringify({ model: 'opus' }));
+  mk(path.join(home4, '.codex', 'config.toml'), 'approval_policy = "on-request"\n');
+  P.syncPortability(home4, proj, { provider: 'codex' });
+  assert.ok(/^model = /m.test(read(path.join(home4, '.codex', 'config.toml'))));
+  P.syncPortability(home4, proj, { provider: 'codex', modelMap: { codex: { opus: '' } } });
+  const left = read(path.join(home4, '.codex', 'config.toml'));
+  assert.ok(!/^model = /m.test(left) && /^approval_policy = "on-request"$/m.test(left), 'cleared mapping unpins, their line stays: ' + JSON.stringify(left));
 });
 
 test('board-proxied prompt/http hooks: block, inject, off switch, failure does not block', async (t) => {
@@ -558,7 +568,9 @@ test('ledger red items are physical limits with reasons', () => {
   const status = inv.rows.find((r) => r.kind === 'settings' && r.name === 'statusLine');
   for (const p of A.PROVIDERS) {
     assert.strictEqual(status.providers[p].status, 'blocked');
-    assert.ok(status.providers[p].reasons.some((x) => /物理限制/.test(x)));
+    // (2026-12-24: Copilot has a statusLine setting of its own - a command fed JSON on stdin, copilot help config -
+    // so "the other side has none" is said for Codex and Gemini only; for Copilot the ledger says it is not converted)
+    assert.ok(status.providers[p].reasons.some((x) => (p === 'copilot' ? /Copilot 有自己的 statusLine 設定/ : /沒有自訂狀態列指令的設定（Codex、Gemini 只有內建欄位開關）/).test(x)), p + ': ' + status.providers[p].reasons.join(' | '));
   }
   for (const r of inv.rows) for (const p of A.PROVIDERS) {
     const st = r.providers[p];

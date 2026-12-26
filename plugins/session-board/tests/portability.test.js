@@ -1050,7 +1050,7 @@ test('phase2: settings env/permissions/model/output-style map conservatively', (
   assert.match(read(envFile), /MY_TOKEN="sekrit-value"/);
   if (process.platform !== 'win32') assert.strictEqual(fs.statSync(envFile).mode & 0o777, 0o600);
   const rc = P.syncPortability(home, proj, { provider: 'copilot' });
-  assert.ok(rc.proxy.some((s) => /env/.test(s) && /Copilot 沒有 env/.test(s)));
+  assert.ok(rc.proxy.some((s) => /env/.test(s) && /Copilot 的設定檔有 env 欄位/.test(s)));
   // hand-written codex sandbox_mode / env table are never overwritten
   const home2 = tmp();
   mk(path.join(home2, '.codex', 'config.toml'), 'sandbox_mode = "workspace-write"\n\n[shell_environment_policy.set]\nA = "1"\n');
@@ -1196,7 +1196,17 @@ test('old board-written sandbox_mode line is cleaned by ownership; hash mismatch
   const manifestFile = path.join(home, '.claude', 'session-board', 'portability', 'manifest.json');
   mk(manifestFile, JSON.stringify({ settings: { [dest]: { sandbox: sha1(line) } } }));
   P.syncPortability(home, proj, { provider: 'codex' });
-  assert.ok(!read(dest).includes('sandbox_mode'), 'the exact board-written line is removed');
+  // (the line on record was all there was in the file. The record is an older board's: it does not say the board made
+  // the file, so the file stays - empty - as it did before; only a file the board is known to have made is taken away)
+  assert.strictEqual(read(dest).trim(), '', 'the exact board-written line is removed');
+  // the same with a line of the user's beside it: theirs stays
+  const homeB = tmp();
+  const destB = path.join(homeB, '.codex', 'config.toml');
+  mk(destB, 'approval_policy = "on-request"\n' + line + '\n');
+  mk(path.join(homeB, '.claude', 'settings.json'), JSON.stringify({ permissions: { defaultMode: 'plan' } }));
+  mk(path.join(homeB, '.claude', 'session-board', 'portability', 'manifest.json'), JSON.stringify({ settings: { [destB]: { sandbox: sha1(line) } } }));
+  P.syncPortability(homeB, proj, { provider: 'codex' });
+  assert.ok(!read(destB).includes('sandbox_mode') && /^approval_policy = "on-request"$/m.test(read(destB)), 'the board-written line is removed, the user\'s line stays: ' + JSON.stringify(read(destB)));
   // hash mismatch (user edited the line): kept, and the ownership record
   // survives the sync instead of being dropped like the model line's twin
   const home2 = tmp();

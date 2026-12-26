@@ -1525,8 +1525,13 @@ function createServer(token, port, deps = {}) {
   let assetCache = { at: 0, summary: null };
   const assetSummary = () => {
     if (Date.now() - assetCache.at < 60000 && assetCache.summary) return assetCache.summary;
-    try { assetCache = { at: Date.now(), summary: Assets.inventory(channels.homeDir || os.homedir(), '',
-      { modelMap: pref('modelMap') || {}, promptHooks: pref('portabilityPromptHooks') !== false }).summary }; }
+    try {
+      const inv = Assets.inventory(channels.homeDir || os.homedir(), '', { modelMap: pref('modelMap') || {}, promptHooks: pref('portabilityPromptHooks') !== false });
+      // .plain: the reader's counts (to do / lost / differs), what the switch warning says since 2026-12-24
+      const summary = {};
+      for (const p of Object.keys(inv.summary)) summary[p] = Object.assign({}, inv.summary[p], { plain: inv.plain.summary[p] });
+      assetCache = { at: Date.now(), summary };
+    }
     catch (e) { assetCache = { at: Date.now(), summary: null }; }
     return assetCache.summary;
   };

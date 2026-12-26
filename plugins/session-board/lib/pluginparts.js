@@ -281,7 +281,7 @@ function workflowSkill(name, script, plugin, mark) {
   return '---\nname: ' + name + '\ndescription: ' + JSON.stringify((desc ? desc[1] : 'Claude workflow ' + (meta ? meta[1] : name)) + '（由 Claude workflow 轉換）') + '\n---\n\n'
     + '<!-- ' + mark + ': converted from a Claude workflow script - edit the Claude original, not this file -->\n\n'
     + '這是 Claude Code 的 workflow 腳本' + (plugin ? '（plugin「' + plugin + '」）' : '') + '轉過來的。'
-    + '這家沒有 workflow 執行環境（agent()/parallel()/pipeline() 那套），請照腳本的步驟用你自己的 subagent／工具逐步執行：'
+    + '這份腳本是 Claude 的格式（agent()/parallel()/pipeline() 那套），在這裡不能直接跑，請照腳本的步驟用你自己的 subagent／工具逐步執行：'
     + 'agent(prompt) 就是派一個 subagent 做那件事並拿回結果，parallel 是同時派、pipeline 是逐項接力，log/phase 只是進度說明。'
     + '結構化回傳（schema）改成要求 subagent 回 JSON 並自己檢查。\n\n```js\n' + script.replace(/```/g, '` ``') + '\n```\n';
 }

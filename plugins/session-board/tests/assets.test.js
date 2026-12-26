@@ -54,7 +54,17 @@ test('ledger: every asset one row, statuses per provider, nothing silent', () =>
     assert.strictEqual(s.verified + s.converted + s.proxy + s.degraded + s.blocked, inv.total, p + ' summary adds up');
   }
   assert.strictEqual(row(inv, 'skill', 's1').providers.codex.status, 'proxy');          // disable-model-invocation -> openai.yaml
-  assert.strictEqual(row(inv, 'skill', 's1').providers.copilot.status, 'degraded');     // no counterpart there (physical)
+  // disable-model-invocation (2026-12-24): Copilot reads the field itself ("Add disable-model-invocation: true to
+  // keep the agent from using it on its own", copilot help skills) and the copy keeps it; Gemini has no such switch.
+  assert.strictEqual(row(inv, 'skill', 's1').providers.copilot.status, 'converted');
+  assert.ok(row(inv, 'skill', 's1').providers.copilot.notes.some((x) => /disable-model-invocation 這個欄位原樣帶過去/.test(x)));
+  assert.strictEqual(row(inv, 'skill', 's1').providers.gemini.status, 'degraded');
+  {
+    // the copy Copilot reads (personal skills go to ~/.agents/skills, one folder for all three) really keeps the field
+    require('../lib/copilot').syncSkills(home);
+    const copy = path.join(home, '.agents', 'skills', 's1', 'SKILL.md');
+    assert.match(fs.readFileSync(copy, 'utf8'), /^disable-model-invocation:\s*true/m, copy + ' still carries the field the note says it carries');
+  }
   assert.strictEqual(row(inv, 'agent', 'a1').providers.gemini.status, 'degraded');      // model/tools dropped
   const nested = row(inv, 'agent', 'sub:a2');
   assert.strictEqual(nested.providers.codex.status, 'degraded');                        // nested flattened, renamed

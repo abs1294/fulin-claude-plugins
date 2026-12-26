@@ -139,7 +139,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const HookHandlers = require('./hookhandlers');   // prompt/agent/http handlers (phase 4)
 const Memory = require('./memory');   // Claude memory/rules/agent-memory conversion + round trip (2026-12-19)
 const Shell = require('./shell');   // hookShellPlan, carried into the hook shim (2026-12-20)
@@ -165,6 +165,66 @@ const normPathKey = (x) => {
   return (process.platform === 'win32' || process.platform === 'darwin') ? v.toLowerCase() : v;
 };
 const samePath = (a, b) => !!a && !!b && normPathKey(a) === normPathKey(b);
+// One folder under two spellings (C:\Proj and c:\proj, where the filesystem takes them for one). The manifest is
+// keyed by path, so a sync that was handed the other spelling found none of its own records: it wrote every key a
+// second time, and the look at what must stay out of git skipped every file. Review round 9, measured: after a
+// git init, the keys in .codex/config.toml and the notes in AGENTS.md stayed where git add -A took them, unsaid.
+// So the records of this folder under another spelling are moved to this one whenever the manifest is read - only
+// when the two spellings are one folder on disk (a volume that tells them apart keeps them apart).
+const CASE_BLIND = process.platform === 'win32' || process.platform === 'darwin';
+const foldCase = (x) => (CASE_BLIND ? String(x).toLowerCase() : String(x));
+const insideFolder = (folder, file) => !!folder && !!file && foldCase(path.resolve(file)).startsWith(foldCase(path.resolve(folder)) + path.sep);
+function sameDirOnDisk(a, b) {
+  try {
+    const x = fs.statSync(a, { bigint: true }), y = fs.statSync(b, { bigint: true });
+    return x.isDirectory() && y.isDirectory() && x.dev === y.dev && x.ino === y.ino;
+  } catch (e) { return false; }
+}
+// The project's entry in ~/.claude.json. Claude Code keys it by the folder's path the way it spells it - with
+// forward slashes on Windows (measured on this machine, 2026-12-25: 64 of 65 keys are C:/..., while a transcript's
+// cwd, which is what the board is handed, is C:\...). Looked up by the string, the entry was never found: the
+// local-scope MCP servers of a Windows project were not converted and not in the ledger, and a sync handed
+// another spelling of the folder took the entries it had written back out. The folder is what is looked for.
+function claudeProjectEntry(projects, cwd) {
+  if (!projects || typeof projects !== 'object' || Array.isArray(projects) || !cwd) return undefined;
+  const has = (k) => Object.prototype.hasOwnProperty.call(projects, k);
+  const slashed = (x) => path.resolve(String(x)).split(path.sep).join('/').replace(/\/+$/, '');
+  // (Claude's own spelling first: where an older spelling of the same folder is still in the file, this is the
+  // entry Claude reads now)
+  for (const k of [slashed(cwd), cwd, path.resolve(cwd)]) if (has(k)) return projects[k];
+  const want = foldCase(slashed(cwd));
+  // (round 10, measured: with an old backslash key and Claude's own key both in the file, the first one in the file
+  // was taken for c:\x and Claude's own for C:\x - one project, two answers by the spelling it was handed in)
+  const alike = Object.keys(projects).filter((k) => path.isAbsolute(k) && foldCase(slashed(k)) === want);
+  const pick = alike.find((k) => !k.includes('\\')) || alike[0];
+  return pick === undefined ? undefined : projects[pick];
+}
+function respellManifest(man, folder) {
+  if (!CASE_BLIND || !man || typeof man !== 'object' || Array.isArray(man) || !folder) return man;
+  const rc = path.resolve(folder), fc = foldCase(rc);
+  const same = new Map();   // another spelling of the folder -> is it this folder on disk
+  const fix = (k) => {
+    if (typeof k !== 'string' || !path.isAbsolute(k)) return k;
+    const rk = path.resolve(k);
+    if (rk === rc || rk.startsWith(rc + path.sep)) return k;
+    const head = rk.slice(0, rc.length), tail = rk.slice(rc.length);
+    if (foldCase(head) !== fc || (tail && tail[0] !== path.sep)) return k;
+    if (!same.has(head)) same.set(head, sameDirOnDisk(head, rc));
+    return same.get(head) ? rc + tail : k;
+  };
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const out = {};
+  for (const [name, v] of Object.entries(man)) {
+    if (name === 'conflicts' && Array.isArray(v)) { out[name] = [...new Set(v.map(fix))]; continue; }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) { out[name] = v; continue; }
+    const m = {};
+    // (a record already under this spelling stands; the other spelling's fills in what is not there)
+    for (const [k, x] of Object.entries(v)) if (fix(k) === k) m[k] = x;
+    for (const [k, x] of Object.entries(v)) { const nk = fix(k); if (nk !== k && !has(m, nk)) m[nk] = x; }
+    out[name] = m;
+  }
+  return out;
+}
 const cwdKey = (cwd) => crypto.createHash('sha1').update(normPathKey(cwd || '')).digest('hex').slice(0, 12);
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 
@@ -355,8 +415,23 @@ const sha1ish = (v) => crypto.createHash('sha1').update(String(v)).digest('hex')
 // name; flattened for the other providers it did - Codex was handed harness's review and the codex plugin's review
 // side by side. A plugin source taking such a name gets its plugin's prefix, as within one scope; a project's own
 // skill has no namespace in Claude either, so it keeps its name.
+// A skill's name may be 64 characters at most (2026-12-24, seen on this machine: Copilot CLI 1.0.129 refuses a longer
+// one - "Skill name must be at most 64 characters" - and Codex 0.153.4 leaves it out of the list it gives the model).
+// A command becomes a skill on Codex, so it is held to the same length. The old rule cut a flattened name at 80 from
+// the front: synced/<account id>/pptx became 81 characters of account id and a hash, the word pptx gone, and 28
+// skills loaded nowhere. Now the skill's own name is what stays: first folder, own name, a hash for the folders between.
+const SKILL_NAME_MAX = 64;
+const fitName = (name, kind) => (kind !== 'skill' && kind !== 'command') || name.length <= SKILL_NAME_MAX ? name
+  : name.slice(0, SKILL_NAME_MAX - 9).replace(/[-.]+$/, '') + '-' + sha1ish(name).slice(0, 8);
 function claimNames(sources, report, kind, reserved, o = {}) {
-  const flatOf = (src) => sanitizeName((src.folders || []).concat(src.name).join('-'));
+  const flatOf = (src) => {
+    const whole = (src.folders || []).concat(src.name).join('-');
+    const flat = sanitizeName(whole);
+    if ((kind !== 'skill' && kind !== 'command') || flat.length <= SKILL_NAME_MAX || !(src.folders || []).length) return fitName(flat, kind);
+    const leaf = sanitizeName(src.name), head = sanitizeName(src.folders[0]), tag = sha1ish(whole).slice(0, 8);
+    const short = [head, leaf, tag].filter(Boolean).join('-');
+    return short.length <= SKILL_NAME_MAX ? short : fitName(sanitizeName(leaf + '-' + tag), kind);
+  };
   const byFlat = new Map();
   for (const src of sources) { const f = flatOf(src).toLowerCase(); if (!byFlat.has(f)) byFlat.set(f, []); byFlat.get(f).push(src); }
   // Taken is judged case-insensitively: Windows/macOS destinations are, so
@@ -370,11 +445,12 @@ function claimNames(sources, report, kind, reserved, o = {}) {
     const taken = (n) => used.has(n.toLowerCase()) || (!!src.plugin && outside.has(n.toLowerCase()));
     if (!flat) { report.skipped.push(kind + ' ' + (src.invocation || src.name) + '（' + (src.plugin || '個人') + '）：名稱整理後是空的，跳過'); continue; }
     let name = flat;
-    if (byFlat.get(flat.toLowerCase()).length > 1 && src.plugin) name = sanitizeName(src.plugin + '-' + flat);
+    if (byFlat.get(flat.toLowerCase()).length > 1 && src.plugin) name = fitName(sanitizeName(src.plugin + '-' + flat), kind);
     if (taken(name) || device.test(name)) {
-      const base = src.plugin && !name.toLowerCase().startsWith(String(src.plugin).toLowerCase() + '-') ? sanitizeName(src.plugin + '-' + flat) : name;
+      const base = src.plugin && !name.toLowerCase().startsWith(String(src.plugin).toLowerCase() + '-') ? fitName(sanitizeName(src.plugin + '-' + flat), kind) : name;
       name = base;
-      for (let i = 2; taken(name) || device.test(name); i++) name = sanitizeName(base.slice(0, 76) + '-' + i);
+      const room = kind === 'skill' || kind === 'command' ? SKILL_NAME_MAX - 4 : 76;
+      for (let i = 2; taken(name) || device.test(name); i++) name = sanitizeName(base.slice(0, room) + '-' + i);
     }
     used.add(name.toLowerCase());
     const renamed = name !== src.name;
@@ -443,8 +519,9 @@ function agentBody(fields, body, root) {
   let text = resolveRoot(body, root).trim();
   const skills = Array.isArray(fields.skills) ? fields.skills : fields.skills ? [fields.skills] : [];
   if (skills.length) {
-    // Claude preloads these skills into the agent; neither other provider has
-    // that field, so the instruction travels in the body instead - the skills
+    // Claude preloads these skills into the agent. Codex and Gemini agents have no such field (agent_role_config.rs,
+    // docs/core/subagents.md); Copilot's custom agents do have `skills` (copilot help agents) and the board does not
+    // write it. So the instruction travels in the body instead - the skills
     // themselves are already synced by name (lib/codex.js syncSkills).
     const names = skills.map((s) => String(s).split(':').pop()).join('、');
     text += '\n\n（原 Claude agent 預載的 skills：' + names + '。開始工作前先載入同名 skill，規則都在裡面。）';
@@ -462,22 +539,25 @@ function droppedAgentFields(fields, report, name, provider, o) {
   if (fields.permissionMode) report.degraded.push('agent ' + name + '：permissionMode「' + fields.permissionMode + '」不帶過去（用該 provider 的預設權限）');
   const known = ['name', 'description', 'model', 'skills', 'tools', 'allowed-tools', 'disallowedTools', 'disallowed-tools', 'permissionMode', 'color'];
   const rest = Object.keys(fields).filter((k) => !known.includes(k));
-  if (rest.length) report.degraded.push('agent ' + name + '：frontmatter 欄位 ' + rest.join(', ') + ' 沒有對應，不帶過去');
+  if (rest.length) report.degraded.push('agent ' + name + '：frontmatter 欄位 ' + rest.join(', ') + ' 看板沒有轉，不帶過去');
   return mappedModel;
 }
 function droppedCommandFields(fields, report, name, provider, o) {
-  if (fields['allowed-tools']) report.degraded.push('command ' + name + '：allowed-tools 不帶過去（工具名無法對照）');
+  if (fields['allowed-tools']) report.degraded.push('command ' + name + '：allowed-tools 不帶過去（在 Claude 是「這幾個工具不用再問」的預先核准，不是限制），那家用到工具時照它自己的授權設定問你');
   // context:fork / agent: no forked-subagent command on the other side; the
   // instruction travels in the body (commandBodyNote) and the loss is said.
-  if (fields.context) report.degraded.push('command ' + name + '：context「' + fields.context + '」沒有對應，轉過去在主對話跑（內文有提醒）');
-  if (fields.agent) report.degraded.push('command ' + name + '：agent「' + fields.agent + '」沒有對應，轉過去在主對話跑（內文有提醒要先派那個 agent）');
-  if (fields['disable-model-invocation'] !== undefined) {
-    report.degraded.push('command ' + name + '：disable-model-invocation 不帶過去，對面可能自動觸發'
-      + (provider === 'codex' ? '（Codex skill 的 allow_implicit_invocation 會關掉自動觸發）' : ''));
+  if (fields.context) report.degraded.push('command ' + name + '：context「' + fields.context + '」看板沒有轉成那家的寫法，轉過去在主對話跑（內文有提醒）');
+  if (fields.agent) report.degraded.push('command ' + name + '：agent「' + fields.agent + '」看板沒有轉成那家的寫法，轉過去在主對話跑（內文有提醒要先派那個 agent）');
+  // (the ledger's words, lib/assets.js - and what is really written: commandYaml turns it into Codex's own switch.
+  // Review round 4: this said "not carried, may trigger by itself" for Codex while the yaml that stops it was there.)
+  if (fields['disable-model-invocation'] !== undefined && String(fields['disable-model-invocation']) !== 'false') {
+    if (provider === 'codex') (report.proxy = report.proxy || []).push('command ' + name + '：disable-model-invocation 在 Codex 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發');
+    else if (provider === 'gemini') report.degraded.push('command ' + name + '：disable-model-invocation 在這家沒有對應（物理限制），可能自動觸發');
+    else report.degraded.push('command ' + name + '：disable-model-invocation 在這家沒有對應：看板把指令轉成 Copilot 的格式時沒有帶這個欄位，可能自動觸發');
   }
   const known = ['name', 'description', 'argument-hint', 'allowed-tools', 'model', 'context', 'agent', 'disable-model-invocation'];
   const rest = Object.keys(fields).filter((k) => !known.includes(k));
-  if (rest.length) report.degraded.push('command ' + name + '：frontmatter 欄位 ' + rest.join(', ') + ' 沒有對應，不帶過去');
+  if (rest.length) report.degraded.push('command ' + name + '：frontmatter 欄位 ' + rest.join(', ') + ' 看板沒有轉，不帶過去');
   return fields.model ? modelNote('command ' + name, fields.model, provider, o && o.modelMap, report) : '';
 }
 function commandBodyNote(fields) {
@@ -698,7 +778,8 @@ const HOOK_EVENTS = {
   PreToolUse: { codex: 'PreToolUse', copilot: 'preToolUse', gemini: 'BeforeTool' },
   PermissionRequest: { codex: 'PermissionRequest', copilot: 'permissionRequest' },   // Gemini has no permission-request hook (2026-12-18)
   PostToolUse: { codex: 'PostToolUse', copilot: 'postToolUse', gemini: 'AfterTool' },
-  PostToolUseFailure: {},   // no counterpart anywhere: the board fires it from its event stream (lib/boardhooks.js)
+  PostToolUseFailure: {},   // Codex and Gemini have none; Copilot runs hooks under this name (copilot help hooks), but the board fires it from its event stream for all three (lib/boardhooks.js) - mapping Copilot's as well would fire it twice
+  // (PostCompact is not here: Codex 0.153.4 has the event - protocol.rs HookEventName - and nothing converts to it yet.)
   PreCompact: { codex: 'PreCompact', copilot: 'preCompact', gemini: 'PreCompress' },
   SubagentStart: { codex: 'SubagentStart', copilot: 'subagentStart' },
   SubagentStop: { codex: 'SubagentStop', copilot: 'subagentStop' },
@@ -1021,7 +1102,7 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
   for (const h of hookSources(homeDir, o.cwd || '', o.scope || 'personal', hookOpts)) {
     const label = 'hook ' + h.label + ' ' + h.event + (h.matcher ? '（' + h.matcher + '）' : '');
     const map = HOOK_EVENTS[h.event];
-    if (!map) { report.skipped.push(label + '：事件 ' + h.event + ' 三家都沒有對應事件，看板也代行不了，跳過'); continue; }
+    if (!map) { report.skipped.push(label + '：事件 ' + h.event + ' 不在看板的對映表裡，三家都沒有轉過去，跳過'); continue; }
     const type = h.handler.type || 'command';
     if (type === 'command' && !h.handler.command) {
       report.skipped.push(label + '：command 型沒有 command，跳過');
@@ -1069,11 +1150,11 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     if (h.handler.async || h.handler.asyncRewake) {
       extra.async = true;
       report.degraded.push(label + '：async hook 轉過去在背景跑、輸出不能擋也不能注入'
-        + (h.handler.asyncRewake ? '；asyncRewake 的喚醒對面沒有對應，不會喚醒' : ''));
+        + (h.handler.asyncRewake ? '；asyncRewake 的喚醒看板沒有轉，不會喚醒' : ''));
     }
     if (h.handler.shell === 'powershell') extra.shell = 'powershell';
     else if (h.handler.shell && h.handler.shell !== 'bash') report.degraded.push(label + '：shell「' + h.handler.shell + '」不認得，用預設 shell 跑');
-    if (h.handler.statusMessage) report.degraded.push(label + '：statusMessage（執行中顯示的字）對面沒有對應，不顯示');
+    if (h.handler.statusMessage) report.degraded.push(label + '：statusMessage（執行中顯示的字）看板轉過去時沒有帶，不顯示');
     const timeout = type === 'command'
       ? (Number.isFinite(h.handler.timeout) && h.handler.timeout > 0 ? Math.round(h.handler.timeout) : undefined)
       : HookHandlers.timeoutOf(h.handler) + 10;   // host grace: the shim reports its own timeout as non-blocking
@@ -1082,7 +1163,7 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     // Notification). lib/boardhooks.js fires them around board turns, for
     // every handler type (phase 4).
     if (h.event === 'PostToolUseFailure') {
-      (report.proxy = report.proxy || []).push(label + '：三家都沒有這個事件，看板從事件流看到工具失敗時在看板端代行觸發（注入的上下文併進下一則訊息）');
+      (report.proxy = report.proxy || []).push(label + '：Codex、Gemini 沒有這個事件（Copilot 有，但看板三家一律用同一個做法），看板從事件流看到工具失敗時在看板端代行觸發（注入的上下文併進下一則訊息）');
       continue;
     }
     // The spec for one provider: model mapped per provider, prompt's plugin
@@ -1100,7 +1181,7 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
         if (h.handler.model) {
           const mapped = modelNote(label + '（' + type + ' 型）', h.handler.model, prov, o.modelMap, report);
           if (mapped) spec.model = mapped;
-          if (prov === 'copilot' && mapped) report.degraded.push(label + '：Copilot 判斷時不釘 model（免費版自動選，釘了會跑不起來），用它自己選的');
+          if (prov === 'copilot' && mapped) report.degraded.push(label + '：Copilot 判斷時不釘 model（釘到帳號方案不能用的型號會跑不起來），用它自己選的');
         }
       }
       return writeHandlerSpec(homeDir, spec, report);
@@ -1124,7 +1205,7 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
     } else if (wantCodex && h.event === 'Notification') (report.proxy = report.proxy || []).push(label + '：Codex 沒有 Notification 事件，一輪結束或出錯時看板在看板端代行觸發');
     else if (wantCodex) report.skipped.push(label + '：Codex 沒有 ' + h.event + ' 對應事件' + (wantCopilot ? '，只接 Copilot' : '（物理限制：該家沒有這個事件）'));
     if (wantCopilot && h.event === 'UserPromptSubmit') {
-      (report.proxy = report.proxy || []).push(label + '：Copilot 的 userPromptSubmitted 不處理 hook 輸出，看板送出前在看板端代行（阻擋就不送、注入併進 prompt），不轉原生免得跑兩次');
+      (report.proxy = report.proxy || []).push(label + '：Copilot 設定檔裡的 userPromptSubmitted hook 輸出會不會被採用，官方兩份文件說法不一（一份說輸出被丟掉，一份說可以加 additionalContext），看板送出前在看板端代行（阻擋就不送、注入併進 prompt），不轉原生免得跑兩次');
     } else if (wantCopilot && map.copilot) {
       const cmd = shimFor('copilot');
       if (cmd) (copilot[map.copilot] = copilot[map.copilot] || []).push({ type: 'command', command: cmd, ...(timeout ? { timeoutSec: timeout } : {}) });
@@ -1135,7 +1216,7 @@ function convertHooks(homeDir, shimFile, report, provider = '', o = {}) {
       // be cut at 30ms.
       const cmd = shimFor('gemini');
       if (cmd) (gemini[map.gemini] = gemini[map.gemini] || []).push({ hooks: [{ type: 'command', command: cmd, ...(timeout ? { timeout: timeout * 1000 } : {}) }] });
-    } else if (wantGemini) report.skipped.push(label + '：Gemini 沒有 ' + h.event + ' 對應事件（物理限制：Gemini 沒有這個事件，看板也看不到它發生），跳過');
+    } else if (wantGemini) report.skipped.push(label + '：Gemini 沒有 ' + h.event + ' 對應事件（物理限制：Gemini 的 hook 事件清單裡沒有這一個），跳過');
   }
   // The agent tool guard (2026-12-18): one board PreToolUse hook carrying
   // every converted agent's tools/disallowedTools. The shim enforces it only
@@ -1606,6 +1687,8 @@ function sameFolder(a, b, platform = process.platform) {
 }
 const mergeKind = (dest) => path.basename(dest) === 'hooks.json' ? 'hooks' : 'agents';
 const sha1 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
+// the bytes of a regular file -> sha1, '' when it is not one or cannot be read
+const fileSha1 = (f) => { try { return fs.lstatSync(f).isFile() ? crypto.createHash('sha1').update(fs.readFileSync(f)).digest('hex') : ''; } catch (e) { return ''; } };
 // The board's state lives under ~/.claude/session-board/, with everything
 // else the board keeps (2026-12-12): this sync alone used ~/.session-board/,
 // a second board folder in the home root. The old folder is migrated, not
@@ -1916,6 +1999,7 @@ function writeGeminiSettings(homeDir, obj, hadFile) {
     let bakThere = false; try { fs.lstatSync(dest + '.bak'); bakThere = true; } catch (e) {}
     if (!bakThere) {
       fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL);
+      if (bakMade) bakMade.push(dest + '.bak');
       if (mode !== null) { try { fs.chmodSync(dest + '.bak', mode); } catch (e) {} }
     }
   }
@@ -2043,7 +2127,7 @@ function codexEnv(env, label, report) {
         continue;
       }
       fwd.push(name);
-      if (m[2] !== undefined) report.degraded.push(label + '：env ' + k + ' 的預設值（${' + name + ':-…}）Codex 不支援，變數沒設時 server 拿到的是空的');
+      if (m[2] !== undefined) report.degraded.push(label + '：env ' + k + ' 的預設值（${' + name + ':-…}）帶不過去（看板轉成 Codex 的 env_vars，只照原名轉送），變數沒設時 server 拿到的是空的');
     } else { lit[k] = v; if (/\$\{?[A-Za-z_]/.test(v)) report.degraded.push(label + '：env ' + k + ' 裡的變數引用 Codex 不會展開，轉過去的是原字串'); }
   }
   return { lit, fwd };
@@ -2062,6 +2146,17 @@ const NOT_SECRET_FLAG = /^-{1,2}no[-_]|(?:file|path|dir|url|type|mode|header|env
 const PLAIN_WORD = /^(?:oauth2?|none|true|false|yes|no|on|off|auto|basic|bearer|token|apikey|api-key|disabled|enabled|null|default|required|optional|[01])$/i;
 const secretLike = (v) => v !== '' && !v.startsWith('-') && !v.includes('${') && !/^\$[A-Za-z_]/.test(v)
   && !PLAIN_WORD.test(v);
+// A converted MCP entry that still carries a secret in the clear (an env or header value under a key-like name, a
+// --token= argument): what stays out of a project file git would list. The sync and the ledger ask it of the same
+// converted entry.
+function mcpLiteralSecret(entry) {
+  for (const bag of [entry && entry.env, entry && entry.headers, entry && entry.http_headers]) {
+    if (bag && typeof bag === 'object') for (const [k, v] of Object.entries(bag)) {
+      if (typeof v === 'string' && v && SECRET_KEY_RE.test(k) && !v.includes('${')) return true;
+    }
+  }
+  return argsHoldSecret(entry && entry.args);
+}
 function argsHoldSecret(args) {
   const a = Array.isArray(args) ? args.map((x) => String(x)) : [];
   return a.some((x, i) => {
@@ -2129,7 +2224,7 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
   if (type === 'websocket') type = 'ws';
   const known = ['type', 'command', 'args', 'env', 'cwd', 'url', 'headers', 'timeout', 'oauth', 'headersHelper', 'disabled'];
   const rest = Object.keys(entry).filter((k) => !known.includes(k));
-  if (rest.length) report.degraded.push(label + '：欄位 ' + rest.join(', ') + ' 沒有對應，不帶過去');
+  if (rest.length) report.degraded.push(label + '：欄位 ' + rest.join(', ') + ' 看板沒有轉，不帶過去');
   if (entry.disabled) { report.skipped.push(label + '：Claude 那邊是停用的，不轉（轉過去反而會啟用）'); return null; }
   if (entry.oauth) report.degraded.push(label + '：OAuth 登入是物理限制，不跟著過去（看板不讀也不轉交 Claude 的憑證），到 ' + word + ' 第一次用要重新登入授權，登入後才連得上');
   const effRoot = o.pluginRoot
@@ -2155,8 +2250,18 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
   // whole-values forward). Anything left literal is said, never silent.
   const noteVars = (where, values) => {
     for (const v of values || []) {
-      if (typeof v === 'string' && /\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}/.test(v)
+      // (the board's own ${SB_MCP_…} reference, written a few lines up for a
+      // secret moved to .gemini/.env, is not the user's variable: it was
+      // reported as one Gemini would not expand, 2026-12-24)
+      if (typeof v === 'string' && /\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}/.test(v.replace(/\$\{SB_MCP_[A-Z0-9_]+\}/g, ''))
         && !v.includes('CLAUDE_PLUGIN') && !v.includes('user_config.')) {
+        // Gemini expands $VAR / ${VAR} / ${VAR:-default} in settings.json itself (docs/reference/configuration.md,
+        // v0.74.1) - the board's own ${SB_MCP_…} references a few lines up depend on exactly that. Nothing to say.
+        if (provider === 'gemini') return;
+        // Copilot expands the same three forms in a local server's env and a remote server's headers (its CLI
+        // command reference: "Supports `$VAR`, `${VAR}`, and `${VAR:-default}` expansion"); for command, args, cwd
+        // and url it documents none, so those are still said.
+        if (provider === 'copilot' && /^(env|headers)$/.test(where)) return;
         report.degraded.push(label + '：' + where + ' 裡的變數引用 ' + word + ' 不會展開，轉過去的是原字串（Claude 會展開，' + word + ' 不會）');
         return;
       }
@@ -2225,7 +2330,7 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
       }
       const specFile = writeMcpSpec(o.homeDir, spec, report, o.dry);
       if (!specFile) return null;
-      (report.proxy = report.proxy || []).push(label + '：' + (type === 'ws' ? 'ws 三家都不支援' : type === 'sse' && provider === 'codex' ? 'Codex 沒有 SSE' : 'headersHelper ' + word + ' 不能自己跑')
+      (report.proxy = report.proxy || []).push(label + '：' + (type === 'ws' ? 'ws 型連線看板沒有轉成那家原生的寫法（三家原生支不支援，看板沒有逐一驗過）' : type === 'sse' && provider === 'codex' ? 'Codex 沒有 SSE' : 'headersHelper ' + word + ' 不能自己跑')
         + '，由看板 stdio proxy 橋接（proxy 是 ' + word + ' 的子程序，' + word + ' 結束它就結束，不留孤兒；'
         + (entry.headersHelper ? 'headersHelper 由 proxy 啟動時執行、認證被拒時重跑一次，產生的 headers 可能過期，過期會連不上並在 stderr 說明；' : '')
         + 'url／headers 只存在看板 state 的 0600 spec 檔，不進 ' + word + ' 設定也不進報告）');
@@ -2289,6 +2394,51 @@ function convertMcp(name, entry, provider, scopeLabel, report, o = {}) {
 // would delete everything converted from it last sync (review 2026-12-20:
 // a personal mcpServers of [] removed the board's Gemini/Copilot entries).
 const badMap = (v) => v !== undefined && (!v || typeof v !== 'object' || Array.isArray(v));
+// The .mcp.json files above the project folder. Measured (Claude Code 2.1.355, `claude mcp list` in a made-up
+// config folder, 2026-12-25): Claude reads the one in the working folder and the one in every folder above it,
+// past the repo's root; the nearest wins a name; the project's rejected list (disabledMcpjsonServers) takes a
+// server out wherever it is defined. The board converts the project folder's own file only - what sits above is
+// named for what it is, not converted (review round 8: the ledger said "this layer rejects nothing of this project"
+// of a server Claude had rejected, defined one folder up, that Copilot reads by itself).
+// -> [{ file, state: 'ok'|'bad', names, inRepo, noRepo }] nearest first
+//    names: the servers this project gets from that file (a nearer file's name shadows it)
+//    inRepo: the file is at or below the root of the repo the project is in (where Copilot reads up to)
+//    noRepo: the project is in no repo at all. Copilot's help says "read from the working directory up to the
+//            repository root" and nothing of a folder outside any repository: whether it reads the files above
+//            is not known, and is said so (review round 9: the ledger called a rejected server there "the same").
+const MCP_ABOVE_TEXT = {
+  live: '定義在上層資料夾的 .mcp.json（Claude 在這個專案也會讀它），看板只轉專案資料夾自己的 .mcp.json，這個沒有轉過去',
+  copilotOutside: '定義在上層資料夾的 .mcp.json（Claude 在這個專案也會讀它），位置在 repo 根目錄以上：Copilot 只從工作資料夾往上讀到 repo 根目錄，讀不到這一份；看板也沒有轉過去',
+  copilotNoRepo: '定義在上層資料夾的 .mcp.json（Claude 在這個專案也會讀它）；這個專案不在 git repo 裡，Copilot 會不會讀上層的 .mcp.json，官方說明沒有寫（只寫「從工作資料夾往上讀到 repo 根目錄」），看板沒有驗證；看板也沒有轉過去',
+  copilotNoRepoRejected: '這個專案不在 git repo 裡，Copilot 會不會讀上層的 .mcp.json，官方說明沒有寫（只寫「從工作資料夾往上讀到 repo 根目錄」），看板沒有驗證。你在 Claude 拒絕過這個 MCP，看板沒有替你在 Copilot 停用，Copilot 讀得到的話可能照樣載入',
+};
+function mcpAbove(cwd, ownNames) {
+  const out = [];
+  if (!cwd) return out;
+  const seen = new Set(ownNames || []);
+  let top = '';
+  for (let d = path.resolve(cwd), i = 0; i < 64; i++) {
+    let has = false; try { fs.lstatSync(path.join(d, '.git')); has = true; } catch (e) {}
+    if (has) { top = d; break; }
+    const up = path.dirname(d); if (up === d) break; d = up;
+  }
+  for (let cur = path.resolve(cwd), i = 0; i < 64; i++) {
+    const up = path.dirname(cur);
+    if (up === cur) break;
+    cur = up;
+    const file = path.join(cur, '.mcp.json');
+    const inRepo = !!top && (cur === top || cur.startsWith(top + path.sep));
+    const j = readJsonState(file);
+    if (j.state === 'absent') continue;
+    const m = j.state === 'ok' && j.obj && typeof j.obj === 'object' && !Array.isArray(j.obj) ? j.obj.mcpServers : null;
+    if (j.state === 'ok' && m === undefined) continue;
+    if (!m || typeof m !== 'object' || Array.isArray(m)) { out.push({ file, state: 'bad', names: [], inRepo, noRepo: !top }); continue; }
+    const names = Object.keys(m).filter((n) => !seen.has(n));
+    for (const n of names) seen.add(n);
+    if (names.length) out.push({ file, state: 'ok', names, inRepo, noRepo: !top });
+  }
+  return out;
+}
 function mcpSources(homeDir, cwd, report) {
   const userFile = path.join(homeDir, '.claude.json');
   const user = readJsonState(userFile);
@@ -2305,7 +2455,8 @@ function mcpSources(homeDir, cwd, report) {
   };
   if (user.state === 'bad' && !user.obj) report.skipped.push('MCP 個人（' + userFile + '）：檔案讀不懂，個人 MCP 這次不轉，原檔不動');
   if (cwd && user.obj) {
-    const local = user.obj.projects && user.obj.projects[cwd] && user.obj.projects[cwd].mcpServers;
+    const entry = claudeProjectEntry(user.obj.projects, cwd);
+    const local = entry && entry.mcpServers;
     if (local && typeof local === 'object' && !Array.isArray(local)) out.local = { state: 'ok', file: userFile, servers: local };
     else if (local !== undefined) {
       // Unreadable is not absent: treating a malformed local scope as empty
@@ -2380,18 +2531,52 @@ let sharedWriteGuard = null;   // (dest) -> bool, set per sync for project dests
 function parentEscapes(cwd, dest) {
   if (!cwd) return false;
   try {
-    const rc = fs.realpathSync(cwd);
+    const rc = foldCase(fs.realpathSync(cwd));
     let dir = path.dirname(path.resolve(dest));
     while (!fs.existsSync(dir) && dir !== path.dirname(dir)) dir = path.dirname(dir);
-    const rd = fs.realpathSync(dir);
+    const rd = foldCase(fs.realpathSync(dir));
     return !(rd === rc || rd.startsWith(rc + path.sep));
   } catch (e) { return false; }
 }
+// The backups this sync made (<file>.bak, before the board's first change to a file that was there): what goes on the
+// record as the board's. (Round 11, measured: "a .bak beside a product is the board's" took the user's own
+// AGENTS.md.bak, commands/*.toml.bak, .env.bak out of git and called them the board's.)
+let bakMade = null;
+// A backup of the board's own making that git can see and no rule can hide holds what the file held before the
+// rewrite - and when the rewrite is the one that took a key out of the file, that is the key. It leaves the project
+// for board state (0600). With the backup gone from the project every later rewrite leaves a new one, so what is kept
+// is bounded: the first (as beside the file itself, where a .bak that is there is never written over) and, when a
+// later one holds something else - the file made anew, the project folder made anew at the same path - the latest of
+// those beside it (".latest"); the same content is kept once. -> { to, made } (made: this call put it there), null
+// when it could not be taken out of the project. (The fourth review: "the first only" dropped the later one with no
+// word, and the first is not where the user would see it.)
+// (Round 16, measured: hooks with a token taken out of .gemini/settings.json, and settings.json.bak beside it,
+// listed by git under the project's "!.gemini/**", still had the token.)
+function stashBak(homeDir, cwd, bak) {
+  let to = '';
+  try {
+    const fp = fileSha1(bak);
+    if (!fp) return null;
+    const dir = path.join(statePaths(homeDir).stateDir, 'baks', cwdKey(cwd));
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const first = path.join(dir, path.relative(cwd, bak).split(path.sep).join('__'));
+    to = fs.existsSync(first) && fileSha1(first) !== fp ? first + '.latest' : first;
+    if (fileSha1(to) === fp) { fs.rmSync(bak); return { to, made: false }; }
+    const tmp = to + '.tmp-' + process.pid;
+    fs.copyFileSync(bak, tmp);
+    try { fs.chmodSync(tmp, 0o600); } catch (e) {}
+    // (still in the project - a file held open, say: nothing of this turn stays in board state, the next sync tries again)
+    try { fs.rmSync(bak); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch (x) {} return null; }
+    fs.renameSync(tmp, to);
+    return { to, made: true };
+  } catch (e) { return null; }
+}
+const BAK_MOVED = (bak, to) => bak + '：看板改寫旁邊那個設定檔之前留的備份，裡面是改寫前的內容（可能含金鑰）；這個位置沒辦法排除在 git 之外（排除規則寫不進去，或專案的 .gitignore 有規則把它加回來），所以沒有留在專案裡，改放到 ' + to + '（專案外、只有你讀得到；同一個檔留最早和最近各一份）；要找回改寫前的內容到那裡拿';
 function writeSharedFile(dest, content, hadFile) {
   if (sharedWriteGuard && sharedWriteGuard(dest)) throw new Error('目的地父目錄是連結到專案外，不寫出去');
   try { if (fs.lstatSync(dest).isSymbolicLink()) throw new Error('目的地本身是連結，不寫出去'); } catch (e) { if (e.message.includes('連結')) throw e; }
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  if (hadFile && !fs.existsSync(dest + '.bak')) { try { fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL); } catch (e) {} }
+  if (hadFile && !fs.existsSync(dest + '.bak')) { try { fs.copyFileSync(dest, dest + '.bak', fs.constants.COPYFILE_EXCL); if (bakMade) bakMade.push(dest + '.bak'); } catch (e) {} }
   let mode = 0o600;   // env/headers may hold secrets: a new file starts private
   try { mode = fs.statSync(dest).mode & 0o777; } catch (e) {}
   const tmp = dest + '.' + MARK + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
@@ -2746,6 +2931,161 @@ function tomlSyntaxError(text) {
   }
   return '';
 }
+function tomlSplitTrailing(segs) {
+  for (let i = segs.length - 1; i >= 0; i--) {
+    const s = segs[i];
+    if (!s.mcpName) continue;
+    let end = s.lines.length;
+    while (end > 1 && /^\s*(#.*)?$/.test(s.lines[end - 1].replace(/\r$/, ''))) end--;
+    const trail = s.lines.slice(end);
+    // (an unclosed string cannot get here: tomlSyntaxError refused it; a closed one ends on a line with its quotes)
+    if (!trail.some((l) => /^\s*#/.test(l))) continue;
+    s.lines = s.lines.slice(0, end); s.text = s.lines.join('\n') + '\n';
+    segs.splice(i + 1, 0, { header: null, lines: trail, codeLines: [], codeIdx: [], parts: [], mcpName: null, text: trail.join('\n') + '\n' });
+  }
+}
+// The [mcp_servers.<name>] blocks of a config.toml, each as the board hashes it (syncMcpToml)
+// -> { hashes: Map name -> hash, other: is there anything else in the file (a key, another table) } | null
+function tomlMcpHashes(text) {
+  const segs = tomlSegments(text || '');
+  if (!segs || tomlSyntaxError(text || '')) return null;
+  tomlSplitTrailing(segs);
+  const blocks = new Map();
+  for (const s of segs) if (s.mcpName) blocks.set(s.mcpName, (blocks.get(s.mcpName) || '') + s.text);
+  const hashes = new Map();
+  for (const [n, t] of blocks) hashes.set(n, sha1(t.replace(/\r\n/g, '\n').trim() + '\n'));
+  // (a comment is somebody's too: the board writes none into a file that is only MCP entries - round 10, measured:
+  // one after the last entry was not counted, one before the first was)
+  return { hashes, other: segs.some((s) => !s.mcpName && (s.header || s.codeLines.length || s.lines.some((l) => /^\s*#/.test(l)))) };
+}
+// Review round 9, measured: a project folder renamed, moved or copied keeps the files the board wrote and none of
+// their records (the manifest is keyed by path), so .codex/config.toml and .gemini/.env - keys in them - were
+// nobody's, and no sync said a word of them once the folder became a repo. What the board wrote is known again by
+// what it is: the .env by the board's own block in it, the two config files by MCP entries that hash to what the
+// board recorded writing into the same file of another folder.
+// -> { all, some, from, sole }
+//    all:  the board's own file - nothing in the .env but the board's block; the config file holds nothing but MCP
+//          entries, each one the board wrote into the same file of another folder, where it was the board's to keep
+//          out of git. (Round 10, measured: "every MCP entry matches" alone took a user's own config file - their
+//          model, their comment, to be committed - for the board's, because another project of theirs has the same
+//          server in its .mcp.json: the file was written into .git/info/exclude and called "identical".)
+//    some: something in it is as the board wrote it elsewhere (an entry of another folder's record, or the
+//          board's own marked settings block)
+//    from: that other folder's file
+//    gone: a server here goes by the name of one the board wrote into the same file of a folder that is no longer
+//          there (-> that file's path, or ''). The folder was renamed or moved and the entry edited since: nothing
+//          hashes to the record any more. A folder that is still there is another project, and a name alone is
+//          no evidence between two projects (both may well have a server called "github").
+//    sole: the config file holds nothing but MCP entries the board owns in this very file (ownNames: its record
+//          here). A manifest from before the list of what is kept out of git cannot say who made the file - but
+//          a file with nothing in it that is not the board's is the board's to keep out (review round 9: such a
+//          file, a key in it, was only ever "said" on each sync, and stayed where git add -A took it).
+function boardWroteMcpFile(file, prevMcp, prevPrivate, ownNames, prevSettings, ownSettings) {
+  const no = { all: false, some: false, from: '' };
+  let text = null; try { text = fs.readFileSync(file, 'utf8'); } catch (e) { return no; }
+  const base = path.basename(file), dir = path.basename(path.dirname(file));
+  if (base === '.env') {
+    const lines = stripBom(text).split(/\r?\n/);
+    // The board's blocks in a .env: the MCP env and the settings env (syncGeminiEnv). (Round 10, measured: a .env
+    // with the settings block alone - a key from settings.local.json and no MCP server - was not known as the
+    // board's in a folder renamed, and stayed where git add -A took it, with no word.)
+    const inBlock = new Set();
+    for (const [B, E] of [['# ' + MARK + ': mcp env begin', '# ' + MARK + ': mcp env end'], [ENV_BLOCK_BEGIN, ENV_BLOCK_END]]) {
+      const b = lines.findIndex((l) => l.startsWith(B)), e = lines.findIndex((l) => l.startsWith(E));
+      if (b >= 0 && e >= b) for (let i = b; i <= e; i++) inBlock.add(i);
+    }
+    if (!inBlock.size) return no;
+    // (markOnly: the marker is all there is to go by - the settings block in it is not one on record, here or elsewhere)
+    const sb = lines.findIndex((l) => l.trim() === ENV_BLOCK_BEGIN), se = lines.findIndex((l) => l.trim() === ENV_BLOCK_END);
+    const onRecord = sb >= 0 && se > sb && recordedEnvBlocks(prevSettings).has(sha1(lines.slice(sb, se + 1).join('\n') + '\n'));
+    return { all: !lines.some((l, i) => !inBlock.has(i) && l.trim()), some: true, from: '', markOnly: !onRecord };
+  }
+  const has = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
+  const me = foldCase(path.resolve(file));
+  // the records of the same file in other folders
+  const elsewhere = (map) => Object.entries(map && typeof map === 'object' && !Array.isArray(map) ? map : {}).filter(([k, rec]) => rec && typeof rec === 'object'
+    && typeof k === 'string' && path.basename(k) === base && path.basename(path.dirname(k)) === dir && foldCase(path.resolve(k)) !== me);
+  let hashes = null, other = true;
+  let marked = false;        // the settings env block's own marker line is in the file (as the .env has its block)
+  let setFrom = '';          // the board's settings found in it are as recorded for this other folder's file
+  let setOwn = false;        // ... or as recorded for this very file
+  let hookOurs = false;      // the board's hook entries are in it (a Gemini settings.json: the shim's own, stripGeminiOurs)
+  if (base === 'config.toml') {
+    // What the board writes into a config.toml beside MCP entries - the marked env block, the mapped model line
+    // (syncCodexSettings) - is taken out first when it hashes to a record: it is not "something else in the file".
+    const lines = stripBom(text).replace(/\r\n/g, '\n').split('\n');
+    marked = lines.some((l) => l.trim() === ENV_BLOCK_BEGIN);
+    const recs = elsewhere(prevSettings);
+    const own = ownSettings && typeof ownSettings === 'object' ? ownSettings : null;
+    const b = lines.findIndex((l) => l.trim() === ENV_BLOCK_BEGIN), e = lines.findIndex((l) => l.trim() === ENV_BLOCK_END);
+    if (b >= 0 && e > b) {
+      const h = sha1(lines.slice(b, e + 1).join('\n') + '\n');
+      const hitRec = recs.find(([, r]) => r.env === h);
+      if (own && own.env === h) { setOwn = true; lines.splice(b, e - b + 1); }
+      else if (hitRec) { setFrom = hitRec[0]; lines.splice(b, e - b + 1); }
+    }
+    const firstTable = lines.findIndex((l) => /^\s*\[/.test(l));
+    const mi = lines.findIndex((l, i) => (firstTable < 0 || i < firstTable) && /^\s*model\s*=/.test(l));
+    if (mi >= 0) {
+      const h = sha1(lines[mi].trim());
+      const hitRec = recs.find(([, r]) => r.model === h);
+      if (own && own.model === h) { setOwn = true; lines.splice(mi, 1); }
+      else if (hitRec) { setFrom = setFrom || hitRec[0]; lines.splice(mi, 1); }
+    }
+    const got = tomlMcpHashes(lines.join('\n'));
+    if (got) { hashes = got.hashes; other = got.other; }
+  } else {
+    const j = readJsonState(file);
+    const obj = j.state === 'ok' && j.obj && typeof j.obj === 'object' && !Array.isArray(j.obj) ? j.obj : null;
+    if (obj) {
+      // The hooks the board merges into a Gemini settings.json are its shim's entries, known by what they are: taken
+      // out first, as the env block of a config.toml is. (Round 10, measured: a settings.json the board had made
+      // for the hooks was "hand-written" to the MCP sync, and "something else in the file" to this look.)
+      let hooksLeft = false;
+      if (has(obj, 'hooks')) {
+        const hk = obj.hooks;
+        if (hk && typeof hk === 'object' && !Array.isArray(hk)) { const left = stripGeminiOurs(hk); hookOurs = stable(left) !== stable(hk); hooksLeft = Object.keys(left).length > 0 || !hookOurs; }
+        else hooksLeft = true;
+      }
+      const m = obj.mcpServers, mOk = !!m && typeof m === 'object' && !Array.isArray(m);
+      if (mOk || hookOurs) {
+        hashes = new Map();
+        if (mOk) for (const n of Object.keys(m)) hashes.set(n, entryHash(m[n]));
+        other = hooksLeft || (has(obj, 'mcpServers') && !mOk) || Object.keys(obj).some((k) => k !== 'mcpServers' && k !== 'hooks');
+      }
+    }
+  }
+  if (!hashes) return marked ? { all: false, some: true, from: '', sole: false, gone: '', markOnly: true } : no;
+  if (!hashes.size) {
+    // nothing in it but the board's hooks: the board's own, by what is in it (as a .env with nothing but its block)
+    if (hookOurs && !setFrom && !setOwn) return { all: !other, some: false, from: '', sole: false, gone: '', ours: true };
+    // no MCP entry in it: the board's own only when its settings are all there is
+    if (!setFrom && !setOwn) return marked ? { all: false, some: true, from: '', sole: false, gone: '', markOnly: true } : no;
+    return { all: !other && !!setFrom && has(prevPrivate, setFrom), some: true, from: !other && setFrom ? setFrom : '', sole: !other && setOwn && !setFrom, gone: '' };
+  }
+  const sole = !other && !setFrom && [...hashes].every(([n, h]) => has(ownNames, n) && ownNames[n] === h);
+  let some = marked || !!setFrom, from = '', all = false, gone = '';
+  let hitAny = false;
+  for (const [k, rec] of elsewhere(prevMcp)) {
+    if (rec.scope !== 'project' || !rec.names || typeof rec.names !== 'object') continue;
+    const hit = [...hashes].filter(([n, h]) => has(rec.names, n) && rec.names[n] === h).length;
+    if (hit) { some = true; hitAny = true; }
+    // (settings found in it that are this very file's own, beside entries that are another folder's: not one
+    // folder's file moved - said, not taken)
+    if (hit === hashes.size && !other && !setOwn && !all) { from = k; all = has(prevPrivate, k); }
+    if (!hit && !gone && [...hashes.keys()].some((n) => has(rec.names, n)) && !fs.existsSync(k)) gone = k;
+  }
+  return { all, some, from, sole, gone, ours: hookOurs, markOnly: marked && !setFrom && !hitAny };
+}
+// The names of the MCP servers a config file holds now (config.toml or a JSON settings file) -> Set
+function mcpNamesIn(file) {
+  try {
+    if (path.basename(file) === 'config.toml') { const got = tomlMcpHashes(stripBom(fs.readFileSync(file, 'utf8'))); return new Set(got ? got.hashes.keys() : []); }
+    const j = readJsonState(file);
+    const m = j.state === 'ok' && j.obj && typeof j.obj === 'object' && !Array.isArray(j.obj) ? j.obj.mcpServers : null;
+    return new Set(m && typeof m === 'object' && !Array.isArray(m) ? Object.keys(m) : []);
+  } catch (e) { return new Set(); }
+}
 function syncMcpToml(dest, desired, prevNames, scopeLabel, report) {
   let text = null;
   try { text = fs.readFileSync(dest, 'utf8'); } catch (e) {
@@ -2767,17 +3107,7 @@ function syncMcpToml(dest, desired, prevNames, scopeLabel, report) {
   // board's own "skill 描述預算" comment above [skills] was counted into the
   // last server's block, which then read as hand-edited and was never updated
   // or taken away again (2026-12-23). They are a segment of their own here.
-  for (let i = segs.length - 1; i >= 0; i--) {
-    const s = segs[i];
-    if (!s.mcpName) continue;
-    let end = s.lines.length;
-    while (end > 1 && /^\s*(#.*)?$/.test(s.lines[end - 1].replace(/\r$/, ''))) end--;
-    const trail = s.lines.slice(end);
-    // (an unclosed string cannot get here: tomlSyntaxError refused it; a closed one ends on a line with its quotes)
-    if (!trail.some((l) => /^\s*#/.test(l))) continue;
-    s.lines = s.lines.slice(0, end); s.text = s.lines.join('\n') + '\n';
-    segs.splice(i + 1, 0, { header: null, lines: trail, codeLines: [], codeIdx: [], parts: [], mcpName: null, text: trail.join('\n') + '\n' });
-  }
+  tomlSplitTrailing(segs);
   const blockOf = (name) => segs.filter((s) => s.mcpName === name).map((s) => s.text).join('').replace(/\r\n/g, '\n');
   const names = {};
   const drop = new Set(), insertAt = new Map();   // segment index -> block text
@@ -2895,8 +3225,10 @@ function writeMcpSecrets(homeDir, cwd, report, ownership, prevSettings) {
       if (keys.length || rec) ownership[dest] = { provider: 'gemini', scope: scopeKey === 'personal' ? 'user' : 'project', envKeys: keys };
     };
     const tracked = cwd && scopeKey !== 'personal' && gitTracked(gitInfo(cwd), dest);
+    // (round 16: nor into a .env the project's .gitignore brings back in - asked only with a value to write)
+    const open = cwd && scopeKey !== 'personal' && !tracked && !hand && Object.keys(env).length ? openToGit(gitInfo(cwd), dest) : '';
     const stateFile = mcpEnvStateFile(homeDir, scopeKey);
-    if (Object.keys(env).length && (hand || tracked)) {
+    if (Object.keys(env).length && (hand || tracked || open)) {
       // Board state + injection instead of touching the user's .env.
       try {
         const dir = path.dirname(stateFile);
@@ -2907,13 +3239,15 @@ function writeMcpSecrets(homeDir, cwd, report, ownership, prevSettings) {
         fs.renameSync(tmp, file);
         try { fs.chmodSync(file, 0o600); } catch (e) {}
       } catch (e) {}
-      report.degraded.push('MCP → Gemini：' + dest + (tracked ? ' 已被 git 追蹤' : ' 是手寫的')
-        + '，secret 不寫進去也不把它 git 排除；值放看板 state（0600），看板開的 Gemini 對話會注入，終端機自己開的要自己設這幾個變數');
+      report.degraded.push('MCP → Gemini：' + dest + (open ? ' ' + open + '，secret 不寫進去（git 看得到這個檔）' : (tracked ? ' 已被 git 追蹤' : ' 是手寫的') + '，secret 不寫進去也不把它 git 排除')
+        + '；值放看板 state（0600），看板開的 Gemini 對話會注入，終端機自己開的要自己設這幾個變數');
       // A block of ours already in that file (written before it became
       // hand-written/tracked, or in the old shared-name format) still comes
       // out: it is the board's own marked lines - secrets - and nothing else.
       if (text !== null && base !== text) {
-        try { writeSharedFile(dest, base, true); try { fs.chmodSync(dest, 0o600); } catch (e) {} report.synced.push(dest); own([]); }
+        // (a .env the rule cannot hide, with nothing left in it once the board's lines are out: it goes, as on the
+        // usual path below - an empty file stayed in git's sight)
+        try { if (open && !base.trim()) fs.rmSync(dest, { force: true }); else { writeSharedFile(dest, base, true); try { fs.chmodSync(dest, 0o600); } catch (e) {} } report.synced.push(dest); own([]); }
         catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
       } else own([]);
       continue;
@@ -2927,8 +3261,16 @@ function writeMcpSecrets(homeDir, cwd, report, ownership, prevSettings) {
       const block = MCP_ENV_BEGIN + '\n'
         + Object.keys(env).sort().map((k) => k + '=' + JSON.stringify(env[k])).join('\n')
         + '\n' + MCP_ENV_END + '\n';
-      if (out && !out.endsWith('\n')) out += '\n';
-      out += block;
+      // The block as it should be is in the file already, wherever it stands: left there. (Round 13, measured: taken
+      // out and put at the end on every sync - with the settings env block in the same file, written after it and
+      // put at the end too, the two changed places twice a sync: the file rewritten with the same bytes, and "the
+      // board's files were written into .git/info/exclude" said, on every sync for Gemini.)
+      const at = text === null ? -1 : text.indexOf(block);
+      if (at >= 0 && text.slice(0, at) + text.slice(at + block.length) === base) out = text;
+      else {
+        if (out && !out.endsWith('\n')) out += '\n';
+        out += block;
+      }
     }
     if (out !== (text || '')) {
       try {
@@ -2941,8 +3283,24 @@ function writeMcpSecrets(homeDir, cwd, report, ownership, prevSettings) {
     } else own(Object.keys(env).sort());
   }
 }
-function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings) {
+function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings, prevPrivate) {
   const sources = mcpSources(homeDir, cwd, report);
+  // (for the second look at what git can see: the names this project's own servers go by in Claude)
+  report._mcpNames = cwd ? [...Object.keys(sources.project.servers), ...Object.keys(sources.local.servers)] : [];
+  // What Claude also reads for this project and the board does not convert (the ledger's rows, lib/assets.js)
+  if (cwd) for (const a of mcpAbove(cwd, Object.keys(sources.project.servers || {}))) {
+    if (a.state === 'bad') { report.degraded.push('MCP 上層（' + a.file + '）：上層資料夾的 .mcp.json 讀不懂；Claude 在這個專案也會讀上層的 .mcp.json，這一份看板沒有轉'); continue; }
+    const rej = a.names.filter((n) => sources.disabledProject.has(n)), live = a.names.filter((n) => !sources.disabledProject.has(n));
+    const others = [want.codex && 'Codex', want.gemini && 'Gemini'].filter(Boolean).join('、');
+    if (live.length && others) report.degraded.push('MCP 上層（' + a.file + '）「' + live.join('、') + '」→ ' + others + '：' + MCP_ABOVE_TEXT.live);
+    if (live.length && want.copilot) report.degraded.push('MCP 上層（' + a.file + '）「' + live.join('、') + '」→ Copilot：'
+      + (a.inRepo ? 'Copilot 自己會從工作資料夾往上讀到 repo 根目錄的 .mcp.json（不用轉），但資料夾要先信任過才載入' : a.noRepo ? MCP_ABOVE_TEXT.copilotNoRepo : MCP_ABOVE_TEXT.copilotOutside));
+    for (const n of rej) {
+      report.skipped.push('MCP 上層「' + n + '」：在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活');
+      if (want.copilot && a.inRepo) report.degraded.push('MCP 上層「' + n + '」→ Copilot：Copilot 自己讀專案的 .mcp.json：你在 Claude 拒絕過這個 MCP，看板沒有替你在 Copilot 停用，Copilot 可能照樣載入');
+      else if (want.copilot && a.noRepo) report.degraded.push('MCP 上層「' + n + '」→ Copilot：' + MCP_ABOVE_TEXT.copilotNoRepoRejected);
+    }
+  }
   const ownership = Object.assign({}, prevMcp || {});
   // The server list for one destination, in claim order: the scope's own
   // servers first (local before project, Claude's precedence), then plugin
@@ -2950,8 +3308,8 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings) {
   // reported - two servers never silently become one (phase 4).
   const listFor = (scope, includeLocal) => {
     const list = [];
-    const add = (servers, label, plugin, root, id) => {
-      for (const [name, entry] of Object.entries(servers || {})) list.push({ name, entry, label, plugin: plugin || '', root: root || '', id: id || '' });
+    const add = (servers, label, plugin, root, id, local) => {
+      for (const [name, entry] of Object.entries(servers || {})) list.push({ name, entry, label, plugin: plugin || '', root: root || '', id: id || '', local: !!local });
     };
     if (scope === 'user') {
       if (sources.user.state === 'bad' || sources.pluginUserBad) return null;
@@ -2960,7 +3318,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings) {
     } else {
       if (sources.project.state === 'bad' || sources.pluginProjectBad) return null;
       if (includeLocal && sources.local.state === 'bad') return null;
-      if (includeLocal) add(sources.local.servers, '本機專案');
+      if (includeLocal) add(sources.local.servers, '本機專案', '', '', '', true);
       for (const [name, entry] of Object.entries(sources.project.servers || {})) {
         if (sources.disabledProject && sources.disabledProject.has(name)) {
           report.skipped.push('MCP 專案「' + name + '」：在 Claude 的 disabledMcpjsonServers 裡（你拒絕過），不轉過去復活');
@@ -2972,7 +3330,14 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings) {
     }
     return list;
   };
+  // The names, as written in the destination, of the servers that came from the local scope (~/.claude.json, this
+  // folder's own: private, a key may be in them) in the list desiredFor made last. Round 13, measured: which of the
+  // board's entries in a file were the local ones was told afterwards by name - "not a name in .mcp.json" - and a
+  // local server by the name of a shared one (rejected in Claude, or added to .mcp.json later) was taken for the
+  // shared one: the rule went, the key stayed in git's sight. A plugin's server was taken for a local one.
+  let localOut = new Set();
   const desiredFor = (provider, scope, includeLocal) => {
+    localOut = new Set();
     const list = listFor(scope, includeLocal);
     if (list === null) return null;   // unknown: leave destinations exactly as they are
     // A plugin's LSP config there but unreadable: its bridge entries are this scope's MCP too, so the scope is
@@ -3002,6 +3367,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings) {
       }
       used.add(outName);
       desired[outName] = converted;
+      if (item.local) localOut.add(outName);
     }
     // LSP servers (2026-12-19): Codex/Gemini have no LSP client, so each
     // Claude-declared language server crosses as an MCP server running the
@@ -3059,29 +3425,31 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings) {
     // carrying a literal secret (env/header value, --token= arg) stays
     // out of it, exactly like local-scope servers. Gemini's env/header
     // secrets already moved to .env; this catches the rest.
-    if (scope === 'project' && cwd && gitTracked(gitInfo(cwd), dest)) {
-      const hasSecret = (entry) => {
-        for (const bag of [entry && entry.env, entry && entry.headers, entry && entry.http_headers]) {
-          if (bag && typeof bag === 'object') for (const [k, v] of Object.entries(bag)) {
-            if (typeof v === 'string' && v && SECRET_KEY_RE.test(k) && !v.includes('${')) return true;
-          }
-        }
-        return argsHoldSecret(entry && entry.args);
-      };
+    // (and a destination the project's .gitignore brings back in - asked only when an entry holds such a secret)
+    if (scope === 'project' && cwd) {
+      const hasSecret = mcpLiteralSecret;
+      const open = Object.values(desired).some(hasSecret) ? openKind(gitInfo(cwd), dest) : '';
       const kept = Object.create(null);
-      for (const [name, entry] of Object.entries(desired)) {
+      if (open) for (const [name, entry] of Object.entries(desired)) {
         if (hasSecret(entry)) {
           report.skipped.push('MCP 專案「' + name + '」→ ' + MCP_WORD[provider] + '：目的地 ' + dest
-            + ' 已被 git 追蹤，這條帶 literal secret，不寫進去（會被 commit；改用 ${VAR} 引用）');
+            + (open === 'tracked' ? ' 已被 git 追蹤，這條帶 literal secret，不寫進去（會被 commit；改用 ${VAR} 引用）'
+              : ' ' + OPEN_WORDS.negated + '，這條帶 literal secret，不寫進去（git 看得到這個檔；改用 ${VAR} 引用）'));
         } else kept[name] = entry;
       }
-      desired = kept;
+      if (open) desired = kept;
     }
     const prev = (ownership[dest] && ownership[dest].names) || {};
     const r = kind === 'toml'
       ? syncMcpToml(dest, desired, prev, scope === 'user' ? '個人' : '專案', report)
       : syncMcpJson(dest, desired, prev, provider, scope === 'user' ? '個人' : '專案', report);
-    if (Object.keys(r.names).length || ownership[dest]) ownership[dest] = { provider, scope, names: r.names };
+    // (local: on the record of a project's file from round 13 on - none is an empty list; a record without it is from before)
+    // (r.kept: the destination could not be read and the names are the record's, as they were - so is which of them
+    // were local. Round 14, measured: the list was made anew from this sync's sources, a local server gone from
+    // Claude in that very sync was off it, and its entry - still in the file - was then no private thing left.)
+    const wasLocal = ownership[dest] && ownership[dest].local;
+    if (Object.keys(r.names).length || ownership[dest]) ownership[dest] = Object.assign({ provider, scope, names: r.names },
+      scope !== 'project' ? {} : r.kept ? (Array.isArray(wasLocal) ? { local: wasLocal } : {}) : { local: Object.keys(r.names).filter((n) => localOut.has(n)).sort() });
     planned[dest] = { fp: sha1(stable(r.names)), scope: scope === 'user' ? 'home' : 'project', from: 'claude mcp', provider, ...(scope === 'project' && cwd ? { cwd } : {}) };
   };
   // Local-scope servers are private to this folder: they cross only into a
@@ -3094,10 +3462,35 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings) {
         + '：目的地 ' + dest + ' 已被 git 追蹤，本機私人的設定不寫進去（會被 commit），跳過');
       return false;
     }
+    // (Round 16, measured: a .gitignore of the project's own that brings the file back in - `!*.toml`, `!.env` -
+    // ranks above .git/info/exclude; the key was written, git status listed the file, and all there was to it was
+    // a sentence in the same report. Asked before the write, as the memory folder and the mirrors are. Entries of
+    // an earlier sync come out the way they do from a tracked file: they are not in this sync's set.)
+    const open = cwd ? openToGit(gitInfo(cwd), dest) : '';
+    if (open) {
+      report.skipped.push('MCP 本機專案（' + Object.keys(sources.local.servers).join('、') + '）→ ' + MCP_WORD[provider]
+        + '：目的地 ' + dest + ' ' + open + '，本機私人的設定不寫進去（git 看得到這個檔，可能被 commit），跳過');
+      return false;
+    }
     // A pre-existing hand-written destination we do not own: writing local
     // secrets into it would either leave them committable or force us to
     // git-exclude the user's own file - neither is acceptable (#32/#34).
-    if (cwd && fs.existsSync(dest) && !(ownership[dest] && Object.keys(ownership[dest].names || {}).length)) {
+    // (Round 10, measured: a settings.json the board itself had made for the project's hooks, or a config.toml it
+    // had made for the settings env, was called hand-written here and never got the local servers. Known by what is
+    // in it: nothing but what the board writes.)
+    // (Round 13, measured: with the record of what is kept out of git gone - an older board wrote the files - a
+    // settings.json holding nothing but the board's own local server was called hand-written, the server taken
+    // out of it and the emptied file left in git's sight. Its own entries here are part of "nothing but what the
+    // board writes": the names on this file's record go in.)
+    const boardsOwn = (f) => { const ev = boardWroteMcpFile(f, prevMcp, {}, (ownership[f] || {}).names || {}, prevSettings, prevSettings && prevSettings[f]); return !!(ev.all || ev.sole); };
+    // (Round 13, measured - and so since before these rounds: "the board has entries in it" was taken for "the board
+    // owns it". A file of the user's own - a setting of theirs in it - that held a shared server the board had
+    // written got the local servers too, key and all: in git's sight, with a sentence on every sync that it was
+    // not excluded. Entries of the board's in a file make it a place for private ones only where the board keeps
+    // that file out of git: it is on the record of what the board excludes.)
+    const me = foldCase(path.resolve(dest));
+    const keptOut = Object.entries(prevPrivate && typeof prevPrivate === 'object' ? prevPrivate : {}).some(([k, r]) => r && typeof r === 'object' && !r.gone && typeof k === 'string' && foldCase(path.resolve(k)) === me);
+    if (cwd && fs.existsSync(dest) && !(keptOut && ownership[dest] && Object.keys(ownership[dest].names || {}).length) && !boardsOwn(dest)) {
       report.skipped.push('MCP 本機專案（' + Object.keys(sources.local.servers).join('、') + '）→ ' + MCP_WORD[provider]
         + '：目的地 ' + dest + ' 是手寫的、看板不擁有它，本機私人的設定不寫進去（也不把你的檔案 git 排除），跳過');
       return false;
@@ -3130,13 +3523,16 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings) {
         if (convertMcp(name, entry, 'copilot', '專案', report, { homeDir, dry: true })) report.mcp.native.push('copilot 專案 ' + name);
       }
       if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Copilot：Copilot 自己讀專案的 .mcp.json（不用轉），但資料夾要先信任過才載入');
+      for (const name of Object.keys(sources.project.servers || {})) {
+        if (sources.disabledProject && sources.disabledProject.has(name)) report.degraded.push('MCP 專案「' + name + '」→ Copilot：Copilot 自己讀專案的 .mcp.json：你在 Claude 拒絕過這個 MCP，看板沒有替你在 Copilot 停用，Copilot 可能照樣載入');
+      }
       for (const p of sources.pluginProject) {
         report.skipped.push('MCP 專案 plugin「' + p.plugin + '」（' + Object.keys(p.servers).join('、')
           + '）→ Copilot：專案層沒有看板能寫的 Copilot MCP 檔（寫個人層會放大範圍），跳過');
       }
       if (Object.keys(sources.local.servers).length) {
         report.skipped.push('MCP 本機專案（' + Object.keys(sources.local.servers).join('、')
-          + '）→ Copilot：本機私人的設定不寫進共用的 .mcp.json，專案層也沒有別的 Copilot MCP 檔，跳過');
+          + '）→ Copilot：本機私人的設定不寫進共用的 .mcp.json：Copilot 專案層讀的 .mcp.json／.github/mcp.json 都是會進 git 的共用檔，看板沒有找到本機私人的專案層位置，跳過');
       }
     }
   }
@@ -3145,7 +3541,7 @@ function syncMcp(homeDir, cwd, want, report, prevMcp, planned, prevSettings) {
     if (cwd) {
       const dest = path.join(cwd, '.gemini', 'settings.json');
       run('gemini', 'project', dest, 'json', localOk(dest, 'gemini'));
-      if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Gemini：寫進 .gemini/settings.json，Gemini 只在信任這個資料夾時才啟動 stdio server');
+      if (Object.keys(sources.project.servers).length) report.degraded.push('MCP 專案 → Gemini：寫進 .gemini/settings.json，Gemini 只在信任這個資料夾時才啟動 MCP server');
     }
     writeMcpSecrets(homeDir, cwd, report, ownership, prevSettings || {});
   }
@@ -3425,26 +3821,241 @@ const gitTracked = (info, file) => {
   // :(literal) - a pathspec glob in the filename ([1], *) must not match a different tracked file
   return gitRun(info.top, ['ls-files', '--error-unmatch', '--', ':(literal)' + rel.split(path.sep).join('/')]) !== null;
 };
+// The rules that keep a product out of git: the path, and for a folder a second one for what is in it -
+// `!.agents/claude-memory/` in a .gitignore brings the folder back in over ours (info/exclude ranks below every
+// .gitignore), and then only a rule that names the files themselves holds (measured, review round 2).
+// -> [pattern], or null when the path is not inside the repo
+function excludePatterns(info, file, inside) {
+  let top = info.top;
+  try { top = fs.realpathSync(info.top); } catch (e) {}
+  const rel = path.relative(top, realFile(file)).split(path.sep).join('/');
+  if (!rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) return null;
+  const pattern = '/' + rel.replace(/([#\s\[\]*?\\])/g, '\\$1');   // glob chars escaped, or sub[1]/ never matches (red team)
+  return inside && inside.length ? [pattern, pattern + '/**'] : [pattern];
+}
 // -> true when the file is safe from committing (excluded, or no repo).
-function gitExclude(info, file) {
+// inside: for a folder, the names of the files it will hold.
+// ask: put the question to git once the rules are written. Only the callers that act on the answer pass it - asking
+// for every product made an unchanged sync twice as slow (review round 2, measured: 41 git calls became 84), and
+// the others never read the answer.
+// Take the rule for a file out of .git/info/exclude again (the file is the user's own once more). -> a line went
+// dry: only asked - is there a line of the board's for it to take?
+const EXCLUDED_SAID = '專案目的地裡看板產生的檔案已寫入 .git/info/exclude（git status 不會出現、不會被 commit；.gitignore 沒有被改，要分享給團隊用 git add -f）';
+const EXCLUDED_BUT = '專案目的地裡看板產生的檔案已寫入 .git/info/exclude（.gitignore 沒有被改，要分享給團隊用 git add -f）；這份報告點名「沒辦法排除在 git 之外」的檔除外，其餘的 git status 不會出現、不會被 commit';
+function gitUnexclude(info, file, dry) {
+  if (!info || info.broken) return false;
+  const patterns = excludePatterns(info, file);
+  if (!patterns) return false;
+  try {
+    const excludeFile = path.join(info.gitDir, 'info', 'exclude');
+    const lines = fs.readFileSync(excludeFile, 'utf8').split('\n');
+    const bare = (l) => l.replace(/\r$/, '');
+    const HEAD_LINE = '# ' + MARK + ': private-derived output, not for commit';
+    // Only a line the board wrote: one in the run of rules under the board's own comment line. (Round 12, measured:
+    // the same rule written again by the user, under a comment of their own, went with it.) And one line for each
+    // rule - the board writes a rule once: a second one in the same run is the user's, appended to the end of the
+    // file, which is where the board's run is.
+    let run = false; const taken = new Set();
+    const left = lines.filter((l) => {
+      const b = bare(l);
+      if (b === HEAD_LINE) { run = true; return true; }
+      if (!b.trim() || b.startsWith('#')) { run = false; return true; }
+      if (!run || !patterns.includes(b) || taken.has(b)) return true;
+      taken.add(b); return false;
+    });
+    if (left.length === lines.length) return false;
+    if (dry) return true;
+    // (the board's comment line with no rule left under it goes too)
+    const out = left.filter((l, i) => !(bare(l) === HEAD_LINE && (i + 1 >= left.length || !bare(left[i + 1]).trim() || bare(left[i + 1]).startsWith('#'))));
+    fs.writeFileSync(excludeFile, out.join('\n'));
+    return true;
+  } catch (e) { return false; }
+}
+function gitExclude(info, file, inside, ask) {
   if (!info) return true;
   if (info.broken) return false;   // cannot prove the exclude works
   if (gitTracked(info, file)) return false;
-  let top = info.top;
-  try { top = fs.realpathSync(info.top); } catch (e) {}
-  const abs = realFile(file);
-  const rel = path.relative(top, abs).split(path.sep).join('/');
-  if (!rel || rel === '..' || rel.startsWith('../')) return false;   // cannot exclude: say so, never claim safe
-  const pattern = '/' + rel.replace(/([#\s\[\]*?\\])/g, '\\$1');   // glob chars escaped, or sub[1]/ never matches (red team)
+  const patterns = excludePatterns(info, file, inside);
+  if (!patterns) return false;   // cannot exclude: say so, never claim safe
   try {
     const excludeFile = path.join(info.gitDir, 'info', 'exclude');
     let cur = ''; try { cur = fs.readFileSync(excludeFile, 'utf8'); } catch (e) {}
-    if (!cur.split(/\r?\n/).includes(pattern)) {
+    const lines = cur.split(/\r?\n/);
+    const missing = patterns.filter((p) => !lines.includes(p));
+    if (missing.length) {
       fs.mkdirSync(path.dirname(excludeFile), { recursive: true });
-      fs.appendFileSync(excludeFile, (cur && !cur.endsWith('\n') ? '\n' : '') + '# ' + MARK + ': private-derived output, not for commit\n' + pattern + '\n');
+      fs.appendFileSync(excludeFile, (cur && !cur.endsWith('\n') ? '\n' : '') + '# ' + MARK + ': private-derived output, not for commit\n' + missing.join('\n') + '\n');
     }
-    return true;
+    // Written is not excluded (independent review 2026-12-24, measured): a .gitignore of the project's own with a
+    // rule that brings files back in (`!*.md`, `!.agents/**`) wins over info/exclude, and a folder reached through a
+    // junction is seen by git under the junction's name, not the real one the pattern was written for. Either way
+    // git status listed the private file while the report said it could not be committed. So git is asked.
+    return ask ? gitIgnoredNow(info, file, inside) : true;
   } catch (e) { return false; }
+}
+// The two spellings git may meet a file under: where it really is, and the way it was named (through a link).
+function gitRels(info, file) {
+  const out = [];
+  let top = info.top;
+  try { top = fs.realpathSync(info.top); } catch (e) {}
+  for (const [base, abs] of [[top, realFile(file)], [info.top, path.resolve(file)]]) {
+    const rel = path.relative(base, abs).split(path.sep).join('/');
+    if (rel && rel !== '..' && !rel.startsWith('../') && !path.isAbsolute(rel) && !out.includes(rel)) out.push(rel);
+  }
+  return out;
+}
+// The paths git is asked about: the file - or, for a folder, the files it will hold and never the folder itself.
+// A folder not made yet is a file to git's eyes and a made one is a folder: under `*` with `!*/` that gave one answer
+// on the first sync and the other on every later one, and the notes moved between the folder and the inline section
+// (review round 2). What is in it gets the same answer either time (measured: the parts above a path are taken as
+// folders whether they are there or not).
+// -> [rel], or null when one of them is not inside the repo
+function gitTargets(info, file, inside) {
+  const out = [];
+  for (const f of (inside && inside.length ? inside.map((n) => path.join(file, ...String(n).split('/'))) : [file])) {
+    const rels = gitRels(info, f);
+    if (!rels.length) return null;
+    for (const rel of rels) if (!out.includes(rel)) out.push(rel);
+  }
+  return out;
+}
+// Which rule decides each path, all of them in one call (git check-ignore -v -n -z --stdin; exit 1 = none ignored).
+// -> [{ source, pattern }] in the order asked (pattern '' = no rule speaks of it), or null when git did not answer
+function gitRules(info, rels) {
+  let r;
+  try {
+    r = spawnSync('git', ['-C', info.top, 'check-ignore', '-v', '-n', '-z', '--stdin'],
+      { input: rels.join('\0') + '\0', encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 16 * 1024 * 1024 });
+  } catch (e) { return null; }
+  if (!r || r.error || (r.status !== 0 && r.status !== 1)) return null;
+  const parts = String(r.stdout || '').split('\0');
+  const out = [];
+  for (let i = 0; i + 3 < parts.length; i += 4) out.push({ source: parts[i], pattern: parts[i + 2] });
+  return out.length === rels.length ? out : null;
+}
+function gitIgnoredNow(info, file, inside) {
+  if (!info || info.broken) return false;
+  const rels = gitTargets(info, file, inside);
+  if (!rels) return false;
+  const rules = gitRules(info, rels);
+  if (!rules) return null;   // git did not answer: not "it is not ignored" (-> true | false | null)
+  return rules.every((r) => r.pattern && !r.pattern.startsWith('!'));
+}
+// The other question, asked once the files are there: does git list anything under this folder? (a different test
+// from the one that let them be written, so a hole in that one does not hide here too) Unknown counts as yes.
+// -> true (git lists something there) | false | null (git did not answer). Nothing is ever deleted on a null:
+// review round 3 measured a timed-out git call read as "a rule brings the files back in", and a good folder removed.
+function gitListed(info, dir) {
+  if (!info) return false;
+  if (info.broken) return null;
+  for (const rel of gitRels(info, dir)) {
+    const out = gitRun(info.top, ['status', '--porcelain', '--untracked-files=all', '--', rel]);
+    if (out === null) return null;
+    if (out.trim()) return true;
+  }
+  return false;
+}
+// Read-only: would excluding this path hold? Each path is asked for the rule git decides it by today:
+//   - none, or one that ignores it: ours will hold (ours name the folder and what is in it);
+//   - one that brings it back in (`!…`), from a .gitignore of the project: that one wins, info/exclude ranks below;
+//   - `!…` from info/exclude itself: ours go in after it and the later line wins - unless ours are already there,
+//     which puts the `!` after them;
+//   - `!…` from the user's own ignore file (core.excludesFile): info/exclude ranks above it.
+// (measured on git 2.x: a .gitignore is named relative to the repo, the other two by their whole path - or, for
+// info/exclude in the main worktree, as .git/info/exclude)
+// -> true | false | null (git did not answer: not the same as "no")
+function excludableRules(info, file, inside) {
+  const rels = gitTargets(info, file, inside);
+  const patterns = excludePatterns(info, file, inside);
+  if (!rels || !patterns) return false;
+  const rules = gitRules(info, rels);
+  if (!rules) return null;
+  const excludeFile = path.join(info.gitDir, 'info', 'exclude');
+  let cur = ''; try { cur = fs.readFileSync(excludeFile, 'utf8'); } catch (e) {}
+  const lines = cur.split(/\r?\n/);
+  const have = patterns.every((p) => lines.includes(p));
+  for (const r of rules) {
+    if (!r.pattern.startsWith('!')) continue;
+    const whole = path.isAbsolute(r.source);
+    if (samePath(whole ? r.source : path.resolve(info.top, r.source), excludeFile)) { if (have) return false; continue; }
+    if (!whole) return false;
+  }
+  return true;
+}
+// May a private value (a key) go into this file of the project's? Not into one git lists: a tracked one, or one
+// the board's rule cannot keep out (see excludableRules: a .gitignore of the project's own that brings it back in).
+// Git not answering is not a no: the file is written as before, and the second look says what git sees.
+// -> '' (it may) | why not, in the user's words
+// (Every place a private value is written into a file of the project's asks this one question - the local MCP
+// servers, an MCP entry with a literal secret, Gemini's .env, the env/model and the hooks of settings.local.json.
+// The second review of this change found two of them still asking only "is it tracked": one question, not five.)
+// -> '' | 'tracked' | 'negated'
+function openKind(info, file) {
+  if (!info) return '';
+  if (gitTracked(info, file)) return 'tracked';
+  // (a path that is not this repo's - reached through a link that leads out of it - has no rule of the project's
+  // to ask about: as before, and the second look says what git sees)
+  if (!gitTargets(info, file) || !excludePatterns(info, file)) return '';
+  return excludableRules(info, file) === false ? 'negated' : '';
+}
+const OPEN_WORDS = { tracked: '已被 git 追蹤', negated: '沒辦法排除在 git 之外（專案的 .gitignore 有規則把它加回來）' };
+function openToGit(info, file) { return OPEN_WORDS[openKind(info, file)] || ''; }
+// Is any folder between cwd and dest a link? (inside the project too: git then knows the file by two names)
+function linkOnTheWay(cwd, dest) {
+  let cur = path.resolve(dest);
+  const stop = path.resolve(cwd);
+  while (cur !== stop && cur.startsWith(stop + path.sep)) {
+    try { if (fs.lstatSync(cur).isSymbolicLink()) return true; } catch (e) {}
+    cur = path.dirname(cur);
+  }
+  return false;
+}
+// Can this project's auto memory go the index-and-folder way (lib/memory.js)? Read-only: the ledger asks the same
+// question the sync does, so it cannot call a note "opened on demand" that the sync then inlines or leaves out.
+// -> { ok, dst, why } (why = the reason it cannot, in the user's words)
+// The files the folder will hold - what git is asked about (the real names, not a sample: with two probe names a
+// .gitignore that brought back only `feedback_*.md` passed the forecast, and every sync wrote the notes, found git
+// listing one and took them out again - review round 2).
+const memoryInside = (mem) => [...Memory.folderFiles(mem).map((f) => f.rel), 'MEMORY.md', '.' + MARK + '.json'];   // (SKILL_MARK, declared further down)
+// -> { ok, dst, why, kind, ours }
+//    kind: 'link' | 'notdir' | 'nested' | 'hand' | 'mark' | 'other' | 'tracked' | 'git' | 'unknown' - why it cannot
+//    ours: a folder is there and its mark says it is this memory's (so the sync may take its own files back out)
+function memoryFolderPlan(cwd, gi, mem) {
+  const dst = cwd ? path.join(cwd, ...Memory.FOLDER_REL.split('/')) : '';
+  const no = (kind, why, ours) => ({ ok: false, dst, why, kind, ours: !!ours });
+  if (!cwd || !mem.autoDir || !Memory.folderFiles(mem).length) return no('', '');
+  let mark = null, markThere = false;
+  try { const raw = fs.readFileSync(path.join(dst, SKILL_MARK), 'utf8'); markThere = true; mark = parseJson(raw); } catch (e) {}
+  const goodMark = !!mark && typeof mark === 'object' && !Array.isArray(mark) && typeof mark.from === 'string' && !!mark.from;
+  // (one folder, however its path is spelled: C:\ and c:\ are the same memory - measured, the other spelling was
+  // taken for somebody else's and the folder removed)
+  const ours = goodMark && samePath(mark.from, mem.autoDir);
+  let isLink = false; try { isLink = fs.lstatSync(dst).isSymbolicLink(); } catch (e) {}
+  if (parentEscapes(cwd, dst) || isLink || linkOnTheWay(cwd, dst)) return no('link', '目的地或它的父目錄是連結，不寫出去', ours);
+  for (let cur = dst, stop = path.resolve(cwd); cur !== stop && cur.startsWith(stop + path.sep); cur = path.dirname(cur)) {
+    let st = null; try { st = fs.statSync(cur); } catch (e) {}
+    if (st && !st.isDirectory()) return no('notdir', '路徑上的 ' + path.relative(cwd, cur).split(path.sep).join('/') + ' 是一個檔案，資料夾建不出來');
+    // A repo of its own on the way (.agents cloned from somewhere, a submodule): the project's info/exclude says
+    // nothing to that repo, and its own git status listed every note while the report and the ledger both said
+    // "cannot be committed" (review round 4, measured - with the project a repo or not).
+    let inner = false; try { fs.lstatSync(path.join(cur, '.git')); inner = true; } catch (e) {}
+    if (inner) return no('nested', '路徑上的 ' + path.relative(cwd, cur).split(path.sep).join('/') + ' 自己是一個 git repo（裡面有 .git），專案的排除規則管不到它，私人筆記不寫進去', ours);
+  }
+  // (and further down, in a subfolder the notes go into)
+  for (const sub of new Set(Memory.folderFiles(mem).map((f) => path.posix.dirname(f.rel)).filter((d) => d && d !== '.'))) {
+    for (let cur = path.join(dst, ...sub.split('/')); cur !== dst && cur.startsWith(dst + path.sep); cur = path.dirname(cur)) {
+      let inner = false; try { fs.lstatSync(path.join(cur, '.git')); inner = true; } catch (e) {}
+      if (inner) return no('nested', '裡面的 ' + path.relative(dst, cur).split(path.sep).join('/') + ' 自己是一個 git repo（裡面有 .git），專案的排除規則管不到它，私人筆記不寫進去', ours);
+    }
+  }
+  if (fs.existsSync(dst) && !markThere) return no('hand', '已存在且不是同步產物（手寫的不覆寫；裡面如果只剩你自己的檔，把資料夾移走或刪掉，下次同步會重建）');
+  if (markThere && !goodMark) return no('mark', '裡面的標記檔讀不懂，看板不敢當成自己的；把這個資料夾刪掉，下次同步會重建');
+  if (goodMark && !ours) return no('other', '是另一份 memory 的同步產物（' + mark.from + '），不覆寫；專案資料夾改過名或搬過的話，把這個資料夾刪掉，下次同步會重建');
+  if (gi && (gi.broken || gitTracked(gi, dst))) return no('tracked', '沒辦法排除在 git 之外（已被追蹤，或 git 狀態讀不到），私人筆記不寫進去', ours);
+  const can = gi ? excludableRules(gi, dst, memoryInside(mem)) : true;
+  if (can === null) return no('unknown', 'git 這次沒有回答（逾時或執行失敗），沒辦法確認能不能排除在 git 之外，資料夾先不動', ours);
+  if (!can) return no('git', '沒辦法排除在 git 之外（專案的 .gitignore 有規則把裡面的檔加回來），私人筆記不寫進去', ours);
+  return { ok: true, dst, why: '', kind: '', ours };
 }
 // Where a CLAUDE.local.md that cannot ride in the (tracked) mirror goes:
 // board state, 0600, injected by lib/chat.js on the conversation's first
@@ -3574,6 +4185,9 @@ function personalSkillNames(homeDir) {
 // reported as proxy. Values never appear in reports.
 const ENV_BLOCK_BEGIN = '# ' + MARK + ': settings env begin (generated from Claude settings - edit there, not here)';
 const ENV_BLOCK_END = '# ' + MARK + ': settings env end';
+// What a sentence promises of the exclude rule ("and the rule goes") holds unless the file is then nothing but the
+// board's own: said with the promise, in every sentence that makes it (rounds 14 and 15).
+const UNLESS_PRODUCT = '（那時檔裡只剩看板寫的設定、沒有你自己的內容的話，看板會照自己產物的做法繼續排除它，並說一聲）';
 // Which lines of a marked env block are the board's, from its ownership
 // record of the file: the keys it wrote. No record at all: the board never
 // wrote this file, so a block there is hand-copied and none of it is ours
@@ -3585,7 +4199,65 @@ const ownedEnvKeys = (rec) => (!rec ? [] : Array.isArray(rec.envKeys) ? rec.envK
 function stripMarkedBlock(text, knownKeys) {
   return stripBlock(text, ENV_BLOCK_BEGIN, ENV_BLOCK_END, knownKeys);
 }
-function syncCodexSettings(dest, env, prevRec, scopeLabel, report, model) {
+// The marked settings-env block of a file the board has no record of writing (ownedEnvKeys -> []):
+// '' none there | 'same' each line of it is a line the board would write now | 'other'.
+// Round 11, measured: with no record every line of the block was "the user's" and stayed while the markers (and, in a
+// config.toml, the [shell_environment_policy.set] header) went - a folder renamed, synced once, had the key as a bare
+// line (in the TOML, inside whatever table came before it: an MCP server's env), and nothing knew it for the board's
+// any more. So: 'same' is taken as the board's own block (the folder was renamed, moved or copied; the block is what
+// the board writes); 'other' is somebody's, left exactly as it is, and said.
+// (and 'ours': the block is, byte for byte, one the record says the board wrote - into this file of another folder.
+// The folder was renamed, moved or copied; whatever the env in Claude is now, the block is the board's to rewrite
+// or take out. Measured, my own probe: renamed and the value changed in Claude, "same" could not know it.)
+function unrecordedEnvBlock(text, wouldLines, knownBlocks) {
+  const raw = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  const lines = raw.map((l) => l.trim());
+  const b = lines.indexOf(ENV_BLOCK_BEGIN), e = b < 0 ? -1 : lines.indexOf(ENV_BLOCK_END, b + 1);
+  if (b < 0 || e < 0) return '';
+  // (more than one marked block: the board writes one. Taking "the board's own, whole" would take every one of them
+  // out - whoever wrote the second. Left as it is, and said.)
+  if (lines.filter((l) => l === ENV_BLOCK_BEGIN).length > 1) return 'other';
+  if (knownBlocks && knownBlocks.has(sha1(raw.slice(b, e + 1).join('\n') + '\n'))) return 'ours';
+  const body = lines.slice(b + 1, e).filter((l) => l && l !== '[shell_environment_policy.set]');
+  return body.every((l) => wouldLines.includes(l)) ? 'same' : 'other';
+}
+// The hashes of the settings env blocks on record, whichever folder's (syncCodexSettings' rec.env, syncGeminiEnv's)
+// (.made: the ones in a file the board made itself - syncCodexSettings' rec.made)
+const recordedEnvBlocks = (prevSettings) => {
+  const recs = Object.values(prevSettings && typeof prevSettings === 'object' && !Array.isArray(prevSettings) ? prevSettings : {})
+    .filter((r) => r && typeof r === 'object' && typeof r.env === 'string' && r.env);
+  const set = new Set(recs.map((r) => r.env));
+  set.made = new Set(recs.filter((r) => r.made === true).map((r) => r.env));
+  return set;
+};
+// The hash the board keeps of its settings env block (rec.env), of the block as it is in the file now
+function envBlockHash(text) {
+  const raw = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  const lines = raw.map((l) => l.trim());
+  const b = lines.indexOf(ENV_BLOCK_BEGIN), e = b < 0 ? -1 : lines.indexOf(ENV_BLOCK_END, b + 1);
+  return b < 0 || e < 0 ? '' : sha1(raw.slice(b, e + 1).join('\n') + '\n');
+}
+const UNRECORDED_BLOCK_WHY = '檔裡有一段帶看板記號、但看板沒有紀錄寫過的 env 區塊，內容跟現在要寫的不一樣（看板的紀錄不見了，或是你自己從別處抄來的），看板沒有動這個檔，這次的 env 和 model 都沒有寫進去。要讓看板重新管理，把那一段（含頭尾兩行記號）刪掉再同步一次';
+// Lines inside the board's settings env block of a config.toml that the board did not write: not the table header, not
+// a key on its record, not a comment. The board writes one block: every line of a second marked block (pasted in from
+// another project's file) is somebody else's - the markers of every block go when the board rewrites its own.
+function foreignEnvBlockLines(text, knownKeys) {
+  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n').map((l) => l.trim());
+  const keys = new Set(knownKeys.map((k) => tomlKey(k)));
+  const out = [];
+  for (let n = 0, b = lines.indexOf(ENV_BLOCK_BEGIN); b >= 0; n++) {
+    const e = lines.indexOf(ENV_BLOCK_END, b + 1);
+    if (e < 0) break;
+    for (const l of lines.slice(b + 1, e)) {
+      if (!l || l.startsWith('#') || l === '[shell_environment_policy.set]') continue;
+      if (n > 0 || !keys.has(l.split('=')[0].trim())) out.push(l);
+    }
+    b = lines.indexOf(ENV_BLOCK_BEGIN, e + 1);
+  }
+  return out;
+}
+const FOREIGN_IN_BLOCK_WHY = (n) => '檔裡帶看板記號的 env 區塊中有 ' + n + ' 行不是看板寫的（你自己加在區塊裡，或貼了第二段區塊）；改寫區塊會讓那幾行掉到別的表底下，所以看板沒有動這個檔，這次的 env 和 model 都沒有寫進去。把那幾行移到區塊外面（放回你自己的表底下）或拿掉（貼來的那一段連頭尾兩行記號一起拿掉），再同步一次';
+function syncCodexSettings(dest, env, prevRec, scopeLabel, report, model, knownBlocks) {
   let text = null;
   try { text = fs.readFileSync(dest, 'utf8'); } catch (e) {
     if (e && e.code !== 'ENOENT') {
@@ -3593,7 +4265,33 @@ function syncCodexSettings(dest, env, prevRec, scopeLabel, report, model) {
       return { rec: prevRec || {}, kept: true };
     }
   }
-  const base = stripMarkedBlock(text || '', ownedEnvKeys(prevRec));
+  let known = ownedEnvKeys(prevRec);
+  // The file is one the board made: it was not there when the board first wrote its settings (kept on the record from
+  // then on; in a folder renamed since, taken from the record that has this very block).
+  let made = text === null || !!(prevRec && prevRec.made);
+  // A line of the user's own inside the block the board has on record (round 12, measured - the board has done this
+  // since before round 11): the block was opened up around it, the table header went, and their line fell into
+  // whatever table came before - an MCP server's env, their own [features], the top level - with no word. A
+  // config.toml is tables: the file is left as it is, and said.
+  if (known && known.length && text !== null) {
+    const foreign = foreignEnvBlockLines(text, known);
+    if (foreign.length) {
+      report.skipped.push('settings ' + scopeLabel + ' → Codex（' + dest + '）：' + FOREIGN_IN_BLOCK_WHY(foreign.length));
+      return { rec: prevRec || {}, kept: true };
+    }
+  }
+  if (known && !known.length) {
+    const st = unrecordedEnvBlock(text, Object.keys(env).map((k) => tomlKey(k) + ' = ' + tomlValue(env[k])), knownBlocks);
+    if (st === 'same' || st === 'ours') {   // the board's own block, whole
+      known = null;
+      if (st === 'ours' && knownBlocks && knownBlocks.made && knownBlocks.made.has(envBlockHash(text))) made = true;
+    } else if (st === 'other') {
+      // (nothing to write: nothing to say - the block is somebody's and stays as it is)
+      if (Object.keys(env).length || model) report.skipped.push('settings ' + scopeLabel + ' → Codex（' + dest + '）：' + UNRECORDED_BLOCK_WHY);
+      return { rec: prevRec || {}, kept: true };
+    }
+  }
+  const base = stripMarkedBlock(text || '', known);
   const segs = tomlSegments(base);
   const syntax = tomlSyntaxError(base);
   if (syntax || !segs || segs.some((s) => s.codeLines.some((l) => /^\s*mcp_servers\s*=/.test(l)))) {
@@ -3646,9 +4344,22 @@ function syncCodexSettings(dest, env, prevRec, scopeLabel, report, model) {
       report.skipped.push('settings ' + scopeLabel + ' → Codex（' + dest + '）：編輯後 config.toml 語法會壞（' + badOut + '），沒有寫進去，原檔不動');
       return { rec: prevRec || {}, kept: true };
     }
-    try { writeSharedFile(dest, out, text !== null); report.synced.push(dest); }
+    try {
+      // Nothing of the board's and nothing of the user's left in it: the file goes, as the .env does (syncGeminiEnv)
+      // - an empty config.toml stayed behind for good, and in a folder renamed since, in git's sight. (A config.toml
+      // that was empty before is not changed, and never reaches here.)
+      // (Round 12, measured: a config.toml of the user's own that was blank before the board wrote into it went
+      // too. Only a file the board made goes - one that was not there when the board first wrote into it, which the
+      // record says. A .bak beside it says nothing: the board leaves one before the second write to its own file as
+      // well. A file of the user's is never taken away, with nothing left in it either: what is left once the block
+      // is out is what was around it - a blank file is blank again.)
+      if (!out.trim() && text !== null && made) fs.rmSync(dest, { force: true });
+      else writeSharedFile(dest, out, text !== null);
+      report.synced.push(dest);
+    }
     catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); return { rec: prevRec || {}, kept: true }; }
   } else if (keys.length || model) report.unchanged.push(dest);
+  if (made && (rec.env || rec.model)) rec.made = true;
   return { rec };
 }
 // Codex skill-list budget (2026-12-22, user chose raising it over disabling
@@ -3998,15 +4709,24 @@ function syncCodexSkillBudget(homeDir, cwd, report, prevRec, planned) {
   }
   return rec;
 }
-function syncGeminiEnv(dest, env, scopeLabel, report, prevKeys) {
+function syncGeminiEnv(dest, env, scopeLabel, report, prevKeys, knownBlocks) {
   let text = null;
   try { text = fs.readFileSync(dest, 'utf8'); } catch (e) {
     if (e && e.code !== 'ENOENT') {
       report.skipped.push('settings ' + scopeLabel + ' env → Gemini（' + dest + '）：目的地讀不到，env 沒有寫進去，原檔不動');
-      return;
+      return null;
     }
   }
-  const base = stripMarkedBlock(text || '', prevKeys);   // ownedEnvKeys: [] none of ours, null an older record of ours
+  let known = prevKeys;   // ownedEnvKeys: [] none of ours, null an older record of ours
+  if (known && !known.length) {
+    const st = unrecordedEnvBlock(text, Object.keys(env).map((k) => k + '=' + JSON.stringify(env[k])), knownBlocks);
+    if (st === 'same' || st === 'ours') known = null;   // the board's own block, whole
+    else if (st === 'other') {
+      if (Object.keys(env).length) report.skipped.push('settings ' + scopeLabel + ' env → Gemini（' + dest + '）：' + UNRECORDED_BLOCK_WHY);
+      return null;   // nothing written, nothing on record
+    }
+  }
+  const base = stripMarkedBlock(text || '', known);
   const handKeys = new Set();
   for (const line of base.split('\n')) { const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line); if (m) handKeys.add(m[1]); }
   const keys = Object.keys(env).sort().filter((k) => {
@@ -4014,10 +4734,12 @@ function syncGeminiEnv(dest, env, scopeLabel, report, prevKeys) {
     return true;
   });
   let out = base;
+  let blockHash = '';
   if (keys.length) {
     const block = ENV_BLOCK_BEGIN + '\n' + keys.map((k) => k + '=' + JSON.stringify(env[k])).join('\n') + '\n' + ENV_BLOCK_END + '\n';
     if (out && !out.endsWith('\n')) out += '\n';
     out += block;
+    blockHash = sha1(block);
   }
   if (out !== (text || '')) {
     try {
@@ -4032,7 +4754,7 @@ function syncGeminiEnv(dest, env, scopeLabel, report, prevKeys) {
       report.synced.push(dest);
     } catch (e) { report.errors.push(dest + '：' + String((e && e.message) || e).slice(0, 120)); }
   } else if (keys.length) report.unchanged.push(dest);
-  return keys;
+  return { keys, env: blockHash };
 }
 // Report + file-map settings for the target provider(s). prevSettings is the
 // manifest ownership map; returns the new one. exclude(file) git-excludes a
@@ -4040,6 +4762,7 @@ function syncGeminiEnv(dest, env, scopeLabel, report, prevKeys) {
 function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude, hooksOn, modelMap, gi) {
   const sources = settingsSources(homeDir, cwd);
   const ownership = Object.assign({}, prevSettings || {});
+  const knownBlocks = recordedEnvBlocks(prevSettings);
   const word = want.codex && !want.copilot && !want.gemini ? 'Codex' : want.gemini ? 'Gemini' : want.copilot && !want.codex ? 'Copilot' : '對面';
   for (const s of sources) {
     if (s.state === 'bad') { report.skipped.push('settings ' + s.scope + '（' + s.file + '）：檔案讀不懂，這份 settings 不轉，原檔不動'); continue; }
@@ -4050,13 +4773,18 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
       if (key === 'model') {
         for (const prov of ['codex', 'copilot', 'gemini'].filter((x) => want[x])) {
           const mapped = modelNote('settings ' + label, s.obj.model, prov, modelMap, report);
-          if (mapped && prov === 'copilot') report.degraded.push('settings ' + label + ' model → Copilot：Copilot 沒有 model 設定檔、看板也不釘 --model（免費版自動選），對映只用在 agent／prompt 檔');
+          if (mapped && prov === 'copilot') report.degraded.push('settings ' + label + ' model → Copilot：Copilot 有自己的 model 設定（設定檔的 model、--model），看板沒有寫進去也不釘 --model，Copilot 照它目前選的型號跑；對映只用在 agent／prompt 檔');
           if (mapped && prov === 'codex') report.degraded.push('settings ' + label + ' model → Codex：寫進 config.toml 的 model（手寫的 model 不覆寫）');
           if (mapped && prov === 'gemini') report.degraded.push('settings ' + label + ' model → Gemini：寫進 .gemini/.env 的 GEMINI_MODEL（0600，手寫的同名變數不覆寫）');
         }
-      } else if (key === 'enabledPlugins') report.degraded.push('settings ' + label + ' enabledPlugins：對面沒有 plugin 單位（物理限制），啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
-      else if (key === 'statusLine') report.degraded.push('settings ' + label + ' statusLine：' + word + ' 沒有對應的狀態列設定（物理限制），不帶過去');
-      else report.degraded.push('settings ' + label + ' ' + key + '：對面沒有對應設定（物理限制），不帶過去');
+      } else if (key === 'enabledPlugins') report.degraded.push('settings ' + label + ' enabledPlugins：plugin 是拆開來帶的，啟用清單不帶過去（關閉的 plugin 已排除在轉換外）');
+      else if (key === 'statusLine') {
+        // (the ledger's words, lib/assets.js: Copilot has a statusLine setting of its own, the other two only switches)
+        const none = [want.codex && 'Codex', want.gemini && 'Gemini'].filter(Boolean).join('、');
+        if (none) report.degraded.push('settings ' + label + ' statusLine：' + none + ' 沒有自訂狀態列指令的設定（只有內建欄位開關），不帶過去');
+        if (want.copilot) report.degraded.push('settings ' + label + ' statusLine：Copilot 有自己的 statusLine 設定（自訂指令），看板沒有驗過它傳給腳本的資料跟 Claude 是否相同，所以沒有帶過去');
+      }
+      else report.degraded.push('settings ' + label + ' ' + key + '：看板沒有把這個設定轉過去（那家有沒有類似的設定，看板沒有逐項查），不帶過去');
     }
     const perm = s.obj.permissions && typeof s.obj.permissions === 'object' ? s.obj.permissions : null;
     if (perm) {
@@ -4065,7 +4793,7 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
       }
       if (perm.defaultMode && perm.defaultMode !== 'default') report.degraded.push('settings ' + label + ' permissions.defaultMode「' + perm.defaultMode + '」不轉：授權沿用各家自己的設定（Codex 的 config.toml、Copilot 的已儲存授權、Gemini 的設定），看板不把 Claude 的模式寫過去');
       for (const k of Object.keys(perm)) if (!['allow', 'deny', 'ask', 'defaultMode'].includes(k)) {
-        report.degraded.push('settings ' + label + ' permissions.' + k + '：沒有對應，不帶過去');
+        report.degraded.push('settings ' + label + ' permissions.' + k + '：看板沒有轉過去（那家有沒有對應的設定，看板沒有逐項查），不帶過去');
       }
     }
   }
@@ -4090,33 +4818,47 @@ function syncSettings(homeDir, cwd, want, report, prevSettings, planned, exclude
     // A tracked destination can be committed: settings.local.json values
     // must not be written into it (the MCP local-scope rule, applied to
     // settings). Project-scope values are already committable, they stay.
+    // (Round 16, measured: the same for a destination the project's .gitignore brings back in over the board's
+    // rule - the values of settings.local.json were in a file git status listed. Asked only when that file has an
+    // env or a model to write: one more git call a sync otherwise.)
+    const hasLocal = scopes.includes('local') && (Object.keys(envFrom(sources, ['local']).env).length > 0 || !!modelOf(['local']));
     const localFree = (dest) => {
-      if (!isProject || !scopes.includes('local') || !gitTracked(gi, dest)) return null;
-      report.degraded.push('settings ' + label + ' → ' + dest + ' 已被 git 追蹤，settings.local.json 的 env/model 不寫進去（會被 commit；看板開的對話仍會注入 env）');
-      return { env: envFrom(sources, ['project']).env, model: modelOf(['project']) };
+      if (!isProject || !scopes.includes('local')) return null;
+      const tracked = gitTracked(gi, dest);
+      const open = !tracked && hasLocal ? openToGit(gi, dest) : '';
+      if (!tracked && !open) return null;
+      report.degraded.push('settings ' + label + ' → ' + dest + (tracked ? ' 已被 git 追蹤，settings.local.json 的 env/model 不寫進去（會被 commit；看板開的對話仍會注入 env）'
+        : ' ' + open + '，settings.local.json 的 env/model 不寫進去（git 看得到這個檔；看板開的對話仍會注入 env）'));
+      return { env: envFrom(sources, ['project']).env, model: modelOf(['project']), open: !!open };
     };
     if (skipped.length) report.degraded.push('settings ' + label + ' env 的 ' + skipped.join('、') + ' 不帶過去（Claude/Anthropic 自己的變數、會改掉程序或設定目錄的變數，或值不是文字）');
     const keys = Object.keys(env).sort();
     if (keys.length) (report.proxy = report.proxy || []).push('settings ' + label + ' env（' + keys.join('、') + '）看板開 ' + word + ' 對話時注入程序環境（值不進報告）'
-      + (want.copilot && !want.codex && !want.gemini ? '；Copilot 沒有 env 設定檔，你在終端機自己開的 Copilot 不會有這幾個變數' : ''));
+      + (want.copilot && !want.codex && !want.gemini ? '；Copilot 的設定檔有 env 欄位，但看板沒有寫進去，你在終端機自己開的 Copilot 不會有這幾個變數' : ''));
     if (want.codex) {
       const lf = localFree(codexDest);
       const r = syncCodexSettings(codexDest, lf ? lf.env : env, ownership[codexDest], label, report,
-        (lf ? lf.model : claudeModel) ? mapModel(lf ? lf.model : claudeModel, 'codex', modelMap) : '');
+        (lf ? lf.model : claudeModel) ? mapModel(lf ? lf.model : claudeModel, 'codex', modelMap) : '', knownBlocks);
       if (Object.keys(r.rec).length || ownership[codexDest]) ownership[codexDest] = r.rec;
       planned[codexDest] = { fp: sha1(stable(r.rec)), scope: isProject ? 'project' : 'home', from: 'claude settings', provider: 'codex', ...(isProject ? { cwd } : {}) };
-      if (isProject && keys.length && scopes.includes('local')) exclude(codexDest);
+      // (kept out of git for the env block the board has in it - not for a block it did not write: the user's own
+      // table, or a marked block with no record, left as it was. Round 11: such a file was excluded all the same.)
+      // (round 16: nor for a file the private values were kept out of because the rule cannot hold - what is in it then is the project's own)
+      if (isProject && !(lf && lf.open) && keys.length && scopes.includes('local') && r.rec && (r.rec.env || (Array.isArray(r.rec.envKeys) && r.rec.envKeys.length))) exclude(codexDest);
     }
     if (want.gemini) {
       const lf = localFree(geminiDest);
       const geminiModel = (lf ? lf.model : claudeModel) ? mapModel(lf ? lf.model : claudeModel, 'gemini', modelMap) : '';
-      const writtenKeys = syncGeminiEnv(geminiDest, geminiModel ? Object.assign({}, lf ? lf.env : env, { GEMINI_MODEL: geminiModel }) : (lf ? lf.env : env), label, report,
-        ownedEnvKeys(ownership[geminiDest]));
-      if (writtenKeys && (writtenKeys.length || ownership[geminiDest])) {
-        ownership[geminiDest] = { provider: 'gemini', scope: isProject ? 'project' : 'personal', envKeys: writtenKeys };
+      const w = syncGeminiEnv(geminiDest, geminiModel ? Object.assign({}, lf ? lf.env : env, { GEMINI_MODEL: geminiModel }) : (lf ? lf.env : env), label, report,
+        ownedEnvKeys(ownership[geminiDest]), knownBlocks);
+      if (w && (w.keys.length || ownership[geminiDest])) {
+        ownership[geminiDest] = { provider: 'gemini', scope: isProject ? 'project' : 'personal', envKeys: w.keys, ...(w.env ? { env: w.env } : {}) };
       }
       planned[geminiDest] = { fp: sha1(keys.join(',') + '|' + (claudeModel ? mapModel(claudeModel, 'gemini', modelMap) : '')), scope: isProject ? 'project' : 'home', from: 'claude settings', provider: 'gemini', ...(isProject ? { cwd } : {}) };
-      if (isProject && (keys.length || claudeModel)) exclude(geminiDest);
+      // (as the Codex file: for the lines the board has in it. w null - the file could not be read, or holds a
+      // marked block with no record: whatever was on record before stands)
+      const inIt = w ? w.keys.length > 0 : !!(ownership[geminiDest] && Array.isArray(ownership[geminiDest].envKeys) && ownership[geminiDest].envKeys.length);
+      if (isProject && !(lf && lf.open) && (keys.length || claudeModel) && inIt) exclude(geminiDest);
     }
   };
   runScope(['personal'], '個人', path.join(homeDir, '.codex', 'config.toml'), path.join(homeDir, '.gemini', '.env'), false);
@@ -4268,7 +5010,7 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
         if (sc === 'project') excludePrivate(markFile);   // holds an absolute local path
       } catch (e) {}
     }
-    report.degraded.push('workflow「' + wf.name + '」→ ' + word + '：轉成 skill 帶著腳本，' + word + ' 沒有 workflow 執行環境（agent()/parallel() 那套），照腳本用 subagent 逐步執行，結構化回傳要自己檢查');
+    report.degraded.push('workflow「' + wf.name + '」→ ' + word + '：轉成 skill 帶著腳本，' + word + ' 不能直接跑 Claude 的 workflow 腳本（agent()/parallel() 那套），照腳本用 subagent 逐步執行，結構化回傳要自己檢查');
   };
   for (const sk of parts.skipped || []) report.skipped.push(sk.name + '：' + sk.why);
   for (const wf of parts.workflows) wfEmit(wf, '', wf.scope);
@@ -4439,8 +5181,8 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
         if (p.pluginSettings.bad) report.skipped.push('plugin「' + p.plugin + '」settings.json：讀不懂，跳過');
         else {
           const o = p.pluginSettings.obj;
-          if (o.agent) report.degraded.push('plugin「' + p.plugin + '」settings.json agent「' + o.agent + '」：對面沒有「plugin 指定主 agent」這種設定（物理限制），那個 agent 本身有轉過去，要用時自己派');
-          if (o.subagentStatusLine) report.degraded.push('plugin「' + p.plugin + '」settings.json subagentStatusLine：對面沒有對應的狀態列（物理限制），不帶過去');
+          if (o.agent) report.degraded.push('plugin「' + p.plugin + '」settings.json agent「' + o.agent + '」：「plugin 指定主 agent」這個設定看板沒有轉，那個 agent 本身有轉過去，要用時自己派');
+          if (o.subagentStatusLine) report.degraded.push('plugin「' + p.plugin + '」settings.json subagentStatusLine：看板沒有把它轉成對面的設定（那家有沒有類似的設定，看板沒有查），不帶過去');
           for (const k of Object.keys(o)) if (!['agent', 'subagentStatusLine'].includes(k)) report.degraded.push('plugin「' + p.plugin + '」settings.json ' + k + '：plugin settings 文件只列 agent/subagentStatusLine，這個鍵不帶過去');
         }
       }
@@ -4451,13 +5193,13 @@ function syncParts(homeDir, cwd, want, report, prevParts, planned, emit, exclude
       }
       if (p.dataDir) (report.proxy = report.proxy || []).push('plugin「' + p.plugin + '」資料目錄（' + p.dataDir + '）：轉過去的 hook/MCP 指向同一份原地資料，狀態兩邊共用；看板不複製（複製了兩邊狀態就分叉）');
       for (const t of p.themes) {
-        if (want.codex) report.degraded.push('theme「' + t.name + '」→ Codex：Codex 只有內建 theme 名稱、沒有自訂 theme 檔（物理限制），顏色不帶過去');
-        if (want.copilot) report.degraded.push('theme「' + t.name + '」→ Copilot：Copilot 只有內建 theme 名稱設定、沒有自訂 theme 檔（物理限制），顏色不帶過去');
+        if (want.codex) report.degraded.push('theme「' + t.name + '」→ Codex：Codex 的 theme 是語法上色主題（內建名稱或自訂 .tmTheme；狀態列的顏色也跟著它），沒有獨立的介面配色設定可帶，顏色不帶過去');
+        if (want.copilot) report.degraded.push('theme「' + t.name + '」→ Copilot：Copilot 只有內建 theme 名稱設定、沒有自訂 theme 檔，顏色不帶過去');
       }
     }
     for (const t of parts.themes) {
-      if (want.codex) report.degraded.push('theme「' + t.name + '」→ Codex：只有內建 theme 名稱（物理限制），不帶過去');
-      if (want.copilot) report.degraded.push('theme「' + t.name + '」→ Copilot：只有內建 theme 名稱（物理限制），不帶過去');
+      if (want.codex) report.degraded.push('theme「' + t.name + '」→ Codex：theme 是語法上色主題，沒有獨立的介面配色設定可帶，不帶過去');
+      if (want.copilot) report.degraded.push('theme「' + t.name + '」→ Copilot：只有內建 theme 名稱，不帶過去');
     }
     if (monitors.length) (report.proxy = report.proxy || []).push('monitors（' + monitors.map((m) => m.name).join('、')
       + '）：看板在看板開的對話期間代跑，輸出併進下一則訊息；在終端機自己開的 ' + word + ' 不會跑');
@@ -4808,12 +5550,14 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   const { manifestFile, shimFile, transcriptFile, handlersFile, mcpProxyFile, lspBridgeFile } = statePaths(homeDir);
   let prev = { outputs: {} };
   try { prev = parseJson(fs.readFileSync(manifestFile, 'utf8')) || prev; } catch (e) {}
+  prev = respellManifest(prev, mirrorCwd);   // one folder, however its path is spelled this time (round 9)
   const merges = (prev && prev.merges) || {};
   const planned = {};   // dest -> {fp, scope}
   const kept = new Set();   // dests left alone this run (hand-written): the orphan sweep must not take them either
   const ours = isOurs;
   const gi = cwd ? gitInfo(cwd) : null;
   const mirrorGi = homeCwd ? gitInfo(homeDir) : gi;   // the home folder may be a (dotfiles) repo of its own
+  bakMade = [];
   sharedWriteGuard = cwd ? (dest) => {
     const r = path.resolve(dest), c = path.resolve(cwd);
     return (r === c || r.startsWith(c + path.sep)) && parentEscapes(cwd, dest);
@@ -4831,16 +5575,76 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     if (rec) memHarvest[prov] = rec; else delete memHarvest[prov];
   }
   const mem = Memory.collect(homeDir, cwd, gi && gi.top);
-  const excludePrivate = (file) => {
+  // Every path of the project the board keeps out of git goes on record (the manifest's `private`), and every sync
+  // - whichever provider it is for - looks at the record again. Review round 8, measured, and so at HEAD: a rule was
+  // only ever written by the sync that made the file, so a project that became a repo afterwards (git init) kept
+  // .codex/config.toml and .gemini/.env (keys), and the other provider's mirror (the notes), where git add -A
+  // took them - with no word from any later sync.
+  const privateSeen = {};
+  let localHooksNow = false;   // the project's settings.local.json has hooks (private commands) - see the second look
+  const notePrivate = (file, inside, mirror, r) => {
+    // (nothing is noted here when the home folder is the project: its mirror is known at the end by what it is)
+    if (r !== false && cwd && file) privateSeen[file] = Object.assign({ cwd }, inside && inside.length ? { inside: true } : {}, mirror ? { mirror: true } : {});
+    return r;
+  };
+  // A notes folder with the board's mark that names another memory than this project's (or this project has none):
+  // the project folder was renamed, moved or copied. Not this sync's to write into or take out of - and still the
+  // board's product, with private notes in it, to keep out of git (round 9).
+  // (this project's own memory deleted since is not another memory: that folder keeps its own upkeep and words)
+  let ownMemory = null;
+  const foreignNotes = (dir) => {
+    let m = null; try { m = parseJson(fs.readFileSync(path.join(dir, SKILL_MARK), 'utf8')); } catch (e) { return false; }
+    if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.from !== 'string' || !m.from) return false;
+    if (!ownMemory) ownMemory = [mem.autoDir, ...Memory.autoMemoryCandidates(homeDir, mirrorCwd, mirrorGi && !mirrorGi.broken ? mirrorGi.top : '')].filter(Boolean);
+    return !ownMemory.some((d) => samePath(m.from, d));
+  };
+  // Is there a rule for it in .git/info/exclude (whoever wrote it)?
+  const ruleWritten = (info, file) => {
+    if (!info || info.broken) return false;
+    const pats = excludePatterns(info, file);
+    if (!pats) return false;
+    let cur = ''; try { cur = fs.readFileSync(path.join(info.gitDir, 'info', 'exclude'), 'utf8'); } catch (e) { return false; }
+    const lines = cur.split(/\r?\n/);
+    return pats.every((x) => lines.includes(x));
+  };
+  const excludePrivate = (file, inside, ask) => {
     if (kept.has(file)) return false;
     if (report.conflicts.some((c) => c.dest === file)) return false;
-    return gitExclude(gi, file);
+    return notePrivate(file, inside, false, gitExclude(gi, file, inside, ask));
   };
   // the same, for the CLAUDE.md mirror's own folder (the home folder when it is the project)
-  const excludeMirror = (file) => {
+  const excludeMirror = (file, inside, ask) => {
     if (kept.has(file)) return false;
     if (report.conflicts.some((c) => c.dest === file)) return false;
-    return gitExclude(mirrorGi, file);
+    return notePrivate(file, inside, true, gitExclude(mirrorGi, file, inside, ask));
+  };
+  // A hooks destination carrying settings.local.json hooks is kept out of git. When the file was the user's own (a
+  // .gemini/settings.json of theirs the hooks were merged into, a hand-written hooks.json integrated with the
+  // converted one), that is their file leaving git's sight: said, once, when the rule is written. (Round 10,
+  // measured: the rule was written with no word that named the file.)
+  const OWN_HOOKS_WHAT = ' 是你自己的檔：看板把 settings.local.json 的 hooks 寫進去了（私人指令，可能含金鑰），所以把這個檔寫進 .git/info/exclude，git 不會再列出它、不會被 commit（.gitignore 沒有被改）。要讓它回到 git：把那些 hook 從 .claude/settings.local.json 拿掉、對 Gemini 同步一次，看板會把它們從這個檔拿掉，也把這條排除規則拿掉' + UNLESS_PRODUCT;
+  const usersFreed = new Set();   // a file of the user's own this Gemini sync left with no private hook in it
+  const hideForLocalHooks = (dest, whose) => {
+    const had = !gi || gi.broken || ruleWritten(gi, dest);
+    const r = excludePrivate(dest);
+    // (on the record as the user's own for as long as it is - see the second look: theirs again, and off the record,
+    // once the private hooks are out of it; "rule": the board wrote the rule, so the board may take it out)
+    const was = prev.private && typeof prev.private === 'object' ? prev.private[dest] : null;
+    if (privateSeen[dest] && whose === 'own') {
+      privateSeen[dest].users = true;
+      if ((!had && r !== false) || (was && typeof was === 'object' && was.rule)) privateSeen[dest].rule = true;
+    }
+    if (!whose || had || r === false || !ruleWritten(gi, dest)) return;
+    report.degraded.push(dest + (whose === 'own'
+      ? OWN_HOOKS_WHAT
+      : ' 原本是你手寫的檔、已經跟轉換結果整合成一份：裡面現在有 settings.local.json 的 hooks（私人指令，可能含金鑰），所以看板把這個檔寫進 .git/info/exclude，git 不會再列出它、不會被 commit（.gitignore 沒有被改）。要不要讓它進 git 請自己決定（git add -f 會把私人 hook 一起放進去）'));
+  };
+  // a shared config file that is there with more in it than the board writes: the user's own
+  const usersOwnShared = (dest) => {
+    if (!fs.existsSync(dest)) return false;
+    const pp = prev.private && typeof prev.private === 'object' && !Array.isArray(prev.private) ? prev.private : {};
+    const ev = boardWroteMcpFile(dest, prev.mcp || {}, pp, ((prev.mcp || {})[dest] || {}).names, prev.settings || {}, (prev.settings || {})[dest]);
+    return !(ev.all || ev.sole);
   };
   const writeAtomic = (dest, content) => {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -5119,9 +5923,9 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         const noAuto = fields['disable-model-invocation'] !== undefined && String(fields['disable-model-invocation']) !== 'false';
         if (noAuto) {
           if (wantCodex) (report.proxy = report.proxy || []).push('專案 skill ' + sk.outName + '：disable-model-invocation 在 Codex 寫成 agents/openai.yaml 的 allow_implicit_invocation: false，不會自動觸發');
-          if (wantCopilot || wantGemini) report.degraded.push('專案 skill ' + sk.outName + '：disable-model-invocation 在 Copilot／Gemini 沒有對應（物理限制），對面可能自動觸發');
+          if (wantGemini) report.degraded.push('專案 skill ' + sk.outName + '：disable-model-invocation 在 Gemini 沒有對應，對面可能自動觸發');
         }
-        if (fields['allowed-tools'] !== undefined) report.degraded.push('專案 skill ' + sk.outName + '：allowed-tools 限制不帶過去，工具範圍變寬');
+        if (fields['allowed-tools'] !== undefined) report.degraded.push('專案 skill ' + sk.outName + '：allowed-tools 不帶過去（在 Claude 是「這幾個工具不用再問」的預先核准，不是限制），那家用到工具時照它自己的授權設定問你');
         for (const [tag, base] of skillDests) {
           const dst = path.join(base, sk.outName);
           if (parentEscapes(cwd, dst)) { report.skipped.push(dst + '：目的地父目錄是連結到專案外，不寫出去，跳過'); kept.add(dst); continue; }
@@ -5158,19 +5962,38 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
         const j = parseJson(fs.readFileSync(path.join(cwd, '.claude', 'settings.local.json'), 'utf8'));
         localHooks = !!(j && j.hooks && Object.keys(j.hooks).length);
       } catch (e) {}
+      localHooksNow = localHooks;
       if (hooksOn) {
         const hooks = convertHooks(homeDir, shimFile, report, provider, { cwd, scope: 'project', modelMap: o.modelMap, promptHooks: o.promptHooks });
         // A tracked hooks file can be committed: settings.local.json hooks
         // (private commands, maybe secrets) stay out of it, exactly like
         // local MCP/settings. Untracked dests are git-excluded instead.
         let hooksNoLocal = null;
+        // Did a hook of settings.local.json land in this provider's converted hooks at all? (Round 11, measured: one
+        // with no event on the other side - SubagentStop for Gemini - is skipped, and the sentence still said it
+        // had been written in, and the user's file was still taken out of git.)
+        let quietNoLocal = null;
+        const localLands = (p) => {
+          if (!localHooks) return false;
+          if (!quietNoLocal) quietNoLocal = convertHooks(homeDir, shimFile, { skipped: [], degraded: [], proxy: [] }, provider,
+            { cwd, scope: 'project', modelMap: o.modelMap, promptHooks: o.promptHooks, excludeLocal: true });
+          return stable(hooks[p] || {}) !== stable(quietNoLocal[p] || {});
+        };
+        // (Round 16, measured: nor into a hooks file the project's .gitignore brings back in - the command of a
+        // private hook, a token in it, was in three files git status listed. Such a file then holds the project's
+        // own hooks and nothing private: it is not kept out of git for them, and a rule written for it earlier goes
+        // the way it does when the hooks are gone.)
+        const openOf = new Map();
+        const hooksOpen = (dest) => { if (!localHooks) return ''; if (!openOf.has(dest)) openOf.set(dest, openKind(gi, dest)); return openOf.get(dest); };
         const hooksFor = (dest) => {
-          if (!localHooks || !gitTracked(gi, dest)) return hooks;
+          const open = hooksOpen(dest);
+          if (!open) return hooks;
           if (!hooksNoLocal) {
             hooksNoLocal = convertHooks(homeDir, shimFile, { skipped: [], degraded: [], proxy: [] }, provider,
               { cwd, scope: 'project', modelMap: o.modelMap, promptHooks: o.promptHooks, excludeLocal: true });
-            report.degraded.push(dest + ' 已被 git 追蹤，settings.local.json 的 hooks 不寫進去（會被 commit）；專案 settings 的 hooks 照轉');
           }
+          report.degraded.push(dest + (open === 'tracked' ? ' 已被 git 追蹤，settings.local.json 的 hooks 不寫進去（會被 commit）；專案 settings 的 hooks 照轉'
+            : ' ' + OPEN_WORDS.negated + '，settings.local.json 的 hooks 不寫進去（git 看得到這個檔）；專案 settings 的 hooks 照轉'));
           return hooksNoLocal;
         };
         if (hooks.badSource) {
@@ -5184,20 +6007,27 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
           const dest = path.join(cwd, '.codex', 'hooks.json');
           if (Object.keys(hooksFor(dest).codex).length) {
             emit(dest, JSON.stringify({ description: MARK + ': generated from project Claude hooks - edit the Claude originals, not this file', hooks: hooksFor(dest).codex }, null, 2) + '\n', 'project claude hooks', 'project', 'codex');
-            if (localHooks && planned[dest]) excludePrivate(dest);
+            if (localHooks && planned[dest] && hooksOpen(dest) !== 'negated') hideForLocalHooks(dest, holdsHand(merges[dest]) && localLands('codex') ? 'merged' : '');
           }
         }
         if (wantCopilot && !hooks.badSource) {
           const dest = path.join(cwd, '.github', 'hooks', MARK + '.json');
           if (Object.keys(hooksFor(dest).copilot).length) {
             emit(dest, JSON.stringify({ version: 1, hooks: hooksFor(dest).copilot }, null, 2) + '\n', 'project claude hooks', 'project', 'copilot');
-            if (localHooks && planned[dest]) excludePrivate(dest);
+            if (localHooks && planned[dest] && hooksOpen(dest) !== 'negated') excludePrivate(dest);
           }
         }
         if (wantGemini) {
           const dest = path.join(cwd, '.gemini', 'settings.json');
+          const negated = hooksOpen(dest) === 'negated';
+          const own = usersOwnShared(dest), lands = localLands('gemini') && !negated;
+          const wasUsers = !!(prev.private && typeof prev.private === 'object' && prev.private[dest] && prev.private[dest].users);
           emitGeminiHooks(dest, hooksFor(dest).gemini, 'project');
-          if (localHooks && planned[dest] && !kept.has(dest)) excludePrivate(dest);
+          if (!kept.has(dest)) {
+            // a file of the user's own with no private hook in it (none landed, or none is left): not kept out of git
+            if ((own || wasUsers) && !lands) { if (wasUsers) usersFreed.add(dest); }
+            else if (localHooks && planned[dest] && !negated) hideForLocalHooks(dest, own || wasUsers ? 'own' : '');
+          }
         }
       } else if (wantGemini) {
         stripGeminiHooksFile(path.join(cwd, '.gemini', 'settings.json'));
@@ -5214,7 +6044,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // re-read with the hook entries already in it and neither write clobbers
     // the other. Independent of the hooks switch: MCP is not a hook.
     const sharedBefore = new Set(cwd ? [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.gemini', 'settings.json'), path.join(cwd, '.gemini', '.env')].filter((f) => fs.existsSync(f)) : []);
-    const mcpOwnership = syncMcp(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini }, report, prev.mcp || {}, planned, prev.settings || {});
+    const mcpOwnership = syncMcp(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini }, report, prev.mcp || {}, planned, prev.settings || {}, prev.private || {});
     // Settings mapping (phase 2): after MCP, so Codex's config.toml is
     // re-read with the MCP tables in it and neither write clobbers the other.
     const settingsOwnership = syncSettings(homeDir, cwd, { codex: wantCodex, copilot: wantCopilot, gemini: wantGemini },
@@ -5242,14 +6072,19 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     }
     // Board-created .bak files in the project must not pollute git status
     // or risk being committed with secrets inside (#32).
-    if (cwd && gi) {
-      for (const dest of report.synced) {
-        const bak = dest + '.bak';
-        if (path.resolve(dest).startsWith(path.resolve(cwd) + path.sep) && fs.existsSync(bak)) excludePrivate(bak);
+    // (round 10: on record also when the project is no repo yet - a later git init is then met by the second look)
+    // (round 11: the ones this sync made itself - not whatever .bak lies beside a file it wrote)
+    // (round 16: where the rule cannot hold, the second look takes the backup out of the project - see stashBak)
+    if (cwd) {
+      for (const bak of bakMade || []) {
+        if (!path.resolve(bak).startsWith(path.resolve(cwd) + path.sep) || !fs.existsSync(bak)) continue;
+        if (excludePrivate(bak) !== false && privateSeen[bak]) { privateSeen[bak].bak = true; const fp = fileSha1(bak); if (fp) privateSeen[bak].fp = fp; }
       }
     }
-    if (gi && report.synced.some((f) => path.resolve(f).startsWith(path.resolve(cwd) + path.sep))) {
-      report.degraded.push('專案目的地裡看板產生的檔案已寫入 .git/info/exclude（git status 不會出現、不會被 commit；.gitignore 沒有被改，要分享給團隊用 git add -f）');
+    // (round 16: a file this sync took away - an emptied config.toml, a .env - is on that list too, and is no file
+    // "written into the exclude file")
+    if (gi && report.synced.some((f) => path.resolve(f).startsWith(path.resolve(cwd) + path.sep) && fs.existsSync(f))) {
+      report.degraded.push(EXCLUDED_SAID);
     }
     // CLAUDE.md mirrors: personal, then the project copy. @imports are
     // expanded (phase 2), the selected output style rides as a labelled
@@ -5315,17 +6150,154 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       const style = atHome ? '' : styleSection(homeDir, cwd, 'project', report);
       const projRules = Memory.rulesSection(mem.projectRules, report, '專案 rules');
       if (projRules && wantCopilot) report.degraded.push('專案 rules：Copilot 本來就自己讀 .claude/rules，鏡像裡又有一份，內容會重複載入（AGENTS.md 是 Codex／Copilot 共用檔，分不開）');
-      const autoMem = Memory.autoSection(mem, report);
-      if (srcFile || localText || projRules || autoMem) {
+      // Auto memory (2026-12-24): for Codex and Copilot the index rides in the mirror and the notes sit in a folder
+      // of the project they open themselves (lib/memory.js says what was measured). The folder is a board product
+      // like a project skill copy: marked, git-excluded before anything private is written into it, never over a
+      // folder that is not ours, swept when the memory is gone. Whenever that cannot be had - tracked, a broken
+      // repo, somebody's own folder there - the old inline section stands, as it does for Gemini.
+      let memFolder = false;
+      const memPlan = (wantCodex || wantCopilot) ? memoryFolderPlan(cwd, gi, mem) : { ok: false, dst: '', why: '' };
+      // What the board itself wrote there comes back out (by the mark's list, nothing else) when it can no longer be
+      // kept out of git. Review round 2, measured: a .gitignore that brings the notes back in, added after the
+      // folder was written, left them where git status listed them - the sync only said it would not write.
+      const dropOurs = (dst) => {
+        let m = null; try { m = parseJson(fs.readFileSync(path.join(dst, SKILL_MARK), 'utf8')); } catch (e) { return; }
+        if (!m || typeof m !== 'object' || !samePath(m.from, mem.autoDir)) return;
+        // What is the board's: what the mark lists, and - that list being a file anybody can edit, or gone - every
+        // copy that is byte for byte Claude's note. Never a name alone (review round 4, measured: with a mark that
+        // had lost its list, a hand-written file of a note's name went too; with an emptied list nothing went).
+        const there = (rel) => { const f = Memory.ownPath(dst, rel); return !!f && fs.existsSync(f); };
+        const take = [...new Set([...(Array.isArray(m.files) ? m.files.filter((rel) => Memory.safeRel(rel)) : []), ...Memory.identicalCopies(mem, dst)])];
+        const was = (m.hashes && typeof m.hashes === 'object' && !Array.isArray(m.hashes)) ? m.hashes : {};
+        const edited = take.filter((rel) => { if (typeof was[rel] !== 'string' || !there(rel)) return false; try { return Memory.copyHash(fs.readFileSync(Memory.ownPath(dst, rel))) !== was[rel]; } catch (e) { return false; } });
+        if (edited.length) report.degraded.push(dst + '：收回的複本裡有 ' + edited.length + ' 個被改過（' + edited.slice(0, 3).join('、') + '），改的內容沒有保留；這個資料夾是複本，要改請改 Claude 的記憶');
+        if (Memory.removeFolder(dst, take, SKILL_MARK)) { report.removed.push(dst); return; }
+        const stuck = take.filter(there);
+        const unsure = memoryInside(mem).filter((rel) => !take.includes(rel) && there(rel));
+        report.skipped.push(dst + (stuck.length ? '：看板寫的檔有 ' + stuck.length + ' 個移不掉，還在裡面（' + stuck.slice(0, 3).join('、') + '），請自己刪掉這個資料夾'
+          : unsure.length ? '：看板寫的筆記已移除；另有 ' + unsure.length + ' 個檔跟筆記同名（' + unsure.slice(0, 3).join('、') + '），但不在看板寫過的清單裡、內容也跟 Claude 的筆記不同，看板不確定是不是你的，留著沒有刪；git 看得到它們，請自己處理'
+          : '：看板寫的筆記已移除；資料夾裡還有不是看板的檔（不在看板寫過的清單裡），留著沒有刪'));
+      };
+      // A sync for Gemini alone writes nothing into the folder - but what an earlier sync wrote there is still
+      // looked at (review round 6, measured: after a rule that brought the notes back in, or a git init inside, a
+      // Gemini-only sync left them where git listed them and said nothing; only the next Codex/Copilot sync took
+      // them out). Asked only when a marked folder is there.
+      // Round 7, measured: "cannot be kept out" was looked at, "is not kept out yet" was not - a project that became
+      // a repo after the folder was written (git init, or .git made anew) had its notes listed through every
+      // Gemini-only sync, and git add -A staged them. So the rule goes in here as well; and whatever this sync
+      // leaves where git lists it is said.
+      if (!(wantCodex || wantCopilot) && cwd && fs.existsSync(path.join(cwd, ...Memory.FOLDER_REL.split('/'), SKILL_MARK))) {
+        const chk = memoryFolderPlan(cwd, gi, mem);
+        const dst0 = path.join(cwd, ...Memory.FOLDER_REL.split('/'));
+        let why = '', asked = false;
+        if (chk.ours && (chk.kind === 'git' || chk.kind === 'nested')) why = chk.why;
+        else if (chk.ok && chk.ours) {
+          asked = true;
+          const excluded = excludePrivate(dst0, memoryInside(mem), true);
+          // (no answer from git: nothing is taken out on that)
+          if (excluded !== null && gitListed(gi, dst0) === true) why = excluded ? '排除規則寫了，git 還是看得到裡面的檔' : '沒辦法排除在 git 之外，git 看得到裡面的檔';
+        }
+        if (why) {
+          report.skipped.push(dst0 + '：' + why + '；之前同步寫在這裡的筆記收回（專案 AGENTS.md 裡指向它的索引，要到下次同步 Codex 或 Copilot 才會改回整段併入）');
+          dropOurs(dst0);
+        } else if (!asked && chk.kind !== 'unknown' && !foreignNotes(dst0) && gitListed(gi, dst0) === true) {
+          report.degraded.push(dst0 + '：git 看得到這個資料夾裡的檔；只同步 Gemini 的這一次看板沒有動它' + (chk.why ? '（' + chk.why + '）' : '') + '。同步 Codex 或 Copilot 時看板會再處理，處理不了的會說，請照那時的說明自己處理');
+        }
+      }
+      if (memPlan.why) {
+        report.skipped.push(memPlan.dst + '：' + memPlan.why + '，memory 改用併進說明檔的做法');
+        if (memPlan.kind === 'mark' && gitListed(gi, memPlan.dst) === true) report.degraded.push(memPlan.dst + '：git 看得到這個資料夾裡的檔；看板認不出是不是自己寫的，沒有動，請自己處理');
+        // Only on a rule git itself named ('git') or a repo of its own found on the way ('nested': that repo's git
+        // sees them). Never on no answer, and never through a link: the folder behind
+        // one may be another checkout's own (round 3: two clones sharing one memory deleted each other's notes).
+        if (memPlan.ours && (memPlan.kind === 'git' || memPlan.kind === 'nested')) dropOurs(memPlan.dst);
+        else kept.add(memPlan.dst);
+        if (memPlan.ours && memPlan.kind === 'link' && gitListed(gi, memPlan.dst) === true) report.degraded.push(memPlan.dst + '：之前寫在這裡的筆記現在在連結後面，git 看得到；看板不透過連結刪檔，請自己把那個資料夾刪掉');
+      }
+      if (memPlan.ok) {
+        const dst = memPlan.dst;
+        const markFile = path.join(dst, SKILL_MARK);
+        let mark = null; try { mark = parseJson(fs.readFileSync(markFile, 'utf8')); } catch (e) {}
+        const excluded = excludePrivate(dst, memoryInside(mem), true);
+        if (!excluded) {
+          const listed = excluded === null ? null : (memPlan.ours ? gitListed(gi, dst) : false);
+          report.degraded.push(dst + (listed === null ? ' 這次 git 沒有回答，沒辦法確認排除' : ' 沒辦法排除在 git 之外') + '，私人筆記不寫進去，memory 改用併進說明檔的做法');
+          if (listed === true) dropOurs(dst); else if (memPlan.ours) kept.add(dst);
+        } else {
+          plannedDirs[dst] = { provider: 'shared', kind: 'memory', cwd, from: mem.autoDir };
+          try {
+            const fp = Memory.folderFingerprint(mem);
+            const had = (memPlan.ours && Array.isArray(mark.files)) ? mark.files.filter((rel) => Memory.safeRel(rel)) : [];
+            // (what each copy was when the board wrote it: a copy changed since is said, whatever else changed)
+            const hadHashes = (memPlan.ours && mark.hashes && typeof mark.hashes === 'object' && !Array.isArray(mark.hashes)) ? mark.hashes : null;
+            let wroteNow = false;
+            // Written whole or not at all: a mark cut short would read as somebody else's folder from then on.
+            const stamp = (fingerprint, files, hashes) => writeAtomic(markFile, JSON.stringify({ from: mem.autoDir, fingerprint, files, hashes: hashes || {}, at: new Date().toISOString() }) + '\n');
+            const foreignSaid = (rel) => report.skipped.push(path.join(dst, rel) + '：資料夾裡已經有同名的檔，不是看板寫的，沒有覆寫；這一則對面照路徑讀到的會是那個檔');
+            if (memPlan.ours && mark.fingerprint === fp && Memory.folderIntact(mem, dst, had)) {
+              report.unchanged.push(dst); memFolder = true;
+              for (const rel of Memory.foreignCopies(mem, dst, had)) foreignSaid(rel);
+              // (a mark from before the hashes: every copy is Claude's note at this point, so they can be had now -
+              // else a copy changed later went unsaid until the memory next changed. Round 5.)
+              if (!hadHashes) stamp(fp, had, Memory.sourceHashes(mem, had));
+            } else {
+              // The mark goes in first (so a sync that dies halfway leaves a folder that is still ours to finish)
+              // and is rewritten with the fingerprint only once every note is in. It lists what the board wrote:
+              // nothing else in the folder is ever taken out.
+              fs.mkdirSync(dst, { recursive: true });
+              // (a name already taken in the folder by a file the board did not write is not claimed)
+              const free = [...Memory.folderFiles(mem).map((f) => f.rel), 'MEMORY.md'].filter((rel) => { const f = Memory.ownPath(dst, rel); return f && (had.includes(rel) || !fs.existsSync(f)); });
+              stamp('', [...new Set([...had, ...free])]);
+              wroteNow = true;   // (until it is known what was written: a write that dies halfway counts)
+              const wrote = Memory.writeFolder(mem, dst, had, hadHashes);
+              wroteNow = wrote.written > 0;
+              stamp(fp, wrote.files, wrote.hashes);
+              for (const rel of wrote.foreign) foreignSaid(rel);
+              // Copies somebody edited or deleted: by what the board had written (the mark's hashes), so it is said
+              // even when the memory changed too (round 4: a line Codex had added to a copy went without a word
+              // because another note had changed that day). A mark from before the hashes: only when the memory
+              // itself did not change, as before.
+              const touched = hadHashes ? wrote.edited : ((memPlan.ours && mark.fingerprint === fp) ? wrote.changed : []);
+              if (touched.length) report.degraded.push(dst + '：資料夾裡有 ' + touched.length + ' 個檔被改過或刪掉（' + touched.slice(0, 3).join('、') + '），已照 Claude 那邊的內容補回；這個資料夾是複本，要改請改 Claude 的記憶');
+              for (const rel of wrote.skipped) report.skipped.push(path.join(dst, rel) + '：資料夾裡這個位置是連結，不寫出去，這一則沒有放進去');
+              report.synced.push(dst);
+              memFolder = true;
+            }
+            // Asked again with the files there, another way: if git lists any of them, they come back out.
+            const listed = gitListed(gi, dst);
+            // No answer: what this sync has just written comes back out (it cannot be shown to be out of git's
+            // sight); a folder this sync did not touch stays, and that is said (round 4: a good, unchanged folder
+            // was removed on one timed-out git status, listed as unchanged in the same report).
+            if (listed === true || (listed === null && wroteNow)) throw new Error(listed === null ? '寫完之後 git 沒有回答，沒辦法確認裡面的檔看不看得到，先移除，memory 改用併進說明檔的做法' : '寫進去之後 git 仍然看得到裡面的檔，已經移除，memory 改用併進說明檔的做法');
+            if (listed === null) report.degraded.push(dst + '：git 這次沒有回答，沒辦法再確認一次裡面的檔看不看得到；這次沒有寫新的檔，資料夾原樣留著');
+          } catch (e) {
+            // Half a folder is worse than none: the mirror would not point at it, and with nothing recorded it
+            // would never be cleaned up. What was written goes, the memory rides inline this time.
+            try {
+              const m2 = parseJson(fs.readFileSync(markFile, 'utf8'));
+              Memory.removeFolder(dst, (m2 && m2.files) || [], SKILL_MARK);
+            } catch (x) {}
+            delete plannedDirs[dst];
+            memFolder = false;
+            for (const k of ['synced', 'unchanged']) { const i = report[k].indexOf(dst); if (i >= 0) report[k].splice(i, 1); }
+            report.errors.push(dst + '：' + String((e && e.message) || e).slice(0, 120));
+          }
+        }
+      }
+      const autoInline = (wantGemini || !memFolder) ? Memory.autoSection(mem, report, memFolder ? 'auto memory（Gemini 的 GEMINI.md）' : '') : '';
+      const autoIndex = memFolder ? Memory.indexSection(mem, report) : '';
+      const autoFor = (name) => (memFolder && name !== 'GEMINI.md' ? autoIndex : autoInline);
+      if (srcFile || localText || projRules || autoInline || autoIndex) {
         const base = srcFile ? expandImports(srcText, srcFile, homeDir, cwd, report) : '';
         // Private content: CLAUDE.local.md and auto memory (machine-local
         // personal notes) - same rule, never into a committable mirror.
-        const localSection = (localText
+        const localOnly = localText
           ? '\n\n## 只有你（CLAUDE.local.md，來源 ' + localFile + '；不進 git）\n\n'
             + expandImports(localText, localFile, homeDir, cwd, report).trim() + '\n'
-          : '') + autoMem;
+          : '';
         for (const [name, tag] of mirrorPairs) {
           const dest = path.join(cwd, name);
+          const localSection = localOnly + autoFor(name);
           let content = base + style + projRules;
           if (localSection) {
             // A hand-written mirror is never git-excluded by us and never
@@ -5336,7 +6308,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
               const existing = fs.readFileSync(dest, 'utf8');
               handDest = !ours(dest, existing) && !holdsHand(merges[dest]);
             } catch (e) {}
-            if (!handDest && excludePrivate(dest)) {
+            if (!handDest && excludePrivate(dest, undefined, true)) {
               content += localSection;
               // The mirror carries it now: a stale board-injection copy from
               // when the mirror was tracked would inject an old version.
@@ -5357,10 +6329,22 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
                   try { fs.chmodSync(inj, 0o600); } catch (e) {}
                 } catch (e) { report.errors.push(inj + '：' + String((e && e.message) || e).slice(0, 120)); }
               }
-              report.degraded.push(dest + ' 已被 git 追蹤，CLAUDE.local.md／auto memory 的內容不寫進去（會被 commit）；看板開對話送出第一則訊息時注入');
+              // (said as it is: a mirror git does not track but a .gitignore brings back in was called "tracked")
+              // (round 9, and so at HEAD: a mirror the user made their own after the board had excluded it is still
+              // under that rule - "not excluded" was said of a file git could not see)
+              // (round 10, measured: by the rule alone, "git cannot see this file" was said of one the user had put
+              // into git with add -f, as the board's own words tell them to; and "will be committed" of one the
+              // project's own .gitignore covers. So git is asked: tracked? ignored?)
+              // (one question does for both: check-ignore does not name a rule for a file that is tracked)
+              const handHidden = handDest && gi && !gi.broken && gitIgnoredNow(gi, dest) === true;
+              const staleRule = handHidden && ruleWritten(gi, dest);
+              const whyNot = staleRule ? ' 是手寫的（看板不把私人內容寫進手寫的檔；.git/info/exclude 裡有一條規則蓋住它——之前看板寫的，或你自己加的——所以 git 現在看不到這個檔，要讓它進 git 就把那一行拿掉）'
+                : handHidden ? ' 是手寫的（看板不把私人內容寫進手寫的檔；有忽略規則蓋住它——專案的 .gitignore 或你自己的全域忽略設定，git 現在看不到這個檔）'
+                : handDest ? ' 是手寫的（看板不把它排除在 git 之外）' : !gi ? ' 這次不能寫進私人內容（同步有衝突）' : gi.broken ? ' 的 git 狀態讀不到，沒辦法確認排除' : gitTracked(gi, dest) ? ' 已被 git 追蹤' : ' 沒辦法確認排除在 git 之外（.gitignore 有規則把它加回來、git 沒有回答，或同步有衝突）';
+              report.degraded.push(dest + whyNot + '，CLAUDE.local.md／auto memory 的內容不寫進去' + (handHidden ? '' : '（會被 commit）') + '；看板開對話送出第一則訊息時注入');
             }
           }
-          if (!localSection) {
+          if (!localOnly && !autoInline && !autoIndex) {
             for (const prov of ['codex', 'copilot', 'gemini']) {
               try { fs.rmSync(localInjectionFile(homeDir, cwd, prov), { force: true }); } catch (e) {}
             }
@@ -5493,16 +6477,401 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
     // folder and this provider only; other folders'/providers' are retained.
     const retainedDirs = {};
     for (const [dst, info] of Object.entries(prev.dirs || {})) {
-      if (plannedDirs[dst]) continue;
+      // (by the folder, not by the string: the same folder synced as C:\x and then c:\x was "no longer planned"
+      // under its old spelling and removed in the very sync that had just written it - measured 2026-12-24)
+      if (plannedDirs[dst] || Object.keys(plannedDirs).some((k) => samePath(k, dst))) continue;
+      // (the memory folder is Codex's and Copilot's together: either one's sync may take it out once the memory is gone)
       const mine = cwd && info.cwd && samePath(info.cwd, cwd)
-        && (!provider || info.provider === provider);
-      if (!mine || kept.has(dst)) { retainedDirs[dst] = info; continue; }
+        && (!provider || info.provider === provider || (info.kind === 'memory' && (provider === 'codex' || provider === 'copilot')));
+      if (!mine || kept.has(dst) || [...kept].some((k) => samePath(k, dst))) { retainedDirs[dst] = info; continue; }
       try {
         const mark = parseJson(fs.readFileSync(path.join(dst, SKILL_MARK), 'utf8'));
-        if (mark && mark.from === info.from) { fs.rmSync(dst, { recursive: true, force: true }); report.removed.push(dst); }
+        if (info.kind === 'memory') {
+          // only what the mark lists, whatever the mark looks like: never the whole folder (a mark without a list
+          // took a file somebody had put there along with it - review round 2)
+          if (!mark || typeof mark !== 'object' || !samePath(mark.from, info.from)) retainedDirs[dst] = info;
+          // (never through a link, here either: what is behind it may be another checkout's own - round 4)
+          else if (linkOnTheWay(cwd, dst) || parentEscapes(cwd, dst)) { retainedDirs[dst] = info; report.skipped.push(dst + '：現在在連結後面，看板不透過連結刪檔；裡面是之前同步寫的筆記，確定不要就自己刪掉'); }
+          else if (Memory.removeFolder(dst, mark.files, SKILL_MARK)) report.removed.push(dst);
+          else report.skipped.push(dst + (Array.isArray(mark.files) ? '：看板寫的筆記已移除；資料夾裡還有不是看板的檔（不在看板寫過的清單裡），留著沒有刪'
+            : '：標記檔沒有清單，看板不知道哪些是自己寫的，只拿掉標記檔，其餘的檔留著；確定不要就自己刪掉這個資料夾'));
+        } else if (mark && (mark.from === info.from || samePath(mark.from, info.from))) { fs.rmSync(dst, { recursive: true, force: true }); report.removed.push(dst); }
         else retainedDirs[dst] = info;
       } catch (e) { /* already gone */ }
     }
+    // The record of what is kept out of git, and a second look at each entry of this project (see privateSeen):
+    // a rule that is not there is written, and then git is asked once, for all of them together, which it can see -
+    // so a rule that does not hold (a .gitignore that brings the file back in, an exclude file somebody emptied, a
+    // .git made anew) is said whichever caller wrote it, on every sync for as long as it is so.
+    const privateRec = {};
+    {
+      const prevPrivate = (prev.private && typeof prev.private === 'object' && !Array.isArray(prev.private)) ? prev.private : {};
+      // (A record kept of a file whose project folder is gone - see "gone" below - is evidence for boardWroteMcpFile
+      // and nothing else: never the record of whatever is at that path now. Round 11, measured: a new project made
+      // at the old path had the user's hand-written config files excluded and called the board's, by the path alone.)
+      const all = {}, keptGone = {};
+      for (const [k, rec] of Object.entries(prevPrivate)) { if (rec && typeof rec === 'object' && rec.gone) keptGone[k] = rec; else all[k] = rec; }
+      Object.assign(all, privateSeen);
+      const PRIVATE_PART = /## 只有你（CLAUDE\.local\.md|auto memory，這個專案的私人筆記/;
+      const isMirror = (file) => /^(AGENTS|GEMINI)\.md$/.test(path.basename(file));
+      // What is in the folder now, whatever the record says. Review round 9, measured: a folder renamed, moved or
+      // copied keeps the board's products and none of their records (the manifest is keyed by path), and after a
+      // git init the keys and the notes in them stayed where git add -A took them, with no word from any sync.
+      // So they are known by what they are: a mirror by the board's mark and the private part (looked at below),
+      // the notes folder by its mark, a config file by what the board recorded writing (boardWroteMcpFile).
+      const wroteElsewhere = {};   // a config file with something in it as the board wrote it in another folder, and not the board's own file
+      // a config file with a server in it by the name of one of this project's own in Claude, and not the board's: the
+      // board's from before its record was lost, or the user's own port of it - a key may be in it either way
+      const ownNames = report._mcpNames || [];
+      const alike = (f) => { if (!ownNames.length || path.basename(f) === '.env') return false; const there = mcpNamesIn(f); return ownNames.some((n) => there.has(n) || there.has(sanitizeName(n))); };
+      const goneFrom = {};   // a config file with a server by the name of one the board wrote in a folder that is gone
+      const hooked = {};     // a config file with the board's hook entries in it, and not the board's own file
+      const said3 = {};      // one of the three config files that is only said (not taken) this time
+      // Would a hook of settings.local.json be in Gemini's converted hooks at all? The same measure as the one the
+      // sync of Gemini hides the file by (localLands) - asked here whichever product is being synced. (Round 11,
+      // measured: this went by "settings.local.json has a hooks key"; with an empty list there, or a private hook
+      // Gemini has no event for, a file of the user's own holding only the project's shared hook was said, on every
+      // sync, to hold settings that may have a key in them.) Not answerable: taken as yes - the sentence stays.
+      let landsNow = null;
+      const privateHookLands = () => {
+        if (!localHooksNow) return false;
+        if (landsNow === null) {
+          try {
+            const quiet = () => ({ skipped: [], degraded: [], proxy: [] });
+            const ho = { cwd, scope: 'project', modelMap: o.modelMap, promptHooks: o.promptHooks };
+            const withLocal = convertHooks(homeDir, shimFile, quiet(), 'gemini', ho);
+            const noLocal = convertHooks(homeDir, shimFile, quiet(), 'gemini', Object.assign({}, ho, { excludeLocal: true }));
+            landsNow = !!(withLocal.badSource || noLocal.badSource) || stable(withLocal.gemini || {}) !== stable(noLocal.gemini || {});
+          } catch (e) { landsNow = true; }
+        }
+        return landsNow;
+      };
+      const holdsOurs = (rec) => !!rec && typeof rec === 'object' && Object.entries(rec).some(([k, v]) => k !== 'provider' && k !== 'scope'
+        && (Array.isArray(v) ? v.length : v && typeof v === 'object' ? Object.keys(v).length : !!v));
+      // ... and it is in the file now: a server by a name on the record, one of the board's marked blocks, the model
+      // line the record has the hash of. (Round 11, measured: a record is of a path - a folder deleted and a new
+      // project made at that path had its hand-written settings.json said to "hold settings the board wrote", by the
+      // record of the old one, until a sync for that provider cleared it.)
+      const presentOurs = (f) => {
+        const m = mcpOwnership[f], s = settingsOwnership[f];
+        if (!holdsOurs(m) && !holdsOurs(s)) return false;
+        let text = null; try { text = stripBom(fs.readFileSync(f, 'utf8')); } catch (e) { return false; }
+        const names = m && m.names && typeof m.names === 'object' ? Object.keys(m.names) : [];
+        if (names.length) { const there = mcpNamesIn(f); if (names.some((n) => there.has(n) || there.has(sanitizeName(n)))) return true; }
+        const lines = text.split(/\r?\n/).map((l) => l.trim());
+        if (holdsOurs(m) && !names.length && lines.some((l) => l.startsWith('# ' + MARK + ': mcp env begin'))) return true;
+        if (holdsOurs(s) && lines.includes(ENV_BLOCK_BEGIN)) return true;
+        return !!s && typeof s === 'object' && lines.some((l) => (typeof s.model === 'string' && /^model\s*=/.test(l) && sha1(l) === s.model) || (typeof s.sandbox === 'string' && /^sandbox_mode\s*=/.test(l) && sha1(l) === s.sandbox));
+      };
+      // The board's MCP entries in a file that came from the local scope (private to this folder - a key may be in
+      // them), by the record made as they were written (syncMcp, `local`) - not by their names: a local server may
+      // go by the name of a shared one, and a plugin's server is in no .mcp.json either (round 13).
+      // A record from before that field cannot tell: every entry of the board's still in the file may be one
+      // (.unsure) - the rule is kept, and the sentence says so, until a sync for Gemini writes the record anew.
+      const localMcpLeft = (f) => {
+        const m = mcpOwnership[f]; const names = m && m.names && typeof m.names === 'object' ? Object.keys(m.names) : [];
+        if (!names.length) return [];
+        const there = mcpNamesIn(f), inFile = (x) => there.has(x) || there.has(sanitizeName(x));
+        if (Array.isArray(m.local)) return m.local.filter((x) => typeof x === 'string' && names.includes(x) && inFile(x));
+        const maybe = names.filter(inFile); if (maybe.length) maybe.unsure = true;
+        return maybe;
+      };
+      // oursRule: the rule is one the board wrote (gitUnexclude would take it) - what the sentence promises of it goes
+      // by that. (Round 13, measured: it promised "and the rule goes too" of a rule the user had written themselves,
+      // and of one the release then did not take.)
+      // MCP entries in the file that are on no record of this path: the board cannot say they are not its own from
+      // before (a folder renamed or copied, the record lost, another home) - round 14.
+      const strayMcp = (f) => {
+        const m = mcpOwnership[f]; const names = m && m.names && typeof m.names === 'object' ? Object.keys(m.names) : [];
+        const on = new Set(names.flatMap((n) => [n, sanitizeName(n)]));
+        return [...mcpNamesIn(f)].filter((x) => !on.has(x)).sort();
+      };
+      const MCP_STRAY = (f, stray) => f + '：裡面已經沒有 settings.local.json 的 hooks 了，但還有 MCP 設定（' + stray.join('、') + '）不在看板對這個資料夾的紀錄上'
+        + '（專案資料夾改過名、搬過或複製過，或看板的紀錄不見了的話會這樣；也可能是你自己寫的），看板分不出它們是不是自己之前寫進去的本機 MCP，可能含金鑰。'
+        + '排除這個檔的規則是看板寫的，所以留著，git 不會列出這個檔、不會被 commit（.gitignore 沒有被改）。要讓 git 看到這個檔：確認裡面沒有不能 commit 的東西之後，'
+        + '自己把那一行從 .git/info/exclude 拿掉；或把那幾個 MCP 設定從檔裡拿掉、再同步一次，看板會把這條排除規則拿掉' + UNLESS_PRODUCT;
+      // (what is promised of the rule holds unless the file is then nothing but the board's own - round 14: the
+      // sentence said "and the rule goes", and a file that was {} when the board came ended as its product, the rule kept)
+      const NOT_OUR_RULE = '排除這個檔的那條規則不是看板寫的（或看板認不出是自己寫的：看板寫的規則上面有一行它自己的註解），看板不會動它';
+      const MCP_KEPT = (f, left, wrote, oursRule) => f + '：裡面已經沒有 settings.local.json 的 hooks 了，但還有看板寫進去的'
+        + (left.unsure ? ' MCP 設定（' + left.join('、') + '；這份紀錄是看板升版前留下的，分不出其中哪些是只記在你這台電腦的本機 MCP，可能含金鑰）'
+          : '本機 MCP 設定（' + left.join('、') + '；私人設定，可能含金鑰）')
+        + '，所以排除規則' + (wrote ? '已補寫進 .git/info/exclude' : '留著') + '，git 不會列出這個檔、不會被 commit（.gitignore 沒有被改）。要讓它回到 git：'
+        + (left.unsure ? '對 Gemini 同步一次，看板會重新記下每一個的來源，裡面還有本機 MCP 的話會再說是哪幾個' + (oursRule ? '、沒有的話就把這條排除規則拿掉' + UNLESS_PRODUCT : '；' + NOT_OUR_RULE)
+          : '把這幾個本機 MCP 從 Claude 拿掉、對 Gemini 同步一次，看板會把它們從這個檔拿掉' + (oursRule ? '，也把這條排除規則拿掉' + UNLESS_PRODUCT : '；' + NOT_OUR_RULE + '，到時要讓 git 看到這個檔，請自己把那一行從 .git/info/exclude 拿掉'));
+      const jsonObjectNow = (f) => { const j = readJsonState(f); return j.state === 'ok' && !!j.obj && typeof j.obj === 'object' && !Array.isArray(j.obj); };
+      const foreign = new Set();   // the notes folder of another memory
+      if (mirrorCwd) {
+        for (const name of ['AGENTS.md', 'GEMINI.md']) { const f = path.join(mirrorCwd, name); if (!all[f]) all[f] = { cwd: mirrorCwd, mirror: true }; }
+        const d = path.join(mirrorCwd, ...Memory.FOLDER_REL.split('/'));
+        if (!all[d] && foreignNotes(d)) all[d] = { cwd: mirrorCwd, inside: true, mirror: true };
+      }
+      if (cwd) for (const rel of ['.codex/config.toml', '.gemini/settings.json', '.gemini/.env']) {
+        const f = path.join(cwd, ...rel.split('/'));
+        if (all[f]) continue;
+        const ev = boardWroteMcpFile(f, prev.mcp, prevPrivate, (mcpOwnership[f] || {}).names, prev.settings, settingsOwnership[f]);
+        if (ev.all || ev.sole) all[f] = Object.assign({ cwd }, ev.all && ev.from ? { moved: ev.from } : {});
+        else if (ev.some) wroteElsewhere[f] = ev.markOnly ? 'mark' : true;
+        else if (ev.gone) goneFrom[f] = ev.gone;
+        if (ev.ours && !(ev.all || ev.sole)) hooked[f] = true;
+      }
+      // The backup beside one of them (writeSharedFile makes <file>.bak before the board's second write into a file):
+      // what the file held before, so as private as the file. Known by where it is: beside a product of this
+      // project that is the board's own. (Round 10, measured: a key in .codex/config.toml.bak, git init afterwards,
+      // listed by git and never said - a record from before this, or a folder renamed, has no entry for it.)
+      // (Round 11: only by a trail - the file beside it was known just now as one moved here from another folder,
+      // and the record has the board's backup of that one. A .bak with no trail is never taken: see 'bak' below.)
+      if (cwd) for (const [f, rec] of Object.entries(all)) {
+        if (!rec || typeof rec !== 'object' || typeof rec.moved !== 'string' || typeof f !== 'string') continue;
+        const bak = f + '.bak', want = foldCase(path.resolve(rec.moved + '.bak'));
+        if (all[bak] || !fs.existsSync(bak)) continue;
+        if (Object.entries(prevPrivate).some(([p, r]) => r && typeof r === 'object' && typeof p === 'string' && foldCase(path.resolve(p)) === want)) all[bak] = { cwd, bak: true };
+      }
+      // (and by its bytes: the same bytes, at the same place, as a backup the record says the board left in another
+      // folder. Measured, my own probe: the board took its env block over in a folder renamed - the file beside the
+      // backup was then this sync's own, with no "moved" trail, and the backup was only ever said.)
+      if (cwd) for (const [p, r] of Object.entries(prevPrivate)) {
+        if (!r || typeof r !== 'object' || !r.bak || typeof r.fp !== 'string' || !r.fp || typeof r.cwd !== 'string' || typeof p !== 'string' || !insideFolder(r.cwd, p)) continue;
+        const bak = path.join(cwd, path.relative(r.cwd, p));
+        if (all[bak] || !/\.bak$/.test(bak) || fileSha1(bak) !== r.fp) continue;
+        all[bak] = { cwd, bak: true, fp: r.fp };
+      }
+      const excludeLines = {};
+      const linesOf = (info) => {
+        if (!(info.gitDir in excludeLines)) { let cur = ''; try { cur = fs.readFileSync(path.join(info.gitDir, 'info', 'exclude'), 'utf8'); } catch (e) {} excludeLines[info.gitDir] = cur.split(/\r?\n/); }
+        return excludeLines[info.gitDir];
+      };
+      const missing = (info, file, inside) => { const pats = excludePatterns(info, file, inside); return !!pats && !pats.every((x) => linesOf(info).includes(x)); };
+      // Every other product the board writes whole (a hooks file, a converted command or agent): known by being, byte
+      // for byte, what the record says the board wrote at the same place in another folder. (Round 10, measured: a
+      // folder renamed, then git init, then a sync for another provider - .codex/hooks.json and the Copilot hooks
+      // file, with a key from a settings.local.json hook in them, stayed in git's sight with no word. The three
+      // config files were known by what is in them since round 9; these were not known at all.)
+      if (cwd && gi && !gi.broken) {
+        const tried = new Set();
+        // (one realpath for each other folder, not for each of its records - round 11, measured: +13% on a sync
+        // with twelve projects of thirty commands on record)
+        const otherFolder = new Map();
+        const isOther = (c) => { if (!otherFolder.has(c)) otherFolder.set(c, !samePath(c, cwd)); return otherFolder.get(c); };
+        for (const [k, rec] of Object.entries(prev.outputs && typeof prev.outputs === 'object' ? prev.outputs : {})) {
+          if (!rec || typeof rec !== 'object' || rec.scope !== 'project' || typeof rec.cwd !== 'string' || typeof rec.fp !== 'string' || typeof k !== 'string') continue;
+          if (!isOther(rec.cwd) || !insideFolder(rec.cwd, k)) continue;
+          const f = path.join(cwd, path.relative(rec.cwd, k));
+          const key = foldCase(f) + '\0' + rec.fp;
+          if (tried.has(key) || all[f] || isMirror(f)) continue;
+          tried.add(key);
+          if (!missing(gi, f)) continue;
+          let t = null; try { if (fs.lstatSync(f).isFile()) t = fs.readFileSync(f, 'utf8'); } catch (e) {}
+          // (and the board's mark in it: a skill file is copied as it is, with no mark - the same bytes there are the
+          // user's own text, in a project where they keep the same skill by hand. Round 11, measured.)
+          if (t === null || !ours(f, t) || crypto.createHash('sha1').update(t).digest('hex') !== rec.fp) continue;
+          all[f] = { cwd, same: k };
+        }
+      }
+      const sameNew = [];    // products known by their bytes, excluded just now: said together
+      // (each by name up to eight; more than that by folder, with how many - ninety names in one sentence is no sentence)
+      const sameList = (rels) => {
+        if (rels.length <= 8) return rels.join('、');
+        const by = new Map();
+        for (const r of rels) { const d = r.includes('/') ? r.slice(0, r.lastIndexOf('/')) + '/' : '專案根目錄'; by.set(d, (by.get(d) || 0) + 1); }
+        return [...by].map(([d, c]) => d + ' ' + c + ' 個').join('、');
+      };
+      const look = [];   // [file, rec, info, how]  how: 'new' the rule was written just now | 'old' | 'shared' no rule, not ours to exclude
+      for (const [file, rec0] of Object.entries(all)) {
+        let rec = rec0;
+        if (!rec || typeof rec !== 'object' || typeof rec.cwd !== 'string' || typeof file !== 'string') continue;
+        let there = false; try { fs.lstatSync(file); there = true; } catch (e) {}
+        if (!there) {
+          // gone: forgotten - but for a config file of another project whose folder is gone itself (renamed or moved):
+          // its record is what tells that file, wherever it is now, from one of the user's own (boardWroteMcpFile).
+          // (Round 10, measured: any sync in any other project between the rename and the look forgot it, and the
+          // renamed folder's config.toml was then only ever warned about, on every sync.)
+          const b0 = rec.mirror ? mirrorCwd : cwd;
+          // (and the record of a backup the board left, with its fingerprint: what tells that backup, wherever the
+          // folder is now, from a .bak of the user's own - round 11, measured: .gemini/.env.bak, a key in it, was
+          // forgotten by a sync in another project and then listed by git in the folder renamed)
+          if (!(b0 && samePath(rec.cwd, b0)) && !rec.mirror && !rec.inside && (/^(config\.toml|settings\.json)(\.bak)?$/.test(path.basename(file)) || (rec.bak && typeof rec.fp === 'string' && rec.fp)) && !fs.existsSync(rec.cwd)) privateRec[file] = Object.assign({}, rec, { gone: true });
+          continue;
+        }
+        const base = rec.mirror ? mirrorCwd : cwd;   // (the home folder, when it is the project: its mirror only)
+        if (!base || !samePath(rec.cwd, base)) { privateRec[file] = rec; continue; }   // another project's: kept as it is
+        // A mirror that no longer holds the private part (the sync wrote it without, or somebody made it their own)
+        // is not private any more: off the record, and theirs to commit.
+        if (isMirror(file)) { let t = null; try { t = fs.readFileSync(file, 'utf8'); } catch (e) {} if (t === null || !ours(file, t) || !PRIVATE_PART.test(t)) continue; }
+        // A file of the user's own that the board kept out of git for the private hooks it had merged into it, and
+        // that holds none of the board's hooks any more (taken out of settings.local.json, as the sentence said to):
+        // theirs again - off the record, never called the board's product. (Round 10: the way out, followed, ended in
+        // "the board's product cannot be excluded" about their own settings file.)
+        // (only on what can be read: a file that does not parse just now - half-edited - may still hold them, and
+        // the rule is what keeps it out of git. "No hooks found in it" was true of a file nothing could be found in.)
+        if (rec.users && jsonObjectNow(file) && (usersFreed.has(file) || !boardWroteMcpFile(file, {}, {}, {}, {}, null).ours)) {
+          // Round 12, measured: the rule went - and the file still held a local MCP server the board had written into
+          // it, a key in its env (a file that was {} when the board came, or one the board made and the user added a
+          // setting of their own to): a file with a key in it, in git's sight between two syncs, or for good. The
+          // hooks are one private thing of the board's in it, not the only one: it stays on record and under its
+          // rule for as long as any is left - said once, with the way back.
+          const left = localMcpLeft(file);
+          const hadMcp = rec.mcp === true || rec.mcp === 'unsure';   // the board said its own MCP entries were in it
+          let stray = [];
+          // Nothing private left in it - and nothing of the user's either: a file that was {} when the board came, now
+          // holding only entries the board owns (the project's shared servers, a plugin's). That is what the board
+          // keeps out of git as its own product, on any sync, hooks or no hooks. (Round 13, measured: the rule was
+          // taken out with "this is your own file, git sees it as before" - and the next sync wrote it back with
+          // "the board's product": two sentences against each other, the file in and out of git's sight.)
+          const whole = !left.length ? boardWroteMcpFile(file, prev.mcp, prevPrivate, (mcpOwnership[file] || {}).names, prev.settings, settingsOwnership[file]) : null;
+          if (whole && (whole.all || whole.sole)) {
+            report.degraded.push(file + '：裡面已經沒有 settings.local.json 的 hooks' + (hadMcp ? '、也沒有看板寫的本機 MCP 設定了' : ' 了') + '。這個檔現在只剩看板寫的設定（沒有你自己的內容），看板照自己產物的做法繼續把它排除在 git 之外，不會被 commit；要分享給團隊用 git add -f');
+            rec = { cwd: rec.cwd };
+          } else if (!left.length && !rec.rule && gi && !gi.broken && (stray = strayMcp(file)).length && gitUnexclude(gi, file, true)) {
+            // Round 14, measured (the reviewer's): the release went by "no local server of the record's is left in
+            // it" - and with no record of this path (the folder renamed or copied, the record lost, the project used
+            // from another home) that is true of a file that still holds the local server the board wrote, key and
+            // all: the rule went, and git listed it. A rule of the board's that this record did not write (`rule`:
+            // it was there before - from when the board made the file, or from before the record was lost) is not
+            // taken out from over MCP entries the board has no record of here: kept, said once, with the two ways out.
+            // (with `rule` the board put the rule in for the hooks, over a file git saw as it is: that one goes.)
+            if (rec.mcp !== 'norecord') { rec = Object.assign({}, rec, { mcp: 'norecord' }); report.degraded.push(MCP_STRAY(file, stray)); }
+          } else if (!left.length) {
+            // (and the rule the board wrote for it goes with the record: the file is where it was before the board came.
+            // Whether a rule is the board's is told by where it is - under the board's own comment line, gitUnexclude -
+            // and not by the record's `rule`: round 13, measured - a file the board had made, with a setting of the
+            // user's added later, has its rule from before the hooks were ever merged, so no `rule`; it was told "the
+            // rule goes too", did as told, and the rule stayed with no word.)
+            if (gi && !gi.broken) {
+              if (gitUnexclude(gi, file)) {
+                delete excludeLines[gi.gitDir];
+                // (round 15, the reviewer's, and so since before these rounds: a rule this record wrote goes with the
+                // hooks - and where the file holds MCP entries the board has no record of, a key may be among them,
+                // in git's sight again with no word of it on the sync that let it go. Named, with the sentence.)
+                const notOnRecord = strayMcp(file);
+                report.degraded.push(file + '：裡面已經沒有 settings.local.json 的 hooks 了，看板把之前為它寫的排除規則從 .git/info/exclude 拿掉了；這是你自己的檔，git 會照原本的樣子看到它'
+                  + (notOnRecord.length ? '。裡面有不在看板紀錄上的 MCP 設定（' + notOnRecord.join('、') + '；你自己寫的，或看板在紀錄不見、資料夾改名之前寫進去的），可能含金鑰，commit 前請自己確認' : ''));
+              } else if ((rec.rule || rec.mcp) && !missing(gi, file)) {
+                // (a rule is still there and is not one to take - the user's own, or the board's with its comment line
+                // gone or parted from it: said, once - the record goes here)
+                report.degraded.push(file + '：裡面已經沒有 settings.local.json 的 hooks' + (hadMcp ? '、也沒有看板寫的本機 MCP 設定了' : ' 了') + '，但 .git/info/exclude 裡還有排除它的規則：' + NOT_OUR_RULE + '。要讓 git 看到這個檔，請自己把那一行拿掉');
+              }
+            }
+            continue;
+          }
+          // said once; and once more when a record that could not tell which were local (from before round 13) can
+          else if (!rec.mcp || rec.mcp === 'norecord' || (rec.mcp === 'unsure' && !left.unsure)) {
+            rec = Object.assign({}, rec, { mcp: left.unsure ? 'unsure' : true });
+            if (gi && !gi.broken && !missing(gi, file)) report.degraded.push(MCP_KEPT(file, left, false, gitUnexclude(gi, file, true)));
+          }
+        }
+        privateRec[file] = rec;
+        // (the notes folder of this project's own memory has its upkeep above, with its own words; one whose mark
+        // names another memory - the folder was renamed, moved or copied - has none, and is looked at here)
+        if (rec.inside && samePath(file, path.join(base, ...Memory.FOLDER_REL.split('/')))) { if (!foreignNotes(file)) continue; foreign.add(file); }
+        const info = rec.mirror ? mirrorGi : gi;
+        if (!info || info.broken || (kept.has(file) && !foreign.has(file)) || report.conflicts.some((c) => c.dest === file)) continue;
+        if (!insideFolder(base, file) || parentEscapes(base, file)) continue;
+        const inside = rec.inside ? ['x'] : undefined;
+        let how = 'old';
+        if (missing(info, file, inside)) { delete excludeLines[info.gitDir]; if (gitExclude(info, file, inside, false)) how = 'new'; }
+        look.push([file, rec, info, how]);
+      }
+      // (kept for as long as the folder stays gone; a folder there again is a new project: the record goes)
+      for (const [k, rec] of Object.entries(keptGone)) { if (!privateRec[k] && typeof rec.cwd === 'string' && !fs.existsSync(rec.cwd)) privateRec[k] = rec; }
+      // A shared config file the board has entries in and no record of having made (the user's own, or written
+      // before there was a record): not the board's to exclude - but said while git lists it untracked.
+      if (cwd && gi && !gi.broken) for (const f of [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.gemini', 'settings.json'), path.join(cwd, '.gemini', '.env')]) {
+        if (privateRec[f] || !fs.existsSync(f) || !missing(gi, f)) continue;
+        // Round 10, measured: worded by "there is a record of this file" - and there is one for every file a sync
+        // looked at - a hand-written file the board had written nothing into was said, on every sync, to hold
+        // settings the board wrote. So: by what the board owns in it now; failing that, by what is in it that is
+        // as the board writes it - and then the sentence does not say the board wrote it.
+        // (the board's hooks in it are private only while a hook of the project's settings.local.json lands in
+        // them: the ones from the project's settings.json are in git's sight there already)
+        if (presentOurs(f) || (hooked[f] && privateHookLands())) look.push([f, null, gi, 'shared']);
+        else if (wroteElsewhere[f]) look.push([f, null, gi, 'elsewhere']);
+        else if (alike(f)) look.push([f, null, gi, 'alike']);
+        else if (goneFrom[f]) look.push([f, null, gi, 'gone']);
+        else continue;
+        said3[f] = true;
+      }
+      // The .bak beside one of the three, not on the record as the board's: said, never taken - and only where the
+      // file beside it has (or is said to have) something of the board's in it; beside a file of the user's own it
+      // is theirs, and nothing is said.
+      if (cwd && gi && !gi.broken) for (const f of [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.gemini', 'settings.json'), path.join(cwd, '.gemini', '.env')]) {
+        const bak = f + '.bak';
+        if (privateRec[bak] || !(privateRec[f] || said3[f]) || !fs.existsSync(bak) || !missing(gi, bak)) continue;
+        look.push([bak, null, gi, 'bak']);
+      }
+      for (const info of [...new Set(look.map((x) => x[2]))]) {
+        const mine = look.filter((x) => x[2] === info).map((x) => [...x, gitRels(info, x[0])]).filter((x) => x[4].length);
+        if (!mine.length) continue;
+        const out = gitRun(info.top, ['status', '--porcelain', '-z', '--untracked-files=all', '--', ...mine.flatMap((x) => x[4]).map((rel) => ':(literal)' + rel)]);
+        const seen = out === null ? null : String(out).split('\0').filter(Boolean).map((e) => [e.slice(0, 2), e.slice(3)]);
+        for (const [file, rec, , how, rels] of mine) {
+          const hit = seen && seen.filter(([, q]) => rels.some((rel) => q === rel || q.startsWith(rel + '/')));
+          const what = file + (foreign.has(file) ? '：看板之前同步寫的筆記資料夾（裡面是私人筆記；標記檔寫的來源不是這個專案現在的 memory，專案資料夾改過名、搬過或複製過的話會這樣，用不到可以自己刪掉）'
+            : (rec && rec.bak) || /\.bak$/.test(file) ? '：看板改寫旁邊那個設定檔之前留的備份（看板的產物，裡面是改寫前的內容，可能帶私人內容或金鑰）'
+            : rec && rec.users && rec.mcp === 'unsure' ? '：你自己的檔，裡面有看板寫進去的 MCP 設定（可能含金鑰）'
+            : rec && rec.users && rec.mcp === 'norecord' ? '：你自己的檔，裡面有不在看板這個資料夾紀錄上的 MCP 設定（可能是看板之前寫進去的本機 MCP，可能含金鑰）'
+            : rec && rec.users && rec.mcp ? '：你自己的檔，裡面有看板寫進去的本機 MCP 設定（私人設定，可能含金鑰）'
+            : rec && rec.users ? '：你自己的檔，看板把 settings.local.json 的 hooks 寫進去了（私人指令，可能含金鑰）'
+            : rec && rec.same ? '：內容跟看板之前寫在 ' + rec.same + ' 的檔完全相同（專案資料夾改過名、搬過或複製過的話會這樣），當成看板的產物（可能帶私人內容或金鑰）'
+            : rec && rec.moved ? '：裡面只有看板寫過的設定，每一項都跟看板之前寫在 ' + rec.moved + ' 的一樣（專案資料夾改過名、搬過或複製過的話會這樣），當成看板的產物（可能帶私人內容或金鑰）'
+            : '：之前同步寫在這裡的檔（看板的產物，可能帶私人內容或金鑰）');
+          if (seen === null) { if (how === 'new') report.degraded.push(what + '，排除規則已補寫進 .git/info/exclude，但 git 這次沒有回答，沒辦法確認排除成功'); continue; }
+          if (how === 'bak') {
+            if (hit.some(([xy]) => xy === '??')) report.degraded.push(file + '：git 看得到這個檔（還沒被追蹤）：設定檔改寫前的備份（看板改寫已經有的設定檔之前會留一份 .bak；也可能是你自己留的），裡面是改寫前的內容，可能含金鑰；看板分不出這個備份是不是自己留的，所以沒有替你排除。不想被 commit 就把它加進 .git/info/exclude，或確認用不到後刪掉');
+            continue;
+          }
+          if (how === 'shared' || how === 'elsewhere' || how === 'alike' || how === 'gone') {
+            const holds = how === 'shared' ? '裡面有看板寫進去的設定，可能含金鑰；這個檔不是看板建的（或看板分不出是不是自己建的）'
+              : how === 'elsewhere' && wroteElsewhere[file] === 'mark' ? '裡面有一段帶看板記號的 env 區塊，但看板沒有寫過它的紀錄（看板的紀錄不見了、專案資料夾改過名或搬過，或是你自己從別處抄來的），可能含金鑰；看板分不出這個檔是不是自己建的'
+              : how === 'elsewhere' ? '裡面有設定跟看板之前寫在別的專案資料夾的一樣（專案資料夾改過名、搬過或複製過的話會這樣；也可能是你自己寫了一樣的），可能含金鑰；看板分不出這個檔是不是自己建的'
+              : how === 'gone' ? '裡面有 MCP 設定跟看板之前寫在 ' + goneFrom[file] + ' 的同名（那個資料夾現在不在了，專案資料夾改過名或搬過的話會這樣；內容跟看板寫的不一樣，可能是之後改過），可能含金鑰；看板分不出這個檔是不是自己建的'
+              : '裡面有 MCP 設定跟這個專案在 Claude 設的同名（看板之前寫的、紀錄不見了，或你自己寫的），可能含金鑰；看板分不出這個檔是不是自己建的';
+            if (hit.some(([xy]) => xy === '??')) report.degraded.push(file + '：git 看得到這個檔（還沒被追蹤），' + holds + '，所以沒有替你排除。不想被 commit 就把它加進 .git/info/exclude');
+            continue;
+          }
+          if (hit.some(([xy]) => xy === '??')) {
+            // (the board's own backup, as it left it: out of the project - see stashBak)
+            if (rec && rec.bak && typeof rec.fp === 'string' && rec.fp && cwd && insideFolder(cwd, file) && fileSha1(file) === rec.fp) {
+              const st = stashBak(homeDir, cwd, file);
+              if (st) {
+                if (st.made) report.degraded.push(BAK_MOVED(file, st.to));
+                // (its rule goes with it: a rule with no record would keep a .bak of the user's own, put there later,
+                // out of git with no word)
+                if (gitUnexclude(info, file)) delete excludeLines[info.gitDir];
+                delete privateRec[file]; continue;
+              }
+            }
+            // the rule cannot hold: said for as long as it is so, with the way out
+            report._gitSees = true;
+            report.degraded.push(what + '沒辦法排除在 git 之外（排除規則寫不進去，或專案的 .gitignore 有規則把它加回來），git 看得到它；'
+              + (isMirror(file) ? '對 ' + (path.basename(file) === 'GEMINI.md' ? 'Gemini' : 'Codex 或 Copilot') + ' 同步一次，看板會改成不把私人內容寫進這個檔'
+                : rec.inside ? '請把這個資料夾加進專案的 .gitignore，或確認裡面沒有不能公開的內容' : '請把它加進專案的 .gitignore，或確認裡面沒有不能公開的內容'));
+          } else if (hit.length) {
+            // the user put it into git: theirs to decide, said once
+            report._gitSees = true;
+            if (!rec.told) report.degraded.push(what + '沒辦法排除在 git 之外（已被 git 追蹤：它已經放進 git 了）；要不要留在 git 裡請自己決定，看板不再提醒');
+            privateRec[file] = Object.assign({}, rec, { told: true });
+          } else if (how === 'new' && rec && rec.users) {
+            // (the rule written here, not by the sync that merged the hooks in - the project was no repo then: the
+            // same sentence, with the way back. Round 11, measured: it was "the board's product", and no way back.)
+            report.degraded.push(rec.mcp ? MCP_KEPT(file, localMcpLeft(file), true, true) : file + OWN_HOOKS_WHAT);
+            privateRec[file] = Object.assign({}, privateRec[file] || rec, { rule: true });
+          } else if (how === 'new' && rec && rec.same) sameNew.push([file, rec.same]);
+          else if (how === 'new') report.degraded.push(what + '還沒有排除在 git 之外（專案是後來才變成 git repo，或排除規則不見了），已補寫進 .git/info/exclude（不會被 commit；.gitignore 沒有被改）');
+        }
+      }
+      // (one sentence for all of them: a project with thirty converted commands is thirty files)
+      if (sameNew.length === 1) report.degraded.push(sameNew[0][0] + '：內容跟看板之前寫在 ' + sameNew[0][1] + ' 的檔完全相同（專案資料夾改過名、搬過或複製過的話會這樣），當成看板的產物（可能帶私人內容或金鑰）還沒有排除在 git 之外，已補寫進 .git/info/exclude（不會被 commit；.gitignore 沒有被改）');
+      else if (sameNew.length) {
+        const olds = [...new Set(sameNew.map(([, k]) => { const r = prev.outputs[k]; return r && typeof r.cwd === 'string' ? r.cwd : ''; }))];
+        report.degraded.push(cwd + ' 裡有 ' + sameNew.length + ' 個檔的內容，跟看板之前寫在 ' + (olds.length === 1 && olds[0] ? olds[0] : '別的專案資料夾') + ' 裡同樣位置的檔完全相同（專案資料夾改過名、搬過或複製過的話會這樣），當成看板的產物（可能帶私人內容或金鑰）：'
+          + sameList(sameNew.map(([f]) => path.relative(cwd, f).split(path.sep).join('/'))) + '。這些檔還沒有排除在 git 之外，已補寫進 .git/info/exclude（不會被 commit；.gitignore 沒有被改）');
+      }
+    }
+    // (Round 16, measured: "git status will not list them" stood in the same report as "git can see it" of one of
+    // them - the first was said before the second look had asked git.)
+    if (report._gitSees) report.degraded = report.degraded.map((x) => (x === EXCLUDED_SAID ? EXCLUDED_BUT : x));
+    delete report._gitSees;
     report.skipped = [...new Set(report.skipped)];     // one source converted for two providers reports once
     report.degraded = [...new Set(report.degraded)];
     report.proxy = [...new Set(report.proxy || [])];
@@ -5513,13 +6882,13 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
       // make the next sync re-integrate (or overwrite) an already-merged file.
       // Re-read at write time: an integration may have recorded a merge while
       // this sync was running, and its record is newer than the one read above.
-      merges: Object.assign({}, merges, readManifest(homeDir).merges || {}),
+      merges: Object.assign({}, merges, respellManifest(readManifest(homeDir), mirrorCwd).merges || {}),
       conflicts: report.conflicts.map((c) => c.dest),
       verify: Object.assign({}, prev.verify || {}, readManifest(homeDir).verify || {}),   // smoke results survive syncs, incl. one recorded mid-sync (#30)
       // MCP ownership (which entries in shared config files are the board's,
       // by content hash) and the last run's converted/native list, so the
       // report is one place for all three providers (2026-12-18).
-      mcp: mcpOwnership, mcpReport: report.mcp,
+      mcp: mcpOwnership, mcpReport: report.mcp, private: privateRec,
       settings: settingsOwnership, parts: partsOwnership, skillBudget: skillBudgetOwnership, memoryHarvest: memHarvest, sources: sourceRegistry, dirs: Object.assign({}, retainedDirs, plannedDirs),
       // Plugin scripts snapshots (phase 3): which copy each plugin root
       // resolved to. Previous records ride along while their folder is
@@ -5536,6 +6905,7 @@ function syncPortability(homeDir = os.homedir(), cwd = '', o = {}) {
   delete report._handlerSpecs;
   delete report._mcpSpecs;
   delete report._mcpSecrets;
+  delete report._mcpNames;
   return report;
 }
 
@@ -5646,10 +7016,10 @@ function syncAll(homeDir = os.homedir(), cwd = '', o = {}) {
 module.exports = {
   syncPortability, syncAll, removeGeneratedHooks, integrateConflicts, mergePrompt, extractMerged, validateMerged, statePaths, sameFolder,
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
-  toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp, removeMcpSeed,
+  toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp, removeMcpSeed, mcpAbove, MCP_ABOVE_TEXT, respellManifest, insideFolder, boardWroteMcpFile, claudeProjectEntry,
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot, shellResolve,
-  expandImports, envFor, geminiEnvKey, argsHoldSecret, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
+  expandImports, envFor, geminiEnvKey, argsHoldSecret, mcpLiteralSecret, OPEN_WORDS, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
   projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,
   settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection, codexSkillBudget, CODEX_SKILL_BUDGET_MAX,
-  Memory, PluginParts, sourceOfPath, boardProductOrigin, listNativeSkills, listNativeAgents, listNativeCommands, PROVIDER_WORD, partsCollect, partsRoots, binPathFor, monitorSpecs, snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,
+  Memory, memoryFolderPlan, memoryInside, gitIgnoredNow, openToGit, openKind, gitListed, gitRules, PluginParts, sourceOfPath, boardProductOrigin, listNativeSkills, listNativeAgents, listNativeCommands, PROVIDER_WORD, partsCollect, partsRoots, binPathFor, monitorSpecs, snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,
 };
