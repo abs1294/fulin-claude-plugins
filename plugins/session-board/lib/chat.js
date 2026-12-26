@@ -271,6 +271,7 @@ const Codex = require('./codex');   // the second provider (2026-12-11): one exe
 const Copilot = require('./copilot');   // the third provider (2026-12-11): the same one-run-per-turn shape, free plan first
 const Gemini = require('./gemini');   // the fourth provider (2026-12-18): the same shape, Code Assist / paid API key only
 const Portability = require('./portability');   // agents/commands/hooks/CLAUDE.md converted for the others (2026-12-11)
+const Delivered = require('./delivered');   // which files a conversation hands over, said by itself (2026-12-27)
 const BoardHooks = require('./boardhooks');   // events a provider cannot do itself, fired by the board (2026-12-18)
 const Transcript = require('./transcript');   // Claude-shaped transcript copy for hooks that read transcript_path (phase 3, 2026-12-19)
 const CollabRelay = require('./collabrelay');   // the board's collaboration messaging tool, handed to members of all four providers (2026-12-22)
@@ -330,6 +331,7 @@ class Channels {
     this.rolesSeen = {};
     try { const j = JSON.parse(fs.readFileSync(this.rolesFile, 'utf8')); if (j && typeof j === 'object' && !Array.isArray(j)) this.rolesSeen = j; } catch (e) {}
     this.homeDir = opts.homeDir || os.homedir();
+    this.turnDoneMs = opts.turnDoneMs === undefined ? 1500 : opts.turnDoneMs;   // see _turnDone
     this.settleMs = opts.settleMs === undefined ? 400 : opts.settleMs;   // see _settleSoon
     this.answerMs = opts.answerMs === undefined ? 3000 : opts.answerMs;   // how long an approval answer waits for its write to flush before it is said not delivered (answer below)
     this.wakeGraceMs = opts.wakeGraceMs === undefined ? 6000 : opts.wakeGraceMs;   // see status()
@@ -402,6 +404,8 @@ class Channels {
     this.geminiSync = opts.geminiSync || syncFor('gemini');
     this.claudeSync = opts.claudeSync || syncFor('claude');
     this.onQuotaExhausted = opts.onQuotaExhausted || null;   // (conv, text) - set by the server
+    this.onTurnDone = opts.onTurnDone || null;   // (conv) a turn of any provider ended well and nothing has followed it a moment later (_turnDone)
+    this.onTold = opts.onTold || null;   // (sessionId) it is being told how to say which files it hands over (lib/delivered.js NOTE)
     this.onTurnEnd = opts.onTurnEnd || null;   // (conv) a Codex/Copilot turn ended, however it ended - set by the server (Codex quota gathering, 2026-12-19)
     // Hand-written hooks.json/AGENTS.md integration results (2026-12-12): the
     // server turns failures into a bell notice; success is said in the
@@ -444,6 +448,9 @@ class Channels {
       // a Codex conversation (2026-12-11): its provider, the thread to resume, the messages the board
       // itself keeps (there is no Claude transcript to read back), and its token usage so far
       provider: c.provider || undefined, threadId: c.threadId || undefined,
+      // the files its replies said they hand over, and when the turn under way began (_turnLog): kept apart from the log,
+      // which holds the newest 200 items only; deliverFor: the session that was told how to say so (promptFor)
+      gave: c.gave && c.gave.length ? c.gave : undefined, turnAt: c.turnAt || undefined, deliverFor: c.deliverFor || undefined,
       codexAccess: c.codexAccess || undefined, codexAppServer: c.codexAppServer || undefined,   // what the board last imposed on the thread, and that it runs app-server now (sticky-settings unstick, 2026-12-21)
       codexSticky: c.codexSticky || undefined, codexStickyFrom: c.codexStickyFrom || undefined, codexCfgFp: c.codexCfgFp || undefined,   // the exact values the board last imposed/aligned, and the user config fingerprint then (red-blue 2026-12-21)
       codexActual: c.codexActual || undefined, codexWant: c.codexWant || undefined, codexAlignRetry: c.codexAlignRetry || undefined,   // what Codex last reported vs the user's config then (a downgrade the mode line must show, review 2026-12-21), and an override-ignored retry already spent
@@ -911,6 +918,8 @@ class Channels {
     const to = this.status(c), from = c.lastStatus || 'idle';
     if (to === from) return;
     c.lastStatus = to;
+    // (the board asking which files were handed over is no turn of yours: 「做完了」 said a moment ago stands, nothing rings twice)
+    if (c.askTurn && from !== 'waiting' && to !== 'waiting') return;
     try { this.onStatus(c, from, to); } catch (e) {}
   }
 
@@ -1006,7 +1015,8 @@ class Channels {
     // --chrome: Claude in Chrome, as a session in a terminal has it. Without it a -p session has none of its tools
     // (measured 2026-11-21: claude -p 0 tools, no claude-in-chrome server; with --chrome 20 tools, connected) - a
     // conversation on the board said it could not open a page in Chrome.
-    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--chrome', '--append-system-prompt', BOARD_NOTE];
+    const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-prompt-tool', 'stdio', '--chrome', '--append-system-prompt', c.boardInternal ? BOARD_NOTE : BOARD_NOTE + '\n' + Delivered.NOTE];
+    if (!c.boardInternal) this._told(c);
     // A session with a transcript is resumed; a new one is created under the id
     // the channel already has, so the page knows the id before the first reply.
     // A copy of another session (forkOf) starts from that session's conversation under its own id, the first
@@ -1026,7 +1036,7 @@ class Channels {
     // 2.1.331: with --name it stays, also across a resume and with another title written into the transcript meanwhile.
     let code = ''; try { code = String(this.codeOf(c.sessionId) || ''); } catch (e) {}
     if (code && !code.startsWith('-')) args.push('--name', code);
-    c.startedAs = code; c.procAt = Date.now(); c.quiet = c.cleared = false; c.restartWhenIdle = false;   // started with the current mode/account: no restart owed (2026-12-11)
+    c.startedAs = code; c.procAt = Date.now(); c.quiet = c.cleared = c.askTurn = false; c.restartWhenIdle = false;   // started with the current mode/account: no restart owed (2026-12-11)
     if (this.bypasses(c)) args.push('--dangerously-skip-permissions');
     // Given every time, also when carrying a conversation on (measured 2026-11-15: both a new and a resumed one answer as the role).
     if (c.agent && ROLE_NAME.test(c.agent)) args.push('--agent', c.agent);
@@ -1219,11 +1229,14 @@ class Channels {
         const w = m && typeof m === 'object' ? m.contextWindow : 0;
         if (typeof w === 'number' && Number.isFinite(w) && w > 0 && this.modelWindows[model] !== w) { this.modelWindows[model] = w; this._saveWindows(); }
       }
-      if (c.quiet) c.quiet = false; else c.lastResultAt = Date.now();
+      const yours = !c.quiet && !c.askTurn;   // (not a command of the board's own, nor its question about files: no reply to you)
+      if (yours) c.lastResultAt = Date.now(); c.quiet = false;
       this._emit(c, { type: 'result', isError: !!e.is_error, text: e.is_error ? String(e.result || '') : '' });
       // the message a turn began with was taken in, the turn is over; one sent while it worked may still be waiting
       if (c.said) { for (const x of c.said) if (!x.mid) this._dropPics(x); c.said = c.said.filter((x) => x.mid); }
       this._setState(c, 'idle');   // the turn is over: your move
+      c.askTurn = false;
+      if (yours && !e.is_error) this._turnDone(c);
       this._save();
       { const t = setTimeout(() => this._settle(c, null), this.settleMs); if (t.unref) t.unref(); }
     }
@@ -1294,6 +1307,7 @@ class Channels {
     // "!" route sent without yours and ran a full-access verify turn
     // (review 2026-12-22).
     if (c.boardInternal && !o.internal) return { ok: false, error: '這是看板自己的驗證／整合對話，不能在這裡送訊息' };
+    if (o.yours && c.askTurn) c.askTurn = false;   // you said something while it answered the board: from here on it is a turn of yours
     const said = String(text || '');   // what is shown: not the notes of commands run, put in front below
     if (pre) text = pre + said;
     c.fromHere = c.fromHereNext === true; c.fromHereNext = false;   // asked for at this computer: this message, not the one a schedule sends after it
@@ -1482,6 +1496,9 @@ class Channels {
   }
   _turnLog(c, item) {
     if (!Array.isArray(c.log)) c.log = [];
+    item = Object.assign({ id: crypto.randomUUID(), ts: Date.now() }, item);
+    if (item.role === 'user' && Delivered.startsTurn(item.text)) c.turnAt = item.ts;
+    if (item.role === 'assistant') { const g = Delivered.declaredIn(item.text); if (g.length) c.gave = (Array.isArray(c.gave) ? c.gave : []).concat(g.map((raw) => ({ raw, at: item.ts, id: item.id, turn: c.turnAt || 0 }))).slice(-300); }
     if (item && (item.role === 'user' || item.role === 'assistant')) {
       // the info line's 訊息 count: a counter, not the log's length - the log
       // keeps only its last 200 items (tools included), so a long conversation
@@ -1491,7 +1508,7 @@ class Channels {
       if (typeof c.msgCount !== 'number') { c.msgCount = c.log.filter((x) => x.role === 'user' || x.role === 'assistant').length; if (c.log.length >= LOG_MAX_ITEMS) c.msgPartial = true; }
       c.msgCount++;
     }
-    c.log.push(Object.assign({ id: crypto.randomUUID(), ts: Date.now() }, item));
+    c.log.push(item);
     c.log = trimLog(c.log);   // count / item / total caps (trimLog above, 2026-12-11)
     this._boardTranscript(c);   // hooks reading transcript_path see the log so far, Claude-shaped (phase 3)
   }
@@ -1876,13 +1893,20 @@ class Channels {
     const roleWord = c.provider === 'copilot' || c.provider === 'gemini' ? roleNow : '';
     if (c.agent && !c.boardInternal && !roleNow) this._noticeOnce(c, '這個對話選的角色「' + c.agent + '」找不到設定檔或內容是空的，' + ad.word + ' 這一輪照一般方式回答，沒有套角色。');
     let roleGiven = null;   // the session this turn's prompt carried the role to
+    // How to say which files it hands over (Claude has it in its system prompt): in front of the first prompt a session
+    // gets, once, as the role is. For Codex too - its developer instructions would take the place of the user's own in config.toml.
+    let noteGiven = null;
     const promptFor = (sessionId) => {
       const give = !!roleWord && c.roleFor !== c.agent + '|' + String(sessionId || '');
       if (give) roleGiven = String(sessionId || '');
       const all = give ? ['<agent-role>\n' + roleWord.replace(/<\/agent-role>/gi, '<\\/agent-role>') + '\n</agent-role>'].concat(contexts) : contexts;
-      return all.length
+      // (a command, /x, is only one at the very start: told with the next message)
+      const tell = !c.boardInternal && !/^\s*\//.test(String(text)) && c.deliverFor !== String(sessionId || (ad.idField && c[ad.idField]) || '-');
+      if (tell) { noteGiven = String(sessionId || ''); this._told(c); }
+      const note = tell ? '<session-board-note>\n' + Delivered.NOTE + '\n</session-board-note>\n\n' : '';
+      return note + (all.length
         ? '<hook-additional-context>\n' + all.join('\n').replace(/<\/hook-additional-context>/gi, '<\\/hook-additional-context>') + '\n</hook-additional-context>\n\n' + String(text)
-        : String(text);
+        : String(text));
     };
     if (!c.title) { const t = String(text).replace(/^(?:\s*<bash-(?:input|stdout|stderr)>[\s\S]*?<\/bash-(?:input|stdout|stderr)>)+/, '').replace(/\s+/g, ' ').trim().slice(0, 60); if (t) c.title = t; }
     if (yours) this._draftSent(c, text);
@@ -2096,7 +2120,7 @@ class Channels {
           settleSteps();   // nothing else is still running once the turn is over
           if (ev.quotaExhausted) quota(ev.text);   // whichever provider reported it (2026-12-18: one call, not one per branch)
           if (ev.isError && ev.text) this._turnLog(c, { role: 'error', text: ev.text });
-          if (!ev.isError) c.lastResultAt = Date.now();
+          if (!ev.isError && !c.askTurn) c.lastResultAt = Date.now();
         }
         this._emit(c, ev);
       }
@@ -2225,9 +2249,9 @@ class Channels {
     // back the same way, from the edited message up to this turn's own, and the edited words go
     const revertDone = () => {
       if (!rv || rvState !== 'sent' || sawResult || c.proc !== p) return;
-      rvState = 'done'; freeEdit();
+      rvState = 'done'; freeEdit(); c.deliverFor = undefined;   // (what told it may be in the part gone back from: told again)
       const at = userAt(), from = (c.log || []).findIndex((x) => x && x.id === rv.atId);
-      if (at >= 0 && from >= 0 && from < at) { c.log.splice(from, at - from); this._save(); }
+      if (at >= 0 && from >= 0 && from < at) { this._ungive(c, c.log.splice(from, at - from)); this._save(); }
       else if (at >= 0) this._noticeOnce(c, '舊的那幾則已經不在看板紀錄裡，畫面上沒有拿掉；Codex 那邊已經退回到你改的那一則之前。');
       this._emit(c, { type: 'reverted' });   // the page reads the log again now, without the part gone back from
       sendTurn();
@@ -2253,7 +2277,7 @@ class Channels {
       if (how === 'gone') {
         const log = c.log || [], from = log.findIndex((x) => x && x.id === unsure.atId), to = unsure.upToId ? log.findIndex((x) => x && x.id === unsure.upToId) : -1;
         const cut = from >= 0 && to >= from;
-        if (cut) c.log.splice(from, to - from + 1);
+        if (cut) this._ungive(c, c.log.splice(from, to - from + 1));
         said = 'Codex 已經退回到你上次改的那一則之前（上次的退回其實有成功）'
           + (cut ? '，看板紀錄也拿掉了那一則和之後的內容' : '，但那幾則已經不在看板紀錄裡，畫面上沒有拿掉')
           + '。上次改過的字沒有送出，要送請再送一次（上次的錯誤訊息裡有你改的字）。';
@@ -2958,6 +2982,7 @@ class Channels {
       // and only on the narrow exhaustion wording, so a transient rate-limit line on stderr does
       // not mark the queue item used up (2026-12-11).
       if (errText && !sawResult && ad.isQuotaError(errText)) quota(errText);
+      if (noteGiven != null && !errText && sawResult && !resultError) c.deliverFor = String((ad.idField && c[ad.idField]) || noteGiven || '');
       if (roleGiven != null && !errText && sawResult && !resultError) { c.roleFor = c.agent + '|' + (ad.idField ? String(c[ad.idField] || roleGiven) : roleGiven); }
       // The turn is over: the server is told once (finish runs once -- a second
       // call finds c.proc already gone), so a Codex turn's fresh rate_limits
@@ -2973,6 +2998,7 @@ class Channels {
       }
       if (!sawResult) this._emit(c, { type: 'result', isError: !!errText, text: errText || '' });
       this._setState(c, 'off');
+      { const asked = c.askTurn; c.askTurn = false; if (!asked && !errText && sawResult && !resultError) this._turnDone(c); }
       this._save();
       // Codex has no Notification event: the board fires it as the turn ends
       // (2026-12-18). Copilot/Gemini run their native one, not proxied.
@@ -3698,6 +3724,29 @@ class Channels {
   // Whether that mode is only the computer's default, its process not having said one yet (2026-12-11): the
   // page adds 「依這台電腦的 Claude Code 設定」 then - effectiveMode is never empty, so the page cannot tell by itself.
   inheritsMode(c) { return !this.bypasses(c) && !c.mode; }
+  // what replies gone back from said they handed over goes with them, and the turn is the last one still there
+  _ungive(c, gone) { const ids = new Set(gone.map((x) => x && x.id)); c.gave = (c.gave || []).filter((x) => !ids.has(x.id));
+    const last = (c.log || []).filter((x) => x && x.role === 'user' && Delivered.startsTurn(x.text)).pop(); c.turnAt = last ? last.ts : 0; }
+  _told(c) { if (this.onTold) { try { this.onTold(c.sessionId); } catch (e) {} } }
+  // A turn ended well: told a moment later (its last reply is in the transcript then), unless something followed it - you
+  // said something, a step waits for you, work goes on in the background, a message is queued.
+  _turnDone(c) {
+    if (!this.onTurnDone || c.boardInternal) return;
+    const n = c.doneSeq = (c.doneSeq || 0) + 1;
+    const t = setTimeout(() => { if (c.doneSeq === n && this._still(c)) { try { this.onTurnDone(c); } catch (e) {} } }, this.turnDoneMs);
+    if (t.unref) t.unref();
+  }
+  _still(c) { return this.map.get(c.sessionId) === c && this.status(c) === 'idle' && !(c.said && c.said.length) && !(c.turnQueue && c.turnQueue.length) && (isTurnProvider(c.provider) || !!c.proc); }
+  // The board's question which files were handed over (lib/delivered.js ASK): shown in the conversation as the board's, and no
+  // turn of yours - no 「做完了」 a second time, nothing unread. -> whether it went
+  askDelivered(sid, text) {
+    const c = this.map.get(sid); if (!c || c.boardInternal || !this._still(c)) return false;
+    c.askTurn = true;
+    const r = this.send(sid, text);
+    if (!r || !r.ok) { c.askTurn = false; return false; }
+    if (!isTurnProvider(c.provider)) c.askTurn = true;   // (_deliver may have had to start it anew: _start clears the mark)
+    return true;
+  }
   // A command of the board's own to an idle process (/rename): your draft, what you ran with "!" and what is unread are left
   // as they are, and its result is no reply.
   quietly(sid, text) {

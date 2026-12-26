@@ -116,6 +116,7 @@ function readEnds(file, size) {
 // second.
 // Not yours: what the board sent in your place - the "carry on" sentences after a restart, a limit or an error.
 const BY_BOARD = /^（看板自動送出）/;
+const { isAsk } = require('./delivered');
 const BACK_CAP = 96 * 1024 * 1024;
 const GROW_MAX = 8 * 1024 * 1024;       // more than this added at once: read backward again instead
 const { eachLineBackward } = require('./history');
@@ -131,6 +132,7 @@ function saidLine(line, max) {
     pic = Array.isArray(j.message.content) && j.message.content.some((b) => b && b.type === 'image');
   }
   if (text === null || (!text && !pic)) return null;
+  if (isAsk(text)) return null;   // the board's question which files were handed over: said about your last message, not in its place
   return { at: Date.parse(j.timestamp) || 0, text: text || '（圖片）', board: BY_BOARD.test(text) };
 }
 const saidCache = new Map();   // file -> {size: bytes read so far (whole lines only), seen, at, text, textAt}

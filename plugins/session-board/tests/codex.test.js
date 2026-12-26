@@ -8,7 +8,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./_tmp');
-const { fakeCodexRpc, codexHandshake, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
+const { said, fakeCodexRpc, codexHandshake, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
 const Codex = require('../lib/codex');
 const { Channels } = require('../lib/chat');
 
@@ -405,7 +405,7 @@ test('a codex conversation: first turn makes the thread, second resumes it, usag
   assert.strictEqual(ch.isEmpty(c), true);
   assert.deepStrictEqual(ch.send(c.sessionId, '第一問', undefined, '', undefined, { yours: true }), { ok: true, queued: false, mid: false });
   await ticks(6);
-  assert.strictEqual(fake.calls[0].input, '第一問');
+  assert.strictEqual(said(fake.calls[0].input), '第一問');
   assert.deepStrictEqual(fake.calls[0].args, ['app-server']);
   assert.deepStrictEqual(fake.calls[0].sent.map((m) => m.method), ['initialize', 'initialized', 'hooks/list', 'thread/start', 'turn/start'], 'handshake order (hook trust asked alongside, not in the way)');
   const tp = fake.calls[0].sent.find((m) => m.method === 'thread/start').params;

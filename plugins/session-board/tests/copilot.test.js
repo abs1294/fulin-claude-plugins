@@ -12,7 +12,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./_tmp');
-const { fakeCopilotRpc, fakeCodexRpc, codexHandshake, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
+const { said, fakeCopilotRpc, fakeCodexRpc, codexHandshake, lines, noSync } = require('./_fake');   // the fake process, shared (2026-12-11)
 const Copilot = require('../lib/copilot');
 const { Channels } = require('../lib/chat');
 
@@ -354,12 +354,12 @@ test('a copilot conversation: session id kept across turns, usage unknown, log k
   assert.strictEqual(ch.isEmpty(c), true);
   assert.deepStrictEqual(ch.send(c.sessionId, '第一問', undefined, '', undefined, { yours: true }), { ok: true, queued: false, mid: false });
   await new Promise((r) => setImmediate(r));
-  assert.strictEqual(fake.calls[0].input, '第一問', 'the prompt travels in session.send params, not argv');
+  assert.strictEqual(said(fake.calls[0].input), '第一問', 'the prompt travels in session.send params, not argv');
   assert.deepStrictEqual(fake.calls[0].args, Copilot.argsFor(), 'headless stdio spawn');
   assert.deepStrictEqual(fake.calls[0].sent.map((m) => m.method), ['ping', 'session.create', 'session.send'], 'the SDK handshake, in order');
   assert.strictEqual(fake.calls[0].sent[1].params.workingDirectory, d);
   assert.ok(!('sessionId' in fake.calls[0].sent[1].params), 'a first turn creates, it does not resume');
-  assert.strictEqual(fake.calls[0].sent[2].params.prompt, '第一問');
+  assert.strictEqual(said(fake.calls[0].sent[2].params.prompt), '第一問');
   assert.strictEqual(c.copilotSessionId, 'cp-1');
   assert.strictEqual(c.modelSeen, 'auto-model');
   assert.strictEqual(ch.status(c), 'idle');
@@ -473,7 +473,7 @@ test('copilot not installed, pictures, queue while busy, stop, and a quota error
   assert.deepStrictEqual(fake.calls[0].args, Copilot.argsFor(), 'no attachment flag on argv');
   assert.ok(!/attachments/.test(fake.calls[0].input), 'prompt does not point at a path');
   const sendParams = fake.calls[0].sent.find((m) => m.method === 'session.send').params;
-  assert.strictEqual(sendParams.prompt, '看圖');
+  assert.strictEqual(said(sendParams.prompt), '看圖');
   assert.strictEqual(sendParams.attachments.length, 1, 'the picture rides as a native attachment');
   assert.strictEqual(sendParams.attachments[0].type, 'file');
   assert.match(sendParams.attachments[0].path, /\.session-board[\\/]attachments[\\/][0-9a-f]+\.png$/, 'the staged file, handed over by path to the SDK only');

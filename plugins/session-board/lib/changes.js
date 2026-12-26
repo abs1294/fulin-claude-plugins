@@ -21,6 +21,10 @@ const path = require('path');
 const readline = require('readline');
 const { execFile } = require('child_process');
 
+const Delivered = require('./delivered');
+const { saidLine } = require('./past');
+const { offMain } = require('./history');
+
 const MARK = '"structuredPatch"';
 const CONTENT_LINES = 400;       // of a new file's content, this many lines are kept
 const LINE_CHARS = 2000;         // a line longer than this is cut (a minified file)
@@ -194,13 +198,21 @@ function startOf(file) {
 }
 // -> {files: [...], partial, since, until} - the folder's files written while the session (or one of its subagents) was
 // at work, not already among its edits
-async function touched(file, cwd, o = {}) {
+async function touched(file, cwd) {
   if (!cwd) return { files: [], since: 0, until: 0 };
   let spans = [];
   for (const t of transcriptsOf(file)) spans = spans.concat(await spansOf(t.file));
+  return touchedAt(cwd, spans, new Set([...(await gather(file)).keys()]));
+}
+// ... of a conversation with no transcript of Claude's: by the times in the board's own log of it
+function touchedLog(log, cwd) {
+  const spans = [];
+  for (const x of log || []) { const t = x && x.ts; if (!t) continue; const s = spans[spans.length - 1]; if (s && t - s[1] < GAP && t >= s[0]) s[1] = Math.max(s[1], t); else spans.push([t, t]); }
+  return touchedAt(cwd, spans, new Set());
+}
+async function touchedAt(cwd, spans, known) {
   spans = spans.map(([a, b]) => [a - PAD, b + PAD]).sort((x, y) => x[0] - y[0]);
   if (!spans.length) return { files: [], since: 0, until: 0 };
-  const known = new Set([...(await gather(file)).keys()]);
   const since = spans[0][0], until = Math.max(...spans.map((s) => s[1]));
   const r = await touchedIn(cwd, since, until);
   const inSpan = (t) => spans.some(([a, b]) => t >= a && t <= b);
@@ -233,12 +245,30 @@ function namedIn(text) {
 }
 // Each with where it was last named: `id` is that reply as the conversation shows it (lib/history.js itemsOf: the
 // entry's uuid and the block's place in it), so the page can take you there (asked 2026-11-20).
-const namedCache = new Map();   // transcript -> {read, items: Map raw -> {at, id}, links: Map url -> {at, id}}
+// decl: the files it said it hands over (lib/delivered.js: 「交付檔：」), each with when the turn it was said in began;
+// turnAt: when the turn under way did.
+const namedCache = new Map();   // transcript -> {read, items: Map raw -> {at, id}, links: Map url -> {at, id}, decl, turnAt}
+// When a line of the transcript begins a turn, 0 if it does not. What is typed starting with '<' (a page of HTML) is no
+// "last said" to the list (lib/past.js) but begins one all the same.
+function turnLine(l) {
+  const u = saidLine(l); if (u) return Delivered.startsTurn(u.text) ? u.at : 0;
+  let e; try { e = JSON.parse(l); } catch (x) { return 0; }
+  if (!e || e.type !== 'user' || offMain(e) || !e.message) return 0;
+  const m = e.message.content, t = typeof m === 'string' ? m : Array.isArray(m) ? m.map((b) => (b && b.type === 'text' ? b.text : '')).join('') : '';
+  return /^\s*</.test(t) && Delivered.startsTurn(t) ? Date.parse(e.timestamp) || 0 : 0;
+}
+// One reading of a file at a time: asked again meanwhile (the conversation, the panel, a turn's end), the next waits for it.
+const reading = new Map();   // transcript -> the reading under way
 function named(file) {
+  const p = (reading.get(file) || Promise.resolve()).then(() => readNamed(file)); reading.set(file, p);
+  p.finally(() => { if (reading.get(file) === p) reading.delete(file); });
+  return p;
+}
+function readNamed(file) {
   return new Promise((resolve) => {
-    let c = namedCache.get(file); let size = 0; try { size = fs.statSync(file).size; } catch (e) { return resolve({ paths: [], links: [] }); }
-    if (!c || size < c.read) { c = { read: 0, items: new Map(), links: new Map() }; namedCache.set(file, c); }
-    const done = () => resolve({ paths: [...c.items.entries()].map(([raw, w]) => ({ raw, at: w.at, id: w.id })), links: [...c.links.entries()].map(([url, w]) => ({ url, at: w.at, id: w.id })) });
+    let c = namedCache.get(file); let size = 0; try { size = fs.statSync(file).size; } catch (e) { return resolve({ paths: [], links: [], decl: [], turnAt: 0 }); }
+    if (!c || size < c.read) { c = { read: 0, items: new Map(), links: new Map(), decl: [], turnAt: 0 }; namedCache.set(file, c); }
+    const done = () => resolve({ paths: [...c.items.entries()].map(([raw, w]) => ({ raw, at: w.at, id: w.id, first: w.first })), links: [...c.links.entries()].map(([url, w]) => ({ url, at: w.at, id: w.id })), decl: c.decl.slice(), turnAt: c.turnAt });
     if (size <= c.read) return done();
     let seen = c.read, pending = '';
     const stream = fs.createReadStream(file, { start: c.read, end: size - 1, highWaterMark: 1 << 20, encoding: 'utf8' });
@@ -246,6 +276,8 @@ function named(file) {
       const lines = (pending + chunk).split('\n'); pending = lines.pop();
       for (const l of lines) {
         seen += Buffer.byteLength(l) + 1;
+        // (a tool's output is written as if you said it, and can be megabytes: not read)
+        if (l.includes('"type":"user"') && !l.includes('"type":"tool_result"')) { const at = turnLine(l); if (at) c.turnAt = at; continue; }
         if (!l.includes('"assistant"') || !l.includes('"text"')) continue;
         let e; try { e = JSON.parse(l); } catch (x) { continue; }
         if (!e || e.type !== 'assistant' || e.isSidechain || !e.message || !Array.isArray(e.message.content)) continue;
@@ -253,14 +285,27 @@ function named(file) {
         e.message.content.forEach((b, i) => {
           if (!b || b.type !== 'text' || typeof b.text !== 'string') return;
           const n = namedIn(b.text), w = { at, id: (typeof e.uuid === 'string' ? e.uuid : '') + ':' + i };
-          for (const p of n.paths) c.items.set(p, w);
+          for (const p of n.paths) c.items.set(p, Object.assign({ first: (c.items.get(p) || w).first || at }, w));
           for (const u of n.links) c.links.set(u, w);
+          for (const raw of Delivered.declaredIn(b.text)) c.decl.push(Object.assign({ raw, turn: c.turnAt }, w));
         });
       }
     });
     const end = () => { c.read = seen; done(); };
     stream.on('end', end); stream.on('error', end);
   });
+}
+
+// The same of a Codex, Copilot or Gemini conversation, from what the board keeps of it (c: lib/chat.js - its log and gave).
+function namedOf(c) {
+  const items = new Map(), links = new Map();
+  for (const x of c.log || []) {
+    if (!x || x.role !== 'assistant') continue;
+    const n = namedIn(x.text || ''), w = { at: x.ts || 0, id: x.id };
+    for (const p of n.paths) items.set(p, Object.assign({ first: (items.get(p) || w).first || w.at }, w));
+    for (const u of n.links) links.set(u, w);
+  }
+  return { paths: [...items].map(([raw, w]) => Object.assign({ raw }, w)), links: [...links].map(([url, w]) => Object.assign({ url }, w)), decl: (c.gave || []).map((x) => Object.assign({}, x)), turnAt: c.turnAt || 0 };
 }
 
 // The changes of one file, oldest first (the newest ITEMS_PER_FILE). -> {path, items, skipped} or null
@@ -312,4 +357,4 @@ async function gitFileDiff(cwd, rel, run) {
   return { ok: true, text: cut ? d.out.slice(0, GIT_DIFF_MAX) : d.out, cut, abs: f.abs, binary: f.binary };
 }
 
-module.exports = { changeOf, scanFrom, summary, detail, gitChanges, gitFileDiff, transcriptsOf, touched, touchedIn, startOf, named, namedIn, CONTENT_LINES, ITEMS_PER_FILE };
+module.exports = { changeOf, scanFrom, summary, detail, gitChanges, gitFileDiff, transcriptsOf, touched, touchedLog, touchedIn, startOf, named, namedOf, namedIn, CONTENT_LINES, ITEMS_PER_FILE };

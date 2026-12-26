@@ -81,6 +81,7 @@ const { stripSignatures } = require('./lib/inbox/text');
 const Notify = require('./lib/notify');
 const Shell = require('./lib/shell');
 const Changes = require('./lib/changes');
+const Delivered = require('./lib/delivered');
 const Aside = require('./lib/aside');
 const { Goal2 } = require('./lib/goal2');
 const { Decider } = require('./lib/decide');
@@ -1518,6 +1519,66 @@ function createServer(token, port, deps = {}) {
   // /api/stats (asked every 6 seconds by an open conversation) took 205 to 409 ms and the board answered nothing else
   // meanwhile, all of it the list built again. What acts on a conversation still uses find().
   const look = (sid) => sessions().find((x) => x.sessionId === sid) || find(sid);
+  // ── which files a conversation handed over (lib/delivered.js) ──
+  const handed = new Delivered.Kept(() => config.value('delivered', {}), (v) => config.setValue('delivered', v));
+  channels.onTold = (sid) => handed.told(sid);
+  // what its replies named and said they hand over: its transcript, or (Codex, Copilot, Gemini) what the board keeps of it. null: nothing to read
+  const saidOfFiles = async (s) => {
+    const c = channels.get(s.sessionId);
+    if (c && isTurnProvider(c.provider)) return Object.assign(Changes.namedOf(c), { log: c.log || [] });
+    const file = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
+    return file ? Changes.named(file) : null;
+  };
+  const check80 = (raws, cwd) => { const out = []; for (let i = 0; i < raws.length; i += 80) out.push(...F.check(raws.slice(i, i + 80), cwd)); return out; };
+  // The files its replies named that are there, newest first, each once. deliv: handed over; by: 'said' by itself, 'guess'
+  // (it was never told how to say so), 'you' (what you pressed, above both); now: in the turn under way or just ended.
+  const givenOf = (s, n) => {
+    const k = handed.of(s.sessionId), key = Delivered.keyOf, own = s.cwd ? key(s.cwd) : '', out = new Map();
+    const tidy = (h) => Object.assign(h, { abs: h.abs.replace(/(?<=[^:\\/])[\\/]+$/, '') });   // (a folder written with and without its last backslash is one)
+    const put = (h, x) => { tidy(h); const kk = key(h.abs); if (kk === own || out.has(kk)) return; out.set(kk, Object.assign(x, h)); };   // (its own folder is where it works, not something it handed over)
+    const decl = n.decl.slice(-300), found = check80(decl.map((d) => d.raw), s.cwd);
+    const said = Delivered.gather(decl.map((d, i) => (found[i] ? Object.assign({ hit: found[i], abs: found[i].abs, mtime: (Delivered.stat(found[i].abs) || {}).mtime || 0 }, d) : null)).filter(Boolean)).files;
+    for (const d of said.values()) put(d.hit, { at: d.at, ref: d.id, raw: d.raw, deliv: true, by: 'said', now: d.turn === n.turnAt });
+    // never told: guessed - what was first named before it said so by itself, or was told how to (named again since, it is no less so)
+    const since = Math.min(k.told || Infinity, n.decl.length ? n.decl[0].turn || n.decl[0].at : Infinity);
+    const named = n.paths.slice().sort((x, y) => y.at - x.at).slice(0, 300), hits = check80(named.map((x) => x.raw), s.cwd);
+    // (by the file, however it was written: its name one time, its whole path another)
+    const first = new Map(); named.forEach((x, i) => { if (hits[i]) { const kk = key(hits[i].abs); first.set(kk, Math.min(first.get(kk) || Infinity, x.first)); } });
+    named.forEach((x, i) => { const h = hits[i]; if (!h) return; if (h.kind !== 'dir' && F.isPage(h.abs)) h.page = true; const g = first.get(key(h.abs)) < since && Delivered.looksGiven(h, s.cwd); put(h, { at: x.at, ref: x.id, raw: x.raw, deliv: g, by: g ? 'guess' : undefined, now: x.at >= n.turnAt }); });
+    for (const m of Object.values(k.marks)) {
+      if (!m || typeof m.abs !== 'string') continue;
+      const have = out.get(key(m.abs));
+      if (have) { Object.assign(have, { deliv: !!m.on, by: 'you' }); continue; }
+      const h = m.on ? F.check([m.abs], s.cwd)[0] : null; if (h) put(h, { at: m.at, deliv: true, by: 'you', now: ((Delivered.stat(h.abs) || {}).mtime || 0) >= n.turnAt });
+    }
+    const all = [...out.values()].sort((x, y) => y.at - x.at);
+    let d = 200, o = 100;   // (newest first; the many files only named do not push out one handed over)
+    return all.filter((x) => (x.deliv ? d-- : o--) > 0);
+  };
+  // A page of the conversation without the lines that only say again what was handed over before (h.items: copied where changed)
+  const sayOnce = async (s, h) => {
+    if (!(h.items || []).some((x) => x && x.role === 'assistant' && Delivered.declaredIn(x.text).length)) return;
+    try {
+      const n = await saidOfFiles(s); if (!n || n.decl.length < 2) return;
+      // (where it was written to be, not searched for by its name: that walks the folder, and this is read at every reply)
+      const again = Delivered.gather(n.decl.map((d) => { const abs = F.resolve(d.raw, s.cwd), st = abs && Delivered.stat(abs); return st ? Object.assign({ abs, mtime: st.mtime }, d) : null; }).filter(Boolean)).again;
+      if (!again.length) return;
+      const by = new Map(); for (const a of again) { if (!by.has(a.ref)) by.set(a.ref, new Set()); by.get(a.ref).add(a.raw); }
+      h.items = h.items.map((x) => (x && by.has(x.id) ? Object.assign({}, x, { text: Delivered.without(x.text, by.get(x.id)) }) : x));
+    } catch (e) {}
+  };
+  // A turn is over: documents it made and spoke of without saying whether they are handed over are asked about, each once.
+  // Not in a conversation of the LINE secretary's, nor in one working with others (what is said there is mostly to them).
+  channels.onTurnDone = async (c) => {
+    const sid = c.sessionId;
+    if (bySecretary().has(sid) || collabList().some((x) => x.state === 'active' && x.members.some((m) => m.sessionId === sid))) return;
+    const n = await saidOfFiles(c); if (!n || !n.turnAt) return;
+    const said = new Set(), k = handed.of(sid), now = n.paths.filter((x) => x.at >= n.turnAt); if (!now.length) return;
+    for (const h of check80(n.decl.filter((d) => d.turn === n.turnAt).map((d) => d.raw), c.cwd)) if (h) said.add(Delivered.keyOf(h.abs));
+    const hits = check80(now.map((x) => x.raw), c.cwd).filter((h) => h && h.kind !== 'dir').map((h) => Object.assign(h, Delivered.stat(h.abs) || { mtime: 0, born: 0 }, { page: F.isPage(h.abs) }));
+    const ask = Delivered.missed(hits, n.turnAt, c.cwd, new Set([...said, ...k.asked, ...Object.keys(k.marks)]));
+    if (ask.length && channels.askDelivered(sid, Delivered.ASK(ask))) handed.asked(sid, ask);
+  };
   let looking = false, closed = false;   // closed: the board has stopped listening - no more rounds, no step of its start
   const stopOnClose = [];   // the timers of this part: cleared when the board closes
   const ended = deps.readEnded || endedReader();
@@ -2558,6 +2619,7 @@ function createServer(token, port, deps = {}) {
             if (after0 !== undefined && before0 === undefined) { from0 = Math.min(after0, all.length); items0 = all.slice(from0, from0 + 1000); max0 = 1000; }
             else { const end0 = Math.min(before0 === undefined ? all.length : before0, all.length); from0 = Math.max(0, end0 - 120); items0 = all.slice(from0, end0); max0 = 120; }
             const failed0 = (ch0.log || []).slice(from0, from0 + items0.length).filter((x) => x && x.role === 'tool' && x.toolFailed && !x.declined && x.useId).map((x) => String(x.useId));
+            { const h0 = { items: items0 }; await sayOnce(s, h0); items0 = h0.items; }
             return send(res, 200, Object.assign({ items: items0, more: from0 > 0, from: from0, cut: ch0.provider, max: max0 }, failed0.length ? { failed: failed0 } : {}));
           }
           const file = S.findTranscript(s.sessionId, s.cwd, S.DEFAULTS.projectsDir);
@@ -2574,6 +2636,7 @@ function createServer(token, port, deps = {}) {
           // cut: which file and which parts gone back from the places were read with - pages read under another (gone back
           // from since, here or in another tab) no longer fit with these, and the page lets them go (review 2026-12-08: the
           // way gone back from stayed on the earlier pages)
+          await sayOnce(s, h);
           const cut = require('crypto').createHash('sha1').update(String(file || '') + '\n' + JSON.stringify(hide || [])).digest('hex').slice(0, 16);
           return send(res, 200, Object.assign({}, h, { cut, max: page ? W.TURN_ITEMS : require('./lib/history').AFTER_MAX }));   // (how many it may give: the newest part from a place, up to 1 000)
         }
@@ -2683,17 +2746,11 @@ function createServer(token, port, deps = {}) {
           // its edits, the folder's files written in the session's time (made by a command it ran: lib/changes.js touched),
           // and the files and links its replies handed you
           if (p === '/api/changes') {
-            if (!file) return send(res, 200, { files: [], adds: 0, dels: 0, touched: { files: [] }, given: [], links: [] });
-            // what its replies handed you (lib/changes.js named): the paths that are real, newest mention first
-            const n = await Changes.named(file); const given = [], seenAbs = new Set();
-            const raws = n.paths.sort((x, y) => y.at - x.at).slice(0, 300);
-            for (let i = 0; i < raws.length; i += 80) {
-              const part = raws.slice(i, i + 80), hits = F.check(part.map((x) => x.raw), s.cwd);
-              // one entry per file (a folder written with and without its last backslash is one); the session's own folder is where it works, not something it handed you
-              const own = String(s.cwd || '').replace(/[\\/]+$/, '').toLowerCase();
-              part.forEach((x, k) => { const h = hits[k]; if (!h) return; h.abs = h.abs.replace(/(?<=[^:\\/])[\\/]+$/, ''); const kk = h.abs.toLowerCase(); if (kk === own || seenAbs.has(kk)) return; seenAbs.add(kk); given.push(Object.assign({ at: x.at, ref: x.id, raw: x.raw }, h, h.kind !== 'dir' && F.isPage(h.abs) ? { page: true } : null)); });
-            }
-            return send(res, 200, Object.assign(await Changes.summary(file, s.cwd), { touched: isDir(s.cwd) ? await Changes.touched(file, s.cwd) : { files: [] }, given: given.slice(0, 100), links: n.links.sort((x, y) => y.at - x.at).slice(0, 50), linksTotal: n.links.length }));
+            const n = await saidOfFiles(s);
+            if (!n) return send(res, 200, { files: [], adds: 0, dels: 0, touched: { files: [] }, given: [], links: [] });
+            const own = n.log ? { files: [], adds: 0, dels: 0 } : await Changes.summary(file, s.cwd);
+            const touched = !isDir(s.cwd) ? { files: [] } : n.log ? await Changes.touchedLog(n.log, s.cwd) : await Changes.touched(file, s.cwd);
+            return send(res, 200, Object.assign(own, { touched, given: givenOf(s, n), links: n.links.sort((x, y) => y.at - x.at).slice(0, 50), linksTotal: n.links.length }));
           }
           const d = file ? await Changes.detail(file, String(q.get('path') || '')) : null;
           return send(res, d ? 200 : 404, d || { error: '這個 session 沒有改過這個檔案' });
@@ -4179,6 +4236,15 @@ function createServer(token, port, deps = {}) {
         setHidden(cur.slice(-500));
         fresh();
         return send(res, 200, { ok: true, hidden: cur.length });
+      }
+      // 「算交付檔」「不是交付檔」 pressed on a file: kept, and above what the conversation said
+      if (p === '/api/delivered') {
+        const s = find(sid); if (!s) return send(res, 404, { ok: false, error: '找不到這個對話' });
+        if (typeof body.on !== 'boolean' || typeof body.path !== 'string') return send(res, 400, { ok: false, error: '要說哪個檔、算不算交付檔（path、on: true / false）' });
+        const f = path.isAbsolute(body.path) ? F.check([body.path], s.cwd)[0] : null;
+        if (!f) return send(res, 404, { ok: false, error: '這個檔案現在不在了' });
+        handed.mark(sid, f.abs, body.on);
+        return send(res, 200, { ok: true, on: body.on });
       }
       if (p === '/api/pin') {
         // one conversation pinned (first in the list) or not; at most 200 kept, the newest

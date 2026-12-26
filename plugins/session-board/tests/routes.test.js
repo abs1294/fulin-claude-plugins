@@ -306,6 +306,12 @@ test('what a session changed: from its own transcript, and what is uncommitted i
       assert.ok(ids.size >= 2, 'the replies are in what the page is given: ' + Object.keys(h.json));
       for (const x of g.json.given.concat(g.json.links)) assert.ok(x.ref || x.id, 'has where it was named');
       for (const r of g.json.given.map((x) => x.ref).concat(g.json.links.map((x) => x.id))) assert.ok(ids.has(r), r + ' is a reply the conversation shows');
+      // pressed: kept, above what is guessed (lib/delivered.js; the rest of it: tests/delivered.test.js)
+      const deliv = (r) => r.json.given.filter((x) => x.deliv).map((x) => path.basename(x.abs));
+      assert.deepStrictEqual(deliv(g), ['a.docx']);
+      assert.strictEqual((await post('/api/delivered', { sessionId: T1, path: path.join(WORK, 'note.md'), on: true })).status, 200);
+      assert.strictEqual((await post('/api/delivered', { sessionId: T1, path: path.join(WORK, 'a.docx'), on: false })).status, 200);
+      assert.deepStrictEqual(deliv(await get('/api/changes?sid=' + T1)), ['note.md']);
     } finally { fs.writeFileSync(tr, before); }
   }
   const d = await get('/api/changes/file?sid=' + T1 + '&path=' + enc(path.join(WORK, 'src', 'a.js'))); assert.strictEqual(d.status, 200, d.text);

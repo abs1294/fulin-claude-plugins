@@ -852,10 +852,12 @@
   .msg.assistant.flash { animation: flashbg 2.4s ease-out; border-radius: var(--r-m); }
   @keyframes flashbg { 0%, 50% { background: var(--amber-soft); } 100% { background: transparent; } }
   #col mark.hit { background: var(--amber-soft); color: inherit; border-radius: var(--r-s); box-shadow: 0 0 0 2px var(--amber-soft); }
-  .chg-given-top { display: flex; align-items: center; }
-  .chg-given-top .chg-row { flex: 1; min-width: 0; }
+  /* (the panel is narrow on a computer too: the name has the whole width, its buttons a row of their own) */
+  .chg-given-top { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; padding-bottom: 8px; }
+  .chg-given-top .chg-row { flex: 1 0 100%; min-width: 0; }
   .chg-more { flex: none; font-size: var(--fs-sm); padding: 2px 10px; margin-right: 12px; }
   .chg-linkrow .chg-more { margin-right: 0; }
+  .chg-mark { margin-left: -4px; }
   @keyframes flash { 0%, 40% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 3px transparent; } }
   .cmds { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); background: var(--bg); border: 1px solid var(--rule, var(--line)); border-radius: var(--r-m); box-shadow: var(--sh-pop); max-height: 320px; overflow-y: auto; z-index: 3; padding: 4px; }
   .cmds[hidden] { display: none; }
@@ -5227,7 +5229,7 @@ const TOUR_CHAPTERS=[
 ["peek-acts", "chat", "file-mp4", "不能預覽的，用預設程式開啟", "像 MP4 這種不能在這裡播的，一顆按鈕就能用你電腦的預設程式打開，不用先去檔案總管翻。", "預覽上方的按鈕"],
 ["peek-acts", "chat", "file-mp4", "也能直接在檔案總管找到它", "想看檔案本人在哪，按「在檔案總管顯示」，會直接開到它所在的位置並選好。", "預覽上方的按鈕"]]],
 ["changes", "改了什麼與外掛", "沒 commit 的改動、goal2 交辦、harness 健檢", "約 3 分鐘",[
-["chg-git", "chat", "changes", "「改了什麼」：沒 commit 的也看得到", "在對話上方按「改了什麼」，右邊打開面板，有三頁：這個 session 改的、回覆裡的連結、資料夾裡未提交的。最後一頁列的是這個資料夾所在的 git 倉庫目前還沒 commit 的全部變更，不分是哪個 session 改的，也包含你自己改的。點檔案展開看每一行改了什麼。", "對話右邊「改了什麼」面板"],
+["chg-git", "chat", "changes", "「改了什麼」：沒 commit 的也看得到", "在對話上方按「改了什麼」，右邊打開面板，有三頁：這個 session 改的、回覆裡的連結、資料夾裡未提交的。第一頁最上面是交付檔，分「這次交付」和「之前交付的」；列錯了按旁邊的按鈕改。最後一頁列的是這個資料夾所在的 git 倉庫目前還沒 commit 的全部變更，不分是哪個 session 改的，也包含你自己改的。點檔案展開看每一行改了什麼。", "對話右邊「改了什麼」面板"],
 ["chg-ask", "chat", "changes", "框選幾行，請它就改那幾行", "在變更裡框選一段，下面會出現輸入框，寫一句要怎麼改（例如「這段改回原本的寫法」），按「送給這個對話」就送回原對話，它正在做事也會在這一輪中途讀到。改完按上面的「重新讀取」看新的變更。", "變更裡框選的那幾行"],
 ["panel-fit", "office", "fit", "外掛分析：這個專案該裝哪些", "辦公室每個房間有「外掛分析」：它讀這個專案的 CLAUDE.md、README 和檔案類型，從你的 plugin 庫和推薦清單挑適合的，建議裝哪些、勾選後按「套用」才裝。清單裡沒有想要的，在追問裡許願，「找外掛」會到外面的 skill 庫幫你找。", "辦公室房間按「外掛分析」打開的右邊面板"],
 ["panel-claudemd", "office", "claudemd", "「Claude 怎麼做事」：規則、口吻、語言", "每個專案和全域都有「Claude 怎麼做事」：它會載入的 CLAUDE.md 和規則列在這裡，每份都檢查過（行數、壞掉的引用、重複的句子），也能按「綜合評估」請 Claude 讀過提建議。口吻和回答語言只能在全域那頁改（寫進你的全域設定，新開的對話用新的）；專案頁只顯示這個專案實際生效的值和它從哪來，專案自己有指定時會蓋過你的全域設定，在專案頁改不了。", "右邊「Claude 怎麼做事」面板（改口吻、語言到全域那頁）"],
@@ -11903,6 +11905,7 @@ function modelPop(anchor, s, preset) {
 let modelReq = Promise.resolve();   // a change of model on its way (see modelPop)
 // What the board sent into a conversation in your place, as a notice: its kind, a title, a line, and (for a model
 // switch) a way back. The full sentence it sent is kept, folded.
+const ASK_HEAD = '（看板自動送出）剛才的回覆提到了這一輪做的檔';   // (lib/delivered.js ASK_HEAD)
 function autoNotice(text) {
   const t = String(text || '');
   let kind = 'other', title = '看板代你送出了一則訊息', line = '';
@@ -11911,6 +11914,7 @@ function autoNotice(text) {
   else if (/用量額度用完而停下，現在額度已經重置/.test(t)) { kind = 'limit'; title = '額度回來了，已請它接著做'; line = '剛才因為用量額度用完而停下，額度重置後看板請它把沒做完的做完。'; }
   else if (/被 API 那一端的暫時性錯誤中斷/.test(t)) { kind = 'error'; title = '被錯誤中斷，已請它再試一次'; line = 'API 那一端暫時出錯，看板請它從中斷的地方再試。'; }
   else if (/^（看板自動送出）【合作 #\d+】/.test(t)) { kind = 'collab'; const n = /【合作 #(\d+)】/.exec(t)[1]; title = '合作 #' + n + '：看板送來的合作訊息'; line = t.replace(/^（看板自動送出）【合作 #\d+】/, '').trim().split('\n')[0].slice(0, 120); }
+  else if (t.trimStart().startsWith(ASK_HEAD)) { kind = 'files'; title = '看板問它：這些檔要交給你嗎'; line = '回覆提到這一輪做的檔，但沒說是不是交付檔。每個檔只問一次。'; }
   else if (/工作進行到一半時被中斷/.test(t)) { kind = 'resume'; title = '重開後，已請它接著做'; line = '上次做到一半被中斷（關機、重開機或程序結束），看板請它接著做。'; }
   return { kind, title, line, from: m ? m[1] : '' };
 }
@@ -14729,7 +14733,8 @@ function drawNext() {
   const made = turn.some((it) => /\.(docx|xlsx|pptx|pdf)\b/i.test(String(it.text || '')));
   // goal2: only when the turn's last reply says work is left (judged by the small model, once per message; the word
   // list above is the fallback when it cannot be asked). Until the answer is in, the other steps are shown alone.
-  const lastAsst = turn.filter((it) => it.role === 'assistant').pop();
+  const asked = turn.findIndex((it) => it.role === 'user' && (it.text || '').trimStart().startsWith(ASK_HEAD));   // (its answer to the board's question about files is not what it said last to you)
+  const lastAsst = turn.slice(0, asked < 0 ? undefined : asked).filter((it) => it.role === 'assistant').pop();
   const lastSaid = lastAsst ? String(lastAsst.text || '') : '';
   let goalSay = null;
   // (the setting 「下一步：判斷要不要交給 goal2」 off: not asked, and not offered)
@@ -15561,25 +15566,20 @@ async function openChanges(s) {
     // answers me are what I look at; the ones in between are not"): the files and links its replies named
     // (lib/changes.js named) on top; every other file it wrote - with its edits, or made by a command it ran (by their
     // time: lib/changes.js touched) - folded away underneath.
-    // Of what its replies named, a deliverable is a document, picture, recording, archive or table - not in Claude's own
-    // places (.claude, temporary folders, its test screenshots), not a backup. The code files, folders and the like a
-    // reply named while working are listed apart (asked 2026-11-20: "some are not deliverables - split them").
-    const DELIV = /\.(docx?|docm|rtf|xlsx?|xlsm|pptx?|pptm|pdf|png|jpe?g|gif|webp|svg|bmp|mp4|m4v|mov|mkv|avi|webm|mp3|wav|m4a|aac|flac|ogg|zip|7z|rar|gz|tgz|csv|tsv|odt|ods|odp|epub|mpp|vsdx|eml|msg)$/i;
-    const OWNP = /[\\/]\.claude[\\/]|[\\/](Temp|tmp)[\\/]|[\\/]\.playwright-mcp[\\/]|^\/tmp\/|^\/private\/(var|tmp)\/|^\/var\/folders\//i;
+    // Which of those are handed over is said by the conversation itself (lib/delivered.js), or by what you pressed; only one
+    // never told how to say so is guessed. This turn's on top, those of before under it (asked 2026-12-26).
     const key = (p) => String(p).replace(/\//g, '\\').toLowerCase();
     const cwdKey = key(s.cwd || '').replace(/\\+$/, '');
     const relOf = (abs) => (cwdKey && key(abs).startsWith(cwdKey + '\\') ? abs.slice(cwdKey.length + 1) : abs);
-    // (seen from the conversation's folder: one that works in a temporary folder has its documents there)
-    const isDeliv = (g) => g.kind !== 'dir' && (DELIV.test(g.abs) || g.page) && !OWNP.test(relOf(g.abs) === g.abs ? g.abs : '/' + relOf(g.abs));   // (page: a web page that is a document by itself - lib/files.js isPage)
-    const allGiven = d.given || [], given = allGiven.filter(isDeliv), named = allGiven.filter((g) => !isDeliv(g));
+    const allGiven = d.given || [], given = allGiven.filter((g) => g.deliv), named = allGiven.filter((g) => !g.deliv);
     const touchedFiles = (d.touched && d.touched.files) || [];
     const givenKeys = new Set(allGiven.map((x) => key(x.abs)));
     const edits = new Map(d.files.map((x) => [key(x.path), x]));
     const stamp = (t) => (t ? new Date(t).toLocaleString('zh-TW', { hour12: false }) : '');
-    list.append(el('div', 'chg-note', '上面是交付檔：' + provWord(s.provider) + ' 在回覆裡交給你的文件、網頁報告、表格、簡報、PDF、圖片等。下面收起來的是回覆順帶提到的程式碼與資料夾，以及它做事中途寫過的其他檔。回覆裡的網址在「回覆裡的連結」那一頁。'));
+    list.append(el('div', 'chg-note', '交付檔由 ' + provWord(s.provider) + ' 在回覆結尾寫「交付檔：」告訴你，這裡會一直累積。看板更新前的對話和終端機的對話沒有寫，由看板依檔案種類猜。列錯了，按旁邊的「不是交付檔」或「算交付檔」，之後以你按的為準。'));
     // the page is read anew on each load, the server only when the board starts: a board still running the older server
     // does not send what the replies handed you
-    if (!d.given) list.append(el('div', 'chg-note', '看板還在跑舊的程式，列不出交付檔。重啟看板後就會出現。'));
+    if (!d.given || allGiven.some((g) => g.deliv === undefined)) list.append(el('div', 'chg-note', '看板還在跑舊的程式，分不出哪些是交付檔。重啟看板後就會出現。'));
     if (!allGiven.length && !d.files.length && !touchedFiles.length) { list.append(el('div', 'chg-note', '這個 session 還沒有交給你檔案，也還沒改過任何檔案。')); return; }
     // one file's edits, newest first, and the file itself
     const editParts = async (x) => {
@@ -15593,14 +15593,27 @@ async function openChanges(s) {
         if (it.kind === 'create') { const pre = el('pre', 'diff'); for (const l of it.lines) pre.append(diffLine('+' + l, 'add')); if (it.more) pre.append(diffLine('…還有 ' + sep(it.more) + ' 行沒有顯示', 'meta')); pre.dataset.abs = x.path; pre.dataset.of = 'mine'; parts.push(pre); }
         else { const pre = hunksPre(it.hunks); pre.dataset.abs = x.path; pre.dataset.of = 'mine'; parts.push(pre); }
       }
-      if (x.exists) { const foot = el('div', 'chg-when'); foot.append(seeFile(x.path)); parts.push(foot); }
+      if (x.exists) { const foot = el('div', 'chg-when'); foot.append(seeFile(x.path)); if (!givenKeys.has(key(x.path))) foot.append(markBtn(x.path, true)); parts.push(foot); }
       return parts;
+    };
+    // kept by the board, and drawn again from what it now says; the list stays where it was
+    const markBtn = (abs, on) => {
+      const b = el('button', 'btn chg-more chg-mark', on ? '算交付檔' : '不是交付檔'); b.type = 'button'; b.title = on ? '放進交付檔，之後都算' : '從交付檔拿掉，之後都不算';
+      b.addEventListener('click', async () => {
+        b.disabled = true; const r = await api('/api/delivered', { sessionId: sid, path: abs, on }).catch(() => ({ ok: false, data: {} }));
+        if (!r.ok) { b.disabled = false; return say((r.data && r.data.error) || '沒有記下來，再按一次', true); }
+        both = null; const open = [...list.querySelectorAll('details.chg-helpers')].filter((x) => x.open).map((x) => x.dataset.k), at = body.scrollTop;
+        await drawMine(list, sum, p);
+        for (const x of list.querySelectorAll('details.chg-helpers')) x.open = open.includes(x.dataset.k);
+        body.scrollTop = at; say(on ? '已算進交付檔' : '已從交付檔拿掉');
+      });
+      return b;
     };
     const putGiven = (into, arr) => {
       for (const g of arr) {
         const e = edits.get(key(g.abs));
         const p = el('span', 'p', relOf(g.abs)); p.title = g.abs;
-        p.append(el('small', '', [g.kind === 'dir' ? '資料夾' : '', e ? (e.created ? '這個 session 寫的新檔' : '這個 session 改過') : '', '最後一次提到 ' + stamp(g.at)].filter(Boolean).join(' · ')));
+        p.append(el('small', '', [g.by === 'you' ? '你標的' : g.by === 'guess' ? '看板猜的' : '', g.kind === 'dir' ? '資料夾' : '', e ? (e.created ? '這個 session 寫的新檔' : '這個 session 改過') : '', (g.deliv && g.by === 'said' ? '交付於 ' : g.ref ? '最後一次提到 ' : '標記於 ') + stamp(g.at)].filter(Boolean).join(' · ')));
         // pressed: to where a reply last named it (asked 2026-11-20); its changes, the file or the folder by the button beside
         const box = el('div', 'chg-file chg-given'), top = el('div', 'chg-given-top'), row = el('button', 'chg-row'), inner = el('div', 'chg-body'); inner.hidden = true;
         row.type = 'button'; row.append(p, e ? counts(e.adds, e.dels) : el('span', 'n', g.kind === 'dir' ? '' : sizeText(g.size || 0)));
@@ -15618,14 +15631,16 @@ async function openChanges(s) {
           inner.textContent = ''; inner.append(ldBox());
           const parts = await editParts(e); inner.textContent = ''; inner.append(...parts); inner.dataset.loaded = '1';
         });
-        top.append(row, more); box.append(top, inner); into.append(box);
+        top.append(row, more, markBtn(g.abs, !g.deliv)); box.append(top, inner); into.append(box);
       }
     };
-    if (given.length) { list.append(el('div', 'chg-group', '交付檔（' + given.length + '）')); putGiven(list, given); }
-    else if (d.given) list.append(el('div', 'chg-note', '回覆裡沒有交給你文件、網頁報告、表格、簡報、PDF 或圖片。'));
+    const fresh = given.filter((g) => g.now), before = given.filter((g) => !g.now);
+    if (fresh.length) { list.append(el('div', 'chg-group', '這次交付（' + fresh.length + '）')); putGiven(list, fresh); }
+    else if (d.given) list.append(el('div', 'chg-note', given.length ? '這一輪沒有交付檔。' : '這個對話還沒有交付檔。'));
+    if (before.length) { list.append(el('div', 'chg-group', '之前交付的（' + before.length + '）')); putGiven(list, before); }
     // what a reply named on the way: code files, folders, backups - folded away
     if (named.length) {
-      const fold = el('details', 'chg-helpers'); fold.append(el('summary', 'chg-group', '回覆提到的其他檔與資料夾：程式碼、設定、資料夾等（' + named.length + '）'));
+      const fold = el('details', 'chg-helpers'); fold.dataset.k = 'named'; fold.append(el('summary', 'chg-group', '回覆提到的其他檔與資料夾：程式碼、設定、資料夾等（' + named.length + '）'));
       putGiven(fold, named); list.append(fold);
     }
     // the rest: what it wrote on the way
@@ -15633,7 +15648,7 @@ async function openChanges(s) {
     const restTouched = touchedFiles.filter((x) => !givenKeys.has(key(x.path)));
     const n = restEdits.length + restTouched.length;
     if (n) {
-      const fold = el('details', 'chg-helpers'); fold.append(el('summary', 'chg-group', '過程檔：' + provWord(s.provider) + ' 做事中途寫過的其他檔（' + n + '）'));
+      const fold = el('details', 'chg-helpers'); fold.dataset.k = 'way'; fold.append(el('summary', 'chg-group', '過程檔：' + provWord(s.provider) + ' 做事中途寫過的其他檔（' + n + '）'));
       for (const x of restEdits) {
         const p = el('span', 'p', x.rel); p.title = x.path;
         const tags = [x.created ? '新檔' : '', x.changes > 1 ? '改了 ' + x.changes + ' 次' : '', x.bySubagent ? '子代理 ' + x.bySubagent + ' 次' : '', x.exists ? '' : '現在已不存在'].filter(Boolean).join(' · ');
@@ -15644,7 +15659,7 @@ async function openChanges(s) {
         const p = el('span', 'p', x.rel); p.title = x.path;
         p.append(el('small', '', '執行指令產生或修改 · ' + stamp(x.at)));
         fold.append(fileBlock([p, el('span', 'n', sizeText(x.size))], async () => {
-          const foot = el('div', 'chg-when'); foot.append(seeFile(x.path));
+          const foot = el('div', 'chg-when'); foot.append(seeFile(x.path), markBtn(x.path, true));
           return [el('div', 'chg-note', '這個檔在 session 做事的那段時間被寫過（多半是它執行指令產生的），對話紀錄裡沒有逐行的變更。同一段時間你或別的 session 改的，也會列在這裡。'), foot];
         }));
       }

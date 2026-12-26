@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./_tmp');
 const { linkOrSkip } = require('./_link');
-const { fakeGeminiRpc, lines, noSync } = require('./_fake');
+const { said, fakeGeminiRpc, lines, noSync } = require('./_fake');
 const Gemini = require('../lib/gemini');
 const Portability = require('../lib/portability');
 const { Channels } = require('../lib/chat');
@@ -273,12 +273,12 @@ test('a gemini conversation: first turn makes the session, second resumes it, us
   assert.strictEqual(ch.isEmpty(c), true);
   assert.deepStrictEqual(ch.send(c.sessionId, '第一問', undefined, '', undefined, { yours: true }), { ok: true, queued: false, mid: false });
   await new Promise((r) => setImmediate(r));
-  assert.strictEqual(fake.calls[0].input, '第一問', 'the prompt travels in session/prompt params, not argv');
+  assert.strictEqual(said(fake.calls[0].input), '第一問', 'the prompt travels in session/prompt params, not argv');
   assert.ok(!fake.calls[0].args.includes('第一問'));
   assert.deepStrictEqual(fake.calls[0].args, ['--acp', '--skip-trust'], 'ACP argv (2026-12-21)');
   assert.deepStrictEqual(fake.calls[0].sent.map((m) => m.method), ['initialize', 'session/new', 'session/prompt'],
     'the ACP handshake, no set_mode on an ordinary turn');
-  assert.deepStrictEqual(fake.calls[0].sent[2].params.prompt, [{ type: 'text', text: '第一問' }]);
+  assert.deepStrictEqual(fake.calls[0].sent[2].params.prompt.map((x) => ({ type: x.type, text: said(x.text) })), [{ type: 'text', text: '第一問' }]);
   assert.strictEqual(fake.calls[0].cwd, d, 'cwd is the project folder (sessions are project-scoped)');
   assert.strictEqual(c.geminiSessionId, 'gm-1', 'the session/new result id is stored');
   assert.ok(c.modelSeen, 'modelSeen recorded from session/new models.currentModelId');
@@ -750,6 +750,7 @@ test('pictures send as ACP image blocks, no longer refused (2026-12-21)', async 
   assert.strictEqual(sent.ok, true, 'a picture is accepted now, not refused: ' + JSON.stringify(sent));
   await new Promise((r) => setImmediate(r));
   const prompt = fake.calls[0].sent.find((m) => m.method === 'session/prompt').params.prompt;
+  prompt[0].text = said(prompt[0].text);
   assert.deepStrictEqual(prompt, [
     { type: 'text', text: '看圖' },
     { type: 'image', data: 'iVBORw==', mimeType: 'image/png' },

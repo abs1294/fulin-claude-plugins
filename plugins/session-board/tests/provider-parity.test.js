@@ -15,7 +15,7 @@ const Aside = require('../lib/aside');
 const { Secretary } = require('../lib/line');
 const { Schedules, clean } = require('../lib/schedule');
 const { Runner } = require('../lib/schedrun');
-const { fakeCodexRpc, codexHandshake, fakeCopilotRpc, fakeGeminiRpc, lines, noSync } = require('./_fake');
+const { said, fakeCodexRpc, codexHandshake, fakeCopilotRpc, fakeGeminiRpc, lines, noSync } = require('./_fake');
 
 const made = [];
 const tmp = () => { const d = tmpDir('sb-parity-'); made.push(d); return d; };
@@ -41,7 +41,7 @@ test('a role on Codex: its file (frontmatter left out) goes as developer instruc
     assert.match(tp.developerInstructions, /你是海盜船長巴博/);
     assert.doesNotMatch(tp.developerInstructions, /tools: Read/, 'frontmatter not carried');
   }
-  assert.strictEqual(fake.calls[0].input, '你是誰', 'Codex: not put into the message itself');
+  assert.strictEqual(said(fake.calls[0].input), '你是誰', 'Codex: not put into the message itself');
   // no role: nothing sent
   const c2 = ch.create(d, undefined, { provider: 'codex' }); ch.send(c2.sessionId, 'hi'); await ticks(8);
   assert.ok(!('developerInstructions' in fake.calls[2].sent.find((m) => /^thread\//.test(m.method)).params));
@@ -113,7 +113,7 @@ test('編輯重送 on Codex: each message knows its turn; the thread goes back b
   const sent = fake.calls[2].sent.map((m) => m.method);
   assert.deepStrictEqual(sent.slice(-3), ['thread/resume', 'thread/revert', 'turn/start'], 'back first, then the turn');
   assert.deepStrictEqual(fake.calls[2].sent.find((m) => m.method === 'thread/revert').params, { threadId: 'th-1', beforeTurnId: 'T2' });
-  assert.strictEqual(fake.calls[2].input, '二改');
+  assert.strictEqual(said(fake.calls[2].input), '二改');
   assert.deepStrictEqual(c.log.filter((x) => x.role !== 'tool').map((x) => x.text), ['一', '答1', '二改', '答3']);
   assert.strictEqual(c.revertBefore, undefined);
 });
@@ -258,7 +258,7 @@ test('編輯重送 on Codex: thread/reverted came and the process died before th
   rewind(c, c.log.filter((x) => x.role === 'user')[1]);
   f.o.revert = 'notifyDie'; ch.send(c.sessionId, '二改'); await ticks(20);
   assert.deepStrictEqual(f.calls[2].sent.map((m) => m.method).slice(-2), ['thread/revert', 'turn/start'], 'the edited words went on the notification');
-  assert.strictEqual(f.calls[2].input, '二改');
+  assert.strictEqual(said(f.calls[2].input), '二改');
   assert.deepStrictEqual(talk(c), ['一', '答1', '二改'], 'the part gone back from is out of the log');
   assert.ok(!c.log.some((x) => /不知道 Codex 那邊有沒有退回|不確定/.test(String(x.text))), JSON.stringify(c.log.map((x) => x.role + ':' + x.text)));
   assert.strictEqual(c.revertUnsure, undefined);

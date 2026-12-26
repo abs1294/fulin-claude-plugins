@@ -8,7 +8,7 @@ const HOME = tmpDir('sb-codex-usage-');
 process.env.USERPROFILE = HOME; process.env.HOME = HOME;
 const test = require('node:test');
 const assert = require('node:assert');
-const { fakeCodexRpc, codexHandshake, lines, noSync } = require('./_fake');
+const { said, fakeCodexRpc, codexHandshake, lines, noSync } = require('./_fake');
 const { Channels } = require('../lib/chat');
 
 const tick = () => new Promise((r) => setImmediate(r));
@@ -102,7 +102,7 @@ test('stopped while a queued Copilot message is in its hook: told unsent once, u
     for (let k = 0; k < 40 && hooks.length < 4; k++) await new Promise((r) => setTimeout(r, 10));
     if (hooks[3]) hooks[3].go();
     for (let k = 0; k < 40 && fake.calls.length < 3; k++) await new Promise((r) => setTimeout(r, 10));
-    assert.deepStrictEqual(fake.calls.map((x) => x.input), ['A', 'D（停止後）', 'E（排在 D 後）'], 'B never ran; D then E, in turn');
+    assert.deepStrictEqual(fake.calls.map((x) => said(x.input)), ['A', 'D（停止後）', 'E（排在 D 後）'], 'B never ran; D then E, in turn');
     assert.strictEqual(overlap, false, 'never two processes at once');
     assert.deepStrictEqual((c.unsent || []).map((x) => [x.text, x.id]), [['B（排隊）', queuedId]], 'B told unsent once, under its queued id');
     ch.shutdown();

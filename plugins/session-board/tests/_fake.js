@@ -400,4 +400,7 @@ function fakeProviders(o = {}) {
 // skills sync that does nothing, for tests that are not about skills
 const noSync = () => ({ synced: [], skipped: [], errors: [] });
 
-module.exports = { fakeProcess, fakeCli, fakeCopilotRpc, fakeGeminiRpc, fakeCodexRpc, codexHandshake, fakeProviders, lines, noSync };
+// What was said to a provider, without the board's own note a session's first message carries (lib/delivered.js NOTE)
+const NOTE_AT = /^<session-board-note>\n[\s\S]*?\n<\/session-board-note>\n\n/;
+const said = (text) => String(text).replace(NOTE_AT, '');
+module.exports = { said, NOTE_AT, fakeProcess, fakeCli, fakeCopilotRpc, fakeGeminiRpc, fakeCodexRpc, codexHandshake, fakeProviders, lines, noSync };
