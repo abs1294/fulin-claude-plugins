@@ -11242,7 +11242,7 @@ async function openChat(sid, at, opts) {
   if (active !== sid && !$('peek').hidden) closePeek();
   chatOn = sid;
   chatGen++; const gen = chatGen;
-  shownAt = 0; const had = resultOf(sid);   // (before it is read: the messages asked for now hold that reply)
+  shownAt = 0; const had = resultOf(sid), began = Date.now();   // (before it is read: the messages asked for now hold that reply)
   view = 'chat'; active = unshown = sid; items = []; failedSteps = new Set(); histShape = ''; histOlder = []; histFrom = null; histEdge = null; histCut = null; histMore = false; histLoading = false; histLoadP = null; histReadyAt = Date.now() + 1200; confirming = false;
   setPlace(sid);
   $('app').classList.add('viewing');
@@ -11318,7 +11318,7 @@ async function openChat(sid, at, opts) {
   const s = cur();
   if (s && s.owner === 'board') {
     loadCommands(sid);
-    if (unshown !== sid) { if (written(had)) shownAt = Math.max(shownAt, had); else { unshown = sid; missedAt = Date.now(); } }   // (just ended: read once more, by catchUp)
+    if (unshown !== sid) { if (written(had, began)) shownAt = Math.max(shownAt, had); else { unshown = sid; missedAt = Date.now(); } }   // (just ended: read once more, by catchUp)
     listen(sid);
     sawOpen();
   }
@@ -15113,7 +15113,7 @@ let shownAt = 0;
 // before that, what is drawn may still lack it), by the board's clock - a phone's may differ.
 const WRITTEN_MS = 4000;
 let boardOff = 0;   // the board's clock less this page's (poll)
-const written = (at) => Date.now() + boardOff - at >= WRITTEN_MS;
+const written = (at, read) => read + boardOff - at >= WRITTEN_MS;   // (read: when the reading of the messages began - what is written while they are on their way is not in them)
 const resultOf = (sid) => { const s = sessions.find((x) => x.sessionId === sid); return (s && s.resultAt) || 0; };
 const atNewest = () => { if (active && unshown === active) return false; const sc = document.querySelector('#main .scrollwrap .scroll'); return !sc || sc.scrollHeight - sc.scrollTop - sc.clientHeight <= SEEN_PX; };
 // Asked once at a time for each conversation, and given up after SEEN_WAIT: one answer that never came held back every
@@ -15147,13 +15147,13 @@ function sawOpen() {
 // What this page was not told while it was cut off, read in. The view stays where it is: a reply that came meanwhile begins below.
 async function catchUp(sid) {
   unshown = sid; missedAt = Date.now(); rereading = heardOn = 0;
-  const none = !items.length, had = resultOf(sid), gen = chatGen, mine = catching = ++catchNo;
+  const none = !items.length, had = resultOf(sid), gen = chatGen, mine = catching = ++catchNo, began = Date.now();
   const got = await loadHistory(false); if (catching === mine) catching = 0;
   if (!got || active !== sid || gen !== chatGen || unshown === sid) return;
   // (cut and connected again meanwhile: what this one read is from before that - the one after says what is drawn; in already, and drawn over by this: read again)
   if (mine !== catchNo) { if (!catching) return catchUp(sid); unshown = sid; return; }
   if (none) startAtMine();   // (it could not be read when it was opened: placed as an opening is)
-  if (had > shownAt && !written(had)) {
+  if (had > shownAt && !written(had, began)) {
     unshown = sid; rereading = gen; const here = !document.hidden && Date.now() - atScreenAt < 5000;
     setTimeout(() => {
       if (active !== sid || gen !== chatGen || !(had > shownAt)) return;

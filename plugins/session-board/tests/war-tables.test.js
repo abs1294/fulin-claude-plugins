@@ -60,7 +60,9 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
         await p.setViewportSize({ width: w, height: w === 844 ? 390 : 844 });   // (844: a phone on its side)
         for (const [key, sel] of [['accts', '.mtable.accts'], ['models'], ['mgrid'], ['roles'], ['wide'], ['sources', '.mtable.providers.two'], ['providers', '.mtable.providers:not(.two)']]) {
           if (key === 'accts' || key === 'sources') { await p.click('#month .wprov:has-text("' + (key === 'accts' ? 'Claude' : 'Copilot') + '")'); await p.evaluate(() => { const q = { fiveHour: { pct: 87, resetsAt: Date.now() + 9e6 }, sevenDay: { pct: 100, resetsAt: Date.now() + 9e7 } }; warAccounts = ['預設帳號', '另一個名字比較長的帳號'].map((name, i) => ({ id: 'a' + i, name, label: name, acctKey: 'k' + i, signedIn: true, enabled: true, current: !i, quota: q })); drawMonth(); }); }
-          if (!sel) await p.click('#month .mtab[aria-controls="mpanel-' + key + '"]');
+          // (the page drawn again between the press and its release takes that click: pressed until it is open - 2026-12-26, a table 0 wide)
+          const tab = '#month .mtab[aria-controls="mpanel-' + key + '"]';
+          if (!sel) { let open = false; for (let i = 0; i < 3 && !open; i++) { await p.click(tab); open = await p.getAttribute(tab, 'aria-selected') === 'true'; } assert.ok(open, 'the tab did not open: ' + key); }
           await p.evaluate((z) => { applyTextSize(z); return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))); }, z);   // (the board's own setting comes in some time after the page)
           const m = await p.evaluate((k) => {
             const t = document.querySelector(k), box = document.querySelector('.war').getBoundingClientRect(), out = [], shown = (e) => getComputedStyle(e).display !== 'none', rows = [...t.querySelectorAll('.trow')];

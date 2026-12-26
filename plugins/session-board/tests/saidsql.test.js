@@ -105,7 +105,8 @@ test('another scan holding the database: this one waits for it, and does all of 
   const m = made(); m.put(1, [you('等一下再寫 KMS')]);
   const { spawn } = require('child_process');
   const { DatabaseSync } = require('node:sqlite');
-  const hold = new DatabaseSync(m.dbFile); hold.exec('CREATE TABLE IF NOT EXISTS said_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)'); hold.exec('BEGIN IMMEDIATE');
+  const hold = new DatabaseSync(m.dbFile); hold.exec('PRAGMA busy_timeout = 5000');   // (the scan may be reading just as this lets go: 'database is locked' once, 2026-12-26)
+  hold.exec('CREATE TABLE IF NOT EXISTS said_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)'); hold.exec('BEGIN IMMEDIATE');
   const out = await new Promise((done) => {
     let s = ''; const p = spawn(process.execPath, [path.join(__dirname, '..', 'scripts', 'said-scan.js'), m.dbFile, path.dirname(path.dirname(m.file(1)))], { stdio: ['ignore', 'pipe', 'ignore'] });
     p.stdout.on('data', (d) => { s += d; }); p.on('exit', () => done(s));

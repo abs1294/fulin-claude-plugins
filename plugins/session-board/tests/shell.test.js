@@ -192,3 +192,8 @@ test('run: at the time limit, the shell gone first is not yet the end of it: sai
     assert.match(u.error, /可能還在跑/); assert.strictEqual(u.timedOut, true);
   }
 });
+
+test('run: a command that cannot be started at all (a NUL in it): said, not thrown', async () => {
+  const r = await Shell.run('echo a\0b', DIR);
+  assert.strictEqual(r.ok, false); assert.strictEqual(r.timedOut, false); assert.match(r.error, /null bytes/);
+});

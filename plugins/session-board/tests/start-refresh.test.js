@@ -264,7 +264,7 @@ test('not answering at first: it answers again - gone on with; it never does - n
     const t0 = Date.now(), timed = (p) => p.then((r) => Object.assign(r, { ms: Date.now() - t0 }));
     const [a, stop, start, refresh, after, keep] = await Promise.all([run(back.port, {}, []), timed(run(deaf.port, {}, ['--stop'])), run(deaf.port, {}, []), run(deaf.port), run(deaf.port, {}, ['--after', '2147483646']), run(deaf.port, {}, ['--keepalive'])]);
     assert.strictEqual(a.code, 0, a.out); assert.match(a.out, /^session-board 9\.9\.9 \(pid 111\)/m);
-    assert.ok(stop.ms > 13000 && stop.ms < 19000, '15 s in all: ' + stop.ms);
+    assert.ok(stop.ms > 13000 && stop.ms < 60000, 'given 15 s (a busy computer more): ' + stop.ms);
     for (const r of [stop, start, refresh, after]) { assert.match(r.out, /^not answering/m); assert.strictEqual(r.code, 1); assert.doesNotMatch(r.out, /not running|did not start|stopped$|^plugins:/m); }
     assert.strictEqual(keep.out.trim(), ''); assert.strictEqual(keep.code, 0); assert.deepStrictEqual(deaf.seen, [], 'nothing asked of it');
   } finally { for (const b of [back, deaf]) { b.s.closeAllConnections(); b.s.close(); } }

@@ -111,7 +111,8 @@ test('a reply that came while the page was cut off: put on the page, and new unt
   missed(C, 'busy'); c.state = 'idle'; c.lastResultAt = Date.now(); await p.waitForTimeout(3300); await stir(); await came('busy');
   check(await has('busy'), true, 'opened as it worked: the reply is on the page'); await stir(); await both('ACD', 'and still new'); await down(); await both('AD', 'and read at its end');
   // the transcript written a moment after the turn ended: what was read before that is not taken for the reply
-  const at = c.lastResultAt = Date.now(); c.listeners.clear(); while (Date.now() - at < 3300) await stir();
+  // (ended a second later by the board's clock: a busy computer still has it written within those 4 seconds)
+  const at = Date.now(); c.lastResultAt = at + 1000; c.listeners.clear(); while (Date.now() - at < 3300) await stir();
   check(await has('late'), false, 'not written yet'); missed(C, 'late'); await stir(); await came('late');
   check(await has('late'), true, 'written late: on the page'); await stir(); await both('ACD', 'and still new'); await down(); await both('AD', 'and read');
   // quiet now: the mouse moving connects nothing again
@@ -120,6 +121,23 @@ test('a reply that came while the page was cut off: put on the page, and new unt
   // drawing it failed half way: drawn at the next reading, not taken for drawn
   missed(C, 'half'); await p.evaluate(async () => { const real = redraw; redraw = () => { redraw = real; throw new Error('half way'); }; await loadHistory(false).catch(() => {}); await loadHistory(false); });
   check(await has('half'), true, 'drawn again after a failure');
+}));
+for (const how of ['cut off', 'opened']) test('read in across the end of those 4 seconds, and written meanwhile: read once more, not taken for drawn (' + how + ')', (t) => run(t, async ({ p, channels, check, both, open }) => {
+  const C = IDS[2], c = channels.get(C), has = () => p.evaluate(() => $('col').textContent.includes('MISSED-across'));
+  if (how === 'cut off') { await open(2); await both('ABD', 'C read'); await p.waitForTimeout(3300); }
+  // the first reading: what the board answers is from before the reply is written, and is here only after the 4 seconds
+  let first = true; const at = c.lastResultAt = Date.now();
+  await p.route((u) => u.pathname === '/api/messages', async (route) => {
+    if (!first) return route.continue().catch(() => {});
+    first = false; const r = await route.fetch(), body = await r.body(); missed(C, 'across');
+    await new Promise((f) => setTimeout(f, Math.max(0, at + 4400 - Date.now()))); await route.fulfill({ response: r, body }).catch(() => {});
+  });
+  // (opened, another read in just before: your moves there ask for no reading of their own - what the opening reads is all)
+  if (how === 'cut off') c.listeners.clear();
+  await p.evaluate(() => poll());   // (the list knows at once that it ended: well within the 4 seconds, on a busy computer too)
+  if (how === 'opened') await p.evaluate((id) => { missedAt = Date.now(); openChat(id); }, C);
+  for (let i = 0; i < 100 && !(await has()); i++) { await p.mouse.move(640 + (i % 9) * 9, 310); await p.waitForTimeout(100); }
+  check(first, false, 'read in'); check(await has(), true, 'the reply is on the page'); await both('ABCD', 'and still new');
 }));
 test('opened just as its turn ended: what is not written yet comes, and what you see is read', (t) => run(t, async ({ p, channels, check, both }) => {
   const has = (how) => p.evaluate((x) => $('col').textContent.includes('MISSED-' + x), how), came = async (how) => { for (let i = 0; i < 80 && !(await has(how)); i++) await p.waitForTimeout(100); };

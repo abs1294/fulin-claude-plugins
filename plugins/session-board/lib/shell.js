@@ -63,7 +63,7 @@ function run(command, cwd, o = {}) {
   const limit = o.timeLimit || TIME_LIMIT_MS;
   const started = Date.now();
   return new Promise((resolve) => {
-    let p, out = '', err = '', cut = false, timedOut = false, done = false;
+    let p, timer, out = '', err = '', cut = false, timedOut = false, done = false;   // (timer: end clears it, also where spawn throws, before it is set)
     const end = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(Object.assign({ stdout: out, stderr: err, timedOut, cut, shell: sh.kind, ms: Date.now() - started }, r)); };
     const secs = Math.max(1, Math.round(limit / 1000));
     // macOS / Linux: the command gets a process group of its own, so the time limit can end all of it (stopAll)
@@ -84,7 +84,7 @@ function run(command, cwd, o = {}) {
       if (o.spawn && !o.killTree) { killOnly(p); after(true); } else if (!(o.killTree || killTree)(p, { done: after })) after(false);
     };
     // (a shell that keeps the limit itself is given a little longer before it is stopped from outside)
-    const timer = setTimeout(() => { timedOut = true; stopAll(); }, limit + (sh.ownLimit ? 5000 : 0));
+    timer = setTimeout(() => { timedOut = true; stopAll(); }, limit + (sh.ownLimit ? 5000 : 0));
     const take = (which) => (d) => {
       const s = d.toString('utf8');
       if (which === 'out') { out += s; if (out.length > OUT_LIMIT) { out = tail(out, OUT_LIMIT); cut = true; } }
