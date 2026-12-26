@@ -189,12 +189,43 @@ fake_reply s4 reviewer PASS $'VERDICT: PASS\n- a.js:1 [Minor] 重送前的意見
 put s4 a.js "const second = 2;"
 expect "S13 第 1 輪 --redo、已有意見" 0 flow prepare s4 a.js --redo
 has "S13b 提醒把意見附給兩軌" "照貼這份"
-hasnt "S13c 第 1 輪不說只審新改的部分" "審查範圍照上面兩行"
+has "S13c 審完的那一軌（reviewer）第 1 輪重送也只審新改的" "C 軌 reviewer 這一輪審：只審新改的部分"
+has "S13d 沒審完的那一軌（Codex）仍審整份，不說沒有紀錄" "B 軌 Codex 這一輪審：整份 diff"
+hasnt "S13e 第 1 輪不印「沒有審完的紀錄」" "這一軌前幾輪都沒有審完的紀錄"
+has "S13f 提醒只給新改的那個檔" "審查範圍照上面兩行"
 flow review-record s4 --codex "$BLOCK_REPLY" --reviewer "$PASS_REPLY" --block-classes "甲" >/dev/null 2>&1
 put s4 a.js "const third = 3;"
 expect "S12 重送後換輪" 0 flow prepare s4 a.js
 [ "$(grep -cxF "## 第 1 輪" "$PF")" = 1 ] && grep -qxF "## 第 1 輪（重送後第 1 份）" "$PF" && ok "S12b 重送前後的標題分開" || bad "S12b 重送前後的標題分開" "$(cat "$PF" 2>/dev/null)"
 grep -qF "重送前的意見" "$PF" && ! grep -qF "hook 沒抓到這一輪兩軌的回覆原文" "$PF" && ok "S12c 不說這一輪都沒抓到" || bad "S12c 不說這一輪都沒抓到" "$(cat "$PF" 2>/dev/null)"
+# 兩軌都通過、照小建議改完再送：review-record 因內容不同拒收、不帶 --redo 的 prepare 也擋；--redo 只審新改的部分
+P6X="$TMPD/staged-s6.incremental-codex.diff"; P6R="$TMPD/staged-s6.incremental.diff"
+new_repo s6; setf_big s6
+expect "S20 第 1 輪" 0 flow prepare s6 a.js
+has "S20b 還沒送審的第 1 輪不印沒有紀錄" "B 軌 Codex 這一輪審：整份 diff → "
+hasnt "S20c 第 1 輪不印「沒有審完的紀錄」" "這一軌前幾輪都沒有審完的紀錄"
+fake_reply s6 codex PASS "$PASS_REPLY"; fake_reply s6 reviewer PASS $'VERDICT: PASS\n- a.js:3 [Minor] 通過但有小建議'
+put s6 a.js "const fixed = 1;"; git -C "$(R s6)" add a.js
+expect "S21 改完才登記：內容不同拒收" 1 flow review-record s6 --codex "$PASS_REPLY" --reviewer "$PASS_REPLY"
+has "S21b 拒收原因是內容跟送審時不同" "與 prepare 時送審的版本不符"
+expect "S22 不帶 --redo 開不了下一輪" 1 flow prepare s6 a.js
+has "S22b 訊息指出這種情況要帶 --redo" "兩軌 PASS 之後又照建議改了內容"
+expect "S23 --redo 重新準備" 0 flow prepare s6 a.js --redo
+has "S23b Codex 只審新改的" "B 軌 Codex 這一輪審：只審新改的部分"
+has "S23c reviewer 只審新改的" "C 軌 reviewer 這一輪審：只審新改的部分"
+has "S23d 仍是第 1 輪" "=== 審查第 1 輪 ==="
+grep -F "redo" "$REVIEW_LOG" | tail -n 1 | grep -qF "已有審完的回覆（Codex：PASS／reviewer：PASS）" && ok "S23h 稽核紀錄寫審完後重送，不寫未送審" || bad "S23h 稽核紀錄寫審完後重送，不寫未送審" "$(tail -n 2 "$REVIEW_LOG")"
+grep -qF "+const fixed" "$P6X" && ! grep -qF "+const old1 " "$P6X" && ok "S23e Codex 增量只有改完新加的行" || bad "S23e Codex 增量只有改完新加的行" "$(cat "$P6X" 2>/dev/null)"
+grep -qF "+const fixed" "$P6R" && ! grep -qF "+const old1 " "$P6R" && ok "S23f reviewer 增量只有改完新加的行" || bad "S23f reviewer 增量只有改完新加的行" "$(cat "$P6R" 2>/dev/null)"
+grep -qF "通過但有小建議" "$TMPD/staged-s6.prev-findings.md" && ok "S23g 上一份的意見留給重審" || bad "S23g 上一份的意見留給重審"
+fake_reply s6 codex PASS "$PASS_REPLY"; fake_reply s6 reviewer PASS "$PASS_REPLY"
+expect "S24 重審通過後登記" 0 flow review-record s6 --codex "$PASS_REPLY" --reviewer "$PASS_REPLY"
+expect "S25 ship" 0 flow ship s6 Feat "通過後照建議改完再送"
+put s6 a.js "const nextbatch = 9;"
+expect "S26 提交後的下一批" 0 flow prepare s6 a.js
+has "S26b 下一批 Codex 審整份" "B 軌 Codex 這一輪審：整份 diff"
+has "S26c 下一批 reviewer 審整份" "C 軌 reviewer 這一輪審：整份 diff"
+[ ! -e "$P6X" ] && [ ! -e "$P6R" ] && ok "S26d 不留上一批的增量檔" || bad "S26d 不留上一批的增量檔"
 # 同一輪重送兩次、每次都抓到意見：標題逐份編號
 PF="$TMPD/staged-s5.prev-findings.md"
 new_repo s5; setf_big s5

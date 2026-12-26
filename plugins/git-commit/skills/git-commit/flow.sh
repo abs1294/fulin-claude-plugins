@@ -2469,7 +2469,8 @@ cmd_prepare() {
     && [ "$(recorded_round)" != "$(current_round)" ]; then
     echo "ERROR: 第 $(current_round) 輪送審後還沒用 review-record 記下結果，不能開下一輪。" >&2
     echo "       BLOCK → review-record $repo --codex \"<原文>\" --reviewer \"<原文>\" --block-classes \"<根因類別1>;<根因類別2>\"" >&2
-    echo "       只剩極端情境 → 派 Codex 仲裁、回 RULING: EDGE 再用 --edge；兩軌 PASS → 照常 review-record" >&2
+    echo "       只剩極端情境 → 派 Codex 仲裁、回 RULING: EDGE 再用 --edge；兩軌 PASS、內容沒再改 → 照常 review-record" >&2
+    echo "       兩軌 PASS 之後又照建議改了內容（review-record 會因內容不同拒收）→ prepare 加 --redo；hook 有抓到回覆的那一軌只審新改的部分，沒抓到的審整份" >&2
     echo "       還沒送審就要重送（漏了檔、內容閘後補改）→ prepare 加 --redo" >&2
     exit 1
   fi
@@ -2602,11 +2603,17 @@ cmd_prepare() {
   printf '%s\n' "$head_now" > "$head_file"
   local round
   round=$(( $(current_round) + 1 ))
-  # --redo（上一輪沒送審就重送）不加輪數：同一輪重新準備，不能拿來跳過 BLOCK 類別紀錄去開新的一輪。
-  # 留在流水帳，事後查得到。
+  # --redo（上一輪沒送審就重送，或審完、內容改過要再送）不加輪數：同一輪重新準備，不能拿來跳過 BLOCK 類別紀錄去開新的一輪。
+  # 留在流水帳，事後查得到；hook 已抓到回覆的寫明是審完後重送，不寫成未送審。
   if [ "$redo" -eq 1 ] && [ "$(current_round)" -ge 1 ] && [ "$(recorded_round)" != "$(current_round)" ]; then
     round="$(current_round)"
-    append_review_log "$repo" "$current_hash" "redo" "-" "-" "第 $round 輪未送審就重新準備" "-" "-"
+    local redo_why="第 $round 輪未送審就重新準備"
+    if [ -n "$(captured_verdict codex)$(captured_verdict reviewer)" ]; then
+      local cv_c cv_r
+      cv_c="$(captured_verdict codex)"; cv_r="$(captured_verdict reviewer)"
+      redo_why="第 $round 輪已有審完的回覆（Codex：${cv_c:-無}／reviewer：${cv_r:-無}），內容改過後重新準備"
+    fi
+    append_review_log "$repo" "$current_hash" "redo" "-" "-" "$redo_why" "-" "-"
   fi
   # 進到新的一輪：上一輪抓到的兩軌回覆在發新審查單時會被清掉，先累積進 prev-findings。
   # --redo 同一輪重送時，有抓到回覆才累積：那一軌下次只看新改的部分，這份意見不留下來就沒人會再提
@@ -2626,8 +2633,13 @@ cmd_prepare() {
   local pf_out="$TMP_DIR/staged-$repo_slug.prev-findings.md" pf_who="" why_codex="" why_reviewer=""
   rm -f "$inc_file" "$inc_codex" "$pf_out"
   tree_now="$(git write-tree)"
-  if [ "$round" -ge 2 ]; then
+  # 第 1 輪重新準備（--redo）時，已經審完的那一軌一樣只給新改的部分：兩軌都通過、照小建議改完再送，
+  # 以前因為還在第 1 輪而整份重審（review-record 這時因內容不同拒收，只剩 --redo 這條路）。
+  # 那一軌沒有審完的紀錄（真的還沒送審）就照舊審整份，也不印「沒有審完的紀錄」那句——第 1 輪本來就沒有。
+  if [ "$round" -ge 2 ] || [ -s "$(reviewed_tree_file codex)" ]; then
     write_track_incremental codex "$tree_now" "$inc_codex" "$lines"; why_codex="$SCOPE_REASON"
+  fi
+  if [ "$round" -ge 2 ] || [ -s "$(reviewed_tree_file reviewer)" ]; then
     write_track_incremental reviewer "$tree_now" "$inc_file" "$lines"; why_reviewer="$SCOPE_REASON"
   fi
 
@@ -2688,7 +2700,7 @@ cmd_prepare() {
     else
       echo "前幾輪已回報的意見：無紀錄（hook 沒抓到回覆）→ 派工時自己把前幾輪兩軌的意見原文貼進【前幾輪已回報、不要重提】"
     fi
-    [ "$round" -lt 2 ] || echo "審查範圍照上面兩行「這一輪審」：寫只審新改的部分時，派工只給那個檔，不要附整份 diff"
+    if [ "$round" -ge 2 ] || [ -f "$inc_codex" ] || [ -f "$inc_file" ]; then echo "審查範圍照上面兩行「這一輪審」：寫只審新改的部分時，派工只給那個檔，不要附整份 diff"; fi
     echo ""
   fi
 
