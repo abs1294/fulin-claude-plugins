@@ -155,9 +155,20 @@ test('the page file changes while the mic is used: nothing said is lost', async 
       ['進度已經到百分之九十五', '進度已經到95%', '進度已經到95%'], ['請更新到零點九十八點一', '請更新到0.98.1', '請更新到0.98.1'],
       ['我明天要去台北看朋友', '我明天要去台北了', '我明天要去台北了'], ['幫我開啟 session board', '幫我開啟 sessions', '幫我開啟 sessions'],
       ['看到字消失了吧', '看到字消失啦', '看到字消失啦'],
+      // the last letter heard twice for a moment (asked 2026-12-26): not put back
+      ['寄信不只在這幾支支', '寄信不只在這幾支', '寄信不只在這幾支'], ['寄信不只在這幾支 支', '寄信不只在這幾支。', '寄信不只在這幾支。'],
+      ['一共有 100', '一共有 10', '一共有 100'], ['press the letter b b', 'press the letter b', 'press the letter b b'],   // (a digit, a letter: put back)
       ['我要去去看。', '我要去看。', '我要去看。'], ['請你檢查一下，最後幾個字。', '請你檢查一下。', '請你檢查一下，最後幾個字。'],   // the marks not doubled
       ['說過的話', '', '說過的話'], ['短', '比較長的一句', '比較長的一句'],
     ]) { const got = await p.evaluate(([a, b]) => (typeof voiceKeepEnd === 'function' ? voiceKeepEnd(a, b) : null), [shown, last]); check(got === want, 'the end: ' + shown + ' / ' + last, got); }
+    // the tidied words, a last line of only the letter before it: gone; a last line of its own that says something: kept
+    for (const [x, want, taught = []] of [['不只在這幾支。\n\n支', '不只在這幾支。'], ['不只在這幾支\n支。', '不只在這幾支'], ['第一項好\n\n第二項不好', '第一項好\n\n第二項不好'], ['要改這幾支。\n\n好', '要改這幾支。\n\n好'], ['選 1\n1', '選 1\n1'], ['選 A\nA', '選 A\nA'], ['好\n好', '好\n好'], ['- 蘋果\n- 果', '- 蘋果\n- 果'], ['1. 蘋果\n2. 果', '1. 蘋果\n2. 果'], ['蘋果\n 果', '蘋果\n 果'], ['這幾支\n「支」', '這幾支\n「支」'], ['看看', '看看'], ['不只在這幾支。\n\n⟦隻→支⟧', '不只在這幾支。'], ['⟦只→支⟧援這幾支。\n\n⟦隻→支⟧', '支援這幾支。'],
+      ['不只在這幾支。\n\n⟦隻→支⟧', '不只在這幾支。', [{ heard: '隻', meant: '枝', kind: 'changed', got: '支' }]], ['不只在這幾支。\n\n⟦支｜枝⟧', '不只在這幾支。', [{ heard: '支', meant: '枝', kind: 'doubt', got: '枝' }]]]) {
+      await open(); await p.evaluate(() => { window.__tidy = null; }); await p.click('#foot .micbtn'); await p.evaluate(() => __hear('隨便說')); await p.click('#foot .micbtn'); await p.waitForFunction(() => window.__tidy);
+      await p.evaluate(([y, z]) => __tidy({ done: true, text: y, taught: z }, true), [x, taught]); await p.waitForFunction(() => !voice.state); check(await value() === want, 'tidied: ' + JSON.stringify(x), await value());
+      const rows = await p.evaluate(() => (voiceNotes.get(cur().sessionId) || { marks: [] }).marks.map((m) => m.from + '@' + m.pos).join()), exp = /^⟦/.test(x) ? '只@0' : '';
+      check(rows === exp, 'its corrections, none of the line taken out: ' + JSON.stringify(x), rows);
+    }
     // 6. what the line under the box says while the last words are waited for, then while tidying
     await open(); await p.evaluate(() => { window.__tidy = null; });
     await p.click('#foot .micbtn'); await p.evaluate((w) => __hear(w), HEARD);

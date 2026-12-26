@@ -234,7 +234,7 @@ const voicePart = ({ tidy = true, target = null } = {}) => {
   g.voiceJoin = (base, said) => base + said;
   g.voiceFull = (t) => t + g.voice.tail;
   g.voiceContext = () => ({}); g.voiceUnmark = (t) => ({ text: t, marks: [] });
-  g.voiceTaught = (m) => m; g.voicePlace = () => {}; g.voiceFollow = () => {};
+  g.voiceNoEcho = (t) => t; g.voiceTaught = (m) => m; g.voicePlace = () => {}; g.voiceFollow = () => {};
   g.cur = () => ({ sessionId: 'S' }); g.$ = () => null;
   g.fetch = async () => ({ ok: true, body: { getReader: () => { let done = false; return { read: async () => done ? { done: true } : (done = true, { done: false, value: new TextEncoder().encode(JSON.stringify({ done: true, text: '哥特 push 一下', taught: [] }) + '\n') }) }; } } });
   vm.createContext(g); vm.runInContext(page.slice(a, b) + '\n;this.voiceFinish = voiceFinish;', g);

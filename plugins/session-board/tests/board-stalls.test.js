@@ -65,7 +65,7 @@ test('pollWar: not asked again while the one before has not come back, nor every
   const a = page.indexOf('async function pollWar'), b = page.indexOf('function tickWar', a);
   assert.ok(a > 0 && b > a, 'pollWar is there');
   const pend = []; let drawn = 0, clock = 1000000;
-  const g = { view: 'war', war: null, warShape: '', sessions: [], drawMonth() { drawn++; }, JSON, Date: { now: () => clock }, api: () => new Promise((r) => pend.push(r)) };
+  const g = { view: 'war', war: null, warShape: '', sessions: [], monthCame() { drawn++; }, JSON, Date: { now: () => clock }, api: () => new Promise((r) => pend.push(r)) };
   vm.createContext(g); vm.runInContext(page.slice(a, b) + ';this.pollWar = pollWar;', g);
   const tick = () => new Promise((r) => setImmediate(r));
   g.pollWar(true); g.pollWar(); g.pollWar();

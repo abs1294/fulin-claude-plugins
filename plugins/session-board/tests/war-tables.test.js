@@ -55,14 +55,34 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     await p.waitForFunction(() => typeof sessions !== 'undefined' && sessions.length > 0 && !placeQuiet, null, { timeout: 20000 });
     await p.evaluate(() => { drawWar(); return loadUsage(true); }); await p.waitForSelector('#month .mtabs');
     const bad = [], seen = {};
+    // figures that come between a press and its release: drawn once the click is done, which is not lost (the tab had to be pressed again)
+    // (first what still comes in as the page opens: the same tabs there for half a second)
+    await p.waitForFunction(() => { const x = document.querySelector('#month .mtabs'); if (x !== window.__tabs) { window.__tabs = x; window.__since = Date.now(); } return x && Date.now() - window.__since > 500; }, null, { timeout: 20000, polling: 50 });
+    if (!view.touch) for (const key of ['roles', 'wide', 'models']) {
+      const tab = '#month .mtab[aria-controls="mpanel-' + key + '"]'; await p.locator(tab).scrollIntoViewIfNeeded(); await p.waitForTimeout(100); const at = await p.locator(tab).boundingBox();
+      await p.mouse.move(at.x + at.width / 2, at.y + at.height / 2); await p.mouse.down();
+      await p.evaluate(() => { window.__mark = document.querySelector('#month .mtabs'); warShape = ''; war = war || { usage: {} }; fillWar(); }); await p.mouse.up();
+      assert.strictEqual(await p.getAttribute(tab, 'aria-selected'), 'true', 'pressed as the figures came: open at the first press, ' + key);
+      await p.waitForFunction(() => window.__mark && !window.__mark.isConnected, null, { timeout: 5000 });   // (and drawn after it)
+      assert.strictEqual(await p.getAttribute(tab, 'aria-selected'), 'true', 'still open once drawn, ' + key);
+    }
+    // another button of the month, the same; and let go elsewhere (no click): drawn all the same
+    if (!view.touch) for (const click of [true, false]) {
+      const card = p.locator('#month .wprov', { hasText: click ? 'Copilot' : 'Claude' }).first(); await card.scrollIntoViewIfNeeded(); await p.waitForTimeout(100); const at = await card.boundingBox();
+      await p.mouse.move(at.x + at.width / 2, at.y + at.height / 2); await p.mouse.down();
+      await p.evaluate(() => { window.__mark = document.querySelector('#month .wprov'); warShape = ''; fillWar(); }); assert.ok(await p.evaluate(() => window.__mark.isConnected), 'held while pressed');
+      if (!click) await p.mouse.move(at.x + at.width / 2, at.y + 300); await p.mouse.up();
+      await p.waitForFunction(() => !window.__mark.isConnected, null, { timeout: 5000 });
+      assert.match(await p.textContent('#month .wprov.on'), /Copilot/, click ? 'pressed as the figures came: taken at the first press' : 'let go elsewhere: not pressed');
+    }
+    await p.evaluate(() => { warProv = 'claude'; drawMonth(); });
     for (const z of await p.evaluate(() => SIZES.map((x) => x[1]).filter((v, i, a) => !i || i === a.length - 1))) {
       for (const w of view.touch ? [320, 390, 430, 844] : [721, 800, 900, 901, 1000, 1100, 1101, 1200, 1300, 1400, 1500, 1600, 1920]) {
         await p.setViewportSize({ width: w, height: w === 844 ? 390 : 844 });   // (844: a phone on its side)
         for (const [key, sel] of [['accts', '.mtable.accts'], ['models'], ['mgrid'], ['roles'], ['wide'], ['sources', '.mtable.providers.two'], ['providers', '.mtable.providers:not(.two)']]) {
           if (key === 'accts' || key === 'sources') { await p.click('#month .wprov:has-text("' + (key === 'accts' ? 'Claude' : 'Copilot') + '")'); await p.evaluate(() => { const q = { fiveHour: { pct: 87, resetsAt: Date.now() + 9e6 }, sevenDay: { pct: 100, resetsAt: Date.now() + 9e7 } }; warAccounts = ['預設帳號', '另一個名字比較長的帳號'].map((name, i) => ({ id: 'a' + i, name, label: name, acctKey: 'k' + i, signedIn: true, enabled: true, current: !i, quota: q })); drawMonth(); }); }
-          // (the page drawn again between the press and its release takes that click: pressed until it is open - 2026-12-26, a table 0 wide)
           const tab = '#month .mtab[aria-controls="mpanel-' + key + '"]';
-          if (!sel) { let open = false; for (let i = 0; i < 3 && !open; i++) { await p.click(tab); open = await p.getAttribute(tab, 'aria-selected') === 'true'; } assert.ok(open, 'the tab did not open: ' + key); }
+          if (!sel) { await p.click(tab); assert.strictEqual(await p.getAttribute(tab, 'aria-selected'), 'true', 'the tab did not open: ' + key); }
           await p.evaluate((z) => { applyTextSize(z); return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))); }, z);   // (the board's own setting comes in some time after the page)
           const m = await p.evaluate((k) => {
             const t = document.querySelector(k), box = document.querySelector('.war').getBoundingClientRect(), out = [], shown = (e) => getComputedStyle(e).display !== 'none', rows = [...t.querySelectorAll('.trow')];

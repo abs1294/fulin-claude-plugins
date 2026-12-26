@@ -7874,7 +7874,7 @@ let officePressing = false, officePressEnd = 0;
 const officeTyping = () => !!officeQ || (!!document.activeElement && document.activeElement.id === 'ofSearch');
 let officeMine = false;   // what is held is something you asked for (a search's results come in during a press), not only what came by itself
 function officeCatchUp() { if (officeLater && !officePressing && !officeDrag && (officeMine || !officeTyping())) {   /* (not while a room is dragged: its end calls this again - review 2026-12-01) */ const mine = officeMine; officeLater = false; officeMine = false; fillOffice(mine); } }
-const officePressDone = (ms) => { clearTimeout(officePressEnd); officePressEnd = setTimeout(() => { officePressing = false; officeCatchUp(); }, ms); };
+const officePressDone = (ms) => { clearTimeout(officePressEnd); officePressEnd = setTimeout(() => { officePressing = false; officeCatchUp(); if (monthOwed) drawMonth(); }, ms); };
 document.addEventListener('pointerdown', () => { clearTimeout(officePressEnd); officePressing = true; }, true);
 document.addEventListener('pointerup', () => officePressDone(500), true);
 // a key that presses a button: Space clicks when let go, Enter at once (not while typing in a box)
@@ -12282,8 +12282,19 @@ function voiceKeepEnd(shown, last) {
   let to = m; for (let i = m - 1; i >= 2; i--) if (same(i) && d[i] < d[to]) to = i;
   if (same(m) && d[to]) return last;   // (it has the end already: a piece taken out before it - but 好的 of 好的好的 is a start)
   if (to === m) return last;
+  // (one Chinese character over, the same as the last: heard twice for a moment and put right in the answer - 這幾支支 →
+  // 這幾支 - not an end cut off. Not a digit or a letter: 100 answered as 10 is another number)
+  if (to === m - 1 && a.c[m - 1] === b.c[n - 1] && /\p{Script=Han}/u.test(a.c[m - 1])) return last;
   return last.slice(0, b.at[n]) + shown.slice(a.at[to]);   // (the marks between are the screen's)
 }
+// The tidied words without a last line that is only the Chinese character before it once more (「…這幾支。\n\n支」, sent so 2026-12-26):
+// nobody says that, and a line of its own is never how a word said twice is written
+const voiceNoEcho = (t) => {
+  // (that character is the first thing on the line; anything before it - a list's 「- 」, a quotation mark, a space - and the
+  // line stays: where it may have been said, it is kept)
+  const i = t.lastIndexOf('\n'), own = (x) => x.replace(/[^\p{L}\p{N}]/gu, ''), end = (/^(\p{Script=Han})[^\p{L}\p{N}]*$/u.exec(t.slice(i + 1)) || [])[1], rest = t.slice(0, i + 1).trimEnd(), had = own(rest.slice(-12));
+  return i > 0 && end && [...had].length > 1 && had.endsWith(end) ? rest : t;
+};
 // target: a question card's 其他 box to speak into (none: the conversation's box)
 function voiceStart(s, again, target) {
   if (voice.state) {
@@ -12561,9 +12572,9 @@ async function voiceFinish() {
   // not tidied: the words as heard stay, so nothing said is lost
   if (!text) { text = heard; say('沒有排版，保留聽到的原話：' + (why || '沒有結果'), true); }
   else {
-    const um = voiceUnmark(text); text = um.text;
+    const um = voiceUnmark(text); text = voiceNoEcho(um.text);
     // (each row's place among the same words in the box: the mic's words start where what was in the box before ends)
-    if (!voice.target) { const marks = voiceTaught(um.marks, taught), j = voiceJoin(base, text); voicePlace(marks, voiceFull(j), j.length - text.length); voiceNotes.set(voice.sid, { marks, learn: null, seen: voiceFull(j) }); }
+    if (!voice.target) { const marks = voiceTaught(um.marks, taught).filter((m) => m.at == null || m.at < text.length), j = voiceJoin(base, text);   /* (every row about the line taken out goes with it, a taught one too: its button would change the same character before it) */ voicePlace(marks, voiceFull(j), j.length - text.length); voiceNotes.set(voice.sid, { marks, learn: null, seen: voiceFull(j) }); }
   }
   voicePut(voiceJoin(base, text), true);
   // what the mic gave you: if you change it before sending, those changes are learned (lib/vocab.js) - the conversation's
@@ -16551,7 +16562,7 @@ const doing = (a) => a.state === 'tool' ? '正在用 ' + a.tool : a.state === 't
 
 // The monthly budget, in the war room: how far along this month is, and a form to set it (lib/budget.js on the board).
 let budget = null, budgetOpen = false;
-async function loadBudget() { try { const r = await api('/api/budget'); if (r.ok) { budget = r.data.settings; if (view === 'war') drawMonth(); } } catch (e) {} }
+async function loadBudget() { try { const r = await api('/api/budget'); if (r.ok) { budget = r.data.settings; if (view === 'war') monthCame(); } } catch (e) {} }
 function budgetLine(d) {
   const wrap = el('div', 'mbudget');
   const b = budget || { monthly: 0, warnPct: 80 };
@@ -16591,7 +16602,7 @@ async function loadWarAccounts() {
     if (r.ok && Array.isArray(r.data.accounts)) {
       const was = JSON.stringify(warAccounts);
       warAccounts = r.data.accounts;
-      if (view === 'war' && was !== JSON.stringify(warAccounts)) drawMonth();
+      if (view === 'war' && was !== JSON.stringify(warAccounts)) monthCame();
     }
   } catch (e) {} finally { warAccountsAsking = false; }
 }
@@ -16951,7 +16962,7 @@ async function loadDaily(ym) {
   if (!dailyDays.has(ym)) dailyDays.set(ym, {});
   const r = await api('/api/daily?month=' + ym); if (!r.ok) { if (r.status === 404) dailyReady = null; return; }
   dailyReady = r.data.ready; const was = JSON.stringify(dailyDays.get(ym)); dailyDays.set(ym, r.data.days || {});
-  if (was !== JSON.stringify(r.data.days || {}) && view === 'war' && warMonth === ym) drawMonth();
+  if (was !== JSON.stringify(r.data.days || {}) && view === 'war' && warMonth === ym) monthCame();
   clearTimeout(dailyTimer); if (Object.values(r.data.days || {}).some((x) => x.state === 'running')) dailyTimer = setTimeout(() => { if (view === 'war' && warMonth === ym) loadDaily(ym); }, 4000);
 }
 // the one popover of a month's bars. show(col, fill, high): at once when none is open; from another day, a moment later
@@ -17038,12 +17049,12 @@ async function loadUsage(force) {
   usageByMonth.set(ym, Object.assign({}, had && had.ok ? had : {}, { loading: true, slow: !!force }));   // (重新計算: added up for sure)
   drawMonth();
   // a month kept and unchanged comes back at once (lib/monthly.js): only one still out after a moment is being added up
-  const slow = setTimeout(() => { const d = usageByMonth.get(ym); if (d && d.loading && !d.ok) { d.slow = true; if (warMonth === ym) drawMonth(); } }, 1500);
+  const slow = setTimeout(() => { const d = usageByMonth.get(ym); if (d && d.loading && !d.ok) { d.slow = true; if (warMonth === ym) monthCame(); } }, 1500);
   let r;
   try { r = await api('/api/usage?month=' + ym + (force ? '&force=1' : '')); } catch (e) { r = { data: { ok: false, error: '看板程序沒有回應' } }; }
   clearTimeout(slow);
   usageByMonth.set(ym, r.data);
-  drawMonth();
+  monthCame();
 }
 
 // Some days of a month (a to b, both in), added up from each day's part (scripts/usage-scan.js slice): the same figures the
@@ -17068,9 +17079,14 @@ function sliceUsage(d, a, b) {
 }
 let warPartsOpen = false;   // a phone's 用量細項 open
 let warRange = null, monthDrag = false;   // the days picked on the bars: {ym, a, b}; one being dragged now
+// Drawn again for figures that came by themselves: not from a press until its click is done, as the office (officePressing) -
+// drawn in between, the tab being pressed was replaced under it and had to be pressed again (seen 2026-12-26)
+let monthOwed = false;
+function monthCame() { if (officePressing) monthOwed = true; else drawMonth(); }
 function drawMonth() {
   const box = $('month');
   if (!box || monthDrag) return;
+  monthOwed = false;
   box.textContent = '';
   const ym = warMonth, cur = ym === thisMonth();
   const d = usageByMonth.get(ym) || { loading: true };
@@ -17305,7 +17321,7 @@ function warFlair(box, d, ym, cur, R) {
     } else if (!p && !warPrevAsked.has(prevYm)) {
       // asked once, quietly: a month already counted comes straight from the board's store
       warPrevAsked.add(prevYm);
-      api('/api/usage?month=' + prevYm).then((r) => { if (!usageByMonth.get(prevYm) && r && r.data && r.data.ok) { usageByMonth.set(prevYm, r.data); if (view === 'war' && warMonth === ym) drawMonth(); } }).catch(() => {});
+      api('/api/usage?month=' + prevYm).then((r) => { if (!usageByMonth.get(prevYm) && r && r.data && r.data.ok) { usageByMonth.set(prevYm, r.data); if (view === 'war' && warMonth === ym) monthCame(); } }).catch(() => {});
     }
   }
   if (!first || still) return;
@@ -17372,7 +17388,7 @@ async function pollWar(now) {
 function fillWar() {
   if (view !== 'war' || !war) return;
   const shape = JSON.stringify(war.usage) + sessions.map((s) => s.sessionId + s.group + s.title).join('|');
-  if (shape !== warShape) { warShape = shape; drawMonth(); }
+  if (shape !== warShape) { warShape = shape; monthCame(); }
 }
 function tickWar() {}
 
