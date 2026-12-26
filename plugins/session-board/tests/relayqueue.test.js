@@ -30,6 +30,7 @@ function setup(quotas = {}, o = {}) {
     quotaOf: (a) => quotas[a.id] || quota(null),
     codexInstalled: () => !!o.codex,
     copilotInstalled: () => !!o.copilot,
+    copilotSignedIn: o.copilotSignedIn || (() => null),
     codexSignedIn: o.codexSignedIn || (() => null),
     geminiInstalled: () => !!o.gemini,
     geminiSignedIn: o.geminiSignedIn || (() => null),
@@ -952,7 +953,7 @@ test('adding a Codex / Gemini plan is signing it in: one its CLI says is signed 
     assert.match(no.error, new RegExp('^' + name + ' 還沒登入：在 設定 →「帳號」按「＋ 加入帳號」選 ' + name + '，再按「登入並加入」，登入完會自動加入佇列$'), 'where to do it is said');
     assert.strictEqual(has(), false, name + ': nothing added');
     // the other kinds in the same list are not what is refused: without it the list is taken
-    assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'free')]).ok, true, 'Copilot: the board does not know whether it is signed in, added as before');
+    assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'free')]).ok, true, 'Copilot (not known to be signed out here): added');
     // not known (its CLI has not said, or cannot): let through, as before the board asked at all
     said = null;
     assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'free'), item(provider, plan)]).ok, true, name + ': not known');
@@ -973,4 +974,51 @@ test('adding a Codex / Gemini plan is signing it in: one its CLI says is signed 
   // not installed is said as that, not as signed out
   const { acc: none } = setup({}, { codex: false, codexSignedIn: () => false });
   assert.match(none.setQueue([item('claude', 'default'), item('codex', 'plus')]).error, /還沒裝 Codex CLI/);
+});
+
+test('Copilot is the same (2026-12-27): its CLI saying it is signed out keeps it from being added by hand, relayed to and switched to; not known stays usable', () => {
+  let said = false;
+  const { acc } = setup({}, { copilot: true, copilotSignedIn: () => said });
+  const at = () => acc.state.queue.find((x) => x.id === 'copilot:pro');
+  const no = acc.setQueue([item('claude', 'default'), item('copilot', 'pro')]);
+  assert.strictEqual(no.ok, false);
+  assert.match(no.error, /^Copilot 還沒登入：在 設定 →「帳號」按「＋ 加入帳號」選 Copilot，再按「登入並加入」，登入完會自動加入佇列$/, 'where to do it is said');
+  assert.strictEqual(at(), undefined, 'nothing added');
+  // not known (its CLI has not said, cannot, or said something that is neither): let through and usable, as before the board asked at all
+  for (const unknown of [null, undefined, 'yes', 1]) {
+    said = unknown;
+    assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'pro')]).ok, true, 'not known: ' + String(unknown));
+    const av = acc.availability(at());
+    assert.deepStrictEqual([av.usable, av.signedIn, av.installed, av.status], [true, null, true, '已安裝，額度未知'], String(unknown));
+    assert.strictEqual(acc.setQueue([item('claude', 'default')]).ok, true);
+  }
+  said = null;
+  assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'pro')]).ok, true);
+  assert.strictEqual(acc.nextItem().id, 'copilot:pro', 'the next to relay to');
+  // signed out since: said on its line, not the next to relay to, not switched to by hand - and still editable
+  said = false;
+  const out = acc.availability(at());
+  assert.deepStrictEqual([out.usable, out.signedIn, out.installed, out.status], [false, false, true, '未登入']);
+  assert.strictEqual(acc.nextItem(), null, 'not relayed to');
+  const sw = acc.switchItem('copilot:pro', 'manual');
+  assert.strictEqual(sw.ok, false);
+  assert.match(sw.error, /^Copilot 還沒登入：先到 設定 →「帳號」在 Copilot 那一列按「登入」$/);
+  assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'pro', false)]).ok, true, 'stopped though signed out');
+  assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'pro')]).ok, true, 'and started again: it was in the queue already');
+  assert.strictEqual(acc.setQueue([item('claude', 'default'), item('copilot', 'pro'), item('copilot', 'free')]).ok, false, 'its other plan is not added while signed out');
+  // signed in: usable, the next one, switched to
+  said = true;
+  const inn = acc.availability(at());
+  assert.deepStrictEqual([inn.usable, inn.signedIn], [true, true]);
+  assert.strictEqual(acc.nextItem().id, 'copilot:pro');
+  assert.strictEqual(acc.switchItem('copilot:pro', 'manual').ok, true);
+  // asking that throws is not known, not a refusal
+  const { acc: thrown } = setup({}, { copilot: true, copilotSignedIn: () => { throw new Error('no'); } });
+  assert.strictEqual(thrown.setQueue([item('claude', 'default'), item('copilot', 'free')]).ok, true);
+  // not installed: said as that, and its CLI is not asked at all
+  const { acc: none } = setup({}, { copilot: false, copilotSignedIn: () => { throw new Error('asked'); } });
+  assert.match(none.setQueue([item('claude', 'default'), item('copilot', 'free')]).error, /還沒裝 Copilot CLI/);
+  // Codex / Gemini signed out refuse nothing of Copilot
+  const { acc: other } = setup({}, { copilot: true, codex: true, gemini: true, codexSignedIn: () => false, geminiSignedIn: () => false, copilotSignedIn: () => true });
+  assert.strictEqual(other.setQueue([item('claude', 'default'), item('copilot', 'free')]).ok, true);
 });

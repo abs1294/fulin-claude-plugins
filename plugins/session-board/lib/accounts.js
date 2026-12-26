@@ -118,6 +118,8 @@ class Accounts {
     // The same for Gemini (2026-12-26; lib/whoami.js asks its CLI whether a conversation would open): only a known
     // "not signed in" makes a Gemini item unusable.
     this.geminiSignedIn = o.geminiSignedIn || (() => null);
+    // ...and for Copilot (2026-12-27; lib/whoami.js asks its headless server, auth.getStatus)
+    this.copilotSignedIn = o.copilotSignedIn || (() => null);
     this.onSwitch = o.onSwitch || (() => {});   // told the Claude account now in use (server.js: the board's own env; review 2026-12-10)
     // The platform whose link rules apply, injectable so the Windows copy path and the macOS
     // symlink path are both testable on either (2026-12-15). Sign-in is never touched on either:
@@ -208,7 +210,7 @@ class Accounts {
   // unknown is usable, said as unknown - cc-statusline may simply not have answered yet). Codex: installed,
   // signed in, and not used up by its gathered figures (cc-statusline reads its logs, 2026-12-19; unknown
   // or too-old figures are usable, said as unknown with their age, never estimated). Copilot/Gemini:
-  // installed, quota unknown (no source that does not need their credentials).
+  // installed, not known to be signed out, quota unknown (no source that does not need their credentials).
   availability(item) {
     if (!item) return { usable: false, status: '不在佇列裡', quotaKnown: false, fullest: null };
     if (item.provider !== 'claude') {
@@ -221,8 +223,10 @@ class Accounts {
       let cxIn = null; if (installed && item.provider === 'codex') try { cxIn = this.codexSignedIn(); } catch (e) {}
       let gmIn = null; if (installed && item.provider === 'gemini') try { gmIn = this.geminiSignedIn(); } catch (e) {}
       if (gmIn !== true && gmIn !== false) gmIn = null;
-      if (cxIn === false || gmIn === false) return { usable: false, status: '未登入', quotaKnown: false, fullest: null, installed: true, signedIn: false, credentialSwitch: false, planLabelOnly };
-      if (!installed) return { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, signedIn: item.provider === 'gemini' ? gmIn : cxIn, credentialSwitch: false, planLabelOnly };
+      let cpIn = null; if (installed && item.provider === 'copilot') try { cpIn = this.copilotSignedIn(); } catch (e) {}
+      if (cpIn !== true && cpIn !== false) cpIn = null;
+      if (cxIn === false || gmIn === false || cpIn === false) return { usable: false, status: '未登入', quotaKnown: false, fullest: null, installed: true, signedIn: false, credentialSwitch: false, planLabelOnly };
+      if (!installed) return { usable: false, status: '未安裝', quotaKnown: false, fullest: null, installed: false, signedIn: item.provider === 'gemini' ? gmIn : item.provider === 'copilot' ? cpIn : cxIn, credentialSwitch: false, planLabelOnly };
       let pq = null; try { pq = this.providerQuotaOf(item.provider); } catch (e) {}
       const full = pq ? this._fullest(pq) : null;
       const seenAt = pq && Number.isFinite(pq.seenAt) ? pq.seenAt : 0;
@@ -235,11 +239,11 @@ class Accounts {
       const fullSeenAt = full && Number.isFinite(full.seenAt) ? full.seenAt : seenAt;
       const fullAge = ageWord(fullSeenAt, this.now());
       const fullStale = !!fullSeenAt && this.now() - fullSeenAt > PROVIDER_STALE_MS;
-      // signedIn is what is actually known (Codex asked of its CLI; Copilot
-      // nobody asks, so null) -- never hard-written true because figures
+      // signedIn is what is actually known (each asked of its own CLI; null:
+      // no answer) -- never hard-written true because figures
       // exist: figures say who was signed in when they were gathered, and
       // stale ones do not even say that about now (2026-12-19 second review).
-      const signedIn = item.provider === 'codex' ? cxIn : item.provider === 'gemini' ? gmIn : null;
+      const signedIn = item.provider === 'codex' ? cxIn : item.provider === 'gemini' ? gmIn : item.provider === 'copilot' ? cpIn : null;
       // The figures are the signed-in plan's. A queue item naming another
       // known plan (Codex Plus signed in, this item is API key) is a
       // different intended sign-in: the current plan being used up must not
@@ -348,12 +352,12 @@ class Accounts {
       if (item.provider === 'claude' || had.has(item.id) || this.availability(item).installed) continue;
       return { ok: false, error: '這台電腦還沒裝 ' + ({ codex: 'Codex', copilot: 'Copilot', gemini: 'Gemini' }[item.provider] || item.provider) + ' CLI，裝好之後再加入佇列' };
     }
-    // ...nor a Codex / Gemini plan its CLI says is signed out: adding an account is signing it in (asked 2026-12-13,
-    // these two caught up 2026-12-26) - the page signs in first and the board adds the plan when that ends well
+    // ...nor a Codex / Copilot / Gemini plan its CLI says is signed out: adding an account is signing it in (asked
+    // 2026-12-13; Codex and Gemini caught up 2026-12-26, Copilot 2026-12-27) - the page signs in first and the board adds the plan when that ends well
     // (server.js addSignedIn). Not known is let through, and so is one already in the queue.
     for (const item of items) {
-      if ((item.provider !== 'codex' && item.provider !== 'gemini') || had.has(item.id) || this.availability(item).signedIn !== false) continue;
-      const name = item.provider === 'codex' ? 'Codex' : 'Gemini';
+      if ((item.provider !== 'codex' && item.provider !== 'gemini' && item.provider !== 'copilot') || had.has(item.id) || this.availability(item).signedIn !== false) continue;
+      const name = item.provider === 'codex' ? 'Codex' : item.provider === 'copilot' ? 'Copilot' : 'Gemini';
       // (an API key plan has no 登入並加入: its row says how the key is handed over - review 2026-12-27)
       return { ok: false, error: item.accountId === 'api-key'
         ? name + ' 還沒登入：這個方案用 API key。在 設定 →「帳號」按「＋ 加入帳號」選 ' + name + '，照那一列寫的把金鑰交給 ' + name + '，再按「重新檢查」'
@@ -379,9 +383,9 @@ class Accounts {
     // Used up does not block a hand switch, for any provider (2026-12-19
     // review): as with a Claude account, its window may have reset since the
     // figures. Only what cannot run at all is refused -- not installed, or
-    // Codex known to be signed out -- and the refusal says which.
+    // its CLI known to be signed out -- and the refusal says which.
     if (item.provider === 'codex' && (!av.installed || av.signedIn === false)) return { ok: false, error: av.installed ? (item.accountId === 'api-key' ? 'Codex 還沒登入：這個方案用 API key，先到 設定 →「帳號」照 Codex 那一列寫的把金鑰交給它' : 'Codex 還沒登入：先到 設定 →「帳號」在 Codex 那一列按「登入」') : '這台電腦還沒裝 Codex CLI，裝好登入後再切' };
-    if (item.provider === 'copilot' && !av.installed) return { ok: false, error: '這台電腦還沒裝 Copilot CLI，裝好登入後再切' };
+    if (item.provider === 'copilot' && (!av.installed || av.signedIn === false)) return { ok: false, error: av.installed ? 'Copilot 還沒登入：先到 設定 →「帳號」在 Copilot 那一列按「登入」' : '這台電腦還沒裝 Copilot CLI，裝好登入後再切' };
     if (item.provider === 'gemini' && (!av.installed || av.signedIn === false)) return { ok: false, error: av.installed ? (item.accountId === 'api-key' ? 'Gemini 還沒登入：這個方案用 API key，先到 設定 →「帳號」照 Gemini 那一列寫的把金鑰交給它' : 'Gemini 還沒登入：先到 設定 →「帳號」在 Gemini 那一列按「登入」') : '這台電腦還沒裝 Gemini CLI，裝好登入後再切' };
     if (item.provider === 'claude' && !av.signedIn) return { ok: false, error: '「' + item.label + '」還沒登入：先到 設定 →「帳號」按「登入」' };
     // Before the switch lands (2026-12-15): copied settings/CLAUDE.md and the MCP section catch up,

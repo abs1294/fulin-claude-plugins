@@ -3749,6 +3749,21 @@ function envFrom(sources, scopes) {
 // provider: whose process it is. The MCP secrets below are Gemini's alone
 // (review 2026-12-20: every provider's turn, and the board's monitors, got
 // them - a secret of a Gemini MCP server in Codex's and Copilot's process).
+// What a CLI the board starts outside any conversation runs in - asked whether it is signed in, signed in from the
+// board: the board's own environment and the env of the personal Claude settings, which is what its conversations
+// get (lib/chat.js) less a project's own settings - there is no folder here. PATH stays the board's, as there.
+// (review 2026-12-27: a token or a provider address kept in the Claude settings env ran the conversations, while
+// the look at whether that CLI is signed in, made in the board's bare environment, said it was not - and a plan
+// known to be signed out is not added to the queue, relayed to or switched to.)
+function cliEnv(homeDir, provider, base) {
+  const own = base || process.env;
+  let extra = {};
+  try { extra = envFor(homeDir, '', provider) || {}; } catch (e) { extra = {}; }
+  if (!Object.keys(extra).length) return own;
+  const env = Object.assign({}, own, extra);
+  env.PATH = own.PATH;
+  return env;
+}
 function envFor(homeDir, cwd, provider) {
   const env = envFrom(settingsSources(homeDir, cwd || ''), ['personal', 'project', 'local']).env;
   if (provider !== 'gemini') return env;
@@ -7237,7 +7252,7 @@ module.exports = {
   parseFrontmatter, toCopilotAgent, toCodexAgent, toGeminiAgent,
   toCodexCommandSkill, toCopilotPrompt, toGeminiCommand, toAgentsMd, convertHooks, copilotTrusts, copilotOwnRun, COPILOT_OWN_WORDS, copilotOwnUnwritten, copilotOwnSay, boardFires, copilotMcpTrust, copilotMcpTrustLine, underFolder, shimCommand, HOOK_EVENTS, SHIM_SOURCE, MARK, convertMcp, syncMcp, removeMcpSeed, mcpAbove, MCP_ABOVE_TEXT, respellManifest, insideFolder, boardWroteMcpFile, claudeProjectEntry,
   hookSources, TOOL_MAP, CLAUDE_TOOLS, normalizeToolName, parseToolList, toolSpecMatches, toolSpecMatchesWide, samePath, normPathKey, tomlString, bashCommands, segmentMatchesScope, agentRestrictions, resolveRoot, shellResolve,
-  expandImports, envFor, geminiEnvKey, argsHoldSecret, mcpLiteralSecret, OPEN_WORDS, gitHoldsAsIs, gitRels, gitFoldsCase, mcpSourceHeld, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
+  expandImports, envFor, cliEnv, geminiEnvKey, argsHoldSecret, mcpLiteralSecret, OPEN_WORDS, gitHoldsAsIs, gitRels, gitFoldsCase, mcpSourceHeld, localInjection, mapModel, MODEL_MAP, MODEL_TIERS, modelTier, modelNote, claimNames, sanitizeName, mdSources,
   projectPluginRoots, projectMdSources, projectSkillSources, personalSkillNames, scanSkills,
   settingsSources, permissionGuard, gitInfo, gitExclude, gitTracked, styleSection, codexSkillBudget, CODEX_SKILL_BUDGET_MAX,
   Memory, memoryFolderPlan, memoryInside, gitIgnoredNow, openToGit, openKind, gitListed, gitRules, PluginParts, sourceOfPath, boardProductOrigin, listNativeSkills, listNativeAgents, listNativeCommands, PROVIDER_WORD, partsCollect, partsRoots, binPathFor, monitorSpecs, snapshotPlugin, snapshotInfo, pluginSnapshotInfo, effectiveRoot, readsTranscript, SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES,

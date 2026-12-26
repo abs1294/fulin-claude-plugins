@@ -40,7 +40,12 @@ const Codex = require('./codex');   // the CLI search, spawn options, string cap
 
 const BIN = process.env.SESSION_BOARD_COPILOT || 'copilot';
 // No full stop at the end, as Codex's hint (2026-12-11): the page joins its next sentence on.
-const INSTALL_HINT = '這台電腦還沒裝 Copilot CLI。安裝：npm install -g @github/copilot，裝好後在終端機打 copilot 登入（免費版也可以），再回來看板';
+const INSTALL_HINT = '這台電腦還沒裝 Copilot CLI。安裝：npm install -g @github/copilot，裝好後回看板，到 設定 →「帳號」登入 Copilot（免費版也可以）';
+// A message sent while Copilot is signed out (measured 2026-12-27, GitHub Copilot CLI 1.0.129: session.create opens
+// all the same, and the turn ends with session.error {errorType: 'authentication', errorCode: 'no_account', message:
+// 'This session is not signed in.', remediation: 'sign_in'}): said as where to sign in, not in Copilot's English.
+const SIGN_IN_HINT = 'Copilot 還沒登入：到 設定 →「帳號」在 Copilot 那一列按「登入」，再把訊息送一次';
+const signedOutError = (d) => !!d && typeof d === 'object' && (d.remediation === 'sign_in' || (d.errorType === 'authentication' && d.errorCode === 'no_account'));
 
 // Where the copilot executable is, or '' when it is not installed - Codex's PATH search, shared
 // (lib/codex.js findBin over lib/pluginfit.js, including copilot.cmd on Windows; spawnPlan says how
@@ -393,6 +398,7 @@ function normalize(e, pending = new Map()) {
     case 'session.error':
     case 'assistant.error':
     case 'error': {
+      if (signedOutError(d)) return [{ type: 'error', text: SIGN_IN_HINT, quotaExhausted: false }];
       const text = str(d.message || e.message || errText(d.error), 1000) || 'Copilot 出錯了';
       return [{ type: 'error', text, quotaExhausted: isQuotaError(text) }];
     }
@@ -781,4 +787,4 @@ function syncSkills(homeDir) {
   return Codex.syncSkills(homeDir);
 }
 
-module.exports = { BIN, INSTALL_HINT, findCopilot, spawnPlan, argsFor, sessionParams, sendParams, frame, parseFrame, approvalCard, approvalDecision, accessDecision, autoApproves, isShellTool, keepsShellPlace, insideFolder, pathPlace, noteBoardOk, normalize, isQuotaError, isQuotaWarning, syncSkills };
+module.exports = { BIN, INSTALL_HINT, SIGN_IN_HINT, signedOutError, findCopilot, spawnPlan, argsFor, sessionParams, sendParams, frame, parseFrame, approvalCard, approvalDecision, accessDecision, autoApproves, isShellTool, keepsShellPlace, insideFolder, pathPlace, noteBoardOk, normalize, isQuotaError, isQuotaWarning, syncSkills };

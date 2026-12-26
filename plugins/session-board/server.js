@@ -46,8 +46,10 @@ const { Accounts, planMismatchOf } = require('./lib/accounts');   // the account
 const { AccountLogin } = require('./lib/acctlogin');   // signing an account in from the board (2026-12-13)
 const { CodexLogin } = require('./lib/codexlogin');   // signing Codex in from the board (2026-12-14)
 const { GeminiLogin } = require('./lib/geminilogin');   // and Gemini (2026-12-26)
+const { CopilotLogin } = require('./lib/copilotlogin');   // and Copilot (2026-12-27)
 // a Google Cloud project ID (not its number): 6-30 of a-z, 0-9 and -, a letter first; an older one may carry its domain first
 const GEMINI_PROJECT = /^(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+const Portability = require('./lib/portability');   // the env of the Claude settings, for the CLIs asked and signed in outside a conversation (cliEnv below)
 const { WhoAmI } = require('./lib/whoami');   // who is signed in where: the email and plan shown (2026-12-14)
 const Relay = require('./lib/relay');
 const Handoff = require('./lib/handoff');   // cross-provider relay: summary + continuation conversation (2026-12-11)
@@ -679,6 +681,7 @@ function createServer(token, port, deps = {}) {
     // a Codex known to be signed out is not relayed to (2026-12-14); `who` is made below - asked later only
     codexSignedIn: () => { const w = who.codex(); return w ? !!w.loggedIn : null; },
     geminiSignedIn: () => { const w = geminiWho(); return w ? !!w.loggedIn : null; },   // and Gemini (2026-12-26; geminiWho below: not asked on every look)
+    copilotSignedIn: () => { const w = copilotWho(); return w ? !!w.loggedIn : null; },   // and Copilot (2026-12-27; copilotWho below: not asked on every look either)
     // (and the conversations kept running for a schedule are taken over now, not at the next look a minute later - lib/chat.js _reap)
     onSwitch: (e) => { useAccount(e); try { channels._reap(); } catch (x) {} },
   });
@@ -703,31 +706,44 @@ function createServer(token, port, deps = {}) {
   });
   // who is signed in: each Claude account's email and plan, and Codex's (lib/whoami.js) - asked of the CLIs
   // themselves, kept a few minutes. The default account is asked in the env the board started with ('').
+  // What Codex / Copilot / Gemini are asked in, and signed in from the board in: what their conversations start with
+  // (the board's environment and the env of the personal Claude settings - lib/portability.js cliEnv), so the answer
+  // is about the CLI the conversations will run. (channels is made further down: only read when a CLI is started.)
+  const cliEnv = (provider) => { let home = os.homedir(); try { home = channels.homeDir || home; } catch (e) {} return Portability.cliEnv(home, provider); };
   // (tests, noTimers: nothing is asked of the CLIs of the machine running them unless a who is handed in)
-  const who = deps.who || (deps.noTimers ? { claude: () => null, codex: () => null, gemini: () => null, settle: () => Promise.resolve(), forget() {}, forgetClaude() {} } : null) || new WhoAmI({
+  const who = deps.who || (deps.noTimers ? { claude: () => null, codex: () => null, gemini: () => null, copilot: () => null, settle: () => Promise.resolve(), forget() {}, forgetClaude() {} } : null) || new WhoAmI({
     claudeStatus: (dir) => acctLogin.status(dir),
-    codexBin: () => codexBin(), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args),
+    codexBin: () => codexBin(), codexEnv: () => cliEnv('codex'), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args),
     geminiBin: () => geminiBin(), geminiEnv: () => geminiEnv(),
+    copilotBin: () => copilotBin(), copilotEnv: () => cliEnv('copilot'),
   });
   // signing Codex in from the board (lib/codexlogin.js, 2026-12-14): Codex's device code, typed on any device
   const cxLogin = deps.cxLogin || new CodexLogin({
-    codexBin: () => codexBin(), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args),
+    codexBin: () => codexBin(), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args), env: () => cliEnv('codex'),
   });
   // signing Gemini in from the board (lib/geminilogin.js, 2026-12-26): Google's page gives a code, pasted on any device.
   // The Google Cloud project a company / Code Assist account needs is a pref (geminiProject), handed to every Gemini
   // the board starts - the sign-in, the look at whether it is signed in, and the conversations (lib/chat.js).
-  const geminiEnv = () => { let id = ''; try { id = pref('geminiProject'); } catch (e) {} return id && !process.env.GOOGLE_CLOUD_PROJECT && !process.env.GOOGLE_CLOUD_PROJECT_ID ? Object.assign({}, process.env, { GOOGLE_CLOUD_PROJECT: id }) : process.env; };
+  const geminiEnv = () => { const env = cliEnv('gemini'); let id = ''; try { id = pref('geminiProject'); } catch (e) {} return id && !env.GOOGLE_CLOUD_PROJECT && !env.GOOGLE_CLOUD_PROJECT_ID ? Object.assign({}, env, { GOOGLE_CLOUD_PROJECT: id }) : env; };
   const gmLogin = deps.gmLogin || new GeminiLogin({
     geminiBin: () => geminiBin(), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args), env: () => geminiEnv(), cwd: () => os.homedir(),
   });
-  // Adding a Codex / Gemini plan is signing it in (asked 2026-12-13 for every kind; these two caught up 2026-12-26):
+  // signing Copilot in from the board (lib/copilotlogin.js, 2026-12-27): GitHub's device code, typed on any device
+  const cpLogin = deps.cpLogin || new CopilotLogin({
+    copilotBin: () => copilotBin(), spawnPlan: (bin, args) => Codex.spawnPlan(bin, args), env: () => cliEnv('copilot'),
+  });
+  // Adding a Codex / Copilot / Gemini plan is signing it in (asked 2026-12-13 for every kind; Codex and Gemini caught up
+  // 2026-12-26, Copilot 2026-12-27):
   // login 'start' may carry add {accountId} - the plan to put at the end of the queue once that sign-in has ended
   // well. Cancelled or failed: nothing is added. What came of it rides on the job's view (added / addError). For
   // Gemini so does whether a conversation really opens now: Google can be signed in and Gemini still refuse (a
   // company account with no Google Cloud project) - the job then reads failed, with the field for the project,
   // and nothing is added; the same when its CLI gives no answer in time. Until that is known the job reads checking.
   const pendingAdd = {}, loginAfter = new Map();   // provider -> {job, accountId}; 'provider:job' -> laid over the done job's view
-  let gmChecking = '';   // the Gemini job signed in at Google and now being asked whether a conversation opens ('' = none)
+  // the job whose sign-in has ended and is now being checked, by provider ('' = none) - Gemini: signed in at Google,
+  // asked whether a conversation opens; Copilot: signed in at GitHub, asked whether its CLI says so
+  const checking = { gemini: '', copilot: '' };
+  const COPILOT_ANSWER_MS = 20000;
   const GEMINI_ANSWER_MS = 75000;   // how long the look after a sign-in waits (whoami.js geminiAnswer gives Gemini nearly all of it)
   const setAfter = (provider, id, a) => { const k = provider + ':' + id; loginAfter.delete(k); loginAfter.set(k, a); while (loginAfter.size > 20) loginAfter.delete(loginAfter.keys().next().value); };
   const loginView = (L, provider, id) => { const v = L.view(id), a = v && v.state === 'done' ? loginAfter.get(provider + ':' + id) : null; return a ? Object.assign({}, v, a) : v; };
@@ -739,17 +755,18 @@ function createServer(token, port, deps = {}) {
   const NO_PLAN = (name) => ({ ok: false, error: '找不到要加入的這個 ' + name + ' 方案，重新整理頁面再試一次' });
   const startWith = (L, provider, add) => {
     const want = addWanted(provider, add);
-    if (want === false) return NO_PLAN(provider === 'codex' ? 'Codex' : 'Gemini');
+    if (want === false) return NO_PLAN(PROVIDER_WORD[provider]);
     // one sign-in adds one plan: a second page asking the sign-in under way to add another plan is told, not let
     // take the first one's place (review 2026-12-26)
-    // (...and so is a Gemini sign-in Google has taken, while Gemini is asked whether a conversation opens: its job has
-    // ended for lib/geminilogin.js, yet what it adds is not settled - a start then is given that job, not a new one)
+    // (...and so is a sign-in that has ended and is being checked - Gemini asked whether a conversation opens, Copilot
+    // whether it says it is signed in: its job has ended for the sign-in's own module, yet what it adds is not settled -
+    // a start then is given that job, not a new one)
     const on = L.active && L.active(), cur = pendingAdd[provider];
-    const chk = provider === 'gemini' && !on && gmChecking && (loginAfter.get('gemini:' + gmChecking) || {}).state === 'checking' ? gmChecking : '';
+    const chk = !on && checking[provider] && (loginAfter.get(provider + ':' + checking[provider]) || {}).state === 'checking' ? checking[provider] : '';
     const live = on ? on.id : chk;
     if (want && live && cur && cur.job === live && cur.accountId !== want.accountId) {
       const other = accounts.sourcesView().find((i) => i.provider === provider && i.accountId === cur.accountId);
-      return { ok: false, error: '另一個頁面正在登入並加入「' + (other ? other.display : provider === 'codex' ? 'Codex' : 'Gemini') + '」。等它登入完或在那邊按取消，再加這一個' };
+      return { ok: false, error: '另一個頁面正在登入並加入「' + (other ? other.display : PROVIDER_WORD[provider]) + '」。等它登入完或在那邊按取消，再加這一個' };
     }
     if (chk) { if (want) pendingAdd[provider] = { job: chk, accountId: want.accountId }; return { ok: true, job: loginView(L, provider, chk), already: true }; }
     const r = L.start();
@@ -769,8 +786,22 @@ function createServer(token, port, deps = {}) {
   };
   const signedInFrom = (provider, id) => {
     who.forget(provider);
-    if (provider !== 'gemini') return setAfter(provider, id, addSignedIn(provider, id));
-    setAfter('gemini', id, { state: 'checking' }); gmChecking = id;
+    if (provider === 'codex') return setAfter(provider, id, addSignedIn(provider, id));
+    if (provider === 'copilot') {
+      // `copilot login` ending well was not seen with a real account (the code has to be typed at GitHub by its owner):
+      // what counts is what the CLI says right after - only a Copilot that says it is signed in is done, and added
+      setAfter('copilot', id, { state: 'checking' }); checking.copilot = id;
+      Promise.resolve().then(() => (who.copilotAnswer ? who.copilotAnswer(COPILOT_ANSWER_MS) : who.copilot ? who.copilot() : null)).catch(() => null).then((w) => {
+        if (w && w.loggedIn === true) return setAfter('copilot', id, Object.assign({ state: 'done' }, addSignedIn('copilot', id)));
+        dropAdd('copilot', id);
+        setAfter('copilot', id, { state: 'failed', error: w && w.loggedIn === false
+          ? 'GitHub 那邊登入完成了，但 Copilot 還是說沒登入，看板沒有當成登入完成。按「再試一次」；還是一樣的話，在終端機跑 copilot login 看它怎麼說'
+          : 'GitHub 那邊登入完成了，但問不到 Copilot 認不認得這個登入，看板不能確定它能用，所以沒有當成登入完成。回到方案清單按「重新檢查」，或按「再試一次」重新登入' });
+      }).catch(() => { dropAdd('copilot', id); setAfter('copilot', id, { state: 'failed', error: '登入後確認 Copilot 能不能用的時候出了錯，按「再試一次」' }); })
+        .then(() => { if (checking.copilot === id) checking.copilot = ''; });
+      return;
+    }
+    setAfter('gemini', id, { state: 'checking' }); checking.gemini = id;
     Promise.resolve().then(() => (who.geminiAnswer ? who.geminiAnswer(GEMINI_ANSWER_MS) : who.gemini ? who.gemini() : null)).catch(() => null).then((w) => {
       // Only a Gemini that says a conversation opens is done, and added (review 2026-12-26: no answer in time, or one
       // not understood, was taken for signed in). Signed out, in want of a project, or not known: the job reads failed
@@ -786,14 +817,15 @@ function createServer(token, port, deps = {}) {
             ? 'Google 那邊登入好了，但 Gemini 還沒回答開不開得了對話，它的程式就結束了' + (said.text ? '（' + said.text + '）' : '') + '。看板不能確定它能用，所以沒有當成登入完成。按「再試一次」重新確認'
             : 'Google 那邊登入好了，但 Gemini 等了一分多鐘都沒有回答開不開得了對話，看板不能確定它能用，所以沒有當成登入完成。按「再試一次」重新確認' });
     }).catch(() => { dropAdd('gemini', id); setAfter('gemini', id, { state: 'failed', kind: '', error: '登入後確認 Gemini 能不能用的時候出了錯，按「再試一次」' }); })
-      .then(() => { if (gmChecking === id) gmChecking = ''; });
+      .then(() => { if (checking.gemini === id) checking.gemini = ''; });
   };
   cxLogin.onSignedIn = (id) => signedInFrom('codex', id);   // (set here, so a stand-in handed in by a test is told the same way)
   gmLogin.onSignedIn = (id) => signedInFrom('gemini', id);
+  cpLogin.onSignedIn = (id) => signedInFrom('copilot', id);
   // a sign-in still waiting ends with the board: its program stopped, the folder put aside for it removed
   // ...and so does an app-server still up from asking who is signed in (whoami.js stop)
   const { together: endTogether } = require('./lib/endtree');   // both in one go, as the board exits
-  const stopSignIns = () => { for (const L of [acctLogin, cxLogin, gmLogin]) { try { const j = L.active && L.active(); if (j) L.cancel(j.id, true); } catch (e) {} } try { if (who.stop) who.stop(); } catch (e) {} };
+  const stopSignIns = () => { for (const L of [acctLogin, cxLogin, gmLogin, cpLogin]) { try { const j = L.active && L.active(); if (j) L.cancel(j.id, true); } catch (e) {} } try { if (who.stop) who.stop(); } catch (e) {} };
   // Whether Gemini is signed in is asked by starting its whole CLI (seconds, and its MCP servers with it), so not on
   // every look (review 2026-12-26: the quota poll asked every few minutes for a Gemini that was merely installed).
   // While the account settings are open - they say so: GET /api/accounts?who=1 (sent again every little while as long
@@ -803,6 +835,16 @@ function createServer(token, port, deps = {}) {
   let gmLooked = 0;
   const GM_LOOK_MS = 2 * 60 * 1000;
   const gmLook = () => { gmLooked = Date.now(); };
+  // Copilot answers in about a second, and is asked as Codex is - but not for one that is merely installed: only while
+  // it is in the queue or the account settings are being looked at (any GET /api/accounts?who=1, and what is pressed
+  // there). Otherwise what was last heard is shown.
+  let acctLooked = 0;
+  const acctLook = () => { acctLooked = Date.now(); };
+  const copilotWho = () => {
+    if (!who.copilot) return null;
+    if (Date.now() - acctLooked < GM_LOOK_MS || accounts.state.queue.some((i) => i.provider === 'copilot')) return who.copilot();
+    return who.copilotKept ? who.copilotKept() : null;
+  };
   const geminiWho = () => {
     if (!who.gemini) return null;
     if (Date.now() - gmLooked < GM_LOOK_MS) return who.gemini({ soon: true });
@@ -810,7 +852,7 @@ function createServer(token, port, deps = {}) {
     return who.geminiKept ? who.geminiKept() : null;
   };
   const whoDir = (id) => (id && id !== 'default' ? accounts.profileDir(id) : '');
-  const withWho = (x) => Object.assign({}, x, { who: x.provider === 'codex' ? who.codex() : x.provider === 'gemini' ? geminiWho() : !x.provider || x.provider === 'claude' ? who.claude(whoDir(x.provider === 'claude' ? x.accountId : x.id)) : null });   // Copilot: no sign-in asked (2026-12-18); Gemini: geminiWho above (2026-12-26); no provider = a Claude account row
+  const withWho = (x) => Object.assign({}, x, { who: x.provider === 'codex' ? who.codex() : x.provider === 'gemini' ? geminiWho() : x.provider === 'copilot' ? copilotWho() : !x.provider || x.provider === 'claude' ? who.claude(whoDir(x.provider === 'claude' ? x.accountId : x.id)) : null });   // Copilot: copilotWho above (2026-12-27); Gemini: geminiWho above (2026-12-26); no provider = a Claude account row
   // a confirmed relay: {id, from, to, phase, kind, done, total, title, result, error, at (when it ended)}.
   // id: this relay's own, so the page says its end once however its looks come back (review 2026-12-10)
   let relayJob = null;
@@ -1799,6 +1841,7 @@ function createServer(token, port, deps = {}) {
     // (2026-12-21 review)
     providerQuota: quota().providerQuota,
     geminiProject: pref('geminiProject'),   // what the Gemini sign-in form starts with
+    signIns: ['codex', 'gemini', 'copilot'],   // whose sign-in this board asks about and can do (the page is the newest on disk; a board from before one of them does not name it)
     sharedSync: accounts.sharedSync || [], assetSummary: assetSummary() };   // copied settings/MCP reconciled at start and before a switch; conflicts are said in settings (2026-12-15)
   };
 
@@ -2760,7 +2803,7 @@ function createServer(token, port, deps = {}) {
         }
         if (p === '/api/authrules') return send(res, 200, { ok: true, rules: AuthRules.list(config.value), over: AuthRules.overLimit(config.value) });
         // (a first look waits a moment for who is signed in, so the emails are there on the first draw)
-        if (p === '/api/accounts') { if (url.searchParams.get('who') && url.searchParams.get('only') !== 'codex') gmLook(); accountsView(); return who.settle(4000).then(() => send(res, 200, Object.assign({ ok: true }, accountsView()))); }   // (?who=1: the account settings are open - geminiWho above)
+        if (p === '/api/accounts') { if (url.searchParams.get('who')) { acctLook(); if (url.searchParams.get('only') !== 'codex') gmLook(); } accountsView(); return who.settle(4000).then(() => send(res, 200, Object.assign({ ok: true }, accountsView()))); }   // (?who=1: the account settings are open - geminiWho above)
         // The asset ledger (2026-12-18): every Claude asset, per-provider status
         if (p === '/api/assets') {
           // project layer: the folder of the most recent board conversation,
@@ -3703,12 +3746,13 @@ function createServer(token, port, deps = {}) {
       // crossing to Codex hands each active conversation over with a summary (lib/handoff.js).
       if (p === '/api/accounts') {
         let r;
-        if (typeof body.login === 'string' || Array.isArray(body.queue) || typeof body.recheck === 'string') gmLook();   // pressed in the account settings (geminiWho above)
+        if (typeof body.login === 'string' || Array.isArray(body.queue) || typeof body.recheck === 'string') { gmLook(); acctLook(); }   // pressed in the account settings (geminiWho, copilotWho above)
         // signing in from the board (2026-12-13): login 'start' (accountId: sign that one in again; none:
         // a new account, made only when the sign-in ends well) / 'look' / 'code' (from the sign-in page,
         // typed on another device) / 'cancel'. The job is sent back with the view, so one look draws both.
         // provider 'codex': Codex's own sign-in (lib/codexlogin.js, 2026-12-14) - start / look / cancel, no code
-        // provider 'codex' | 'gemini', start with add {accountId}: that plan joins the queue when the sign-in ends well
+        // provider 'copilot': GitHub's device code through Copilot's own CLI (lib/copilotlogin.js, 2026-12-27) - start / look / cancel
+        // provider 'codex' | 'copilot' | 'gemini', start with add {accountId}: that plan joins the queue when the sign-in ends well
         // provider 'gemini': Google's sign-in through Gemini's own CLI (lib/geminilogin.js) - start (project: the Google
         // Cloud project to use from now on, '' to use none; left out = unchanged) / look / code / cancel
         if (typeof body.login === 'string' && body.provider === 'gemini') {
@@ -3717,18 +3761,26 @@ function createServer(token, port, deps = {}) {
             const proj = typeof body.project === 'string' ? body.project.trim() : null;
             if (proj !== null && !PREFS.geminiProject.ok(proj)) r = { ok: false, error: 'Google Cloud 專案 ID 的格式不對：' + PREFS.geminiProject.why };
             else if (addWanted('gemini', body.add) === false) r = NO_PLAN('Gemini');
-            else { if (proj !== null && proj !== pref('geminiProject')) { config.setValue('geminiProject', proj); who.forget('gemini'); gmChecking = ''; } r = startWith(gmLogin, 'gemini', body.add); }   // (gmChecking: a look still on its way was asked with the old project - not the sign-in to join)
+            else { if (proj !== null && proj !== pref('geminiProject')) { config.setValue('geminiProject', proj); who.forget('gemini'); checking.gemini = ''; } r = startWith(gmLogin, 'gemini', body.add); }   // (checking: a look still on its way was asked with the old project - not the sign-in to join)
           }
           else r = body.login === 'look' ? (gmLogin.view(lj) ? { ok: true, job: loginView(gmLogin, 'gemini', lj) } : { ok: false, error: '這個登入已經結束，請重新按登入' })
             : body.login === 'code' ? gmLogin.code(lj, body.code)
-            : body.login === 'cancel' ? (dropAdd('gemini', lj), gmChecking === lj && (gmChecking = ''), gmLogin.cancel(lj))   // (cancelled while being checked: the next start is a new sign-in)
+            : body.login === 'cancel' ? (dropAdd('gemini', lj), checking.gemini === lj && (checking.gemini = ''), gmLogin.cancel(lj))   // (cancelled while being checked: the next start is a new sign-in)
             : { ok: false, error: '不認得的登入動作' };
         }
-        // recheck 'codex' | 'gemini': ask its CLI again, now, whether it is signed in - for a sign-in made outside the
+        // recheck 'codex' | 'copilot' | 'gemini': ask its CLI again, now, whether it is signed in - for a sign-in made outside the
         // board (an API key, a terminal) and for a CLI that gave no answer; the answer comes with the next looks
         else if (typeof body.recheck === 'string') {
-          if (body.recheck !== 'codex' && body.recheck !== 'gemini') r = { ok: false, error: '只能重新檢查 Codex 或 Gemini' };
+          if (!['codex', 'copilot', 'gemini'].includes(body.recheck)) r = { ok: false, error: '只能重新檢查 Codex、Copilot 或 Gemini' };
           else { who.forget(body.recheck); r = { ok: true }; }
+        }
+        // provider 'copilot': GitHub's device code through Copilot's own CLI (lib/copilotlogin.js) - start / look / cancel
+        else if (typeof body.login === 'string' && body.provider === 'copilot') {
+          const lj = typeof body.job === 'string' ? body.job : '';
+          r = body.login === 'start' ? startWith(cpLogin, 'copilot', body.add)
+            : body.login === 'look' ? (cpLogin.view(lj) ? { ok: true, job: loginView(cpLogin, 'copilot', lj) } : { ok: false, error: '這個登入已經結束，請重新按登入' })
+            : body.login === 'cancel' ? (dropAdd('copilot', lj), checking.copilot === lj && (checking.copilot = ''), cpLogin.cancel(lj))
+            : { ok: false, error: '不認得的登入動作' };
         }
         else if (typeof body.login === 'string' && body.provider === 'codex') {
           const lj = typeof body.job === 'string' ? body.job : '';

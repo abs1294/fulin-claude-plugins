@@ -194,3 +194,26 @@ test('a sign-in waiting ends with the board, which exits right after (Codex, and
     assert.strictEqual(alive, false, which + ': still running after the board went');
   }
 });
+
+test('Codex is started as it always was: its input a pipe left open, in the board\'s own environment unless one is handed in (the sign-in is shared with Copilot - lib/copilotlogin.js)', () => {
+  const a = make();
+  a.L.start();
+  assert.deepStrictEqual(a.calls[0].opts.stdio, ['pipe', 'pipe', 'pipe']);
+  assert.ok(!('env' in a.calls[0].opts), 'no env named: the board\'s own');
+  assert.ok(!a.calls[0].opts.detached);
+  const b = make({ env: () => ({ PATH: 'p', CODEX_HOME: 'C:/made-up/codex' }) });
+  b.L.start();
+  assert.deepStrictEqual(b.calls[0].opts.env, { PATH: 'p', CODEX_HOME: 'C:/made-up/codex' }, 'the one handed in (server.js cliEnv: what its conversations start with)');
+});
+
+test('what Codex prints is read without the escapes of the colours\' kind that are not colours (ESC [ ... and a letter: the cursor, clearing a line)', () => {
+  const { L, procs } = make();
+  const r = L.start();
+  // the link and the code, each with one of them right behind it
+  procs[0].stdout.emit('data', 'Open this link in your browser\n\u001b[2Khttps://auth.openai.com/codex/device\u001b[K\n\nEnter this one-time code (expires in 15 minutes)\n\u001b[2K   AB12-CD3EF\u001b[K\n');
+  assert.deepStrictEqual([L.view(r.job.id).url, L.view(r.job.id).code], ['https://auth.openai.com/codex/device', 'AB12-CD3EF']);
+  // and the line given as the reason
+  procs[0].stderr.emit('data', '\u001b[?25l\u001b[2K\u001b[1;31mError logging in with device code: device code expired\u001b[0m\u001b[?25h\n');
+  procs[0].emit('exit', 1);
+  assert.strictEqual(L.view(r.job.id).error, 'Codex 沒登入成功：Error logging in with device code: device code expired');
+});

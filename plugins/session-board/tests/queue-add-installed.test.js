@@ -26,7 +26,7 @@ const out = {
   Notify: { register: () => ({ ok: true }), unregister: () => ({ ok: true }), isRegistered: () => false, ownChainPresent: () => false },
   shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
 };
-test('a CLI not installed cannot be added to the queue; after 重新檢查 finds it, it can', async (t) => {
+test('a CLI not installed cannot be added to the queue; after 重新檢查 finds it (and it says it is signed in), it can', async (t) => {
   if (!pw) return t.skip('no playwright');
   let b, server, bin = '';
   for (const o of [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw.chromium.launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
@@ -34,7 +34,11 @@ test('a CLI not installed cannot be added to the queue; after 重新檢查 finds
   try {
     const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels.json'), { spawn: out.spawn, transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir) });
     const port = await require('./_tmp').freePort();
-    server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, copilotBin: () => bin, codexBin: () => '', geminiBin: () => '', remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
+    // Adding a Copilot plan is signing it in (0.106.16): found is not enough - 加入佇列 is there once the CLI says it is
+    // signed in. This one says so as soon as it is on the computer; what a signed-out one gets is tests/copilotlogin-page.test.js.
+    const cp = () => (bin ? { loggedIn: true, kind: '沿用 gh 的登入', email: 'octo-test', plan: '' } : null);
+    const who = { claude: () => null, codex: () => null, gemini: () => null, copilot: cp, copilotKept: cp, copilotAnswer: () => Promise.resolve(cp()), settle: () => Promise.resolve(), forget() {}, forgetClaude() {} };
+    server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, who, copilotBin: () => bin, codexBin: () => '', geminiBin: () => '', remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
     await new Promise((r) => server.listen(port, '127.0.0.1', r));
     const ctx = await b.newContext({ viewport: { width: 1300, height: 844 }, serviceWorkers: 'block' });
     await ctx.addInitScript(() => { try { localStorage.setItem('sb.tour', '1'); } catch (e) {} });
@@ -62,6 +66,8 @@ test('a CLI not installed cannot be added to the queue; after 重新檢查 finds
     bin = '/fake/copilot';
     await again.evaluate((x) => x.click());
     await add.waitFor({ state: 'attached', timeout: 10000 });
+    assert.match(await add.evaluate((x) => x.closest('.auth-row').textContent), /登入：octo-test（沿用 gh 的登入）/, 'and as whom it is signed in is under its name');
+    assert.strictEqual(await p.locator('button[aria-label="登入並加入：Copilot · Free"]').count(), 0, 'signed in already: no sign-in asked for');
     await add.evaluate((x) => x.click());
     await p.waitForFunction(async () => ((await api('/api/accounts')).data.queue || []).some((i) => i.id === 'copilot:free'), null, { timeout: 10000 });
     assert.deepStrictEqual(errs, [], 'no page errors');

@@ -4002,7 +4002,7 @@ test('Gemini is asked whether it is signed in only while the account settings ar
     asked.length = 0;
     await call('GET', null, '/api/quota');
     assert.ok(asked.every((a) => a === 'soon'), JSON.stringify(asked));
-    // 重新檢查: what is kept is dropped, so the next looks ask afresh; only for the two the board can ask
+    // 重新檢查: what is kept is dropped, so the next looks ask afresh; only for the three the board can ask
     forgot.length = 0;
     r = await on({ recheck: 'gemini' });
     assert.ok(r.status === 200 && r.json.ok === true && Array.isArray(r.json.sources), JSON.stringify(r.json).slice(0, 200));
@@ -4010,8 +4010,10 @@ test('Gemini is asked whether it is signed in only while the account settings ar
     r = await on({ recheck: 'codex' });
     assert.deepStrictEqual([r.status, forgot], [200, ['gemini', 'codex']]);
     r = await on({ recheck: 'copilot' });
-    assert.ok(r.status === 400 && /只能重新檢查 Codex 或 Gemini/.test(r.json.error), JSON.stringify(r.json).slice(0, 200));
-    assert.deepStrictEqual(forgot, ['gemini', 'codex'], 'nothing dropped for anything else');
+    assert.deepStrictEqual([r.status, forgot], [200, ['gemini', 'codex', 'copilot']]);
+    r = await on({ recheck: 'claude' });
+    assert.ok(r.status === 400 && /只能重新檢查 Codex、Copilot 或 Gemini/.test(r.json.error), JSON.stringify(r.json).slice(0, 200));
+    assert.deepStrictEqual(forgot, ['gemini', 'codex', 'copilot'], 'nothing dropped for anything else');
     // ── one sign-in adds one plan: a second page asking the sign-in under way to add another is told ──
     kept = is(false);
     let a = await on({ login: 'start', provider: 'gemini', add: { accountId: 'code-assist' } });
@@ -4050,5 +4052,135 @@ test('Gemini is asked whether it is signed in only while the account settings ar
   } finally {
     await on({ queue: before });
     s.close();
+  }
+});
+
+test('adding a Copilot plan is signing it in: added only once its CLI says it is signed in; asked only in the queue or with the account settings open (2026-12-27)', async () => {
+  const acctLogin = { start: () => ({ ok: true, job: {} }), view: () => null, code: () => ({ ok: true }), cancel: () => ({ ok: true }) };
+  // Copilot's sign-in stood in for, one at a time as the real one is; end(id) is `copilot login` ending with status 0
+  const jobs = new Map(); let n = 0, live = null;
+  const view = (id) => { const j = jobs.get(id); return j ? { id, provider: 'copilot', state: j.state, url: 'https://github.com/login/device', code: 'AB12-CD34', error: '' } : null; };
+  const cpLogin = {
+    start() { if (live) return { ok: true, job: view(live), already: true }; const id = 'p' + (++n); jobs.set(id, { state: 'waiting' }); live = id; return { ok: true, job: view(id) }; },
+    view, cancel(id) { const j = jobs.get(id); if (j && j.state === 'waiting') { j.state = 'cancelled'; if (live === id) live = null; } return { ok: true, job: view(id) }; },
+    active: () => (live ? view(live) : null),
+    end(id) { jobs.get(id).state = 'done'; if (live === id) live = null; cpLogin.onSignedIn(id); },
+  };
+  const is = (loggedIn) => (loggedIn === null ? null : { loggedIn, kind: loggedIn ? '沿用 gh 的登入' : '', email: loggedIn ? 'octo-test' : '', plan: '' });
+  const asked = [], forgot = []; let said = false, answers = [];
+  // answer(): what Copilot says when asked right after a sign-in - held until let go, so the moment in between is seen
+  const answer = () => new Promise((res) => { answers.push(res); });
+  const who = { claude: () => null, codex: () => null, gemini: () => null, copilot: () => { asked.push('ask'); return is(said); }, copilotKept: () => { asked.push('kept'); return is(said); },
+    copilotAnswer: () => answer(), settle: () => Promise.resolve(), forget: (k) => { forgot.push(k); }, forgetClaude() {} };
+  const p = await freePort(); const s = createServer(TOKEN, p, { channels, noTimers: true, noSchedules: true, out, acctLogin, cpLogin, who, copilotBin: () => '/made-up/copilot', codexBin: () => '', geminiBin: () => '' });
+  await new Promise((res) => s.listen(p, '127.0.0.1', res));
+  const call = (method, body, path) => new Promise((resolve, reject) => {
+    const b = body ? Buffer.from(JSON.stringify(body)) : null;
+    const q = http.request({ host: '127.0.0.1', port: p, path: path || '/api/accounts', method, headers: Object.assign({ 'x-board-token': TOKEN }, b ? { 'content-type': 'application/json', 'content-length': b.length } : {}) }, (r) => {
+      let t = ''; r.on('data', (c) => { t += c; }); r.on('end', () => { let json = null; try { json = JSON.parse(t); } catch (e) {} resolve({ status: r.statusCode, json }); });
+    });
+    q.on('error', reject); if (b) q.write(b); q.end();
+  });
+  const on = (body) => call('POST', body);
+  const flat = (q) => q.map((i) => ({ provider: i.provider, accountId: i.accountId, label: i.label, enabled: i.enabled }));
+  const ids = async () => (await call('GET')).json.queue.map((i) => i.id);
+  const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+  // installed, not in the queue, the settings not open: a look and the quota poll start nothing - what was last heard is shown
+  const first = await call('GET');
+  const before = flat(first.json.queue.filter((i) => i.provider === 'claude'));   // (this file's servers share one home: left as found)
+  const nameOf = (id) => first.json.sources.find((x) => x.id === id).display;
+  const cp = (r) => r.json.sources.find((x) => x.id === 'copilot:pro');
+  try {
+    assert.ok(first.json.signIns.includes('copilot'), 'the page is told this board asks about Copilot and can sign it in');
+    assert.ok(asked.length > 0 && asked.every((a) => a === 'kept'), 'a look from elsewhere: only what is kept - ' + JSON.stringify(asked));
+    asked.length = 0;
+    await call('GET', null, '/api/quota');
+    assert.ok(asked.every((a) => a === 'kept'), 'the quota poll: ' + JSON.stringify(asked));
+    // the account settings say they are open - with or without a Gemini row drawn: asked
+    asked.length = 0;
+    let r = await call('GET', null, '/api/accounts?who=1&only=codex');
+    assert.ok(asked.length > 0 && asked.every((a) => a === 'ask'), JSON.stringify(asked));
+    assert.deepStrictEqual([cp(r).who.loggedIn, cp(r).status, cp(r).usable], [false, '未登入', false], 'signed out: said on the row, and not usable');
+    await on({ queue: before });
+    // by hand, signed out: refused, and where to do it is said - for a page still open from before
+    r = await on({ queue: before.concat([{ provider: 'copilot', accountId: 'pro', enabled: true }]) });
+    assert.ok(r.status === 400 && /^Copilot 還沒登入：.*選 Copilot，再按「登入並加入」/.test(r.json.error), JSON.stringify(r.json).slice(0, 200));
+    r = await on({ login: 'start', provider: 'copilot', add: { accountId: 'no-such-plan' } });
+    assert.ok(r.status === 400 && /找不到要加入的這個 Copilot 方案/.test(r.json.error), JSON.stringify(r.json).slice(0, 200));
+    // nothing is added while the sign-in waits; cancelled, nothing is added at all
+    let st = await on({ login: 'start', provider: 'copilot', add: { accountId: 'pro' } });
+    assert.ok(st.status === 200 && st.json.job.state === 'waiting' && st.json.job.code === 'AB12-CD34' && st.json.job.provider === 'copilot', JSON.stringify(st.json.job));
+    assert.ok(!(await ids()).includes('copilot:pro'), 'not added before the sign-in has ended');
+    assert.strictEqual((await on({ login: 'cancel', job: st.json.job.id, provider: 'copilot' })).json.job.state, 'cancelled');
+    assert.ok(!(await ids()).includes('copilot:pro'), 'cancelled: not added');
+    // the sign-in ended well: not done yet - Copilot is asked whether it is signed in, and until it says, nothing is added
+    st = await on({ login: 'start', provider: 'copilot', add: { accountId: 'pro' } });
+    const j1 = st.json.job.id; forgot.length = 0;
+    cpLogin.end(j1); await tick();
+    assert.deepStrictEqual(forgot, ['copilot'], 'what was kept is dropped: asked afresh');
+    let lk = await on({ login: 'look', job: j1, provider: 'copilot' });
+    assert.strictEqual(lk.json.job.state, 'checking', JSON.stringify(lk.json.job));
+    assert.ok(!(await ids()).includes('copilot:pro'), 'being checked: not added yet');
+    // ...and that is still the same sign-in: pressed again it is handed back, and another page's other plan is told to wait
+    r = await on({ login: 'start', provider: 'copilot', add: { accountId: 'pro' } });
+    assert.ok(r.status === 200 && r.json.job.id === j1 && r.json.already === true && r.json.job.state === 'checking', JSON.stringify(r.json).slice(0, 200));
+    r = await on({ login: 'start', provider: 'copilot', add: { accountId: 'free' } });
+    assert.ok(r.status === 400 && /另一個頁面正在登入並加入「/.test(r.json.error) && r.json.error.includes(nameOf('copilot:pro')), JSON.stringify(r.json).slice(0, 200));
+    said = true; answers.shift()(is(true)); await tick();
+    lk = await on({ login: 'look', job: j1, provider: 'copilot' });
+    assert.deepStrictEqual([lk.json.job.state, lk.json.job.added], ['done', nameOf('copilot:pro')], JSON.stringify(lk.json.job));
+    let q = (await call('GET')).json.queue;
+    assert.deepStrictEqual([q[q.length - 1].id, q[q.length - 1].enabled, q[q.length - 1].who.email], ['copilot:pro', true, 'octo-test'], 'at the end of the queue, on, and as whom');
+    // in the queue: asked on any look, the settings open or not
+    asked.length = 0; await call('GET', null, '/api/quota');
+    assert.ok(asked.includes('ask'), JSON.stringify(asked));
+    // a sign-in that was not an add (登入 on a line of the queue) adds nothing
+    st = await on({ login: 'start', provider: 'copilot' });
+    cpLogin.end(st.json.job.id); await tick(); answers.shift()(is(true)); await tick();
+    lk = await on({ login: 'look', job: st.json.job.id, provider: 'copilot' });
+    assert.deepStrictEqual([lk.json.job.state, lk.json.job.added, lk.json.job.addError], ['done', undefined, undefined]);
+    assert.ok(!(await ids()).includes('copilot:free'));
+    // `copilot login` ended well, yet Copilot says it is not signed in: not done, nothing added, and said
+    said = false;
+    st = await on({ login: 'start', provider: 'copilot', add: { accountId: 'free' } });
+    cpLogin.end(st.json.job.id); await tick(); answers.shift()(is(false)); await tick();
+    lk = await on({ login: 'look', job: st.json.job.id, provider: 'copilot' });
+    assert.ok(lk.json.job.state === 'failed' && /GitHub 那邊登入完成了，但 Copilot 還是說沒登入/.test(lk.json.job.error) && lk.json.job.added === undefined, JSON.stringify(lk.json.job));
+    assert.ok(!(await ids()).includes('copilot:free'), 'not added');
+    // ...or gives no answer: not taken for signed in either
+    st = await on({ login: 'start', provider: 'copilot', add: { accountId: 'free' } });
+    cpLogin.end(st.json.job.id); await tick(); answers.shift()(null); await tick();
+    lk = await on({ login: 'look', job: st.json.job.id, provider: 'copilot' });
+    assert.ok(lk.json.job.state === 'failed' && /問不到 Copilot 認不認得這個登入/.test(lk.json.job.error), JSON.stringify(lk.json.job));
+    assert.ok(!(await ids()).includes('copilot:free'));
+    // cancelled while it is being checked: whatever Copilot says then, nothing is added
+    st = await on({ login: 'start', provider: 'copilot', add: { accountId: 'free' } });
+    const j2 = st.json.job.id;
+    cpLogin.end(j2); await tick();
+    await on({ login: 'cancel', job: j2, provider: 'copilot' });
+    said = true; answers.shift()(is(true)); await tick();   // (signed in for real: only the cancel keeps it out)
+    assert.ok(!(await ids()).includes('copilot:free'), 'the one given up adds nothing');
+    // ...and a start made before that answer is in is a new sign-in, not the one given up
+    st = await on({ login: 'start', provider: 'copilot', add: { accountId: 'free' } });
+    const j3 = st.json.job.id;
+    cpLogin.end(j3); await tick();
+    await on({ login: 'cancel', job: j3, provider: 'copilot' });
+    r = await on({ login: 'start', provider: 'copilot', add: { accountId: 'free' } });
+    assert.ok(r.status === 200 && r.json.job.id !== j3 && r.json.job.state === 'waiting', 'a new sign-in: ' + JSON.stringify(r.json.job));
+    answers.shift()(is(true)); await tick();
+    assert.ok(!(await ids()).includes('copilot:free'), 'the answer to the one given up adds nothing to the new one either');
+    await on({ login: 'cancel', job: r.json.job.id, provider: 'copilot' });
+    said = false;
+    // known to be signed out, a Copilot line of the queue is not switched to, and where to sign in is said
+    said = false;
+    r = await on({ switchItem: 'copilot:pro' });
+    assert.ok(r.status === 400 && /^Copilot 還沒登入：先到 設定 →「帳號」在 Copilot 那一列按「登入」$/.test(r.json.error), JSON.stringify(r.json).slice(0, 200));
+    r = await on({ login: 'nonsense', provider: 'copilot' });
+    assert.ok(r.status === 400 && /不認得的登入動作/.test(r.json.error));
+    r = await on({ login: 'look', job: 'gone', provider: 'copilot' });
+    assert.ok(r.status === 400 && /這個登入已經結束/.test(r.json.error));
+  } finally {
+    await on({ queue: before }).catch(() => null);
+    await new Promise((res) => s.close(res));
   }
 });

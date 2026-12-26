@@ -361,3 +361,186 @@ test('not Windows: Gemini asked in a group of its own and ended as one - never b
   w.gemini();
   return w.settle(2000).then(() => { assert.strictEqual(f.runs[0].opts.detached, undefined); });
 });
+
+// Copilot (2026-12-27): its headless server is asked auth.getStatus, in the framing its conversations use
+// (lib/copilot.js). What the real one answered (GitHub Copilot CLI 1.0.129): signed in {isAuthenticated: true,
+// authType: 'gh-cli', host, login, statusMessage}; signed out {isAuthenticated: false, statusMessage}; and it ends
+// by itself once its input is closed. The names here are made up.
+const CopilotCli = require('../lib/copilot');
+function fakeCopilot(answer, o = {}) {
+  const runs = [];
+  const spawn = (file, args, opts) => {
+    const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.exitCode = null;
+    const run = { file, args, opts, sent: [], ended: false, killed: false }; runs.push(run);
+    p.kill = () => { run.killed = true; p.exitCode = 1; setImmediate(() => p.emit('exit', 1)); };
+    p.stdin = {
+      write: (b) => {
+        for (const m of CopilotCli.parseFrame(b).messages) {
+          run.sent.push(m.method);
+          if (o.silent) continue;
+          let out = CopilotCli.frame(o.error ? { jsonrpc: '2.0', id: m.id, error: { code: -32603, message: 'no' } } : { jsonrpc: '2.0', id: m.id, result: answer });
+          if (o.lower) out = Buffer.from(String(out).replace('Content-Length', 'content-length'), 'utf8');
+          if (o.ahead) out = Buffer.concat([Buffer.from(o.ahead, 'utf8'), Buffer.isBuffer(out) ? out : Buffer.from(String(out), 'utf8')]);   // (what a CLI may print before its first frame)
+          // (in pieces when asked: a message does not arrive whole)
+          if (o.pieces) { setImmediate(() => { p.stdout.emit('data', out.slice(0, 9)); setImmediate(() => p.stdout.emit('data', out.slice(9))); }); }
+          else setImmediate(() => p.stdout.emit('data', out));
+        }
+      },
+      end: () => { run.ended = true; if (!o.stayAfterEnd) { p.exitCode = 0; setImmediate(() => p.emit('exit', 0)); } },
+    };
+    return p;
+  };
+  return { spawn, runs };
+}
+const copilotWho = (f, o = {}) => new WhoAmI(Object.assign({ claudeStatus: async () => null, copilotBin: () => 'copilot', copilotEnv: () => ({}), spawn: f.spawn }, o));
+const GH = { isAuthenticated: true, authType: 'gh-cli', host: 'https://github.com', statusMessage: 'Signed in', login: 'octo-test' };
+
+test('Copilot: whether it is signed in, from auth.getStatus - how and as whom; the server is ended by closing its input', async () => {
+  const f = fakeCopilot(GH, { pieces: true });
+  const w = copilotWho(f, { copilotBin: () => 'C:/bin/copilot.cmd', spawnPlan: (bin, args) => ({ file: 'cmd.exe', args: ['/c', bin].concat(args), opts: { windowsVerbatimArguments: true } }) });
+  assert.strictEqual(w.copilot(), null, 'not known on the first look');
+  await w.settle(2000);
+  assert.deepStrictEqual(w.copilot(), { loggedIn: true, kind: '沿用 gh 的登入', email: 'octo-test', plan: '' }, 'only what is shown: not the host, not the status sentence');
+  assert.deepStrictEqual(f.runs[0].args, ['/c', 'C:/bin/copilot.cmd', '--headless', '--no-auto-update', '--stdio'], 'the server its conversations run on, started the way the board starts Copilot');
+  assert.strictEqual(f.runs[0].opts.windowsVerbatimArguments, true);
+  assert.deepStrictEqual(f.runs[0].sent, ['auth.getStatus'], 'nothing else is asked: no conversation is opened, no quota read');
+  assert.strictEqual(f.runs[0].ended, true, 'input closed: the server ends by itself');
+  assert.strictEqual(f.runs[0].killed, false, 'not killed');
+  w.copilot(); assert.strictEqual(f.runs.length, 1, 'kept: not asked again within a few minutes');
+});
+
+test('Copilot: signed out, a way of signing in with no word for it, an error, an answer that is not one, no Copilot', async () => {
+  let w = copilotWho(fakeCopilot({ isAuthenticated: false, statusMessage: 'Not signed in' }));
+  w.copilot(); await w.settle(2000);
+  assert.deepStrictEqual(w.copilot(), { loggedIn: false, kind: '', email: '', plan: '' });
+  w = copilotWho(fakeCopilot({ isAuthenticated: true, authType: 'something-new', login: 'octo-test' }));
+  w.copilot(); await w.settle(2000);
+  assert.deepStrictEqual(w.copilot(), { loggedIn: true, kind: '', email: 'octo-test', plan: '' }, 'signed in all the same, with no word for how');
+  w = copilotWho(fakeCopilot({ isAuthenticated: true, authType: 'user', login: 'octo-test' }));
+  w.copilot(); await w.settle(2000);
+  assert.strictEqual(w.copilot().kind, 'GitHub 帳號');
+  w = copilotWho(fakeCopilot(null, { error: true }));
+  w.copilot(); await w.settle(2000);
+  assert.strictEqual(w.copilot(), null, 'an error: not known - never "signed out"');
+  for (const odd of [{}, { isAuthenticated: 'yes' }, null, 'signed in']) {
+    w = copilotWho(fakeCopilot(odd));
+    w.copilot(); await w.settle(2000);
+    assert.strictEqual(w.copilot(), null, 'not an answer to the question: not known (' + JSON.stringify(odd) + ')');
+  }
+  w = copilotWho(fakeCopilot(GH), { copilotBin: () => null, spawn: () => { throw new Error('not to be run'); } });
+  assert.strictEqual(w.copilot(), null, 'no Copilot: nothing asked, nothing said');
+  assert.strictEqual(w.copilotKept(), null);
+  assert.strictEqual(await w.copilotAnswer(50), null);
+});
+
+test('Copilot on a model provider of the user\'s own (COPILOT_PROVIDER_BASE_URL): no GitHub sign-in to miss - usable, and said so', async () => {
+  // (copilot help providers-env: "GitHub authentication isn't required"; auth.getStatus says false there all the same - measured)
+  const f = fakeCopilot({ isAuthenticated: false, statusMessage: 'Not signed in' });
+  let w = copilotWho(f, { copilotEnv: () => ({ COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:9/v1', COPILOT_MODEL: 'm' }) });
+  w.copilot(); await w.settle(2000);
+  assert.deepStrictEqual(w.copilot(), { loggedIn: true, kind: '自訂供應商（不用登入）', email: '', plan: '' });
+  assert.strictEqual(f.runs[0].opts.env.COPILOT_PROVIDER_BASE_URL, 'http://127.0.0.1:9/v1', 'asked in the environment the board\'s Copilot runs in');
+  w = copilotWho(fakeCopilot({ isAuthenticated: false }), { copilotEnv: () => ({ COPILOT_PROVIDER_BASE_URL: '   ' }) });
+  w.copilot(); await w.settle(2000);
+  assert.strictEqual(w.copilot().loggedIn, false, 'set to nothing: not a provider');
+  w = copilotWho(fakeCopilot(GH), { copilotEnv: () => ({ COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:9/v1' }) });
+  w.copilot(); await w.settle(2000);
+  assert.strictEqual(w.copilot().kind, '沿用 gh 的登入', 'signed in as well: said as that');
+});
+
+test('Copilot that never answers: given up as not known, its input closed, killed only if still running after the grace', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fakeCopilot(GH, { silent: true, stayAfterEnd: true });
+  const w = copilotWho(f);
+  w.copilot();
+  await Promise.resolve(); await Promise.resolve();
+  t.mock.timers.tick(15000);
+  await Promise.resolve();
+  assert.strictEqual(f.runs[0].ended, true);
+  assert.strictEqual(f.runs[0].killed, false);
+  t.mock.timers.tick(3000);
+  assert.strictEqual(f.runs[0].killed, true);
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.strictEqual(w.copilot(), null);
+});
+
+test('Copilot: what was last heard without asking; and the answer being asked for, waited for at most so long (after a sign-in from the board)', async (t) => {
+  const IN = { loggedIn: true, kind: '沿用 gh 的登入', email: 'octo-test', plan: '' };
+  let f = fakeCopilot(GH), w = copilotWho(f);
+  assert.strictEqual(w.copilotKept(), null);
+  await new Promise((r) => setImmediate(r));   // (asking starts the CLI a moment later: waited for, so that it would be seen)
+  assert.strictEqual(f.runs.length, 0, 'kept: never starts the CLI');
+  assert.deepStrictEqual(await w.copilotAnswer(2000), IN, 'asked, and waited for');
+  assert.deepStrictEqual(w.copilotKept(), IN);
+  assert.deepStrictEqual(await w.copilotAnswer(2000), IN, 'kept: handed back');
+  assert.strictEqual(f.runs.length, 1, 'asked once');
+  w.forget('copilot');
+  assert.deepStrictEqual(await w.copilotAnswer(2000), IN);
+  assert.strictEqual(f.runs.length, 2, 'forgotten (a sign-in from the board, 重新檢查): asked afresh');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f = fakeCopilot(GH, { silent: true }); w = copilotWho(f);
+  let got = 'pending'; w.copilotAnswer(60).then((v) => { got = v; });
+  await Promise.resolve(); await Promise.resolve();
+  t.mock.timers.tick(30); await Promise.resolve(); await Promise.resolve();
+  assert.strictEqual(got, 'pending', 'still waiting inside the time given');
+  t.mock.timers.tick(40); for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.strictEqual(got, null, 'time up: not known');
+  t.mock.timers.tick(15000); for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.ok(f.runs[0].ended, 'the ask itself gives up, and ends its program');
+});
+
+test('the board exiting ends a Copilot server still up from being asked, at once', async () => {
+  const f = fakeCopilot(GH, { silent: true, stayAfterEnd: true });
+  const w = copilotWho(f);
+  w.copilot();
+  await Promise.resolve(); await Promise.resolve();
+  assert.deepStrictEqual([w.live.size, f.runs[0].killed], [1, false]);
+  w.stop();
+  assert.strictEqual(f.runs[0].killed, true, 'killed now: process.exit follows');
+  assert.strictEqual(w.live.size, 0);
+});
+
+test('Copilot: what it prints ahead of its first frame is not a broken frame (review 2026-12-27: a line and a blank one came to "not known")', async () => {
+  for (const ahead of ['A newer Copilot CLI is out.\n\n', 'notice\r\n\r\n', 'one line\n']) {
+    const f = fakeCopilot(GH, { ahead });
+    const w = copilotWho(f);
+    w.copilot(); await w.settle(2000);
+    assert.deepStrictEqual(w.copilot(), { loggedIn: true, kind: '沿用 gh 的登入', email: 'octo-test', plan: '' }, JSON.stringify(ahead));
+  }
+  // (header names are not told apart by case - lib/copilot.js parseFrame)
+  const f = fakeCopilot(GH, { ahead: 'x\n\n', lower: true });
+  const w = copilotWho(f);
+  w.copilot(); await w.settle(2000);
+  assert.strictEqual(w.copilot().loggedIn, true);
+});
+
+test('Codex is asked in the environment handed in (server.js cliEnv: what its conversations start with), the board\'s own when none is', async () => {
+  const f = fakeCodex({ type: 'chatgpt', email: 'j@x.test', planType: 'plus' });
+  const w = new WhoAmI({ claudeStatus: async () => null, codexBin: () => 'codex', codexEnv: () => ({ PATH: 'p', CODEX_HOME: 'C:/made-up/codex' }), spawn: f.spawn });
+  w.codex(); await w.settle(2000);
+  assert.deepStrictEqual(f.runs[0].opts.env, { PATH: 'p', CODEX_HOME: 'C:/made-up/codex' });
+  const g = fakeCodex({ type: 'chatgpt', email: 'j@x.test', planType: 'plus' });
+  const v = new WhoAmI({ claudeStatus: async () => null, codexBin: () => 'codex', spawn: g.spawn });
+  v.codex(); await v.settle(2000);
+  assert.ok(!('env' in g.runs[0].opts), 'no env named: the board\'s own');
+});
+
+test('the board asks each CLI, and signs it in, in what its conversations start with: the env of the personal Claude settings rides along (review 2026-12-27)', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const P = require('../lib/portability');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-clienv-'));
+  try {
+    fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+    const base = { PATH: 'board-path', KEPT: '1' };
+    assert.strictEqual(P.cliEnv(home, 'copilot', base), base, 'no settings env: the board\'s own, as it is');
+    fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ env: { COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:9/v1', PATH: 'claude-only' } }));
+    const env = P.cliEnv(home, 'copilot', base);
+    assert.deepStrictEqual(env, { PATH: 'board-path', KEPT: '1', COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:9/v1' }, 'the settings env on top, PATH the board\'s own (as a conversation\'s - lib/chat.js)');
+    assert.deepStrictEqual(base, { PATH: 'board-path', KEPT: '1' }, 'the board\'s own is not written to');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  // and server.js hands exactly that to every look and every sign-in (read off the source: a board that asks real CLIs is not started here)
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  for (const piece of ["codexEnv: () => cliEnv('codex')", "copilotEnv: () => cliEnv('copilot')", "const env = cliEnv('gemini');", "spawnPlan: (bin, args) => Codex.spawnPlan(bin, args), env: () => cliEnv('codex'),", "spawnPlan: (bin, args) => Codex.spawnPlan(bin, args), env: () => cliEnv('copilot'),", "return Portability.cliEnv(home, provider);"]) {
+    assert.strictEqual(src.split(piece).length - 1, 1, 'server.js: ' + piece);
+  }
+});

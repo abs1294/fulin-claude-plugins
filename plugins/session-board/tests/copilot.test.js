@@ -752,3 +752,18 @@ test('red-blue 2026-12-22: policy decision rejected ends the turn visibly; resum
   assert.ok(c2.log.some((x) => /接不回來了/.test(x.text || '') && /不會記得前面/.test(x.text || '')), 'context loss said before the fresh answer');
   ch2.shutdown();
 });
+
+test('a message sent while Copilot is signed out: said as where to sign in, not as its English error (measured 2026-12-27, CLI 1.0.129)', () => {
+  // what the real CLI sent, with no sign-in to be found
+  const real = { type: 'session.error', data: { errorType: 'authentication', errorCode: 'no_account', message: 'This session is not signed in.', remediation: 'sign_in', originatingMessageId: 'x' } };
+  assert.deepStrictEqual(Copilot.normalize(real, new Map()), [{ type: 'error', text: 'Copilot 還沒登入：到 設定 →「帳號」在 Copilot 那一列按「登入」，再把訊息送一次', quotaExhausted: false }]);
+  assert.strictEqual(Copilot.signedOutError({ remediation: 'sign_in' }), true, 'what to do about it is what tells');
+  assert.strictEqual(Copilot.signedOutError({ errorType: 'authentication', errorCode: 'no_account' }), true);
+  // any other error keeps Copilot's own words
+  for (const d of [{ message: 'net down' }, { errorType: 'authentication', errorCode: 'token_expired', message: 'Token expired' }, { errorType: 'rate_limit', message: 'slow down' }, null, 'sign_in']) {
+    assert.strictEqual(Copilot.signedOutError(d), false, JSON.stringify(d));
+  }
+  assert.strictEqual(Copilot.normalize({ type: 'session.error', data: { errorType: 'authentication', errorCode: 'token_expired', message: 'Token expired' } }, new Map())[0].text, 'Token expired');
+  assert.match(Copilot.INSTALL_HINT, /裝好後回看板，到 設定 →「帳號」登入 Copilot/, 'the board signs it in: no terminal asked for');
+  assert.ok(!Copilot.SIGN_IN_HINT.endsWith('。'));
+});

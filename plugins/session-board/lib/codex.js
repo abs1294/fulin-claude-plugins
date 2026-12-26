@@ -43,7 +43,7 @@ const PluginFit = require('./pluginfit');   // the one PATH search (pathDirs/fin
 const BIN = process.env.SESSION_BOARD_CODEX || 'codex';
 // No full stop at the end (2026-12-11): the page joins its next sentence onto this hint, and a
 // hint ending in 。 made 。。 - whoever shows it alone adds nothing and loses nothing.
-const INSTALL_HINT = '這台電腦還沒裝 Codex CLI。安裝：npm install -g @openai/codex，裝好後在終端機打 codex 登入，再回來看板';
+const INSTALL_HINT = '這台電腦還沒裝 Codex CLI。安裝：npm install -g @openai/codex，裝好後回看板，到 設定 →「帳號」登入 Codex';
 
 // Where a provider CLI's executable is, or '' when it is not installed, so a
 // missing install is known before a conversation is opened, not after the

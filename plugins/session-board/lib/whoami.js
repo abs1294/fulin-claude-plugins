@@ -14,6 +14,15 @@
 //           following URL" and waits for a code, opening no browser (without it a browser would open: always set
 //           here). Either is "not signed in"; an answer to session/new is "signed in"; anything else - another
 //           error, no answer in time - is not known, and a Gemini not known to be signed out stays usable.
+//   Copilot: its headless server (`copilot --headless --no-auto-update --stdio`, the one its conversations run on,
+//           lib/copilot.js), JSON-RPC auth.getStatus. Measured 2026-12-27, GitHub Copilot CLI 1.0.129: signed in it
+//           answers {isAuthenticated: true, authType: 'gh-cli', host, login, statusMessage} in 0.5-1.5 s; with no
+//           sign-in it can find {isAuthenticated: false, statusMessage}; and the server ends by itself within a
+//           second of its input being closed. A sign-in is whatever the CLI itself counts: its own (`copilot login`),
+//           gh's, or a token in the environment. session.create is no test - it opens signed out too (measured).
+//           With COPILOT_PROVIDER_BASE_URL set the CLI runs on a model provider of the user's own and "GitHub
+//           authentication isn't required" (copilot help providers-env): auth.getStatus still says false there
+//           (measured), so that is told apart here and said as usable, as Codex's own-provider setup is.
 // Kept a few minutes per place, so a look at the settings does not start a CLI each time; asked again in the
 // background when older than that, and at once after a sign-in from the board (forget()).
 const { spawn: realSpawn } = require('child_process');
@@ -21,6 +30,7 @@ const { planWord } = require('./acctlogin');
 const { killTree, grouped } = require('./codexlogin');
 const { plain, whyNot } = require('./geminilogin');
 const GeminiCli = require('./gemini');
+const Copilot = require('./copilot');
 const os = require('os');
 const { noted } = require('./endtree');
 
@@ -32,6 +42,10 @@ const ASK_MS = 15000;
 // terminal shows there within minutes; with nobody looking it waits the half hour too.
 const GEMINI_TTL_MS = 30 * 60 * 1000;
 const GEMINI_ASK_MS = 25000;   // Gemini takes seconds to start, and session/new loads its own MCP servers first
+// how Copilot says it is signed in -> the word shown (github/copilot-sdk nodejs/src/types.ts GetAuthStatusResponse,
+// read 2026-12-27: user, env, gh-cli, hmac, api-key, token, account, token-provider, copilot-api-token); one not
+// listed here is shown as signed in with no word for how
+const COPILOT_KIND = { user: 'GitHub 帳號', account: 'GitHub 帳號', 'gh-cli': '沿用 gh 的登入', env: '環境變數裡的權杖', token: '權杖', 'api-key': 'API key' };
 const REAP_MS = 3000;   // grace for an answered app-server to leave on its own before it is killed
 
 class WhoAmI {
@@ -40,10 +54,13 @@ class WhoAmI {
   constructor(o) {
     this.claudeStatus = o.claudeStatus;
     this.codexBin = o.codexBin || (() => null);
+    this.codexEnv = o.codexEnv || null;   // the environment Codex is asked in (none: the board's own)
     this.spawnPlan = o.spawnPlan || ((bin, args) => ({ file: bin, args, opts: {} }));
     this.geminiBin = o.geminiBin || (() => null);
     this.geminiEnv = o.geminiEnv || (() => process.env);   // the board's, with the Google Cloud project when one is set
     this.geminiCwd = o.geminiCwd || (() => os.homedir());
+    this.copilotBin = o.copilotBin || (() => null);
+    this.copilotEnv = o.copilotEnv || (() => process.env);   // the environment Copilot is asked in (server.js cliEnv: what its conversations start with, less a project's own settings)
     this.spawn = noted(o.spawn || realSpawn);
     this.now = o.now || (() => Date.now());
     this.cache = new Map();   // key -> {at, val, pending}
@@ -60,6 +77,26 @@ class WhoAmI {
       try { if (p.exitCode === null) killTree(p, this.spawn, process.platform, true); } catch (e) {}
     }
     this.live.clear();
+  }
+  // A program started to be asked: kept until it is gone, so stop() above can end it; group: started in a group of
+  // its own (lib/codexlogin.js grouped), so ending it ends what it started too.
+  _hold(p, group) {
+    if (group) p._boardGroup = true;
+    this.live.add(p);
+    if (p.once) p.once('exit', () => this.live.delete(p));
+  }
+  // An answered server (Codex's app-server, Copilot's) is let go: closing its input ends it by itself, measured -
+  // and it is killed only if still there after a grace. Every ending comes here (review 2026-12-21: only the
+  // timeout path used to check, so an answered server that stayed up was left running in the board for good).
+  // The grace timer is ref'd on purpose (review 2026-12-21): unref'd, a board closed inside the grace exited
+  // before it fired and the server was orphaned. Ref'd it holds the board's exit at most the grace (3 s), and a
+  // server that leaves on its own clears it.
+  _leave(p) {
+    try { p.stdin.end(); } catch (e) {}
+    if (p && p.exitCode === null) {
+      const reap = p._reap = setTimeout(() => { try { if (p.exitCode === null) killTree(p, this.spawn); } catch (e) {} }, REAP_MS);
+      if (p.once) p.once('exit', () => clearTimeout(reap));
+    }
   }
   // the answer kept for key (or null), asking again in the background when it is old or missing
   // o.ttl(val) -> how long this answer is kept (default TTL_MS); o.slow: asking takes seconds - a look does not wait
@@ -82,6 +119,24 @@ class WhoAmI {
     const bin = this.codexBin();
     if (!bin) return null;
     return this._get('codex', () => this._codexAccount(bin)).val;
+  }
+  // -> {loggedIn, kind, email: the GitHub login name (Copilot gives no email), plan: ''} | null (not installed, not
+  // asked yet, or no answer)
+  copilot() {
+    const bin = this.copilotBin();
+    if (!bin) return null;
+    return this._get('copilot', () => this._copilotAuth(bin)).val;
+  }
+  copilotKept() { const c = this.copilotBin() ? this.cache.get('copilot') : null; return c ? c.val : null; }   // what was last heard, never asking
+  // the answer being asked for right now, waited for at most ms (then: what is kept) - for the moment after a
+  // sign-in from the board: only a Copilot that says it is signed in is added to the queue
+  copilotAnswer(ms) {
+    const bin = this.copilotBin();
+    if (!bin) return Promise.resolve(null);
+    const c = this._get('copilot', () => this._copilotAuth(bin));
+    if (!c.pending) return Promise.resolve(c.val);
+    let t = null;
+    return Promise.race([c.pending.then((val) => ({ val })), new Promise((r) => { t = setTimeout(() => r(null), ms); })]).then((x) => { clearTimeout(t); return x ? x.val : c.val; });
   }
   // -> {loggedIn, kind: '', email: '', plan: ''} | null (not installed, not asked yet, or not known)
   // Asking starts the whole CLI, so how often depends on who wants to know (review 2026-12-26: a Gemini that was
@@ -140,9 +195,7 @@ class WhoAmI {
       // (a group of its own where that is how a program is ended with what it started: session/new starts its MCP servers)
       const group = grouped(this.spawn);
       try { p = this.spawn(plan.file, plan.args, Object.assign({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, cwd, env: Object.assign({}, this.geminiEnv(), { NO_BROWSER: 'true' }) }, group ? { detached: true } : {}, plan.opts)); } catch (e) { this.gmWhy = { why: 'start', text: said(e && e.message) }; return resolve(null); }
-      if (group) p._boardGroup = true;
-      this.live.add(p);
-      if (p.once) p.once('exit', () => this.live.delete(p));
+      this._hold(p, group);
       t = setTimeout(() => end(null, 'timeout'), askMs > 0 ? askMs : GEMINI_ASK_MS);
       if (p.stdin && p.stdin.on) p.stdin.on('error', () => {});
       const send = (o) => { try { p.stdin.write(JSON.stringify(o) + '\n'); } catch (e) {} };
@@ -176,30 +229,59 @@ class WhoAmI {
       send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: GeminiCli.initializeParams() });
     });
   }
+  _copilotAuth(bin) {
+    return new Promise((resolve) => {
+      const plan = this.spawnPlan(bin, Copilot.argsFor());
+      let p, buf = Buffer.alloc(0), done = false, env;
+      try { env = this.copilotEnv() || process.env; } catch (e) { env = process.env; }
+      // (the answered server leaves by itself once its input is closed - measured 1.0.129, under a second)
+      const end = (val) => { if (done) return; done = true; clearTimeout(t); this._leave(p); resolve(val); };
+      const group = grouped(this.spawn);
+      try { p = this.spawn(plan.file, plan.args, Object.assign({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env }, group ? { detached: true } : {}, plan.opts)); } catch (e) { return resolve(null); }
+      this._hold(p, group);
+      const t = setTimeout(() => end(null), ASK_MS);
+      if (p.stdin && p.stdin.on) p.stdin.on('error', () => {});
+      p.on('error', () => end(null));
+      p.on('exit', () => end(null));
+      if (p.stderr) p.stderr.on('data', () => {});
+      let framed = false;
+      p.stdout.on('data', (d) => {
+        if (done) return;
+        buf = Buffer.concat([buf, Buffer.isBuffer(d) ? d : Buffer.from(String(d), 'utf8')]);
+        // Whatever it prints before its first frame (a notice, a blank line) is not a broken frame: read from the
+        // first header on (review 2026-12-27: a line and a blank one ahead of the answer came to "not known")
+        if (!framed) {
+          const at = buf.toString('latin1').search(/content-length\s*:/i);   // (latin1: one character a byte, so the place found is the byte's)
+          if (at < 0) { if (buf.length > 65536) return end(null); return; }
+          framed = true; buf = buf.subarray(at);
+        }
+        const r = Copilot.parseFrame(buf);
+        if (r.error) return end(null);
+        buf = r.rest;
+        const m = r.messages.find((x) => x && x.id === 1 && !x.method);
+        if (!m) return;
+        const a = m.result;
+        if (m.error || !a || typeof a !== 'object' || typeof a.isAuthenticated !== 'boolean') return end(null);
+        // only what is shown: whether, how and who - the status sentence and the host are not kept
+        if (a.isAuthenticated) return end({ loggedIn: true, kind: COPILOT_KIND[String(a.authType || '')] || '', email: String(a.login || '').slice(0, 100), plan: '' });
+        // a model provider of the user's own, set in the environment the board's Copilot runs in: no GitHub sign-in
+        // to miss (copilot help providers-env)
+        if (String(env.COPILOT_PROVIDER_BASE_URL || '').trim()) return end({ loggedIn: true, kind: '自訂供應商（不用登入）', email: '', plan: '' });
+        return end({ loggedIn: false, kind: '', email: '', plan: '' });
+      });
+      try { p.stdin.write(Copilot.frame({ jsonrpc: '2.0', id: 1, method: 'auth.getStatus', params: {} })); } catch (e) {}
+    });
+  }
   _codexAccount(bin) {
     return new Promise((resolve) => {
       const plan = this.spawnPlan(bin, ['app-server']);
-      let p, buf = '', done = false;
-      // Every ending reaps (review 2026-12-21): closing the input ends the
-      // server by itself, measured -- but only the timeout path used to
-      // check, so an answered server that stayed up was left running in
-      // the board for good. Killed only if still there after a grace.
-      // The reap timer is ref'd on purpose (review 2026-12-21): unref'd,
-      // a board closed inside the grace exited before it fired and the
-      // server was orphaned. Ref'd it holds the board's exit at most the
-      // grace (3 s), and a server that leaves on its own clears it below.
-      const end = (val) => {
-        if (done) return; done = true; clearTimeout(t);
-        try { p.stdin.end(); } catch (e) {}
-        if (p && p.exitCode === null) {
-          const reap = p._reap = setTimeout(() => { try { if (p.exitCode === null) killTree(p, this.spawn); } catch (e) {} }, REAP_MS);
-          if (p.once) p.once('exit', () => clearTimeout(reap));
-        }
-        resolve(val);
-      };
-      try { p = this.spawn(plan.file, plan.args, Object.assign({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }, plan.opts)); } catch (e) { return resolve(null); }
-      this.live.add(p);
-      if (p.once) p.once('exit', () => this.live.delete(p));
+      let p, buf = '', done = false, env = null;
+      try { env = this.codexEnv ? this.codexEnv() : null; } catch (e) { env = null; }
+      // every ending lets the server go the same way (_leave above)
+      const end = (val) => { if (done) return; done = true; clearTimeout(t); this._leave(p); resolve(val); };
+      // (env is named only when there is one to give: left out, Codex starts in the board's own)
+      try { p = this.spawn(plan.file, plan.args, Object.assign({ stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }, env ? { env } : {}, plan.opts)); } catch (e) { return resolve(null); }
+      this._hold(p);
       // no answer in time: given up, and end() above reaps it the same way
       const t = setTimeout(() => end(null), ASK_MS);
       if (p.stdin && p.stdin.on) p.stdin.on('error', () => {});
