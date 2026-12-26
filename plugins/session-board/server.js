@@ -2691,7 +2691,7 @@ function createServer(token, port, deps = {}) {
               const part = raws.slice(i, i + 80), hits = F.check(part.map((x) => x.raw), s.cwd);
               // one entry per file (a folder written with and without its last backslash is one); the session's own folder is where it works, not something it handed you
               const own = String(s.cwd || '').replace(/[\\/]+$/, '').toLowerCase();
-              part.forEach((x, k) => { const h = hits[k]; if (!h) return; h.abs = h.abs.replace(/(?<=[^:\\/])[\\/]+$/, ''); const kk = h.abs.toLowerCase(); if (kk === own || seenAbs.has(kk)) return; seenAbs.add(kk); given.push(Object.assign({ at: x.at, ref: x.id, raw: x.raw }, h)); });
+              part.forEach((x, k) => { const h = hits[k]; if (!h) return; h.abs = h.abs.replace(/(?<=[^:\\/])[\\/]+$/, ''); const kk = h.abs.toLowerCase(); if (kk === own || seenAbs.has(kk)) return; seenAbs.add(kk); given.push(Object.assign({ at: x.at, ref: x.id, raw: x.raw }, h, h.kind !== 'dir' && F.isPage(h.abs) ? { page: true } : null)); });
             }
             return send(res, 200, Object.assign(await Changes.summary(file, s.cwd), { touched: isDir(s.cwd) ? await Changes.touched(file, s.cwd) : { files: [] }, given: given.slice(0, 100), links: n.links.sort((x, y) => y.at - x.at).slice(0, 50), linksTotal: n.links.length }));
           }

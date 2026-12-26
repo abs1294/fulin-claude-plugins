@@ -8531,7 +8531,9 @@ async function openPluginFit(folder, cwd) {
   $('peekOpen').hidden = true; $('peekReveal').hidden = true; $('peekCopy').hidden = true;
   const body = $('peekBody'); body.textContent = '';
   const box = el('div'); body.append(box);
-  const here = () => !$('peek').hidden && body.contains(box);
+  // (something came, or was due, while a file was looked at in its place: drawn when the panel is back)
+  let missed = false; const here = () => { const on = !$('peek').hidden && body.contains(box); if (!on) missed = true; return on; };
+  box.addEventListener('peek-back', () => { if (missed) { missed = false; draw(); } });
   let timer = 0;
   // 找外掛 (lib/skillwish.js, asked 2026-11-22): asked the first time; on, skill-fetch is put in your skills and the
   // registries' keys are asked for once (each optional); a wish in the questions below is then looked for outside
@@ -8767,7 +8769,7 @@ async function openPluginFit(folder, cwd) {
       send.disabled = true; q.disabled = true; send.textContent = '回答中…（約半分鐘到兩分鐘）'; ld(send);
       thread.append(verbatim('div', 'msg user', text));
       let x; try { x = await api('/api/pluginfit/ask', { cwd, question: text }); } catch (e) { x = { ok: false, data: { error: '看板沒有回應' } }; }
-      if (!here()) return;
+      if (!here()) { if (!x.ok) say('外掛分析的追問沒有回答：' + ((x.data && x.data.error) || '原因不明'), true); return; }
       if (!x.ok) { send.disabled = false; q.disabled = false; send.textContent = '問'; return say((x.data && x.data.error) || '沒有回答', true); }
       if (x.data.wishing) say('已經去外面找了，約半分鐘到幾分鐘，找到的會列進清單');
       else if (x.data.changed) say('推薦清單照這個回答改了');
@@ -15472,6 +15474,26 @@ function closePeek() {
   if (peekUrl) { URL.revokeObjectURL(peekUrl); peekUrl = ''; }
   peekFile = null;
 }
+// A file opened from inside the side panel (改了什麼, a goal, an .md that names another file...) takes the panel's place; what
+// was there is kept as it stood - its own elements, not drawn anew - and 上一頁 puts it back, at the same scroll, with
+// nothing read again (asked 2026-12-26). null when the press was not in the panel: opened from the conversation, there is no page before it.
+// A panel that watches something hears 'peek-back' on its box when it is put back.
+let lastPress = null;
+for (const n of ['click', 'keydown']) document.addEventListener(n, (e) => { lastPress = e.target; }, true);
+const PEEK_BTNS = ['peekOpen', 'peekDown', 'peekReveal', 'peekCopy'];
+function keepPeek() {
+  const body = $('peekBody');
+  if ($('peek').hidden || !lastPress || !body.contains(lastPress)) return null;
+  const name = $('peekName').textContent, where = $('peekPath').textContent, tip = $('peekPath').title, file = peekFile, at = body.scrollTop;
+  const btns = PEEK_BTNS.map((id) => [id, $(id).hidden, $(id).textContent]), extra = [...$('peekExtra').childNodes], kids = [...body.childNodes];
+  return { label: '上一頁', title: '回到「' + name + '」', go: () => {
+    closePeek();
+    $('peek').hidden = false; $('peekName').textContent = name; $('peekPath').textContent = where; $('peekPath').title = tip; peekFile = file;
+    for (const [id, hid, text] of btns) { $(id).hidden = hid; $(id).textContent = text; }
+    $('peekExtra').append(...extra); body.append(...kids); body.scrollTop = at;
+    for (const k of kids) k.dispatchEvent(new CustomEvent('peek-back'));
+  } };
+}
 const sizeText = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB');
 
 // ── What a session changed, in the side panel ──
@@ -15507,8 +15529,8 @@ async function openChanges(s) {
   seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', '要看哪一種變更');
   // the links its replies gave apart from the files (asked 2026-11-20: "keep the web addresses and the documents apart")
   const tabs = [['mine', '這個 session 改的'], ['links', '回覆裡的連結'], ['git', '資料夾裡未提交的']];
-  for (const [k, label] of tabs) { const b = el('button', '', label); b.type = 'button'; b.dataset.k = k; b.addEventListener('click', () => { chgTab = k; draw(); }); seg.append(b); }
-  const again = el('button', 'btn', '重新讀取'); again.type = 'button'; again.addEventListener('click', () => draw());
+  for (const [k, label] of tabs) { const b = el('button', '', label); b.type = 'button'; b.dataset.k = k; b.addEventListener('click', () => { chgTab = k; show(); }); seg.append(b); }
+  const again = el('button', 'btn', '重新讀取'); again.type = 'button'; again.title = '重新讀取現在這一頁'; again.addEventListener('click', () => show(true));
   top.append(seg, sum, again); body.append(top, list);
   const here = () => !$('peek').hidden && $('peekBody').contains(list);
   const ask = async (url) => { try { return await api(url); } catch (e) { return { ok: false, data: { error: '看板沒有回應' } }; } };
@@ -15519,14 +15541,17 @@ async function openChanges(s) {
       const open = inner.hidden; inner.hidden = !open; row.setAttribute('aria-expanded', String(open));
       if (!open || inner.dataset.loaded) return;
       inner.textContent = ''; inner.append(ldBox());
-      const parts = await load(); if (!here()) return;
+      const parts = await load();   // (put in even when the panel is away for a file: it comes back as it is)
       inner.textContent = ''; inner.append(...parts); inner.dataset.loaded = '1';
     });
     return box;
   };
   const seeFile = (abs) => { const b = el('button', 'btn', '看整個檔案'); b.type = 'button'; b.addEventListener('click', async () => { const r = await api('/api/files/check', { sessionId: sid, paths: [abs] }); const f = r.ok && r.data.files && r.data.files[0]; if (f) openPeek(f); else say('這個檔案現在不在了', true); }); return b; };
-  const drawMine = async () => {
-    const r = await ask('/api/changes?sid=' + encodeURIComponent(sid)); if (!here() || chgTab !== 'mine') return;
+  // the first two pages are drawn from one answer: asked once for both
+  let both = null;
+  const changes = () => { if (!both) { const q = both = ask('/api/changes?sid=' + encodeURIComponent(sid)); q.then((r) => { if (!r.ok && both === q) both = null; }); } return both; };
+  const drawMine = async (list, sum, p) => {
+    const r = await changes(); p.bad = !r.ok;
     list.textContent = '';
     if (!r.ok) { list.append(el('div', 'chg-note', r.status === 404 && !(r.data && r.data.error !== 'not found') ? '這個看板還是舊的程式，不認得這個功能。重啟看板後才能用' : ((r.data && r.data.error) || '讀不到'))); sum.textContent = ''; return; }
     const d = r.data;
@@ -15539,16 +15564,19 @@ async function openChanges(s) {
     // Of what its replies named, a deliverable is a document, picture, recording, archive or table - not in Claude's own
     // places (.claude, temporary folders, its test screenshots), not a backup. The code files, folders and the like a
     // reply named while working are listed apart (asked 2026-11-20: "some are not deliverables - split them").
-    const DELIV = /\.(docx?|docm|rtf|xlsx?|xlsm|pptx?|pptm|pdf|png|jpe?g|gif|webp|svg|bmp|mp4|mov|webm|mp3|wav|m4a|zip|7z|csv|tsv|odt|ods|odp)$/i;
+    const DELIV = /\.(docx?|docm|rtf|xlsx?|xlsm|pptx?|pptm|pdf|png|jpe?g|gif|webp|svg|bmp|mp4|m4v|mov|mkv|avi|webm|mp3|wav|m4a|aac|flac|ogg|zip|7z|rar|gz|tgz|csv|tsv|odt|ods|odp|epub|mpp|vsdx|eml|msg)$/i;
     const OWNP = /[\\/]\.claude[\\/]|[\\/](Temp|tmp)[\\/]|[\\/]\.playwright-mcp[\\/]|^\/tmp\/|^\/private\/(var|tmp)\/|^\/var\/folders\//i;
-    const isDeliv = (g) => g.kind !== 'dir' && DELIV.test(g.abs) && !OWNP.test(g.abs);
+    const key = (p) => String(p).replace(/\//g, '\\').toLowerCase();
+    const cwdKey = key(s.cwd || '').replace(/\\+$/, '');
+    const relOf = (abs) => (cwdKey && key(abs).startsWith(cwdKey + '\\') ? abs.slice(cwdKey.length + 1) : abs);
+    // (seen from the conversation's folder: one that works in a temporary folder has its documents there)
+    const isDeliv = (g) => g.kind !== 'dir' && (DELIV.test(g.abs) || g.page) && !OWNP.test(relOf(g.abs) === g.abs ? g.abs : '/' + relOf(g.abs));   // (page: a web page that is a document by itself - lib/files.js isPage)
     const allGiven = d.given || [], given = allGiven.filter(isDeliv), named = allGiven.filter((g) => !isDeliv(g));
     const touchedFiles = (d.touched && d.touched.files) || [];
-    const key = (p) => String(p).replace(/\//g, '\\').toLowerCase();
     const givenKeys = new Set(allGiven.map((x) => key(x.abs)));
     const edits = new Map(d.files.map((x) => [key(x.path), x]));
     const stamp = (t) => (t ? new Date(t).toLocaleString('zh-TW', { hour12: false }) : '');
-    list.append(el('div', 'chg-note', '上面是交付檔：' + provWord(s.provider) + ' 在回覆裡交給你的文件、表格、簡報、PDF、圖片等。下面收起來的是回覆順帶提到的程式碼與資料夾，以及它做事中途寫過的其他檔。回覆裡的網址在「回覆裡的連結」那一頁。'));
+    list.append(el('div', 'chg-note', '上面是交付檔：' + provWord(s.provider) + ' 在回覆裡交給你的文件、網頁報告、表格、簡報、PDF、圖片等。下面收起來的是回覆順帶提到的程式碼與資料夾，以及它做事中途寫過的其他檔。回覆裡的網址在「回覆裡的連結」那一頁。'));
     // the page is read anew on each load, the server only when the board starts: a board still running the older server
     // does not send what the replies handed you
     if (!d.given) list.append(el('div', 'chg-note', '看板還在跑舊的程式，列不出交付檔。重啟看板後就會出現。'));
@@ -15568,8 +15596,6 @@ async function openChanges(s) {
       if (x.exists) { const foot = el('div', 'chg-when'); foot.append(seeFile(x.path)); parts.push(foot); }
       return parts;
     };
-    const cwdKey = key(s.cwd || '').replace(/\\+$/, '');
-    const relOf = (abs) => (cwdKey && key(abs).startsWith(cwdKey + '\\') ? abs.slice(cwdKey.length + 1) : abs);
     const putGiven = (into, arr) => {
       for (const g of arr) {
         const e = edits.get(key(g.abs));
@@ -15596,7 +15622,7 @@ async function openChanges(s) {
       }
     };
     if (given.length) { list.append(el('div', 'chg-group', '交付檔（' + given.length + '）')); putGiven(list, given); }
-    else if (d.given) list.append(el('div', 'chg-note', '回覆裡沒有交給你文件、表格、簡報、PDF 或圖片。'));
+    else if (d.given) list.append(el('div', 'chg-note', '回覆裡沒有交給你文件、網頁報告、表格、簡報、PDF 或圖片。'));
     // what a reply named on the way: code files, folders, backups - folded away
     if (named.length) {
       const fold = el('details', 'chg-helpers'); fold.append(el('summary', 'chg-group', '回覆提到的其他檔與資料夾：程式碼、設定、資料夾等（' + named.length + '）'));
@@ -15625,8 +15651,8 @@ async function openChanges(s) {
       list.append(fold);
     }
   };
-  const drawLinks = async () => {
-    const r = await ask('/api/changes?sid=' + encodeURIComponent(sid)); if (!here() || chgTab !== 'links') return;
+  const drawLinks = async (list, sum, p) => {
+    const r = await changes(); p.bad = !r.ok;
     list.textContent = '';
     // an older board server: it answers 404 with no reason of its own, or with its own "not found"
     const oldServer = r.status === 404 && (!r.data || r.data.error === 'not found');
@@ -15643,8 +15669,8 @@ async function openChanges(s) {
       list.append(row);
     }
   };
-  const drawGit = async () => {
-    const r = await ask('/api/changes/git?sid=' + encodeURIComponent(sid)); if (!here() || chgTab !== 'git') return;
+  const drawGit = async (list, sum, p) => {
+    const r = await ask('/api/changes/git?sid=' + encodeURIComponent(sid)); p.bad = !r.ok;
     list.textContent = '';
     if (!r.ok) { list.append(el('div', 'chg-note', r.status === 404 && r.data && r.data.error === 'not found' ? '這個看板還是舊的程式，不認得這個功能。重啟看板後才能用' : ((r.data && r.data.error) || '讀不到'))); sum.textContent = ''; return; }
     const d = r.data;
@@ -15733,19 +15759,39 @@ async function openChanges(s) {
     fit(form);
   };
   const askPicks = [['selectionchange', () => { clearTimeout(askTimer); askTimer = setTimeout(onAskPick, 350); }], ['pointerdown', (e) => { askHeld = e.pointerType === 'mouse'; }], ['pointerup', () => { askHeld = false; clearTimeout(askTimer); askTimer = setTimeout(onAskPick, 30); }], ['pointercancel', () => { askHeld = false; }]];
-  for (const [n, fn] of askPicks) document.addEventListener(n, fn);
-  const draw = () => { askAt = null; for (const b of seg.children) { const on = b.dataset.k === chgTab; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); } list.textContent = ''; list.append(ldBox()); sum.textContent = ''; return chgTab === 'mine' ? drawMine() : chgTab === 'links' ? drawLinks() : drawGit(); };
-  await draw();
+  const listen = () => { for (const [n, fn] of askPicks) document.addEventListener(n, fn); };
+  listen(); list.addEventListener('peek-back', listen);   // (they take themselves off while the panel is away)
+  // Each page is drawn once and kept: going to another and back shows it as it was left - what was opened, the scroll, a
+  // sentence half written - and reads nothing (asked 2026-12-26). Read again by 重新讀取 (this page only), or when it could not be read.
+  const pages = {}; let shown = '';
+  const show = (fresh) => {
+    if (pages[shown]) pages[shown].at = body.scrollTop;
+    const k = shown = chgTab; let p = pages[k], done;
+    for (const b of seg.children) { const on = b.dataset.k === k; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+    if (fresh || !p || p.bad) {
+      if (p) { p.list.remove(); p.sum.remove(); }
+      if (fresh && k !== 'git') both = null;
+      p = pages[k] = { list: el('div'), sum: el('span'), bad: false, at: 0 };
+      p.list.append(ldBox()); list.append(p.list); sum.append(p.sum);
+      done = (k === 'mine' ? drawMine : k === 'links' ? drawLinks : drawGit)(p.list, p.sum, p);
+    }
+    for (const x of Object.values(pages)) x.list.hidden = x.sum.hidden = x !== p;
+    body.scrollTop = p.at;
+    if (!list.querySelector('.chg-ask')) askAt = null;
+    return done;
+  };
+  await show();
 }
 // what the board can show as a page of its own (/api/file/ticket): a web page, a PDF, an Office file (made a PDF)
 const browsable = (f) => !!f && (f.kind === 'pdf' || f.kind === 'office' || /\.html?$/i.test(f.name || ''));
 // a panel that opened this file (the CLAUDE.md panel: a file it names): a button back to it in the title row
 let peekReturn = null;
 async function openPeek(f) {
+  const before = peekReturn || keepPeek(); peekReturn = null;
   closePeek();
   // the conversation it is opened from, as it is now (not when the file has come: by then another may be open - review 2026-11-28)
   const from = view === 'chat' ? active : null;
-  if (peekReturn) { const r = peekReturn; peekReturn = null; const b = el('button', 'btn', '← ' + r.label); b.type = 'button'; b.addEventListener('click', r.go); $('peekExtra').append(b); }
+  if (before) { const b = el('button', 'btn', '← ' + before.label); b.type = 'button'; b.title = before.title || ''; b.addEventListener('click', before.go); $('peekExtra').append(b); }
   peekFile = f;
   $('peek').hidden = false;
   $('peekName').textContent = f.name;
@@ -15894,7 +15940,10 @@ function peekAsk(root, f, code, sid) {
     const w = form(); b.after(w); fit(w);
   };
   const picks = [['selectionchange', () => { clearTimeout(timer); timer = setTimeout(onPick, 350); }], ['pointerdown', (e) => { held = e.pointerType === 'mouse'; }], ['pointerup', () => { held = false; clearTimeout(timer); timer = setTimeout(onPick, 30); }], ['pointercancel', () => { held = false; }]];
-  for (const [n, fn] of picks) document.addEventListener(n, fn);
+  const listen = () => { for (const [n, fn] of picks) document.addEventListener(n, fn); };
+  listen();
+  let top = root; while (top.parentElement && top.parentElement.id !== 'peekBody') top = top.parentElement;
+  top.addEventListener('peek-back', listen);   // (a file it names was looked at, and this one is back)
   root.parentElement.insertBefore(el('div', 'peek-note', '框選一段，寫一句要怎麼改，就送給「' + String((conv() || {}).title || '這個對話').slice(0, 30) + '」'), root);
 }
 
@@ -17003,8 +17052,10 @@ async function openDaily(date, make) {
   $('peek').hidden = false; $('peekName').textContent = name; $('peekPath').textContent = '\u200e' + y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0'); $('peekPath').title = '';
   $('peekOpen').hidden = true; $('peekReveal').hidden = true; $('peekCopy').hidden = true;
   const body = $('peekBody'), box = el('div'); body.textContent = ''; body.append(box);
-  const here = () => !$('peek').hidden && body.contains(box);
-  const start = async () => { box.textContent = ''; ldWhile(box, '寫摘要中…'); $('peekExtra').textContent = ''; const r = await api('/api/daily', { date }); loadDaily(date.slice(0, 7)); if (!here()) return; if (!r.ok) { box.textContent = ''; box.append(el('div', 'fit-alert', (r.data && r.data.error) || '沒有開始')); return; } draw(); };
+  // (something came, or was due, while a file was looked at in its place: drawn when the panel is back)
+  let missed = false; const here = () => { const on = !$('peek').hidden && body.contains(box); if (!on) missed = true; return on; };
+  box.addEventListener('peek-back', () => { if (missed) { missed = false; draw(); } });
+  const start = async () => { box.textContent = ''; ldWhile(box, '寫摘要中…'); $('peekExtra').textContent = ''; const r = await api('/api/daily', { date }); loadDaily(date.slice(0, 7)); if (!here()) { if (!r.ok) say(name + '沒有開始：' + ((r.data && r.data.error) || '原因不明'), true); return; } if (!r.ok) { box.textContent = ''; box.append(el('div', 'fit-alert', (r.data && r.data.error) || '沒有開始')); return; } draw(); };
   const draw = async () => {
     if (!box.firstChild) ldWhile(box);
     const r = await api('/api/daily?date=' + date); if (!here()) return;

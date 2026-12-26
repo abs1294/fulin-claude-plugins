@@ -158,6 +158,28 @@ function findByName(raw, cwd) {
   return best ? { abs: best, others: matches.length - 1 } : null;
 }
 
+// Is this .html a document to be read (a report, an illustrated plan), not a page of a site's source? A whole page that takes
+// no script, style or icon from a file beside it. Pictures beside it are fine: a report keeps its screenshots in a folder.
+// A part of a page (a component's template) has no <html>. Asked 2026-12-26: an HTML report handed over was listed among the
+// code.
+const PAGE_MAX = 16 * 1024 * 1024;   // (the most read of one: pictures inside make a report a few MB)
+const beside = (re, t) => [...t.matchAll(re)].some((m) => !/^(https?:|\/\/|data:)/i.test(m[1]));
+function isPage(abs) {
+  if (!/\.html?$/i.test(abs)) return false;
+  let fd; try { fd = fs.openSync(abs, 'r'); } catch (e) { return false; }
+  try {
+    const buf = Buffer.alloc(Math.min(fs.fstatSync(fd).size, PAGE_MAX)); fs.readSync(fd, buf, 0, buf.length, 0);
+    const t = buf.toString('utf8');
+    if (!/<!doctype\s+html|<html[\s>]/i.test(t.slice(0, 65536))) return false;
+    // Only its real tags and its real styles are looked at: the words of a script, of a comment, or an example in the text
+    // (`@import "x"`) take nothing. Taken apart from the start on, each to its own end: what one holds is not the start of another
+    const css = [], tags = t.replace(/<!--[\s\S]*?(?:-->|$)|(<script\b[^>]*>)[\s\S]*?(?:<\/script\s*>|$)|<style\b[^>]*>([\s\S]*?)(?:<\/style\s*>|$)/gi,
+      (m, script, style) => { if (style) css.push(style.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ' ')); return script || ''; });
+    return !beside(/<(?:script\b[^>]*?\ssrc|link\b[^>]*?\shref)\s*=\s*["']?([^"'\s>]+)/gi, tags)
+      && !beside(/@import\s+(?:url\(\s*)?["']?([^"'\s);]+)/gi, css.join('\n'));
+  } catch (e) { return false; } finally { fs.closeSync(fd); }
+}
+
 // Which of these written paths are real. Returns one entry per input, null for those that are not.
 function check(paths, cwd) {
   const out = [];
@@ -255,4 +277,4 @@ async function officePdf(abs, convert) {
   return job;
 }
 
-module.exports = { isNetworkPath, kindOf, canOpen, mimeOf, resolve, check, realFile, findByName, searchableRoot, cachePathFor, contentPathFor, cachedPdf, officePdf, pruneCache, CACHE_DIR, TEXT_LIMIT, leadsToNetwork };
+module.exports = { isNetworkPath, kindOf, canOpen, mimeOf, resolve, check, isPage, realFile, findByName, searchableRoot, cachePathFor, contentPathFor, cachedPdf, officePdf, pruneCache, CACHE_DIR, TEXT_LIMIT, leadsToNetwork };
