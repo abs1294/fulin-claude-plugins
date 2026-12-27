@@ -189,6 +189,7 @@ function fakeGemini(how) {
           how === 'in' ? JSON.stringify({ jsonrpc: '2.0', id: 2, result: { sessionId: 's1' } }) + '\n'
           : how === 'out' ? JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'Gemini API key is missing or not configured.' } }) + '\n'
           : how === 'asks' ? '\nPlease visit the following URL to authorize the application:\n\nhttps://accounts.google.com/o/oauth2/v2/auth?x=1\n\nEnter the authorization code: '
+          : how === 'tier' ? JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'IneligibleTierError: Your account is not eligible for this tier' } }) + '\n'
           : how === 'other' ? JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32603, message: 'Internal error' } }) + '\n'
           : how === 'refused' ? JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32000, message: 'This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google\n\nIf you are using a Google Cloud or Enterprise account, ensure the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID environment variable is set to your Google Cloud Project ID. See https://geminicli.com/docs/get-started/authentication/#set-gcp' } }) + '\n'
           : JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32603, message: 'This account requires setting the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID env var.' } }) + '\n'));
@@ -234,6 +235,10 @@ test('Gemini: signed in when a conversation opens, signed out when it says the k
   assert.match(nr.why, /^Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。/);
   assert.doesNotMatch(nr.why, /This client|no longer supported|If you are using/);
   assert.strictEqual(w.geminiWhy(), null, 'known: nothing kept as "why it is not known"');
+  // a tier Google will not serve, without that sentence: the same - a personal account gets this too (review 2026-12-27)
+  f = fakeGemini('tier'); w = geminiWho(f); w.gemini(); await w.settle(2000);
+  assert.deepStrictEqual([w.gemini().loggedIn, w.gemini().needs], [false, 'refused']);
+  assert.match(w.gemini().why, /個人的帳號改加「Gemini · API key」方案$/);
   f = fakeGemini('other'); w = geminiWho(f); w.gemini(); await w.settle(2000);
   assert.strictEqual(w.gemini(), null, 'another error: not "signed out"');
   // ...and why it is not known is kept, for the page to say what happened and not "it never answered" (review 2026-12-26)

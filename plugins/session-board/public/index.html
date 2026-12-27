@@ -7094,7 +7094,7 @@ async function drawSettings() {
     let adding = null, loginJob = null, codeDraft = '', lastD = null, loginTimer = 0;
     // adding a Codex / Gemini plan is signing it in (2026-12-26): addAfter is the plan the sign-in under way will add
     // ({provider, accountId, display}); whoTries counts the looks taken while a CLI has not said yet whether it is signed in
-    let addAfter = null, whoTries = 0, whoTimer = 0, whoSay = null;   /* whoSay: 重新檢查 was pressed for this one - what came of it is said */
+    let addAfter = null, whoTries = 0, whoTimer = 0, whoSay = null, whoSayKey = false;   /* whoSay: 重新檢查 was pressed for this one - what came of it is said; whoSayKey: on an API key plan's row */
     const WHO_TRIES = 4, whoWaiting = () => whoTries < WHO_TRIES;
     const addOf = (provider) => (addAfter && addAfter.provider === provider ? { add: { accountId: addAfter.accountId } } : {});
     // The page is the newest on disk while the board still running may be an older one (it is restarted by hand). A board from
@@ -7267,7 +7267,7 @@ async function drawSettings() {
               again.disabled = true;
               const x = await (gmCan() ? api('/api/accounts', { recheck: item.provider }) : api('/api/accounts')).catch(() => ({ ok: false, data: {} }));   /* (a board from before this: it has no recheck, a look is what it can do) */
               if (!x.ok) { again.disabled = false; return say((x.data && x.data.error) || '看板沒有回應', true); }
-              whoTries = 0; whoSay = item.provider; draw(x.data);
+              whoTries = 0; whoSay = item.provider; whoSayKey = keyPlan(item); draw(x.data);
             });
             // An API key plan: the board signs nobody in with a key and never holds one, so no 登入並加入 here (it is the
             // Google / ChatGPT sign-in, another way in than the plan names - review 2026-12-26). How to hand the key to
@@ -7508,7 +7508,8 @@ async function drawSettings() {
     const whoTell = (d) => {
       if (!whoSay) return;
       const it = (d.sources || []).concat(d.queue || []).find((i) => i.provider === whoSay), name = provWord(whoSay);
-      if (it && it.who) { say(it.who.loggedIn ? name + ' 已經登入' + (it.inQueue === false ? '，可以加入佇列了' : '') : it.who.needs === 'project' ? name + ' 還不能用：Google 帳號登入了，但還缺 Google Cloud 專案' : it.who.needs === 'refused' ? name + ' 還不能用：Google 沒讓這個帳號登入（個人的 Google 帳號已經不能用；公司或學校的帳號要指定 Google Cloud 專案）' : name + ' 還沒登入', !it.who.loggedIn); whoSay = null; }   /* (needs: as the row says it - review 2026-12-27; 'refused' is not said as a project missing: it may be a personal account) */
+      const needs = whoSayKey ? '' : it && it.who && it.who.needs;   /* (an API key plan's row reads 還沒登入 whatever the Google sign-in lacks - it has no sign-in to give a project by - so pressing 重新檢查 on it says what that row says: review 2026-12-27) */
+      if (it && it.who) { say(it.who.loggedIn ? name + ' 已經登入' + (it.inQueue === false ? '，可以加入佇列了' : '') : needs === 'project' ? name + ' 還不能用：Google 帳號登入了，但還缺 Google Cloud 專案' : needs === 'refused' ? name + ' 還不能用：Google 沒讓這個帳號登入（個人的 Google 帳號已經不能用；公司或學校的帳號要指定 Google Cloud 專案）' : name + ' 還沒登入', !it.who.loggedIn); whoSay = null; }   /* (needs: as the row says it - review 2026-12-27; 'refused' is not said as a project missing: it may be a personal account) */
       else if (!it || !whoWaiting()) { say('還是問不到 ' + name + ' 有沒有登入', true); whoSay = null; }
     };
     const draw = (d, focus, focusAdd) => {

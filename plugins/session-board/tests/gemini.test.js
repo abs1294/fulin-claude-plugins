@@ -978,6 +978,7 @@ function fakeGeminiAuth(how) {
         else if (m.method === 'session/new') {
           if (how === 'nokey') lines(p, [{ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'Gemini API key is missing or not configured.' } }]);
           else if (how === 'refused-tier') lines(p, [{ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'IneligibleTierError: ' + GOOGLE_REFUSAL } }]);
+          else if (how === 'refused-dies-tier') { p.stderr.emit('data', "Error handling request {\n  code: -32000,\n  message: '" + GOOGLE_REFUSAL.split('\n').join("\\n' +\n    '") + "',\n  data: undefined\n}\nIneligibleTierError: no tier for this account\n"); exit(1); }
           else if (how === 'refused-dies') { p.stderr.emit('data', "Error handling request {\n  method: 'session/new'\n} {\n  code: -32000,\n  message: '" + GOOGLE_REFUSAL.split('\n').join("\\n' +\n    '") + "',\n  data: undefined\n}\n"); exit(1); }
           else if (how === 'refused') lines(p, [{ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: GOOGLE_REFUSAL } }]);
           else if (how === 'refused-late') lines(p, [{ jsonrpc: '2.0', id: m.id, result: { sessionId: 'gm-auth', modes: { availableModes: [{ id: 'default', name: 'Default' }], currentModeId: 'default' }, models: { availableModels: [{ modelId: 'g', name: 'g' }], currentModelId: 'g' } } }]);
@@ -1047,8 +1048,9 @@ test('an account Google will not serve in Gemini CLI: the turn says so in the re
   assert.ok(!Gemini.REFUSED_HINT.endsWith('。'));
   await withoutGoogleEnv(async () => {
     const d = tmp();
-    // at session/new; at the prompt of a session that opened; with a tier error's name before it; and Gemini gone with it on its error output
-    for (const how of ['refused', 'refused-late', 'refused-tier', 'refused-dies']) {
+    // at session/new; at the prompt of a session that opened; with a tier error's name before it; Gemini gone with it on
+    // its error output; and gone with a tier error's name printed after it
+    for (const how of ['refused', 'refused-late', 'refused-tier', 'refused-dies', 'refused-dies-tier']) {
       const fake = fakeGeminiAuth(how), quota = [];
       const ch = new Channels(path.join(d, how + '.json'), { spawn: fake.spawn, geminiBin: () => '/fake/gemini', geminiSync: noSync, homeDir: d, onQuotaExhausted: (conv) => quota.push(conv.provider) });
       const c = ch.create(d, undefined, { provider: 'gemini' });
@@ -1058,7 +1060,7 @@ test('an account Google will not serve in Gemini CLI: the turn says so in the re
       assert.ok(errs.some((t) => t.includes(Gemini.REFUSED_HINT)), how + ': ' + JSON.stringify(errs));
       assert.ok(!/This client|no longer supported|If you are using/.test(JSON.stringify(c.log)), how + ': none of Google\'s sentence in the conversation');
       // (the relay goes on what Gemini said, not on the board's words for it: a tier error still hands the turn on)
-      assert.deepStrictEqual(quota, how === 'refused-tier' ? ['gemini'] : [], how + ': ' + JSON.stringify(quota));
+      assert.deepStrictEqual(quota, how === 'refused-tier' || how === 'refused-dies-tier' ? ['gemini'] : [], how + ': ' + JSON.stringify(quota));
       assert.notStrictEqual(ch.status(c), 'busy', how + ': the turn is over');
       ch.shutdown();
     }

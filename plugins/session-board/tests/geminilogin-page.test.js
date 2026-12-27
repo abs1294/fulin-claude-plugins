@@ -44,7 +44,7 @@ const CX_CODE = 'AB12-CD3EF';
 // Google's sentence for an account it will not serve, whole (measured 2026-12-27, Gemini CLI 0.74.1); what the board says
 // for it; and what the panel says, with the link, of who can sign in here
 const GOOGLE = 'This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products: https://antigravity.google\n\nIf you are using a Google Cloud or Enterprise account, ensure the GOOGLE_CLOUD_PROJECT or GOOGLE_CLOUD_PROJECT_ID environment variable is set to your Google Cloud Project ID. See https://geminicli.com/docs/get-started/authentication/#set-gcp';
-const REF = 'Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。個人的 Google 帳號（免費、Google AI Pro、Ultra）：Google 已經不讓個人登入 Gemini CLI，要個人改用另一套產品 Antigravity，看板還不支援它；個人要在看板用 Gemini，改加「Gemini · API key」方案（用付費的 Gemini API 金鑰）。公司或學校的帳號（要有 Gemini Code Assist 授權）：要指定 Google Cloud 專案，在下面填專案 ID（已經填了就確認有沒有填對），再按「用這個專案再登入」。要換另一個 Google 帳號登入，看板目前還做不到：Gemini 會沿用剛才那個登入。';
+const REF = 'Google 沒讓這個帳號登入 Gemini CLI，原因看它是哪一種帳號。個人的 Google 帳號（免費、Google AI Pro、Ultra）：Google 已經不讓個人登入 Gemini CLI，要個人改用另一套產品 Antigravity，看板還不支援它；個人要在看板用 Gemini，改加「Gemini · API key」方案（用付費的 Gemini API 金鑰）。公司或學校的帳號（要有 Gemini Code Assist 授權）：要指定 Google Cloud 專案，在下面填專案 ID（已經填了就確認有沒有填對），再按「用這個專案再登入」。要換另一個 Google 帳號登入，看板目前還做不到：Gemini 會沿用這台電腦上次登入的那個帳號。';
 const WHO = '這裡要用公司或學校的 Google 帳號，而且要有 Gemini Code Assist 授權。個人的 Google 帳號（免費、Google AI Pro、Ultra）Google 已經不讓登入 Gemini CLI，登入完會被拒絕；個人要在看板用 Gemini，改加「Gemini · API key」方案。登入後要換另一個 Google 帳號，看板目前還做不到，先確認用的是對的帳號。';
 function stand(st) {
   const is = (v) => (v === null ? null : { loggedIn: v, kind: '', email: '', plan: '' });
@@ -468,7 +468,11 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     // Google signed in, a Google Cloud project still wanted: 重新檢查 says that, as the row does - which names the button
     // it has (登入並加入 here); the API key plan's row has no sign-in to press and is not told to (review 2026-12-27)
     st.gmNeeds = true;
+    // (said as the row pressed says it: on the API key plan's row that is 還沒登入 - review 2026-12-27)
     await press('button[aria-label="重新檢查登入了沒：' + KEY + '"]');
+    await toast(/^Gemini 還沒登入$/);
+    await p.waitForSelector('button[aria-label="重新檢查登入了沒：' + ROW + '"]:not([disabled])', { state: 'attached', timeout: 8000 });
+    await press('button[aria-label="重新檢查登入了沒：' + ROW + '"]');
     await toast(/^Gemini 還不能用：Google 帳號登入了，但還缺 Google Cloud 專案$/);
     await p.waitForSelector('[data-recheck="gemini"]', { state: 'attached', timeout: 8000 });
     const wants = await p.evaluate(([a, b]) => [a, b].map((n) => document.querySelector('button[aria-label="重新檢查登入了沒：' + n + '"]').parentElement.textContent), [ROW, KEY]);
@@ -479,6 +483,9 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     // said as "a project is missing", which would send a personal account to fill in an ID that cannot help (review 2026-12-27)
     st.gmNeeds = false; st.gmRefused = true;
     await press('button[aria-label="重新檢查登入了沒：' + KEY + '"]');
+    await toast(/^Gemini 還沒登入$/);
+    await p.waitForSelector('button[aria-label="重新檢查登入了沒：' + ROW + '"]:not([disabled])', { state: 'attached', timeout: 8000 });
+    await press('button[aria-label="重新檢查登入了沒：' + ROW + '"]');
     await toast(/^Gemini 還不能用：Google 沒讓這個帳號登入（個人的 Google 帳號已經不能用；公司或學校的帳號要指定 Google Cloud 專案）$/);
     await p.waitForSelector('[data-recheck="gemini"]', { state: 'attached', timeout: 8000 });
     const refs = await p.evaluate(([a, b]) => [a, b].map((n) => document.querySelector('button[aria-label="重新檢查登入了沒：' + n + '"]').parentElement.textContent), [ROW, KEY]);

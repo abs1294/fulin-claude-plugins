@@ -2,6 +2,13 @@
 
 格式依 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，最新在上。
 
+## [0.106.21] - 2026-12-27
+### Fixed
+- **Gemini 只回「這個帳號不符合資格」時，帳號列把它寫成確定缺 Google Cloud 專案。** Gemini 回的錯誤只帶 not eligible／IneligibleTier、沒帶 Google 拒絕帳號那一句時，帳號列和「重新檢查」的提示寫「Google 帳號登入了，但還缺 Google Cloud 專案…照畫面填專案 ID」，個人的 Google 帳號看到會去填沒有用的專案 ID。現在跟 0.106.20 的拒絕一樣處理：寫「Gemini 還不能用：Google 沒讓這個帳號登入（個人的 Google 帳號已經不能用；公司或學校的帳號要指定 Google Cloud 專案）」，登入面板照樣給專案 ID 欄位。真的 Gemini CLI 會不會只回這一種錯誤沒有實測到，這是照程式本來就認得的錯誤字樣補的。
+- **在「Gemini · API key」那一列按「重新檢查」，提示寫的跟那一列不一樣。** 提示原本不分按的是哪一列，一律照 Google 登入的狀況寫：那一列自己寫「Gemini 還沒登入」，提示卻寫「還缺 Google Cloud 專案」或「Google 沒讓這個帳號登入」。現在提示照你按的那一列寫。
+- **警告條的「Gemini 會沿用剛才那個登入」改成「Gemini 會沿用這台電腦上次登入的那個帳號」。** 之前登入過、這次一按登入就直接被拒絕的人，這一次並沒有登入，「剛才」對不上。
+- **Gemini 中途結束，錯誤輸出裡同時有 Google 拒絕帳號那一句和 IneligibleTierError 時，沒有交給佇列的下一家。** 0.106.20 把那段錯誤輸出換成中文說明之後，判斷額度用完與否讀到的是看板自己的字。現在照 Gemini 原本印的字判斷。這種輸出沒有實測到，是照程式推出來的情境。
+
 ## [0.106.20] - 2026-12-27
 ### Fixed
 - **登入 Gemini 被 Google 拒絕時，畫面只丟出一句截斷的英文。** 原本寫「Gemini 沒登入成功：This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products…」，200 個字就切掉，看不出發生什麼事、也沒說接下來怎麼辦。

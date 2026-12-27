@@ -2988,7 +2988,9 @@ class Channels {
       rvState = 'done'; freeEdit();
       this._turnLog(c, { role: 'error', text: said }); this._emit(c, { type: 'error', text: said }); this._save();
     };
-    const finish = async (errText) => {
+    // said: what the CLI itself printed, when errText is the board's words for it - whether the quota is used up is
+    // read in the CLI's words (as rpcFail does)
+    const finish = async (errText, said) => {
       if (c.proc !== p) return;
       c._noticeSeq = (c._noticeSeq || 0) + 1;   // the next occurrence after this turn is a new event (_noticeOnce)
       drainBuf();
@@ -3007,7 +3009,7 @@ class Channels {
       // but only from a turn that actually died (errText is set only then, never after a result),
       // and only on the narrow exhaustion wording, so a transient rate-limit line on stderr does
       // not mark the queue item used up (2026-12-11).
-      if (errText && !sawResult && ad.isQuotaError(errText)) quota(errText);
+      if (errText && !sawResult && ad.isQuotaError(said === undefined ? errText : said)) quota(errText);
       if (noteGiven != null && !errText && sawResult && !resultError) c.deliverFor = String((ad.idField && c[ad.idField]) || noteGiven || '');
       if (roleGiven != null && !errText && sawResult && !resultError) { c.roleFor = c.agent + '|' + (ad.idField ? String(c[ad.idField] || roleGiven) : roleGiven); }
       // The turn is over: the server is told once (finish runs once -- a second
@@ -3065,7 +3067,11 @@ class Channels {
       if (c.proc === p) drainBuf();   // a result in the last line counts before this exit is judged a death
       // exit 0 with no result is not success either: the turn ended
       // without saying how it went (red-blue 2026-12-21)
-      finish(!sawResult ? ad.word + ' 這一輪中途結束了（結束碼 ' + code + '），沒有回報結果。' + (c.stderr ? (ad.rpc === 'gemini' && Gemini.refusedAccount(c.stderr) ? Gemini.REFUSED_HINT : '最後的錯誤輸出：' + c.stderr.trim().slice(-400)) : '') : '');   // (Google's refusal of the account, printed as Gemini went: said as a turn says it, not 400 characters of it)
+      // (Google's refusal of the account, printed as Gemini went: said as a turn says it, not 400 characters of it -
+      // and the words it stands for are still what is read for a used-up quota: review 2026-12-27)
+      const died = ad.word + ' 這一輪中途結束了（結束碼 ' + code + '），沒有回報結果。', tail = c.stderr ? '最後的錯誤輸出：' + c.stderr.trim().slice(-400) : '';
+      const refused = !!c.stderr && ad.rpc === 'gemini' && Gemini.refusedAccount(c.stderr);
+      finish(!sawResult ? died + (refused ? Gemini.REFUSED_HINT : tail) : '', refused ? died + tail : undefined);
     });
     p.stdin.on('error', () => {});
     if (ad.rpc === 'copilot') {
