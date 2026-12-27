@@ -371,6 +371,7 @@
     .bell, .msg .cw .ccopy, .src-chip { min-height: 44px; }
     /* outranked by html body: these rules come before the ones they change, further down (measured: still 30 px tall) */
     html body details.tools summary, html body details.peer-sub > summary { padding-top: 11px; padding-bottom: 11px; }
+    html body .peer-msg.out > summary { min-height: 44px; }
     html body .rail-t { width: 44px; height: 44px; }
     html body .list-more { min-height: 44px; }
     html body .cp-row { grid-template-columns: 44px minmax(0, 1fr) 140px 200px; } html body .cp-row:not(.on) { grid-template-columns: 44px minmax(0, 1fr); }
@@ -1625,15 +1626,31 @@
   .collab-msg { border-left: 3px solid var(--rule, var(--line)); padding: 4px 10px; margin: 6px 0; } .collab-msg.in { border-left-color: var(--dot-run, #16a34a); }
   /* A message from or to another conversation in a chat (asked 2026-12-11: 醜、要知道來自哪個對話、能快速跳回去): who it
      is - the conversation's face, its title, its folder - above it, and a button to that conversation */
-  .collab-msg.peer-msg { border: 1px solid var(--rule, var(--line)); border-radius: var(--r-l); padding: var(--sp-3) var(--sp-4); margin: var(--sp-3) 0; box-shadow: inset 3px 0 0 var(--dot-idle); }
-  .collab-msg.peer-msg.in { border-color: var(--rule, var(--line)); box-shadow: inset 3px 0 0 var(--dot-run); }
+  /* Which way it went, told by where it stands (asked 2026-12-27: 我根本沒辦法分辨 - both cards had the other's face and title):
+     sent for you, on the right, one line opened by a click; come from another, on the left, a card with its face */
+  .collab-msg.peer-msg { width: 82%; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--r-l); padding: var(--sp-3) var(--sp-4); margin: var(--sp-3) auto var(--sp-3) 0; background: var(--code); }
+  .collab-msg.peer-msg.out { border: 0; border-radius: var(--r-m); padding: 0; margin: var(--sp-3) 0 var(--sp-3) auto; background: var(--tint); }
+  .peer-msg .pm-way { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); font-weight: 600; margin-bottom: var(--sp-2); }
+  .peer-msg .pm-ic { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .peer-msg.out > summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-m); cursor: pointer; list-style: none; color: var(--accent); }
+  .peer-msg.out > summary::-webkit-details-marker { display: none; }
+  .peer-msg.out > summary b { flex: none; font-weight: 600; }
+  .peer-msg.out .pm-ln { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+  .peer-msg.out[open] .pm-ln { visibility: hidden; }   /* (the whole of it is right below) */
+  .peer-msg.out[open] .pm-tri { transform: rotate(90deg); }
+  .peer-msg.out > summary .cmf { flex: 1 0 100%; }
+  .peer-msg.out .pm-bd { padding: var(--sp-1) var(--sp-3) var(--sp-3); }
+  html body .peer-msg.out .pm-go { background: var(--bg); border-color: var(--bg); color: var(--ink); } html body .peer-msg.out .pm-go:hover { background: var(--fill); }   /* (a button's own colour is nearly this card's) */
   .peer-msg .pm-h { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-2); }
   :root[data-skin] .peer-msg .pm-ava { width: 32px; height: 32px; font-size: var(--fs-sm); }
   .peer-msg .pm-who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .peer-msg .pm-who .t { font-size: var(--fs-md); font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .peer-msg .pm-who .m { font-size: var(--fs-xs); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .peer-msg .pm-go { flex: none; }
-  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) { .peer-msg .pm-who .m { white-space: normal; } }   /* (a phone does not cut words: DESIGN.md 手機不切字) */
+  @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {   /* (a phone does not cut words: DESIGN.md 手機不切字) */
+    .collab-msg.peer-msg { width: 92%; } .peer-msg .pm-who .t, .peer-msg .pm-who .m { white-space: normal; }
+    .peer-msg.out .pm-ln { order: 1; flex-basis: 100%; } .peer-msg.out .pm-tri { margin-left: auto; } .peer-msg.out > summary .cmf { order: 2; } .peer-msg.out[open] .pm-ln { display: none; }
+  }
   /* 交代給子代理: as quiet as the 「N 個動作」 fold (details.tools) - one line, dim, opened by a click */
   details.collab-msg.peer-sub { border: 0; padding: 0; margin: 0 0 12px; font-size: var(--fs-md); color: var(--dim); }
   details.peer-sub > summary { cursor: pointer; list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: var(--r-s); padding: 2px 4px; margin-left: -4px; }
@@ -14108,7 +14125,7 @@ function node(it) {
   return null;
 }
 // A message from or to another conversation, drawn as the collaboration room draws them (asked 2026-12-08: 這類訊息應該
-// 比照合作那樣顯示): who it is from (←) or to (→) above it, a long one folded to its first lines.
+// 比照合作那樣顯示): which way it went above it; one that came, folded to its first lines when long.
 const PEER_FOLD = 600;
 // Claude Code names a conversation "<its folder>-<the first 8 of its id>" (seen 2026-12-11: Supplier_Code-6fb9c6eb): the
 // conversation on the board it points at, when exactly one is (null: an address, a helper's name, one not on the board)
@@ -14132,24 +14149,37 @@ function subNode(it) {
   const t = el('div', 'cmt', text); d.append(sm, t); linkFiles(t, active);
   return d;
 }
+const PEER_IC = { out: '<path d="M7 17 17 7M8 7h9v9"/>', in: '<path d="M17 7 7 17M16 17H7V8"/>', tri: '<path d="m9 6 6 6-6 6"/>' };
+const peerIc = (k) => { const t = el('template'); t.innerHTML = '<svg class="pm-ic' + (k === 'tri' ? ' pm-tri' : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + PEER_IC[k] + '</svg>'; return t.content.firstChild; };
 function peerNode(it) {
   if (it.sub) return subNode(it);
-  const m = el('div', 'collab-msg peer-msg ' + (it.dir === 'in' ? 'in' : 'out')); if (it.id) m.dataset.id = it.id; if (it.useId) m.dataset.use = it.useId;
-  const name = it.dir === 'in' ? it.name || '' : it.to || '';
+  const inn = it.dir === 'in', m = el(inn ? 'div' : 'details', 'collab-msg peer-msg ' + (inn ? 'in' : 'out')); if (it.id) m.dataset.id = it.id; if (it.useId) m.dataset.use = it.useId;
+  const name = inn ? it.name || '' : it.to || '';
   const s = peerSession(name), folder = s ? folderName(s.cwd) : (/^(.+)-[0-9a-f]{8}$/i.exec(name) || [])[1] || '';
   const when = it.ts ? new Date(it.ts).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
   const h = el('div', 'pm-h');
-  const a = el('span', 'cw-ava pm-ava', faceInitials(folder || name || '?')); a.style.setProperty('--hue', peerHue(folder || name)); a.setAttribute('aria-hidden', 'true');
   const who = el('div', 'pm-who');
-  who.append(el('span', 't', (s && s.title) || name || '另一個對話'), el('span', 'm', [it.dir === 'in' ? '另一個對話傳來' : '傳給這個對話', folder, when].filter(Boolean).join(' · ')));
-  h.append(a, who);
+  who.append(el('span', 't', (inn ? '' : '傳給：') + ((s && s.title) || name || '另一個對話')), el('span', 'm', [folder, when].filter(Boolean).join(' · ')));
+  // (the other's face only on what the other said)
+  if (inn) { const a = el('span', 'cw-ava pm-ava', faceInitials(folder || name || '?')); a.style.setProperty('--hue', peerHue(folder || name)); a.setAttribute('aria-hidden', 'true'); h.append(a); }
+  h.append(who);
   if (s && !(cur() && cur().sessionId === s.sessionId)) {
     const go = el('button', 'btn small pm-go', '前往對話'); go.type = 'button'; go.title = '打開「' + ((s.title || name).slice(0, 60)) + '」';
     go.addEventListener('click', () => { const t = peerSession(name); if (t) openChat(t.sessionId); else say('那個對話已經不在看板上', true); });
     h.append(go);
   }
-  m.append(h);
-  const text = String(it.text || ''), long = text.length > PEER_FOLD || text.split('\n').length > 12;
+  const text = String(it.text || '');
+  if (!inn) {   // sent for you: one line, all of it when opened
+    const sm = el('summary'), bd = el('div', 'pm-bd'), t = el('div', 'cmt', text);
+    sm.append(peerIc('out'), el('b', '', curWord() + ' 替你傳出去'), el('span', 'pm-ln', text.replace(/\s+/g, ' ').slice(0, 200)), peerIc('tri'));
+    sm.title = '按一下看傳給誰、整段內容';
+    sm.addEventListener('click', (e) => { const g = getSelection(); if (e.detail && g && !g.isCollapsed && (sm.contains(g.anchorNode) || sm.contains(g.focusNode))) e.preventDefault(); });   // (words picked in it by dragging: not opened under them)
+    bd.append(h, t); m.append(sm, bd); linkFiles(t, active);
+    return m;
+  }
+  const way = el('div', 'pm-way'); way.append(peerIc('in'), '別的對話傳來');
+  m.append(way, h);
+  const long = text.length > PEER_FOLD || text.split('\n').length > 12;
   const t = el('div', 'cmt', long ? text.slice(0, PEER_FOLD).split('\n').slice(0, 12).join('\n') + '…' : text); m.append(t); linkFiles(t, active);
   if (long) {
     const b = el('button', 'btn cm-more', '展開全文'); b.type = 'button'; b.setAttribute('aria-expanded', 'false');
@@ -14505,6 +14535,8 @@ function readingRange(range) {
 // The words of what is picked as read: buttons and the folded steps' lines left out; line breaks as shown.
 function pickedText(range) {
   const box = el('div'); box.style.cssText = 'position:fixed;left:-9999px;top:0;white-space:pre-wrap'; box.append(range.cloneContents());
+  // a message sent for you is a message, not a step: read whole, folded or not (its line alone picked: the line's words)
+  for (const m of box.querySelectorAll('details.peer-msg')) { const ln = m.querySelector('.pm-ln'); m.open = true; if (ln && !m.querySelector('.pm-bd')) m.append(el('div', '', ln.textContent)); }
   for (const x of box.querySelectorAll('button, summary, details.tools, .tl, .tk-open, textarea, input, .reply, .unsent, .selbar')) x.remove();
   document.body.append(box); const t = box.innerText.trim(); box.remove();
   return t;
@@ -14593,13 +14625,18 @@ document.addEventListener('copy', (e) => {
   const box = document.createElement('div'); box.append(frag);
   // part of a table selected (some rows, some cells): the pieces come without their table - given one, so they stay a table
   if (!box.querySelector('table') && box.querySelector('tr, td, th')) { const t = document.createElement('table'); const b = document.createElement('tbody'); if (box.querySelector('tr')) b.append(...box.childNodes); else { const r = document.createElement('tr'); r.append(...box.childNodes); b.append(r); } t.append(b); box.append(t); }
+  // a folded message sent for you: all of it in both forms, its line (the start of it again) in neither
+  for (const m of box.querySelectorAll('details.peer-msg')) if (m.querySelector('.pm-bd')) for (const x of m.querySelectorAll('.pm-ln')) x.remove();
   const html = plainHtml(box);
   if (!html.trim()) return;
   e.clipboardData.setData('text/html', html);
   // the plain text as the browser shows it: a Range's own text runs paragraphs, list items and <br> lines into one line,
   // the selection's keeps them (review 2026-12-10) - so the pick is set to the part read (as right-click does) and read from it
   if (range !== picked) { sel.removeAllRanges(); sel.addRange(range); }
+  const shut = [...document.querySelectorAll('#col details.peer-msg:not([open])')].filter((m) => range.intersectsNode(m.querySelector('.pm-bd')));
+  for (const m of shut) m.open = true;   // (open only while it is read: nothing is drawn in between)
   e.clipboardData.setData('text/plain', sel.toString());
+  for (const m of shut) m.open = false;
   e.preventDefault();
 });
 // The copy button of a code block: the code as it was written (not the colouring), a tick for a moment after.

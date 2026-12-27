@@ -80,7 +80,7 @@ const out = {
   Notify: { register: () => ({ ok: true }), unregister: () => ({ ok: true }), isRegistered: () => false, ownChainPresent: () => false },
   shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
 };
-for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('a message from another conversation: who, where from, a button to it (' + view.w + (view.dark ? ', dark' : '') + ')', async (t) => {
+for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }, { w: 900, touch: true }]) test('a message from another conversation: who, where from, a button to it (' + view.w + (view.dark ? ', dark' : '') + (view.touch ? ', touch' : '') + ')', async (t) => {
   let b, server, fail = 0; const fails = [];
   const check = (ok, what, got) => { if (!ok) { fail++; fails.push(what + '  →  ' + JSON.stringify(got)); } };
   if (!pw) return t.skip('no playwright');
@@ -91,22 +91,57 @@ for (const view of [{ w: 1300 }, { w: 400 }, { w: 1300, dark: true }]) test('a m
     const port = await require('./_tmp').freePort();
     server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
     await new Promise((r) => server.listen(port, '127.0.0.1', r));
-    const ctx = await b.newContext({ viewport: { width: view.w, height: 900 }, colorScheme: view.dark ? 'dark' : 'light', serviceWorkers: 'block' });
+    const ctx = await b.newContext({ viewport: { width: view.w, height: 900 }, colorScheme: view.dark ? 'dark' : 'light', hasTouch: !!view.touch, isMobile: !!view.touch, serviceWorkers: 'block' });
     const p = await ctx.newPage(); const errs = []; p.on('pageerror', (e) => errs.push(String(e)));
     await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN + '#' + SID, { waitUntil: 'domcontentloaded' });
     await p.waitForSelector('#col .peer-msg', { timeout: 20000 }); await p.waitForTimeout(800);
-    const rows = await p.evaluate(() => [...document.querySelectorAll('#col .peer-msg')].map((m) => ({ dir: m.classList.contains('in') ? 'in' : 'out', t: m.querySelector('.pm-who .t').textContent, m: m.querySelector('.pm-who .m').textContent, ava: m.querySelector('.pm-ava').textContent, go: m.querySelector('.pm-go') ? m.querySelector('.pm-go').textContent : null, body: m.querySelector('.cmt').textContent, goH: m.querySelector('.pm-go') ? Math.round(m.querySelector('.pm-go').getBoundingClientRect().height) : 0, goBg: m.querySelector('.pm-go') ? getComputedStyle(m.querySelector('.pm-go')).backgroundColor : '', page: getComputedStyle(document.getElementById('scroll')).backgroundColor, scheme: document.documentElement.dataset.scheme })));
+    const rows = await p.evaluate(() => [...document.querySelectorAll('#col .peer-msg')].map((m) => ({ dir: m.classList.contains('in') ? 'in' : 'out', t: m.querySelector('.pm-who .t').textContent, m: m.querySelector('.pm-who .m').textContent, ava: m.querySelector('.pm-ava') ? m.querySelector('.pm-ava').textContent : null, way: m.querySelector('.pm-way, summary > b').textContent, go: m.querySelector('.pm-go') ? m.querySelector('.pm-go').textContent : null, body: m.querySelector('.cmt').textContent, goH: m.querySelector('.pm-go') ? Math.round(m.querySelector('.pm-go').getBoundingClientRect().height) : 0, goBg: m.querySelector('.pm-go') ? getComputedStyle(m.querySelector('.pm-go')).backgroundColor : '', page: getComputedStyle(document.getElementById('scroll')).backgroundColor, scheme: document.documentElement.dataset.scheme })));
     check(rows.length === 4, 'four messages between conversations', rows.length);
     const [a, o, g, n] = rows;
     // one told late, already read from the transcript: not drawn again; one not read yet: drawn, once (2026-12-23)
     const live = await p.evaluate((id) => { const n = () => document.querySelectorAll('#col .peer-msg').length, a = [n()], ev = (id) => onLive({ type: 'peer', dir: 'in', id, name: 'Supplier_Code-6fb9c6eb', text: '忙碌中送達', ts: Date.now() }); ev(id); a.push(n()); ev('u-new'); a.push(n()); ev('u-new'); a.push(n()); return a; }, L[1].uuid);
     check(live.join() === '4,4,5,5', 'told live: once, by its id', live);
-    check(a && a.dir === 'in' && a.t === '分頁統一' && /^另一個對話傳來 · Supplier_Code · /.test(a.m) && a.ava === 'SU' && a.go === '前往對話' && /內站前端/.test(a.body), 'from a conversation on the board: its title, folder, a button', a);
-    check(o && o.dir === 'out' && o.t === '分頁統一' && /^傳給這個對話 · Supplier_Code · /.test(o.m) && o.go === '前往對話', 'sent to it: the same, the other way', o);
-    check(g && g.t === 'Gone-12345678' && /^另一個對話傳來 · Gone · /.test(g.m) && g.go === null, 'one not on the board: its name, no button', g);
+    check(a && a.dir === 'in' && a.t === '分頁統一' && /^Supplier_Code · /.test(a.m) && a.way === '別的對話傳來' && a.ava === 'SU' && a.go === '前往對話' && /內站前端/.test(a.body), 'from a conversation on the board: its title, folder, a button', a);
+    check(o && o.dir === 'out' && o.t === '傳給：分頁統一' && /^Supplier_Code · /.test(o.m) && o.go === '前往對話' && o.way === 'Claude 替你傳出去' && o.ava === null, 'sent to it: says so, to whom, without the other\'s face', o);
+    check(g && g.t === 'Gone-12345678' && /^Gone · /.test(g.m) && g.way === '別的對話傳來' && g.go === null, 'one not on the board: its name, no button', g);
     check(n && n.t === '另一個對話' && n.go === null, 'no name: no button', n);
     check(a && a.goBg && a.goBg !== 'rgba(0, 0, 0, 0)' && a.goBg !== a.page, 'the button has a colour of its own (DESIGN.md: 按鈕一定要有底色)', a && [a.goBg, a.page]);
     check(!!a && a.scheme === (view.dark ? 'dark' : 'light'), 'the scheme asked for', a && a.scheme);
+    // told apart without reading (asked 2026-12-27: 我根本沒辦法分辨): sent for you on the right, one line, its own colour; come from another on the left, a card
+    const side = () => p.evaluate(() => { const c = document.querySelector('#col .msg.assistant').getBoundingClientRect(), z = document.querySelector('#col .msg.user:not(.from-other)').getBoundingClientRect(); return ['in', 'out'].map((k) => { const m = document.querySelector('#col .peer-msg.' + k), r = m.getBoundingClientRect(), s = m.querySelector('summary'), go = m.querySelector('.pm-go'), ln = m.querySelector('.pm-ln'); return { left: Math.round(r.left - z.left), right: Math.round(z.right - r.right), h: Math.round(r.height), bg: getComputedStyle(m).backgroundColor, open: m.open, over: m.scrollWidth > m.clientWidth + 1, sumH: s ? Math.round(s.getBoundingClientRect().height) : 0, ln: ln ? ln.textContent : null, lnW: ln ? Math.round(ln.getBoundingClientRect().width) : 0, goBg: getComputedStyle(go).backgroundColor, goSeen: go.checkVisibility ? go.checkVisibility() : go.getClientRects().length > 0 }; }); });
+    const [si, so] = await side();
+    check(si.left <= 1 && si.right >= 20, 'come from another: on the left', si);
+    check(so.right <= 1 && so.left >= 20, 'sent for you: on the right', so);
+    check(si.bg !== so.bg, 'each its own colour', [si.bg, so.bg]);
+    check(so.open === false && !so.goSeen && so.ln === '收到，我在那之後才改。' && so.lnW > 60 && so.h < (view.w === 400 ? 90 : 60) && !so.over, 'sent for you: one line with the start of it', so);
+    if (view.touch) check(so.sumH >= 44, 'on a touch screen, a tablet\'s width too: a line tall enough to press', so.sumH);
+    // not delivered: said on the line, without opening it
+    const nf = await p.evaluate(() => { onLive({ type: 'peerfail', useId: 'toolu_1', reason: '那個對話已經關掉，訊息沒有送進去，要等它再打開才能傳' }); const m = document.querySelector('#col .peer-msg.out'), f = m.querySelector('summary > .cmf'), a = f && f.getBoundingClientRect(), b = m.getBoundingClientRect(), l = m.querySelector('.pm-ln').getBoundingClientRect(); return f && { t: f.textContent, seen: a.height > 0 && a.right <= b.right && a.bottom <= b.bottom, under: a.top >= l.bottom - 1, lnW: Math.round(l.width) }; });
+    check(nf && /沒送到：那個對話已經關掉/.test(nf.t) && nf.seen && nf.under && nf.lnW === so.lnW, 'not delivered: under the line, inside, the line as wide', nf);
+    if (process.env.SB_SHOTS) await p.screenshot({ path: path.join(process.env.SB_SHOTS, 'sides-' + view.w + (view.dark ? 'd' : '') + '.png') });
+    // quoted: a pick over the folded one has all of it, a pick inside its line the words picked; that drag does not open it
+    const quoted = await p.evaluate(() => { const o = document.querySelector('#col .peer-msg.out'), ln = o.querySelector('.pm-ln').firstChild, prev = document.querySelector('#col .peer-msg.in .cmt').firstChild, r = document.createRange(), g = getSelection(), res = [];
+      r.setStart(prev, 0); r.setEndAfter(o); res.push(pickedText(r));
+      r.setStart(prev, 0); r.setEnd(ln, 2); res.push(pickedText(r));
+      r.setStart(ln, 0); r.setEnd(ln, 2); res.push(pickedText(r));
+      g.removeAllRanges(); g.addRange(r); o.querySelector('summary').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })); res.push(o.open); g.removeAllRanges(); return res; });
+    check(/你可以改了。[\s\S]*傳給：分頁統一[\s\S]*收到，我在那之後才改。$/.test(quoted[0]) && !/替你傳出去/.test(quoted[0]), 'quoted with what is above it: all of the folded message', quoted[0]);
+    check(/你可以改了。\s+收到$/.test(quoted[1]) && quoted[2] === '收到' && quoted[3] === false, 'a part of its line: those words, still folded', quoted);
+    // copied: the browser's two forms say the same - all of the folded one, once - and it stays folded
+    const cp2 = await p.evaluate(() => { const o = document.querySelector('#col .peer-msg.out'), r = document.createRange(), g = getSelection(); r.setStart(document.querySelector('#col .peer-msg.in .cmt').firstChild, 0); r.setEndAfter(o); g.removeAllRanges(); g.addRange(r); const dt = new DataTransfer(); o.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true })); const res = [dt.getData('text/plain'), dt.getData('text/html')].map((t) => [t.split('收到，我在那之後才改。').length - 1, /傳給：分頁統一/.test(t)]); res.push(o.open); g.removeAllRanges(); return res; });
+    check(JSON.stringify(cp2) === '[[1,true],[1,true],false]', 'copied: both forms, all of it once, still folded', cp2);
+    // picked by a real drag: from the message above into its line, and along its line - not opened by letting go
+    if (!view.touch) for (const from of ['#col .peer-msg.in .cmt', '#col .peer-msg.out > summary b']) {
+      const pt = await p.evaluate((from) => { const m = document.querySelector('#col .peer-msg.out'); m.scrollIntoView({ block: 'center' }); const at = (n, x) => { const r = document.createRange(); r.selectNodeContents(n); const c = r.getClientRects()[0]; return [c.left + Math.min(x, c.width - 2), c.top + c.height / 2]; }; return [at(document.querySelector(from).firstChild, 8), at(m.querySelector('.pm-ln').firstChild, 40)]; }, from);
+      await p.mouse.move(...pt[0]); await p.mouse.down(); await p.mouse.move(...pt[1], { steps: 6 }); await p.mouse.up(); await p.waitForTimeout(400);
+      const dr = await p.evaluate(() => { const r = { open: document.querySelector('#col .peer-msg.out').open, picked: getSelection().toString().length, bar: !!document.querySelector('.selbar') }; getSelection().removeAllRanges(); return r; });
+      check(dr.open === false && dr.picked > 1 && dr.bar, 'dragged over from ' + from + ': picked, not opened', dr);
+    }
+    await p.click('#col .peer-msg.out > summary');
+    const [, sq] = await side();
+    const full = await p.evaluate(() => document.querySelector('#col .peer-msg.out .cmt').getClientRects().length > 0);
+    check(sq.open && sq.goSeen && full && sq.goBg !== sq.bg && sq.goBg !== 'rgba(0, 0, 0, 0)' && !sq.over, 'opened: to whom, all of it, and the button in a colour that is not the card\'s', [sq, full]);
+    if (process.env.SB_SHOTS) await p.screenshot({ path: path.join(process.env.SB_SHOTS, 'sides-open-' + view.w + (view.dark ? 'd' : '') + '.png') });
     // to a subagent: one quiet folded line each, not a card - no face, no 前往對話; the id Claude Code made not shown, a name given is
     const subs = await p.evaluate(() => [...document.querySelectorAll('#col details.peer-sub')].map((d) => { const s = d.querySelector('summary'), cs = getComputedStyle(s); return { open: d.open, sum: s.textContent, to: d.querySelector('.ps-to') ? d.querySelector('.ps-to').textContent : null, card: !!d.querySelector('.pm-ava, .pm-go'), h: Math.round(s.getBoundingClientRect().height), color: cs.color, fs: cs.fontSize, ws: cs.whiteSpace }; }));
     const toolSum = await p.evaluate(() => { const s = document.querySelector('#col details.tools > summary'); return s ? { color: getComputedStyle(s).color, fs: getComputedStyle(s).fontSize } : null; });
