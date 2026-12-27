@@ -33,25 +33,36 @@ const out = {
   shell: async () => ({ ok: true, code: 0, stdout: '', stderr: '', shell: 'bash', ms: 1 }),
 };
 const CODE = 'AB12-CD34', LINK = 'https://github.com/login/device';
+const XCODE = 'QRST-12345', XLINK = 'https://auth.openai.com/codex/device';
 
 // Copilot's CLI and GitHub, stood in for. st.cpIn: what the CLI answers when asked whether it is signed in (null: it
 // has not said yet). st.cpEnd(): `copilot login` ending with status 0 - the board then asks the CLI, and st.answer
 // (when set) holds that answer back until it is let go, so the moment in between can be read off the page.
 function stand(st) {
   const is = (v) => (v === null ? null : { loggedIn: v, kind: v ? '沿用 gh 的登入' : '', email: v ? 'octo-test' : '', plan: '' });
-  const view = (j) => (j ? { id: j.id, provider: 'copilot', state: j.state, url: LINK, code: CODE, error: '' } : null);
+  // (st.hold: Copilot has not printed the link and the code yet)
+  const view = (j) => (j ? { id: j.id, provider: 'copilot', state: j.state, url: st.hold ? '' : LINK, code: st.hold ? '' : CODE, error: '' } : null);
   const cpLogin = {
     start() { st.seen.push(['start']); st.cp = { id: 'p' + (++st.n), state: 'waiting' }; return { ok: true, job: view(st.cp) }; },
     view(id) { return view(st.cp && st.cp.id === id ? st.cp : null); },
     cancel(id) { const j = st.cp && st.cp.id === id ? st.cp : null; if (!j) return { ok: false, error: '沒有這個登入' }; st.seen.push(['cancel', id]); if (j.state === 'waiting') j.state = 'cancelled'; return { ok: true, job: view(j) }; },
     active() { return st.cp && st.cp.state === 'waiting' ? st.cp : null; },
   };
+  // Codex's sign-in, stood in for the same way (st.codex: Codex is installed here, and says it is signed out)
+  // (st.xhold: Codex has not printed the link and the code yet)
+  const xview = (j) => (j ? { id: j.id, provider: 'codex', state: j.state, url: st.xhold ? '' : XLINK, code: st.xhold ? '' : XCODE, error: '' } : null);
+  const cxLogin = {
+    start() { st.seen.push(['xstart']); st.cx = { id: 'x' + (++st.n), state: 'waiting' }; return { ok: true, job: xview(st.cx) }; },
+    view(id) { return xview(st.cx && st.cx.id === id ? st.cx : null); },
+    cancel(id) { const j = st.cx && st.cx.id === id ? st.cx : null; if (!j) return { ok: false, error: '沒有這個登入' }; st.seen.push(['xcancel', id]); if (j.state === 'waiting') j.state = 'cancelled'; return { ok: true, job: xview(j) }; },
+    active() { return st.cx && st.cx.state === 'waiting' ? st.cx : null; },
+  };
   st.cpEnd = () => { st.cp.state = 'done'; cpLogin.onSignedIn(st.cp.id); };
   st.is = is;
   const cp = () => is(st.cpIn);
-  const who = { claude: () => null, codex: () => null, gemini: () => null, copilot: cp, copilotKept: cp, copilotAnswer: () => (st.answer ? st.answer() : Promise.resolve(is(st.cpIn))), settle: () => Promise.resolve(),
+  const who = { claude: () => null, codex: () => (st.codex ? { loggedIn: false, kind: '', email: '', plan: '' } : null), gemini: () => null, copilot: cp, copilotKept: cp, copilotAnswer: () => (st.answer ? st.answer() : Promise.resolve(is(st.cpIn))), settle: () => Promise.resolve(),
     forget: (k) => { st.forgot.push(k); }, forgetClaude() {} };
-  return { cpLogin, who };
+  return { cpLogin, cxLogin, who };
 }
 
 async function open(kind, view, st) {
@@ -60,8 +71,8 @@ async function open(kind, view, st) {
   if (!b) return null;
   const channels = new Channels(path.join(CLAUDE, 'session-board', 'channels.json'), { homeDir: HOME, spawn: out.spawn, transcriptOf: (sid, cwd) => S.findTranscript(sid, cwd, S.DEFAULTS.projectsDir) });
   const port = await freePort();
-  const { cpLogin, who } = stand(st);
-  const server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, who, cpLogin, copilotBin: () => '/made-up/copilot', geminiBin: () => '', codexBin: () => '',
+  const { cpLogin, cxLogin, who } = stand(st);
+  const server = createServer(TOKEN, port, { channels, noTimers: true, noSchedules: true, out, who, cpLogin, cxLogin, copilotBin: () => '/made-up/copilot', geminiBin: () => '', codexBin: () => (st.codex ? '/made-up/codex' : ''),
     remoteInfo: async () => ({ ok: false, why: 'test' }), goal2: new (require(SB + '/lib/goal2').Goal2)({ root: null }), pluginsInstalled: () => ({}) });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
   const ctx = await b.newContext({ viewport: { width: view.w, height: 844 }, hasTouch: !!view.touch, isMobile: !!view.touch, serviceWorkers: 'block' });
@@ -79,13 +90,20 @@ const panel = (p) => p.evaluate(() => {
   const w = document.documentElement.clientWidth;
   const shown = (x) => { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const a = area.querySelector('.acct-login a'), note = area.querySelector('[data-addnote]'), cx = area.querySelector('[data-cxcode]'), warn = area.querySelector('.banner.warn');
+  const op = area.querySelector('[data-cpopens]'), el2 = area.querySelector('[data-cpelse]');
+  // folded behind 更多: a .hint is, and what the page has folded carries data-fold and .help-fold (更多 is put after it, not in it)
+  const folds = (x) => x.classList.contains('hint') || !!x.dataset.fold || x.classList.contains('help-fold');
   const btns = [...area.querySelectorAll('button:not(.help-more)')];
   const bgOf = (x) => { let bg = getComputedStyle(document.body).backgroundColor; for (let e = x.parentElement; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') { bg = c; break; } } return bg; };
   return {
     head: (area.querySelector('h3') || {}).textContent || '', text: live.textContent, shown: shown(live),
     link: a ? { text: a.textContent, href: a.href, target: a.target, rel: a.rel, shown: shown(a) } : null,
-    note: note && shown(note) ? note.textContent : '', noteFolds: !!(note && (note.classList.contains('hint') || note.querySelector('.help-more'))),
+    note: note && shown(note) ? note.textContent : '', noteFolds: !!(note && folds(note)),
     code: cx && shown(cx) ? cx.textContent : '',
+    // that Copilot opens GitHub's page by itself: which of the two it says, its words, and whether they could be folded away
+    opens: op && shown(op) ? { when: op.dataset.cpopens, text: op.textContent, folds: folds(op) } : null,
+    // what to do without that page, or on a phone
+    orElse: el2 && shown(el2) ? { text: el2.textContent, folds: folds(el2) } : null,
     warn: warn && shown(warn) ? warn.textContent : '',
     buttons: btns.map((x) => x.textContent),
     plain: btns.filter((x) => getComputedStyle(x).backgroundColor === bgOf(x) || getComputedStyle(x).backgroundColor === 'rgba(0, 0, 0, 0)').map((x) => x.textContent),
@@ -174,13 +192,23 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     assert.deepStrictEqual(st.forgot, ['copilot'], 'the board dropped what it kept: its CLI is asked afresh');
 
     // ── 登入並加入: GitHub's link and the code are drawn, and what will be added is said; nothing is in the queue yet ──
+    // Copilot opens GitHub's page on the board's computer by itself, and that page shows no code (asked 2026-12-27: "我的
+    // GITHUB 沒看到啊", at that page with nothing to type): it is said before the code is here, and after
+    st.hold = true;
     await press('button[aria-label="登入並加入：' + PRO + '"]');
-    await p.waitForSelector('[data-cxcode]', { state: 'attached', timeout: 8000 });
+    await p.waitForSelector('[data-cpopens="soon"]', { state: 'attached', timeout: 8000 });
     let d = await panel(p);
+    assert.deepStrictEqual(d.opens, { when: 'soon', text: 'Copilot 會自己在看板所在的電腦打開 GitHub 的頁面。那一頁要的代碼等一下出現在這裡。', folds: false }, 'while the code is awaited: the page that opens is spoken of, in plain text');
+    assert.strictEqual(d.code, '', 'no code drawn before Copilot gave one');
+    assert.deepStrictEqual(d.over, [], 'nothing runs out of the window while waiting'); assert.ok(d.wide <= 1, 'not wider than the window while waiting: ' + d.wide);
+    st.hold = false;
+    await p.waitForSelector('[data-cxcode]', { state: 'attached', timeout: 8000 });
+    d = await panel(p);
     assert.strictEqual(d.head, '登入 Copilot');
+    assert.deepStrictEqual(d.opens, { when: 'now', text: 'Copilot 這時會自己在看板所在的電腦打開 GitHub 的頁面，並把下面這組代碼複製起來：你在那台電腦前的話，在那一頁貼上就可以，貼不上就照著打。', folds: false }, 'with the code here: the page Copilot opens and the code it copies are spoken of, in plain text');
+    assert.deepStrictEqual(d.orElse, { text: '沒看到那一頁、或你在手機上：按「打開登入頁」，再輸入下面這組代碼。用要給 Copilot 用的 GitHub 帳號登入；代碼 15 分鐘內有效，輸入完這裡會自動完成。', folds: false }, 'and what to do without that page, or on a phone: drawn, in plain text');
     assert.deepStrictEqual(d.link, { text: '打開登入頁', href: LINK, target: '_blank', rel: 'noopener noreferrer', shown: true }, 'the link is the one Copilot gave, opened in its own tab');
     assert.strictEqual(d.code, CODE, 'the one-time code, as Copilot gave it');
-    assert.match(d.text, /用要給 Copilot 用的 GitHub 帳號登入，再輸入下面這組代碼。代碼 15 分鐘內有效，輸入完這裡會自動完成。/, 'what to do is said: ' + d.text);
     assert.doesNotMatch(d.text, /ChatGPT|Codex/, 'none of Codex\'s words: ' + d.text);
     assert.strictEqual(d.note, '登入成功後，「' + PRO + '」會自動加入接力佇列；取消或沒登入成功就不會加入。');
     assert.strictEqual(d.noteFolds, false, 'what the sign-in leads to is plain text: never folded behind 更多');
@@ -261,6 +289,50 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     assert.ok(cpRow, JSON.stringify(pop));
     assert.deepStrictEqual([cpRow.tag, cpRow.off], ['BUTTON', true], 'signed out: cannot be pressed - ' + JSON.stringify(cpRow));
     assert.match(cpRow.sub, /未登入/, 'and why is under its name');
+    assert.deepStrictEqual(errs, [], 'no page errors');
+  } finally { await o.close(); }
+});
+
+// The panel is Codex's too, and Codex's own sign-in opens no page and copies nothing (measured 2026-12-27, lib/copilotlogin.js):
+// its panel says what it said, and none of what is said of Copilot
+test('signing Codex in: the panel is as it was, with none of what is said of Copilot', async (t) => {
+  if (!pw) return t.skip('no playwright');
+  const st = { cpIn: false, n: 0, cp: null, seen: [], forgot: [], answer: null, codex: true };
+  const o = await open('chromium', { w: 1300 }, st);
+  if (!o) return t.skip('no chromium here');
+  const { p, errs } = o;
+  try {
+    await p.goto('http://127.0.0.1:' + o.port + '/?t=' + TOKEN, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('#homeAsk', { timeout: 20000 });
+    await p.evaluate(async () => { await api('/api/accounts', { queue: [{ provider: 'claude', accountId: 'default', enabled: true }] }); });
+    await toSettings(p, o.port);
+    await p.locator('button:text("加入帳號")').first().evaluate((x) => x.click());
+    await p.waitForSelector('[data-addkind="codex"]', { state: 'attached', timeout: 8000 });
+    await p.locator('[data-addkind="codex"]').first().evaluate((x) => x.click());
+    await p.waitForSelector('[data-loginadd="codex"]', { state: 'attached', timeout: 12000 });
+    // while the code is awaited: the one line it had, and nothing of a page that opens by itself
+    st.xhold = true;
+    await p.locator('[data-loginadd="codex"]').first().evaluate((x) => x.click());
+    await p.waitForFunction(() => { const l = document.querySelector('.acct-login'); return !!l && /正在向 Codex 要登入代碼…/.test(l.textContent); }, null, { timeout: 8000 });
+    let d = await panel(p);
+    assert.strictEqual(d.head, '登入 Codex');
+    assert.match(d.text, /正在向 Codex 要登入代碼…/, 'the waiting line: ' + d.text);
+    assert.strictEqual(d.opens, null, 'nothing about a page that opens by itself while Codex\'s code is awaited');
+    assert.doesNotMatch(d.text, /GitHub|Copilot/, 'none of Copilot\'s words while waiting: ' + d.text);
+    assert.strictEqual(d.code, '');
+    st.xhold = false;
+    await p.waitForSelector('[data-cxcode]', { state: 'attached', timeout: 8000 });
+    d = await panel(p);
+    assert.strictEqual(d.head, '登入 Codex');
+    assert.deepStrictEqual(d.link, { text: '打開登入頁', href: XLINK, target: '_blank', rel: 'noopener noreferrer', shown: true });
+    assert.strictEqual(d.code, XCODE);
+    assert.match(d.text, /在這台電腦或手機打開登入頁，用要給 Codex 用的 ChatGPT 帳號登入，再輸入下面這組代碼。代碼 15 分鐘內有效，輸入完這裡會自動完成。/, 'what Codex\'s panel said before: ' + d.text);
+    assert.strictEqual(d.opens, null, 'nothing about a page that opens by itself: Codex opens none');
+    assert.strictEqual(d.orElse, null);
+    assert.doesNotMatch(d.text, /GitHub|Copilot|複製起來/, 'none of Copilot\'s words: ' + d.text);
+    assert.deepStrictEqual(d.buttons, ['複製代碼', '取消']);
+    assert.deepStrictEqual(d.over, [], 'nothing runs out of the window'); assert.ok(d.wide <= 1, 'the page is not wider than the window: ' + d.wide);
+    assert.deepStrictEqual(st.seen.map((x) => x[0]), ['xstart'], 'it was Codex\'s sign-in that was started');
     assert.deepStrictEqual(errs, [], 'no page errors');
   } finally { await o.close(); }
 });

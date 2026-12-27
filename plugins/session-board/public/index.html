@@ -7367,11 +7367,19 @@ async function drawSettings() {
         head('登入 ' + nm);
         const live = el('div', 'acct-login'); live.setAttribute('role', 'status');
         if (addAfter && addAfter.provider === pv && j.state !== 'cancelled') { const w = el('p', '', '登入成功後，「' + addAfter.display + '」會自動加入接力佇列；取消或沒登入成功就不會加入。'); w.dataset.addnote = '1'; live.append(w); }   /* (plain text, not .hint: what pressing this leads to is never folded) */
-        if (j.state === 'starting' || (j.state === 'waiting' && !j.code)) live.append(el('p', 'hint', '正在向 ' + nm + ' 要登入代碼…'));
-        else if (j.state === 'waiting') {
-          live.append(el('p', '', pv === 'copilot'
-            ? '在這台電腦或手機打開 GitHub 的登入頁，用要給 Copilot 用的 GitHub 帳號登入，再輸入下面這組代碼。代碼 15 分鐘內有效，輸入完這裡會自動完成。'
-            : '在這台電腦或手機打開登入頁，用要給 Codex 用的 ChatGPT 帳號登入，再輸入下面這組代碼。代碼 15 分鐘內有效，輸入完這裡會自動完成。'));   /* (plain text, not .hint: the steps to take are never folded) */
+        // Copilot's own sign-in opens GitHub's page in the browser of the computer the board runs on and copies the code
+        // there, by itself - nothing the board can turn off (lib/copilotlogin.js); so it is said, before and after the code
+        // is here: that page alone asks for "the code displayed in the app" and shows none (asked 2026-12-27)
+        if (j.state === 'starting' || (j.state === 'waiting' && !j.code)) {
+          live.append(el('p', 'hint', '正在向 ' + nm + ' 要登入代碼…'));
+          if (pv === 'copilot') { const o = el('p', '', 'Copilot 會自己在看板所在的電腦打開 GitHub 的頁面。那一頁要的代碼等一下出現在這裡。'); o.dataset.cpopens = 'soon'; live.append(o); }
+        } else if (j.state === 'waiting') {
+          if (pv === 'copilot') {
+            // ("會", not "已經": whether it could is not something the board is told - the next line is for when it could not)
+            const o = el('p', '', 'Copilot 這時會自己在看板所在的電腦打開 GitHub 的頁面，並把下面這組代碼複製起來：你在那台電腦前的話，在那一頁貼上就可以，貼不上就照著打。'); o.dataset.cpopens = 'now';
+            const e2 = el('p', '', '沒看到那一頁、或你在手機上：按「打開登入頁」，再輸入下面這組代碼。用要給 Copilot 用的 GitHub 帳號登入；代碼 15 分鐘內有效，輸入完這裡會自動完成。'); e2.dataset.cpelse = '1';
+            live.append(o, e2);
+          } else live.append(el('p', '', '在這台電腦或手機打開登入頁，用要給 Codex 用的 ChatGPT 帳號登入，再輸入下面這組代碼。代碼 15 分鐘內有效，輸入完這裡會自動完成。'));   /* (plain text, not .hint: the steps to take are never folded) */
           const p = el('p', '');
           if (j.url) { const a = el('a', '', '打開登入頁'); a.href = j.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; p.append(a, el('span', 'hint', '　' + j.url.replace(/^https:\/\//, ''))); }
           live.append(p);
