@@ -49,7 +49,6 @@ test('a page of HTML you paste begins a turn; what Claude Code writes does not',
   // read three times at once: each file once, each in its own turn
   const C = require(SB + '/lib/changes'), r = await Promise.all([C.named(f), C.named(f), C.named(f)]);
   for (const x of r) { assert.strictEqual(x.decl.length, 200); assert.ok(x.decl.every((d, i) => d.turn === (i + 1) * 10000)); assert.strictEqual(x.turnAt, 2000000); }
-  assert.ok(fs.readFileSync(SB + '/public/index.html', 'utf8').includes("const ASK_HEAD = '" + D.ASK_HEAD + "'"), 'the page knows the question by the same words');
 });
 
 test('over the turns: one said again and not touched stays where it was; one written again comes up', () => {
@@ -73,12 +72,30 @@ test("the board's question is no message of yours: the list keeps your last word
   assert.deepStrictEqual([Past.lastSaid(f), Past.saidAtOf(f)], ['做報告', 1000]);
 });
 
+test('the question and its answer are not among what is shown: what follows, a step, an error is; also at a page edge', () => {
+  let t = 1000; const u = (content, o) => Object.assign({ type: 'user', uuid: 'u' + (t += 1000), timestamp: new Date(t).toISOString(), message: { role: 'user', content } }, o);
+  const a = (text, o) => Object.assign({ type: 'assistant', uuid: 'a' + (t += 1000), timestamp: new Date(t).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text }] } }, o);
+  const tool = () => ({ type: 'assistant', uuid: 't' + (t += 1000), timestamp: new Date(t).toISOString(), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'x' + t, name: 'Read', input: { file_path: 'a' } }] } });
+  const Q = D.ASK(['C:/a.md']), N = '這些不是交付檔', H = require(SB + '/lib/history').readHistory;
+  const f = (n, L) => mk(path.join(HOME, n + '.jsonl'), L.map((x) => JSON.stringify(x)).join('\n') + '\n'), got = (r) => r.items.map((x) => (x.role === 'tool' ? '[tool]' : x.text));
+  assert.deepStrictEqual(got(H(f('q1', [u('做'), a('做好了'), u(Q), a(N), u('再來'), a('好')]))), ['做', '做好了', '再來', '好']);
+  // a background task that ends after it begins a turn of its own: what is said then is for you
+  assert.deepStrictEqual(got(H(f('q2', [u('做'), a('做好了'), u(Q), a(N), u('<task-notification>done</task-notification>'), a('背景跑完了')]))), ['做', '做好了', '背景跑完了']);
+  assert.deepStrictEqual(got(H(f('q3', [u('做'), u(Q), tool(), a(N), a('API Error: 500', { isApiErrorMessage: true })]))), ['做', '[tool]', 'API Error: 500']);
+  assert.deepStrictEqual(got(H(f('q4', [u('你寫「' + Q + '」是什麼'), a('看板問的')]))).length, 2, 'words of yours quoting it are yours');
+  // read a page at a time, of any size: nothing of it, and nothing else missing or twice
+  const L = []; for (let i = 0; i < 12; i++) L.push(u('做' + i), a('好' + i), u(Q), a(N)); const file = f('q5', L), want = [...Array(12)].flatMap((_, i) => ['做' + i, '好' + i]);
+  for (const max of [1, 2, 3, 5, 7]) { let all = [], r, before; do { r = H(file, { max, before }); all = got(r).concat(all); before = r.from; } while (r.more); assert.deepStrictEqual(all, want, 'pages of ' + max); }
+  const log = [['user', '做'], ['assistant', '好'], ['user', Q], ['assistant', N], ['error', 'e'], ['user', '再'], ['assistant', '行']].map(([role, text]) => ({ role, text })), no = D.unshown(log);
+  assert.deepStrictEqual(log.filter((x) => !no.has(x)).map((x) => x.text), ['做', '好', 'e', '再', '行']);
+});
+
 // A board with a stand-in for Claude Code: what it is told goes through reply(text, n), its words are written to its
 // transcript and out as the real one does.
 let port, server, channels, noted = [];
 const files = new Map();   // sid -> transcript
 const entry = (sid, e) => fs.appendFileSync(files.get(sid), JSON.stringify(Object.assign({ uuid: require('crypto').randomUUID(), sessionId: sid, cwd: PROJ, timestamp: new Date().toISOString() }, e)) + '\n');
-let reply = () => 'ok', heard = [], argv = [];
+let reply = () => 'ok', heard = [], argv = [], askWait = 0;   // askWait: how long its answer to the board's question takes
 const spawnClaude = (bin, args, o) => {
   const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.pid = 4242; p.kill = () => {}; argv.push(args);
   const id = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];
@@ -87,14 +104,15 @@ const spawnClaude = (bin, args, o) => {
     let m; try { m = JSON.parse(s); } catch (e) { return true; } if (m.type !== 'user') return true;
     const c = m.message.content, text = typeof c === 'string' ? c : c.map((b) => b.text || '').join(''); heard.push(text);
     entry(id, { type: 'user', message: { role: 'user', content: text } });
-    setTimeout(() => { const out = reply(text); entry(id, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: out }] } });
+    p.turn = (p.turn || Promise.resolve()).then(() => wait(D.isAsk(text) ? 30 + askWait : 30)).then(() => { const out = reply(text);   // (one at a time, in the order they were said)
+      entry(id, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: out }] } });
       const say = (o) => p.stdout.emit('data', Buffer.from(JSON.stringify(o) + '\n'));
-      say({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: out }] } }); say({ type: 'result', subtype: 'success', is_error: false, result: out }); }, 30);
+      say({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: out }] } }); say({ type: 'result', subtype: 'success', is_error: false, result: out }); });
     return true;
   } };
   return p;
 };
-const codex = fakeCodexRpc((p, msg, call, n) => { if (codexHandshake(p, msg, call, n, { threadId: 'th-1' }) && msg.method === 'turn/start') { lines(p, [{ method: 'item/completed', params: { item: { id: 'a' + n, type: 'agentMessage', text: reply(said(call.input || msg.params.input[0].text)) } } }, { method: 'turn/completed', params: { turn: { id: 'x' + n, status: 'completed', error: null } } }]); } });
+const codex = fakeCodexRpc((p, msg, call, n) => { if (codexHandshake(p, msg, call, n, { threadId: 'th-1' }) && msg.method === 'turn/start') { const go = () => lines(p, [{ method: 'item/completed', params: { item: { id: 'a' + n, type: 'agentMessage', text: reply(said(call.input || msg.params.input[0].text)) } } }, { method: 'turn/completed', params: { turn: { id: 'x' + n, status: 'completed', error: null } } }]); if (askWait && D.isAsk(said(call.input || msg.params.input[0].text))) setTimeout(go, askWait); else go(); } });
 const out = {
   spawn: () => { throw new Error('no'); }, focusWindow: async () => ({ state: 'hit' }), closeWindow: async () => ({}), pickFolder: async () => HOME, openTerminal: () => {}, powershell: async () => ({ ok: true, stdout: '' }),
   openUrl: () => {}, kill: () => {}, exit: () => {}, gitRun: (c, a, o, cb) => cb(new Error('no'), '', ''),
@@ -136,12 +154,21 @@ for (const provider of ['claude', 'codex']) test('said, gathered, asked for once
   assert.ok(!last.text.includes(n('design.md')) && last.text.includes(n('tool.js')), 'the line said twice is not shown twice: ' + last.text);
   if (provider === 'codex') assert.strictEqual(codex.calls.filter((x) => x.input.includes('改一下') && NOTE_AT.test(x.input)).length, 0, 'told once');
   // 3. a document made, spoken of, not said: asked once - quietly - and its answer counts as this turn's
-  const before = c.lastResultAt; noted = [];
+  const before = c.lastResultAt; noted = []; const live = [], ear = { write: (x) => live.push(x) }; c.listeners.add(ear);
+  let atAsk = null; const look = (async () => { await until(() => c.askTurn); await wait(1100); if (c.askTurn) atAsk = (await req('GET', '/api/sessions')).json.sessions.find((x) => x.sessionId === sid); })(); askWait = 2000;
   await say('寫報告', (t) => { if (D.isAsk(t)) return '交付檔：`' + P(n('report.html')) + '`'; mk(P(n('report.html')), '<!doctype html><html><p>r</p></html>'); mk(P(n('notes.md')), 'x'); return '報告在 `' + P(n('report.html')) + '`，草稿 `' + P(n('notes.md')) + '`'; });
+  askWait = 0; await look; c.listeners.delete(ear);
   assert.strictEqual(asks().length, 1); assert.ok(asks()[0].includes(n('report.html')) && asks()[0].includes(n('notes.md')));
   assert.deepStrictEqual(noted.filter((x) => x[0] === sid).map((x) => x[1] + '>' + x[2]), ['idle>busy', 'busy>idle'], 'one turn told, not two');
   assert.ok(c.lastResultAt > before); const at = c.lastResultAt;
   assert.deepStrictEqual((await list(sid)).filter((x) => /report|notes/.test(x[0])).sort(), [[n('notes.md'), false, true, ''], [n('report.html'), true, true, 'said']]);
+  // none of it is shown: not in the messages, nor as it came, nor as the conversation at work a second time
+  const shown = (await req('GET', '/api/messages?sid=' + sid)).json.items.map((x) => x.text).join('\n');
+  assert.ok(shown.includes('報告在 ') && !shown.includes('看板自動送出') && !shown.includes('交付檔：`' + P(n('report.html'))), shown);
+  const evs = live.map((x) => JSON.parse(x.slice(6))), said1 = evs.filter((x) => ['user', 'assistant', 'delta'].includes(x.type)).map((x) => x.type);
+  assert.deepStrictEqual(said1, ['user', 'assistant'], JSON.stringify(evs));
+  assert.deepStrictEqual(evs.filter((x) => x.type === 'state').map((x) => x.status).filter((x, i, l) => x !== l[i - 1]), ['busy', 'idle']);
+  assert.ok(atAsk && atAsk.status === 'idle' && atAsk.group !== 'running', JSON.stringify(atAsk)); assert.strictEqual(atAsk.lastUser, '寫報告');
   // 4. spoken of again and written again: never asked a second time
   await say('再改草稿', () => { fs.writeFileSync(P(n('notes.md')), 'y'); return '改了 `' + P(n('notes.md')) + '`'; });
   assert.strictEqual(asks().length, 1); assert.ok(c.lastResultAt > at);
@@ -182,6 +209,35 @@ test('not asked: you spoke meanwhile, or the turn failed; a conversation never t
   channels.map.delete(old);
 });
 
+test('you speak while it answers the board: its answer is kept back, the reply to you is not', async () => {
+  const c = channels.create(PROJ, undefined, {}), sid = c.sessionId, live = [], ear = { write: (x) => live.push(JSON.parse(x.slice(6))) }; heard = [];
+  reply = (t) => { if (D.isAsk(t)) return '這些不是交付檔'; if (t === '二') return '回你二'; mk(P('mid.docx'), 'x'); return '在 `' + P('mid.docx') + '`'; };
+  channels.send(sid, '一', undefined, '', undefined, { yours: true }); askWait = 300; assert.ok(await until(() => c.askTurn)); c.listeners.add(ear);
+  assert.strictEqual(channels.shownStatus(c), 'idle'); assert.strictEqual(channels.status(c), 'busy');
+  channels.send(sid, '二', undefined, '', undefined, { yours: true }); assert.strictEqual(channels.shownStatus(c), 'busy');
+  askWait = 0; await until(() => live.filter((x) => x.type === 'result').length >= 2); c.listeners.delete(ear); await idle(c);
+  assert.ok(live.some((x) => x.type === 'state' && x.status === 'busy')); assert.deepStrictEqual(live.filter((x) => x.type === 'user').map((x) => x.text), ['二']);
+  assert.ok(live.some((x) => x.type === 'assistant' && x.text === '回你二'), JSON.stringify(live));
+});
+
+test('stopped while it answers the board: the next reply comes as any does', async () => {
+  const c = channels.create(PROJ, undefined, { provider: 'codex' }), sid = c.sessionId, live = [], ear = { write: (x) => live.push(JSON.parse(x.slice(6))) };
+  reply = (t) => { if (D.isAsk(t)) return '這些不是交付檔'; if (t !== '一') return '回你' + t; mk(P('stop.docx'), 'x'); return '在 `' + P('stop.docx') + '`'; }; askWait = 600;
+  channels.send(sid, '一', undefined, '', undefined, { yours: true }); assert.ok(await until(() => c.askTurn));
+  channels.send(sid, '二'); assert.strictEqual(channels.shownStatus(c), 'busy', 'said by another than you: at work all the same');
+  channels.stop(sid); await wait(700); askWait = 0; c.listeners.add(ear);
+  channels.send(sid, '三', undefined, '', undefined, { yours: true }); await until(() => live.some((x) => x.type === 'result')); c.listeners.delete(ear); await idle(c);
+  assert.ok(live.some((x) => x.type === 'assistant' && x.text === '回你三'), JSON.stringify(live));
+});
+
+test('what a conversation said last (told on LINE) is not its answer to the board', () => {
+  const dir = path.join(HOME, 'st'), Q = { r: 'u', t: D.ASK(['C:/a.md']) }, N = { r: 'a', t: '這些不是交付檔' }, u = (t) => ({ r: 'u', t }), a = (t) => ({ r: 'a', t });
+  [[[u('做'), a('做好了'), Q, N, u('下一件')], '下一件', '做好了'], [[u('做'), a('做好了'), Q, N, u('下一件'), a('也好了')], '下一件', '也好了'], [[u('做'), a('一'), a('二')], '做', '二'], [[a('只有這句')], '', '只有這句'], [[u('做')], '做', ''], [[Q, N], '', '']]
+    .forEach(([l, user, assistant], i) => { mk(path.join(dir, 'claude-msgs-' + S.sidKey('m' + i) + '.json'), JSON.stringify(l)); assert.deepStrictEqual(S.lastMessages('m' + i, { stateDir: dir }), { user, assistant }, 'case ' + i); });
+  mk(path.join(dir, 'claude-msgs-' + S.sidKey('s1') + '.json'), JSON.stringify([{ r: 'u', t: '做' }, { r: 'a', t: '做好了' }, { r: 'u', t: D.ASK(['C:/a.md']) }, { r: 'a', t: '這些不是交付檔' }]));
+  assert.deepStrictEqual(S.lastMessages('s1', { stateDir: dir }), { user: '做', assistant: '做好了' });
+});
+
 for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 'a computer' }, { w: 390, touch: true, name: 'a phone' }]) test('the panel and the conversation: ' + view.name + ', ' + kind, async (t) => {
   if (!pw) return t.skip('no playwright');
   let b; for (const o of kind === 'webkit' ? [{}] : [{}, { channel: 'chrome' }, { channel: 'msedge' }]) { try { b = await inTmpDir('sb-pw-', () => pw[kind].launch(Object.assign({ headless: true, env: Object.assign({}, process.env, REAL) }, o))); break; } catch (e) {} }
@@ -193,9 +249,9 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     await req('POST', '/api/delivered', { sessionId: SID, path: P('claude-notes.md'), on: true });
     await p.goto('http://127.0.0.1:' + port + '/?t=' + TOKEN, { waitUntil: 'domcontentloaded' });
     await p.waitForFunction((sid) => typeof openChat === 'function' && typeof sessions !== 'undefined' && sessions.some((x) => x.sessionId === sid), SID, { timeout: 20000 });
-    await p.evaluate((sid) => openChat(sid), SID); await p.waitForSelector('#col .autonote');
+    await p.evaluate((sid) => openChat(sid), SID); await p.waitForFunction(() => /報告在/.test((document.querySelector('#col') || {}).innerText || ''));
     const talk = await p.evaluate(() => document.querySelector('#col').innerText);
-    assert.match(talk, /看板問它：這些檔要交給你嗎/); assert.strictEqual(talk.split('claude-design.md').length - 1, 1, 'said once in the conversation');
+    assert.ok(!/看板問它|看板自動送出|這些不是交付檔/.test(talk) && !(await p.$('#col .autonote')), talk); assert.strictEqual(talk.split('claude-design.md').length - 1, 1, 'said once in the conversation');
     await p.evaluate((sid) => openChanges(sessions.find((x) => x.sessionId === sid)), SID);
     const groups = () => p.evaluate(() => { const o = {}; let g = ''; for (const x of document.querySelectorAll('#peekBody .chg-group, #peekBody .chg-given')) { if (x.matches('.chg-group')) { g = x.textContent.replace(/[（：].*/, ''); o[g] = []; } else o[g].push(x.querySelector('.p').title.split(/[\\/]/).pop()); } return o; });
     let g = await groups(); assert.deepStrictEqual([g['這次交付'], g['之前交付的']], [['claude-notes.md'], ['claude-report.html']]); assert.ok(g['回覆提到的其他檔與資料夾'].includes('claude-design.md'), JSON.stringify(g));
@@ -208,6 +264,16 @@ for (const kind of ['chromium', 'webkit']) for (const view of [{ w: 1300, name: 
     await p.click('#peekBody details[data-k="named"] > summary'); await p.click(row + ' .chg-mark:has-text("算交付檔")');
     await p.waitForFunction(() => /這次交付（1）/.test(document.querySelector('#peekBody').innerText));
     assert.strictEqual(await p.evaluate(() => document.querySelector('#peekBody details[data-k="named"]').open), true, 'what was open stays open');
+    // the board asks while the page is open: neither the question nor the answer is seen for a moment, nor a turn at work
+    const c = channels.create(PROJ, undefined, {}), sid = c.sessionId, doc = P('live-' + kind + view.w + '.docx'); reply = () => '好';   // (a conversation of its own)
+    channels.send(sid, '先說一句', undefined, '', undefined, { yours: true }); await wait(100); await idle(c);
+    await p.waitForFunction((x) => sessions.some((y) => y.sessionId === x), sid); await p.evaluate((x) => openChat(x), sid); await p.waitForFunction(() => /先說一句/.test((document.querySelector('#col') || {}).innerText || ''));
+    await p.evaluate(() => { window.sawText = []; new MutationObserver(() => { const t = document.querySelector('#col') ? document.querySelector('#col').innerText : ''; if (/看板自動送出|看板問它|這些不是交付檔/.test(t)) window.sawText.push(t.slice(-200)); }).observe(document.body, { childList: true, subtree: true, characterData: true }); });
+    reply = (t) => { if (D.isAsk(t)) return '這些不是交付檔'; mk(doc, 'x'); return '開著時做的 `' + doc + '`'; }; askWait = 1500;
+    channels.send(sid, '開著頁面做', undefined, '', undefined, { yours: true }); assert.ok(await until(() => c.askTurn));
+    await wait(700); assert.ok(c.askTurn); assert.strictEqual(await p.evaluate(() => liveStatus), 'idle'); assert.strictEqual(await p.evaluate(() => !!document.querySelector('#col .typing')), false);
+    await idle(c); askWait = 0; await wait(4500);   // (the page reads the messages again twice after a turn, the last 4 s on)
+    const end = await p.evaluate(() => ({ saw: window.sawText, talk: document.querySelector('#col').innerText })); assert.deepStrictEqual(end.saw, []); assert.match(end.talk, /開著時做的/); assert.match(end.talk, /開著頁面做/);
     assert.deepStrictEqual(errs, []);
   } finally { await b.close(); }
 });

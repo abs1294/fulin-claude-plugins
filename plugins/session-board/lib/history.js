@@ -561,6 +561,8 @@ function readHistory(file, o = {}) {
   }
   let count = 0;
   let more = false;
+  const { isAsk } = require('./delivered');
+  let said = [];   // the entries read since the last thing said to it (reading backward): its answer, if that was the board's question
   const failed = [];
   const why = eachLineBackward(file, cap, (line, at) => {
     if (at < after) return false;   // (where the earlier pages on the page end)
@@ -574,6 +576,14 @@ function readHistory(file, o = {}) {
     // the items so they take no place among those a page holds (review 2026-12-11: as items, a page held one fewer)
     if (e.type === 'user' && failed.length < 500 && Array.isArray(e.message && e.message.content)) for (const b of e.message.content) if (b && b.type === 'tool_result' && b.is_error === true && b.tool_use_id) { const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join(' ') : ''; if (!DENIED.exec(t)) failed.push(String(b.tool_use_id)); }
     let items = itemsOf(e, unasked, subs);
+    // The board's question which files were handed over, and the answer to it, are not shown (lib/delivered.js unshown).
+    // Before the count: a page never begins between the two (but for an answer that took steps, cut among them).
+    if (items.length && items.every((it) => it.role === 'user' && isAsk(it.text))) {
+      for (const g of said) for (let i = g.length - 1; i >= 0; i--) if (g[i].role === 'assistant') { g.splice(i, 1); count--; }
+      said = []; from = at; return true;
+    }
+    // (anything said to it ends an answer, drawn or not - a background task's notice begins a turn of its own)
+    if (e.type === 'attachment' ? e.attachment && e.attachment.type === 'queued_command' : e.type === 'user' && !(Array.isArray(e.message && e.message.content) && e.message.content.some((b) => b && b.type === 'tool_result'))) said = [];
     if (!items.length) { from = at; return true; }   // draws nothing: what is around it is still next to each other (PR #60 review)
     for (const it of items) if (it.role === 'peer') peerNamed(it, file);
     // (a command's output met again - the same text, the entry just after it in the file had it too, within seconds: one
@@ -589,6 +599,7 @@ function readHistory(file, o = {}) {
     if (!items.length) { nextOuts = []; from = at; return true; }   // the second writing, left out: matched once, not again
     if (count >= max) { more = true; return false; }
     groups.push(items);
+    if (e.type === 'assistant' && !e.isApiErrorMessage) said.push(items);
     count += items.length;
     nextOuts = items.filter((it) => it.role === 'cmdout');   // (all of this entry's: what the entry before it is next to)
     from = at;

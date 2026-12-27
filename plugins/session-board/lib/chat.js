@@ -948,7 +948,18 @@ class Channels {
     return run;
   }
 
+  // While the board asks which files were handed over (askDelivered), neither the question nor the answer goes to a page,
+  // and the conversation is shown as idle (asked 2026-12-27: 「在背景執行就好了」). A step, a permission asked for or an
+  // error is shown as ever. c.ask: 'wait' its answer is to come, 'said' it came. You said something meanwhile (askTurn
+  // off): only that answer is kept back, what follows it is said to you.
+  shownStatus(c) { const s = this.status(c); return c.askTurn && s === 'busy' ? 'idle' : s; }
   _emit(c, ev) {
+    if (ev.type === 'user' && Delivered.isAsk(ev.text)) return;
+    if (c.ask && (ev.type === 'delta' || ev.type === 'thinking' || ev.type === 'assistant')) {
+      if (ev.type === 'assistant') c.ask = c.askTurn ? 'said' : '';
+      return;
+    }
+    if (ev.type === 'state') ev = Object.assign({}, ev, { status: this.shownStatus(c) });
     if (ev.type === 'result') ev = Object.assign({}, ev, { at: c.lastResultAt || 0 });   // (which reply this is: the page knows by it the list's is on it)
     const line = 'data: ' + JSON.stringify(ev) + '\n\n';
     for (const res of c.listeners) { try { res.write(line); } catch (e) {} }
@@ -987,7 +998,7 @@ class Channels {
     const c = this.map.get(sid);
     if (!c) return false;
     c.listeners.add(res);
-    res.write('data: ' + JSON.stringify({ type: 'state', status: this.status(c) }) + '\n\n');
+    res.write('data: ' + JSON.stringify({ type: 'state', status: this.shownStatus(c) }) + '\n\n');
     res.write('data: ' + JSON.stringify({ type: 'tasks', tasks: this._taskList(c) }) + '\n\n');
     for (const p of c.pending.values()) res.write('data: ' + JSON.stringify(this._permissionEvent(p)) + '\n\n');
     res.write('data: ' + JSON.stringify({ type: 'shell', notes: c.shellNotes || [] }) + '\n\n');
@@ -1082,7 +1093,7 @@ class Channels {
     // 2.1.331: with --name it stays, also across a resume and with another title written into the transcript meanwhile.
     let code = ''; try { code = String(this.codeOf(c.sessionId) || ''); } catch (e) {}
     if (code && !code.startsWith('-')) args.push('--name', code);
-    c.startedAs = code; c.procAt = Date.now(); c.quiet = c.cleared = c.askTurn = false; c.restartWhenIdle = false;   // started with the current mode/account: no restart owed (2026-12-11)
+    c.startedAs = code; c.procAt = Date.now(); c.quiet = c.cleared = c.askTurn = false; c.ask = ''; c.restartWhenIdle = false;   // started with the current mode/account: no restart owed (2026-12-11)
     if (this.bypasses(c)) args.push('--dangerously-skip-permissions');
     // Given every time, also when carrying a conversation on (measured 2026-11-15: both a new and a resumed one answer as the role).
     if (c.agent && ROLE_NAME.test(c.agent)) args.push('--agent', c.agent);
@@ -1281,7 +1292,7 @@ class Channels {
       // the message a turn began with was taken in, the turn is over; one sent while it worked may still be waiting
       if (c.said) { for (const x of c.said) if (!x.mid) this._dropPics(x); c.said = c.said.filter((x) => x.mid); }
       this._setState(c, 'idle');   // the turn is over: your move
-      c.askTurn = false;
+      c.askTurn = false; c.ask = '';
       if (yours && !e.is_error) this._turnDone(c);
       this._save();
       { const t = setTimeout(() => this._settle(c, null), this.settleMs); if (t.unref) t.unref(); }
@@ -1354,7 +1365,8 @@ class Channels {
     // (review 2026-12-22).
     if (c.boardInternal && !o.internal) return { ok: false, error: '這是看板自己的驗證／整合對話，不能在這裡送訊息' };
     if (!knownProvider(c.provider)) return { ok: false, error: unknownProviderHint(c.provider) };   // not run as Claude's, nor as any other's
-    if (o.yours && c.askTurn) c.askTurn = false;   // you said something while it answered the board: from here on it is a turn of yours
+    // something else is said while it answers the board (by you, a schedule, another conversation): from here on it is a turn like any, and shown as at work
+    if (c.askTurn && !Delivered.isAsk(text)) { c.askTurn = false; if (c.ask === 'said') c.ask = ''; this._emit(c, { type: 'state', status: this.status(c) }); }
     const said = String(text || '');   // what is shown: not the notes of commands run, put in front below
     if (pre) text = pre + said;
     c.fromHere = c.fromHereNext === true; c.fromHereNext = false;   // asked for at this computer: this message, not the one a schedule sends after it
@@ -1891,6 +1903,7 @@ class Channels {
   }
   _turnRunBody(c, bin, text, yours, proxy, imgFiles) {
     c._noticeSeq = (c._noticeSeq || 0) + 1;   // a new turn is a new event for notices (_noticeOnce)
+    if (!Delivered.isAsk(text)) { c.askTurn = false; c.ask = ''; }   // (the board's question stopped, or refused by a hook, ended without its end: not this turn's)
     const ad = this._adapter(c);
     if (ad.unknown) {   // not reached through send (it refuses first, and bin() is ''): said here all the same, nothing is spawned
       this._turnLog(c, { role: 'error', text: ad.hint }); this._emit(c, { type: 'error', text: ad.hint });
@@ -3108,7 +3121,7 @@ class Channels {
       }
       if (!sawResult) this._emit(c, { type: 'result', isError: !!errText, text: errText || '' });
       this._setState(c, 'off');
-      { const asked = c.askTurn; c.askTurn = false; if (!asked && !errText && sawResult && !resultError) this._turnDone(c); }
+      { const asked = c.askTurn; c.askTurn = false; c.ask = ''; if (!asked && !errText && sawResult && !resultError) this._turnDone(c); }
       this._save();
       // Codex has no Notification event: the board fires it as the turn ends
       // (2026-12-18). Copilot/Gemini run their native one, not proxied; Antigravity has none fired (CONVERTED_PROVIDERS).
@@ -3515,7 +3528,7 @@ class Channels {
   // command is not kept: the transcript records it in another form.)
   _track(c, shown, delivered, images, mid) {
     if (/^\s*\/(clear|reset|new)(?=\s|$)/.test(delivered)) c.clearAt = Date.now();
-    if (/^\s*\//.test(delivered)) return;
+    if (/^\s*\//.test(delivered) || Delivered.isAsk(delivered)) return;   // (the board's question lost with its process: not a message of yours to send again)
     let from = 0; try { const f = this.transcriptOf(c.sessionId, c.cwd); if (f) from = fs.statSync(f).size; } catch (e) {}
     const pre = shown && delivered.endsWith(shown) ? delivered.slice(0, delivered.length - shown.length) : '', id = crypto.randomUUID();
     if (images) { try { const f = picFile(path.dirname(this.file), id); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(images)); } catch (e) {} }
@@ -3852,14 +3865,14 @@ class Channels {
     if (t.unref) t.unref();
   }
   _still(c) { return this.map.get(c.sessionId) === c && this.status(c) === 'idle' && !(c.said && c.said.length) && !(c.turnQueue && c.turnQueue.length) && (isTurnProvider(c.provider) || !!c.proc); }
-  // The board's question which files were handed over (lib/delivered.js ASK): shown in the conversation as the board's, and no
+  // The board's question which files were handed over (lib/delivered.js ASK): not shown in the conversation (_emit), and no
   // turn of yours - no 「做完了」 a second time, nothing unread. -> whether it went
   askDelivered(sid, text) {
     const c = this.map.get(sid); if (!c || c.boardInternal || !this._still(c)) return false;
-    c.askTurn = true;
+    c.askTurn = true; c.ask = 'wait';
     const r = this.send(sid, text);
-    if (!r || !r.ok) { c.askTurn = false; return false; }
-    if (!isTurnProvider(c.provider)) c.askTurn = true;   // (_deliver may have had to start it anew: _start clears the mark)
+    if (!r || !r.ok) { c.askTurn = false; c.ask = ''; return false; }
+    if (!isTurnProvider(c.provider)) { c.askTurn = true; c.ask = 'wait'; }   // (_deliver may have had to start it anew: _start clears the mark)
     return true;
   }
   // A command of the board's own to an idle process (/rename): your draft, what you ran with "!" and what is unread are left

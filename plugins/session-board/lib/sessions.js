@@ -225,14 +225,18 @@ function lastMessages(sid, o) {
   const c = msgCache.get(file);
   if (c && c.size === st.size && c.mtimeMs === st.mtimeMs) return c.res;
   const res = { user: '', assistant: '' };
-  const arr = readJson(file);
+  const arr = readJson(file), { isAsk } = require('./delivered');
   if (Array.isArray(arr)) {
+    let reply = '';   // the last thing it said to the message being looked for: taken once that is known not to be the board's
     for (let i = arr.length - 1; i >= 0 && !(res.user && res.assistant); i--) {
       const m = arr[i];
       if (!m || typeof m.t !== 'string') continue;
-      if (m.r === 'u' && !res.user) res.user = clip(m.t, 140);
-      if (m.r === 'a' && !res.assistant) res.assistant = clip(m.t, 200);
+      // (the board's question which files were handed over, and the answer to it: neither is what was said last)
+      if (m.r === 'u' && isAsk(m.t)) { reply = ''; continue; }
+      if (m.r === 'u') { if (!res.user) res.user = clip(m.t, 140); if (!res.assistant) res.assistant = reply; }
+      if (m.r === 'a' && !reply) reply = clip(m.t, 200);
     }
+    if (!res.assistant) res.assistant = reply;   // (what it answers is no longer in the record)
   }
   msgCache.set(file, { size: st.size, mtimeMs: st.mtimeMs, res });
   return res;

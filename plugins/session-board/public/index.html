@@ -12253,7 +12253,6 @@ function modelPop(anchor, s, preset) {
 let modelReq = Promise.resolve();   // a change of model on its way (see modelPop)
 // What the board sent into a conversation in your place, as a notice: its kind, a title, a line, and (for a model
 // switch) a way back. The full sentence it sent is kept, folded.
-const ASK_HEAD = '（看板自動送出）剛才的回覆提到了這一輪做的檔';   // (lib/delivered.js ASK_HEAD)
 function autoNotice(text) {
   const t = String(text || '');
   let kind = 'other', title = '看板代你送出了一則訊息', line = '';
@@ -12262,7 +12261,6 @@ function autoNotice(text) {
   else if (/用量額度用完而停下，現在額度已經重置/.test(t)) { kind = 'limit'; title = '額度回來了，已請它接著做'; line = '剛才因為用量額度用完而停下，額度重置後看板請它把沒做完的做完。'; }
   else if (/被 API 那一端的暫時性錯誤中斷/.test(t)) { kind = 'error'; title = '被錯誤中斷，已請它再試一次'; line = 'API 那一端暫時出錯，看板請它從中斷的地方再試。'; }
   else if (/^（看板自動送出）【合作 #\d+】/.test(t)) { kind = 'collab'; const n = /【合作 #(\d+)】/.exec(t)[1]; title = '合作 #' + n + '：看板送來的合作訊息'; line = t.replace(/^（看板自動送出）【合作 #\d+】/, '').trim().split('\n')[0].slice(0, 120); }
-  else if (t.trimStart().startsWith(ASK_HEAD)) { kind = 'files'; title = '看板問它：這些檔要交給你嗎'; line = '回覆提到這一輪做的檔，但沒說是不是交付檔。每個檔只問一次。'; }
   else if (/工作進行到一半時被中斷/.test(t)) { kind = 'resume'; title = '重開後，已請它接著做'; line = '上次做到一半被中斷（關機、重開機或程序結束），看板請它接著做。'; }
   return { kind, title, line, from: m ? m[1] : '' };
 }
@@ -15115,8 +15113,7 @@ function drawNext() {
   const made = turn.some((it) => /\.(docx|xlsx|pptx|pdf)\b/i.test(String(it.text || '')));
   // goal2: only when the turn's last reply says work is left (judged by the small model, once per message; the word
   // list above is the fallback when it cannot be asked). Until the answer is in, the other steps are shown alone.
-  const asked = turn.findIndex((it) => it.role === 'user' && (it.text || '').trimStart().startsWith(ASK_HEAD));   // (its answer to the board's question about files is not what it said last to you)
-  const lastAsst = turn.slice(0, asked < 0 ? undefined : asked).filter((it) => it.role === 'assistant').pop();
+  const lastAsst = turn.filter((it) => it.role === 'assistant').pop();
   const lastSaid = lastAsst ? String(lastAsst.text || '') : '';
   let goalSay = null;
   // (the setting 「下一步：判斷要不要交給 goal2」 off: not asked, and not offered)

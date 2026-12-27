@@ -17,10 +17,18 @@ const NOTE = '交付檔：這一輪你新做或改過、而且是要交給使用
   + '使用者問之前交付過哪些檔時，用一般的清單回答，不用這個格式。';
 
 const BY_BOARD = /^\s*（看板自動送出）/;
-const ASK_HEAD = '（看板自動送出）剛才的回覆提到了這一輪做的檔';   // (public/index.html ASK_HEAD is the same words: tests/delivered.test.js)
+const ASK_HEAD = '（看板自動送出）剛才的回覆提到了這一輪做的檔';
 const ASK = (files) => ASK_HEAD + '，但沒有寫「交付檔：」那一行：\n' + files.map((f) => '- `' + f + '`').join('\n')
   + '\n是要交給使用者的，只回「交付檔：`完整路徑`」，一個檔一行；都不是的話，只回「這些不是交付檔」。不用重做，也不用重講前面的內容。';
 const isAsk = (text) => String(text || '').trimStart().startsWith(ASK_HEAD);
+// The question and its answer are between the board and the conversation: not shown (asked 2026-12-27: 「在背景執行就好了」).
+// Of a provider's log: the items not to show - the question, and what it said to it up to the next thing said to it. A
+// step it did or an error is shown. (Claude's transcript: lib/history.js readHistory, the same rule; live: lib/chat.js _emit)
+function unshown(log) {
+  const out = new Set(); let on = false;
+  for (const x of log || []) { if (!x) continue; if (x.role === 'user') on = isAsk(x.text); if (on && (x.role === 'user' || x.role === 'assistant')) out.add(x); }
+  return out;
+}
 
 // Whether what was said to a conversation begins a turn: your words, or a schedule's. Not what the board sends in your
 // place, nor what Claude Code writes as if said (its own tags, a turn stopped) - a page of HTML you paste is yours.
@@ -117,4 +125,4 @@ class Kept {
 
 const stat = (abs) => { try { const s = fs.statSync(abs); return { mtime: s.mtimeMs, born: s.birthtimeMs || 0 }; } catch (e) { return null; } };
 
-module.exports = { NOTE, ASK, ASK_HEAD, isAsk, startsTurn, linesOf, declaredIn, without, looksGiven, ownPlace, gather, missed, keyOf, stat, Kept };
+module.exports = { NOTE, ASK, ASK_HEAD, isAsk, unshown, startsTurn, linesOf, declaredIn, without, looksGiven, ownPlace, gather, missed, keyOf, stat, Kept };
